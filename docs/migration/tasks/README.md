@@ -4,7 +4,7 @@
 
 | 模块 | 施工单 | 状态 |
 |---|---|---|
-| logging | [`logging.md`](logging.md) | 可开工（参考实现已在独立工程验证：fmt、clippy `--deny warnings`、46 个测试） |
+| logging | [`logging.md`](logging.md) | 契约验证路线，施工单待契约冻结并通过实测后编写 |
 
 通用规则见根目录 `AGENTS.md` 与 [`../AGENTS.md`](../AGENTS.md)。写施工单的约定：
 
