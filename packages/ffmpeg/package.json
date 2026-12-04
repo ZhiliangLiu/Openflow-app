@@ -1,5 +1,5 @@
 {
-  "name": "@toonflow/ffmpeg",
+  "name": "@openflow/ffmpeg",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -15,9 +15,9 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "@toonflow/file": "workspace:*",
+    "@openflow/file": "workspace:*",
     "eventsource-parser": "3.1.1",
     "@renmu/fluent-ffmpeg": "2.3.3",
-    "@toonflow/i18n": "workspace:*"
+    "@openflow/i18n": "workspace:*"
   }
 }

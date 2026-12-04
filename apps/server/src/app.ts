@@ -2,7 +2,7 @@ import logger from "morgan";
 import express from "express";
 import cors from "cors";
 import { dirname, resolve } from "node:path";
-import { lstat, readdir, unlink } from "@toonflow/file";
+import { lstat, readdir, unlink } from "@openflow/file";
 import type { Request, Response, NextFunction } from "express";
 import buildRoute from "@/core";
 import { errorFromCause } from "@/lib/responseFormat";
@@ -10,7 +10,7 @@ import desktopRequest from "@/lib/desktop";
 import { getRuntimePlatform } from "@/lib/platform";
 import initializePlugins from "@/utils/plugins/initialize";
 import { languageRequest, setLocaleFallback, translateError, translateMessage } from "@/lib/i18n";
-import { detectLocale, normalizeLocale } from "@toonflow/i18n";
+import { detectLocale, normalizeLocale } from "@openflow/i18n";
 import type { ResolveModelRunner } from "@/types/localModels";
 import { configureModelRunners } from "@/utils/localModel/runners";
 
@@ -38,7 +38,7 @@ export async function createApp({
   resolveModelRunner?: ResolveModelRunner;
 }) {
   // conf 由下方的路由动态加载，必须先确定整个进程共用的数据目录。
-  if (dataDirectory) process.env.TOONFLOW_DATA_DIR = resolve(dataDirectory);
+  if (dataDirectory) process.env.OPENFLOW_DATA_DIR = resolve(dataDirectory);
   const { default: conf } = await import("@/utils/conf");
   const providerDirectory = resolve(dirname(conf.path), "providers");
   const providerDirectoryInfo = await lstat(providerDirectory).catch((error: NodeJS.ErrnoException) => {
@@ -105,7 +105,7 @@ export async function createApp({
   const router = await import("@/router");
   router.default(app);
   const [{ createMcpRouter }, { getMcpTools, runInMcpRequest }, { authorizeMcp }, { skillResources }] = await Promise.all([
-    import("@toonflow/mcp"),
+    import("@openflow/mcp"),
     import("@/utils/mcp/tools"),
     import("@/utils/mcp/control"),
     import("@/utils/mcp/resources"),
@@ -128,8 +128,6 @@ export async function createApp({
     response.status(body.code).json(body);
   });
 
-  const { initializeMobileLinkRuntime } = await import("@/utils/mobileLink");
-  initializeMobileLinkRuntime(app);
   configureModelRunners(resolveModelRunner);
   return app;
 }

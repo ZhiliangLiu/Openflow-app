@@ -1,5 +1,5 @@
 import u from "@/utils";
-import { readdir } from "@toonflow/file";
+import { readdir } from "@openflow/file";
 import { Router } from "express";
 import { success } from "@/lib/responseFormat";
 import { translateMessage } from "@/lib/i18n";
@@ -26,7 +26,6 @@ export default router.get("/", async (req, res) => {
       return {
         loadError: "",
         ...metadata,
-        marketIdentifiers: u.pluginInstall.getMarketIdentifiers("node", name),
         builtin: req.app.locals.builtinPlugins.node.has(name),
         url: `/api/nodes/files?name=${name}`,
         enabled: !files.some((entry) => entry.name === `${name}.disabled`),

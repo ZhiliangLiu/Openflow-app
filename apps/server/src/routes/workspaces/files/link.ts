@@ -1,4 +1,4 @@
-import { lstat } from "@toonflow/file";
+import { lstat } from "@openflow/file";
 import { Router } from "express";
 import { relative } from "node:path";
 import { z } from "zod";

@@ -1,11 +1,11 @@
 #!/usr/bin/env node
-import { readFile, stat } from "@toonflow/file";
+import { readFile, stat } from "@openflow/file";
 import { parseArgs } from "node:util";
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 import { McpServer } from "@modelcontextprotocol/server";
 import { serveStdio } from "@modelcontextprotocol/server/stdio";
 import { z } from "zod";
-import { detectLocale, msg, translate } from "@toonflow/i18n";
+import { detectLocale, msg, translate } from "@openflow/i18n";
 
 const locale = detectLocale([Intl.DateTimeFormat().resolvedOptions().locale]);
 function t(strings: TemplateStringsArray, ...values: unknown[]) { return translate(msg(strings, ...values), undefined, locale); }
@@ -13,12 +13,12 @@ function t(strings: TemplateStringsArray, ...values: unknown[]) { return transla
 async function main() {
   const { values } = parseArgs({ options: {
     url: { type: "string" },
-    "token-env": { type: "string", default: "TOONFLOW_MCP_TOKEN" },
+    "token-env": { type: "string", default: "OPENFLOW_MCP_TOKEN" },
     runtime: { type: "string" },
     help: { type: "boolean" },
   } });
   if (values.help) {
-    process.stderr.write(t`toonflow-mcp --url <MCP URL> --token-env <环境变量名>\ntoonflow-mcp --runtime <运行信息文件>\n`);
+    process.stderr.write(t`openflow-mcp --url <MCP URL> --token-env <环境变量名>\nopenflow-mcp --runtime <运行信息文件>\n`);
     return;
   }
   if (Boolean(values.url) === Boolean(values.runtime)) throw new Error("请指定 --url 或 --runtime，二者只能选择一个");
@@ -40,12 +40,12 @@ async function main() {
   if (!(["http:", "https:"].includes(url.protocol)) || (url.protocol === "http:" && !local)) {
     throw new Error("远程 MCP 必须使用 HTTPS；本机连接允许 HTTP");
   }
-  if (values.runtime && !local) throw new Error("运行信息文件只允许指向本机 Toonflow");
+  if (values.runtime && !local) throw new Error("运行信息文件只允许指向本机 Openflow");
   if (url.username || url.password) throw new Error("MCP URL 不允许包含账号或密码");
   const transport = new StreamableHTTPClientTransport(url, {
     requestInit: { headers: { Authorization: `Bearer ${token}`, "Accept-Language": locale } },
   });
-  const client = new Client({ name: "toonflow-stdio", version: "0.0.0" });
+  const client = new Client({ name: "openflow-stdio", version: "0.0.0" });
   await client.connect(transport);
   if (!client.getServerCapabilities()?.tools) {
     await client.close();
@@ -53,7 +53,7 @@ async function main() {
   }
   const bridge = serveStdio(() => {
     const resources = client.getServerCapabilities()?.resources;
-    const server = new McpServer({ name: "toonflow", version: "0.0.0" }, {
+    const server = new McpServer({ name: "openflow", version: "0.0.0" }, {
       capabilities: { tools: { listChanged: false }, ...(resources ? { resources: { subscribe: false, listChanged: false } } : {}) },
       instructions: client.getInstructions(),
     });

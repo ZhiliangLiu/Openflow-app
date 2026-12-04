@@ -1,6 +1,6 @@
-import { packLocalTensor, unpackLocalTensor, type LocalModelTensor } from "@toonflow/nodes-scaffold/nodeModel";
-import { runMediaModelJob } from "@toonflow/node-shared/mediaModelJob";
-import type { MediaToolContext } from "@toonflow/node-shared/mediaTools";
+import { packLocalTensor, unpackLocalTensor, type LocalModelTensor } from "@openflow/nodes-scaffold/nodeModel";
+import { runMediaModelJob } from "@openflow/node-shared/mediaModelJob";
+import type { MediaToolContext } from "@openflow/node-shared/mediaTools";
 import { fallbackImageFormat, readImageBitmap } from "./imageCanvas";
 import { fitsUpscaleSize, getUpscaleSample, upscaleScales, upscaleTiles } from "./upscaleTiles";
 

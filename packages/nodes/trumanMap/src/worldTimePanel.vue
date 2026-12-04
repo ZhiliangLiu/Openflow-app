@@ -35,7 +35,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { ElSlider } from "element-plus";
-import { markMessages, t, translate } from "@toonflow/i18n/vue";
+import { markMessages, t, translate } from "@openflow/i18n/vue";
 import type { SceneTime } from "./sceneDocument";
 import { getCelestialState, getSunTimes } from "./worldTime";
 

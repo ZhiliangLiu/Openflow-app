@@ -1,6 +1,6 @@
-import { markMessages } from "@toonflow/i18n/vue";
+import { markMessages } from "@openflow/i18n/vue";
 import { IconClockEdit, IconEraser, IconFocus2, IconMovie, IconRepeat, IconSubtitles, IconWand } from "@tabler/icons-vue";
-import type { MediaTool } from "@toonflow/node-shared/mediaTools";
+import type { MediaTool } from "@openflow/node-shared/mediaTools";
 import { maskRegion, patchFeather, subtitleRegion } from "./videoRegion";
 import { numeric, tool, type VideoJob } from "./videoToolJob";
 import videoRegionEditor from "./components/videoRegionEditor.vue";

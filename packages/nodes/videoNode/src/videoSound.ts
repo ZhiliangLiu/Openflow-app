@@ -1,6 +1,6 @@
-import { markMessages } from "@toonflow/i18n/vue";
+import { markMessages } from "@openflow/i18n/vue";
 import { IconArrowsExchange, IconMicrophone, IconMusicPlus, IconVolume, IconVolumeOff, IconWaveSine } from "@tabler/icons-vue";
-import type { MediaToolRunner } from "@toonflow/node-shared/mediaTools";
+import type { MediaToolRunner } from "@openflow/node-shared/mediaTools";
 import { choice, field, imageAttachment, numeric, prepareJob, tempo, tool, type VideoJob } from "./videoToolJob";
 import videoSyncEditor from "./components/videoSyncEditor.vue";
 

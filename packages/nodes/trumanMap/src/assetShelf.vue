@@ -58,7 +58,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from "vue";
 import { ElButton } from "element-plus";
-import { t, translate } from "@toonflow/i18n/vue";
+import { t, translate } from "@openflow/i18n/vue";
 import { IconCheck, IconChevronDown, IconUpload, IconX } from "@tabler/icons-vue";
 import assetSearchControls from "./assetSearchControls.vue";
 import assetThumbnail from "./assetThumbnail.vue";

@@ -18,8 +18,8 @@
 
 <script setup lang="ts">
 import { computed, onErrorCaptured, onBeforeUnmount, ref, shallowRef, watch } from "vue";
-import type { ExtContext } from "@toonflow/ext-scaffold/runtime";
-import { usePluginServerFactory } from "@toonflow/plugin-server/vue";
+import type { ExtContext } from "@openflow/ext-scaffold/runtime";
+import { usePluginServerFactory } from "@openflow/plugin-server/vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import type { IDockviewPanelProps } from "dockview-vue";
 import type { EditorParams } from "../documentSession";

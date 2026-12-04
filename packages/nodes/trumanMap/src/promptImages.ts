@@ -1,4 +1,4 @@
-import { t } from "@toonflow/i18n/vue";
+import { t } from "@openflow/i18n/vue";
 
 export const imageTypes: Record<string, string> = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif" };
 

@@ -1,4 +1,4 @@
-import { predictParts, renderParts, type PartsOptions } from "@toonflow/node-image/imageParts";
+import { predictParts, renderParts, type PartsOptions } from "@openflow/node-image/imageParts";
 import { runLocalModel } from "@/utils/localModel/inference";
 
 export async function extractImageParts(image: { width: number; height: number; rgba: Uint8Array }, options: PartsOptions,

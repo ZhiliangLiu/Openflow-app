@@ -335,7 +335,7 @@ LRESULT CALLBACK windowProcedure(HWND handle, UINT message, WPARAM wParam, LPARA
   return DefWindowProcW(handle, message, wParam, lParam);
 }
 
-// ACT: 独立临时用户目录只验证内核启动，不代表 Toonflow 实际用户目录一定健康。
+// ACT: 独立临时用户目录只验证内核启动，不代表 Openflow 实际用户目录一定健康。
 int probeRuntime() {
   stage = L"temporaryProfile";
   wchar_t temporary[MAX_PATH + 1];
@@ -344,7 +344,7 @@ int probeRuntime() {
     log(L"Temporary path unavailable", lastError());
     return 2;
   }
-  userDataFolder = std::wstring(temporary) + L"toonflowWebView2-" + newGuid();
+  userDataFolder = std::wstring(temporary) + L"openflowWebView2-" + newGuid();
   if (!CreateDirectoryW(userDataFolder.c_str(), nullptr)) {
     log(L"Temporary profile creation failed", lastError());
     return 2;
@@ -363,7 +363,7 @@ int probeRuntime() {
   WNDCLASSW windowClass{};
   windowClass.lpfnWndProc = windowProcedure;
   windowClass.hInstance = GetModuleHandleW(nullptr);
-  windowClass.lpszClassName = L"toonflowWebView2Check";
+  windowClass.lpszClassName = L"openflowWebView2Check";
   RegisterClassW(&windowClass);
   window = CreateWindowExW(0, windowClass.lpszClassName, L"", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 16, 16,
     nullptr, nullptr, windowClass.hInstance, nullptr);

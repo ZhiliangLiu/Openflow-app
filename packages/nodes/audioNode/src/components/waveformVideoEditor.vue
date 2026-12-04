@@ -14,10 +14,10 @@
 
 <script setup lang="ts">
 import { computed, inject, ref, shallowRef, watch, type Ref } from "vue";
-import type { NodeMediaValue } from "@toonflow/nodes-scaffold/runtime";
-import type { MediaToolAttachment } from "@toonflow/node-shared/mediaTools";
-import { getPcmOptions, isPcmMimeType, type PcmOptions } from "@toonflow/node-shared/pcmPreview";
-import { useMediaToolAttachment } from "@toonflow/node-shared/useMediaToolAttachment";
+import type { NodeMediaValue } from "@openflow/nodes-scaffold/runtime";
+import type { MediaToolAttachment } from "@openflow/node-shared/mediaTools";
+import { getPcmOptions, isPcmMimeType, type PcmOptions } from "@openflow/node-shared/pcmPreview";
+import { useMediaToolAttachment } from "@openflow/node-shared/useMediaToolAttachment";
 import audioPlayer from "./audioPlayer.vue";
 
 const props = defineProps<{ src: string; source: NodeMediaValue; values: Record<string, string | number>; attachments: MediaToolAttachment[] }>();

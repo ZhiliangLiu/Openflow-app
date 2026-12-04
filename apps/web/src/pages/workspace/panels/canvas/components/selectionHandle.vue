@@ -25,8 +25,8 @@
 import { computed, inject, onBeforeUnmount, ref, shallowRef, watchEffect, type ShallowRef } from "vue";
 import { getBezierPath, getRectOfNodes, Position, useVueFlow, type GraphNode } from "@vue-flow/core";
 import { IconCircleDashed } from "@tabler/icons-vue";
-import type { NodeConnectionFeedback, NodeHandle } from "@toonflow/nodes-scaffold/connection";
-import { useNodeInputs } from "@toonflow/nodes-scaffold/nodeInputs";
+import type { NodeConnectionFeedback, NodeHandle } from "@openflow/nodes-scaffold/connection";
+import { useNodeInputs } from "@openflow/nodes-scaffold/nodeInputs";
 import { getSelectionConnections } from "../selectionConnections";
 import { getSelectionTree } from "../selectionNodes";
 

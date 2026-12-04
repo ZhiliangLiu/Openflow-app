@@ -1,5 +1,7 @@
 # 当前 API 路由清单
 
+> 历史快照：2026-11-05。`channel`、`mobileLink`、`updateServer` 与设备互联已从当前源码移除，文中相关接口和统计仅作历史参考。
+
 源码快照：2026-11-05。总流程及开启前后权限见 [API Router 图谱](apiRouterMap.md)。
 
 ## 清单口径
@@ -18,7 +20,7 @@
 | `/api/ai` | 9 | 模型目录、执行、报价和任务 |
 | `/api/assets` | 6 | 全局素材 |
 | `/api/browser` | 2 | 浏览器控制 |
-| `/api/channel` | 37 | Toonflow 渠道业务 |
+| `/api/channel` | 37 | Openflow 渠道业务 |
 | `/api/desktop` | 16 | 桌面原生能力 |
 | `/api/ext` | 6 | 扩展插件 |
 | `/api/ffmpeg` | 6 | FFmpeg |
@@ -100,7 +102,7 @@
 | POST | `/api/browser/input` | [browser/input.ts](../apps/server/src/routes/browser/input.ts) |
 | GET | `/api/browser/stream` | [browser/stream.ts](../apps/server/src/routes/browser/stream.ts) |
 
-### channel · Toonflow 渠道业务
+### channel · Openflow 渠道业务
 
 | 方法 | 完整路径 | 路由源码 |
 | --- | --- | --- |

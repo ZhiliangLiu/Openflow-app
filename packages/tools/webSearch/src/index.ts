@@ -9,7 +9,7 @@ import {
 import { search } from "duck-duck-scrape";
 import { COMMON_HEADERS } from "duck-duck-scrape/lib/util";
 import { z } from "zod";
-import type { ToolDefinition, ToolPlugin } from "@toonflow/tools-scaffold/runtime";
+import type { ToolDefinition, ToolPlugin } from "@openflow/tools-scaffold/runtime";
 
 const configSchema = z.object({
   provider: z.enum(["duckduckgo", "deepseek", "tavily"]).default("duckduckgo"),
@@ -64,7 +64,7 @@ const plugin: ToolPlugin = {
           } catch (error) {
             signal?.throwIfAborted();
             const message = error instanceof Error ? error.message : String(error);
-            throw new Error(`DuckDuckGo 搜索${timeout.aborted ? "超时" : "失败"}。可稍后重试，或前往「设置 → 插件市场 → 已安装 → 联网搜索 → 配置」，将搜索服务切换为 DeepSeek（填写官方 API Key）或 Tavily（填写 Tavily API Key）。\n原因：${message}`, { cause: error });
+            throw new Error(`DuckDuckGo 搜索${timeout.aborted ? "超时" : "失败"}。可稍后重试，或前往「设置 → 插件 → 已安装 → 联网搜索 → 配置」，将搜索服务切换为 DeepSeek（填写官方 API Key）或 Tavily（填写 Tavily API Key）。\n原因：${message}`, { cause: error });
           } finally {
             requestSignal.removeEventListener("abort", onAbort);
           }

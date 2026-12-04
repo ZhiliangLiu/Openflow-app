@@ -7,7 +7,7 @@ export function showNodeError(error: unknown, title: string) {
   const failure = error as { code?: unknown; data?: { code?: unknown }; response?: { data?: { message?: unknown; data?: { code?: unknown } } } } | null;
   const response = failure?.response?.data;
   const missingFfmpeg = (response?.data?.code ?? failure?.data?.code ?? failure?.code) === "FFMPEG_REQUIRED";
-  if (missingFfmpeg && !window.dispatchEvent(new Event("toonflow:ffmpeg-required", { cancelable: true }))) return;
+  if (missingFfmpeg && !window.dispatchEvent(new Event("openflow:ffmpeg-required", { cancelable: true }))) return;
   const detail = response?.message;
   const message = typeof detail === "string" && detail.trim() ? detail
     : error instanceof Error ? error.message : typeof error === "string" ? error : title;

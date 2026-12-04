@@ -1,4 +1,4 @@
-import type { NodeAiTool } from "@toonflow/nodes-scaffold/runtime";
+import type { NodeAiTool } from "@openflow/nodes-scaffold/runtime";
 
 export type AgentContent = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
 export type AgentToolResult = { content: AgentContent[]; details: unknown };
@@ -115,7 +115,7 @@ function requestError(path: string, status: number, value: unknown) {
 
 async function post<T>(path: string, body: unknown, signal: AbortSignal): Promise<T> {
   const response = await fetch(path.startsWith("/api/") ? path : `/api/singleAgent/${path}`, {
-    method: "POST", headers: { "Content-Type": "application/json", "x-toonflow-workspace": "1" },
+    method: "POST", headers: { "Content-Type": "application/json", "x-openflow-workspace": "1" },
     body: JSON.stringify(body), signal,
   });
   const result = await response.json().catch(() => null);
@@ -124,7 +124,7 @@ async function post<T>(path: string, body: unknown, signal: AbortSignal): Promis
 }
 
 async function readInstalledTools(signal: AbortSignal) {
-  const response = await fetch("/api/tools/get", { headers: { "x-toonflow-workspace": "1" }, cache: "no-store", signal });
+  const response = await fetch("/api/tools/get", { headers: { "x-openflow-workspace": "1" }, cache: "no-store", signal });
   const result = await response.json().catch(() => null);
   if (!response.ok || result?.code !== 200) throw requestError("/api/tools/get", response.status, result);
   if (!result.data || !Array.isArray(result.data.tools)) throw new Error("宿主返回的工具列表无效");
@@ -280,9 +280,9 @@ export async function runHolodeckAgent(input: {
         return await createSession();
       }
     };
-    // 建模工具随宿主内置安装；被卸载或停用时提示到插件市场处理，不再由节点自行安装。
+    // 建模工具随宿主内置安装；被卸载或停用时提示到插件处理，不再由节点自行安装。
     const session = await openSession().catch((error: unknown) => {
-      if (missingNodeService(error)) throw new Error("建模工具“白模预演TrumanMap”未安装或已停用，请在“设置 → 插件市场”中启用后重试");
+      if (missingNodeService(error)) throw new Error("建模工具“白模预演TrumanMap”未安装或已停用，请在“设置 → 插件”中启用后重试");
       throw error;
     });
     if (!session.sessionId || typeof session.sessionId !== "string") throw new Error("宿主未返回有效的 Agent 会话");
@@ -297,7 +297,7 @@ export async function runHolodeckAgent(input: {
     let runId = "";
     let runNumber = 0;
     const startRun = (prompt: string, thinkingLevel: ThinkingLevel | undefined, withImages: boolean) => fetch("/api/singleAgent/run", {
-      method: "POST", headers: { "Content-Type": "application/json", "x-toonflow-workspace": "1" },
+      method: "POST", headers: { "Content-Type": "application/json", "x-openflow-workspace": "1" },
       body: JSON.stringify({ sessionId, runId: runId = crypto.randomUUID(), providerId: input.providerId, modelId: input.modelId, thinkingLevel, prompt, ...(withImages && attachImages && images.length ? { images } : {}), ...(compact ? { includeToolResults: false } : {}), ...(inRunCompaction ? { compaction: true } : {}) }), signal,
     });
     response = await startRun(input.prompt, input.thinkingLevel, true);
@@ -543,7 +543,7 @@ export async function runHolodeckAgent(input: {
     if (!completed && (truncated || stopping)) {
       const reason = lastSaturated ? `对话太长，模型已经没有输出空间（换了 ${handoffs} 次新对话仍然如此）` : `模型回复${stalled >= maxStalledContinuations ? `连续 ${stalled} 次接着生成都没有进展` : `接着生成了 ${attempts} 次`}，仍然超出单次输出上限`;
       // 一件都没做成才算失败；做成过的修改都在草稿里、交付前还会提交并核对，不因为最后没写出总结就整轮作废。
-      if (!progress) throw new Error(`${reason}，本轮草稿未应用。${lastSaturated ? "请把要求拆成几步分开发，或换一个上下文更长的模型。" : "请在 Toonflow 模型设置里调高该模型的最大输出长度，或把思考档位调低后重试。"}`);
+      if (!progress) throw new Error(`${reason}，本轮草稿未应用。${lastSaturated ? "请把要求拆成几步分开发，或换一个上下文更长的模型。" : "请在 Openflow 模型设置里调高该模型的最大输出长度，或把思考档位调低后重试。"}`);
       const last = journal.at(-1);
       completed = { text: "", incomplete: `${reason}，没能全部做完${last ? `（中断前在做：${last.slice(0, 120)}）` : ""}。已经做成的修改照常提交核对后交付，发“继续”可以接着做剩下的部分。` };
     }

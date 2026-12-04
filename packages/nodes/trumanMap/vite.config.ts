@@ -1,12 +1,12 @@
-import { createNodeConfig } from "@toonflow/nodes-scaffold";
+import { createNodeConfig } from "@openflow/nodes-scaffold";
 import { compressNode } from "./nodeCompression.ts";
 import { compactAnimationData } from "./animationDataCompaction.ts";
 
 const config = createNodeConfig({
   name: "trumanMap",
   displayName: "白模预演TrumanMap",
-  author: "Toonflow",
-  github: "https://github.com/HBAI-Ltd/Toonflow-app",
+  author: "Openflow",
+  github: "https://github.com/ZhiliangLiu/Openflow-app",
 }, import.meta.url);
 
 export default { ...config, plugins: [compactAnimationData(), compressNode(), ...config.plugins ?? []] };

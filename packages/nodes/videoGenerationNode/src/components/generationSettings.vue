@@ -48,8 +48,8 @@
 import { computed, ref } from "vue";
 import { ElButton, ElPopover, ElSelect, ElOption, ElSwitch } from "element-plus";
 import { IconChevronDown, IconChevronUp } from "@tabler/icons-vue";
-import type { NodeMediaModel } from "@toonflow/nodes-scaffold/runtime";
-import modelForm from "@toonflow/node-shared/modelForm";
+import type { NodeMediaModel } from "@openflow/nodes-scaffold/runtime";
+import modelForm from "@openflow/node-shared/modelForm";
 
 // 片段重拍的时长由选区决定、比例跟随原视频，不提供这两项选择。
 const props = defineProps<{ model?: NodeMediaModel; disabled?: boolean; ratios: string[]; retake?: boolean }>();

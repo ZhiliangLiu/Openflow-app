@@ -94,7 +94,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
 import { nextTick } from "vue";
-import { markMessages, translate } from "@toonflow/i18n/vue";
+import { markMessages, translate } from "@openflow/i18n/vue";
 import { extractSpeakers, findAxisCrossings, splitScenes } from "./shotCoverage";
 import { lineOverrun } from "./shotList";
 // 对白框里识别到的角色（按出场先后），让人点之前就知道谁会被站位、拍到。

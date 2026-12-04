@@ -1,10 +1,10 @@
-import { readdir, readFile, realpath } from "@toonflow/file";
+import { readdir, readFile, realpath } from "@openflow/file";
 import { resolve } from "node:path";
 import type { Plugin } from "vite";
 import { supportedLocales, type Catalogs, type Locale } from "./index.ts";
 import { transformSource } from "./transform.ts";
 
-// 文件名与宿主 locales 一致：zh-CN → zhCn、zh-TW → zhTw，其余直接使用语言代码。
+// 文件名与宿主 locales 一致：zh-CN → zhCn，英文直接使用 en。
 const localeFiles = new Map(supportedLocales.map(({ code }) =>
   [code.replace(/-(\w)(\w*)$/, (_, first: string, rest: string) => first + rest.toLowerCase()), code]));
 
@@ -68,15 +68,15 @@ async function readCatalogDirectory(root: string, watch?: (path: string) => void
 }
 
 /**
- * 插件 Vite 构建使用：把 `@toonflow/i18n/vue` 换成插件自带字典的翻译器，语言与格式化取自宿主的 `toonflow:i18n`；
+ * 插件 Vite 构建使用：把 `@openflow/i18n/vue` 换成插件自带字典的翻译器，语言与格式化取自宿主的 `openflow:i18n`；
  * 插件存在 i18n 目录时，对插件及带 i18n 目录的工作区依赖源码执行与宿主相同的编译期文案转换。
  */
 export function pluginI18n(root: string): Plugin {
-  const virtualId = "\0toonflowPluginI18n";
+  const virtualId = "\0openflowPluginI18n";
   let catalogs: Catalogs | undefined;
   let sourceRoots: string[] = [];
   return {
-    name: "toonflowPluginI18n",
+    name: "openflowPluginI18n",
     enforce: "pre",
     async buildStart() {
       const result = await readPluginCatalogs(root, path => this.addWatchFile(path));
@@ -84,13 +84,13 @@ export function pluginI18n(root: string): Plugin {
       sourceRoots = result?.roots.map(normalizePath) ?? [];
     },
     resolveId(id) {
-      if (id === "@toonflow/i18n/vue") return virtualId;
-      if (id === "toonflow:i18n") return { id, external: true };
+      if (id === "@openflow/i18n/vue") return virtualId;
+      if (id === "openflow:i18n") return { id, external: true };
     },
     load(id) {
       if (id !== virtualId) return;
       // createTranslator 原样转出宿主实现，供随插件打包的宿主加载器（如 toolScaffold/client）使用。
-      return `import { createTranslator } from "toonflow:i18n";\nexport { createTranslator };\nexport const markMessages = value => value;\nexport const { locale, msg, translate, t } = createTranslator(${JSON.stringify(catalogs ?? {})});\n`;
+      return `import { createTranslator } from "openflow:i18n";\nexport { createTranslator };\nexport const markMessages = value => value;\nexport const { locale, msg, translate, t } = createTranslator(${JSON.stringify(catalogs ?? {})});\n`;
     },
     transform(source, id) {
       const path = id.replaceAll("\\", "/");

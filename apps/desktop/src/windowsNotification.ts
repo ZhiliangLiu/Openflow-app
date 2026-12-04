@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { resolve } from "node:path";
-import type { DesktopRuntime } from "@toonflow/server/desktop";
+import type { DesktopRuntime } from "@openflow/server/desktop";
 
 const execFileAsync = promisify(execFile);
 
@@ -17,7 +17,7 @@ $ErrorActionPreference = 'Stop'
 $options = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${payload}')) | ConvertFrom-Json
 $registration = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\\Classes\\AppUserModelId\\' + $options.appId)
 try {
-  $registration.SetValue('DisplayName', 'Toonflow')
+  $registration.SetValue('DisplayName', 'Openflow')
   $registration.SetValue('IconUri', $options.iconPath, [Microsoft.Win32.RegistryValueKind]::ExpandString)
 } finally {
   $registration.Dispose()

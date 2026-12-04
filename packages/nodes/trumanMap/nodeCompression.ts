@@ -41,8 +41,8 @@ export function compressNode(): Plugin {
       }
       // ACT: 脚手架在压缩后添加明文安装头并校验最终文件大小；这里只打包本次构建的可信 UMD。
       // 同步解包以兼容旧宿主的 script.onload 注册协议；需要宿主允许动态脚本执行。
-      // 宿主按脚本文本是否含 toonflowTiptapHost 决定先加载 marked/DOMPurify；压缩会藏住这个标记，解包器需显式引用它。
-      const tiptapHost = source.includes("toonflowTiptapHost");
+      // 宿主按脚本文本是否含 openflowTiptapHost 决定先加载 marked/DOMPurify；压缩会藏住这个标记，解包器需显式引用它。
+      const tiptapHost = source.includes("openflowTiptapHost");
       const entry = resolve(root, "trumanMapCompressedEntry.js");
       const result = await build({
         root,
@@ -73,9 +73,9 @@ export function compressNode(): Plugin {
               value = -1;
             }
             if (value >= 0) bytes[output] = (buffer | value << bits) & 255;
-            if (!globalThis.toonflowNodeHost) throw new Error("请在 Toonflow 画布中加载 TrumanMap");
-            ${tiptapHost ? `if (!globalThis.toonflowTiptapHost) throw new Error("宿主未提前加载 toonflowTiptapHost（marked/DOMPurify），无法加载 TrumanMap");` : ""}
-            const component = new Function(new TextDecoder("utf-8", { fatal: true }).decode(decompress(bytes)) + "\\nreturn globalThis.toonflowNodes.trumanMap;\\n//# sourceURL=trumanMap.unpacked.js")();
+            if (!globalThis.openflowNodeHost) throw new Error("请在 Openflow 画布中加载 TrumanMap");
+            ${tiptapHost ? `if (!globalThis.openflowTiptapHost) throw new Error("宿主未提前加载 openflowTiptapHost（marked/DOMPurify），无法加载 TrumanMap");` : ""}
+            const component = new Function(new TextDecoder("utf-8", { fatal: true }).decode(decompress(bytes)) + "\\nreturn globalThis.openflowNodes.trumanMap;\\n//# sourceURL=trumanMap.unpacked.js")();
             if (!component || !["object", "function"].includes(typeof component)) throw new Error("TrumanMap 解包后未注册节点组件");
           ` : undefined,
         }],
@@ -89,12 +89,12 @@ export function compressNode(): Plugin {
       const outputs = (Array.isArray(result) ? result : [result]).flatMap(item => "output" in item ? item.output : []);
       if (outputs.length !== 1 || outputs[0]?.type !== "chunk") throw new Error("节点解包器构建失败");
       const loader = outputs[0].code;
-      if (tiptapHost && !loader.includes("toonflowTiptapHost")) throw new Error("节点解包器缺少 toonflowTiptapHost 预加载标记");
+      if (tiptapHost && !loader.includes("openflowTiptapHost")) throw new Error("节点解包器缺少 openflowTiptapHost 预加载标记");
       // 在隔离上下文里跑一遍真实解包器，确认还原出的脚本与压缩前逐字节一致，避免把坏包发布出去。
       let unpacked: string | undefined;
-      const sandbox = createContext({ toonflowNodeHost: {}, toonflowTiptapHost: {}, TextDecoder, Function: function (code: string) { unpacked = code; return () => ({}); } });
+      const sandbox = createContext({ openflowNodeHost: {}, openflowTiptapHost: {}, TextDecoder, Function: function (code: string) { unpacked = code; return () => ({}); } });
       runInContext(loader, sandbox, { filename: "trumanMapLoaderCheck.js" });
-      if (unpacked !== `${source}\nreturn globalThis.toonflowNodes.trumanMap;\n//# sourceURL=trumanMap.unpacked.js`) throw new Error("节点解包器还原的脚本与构建结果不一致");
+      if (unpacked !== `${source}\nreturn globalThis.openflowNodes.trumanMap;\n//# sourceURL=trumanMap.unpacked.js`) throw new Error("节点解包器还原的脚本与构建结果不一致");
       chunk.code = loader;
       this.info(`原始 ${raw.length} 字节，zstd ${compressed.length} 字节，解包器 ${Buffer.byteLength(loader, "utf8")} 字节`);
     },

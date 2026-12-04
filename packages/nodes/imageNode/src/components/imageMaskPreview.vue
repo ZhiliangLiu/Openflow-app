@@ -8,8 +8,8 @@
 <script setup lang="ts">
 import { onScopeDispose, ref, shallowRef, watch } from "vue";
 import { ElButton } from "element-plus";
-import { translate } from "@toonflow/i18n/vue";
-import { useNodeModel } from "@toonflow/nodes-scaffold/nodeModel";
+import { translate } from "@openflow/i18n/vue";
+import { useNodeModel } from "@openflow/nodes-scaffold/nodeModel";
 import { predictParts, renderParts, type PartsOptions } from "../imageParts";
 
 const props = defineProps<{ source?: HTMLImageElement; options: PartsOptions; src: string }>();

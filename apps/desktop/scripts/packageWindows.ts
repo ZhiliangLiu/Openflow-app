@@ -1,6 +1,6 @@
 import { $ } from "bun";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from "@toonflow/file";
-import { file, write } from "@toonflow/file/bun";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync } from "@openflow/file";
+import { file, write } from "@openflow/file/bun";
 import { dirname, join, resolve } from "node:path";
 import desktopConfig from "../../../electrobun.config";
 import signWindows from "./signWindows";
@@ -13,7 +13,7 @@ const projectDir = realpathSync(resolve(import.meta.dirname, "../../.."));
 process.chdir(projectDir);
 const nsisDir = resolve("build/desktop/nsis");
 const artifactDir = resolve(desktopConfig.build.artifactFolder);
-const installerName = `toonflow-${desktopConfig.app.version}${process.arch === "arm64" ? "-win-arm64" : ""}-Setup.exe`;
+const installerName = `openflow-${desktopConfig.app.version}${process.arch === "arm64" ? "-win-arm64" : ""}-Setup.exe`;
 const outputFile = join(artifactDir, installerName);
 const installerDir = resolve("apps/desktop/installer");
 const appIcon = resolve("packages/assets/logo.ico");

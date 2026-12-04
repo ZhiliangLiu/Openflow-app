@@ -2,7 +2,7 @@
   <el-dialog
     :key="requestId"
     :modelValue="visible"
-    title="退出 Toonflow"
+    title="退出 Openflow"
     width="min(420px, 92vw)"
     alignCenter
     appendToBody
@@ -61,12 +61,12 @@ function confirmQuit(event: Event) {
 }
 
 onMounted(() => {
-  window.addEventListener("toonflow:confirm-quit", confirmQuit);
+  window.addEventListener("openflow:confirm-quit", confirmQuit);
   hostWindow.__electrobunSendToHost?.({ type: "quitReady", ready: true });
 });
 
 onBeforeUnmount(() => {
-  window.removeEventListener("toonflow:confirm-quit", confirmQuit);
+  window.removeEventListener("openflow:confirm-quit", confirmQuit);
   cancel();
   hostWindow.__electrobunSendToHost?.({ type: "quitReady", ready: false });
 });

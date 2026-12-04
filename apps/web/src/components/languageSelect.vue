@@ -67,8 +67,8 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from "vue";
 import { IconCheck, IconChevronDown, IconDeviceDesktop, IconLanguage, IconWorld, IconX } from "@tabler/icons-vue";
-import { detectLocale, isRtlLocale, supportedLocales, type Locale } from "@toonflow/i18n";
-import { locale, translate } from "@toonflow/i18n/vue";
+import { detectLocale, isRtlLocale, supportedLocales, type Locale } from "@openflow/i18n";
+import { locale, translate } from "@openflow/i18n/vue";
 import { uiSettings, updateUiSettings } from "@/stores/settings";
 import languageFlags from "@/assets/languageFlags.svg?url";
 
@@ -79,8 +79,7 @@ const panel = ref<HTMLDivElement>();
 const triggerButton = ref<HTMLButtonElement>();
 const popoverPanel = ref<{ focusSelected: () => void }>();
 const flagIds: Record<Locale, string> = {
-  "zh-CN": "cn", "zh-TW": "cn", en: "us", ja: "jp", ru: "ru", vi: "vn", th: "th", ko: "kr", hi: "in",
-  id: "id", ms: "my", fil: "ph", bn: "bd", ur: "pk", ta: "in", te: "in", mr: "in", pa: "in", ar: "sa", fa: "ir", tr: "tr", pt: "br",
+  "zh-CN": "cn", en: "us",
 };
 const systemLanguageName = computed(() => supportedLocales.find(language => language.code === (uiSettings.value.language === "system" ? locale.value : detectLocale(navigator.languages)))?.name);
 const selectedName = computed(() => supportedLocales.find(language => language.code === locale.value)?.name);

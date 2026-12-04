@@ -1,8 +1,8 @@
 import { IconEar, IconMicrophone, IconScissors, IconSubtitles } from "@tabler/icons-vue";
-import { markMessages } from "@toonflow/i18n/vue";
-import { runMediaModelJob } from "@toonflow/node-shared/mediaModelJob";
-import type { MediaTool, MediaToolContext, ToolField } from "@toonflow/node-shared/mediaTools";
-import { isPcmMimeType, type PcmOptions } from "@toonflow/node-shared/pcmPreview";
+import { markMessages } from "@openflow/i18n/vue";
+import { runMediaModelJob } from "@openflow/node-shared/mediaModelJob";
+import type { MediaTool, MediaToolContext, ToolField } from "@openflow/node-shared/mediaTools";
+import { isPcmMimeType, type PcmOptions } from "@openflow/node-shared/pcmPreview";
 import { audioGroups } from "./audioEffects";
 
 const tracks = [

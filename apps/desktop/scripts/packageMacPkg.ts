@@ -1,8 +1,8 @@
-import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeAtomicSync } from "@toonflow/file";
-import { file, write } from "@toonflow/file/bun";
+import { chmodSync, copyFileSync, lstatSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, writeAtomicSync } from "@openflow/file";
+import { file, write } from "@openflow/file/bun";
 import { join, resolve } from "node:path";
 import desktopConfig from "../../../electrobun.config";
-import readMacPackageIdentity from "../src/update/macPackageIdentity";
+import readMacPackageIdentity from "./macPackageIdentity";
 
 if (process.platform !== "darwin" || !["x64", "arm64"].includes(process.arch)) {
   throw new Error("macOS 安装包需要在 Mac x64/arm64 环境构建。");
@@ -51,7 +51,7 @@ const stagingParent = resolve(projectDir, "build/desktop/pkg");
 mkdirSync(stagingParent, { recursive: true });
 const stagingDir = mkdtempSync(join(stagingParent, "payload"));
 const appName = `${desktopConfig.app.name.replace(/ /g, "")}.app`;
-const outputName = `toonflow-${version}-macos-${process.arch}.pkg`;
+const outputName = `openflow-${version}-macos-${process.arch}.pkg`;
 try {
   const tarPath = join(stagingDir, "app.tar");
   await write(tarPath, Bun.zstdDecompressSync(await file(join(artifactDir, archiveName)).arrayBuffer()));
@@ -76,7 +76,7 @@ try {
   if (appVersion.version !== version || appVersion.hash !== manifest.hash || appVersion.identifier !== manifest.identifier
     || appVersion.channel !== manifest.channel) throw new Error("macOS 应用与更新清单不一致。");
 
-  const externalRuntime = process.env.TOONFLOW_EXTERNAL_RUNTIME === "1";
+  const externalRuntime = process.env.OPENFLOW_EXTERNAL_RUNTIME === "1";
   if (externalRuntime) {
     const runtimeDir = join(projectDir, "build/desktop/runtime");
     copyFileSync(join(runtimeDir, "runtimeLauncher"), bunPath);
@@ -96,7 +96,7 @@ try {
   }
 
   const output = join(stagingDir, outputName);
-  const component = join(stagingDir, "toonflow.pkg");
+  const component = join(stagingDir, "openflow.pkg");
   if (externalRuntime) {
     const scriptsDir = join(stagingDir, "scripts");
     mkdirSync(scriptsDir);
@@ -108,11 +108,11 @@ try {
     writeAtomicSync(join(scriptsDir, "prepareRuntime"), `#!/bin/sh
 set -eu
 consoleUser=$(/usr/bin/stat -f '%Su' /dev/console)
-case "$consoleUser" in ''|root|loginwindow) echo '请登录 Mac 桌面后重新安装 Toonflow。' >&2; exit 1;; esac
+case "$consoleUser" in ''|root|loginwindow) echo '请登录 Mac 桌面后重新安装 Openflow。' >&2; exit 1;; esac
 consoleUid=$(/usr/bin/id -u "$consoleUser")
 /bin/launchctl print "gui/$consoleUid" >/dev/null
 scriptDirectory=$(CDPATH= cd -- "$(/usr/bin/dirname "$0")" && pwd -P)
-temporaryDirectory=$(/usr/bin/mktemp -d /private/tmp/toonflowRuntime.XXXXXXXX)
+temporaryDirectory=$(/usr/bin/mktemp -d /private/tmp/openflowRuntime.XXXXXXXX)
 trap '/bin/rm -rf "$temporaryDirectory"' EXIT
 trap 'exit 2' HUP INT TERM
 /bin/cp "$scriptDirectory/runtimeInstaller" "$temporaryDirectory/runtimeInstaller"
@@ -126,7 +126,7 @@ trap 'exit 2' HUP INT TERM
     await run(["/usr/bin/plutil", "-convert", "json", componentsPath]);
     const components = await file(componentsPath).json() as { RootRelativeBundlePath: string; BundleIsRelocatable?: boolean; BundlePreInstallScriptPath?: string; BundleInstallScriptTimeout?: number }[];
     const application = components.find(item => item.RootRelativeBundlePath === appName);
-    if (!application) throw new Error("PKG 组件清单缺少 Toonflow 应用。");
+    if (!application) throw new Error("PKG 组件清单缺少 Openflow 应用。");
     application.BundleIsRelocatable = false;
     application.BundlePreInstallScriptPath = "prepareRuntime";
     application.BundleInstallScriptTimeout = 3600;

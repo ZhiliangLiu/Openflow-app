@@ -1,5 +1,5 @@
 {
-  "name": "@toonflow/tool-ffmpeg",
+  "name": "@openflow/tool-ffmpeg",
   "version": "2.0.0",
   "private": true,
   "type": "module",
@@ -8,10 +8,10 @@
     "typecheck": "tsc"
   },
   "dependencies": {
-    "@toonflow/ffmpeg": "workspace:*",
+    "@openflow/ffmpeg": "workspace:*",
     "zod": "^4.6.2"
   },
   "devDependencies": {
-    "@toonflow/tools-scaffold": "workspace:*"
+    "@openflow/tools-scaffold": "workspace:*"
   }
 }

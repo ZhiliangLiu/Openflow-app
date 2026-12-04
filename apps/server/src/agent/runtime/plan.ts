@@ -1,18 +1,18 @@
 import { z } from "zod";
 import type { SessionManager, ToolDefinition } from "@earendil-works/pi-coding-agent";
-import type { QuestionContext } from "@toonflow/tools-scaffold/runtime";
+import type { QuestionContext } from "@openflow/tools-scaffold/runtime";
 import type { AgentPlan } from "@/agent/runtime/types";
 import { translateMessage } from "@/lib/i18n";
 
 export const planInstructions = "计划模式已开启。先了解用户的目标，可以读取资料、检查画布并提问。此阶段仅做探索和方案设计，不修改工作区、画布、素材或设置，不启动生成，也不委派这些操作。方案完整后单独调用 exit_plan_mode，用 Markdown 提交计划供用户评审。用户批准后才执行，要求继续规划时根据反馈修订。";
 
 export function readAgentPlan(history: SessionManager): AgentPlan {
-  const entry = history.getBranch().findLast(item => item.type === "custom" && item.customType === "toonflowPlanMode");
+  const entry = history.getBranch().findLast(item => item.type === "custom" && item.customType === "openflowPlanMode");
   return { active: entry?.type === "custom" && entry.data === true };
 }
 
 export function setAgentPlan(history: SessionManager, active: boolean): AgentPlan {
-  if (readAgentPlan(history).active !== active) history.appendCustomEntry("toonflowPlanMode", active);
+  if (readAgentPlan(history).active !== active) history.appendCustomEntry("openflowPlanMode", active);
   return { active };
 }
 

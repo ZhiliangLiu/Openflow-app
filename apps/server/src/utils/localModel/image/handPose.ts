@@ -1,4 +1,4 @@
-import { makeHandPosePixels } from "@toonflow/node-image/handPose";
+import { makeHandPosePixels } from "@openflow/node-image/handPose";
 import { runLocalModel } from "@/utils/localModel/inference";
 
 export async function createHandPose(image: { width: number; height: number; rgba: Uint8Array },

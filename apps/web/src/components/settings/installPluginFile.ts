@@ -10,11 +10,11 @@ export async function installPluginFile(type: "node" | "tool" | "skill" | "agent
         reader.readAsDataURL(file);
       }) }
     : { fileName: file.name, source: await file.text() };
-  const { data } = await axios.post(`/api/${type === "ext" ? "ext" : `${type}s`}/install`, { ...payload, force }, { headers: { "x-toonflow-workspace": "1" } });
+  const { data } = await axios.post(`/api/${type === "ext" ? "ext" : `${type}s`}/install`, { ...payload, force }, { headers: { "x-openflow-workspace": "1" } });
   if (data.code !== 200) throw new Error(data.message || "安装插件失败");
   const name = data.data?.name;
   if (typeof name !== "string" || !name.trim()) throw new Error("安装接口未返回有效的插件名称");
-  window.dispatchEvent(new CustomEvent("toonflow:plugin-installed", { detail: { type, name } }));
-  if (type === "ext") window.dispatchEvent(new CustomEvent("toonflow:ext-updated", { detail: { name } }));
+  window.dispatchEvent(new CustomEvent("openflow:plugin-installed", { detail: { type, name } }));
+  if (type === "ext") window.dispatchEvent(new CustomEvent("openflow:ext-updated", { detail: { name } }));
   return name;
 }

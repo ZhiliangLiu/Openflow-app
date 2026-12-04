@@ -62,8 +62,8 @@ import { inject, onBeforeUnmount, ref, watch } from "vue";
 import { useNode, useVueFlow } from "@vue-flow/core";
 import { ElButton, ElDropdown, ElDropdownMenu, ElDropdownItem, ElMessage, ElPopover, ElSlider } from "element-plus";
 import { IconPlayerPlay, IconPlayerPause, IconVolume, IconVolumeOff, IconPhotoScan, IconPlayerSkipBack, IconPlayerSkipForward, IconMaximize } from "@tabler/icons-vue";
-import { useNodeFiles } from "@toonflow/nodes-scaffold/workspaceFiles";
-import { useMediaPreview } from "@toonflow/node-shared/mediaPreview";
+import { useNodeFiles } from "@openflow/nodes-scaffold/workspaceFiles";
+import { useMediaPreview } from "@openflow/node-shared/mediaPreview";
 
 const { src, label = "节点视频", readOnly = false, audioGain, hoverPlaying = false, playRange } = defineProps<{ src: string; label?: string; readOnly?: boolean; audioGain?: number; hoverPlaying?: boolean; playRange?: { start: number; end: number } }>();
 const emit = defineEmits<{ loadedmetadata: [event: Event]; ready: [ready: boolean] }>();

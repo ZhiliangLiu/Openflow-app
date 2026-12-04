@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { ToolPlugin } from "@toonflow/tools-scaffold/runtime";
+import type { ToolPlugin } from "@openflow/tools-scaffold/runtime";
 
 const configSchema = z.object({
   allowRead: z.boolean().default(true),

@@ -79,15 +79,15 @@
 
 <script setup lang="ts">
 import { computed, nextTick, ref } from "vue";
-import mediaNodePreview from "@toonflow/node-shared/mediaNodePreview";
+import mediaNodePreview from "@openflow/node-shared/mediaNodePreview";
 import { IconVideo, IconUpload, IconFolder, IconTransfer, IconMusic, IconLayersSubtract, IconScissors, IconMovie, IconPhotoScan, IconPlayerSkipBack, IconPlayerSkipForward } from "@tabler/icons-vue";
 import { ElButton, ElMessage, ElProgress, ElDropdown, ElDropdownMenu, ElDropdownItem } from "element-plus";
-import { nodeSkeleton, nodeTools, useNode, z, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
+import { nodeSkeleton, nodeTools, useNode, z, type NodeHandle } from "@openflow/nodes-scaffold/runtime";
 import videoPlayer from "./components/videoPlayer.vue";
 import videoActions from "./components/videoActions.vue";
-import { getMediaMimeType } from "@toonflow/node-shared/mediaTypes";
-import { useMediaToolResult } from "@toonflow/node-shared/mediaTools";
-import mediaToolMenu from "@toonflow/node-shared/mediaToolMenu";
+import { getMediaMimeType } from "@openflow/node-shared/mediaTypes";
+import { useMediaToolResult } from "@openflow/node-shared/mediaTools";
+import mediaToolMenu from "@openflow/node-shared/mediaToolMenu";
 
 defineOptions({
   inheritAttrs: false,

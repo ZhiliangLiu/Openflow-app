@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { ToolDefinition, ToolPlugin } from "@toonflow/tools-scaffold/runtime";
+import type { ToolDefinition, ToolPlugin } from "@openflow/tools-scaffold/runtime";
 import { browserActionSchema, browserConfigSchema } from "./protocol";
 
 const actionParameters = browserActionSchema.options.map(schema => ({
@@ -52,7 +52,7 @@ const plugin: ToolPlugin = {
           throw new Error(`浏览器参数校验失败，未执行。仅传当前 action 的字段，修正后再调用，不要原样重试。${JSON.stringify({ parameters: actionSchema ?? parameters, issues: parsed.error.issues })}`);
         }
         const request = parsed.data;
-        if (!context.browser) throw new Error("当前宿主不支持浏览器工具，请升级 Toonflow 桌面客户端");
+        if (!context.browser) throw new Error("当前宿主不支持浏览器工具，请升级 Openflow 桌面客户端");
         const sessionId = executionContext.sessionManager?.getSessionId();
         if (!sessionId) throw new Error("浏览器工具需要在 Agent 对话中使用");
         return context.browser.execute(sessionId, request, config, signal, onUpdate);

@@ -107,9 +107,9 @@
 import { computed, nextTick, onMounted, ref, useId, watch } from "vue";
 import { ElMessageBox, type ButtonInstance } from "element-plus";
 import { IconDots } from "@tabler/icons-vue";
-import { locale, translate } from "@toonflow/i18n/vue";
-import { useNodeModelSelection } from "@toonflow/nodes-scaffold/nodeAi";
-import type { AgentAutomation, AgentAutomationCommand, AgentSchedule } from "@toonflow/server/agent/types";
+import { locale, translate } from "@openflow/i18n/vue";
+import { useNodeModelSelection } from "@openflow/nodes-scaffold/nodeAi";
+import type { AgentAutomation, AgentAutomationCommand, AgentSchedule } from "@openflow/server/agent/types";
 import { modelChoices } from "@/stores/settings";
 import modelPopover from "@/components/modelPopover.vue";
 import type { AgentAutomationEntry } from "./types";

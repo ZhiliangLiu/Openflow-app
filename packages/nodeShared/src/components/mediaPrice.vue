@@ -11,7 +11,7 @@
 import { computed, onScopeDispose, ref } from "vue";
 import { ElTooltip } from "element-plus";
 import { IconInfoCircle } from "@tabler/icons-vue";
-import { useNodeAi, type NodeMediaPriceRequest } from "@toonflow/nodes-scaffold/nodeAi";
+import { useNodeAi, type NodeMediaPriceRequest } from "@openflow/nodes-scaffold/nodeAi";
 import { useMediaPrice, type MediaQuote } from "../useMediaPrice";
 
 const props = defineProps<{

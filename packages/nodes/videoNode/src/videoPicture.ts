@@ -1,4 +1,4 @@
-import { markMessages } from "@toonflow/i18n/vue";
+import { markMessages } from "@openflow/i18n/vue";
 import videoRegionEditor from "./components/videoRegionEditor.vue";
 import videoColorEditor from "./components/videoColorEditor.vue";
 import videoChromaEditor from "./components/videoChromaEditor.vue";

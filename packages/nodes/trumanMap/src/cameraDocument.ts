@@ -1,5 +1,5 @@
-import { z } from "@toonflow/nodes-scaffold/runtime";
-import { markMessages } from "@toonflow/i18n/vue";
+import { z } from "@openflow/nodes-scaffold/runtime";
+import { markMessages } from "@openflow/i18n/vue";
 
 const coordinate = z.number().finite().min(-10000).max(10000);
 const vector = z.strictObject({ x: coordinate, y: coordinate, z: coordinate });

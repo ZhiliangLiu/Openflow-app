@@ -1,7 +1,7 @@
 import { t } from "@/lib/i18n";
 import { randomUUID } from "node:crypto";
 import type { Usage } from "@earendil-works/pi-ai";
-import { createTeamA2aClient, SendMessageRequest, GetTaskRequest, CancelTaskRequest, TaskState, Role, type Message, type Task, type Artifact } from "@toonflow/teams-scaffold/a2a";
+import { createTeamA2aClient, SendMessageRequest, GetTaskRequest, CancelTaskRequest, TaskState, Role, type Message, type Task, type Artifact } from "@openflow/teams-scaffold/a2a";
 import { emptyUsage, type SubAgentResult } from "@/agent/runtime/subAgent";
 import { getRemoteTeam } from "@/utils/teams";
 

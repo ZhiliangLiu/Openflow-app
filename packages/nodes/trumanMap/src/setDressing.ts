@@ -1,4 +1,4 @@
-import { z } from "@toonflow/nodes-scaffold/runtime";
+import { z } from "@openflow/nodes-scaffold/runtime";
 import { Box3, Vector3 } from "three";
 import { resolveAssetModel } from "./assetModelResolver";
 import { createSceneBrushPath } from "./aiPlacement";

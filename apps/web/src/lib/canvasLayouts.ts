@@ -1,4 +1,4 @@
-import { markMessages } from "@toonflow/i18n";
+import { markMessages } from "@openflow/i18n";
 
 export const canvasLayouts = markMessages({
   default: {

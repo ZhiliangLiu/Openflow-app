@@ -25,7 +25,7 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
 import { ElButton, ElRadioButton, ElRadioGroup } from "element-plus";
-import { translate } from "@toonflow/i18n/vue";
+import { translate } from "@openflow/i18n/vue";
 
 const props = defineProps<{ src: string; values: Record<string, string | number> }>();
 const emit = defineEmits<{ updateValues: [values: Record<string, string | number>]; ready: [value: boolean] }>();

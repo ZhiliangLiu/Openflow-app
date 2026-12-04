@@ -22,8 +22,8 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { ElDialog } from "element-plus";
-import { useNodeFiles, type NodeMediaValue } from "@toonflow/nodes-scaffold/runtime";
-import { useMediaPreview } from "@toonflow/node-shared/mediaPreview";
+import { useNodeFiles, type NodeMediaValue } from "@openflow/nodes-scaffold/runtime";
+import { useMediaPreview } from "@openflow/node-shared/mediaPreview";
 
 const props = defineProps<{ original: NodeMediaValue; result: string }>();
 const emit = defineEmits<{ close: [] }>();

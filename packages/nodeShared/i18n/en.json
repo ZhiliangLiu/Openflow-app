@@ -28,7 +28,6 @@
   "分辨率": "Resolution",
   "工作区已变化，无法取消此节点任务": "The workspace has changed; this node task cannot be cancelled",
   "关闭": "Close",
-  "官方": "Official",
   "画布节点已变化，请重新转文本": "The canvas node has changed. Please convert to text again",
   "画布尚未就绪，无法保存生成任务": "The canvas is not ready; the generation task cannot be saved",
   "画布已关闭，生成结果将在重新打开后恢复": "The canvas was closed; generation results will be restored when it is reopened",

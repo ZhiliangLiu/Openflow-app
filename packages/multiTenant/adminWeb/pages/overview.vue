@@ -16,7 +16,7 @@
 
     <section class="accessSection" aria-labelledby="overviewAccessTitle">
       <h2 id="overviewAccessTitle">{{ translate("创作入口") }}</h2>
-      <p class="sectionDescription">{{ translate("通过此地址登录或注册 Toonflow。") }}</p>
+      <p class="sectionDescription">{{ translate("通过此地址登录或注册 Openflow。") }}</p>
       <code v-if="creationUrl" class="creationUrl" dir="ltr">{{ creationUrl }}</code>
     </section>
 
@@ -37,7 +37,7 @@
 </template>
 
 <script setup lang="ts">
-import { translate } from "@toonflow/i18n/vue";
+import { translate } from "@openflow/i18n/vue";
 import { ElTag } from "element-plus";
 import { RouterLink } from "vue-router";
 import "element-plus/es/components/tag/style/css";

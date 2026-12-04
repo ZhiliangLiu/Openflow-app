@@ -25,8 +25,8 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref, shallowRef, useId, watch } from "vue";
 import { ElButton, ElRadioButton, ElRadioGroup, ElSlider } from "element-plus";
-import { useNodeModel } from "@toonflow/nodes-scaffold/nodeModel";
-import type { MediaTool } from "@toonflow/node-shared/mediaTools";
+import { useNodeModel } from "@openflow/nodes-scaffold/nodeModel";
+import type { MediaTool } from "@openflow/node-shared/mediaTools";
 import videoPlayer from "./videoPlayer.vue";
 import { createSubjectMasker, createSubjectRenderer, getSubjectFrameSize, type SubjectOptions } from "../videoSubject";
 

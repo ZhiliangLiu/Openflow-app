@@ -3,8 +3,8 @@
     <template v-if="loading || !authenticated">
       <header class="authHeader">
         <div class="brand">
-          <img class="brandLogo" :src="logoUrl" alt="Toonflow" />
-          <span class="brandName">Toonflow</span>
+          <img class="brandLogo" :src="logoUrl" alt="Openflow" />
+          <span class="brandName">Openflow</span>
           <span class="brandContext">{{ translate("超管后台") }}</span>
         </div>
       </header>
@@ -34,8 +34,8 @@
       <aside id="adminSidebar" class="sidebar" :aria-label="translate('超管后台')">
         <div class="sidebarHeader">
           <div class="sidebarBrand">
-            <img class="sidebarLogo" :src="logoUrl" alt="Toonflow" />
-            <span class="brandName">Toonflow</span>
+            <img class="sidebarLogo" :src="logoUrl" alt="Openflow" />
+            <span class="brandName">Openflow</span>
           </div>
           <button class="sidebarToggle" type="button" :aria-label="sidebarCollapsed ? translate('展开侧栏') : translate('收起侧栏')" :title="sidebarCollapsed ? translate('展开侧栏') : translate('收起侧栏')" :aria-expanded="!sidebarCollapsed" aria-controls="adminSidebar" @click="sidebarCollapsed = !sidebarCollapsed">
             <icon-layout-sidebar-left-expand v-if="sidebarCollapsed" :size="18" aria-hidden="true" />
@@ -108,7 +108,7 @@
 </template>
 
 <script setup lang="ts">
-import { translate } from "@toonflow/i18n/vue";
+import { translate } from "@openflow/i18n/vue";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { RouterLink, RouterView, useRoute } from "vue-router";
 import { IconAdjustments, IconCoins, IconExternalLink, IconLayoutDashboard, IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconPlugConnected, IconRoute, IconSettings, IconUsersGroup, IconUserShield } from "@tabler/icons-vue";

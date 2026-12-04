@@ -1,4 +1,4 @@
-import { readdir } from "@toonflow/file";
+import { readdir } from "@openflow/file";
 import { Router } from "express";
 import u from "@/utils";
 import { success } from "@/lib/responseFormat";
@@ -18,7 +18,6 @@ export default Router().get("/", async (req, res) => {
           loadError: translateMessage(error instanceof Error ? error.message : "文件扩展无法读取") };
       });
       return metadata && { loadError: "", ...metadata, canManage, canConfigure: canManage, config: canManage ? u.extPlugins.getExtConfig(metadata) : {},
-        marketIdentifiers: u.pluginInstall.getMarketIdentifiers("ext", name),
         builtin: req.app.locals.builtinPlugins.ext.has(name),
         enabled: !files.some(entry => entry.name === `${name}.disabled`), url: `/api/ext/read?name=${name}` };
     }));

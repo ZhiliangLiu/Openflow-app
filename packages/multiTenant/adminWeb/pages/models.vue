@@ -59,7 +59,7 @@
           <section class="forwardFields" :aria-label="translate('平台转发目标')">
             <div class="formGrid">
               <el-form-item :label="translate('目标来源')" for="modelRouteTarget" required>
-                <el-select id="modelRouteTarget" v-model="form.target" @change="sourceChanged"><el-option value="backend" :label="translate('第三方模型')" /><el-option value="toonflowCloud" :label="translate('Toonflow 云端')" /></el-select>
+                <el-select id="modelRouteTarget" v-model="form.target" @change="sourceChanged"><el-option value="backend" :label="translate('第三方模型')" /></el-select>
               </el-form-item>
               <el-form-item :label="translate('目标供应商')" for="modelRouteProvider" required>
                 <el-select id="modelRouteProvider" v-model="form.providerId" filterable :noDataText="translate('当前没有可用的供应商')" @change="providerChanged">
@@ -76,7 +76,7 @@
             </div>
             <el-alert v-if="availableError" class="formNotice" :title="availableError" type="warning" :closable="false" showIcon />
             <el-alert v-else-if="form.upstreamModelId && !selectedUpstream" class="formNotice" :title="translate('所选模型已不可用，请重新选择。')" type="warning" :closable="false" showIcon />
-            <el-alert v-else-if="!scopedModels.length" class="formNotice" :title="translate('当前没有可用模型，请先配置供应商或同步云端模型。')" type="info" :closable="false" showIcon />
+            <el-alert v-else-if="!scopedModels.length" class="formNotice" :title="translate('当前没有可用模型，请先配置供应商。')" type="info" :closable="false" showIcon />
           </section>
           <section v-if="!editingId" class="formSection" :aria-label="translate('初始价格')">
             <h3>{{ translate("初始价格") }}</h3>
@@ -93,8 +93,8 @@
 <script setup lang="ts">
 import { computed, h, onBeforeUnmount, onMounted, ref } from "vue";
 import { RouterLink } from "vue-router";
-import { translate } from "@toonflow/i18n/vue";
-import { getPublicModelId, modelRouteSchema, modelRoutesSchema, type ModelPrice, type ModelRoute, type ModelRoutingSnapshot } from "@toonflow/multi-tenant-models/config";
+import { translate } from "@openflow/i18n/vue";
+import { getPublicModelId, modelRouteSchema, modelRoutesSchema, type ModelPrice, type ModelRoute, type ModelRoutingSnapshot } from "@openflow/multi-tenant-models/config";
 import { IconArrowRight } from "@tabler/icons-vue";
 import { ElAlert, ElButton, ElDialog, ElForm, ElFormItem, ElInput, ElMessage, ElMessageBox, ElOption, ElSelect, ElSwitch, ElTable, ElTableColumn, ElTag, vLoading } from "element-plus";
 import priceEditor from "./components/priceEditor.vue";
@@ -148,7 +148,7 @@ function blankPrice(type: ModelRoute["type"]): ModelPrice {
   return type === "text" ? { mode: "perMillionTokens", currency: "CNY", input: "", output: "", cacheRead: "", cacheWrite: "" } : { mode: "perRequest", currency: "CNY", amount: "" };
 }
 function typeLabel(type: ModelRoute["type"]) { return translate({ text: "文本", image: "图片", video: "视频", audio: "音频" }[type]); }
-function targetLabel(target: ModelRoute["target"]) { return translate(target === "backend" ? "第三方模型" : "Toonflow 云端"); }
+function targetLabel(_target: ModelRoute["target"]) { return translate("第三方模型"); }
 function providerLabel(route: ModelRoute) { return availableModels.value.find(item => item.target === route.target && item.providerId === route.providerId && item.type === route.type)?.providerLabel ?? route.providerId; }
 function applySnapshot(snapshot: ModelRoutingSnapshot) { routes.value = modelRoutesSchema.parse(snapshot.routes); revision.value = snapshot.revision; loaded.value = true; }
 function showError(cause: unknown, fallback: string, inForm = false) {

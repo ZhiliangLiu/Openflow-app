@@ -1,6 +1,6 @@
 import type { Request } from "express";
-import type { ModelProvider, ModelRoute } from "@toonflow/multi-tenant-models/config";
-import type { BillingCredit } from "@toonflow/multi-tenant-billing/config";
+import type { ModelProvider, ModelRoute } from "@openflow/multi-tenant-models/config";
+import type { BillingCredit } from "@openflow/multi-tenant-billing/config";
 import { authorize } from "./index";
 import { requestIdentity } from "./runtime";
 import { modelGateway } from "./gateway";
@@ -19,11 +19,6 @@ export async function getAvailableModels(req: Request) {
 export async function saveModelRouting(req: Request, input: ModelRoute[], expectedRevision: number) {
   await authorize(req);
   return modelGateway.save(input, expectedRevision);
-}
-
-export async function configureModelCloud(req: Request, token: string | undefined, expectedRevision: number, signal: AbortSignal) {
-  await authorize(req);
-  return modelGateway.configureCloud(token, expectedRevision, signal);
 }
 
 export async function getModelProviders(req: Request) {
@@ -59,7 +54,7 @@ export async function releaseUserReservation(req: Request, userId: string, reque
 export async function readOwnBalance(req: Request) {
   assertAppRequest(req);
   const user = requestIdentity(req);
-  if (!user) throw Object.assign(new Error("请先登录 Toonflow"), { status: 401 });
+  if (!user) throw Object.assign(new Error("请先登录 Openflow"), { status: 401 });
   if (user.role !== "user") return { wallets: [], transactions: [] };
   return modelGateway.readBalance(user.id);
 }

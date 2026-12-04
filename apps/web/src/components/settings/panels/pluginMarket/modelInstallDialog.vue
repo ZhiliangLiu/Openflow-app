@@ -45,8 +45,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, shallowRef } from "vue";
 import { IconDownload, IconRefresh, IconUpload } from "@tabler/icons-vue";
-import { translate } from "@toonflow/i18n/vue";
-import type { LocalModelItem } from "@toonflow/server/localModels";
+import { translate } from "@openflow/i18n/vue";
+import type { LocalModelItem } from "@openflow/server/localModels";
 import { formatModelSize, getModelSource, installModelAsset, installPhaseLabel, modelTitle, useModelCatalog } from "./modelInstallation";
 import modelInstallProgress from "./modelInstallProgress.vue";
 

@@ -1,10 +1,10 @@
 import { createHash } from "node:crypto";
 import { dirname, join, relative } from "node:path";
-import { lstat, mkdir, readFile, realpath, writeAtomic } from "@toonflow/file";
-import type { ProviderTaskData } from "@toonflow/providers";
-import type { GeneratedMedia, MediaGenerationRequest } from "@toonflow/tools-scaffold/runtime";
-import type { AuthIdentity } from "@toonflow/multi-tenant-auth";
-import type { ModelOutcome } from "@toonflow/multi-tenant-gateway/types";
+import { lstat, mkdir, readFile, realpath, writeAtomic } from "@openflow/file";
+import type { ProviderTaskData } from "@openflow/providers";
+import type { GeneratedMedia, MediaGenerationRequest } from "@openflow/tools-scaffold/runtime";
+import type { AuthIdentity } from "@openflow/multi-tenant-auth";
+import type { ModelOutcome } from "@openflow/multi-tenant-gateway/types";
 import { audioGenerationSchema, imageGenerationSchema, videoGenerationSchema } from "@/utils/media/schemas";
 import { z } from "zod";
 import { error, errorFromCause, success } from "@/lib/responseFormat";
@@ -87,7 +87,7 @@ let activeCount = 0;
 
 function invalid(message: string, status = 400): never { throw Object.assign(new Error(message), { status }); }
 function requireOwner(owner?: AuthIdentity | null) {
-  if (modelGateway.enabled() && !owner) invalid("请先登录 Toonflow", 401);
+  if (modelGateway.enabled() && !owner) invalid("请先登录 Openflow", 401);
 }
 function assertOwner(task: MediaTask, owner?: AuthIdentity | null) {
   if (owner?.role === "admin") return;

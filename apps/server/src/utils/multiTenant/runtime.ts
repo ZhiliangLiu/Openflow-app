@@ -3,12 +3,11 @@ import type { Application, Request, Response, NextFunction } from "express";
 import type { Server } from "node:http";
 import type { Socket } from "node:net";
 import { posix } from "node:path";
-import type { AuthIdentity } from "@toonflow/multi-tenant-auth";
+import type { AuthIdentity } from "@openflow/multi-tenant-auth";
 import { authenticateHost, authenticateWeb } from "./index";
 import { creationPort, isEnabled } from "./mode";
 import { errorFromCause } from "@/lib/responseFormat";
 import { getAppOrigin } from "@/utils/mcp/control";
-import { stopMobileLinkRuntime } from "@/utils/mobileLink";
 import { runWithIdentity } from "./context";
 
 type Runtime = { started: boolean; server?: Server; sockets: Set<Socket>; queue: Promise<void>; onEnabledChange?: (enabled: boolean) => void };
@@ -17,9 +16,7 @@ const userRoutes = new Set(["register", "login", "session", "logout", "host"].ma
 const controlRoutes = new Set(["status", "setup", "login", "logout", "state", "enabled", "registration", "hostsession"].map(name => `/api/multitenant/${name}`));
 const userReadRoutes = new Set(["/api/ai/models", "/api/ai/media/models", "/api/multitenant/user/balance", "/api/nodes/get", "/api/nodes/files", "/api/ext/list", "/api/ext/read", "/api/tools/get"]);
 const modelWriteRoutes = new Set(["/api/ai/generate", "/api/ai/media/price", "/api/ai/media/generate", "/api/ai/media/tasks/status", "/api/ai/media/tasks/cancel"]);
-const communityReads = new Set(["getAdvertisements", "getExploreProjects", "getExploreProject", "getExploreProcess", "getExploreDownload", "getSponsorList"]
-  .map(name => `/api/channel/community/${name.toLowerCase()}`));
-const platformPrefixes = ["/api/providers", "/api/plugins", "/api/localmodels", "/api/mcp/servers", "/api/channel/account", "/api/channel/model", "/api/channel/provider", "/api/channel/subaccounts", "/api/channel/user", "/api/channel/wallet", "/api/channel/plugin"];
+const platformPrefixes = ["/api/providers", "/api/plugins", "/api/localmodels", "/api/mcp/servers"];
 const platformControlRoutes = new Set(["nodes", "tools", "ext", "agents"].flatMap(kind =>
   ["install", "save", "setenabled", "uninstall", "connect"].map(action => `/api/${kind}/${action}`))
   .concat(["/api/agents/a2a/get", "/api/agents/a2a/save"]));
@@ -98,7 +95,6 @@ export async function startMultiTenantRuntime(app: Application, onEnabledChange?
   await serial(value, async () => {
     if (!isEnabled()) return;
     await openListener(app, value);
-    stopMobileLinkRuntime(app);
   });
 }
 
@@ -118,7 +114,6 @@ export async function changeMultiTenantEnabled(app: Application, enabled: boolea
     if (enabled) await openListener(app, value);
     try { commit(); }
     catch (cause) { if (!wasListening) await closeListener(value); throw cause; }
-    if (enabled) stopMobileLinkRuntime(app);
     if (!enabled) await closeListener(value);
     if (previous === enabled) return;
     let notified = false;
@@ -158,12 +153,12 @@ export async function multiTenantAccess(req: Request, res: Response, next: NextF
   if (!publicWeb && !desktopRoute) throw Object.assign(new Error("请通过端口 10888 访问创作功能"), { status: 403 });
   const platformRoute = platformPrefixes.some(prefix => path === prefix || path.startsWith(`${prefix}/`))
     || platformControlRoutes.has(path) || path === "/api/ai/media/balance" || path === "/api/ai/media/balanceevents";
-  if (publicWeb && (managementRoute || desktopRoute || platformRoute || path === "/api/mobilelink" || path.startsWith("/api/mobilelink/"))) {
+  if (publicWeb && (managementRoute || desktopRoute || platformRoute)) {
     throw Object.assign(new Error("创作入口不能访问主机管理接口"), { status: 403 });
   }
   const user: AuthIdentity | null = !publicWeb && authenticateHost(req)
     ? { id: "admin", userName: "", role: "admin" } : await authenticateWeb(req);
-  if (!user) throw Object.assign(new Error("请先登录 Toonflow"), { status: 401 });
+  if (!user) throw Object.assign(new Error("请先登录 Openflow"), { status: 401 });
   res.locals.multiTenantUser = user;
   if (!["GET", "HEAD", "OPTIONS"].includes(req.method)) getAppOrigin(req);
   if (user.role === "admin") return runWithIdentity(user, next);
@@ -172,6 +167,6 @@ export async function multiTenantAccess(req: Request, res: Response, next: NextF
   const pluginServiceRoute = req.method === "POST" && ["/api/pluginserver/connect", "/api/pluginserver/message"].includes(path)
     || req.method === "GET" && path === "/api/pluginserver/events";
   if (fileRoute || settingsRoute || pluginServiceRoute || req.method === "GET" && userReadRoutes.has(path)
-    || req.method === "POST" && modelWriteRoutes.has(path) || communityReads.has(path) && ["GET", "POST"].includes(req.method)) return runWithIdentity(user, next);
+    || req.method === "POST" && modelWriteRoutes.has(path)) return runWithIdentity(user, next);
   throw Object.assign(new Error("当前账号尚未开放此功能"), { status: 403 });
 }

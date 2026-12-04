@@ -25,8 +25,8 @@
 <script setup lang="ts">
 import { computed, useId } from "vue";
 import { ElInputNumber } from "element-plus";
-import { t, translate } from "@toonflow/i18n/vue";
-import type { MediaTool } from "@toonflow/node-shared/mediaTools";
+import { t, translate } from "@openflow/i18n/vue";
+import type { MediaTool } from "@openflow/node-shared/mediaTools";
 import { getSequenceFrame } from "../imageSequenceTools";
 
 const props = defineProps<{ tool: MediaTool; values: Record<string, string | number>; sourceRatio?: number }>();

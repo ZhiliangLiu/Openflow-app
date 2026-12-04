@@ -8,7 +8,7 @@ export type ProviderBalance = Awaited<ReturnType<NonNullable<Provider["getBalanc
 export type ProviderTools = ProviderContext["tool"];
 export type ProviderTaskData = Parameters<NonNullable<ProviderContext["saveTaskData"]>>[0];
 export type AudioConvertOptions = Parameters<ProviderTools["audio"]["convert"]>[1];
-export type { FfmpegFactory, FfmpegCommand } from "@toonflow/ffmpeg/types";
+export type { FfmpegFactory, FfmpegCommand } from "@openflow/ffmpeg/types";
 
 export const aspectRatioPattern = /^[1-9]\d{0,3}:[1-9]\d{0,3}$/;
 const defaultVideoRatios = ["16:9", "9:16", "1:1", "4:3", "3:4"];

@@ -1,6 +1,6 @@
 import { dirname, join } from "node:path";
-import { lstat, mkdir, readFile, writeAtomic } from "@toonflow/file";
-import { localModelDefinitionSchema, localModelDefinitionsSchema, localModelId, localModelKeySchema, localModelOwnerSchema, type LocalModelDefinition, type LocalModelOwner } from "@toonflow/plugin-server/localModels";
+import { lstat, mkdir, readFile, writeAtomic } from "@openflow/file";
+import { localModelDefinitionSchema, localModelDefinitionsSchema, localModelId, localModelKeySchema, localModelOwnerSchema, type LocalModelDefinition, type LocalModelOwner } from "@openflow/plugin-server/localModels";
 import { z } from "zod";
 import conf from "@/utils/conf";
 import { getPluginModelOwner } from "@/utils/localModel/pluginCatalog";

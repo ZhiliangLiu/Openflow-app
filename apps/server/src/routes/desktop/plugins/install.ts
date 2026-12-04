@@ -9,5 +9,5 @@ export default Router().post("/", validateFields({
   url: z.string().url().max(4096),
   allowTerminal: z.boolean().optional(),
 }), async (req, res) => {
-  res.json(success(await u.pluginInstall.installRemotePlugin(req.body.type, req.body.url, undefined, false, undefined, undefined, undefined, req.body.allowTerminal === true), "插件已安装"));
+  res.json(success(await u.pluginInstall.installRemotePlugin(req.body.type, req.body.url, undefined, false, undefined, undefined, req.body.allowTerminal === true), "插件已安装"));
 });

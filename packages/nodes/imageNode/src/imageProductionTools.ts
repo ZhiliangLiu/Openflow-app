@@ -1,6 +1,6 @@
 import { IconBrush, IconGridDots, IconHandStop, IconLayersSubtract, IconMountain, IconWand } from "@tabler/icons-vue";
-import { runMediaModelJob } from "@toonflow/node-shared/mediaModelJob";
-import type { MediaTool, MediaToolContext } from "@toonflow/node-shared/mediaTools";
+import { runMediaModelJob } from "@openflow/node-shared/mediaModelJob";
+import type { MediaTool, MediaToolContext } from "@openflow/node-shared/mediaTools";
 import { readImageBitmap } from "./imageCanvas";
 import { imageTypes } from "./imageSequenceTools";
 import { texturePixels } from "./texturePixels";

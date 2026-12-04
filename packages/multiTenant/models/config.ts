@@ -23,7 +23,7 @@ export const modelRouteSchema = z.strictObject({
   label: z.string().trim().min(1).max(128),
   type: z.enum(["text", "image", "video", "audio"]),
   enabled: z.boolean(),
-  target: z.enum(["backend", "toonflowCloud"]),
+  target: z.enum(["backend"]),
   providerId: z.string().trim().min(1).max(96),
   upstreamModelId: z.string().trim().min(1).max(256),
   salePrice: modelPriceSchema,
@@ -47,7 +47,7 @@ export const modelRoutesSchema = z.array(modelRouteSchema).max(500)
 export const modelRoutingRevisionSchema = z.number().int().min(0).max(2147483646);
 export type ModelPrice = z.infer<typeof modelPriceSchema>;
 export type ModelRoute = z.infer<typeof modelRouteSchema>;
-export type ModelRoutingSnapshot = { routes: ModelRoute[]; revision: number; cloudConfigured: boolean };
+export type ModelRoutingSnapshot = { routes: ModelRoute[]; revision: number };
 
 export function getPublicModelId(route: Pick<ModelRoute, "id" | "publicId">) {
   return route.publicId ?? route.id;
@@ -71,4 +71,4 @@ export type ManagedModelProvider = ModelProvider & {
   icon?: string;
   readme?: string;
 };
-export type ProviderConfigurationSnapshot = { providers: ManagedModelProvider[]; revision: number; cloudConfigured: boolean };
+export type ProviderConfigurationSnapshot = { providers: ManagedModelProvider[]; revision: number };

@@ -1,4 +1,4 @@
-import { packLocalTensor, unpackLocalTensor, type LocalModelClient } from "@toonflow/plugin-server/localModelClient";
+import { packLocalTensor, unpackLocalTensor, type LocalModelClient } from "@openflow/plugin-server/localModelClient";
 
 type SubjectAspect = "portrait" | "square" | "fourFive";
 export type SubjectOptions = { operation: "reframe"; aspect: SubjectAspect; smooth: number } | { operation: "blurBackground"; radius: number };

@@ -1,5 +1,7 @@
 # 当前 API Router 图谱
 
+> 历史快照：2026-11-05。`channel`、`mobileLink`、`updateServer` 与设备互联已从当前源码移除，文中相关图示、入口和统计仅作历史参考。
+
 根据 2026-11-05 当前工作区源码整理。描述实际代码分支，不把规划当作已经实现的能力。本次只生成文档，没有启动服务、调用模型或修改业务代码。
 
 若要判断“哪些功能真正接入多租户、哪些仍走旧链路”，请先看 [多租户功能接入清单](multiTenantCoverage.md)。本页只描述连接和调用走向，不能用 URL 前缀判断功能是否已完成租户化。
@@ -23,8 +25,8 @@
 ```mermaid
 flowchart TB
   desktop["桌面主窗口：原创作 Web"] --> local["127.0.0.1：随机端口<br/>桌面 gateway"]
-  browser["浏览器：原创作 Web"] --> server["独立 server：默认 3000<br/>可由 TOONFLOW_SERVER_PORT 配置"]
-  device["已配对设备／另一台 Toonflow"] --> remote["设备端 remoteConnection 代理"]
+  browser["浏览器：原创作 Web"] --> server["独立 server：默认 3000<br/>可由 OPENFLOW_SERVER_PORT 配置"]
+  device["已配对设备／另一台 Openflow"] --> remote["设备端 remoteConnection 代理"]
   remote --> mobile["目标主机 mobileLink<br/>默认 43123，设备 Token"]
   local --> app["目标实例唯一的 Bun / Express app<br/>createApp 只创建一次"]
   server --> app
@@ -33,14 +35,14 @@ flowchart TB
   api --> models["原模型执行入口<br/>文本 SDK／媒体供应商 .ts"]
   api --> channel["channel 业务渠道<br/>账号／钱包／市场／社区／供应商来源"]
   api --> files["设置／项目／素材／任务／插件等工具"]
-  models --> upstream["第三方模型 API 或 Toonflow 云<br/>使用原配置的供应商凭据"]
-  channel --> cloud["Toonflow 云业务接口"]
+  models --> upstream["第三方模型 API 或 Openflow 云<br/>使用原配置的供应商凭据"]
+  channel --> cloud["Openflow 云业务接口"]
   files --> disk["settings.json、工作区、data 目录"]
 ```
 
 - 此时 `multiTenantAccess` 直接放行到旧业务链；各接口原有校验仍存在，不能理解为所有 API 无鉴权。
 - 四类模型已通过 Bun API 请求上游，浏览器不会因关闭多租户就直接调用付费模型。
-- 文本供应商来自 `settings.customProviders / toonflowProvider`；媒体复用 `data/providers/*.ts` 与 `mediaProviderConfigs`。没有多租户 SQL 钱包扣费，第三方／云端自己的收费照常存在。
+- 文本供应商来自 `settings.customProviders / openflowProvider`；媒体复用 `data/providers/*.ts` 与 `mediaProviderConfigs`。没有多租户 SQL 钱包扣费，第三方／云端自己的收费照常存在。
 - 设备互联共享目标后端的既有能力和获准目录，不等同于用户／租户隔离。连接目标实例时，处理业务的是目标 app。
 - 开发环境的 Vite `/api`、`/mcp`、`/a2a` 代理指向默认 `3000`，也不另实现业务后端。
 
@@ -64,7 +66,7 @@ flowchart TB
   creation --> gateway["统一 modelGateway<br/>目录、别名路由、报价、预占、结算"]
   sql -.->|"读取有效配置"| gateway
   gateway --> thirdParty["平台供应商 → 第三方模型"]
-  gateway --> cloud["平台专用云凭据 → Toonflow 云模型"]
+  gateway --> cloud["平台专用云凭据 → Openflow 云模型"]
   gateway --> sql
   creation --> workspace["统一工作区授权／文件入口<br/>主机旧项目；普通账号独立目录"]
 ```
@@ -80,7 +82,7 @@ flowchart TB
   entry -->|"是，未登录"| login["userWeb 登录／注册"]
   entry -->|"是，已登录"| creation["原 creation App"]
   login --> auth["POST user/login 或 user/register<br/>注册受 registrationEnabled 控制"]
-  auth --> session["SQL 创作会话<br/>toonflowWebSession Cookie"]
+  auth --> session["SQL 创作会话<br/>openflowWebSession Cookie"]
   session --> creation
   native["本次桌面进程的原生 secret"] --> controlProof["控制口 POST /api/multiTenant/hostSession<br/>换主机管理 Cookie"]
   controlProof --> admin
@@ -138,7 +140,7 @@ flowchart TB
 | `ai` | 9 | 文本／媒体目录、生成、媒体报价、余额与任务 → AI／媒体工具 → 多租户时统一 gateway |
 | `assets` | 6 | 全局素材读写与预览 → 素材目录；普通账号未开放 |
 | `browser` | 2 | 浏览器工具状态与控制 → 服务端浏览器运行时 |
-| `channel` | 37 | 账号、社区、模型、供应商、插件、子账号、用户与钱包 → getChannel → Toonflow 云业务 |
+| `channel` | 37 | 账号、社区、模型、供应商、插件、子账号、用户与钱包 → getChannel → Openflow 云业务 |
 | `desktop` | 16 | 窗口、目录选择、更新等 → 桌面宿主能力与原生请求校验 |
 | `ext` | 6 | 扩展插件列表、内容、安装与控制 → 扩展目录与插件工具 |
 | `ffmpeg` | 6 | 媒体处理 → 共享 FFmpeg 能力与工作区文件 |
@@ -153,7 +155,7 @@ flowchart TB
 | `singleAgent` | 5 | 单 Agent 会话与流 → 同一 Agent runtime／模型执行能力 |
 | `skills` | 10 | 技能内容、安装与控制 → 技能目录与工具 |
 | `tools` | 7 | 工具插件与执行 → 工具运行时；模型工具继续进入统一模型／媒体链 |
-| `workspaces` | 14 | 项目目录、文件、预览等 → resolveWorkspace → 文件边界 → @toonflow/file |
+| `workspaces` | 14 | 项目目录、文件、预览等 → resolveWorkspace → 文件边界 → @openflow/file |
 
 另外有手工协议 `/mcp`、`/a2a/:name`，桌面／移动端壳层 `/api/connection/*`，移动端本地能力与独立 updateServer；它们不计入上述 216 个，详见清单附录。当前移动壳未调用 `startMultiTenantRuntime`，不能将它画成已支持晋升多租户主机。
 
@@ -195,11 +197,11 @@ flowchart TB
   snapshot --> reserve["统一 reserve / reserveSnapshot<br/>普通账号 SQL 预占；超管免内部钱包"]
   reserve --> execute{"按已冻结来源执行"}
   execute -->|"target=backend"| backend["平台第三方配置<br/>复用文本 SDK／媒体 .ts VM"]
-  execute -->|"target=toonflowCloud"| cloud["平台专用云配置<br/>复用文本 SDK／云媒体供应商"]
+  execute -->|"target=openflowCloud"| cloud["平台专用云配置<br/>复用文本 SDK／云媒体供应商"]
   backend --> provider["实际第三方模型服务"]
-  cloud --> toonflow["实际 Toonflow 云模型服务"]
+  cloud --> openflow["实际 Openflow 云模型服务"]
   provider --> outcome["可信用量、提交与交付证据<br/>统一 ModelOutcome"]
-  toonflow --> outcome
+  openflow --> outcome
   outcome --> finalize["gateway.finalize"]
   finalize --> settled["可信用量 → settled<br/>结算并归还预占差额"]
   finalize --> released["明确可释放且无交付 → released"]

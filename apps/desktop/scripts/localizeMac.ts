@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "@toonflow/file";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "@openflow/file";
 import { join } from "node:path";
 
 if (process.env.ELECTROBUN_OS === "macos") {

@@ -35,7 +35,7 @@ internal static class saveFileDialog
         string selected = dialog.ShowDialog(owner) == DialogResult.OK ? dialog.FileName : "";
         // Shell 扩展可能向 stdout 写日志；用独立的 ASCII 记录传递路径，空记录表示取消。
         using (var output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)))
-          output.Write("\ntoonflowSaveFile:" + Convert.ToBase64String(Encoding.UTF8.GetBytes(selected)) + "\n");
+          output.Write("\nopenflowSaveFile:" + Convert.ToBase64String(Encoding.UTF8.GetBytes(selected)) + "\n");
       }
       return 0;
     }

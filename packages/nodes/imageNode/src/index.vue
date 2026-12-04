@@ -88,14 +88,14 @@
 
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
-import mediaNodePreview from "@toonflow/node-shared/mediaNodePreview";
+import mediaNodePreview from "@openflow/node-shared/mediaNodePreview";
 import { IconColumns2, IconPhoto, IconUpload, IconFolder, IconTransfer, IconLayoutGrid, IconBrush, IconPencil, IconSun, IconCameraRotate, IconPanoramaHorizontal, IconChevronDown } from "@tabler/icons-vue";
 import { ElButton, ElImageViewer, ElMessage } from "element-plus";
-import { nodeSkeleton, nodeTools, useNode, z, type NodeHandle, type NodeMediaValue } from "@toonflow/nodes-scaffold/runtime";
-import { getMediaMimeType } from "@toonflow/node-shared/mediaTypes";
-import mediaToolMenu from "@toonflow/node-shared/mediaToolMenu";
-import mediaToolDialog from "@toonflow/node-shared/mediaToolDialog";
-import { useMediaToolResult, type MediaToolSelection } from "@toonflow/node-shared/mediaTools";
+import { nodeSkeleton, nodeTools, useNode, z, type NodeHandle, type NodeMediaValue } from "@openflow/nodes-scaffold/runtime";
+import { getMediaMimeType } from "@openflow/node-shared/mediaTypes";
+import mediaToolMenu from "@openflow/node-shared/mediaToolMenu";
+import mediaToolDialog from "@openflow/node-shared/mediaToolDialog";
+import { useMediaToolResult, type MediaToolSelection } from "@openflow/node-shared/mediaTools";
 import { imageTools, runImageTool } from "./imageTools";
 import { fallbackImageFormat } from "./imageCanvas";
 import imageGridSplit from "./components/imageGridSplit.vue";

@@ -1,16 +1,15 @@
 import { dirname } from "node:path";
-import { createModelGateway } from "@toonflow/multi-tenant-gateway";
+import { createModelGateway } from "@openflow/multi-tenant-gateway";
 import conf from "@/utils/conf";
-import { cloudSchema, formatModelPrice, loadModelCloud, modelAdapters } from "./modelAdapters";
-import type { Cloud, ModelCapabilities, ModelUpstreams } from "./modelAdapters";
+import { formatModelPrice, modelAdapters } from "./modelAdapters";
+import type { ModelCapabilities, ModelUpstreams } from "./modelAdapters";
 import { providerAdapters } from "./providerAdapters";
 import { isEnabled } from "./mode";
 
-export const modelGateway = createModelGateway<ModelUpstreams, ModelCapabilities, Cloud>(dirname(conf.path), {
+export const modelGateway = createModelGateway<ModelUpstreams, ModelCapabilities>(dirname(conf.path), {
   enabled: isEnabled,
   formatPrice: formatModelPrice,
   adapters: modelAdapters,
-  cloud: { parse: value => cloudSchema.parse(value), load: loadModelCloud },
   providers: providerAdapters,
 });
 

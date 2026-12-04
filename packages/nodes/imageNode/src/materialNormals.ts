@@ -1,4 +1,4 @@
-import { packLocalTensor, unpackLocalTensor, type LocalModelClient } from "@toonflow/plugin-server/localModelClient";
+import { packLocalTensor, unpackLocalTensor, type LocalModelClient } from "@openflow/plugin-server/localModelClient";
 
 export type NormalOptions = { convention: "openGl" | "directX"; strength: number };
 const tileSize = 256, stride = 192, area = tileSize * tileSize;

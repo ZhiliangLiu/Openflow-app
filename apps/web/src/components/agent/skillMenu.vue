@@ -28,7 +28,7 @@ import { computed, nextTick, ref, useId, watch } from "vue";
 import axios from "axios";
 import { IconArrowsMinimize, IconBook, IconCalendarClock, IconClock, IconListDetails, IconTarget } from "@tabler/icons-vue";
 import { ClickOutside as vClickOutside } from "element-plus";
-import { translate } from "@toonflow/i18n/vue";
+import { translate } from "@openflow/i18n/vue";
 import { multiTenantEnabled } from "@/stores/settings";
 
 const props = defineProps<{ directory?: string; active: boolean; disabled: boolean; commandsEnabled: boolean; commandsOnly?: boolean; running: boolean; query?: string; editor?: HTMLElement }>();
@@ -128,7 +128,7 @@ watch([visible, () => props.directory, () => props.running, () => props.commands
   try {
     const { data } = await axios.get("/api/agent/skills", {
       params: { directory: props.directory }, signal: controller.signal,
-      headers: { "x-toonflow-workspace": "1" },
+      headers: { "x-openflow-workspace": "1" },
     });
     if (controller.signal.aborted) return;
     if (data.code !== 200) throw new Error(data.message || "加载技能失败");

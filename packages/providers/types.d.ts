@@ -114,10 +114,10 @@ interface ProviderTools {
    * @throws {FfmpegRequiredError} 未安装或当前设置未找到可用的 FFmpeg。
    * @example const ffmpeg = await this.tool.ffmpeg(); const command = ffmpeg("assets/input.mp4").videoCodec("libx264");
    */
-  ffmpeg(): Promise<import("@toonflow/ffmpeg/types").FfmpegFactory>;
+  ffmpeg(): Promise<import("@openflow/ffmpeg/types").FfmpegFactory>;
   /**
    * 在用户电脑上直接运行命令行程序（不经过 shell），command[0] 为程序名或路径，其余为逐项参数。
-   * 仅桌面端可用，多租户模式与 Toonflow 账号供应商不可用。源码直接写出 this.tool.terminal 的供应商在安装或保存时会强提醒用户；
+   * 仅桌面端可用，多租户模式不可用。源码直接写出 this.tool.terminal 的供应商在安装或保存时会强提醒用户；
    * 未经安装确认的源码（含调试、预览）及经拼接、遍历等间接方式取得此方法时，调用会抛错。
    * 非 0 退出码不抛错，由供应商检查 exitCode；取消、超时或单路输出超过 64 MB 时结束整个进程树并抛错。
    * Windows 下调用 .cmd/.bat 时参数不能含 cmd 特殊字符（如 & | < > ^ %），长文本或特殊字符请经 stdin 传入。

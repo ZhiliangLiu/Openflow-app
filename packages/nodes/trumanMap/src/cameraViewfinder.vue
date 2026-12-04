@@ -91,7 +91,7 @@ export type ViewfinderDelta =
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch, type Component } from "vue";
 import { IconMaximize, IconX, IconRoute, IconTarget, IconAdjustmentsHorizontal, IconMovie, IconKeyframe } from "@tabler/icons-vue";
 import { ElInputNumber, ElPopover, ElSlider, ElSwitch } from "element-plus";
-import { markMessages, translate } from "@toonflow/i18n/vue";
+import { markMessages, translate } from "@openflow/i18n/vue";
 import { getCameraFov } from "./cameraDocument";
 
 const props = withDefaults(defineProps<{

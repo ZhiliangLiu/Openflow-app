@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { aspectRatioPattern } from "@toonflow/providers";
+import { aspectRatioPattern } from "@openflow/providers";
 
 const relativePath = z.string().min(1).max(2048).refine(
   path => !/^[\\/]|[:\u0000-\u001f]/.test(path) && path.split(/[\\/]/).every(part => part && part !== "." && part !== ".."),

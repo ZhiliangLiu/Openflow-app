@@ -18,7 +18,7 @@ import { computed, ref, useId } from "vue";
 import axios from "axios";
 import { ElAlert, ElButton, ElDialog, ElForm, ElMessage } from "element-plus";
 import { IconBell } from "@tabler/icons-vue";
-import { t, translate } from "@toonflow/i18n/vue";
+import { t, translate } from "@openflow/i18n/vue";
 import { getMediaCostReminder, saveMediaCostReminder } from "@/stores/settings";
 import providerCostFields from "./providerCostFields.vue";
 

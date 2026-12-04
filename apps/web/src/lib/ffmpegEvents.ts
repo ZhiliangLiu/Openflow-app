@@ -26,12 +26,12 @@ export function useFfmpegRequired(listener: () => void) {
     event.preventDefault();
     if (events?.readyState !== EventSource.OPEN) listener();
   }
-  window.addEventListener("toonflow:ffmpeg-required", handleRequired);
+  window.addEventListener("openflow:ffmpeg-required", handleRequired);
   connectFfmpegEvents();
   window.addEventListener("online", connectFfmpegEvents);
   window.addEventListener("focus", connectFfmpegEvents);
   onScopeDispose(() => {
-    window.removeEventListener("toonflow:ffmpeg-required", handleRequired);
+    window.removeEventListener("openflow:ffmpeg-required", handleRequired);
     window.removeEventListener("online", connectFfmpegEvents);
     window.removeEventListener("focus", connectFfmpegEvents);
     events?.close();

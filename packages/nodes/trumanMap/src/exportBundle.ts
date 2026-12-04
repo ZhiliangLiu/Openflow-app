@@ -1,4 +1,4 @@
-import { markMessages, t, translate } from "@toonflow/i18n/vue";
+import { markMessages, t, translate } from "@openflow/i18n/vue";
 // ACT: 勾选式导出：右上角导出面板、外部总Agent的 editorExport 共用一套导出项；画布里按镜分行建节点，独立打开时打成一个 ZIP 下载。
 
 /** 导出项：每镜三样（分镜图、场景四视图、白模视频），整场五样（场景微缩图、分镜脚本、预演小样、镜头表、剪辑表）。 */

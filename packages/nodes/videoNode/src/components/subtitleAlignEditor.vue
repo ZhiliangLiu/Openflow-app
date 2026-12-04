@@ -29,8 +29,8 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from "vue";
 import { ElButton } from "element-plus";
-import { useNodeFiles } from "@toonflow/nodes-scaffold/runtime";
-import type { MediaToolAttachment } from "@toonflow/node-shared/mediaTools";
+import { useNodeFiles } from "@openflow/nodes-scaffold/runtime";
+import type { MediaToolAttachment } from "@openflow/node-shared/mediaTools";
 import { readSubtitleCues, timestamp } from "../videoSubtitleTiming";
 import videoPlayer from "./videoPlayer.vue";
 import subtitleCuePicker from "./subtitleCuePicker.vue";

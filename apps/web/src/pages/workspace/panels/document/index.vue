@@ -11,7 +11,7 @@
 import { onActivated, onBeforeUnmount, onDeactivated, ref, shallowReactive, shallowRef, watch } from "vue";
 import { DockviewVue, type DockviewApi, type DockviewReadyEvent } from "dockview-vue";
 import { ElMessage } from "element-plus";
-import type { ExtResource } from "@toonflow/ext-scaffold/runtime";
+import type { ExtResource } from "@openflow/ext-scaffold/runtime";
 import { useWorkspaceStore } from "@/stores/workspace";
 import { settings, settingsStorage } from "@/stores/settings";
 import useWorkspaceFiles from "@/lib/workspaceFiles";
@@ -25,7 +25,7 @@ import workspaceSearch from "./components/workspaceSearch.vue";
 import editorHost from "./editorHost.vue";
 import { createDocumentSession, documentError, type DocumentSession, type EditorParams, type EditorView, type TabAction } from "./documentSession";
 import { theme } from "./theme";
-import { locale, t } from "@toonflow/i18n/vue";
+import { locale, t } from "@openflow/i18n/vue";
 import { extensionCandidates, extensionRevision, listExtensions, resolveExtension } from "./extensions";
 import "dockview-vue/dist/styles/dockview.css";
 
@@ -69,7 +69,7 @@ let restoring = false;
 let rebuilding = false;
 let treeWidth = 260;
 let layoutTimer: ReturnType<typeof setTimeout> | undefined;
-const layoutKey = `toonflow:documentLayout:${directory}`;
+const layoutKey = `openflow:documentLayout:${directory}`;
 type SavedTab = { id?: string; preview?: boolean; selection: TreeSelection; extensionId: string };
 type SavedLayout = { layout: ReturnType<DockviewApi["toJSON"]>; tabs: SavedTab[]; treeWidth: number };
 const closedTabs: SavedTab[] = [];
@@ -148,7 +148,7 @@ async function restoreLayout() {
 
 async function chooseExtension(resource: ExtResource, force: boolean) {
   const options = await extensionCandidates(resource);
-  if (!options.length) throw new Error(`尚未启用支持此文件的扩展，请到插件市场安装或启用：${resource.label}`);
+  if (!options.length) throw new Error(`尚未启用支持此文件的扩展，请到插件安装或启用：${resource.label}`);
   const key = resource.kind === "canvasNode" ? "canvasNode" : resource.path.split(".").at(-1)!.toLowerCase();
   const associations = settings.value.documentExtensions as Record<string, string> | undefined;
   const defaultId = options.find(option => option.id === associations?.[key])?.id;
@@ -591,7 +591,7 @@ async function performFileAction(currentDirectory: string, action: "copy" | "ren
   await executeFileAction(action, { key: path, path, name: path.split(/[\\/]/).at(-1)!, type: entryType }, target);
   refreshFileTree();
 }
-window.addEventListener("toonflow:ext-updated", refreshExtensions);
+window.addEventListener("openflow:ext-updated", refreshExtensions);
 function beforeUnload(event: BeforeUnloadEvent) {
   saveLayout();
   if (![...sessions.values()].some(session => session.context.dirty)) return;
@@ -651,7 +651,7 @@ window.addEventListener("keydown", onDocumentKeydown, true);
 onActivated(() => { active.value = true; for (const session of uniqueSessions()) session.context.active = true; refreshDocuments(true); refreshFileTree(); });
 onDeactivated(() => { active.value = false; refreshQueue.clear(); visibleSessions.clear(); for (const session of uniqueSessions()) session.context.active = false; });
 onBeforeUnmount(() => {
-  window.removeEventListener("toonflow:ext-updated", refreshExtensions);
+  window.removeEventListener("openflow:ext-updated", refreshExtensions);
   window.removeEventListener("beforeunload", beforeUnload);
   window.removeEventListener("focus", onWindowFocus);
   window.removeEventListener("keydown", onDocumentKeydown, true);
@@ -675,7 +675,7 @@ defineExpose({ ready, flushSave, cancelSave, getDocument, openDocument, writeDoc
   overflow: hidden;
   background: var(--el-bg-color);
   .documentLayout { width: 100%; height: 100%; border-top: 1px solid var(--el-border-color); }
-  .dockviewToonflow {
+  .dockviewOpenflow {
     --dv-background-color: var(--el-bg-color);
     --dv-group-view-background-color: var(--el-bg-color);
     --dv-tabs-and-actions-container-background-color: var(--el-fill-color-light);

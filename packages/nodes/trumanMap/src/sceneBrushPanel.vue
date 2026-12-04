@@ -57,7 +57,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { ElSlider } from "element-plus";
-import { markMessages, t, translate } from "@toonflow/i18n/vue";
+import { markMessages, t, translate } from "@openflow/i18n/vue";
 import { IconBrush, IconCheck, IconChevronLeft, IconChevronRight, IconCube, IconPlayerPause, IconPlus, IconRoad, IconSearch, IconWall, IconX } from "@tabler/icons-vue";
 import assetThumbnail from "./assetThumbnail.vue";
 import assetShelf from "./assetShelf.vue";

@@ -1,5 +1,5 @@
 import { t, translateMessage } from "@/lib/i18n";
-import { mkdir, mkdtemp, lstat, readFile, readdir, rename, rm, unlink, writeFile } from "@toonflow/file";
+import { mkdir, mkdtemp, lstat, readFile, readdir, rename, rm, unlink, writeFile } from "@openflow/file";
 import { dirname, join, resolve } from "node:path";
 import { createRequire } from "node:module";
 import { crc32, inflateRawSync } from "node:zlib";
@@ -23,16 +23,6 @@ export function recordInstalledAt(type: PluginInstallType, name: string) {
   if (type === "node" || type === "tool" || type === "ext") notifyModelCatalogChange();
 }
 
-export function getMarketIdentifiers(type: PluginInstallType, name: string) {
-  return conf.get("pluginMarketIdentifiers", {})[`${type}:${name}`] ?? [];
-}
-
-function recordMarketIdentifier(type: PluginInstallType, name: string, identifier: string) {
-  const identifiers = getMarketIdentifiers(type, name);
-  if (name === identifier || identifiers.includes(identifier)) return;
-  conf.set("pluginMarketIdentifiers", { ...conf.get("pluginMarketIdentifiers", {}), [`${type}:${name}`]: [...identifiers, identifier] });
-}
-
 function invalid(message: string, status = 400): never {
   throw Object.assign(new Error(message), { status });
 }
@@ -54,7 +44,7 @@ export function requireNewerVersion(current: unknown, incoming: unknown, label: 
 }
 
 function nodeVersion(source: string) {
-  try { return JSON.parse(source.match(/^\/\*! toonflowNode:([^\r\n]*) \*\/(?:\r?\n|$)/)?.[1] ?? "").version; }
+  try { return JSON.parse(source.match(/^\/\*! openflowNode:([^\r\n]*) \*\/(?:\r?\n|$)/)?.[1] ?? "").version; }
   catch { return undefined; }
 }
 
@@ -140,8 +130,8 @@ export async function installNode(fileName: string, source: string, force = fals
     invalid("节点文件实际是 HTML 网页，不是节点脚本，请重新上传构建生成的 .umd.js 文件");
   }
   // ACT: 仅静态检查脚手架约定和语法，确认安装后由画布加载执行。
-  if (!source.includes("toonflowNodeHost")) invalid("文件不是兼容的 Toonflow 节点，请使用节点脚手架构建生成的 .umd.js 文件");
-  if (!source.includes(`toonflowNodes.${name}`)) invalid(t`文件名与节点导出名不一致：${fileName} 需要导出 toonflowNodes.${name}，请按实际节点名修改文件名`);
+  if (!source.includes("openflowNodeHost")) invalid("文件不是兼容的 Openflow 节点，请使用节点脚手架构建生成的 .umd.js 文件");
+  if (!source.includes(`openflowNodes.${name}`)) invalid(t`文件名与节点导出名不一致：${fileName} 需要导出 openflowNodes.${name}，请按实际节点名修改文件名`);
   try { new Bun.Transpiler({ loader: "js" }).scan(source); }
   catch { invalid("节点脚本语法无效，请重新构建并上传完整的 .umd.js 文件"); }
   parseNodeServerTool(source, name);
@@ -378,7 +368,7 @@ async function skillArchive(bytes: Uint8Array) {
   return result;
 }
 
-export async function installSkill(fileName: string, bytes: Uint8Array, force = false, marketVersion?: string, signal?: AbortSignal, marketIdentifier?: string) {
+export async function installSkill(fileName: string, bytes: Uint8Array, force = false, marketVersion?: string, signal?: AbortSignal) {
   if (!fileName || fileName.length > 128 || /[\\/]/.test(fileName) || !/\.(md|zip|tar|tar\.gz|tgz)$/i.test(fileName)) invalid("请选择 .zip、.md、.tar、.tar.gz 或 .tgz 技能文件");
   skillPath(fileName);
   if (!bytes.byteLength) invalid("技能文件不能为空");
@@ -417,20 +407,17 @@ export async function installSkill(fileName: string, bytes: Uint8Array, force = 
       if (entries.some(entry => entry.name.toLowerCase() === "skill.md" && join(entry.parentPath, entry.name) !== join(target, "SKILL.md"))) invalid("目录中包含其他技能，不能整体替换", 409);
       if (!force) {
         let version: unknown;
-        let existingSkillValid = false;
         if (current.size <= maxBytes) {
           const previous = await readFile(join(target, "SKILL.md"), "utf8");
           try {
             const { frontmatter: installed } = parseFrontmatter(previous);
             version = (installed.metadata as Record<string, unknown> | undefined)?.version;
-            existingSkillValid = installed.name === name && typeof installed.description === "string" && !!installed.description.trim();
           } catch { /* 损坏元数据没有可比较的版本。 */ }
         }
         try { requireNewerVersion(version, marketVersion ?? (frontmatter.metadata as Record<string, unknown> | undefined)?.version, t`技能“${name}”`); }
         catch (error) {
-          // ACT: 旧安装没有市场关联；包内名称与有效的已安装技能完全一致时补记，不重写同版本技能。
+          // ACT: 旧安装没有市场关联；包内名称与有效的已安装技能完全一致时仍按同版本处理，不重写。
           signal?.throwIfAborted();
-          if (existingSkillValid && marketIdentifier) recordMarketIdentifier("skill", name, marketIdentifier);
           throw error;
         }
       }
@@ -471,9 +458,8 @@ export async function installSkill(fileName: string, bytes: Uint8Array, force = 
   }
 }
 
-export async function installRemotePlugin(type: PluginInstallType, url: string, fileName?: string, force = false, marketVersion?: string, signal?: AbortSignal, marketIdentifier?: string, allowTerminal = false) {
+export async function installRemotePlugin(type: PluginInstallType, url: string, fileName?: string, force = false, marketVersion?: string, signal?: AbortSignal, allowTerminal = false) {
   signal?.throwIfAborted();
-  marketIdentifier = marketIdentifier?.trim();
   const address = remoteAddress(url);
   if (fileName === undefined) {
     try { fileName = decodeURIComponent(address.pathname.split("/").at(-1) ?? ""); }
@@ -490,7 +476,7 @@ export async function installRemotePlugin(type: PluginInstallType, url: string, 
   // ACT: 市场更新以卡片版本比较已安装文件的内部版本；其他入口沿用待安装文件版本。
   let result: { name: string };
   if (type === "agent") result = await (await import("@/utils/teams/install")).installTeam(fileName, bytes, force, marketVersion);
-  else if (type === "skill") result = await installSkill(fileName, bytes, force, marketVersion, signal, marketIdentifier);
+  else if (type === "skill") result = await installSkill(fileName, bytes, force, marketVersion, signal);
   else {
     const source = decodeText(bytes);
     result = type === "node" ? await installNode(fileName, source, force, marketVersion, signal)
@@ -498,6 +484,5 @@ export async function installRemotePlugin(type: PluginInstallType, url: string, 
       : type === "tool" ? await installTool(fileName, source, force, marketVersion, signal)
       : { name: (await addMediaProvider(source, undefined, allowTerminal)).id };
   }
-  if (marketIdentifier) recordMarketIdentifier(type, result.name, marketIdentifier);
   return result;
 }

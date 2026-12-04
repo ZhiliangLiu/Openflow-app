@@ -1,4 +1,6 @@
-# 多租户需求共识与交接说明
+# 多租户需求共识与交接
+
+> 当前只发布桌面客户端；官方云端凭据、云端模型分发与设备互联已移除。涉及这些历史能力的内容仅作记录，不再作为实现要求。说明
 
 本文件沉淀 2026-11-03 本次对话的核心，供其他对话接手。开发规则见 [multiTenant.md](multiTenant.md)，根目录 `AGENTS.md` 要求同时阅读这两份文件。
 
@@ -6,7 +8,7 @@
 
 ## 主旨
 
-在现有 Toonflow 基础上增加真正的多租户能力：不同租户的项目、业务数据、设置与执行权限相互隔离，同时兼容既有独立运行方式和旧项目。
+在现有 Openflow 基础上增加真正的多租户能力：不同租户的项目、业务数据、设置与执行权限相互隔离，同时兼容既有独立运行方式和旧项目。
 
 产品面向未来商业部署，可运行在个人电脑、企业服务器或云端，并具备向多实例、负载均衡和独立任务执行进程演进的边界。它不是只给局域网设备共享某台电脑后端的联机功能。
 
@@ -34,7 +36,7 @@
 | 普通账号管理 | 真实 SQL 列表、搜索分页、新增、启用／禁用、重置密码；只管理普通账号，不删除、不改变超管角色。禁用账号仍列出；重置、禁用与启用均通过 `authVersion` 使旧会话失效，历史时间 `0` 视为未知。 |
 | 创作 Web 注册开关 | 后台配置页提供“允许注册”，SQL 平台策略 `registrationEnabled` 默认 `true`，旧数据同样默认允许。仅超管保存；关闭隐藏公开注册入口且服务端注册返回 `403`，已有登录与后台新增账号不受影响，不删除数据。 |
 | 业务数据源映射 | 先前阶段已做固定四项业务来源草稿与 SQL CAS 保存；最新明确模型通过独立显式路由实际处理，供应商来源、插件及社区三项仍为草稿。`sourceMapping` 不是数据库连接设置，其草稿快照仍为 `applied: false`。 |
-| 模型别名与实际路由 | 创作 Web 请求对外别名（如 `qwen8`），后端可将其映射到实际 `gpt6` 或 Toonflow 云来源，并支持编辑改绑。`publicId`、永久 `route.id`、`upstreamModelId` 三分；目录单条 `modelId=publicId` 加 `routeId` 迁移旧 UUID，历史执行快照不受改绑影响。 |
+| 模型别名与实际路由 | 创作 Web 请求对外别名（如 `qwen8`），后端可将其映射到实际 `gpt6` 或 Openflow 云来源，并支持编辑改绑。`publicId`、永久 `route.id`、`upstreamModelId` 三分；目录单条 `modelId=publicId` 加 `routeId` 迁移旧 UUID，历史执行快照不受改绑影响。 |
 | 后台结构与供应商维护 | “模型服务”分供应商管理／模型路由／价格配置，“平台设置”分系统配置／数据源映射；平台专用云凭据移至供应商页。供应商 source／config 在 SQL 加密保存，共用路由全局版本；复用原 AST／VM／SDK 和共享纯表单，不重造解析或执行层。 |
 | 用户余额扣费 | 本阶段明确实现 SQL 钱包、管理员给单用户增加余额、幂等预占／结算／释放与最近账目，覆盖此前暂未授权计费的限制。普通账号按 CNY／USD 自有钱包扣费，超管本人不扣内部余额；不包括在线支付、套餐、负值充值或删账。 |
 | 统一模型网关 | 最新明确不能只分包而让路由、来源与计费散在入口；独立 `gateway` 统一编排，单向依赖 `models`／`billing`。宿主只注入来源与协议能力，文本、媒体复用同一预占和 outcome 完成契约，不再复制平行门面或钱包分支。 |
@@ -60,7 +62,7 @@
 - 独立运行模式继续兼容；多租户项目逐步使用 `projectId` 与相对路径，实际磁盘路径或对象存储位置由服务端解析和授权。
 - 默认 SQLite 对应单实例使用，集中式 MySQL 对应后续多实例部署。数据库切换需要显式迁移、备份与核验，不能只改连接地址或失败后静默创建空库。
 - 云端多实例不能依赖某个实例的本地目录、内存 Map、页面保存队列或粘性会话保存唯一业务状态。共享存储、队列和事件能力按实际阶段接入，不要求本轮一次上线全部基础设施。
-- 继续复用现有前端 `useWorkspaceFiles` 入口、服务端路径边界与 `@toonflow/file` 原语；租户授权和业务存储适配留在相应业务模块。
+- 继续复用现有前端 `useWorkspaceFiles` 入口、服务端路径边界与 `@openflow/file` 原语；租户授权和业务存储适配留在相应业务模块。
 
 ## 代码现状与容易误读的点
 
@@ -88,24 +90,24 @@
 
 - 视频模型目录支持在 `durationResolutionMap` 的每组时长和分辨率下声明可选 `ratio: string[]`。英文冒号是界面输入提示，视频生成和报价按供应商声明的比例文本传参。平台目录沿用公开文本和敏感信息过滤规则，旧行可省略比例。隔离验证已确认供应商源码编辑、平台目录和视频请求均保留 `16：9`、`auto`、`2.39:1`，图片请求仍按原宽高比格式处理。
 
-- 2026-11-11 内置供应商改为通过既有 Channel 的 `getVendors` / `getVendorSource` 在线读取，创作端和超管共享编辑器均按需获取列表与源码；后台新增 `/api/multiTenant/providers/builtin/list`、`source`，仍验证超管身份，公开创作入口权限不放宽。在线源码只沿现有 AST 校验，安装／配置保存及实际执行仍使用原本地或 SQL 链路，不切换 `sourceMapping.providers` 草稿、不隐式更新已有供应商。`@toonflow/providers` 只导出类型，静态源码不再参与运行与桌面／server／Android 打包；用户确认源码已放到云端后，已删除 `src/language` 与 `src/media` 下的四份旧源码。旧媒体源码若缺图片尺寸／比例字段，使用界面默认值，需更新源码后获得对应能力。Web、Server、desktop、mobile、providerWeb、adminWeb、toolScaffold、i18n 类型检查及 Web／Server 构建通过；四份实际线上源码解析通过，隔离临时目录 HTTP 验证列表／源码 `200`、非法类型 `400`、缺少页面来源 `403`、后台未登录 `401`。未执行真实付费模型、桌面／Android 安装包或浏览器交互验证，未删除线上数据。
+- 2026-11-11 内置供应商改为通过既有 Channel 的 `getVendors` / `getVendorSource` 在线读取，创作端和超管共享编辑器均按需获取列表与源码；后台新增 `/api/multiTenant/providers/builtin/list`、`source`，仍验证超管身份，公开创作入口权限不放宽。在线源码只沿现有 AST 校验，安装／配置保存及实际执行仍使用原本地或 SQL 链路，不切换 `sourceMapping.providers` 草稿、不隐式更新已有供应商。`@openflow/providers` 只导出类型，静态源码不再参与运行与桌面／server／Android 打包；用户确认源码已放到云端后，已删除 `src/language` 与 `src/media` 下的四份旧源码。旧媒体源码若缺图片尺寸／比例字段，使用界面默认值，需更新源码后获得对应能力。Web、Server、desktop、mobile、providerWeb、adminWeb、toolScaffold、i18n 类型检查及 Web／Server 构建通过；四份实际线上源码解析通过，隔离临时目录 HTTP 验证列表／源码 `200`、非法类型 `400`、缺少页面来源 `403`、后台未登录 `401`。未执行真实付费模型、桌面／Android 安装包或浏览器交互验证，未删除线上数据。
 
 - 已完成代码分析、方案讨论，以及 `AGENTS.md` 的引用和 `.agent/` 中的多租户规范与交接文档；现有独立包为 `db`、`auth`、`adminWeb`、`userWeb`、`sourceMapping`、`models`、`billing` 与最新统一编排领域 `gateway`。原父目录总包已拆除，gateway 也不是父总包，宿主按各包公开导出接入。
-- 启停标记为 `settings.multiTenantEnabled`，普通设置保存不能修改它。密码及数据库会话凭据保存哈希；管理页面使用 HttpOnly Cookie，管理会话绑定当前服务进程，退出 Toonflow 后失效，不在 URL 或浏览器持久缓存保存管理令牌。
+- 启停标记为 `settings.multiTenantEnabled`，普通设置保存不能修改它。密码及数据库会话凭据保存哈希；管理页面使用 HttpOnly Cookie，管理会话绑定当前服务进程，退出 Openflow 后失效，不在 URL 或浏览器持久缓存保存管理令牌。
 - 用户后续明确：已配置的设置页保留开关与后台入口，覆盖此前“仅跳板”的默认方案；开启时隐藏整个开发者选项页面，而非只隐藏其中部分工具。
 - 最新窗口决定：启动时已开启或进程中首次开启多租户后，桌面主窗口改为超管后台。主机模式在本进程内保持，关闭开关只停止创作网关，退出后以关闭状态重启才恢复独立创作；重载或再次激活不能回创作主页。此前新增的独立后台窗口已取消，新的普通 Web 窗口用于打开 `10888` 创作入口。
-- 主窗口通过原生 preload 的 `/api/multiTenant/hostSession` 兑换主机 Cookie；创作窗口通过 `/api/multiTenant/user/host` 兑换超管创作会话。两者验证本次启动生成的随机 secret，前端等待 `window.toonflowHostReady`；secret 不进入 URL 或磁盘，公开入口不凭本机地址、Host 或主机管理 Cookie 自动授予超管。手工访问 `10888` 的浏览器走登录流程。
+- 主窗口通过原生 preload 的 `/api/multiTenant/hostSession` 兑换主机 Cookie；创作窗口通过 `/api/multiTenant/user/host` 兑换超管创作会话。两者验证本次启动生成的随机 secret，前端等待 `window.openflowHostReady`；secret 不进入 URL 或磁盘，公开入口不凭本机地址、Host 或主机管理 Cookie 自动授予超管。手工访问 `10888` 的浏览器走登录流程。
 - 原生创作窗口首次成功兑换后只保留非敏感的窗口会话标记，重载不再次兑换；用户显式退出优先，退出后返回登录页，关闭后新开窗口仍可默认超管。sessionStorage 受限时以窗口名称作为标记回退，不保存任何秘密凭据；主窗口重载仍按本次启动的主机身份恢复后台。
 - `10888` 是同一个应用的受保护创作网关，由 server 公共运行时统一管理，不是另起一套后端。`createApp` 不监听，桌面连接与独立 server 启动入口各自显式启动运行时；普通公网请求不能访问主机管理接口。
 - 普通用户以 SQL 账号注册、登录，成功后进入旧创作 Web，设置菜单提供当前账号和退出入口；超管通过同一创作入口访问旧设置和旧项目，不自动迁移或清理源数据。旧仅密码认证记录继续兼容为账号 `admin`，保留密码，不重置数据库。
 - 普通账号设置保存在其 SQL 记录，限制可保存字段并通过 `revision` CAS 防止旧快照覆盖；普通账号工作区根为实际 `data/multiTenant/workspaces/<userId>/`，不开放超管旧项目、兄弟账号目录或符号链接越界。
 - 普通账号保留已隔离的设置、工作区及明确允许的只读接口；最新阶段新增精确方法／路径的平台模型目录、文本生成、媒体目录／报价／生成、本人任务状态／取消和本人余额。serverAgent、MCP、全局素材、全局供应商管理及平台余额 SSE 等仍返回 `403`，不能因模型已接入就宣称组织租户、全部创作能力或项目登记迁移已经完成。
-- 独立包分别为 `@toonflow/multi-tenant-db`、`@toonflow/multi-tenant-auth`、`@toonflow/multi-tenant-admin-web`、`@toonflow/multi-tenant-user-web`、`@toonflow/multi-tenant-source-mapping`、`@toonflow/multi-tenant-models`、`@toonflow/multi-tenant-billing` 与 `@toonflow/multi-tenant-gateway`；根工作区登记 `packages/multiTenant/*`，宿主按实际依赖导入相应包，父目录不保留总包入口。
+- 独立包分别为 `@openflow/multi-tenant-db`、`@openflow/multi-tenant-auth`、`@openflow/multi-tenant-admin-web`、`@openflow/multi-tenant-user-web`、`@openflow/multi-tenant-source-mapping`、`@openflow/multi-tenant-models`、`@openflow/multi-tenant-billing` 与 `@openflow/multi-tenant-gateway`；根工作区登记 `packages/multiTenant/*`，宿主按实际依赖导入相应包，父目录不保留总包入口。
 - 账号与工作区隔离阶段已通过四个独立包、server、web、desktop 与 i18n 类型检查，以及 server／web 构建。实际 HTTP 验证使用隔离临时 SQLite；桌面双窗口未启动做真机验证，MySQL 适配仍未实连验证。
 - 后续 UI 优化已统一后台、登录注册、账号与多租户设置页的 SaaS 风格：语义主题颜色、品牌顶栏、清晰的表单分组、44px 控件和窄屏布局。仅调整展示，账号、权限与启停流程保持原有边界；浏览器已检查桌面／手机宽度、深浅主题及表单校验，相关前端包类型检查与 Web 构建通过。
 - 后台导航采用左侧栏与 Vue Router，总览和配置分别为 `/multiTenant/overview`、`/multiTenant/configuration`，根入口默认进入总览。总览展示当前服务、创作地址和账号数据范围；配置复用启停接口并展示实际端口、连接地址及保留数据说明。本轮另新增 `/multiTenant/users` 普通账号管理，不扩展组织租户、订阅或收费后端。
 - 桌面 Windows Ctrl 刷新兼容分支保留后台根、总览、配置和用户管理白名单 hash，同时重新构造 `host=1` 宿主 URL；其他目标仍回后台根，窗口权限不变。用户管理白名单已通过 desktop 类型检查，桌面真机仍未验证。
-- 后台复用真实 Toonflow Logo；创作端与后台统一使用 `apps/web/src/lib/appearance.ts` 应用外观。已鉴权的状态响应提供超管身份与主题、语言、主色、字号、圆角等 UI 白名单，宿主适配后同步后台；没有为主题读取或暴露完整主机配置，认证、启停与 `10888` 边界保持原有语义。
+- 后台复用真实 Openflow Logo；创作端与后台统一使用 `apps/web/src/lib/appearance.ts` 应用外观。已鉴权的状态响应提供超管身份与主题、语言、主色、字号、圆角等 UI 白名单，宿主适配后同步后台；没有为主题读取或暴露完整主机配置，认证、启停与 `10888` 边界保持原有语义。
 - 总览／配置路由阶段已通过 adminWeb、web、server、desktop、i18n 类型检查，以及 web／server 构建。浏览器实看 `1280` 桌面与 `390` 窄屏，`240/72px` 侧栏展开折叠、总览／配置切换和深浅主题无横向溢出；直接配置地址登录后留在配置，刷新及前进后退保持正确 URL，后台根默认转总览。
 - 临时主题验证覆盖紫色、圆角 `10`、浅色，以及改为蓝色、圆角 `8`、深色后刷新继承。状态接口匿名 `401`、已登录 `200`；新增返回的超管身份与外观白名单不包含完整宿主设置或凭据。临时应用未启动 `10888` 运行时时，开关请求 `503`，前端显示错误并保留原状态。验证未操作真实业务数据，不据此宣称桌面真机、新数据源或新增管理业务已验证。
 - 本轮 `/multiTenant/users` 已接入真实 SQL 列表、搜索／状态筛选、分页、新增、启用／禁用和重置密码。列表只返回 `id/userName/disabled/createdAt/lastLoginAt`，禁用账号仍列出，旧时间 `0` 显示未记录；不删除、不改变超管角色。账号与会话持久化 `authVersion`，启停与重置原子推进版本，登录完成及后续认证校验版本和状态，重新启用不恢复旧会话。
@@ -128,7 +130,7 @@
 - 映射阶段 SQLite HTTP 验证覆盖：旧缺表读取 `200`，返回 revision `0`、四项云端及 `applied: false`；匿名管理 `401`，公开 GET 与大写 SAVE `403`，跨 Origin `403`，普通用户可登录但管理 GET／PUT `401`。非法目标、漏项、额外 `wallet` 项及负版本均为 `400`；首次保存 `200`、revision `1`，旧 revision `0` 再保存为 `409`；三次相同 revision `1` 的并发保存得到 `200/409/409`，最终 revision `2`。原注册开关仍为 `false`，这些结果不代表业务代理已接入。
 - 映射页浏览器验证使用同一隔离临时服务：直达地址登录后保留路由，四项下拉选择、保存成功提示及刷新后值保留均正常；两个页面编辑时旧版本提交显示冲突且保留本地修改，重新加载需确认，取消保留修改、确认后取得新版本。已实看 `1280` 深色布局与 `390` 单列表单，窄屏页面宽度为 `390`、四项选择框宽度均为 `272`，无横向溢出。服务重启后读取仍为 revision `4`、四项 `backend` 且 `applied: false`，注册开关仍为 `false`；未操作真实业务数据、未接入代理或价格执行。
 - 模型与计费接入阶段（统一网关重构前）已按明确授权接入独立 `models`、`billing` 包：纯 `config` 契约供 UI 使用；模型路由、成本、售价及 AES-GCM 平台专用云凭据／执行快照由领域包处理，SQL 钱包与账本负责充值、预占、结算和释放。后台新路由为 `/multiTenant/models`，超管专用管理接口集中在 `/api/multiTenant/models/{get,available,save,cloud}` 与 `/api/multiTenant/billing/{user,credit,release}`，公开入口拒绝。Windows Ctrl 刷新白名单追加模型页，不扩展其他原生能力。
-- 早期模型接入以 `providerId: "multiTenant"` 与 UUID 对外发布；最新 publicId 与旧 UUID 迁移规则见后文，旧供应商配对仍须重新选择。自处理和云端都经过显式路由，无个人令牌回退。MySQL 需要共享 `TOONFLOW_MULTI_TENANT_SECRET`（32 字节标准 Base64），SQLite 默认独占创建实际数据目录内 `multiTenant/modelSecret.key`、权限 `0600`；加密主密钥与平台专用云令牌不返回前端。模型配置 CAS 冲突 `409`，旧 ID 只停用不删除；供应商来源、插件与社区三项映射仍为草稿。
+- 早期模型接入以 `providerId: "multiTenant"` 与 UUID 对外发布；最新 publicId 与旧 UUID 迁移规则见后文，旧供应商配对仍须重新选择。自处理和云端都经过显式路由，无个人令牌回退。MySQL 需要共享 `OPENFLOW_MULTI_TENANT_SECRET`（32 字节标准 Base64），SQLite 默认独占创建实际数据目录内 `multiTenant/modelSecret.key`、权限 `0600`；加密主密钥与平台专用云令牌不返回前端。模型配置 CAS 冲突 `409`，旧 ID 只停用不删除；供应商来源、插件与社区三项映射仍为草稿。
 - 本阶段明确扣费：BigInt 六位小数微单位，文本四种 Token 费率、图片／音频按次、视频按次或秒；成本与用户售价独立，超管本人免内部扣费，普通账号按自己币种钱包结算。文本按上下文、最大输出与缓存上限保守预占；视频按请求时长预占、可信输出探测后结算；实际超出预占封顶，平台承担差额，未知必要用量不当作零。模型 SDK 重试关闭，未知结果不自动重发扣费。
 - 媒体任务持久化归属、加密路由快照和账单 ID，先保存提交意图、再 SQL 预占、再持久化 `chargeId` 后才请求上游。未知中断保留预占，明确失败／取消释放，恢复只沿原任务快照对账，不换路由重提；普通 DTO 不返回 `providerData`、平台余额或上游源码。用户账号页显示本人余额／预占／最近 20 笔，管理员增加余额使用正金额与 `requestId` 幂等，不含在线支付、套餐或删账。
 - 超管用户账目新增显式释放预占：固定目标用户／请求、填写 1–256 字符原因并保留审计，仅释放仍预占的记录；已结束的请求不重复退额。释放后该请求不再向用户扣费，未结束的上游费用由平台承担，不能把释放当作已取消上游或允许恢复后重新提交。
@@ -149,7 +151,7 @@
 - 本轮没有修改 UI，因此未重跑浏览器，不将上一轮 UI 结果作为网关重构的本轮证据。临时服务 `23140/23141` 已自动关闭；未验证真实上游付费端到端、MySQL 实连、桌面真机或跨实例执行，不宣称完整多租户或负载均衡已实现。
 - 最新别名与供应商维护阶段已落盘 `publicId` 契约与校验、目录单条 `modelId`／`routeId`、旧 UUID 选择迁移和按冻结 execution 恢复的代码。新请求可按当前别名改绑实际模型；内部 route ID 保留，历史任务和价格快照不改派。已取得的本阶段验证结果单独记录如下，不能扩展到尚未覆盖的交互或执行环境。
 - `models` 已增加 SQL `modelRouting` 配置中的 `providerCipher`，以 AES-GCM `providers` purpose 与云／执行快照隔离，共用全局 revision CAS；gateway 已增加供应商读取、保存及检查契约，宿主 `providerAdapters.ts` 复用原供应商抽象。SQL 无配置时只读 legacy；首次保存完整导入并保留原集合，不改原 settings／文件。文本 `.ts` 是静态 preset，执行仍走 SDK；媒体复用原 AST、模型区间替换和 VM 加载，不新增平行 parser／VM／执行门面。私有超管界面按授权维护 source／config，公开创作 DTO 仍不得取得平台源码、配置和凭据。
-- 已新建独立共享前端包 `packages/providerWeb`（`@toonflow/provider-web`），纯 formCreate、模型编辑和供应商表单通过 props／events 及宿主注入能力复用，不把依赖 Axios／Pinia 的旧大设置面板搬入认证前后台。后台页面与导航已按“模型服务”（供应商管理、模型路由、价格配置）和“平台设置”（系统配置、数据源映射）落盘，云凭据迁至供应商页；目前仅记录下方实际完成的 API、持久化和后台保存行为，最终 UI 验证另补。
+- 已新建独立共享前端包 `packages/providerWeb`（`@openflow/provider-web`），纯 formCreate、模型编辑和供应商表单通过 props／events 及宿主注入能力复用，不把依赖 Axios／Pinia 的旧大设置面板搬入认证前后台。后台页面与导航已按“模型服务”（供应商管理、模型路由、价格配置）和“平台设置”（系统配置、数据源映射）落盘，云凭据迁至供应商页；目前仅记录下方实际完成的 API、持久化和后台保存行为，最终 UI 验证另补。
 - 本轮保存边界已同步前后端：只检查新建／新启用或实际绑定变化的启用路由，保留的失效旧绑定可逐条停用、改名、改价；供应商保存仅阻止本次破坏原有效 active binding，不因其他早已失效绑定阻断编辑。仍保留身份、配置与全局 revision CAS 校验。数据源映射 UI 已隐藏模型草稿行，只显示其他三项；SQL 旧 `models` 字段兼容保留，实际模型一律到真实路由配置。
 - 本阶段 UI 稳定后，已定向扫描 29 个实际新增／迁移文件，65 条新词补齐 21 语言，105 个既有词条只追加实际来源；搬出的模型编辑器隐式文案保留旧译文，动态类型词补来源。Vite 转换与提取范围已纳入 `providerWeb`，没有执行全量 extract。最终扫描无漏词／漏来源，i18n 类型检查与文档差异检查通过；前述网关或更早阶段的验证不作为本轮变更的通过证据。
 - 本轮隔离 SQLite／API 验证覆盖供应商 SQL 保存至 revision `3`、旧版本 `409`；真实 `DeepSeek.ts` 静态解析 `200`，原 apiMart 源码模型 AST 修改 `200`。在导入与映射验证阶段，原 settings 文件和原 `apiMart.ts` 哈希未变；这些结果验证源码解析与 SQL 配置维护，不代表真实上游生成已调用。
@@ -176,9 +178,9 @@
 - 主机／租户在 `10888` 模型目录均 `200`，报价均为 `0.25 CNY`、revision `13`。私有主机／租户模型、项目与创作登录 `403`，公开管理／legacy provider `403`，私有供应商管理 `200`。主机 scoped settings 保存 `200`，ui `101` 与 agent prompt 可复读，平台 hash 和 stores 保持原值；响应不含模型、云账号、network 或 MCP 字段，夹带 enabled=false 后平台仍为 true，验证后已恢复 scope。
 - 主机／租户同 `10888` 文本缺 IMAGE 参考均返回 `404`；主机免内部账且无新账目，租户有真实 released 审计记录且钱包不减少。关闭多租户释放 `10888`，再开启后 session `200`、publicWeb 为 true，mobile 配置 hash 始终未变。
 - 本阶段 server／desktop／web 类型检查与路由重新生成已通过；3 条入口新词已补齐 21 语言和真实来源，i18n 类型检查通过。i18n 收口后的最终 server／web 构建均以 exit `0` 完成，Web 保留既有 native configLoader 与大于 `500 KB` 的 chunk 警告；全仓差异检查通过，仅有既有 CRLF 提示。
-- 本轮官方隔离进程 PID `60592` 经命令身份核验后已停止，实际 fetch `10888/23140` 均拒绝连接。临时 settings.json 使用 `@toonflow/file` 的 writeAtomic 逐字节恢复启动前备份，核验一致为 true；仅保留本轮新增 SQL 会话和零扣费 released 审计记录，无线上数据或项目删除。原生 desktop、MySQL、真实付费上游与分布式本轮未验证。
+- 本轮官方隔离进程 PID `60592` 经命令身份核验后已停止，实际 fetch `10888/23140` 均拒绝连接。临时 settings.json 使用 `@openflow/file` 的 writeAtomic 逐字节恢复启动前备份，核验一致为 true；仅保留本轮新增 SQL 会话和零扣费 released 审计记录，无线上数据或项目删除。原生 desktop、MySQL、真实付费上游与分布式本轮未验证。
 - Agent 模型流取消修复复用 SDK 的 `raceWithAbortSignal`，使流创建、下一事件和最终结果的等待可被停止信号打断；前端停止请求立即通知画布取消，流读取退出时不等待取消回调。共享用量旁路沿实际请求信号取消，并在协议结束标记后收尾；缺少可靠用量仍保留原网关判断，不按零结算或因取消退款。server／web 类型检查及构建通过，保留既有 native configLoader／大 chunk 警告；未调用真实上游或复现概率故障，实际模型对话停止仍待软测确认。
-- 本轮按用户最终范围，只为 Node 与 Ext 增加 `server` HTTP／WS 能力，Tool 执行上下文不接入。共享包 `@toonflow/plugin-server` 负责路由、请求／连接标识、客户端地址与消息分发；Node 按组件实例、Ext 按视图释放，插件自定义处理页面与 API，无静态文件清单。宿主复用 SSE／POST 控制链路，外部请求由同 Bun 进程的专用能力网关转发，不创建第二套业务应用或暴露主应用 API。
+- 本轮按用户最终范围，只为 Node 与 Ext 增加 `server` HTTP／WS 能力，Tool 执行上下文不接入。共享包 `@openflow/plugin-server` 负责路由、请求／连接标识、客户端地址与消息分发；Node 按组件实例、Ext 按视图释放，插件自定义处理页面与 API，无静态文件清单。宿主复用 SSE／POST 控制链路，外部请求由同 Bun 进程的专用能力网关转发，不创建第二套业务应用或暴露主应用 API。
 - 多租户只新增已认证创作用户的 POST `/api/pluginServer/connect`、POST `/api/pluginServer/message` 与 GET `/api/pluginServer/events` 精确白名单；服务归属取自认证身份，控制消息不能自报租户或访问其他连接的服务。外部访问使用每次启动重新生成的服务凭据；HTTP 逐次复核所有者，WS 最长 15 秒复核，注销／禁用／模式切换使租约失效。页面 sandbox、Cookie／Authorization 过滤、路径范围、消息大小、超时与并发限制均在公共桥处理，服务不持久化；普通 Agent／MCP／Tool 权限不因此放宽，当前多租户发布屏障不变。
 - 该阶段共享 SDK、Node／Ext 脚手架、Web、Server、desktop、插件开发器与 i18n 类型检查通过；Server／Web、代表 Node、全部五个 Ext 与插件开发器构建通过。隔离临时目录的真实 SDK／HTTP／WS 验证覆盖 JSON、二进制、路径参数、自定义 OPTIONS、HTML 隔离头、WS 消息、同路径双实例隔离、错误凭据拒绝、停止与重启地址失效。Ext 新 `.ext.js` 构建产物通过安装校验，旧 `.umd.js` 兼容安装／读取，同版本冲突与文件名不匹配被拒绝。临时服务经身份核验后已停止，临时数据保留，无线上资源删除；未验证手机／桌面原生、公开反向代理或多租户会话撤销的实际端到端行为。
 - 当前首次设置超管账号与密码限制在受控本机入口，防止互联设备或公开访问者抢先初始化；已有账号后允许在授权的管理入口登录。`10888` 创作网关不开放主机管理接口，完整云端部署的首次授权入口仍需后续明确实现。

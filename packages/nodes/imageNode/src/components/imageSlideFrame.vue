@@ -5,9 +5,9 @@
 
 <script setup lang="ts">
 import { computed, watch } from "vue";
-import { useMediaToolAttachment } from "@toonflow/node-shared/useMediaToolAttachment";
-import { useMediaPreview } from "@toonflow/node-shared/mediaPreview";
-import type { MediaToolAttachment } from "@toonflow/node-shared/mediaTools";
+import { useMediaToolAttachment } from "@openflow/node-shared/useMediaToolAttachment";
+import { useMediaPreview } from "@openflow/node-shared/mediaPreview";
+import type { MediaToolAttachment } from "@openflow/node-shared/mediaTools";
 
 const props = defineProps<{ src?: string; attachment?: MediaToolAttachment; alt: string }>();
 const emit = defineEmits<{ ready: [value: boolean]; dimensions: [image: { width: number; height: number }] }>();

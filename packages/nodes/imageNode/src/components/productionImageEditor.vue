@@ -45,8 +45,8 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { ElRadioButton, ElRadioGroup, ElSlider } from "element-plus";
 import { IconScribble } from "@tabler/icons-vue";
-import { translate } from "@toonflow/i18n/vue";
-import type { MediaTool } from "@toonflow/node-shared/mediaTools";
+import { translate } from "@openflow/i18n/vue";
+import type { MediaTool } from "@openflow/node-shared/mediaTools";
 import { texturePixels, type TextureMode } from "../texturePixels";
 import type { PartsOptions } from "../imageParts";
 import imageMaskPreview from "./imageMaskPreview.vue";

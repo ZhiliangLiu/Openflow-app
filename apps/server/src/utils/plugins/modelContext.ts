@@ -1,5 +1,5 @@
-import type { ToolContext } from "@toonflow/tools-scaffold/runtime";
-import type { LocalModelDefinition } from "@toonflow/plugin-server/localModels";
+import type { ToolContext } from "@openflow/tools-scaffold/runtime";
+import type { LocalModelDefinition } from "@openflow/plugin-server/localModels";
 import { getStatus } from "@/utils/localModel";
 import { runLocalModel } from "@/utils/localModel/inference";
 import { mutatePluginModel } from "@/utils/localModel/pluginChanges";

@@ -1,15 +1,15 @@
 import type { ToolDefinition } from "@earendil-works/pi-coding-agent";
 import type { Rule } from "@form-create/element-ui";
-import type { BrowserFfmpegRequest, FfmpegFactory, FfmpegRemoteEvent } from "@toonflow/ffmpeg/types";
-import type { Stats } from "@toonflow/file";
-import type { LocalModelClient } from "@toonflow/plugin-server/localModelClient";
+import type { BrowserFfmpegRequest, FfmpegFactory, FfmpegRemoteEvent } from "@openflow/ffmpeg/types";
+import type { Stats } from "@openflow/file";
+import type { LocalModelClient } from "@openflow/plugin-server/localModelClient";
 import { z } from "zod";
-import { localModelDefinitionsSchema, type LocalModelDefinition } from "@toonflow/plugin-server/localModels";
+import { localModelDefinitionsSchema, type LocalModelDefinition } from "@openflow/plugin-server/localModels";
 
 export type { ToolDefinition } from "@earendil-works/pi-coding-agent";
-export { localModelId, packLocalTensor, unpackLocalTensor } from "@toonflow/plugin-server/localModelClient";
-export type { LocalModelDefinition, LocalModelItem, LocalModelRunRequest, LocalModelRunResult, LocalModelTensor, LocalModelTensorType } from "@toonflow/plugin-server/localModelClient";
-export type { FfmpegFactory, FfmpegCommand, FfprobeData } from "@toonflow/ffmpeg/types";
+export { localModelId, packLocalTensor, unpackLocalTensor } from "@openflow/plugin-server/localModelClient";
+export type { LocalModelDefinition, LocalModelItem, LocalModelRunRequest, LocalModelRunResult, LocalModelTensor, LocalModelTensorType } from "@openflow/plugin-server/localModelClient";
+export type { FfmpegFactory, FfmpegCommand, FfprobeData } from "@openflow/ffmpeg/types";
 
 export const asrRequestSchema = z.strictObject({
   path: z.string().min(1).max(4096).refine(path => !/^(?:[\\/]|[a-z][a-z\d+.-]*:)/i.test(path)

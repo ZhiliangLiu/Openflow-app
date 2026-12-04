@@ -1,5 +1,5 @@
 {
-  "name": "@toonflow/node-image",
+  "name": "@openflow/node-image",
   "version": "2.0.0",
   "private": true,
   "type": "module",
@@ -31,15 +31,15 @@
     "element-plus": "^2.14.5"
   },
   "dependencies": {
-    "@toonflow/plugin-server": "workspace:*",
+    "@openflow/plugin-server": "workspace:*",
     "three": "0.184.0",
     "@tabler/icons-vue": "^3.46.0"
   },
   "devDependencies": {
-    "@toonflow/i18n": "workspace:*",
-    "@toonflow/node-shared": "workspace:*",
+    "@openflow/i18n": "workspace:*",
+    "@openflow/node-shared": "workspace:*",
     "@types/three": "0.184.0",
-    "@toonflow/nodes-scaffold": "workspace:*",
+    "@openflow/nodes-scaffold": "workspace:*",
     "typescript": "~6.0.3",
     "vite": "^8.2.2",
     "vue-tsc": "^3.3.11"

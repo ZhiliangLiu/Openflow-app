@@ -1,5 +1,5 @@
 {
-  "name": "@toonflow/teams-scaffold",
+  "name": "@openflow/teams-scaffold",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -10,7 +10,7 @@
   },
   "scripts": { "typecheck": "tsc" },
   "dependencies": {
-    "@toonflow/file": "workspace:*",
+    "@openflow/file": "workspace:*",
     "@a2a-js/sdk": "1.2.0",
     "fflate": "^0.8.3",
     "zod": "^4.6.2"

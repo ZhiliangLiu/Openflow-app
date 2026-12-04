@@ -54,9 +54,9 @@
 </template>
 
 <script setup lang="ts">
-import { markMessages, translate } from "@toonflow/i18n/vue";
-import { getMediaMimeType } from "@toonflow/node-shared/mediaTypes";
-import { imageTypes, validatePromptImages } from "@toonflow/node-truman-map/promptImages";
+import { markMessages, translate } from "@openflow/i18n/vue";
+import { getMediaMimeType } from "@openflow/node-shared/mediaTypes";
+import { imageTypes, validatePromptImages } from "@openflow/node-truman-map/promptImages";
 import axios from "axios";
 import { computed, defineAsyncComponent, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";

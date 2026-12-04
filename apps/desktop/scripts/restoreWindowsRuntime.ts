@@ -1,6 +1,6 @@
 import { $ } from "bun";
-import { copyFileSync, existsSync, readdirSync } from "@toonflow/file";
-import { file } from "@toonflow/file/bun";
+import { copyFileSync, existsSync, readdirSync } from "@openflow/file";
+import { file } from "@openflow/file/bun";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import prepareRuntime from "./prepareRuntime";

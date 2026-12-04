@@ -1,6 +1,6 @@
 import { IconPhotoVideo, IconSlideshow } from "@tabler/icons-vue";
-import { markMessages } from "@toonflow/i18n/vue";
-import type { MediaTool, ToolField } from "@toonflow/node-shared/mediaTools";
+import { markMessages } from "@openflow/i18n/vue";
+import type { MediaTool, ToolField } from "@openflow/node-shared/mediaTools";
 
 export const imageTypes = ["image/jpeg", "image/png", "image/webp", "image/avif", "image/heic", "image/heif", "image/bmp"];
 export const sequenceRatio: ToolField = { key: "ratio", label: "画面比例", type: "select", value: "auto", options: [

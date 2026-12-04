@@ -1,5 +1,5 @@
 {
-  "name": "@toonflow/tool-ask-user",
+  "name": "@openflow/tool-ask-user",
   "version": "2.0.0",
   "private": true,
   "type": "module",
@@ -18,7 +18,7 @@
     "@form-create/element-ui": "^3"
   },
   "devDependencies": {
-    "@toonflow/tools-scaffold": "workspace:*",
+    "@openflow/tools-scaffold": "workspace:*",
     "typescript": "~6.0.3",
     "vue-tsc": "^3.3.11"
   }

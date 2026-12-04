@@ -1,7 +1,7 @@
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { constants, copyFile, lstat, mkdtemp, open, rm, writeFile } from "@toonflow/file";
-import { sampleRate, separateVocalChunks, stride } from "@toonflow/node-audio/vocalChunks";
+import { constants, copyFile, lstat, mkdtemp, open, rm, writeFile } from "@openflow/file";
+import { sampleRate, separateVocalChunks, stride } from "@openflow/node-audio/vocalChunks";
 import type { AudioModelOptions } from "@/routes/localModels/processAudio";
 import { prepareWorkspaceFfmpeg } from "@/utils/ffmpeg";
 import { runLocalModel } from "@/utils/localModel/inference";
@@ -80,7 +80,7 @@ export async function processWorkspaceAudio(root: string, source: string, output
       if (existing) throw Object.assign(new Error("已存在同名文件或目录"), { status: 409, code: "EEXIST" });
     }
     const tools = await prepareWorkspaceFfmpeg(signal);
-    temporary = await mkdtemp(join(tmpdir(), "toonflowAudio"));
+    temporary = await mkdtemp(join(tmpdir(), "openflowAudio"));
     const staged = options.operation === "separateVocals" ? await separateTracks(tools.ffmpeg, input.path, temporary, options, onProgress, signal)
       : options.operation === "transcribe" ? await transcribeSpeech(tools.ffmpeg, input.path, temporary, options, onProgress, signal)
       : await processSpeech(tools.ffmpeg, input.path, temporary, options, onProgress, signal);

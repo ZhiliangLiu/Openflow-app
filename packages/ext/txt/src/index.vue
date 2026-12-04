@@ -27,7 +27,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from "vue";
 import { ElButton, ElCheckbox, ElInput, type InputInstance } from "element-plus";
-import type { ExtContext } from "@toonflow/ext-scaffold/runtime";
+import type { ExtContext } from "@openflow/ext-scaffold/runtime";
 
 const props = defineProps<{ context: ExtContext }>();
 const textarea = ref<HTMLTextAreaElement>();

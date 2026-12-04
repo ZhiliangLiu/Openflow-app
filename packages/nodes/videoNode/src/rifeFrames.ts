@@ -1,5 +1,5 @@
-import { packLocalTensor, unpackLocalTensor, type LocalModelClient } from "@toonflow/plugin-server/localModelClient";
-import { localModelTensorBytes } from "@toonflow/plugin-server/localModelInference";
+import { packLocalTensor, unpackLocalTensor, type LocalModelClient } from "@openflow/plugin-server/localModelClient";
+import { localModelTensorBytes } from "@openflow/plugin-server/localModelInference";
 
 const timestep = packLocalTensor("float32", [1, 1, 1, 1], new Float32Array([0.5]));
 

@@ -10,7 +10,7 @@
       </template>
       <el-form class="modelOptions" labelPosition="top" @submit.prevent>
         <el-form-item label="模型">
-          <el-select :modelValue="selected ? modelValue : ''" filterable :disabled="disabled" :teleported="false" :loading="loading" placeholder="选择模型" aria-label="选择模型" :noDataText="loading ? '读取模型…' : '请先在 Toonflow 设置中添加文本模型'" @update:modelValue="select">
+          <el-select :modelValue="selected ? modelValue : ''" filterable :disabled="disabled" :teleported="false" :loading="loading" placeholder="选择模型" aria-label="选择模型" :noDataText="loading ? '读取模型…' : '请先在 Openflow 设置中添加文本模型'" @update:modelValue="select">
             <el-option-group v-for="group in groups" :key="group.id" :label="group.label">
               <el-option v-for="model in group.models" :key="model.key" :label="model.label" :value="model.key">
                 <modelLabel :label="model.label" :providerId="model.providerId" :modelId="model.modelId" />
@@ -36,7 +36,7 @@
 import { computed, ref, useId, watch } from "vue";
 import { ElButton, ElForm, ElFormItem, ElOption, ElOptionGroup, ElPopover, ElSelect } from "element-plus";
 import { IconChevronDown, IconChevronUp } from "@tabler/icons-vue";
-import modelLabel from "@toonflow/node-shared/modelLabel";
+import modelLabel from "@openflow/node-shared/modelLabel";
 import type { ThinkingLevel } from "../singleAgent";
 
 /**
@@ -97,8 +97,6 @@ defineExpose({ open });
     > span { display: flex; align-items: center; gap: 5px; min-width: 0; }
     svg { flex-shrink: 0; }
     .modelName { min-width: 0; }
-    // 对话框比宿主侧栏窄：按钮里不放“官方”标签（下拉列表里照常显示），名字多留点地方。
-    .officialTag { display: none; }
     .dot, .reasoningLabel { flex-shrink: 0; color: var(--el-text-color-secondary); }
   }
 }

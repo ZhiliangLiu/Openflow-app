@@ -43,7 +43,7 @@
 import { computed, nextTick, ref, useId, watch } from "vue";
 import { ElButton, ElCheckbox, ElDialog, ElInput, type ButtonInstance, type InputInstance } from "element-plus";
 import { IconAlertTriangle } from "@tabler/icons-vue";
-import type { NodeMediaPriceRequest } from "@toonflow/nodes-scaffold/nodeAi";
+import type { NodeMediaPriceRequest } from "@openflow/nodes-scaffold/nodeAi";
 
 const props = defineProps<{
   providerId: string;

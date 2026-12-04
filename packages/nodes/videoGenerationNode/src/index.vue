@@ -137,31 +137,31 @@
 </template>
 
 <script setup lang="ts">
-import mediaNodePreview from "@toonflow/node-shared/mediaNodePreview";
+import mediaNodePreview from "@openflow/node-shared/mediaNodePreview";
 import { computed, nextTick, onMounted, onScopeDispose, ref, shallowRef, watch } from "vue";
 import { ElButton, ElCard, ElOption, ElOptionGroup, ElDropdown, ElDropdownMenu, ElDropdownItem } from "element-plus";
 import { IconCameraAi, IconSparkles, IconArrowUp, IconPlayerStop, IconPlayerPlay, IconPlayerPause, IconTrash, IconTransfer, IconMusic, IconLayersSubtract, IconScissors, IconMovie, IconPhotoScan, IconPlayerSkipBack, IconPlayerSkipForward } from "@tabler/icons-vue";
-import { findNodeModel, getNodeModelIdentity, getNodeModelKey, nodeSkeleton, nodeTools, useNode, useNodeModelMemory, useNodeModelSelection, z, type NodeMediaModel, type NodeMediaResult, type NodeVideoRequest, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
-import { groupNodeModels } from "@toonflow/node-shared/groupNodeModels";
-import { getVideoRatios } from "@toonflow/providers";
-import modelLabel from "@toonflow/node-shared/modelLabel";
-import modelSelect from "@toonflow/node-shared/modelSelect";
-import { showNodeError } from "@toonflow/node-shared/showNodeError";
-import { useNodeGeneration } from "@toonflow/node-shared/useNodeGeneration";
-import { getModelFormValues, useModelForm } from "@toonflow/node-shared/useModelForm";
-import { useNodeReferences } from "@toonflow/node-shared/useNodeReferences";
-import { getPromptText } from "@toonflow/node-shared/promptText";
-import promptInput from "@toonflow/node-shared/promptInput";
-import videoPlayer from "@toonflow/node-video/videoPlayer";
-import videoFilmstrip from "@toonflow/node-video/videoFilmstrip";
-import { processVideo, spliceVideo } from "@toonflow/node-video/videoProcessing";
-import { getMediaMimeType } from "@toonflow/node-shared/mediaTypes";
-import mediaToolMenu from "@toonflow/node-shared/mediaToolMenu";
-import videoActions from "@toonflow/node-video/videoActions";
-import referenceItem from "@toonflow/node-shared/referenceItem";
-import mediaHistory from "@toonflow/node-shared/mediaHistory";
-import mediaPrice from "@toonflow/node-shared/mediaPrice";
-import { useMediaPrice } from "@toonflow/node-shared/useMediaPrice";
+import { findNodeModel, getNodeModelIdentity, getNodeModelKey, nodeSkeleton, nodeTools, useNode, useNodeModelMemory, useNodeModelSelection, z, type NodeMediaModel, type NodeMediaResult, type NodeVideoRequest, type NodeHandle } from "@openflow/nodes-scaffold/runtime";
+import { groupNodeModels } from "@openflow/node-shared/groupNodeModels";
+import { getVideoRatios } from "@openflow/providers";
+import modelLabel from "@openflow/node-shared/modelLabel";
+import modelSelect from "@openflow/node-shared/modelSelect";
+import { showNodeError } from "@openflow/node-shared/showNodeError";
+import { useNodeGeneration } from "@openflow/node-shared/useNodeGeneration";
+import { getModelFormValues, useModelForm } from "@openflow/node-shared/useModelForm";
+import { useNodeReferences } from "@openflow/node-shared/useNodeReferences";
+import { getPromptText } from "@openflow/node-shared/promptText";
+import promptInput from "@openflow/node-shared/promptInput";
+import videoPlayer from "@openflow/node-video/videoPlayer";
+import videoFilmstrip from "@openflow/node-video/videoFilmstrip";
+import { processVideo, spliceVideo } from "@openflow/node-video/videoProcessing";
+import { getMediaMimeType } from "@openflow/node-shared/mediaTypes";
+import mediaToolMenu from "@openflow/node-shared/mediaToolMenu";
+import videoActions from "@openflow/node-video/videoActions";
+import referenceItem from "@openflow/node-shared/referenceItem";
+import mediaHistory from "@openflow/node-shared/mediaHistory";
+import mediaPrice from "@openflow/node-shared/mediaPrice";
+import { useMediaPrice } from "@openflow/node-shared/useMediaPrice";
 import generationSettings from "./components/generationSettings.vue";
 
 defineOptions({
@@ -638,19 +638,19 @@ async function togglePreview(mode: PreviewMode) {
 }
 
 onMounted(() => {
-  window.addEventListener("toonflow:plugin-installed", refreshProviderModels);
-  window.addEventListener("toonflow:provider-config-changed", refreshProviderModels);
+  window.addEventListener("openflow:plugin-installed", refreshProviderModels);
+  window.addEventListener("openflow:provider-config-changed", refreshProviderModels);
   void loadModels().catch(error => { if (!disposed) showNodeError(error, "模型读取失败"); });
 });
 onScopeDispose(() => {
   disposed = true;
-  window.removeEventListener("toonflow:plugin-installed", refreshProviderModels);
-  window.removeEventListener("toonflow:provider-config-changed", refreshProviderModels);
+  window.removeEventListener("openflow:plugin-installed", refreshProviderModels);
+  window.removeEventListener("openflow:provider-config-changed", refreshProviderModels);
   generationController?.abort();
 });
 
 async function refreshProviderModels(event?: Event) {
-  if (event?.type === "toonflow:plugin-installed" && (event as CustomEvent<{ type?: string }>).detail?.type !== "provider") return;
+  if (event?.type === "openflow:plugin-installed" && (event as CustomEvent<{ type?: string }>).detail?.type !== "provider") return;
   try {
     await generation;
     if (!disposed && !deleting.value) await loadModels();
@@ -689,7 +689,7 @@ function loadModels() {
   modelsLoading.value = true;
   modelsRequest = ai.getMediaModels().then((items) => {
     if (disposed || generating.value || deleting.value) return;
-    models.value = items.filter(item => item.type === "video" && (!data.value.retake || (item.providerId.toLowerCase() === "toonflow" && item.modelId === "Seedance 2.5")));
+    models.value = items.filter(item => item.type === "video" && (!data.value.retake || item.modelId === "Seedance 2.5"));
     // ACT: 只给空配置选默认模型（优先上次手动选择的），保留暂时不可用的旧选择及其参数。
     if (!data.value.model || (data.value.retake && !findNodeModel(models.value, data.value.model))) {
       const choice = findNodeModel(models.value, modelMemory.get()) ?? modelGroups.value[0]?.models[0];

@@ -1,8 +1,8 @@
-import { createNodeConfig } from "@toonflow/nodes-scaffold";
+import { createNodeConfig } from "@openflow/nodes-scaffold";
 
 export default createNodeConfig({
   name: "frameAnalysisNode",
   displayName: "逐帧拉片",
-  author: "Toonflow",
-  github: "https://github.com/HBAI-Ltd/Toonflow-app",
+  author: "Openflow",
+  github: "https://github.com/ZhiliangLiu/Openflow-app",
 }, import.meta.url);

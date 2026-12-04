@@ -42,9 +42,9 @@
 import { computed, ref, useId } from "vue";
 import { ElButton, ElSlider } from "element-plus";
 import { IconEye, IconRestore } from "@tabler/icons-vue";
-import { markMessages, translate } from "@toonflow/i18n/vue";
-import type { MediaTool } from "@toonflow/node-shared/mediaTools";
-import type { NodeMediaValue } from "@toonflow/nodes-scaffold/runtime";
+import { markMessages, translate } from "@openflow/i18n/vue";
+import type { MediaTool } from "@openflow/node-shared/mediaTools";
+import type { NodeMediaValue } from "@openflow/nodes-scaffold/runtime";
 import videoPlayer from "./videoPlayer.vue";
 
 const props = defineProps<{ tool: MediaTool; source: NodeMediaValue; src: string; values: Record<string, string | number> }>();

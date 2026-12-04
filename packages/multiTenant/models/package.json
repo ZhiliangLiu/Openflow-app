@@ -1,5 +1,5 @@
 {
-  "name": "@toonflow/multi-tenant-models",
+  "name": "@openflow/multi-tenant-models",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -9,8 +9,8 @@
   },
   "scripts": { "typecheck": "tsc" },
   "dependencies": {
-    "@toonflow/file": "workspace:*",
-    "@toonflow/multi-tenant-db": "workspace:*",
+    "@openflow/file": "workspace:*",
+    "@openflow/multi-tenant-db": "workspace:*",
     "zod": "^4.6.2"
   }
 }

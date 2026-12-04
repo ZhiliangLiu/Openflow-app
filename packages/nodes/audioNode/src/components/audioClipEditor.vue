@@ -55,11 +55,11 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { ElButton } from "element-plus";
 import { IconArrowBackUp, IconArrowForwardUp, IconLink, IconPlayerPause, IconPlayerPlay, IconScissors, IconTrash } from "@tabler/icons-vue";
-import { t, translate } from "@toonflow/i18n/vue";
+import { t, translate } from "@openflow/i18n/vue";
 import { maxAudioCuts } from "../audioProcessing";
 import type { AudioSegment } from "../audioProcessing";
 import audioPlayer from "./audioPlayer.vue";
-import type { PcmOptions } from "@toonflow/node-shared/pcmPreview";
+import type { PcmOptions } from "@openflow/node-shared/pcmPreview";
 
 type EditState = { groups: AudioSegment[][]; selectedIndex: number; playhead: number };
 const props = defineProps<{ src: string; mimeType?: string; disabled?: boolean; splitOutputs?: boolean }>();

@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { realpath } from "@toonflow/file";
+import { realpath } from "@openflow/file";
 import u from "@/utils";
 import { error, success } from "@/lib/responseFormat";
 import { getRuntimePlatform } from "@/lib/platform";

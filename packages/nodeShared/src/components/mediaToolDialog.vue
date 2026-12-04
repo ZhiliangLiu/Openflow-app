@@ -59,13 +59,13 @@
 <script setup lang="ts">
 import { computed, inject, onBeforeUnmount, ref, shallowRef, toRaw, useId, watch } from "vue";
 import { useNode, useVueFlow, type Node } from "@vue-flow/core";
-import { translate } from "@toonflow/i18n/vue";
-import { getAssetOutputs } from "@toonflow/nodes-scaffold/connection";
-import { useNodeModel } from "@toonflow/nodes-scaffold/nodeModel";
+import { translate } from "@openflow/i18n/vue";
+import { getAssetOutputs } from "@openflow/nodes-scaffold/connection";
+import { useNodeModel } from "@openflow/nodes-scaffold/nodeModel";
 import mediaToolInputs from "./mediaToolInputs.vue";
 import mediaChoicePreview from "./mediaChoicePreview.vue";
 import { ElButton, ElColorPicker, ElDialog, ElInput, ElInputNumber, ElMessage, ElPopover } from "element-plus";
-import { useNodeEvent, useNodeFfmpeg, useNodeFiles, type NodeMediaValue, type WorkspaceFiles } from "@toonflow/nodes-scaffold/runtime";
+import { useNodeEvent, useNodeFfmpeg, useNodeFiles, type NodeMediaValue, type WorkspaceFiles } from "@openflow/nodes-scaffold/runtime";
 import { showNodeError } from "../showNodeError";
 import type { MediaTool, MediaToolAttachment, MediaToolOutput, MediaToolResults, MediaToolRunner, MediaToolSelection } from "../mediaTools";
 

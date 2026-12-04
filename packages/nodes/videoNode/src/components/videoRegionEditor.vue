@@ -70,14 +70,14 @@
 
 <script setup lang="ts">
 import { computed, inject, onScopeDispose, ref, shallowRef, useId, watch } from "vue";
-import { translate } from "@toonflow/i18n/vue";
+import { translate } from "@openflow/i18n/vue";
 import { ElButton, ElRadioButton, ElRadioGroup } from "element-plus";
 import { IconBlur, IconGridDots } from "@tabler/icons-vue";
-import { useNodeModel } from "@toonflow/nodes-scaffold/nodeModel";
-import { requestMediaModel } from "@toonflow/node-shared/mediaModelJob";
+import { useNodeModel } from "@openflow/nodes-scaffold/nodeModel";
+import { requestMediaModel } from "@openflow/node-shared/mediaModelJob";
 import { detectSubtitleLines, type PixelRect } from "../videoTextDetection";
-import type { MediaTool } from "@toonflow/node-shared/mediaTools";
-import type { NodeMediaValue } from "@toonflow/nodes-scaffold/runtime";
+import type { MediaTool } from "@openflow/node-shared/mediaTools";
+import type { NodeMediaValue } from "@openflow/nodes-scaffold/runtime";
 import { cropSize, maskRegion, patchFeather, subtitleRegion } from "../videoRegion";
 import { useFramePreview } from "../useFramePreview";
 import videoPlayer from "./videoPlayer.vue";

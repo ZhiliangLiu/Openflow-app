@@ -3,8 +3,8 @@
     <div class="authContent">
       <header class="authHeader">
         <div class="brand">
-          <img v-if="logoUrl" class="brandLogo" :src="logoUrl" alt="Toonflow" />
-          <span class="brandName">Toonflow</span>
+          <img v-if="logoUrl" class="brandLogo" :src="logoUrl" alt="Openflow" />
+          <span class="brandName">Openflow</span>
         </div>
       </header>
       <main class="authMain">
@@ -35,14 +35,14 @@
       <slot name="art" />
       <div class="artBrand">
         <img v-if="logoUrl" class="artLogo" :src="logoUrl" alt="" />
-        <span>Toonflow</span>
+        <span>Openflow</span>
       </div>
     </aside>
   </div>
 </template>
 
 <script setup lang="ts">
-import { translate } from "@toonflow/i18n/vue";
+import { translate } from "@openflow/i18n/vue";
 import { nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { ElAlert, ElButton, ElForm, ElFormItem, ElInput, type InputInstance } from "element-plus";
 import type { UserIdentity, UserRequest } from "./types";

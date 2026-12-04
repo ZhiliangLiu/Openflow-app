@@ -29,8 +29,8 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { ElRadioButton, ElRadioGroup, ElSlider } from "element-plus";
-import { translate } from "@toonflow/i18n/vue";
-import type { MediaTool } from "@toonflow/node-shared/mediaTools";
+import { translate } from "@openflow/i18n/vue";
+import type { MediaTool } from "@openflow/node-shared/mediaTools";
 
 const props = defineProps<{ tool: MediaTool; values: Record<string, string | number> }>();
 const emit = defineEmits<{ updateValues: [values: Record<string, string | number>] }>();

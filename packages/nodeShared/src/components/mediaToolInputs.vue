@@ -46,15 +46,15 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onScopeDispose, ref, shallowRef } from "vue";
-import { t, translate } from "@toonflow/i18n/vue";
+import { t, translate } from "@openflow/i18n/vue";
 import { useNode, useVueFlow } from "@vue-flow/core";
 import { ElButton } from "element-plus";
 import { IconFolderOpen, IconLayoutGrid, IconUpload, IconX } from "@tabler/icons-vue";
 import { VueDraggable } from "vue-draggable-plus";
 import mediaCanvasGallery, { type CanvasChoice } from "./mediaCanvasGallery.vue";
-import { getAssetOutputs } from "@toonflow/nodes-scaffold/connection";
-import { useNodeFiles } from "@toonflow/nodes-scaffold/workspaceFiles";
-import type { NodeMediaValue } from "@toonflow/nodes-scaffold/runtime";
+import { getAssetOutputs } from "@openflow/nodes-scaffold/connection";
+import { useNodeFiles } from "@openflow/nodes-scaffold/workspaceFiles";
+import type { NodeMediaValue } from "@openflow/nodes-scaffold/runtime";
 import type { MediaTool, MediaToolAttachment } from "../mediaTools";
 import { acceptsMediaFile } from "../mediaTypes";
 import mediaChoicePreview from "./mediaChoicePreview.vue";

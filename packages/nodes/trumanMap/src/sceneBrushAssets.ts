@@ -3,7 +3,7 @@ import { createModelGroup, modelSchema } from "./modelGeometry";
 import type { ModelDefinition } from "./modelGeometry";
 import { createSceneObject, type SceneAsset, type SceneTerrain, type Vector3Value } from "./sceneDocument";
 import { getTerrainHeight } from "./terrainModel";
-import { markMessages } from "@toonflow/i18n/vue";
+import { markMessages } from "@openflow/i18n/vue";
 
 export type SceneBrushMode = "assets" | "wall" | "paving";
 export type SceneBrushStatus = { ready: boolean; loading: number; total: number };

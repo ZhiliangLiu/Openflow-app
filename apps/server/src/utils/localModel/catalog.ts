@@ -1,4 +1,4 @@
-import { markMessages } from "@toonflow/i18n";
+import { markMessages } from "@openflow/i18n";
 import type { LocalModelItem } from "@/types/localModels";
 import { githubSources, huggingFaceSources, modelScopeSource } from "@/utils/localModel/assets/sources";
 import { mattingNormalAssets } from "@/utils/localModel/assets/mattingNormals";

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import type { ToolContext, ToolDefinition, ToolPlugin } from "@toonflow/tools-scaffold/runtime";
+import type { ToolContext, ToolDefinition, ToolPlugin } from "@openflow/tools-scaffold/runtime";
 import { evaluateKiln, getKilnRuntime, prepareKiln, type KilnHost, type KilnRenderResult } from "./kilnRuntime";
 import { validateSourcePolicy } from "./sourcePolicy";
 
@@ -27,7 +27,7 @@ function sourcePath(reference: string) {
 
 function createProgramStore(context: ToolContext) {
   return {
-    retention: "immutable source revisions saved in this Toonflow workspace; never automatically deleted",
+    retention: "immutable source revisions saved in this Openflow workspace; never automatically deleted",
     async put(code: string) {
       const runtime = await getKilnRuntime();
       validateSourcePolicy(code, runtime.helperNames);
@@ -53,7 +53,7 @@ function createProgramStore(context: ToolContext) {
 
 const plugin: ToolPlugin = {
   validateConfig(config) {
-    if (Object.keys(config).length) throw new Error("TrumanMap Kiln 工具没有额外配置项，模型与密钥使用 Toonflow Agent 配置");
+    if (Object.keys(config).length) throw new Error("TrumanMap Kiln 工具没有额外配置项，模型与密钥使用 Openflow Agent 配置");
     return {};
   },
   createTools(context) {
@@ -90,7 +90,7 @@ const plugin: ToolPlugin = {
           const previous = artifacts.get(reference);
           // 官方wrapper会拒绝Math.random等环境输入、核对构建选项/限制并检查取消；命中仅复用同一GLB。
           const evaluator = runtime.cache.createCachedEvaluatorPort({ render: evaluateKiln }, {
-            identity: () => "toonflowKiln1.6.0:strict:instanceOff",
+            identity: () => "openflowKiln1.6.0:strict:instanceOff",
             cache: {
               async get(key) {
                 const artifact = artifacts.get(reference);
@@ -169,7 +169,7 @@ const plugin: ToolPlugin = {
       },
     }, {
       name: "kilnExport",
-      label: "导出 Kiln 模型到 Toonflow 工作区",
+      label: "导出 Kiln 模型到 Openflow 工作区",
       description: "导出本会话刚经 kiln_render 或其他出图工具实际审阅的 programRef 的精确 GLB 字节，绝不重新执行源码来冒充同一资产。新增保存到当前工作区 assets/trumanMap/kiln/models/，不覆盖、不删除已有素材。返回 path、bytes、tris 和持久化 kiln:{programId,revisionId,sourcePath,glbSha256}。修改已有模型时传原 programId 保持谱系；之后用世界资产导入工具放入场景。缓存已淘汰或跨会话时须先重新出图，不能把声明路径当已生成文件。",
       parameters: z.toJSONSchema(exportInput),
       executionMode: "sequential",

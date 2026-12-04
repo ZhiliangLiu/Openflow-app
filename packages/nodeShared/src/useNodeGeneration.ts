@@ -1,9 +1,9 @@
 import { computed, inject, onScopeDispose, ref, watch, type Ref } from "vue";
 import { useNode, useVueFlow } from "@vue-flow/core";
-import { nodeTools, z } from "@toonflow/nodes-scaffold/nodeTools";
-import { useNodePersistence, type NodePersistenceContext } from "@toonflow/nodes-scaffold/nodeDocument";
-import { findNodeModel, type NodeAudioRequest, type NodeImageRequest, type NodeMediaModel, type NodeMediaPrice, type NodeMediaPriceRequest, type NodeMediaResult, type NodeMediaTaskStatus, type NodeVideoRequest, type useNodeAi } from "@toonflow/nodes-scaffold/nodeAi";
-import type { NodeOutputs } from "@toonflow/nodes-scaffold/values";
+import { nodeTools, z } from "@openflow/nodes-scaffold/nodeTools";
+import { useNodePersistence, type NodePersistenceContext } from "@openflow/nodes-scaffold/nodeDocument";
+import { findNodeModel, type NodeAudioRequest, type NodeImageRequest, type NodeMediaModel, type NodeMediaPrice, type NodeMediaPriceRequest, type NodeMediaResult, type NodeMediaTaskStatus, type NodeVideoRequest, type useNodeAi } from "@openflow/nodes-scaffold/nodeAi";
+import type { NodeOutputs } from "@openflow/nodes-scaffold/values";
 import { showNodeError } from "./showNodeError";
 import { sumMediaPrices, type useMediaPrice } from "./useMediaPrice";
 

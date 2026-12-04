@@ -9,7 +9,7 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import { IconPlayerPause, IconPlayerPlay, IconPlayerSkipBack, IconRotate } from "@tabler/icons-vue";
-import { translate } from "@toonflow/i18n/vue";
+import { translate } from "@openflow/i18n/vue";
 
 const props = defineProps<{ disabled?: boolean; running?: boolean; completed?: boolean; totalLabel: string }>();
 const emit = defineEmits<{ rewind: []; togglePlayback: [] }>();

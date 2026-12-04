@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { lstat, mkdir, mkdtemp, realpath, rm } from "@toonflow/file";
+import { lstat, mkdir, mkdtemp, realpath, rm } from "@openflow/file";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import u from "@/utils";
@@ -39,7 +39,7 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
       if (path.split("/").some(part => part.toLowerCase() === "assets") || !/\.json$/i.test(path) || content.byteLength > 20 * 1024 * 1024) return false;
       try {
         const canvas = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(content));
-        if (canvas?.toonflowCanvas !== true || !Array.isArray(canvas.nodes) || !Array.isArray(canvas.edges) || !canvas.viewport
+        if (canvas?.openflowCanvas !== true || !Array.isArray(canvas.nodes) || !Array.isArray(canvas.edges) || !canvas.viewport
           || ![canvas.viewport.x, canvas.viewport.y, canvas.viewport.zoom].every(Number.isFinite) || canvas.viewport.zoom <= 0) return false;
         const nodeIds = new Set<string>();
         for (const node of canvas.nodes) {
@@ -50,10 +50,10 @@ export default Router().post("/", validateFields(inputSchema.shape), async (req,
           && typeof edge.source === "string" && typeof edge.target === "string" && nodeIds.has(edge.source) && nodeIds.has(edge.target));
       } catch { return false; }
     });
-    if (!hasCanvas) throw Object.assign(new Error("项目包必须包含有效的 Toonflow 画布 JSON 文件"), { status: 400 });
+    if (!hasCanvas) throw Object.assign(new Error("项目包必须包含有效的 Openflow 画布 JSON 文件"), { status: 400 });
     signal.throwIfAborted();
     let name = input.name.replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").replace(/[. ]+$/, "").slice(0, 80);
-    if (!name || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name)) name = "Toonflow";
+    if (!name || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name)) name = "Openflow";
     directory = await mkdtemp(join(parent, `${name}-`));
     created = await lstat(directory);
     if (!u.workspaceFile.isWithin(parent, await realpath(directory))) throw new Error("项目下载目录超出所选位置");

@@ -1,23 +1,20 @@
-import { setLocaleFallback, t, translateMessage } from "@toonflow/server/i18n";
-import { setRuntimeHost } from "@toonflow/server/platform";
-import { detectLocale, normalizeLocale } from "@toonflow/i18n";
+import { setLocaleFallback, t, translateMessage } from "@openflow/server/i18n";
+import { setRuntimeHost } from "@openflow/server/platform";
+import { detectLocale, normalizeLocale } from "@openflow/i18n";
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { AsyncLocalStorage } from "node:async_hooks";
-import { existsSync, writeAtomicSync } from "@toonflow/file";
-import { file } from "@toonflow/file/bun";
+import { existsSync, writeAtomicSync } from "@openflow/file";
+import { file } from "@openflow/file/bun";
 import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { dlopen, ptr } from "bun:ffi";
-import type { DesktopRuntime, PluginInstallRequest } from "@toonflow/server/desktop";
-import { showNativeSplash } from "@toonflow/startup";
-import Electrobun, { ApplicationMenu, BrowserWindow, PATHS, Screen, Utils, Updater } from "electrobun/main";
+import type { DesktopRuntime, PluginInstallRequest } from "@openflow/server/desktop";
+import { showNativeSplash } from "@openflow/startup";
+import Electrobun, { ApplicationMenu, BrowserWindow, PATHS, Screen, Utils } from "electrobun/main";
 import { parseInstallUrl } from "./protocol";
 import saveFile, { selectSaveFile } from "./saveFile";
-import createLinuxDebUpdater from "./update/linuxDebUpdater";
-import createMacPkgUpdater from "./update/macPkgUpdater";
-import createWindowsUpdater, { confirmWindowsUpdateStartup } from "./update/windowsUpdater";
 import showWindowsNotification from "./windowsNotification";
 import registerWindowAppearance from "./windowAppearance";
 
@@ -41,8 +38,8 @@ Electrobun.events.on("open-url", event => {
 });
 
 // ACT: 原生运行时准备窗口收到的安装链接，在主进程接管后交回同一安装队列。
-const pendingUrlData = process.env.TOONFLOW_PENDING_URLS;
-delete process.env.TOONFLOW_PENDING_URLS;
+const pendingUrlData = process.env.OPENFLOW_PENDING_URLS;
+delete process.env.OPENFLOW_PENDING_URLS;
 if (process.platform === "darwin" && pendingUrlData) {
   try {
     if (pendingUrlData.length > 65536) throw new Error("待处理安装链接过长");
@@ -66,7 +63,7 @@ async function restoreInstallRegistration(installDirectory: string) {
       }
       const protocolLauncher = resolve(PATHS.RESOURCES_FOLDER, "app/protocolLauncher.exe");
       if (existsSync(protocolLauncher)) {
-        const protocolKey = "HKCU\\Software\\Classes\\toonflow";
+        const protocolKey = "HKCU\\Software\\Classes\\openflow";
         const commandKey = `${protocolKey}\\shell\\open\\command`;
         const command = `"${protocolLauncher}" "%1"`;
         let protocolExists = true;
@@ -76,9 +73,9 @@ async function restoreInstallRegistration(installDirectory: string) {
           if ((error as { code?: number }).code !== 1) throw error;
           protocolExists = false;
         }
-        // ACT: 自动更新不经过 NSIS；仅补全缺失协议，已有注册（包括其他安装）保持不动。
+        // ACT: 协议注册不经过 NSIS；仅补全缺失项，已有注册（包括其他安装）保持不动。
         if (!protocolExists) {
-          for (const [key, value] of [[protocolKey, "URL:Toonflow Protocol"], [`${protocolKey}\\DefaultIcon`, `"${resolve(PATHS.RESOURCES_FOLDER, "app.ico")}",0`], [commandKey, command]]) {
+          for (const [key, value] of [[protocolKey, "URL:Openflow Protocol"], [`${protocolKey}\\DefaultIcon`, `"${resolve(PATHS.RESOURCES_FOLDER, "app.ico")}",0`], [commandKey, command]]) {
             await execFileAsync("reg.exe", ["add", key, "/ve", "/t", "REG_SZ", "/d", value, "/f"], { windowsHide: true });
           }
           await execFileAsync("reg.exe", ["add", protocolKey, "/v", "URL Protocol", "/t", "REG_SZ", "/d", "", "/f"], { windowsHide: true });
@@ -104,8 +101,8 @@ async function start() {
   try {
     // Linux 安装目录由包管理器管理，数据使用 XDG 用户目录；Windows/macOS 保留原位置。
     const installDirectory = resolve(PATHS.RESOURCES_FOLDER, process.platform === "darwin" ? "../../.." : "../..");
-    const dataDirectory = process.env.TOONFLOW_DATA_DIR ?? (process.platform === "linux"
-      ? resolve(Utils.paths.appData, "toonflow/data") : resolve(installDirectory, "data"));
+    const dataDirectory = process.env.OPENFLOW_DATA_DIR ?? (process.platform === "linux"
+      ? resolve(Utils.paths.appData, "openflow/data") : resolve(installDirectory, "data"));
     // ACT: 先显示原生动画，再加载服务，避免初始化期间没有反馈。
     const startupSettings = await file(resolve(dataDirectory, "settings.json")).json().catch((error) => {
       if (error.code !== "ENOENT") console.error("读取启动设置失败，使用默认启动动画：", error);
@@ -116,7 +113,7 @@ async function start() {
     if (process.platform === "darwin") {
       // ACT: WKWebView 的 Command 编辑快捷键由原生菜单角色交给当前响应者处理。
       ApplicationMenu.setApplicationMenu([
-        { label: "Toonflow", submenu: [
+        { label: "Openflow", submenu: [
           { role: "about" },
           { type: "separator" },
           { role: "hide" },
@@ -153,8 +150,8 @@ async function start() {
       return;
     }
     setRuntimeHost("desktop");
-    const { createApp } = await import("@toonflow/server/app");
-    const { closeBrowsers } = await import("@toonflow/server/browser");
+    const { createApp } = await import("@openflow/server/app");
+    const { closeBrowsers } = await import("@openflow/server/browser");
     const { hash, version, identifier, channel } = await file(resolve(PATHS.RESOURCES_FOLDER, "version.json")).json();
     if (typeof hash !== "string" || !hash) throw new Error(t`应用构建标识缺失，无法同步内置插件`);
     const app = await createApp({
@@ -170,7 +167,7 @@ async function start() {
       pluginRevision: hash,
     });
     const hostSecret = randomBytes(32).toString("hex");
-    const { registerHostClient } = await import("@toonflow/server/multiTenant");
+    const { registerHostClient } = await import("@openflow/server/multiTenant");
     registerHostClient(app, hostSecret);
     const { default: createDesktopConnection } = await import("./connection");
     const connection = desktopConnection = await createDesktopConnection(app, dataDirectory, resolve(PATHS.VIEWS_FOLDER, "../mcp/stdio.js"), (port, remote, hostMode) => {
@@ -191,18 +188,18 @@ async function start() {
     const width = Math.min(1280, workArea.width - 64);
     const height = Math.min(960, workArea.height - 64);
     const mainWindow = new BrowserWindow({
-      title: "Toonflow",
+      title: "Openflow",
       url: getMainWindowUrl(connection.port, connection.remote, connection.hostMode),
       navigationRules: JSON.stringify(getNavigationRules(connection.port)),
       // ACT: Windows SDK 未接管普通新窗口请求，在创建 WebView 弹窗前交给宿主。
       preload: `
         (() => {
-          window.toonflowHostReady = window !== window.top || location.protocol !== "http:" || location.hostname !== "127.0.0.1"
+          window.openflowHostReady = window !== window.top || location.protocol !== "http:" || location.hostname !== "127.0.0.1"
             || new URLSearchParams(location.search).get("remote") === "1" || new URLSearchParams(location.search).get("host") !== "1"
             ? Promise.resolve()
             : fetch("/api/multiTenant/hostSession", {
               method: "POST",
-              headers: { "x-toonflow-host-token": ${JSON.stringify(hostSecret)}, "x-toonflow-workspace": "1" },
+              headers: { "x-openflow-host-token": ${JSON.stringify(hostSecret)}, "x-openflow-workspace": "1" },
             }).then(async response => {
               if (!response.ok) {
                 const body = await response.json().catch(() => ({}));
@@ -263,10 +260,10 @@ async function start() {
             mainWindow.activate();
             // ACT: 只限制页面接收请求的时间，不限制用户阅读弹窗；页面失去响应时仍可退出。
             quitAckTimer = setTimeout(() => request.resolve(undefined), 3000);
-            mainWindow.webview.executeJavascript(`window.dispatchEvent(new CustomEvent("toonflow:confirm-quit", { detail: ${JSON.stringify({ requestId: request.requestId })} }));`);
+            mainWindow.webview.executeJavascript(`window.dispatchEvent(new CustomEvent("openflow:confirm-quit", { detail: ${JSON.stringify({ requestId: request.requestId })} }));`);
             const confirmed = await promise;
             if (confirmed !== undefined) return confirmed;
-            mainWindow.webview.executeJavascript(`window.dispatchEvent(new CustomEvent("toonflow:confirm-quit", { detail: ${JSON.stringify({ requestId: request.requestId, cancelled: true })} }));`);
+            mainWindow.webview.executeJavascript(`window.dispatchEvent(new CustomEvent("openflow:confirm-quit", { detail: ${JSON.stringify({ requestId: request.requestId, cancelled: true })} }));`);
           } catch (error) {
             console.error("应用内退出弹窗显示失败：", error);
           } finally {
@@ -276,7 +273,7 @@ async function start() {
         // ACT: 页面未就绪或加载失败时保留原生后备，正常界面使用应用内弹窗。
         const result = await Utils.showMessageBox({
           type: "warning",
-          title: t`退出 Toonflow`,
+          title: t`退出 Openflow`,
           message: t`退出后，正在运行的任务将被中断。确定要退出吗？`,
           buttons: [t`取消`, t`退出`],
           defaultId: 0,
@@ -326,19 +323,19 @@ async function start() {
         const creationWidth = Math.min(1100, workArea.width - 64);
         const creationHeight = Math.min(800, workArea.height - 64);
         const opened = creationWindow = new BrowserWindow({
-          title: "Toonflow",
+          title: "Openflow",
           url: "http://127.0.0.1:10888/#/home",
           navigationRules: JSON.stringify(getNavigationRules(10888)),
           sandbox: true,
           preload: `
             (() => {
               if (window !== window.top || location.origin !== "http://127.0.0.1:10888") return;
-              const bootstrapKey = "toonflow.hostWebReady";
+              const bootstrapKey = "openflow.hostWebReady";
               let bootstrapped = window.name === bootstrapKey;
               try { bootstrapped ||= sessionStorage.getItem(bootstrapKey) === "1"; } catch {}
-              window.toonflowHostReady = bootstrapped ? Promise.resolve() : fetch("/api/multiTenant/user/host", {
+              window.openflowHostReady = bootstrapped ? Promise.resolve() : fetch("/api/multiTenant/user/host", {
                 method: "POST",
-                headers: { "x-toonflow-host-token": ${JSON.stringify(hostSecret)}, "x-toonflow-workspace": "1" },
+                headers: { "x-openflow-host-token": ${JSON.stringify(hostSecret)}, "x-openflow-workspace": "1" },
               }).then(async response => {
                 if (!response.ok) {
                   const body = await response.json().catch(() => ({}));
@@ -414,12 +411,6 @@ async function start() {
       deliverInstall = undefined;
     });
     let isShowing = false;
-    const lifecycle = Utils as unknown as Parameters<typeof createWindowsUpdater>[1];
-    const usesSystemInstaller = process.platform === "darwin";
-    const updater = usesSystemInstaller ? createMacPkgUpdater(PATHS.RESOURCES_FOLDER)
-      : process.platform === "win32" ? createWindowsUpdater(PATHS.RESOURCES_FOLDER, lifecycle)
-      : process.platform === "linux" && process.env.TOONFLOW_INSTALL_METHOD === "deb"
-        ? createLinuxDebUpdater(PATHS.RESOURCES_FOLDER, dataDirectory, lifecycle) : Updater;
     app.locals.desktop = {
       openUrl,
       async showNotification(options) {
@@ -470,39 +461,26 @@ async function start() {
           void restoreInstallRegistration(installDirectory);
         }
         if (failed && !connection.remote) {
-          if (process.platform === "win32") confirmWindowsUpdateStartup(PATHS.RESOURCES_FOLDER, true);
           deliverInstall = undefined;
           return;
         }
         if (connection.remote) {
-          // 远端离线不代表本机更新启动失败；安装协议等回到独立运行后再投递。
+          // 远端离线不代表本机启动失败；安装协议等回到独立运行后再投递。
           deliverInstall = undefined;
-          if (process.platform === "win32") confirmWindowsUpdateStartup(PATHS.RESOURCES_FOLDER);
           return;
         }
         deliverInstall = request => {
           mainWindow.unminimize();
           mainWindow.show();
           mainWindow.activate();
-          mainWindow.webview.executeJavascript(`window.dispatchEvent(new CustomEvent("toonflow:install-plugin", { detail: ${JSON.stringify(request)} }));`);
+          mainWindow.webview.executeJavascript(`window.dispatchEvent(new CustomEvent("openflow:install-plugin", { detail: ${JSON.stringify(request)} }));`);
         };
         while (pendingInstalls.length) {
           deliverInstall(pendingInstalls[0]!);
           pendingInstalls.shift();
         }
-        if (process.platform === "win32") confirmWindowsUpdateStartup(PATHS.RESOURCES_FOLDER);
       },
       openDevTools() { mainWindow.webview.openDevTools(); },
-      updater: {
-        ...updater,
-        usesSystemInstaller,
-        applyUpdate: async () => {
-          if (usesSystemInstaller) return updater.applyUpdate();
-          if (!await confirmQuit()) throw new Error(t`更新重启已取消`);
-          // ACT: 只批准这次更新调用链中的退出；普通关闭仍需确认，更新失败后不会留下全局放行状态。
-          await quitApproval.run(true, () => updater.applyUpdate());
-        },
-      },
     } satisfies DesktopRuntime;
     if (process.platform === "win32") {
       // ACT: Electrobun 2.0.5 的主窗口未加载应用图标，复用构建产物中的应用 ICO。
@@ -564,10 +542,6 @@ async function start() {
     await desktopConnection?.close().catch(error => console.error("设备连接关闭失败：", error));
     splash?.close();
     console.error("桌面启动失败：", error);
-    if (process.platform === "win32") {
-      try { confirmWindowsUpdateStartup(PATHS.RESOURCES_FOLDER, true); }
-      catch (resultError) { console.error("更新启动结果写入失败：", resultError); }
-    }
     Utils.quit(1);
   }
 }

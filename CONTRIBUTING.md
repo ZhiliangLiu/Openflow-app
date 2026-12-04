@@ -1,12 +1,12 @@
 # Contributing · 贡献指南
 
-欢迎参与 Toonflow。无论是反馈问题、改进文档、开发插件，还是修复代码，都可以帮助创作者更顺畅地完成作品。
+欢迎参与 Openflow。无论是反馈问题、改进文档、开发插件，还是修复代码，都可以帮助创作者更顺畅地完成作品。
 
 参与讨论和协作前，请阅读 [社区行为准则](./CODE_OF_CONDUCT.md)。项目介绍和使用方法见 [README](./README.md)，完整开发说明见 [开发与扩展指南](./docs/development.md)，代码修改以 [开发规范](./AGENTS.md) 为准。
 
 ## 从哪里开始
 
-- **报告问题**：在 [GitHub Issues](https://github.com/HBAI-Ltd/Toonflow-app/issues) 搜索已有记录，再补充信息或提交新问题。
+- **报告问题**：在 [GitHub Issues](https://github.com/ZhiliangLiu/Openflow-app/issues) 搜索已有记录，再补充信息或提交新问题。
 - **提出建议**：说明创作场景、遇到的限制和期望结果；较大的功能或架构调整建议先讨论范围与影响。
 - **改进文档**：修正错误、补全步骤，或提供能够复现的操作说明。
 - **开发扩展**：参考 [节点脚手架](./packages/nodeScaffold/readme.md)、[工具脚手架](./packages/toolScaffold/readme.md) 和现有实现。
@@ -18,7 +18,7 @@
 
 一个 Issue 尽量只描述一个问题，标题直接说明出错位置或期望行为。请提供：
 
-1. Toonflow 版本；从源码运行时附上相关提交或分支信息。
+1. Openflow 版本；从源码运行时附上相关提交或分支信息。
 2. 操作系统、处理器架构，以及桌面端或浏览器运行方式。
 3. 从初始状态开始的最短复现步骤，注明是否每次都出现。
 4. 期望结果与实际结果，必要时附截图或短视频。
@@ -27,7 +27,7 @@
 
 请先删去 API Key、访问令牌、账号信息和个人路径。不要上传完整 `data/`、真实用户配置、私有工作区或未经授权的素材；需要示例时，使用最小的脱敏内容。
 
-涉及安全漏洞或不宜公开的敏感信息时，请通过 [联系邮箱](mailto:ltlctools@outlook.com) 说明情况，避免在公开 Issue 中披露可被利用的细节。
+涉及安全漏洞或不宜公开的敏感信息时，请使用 GitHub 仓库的私密安全报告功能，避免在公开 Issue 中披露可被利用的细节。
 
 ## 准备开发环境
 
@@ -40,33 +40,22 @@
 需要提交 PR 时，可以先 Fork 仓库，再克隆自己的 Fork；下面演示从项目仓库开始：
 
 ```sh
-git clone https://github.com/HBAI-Ltd/Toonflow-app.git
-cd Toonflow-app
+git clone https://github.com/ZhiliangLiu/Openflow-app.git
+cd Openflow-app
 bun install
 ```
 
-### Web 与业务 Server
+### 本地开发
 
 ```sh
 # 首次开发或修改节点、工具后，构建并同步到 data/
 bun run dev:plugins
 
-# 同时启动 Web 与业务 Server
-bun run dev
+# 构建 Web、MCP 与插件，并启动桌面应用
+bun run dev:desktop
 ```
 
-打开 `http://localhost:5173`，若该端口被占用，以 Vite 终端输出为准。业务 Server 监听 `3000`；Vite 将 `/api`、`/a2a`、`/mcp` 代理到 `127.0.0.1:3000`。启动失败时先检查端口占用，不要重复启动同一服务。
-
-`dev` 只启动 Web 和 Server，**不会自动执行 `dev:plugins`，也不会启动桌面窗口**。日常开发按需选择：
-
-| 命令 | 用途 |
-| --- | --- |
-| `bun run dev:web` | 只启动 Vite；需要接口的功能仍依赖另行启动的业务 Server。 |
-| `bun run dev:server` | 只启动业务 Server，使用 Bun 监听源码变化。 |
-| `bun run dev:plugins` | 一次性构建节点、工具并同步到 `data/`，不是持续监听命令。 |
-| `bun run dev:desktop` | 完成下方平台准备后，构建并启动桌面应用。 |
-
-更新服务与业务 Server 相互独立，普通开发无需启动。涉及更新功能时再按 [更新服务说明](./apps/updateServer/readme.md) 使用 `bun run dev:updateServer`。
+项目只保留桌面客户端；根目录 `bun run dev` 等同于 `bun run dev:desktop`。桌面开发脚本使用构建后的 Web 页面，不是 Vite 热更新页面，修改 Web 后需要重新构建再验证。`dev:plugins` 是一次性同步命令，不会持续监听。
 
 ### 桌面开发（按需）
 
@@ -94,9 +83,9 @@ bun packages/startup/scripts/buildMac.ts
 bun run dev:desktop
 ```
 
-该命令会同步开发节点和工具、构建 Web 与 MCP，再启动桌面应用。桌面宿主复用业务 Server，并监听系统分配的本机端口，**不需要提前运行 `bun run dev`**。它使用构建后的 Web 页面，不是 Vite 热更新页面；修改 Web 后需重新构建再验证。
+该命令会同步开发节点和工具、构建 Web 与 MCP，再启动桌面应用。桌面宿主复用业务 Server，并监听系统分配的本机端口。它使用构建后的 Web 页面，不是 Vite 热更新页面；修改 Web 后需重新构建再验证。
 
-目录选择、原生保存、协议唤起和更新等行为必须在桌面宿主中验证，浏览器验证不能替代。安装包、SDK 准备和平台限制详见 [开发与构建指南](./docs/development.md)。
+目录选择、原生保存和协议唤起等行为必须在桌面宿主中验证，浏览器验证不能替代。安装包、SDK 准备和平台限制详见 [开发与构建指南](./docs/development.md)。
 
 ## 定位代码与开发扩展
 
@@ -104,10 +93,10 @@ bun run dev:desktop
 | --- | --- |
 | 页面、画布、设置与前端状态 | `apps/web/src/` |
 | HTTP 接口、Agent 运行时与服务端工具 | `apps/server/src/` |
-| 桌面宿主、原生交互、安装与更新 | `apps/desktop/` |
+| 桌面宿主、原生交互与安装 | `apps/desktop/` |
 | 画布节点 | `packages/nodes/`、[节点脚手架](./packages/nodeScaffold/readme.md) |
 | Agent 工具及其交互组件 | `packages/tools/`、[工具脚手架](./packages/toolScaffold/readme.md) |
-| 模型提供方类型与技能 | `packages/providers/types.d.ts`、`packages/skills/`（内置供应商列表和源码通过渠道接口在线获取） |
+| 模型提供方类型与技能 | `packages/providers/types.d.ts`、`packages/skills/` |
 
 修改节点或工具时，编辑 `packages/` 中的源码，再运行 `bun run dev:plugins`。它会写入 `build/nodes/`、`build/tools/`，并**覆盖 `data/nodes/`、`data/tools/` 中的同名开发产物**；不要直接修改这些产物来代替源码改动。该命令不清理旧产物，改名或删除插件后需检查开发目录中的残留文件。
 
@@ -116,7 +105,7 @@ bun run dev:desktop
 ## 数据与工作区边界
 
 - Web/Server 开发默认使用仓库根目录的 `data/`，桌面开发脚本也显式使用该目录。这里包含设置、插件等本机数据，必须保持 Git 忽略；不要与日常使用的数据混用，也不要让多个服务进程同时写同一数据目录或工作区。
-- 验证配置或文件写入时，使用独立的临时数据目录和工作区。独立 Server 可在启动前设置 `TOONFLOW_DATA_DIR`；复用 `createApp` 时通过 `dataDirectory` 传入，且必须在动态加载路由前确定目录。先确认实际读写位置，再执行保存、覆盖或删除操作。
+- 验证配置或文件写入时，使用独立的临时数据目录和工作区。复用 `createApp` 时通过 `dataDirectory` 传入，且必须在动态加载路由前确定目录。先确认实际读写位置，再执行保存、覆盖或删除操作。
 - 前端工作区文件操作统一复用 `apps/web/src/lib/workspaceFiles.ts` 默认导出的 `useWorkspaceFiles`，不要重复封装 Axios 或拼接文件接口。文件 `path`、`target` 使用工作区内相对路径，目录参数使用绝对路径。
 - 防抖、保存队列或跨 `await` 的多步操作先获取目录字符串快照，再使用固定目录实例，避免切换项目后写错目录。`readJson<T>` 不校验业务结构，调用方仍须检查文件标记与内容。
 - 全局设置继续使用设置接口及 `u.conf`，不重复创建配置实例；未经需求不要把完整覆盖保存改成部分合并。项目列表由 Pinia 持久化，移除列表项不等于删除工作区文件。写入失败必须向调用方反馈，不能吞掉异常后返回成功。
@@ -144,7 +133,7 @@ bun run dev:desktop
 
 ### Server 接口约定
 
-- 沿用 Bun、TypeScript、ES Modules 和 Express。独立入口 `src/index.ts` 单进程监听；桌面通过 `@toonflow/server/app` 复用 `createApp`，不导入独立启动入口，不增加 cluster。
+- 沿用 Bun、TypeScript、ES Modules 和 Express。桌面通过 `@openflow/server/app` 复用 `createApp`，由桌面宿主在主进程监听系统分配的本机端口；不新增独立启动入口或 cluster。
 - **一个接口一个文件**：`src/routes/` 下的每个 `.ts` 都会被扫描为路由，文件默认导出 Router，只注册一个 HTTP 方法与路径，接口内使用 `"/"`。工具、类型和配置不要放进路由目录，也不为简单接口增加 controller、service、repository 层。
 - 路由按文件相对路径生成 `/api` 前缀，大小写与路径一致，`index.ts` 对应所在目录。例如 `routes/settings/get.ts` 对应 `/api/settings/get`，HTTP 方法由文件内的注册语句决定。
 - 新增、移动、重命名或删除路由后，执行 `bun run --cwd apps/server routes`。**不要手改 `src/router.ts` 的 imports、注册项或 hash**，也不要依赖构建或文件监听自动补齐；更改 URL 或 HTTP 方法前搜索并同步所有调用方。
@@ -177,12 +166,11 @@ bun apps/desktop/node_modules/electrobun/bin/electrobun.cjs prepare
 | `bun run --cwd apps/server typecheck` | 检查业务 Server 类型。 |
 | `bun run typecheck` | 完成对应环境准备后，检查各工作区类型；适合共享接口或跨包改动。 |
 | `bun run --cwd apps/web build` | 验证 Web 构建，输出到 `build/web/`。 |
-| `bun run --cwd apps/server build` | 构建 Server、MCP，并输出技能与提供方文件；不代替路由生成。 |
-| `bun run build` | 构建工具、Web、Server、MCP，并输出技能与提供方；**不包含节点、桌面构建或类型检查**。 |
+| `bun run build` | 等同于 `bun run build:desktop`。 |
 | `bun run build:desktop` | 构建当前平台桌面应用及随包资源，包含节点、工具、Web 与 MCP 构建。 |
 | `bun run package:desktop` | 重新构建并制作 Windows NSIS、macOS PKG 或 Linux DEB 安装包，需满足对应平台的打包要求。 |
 
-需要验证构建后的 Web 与独立 Server 时，首次仍先执行 `bun run dev:plugins`，再执行 `bun run build`、`bun run start:server`，访问 `http://localhost:3000`。独立 Server 不负责初始化节点；不能只复制 `build/` 就视作完整安装，也不要与开发 Server 同时占用 `3000`。
+需要单独验证构建后的 Web 时，先执行 `bun run dev:plugins`，再执行 `bun run --cwd apps/web build`，产物输出到 `build/web/`。桌面端验证使用 `bun run dev:desktop` 或 `bun run build:desktop`。
 
 仅改文档时，检查内容、命令、链接和 Markdown 展示即可。代码改动按受影响范围进行类型检查、构建或实际操作验证，不要求每次都执行全部命令。
 
@@ -206,6 +194,6 @@ PR 标题直接说明解决的问题，正文建议包含：
 
 ## 许可与素材
 
-Toonflow 采用 [MIT 许可证](./LICENSE)。提交代码、文档、图片、字体或其他素材前，请确认你有权将其用于本项目，并保留需要保留的版权与许可证声明。
+Openflow 采用 [MIT 许可证](./LICENSE)。提交代码、文档、图片、字体或其他素材前，请确认你有权将其用于本项目，并保留需要保留的版权与许可证声明。
 
 第三方依赖和素材遵循各自的许可。请勿提交来源不明、未经授权或含有个人敏感信息的内容。

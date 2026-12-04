@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
-import type { AuthIdentity } from "@toonflow/multi-tenant-auth";
+import type { AuthIdentity } from "@openflow/multi-tenant-auth";
 
 const identityContext = new AsyncLocalStorage<AuthIdentity>();
 

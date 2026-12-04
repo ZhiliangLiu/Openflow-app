@@ -9,8 +9,6 @@ playwright-report/
 test-results/
 /packages/startup/assets/macX64/
 /packages/startup/assets/macArm64/
-/apps/updateServer/public/
-/apps/updateServer/releases/
 /.hutch/
 /.cottontail-tmp/
 coverage/
@@ -22,7 +20,6 @@ Thumbs.db
 .env
 .env.*
 !.env.example
-/apps/updateServer/build/
 .vscode
 *.p12
 *.pfx

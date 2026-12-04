@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import type { LocalModelRunRequest, LocalModelRunResult } from "@toonflow/plugin-server/localModelInference";
+import type { LocalModelRunRequest, LocalModelRunResult } from "@openflow/plugin-server/localModelInference";
 import { translateMessage } from "@/lib/i18n";
 import { resolveInstalledModel } from "@/utils/localModel";
 

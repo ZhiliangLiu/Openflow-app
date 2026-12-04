@@ -80,7 +80,7 @@
 import { computed } from "vue";
 import { IconTrash, IconX } from "@tabler/icons-vue";
 import { ElSwitch } from "element-plus";
-import { markMessages, translate } from "@toonflow/i18n/vue";
+import { markMessages, translate } from "@openflow/i18n/vue";
 
 const props = defineProps<{ name: string; color: string; index: number; total: number; arrival: number; dwell: number; speed: number; height: number; inertia: number; eventText: string; teleportNext: boolean; incomingTeleport: boolean; followLine?: boolean; parkour?: boolean; disabled?: boolean;
   // 片段式动线（Agent或剪辑生成）：没有逐点惯性和瞬移，这两行不显示。

@@ -58,17 +58,17 @@
 import { computed, inject, onMounted, ref, watch } from "vue";
 import { ElAlert, ElButton, ElCard, ElDialog, ElOption, ElOptionGroup, ElMessage, ElMessageBox } from "element-plus";
 import { IconEdit, IconFileText, IconSparkles, IconArrowUp } from "@tabler/icons-vue";
-import { getNodeModelIdentity, getNodeModelKey, nodeSkeleton, nodeTools, useNode, useNodeModelSelection, z, type NodeAiModel, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
-import { groupNodeModels } from "@toonflow/node-shared/groupNodeModels";
-import modelLabel from "@toonflow/node-shared/modelLabel";
-import modelSelect from "@toonflow/node-shared/modelSelect";
-import { useNodeReferences } from "@toonflow/node-shared/useNodeReferences";
-import { useMediaToolResult } from "@toonflow/node-shared/mediaTools";
+import { getNodeModelIdentity, getNodeModelKey, nodeSkeleton, nodeTools, useNode, useNodeModelSelection, z, type NodeAiModel, type NodeHandle } from "@openflow/nodes-scaffold/runtime";
+import { groupNodeModels } from "@openflow/node-shared/groupNodeModels";
+import modelLabel from "@openflow/node-shared/modelLabel";
+import modelSelect from "@openflow/node-shared/modelSelect";
+import { useNodeReferences } from "@openflow/node-shared/useNodeReferences";
+import { useMediaToolResult } from "@openflow/node-shared/mediaTools";
 import markdownEditor from "./markdownEditor.vue";
 import markdownPreview from "./markdownPreview.vue";
-import referenceItem from "@toonflow/node-shared/referenceItem";
-import promptInput from "@toonflow/node-shared/promptInput";
-import { useNodeDocumentState, type NodeDocumentContext } from "@toonflow/nodes-scaffold/nodeDocument";
+import referenceItem from "@openflow/node-shared/referenceItem";
+import promptInput from "@openflow/node-shared/promptInput";
+import { useNodeDocumentState, type NodeDocumentContext } from "@openflow/nodes-scaffold/nodeDocument";
 
 type PromptModel = NonNullable<InstanceType<typeof promptInput>["$props"]["modelValue"]>;
 

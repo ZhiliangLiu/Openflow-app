@@ -1,4 +1,4 @@
-import { packLocalTensor, unpackLocalTensor, type LocalModelClient, type LocalModelTensor } from "@toonflow/plugin-server/localModelClient";
+import { packLocalTensor, unpackLocalTensor, type LocalModelClient, type LocalModelTensor } from "@openflow/plugin-server/localModelClient";
 
 export interface PixelRect { x: number; y: number; w: number; h: number }
 export interface PercentRect { x: number; y: number; width: number; height: number }

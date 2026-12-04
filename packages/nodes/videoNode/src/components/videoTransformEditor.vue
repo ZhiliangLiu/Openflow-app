@@ -50,8 +50,8 @@
 import { computed, ref, watch } from "vue";
 import { ElButton, ElInputNumber } from "element-plus";
 import { IconFlipHorizontal, IconFlipVertical, IconRotate, IconRotateClockwise, IconRotate2, IconSquare } from "@tabler/icons-vue";
-import type { MediaTool } from "@toonflow/node-shared/mediaTools";
-import type { NodeMediaValue } from "@toonflow/nodes-scaffold/runtime";
+import type { MediaTool } from "@openflow/node-shared/mediaTools";
+import type { NodeMediaValue } from "@openflow/nodes-scaffold/runtime";
 import videoPlayer from "./videoPlayer.vue";
 
 const props = defineProps<{ tool: MediaTool; source: NodeMediaValue; src: string; values: Record<string, string | number> }>();

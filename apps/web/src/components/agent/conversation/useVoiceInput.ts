@@ -1,7 +1,7 @@
 import { computed, onScopeDispose, ref, watch } from "vue";
 import { ElMessage } from "element-plus";
-import { translate } from "@toonflow/i18n/vue";
-import { createBrowserAsr, isBrowserAsrSupported, type BrowserAsrState } from "@toonflow/asr";
+import { translate } from "@openflow/i18n/vue";
+import { createBrowserAsr, isBrowserAsrSupported, type BrowserAsrState } from "@openflow/asr";
 import type xSender from "x-sender";
 
 export default function useVoiceInput(options: {

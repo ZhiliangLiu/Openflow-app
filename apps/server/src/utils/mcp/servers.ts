@@ -1,8 +1,8 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isAbsolute } from "node:path";
 import { DEFAULT_MAX_BYTES, formatSize, type ToolDefinition } from "@earendil-works/pi-coding-agent";
-import { connectMcpServer, getMcpError, mcpServerSchema } from "@toonflow/mcp/client";
-import type { McpServerConfig, SavedMcpServer } from "@toonflow/mcp/client";
+import { connectMcpServer, getMcpError, mcpServerSchema } from "@openflow/mcp/client";
+import type { McpServerConfig, SavedMcpServer } from "@openflow/mcp/client";
 import conf from "@/utils/conf";
 import { getRuntimePlatform } from "@/lib/platform";
 import { removeMcpBundle } from "@/utils/mcp/dxt";
@@ -250,7 +250,7 @@ export async function createMcpAgentTools(): Promise<ToolDefinition[]> {
       // ACT: 单个外部服务离线时保留其他工具，并向 Agent 明确提供故障原因。
       return [{
         name: toolName(server.id, "connectionError"), label: `${server.name} · 连接失败`,
-        description: `MCP ${server.name} 当前无法连接：${loadError}。请告知用户在设置的插件市场中检查此 MCP。`,
+        description: `MCP ${server.name} 当前无法连接：${loadError}。请告知用户在设置的插件中检查此 MCP。`,
         parameters: { type: "object", properties: {}, additionalProperties: false },
         async execute() { throw new Error(`MCP ${server.name}：${loadError}`); },
       } satisfies ToolDefinition];

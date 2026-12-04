@@ -1,5 +1,7 @@
 # 多租户开发规范
 
+> 当前只发布桌面客户端；官方云端凭据、云端模型分发与设备互联已移除。文中涉及这些历史能力的内容不再作为实现要求。
+
 本规范适用于多租户相关的架构、数据源、身份、项目、设置、存储及迁移开发，与根目录 `AGENTS.md` 共同遵守。多租户模式下的分域设置、项目授权和部署边界按本规范执行；原有独立模式继续保持兼容。根规范中的线上资源保护、命名、文件操作入口、路由及测试边界继续适用。
 
 本文件记录开发约束，不代表相关功能已经实现，也不授权一次性实现全部规划。按用户当前明确要求的阶段开发。
@@ -22,35 +24,35 @@
 ```text
 packages/
   multiTenant/
-    db/          # @toonflow/multi-tenant-db：数据源、ORM、模型与迁移
-    auth/        # @toonflow/multi-tenant-auth：账号、密码、管理与创作会话
-    adminWeb/    # @toonflow/multi-tenant-admin-web：管理后台前端
-    userWeb/     # @toonflow/multi-tenant-user-web：创作端账号界面
-    sourceMapping/ # @toonflow/multi-tenant-source-mapping：业务数据源映射领域
-    models/      # @toonflow/multi-tenant-models：显式模型路由、价格与加密执行快照
-    billing/     # @toonflow/multi-tenant-billing：用户钱包、预占与结算账目
-    gateway/     # @toonflow/multi-tenant-gateway：统一模型分派与计费编排
+    db/          # @openflow/multi-tenant-db：数据源、ORM、模型与迁移
+    auth/        # @openflow/multi-tenant-auth：账号、密码、管理与创作会话
+    adminWeb/    # @openflow/multi-tenant-admin-web：管理后台前端
+    userWeb/     # @openflow/multi-tenant-user-web：创作端账号界面
+    sourceMapping/ # @openflow/multi-tenant-source-mapping：业务数据源映射领域
+    models/      # @openflow/multi-tenant-models：显式模型路由、价格与加密执行快照
+    billing/     # @openflow/multi-tenant-billing：用户钱包、预占与结算账目
+    gateway/     # @openflow/multi-tenant-gateway：统一模型分派与计费编排
 ```
 
 - `db` 统一管理数据源初始化、ORM 适配、连接生命周期、数据模型、迁移及租户数据访问边界；不得依赖 `apps/server` 的内部模块、路由或 `u.conf`。启动时需要的实际数据目录和宿主能力通过明确参数传入。
 - `adminWeb` 与 `userWeb` 通过已授权的服务端接口操作多租户能力，不直接连接数据库、不读取 `dataSource.json`，也不打包数据库驱动、服务端模块或连接凭据。
 - `auth` 通过 `db` 的公开导出访问持久化能力，数据库包不反向依赖认证包或宿主。认证业务不塞进数据库脚手架，前端包不依赖这两个服务端包。
-- `sourceMapping` 是独立业务领域包，负责业务数据源映射的读取、校验和保存，通过 `db` 公开导出持久化；`@toonflow/multi-tenant-source-mapping/config` 只暴露字段、目标、校验、快照契约与默认值供 UI 复用，不能引入数据库驱动、认证或宿主模块。
+- `sourceMapping` 是独立业务领域包，负责业务数据源映射的读取、校验和保存，通过 `db` 公开导出持久化；`@openflow/multi-tenant-source-mapping/config` 只暴露字段、目标、校验、快照契约与默认值供 UI 复用，不能引入数据库驱动、认证或宿主模块。
 - `models` 集中管理显式模型路由、成本与售价、平台专用云凭据及加密执行快照；`billing` 管理 SQL 用户钱包、充值、预占、结算和释放，复用 `models` 的价格契约与 `db` 的原子持久化。两个包的 `./config` 仅提供前端可用的纯契约，不引入服务端领域实现、数据库驱动或秘密。
 - `gateway` 是独立模型编排领域包，不是 `packages/multiTenant` 的父总包。统一逻辑模型、来源分派、公开目录、报价、专用云配置、执行快照、请求摘要及预占／完成结算／执行流程；单向依赖 `models` 与 `billing` 底层领域，底层包不得反向依赖 gateway 或宿主。
-- `packages/providerWeb` 为独立共享前端包 `@toonflow/provider-web`，通过公开 `formCreate`、模型编辑与供应商表单契约服务创作 Web 和超管后台；纯表单通过 props／events 及宿主注入的解析能力工作，不依赖宿主 Axios、Pinia、设置加载或路由，不将原有大设置面板整体搬入认证前后台。
+- `packages/providerWeb` 为独立共享前端包 `@openflow/provider-web`，通过公开 `formCreate`、模型编辑与供应商表单契约服务创作 Web 和超管后台；纯表单通过 props／events 及宿主注入的解析能力工作，不依赖宿主 Axios、Pinia、设置加载或路由，不将原有大设置面板整体搬入认证前后台。
 - 多租户领域逻辑和管理后台专属界面集中在所属独立包，其他目录按实际业务职责逐步增加，不提前建立未要求的模块或空脚手架。
-- `apps/server` 负责启动注入、HTTP 适配与路由挂载，通过相应独立包的公开导出接入，必要能力再由宿主 `utils.ts` 暴露；`apps/web` 通过 `@toonflow/multi-tenant-admin-web` 接入后台，不各自复制多租户数据库和权限实现。
+- `apps/server` 负责启动注入、HTTP 适配与路由挂载，通过相应独立包的公开导出接入，必要能力再由宿主 `utils.ts` 暴露；`apps/web` 通过 `@openflow/multi-tenant-admin-web` 接入后台，不各自复制多租户数据库和权限实现。
 - `apps/web/src/main.ts` 只负责通用启动、挂载与错误恢复；多租户会话、登录根界面及后台根界面的接入集中在 `apps/web/src/bootstrap/multiTenant.ts`，原创作 App 初始化放在 `apps/web/src/bootstrap/creation.ts`。认证前不得加载业务设置、MCP 等有副作用的业务初始化，后续新增注册等策略继续放在对应入口，不在 `main.ts` 累积业务分支。
-- 跨包调用使用包名及声明的公开导出，不穿透其他包源码，也不再使用原总包 `@toonflow/multi-tenant` 或其子路径。根 `workspaces` 必须包含 `packages/multiTenant/*`，新增包同步登记实际依赖与公开导出。
+- 跨包调用使用包名及声明的公开导出，不穿透其他包源码，也不再使用原总包 `@openflow/multi-tenant` 或其子路径。根 `workspaces` 必须包含 `packages/multiTenant/*`，新增包同步登记实际依赖与公开导出。
 - `packages/multiTenant` 只保存源码和构建配置；运行时数据源配置、SQLite 数据库等仍放在实际数据目录的 `data/multiTenant/`，不得写入 `db`、`adminWeb` 或包的构建产物目录。
 
 ## 已有抽象复用
 
 - `apps/server/src/utils/channel` 是已有的业务渠道入口。账号、钱包、子账号、插件市场、模型目录、供应商来源和社区等能力优先复用 `Channel` 契约、`getChannel()` 及现有 HTTP 适配，不为多租户重建平行的渠道抽象或绕过入口直接请求渠道服务；未要求的业务能力不提前实现。
-- 渠道与数据库数据源分别管理：`TOONFLOW_CHANNEL` 选择部署使用的业务渠道，`dataSource.json` 选择 SQLite／MySQL 持久化数据源。宿主渠道通过公开导出接入 `packages/multiTenant` 的相应能力，包内不反向依赖宿主渠道源码。
-- 多租户接入时，在已有请求入口按已认证用户与租户解析身份和渠道凭据，沿用请求级参数、令牌与取消信号；不能把全局 `settings.toonflowAccount.token` 当作所有租户的身份，也不能按请求修改部署级环境变量切换渠道。
-- `packages/file` 是已有的统一文件基础入口，磁盘操作继续使用 `@toonflow/file` 与 `@toonflow/file/bun`，复用其原子写入、独占创建和路径队列；不在 `packages/multiTenant` 中复制原生文件封装或新增同职责的文件基础包。
+- 渠道与数据库数据源分别管理：`OPENFLOW_CHANNEL` 选择部署使用的业务渠道，`dataSource.json` 选择 SQLite／MySQL 持久化数据源。宿主渠道通过公开导出接入 `packages/multiTenant` 的相应能力，包内不反向依赖宿主渠道源码。
+- 多租户接入时，在已有请求入口按已认证用户与租户解析身份和渠道凭据，沿用请求级参数、令牌与取消信号；不能把全局 `settings.openflowAccount.token` 当作所有租户的身份，也不能按请求修改部署级环境变量切换渠道。
+- `packages/file` 是已有的统一文件基础入口，磁盘操作继续使用 `@openflow/file` 与 `@openflow/file/bun`，复用其原子写入、独占创建和路径队列；不在 `packages/multiTenant` 中复制原生文件封装或新增同职责的文件基础包。
 - 租户授权、项目路径映射、对象存储适配及跨实例业务协调放在所属业务模块，按需扩展已有入口；不将租户身份、ORM、业务事务或分布式锁混入文件原语，也不因已有文件抽象就假定租户隔离和跨进程协调已经完成。
 
 ## 数据目录与首次开启
@@ -65,7 +67,7 @@ data/
     multiTenant.sqlite
 ```
 
-- 上述 `data/` 指启动入口已经确定的实际数据目录，复用 `TOONFLOW_DATA_DIR` 与现有数据目录定位规则；不依赖 `process.cwd()`，不写入可被更新替换的程序资源目录。
+- 上述 `data/` 指启动入口已经确定的实际数据目录，复用 `OPENFLOW_DATA_DIR` 与现有数据目录定位规则；不依赖 `process.cwd()`，不写入可被更新替换的程序资源目录。
 - `data/multiTenant/` 存放多租户启动所需的基础数据源配置及默认 SQLite 数据库。数据源配置固定为 `dataSource.json`，默认数据库文件为同目录的 `multiTenant.sqlite`。
 - 首次开启且尚无数据源配置时，创建以下默认配置；`sqlite.file` 相对于 `multiTenant` 目录解析，解析后必须仍位于该目录内：
 
@@ -95,9 +97,9 @@ data/
 - 管理后台位于独立包 `packages/multiTenant/adminWeb`，使用 Vue Router 提供总览、用户管理，并将业务导航分为“模型服务”（供应商管理、模型路由、价格配置）与“平台设置”（系统配置、数据源映射）。平台专用云凭据放在供应商管理，路由绑定与价格各在所属页面维护；路由与组件仍留在后台包，继续复用已有认证、启停及创作入口，不在宿主复制第二套后台业务。
 - Windows SDK 将 Ctrl 刷新误判为新窗口时，仅保留后台根、`/multiTenant/overview`、`/multiTenant/configuration`、`/multiTenant/users`、`/multiTenant/sourceMapping`、`/multiTenant/models`、`/multiTenant/providers` 与 `/multiTenant/prices` 的合法 hash，重新构造宿主 URL 并保留 `host=1` 握手标记；其他目标回到后台根，不能退回创作主页。新增后台页时同步调整此白名单。
 - 总览和配置只展示真实可得的服务状态、访问端口及创作入口等信息，配置操作使用已有启停接口。本轮已明确授权下方普通账号管理范围，不能继续用旧“未授权用户 CRUD”限制阻断；该授权不包括虚构统计、组织租户 CRUD、成员角色管理、订阅收费、可编辑数据库连接或其他新后端。
-- 复用现有 Toonflow Logo 与语义主题变量，支持窄屏导航、深浅主题和长译文；不能因后台改版改变原有认证、主窗生命周期、`10888` 网关或账号隔离边界。管理会话通过 HttpOnly Cookie 恢复，当前进程退出后失效；主窗口重载无需重复登录。管理令牌不放进 URL、宿主设置或浏览器持久缓存，也不在窗口间传递管理令牌。
+- 复用现有 Openflow Logo 与语义主题变量，支持窄屏导航、深浅主题和长译文；不能因后台改版改变原有认证、主窗生命周期、`10888` 网关或账号隔离边界。管理会话通过 HttpOnly Cookie 恢复，当前进程退出后失效；主窗口重载无需重复登录。管理令牌不放进 URL、宿主设置或浏览器持久缓存，也不在窗口间传递管理令牌。
 - 宿主创作端和后台统一复用 `apps/web/src/lib/appearance.ts` 应用主题，不分别维护主题、主色、字号和圆角逻辑。后台从已鉴权的状态接口取得超管身份及主题、语言、主色、字号、圆角等 UI 白名单；不能为同步外观而读取或回传完整主机设置、供应商凭据或其他秘密。
-- 原生主机身份必须由本次启动的随机 secret 证明。主窗口 preload 通过 `/api/multiTenant/hostSession` 换取主机 HttpOnly Cookie；打开创作 Web 时，普通 Web 窗口通过 `/api/multiTenant/user/host` 证明同一 secret 后，以超管身份访问旧设置与项目。前端初始化等待 `window.toonflowHostReady`，不向页面暴露 secret，不将其写入 URL、磁盘或持久设置，不把主机管理 Cookie 当作公开创作入口的授权。
+- 原生主机身份必须由本次启动的随机 secret 证明。主窗口 preload 通过 `/api/multiTenant/hostSession` 换取主机 HttpOnly Cookie；打开创作 Web 时，普通 Web 窗口通过 `/api/multiTenant/user/host` 证明同一 secret 后，以超管身份访问旧设置与项目。前端初始化等待 `window.openflowHostReady`，不向页面暴露 secret，不将其写入 URL、磁盘或持久设置，不把主机管理 Cookie 当作公开创作入口的授权。
 - 原生打开的创作窗口保持普通 Web 能力，不授予 RPC；只在明确的本机 `10888` 创作入口执行原生身份兑换。普通浏览器手工访问 `10888` 必须登录，不能依据 loopback、Host、自报标记或客户端提供的账号 ID 自动授予超管身份。
 - 创作窗口仅首次成功兑换原生身份时自动登录，后续重载使用 Cookie；显式退出后应返回登录页，不能因 preload 再次执行而自动重登。只用窗口会话中的非敏感标记记录已兑换状态，存储受限时不阻断首次登录，也不改存 secret 或令牌；主窗口的主机身份握手不受创作账号退出影响。
 - 兼容首阶段仅设置密码的旧认证表：通过显式配置或登录入口幂等增加账号列，旧账号使用 `admin`，保留原密码和会话；普通状态读取不隐式修改结构，不重置或删除旧表与记录。
@@ -132,7 +134,7 @@ data/
 
 ## 业务数据源映射与模型接入边界
 
-- 后台 `/multiTenant/sourceMapping` 仅显示供应商来源、插件和社区三项其他业务草稿，不提供模型草稿开关；模型配置统一进入真实模型路由。SQL 契约仍保留 `models`、`providers`、`plugins`、`community` 四字段以兼容旧记录，保存时保留旧 `models` 字段，不将它用于实际模型分派；目标仍只允许 `backend`／`toonflowCloud`，旧缺省四项云端。这不是 SQLite／MySQL 连接配置，也不替代 `dataSource.json`。
+- 后台 `/multiTenant/sourceMapping` 仅显示供应商来源、插件和社区三项其他业务草稿，不提供模型草稿开关；模型配置统一进入真实模型路由。SQL 契约仍保留 `models`、`providers`、`plugins`、`community` 四字段以兼容旧记录，保存时保留旧 `models` 字段，不将它用于实际模型分派；目标仍只允许 `backend`／`openflowCloud`，旧缺省四项云端。这不是 SQLite／MySQL 连接配置，也不替代 `dataSource.json`。
 - 映射独立保存在 SQL 表 `multiTenantSourceMapping`，不混入宿主完整设置或注册策略。读取、保存复用领域包与 ORM；保存携带 `revision` 并使用 CAS，旧版本冲突返回 `409`，保留客户端修改，不无条件重试、重置或删除记录。
 - 仅已认证超管可访问 `GET /api/multiTenant/sourceMapping/get` 与 `PUT /api/multiTenant/sourceMapping/save`。公开创作网关拒绝管理路径并返回 `403`；普通账号或自报身份不能读取或改写平台映射。
 - 用户后续明确授权模型显式路由、价格及余额扣费，覆盖此前“全部只存草稿、暂不计费”的阶段限制。模型请求通过 `gateway` 统一解析已启用显式路由实际处理，`models` 保留底层模型领域职责；`sourceMapping` 快照仍为 `applied: false`，其中供应商来源、插件与社区三项仍仅保存草稿，不能宣称相应业务已切换。
@@ -140,7 +142,7 @@ data/
 
 ## 统一模型网关与宿主边界
 
-- 所有模型入口复用 `@toonflow/multi-tenant-gateway` 的同一编排契约。来源按路由 `target` 注册 `backend`／`toonflowCloud` 的 `ModelSource` 并由网关分派；模型类型使用同一适配器契约声明能力，不为文本、图片、视频、音频重新建立平行的路由或计费门面。
+- 所有模型入口复用 `@openflow/multi-tenant-gateway` 的同一编排契约。来源按路由 `target` 注册 `backend`／`openflowCloud` 的 `ModelSource` 并由网关分派；模型类型使用同一适配器契约声明能力，不为文本、图片、视频、音频重新建立平行的路由或计费门面。
 - `apps/server/src/utils/multiTenant/gateway.ts` 仅做 composition：注入实际数据目录、启停读取、来源／协议适配器、专用云解析与加载、价格展示格式。`modelAdapters.ts` 只负责来源、上游协议结构、公开 capabilities、纯参数校验及可信最大用量；入口不得复制价格计算、钱包状态转换、来源选择和计费分支。旧宿主 `multiTenant/models.ts`、`billing.ts` 已移除，不能在其他入口重建同职责实现。
 - 管理 HTTP 路由和 `management.ts` 只做身份授权、入参校验与转发，管理、目录、报价、生成和账务统一调用网关。文本通过 `gateway.run` 组合预占、执行和完成处理，不恢复 `reserveTextCharge` 等入口自编排；结算失败不得进入执行失败的退款分支。
 - 已认证身份通过服务端 AsyncLocalStorage 传递，在 Agent 模型配置创建时捕获并随 runtime 保留；每个 SDK turn（含摘要、子 Agent、singleAgent、A2A）沿同一 `gateway.run`、可信 usageTracker、报价与 finalize，不因后台继续运行而退回个人凭据或漏记账。singleAgent 复用解析后的 `runtimeModel`，不能按 alias 再走 SDK 默认模型回退；保留 Anthropic thinking 等协议元数据。此内部统一不开放普通账号原本 `403` 的 Agent 路由。
@@ -156,13 +158,13 @@ data/
 ## 模型路由、专用云凭据与余额计费
 
 - 后台 `/multiTenant/providers` 维护供应商与平台专用云凭据，`/multiTenant/models` 维护模型路由，`/multiTenant/prices` 维护用户售价与可选上游成本。模型、供应商及账务管理接口仅允许已认证超管，公开创作入口返回 `403`。路由保存使用 `revision` CAS；旧路由 ID 不得移除，只能停用，不删除历史关联与账目。
-- 对外别名 `publicId`、内部永久 `route.id` 与真实 `upstreamModelId` 必须分开。例如创作 Web 请求 `qwen8`，经多租户后端路由到实际 `gpt6` 或 Toonflow 云来源；管理员可编辑别名及改绑上游，但不能改变既有路由的内部身份。旧记录未设置 `publicId` 时回退内部 UUID，别名不能重复或占用其他路由的内部 ID。
+- 对外别名 `publicId`、内部永久 `route.id` 与真实 `upstreamModelId` 必须分开。例如创作 Web 请求 `qwen8`，经多租户后端路由到实际 `gpt6` 或 Openflow 云来源；管理员可编辑别名及改绑上游，但不能改变既有路由的内部身份。旧记录未设置 `publicId` 时回退内部 UUID，别名不能重复或占用其他路由的内部 ID。
 - 保存仅对新建、新启用或实际 `type/target/providerId/upstreamModelId` 绑定改变的启用路由检查当前上游可用性。既有失效绑定不变时，不能阻止逐条停用、改名或改价；继续保留永久 ID、schema 和 CAS 校验，不能将兼容旧失效记录当作允许新建失效绑定。
 - 创作端目录每条路由仅发布一条 `providerId: "multiTenant"`、`modelId: publicId`，并带 `routeId` 供旧 UUID 选择迁移；不能把别名和 UUID 发布为两个重复模型。共享选择逻辑应按旧 `routeId` 找回并迁移到当前 `modelId`，旧供应商／模型配对仍不能绕过网关。新请求按当前绑定解析，历史 execution、价格和任务快照沿原路由 ID／版本恢复，不受改名或改绑影响。
 - 文本、图片、视频、音频选择统一复用 `nodeAi`／`modelCatalog`，设置目录也来自同一来源。平台选择保留稳定 `routeId`，真正 HTTP 提交前 fresh 读取目录解析当前 `publicId`；兼容旧 UUID 与仍能关联的当前 alias，离线旧 alias 无法关联到内部路由时明确要求重选，不能猜绑定或静默选其他模型。
 - 共享语言／媒体目录采用 `30` 秒 TTL，仅在读取、focus、visibility 或展开时检查，不启 interval 轮询；共享订阅刷新仍挂载的列表与报价。该限制只针对目录，不移除在途媒体任务原有的状态查询。后台改别名／售价后，同一路由选择应随目录更新名称与价格，不强迫重新选择。多租户下关闭旧供应商余额／SSE 与个人云安装的迟到写回，本人 SQL 钱包沿用现有账号 UI，不另建一套余额状态。
 - 云凭据、供应商配置和内部执行快照使用 AES-GCM 加密，无个人云令牌回退。公开创作 DTO 不回传平台供应商源码、配置或凭据；私有超管供应商维护可按授权读取和编辑 source／config，不能将公开 DTO 的限制误解为禁止此维护功能。加密主密钥与平台专用云令牌不回传前端。
-- MySQL 部署必须配置共享 `TOONFLOW_MULTI_TENANT_SECRET`，其值为 32 字节密钥的标准 Base64；各实例使用同一密钥。SQLite 默认可在实际 `data/multiTenant/modelSecret.key` 独占创建密钥，权限为 `0600`；缺失、损坏或密钥不匹配须明确报错，不自动重置已有加密数据。
+- MySQL 部署必须配置共享 `OPENFLOW_MULTI_TENANT_SECRET`，其值为 32 字节密钥的标准 Base64；各实例使用同一密钥。SQLite 默认可在实际 `data/multiTenant/modelSecret.key` 独占创建密钥，权限为 `0600`；缺失、损坏或密钥不匹配须明确报错，不自动重置已有加密数据。
 - 价格用最多六位小数的十进制字符串传递，以 BigInt 整数微单位计算，币种仅 `CNY`／`USD`，成本与用户售价分开。文本按 `perMillionTokens` 的输入、输出、缓存读取、缓存写入四费率；图片与音频按次，视频按次或按秒。未知必要用量不能当作零，实际扣费超过预占时封顶到预占额，差额由平台承担。
 - 平台超管本人不扣内部钱包；普通账号只读取与消费自己的对应币种钱包。管理员在用户管理中给单个普通账号增加余额，金额必须为正，使用 `requestId` 幂等，不支持负值扣减、删账、在线支付或套餐。账号页展示本人余额、预占、可用余额和最近 20 笔安全账目，不回传平台余额、上游成本或内部快照。
 - 文本在调用上游前按上下文窗口、最大输出和缓存读取／写入上限保守预占，成功后按实际用量结算并退回差额；失败按已确定状态释放。多租户模型 SDK 自动重试关闭，未知上游结果不得通过自动重发形成重复执行与扣费。
@@ -179,15 +181,15 @@ data/
 - 沿用原 `.ts` 供应商抽象和 `apps/server/src/utils/media/provider.ts` 的 AST 解析、VM 加载与已有 SDK。文本源码只作为静态 preset 解析协议、连接配置、规则和模型，实际文本执行继续由既有 SDK 完成；媒体复用 `validateMediaProviderSource`、`replaceMediaProviderModels` 与加载原语，不另造 parser、VM 或平行执行门面。
 - 宿主 `providerAdapters.ts` 负责 legacy 读取、规范化、描述和源码检查；gateway 统一供应商的读取／保存及来源分派，不在 HTTP 或 UI 重复解析、迁移和执行供应商。供应商后台维护不等于切换 `sourceMapping.providers` 草稿策略，该来源映射的未接入边界保持。
 - 保存供应商仅拒绝本次把原本有效的启用路由绑定改为失效；原先已失效的旧绑定不能阻止编辑其他供应商。原有供应商身份保留、配置校验与全局 revision CAS 仍须执行，不为绕过旧故障而删除记录或改派历史任务。
-- 供应商表单与模型编辑复用 `@toonflow/provider-web`，网络、全局状态和 SQL 保存由宿主注入／接入，保证认证前后台不因导入表单而加载原有全局设置或业务副作用。源码专属业务文案和供应商实现保持原值，宿主管理操作和校验文案继续多语言。
+- 供应商表单与模型编辑复用 `@openflow/provider-web`，网络、全局状态和 SQL 保存由宿主注入／接入，保证认证前后台不因导入表单而加载原有全局设置或业务副作用。源码专属业务文案和供应商实现保持原值，宿主管理操作和校验文案继续多语言。
 
 ## 数据源与 ORM
 
 - `provider` 仅允许 `sqlite` 或 `mysql`。SQLite 是默认数据源；MySQL 8.0 是必须支持的集中式数据源，可部署在本地、企业服务器或云端托管数据库。
 - SQLite 默认使用 `data/multiTenant/multiTenant.sqlite`，数据库及驱动生成的配套文件由 ORM／数据库驱动管理，不能当普通 JSON 快照读写或覆盖。
 - MySQL 的连接地址、端口、数据库名、账号、凭据及必要 TLS 配置由同一数据源配置入口管理；不要把连接信息混入用户偏好或租户可读取的设置。凭据不得回传普通客户端或输出到日志。
-- 数据源配置使用现有 Zod 校验；配置文件读写复用 `@toonflow/file`，完整覆盖使用 `writeAtomic`，遵守现有文件权限约定。数据库驱动的内部持久化不重写到文件原语中。
-- 数据源和连接生命周期由 `packages/multiTenant/db` 统一管理，宿主通过公开导出接入并由 `utils.ts` 暴露必要能力；禁止每个请求重复初始化连接，也禁止按请求切换全局 `conf`、数据源配置或 `TOONFLOW_DATA_DIR`。
+- 数据源配置使用现有 Zod 校验；配置文件读写复用 `@openflow/file`，完整覆盖使用 `writeAtomic`，遵守现有文件权限约定。数据库驱动的内部持久化不重写到文件原语中。
+- 数据源和连接生命周期由 `packages/multiTenant/db` 统一管理，宿主通过公开导出接入并由 `utils.ts` 暴露必要能力；禁止每个请求重复初始化连接，也禁止按请求切换全局 `conf`、数据源配置或 `OPENFLOW_DATA_DIR`。
 - 业务接口不直接依赖 `bun:sqlite`、`mysql2` 或散落的方言 SQL。必须使用的方言差异集中在数据访问与迁移实现中；ORM 不保证 SQLite 与 MySQL 的字段类型、约束和迁移语法完全相同。
 - 数据源切换必须通过显式配置与迁移流程完成，包含备份、数据转换和核验；修改连接配置不等于完成数据迁移。连接或迁移失败时禁止静默回退到新的 SQLite、空数据库或独立模式。
 - SQLite 仅用于单实例部署，不将其数据库文件放在共享网络目录供多个服务实例并发访问。多实例部署使用集中式 MySQL；各实例必须连接同一业务数据源并使用兼容的结构版本。
@@ -219,7 +221,7 @@ data/
 - 事务只包含必要的短数据库操作，统一加锁顺序，不持事务等待 AI、网络、用户输入或长时间文件处理。死锁重试必须有界且仅重试可安全重复的数据库操作，不重复发起供应商扣费或生成任务。
 - 本地文件继续复用现有路径锁和原子写入；锁仅在实际文件操作期间持有，异常通过 `finally` 释放。底层文件许可不可重入，不在相同路径的 `withFileAccess` 回调中再次调用受管文件 I/O。
 - 进程内 Map、Set、文件锁、页面保存队列和粘性会话不作为集群一致性的保证。任务调度、执行租约、幂等标识和取消控制需要使用共享且可恢复的状态。
-- 多实例运行时，持久项目文件必须由各实例可访问的存储承载；Worker 本地临时目录不能成为唯一数据源。对象存储适配留在所属业务模块，不混入 `@toonflow/file` 的本地原语。
+- 多实例运行时，持久项目文件必须由各实例可访问的存储承载；Worker 本地临时目录不能成为唯一数据源。对象存储适配留在所属业务模块，不混入 `@openflow/file` 的本地原语。
 - 数据库事务不能同时原子提交 OSS／磁盘文件；涉及两者时明确提交顺序、版本关联和可恢复状态，失败不得以自动清理为由删除线上对象或记录。
 - 会话、任务、MCP 控制、页面连接和事件必须带归属；跨实例传递事件时验证归属及实际连接持有者。权限或设备授权撤销后，已有连接与任务控制也需失效或重新校验。
 

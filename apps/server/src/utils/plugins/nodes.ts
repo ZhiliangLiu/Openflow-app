@@ -1,9 +1,9 @@
 import { t } from "@/lib/i18n";
 import { createHash } from "node:crypto";
-import { lstat, mkdir, readFile, readdir, writeAtomic } from "@toonflow/file";
+import { lstat, mkdir, readFile, readdir, writeAtomic } from "@openflow/file";
 import { dirname, resolve } from "node:path";
 import { z } from "zod";
-import { mergeLocalModelDeclarations } from "@toonflow/plugin-server/localModels";
+import { mergeLocalModelDeclarations } from "@openflow/plugin-server/localModels";
 import conf from "@/utils/conf";
 import { loadToolModule, parseTool, validateToolConfig } from "./tools";
 
@@ -14,7 +14,7 @@ type ConfigRule = z.infer<typeof configRulesSchema>[number];
 
 function parseNodeMetadata(source: string): Record<string, unknown> {
   try {
-    const header = source.match(/^\/\*! toonflowNode:([^\r\n]*) \*\/(?:\r?\n|$)/)?.[1];
+    const header = source.match(/^\/\*! openflowNode:([^\r\n]*) \*\/(?:\r?\n|$)/)?.[1];
     const parsed = header ? JSON.parse(header) : null;
     return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
   } catch { return {}; }
@@ -62,7 +62,7 @@ export async function readNode(name: string) {
 
 export function parseNodeModels(source: string) {
   const { localModels, serverTool } = parseNodeMetadata(source);
-  const toolHeader = typeof serverTool === "string" ? serverTool.match(/^\/\*! toonflowTool:([^\r\n]*) \*\/(?:\r?\n|$)/)?.[1] : undefined;
+  const toolHeader = typeof serverTool === "string" ? serverTool.match(/^\/\*! openflowTool:([^\r\n]*) \*\/(?:\r?\n|$)/)?.[1] : undefined;
   try { return mergeLocalModelDeclarations(localModels, toolHeader ? JSON.parse(toolHeader).localModels : undefined); }
   catch (cause) { throw Object.assign(new Error("节点或配套工具的本地模型声明无效或冲突", { cause }), { status: 400 }); }
 }

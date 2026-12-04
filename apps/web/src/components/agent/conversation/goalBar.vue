@@ -23,9 +23,9 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from "vue";
-import { translate } from "@toonflow/i18n/vue";
+import { translate } from "@openflow/i18n/vue";
 import { IconPencil, IconPlayerPause, IconPlayerPlay, IconTargetArrow, IconX } from "@tabler/icons-vue";
-import type { AgentCommand, AgentGoal } from "@toonflow/server/agent/types";
+import type { AgentCommand, AgentGoal } from "@openflow/server/agent/types";
 
 const props = defineProps<{ goal: AgentGoal; disabled: boolean; busy: boolean }>();
 const emit = defineEmits<{ command: [command: AgentCommand] }>();

@@ -28,7 +28,7 @@
 </template>
 
 <script lang="ts">
-import { markMessages } from "@toonflow/i18n";
+import { markMessages } from "@openflow/i18n";
 
 export const durationOptions = markMessages([
   { value: "auto", label: "自动时长" },
@@ -40,7 +40,7 @@ export const durationOptions = markMessages([
 
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { translate } from "@toonflow/i18n/vue";
+import { translate } from "@openflow/i18n/vue";
 import attachmentList from "@/components/agent/attachmentList.vue";
 import type { AgentAttachment } from "@/components/agent/types";
 import modelPopover from "@/components/modelPopover.vue";

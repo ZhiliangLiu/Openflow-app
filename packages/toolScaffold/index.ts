@@ -1,11 +1,11 @@
-import { copyFile, mkdir, readFile } from "@toonflow/file";
-import { file, write } from "@toonflow/file/bun";
+import { copyFile, mkdir, readFile } from "@openflow/file";
+import { file, write } from "@openflow/file/bun";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build, type PluginOption } from "vite";
 import type { BunPlugin } from "bun";
 import vue from "@vitejs/plugin-vue";
-import { pluginI18n, readPluginCatalogs } from "@toonflow/i18n/plugin";
+import { pluginI18n, readPluginCatalogs } from "@openflow/i18n/plugin";
 import postcssConfig from "../../postcss.config.ts";
 import { toolMetadataSchema, type ToolMetadata } from "./src/runtime";
 
@@ -48,14 +48,14 @@ export async function createToolConfig(
   let clientBanner = "";
   const componentEntries = Object.entries(components ?? {});
   if (componentEntries.length) {
-    const entryId = "\0toonflowToolClient";
+    const entryId = "\0openflowToolClient";
     const clientResult = await build({
       configFile: false,
       root,
       css: { postcss: postcssConfig },
       plugins: [...(options.clientPlugins ?? []), pluginI18n(root), vue(), {
         name: "toolClientEntry",
-        resolveId(id) { return id === "virtual:toonflowToolClient" ? entryId : undefined; },
+        resolveId(id) { return id === "virtual:openflowToolClient" ? entryId : undefined; },
         load(id) {
           if (id !== entryId) return;
           const imports = componentEntries.map(([, entry], index) =>
@@ -70,24 +70,24 @@ export async function createToolConfig(
         assetsInlineLimit: Number.MAX_SAFE_INTEGER,
         cssCodeSplit: false,
         lib: {
-          entry: "virtual:toonflowToolClient",
-          name: `toonflowToolViews.${metadata.name}`,
+          entry: "virtual:openflowToolClient",
+          name: `openflowToolViews.${metadata.name}`,
           formats: ["umd"],
           fileName: () => `${metadata.name}.client.js`,
         },
         rolldownOptions: {
-          input: "virtual:toonflowToolClient",
+          input: "virtual:openflowToolClient",
           external: ["vue", "@vue/runtime-core", "@vue/runtime-dom", "element-plus", "axios", "@form-create/element-ui"],
           output: {
             exports: "default",
             globals: {
-              vue: "toonflowToolHost.vue",
-              "@vue/runtime-core": "toonflowToolHost.vue",
-              "@vue/runtime-dom": "toonflowToolHost.vue",
-              "element-plus": "toonflowToolHost.elementPlus",
-              axios: "toonflowToolHost.axios",
-              "@form-create/element-ui": "toonflowToolHost.formCreate",
-              "toonflow:i18n": "toonflowToolHost.i18n",
+              vue: "openflowToolHost.vue",
+              "@vue/runtime-core": "openflowToolHost.vue",
+              "@vue/runtime-dom": "openflowToolHost.vue",
+              "element-plus": "openflowToolHost.elementPlus",
+              axios: "openflowToolHost.axios",
+              "@form-create/element-ui": "openflowToolHost.formCreate",
+              "openflow:i18n": "openflowToolHost.i18n",
             },
           },
         },
@@ -101,7 +101,7 @@ export async function createToolConfig(
     const css = output.filter(item => item.type === "asset").map(item =>
       typeof item.source === "string" ? item.source : new TextDecoder().decode(item.source)).join("\n");
     const clientJson = JSON.stringify({ code: chunks[0]!.code, css }).replaceAll("/", "\\u002f");
-    clientBanner = `/*! toonflowToolClient:${clientJson} */\n`;
+    clientBanner = `/*! openflowToolClient:${clientJson} */\n`;
   }
   const result = await Bun.build({
     plugins: [{
@@ -110,17 +110,17 @@ export async function createToolConfig(
         // ACT: Bun 1.3 的 external 会保留原始路径，用虚拟转发模块保证产物引用宿主。
         build.onResolve({ filter: /^zod$/ }, () => ({ path: "zod", namespace: "toolHost" }));
         build.onLoad({ filter: /^zod$/, namespace: "toolHost" }, () => ({
-          contents: 'module.exports = require("toonflow:tool-zod");',
+          contents: 'module.exports = require("openflow:tool-zod");',
           loader: "js",
         }));
       },
     }, {
       name: "toolI18n",
       setup(build) {
-        // 服务端代码 import { t } from "@toonflow/i18n" 时，使用工具自带字典，按当前请求语言翻译。
-        build.onResolve({ filter: /^@toonflow\/i18n$/ }, () => ({ path: "i18n", namespace: "toolI18n" }));
+        // 服务端代码 import { t } from "@openflow/i18n" 时，使用工具自带字典，按当前请求语言翻译。
+        build.onResolve({ filter: /^@openflow\/i18n$/ }, () => ({ path: "i18n", namespace: "toolI18n" }));
         build.onLoad({ filter: /^i18n$/, namespace: "toolI18n" }, async () => ({
-          contents: `module.exports = require("toonflow:tool-i18n").createTranslator(${JSON.stringify((await readPluginCatalogs(root))?.catalogs ?? {})});`,
+          contents: `module.exports = require("openflow:tool-i18n").createTranslator(${JSON.stringify((await readPluginCatalogs(root))?.catalogs ?? {})});`,
           loader: "js",
         }));
       },
@@ -141,7 +141,7 @@ export async function createToolConfig(
     target: "bun",
     format: "esm",
     packages: "bundle",
-    external: ["toonflow:tool-zod", "toonflow:tool-i18n"],
+    external: ["openflow:tool-zod", "openflow:tool-i18n"],
     minify: true,
     tsconfig: options.tsconfig,
   });
@@ -149,7 +149,7 @@ export async function createToolConfig(
   if (result.outputs.length !== 1) throw new Error(`工具必须构建为单个脚本，不能包含未内联的资源：${metadata.name}`);
   // Bun 会把 @bun 标记放在 banner 前，构建完成后再写入首行元数据。
   const builtPath = resolve(outDir, fileName);
-  await write(builtPath, `/*! toonflowTool:${metadataJson} */\n${clientBanner}${await result.outputs[0].text()}`);
+  await write(builtPath, `/*! openflowTool:${metadataJson} */\n${clientBanner}${await result.outputs[0].text()}`);
   if (options.syncToData ?? process.env.NODE_ENV === "dev") {
     await mkdir(dataDir, { recursive: true });
     // ACT: Windows 的 bun --watch 占用已加载模块，开发同步直接复制覆盖，不使用 rename。

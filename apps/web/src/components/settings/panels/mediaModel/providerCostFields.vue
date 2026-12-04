@@ -11,7 +11,7 @@
 
 <script setup lang="ts">
 import { useId } from "vue";
-import { translate } from "@toonflow/i18n/vue";
+import { translate } from "@openflow/i18n/vue";
 
 defineProps<{ showError?: boolean; readOnly?: boolean }>();
 const enabled = defineModel<boolean>("enabled", { required: true });

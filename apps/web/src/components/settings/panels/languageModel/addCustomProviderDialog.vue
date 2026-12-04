@@ -8,47 +8,12 @@
     appendToBody
     destroyOnClose
     :closeOnClickModal="false"
-    :closeOnPressEscape="!saving && !builtinSaving"
-    :showClose="!saving && !builtinSaving"
+    :closeOnPressEscape="!saving"
+    :showClose="!saving"
     @closed="resetForm">
-    <el-tabs v-if="!provider" v-model="addMode" class="providerTabs">
-      <el-tab-pane label="内置供应商" name="builtin" :disabled="busy" />
-      <el-tab-pane label="自定义供应商" name="custom" :disabled="busy" />
-    </el-tabs>
-    <div class="providerLayout" :class="{ providerEditing: !!provider || addMode === 'custom' }">
-      <aside v-if="!provider && addMode === 'builtin'" class="providerSidebar" aria-label="选择厂商">
-        <button
-          v-for="item in vendors"
-          :key="item.id"
-          class="providerItem"
-          type="button"
-          :title="item.description || item.name"
-          :disabled="busy"
-          :aria-pressed="addMode === 'builtin' && selectedProvider === item.id"
-          @click="selectedProvider = item.id">
-          <modelIcon :model="item.id" :size="18" />
-          <span>{{ item.name }}</span>
-        </button>
-      </aside>
+    <div class="providerLayout providerEditing">
       <el-scrollbar class="providerDetails">
-        <template v-if="!provider && addMode === 'builtin'">
-          <section v-if="listLoading || sourceLoading || listError || sourceError || !vendors.length" class="providerContent" :aria-busy="listLoading || sourceLoading">
-            <el-text v-if="listLoading || sourceLoading" type="info">正在获取…</el-text>
-            <template v-else-if="listError || sourceError">
-              <el-alert :title="listError || sourceError" type="error" :closable="false" showIcon />
-              <el-button @click="listError ? listRefresh++ : sourceRefresh++">重试</el-button>
-            </template>
-            <el-text v-else type="info">暂无供应商</el-text>
-          </section>
-          <addProviderDialog
-            v-else
-            ref="builtinForm"
-            v-model="visible"
-            :provider="activeProvider"
-            v-model:saving="builtinSaving"
-            v-model:fetching="builtinFetching" />
-        </template>
-        <section v-else class="providerContent">
+        <section class="providerContent">
           <el-form ref="providerForm" :model="form" :rules="rules" labelPosition="top" :disabled="saving" class="customProviderForm">
             <h4 class="sectionTitle">连接配置</h4>
             <div class="formGrid">
@@ -163,8 +128,8 @@
       </el-scrollbar>
     </div>
     <template #footer>
-      <el-button :disabled="saving || builtinSaving" @click="visible = false">取消</el-button>
-      <el-button type="primary" :loading="saving || builtinSaving" :disabled="!provider && addMode === 'builtin' ? !builtinForm?.canSubmit : fetching" @click="submitProvider">
+      <el-button :disabled="saving" @click="visible = false">取消</el-button>
+      <el-button type="primary" :loading="saving" :disabled="fetching" @click="submitProvider">
         {{ provider ? "保存修改" : "添加供应商" }}
       </el-button>
     </template>
@@ -197,7 +162,7 @@
 <script setup lang="ts">
 import { computed, h, onBeforeUnmount, reactive, ref, shallowRef, watch } from "vue";
 import axios from "axios";
-import { t } from "@toonflow/i18n/vue";
+import { t } from "@openflow/i18n/vue";
 import { ElCheckbox, type FormInstance, type FormRules, type Column } from "element-plus";
 import {
   IconPlus,
@@ -208,21 +173,10 @@ import {
   IconSearch,
 } from "@tabler/icons-vue";
 import { saveSettings, type CustomProvider, type CustomProviderModel } from "@/stores/settings";
-import { useBuiltinProviders, type BuiltinLanguageProvider } from "@/lib/builtinProviders";
-import { modelIcon } from "@toonflow/model-icons";
-import { thinkingLevels, type ThinkingLevel, type ReasoningEfforts } from "@toonflow/server/modelReasoning";
-import addProviderDialog from "./addProviderDialog.vue";
+import { thinkingLevels, type ThinkingLevel, type ReasoningEfforts } from "@openflow/server/modelReasoning";
 
 const props = defineProps<{ provider?: CustomProvider }>();
 const visible = defineModel<boolean>({ default: false });
-const addMode = ref<"builtin" | "custom">("builtin");
-const { vendors, selectedProvider, activeProvider, listLoading, sourceLoading, listError, sourceError, listRefresh, sourceRefresh } = useBuiltinProviders<BuiltinLanguageProvider>(
-  "language", () => visible.value && !props.provider && addMode.value === "builtin",
-);
-const builtinForm = ref<InstanceType<typeof addProviderDialog>>();
-const builtinSaving = ref(false);
-const builtinFetching = ref(false);
-const busy = computed(() => saving.value || fetching.value || builtinSaving.value || builtinFetching.value);
 const providerForm = ref<FormInstance>();
 const form = reactive({ id: "", label: "", apiUrl: "", protocol: "openai-completions", apiKey: "", headers: [] as { key: string; name: string; value: string }[] });
 const models = ref<(CustomProviderModel & { key: string })[]>([]);
@@ -291,7 +245,6 @@ const rules: FormRules = {
 
 watch(visible, (value) => {
   if (value) {
-    addMode.value = props.provider ? "custom" : "builtin";
     resetForm();
     if (props.provider) {
       const { models: providerModels, id, label, apiUrl, protocol, apiKey, headers } = props.provider;
@@ -301,8 +254,8 @@ watch(visible, (value) => {
     }
   }
 }, { immediate: true });
-watch([visible, addMode], ([isVisible, mode]) => {
-  if (isVisible && mode === "custom") return;
+watch(visible, (isVisible) => {
+  if (isVisible) return;
   request?.abort();
   request = undefined;
   fetching.value = false;
@@ -326,7 +279,7 @@ function resetForm() {
 }
 
 function submitProvider() {
-  return !props.provider && addMode.value === "builtin" ? builtinForm.value?.addProvider() : addProvider();
+  return addProvider();
 }
 
 function addRequestHeader() {
@@ -350,7 +303,7 @@ function getProviderHeaders() {
 }
 
 async function fetchModels() {
-  if (saving.value || fetching.value || !visible.value || addMode.value !== "custom") return;
+  if (saving.value || fetching.value || !visible.value) return;
   fetching.value = true;
   formError.value = "";
   const controller = new AbortController();
@@ -431,11 +384,7 @@ async function addProvider() {
   if (fetching.value) return;
   formError.value = "";
   if (saving.value || !(await providerForm.value?.validate().catch(() => false))) return;
-  if (!visible.value || addMode.value !== "custom") return;
-  if (form.id.toLowerCase() === "toonflow") {
-    formError.value = "toonflow 为账号供应商保留 ID，请使用其他 ID";
-    return;
-  }
+  if (!visible.value) return;
   const providerId = props.provider?.id;
   const ids = models.value.map((item) => item.id.trim());
   if (ids.some((id) => !id) || new Set(ids).size !== ids.length) {

@@ -1,4 +1,4 @@
-import { readdir, readFile, writeAtomic, mkdir } from "@toonflow/file";
+import { readdir, readFile, writeAtomic, mkdir } from "@openflow/file";
 import { resolve, relative } from "node:path";
 import { parse } from "@babel/parser";
 import type { Node } from "@babel/types";
@@ -75,7 +75,7 @@ if (pluginDirectory) {
     const source = await readFile(resolve(directory, "i18n/zhCn.json"), "utf8").catch(() => "{}");
     for (const message of Object.keys(JSON.parse(source))) catalog.delete(message);
   }
-} else for (const path of ["apps/web/src", "apps/server/src", "apps/desktop/src", "apps/mobile/src", "packages/mcp/src", "packages/ffmpeg/src", "packages/multiTenant", "packages/providerWeb"]) await scan(resolve(root, path));
+} else for (const path of ["apps/web/src", "apps/server/src", "apps/desktop/src", "packages/mcp/src", "packages/ffmpeg/src", "packages/multiTenant", "packages/providerWeb"]) await scan(resolve(root, path));
 const messages = Object.fromEntries([...catalog].sort(([left], [right]) => left.localeCompare(right, "zh-CN")).map(([message]) => [message, message]));
 const localesDirectory = pluginDirectory ? resolve(pluginDirectory, "i18n") : resolve(import.meta.dirname, "locales");
 await mkdir(localesDirectory, { recursive: true });

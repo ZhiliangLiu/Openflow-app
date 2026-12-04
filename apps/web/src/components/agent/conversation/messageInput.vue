@@ -53,14 +53,14 @@
 </template>
 
 <script setup lang="ts">
-import { locale, t, translate } from "@toonflow/i18n/vue";
+import { locale, t, translate } from "@openflow/i18n/vue";
 import { computed, inject, ref, shallowRef, watch } from "vue";
 import { IconArrowUp, IconMicrophone, IconPaperclip, IconPhoto, IconPlayerStopFilled, IconX } from "@tabler/icons-vue";
 import { ElMessage } from "element-plus";
-import { getReadableFileMimeType, readableFileAccept } from "@toonflow/server/documentFormats";
-import { getMediaMimeType } from "@toonflow/node-shared/mediaTypes";
-import type { AgentContext, AgentMention, AgentStats } from "@toonflow/server/agent/types";
-import type { CanvasContext } from "@toonflow/tool-canvas/runtime";
+import { getReadableFileMimeType, readableFileAccept } from "@openflow/server/documentFormats";
+import { getMediaMimeType } from "@openflow/node-shared/mediaTypes";
+import type { AgentContext, AgentMention, AgentStats } from "@openflow/server/agent/types";
+import type { CanvasContext } from "@openflow/tool-canvas/runtime";
 import modelPopover from "@/components/modelPopover.vue";
 import { getClipboardFiles } from "@/lib/clipboard";
 import skillMenu from "../skillMenu.vue";

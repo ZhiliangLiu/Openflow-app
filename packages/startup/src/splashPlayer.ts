@@ -1,5 +1,5 @@
 import { dlopen, ptr } from "bun:ffi";
-import { readFileSync } from "@toonflow/file";
+import { readFileSync } from "@openflow/file";
 import { join, resolve } from "node:path";
 
 export function createSplashPlayer(assetDir: string, width: number, height: number, pixels: Uint8Array) {

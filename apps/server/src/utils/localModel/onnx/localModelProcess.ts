@@ -1,8 +1,8 @@
 import { CFunction, CString, dlopen, ptr, read, toBuffer, type FFIFunction } from "bun:ffi";
 import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
-import { readFile } from "@toonflow/file";
-import { localModelElementBytes, localModelTensorBytes, type LocalModelRunRequest, type LocalModelRunResult, type LocalModelTensorType } from "@toonflow/plugin-server/localModelInference";
+import { readFile } from "@openflow/file";
+import { localModelElementBytes, localModelTensorBytes, type LocalModelRunRequest, type LocalModelRunResult, type LocalModelTensorType } from "@openflow/plugin-server/localModelInference";
 import { validateEmbeddedModel } from "./format";
 
 interface ProcessInput { request: LocalModelRunRequest; runtimePath: string; modelPath: string; sha256: string }
@@ -77,7 +77,7 @@ async function createSession({ request, runtimePath, modelPath, sha256 }: Proces
   }
   function close() { releaseTo(0); ort.library.close(); }
   try {
-    const env = own(result(ort.createEnv, 3, cString("Toonflow")), ort.releaseEnv);
+    const env = own(result(ort.createEnv, 3, cString("Openflow")), ort.releaseEnv);
     check(ort.disableTelemetry(env));
     const allocator = result(ort.allocator);
     function load(device: "cpu" | "gpu") {

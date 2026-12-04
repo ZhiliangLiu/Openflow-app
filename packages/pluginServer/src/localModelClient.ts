@@ -26,7 +26,7 @@ export function createLocalModelClient(lifetime?: AbortSignal): LocalModelClient
     const language = (globalThis as { document?: { documentElement: { lang: string } } }).document?.documentElement.lang;
     const response = await fetch("/api/localModels/" + route, {
       method: body ? "POST" : "GET",
-      headers: { "x-toonflow-workspace": "1", ...(language ? { "Accept-Language": language } : {}), ...(body ? { "Content-Type": "application/json" } : {}) },
+      headers: { "x-openflow-workspace": "1", ...(language ? { "Accept-Language": language } : {}), ...(body ? { "Content-Type": "application/json" } : {}) },
       cache: "no-store", body: body ? JSON.stringify(body) : undefined,
       signal: lifetime && signal ? AbortSignal.any([lifetime, signal]) : signal ?? lifetime,
     });

@@ -1,4 +1,4 @@
-import { locale, msg, t, translate } from "@toonflow/i18n/vue";
+import { locale, msg, t, translate } from "@openflow/i18n/vue";
 import { architectureLayoutNames } from "./architectureStructures";
 import { sourceAssetsById } from "./assetCatalogSources";
 import { getObjectNameParts } from "./objectCatalog";

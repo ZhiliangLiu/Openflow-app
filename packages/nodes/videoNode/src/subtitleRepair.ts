@@ -1,4 +1,4 @@
-import { packLocalTensor, unpackLocalTensor, type LocalModelClient } from "@toonflow/plugin-server/localModelClient";
+import { packLocalTensor, unpackLocalTensor, type LocalModelClient } from "@openflow/plugin-server/localModelClient";
 import { detectSubtitleLines, pixelRect, type PercentRect, type PixelRect } from "./videoTextDetection";
 import { subtitleMask } from "./subtitleMask";
 

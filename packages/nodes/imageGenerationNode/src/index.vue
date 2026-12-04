@@ -120,35 +120,35 @@
 </template>
 
 <script setup lang="ts">
-import mediaNodePreview from "@toonflow/node-shared/mediaNodePreview";
+import mediaNodePreview from "@openflow/node-shared/mediaNodePreview";
 import { computed, nextTick, onMounted, onScopeDispose, ref, shallowRef, watch } from "vue";
 import { ElButton, ElCard, ElOption, ElOptionGroup, ElImageViewer } from "element-plus";
 import { IconCheck, IconPhotoAi, IconSparkles, IconArrowUp, IconPlayerStop, IconTransfer, IconLayoutGrid, IconBrush, IconPencil, IconSun, IconCameraRotate, IconPanoramaHorizontal, IconChevronDown } from "@tabler/icons-vue";
-import { findNodeModel, getNodeModelIdentity, getNodeModelKey, nodeSkeleton, nodeTools, useNode, useNodeModelMemory, useNodeModelSelection, z, type NodeMediaModel, type NodeImageRequest, type NodeHandle } from "@toonflow/nodes-scaffold/runtime";
-import { groupNodeModels } from "@toonflow/node-shared/groupNodeModels";
-import { getMediaMimeType } from "@toonflow/node-shared/mediaTypes";
-import mediaToolMenu from "@toonflow/node-shared/mediaToolMenu";
-import mediaToolDialog from "@toonflow/node-shared/mediaToolDialog";
-import type { MediaToolSelection } from "@toonflow/node-shared/mediaTools";
-import { imageTools, runImageTool } from "@toonflow/node-image/imageTools";
-import modelLabel from "@toonflow/node-shared/modelLabel";
-import modelSelect from "@toonflow/node-shared/modelSelect";
-import { showNodeError } from "@toonflow/node-shared/showNodeError";
-import { useNodeGeneration } from "@toonflow/node-shared/useNodeGeneration";
-import { useNodeReferences } from "@toonflow/node-shared/useNodeReferences";
-import { getModelFormValues, useImageModelForm } from "@toonflow/node-shared/useModelForm";
-import promptInput from "@toonflow/node-shared/promptInput";
-import referenceItem from "@toonflow/node-shared/referenceItem";
-import mediaHistory from "@toonflow/node-shared/mediaHistory";
-import mediaPrice from "@toonflow/node-shared/mediaPrice";
-import { useMediaPrice } from "@toonflow/node-shared/useMediaPrice";
-import imageGridSplit from "@toonflow/node-image/imageGridSplit";
-import imageEditor from "@toonflow/node-image/imageEditor";
-import { buildInpaintRequest, useImageInpaint, type ImageInpaint } from "@toonflow/node-image/imageInpaint";
-import imageLighting from "@toonflow/node-image/imageLighting";
-import imagePanorama from "@toonflow/node-image/imagePanorama";
-import imageMultiAngle from "@toonflow/node-image/imageMultiAngle";
-import imageGenerationSettings from "@toonflow/node-shared/imageGenerationSettings";
+import { findNodeModel, getNodeModelIdentity, getNodeModelKey, nodeSkeleton, nodeTools, useNode, useNodeModelMemory, useNodeModelSelection, z, type NodeMediaModel, type NodeImageRequest, type NodeHandle } from "@openflow/nodes-scaffold/runtime";
+import { groupNodeModels } from "@openflow/node-shared/groupNodeModels";
+import { getMediaMimeType } from "@openflow/node-shared/mediaTypes";
+import mediaToolMenu from "@openflow/node-shared/mediaToolMenu";
+import mediaToolDialog from "@openflow/node-shared/mediaToolDialog";
+import type { MediaToolSelection } from "@openflow/node-shared/mediaTools";
+import { imageTools, runImageTool } from "@openflow/node-image/imageTools";
+import modelLabel from "@openflow/node-shared/modelLabel";
+import modelSelect from "@openflow/node-shared/modelSelect";
+import { showNodeError } from "@openflow/node-shared/showNodeError";
+import { useNodeGeneration } from "@openflow/node-shared/useNodeGeneration";
+import { useNodeReferences } from "@openflow/node-shared/useNodeReferences";
+import { getModelFormValues, useImageModelForm } from "@openflow/node-shared/useModelForm";
+import promptInput from "@openflow/node-shared/promptInput";
+import referenceItem from "@openflow/node-shared/referenceItem";
+import mediaHistory from "@openflow/node-shared/mediaHistory";
+import mediaPrice from "@openflow/node-shared/mediaPrice";
+import { useMediaPrice } from "@openflow/node-shared/useMediaPrice";
+import imageGridSplit from "@openflow/node-image/imageGridSplit";
+import imageEditor from "@openflow/node-image/imageEditor";
+import { buildInpaintRequest, useImageInpaint, type ImageInpaint } from "@openflow/node-image/imageInpaint";
+import imageLighting from "@openflow/node-image/imageLighting";
+import imagePanorama from "@openflow/node-image/imagePanorama";
+import imageMultiAngle from "@openflow/node-image/imageMultiAngle";
+import imageGenerationSettings from "@openflow/node-shared/imageGenerationSettings";
 
 defineOptions({
   inheritAttrs: false,
@@ -265,19 +265,19 @@ const previewUrl = files.useFileUrl(
 const imagePreviewUrl = computed(() => editor.value?.previewSrc || previewUrl.value);
 
 onMounted(() => {
-  window.addEventListener("toonflow:plugin-installed", refreshProviderModels);
-  window.addEventListener("toonflow:provider-config-changed", refreshProviderModels);
+  window.addEventListener("openflow:plugin-installed", refreshProviderModels);
+  window.addEventListener("openflow:provider-config-changed", refreshProviderModels);
   void loadModels().catch(error => { if (!disposed) showNodeError(error, "模型读取失败"); });
 });
 onScopeDispose(() => {
   disposed = true;
-  window.removeEventListener("toonflow:plugin-installed", refreshProviderModels);
-  window.removeEventListener("toonflow:provider-config-changed", refreshProviderModels);
+  window.removeEventListener("openflow:plugin-installed", refreshProviderModels);
+  window.removeEventListener("openflow:provider-config-changed", refreshProviderModels);
   generationController?.abort();
 });
 
 async function refreshProviderModels(event?: Event) {
-  if (event?.type === "toonflow:plugin-installed" && (event as CustomEvent<{ type?: string }>).detail?.type !== "provider") return;
+  if (event?.type === "openflow:plugin-installed" && (event as CustomEvent<{ type?: string }>).detail?.type !== "provider") return;
   try {
     await generation;
     if (!disposed && !deleting.value) await loadModels();

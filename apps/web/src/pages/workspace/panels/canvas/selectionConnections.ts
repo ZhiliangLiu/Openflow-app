@@ -1,6 +1,6 @@
 import type { Connection, GraphNode, useVueFlow } from "@vue-flow/core";
-import { isTypeCompatible, validateConnection, type NodeHandle } from "@toonflow/nodes-scaffold/connection";
-import { useNodeInputs } from "@toonflow/nodes-scaffold/nodeInputs";
+import { isTypeCompatible, validateConnection, type NodeHandle } from "@openflow/nodes-scaffold/connection";
+import { useNodeInputs } from "@openflow/nodes-scaffold/nodeInputs";
 
 export function getSelectionConnections(
   sources: GraphNode[],

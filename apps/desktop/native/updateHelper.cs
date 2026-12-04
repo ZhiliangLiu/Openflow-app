@@ -109,7 +109,7 @@ internal static class updateHelper
                 throw new InvalidOperationException("安装目录不完整。");
             string identifier = text(plan, "identifier");
             string channel = text(plan, "channel");
-            if (identifier != "local.toonflow.desktop" || (channel != "stable" && channel != "canary"))
+            if (identifier != "local.openflow.desktop" || (channel != "stable" && channel != "canary"))
                 throw new InvalidOperationException("更新计划的应用标识或通道无效。");
             version = matching(plan, "version", "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$");
             hash = matching(plan, "hash", "^[a-zA-Z0-9]{1,128}$");
@@ -119,7 +119,7 @@ internal static class updateHelper
             var oldInfo = verifyApp(Path.Combine(candidate, "app"), identifier, channel, null, null);
             string mutexName;
             using (var sha = SHA256.Create()) mutexName = BitConverter.ToString(sha.ComputeHash(utf8.GetBytes(candidate.ToUpperInvariant()))).Replace("-", "");
-            mutex = new Mutex(false, "Local\\ToonflowUpdate-" + mutexName);
+            mutex = new Mutex(false, "Local\\OpenflowUpdate-" + mutexName);
             try { locked = mutex.WaitOne(0); }
             catch (AbandonedMutexException) { locked = true; }
             if (!locked) throw new InvalidOperationException("当前安装正在执行另一个更新。");
@@ -141,7 +141,7 @@ internal static class updateHelper
                 string parentPath = parent.MainModule.FileName;
                 if (parent.HasExited || (!inside(parentPath, Path.Combine(root, "app", "bin"))
                     && !samePath(parentPath, Path.Combine(root, "app", "Resources", "app", "startupLauncher.exe"))))
-                    throw new InvalidOperationException("父进程不属于当前 Toonflow 安装。");
+                    throw new InvalidOperationException("父进程不属于当前 Openflow 安装。");
                 using (var sha = SHA256.Create())
                     if (!String.Equals(BitConverter.ToString(sha.ComputeHash(archiveStream)).Replace("-", ""), expectedDigest, StringComparison.OrdinalIgnoreCase))
                         throw new InvalidOperationException("更新包 SHA-256 校验失败。");
@@ -160,7 +160,7 @@ internal static class updateHelper
                 while (!parent.WaitForExit(250))
                 {
                     if (!File.Exists(planPath)) throw new InvalidOperationException("更新已取消。");
-                    if (timer.Elapsed.TotalSeconds >= 60) throw new InvalidOperationException("Toonflow 未在 60 秒内退出，更新已取消。");
+                    if (timer.Elapsed.TotalSeconds >= 60) throw new InvalidOperationException("Openflow 未在 60 秒内退出，更新已取消。");
                 }
                 if (!File.Exists(planPath)) throw new InvalidOperationException("更新已取消。");
                 ensurePlainPath(root);
@@ -185,7 +185,7 @@ internal static class updateHelper
                 catch (Exception stateError) { error = new Exception(error.Message + "\n更新结果无法写入：" + stateError.Message); }
             }
             Console.Error.WriteLine(error.Message);
-            if (!quiet) MessageBox.Show(error.Message, "Toonflow 更新失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            if (!quiet) MessageBox.Show(error.Message, "Openflow 更新失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
         finally
@@ -215,7 +215,7 @@ internal static class updateHelper
     {
         string name = Path.GetFileNameWithoutExtension(planPath);
         if (!Regex.IsMatch(name, "^update-[a-fA-F0-9]{32}$")) throw new InvalidOperationException("更新计划文件名无效。");
-        return "ToonflowUpdate_" + name.Substring(7).ToLowerInvariant();
+        return "OpenflowUpdate_" + name.Substring(7).ToLowerInvariant();
     }
 
     private static void deleteScheduledTask(string planPath)
@@ -324,7 +324,7 @@ internal static class updateHelper
                 throw new Win32Exception(Marshal.GetLastWin32Error(), "无法确认更新助手的 Job 状态。");
             if (inJob)
             {
-                // ACT: hJob 为空时读取当前进程最内层的 Job，即宿主退出时一并结束的 Job；更外层与 Toonflow 无关的 Job 允许保留。
+                // ACT: hJob 为空时读取当前进程最内层的 Job，即宿主退出时一并结束的 Job；更外层与 Openflow 无关的 Job 允许保留。
                 // 列表上限 4096 个进程，超出或读取失败都按失败处理，不冒险交接。
                 int size = 8 + 4096 * IntPtr.Size;
                 list = Marshal.AllocHGlobal(size);
@@ -425,16 +425,16 @@ internal static class updateHelper
             CreateNoWindow = true,
             WindowStyle = ProcessWindowStyle.Normal
         };
-        options.EnvironmentVariables.Remove("TOONFLOW_UPDATE_TRANSACTION");
-        if (transaction != null) options.EnvironmentVariables["TOONFLOW_UPDATE_TRANSACTION"] = transaction;
+        options.EnvironmentVariables.Remove("OPENFLOW_UPDATE_TRANSACTION");
+        if (transaction != null) options.EnvironmentVariables["OPENFLOW_UPDATE_TRANSACTION"] = transaction;
         process = Process.Start(options);
-        if (process == null) throw new InvalidOperationException("更新后无法启动 Toonflow。");
+        if (process == null) throw new InvalidOperationException("更新后无法启动 Openflow。");
         // 在应用确认就绪或清理完成前保持句柄，不能用进程名称定位本次启动。
         IntPtr handle = process.Handle;
         if (transaction == null)
         {
             // ACT: 回滚版本可能尚不支持就绪协议，保留旧启动器的短暂退出检查。
-            if (process.WaitForExit(1000) && process.ExitCode != 0) throw new InvalidOperationException("恢复旧版本后无法启动 Toonflow。");
+            if (process.WaitForExit(1000) && process.ExitCode != 0) throw new InvalidOperationException("恢复旧版本后无法启动 Openflow。");
             return;
         }
         var timer = Stopwatch.StartNew();
@@ -538,7 +538,7 @@ internal static class updateHelper
         catch (Exception error)
         {
             Console.Error.WriteLine(error.Message);
-            if (!quiet) MessageBox.Show(error.Message, "Toonflow 解压失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            if (!quiet) MessageBox.Show(error.Message, "Openflow 解压失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
             return 1;
         }
     }
@@ -707,7 +707,7 @@ internal static class updateHelper
         string uninstaller = Path.Combine(root, "UninstallNSIS.exe");
         if (!File.Exists(uninstaller)) return;
         ensurePlainPath(uninstaller);
-        string ini = Path.Combine(root, "toonflow.ini");
+        string ini = Path.Combine(root, "openflow.ini");
         ensurePlainPath(ini);
         var oldDirectory = new StringBuilder(32768);
         GetPrivateProfileString("application", "installDirectory", "", oldDirectory, (uint)oldDirectory.Capacity, ini);
@@ -716,7 +716,7 @@ internal static class updateHelper
         {
             if (registry != null)
             {
-                string registered = registry.GetValue("toonflowInstallDirectory") as string ?? registry.GetValue("InstallLocation") as string;
+                string registered = registry.GetValue("openflowInstallDirectory") as string ?? registry.GetValue("InstallLocation") as string;
                 if (!String.IsNullOrEmpty(registered) && !samePath(registered, root) && !samePath(registered, Path.Combine(root, "app"))
                     && (oldDirectory.Length == 0 || !samePath(registered, oldDirectory.ToString())))
                 {
@@ -728,9 +728,9 @@ internal static class updateHelper
         writeFile(ini, "[application]\r\nidentifier=" + identifier + "\r\ninstallDirectory=" + root + "\r\n");
         using (var registry = Registry.CurrentUser.CreateSubKey(registryPath))
         {
-            registry.SetValue("toonflowInstallDirectory", root);
+            registry.SetValue("openflowInstallDirectory", root);
             registry.SetValue("InstallLocation", root);
-            registry.SetValue("DisplayName", "Toonflow");
+            registry.SetValue("DisplayName", "Openflow");
             registry.SetValue("DisplayVersion", version);
             registry.SetValue("DisplayIcon", Path.Combine(root, "app", "Resources", "app.ico"));
             registry.SetValue("UninstallString", quote(uninstaller));

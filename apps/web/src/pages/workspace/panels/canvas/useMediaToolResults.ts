@@ -1,6 +1,6 @@
 import { provide, shallowReactive } from "vue";
 import { isNode, type Edge, type Node, type useVueFlow } from "@vue-flow/core";
-import type { MediaToolResults, MediaToolResultState } from "@toonflow/node-shared/mediaTools";
+import type { MediaToolResults, MediaToolResultState } from "@openflow/node-shared/mediaTools";
 
 export function useMediaToolResults(flow: ReturnType<typeof useVueFlow>) {
   const pending = shallowReactive(new Map<string, MediaToolResultState>());

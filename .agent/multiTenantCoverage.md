@@ -29,7 +29,7 @@
 | 全局素材库／个性化记忆 | `/api/assets/*`、`/api/settings/personalization/*` | 仅外层鉴权与原业务检查 | 素材、memory.md、AGENTS.md 等仍为宿主全局数据 | **403** |
 | 节点／扩展／工具清单 | nodes get/files、ext list/read、tools get | 精确只读放行、配置脱敏 | 共用宿主插件安装目录，非用户独立安装和配置 | 指定只读入口可用 |
 | FFmpeg／媒体预览／浏览器工具 | `/api/ffmpeg/*`、`/api/media/preview`、`/api/browser/*` | 外层鉴权与原工作区检查 | 旧工具及进程内运行态；无统一租户配额／任务调度 | **403** |
-| 社区探索／广告／赞助／下载信息 | 六个只读 `/api/channel/community/*` | 身份鉴权和只读白名单 | **仍由 Bun 的旧 channel 请求 Toonflow 云；未应用来源映射** | 指定只读入口可用 |
+| 社区探索／广告／赞助／下载信息 | 六个只读 `/api/channel/community/*` | 身份鉴权和只读白名单 | **仍由 Bun 的旧 channel 请求 Openflow 云；未应用来源映射** | 指定只读入口可用 |
 | 社区发布／旧个人云业务 | `/api/channel/*` 对应业务 | 部分仅外层鉴权，个人账号／钱包／插件等公开入口已禁用 | 原个人云凭据与业务仍保留；未形成平台社区发布或租户个人云映射 | 发布未完成；个人云管理 403 |
 | 网页搜索／抓取 | Agent → 工具插件 | Agent 外层权限；DeepSeek 专用模型搜索另有拒绝 guard | **Bun 工具直接调用 Tavily／DDG／目标网页，不受来源映射或模型计费控制** | Agent 未开放 |
 | Agent 的插件市场工具 | Agent → createPluginMarketTools | Agent 外层权限、既有安装确认 | **搜索仍取旧全局个人云 token → channel.getPlugins**；内部函数不再经过被封的 HTTP 路由 | Agent 未开放 |
@@ -56,7 +56,7 @@ Agent 内部的模型调用已经经过多租户模型网关。**未统一的主
 | 请求 | 当前情况 | 是否属于模型旁路 |
 | --- | --- | --- |
 | 语音识别／转写 | 浏览器 SpeechRecognition；代码未强制本地识别 | 属于未纳入平台模型服务的识别能力，与“音频生成”不同 |
-| 匿名统计 | 浏览器直发 `api.toonflow.net/web/telemetry/report`；受隐私开关控制，普通账号 bootstrap 不注册统计 | 不是模型请求；超管／独立创作可能发送 |
+| 匿名统计 | 浏览器直发 `api.openflow.net/web/telemetry/report`；受隐私开关控制，普通账号 bootstrap 不注册统计 | 不是模型请求；超管／独立创作可能发送 |
 | 社区图片／视频展示 | 浏览器读取 coverUrl／videoUrl | 是资源展示，不是模型执行 |
 | 原社区／插件预签名上传 | 获取上传授权后浏览器 PUT 到 uploadUrl | 是对象上传；相关多租户发布功能尚未完成，不能视为普通租户已开放 |
 

@@ -29,14 +29,14 @@
 <script setup lang="ts">
 import { computed, inject, nextTick, onBeforeUnmount, ref, shallowRef, watch } from "vue";
 import { useNode, useVueFlow } from "@vue-flow/core";
-import { translate } from "@toonflow/i18n/vue";
+import { translate } from "@openflow/i18n/vue";
 import { ElButton, ElMessage, ElPopover, type PopoverProps } from "element-plus";
 import { IconChevronDown, IconSearch } from "@tabler/icons-vue";
 import cascadeMenuItems, { type CascadeMenuItem } from "./cascadeMenuItems.vue";
 import mediaSourcePicker from "./mediaSourcePicker.vue";
 import type { MediaTool, MediaToolSelection } from "../mediaTools";
-import type { NodeMediaValue } from "@toonflow/nodes-scaffold/runtime";
-import { useNodeModel, type LocalModelItem } from "@toonflow/nodes-scaffold/nodeModel";
+import type { NodeMediaValue } from "@openflow/nodes-scaffold/runtime";
+import { useNodeModel, type LocalModelItem } from "@openflow/nodes-scaffold/nodeModel";
 import { getMediaMimeType } from "../mediaTypes";
 import { showNodeError } from "../showNodeError";
 

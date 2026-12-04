@@ -1,9 +1,9 @@
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { mkdtemp, open, readFile, rm, writeFile } from "@toonflow/file";
+import { mkdtemp, open, readFile, rm, writeFile } from "@openflow/file";
 import { unzipSync } from "fflate";
-import { pcmToWav } from "@toonflow/node-shared/pcmPreview";
+import { pcmToWav } from "@openflow/node-shared/pcmPreview";
 import type { ModelRunner } from "@/types/localModels";
 import { resolveInstalledModel } from "@/utils/localModel";
 import { runLocalModel } from "@/utils/localModel/inference";
@@ -35,7 +35,7 @@ export const runWhisper: ModelRunner = async (request, signal) => {
   let dir: string | undefined;
   try {
     const model = await resolveInstalledModel("whisper");
-    dir = await mkdtemp(join(tmpdir(), "toonflowWhisper"));
+    dir = await mkdtemp(join(tmpdir(), "openflowWhisper"));
     const command = await whisperCommand(dir);
     const pcm = Buffer.from(audio.data, "base64");
     const wave = pcmToWav(Uint8Array.from(pcm).buffer, { sampleRate, channels: 1, format: "s16le" });

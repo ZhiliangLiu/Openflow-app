@@ -1,4 +1,4 @@
-import type { MediaTool, MediaToolContext, MediaToolResult } from "@toonflow/node-shared/mediaTools";
+import type { MediaTool, MediaToolContext, MediaToolResult } from "@openflow/node-shared/mediaTools";
 import { pictureTools, runPicture } from "./videoPicture";
 import { soundTools, runSound } from "./videoSound";
 import { runTimeline, timelineTools } from "./videoTimeline";

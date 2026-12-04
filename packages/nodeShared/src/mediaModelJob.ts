@@ -8,7 +8,7 @@ const endpoints = {
 
 export async function requestMediaModel(endpoint: string, input: object, signal?: AbortSignal) {
   const response = await fetch(endpoint, {
-    method: "POST", headers: { "Content-Type": "application/json", "x-toonflow-workspace": "1", "Accept-Language": document.documentElement.lang },
+    method: "POST", headers: { "Content-Type": "application/json", "x-openflow-workspace": "1", "Accept-Language": document.documentElement.lang },
     body: JSON.stringify(input), signal,
   });
   if (!response.ok) {

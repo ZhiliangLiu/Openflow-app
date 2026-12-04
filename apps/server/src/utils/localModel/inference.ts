@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { t } from "@/lib/i18n";
-import { localModelElementBytes, localModelTensorBytes, type LocalModelRunRequest, type LocalModelRunResult, type LocalModelTensor } from "@toonflow/plugin-server/localModelInference";
+import { localModelElementBytes, localModelTensorBytes, type LocalModelRunRequest, type LocalModelRunResult, type LocalModelTensor } from "@openflow/plugin-server/localModelInference";
 import { getRegisteredModel } from "@/utils/localModel";
 import { getDeploymentModelRunner } from "@/utils/localModel/runners";
 import { runOnnxModel } from "@/utils/localModel/onnx/runner";

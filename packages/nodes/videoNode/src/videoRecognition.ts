@@ -1,4 +1,4 @@
-import type { LocalModelClient } from "@toonflow/plugin-server/localModelClient";
+import type { LocalModelClient } from "@openflow/plugin-server/localModelClient";
 import { detectSubtitleLines, imageTensor, floats, type PercentRect } from "./videoTextDetection";
 // PP-OCRv5_mobile_rec/config.json, PaddlePaddle Authors, Apache-2.0, revision 682f20538d8c086cb2128e5cfac775e6c4904e85.
 import alphabet from "./subtitleAlphabet.json";

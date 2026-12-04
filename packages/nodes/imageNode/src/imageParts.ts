@@ -1,4 +1,4 @@
-import { packLocalTensor, unpackLocalTensor, type LocalModelClient } from "@toonflow/plugin-server/localModelClient";
+import { packLocalTensor, unpackLocalTensor, type LocalModelClient } from "@openflow/plugin-server/localModelClient";
 
 export type PartsOptions = { operation: "lineArt"; ink: "black" | "white" } | { operation: "animeMask"; part: number };
 type Source = { width: number; height: number; rgba: Uint8Array | Uint8ClampedArray };

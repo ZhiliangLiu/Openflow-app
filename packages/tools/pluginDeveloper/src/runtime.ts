@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { toolMetadataSchema } from "@toonflow/tools-scaffold/runtime";
+import { toolMetadataSchema } from "@openflow/tools-scaffold/runtime";
 
 export interface PluginDevelopmentHost {
   resolveWorkspacePath(directory: string, path: string, allowMissing?: boolean): Promise<{ path: string }>;
@@ -15,9 +15,9 @@ const pathSchema = z.string().min(1).max(1024).refine(path => !/^(?:[\\/]|[a-z][
   && !path.split(/[\\/]/).some(part => part === ".." || /[<>:"|?*\x00-\x1f]/.test(part)), "项目路径必须位于当前工作区内");
 
 export const pluginDevelopmentSchema = z.strictObject({
-  action: z.enum(["guide", "build", "install", "upload"]),
+  action: z.enum(["guide", "build", "install"]),
   type: z.enum(["node", "tool"]).optional().describe("guide 必填：SDK 类型"),
-  path: pathSchema.optional().describe("build、install、upload 必填：同一个工作区相对项目目录，如 plugins/myNode"),
+  path: pathSchema.optional().describe("build、install 必填：同一个工作区相对项目目录，如 plugins/myNode"),
 }).refine(input => input.action === "guide" ? !!input.type && !input.path : !!input.path && !input.type,
   "guide 只需 type，其他操作只需项目目录 path");
 
@@ -35,8 +35,3 @@ export const pluginManifestSchema = z.strictObject({
 });
 
 export type PluginManifest = z.infer<typeof pluginManifestSchema>;
-export type PluginUploadDraft = Pick<PluginManifest, "type" | "name" | "displayName" | "description"> & {
-  version: string;
-  fileName: string;
-  source: string;
-};

@@ -1,9 +1,9 @@
-import { markMessages } from "@toonflow/i18n/vue";
+import { markMessages } from "@openflow/i18n/vue";
 import videoTimeEditor from "./components/videoTimeEditor.vue";
 import videoCadenceEditor from "./components/videoCadenceEditor.vue";
 import videoBoomerangEditor from "./components/videoBoomerangEditor.vue";
 import { IconArrowsJoin, IconBrightnessHalf, IconGauge, IconMovie, IconPhoto, IconPlayerPause, IconPlayerTrackPrev, IconRepeat, IconScissors } from "@tabler/icons-vue";
-import type { MediaToolResult } from "@toonflow/node-shared/mediaTools";
+import type { MediaToolResult } from "@openflow/node-shared/mediaTools";
 import { choice, durationField, fitSize, imageAttachment, numeric, tempo, timeField, tool, videoAttachment, videoFrameRate, type VideoJob } from "./videoToolJob";
 
 const repeat = numeric("count", "播放次数", 2, 2, 100);

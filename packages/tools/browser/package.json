@@ -1,5 +1,5 @@
 {
-  "name": "@toonflow/tool-browser",
+  "name": "@openflow/tool-browser",
   "version": "1.0.0",
   "private": true,
   "type": "module",
@@ -14,7 +14,7 @@
     "typecheck": "vue-tsc --noEmit"
   },
   "dependencies": {
-    "@toonflow/file": "workspace:*",
+    "@openflow/file": "workspace:*",
     "@tabler/icons-vue": "^3.46.0",
     "puppeteer-core": "25.12.0",
     "zod": "^4.6.2"
@@ -24,7 +24,7 @@
     "element-plus": "^2.14.5"
   },
   "devDependencies": {
-    "@toonflow/tools-scaffold": "workspace:*",
+    "@openflow/tools-scaffold": "workspace:*",
     "typescript": "~6.0.3",
     "vue-tsc": "^3.3.11"
   }

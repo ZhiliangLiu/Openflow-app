@@ -1,6 +1,6 @@
 /// <reference path="./demucsWeb.d.ts" />
-import { packLocalTensor, unpackLocalTensor, type LocalModelClient, type LocalModelTensor } from "@toonflow/plugin-server/localModelClient";
-import { pcmToWav } from "@toonflow/node-shared/pcmPreview";
+import { packLocalTensor, unpackLocalTensor, type LocalModelClient, type LocalModelTensor } from "@openflow/plugin-server/localModelClient";
+import { pcmToWav } from "@openflow/node-shared/pcmPreview";
 import { prepareModelInput, standaloneIspec } from "demucs-web/processor";
 
 // HTDemucs 固定为 44.1 kHz 双声道、每次 7.8 秒。相邻窗口重叠四分之一。

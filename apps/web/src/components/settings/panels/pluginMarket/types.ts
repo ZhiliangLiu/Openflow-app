@@ -1,19 +1,11 @@
 import type { Rule } from "@form-create/element-ui";
-import type { Plugin as MarketPlugin } from "@toonflow/server/channel";
 import type { Raw } from "vue";
 
 export type PluginType = "node" | "skill" | "tool" | "agent" | "ext";
 
 export interface Plugin {
   key: string;
-  marketIdentifiers?: string[];
-  id?: number;
-  isCollected?: boolean;
-  state?: 0 | 1 | 2;
-  rejectReason?: string;
-  tags?: MarketPlugin["tags"];
-  demoVideoUrl?: string;
-  coverUrl?: string;
+  tags?: { text: string; color: string }[];
   type: PluginType;
   name: string;
   displayName: string;
@@ -29,7 +21,6 @@ export interface Plugin {
   canManage?: boolean;
   configRules?: Raw<Rule[]>;
   config?: Record<string, unknown>;
-  url?: string;
   fileName?: string;
   kind?: "local" | "remote";
   cardUrl?: string;

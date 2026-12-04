@@ -1,10 +1,10 @@
 {
-  "name": "@toonflow/startup",
+  "name": "@openflow/startup",
   "version": "0.0.0",
   "private": true,
   "type": "module",
   "exports": "./src/index.ts",
   "dependencies": {
-    "@toonflow/file": "workspace:*"
+    "@openflow/file": "workspace:*"
   }
 }

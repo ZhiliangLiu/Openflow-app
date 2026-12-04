@@ -25,7 +25,7 @@
 <script setup lang="ts">
 import { computed, onScopeDispose, ref, shallowRef, watch } from "vue";
 import { ElButton } from "element-plus";
-import type { MediaTool } from "@toonflow/node-shared/mediaTools";
+import type { MediaTool } from "@openflow/node-shared/mediaTools";
 import videoPlayer from "./videoPlayer.vue";
 const props = defineProps<{ tool: MediaTool; src: string; values: Record<string, string | number> }>();
 const emit = defineEmits<{ updateValues: [values: Record<string, number>]; ready: [ready: boolean] }>();

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { lstat, readFile, readdir } from "@toonflow/file";
-import { localModelOwnerSchema, type LocalModelDefinition, type LocalModelOwner } from "@toonflow/plugin-server/localModels";
+import { lstat, readFile, readdir } from "@openflow/file";
+import { localModelOwnerSchema, type LocalModelDefinition, type LocalModelOwner } from "@openflow/plugin-server/localModels";
 import { extDirectory, extNameFromFile, parseExt, resolveExtPath } from "@/utils/plugins/ext";
 import { nodesDirectory, parseNodeModels } from "@/utils/plugins/nodes";
 import { parseTool, toolsDirectory } from "@/utils/plugins/tools";

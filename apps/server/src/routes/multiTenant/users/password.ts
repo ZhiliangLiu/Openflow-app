@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { passwordSchema, userIdSchema } from "@toonflow/multi-tenant-auth";
+import { passwordSchema, userIdSchema } from "@openflow/multi-tenant-auth";
 import u from "@/utils";
 import { validateFields } from "@/lib/middleware";
 import { success } from "@/lib/responseFormat";

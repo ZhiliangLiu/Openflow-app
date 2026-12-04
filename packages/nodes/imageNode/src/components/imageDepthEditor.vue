@@ -27,9 +27,9 @@
 <script setup lang="ts">
 import { onScopeDispose, ref, useId, watch } from "vue";
 import { ElButton } from "element-plus";
-import { translate } from "@toonflow/i18n/vue";
-import { useNodeModel } from "@toonflow/nodes-scaffold/nodeModel";
-import type { MediaTool } from "@toonflow/node-shared/mediaTools";
+import { translate } from "@openflow/i18n/vue";
+import { useNodeModel } from "@openflow/nodes-scaffold/nodeModel";
+import type { MediaTool } from "@openflow/node-shared/mediaTools";
 import { estimateImageMap } from "../imageModels";
 
 const props = defineProps<{ tool: MediaTool; src: string; values: Record<string, string | number> }>();

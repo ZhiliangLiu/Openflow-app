@@ -1,7 +1,7 @@
-import type { BrowserFfmpegFactory, FfprobeData } from "@toonflow/ffmpeg/browser";
-import { runCommand } from "@toonflow/node-shared/mediaCommands";
-import { getPcmOptions, type PcmOptions } from "@toonflow/node-shared/pcmPreview";
-import type { MediaToolContext } from "@toonflow/node-shared/mediaTools";
+import type { BrowserFfmpegFactory, FfprobeData } from "@openflow/ffmpeg/browser";
+import { runCommand } from "@openflow/node-shared/mediaCommands";
+import { getPcmOptions, type PcmOptions } from "@openflow/node-shared/pcmPreview";
+import type { MediaToolContext } from "@openflow/node-shared/mediaTools";
 
 // 一次打开所有 WAV 输出，每个切点额外占用一个文件描述符。
 export const maxAudioCuts = 63;
