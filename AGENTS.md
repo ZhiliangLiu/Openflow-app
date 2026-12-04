@@ -7,6 +7,7 @@ and data formats. See [docs/migration/MIGRATION_PLAN.md](docs/migration/MIGRATIO
 # Workflow
 
 * Do all code changes in a git worktree, never in the primary checkout.
+* After a worktree's branch is merged into its target branch, remove the worktree. Remove with `--force` only when the user confirms discarding uncommitted or untracked files.
 * Split independent work across subagents instead of doing it sequentially; keep work that touches the same files in one agent.
 * After every code change, run the `code-review-skill` skill on the diff and address its findings before reporting back.
 
