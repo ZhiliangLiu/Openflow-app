@@ -1,0 +1,13 @@
+[package]
+name = "plugins"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/plugins.rs"
+
+[dependencies]
+logging.workspace = true
+types.workspace = true

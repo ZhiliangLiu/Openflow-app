@@ -1,8 +1,0 @@
-{
-  "name": "@openflow/team-storyboard",
-  "version": "2.0.0",
-  "private": true,
-  "type": "module",
-  "scripts": { "build": "bun build.ts", "typecheck": "tsc" },
-  "devDependencies": { "@openflow/teams-scaffold": "workspace:*" }
-}

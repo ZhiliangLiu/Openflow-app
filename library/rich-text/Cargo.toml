@@ -1,0 +1,11 @@
+[package]
+name = "rich-text"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/rich_text.rs"
+
+[dependencies]

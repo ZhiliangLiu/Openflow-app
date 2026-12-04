@@ -1,0 +1,13 @@
+[package]
+name = "local-models"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/local_models.rs"
+
+[dependencies]
+logging.workspace = true
+types.workspace = true

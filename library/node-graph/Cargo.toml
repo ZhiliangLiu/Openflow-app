@@ -1,0 +1,11 @@
+[package]
+name = "node-graph"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/node_graph.rs"
+
+[dependencies]

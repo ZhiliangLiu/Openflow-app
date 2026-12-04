@@ -11,6 +11,7 @@ test-results/
 /packages/startup/assets/macArm64/
 /.hutch/
 /.cottontail-tmp/
+/.idea/
 coverage/
 *.tsbuildinfo
 *.log
@@ -28,3 +29,4 @@ Thumbs.db
 *.keychain-db
 .tmp/
 .claude
+/target/

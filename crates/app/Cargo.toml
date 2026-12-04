@@ -1,0 +1,24 @@
+[package]
+name = "app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+path = "src/app.rs"
+
+[dependencies]
+logging.workspace = true
+types.workspace = true
+canvas.workspace = true
+workspace.workspace = true
+agent.workspace = true
+providers.workspace = true
+media.workspace = true
+local-models.workspace = true
+text.workspace = true
+connectors.workspace = true
+plugins.workspace = true
+scene.workspace = true
+trumanmap.workspace = true

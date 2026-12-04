@@ -1,0 +1,169 @@
+# `connectors`
+
+> 状态：契约草案　优先级：P2　负责 agent：未分配　类型：业务 crate　位置：`crates/connectors/`
+
+## 职责
+
+**出站**连接外部能力的客户端，把它们暴露为一致的"可调用能力"，由 `app` 包装成 Agent 工具。
+
+- **MCP 客户端**：连接外部 MCP 服务（标准输入输出与 Streamable HTTP），列出与调用工具、资源、提示；连接生命周期、重连、取消、超时。
+- **A2A 客户端**：连接远程 Agent（出站），发送任务、接收流式更新、补充输入、取消。
+- **浏览器（CDP）**：启动或连接 Chromium，页面导航、读取、点击、输入、截图、执行页面脚本、等待。
+- **网页搜索与抓取**：搜索引擎查询，抓取网页并抽取正文转 Markdown。
+
+入站的 MCP 与 A2A 服务**不迁移**（见 `../AGENTS.md`）。
+
+## master 参考
+
+路径相对仓库根目录，用 `git show master:<路径>` 查看。
+
+| 路径 | 内容 | 保留 | 丢弃 |
+|---|---|---|---|
+| `packages/mcp/src/`（`index.ts`、`stdio.ts`、客户端部分 `client`） | MCP 类型 `McpTool`、`McpOptions`；**注意**：`createMcpRouter` 是入站服务（Streamable HTTP，支持取消通知），不迁移；`SavedMcpServer`（`@openflow/mcp/client`）是保存的出站服务器配置 | 保存格式 `settings.mcpServers[]`、`mcpBundles`；客户端行为 | 入站路由、`createMcpRouter` |
+| `apps/server/src/utils/mcp/runtime.ts`、`routes/mcp/`、`apps/web/src/lib/mcpControl.ts` | 入站 MCP 运行时（单机多开最多尝试 32 个相邻端口）、控制接口 | 无（入站） | 全部入站 |
+| `apps/server/src/agent/a2a/`（`index.ts`、`settings.ts`）、`routes/agents/a2a/` | **入站** A2A 服务（任务保存在内存，重启后重新发起；认证；工作区解析）；`A2aSettings` | 无（入站） | 全部入站 |
+| `apps/server/src/agent/teams/remote.ts`、`utils/teams/` 中的 `RemoteTeam` | 出站：通过 A2A 使用远程团队；`settings.remoteConnections` | 远程连接的保存格式与调用方式 | 无 |
+| `apps/server/src/utils/browser/index.ts`、`routes/browser/`、`packages/tools/browser/src/`（`client.ts`、`host.ts`、`protocol.ts`、`index.ts`） | 浏览器能力：宿主与客户端通过协议通信，由面板展示 | 工具的操作集合与参数；安全规则（本机浏览器、域限制）以代码为准 | `browserPanel.vue`（`ui`）、宿主 HTTP 协议 |
+| `packages/tools/webSearch/src/index.ts` | 搜索：请求取消用信号销毁请求并竞速返回 | 参数与结果形状 | `needle` 取消 workaround |
+| `packages/tools/webFetch/src/index.ts` | 抓取：只提取静态 HTML 正文，需要 JS 渲染的页面另接浏览器；**不提供内网隔离**，DNS 与代理交给运行环境以兼容 Fake-IP | 提取规则；"不做内网隔离"是已知取舍，新版需要重新决定（见待定问题） | 无 |
+| `apps/server/src/utils/mcp`（客户端侧）、`packages/tools/*` 中引用 `@openflow/mcp/client` 处 | 出站 MCP 的使用方式 | 配置与调用 | 无 |
+
+## 边界（不做什么）
+
+- **不做入站服务**：不监听端口，不提供 MCP 或 A2A 服务器。
+- **不决定哪些工具可用**：把连接器能力注册成 Agent 工具、权限提示、用户授权在 `app` 与 `ui`。
+- **不渲染浏览器画面**：截图以字节返回；内嵌浏览器面板不在计划内（见待定问题）。
+- **不存储凭据**：服务器配置与密钥由 `app` 通过 `workspace` 存取，本模块只在内存里用 `Secret` 持有。
+- **不依赖其他业务 crate**。
+
+## 允许的依赖
+
+内部：`types`、`logging`。第三方：
+
+| 用途 | 选型 | 说明 |
+|---|---|---|
+| MCP | `rmcp`（官方 Rust SDK） | 客户端；传输：标准输入输出（子进程）与 Streamable HTTP |
+| A2A | 评估官方 `a2a` Rust SDK；否则自研出站客户端 | 先复核是否官方、是否活跃 |
+| 浏览器 | `chromiumoxide` | 异步，和 `tokio` 一致 |
+| 抓取与抽取 | `reqwest`、`scraper`、`htmd`（HTML 转 Markdown） | 静态 HTML 正文抽取 |
+| 搜索 | 各搜索引擎的 HTTP 接口，经 `reqwest` | 具体引擎见待定问题 |
+| 子进程 | `tokio::process` | MCP 标准输入输出服务；进程树终止 |
+
+注意：MCP 的 stdio 传输会启动用户配置的外部程序，与"不可以起子进程"的决定有关——那一条针对**应用自身的后端与推理**，不针对用户显式配置的外部 MCP 服务器。需所有者确认（见待定问题）。
+
+## 设计
+
+### 统一能力形状
+
+每个连接器暴露 `Capability` 列表（名称、描述、参数 JSON Schema、是否只读、执行模式），`app` 把它们包装成 `agent::Tool`。调用返回 JSON 值与可选的二进制附件（截图）。
+
+### 连接生命周期
+
+- MCP 与 A2A 连接按配置懒连接；断线重连有退避上限；`list_tools` 结果缓存并响应变更通知。
+- 浏览器会话绑定到一个任务或会话；任务结束或取消时关闭页面；浏览器进程在最后一个会话结束后空闲超时关闭；应用退出时确保关闭。
+- 所有调用带 `CancellationToken` 与超时；取消时中止请求，必要时终止子进程树。
+
+### 安全
+
+- MCP stdio 命令以参数数组启动，不经过 shell；环境变量显式传入。
+- 浏览器：使用独立的用户数据目录；可配置允许的域名；下载与文件对话框默认拒绝。
+- 抓取：限制响应大小、重定向次数、内容类型；默认拒绝回环与内网地址（是否放开见待定问题）。
+- 凭据只以 `Secret` 在内存中存在，不进入日志。
+
+## 契约（Contracts）
+
+状态：**草案，未冻结**。
+
+### 对外提供
+
+```rust
+pub struct Connectors { }
+impl Connectors {
+    pub fn new(config: ConnectorsConfig) -> Self;
+    pub async fn mcp_connect(&self, server: McpServerConfig, cancel: CancellationToken) -> Result<McpConnection, ConnectorError>;
+    pub async fn a2a_connect(&self, remote: RemoteAgentConfig, cancel: CancellationToken) -> Result<A2aConnection, ConnectorError>;
+    pub async fn browser(&self, options: BrowserOptions, cancel: CancellationToken) -> Result<BrowserSession, ConnectorError>;
+    pub async fn web_search(&self, query: SearchQuery, cancel: CancellationToken) -> Result<SearchResults, ConnectorError>;
+    pub async fn web_fetch(&self, request: FetchRequest, cancel: CancellationToken) -> Result<FetchedPage, ConnectorError>;
+}
+
+pub struct McpConnection { }
+impl McpConnection {
+    pub fn capabilities(&self) -> Vec<Capability>;
+    pub async fn call(&self, name: &str, arguments: serde_json::Value, cancel: CancellationToken) -> Result<CallOutput, ConnectorError>;
+    pub async fn resources(&self) -> Result<Vec<ResourceInfo>, ConnectorError>;
+    pub async fn read_resource(&self, uri: &str) -> Result<ResourceContent, ConnectorError>;
+    pub fn changes(&self) -> ConnectionChanges;
+    pub async fn close(self);
+}
+
+pub struct A2aConnection { }
+impl A2aConnection {
+    pub fn card(&self) -> &AgentCard;
+    pub fn send(&self, message: A2aMessage, cancel: CancellationToken) -> (TaskId, impl Stream<Item = A2aEvent>);
+    pub async fn provide_input(&self, task: &TaskId, input: A2aMessage) -> Result<(), ConnectorError>;
+}
+
+pub struct BrowserSession { }
+impl BrowserSession {
+    pub async fn navigate(&self, url: &str) -> Result<PageSnapshot, ConnectorError>;
+    pub async fn snapshot(&self) -> Result<PageSnapshot, ConnectorError>;
+    pub async fn click(&self, target: ElementRef) -> Result<(), ConnectorError>;
+    pub async fn type_text(&self, target: ElementRef, text: &str) -> Result<(), ConnectorError>;
+    pub async fn screenshot(&self, options: ScreenshotOptions) -> Result<Vec<u8>, ConnectorError>;
+    pub async fn evaluate(&self, script: &str) -> Result<serde_json::Value, ConnectorError>;
+    pub async fn close(self);
+}
+
+pub struct Capability { pub name: String, pub description: String, pub parameters: serde_json::Value, pub read_only: bool }
+```
+
+具体操作集合以 `packages/tools/browser/src/protocol.ts` 为准，读完后补全。
+
+### 需要的端口
+
+| 端口 | 由谁实现 | 作用 |
+|---|---|---|
+| `ApprovalPrompt` | `app` → `ui` | 启动外部命令、导航到新域、执行页面脚本前的用户确认（若需要） |
+
+### 事件与错误
+
+`ConnectorError`（稳定码）：`connectors.not_connected`、`connectors.connect_failed`、`connectors.server_exited`、`connectors.timeout`、`connectors.protocol_error`、`connectors.tool_error`（工具自己报错，带原因）、`connectors.blocked`（被安全策略拒绝，如内网地址）、`connectors.too_large`、`connectors.browser_missing`（找不到 Chromium，`ui` 引导安装）、`connectors.cancelled`。
+
+### 数据格式
+
+- `settings.mcpServers[]`（`SavedMcpServer`）、`mcpBundles`、`remoteConnections`、`a2a`（出站部分）：位置与字段沿用旧版，未知字段保留；格式在读完 `@openflow/mcp/client` 后补全字段说明。
+- 本模块不写文件。
+
+### 并发与线程
+
+全部 `async` 在 `tokio`；一个连接可被并发调用，浏览器会话内的操作串行化；子进程输出在后台任务读取，缓冲有界；不阻塞调用线程。
+
+### 稳定性
+
+`Capability` 结构稳定；操作集合与错误为 `#[non_exhaustive]`。
+
+## 对其他模块的要求
+
+- `app` 把能力注册为工具，把 `ApprovalPrompt` 接到 `ui`，并负责持久化服务器配置。
+- 日志：服务器名称（用户命名）、连接状态、调用名与耗时；**不记录**参数、返回内容、网页文本、截图、凭据与完整 URL 查询串。
+
+## 验收与测试
+
+`cargo test -p connectors`，使用本地假服务器与假子进程：
+
+- **MCP**：用内置的假 MCP 服务器（stdio 与 HTTP）测试列工具、调用、资源、变更通知、取消、超时、服务器崩溃重连、参数含特殊字符的命令启动（不经 shell）。
+- **A2A**：假远程 Agent 的任务流、补充输入、取消、断线。
+- **浏览器**：本地静态页面测试导航、点击、输入、截图、脚本；浏览器缺失的错误；取消后无残留进程；需要 Chromium 的用例标记为需要环境，CI 可跳过并说明。
+- **搜索与抓取**：假服务器返回固定 HTML；正文抽取与 `htmd` 转换快照；响应大小、重定向、内容类型限制；内网与回环拒绝。
+- **安全**：密钥不出现在日志与错误里；URL 查询参数在日志中被遮蔽。
+- **兼容**：旧版 `mcpServers` 与 `remoteConnections` 配置样本能被读入并连接（假服务器）。
+
+## 待定问题
+
+- **MCP stdio 与"不起子进程"**（仅所有者可决定）：用户显式配置的外部 MCP 服务器需要启动子进程。建议允许，因为这是 MCP 的标准用法，并在界面上提示命令。
+- **A2A SDK**：复核 Rust SDK 是否官方与活跃；否则自研出站客户端（协议面较小）。
+- **抓取的内网策略**：旧版"不提供内网隔离"。建议新版默认拒绝回环与私有地址，可在设置中放开；需所有者确认，且要兼容 Fake-IP 代理。
+- **搜索引擎**：旧版 `webSearch` 用的是哪些引擎与是否需要密钥，读完源码后列出。
+- **内嵌浏览器画面**：旧版 `browserPanel.vue` 有面板；新版是否要在 GPUI 内显示页面（需要 WebView，与"无 WebView"冲突），建议只返回截图与结构快照。
+- **浏览器二进制来源**：使用系统 Chrome/Edge，或下载固定版本。
