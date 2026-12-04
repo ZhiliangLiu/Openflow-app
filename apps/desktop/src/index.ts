@@ -99,10 +99,13 @@ async function start() {
   }
 
   try {
+    const { hash, version, identifier, channel } = await file(resolve(PATHS.RESOURCES_FOLDER, "version.json")).json();
+    if (typeof hash !== "string" || !hash) throw new Error(t`应用构建标识缺失，无法同步内置插件`);
     // Linux 安装目录由包管理器管理，数据使用 XDG 用户目录；Windows/macOS 保留原位置。
     const installDirectory = resolve(PATHS.RESOURCES_FOLDER, process.platform === "darwin" ? "../../.." : "../..");
-    const dataDirectory = process.env.OPENFLOW_DATA_DIR ?? (process.platform === "linux"
-      ? resolve(Utils.paths.appData, "openflow/data") : resolve(installDirectory, "data"));
+    // ACT: 开发模式从仓库根目录启动，数据固定写入仓库 data/，避免留在可重建的 build 目录。
+    const dataDirectory = process.env.OPENFLOW_DATA_DIR ?? (channel === "dev" ? resolve(process.cwd(), "data")
+      : process.platform === "linux" ? resolve(Utils.paths.appData, "openflow/data") : resolve(installDirectory, "data"));
     // ACT: 先显示原生动画，再加载服务，避免初始化期间没有反馈。
     const startupSettings = await file(resolve(dataDirectory, "settings.json")).json().catch((error) => {
       if (error.code !== "ENOENT") console.error("读取启动设置失败，使用默认启动动画：", error);
@@ -152,8 +155,6 @@ async function start() {
     setRuntimeHost("desktop");
     const { createApp } = await import("@openflow/server/app");
     const { closeBrowsers } = await import("@openflow/server/browser");
-    const { hash, version, identifier, channel } = await file(resolve(PATHS.RESOURCES_FOLDER, "version.json")).json();
-    if (typeof hash !== "string" || !hash) throw new Error(t`应用构建标识缺失，无法同步内置插件`);
     const app = await createApp({
       webRoot: resolve(PATHS.VIEWS_FOLDER, "mainview"),
       appVersion: typeof version === "string" ? version : "",
