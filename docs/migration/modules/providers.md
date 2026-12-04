@@ -47,7 +47,7 @@
 | 用途 | 选型 | 说明 |
 |---|---|---|
 | HTTP | `reqwest`（`rustls`，`stream`） | 与 `MIGRATION_PLAN.md` §3 一致 |
-| LLM 供应商层 | `rig`（只用其 provider、streaming、tool 层）；备选自实现 | 阶段 0 验证各供应商的思考增量与工具参数分片；不满足则自实现三种协议 |
+| LLM 供应商层 | `rig-core` 的协议层，后备 `genai` | 用同一组脱敏响应录制验证三种协议的请求头、图片、思考、工具分片、用量及取消。Rig 有缺口时，用相同用例评估 genai，再决定是否需要补齐特定协议 |
 | SSE | `eventsource-stream` 或 `reqwest-eventsource` | 流式解析 |
 | 序列化 | `serde`、`serde_json` | |
 | 异步 | `tokio`、`futures` | |
@@ -61,7 +61,7 @@
 ### 三条请求路径
 
 1. **文本**：`TextClient::stream(request, cancel)` 返回事件流。事件包括文本增量、思考增量、工具调用开始、工具参数增量、工具调用完成、用量、结束原因、错误。三种协议映射到同一事件类型；工具参数分片按供应商差异拼装后再对外给出完整 JSON。
-2. **媒体生成**：`MediaClient::generate(request, cancel)` 返回 `TaskEvent` 流（`types`）。同步供应商直接返回结果；异步供应商"提交、保存恢复数据、轮询、下载"。接单成功后立即通过 `TaskEvent` 之外的回调把 `ProviderTaskData` 交给 `app` 持久化（见端口）；恢复时调用 `resume`，不得重复提交。
+2. **媒体生成**：`app` 分配任务 ID 后，`MediaClient::generate` 返回 `TaskEvent` 流。同步供应商返回结果，异步供应商提交、保存远端任务标识、轮询、下载。检查点经 `TaskCheckpointSink` 等待确认，恢复从 `resume` 进入。
 3. **查询类**：报价、余额、模型列表、更新检查，都是一次请求加结果，可取消。
 
 ### 供应商的三种来源
@@ -78,11 +78,15 @@
 
 ### 取消与超时
 
-所有请求带 `CancellationToken`，取消时中止 HTTP 请求并停止轮询。每类请求有默认超时，读取错误正文最多 16 KB、3 秒（与旧版一致）。取消必须幂等。
+所有请求带 `CancellationToken`，取消时中止本地请求并停止轮询。取消前已发送的生成请求仍可能在远端执行。只有送出前确知未提交，或有远端明确取消终态时，才报告确定的取消。读取错误正文最多 16 KiB、3 秒。报价、余额等只读调用可按独立的有界策略重试。
 
 ### 恢复
 
-`ProviderTaskData` 是供应商私有的 JSON（不得含密钥、凭据、二进制、运行时对象）。任务检查点结构保持旧版语义（供应商数据、已得到的 URL 资源、数量、已落盘文件及哈希），以便旧的未完成任务能在新版继续（可行性见待定问题）。
+`MediaCheckpoint` 是由应用保存的版本化恢复记录。保留旧版 `MediaGenerationCheckpoint` 中的供应商数据、产物地址、数量、相对文件路径与哈希，另带提交阶段及适配器支持时的幂等作用域、键与有效期。凭据、原始请求或响应正文、含令牌的下载地址和二进制不写入检查点。无法安全持久化的下载地址由支持的适配器重新取回。
+
+1. 先持久保存准备提交的记录，再发送付费请求。此步失败时可证明未提交。重启看到准备提交记录且无法证明是否发送时，按结果未知恢复。
+2. 发送后超时、连接中断、5xx、无法解析确认响应或写检查点失败，将任务置为 `ResultUnknown`。接单后优先把远端任务 ID 持久化，再开始轮询。写入失败时把已知远端 ID 留在当前运行的恢复状态中，明确暴露持久化失败。
+3. 恢复先核对已落盘产物的路径、大小与哈希，已有完整结果时直接返回。否则使用已有远端任务 ID 恢复查询及缺失产物下载。确无可用任务 ID 时，只有供应商明确承诺该端点支持幂等提交，且能从应用已授权的原始输入或其已验证引用重建同一负载，并核对作用域、键和有效期时，才能重试。重复恢复或点击重试共用同一个本地任务，禁止换新键重发。
 
 ## 契约（Contracts）
 
@@ -152,8 +156,10 @@ pub struct TokenUsage { pub input: u64, pub output: u64, pub cache_read: u64, pu
 pub struct MediaClient { }
 impl MediaClient {
     pub fn new(registry: ProviderRegistry) -> Self;
-    pub fn generate(&self, request: MediaRequest, resume: Option<ProviderTaskData>, cancel: CancellationToken)
-        -> (TaskId, impl Stream<Item = TaskEvent<Vec<GeneratedMedia>>>);
+    pub fn generate(&self, task_id: TaskId, request: MediaRequest, cancel: CancellationToken)
+        -> impl Stream<Item = TaskEvent<Vec<GeneratedMedia>>>;
+    pub fn resume(&self, task_id: TaskId, checkpoint: MediaCheckpoint, cancel: CancellationToken)
+        -> impl Stream<Item = TaskEvent<Vec<GeneratedMedia>>>;
     pub async fn price(&self, request: PriceRequest, cancel: CancellationToken) -> Result<Option<ProviderPrice>, ProviderError>;
     pub async fn balance(&self, provider_id: &str, cancel: CancellationToken) -> Result<ProviderBalance, ProviderError>;
 }
@@ -181,12 +187,12 @@ pub trait MediaProviderPlugin: Send + Sync {
 }
 
 pub trait TaskCheckpointSink: Send + Sync {
-    async fn save(&self, task_id: &TaskId, data: ProviderTaskData) -> Result<(), ProviderError>;
+    async fn save(&self, task_id: &TaskId, checkpoint: &MediaCheckpoint) -> Result<(), ProviderError>;
 }
 ```
 
 - `MediaProviderPlugin` 由 `app` 用 `plugins` 的 Wasm 组件实现并注册；测试用内存假实现。
-- `TaskCheckpointSink` 由 `app` 实现（写到 `workspace`）；接单后必须等待保存完成再继续轮询。
+- `TaskCheckpointSink` 由 `app` 实现（写到 `workspace`）；发送前与接单后都必须等待确认。`app` 可在接单后的写入失败时保留此次回调携带的最新远端 ID 供当前进程恢复，仍返回持久化错误。流将失败报告为 `TaskEvent::ResultUnknown`，其错误码为 `providers.result_unknown`。
 
 ### 事件与错误
 
@@ -199,27 +205,28 @@ pub trait TaskCheckpointSink: Send + Sync {
 | `RateLimited` | `providers.rate_limited` | 限流，带建议重试秒数 |
 | `InsufficientBalance` | `providers.insufficient_balance` | 额度不足（402 等） |
 | `Network` | `providers.network` | 连接失败、超时 |
-| `Server` | `providers.server_error` | 5xx，可重试 |
+| `Server` | `providers.server_error` | 只读或文本操作的 5xx。媒体提交阶段的 5xx 归入 `ResultUnknown` |
 | `BadResponse` | `providers.bad_response` | 响应无法解析 |
 | `Unsupported` | `providers.unsupported` | 模型或模式不支持，如没有视频生成能力 |
 | `RequestTooLarge` | `providers.request_too_large` | 超过 `max_request_bytes` 或图片上限 |
 | `NotSubmitted` | `providers.not_submitted` | 宿主确认尚未调用供应商（可安全重试） |
+| `ResultUnknown` | `providers.result_unknown` | 请求可能已被接单，含安全的恢复标识（如已知远端任务 ID）。界面提供核对或继续恢复的入口 |
 | `TaskFailed` | `providers.task_failed` | 供应商给出明确失败终态 |
 | `Cancelled` | `providers.cancelled` | 被取消 |
 
-每个变体带可重试标记。错误消息进入日志前清洗密钥与 URL 查询参数。
+重试资格由操作阶段及供应商能力共同确定。错误进入日志前清洗凭据和 URL 查询参数。
 
 ### 数据格式
 
 - **文本供应商**：`settings.json` 的 `settings.customProviders[]`，字段见 master 参考；未知字段保留；`apiKey` 明文存放（沿用旧格式，是否迁移到系统钥匙串见待定问题）。
 - **媒体供应商配置**：`settings.mediaProviderConfigs.<id>`（含 `apiKey` 与供应商规则字段）。
 - **媒体供应商源码**（旧版 `<数据目录>/providers/*.ts`）：**不兼容**，见待定问题；本模块不读取这些源码，只在迁移界面里把它们列出来。
-- **任务检查点**：见 `MediaGenerationCheckpoint` 的结构；字段名保留，未知字段保留。
+- **任务检查点**：对照旧 `MediaGenerationCheckpoint` 读取，保留字段名和未知字段。旧检查点只有兼容的适配器能解释其远端标识时才恢复。无法解析、无可验证产物且无远端标识的旧在途任务进入结果未知。
 - 模型清单 `models[]`：`id`、`label`、`type`、`rules`、`imageSizes`、`imageRatios`、`durationResolutionMap`、`voices`、其余未知字段保留，ID 唯一，最多 2000 个。
 
 ### 并发与线程
 
-全部 `async`，运行在 `tokio` 运行时上；调用方不在 UI 线程等待。`TextClient` 与 `MediaClient` 可克隆（内部共享连接池）。流可被丢弃以取消，丢弃与 `cancel` 等价。媒体任务并发由调用方控制；本模块对同一供应商的并发请求不做全局限制，但遵守限流响应。
+全部 `async`，运行在 `tokio` 运行时上；调用方不在 UI 线程等待。`TextClient` 与 `MediaClient` 可克隆（内部共享连接池）。`app` 在后台持续消费流并登记终态，界面订阅的释放不改变任务生命周期。取消用令牌并等待可核对的结果。媒体任务并发由调用方控制；本模块对同一供应商的并发请求不做全局限制，但遵守限流响应。
 
 ### 稳定性
 
@@ -228,19 +235,19 @@ pub trait TaskCheckpointSink: Send + Sync {
 ## 对其他模块的要求
 
 - `agent` 只依赖 `TextClient`、`TextRequest`、`TextEvent`（这是仅有的内部依赖边）。
-- `app` 负责持久化检查点、把生成结果交给 `workspace`，并把价格提醒、余额等转给 `ui`。
+- `app` 分配任务 ID，持久化检查点和终态，把生成结果经 `workspace` 保存与验哈希。供应商的流式成功只表示结果已获得。工作区发布成功后，`app` 才登记任务成功。发布失败后从已有产物或远端任务恢复，保持原提交不变。
 - 不在日志中记录提示词、回复与文件内容，只记录模型 ID、协议、字节数、耗时、结束原因、重试次数。
 
 ## 验收与测试
 
-`cargo test -p providers`，所有 HTTP 用本地假服务器（`wiremock` 或 `httpmock`），不访问真实供应商：
+以下验收待实现。运行 `cargo test -p providers`，所有 HTTP 用本地假服务器（`wiremock` 或 `httpmock`），不访问真实供应商：
 
 - **文本流**：三种协议各自的真实响应录像（`tests/fixtures/`，已脱敏）回放，事件序列用 `insta` 快照；思考增量、工具参数分片拼装、并行工具调用、用量统计、结束原因。
 - **推理档位**：`model_reasoning` 对照 master 的用例：未知模型缺省低中高、显式 `false` 关闭、显式接口值、中转站取交集且接口值一致；Anthropic 显式 effort 的兼容开关。
 - **模型限制**：`model_limits` 的优先级与兜底值。
 - **请求头与地址**：非法请求头、重复（大小写）、`getProviderBaseUrl` 的各协议规范化。
 - **取消与超时**：流进行中取消，连接被关闭；轮询中取消；取消幂等。
-- **媒体任务**：同步与异步供应商；接单后立即写检查点且写完才继续；恢复不重复提交；明确失败终态；`NotSubmitted` 判定；下载分片与哈希；失败回滚。
+- **媒体任务**：假供应商记录每次提交与幂等键。分别注入发送前检查点失败、远端接单后超时、5xx、接单响应后保存失败、产物保存后退出。核对结果未知、同一任务重开、已验证产物先用、已有远端 ID 只查询和下载，以及无幂等支持时零次重复提交。声明幂等支持的假供应商检查同一键与请求重放，验证过期、负载不一致和已知远端 ID 均跳过提交。
 - **报价解析**：`getQuoteTotal` 的用例（总价、单价、区间、货币符号、过长小数）与 master 逐项一致。
 - **错误清洗**：密钥与 URL 查询参数不出现在错误信息和日志里（固定样本检查）。
 - **日志**：没有请求或响应正文进入 `info` 及以上。
@@ -249,8 +256,7 @@ pub trait TaskCheckpointSink: Send + Sync {
 ## 待定问题
 
 - **旧 `.ts` 媒体供应商源码**（仅所有者可决定）：不兼容。选项：（a）全部改为内置 Rust 适配器加 Wasm 插件，给出迁移指南与弃用时间表（建议）；（b）提供声明式请求模板格式承接简单供应商。需要决定内置适配器清单（先查看用户实际使用的供应商）。
-- **Rig 是否满足**：阶段 0 逐供应商验证思考增量与工具参数分片；不满足时自实现三种协议，范围与工作量需要重估。
 - **密钥存放**：沿用 `settings.json` 明文（0600）还是迁移到系统钥匙串（`keyring`）。建议保留文件格式兼容，并提供可选的钥匙串。
-- **未完成的旧任务能否恢复**：取决于检查点里供应商私有数据对新适配器是否有意义；建议只恢复内置适配器同名供应商，其他标记为已中断。
+- **未完成的旧任务能否恢复**：取决于检查点里供应商私有数据对新适配器是否有意义；建议只恢复内置适配器同名供应商，其他按检查点和产物证据标记结果未知。
 - **内置模型目录**：旧版依赖 `pi-ai` 的目录。需要决定数据来源与更新方式（随版本发布的 JSON）。
 - **媒体供应商声明式模板的范围**：是否做、做到什么程度。

@@ -1,6 +1,6 @@
 # `node-graph`
 
-> 状态：契约草案　优先级：P1（轨道 A）　负责 agent：未分配　类型：library（自研通用包）　位置：`library/node-graph/`
+> 状态：契约草案　优先级：P1（轨道 A）　负责 agent：未分配　类型：library（候选适配层）　位置：`library/node-graph/`
 
 ## 职责
 
@@ -21,14 +21,11 @@ GPUI 无限画布**控件**：视口（平移、缩放）、节点与连线的�
 
 | 路径 | 内容 | 保留 | 丢弃 |
 |---|---|---|---|
-| `patches/vueFlowCore.patch` | 对 `@vue-flow/core` 的补丁：`createHandleIndex`（按 `radius` 为格子大小的空间网格索引所有端口，只索引尺寸有效且有 `computedPosition` 的节点，保持 `order` 以便同距离时稳定取舍），替换 `getClosestHandle` 的全表扫描 | **端口空间索引与同距离的稳定顺序**：拖拽连线时的最近端口吸附必须是 O(附近) 而非 O(全部) | 补丁形式本身、`ADDITIONAL_DISTANCE = 250` 的旧扫描 |
+| `patches/vueFlowCore.patch` | `createHandleIndex` 只索引有效尺寸和位置的端口；`getClosestHandle` 查询近邻 | 端口方向、连接有效性和同距时的稳定顺序。命中查询随附近候选数量扩展 | Vue Flow 实现 |
 | `patches/vueFlowMinimap.patch` | 小地图：节点按插槽或默认矩形渲染，带 `color`、`stroke-color`、`border-radius`、点击与双击、悬停事件 | 小地图交互（点击与双击节点、悬停） | Vue 渲染 |
 | `apps/web/src/pages/workspace/panels/canvas/canvasHost.vue` | 画布宿主：已打开的画布保留到退出工作区（不卸载后台节点任务），大量画布时可按任务引用回收；重命名与移动画布时包含撤销历史并保守合并大小写，节点资源仍被运行时持有时拒绝移动 | 视图状态（视口）与节点生命周期解耦的原则（属于 `ui` 与 `app`，本包只保证"隐藏不销毁"可行） | Vue 生命周期 |
-| `.../canvas/index.vue`、`useCanvasTools.ts`、`useCanvasHistory.ts`、`selectionNodes.ts`、`selectionConnections.ts`、`arrangeSelection.ts`、`canvasDrop.ts`、`nodeClipboard.ts` | 工具栏、选择、框选、拖放、剪贴板的行为 | 交互规则：框选与加选的修饰键、拖放创建节点、复制粘贴偏移 | 业务部分归 `canvas` 与 `ui` |
-| `.../canvas/components/`（`canvasControls.vue`、`canvasViewportHint.vue`、`selectionHandle.vue`、`selectionToolbar.vue`、`groupNode.vue`、`remoteNode.vue`、`nodeSearch.vue`） | 缩放控件、视口提示、选择手柄与工具条、分组节点、搜索 | 这些交互需求（手柄、工具条定位） | 属于 `ui` |
-| `docs/` 无 | 缩放范围、吸附网格等具体数值在 `canvasHost.vue` 与 `index.vue` 中，读后填入契约默认值 | — | — |
-
-设计参考（外部）：`ferrum-flow`（Apache-2.0，GPUI 节点图），借鉴代码前需确认许可证条款并保留署名。
+| `apps/web/src/pages/workspace/panels/canvas/index.vue` 的 `panOnDrag`、`persistentNodes`、`pastePosition`；`apps/web/src/pages/workspace/panels/canvas/arrangeSelection.ts` 的 `arrangeSelection` | 平移、框选、拖放、布局、剪贴板定位 | 缩放范围 `0.2–8`，吸附开启时 16×16，部分相交即入选，移动／抓手／选择模式及其修饰键 | Vue Flow 状态与 DOM；布局和剪贴板由 `canvas`、`ui`、`app` 协作 |
+| `apps/web/src/pages/workspace/panels/canvas/components/canvasControls.vue`、`apps/web/src/pages/workspace/panels/canvas/components/selectionToolbar.vue` | 视口与选择工具 | 视口控制、浮动工具定位与行为 | Vue 视图 |
 
 ## 边界（不做什么）
 
@@ -43,23 +40,28 @@ GPUI 无限画布**控件**：视口（平移、缩放）、节点与连线的�
 
 | 用途 | 选型 | 说明 |
 |---|---|---|
-| UI | `gpui`（git，锁定 rev） | widget 包可依赖 GPUI（规则 3） |
+| UI | 使用 [ui](ui.md) 的 GPUI Kit 同源 GPUI | 控件与 `ui` 交换同源 GPUI 类型 |
+| 图控件候选 | [FerrumFlow](https://github.com/tu6ge/ferrum-flow) | 2026-12-05 核查：97 Star，Apache-2.0，alpha；上游清单使用 `gpui 0.2.2`。先验证能否统一至 Kit 配对的 GPUI 来源 |
 | 几何 | 自带轻量 `Point`、`Rect`（`f32`） | 不引入额外库 |
 | 日志 | `tracing` | 只记录创建与降级，高频事件用 `trace` |
 
 ## 设计
 
+### 候选验证
+
+先验证 FerrumFlow 的受控图更新、可取消的拖动预览、端口与连线命中，以及大画布虚拟化。候选必须支持公开 API 接收调用方的图数据、还原未被接受的操作、交换同源 GPUI 类型。范围和选取条件见 [迁移计划 §2](../MIGRATION_PLAN.md#2-rust-应用结构)。通过后采用上游，适配包仅保留实际需要的接口；逐项记录不通过的能力，再决定缺口是否需要本包实现。
+
 ### 坐标与视口
 
-世界坐标 `f32`，视口 `{ offset, zoom }`，缩放范围与步进为可配置（默认值取自旧版）。缩放以光标为锚点保持不变。节点位置用世界坐标，尺寸来自测量。
+世界坐标 `f32`，视口含偏移量与缩放值。Openflow 适配器设定旧版缩放范围 `0.2–8`，以及启用吸附时的 16 逻辑单位网格。光标锚点下的世界位置在缩放前后保持不变。节点位置用世界坐标，尺寸来自测量。
 
 ### 受控模式
 
-控件是**受控**的：调用方每次渲染传入节点列表（`id`、位置、尺寸提示、层级）、连线列表（`id`、起止端口）和选择集；控件根据交互产出事件，调用方应用后重新传入。拖动过程中控件用本地偏移预览，**松手时**才发出一次最终位置事件（高频过程事件只在需要实时联动时开启，且为 `trace`）。
+调用方持有已确认的常驻图投影，按画布变更提交节点、端口或连线更新。视口与选择单独更新。平移、缩放和框选复用该投影、世界坐标索引和未变化的连线几何。拖动用本地偏移预览，松手时发出一次最终位置事件；被拒绝后复位。调用方经 `app` 把事件提交为 `CanvasCommand`，[canvas](canvas.md) 管理业务数据与撤销。
 
 ### 虚拟化与命中
 
-- 节点与连线放入空间索引（均匀网格，格子大小随缩放自适应）；每帧只取视口相交的项。
+- 节点与连线放入世界坐标空间索引；平移与缩放只查询视口相交的项，不触发图投影、索引或连线几何重建。图几何变化后更新受影响的索引项。
 - 端口命中使用独立的端口网格（对应旧补丁的 `createHandleIndex`），连线拖拽时只查半径内的端口，同距离按稳定顺序。
 - 连线命中用路径采样的包围盒加距离阈值；连线数很大时只对视口相交的连线测试。
 - 缓存：路径几何随端点变化才重算。
@@ -70,7 +72,7 @@ GPUI 无限画布**控件**：视口（平移、缩放）、节点与连线的�
 
 ### 性能预算
 
-5k 节点、20k 连线的画布：平移与缩放帧耗时达到 `MIGRATION_PLAN.md` §1.2 的目标（基线待测）；拖拽连线的命中查询 < 1 ms；布局与命中不在每帧里遍历全部节点。
+5k 节点、20k 连线的画布：记录平移与缩放的帧耗时及端口查询耗时，和同机旧版基线比较（目标见 [迁移计划 §1.2](../MIGRATION_PLAN.md#12-指标先测基线再定目标)）。验证命中、布局与构建视图的工作量随可见范围与近邻候选扩展。
 
 ## 契约（Contracts）
 
@@ -83,9 +85,7 @@ GPUI 无限画布**控件**：视口（平移、缩放）、节点与连线的�
 pub struct NodeGraph { }
 
 impl NodeGraph {
-    pub fn new(id: impl Into<ElementId>) -> Self;
-    pub fn nodes(self, nodes: impl IntoIterator<Item = GraphNode>) -> Self;
-    pub fn edges(self, edges: impl IntoIterator<Item = GraphEdge>) -> Self;
+    pub fn new(id: impl Into<ElementId>, graph: Entity<GraphData>) -> Self;
     pub fn selection(self, selection: &Selection) -> Self;
     pub fn viewport(self, viewport: Viewport) -> Self;
     pub fn config(self, config: GraphConfig) -> Self;
@@ -93,6 +93,12 @@ impl NodeGraph {
     pub fn validate_connection(self, validator: impl Fn(&PortRef, &PortRef) -> bool + 'static) -> Self;
     pub fn detail_level(self, resolver: impl Fn(f32) -> DetailLevel + 'static) -> Self;
     pub fn node_renderer(self, renderer: impl Fn(&NodeId, DetailLevel, &mut Window, &mut App) -> AnyElement + 'static) -> Self;
+}
+
+pub struct GraphData { }
+impl GraphData {
+    pub fn new(nodes: Vec<GraphNode>, edges: Vec<GraphEdge>) -> Self;
+    pub fn replace(&mut self, nodes: Vec<GraphNode>, edges: Vec<GraphEdge>);
 }
 
 pub struct GraphNode { pub id: NodeId, pub position: Point, pub size: Option<Size>, pub layer: i32, pub ports: Vec<GraphPort>, pub resizable: bool, pub draggable: bool }
@@ -131,6 +137,7 @@ pub struct GraphConfig { pub min_zoom: f32, pub max_zoom: f32, pub snap: Option<
 ```
 
 - `NodeId`、`PortId`、`EdgeId` 是本包自己的字符串新类型；`ui` 与 `canvas` 的 ID 之间由 `ui` 转换。
+- `GraphData::new` 构造每个打开图的投影，`replace` 只在已确认的图数据变化时提交，复用未变化项的索引和几何。原型通过后按所选后端最小化该接口。
 - 调用方传入重复 ID、不存在的端口或连线引用：控件忽略该项并以 `warn` 记录（每个原因每个会话一次），不 panic。
 - 所有事件处理在前台线程调用。
 
@@ -156,27 +163,25 @@ pub struct GraphConfig { pub min_zoom: f32, pub max_zoom: f32, pub snap: Option<
 
 ## 对其他模块的要求
 
-- `ui` 把 `GraphEvent` 转成 `CanvasCommand`，并把新的 `CanvasDocument` 投影成节点与连线列表；节点元素构建要廉价，重内容在详细度回调中按缩放降级。
+- `ui` 把 `GraphEvent` 转成 `CanvasCommand`，并按已确认的 `CanvasDocument` 变更维护 `GraphData`。节点重内容在详细度回调中按缩放降级。
 - 日志（`tracing`）：控件创建、降级（索引重建耗时超阈值）、非法输入；拖动、缩放、命中等高频事件仅 `trace`。
 - i18n：控件没有文字；无障碍标签由调用方通过节点元素提供。
 
 ## 验收与测试
 
-`cargo test -p node-graph`；GPUI 测试用 `TestAppContext`/`VisualTestContext`，计时用 GPUI 执行器：
+以下均待执行。保留适配包时运行 `cargo test -p node-graph`，采用上游控件时在 `ui` 跑同一组交互验收。GPUI 测试用 `TestAppContext` 或 `VisualTestContext`，计时用 GPUI 执行器。
 
 - **坐标**：屏幕与世界往返、以光标为锚点缩放不漂移、范围夹取。
 - **命中**：端口索引与暴力扫描在随机数据上结果一致（含同距离稳定顺序）；连线命中；框选相交与包含规则。
 - **交互**：拖动节点只在松手发出一次 `NodesMoved`；多选整体拖动；拖拽连线并通过与拒绝校验；点击空白取消选择；右键与双击事件。
 - **受控**：调用方不应用事件时，控件回到原位置；传入非法数据被忽略并有 `warn`。
-- **虚拟化**：5k 节点场景里只创建视口内节点元素（断言创建数）；平移后增量更新。
-- **性能**：5k 节点、20k 连线的平移与缩放帧耗时、端口查询耗时（基准，需要真实窗口的部分标为需要平台）。
+- **虚拟化**：5k 节点场景断言只创建视口或 overscan 内的元素。对纯视口更新计数，断言零全图投影、零索引重建、零未变化路径重算；移动一个节点后验证相关节点、端口和连线的索引正确更新。
+- **性能与依赖**：同机测 2k、5k 节点场景的平移、缩放和端口查询，与旧版基线对照。分别用真实 macOS、Windows、Linux 窗口核查输入和渲染，用 `cargo metadata --locked` 排除同时解析两份 GPUI。
 - **旧版对照**：用一组固定坐标的小画布，对照旧版的吸附半径与选择规则（阶段 0 记录基准值）。
-- 已覆盖项与缺口在实现后逐条标注。
 
 ## 待定问题
 
-- **许可证与借鉴范围**：`ferrum-flow` 为 Apache-2.0，借鉴代码前需所有者确认并保留署名与 NOTICE。
+- **FerrumFlow 集成**：优先尝试上游兼容发布版或由上游接受的精确 Git 修订。若不能合并 GPUI 依赖或不能达到受控与性能验收，保留实测记录，再定最小补齐范围。
 - **连线绘制方式**：GPUI `paint_path` 的曲线精度与性能；超大连线数可能需要合并路径或自定义着色器（阶段 0 验证）。
-- **默认缩放范围与吸附网格**：读 `canvasHost.vue` 与 `index.vue` 后填入。
 - **节点元素的测量回传时机**：避免布局循环，建议"首帧用提示尺寸，测量后下一帧更新"。
 - **是否内置小地图**：建议内置，因为旧版有，且依赖空间索引。

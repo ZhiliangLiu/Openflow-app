@@ -4,7 +4,7 @@
 
 ## 职责
 
-图片节点里的**三维辅助预览**：为"全景"、"打光"、"多角度"三个节点提供 wgpu 渲染与参数模型，输出纹理或图片字节。不含 TrumanMap（独立模块 `trumanmap`）。
+图片节点里的**三维辅助预览**：为"全景"、"打光"、"多角度"三个节点提供 wgpu 渲染与参数模型，输出预览帧和取景图片。不含 TrumanMap（独立模块 `trumanmap`）。
 
 - **全景预览与取景**：球面与圆柱投影（`sphere`、`cylinder`）的全景图查看，按偏航与俯仰取 1、4 或 12 个视角截图。
 - **打光预览**：主光与轮廓光（方位角、仰角、亮度、颜色），八个预设；在一个参考模型或平面上给出光照示意。
@@ -30,7 +30,7 @@
 
 - **不做 TrumanMap**（`trumanmap`，Bevy）。
 - **不做 AI 推理与生成**：智能模式的生成、法线预测在 `providers` 与 `local-models`。
-- **不创建窗口**：只在 `ui` 提供的 wgpu 设备与队列上渲染。
+- `scene` 拥有离屏渲染设备与队列，`ui` 拥有窗口与合成。
 - **不保存节点数据**：参数是值，保存由 `canvas`（节点 `data`）与 `app` 完成。
 - **不处理输入事件**：轨道控制由 `ui` 把鼠标事件翻译成相机参数命令。
 - 不依赖其他业务 crate。
@@ -41,21 +41,18 @@
 
 | 用途 | 选型 | 说明 |
 |---|---|---|
-| 渲染 | `wgpu` | 与 GPUI 同一图形栈；WGSL 着色器 |
+| 渲染 | `wgpu` | 独立的离屏设备，WGSL 着色器。按平台验证合成路径 |
 | 数学 | `glam` | 相机、方位角转换 |
 | 图像 | `image` | 全景图解码、输出编码 |
 | 序列化 | `serde` | 参数 |
 
 ## 设计
 
-### 设备共享
+### 设备与预览读回
 
-`scene` 不创建 `wgpu::Device`：`ui` 在应用启动时拿到 GPUI 使用的设备（或自建一个独立设备，见待定问题），通过 `SceneContext` 传入。渲染到离屏 `Texture`，`ui` 以两种方式使用：
+`scene` 在后台创建并持有 `wgpu::Device`、队列及离屏目标，多个预览共享有界的暂存缓冲池。首条路径异步映射 GPU 缓冲并交付紧密排列的 RGBA8 帧，经 `app` 到 `ui` 合成。限制请求尺寸、并发映射数和总字节数。队列满时返回 `preview_busy`，由调用方合并待显示的视口请求，取消或落后的帧不替换已显示的新帧。已提交 GPU 工作完成后归还资源，UI 无需等待。
 
-1. **共享纹理**（首选）：与 GPUI 合成同一设备时直接作为图像元素显示，零拷贝。
-2. **读回**：`texture → buffer → CPU`，转成图片交给 GPUI 的图像元素，较慢但平台无关。
-
-两条路径的可行性由阶段 0 决定（见 `MIGRATION_PLAN.md` §5 与待定问题）。
+分别原型验证 Metal、Windows 和 Linux 的纹理交接，记录设备兼容、同步与资源生命周期，以及与读回基线的成本差异。验证通过后再考虑按平台增加原生纹理通道。 [GPUI 纹理接口讨论](https://github.com/zed-industries/zed/discussions/54236)
 
 ### 渲染器
 
@@ -76,26 +73,35 @@
 ### 对外提供
 
 ```rust
-pub struct SceneContext { pub device: wgpu::Device, pub queue: wgpu::Queue }
+pub struct SceneContext { }
+impl SceneContext {
+    pub async fn new(config: SceneConfig) -> Result<Self, SceneError>;
+}
+
+pub struct PreviewFrame { }
+impl PreviewFrame {
+    pub fn size(&self) -> Size;
+    pub fn rgba8(&self) -> &[u8];
+}
 
 pub struct PanoramaRenderer { }
 impl PanoramaRenderer {
     pub fn new(context: &SceneContext) -> Result<Self, SceneError>;
     pub fn set_image(&mut self, image: &image::RgbaImage, mode: PanoramaMode) -> Result<(), SceneError>;
-    pub fn render(&mut self, view: PanoramaView, target: &wgpu::TextureView) -> Result<(), SceneError>;
-    pub fn capture(&mut self, views: &[PanoramaView], size: Size) -> Result<Vec<Vec<u8>>, SceneError>;
+    pub async fn render(&mut self, view: PanoramaView, size: Size, cancel: CancellationToken) -> Result<PreviewFrame, SceneError>;
+    pub async fn capture(&mut self, views: &[PanoramaView], size: Size, cancel: CancellationToken) -> Result<Vec<Vec<u8>>, SceneError>;
 }
 
 pub struct LightingRenderer { }
 impl LightingRenderer {
     pub fn new(context: &SceneContext) -> Result<Self, SceneError>;
-    pub fn render(&mut self, settings: &LightingSettings, camera: OrbitCamera, target: &wgpu::TextureView) -> Result<(), SceneError>;
+    pub async fn render(&mut self, settings: &LightingSettings, camera: OrbitCamera, size: Size, cancel: CancellationToken) -> Result<PreviewFrame, SceneError>;
 }
 
 pub struct MultiAngleRenderer { }
 impl MultiAngleRenderer {
     pub fn new(context: &SceneContext) -> Result<Self, SceneError>;
-    pub fn render(&mut self, settings: &MultiAngleSettings, camera: OrbitCamera, target: &wgpu::TextureView) -> Result<(), SceneError>;
+    pub async fn render(&mut self, settings: &MultiAngleSettings, camera: OrbitCamera, size: Size, cancel: CancellationToken) -> Result<PreviewFrame, SceneError>;
 }
 
 pub fn panorama_views(mode: PanoramaMode, count: PanoramaCount, yaw: f32, pitch: f32) -> Vec<PanoramaView>;
@@ -112,16 +118,16 @@ pub fn multi_angle_camera_position(settings: &MultiAngleSettings) -> Vec3;
 pub fn build_multi_angle_prompt(settings: &MultiAngleSettings) -> String;
 ```
 
-- 公开的 `wgpu` 类型出现在契约里是有意的：渲染必须在宿主的设备上进行。其余类型（设置、预设）是纯数据，`#[non_exhaustive]`。
+- `SceneContext::new` 初始化独立设备。预览返回从顶部开始、逐行紧密排列的 sRGB RGBA8 帧，导出返回编码后的 PNG。尺寸超限与队列饱和用不同错误。设置、预设为普通数据，使用 `#[non_exhaustive]`。
 - 提示词函数返回的是给模型的文本，不是界面文案。
 
 ### 需要的端口
 
-无。设备与队列由 `ui` 通过 `SceneContext` 传入。
+无。设备与队列由本模块拥有。
 
 ### 事件与错误
 
-`SceneError`（稳定码）：`scene.gpu_unavailable`（对应旧版 `unavailable` 降级）、`scene.shader_failed`、`scene.invalid_image`、`scene.out_of_memory`、`scene.readback_failed`。无长任务；读回在 `async` 方法里完成，可取消的需求见待定问题。
+`SceneError`（稳定码）：`scene.gpu_unavailable`（对应旧版 `unavailable` 降级）、`scene.shader_failed`、`scene.invalid_image`、`scene.out_of_memory`、`scene.readback_failed`、`scene.invalid_size`、`scene.preview_busy`、`scene.cancelled`。端口返回一次预览或取景的结果。
 
 ### 数据格式
 
@@ -129,7 +135,7 @@ pub fn build_multi_angle_prompt(settings: &MultiAngleSettings) -> String;
 
 ### 并发与线程
 
-渲染器不是 `Sync`：由 `ui` 的前台线程（或持有设备的线程）调用，渲染调用提交命令后立即返回；读回使用 `async` 与 `map_async`，不阻塞调用线程。
+渲染与设备轮询在持有设备的后台执行器上运行。读回使用 `map_async`，通过有界队列交接。取消结束调用方的等待，由后台回收仍在 GPU 中的缓冲。
 
 ### 稳定性
 
@@ -137,26 +143,25 @@ pub fn build_multi_angle_prompt(settings: &MultiAngleSettings) -> String;
 
 ## 对其他模块的要求
 
-- `ui` 提供设备、尺寸与目标纹理，处理轨道控制的输入，显示结果；无 GPU 时显示降级提示（文案在 `ui`）。
+- `ui` 提供尺寸与相机输入，显示 `app` 交付的最新帧，无 GPU 时显示本地化降级提示。
 - `app` 在"取景"后把输出字节交给 `workspace` 落盘，并让 `canvas` 创建图片节点。
 - 日志：渲染器创建（后端、适配器名称）、着色器编译失败、读回耗时；不记录图像内容。
 
 ## 验收与测试
 
-`cargo test -p scene`；GPU 测试使用 `wgpu` 的软件适配器（如 `llvmpipe`/WARP）或标记为需要 GPU 的忽略测试，并说明：
+以下验收待实现。运行 `cargo test -p scene`，GPU 测试使用 `wgpu` 的软件适配器（如 `llvmpipe`/WARP）或标记为需要 GPU 的忽略测试，并说明：
 
 - **设置规范化**：旧版 `lightingSchema` 的全部用例（角度归一、范围夹取、非法颜色、缺字段、预设合法性）；多角度与全景同理；真实节点 `data` 样本（来自 master）读后回落正确。
 - **计算函数**：`getLightingPosition`、`getLightingDirection`、`getMultiAngleCameraPosition`、`getPanoramaViews` 与 master 在一组输入上逐项一致（容差 1e-5）。
 - **提示词**：`buildLightingPrompt`、`buildMultiAnglePrompt`、`buildPanoramaPrompt` 与 master 同输入的输出文本一致（快照）。
 - **渲染**：固定参数的离屏渲染与参考图的像素差在阈值内（软件适配器，快照存放在 `tests/fixtures/`）；取景输出尺寸与数量；无 GPU 时返回 `gpu_unavailable` 而不是 panic。
-- **读回**：大小与行对齐（256 字节对齐）正确。
-- **性能**：1080p 全景渲染的帧时间，对照 `MIGRATION_PLAN.md` §1。
+- **读回**：暂存行的 256 字节对齐、输出紧密排列、并发上限、慢消费者和取消均有覆盖。超额请求即时返回可恢复的错误，取消后仍可继续预览。
+- **性能**：记录 1080p 和多节点场景的渲染、映射、上传合成耗时与峰值内存，按迁移方案 §1.2 对照。逐平台复核纹理原型的同步、画面和成本，再决定是否采用。
 - 各平台的 wgpu 后端（Metal、DX12、Vulkan）需要在对应平台验证。
 
 ## 待定问题
 
-- **与 GPUI 窗口的纹理共享**（阶段 0）：GPUI 在 macOS 用 Metal、Windows 用 DirectX 11、Linux 用 wgpu；`wgpu::Device` 是否可共享、或需要在独立设备上渲染并读回。决定后再冻结 `SceneContext`。
+- **原生纹理通道**：单平台原型通过后再确定该平台的接口与回退条件。初始契约验收以异步读回为准。
 - **法线计算的归属**：`materialNormals.ts` 的像素计算放这里还是 `local-models`；建议放 `local-models`（纯图像处理），本模块只留渲染。
 - **智能模式**：旧版"智能打光"调用模型生成；该流程在 `app`，本模块只提供提示词。
 - **参考模型资源**：头像代理模型与地面的几何由代码生成还是随包发布 glTF。
-- **读回是否需要取消**：大图读回通常很快，建议不提供取消。

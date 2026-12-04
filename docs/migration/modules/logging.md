@@ -1,131 +1,74 @@
 # `logging`
 
-> 状态：契约草案（与 [`../tasks/logging.md`](../tasks/logging.md) 的参考实现一致，待评审冻结）　优先级：**P0，最先开发**　负责 agent：未分配　类型：业务 crate　位置：`crates/logging/`
+> 状态：契约草案（API、实现和三平台行为均待验证）　优先级：**P0，最先开发**　负责 agent：未分配　类型：业务 crate　位置：`crates/logging/`
 
 ## 职责
 
-整个应用唯一的日志与诊断基础设施。**日志存进本地 SQLite，默认保留 7 天，过期自动删除。** 除 `types` 和 `library/` 外，所有 crate 都依赖本模块，通过它输出日志。
-
-- **统一入口**：本模块重新导出 `tracing` 的宏与 span 能力，各模块只写 `logging::info!(...)`，不直接依赖 `tracing`。版本和策略由本模块统一。
-- **采集**：安装全局 `tracing` 订阅器，同时接管使用 `log` crate 的第三方依赖的输出。作为 `main` 的第一件事初始化，早于 GPUI。
-- **存储**：后台写线程批量写入 SQLite（WAL 模式），UI 线程永不因日志 IO 阻塞。
-- **保留**：默认 7 天，启动时与每小时清理过期记录；另有总量上限作为兜底。
-- **查询**：按时间、级别、模块、任务 / 会话、关键字分页查询，供 UI 日志面板与诊断使用；另有实时订阅。
-- **过滤**：默认级别（发行版 `info`，开发版 `debug`），支持按 crate 的指令（如 `agent=debug,media=trace`），设置或环境变量 `OPENFLOW_LOG` 可指定，运行时可改。
-- **脱敏**：写入前清洗密钥类字段，并提供 `Secret<T>` 包装类型。
-- **运行与崩溃记录**：每次启动记录一条运行信息；panic 与异常退出可在下次启动时被发现。
-- **诊断包**：导出脱敏后的日志与运行信息，供用户提交问题。
+- 统一采集结构化日志与 span，接入第三方 `log` 事件，由后台线程批量写入本地 SQLite。
+- 默认保留 7 天，按容量软阈值触发维护，提供分页查询、实时订阅、运行记录与诊断导出。
+- 记录排队丢弃、写入降级、维护实际结果和疑似异常退出，让 `app` 能向用户说明日志可用程度。
 
 ## master 现状（新版不迁移，是重新设计）
 
-- `apps/desktop/src/bootstrap.ts`：只在 Windows 上把 `console.log/info/warn/error/debug` 追加写入工作目录下的 `app.log`。无分级、无轮转、无脱敏、无保留策略，写入失败只打印到控制台。有一点值得保留：日志先于其余依赖初始化，"依赖加载异常也能留下完整错误"。新版同样保证日志第一个初始化。
-- `apps/server/src/app.ts`：`morgan("dev")` 的 HTTP 访问日志，随 HTTP 层一起去掉。
-- 供应商调试面板（`apps/server/src/utils/media/debug.ts`、`routes/providers/debug/`、`apps/web/src/components/settings/panels/developer/`）：现有的"开发者调试"入口，新版日志面板可以与之整合。
+- `apps/desktop/src/bootstrap.ts`：`process.platform === "win32"` 分支包装五个 `console` 方法，以追加模式写工作目录的 `app.log`，请求权限为 `0o600`。保留先初始化日志、再加载桌面入口的顺序。旧 `app.log` 无轮转或脱敏，原样留在原位置。
+- `apps/server/src/utils/media/debug.ts`：`runProviderSource` 限制调试记录数量和响应读取时长，并清洗配置密钥、请求头和 URL 查询参数。新版延续有界采集与脱敏原则，供应商调试视图和脚本执行分别按 `ui`、`providers` 的契约处理。
 
 ## 边界（不做什么）
 
-- 不上传日志，不做联网遥测或崩溃上报；诊断包只导出到用户指定的位置。
-- 不做界面：日志面板的渲染在 `ui`，本模块只提供查询、订阅与导出。
-- 不决定各模块该记什么，规则见 [`../AGENTS.md`](../AGENTS.md) 的 Logging 一节。本模块只提供脱敏机制，不替调用方判断哪些内容是用户内容。
-- 不依赖任何内部 crate（包括 `types`），需要的类型自己定义。
-- 不负责 `library/` 包：它们不能依赖本模块，直接使用 `tracing` 输出，事件同样会被本模块的订阅器采集。
-- 日志库文件不是用户项目数据，写入不经过 `workspace`（`AGENTS.md` 已写明这条例外）。
+- `ui` 负责日志面板、运行提示和本地化。诊断导出由用户显式触发，模块只写本地文件。
+- 各业务模块决定记录哪些结构化状态。内容安全从调用方开始，脱敏是第二道防线，规则见 [迁移规范](../AGENTS.md#logging)。
+- 日志目录由 `app` 授权传入。日志库、伴随文件和诊断导出属于迁移规范单列的写入边界，项目、设置和素材仍由 `workspace` 管理。
 
 ## 允许的依赖
 
-内部：无。第三方（均需按 `MIGRATION_PLAN.md` §3 的原则在引入前复核，2026-12 数据）：
+内部依赖无。选型记录核查于 **2026-12-05（Asia/Singapore）**，引入条件见 [选型原则](../MIGRATION_PLAN.md#3-模块迁移与依赖选型)。
 
-| 用途 | 选型 | 说明 |
+| 用途 | 选型、维护、许可证与平台 | 选用条件 |
 |---|---|---|
-| 日志门面与订阅器 | `tracing`、`tracing-subscriber`（`tracing-log` 桥接 `log`） | tokio-rs 维护，`tracing` 约 7.1k★，Rust 异步程序的事实标准 |
-| SQLite | **`rusqlite`**（`bundled` 特性，自带 SQLite，不依赖系统库） | 约 4.6k★，约 1.8 亿下载，最近仍在更新，同步 API，适合"专用写线程批量落库"。`sqlx`（约 17.8k★）是异步、依赖更重，这里不需要 |
-| 写线程队列 | 标准库 `Mutex` + `VecDeque` + `Condvar`（两条有界队列） | 需要分级丢弃与 flush 计数，`mpsc` 不够用，不引入 `crossbeam-channel` |
-| 序列化 | `serde`、`serde_json`、`thiserror` | 字段与 span 存为 JSON；错误类型 |
-| 诊断包压缩 | v1 不压缩，导出为目录 | 是否改 zip 待定 |
+| 日志门面、订阅器与桥接 | `tracing` 系列，约 7.1k Star，MIT；`tracing` 0.1.44 发布于 2025-12-18，`tracing-subscriber` 0.3.23 发布于 2026-03-13；采集接口不依赖平台后端。 [上游仓库](https://github.com/tokio-rs/tracing) · [tracing 发布](https://docs.rs/crate/tracing/0.1.44) · [订阅器发布](https://docs.rs/crate/tracing-subscriber/0.3.23) | 验证 macOS、Windows、Linux 上宏再导出、动态过滤及 `tracing-log` 桥接。 |
+| SQLite | `rusqlite` 的 `bundled` 特性，约 4.6k Star，MIT；0.43.0 发布于 2026-11-15，三平台构建需 C 工具链。 [上游仓库](https://github.com/rusqlite/rusqlite) · [发布与依赖](https://docs.rs/crate/rusqlite/0.43.0) | 用 `SELECT sqlite_version()` 核对实际链接版本包含 WAL-reset 修复（3.51.3 或以后，或上游明确列出的回移版本），运行三平台本机文件系统的 WAL 与并发验收。 [SQLite WAL](https://www.sqlite.org/wal.html#the_wal_reset_bug) |
+| 有界写队列 | 标准库，两条有界队列与单一写线程；参考 `tracing-appender` 的丢弃计数语义。 [tracing-appender](https://docs.rs/tracing-appender/latest/tracing_appender/non_blocking/index.html) | 以分级容量、SQLite 提交确认、超时和降级状态作为验收条件。 |
+| JSON 和错误 | 沿用迁移计划的 `serde`、`serde_json`、`thiserror`。 | 日志字段、导出格式与稳定错误变体通过契约验收。 |
 
-`bundled` 会编译 SQLite 的 C 代码，构建机需要 C 编译器。纯 Rust 的 SQLite 重写（如 `turso`）未评估稳定性，暂不采用。
+## 设计
 
-依赖规则见 [`../AGENTS.md`](../AGENTS.md)。
+### 存储
 
-## 存储设计
+`<日志目录>/logs.db` 在本地文件系统以 WAL 模式运行。新库建表前启用 `auto_vacuum=INCREMENTAL`，写连接配置有界 `busy_timeout`，读连接使用短事务。版本由 `PRAGMA user_version` 管理。SQLite 成功提交的定义以实际同步级别为准。v1 采用 `synchronous=NORMAL`，应用进程崩溃与设备断电分别验收，断电可丢失最近提交。 [SQLite WAL](https://www.sqlite.org/wal.html#performance_considerations)
 
-一个 SQLite 文件：`<日志目录>/logs.db`，日志目录由 `app` 传入（见"待定问题"）。打开时设置：`journal_mode=WAL`、`synchronous=NORMAL`、`busy_timeout`、`auto_vacuum=INCREMENTAL`，用 `PRAGMA user_version` 管理版本迁移。
+| 表 | 主要列 |
+|---|---|
+| `runs` | `run_id` 主键、`started_at`、可空 `ended_at`、`heartbeat`、可空 `panic_observed_at`、`version`、`os`、`arch`、可空 `gpu_backend`。心跳和确认的退出证据分别保存。 |
+| `logs` | `id` 自增主键、`ts`、`level`（1 到 5 对应 error 到 trace）、`target`、`message`、JSON `fields` 和 `spans`、指向 `runs` 的 `run_id`、可空 `task_id`、`session_id`、`project_id`。 |
 
-```sql
-CREATE TABLE runs (               -- 每次启动一条
-  run_id      TEXT PRIMARY KEY,   -- 随机 ID，进程内唯一标识本次运行
-  started_at  INTEGER NOT NULL,   -- Unix 微秒，UTC
-  ended_at    INTEGER,            -- 正常退出时写入；NULL 表示异常退出或仍在运行
-  exit_kind   TEXT,               -- clean | panic | crashed（下次启动时判定为异常退出）| NULL（仍在运行）
-  heartbeat   INTEGER NOT NULL,   -- Unix 微秒，写线程每 30 秒更新，用于判断进程是否还活着
-  version     TEXT NOT NULL,
-  os          TEXT NOT NULL,
-  arch        TEXT NOT NULL,
-  gpu_backend TEXT                -- GPUI / wgpu 实际使用的后端；v1 暂不写入，保留列
-);
+所有时间列用 UTC Unix 微秒。优先按确定顺序 `(ts, id)` 做时间保留和最旧优先清理。查询沿用 `id` keyset 游标，筛选时间、级别、模块、任务、会话、运行和关键词。先用参数绑定执行筛选与 `LIKE` 搜索，先测查询耗时再评估 FTS5。
 
-CREATE TABLE logs (
-  id          INTEGER PRIMARY KEY AUTOINCREMENT,
-  ts          INTEGER NOT NULL,   -- Unix 微秒，UTC
-  level       INTEGER NOT NULL,   -- 1 error, 2 warn, 3 info, 4 debug, 5 trace
-  target      TEXT NOT NULL,      -- 默认是 crate 名
-  message     TEXT NOT NULL,
-  fields      TEXT NOT NULL,      -- JSON 数组 [[名, 值], ...]，已脱敏
-  spans       TEXT NOT NULL,      -- JSON 数组：外层到内层的 {name, fields}
-  run_id      TEXT NOT NULL REFERENCES runs(run_id),
-  task_id     TEXT,               -- 从字段 / span 中提升，便于过滤
-  session_id  TEXT,
-  project_id  TEXT,               -- 调用方传入的项目标识（应为哈希，不是路径）；本模块不做哈希
-  thread      TEXT,
-  file        TEXT,
-  line        INTEGER
-);
-CREATE INDEX logs_ts          ON logs(ts);
-CREATE INDEX logs_level_ts    ON logs(level, ts);
-CREATE INDEX logs_target_ts   ON logs(target, ts);
-CREATE INDEX logs_task        ON logs(task_id)    WHERE task_id    IS NOT NULL;
-CREATE INDEX logs_session     ON logs(session_id) WHERE session_id IS NOT NULL;
-CREATE INDEX logs_run         ON logs(run_id);
-```
+### 采集与写入
 
-- `task_id`、`session_id`、`project_id` 是约定的字段名：事件或其所在 span 带有同名字段时，写入时自动提升为列。项目路径含用户目录信息，不记录，只记哈希。
-- 关键字搜索先用 `LIKE`；日志量大到不够用再评估 FTS5。
-- 7 天保留按 `ts` 删除；`runs` 中不再被任何日志引用且已结束的记录一并清理。
+1. 在所有输出前过滤级别、限制单条记录大小、脱敏。字段与 span 只接受经过清洗的记录，实时内存环、SQLite、回退、开发 stderr 和诊断导出共用同一份安全数据。
+2. 采集路径不做文件 IO，入队不等待容量或 worker。两条有界队列让 `warn/error` 与其他级别拥有独立容量。任一路已满或立即入队失败都可以丢弃，按级别计入本进程累计值。实时订阅落后另计，不并入写入丢弃数。
+3. 写线程以约 50 ms 为批处理目标，单次事务最多 500 条，避免任一路长期饥饿。写入恢复后由 worker 直接写一条汇总记录，包含本次未成功投递的数量与级别，绕开采集队列。失败时保留汇总计数，状态仍可查询。
+4. `flush` 从调用时已入队的记录建立屏障，包含两条队列和正在提交的批次，并捕获调用时已发生的丢弃数。控制路径与日志队列容量独立，连续入队不能无限延后已设立的屏障。调用期限包含建立屏障到取得确认的时间。正常关闭在后台请求排空并尝试记录结束时间，`LogGuard` 清理至多等待 3 秒。写线程或操作系统 IO 仍可能在之后完成，调用者应先显式 `flush` 获取结果。
 
-## 写入路径
+### 保留与清理
 
-```
- tracing 事件 ──▶ Layer（脱敏、提升字段）──▶ 有界队列 ──▶ 写线程（批量事务）──▶ SQLite
-                         │
-                         └──▶ 内存环形缓冲（最近 N 条）──▶ 实时订阅（UI 日志面板）
-                         └──▶ stderr（仅开发；由脱敏后的记录生成的文本行，不经过未脱敏的格式化层）
-```
+- 默认保留 7 天，可设 1 到 90 天。启动与每小时检查保留期和文件容量，超阈值的写入批次可提前安排一次维护，合并重复请求。过期日志以最多 5000 行一批提交，过了保留期且没有日志引用的已结束运行可一并清理。
+- **500 MB（500,000,000 字节）是触发清理的软阈值。** 统计 `logs.db` 与 `logs.db-wal` 的实际字节数，允许 WAL 文件不存在，此时记 0；其他测量失败计入结果。伴随的 `-shm`、隔离库、回退文件和导出目录分开管理。
+- 超额后先尝试 checkpoint 与增量回收，必要时在每轮维护的时间与批次数预算内从最旧记录开始删除。80% 为回收目标。长读事务、仍在使用的页或 IO 错误可使文件保持偏大。记录被删行数分别归因于到期与容量，附维护前后主库与 WAL 字节数、checkpoint / 回收结果和是否仍超阈值。遇到 reader 阻止回收或容量连续无改善，本轮停止容量删行，稍后重试回收。 [SQLite WAL](https://www.sqlite.org/wal.html#avoiding_excessively_large_wal_files) · [SQLite PRAGMA](https://www.sqlite.org/pragma.html#pragma_wal_checkpoint)
+- `fallback.log` 独立限制大小。正常清理仅作用于本模块管理的日志。隔离的损坏文件和导出目录保留原样，由明确的用户操作处理。
 
-- 写线程每约 50 ms 取走队列中的全部记录，按每批最多 500 条在单个事务内写入，事务内复用预编译语句。
-- **队列满时绝不阻塞调用方**：`error` 与 `warn` 走独立的有界队列，不会被 `debug` / `trace` 洪泛挤掉；其余级别满则丢弃并计数。写线程恢复后补写一条 `warn` 记录丢弃数。
-- 退出时 `LogGuard` 的 drop 负责排空队列并写入 `runs.ended_at`；最多等待 3 秒，超时则放弃剩余内容并标记降级。
-- 被关闭的级别在订阅器之前就被过滤，不分配、不格式化。
+### 故障、隐私和运行恢复
 
-## 保留与清理
-
-- **默认保留 7 天**，可在设置中调整（范围 1 到 90 天，越界返回 `LogError::InvalidRetention`，不改变当前设置）。
-- 启动时清理一次，之后每小时清理一次。每批最多删 5000 行并分批提交，避免长时间持锁；清理后执行 `incremental_vacuum` 回收空间。
-- **总量兜底**：数据库超过上限（默认 500 MB，可调）时，从最旧的记录开始删除，直到回到上限的 80%。防止 `trace` 级别开启后塞满磁盘。上限数值见"待定问题"。
-- 清理只作用于本地日志库，不涉及用户项目数据。
-
-## 故障与降级
-
-日志本身出故障不能让应用起不来，也不能静默丢失。
-
-- **启动早期**：`init` 先打开数据库、再安装订阅器，因此安装之前没有事件需要缓存；`init` 之前的输出不属于本模块。
-- **数据库无法打开或已损坏**：把损坏文件改名为 `logs.db.corrupt-<时间>` 并新建；仍失败则降级为 stderr 加一个纯文本回退文件 `fallback.log`（追加写，限制大小）。降级原因通过 `LogHandle` 暴露，由 `app` 通知 `ui`。
-- **多个进程同时运行**（例如协议唤起启动了第二个进程）：WAL 加 `busy_timeout` 允许并发写入；`run_id` 区分各进程。
-- **panic hook**：panic 时同步尝试刷新队列（有超时），并写一份纯文本 `crash-<run_id>.txt`（panic 信息、回溯、最近的内存缓冲日志），数据库不可用时这份文件仍然存在；`runs.exit_kind` 标记为 `panic`。
-- **原生崩溃（段错误等）无法捕获**：下次启动时，上一次的 `runs.ended_at` 为 `NULL` 且 `heartbeat` 已超过 120 秒未更新，就视为"可能异常退出"（并标记为 `crashed`），通过 `previous_run()` 通知 `app`。
+- 收集、格式化与存储允许失败，不能递归使用同一日志订阅器报告自身故障。启动前验证配置。SQLite 打不开或运行时写失败时切换到有界脱敏文本回退，回退失败时记录丢失并在后台尽力发出固定的 stderr 提示。由 `app` 读取 `status()` 显示降级。日志启动失败时应用可在没有日志的情况下继续启动。
+- 仅在 SQLite 报告明确损坏、已停止对原库访问且取得跨进程排他恢复权限时，隔离主库及其 WAL 等伴随文件，保留一组恢复材料后新建库。权限、锁竞争、磁盘满和未来版本使用降级路径，保留原文件。恢复不完整时停止重建，报告具体安全错误类别。
+- 日志字段仅记录允许的状态、ID、计数和耗时。第三方事件只保存已明确允许的诊断字段，其余事件采用固定消息和安全元数据。诊断包中的运行与系统信息由字段白名单生成，排除环境变量、原始用户路径和请求正文。
+- panic hook 替换默认输出，不转发默认 hook。只记录无锁标志，避开 panic payload、动态回溯、历史日志、队列、可能被当前线程持有的任何锁和同步 IO。后台若仍可运行，从固定白名单（运行 ID、版本、OS、架构、后台观测时间）生成 `crash-<run_id>.txt` 并记录 `panic_observed_at`。写线程自身 panic、立即终止或文件系统不可用，都可能来不及保存标志；该路径是尽力记录。 [Rust panic hook](https://doc.rust-lang.org/std/panic/fn.set_hook.html)
+- 写线程约每 30 秒更新本次运行的心跳。上次运行有正常结束记录时报告 `Clean`，有已持久化 panic 证据且无结束记录时报告 `PanicObserved`。两者都缺失且心跳超过 120 秒时仅报告 `SuspectedAbnormal`，时间缺失或未过期时报告 `Unknown`。休眠、进程挂起、共享库写入争用和系统时间变化都可能延迟心跳。推断结果不回写成已确认的退出事实，后续读取优先使用恢复后的心跳与强证据。已捕获的 panic 与后来的正常关闭可以同时存在。
+- 本机多个进程分别分配 `run_id`，各有写线程，SQLite WAL 仍只允许一个写者在同一时刻提交。锁竞争进入有界等待与降级，不能作为损坏证据。 [SQLite WAL](https://www.sqlite.org/wal.html#concurrency)
 
 ## 契约（Contracts）
 
-状态：**草案，未冻结**。先与 `app` 一起评审，冻结后才能开始实现。以下是待评审的形状，不是最终接口。
+以下为待验证的接口形状。验证通过后由项目所有者冻结，见 [施工单](../tasks/logging.md)。
 
 ### 对外提供
 
@@ -144,20 +87,6 @@ impl<T> Secret<T> {
 
 pub fn init(config: LogConfig) -> Result<(LogHandle, LogGuard), LogError>;
 
-#[non_exhaustive]
-pub struct LogConfig {
-    pub directory: PathBuf,
-    pub filter: String,
-    pub retention_days: u32,
-    pub max_database_bytes: u64,
-    pub stderr: bool,
-    pub live_buffer: usize,
-    pub app_version: String,
-}
-impl LogConfig {
-    pub fn new(directory: impl Into<PathBuf>, app_version: impl Into<String>) -> Self;
-}
-
 #[derive(Clone)]
 pub struct LogHandle;
 impl LogHandle {
@@ -167,8 +96,8 @@ impl LogHandle {
     pub fn query(&self, query: LogQuery) -> Result<LogPage, LogError>;
     pub fn previous_run(&self) -> Option<PreviousRun>;
     pub fn status(&self) -> LogStatus;
-    pub fn flush(&self, timeout: Duration) -> bool;
-    pub fn run_maintenance(&self) -> bool;
+    pub fn flush(&self, timeout: Duration) -> FlushOutcome;
+    pub fn run_maintenance(&self) -> Result<MaintenanceReport, LogError>;
     pub fn export_diagnostics(&self, range: ExportRange, destination: &Path)
         -> Result<DiagnosticsReport, LogError>;
     pub fn database_path(&self) -> &Path;
@@ -184,88 +113,89 @@ impl LogStream {
 }
 
 #[non_exhaustive]
-pub struct LogQuery {
-    pub from: Option<SystemTime>, pub to: Option<SystemTime>,
-    pub min_level: Level,
-    pub targets: Vec<String>,
-    pub task_id: Option<String>, pub session_id: Option<String>, pub run_id: Option<String>,
-    pub text: Option<String>,
-    pub cursor: Option<i64>, pub newest_first: bool, pub limit: u32,
+pub enum FlushOutcome {
+    Written,
+    Degraded,
+    TimedOut,
 }
 
-pub struct LogRecord {
-    pub id: i64, pub time: SystemTime, pub level: Level, pub target: String,
-    pub message: String, pub fields: Vec<(String, String)>, pub spans: Vec<SpanInfo>,
-    pub run_id: String, pub task_id: Option<String>, pub session_id: Option<String>,
-}
-
-pub struct LogPage { pub records: Vec<LogRecord>, pub next_cursor: Option<i64> }
-pub struct LogStatus {
-    pub run_id: String, pub dropped_events: u64, pub degraded: Option<String>,
-    pub last_error: Option<String>, pub database_bytes: u64,
-}
-pub struct PreviousRun {
-    pub run_id: String, pub started_at: SystemTime, pub ended_at: Option<SystemTime>,
-    pub exit_kind: Option<String>, pub abnormal: bool, pub crash_report: Option<PathBuf>,
-}
 #[non_exhaustive]
-pub struct ExportRange { pub since: Option<SystemTime>, pub run_id: Option<String> }
-pub struct DiagnosticsReport { pub directory: PathBuf, pub record_count: u64, pub files: Vec<PathBuf> }
-pub struct SpanInfo { pub name: String, pub fields: Vec<(String, String)> }
+pub enum RunExit {
+    Clean,
+    PanicObserved,
+    SuspectedAbnormal,
+    Unknown,
+}
+
+impl PreviousRun {
+    pub fn exit(&self) -> RunExit;
+}
 ```
 
-`#[instrument]` 没有重新导出，v1 用 `info_span!` 与 `Instrument`；下游宏展开需要在 `app` 的施工单里加测试验证。`init` 在进程内只能成功一次，第二次返回 `LogError::AlreadyInitialized`。`LogGuard` 必须持有到进程退出。完整字段、默认值与行为见 [`../tasks/logging.md`](../tasks/logging.md) 第 7 节。
+| 项 | 参数、返回值与约束 |
+|---|---|
+| `Secret<T>` | `Debug` 和 `Display` 只输出固定脱敏标记。业务代码仅在发送请求等需要原值的位置显式取值。 |
+| `LogConfig` | 私有字段。由 `LogConfig::new(directory: impl Into<PathBuf>, app_version: impl Into<String>) -> Self` 构造。过滤规则默认发行 `info`、开发 `debug`，非空 `OPENFLOW_LOG` 优先；保留 7 天，容量软阈值 500 MB，实时环容量默认 5000。其他参数通过 builder 配置，文件容量阈值须大于 0。 |
+| `init`、`LogGuard` | 工作线程或降级落点就绪后向进程注册订阅器。重复调用返回 `AlreadyInitialized`。`log` 桥接注册冲突作为可见的部分降级，保留已安装的订阅器和正常写线程。`app` 持有 guard 至退出。 |
+| `set_filter`、`set_retention_days` | 修改进程内过滤和保留配置。非法输入返回类型化错误并保留旧值，保留设置由 `app` 通过 `workspace` 持久化。 |
+| `LogQuery`、`LogPage` | 查询参数通过 builder 设置可选起止时间、级别、targets、任务 / 会话 / 运行 ID、关键词、排序、页大小（1 到 1000）和游标。返回 `records` 与可空 `next_cursor`。SQLite 不可用时返回类型化错误。 |
+| `LogRecord`、`SpanInfo` | 只读时间、级别、目标、消息、脱敏字段与 span、运行与任务标识等。实时记录的数据库行 ID 可以缺失，磁盘记录有行 ID。 |
+| `LogStream` | `try_next` 无可读事件时返回 `None`；`next_timeout` 等待至有记录或到期。环覆盖的记录按订阅者独立计数，可用历史查询补取已落库部分。 |
+| `LogStatus` | 只读运行 ID、按级别累计的入队丢弃数、写入失败数、类型化降级原因、最近一次已完成维护报告及当前主库与 WAL 最近实测容量。调用返回内存快照。 |
+| `MaintenanceReport` | 记录触发原因、耗时、到期与容量删除行数、维护前后可用的 DB / WAL 字节数与已知执行结果（完成、部分回收、未回收或失败及原因）。启动、周期和手动维护均更新最近报告。回收失败可返回报告，无法向 worker 提交维护请求时返回 `LogError::Worker`。 |
+| `FlushOutcome` | `Written` 表示屏障之前已入队记录都已提交 SQLite，且该范围内无已知丢弃或写失败。`Degraded` 表示已确认屏障处理完毕或写线程不可用，屏障范围含回退、丢弃或写入失败。丢弃范围从本次运行开始计数。`TimedOut` 表示截止时屏障尚未确认，在途写入继续。 |
+| `previous_run` 和 `PreviousRun` | 返回最近一次其他运行的只读 ID、起止时间、心跳与结束判断，附可空的已脱敏报告路径。可用记录缺失时返回 `None`，故障原因从 `status()` 查询。`previous_run()` 读取运行证据时可阻塞，仅在后台调用。 |
+| `ExportRange`、`DiagnosticsReport` | 筛选起始时间或运行 ID，导出到用户指定目录下新建的子目录，返回路径、日志条数与生成文件。与现有名称冲突或 IO 失败返回 `Export`，不覆盖现有文件。 |
+| `database_path` | 借用配置的主库路径，路径本身不表示数据库可查询。 |
+
+跨 crate 数据结构保留私有字段，通过构造器或 builder 接收参数、访问器读取结果。v1 使用 `info_span!` 和 `Instrument`，宏再导出由下游编译验证。
 
 ### 需要的端口
 
-无。
+无。配置目录由 `app` 传入，测试使用临时目录和可注入的时钟、写入与故障环境。
 
 ### 事件与错误
 
-- `LogError`（`#[non_exhaustive]`）：`Directory`、`Database`、`Corrupt`、`InvalidFilter`、`InvalidRetention`、`Export`、`Worker`、`AlreadyInitialized`，不含界面文案。
-- 数据库无法打开或损坏时 `init` 仍返回 `Ok`：先改名重建，再不行就降级到 `fallback.log`，原因在 `status().degraded` 中，此时 `query` 返回 `LogError::Database`。日志目录无法创建、过滤规则非法、保留天数越界时 `init` 返回 `Err`，`app` 应改用默认配置重试或在无日志模式下继续启动。
+- `LogError`（`#[non_exhaustive]`）提供 `Directory`、`Database`、`Corrupt`、`InvalidFilter`、`InvalidRetention`、`InvalidSizeThreshold`、`Export`、`Worker`、`AlreadyInitialized`。查询、导出、启动和维护的故障以类型区分，面向调用方的描述不携带原始路径、底层消息或内容。
+- 丢弃、降级、维护和疑似异常状态由 `app` 转给 `ui`，`ui` 根据类型本地化。与写库相关的事件不会绕回订阅器。
 
 ### 数据格式
 
-- 数据库：见"存储设计"，版本由 `PRAGMA user_version` 记录，升级只做向前迁移。
-- 诊断包：v1 为目录 `diagnostics-<秒>/`，内含 `logs.jsonl`（脱敏）、`runs.json`、`system.json`、各次 `crash-*.txt`（脱敏）；是否改 zip 见待定问题。
+- SQLite 版本由 `user_version` 管理。未来版本保留原库并报告不可读。旧版 `app.log` 无导入依赖。
+- 诊断包 v1 为独占新建目录，包含 `logs.jsonl`、`runs.json`、`system.json` 及与筛选范围匹配的脱敏 `crash-*.txt`。每种结构按白名单生成，只读取本模块创建的非符号链接文件。报告失败时只清理由本次导出创建的未完成文件。
+
+### 并发与线程
+
+- `LogHandle` 可跨线程共享。写连接由写线程持有，读查询和导出使用短读事务并在后台执行。查询、导出、`next_timeout`、维护、flush 与持有 guard 的正常关闭都不在 GPUI 前台线程等待。
+- 日志方法与实时流无等待数据库的依赖。维护按有界批次推进，首阶段无公开进度流。诊断导出限定为用户选定的时间或运行范围。冻结前用接近容量阈值的样本测耗时与内存，再确定是否需要导出取消和进度。
+
+### 稳定性
+
+保持稳定的错误与结果含义；新增状态用可扩展类型承载。当前实现仍是占位，草案和盘上结构需经验证与项目所有者确认后冻结。
 
 ## 对其他模块的要求
 
-- 所有 crate（`types` 与 `library/` 除外）在 `Cargo.toml` 中依赖 `logging`，只用它重新导出的宏输出日志。
-- 约定字段名：`task_id`、`session_id`，其值来自 `types` 的 ID 类型的 `Display`；项目用哈希而非路径。
-- 密钥使用 `logging::Secret` 包装。
-- 日志规则（级别含义、禁止记录的内容、span 用法）见 `../AGENTS.md`。
+- 除 `types`、`logging` 自身与 `library/` 外使用再导出的日志宏。`library/` 可直接使用同一依赖来源的 `tracing`。
+- 使用 `task_id`、`session_id` 关联执行链；`project_id` 使用不含本地路径的标识。密钥由 `Secret` 保存，任何级别都排除原始密钥和用户内容。
+- `app` 在 GPUI 前初始化日志并持有 `LogGuard`。发起诊断导出与正常关闭时读取结果，`ui` 区分降级、超时、已观察到 panic 与疑似异常。
 
 ## 验收与测试
 
-`cargo test -p logging`，不依赖其他业务模块，数据库放临时目录：
+以下均为**待执行**验收条件，仓库占位 crate 与历史参考样稿均不计作覆盖。测试在临时目录或子进程运行，使用人工构造的日志和密钥标记。
 
-- **脱敏**：按字段名、按取值模式、嵌套字段、span 字段、`Secret` 包装；固定样本里的密钥不得出现在数据库、stderr、内存缓冲、回退文件和诊断包的任何一处。
-- **保留**：伪造时间戳后验证 7 天以外的记录被删除、范围内的保留；分批删除不长时间持锁；`incremental_vacuum` 后文件缩小。
-- **总量兜底**：超过上限后从最旧开始删到 80%。
-- **非阻塞**：高频 `debug` 洪泛下调用方不被阻塞；`error` / `warn` 不被挤掉；丢弃数被正确计数并补写。
-- **批量写入**：崩溃前已提交的记录不丢，批内崩溃只丢未提交部分（事务保证；未单独测试）。
-- **降级**：目录不可写、数据库损坏（人为写坏文件）、无法建库时应用仍能启动，原因可读，损坏文件被改名保留。
-- **panic hook**：崩溃文本包含 panic 信息、回溯和最近日志；`exit_kind=panic`；下次启动 `previous_run()` 能发现。
-- **异常退出检测**：模拟 `ended_at` 为 NULL 的上一次运行。
-- **查询**：各过滤条件组合、keyset 分页稳定、查询期间并发写入不影响结果。
-- **实时订阅**：环形缓冲有界，多个订阅者互不影响。
-- **运行时改过滤与保留天数**：立即生效；非法值返回错误且不改变当前设置。
-- **迁移**：低版本数据库升级、高版本数据库（未来版本写的）拒绝打开并降级。
-- **多进程**：两个进程同时写同一个库，互不丢失（v1 未覆盖，列为缺口）。
-- **开销**：被关闭的级别不分配、不格式化。
-- 三个平台上的路径、文件锁与 WAL 行为（Windows 下杀毒软件或资源管理器占用时仍可写）：需要在各平台手动或 CI 验证，v1 只在开发机上跑过。
-
-已知未覆盖项（与 `../tasks/logging.md` 第 10 节一致）：多进程并发写、查询期间并发写入、低版本库升级、span 字段里的密钥脱敏、`incremental_vacuum` 后文件缩小、`gpu_backend` 写入、全局 `init` 流程与真实 panic 钩子。
+| 覆盖项 | 执行与通过条件 |
+|---|---|
+| 隐私 | 将合成密钥、项目路径和正文注入事件、span、第三方消息与 panic payload。在 SQLite、WAL、订阅、stderr、回退和导出里逐一查找，预期标记全部缺失。提供保留的状态和 ID 样本同时检查有用字段仍可查。 |
+| 过期与容量 | 用时钟驱动 7 天保留和小时维护，制造仅 WAL 使合计越线的样本，验证维护结果反映实际行数与前后字节。长读事务阻碍 checkpoint 时报告部分回收或仍超阈值，释放读事务后再验证可回收字节，不因重复触发盲目删除。 |
+| 丢弃与 flush | 暂停 writer、灌满两路队列并制造普通事件洪泛，核对高优先级容量保留、两级计数、恢复汇总与提交顺序。屏障覆盖在途事务和两条队列，合成提交、回退失败、放弃写入与超时，分别观察三个结果。 |
+| 恢复与并发 | 在同机两进程并发查询、写入和维护，单独模拟 SQLite 锁、无权限、磁盘写失败、明确损坏与未来版本，确认原库及 WAL 按各分支保留。验证查询分页与多订阅者独立计数。 |
+| panic 与心跳 | 独立测试二进制安装真实 hook，在持有日志相关锁时触发 panic，用父进程期限检出死锁，检查 payload 无输出。可存证时验证 panic 标记与脱敏报告。模拟正常退出、强行终止、休眠 / 暂停与心跳续期，区分确定证据、疑似和未知。 |
+| 初始化与平台 | 用独立进程覆盖全局订阅器、桥接注册冲突、动态过滤和非法设置。macOS、Windows、Linux 分别测试日志目录权限、文件被占用、WAL、回退文件失效时的 stderr 提示和退出期限。 |
+| 性能 | Openflow 同机基线见 [迁移计划](../MIGRATION_PLAN.md#12-指标先测基线再定目标)。分别测试日志关闭、正常高频、队列饱和和慢磁盘时的生产调用延迟、队列峰值与 GPUI 输入延迟。 |
 
 ## 待定问题
 
-- **日志目录**：建议 macOS `~/Library/Logs/Openflow/`，Windows `%LOCALAPPDATA%\Openflow\logs`，Linux `$XDG_STATE_HOME/openflow/logs`，需与 `workspace` 的数据目录决策一起确认。
-- **总量上限默认值**：暂定 500 MB，是否合适。
-- **`#[instrument]` 的重新导出**：能否经本模块正常展开，冻结契约前验证。
-- **`project_id` 哈希**：用什么算法与盐，保证同一项目稳定、又不能反推路径。
-- **崩溃提示的交互**：由 `app` 与 `ui` 决定，本模块只提供 `previous_run()`。
-- **诊断包格式**：目前是目录，是否需要 zip 及选哪个库。
-- **文件权限**：旧版 `app.log` 为 `0o600`（仅 Windows 启用）。新版没有显式设置 `logs.db`、`fallback.log`、崩溃报告的权限。
-- **FTS5**：关键字搜索在 7 天数据量下是否需要。
+- **日志目录与权限（项目所有者决策）**：建议 macOS `~/Library/Logs/Openflow/`、Windows `%LOCALAPPDATA%\Openflow\logs`、Linux `$XDG_STATE_HOME/openflow/logs`。选定后验证仅授权用户可读的目录和文件权限。
+- **诊断导出**：先测目录版的耗时与峰值内存，再决定是否需要压缩及独立任务进度与取消。
+- **项目标识**：如需从路径派生稳定 ID，由 `app` 评估本机盐与匿名导出行为。
+- **关键词查询**：先测 7 天留存数据上的 `LIKE`，超出查询预算再评估 FTS5。

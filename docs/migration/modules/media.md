@@ -42,24 +42,24 @@
 
 | 用途 | 选型 | 说明 |
 |---|---|---|
-| 解码、转码、探测 | FFmpeg 一套栈：进程内用 `ffmpeg-next` 或 `rsmpeg`；导出与转码可用 FFmpeg 可执行文件 | 与 `MIGRATION_PLAN.md` §3 一致；预览沿用旧版的命令行参数 |
+| 解码、转码、探测 | 首阶段 `ffmpeg` / `ffprobe` 子进程 | 探测、预览、导出沿用旧命令约束。进程内绑定的选用条件见 [迁移方案 §3](../MIGRATION_PLAN.md#3-模块迁移与依赖选型) |
 | 音频 I/O | `cpal`（录音、输出）、`symphonia`（解码）、`rubato`（重采样）、`hound`（WAV）、`mp3lame-encoder` 或经 FFmpeg 编码 MP3 | 纯 Rust 路径优先 |
 | 图像 | `image`、`fast_image_resize`、`imageproc` | 缩略图、分块缩放 |
 | 异步与进程 | `tokio`（`process`） | 子进程需要树级终止：Windows 用 Job Object，Unix 用进程组 |
 | 下载与校验 | `reqwest`、`sha2` | FFmpeg 下载 |
 | 临时目录 | `tempfile` | |
 
-FFmpeg 是 LGPL/GPL 混合的外部依赖，分发方式（动态链接、随包、下载）影响许可证，见待定问题。
+FFmpeg 可执行文件的许可按具体构建的配置和编解码器核对。渠道保留 `auto/download/system`，发布需记录构建来源、校验、许可与第三方告知。 [FFmpeg 许可说明](https://ffmpeg.org/legal.html)
 
 ## 设计
 
 ### 任务模型
 
-所有长操作返回 `(TaskId, 事件流, CancellationToken)`，事件为 `types::TaskEvent`。调度：
+长操作使用一个 `TaskId`、`types::TaskEvent` 事件流与调用方传入的取消令牌。调度规则如下。
 
 - **全局并发上限**：预览转换同时最多 2 个，其余转码按 CPU 核数限制；排队中取消即出队，不占用 FFmpeg 进程与临时磁盘。
 - **子进程**：命令用参数数组启动（不经过 shell），不继承 `FFREPORT` 等环境变量；取消时终止整个进程树，等待管道关闭。
-- **临时文件**：每个任务一个独占临时目录（`tempfile`），权限 0700，结束时清理；清理前确认目录位于系统临时目录之内。
+- **临时文件**：由 `app` 经 `workspace` 提供每个任务独占的临时目录和收尾句柄，Unix 权限 0700，Windows 限定当前用户。子进程在此暂存，结束后只清理本任务创建的文件。
 - **输出限制**：输出超过上限视为失败，不返回截断结果。
 
 ### 播放
@@ -72,7 +72,7 @@ FFmpeg 是 LGPL/GPL 混合的外部依赖，分发方式（动态链接、随包
 
 ### 探测
 
-用 `ffprobe`（进程）或 `ffmpeg-next`（进程内）取元数据，统一为 `MediaInfo`。对不可信文件设置时间与内存上限。
+用有界的 `ffprobe` 子进程读取结构化元数据，统一为 `MediaInfo`。探测与 FFmpeg 预览使用同一输入授权与自包含格式限制，限制运行时间、内存和返回大小。
 
 ## 契约（Contracts）
 
@@ -132,7 +132,7 @@ pub enum FfmpegMode { Auto, Download, System }
 | 端口 | 由谁实现 | 作用 |
 |---|---|---|
 | `RecordingSink` | `app` | 接收录音数据块，由 `app` 通过 `workspace` 落盘 |
-| `OutputLocation`（`app` 传入的已授权输出路径或临时路径） | `app` | 转码输出位置 |
+| `OutputLocation`（由 `app` 经 `workspace` 分配） | `app` | 转码私有暂存位置。调用方验证产物后经 `workspace` 发布到用户目标 |
 
 ### 事件与错误
 
@@ -158,7 +158,7 @@ pub enum FfmpegMode { Auto, Download, System }
 
 ## 验收与测试
 
-`cargo test -p media`，使用 `tests/fixtures/` 里的小样本（几 KB 的音视频、图片，生成脚本放在 fixtures 里）：
+以下验收待实现。运行 `cargo test -p media`，使用 `tests/fixtures/` 里的小样本（几 KB 的音视频、图片，生成脚本放在 fixtures 里）：
 
 - **探测**：各常见容器与编码；损坏文件返回错误而不是 panic；畸形 WAV 头声称超长被拒绝。
 - **预览**：视频、图片、音频各一例，输出格式、尺寸（偶数）、元数据已去除；输出超过上限返回 `too_large` 而不是截断；播放列表、网络协议、MOV 外部引用被拒绝；并行超过 2 个排队，排队中取消不启动进程；超时返回 `timeout`。
@@ -168,13 +168,14 @@ pub enum FfmpegMode { Auto, Download, System }
 - **录音**：用虚拟设备或回放源；回调线程无分配（用 `assert_no_alloc` 或自检）；停止后数据完整。
 - **FFmpeg 管理**：模式 `auto/download/system` 的状态；下载进度、取消、校验失败、安装失败（用本地假服务器与假包）。
 - **安全**：命令不经过 shell；路径含空格与特殊字符；环境变量过滤；`TranscodeJob` 无法注入参数。
+- **预览性能门槛**：在三平台用相同素材测拖动定位的画面首帧延迟、长时间播放音画偏差、多个节点同时预览的掉帧、CPU 与峰值内存。按 §1.2 的对照基线判定，子进程路径有明确缺口时才对相同用例比较绑定。
 - **平台**：Windows 子进程树终止、路径编码；macOS 麦克风权限；Linux 音频后端；需要在对应平台手动或 CI 验证。
 - **性能**：1080p 视频定位延迟、缩略图吞吐、播放时 CPU 占用（对照 `MIGRATION_PLAN.md` §1 的指标）。
 
 ## 待定问题
 
-- **FFmpeg 的集成方式与许可证**（仅所有者可决定）：进程内链接（`ffmpeg-next`，体积与 LGPL/GPL 取决于构建）、随包带可执行文件、还是沿用旧版"下载或系统"的方式。建议沿用旧版的下载方式，进程内只用于播放解码；需要核对许可证与分发要求。
-- **播放解码路径**：纯 FFmpeg 解码，还是硬件解码（VideoToolbox、D3D11VA、VAAPI），以及帧如何零拷贝进 wgpu 纹理。阶段 0 验证。
+- **FFmpeg 分发**（仅所有者可决定）：按发布渠道核定可随包携带的 FFmpeg 构建及其许可，或保留系统查找和下载。
+- **可选优化**：子进程基线未达到定位、同步或多节点目标时，比较硬件解码和绑定的性能、进程隔离及分发成本。
 - **MP3 编码器**：`mp3lame-encoder`（LAME，LGPL）还是经 FFmpeg。
 - **录音格式与采样率**：旧版浏览器录音的参数；新版默认值。
 - **"媒体工具"的参数模板**：旧版 `MediaTool` 允许的字段范围与安全边界，需要在读完 `mediaTools.ts` 与 `routes/ffmpeg/execute.ts` 后确定。

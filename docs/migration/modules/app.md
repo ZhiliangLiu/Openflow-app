@@ -1,6 +1,6 @@
 # `app`
 
-> 状态：契约草案　优先级：P1　负责 agent：未分配　类型：业务 crate（组合根）　位置：`crates/app/`
+> 状态：契约草案　优先级：P0（首条保存链路）、P1（任务）　负责 agent：未分配　类型：业务 crate（组合根）　位置：`crates/app/`
 
 ## 职责
 
@@ -10,22 +10,22 @@
 - **项目与画布会话**：打开与关闭项目，管理已打开画布的 `CanvasSession`，保存、冲突检测、未保存内容保护。
 - **端口适配**：把一个模块的需求接到另一个模块（见下表）。
 - **流程编排**：生成媒体（`providers` → `workspace` → `canvas`）、Agent 工具（`agent` → `canvas`/`workspace`/`media`/`connectors`）、导入导出、文档保存、插件安装。
-- **任务中心**：所有长任务（`TaskEvent`）的登记、进度汇总、取消、结果交付；界面只订阅。
+- **任务中心**：所有长任务（`TaskEvent`）的登记、进度汇总、取消、结果交付，提供可重新读取的任务和待处理交互状态。
 - **设置**：读写全局与项目设置，向各模块分发配置变化。
 - **界面面向的 API**：`AppHandle`，方法为命令与查询，事件为 `AppEvent`；不含任何 GPUI 类型。
 
 ## master 参考
 
-`app` 没有单一的旧模块；它取代 Express 路由层之上的**业务编排**。路径相对仓库根目录，用 `git show master:<路径>` 查看。HTTP 外壳（`apps/server/src/app.ts`、`core.ts`、`router.ts`、`routes/` 的路由包装）不迁移。
+`app` 迁移分布在桌面壳、服务与前端状态中的业务编排。路径相对仓库根目录，用 `git show master:<路径>` 查看。
 
 | 路径 | 内容 | 保留 | 丢弃 |
 |---|---|---|---|
-| `apps/server/src/routes/**` 背后的业务逻辑、`apps/server/src/utils/**`（项目、素材、画布、设置、插件、自动化） | 每条旧路由的真正行为：参数校验、顺序、错误、副作用 | **每条路由的业务行为**，作为 `AppHandle` 方法与验收来源；先列出路由清单，逐条映射到方法或标记不迁移 | 路径、中间件、鉴权、多租户 |
-| `apps/server/src/agent/bridge/canvas.ts`、`question.ts`、`agent/index.ts`、`agent/assets.ts` | Agent 与画布、提问的桥：工具调用转画布操作、`askUser` 的挂起与回答 | 工具集合与参数（见 `agent` 与 `canvas`），提问的挂起与恢复语义 | HTTP 与事件流传输 |
-| `apps/web/src/stores/workspace.ts`、`settings.ts`、`developer.ts`、`hello.ts` | 前端的工作区、设置、开发者状态 | 状态的含义与默认值；"已打开的画布保留到退出工作区"的策略（见 `canvasHost.vue`） | Pinia 与响应式细节 |
-| `apps/web/src/pages/workspace/canvasFile.ts`、`panels/canvas/canvasFiles.ts`、`canvasQueries.ts`、`useMediaToolResults.ts`、`canvasDrop.ts` | 画布文件的读写、重命名与移动（包含撤销历史并保守合并大小写；节点资源仍被运行时持有时拒绝移动）、查询、媒体工具结果落到画布、拖放导入 | 全部规则 | Vue 组合式函数 |
-| `apps/desktop/src/index.ts`、`bootstrap.ts`、`connection.ts`、`protocol.ts`、`saveFile.ts`、`windowAppearance.ts`、`windowsNotification.ts`、`linuxLauncher.ts` | 桌面壳：窗口、菜单、`openflow://` 协议（安装链接排队：运行时准备窗口收到的链接在主进程接管后交回同一队列）、开发模式使用仓库根 `data/`、系统通知、保存对话框 | 协议处理与安装队列的语义、开发模式数据目录规则、单实例行为 | Electrobun 与 WebView 相关 |
-| `apps/server/src/utils/multiTenant/` 等 | 多租户 | 不迁移 | 全部 |
+| `apps/web/src/pages/workspace/panels/canvas/index.vue`、`apps/web/src/pages/workspace/panels/canvas/canvasHost.vue` | `saveCanvas`、`scheduleCanvasSave`、`flushCanvasSave`、`flushSave`、`ensureCanvas`、`performFileAction`、`checkNodeResources` | 保存尾沿防抖 500 ms，按序写入，旧快照完成不能清除新编辑。已开启画布保留到离开项目。重命名、移动和删除时协调保存，活动任务或撤销历史仍持有的素材路径不得移动。 | Vue 生命周期和响应式状态 |
+| `apps/server/src/utils/workspace/files.ts`、`apps/web/src/pages/workspace/panels/canvas/canvasFiles.ts` | `removeWorkspaceFile`、`hasCanvasFile`、`findRemainingCanvas`、`copyCanvasFiles` | 项目至少保留一个画布，排除 `assets`、`.agent` 和正在删除的路径，保存文件副本前复制并更新素材引用。 | HTTP 文件接口 |
+| `apps/web/src/stores/workspace.ts`、`apps/web/src/stores/settings.ts` | `useWorkspaceStore`、`settingsStorage` | 恢复 `settings.stores["openflow.projectList"]` 的最近项目与场景，更新一项时保留其他设置。 | Pinia 和网页缓存 |
+| `apps/server/src/agent/bridge/canvas.ts`、`apps/server/src/agent/bridge/question.ts` | `createCanvasContext`、`finishCanvasCall`、`createQuestionContext`、`answerQuestion` | 工具参数和调用归属，提问可挂起、验证答案、恢复或取消。回复只完成所属项目中的活动提问。 | HTTP 传输 |
+| `apps/server/src/utils/media/tasks.ts`、`apps/web/src/pages/workspace/panels/canvas/useMediaToolResults.ts` | `start`、`status`、`cancel`、`wait`、`getSnapshot` | 同任务状态可按 ID 查询。媒体结果在完成并可用于画布前不进入正常画布快照。保留可恢复任务语义，详见 [providers](providers.md)。 | HTTP 轮询和旧服务端计费封装 |
+| `apps/desktop/src/index.ts`、`apps/desktop/src/connection.ts`、`apps/desktop/src/protocol.ts` | `dataDirectory`、`createDesktopConnection`、`parseInstallUrl` | 开发模式使用仓库 `data/`。在应用生命周期挂接自动化调度，保留安装链接队列和确认语义。 | Electrobun、WebView 和本地监听端口 |
 
 ## 边界（不做什么）
 
@@ -44,9 +44,9 @@
 |---|---|---|
 | 异步 | `tokio` | 任务运行时 |
 | 事件通道 | `tokio::sync`（`mpsc`、`broadcast`、`watch`） | 向 `ui` 推送 |
-| 序列化 | `serde`、`serde_json` | 命令与事件 |
+| 序列化 | `serde`、`serde_json` | 需要落盘的恢复记录与旧设置值 |
 | 错误 | `thiserror` | `AppError` |
-| 文件监听 | `notify` | 外部修改检测（经 `workspace`） |
+| 文件变更 | [workspace](workspace.md) 提供的通知 | 外部变更提示，保存仍校验内容修订号 |
 
 ## 设计
 
@@ -63,42 +63,68 @@ ui ◀─AppEvent(事件流)──────── app ◀── 任务事件�
 |---|---|---|
 | `CanvasTool`（Agent 的 `Tool` trait，`agent`） | Agent 读写画布 | 把参数转为 `CanvasCommand`/`CanvasQuery`，对当前 `CanvasSession` 应用，落入同一撤销栈 |
 | `WorkspaceTool`、`MediaTool`、`ConnectorTool`、`PluginTool` | Agent 读写素材、调用媒体、联网、插件工具 | 各自包装，权限与确认由 `app` 决定 |
-| `SessionStore`、`SkillCatalog`、`TeamCatalog`、`Clock`、`QuestionSink`（`agent`） | 会话持久化、技能、团队、时间、向用户提问 | 经 `workspace` 读写 `.agent/`；提问转为 `AppEvent::Question` 并等待 `ui` 回答 |
-| `MediaProviderPlugin`、`TaskCheckpointSink`（`providers`） | 插件供应商、任务断点 | `plugins` 的 provider 世界；检查点经 `workspace` 写入 |
+| `SessionStore`、`SkillCatalog`、`TeamCatalog`、`AutomationStore`、`Clock`、`QuestionSink`（`agent`） | 会话持久化、技能、团队、时间、向用户提问 | 项目会话经 `workspace` 读写 `.agent/`。自动化配置和认领状态用数据目录的 `agentAutomations.json`，调度占用该目录的进程级独占租约。登记提问后再通知 `ui` 并等待回答 |
+| `MediaProviderPlugin`、`TaskCheckpointSink`（`providers`） | 插件供应商、任务断点 | `plugins` 的 provider 世界；每个 `TaskId` 的检查点经 `workspace` 原子写入，失败回传给提供方，进程内保留已观察到的远端 ID |
 | `ModelStore`（`local-models`） | 模型文件存取 | 经 `workspace` 的数据目录 |
 | `HostServices`、`PluginStorage`（`plugins`） | 插件宿主能力与存储 | 经 `workspace`、`connectors` |
-| `ApprovalPrompt`（`connectors`） | 启动外部程序、导航等确认 | 转为 `AppEvent::Approval`，等待 `ui` |
-| `SceneStorage`、`AssistantPort`、`VideoExporter`（`trumanmap`） | 场景落盘、AI 布景、视频导出 | `workspace`、`agent`、`media` |
-| `SceneContext`（`scene`） | GPU 设备 | 由 `ui` 提供，`app` 不涉及 |
+| `ApprovalPrompt`（`connectors`） | 启动外部程序、导航等确认 | 登记待处理审批和所属对象，再通知 `ui`。只有当前有效请求可以决议 |
+| `SceneStorage`、`AssistantPort`、`VideoExporter`（`trumanmap`） | 场景落盘、AI 布景、视频导出 | 经 `workspace` 先保存场景和素材，再更新画布引用。保存失败保留旧引用和原件。助手和导出使用 `agent`、`media` |
+| 场景预览（`scene`） | 预览渲染与合成 | `scene` 持有自己的 wgpu 设备，`ui` 消费预览输出。详见 [scene](scene.md)。 |
 
 适配器写在 `crates/app/src/adapters/` 内，每个端口一个文件；它们是 `app` 最需要集成测试的部分。
 
 ### 保存与冲突
 
-保存流程：`ui` 调用 `save(canvas_id)` → `app` 取 `CanvasSession` 序列化的字节与打开时的修订号 → `workspace` 原子写入并校验修订号 → 成功后标记干净；冲突或失败时**保留未保存内容**，返回 `AppError`，`ui` 提示（重新读取、另存、覆盖三选一，覆盖需用户确认）。自动保存同理，间隔与旧版一致（读 `canvasHost.vue` 后补全）。
+打开时用 `Workspace::read` 获取同一快照的字节和磁盘内容修订号 `FileRevision`，解析成 `CanvasSession`，由会话维护独立递增的编辑修订号。每个打开的文件只有一条保存队列，文件系统等价路径共用队列，多个画布之间可并行。
+
+1. 编辑后设为未保存，500 ms 尾沿防抖合并快照；手动保存、项目切换和正常关闭先等待节点级保存，再跳过防抖提交相应快照。写入进行时，只保留尚未开始写入的最新待保存快照。
+2. 队首写入使用本文件最新的**已知磁盘内容修订号**作为 `WriteMode::Overwrite.expected`，并绑定快照所含的**编辑修订号**与会话身份。后续写入以之前成功发布所得的磁盘修订号继续，未完成或失败的写入不更新基准。`workspace` 在文件独占许可内校验并发布。
+3. 写入成功后更新磁盘基准并调用同一会话的 `mark_saved(edit_revision)`；当前编辑修订号相同才清除未保存状态。有新编辑或会话已替换时保留当前未保存状态。写入失败保留编辑和错误。冲突时暂停该文件的自动覆盖，等待用户处置。
+4. 重新载入需明确舍弃当前未保存编辑，验证新内容后重开。另存使用 `CreateNew`，原画布仍标记未保存。经确认的覆盖只使用用户确认时已观察的磁盘修订号重新比较，期间再变更则再次返回冲突。若用户确认重建已移走的目标，只允许独占发布，新出现的文件仍受保护。
+
+文件监听仅作外部变更提示。普通 IO 错误保留编辑，并支持手动重试。定时任务、立即请求和已提交快照均不得跨已关闭项目写入。
+
+### 项目文件操作
+
+- `CanvasId` 保留旧项目内相对画布文件路径的语义。入口归一分隔符并拒绝绝对路径和 `..`，经 `WorkspacePath` 校验后才进行 IO。文件系统等价路径对应同一个打开实例。画布内节点 ID 的兼容规则独立，见 [canvas](canvas.md#文档模型)。
+- 重命名、移动或删除涉及打开的画布时暂停相关保存队列，完成文件操作前等待进行中的写入。成功后更新会话路径或取消待保存快照。失败保留会话与未保存内容，按仍存在的路径恢复保存能力。保留旧版素材保护，活动节点和撤销历史里仍持有的相交素材路径不得移动。普通画布切换保留已打开会话及后台任务。
+- 通过项目级独占操作串行保护删除检查和实际删除。取得用户确认后重新检查同一项目和目标，扫描目标及项目余下路径，两处都跳过 `assets` 和 `.agent`（目录名大小写不敏感），且剩余路径排除待删目标子树。按 [canvas](canvas.md#校验) 确认可打开的画布后才计入保留数，只剩损坏文件时拒绝删掉最后一份可打开画布。读取失败导致无法确认时暂停删除并报告。与可能移除剩余画布的应用内文件操作共享此协调；确认删除成功后注销该会话和待保存快照，避免后台重建文件。删除只影响批准目标，保留其素材。具体文件操作由 `Workspace::remove` 执行。
+- `app` 保存仅当前进程最新的节点剪贴板快照及源项目身份。令牌完全匹配才读取快照，再检查节点插件可用性和 [canvas](canvas.md#剪贴板) 所述跨项目限制，成功时提交一条粘贴命令。令牌文本本身不授权读文件。
 
 ### 任务中心
 
-每个长任务（生成、转码、安装模型、导出）都有 `TaskId`；`app` 汇总 `TaskEvent`，维护"进行中"列表，支持取消与重试；关闭应用时询问是否取消进行中的任务；崩溃后恢复使用 `TaskCheckpointSink` 记录的断点（供应商任务）。
+每个长任务的 `TaskId` 由 `app` 分配或从已验证的检查点恢复，在分发前登记。任务表保存最新进度、取消请求、恢复状态及终态摘要，终态在当前应用进程内仍可按 ID 查询。成功结果的大块字节由负责模块或工作区承载，任务表只保留摘要或引用。关闭视图或订阅只解除观察。每个执行尝试提交一次终态，取消与完成竞争时以实际已提交的结果为准。
+
+提问和审批包含所属项目、任务或会话及本次请求 ID，先写入待处理表再发事件。用户有效回应、所属操作取消或结束时原子移除对应条目，过期、重复或不属于当前操作的回应返回类型化错误。项目切换和应用退出使所属审批失效。重启后恢复工作若仍需审批，应产生新请求。
+
+`AppHandle::subscribe` 在一次状态读取中取得快照、游标和后续事件订阅。每条更新先提交状态再发布递增序号。通道满导致丢失事件时向该订阅者返回 `ResyncRequired`，调用方重新取得快照与新订阅，再消费严格晚于快照游标的事件。终态、审批和提问的正确性来自可重取的状态，进度或流式增量可以丢失。重新订阅后所需的画布或会话详情使用各自的当前快照。
+
+### 媒体恢复
+
+`app` 将同一个 `TaskId` 传给 `MediaClient::generate` 或 `resume`，通过 `TaskCheckpointSink` 等待提交意图和检查点落盘。只有明确允许的情况下采用供应商的幂等重试。接单后若检查点写入失败，保留已观察到的远端 ID 供本次运行继续查询。重启只使用已持久化的远端 ID 或其他可核实的记录，校验和复用已经保存的产物。`TaskEvent::ResultUnknown` 表示本地已结束等待且远端结果待查，保持检查点并提供查询或手动处置。仅取消本地等待不能将这类任务显示为已撤销。详见 [providers](providers.md)。
+
+供应商完成仅表示产物已交给 `app`。媒体产物经 `workspace` 落盘。`app` 使用同一任务 ID 记录预定路径、校验信息与已完成的写入。恢复时查验目标是否已有匹配产物，冲突不覆盖。文件完整后更新画布节点并确认保存，再发布应用任务的成功终态。文件已发布但画布更新失败时保留产物，恢复只补做附加与保存。场景保存同样先发布场景与素材，再改画布引用。
 
 ### 生命周期
 
-启动：`logging` → 全局设置 → `workspace` → 各模块 → 插件扫描 → 恢复上次项目 → 通知 `ui`。关闭：停止接受命令 → 取消任务并等待（限时）→ 保存未保存内容的恢复副本 → 关闭模块 → `logging` 关闭（≤3s）。
+启动顺序为日志、全局设置、业务装配、插件扫描、恢复上次项目、发布可用状态。自动化调度仅由持有数据目录租约的实例启动，按 [agent](agent.md) 的契约持久化认领后才能派发，重启复查未完成的认领，不重新执行结果未知的操作。
+
+关闭时先停止接收新工作，停止调度并取消可取消的活动任务。限时等待终态和检查点，尚待确认的付费结果保留检查点并在下次启动恢复。对未保存会话尝试写恢复副本，写失败时需要用户处置。关闭业务模块之后在后台有界 `flush` 日志，按 [logging](logging.md) 的结果区分完整写入、降级和超时，再释放日志 guard。
 
 ### 降级与失败
 
-模块初始化失败不拖垮应用：对应能力标记为不可用（`AppEvent::CapabilityUnavailable`），其余继续；`workspace` 失败则进入"无项目"状态；日志初始化失败回退到控制台。
+单独模块初始化失败以 `CapabilityUnavailable` 降级，并保留在当前能力快照中。`workspace` 无法打开项目时保留无项目状态并提示原因。设置缺失以初始值正常启动。设置损坏显示 `workspace.settings_corrupt`，原件留在原路径，应用可用临时默认设置运行并暂停持久化。权限和其他读取失败分别显示其 IO 错误，等恢复后重开。全局设置和项目登记的更新经 [workspace](workspace.md#设置文件与项目列表) 合并保存。
 
 ## 契约（Contracts）
 
-状态：**草案，未冻结**。`AppHandle` 的方法随各模块契约冻结后逐一补全，下面是骨架。
+状态：**草案，未冻结**。接口先覆盖旧项目保存和任务交付链路，原生实现待验收。
 
 ### 对外提供
 
 ```rust
 pub struct App { }
 impl App {
-    pub async fn start(config: AppConfig, ports: PlatformPorts) -> Result<(App, AppEvents), AppError>;
+    pub async fn start(config: AppConfig, ports: PlatformPorts) -> Result<App, AppError>;
     pub fn handle(&self) -> AppHandle;
     pub async fn shutdown(self) -> Result<(), AppError>;
 }
@@ -114,12 +140,18 @@ impl AppHandle {
     pub async fn save_canvas(&self, canvas: &CanvasId, resolution: Option<SaveResolution>) -> Result<(), AppError>;
     pub async fn undo(&self, canvas: &CanvasId) -> Result<Option<CanvasChange>, AppError>;
     pub async fn redo(&self, canvas: &CanvasId) -> Result<Option<CanvasChange>, AppError>;
+    pub async fn delete_project_entry(&self, path: &WorkspacePath, recursive: bool) -> Result<(), AppError>;
+    pub async fn copy_canvas_nodes(&self, canvas: &CanvasId, selection: &[NodeId]) -> Result<(), AppError>;
+    pub async fn paste_canvas_nodes(&self, canvas: &CanvasId, token: &str, position: Point) -> Result<CanvasChange, AppError>;
 
-    pub fn generate(&self, request: GenerationRequest) -> TaskHandle<GenerationOutput>;
-    pub fn send_agent_message(&self, request: AgentMessage) -> TaskHandle<AgentOutput>;
-    pub fn cancel(&self, task: &TaskId);
-    pub fn answer_question(&self, id: QuestionId, answer: QuestionAnswer);
-    pub fn answer_approval(&self, id: ApprovalId, decision: ApprovalDecision);
+    pub fn generate(&self, request: GenerationRequest) -> Result<TaskHandle<GenerationOutput>, AppError>;
+    pub fn resume_generation(&self, task: &TaskId) -> Result<TaskHandle<GenerationOutput>, AppError>;
+    pub fn send_agent_message(&self, request: AgentMessage) -> Result<TaskHandle<AgentOutput>, AppError>;
+    pub fn task(&self, task: &TaskId) -> Option<TaskSnapshot>;
+    pub fn subscribe(&self) -> (AppSnapshot, AppEvents);
+    pub fn cancel(&self, task: &TaskId) -> Result<(), AppError>;
+    pub fn answer_question(&self, id: QuestionId, answer: QuestionAnswer) -> Result<(), AppError>;
+    pub fn answer_approval(&self, id: ApprovalId, decision: ApprovalDecision) -> Result<(), AppError>;
 
     pub async fn settings(&self) -> Result<Settings, AppError>;
     pub async fn update_settings(&self, patch: SettingsPatch) -> Result<Settings, AppError>;
@@ -127,46 +159,109 @@ impl AppHandle {
     pub fn logs(&self) -> LogsHandle;
 }
 
+#[non_exhaustive]
+pub enum SaveResolution {
+    Reload,
+    SaveCopy(WorkspacePath),
+    Overwrite { observed_revision: Option<FileRevision> },
+}
+
+pub struct AppSnapshot { }
+impl AppSnapshot {
+    pub fn sequence(&self) -> u64;
+    pub fn project(&self) -> Option<&ProjectSummary>;
+    pub fn canvases(&self) -> &[CanvasSaveState];
+    pub fn tasks(&self) -> &[TaskSnapshot];
+    pub fn pending_questions(&self) -> &[PendingQuestion];
+    pub fn pending_approvals(&self) -> &[PendingApproval];
+    pub fn unavailable_capabilities(&self) -> &[UnavailableCapability];
+}
+
+pub struct TaskSnapshot { }
+impl TaskSnapshot {
+    pub fn id(&self) -> &TaskId;
+    pub fn progress(&self) -> Option<&TaskProgress>;
+    pub fn cancellation_requested(&self) -> bool;
+    pub fn state(&self) -> &TaskState;
+}
+
+#[non_exhaustive]
+pub enum TaskState {
+    Queued,
+    Running,
+    Succeeded,
+    Failed(TaskFailure),
+    Cancelled,
+    Interrupted,
+    ResultUnknown(TaskFailure),
+}
+
 pub struct AppEvents { }
-impl AppEvents { pub async fn next(&mut self) -> Option<AppEvent>; }
+impl AppEvents {
+    pub async fn next(&mut self) -> Option<AppEventDelivery>;
+}
+
+#[non_exhaustive]
+pub enum AppEventDelivery {
+    Event { sequence: u64, event: AppEvent },
+    ResyncRequired,
+}
 
 #[non_exhaustive]
 pub enum AppEvent {
-    ProjectChanged(ProjectSummary),
+    ProjectChanged(Option<ProjectSummary>),
     CanvasChanged { canvas: CanvasId, change: CanvasChange },
     CanvasDirty { canvas: CanvasId, dirty: bool },
     SaveFailed { canvas: CanvasId, error: AppError },
-    Task { id: TaskId, event: TaskEventSummary },
+    TaskUpdated(TaskSnapshot),
     Agent { session: SessionId, event: AgentEvent },
-    Question { id: QuestionId, question: Question },
-    Approval { id: ApprovalId, request: ApprovalRequest },
+    QuestionPending(PendingQuestion),
+    QuestionResolved(QuestionId),
+    ApprovalPending(PendingApproval),
+    ApprovalResolved(ApprovalId),
     ExternalChange { path: WorkspacePath },
-    CapabilityUnavailable { capability: Capability, reason: AppError },
+    CapabilityUnavailable(UnavailableCapability),
     SettingsChanged(Settings),
 }
 
 pub struct PlatformPorts { pub dialogs: Arc<dyn Dialogs>, pub notifications: Arc<dyn Notifications>, pub clipboard: Arc<dyn ClipboardAccess> }
 ```
 
-- 完整方法列表由"旧路由清单 → `AppHandle` 方法"表驱动；每条路由要么有对应方法，要么在本文标注不迁移与原因。该表在读完 `routes/` 后写入（见待定问题）。
+- `TaskSnapshot` 提供最新进度、取消状态和终态摘要。`Failed` 与 `ResultUnknown` 携带稳定错误码。`PendingQuestion` 和 `PendingApproval` 提供请求 ID、所属对象及表单或审批内容。`CanvasSaveState` 提供画布 ID、当前编辑是否未保存及最近保存错误。
+- `resume_generation` 按既有任务 ID 查询、校验产物或恢复附加。并发请求共享已运行的恢复任务。无恢复证据时返回 `app.task_not_resumable`，保留结果未知状态。
+- `AppEvents::next` 返回 `None` 表示订阅已结束。`ResyncRequired` 后停止交付旧订阅中的增量。恢复流程由 `ui` 重新调用 `subscribe`，用新快照更新界面。
+- `SaveResolution::Overwrite` 的 `None` 只表示用户确认时目标缺失，提交仍使用独占新建。实时变更导致挂起冲突失效时返回新的冲突。
+- 其余方法在对应业务契约冻结后补全。旧版业务映射的未验证项见待定问题。
 - `PlatformPorts` 是 `ui`/平台提供的最小端口（对话框、通知、剪贴板），用于让 `app` 保持无 GPUI；测试用假实现。
 - `AppError` 是各模块错误的包装（保留稳定码与原因链），`ui` 按码本地化。
 
 ### 需要的端口
 
-仅 `PlatformPorts`（`Dialogs`：选择文件夹与文件、保存对话框；`Notifications`：系统通知；`ClipboardAccess`），由 `ui` 实现。其余端口由 `app` 自己适配，见上表。
+仅 `PlatformPorts`（`Dialogs`：选择文件夹与文件、保存与操作确认；`Notifications`：系统通知；`ClipboardAccess`），由 `ui` 实现。其余端口由 `app` 自己适配，见上表。
 
 ### 事件与错误
 
-`AppError`（稳定码，嵌套模块码）：`app.no_project`、`app.not_found`、`app.conflict`（保存冲突，携带 `SaveConflict` 数据）、`app.capability_unavailable`、`app.task_not_found`、`app.shutdown_in_progress`、以及透传的 `workspace.*`、`canvas.*`、`providers.*`、`agent.*` 等。`TaskHandle` 提供事件流、`cancel()`、`result().await`。
+| 稳定码 | 含义 |
+|---|---|
+| `app.no_project`、`app.not_found` | 操作需要已打开的项目或对象已不存在 |
+| `app.conflict` | 保存冲突，`SaveConflict` 含预期和观察到的磁盘修订号，缺失目标用空值表示 |
+| `app.last_canvas` | 删除将移除项目最后一个可打开的画布 |
+| `app.clipboard_expired`、`app.clipboard_project_mismatch` | 令牌已经失效，或快照仍引用另一项目的文件 |
+| `app.task_not_found`、`app.task_not_resumable`、`app.request_expired` | 任务不存在、缺少安全恢复所需证据，或提问与审批已结束、重复应答 |
+| `app.capability_unavailable`、`app.shutdown_in_progress` | 能力不可用，或应用已停止接收新命令 |
+| `workspace.settings_corrupt`、`workspace.permission_denied`、`workspace.io` | 设置内容损坏、无权限、其他 IO 错误分别提示 |
+| `providers.result_unknown` | 请求可能已经提交，需核对远端结果 |
+| `workspace.*`、`canvas.*`、`providers.*`、`agent.*` 等 | 模块错误透传稳定码及原因链 |
+
+`TaskHandle` 提供任务 ID、取消和 `result().await`。调用方可以随时由 `AppHandle::task` 读取最新任务状态。取消已终结的已知任务是幂等操作。输入无效的审批和提问应答保持请求挂起并返回类型化错误。审批超时与撤销是否可重试由对应操作判定。
 
 ### 数据格式
 
-`app` 不引入新格式。它读写的格式属各模块（画布、设置、`.agent/` 会话等）；本模块新增的只有"未保存内容的恢复副本"，位置与格式待定（见待定问题）。
+画布、设置、会话和自动化采用对应模块的格式。`app` 还持久化媒体检查点、产物引用和未保存内容的恢复副本，格式单独版本化并经 `workspace` 写入。应用事件、订阅游标、在内存中的任务摘要和待处理审批按当前进程管理。启动从检查点、自动化记录及会话 JSONL 重建可恢复状态。
 
 ### 并发与线程
 
-`AppHandle` 可克隆、`Send + Sync`，方法在 `tokio` 运行时执行，不阻塞调用线程；画布命令按画布串行；事件通道有界（慢订阅者丢弃中间态事件，保留终态，并以 `warn` 记录）；`app` 内部锁不跨 `await`。
+`AppHandle` 可克隆且为 `Send + Sync`，方法不阻塞 GPUI 线程。画布命令按会话处理，磁盘写入按文件串行，保护最后画布的文件操作按项目串行。有界事件通道服务视图增量，快照读取和注册订阅与状态提交共用顺序。应用状态锁在 IO、用户确认或模块调用前释放，保存队列和文件操作许可贯穿各自的异步流程。
 
 ### 稳定性
 
@@ -181,23 +276,26 @@ pub struct PlatformPorts { pub dialogs: Arc<dyn Dialogs>, pub notifications: Arc
 
 ## 验收与测试
 
-`cargo test -p app`，全部使用各模块的假实现与临时目录，不触碰真实用户数据与网络：
+以下为待实现的验收，运行 `cargo test -p app`。使用模块假实现、临时目录和 `master` 版本生成的脱敏项目副本。用虚拟时钟和受控完成顺序验证竞争条件。
 
-- **启动与关闭**：正常、某模块初始化失败降级、关闭时有未完成任务（取消并等待、限时）、日志最后关闭。
-- **保存**：成功、冲突（三种处理）、磁盘失败后保留未保存内容、自动保存、关闭前恢复副本。
-- **旧项目**：用 master 的真实项目样本（脱敏）`open_project` → `open_canvas` → 不改动保存，字节与 master 保存结果一致或仅差已记录的规范化。
-- **端口适配**：Agent 的画布工具对画布的修改进入同一撤销栈并产生 `CanvasChanged`；`askUser` 的挂起与回答；`ApprovalPrompt`；插件供应商接入。
-- **生成流程**：假 `providers` 返回结果 → 文件经 `workspace` 落盘 → 画布节点更新；取消；失败不留半成品。
-- **任务中心**：进度汇总、取消、重试、崩溃后恢复断点。
-- **事件**：慢订阅者不阻塞，终态事件不丢。
-- **隔离**：依赖图符合规则（`cargo metadata` 检查：`app` 不依赖 `gpui`、`ui`、`library/*`）。
-- 平台相关（对话框、通知、`openflow://` 协议）在 `ui` 与平台层验证，`app` 内用假端口。
+| 场景 | 验收 |
+|---|---|
+| 打开、编辑、撤销、保存、重开 | 旧项目和设置可原地打开，节点 ID、坐标、端口、素材引用及未知设置键保留。覆盖当前项目、项目列表与场景列表的迁移。 |
+| 保存顺序与冲突 | 499 ms 未写入，最后一次编辑后 500 ms 提交。保存期间编辑或撤销，旧提交只能更新磁盘修订号。后续快照使用新基准；同路径别名共用保存队列。注入写入错误、外部修改与移动。验证重开、独占另存、确认覆盖、覆盖前的二次修改和关闭恢复副本。 |
+| 文件操作 | 同时删除两个画布只能成功一次。覆盖递归删除、忽略素材和会话目录、候选损坏或不可读、批准已过期以及删后仍有待保存快照。移动活动或撤销历史中使用的素材被拒。 |
+| 剪贴板 | 最新令牌、过期令牌、旧运行时令牌。同项目保留相对引用，跨项目仅允许无工作区文件引用的快照。验证节点插件不可用、复制正文快照且拒绝粘贴时画布不变。 |
+| 设置恢复 | 文件缺失可启动，损坏、权限失败和其他 IO 失败分别可见。失败时原件完整，无自动覆盖和落盘临时默认值。 |
+| 任务与审批 | 发布者可持续写入，有界订阅变慢返回 `ResyncRequired`。重取当前游标时同时见到最新进度、待处理审批和已完成任务；验证订阅交界、重复回答、取消与终态竞争、切换项目和关闭视图。 |
+| 媒体与场景恢复 | 假供应商模拟发送后超时、5xx 和检查点写失败，保留结果未知状态，除供应商明确支持的幂等重试外，不自动重复提交。重启优先复用远端 ID 和已校验产物。场景和媒体先写文件后改引用，注入局部失败后恢复接续。 |
+| 启动与退出 | 模块失败可降级。调度实例独占、认领落盘后派发，强制退出重开不会重放结果未知的自动化。日志最后有界刷盘并报告降级或超时。 |
+| 依赖边界 | 用 `cargo metadata --locked --no-deps` 核对 `app` 的直接依赖。验证不含 `gpui`、`ui`、`library/*`。 |
+
+对话框、通知和 `openflow://` 协议注册在 [ui](ui.md) 与平台层验收。
 
 ## 待定问题
 
 - **旧路由清单与映射表**：需要通读 `apps/server/src/routes/` 逐条整理；这是 `AppHandle` 契约的前置，冻结前必须完成。
 - **未保存内容的恢复副本**位置与格式：属于用户数据，写入须经 `workspace`；建议放项目的 `.openflow/recovery/`（待所有者确认目录约定）。
-- **自动保存间隔与合并策略**：读 `canvasHost.vue` 后确定。
 - **协议链接 `openflow://`**：安装链接的排队与确认在 `app`，注册在平台层（`ui`）；Windows 注册表与 macOS Info.plist 的分工。
 - **单实例与多开**：旧版单机多开最多尝试 32 个相邻端口（针对入站服务，已不迁移）；新版应用本身是否限制单实例由所有者决定。
 - **`trumanmap` 作为独立进程时与 `app` 的通信**：见 `trumanmap.md`。

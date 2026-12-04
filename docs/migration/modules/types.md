@@ -1,13 +1,13 @@
 # `types`
 
-> 状态：契约草案　优先级：P0（与 `logging` 同时冻结）　负责 agent：未分配　类型：业务 crate　位置：`crates/types/`
+> 状态：契约草案　优先级：P0（与 `logging` 同批验证）　负责 agent：未分配　类型：业务 crate　位置：`crates/types/`
 
 ## 职责
 
 整个工作区共享的极小契约，让互不依赖的模块能用同一套"词"交换数据。**只放数据形状，不放行为。**
 
-- **标识符**：任务、会话、运行的 ID 新类型，序列化为字符串。
-- **任务协议**：长任务统一的事件（进度、完成、失败、取消）与终态，所有模块的长任务都按这一形状返回，`ui` 因此能用同一套进度与取消组件。
+- **标识符**：任务、会话、运行的 ID 新类型，需要写入交换或持久化格式时按字符串编码。
+- **任务协议**：长任务统一的事件（进度、完成、失败、取消、中断、结果未知）与终态，所有模块的长任务都按这一形状返回，`ui` 因此能用同一套进度与取消组件。
 - **取消令牌**：协作式取消的统一句柄，跨 crate 传递。
 - **错误码**：跨模块的稳定错误码与可重试标记，供 `ui` 映射为本地化文案。
 
@@ -15,7 +15,7 @@
 
 无直接对应，旧版任务与事件散落在各处，各用各的形状。读它们是为了知道新协议要覆盖哪些状态：
 
-- `apps/server/src/utils/media/tasks.ts`：媒体任务状态 `running | interrupted | succeeded | failed | cancelled`，取消通过 `AbortController`，按 `taskId` 轮询状态。要保留：`interrupted`（进程重启后任务被中断、可恢复）作为独立终态之外的状态；取消幂等。要丢弃：扣费状态（`chargeStatus`、`held`）和多租户身份（`AuthIdentity`）。
+- `apps/server/src/utils/media/tasks.ts`：`TaskRecord`、`status`、`cancel` 的媒体任务状态 `running | interrupted | succeeded | failed | cancelled`，取消通过 `AbortController`，按 `taskId` 轮询状态。要保留：`interrupted`（上次执行中断，可恢复）结束当次执行，任务记录可另起恢复；取消幂等。要丢弃：扣费状态（`chargeStatus`、`held`）和多租户身份（`AuthIdentity`）。
 - `apps/server/src/utils/localModel/events.ts`：模型变更的进度推送（`id` 加可选 `progress`），用 `AbortSignal` 结束订阅。
 - `apps/server/src/agent/runtime/types.ts`：`AgentEvent` 的联合类型，其中 `done`、`error`、`accepted` 对应通用的终态与确认事件。`agent` 自己的事件留在 `agent`，不进入 `types`。
 
@@ -32,9 +32,10 @@
 
 | 用途 | 选型 | 说明 |
 |---|---|---|
-| 序列化 | `serde` | 所有类型可序列化 |
+| 序列化 | `serde` | 只给出现在版本化磁盘或交换格式中的标识符提供稳定字符串表示 |
+| 任务标识 | `uuid`（v4） | 新任务的随机 ID，与旧媒体任务 ID 形状一致 |
 | 错误派生 | `thiserror` | 类型化错误 |
-| 取消令牌 | `tokio-util`（仅 `sync::CancellationToken`，不开运行时特性） | 社区事实标准，支持子令牌与异步等待；不引入 `tokio` 运行时本身 |
+| 取消令牌 | `tokio-util`（`rt` 提供 `CancellationToken`） | 支持子令牌与异步等待。类型本身不创建运行时 |
 
 依赖规则见 [`../AGENTS.md`](../AGENTS.md)。
 
@@ -57,13 +58,9 @@ impl TaskId {
 
 pub use tokio_util::sync::CancellationToken;
 
-#[non_exhaustive]
-pub struct TaskProgress {
-    pub task_id: TaskId,
-    pub fraction: Option<f32>,
-    pub stage: Option<String>,
-    pub completed: Option<u64>,
-    pub total: Option<u64>,
+pub struct TaskProgress { }
+impl TaskProgress {
+    pub fn new(task_id: TaskId) -> Self;
 }
 
 #[non_exhaustive]
@@ -72,23 +69,23 @@ pub enum TaskEvent<Output> {
     Progress(TaskProgress),
     Succeeded { task_id: TaskId, output: Output },
     Failed { task_id: TaskId, failure: TaskFailure },
+    ResultUnknown { task_id: TaskId, failure: TaskFailure },
     Cancelled { task_id: TaskId },
     Interrupted { task_id: TaskId },
 }
 
-#[non_exhaustive]
-pub struct TaskFailure {
-    pub code: ErrorCode,
-    pub retryable: bool,
-    pub detail: Option<String>,
+pub struct TaskFailure { }
+impl TaskFailure {
+    pub fn new(code: ErrorCode) -> Self;
+    pub fn code(&self) -> ErrorCode;
 }
 
 pub struct ErrorCode(&'static str);
 ```
 
-- `TaskId`、`SessionId`、`RunId` 的字符串形式：`TaskId` 用 UUID v4 小写；`SessionId` 在旧数据中是会话文件名，因此 `parse` 接受任意非空、不含路径分隔符的字符串，不强制 UUID。`Display`、`Serialize` 都输出内部字符串，保证和旧数据兼容。
-- `fraction` 在 0 到 1 之间；未知进度用 `None`，`stage` 是稳定的阶段码（如 `"uploading"`），不是文案。
-- `detail` 只放给开发者看的技术信息，不得进入界面，也不得含密钥和用户内容。
+- `TaskId`、`SessionId`、`RunId` 的字符串形式：新 `TaskId` 用 UUID v4 小写，读取时兼容旧媒体任务使用的 UUID。按会话格式保存的 `SessionId` 保留旧标识，文件名的校验与到存储路径的映射由 `agent`、`workspace` 负责。`Display`、`Serialize` 都输出内部字符串，保证和旧数据兼容。
+- `TaskProgress` 创建时进度未知，构建器分别填写阶段码、完成量与总量、有限的 0 到 1 比例，读取端使用访问器。阶段码用于本地化。
+- `TaskFailure` 可带经过清洗的技术详情，由构建器填写。发起恢复或重试由拥有该操作的模块根据其状态决定。
 - `ErrorCode` 的取值范围由各模块文档列出（例如 `workspace.path_outside_root`），命名形如 `<crate>.<snake_case>`，一旦发布不得改名；`ui` 以它为键查本地化文案。
 
 ### 需要的端口
@@ -97,15 +94,14 @@ pub struct ErrorCode(&'static str);
 
 ### 事件与错误
 
-- `IdentifierError`：空串、含路径分隔符、超长。
-- 约定的任务形状：长任务调用返回 `(TaskId, 事件流, CancellationToken)`，事件流以 `Succeeded | Failed | Cancelled | Interrupted` 之一结束且只结束一次。取消后必须发出 `Cancelled`，已经完成的任务取消是空操作且不改变结果。
-- `Interrupted` 只用于进程重启后恢复出来的任务，表示"上次运行时被打断"，是否可恢复由对应模块文档说明。
+- `IdentifierError` 表示无效标识，如空串、分隔符、`.`、`..` 或超出所属格式限制。
+- 每个长任务使用同一个 `TaskId`、一个执行事件流和一个取消令牌。各模块契约明确 ID 与令牌由调用方传入或由启动操作返回。仍存活的生产者对一次执行只发一个终态。进程异常退出或流提前断开时，由 `app` 根据检查点归档状态。
+- `Succeeded` 与 `Failed` 表示确定结果。`Cancelled` 表示操作已确认取消，取消信号本身无终态含义。`Interrupted` 表示执行被打断且可按所属模块规则恢复。`ResultUnknown` 表示可能发生外部副作用但无法确认结果，使用 `TaskFailure` 描述原因。终态发布后保持可重取，只有显式恢复才启动新的执行并重用该任务 ID。
 
 ### 数据格式
 
-- 所有类型 `serde` 往返稳定；枚举带 `#[serde(tag = "type")]`，字段名 `snake_case`；`#[non_exhaustive]` 使新增字段与变体不算破坏性变更。
-- 旧数据中的任务状态字符串（`running`、`interrupted`、`succeeded`、`failed`、`cancelled`）由各模块在自己的格式层映射到本协议，`types` 不读旧文件。
-- 不保留未知字段：这里的类型不是持久化格式，只是进程内与跨模块的数据形状。
+- 序列化承诺限于各版本化文件或交换协议明确采用的字段，如持久化检查点中的 ID 字符串。模块拥有自己的版本、未知字段保留和旧状态映射。
+- `TaskEvent<Output>`、`TaskProgress`、`TaskFailure`、`ErrorCode` 的包装及 `CancellationToken` 均是进程内接口。`app` 需要跨重启恢复时，以自有持久化结构记录所需状态。对外稳定的是文档中的错误码字符串。
 
 ### 并发与线程
 
@@ -119,15 +115,13 @@ pub struct ErrorCode(&'static str);
 
 ## 验收与测试
 
-`cargo test -p types`，不依赖其他模块：
+以下验收待实现。运行 `cargo test -p types`，不依赖其他模块：
 
 - ID 的解析、显示和 `serde` 往返；旧会话文件名能解析；含 `/`、`..`、空串被拒绝。
-- `TaskEvent` 的 `serde` 往返，快照测试固定 JSON 形状（`insta`）。
+- 进度的未知值、边界值和无效数值。`app` 的集成测试验证提前断流、取消与已完成竞争、结果未知和终态重取。
 - 取消令牌：子令牌随父令牌取消，反向不影响。
-- 新增变体不破坏已有 JSON（`non_exhaustive` 加反序列化未知变体返回错误而非 panic）。
 
 ## 待定问题
 
-- **`tokio-util` 是否可接受**：它会拉入 `tokio` 的 `sync` 部分。备选是只用标准库自写令牌，但失去异步等待。建议接受。
 - **`ErrorCode` 的集中登记**：各模块各自定义还是集中在 `types`。建议各模块自己定义、`types` 只提供类型，避免 `types` 成为所有模块变更的瓶颈。
 - **`Output` 大对象**：成功结果若是大字节块，是否改为返回句柄而不是值，留给 `media` 与 `providers` 的文档决定。

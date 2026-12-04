@@ -20,6 +20,7 @@
 
 | 路径 | 内容 | 保留 | 丢弃 |
 |---|---|---|---|
+| `packages/nodes/trumanMap/src/index.vue` | `sceneFilePath`、`writeSceneText`、`flushSceneWrite`、`loadScene` | 先保存场景再更新画布引用，旧路径、复制快照、恢复字段、500 ms 防抖与写入排序 | Vue 和宿主 HTTP 错误形状 |
 | `packages/nodes/trumanMap/readme.md` | 功能与操作说明、许可证（Holodeck 派生部分 MIT，其 examples 数据 CC0；Quaternius Universal Animation Library CC0；fzstd MIT）；场景保存在工作区 `assets/<节点ID>/scene.json`，生成的模型也在该目录 | **许可证与归属声明必须随包保留**；场景与模型的保存位置与格式；操作手感 | 联网下载建模引擎与 Node.js 22.2 依赖 |
 | `packages/nodes/trumanMap/src/sceneStudio.vue`、`sceneViewport.ts`、`worldLife.ts`、`stageDirector.ts`、`holodeckAgent.ts`、`setTemplates.ts`、`performanceTimeline.vue` | 编辑器主体、视口、世界生命（人物与群体）、导演、AI 布景代理、影视景模板、表演时间轴 | 场景模型字段、导演规则（景别、焦段、运镜）、模板数据、表演时间轴语义 | Vue 与 three.js 渲染代码 |
 | `.../src/ai*.ts`（`aiScene.ts`、`aiTerrain.ts`、`aiPlacement.ts`、`aiModelParts.ts`）、`agentConversation*`、`agentHost.ts`、`agentSessions.ts` | AI 布景：场景生成、地形、摆放、模型部件；节点内置的 Agent 对话界面与会话 | AI 的工具集合与参数（地形、摆放、建模）；会话沿用 `agent` 的会话格式 | 节点内自带的对话 UI（改用 `ui` 的 Agent 对话组件） |
@@ -52,14 +53,13 @@
 
 ### 进程与窗口
 
-两种运行方式，首选前者待阶段 0 决定：
-
-1. **独立窗口**：`ui` 通过 `app` 启动本 crate 的入口（同进程另开窗口或子进程），主窗口与 Bevy 窗口各自拥有事件循环。
-2. **同窗口嵌入**：Bevy 渲染到纹理再由 `ui` 显示。工作量与风险更高，见待定问题。
+在独立轨道用 Bevy 的独立窗口验证事件循环、glTF、寻路与避让。先用相同场景对比导航生成、路径质量和帧时间，并在三平台验证窗口入口。通过后再决定如何与 GPUI 装配。
 
 ### 场景文件
 
-沿用旧 `scene.json`（`assets/<节点ID>/scene.json`），读时保留未知字段，写时原样回写未改动部分。内部使用 Bevy 的 ECS 世界，保存时转换为文件模型；撤销用命令栈（命令级，类似 `canvas`）。
+沿用 `assets/<节点ID>/scene.json`，保留旧的 `trumanMapPath`、复制快照 `trumanMapSnapshot`、`trumanMapRecovery` 及未知字段。路径读写经 `workspace` 校验，无法打开的旧引用仍留在节点数据里并报告错误。无编辑的场景保留原字节，编辑后保留未知字段。撤销用独立的场景命令栈。
+
+防抖 500 ms，并为每个场景串行提交，捕获原工作区和节点身份。通过 `SceneStorage` 先写已验证的素材，再原子提交场景。只有场景写入成功后，`app` 才提交更新画布引用和清除对应复制快照的画布命令。场景失败时保留原引用和未保存编辑，画布失败时保留已写场景与旧画布或快照并开放重试。重试先核对项目、节点、场景与画布当前修订。
 
 ### 世界模拟
 
@@ -97,7 +97,7 @@ impl StudioHandle {
 }
 
 #[non_exhaustive]
-pub enum StudioEvent { Saved { bytes: Vec<u8> }, Modified, Closed, AssistantRequest(AssistantRequest) }
+pub enum StudioEvent { Saved, SaveFailed(StudioError), Modified, Closed, AssistantRequest(AssistantRequest) }
 
 pub enum ExportRequest { Preview { resolution: Resolution }, ShotList, Storyboard }
 ```
@@ -106,13 +106,13 @@ pub enum ExportRequest { Preview { resolution: Resolution }, ShotList, Storyboar
 
 | 端口 | 由谁实现 | 作用 |
 |---|---|---|
-| `SceneStorage` | `app`（经 `workspace`） | 读写 `scene.json` 与生成的模型文件（`assets/<节点ID>/`） |
+| `SceneStorage` | `app`（经 `workspace`、`canvas`） | 读取场景和模型，按素材 → 场景 → 画布引用提交保存。测试替身记录顺序并可注入每一步失败 |
 | `AssistantPort` | `app`（经 `agent`） | AI 布景与对话：发送请求、接收事件、回传工具结果 |
 | `VideoExporter` | `app`（经 `media`） | 把渲染的帧序列编码为 MP4 |
 
 ### 事件与错误
 
-`StudioError`（稳定码）：`trumanmap.invalid_scene`、`trumanmap.unsupported_version`、`trumanmap.gpu_unavailable`、`trumanmap.asset_missing`、`trumanmap.export_failed`、`trumanmap.cancelled`。导出是长任务，使用 `TaskEvent`。
+`StudioError`（稳定码）：`trumanmap.invalid_scene`、`trumanmap.unsupported_version`、`trumanmap.gpu_unavailable`、`trumanmap.asset_missing`、`trumanmap.save_failed`（保留未完成的保存状态，返回失败环节）、`trumanmap.export_failed`、`trumanmap.cancelled`。导出是长任务，使用 `TaskEvent`。
 
 ### 数据格式
 
@@ -122,7 +122,7 @@ pub enum ExportRequest { Preview { resolution: Resolution }, ShotList, Storyboar
 
 ### 并发与线程
 
-Bevy 在自己的线程运行（独立窗口时拥有主循环）；与外界通过有界通道交换事件；导出在后台任务；不阻塞 `ui` 线程。
+Bevy 窗口在对应平台要求的线程运行，独立原型拥有自己的主循环。与宿主通过有界通道交换事件，保存和导出在后台任务。
 
 ### 稳定性
 
@@ -136,9 +136,10 @@ Bevy 在自己的线程运行（独立窗口时拥有主循环）；与外界通
 
 ## 验收与测试
 
-`cargo test -p trumanmap`，渲染用无窗口的离屏模式或软件适配器：
+以下验收待实现。运行 `cargo test -p trumanmap`，渲染用无窗口的离屏模式或软件适配器：
 
 - **场景往返**：`tests/fixtures/` 中 master 的真实场景（脱敏）读后写回，未改动部分不变，未知字段保留。
+- **引用与保存**：验证旧引用和复制快照、缺件留存、素材 / 场景 / 引用写入顺序、两次写入之间退出后的重试，以及切项目时完成的保存仍指向原工作区。缺少 Bevy 编辑器的发行版也能保留旧画布和场景文件。
 - **模拟确定性**：固定场景在固定时间点的人物位置与动作帧与参考一致（容差内）。
 - **导演**：固定对白与场景生成的镜头序列快照。
 - **撤销**：编辑命令的撤销与重做。
@@ -152,7 +153,7 @@ Bevy 在自己的线程运行（独立窗口时拥有主循环）；与外界通
 
 - **主线切换时是否允许暂缺**（仅所有者可决定）：建议允许，轨道 E 独立排期；旧版在新版里以"暂不可用"提示，保留场景文件。
 - **窗口方案**（阶段 0）：独立窗口、子进程还是同窗口嵌入；与"不可以起子进程"的决定有关（若选子进程需要所有者确认）。
-- **Bevy 版本与生态**：`bevy` 与导航、避让 crate 的版本匹配；`bevy` 与 `wgpu` 版本需要和 `scene`、GPUI 的 `wgpu` 版本协调（或隔离在不同进程）。
+- **Bevy 版本与生态**：独立验证 Bevy 与导航、避让 crate 的版本匹配、三平台构建及运行。若集成到 GPUI 窗口，再验证渲染器间交接。
 - **旧场景的所有字段**：用真实场景整理格式说明（体量大）。
 - **AI 布景的建模引擎**：旧版首次使用需联网下载建模引擎，并依赖 Node.js；新版必须去掉对 Node.js 的依赖，选项：用 Rust 实现建模工具，或转为 Wasm 插件。
 - **导出视频的编码路径**：帧序列经 `media` 编码，还是 Bevy 自带的视频抓取。
