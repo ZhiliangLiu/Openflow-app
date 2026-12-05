@@ -1,0 +1,398 @@
+use std::io;
+use std::os::fd::AsFd;
+use std::os::fd::BorrowedFd;
+use std::os::unix::fs::MetadataExt as UnixMetadataExt;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Instant;
+use std::time::SystemTime;
+
+use cap_fs_ext::DirExt;
+use cap_std::ambient_authority;
+use cap_std::fs::Dir;
+use cap_std::fs::MetadataExt as CapMetadataExt;
+use cap_std::fs::OpenOptionsExt;
+use rustix::fs::AtFlags;
+use rustix::fs::Mode;
+use rustix::fs::OFlags;
+use rustix::fs::RenameFlags;
+
+use crate::error::WorkspaceError;
+
+fn open_error(operation: &'static str, error: rustix::io::Errno) -> WorkspaceError {
+    if error == rustix::io::Errno::LOOP {
+        WorkspaceError::Symlink
+    } else {
+        WorkspaceError::io(operation, None, error.into())
+    }
+}
+
+fn directory_error(operation: &'static str, error: io::Error) -> WorkspaceError {
+    if error.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error()) {
+        WorkspaceError::Symlink
+    } else {
+        WorkspaceError::io(operation, None, error)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub(crate) struct EntryIdentity {
+    pub(crate) device: u64,
+    pub(crate) inode: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub struct WorkspaceEntryKey {
+    pub(crate) parent: EntryIdentity,
+    pub(crate) name: String,
+}
+
+impl WorkspaceEntryKey {
+    pub(crate) fn new(parent: EntryIdentity, name: String) -> Self {
+        Self { parent, name }
+    }
+}
+
+impl EntryIdentity {
+    pub(crate) fn from_cap_metadata(metadata: &cap_std::fs::Metadata) -> Self {
+        Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        }
+    }
+
+    pub(crate) fn from_std_metadata(metadata: &std::fs::Metadata) -> Self {
+        Self {
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum EntryKind {
+    File,
+    Directory,
+}
+
+pub(crate) struct EntryInfo {
+    pub(crate) kind: EntryKind,
+    pub(crate) len: u64,
+    pub(crate) modified: SystemTime,
+    pub(crate) identity: EntryIdentity,
+}
+
+fn entry_info(metadata: cap_std::fs::Metadata) -> Result<EntryInfo, WorkspaceError> {
+    let kind = if metadata.is_file() {
+        EntryKind::File
+    } else if metadata.is_dir() {
+        EntryKind::Directory
+    } else {
+        return Err(WorkspaceError::UnsupportedEntry);
+    };
+    let modified = metadata
+        .modified()
+        .map_err(|error| WorkspaceError::io("read modified time", None, error))?
+        .into_std();
+    Ok(EntryInfo {
+        kind,
+        len: metadata.len(),
+        modified,
+        identity: EntryIdentity::from_cap_metadata(&metadata),
+    })
+}
+
+pub(crate) struct DirectoryHandle {
+    dir: Dir,
+    identity: EntryIdentity,
+}
+
+impl AsFd for DirectoryHandle {
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.dir.as_fd()
+    }
+}
+
+impl DirectoryHandle {
+    pub(crate) fn open_root(path: &Path) -> Result<(Self, PathBuf), WorkspaceError> {
+        let started = Instant::now();
+        if !path.is_absolute() {
+            return Err(WorkspaceError::InvalidPath);
+        }
+        let canonical = std::fs::canonicalize(path)
+            .map_err(|error| WorkspaceError::io("canonicalize root", Some(path), error))?;
+        let dir = Dir::open_ambient_dir(&canonical, ambient_authority())
+            .map_err(|error| WorkspaceError::io("open root", Some(&canonical), error))?;
+        let handle = Self::from_dir(dir, Some(&canonical))?;
+        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        logging::debug!(state = "success", duration_ms, "workspace root opened");
+        Ok((handle, canonical))
+    }
+
+    fn from_dir(dir: Dir, path: Option<&Path>) -> Result<Self, WorkspaceError> {
+        let metadata = dir
+            .dir_metadata()
+            .map_err(|error| WorkspaceError::io("read root metadata", path, error))?;
+        if !metadata.is_dir() {
+            return Err(WorkspaceError::UnsupportedEntry);
+        }
+        let identity = EntryIdentity::from_cap_metadata(&metadata);
+        Ok(Self { dir, identity })
+    }
+
+    pub(crate) fn identity(&self) -> EntryIdentity {
+        self.identity
+    }
+
+    pub(crate) fn try_clone(&self) -> Result<Self, WorkspaceError> {
+        let dir = self
+            .dir
+            .try_clone()
+            .map_err(|error| WorkspaceError::io("clone directory", None, error))?;
+        Ok(Self {
+            dir,
+            identity: self.identity,
+        })
+    }
+
+    pub(crate) fn self_info(&self) -> Result<EntryInfo, WorkspaceError> {
+        let metadata = self
+            .dir
+            .dir_metadata()
+            .map_err(|error| WorkspaceError::io("read directory metadata", None, error))?;
+        entry_info(metadata)
+    }
+
+    pub(crate) fn open_dir(&self, name: &str) -> Result<Self, WorkspaceError> {
+        let metadata = match self.dir.symlink_metadata(name) {
+            Ok(metadata) => metadata,
+            Err(error) => return Err(WorkspaceError::io("open directory", None, error)),
+        };
+        if metadata.is_symlink() {
+            return Err(WorkspaceError::Symlink);
+        }
+        if !metadata.is_dir() {
+            return Err(WorkspaceError::UnsupportedEntry);
+        }
+        let dir = self
+            .dir
+            .open_dir_nofollow(name)
+            .map_err(|error| directory_error("open directory", error))?;
+        Self::from_dir(dir, None)
+    }
+
+    pub(crate) fn create_dir(&self, name: &str) -> Result<(), WorkspaceError> {
+        self.dir
+            .create_dir(name)
+            .map_err(|error| WorkspaceError::io("create directory", None, error))
+    }
+
+    pub(crate) fn entries(&self) -> Result<cap_std::fs::ReadDir, WorkspaceError> {
+        self.dir
+            .entries()
+            .map_err(|error| WorkspaceError::io("list directory", None, error))
+    }
+
+    pub(crate) fn inspect(&self, name: &str) -> Result<Option<EntryInfo>, WorkspaceError> {
+        let metadata = match self.dir.symlink_metadata(name) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(WorkspaceError::io("read metadata", None, error)),
+        };
+        if metadata.is_symlink() {
+            return Err(WorkspaceError::Symlink);
+        }
+        entry_info(metadata).map(Some)
+    }
+
+    pub(crate) fn open_regular_file(&self, name: &str) -> Result<std::fs::File, WorkspaceError> {
+        let fd = rustix::fs::openat(
+            &self.dir,
+            name,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|error| open_error("open file", error))?;
+        let file = std::fs::File::from(fd);
+        let metadata = file
+            .metadata()
+            .map_err(|error| WorkspaceError::io("read file metadata", None, error))?;
+        if !metadata.is_file() {
+            return Err(WorkspaceError::UnsupportedEntry);
+        }
+        Ok(file)
+    }
+
+    pub(crate) fn open_regular_file_for_write(
+        &self,
+        name: &str,
+    ) -> Result<std::fs::File, WorkspaceError> {
+        let fd = rustix::fs::openat(
+            &self.dir,
+            name,
+            OFlags::WRONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|error| open_error("open file for write", error))?;
+        let file = std::fs::File::from(fd);
+        let metadata = file
+            .metadata()
+            .map_err(|error| WorkspaceError::io("read file metadata", None, error))?;
+        if !metadata.is_file() {
+            return Err(WorkspaceError::UnsupportedEntry);
+        }
+        Ok(file)
+    }
+
+    pub(crate) fn create_temp_file(
+        &self,
+        name: &str,
+        mode: u32,
+    ) -> Result<std::fs::File, WorkspaceError> {
+        let mut options = cap_std::fs::OpenOptions::new();
+        options.write(true).create_new(true).mode(mode);
+        let file = self
+            .dir
+            .open_with(name, &options)
+            .map_err(|error| WorkspaceError::io("create temporary file", None, error))?;
+        Ok(file.into_std())
+    }
+
+    pub(crate) fn rename(
+        &self,
+        from: &str,
+        target: &DirectoryHandle,
+        to: &str,
+        replace: bool,
+    ) -> Result<(), WorkspaceError> {
+        let flags = if replace {
+            RenameFlags::empty()
+        } else {
+            RenameFlags::NOREPLACE
+        };
+        rustix::fs::renameat_with(&self.dir, from, &target.dir, to, flags)
+            .map_err(|error| WorkspaceError::io("rename", None, error.into()))
+    }
+
+    pub(crate) fn remove_file(&self, name: &str) -> Result<(), WorkspaceError> {
+        rustix::fs::unlinkat(&self.dir, name, AtFlags::empty())
+            .map_err(|error| WorkspaceError::io("remove file", None, error.into()))
+    }
+
+    pub(crate) fn remove_dir(&self, name: &str) -> Result<(), WorkspaceError> {
+        rustix::fs::unlinkat(&self.dir, name, AtFlags::REMOVEDIR)
+            .map_err(|error| WorkspaceError::io("remove directory", None, error.into()))
+    }
+
+    pub(crate) fn remove_dir_all(&self, name: &str) -> Result<(), WorkspaceError> {
+        self.dir
+            .remove_dir_all(name)
+            .map_err(|error| WorkspaceError::io("remove directory tree", None, error))
+    }
+
+    pub(crate) fn sync(&self) -> Result<(), WorkspaceError> {
+        rustix::fs::fsync(&self.dir)
+            .map_err(|error| WorkspaceError::io("sync directory", None, error.into()))
+    }
+
+    pub(crate) fn actual_name(
+        &self,
+        requested: &str,
+        file: &std::fs::File,
+    ) -> Result<String, WorkspaceError> {
+        let metadata = file
+            .metadata()
+            .map_err(|error| WorkspaceError::io("read entry metadata", None, error))?;
+        self.actual_name_for_identity(requested, EntryIdentity::from_std_metadata(&metadata))
+    }
+
+    pub(crate) fn actual_name_for_identity(
+        &self,
+        requested: &str,
+        identity: EntryIdentity,
+    ) -> Result<String, WorkspaceError> {
+        for entry in self.entries()? {
+            let entry = entry.map_err(|error| WorkspaceError::io("list directory", None, error))?;
+            let file_type = entry
+                .file_type()
+                .map_err(|error| WorkspaceError::io("read entry type", None, error))?;
+            if file_type.is_symlink() {
+                continue;
+            }
+            if entry.file_name().to_str() != Some(requested) {
+                continue;
+            }
+            let metadata = entry
+                .metadata()
+                .map_err(|error| WorkspaceError::io("read entry metadata", None, error))?;
+            if EntryIdentity::from_cap_metadata(&metadata) == identity {
+                return Ok(requested.to_owned());
+            }
+        }
+        let mut candidate = None;
+        for entry in self.entries()? {
+            let entry = entry.map_err(|error| WorkspaceError::io("list directory", None, error))?;
+            let file_type = entry
+                .file_type()
+                .map_err(|error| WorkspaceError::io("read entry type", None, error))?;
+            if file_type.is_symlink() {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                continue;
+            };
+            if name == requested {
+                continue;
+            }
+            let metadata = entry
+                .metadata()
+                .map_err(|error| WorkspaceError::io("read entry metadata", None, error))?;
+            if EntryIdentity::from_cap_metadata(&metadata) != identity {
+                continue;
+            }
+            if candidate.is_some() {
+                return Err(WorkspaceError::UnsupportedFilesystem);
+            }
+            candidate = Some(name);
+        }
+        candidate.ok_or(WorkspaceError::NotFound)
+    }
+}
+
+#[derive(Clone)]
+pub struct WorkspaceRoot {
+    handle: Arc<DirectoryHandle>,
+    path: Arc<PathBuf>,
+}
+
+impl WorkspaceRoot {
+    pub async fn open(path: &Path) -> Result<Self, WorkspaceError> {
+        let path = path.to_path_buf();
+        crate::files::blocking("open workspace root", move || Self::open_blocking(&path)).await
+    }
+
+    pub(crate) fn open_blocking(path: &Path) -> Result<Self, WorkspaceError> {
+        let (handle, canonical) = DirectoryHandle::open_root(path)?;
+        Ok(Self {
+            handle: Arc::new(handle),
+            path: Arc::new(canonical),
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn same_directory(&self, other: &WorkspaceRoot) -> bool {
+        self.handle.identity() == other.handle.identity()
+    }
+
+    pub(crate) fn handle(&self) -> &DirectoryHandle {
+        &self.handle
+    }
+
+    pub(crate) fn identity(&self) -> EntryIdentity {
+        self.handle.identity()
+    }
+}

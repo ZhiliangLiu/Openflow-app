@@ -30,9 +30,9 @@ Rules for every crate under `crates/`. The repository root `AGENTS.md` applies a
       }
   });
   ```
-* Avoid `panic!`, `unreachable!`, `.unwrap()`, `unsafe` and clippy rule ignores. Prefer `if let` and let chains to handle fallibility.
+* Avoid `panic!`, `unreachable!`, `.unwrap()` and clippy rule ignores. Prefer `if let` and let chains to handle fallibility.
 * Prefer exhaustive `match` expressions without wildcard (`_`) arms over `matches!`, so new enum variants require explicit handling.
-* Avoid `unsafe`; ask before introducing it. Prefer `#[expect(...)]` over `#[allow(...)]` if clippy must be disabled.
+* Never add `unsafe` code to this repository. Use a safe standard or third-party API; if a capability appears to require an `unsafe` block or direct FFI, stop and report the gap instead. Prefer `#[expect(...)]` over `#[allow(...)]` if clippy must be disabled.
 * Prefer top-level imports over local imports or fully qualified names.
 * Avoid `Kind` as a type-name suffix. Name the type after what its variants are.
 * Spell `Context` out: name a context type `ComboboxTriggerContext`, never `...Ctx`. `cx` is reserved for GPUI's `App`, `Context<T>` and `AsyncApp`.

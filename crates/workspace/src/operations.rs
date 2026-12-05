@@ -1,0 +1,611 @@
+use std::io;
+use std::io::Read;
+use std::path::Path;
+use std::time::Instant;
+
+use rustix::fs::Mode;
+use rustix::fs::OFlags;
+use types::CancellationToken;
+
+use crate::error::WorkspaceError;
+use crate::files::FileInfo;
+use crate::files::Workspace;
+use crate::files::blocking;
+use crate::files::file_info;
+use crate::path::WorkspacePath;
+use crate::platform::DirectoryHandle;
+use crate::platform::EntryIdentity;
+use crate::platform::EntryKind;
+use crate::platform::WorkspaceEntryKey;
+
+const MAX_IMPORT_BYTES: u64 = 100 * 1024 * 1024;
+const COPY_CHUNK: usize = 64 * 1024;
+
+pub struct DeletionTarget {
+    workspace: Workspace,
+    path: WorkspacePath,
+    identity: EntryIdentity,
+    recursive: bool,
+}
+
+impl DeletionTarget {
+    pub fn confirmed_by_user(self) -> DeletionApproval {
+        DeletionApproval {
+            workspace: self.workspace,
+            path: self.path,
+            identity: self.identity,
+            recursive: self.recursive,
+        }
+    }
+}
+
+pub struct DeletionApproval {
+    workspace: Workspace,
+    path: WorkspacePath,
+    identity: EntryIdentity,
+    recursive: bool,
+}
+
+impl Workspace {
+    pub async fn create_directory(&self, path: &WorkspacePath) -> Result<(), WorkspaceError> {
+        if path.as_str().is_empty() {
+            return Err(WorkspaceError::Protected);
+        }
+        let guard = self.coordinator().try_acquire_structural(path.clone())?;
+        let workspace = self.clone();
+        let requested = path.clone();
+        blocking("create directory", move || {
+            let _guard = guard;
+            let started = Instant::now();
+            let mut handle = workspace.root().handle().try_clone()?;
+            for segment in requested.segments() {
+                match handle.inspect(segment)? {
+                    Some(info) if info.kind == EntryKind::Directory => {
+                        handle = handle.open_dir(segment)?;
+                    }
+                    Some(_) => return Err(WorkspaceError::AlreadyExists),
+                    None => {
+                        handle.create_dir(segment)?;
+                        handle = handle.open_dir(segment)?;
+                    }
+                }
+            }
+            handle.sync()?;
+            log_operation(&started, "create directory");
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn copy(
+        &self,
+        from: &WorkspacePath,
+        to: &WorkspacePath,
+    ) -> Result<(), WorkspaceError> {
+        if from.as_str().is_empty() || to.as_str().is_empty() {
+            return Err(WorkspaceError::Protected);
+        }
+        if from == to || from.is_ancestor_or_equal(to) {
+            return Err(WorkspaceError::Protected);
+        }
+        let source_guard = self.coordinator().try_acquire_structural(from.clone())?;
+        let target_guard = self.coordinator().try_acquire_structural(to.clone())?;
+        let workspace = self.clone();
+        let source_path = from.clone();
+        let target_path = to.clone();
+        blocking("copy", move || {
+            let _source_guard = source_guard;
+            let _target_guard = target_guard;
+            let started = Instant::now();
+            let (source_parent, source_leaf, _) = workspace.resolve_parent(&source_path)?;
+            let source_info = source_parent
+                .inspect(&source_leaf)?
+                .ok_or(WorkspaceError::NotFound)?;
+            let (target_parent, target_leaf, _) = workspace.resolve_parent(&target_path)?;
+            if target_parent.inspect(&target_leaf)?.is_some() {
+                return Err(WorkspaceError::AlreadyExists);
+            }
+            match source_info.kind {
+                EntryKind::File => {
+                    copy_file(&source_parent, &source_leaf, &target_parent, &target_leaf).map_err(
+                        |error| WorkspaceError::CopyIncomplete {
+                            target: target_path.clone(),
+                            source: Box::new(error),
+                        },
+                    )?;
+                }
+                EntryKind::Directory => {
+                    target_parent.create_dir(&target_leaf).map_err(|error| {
+                        WorkspaceError::CopyIncomplete {
+                            target: target_path.clone(),
+                            source: Box::new(error),
+                        }
+                    })?;
+                    let source_directory =
+                        source_parent.open_dir(&source_leaf).map_err(|error| {
+                            WorkspaceError::CopyIncomplete {
+                                target: target_path.clone(),
+                                source: Box::new(error),
+                            }
+                        })?;
+                    let target_directory =
+                        target_parent.open_dir(&target_leaf).map_err(|error| {
+                            WorkspaceError::CopyIncomplete {
+                                target: target_path.clone(),
+                                source: Box::new(error),
+                            }
+                        })?;
+                    copy_directory(&source_directory, &target_directory).map_err(|error| {
+                        WorkspaceError::CopyIncomplete {
+                            target: target_path.clone(),
+                            source: Box::new(error),
+                        }
+                    })?;
+                }
+            }
+            sync_or_warn(&target_parent);
+            log_operation(&started, "copy");
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn rename(
+        &self,
+        from: &WorkspacePath,
+        to: &WorkspacePath,
+    ) -> Result<(), WorkspaceError> {
+        if from.as_str().is_empty() || to.as_str().is_empty() {
+            return Err(WorkspaceError::Protected);
+        }
+        if from == to {
+            return Ok(());
+        }
+        if from.is_ancestor_or_equal(to) {
+            return Err(WorkspaceError::Protected);
+        }
+        let source_guard = self.coordinator().try_acquire_structural(from.clone())?;
+        let target_guard = self.coordinator().try_acquire_structural(to.clone())?;
+        let workspace = self.clone();
+        let source_path = from.clone();
+        let target_path = to.clone();
+        blocking("rename", move || {
+            let _source_guard = source_guard;
+            let _target_guard = target_guard;
+            let started = Instant::now();
+            let (source_parent, source_leaf, _) = workspace.resolve_parent(&source_path)?;
+            let source_info = source_parent
+                .inspect(&source_leaf)?
+                .ok_or(WorkspaceError::NotFound)?;
+            let (target_parent, target_leaf, _) = workspace.resolve_parent(&target_path)?;
+            let target_info = target_parent.inspect(&target_leaf)?;
+            let same_entry = match (&target_info, source_info.kind) {
+                (None, _) => false,
+                (Some(target), EntryKind::File) => {
+                    if target.identity != source_info.identity {
+                        false
+                    } else {
+                        let source_file = source_parent.open_regular_file(&source_leaf)?;
+                        let target_file = target_parent.open_regular_file(&target_leaf)?;
+                        source_parent.actual_name(&source_leaf, &source_file)?
+                            == target_parent.actual_name(&target_leaf, &target_file)?
+                    }
+                }
+                (Some(target), EntryKind::Directory) => target.identity == source_info.identity,
+            };
+            if target_info.is_some() && !same_entry {
+                return Err(WorkspaceError::AlreadyExists);
+            }
+            if source_parent.identity().device == target_parent.identity().device {
+                source_parent.rename(&source_leaf, &target_parent, &target_leaf, same_entry)?;
+            } else {
+                if source_info.kind == EntryKind::Directory {
+                    return Err(WorkspaceError::UnsupportedFilesystem);
+                }
+                copy_file(&source_parent, &source_leaf, &target_parent, &target_leaf)?;
+                let target_published = target_parent
+                    .inspect(&target_leaf)?
+                    .ok_or(WorkspaceError::Protected)?;
+                let source_current = source_parent
+                    .inspect(&source_leaf)?
+                    .ok_or(WorkspaceError::Protected)?;
+                if source_current.identity != source_info.identity {
+                    rollback_target(&target_parent, &target_leaf, target_published.identity);
+                    return Err(WorkspaceError::Protected);
+                }
+                if let Err(error) = source_parent.remove_file(&source_leaf) {
+                    rollback_target(&target_parent, &target_leaf, target_published.identity);
+                    return Err(error);
+                }
+            }
+            sync_or_warn(&source_parent);
+            sync_or_warn(&target_parent);
+            log_operation(&started, "rename");
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn prepare_deletion(
+        &self,
+        target: &WorkspacePath,
+        recursive: bool,
+    ) -> Result<DeletionTarget, WorkspaceError> {
+        if target.as_str().is_empty() {
+            return Err(WorkspaceError::Protected);
+        }
+        let workspace = self.clone();
+        let requested = target.clone();
+        blocking("prepare deletion", move || {
+            let (parent, leaf, _) = workspace.resolve_parent(&requested)?;
+            let info = parent.inspect(&leaf)?.ok_or(WorkspaceError::NotFound)?;
+            Ok(DeletionTarget {
+                workspace,
+                path: requested,
+                identity: info.identity,
+                recursive,
+            })
+        })
+        .await
+    }
+
+    pub async fn remove(&self, approval: DeletionApproval) -> Result<(), WorkspaceError> {
+        let DeletionApproval {
+            workspace,
+            path,
+            identity,
+            recursive,
+        } = approval;
+        if !workspace.root().same_directory(self.root()) {
+            return Err(WorkspaceError::Protected);
+        }
+        let guard = workspace
+            .coordinator()
+            .try_acquire_structural(path.clone())?;
+        blocking("remove", move || {
+            let _guard = guard;
+            let started = Instant::now();
+            let (parent, leaf, _) = workspace.resolve_parent(&path)?;
+            let info = parent.inspect(&leaf)?.ok_or(WorkspaceError::Protected)?;
+            if info.identity != identity {
+                return Err(WorkspaceError::Protected);
+            }
+            match info.kind {
+                EntryKind::File => {
+                    let current = parent.inspect(&leaf)?.ok_or(WorkspaceError::Protected)?;
+                    if current.identity != identity {
+                        return Err(WorkspaceError::Protected);
+                    }
+                    parent.remove_file(&leaf)?;
+                }
+                EntryKind::Directory => {
+                    if recursive {
+                        verify_tree(&parent, &leaf)?;
+                        remove_tree(&parent, &leaf)?;
+                    } else {
+                        let directory = parent.open_dir(&leaf)?;
+                        let mut entries = directory.entries()?;
+                        if entries.next().is_some() {
+                            return Err(WorkspaceError::Io {
+                                operation: "remove directory",
+                                path: None,
+                                source: io::Error::from(io::ErrorKind::DirectoryNotEmpty),
+                            });
+                        }
+                        let current = parent.inspect(&leaf)?.ok_or(WorkspaceError::Protected)?;
+                        if current.identity != identity {
+                            return Err(WorkspaceError::Protected);
+                        }
+                        parent.remove_dir(&leaf)?;
+                    }
+                }
+            }
+            sync_or_warn(&parent);
+            log_operation(&started, "remove");
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn import_external(
+        &self,
+        source: &Path,
+        target: &WorkspacePath,
+        cancel: &CancellationToken,
+    ) -> Result<FileInfo, WorkspaceError> {
+        if target.as_str().is_empty() {
+            return Err(WorkspaceError::Protected);
+        }
+        if !source.is_absolute() {
+            return Err(WorkspaceError::InvalidPath);
+        }
+        if cancel.is_cancelled() {
+            return Err(WorkspaceError::Cancelled);
+        }
+        let source = source.to_path_buf();
+        let workspace = self.clone();
+        let requested = target.clone();
+        let prepared = blocking("prepare import", move || {
+            let metadata = std::fs::symlink_metadata(&source)
+                .map_err(|error| WorkspaceError::io("read import source", Some(&source), error))?;
+            if metadata.file_type().is_symlink() {
+                return Err(WorkspaceError::Symlink);
+            }
+            if !metadata.is_file() {
+                return Err(WorkspaceError::UnsupportedEntry);
+            }
+            if metadata.len() > MAX_IMPORT_BYTES {
+                return Err(WorkspaceError::FileTooLarge);
+            }
+            let fd = rustix::fs::open(
+                &source,
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(|error| {
+                WorkspaceError::io("open import source", Some(&source), error.into())
+            })?;
+            let file = std::fs::File::from(fd);
+            let (parent, leaf, _) = workspace.resolve_parent(&requested)?;
+            if parent.inspect(&leaf)?.is_some() {
+                return Err(WorkspaceError::AlreadyExists);
+            }
+            let key = WorkspaceEntryKey::new(parent.identity(), leaf.clone());
+            Ok((parent, leaf, key, file, metadata.len()))
+        })
+        .await?;
+        let (parent, leaf, key, source_file, source_len) = prepared;
+        let permit = self
+            .coordinator()
+            .acquire_write(key, target.clone(), cancel)
+            .await?;
+        let cancel = cancel.clone();
+        let target_path = target.clone();
+        blocking("import file", move || {
+            let _permit = permit;
+            let started = Instant::now();
+            import_file(&parent, &leaf, source_file, source_len, &cancel)?;
+            let info = parent.inspect(&leaf)?.ok_or(WorkspaceError::NotFound)?;
+            let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            logging::debug!(
+                state = "success",
+                bytes = source_len,
+                duration_ms,
+                "import finished"
+            );
+            Ok(file_info(target_path, info))
+        })
+        .await
+    }
+}
+
+fn import_file(
+    parent: &DirectoryHandle,
+    leaf: &str,
+    mut source: std::fs::File,
+    source_len: u64,
+    cancel: &CancellationToken,
+) -> Result<(), WorkspaceError> {
+    let temp = temp_name();
+    let mut target_file = parent.create_temp_file(&temp, 0o644)?;
+    let temp_identity = target_file
+        .metadata()
+        .map(|metadata| EntryIdentity::from_std_metadata(&metadata))
+        .map_err(|error| WorkspaceError::io("read import temporary metadata", None, error))?;
+    let copy_result = (|| {
+        let mut total = 0_u64;
+        let mut buffer = [0_u8; COPY_CHUNK];
+        loop {
+            if cancel.is_cancelled() {
+                return Err(WorkspaceError::Cancelled);
+            }
+            let read = source
+                .read(&mut buffer)
+                .map_err(|error| WorkspaceError::io("read import source", None, error))?;
+            if read == 0 {
+                break;
+            }
+            total = total.saturating_add(read as u64);
+            if total > MAX_IMPORT_BYTES {
+                return Err(WorkspaceError::FileTooLarge);
+            }
+            io::Write::write_all(&mut target_file, &buffer[..read])
+                .map_err(|error| WorkspaceError::io("write import", None, error))?;
+        }
+        if total != source_len {
+            return Err(WorkspaceError::Conflict);
+        }
+        target_file
+            .sync_all()
+            .map_err(|error| WorkspaceError::io("sync import", None, error))
+    })();
+    if let Err(error) = copy_result {
+        drop(target_file);
+        cleanup_temp(parent, &temp, temp_identity);
+        return Err(error);
+    }
+    drop(target_file);
+    if let Err(error) = parent.rename(&temp, parent, leaf, false) {
+        cleanup_temp(parent, &temp, temp_identity);
+        return Err(error);
+    }
+    if parent.sync().is_err() {
+        logging::warn!(
+            state = "degraded",
+            "error.code" = "workspace.io",
+            "import sync failed"
+        );
+    }
+    Ok(())
+}
+
+fn copy_file(
+    source_parent: &DirectoryHandle,
+    source_leaf: &str,
+    target_parent: &DirectoryHandle,
+    target_leaf: &str,
+) -> Result<(), WorkspaceError> {
+    let mut source = source_parent.open_regular_file(source_leaf)?;
+    let temp = temp_name();
+    let mut target = target_parent.create_temp_file(&temp, 0o644)?;
+    let temp_identity = target
+        .metadata()
+        .map(|metadata| EntryIdentity::from_std_metadata(&metadata))
+        .map_err(|error| WorkspaceError::io("read copy temporary metadata", None, error))?;
+    if let Err(error) = io::copy(&mut source, &mut target) {
+        drop(target);
+        cleanup_temp(target_parent, &temp, temp_identity);
+        return Err(WorkspaceError::io("copy file", None, error));
+    }
+    if let Err(error) = target.sync_all() {
+        drop(target);
+        cleanup_temp(target_parent, &temp, temp_identity);
+        return Err(WorkspaceError::io("sync copied file", None, error));
+    }
+    drop(target);
+    if let Err(error) = target_parent.rename(&temp, target_parent, target_leaf, false) {
+        cleanup_temp(target_parent, &temp, temp_identity);
+        return Err(error);
+    }
+    Ok(())
+}
+
+fn copy_directory(
+    source: &DirectoryHandle,
+    target: &DirectoryHandle,
+) -> Result<(), WorkspaceError> {
+    let mut names = Vec::new();
+    for entry in source.entries()? {
+        let entry = entry.map_err(|error| WorkspaceError::io("list copy source", None, error))?;
+        let name = entry
+            .file_name()
+            .to_str()
+            .ok_or(WorkspaceError::UnsupportedEntry)?
+            .to_owned();
+        WorkspacePath::parse(&name).map_err(|_| WorkspaceError::UnsupportedEntry)?;
+        names.push(name);
+    }
+    names.sort();
+    for name in names {
+        let info = source.inspect(&name)?.ok_or(WorkspaceError::NotFound)?;
+        match info.kind {
+            EntryKind::Directory => {
+                target.create_dir(&name)?;
+                let source_child = source.open_dir(&name)?;
+                let target_child = target.open_dir(&name)?;
+                copy_directory(&source_child, &target_child)?;
+            }
+            EntryKind::File => copy_file(source, &name, target, &name)?,
+        }
+    }
+    Ok(())
+}
+
+fn verify_tree(parent: &DirectoryHandle, name: &str) -> Result<(), WorkspaceError> {
+    let directory = parent.open_dir(name)?;
+    for entry in directory.entries()? {
+        let entry = entry.map_err(|error| WorkspaceError::io("verify deletion", None, error))?;
+        let file_type = entry
+            .file_type()
+            .map_err(|error| WorkspaceError::io("verify deletion entry", None, error))?;
+        if file_type.is_symlink() {
+            return Err(WorkspaceError::Symlink);
+        }
+        let child = entry
+            .file_name()
+            .to_str()
+            .ok_or(WorkspaceError::UnsupportedEntry)?
+            .to_owned();
+        if file_type.is_dir() {
+            verify_tree(&directory, &child)?;
+        } else if !file_type.is_file() {
+            return Err(WorkspaceError::UnsupportedEntry);
+        }
+    }
+    Ok(())
+}
+
+fn remove_tree(parent: &DirectoryHandle, name: &str) -> Result<(), WorkspaceError> {
+    let directory = parent.open_dir(name)?;
+    for entry in directory.entries()? {
+        let entry = entry.map_err(|error| WorkspaceError::io("remove directory", None, error))?;
+        let file_type = entry
+            .file_type()
+            .map_err(|error| WorkspaceError::io("remove directory entry", None, error))?;
+        let child = entry
+            .file_name()
+            .to_str()
+            .ok_or(WorkspaceError::UnsupportedEntry)?
+            .to_owned();
+        if file_type.is_dir() {
+            remove_tree(&directory, &child)?;
+        } else if file_type.is_file() || file_type.is_symlink() {
+            directory.remove_file(&child)?;
+        } else {
+            return Err(WorkspaceError::UnsupportedEntry);
+        }
+    }
+    let current = parent.inspect(name)?.ok_or(WorkspaceError::Protected)?;
+    if current.identity != directory.identity() {
+        return Err(WorkspaceError::Protected);
+    }
+    parent.remove_dir(name)
+}
+
+fn rollback_target(parent: &DirectoryHandle, leaf: &str, identity: EntryIdentity) {
+    let matches = matches!(
+        parent.inspect(leaf),
+        Ok(Some(info)) if info.identity == identity
+    );
+    if !matches {
+        return;
+    }
+    if parent.remove_file(leaf).is_err() {
+        logging::warn!(
+            state = "degraded",
+            "error.code" = "workspace.io",
+            "rename rollback failed"
+        );
+    }
+}
+
+fn cleanup_temp(parent: &DirectoryHandle, temp: &str, identity: EntryIdentity) {
+    let matches = matches!(
+        parent.inspect(temp),
+        Ok(Some(info)) if info.identity == identity
+    );
+    if !matches {
+        return;
+    }
+    if parent.remove_file(temp).is_err() {
+        logging::warn!(
+            state = "degraded",
+            "error.code" = "workspace.io",
+            "temporary file cleanup failed"
+        );
+    }
+}
+
+fn temp_name() -> String {
+    format!(".openflow-{}.tmp", uuid::Uuid::new_v4())
+}
+
+fn sync_or_warn(parent: &DirectoryHandle) {
+    if parent.sync().is_err() {
+        logging::warn!(
+            state = "degraded",
+            "error.code" = "workspace.io",
+            "directory sync failed"
+        );
+    }
+}
+
+fn log_operation(started: &Instant, operation: &'static str) {
+    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    logging::debug!(
+        state = "success",
+        duration_ms,
+        operation,
+        "workspace operation"
+    );
+}

@@ -48,7 +48,7 @@
 
 | 用途 | 选型 | 说明 |
 |---|---|---|
-| 根目录能力与原子发布 | 先验证 `cap-std` / `cap-fs-ext` 及平台文件原语 | 需验证逐段拒绝符号链接与 reparse point，以及全程相对句柄操作。只接受能在目标父目录句柄下发布的暂存方案。 |
+| 根目录能力与原子发布 | 先验证 `cap-std` / `cap-fs-ext` 及平台文件原语 | 需验证逐段拒绝符号链接与 reparse point，以及全程相对句柄操作。只接受能在目标父目录句柄下发布的暂存方案。macOS 的目录项真实名称通过父目录枚举和句柄身份匹配安全取得，不使用 `unsafe` 或平台 FFI。 |
 | 内容修订号 | SHA-256，优先复用已有实现 | 精确匹配旧版快照修订号，算法与版本选型见 [迁移计划 §3](../MIGRATION_PLAN.md#3-模块迁移与依赖选型)。 |
 | 阻塞 IO、队列和通知 | `tokio` 1 | 复用 `app` 持有的运行时，使用 `spawn_blocking` 和同步原语。 |
 | 编辑租约 | `std::fs::File::try_lock` | 使用已验证的同一锁文件句柄，由操作系统在关闭或进程退出时释放。 |
@@ -60,8 +60,8 @@
 
 ### 工作区与路径
 
-- `app` 将经用户授权的绝对目录交给 `WorkspaceRoot::open`，该对象持有已打开的普通目录句柄及其身份。根的展示路径只用于展示与项目登记。后续读取、枚举、创建、发布、改名和删除均用句柄相对操作。设置数据目录也用同一套文件边界。
-- `WorkspacePath` 是 UTF-8 相对路径，以 `/` 分隔并保留大小写与 Unicode 原样。除表示根的空串外，拒绝空段、`.`、`..`、绝对路径、反斜杠、Windows 卷前缀、控制字符、`<>:"|?*`、Windows 保留名及以点或空格结尾的段。可移植规则同时适用于既有路径。空路径只可用于目录枚举和元数据。画布节点 ID 须独立通过路径段校验才可用于素材目录。
+- `app` 将经用户授权的绝对目录交给 `WorkspaceRoot::open`。打开时先规范化绝对路径一次，再以普通目录句柄及其身份保存；规范化后的路径用于展示与项目登记。后续读取、枚举、创建、发布、改名和删除均用句柄相对操作，不再按规范化后的字符串重新打开。设置数据目录也用同一套文件边界。
+- `WorkspacePath` 是 UTF-8 相对路径，以 `/` 分隔并保留大小写与 Unicode 原样。除表示根的空串外，拒绝空段、`.`、`..`、绝对路径、反斜杠、Windows 卷前缀、控制字符、`<>:"|?*`、Windows 保留名及以点或空格结尾的段。总长度不超过 4096 字节，单段不超过 255 字节。可移植规则同时适用于既有路径。空路径只可用于目录枚举和元数据。画布节点 ID 须独立通过路径段校验才可用于素材目录。
 - 逐段打开并检查目录，叶子按操作要求打开或检查。Unix 使用不跟随符号链接的目录相对操作。Windows 以父句柄为基准打开组件并拒绝带 reparse 属性的条目，包括 junction。相对打开、检查与后续操作均绑定同一对象，禁止校验绝对字符串后再按字符串重新打开。需要新建目录的操作逐层安全创建，普通 `write` 要求父目录已存在。平台或文件系统无法满足这些约束时拒绝操作。参见 [cap-fs-ext 目录接口](https://docs.rs/cap-fs-ext/latest/cap_fs_ext/trait.DirExt.html)、[Linux openat2](https://man7.org/linux/man-pages/man2/openat2.2.html) 与 [Windows reparse point 文档](https://learn.microsoft.com/en-us/windows/win32/fileio/reparse-points-and-file-operations)。
 - 枚举只返回可表示为 `WorkspacePath` 的普通文件和目录。链接、特殊文件和无法表示的条目跳过，目录本身的读取失败按类型化错误返回。对已知目标发起直接操作时按相应路径、链接或类型错误返回。枚举结果可在使用前变化，使用时重新逐段校验。
 
@@ -103,9 +103,9 @@
 
 数据目录下的 `settings.json` 读取为 JSON 对象。只有文件明确不存在时可从空设置开始，首写用独占发布。读取成功但文件不是有效 JSON 对象时返回 `SettingsCorrupt`，原文件保留原位，不自动改名、重建或覆盖。`app` 可以用内存中的默认值继续启动并显示原因。权限错误与其他 IO 错误分别上报，仍保留原文件。
 
-更新设置只改目标路径，下层键按给定的路径段处理，键中的点是普通字符。合并最新已提交的对象、写回与更新缓存串行，保留各层无关字段。按文件修订号保存，失败时保留上次已提交的缓存，外部修改需重新读取后处理。
+更新设置只改目标路径，下层键按给定的路径段处理，键中的点是普通字符。合并最新已提交的对象、写回与更新缓存串行，保留各层无关字段。按文件修订号保存，失败时保留上次已提交的缓存；外部修改后由调用方先 `SettingsStore::reload` 再重试，缓存不会自行覆盖外部内容。
 
-项目登记使用 `settings.stores["openflow.projectList"]` 对象。其 `project` 为当前项目（可为 `null`），`projectList` 为已知项目，`sceneList` 为独立的最近场景列表。项目条目已有字段为 `directory`（绝对路径）、`name`、`lastOpenedAt`（Unix 毫秒）。登记使用打开成功的目录，保留已有名称和未知字段，最近打开项置首；项目移动后按显式指定的旧目录迁移登记。外置盘断开或目录暂时不可达时保留登记。修改项目登记保留 `sceneList` 与其他设置。该键缺失时按空列表读取，存在且结构不合法时返回 `InvalidSettingsValue` 并保留原值。`master` 的网页来源私有缓存只在旧版成功迁入该磁盘键后随设置迁移。
+项目登记使用 `settings.stores["openflow.projectList"]` 对象。其 `project` 为当前项目（可为 `null`），`projectList` 为已知项目，`sceneList` 为独立的最近场景列表。项目条目已有字段为 `directory`（绝对路径）、`name`、`lastOpenedAt`（Unix 毫秒）。登记使用打开成功的目录，保留已有名称和未知字段，最近打开项置首，并把该项设为当前项目；项目移动后按显式指定的旧目录迁移登记。外置盘断开或目录暂时不可达时保留登记。修改项目登记保留 `sceneList` 与其他设置。该键缺失时按空列表读取，存在且结构不合法时返回 `InvalidSettingsValue` 并保留原值。`master` 的网页来源私有缓存只在旧版成功迁入该磁盘键后随设置迁移。
 
 ## 契约（Contracts）
 
@@ -222,6 +222,7 @@ pub struct SettingsStore { }
 impl SettingsStore {
     pub async fn open(data_directory: &Path) -> Result<Self, WorkspaceError>;
     pub fn get(&self, key: &str) -> Option<serde_json::Value>;
+    pub async fn reload(&self) -> Result<(), WorkspaceError>;
     pub async fn set(&self, path: &[&str], value: serde_json::Value) -> Result<(), WorkspaceError>;
     pub fn snapshot(&self) -> serde_json::Map<String, serde_json::Value>;
 }
@@ -247,7 +248,7 @@ impl ProjectEntry {
 
 `WorkspaceWatcher::next` 等待下一条提示，后端结束时返回 `None`。丢弃监听句柄结束订阅。消费者重新读取提示涉及的文件，`RescanRequired` 触发重新枚举及核对常驻会话。
 
-`DeletionTarget::confirmed_by_user` 只能在对应的 UI 确认后调用。`remove` 消费凭证，拒绝不匹配的根、目标或范围。`ProjectRegistry` 从共享的 `SettingsStore` 读取和更新项目登记，`register` 优先使用非空指定名称，否则沿用现有名称或目录名。`forget` 仅移除登记，若对应当前项目则清空 `project`。
+`DeletionTarget::confirmed_by_user` 只能在对应的 UI 确认后调用。`remove` 消费凭证，拒绝不匹配的根、目标或范围。`ProjectRegistry` 从共享的 `SettingsStore` 读取和更新项目登记，`register` 优先使用非空指定名称，否则沿用现有名称或目录名，并把登记项设为当前项目。`forget` 仅移除登记，若对应当前项目则清空 `project`，未命中时不写回设置。`reload` 在外部修改后重新读取磁盘并替换缓存，供 `set` 返回冲突后重试。
 
 `ArchiveLimits::default` 使用 ZIP 上限，`new` 将调用方给出的每个值限制在相应上限以内。`StagedProject::workspace` 仅用于 `app` 的读取校验。发布与放弃消费暂存凭证。显式放弃时报告清理失败，未消费的凭证析构时安排后台清理。发布前失败也清理暂存，仍返回原始错误。
 
@@ -263,7 +264,7 @@ impl ProjectEntry {
 |---|---|---|
 | `InvalidPath` | `workspace.invalid_path` | 绝对路径、`..`、非法字符、保留名 |
 | `OutsideRoot` | `workspace.outside_root` | 解析后越出根目录 |
-| `Symlink` | `workspace.symlink_rejected` | 根、目标或其间的路径段是符号链接或 Windows reparse point |
+| `Symlink` | `workspace.symlink_rejected` | 目标或其间的路径段是符号链接或 Windows reparse point |
 | `UnsupportedFilesystem` | `workspace.unsupported_filesystem` | 当前平台或文件系统缺少要求的能力 |
 | `UnsupportedEntry` | `workspace.unsupported_entry` | 目标为当前操作不支持的类型，例如设备文件 |
 | `NotFound` | `workspace.not_found` | 不存在 |
@@ -309,11 +310,11 @@ impl ProjectEntry {
 
 ## 验收与测试
 
-集成验收项如下。运行 `cargo test -p workspace`，用 `tests/fixtures/` 下的脱敏样本和临时目录。`master` 未跟踪用户设置或项目数据。设置和项目 ZIP 夹具由 `master` 桌面运行生成，写入前去除真实路径、凭据及用户内容。业务 crate 目前为占位，表中验收由 [施工单](../tasks/workspace.md) 实现及执行。
+集成验收项如下。运行 `cargo test -p workspace`，用 `tests/fixtures/` 下的脱敏样本和临时目录。`master` 未跟踪用户设置或项目数据。设置夹具按 `master` 的 `conf` 格式合成，项目 ZIP 按旧项目布局合成，均去除真实路径、凭据及用户内容。表中 macOS 项由 [施工单](../tasks/workspace.md) 实现及执行；NTFS/Linux 项待对应平台实现。
 
 | 场景 | 验收 |
 |---|---|
-| 路径安全 | 拒绝词法越界、非法和保留路径段、链接叶子、中间链接及 Windows junction 或其他 reparse point。枚举跳过不能表示的旧名称与特殊条目。用同步屏障在解析与 IO 之间替换父目录及根路径项，断言未进入替换项或改动根外目标。 |
+| 路径安全 | 拒绝词法越界、非法和保留路径段、链接叶子、中间链接及 Windows junction 或其他 reparse point。枚举跳过不能表示的旧名称与特殊条目。用同步屏障在解析与 IO 之间替换父目录及根路径项，断言未进入替换项或改动根外目标。当前 macOS 实现以规范化后的根和句柄相对操作满足；Windows/Linux 分支未交付。 |
 | 覆盖与独占发布 | 在写临时文件、同步、发布各阶段注入失败。发布前中止时已有内容完整，新目标不可见。两个写入者竞争同一新文件时只一个成功，输家返回 `AlreadyExists`。成功文件只出现完整内容。 |
 | 修订号与并发 | 同一目录项的路径别名、多个句柄共享键和队列，原子覆写后键不变，硬链接的不同名称不合并。保持 FIFO 与读者上限，重叠路径争用返回 `Busy`，取消释放等待许可。针对相同大小和修改时间的外部修改、目标已移动、过期修订号均返回 `Conflict`。 |
 | 进程租约 | 两个子进程从不同应用数据目录、通过同一项目根的等价路径竞争，只有一个持有租约。关闭、正常退出和强制终止后可重新获得。锁文件全程保留。不可用固定目录报告错误。 |
@@ -321,8 +322,12 @@ impl ProjectEntry {
 | 复制、移动、删除 | 拒绝将目录复制入自身。复制失败保留已发布部分，移动失败只回收本次可确认归属的暂存物。覆盖大小写改名和无批准、错根、根目录删除的拒绝。最后画布的并发删除在 [app](app.md#验收与测试) 验收。 |
 | ZIP 和导入 | 拒绝路径穿越、链接、超限文件或条目，合法包按字节展开。暂存阶段目标不可见，独占发布整树，取消、校验失败和同名冲突保留外部内容。导入素材同名返回 `AlreadyExists`。 |
 | 设置与项目列表 | 旧格式读、改、写、重开，保留 `settings.stores["openflow.projectList"]` 未知字段、`sceneList`、其他设置和根键。覆盖破损 JSON、非对象、权限失败、其他 IO 失败、缺失首次创建、并发更新与外部修改，验证原件和缓存行为。 |
-| 平台与性能 | 在 APFS、NTFS、Linux 本地文件系统验证权限、大小写与 Unicode 别名、无链接跟随及独占发布。测量 10 万条目录枚举和 1 GB 文件少量区间读取的耗时与峰值内存，记录断电持久性支持边界。 |
+| 平台与性能 | 在 APFS、NTFS、Linux 本地文件系统验证权限、大小写与 Unicode 别名、无链接跟随及独占发布。测量 10 万条目录枚举和 1 GB 文件少量区间读取的耗时与峰值内存，记录断电持久性支持边界。当前只在 macOS APFS 默认大小写不敏感卷完成 T0 探针与集成测试；大小写敏感 APFS、NTFS、Linux 及性能测量仍是缺口。 |
 
 ## 待定问题
 
-- **平台原语验收**：目标须在 macOS APFS、Windows NTFS 和 Linux 本地文件系统上实测逐段不跟随、名称等价、文件原子覆盖、文件和目录独占发布、设置权限及进程锁。优先验证能力目录库和已有安全封装。发现缺口时记录原语、平台及失败场景，交由项目所有者决策依赖替换和支持边界。验证前各平台原语均属待证能力。
+- **平台原语验收**：当前只交付 macOS。`cap-std` 4.0.3 与 `rustix` 1.1.6 的逐段不跟随、文件和目录独占改名、`File::try_lock`、`0600` 权限已在 macOS APFS 默认大小写不敏感卷实测；大小写敏感卷未实测。Windows 的文件身份、独占目录发布、叶子不跟随和 ACL 仍缺 stable API；Linux 未运行探针。两平台尚未提供构建和平台分支，等待所有者确定支持范围与依赖。
+- **名称等价与硬链接**：目录项真实名称通过父目录枚举和句柄身份匹配取得，不使用 `unsafe` 或平台 FFI。大小写和 Unicode 别名映射到磁盘真实名称；同一 inode 有多个硬链接且请求名称不是磁盘拼写时，安全实现无法确定对应目录项，返回 `UnsupportedFilesystem`，正常拼写的硬链接按名称处理。
+- **数据目录发现**：`SettingsStore::open` 只接受调用方给出的数据目录。旧目录发现与可写根选择仍按 [迁移计划 §3.2](../MIGRATION_PLAN.md#32-发行与旧数据目录) 由 `app` 负责；`workspace` 未提供默认路径发现 API。
+- **`app` 首条链路联调**：`app` 与 `ui` 仍在占位阶段。workspace 的模块级测试已覆盖公开契约、旧设置/旧项目包和跨进程租约；打开旧项目、编辑保存重开、最后画布保护与外部变更提醒需在 `app` 交付后按 [T9](../tasks/workspace.md#t9-合并验收) 联调。
+- **结构操作的别名相交**：读写快照的 `WorkspaceEntryKey` 使用磁盘真实名称，大小写和 Unicode 别名共享目录项；复制、改名和删除的相交判断仍使用调用方给出的相对路径，别名拼写不同的结构操作尚未合并到同一许可。待统一为规范化路径后再收紧验收。

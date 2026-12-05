@@ -18,12 +18,12 @@
 
 | 批次 | 可并行任务 | 交接 |
 |---|---|---|
-| 0 | T0 平台原型 | 提供三平台的目录能力和发布证据。 |
+| 0 | T0 平台原型 | 先提供 macOS 的目录能力和发布证据；Windows/Linux 未验证。 |
 | 1 | T1 脚手架 | T0 通过，`types` 提供 `AppError`、`ErrorCode`、`CancellationToken`。 |
 | 2 | T2 根、路径与原语、T3 许可队列与错误 | T1。T1 给出接口表中的共同签名。 |
 | 3 | T4 快照与发布、T5 编辑租约与监听 | T2、T3。T5 只依赖相同的目录原语，监听不调用 T4。 |
 | 4 | T6 文件操作、T7 设置与登记、T8 ZIP 发布 | T4。T6 和 T8 共用 T2、T4 的递归与发布原语。 |
-| 5 | T9 合并验收 | T1–T8，执行三平台验证和兼容测试。 |
+| 5 | T9 合并验收 | T1–T8，执行 macOS 验证和兼容测试。 |
 
 `canvas` 可并行实现纯字节契约，`app` 可先用假工作区验证保存和提醒流程。真实打开与保存联调等待 T5，ZIP 的画布识别由 `app` 通过 `canvas` 测试。批次结束后由模块负责人合并并运行各检查。
 
@@ -57,15 +57,15 @@
 - **接口**　仅测试单段不跟随打开、同一父目录上的独占创建、覆盖、文件和目录独占改名、对象身份及用户专用权限。探针不向业务 crate 暴露接口。
 - **步骤**
 
-  1. 用 `cap-std` / `cap-fs-ext` 4.0.3 检验 `DirExt::open_dir_nofollow`、`OpenOptions` 单段不跟随、按句柄取身份、枚举、目录下打开和暂存。测试 Windows 文件和目录的普通链接以及 junction。
-  2. 用锁文件中的 `rustix` 1.1.6 `fs` 在 macOS 和 Linux 验证句柄相对 `renameat_with` 的独占标志，Windows 检验安全封装是否能表达基于父句柄的 `FILE_RENAME_INFO` 与独占标志。检查覆盖目标和不覆盖目标两条路径，以及变更期间源和目的句柄绑定。
-  3. 在 APFS 默认大小写不敏感卷和大小写敏感卷、NTFS 和 Linux 本地文件系统检验同一目录项名称比较。覆盖大小写、Unicode 等价、NTFS 可用的短名，以及同父目录的不同硬链接。验证原子覆盖更换文件身份后目录项键仍等价。
-  4. 用 `std::fs::File::try_lock` 验证双进程互斥、进程退出释放及同一根别名，验证 `0600` 或仅当前用户 ACL 的创建和重开。记录目录同步支持和断电持久性边界。
+  1. 用 `cap-std` / `cap-fs-ext` 4.0.3 检验 `DirExt::open_dir_nofollow`、`OpenOptions` 单段不跟随、按句柄取身份、枚举、目录下打开和暂存。当前交付先在 macOS APFS 执行；Windows 文件和目录链接及 junction 留待对应平台实现。
+  2. 用锁文件中的 `rustix` 1.1.6 `fs` 在 macOS 验证句柄相对 `renameat_with` 的独占标志；Linux 留待对应平台探针。Windows 的 `FILE_RENAME_INFO` 与独占标志仍缺 stable 安全封装，记为未验证依赖。检查覆盖目标和不覆盖目标两条路径，以及变更期间源和目的句柄绑定。
+  3. 在 APFS 默认大小写不敏感卷和大小写敏感卷检验同一目录项名称比较。用父目录枚举和句柄身份匹配取得磁盘真实名称，硬链接再按名称区分；覆盖大小写、Unicode 等价和同父目录的不同硬链接。同一 inode 多硬链接且请求名称不是磁盘拼写时返回 `UnsupportedFilesystem`。验证原子覆盖更换文件身份后目录项键仍等价。NTFS 短名与 Linux 本地文件系统留待对应平台。
+  4. 用 `std::fs::File::try_lock` 验证双进程互斥、进程退出释放及同一根别名，验证 `0600` 创建和重开。Windows ACL 留待对应平台。记录目录同步支持和断电持久性边界。
   5. 依 [迁移计划 §3](../MIGRATION_PLAN.md#3-模块迁移与依赖选型) 核对新增依赖的维护、许可证、所选特性与目标工具链。对 `sha2` 验证原始字节摘要，对 `notify` 验证目标平台后端，对 `zip` 验证旧包实用的 Stored 和 Deflate 以及解压时的限额和完整性检查。将通过的版本与最小特性清单交给 T1。
 
 - **注意事项**　外部进程可在最终修订校验和替换之间修改同一文件，不能宣称外部比较并交换。`Dir::rename` 的覆盖语义不能充当独占目录发布。任何原语不符合约束时记录失败命令和平台并转给负责人，相关平台不以字符串检查、复制后删除或静默降级代替。无产品日志、无 i18n，探针仅输出测试结果。
 - **测试**　`nofollow_is_bound_to_open_parent` 使用屏障替换根目录和中间组件。`atomic_publish_never_exposes_partial_or_overwrites_exclusive_target` 并发覆盖和独占发布文件、目录。`entry_slot_survives_replacement` 与 `native_lease_excludes_other_process` 验证步骤 3、4。
-- **完成条件**　每个目标平台从 `workspace-probe/` 运行 `cargo test --test platform`，四项通过并提交平台、文件系统、测试命令、部署限制与实测结果给模块负责人。不能运行或未通过的平台视为未验证。
+- **完成条件**　macOS APFS 默认大小写不敏感卷从 `workspace-probe/` 运行 `cargo test --test platform`，四项通过并提交平台、文件系统、测试命令、部署限制与实测结果给模块负责人。大小写敏感卷、Windows/Linux 未运行探针，按未验证记录。
 
 ### T1 脚手架
 
@@ -75,7 +75,7 @@
 - **接口**　`workspace.rs` 使用私有模块声明，保留 `pub mod contracts;` 并 `pub use contracts::*;`。`contracts.rs` 从其所属文件再导出 [模块规格的全部公共类型](../modules/workspace.md#对外提供)。
 - **步骤**
 
-  1. 保持当前 `types`、`logging` 路径依赖。对已经锁定的 `tokio`、`uuid`、`serde_json`、`thiserror` 和测试用 `tempfile` 复用锁文件版本，`tokio` 使用 `rt`、`sync`，测试另开 `macros`、`rt-multi-thread`、`time`，`uuid` 使用 `v4`。平台封装、`sha2`、`notify` 和 `zip` 使用 T0 通过的版本和特性。Unix 若使用 `rustix`，复用锁文件版本并开启 `fs`。
+  1. 保持当前 `types`、`logging` 路径依赖。对已经锁定的 `tokio`、`uuid`、`serde_json`、`thiserror` 和测试用 `tempfile` 复用锁文件版本，`tokio` 使用 `rt`、`sync`、`time`、`macros`，测试另开 `rt-multi-thread`，`uuid` 使用 `v4`。平台封装使用 `cap-std` / `cap-fs-ext` 4.0.3 和 `rustix` 1.1.6（`fs`）；`sha2` 0.11.3、`notify` 9.0.0、`zip` 9.9.0 使用 `default-features = false` 与 `deflate-flate2-zlib-rs`。
   2. 依最终树创建模块、公开类型和签名，用类型化 `UnsupportedFilesystem` 返回占位的 IO 接口。只暴露能在各任务完成后编译的最小内部依赖，T2、T3 完成前以下游提供公共签名为主。
   3. 运行 `cargo build -p workspace` 与 `cargo test -p workspace --no-run` 更新锁文件并审查依赖差异。第三方依赖在 crate 清单内声明，保留锁文件中已解析的兼容版本。
 
@@ -91,13 +91,13 @@
 - **接口**　实现 `WorkspacePath::{parse, as_str, join, parent}` 与 `WorkspaceRoot::{open, path, same_directory}`，签名依模块契约。平台文件以 crate 内私有的 `DirectoryHandle`、`EntryIdentity` 和打开后类型为输入输出，提供单段打开、元数据、枚举、创建、同步、发布及删除。记录设备或卷身份与对象编号。对文件夹、文件和特殊条目提供一致的类型判定，供 T3、T4、T5 使用。
 - **步骤**
 
-  1. 在 `path.rs` 实现规格定义的词法规则。去扩展名后识别不区分 ASCII 大小写的 Windows 保留设备名，包含 `CONIN$`、`CONOUT$` 及带上标数字 `¹²³` 的 `COM`、`LPT` 名称。`join` 只接收一个有效段，`parent` 对根返回 `None`，对顶层条目返回空根。
-  2. 在 `platform.rs` 按 T0 通过的方案实现从授权根逐段打开和检查。根以已验证句柄及身份保存，所有经路径到达的叶均进行类型检查。先以不会阻塞在特殊文件上的打开方式验证类型，再执行普通文件 IO。
-  3. 提供目录项槽位识别所需的父目录身份和文件系统名称判定，供 T3 用于相交路径协调，T4 用于返回 `WorkspaceEntryKey`。源句柄和父句柄在原语返回前保持有效。
+  1. 在 `path.rs` 实现规格定义的词法规则，总长度不超过 4096 字节、单段不超过 255 字节。去扩展名后识别不区分 ASCII 大小写的 Windows 保留设备名，包含 `CONIN$`、`CONOUT$` 及带上标数字 `¹²³` 的 `COM`、`LPT` 名称。`join` 只接收一个有效段，`parent` 对根返回 `None`，对顶层条目返回空根。
+  2. 在 `platform.rs` 按 T0 通过的方案实现从授权根逐段打开和检查。根先规范化一次，再以已验证句柄及身份保存，所有经路径到达的叶均进行类型检查。先以不会阻塞在特殊文件上的打开方式验证类型，再执行普通文件 IO。macOS 通过父目录枚举和句柄身份匹配读取目录项真实名称，不使用 `unsafe` 或平台 FFI；Windows/Linux 平台分支暂未实现，构建目标先限定 macOS。
+  3. 提供目录项槽位识别所需的父目录身份和文件系统名称判定，供 T3 用于相交路径协调，T4 用于返回 `WorkspaceEntryKey`。同名硬链接用父目录枚举保留请求名称，大小写和 Unicode 别名使用磁盘真实名称。源句柄和父句柄在原语返回前保持有效。
 
 - **注意事项**　检查与操作之间不以路径字符串重开已验证对象。绝对根的合法性由 `WorkspaceRoot::open` 验证，应用安装目录禁止作为项目由 `app` 校验。成功打开根发 `debug`，字段 `state = "success"`、`duration_ms`，继承调用方 span。项目打开由 `app` 在取得租约后记录。直接错误由调用方记录。i18n 使用 `workspace.invalid_path`、`workspace.outside_root`、`workspace.symlink_rejected`、`workspace.unsupported_entry`、`workspace.unsupported_filesystem`、`workspace.permission_denied`、`workspace.not_found` 和 `workspace.io`。
-- **测试**　在 `tests/paths.rs` 添加 `portable_paths_and_root_semantics`、`opens_root_by_identity`、`rejects_linked_components`，包含有效中文路径、保留设备名、根和路径别名及拒绝 junction。
-- **完成条件**　`cargo test -p workspace --test paths --locked` 退出 0，三平台身份与原语见 T9。
+- **测试**　在 `tests/paths.rs` 添加 `portable_paths_and_root_semantics`、`opens_root_by_identity`、`rejects_linked_components`，包含有效中文路径、保留设备名、根和路径别名及 macOS 符号链接拒绝。
+- **完成条件**　`cargo test -p workspace --test paths --locked` 退出 0；macOS 身份与原语见 T9，Windows/Linux 按未验证记录。
 
 ### T3 许可队列与错误
 
@@ -170,13 +170,13 @@
 - **目的**　原地读取、更新和重开旧设置与项目登记，保留未参与更新的数据。
 - **前置**　T4。阅读 `master:apps/server/src/utils/conf/index.ts` 的 `config`、`master:apps/server/src/routes/settings/save.ts` 的 `saveQueue`、`master:apps/web/src/stores/workspace.ts` 的 `project`、`projectList` 和 `sceneList`。
 - **文件**　整体替换 `crates/workspace/src/settings.rs` 的占位。创建 `crates/workspace/tests/settings.rs` 与 `crates/workspace/tests/fixtures/legacy-settings.json`。
-- **接口**　实现模块契约中的 `SettingsStore::{open, get, set, snapshot}`、`ProjectRegistry::{new, current, recent, register, forget}` 和 `ProjectEntry` 访问器。
+- **接口**　实现模块契约中的 `SettingsStore::{open, get, reload, set, snapshot}`、`ProjectRegistry::{new, current, recent, register, forget}` 和 `ProjectEntry` 访问器。
 - **步骤**
 
-  1. 经 `WorkspaceRoot::open` 打开应用所选数据目录，从普通文件 `settings.json` 读取 JSON 对象与修订号。仅不存在时使用空设置并将首写标为独占创建。非对象或 JSON 解析失败返回 `SettingsCorrupt`，权限和其他 IO 失败原样转换。
+  1. 经 `WorkspaceRoot::open` 打开应用所选数据目录，从普通文件 `settings.json` 读取 JSON 对象与修订号。仅不存在时使用空设置并将首写标为独占创建。非对象或 JSON 解析失败返回 `SettingsCorrupt`，权限和其他 IO 失败原样转换。`reload` 重新读取文件并替换缓存；`set` 在缓存修订号与磁盘不一致时返回 `Conflict`，由调用方先 `reload` 再重试。
   2. 相同打开数据目录共用一份缓存及更新串行锁。更新的键按给定路径段处理，中间缺键时建对象，目标路径为空或已有中间值为非对象时返回 `InvalidSettingsValue`。在已提交快照的副本上合并，仅写入成功后更新缓存。每次更新按已提交的文件修订号发布。
-  3. 将项目登记留在 `settings.stores["openflow.projectList"]`。保留未知根键、同层键、条目字段与 `sceneList`。只对明确给出的旧位置迁移项目项。已打开根按身份去重，未知项按原路径保留。`forget` 只更新设置并清空匹配的当前项目。
-  4. 从 `master` 的测试配置运行创建两个项目和一份场景登记，取其 `settings.json` 并以虚构目录替换路径。加入未知键后保存为测试夹具。保存后重新打开并核对未更新字段。
+  3. 将项目登记留在 `settings.stores["openflow.projectList"]`。保留未知根键、同层键、条目字段与 `sceneList`。只对明确给出的旧位置迁移项目项。按精确路径、旧目录和根身份去重；`register` 把登记项设为当前项目。`forget` 只更新设置并清空匹配的当前项目，未命中时不写回。
+  4. 按 `master:apps/server/src/utils/conf/index.ts` 的 `conf` 结构合成两个项目和一份场景登记，路径替换为 `/Users/example/...` 等虚构目录，加入未知键后保存为 `tests/fixtures/legacy-settings.json`。保存后重新打开并核对未更新字段。
 
 - **注意事项**　缓存锁只保护快照装配和替换，写入期间持有独立的可等待串行锁。设置文件新建和替换沿用 `0600` 或等效 Windows ACL。成功更新发 `debug`，字段 `state = "success"`、`duration_ms`，继承调用方 span。i18n 使用 `workspace.settings_corrupt`、`workspace.invalid_settings_value`、`workspace.revision_conflict` 及 IO 错误码。
 - **测试**　在 `tests/settings.rs` 添加 `legacy_settings_round_trip_preserves_unknown_fields`、`corrupt_settings_remain_untouched`、`missing_settings_use_exclusive_create`、`concurrent_setting_updates_and_external_conflict`、`permissions_and_io_are_distinct_from_corruption`。
@@ -193,7 +193,7 @@
   1. 校验压缩字节数，打开 ZIP 中央目录并校验条目数。每项使用原始名称经可移植路径规则验证，目录条目剥离单个结尾分隔符。只允许普通文件和目录，拒绝链接、未知类型、重复名和冲突。同一名称的目录占位只允许用于之后首次声明该目录。校验声明大小和分段解压实际大小，检查总量与 CRC，每个条目及分段检查取消。
   2. 在目标父目录中独占创建本次拥有的稍后发布目录，以工作区句柄分段写文件和同步。解析失败、取消或超限时检查身份并清理，本次目标保持不可见。完成后返回持有暂存、父目录与目标信息的 `StagedProject`，供 `app` 读取候选。
   3. `publish` 在相交路径许可内重验暂存目录身份，进入原子独占改名前检查取消。已发布后返回提交结果。已有目标时返回 `AlreadyExists`。`discard` 显式清理。析构只安排本次拥有的暂存目录后台清理。进程异常中断留下的目录不得仅凭名字自动回收。
-  4. 用 `master` 桌面创建含画布及普通素材的临时项目，去除真实数据，打包为 ZIP 夹具。另用少量数据和调低的 `ArchiveLimits` 构造超过实际输出上限、恶意路径与重复名称的测试包。
+  4. 按旧项目布局合成含画布及普通素材的 `tests/fixtures/legacy-project.zip`。另用少量数据和调低的 `ArchiveLimits` 构造超过实际输出上限、恶意路径、链接与别名冲突的测试包。
 
 - **注意事项**　在目标卷暂存，发布只使用目录独占改名。`workspace` 不解释任何画布结构。成功发布发 `debug`，字段 `state = "success"`、`count`、`duration_ms`。回收失败发 `warn`，字段 `state = "degraded"`、`error.code = "workspace.io"`。按调用方 span 关联。i18n 使用 `workspace.invalid_archive`、`workspace.archive_limit`、`workspace.already_exists`、`workspace.cancelled`。
 - **测试**　在 `tests/archive.rs` 添加 `legacy_archive_is_published_as_a_complete_tree`、`archive_rejects_traversal_links_and_alias_collisions`、`archive_counts_actual_bytes`、`discard_cancel_and_conflict_keep_target_intact`。测试通过直接验收 `StagedProject` 读取内容，画布规则在 `app` 集成测试证明。
@@ -207,13 +207,13 @@
 - **接口**　验证 `workspace::contracts` 和根再导出与模块规格一致，`app` 能通过公开接口完成首条链路。
 - **步骤**
 
-  1. 在 macOS APFS、Windows NTFS、Linux 本地文件系统逐一执行最终验收命令。运行 T0 平台门槛及涉及平台分支的真实测试。
+  1. 在 macOS APFS 默认大小写不敏感卷执行最终验收命令并运行 T0 平台门槛及平台分支测试。大小写敏感卷、Windows NTFS 和 Linux 本地文件系统当前未验证或未实现，记录为缺口。
   2. 用脱敏旧项目执行 `app` 的打开、编辑、撤销、保存、重开，核对原始未知字段与素材引用。以同步屏障复现外部修改、父目录替换、进程退出和发布故障。
-  3. 在三平台记录 10 万条目录枚举和 1 GB 文件少量区间读取的耗时及峰值内存，记录目录同步和断电时的保证边界。
+  3. 在 macOS 记录 10 万条目录枚举和 1 GB 文件少量区间读取的耗时及峰值内存，记录目录同步和断电时的保证边界。NTFS/Linux 未实现，不记录为已验证数据。
 
 - **注意事项**　平台无法运行按未验证报告。无新增日志和文案。
 - **测试**　运行以下最终验收命令，核对模块规格验收表中的行为。
-- **完成条件**　检查通过，提交三平台数据及未覆盖项。
+- **完成条件**　检查通过，提交 macOS 数据及未覆盖项；Windows/Linux 未交付。
 
 ## 7. 最终验收
 
@@ -237,6 +237,10 @@ cargo metadata --locked --no-deps --format-version 1
 
 ## 8. 已知缺口
 
-- 三个平台的原语与故障注入由 T0、T9 验证。若现成封装无法满足平台约束，提交失败场景给项目所有者确定原语或依赖。
+- 当前交付只覆盖 macOS APFS。Windows 的文件身份、独占目录发布、叶子不跟随和 ACL 仍缺 stable 安全封装；Linux 未运行探针。两平台未交付，按未验证记录。
+- macOS 名称等价使用父目录枚举和身份匹配；同一 inode 多硬链接且请求名称不是磁盘拼写时返回 `UnsupportedFilesystem`，不使用 `unsafe` 或平台 FFI。
+- 数据目录发现仍由 `app` 负责；`workspace` 只接受调用方给出的数据目录。
+- `app` 与 `ui` 尚未实现，T9 的首条链路联调、最后画布保护和外部变更提醒需在 `app` 交付后执行；当前证据是 workspace 的模块级集成测试。
+- 复制、改名和删除的相交许可按调用方路径判断；同一目录项的大小写/Unicode 别名在结构操作之间尚未合并，读写的目录项键已使用磁盘真实名称。
 - 外部进程在最后一次内容比较之后、发布之前的修改，以及不同文件系统的断电持久性，按 [模块验收](../modules/workspace.md#验收与测试) 记录。
 - `master` 不跟踪用户的 `settings.json` 或项目目录。T7 和 T8 从旧版运行生成脱敏夹具。

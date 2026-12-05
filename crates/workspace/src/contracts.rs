@@ -1,1 +1,21 @@
-
+pub use crate::archive::ArchiveLimits;
+pub use crate::archive::StagedProject;
+pub use crate::error::WorkspaceError;
+pub use crate::files::DirectoryEntry;
+pub use crate::files::EntryType;
+pub use crate::files::FileContent;
+pub use crate::files::FileInfo;
+pub use crate::files::FileRevision;
+pub use crate::files::Workspace;
+pub use crate::files::WriteMode;
+pub use crate::lease::ProjectEditLease;
+pub use crate::operations::DeletionApproval;
+pub use crate::operations::DeletionTarget;
+pub use crate::path::WorkspacePath;
+pub use crate::platform::WorkspaceEntryKey;
+pub use crate::platform::WorkspaceRoot;
+pub use crate::settings::ProjectEntry;
+pub use crate::settings::ProjectRegistry;
+pub use crate::settings::SettingsStore;
+pub use crate::watch::WorkspaceChange;
+pub use crate::watch::WorkspaceWatcher;

@@ -1,0 +1,554 @@
+use std::collections::HashMap;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::OnceLock;
+use std::sync::RwLock;
+use std::sync::Weak;
+use std::time::Instant;
+use std::time::SystemTime;
+use std::time::UNIX_EPOCH;
+
+use serde_json::Map;
+use serde_json::Value;
+use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::MutexGuard;
+use types::CancellationToken;
+
+use crate::error::WorkspaceError;
+use crate::files::FileRevision;
+use crate::files::Workspace;
+use crate::files::WriteMode;
+use crate::path::WorkspacePath;
+use crate::platform::EntryIdentity;
+use crate::platform::WorkspaceRoot;
+
+const SETTINGS_FILE: &str = "settings.json";
+const PROJECT_REGISTRY: [&str; 3] = ["settings", "stores", "openflow.projectList"];
+
+struct SettingsState {
+    workspace: Workspace,
+    settings: RwLock<Map<String, Value>>,
+    revision: RwLock<Option<FileRevision>>,
+    write_lock: AsyncMutex<()>,
+    registry_lock: AsyncMutex<()>,
+}
+
+fn stores() -> &'static Mutex<HashMap<EntryIdentity, Weak<SettingsState>>> {
+    static STORES: OnceLock<Mutex<HashMap<EntryIdentity, Weak<SettingsState>>>> = OnceLock::new();
+    STORES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+#[derive(Clone)]
+pub struct SettingsStore {
+    state: Arc<SettingsState>,
+}
+
+impl SettingsStore {
+    pub async fn open(data_directory: &Path) -> Result<Self, WorkspaceError> {
+        let root = WorkspaceRoot::open(data_directory).await?;
+        let identity = root.identity();
+        if let Some(existing) = stores()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&identity)
+            .and_then(Weak::upgrade)
+        {
+            return Ok(Self { state: existing });
+        }
+        let workspace = Workspace::new(root);
+        let (settings, revision) = read_settings(&workspace).await?;
+        let state = Arc::new(SettingsState {
+            workspace,
+            settings: RwLock::new(settings),
+            revision: RwLock::new(revision),
+            write_lock: AsyncMutex::new(()),
+            registry_lock: AsyncMutex::new(()),
+        });
+        let mut registry = stores().lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(existing) = registry.get(&identity).and_then(Weak::upgrade) {
+            return Ok(Self { state: existing });
+        }
+        registry.insert(identity, Arc::downgrade(&state));
+        Ok(Self { state })
+    }
+
+    pub fn get(&self, key: &str) -> Option<Value> {
+        self.state
+            .settings
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(key)
+            .cloned()
+    }
+
+    pub fn snapshot(&self) -> Map<String, Value> {
+        self.state
+            .settings
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
+    pub async fn reload(&self) -> Result<(), WorkspaceError> {
+        let _guard = self.state.write_lock.lock().await;
+        let (settings, revision) = read_settings(&self.state.workspace).await?;
+        *self
+            .state
+            .settings
+            .write()
+            .unwrap_or_else(|error| error.into_inner()) = settings;
+        *self
+            .state
+            .revision
+            .write()
+            .unwrap_or_else(|error| error.into_inner()) = revision;
+        Ok(())
+    }
+
+    pub async fn set(&self, path: &[&str], value: Value) -> Result<(), WorkspaceError> {
+        if path.is_empty() {
+            return Err(WorkspaceError::InvalidSettingsValue);
+        }
+        let _guard = self.state.write_lock.lock().await;
+        let (current, current_revision) = read_settings(&self.state.workspace).await?;
+        let cached_revision = self
+            .state
+            .revision
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        if cached_revision != current_revision {
+            return Err(WorkspaceError::Conflict);
+        }
+        let mut updated = current;
+        apply_set(&mut updated, path, value)?;
+        let mut bytes = serde_json::to_vec_pretty(&Value::Object(updated.clone()))
+            .map_err(|_| WorkspaceError::InvalidSettingsValue)?;
+        bytes.push(b'\n');
+        let mode = match &current_revision {
+            Some(revision) => WriteMode::Overwrite {
+                expected: Some(revision.clone()),
+            },
+            None => WriteMode::CreateNew,
+        };
+        let started = Instant::now();
+        let is_create = matches!(mode, WriteMode::CreateNew);
+        let result = self
+            .state
+            .workspace
+            .write_with_options(
+                &WorkspacePath::parse(SETTINGS_FILE)?,
+                &bytes,
+                mode,
+                Some(0o600),
+                None,
+            )
+            .await;
+        let revision = match result {
+            Ok(revision) => revision,
+            Err(WorkspaceError::AlreadyExists) if is_create => {
+                return Err(WorkspaceError::Conflict);
+            }
+            Err(error) => return Err(error),
+        };
+        *self
+            .state
+            .settings
+            .write()
+            .unwrap_or_else(|error| error.into_inner()) = updated;
+        *self
+            .state
+            .revision
+            .write()
+            .unwrap_or_else(|error| error.into_inner()) = Some(revision);
+        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        logging::debug!(state = "success", duration_ms, "settings saved");
+        Ok(())
+    }
+
+    fn get_path(&self, path: &[&str]) -> Result<Option<Value>, WorkspaceError> {
+        let mut value = Value::Object(self.snapshot());
+        for key in path {
+            let Value::Object(object) = value else {
+                return Err(WorkspaceError::InvalidSettingsValue);
+            };
+            let Some(next) = object.get(*key) else {
+                return Ok(None);
+            };
+            value = next.clone();
+        }
+        Ok(Some(value))
+    }
+
+    pub(crate) async fn registry_guard(&self) -> MutexGuard<'_, ()> {
+        self.state.registry_lock.lock().await
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ProjectEntry {
+    directory: PathBuf,
+    name: String,
+    last_opened_at: u64,
+    raw: Map<String, Value>,
+}
+
+impl ProjectEntry {
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn last_opened_at(&self) -> u64 {
+        self.last_opened_at
+    }
+
+    fn from_raw(raw: Map<String, Value>) -> Result<Self, WorkspaceError> {
+        let directory = raw
+            .get("directory")
+            .and_then(Value::as_str)
+            .map(PathBuf::from)
+            .ok_or(WorkspaceError::InvalidSettingsValue)?;
+        let name = raw
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or(WorkspaceError::InvalidSettingsValue)?;
+        let last_opened_at = raw
+            .get("lastOpenedAt")
+            .and_then(Value::as_u64)
+            .ok_or(WorkspaceError::InvalidSettingsValue)?;
+        Ok(Self {
+            directory,
+            name,
+            last_opened_at,
+            raw,
+        })
+    }
+
+    fn to_raw(&self) -> Map<String, Value> {
+        self.raw.clone()
+    }
+}
+
+struct RegistryData {
+    raw: Map<String, Value>,
+    project: Option<ProjectEntry>,
+    project_list: Vec<ProjectEntry>,
+    scene_list: Option<Value>,
+}
+
+impl RegistryData {
+    fn parse(value: Option<Value>) -> Result<Self, WorkspaceError> {
+        let mut raw = match value {
+            None | Some(Value::Null) => Map::new(),
+            Some(Value::Object(object)) => object,
+            Some(_) => return Err(WorkspaceError::InvalidSettingsValue),
+        };
+        let project = match raw.get("project") {
+            None | Some(Value::Null) => None,
+            Some(Value::Object(object)) => Some(ProjectEntry::from_raw(object.clone())?),
+            Some(_) => return Err(WorkspaceError::InvalidSettingsValue),
+        };
+        let project_list = match raw.get("projectList") {
+            None => Vec::new(),
+            Some(Value::Array(entries)) => entries
+                .iter()
+                .map(|entry| match entry {
+                    Value::Object(object) => ProjectEntry::from_raw(object.clone()),
+                    _ => Err(WorkspaceError::InvalidSettingsValue),
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+            Some(_) => return Err(WorkspaceError::InvalidSettingsValue),
+        };
+        Ok(Self {
+            scene_list: raw.remove("sceneList"),
+            raw,
+            project,
+            project_list,
+        })
+    }
+
+    fn to_value(
+        &self,
+        project: Option<Map<String, Value>>,
+        list: Vec<Map<String, Value>>,
+    ) -> Value {
+        let mut raw = self.raw.clone();
+        raw.insert(
+            "project".to_owned(),
+            project.map(Value::Object).unwrap_or(Value::Null),
+        );
+        raw.insert(
+            "projectList".to_owned(),
+            Value::Array(list.into_iter().map(Value::Object).collect()),
+        );
+        if let Some(scene_list) = &self.scene_list {
+            raw.insert("sceneList".to_owned(), scene_list.clone());
+        }
+        Value::Object(raw)
+    }
+}
+
+#[derive(Clone)]
+pub struct ProjectRegistry {
+    settings: SettingsStore,
+}
+
+impl ProjectRegistry {
+    pub fn new(settings: SettingsStore) -> Self {
+        Self { settings }
+    }
+
+    pub fn current(&self) -> Result<Option<ProjectEntry>, WorkspaceError> {
+        let registry = RegistryData::parse(self.settings.get_path(&PROJECT_REGISTRY)?)?;
+        Ok(registry.project)
+    }
+
+    pub fn recent(&self) -> Result<Vec<ProjectEntry>, WorkspaceError> {
+        let registry = RegistryData::parse(self.settings.get_path(&PROJECT_REGISTRY)?)?;
+        Ok(registry.project_list)
+    }
+
+    pub async fn register(
+        &self,
+        root: &WorkspaceRoot,
+        name: Option<&str>,
+        previous_directory: Option<&Path>,
+    ) -> Result<ProjectEntry, WorkspaceError> {
+        let _guard = self.settings.registry_guard().await;
+        let registry = RegistryData::parse(self.settings.get_path(&PROJECT_REGISTRY)?)?;
+        let directory = root
+            .path()
+            .to_str()
+            .ok_or(WorkspaceError::InvalidPath)?
+            .to_owned();
+        let previous = previous_directory.map(canonical_path);
+        let mut matched = None;
+        let mut matched_directories = std::collections::HashSet::new();
+        for entry in &registry.project_list {
+            let exact = entry.directory == Path::new(&directory)
+                || previous
+                    .as_deref()
+                    .is_some_and(|previous| entry.directory == previous);
+            let same = if exact {
+                true
+            } else {
+                match WorkspaceRoot::open(&entry.directory).await {
+                    Ok(candidate) => candidate.same_directory(root),
+                    Err(_) => false,
+                }
+            };
+            if same {
+                matched_directories.insert(entry.directory.clone());
+                if matched.is_none() {
+                    matched = Some(entry);
+                }
+            }
+        }
+        let existing_name = matched
+            .map(|entry| entry.name.clone())
+            .filter(|name| !name.trim().is_empty());
+        let given_name = name
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned);
+        let fallback_name = root
+            .path()
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| directory.clone());
+        let display_name = given_name.or(existing_name).unwrap_or(fallback_name);
+        let mut raw = matched.map(ProjectEntry::to_raw).unwrap_or_default();
+        raw.insert("directory".to_owned(), Value::String(directory.clone()));
+        raw.insert("name".to_owned(), Value::String(display_name));
+        raw.insert(
+            "lastOpenedAt".to_owned(),
+            Value::Number(serde_json::Number::from(now_millis())),
+        );
+        let entry = ProjectEntry::from_raw(raw.clone())?;
+        let project_list = std::iter::once(raw)
+            .chain(
+                registry
+                    .project_list
+                    .iter()
+                    .filter(|entry| !matched_directories.contains(&entry.directory))
+                    .filter(|entry| entry.directory != Path::new(&directory))
+                    .filter(|entry| {
+                        !previous
+                            .as_deref()
+                            .is_some_and(|previous| entry.directory == previous)
+                    })
+                    .map(ProjectEntry::to_raw),
+            )
+            .collect();
+        let value = registry.to_value(Some(entry.to_raw()), project_list);
+        self.settings.set(&PROJECT_REGISTRY, value).await?;
+        Ok(entry)
+    }
+
+    pub async fn forget(&self, root: &Path) -> Result<(), WorkspaceError> {
+        let _guard = self.settings.registry_guard().await;
+        let registry = RegistryData::parse(self.settings.get_path(&PROJECT_REGISTRY)?)?;
+        let canonical = canonical_path(root);
+        let matches =
+            |entry: &ProjectEntry| entry.directory == canonical || entry.directory == root;
+        let changed = registry.project.as_ref().is_some_and(&matches)
+            || registry.project_list.iter().any(&matches);
+        if !changed {
+            return Ok(());
+        }
+        let project = registry
+            .project
+            .as_ref()
+            .filter(|entry| !matches(entry))
+            .map(ProjectEntry::to_raw);
+        let list = registry
+            .project_list
+            .iter()
+            .filter(|entry| !matches(entry))
+            .map(ProjectEntry::to_raw)
+            .collect();
+        let value = registry.to_value(project, list);
+        self.settings.set(&PROJECT_REGISTRY, value).await
+    }
+}
+
+fn canonical_path(path: &Path) -> PathBuf {
+    if let Ok(canonical) = std::fs::canonicalize(path) {
+        return canonical;
+    }
+    match (path.parent(), path.file_name()) {
+        (Some(parent), Some(name)) => match std::fs::canonicalize(parent) {
+            Ok(canonical) => canonical.join(name),
+            Err(_) => path.to_path_buf(),
+        },
+        _ => path.to_path_buf(),
+    }
+}
+
+fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+async fn read_settings(
+    workspace: &Workspace,
+) -> Result<(Map<String, Value>, Option<FileRevision>), WorkspaceError> {
+    let path = WorkspacePath::parse(SETTINGS_FILE)?;
+    match workspace.read(&path, &CancellationToken::new()).await {
+        Ok(content) => {
+            let (bytes, revision) = content.into_parts();
+            let value: Value =
+                serde_json::from_slice(&bytes).map_err(|_| WorkspaceError::SettingsCorrupt)?;
+            match value {
+                Value::Object(object) => Ok((object, Some(revision))),
+                _ => Err(WorkspaceError::SettingsCorrupt),
+            }
+        }
+        Err(WorkspaceError::NotFound) => Ok((Map::new(), None)),
+        Err(error) => Err(error),
+    }
+}
+
+fn apply_set(
+    settings: &mut Map<String, Value>,
+    path: &[&str],
+    value: Value,
+) -> Result<(), WorkspaceError> {
+    let (leaf, parents) = path
+        .split_last()
+        .ok_or(WorkspaceError::InvalidSettingsValue)?;
+    let mut current = settings;
+    for segment in parents {
+        let entry = current
+            .entry((*segment).to_owned())
+            .or_insert_with(|| Value::Object(Map::new()));
+        current = entry
+            .as_object_mut()
+            .ok_or(WorkspaceError::InvalidSettingsValue)?;
+    }
+    current.insert((*leaf).to_owned(), value);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    async fn temporary_store() -> (tempfile::TempDir, SettingsStore) {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let store = SettingsStore::open(directory.path()).await.expect("store");
+        (directory, store)
+    }
+
+    #[test]
+    fn settings_types_are_send_and_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<SettingsStore>();
+        assert_send_sync::<ProjectRegistry>();
+    }
+
+    #[tokio::test]
+    async fn missing_settings_use_exclusive_create() {
+        let (directory, store) = temporary_store().await;
+        store
+            .set(&["ui"], serde_json::json!({"theme": "dark"}))
+            .await
+            .expect("set");
+        let path = directory.path().join("settings.json");
+        let metadata = std::fs::metadata(&path).expect("metadata");
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
+        let value: Value =
+            serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("json");
+        assert_eq!(value["ui"]["theme"], "dark");
+    }
+
+    #[tokio::test]
+    async fn corrupt_settings_remain_untouched() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let path = directory.path().join("settings.json");
+        std::fs::write(&path, b"not json").expect("write");
+        let result = SettingsStore::open(directory.path()).await;
+        assert!(matches!(result, Err(WorkspaceError::SettingsCorrupt)));
+        assert_eq!(std::fs::read(&path).expect("read"), b"not json");
+    }
+
+    #[tokio::test]
+    async fn settings_round_trip_preserves_unknown_fields() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let original = serde_json::json!({
+            "settings": {"stores": {"openflow.projectList": {"project": null, "projectList": [], "sceneList": []}}},
+            "unknown": {"value": 1}
+        });
+        std::fs::write(
+            directory.path().join("settings.json"),
+            serde_json::to_vec(&original).expect("json"),
+        )
+        .expect("write");
+        let store = SettingsStore::open(directory.path()).await.expect("store");
+        store
+            .set(&["ui"], serde_json::json!({"theme": "light"}))
+            .await
+            .expect("set");
+        let value: Value = serde_json::from_slice(
+            &std::fs::read(directory.path().join("settings.json")).expect("read"),
+        )
+        .expect("json");
+        assert_eq!(value["unknown"]["value"], 1);
+        assert_eq!(
+            value["settings"]["stores"]["openflow.projectList"]["sceneList"],
+            serde_json::json!([])
+        );
+    }
+}
