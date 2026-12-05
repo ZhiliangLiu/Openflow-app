@@ -233,7 +233,7 @@ pub struct PlatformPorts { pub dialogs: Arc<dyn Dialogs>, pub notifications: Arc
 - `SaveResolution::Overwrite` 的 `None` 只表示用户确认时目标缺失，提交仍使用独占新建。实时变更导致挂起冲突失效时返回新的冲突。
 - 其余方法按对应业务契约补全。旧版业务映射的未验证项见待定问题。
 - `PlatformPorts` 是 `ui`/平台提供的最小端口（对话框、通知、剪贴板），用于让 `app` 保持无 GPUI；测试用假实现。
-- `AppError` 是 [types](types.md) 的通用错误。`app` 为每个业务 crate 的类型化错误实现到 `AppError` 的转换（`logging` 的 `LogError` 也在此转换），保留稳定码并把原因链记为 `causes`；`app` 自己的失败使用 `app.*` 码。`ui` 按码本地化。
+- `AppError` 是 [types](types.md) 的通用错误。业务 crate 的类型化错误由各自 crate 实现 `From` 转换；`logging` 的 `LogError` 由 `app` 用普通函数转换，保留稳定码并把原因链记为 `causes`；`app` 自己的失败使用 `app.*` 码。`ui` 按码本地化。
 
 ### 需要的端口
 

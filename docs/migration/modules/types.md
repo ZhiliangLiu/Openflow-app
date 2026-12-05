@@ -36,7 +36,7 @@
 | 序列化 | `serde`（`derive`） | 标识符与 `AppError` 的稳定线上形状 |
 | 任务与错误标识 | `uuid`（v4） | 新任务和新错误的随机 ID，与旧媒体任务 ID 形状一致 |
 | 错误派生 | `thiserror` | `IdentifierError`、`ErrorCodeError` 与 `AppError` 的 `std::error::Error` 实现 |
-| 测试 | `serde_json`、`insta`（`json`），仅 `dev-dependencies` | 线上形状往返与快照 |
+| 测试 | `serde_json`、`insta`（`json`、`redactions`），仅 `dev-dependencies` | 线上形状往返与快照，`redactions` 屏蔽随机的 `id` |
 | 取消令牌 | `tokio-util`（`rt` 提供 `CancellationToken`） | 支持子令牌与异步等待。类型本身不创建运行时 |
 
 依赖规则见 [`../AGENTS.md`](../AGENTS.md)。
@@ -74,6 +74,7 @@ pub enum TaskEvent<Output> {
     Interrupted { task_id: TaskId },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ErrorCode(Cow<'static, str>);
 impl ErrorCode {
     pub const fn from_static(value: &'static str) -> Self;
@@ -81,6 +82,7 @@ impl ErrorCode {
     pub fn as_str(&self) -> &str;
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ErrorId(String);
 impl ErrorId {
     pub fn new() -> Self;
@@ -88,6 +90,7 @@ impl ErrorId {
     pub fn as_str(&self) -> &str;
 }
 
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum ParamValue {
     Text(String),
@@ -112,9 +115,6 @@ impl AppError {
     pub fn params(&self) -> &BTreeMap<String, ParamValue>;
     pub fn external_message(&self) -> Option<&ExternalMessage>;
     pub fn causes(&self) -> &[ErrorCode];
-    pub fn task_id(&self) -> Option<&TaskId>;
-    pub fn session_id(&self) -> Option<&SessionId>;
-    pub fn occurred_at(&self) -> i64;
 }
 impl std::error::Error for AppError {}
 
@@ -124,9 +124,6 @@ impl AppErrorBuilder {
     pub fn param(self, key: &str, value: ParamValue) -> Self;
     pub fn external_message(self, text: &str) -> Self;
     pub fn cause(self, code: ErrorCode) -> Self;
-    pub fn task_id(self, task_id: TaskId) -> Self;
-    pub fn session_id(self, session_id: SessionId) -> Self;
-    pub fn occurred_at(self, microseconds: i64) -> Self;
     pub fn source(self, source: impl std::error::Error + Send + Sync + 'static) -> Self;
     pub fn build(self) -> AppError;
 }
@@ -135,7 +132,7 @@ impl AppErrorBuilder {
 - `TaskId`、`SessionId`、`RunId` 的字符串形式：新 `TaskId` 用 UUID v4 小写，读取时兼容旧媒体任务使用的 UUID。按会话格式保存的 `SessionId` 保留旧标识，文件名的校验与到存储路径的映射由 `agent`、`workspace` 负责。`Display`、`Serialize` 都输出内部字符串，保证和旧数据兼容。
 - `TaskProgress` 创建时进度未知，构建器分别填写阶段码、完成量与总量、有限的 0 到 1 比例，读取端使用访问器。阶段码用于本地化。
 - `ErrorCode` 的字符串形式必须恰为两段 `<crate>.<name>`，两段都匹配 `[a-z][a-z0-9_]*`，总长不超过 96 字节；crate 段把包名中的 `-` 写成 `_`（`local-models` 的码以 `local_models.` 开头）。取值范围由各模块文档列出（例如 `workspace.path_outside_root`），由该 crate 以 `pub const` 定义，一旦发布不得改名；`ui` 以 `error.<code>` 为键查本地化文案。`from_static` 不校验，只供 `const` 定义使用，每个 crate 的测试必须对自己的全部错误码调用 `parse` 验证。`parse` 与反序列化拒绝其他形式。
-- `AppError` 的字段含义：
+- `AppError` 内部是一个 `Arc` 指向的私有结构，自身只占一个指针：`Result<_, AppError>` 不触发 clippy 的 `result_large_err`，克隆不复制字段并共享 `source`。字段含义：
 
 | 字段 | 含义与约束 |
 |---|---|
@@ -145,13 +142,13 @@ impl AppErrorBuilder {
 | `params` | 本地化模板的参数，键匹配 `[a-z][a-z0-9_]*` 且不超过 48 字节，至多 16 项，`Text` 值至多 256 个字符。只放状态、数量、上限、耗时等标量，不放路径、密钥、用户内容。参数与日志共用同一份安全数据。 |
 | `external_message` | 外部系统（供应商接口、用户脚本）返回的、无法本地化的原文，至多 1024 个字符，去除控制字符（保留换行）。它只在 `ui` 中作为引文显示在本地化句子下方，不进入日志、诊断包和 `Debug` 输出。构造它的 crate 必须先清洗密钥、请求头、URL 查询参数和路径，本 crate 不做脱敏。业务 crate 不得用它放自己写的提示句。 |
 | `causes` | 从直接原因到根因的错误码链，至多 8 项。只放错误码，因此可安全序列化和记录。 |
-| `task_id`、`session_id` | 与 `logging` 的关联字段一致。 |
-| `occurred_at` | UTC Unix 微秒，与日志时间列同一口径。默认取构造时的系统时钟，早于纪元时为 0。 |
 | `source` | 原始错误，仅进程内保留，不序列化，克隆时共享。只供处理处的单次日志在 `debug` 级别使用，不得写入更高级别。反序列化得到的错误没有 `source`。 |
 
-- 构建器是无失败的：构造错误不允许因输入非法而失败。超出上述数量与长度上限的项被丢弃或截断，非法的参数键被丢弃。反序列化使用同一套规整，未知字段被忽略，不是字符串、整数或布尔值的参数被丢弃；仅非法的 `id`、`code`、`causes` 中的码、`task_id` 与 `session_id` 使整体失败。
+- `AppError` 不携带任务、会话 ID 和发生时间：任务与会话由承载它的 `TaskEvent`、`AgentEvent`、检查点和日志 span 给出，时间由日志按 `id` 关联得到。
+
+- 构建器是无失败的：构造错误不允许因输入非法而失败。超出上述数量与长度上限的项被丢弃或截断，非法的参数键被丢弃。反序列化使用同一套规整，未知字段被忽略，不是字符串、整数或布尔值的参数被丢弃；仅非法的 `id`、`code` 与 `causes` 中的码使整体失败。
 - `Display` 只输出 `<code> (<id>)`，`Debug` 只输出 `id`、`code`、`retryable`、`causes`，二者都不含 `params`、`external_message` 和 `source`。`source()` 返回原始错误。
-- 类型化错误到 `AppError` 的转换由拥有该错误的 crate 实现。`logging` 没有内部依赖，`LogError` 的转换由 `app` 实现。转换时不得复制外部错误的 `to_string()`，因为它常含路径；用固定错误码和 `params` 表达。
+- 类型化错误到 `AppError` 的转换由拥有该错误的 crate 以 `impl From<XError> for AppError` 实现，调用方可直接用 `?`。`logging` 没有内部依赖，`LogError` 与 `AppError` 对 `app` 都是外部类型，受孤儿规则限制不能实现 `From`，由 `app` 用普通函数转换。转换时不得复制外部错误的 `to_string()`，因为它常含路径；用固定错误码和 `params` 表达。
 
 ### 需要的端口
 
@@ -167,7 +164,7 @@ impl AppErrorBuilder {
 
 - 序列化承诺限于各版本化文件或交换协议明确采用的字段，如持久化检查点中的 ID 字符串。模块拥有自己的版本、未知字段保留和旧状态映射。
 - `TaskEvent<Output>`、`TaskProgress` 及 `CancellationToken` 是进程内接口。`app` 需要跨重启恢复时，以自有持久化结构记录所需状态。
-- `AppError` 与 `ErrorCode`、`ErrorId`、`ParamValue`、`ExternalMessage` 有稳定的 JSON 线上形状，可写入检查点、诊断数据与插件交换。字段名为 `id`、`code`、`retryable`、`params`、`message`（即 `external_message`）、`causes`、`task_id`、`session_id`、`occurred_at`；`retryable` 为 `false`、`params` 与 `causes` 为空、其余可选字段缺失时不输出，读取时各自取默认值；`ParamValue` 直接序列化为字符串、整数或布尔值。读取忽略未知字段，新增字段只能是可选字段，改名或改变含义须新建类型。模块自有格式里的 `error?: string` 一类旧字段仍是字符串，由所属模块在读取时转为 `AppError`。
+- `AppError` 与 `ErrorCode`、`ErrorId`、`ParamValue`、`ExternalMessage` 有稳定的 JSON 线上形状，可写入检查点、诊断数据与插件交换。字段名为 `id`、`code`、`retryable`、`params`、`external_message`、`causes`；`retryable` 为 `false`、`params` 与 `causes` 为空、其余可选字段缺失时不输出，读取时各自取默认值；`ParamValue` 直接序列化为字符串、整数或布尔值。读取忽略未知字段，新增字段只能是可选字段，改名或改变含义须新建类型。模块自有格式里的 `error?: string` 一类旧字段仍是字符串，由所属模块在读取时转为 `AppError`。
 
 ### 并发与线程
 
@@ -187,7 +184,7 @@ impl AppErrorBuilder {
 - ID 的解析、显示和 `serde` 往返；旧会话文件名能解析；含 `/`、`..`、空串被拒绝。
 - 进度的未知值、边界值和无效数值。`app` 的集成测试验证提前断流、取消与已完成竞争、结果未知和终态重取。
 - 取消令牌：子令牌随父令牌取消，反向不影响。
-- `AppError`：JSON 往返与快照；非法 `code`、空 `id` 使反序列化失败；超限的参数、原因链和外部消息被截断且不使构建失败；`Display`、`Debug` 不含 `source` 与 `external_message` 的文本；克隆共享 `source`，反序列化结果无 `source`；`ErrorCode::parse` 的合法与非法样本；类型满足 `Send + Sync + 'static`。
+- `AppError`：JSON 往返与快照（快照屏蔽 `id`）；`size_of::<AppError>()` 等于一个指针；非法 `code`、空 `id` 使反序列化失败；超限的参数、原因链和外部消息被截断且不使构建失败；`Display`、`Debug` 不含 `source` 与 `external_message` 的文本；克隆共享 `source`，反序列化结果无 `source`；`ErrorCode::parse` 的合法与非法样本；类型满足 `Send + Sync + 'static`。
 
 ## 待定问题
 
