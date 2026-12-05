@@ -1,6 +1,6 @@
 # `agent`
 
-> 状态：契约草案（格式已核对源码，Rust 验收待执行）　优先级：P1　负责 agent：未分配　类型：业务 crate　位置：`crates/agent/`
+> 优先级：P1　负责 agent：未分配　类型：业务 crate　位置：`crates/agent/`
 
 ## 职责
 
@@ -54,7 +54,7 @@ Agent 的**运行时**：会话、上下文、模型流消费、工具调度、�
 |---|---|---|
 | 异步与流 | `tokio`、`futures` | |
 | 序列化 | `serde`、`serde_json` | 会话 JSONL、自动化快照和明确需要交换的记录；内部运行事件无需格式承诺 |
-| 时间与调度 | 四种规则与 IANA 时区库（候选 `jiff`、`chrono-tz`） | 保留旧调度的夏令时与周序，冻结前按同一组时间样本验证并按迁移计划 §3 复核候选 |
+| 时间与调度 | 四种规则与 IANA 时区库（候选 `jiff`、`chrono-tz`） | 保留旧调度的夏令时与周序，采用前按同一组时间样本验证并按迁移计划 §3 复核候选 |
 | 令牌估算 | Pi 0.85.1 与 CJK 补丁的字符估算 | 首先复现旧压缩触发点与切分点，供应商实际用量从 `providers` 获取 |
 | JSON Schema | `schemars`、`jsonschema` | 工具参数 |
 | 错误 | `thiserror` | |
@@ -119,8 +119,6 @@ v1 的顺序条目按 Pi 迁移规则补为链式 ID，并将压缩的 `firstKep
 同一会话同一时间只有一个活跃运行。多个会话可并行。工具并行度由工具声明（`parallel`/`sequential`）决定，同一画布的写操作按序（由 `app` 的画布工具保证）。
 
 ## 契约（Contracts）
-
-状态：**草案，未冻结**。
 
 ### 对外提供
 
@@ -227,7 +225,7 @@ pub trait AutomationLease: Send + Sync {
 
 - 会话：`<工作区>/.agent/sessions/<名>.jsonl`，见[会话文件](#会话文件)。
 - 自动化：`dirname(conf.path)/agentAutomations.json`，即旧数据根下与 `settings.json` 同级的文件。顶层数组，每项为 `{directory, task, manual?}`，`directory` 是旧绝对工作区路径。`task` 含 `id`、`revision`、`name`、`prompt`、`schedule`、可选 `sessionFile`、`providerId`、`modelId`、可选 `thinkingLevel`、`enabled`、`createdAt`、可空 `nextRunAt`、可选 `cancelledAt`、`runs[]`。调度的 `kind` 与参数沿旧 `automationSchema`。
-- 运行记录按最新优先排列。每项含 `id`、`startedAt`、可选 `finishedAt`、`sessionFile`、`status`、可选 `error`，时间用 Unix 毫秒。保留五个旧状态 `running/completed/failed/interrupted/cancelled` 和未知字段。未能确认执行结果时持久化为 `interrupted` 并保留安全原因，活动任务中心用 `ResultUnknown` 表示。恢复路径的 `cancelled` 记录持久取消请求，已执行操作仍可能存在。界面列表的 `queued` 从 `manual` 派生；旧版每次认领只保留最近 30 次运行。新版列表按该规模分页，保留已有磁盘记录。历史错误字符串按原格式往返，界面使用类型化状态与清洗后的信息。
+- 运行记录按最新优先排列。每项含 `id`、`startedAt`、可选 `finishedAt`、`sessionFile`、`status`、可选 `error`，时间用 Unix 毫秒。保留五个旧状态 `running/completed/failed/interrupted/cancelled` 和未知字段。未能确认执行结果时持久化为 `interrupted` 并保留安全原因，活动任务中心用 `ResultUnknown` 表示。恢复路径的 `cancelled` 记录持久取消请求，已执行操作仍可能存在。界面列表的 `queued` 从 `manual` 派生；旧版每次认领只保留最近 30 次运行。原生版列表按该规模分页，保留已有磁盘记录。历史错误字符串按原格式往返，界面使用类型化状态与清洗后的信息。
 - 团队、技能：沿用 master 的 `packages/teams/storyboardTeam/`、`packages/skills/` 及用户安装的同格式数据。
 - 提及：`{id, label, source: canvas{...} | asset{path}, dataType, value}`。
 
@@ -247,7 +245,7 @@ pub trait AutomationLease: Send + Sync {
 
 ## 验收与测试
 
-以下验收均待执行。运行 `cargo test -p agent`，使用脚本化模型与假工具，无需联网。
+验收项如下。运行 `cargo test -p agent`，使用脚本化模型与假工具，无需联网。
 
 - **旧会话兼容**：`master` 未跟踪真实会话文件。用锁定的旧版在临时工作区离线录制分支、压缩、自定义条目、子 Agent 和目标轮次，脱敏后存入 `crates/agent/tests/fixtures/`。验证 v1–v3、最终叶、外置附件、未知条目、复制项目、续写与发生磁盘修订冲突时原文件保留。
 - **对话循环**：文本、思考、多轮工具、并行与顺序工具、工具错误回给模型、提问暂停与回答、重试退避与片段替换、压缩触发、上下文溢出。
@@ -263,7 +261,7 @@ pub trait AutomationLease: Send + Sync {
 
 ## 待定问题
 
-- **兼容验证**：源码与 npm 发布包形状已核对。冻结前还需录制旧版会话与自动化样本，并比较 Rust 压缩切点、CJK 估算误差及实际模型用量。
+- **兼容验证**：源码与 npm 发布包形状已核对。交付前还需录制旧版会话与自动化样本，并比较 Rust 压缩切点、CJK 估算误差及实际模型用量。
 - **跨平台**：单数据根调度权、休眠恢复、时区规则及退出期限需在 macOS、Windows、Linux 实测。
 - **长期记忆工具**：`tools/memory.ts` 的存储位置与迁移。
 - **记忆与技能管理工具**：归 `agent` 还是 `app`；建议 `app`，经 `Tool` 注入。

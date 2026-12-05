@@ -1,6 +1,6 @@
 # `app`
 
-> 状态：契约草案　优先级：P0（首条保存链路）、P1（任务）　负责 agent：未分配　类型：业务 crate（组合根）　位置：`crates/app/`
+> 优先级：P0（首条保存链路）、P1（任务）　负责 agent：未分配　类型：业务 crate（组合根）　位置：`crates/app/`
 
 ## 职责
 
@@ -117,7 +117,7 @@ ui ◀─AppEvent(事件流)──────── app ◀── 任务事件�
 
 ## 契约（Contracts）
 
-状态：**草案，未冻结**。接口先覆盖旧项目保存和任务交付链路，原生实现待验收。
+接口覆盖旧项目保存和任务交付链路。
 
 ### 对外提供
 
@@ -231,7 +231,7 @@ pub struct PlatformPorts { pub dialogs: Arc<dyn Dialogs>, pub notifications: Arc
 - `resume_generation` 按既有任务 ID 查询、校验产物或恢复附加。并发请求共享已运行的恢复任务。无恢复证据时返回 `app.task_not_resumable`，保留结果未知状态。
 - `AppEvents::next` 返回 `None` 表示订阅已结束。`ResyncRequired` 后停止交付旧订阅中的增量。恢复流程由 `ui` 重新调用 `subscribe`，用新快照更新界面。
 - `SaveResolution::Overwrite` 的 `None` 只表示用户确认时目标缺失，提交仍使用独占新建。实时变更导致挂起冲突失效时返回新的冲突。
-- 其余方法在对应业务契约冻结后补全。旧版业务映射的未验证项见待定问题。
+- 其余方法按对应业务契约补全。旧版业务映射的未验证项见待定问题。
 - `PlatformPorts` 是 `ui`/平台提供的最小端口（对话框、通知、剪贴板），用于让 `app` 保持无 GPUI；测试用假实现。
 - `AppError` 是各模块错误的包装（保留稳定码与原因链），`ui` 按码本地化。
 
@@ -276,7 +276,7 @@ pub struct PlatformPorts { pub dialogs: Arc<dyn Dialogs>, pub notifications: Arc
 
 ## 验收与测试
 
-以下为待实现的验收，运行 `cargo test -p app`。使用模块假实现、临时目录和 `master` 版本生成的脱敏项目副本。用虚拟时钟和受控完成顺序验证竞争条件。
+验收项如下，运行 `cargo test -p app`。使用模块假实现、临时目录和 `master` 版本生成的脱敏项目副本。用虚拟时钟和受控完成顺序验证竞争条件。
 
 | 场景 | 验收 |
 |---|---|
@@ -294,8 +294,8 @@ pub struct PlatformPorts { pub dialogs: Arc<dyn Dialogs>, pub notifications: Arc
 
 ## 待定问题
 
-- **旧路由清单与映射表**：需要通读 `apps/server/src/routes/` 逐条整理；这是 `AppHandle` 契约的前置，冻结前必须完成。
+- **旧路由清单与映射表**：需要通读 `apps/server/src/routes/` 逐条整理；这是 `AppHandle` 契约的前置，写契约前必须完成。
 - **未保存内容的恢复副本**位置与格式：属于用户数据，写入须经 `workspace`；建议放项目的 `.openflow/recovery/`（待所有者确认目录约定）。
 - **协议链接 `openflow://`**：安装链接的排队与确认在 `app`，注册在平台层（`ui`）；Windows 注册表与 macOS Info.plist 的分工。
-- **单实例与多开**：旧版单机多开最多尝试 32 个相邻端口（针对入站服务，已不迁移）；新版应用本身是否限制单实例由所有者决定。
+- **单实例与多开**：旧版单机多开最多尝试 32 个相邻端口（针对入站服务，已不迁移）；原生版应用本身是否限制单实例由所有者决定。
 - **`trumanmap` 作为独立进程时与 `app` 的通信**：见 `trumanmap.md`。

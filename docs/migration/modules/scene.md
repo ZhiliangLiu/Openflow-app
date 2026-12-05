@@ -1,6 +1,6 @@
 # `scene`
 
-> 状态：契约草案　优先级：P3（轨道 C 的预览部分）　负责 agent：未分配　类型：业务 crate　位置：`crates/scene/`
+> 优先级：P3（轨道 C 的预览部分）　负责 agent：未分配　类型：业务 crate　位置：`crates/scene/`
 
 ## 职责
 
@@ -14,7 +14,7 @@
 
 ## master 参考
 
-路径相对仓库根目录，用 `git show master:<路径>` 查看。当前实现用 three.js（`WebGLRenderer`、`OrbitControls`、`PerspectiveCamera`），新版改为 wgpu。
+路径相对仓库根目录，用 `git show master:<路径>` 查看。`master` 用 three.js（`WebGLRenderer`、`OrbitControls`、`PerspectiveCamera`）；`scene` 用 wgpu。
 
 | 路径 | 内容 | 保留 | 丢弃 |
 |---|---|---|---|
@@ -67,8 +67,6 @@
 每个设置类型是 `serde` 结构，反序列化使用"逐字段回落默认"（旧数据里缺字段或值非法时回落，不整体失败），范围夹取与角度归一化与旧版一致。设置就是节点 `data` 里保存的字段。
 
 ## 契约（Contracts）
-
-状态：**草案，未冻结**。
 
 ### 对外提供
 
@@ -149,7 +147,7 @@ pub fn build_multi_angle_prompt(settings: &MultiAngleSettings) -> String;
 
 ## 验收与测试
 
-以下验收待实现。运行 `cargo test -p scene`，GPU 测试使用 `wgpu` 的软件适配器（如 `llvmpipe`/WARP）或标记为需要 GPU 的忽略测试，并说明：
+验收项如下。运行 `cargo test -p scene`，GPU 测试使用 `wgpu` 的软件适配器（如 `llvmpipe`/WARP）或标记为需要 GPU 的忽略测试，并说明：
 
 - **设置规范化**：旧版 `lightingSchema` 的全部用例（角度归一、范围夹取、非法颜色、缺字段、预设合法性）；多角度与全景同理；真实节点 `data` 样本（来自 master）读后回落正确。
 - **计算函数**：`getLightingPosition`、`getLightingDirection`、`getMultiAngleCameraPosition`、`getPanoramaViews` 与 master 在一组输入上逐项一致（容差 1e-5）。

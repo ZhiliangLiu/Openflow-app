@@ -1,7 +1,5 @@
 # logging 可执行施工单
 
-> 状态：依据已冻结的 [logging 契约](../modules/logging.md)。参考实现已在独立工程验证。工作区尚待应用本施工单。
-
 ## 1. 概述
 
 `logging` 提供 P0 结构化日志采集、脱敏与 SQLite 后台写入。它为调用方提供实时流、历史查询、保留维护、降级状态和诊断导出。接口语义、数据格式及平台验收以 [logging 模块规格](../modules/logging.md) 为准。
@@ -11,7 +9,7 @@
 1. 在独立 git worktree 实施。只改分配到的路径。T1 引入下列清单所列的已批准依赖并生成锁文件，后续任务沿用这些依赖。
 2. 从仓库根复制每个标明路径的完整内容。代码无注释，生产源文件禁止 `unwrap()`、`panic!` 和 `unsafe`。所有测试使用合成数据、临时目录和独立子进程，真实日志全局状态只在子进程中安装。
 3. 每项任务运行 `cargo build -p logging --locked` 和本任务列出的测试。全部任务完成后执行 §7。只用 debug 构建。中间阶段因尚未接入的类型和函数可能有 Rust `dead_code` 警告，完成后要通过 Clippy，途中不要压掉这些警告。
-4. 日志初始化要先于桌面入口加载。用 `git show master:apps/desktop/src/bootstrap.ts` 核对 Windows `console` 包装与其后的 `import("./index")`。旧 `app.log` 原位保留，T10 用合成旧文件检查。用 `git show master:apps/server/src/utils/media/debug.ts` 读 `runProviderSource`，延续有界采集和脱敏原则。新版日志字段、存储和诊断包采用冻结契约。
+4. 日志初始化要先于桌面入口加载。用 `git show master:apps/desktop/src/bootstrap.ts` 核对 Windows `console` 包装与其后的 `import("./index")`。旧 `app.log` 原位保留，T10 用合成旧文件检查。用 `git show master:apps/server/src/utils/media/debug.ts` 读 `runProviderSource`，延续有界采集和脱敏原则。原生版日志字段、存储和诊断包采用 [logging 契约](../modules/logging.md)。
 5. 实际注册、受控故障和生命周期由 `logging` 独立验证。它无外部业务端口。`app` 在 GPUI 前调用 `init` 并持有 guard，接入和 UI 文案的测试见 §7。
 
 ## 3. 依赖图与并行批次
@@ -5324,12 +5322,10 @@ cargo metadata --locked --format-version 1 --no-deps
 | 应用与性能 | `app`/ `ui` 接入后确认日志初始化先于 GPUI，日志初始化失败仍能启动。查询、维护、上次运行读取、导出、等待订阅和关闭等待在后台。测关闭、正常高频、队列饱和和慢盘四档生产端时延、队列峰值与同机 GPUI 输入时延。 |
 | 平台与设备 | macOS、Windows、Linux 各运行上述命令，抽测本地目录和 ACL、文件占用、WAL/回退、关闭期限。分别执行进程强杀和设备断电场景，按 `synchronous=NORMAL` 判断持久性。 |
 
-参考环境为 macOS 15.8.3 x86_64、Rust 1.100.1。参考工程通过 build、fmt、Clippy 和全量 logging 测试，单元测试 34 项、集成测试 7 项，文档测试 0 项。工作区 Cargo 清单仍报告未使用的 `ui` workspace 依赖。参考 SQLite 链接版本为 3.54.1，元数据确认 logging 无工作区依赖。参考基线生成的锁文件 SHA-256 为 `28d9a8a8fe1bce66bb98c5a458c59fdfe82359e17a3e26a4c178ec4a08bafd76`。中间阶段验证见各项命令。
-
-从占位工作区逐批应用后，T1 的公共契约测试和下游编译检查通过，T2–T5/T9 合并后单元测试共 22 项通过，T6/T7 合并后 31 项，T8 合并后 34 项。各批 debug 构建均通过，全部应用后 crate 与锁文件和参考工程逐字节一致。T1 的 `rusqlite`、`serde_json`、`tracing-log` 和 `tracing-subscriber` 尚未使用，T2–T7/T9 阶段仍有后两个依赖的清单提示。T1–T8 的 Rust `dead_code` 来自尚未装配的字段、函数和内部类型，T10 装配后消失。
+验证环境：macOS 15.8.3 x86_64、Rust 1.100.1、SQLite 3.54.1。验证结果：build、fmt、Clippy 与全量 logging 测试报告单元测试 34 项、集成测试 7 项、文档测试 0 项。工作区 Cargo 清单报告未使用的 `ui` workspace 依赖。锁文件 SHA-256 为 `28d9a8a8fe1bce66bb98c5a458c59fdfe82359e17a3e26a4c178ec4a08bafd76`。
 
 ## 8. 未决项与已知缺口
 
-- 真实 Windows、Linux 文件权限、设备断电和 GPUI 生产负载尚未实测，完成 §7 平台与性能验收后再标记交付。
+- 真实 Windows、Linux 文件权限、设备断电和 GPUI 生产负载尚未实测，完成 §7 平台与性能验收后交付。
 - 日志目录由 `app` 选择并传入，Windows 使用该目录继承的 ACL，须在接入时核验。默认目录选择见 [模块规格](../modules/logging.md#待定问题)。
-- 诊断导出按批读取。接近容量阈值的导出样本仍需实测耗时和峰值内存，再按冻结规格确认压缩、取消和进度。关键词和项目标识的后续评估同见模块规格。
+- 诊断导出按批读取。接近容量阈值的导出样本仍需实测耗时和峰值内存，再按本文规格确认压缩、取消和进度。关键词和项目标识的后续评估同见模块规格。

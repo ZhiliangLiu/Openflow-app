@@ -1,6 +1,6 @@
 # `canvas`
 
-> 状态：契约草案　优先级：P0　负责 agent：未分配　类型：业务 crate　位置：`crates/canvas/`
+> 优先级：P0　负责 agent：未分配　类型：业务 crate　位置：`crates/canvas/`
 
 ## 职责
 
@@ -101,12 +101,10 @@ Viewport { x, y, zoom }
 
 ### 剪贴板
 
-- 旧系统剪贴板的 `openflow:paste-node:<uuid>`（小写十六进制 UUID）仅指向本地最新快照。旧快照由 WebView 在 IndexedDB 的 `openflow.nodeClipboard` 中保存，可为旧 `node` 或 `nodes` / `edges` 形状。原生版保留令牌语法，由 `app` 保存当前进程最新快照和源项目身份。找不到匹配快照的令牌提示重新复制。WebView 留下的令牌和原生应用重启前的令牌都属于此情况。真正的普通文本及媒体仍走内容导入。
-- 同项目跨画布粘贴允许保留经过路径安全规则的相对素材引用，批量分配新节点和连线 ID，重映射父子关系及内部连线，保持子节点相对位置。跨项目时，无工作区文件引用的快照允许粘贴。旧版识别 `data.outputs` 中有效媒体项的相对 URL（无协议头且非 `//`）。原生版也检查仍指向工作区的已知正文路径。旧版可把正文转换成 `textSnapshot` 内嵌后复制，原生宿主保持这一行为。含相对引用的跨项目快照返回 `ClipboardProjectMismatch`，文件保持原处。文件授权仍以当前项目的已打开根目录为准。
+- 旧系统剪贴板的 `openflow:paste-node:<uuid>`（小写十六进制 UUID）仅指向本地最新快照。旧快照由 WebView 在 IndexedDB 的 `openflow.nodeClipboard` 中保存，可为旧 `node` 或 `nodes` / `edges` 形状。原生版保留令牌语法，由 `app` 保存当前进程最新快照和源项目身份。找不到匹配快照的令牌提示重新复制。WebView 留下的令牌和原生版重启前的令牌都属于此情况。真正的普通文本及媒体仍走内容导入。
+- 同项目跨画布粘贴允许保留经过路径安全规则的相对素材引用，批量分配新节点和连线 ID，重映射父子关系及内部连线，保持子节点相对位置。跨项目时，无工作区文件引用的快照允许粘贴。旧版识别 `data.outputs` 中有效媒体项的相对 URL（无协议头且非 `//`）。原生版也检查仍指向工作区的已知正文路径。旧版可把正文转换成 `textSnapshot` 内嵌后复制，原生版保持这一行为。含相对引用的跨项目快照返回 `ClipboardProjectMismatch`，文件保持原处。文件授权仍以当前项目的已打开根目录为准。
 
 ## 契约（Contracts）
-
-状态：**草案，未冻结**。旧版读写、复制与排版规则已从源码核对。原生实现与性能待验收。
 
 ### 对外提供
 
@@ -247,7 +245,7 @@ pub fn removable_asset_directories(removed: &[NodeId], retained: &[Node]) -> Vec
 
 ## 验收与测试
 
-以下集成验收待实现。运行 `cargo test -p canvas`，使用由 `master` 版本生成的脱敏画布样本和固定布局输入。仓库未跟踪用户项目文件。
+集成验收项如下。运行 `cargo test -p canvas`，使用由 `master` 版本生成的脱敏画布样本和固定布局输入。仓库未跟踪用户项目文件。
 
 - **旧数据往返**：`tests/fixtures/` 中至少一份来自 master 的真实画布（含分组、多种节点、连线端口、`referenceOrder`、`promptModel`、`mediaTask`，已脱敏），读后写回字节级或语义级相同（用 `insta` 固定）。
 - **校验**：视口缺失或缩放为零、节点 ID 重复或含旧版拒绝字符、连线端点缺失、根标记缺失各有用例。单独验证合法旧 ID 含冒号、设备名或结尾点时往返成功，素材路径转换受限。
@@ -263,7 +261,7 @@ pub fn removable_asset_directories(removed: &[NodeId], retained: &[Node]) -> Vec
 
 ## 待定问题
 
-- **排版库选用条件**：以有异构节点尺寸、跨组连线和多个连通分量的旧例验证对齐、间距及分行。先评估 `rust-sugiyama`，若适配后仍不符合验收，再比较现有 Dagre 移植。由项目所有者确认容差并冻结。
+- **排版库选用条件**：以有异构节点尺寸、跨组连线和多个连通分量的旧例验证对齐、间距及分行。先评估 `rust-sugiyama`，若适配后仍不符合验收，再比较现有 Dagre 移植。由项目所有者确认容差。
 - **节点与连线的确切字段**：用真实样本整理成格式说明（`MIGRATION_PLAN.md` §4 已列为待办），尤其是 `dimensions`、`label`、`parentNode`、`extent`、`style` 等 Vue Flow 字段哪些由 master 写入。
 - **命令与插件**：节点类型是否需要在 `canvas` 里注册（决定 `AddNode` 如何校验 `node_type` 与初始数据），还是完全不校验。建议不校验，由 `app` 与 `plugins` 决定可用类型。
 - **合并拖动的粒度**：以时间窗口还是"按住到松开"为一步。建议后者，由 `ui` 发出 `Batch` 或开始/结束标记。

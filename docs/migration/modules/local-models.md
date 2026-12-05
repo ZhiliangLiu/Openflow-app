@@ -1,6 +1,6 @@
 # `local-models`
 
-> 状态：契约草案　优先级：P2　负责 agent：未分配　类型：业务 crate　位置：`crates/local-models/`
+> 优先级：P2　负责 agent：未分配　类型：业务 crate　位置：`crates/local-models/`
 
 ## 职责
 
@@ -20,7 +20,7 @@
 |---|---|---|---|
 | `apps/server/src/utils/localModel/catalog.ts` | 模型目录 `modelAssets`：每项 `id`、`name`、`displayName`、`version`、`fileName`、`size`、`sha256`、`sources[]`；已列模型：`teed`、`animeFace`、`palmDetection`、`handPose`、`anime4kFast/Balanced/Quality`、`rife`（4.25 Lite）、`faceDetection`、`personSegmentation`、`realEsrgan`（×4）、`depthAnything`（V2 Small）、`ormbg`、`migan`、`whisper`（Base Q5_1）、`whisperRuntime`（仅 Windows x64）以及 `assets/` 下的抠图法线、语音降噪、视频生产资源 | **全部 ID、文件名、大小、SHA-256 与来源**（用户已下载的文件按 `fileName` 与哈希识别，必须继续有效）；来源回退顺序（Hugging Face、ModelScope、镜像、官方） | `markMessages` 的文案（改为 `ui` 的本地化键） |
 | `.../assets/sources.ts`、`mattingNormals.ts`、`speech.ts`、`videoProduction.ts` | 来源构造（`huggingFaceSources`、`modelScopeSource`、`githubSources`）和各类资源定义 | 来源列表与固定修订号（防供应链漂移） | 无 |
-| `.../runners.ts`、`onnx/runner.ts`、`onnx/localModelProcess.ts`、`onnx/format.ts` | 推理运行器：`configureModelRunners`、`getDeploymentModelRunner`；ONNX 在**独立进程**里运行（`process.on("message")`），消息协议传输张量，断连即退出 | 运行器选择语义；张量格式处理（`format.ts`）；会话关闭语义 | 独立进程与 IPC（新版进程内，见设计） |
+| `.../runners.ts`、`onnx/runner.ts`、`onnx/localModelProcess.ts`、`onnx/format.ts` | 推理运行器：`configureModelRunners`、`getDeploymentModelRunner`；ONNX 在**独立进程**里运行（`process.on("message")`），消息协议传输张量，断连即退出 | 运行器选择语义；张量格式处理（`format.ts`）；会话关闭语义 | 独立进程与 IPC（原生版进程内，见设计） |
 | `apps/server/src/utils/localModel/index.ts`、`apps/server/src/utils/localModel/pluginCatalog.ts`、`apps/server/src/utils/localModel/pluginChanges.ts` | `assetPathFor`、`isInstalled`、`installModel` 与插件模型清单 | `model/` 布局、大小和 SHA-256、插件模型身份和版本隔离 | 旧 JS 运行器的安装依赖 |
 | `apps/server/src/utils/localModel/audio/speech.ts`、`apps/server/src/routes/localModels/processAudio.ts` | `processSpeech`、`tighten` 与 `tightenSpeech.pauseMs` 校验 | 200–2500 ms 的停顿阈值、Silero VAD 帧映射、原始立体声片段拼接和无对白错误 | HTTP 壳 |
 | `apps/server/src/utils/localModel/audio/whisper.ts`、`audio/deepFilterNet.ts`、`audio/separation.ts` | `transcribeSpeech`、降噪与人声分离 | 字幕时间轴、降噪和分离的分段拼接 | 本地推理命令行包装，媒体解码仍经 `media` |
@@ -55,11 +55,11 @@
 
 ### 进程内推理
 
-旧版为了隔离与可终止性把 ONNX 放在独立进程。新版在进程内运行：
+ONNX 在进程内运行，避免跨进程传输张量；代价是推理库崩溃会带走应用：
 
 - 后台线程运行推理。每次 ONNX 调用使用独立 `RunOptions` 与 `Session::run_with_options`，取消时从另一线程调用 `RunOptions::terminate`。Whisper 通过 `FullParams::set_abort_callback_safe` 查询任务的取消状态。每段前后仍检查取消，丢弃已取消的输出，后台实际返回后才释放该次推理资源。取消时延以各平台的 CPU 和启用的加速后端实测为准。 [ORT Session](https://docs.rs/ort/latest/ort/session/struct.Session.html) · [Whisper FullParams](https://docs.rs/whisper-rs/latest/whisper_rs/struct.FullParams.html)
 - 会话缓存：按（模型 ID、后端）缓存，空闲超时回收；内存超过预算时按最久未用淘汰。
-- 崩溃隔离：推理库崩溃会带走应用。评估后若风险不可接受，可保留可选的"子进程模式"，但这与"不起子进程"的决定冲突，需所有者确认（见待定问题）。
+- 崩溃隔离：若风险不可接受，可保留可选的"子进程模式"，但这与"不起子进程"的决定冲突，需所有者确认（见待定问题）。
 
 ### 下载与安装
 
@@ -70,8 +70,6 @@
 每种任务接收帧或样本与参数，返回帧、样本或结构化结果。前后处理沿用旧规则。对白停顿压缩在 16 kHz 单声道上用 Silero VAD，每帧 512 样本并携带上帧 64 点上下文及递归状态。检测沿用 0.50 起点、低于 0.35 的停顿判定、最短五帧及三帧两侧余量。把检测区间映射到原 48 kHz 立体声 PCM，输出 `dialogue.wav`。未检测到可保留对白时返回 `local_models.no_speech`。
 
 ## 契约（Contracts）
-
-状态：**草案，未冻结**。
 
 ### 对外提供
 
@@ -151,7 +149,7 @@ pub enum AudioTask { Transcribe { language: Option<String> }, Denoise, SeparateV
 
 ## 验收与测试
 
-以下验收待实现。运行 `cargo test -p local-models`，不联网（本地假服务器），模型用小型假 ONNX 或固定小模型：
+验收项如下。运行 `cargo test -p local-models`，不联网（本地假服务器），模型用小型假 ONNX 或固定小模型：
 
 - **目录**：每个条目的 ID、文件名、大小、SHA-256 与旧 `catalog.ts` 逐项一致（用脚本从 master 导出对比表）；来源顺序。
 - **下载**：多源回退、断点续传、校验失败删除临时文件、取消、进度单调、并发下载同一模型去重。

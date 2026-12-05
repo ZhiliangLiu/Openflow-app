@@ -1,6 +1,6 @@
 # AGENTS.md — Writing task breakdowns
 
-Rules for writing the documents in `docs/migration/tasks/`. A task breakdown is a work order: a weak model, running as a subagent, will write the code from it and nothing else. Assume the implementer cannot infer intent, cannot choose between options, and will not notice a missing step. If a step can be misread, it will be. The root `AGENTS.md` and [`../AGENTS.md`](../AGENTS.md) apply as well; this file only adds rules for breakdowns.
+Rules for writing the documents in `docs/migration/tasks/`. A task breakdown is a work order: a weak model, running as a subagent, will write the code from it and nothing else. Assume the implementer cannot infer intent, cannot choose between options, and will not notice a missing step. If a step can be misread, it will be. The root `AGENTS.md`, [`../../AGENTS.md`](../../AGENTS.md) and [`../AGENTS.md`](../AGENTS.md) apply as well; this file only adds rules for breakdowns.
 
 ## Who reads a breakdown
 
@@ -46,7 +46,7 @@ Each task is self-contained and has all of these:
 
 ## Interfaces and contracts
 
-* Interfaces come from the frozen contract in the module doc. If the contract is not frozen, stop and freeze it first; do not write a breakdown against a moving target.
+* Interfaces come from the contract in the module doc. If something is missing, write it into the module doc first and update every consumer; do not invent an interface inside a task.
 * Show every cross-module interaction as a port: the trait defined in the consumer's crate, the fake used in its tests, and the adapter that `app` provides. Say which task writes which of the three.
 * Use typed errors with stable variants. State which variant each failure maps to.
 * Public data types follow the root `AGENTS.md` rules (`#[non_exhaustive]`, `Default`, private fields with builders across crate boundaries).
@@ -76,7 +76,7 @@ The work will be split across subagents, so the document must say what can run a
 * Provide a dependency graph (a list is enough: `task 4 needs 1, 3`) and a **parallel groups** table: which tasks can run simultaneously, in which wave, and what each wave needs to have finished.
 * Two tasks may run in parallel only if they touch **different files** and neither needs an interface that the other is still writing. Interfaces shared between tasks are written first, in their own early task (typically the contracts file), so later tasks can proceed in parallel against them.
 * Shared files (a crate root with `mod` lines, `Cargo.toml`, a module index) are edited by exactly one task. If several tasks need a line there, the early scaffolding task adds all of them up front, with the files they refer to created empty or as stubs that compile.
-* Across modules, say which tasks can start against fakes of another module's ports and which must wait for the real thing. Modules whose contracts are frozen can proceed independently; never order work so that one module's tasks need another module's unfinished code.
+* Across modules, say which tasks can start against fakes of another module's ports and which must wait for the real thing. Each module proceeds against the contract in its module doc; never order work so that one module's tasks need another module's unfinished code.
 * Say how results are merged: which subagent owns which paths, who runs the final acceptance, and that nobody edits paths outside their task's file list.
 
 ## Task size

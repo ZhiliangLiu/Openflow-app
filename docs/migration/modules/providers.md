@@ -1,6 +1,6 @@
 # `providers`
 
-> 状态：契约草案　优先级：P1　负责 agent：未分配　类型：业务 crate　位置：`crates/providers/`
+> 优先级：P1　负责 agent：未分配　类型：业务 crate　位置：`crates/providers/`
 
 ## 职责
 
@@ -89,8 +89,6 @@
 3. 恢复先核对已落盘产物的路径、大小与哈希，已有完整结果时直接返回。否则使用已有远端任务 ID 恢复查询及缺失产物下载。确无可用任务 ID 时，只有供应商明确承诺该端点支持幂等提交，且能从应用已授权的原始输入或其已验证引用重建同一负载，并核对作用域、键和有效期时，才能重试。重复恢复或点击重试共用同一个本地任务，禁止换新键重发。
 
 ## 契约（Contracts）
-
-状态：**草案，未冻结**。
 
 ### 对外提供
 
@@ -240,7 +238,7 @@ pub trait TaskCheckpointSink: Send + Sync {
 
 ## 验收与测试
 
-以下验收待实现。运行 `cargo test -p providers`，所有 HTTP 用本地假服务器（`wiremock` 或 `httpmock`），不访问真实供应商：
+验收项如下。运行 `cargo test -p providers`，所有 HTTP 用本地假服务器（`wiremock` 或 `httpmock`），不访问真实供应商：
 
 - **文本流**：三种协议各自的真实响应录像（`tests/fixtures/`，已脱敏）回放，事件序列用 `insta` 快照；思考增量、工具参数分片拼装、并行工具调用、用量统计、结束原因。
 - **推理档位**：`model_reasoning` 对照 master 的用例：未知模型缺省低中高、显式 `false` 关闭、显式接口值、中转站取交集且接口值一致；Anthropic 显式 effort 的兼容开关。

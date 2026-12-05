@@ -1,6 +1,6 @@
 # `workspace`
 
-> 状态：契约草案　优先级：P0　负责 agent：未分配　类型：业务 crate　位置：`crates/workspace/`
+> 优先级：P0　负责 agent：未分配　类型：业务 crate　位置：`crates/workspace/`
 
 ## 职责
 
@@ -81,8 +81,6 @@
 项目登记使用 `settings.stores["openflow.projectList"]` 对象。其 `project` 为当前项目（可为 `null`），`projectList` 为已知项目，`sceneList` 为独立的最近场景列表。项目条目已有字段为 `directory`（绝对路径）、`name`、`lastOpenedAt`（Unix 毫秒）。登记使用打开成功的目录，保留已有名称和未知字段，最近打开项置首；项目移动后按显式指定的旧目录迁移登记。外置盘断开或目录暂时不可达时保留登记。修改项目登记保留 `sceneList` 与其他设置。该键缺失时按空列表读取，存在且结构不合法时返回 `InvalidSettingsValue` 并保留原值。`master` 的网页来源私有缓存只在旧版成功迁入该磁盘键后随设置迁移。
 
 ## 契约（Contracts）
-
-状态：**草案，未冻结**。已核对旧版源码。原生实现、并发和文件系统行为按[验收项](#验收与测试)验证。
 
 ### 对外提供
 
@@ -236,7 +234,7 @@ impl ProjectEntry {
 
 ## 验收与测试
 
-以下为待实现的集成验收。运行 `cargo test -p workspace`，用 `tests/fixtures/` 下的脱敏样本和临时目录。旧版 `data/` 未纳入 Git，设置样本须取自 `master` 版本生成的测试目录，写入前去除真实路径、凭据及用户内容。
+集成验收项如下。运行 `cargo test -p workspace`，用 `tests/fixtures/` 下的脱敏样本和临时目录。旧版 `data/` 未纳入 Git，设置样本须取自 `master` 版本生成的测试目录，写入前去除真实路径、凭据及用户内容。
 
 | 场景 | 验收 |
 |---|---|
@@ -254,4 +252,4 @@ impl ProjectEntry {
 - **删除是否进回收站**：建议默认移到系统回收站（`trash` crate），失败再询问是否永久删除；需要所有者确认。
 - **多进程同时打开同一项目**：旧版单进程。建议用锁文件（`fs4`/`fd-lock`）提示"项目已在另一个窗口打开"，需要确认是否要支持多窗口。
 - **文件监听**：是否监听外部修改并提示重新载入，以及与 `expected_revision` 的关系。
-- **目录句柄方案**：先试用能力目录库，对 Windows reparse point 及各平台独占发布有缺口时评估安全的系统接口封装。等三平台故障注入通过后由项目所有者冻结。
+- **目录句柄方案**：先试用能力目录库，对 Windows reparse point 及各平台独占发布有缺口时评估安全的系统接口封装。等三平台故障注入通过后由项目所有者确认。

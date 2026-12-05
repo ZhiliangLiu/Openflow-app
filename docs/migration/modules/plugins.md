@@ -1,10 +1,10 @@
 # `plugins`
 
-> 状态：契约草案　优先级：P3　负责 agent：未分配　类型：业务 crate　位置：`crates/plugins/`
+> 优先级：P3　负责 agent：未分配　类型：业务 crate　位置：`crates/plugins/`
 
 ## 职责
 
-插件系统的**宿主与数据结构**。旧版插件是 JavaScript（Vue 组件加 TS 运行时），新版没有 JS 运行时，插件是 **WebAssembly 组件（Wasmtime + WIT）**，界面用**声明式描述**，由宿主用 GPUI 渲染。
+插件系统的**宿主与数据结构**。插件是 **WebAssembly 组件（Wasmtime + WIT）**，界面用**声明式描述**，由宿主用 GPUI 渲染，运行时不包含 JavaScript。
 
 - **插件包与清单**：包格式、元数据、版本（SemVer）、安装与升级规则、权限声明。
 - **宿主**：用 Wasmtime 加载组件、实例管理、资源限制（内存、时间、燃料）、取消。
@@ -92,7 +92,7 @@
 
 ## 契约（Contracts）
 
-状态：**草案，未冻结**。WIT 文件在 `crates/plugins/wit/`，版本化。
+WIT 文件在 `crates/plugins/wit/`，版本化。
 
 ### 对外提供
 
@@ -176,7 +176,7 @@ WIT 以包版本区分，宿主同时支持当前与前一个主版本；新增�
 
 ## 验收与测试
 
-以下验收待实现。运行 `cargo test -p plugins`，用仓库内构建的测试插件（`tests/fixtures/` 放预编译的小 `wasm`，构建脚本也放在其中）：
+验收项如下。运行 `cargo test -p plugins`，用仓库内构建的测试插件（`tests/fixtures/` 放预编译的小 `wasm`，构建脚本也放在其中）：
 
 - **清单与包**：合法与非法包；版本比较与 `not_newer`；技能 ZIP 的安全用例逐项移植自 master（路径穿越、符号链接、超限、复杂 TAR/ZIP 头）。
 - **加载与调用**：节点、工具、扩展、供应商四种世界各一个插件；渲染、事件、运行、工具调用。
@@ -195,4 +195,4 @@ WIT 以包版本区分，宿主同时支持当前与前一个主版本；新增�
 - **迁移指南与弃用时间表**：旧 JS 插件的处理；市场（`marketVersion`）是否继续。
 - **WIT 的参考设计**：对照 Zed 扩展系统的 WIT 与权限设计，阶段 0 验证 Wasmtime 组件模型的启动耗时与内存。
 - **插件后台服务**：旧 `pluginServer` 的使用场景清单，确认是否都能用导出函数加宿主事件替代。
-- **`sandbox` 工具**：旧版 JS 沙箱执行代码，新版是否提供 Wasm 沙箱。
+- **`sandbox` 工具**：旧版 JS 沙箱执行代码，原生版是否提供 Wasm 沙箱。

@@ -1,6 +1,6 @@
 # `media`
 
-> 状态：契约草案　优先级：P2　负责 agent：未分配　类型：业务 crate　位置：`crates/media/`
+> 优先级：P2　负责 agent：未分配　类型：业务 crate　位置：`crates/media/`
 
 ## 职责
 
@@ -26,7 +26,7 @@
 | `packages/nodeShared/src/mediaPreview.ts`、`mediaCommands.ts`、`mediaTools.ts`、`pcmPreview.ts` | 节点侧预览与"媒体工具"（`MediaTool`、`ToolField`、`MediaToolContext`、`MediaToolRunner`）：把 FFmpeg 命令封成可配置工具；PCM 格式 `u8`、`s16le`、`s24le`、`s32le`、`f32le` 及大端；PCM 转 WAV（u8/s16le 直接封装，其余降为 16 位） | 工具字段与结果形状（`ui` 的工具面板依赖）；PCM 格式表 | Vue 组合式函数 |
 | `packages/nodes/audioNode/`、`videoNode/`、`imageNode/`（`texturePixels.ts`、`upscaleTiles.ts`、`imageCanvas.ts` 等） | 节点内的媒体算法：缩放分块、纹理像素、画布合成 | 算法的输入输出与分块规则；与模型推理有关的部分归 `local-models` | 与 Vue 组件耦合的部分 |
 | `apps/web/src/components/videoPlayer.vue`、`packages/nodes/videoNode/src/components/videoPlayer.vue` | 播放器行为：播放、暂停、定位、音量、倍速、静音 | 行为清单（定位后音画同步、循环、结束事件） | 属于 `ui` 渲染 |
-| `packages/asr/` | 浏览器原生语音识别 | **不迁移**：WebView 能力，新版没有等价物；语音转文字改走 `local-models` 的 Whisper | 全部 |
+| `packages/asr/` | 浏览器原生语音识别 | **不迁移**：WebView 能力，原生版没有等价物；语音转文字改走 `local-models` 的 Whisper | 全部 |
 
 ## 边界（不做什么）
 
@@ -75,8 +75,6 @@ FFmpeg 可执行文件的许可按具体构建的配置和编解码器核对。�
 用有界的 `ffprobe` 子进程读取结构化元数据，统一为 `MediaInfo`。探测与 FFmpeg 预览使用同一输入授权与自包含格式限制，限制运行时间、内存和返回大小。
 
 ## 契约（Contracts）
-
-状态：**草案，未冻结**。
 
 ### 对外提供
 
@@ -158,7 +156,7 @@ pub enum FfmpegMode { Auto, Download, System }
 
 ## 验收与测试
 
-以下验收待实现。运行 `cargo test -p media`，使用 `tests/fixtures/` 里的小样本（几 KB 的音视频、图片，生成脚本放在 fixtures 里）：
+验收项如下。运行 `cargo test -p media`，使用 `tests/fixtures/` 里的小样本（几 KB 的音视频、图片，生成脚本放在 fixtures 里）：
 
 - **探测**：各常见容器与编码；损坏文件返回错误而不是 panic；畸形 WAV 头声称超长被拒绝。
 - **预览**：视频、图片、音频各一例，输出格式、尺寸（偶数）、元数据已去除；输出超过上限返回 `too_large` 而不是截断；播放列表、网络协议、MOV 外部引用被拒绝；并行超过 2 个排队，排队中取消不启动进程；超时返回 `timeout`。
@@ -177,6 +175,6 @@ pub enum FfmpegMode { Auto, Download, System }
 - **FFmpeg 分发**（仅所有者可决定）：按发布渠道核定可随包携带的 FFmpeg 构建及其许可，或保留系统查找和下载。
 - **可选优化**：子进程基线未达到定位、同步或多节点目标时，比较硬件解码和绑定的性能、进程隔离及分发成本。
 - **MP3 编码器**：`mp3lame-encoder`（LAME，LGPL）还是经 FFmpeg。
-- **录音格式与采样率**：旧版浏览器录音的参数；新版默认值。
+- **录音格式与采样率**：旧版浏览器录音的参数；原生版默认值。
 - **"媒体工具"的参数模板**：旧版 `MediaTool` 允许的字段范围与安全边界，需要在读完 `mediaTools.ts` 与 `routes/ffmpeg/execute.ts` 后确定。
-- **语音识别**：旧版 `@openflow/asr` 依赖浏览器；新版是否提供麦克风实时识别（需要流式 Whisper）还是只做文件转写。
+- **语音识别**：旧版 `@openflow/asr` 依赖浏览器；原生版是否提供麦克风实时识别（需要流式 Whisper）还是只做文件转写。

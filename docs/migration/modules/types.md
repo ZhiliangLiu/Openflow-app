@@ -1,6 +1,6 @@
 # `types`
 
-> 状态：契约草案　优先级：P0（与 `logging` 同批验证）　负责 agent：未分配　类型：业务 crate　位置：`crates/types/`
+> 优先级：P0（与 `logging` 同批验证）　负责 agent：未分配　类型：业务 crate　位置：`crates/types/`
 
 ## 职责
 
@@ -40,8 +40,6 @@
 依赖规则见 [`../AGENTS.md`](../AGENTS.md)。
 
 ## 契约（Contracts）
-
-状态：**草案，未冻结**。冻结前其他模块不得按此编码。
 
 ### 对外提供
 
@@ -115,7 +113,7 @@ pub struct ErrorCode(&'static str);
 
 ## 验收与测试
 
-以下验收待实现。运行 `cargo test -p types`，不依赖其他模块：
+验收项如下。运行 `cargo test -p types`，不依赖其他模块：
 
 - ID 的解析、显示和 `serde` 往返；旧会话文件名能解析；含 `/`、`..`、空串被拒绝。
 - 进度的未知值、边界值和无效数值。`app` 的集成测试验证提前断流、取消与已完成竞争、结果未知和终态重取。

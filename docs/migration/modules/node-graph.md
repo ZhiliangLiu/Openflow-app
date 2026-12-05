@@ -1,6 +1,6 @@
 # `node-graph`
 
-> 状态：契约草案　优先级：P1（轨道 A）　负责 agent：未分配　类型：library（候选适配层）　位置：`library/node-graph/`
+> 优先级：P1（轨道 A）　负责 agent：未分配　类型：library（候选适配层）　位置：`library/node-graph/`
 
 ## 职责
 
@@ -75,8 +75,6 @@ GPUI 无限画布**控件**：视口（平移、缩放）、节点与连线的�
 5k 节点、20k 连线的画布：记录平移与缩放的帧耗时及端口查询耗时，和同机旧版基线比较（目标见 [迁移计划 §1.2](../MIGRATION_PLAN.md#12-指标先测基线再定目标)）。验证命中、布局与构建视图的工作量随可见范围与近邻候选扩展。
 
 ## 契约（Contracts）
-
-状态：**草案，未冻结**。
 
 ### 对外提供
 
@@ -169,7 +167,7 @@ pub struct GraphConfig { pub min_zoom: f32, pub max_zoom: f32, pub snap: Option<
 
 ## 验收与测试
 
-以下均待执行。保留适配包时运行 `cargo test -p node-graph`，采用上游控件时在 `ui` 跑同一组交互验收。GPUI 测试用 `TestAppContext` 或 `VisualTestContext`，计时用 GPUI 执行器。
+验收项如下。保留适配包时运行 `cargo test -p node-graph`，采用上游控件时在 `ui` 跑同一组交互验收。GPUI 测试用 `TestAppContext` 或 `VisualTestContext`，计时用 GPUI 执行器。
 
 - **坐标**：屏幕与世界往返、以光标为锚点缩放不漂移、范围夹取。
 - **命中**：端口索引与暴力扫描在随机数据上结果一致（含同距离稳定顺序）；连线命中；框选相交与包含规则。

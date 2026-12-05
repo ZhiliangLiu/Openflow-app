@@ -1,6 +1,6 @@
 # `text`
 
-> 状态：契约草案　优先级：P2　负责 agent：未分配　类型：业务 crate　位置：`crates/text/`
+> 优先级：P2　负责 agent：未分配　类型：业务 crate　位置：`crates/text/`
 
 ## 职责
 
@@ -27,7 +27,7 @@
 
 - **不渲染、不处理输入**：块布局、光标、输入法在 `rich-text`；聊天气泡渲染在 `ui`。
 - **不做磁盘 IO**：输入输出是字节与字符串，保存由 `app` 经 `workspace`。
-- 富文本操作和渲染由已通过验收的 [rich-text](rich-text.md) 后端和 [ui](ui.md) 提供。文本存储与转换规则由本模块定义。
+- 富文本操作和渲染由选定的富文本编辑器与 [ui](ui.md) 提供，接口见 [rich-text](rich-text.md)。文本存储与转换规则由本模块定义。
 - 不依赖其他业务 crate。
 - 不内置语言模型调用；文本生成在 `providers`。
 
@@ -40,7 +40,7 @@
 | Markdown 往返 | 富文本后端优先，必要时评估 `comrak` | 只在需要宿主补齐源块映射时引入，验收 GFM 表格、任务列表与混合 HTML |
 | HTML 清理 | 候选 `ammonia` | 若后端不具备所需清理，清理用于渲染的副本 |
 | 编码 | 标准库的严格 UTF-8、UTF-16 解码 | BOM 判定，失败返回类型化错误 |
-| 文档抽取 | [AnyDoc 0.2.4 Rust 核心](https://docs.rs/anydoc/0.2.4/anydoc/) | 2026-12-05 核查：MIT。用字节 API 与旧版 `readDocument` 对照后选用 |
+| 文档抽取 | [AnyDoc 0.2.4 Rust 核心](https://docs.rs/anydoc/0.2.4/anydoc/) | MIT。用字节 API 与旧版 `readDocument` 对照后选用 |
 
 ## 设计
 
@@ -58,8 +58,6 @@
 Agent 读取沿用旧版 100 MiB 限额，覆盖识别出的普通文本与可抽取文档。先验证 AnyDoc 的解压、嵌套和其他解析资源硬限额；同时限制后台工作并发。按扩展名与内容摘要合并相同请求，成功结果按 LRU 缓存，最多 128 份且正文总计最多 32 MiB；单份大于 32 MiB 按次解析。等待任务可取消；同步解析已开始时丢弃该调用者的结果并停止等待，保留工作槽直到解析结束。是否需要可硬终止的隔离执行取决于恶意或损坏文档的实测。
 
 ## 契约（Contracts）
-
-状态：**草案，未冻结**。
 
 ### 对外提供
 
@@ -126,7 +124,7 @@ impl ExtractedDocument {
 
 ## 验收与测试
 
-以下均待执行，集成测试用 `cargo test -p text`：
+验收项如下，集成测试用 `cargo test -p text`：
 
 - **往返**：以 `master:docs/readme.md` 和 `master:packages/ext/md/readme.md` 的文本为部分样本，补充脱敏历史 Tiptap/Milkdown 文档和小型定向样本到 `tests/fixtures/`。验证打开、预览、换模式、保存未编辑时字节一致；修改一处后未改块和附件引用仍保留，快照采用 `insta`。
 - **格式表**：与 `documentFormats.ts`、`textFormats` 全部条目逐项一致（脚本导出对比）；扩展名与 MIME 判定顺序。

@@ -2,7 +2,8 @@
 
 Rules for agents working on the Rust + GPUI rewrite of Openflow. This file applies to everything under
 `docs/migration/` and to all migration code on the `rust` branch. The repository root `AGENTS.md`
-(Rust style, testing, build commands) applies as well; this file only adds migration-specific rules.
+(Rust style, testing, build commands) and the docs-wide rules in [`../AGENTS.md`](../AGENTS.md) apply as
+well; this file only adds migration-specific rules.
 
 Documents, in reading order:
 
@@ -62,16 +63,16 @@ Workspace members are `crates/*` and `library/*`. Crate names have no `openflow-
 
 * One agent owns one module. Change only your crate, your `modules/<name>.md`, and fixtures under your crate's `tests/`. Do not edit another module's code or doc; raise a contract change instead (below).
 * Each module must build, test, lint and be reviewable on its own: `cargo build -p <name>`, `cargo test -p <name>`, `cargo clippy -p <name> --all-targets -- --deny warnings`.
-* Keep the module doc current. Status in its header moves `placeholder → contracts draft → contracts frozen → in progress → delivered`.
+* Keep the module doc current; it and the code change together.
 
 ## Contracts first
 
 A module's **contract** is its public API as seen by other modules: public types, traits, commands, events, errors, data formats. Other modules and `app` code against the contract, not the implementation.
 
-* Write the contract in the module doc ("契约") before writing the implementation. Until the status is **frozen**, nobody else may build against it.
+* Write the contract in the module doc ("契约") before writing the implementation. It is the reference every consumer codes against.
 * Once code exists, the crate's public items must match the doc; keep them in `src/contracts.rs` re-exported from the library root, so the surface is easy to review.
 * Contracts use plain data (`serde` types, enums, traits). No GPUI types, no `anyhow::Error` across the boundary: use typed errors with stable variants. Long-running work returns a task with progress events, cancellation and a result (shapes shared through `types`).
-* **Changing a frozen contract** is a separate change that updates the module doc and every consumer doc affected, and says what breaks. Prefer additive changes (`#[non_exhaustive]` enums and structs, new methods with defaults).
+* **Changing a contract** is a separate change that updates the module doc and every consumer affected, and says what breaks. Prefer additive changes (`#[non_exhaustive]` enums and structs, new methods with defaults).
 * A consumer that needs something not in the contract writes the port it wants in its own crate and asks `app` to adapt; it does not reach into another crate.
 * Develop against contracts with fakes: a consumer's tests use in-crate fake implementations of its ports, not the real provider crate.
 
@@ -79,14 +80,14 @@ A module's **contract** is its public API as seen by other modules: public types
 
 A module is delivered when all of the following hold, without needing any other module's code:
 
-1. The contract in the module doc is frozen and matches the code.
+1. The contract in the module doc matches the code.
 2. `cargo fmt --check`, `cargo clippy -p <name> --all-targets -- --deny warnings`, `cargo test -p <name>` pass.
 3. Acceptance items listed in the module doc pass, including old-data round trips where the module reads or writes user data (fixtures are copies from real projects under `tests/fixtures/`, no secrets or personal data) and behavior comparisons with `master`.
 4. Its dependency edges match the rules above.
 5. Cancellation, failure and progress paths are covered, not just the success path.
 6. The module doc lists remaining open questions and known gaps honestly; skipped tests are explained.
 
-`app` and `ui` are delivered the same way once the contracts they consume are frozen; their integration tests use fakes first and real modules afterwards.
+`app` and `ui` are delivered the same way; their integration tests use fakes first and real modules afterwards.
 
 ## Not migrated
 

@@ -1,6 +1,6 @@
 # `connectors`
 
-> 状态：契约草案　优先级：P2　负责 agent：未分配　类型：业务 crate　位置：`crates/connectors/`
+> 优先级：P2　负责 agent：未分配　类型：业务 crate　位置：`crates/connectors/`
 
 ## 职责
 
@@ -25,7 +25,7 @@
 | `apps/server/src/agent/teams/remote.ts`、`apps/server/src/utils/teams/index.ts` 中的 `RemoteTeam` | 出站：`runRemoteTeam` 通过 A2A 使用 JSON-RPC；`remoteConnections` 位于 JSON 根 | 远程连接的保存格式与调用方式 | 无 |
 | `apps/server/src/utils/browser/index.ts`、`routes/browser/`、`packages/tools/browser/src/`（`client.ts`、`host.ts`、`protocol.ts`、`index.ts`） | 浏览器能力：宿主与客户端通过协议通信，由面板展示 | 工具的操作集合与参数；安全规则（本机浏览器、域限制）以代码为准 | `browserPanel.vue`（`ui`）、宿主 HTTP 协议 |
 | `packages/tools/webSearch/src/index.ts` | 搜索：请求取消用信号销毁请求并竞速返回 | 参数与结果形状 | `needle` 取消 workaround |
-| `packages/tools/webFetch/src/index.ts` | 抓取：只提取静态 HTML 正文，需要 JS 渲染的页面另接浏览器；**不提供内网隔离**，DNS 与代理交给运行环境以兼容 Fake-IP | 提取规则；"不做内网隔离"是已知取舍，新版需要重新决定（见待定问题） | 无 |
+| `packages/tools/webFetch/src/index.ts` | 抓取：只提取静态 HTML 正文，需要 JS 渲染的页面另接浏览器；**不提供内网隔离**，DNS 与代理交给运行环境以兼容 Fake-IP | 提取规则；"不做内网隔离"是已知取舍，原生版需要重新决定（见待定问题） | 无 |
 | `apps/server/src/utils/conf/index.ts`、`apps/server/src/utils/mcp/dxt.ts` | `conf` 根层级与 `removeMcpBundle` | `mcpServers` 数组、`mcpBundles` 的服务 ID → 包 ID 映射及 `mcpBundles/` 目录 | JS 配置库 |
 
 ## 边界（不做什么）
@@ -72,8 +72,6 @@ MCP stdio 仅为用户配置的外部 MCP 服务启动子进程，经 `app` 的�
 - 凭据只以 `Secret` 在内存中存在，不进入日志。
 
 ## 契约（Contracts）
-
-状态：**草案，未冻结**。
 
 ### 对外提供
 
@@ -152,7 +150,7 @@ pub struct Capability { pub name: String, pub description: String, pub parameter
 
 ## 验收与测试
 
-以下验收待实现。运行 `cargo test -p connectors`，使用本地假服务器与假子进程：
+验收项如下。运行 `cargo test -p connectors`，使用本地假服务器与假子进程：
 
 - **MCP**：用内置的假 MCP 服务器（stdio 与 HTTP）测试列工具、调用、资源、变更通知、取消、超时、服务器崩溃重连、参数含特殊字符的命令启动（不经 shell）。
 - **A2A**：假远程 Agent 的任务流、补充输入、取消、断线。
@@ -163,7 +161,7 @@ pub struct Capability { pub name: String, pub description: String, pub parameter
 
 ## 待定问题
 
-- **抓取的内网策略**：旧版"不提供内网隔离"。建议新版默认拒绝回环与私有地址，可在设置中放开；需所有者确认，且要兼容 Fake-IP 代理。
+- **抓取的内网策略**：旧版"不提供内网隔离"。建议原生版默认拒绝回环与私有地址，可在设置中放开；需所有者确认，且要兼容 Fake-IP 代理。
 - **搜索引擎**：旧版 `webSearch` 用的是哪些引擎与是否需要密钥，读完源码后列出。
-- **内嵌浏览器画面**：旧版 `browserPanel.vue` 有面板；新版是否要在 GPUI 内显示页面（需要 WebView，与"无 WebView"冲突），建议只返回截图与结构快照。
+- **内嵌浏览器画面**：旧版 `browserPanel.vue` 有面板；原生版是否要在 GPUI 内显示页面（需要 WebView，与"无 WebView"冲突），建议只返回截图与结构快照。
 - **浏览器二进制来源**：使用系统 Chrome/Edge，或下载固定版本。

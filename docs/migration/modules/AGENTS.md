@@ -11,17 +11,13 @@ What goes where:
 | [`../MIGRATION_PLAN.md`](../MIGRATION_PLAN.md) | Decisions across modules: goals, dependency choices, phases | Per-module interface details |
 | [`../AGENTS.md`](../AGENTS.md) | Migration-wide rules | Anything module-specific |
 
-Do not duplicate content between these documents; link instead. The root `AGENTS.md` and [`../AGENTS.md`](../AGENTS.md) apply here as well.
+Do not duplicate content between these documents; link instead. The root `AGENTS.md`, [`../../AGENTS.md`](../../AGENTS.md) and [`../AGENTS.md`](../AGENTS.md) apply here as well.
 
-## Lifecycle and status
+## Header and currency
 
-The header line states the status, priority, owner, type and location, for example `> 状态：契约草案　优先级：P0　负责 agent：未分配　类型：业务 crate　位置：crates/logging/`.
+The header line states priority, owner, type and location, for example `> 优先级：P0　负责 agent：未分配　类型：业务 crate　位置：crates/logging/`.
 
-Status moves `placeholder → contracts draft → contracts frozen → in progress → delivered`.
-
-* Only the module's owner changes the status, and only to a state that is true. **Freezing a contract is a decision of the project owner**; do not mark a contract frozen on your own.
-* Nobody builds against a contract until it is frozen. A task breakdown (`../tasks/<name>.md`) is written only against a frozen or explicitly "draft verified" contract, and its header says which.
-* When code and this document disagree, fix the document in the same change as the code. The document is not allowed to describe a design that was abandoned.
+When code and this document disagree, fix the document in the same change as the code. The document is not allowed to describe a design that was abandoned.
 
 ## Required sections, in this order
 
@@ -59,8 +55,8 @@ Rules for writing interfaces:
 
 The `master` branch is the previous TypeScript/Vue version and the source of truth for **behavior and data formats**. Each module doc must say what exists there, so implementers read the right code before writing.
 
-* Use the heading **master 参考** when the module migrates existing behavior, and **master 现状（新版不迁移，是重新设计）** when it replaces something that is only loosely related.
-* List exact paths on `master` (`apps/server/src/...`, `packages/...`) and the symbols to read: functions, types, routes, store names. A directory name alone is not enough once the module is in progress; the list built from directory names at placeholder time must be replaced by a list built from reading the files.
+* Use the heading **master 参考** when the module migrates existing behavior, and **master 现状（不迁移，重新设计）** when it replaces something that is only loosely related.
+* List exact paths on `master` (`apps/server/src/...`, `packages/...`) and the symbols to read: functions, types, routes, store names. A directory name alone is not enough; build the list by reading the files.
 * For each path, one line each on: what it does, **what to keep** (behavior, field names, defaults, error cases, edge cases, ordering guarantees), and **what to drop** (HTTP shell, multi-tenant, JS-only workarounds, Electrobun-specific code).
 * Point at the data: where the old format is written and read, a real sample to copy as a fixture, and the compatibility rule (unknown fields kept, IDs unchanged, relative paths unchanged).
 * Record behaviors that are easy to miss: implicit defaults, normalization on load, ordering, timing, retries, limits, platform branches (for example code that only runs on one OS).
@@ -107,10 +103,10 @@ State how the module handles each of these, or "不适用" with the reason:
 
 ## Changing a module doc
 
-* A change to a frozen contract is its own change: update this module's doc and every consumer doc affected, say what breaks, and prefer additive changes.
+* A contract change is its own change: update this module's doc and every consumer doc affected, say what breaks, and prefer additive changes.
 * A consumer that needs something missing writes the port it wants in its own doc and asks `app` to adapt; it does not edit another module's doc.
 * Changing a dependency edge between workspace crates updates the affected module docs and `MIGRATION_PLAN.md` §2 first.
-* When a module's design changes, update `../tasks/<name>.md` in the same change or mark it out of date at its top.
+* When a module's design changes, update `../tasks/<name>.md` in the same change. A task breakdown that no longer matches the design is rewritten, not marked stale.
 
 ## Review checklist
 

@@ -8,11 +8,11 @@
 
 动机：降低性能与内存开销；统一技术栈到 Rust。
 
-两项改造放在同一个项目里推进：先确定纯桌面架构，再按功能同时完成 Rust 迁移和去 Server，每条功能链路直接接入进程内接口。旧版在开发期作为行为对照，也可以暂时为未迁移的功能提供服务。
+两项改造放在同一个项目里推进：先确定纯桌面架构，再按功能同时完成 Rust 迁移和去 Server，每条功能链路直接接入进程内接口。`master`（文档中称"旧版"）在开发期作为行为对照，也可以暂时为未迁移的功能提供服务。
 
 ### 1.2 指标（先测基线，再定目标）
 
-先在现有 Electrobun 版本上用同一设备测出基线，再把原生版目标写成具体数字，作为 §4、§5 的验收依据：
+先在 `master` 的 Electrobun 版本上用同一设备测出以下基线，再据此确定原生版目标，作为 §4、§5 的验收依据：
 
 - 大画布（如 2k / 5k 节点）拖动与缩放的帧耗时
 - 长思考流期间的输入响应延迟
@@ -20,23 +20,21 @@
 - 冷启动时间
 - 安装包体积
 
-基线与目标数值待测量后填入此处。
-
 ### 1.3 范围
 
-- 继续使用现有仓库。所有 Rust 代码合入 `rust` 分支，`master` 分支作为行为与数据格式的对照参考；原生版验收后切换默认分支与发布，并给最后一个 TS/Vue 版本保留 Git tag。
-- 已删的移动端、独立 Server 入口、云社区和在线插件市场不进入迁移范围。多租户（Web 管理、账号、网关、账务）不在本项目考虑范围内，原生版不为其保留任何接口。
-- 桌面应用继续主动调用模型供应商、外部浏览器和远程 MCP 等服务。FFmpeg、浏览器以及需要隔离的执行器可继续作为子进程运行。已有 MCP、A2A 入站服务随 HTTP 宿主退出；将来若需要外部程序控制桌面应用，再单独设计进程通信及授权接口。
+- 继续使用本仓库。所有 Rust 代码合入 `rust` 分支，`master` 分支作为行为与数据格式的对照参考；原生版验收后切换默认分支与发布，并给最后一个 TS/Vue 版本保留 Git tag。
+- 移动端、独立 Server 入口、云社区和在线插件市场不进入迁移范围。多租户（Web 管理、账号、网关、账务）不在本项目考虑范围内，原生版不为其保留任何接口。
+- 桌面应用继续主动调用模型供应商、外部浏览器和远程 MCP 等服务。FFmpeg、浏览器以及需要隔离的执行器可继续作为子进程运行。MCP、A2A 入站服务随 HTTP 宿主退出；将来若需要外部程序控制桌面应用，再单独设计进程通信及授权接口。
 
 ### 1.4 待确认项
 
 - **入站服务**：去掉 MCP / A2A 入站后，是否有用户把 Openflow 当作 MCP Server 使用，是否接受这项功能倒退。
-- **旧版功能冻结**：约定冻结时间点，或维护一张功能对齐清单，避免两边同时开发时原生版一直追不上。
+- **旧版功能范围对齐**：约定对齐时间点，或维护一张功能对齐清单，避免两边同时开发时原生版一直追不上。
 - **插件破坏性变更**：见 §3.1。
 
 ## 2. Rust 应用结构
 
-一个 Cargo workspace，每个业务模块一个 crate。应用通过 `app` 在进程内组合模块，`ui` 负责窗口与交互。模块先以草案记录契约和验收条件，各自验证后由项目所有者冻结。当前 17 个 workspace 成员主要为脚手架。下表记录目标依赖方向，现有清单用 `cargo metadata --locked --no-deps --format-version 1` 检查。
+一个 Cargo workspace，每个业务模块一个 crate。应用通过 `app` 在进程内组合模块，`ui` 负责窗口与交互。模块文档记录契约和验收条件，并保持与实现一致。下表记录目标依赖方向，工作区清单用 `cargo metadata --locked --no-deps --format-version 1` 检查。
 
 - 依赖规则、端口注入、契约流程与独立交付见 [迁移规则](AGENTS.md)。
 - 各模块的职责、接口、`master` 对照位置与验收见下表。
@@ -59,18 +57,18 @@
 | `scene` | 全景、打光、多角度预览。独立 wgpu 设备，初始输出 CPU 预览帧。 | types、logging | [scene](modules/scene.md) |
 | `trumanmap` | 轨道 E。场景、导航和镜头编辑，先独立验证 Bevy 窗口与构建。 | types、logging | [trumanmap](modules/trumanmap.md) |
 | `app` | 组合根。装配业务模块、维护任务快照和审批、协调保存、恢复和跨模块流程。 | types、logging、业务 crate | [app](modules/app.md) |
-| `ui` | 可执行入口、GPUI 视图和输入、系统集成与声明式插件渲染。业务操作经 `app`。 | app、logging、经验证的通用 UI 包 | [ui](modules/ui.md) |
+| `ui` | 可执行入口、GPUI 视图和输入、系统集成与声明式插件渲染。业务操作经 `app`。 | app、logging、通用 UI 包 | [ui](modules/ui.md) |
 
 `logging` 独立写入其专属日志目录。`types` 和通用包不依赖 `logging`。其余业务 crate 通过 `logging` 导出的接口记录日志。模块之间通过消费方端口协作，由 `app` 实现适配。常规业务模块间唯一直接依赖为 `agent → providers`。
 
 ### 2.2 `library/` 通用包
 
-两个现有成员是适配和验证的候选位置。能直接复用上游接口时，使用上游接口。有明确缺口时才实现通用适配或组件。旧格式、项目路径、撤销和节点业务分别留在所属业务 crate。
+`node-graph` 与 `rich-text` 是适配和验证的候选位置。能直接复用上游接口时，使用上游接口。有明确缺口时才实现通用适配或组件。旧格式、项目路径、撤销和节点业务分别留在所属业务 crate。
 
 | 包 | 验证方向 | 使用方 | 文档 |
 |---|---|---|---|
 | `node-graph` | 先验证 FerrumFlow 的受控图、命中、驻留图数据和交互性能，再决定通用适配范围。 | `ui` | [node-graph](modules/node-graph.md) |
-| `rich-text` | 先验证现有 GPUI 编辑器的中文输入法、结构化编辑与复杂表格。通用文档树与编辑器适配须有具体需求和验证结果。 | `ui`。若通用文档树确有必要，再评估由 `text` 使用，并同步修改依赖表与模块契约 | [rich-text](modules/rich-text.md) |
+| `rich-text` | 先验证 GPUI 编辑器的中文输入法、结构化编辑与复杂表格。通用文档树与编辑器适配须有具体需求和验证结果。 | `ui`。若通用文档树确有必要，再评估由 `text` 使用，并同步修改依赖表与模块契约 | [rich-text](modules/rich-text.md) |
 
 ## 3. 模块迁移与依赖选型
 
@@ -79,9 +77,9 @@
 | 领域与候选 | Star、维护活动与许可证 | 平台线索 | 选用条件 |
 |---|---|---|---|
 | [GPUI Kit 0.12.0 + GPUI](https://gpui-kit.com/docs/installation/) | Kit 21,962★，Zed 96,387★，均 12-04 推送。发布的 `gpui-kit` 与 `gpui-pre 0.3.15` 为 Apache-2.0 | 上游安装指南覆盖 macOS 15+、Windows 10+ MSVC、Linux Wayland/X11 | 优先按 Kit 发布清单成对使用，复用其 `TextView` 与原文编辑器。三平台运行窗口、菜单、IME 与高 DPI，并用 `cargo tree` 确认 GPUI 及配套 crate 源一致，发行功能使用原生窗口。 |
-| [FerrumFlow](https://github.com/tu6ge/ferrum-flow) | 97★，06-07 推送，Apache-2.0 | 当前依赖 GPUI 0.2.2，与 Kit 发布快照存在版本和包身份差异 | 先证明同源兼容，再跑受控变更、命中以及 2k/5k 节点交互。平移缩放复用已维护的图数据，撤销归 `canvas`。不合格时仅补足验证发现的通用缺口。 |
+| [FerrumFlow](https://github.com/tu6ge/ferrum-flow) | 97★，06-07 推送，Apache-2.0 | 依赖 GPUI 0.2.2，与 Kit 发布快照存在版本和包身份差异 | 先证明同源兼容，再跑受控变更、命中以及 2k/5k 节点交互。平移缩放复用已维护的图数据，撤销归 `canvas`。不合格时仅补足验证发现的通用缺口。 |
 | [rust-sugiyama 0.4.0](https://docs.rs/rust-sugiyama/0.4.0/rust_sugiyama/fn.from_graph.html) | 28★，2025-09-21 发布，MIT | 纯 Rust 图布局，三平台构建待验证 | `from_graph` 的回调可提供节点宽高。用旧 Node Dagre 夹具比较对齐、间距、分组约束和耗时。重新排版由用户显式触发。 |
-| [GPUI Markdown Editor 0.5.1](https://docs.rs/crate/gpui-kit-markdown-editor/0.5.1) | 25★，12-01 发布，Apache-2.0 | 声明兼容 Kit 0.12，随其平台验证 | 用真实 Tiptap 和 Markdown 样本验证中文 IME、复杂表格的结构化编辑及未知字段往返。先借用已能通过验收的组件。 |
+| [GPUI Markdown Editor 0.5.1](https://docs.rs/crate/gpui-kit-markdown-editor/0.5.1) | 25★，12-01 发布，Apache-2.0 | 声明兼容 Kit 0.12，随其平台验证 | 用真实 Tiptap 和 Markdown 样本验证中文 IME、复杂表格的结构化编辑及未知字段往返。先借用能通过验收的组件。 |
 | [AnyDoc 0.2.4 Rust 核心](https://docs.rs/anydoc/0.2.4/anydoc/) | 上游 23,842★，11-18 推送，MIT | 内存字节接口，三平台构建待验证 | 以旧 AnyDoc 0.2.4 结果为基准，验证二进制 Office 格式、加密或损坏文件、旧输入与输出限额。保持原文字节和编辑后的编码规则。 |
 | [cap-std / cap-fs-ext](https://github.com/cap-std/cap-std)、[notify](https://github.com/notify-rs/notify)、[sha2](https://github.com/RustCrypto/hashes) | 849★ / 12-02 / Apache-2.0 WITH LLVM-exception 或 Apache-2.0 或 MIT。约 3,500★ / 11-21 发布 / CC0-1.0。约 2,400★ / 11-30 发布 / MIT 或 Apache-2.0 | Unix 与 Windows 目录能力及监听接口，SHA-256 为纯 Rust | 在三平台通过逐组件拒绝符号链接与重解析点、句柄相对发布、独占创建和修订冲突测试后采用文件原语。监听只作提示。 |
 | [tracing](https://github.com/tokio-rs/tracing)、[rusqlite](https://github.com/rusqlite/rusqlite) | 7,110★ / 11-12 / MIT。4,611★ / 12-03 / MIT | SQLite 本地存储，三平台打包时验证绑定和 SQLite 版本 | 按 [logging](modules/logging.md) 验证脱敏、队列背压与丢弃统计、降级、期限和 checkpoint。 |
@@ -89,7 +87,7 @@
 | [rmcp](https://github.com/modelcontextprotocol/rust-sdk) | 4,192★，12-03 推送，Apache-2.0 | Rust stdio 子进程和 Streamable HTTP，均须跑三平台连接测试 | 统一采用官方 SDK 两种出站传输。保留旧独立 SSE 配置并提示升级，保持零连接尝试。需要迁移的内置出站路径也使用这两种传输。 |
 | [官方 A2A Rust SDK](https://a2a-protocol.org/latest/sdk/rust/) | [a2aproject/a2a-rs](https://github.com/a2aproject/a2a-rs) 128★，12-04 推送，Apache-2.0 | 纯客户端 Rust 路径，三平台及旧远端团队实测待完成 | 优先官方发布的 [`a2a-client-lf`](https://docs.rs/crate/a2a-client-lf/latest)，在 Rust 中导入为 `a2a_client`，核对 Cargo 源。用旧 Agent Card、JSON-RPC、流、补充输入、状态查询和取消作验收。 |
 | [Wasmtime](https://github.com/bytecodealliance/wasmtime) + WIT | 18,940★，12-04 推送，Apache-2.0 WITH LLVM-exception | 有 [分平台支持层级](https://docs.wasmtime.dev/stability-tiers.html) | 在三平台验证组件模型与所选架构。测客体和宿主导入的共同期限、取消和授权。 |
-| [ort](https://github.com/pykeio/ort)、[whisper-rs](https://codeberg.org/tazz4843/whisper-rs)、[DeepFilterNet](https://github.com/Rikorose/DeepFilterNet) | 2,644★ / 12-03 / MIT 或 Apache-2.0。Codeberg 68★ / 03-12 发布 / Unlicense。5,169★ / 11-06 / `deep_filter` 为 MIT 或 Apache-2.0 | 依赖原生运行库和后端，CPU 与加速后端分平台验证 | 保留现有模型安装和语音处理行为。实测 `RunOptions::terminate`、Whisper abort callback、CPU 回退与运行库分发，核对模型和运行库授权。 |
+| [ort](https://github.com/pykeio/ort)、[whisper-rs](https://codeberg.org/tazz4843/whisper-rs)、[DeepFilterNet](https://github.com/Rikorose/DeepFilterNet) | 2,644★ / 12-03 / MIT 或 Apache-2.0。Codeberg 68★ / 03-12 发布 / Unlicense。5,169★ / 11-06 / `deep_filter` 为 MIT 或 Apache-2.0 | 依赖原生运行库和后端，CPU 与加速后端分平台验证 | 保留旧版的模型安装和语音处理行为。实测 `RunOptions::terminate`、Whisper abort callback、CPU 回退与运行库分发，核对模型和运行库授权。 |
 | [FFmpeg / ffprobe](https://ffmpeg.org/legal.html)、[ffmpeg-next](https://github.com/zmwangx/rust-ffmpeg)、[rsmpeg](https://github.com/larksuite/rsmpeg) | 68,880★ / 12-04 / LGPL 或 GPL 视构建。2,033★ / 11-30 / WTFPL。878★ / 2025-08-24 / MIT。绑定另核对应原生库许可证 | 三平台的具体构建、编解码器和加速能力分别核对 | 首阶段用可执行文件探测、预览和导出。只有定位、同步或多节点预览达不到基线目标时才实测绑定的收益与发布成本。 |
 | [wgpu](https://github.com/gfx-rs/wgpu) | 18,706★，12-04 推送，MIT 或 Apache-2.0 | macOS Metal、Windows DX12、Linux Vulkan 等，本项目需验证选定的实际后端 | `scene` 先通过有界异步读回建立多节点性能基线。针对各自窗口后端验证纹理交接、同步及资源生命周期，再按平台评估零拷贝。 |
 | [Bevy](https://github.com/bevyengine/bevy)、[rerecast](https://github.com/janhohenheim/rerecast)、[polyanya](https://github.com/vleue/polyanya)、[vleue_navigator](https://github.com/vleue/vleue_navigator)、[dodgy_2d](https://github.com/andriyDev/dodgy) | 50,199★ / 12-04。188★ / 11-15。532★ / 11-09。507★ / 10-27。39★ / 03-09。均 MIT 或 Apache-2.0 | Bevy 桌面三平台与生态版本并行验证，导航和避让为 Rust 实现 | 在独立轨道对照真实场景，验证 glTF、寻路、避让、三平台独立窗口、场景与画布保存顺序。 |
@@ -120,17 +118,17 @@
 
 `workspace` 经打开的数据根处理发现与写入。`OPENFLOW_DATA_DIR` 的显式选择优先，无法打开时保留错误信息。自动发现检查下面的旧路径，发现的目录仍须通过身份、普通目录和权限检查。
 
-| 平台 | 新默认路径（草案） | 旧路径发现（`master`） |
+| 平台 | 目标默认路径 | 旧路径发现（`master`） |
 |---|---|---|
 | Windows | `%LOCALAPPDATA%/Openflow/data` | 安装根的 `data/`。`apps/desktop/installer/installer.nsi` 记录 `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\local.openflow.desktop.stable` 的 `openflowInstallDirectory`，以及 `openflow.ini` 的 `[application]` 节，默认安装根是 `%LOCALAPPDATA%/local.openflow.desktop/stable`。 |
 | macOS | `~/Library/Application Support/Openflow` | 旧 `.app` 同级的 `data/`。依据 `apps/desktop/src/index.ts` 的 `installDirectory` / `dataDirectory` 与 `apps/desktop/scripts/packageMacPkg.ts` 的 `/Applications` 安装位置。 |
-| Linux | `${XDG_DATA_HOME:-$HOME/.local/share}/openflow/data` | 与上方新路径一致。`apps/desktop/src/linuxLauncher.ts` 接受绝对且非根目录的 `XDG_DATA_HOME`。 |
+| Linux | `${XDG_DATA_HOME:-$HOME/.local/share}/openflow/data` | 与上方目标路径一致。`apps/desktop/src/linuxLauncher.ts` 接受绝对且非根目录的 `XDG_DATA_HOME`。 |
 
 只发现旧目录时，若可写可按用户选择原地使用。如果旧路径不可写，可由用户选择复制，经 `workspace` 校验后发布并保留源。新旧目录不同且同时存在时各自完整保留，用户显式选择使用哪一份。更新、卸载、签名失败与更新中止均须验证数据保留。项目列表中的项目目录独立于应用数据根，继续按各自路径打开。
 
 ## 4. 数据兼容与性能验收
 
-下列验收均待实际执行。先用 `master` 的行为和脱敏历史样本固定输入，再记录测试命令、平台、输入规模、指标与结果。
+下列为验收项。先用 `master` 的行为和脱敏历史样本固定输入，再记录测试命令、平台、输入规模、指标与结果。
 
 | 验收 | 样本与操作 | 应验证的结果 |
 |---|---|---|
@@ -146,14 +144,14 @@
 
 ### 阶段 0：技术验证（3–4 周，含放弃条件）
 
-先验证 `logging` 和 `types`，由所有者冻结后优先交付 `logging`。其他候选按 §3 的选用条件独立收集原型证据，冻结依赖它们的契约前复核结果。
+先验证 `logging` 和 `types`，优先交付 `logging`。其他候选按 §3 的选用条件独立收集原型证据；模块契约依赖某个候选之前，先复核该候选的结果。
 
 - 三个平台分别验证 GPUI 窗口、菜单、中文输入法、高 DPI 和依赖来源。
 - 同一设备用 2k/5k 节点测受控画布交互与命中。文档原型验证 AnyDoc 限制、编辑器输入法与复杂表格。
 - 媒体实测定位、同步与多预览。3D 建立有界异步读回基线，逐平台评估纹理传递。Bevy 的轨道 E 独立验证。
 - 验证打开目录能力与原子发布，回放出站协议、付费提交恢复和本地推理取消。
 
-原型未通过时记录缺口与测量结果。只有对应的兼容、许可、平台或性能门槛满足后才冻结该模块的契约。
+原型未通过时记录缺口与测量结果。对应的兼容、许可、平台或性能门槛满足后再确定该模块的契约。
 
 ### 阶段 1：首条原生链路
 
@@ -177,9 +175,5 @@
 
 ## 6. 前置规范与风险
 
-- **Rust 规范已写入 AGENTS.md**：命名遵循 Rust 惯例（`snake_case` / `UpperCamelCase`），`rust` 分支允许并要求新增测试，重点覆盖旧数据往返、agent 行为对照、写入安全和画布撤销。
+- **Rust 规范见 AGENTS.md**：命名遵循 Rust 惯例（`snake_case` / `UpperCamelCase`），`rust` 分支允许并要求新增测试，重点覆盖旧数据往返、agent 行为对照、写入安全和画布撤销。
 - **主要风险**：GPUI 快照与 Kit 的版本一致性及辅助技术支持、跨 GPU 后端的纹理交接、富文本和 TrumanMap 的旧格式兼容、Pi 行为与自动化恢复。
-
-## 7. 状态说明
-
-规格及接口保持草案。旧格式与行为已按文档列出的 `master` 参照点核对。候选库联合编译、故障注入、性能实测、三平台安装和旧数据往返均待验证。
