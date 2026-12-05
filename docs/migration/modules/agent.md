@@ -219,7 +219,7 @@ pub trait AutomationLease: Send + Sync {
 
 ### 事件与错误
 
-`AgentError`（`#[non_exhaustive]`，稳定码）：`agent.session_not_found`、`agent.session_invalid`（会话文件损坏或版本不支持）、`agent.run_active`（同一会话已有运行）、`agent.model_unavailable`、`agent.provider_error`（携带 `providers` 的码）、`agent.tool_failed`、`agent.context_overflow`、`agent.queue_conflict`（`revision` 不匹配）、`agent.invalid_command`、`agent.cancelled`、`agent.session_write_conflict`、`agent.automation_unavailable`、`agent.automation_conflict`、`agent.automation_store_invalid`、`agent.automation_store_io`、`agent.shutdown_timeout`。普通工具错误作为结果回给模型。会阻断后续操作的取消、持久化失败和未确认结果通过运行终态交给 `app`。
+`AgentError`（`#[non_exhaustive]`，稳定码）：`agent.session_not_found`、`agent.session_invalid`（会话文件损坏或版本不支持）、`agent.run_active`（同一会话已有运行）、`agent.model_unavailable`、`agent.provider_error`（`providers` 的码记入 `AppError` 的 `causes`）、`agent.tool_failed`、`agent.context_overflow`、`agent.queue_conflict`（`revision` 不匹配）、`agent.invalid_command`、`agent.cancelled`、`agent.session_write_conflict`、`agent.automation_unavailable`、`agent.automation_conflict`、`agent.automation_store_invalid`、`agent.automation_store_io`、`agent.shutdown_timeout`。普通工具错误作为结果回给模型。会阻断后续操作的取消、持久化失败和未确认结果通过运行终态交给 `app`。
 
 ### 数据格式
 
