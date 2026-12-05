@@ -9,3 +9,11 @@ publish.workspace = true
 path = "src/types.rs"
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+tokio-util = { version = "0.7", default-features = false }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+insta = { version = "1", features = ["json", "redactions"] }
+serde_json = "1"
