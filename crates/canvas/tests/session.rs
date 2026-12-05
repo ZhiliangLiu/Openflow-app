@@ -757,6 +757,69 @@ fn update_data_keeps_non_string_label_value() {
 }
 
 #[test]
+fn redo_keeps_the_latest_non_string_label() {
+    let mut session = CanvasSession::open(document(json!([node("a", 0.0, 0.0)])));
+    session
+        .apply(CanvasCommand::Batch {
+            commands: [7, 8]
+                .map(|label| CanvasCommand::UpdateNodeData {
+                    id: id("a"),
+                    data: json!({"label": label}),
+                })
+                .into(),
+        })
+        .unwrap();
+    for label in [8, 9] {
+        session.undo().unwrap();
+        assert_eq!(
+            session.document().node(&id("a")).unwrap().label(),
+            Some("a")
+        );
+        session.redo().unwrap();
+        assert_eq!(
+            session.document().node(&id("a")).unwrap().data(),
+            Some(&json!({"label": label}))
+        );
+        if label == 8 {
+            session
+                .apply(CanvasCommand::UpdateNodeData {
+                    id: id("a"),
+                    data: json!({"label": 9}),
+                })
+                .unwrap();
+        }
+    }
+}
+
+#[test]
+fn undo_skips_canceled_renames_in_a_structural_batch() {
+    let mut original = node("a", 0.0, 0.0);
+    original["data"]["label"] = json!(7);
+    let mut session = CanvasSession::open(document(json!([original])));
+    session
+        .apply(CanvasCommand::Batch {
+            commands: vec![
+                CanvasCommand::RenameNodes {
+                    renames: vec![(id("a"), "draft".to_owned())],
+                },
+                CanvasCommand::UpdateNodeData {
+                    id: id("a"),
+                    data: json!({"label": 8}),
+                },
+                CanvasCommand::MoveNodes {
+                    moves: vec![(id("a"), point(10.0, 0.0))],
+                },
+            ],
+        })
+        .unwrap();
+
+    session.undo().unwrap();
+    let restored = session.document().node(&id("a")).unwrap();
+    assert_eq!(restored.position(), Some(point(0.0, 0.0)));
+    assert_eq!(restored.data(), Some(&json!({"label": 8})));
+}
+
+#[test]
 fn update_data_label_change_enters_history() {
     let document = document(json!([node("a", 0.0, 0.0)]));
     let mut session = CanvasSession::open(document);

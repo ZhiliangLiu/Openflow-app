@@ -87,36 +87,26 @@ pub(crate) fn selection_tree(
     document: &CanvasDocument,
     selection: &[NodeId],
 ) -> Result<Vec<NodeId>, CanvasError> {
-    let mut children: HashMap<&str, Vec<&Node>> = HashMap::new();
+    let mut children: HashMap<&str, Vec<&NodeId>> = HashMap::new();
     for node in document.nodes() {
         if let Some(parent) = node.parent() {
-            children.entry(parent).or_default().push(node);
+            children.entry(parent).or_default().push(node.id());
         }
     }
     let roots = selection_roots(document, selection)?;
+    let mut pending: Vec<&NodeId> = roots.iter().chain(selection).rev().collect();
     let mut result = Vec::new();
     let mut visited = HashSet::new();
-    for id in roots.iter().chain(selection.iter()) {
-        visit_selection_tree(&children, id, &mut visited, &mut result);
-    }
-    Ok(result)
-}
-
-fn visit_selection_tree<'a>(
-    children: &HashMap<&'a str, Vec<&'a Node>>,
-    id: &NodeId,
-    visited: &mut HashSet<NodeId>,
-    result: &mut Vec<NodeId>,
-) {
-    if !visited.insert(id.clone()) {
-        return;
-    }
-    result.push(id.clone());
-    if let Some(nodes) = children.get(id.as_str()) {
-        for node in nodes {
-            visit_selection_tree(children, node.id(), visited, result);
+    while let Some(id) = pending.pop() {
+        if !visited.insert(id) {
+            continue;
+        }
+        result.push(id.clone());
+        if let Some(descendants) = children.get(id.as_str()) {
+            pending.extend(descendants.iter().rev().copied());
         }
     }
+    Ok(result)
 }
 
 pub(crate) fn world_position(document: &CanvasDocument, id: &NodeId) -> Result<Point, CanvasError> {
@@ -1295,6 +1285,36 @@ mod tests {
             selection_tree(&document, &[id("a")]).unwrap(),
             vec![id("a"), id("b")]
         );
+    }
+
+    #[test]
+    fn selection_tree_keeps_document_order_at_great_depth() {
+        let depth = 4096;
+        let mut nodes = vec![json!({"id": "0"})];
+        nodes.extend(
+            (1..=depth).map(
+                |index| json!({"id": index.to_string(), "parentNode": (index - 1).to_string()}),
+            ),
+        );
+        nodes.push(json!({"id": "sibling", "parentNode": "0"}));
+        let document = parse_document(json!({
+            "openflowCanvas": true,
+            "nodes": nodes,
+            "edges": [],
+            "viewport": {"x": 0, "y": 0, "zoom": 1}
+        }));
+
+        let tree = std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || selection_tree(&document, &[id("0")]).unwrap())
+            .unwrap()
+            .join()
+            .unwrap();
+        let expected = (0..=depth)
+            .map(|index| id(&index.to_string()))
+            .chain([id("sibling")])
+            .collect::<Vec<_>>();
+        assert_eq!(tree, expected);
     }
 
     #[test]

@@ -33,7 +33,7 @@ pub struct Arrangement {
 #[derive(Clone, Debug)]
 struct LayoutNode {
     id: NodeId,
-    parent: Option<NodeId>,
+    parent: Option<String>,
     position: Option<Point>,
     node_type: Option<String>,
     draggable: bool,
@@ -43,7 +43,7 @@ struct LayoutNode {
 struct LayoutInput {
     scope: ArrangeScope,
     nodes: Vec<LayoutNode>,
-    index: HashMap<NodeId, usize>,
+    index: HashMap<String, usize>,
     edges: Vec<(NodeId, NodeId)>,
     measured: HashMap<NodeId, Size>,
     available: Option<Size>,
@@ -119,15 +119,15 @@ impl CanvasDocument {
         }
         let mut nodes = Vec::with_capacity(self.nodes().len());
         for node in self.nodes() {
-            let parent = match node.parent() {
-                Some(parent) => {
-                    Some(NodeId::parse(parent).map_err(|_| CanvasError::InvalidCommand)?)
-                }
-                None => None,
-            };
+            let parent = node.parent();
+            if matches!(&scope, ArrangeScope::All)
+                && let Some(parent) = parent
+            {
+                NodeId::parse(parent).map_err(|_| CanvasError::InvalidCommand)?;
+            }
             nodes.push(LayoutNode {
                 id: node.id().clone(),
-                parent,
+                parent: parent.map(str::to_owned),
                 position: node.position(),
                 node_type: node.node_type().map(str::to_owned),
                 draggable: node
@@ -152,73 +152,73 @@ impl CanvasDocument {
             | ArrangeScope::Vertical(selection)
             | ArrangeScope::Grid(selection) => selection_roots(self, selection)?,
         };
-        let mut groups = Vec::new();
-        if !matches!(&scope, ArrangeScope::All) && roots.len() >= 2 {
+        let index = nodes
+            .iter()
+            .enumerate()
+            .map(|(position, node)| (node.id.as_str().to_owned(), position))
+            .collect();
+        let mut input = LayoutInput {
+            scope,
+            nodes,
+            index,
+            edges,
+            measured: sizes,
+            available,
+            roots,
+            groups: Vec::new(),
+        };
+        if !matches!(&input.scope, ArrangeScope::All) && input.roots.len() >= 2 {
+            let mut groups = Vec::new();
             let mut seen = HashSet::new();
-            for root in &roots {
-                let mut current = root.clone();
+            for root in &input.roots {
+                let mut current =
+                    node_of(&input, root.as_str()).ok_or(CanvasError::InvalidCommand)?;
                 let mut visited = HashSet::new();
-                while let Some(parent) =
-                    find_node(&nodes, &current).and_then(|node| node.parent.clone())
-                {
-                    if !visited.insert(current.clone()) {
+                while let Some(parent) = current.parent.as_deref() {
+                    if !visited.insert(current.id.as_str()) {
                         return Err(CanvasError::InvalidCommand);
                     }
-                    if !seen.insert(parent.clone()) {
+                    if !seen.insert(parent) {
                         break;
                     }
-                    if find_node(&nodes, &parent).and_then(|node| node.node_type.as_deref())
-                        == Some("canvasGroup")
-                    {
-                        groups.push(parent.clone());
+                    current = node_of(&input, parent).ok_or(CanvasError::InvalidCommand)?;
+                    if current.node_type.as_deref() == Some("canvasGroup") {
+                        groups.push(current.id.clone());
                     }
-                    current = parent;
                 }
             }
             for group in &groups {
-                world_position_in_nodes(&nodes, group)?;
-                for child in nodes
+                world_position_in(&input, group.as_str())?;
+                for child in input
+                    .nodes
                     .iter()
-                    .filter(|node| node.parent.as_ref() == Some(group))
+                    .filter(|node| node.parent.as_deref() == Some(group.as_str()))
                 {
-                    if !sizes.contains_key(&child.id) {
+                    if !input.measured.contains_key(&child.id) {
                         return Err(CanvasError::MissingDimensions);
                     }
                 }
             }
+            input.groups = groups;
         }
-        if roots.len() >= 2 || matches!(&scope, ArrangeScope::All) {
-            for root in &roots {
-                let node = find_node(&nodes, root).ok_or(CanvasError::InvalidCommand)?;
+        if input.roots.len() >= 2 || matches!(&input.scope, ArrangeScope::All) {
+            for root in &input.roots {
+                let node = node_of(&input, root.as_str()).ok_or(CanvasError::InvalidCommand)?;
                 if node.position.is_none() {
                     return Err(CanvasError::InvalidCommand);
                 }
                 if !node.draggable {
                     return Err(CanvasError::NotMovable);
                 }
-                if !sizes.contains_key(root) {
+                if !input.measured.contains_key(root) {
                     return Err(CanvasError::MissingDimensions);
                 }
-                world_position_in_nodes(&nodes, root)?;
+                if node.parent.is_some() {
+                    world_position_in(&input, root.as_str())?;
+                }
             }
         }
-        let index = nodes
-            .iter()
-            .enumerate()
-            .map(|(position, node)| (node.id.clone(), position))
-            .collect();
-        Ok(ArrangementInput {
-            input: LayoutInput {
-                scope,
-                nodes,
-                index,
-                edges,
-                measured: sizes,
-                available,
-                roots,
-                groups,
-            },
-        })
+        Ok(ArrangementInput { input })
     }
 }
 
@@ -228,12 +228,12 @@ fn compute_selection(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
     }
     let mut items = Vec::with_capacity(input.roots.len());
     for root in &input.roots {
-        let node = node_of(input, root).ok_or(CanvasError::InvalidCommand)?;
+        let node = node_of(input, root.as_str()).ok_or(CanvasError::InvalidCommand)?;
         let size = *input
             .measured
             .get(root)
             .ok_or(CanvasError::MissingDimensions)?;
-        let position = world_position_in(input, root)?;
+        let position = world_position_in(input, root.as_str())?;
         let parent = parent_world_position(input, root)?;
         items.push((node, size, position, parent));
     }
@@ -479,76 +479,52 @@ fn compute_all(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
     })
 }
 
-fn node_of<'a>(input: &'a LayoutInput, id: &NodeId) -> Option<&'a LayoutNode> {
+fn node_of<'a>(input: &'a LayoutInput, id: &str) -> Option<&'a LayoutNode> {
     input
         .index
         .get(id)
         .and_then(|position| input.nodes.get(*position))
 }
 
-fn find_node<'a>(nodes: &'a [LayoutNode], id: &NodeId) -> Option<&'a LayoutNode> {
-    nodes.iter().find(|node| &node.id == id)
-}
-
 fn root_of(input: &LayoutInput, id: &NodeId) -> Result<NodeId, CanvasError> {
-    let mut current = id.clone();
+    let mut current = id.as_str();
     let mut visited = HashSet::new();
     loop {
-        if !visited.insert(current.clone()) {
+        if !visited.insert(current) {
             return Err(CanvasError::InvalidCommand);
         }
-        let node = node_of(input, &current).ok_or(CanvasError::InvalidCommand)?;
-        match &node.parent {
-            Some(parent) => current = parent.clone(),
-            None => return Ok(current),
+        let node = node_of(input, current).ok_or(CanvasError::InvalidCommand)?;
+        match node.parent.as_deref() {
+            Some(parent) => current = parent,
+            None => return Ok(node.id.clone()),
         }
     }
 }
 
-fn world_position_in(input: &LayoutInput, id: &NodeId) -> Result<Point, CanvasError> {
-    let mut current = id.clone();
+fn world_position_in(input: &LayoutInput, id: &str) -> Result<Point, CanvasError> {
+    let mut current = id;
     let mut visited = HashSet::new();
     let mut x = 0.0;
     let mut y = 0.0;
     loop {
-        if !visited.insert(current.clone()) {
+        if !visited.insert(current) {
             return Err(CanvasError::InvalidCommand);
         }
-        let node = node_of(input, &current).ok_or(CanvasError::InvalidCommand)?;
+        let node = node_of(input, current).ok_or(CanvasError::InvalidCommand)?;
         let position = node.position.ok_or(CanvasError::InvalidCommand)?;
         x += position.x();
         y += position.y();
-        match &node.parent {
-            Some(parent) => current = parent.clone(),
+        match node.parent.as_deref() {
+            Some(parent) => current = parent,
             None => return Point::new(x, y),
         }
     }
 }
 
 fn parent_world_position(input: &LayoutInput, id: &NodeId) -> Result<Point, CanvasError> {
-    let node = node_of(input, id).ok_or(CanvasError::InvalidCommand)?;
-    match &node.parent {
+    let node = node_of(input, id.as_str()).ok_or(CanvasError::InvalidCommand)?;
+    match node.parent.as_deref() {
         Some(parent) => world_position_in(input, parent),
         None => Point::new(0.0, 0.0),
-    }
-}
-
-fn world_position_in_nodes(nodes: &[LayoutNode], id: &NodeId) -> Result<Point, CanvasError> {
-    let mut current = id.clone();
-    let mut visited = HashSet::new();
-    let mut x = 0.0;
-    let mut y = 0.0;
-    loop {
-        if !visited.insert(current.clone()) {
-            return Err(CanvasError::InvalidCommand);
-        }
-        let node = find_node(nodes, &current).ok_or(CanvasError::InvalidCommand)?;
-        let position = node.position.ok_or(CanvasError::InvalidCommand)?;
-        x += position.x();
-        y += position.y();
-        match &node.parent {
-            Some(parent) => current = parent.clone(),
-            None => return Point::new(x, y),
-        }
     }
 }

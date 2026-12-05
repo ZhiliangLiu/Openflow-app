@@ -238,21 +238,26 @@ impl Edit {
         self.operations.extend(other.operations);
     }
 
-    fn into_history(self) -> Self {
+    fn into_history(self, keep_label: impl Fn(&NodeId) -> bool) -> Self {
         let operations = self
             .operations
             .into_iter()
             .filter_map(|operation| match operation {
                 EditOperation::SetViewport { .. } => None,
+                EditOperation::SetNodeField {
+                    ref node, ref path, ..
+                } if is_label_path(path) && !keep_label(node) => None,
                 EditOperation::SetData {
                     node, label_change, ..
-                } => label_change.map(|(before, after)| EditOperation::SetNodeField {
-                    node,
-                    path: vec!["data".to_owned(), "label".to_owned()],
-                    before,
-                    after,
-                    cleanup_empty_container: false,
-                }),
+                } => label_change
+                    .filter(|_| keep_label(&node))
+                    .map(|(before, after)| EditOperation::SetNodeField {
+                        node,
+                        path: vec!["data".to_owned(), "label".to_owned()],
+                        before,
+                        after,
+                        cleanup_empty_container: false,
+                    }),
                 operation => Some(operation),
             })
             .collect();
@@ -286,11 +291,24 @@ fn apply_operation(operation: &mut EditOperation, document: &mut CanvasDocument,
             after,
             cleanup_empty_container,
         } => {
-            let value = if forward { after } else { before };
             let Some(target) = document.node_mut(node) else {
                 logging::warn!("canvas edit lost node");
                 return;
             };
+            let (departing, value) = if forward {
+                (before, after)
+            } else {
+                (after, before)
+            };
+            if is_label_path(path)
+                && departing.as_ref().and_then(Value::as_str).is_none()
+                && target.label().is_none()
+            {
+                let current = target.data().and_then(|data| data.get("label"));
+                if current != departing.as_ref() {
+                    *departing = current.cloned();
+                }
+            }
             if apply_field(
                 target.fields_mut(),
                 path,
@@ -372,6 +390,10 @@ fn apply_operation(operation: &mut EditOperation, document: &mut CanvasDocument,
             }
         }
     }
+}
+
+fn is_label_path(path: &[String]) -> bool {
+    matches!(path, [container, field] if container == "data" && field == "label")
 }
 
 fn same_edge(left: &Edge, right: &Edge) -> bool {
@@ -619,7 +641,7 @@ impl CanvasSession {
             command => {
                 let mut edit = plan_command(&self.document, command, self.edit_revision, false)?;
                 let change = edit.apply(&mut self.document, true);
-                let history = edit.into_history();
+                let history = edit.into_history(|_| true);
                 self.record_change(&change, history);
                 change
             }
@@ -643,14 +665,29 @@ impl CanvasSession {
             self.edit_revision,
             &mut content_changed,
         )?;
-        let (change, structural) = batch_change(&self.document, &staged, &edit);
+        let removed: HashSet<NodeId> = edit
+            .operations
+            .iter()
+            .filter_map(|operation| match operation {
+                EditOperation::RemoveNode { node, .. } => Some(node.id().clone()),
+                _ => None,
+            })
+            .collect();
+        let (change, structural) = batch_change(&self.document, &staged, &removed);
         if !change.is_empty() {
-            self.document = staged;
             let history = if structural {
-                edit.into_history()
+                edit.into_history(|id| {
+                    removed.contains(id)
+                        || self
+                            .document
+                            .node(id)
+                            .zip(staged.node(id))
+                            .is_none_or(|(before, after)| before.label() != after.label())
+                })
             } else {
                 Edit::new()
             };
+            self.document = staged;
             self.record_change(&change, history);
         }
         Ok(change)
@@ -900,16 +937,8 @@ fn plan_batch(
 fn batch_change(
     before: &CanvasDocument,
     after: &CanvasDocument,
-    edit: &Edit,
+    removed: &HashSet<NodeId>,
 ) -> (CanvasChange, bool) {
-    let removed: HashSet<&NodeId> = edit
-        .operations
-        .iter()
-        .filter_map(|operation| match operation {
-            EditOperation::RemoveNode { node, .. } => Some(node.id()),
-            _ => None,
-        })
-        .collect();
     let mut change = CanvasChange {
         viewport_changed: before.viewport() != after.viewport(),
         edges_changed: !before

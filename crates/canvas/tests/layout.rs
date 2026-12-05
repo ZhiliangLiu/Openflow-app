@@ -171,6 +171,59 @@ fn full_layout_separates_nodes_in_the_same_rank() {
 }
 
 #[test]
+fn selection_layout_validates_only_participating_parents() {
+    let document = parse_document(json!({
+        "openflowCanvas": true,
+        "nodes": [
+            node("a", 0.0, 0.0),
+            node("b", 0.0, 100.0),
+            {
+                "id": "orphan",
+                "type": "testNode",
+                "parentNode": "bad/parent",
+                "position": {"x": 0, "y": 400}
+            }
+        ],
+        "edges": [],
+        "viewport": {"x": 0, "y": 0, "zoom": 1}
+    }));
+    let measured = measured(&[("a", 50.0, 50.0), ("b", 50.0, 50.0), ("orphan", 50.0, 50.0)]);
+    assert!(matches!(
+        document.arrangement_input(
+            ArrangeScope::Horizontal(vec![id("a"), id("orphan")]),
+            &measured,
+            None,
+        ),
+        Err(CanvasError::InvalidCommand)
+    ));
+    let arrangement = document
+        .arrangement_input(
+            ArrangeScope::Horizontal(vec![id("a"), id("b")]),
+            &measured,
+            None,
+        )
+        .unwrap()
+        .compute()
+        .unwrap();
+    let mut session = CanvasSession::open(document);
+    session
+        .apply(CanvasCommand::Arrange {
+            arrangement,
+            expected_revision: 0,
+        })
+        .unwrap();
+    let document = session.document();
+    assert_eq!(
+        document.node(&id("b")).unwrap().position(),
+        Some(point(130.0, 0.0))
+    );
+    assert_eq!(
+        document.node(&id("orphan")).unwrap().parent(),
+        Some("bad/parent")
+    );
+}
+
+#[test]
 fn selection_layout_preserves_parent_links_and_group_bounds() {
     let document = parse_document(json!({
         "openflowCanvas": true,
