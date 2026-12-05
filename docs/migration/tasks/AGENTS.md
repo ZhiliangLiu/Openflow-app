@@ -13,9 +13,9 @@ Write for all three. Anything left to "judgment" is a defect in the document.
 ## Order of work
 
 1. Read the module spec in `../modules/<name>.md`, the `master` reference files it lists, and every contract the module consumes.
-2. Write the code in a scratch crate or worktree first. Get `cargo fmt --check`, `cargo clippy --all-targets -- --deny warnings` and `cargo test` passing.
-3. Only then write the breakdown, pasting the verified code. Never paste code that has not been compiled and tested.
-4. State in the breakdown which commands were run against the pasted code and what they reported. Re-run them after any edit to the document.
+2. Write the breakdown: exact files, interfaces, steps, tests and acceptance commands. The implementer writes the full code from it.
+3. Keep code sketches short and comment-free when a signature or data shape is easier to show than describe. Complete files and functions are not required in the breakdown.
+4. State the commands the implementer must run and the expected results. Running them and recording the actual results belongs to the implementation phase.
 
 ## Required structure of a breakdown file
 
@@ -32,14 +32,14 @@ Write for all three. Anything left to "judgment" is a defect in the document.
 
 ## Required fields of every task
 
-Each task is self-contained and has all of these:
+Each task is self-contained and states these fields; only **Code sketch** is optional:
 
 * **Purpose**: why this step exists and what breaks without it. One or two sentences, not a restatement of the title.
 * **Prerequisites**: task numbers that must be finished, and the exact items from them this task uses.
 * **Files**: every file created or modified, as an exact path from the repository root, with one line saying what the file is for. State "create" or "modify". For a modified file, say where the change goes (after which line, inside which function) or give the whole new content.
 * **Interfaces**: the full public and crate-internal signatures this task introduces (types, fields, functions, traits, error variants, events), with parameter meaning, return value, error cases and who calls it. Other tasks and other modules are written against these, so they must be exact.
 * **Steps**: an ordered list. Each step names the file, says what to write, and says why. One action per step.
-* **Code**: the complete verified code, or for large files the complete code of each function. No `...`, no "similar to above", no pseudo-code, no "implement the rest". Code follows the repository rules, including **no comments of any kind**; put explanations in the prose around the code block.
+* **Code sketch (optional)**: a short, comment-free snippet when a signature or data shape is easier to show than describe. The full implementation is written and verified in the implementation phase; complete files or functions are not required. Any snippet follows the repository rules, including no comments of any kind.
 * **Notes and traps**: what a weak model would likely get wrong here (API quirks, ordering requirements, panics, blocking calls, locking order, encoding, platform differences), and what to do instead.
 * **Tests**: which tests to add or run, in which file, what each asserts, and the fixture it uses. Name tests after the scenario they protect.
 * **Done when**: commands with expected results (for example "`cargo test -p logging database` reports 15 passed"). A task without a runnable check is not finished being written.
@@ -93,18 +93,18 @@ The work will be split across subagents, so the document must say what can run a
 
 ## Style
 
-* Write instructions as imperatives with concrete nouns: "create `crates/logging/src/redact.rs` with exactly this content", not "add redaction support".
-* Explain the why in prose before the code; never in code comments.
-* Prefer tables for file lists and interface summaries, code blocks for code, numbered lists for steps.
+* Write instructions as imperatives with concrete nouns: "create `crates/logging/src/redact.rs` with the exported functions and behavior below", not "add redaction support".
+* Explain the why in prose before any code; never in code comments.
+* Prefer tables for file lists and interface summaries, code blocks for signatures or examples, numbered lists for steps.
 * Define a term where it first appears, and use the same name for the same thing everywhere.
 * No conversation or iteration history, no "as discussed", no TODOs. Unknowns go under open questions.
-* Numbers such as test counts and versions are dated facts; regenerate them whenever the code changes.
+* Numbers such as expected test counts and versions are targets at the time of writing; the implementer confirms them and updates the document when the implementation differs.
 
 ## Review checklist before committing a breakdown
 
 * Could a model that has only this file and the repository complete every task without asking a question?
 * Does every task state its purpose, files, interfaces, steps, notes, tests and done-when check?
-* Is every shown code block verified, comment-free and identical to what was tested?
+* Are any shown code blocks comment-free and consistent with the stated interfaces?
 * Are logging events and i18n keys specified for every task that needs them?
 * Are `master` references given for every migrated behavior, with fixtures named?
 * Are parallel groups and file ownership unambiguous, with no two tasks editing the same file?
