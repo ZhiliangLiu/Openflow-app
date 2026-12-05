@@ -151,15 +151,40 @@ fn field_value<'a>(fields: &'a [(String, String)], name: &str) -> Option<&'a str
         .map(|(_, value)| value.as_str())
 }
 
-fn identifier(fields: &Fields, spans: &[SpanInfo], name: &str) -> Option<String> {
+#[derive(Default)]
+struct SpanIdentifiers {
+    task_id: Option<String>,
+    session_id: Option<String>,
+    project_id: Option<String>,
+}
+
+impl SpanIdentifiers {
+    fn record(&mut self, fields: &[(String, String)]) {
+        if self.task_id.is_none() {
+            self.task_id = field_value(fields, "task_id").map(str::to_owned);
+        }
+        if self.session_id.is_none() {
+            self.session_id = field_value(fields, "session_id").map(str::to_owned);
+        }
+        if self.project_id.is_none() {
+            self.project_id = field_value(fields, "project_id").map(str::to_owned);
+        }
+    }
+
+    fn get(&self, name: &str) -> Option<&str> {
+        match name {
+            "task_id" => self.task_id.as_deref(),
+            "session_id" => self.session_id.as_deref(),
+            "project_id" => self.project_id.as_deref(),
+            _ => None,
+        }
+    }
+}
+
+fn identifier(fields: &Fields, spans: &SpanIdentifiers, name: &str) -> Option<String> {
     fields
         .get(name)
-        .or_else(|| {
-            spans
-                .iter()
-                .rev()
-                .find_map(|span| field_value(&span.fields, name))
-        })
+        .or_else(|| spans.get(name))
         .map(str::to_owned)
 }
 
@@ -226,13 +251,17 @@ where
         }
 
         let mut spans = Vec::new();
+        let mut identifiers = SpanIdentifiers::default();
         if let Some(scope) = context.event_scope(event) {
-            for span in scope.take(MAX_SPANS) {
+            for span in scope {
                 if let Some(fields) = span.extensions().get::<Fields>() {
-                    spans.push(SpanInfo {
-                        name: safe_span_name(span.name()).to_owned(),
-                        fields: fields.0.clone(),
-                    });
+                    identifiers.record(&fields.0);
+                    if spans.len() < MAX_SPANS {
+                        spans.push(SpanInfo {
+                            name: safe_span_name(span.name()).to_owned(),
+                            fields: fields.0.clone(),
+                        });
+                    }
                 }
             }
             spans.reverse();
@@ -246,9 +275,9 @@ where
                 Some(_) => "log event".to_owned(),
                 None => "third-party log event".to_owned(),
             }),
-            task_id: identifier(&visitor.fields, &spans, "task_id"),
-            session_id: identifier(&visitor.fields, &spans, "session_id"),
-            project_id: identifier(&visitor.fields, &spans, "project_id"),
+            task_id: identifier(&visitor.fields, &identifiers, "task_id"),
+            session_id: identifier(&visitor.fields, &identifiers, "session_id"),
+            project_id: identifier(&visitor.fields, &identifiers, "project_id"),
             fields: visitor.fields.0,
             spans,
             run_id: self.run_id.to_string(),
@@ -399,12 +428,19 @@ mod tests {
                     size = 1,
                     size_bytes = 1,
                     status_code = 200,
-                    task_id = "task-1",
                     session_id = 2_u64,
                     project_id = 3_u128
                 );
             } else {
-                let span = tracing::info_span!(target: "agent", "task", count = remaining);
+                let span = tracing::info_span!(
+                    target: "agent",
+                    "task",
+                    count = remaining,
+                    task_id = field::Empty
+                );
+                if remaining == MAX_SPANS + 2 {
+                    span.record("task_id", "task-1");
+                }
                 let _entered = span.enter();
                 nested(remaining - 1);
             }
