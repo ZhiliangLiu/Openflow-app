@@ -79,8 +79,60 @@ fn safe_identifier(value: &str, prefix: &str) -> bool {
         || uuid(value)
 }
 
+fn error_code_segment(value: &str) -> bool {
+    value
+        .bytes()
+        .next()
+        .is_some_and(|byte| byte.is_ascii_lowercase())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
+fn error_code(value: &str) -> bool {
+    if value.len() > 96 {
+        return false;
+    }
+    let mut segments = value.split('.');
+    let Some(module) = segments.next() else {
+        return false;
+    };
+    let Some(name) = segments.next() else {
+        return false;
+    };
+    segments.next().is_none() && error_code_segment(module) && error_code_segment(name)
+}
+
+fn error_causes(value: &str) -> bool {
+    if value.is_empty() {
+        return true;
+    }
+    let mut count = 0;
+    for code in value.split(',') {
+        count += 1;
+        if count > 8 || !error_code(code) {
+            return false;
+        }
+    }
+    true
+}
+
 pub(crate) fn identifier_field(name: &str) -> bool {
     matches!(name, "task_id" | "session_id" | "project_id")
+}
+
+pub(crate) fn text_field_name(name: &str) -> bool {
+    matches!(
+        name,
+        "task_id"
+            | "session_id"
+            | "project_id"
+            | "state"
+            | "status"
+            | "error.code"
+            | "error.id"
+            | "error.causes"
+    )
 }
 
 pub(crate) fn safe_text_field(name: &str, value: &str) -> bool {
@@ -88,6 +140,9 @@ pub(crate) fn safe_text_field(name: &str, value: &str) -> bool {
         "task_id" => safe_identifier(value, "task-"),
         "session_id" => safe_identifier(value, "session-"),
         "project_id" => safe_identifier(value, "project-"),
+        "error.code" => error_code(value),
+        "error.id" => uuid(value),
+        "error.causes" => error_causes(value),
         "state" | "status" => matches!(
             value,
             "starting"
@@ -176,9 +231,43 @@ mod tests {
         ] {
             assert!(!safe_text_field("task_id", marker), "{marker}");
         }
+        assert!(safe_text_field("error.code", "workspace.path_outside_root"));
+        assert!(safe_text_field(
+            "error.code",
+            "local_models.model_unavailable"
+        ));
+        assert!(safe_text_field(
+            "error.id",
+            "423a8e7c-fe86-4fa2-afe6-350d64aff801"
+        ));
+        assert!(safe_text_field(
+            "error.causes",
+            "agent.provider_error,providers.timeout"
+        ));
+        assert!(safe_text_field("error.causes", ""));
+        for marker in [
+            "PRIVATE_MARKER",
+            "/private/path",
+            "https://example.test/?key=synthetic",
+            "a.b.c",
+            "Agent.provider_error",
+            "agent.provider error",
+            "agent.",
+            ".agent",
+            "agent.provider_error,",
+        ] {
+            assert!(!safe_text_field("error.code", marker), "{marker}");
+        }
+        assert!(!safe_text_field("error.id", "PRIVATE_MARKER"));
+        assert!(!safe_text_field(
+            "error.causes",
+            "agent.a,agent.b,agent.c,agent.d,agent.e,agent.f,agent.g,agent.h,agent.i"
+        ));
         assert!(!safe_text_field("body", "running"));
         assert!(!safe_number_field("api_key"));
         assert_eq!(safe_message("private prompt"), None);
+        assert!(text_field_name("error.code"));
+        assert!(!text_field_name("error.source"));
     }
 
     #[test]

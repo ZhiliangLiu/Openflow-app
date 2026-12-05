@@ -146,6 +146,7 @@ fn subprocess() -> Result<(), Box<dyn Error>> {
             logging::init(config).err(),
             Some(LogError::AlreadyInitialized)
         );
+        assert!(!directory.join("logs.db").exists());
         return Ok(());
     }
     let old_database = if mode == "fallback" {

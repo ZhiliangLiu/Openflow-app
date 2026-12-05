@@ -849,7 +849,7 @@ impl LogHandle {
 ```
 
 
-### T3 有界脱敏
+### T2 有界脱敏
 
 - **目的**　从入口限制可进入任何落点的内容，防止录下密钥、任意文本和用户路径。
 - **前置**　T1 的契约和 `Secret` 占位。
@@ -857,7 +857,7 @@ impl LogHandle {
 - **步骤**
   1. 用下列完整内容替换 `crates/logging/src/redact.rs`。
   2. 执行本项测试与 debug 构建。
-- **注意事项**　来自调用方的自定义 `Debug` 和 `fmt::Arguments` 由 T8 丢弃。安全 ID 使用白名单形状，版本只保留数字版本核心。无日志，无 i18n，纯转换。
+- **注意事项**　来自调用方的自定义 `Debug` 由 T8 丢弃；白名单文本字段的格式化值在 T8 有界格式化后仍按这里的形状校验。安全 ID 使用白名单形状，版本只保留数字版本核心。无日志，无 i18n，纯转换。
 - **测试**　验证 `Secret` 的固定格式、不支持或敏感字段、允许的 ID 与元数据形状。
 - **完成条件**　`cargo test -p logging --locked --lib redact::tests` 通过 3 项，debug 构建退出 0。
 
@@ -947,8 +947,60 @@ fn safe_identifier(value: &str, prefix: &str) -> bool {
         || uuid(value)
 }
 
+fn error_code_segment(value: &str) -> bool {
+    value
+        .bytes()
+        .next()
+        .is_some_and(|byte| byte.is_ascii_lowercase())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
+fn error_code(value: &str) -> bool {
+    if value.len() > 96 {
+        return false;
+    }
+    let mut segments = value.split('.');
+    let Some(module) = segments.next() else {
+        return false;
+    };
+    let Some(name) = segments.next() else {
+        return false;
+    };
+    segments.next().is_none() && error_code_segment(module) && error_code_segment(name)
+}
+
+fn error_causes(value: &str) -> bool {
+    if value.is_empty() {
+        return true;
+    }
+    let mut count = 0;
+    for code in value.split(',') {
+        count += 1;
+        if count > 8 || !error_code(code) {
+            return false;
+        }
+    }
+    true
+}
+
 pub(crate) fn identifier_field(name: &str) -> bool {
     matches!(name, "task_id" | "session_id" | "project_id")
+}
+
+pub(crate) fn text_field_name(name: &str) -> bool {
+    matches!(
+        name,
+        "task_id"
+            | "session_id"
+            | "project_id"
+            | "state"
+            | "status"
+            | "error.code"
+            | "error.id"
+            | "error.causes"
+    )
 }
 
 pub(crate) fn safe_text_field(name: &str, value: &str) -> bool {
@@ -956,6 +1008,9 @@ pub(crate) fn safe_text_field(name: &str, value: &str) -> bool {
         "task_id" => safe_identifier(value, "task-"),
         "session_id" => safe_identifier(value, "session-"),
         "project_id" => safe_identifier(value, "project-"),
+        "error.code" => error_code(value),
+        "error.id" => uuid(value),
+        "error.causes" => error_causes(value),
         "state" | "status" => matches!(
             value,
             "starting"
@@ -1044,9 +1099,43 @@ mod tests {
         ] {
             assert!(!safe_text_field("task_id", marker), "{marker}");
         }
+        assert!(safe_text_field("error.code", "workspace.path_outside_root"));
+        assert!(safe_text_field(
+            "error.code",
+            "local_models.model_unavailable"
+        ));
+        assert!(safe_text_field(
+            "error.id",
+            "423a8e7c-fe86-4fa2-afe6-350d64aff801"
+        ));
+        assert!(safe_text_field(
+            "error.causes",
+            "agent.provider_error,providers.timeout"
+        ));
+        assert!(safe_text_field("error.causes", ""));
+        for marker in [
+            "PRIVATE_MARKER",
+            "/private/path",
+            "https://example.test/?key=synthetic",
+            "a.b.c",
+            "Agent.provider_error",
+            "agent.provider error",
+            "agent.",
+            ".agent",
+            "agent.provider_error,",
+        ] {
+            assert!(!safe_text_field("error.code", marker), "{marker}");
+        }
+        assert!(!safe_text_field("error.id", "PRIVATE_MARKER"));
+        assert!(!safe_text_field(
+            "error.causes",
+            "agent.a,agent.b,agent.c,agent.d,agent.e,agent.f,agent.g,agent.h,agent.i"
+        ));
         assert!(!safe_text_field("body", "running"));
         assert!(!safe_number_field("api_key"));
         assert_eq!(safe_message("private prompt"), None);
+        assert!(text_field_name("error.code"));
+        assert!(!text_field_name("error.source"));
     }
 
     #[test]
@@ -1331,7 +1420,7 @@ mod tests {
 ```
 
 
-### T10 SQLite、保留与恢复
+### T4 SQLite、保留与恢复
 
 - **目的**　保证并发读写、保留和损坏恢复有明确安全边界，提供可以核对的实际容量与维护结果。
 - **前置**　T1 的数据结构、时间转换和错误。
@@ -2594,7 +2683,7 @@ mod tests {
 ```
 
 
-### T3 回退文件
+### T5 回退文件
 
 - **目的**　SQLite 暂不可用时提供有界本地落点，并把回退失败交给写线程处理。
 - **前置**　T1 的安全记录和时间转换。
@@ -2855,7 +2944,7 @@ mod tests {
 ```
 
 
-### T2 panic 标志与安全报告
+### T9 panic 标志与安全报告
 
 - **目的**　让发生 panic 的线程只负责通知，避免因持有日志锁而卡死。
 - **前置**　T1 的 `RunInfo` 和 `safe_version`。
@@ -3002,7 +3091,7 @@ mod tests {
 ```
 
 
-### T7 写线程、flush 与维护调度
+### T6 写线程、flush 与维护调度
 
 - **目的**　在非阻塞入队后按有界事务处理记录，提供包含在途批次的可观察进度。
 - **前置**　T1、T4、T5、T9 的公开 crate 内接口，及 T3 的持锁测试探针。
@@ -3929,7 +4018,7 @@ mod tests {
 ```
 
 
-### T2 诊断包
+### T7 诊断包
 
 - **目的**　生成可交给用户的脱敏诊断包，保护现存文件并能在导出错误时收尾。
 - **前置**　T1 的公共类型和版本清洗、T4 的短读和 T9 的安全报告接口。
@@ -4284,7 +4373,7 @@ mod tests {
 ```
 
 
-### T3 tracing 采集层
+### T8 tracing 采集层
 
 - **目的**　将事件和 span 变为有界安全记录，实时订阅和后台写入使用同一份数据。
 - **前置**　T2 白名单、T3 环与 T6 入队。
@@ -4292,7 +4381,7 @@ mod tests {
 - **步骤**
   1. 用下列完整内容替换 `crates/logging/src/layer.rs`。
   2. 执行本项测试与 debug 构建。
-- **注意事项**　字段约束先于格式化。用直接结构化字段传递状态和数字或字符串 ID。固定事件名用 `message = "task started"` 等允许值，避免 `Display` 或 `Debug`。字段容量不足时优先保留关联 ID。过滤策略见 T10。前台不进行文件 IO，不等待写队列和实时环锁。此任务只采集调用方事件。无 i18n。
+- **注意事项**　字段约束先于格式化。用直接结构化字段传递状态和数字或字符串 ID。白名单文本字段的 `Display` 值先做有界格式化，再按字段形状校验；其余 `Debug`、自由格式消息和超长格式化值丢弃。固定事件名用 `message = "task started"` 等允许值。字段容量不足时优先保留关联 ID。过滤策略见 T10。前台不进行文件 IO，不等待写队列和实时环锁。此任务只采集调用方事件。无 i18n。
 - **测试**　局部订阅器覆盖字段、span、未知来源和宽深上限。实际 `log` 桥接由 T10 验证。
 - **完成条件**　`cargo test -p logging --locked --lib layer::tests` 通过 3 项，debug 构建退出 0。
 
@@ -4301,7 +4390,7 @@ mod tests {
 #### `crates/logging/src/layer.rs`
 
 ```rust
-use std::fmt;
+use std::fmt::{self, Write};
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -4316,12 +4405,36 @@ use tracing_subscriber::registry::LookupSpan;
 use crate::contracts::{LogRecord, SpanInfo};
 use crate::live::LiveBuffer;
 use crate::redact::{
-    identifier_field, safe_message, safe_module, safe_number_field, safe_span_name, safe_text_field,
+    identifier_field, safe_message, safe_module, safe_number_field, safe_span_name,
+    safe_text_field, text_field_name,
 };
 use crate::writer::Shared;
 
 const MAX_FIELDS: usize = 12;
 const MAX_SPANS: usize = 8;
+const MAX_TEXT_BYTES: usize = 1024;
+
+struct BoundedText {
+    value: String,
+}
+
+impl Write for BoundedText {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        if self.value.len() + text.len() > MAX_TEXT_BYTES {
+            return Err(fmt::Error);
+        }
+        self.value.push_str(text);
+        Ok(())
+    }
+}
+
+fn formatted_text(value: &dyn fmt::Debug) -> Option<String> {
+    let mut text = BoundedText {
+        value: String::new(),
+    };
+    write!(text, "{value:?}").ok()?;
+    Some(text.value)
+}
 
 #[derive(Default)]
 struct Fields(Vec<(String, String)>);
@@ -4374,7 +4487,18 @@ impl FieldVisitor {
 }
 
 impl Visit for FieldVisitor {
-    fn record_debug(&mut self, _field: &Field, _value: &dyn fmt::Debug) {}
+    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+        let name = field.name();
+        if !text_field_name(name) {
+            return;
+        }
+        let Some(text) = formatted_text(value) else {
+            return;
+        };
+        if safe_text_field(name, &text) {
+            self.fields.set(name, || text);
+        }
+    }
 
     fn record_str(&mut self, field: &Field, value: &str) {
         let name = field.name();
@@ -4572,6 +4696,15 @@ mod tests {
                 raw = ?RawValue(&formatted),
                 session_id = "session-1"
             );
+            tracing::error!(
+                target: "agent",
+                message = "task finished",
+                "error.code" = "agent.tool_failed",
+                "error.id" = "423a8e7c-fe86-4fa2-afe6-350d64aff801",
+                "error.causes" = "providers.timeout",
+                project_id = %"project-7",
+                "error.source" = "SYNTHETIC_SOURCE"
+            );
             tracing::info!(target: "agent", "{:?}", RawValue(&formatted));
         });
 
@@ -4594,6 +4727,22 @@ mod tests {
             ]
         );
         assert!(!format!("{entry:?}").contains("SYNTHETIC"));
+        let failure = stream.try_next().expect("captured failure");
+        assert_eq!(failure.message, "task finished");
+        assert_eq!(failure.project_id.as_deref(), Some("project-7"));
+        assert_eq!(
+            failure.fields,
+            [
+                ("error.code".into(), "agent.tool_failed".into()),
+                (
+                    "error.id".into(),
+                    "423a8e7c-fe86-4fa2-afe6-350d64aff801".into()
+                ),
+                ("error.causes".into(), "providers.timeout".into()),
+                ("project_id".into(), "project-7".into())
+            ]
+        );
+        assert!(!format!("{failure:?}").contains("SYNTHETIC"));
         let opaque = stream.try_next().expect("captured opaque message");
         assert_eq!(opaque.message, "log event");
         assert!(!formatted.load(Ordering::Relaxed));
@@ -4780,7 +4929,7 @@ fn private_directory(path: &Path) -> Result<PathBuf, LogError> {
 
 pub fn init(config: LogConfig) -> Result<(LogHandle, LogGuard), LogError> {
     let mut initialized = INITIALIZED.lock().map_err(|_| LogError::Worker)?;
-    if *initialized {
+    if *initialized || tracing::dispatcher::has_been_set() {
         return Err(LogError::AlreadyInitialized);
     }
     if !(1..=90).contains(&config.retention_days) {
@@ -5100,6 +5249,7 @@ fn subprocess() -> Result<(), Box<dyn Error>> {
             logging::init(config).err(),
             Some(LogError::AlreadyInitialized)
         );
+        assert!(!directory.join("logs.db").exists());
         return Ok(());
     }
     let old_database = if mode == "fallback" {

@@ -177,6 +177,8 @@ impl PreviousRun {
 
 - 除 `types`、`logging` 自身与 `library/` 外使用再导出的日志宏。`library/` 可直接使用同一依赖来源的 `tracing`。
 - 使用 `task_id`、`session_id` 关联执行链；`project_id` 使用不含本地路径的标识。密钥由 `Secret` 保存，任何级别都排除原始密钥和用户内容。
+- 字段值用直接值或白名单文本字段的格式化值（如 `task_id = %id`）；`logging` 先做有界格式化再按固定形状校验。非白名单字段的 `Debug`、自由格式消息和超长格式化值被丢弃，固定事件名用 `message = "..."` 的允许值。
+- 记录 `AppError` 时使用 `error.code`、`error.id`、`error.causes`：`error.code` 为 `<crate>.<name>` 形式，`error.id` 为 UUID，`error.causes` 为逗号分隔的至多 8 个错误码。不要记录 `external_message`，也不要把 `source` 的文本放入这些字段。
 - `app` 在 GPUI 前初始化日志并持有 `LogGuard`。发起诊断导出与正常关闭时读取结果，`ui` 区分降级、超时、已观察到 panic 与疑似异常。
 
 ## 验收与测试

@@ -83,7 +83,7 @@ fn private_directory(path: &Path) -> Result<PathBuf, LogError> {
 
 pub fn init(config: LogConfig) -> Result<(LogHandle, LogGuard), LogError> {
     let mut initialized = INITIALIZED.lock().map_err(|_| LogError::Worker)?;
-    if *initialized {
+    if *initialized || tracing::dispatcher::has_been_set() {
         return Err(LogError::AlreadyInitialized);
     }
     if !(1..=90).contains(&config.retention_days) {

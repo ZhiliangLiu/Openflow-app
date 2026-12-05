@@ -1,4 +1,4 @@
-use std::fmt;
+use std::fmt::{self, Write};
 use std::sync::Arc;
 use std::time::SystemTime;
 
@@ -13,12 +13,36 @@ use tracing_subscriber::registry::LookupSpan;
 use crate::contracts::{LogRecord, SpanInfo};
 use crate::live::LiveBuffer;
 use crate::redact::{
-    identifier_field, safe_message, safe_module, safe_number_field, safe_span_name, safe_text_field,
+    identifier_field, safe_message, safe_module, safe_number_field, safe_span_name,
+    safe_text_field, text_field_name,
 };
 use crate::writer::Shared;
 
 const MAX_FIELDS: usize = 12;
 const MAX_SPANS: usize = 8;
+const MAX_TEXT_BYTES: usize = 1024;
+
+struct BoundedText {
+    value: String,
+}
+
+impl Write for BoundedText {
+    fn write_str(&mut self, text: &str) -> fmt::Result {
+        if self.value.len() + text.len() > MAX_TEXT_BYTES {
+            return Err(fmt::Error);
+        }
+        self.value.push_str(text);
+        Ok(())
+    }
+}
+
+fn formatted_text(value: &dyn fmt::Debug) -> Option<String> {
+    let mut text = BoundedText {
+        value: String::new(),
+    };
+    write!(text, "{value:?}").ok()?;
+    Some(text.value)
+}
 
 #[derive(Default)]
 struct Fields(Vec<(String, String)>);
@@ -71,7 +95,18 @@ impl FieldVisitor {
 }
 
 impl Visit for FieldVisitor {
-    fn record_debug(&mut self, _field: &Field, _value: &dyn fmt::Debug) {}
+    fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
+        let name = field.name();
+        if !text_field_name(name) {
+            return;
+        }
+        let Some(text) = formatted_text(value) else {
+            return;
+        };
+        if safe_text_field(name, &text) {
+            self.fields.set(name, || text);
+        }
+    }
 
     fn record_str(&mut self, field: &Field, value: &str) {
         let name = field.name();
@@ -269,6 +304,15 @@ mod tests {
                 raw = ?RawValue(&formatted),
                 session_id = "session-1"
             );
+            tracing::error!(
+                target: "agent",
+                message = "task finished",
+                "error.code" = "agent.tool_failed",
+                "error.id" = "423a8e7c-fe86-4fa2-afe6-350d64aff801",
+                "error.causes" = "providers.timeout",
+                project_id = %"project-7",
+                "error.source" = "SYNTHETIC_SOURCE"
+            );
             tracing::info!(target: "agent", "{:?}", RawValue(&formatted));
         });
 
@@ -291,6 +335,22 @@ mod tests {
             ]
         );
         assert!(!format!("{entry:?}").contains("SYNTHETIC"));
+        let failure = stream.try_next().expect("captured failure");
+        assert_eq!(failure.message, "task finished");
+        assert_eq!(failure.project_id.as_deref(), Some("project-7"));
+        assert_eq!(
+            failure.fields,
+            [
+                ("error.code".into(), "agent.tool_failed".into()),
+                (
+                    "error.id".into(),
+                    "423a8e7c-fe86-4fa2-afe6-350d64aff801".into()
+                ),
+                ("error.causes".into(), "providers.timeout".into()),
+                ("project_id".into(), "project-7".into())
+            ]
+        );
+        assert!(!format!("{failure:?}").contains("SYNTHETIC"));
         let opaque = stream.try_next().expect("captured opaque message");
         assert_eq!(opaque.message, "log event");
         assert!(!formatted.load(Ordering::Relaxed));
