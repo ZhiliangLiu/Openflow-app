@@ -3,16 +3,16 @@ source: crates/types/tests/types.rs
 expression: value
 ---
 {
-  "id": "[id]",
+  "causes": [
+    "providers.rate_limited"
+  ],
   "code": "providers.rate_limited",
-  "retryable": true,
+  "external_message": "quota exceeded",
+  "id": "[id]",
   "params": {
     "limit": 3,
     "partial": false,
     "status": "busy"
   },
-  "external_message": "quota exceeded",
-  "causes": [
-    "providers.rate_limited"
-  ]
+  "retryable": true
 }

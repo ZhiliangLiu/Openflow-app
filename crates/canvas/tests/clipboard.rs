@@ -372,6 +372,56 @@ fn clipboard_remaps_groups_ports_and_references() {
 }
 
 #[test]
+fn paste_reanchors_large_coordinates_and_rejects_unrepresentable_results() {
+    let document = CanvasDocument::parse(
+        br#"{
+            "openflowCanvas":true,
+            "nodes":[
+                {"id":"left","type":"testNode","position":{"x":-1e308,"y":0}},
+                {"id":"right","type":"testNode","position":{"x":1e308,"y":0}}
+            ],
+            "edges":[],
+            "viewport":{"x":0,"y":0,"zoom":1}
+        }"#,
+    )
+    .unwrap();
+    let single = ClipboardPayload::copy(&document, &[id("right")], &HashMap::new()).unwrap();
+    let mut session = CanvasSession::open(CanvasDocument::new());
+    session
+        .apply(CanvasCommand::Paste {
+            payload: single,
+            at: Point::new(1.0, 2.0).unwrap(),
+        })
+        .unwrap();
+    assert_eq!(
+        session.document().nodes()[0].position(),
+        Some(Point::new(1.0, 2.0).unwrap())
+    );
+
+    let both =
+        ClipboardPayload::copy(&document, &[id("left"), id("right")], &HashMap::new()).unwrap();
+    session
+        .apply(CanvasCommand::Paste {
+            payload: both.clone(),
+            at: Point::new(-1e308, 0.0).unwrap(),
+        })
+        .unwrap();
+    assert_eq!(
+        session.document().nodes()[2].position(),
+        Some(Point::new(1e308, 0.0).unwrap())
+    );
+    let previous_bytes = session.document().to_bytes().unwrap();
+    let previous_revision = session.edit_revision();
+    let invalid = session.apply(CanvasCommand::Paste {
+        payload: both,
+        at: Point::new(1e308, 0.0).unwrap(),
+    });
+    assert!(matches!(invalid, Err(CanvasError::ClipboardInvalid)));
+    assert_eq!(session.document().to_bytes().unwrap(), previous_bytes);
+    assert_eq!(session.edit_revision(), previous_revision);
+}
+
+#[test]
 fn clipboard_rejects_parent_cycles() {
     let value = json!({
         "openflowCanvas": true,

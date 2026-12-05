@@ -30,7 +30,9 @@ fn app_error_wire_shape_full() {
         .cause(ErrorCode::from_static("providers.rate_limited"))
         .build();
     let value = serde_json::to_value(&error).unwrap();
-    insta::assert_json_snapshot!(value, { ".id" => "[id]" });
+    insta::with_settings!({sort_maps => true}, {
+        insta::assert_json_snapshot!(value, { ".id" => "[id]" });
+    });
 
     let restored: AppError = serde_json::from_value(serde_json::to_value(&error).unwrap()).unwrap();
     assert_eq!(restored.id(), error.id());
@@ -45,7 +47,9 @@ fn app_error_wire_shape_full() {
 #[test]
 fn app_error_wire_shape_minimal() {
     let error = AppError::new(ErrorCode::from_static("types.minimal"));
-    insta::assert_json_snapshot!(serde_json::to_value(&error).unwrap(), { ".id" => "[id]" });
+    insta::with_settings!({sort_maps => true}, {
+        insta::assert_json_snapshot!(serde_json::to_value(&error).unwrap(), { ".id" => "[id]" });
+    });
 }
 
 #[test]

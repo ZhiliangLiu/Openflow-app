@@ -1,3 +1,4 @@
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value};
@@ -261,12 +262,13 @@ pub fn removable_asset_directories(removed: &[NodeId], retained: &[&Node]) -> Ve
     directories
 }
 
-fn node_of_parent(nodes: &[Node], id: &NodeId) -> Option<NodeId> {
-    nodes
-        .iter()
-        .find(|node| node.id() == id)
-        .and_then(Node::parent)
-        .and_then(|parent| NodeId::parse(parent).ok())
+fn translated_coordinate(coordinate: f64, origin: f64, target: f64) -> f64 {
+    let offset = coordinate - origin;
+    if offset.is_finite() {
+        target + offset
+    } else {
+        (target - origin) + coordinate
+    }
 }
 
 pub(crate) fn plan_paste(
@@ -278,18 +280,27 @@ pub(crate) fn plan_paste(
     if nodes.is_empty() {
         return Err(CanvasError::ClipboardInvalid);
     }
-    let source_ids: HashSet<NodeId> = nodes.iter().map(|node| node.id().clone()).collect();
-    if source_ids.len() != nodes.len() {
+    let parents: HashMap<&str, Option<&str>> = nodes
+        .iter()
+        .map(|node| (node.id().as_str(), node.parent()))
+        .collect();
+    if parents.len() != nodes.len() {
         return Err(CanvasError::ClipboardInvalid);
     }
-    for node in &nodes {
-        let mut current = node.id().clone();
-        let mut visited = HashSet::new();
-        while let Some(parent) = node_of_parent(&nodes, &current) {
-            if !visited.insert(current.clone()) {
-                return Err(CanvasError::ClipboardInvalid);
+    let mut visited = HashMap::with_capacity(parents.len());
+    for &root in parents.keys() {
+        let mut current = Some(root);
+        while let Some(id) = current {
+            match visited.entry(id) {
+                Entry::Occupied(entry) if *entry.get() == root => {
+                    return Err(CanvasError::ClipboardInvalid);
+                }
+                Entry::Occupied(_) => break,
+                Entry::Vacant(entry) => {
+                    entry.insert(root);
+                    current = *parents.get(id).ok_or(CanvasError::ClipboardInvalid)?;
+                }
             }
-            current = parent;
         }
     }
     let mut existing = HashSet::new();
@@ -306,10 +317,7 @@ pub(crate) fn plan_paste(
     }
     let mut roots = Vec::new();
     for node in &nodes {
-        if let Some(parent) = node.parent().and_then(|parent| NodeId::parse(parent).ok()) {
-            if !source_ids.contains(&parent) {
-                return Err(CanvasError::ClipboardInvalid);
-            }
+        if node.parent().is_some() {
             continue;
         }
         roots.push(node.position().ok_or(CanvasError::ClipboardInvalid)?);
@@ -348,8 +356,13 @@ pub(crate) fn plan_paste(
                 .and_then(Value::as_object)
                 .cloned()
                 .unwrap_or_default();
-            projected.insert("x".to_owned(), Value::from(at.x() + position.x() - left));
-            projected.insert("y".to_owned(), Value::from(at.y() + position.y() - top));
+            let position = Point::new(
+                translated_coordinate(position.x(), left, at.x()),
+                translated_coordinate(position.y(), top, at.y()),
+            )
+            .map_err(|_| CanvasError::ClipboardInvalid)?;
+            projected.insert("x".to_owned(), Value::from(position.x()));
+            projected.insert("y".to_owned(), Value::from(position.y()));
             fields.insert("position".to_owned(), Value::Object(projected));
         }
         if let Some(data) = fields.get_mut("data") {

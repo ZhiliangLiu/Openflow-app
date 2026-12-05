@@ -119,7 +119,12 @@ enum EditOperation {
         path: Vec<String>,
         before: Option<Value>,
         after: Option<Value>,
-        cleanup_empty_data: bool,
+        cleanup_empty_container: bool,
+    },
+    SetData {
+        node: NodeId,
+        data: Value,
+        label_change: Option<FieldValues>,
     },
     SetViewport {
         before: Viewport,
@@ -157,39 +162,6 @@ impl Edit {
         self.operations.is_empty()
     }
 
-    pub(crate) fn net_has_structural(&self) -> bool {
-        if self.operations.iter().any(|operation| {
-            matches!(
-                operation,
-                EditOperation::InsertNode { .. }
-                    | EditOperation::RemoveNode { .. }
-                    | EditOperation::InsertEdge { .. }
-                    | EditOperation::RemoveEdge { .. }
-            )
-        }) {
-            return true;
-        }
-        net_field_changes(&self.operations)
-            .values()
-            .any(|(before, after)| before != after)
-    }
-
-    fn net_is_empty(&self) -> bool {
-        if self.net_has_structural() {
-            return false;
-        }
-        let mut viewport: Option<(Viewport, Viewport)> = None;
-        for operation in &self.operations {
-            if let EditOperation::SetViewport { before, after } = operation {
-                match &mut viewport {
-                    Some((_, last)) => *last = *after,
-                    None => viewport = Some((*before, *after)),
-                }
-            }
-        }
-        viewport.is_none_or(|(before, after)| before == after)
-    }
-
     pub(crate) fn set_node_field(
         &mut self,
         document: &CanvasDocument,
@@ -205,16 +177,13 @@ impl Edit {
         if before == value {
             return Ok(());
         }
-        let cleanup_empty_data = path.len() == 2
-            && path[0] == "data"
-            && path[1] == "label"
-            && !node.fields().contains_key("data");
+        let cleanup_empty_container = path.len() == 2 && !node.fields().contains_key(path[0]);
         self.operations.push(EditOperation::SetNodeField {
             node: id.clone(),
             path: path.iter().map(|segment| (*segment).to_owned()).collect(),
             before,
             after: value,
-            cleanup_empty_data,
+            cleanup_empty_container,
         });
         Ok(())
     }
@@ -269,21 +238,42 @@ impl Edit {
         self.operations.extend(other.operations);
     }
 
-    fn strip_viewport(&mut self) {
-        self.operations
-            .retain(|operation| !matches!(operation, EditOperation::SetViewport { .. }));
+    fn into_history(self) -> Self {
+        let operations = self
+            .operations
+            .into_iter()
+            .filter_map(|operation| match operation {
+                EditOperation::SetViewport { .. } => None,
+                EditOperation::SetData {
+                    node, label_change, ..
+                } => label_change.map(|(before, after)| EditOperation::SetNodeField {
+                    node,
+                    path: vec!["data".to_owned(), "label".to_owned()],
+                    before,
+                    after,
+                    cleanup_empty_container: false,
+                }),
+                operation => Some(operation),
+            })
+            .collect();
+        Self { operations }
     }
 
     pub(crate) fn apply(&mut self, document: &mut CanvasDocument, forward: bool) -> CanvasChange {
-        let operations: Vec<&mut EditOperation> = if forward {
-            self.operations.iter_mut().collect()
-        } else {
-            self.operations.iter_mut().rev().collect()
-        };
-        for operation in operations {
-            apply_operation(operation, document, forward);
-        }
+        self.apply_operations(document, forward);
         canvas_change(&self.operations, document, forward)
+    }
+
+    fn apply_operations(&mut self, document: &mut CanvasDocument, forward: bool) {
+        if forward {
+            for operation in &mut self.operations {
+                apply_operation(operation, document, true);
+            }
+        } else {
+            for operation in self.operations.iter_mut().rev() {
+                apply_operation(operation, document, false);
+            }
+        }
     }
 }
 
@@ -294,7 +284,7 @@ fn apply_operation(operation: &mut EditOperation, document: &mut CanvasDocument,
             path,
             before,
             after,
-            cleanup_empty_data,
+            cleanup_empty_container,
         } => {
             let value = if forward { after } else { before };
             let Some(target) = document.node_mut(node) else {
@@ -305,11 +295,18 @@ fn apply_operation(operation: &mut EditOperation, document: &mut CanvasDocument,
                 target.fields_mut(),
                 path,
                 value.as_ref(),
-                *cleanup_empty_data,
+                *cleanup_empty_container,
             ) {
                 return;
             }
             logging::warn!("canvas edit lost field");
+        }
+        EditOperation::SetData { node, data, .. } => {
+            let Some(target) = document.node_mut(node) else {
+                logging::warn!("canvas edit lost node");
+                return;
+            };
+            target.fields_mut().insert("data".to_owned(), data.clone());
         }
         EditOperation::SetViewport { before, after } => {
             let viewport = if forward { *after } else { *before };
@@ -434,7 +431,7 @@ fn apply_field(
     fields: &mut Map<String, Value>,
     path: &[String],
     value: Option<&Value>,
-    cleanup_empty_data: bool,
+    cleanup_empty_container: bool,
 ) -> bool {
     if path.is_empty() {
         return false;
@@ -471,12 +468,11 @@ fn apply_field(
             }
         }
     }
-    if cleanup_empty_data
-        && path[0] == "data"
-        && let Some(Value::Object(data)) = fields.get("data")
-        && data.is_empty()
+    if cleanup_empty_container
+        && let Some(Value::Object(container)) = fields.get(&path[0])
+        && container.is_empty()
     {
-        fields.shift_remove("data");
+        fields.shift_remove(&path[0]);
     }
     true
 }
@@ -522,6 +518,7 @@ fn canvas_change(
     for operation in operations {
         match operation {
             EditOperation::SetNodeField { .. } => {}
+            EditOperation::SetData { node, .. } => changed.push(node.clone()),
             EditOperation::SetViewport { before, after } => {
                 viewport_changed |= before != after;
             }
@@ -617,54 +614,16 @@ impl CanvasSession {
 
     pub fn apply(&mut self, command: CanvasCommand) -> Result<CanvasChange, CanvasError> {
         let started = Instant::now();
-        let mut edit = match command {
-            CanvasCommand::MoveNodes { moves } => plan_move(&self.document, moves)?,
-            CanvasCommand::RenameNodes { renames } => plan_rename(&self.document, renames)?,
-            CanvasCommand::UpdateNodeData { id, data } => {
-                return self.apply_data(id, data);
-            }
-            CanvasCommand::SetViewport { viewport } => {
-                let mut edit = Edit::new();
-                edit.set_viewport(self.document.viewport(), viewport);
-                let change = self.commit(edit)?;
-                logging::debug!(
-                    count = change.changed().len(),
-                    duration_ms = started.elapsed().as_millis() as u64,
-                    "canvas command applied"
-                );
-                return Ok(change);
-            }
-            command @ (CanvasCommand::AddNode { .. }
-            | CanvasCommand::DeleteNodes { .. }
-            | CanvasCommand::ResizeNodes { .. }
-            | CanvasCommand::Connect { .. }
-            | CanvasCommand::DeleteEdges { .. }
-            | CanvasCommand::Group { .. }
-            | CanvasCommand::Ungroup { .. }
-            | CanvasCommand::MergeGroups { .. }
-            | CanvasCommand::FinishGroupDrag { .. }) => plan_structure(&self.document, command)?,
-            CanvasCommand::Paste { payload, at } => plan_paste(&self.document, payload, at)?,
-            CanvasCommand::Arrange {
-                arrangement,
-                expected_revision,
-            } => {
-                if expected_revision != self.edit_revision {
-                    return Err(CanvasError::StaleArrangement);
-                }
-                arrangement.into_edit(&self.document)?
-            }
-            CanvasCommand::Batch { commands } => {
-                let planned = plan_batch(&self.document, commands, self.edit_revision, false)?;
-                let change = self.commit_batch(planned)?;
-                logging::debug!(
-                    count = change.added().len() + change.removed().len() + change.changed().len(),
-                    duration_ms = started.elapsed().as_millis() as u64,
-                    "canvas command applied"
-                );
-                return Ok(change);
+        let change = match command {
+            CanvasCommand::Batch { commands } => self.apply_batch(commands)?,
+            command => {
+                let mut edit = plan_command(&self.document, command, self.edit_revision, false)?;
+                let change = edit.apply(&mut self.document, true);
+                let history = edit.into_history();
+                self.record_change(&change, history);
+                change
             }
         };
-        let change = self.commit(std::mem::take(&mut edit))?;
         logging::debug!(
             count = change.added().len() + change.removed().len() + change.changed().len(),
             duration_ms = started.elapsed().as_millis() as u64,
@@ -673,103 +632,50 @@ impl CanvasSession {
         Ok(change)
     }
 
-    fn apply_data(&mut self, id: NodeId, data: Value) -> Result<CanvasChange, CanvasError> {
-        let started = Instant::now();
-        let planned = plan_data(&self.document, id, data)?;
-        let change = self.commit_batch(planned)?;
-        logging::debug!(
-            count = change.added().len() + change.removed().len() + change.changed().len(),
-            duration_ms = started.elapsed().as_millis() as u64,
-            "canvas command applied"
-        );
-        Ok(change)
-    }
-
-    fn commit(&mut self, mut edit: Edit) -> Result<CanvasChange, CanvasError> {
-        if edit.is_empty() || edit.net_is_empty() {
-            return Ok(CanvasChange::default());
+    fn apply_batch(&mut self, commands: Vec<CanvasCommand>) -> Result<CanvasChange, CanvasError> {
+        let mut staged = self.document.clone();
+        let mut edit = Edit::new();
+        let mut content_changed = false;
+        plan_batch(
+            &mut staged,
+            &mut edit,
+            commands,
+            self.edit_revision,
+            &mut content_changed,
+        )?;
+        let (change, structural) = batch_change(&self.document, &staged, &edit);
+        if !change.is_empty() {
+            self.document = staged;
+            let history = if structural {
+                edit.into_history()
+            } else {
+                Edit::new()
+            };
+            self.record_change(&change, history);
         }
-        let change = edit.apply(&mut self.document, true);
+        Ok(change)
+    }
+
+    fn record_change(&mut self, change: &CanvasChange, history: Edit) {
         if change.is_empty() {
-            return Ok(change);
+            return;
         }
         self.document.invalidate_original_bytes();
         self.edit_revision = self.edit_revision.saturating_add(1);
-        if edit.net_has_structural() {
-            self.content_revision = self.content_revision.saturating_add(1);
-            edit.strip_viewport();
-            self.undo.push(edit);
-            if self.undo.len() > 100 {
-                self.undo.remove(0);
-            }
-            self.redo.clear();
-        }
-        Ok(change)
-    }
-
-    fn commit_batch(&mut self, planned: PlannedCommand) -> Result<CanvasChange, CanvasError> {
-        let PlannedCommand { mut edit, data } = planned;
-        if data.is_empty() && (edit.is_empty() || edit.net_is_empty()) {
-            return Ok(CanvasChange::default());
-        }
-        let structural = edit.net_has_structural();
-        let mut data_changed = false;
-        for (id, value) in &data {
-            let Some(node) = self.document.node_mut(id) else {
-                continue;
-            };
-            if node.data() != Some(value) {
-                node.fields_mut().insert("data".to_owned(), value.clone());
-                data_changed = true;
-            }
-        }
-        let mut change = if edit.is_empty() {
-            CanvasChange::default()
-        } else {
-            edit.apply(&mut self.document, true)
-        };
-        for (id, value) in data {
-            let Some(node) = self.document.node_mut(&id) else {
-                continue;
-            };
-            let label = node.label().map(str::to_owned);
-            let mut value = value;
-            if let (Some(data), Some(label)) = (value.as_object_mut(), label) {
-                data.insert("label".to_owned(), Value::String(label));
-            }
-            if node.data() == Some(&value) {
-                continue;
-            }
-            node.fields_mut().insert("data".to_owned(), value);
-            data_changed = true;
-            if !change.changed.contains(&id)
-                && !change.added.contains(&id)
-                && !change.removed.contains(&id)
-            {
-                change.changed.push(id);
-            }
-        }
-        if change.is_empty() && !data_changed {
-            return Ok(change);
-        }
-        self.document.invalidate_original_bytes();
-        self.edit_revision = self.edit_revision.saturating_add(1);
-        if structural || data_changed {
+        if !change.added.is_empty()
+            || !change.removed.is_empty()
+            || !change.changed.is_empty()
+            || change.edges_changed
+        {
             self.content_revision = self.content_revision.saturating_add(1);
         }
-        if structural {
-            let mut history = edit;
-            history.strip_viewport();
+        if !history.is_empty() {
             self.undo.push(history);
             if self.undo.len() > 100 {
                 self.undo.remove(0);
             }
             self.redo.clear();
         }
-        change
-            .changed
-            .sort_by_key(|id| self.document.node_index(id));
-        Ok(change)
     }
 
     pub fn undo(&mut self) -> Option<CanvasChange> {
@@ -817,26 +723,17 @@ impl CanvasSession {
     }
 
     pub fn retained_nodes(&self) -> impl Iterator<Item = &Node> {
-        let mut nodes = Vec::new();
-        let mut ids = HashSet::new();
-        for node in self.document.nodes() {
-            if ids.insert(node.id().clone()) {
-                nodes.push(node);
-            }
-        }
-        for edit in self.undo.iter().chain(self.redo.iter()) {
-            for operation in &edit.operations {
-                let node = match operation {
+        self.document.nodes().iter().chain(
+            self.undo
+                .iter()
+                .chain(&self.redo)
+                .flat_map(|edit| &edit.operations)
+                .filter_map(|operation| match operation {
                     EditOperation::InsertNode { node, .. }
-                    | EditOperation::RemoveNode { node, .. } => node,
-                    _ => continue,
-                };
-                if ids.insert(node.id().clone()) {
-                    nodes.push(node);
-                }
-            }
-        }
-        nodes.into_iter()
+                    | EditOperation::RemoveNode { node, .. } => Some(node),
+                    _ => None,
+                }),
+        )
     }
 
     pub fn edit_revision(&self) -> u64 {
@@ -924,24 +821,17 @@ fn plan_viewport(document: &CanvasDocument, viewport: Viewport) -> Edit {
     edit
 }
 
-struct PlannedCommand {
-    edit: Edit,
-    data: Vec<(NodeId, Value)>,
-}
-
 fn plan_command(
     document: &CanvasDocument,
     command: CanvasCommand,
     expected_revision: u64,
     prior_content_changed: bool,
-) -> Result<PlannedCommand, CanvasError> {
-    let edit = match command {
-        CanvasCommand::MoveNodes { moves } => plan_move(document, moves)?,
-        CanvasCommand::RenameNodes { renames } => plan_rename(document, renames)?,
-        CanvasCommand::UpdateNodeData { id, data } => {
-            return plan_data(document, id, data);
-        }
-        CanvasCommand::SetViewport { viewport } => plan_viewport(document, viewport),
+) -> Result<Edit, CanvasError> {
+    match command {
+        CanvasCommand::MoveNodes { moves } => plan_move(document, moves),
+        CanvasCommand::RenameNodes { renames } => plan_rename(document, renames),
+        CanvasCommand::UpdateNodeData { id, data } => plan_data(document, id, data),
+        CanvasCommand::SetViewport { viewport } => Ok(plan_viewport(document, viewport)),
         CanvasCommand::AddNode { .. }
         | CanvasCommand::DeleteNodes { .. }
         | CanvasCommand::ResizeNodes { .. }
@@ -950,10 +840,8 @@ fn plan_command(
         | CanvasCommand::Group { .. }
         | CanvasCommand::Ungroup { .. }
         | CanvasCommand::MergeGroups { .. }
-        | CanvasCommand::FinishGroupDrag { .. } => plan_structure(document, command)?,
-        CanvasCommand::Paste { payload, at } => {
-            crate::clipboard::plan_paste(document, payload, at)?
-        }
+        | CanvasCommand::FinishGroupDrag { .. } => plan_structure(document, command),
+        CanvasCommand::Paste { payload, at } => plan_paste(document, payload, at),
         CanvasCommand::Arrange {
             arrangement,
             expected_revision: revision,
@@ -961,88 +849,111 @@ fn plan_command(
             if revision != expected_revision || prior_content_changed {
                 return Err(CanvasError::StaleArrangement);
             }
-            arrangement.into_edit(document)?
+            arrangement.into_edit(document)
         }
-        CanvasCommand::Batch { commands } => {
-            return plan_batch(document, commands, expected_revision, prior_content_changed);
-        }
-    };
-    Ok(PlannedCommand {
-        edit,
-        data: Vec::new(),
-    })
+        CanvasCommand::Batch { .. } => Err(CanvasError::InvalidCommand),
+    }
 }
 
-fn plan_data(
-    document: &CanvasDocument,
-    id: NodeId,
-    data: Value,
-) -> Result<PlannedCommand, CanvasError> {
-    if !data.is_object() {
-        return Err(CanvasError::InvalidCommand);
-    }
+fn plan_data(document: &CanvasDocument, id: NodeId, data: Value) -> Result<Edit, CanvasError> {
+    let after = data.as_object().ok_or(CanvasError::InvalidCommand)?;
     let node = document.node(&id).ok_or(CanvasError::NodeNotFound)?;
-    let before_label = node.label().map(str::to_owned);
-    let after_label = data
-        .as_object()
-        .and_then(|data| data.get("label"))
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    let label_changed = before_label != after_label;
-    let data_changed = node.data() != Some(&data);
-    if !label_changed && !data_changed {
-        return Ok(PlannedCommand {
-            edit: Edit::new(),
-            data: Vec::new(),
+    let mut edit = Edit::new();
+    if node.data() != Some(&data) {
+        let after = after.get("label");
+        let label_change = (node.label() != after.and_then(Value::as_str)).then(|| {
+            let before = node.data().and_then(|data| data.get("label"));
+            (before.cloned(), after.cloned())
+        });
+        edit.operations.push(EditOperation::SetData {
+            node: id,
+            data,
+            label_change,
         });
     }
-    let mut edit = Edit::new();
-    if label_changed {
-        edit.set_node_field(
-            document,
-            &id,
-            &["data", "label"],
-            after_label.map(Value::String),
-        )?;
-    }
-    let data = if data_changed {
-        vec![(id, data)]
-    } else {
-        Vec::new()
-    };
-    Ok(PlannedCommand { edit, data })
+    Ok(edit)
 }
 
 fn plan_batch(
-    document: &CanvasDocument,
+    staged: &mut CanvasDocument,
+    edit: &mut Edit,
     commands: Vec<CanvasCommand>,
     expected_revision: u64,
-    mut content_changed: bool,
-) -> Result<PlannedCommand, CanvasError> {
-    let mut staged = document.clone();
-    let mut edit = Edit::new();
-    let mut data: Vec<(NodeId, Value)> = Vec::new();
+    content_changed: &mut bool,
+) -> Result<(), CanvasError> {
     for command in commands {
-        let planned = plan_command(&staged, command, expected_revision, content_changed)?;
-        content_changed |= planned.edit.net_has_structural() || !planned.data.is_empty();
-        if !planned.edit.is_empty() {
-            let mut planned_edit = planned.edit;
-            drop(planned_edit.apply(&mut staged, true));
-            edit.append(planned_edit);
+        if let CanvasCommand::Batch { commands } = command {
+            plan_batch(staged, edit, commands, expected_revision, content_changed)?;
+            continue;
         }
-        for (id, value) in planned.data {
-            let Some(node) = staged.node_mut(&id) else {
-                return Err(CanvasError::NodeNotFound);
-            };
-            node.fields_mut().insert("data".to_owned(), value.clone());
-            if let Some((_, existing)) = data.iter_mut().find(|(existing, _)| existing == &id) {
-                *existing = value;
-            } else {
-                data.push((id, value));
-            }
+        let mut planned = plan_command(staged, command, expected_revision, *content_changed)?;
+        *content_changed |= planned
+            .operations
+            .iter()
+            .any(|operation| !matches!(operation, EditOperation::SetViewport { .. }));
+        planned.apply_operations(staged, true);
+        edit.append(planned);
+    }
+    Ok(())
+}
+
+fn batch_change(
+    before: &CanvasDocument,
+    after: &CanvasDocument,
+    edit: &Edit,
+) -> (CanvasChange, bool) {
+    let removed: HashSet<&NodeId> = edit
+        .operations
+        .iter()
+        .filter_map(|operation| match operation {
+            EditOperation::RemoveNode { node, .. } => Some(node.id()),
+            _ => None,
+        })
+        .collect();
+    let mut change = CanvasChange {
+        viewport_changed: before.viewport() != after.viewport(),
+        edges_changed: !before
+            .edges()
+            .iter()
+            .map(Edge::fields)
+            .eq(after.edges().iter().map(Edge::fields)),
+        ..CanvasChange::default()
+    };
+    let mut structural = change.edges_changed;
+    let mut previous_order = before
+        .nodes()
+        .iter()
+        .filter(|node| after.node(node.id()).is_some());
+    for node in after.nodes() {
+        let Some(previous) = before.node(node.id()) else {
+            change.added.push(node.id().clone());
+            continue;
+        };
+        let order_changed = previous_order.next().map(Node::id) != Some(node.id());
+        let replaced = removed.contains(node.id());
+        if order_changed || replaced || previous.fields() != node.fields() {
+            change.changed.push(node.id().clone());
+            structural |= order_changed
+                || replaced
+                || previous.label() != node.label()
+                || previous
+                    .fields()
+                    .iter()
+                    .filter(|(key, _)| *key != "data")
+                    .any(|(key, value)| node.fields().get(key) != Some(value))
+                || node
+                    .fields()
+                    .keys()
+                    .any(|key| key != "data" && !previous.fields().contains_key(key));
         }
     }
-    Ok(PlannedCommand { edit, data })
+    for node in before.nodes() {
+        if after.node(node.id()).is_none() {
+            change.removed.push(node.id().clone());
+        }
+    }
+    structural |= !change.added.is_empty() || !change.removed.is_empty();
+    (change, structural)
 }
 
 #[cfg(test)]

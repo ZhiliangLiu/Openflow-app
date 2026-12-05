@@ -348,7 +348,7 @@ fn compute_all(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
             .measured
             .get(root)
             .ok_or(CanvasError::MissingDimensions)?;
-        vertices.push((index as u32, (size.width(), size.height())));
+        vertices.push((index as u32, (size.height(), size.width())));
     }
     let mut edges = HashSet::new();
     for (source, target) in &input.edges {
@@ -385,7 +385,7 @@ fn compute_all(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
     let mut packed = Vec::new();
     for (layout, _, _) in layouts {
         let mut raw = Vec::new();
-        let mut rank_tops = HashMap::new();
+        let mut rank_lefts = HashMap::new();
         for (index, (node_x, node_y)) in layout {
             let root = input.roots.get(index).ok_or(CanvasError::InvalidCommand)?;
             let size = input
@@ -394,11 +394,11 @@ fn compute_all(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
                 .ok_or(CanvasError::MissingDimensions)?;
             let left = node_y - size.width() / 2.0;
             let top = node_x - size.height() / 2.0;
-            rank_tops
+            rank_lefts
                 .entry(node_y.to_bits())
-                .and_modify(|current: &mut f64| *current = current.min(top))
-                .or_insert(top);
-            raw.push((root.clone(), left, top, node_y.to_bits()));
+                .and_modify(|current: &mut f64| *current = current.min(left))
+                .or_insert(left);
+            raw.push((root.clone(), top, node_y.to_bits()));
         }
         if raw.is_empty() {
             continue;
@@ -408,8 +408,8 @@ fn compute_all(input: &LayoutInput) -> Result<Arrangement, CanvasError> {
         let mut min_y = f64::INFINITY;
         let mut max_x = f64::NEG_INFINITY;
         let mut max_y = f64::NEG_INFINITY;
-        for (root, left, raw_top, rank) in raw {
-            let top = rank_tops.get(&rank).copied().unwrap_or(raw_top);
+        for (root, top, rank) in raw {
+            let left = *rank_lefts.get(&rank).ok_or(CanvasError::InvalidCommand)?;
             let size = input
                 .measured
                 .get(&root)

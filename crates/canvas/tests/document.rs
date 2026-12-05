@@ -1,4 +1,7 @@
-use canvas::{CanvasDocument, CanvasError, CanvasHeader, is_canvas_header};
+use canvas::{
+    CanvasCommand, CanvasDocument, CanvasError, CanvasHeader, CanvasSession, Viewport,
+    is_canvas_header,
+};
 use serde_json::{Value, json};
 
 const LEGACY: &[u8] = include_bytes!("fixtures/legacy-canvas.json");
@@ -121,6 +124,87 @@ fn headers_require_root_marker() {
         is_canvas_header(br#"{"openflowCanvas":true"#, true),
         CanvasHeader::NotCanvas
     );
+}
+
+#[test]
+fn bom_canvas_is_detected_and_preserved_until_edited() {
+    let mut bytes = b"\xef\xbb\xbf".to_vec();
+    bytes.extend_from_slice(LEGACY);
+
+    assert_eq!(
+        is_canvas_header(&bytes[..2], false),
+        CanvasHeader::NeedsFullDocument
+    );
+    assert_eq!(is_canvas_header(&bytes, true), CanvasHeader::Candidate);
+    assert_eq!(
+        is_canvas_header(&[b' '; 4096], false),
+        CanvasHeader::NeedsFullDocument
+    );
+    let document = CanvasDocument::parse(&bytes).unwrap();
+    assert_eq!(document.to_bytes().unwrap(), bytes);
+
+    let mut session = CanvasSession::open(document);
+    session
+        .apply(CanvasCommand::SetViewport {
+            viewport: Viewport::new(2.0, 0.0, 1.0).unwrap(),
+        })
+        .unwrap();
+    let edited = session.document().to_bytes().unwrap();
+    assert!(edited.starts_with(br#"{"openflowCanvas":true"#));
+}
+
+#[test]
+fn legacy_surrogates_preserve_original_bytes_until_edited() {
+    let bytes = br#"{
+        "nodes": [{"id":"text","data":{
+            "label":"test \ud83d",
+            "other":["\uDC00","\ud83d\ude00","\\ud83d","\"\uD800","\ud800\u0041"]
+        }}],
+        "openflowCanvas":true,
+        "edges":[],
+        "viewport":{"x":0,"y":0,"zoom":1}
+    }"#;
+    assert_eq!(is_canvas_header(bytes, true), CanvasHeader::Candidate);
+    let document = CanvasDocument::parse(bytes).unwrap();
+    assert_eq!(document.nodes()[0].label(), Some("test �"));
+    assert_eq!(document.to_bytes().unwrap(), bytes);
+
+    let mut session = CanvasSession::open(document);
+    session
+        .apply(CanvasCommand::SetViewport {
+            viewport: Viewport::new(2.0, 0.0, 1.0).unwrap(),
+        })
+        .unwrap();
+    let saved: Value = serde_json::from_slice(&session.document().to_bytes().unwrap()).unwrap();
+    assert_eq!(saved["nodes"][0]["data"]["label"], json!("test �"));
+    assert_eq!(
+        saved["nodes"][0]["data"]["other"],
+        json!(["�", "😀", r"\ud83d", "\"�", "�A"])
+    );
+
+    let mut invalid_utf8 = bytes.to_vec();
+    let label = bytes
+        .windows(4)
+        .position(|window| window == b"test")
+        .unwrap();
+    invalid_utf8[label] = 0xff;
+    assert!(matches!(
+        CanvasDocument::parse(&invalid_utf8),
+        Err(CanvasError::Json(_))
+    ));
+
+    let ambiguous_keys = br#"{
+        "openflowCanvas":true,
+        "nodes":[],
+        "edges":[],
+        "viewport":{"x":0,"y":0,"zoom":1},
+        "\ud800":1,
+        "\ufffd":2
+    }"#;
+    assert!(matches!(
+        CanvasDocument::parse(ambiguous_keys),
+        Err(CanvasError::Json(_))
+    ));
 }
 
 #[test]

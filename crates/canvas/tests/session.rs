@@ -346,12 +346,13 @@ fn data_update_keeps_redo_available() {
         .unwrap();
     session.undo().unwrap();
     assert!(session.can_redo());
-    session
+    let change = session
         .apply(CanvasCommand::UpdateNodeData {
             id: id("a"),
             data: json!({"label": "a", "keep": 1}),
         })
         .unwrap();
+    assert_eq!(change.changed(), &[id("a")]);
     assert!(session.can_redo());
     session.redo().unwrap();
     assert_eq!(
@@ -743,6 +744,12 @@ fn update_data_keeps_non_string_label_value() {
             data: json!({"label": 7, "keep": 1}),
         })
         .unwrap();
+    session.undo().unwrap();
+    assert_eq!(
+        session.document().node(&id("a")).unwrap().label(),
+        Some("a")
+    );
+    session.redo().unwrap();
     assert_eq!(
         session.document().node(&id("a")).unwrap().data(),
         Some(&json!({"label": 7, "keep": 1}))
@@ -768,5 +775,215 @@ fn update_data_label_change_enters_history() {
     assert_eq!(
         session.document().node(&id("a")).unwrap().data(),
         Some(&json!({"label": "a", "keep": 1}))
+    );
+}
+
+#[test]
+fn canceled_membership_changes_keep_redo_available() {
+    let document = document(json!([node("a", 0.0, 0.0)]));
+    let mut session = CanvasSession::open(document);
+    session
+        .apply(CanvasCommand::MoveNodes {
+            moves: vec![(id("a"), point(10.0, 0.0))],
+        })
+        .unwrap();
+    session.undo().unwrap();
+
+    let change = session
+        .apply(CanvasCommand::Batch {
+            commands: vec![
+                CanvasCommand::AddNode {
+                    id: Some(id("temporary")),
+                    node_type: "testNode".to_owned(),
+                    position: point(0.0, 0.0),
+                    data: json!({}),
+                    parent: None,
+                },
+                CanvasCommand::DeleteNodes {
+                    ids: vec![id("temporary")],
+                },
+                CanvasCommand::SetViewport {
+                    viewport: Viewport::new(1.0, 2.0, 3.0).unwrap(),
+                },
+            ],
+        })
+        .unwrap();
+
+    assert!(change.viewport_changed());
+    assert!(change.added().is_empty());
+    assert!(change.removed().is_empty());
+    assert!(!session.can_undo());
+    assert!(session.can_redo());
+}
+
+#[test]
+fn batch_update_before_replacing_node_keeps_both_versions() {
+    let mut session = CanvasSession::open(document(json!([node("a", 0.0, 0.0)])));
+    let change = session
+        .apply(CanvasCommand::Batch {
+            commands: vec![
+                CanvasCommand::UpdateNodeData {
+                    id: id("a"),
+                    data: json!({"label": "a", "body": "old"}),
+                },
+                CanvasCommand::DeleteNodes { ids: vec![id("a")] },
+                CanvasCommand::AddNode {
+                    id: Some(id("a")),
+                    node_type: "testNode".to_owned(),
+                    position: point(0.0, 0.0),
+                    data: json!({"label": "a", "body": "new"}),
+                    parent: None,
+                },
+            ],
+        })
+        .unwrap();
+
+    assert_eq!(change.changed(), &[id("a")]);
+    assert_eq!(
+        session.document().node(&id("a")).unwrap().data(),
+        Some(&json!({"label": "a", "body": "new"}))
+    );
+    assert_eq!(session.undo().unwrap().changed(), &[id("a")]);
+    assert_eq!(
+        session.document().node(&id("a")).unwrap().data(),
+        Some(&json!({"label": "a", "body": "old"}))
+    );
+    assert_eq!(session.redo().unwrap().changed(), &[id("a")]);
+    assert_eq!(
+        session.document().node(&id("a")).unwrap().data(),
+        Some(&json!({"label": "a", "body": "new"}))
+    );
+}
+
+#[test]
+fn batch_update_after_replacing_node_keeps_original_snapshot() {
+    let mut session = CanvasSession::open(document(json!([node("a", 0.0, 0.0)])));
+    session
+        .apply(CanvasCommand::Batch {
+            commands: vec![
+                CanvasCommand::DeleteNodes { ids: vec![id("a")] },
+                CanvasCommand::Batch {
+                    commands: vec![
+                        CanvasCommand::AddNode {
+                            id: Some(id("a")),
+                            node_type: "testNode".to_owned(),
+                            position: point(0.0, 0.0),
+                            data: json!({"label": "draft"}),
+                            parent: None,
+                        },
+                        CanvasCommand::UpdateNodeData {
+                            id: id("a"),
+                            data: json!({"label": "edited", "body": "new"}),
+                        },
+                    ],
+                },
+            ],
+        })
+        .unwrap();
+
+    assert_eq!(
+        session.document().node(&id("a")).unwrap().data(),
+        Some(&json!({"label": "edited", "body": "new"}))
+    );
+    assert_eq!(session.undo().unwrap().changed(), &[id("a")]);
+    assert_eq!(
+        session.document().node(&id("a")).unwrap().data(),
+        Some(&json!({"label": "a"}))
+    );
+    assert_eq!(session.redo().unwrap().changed(), &[id("a")]);
+    assert_eq!(
+        session.document().node(&id("a")).unwrap().data(),
+        Some(&json!({"label": "edited", "body": "new"}))
+    );
+}
+
+#[test]
+fn replacing_a_node_with_equal_fields_keeps_a_separate_history_entry() {
+    let mut session = CanvasSession::open(document(json!([node("a", 0.0, 0.0)])));
+    let change = session
+        .apply(CanvasCommand::Batch {
+            commands: vec![
+                CanvasCommand::DeleteNodes { ids: vec![id("a")] },
+                CanvasCommand::AddNode {
+                    id: Some(id("a")),
+                    node_type: "testNode".to_owned(),
+                    position: point(0.0, 0.0),
+                    data: json!({"label": "a"}),
+                    parent: None,
+                },
+            ],
+        })
+        .unwrap();
+    assert_eq!(change.changed(), &[id("a")]);
+    session
+        .apply(CanvasCommand::UpdateNodeData {
+            id: id("a"),
+            data: json!({"label": "a", "body": "new"}),
+        })
+        .unwrap();
+
+    session.undo().unwrap();
+    assert_eq!(
+        session.document().node(&id("a")).unwrap().data(),
+        Some(&json!({"label": "a"}))
+    );
+    session.redo().unwrap();
+    assert_eq!(
+        session.document().node(&id("a")).unwrap().data(),
+        Some(&json!({"label": "a", "body": "new"}))
+    );
+}
+
+#[test]
+fn retained_nodes_protect_references_in_replaced_node_history() {
+    let mut original = node("a", 0.0, 0.0);
+    original["data"]["textPath"] = json!("assets/b/source.md");
+    let mut session = CanvasSession::open(document(json!([original])));
+    session
+        .apply(CanvasCommand::DeleteNodes { ids: vec![id("a")] })
+        .unwrap();
+    session
+        .apply(CanvasCommand::AddNode {
+            id: Some(id("a")),
+            node_type: "testNode".to_owned(),
+            position: point(0.0, 0.0),
+            data: json!({"label": "a"}),
+            parent: None,
+        })
+        .unwrap();
+
+    let retained = session.retained_nodes().collect::<Vec<_>>();
+    assert!(canvas::removable_asset_directories(&[id("b")], &retained).is_empty());
+}
+
+#[test]
+fn undo_resize_restores_missing_and_empty_style() {
+    let mut empty_style = node("b", 0.0, 0.0);
+    empty_style["style"] = json!({});
+    let mut session = CanvasSession::open(document(json!([node("a", 0.0, 0.0), empty_style])));
+    let size = canvas::Size::new(100.0, 100.0).unwrap();
+    session
+        .apply(CanvasCommand::ResizeNodes {
+            sizes: vec![(id("a"), size), (id("b"), size)],
+        })
+        .unwrap();
+    session.undo().unwrap();
+
+    assert!(
+        !session
+            .document()
+            .node(&id("a"))
+            .unwrap()
+            .fields()
+            .contains_key("style")
+    );
+    assert_eq!(
+        session
+            .document()
+            .node(&id("b"))
+            .unwrap()
+            .fields()
+            .get("style"),
+        Some(&json!({}))
     );
 }

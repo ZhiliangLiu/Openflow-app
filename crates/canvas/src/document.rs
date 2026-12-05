@@ -263,15 +263,24 @@ pub enum CanvasHeader {
     NotCanvas,
 }
 
+const UTF8_BOM: &[u8] = b"\xef\xbb\xbf";
+
 pub fn is_canvas_header(prefix: &[u8], file_is_complete: bool) -> CanvasHeader {
+    if !file_is_complete && UTF8_BOM.starts_with(prefix) {
+        return CanvasHeader::NeedsFullDocument;
+    }
+    let prefix = prefix.strip_prefix(UTF8_BOM).unwrap_or(prefix);
     let start = skip_whitespace(prefix, 0);
+    if !file_is_complete && start == prefix.len() {
+        return CanvasHeader::NeedsFullDocument;
+    }
     if prefix.get(start) != Some(&b'{') {
         return CanvasHeader::NotCanvas;
     }
     if has_marker_first(prefix, start) {
         return CanvasHeader::Candidate;
     }
-    match serde_json::from_slice::<Value>(prefix) {
+    match parse_legacy_json(prefix) {
         Ok(Value::Object(root)) => {
             if root.get("openflowCanvas") == Some(&Value::Bool(true)) {
                 CanvasHeader::Candidate
@@ -310,6 +319,73 @@ fn has_marker_first(bytes: &[u8], mut index: usize) -> bool {
     matches!(bytes.get(index), Some(b',') | Some(b'}'))
 }
 
+fn parse_legacy_json(bytes: &[u8]) -> Result<Value, serde_json::Error> {
+    match serde_json::from_slice(bytes) {
+        Err(original_error) if original_error.is_syntax() => {
+            if let Some(repaired) = repair_unpaired_surrogates(bytes) {
+                serde_json::from_slice(&repaired)
+            } else {
+                Err(original_error)
+            }
+        }
+        result => result,
+    }
+}
+
+fn repair_unpaired_surrogates(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut string_start = None;
+    let mut offset = 0;
+    let mut copied_until = 0;
+    let mut repaired = Vec::new();
+    while let Some(&byte) = bytes.get(offset) {
+        match byte {
+            b'"' => {
+                if let Some(start) = string_start.take() {
+                    if copied_until > start
+                        && bytes.get(skip_whitespace(bytes, offset + 1)) == Some(&b':')
+                    {
+                        return None;
+                    }
+                } else {
+                    string_start = Some(offset);
+                }
+                offset += 1;
+            }
+            b'\\' if string_start.is_some() => match escaped_utf16_unit(&bytes[offset..]) {
+                Some(0xd800..=0xdbff)
+                    if matches!(
+                        escaped_utf16_unit(&bytes[offset + 6..]),
+                        Some(0xdc00..=0xdfff)
+                    ) =>
+                {
+                    offset += 12;
+                }
+                Some(0xd800..=0xdfff) => {
+                    repaired.extend_from_slice(&bytes[copied_until..offset]);
+                    repaired.extend_from_slice(br"\ufffd");
+                    offset += 6;
+                    copied_until = offset;
+                }
+                _ => offset += 2,
+            },
+            _ => offset += 1,
+        }
+    }
+    if copied_until == 0 {
+        return None;
+    }
+    repaired.extend_from_slice(&bytes[copied_until..]);
+    Some(repaired)
+}
+
+fn escaped_utf16_unit(bytes: &[u8]) -> Option<u16> {
+    let digits = bytes.strip_prefix(br"\u")?.get(..4)?;
+    if !digits.iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
+    u16::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()
+}
+
 #[derive(Clone, Debug)]
 pub struct CanvasDocument {
     root: Map<String, Value>,
@@ -344,7 +420,8 @@ impl CanvasDocument {
     }
 
     pub fn parse(bytes: &[u8]) -> Result<Self, CanvasError> {
-        let value = serde_json::from_slice::<Value>(bytes).map_err(CanvasError::Json)?;
+        let input = bytes.strip_prefix(UTF8_BOM).unwrap_or(bytes);
+        let value = parse_legacy_json(input).map_err(CanvasError::Json)?;
         let Value::Object(mut root) = value else {
             return Err(CanvasError::NotCanvas);
         };

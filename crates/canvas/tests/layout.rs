@@ -137,6 +137,40 @@ fn layout_preserves_rank_and_component_rules() {
 }
 
 #[test]
+fn full_layout_separates_nodes_in_the_same_rank() {
+    let document = parse_document(json!({
+        "openflowCanvas": true,
+        "nodes": [node("a", 0.0, 0.0), node("b", 0.0, 10.0), node("c", 0.0, 20.0)],
+        "edges": [{"source": "a", "target": "b"}, {"source": "a", "target": "c"}],
+        "viewport": {"x": 0, "y": 0, "zoom": 1}
+    }));
+    let measured = measured(&[("a", 240.0, 50.0), ("b", 40.0, 400.0), ("c", 80.0, 400.0)]);
+    let arrangement = document
+        .arrangement_input(ArrangeScope::All, &measured, None)
+        .unwrap()
+        .compute()
+        .unwrap();
+    let mut session = CanvasSession::open(document);
+    session
+        .apply(CanvasCommand::Arrange {
+            arrangement,
+            expected_revision: 0,
+        })
+        .unwrap();
+    let [source, first, second] = ["a", "b", "c"].map(|id_text| {
+        session
+            .document()
+            .node(&id(id_text))
+            .unwrap()
+            .position()
+            .unwrap()
+    });
+    assert_eq!(first.x(), second.x());
+    assert!(first.x() >= source.x() + 240.0 + 160.0);
+    assert!((first.y() - second.y()).abs() >= 400.0 + 100.0);
+}
+
+#[test]
 fn selection_layout_preserves_parent_links_and_group_bounds() {
     let document = parse_document(json!({
         "openflowCanvas": true,
