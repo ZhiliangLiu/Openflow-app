@@ -84,6 +84,7 @@ Window
 
 - 所有可见文案走 `t!("key")`；键命名 `area.component.item`，与旧键并列记录于 `tasks/ui.md`；默认语言 `en`，另有 `zh-CN`，其余语言按旧版已有的补齐。
 - **错误码映射**：每个稳定错误码（如 `workspace.path_outside_root`、`providers.rate_limited`）对应一个键 `error.<code>`；未映射的码显示通用错误并附码，且在测试中被检出。键对应的文案以 `AppError` 的 `params` 填充占位符，并显示 `id` 作为错误编号。`external_message` 作为引文显示在本地化句子下方，不替代它。每个业务模块文档的"事件与错误"列出需要本地化的码，`tasks/ui.md` 汇总为表。
+- **任务阶段映射**：`TaskProgress` 的阶段码 `StageCode`（如 `local_models.downloading`）对应键 `task.stage.<code>`，规则与错误码相同；无阶段码时只显示进度。`fraction()` 为 `None` 时显示不确定进度。码的语法见 [types](types.md#稳定码)。
 - 插件提供的文案来自插件包 `i18n/*.json`，与宿主语言联动；缺失时回落英文。
 - 无障碍标签可保持英文。
 
