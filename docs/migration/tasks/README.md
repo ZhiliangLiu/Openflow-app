@@ -4,7 +4,7 @@
 
 | 模块 | 施工单 | 状态 |
 |---|---|---|
-| logging | [`logging.md`](logging.md) | 契约验证路线，施工单待契约冻结并通过实测后编写 |
+| logging | [`logging.md`](logging.md) | 契约已冻结，施工单可执行，跨平台验收待完成 |
 
 通用规则见根目录 `AGENTS.md` 与 [`../AGENTS.md`](../AGENTS.md)。写施工单的约定：
 
