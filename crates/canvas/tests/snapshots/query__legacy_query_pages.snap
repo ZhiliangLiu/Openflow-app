@@ -1,0 +1,380 @@
+---
+source: crates/canvas/tests/query.rs
+expression: "serde_json::to_string_pretty(&snapshot).unwrap()"
+---
+{
+  "overview": [
+    {
+      "canvasId": "画布1.json",
+      "id": "画布1.json",
+      "nodeCount": 6,
+      "edgeCount": 6,
+      "selectedCount": 2,
+      "viewport": {
+        "x": 12.5,
+        "y": -8,
+        "zoom": 1.25
+      },
+      "canvases": [
+        {
+          "id": "画布1.json",
+          "name": "画布 1"
+        }
+      ],
+      "canvasCount": 2,
+      "availableNodeTypes": [
+        {
+          "type": "textNode",
+          "label": "文本"
+        }
+      ],
+      "nodeTypeCount": 2,
+      "hasMore": true,
+      "nextCursor": "[cursor]"
+    },
+    {
+      "canvasId": "画布1.json",
+      "id": "画布1.json",
+      "nodeCount": 6,
+      "edgeCount": 6,
+      "selectedCount": 2,
+      "viewport": {
+        "x": 12.5,
+        "y": -8,
+        "zoom": 1.25
+      },
+      "canvases": [
+        {
+          "id": "画布2.json",
+          "name": "画布 2"
+        }
+      ],
+      "canvasCount": 2,
+      "availableNodeTypes": [
+        {
+          "type": "remote-imageNode",
+          "label": "图片"
+        }
+      ],
+      "nodeTypeCount": 2,
+      "hasMore": false,
+      "nextCursor": null
+    }
+  ],
+  "findNodes": [
+    {
+      "canvasId": "画布1.json",
+      "nodes": [
+        {
+          "id": "group:1",
+          "type": "canvasGroup",
+          "label": "分组",
+          "selected": false
+        },
+        {
+          "id": "text.",
+          "type": "textNode",
+          "label": "文本节点",
+          "selected": true
+        }
+      ],
+      "scanned": 2,
+      "totalNodes": 6,
+      "hasMore": true,
+      "nextCursor": "[cursor]"
+    },
+    {
+      "canvasId": "画布1.json",
+      "nodes": [
+        {
+          "id": "image-1",
+          "type": "remote-imageNode",
+          "label": "图片",
+          "selected": true
+        },
+        {
+          "id": "video.",
+          "type": "remote-videoNode",
+          "label": "视频",
+          "selected": false
+        }
+      ],
+      "scanned": 2,
+      "totalNodes": 6,
+      "hasMore": true,
+      "nextCursor": "[cursor]"
+    },
+    {
+      "canvasId": "画布1.json",
+      "nodes": [
+        {
+          "id": "loose",
+          "type": "remote-textNode",
+          "label": "loose",
+          "selected": false
+        },
+        {
+          "id": "broken-data",
+          "type": "unknownNode",
+          "label": "broken-data",
+          "selected": false
+        }
+      ],
+      "scanned": 2,
+      "totalNodes": 6,
+      "hasMore": false,
+      "nextCursor": null
+    }
+  ],
+  "nodes": [
+    {
+      "canvasId": "画布1.json",
+      "nodes": [
+        {
+          "id": "text.",
+          "label": "文本节点",
+          "type": "textNode",
+          "position": {
+            "x": 34,
+            "y": 60
+          },
+          "ports": [],
+          "data": {
+            "label": "文本节点",
+            "promptModel": [
+              [
+                {
+                  "type": "Text",
+                  "text": "生成 "
+                },
+                {
+                  "type": "Custom",
+                  "html": "<span data-reference-id=\"%5B%22text.%22%2C%22out%22%5D\">引用</span>"
+                }
+              ]
+            ],
+            "referenceOrder": {
+              "input": [
+                "plain-value",
+                "%5B%22text.%22%2C%22out%22%5D"
+              ]
+            },
+            "textPath": "assets/text./content.md",
+            "textSnapshot": "内嵌正文",
+            "mediaTask": {
+              "id": "task-1",
+              "state": "running"
+            },
+            "nestedUnknown": {
+              "a": {
+                "b": [
+                  true,
+                  null,
+                  1.5
+                ]
+              }
+            }
+          },
+          "outputs": {},
+          "selected": true,
+          "truncated": []
+        },
+        {
+          "id": "image-1",
+          "label": "图片",
+          "type": "remote-imageNode",
+          "position": {
+            "x": 300,
+            "y": 60
+          },
+          "ports": [
+            {
+              "id": "input",
+              "type": "target",
+              "dataType": "IMAGE"
+            },
+            {
+              "id": "image",
+              "type": "source",
+              "dataType": "IMAGE"
+            }
+          ],
+          "data": {
+            "label": "图片",
+            "handles": [
+              {
+                "id": "input",
+                "type": "target",
+                "dataType": "IMAGE"
+              },
+              {
+                "id": "image",
+                "type": "source",
+                "dataType": "IMAGE"
+              }
+            ],
+            "outputs": {
+              "image": {
+                "dataType": "IMAGE",
+                "value": {
+                  "url": "assets/image-1/result.png",
+                  "mimeType": "image/png"
+                }
+              }
+            }
+          },
+          "outputs": {
+            "image": {
+              "dataType": "IMAGE",
+              "value": {
+                "url": "assets/image-1/result.png",
+                "mimeType": "image/png"
+              }
+            }
+          },
+          "selected": true,
+          "truncated": []
+        },
+        {
+          "id": "loose",
+          "label": "loose",
+          "type": "remote-textNode",
+          "ports": [],
+          "outputs": {},
+          "selected": false,
+          "truncated": []
+        },
+        {
+          "id": "broken-data",
+          "label": "broken-data",
+          "type": "unknownNode",
+          "position": {
+            "x": "bad",
+            "y": 2
+          },
+          "ports": [],
+          "data": [
+            "not",
+            "an",
+            "object"
+          ],
+          "outputs": {},
+          "selected": false,
+          "truncated": []
+        }
+      ],
+      "hasMore": false,
+      "nextCursor": null
+    },
+    {
+      "canvasId": "画布1.json",
+      "nodes": [
+        {
+          "id": "text.",
+          "path": [
+            "data",
+            "promptModel"
+          ],
+          "value": [
+            [
+              {
+                "type": "Text",
+                "text": "生成 "
+              },
+              {
+                "type": "Custom",
+                "html": "<span data"
+              }
+            ]
+          ],
+          "truncated": [
+            {
+              "path": [
+                "data",
+                "promptModel",
+                "0",
+                "1",
+                "html"
+              ],
+              "reason": "text",
+              "total": 65,
+              "nextOffset": 10
+            }
+          ]
+        }
+      ],
+      "hasMore": false,
+      "nextCursor": null
+    }
+  ],
+  "edges": [
+    {
+      "canvasId": "画布1.json",
+      "edges": [
+        {
+          "id": "edge-1",
+          "source": "text.",
+          "target": "image-1",
+          "sourceHandle": "text",
+          "targetHandle": "input"
+        },
+        {
+          "source": "image-1",
+          "target": "video.",
+          "sourceHandle": "image",
+          "targetHandle": "input"
+        }
+      ],
+      "scanned": 2,
+      "totalEdges": 6,
+      "hasMore": true,
+      "nextCursor": "[cursor]"
+    },
+    {
+      "canvasId": "画布1.json",
+      "edges": [
+        {
+          "id": "",
+          "source": "text.",
+          "target": "video.",
+          "sourceHandle": "text",
+          "targetHandle": "input"
+        },
+        {
+          "id": 7,
+          "source": "text.",
+          "target": "image-1",
+          "sourceHandle": "text",
+          "targetHandle": "input"
+        }
+      ],
+      "scanned": 2,
+      "totalEdges": 6,
+      "hasMore": true,
+      "nextCursor": "[cursor]"
+    },
+    {
+      "canvasId": "画布1.json",
+      "edges": [
+        {
+          "id": "duplicate",
+          "source": "text.",
+          "target": "image-1",
+          "sourceHandle": "text",
+          "targetHandle": "input"
+        },
+        {
+          "id": "duplicate",
+          "source": "text.",
+          "target": "video.",
+          "sourceHandle": "text",
+          "targetHandle": "input"
+        }
+      ],
+      "scanned": 2,
+      "totalEdges": 6,
+      "hasMore": false,
+      "nextCursor": null
+    }
+  ]
+}
