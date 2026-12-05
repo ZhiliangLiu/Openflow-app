@@ -28,7 +28,7 @@
 
 - 不放业务类型和业务 ID：画布节点、消息、供应商配置、`CanvasId`、`ModelId`、`WorkspacePath` 各自留在所属 crate，需要共享时先走端口，由 `app` 转换。`TaskSnapshot`、`TaskState` 属于 `app`。
 - 不放行为：没有任务调度、重试、超时、事件通道或流类型；任务如何执行、如何投递事件由各模块决定。
-- 不放界面文案，也不放 GPUI 类型。`AppError` 不携带本地化句子，唯一的自由文本是来自外部、无法本地化的 `ExternalMessage`。
+- 不放界面文案，也不放 GPUI 类型。`AppError` 不携带本地化句子，唯一不参与本地化模板的原始文本是来自外部、无法本地化的 `ExternalMessage`。
 - 不集中登记错误码与阶段码：每个业务 crate 在自己的 crate 里以 `pub const` 定义，本 crate 只提供类型和语法校验。
 - `ExternalMessage` 去控制字符并截断。构造它的 crate 必须先清洗密钥、请求头、URL 查询参数和路径。
 - 内部依赖和日志均无。
@@ -58,12 +58,12 @@ ID 和码会经过多个 crate，用于文件名、日志字段或本地化键�
 
 | 类型 | `new()` | `parse` 与反序列化接受 | 用途 |
 |---|---|---|---|
-| `TaskId` | 小写带连字符 UUID v4 | 1 到 128 字节的安全标识 | 一次长任务，跨恢复保持不变 |
+| `TaskId` | 小写带连字符 UUID v4 | 仅 36 字节带连字符 UUID | 一次长任务，跨恢复保持不变 |
 | `SessionId` | 小写带连字符 UUID v4 | 非空安全标识，沿用旧会话文件名的字符规则 | 一个 agent 会话，旧会话是文件名去掉 `.jsonl` 的部分 |
-| `RunId` | 小写带连字符 UUID v4 | 1 到 128 字节的安全标识 | 会话中的一次运行 |
+| `RunId` | 小写带连字符 UUID v4 | 仅 36 字节带连字符 UUID | 会话中的一次运行 |
 | `ErrorId` | 小写带连字符 UUID v4 | 仅 36 字节带连字符 UUID | 一次错误实例，与日志关联 |
 
-**安全标识**只含 ASCII `A-Z a-z 0-9 _ -`，字符集排除路径分隔符和点组件。任务与运行 ID 的 128 字节上限为文件名和检查点留出空间。旧会话文件名只受字符规则与所在文件系统的组件长度约束，`SessionId` 解析不额外限制长度。
+**安全标识**只含 ASCII `A-Z a-z 0-9 _ -`，字符集排除路径分隔符和点组件。`SessionId` 沿用旧会话文件名的字符规则，不额外限制长度。任务、运行和错误 ID 只接受带连字符的 UUID，与旧任务、运行和日志 ID 的形状一致；UUID 的 36 字节固定长度满足文件名和检查点要求。
 
 四类 ID 都保留原始大小写并按字节比较。文件名的设备名、长度、大小写别名和路径授权由实际访问文件的模块处理，见[对其他模块的要求](#对其他模块的要求)。
 
@@ -109,7 +109,7 @@ stateDiagram-v2
 - 恢复是一次新的执行，重用同一个 `TaskId`，发出新的 `Started`。
 - 本 crate 不定义事件流类型。各模块以 `impl Stream<Item = TaskEvent<Output>>` 或自有通道返回，以免本 crate 绑定异步运行时。
 
-`TaskProgress` 由生产者用无失败的构建器生成。生产者常在热路径里以浮点或计数上报，构建失败会迫使每个调用点处理一个对用户毫无意义的错误，所以非法值被丢弃为"未知"，而不是报错：
+`TaskProgress` 由生产者用无失败的构建器生成。生产者常在热路径里以浮点或计数上报，构建失败会迫使每个调用点处理一个对用户毫无意义的错误，所以非法值存为 `None`（会清空之前设置的有效比例），而不是报错：
 
 | 字段 | 设置 | 规整 |
 |---|---|---|
@@ -118,7 +118,7 @@ stateDiagram-v2
 | `total` | `with_total(u64)` | `0` 视为总量未知，存为 `None` |
 | `fraction` | `with_fraction(f64)` | 非有限值和区间 `[0, 1]` 之外的值存为 `None`；`-0.0` 存为 `0.0` |
 
-读取端调用 `fraction()`：显式设置过有效比例时返回它；否则 `completed` 与 `total` 都已知时返回 `min(completed / total, 1.0)`；否则返回 `None`，`ui` 显示不确定进度。`completed` 大于 `total` 时 `completed()` 与 `total()` 仍返回原值，只有派生比例被夹到 `1.0`，因为下载等场景的总量来自不可信的远端声明，丢掉原值会掩盖问题。
+读取端调用 `fraction()`：显式设置过有效比例时返回它；否则 `completed` 与 `total` 都已知时返回 `min(completed / total, 1.0)`；否则返回 `None`，`ui` 显示不确定进度。`completed` 大于 `total` 时 `completed()` 与 `total()` 仍返回原值，只有派生比例被夹到 `1.0`，因为下载等场景的总量来自不可信的远端声明，丢掉原值会掩盖问题。真正零工作量的任务把 `total` 设为 `0` 后只会显示不确定进度，生产者应改为显式设置 `fraction(1.0)`。
 
 ### 通用错误
 
@@ -154,9 +154,9 @@ stateDiagram-v2
 |---|---|
 | 日志 | 不适用。本 crate 不依赖 `logging`，不打日志。`AppError` 的记录方式见"对其他模块的要求"。 |
 | i18n | 本 crate 不产生文案，也不定义任何错误码或阶段码。`IdentifierError` 与 `CodeError` 只在消费方解析输入时出现，由消费方转换为自己的错误码后再到达 `ui`。`ui` 的键规则见上方"稳定码"。 |
-| 数据安全 | 安全标识字符集排除路径分隔符和点组件。实际访问仍须经 `workspace` 验证路径和权限。 |
+| 数据安全 | `SessionId` 的字符集排除路径分隔符和点组件；任务、运行和错误 ID 只接受 UUID。实际访问仍须经 `workspace` 验证路径和权限。 |
 | 取消与进度 | 本 crate 定义形状，见"任务协议"。 |
-| 失败与降级 | 构建器与 `TaskProgress` 无失败，非法输入丢弃。只有解析与反序列化返回错误。 |
+| 失败与降级 | 构建器与 `TaskProgress` 无失败，非法输入存为 `None` 或丢弃。只有解析与反序列化返回错误。 |
 | 性能 | `AppError` 克隆共享同一份数据；ID 与码的校验是线性扫描，除保存结果的字符串外不分配内存。`TaskProgress` 构建时移入 ID，节流由生产者负责。 |
 | 平台 | 三平台共用校验规则，文件系统限制由访问文件的模块处理。 |
 | 安全与隐私 | ID 和码的格式化会输出原字符串，只有通过日志白名单的 ID 能入库。`IdentifierError` 与 `CodeError` 的文本不回显待校验的字符串。`AppError` 与 `ExternalMessage` 的格式化遵循各自字段规则。 |
@@ -185,7 +185,6 @@ impl TaskId {
 #[non_exhaustive]
 pub enum IdentifierError {
     Empty,
-    TooLong,
     InvalidCharacter,
     InvalidUuid,
 }
@@ -296,7 +295,7 @@ impl AppErrorBuilder {
 | 项 | 说明与失败行为 |
 |---|---|
 | `TaskId`、`SessionId`、`RunId`、`ErrorId` | 四者方法相同（上面只写出 `TaskId`）。另实现 `Default`（等同 `new()`）、`Display`（输出内部字符串）、`AsRef<str>`、`FromStr`（等同 `parse`）、`Serialize`（字符串）与 `Deserialize`（经 `parse`，失败时返回 `serde` 自定义错误）。规则见"设计 › 标识符"。 |
-| `IdentifierError` | `Empty` 空串；`TooLong` 仅用于 `TaskId`、`RunId` 超过 128 字节；`InvalidCharacter` 含安全字符集外的字节；`InvalidUuid` 只用于 `ErrorId`，表示非空值不符合 UUID 形状。`Display` 为固定英文描述，不含输入。 |
+| `IdentifierError` | `Empty` 空串；`InvalidCharacter` 含安全字符集外的字节，只由 `SessionId` 返回；`InvalidUuid` 表示非空值不符合 36 字节带连字符 UUID 形状，由 `TaskId`、`RunId`、`ErrorId` 返回。`Display` 为固定英文描述，不含输入。 |
 | `ErrorCode`、`StageCode` | 另实现 `Display`、`AsRef<str>`、`FromStr`、`Serialize`、`Deserialize`。`from_static` 不校验，传入非法值会在日志中被丢弃并在 `ui` 显示通用文案，由各 crate 的码测试拦截。不实现 `Ord`，避免消费方依赖字典序。 |
 | `CodeError` | `Empty` 空串；`TooLong` 超过 96 字节；`SegmentCount` 不是恰好两段；`InvalidSegment` 某段为空或不匹配 `[a-z][a-z0-9_]*`。 |
 | `CancellationToken` | `tokio-util` 的类型原样再导出，消费方不必直接依赖 `tokio-util`。 |
@@ -341,17 +340,17 @@ impl AppErrorBuilder {
 
 - 枚举与 `AppError` 字段只增不改。`IdentifierError`、`CodeError`、`TaskEvent`、`ParamValue` 为 `#[non_exhaustive]`。
 - 给 `ParamValue` 增加变体会改变反序列化结果（原先被丢弃的值开始保留），属于线上形状变更，需同时更新本文档的规整规则和 `ui` 的参数格式化。
-- 安全标识字符集与稳定码语法不得放宽或收紧：放宽会让新数据无法被已发布版本读取，收紧会让旧数据无法打开。
+- `SessionId` 的安全标识字符集与稳定码语法不得放宽或收紧：放宽会让新数据无法被已发布版本读取，收紧会让旧数据无法打开。
 
 ## 对其他模块的要求
 
-- 长任务流用 `TaskEvent::Progress` 上报进度，阶段用所属 crate 的 `pub const` `StageCode` 表达。模型目录等长期可查询的业务快照由所属模块定义。
+- 长任务流用 `TaskEvent::Progress` 上报进度，阶段用所属 crate 的 `pub const` `StageCode` 表达。模型目录等长期可查询的业务快照由所属模块定义。`TaskEvent` 的 `Debug` 会输出成功结果 `Output`，只用于测试和进程内诊断，不得写入日志；记录任务时使用 `TaskId` 和状态。
 - 越过模块边界、到达 `ui`、任务事件或持久化的失败必须是 `AppError`，带稳定的 `ErrorCode`，`ui` 才能本地化。业务 crate 不得把自己写的句子放进 `external_message`。
 - 每个定义 `ErrorCode` 或 `StageCode` 常量的 crate，测试中必须对全部常量调用 `parse` 并断言成功，模块文档的"事件与错误"列出全部码。
 - 外部响应或插件回传的错误由所属适配器转换为宿主 `AppError`。使用宿主生成的 `ErrorId`、适配器定义的码与重试策略，只带入协议允许的参数及已清洗的外部消息。`Deserialize` 只校验形状与限值。输入解析失败时记录宿主错误码与编号，Serde 错误原文只在进程内检查。
 - 错误在处理处只记一次日志，使用 `"error.code" = %error.code()`、`"error.id" = %error.id()`、`"error.causes"`（`causes()` 用逗号连接）。日志只记录允许的字段，原始错误通过 `source()` 在进程内检查。
 - ID 记入日志时用 `task_id = %id`、`session_id = %id`。`logging` 只放行 1 至 20 位十进制数字、相应前缀加这些数字和 UUID 形状的值。其余旧会话名会被过滤。存在关联任务时可用通过白名单的 `task_id` 关联记录。`logging` 自带的 `run_id` 标识应用进程运行。
-- 必须按所属模块的持久化规则访问既有文件，保留文件名。用任意安全标识拼接新文件名时加固定前缀，UUID 自身符合该命名要求。Windows 的保留设备名加扩展名后仍受保留规则约束。 [Windows 文件命名规则](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file)
+- 必须按所属模块的持久化规则访问既有文件，保留文件名。用 `SessionId` 拼接新文件名时加固定前缀；任务、运行和错误 ID 是 UUID，自身符合命名要求。Windows 的保留设备名加扩展名后仍受保留规则约束。 [Windows 文件命名规则](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file)
 - 取消必须传播给子任务（用 `child_token()`），并释放占用的资源（文件、子进程、网络请求）。
 - 外部系统的标识用所属模块自己的字段保存，不强塞进 `TaskId`。
 
@@ -361,12 +360,12 @@ impl AppErrorBuilder {
 
 | 覆盖项 | 通过条件 |
 |---|---|
-| 标识符 | 四种 ID 的 `new()` 生成小写 UUID v4 且可被 `parse` 接受。混合大小写 UUID、旧会话名样本和超过 128 字节的合法会话名原样往返。`TaskId`、`RunId` 拒绝 129 字节值，安全标识拒绝空值及字符集外输入。`ErrorId` 拒绝其他字符串形状。错误的 `Display` 不含输入。 |
+| 标识符 | 四种 ID 的 `new()` 生成小写 UUID v4 且可被 `parse` 接受。混合大小写 UUID 原样往返；旧会话名样本和超过 128 字节的合法会话名可由 `SessionId` 原样往返。`TaskId`、`RunId`、`ErrorId` 拒绝非 UUID 字符串，`SessionId` 拒绝空值及字符集外输入。错误的 `Display` 不含输入。 |
 | 稳定码 | `workspace.path_outside_root`、`local_models.downloading` 等合法样本被接受；`a.b.c`、`Agent.x`、`agent.`、`.agent`、`agent.x y`、`agent-x.y`、97 字节样本各返回对应 `CodeError`；与 `logging` 的码校验样本结论一致。 |
-| 进度 | 未设置时 `fraction()` 为 `None`；`0.0`、`1.0` 被接受，`-0.0` 规整为 `0.0`；`NaN`、`±inf`、`-0.1`、`1.1` 被丢弃；`total == 0` 存为 `None`；`completed > total` 时派生比例为 `1.0` 且原值保留；显式比例优先于派生比例。 |
+| 进度 | 未设置时 `fraction()` 为 `None`；`0.0`、`1.0` 被接受，`-0.0` 规整为 `0.0`；`NaN`、`±inf`、`-0.1`、`1.1` 存为 `None`，设置无效值会清空旧比例；`total == 0` 存为 `None`；`completed > total` 时派生比例为 `1.0` 且原值保留；显式比例优先于派生比例；`with_stage` 保存阶段码。 |
 | 任务事件 | 七个变体的 `task_id()` 与 `is_terminal()`；`map_output` 只变换 `Succeeded`。 |
 | 取消令牌 | 子令牌随父令牌取消，取消子令牌不影响父令牌。 |
-| `AppError` | JSON 往返与快照；`size_of::<AppError>()` 等于一个指针；缺省字段不输出；非法 `id`、`code`、任一 `causes` 项使反序列化失败；浮点、`null`、超出 `i64` 的整数参数被丢弃而整体成功；超限的参数个数、参数文本、原因链和外部消息被截断且不使构建失败，多字节字符不被切断；控制字符被删除且保留换行；`Display`、`Debug` 不含参数、外部消息和 `source` 的文本；克隆共享 `source`；反序列化结果无 `source`。 |
+| `AppError` | JSON 往返与快照；`size_of::<AppError>()` 等于一个指针；缺省字段不输出；非法 `id`、`code`、任一 `causes` 项使反序列化失败；浮点、`null`、超出 `i64` 的整数参数被丢弃而整体成功；超限的参数个数、参数文本、原因链和外部消息被截断且不使构建失败，多字节字符不被切断；控制字符被删除且保留换行；`ExternalMessage` 的 `Debug` 固定输出 `ExternalMessage([redacted])`；`Display`、`Debug` 不含参数、外部消息和 `source` 的文本；克隆共享 `source`；反序列化结果无 `source`。 |
 | 线程与依赖 | 全部公共类型满足 `Send + Sync + 'static`；`cargo metadata` 显示 `types` 无工作区内部依赖。 |
 
 全部为平台无关测试，CI 的任一平台即可覆盖。`app` 的集成测试负责排队取消只发布一次 `Cancelled`、提前断流、取消与完成竞争、结果未知和终态重取。
