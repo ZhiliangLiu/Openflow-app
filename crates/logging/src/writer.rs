@@ -673,6 +673,20 @@ mod tests {
         })
     }
 
+    fn run(started_at: i64) -> RunInfo {
+        RunInfo {
+            run_id: "0123456789abcdef-fedcb98765432101".to_owned(),
+            started_at,
+            ended_at: None,
+            heartbeat: Some(started_at),
+            panic_observed_at: None,
+            version: "1.0.0".to_owned(),
+            os: env::consts::OS.to_owned(),
+            arch: env::consts::ARCH.to_owned(),
+            gpu_backend: None,
+        }
+    }
+
     #[test]
     fn each_queue_reserves_capacity_and_dequeue_preserves_acceptance_order() {
         let shared = Shared::new(7, 1, 1);
@@ -778,17 +792,6 @@ mod tests {
         let path = directory.join("logs.db");
         fs::create_dir(&path)?;
         let fallback_path = directory.join("fallback.log");
-        let run = RunInfo {
-            run_id: "0123456789abcdef-fedcb98765432101".to_owned(),
-            started_at,
-            ended_at: None,
-            heartbeat: Some(started_at),
-            panic_observed_at: None,
-            version: "1.0.0".to_owned(),
-            os: env::consts::OS.to_owned(),
-            arch: env::consts::ARCH.to_owned(),
-            gpu_backend: None,
-        };
         let shared = Shared::new(7, 1, 1);
         let mut worker = Worker::new(
             &shared,
@@ -798,7 +801,7 @@ mod tests {
                 max_bytes: 500_000_000,
                 fallback_bytes: 8192,
                 stderr: false,
-                run,
+                run: run(started_at),
             },
         )?;
         assert!(shared.status("test").storage_failure.is_some());
@@ -838,6 +841,50 @@ mod tests {
                 .any(|(key, value)| key == "write_failed_info" && value == "1")
         );
         assert_eq!(shared.flush(Duration::ZERO), FlushOutcome::Degraded);
+        drop(worker);
+        fs::remove_dir_all(directory)?;
+        Ok(())
+    }
+
+    #[test]
+    fn fallback_failure_marks_degraded_status_and_counts_write_loss() -> Result<(), Box<dyn Error>>
+    {
+        let started_at = now_micros();
+        let directory = env::temp_dir().canonicalize()?.join(format!(
+            "openflow-logging-fallback-failure-{}-{started_at}",
+            process::id()
+        ));
+        fs::create_dir(&directory)?;
+        let fallback_path = directory.join("fallback.log");
+        let shared = Shared::new(7, 1, 1);
+        let mut worker = Worker::new(
+            &shared,
+            WriterSettings {
+                database_path: directory.join("logs.db"),
+                fallback_path: fallback_path.clone(),
+                max_bytes: 500_000_000,
+                fallback_bytes: 8192,
+                stderr: false,
+                run: run(started_at),
+            },
+        )?;
+        worker.database = None;
+        if fallback_path.exists() {
+            fs::remove_file(&fallback_path)?;
+        }
+        fs::create_dir(&fallback_path)?;
+        shared.enqueue(event(Level::INFO));
+        let mut batch = Vec::new();
+        shared.take_batch(&mut batch);
+        let record = &batch.first().ok_or("event was not queued")?.record;
+        let committed = worker.write(std::slice::from_ref(record));
+        assert!(!committed);
+        shared.complete(&batch, committed);
+        let status = shared.status("test");
+        assert!(status.fallback_failed);
+        assert_eq!(status.write_failures, 1);
+        assert_eq!(shared.flush(Duration::ZERO), FlushOutcome::Degraded);
+        fs::remove_dir(&fallback_path)?;
         drop(worker);
         fs::remove_dir_all(directory)?;
         Ok(())

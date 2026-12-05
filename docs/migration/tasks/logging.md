@@ -3100,8 +3100,8 @@ mod tests {
   1. 用下列完整内容替换 `crates/logging/src/writer.rs`。
   2. 执行本项测试与 debug 构建。
 - **注意事项**　两个 FIFO 的接受序号确定公平批次，队列和提交进度分离。控制路径在同一调用期限内建立屏障和等待确认，后续入队不得延后已捕获的屏障。恢复后直接写固定 WARN `log delivery losses`，记录 run ID、各级别丢弃和写失败。回退或 panic 报告失败用后台固定 stderr。UI 映射降级与超时。
-- **测试**　覆盖独立队列、接受顺序、两段超时与在途继续、已完成屏障在 worker 退出后仍可确认、关闭时的运行证据与丢失汇总、worker 不可用及持日志锁时子进程 panic。
-- **完成条件**　`cargo test -p logging --locked --lib writer::tests` 通过 7 项，debug 构建退出 0。
+- **测试**　覆盖独立队列、接受顺序、两段超时与在途继续、已完成屏障在 worker 退出后仍可确认、关闭时的运行证据与丢失汇总、回退失败状态、worker 不可用及持日志锁时子进程 panic。
+- **完成条件**　`cargo test -p logging --locked --lib writer::tests` 通过 8 项，debug 构建退出 0。
 
 **代码**
 
@@ -3783,6 +3783,20 @@ mod tests {
         })
     }
 
+    fn run(started_at: i64) -> RunInfo {
+        RunInfo {
+            run_id: "0123456789abcdef-fedcb98765432101".to_owned(),
+            started_at,
+            ended_at: None,
+            heartbeat: Some(started_at),
+            panic_observed_at: None,
+            version: "1.0.0".to_owned(),
+            os: env::consts::OS.to_owned(),
+            arch: env::consts::ARCH.to_owned(),
+            gpu_backend: None,
+        }
+    }
+
     #[test]
     fn each_queue_reserves_capacity_and_dequeue_preserves_acceptance_order() {
         let shared = Shared::new(7, 1, 1);
@@ -3888,17 +3902,6 @@ mod tests {
         let path = directory.join("logs.db");
         fs::create_dir(&path)?;
         let fallback_path = directory.join("fallback.log");
-        let run = RunInfo {
-            run_id: "0123456789abcdef-fedcb98765432101".to_owned(),
-            started_at,
-            ended_at: None,
-            heartbeat: Some(started_at),
-            panic_observed_at: None,
-            version: "1.0.0".to_owned(),
-            os: env::consts::OS.to_owned(),
-            arch: env::consts::ARCH.to_owned(),
-            gpu_backend: None,
-        };
         let shared = Shared::new(7, 1, 1);
         let mut worker = Worker::new(
             &shared,
@@ -3908,7 +3911,7 @@ mod tests {
                 max_bytes: 500_000_000,
                 fallback_bytes: 8192,
                 stderr: false,
-                run,
+                run: run(started_at),
             },
         )?;
         assert!(shared.status("test").storage_failure.is_some());
@@ -3948,6 +3951,50 @@ mod tests {
                 .any(|(key, value)| key == "write_failed_info" && value == "1")
         );
         assert_eq!(shared.flush(Duration::ZERO), FlushOutcome::Degraded);
+        drop(worker);
+        fs::remove_dir_all(directory)?;
+        Ok(())
+    }
+
+    #[test]
+    fn fallback_failure_marks_degraded_status_and_counts_write_loss() -> Result<(), Box<dyn Error>>
+    {
+        let started_at = now_micros();
+        let directory = env::temp_dir().canonicalize()?.join(format!(
+            "openflow-logging-fallback-failure-{}-{started_at}",
+            process::id()
+        ));
+        fs::create_dir(&directory)?;
+        let fallback_path = directory.join("fallback.log");
+        let shared = Shared::new(7, 1, 1);
+        let mut worker = Worker::new(
+            &shared,
+            WriterSettings {
+                database_path: directory.join("logs.db"),
+                fallback_path: fallback_path.clone(),
+                max_bytes: 500_000_000,
+                fallback_bytes: 8192,
+                stderr: false,
+                run: run(started_at),
+            },
+        )?;
+        worker.database = None;
+        if fallback_path.exists() {
+            fs::remove_file(&fallback_path)?;
+        }
+        fs::create_dir(&fallback_path)?;
+        shared.enqueue(event(Level::INFO));
+        let mut batch = Vec::new();
+        shared.take_batch(&mut batch);
+        let record = &batch.first().ok_or("event was not queued")?.record;
+        let committed = worker.write(std::slice::from_ref(record));
+        assert!(!committed);
+        shared.complete(&batch, committed);
+        let status = shared.status("test");
+        assert!(status.fallback_failed);
+        assert_eq!(status.write_failures, 1);
+        assert_eq!(shared.flush(Duration::ZERO), FlushOutcome::Degraded);
+        fs::remove_dir(&fallback_path)?;
         drop(worker);
         fs::remove_dir_all(directory)?;
         Ok(())
@@ -5467,12 +5514,12 @@ cargo metadata --locked --format-version 1 --no-deps
 |---|---|
 | 公共接口与数据 | T1 下游编译测试、T4 SQLite 配置与分页、T10 公共接口和合成旧 `app.log`。 |
 | 隐私 | T2/T8 白名单与边界、T7 导出清理、T10 逐个检查 SQLite、WAL、实时流、stderr、回退、导出及报告。 |
-| 写入、维护、恢复 | T4 的独立故障用例，T6 的分级队列、全期限 flush 和回退后重连，T10 的进程并发和手动维护报告。 |
+| 写入、维护、恢复 | T4 的独立故障用例，T6 的分级队列、全期限 flush、回退后重连与回退失败，T10 的进程并发和手动维护报告。 |
 | panic 与退出 | T1 的运行证据优先级，T6 的真实持锁子进程，T10 的后台持久化和关闭后重开。 |
 | 应用与性能 | `app`/ `ui` 接入后确认日志初始化先于 GPUI，日志初始化失败仍能启动。查询、维护、上次运行读取、导出、等待订阅和关闭等待在后台。测关闭、正常高频、队列饱和和慢盘四档生产端时延、队列峰值与同机 GPUI 输入时延。 |
 | 平台与设备 | macOS、Windows、Linux 各运行上述命令，抽测本地目录和 ACL、文件占用、WAL/回退、关闭期限。分别执行进程强杀和设备断电场景，按 `synchronous=NORMAL` 判断持久性。 |
 
-验证环境：macOS 15.8.3 x86_64、Rust 1.100.1、SQLite 3.54.1。验证结果：build、fmt、Clippy 与全量 logging 测试报告单元测试 34 项、集成测试 7 项、文档测试 0 项。工作区 Cargo 清单报告未使用的 `ui` workspace 依赖。锁文件 SHA-256 为 `28d9a8a8fe1bce66bb98c5a458c59fdfe82359e17a3e26a4c178ec4a08bafd76`。
+验证环境：macOS 15.8.3 x86_64、Rust 1.100.1、SQLite 3.54.1。验证结果：build、fmt、Clippy 与全量 logging 测试报告单元测试 35 项、集成测试 7 项、文档测试 0 项。工作区 Cargo 清单报告未使用的 `ui` workspace 依赖。锁文件 SHA-256 为 `28d9a8a8fe1bce66bb98c5a458c59fdfe82359e17a3e26a4c178ec4a08bafd76`。
 
 ## 8. 未决项与已知缺口
 
