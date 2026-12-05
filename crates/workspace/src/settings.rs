@@ -145,6 +145,7 @@ impl SettingsStore {
                 mode,
                 Some(0o600),
                 None,
+                None,
             )
             .await;
         let revision = match result {
@@ -390,6 +391,26 @@ impl ProjectRegistry {
         let value = registry.to_value(Some(entry.to_raw()), project_list);
         self.settings.set_locked(&PROJECT_REGISTRY, value).await?;
         Ok(entry)
+    }
+
+    pub async fn clear_current(&self, root: &Path) -> Result<(), WorkspaceError> {
+        let _guard = self.settings.state.write_lock.lock().await;
+        let registry = RegistryData::parse(self.settings.get_path(&PROJECT_REGISTRY)?)?;
+        let canonical = canonical_path(root);
+        if !registry
+            .project
+            .as_ref()
+            .is_some_and(|entry| entry.directory == canonical || entry.directory == root)
+        {
+            return Ok(());
+        }
+        let list = registry
+            .project_list
+            .iter()
+            .map(ProjectEntry::to_raw)
+            .collect();
+        let value = registry.to_value(None, list);
+        self.settings.set_locked(&PROJECT_REGISTRY, value).await
     }
 
     pub async fn forget(&self, root: &Path) -> Result<(), WorkspaceError> {

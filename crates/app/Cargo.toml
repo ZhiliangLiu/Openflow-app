@@ -13,12 +13,8 @@ logging.workspace = true
 types.workspace = true
 canvas.workspace = true
 workspace.workspace = true
-agent.workspace = true
-providers.workspace = true
-media.workspace = true
-local-models.workspace = true
-text.workspace = true
-connectors.workspace = true
-plugins.workspace = true
-scene.workspace = true
-trumanmap.workspace = true
+tokio = { version = "1", features = ["rt", "sync", "time"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }

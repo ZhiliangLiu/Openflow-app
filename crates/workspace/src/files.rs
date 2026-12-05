@@ -57,12 +57,17 @@ impl std::fmt::Display for FileRevision {
 }
 
 pub struct FileContent {
+    path: WorkspacePath,
     entry_key: WorkspaceEntryKey,
     bytes: Vec<u8>,
     revision: FileRevision,
 }
 
 impl FileContent {
+    pub fn path(&self) -> &WorkspacePath {
+        &self.path
+    }
+
     pub fn entry_key(&self) -> &WorkspaceEntryKey {
         &self.entry_key
     }
@@ -142,6 +147,7 @@ struct PreparedRead {
 }
 
 struct PreparedWrite {
+    check_entry: bool,
     parent: DirectoryHandle,
     leaf: String,
     key: WorkspaceEntryKey,
@@ -287,7 +293,19 @@ impl Workspace {
         bytes: &[u8],
         mode: WriteMode,
     ) -> Result<FileRevision, WorkspaceError> {
-        self.write_with_options(path, bytes, mode, None, None).await
+        self.write_with_options(path, bytes, mode, None, None, None)
+            .await
+    }
+
+    pub async fn write_checked(
+        &self,
+        path: &WorkspacePath,
+        bytes: &[u8],
+        mode: WriteMode,
+        expected_entry: &WorkspaceEntryKey,
+    ) -> Result<FileRevision, WorkspaceError> {
+        self.write_with_options(path, bytes, mode, None, None, Some(expected_entry))
+            .await
     }
 
     pub(crate) async fn write_with_options(
@@ -297,6 +315,7 @@ impl Workspace {
         mode: WriteMode,
         permissions: Option<u32>,
         cancel: Option<CancellationToken>,
+        expected_entry: Option<&WorkspaceEntryKey>,
     ) -> Result<FileRevision, WorkspaceError> {
         if path.as_str().is_empty() {
             return Err(WorkspaceError::Protected);
@@ -308,8 +327,9 @@ impl Workspace {
         let workspace = self.clone();
         let requested = path.clone();
         let prepare_mode = mode.clone();
+        let expected_entry = expected_entry.cloned();
         let prepared = blocking("prepare file write", move || {
-            workspace.prepare_write(&requested, &prepare_mode)
+            workspace.prepare_write(&requested, &prepare_mode, expected_entry.as_ref())
         })
         .await?;
         let permit = self
@@ -317,8 +337,9 @@ impl Workspace {
             .acquire_write(prepared.key.clone(), prepared.path.clone(), &cancel)
             .await?;
         let bytes = bytes.to_vec();
+        let workspace = self.clone();
         blocking("write file", move || {
-            Self::write_prepared(prepared, bytes, mode, permissions, permit, cancel)
+            workspace.write_prepared(prepared, bytes, mode, permissions, permit, cancel)
         })
         .await
     }
@@ -342,16 +363,21 @@ impl Workspace {
         &self,
         path: &WorkspacePath,
         mode: &WriteMode,
+        expected_entry: Option<&WorkspaceEntryKey>,
     ) -> Result<PreparedWrite, WorkspaceError> {
         let (parent, leaf, parent_path) = match self.resolve_access_parent(path) {
             Ok(resolved) => resolved,
             Err(WorkspaceError::NotFound)
-                if matches!(mode, WriteMode::Overwrite { expected: Some(_) }) =>
+                if expected_entry.is_some()
+                    || matches!(mode, WriteMode::Overwrite { expected: Some(_) }) =>
             {
                 return Err(WorkspaceError::Conflict);
             }
             Err(error) => return Err(error),
         };
+        if expected_entry.is_some_and(|entry| entry.parent != parent.identity()) {
+            return Err(WorkspaceError::Conflict);
+        }
         let existing = parent.inspect(&leaf)?;
         if matches!(mode, WriteMode::CreateNew) && existing.is_some() {
             return Err(WorkspaceError::AlreadyExists);
@@ -371,7 +397,11 @@ impl Workspace {
                 leaf.clone(),
             ),
         };
+        if expected_entry.is_some_and(|entry| *entry != key) {
+            return Err(WorkspaceError::Conflict);
+        }
         Ok(PreparedWrite {
+            check_entry: expected_entry.is_some(),
             parent,
             leaf: target_name,
             key,
@@ -403,6 +433,7 @@ impl Workspace {
             hasher.update(&buffer[..read]);
         }
         Ok(FileContent {
+            path: prepared.path,
             entry_key: prepared.key,
             bytes,
             revision: FileRevision::from_digest(hasher.finalize()),
@@ -441,6 +472,7 @@ impl Workspace {
     }
 
     fn write_prepared(
+        &self,
         prepared: PreparedWrite,
         bytes: Vec<u8>,
         mode: WriteMode,
@@ -501,42 +533,7 @@ impl Workspace {
             ));
         }
 
-        let publish = match mode {
-            WriteMode::CreateNew => parent.rename(&temp, parent, &prepared.leaf, false),
-            WriteMode::Overwrite {
-                expected: Some(expected),
-            } => {
-                let current = match parent.open_regular_file(&prepared.leaf) {
-                    Ok(file) => file,
-                    Err(WorkspaceError::NotFound) => {
-                        cleanup_temp(parent, &temp, temp_identity);
-                        return Err(WorkspaceError::Conflict);
-                    }
-                    Err(error) => {
-                        cleanup_temp(parent, &temp, temp_identity);
-                        return Err(error);
-                    }
-                };
-                match hash_file(current) {
-                    Ok(revision) if revision == expected => {
-                        parent.rename(&temp, parent, &prepared.leaf, true)
-                    }
-                    Ok(_) => {
-                        cleanup_temp(parent, &temp, temp_identity);
-                        return Err(WorkspaceError::Conflict);
-                    }
-                    Err(error) => {
-                        cleanup_temp(parent, &temp, temp_identity);
-                        return Err(error);
-                    }
-                }
-            }
-            WriteMode::Overwrite { expected: None } => {
-                parent.rename(&temp, parent, &prepared.leaf, true)
-            }
-        };
-
-        if let Err(error) = publish {
+        if let Err(error) = self.publish_write(&prepared, &temp, mode) {
             cleanup_temp(parent, &temp, temp_identity);
             return Err(error);
         }
@@ -560,6 +557,73 @@ impl Workspace {
             "file published"
         );
         Ok(revision)
+    }
+
+    fn publish_write(
+        &self,
+        prepared: &PreparedWrite,
+        temp: &str,
+        mode: WriteMode,
+    ) -> Result<(), WorkspaceError> {
+        let parent = &prepared.parent;
+        let overwrite = match &mode {
+            WriteMode::CreateNew => false,
+            WriteMode::Overwrite { expected: None } => true,
+            WriteMode::Overwrite {
+                expected: Some(expected),
+            } => {
+                let current = match parent.open_regular_file(&prepared.leaf) {
+                    Err(WorkspaceError::NotFound) => return Err(WorkspaceError::Conflict),
+                    result => result?,
+                };
+                if hash_file(current)? != *expected {
+                    return Err(WorkspaceError::Conflict);
+                }
+                true
+            }
+        };
+        if prepared.check_entry {
+            self.revalidate_write_entry(prepared, &mode)?;
+        }
+        parent.rename(temp, parent, &prepared.leaf, overwrite)
+    }
+
+    fn revalidate_write_entry(
+        &self,
+        prepared: &PreparedWrite,
+        mode: &WriteMode,
+    ) -> Result<(), WorkspaceError> {
+        let root_path = self.root.path();
+        let metadata = std::fs::symlink_metadata(root_path).map_err(|error| {
+            WorkspaceError::io("revalidate workspace root", Some(root_path), error)
+        });
+        let metadata = match metadata {
+            Err(WorkspaceError::NotFound | WorkspaceError::UnsupportedEntry) => {
+                return Err(WorkspaceError::Conflict);
+            }
+            result => result?,
+        };
+        if !metadata.is_dir() || EntryIdentity::from_std_metadata(&metadata) != self.root.identity()
+        {
+            return Err(WorkspaceError::Conflict);
+        }
+        match self.resolve_access_parent(&prepared.path) {
+            Ok((parent, _, _)) if parent.identity() == prepared.key.parent => {
+                if let WriteMode::Overwrite { expected } = mode {
+                    let file = match parent.open_regular_file(&prepared.leaf) {
+                        Err(WorkspaceError::NotFound) if expected.is_none() => return Ok(()),
+                        Err(WorkspaceError::NotFound) => return Err(WorkspaceError::Conflict),
+                        result => result?,
+                    };
+                    if parent.actual_name(&prepared.leaf, &file)? != prepared.key.name {
+                        return Err(WorkspaceError::Conflict);
+                    }
+                }
+                Ok(())
+            }
+            Ok(_) | Err(WorkspaceError::NotFound) => Err(WorkspaceError::Conflict),
+            Err(error) => Err(error),
+        }
     }
 
     pub(crate) fn lock_structure(
@@ -782,6 +846,42 @@ mod tests {
             std::fs::read(directory.path().join(failpoints::LEAF)).expect("read"),
             b"new"
         );
+    }
+
+    #[tokio::test]
+    async fn checked_write_revalidates_parent_after_preparation() {
+        let (directory, root) = temporary_root();
+        let workspace = Workspace::new(root);
+        let original = directory.path().join("original");
+        let moved = directory.path().join("moved");
+        std::fs::create_dir(&original).expect("parent");
+        std::fs::write(original.join("canvas"), b"old").expect("file");
+        let path = WorkspacePath::parse("original/canvas").expect("path");
+        let mode = WriteMode::Overwrite {
+            expected: Some(FileRevision::from_bytes(b"old")),
+        };
+        let cancel = CancellationToken::new();
+        let snapshot = workspace.read(&path, &cancel).await.expect("read");
+        let prepared = workspace
+            .prepare_write(&path, &mode, Some(snapshot.entry_key()))
+            .expect("prepare");
+        let permit = workspace
+            .coordinator
+            .acquire_write(prepared.key.clone(), prepared.path.clone(), &cancel)
+            .await
+            .expect("permit");
+        std::fs::rename(&original, &moved).expect("move parent");
+        std::fs::create_dir(&original).expect("replacement parent");
+        std::fs::write(original.join("canvas"), b"old").expect("replacement file");
+        let result =
+            workspace.write_prepared(prepared, b"new".to_vec(), mode, None, permit, cancel);
+        assert!(matches!(result, Err(WorkspaceError::Conflict)));
+        assert_eq!(
+            std::fs::read(original.join("canvas")).expect("read"),
+            b"old"
+        );
+        assert_eq!(std::fs::read(moved.join("canvas")).expect("read"), b"old");
+        assert_eq!(std::fs::read_dir(&moved).expect("list").count(), 1);
     }
 
     #[test]

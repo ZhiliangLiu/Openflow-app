@@ -62,6 +62,28 @@ async fn legacy_settings_round_trip_preserves_unknown_fields() {
 }
 
 #[tokio::test]
+async fn clearing_current_project_preserves_recent_projects_and_unknown_fields() {
+    let (directory, store) = fixture_store().await;
+    let registry = ProjectRegistry::new(store.clone());
+    let before = store.snapshot();
+    registry
+        .clear_current(directory.path())
+        .await
+        .expect("unrelated close");
+    assert_eq!(store.snapshot(), before);
+    let current = registry.current().expect("settings").expect("current");
+    registry
+        .clear_current(current.directory())
+        .await
+        .expect("clear current");
+    store.reload().await.expect("reload");
+    assert!(registry.current().expect("settings").is_none());
+    let mut expected = Value::Object(before);
+    expected["settings"]["stores"]["openflow.projectList"]["project"] = Value::Null;
+    assert_eq!(Value::Object(store.snapshot()), expected);
+}
+
+#[tokio::test]
 async fn dotted_keys_are_literal_and_invalid_intermediates_are_rejected() {
     let (_directory, store) = fixture_store().await;
     store

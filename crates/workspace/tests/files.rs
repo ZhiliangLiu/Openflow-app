@@ -84,15 +84,17 @@ async fn alias_key_survives_overwrite() {
     let alias = WorkspacePath::parse("hello.txt").expect("path");
     let cancel = CancellationToken::new();
     let content = workspace.read(&alias, &cancel).await.expect("read");
+    assert_eq!(content.path().as_str(), "Hello.txt");
     let key = content.entry_key().clone();
     let revision = content.into_parts().1;
     workspace
-        .write(
+        .write_checked(
             &alias,
             b"two",
             WriteMode::Overwrite {
                 expected: Some(revision),
             },
+            &key,
         )
         .await
         .expect("write");
@@ -244,4 +246,61 @@ async fn listing_skips_unrepresentable_entries() {
         .map(|entry| entry.path().as_str().to_owned())
         .collect::<Vec<_>>();
     assert_eq!(names, vec!["ok.txt".to_owned()]);
+}
+
+#[tokio::test]
+async fn checked_write_rejects_same_bytes_in_replaced_parent() {
+    let (directory, workspace) = temporary_workspace().await;
+    let original = directory.path().join("original");
+    let moved = directory.path().join("moved");
+    std::fs::create_dir(&original).expect("parent");
+    std::fs::write(original.join("canvas"), b"old").expect("file");
+    let path = WorkspacePath::parse("original/canvas").expect("path");
+    let snapshot = workspace
+        .read(&path, &CancellationToken::new())
+        .await
+        .expect("read");
+    let key = snapshot.entry_key().clone();
+    let (_, revision) = snapshot.into_parts();
+    std::fs::rename(&original, &moved).expect("move parent");
+    std::fs::create_dir(&original).expect("replacement parent");
+    std::fs::write(original.join("canvas"), b"old").expect("replacement file");
+    let result = workspace
+        .write_checked(
+            &path,
+            b"new",
+            WriteMode::Overwrite {
+                expected: Some(revision),
+            },
+            &key,
+        )
+        .await;
+    assert!(matches!(result, Err(WorkspaceError::Conflict)));
+    assert_eq!(
+        std::fs::read(original.join("canvas")).expect("read"),
+        b"old"
+    );
+    assert_eq!(std::fs::read(moved.join("canvas")).expect("read"), b"old");
+}
+
+#[tokio::test]
+async fn checked_create_rebuilds_missing_entry_but_preserves_existing_target() {
+    let (directory, workspace) = temporary_workspace().await;
+    let disk_path = directory.path().join("canvas");
+    std::fs::write(&disk_path, b"old").expect("file");
+    let path = WorkspacePath::parse("canvas").expect("path");
+    let snapshot = workspace
+        .read(&path, &CancellationToken::new())
+        .await
+        .expect("read");
+    std::fs::remove_file(&disk_path).expect("remove");
+    workspace
+        .write_checked(&path, b"new", WriteMode::CreateNew, snapshot.entry_key())
+        .await
+        .expect("rebuild");
+    let result = workspace
+        .write_checked(&path, b"other", WriteMode::CreateNew, snapshot.entry_key())
+        .await;
+    assert!(matches!(result, Err(WorkspaceError::AlreadyExists)));
+    assert_eq!(std::fs::read(disk_path).expect("read"), b"new");
 }

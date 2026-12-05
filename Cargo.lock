@@ -30,17 +30,10 @@ checksum = "e9d4ee0d472d1cd2e28c97dfa124b3d8d992e10eb0a035f33f5d12e3a177ba3b"
 name = "app"
 version = "0.1.0"
 dependencies = [
- "agent",
  "canvas",
- "connectors",
- "local-models",
  "logging",
- "media",
- "plugins",
- "providers",
- "scene",
- "text",
- "trumanmap",
+ "tempfile",
+ "tokio",
  "types",
  "workspace",
 ]

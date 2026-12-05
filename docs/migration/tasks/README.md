@@ -8,6 +8,7 @@
 | types | [`types.md`](types.md) |
 | workspace | [`workspace.md`](workspace.md) |
 | canvas | [`canvas.md`](canvas.md) |
+| app | [`app.md`](app.md) |
 
 通用规则见根目录 `AGENTS.md`、[`../../AGENTS.md`](../../AGENTS.md) 与 [`../AGENTS.md`](../AGENTS.md)。写施工单的约定：
 

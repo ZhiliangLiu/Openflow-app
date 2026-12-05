@@ -71,7 +71,7 @@
 
 ### 原子写
 
-在已打开的目标父目录中独占创建仅本次操作拥有的临时文件，写完全部字节并同步文件后再发布。条件覆盖在同一文件的写入许可内比较磁盘内容修订号，尽量靠近平台原子替换操作。目标或父目录已不存在，或当前字节不匹配时返回 `Conflict`。新增文件使用同目录且不覆盖目标的原子发布原语（经验证的独占重命名或适用文件系统的硬链接）。目标名已存在时返回 `AlreadyExists`，保留已有目标。发布前失败或取消时清理仅由本次操作拥有的未发布临时文件，保留原始错误。发布后清理暂存名或同步目录失败时记录 `warn`，仍报告已提交的修订号。断电持久性及目录同步行为在各平台实测。
+在已打开的目标父目录中独占创建仅本次操作拥有的临时文件，写完全部字节并同步文件后再发布。条件覆盖在同一文件的写入许可内比较磁盘内容修订号，尽量靠近平台原子替换操作。目标或父目录已不存在，或当前字节不匹配时返回 `Conflict`。`write_checked` 还比对预期目录项键，并在发布前复核项目根和父目录身份。重建缺失目标时，原目录项键只有在父目录和目标名称匹配时才有效。新增文件使用同目录且不覆盖目标的原子发布原语（经验证的独占重命名或适用文件系统的硬链接）。目标名已存在时返回 `AlreadyExists`，保留已有目标。发布前失败或取消时清理仅由本次操作拥有的未发布临时文件，保留原始错误。发布后清理暂存名或同步目录失败时记录 `warn`，仍报告已提交的修订号。断电持久性及目录同步行为在各平台实测。
 
 `FileRevision` 是确切文件字节的 SHA-256，读取快照用同一份字节计算，成功写回后返回实际发布字节的新修订号。`Overwrite { expected: None }` 仅供明确允许无条件替换的流程，画布重试与冲突解决见 [app](app.md#保存与冲突)。素材导入沿用 100 MiB 上限，在元数据和分段读取阶段各自检查，目标使用独占发布。
 
@@ -142,6 +142,7 @@ impl Workspace {
     pub async fn stat(&self, path: &WorkspacePath) -> Result<Option<FileInfo>, WorkspaceError>;
     pub async fn watch(&self) -> Result<WorkspaceWatcher, WorkspaceError>;
     pub async fn write(&self, path: &WorkspacePath, bytes: &[u8], mode: WriteMode) -> Result<FileRevision, WorkspaceError>;
+    pub async fn write_checked(&self, path: &WorkspacePath, bytes: &[u8], mode: WriteMode, expected_entry: &WorkspaceEntryKey) -> Result<FileRevision, WorkspaceError>;
     pub async fn create_directory(&self, path: &WorkspacePath) -> Result<(), WorkspaceError>;
     pub async fn copy(&self, from: &WorkspacePath, to: &WorkspacePath) -> Result<(), WorkspaceError>;
     pub async fn rename(&self, from: &WorkspacePath, to: &WorkspacePath) -> Result<(), WorkspaceError>;
@@ -175,6 +176,7 @@ impl FileRevision {
 }
 pub struct FileContent { }
 impl FileContent {
+    pub fn path(&self) -> &WorkspacePath;
     pub fn entry_key(&self) -> &WorkspaceEntryKey;
     pub fn into_parts(self) -> (Vec<u8>, FileRevision);
 }
@@ -233,6 +235,7 @@ impl ProjectRegistry {
     pub fn current(&self) -> Result<Option<ProjectEntry>, WorkspaceError>;
     pub fn recent(&self) -> Result<Vec<ProjectEntry>, WorkspaceError>;
     pub async fn register(&self, root: &WorkspaceRoot, name: Option<&str>, previous_directory: Option<&Path>) -> Result<ProjectEntry, WorkspaceError>;
+    pub async fn clear_current(&self, root: &Path) -> Result<(), WorkspaceError>;
     pub async fn forget(&self, root: &Path) -> Result<(), WorkspaceError>;
 }
 
@@ -244,11 +247,11 @@ impl ProjectEntry {
 }
 ```
 
-`WorkspaceRoot::path` 提供登记与展示路径。`same_directory` 比较两份已打开根的文件系统身份，供 `app` 复用现有项目会话。`try_lock_editing` 返回随句柄释放的独占租约。`Workspace::read` 返回同一打开文件的目录项键、字节与对应修订号。`read_range` 从 `start` 读取至 `end` 之前，短文件以 EOF 为准，起点在 EOF 或区间为空时返回空字节，起点大于终点返回 `InvalidRange`。`stat` 仅在路径不存在时返回 `None`。条目类型不支持、权限不足或读取失败时返回对应的类型化错误。
+`WorkspaceRoot::path` 提供登记与展示路径。`same_directory` 比较两份已打开根的文件系统身份，供 `app` 复用现有项目会话。`try_lock_editing` 返回随句柄释放的独占租约。`Workspace::read` 返回同一打开文件的实际相对路径、目录项键、字节与对应修订号。`read_range` 从 `start` 读取至 `end` 之前，短文件以 EOF 为准，起点在 EOF 或区间为空时返回空字节，起点大于终点返回 `InvalidRange`。`stat` 仅在路径不存在时返回 `None`。条目类型不支持、权限不足或读取失败时返回对应的类型化错误。
 
 `WorkspaceWatcher::next` 等待下一条提示，后端结束时返回 `None`。丢弃监听句柄结束订阅。消费者重新读取提示涉及的文件，`RescanRequired` 触发重新枚举及核对常驻会话。
 
-`DeletionTarget::confirmed_by_user` 只能在对应的 UI 确认后调用。`remove` 消费凭证，拒绝不匹配的根、目标或范围。`ProjectRegistry` 从共享的 `SettingsStore` 读取和更新项目登记，`register` 优先使用非空指定名称，否则沿用现有名称或目录名，并把登记项设为当前项目。`forget` 仅移除登记，若对应当前项目则清空 `project`，未命中时不写回设置。`reload` 在外部修改后重新读取磁盘并替换缓存，供 `set` 返回冲突后重试。
+`DeletionTarget::confirmed_by_user` 只能在对应的 UI 确认后调用。`remove` 消费凭证，拒绝不匹配的根、目标或范围。`ProjectRegistry` 从共享的 `SettingsStore` 读取和更新项目登记，`register` 优先使用非空指定名称，否则沿用现有名称或目录名，并把登记项设为当前项目。`clear_current` 只清空与指定项目根匹配的当前项，保留最近列表、场景列表和未知字段。`forget` 仅移除登记，若对应当前项目则清空 `project`，未命中时不写回设置。`reload` 在外部修改后重新读取磁盘并替换缓存，供 `set` 返回冲突后重试。
 
 `ArchiveLimits::default` 使用 ZIP 上限，`new` 将调用方给出的每个值限制在相应上限以内。`StagedProject::workspace` 仅用于 `app` 的读取校验。发布与放弃消费暂存凭证。显式放弃时报告清理失败，未消费的凭证析构时安排后台清理。发布前失败也清理暂存，仍返回原始错误。
 
