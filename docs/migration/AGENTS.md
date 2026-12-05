@@ -11,6 +11,34 @@ Documents, in reading order:
 2. [`modules/<name>.md`](modules/): the spec for one module: responsibility, contracts, master references, acceptance. This is your task brief.
 3. This file: how modules are built, verified and delivered.
 
+## Scope
+
+The migration target is one desktop application. Its process owns the UI, business logic and authoritative
+state; subprocesses it starts (media tools, a browser, isolated executors) are tools, not separately
+deployed components. Do not design, build or write migration docs or tasks for any other deployment form,
+and do not leave an interface for one: no server tier, background daemon, local API server, web or mobile
+client, separately shipped headless or CLI product, or hosted product backend.
+
+* **One local user.** There are no Openflow accounts, tenants, organizations, roles, quotas, billing,
+  hosted storage or management console. New code and formats define no tenant identity or Openflow
+  account fields.
+* **No external service is required except model providers.** Startup, project opening, editing and saving
+  work without network access. Model features use a model provider or local model the user selects.
+  Outbound features the user configures (MCP, A2A, external browser, web search), model downloads and
+  update checks may call external services; failure of any of these is contained to its feature and never
+  blocks the core paths.
+* **No hidden expansion.** When a requirement is not specified, choose the smallest design that satisfies
+  the module contract and these boundaries. Do not abstract over a second production backend, transport or
+  deployment form that does not exist. If a design seems to need a server, another deployment form, a
+  tenant or a required external service other than a model provider, it is out of scope: cut it or record
+  it as an open question, and do not add a hook for it.
+
+A change passes the scope check when all are true:
+
+1. Its code stays inside the desktop app or a subprocess the app supervises.
+2. It serves one local user and introduces no tenant identity.
+3. It does not require an external service for startup, project opening, editing or saving.
+
 ## Reference branch
 
 * `master` is the previous TypeScript/Vue version. It is the source of truth for **behavior and data formats**, and is **read-only**: never change it from this branch and never copy TS code into Rust crates.
@@ -20,10 +48,10 @@ Documents, in reading order:
 ## Hard constraints
 
 * No JavaScript runtime (Bun, Node, WebView) in the shipped app. No local HTTP listener. No Express-style routes: every former HTTP route becomes an in-process Rust call.
-* Multi-tenant features (accounts, gateway, billing, management UI) are out of scope. Do not port them and do not leave hooks for them.
 * Inbound MCP / A2A servers are not migrated. Outbound clients are.
 * Plugin UI is a **declarative description** rendered by the host with GPUI. Plugins do not draw UI themselves.
 * Existing user data must open in place and round-trip: keep unknown fields, node IDs, ports, group coordinates, relative asset paths, settings and conversation history. Details and acceptance in `MIGRATION_PLAN.md` §4.
+* Fields from out-of-scope features in old data are opaque: keep them only where the owning module's round-trip rules require it, and never act on, extend or surface them as product features.
 * Every disk write of user data goes through the `workspace` module (atomic overwrite, exclusive create, root and symlink checks). Other crates take and return bytes or values. The single exception is `logging`, which writes its own append-only log files and diagnostics bundles in the log directory it is given.
 * Never delete user data, online storage objects or database records without explicit, operation-specific confirmation.
 * Dependency choices follow `MIGRATION_PLAN.md` §3. To use a different crate, check stars, recent activity, license and platform support first, then update §3 in the same change.
@@ -62,6 +90,7 @@ Workspace members are `crates/*` and `library/*`. Crate names have no `openflow-
 ## One module, one agent
 
 * One agent owns one module. Change only your crate, your `modules/<name>.md`, and fixtures under your crate's `tests/`. Do not edit another module's code or doc; raise a contract change instead (below).
+* A module doc or task breakdown that fails the scope check is corrected before implementation.
 * Each module must build, test, lint and be reviewable on its own: `cargo build -p <name>`, `cargo test -p <name>`, `cargo clippy -p <name> --all-targets -- --deny warnings`.
 * Keep the module doc current; it and the code change together.
 
@@ -86,12 +115,13 @@ A module is delivered when all of the following hold, without needing any other 
 4. Its dependency edges match the rules above.
 5. Cancellation, failure and progress paths are covered, not just the success path.
 6. The module doc lists remaining open questions and known gaps honestly; skipped tests are explained.
+7. The scope check in this file passes.
 
 `app` and `ui` are delivered the same way; their integration tests use fakes first and real modules afterwards.
 
 ## Not migrated
 
-Do not port or reference: `apps/server/src/utils/multiTenant/`, `routes/multiTenant/`, `packages/multiTenant/`, `apps/web/src/pages/multiTenant/`, `apps/web/src/stores/multiTenant.ts`, and the Express HTTP shell (`apps/server/src/app.ts`, `core.ts`, `router.ts`, and the route wrappers in `routes/`; the business logic behind routes is listed in the module docs).
+Do not port or design for: the server, web and mobile deployment forms or the old web UI as a product surface, cloud community features, the online plugin marketplace, multi-tenant features (admin, gateway, billing) and code (`apps/server/src/utils/multiTenant/`, `routes/multiTenant/`, `packages/multiTenant/`, `apps/web/src/pages/multiTenant/`, `apps/web/src/stores/multiTenant.ts`), or the Express HTTP shell (`apps/server/src/app.ts`, `core.ts`, `router.ts`, and the route wrappers in `routes/`). The behavior and business logic behind server routes and web views are migrated only as desktop behavior, at the paths the module docs name.
 
 ## Doc hygiene
 

@@ -63,7 +63,8 @@ The `master` branch is the previous TypeScript/Vue version and the source of tru
 * Say when `master` has nothing relevant, so the reader knows the search was done.
 * If `master` contradicts this document, `master` wins on behavior; fix the document or record the discrepancy under open questions.
 * Read files with `git show master:<path>`. Never paste TypeScript into the doc or the crate; describe behavior in words and in tests.
-* Paths under "Not migrated" in `../AGENTS.md` are never listed as references.
+* Paths under "Not migrated" in `../AGENTS.md` are never ported. Route and view files there may be read
+  only for the behavior the module doc names.
 
 ## Cross-cutting requirements to design in
 
