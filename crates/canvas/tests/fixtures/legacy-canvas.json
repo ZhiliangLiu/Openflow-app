@@ -1,0 +1,139 @@
+{
+  "openflowCanvas": true,
+  "nodes": [
+    {
+      "id": "group:1",
+      "type": "canvasGroup",
+      "position": { "x": 10, "y": 20, "legacyZ": 1 },
+      "style": { "width": "420px", "height": "260px", "--groupColor": "#808080" },
+      "connectable": false,
+      "expandParent": false,
+      "data": { "label": "分组" },
+      "selected": false,
+      "dimensions": { "width": 420, "height": 260 },
+      "customGroupField": { "nested": [1, 2, 3] }
+    },
+    {
+      "id": "text.",
+      "type": "textNode",
+      "parentNode": "group:1",
+      "position": { "x": 34, "y": 60 },
+      "label": "旧顶层名称",
+      "data": {
+        "label": "文本节点",
+        "promptModel": [
+          [
+            { "type": "Text", "text": "生成 " },
+            { "type": "Custom", "html": "<span data-reference-id=\"%5B%22text.%22%2C%22out%22%5D\">引用</span>" }
+          ]
+        ],
+        "referenceOrder": {
+          "input": [
+            "plain-value",
+            "%5B%22text.%22%2C%22out%22%5D"
+          ]
+        },
+        "textPath": "assets/text./content.md",
+        "textSnapshot": "内嵌正文",
+        "mediaTask": { "id": "task-1", "state": "running" },
+        "nestedUnknown": { "a": { "b": [true, null, 1.5] } }
+      },
+      "style": { "width": "240px", "height": "120px" },
+      "computedPosition": { "x": 44, "y": 80 }
+    },
+    {
+      "id": "image-1",
+      "type": "remote-imageNode",
+      "parentNode": "group:1",
+      "position": { "x": 300, "y": 60 },
+      "data": {
+        "label": "图片",
+        "handles": [
+          { "id": "input", "type": "target", "dataType": "IMAGE" },
+          { "id": "image", "type": "source", "dataType": "IMAGE" }
+        ],
+        "outputs": {
+          "image": {
+            "dataType": "IMAGE",
+            "value": { "url": "assets/image-1/result.png", "mimeType": "image/png" }
+          }
+        }
+      }
+    },
+    {
+      "id": "video.",
+      "type": "remote-videoNode",
+      "position": { "x": 500, "y": 200 },
+      "data": {
+        "label": "视频",
+        "exportProgress": 0.5,
+        "mediaTask": { "id": "task-2" }
+      }
+    },
+    {
+      "id": "loose",
+      "type": "remote-textNode"
+    },
+    {
+      "id": "broken-data",
+      "type": "unknownNode",
+      "data": ["not", "an", "object"],
+      "position": { "x": "bad", "y": 2 }
+    }
+  ],
+  "edges": [
+    {
+      "id": "edge-1",
+      "source": "text.",
+      "target": "image-1",
+      "sourceHandle": "text",
+      "targetHandle": "input",
+      "type": "default",
+      "interactionWidth": 40,
+      "data": { "customEdge": true },
+      "selected": false,
+      "sourceX": 1,
+      "sourceY": 2,
+      "targetX": 3,
+      "targetY": 4
+    },
+    {
+      "source": "image-1",
+      "target": "video.",
+      "sourceHandle": "image",
+      "targetHandle": "input"
+    },
+    {
+      "id": "",
+      "source": "text.",
+      "target": "video.",
+      "sourceHandle": "text",
+      "targetHandle": "input"
+    },
+    {
+      "id": 7,
+      "source": "text.",
+      "target": "image-1",
+      "sourceHandle": "text",
+      "targetHandle": "input"
+    },
+    {
+      "id": "duplicate",
+      "source": "text.",
+      "target": "image-1",
+      "sourceHandle": "text",
+      "targetHandle": "input"
+    },
+    {
+      "id": "duplicate",
+      "source": "text.",
+      "target": "video.",
+      "sourceHandle": "text",
+      "targetHandle": "input"
+    }
+  ],
+  "viewport": { "x": 12.5, "y": -8, "zoom": 1.25, "legacyViewportField": "kept" },
+  "customRoot": {
+    "unknown": [null, false, { "deep": "value" }]
+  }
+}

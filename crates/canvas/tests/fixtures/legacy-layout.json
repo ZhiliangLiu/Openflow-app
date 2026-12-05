@@ -1,0 +1,36 @@
+{
+  "document": {
+    "openflowCanvas": true,
+    "nodes": [
+      { "id": "a", "type": "testNode", "position": { "x": 0, "y": 0 }, "data": { "label": "a" } },
+      { "id": "b", "type": "testNode", "position": { "x": 200, "y": 30 }, "data": { "label": "b" } },
+      { "id": "c", "type": "testNode", "position": { "x": 0, "y": 300 }, "data": { "label": "c" } },
+      {
+        "id": "group",
+        "type": "canvasGroup",
+        "position": { "x": 400, "y": 0 },
+        "style": { "width": "220px", "height": "160px" },
+        "data": { "label": "group" }
+      },
+      {
+        "id": "child",
+        "type": "testNode",
+        "parentNode": "group",
+        "position": { "x": 20, "y": 30 },
+        "data": { "label": "child" }
+      }
+    ],
+    "edges": [
+      { "id": "ab", "source": "a", "target": "b", "sourceHandle": "out", "targetHandle": "in" }
+    ],
+    "viewport": { "x": 0, "y": 0, "zoom": 1 }
+  },
+  "measured": [
+    { "id": "a", "width": 100, "height": 50 },
+    { "id": "b", "width": 120, "height": 60 },
+    { "id": "c", "width": 80, "height": 40 },
+    { "id": "group", "width": 220, "height": 160 },
+    { "id": "child", "width": 50, "height": 50 }
+  ],
+  "available": { "width": 1400, "height": 900 }
+}
