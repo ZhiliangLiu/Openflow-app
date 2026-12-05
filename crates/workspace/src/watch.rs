@@ -1,0 +1,217 @@
+use std::collections::VecDeque;
+use std::io;
+use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use notify::Event;
+use notify::EventKind;
+use notify::RecursiveMode;
+use notify::Watcher;
+use tokio::sync::mpsc;
+use tokio::sync::mpsc::Receiver;
+
+use crate::error::WorkspaceError;
+use crate::files::Workspace;
+use crate::path::WorkspacePath;
+use crate::platform::EntryIdentity;
+
+#[non_exhaustive]
+#[derive(Debug)]
+pub enum WorkspaceChange {
+    PathChanged(WorkspacePath),
+    RescanRequired,
+}
+
+pub struct WorkspaceWatcher {
+    _watcher: notify::RecommendedWatcher,
+    receiver: Receiver<Event>,
+    pending: VecDeque<WorkspaceChange>,
+    root: PathBuf,
+    identity: EntryIdentity,
+    rescan: Arc<AtomicBool>,
+    degraded: bool,
+    ended: bool,
+}
+
+impl WorkspaceWatcher {
+    pub async fn next(&mut self) -> Option<WorkspaceChange> {
+        loop {
+            if self.ended {
+                return None;
+            }
+            if !root_is_current(&self.root, self.identity) {
+                self.ended = true;
+                return None;
+            }
+            if let Some(change) = self.pending.pop_front() {
+                return Some(change);
+            }
+            if self.rescan.swap(false, Ordering::Acquire) {
+                self.pending.clear();
+                self.report_degraded();
+                return Some(WorkspaceChange::RescanRequired);
+            }
+            let event = tokio::select! {
+                event = self.receiver.recv() => event,
+                _ = tokio::time::sleep(Duration::from_millis(250)) => continue,
+            };
+            let Some(event) = event else {
+                self.ended = true;
+                return None;
+            };
+            match map_event(&self.root, event) {
+                Ok(changes) => self.pending.extend(changes),
+                Err(()) => {
+                    self.pending.clear();
+                    self.report_degraded();
+                    return Some(WorkspaceChange::RescanRequired);
+                }
+            }
+        }
+    }
+
+    fn report_degraded(&mut self) {
+        if self.degraded {
+            return;
+        }
+        self.degraded = true;
+        logging::warn!(
+            state = "degraded",
+            "error.code" = "workspace.io",
+            "workspace watcher needs rescan"
+        );
+    }
+}
+
+impl Workspace {
+    pub async fn watch(&self) -> Result<WorkspaceWatcher, WorkspaceError> {
+        let root_path = self.root().path().to_path_buf();
+        let identity = self.root().identity();
+        if !root_is_current(&root_path, identity) {
+            return Err(WorkspaceError::NotFound);
+        }
+        let rescan = Arc::new(AtomicBool::new(false));
+        let (sender, receiver) = mpsc::channel(256);
+        let callback_rescan = rescan.clone();
+        let watcher =
+            notify::recommended_watcher(move |result: notify::Result<Event>| match result {
+                Ok(event) => {
+                    if sender.try_send(event).is_err() {
+                        callback_rescan.store(true, Ordering::Release);
+                    }
+                }
+                Err(_) => callback_rescan.store(true, Ordering::Release),
+            })
+            .map_err(|error| {
+                WorkspaceError::io("watch project", Some(&root_path), io::Error::other(error))
+            })?;
+        let mut watcher = watcher;
+        watcher
+            .watch(&root_path, RecursiveMode::Recursive)
+            .map_err(|error| {
+                WorkspaceError::io("watch project", Some(&root_path), io::Error::other(error))
+            })?;
+        Ok(WorkspaceWatcher {
+            _watcher: watcher,
+            receiver,
+            pending: VecDeque::new(),
+            root: root_path,
+            identity,
+            rescan,
+            degraded: false,
+            ended: false,
+        })
+    }
+}
+
+fn root_is_current(path: &Path, identity: EntryIdentity) -> bool {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            metadata.is_dir() && EntryIdentity::from_std_metadata(&metadata) == identity
+        }
+        Err(_) => false,
+    }
+}
+
+fn map_event(root: &Path, event: Event) -> Result<Vec<WorkspaceChange>, ()> {
+    match event.kind {
+        EventKind::Access(_) => return Ok(Vec::new()),
+        EventKind::Any
+        | EventKind::Other
+        | EventKind::Create(_)
+        | EventKind::Modify(_)
+        | EventKind::Remove(_) => {}
+    }
+    let mut changes = Vec::new();
+    for path in event.paths {
+        let Ok(relative) = path.strip_prefix(root) else {
+            continue;
+        };
+        let Some(text) = relative.to_str() else {
+            return Err(());
+        };
+        if text.is_empty() {
+            continue;
+        }
+        let path = WorkspacePath::parse(text).map_err(|_| ())?;
+        changes.push(WorkspaceChange::PathChanged(path));
+    }
+    Ok(changes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::WorkspaceRoot;
+
+    #[tokio::test]
+    async fn outside_write_and_rename_are_hints() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let root = WorkspaceRoot::open_blocking(directory.path()).expect("root");
+        let workspace = Workspace::new(root);
+        let mut watcher = workspace.watch().await.expect("watcher");
+        std::fs::write(directory.path().join("hint.txt"), b"value").expect("write");
+        let change = tokio::time::timeout(Duration::from_secs(5), watcher.next())
+            .await
+            .expect("event")
+            .expect("change");
+        assert!(
+            matches!(change, WorkspaceChange::PathChanged(_)),
+            "{change:?}"
+        );
+        std::fs::rename(
+            directory.path().join("hint.txt"),
+            directory.path().join("moved.txt"),
+        )
+        .expect("rename");
+        let change = tokio::time::timeout(Duration::from_secs(5), watcher.next())
+            .await
+            .expect("event")
+            .expect("change");
+        assert!(
+            matches!(change, WorkspaceChange::PathChanged(_)),
+            "{change:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn replaced_root_closes_watcher() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let root = WorkspaceRoot::open_blocking(directory.path()).expect("root");
+        let workspace = Workspace::new(root);
+        let mut watcher = workspace.watch().await.expect("watcher");
+        let moved = directory.path().with_extension("moved");
+        std::fs::rename(directory.path(), &moved).expect("move root");
+        std::fs::create_dir(directory.path()).expect("replacement root");
+        let change = tokio::time::timeout(Duration::from_secs(5), watcher.next())
+            .await
+            .expect("watcher ended");
+        assert!(change.is_none());
+        std::fs::remove_dir(directory.path()).expect("remove replacement");
+        std::fs::rename(&moved, directory.path()).expect("restore");
+    }
+}

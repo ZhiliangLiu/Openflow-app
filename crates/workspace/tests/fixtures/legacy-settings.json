@@ -1,0 +1,60 @@
+{
+  "settings": {
+    "ui": {
+      "theme": "dark",
+      "language": "system"
+    },
+    "stores": {
+      "openflow.projectList": {
+        "project": {
+          "directory": "/Users/example/Projects/One",
+          "name": "One",
+          "lastOpenedAt": 1700000000000,
+          "extra": {
+            "keep": true
+          }
+        },
+        "projectList": [
+          {
+            "directory": "/Users/example/Projects/One",
+            "name": "One",
+            "lastOpenedAt": 1700000000000,
+            "extra": {
+              "keep": true
+            }
+          },
+          {
+            "directory": "/Users/example/Projects/Two",
+            "name": "Two",
+            "lastOpenedAt": 1690000000000
+          }
+        ],
+        "sceneList": [
+          {
+            "directory": "/Users/example/Scenes/Scene",
+            "name": "Scene",
+            "lastOpenedAt": 1680000000000
+          }
+        ],
+        "unknownRegistryField": {
+          "nested": [
+            1,
+            2
+          ]
+        }
+      },
+      "other.store": {
+        "keep": "me"
+      }
+    }
+  },
+  "pluginInstalledAt": {
+    "plugin": 1
+  },
+  "unknownRoot": {
+    "nested": [
+      true,
+      false
+    ]
+  }
+}

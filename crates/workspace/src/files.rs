@@ -1,0 +1,886 @@
+use std::io;
+use std::io::Read;
+use std::io::Seek;
+use std::io::SeekFrom;
+use std::ops::Range;
+use std::sync::Arc;
+use std::time::Instant;
+use std::time::SystemTime;
+
+use sha2::Digest;
+use sha2::Sha256;
+use types::CancellationToken;
+
+use crate::access::Coordinator;
+use crate::access::ReadPermit;
+use crate::access::WritePermit;
+use crate::access::coordinator_for;
+use crate::error::WorkspaceError;
+use crate::path::WorkspacePath;
+use crate::platform::DirectoryHandle;
+use crate::platform::EntryIdentity;
+use crate::platform::EntryInfo;
+use crate::platform::EntryKind;
+use crate::platform::WorkspaceEntryKey;
+use crate::platform::WorkspaceRoot;
+
+const READ_CHUNK: usize = 64 * 1024;
+
+#[derive(Clone, Debug, Eq, PartialEq, Hash)]
+pub struct FileRevision(String);
+
+impl FileRevision {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub(crate) fn from_bytes(bytes: &[u8]) -> Self {
+        Self::from_digest(Sha256::digest(bytes))
+    }
+
+    pub(crate) fn from_digest(digest: impl AsRef<[u8]>) -> Self {
+        let mut text = String::with_capacity(64);
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        for byte in digest.as_ref() {
+            text.push(HEX[(byte >> 4) as usize] as char);
+            text.push(HEX[(byte & 0x0f) as usize] as char);
+        }
+        Self(text)
+    }
+}
+
+impl std::fmt::Display for FileRevision {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.0)
+    }
+}
+
+pub struct FileContent {
+    entry_key: WorkspaceEntryKey,
+    bytes: Vec<u8>,
+    revision: FileRevision,
+}
+
+impl FileContent {
+    pub fn entry_key(&self) -> &WorkspaceEntryKey {
+        &self.entry_key
+    }
+
+    pub fn into_parts(self) -> (Vec<u8>, FileRevision) {
+        (self.bytes, self.revision)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+#[non_exhaustive]
+pub enum EntryType {
+    File,
+    Directory,
+}
+
+#[derive(Clone, Debug)]
+pub struct FileInfo {
+    path: WorkspacePath,
+    entry_type: EntryType,
+    size: u64,
+    modified: SystemTime,
+}
+
+impl FileInfo {
+    pub fn path(&self) -> &WorkspacePath {
+        &self.path
+    }
+
+    pub fn entry_type(&self) -> EntryType {
+        self.entry_type
+    }
+
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    pub fn modified(&self) -> SystemTime {
+        self.modified
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DirectoryEntry {
+    path: WorkspacePath,
+    entry_type: EntryType,
+}
+
+impl DirectoryEntry {
+    pub fn path(&self) -> &WorkspacePath {
+        &self.path
+    }
+
+    pub fn entry_type(&self) -> EntryType {
+        self.entry_type
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum WriteMode {
+    Overwrite { expected: Option<FileRevision> },
+    CreateNew,
+}
+
+#[derive(Clone)]
+pub struct Workspace {
+    root: WorkspaceRoot,
+    coordinator: Arc<Coordinator>,
+}
+
+struct PreparedRead {
+    parent: DirectoryHandle,
+    leaf: String,
+    key: WorkspaceEntryKey,
+    path: WorkspacePath,
+}
+
+struct PreparedWrite {
+    parent: DirectoryHandle,
+    leaf: String,
+    key: WorkspaceEntryKey,
+    path: WorkspacePath,
+}
+
+impl Workspace {
+    pub fn new(root: WorkspaceRoot) -> Self {
+        let coordinator = coordinator_for(root.identity());
+        Self { root, coordinator }
+    }
+
+    pub(crate) fn root(&self) -> &WorkspaceRoot {
+        &self.root
+    }
+
+    pub(crate) fn coordinator(&self) -> &Arc<Coordinator> {
+        &self.coordinator
+    }
+
+    pub async fn read(
+        &self,
+        path: &WorkspacePath,
+        cancel: &CancellationToken,
+    ) -> Result<FileContent, WorkspaceError> {
+        if path.as_str().is_empty() {
+            return Err(WorkspaceError::UnsupportedEntry);
+        }
+        if cancel.is_cancelled() {
+            return Err(WorkspaceError::Cancelled);
+        }
+        let workspace = self.clone();
+        let requested = path.clone();
+        let prepared = blocking("prepare file read", move || {
+            workspace.prepare_read(&requested)
+        })
+        .await?;
+        let permit = self
+            .coordinator
+            .acquire_read(prepared.key.clone(), prepared.path.clone(), cancel)
+            .await?;
+        let cancel = cancel.clone();
+        blocking("read file", move || {
+            Self::read_prepared(prepared, permit, cancel)
+        })
+        .await
+    }
+
+    pub async fn read_range(
+        &self,
+        path: &WorkspacePath,
+        range: Range<u64>,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<u8>, WorkspaceError> {
+        if range.start > range.end {
+            return Err(WorkspaceError::InvalidRange);
+        }
+        if path.as_str().is_empty() {
+            return Err(WorkspaceError::UnsupportedEntry);
+        }
+        if cancel.is_cancelled() {
+            return Err(WorkspaceError::Cancelled);
+        }
+        if range.start == range.end {
+            return Ok(Vec::new());
+        }
+        let workspace = self.clone();
+        let requested = path.clone();
+        let prepared = blocking("prepare file read", move || {
+            workspace.prepare_read(&requested)
+        })
+        .await?;
+        let permit = self
+            .coordinator
+            .acquire_read(prepared.key.clone(), prepared.path.clone(), cancel)
+            .await?;
+        let cancel = cancel.clone();
+        blocking("read file range", move || {
+            Self::read_range_prepared(prepared, range, permit, cancel)
+        })
+        .await
+    }
+
+    pub async fn list(&self, path: &WorkspacePath) -> Result<Vec<DirectoryEntry>, WorkspaceError> {
+        let workspace = self.clone();
+        let requested = path.clone();
+        blocking("list directory", move || {
+            let directory = workspace.resolve_directory(&requested)?;
+            let mut entries = Vec::new();
+            for entry in directory.entries()? {
+                let entry =
+                    entry.map_err(|error| WorkspaceError::io("list directory", None, error))?;
+                let file_type = entry
+                    .file_type()
+                    .map_err(|error| WorkspaceError::io("read entry type", None, error))?;
+                if file_type.is_symlink() {
+                    continue;
+                }
+                let entry_type = if file_type.is_file() {
+                    EntryType::File
+                } else if file_type.is_dir() {
+                    EntryType::Directory
+                } else {
+                    continue;
+                };
+                let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                let Ok(entry_path) = requested.join(&name) else {
+                    continue;
+                };
+                entries.push(DirectoryEntry {
+                    path: entry_path,
+                    entry_type,
+                });
+            }
+            entries.sort_by(|left, right| left.path.as_str().cmp(right.path.as_str()));
+            Ok(entries)
+        })
+        .await
+    }
+
+    pub async fn stat(&self, path: &WorkspacePath) -> Result<Option<FileInfo>, WorkspaceError> {
+        let workspace = self.clone();
+        let requested = path.clone();
+        blocking("read metadata", move || {
+            if requested.as_str().is_empty() {
+                let info = workspace.root.handle().self_info()?;
+                return Ok(Some(file_info(requested, info)));
+            }
+            let (parent, leaf, _) = workspace.resolve_parent(&requested)?;
+            let Some(info) = parent.inspect(&leaf)? else {
+                return Ok(None);
+            };
+            Ok(Some(file_info(requested, info)))
+        })
+        .await
+    }
+
+    pub async fn write(
+        &self,
+        path: &WorkspacePath,
+        bytes: &[u8],
+        mode: WriteMode,
+    ) -> Result<FileRevision, WorkspaceError> {
+        self.write_with_options(path, bytes, mode, None, None).await
+    }
+
+    pub(crate) async fn write_with_options(
+        &self,
+        path: &WorkspacePath,
+        bytes: &[u8],
+        mode: WriteMode,
+        permissions: Option<u32>,
+        cancel: Option<CancellationToken>,
+    ) -> Result<FileRevision, WorkspaceError> {
+        if path.as_str().is_empty() {
+            return Err(WorkspaceError::Protected);
+        }
+        let cancel = cancel.unwrap_or_default();
+        if cancel.is_cancelled() {
+            return Err(WorkspaceError::Cancelled);
+        }
+        let workspace = self.clone();
+        let requested = path.clone();
+        let prepare_mode = mode.clone();
+        let prepared = blocking("prepare file write", move || {
+            workspace.prepare_write(&requested, &prepare_mode)
+        })
+        .await?;
+        let permit = self
+            .coordinator
+            .acquire_write(prepared.key.clone(), prepared.path.clone(), &cancel)
+            .await?;
+        let bytes = bytes.to_vec();
+        blocking("write file", move || {
+            Self::write_prepared(prepared, bytes, mode, permissions, permit, cancel)
+        })
+        .await
+    }
+
+    fn prepare_read(&self, path: &WorkspacePath) -> Result<PreparedRead, WorkspaceError> {
+        let (parent, leaf, parent_path) = self.resolve_parent(path)?;
+        let probe = parent.open_regular_file(&leaf)?;
+        let name = parent.actual_name(&leaf, &probe)?;
+        drop(probe);
+        let key = WorkspaceEntryKey::new(parent.identity(), name.clone());
+        let canonical = parent_path.join(&name).unwrap_or_else(|_| path.clone());
+        Ok(PreparedRead {
+            parent,
+            leaf,
+            key,
+            path: canonical,
+        })
+    }
+
+    fn prepare_write(
+        &self,
+        path: &WorkspacePath,
+        mode: &WriteMode,
+    ) -> Result<PreparedWrite, WorkspaceError> {
+        let (parent, leaf, parent_path) = match self.resolve_parent(path) {
+            Ok(resolved) => resolved,
+            Err(WorkspaceError::NotFound)
+                if matches!(mode, WriteMode::Overwrite { expected: Some(_) }) =>
+            {
+                return Err(WorkspaceError::Conflict);
+            }
+            Err(error) => return Err(error),
+        };
+        let existing = parent.inspect(&leaf)?;
+        if matches!(mode, WriteMode::CreateNew) && existing.is_some() {
+            return Err(WorkspaceError::AlreadyExists);
+        }
+        let (key, canonical, target_name) = match existing {
+            Some(info) if info.kind == EntryKind::File => {
+                let file = parent.open_regular_file_for_write(&leaf)?;
+                let name = parent.actual_name(&leaf, &file)?;
+                let key = WorkspaceEntryKey::new(parent.identity(), name.clone());
+                let canonical = parent_path.join(&name).unwrap_or_else(|_| path.clone());
+                (key, canonical, name)
+            }
+            Some(_) => return Err(WorkspaceError::UnsupportedEntry),
+            None => (
+                WorkspaceEntryKey::new(parent.identity(), leaf.clone()),
+                path.clone(),
+                leaf.clone(),
+            ),
+        };
+        Ok(PreparedWrite {
+            parent,
+            leaf: target_name,
+            key,
+            path: canonical,
+        })
+    }
+
+    fn read_prepared(
+        prepared: PreparedRead,
+        permit: ReadPermit,
+        cancel: CancellationToken,
+    ) -> Result<FileContent, WorkspaceError> {
+        let _permit = permit;
+        let mut file = prepared.parent.open_regular_file(&prepared.leaf)?;
+        let mut bytes = Vec::new();
+        let mut hasher = Sha256::new();
+        let mut buffer = [0_u8; READ_CHUNK];
+        loop {
+            if cancel.is_cancelled() {
+                return Err(WorkspaceError::Cancelled);
+            }
+            let read = file
+                .read(&mut buffer)
+                .map_err(|error| WorkspaceError::io("read file", None, error))?;
+            if read == 0 {
+                break;
+            }
+            bytes.extend_from_slice(&buffer[..read]);
+            hasher.update(&buffer[..read]);
+        }
+        Ok(FileContent {
+            entry_key: prepared.key,
+            bytes,
+            revision: FileRevision::from_digest(hasher.finalize()),
+        })
+    }
+
+    fn read_range_prepared(
+        prepared: PreparedRead,
+        range: Range<u64>,
+        permit: ReadPermit,
+        cancel: CancellationToken,
+    ) -> Result<Vec<u8>, WorkspaceError> {
+        let _permit = permit;
+        let mut file = prepared.parent.open_regular_file(&prepared.leaf)?;
+        file.seek(SeekFrom::Start(range.start))
+            .map_err(|error| WorkspaceError::io("seek file", None, error))?;
+        let mut remaining = range.end - range.start;
+        let capacity = usize::try_from(remaining.min(READ_CHUNK as u64)).unwrap_or(READ_CHUNK);
+        let mut bytes = Vec::with_capacity(capacity);
+        let mut buffer = [0_u8; READ_CHUNK];
+        while remaining > 0 {
+            if cancel.is_cancelled() {
+                return Err(WorkspaceError::Cancelled);
+            }
+            let want = usize::try_from(remaining.min(buffer.len() as u64)).unwrap_or(buffer.len());
+            let read = file
+                .read(&mut buffer[..want])
+                .map_err(|error| WorkspaceError::io("read file range", None, error))?;
+            if read == 0 {
+                break;
+            }
+            bytes.extend_from_slice(&buffer[..read]);
+            remaining -= read as u64;
+        }
+        Ok(bytes)
+    }
+
+    fn write_prepared(
+        prepared: PreparedWrite,
+        bytes: Vec<u8>,
+        mode: WriteMode,
+        permissions: Option<u32>,
+        permit: WritePermit,
+        cancel: CancellationToken,
+    ) -> Result<FileRevision, WorkspaceError> {
+        let _permit = permit;
+        if cancel.is_cancelled() {
+            return Err(WorkspaceError::Cancelled);
+        }
+        let started = Instant::now();
+        let revision = FileRevision::from_bytes(&bytes);
+        let temp = format!(".openflow-{}.tmp", uuid::Uuid::new_v4());
+        let parent = &prepared.parent;
+
+        let mut file = parent.create_temp_file(&temp, permissions.unwrap_or(0o644))?;
+        let temp_identity = file
+            .metadata()
+            .map(|metadata| EntryIdentity::from_std_metadata(&metadata))
+            .map_err(|error| WorkspaceError::io("read temporary file metadata", None, error))?;
+        let written = (|| {
+            #[cfg(test)]
+            if prepared.leaf == failpoints::LEAF && failpoints::take(&failpoints::TEMP_WRITE) {
+                return Err(WorkspaceError::io(
+                    "write temporary file",
+                    None,
+                    io::Error::other("injected"),
+                ));
+            }
+            std::io::Write::write_all(&mut file, &bytes)
+                .map_err(|error| WorkspaceError::io("write temporary file", None, error))?;
+            #[cfg(test)]
+            if prepared.leaf == failpoints::LEAF && failpoints::take(&failpoints::TEMP_SYNC) {
+                return Err(WorkspaceError::io(
+                    "sync temporary file",
+                    None,
+                    io::Error::other("injected"),
+                ));
+            }
+            file.sync_all()
+                .map_err(|error| WorkspaceError::io("sync temporary file", None, error))
+        })();
+        if let Err(error) = written {
+            drop(file);
+            cleanup_temp(parent, &temp, temp_identity);
+            return Err(error);
+        }
+        drop(file);
+
+        #[cfg(test)]
+        if prepared.leaf == failpoints::LEAF && failpoints::take(&failpoints::PUBLISH) {
+            cleanup_temp(parent, &temp, temp_identity);
+            return Err(WorkspaceError::io(
+                "publish file",
+                None,
+                io::Error::other("injected"),
+            ));
+        }
+
+        let publish = match mode {
+            WriteMode::CreateNew => parent.rename(&temp, parent, &prepared.leaf, false),
+            WriteMode::Overwrite {
+                expected: Some(expected),
+            } => {
+                let current = match parent.open_regular_file(&prepared.leaf) {
+                    Ok(file) => file,
+                    Err(WorkspaceError::NotFound) => {
+                        cleanup_temp(parent, &temp, temp_identity);
+                        return Err(WorkspaceError::Conflict);
+                    }
+                    Err(error) => {
+                        cleanup_temp(parent, &temp, temp_identity);
+                        return Err(error);
+                    }
+                };
+                match hash_file(current) {
+                    Ok(revision) if revision == expected => {
+                        parent.rename(&temp, parent, &prepared.leaf, true)
+                    }
+                    Ok(_) => {
+                        cleanup_temp(parent, &temp, temp_identity);
+                        return Err(WorkspaceError::Conflict);
+                    }
+                    Err(error) => {
+                        cleanup_temp(parent, &temp, temp_identity);
+                        return Err(error);
+                    }
+                }
+            }
+            WriteMode::Overwrite { expected: None } => {
+                parent.rename(&temp, parent, &prepared.leaf, true)
+            }
+        };
+
+        if let Err(error) = publish {
+            cleanup_temp(parent, &temp, temp_identity);
+            return Err(error);
+        }
+        #[cfg(test)]
+        let injected_sync =
+            prepared.leaf == failpoints::LEAF && failpoints::take(&failpoints::DIR_SYNC);
+        #[cfg(not(test))]
+        let injected_sync = false;
+        if injected_sync || parent.sync().is_err() {
+            logging::warn!(
+                state = "degraded",
+                "error.code" = "workspace.io",
+                "file publish sync failed"
+            );
+        }
+        let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        logging::debug!(
+            state = "success",
+            bytes = bytes.len(),
+            duration_ms,
+            "file published"
+        );
+        Ok(revision)
+    }
+
+    pub(crate) fn resolve_parent(
+        &self,
+        path: &WorkspacePath,
+    ) -> Result<(DirectoryHandle, String, WorkspacePath), WorkspaceError> {
+        let leaf = path.leaf().ok_or(WorkspaceError::Protected)?.to_owned();
+        let parent_path = path.parent().ok_or(WorkspaceError::Protected)?;
+        let mut handle = self.root.handle().try_clone()?;
+        for segment in parent_path.segments() {
+            handle = handle.open_dir(segment)?;
+        }
+        Ok((handle, leaf, parent_path))
+    }
+
+    pub(crate) fn resolve_directory(
+        &self,
+        path: &WorkspacePath,
+    ) -> Result<DirectoryHandle, WorkspaceError> {
+        if path.as_str().is_empty() {
+            return self.root.handle().try_clone();
+        }
+        let (parent, leaf, _) = self.resolve_parent(path)?;
+        parent.open_dir(&leaf)
+    }
+}
+
+pub(crate) fn file_info(path: WorkspacePath, info: EntryInfo) -> FileInfo {
+    FileInfo {
+        path,
+        entry_type: match info.kind {
+            EntryKind::File => EntryType::File,
+            EntryKind::Directory => EntryType::Directory,
+        },
+        size: info.len,
+        modified: info.modified,
+    }
+}
+
+fn hash_file(mut file: std::fs::File) -> Result<FileRevision, WorkspaceError> {
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; READ_CHUNK];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .map_err(|error| WorkspaceError::io("read file", None, error))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(FileRevision::from_digest(hasher.finalize()))
+}
+
+fn cleanup_temp(parent: &DirectoryHandle, temp: &str, identity: EntryIdentity) {
+    let matches = matches!(
+        parent.inspect(temp),
+        Ok(Some(info)) if info.identity == identity
+    );
+    if !matches {
+        return;
+    }
+    if parent.remove_file(temp).is_err() {
+        logging::warn!(
+            state = "degraded",
+            "error.code" = "workspace.io",
+            "temporary file cleanup failed"
+        );
+    }
+}
+
+pub(crate) async fn blocking<T: Send + 'static>(
+    operation: &'static str,
+    work: impl FnOnce() -> Result<T, WorkspaceError> + Send + 'static,
+) -> Result<T, WorkspaceError> {
+    let span = logging::Span::current();
+    match tokio::task::spawn_blocking(move || span.in_scope(work)).await {
+        Ok(result) => result,
+        Err(error) => Err(WorkspaceError::io(operation, None, io::Error::other(error))),
+    }
+}
+
+#[cfg(test)]
+mod failpoints {
+    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::Ordering;
+
+    pub(crate) const LEAF: &str = "failpoint-target";
+    pub(crate) static TEMP_WRITE: AtomicBool = AtomicBool::new(false);
+    pub(crate) static TEMP_SYNC: AtomicBool = AtomicBool::new(false);
+    pub(crate) static PUBLISH: AtomicBool = AtomicBool::new(false);
+    pub(crate) static DIR_SYNC: AtomicBool = AtomicBool::new(false);
+
+    pub(crate) fn take(flag: &AtomicBool) -> bool {
+        flag.swap(false, Ordering::SeqCst)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::WorkspaceRoot;
+
+    fn temporary_root() -> (tempfile::TempDir, WorkspaceRoot) {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let root = WorkspaceRoot::open_blocking(directory.path()).expect("root");
+        (directory, root)
+    }
+
+    #[tokio::test]
+    async fn publish_failures_preserve_existing_content() {
+        let (directory, root) = temporary_root();
+        std::fs::write(directory.path().join(failpoints::LEAF), b"old").expect("write");
+        let workspace = Workspace::new(root);
+        let path = WorkspacePath::parse(failpoints::LEAF).expect("path");
+        for flag in [
+            &failpoints::TEMP_WRITE,
+            &failpoints::TEMP_SYNC,
+            &failpoints::PUBLISH,
+        ] {
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            let result = workspace
+                .write(
+                    &path,
+                    b"new",
+                    WriteMode::Overwrite {
+                        expected: Some(FileRevision::from_bytes(b"old")),
+                    },
+                )
+                .await;
+            assert!(result.is_err());
+            assert_eq!(
+                std::fs::read(directory.path().join(failpoints::LEAF)).expect("read"),
+                b"old"
+            );
+            let leftovers = std::fs::read_dir(directory.path())
+                .expect("list")
+                .filter_map(Result::ok)
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .filter(|name| name.starts_with(".openflow-"))
+                .collect::<Vec<_>>();
+            assert!(leftovers.is_empty(), "{leftovers:?}");
+        }
+        failpoints::DIR_SYNC.store(true, std::sync::atomic::Ordering::SeqCst);
+        workspace
+            .write(
+                &path,
+                b"new",
+                WriteMode::Overwrite {
+                    expected: Some(FileRevision::from_bytes(b"old")),
+                },
+            )
+            .await
+            .expect("committed despite sync failure");
+        assert_eq!(
+            std::fs::read(directory.path().join(failpoints::LEAF)).expect("read"),
+            b"new"
+        );
+    }
+
+    #[test]
+    fn workspace_is_send_and_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<Workspace>();
+        assert_send_sync::<WorkspaceRoot>();
+        assert_send_sync::<WorkspaceEntryKey>();
+        assert_send_sync::<crate::archive::StagedProject>();
+    }
+
+    #[tokio::test]
+    async fn snapshot_uses_master_sha256() {
+        let (directory, root) = temporary_root();
+        std::fs::write(directory.path().join("hello.txt"), b"hello").expect("write");
+        let workspace = Workspace::new(root);
+        let path = WorkspacePath::parse("hello.txt").expect("path");
+        let content = workspace
+            .read(&path, &CancellationToken::new())
+            .await
+            .expect("read");
+        let (bytes, revision) = content.into_parts();
+        assert_eq!(bytes, b"hello");
+        assert_eq!(
+            revision.as_str(),
+            "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        );
+    }
+
+    #[tokio::test]
+    async fn range_stops_at_eof() {
+        let (directory, root) = temporary_root();
+        std::fs::write(directory.path().join("data"), b"abcdef").expect("write");
+        let workspace = Workspace::new(root);
+        let path = WorkspacePath::parse("data").expect("path");
+        let cancel = CancellationToken::new();
+        assert_eq!(
+            workspace
+                .read_range(&path, 2..4, &cancel)
+                .await
+                .expect("range"),
+            b"cd"
+        );
+        assert_eq!(
+            workspace
+                .read_range(&path, 4..100, &cancel)
+                .await
+                .expect("range"),
+            b"ef"
+        );
+        let reversed = std::ops::Range { start: 8, end: 2 };
+        assert!(
+            workspace
+                .read_range(&path, reversed, &cancel)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            workspace
+                .read_range(&path, 8..8, &cancel)
+                .await
+                .expect("empty"),
+            b""
+        );
+        assert_eq!(
+            workspace
+                .read_range(&path, 100..200, &cancel)
+                .await
+                .expect("eof"),
+            b""
+        );
+    }
+
+    #[tokio::test]
+    async fn alias_key_survives_overwrite() {
+        let (directory, root) = temporary_root();
+        std::fs::write(directory.path().join("Hello.txt"), b"one").expect("write");
+        let workspace = Workspace::new(root);
+        let cancel = CancellationToken::new();
+        let alias = WorkspacePath::parse("hello.txt").expect("path");
+        let content = workspace.read(&alias, &cancel).await.expect("read");
+        let expected = content.entry_key().clone();
+        let revision = FileRevision::from_bytes(b"one");
+        workspace
+            .write(
+                &alias,
+                b"two",
+                WriteMode::Overwrite {
+                    expected: Some(revision),
+                },
+            )
+            .await
+            .expect("write");
+        let content = workspace.read(&alias, &cancel).await.expect("read");
+        assert_eq!(content.entry_key(), &expected);
+    }
+
+    #[tokio::test]
+    async fn external_edit_or_move_conflicts() {
+        let (directory, root) = temporary_root();
+        std::fs::write(directory.path().join("data"), b"one").expect("write");
+        let workspace = Workspace::new(root);
+        let path = WorkspacePath::parse("data").expect("path");
+        let content = workspace
+            .read(&path, &CancellationToken::new())
+            .await
+            .expect("read");
+        let revision = content.into_parts().1;
+        std::fs::write(directory.path().join("data"), b"two").expect("external");
+        let result = workspace
+            .write(
+                &path,
+                b"three",
+                WriteMode::Overwrite {
+                    expected: Some(revision),
+                },
+            )
+            .await;
+        assert!(matches!(result, Err(WorkspaceError::Conflict)));
+        std::fs::remove_file(directory.path().join("data")).expect("remove");
+        let result = workspace.write(&path, b"three", WriteMode::CreateNew).await;
+        assert!(result.is_ok());
+    }
+
+    #[tokio::test]
+    async fn exclusive_publish_has_one_winner() {
+        let (directory, root) = temporary_root();
+        let workspace = Workspace::new(root);
+        let path = WorkspacePath::parse("winner").expect("path");
+        let mut tasks = Vec::new();
+        for _ in 0..8 {
+            let workspace = workspace.clone();
+            let path = path.clone();
+            tasks.push(tokio::spawn(async move {
+                workspace.write(&path, b"value", WriteMode::CreateNew).await
+            }));
+        }
+        let mut winners = 0;
+        for task in tasks {
+            if task.await.expect("task").is_ok() {
+                winners += 1;
+            }
+        }
+        assert_eq!(winners, 1);
+        assert_eq!(
+            std::fs::read(directory.path().join("winner")).expect("read"),
+            b"value"
+        );
+    }
+
+    #[tokio::test]
+    async fn listing_skips_unrepresentable_entries() {
+        let (directory, root) = temporary_root();
+        std::fs::write(directory.path().join("ok.txt"), b"ok").expect("write");
+        std::os::unix::fs::symlink("ok.txt", directory.path().join("link")).expect("link");
+        let workspace = Workspace::new(root);
+        let entries = workspace
+            .list(&WorkspacePath::parse("").expect("root"))
+            .await
+            .expect("list");
+        let names = entries
+            .iter()
+            .map(|entry| entry.path().as_str().to_owned())
+            .collect::<Vec<_>>();
+        assert_eq!(names, vec!["ok.txt".to_owned()]);
+    }
+}
