@@ -38,6 +38,19 @@ struct Waiter {
     granted: AtomicBool,
 }
 
+struct PendingWaiter<'a> {
+    coordinator: &'a Coordinator,
+    waiter: Option<Arc<Waiter>>,
+}
+
+impl Drop for PendingWaiter<'_> {
+    fn drop(&mut self) {
+        if let Some(waiter) = &self.waiter {
+            self.coordinator.cancel_waiter(waiter);
+        }
+    }
+}
+
 struct State {
     entries: HashMap<WorkspaceEntryKey, EntryState>,
     active_paths: HashMap<WorkspaceEntryKey, WorkspacePath>,
@@ -139,27 +152,23 @@ impl Coordinator {
                 notify: Notify::new(),
                 granted: AtomicBool::new(false),
             });
-            state
-                .entries
-                .entry(key)
-                .or_default()
-                .waiters
-                .push_back(waiter.clone());
+            entry.waiters.push_back(waiter.clone());
             waiter
         };
 
+        let mut pending = PendingWaiter {
+            coordinator: self,
+            waiter: Some(waiter.clone()),
+        };
         let notified = waiter.notify.notified();
         tokio::select! {
             _ = notified => {}
-            _ = cancel.cancelled() => {
-                self.cancel_waiter(&waiter);
-                return Err(WorkspaceError::Cancelled);
-            }
+            _ = cancel.cancelled() => return Err(WorkspaceError::Cancelled),
         }
         if waiter.granted.load(Ordering::Acquire) {
+            pending.waiter = None;
             return Ok(());
         }
-        self.cancel_waiter(&waiter);
         Err(WorkspaceError::Cancelled)
     }
 
@@ -177,27 +186,32 @@ impl Coordinator {
                 .position(|candidate| std::ptr::eq(candidate.as_ref(), waiter))
         {
             entry.waiters.remove(position);
+            if entry.waiters.is_empty() && entry.readers == 0 && !entry.writer {
+                state.entries.remove(&waiter.key);
+            }
         }
         dispatch(&mut state, &waiter.key);
     }
 
     pub(crate) fn try_acquire_structural(
         self: &Arc<Self>,
-        path: WorkspacePath,
+        mut paths: Vec<WorkspacePath>,
     ) -> Result<StructuralPermit, WorkspaceError> {
+        paths.sort_unstable();
+        paths.dedup();
         let mut state = self.lock();
         if state
             .active_paths
             .values()
-            .any(|active| active.overlaps(&path))
-            || state.structural.iter().any(|active| active.overlaps(&path))
+            .chain(&state.structural)
+            .any(|active| paths.iter().any(|path| active.overlaps(path)))
         {
             return Err(WorkspaceError::Busy);
         }
-        state.structural.push(path.clone());
+        state.structural.extend(paths.iter().cloned());
         Ok(StructuralPermit {
             coordinator: self.clone(),
-            path,
+            paths,
         })
     }
 }
@@ -313,15 +327,13 @@ impl Drop for WritePermit {
 
 pub(crate) struct StructuralPermit {
     coordinator: Arc<Coordinator>,
-    path: WorkspacePath,
+    paths: Vec<WorkspacePath>,
 }
 
 impl Drop for StructuralPermit {
     fn drop(&mut self) {
         let mut state = self.coordinator.lock();
-        if let Some(position) = state.structural.iter().position(|path| path == &self.path) {
-            state.structural.remove(position);
-        }
+        state.structural.retain(|path| !self.paths.contains(path));
         let keys = state.entries.keys().cloned().collect::<Vec<_>>();
         for key in keys {
             dispatch(&mut state, &key);
@@ -332,6 +344,10 @@ impl Drop for StructuralPermit {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::future::Future;
+    use std::task::Context;
+    use std::task::Poll;
+    use std::task::Waker;
     use std::time::Duration;
 
     fn key(name: &str) -> WorkspaceEntryKey {
@@ -419,6 +435,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn dropping_queued_or_granted_waiters_releases_access() {
+        let coordinator = coordinator_for(EntryIdentity {
+            device: 13,
+            inode: 23,
+        });
+        let cancel = CancellationToken::new();
+        let mut context = Context::from_waker(Waker::noop());
+        for grant_before_drop in [false, true] {
+            let reader = coordinator
+                .acquire_read(key("a"), path("a"), &cancel)
+                .await
+                .expect("reader");
+            let mut waiting = Box::pin(coordinator.acquire_write(key("a"), path("a"), &cancel));
+            assert!(matches!(waiting.as_mut().poll(&mut context), Poll::Pending));
+            if grant_before_drop {
+                drop(reader);
+                drop(waiting);
+            } else {
+                drop(waiting);
+                drop(reader);
+            }
+            tokio::time::timeout(
+                Duration::from_secs(1),
+                coordinator.acquire_write(key("a"), path("a"), &cancel),
+            )
+            .await
+            .expect("waiter released")
+            .expect("writer");
+        }
+    }
+
+    #[tokio::test]
     async fn overlap_is_busy() {
         let coordinator = coordinator_for(EntryIdentity {
             device: 12,
@@ -429,12 +477,12 @@ mod tests {
             .await
             .expect("reader");
         assert!(matches!(
-            coordinator.try_acquire_structural(path("a")),
+            coordinator.try_acquire_structural(vec![path("a")]),
             Err(WorkspaceError::Busy)
         ));
         drop(reader);
         coordinator
-            .try_acquire_structural(path("a"))
+            .try_acquire_structural(vec![path("a")])
             .expect("structural");
     }
 }

@@ -13,7 +13,6 @@ use std::time::UNIX_EPOCH;
 use serde_json::Map;
 use serde_json::Value;
 use tokio::sync::Mutex as AsyncMutex;
-use tokio::sync::MutexGuard;
 use types::CancellationToken;
 
 use crate::error::WorkspaceError;
@@ -32,7 +31,6 @@ struct SettingsState {
     settings: RwLock<Map<String, Value>>,
     revision: RwLock<Option<FileRevision>>,
     write_lock: AsyncMutex<()>,
-    registry_lock: AsyncMutex<()>,
 }
 
 fn stores() -> &'static Mutex<HashMap<EntryIdentity, Weak<SettingsState>>> {
@@ -64,7 +62,6 @@ impl SettingsStore {
             settings: RwLock::new(settings),
             revision: RwLock::new(revision),
             write_lock: AsyncMutex::new(()),
-            registry_lock: AsyncMutex::new(()),
         });
         let mut registry = stores().lock().unwrap_or_else(|error| error.into_inner());
         if let Some(existing) = registry.get(&identity).and_then(Weak::upgrade) {
@@ -108,10 +105,14 @@ impl SettingsStore {
     }
 
     pub async fn set(&self, path: &[&str], value: Value) -> Result<(), WorkspaceError> {
+        let _guard = self.state.write_lock.lock().await;
+        self.set_locked(path, value).await
+    }
+
+    async fn set_locked(&self, path: &[&str], value: Value) -> Result<(), WorkspaceError> {
         if path.is_empty() {
             return Err(WorkspaceError::InvalidSettingsValue);
         }
-        let _guard = self.state.write_lock.lock().await;
         let (current, current_revision) = read_settings(&self.state.workspace).await?;
         let cached_revision = self
             .state
@@ -181,10 +182,6 @@ impl SettingsStore {
         }
         Ok(Some(value))
     }
-
-    pub(crate) async fn registry_guard(&self) -> MutexGuard<'_, ()> {
-        self.state.registry_lock.lock().await
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -213,6 +210,7 @@ impl ProjectEntry {
             .get("directory")
             .and_then(Value::as_str)
             .map(PathBuf::from)
+            .filter(|directory| directory.is_absolute())
             .ok_or(WorkspaceError::InvalidSettingsValue)?;
         let name = raw
             .get("name")
@@ -246,7 +244,7 @@ struct RegistryData {
 impl RegistryData {
     fn parse(value: Option<Value>) -> Result<Self, WorkspaceError> {
         let mut raw = match value {
-            None | Some(Value::Null) => Map::new(),
+            None => Map::new(),
             Some(Value::Object(object)) => object,
             Some(_) => return Err(WorkspaceError::InvalidSettingsValue),
         };
@@ -321,7 +319,7 @@ impl ProjectRegistry {
         name: Option<&str>,
         previous_directory: Option<&Path>,
     ) -> Result<ProjectEntry, WorkspaceError> {
-        let _guard = self.settings.registry_guard().await;
+        let _guard = self.settings.state.write_lock.lock().await;
         let registry = RegistryData::parse(self.settings.get_path(&PROJECT_REGISTRY)?)?;
         let directory = root
             .path()
@@ -329,13 +327,19 @@ impl ProjectRegistry {
             .ok_or(WorkspaceError::InvalidPath)?
             .to_owned();
         let previous = previous_directory.map(canonical_path);
-        let mut matched = None;
-        let mut matched_directories = std::collections::HashSet::new();
-        for entry in &registry.project_list {
-            let exact = entry.directory == Path::new(&directory)
+        let is_previous = |entry: &ProjectEntry| {
+            previous_directory.is_some_and(|path| entry.directory == path)
                 || previous
                     .as_deref()
-                    .is_some_and(|previous| entry.directory == previous);
+                    .is_some_and(|path| entry.directory == path)
+        };
+        let mut matched = registry
+            .project_list
+            .iter()
+            .find(|entry| is_previous(entry));
+        let mut matched_directories = std::collections::HashSet::new();
+        for entry in &registry.project_list {
+            let exact = entry.directory == Path::new(&directory) || is_previous(entry);
             let same = if exact {
                 true
             } else {
@@ -380,22 +384,16 @@ impl ProjectRegistry {
                     .project_list
                     .iter()
                     .filter(|entry| !matched_directories.contains(&entry.directory))
-                    .filter(|entry| entry.directory != Path::new(&directory))
-                    .filter(|entry| {
-                        !previous
-                            .as_deref()
-                            .is_some_and(|previous| entry.directory == previous)
-                    })
                     .map(ProjectEntry::to_raw),
             )
             .collect();
         let value = registry.to_value(Some(entry.to_raw()), project_list);
-        self.settings.set(&PROJECT_REGISTRY, value).await?;
+        self.settings.set_locked(&PROJECT_REGISTRY, value).await?;
         Ok(entry)
     }
 
     pub async fn forget(&self, root: &Path) -> Result<(), WorkspaceError> {
-        let _guard = self.settings.registry_guard().await;
+        let _guard = self.settings.state.write_lock.lock().await;
         let registry = RegistryData::parse(self.settings.get_path(&PROJECT_REGISTRY)?)?;
         let canonical = canonical_path(root);
         let matches =
@@ -417,7 +415,7 @@ impl ProjectRegistry {
             .map(ProjectEntry::to_raw)
             .collect();
         let value = registry.to_value(project, list);
-        self.settings.set(&PROJECT_REGISTRY, value).await
+        self.settings.set_locked(&PROJECT_REGISTRY, value).await
     }
 }
 
@@ -484,7 +482,10 @@ fn apply_set(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::future::poll_fn;
     use std::os::unix::fs::PermissionsExt;
+    use std::pin::pin;
+    use std::task::Poll;
 
     async fn temporary_store() -> (tempfile::TempDir, SettingsStore) {
         let directory = tempfile::tempdir().expect("tempdir");
@@ -497,6 +498,37 @@ mod tests {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<SettingsStore>();
         assert_send_sync::<ProjectRegistry>();
+    }
+
+    #[tokio::test]
+    async fn registering_merges_scene_list_from_preceding_settings_write() {
+        let (_directory, store) = temporary_store().await;
+        let project = tempfile::tempdir().expect("project");
+        let root = WorkspaceRoot::open(project.path()).await.expect("root");
+        let registry = ProjectRegistry::new(store.clone());
+        let guard = store.state.write_lock.lock().await;
+        let mut registration = pin!(registry.register(&root, None, None));
+        poll_fn(|context| {
+            assert!(registration.as_mut().poll(context).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+
+        let scene_list = serde_json::json!([{"name": "Recent scene"}]);
+        store
+            .set_locked(
+                &["settings", "stores", "openflow.projectList", "sceneList"],
+                scene_list.clone(),
+            )
+            .await
+            .expect("update scene list");
+        drop(guard);
+        registration.await.expect("register project");
+
+        assert_eq!(
+            store.snapshot()["settings"]["stores"]["openflow.projectList"]["sceneList"],
+            scene_list
+        );
     }
 
     #[tokio::test]

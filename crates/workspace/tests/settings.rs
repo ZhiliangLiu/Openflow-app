@@ -192,36 +192,34 @@ async fn permissions_and_io_are_distinct_from_corruption() {
 #[tokio::test]
 async fn invalid_project_registry_is_preserved() {
     let directory = tempfile::tempdir().expect("tempdir");
-    let original = serde_json::json!({
-        "settings": {
-            "stores": {
-                "openflow.projectList": []
-            }
-        }
-    });
-    std::fs::write(
-        directory.path().join("settings.json"),
-        serde_json::to_vec(&original).expect("json"),
-    )
-    .expect("write");
-    let store = SettingsStore::open(directory.path()).await.expect("store");
-    let registry = ProjectRegistry::new(store);
-    assert!(matches!(
-        registry.current(),
-        Err(WorkspaceError::InvalidSettingsValue)
-    ));
-    assert!(matches!(
-        registry.recent(),
-        Err(WorkspaceError::InvalidSettingsValue)
-    ));
-    let on_disk: Value = serde_json::from_slice(
-        &std::fs::read(directory.path().join("settings.json")).expect("read"),
-    )
-    .expect("json");
-    assert_eq!(
-        on_disk["settings"]["stores"]["openflow.projectList"],
-        serde_json::json!([])
-    );
+    let project = tempfile::tempdir().expect("project");
+    let root = WorkspaceRoot::open(project.path()).await.expect("root");
+    let path = directory.path().join("settings.json");
+    for invalid in [
+        serde_json::json!([]),
+        Value::Null,
+        serde_json::json!({"projectList": [{"directory": "relative", "name": "Project", "lastOpenedAt": 1}]}),
+    ] {
+        let original =
+            serde_json::json!({"settings": {"stores": {"openflow.projectList": invalid}}});
+        let bytes = serde_json::to_vec(&original).expect("json");
+        std::fs::write(&path, &bytes).expect("write");
+        let store = SettingsStore::open(directory.path()).await.expect("store");
+        let registry = ProjectRegistry::new(store);
+        assert!(matches!(
+            registry.current(),
+            Err(WorkspaceError::InvalidSettingsValue)
+        ));
+        assert!(matches!(
+            registry.recent(),
+            Err(WorkspaceError::InvalidSettingsValue)
+        ));
+        assert!(matches!(
+            registry.register(&root, None, None).await,
+            Err(WorkspaceError::InvalidSettingsValue)
+        ));
+        assert_eq!(std::fs::read(&path).expect("read"), bytes);
+    }
 }
 
 #[tokio::test]
@@ -264,6 +262,10 @@ async fn project_registry_migrates_previous_directory() {
     let moved = project.path().with_extension("moved");
     std::fs::rename(project.path(), &moved).expect("move");
     let moved_root = WorkspaceRoot::open(&moved).await.expect("moved root");
+    registry
+        .register(&moved_root, Some("Destination name"), None)
+        .await
+        .expect("register destination");
     let entry = registry
         .register(&moved_root, None, Some(project.path()))
         .await

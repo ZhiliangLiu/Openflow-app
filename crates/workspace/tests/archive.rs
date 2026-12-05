@@ -32,7 +32,11 @@ fn archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
 #[tokio::test]
 async fn legacy_archive_is_published_as_a_complete_tree() {
     let (directory, workspace) = temporary_workspace().await;
-    let target = path("project");
+    workspace
+        .create_directory(&path("parent"))
+        .await
+        .expect("parent");
+    let target = path("parent/project");
     let staged = workspace
         .stage_project_archive(
             include_bytes!("fixtures/legacy-project.zip"),
@@ -49,13 +53,43 @@ async fn legacy_archive_is_published_as_a_complete_tree() {
         .await
         .expect("publish");
     assert_eq!(
-        std::fs::read(directory.path().join("project/canvas.json")).expect("canvas"),
+        std::fs::read(directory.path().join("parent/project/canvas.json")).expect("canvas"),
         br#"{"openflowCanvas":true,"nodes":[],"edges":[],"viewport":{"x":0,"y":0,"zoom":1},"unknown":{"keep":1}}"#
     );
     assert_eq!(
-        std::fs::read(directory.path().join("project/assets/pixel.bin")).expect("asset"),
+        std::fs::read(directory.path().join("parent/project/assets/pixel.bin")).expect("asset"),
         [0, 1, 2, 3]
     );
+}
+
+#[tokio::test]
+async fn publish_rejects_a_replaced_destination_parent() {
+    let (directory, workspace) = temporary_workspace().await;
+    let parent = path("parent");
+    let renamed = path("renamed");
+    workspace.create_directory(&parent).await.expect("parent");
+    let cancel = CancellationToken::new();
+    let staged = workspace
+        .stage_project_archive(
+            include_bytes!("fixtures/legacy-project.zip"),
+            &path("parent/project"),
+            ArchiveLimits::default(),
+            &cancel,
+        )
+        .await
+        .expect("stage");
+    workspace.rename(&parent, &renamed).await.expect("rename");
+    workspace
+        .create_directory(&parent)
+        .await
+        .expect("replacement");
+
+    assert!(matches!(
+        staged.publish(&cancel).await,
+        Err(WorkspaceError::Conflict)
+    ));
+    assert!(!directory.path().join("parent/project").exists());
+    assert!(!directory.path().join("renamed/project").exists());
 }
 
 #[tokio::test]

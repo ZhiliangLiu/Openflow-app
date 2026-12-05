@@ -3,12 +3,10 @@ use std::io;
 use std::io::Cursor;
 use std::io::Read;
 use std::io::Write;
-use std::sync::Arc;
 use std::time::Instant;
 
 use types::CancellationToken;
 
-use crate::access::Coordinator;
 use crate::error::WorkspaceError;
 use crate::files::Workspace;
 use crate::files::blocking;
@@ -47,12 +45,11 @@ impl Default for ArchiveLimits {
 
 pub struct StagedProject {
     workspace: Workspace,
+    destination: Workspace,
     parent: DirectoryHandle,
     staging_name: String,
     staging_identity: EntryIdentity,
     target: WorkspacePath,
-    target_leaf: String,
-    coordinator: Arc<Coordinator>,
     entry_count: usize,
     finished: bool,
 }
@@ -62,30 +59,51 @@ impl StagedProject {
         &self.workspace
     }
 
-    pub async fn publish(mut self, cancel: &CancellationToken) -> Result<(), WorkspaceError> {
+    pub async fn publish(self, cancel: &CancellationToken) -> Result<(), WorkspaceError> {
         if cancel.is_cancelled() {
             return Err(WorkspaceError::Cancelled);
         }
-        let _guard = self
-            .coordinator
-            .try_acquire_structural(self.target.clone())?;
+        let cancel = cancel.clone();
+        blocking("publish project archive", move || {
+            self.publish_blocking(&cancel)
+        })
+        .await
+    }
+
+    fn publish_blocking(mut self, cancel: &CancellationToken) -> Result<(), WorkspaceError> {
         if cancel.is_cancelled() {
             return Err(WorkspaceError::Cancelled);
         }
-        let info = self
-            .parent
+        let _guard = match self.destination.lock_structure(&[&self.target]) {
+            Err(WorkspaceError::NotFound | WorkspaceError::UnsupportedEntry) => {
+                return Err(WorkspaceError::Conflict);
+            }
+            result => result?,
+        };
+        let (parent, target_leaf, _) = match self.destination.resolve_parent(&self.target) {
+            Err(WorkspaceError::NotFound | WorkspaceError::UnsupportedEntry) => {
+                return Err(WorkspaceError::Conflict);
+            }
+            result => result?,
+        };
+        if parent.identity() != self.parent.identity() {
+            return Err(WorkspaceError::Conflict);
+        }
+        let info = parent
             .inspect(&self.staging_name)?
             .ok_or(WorkspaceError::Protected)?;
         if info.identity != self.staging_identity {
             return Err(WorkspaceError::Protected);
         }
-        if self.parent.inspect(&self.target_leaf)?.is_some() {
+        if parent.inspect(&target_leaf)?.is_some() {
             return Err(WorkspaceError::AlreadyExists);
         }
+        if cancel.is_cancelled() {
+            return Err(WorkspaceError::Cancelled);
+        }
         let started = Instant::now();
-        self.parent
-            .rename(&self.staging_name, &self.parent, &self.target_leaf, false)?;
-        if self.parent.sync().is_err() {
+        parent.rename(&self.staging_name, &parent, &target_leaf, false)?;
+        if parent.sync().is_err() {
             logging::warn!(
                 state = "degraded",
                 "error.code" = "workspace.io",
@@ -201,6 +219,11 @@ fn stage_archive(
     if zip.len() > limits.max_entries {
         return Err(WorkspaceError::ArchiveLimit);
     }
+    zip.validate_header_consistency()
+        .map_err(|_| WorkspaceError::InvalidArchive)?;
+    if cancel.is_cancelled() {
+        return Err(WorkspaceError::Cancelled);
+    }
     let (parent, target_leaf, _) = workspace.resolve_parent(target)?;
     if parent.inspect(&target_leaf)?.is_some() {
         return Err(WorkspaceError::AlreadyExists);
@@ -251,12 +274,11 @@ fn stage_archive(
     );
     Ok(StagedProject {
         workspace: staged_workspace,
+        destination: workspace.clone(),
         parent,
         staging_name,
         staging_identity,
         target: target.clone(),
-        target_leaf,
-        coordinator: workspace.coordinator().clone(),
         entry_count,
         finished: false,
     })

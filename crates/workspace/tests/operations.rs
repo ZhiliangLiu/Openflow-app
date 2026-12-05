@@ -41,6 +41,23 @@ async fn copy_rejects_descendant_and_retains_published_files() {
 }
 
 #[tokio::test]
+async fn copy_rejects_destination_under_case_alias() {
+    let (directory, workspace) = temporary_workspace().await;
+    std::fs::create_dir_all(directory.path().join("Source/nested")).expect("source tree");
+    if !directory.path().join("source").is_dir() {
+        return;
+    }
+
+    assert!(matches!(
+        workspace
+            .copy(&path("Source"), &path("source/nested/copy"))
+            .await,
+        Err(WorkspaceError::Protected)
+    ));
+    assert!(!directory.path().join("Source/nested/copy").exists());
+}
+
+#[tokio::test]
 async fn rename_does_not_overwrite_target() {
     let (directory, workspace) = temporary_workspace().await;
     std::fs::write(directory.path().join("a.txt"), b"a").expect("a");
@@ -63,6 +80,11 @@ async fn rename_does_not_overwrite_target() {
         std::fs::read(directory.path().join("hello.txt")).expect("case"),
         b"case"
     );
+    assert!(
+        std::fs::read_dir(directory.path())
+            .expect("list directory")
+            .any(|entry| entry.expect("entry").file_name() == "hello.txt")
+    );
 
     std::fs::write(directory.path().join("first"), b"first").expect("first");
     std::fs::hard_link(
@@ -72,6 +94,17 @@ async fn rename_does_not_overwrite_target() {
     .expect("hard link");
     assert!(matches!(
         workspace.rename(&path("first"), &path("second")).await,
+        Err(WorkspaceError::AlreadyExists)
+    ));
+
+    std::fs::create_dir(directory.path().join("other")).expect("other directory");
+    std::fs::hard_link(
+        directory.path().join("first"),
+        directory.path().join("other/first"),
+    )
+    .expect("same name hard link");
+    assert!(matches!(
+        workspace.rename(&path("first"), &path("other/first")).await,
         Err(WorkspaceError::AlreadyExists)
     ));
 }
@@ -114,8 +147,8 @@ async fn deletion_approval_rejects_other_root_and_replaced_entry() {
         Err(WorkspaceError::Protected)
     ));
 
-    std::fs::create_dir(directory.path().join("tree")).expect("tree");
-    std::fs::write(directory.path().join("tree/file"), b"file").expect("file");
+    std::fs::create_dir_all(directory.path().join("tree/nested")).expect("tree");
+    std::fs::write(directory.path().join("tree/nested/file"), b"file").expect("file");
     let approval = workspace
         .prepare_deletion(&path("tree"), true)
         .await
@@ -133,6 +166,25 @@ async fn deletion_approval_rejects_other_root_and_replaced_entry() {
         .confirmed_by_user();
     assert!(workspace.remove(approval).await.is_err());
     assert!(directory.path().join("full/file").exists());
+}
+
+#[tokio::test]
+async fn recursive_deletion_validates_the_entire_tree_before_removing_entries() {
+    let (directory, workspace) = temporary_workspace().await;
+    std::fs::create_dir_all(directory.path().join("tree/nested")).expect("tree");
+    std::fs::write(directory.path().join("tree/file"), b"file").expect("file");
+    symlink("../file", directory.path().join("tree/nested/link")).expect("link");
+
+    let approval = workspace
+        .prepare_deletion(&path("tree"), true)
+        .await
+        .expect("prepare")
+        .confirmed_by_user();
+    assert!(matches!(
+        workspace.remove(approval).await,
+        Err(WorkspaceError::Symlink)
+    ));
+    assert!(directory.path().join("tree/file").is_file());
 }
 
 #[tokio::test]

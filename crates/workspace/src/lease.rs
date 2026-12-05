@@ -1,15 +1,17 @@
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt;
-use std::os::unix::fs::PermissionsExt;
+use std::path::Component;
 use std::path::Path;
 use std::time::Instant;
 
 use rustix::fs::Mode;
 use rustix::fs::OFlags;
+use rustix::io::Errno;
+use rustix::process::geteuid;
 use sha2::Digest;
 use sha2::Sha256;
 
 use crate::error::WorkspaceError;
-use crate::platform::DirectoryHandle;
 use crate::platform::EntryIdentity;
 use crate::platform::WorkspaceRoot;
 
@@ -34,25 +36,8 @@ impl WorkspaceRoot {
         &self,
         lock_directory: &Path,
     ) -> Result<ProjectEditLease, WorkspaceError> {
-        if !lock_directory.is_absolute() {
-            return Err(WorkspaceError::InvalidPath);
-        }
         let started = Instant::now();
-        std::fs::create_dir_all(lock_directory).map_err(|error| {
-            WorkspaceError::io("create lock directory", Some(lock_directory), error)
-        })?;
-        let canonical = std::fs::canonicalize(lock_directory).map_err(|error| {
-            WorkspaceError::io("open lock directory", Some(lock_directory), error)
-        })?;
-        let metadata = std::fs::symlink_metadata(&canonical)
-            .map_err(|error| WorkspaceError::io("read lock directory", Some(&canonical), error))?;
-        if !metadata.is_dir() {
-            return Err(WorkspaceError::UnsupportedEntry);
-        }
-        std::fs::set_permissions(&canonical, std::fs::Permissions::from_mode(0o700)).map_err(
-            |error| WorkspaceError::io("restrict lock directory", Some(&canonical), error),
-        )?;
-        let (directory, _) = DirectoryHandle::open_root(&canonical)?;
+        let directory = open_lock_directory(lock_directory)?;
         let name = format!("{}.lock", identity_key(self.identity()));
         let fd = rustix::fs::openat(
             &directory,
@@ -68,6 +53,9 @@ impl WorkspaceRoot {
         if !metadata.is_file() || metadata.nlink() != 1 {
             return Err(WorkspaceError::UnsupportedEntry);
         }
+        if metadata.uid() != geteuid().as_raw() {
+            return Err(WorkspaceError::PermissionDenied);
+        }
         rustix::fs::fchmod(&file, Mode::RUSR | Mode::WUSR)
             .map_err(|error| WorkspaceError::io("restrict project lock", None, error.into()))?;
         match file.try_lock() {
@@ -82,6 +70,68 @@ impl WorkspaceRoot {
             }
         }
     }
+}
+
+fn open_lock_directory(path: &Path) -> Result<OwnedFd, WorkspaceError> {
+    let mut components = path.components();
+    if components.next() != Some(Component::RootDir)
+        || components.as_path().as_os_str().is_empty()
+        || !components
+            .clone()
+            .all(|part| matches!(part, Component::Normal(_)))
+    {
+        return Err(WorkspaceError::InvalidPath);
+    }
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mode = Mode::RUSR | Mode::WUSR | Mode::XUSR;
+    let open_error = |error: Errno| {
+        if error == Errno::LOOP {
+            WorkspaceError::Symlink
+        } else {
+            WorkspaceError::io("open lock directory", Some(path), error.into())
+        }
+    };
+    let system_root =
+        if cfg!(target_os = "macos") && (path.starts_with("/var") || path.starts_with("/tmp")) {
+            "/private"
+        } else {
+            "/"
+        };
+    let mut directory = rustix::fs::open(system_root, flags, Mode::empty()).map_err(open_error)?;
+    for component in components {
+        let Component::Normal(name) = component else {
+            return Err(WorkspaceError::InvalidPath);
+        };
+        directory = match rustix::fs::openat(&directory, name, flags, Mode::empty()) {
+            Ok(child) => child,
+            Err(Errno::NOENT) => {
+                match rustix::fs::mkdirat(&directory, name, mode) {
+                    Ok(()) | Err(Errno::EXIST) => {}
+                    Err(error) => {
+                        return Err(WorkspaceError::io(
+                            "create lock directory",
+                            Some(path),
+                            error.into(),
+                        ));
+                    }
+                }
+                rustix::fs::openat(&directory, name, flags, Mode::empty()).map_err(open_error)?
+            }
+            Err(error) => return Err(open_error(error)),
+        };
+    }
+    let metadata = rustix::fs::fstat(&directory).map_err(|error| {
+        WorkspaceError::io("read lock directory metadata", Some(path), error.into())
+    })?;
+    if metadata.st_uid != geteuid().as_raw() {
+        return Err(WorkspaceError::PermissionDenied);
+    }
+    if metadata.st_mode & 0o777 != 0o700 {
+        rustix::fs::fchmod(&directory, mode).map_err(|error| {
+            WorkspaceError::io("restrict lock directory", Some(path), error.into())
+        })?;
+    }
+    Ok(directory)
 }
 
 fn identity_key(identity: EntryIdentity) -> String {
@@ -101,6 +151,45 @@ fn identity_key(identity: EntryIdentity) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::DirBuilderExt;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[tokio::test]
+    async fn lease_creates_private_directories() {
+        let project = tempfile::tempdir().expect("project");
+        let locks = tempfile::tempdir().expect("locks");
+        let root = WorkspaceRoot::open_blocking(project.path()).expect("root");
+        let parent = locks.path().join("openflow");
+        let private = parent.join("projects");
+        let _lease = root
+            .try_lock_editing(&private)
+            .await
+            .expect("private lock directory");
+        for path in [&parent, &private] {
+            let mode = std::fs::metadata(path)
+                .expect("directory metadata")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o700);
+        }
+
+        let existing = locks.path().join("existing");
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&existing)
+            .expect("existing directory");
+        std::fs::set_permissions(&existing, std::fs::Permissions::from_mode(0o750))
+            .expect("existing directory permissions");
+        let _existing_lease = root
+            .try_lock_editing(&existing)
+            .await
+            .expect("existing directory lease");
+        let mode = std::fs::metadata(&existing)
+            .expect("directory metadata")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
 
     #[tokio::test]
     async fn lease_reacquired_after_drop() {

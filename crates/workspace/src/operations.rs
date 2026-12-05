@@ -15,6 +15,7 @@ use crate::files::file_info;
 use crate::path::WorkspacePath;
 use crate::platform::DirectoryHandle;
 use crate::platform::EntryIdentity;
+use crate::platform::EntryInfo;
 use crate::platform::EntryKind;
 use crate::platform::WorkspaceEntryKey;
 
@@ -51,11 +52,10 @@ impl Workspace {
         if path.as_str().is_empty() {
             return Err(WorkspaceError::Protected);
         }
-        let guard = self.coordinator().try_acquire_structural(path.clone())?;
         let workspace = self.clone();
         let requested = path.clone();
         blocking("create directory", move || {
-            let _guard = guard;
+            let _guard = workspace.lock_structure(&[&requested])?;
             let started = Instant::now();
             let mut handle = workspace.root().handle().try_clone()?;
             for segment in requested.segments() {
@@ -88,25 +88,32 @@ impl Workspace {
         if from == to || from.is_ancestor_or_equal(to) {
             return Err(WorkspaceError::Protected);
         }
-        let source_guard = self.coordinator().try_acquire_structural(from.clone())?;
-        let target_guard = self.coordinator().try_acquire_structural(to.clone())?;
         let workspace = self.clone();
         let source_path = from.clone();
         let target_path = to.clone();
         blocking("copy", move || {
-            let _source_guard = source_guard;
-            let _target_guard = target_guard;
+            let _guard = workspace.lock_structure(&[&source_path, &target_path])?;
             let started = Instant::now();
             let (source_parent, source_leaf, _) = workspace.resolve_parent(&source_path)?;
             let source_info = source_parent
                 .inspect(&source_leaf)?
                 .ok_or(WorkspaceError::NotFound)?;
-            let (target_parent, target_leaf, _) = workspace.resolve_parent(&target_path)?;
+            let source_directory = match source_info.kind {
+                EntryKind::File => None,
+                EntryKind::Directory => Some(source_parent.open_dir(&source_leaf)?),
+            };
+            let (target_parent, target_leaf) = match &source_directory {
+                Some(source) => resolve_directory_copy_target(&workspace, &target_path, source)?,
+                None => {
+                    let (parent, leaf, _) = workspace.resolve_parent(&target_path)?;
+                    (parent, leaf)
+                }
+            };
             if target_parent.inspect(&target_leaf)?.is_some() {
                 return Err(WorkspaceError::AlreadyExists);
             }
-            match source_info.kind {
-                EntryKind::File => {
+            match source_directory {
+                None => {
                     copy_file(&source_parent, &source_leaf, &target_parent, &target_leaf).map_err(
                         |error| WorkspaceError::CopyIncomplete {
                             target: target_path.clone(),
@@ -114,20 +121,13 @@ impl Workspace {
                         },
                     )?;
                 }
-                EntryKind::Directory => {
+                Some(source_directory) => {
                     target_parent.create_dir(&target_leaf).map_err(|error| {
                         WorkspaceError::CopyIncomplete {
                             target: target_path.clone(),
                             source: Box::new(error),
                         }
                     })?;
-                    let source_directory =
-                        source_parent.open_dir(&source_leaf).map_err(|error| {
-                            WorkspaceError::CopyIncomplete {
-                                target: target_path.clone(),
-                                source: Box::new(error),
-                            }
-                        })?;
                     let target_directory =
                         target_parent.open_dir(&target_leaf).map_err(|error| {
                             WorkspaceError::CopyIncomplete {
@@ -164,14 +164,11 @@ impl Workspace {
         if from.is_ancestor_or_equal(to) {
             return Err(WorkspaceError::Protected);
         }
-        let source_guard = self.coordinator().try_acquire_structural(from.clone())?;
-        let target_guard = self.coordinator().try_acquire_structural(to.clone())?;
         let workspace = self.clone();
         let source_path = from.clone();
         let target_path = to.clone();
         blocking("rename", move || {
-            let _source_guard = source_guard;
-            let _target_guard = target_guard;
+            let _guard = workspace.lock_structure(&[&source_path, &target_path])?;
             let started = Instant::now();
             let (source_parent, source_leaf, _) = workspace.resolve_parent(&source_path)?;
             let source_info = source_parent
@@ -179,19 +176,21 @@ impl Workspace {
                 .ok_or(WorkspaceError::NotFound)?;
             let (target_parent, target_leaf, _) = workspace.resolve_parent(&target_path)?;
             let target_info = target_parent.inspect(&target_leaf)?;
-            let same_entry = match (&target_info, source_info.kind) {
-                (None, _) => false,
-                (Some(target), EntryKind::File) => {
-                    if target.identity != source_info.identity {
-                        false
-                    } else {
+            let same_entry = if let Some(target) = &target_info
+                && source_parent.identity() == target_parent.identity()
+                && target.identity == source_info.identity
+            {
+                match source_info.kind {
+                    EntryKind::File => {
                         let source_file = source_parent.open_regular_file(&source_leaf)?;
                         let target_file = target_parent.open_regular_file(&target_leaf)?;
                         source_parent.actual_name(&source_leaf, &source_file)?
                             == target_parent.actual_name(&target_leaf, &target_file)?
                     }
+                    EntryKind::Directory => true,
                 }
-                (Some(target), EntryKind::Directory) => target.identity == source_info.identity,
+            } else {
+                false
             };
             if target_info.is_some() && !same_entry {
                 return Err(WorkspaceError::AlreadyExists);
@@ -259,31 +258,22 @@ impl Workspace {
         if !workspace.root().same_directory(self.root()) {
             return Err(WorkspaceError::Protected);
         }
-        let guard = workspace
-            .coordinator()
-            .try_acquire_structural(path.clone())?;
         blocking("remove", move || {
-            let _guard = guard;
+            let _guard = workspace.lock_structure(&[&path])?;
             let started = Instant::now();
             let (parent, leaf, _) = workspace.resolve_parent(&path)?;
-            let info = parent.inspect(&leaf)?.ok_or(WorkspaceError::Protected)?;
-            if info.identity != identity {
-                return Err(WorkspaceError::Protected);
-            }
+            let info = check_deletion_identity(&parent, &leaf, identity)?;
             match info.kind {
                 EntryKind::File => {
-                    let current = parent.inspect(&leaf)?.ok_or(WorkspaceError::Protected)?;
-                    if current.identity != identity {
-                        return Err(WorkspaceError::Protected);
-                    }
+                    check_deletion_identity(&parent, &leaf, identity)?;
                     parent.remove_file(&leaf)?;
                 }
                 EntryKind::Directory => {
+                    let directory = open_deletion_directory(&parent, &leaf, identity)?;
                     if recursive {
-                        verify_tree(&parent, &leaf)?;
-                        remove_tree(&parent, &leaf)?;
+                        let entries = verify_deletion_tree(&directory)?;
+                        remove_verified_tree(&parent, &leaf, &directory, entries)?;
                     } else {
-                        let directory = parent.open_dir(&leaf)?;
                         let mut entries = directory.entries()?;
                         if entries.next().is_some() {
                             return Err(WorkspaceError::Io {
@@ -292,10 +282,7 @@ impl Workspace {
                                 source: io::Error::from(io::ErrorKind::DirectoryNotEmpty),
                             });
                         }
-                        let current = parent.inspect(&leaf)?.ok_or(WorkspaceError::Protected)?;
-                        if current.identity != identity {
-                            return Err(WorkspaceError::Protected);
-                        }
+                        check_deletion_identity(&parent, &leaf, identity)?;
                         parent.remove_dir(&leaf)?;
                     }
                 }
@@ -346,18 +333,19 @@ impl Workspace {
                 WorkspaceError::io("open import source", Some(&source), error.into())
             })?;
             let file = std::fs::File::from(fd);
-            let (parent, leaf, _) = workspace.resolve_parent(&requested)?;
+            let (parent, leaf, parent_path) = workspace.resolve_access_parent(&requested)?;
             if parent.inspect(&leaf)?.is_some() {
                 return Err(WorkspaceError::AlreadyExists);
             }
             let key = WorkspaceEntryKey::new(parent.identity(), leaf.clone());
-            Ok((parent, leaf, key, file, metadata.len()))
+            let structural_path = parent_path.join(&leaf)?;
+            Ok((parent, leaf, key, structural_path, file, metadata.len()))
         })
         .await?;
-        let (parent, leaf, key, source_file, source_len) = prepared;
+        let (parent, leaf, key, structural_path, source_file, source_len) = prepared;
         let permit = self
             .coordinator()
-            .acquire_write(key, target.clone(), cancel)
+            .acquire_write(key, structural_path, cancel)
             .await?;
         let cancel = cancel.clone();
         let target_path = target.clone();
@@ -470,6 +458,23 @@ fn copy_file(
     Ok(())
 }
 
+fn resolve_directory_copy_target(
+    workspace: &Workspace,
+    target: &WorkspacePath,
+    source: &DirectoryHandle,
+) -> Result<(DirectoryHandle, String), WorkspaceError> {
+    let leaf = target.leaf().ok_or(WorkspaceError::Protected)?.to_owned();
+    let parent = target.parent().ok_or(WorkspaceError::Protected)?;
+    let mut directory = workspace.root().handle().try_clone()?;
+    for segment in parent.segments() {
+        directory = directory.open_dir(segment)?;
+        if directory.identity() == source.identity() {
+            return Err(WorkspaceError::Protected);
+        }
+    }
+    Ok((directory, leaf))
+}
+
 fn copy_directory(
     source: &DirectoryHandle,
     target: &DirectoryHandle,
@@ -501,54 +506,81 @@ fn copy_directory(
     Ok(())
 }
 
-fn verify_tree(parent: &DirectoryHandle, name: &str) -> Result<(), WorkspaceError> {
-    let directory = parent.open_dir(name)?;
-    for entry in directory.entries()? {
-        let entry = entry.map_err(|error| WorkspaceError::io("verify deletion", None, error))?;
-        let file_type = entry
-            .file_type()
-            .map_err(|error| WorkspaceError::io("verify deletion entry", None, error))?;
-        if file_type.is_symlink() {
-            return Err(WorkspaceError::Symlink);
-        }
-        let child = entry
-            .file_name()
-            .to_str()
-            .ok_or(WorkspaceError::UnsupportedEntry)?
-            .to_owned();
-        if file_type.is_dir() {
-            verify_tree(&directory, &child)?;
-        } else if !file_type.is_file() {
-            return Err(WorkspaceError::UnsupportedEntry);
-        }
-    }
-    Ok(())
+struct VerifiedDeletionEntry {
+    name: String,
+    identity: EntryIdentity,
+    children: Option<Vec<VerifiedDeletionEntry>>,
 }
 
-fn remove_tree(parent: &DirectoryHandle, name: &str) -> Result<(), WorkspaceError> {
+fn check_deletion_identity(
+    parent: &DirectoryHandle,
+    name: &str,
+    identity: EntryIdentity,
+) -> Result<EntryInfo, WorkspaceError> {
+    let current = parent.inspect(name)?.ok_or(WorkspaceError::Protected)?;
+    if current.identity != identity {
+        return Err(WorkspaceError::Protected);
+    }
+    Ok(current)
+}
+
+fn open_deletion_directory(
+    parent: &DirectoryHandle,
+    name: &str,
+    identity: EntryIdentity,
+) -> Result<DirectoryHandle, WorkspaceError> {
     let directory = parent.open_dir(name)?;
+    if directory.identity() != identity {
+        return Err(WorkspaceError::Protected);
+    }
+    Ok(directory)
+}
+
+fn verify_deletion_tree(
+    directory: &DirectoryHandle,
+) -> Result<Vec<VerifiedDeletionEntry>, WorkspaceError> {
+    let mut entries = Vec::new();
     for entry in directory.entries()? {
-        let entry = entry.map_err(|error| WorkspaceError::io("remove directory", None, error))?;
-        let file_type = entry
-            .file_type()
-            .map_err(|error| WorkspaceError::io("remove directory entry", None, error))?;
-        let child = entry
+        let entry = entry.map_err(|error| WorkspaceError::io("verify deletion", None, error))?;
+        let name = entry
             .file_name()
             .to_str()
             .ok_or(WorkspaceError::UnsupportedEntry)?
             .to_owned();
-        if file_type.is_dir() {
-            remove_tree(&directory, &child)?;
-        } else if file_type.is_file() || file_type.is_symlink() {
-            directory.remove_file(&child)?;
+        let info = directory.inspect(&name)?.ok_or(WorkspaceError::Protected)?;
+        let children = match info.kind {
+            EntryKind::File => None,
+            EntryKind::Directory => {
+                let child = open_deletion_directory(directory, &name, info.identity)?;
+                Some(verify_deletion_tree(&child)?)
+            }
+        };
+        entries.push(VerifiedDeletionEntry {
+            name,
+            identity: info.identity,
+            children,
+        });
+    }
+    Ok(entries)
+}
+
+fn remove_verified_tree(
+    parent: &DirectoryHandle,
+    name: &str,
+    directory: &DirectoryHandle,
+    entries: Vec<VerifiedDeletionEntry>,
+) -> Result<(), WorkspaceError> {
+    check_deletion_identity(parent, name, directory.identity())?;
+    for entry in entries {
+        if let Some(children) = entry.children {
+            let child = open_deletion_directory(directory, &entry.name, entry.identity)?;
+            remove_verified_tree(directory, &entry.name, &child, children)?;
         } else {
-            return Err(WorkspaceError::UnsupportedEntry);
+            check_deletion_identity(directory, &entry.name, entry.identity)?;
+            directory.remove_file(&entry.name)?;
         }
     }
-    let current = parent.inspect(name)?.ok_or(WorkspaceError::Protected)?;
-    if current.identity != directory.identity() {
-        return Err(WorkspaceError::Protected);
-    }
+    check_deletion_identity(parent, name, directory.identity())?;
     parent.remove_dir(name)
 }
 

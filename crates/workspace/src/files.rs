@@ -13,6 +13,7 @@ use types::CancellationToken;
 
 use crate::access::Coordinator;
 use crate::access::ReadPermit;
+use crate::access::StructuralPermit;
 use crate::access::WritePermit;
 use crate::access::coordinator_for;
 use crate::error::WorkspaceError;
@@ -323,12 +324,12 @@ impl Workspace {
     }
 
     fn prepare_read(&self, path: &WorkspacePath) -> Result<PreparedRead, WorkspaceError> {
-        let (parent, leaf, parent_path) = self.resolve_parent(path)?;
+        let (parent, leaf, parent_path) = self.resolve_access_parent(path)?;
         let probe = parent.open_regular_file(&leaf)?;
         let name = parent.actual_name(&leaf, &probe)?;
         drop(probe);
         let key = WorkspaceEntryKey::new(parent.identity(), name.clone());
-        let canonical = parent_path.join(&name).unwrap_or_else(|_| path.clone());
+        let canonical = parent_path.join(&name)?;
         Ok(PreparedRead {
             parent,
             leaf,
@@ -342,7 +343,7 @@ impl Workspace {
         path: &WorkspacePath,
         mode: &WriteMode,
     ) -> Result<PreparedWrite, WorkspaceError> {
-        let (parent, leaf, parent_path) = match self.resolve_parent(path) {
+        let (parent, leaf, parent_path) = match self.resolve_access_parent(path) {
             Ok(resolved) => resolved,
             Err(WorkspaceError::NotFound)
                 if matches!(mode, WriteMode::Overwrite { expected: Some(_) }) =>
@@ -360,13 +361,13 @@ impl Workspace {
                 let file = parent.open_regular_file_for_write(&leaf)?;
                 let name = parent.actual_name(&leaf, &file)?;
                 let key = WorkspaceEntryKey::new(parent.identity(), name.clone());
-                let canonical = parent_path.join(&name).unwrap_or_else(|_| path.clone());
+                let canonical = parent_path.join(&name)?;
                 (key, canonical, name)
             }
             Some(_) => return Err(WorkspaceError::UnsupportedEntry),
             None => (
                 WorkspaceEntryKey::new(parent.identity(), leaf.clone()),
-                path.clone(),
+                parent_path.join(&leaf)?,
                 leaf.clone(),
             ),
         };
@@ -456,7 +457,7 @@ impl Workspace {
         let temp = format!(".openflow-{}.tmp", uuid::Uuid::new_v4());
         let parent = &prepared.parent;
 
-        let mut file = parent.create_temp_file(&temp, permissions.unwrap_or(0o644))?;
+        let mut file = parent.create_temp_file(&temp, permissions.unwrap_or(0o600))?;
         let temp_identity = file
             .metadata()
             .map(|metadata| EntryIdentity::from_std_metadata(&metadata))
@@ -561,6 +562,69 @@ impl Workspace {
         Ok(revision)
     }
 
+    pub(crate) fn lock_structure(
+        &self,
+        paths: &[&WorkspacePath],
+    ) -> Result<StructuralPermit, WorkspaceError> {
+        let canonical = paths
+            .iter()
+            .map(|path| self.structural_path(path))
+            .collect::<Result<Vec<_>, _>>()?;
+        let permit = self.coordinator.try_acquire_structural(canonical.clone())?;
+        for (path, expected) in paths.iter().zip(canonical) {
+            if self.structural_path(path)? != expected {
+                return Err(WorkspaceError::Busy);
+            }
+        }
+        Ok(permit)
+    }
+
+    fn structural_path(&self, path: &WorkspacePath) -> Result<WorkspacePath, WorkspaceError> {
+        self.resolve_lock_path(path, false)
+            .map(|(_, canonical)| canonical)
+    }
+
+    pub(crate) fn resolve_access_parent(
+        &self,
+        path: &WorkspacePath,
+    ) -> Result<(DirectoryHandle, String, WorkspacePath), WorkspaceError> {
+        let leaf = path.leaf().ok_or(WorkspaceError::Protected)?.to_owned();
+        let parent = path.parent().ok_or(WorkspaceError::Protected)?;
+        let (directory, canonical) = self.resolve_lock_path(&parent, true)?;
+        let directory = directory.ok_or(WorkspaceError::NotFound)?;
+        Ok((directory, leaf, canonical))
+    }
+
+    fn resolve_lock_path(
+        &self,
+        path: &WorkspacePath,
+        require_directory: bool,
+    ) -> Result<(Option<DirectoryHandle>, WorkspacePath), WorkspaceError> {
+        let mut directory = Some(self.root.handle().try_clone()?);
+        let mut canonical = WorkspacePath::parse("")?;
+        let mut segments = path.segments().peekable();
+        while let Some(segment) = segments.next() {
+            let mut name = segment.to_owned();
+            if let Some(parent) = directory.take()
+                && let Some(info) = parent.inspect(segment)?
+            {
+                match info.kind {
+                    EntryKind::Directory => {
+                        let child = parent.open_dir(segment)?;
+                        name = parent.actual_name_for_identity(segment, child.identity())?;
+                        directory = Some(child);
+                    }
+                    EntryKind::File if !require_directory && segments.peek().is_none() => {
+                        name = parent.actual_name_for_identity(segment, info.identity)?;
+                    }
+                    EntryKind::File => return Err(WorkspaceError::UnsupportedEntry),
+                }
+            }
+            canonical = canonical.join(&name)?;
+        }
+        Ok((directory, canonical))
+    }
+
     pub(crate) fn resolve_parent(
         &self,
         path: &WorkspacePath,
@@ -661,6 +725,7 @@ mod failpoints {
 mod tests {
     use super::*;
     use crate::platform::WorkspaceRoot;
+    use std::os::unix::fs::PermissionsExt;
 
     fn temporary_root() -> (tempfile::TempDir, WorkspaceRoot) {
         let directory = tempfile::tempdir().expect("tempdir");
@@ -788,6 +853,66 @@ mod tests {
                 .expect("eof"),
             b""
         );
+    }
+
+    #[tokio::test]
+    async fn overwriting_a_private_workspace_file_keeps_it_private() {
+        let (directory, root) = temporary_root();
+        let disk_path = directory.path().join("canvas.json");
+        std::fs::write(&disk_path, b"old").expect("old canvas");
+        std::fs::set_permissions(&disk_path, std::fs::Permissions::from_mode(0o600))
+            .expect("old canvas permissions");
+        let workspace = Workspace::new(root);
+        workspace
+            .write(
+                &WorkspacePath::parse("canvas.json").expect("path"),
+                b"new",
+                WriteMode::Overwrite {
+                    expected: Some(FileRevision::from_bytes(b"old")),
+                },
+            )
+            .await
+            .expect("write canvas");
+        let mode = std::fs::metadata(disk_path)
+            .expect("metadata")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[tokio::test]
+    async fn structural_permits_cover_directory_aliases() {
+        let (directory, root) = temporary_root();
+        std::fs::create_dir(directory.path().join("Assets")).expect("assets");
+        std::fs::write(directory.path().join("Assets/canvas.json"), b"canvas").expect("canvas");
+        if !directory.path().join("assets").exists() {
+            return;
+        }
+        let workspace = Workspace::new(root);
+        let canonical_directory = WorkspacePath::parse("Assets").expect("path");
+        let alias_directory = WorkspacePath::parse("assets").expect("path");
+        let alias_file = WorkspacePath::parse("assets/canvas.json").expect("path");
+        let cancel = CancellationToken::new();
+        let prepared = workspace.prepare_read(&alias_file).expect("prepare read");
+        let reader = workspace
+            .coordinator
+            .acquire_read(prepared.key, prepared.path, &cancel)
+            .await
+            .expect("reader");
+        assert!(matches!(
+            workspace.lock_structure(&[&canonical_directory]),
+            Err(WorkspaceError::Busy)
+        ));
+        drop(reader);
+        let structural = workspace
+            .lock_structure(&[&alias_directory])
+            .expect("structural");
+        assert!(matches!(
+            workspace.read(&alias_file, &cancel).await,
+            Err(WorkspaceError::Busy)
+        ));
+        drop(structural);
+        assert!(workspace.read(&alias_file, &cancel).await.is_ok());
     }
 
     #[tokio::test]

@@ -97,18 +97,12 @@ impl Workspace {
         let rescan = Arc::new(AtomicBool::new(false));
         let (sender, receiver) = mpsc::channel(256);
         let callback_rescan = rescan.clone();
-        let watcher =
-            notify::recommended_watcher(move |result: notify::Result<Event>| match result {
-                Ok(event) => {
-                    if sender.try_send(event).is_err() {
-                        callback_rescan.store(true, Ordering::Release);
-                    }
-                }
-                Err(_) => callback_rescan.store(true, Ordering::Release),
-            })
-            .map_err(|error| {
-                WorkspaceError::io("watch project", Some(&root_path), io::Error::other(error))
-            })?;
+        let watcher = notify::recommended_watcher(move |result| {
+            queue_event(result, &sender, &callback_rescan);
+        })
+        .map_err(|error| {
+            WorkspaceError::io("watch project", Some(&root_path), io::Error::other(error))
+        })?;
         let mut watcher = watcher;
         watcher
             .watch(&root_path, RecursiveMode::Recursive)
@@ -126,6 +120,16 @@ impl Workspace {
             ended: false,
         })
     }
+}
+
+fn queue_event(result: notify::Result<Event>, sender: &mpsc::Sender<Event>, rescan: &AtomicBool) {
+    if let Ok(event) = result
+        && !event.need_rescan()
+        && sender.try_send(event).is_ok()
+    {
+        return;
+    }
+    rescan.store(true, Ordering::Release);
 }
 
 fn root_is_current(path: &Path, identity: EntryIdentity) -> bool {
@@ -167,6 +171,25 @@ fn map_event(root: &Path, event: Event) -> Result<Vec<WorkspaceChange>, ()> {
 mod tests {
     use super::*;
     use crate::platform::WorkspaceRoot;
+    use notify::event::Flag;
+
+    #[tokio::test]
+    async fn native_rescan_flag_requires_rescan() {
+        let directory = tempfile::tempdir().expect("tempdir");
+        let root = WorkspaceRoot::open_blocking(directory.path()).expect("root");
+        let workspace = Workspace::new(root);
+        let mut watcher = workspace.watch().await.expect("watcher");
+        let (sender, receiver) = mpsc::channel(1);
+        watcher.receiver = receiver;
+        let event = Event::new(EventKind::Other)
+            .add_path(watcher.root.clone())
+            .set_flag(Flag::Rescan);
+        queue_event(Ok(event), &sender, &watcher.rescan);
+        let change = tokio::time::timeout(Duration::from_secs(1), watcher.next())
+            .await
+            .expect("rescan event");
+        assert!(matches!(change, Some(WorkspaceChange::RescanRequired)));
+    }
 
     #[tokio::test]
     async fn outside_write_and_rename_are_hints() {

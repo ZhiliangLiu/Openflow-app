@@ -241,6 +241,5 @@ cargo metadata --locked --no-deps --format-version 1
 - macOS 名称等价使用父目录枚举和身份匹配；同一 inode 多硬链接且请求名称不是磁盘拼写时返回 `UnsupportedFilesystem`，不使用 `unsafe` 或平台 FFI。
 - 数据目录发现仍由 `app` 负责；`workspace` 只接受调用方给出的数据目录。
 - `app` 与 `ui` 尚未实现，T9 的首条链路联调、最后画布保护和外部变更提醒需在 `app` 交付后执行；当前证据是 workspace 的模块级集成测试。
-- 复制、改名和删除的相交许可按调用方路径判断；同一目录项的大小写/Unicode 别名在结构操作之间尚未合并，读写的目录项键已使用磁盘真实名称。
 - 外部进程在最后一次内容比较之后、发布之前的修改，以及不同文件系统的断电持久性，按 [模块验收](../modules/workspace.md#验收与测试) 记录。
 - `master` 不跟踪用户的 `settings.json` 或项目目录。T7 和 T8 从旧版运行生成脱敏夹具。
