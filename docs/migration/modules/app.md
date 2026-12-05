@@ -33,12 +33,11 @@
 - **不实现业务算法**：画布规则、供应商协议、Agent 循环、转码都在各自 crate；`app` 只装配与编排。
 - **不直接写磁盘**：用户数据写入全部经 `workspace`。
 - **不做 UI 文案**：只发类型化事件与错误，`ui` 本地化。
-- **不暴露模块内部类型给界面**：`ui` 只依赖 `app` 的公开面（以及 `app` 重导出的数据类型）。
-- 注意：规则 2 允许 `app` 与 `ui` 依赖业务 crate；为保持 `ui` 薄，`ui` 通过 `app` 重导出使用数据类型。
+- **界面业务入口**通过 `AppHandle` 提供，视图需要的业务数据类型由 `app` 重导出。
 
 ## 允许的依赖
 
-内部：全部业务 crate（`types`、`logging`、`canvas`、`workspace`、`agent`、`providers`、`media`、`local-models`、`text`、`connectors`、`plugins`、`scene`、`trumanmap`）。`trumanmap` 与 `scene` 的渲染部分只在 `ui` 使用，`app` 只依赖其数据与端口类型；不依赖 `ui`、`library/node-graph`、`library/rich-text`。第三方：
+内部：全部业务 crate（`types`、`logging`、`canvas`、`workspace`、`agent`、`providers`、`media`、`local-models`、`text`、`connectors`、`plugins`、`scene`、`trumanmap`）。其中 `scene` 提供离屏渲染能力，`trumanmap` 提供场景接口和消费方端口。`app` 的依赖图与 GPUI、`ui` 和通用控件包隔离。第三方依赖如下。
 
 | 用途 | 选型 | 说明 |
 |---|---|---|
@@ -69,7 +68,8 @@ ui ◀─AppEvent(事件流)──────── app ◀── 任务事件�
 | `HostServices`、`PluginStorage`（`plugins`） | 插件宿主能力与存储 | 经 `workspace`、`connectors` |
 | `ApprovalPrompt`（`connectors`） | 启动外部程序、导航等确认 | 登记待处理审批和所属对象，再通知 `ui`。只有当前有效请求可以决议 |
 | `SceneStorage`、`AssistantPort`、`VideoExporter`（`trumanmap`） | 场景落盘、AI 布景、视频导出 | 经 `workspace` 先保存场景和素材，再更新画布引用。保存失败保留旧引用和原件。助手和导出使用 `agent`、`media` |
-| 场景预览（`scene`） | 预览渲染与合成 | `scene` 持有自己的 wgpu 设备，`ui` 消费预览输出。详见 [scene](scene.md)。 |
+| 场景预览（`scene`） | 预览渲染与合成 | `app` 将尺寸和相机输入交给 `scene` 的离屏渲染器，并把预览帧交给 `ui` 合成。详见 [scene](scene.md)。 |
+| 插件界面（`plugins`） | 声明式描述与交互 | `app` 向 `ui` 交付声明式界面树和更新，将界面事件转交插件宿主。详见 [plugins](plugins.md)。 |
 
 适配器写在 `crates/app/src/adapters/` 内，每个端口一个文件；它们是 `app` 最需要集成测试的部分。
 
@@ -326,4 +326,4 @@ pub struct PlatformPorts { pub dialogs: Arc<dyn Dialogs>, pub notifications: Arc
 - **旧路由清单与映射表**：需要通读 `apps/server/src/routes/` 逐条整理；这是 `AppHandle` 契约的前置，写契约前必须完成。
 - **未保存内容的恢复副本**位置与格式：属于用户数据，写入须经 `workspace`；建议放项目的 `.openflow/recovery/`（待所有者确认目录约定）。
 - **协议链接 `openflow://`**：安装链接的排队与确认在 `app`，注册在平台层（`ui`）；Windows 注册表与 macOS Info.plist 的分工。
-- **`trumanmap` 作为独立进程时与 `app` 的通信**：见 `trumanmap.md`。
+- **TrumanMap 与主应用的装配方式**见 [TrumanMap 窗口方案](trumanmap.md#进程与窗口)。

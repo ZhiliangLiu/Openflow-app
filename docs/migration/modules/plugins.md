@@ -69,7 +69,7 @@
 
 ### 声明式 UI 描述
 
-一棵不可变的树，由宿主 diff 后渲染：
+`plugins` 定义不可变的树，`app` 把已验证的树交给 `ui`，由 `ui` 比较差异并渲染。
 
 - **组件集合**（首批）：容器（行、列、网格、分隔）、文本、标题、图片、按钮、输入框（单行、多行、数字、滑块、开关、下拉）、列表、表格、进度、标签、卡片、占位提示。每个组件有稳定的 `id`、样式令牌（间距、对齐、强调色名，不接受任意像素与颜色）、可访问性标签。
 - **状态绑定**：组件值来自插件持有的状态键或宿主提供的只读上下文；用户输入产生 `event { id, kind, value }` 回传给 `on-event`，插件返回新的树或补丁。
@@ -138,7 +138,7 @@ pub fn require_newer_version(current: &str, incoming: &str) -> Result<(), Plugin
 pub fn read_skill_package(file_name: &str, bytes: &[u8], limits: ArchiveLimits) -> Result<SkillPackage, PluginError>;
 ```
 
-`UiTree` 及组件类型是声明式描述的 Rust 表示，随 WIT 同步，字段详见 `wit/`；`ui` 只依赖 `UiTree` 与 `UiEvent`，不依赖 Wasm 细节。
+`UiTree`、`UiEvent` 和 `UiUpdate` 由本模块定义，随 WIT 同步。字段详见 `wit/`。供界面使用的类型经 [app](app.md) 重导出。
 
 ### 需要的端口
 
@@ -170,7 +170,8 @@ WIT 以包版本区分，宿主同时支持当前与前一个主版本；新增�
 
 ## 对其他模块的要求
 
-- `ui` 渲染 `UiTree`、回传 `UiEvent`，并用样式令牌映射主题，不允许插件注入任意样式。
+- `ui` 渲染 `app` 交付的 `UiTree`，把样式令牌映射到主题，并把 `UiEvent` 交给 `app`。
+- `app` 通过 `PluginHandle` 请求初始树、转发用户事件并交付 `UiUpdate`。
 - `app` 在安装前向用户展示权限并确认；把插件工具注册给 `agent`，把插件供应商注册给 `providers`。
 - 日志：插件 ID、版本、调用名、耗时、燃料用量；不记录参数与返回值内容。
 
