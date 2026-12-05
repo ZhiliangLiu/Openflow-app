@@ -61,7 +61,7 @@ ui ◀─AppEvent(事件流)──────── app ◀── 任务事件�
 
 | 端口（定义于） | 作用 | `app` 的适配实现 |
 |---|---|---|
-| `CanvasTool`（Agent 的 `Tool` trait，`agent`） | Agent 读写画布 | 把参数转为 `CanvasCommand`/`CanvasQuery`，对当前 `CanvasSession` 应用，落入同一撤销栈 |
+| `CanvasTool`（Agent 的 `Tool` trait，`agent`） | Agent 读写画布 | 把参数转为 `CanvasCommand`/`CanvasQuery`，提供 `CanvasQueryContext` 所需的选区、项目画布列表和可用节点类型。编辑进入同一撤销栈，工具列表及权限由 `app` 提供 |
 | `WorkspaceTool`、`MediaTool`、`ConnectorTool`、`PluginTool` | Agent 读写素材、调用媒体、联网、插件工具 | 各自包装，权限与确认由 `app` 决定 |
 | `SessionStore`、`SkillCatalog`、`TeamCatalog`、`AutomationStore`、`Clock`、`QuestionSink`（`agent`） | 会话持久化、技能、团队、时间、向用户提问 | 项目会话经 `workspace` 读写 `.agent/`。自动化配置和认领状态用数据目录的 `agentAutomations.json`，调度占用该目录的进程级独占租约。登记提问后再通知 `ui` 并等待回答 |
 | `MediaProviderPlugin`、`TaskCheckpointSink`（`providers`） | 插件供应商、任务断点 | `plugins` 的 provider 世界；每个 `TaskId` 的检查点经 `workspace` 原子写入，失败回传给提供方，进程内保留已观察到的远端 ID |
@@ -73,23 +73,33 @@ ui ◀─AppEvent(事件流)──────── app ◀── 任务事件�
 
 适配器写在 `crates/app/src/adapters/` 内，每个端口一个文件；它们是 `app` 最需要集成测试的部分。
 
+### 项目打开与锁
+
+`app` 从平台取得固定的当前用户私有锁目录，位置独立于 `OPENFLOW_DATA_DIR`。macOS 使用 `~/Library/Application Support/Openflow Locks/projects`，Windows 使用 `%LOCALAPPDATA%/Openflow/locks/projects`，Linux 使用 `~/.local/state/openflow/locks/projects`。这些目录不随项目或数据目录迁移。所选项目须在安装目录之外。打开根后先比较它与当前项目的文件系统身份。身份相同则复用当前会话及其租约，否则调用 `WorkspaceRoot::try_lock_editing`，成功后才登记项目并启动监听。其他实例占用同一项目时返回 `workspace.project_in_use`，项目列表与当前会话保持原状。不同项目可由不同进程编辑。关闭项目时先停止监听、完成已提交的写入并处置未保存编辑，再释放项目租约。
+
 ### 保存与冲突
 
-打开时用 `Workspace::read` 获取同一快照的字节和磁盘内容修订号 `FileRevision`，解析成 `CanvasSession`，由会话维护独立递增的编辑修订号。每个打开的文件只有一条保存队列，文件系统等价路径共用队列，多个画布之间可并行。
+打开时用 `Workspace::read` 获取同一快照的字节和磁盘内容修订号 `FileRevision`，解析成 `CanvasSession`，由会话维护独立递增的编辑修订号。保存队列以读取快照的 `WorkspaceEntryKey` 为键。文件系统等价路径共用同一会话和队列，多个画布之间可并行。用会话编辑修订号是否变化判断命令是否产生持久化改动。
 
 1. 编辑后设为未保存，500 ms 尾沿防抖合并快照；手动保存、项目切换和正常关闭先等待节点级保存，再跳过防抖提交相应快照。写入进行时，只保留尚未开始写入的最新待保存快照。
 2. 队首写入使用本文件最新的**已知磁盘内容修订号**作为 `WriteMode::Overwrite.expected`，并绑定快照所含的**编辑修订号**与会话身份。后续写入以之前成功发布所得的磁盘修订号继续，未完成或失败的写入不更新基准。`workspace` 在文件独占许可内校验并发布。
 3. 写入成功后更新磁盘基准并调用同一会话的 `mark_saved(edit_revision)`；当前编辑修订号相同才清除未保存状态。有新编辑或会话已替换时保留当前未保存状态。写入失败保留编辑和错误。冲突时暂停该文件的自动覆盖，等待用户处置。
 4. 重新载入需明确舍弃当前未保存编辑，验证新内容后重开。另存使用 `CreateNew`，原画布仍标记未保存。经确认的覆盖只使用用户确认时已观察的磁盘修订号重新比较，期间再变更则再次返回冲突。若用户确认重建已移走的目标，只允许独占发布，新出现的文件仍受保护。
 
-文件监听仅作外部变更提示。普通 IO 错误保留编辑，并支持手动重试。定时任务、立即请求和已提交快照均不得跨已关闭项目写入。
+`Workspace::watch` 通知单一路径变更或要求重扫。针对当前项目的已打开文件，在其保存队列之后重读并比较内容修订号。重扫时检查所有已打开文件，并刷新项目文件列表。与已知磁盘基准相同的修订号包括本次应用已提交的保存，清除旧提示并避免生成新提示。修订号不同或目标缺失时记录外部变更并发布 `ExternalChange`。读取失败按 IO 错误处理，未验证的通知不更新保存基准。丢弃来自已关闭或已替换项目的通知。已打开的缓冲由用户决定是否重载，未保存编辑按同一冲突规则保护。
+
+监听不可用或流结束时在能力快照中登记 `app.workspace_watcher_unavailable` 并发布 `CapabilityUnavailable`。保存仍比较内容修订号。普通 IO 错误保留编辑，并支持手动重试。定时任务、立即请求和已提交快照均不得跨已关闭项目写入。
 
 ### 项目文件操作
 
 - `CanvasId` 保留旧项目内相对画布文件路径的语义。入口归一分隔符并拒绝绝对路径和 `..`，经 `WorkspacePath` 校验后才进行 IO。文件系统等价路径对应同一个打开实例。画布内节点 ID 的兼容规则独立，见 [canvas](canvas.md#文档模型)。
-- 重命名、移动或删除涉及打开的画布时暂停相关保存队列，完成文件操作前等待进行中的写入。成功后更新会话路径或取消待保存快照。失败保留会话与未保存内容，按仍存在的路径恢复保存能力。保留旧版素材保护，活动节点和撤销历史里仍持有的相交素材路径不得移动。普通画布切换保留已打开会话及后台任务。
-- 通过项目级独占操作串行保护删除检查和实际删除。取得用户确认后重新检查同一项目和目标，扫描目标及项目余下路径，两处都跳过 `assets` 和 `.agent`（目录名大小写不敏感），且剩余路径排除待删目标子树。按 [canvas](canvas.md#校验) 确认可打开的画布后才计入保留数，只剩损坏文件时拒绝删掉最后一份可打开画布。读取失败导致无法确认时暂停删除并报告。与可能移除剩余画布的应用内文件操作共享此协调；确认删除成功后注销该会话和待保存快照，避免后台重建文件。删除只影响批准目标，保留其素材。具体文件操作由 `Workspace::remove` 执行。
+- 重命名、移动或删除涉及打开的画布时暂停相关保存队列，完成文件操作前等待进行中的写入。成功后用实际目标路径和目录项键更新会话索引，或取消待保存快照。失败保留会话与未保存内容，按仍存在的路径恢复保存能力。保留旧版素材保护，活动节点和撤销历史里仍持有的相交素材路径不得移动。普通画布切换保留已打开会话及后台任务。
+- 先通过 `Workspace::prepare_deletion` 记录待确认目标的身份和范围。用户确认后把 `DeletionTarget` 转成一次性 `DeletionApproval`，在项目级独占操作中重新检查目标并执行删除。扫描目标及项目余下路径，两处都跳过 `assets` 和 `.agent`（目录名大小写不敏感），且剩余路径排除待删目标子树。按 [canvas](canvas.md#校验) 确认可打开的画布后才计入保留数，只剩损坏文件时拒绝删掉最后一份可打开画布。读取失败导致无法确认时暂停删除并报告。与可能移除剩余画布的应用内文件操作共享此协调；确认删除成功后注销该会话和待保存快照，避免后台重建文件。删除只影响批准目标，保留其素材。具体文件操作由 `Workspace::remove` 执行。
 - `app` 保存仅当前进程最新的节点剪贴板快照及源项目身份。令牌完全匹配才读取快照，再检查节点插件可用性和 [canvas](canvas.md#剪贴板) 所述跨项目限制，成功时提交一条粘贴命令。令牌文本本身不授权读文件。
+- 复制节点时，按选区读取可访问的正文并给 `ClipboardPayload::copy` 提供可内嵌的正文快照。复制画布时，向 `CanvasDocument::copy_with_remap` 提供新节点 ID 以及经过 `workspace` 校验的自有素材目录和正文路径映射。先发布副本所需的素材，再独占发布画布。部分失败报告已发布内容。
+- 清理素材前收集当前项目所有画布及已打开会话的 `retained_nodes`，计算未引用的自有目录候选。扫描不完整时跳过清理。对候选重新验证归属并经逐次确认后按文件删除流程执行。
+- 画布排版先取 `CanvasDocument::arrangement_input`，后台计算与开始时的会话身份和编辑修订号绑定。回到会话队列核对身份，再通过 `CanvasCommand::Arrange` 校验修订号并提交一次结构编辑。过期结果丢弃并返回 `canvas.stale_arrangement`。
+- 项目包下载沿用 [workspace 的旧版参考](workspace.md#master-参考) 所列 HTTPS、包大小和期限约束。将包交给 `Workspace::stage_project_archive`，经暂存视图读出大小不超过 20 MiB、后缀为 `.json` 的候选，跳过路径中含 `assets` 目录段的文件，均按 ASCII 大小写不敏感比较，至少一份通过 `CanvasDocument::parse` 才调用 `StagedProject::publish`。未通过时调用 `StagedProject::discard` 并返回 `app.invalid_project_archive`；清理失败记录结构化警告，保留验证错误。验证过程中取消时同样显式清理。发布成功后才打开并登记目标项目。
 
 ### 任务中心
 
@@ -196,6 +206,14 @@ pub enum TaskState {
     ResultUnknown(AppError),
 }
 
+pub struct CanvasSaveState { }
+impl CanvasSaveState {
+    pub fn canvas(&self) -> &CanvasId;
+    pub fn is_modified(&self) -> bool;
+    pub fn save_error(&self) -> Option<&AppError>;
+    pub fn external_change(&self) -> Option<&ExternalFileChange>;
+}
+
 pub struct AppEvents { }
 impl AppEvents {
     pub async fn next(&mut self) -> Option<AppEventDelivery>;
@@ -219,15 +237,21 @@ pub enum AppEvent {
     QuestionResolved(QuestionId),
     ApprovalPending(PendingApproval),
     ApprovalResolved(ApprovalId),
-    ExternalChange { path: WorkspacePath },
+    ExternalChange { path: WorkspacePath, change: Option<ExternalFileChange> },
     CapabilityUnavailable(UnavailableCapability),
     SettingsChanged(Settings),
+}
+
+#[non_exhaustive]
+pub enum ExternalFileChange {
+    Modified { revision: FileRevision },
+    Removed,
 }
 
 pub struct PlatformPorts { pub dialogs: Arc<dyn Dialogs>, pub notifications: Arc<dyn Notifications>, pub clipboard: Arc<dyn ClipboardAccess> }
 ```
 
-- `TaskSnapshot` 提供最新进度、取消状态和终态摘要。`Failed` 与 `ResultUnknown` 携带 `AppError`。`PendingQuestion` 和 `PendingApproval` 提供请求 ID、所属对象及表单或审批内容。`CanvasSaveState` 提供画布 ID、当前编辑是否未保存及最近保存错误。
+- `TaskSnapshot` 提供最新进度、取消状态和终态摘要。`Failed` 与 `ResultUnknown` 携带 `AppError`。`PendingQuestion` 和 `PendingApproval` 提供请求 ID、所属对象及表单或审批内容。`CanvasSaveState` 提供画布 ID、当前编辑是否未保存、最近保存错误及已核实的外部变更。变更事件中 `None` 表示此前的变更提示已清除，重订阅可从快照读取最新状态。
 - `resume_generation` 按既有任务 ID 查询、校验产物或恢复附加。并发请求共享已运行的恢复任务。无恢复证据时返回 `app.task_not_resumable`，保留结果未知状态。
 - `AppEvents::next` 返回 `None` 表示订阅已结束。`ResyncRequired` 后停止交付旧订阅中的增量。恢复流程由 `ui` 重新调用 `subscribe`，用新快照更新界面。
 - `SaveResolution::Overwrite` 的 `None` 只表示用户确认时目标缺失，提交仍使用独占新建。实时变更导致挂起冲突失效时返回新的冲突。
@@ -245,6 +269,9 @@ pub struct PlatformPorts { pub dialogs: Arc<dyn Dialogs>, pub notifications: Arc
 |---|---|
 | `app.no_project`、`app.not_found` | 操作需要已打开的项目或对象已不存在 |
 | `app.conflict` | 保存冲突，`SaveConflict` 含预期和观察到的磁盘修订号，缺失目标用空值表示 |
+| `app.workspace_watcher_unavailable` | 项目文件变更监听不可用，保留手动重载和保存冲突检查 |
+| `app.invalid_project_archive` | 项目包没有可打开的画布 |
+| `workspace.project_in_use` | 另一 Openflow 进程正在编辑同一项目 |
 | `app.last_canvas` | 删除将移除项目最后一个可打开的画布 |
 | `app.clipboard_expired`、`app.clipboard_project_mismatch` | 令牌已经失效，或快照仍引用另一项目的文件 |
 | `app.task_not_found`、`app.task_not_resumable`、`app.request_expired` | 任务不存在、缺少安全恢复所需证据，或提问与审批已结束、重复应答 |
@@ -282,6 +309,8 @@ pub struct PlatformPorts { pub dialogs: Arc<dyn Dialogs>, pub notifications: Arc
 |---|---|
 | 打开、编辑、撤销、保存、重开 | 旧项目和设置可原地打开，节点 ID、坐标、端口、素材引用及未知设置键保留。覆盖当前项目、项目列表与场景列表的迁移。 |
 | 保存顺序与冲突 | 499 ms 未写入，最后一次编辑后 500 ms 提交。保存期间编辑或撤销，旧提交只能更新磁盘修订号。后续快照使用新基准；同路径别名共用保存队列。注入写入错误、外部修改与移动。验证重开、独占另存、确认覆盖、覆盖前的二次修改和关闭恢复副本。 |
+| 项目锁与监听 | 同一根的别名不能绕过跨进程编辑锁。另一个项目可打开，原进程退出后可重试。覆盖自己的保存、外部替换和删除、重扫、监听中断及旧项目迟到事件。 |
+| 项目包 | 无有效画布时目标不出现。覆盖取消、损坏候选、同名目标竞争、有效旧包完整发布及发布后登记。 |
 | 文件操作 | 同时删除两个画布只能成功一次。覆盖递归删除、忽略素材和会话目录、候选损坏或不可读、批准已过期以及删后仍有待保存快照。移动活动或撤销历史中使用的素材被拒。 |
 | 剪贴板 | 最新令牌、过期令牌、旧运行时令牌。同项目保留相对引用，跨项目仅允许无工作区文件引用的快照。验证节点插件不可用、复制正文快照且拒绝粘贴时画布不变。 |
 | 设置恢复 | 文件缺失可启动，损坏、权限失败和其他 IO 失败分别可见。失败时原件完整，无自动覆盖和落盘临时默认值。 |
@@ -297,5 +326,4 @@ pub struct PlatformPorts { pub dialogs: Arc<dyn Dialogs>, pub notifications: Arc
 - **旧路由清单与映射表**：需要通读 `apps/server/src/routes/` 逐条整理；这是 `AppHandle` 契约的前置，写契约前必须完成。
 - **未保存内容的恢复副本**位置与格式：属于用户数据，写入须经 `workspace`；建议放项目的 `.openflow/recovery/`（待所有者确认目录约定）。
 - **协议链接 `openflow://`**：安装链接的排队与确认在 `app`，注册在平台层（`ui`）；Windows 注册表与 macOS Info.plist 的分工。
-- **单实例与多开**：旧版单机多开最多尝试 32 个相邻端口（针对入站服务，已不迁移）；原生版应用本身是否限制单实例由所有者决定。
 - **`trumanmap` 作为独立进程时与 `app` 的通信**：见 `trumanmap.md`。

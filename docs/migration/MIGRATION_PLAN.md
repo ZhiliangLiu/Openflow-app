@@ -81,7 +81,7 @@
 | [rust-sugiyama 0.4.0](https://docs.rs/rust-sugiyama/0.4.0/rust_sugiyama/fn.from_graph.html) | 28★，2025-09-21 发布，MIT | 纯 Rust 图布局，三平台构建待验证 | `from_graph` 的回调可提供节点宽高。用旧 Node Dagre 夹具比较对齐、间距、分组约束和耗时。重新排版由用户显式触发。 |
 | [GPUI Markdown Editor 0.5.1](https://docs.rs/crate/gpui-kit-markdown-editor/0.5.1) | 25★，12-01 发布，Apache-2.0 | 声明兼容 Kit 0.12，随其平台验证 | 用真实 Tiptap 和 Markdown 样本验证中文 IME、复杂表格的结构化编辑及未知字段往返。先借用能通过验收的组件。 |
 | [AnyDoc 0.2.4 Rust 核心](https://docs.rs/anydoc/0.2.4/anydoc/) | 上游 23,842★，11-18 推送，MIT | 内存字节接口，三平台构建待验证 | 以旧 AnyDoc 0.2.4 结果为基准，验证二进制 Office 格式、加密或损坏文件、旧输入与输出限额。保持原文字节和编辑后的编码规则。 |
-| [cap-std / cap-fs-ext](https://github.com/cap-std/cap-std)、[notify](https://github.com/notify-rs/notify)、[sha2](https://github.com/RustCrypto/hashes) | 849★ / 12-02 / Apache-2.0 WITH LLVM-exception 或 Apache-2.0 或 MIT。约 3,500★ / 11-21 发布 / CC0-1.0。约 2,400★ / 11-30 发布 / MIT 或 Apache-2.0 | Unix 与 Windows 目录能力及监听接口，SHA-256 为纯 Rust | 在三平台通过逐组件拒绝符号链接与重解析点、句柄相对发布、独占创建和修订冲突测试后采用文件原语。监听只作提示。 |
+| [cap-std / cap-fs-ext](https://github.com/cap-std/cap-std)、[notify](https://github.com/notify-rs/notify)、[sha2](https://github.com/RustCrypto/hashes) | 849★ / 12-02 / Apache-2.0 WITH LLVM-exception 或 Apache-2.0 或 MIT。约 3,500★ / 11-21 发布 / CC0-1.0。约 2,400★ / 11-30 发布 / MIT 或 Apache-2.0 | Unix 与 Windows 目录能力及监听接口，SHA-256 为纯 Rust | 在三平台通过逐组件拒绝符号链接与重解析点、句柄相对发布、独占创建和修订冲突测试后采用文件原语。监听以外部变更提示为验收，事件丢失须能触发重扫。保存仍校验内容修订号。 |
 | [tracing](https://github.com/tokio-rs/tracing)、[rusqlite](https://github.com/rusqlite/rusqlite) | 7,110★ / 11-12 / MIT。4,611★ / 12-03 / MIT | SQLite 本地存储，三平台打包时验证绑定和 SQLite 版本 | 按 [logging](modules/logging.md) 验证脱敏、队列背压与丢弃统计、降级、期限和 checkpoint。 |
 | [Rig](https://github.com/0xPlaygrounds/rig)、[genai](https://github.com/jeremychone/rust-genai) | 9,388★ / 12-04 / MIT。960★ / 12-03 / MIT 或 Apache-2.0 | Rust 协议层，验证三平台同一 TLS 与代理设置 | 先验证 Rig 的三种协议、思考增量、工具参数分片、图像与用量，再按同一验收评估 genai 以填补缺口。 |
 | [rmcp](https://github.com/modelcontextprotocol/rust-sdk) | 4,192★，12-03 推送，Apache-2.0 | Rust stdio 子进程和 Streamable HTTP，均须跑三平台连接测试 | 统一采用官方 SDK 两种出站传输。保留旧独立 SSE 配置并提示升级，保持零连接尝试。需要迁移的内置出站路径也使用这两种传输。 |
@@ -155,7 +155,7 @@
 
 ### 阶段 1：首条原生链路
 
-在独立分支建立 Rust 工作区，完成「打开旧项目 → 编辑画布 → 撤销 → 保存 → 重开」。这条链路直接调用进程内 Rust 模块，验证旧格式、保存安全和大图交互。
+在独立分支建立 Rust 工作区，完成「打开旧项目 → 编辑画布 → 撤销 → 保存 → 重开」。这条链路直接调用进程内 Rust 模块，验证旧格式、保存安全和大图交互。首批任务见 [workspace 施工单](tasks/workspace.md) 与 [canvas 施工单](tasks/canvas.md)。两者独立验证后，由 `app` 串联目录项身份、磁盘修订号和画布编辑修订号。
 
 ### 阶段 2：并行轨道
 

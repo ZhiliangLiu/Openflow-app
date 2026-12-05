@@ -76,7 +76,7 @@ Window
 
 - 每个视图持有 `Entity` 状态，并以 `app` 的快照和事件更新投影。任务视图启动、重开或事件订阅落后时按 [app 的任务契约](app.md) 重取快照，恢复待处理审批与终态。
 - 用户操作 → `AppHandle` 异步调用（`cx.spawn`）→ 结果与事件回到前台线程更新实体；错误统一进入全局"提示中心"。
-- 画布命令乐观更新只做**瞬态预览**（拖动中），提交以 `app` 返回的 `CanvasChange` 为准。
+- 拖动中只更新瞬态预览。指针释放时提交一次 `MoveNodes`，涉及入组或出组时提交一次 `FinishGroupDrag`，取消时丢弃预览。提交后的投影以 `app` 返回的 `CanvasChange` 为准。
 - 画布面板保留图投影，平移和缩放只更新视口。Agent 消息、文档和文本节点的 Markdown 预览使用 `TextView`，原文用 `Editor`。分片合并、链接打开、素材授权与保存由宿主管理。与富文本互切时沿用同一个会话和磁盘修订号。见 [TextView](https://gpui-kit.com/component/text-view/) 与 [Editor](https://gpui-kit.com/component/editor/)。
 - `TextView` 接入宿主的链接回调和素材加载策略。渲染副本仅引用已授权资源或占位符，避免被拒绝的 URI 落入默认网络加载器。原文继续保留原始引用。
 
@@ -87,6 +87,62 @@ Window
 - **任务阶段映射**：`TaskProgress` 的阶段码 `StageCode`（如 `local_models.downloading`）对应键 `task.stage.<code>`，规则与错误码相同；无阶段码时只显示进度。`fraction()` 为 `None` 时显示不确定进度。码的语法见 [types](types.md#稳定码)。
 - 插件提供的文案来自插件包 `i18n/*.json`，与宿主语言联动；缺失时回落英文。
 - 无障碍标签可保持英文。
+
+[workspace](workspace.md) 和 [canvas](canvas.md) 的交接词条如下。旧版词典见 `master:packages/i18n/src/locales/{en,zhCn}.json`。
+
+| 键 | en | zh-CN |
+|---|---|---|
+| `canvas.group.default_name` | Group | 分组 |
+| `workspace.file.external_modified` | This file changed on disk. | 磁盘上的文件已修改。 |
+| `workspace.file.external_removed` | This file is no longer at its original location. | 文件已不在原位置。 |
+| `workspace.file.reload` | Reload from disk | 从磁盘重新载入 |
+| `error.app.workspace_watcher_unavailable` | File change notifications are unavailable. You can still reload from disk. | 文件变更通知暂不可用。仍可从磁盘重新载入。 |
+| `workspace.delete.permanent_confirmation` | Permanently delete {path}? | 永久删除 {path}？ |
+| `workspace.delete.permanent_recursive_confirmation` | Permanently delete {path} and everything in it? | 永久删除 {path} 及其中的全部内容？ |
+| `error.workspace.invalid_path` | This path uses an unsupported name or format. | 路径中含有不支持的名称或格式。 |
+| `error.workspace.outside_root` | This path is outside the workspace. | 路径超出了工作区。 |
+| `error.workspace.symlink_rejected` | This operation cannot use a symbolic link or junction. | 此操作不能通过符号链接或目录联接点执行。 |
+| `error.workspace.unsupported_filesystem` | The file system cannot safely perform this operation. | 当前文件系统无法安全执行此操作。 |
+| `error.workspace.unsupported_entry` | This file or directory type is unsupported. | 不支持这种文件或目录类型。 |
+| `error.workspace.not_found` | The file or directory no longer exists. | 文件或目录已不存在。 |
+| `error.workspace.already_exists` | A file or directory already exists at the destination. | 目标位置已存在文件或目录。 |
+| `error.workspace.busy` | Another operation is using this file or directory. Try again when it finishes. | 另一项操作正在使用该文件或目录，请稍后重试。 |
+| `error.workspace.revision_conflict` | The file changed or was moved. Reload it or save a copy. | 文件已修改或移走。请重新载入或另存副本。 |
+| `error.workspace.copy_incomplete` | The copy stopped before it finished. Files already copied are still present. | 复制未完成，已复制的文件仍保留。 |
+| `error.workspace.protected` | This operation is blocked. Check the target and confirm again if needed. | 此操作已阻止。请核对目标，必要时重新确认。 |
+| `error.workspace.settings_corrupt` | Settings could not be read. The original file was kept. | 无法读取设置内容，原始文件已保留。 |
+| `error.workspace.invalid_settings_value` | The saved setting has an unsupported format. | 已保存的设置格式不受支持。 |
+| `error.workspace.archive_limit` | The archive exceeds the size or entry limit. | 压缩包超过大小或条目数量限制。 |
+| `error.workspace.permission_denied` | Openflow does not have permission to perform this operation. | Openflow 没有执行此操作的权限。 |
+| `error.workspace.io` | The file operation failed. | 文件操作失败。 |
+| `error.workspace.cancelled` | The operation was cancelled. | 操作已取消。 |
+| `error.workspace.file_too_large` | This file exceeds the import size limit. | 文件超过导入大小限制。 |
+| `error.workspace.invalid_range` | The file read range is invalid. | 文件读取范围无效。 |
+| `error.workspace.invalid_archive` | The archive is damaged or contains unsupported entries. | 压缩包已损坏或包含不支持的条目。 |
+| `error.workspace.project_in_use` | Another Openflow process is editing this project. | 另一个 Openflow 进程正在编辑此项目。 |
+| `error.app.invalid_project_archive` | This project archive has no canvas that can be opened. | 项目包没有可打开的画布。 |
+| `error.canvas.not_canvas` | This file is not an Openflow canvas. | 此文件不是 Openflow 画布。 |
+| `error.canvas.invalid_document` | The canvas file has an invalid structure. | 画布文件结构无效。 |
+| `error.canvas.invalid_node_id` | A node has an invalid or duplicate ID. | 画布包含无效或重复的节点标识。 |
+| `error.canvas.dangling_edge` | A connection points to a missing node. | 有连线指向不存在的节点。 |
+| `error.canvas.node_not_found` | This node no longer exists. | 该节点已不存在。 |
+| `error.canvas.not_movable` | One or more selected nodes cannot be moved. | 所选节点中有节点无法移动。 |
+| `error.canvas.missing_dimensions` | Wait for the nodes to finish rendering, then try again. | 请等待节点显示完成后重试。 |
+| `error.canvas.json` | The canvas JSON could not be read or written. | 无法读取或写入画布 JSON。 |
+| `error.canvas.clipboard_invalid` | This node selection cannot be pasted. Copy it again and retry. | 无法粘贴这组节点，请重新复制后重试。 |
+| `error.canvas.stale_arrangement` | The canvas changed during layout. Run layout again. | 排版期间画布已变化，请重新排版。 |
+| `error.canvas.edge_not_found` | This connection no longer exists. | 该连线已不存在。 |
+| `error.canvas.ambiguous_edge_id` | Multiple connections use the same ID. | 多条连线使用了同一个标识。 |
+| `error.canvas.invalid_command` | This canvas edit cannot be applied. | 无法应用这次画布编辑。 |
+| `error.canvas.invalid_query` | The canvas query is invalid. | 画布查询无效。 |
+| `error.canvas.invalid_query_cursor` | The canvas query cursor is invalid. | 画布查询的分页游标无效。 |
+| `error.canvas.stale_query_cursor` | The canvas changed. Start the query again. | 画布已变化，请重新开始查询。 |
+| `error.canvas.query_budget` | The query result is too large. Narrow the query and retry. | 查询结果过大，请缩小查询范围后重试。 |
+
+- `canvas.group.default_name` 复用旧键 `分组`。创建分组时，调用方把本地化名称随 `CanvasCommand::Group` 提交。
+- `workspace.delete.permanent_confirmation` 沿用旧键 `确定删除文件“{0}”？此操作无法撤销。` 的确认语义，原位置参数对应 `path`。
+- `workspace.delete.permanent_recursive_confirmation` 对应旧键 `确定删除文件夹“{0}”及其全部内容？此操作无法撤销。`，原位置参数对应 `path`。
+- 已发生保存冲突时继续使用冲突文案和操作。上述两个外部变更状态词条只用于监听已核实的提示。
 
 ### 主题
 
@@ -129,7 +185,9 @@ Window
 `ui` 消费 `AppEvent` 与 `AppError`，把它们翻译成视图状态与提示；规则：
 
 - 每个稳定错误码有文案键；用户可恢复的错误提供对应动作（重试、重新读取、另存）。
+- 外部变更提示以 `AppEvent::ExternalChange` 和重订阅取得的画布状态为准。提供重新载入操作，当前画布有未保存编辑时先请求明确确认。监听降级时仍提供手动重新载入。
 - 保存冲突提供重新读取、另存和经确认的覆盖。尝试删除最后一个画布时显示 [app](app.md) 的保护错误。设置损坏与 I/O 错误分别提示，保留可恢复的原件或编辑缓冲。
+- 同一项目已在另一个进程打开时显示 `workspace.project_in_use`，允许用户关闭对方项目后重试。文件删除确认要指明目标与递归范围，并明确说明将永久删除。
 - 任务等待审批、终态及付费请求结果未知分别显示。结果未知时呈现恢复或核对状态，避免重新提交未经确认的请求。
 - 删除类操作（节点、画布文件、素材、会话）在 `app` 要求"明确确认"时由 `ui` 弹出针对该操作的确认，不提供"全部同意"。
 - 日志记录用户操作的**类别**与耗时（`debug`），不记录内容。
@@ -159,6 +217,7 @@ Window
 - **多语言完整性**：所有 `t!` 键在 `en` 与 `zh-CN` 中存在；所有稳定错误码有 `error.<code>` 键（脚本从各模块契约收集）；占位符一致；与旧键对应表中的旧键文案在复用处一致。
 - **视图行为**（集成测试，按行为清单）：首页项目操作、工作区标签与分栏（`TabAction` 全部）、画布交互（选择、拖放、连接、右键菜单）、文档编辑与保存冲突对话框、Agent 对话（流式、取消、提问、审批）、设置修改与持久化、日志面板查询与诊断导出。
 - **预览引用**：用假资源加载器验证工作区图片正常显示、拒绝路径与远程图片只显示占位符，并确认链接进入宿主处理流程。分片输入和整段输入的 Markdown 最终表现一致。
+- **外部变更**：覆盖文件修改与移走、未保存缓冲的重载确认、重订阅恢复提示及监听降级。
 - **删除确认**：每个删除入口都需要针对该操作的确认；取消时不调用 `app`（用假 `app` 断言）。
 - **订阅恢复**：模拟事件落后、面板重开及项目切换，验证待处理审批、终态和结果未知在重新取快照后准确呈现。
 - **插件 UI**：`UiTree` 渲染的组件覆盖、非法树被拒、事件回传。
