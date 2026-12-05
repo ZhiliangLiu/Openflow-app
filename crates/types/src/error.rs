@@ -226,11 +226,30 @@ fn deserialize_external_message<'de, D: Deserializer<'de>>(
     Ok(ExternalMessage::new(&text))
 }
 
+struct CausesVisitor;
+
+impl<'de> Visitor<'de> for CausesVisitor {
+    type Value = Vec<ErrorCode>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a sequence of error codes")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut sequence: A) -> Result<Self::Value, A::Error> {
+        let mut causes = Vec::new();
+        while let Some(code) = sequence.next_element::<ErrorCode>()? {
+            if causes.len() < MAX_CAUSES {
+                causes.push(code);
+            }
+        }
+        Ok(causes)
+    }
+}
+
 fn deserialize_causes<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Vec<ErrorCode>, D::Error> {
-    let causes = Vec::<ErrorCode>::deserialize(deserializer)?;
-    Ok(causes.into_iter().take(MAX_CAUSES).collect())
+    deserializer.deserialize_seq(CausesVisitor)
 }
 
 #[derive(Deserialize)]

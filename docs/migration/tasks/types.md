@@ -236,7 +236,7 @@ flowchart LR
   - `visit_seq`、`visit_map` 不消耗内容就返回会让后续解析错位。
   - 截断用 `chars().take(n).collect::<String>()`，不要按字节切片，否则会切断多字节字符或 panic。
   - `external_message` 的字段反序列化函数先读取 `String`，再调用 `ExternalMessage::new`；显式 `null` 在读取时失败。
-  - `causes` 用 `Vec<ErrorCode>` 读取并逐项校验，只把前 8 项追加到结果。任一项读取或校验失败时传播错误。
+  - `causes` 用逐项 Visitor 读取并校验每一项，只保留前 8 项。任一项读取或校验失败时传播错误。
   - `Debug`、`Display` 绝不能输出 `params`、`external_message`、`source`。不要 `#[derive(Debug)]` 在 `AppErrorInner` 或 `AppErrorBuilder` 上再委托，`AppErrorBuilder` 也手写 `Debug`，只输出 `code` 并 `finish_non_exhaustive()`。
   - 构建器把 `Box` 中的 `source` 移入内部结构；克隆时外层的 `Arc` 共享同一份源错误。
   - 日志：无。本文件不调用任何日志宏。i18n：`AppError` 的 `code` 由 `ui` 映射到 `error.<code>`，本 crate 不定义任何码。
