@@ -3,6 +3,6 @@ source: crates/types/tests/types.rs
 expression: "serde_json::to_value(&error).unwrap()"
 ---
 {
-  "code": "types.minimal",
-  "id": "[id]"
+  "id": "[id]",
+  "code": "types.minimal"
 }

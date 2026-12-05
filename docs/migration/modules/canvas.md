@@ -40,13 +40,13 @@
 
 | 用途 | 依赖 |
 |---|---|
-| 文件与查询格式 | `serde`、`serde_json`。后者启用 `preserve_order` 与 `arbitrary_precision`，保留嵌套键序和未知数字值。 |
+| 文件与查询格式 | `serde`、`serde_json`。后者启用 `preserve_order`，保留嵌套键序；数字使用 `serde_json` 默认表示。 |
 | 新节点、连线、查询会话标识 | 复用工作区锁定的 `uuid` v4。 |
 | 兼容查询游标签名 | `sha2`，按标准化的操作名、参数与外部元数据计算 SHA-256。 |
 | 分层排版 | 按迁移计划验证 `rust-sugiyama` 及其图类型。图索引、组件枚举与布局调用留在内部。 |
 | 错误和快照测试 | `thiserror`、开发依赖 `insta`（启用 `json` 与 `redactions`）。 |
 
-`serde_json` 的特性在整个 workspace 的同一构建中统一生效；启用 `preserve_order` 与 `arbitrary_precision` 后要回归 `logging` 和 `types` 的既有 JSON 行为。
+`serde_json` 的特性在整个 workspace 的同一构建中统一生效；启用 `preserve_order` 后要回归 `logging` 和 `types` 的既有 JSON 行为。`arbitrary_precision` 会改变全工作区 `serde_json::to_value` 的数字表示（`types::AppError` 的整数参数会变成私有数字对象），因此不启用；异常大数或特殊数字字面量允许按默认表示归一化。
 
 ## 设计
 

@@ -64,10 +64,10 @@ T1 执行者独占 `canvas.rs` 与 `contracts.rs`；`contracts.rs` 用 glob 重�
 - **前置**　`types` 和 `logging` 的公开面。
 - **文件**　修改 `crates/canvas/Cargo.toml`、`Cargo.lock`、`crates/canvas/src/canvas.rs`、`crates/canvas/src/contracts.rs`。创建 `crates/canvas/src/error.rs` 和文件树内的六个私有模块。在 `session.rs` 留下 `CanvasCommand`、`CanvasChange`、`CanvasSession` 空壳，在 `structure.rs`、`clipboard.rs`、`layout.rs` 留下 `NewConnection`、`ClipboardPayload`、`Arrangement` 类型，其字段随各自实现补齐。
 - **接口**　按规格定义 `CanvasError`、`CanvasError::code(&self) -> ErrorCode` 和 `From<CanvasError> for AppError`。`InvalidDocument(&'static str)` 携带固定原因码 `nodes`、`edges` 或 `viewport`，`Json(serde_json::Error)` 携带底层错误，其余变体无负载。
-- **步骤**　1. 在清单保留工作区 `logging`、`types`，声明 `serde`、`serde_json`、`uuid`、`sha2`、`thiserror` 和开发依赖 `insta`，使用锁定的兼容版本和规格特性；`serde_json` 启用 `preserve_order` 与 `arbitrary_precision`，`insta` 启用 `json` 与 `redactions`。2. 在 `canvas.rs` 声明 `error` 与六个私有模块，并 `pub use contracts::*`。3. 在 `contracts.rs` 用 glob 重导出 `error` 与六个模块；六个模块先创建为空文件，后续任务只向自己的模块添加公开项，不再改 `contracts.rs`。4. 在 `error.rs` 实现错误并从 `contracts.rs` 重导出。加完依赖后运行 `cargo test -p logging -p types`，确认 serde_json 特性统一没有改变现有行为。
+- **步骤**　1. 在清单保留工作区 `logging`、`types`，声明 `serde`、`serde_json`、`uuid`、`sha2`、`thiserror` 和开发依赖 `insta`，使用锁定的兼容版本和规格特性；`serde_json` 启用 `preserve_order`（不启用会改变全工作区 `to_value` 数字形状的 `arbitrary_precision`），`insta` 启用 `json` 与 `redactions`。2. 在 `canvas.rs` 声明 `error` 与六个私有模块，并 `pub use contracts::*`。3. 在 `contracts.rs` 用 glob 重导出 `error` 与六个模块；六个模块先创建为空文件，后续任务只向自己的模块添加公开项，不再改 `contracts.rs`。4. 在 `error.rs` 实现错误并从 `contracts.rs` 重导出。加完依赖后运行 `cargo test --workspace --locked`，确认 serde_json 特性统一没有改变现有行为；只跑 `-p logging -p types` 不会启用 canvas 的特性，无法发现统一影响。
 - **注意**　稳定码使用固定字面量。错误转换不携带节点 ID、路径或不透明文本，不打日志。旧本地化键见 `master:packages/i18n/src/locales/{en,zhCn}.json` 的 `画布文件格式无效`、`节点不存在`、`节点不允许移动：{0}`、`节点剪贴数据格式错误，请重新复制`、`节点尚未完成尺寸测量，请稍后重试`。按 UI 表交接新键。
 - **测试**　在 `crates/canvas/src/error.rs` 新增 `canvas_error_codes_are_stable`，检查每个码可解析、转换后相同且错误源可访问。
-- **完成条件**　`cargo test -p canvas --lib canvas_error_codes_are_stable` 通过，`cargo test -p logging -p types` 通过，`cargo build -p canvas` 成功。
+- **完成条件**　`cargo test -p canvas --lib canvas_error_codes_are_stable` 通过，`cargo test --workspace --locked` 通过，`cargo build -p canvas` 成功。
 
 ### T2 文档、文件头与夹具
 
@@ -103,7 +103,7 @@ impl Edge {
 ```
 文档辅助方法只修改内容，不自动作废原始字节；`node_mut`、`fields_mut` 只借出内容。T3 在提交非空 `Edit` 或实际改变值的 `SetViewport` 后调用 `invalidate_original_bytes`，无变化批次保留原始字节。`from_parts` 不保留原始字节。
 - **步骤**　1. 读 `master:apps/web/src/pages/workspace/canvasFile.ts` 的 `isCanvasFile`、`master:apps/web/src/pages/workspace/panels/canvas/canvasFiles.ts` 的 `readCanvasFiles`，以及同目录 `components/canvasMenu.vue` 的 `applyCanvas`、`createCanvasFile`。2. 在 `document.rs` 先判根标记和根数组，再建立节点索引和连线端点校验。输出标记放首键，位置、视口、节点和边保留未知数据。3. 在 `document.rs` 实现 4096 字节范围的首键快速路径。完整输入的其他键序走根对象确认，被截断的对象前缀交由完整读取；嵌套标记不算。4. 按旧格式手写含节点、分组、连线端口、运行态字段与引用字段的脱敏合成夹具；真实旧文件由项目负责人后续提供后替换。移除个人内容、凭证和绝对路径，留下可移植的相对路径。
-- **注意**　缺失或重复旧连线 ID 不补写；旧坐标的可投影性与旧文档的可读取性分开。`NodeId::parse` 只校验单个 ID 形状，文档内唯一性在 `CanvasDocument::parse` 检查。启用 `arbitrary_precision` 后 `serde_json::Value` 的数字相等按字面值，测试坐标时先转 `f64` 或使用快照，不要对编辑过的整棵树做 `assert_eq!`。返回业务错误，`app` 处理错误日志，i18n 见 T1。
+- **注意**　缺失或重复旧连线 ID 不补写；旧坐标的可投影性与旧文档的可读取性分开。`NodeId::parse` 只校验单个 ID 形状，文档内唯一性在 `CanvasDocument::parse` 检查。数字使用 `serde_json` 默认表示，异常大数或特殊字面量允许归一化；测试坐标时先转 `f64` 或使用快照，不要对编辑过的整棵树做 `assert_eq!`。返回业务错误，`app` 处理错误日志，i18n 见 T1。
 - **测试**　在 `crates/canvas/tests/document.rs` 添加 `legacy_canvas_round_trips`、`legacy_edge_identifiers_round_trip`、`unedited_document_returns_original_bytes`、`new_document_has_empty_shape`、`constructors_reject_invalid_values`、`headers_require_root_marker`、`invalid_structure_is_rejected`。比较语义树与嵌套键序，覆盖坏视口、非法及重复 ID、悬空边、截断和未编辑字节。使用夹具派生异常输入。
 - **完成条件**　`cargo test -p canvas --test document` 通过，`cargo build -p canvas` 成功。
 
@@ -239,5 +239,6 @@ pub(crate) fn plan_structure(document: &CanvasDocument, command: CanvasCommand) 
 - `master` 不提交项目数据。T2 与 T8 先提交合成夹具和 Dagre 生成的几何结果；真实旧应用脱敏文件由项目负责人提供后替换，并重跑对应验收。
 - 全图布局底层依赖的选择以三平台和旧图约束验收为准，见 [规格待定问题](../modules/canvas.md#待定问题)。`rust-sugiyama` 只提供统一的 `vertex_spacing`，不能分别表达 `nodesep`、`ranksep` 和 `edgesep`；排版验收按层级、间距下限和无重叠比较，不比逐点坐标。
 - `FinishGroupDrag` 不重排整份节点列表，文档顺序保持编辑前；`app` 和 `ui` 按 `parentNode` 构造层级。若界面依赖旧版扁平顺序，需要补充重排编辑。
+- `serde_json` 的 `arbitrary_precision` 未启用，因为特性统一会把 `types::AppError` 等全工作区 `to_value` 数字改成私有数字对象；异常大数或特殊数字字面量按默认表示归一化。
 - `workspace` 和 `app` 尚未交付，T9 的保存链路、磁盘冲突、取消等待和临时项目集成验收未运行；由对应模块完成后补跑。
 - GPUI 操作和测量、真实剪贴板令牌、磁盘冲突与取消等待由 `app` 或 `ui` 联调覆盖。
