@@ -74,7 +74,7 @@ pub enum TaskEvent<Output> {
     Interrupted { task_id: TaskId },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct ErrorCode(Cow<'static, str>);
 impl ErrorCode {
     pub const fn from_static(value: &'static str) -> Self;
@@ -145,10 +145,9 @@ impl AppErrorBuilder {
 | `source` | 原始错误，仅进程内保留，不序列化，克隆时共享。只供处理处的单次日志在 `debug` 级别使用，不得写入更高级别。反序列化得到的错误没有 `source`。 |
 
 - `AppError` 不携带任务、会话 ID 和发生时间：任务与会话由承载它的 `TaskEvent`、`AgentEvent`、检查点和日志 span 给出，时间由日志按 `id` 关联得到。
-
 - 构建器是无失败的：构造错误不允许因输入非法而失败。超出上述数量与长度上限的项被丢弃或截断，非法的参数键被丢弃。反序列化使用同一套规整，未知字段被忽略，不是字符串、整数或布尔值的参数被丢弃；仅非法的 `id`、`code` 与 `causes` 中的码使整体失败。
 - `Display` 只输出 `<code> (<id>)`，`Debug` 只输出 `id`、`code`、`retryable`、`causes`，二者都不含 `params`、`external_message` 和 `source`。`source()` 返回原始错误。
-- 类型化错误到 `AppError` 的转换由拥有该错误的 crate 以 `impl From<XError> for AppError` 实现，调用方可直接用 `?`。`logging` 没有内部依赖，`LogError` 与 `AppError` 对 `app` 都是外部类型，受孤儿规则限制不能实现 `From`，由 `app` 用普通函数转换。转换时不得复制外部错误的 `to_string()`，因为它常含路径；用固定错误码和 `params` 表达。
+- 类型化错误到 `AppError` 的转换由拥有该错误的 crate 以 `impl From<XError> for AppError` 实现，调用方可直接用 `?`；转换把原错误放入 `source`。`logging` 没有内部依赖，`LogError` 与 `AppError` 对 `app` 都是外部类型，受孤儿规则限制不能实现 `From`，由 `app` 用普通函数转换。转换时不得复制外部错误的 `to_string()`，因为它常含路径；用固定错误码和 `params` 表达。
 
 ### 需要的端口
 
