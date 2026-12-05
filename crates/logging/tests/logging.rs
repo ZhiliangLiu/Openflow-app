@@ -1,0 +1,321 @@
+use std::error::Error;
+use std::fs::{self, DirBuilder};
+use std::io;
+#[cfg(unix)]
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
+
+use logging::{
+    ExportRange, FlushOutcome, Level, LogConfig, LogError, LogQuery, MaintenanceTrigger, RunExit,
+};
+
+const CHILD_MODE: &str = "OPENFLOW_LOG_TEST_MODE";
+const CHILD_DIRECTORY: &str = "OPENFLOW_LOG_TEST_DIRECTORY";
+const PRIVACY_MARKER: &str = "PRIVATE_PASSWORD_MARKER";
+const TIMEOUT: Duration = Duration::from_secs(10);
+
+struct TestDirectory(PathBuf);
+
+impl TestDirectory {
+    fn new() -> io::Result<Self> {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let mut builder = DirBuilder::new();
+        #[cfg(unix)]
+        builder.mode(0o700);
+        loop {
+            let number = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = std::env::temp_dir()
+                .join(format!("openflow-logging-{}-{number}", std::process::id()));
+            match builder.create(&path) {
+                Ok(()) => return Ok(Self(path)),
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                Err(error) => return Err(error),
+            }
+        }
+    }
+}
+
+impl Drop for TestDirectory {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_dir_all(&self.0) {
+            eprintln!("test directory cleanup failed: {}", error.kind());
+        }
+    }
+}
+
+fn child(mode: &str, directory: &Path) -> io::Result<Child> {
+    Command::new(std::env::current_exe()?)
+        .args(["--exact", "subprocess", "--nocapture"])
+        .env_remove("OPENFLOW_LOG")
+        .env(CHILD_MODE, mode)
+        .env(CHILD_DIRECTORY, directory)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+}
+
+fn await_child(mut child: Child) -> Result<(), Box<dyn Error>> {
+    let start = Instant::now();
+    loop {
+        if child.try_wait()?.is_some() {
+            let output = child.wait_with_output()?;
+            assert!(
+                output.status.success(),
+                "subprocess failed: {:?}: {}",
+                output.stdout,
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(!String::from_utf8_lossy(&output.stderr).contains(PRIVACY_MARKER));
+            return Ok(());
+        }
+        if start.elapsed() >= TIMEOUT {
+            child.kill()?;
+            child.wait()?;
+            return Err("logging subprocess timed out".into());
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn public_api_sanitizes_all_sinks_and_retains_query_fields() -> Result<(), Box<dyn Error>> {
+    let directory = TestDirectory::new()?;
+    await_child(child("capture", &directory.0)?)
+}
+
+#[test]
+fn bridge_conflict_preserves_tracing() -> Result<(), Box<dyn Error>> {
+    let directory = TestDirectory::new()?;
+    await_child(child("bridge-conflict", &directory.0)?)
+}
+
+#[test]
+fn global_subscriber_conflict_returns_already_initialized() -> Result<(), Box<dyn Error>> {
+    let directory = TestDirectory::new()?;
+    await_child(child("subscriber-conflict", &directory.0)?)
+}
+
+#[test]
+fn future_schema_preserves_database_and_uses_safe_fallback() -> Result<(), Box<dyn Error>> {
+    let directory = TestDirectory::new()?;
+    await_child(child("fallback", &directory.0)?)
+}
+
+#[test]
+fn competing_processes_query_and_maintain_one_database() -> Result<(), Box<dyn Error>> {
+    let directory = TestDirectory::new()?;
+    await_child(child("seed", &directory.0)?)?;
+    let first = child("write", &directory.0)?;
+    let second = child("write", &directory.0)?;
+    await_child(first)?;
+    await_child(second)
+}
+
+#[test]
+fn clean_shutdown_takes_precedence_over_a_recorded_panic() -> Result<(), Box<dyn Error>> {
+    let directory = TestDirectory::new()?;
+    await_child(child("panic", &directory.0)?)?;
+    await_child(child("previous", &directory.0)?)
+}
+
+struct OtherLogger;
+
+impl log::Log for OtherLogger {
+    fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+        false
+    }
+    fn log(&self, _: &log::Record<'_>) {}
+    fn flush(&self) {}
+}
+
+#[test]
+fn subprocess() -> Result<(), Box<dyn Error>> {
+    let Ok(mode) = std::env::var(CHILD_MODE) else {
+        return Ok(());
+    };
+    let directory =
+        PathBuf::from(std::env::var_os(CHILD_DIRECTORY).ok_or("missing child directory")?);
+    let config = LogConfig::new(&directory, "1.2.3").with_stderr(mode == "capture");
+    if mode == "subscriber-conflict" {
+        tracing::subscriber::set_global_default(tracing::subscriber::NoSubscriber::default())?;
+        assert_eq!(
+            logging::init(config).err(),
+            Some(LogError::AlreadyInitialized)
+        );
+        return Ok(());
+    }
+    let old_database = if mode == "fallback" {
+        let path = directory.join("logs.db");
+        let connection = rusqlite::Connection::open(&path)?;
+        connection.execute_batch("CREATE TABLE future (id INTEGER); PRAGMA user_version = 99;")?;
+        connection.close().map_err(|(_, error)| error)?;
+        Some(fs::read(path)?)
+    } else {
+        None
+    };
+    if mode == "bridge-conflict" {
+        log::set_logger(&OtherLogger)?;
+    }
+    if mode == "capture" {
+        fs::write(directory.join("app.log"), b"legacy log")?;
+        assert_eq!(
+            logging::init(config.clone().with_retention_days(0)).err(),
+            Some(LogError::InvalidRetention),
+        );
+    }
+    let (logging, guard) = logging::init(config.clone())?;
+    match mode.as_str() {
+        "capture" => {
+            assert_eq!(
+                logging::init(config).err(),
+                Some(LogError::AlreadyInitialized)
+            );
+            assert_eq!(
+                logging.set_filter("broken=[a]"),
+                Err(LogError::InvalidFilter)
+            );
+            assert_eq!(
+                logging.set_retention_days(91),
+                Err(LogError::InvalidRetention)
+            );
+            assert!(logging.status().latest_maintenance().is_some());
+            let stream = logging.subscribe();
+            let span = logging::info_span!(target: "app", "task", task_id = "task-1", password = PRIVACY_MARKER);
+            let entered = span.enter();
+            logging::info!(target: "app", state = "running", body = PRIVACY_MARKER, "{}", PRIVACY_MARKER);
+            drop(entered);
+            let record = stream.next_timeout(TIMEOUT).ok_or("missing live record")?;
+            assert_eq!(record.task_id(), Some("task-1"));
+            assert!(record.id().is_none());
+            assert!(!format!("{record:?}").contains(PRIVACY_MARKER));
+            logging.set_filter("error")?;
+            logging::info!(target: "app", task_id = "filtered");
+            assert!(stream.try_next().is_none());
+            logging.set_filter("info")?;
+            log::warn!(target: "third_party", "{PRIVACY_MARKER}");
+            let external = stream
+                .next_timeout(TIMEOUT)
+                .ok_or("missing bridged record")?;
+            assert!(!format!("{external:?}").contains(PRIVACY_MARKER));
+            assert_eq!(logging.flush(TIMEOUT), FlushOutcome::Written);
+            let page = logging.query(
+                LogQuery::new()
+                    .with_task_id("task-1")
+                    .with_min_level(Level::INFO),
+            )?;
+            assert_eq!(page.records().len(), 1);
+            assert!(
+                page.records()
+                    .first()
+                    .and_then(|record| record.id())
+                    .is_some()
+            );
+            for path in [
+                logging.database_path().to_path_buf(),
+                directory.join("logs.db-wal"),
+            ] {
+                let contents = fs::read(path)?;
+                assert!(
+                    !contents
+                        .windows(PRIVACY_MARKER.len())
+                        .any(|part| part == PRIVACY_MARKER.as_bytes())
+                );
+            }
+            assert_eq!(
+                logging.run_maintenance()?.trigger(),
+                MaintenanceTrigger::Manual
+            );
+            assert_eq!(
+                logging
+                    .status()
+                    .latest_maintenance()
+                    .map(|report| report.trigger()),
+                Some(MaintenanceTrigger::Manual)
+            );
+            let export = logging.export_diagnostics(
+                ExportRange::Run(logging.status().run_id().into()),
+                &directory,
+            )?;
+            assert_eq!(export.record_count(), 2);
+            for file in export.files() {
+                assert!(!fs::read_to_string(file)?.contains(PRIVACY_MARKER));
+            }
+            assert_eq!(fs::read(directory.join("app.log"))?, b"legacy log");
+        }
+        "bridge-conflict" => {
+            assert!(logging.status().bridge_degraded());
+            logging::warn!(target: "app", state = "running");
+            assert_eq!(logging.flush(TIMEOUT), FlushOutcome::Written);
+            assert_eq!(logging.query(LogQuery::new())?.records().len(), 1);
+        }
+        "fallback" => {
+            logging::warn!(target: "app", state = "running", password = PRIVACY_MARKER);
+            assert_eq!(logging.flush(TIMEOUT), FlushOutcome::Degraded);
+            let fallback = fs::read_to_string(directory.join("fallback.log"))?;
+            assert!(!fallback.is_empty());
+            assert!(!fallback.contains(PRIVACY_MARKER));
+            assert_eq!(Some(fs::read(logging.database_path())?), old_database);
+        }
+        "seed" => {}
+        "write" => {
+            for _ in 0..64 {
+                logging::warn!(target: "app", state = "running");
+            }
+            assert_ne!(logging.flush(TIMEOUT), FlushOutcome::TimedOut);
+            assert!(!logging.query(LogQuery::new())?.records().is_empty());
+            logging.run_maintenance()?;
+        }
+        "panic" => {
+            assert!(std::panic::catch_unwind(|| panic!("{PRIVACY_MARKER}")).is_err());
+            let started = Instant::now();
+            while fs::read_dir(&directory)?
+                .filter_map(Result::ok)
+                .all(|file| !file.file_name().to_string_lossy().starts_with("crash-"))
+            {
+                if started.elapsed() >= TIMEOUT {
+                    return Err("worker did not observe panic".into());
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+        "previous" => {
+            let previous = logging.previous_run().ok_or("previous run missing")?;
+            assert_eq!(previous.exit(), RunExit::Clean);
+            let report = previous.crash_report().ok_or("panic report missing")?;
+            assert!(!fs::read_to_string(report)?.contains(PRIVACY_MARKER));
+            let since = SystemTime::UNIX_EPOCH;
+            logging.export_diagnostics(ExportRange::Since(since), &directory)?;
+            #[cfg(unix)]
+            {
+                let foreign = directory.join("foreign.txt");
+                fs::write(&foreign, PRIVACY_MARKER)?;
+                fs::remove_file(report)?;
+                std::os::unix::fs::symlink(&foreign, report)?;
+                assert!(
+                    logging
+                        .previous_run()
+                        .is_some_and(|run| run.crash_report().is_none())
+                );
+                let bundle = logging.export_diagnostics(ExportRange::Since(since), &directory)?;
+                assert_eq!(bundle.files().len(), 3);
+                fs::remove_file(report)?;
+                fs::hard_link(&foreign, report)?;
+                assert!(
+                    logging
+                        .previous_run()
+                        .is_some_and(|run| run.crash_report().is_none())
+                );
+                let bundle = logging.export_diagnostics(ExportRange::Since(since), &directory)?;
+                assert_eq!(bundle.files().len(), 3);
+                assert_eq!(fs::read_to_string(foreign)?, PRIVACY_MARKER);
+            }
+        }
+        _ => return Err("unknown child mode".into()),
+    }
+    drop(guard);
+    Ok(())
+}

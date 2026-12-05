@@ -1,0 +1,373 @@
+use std::fmt;
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use tracing::field::{Field, Visit};
+use tracing::span::{Attributes, Id, Record};
+use tracing::{Event, Subscriber};
+use tracing_log::NormalizeEvent;
+use tracing_subscriber::Layer;
+use tracing_subscriber::layer::Context;
+use tracing_subscriber::registry::LookupSpan;
+
+use crate::contracts::{LogRecord, SpanInfo};
+use crate::live::LiveBuffer;
+use crate::redact::{
+    identifier_field, safe_message, safe_module, safe_number_field, safe_span_name, safe_text_field,
+};
+use crate::writer::Shared;
+
+const MAX_FIELDS: usize = 12;
+const MAX_SPANS: usize = 8;
+
+#[derive(Default)]
+struct Fields(Vec<(String, String)>);
+
+impl Fields {
+    fn set(&mut self, name: &str, value: impl FnOnce() -> String) {
+        if let Some((_, old_value)) = self.0.iter_mut().find(|(key, _)| key == name) {
+            *old_value = value();
+        } else if self.0.len() < MAX_FIELDS {
+            self.0.push((name.to_owned(), value()));
+        } else if identifier_field(name)
+            && let Some(field) = self
+                .0
+                .iter_mut()
+                .rev()
+                .find(|(key, _)| !identifier_field(key))
+        {
+            *field = (name.to_owned(), value());
+        }
+    }
+
+    fn get(&self, name: &str) -> Option<&str> {
+        field_value(&self.0, name)
+    }
+}
+
+#[derive(Default)]
+struct FieldVisitor {
+    message: Option<String>,
+    fields: Fields,
+}
+
+impl FieldVisitor {
+    fn number(&mut self, field: &Field, value: impl fmt::Display) {
+        if safe_number_field(field.name()) {
+            self.fields.set(field.name(), || value.to_string());
+        }
+    }
+
+    fn integer(&mut self, field: &Field, value: u128) {
+        let name = field.name();
+        if identifier_field(name) {
+            if let Ok(identifier) = u64::try_from(value) {
+                self.fields.set(name, || identifier.to_string());
+            }
+        } else {
+            self.number(field, value);
+        }
+    }
+}
+
+impl Visit for FieldVisitor {
+    fn record_debug(&mut self, _field: &Field, _value: &dyn fmt::Debug) {}
+
+    fn record_str(&mut self, field: &Field, value: &str) {
+        let name = field.name();
+        if name == "message" {
+            self.message = safe_message(value).map(str::to_owned);
+        } else if safe_text_field(name, value) {
+            self.fields.set(name, || value.to_owned());
+        }
+    }
+
+    fn record_i64(&mut self, field: &Field, value: i64) {
+        if let Ok(value) = u128::try_from(value) {
+            self.integer(field, value);
+        }
+    }
+
+    fn record_u64(&mut self, field: &Field, value: u64) {
+        self.integer(field, u128::from(value));
+    }
+
+    fn record_i128(&mut self, field: &Field, value: i128) {
+        if let Ok(value) = u128::try_from(value) {
+            self.integer(field, value);
+        }
+    }
+
+    fn record_u128(&mut self, field: &Field, value: u128) {
+        self.integer(field, value);
+    }
+
+    fn record_f64(&mut self, field: &Field, value: f64) {
+        if (0.0..=u64::MAX as f64).contains(&value) {
+            self.number(field, format_args!("{value:.3}"));
+        }
+    }
+}
+
+fn field_value<'a>(fields: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    fields
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.as_str())
+}
+
+fn identifier(fields: &Fields, spans: &[SpanInfo], name: &str) -> Option<String> {
+    fields
+        .get(name)
+        .or_else(|| {
+            spans
+                .iter()
+                .rev()
+                .find_map(|span| field_value(&span.fields, name))
+        })
+        .map(str::to_owned)
+}
+
+fn source_module(target: &str, module_path: Option<&str>) -> Option<&'static str> {
+    safe_module(module_path?)?;
+    safe_module(target)
+}
+
+pub(crate) struct StoreLayer {
+    live: Arc<LiveBuffer>,
+    writer: Arc<Shared>,
+    run_id: Arc<str>,
+}
+
+impl StoreLayer {
+    pub(crate) fn new(live: Arc<LiveBuffer>, writer: Arc<Shared>, run_id: Arc<str>) -> Self {
+        Self {
+            live,
+            writer,
+            run_id,
+        }
+    }
+}
+
+impl<S> Layer<S> for StoreLayer
+where
+    S: Subscriber + for<'lookup> LookupSpan<'lookup>,
+{
+    fn on_new_span(&self, attributes: &Attributes<'_>, id: &Id, context: Context<'_, S>) {
+        if let Some(span) = context.span(id)
+            && source_module(span.metadata().target(), span.metadata().module_path()).is_some()
+        {
+            let mut visitor = FieldVisitor::default();
+            attributes.record(&mut visitor);
+            span.extensions_mut().insert(visitor.fields);
+        }
+    }
+
+    fn on_record(&self, id: &Id, values: &Record<'_>, context: Context<'_, S>) {
+        if let Some(span) = context.span(id)
+            && source_module(span.metadata().target(), span.metadata().module_path()).is_some()
+        {
+            let mut visitor = FieldVisitor::default();
+            values.record(&mut visitor);
+            if let Some(fields) = span.extensions_mut().get_mut::<Fields>() {
+                for (name, value) in visitor.fields.0 {
+                    fields.set(&name, || value);
+                }
+            }
+        }
+    }
+
+    fn on_event(&self, event: &Event<'_>, context: Context<'_, S>) {
+        let metadata = event.metadata();
+        let module = if event.is_log() {
+            None
+        } else {
+            source_module(metadata.target(), metadata.module_path())
+        };
+
+        let mut visitor = FieldVisitor::default();
+        if module.is_some() {
+            event.record(&mut visitor);
+        }
+
+        let mut spans = Vec::new();
+        if let Some(scope) = context.event_scope(event) {
+            for span in scope.take(MAX_SPANS) {
+                if let Some(fields) = span.extensions().get::<Fields>() {
+                    spans.push(SpanInfo {
+                        name: safe_span_name(span.name()).to_owned(),
+                        fields: fields.0.clone(),
+                    });
+                }
+            }
+            spans.reverse();
+        }
+        let record = Arc::new(LogRecord {
+            id: None,
+            time: SystemTime::now(),
+            level: *metadata.level(),
+            target: module.unwrap_or("third_party").to_owned(),
+            message: visitor.message.unwrap_or_else(|| match module {
+                Some(_) => "log event".to_owned(),
+                None => "third-party log event".to_owned(),
+            }),
+            task_id: identifier(&visitor.fields, &spans, "task_id"),
+            session_id: identifier(&visitor.fields, &spans, "session_id"),
+            project_id: identifier(&visitor.fields, &spans, "project_id"),
+            fields: visitor.fields.0,
+            spans,
+            run_id: self.run_id.to_string(),
+        });
+        self.live.publish(record.clone());
+        self.writer.enqueue(record);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use tracing::field;
+    use tracing_subscriber::{Registry, prelude::*};
+
+    use super::*;
+
+    struct RawValue<'a>(&'a AtomicBool);
+
+    impl fmt::Debug for RawValue<'_> {
+        fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            self.0.store(true, Ordering::Relaxed);
+            formatter.write_str("SYNTHETIC_RAW_MARKER")
+        }
+    }
+
+    #[test]
+    fn event_and_span_fields_are_sanitized_before_publishing() {
+        let live = Arc::new(LiveBuffer::new(4));
+        let stream = live.subscribe();
+        let writer = Arc::new(Shared::new(7, 8, 8));
+        let subscriber = Registry::default().with(StoreLayer::new(live, writer, "run-1".into()));
+        let formatted = AtomicBool::new(false);
+
+        tracing::subscriber::with_default(subscriber, || {
+            let span = tracing::info_span!(
+                target: "agent::work",
+                "task",
+                task_id = field::Empty,
+                raw = ?RawValue(&formatted),
+                api_key = "SYNTHETIC_API_KEY"
+            );
+            span.record("task_id", "task-1");
+            let _entered = span.enter();
+            tracing::info!(
+                target: "agent::work",
+                message = "task started",
+                state = "running",
+                count = 4_u64,
+                project_id = "/private/SYNTHETIC_PATH",
+                prompt = "SYNTHETIC_PROMPT",
+                raw = ?RawValue(&formatted),
+                session_id = "session-1"
+            );
+            tracing::info!(target: "agent", "{:?}", RawValue(&formatted));
+        });
+
+        let entry = stream.try_next().expect("captured event");
+        assert_eq!(entry.target, "agent");
+        assert_eq!(entry.message, "task started");
+        assert_eq!(entry.task_id.as_deref(), Some("task-1"));
+        assert_eq!(entry.session_id.as_deref(), Some("session-1"));
+        assert_eq!(entry.project_id, None);
+        assert_eq!(
+            entry.spans.first().map(|span| span.name.as_str()),
+            Some("task")
+        );
+        assert_eq!(
+            entry.fields,
+            [
+                ("state".into(), "running".into()),
+                ("count".into(), "4".into()),
+                ("session_id".into(), "session-1".into())
+            ]
+        );
+        assert!(!format!("{entry:?}").contains("SYNTHETIC"));
+        let opaque = stream.try_next().expect("captured opaque message");
+        assert_eq!(opaque.message, "log event");
+        assert!(!formatted.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn unknown_target_and_fields_reduce_to_fixed_metadata() {
+        let live = Arc::new(LiveBuffer::new(4));
+        let stream = live.subscribe();
+        let writer = Arc::new(Shared::new(7, 8, 8));
+        let subscriber = Registry::default().with(StoreLayer::new(live, writer, "run-1".into()));
+
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::warn!(
+                target: "/private/SYNTHETIC_TARGET",
+                message = "SYNTHETIC_MESSAGE",
+                task_id = "task-1",
+                status_code = 400_u64
+            );
+        });
+
+        let entry = stream.try_next().expect("captured third-party event");
+        assert_eq!(entry.target, "third_party");
+        assert_eq!(entry.message, "third-party log event");
+        assert!(entry.fields.is_empty());
+        assert_eq!(entry.task_id, None);
+        assert_eq!(entry.level, tracing::Level::WARN);
+        assert_eq!(source_module("agent", Some("external::library")), None);
+        assert_eq!(source_module("agent", None), None);
+    }
+
+    #[test]
+    fn capture_bounds_span_depth_and_field_count() {
+        fn nested(remaining: usize) {
+            if remaining == 0 {
+                tracing::info!(
+                    target: "agent",
+                    attempt = 1,
+                    bytes = 1,
+                    count = 1,
+                    duration_ms = 1,
+                    duration_us = 1,
+                    elapsed_ms = 1,
+                    elapsed_us = 1,
+                    retry_count = 1,
+                    size = 1,
+                    size_bytes = 1,
+                    status_code = 200,
+                    task_id = "task-1",
+                    session_id = 2_u64,
+                    project_id = 3_u128
+                );
+            } else {
+                let span = tracing::info_span!(target: "agent", "task", count = remaining);
+                let _entered = span.enter();
+                nested(remaining - 1);
+            }
+        }
+
+        let live = Arc::new(LiveBuffer::new(4));
+        let stream = live.subscribe();
+        let writer = Arc::new(Shared::new(7, 8, 8));
+        let subscriber = Registry::default().with(StoreLayer::new(live, writer, "run-1".into()));
+        tracing::subscriber::with_default(subscriber, || nested(MAX_SPANS + 2));
+
+        let entry = stream.try_next().expect("captured event");
+        assert_eq!(entry.fields.len(), MAX_FIELDS);
+        assert_eq!(entry.spans.len(), MAX_SPANS);
+        assert_eq!(entry.task_id.as_deref(), Some("task-1"));
+        assert_eq!(entry.session_id.as_deref(), Some("2"));
+        assert_eq!(entry.project_id.as_deref(), Some("3"));
+        assert_eq!(
+            entry
+                .spans
+                .last()
+                .and_then(|span| field_value(&span.fields, "count")),
+            Some("1")
+        );
+    }
+}
