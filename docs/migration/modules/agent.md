@@ -157,7 +157,7 @@ pub enum AgentEvent {
     Compaction { active: bool },
     Tool { block_id: String, call: ToolCallView },
     Question(QuestionRequest),
-    Error { code: ErrorCode },
+    Error { error: AppError },
     Session { file: SessionFile, run_id: RunId },
     UserMessage(UserMessageView),
     SubAgent(SubAgentView),

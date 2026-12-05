@@ -56,7 +56,7 @@ Workspace members are `crates/*` and `library/*`. Crate names have no `openflow-
 * Levels: `error` = a user-visible failure or data at risk; `warn` = recovered or degraded; `info` = lifecycle (project open/save, task start/finish/cancel, app start/exit); `debug` = diagnostics for developers; `trace` = high-frequency events. Per-frame, per-drag, per-token and per-chunk events are `trace` at most.
 * Open a span for every task, session or run, carrying its ID, so concurrent work can be told apart.
 * Never log secrets (API keys, tokens, authorization headers, cookies) or user content (prompts, replies, document text, file contents, full paths outside the workspace root) at `info` or above. Log IDs, sizes, counts and durations instead. Wrap secrets in `logging::Secret`; `logging` also redacts known field names and key-like values as a second line of defense.
-* Errors that cross a module boundary keep their cause chain; log an error once, where it is handled, not at every layer it passes through.
+* Errors that cross a module boundary keep their cause chain; log an error once, where it is handled, not at every layer it passes through. Log an `AppError` with the fields `error.code`, `error.id` and `error.causes`; never log its `external_message`, and log its `source` at `debug` only.
 * Logging must never block the UI thread or fail the operation it describes.
 
 ## One module, one agent
@@ -71,7 +71,7 @@ A module's **contract** is its public API as seen by other modules: public types
 
 * Write the contract in the module doc ("契约") before writing the implementation. It is the reference every consumer codes against.
 * Once code exists, the crate's public items must match the doc; keep them in `src/contracts.rs` re-exported from the library root, so the surface is easy to review.
-* Contracts use plain data (`serde` types, enums, traits). No GPUI types, no `anyhow::Error` across the boundary: use typed errors with stable variants. Long-running work returns a task with progress events, cancellation and a result (shapes shared through `types`).
+* Contracts use plain data (`serde` types, enums, traits). No GPUI types, no `anyhow::Error` across the boundary: use typed errors with stable variants. A failure that reaches `ui`, a task event, a persisted checkpoint or a plugin is a `types::AppError`; each crate converts its own typed errors into it, and `app` converts the errors of crates without a `types` dependency such as `logging`. Long-running work returns a task with progress events, cancellation and a result (shapes shared through `types`).
 * **Changing a contract** is a separate change that updates the module doc and every consumer affected, and says what breaks. Prefer additive changes (`#[non_exhaustive]` enums and structs, new methods with defaults).
 * A consumer that needs something not in the contract writes the port it wants in its own crate and asks `app` to adapt; it does not reach into another crate.
 * Develop against contracts with fakes: a consumer's tests use in-crate fake implementations of its ports, not the real provider crate.

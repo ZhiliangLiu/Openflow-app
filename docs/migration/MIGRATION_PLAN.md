@@ -44,7 +44,7 @@
 | crate | 职责 | 允许的内部依赖 | 文档 |
 |---|---|---|---|
 | `logging` | P0 日志与诊断基础设施。SQLite 默认保留 7 天，数据库与 WAL 合计触发软清理，公开丢弃计数和降级状态。 | 无 | [logging](modules/logging.md) |
-| `types` | 标识、任务事件、取消令牌和稳定错误码。序列化限于实际交换或持久化字段。 | 无 | [types](modules/types.md) |
+| `types` | 标识、任务事件、取消令牌和通用错误 `AppError`（含稳定错误码）。序列化限于实际交换或持久化字段。 | 无 | [types](modules/types.md) |
 | `canvas` | 旧画布格式、命令、撤销、排版。输入输出为字节或值。 | types、logging | [canvas](modules/canvas.md) |
 | `workspace` | 目录能力、路径验证、文件修订与安全发布、项目列表、全局设置。用户数据的磁盘写入由本模块管理。 | types、logging | [workspace](modules/workspace.md) |
 | `agent` | 会话、上下文、模型流、工具、团队、自动化调度与恢复。所需能力由端口注入。 | types、providers、logging | [agent](modules/agent.md) |

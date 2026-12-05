@@ -45,7 +45,7 @@
 | 异步 | `tokio` | 任务运行时 |
 | 事件通道 | `tokio::sync`（`mpsc`、`broadcast`、`watch`） | 向 `ui` 推送 |
 | 序列化 | `serde`、`serde_json` | 需要落盘的恢复记录与旧设置值 |
-| 错误 | `thiserror` | `AppError` |
+| 错误 | `types` 的 `AppError` | 公共 API 直接返回，不再另定义错误类型 |
 | 文件变更 | [workspace](workspace.md) 提供的通知 | 外部变更提示，保存仍校验内容修订号 |
 
 ## 设计
@@ -190,10 +190,10 @@ pub enum TaskState {
     Queued,
     Running,
     Succeeded,
-    Failed(TaskFailure),
+    Failed(AppError),
     Cancelled,
     Interrupted,
-    ResultUnknown(TaskFailure),
+    ResultUnknown(AppError),
 }
 
 pub struct AppEvents { }
@@ -227,13 +227,13 @@ pub enum AppEvent {
 pub struct PlatformPorts { pub dialogs: Arc<dyn Dialogs>, pub notifications: Arc<dyn Notifications>, pub clipboard: Arc<dyn ClipboardAccess> }
 ```
 
-- `TaskSnapshot` 提供最新进度、取消状态和终态摘要。`Failed` 与 `ResultUnknown` 携带稳定错误码。`PendingQuestion` 和 `PendingApproval` 提供请求 ID、所属对象及表单或审批内容。`CanvasSaveState` 提供画布 ID、当前编辑是否未保存及最近保存错误。
+- `TaskSnapshot` 提供最新进度、取消状态和终态摘要。`Failed` 与 `ResultUnknown` 携带 `AppError`。`PendingQuestion` 和 `PendingApproval` 提供请求 ID、所属对象及表单或审批内容。`CanvasSaveState` 提供画布 ID、当前编辑是否未保存及最近保存错误。
 - `resume_generation` 按既有任务 ID 查询、校验产物或恢复附加。并发请求共享已运行的恢复任务。无恢复证据时返回 `app.task_not_resumable`，保留结果未知状态。
 - `AppEvents::next` 返回 `None` 表示订阅已结束。`ResyncRequired` 后停止交付旧订阅中的增量。恢复流程由 `ui` 重新调用 `subscribe`，用新快照更新界面。
 - `SaveResolution::Overwrite` 的 `None` 只表示用户确认时目标缺失，提交仍使用独占新建。实时变更导致挂起冲突失效时返回新的冲突。
 - 其余方法按对应业务契约补全。旧版业务映射的未验证项见待定问题。
 - `PlatformPorts` 是 `ui`/平台提供的最小端口（对话框、通知、剪贴板），用于让 `app` 保持无 GPUI；测试用假实现。
-- `AppError` 是各模块错误的包装（保留稳定码与原因链），`ui` 按码本地化。
+- `AppError` 是 [types](types.md) 的通用错误。`app` 为每个业务 crate 的类型化错误实现到 `AppError` 的转换（`logging` 的 `LogError` 也在此转换），保留稳定码并把原因链记为 `causes`；`app` 自己的失败使用 `app.*` 码。`ui` 按码本地化。
 
 ### 需要的端口
 
