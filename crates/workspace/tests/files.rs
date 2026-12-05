@@ -284,6 +284,39 @@ async fn checked_write_rejects_same_bytes_in_replaced_parent() {
 }
 
 #[tokio::test]
+async fn checked_write_reports_replaced_entry_type_as_conflict() {
+    let (directory, workspace) = temporary_workspace().await;
+    let disk_path = directory.path().join("canvas");
+    std::fs::write(&disk_path, b"old").expect("file");
+    let path = WorkspacePath::parse("canvas").expect("path");
+    let snapshot = workspace
+        .read(&path, &CancellationToken::new())
+        .await
+        .expect("read");
+    let key = snapshot.entry_key().clone();
+    let (_, revision) = snapshot.into_parts();
+    std::fs::remove_file(&disk_path).expect("remove");
+    std::fs::create_dir(&disk_path).expect("directory");
+    let result = workspace
+        .write_checked(
+            &path,
+            b"new",
+            WriteMode::Overwrite {
+                expected: Some(revision),
+            },
+            &key,
+        )
+        .await;
+    assert!(matches!(result, Err(WorkspaceError::Conflict)));
+    std::fs::remove_dir(&disk_path).expect("remove directory");
+    std::os::unix::fs::symlink(directory.path().join("target"), &disk_path).expect("symlink");
+    let result = workspace
+        .write_checked(&path, b"new", WriteMode::CreateNew, &key)
+        .await;
+    assert!(matches!(result, Err(WorkspaceError::Conflict)));
+}
+
+#[tokio::test]
 async fn checked_create_rebuilds_missing_entry_but_preserves_existing_target() {
     let (directory, workspace) = temporary_workspace().await;
     let disk_path = directory.path().join("canvas");

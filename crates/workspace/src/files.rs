@@ -373,23 +373,45 @@ impl Workspace {
             {
                 return Err(WorkspaceError::Conflict);
             }
+            Err(WorkspaceError::Symlink | WorkspaceError::UnsupportedEntry)
+                if expected_entry.is_some() =>
+            {
+                return Err(WorkspaceError::Conflict);
+            }
             Err(error) => return Err(error),
         };
         if expected_entry.is_some_and(|entry| entry.parent != parent.identity()) {
             return Err(WorkspaceError::Conflict);
         }
-        let existing = parent.inspect(&leaf)?;
+        let existing = match parent.inspect(&leaf) {
+            Ok(existing) => existing,
+            Err(WorkspaceError::Symlink | WorkspaceError::UnsupportedEntry)
+                if expected_entry.is_some() =>
+            {
+                return Err(WorkspaceError::Conflict);
+            }
+            Err(error) => return Err(error),
+        };
         if matches!(mode, WriteMode::CreateNew) && existing.is_some() {
             return Err(WorkspaceError::AlreadyExists);
         }
         let (key, canonical, target_name) = match existing {
             Some(info) if info.kind == EntryKind::File => {
-                let file = parent.open_regular_file_for_write(&leaf)?;
+                let file = match parent.open_regular_file_for_write(&leaf) {
+                    Ok(file) => file,
+                    Err(
+                        WorkspaceError::NotFound
+                        | WorkspaceError::Symlink
+                        | WorkspaceError::UnsupportedEntry,
+                    ) if expected_entry.is_some() => return Err(WorkspaceError::Conflict),
+                    Err(error) => return Err(error),
+                };
                 let name = parent.actual_name(&leaf, &file)?;
                 let key = WorkspaceEntryKey::new(parent.identity(), name.clone());
                 let canonical = parent_path.join(&name)?;
                 (key, canonical, name)
             }
+            Some(_) if expected_entry.is_some() => return Err(WorkspaceError::Conflict),
             Some(_) => return Err(WorkspaceError::UnsupportedEntry),
             None => (
                 WorkspaceEntryKey::new(parent.identity(), leaf.clone()),
@@ -574,6 +596,11 @@ impl Workspace {
             } => {
                 let current = match parent.open_regular_file(&prepared.leaf) {
                     Err(WorkspaceError::NotFound) => return Err(WorkspaceError::Conflict),
+                    Err(WorkspaceError::Symlink | WorkspaceError::UnsupportedEntry)
+                        if prepared.check_entry =>
+                    {
+                        return Err(WorkspaceError::Conflict);
+                    }
                     result => result?,
                 };
                 if hash_file(current)? != *expected {
@@ -612,7 +639,11 @@ impl Workspace {
                 if let WriteMode::Overwrite { expected } = mode {
                     let file = match parent.open_regular_file(&prepared.leaf) {
                         Err(WorkspaceError::NotFound) if expected.is_none() => return Ok(()),
-                        Err(WorkspaceError::NotFound) => return Err(WorkspaceError::Conflict),
+                        Err(
+                            WorkspaceError::NotFound
+                            | WorkspaceError::Symlink
+                            | WorkspaceError::UnsupportedEntry,
+                        ) => return Err(WorkspaceError::Conflict),
                         result => result?,
                     };
                     if parent.actual_name(&prepared.leaf, &file)? != prepared.key.name {

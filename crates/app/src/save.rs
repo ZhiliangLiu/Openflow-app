@@ -105,7 +105,14 @@ impl AppHandle {
         resolution: Option<SaveResolution>,
         closing: bool,
     ) -> Result<(), AppError> {
-        let lane = self.state().canvas(&id)?.lane.clone();
+        let lane = {
+            let mut state = self.state();
+            let canvas = state.canvas_mut(&id)?;
+            if matches!(&resolution, Some(SaveResolution::Reload { .. })) {
+                canvas.cancel_timer();
+            }
+            canvas.lane.clone()
+        };
         let _lane = lane.lock().await;
         self.save_locked(id, resolution, None, closing).await
     }
@@ -353,15 +360,15 @@ impl State {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
     use canvas::Viewport;
 
-    #[tokio::test(start_paused = true)]
-    async fn older_completion_advances_disk_baseline_without_clearing_new_edit() {
-        let directory = tempfile::tempdir().expect("project");
-        let root = WorkspaceRoot::open(directory.path()).await.expect("root");
+    async fn app_with_canvas(directory: &Path) -> (AppHandle, CanvasId, WorkspacePath, Workspace) {
+        let root = WorkspaceRoot::open(directory).await.expect("root");
         let lease = root
-            .try_lock_editing(&directory.path().join("locks"))
+            .try_lock_editing(&directory.join("locks"))
             .await
             .expect("lease");
         let workspace = Workspace::new(root.clone());
@@ -384,7 +391,7 @@ mod tests {
         let id = CanvasId(2);
         let handle = AppHandle(Arc::new(Shared {
             installation: root.clone(),
-            lock_directory: directory.path().join("locks"),
+            lock_directory: directory.join("locks"),
             registry: None,
             settings: None,
             lifecycle: Mutex::new(()),
@@ -397,12 +404,12 @@ mod tests {
                     watcher: None,
                     watch_revision: 0,
                     summary: ProjectSummary {
-                        directory: directory.path().to_path_buf(),
+                        directory: directory.to_path_buf(),
                         name: "test".into(),
                     },
                     canvases: HashMap::from([(
                         id,
-                        OpenCanvas::new(path.clone(), entry.clone(), baseline.clone(), initial),
+                        OpenCanvas::new(path.clone(), entry, baseline, initial),
                     )]),
                 }),
                 closing: false,
@@ -413,6 +420,18 @@ mod tests {
                 unavailable: Vec::new(),
             }),
         }));
+        (handle, id, path, workspace)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn older_completion_advances_disk_baseline_without_clearing_new_edit() {
+        let directory = tempfile::tempdir().expect("project");
+        let (handle, id, path, workspace) = app_with_canvas(directory.path()).await;
+        let (entry, baseline) = {
+            let state = handle.state();
+            let canvas = state.canvas(&id).expect("canvas");
+            (canvas.entry.clone(), canvas.disk_revision.clone())
+        };
 
         handle
             .apply_canvas(&id, viewport(1.0))
@@ -456,6 +475,62 @@ mod tests {
                 .x(),
             2.0
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reload_cancels_queued_autosave_before_reading_disk() {
+        let directory = tempfile::tempdir().expect("project");
+        let (handle, id, path, workspace) = app_with_canvas(directory.path()).await;
+        let lane = handle.state().canvas(&id).expect("canvas").lane.clone();
+        let guard = lane.lock().await;
+        handle
+            .apply_canvas(&id, viewport(10.0))
+            .await
+            .expect("local edit");
+        let edit_revision = handle.canvas_view(&id).expect("view").edit_revision();
+        tokio::time::advance(AUTOSAVE_DELAY).await;
+        for _ in 0..8 {
+            tokio::task::yield_now().await;
+        }
+        let reload = {
+            let handle = handle.clone();
+            tokio::spawn(async move {
+                handle
+                    .save_canvas(&id, Some(SaveResolution::Reload { edit_revision }))
+                    .await
+            })
+        };
+        for _ in 0..16 {
+            if handle
+                .state()
+                .canvas(&id)
+                .expect("canvas")
+                .deadline
+                .is_none()
+            {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert!(
+            handle
+                .state()
+                .canvas(&id)
+                .expect("canvas")
+                .deadline
+                .is_none()
+        );
+        let mut external = CanvasSession::open(CanvasDocument::new());
+        external.apply(viewport(20.0)).expect("external edit");
+        let bytes = external.document().to_bytes().expect("external bytes");
+        workspace
+            .write(&path, &bytes, WriteMode::Overwrite { expected: None })
+            .await
+            .expect("external write");
+        drop(guard);
+        reload.await.expect("join").expect("reload");
+        let reopened = handle.open_canvas(&path).await.expect("reopened canvas");
+        assert_eq!(reopened.document().viewport().x(), 20.0);
     }
 
     fn viewport(x: f64) -> CanvasCommand {

@@ -10,7 +10,7 @@ use app::{
 };
 use canvas::{CanvasCommand, CanvasDocument, CanvasSession, NodeId, Point, Viewport};
 use logging::LogConfig;
-use workspace::{FileRevision, SettingsStore, WorkspacePath};
+use workspace::{FileRevision, SettingsStore, WorkspaceError, WorkspacePath, WorkspaceRoot};
 
 const CANVAS: &[u8] = include_bytes!("../../canvas/tests/fixtures/legacy-canvas.json");
 const SETTINGS: &str = include_str!("../../workspace/tests/fixtures/legacy-settings.json");
@@ -128,7 +128,23 @@ async fn save_chain_child() {
         registry["unknownRegistryField"],
         old_registry["unknownRegistryField"]
     );
-    assert!(handle.canvas_view(&canvas).is_err());
+    assert_eq!(
+        handle
+            .canvas_view(&canvas)
+            .expect_err("closed project has no canvases")
+            .code()
+            .as_str(),
+        "app.no_project"
+    );
+    assert_eq!(
+        handle
+            .apply_canvas(&canvas, viewport(0.0))
+            .await
+            .expect_err("closed project rejects edits")
+            .code()
+            .as_str(),
+        "app.no_project"
+    );
 
     handle
         .open_project(ProjectLocation::new(project.clone()))
@@ -147,7 +163,15 @@ async fn save_chain_child() {
     assert_eq!(text.fields()["data"]["textPath"], "assets/text./content.md");
     assert_eq!(text.fields()["data"]["nestedUnknown"]["a"]["b"][2], 1.5);
 
-    let active = exercise_conflicts(&mut app, &handle, reopened.id(), &path, &canvas_path).await;
+    let active = exercise_conflicts(
+        &mut app,
+        &handle,
+        reopened.id(),
+        &path,
+        &canvas_path,
+        &home.join("Library/Application Support/Openflow Locks/projects"),
+    )
+    .await;
     handle
         .open_project(ProjectLocation::new(other.clone()))
         .await
@@ -182,6 +206,37 @@ async fn save_chain_child() {
             .iter()
             .any(|state| state.canvas() == second.id() && state.is_modified())
     );
+
+    handle
+        .save_canvas(second.id(), None)
+        .await
+        .expect("save before watcher test");
+    let (_, mut events) = handle.subscribe();
+    let moved = other.with_file_name("second-moved");
+    fs::rename(&other, &moved).expect("move watched project");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while let Some(delivery) = events.next().await {
+            if let AppEventDelivery::Event {
+                event: AppEvent::CapabilityUnavailable(error),
+                ..
+            } = delivery
+                && error.code().as_str() == "app.workspace_watcher_unavailable"
+            {
+                return;
+            }
+        }
+        panic!("subscription ended before watcher degradation");
+    })
+    .await
+    .expect("watcher degradation reported");
+    let (snapshot, _) = handle.subscribe();
+    assert!(
+        snapshot
+            .unavailable_capabilities()
+            .iter()
+            .any(|error| error.code().as_str() == "app.workspace_watcher_unavailable")
+    );
+    fs::rename(&moved, &other).expect("restore watched project");
 
     app.shutdown()
         .await
@@ -261,6 +316,7 @@ async fn exercise_conflicts(
     canvas: &CanvasId,
     path: &WorkspacePath,
     canvas_path: &Path,
+    lock_directory: &Path,
 ) -> CanvasId {
     let (snapshot, mut events) = handle.subscribe();
     fs::write(canvas_path, external_content(150.0)).expect("external edit while clean");
@@ -304,6 +360,13 @@ async fn exercise_conflicts(
         app.shutdown().await.is_err(),
         "shutdown must retain unsaved edits"
     );
+    let root = WorkspaceRoot::open(canvas_path.parent().expect("project directory"))
+        .await
+        .expect("project root");
+    assert!(matches!(
+        root.try_lock_editing(lock_directory).await,
+        Err(WorkspaceError::ProjectInUse)
+    ));
     assert_eq!(disk_viewport(canvas_path), 200.0);
     assert_eq!(
         handle

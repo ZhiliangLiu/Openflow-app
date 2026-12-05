@@ -169,7 +169,9 @@ impl State {
     fn canvas_mut(&mut self, id: &CanvasId) -> Result<&mut OpenCanvas, AppError> {
         self.project
             .as_mut()
-            .and_then(|project| project.canvases.get_mut(id))
+            .ok_or_else(|| app_error("app.no_project"))?
+            .canvases
+            .get_mut(id)
             .ok_or_else(|| app_error("app.not_found"))
     }
 
