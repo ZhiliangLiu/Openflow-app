@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::fmt;
 use std::str::FromStr;
 
+use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -100,8 +101,25 @@ macro_rules! code {
 
         impl<'de> Deserialize<'de> for $name {
             fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-                let text = String::deserialize(deserializer)?;
-                Self::parse(&text).map_err(serde::de::Error::custom)
+                struct CodeVisitor;
+
+                impl<'de> Visitor<'de> for CodeVisitor {
+                    type Value = $name;
+
+                    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                        formatter.write_str("a string code")
+                    }
+
+                    fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+                        $name::parse(value).map_err(de::Error::custom)
+                    }
+
+                    fn visit_string<E: de::Error>(self, value: String) -> Result<Self::Value, E> {
+                        $name::parse(&value).map_err(de::Error::custom)
+                    }
+                }
+
+                deserializer.deserialize_string(CodeVisitor)
             }
         }
     };
@@ -187,6 +205,32 @@ mod tests {
         assert!(!code_error.to_string().contains("PRIVATE_MARKER"));
         let stage_error = StageCode::parse("PRIVATE_MARKER").unwrap_err();
         assert!(!stage_error.to_string().contains("PRIVATE_MARKER"));
+    }
+
+    #[test]
+    fn logging_error_code_samples_match() {
+        for code in [
+            "workspace.path_outside_root",
+            "local_models.model_unavailable",
+        ] {
+            assert!(ErrorCode::parse(code).is_ok());
+            assert!(StageCode::parse(code).is_ok());
+        }
+
+        for code in [
+            "PRIVATE_MARKER",
+            "/private/path",
+            "https://example.test/?key=synthetic",
+            "a.b.c",
+            "Agent.provider_error",
+            "agent.provider error",
+            "agent.",
+            ".agent",
+            "agent.provider_error,",
+        ] {
+            assert!(ErrorCode::parse(code).is_err());
+            assert!(StageCode::parse(code).is_err());
+        }
     }
 
     #[test]

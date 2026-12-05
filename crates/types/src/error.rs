@@ -105,14 +105,24 @@ fn valid_param_key(key: &str) -> bool {
         && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
+fn truncate_text(text: &str) -> String {
+    text.chars().take(MAX_PARAM_TEXT_CHARS).collect()
+}
+
+fn truncate_owned_text(text: String) -> String {
+    if text.chars().count() <= MAX_PARAM_TEXT_CHARS {
+        text
+    } else {
+        truncate_text(&text)
+    }
+}
+
 fn insert_param(params: &mut BTreeMap<String, ParamValue>, key: &str, value: ParamValue) {
     if !valid_param_key(key) {
         return;
     }
     let value = match value {
-        ParamValue::Text(text) => {
-            ParamValue::Text(text.chars().take(MAX_PARAM_TEXT_CHARS).collect())
-        }
+        ParamValue::Text(text) => ParamValue::Text(truncate_owned_text(text)),
         other => other,
     };
     if let Some(existing) = params.get_mut(key) {
@@ -139,13 +149,13 @@ impl<'de> Visitor<'de> for ParamValueVisitor {
 
     fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
         Ok(ParamValueFields {
-            value: Some(ParamValue::Text(value.to_owned())),
+            value: Some(ParamValue::Text(truncate_text(value))),
         })
     }
 
     fn visit_string<E: de::Error>(self, value: String) -> Result<Self::Value, E> {
         Ok(ParamValueFields {
-            value: Some(ParamValue::Text(value)),
+            value: Some(ParamValue::Text(truncate_owned_text(value))),
         })
     }
 
@@ -192,6 +202,40 @@ impl<'de> Deserialize<'de> for ParamValueFields {
     }
 }
 
+struct ParamKey(Option<String>);
+
+struct ParamKeyVisitor;
+
+impl<'de> Visitor<'de> for ParamKeyVisitor {
+    type Value = ParamKey;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a parameter key")
+    }
+
+    fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+        Ok(ParamKey(if valid_param_key(value) {
+            Some(value.to_owned())
+        } else {
+            None
+        }))
+    }
+
+    fn visit_string<E: de::Error>(self, value: String) -> Result<Self::Value, E> {
+        Ok(ParamKey(if valid_param_key(&value) {
+            Some(value)
+        } else {
+            None
+        }))
+    }
+}
+
+impl<'de> Deserialize<'de> for ParamKey {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        deserializer.deserialize_string(ParamKeyVisitor)
+    }
+}
+
 struct ParamsVisitor;
 
 impl<'de> Visitor<'de> for ParamsVisitor {
@@ -203,9 +247,9 @@ impl<'de> Visitor<'de> for ParamsVisitor {
 
     fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
         let mut params = BTreeMap::new();
-        while let Some(key) = map.next_key::<String>()? {
+        while let Some(key) = map.next_key::<ParamKey>()? {
             let candidate = map.next_value::<ParamValueFields>()?;
-            if let Some(value) = candidate.value {
+            if let (Some(key), Some(value)) = (key.0, candidate.value) {
                 insert_param(&mut params, &key, value);
             }
         }
@@ -219,11 +263,28 @@ fn deserialize_params<'de, D: Deserializer<'de>>(
     deserializer.deserialize_map(ParamsVisitor)
 }
 
+struct ExternalMessageVisitor;
+
+impl<'de> Visitor<'de> for ExternalMessageVisitor {
+    type Value = Option<ExternalMessage>;
+
+    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("a string")
+    }
+
+    fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
+        Ok(ExternalMessage::new(value))
+    }
+
+    fn visit_string<E: de::Error>(self, value: String) -> Result<Self::Value, E> {
+        Ok(ExternalMessage::new(&value))
+    }
+}
+
 fn deserialize_external_message<'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<ExternalMessage>, D::Error> {
-    let text = String::deserialize(deserializer)?;
-    Ok(ExternalMessage::new(&text))
+    deserializer.deserialize_string(ExternalMessageVisitor)
 }
 
 struct CausesVisitor;

@@ -143,6 +143,7 @@ flowchart LR
   4. 在文件末尾 `#[cfg(test)] mod tests` 写下列单元测试。
 - **注意事项**
   - `Deserialize` 必须调用 `parse`，不能 `#[derive(Deserialize)]` 或 `#[serde(transparent)]`，否则反序列化会绕过校验。做法：先反序列化为 `String`（或用接受 `&str` 与 `String` 的 `Visitor`），再 `parse`，失败时用 `serde::de::Error::custom` 包装 `IdentifierError`（其 `Display` 不含输入，所以安全）。
+  - `Deserialize` 用字符串 Visitor 直接调用 `parse`，不要先 `String::deserialize`；否则超长的外部 ID 会先整块分配。
   - 用 `git show master:apps/server/src/utils/media/tasks.ts` 核对 `recordSchema` 与 `taskPath`，用 `git show master:apps/server/src/agent/runtime/agentTeam.ts` 和 `git show master:apps/server/src/agent/runtime/schedule.ts` 核对 `fileSchema`、`sessionFile` 和运行记录 schema。测试用合成 ID；现存数据文件的往返由持久化格式所属模块验收。
   - 按字节检查安全标识字符集（`text.bytes()`），不要用 `char::is_alphanumeric`，它接受非 ASCII 字母。该字符集只用于 `SessionId`；`TaskId`、`RunId`、`ErrorId` 只走 UUID 校验。
   - 不对输入做大小写转换或修剪空白，保存的必须与输入逐字节相同。
@@ -192,10 +193,11 @@ flowchart LR
 | `codes_reject_invalid_shapes` | 空串 → `Empty`；97 字节 → `TooLong`；`agent`、`a.b.c` → `SegmentCount`；`agent.`、`.agent`、`Agent.x`、`agent.x y`、`agent-x.y`、`1agent.x`、`agent._x` → `InvalidSegment`。 |
 | `static_and_parsed_codes_are_equal_and_hash_equal` | `ErrorCode::from_static("a.b")` 与 `ErrorCode::parse("a.b")` 相等，放入 `HashSet` 后只有一项。 |
 | `code_errors_do_not_echo_input` | 解析 `PRIVATE_MARKER` 失败后，错误文本不含该标记。 |
+| `logging_error_code_samples_match` | `crates/logging/src/redact.rs` 的 `text_and_identifier_allowlists_reject_sensitive_shapes` 中 `error.code` 的每个正反例，`ErrorCode` 与 `StageCode` 得到相同的接受或拒绝结论。 |
 | `stage_code_deserialization_rejects_invalid` | `serde_json` 读取合法 `a.b` 得到与 `StageCode::parse` 相等的值；读取 `"Bad"` 失败。 |
 
   从 `crates/logging/src/redact.rs` 的 `text_and_identifier_allowlists_reject_sensitive_shapes` 取 `error.code` 的每个正反例，分别验证两种码均接受或拒绝。精确错误变体按上表检查。
-- **完成条件**　`cargo test -p types --locked --lib code::tests` 报告 5 passed、0 failed。
+- **完成条件**　`cargo test -p types --locked --lib code::tests` 报告 6 passed、0 failed。
 
 ### T4 通用错误
 
@@ -229,13 +231,13 @@ flowchart LR
   6. 在 `error.rs` 写 `Serialize`、私有反序列化结构与三个字段反序列化函数，再实现 `AppError` 的 `Deserialize`。
   7. 写单元测试。
 - **注意事项**
-  - `params` 用 `deserialize_map`。键读为 `String`，值用私有包装类型加 `deserialize_any` 读取。`visit_str`、`visit_string` 产生 `Text`，`visit_bool` 产生 `Bool`，`visit_i64` 产生 `Integer`，`visit_u64` 用 `i64::try_from` 转换。超范围、浮点和 JSON `null` 视为无值。数组和对象用 `IgnoredAny` 消耗全部内容后视为无值。仅将保留的值交给参数插入函数。字段类型错误或解析器错误直接传播。
+  - `params` 用 `deserialize_map`。键用私有类型读取，长度或字符集不合法时丢弃；值用私有包装类型加 `deserialize_any` 读取。`visit_str`、`visit_string` 产生 `Text` 并按 256 个字符截断，`visit_bool` 产生 `Bool`，`visit_i64` 产生 `Integer`，`visit_u64` 用 `i64::try_from` 转换。超范围、浮点和 JSON `null` 视为无值。数组和对象用 `IgnoredAny` 消耗全部内容后视为无值。仅将保留的值交给参数插入函数。字段类型错误或解析器错误直接传播。
   - 顶层使用 `deserialize_map`。在 `visit_map` 内用 `serde::de::value::MapAccessDeserializer` 把字段交给私有结构的 `Deserialize`，拒绝顶层数组。
   - 针对参数顺序或重复键的测试直接用 `serde_json::from_str` 读取原始文本。`serde_json::Value` 会合并重复键，默认还会按键排序。 [对象存储](https://docs.rs/serde_json/latest/serde_json/map/index.html) · [对象反序列化](https://docs.rs/serde_json/latest/src/serde_json/value/de.rs.html#121-146)
   - 非负整数会调用 `visit_u64`，测试必须覆盖 `{"count": 3}`。
   - `visit_seq`、`visit_map` 不消耗内容就返回会让后续解析错位。
   - 截断用 `chars().take(n).collect::<String>()`，不要按字节切片，否则会切断多字节字符或 panic。
-  - `external_message` 的字段反序列化函数先读取 `String`，再调用 `ExternalMessage::new`；显式 `null` 在读取时失败。
+  - `external_message` 的字段反序列化函数用字符串 Visitor 接收 `&str` 或 `String`，再调用 `ExternalMessage::new`；显式 `null` 在读取时失败。
   - `causes` 用逐项 Visitor 读取并校验每一项，只保留前 8 项。任一项读取或校验失败时传播错误。
   - `Debug`、`Display` 绝不能输出 `params`、`external_message`、`source`。不要 `#[derive(Debug)]` 在 `AppErrorInner` 或 `AppErrorBuilder` 上再委托，`AppErrorBuilder` 也手写 `Debug`，只输出 `code` 并 `finish_non_exhaustive()`。
   - 构建器把 `Box` 中的 `source` 移入内部结构；克隆时外层的 `Arc` 共享同一份源错误。
@@ -355,7 +357,7 @@ cargo test -p types --locked
 cargo metadata --locked --format-version 1 --no-deps
 ```
 
-预期 `cargo test -p types --locked` 报告单元测试 31 项（T2 5、T3 5、T4 14、T5 7）、集成测试 6 项全部通过，0 failed。检查 `cargo metadata` 输出中 `packages` 的 `name` 为 `types` 的项，其 `dependencies` 的所有 `path` 均为 `null`（含开发依赖）。
+预期 `cargo test -p types --locked` 报告单元测试 32 项（T2 5、T3 6、T4 14、T5 7）、集成测试 6 项全部通过，0 failed。检查 `cargo metadata` 输出中 `packages` 的 `name` 为 `types` 的项，其 `dependencies` 的所有 `path` 均为 `null`（含开发依赖）。
 
 以 `tests/types.rs` 从 crate 外验证根级公共导出。
 
