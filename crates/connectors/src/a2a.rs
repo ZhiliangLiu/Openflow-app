@@ -1,3 +1,9 @@
+//! A2A v1 remote team client.
+//!
+//! Run responses and SSE events have no pre-parse byte limit because the
+//! `a2a-client-lf` transport reads them unbounded. Only projected text and
+//! artifact counts are bounded.
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::future::Future;
@@ -5,17 +11,36 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+use a2a::AgentCard;
+use a2a::Artifact;
+use a2a::CancelTaskRequest;
+use a2a::GetTaskRequest;
+use a2a::Message;
+use a2a::Part;
+use a2a::PartContent;
+use a2a::ProtocolVersion;
+use a2a::Role;
+use a2a::SVC_PARAM_VERSION;
+use a2a::SendMessageRequest;
+use a2a::SendMessageResponse;
+use a2a::StreamResponse;
+use a2a::Task;
+use a2a::TaskArtifactUpdateEvent;
+use a2a::TaskState;
+use a2a::TaskStatus;
+use a2a::TaskStatusUpdateEvent;
+use a2a::TransportProtocol;
+use a2a::VERSION;
 use a2a_client::jsonrpc::JsonRpcTransport;
 use a2a_client::rest::RestTransport;
 use a2a_client::{ServiceParams, Transport};
 use futures::StreamExt;
 use logging::Secret;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::sync::OwnedMutexGuard;
 use tokio::sync::mpsc;
 use url::Url;
-use uuid::Uuid;
 
 use crate::contracts::{ConnectorError, ConnectorErrorCode, RequestContext};
 use types::CancellationToken;
@@ -30,7 +55,6 @@ const ID_LIMIT: usize = 512;
 const AGGREGATE_LIMIT: usize = 16000;
 const ARTIFACT_LIMIT: usize = 128;
 const CHANNEL_CAPACITY: usize = 16;
-const A2A_VERSION: &str = "1.0";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -566,7 +590,7 @@ impl A2aClient {
             tenant: selected.tenant,
             token: endpoint.token_value().map(Arc::<str>::from),
             forward_token: selected.forward_token,
-            streaming: card.capabilities.streaming,
+            streaming: card.capabilities.streaming.unwrap_or(false),
             admission: Arc::new(Admission::default()),
             degraded: self.degraded.clone(),
         })
@@ -580,10 +604,12 @@ enum Binding {
 }
 
 impl Binding {
-    fn parse(value: &str) -> Option<Self> {
-        if value.eq_ignore_ascii_case("JSONRPC") || value.eq_ignore_ascii_case("JSON-RPC") {
+    fn parse(value: &TransportProtocol) -> Option<Self> {
+        if value.eq_ignore_ascii_case(a2a::TRANSPORT_PROTOCOL_JSONRPC)
+            || value.eq_ignore_ascii_case("JSON-RPC")
+        {
             Some(Self::JsonRpc)
-        } else if value.eq_ignore_ascii_case("HTTP+JSON")
+        } else if value.eq_ignore_ascii_case(a2a::TRANSPORT_PROTOCOL_HTTP_JSON)
             || value.eq_ignore_ascii_case("HTTP_JSON")
             || value.eq_ignore_ascii_case("REST")
         {
@@ -601,36 +627,6 @@ impl Binding {
     }
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CardDocument {
-    name: String,
-    #[serde(default)]
-    description: String,
-    version: String,
-    #[serde(default)]
-    supported_interfaces: Vec<CardInterface>,
-    #[serde(default)]
-    capabilities: CardCapabilities,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CardInterface {
-    url: String,
-    protocol_binding: String,
-    #[serde(default)]
-    protocol_version: String,
-    #[serde(default)]
-    tenant: Option<String>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct CardCapabilities {
-    #[serde(default)]
-    streaming: bool,
-}
-
 struct SelectedInterface {
     url: String,
     binding: Binding,
@@ -639,7 +635,7 @@ struct SelectedInterface {
 }
 
 fn select_interface(
-    card: &CardDocument,
+    card: &AgentCard,
     card_url: &Url,
     endpoint: &A2aEndpoint,
 ) -> Result<SelectedInterface, ConnectorError> {
@@ -681,10 +677,10 @@ fn select_interface(
 async fn fetch_card(
     http: &reqwest::Client,
     endpoint: &A2aEndpoint,
-) -> Result<CardDocument, ConnectorError> {
+) -> Result<AgentCard, ConnectorError> {
     let mut request = http
         .get(endpoint.card_url())
-        .header("A2A-Version", A2A_VERSION)
+        .header(SVC_PARAM_VERSION, VERSION)
         .header("Accept", "application/json");
     if let Some(token) = endpoint.token_value() {
         request = request.bearer_auth(token);
@@ -703,7 +699,7 @@ async fn fetch_card(
         return Err(ConnectorError::connection_failed());
     }
     let bytes = read_bounded(response, CARD_LIMIT_BYTES).await?;
-    serde_json::from_slice(&bytes).map_err(|_| ConnectorError::protocol_error())
+    serde_json::from_slice::<AgentCard>(&bytes).map_err(|_| ConnectorError::protocol_error())
 }
 
 async fn read_bounded(
@@ -746,7 +742,7 @@ fn normalize_origin(value: &str) -> Result<String, ConnectorError> {
     Ok(url.origin().ascii_serialization())
 }
 
-fn protocol_major_is_one(version: &str) -> bool {
+fn protocol_major_is_one(version: &ProtocolVersion) -> bool {
     version.split('.').next().is_some_and(|major| major == "1")
 }
 
@@ -829,35 +825,6 @@ struct RunSpec {
     cancel: CancellationToken,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RemoteState {
-    Unspecified,
-    Submitted,
-    Working,
-    Completed,
-    Failed,
-    Canceled,
-    InputRequired,
-    Rejected,
-    AuthRequired,
-}
-
-impl RemoteState {
-    fn parse(value: &str) -> Self {
-        match value {
-            "TASK_STATE_SUBMITTED" => Self::Submitted,
-            "TASK_STATE_WORKING" => Self::Working,
-            "TASK_STATE_COMPLETED" => Self::Completed,
-            "TASK_STATE_FAILED" => Self::Failed,
-            "TASK_STATE_CANCELED" => Self::Canceled,
-            "TASK_STATE_INPUT_REQUIRED" => Self::InputRequired,
-            "TASK_STATE_REJECTED" => Self::Rejected,
-            "TASK_STATE_AUTH_REQUIRED" => Self::AuthRequired,
-            _ => Self::Unspecified,
-        }
-    }
-}
-
 #[derive(Clone)]
 enum StoredContent {
     Text(String),
@@ -883,7 +850,7 @@ struct Projection {
     artifacts: Vec<StoredArtifact>,
     text: Vec<StoredPart>,
     status_parts: Vec<StoredPart>,
-    state: Option<RemoteState>,
+    state: Option<TaskState>,
     direct_reply: bool,
     announced: bool,
     announce: bool,
@@ -953,97 +920,81 @@ impl Projection {
         A2aContinuation::from_known(self.task_id.clone(), self.context_id.clone())
     }
 
-    fn apply_task(&mut self, task: &Value) -> Result<Option<A2aStatus>, ConnectorError> {
-        self.identify(
-            task.get("id").and_then(Value::as_str),
-            task.get("contextId").and_then(Value::as_str),
-        )?;
+    fn apply_task(&mut self, task: &Task) -> Result<Option<A2aStatus>, ConnectorError> {
+        self.identify(Some(task.id.as_str()), Some(task.context_id.as_str()))?;
         self.artifacts.clear();
-        if let Some(artifacts) = task.get("artifacts").and_then(Value::as_array) {
+        if let Some(artifacts) = &task.artifacts {
             for artifact in artifacts {
                 self.upsert_artifact(artifact, false);
             }
         }
         self.text = task
-            .get("history")
-            .and_then(Value::as_array)
+            .history
+            .as_deref()
             .and_then(|history| {
-                history.iter().rev().find(|message| {
-                    message.get("role").and_then(Value::as_str) == Some("ROLE_AGENT")
-                })
+                history
+                    .iter()
+                    .rev()
+                    .find(|message| message.role == Role::Agent)
             })
-            .map(parts_from_message)
+            .map(|message| message.parts.iter().map(stored_part).collect())
             .unwrap_or_default();
-        if let Some(status) = task.get("status") {
-            self.apply_status(status);
-        }
+        self.apply_status(&task.status);
         Ok(self.settled())
     }
 
-    fn apply_message(&mut self, message: &Value) -> Result<Option<A2aStatus>, ConnectorError> {
-        self.identify(
-            message.get("taskId").and_then(Value::as_str),
-            message.get("contextId").and_then(Value::as_str),
-        )?;
-        self.text = parts_from_message(message);
+    fn apply_message(&mut self, message: &Message) -> Result<Option<A2aStatus>, ConnectorError> {
+        self.identify(message.task_id.as_deref(), message.context_id.as_deref())?;
+        self.text = message.parts.iter().map(stored_part).collect();
         self.status_parts.clear();
         self.state = None;
         self.direct_reply = true;
         Ok(self.settled())
     }
 
-    fn apply_status_update(&mut self, event: &Value) -> Result<Option<A2aStatus>, ConnectorError> {
+    fn apply_status_update(
+        &mut self,
+        event: &TaskStatusUpdateEvent,
+    ) -> Result<Option<A2aStatus>, ConnectorError> {
         self.identify(
-            event.get("taskId").and_then(Value::as_str),
-            event.get("contextId").and_then(Value::as_str),
+            Some(event.task_id.as_str()),
+            Some(event.context_id.as_str()),
         )?;
-        if let Some(status) = event.get("status") {
-            self.apply_status(status);
-        }
+        self.apply_status(&event.status);
         Ok(self.settled())
     }
 
-    fn apply_artifact_update(&mut self, event: &Value) -> Result<(), ConnectorError> {
+    fn apply_artifact_update(
+        &mut self,
+        event: &TaskArtifactUpdateEvent,
+    ) -> Result<(), ConnectorError> {
         self.identify(
-            event.get("taskId").and_then(Value::as_str),
-            event.get("contextId").and_then(Value::as_str),
+            Some(event.task_id.as_str()),
+            Some(event.context_id.as_str()),
         )?;
-        let append = event
-            .get("append")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        if let Some(artifact) = event.get("artifact") {
-            self.upsert_artifact(artifact, append);
-        }
+        self.upsert_artifact(&event.artifact, event.append.unwrap_or(false));
         Ok(())
     }
 
-    fn apply_status(&mut self, status: &Value) {
-        let state = status
-            .get("state")
-            .and_then(Value::as_str)
-            .map(RemoteState::parse)
-            .unwrap_or(RemoteState::Unspecified);
-        self.state = Some(state);
+    fn apply_status(&mut self, status: &TaskStatus) {
+        self.state = Some(status.state.clone());
         self.status_parts = status
-            .get("message")
-            .map(parts_from_message)
+            .message
+            .as_ref()
+            .map(|message| message.parts.iter().map(stored_part).collect())
             .unwrap_or_default();
-        if status.get("message").is_some() {
+        if status.message.is_some() {
             self.text = self.status_parts.clone();
         }
     }
 
-    fn upsert_artifact(&mut self, artifact: &Value, append: bool) {
-        let Some(id) = artifact.get("artifactId").and_then(Value::as_str) else {
-            return;
-        };
-        let parts = artifact
-            .get("parts")
-            .and_then(Value::as_array)
-            .map(|values| values.iter().filter_map(parse_part).collect::<Vec<_>>())
-            .unwrap_or_default();
-        if let Some(existing) = self.artifacts.iter_mut().find(|item| item.id == id) {
+    fn upsert_artifact(&mut self, artifact: &Artifact, append: bool) {
+        let parts = artifact.parts.iter().map(stored_part).collect::<Vec<_>>();
+        if let Some(existing) = self
+            .artifacts
+            .iter_mut()
+            .find(|item| item.id == artifact.artifact_id)
+        {
             if append {
                 for part in parts {
                     let merged = match existing.parts.last_mut() {
@@ -1067,7 +1018,7 @@ impl Projection {
             }
         } else if self.artifacts.len() < ARTIFACT_LIMIT {
             self.artifacts.push(StoredArtifact {
-                id: id.to_owned(),
+                id: artifact.artifact_id.clone(),
                 parts,
             });
         } else {
@@ -1084,13 +1035,13 @@ impl Projection {
             }
         };
         match self.state {
-            Some(RemoteState::Completed) => Some(success(self.truncated)),
-            Some(RemoteState::Failed) | Some(RemoteState::Rejected) => Some(A2aStatus::Failed),
-            Some(RemoteState::Canceled) => Some(A2aStatus::Cancelled),
-            Some(RemoteState::InputRequired) => Some(A2aStatus::InputRequired),
-            Some(RemoteState::AuthRequired) => Some(A2aStatus::AuthRequired),
-            Some(RemoteState::Submitted) | Some(RemoteState::Working) => None,
-            Some(RemoteState::Unspecified) | None => {
+            Some(TaskState::Completed) => Some(success(self.truncated)),
+            Some(TaskState::Failed) | Some(TaskState::Rejected) => Some(A2aStatus::Failed),
+            Some(TaskState::Canceled) => Some(A2aStatus::Cancelled),
+            Some(TaskState::InputRequired) => Some(A2aStatus::InputRequired),
+            Some(TaskState::AuthRequired) => Some(A2aStatus::AuthRequired),
+            Some(TaskState::Submitted) | Some(TaskState::Working) => None,
+            Some(TaskState::Unspecified) | None => {
                 if self.direct_reply {
                     Some(success(self.truncated))
                 } else {
@@ -1102,8 +1053,8 @@ impl Projection {
 
     fn progress(&mut self) -> Option<A2aProgress> {
         let state = match self.state {
-            Some(RemoteState::Submitted) => A2aProgressState::Submitted,
-            Some(RemoteState::Working) => A2aProgressState::Working,
+            Some(TaskState::Submitted) => A2aProgressState::Submitted,
+            Some(TaskState::Working) => A2aProgressState::Working,
             _ => return None,
         };
         let (parts, truncated) = project_parts(&self.status_parts, AGGREGATE_LIMIT);
@@ -1164,50 +1115,19 @@ impl Projection {
     }
 }
 
-fn parts_from_message(message: &Value) -> Vec<StoredPart> {
-    message
-        .get("parts")
-        .and_then(Value::as_array)
-        .map(|values| values.iter().filter_map(parse_part).collect())
-        .unwrap_or_default()
-}
-
-fn parse_part(value: &Value) -> Option<StoredPart> {
-    let filename = value
-        .get("filename")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
-    if let Some(text) = value.get("text").and_then(Value::as_str) {
-        return Some(StoredPart {
-            content: StoredContent::Text(text.to_owned()),
-            filename,
-        });
+fn stored_part(part: &Part) -> StoredPart {
+    let content = match &part.content {
+        PartContent::Text(text) => StoredContent::Text(text.clone()),
+        PartContent::Data(data) => StoredContent::Data(data.clone()),
+        PartContent::Url(url) => StoredContent::Url(url.clone()),
+        PartContent::Raw(bytes) => {
+            StoredContent::Raw(u64::try_from(bytes.len()).unwrap_or(u64::MAX))
+        }
+    };
+    StoredPart {
+        content,
+        filename: part.filename.clone(),
     }
-    if let Some(url) = value.get("url").and_then(Value::as_str) {
-        return Some(StoredPart {
-            content: StoredContent::Url(url.to_owned()),
-            filename,
-        });
-    }
-    if let Some(data) = value.get("data") {
-        return Some(StoredPart {
-            content: StoredContent::Data(data.clone()),
-            filename,
-        });
-    }
-    if let Some(raw) = value.get("raw").and_then(Value::as_str) {
-        return Some(StoredPart {
-            content: StoredContent::Raw(base64_len(raw)),
-            filename,
-        });
-    }
-    None
-}
-
-fn base64_len(value: &str) -> u64 {
-    let padding = value.bytes().rev().take_while(|byte| *byte == b'=').count();
-    let length = value.len() / 4 * 3;
-    length.saturating_sub(padding) as u64
 }
 
 fn project_parts(parts: &[StoredPart], budget: usize) -> (Vec<A2aResultPart>, bool) {
@@ -1332,7 +1252,6 @@ enum EventError {
     Connector(ConnectorError),
 }
 
-#[allow(clippy::needless_return)]
 async fn execute(spec: RunSpec, sender: &mpsc::Sender<A2aEvent>) -> Option<A2aOutcome> {
     let mut projection = Projection::new(spec.input.continuation());
     let deadline = spec.deadline;
@@ -1357,7 +1276,6 @@ async fn execute(spec: RunSpec, sender: &mpsc::Sender<A2aEvent>) -> Option<A2aOu
     }
     let transport = build_transport(&spec);
     let params = service_params(spec.token.as_deref(), spec.forward_token);
-    let request_value = build_send_request(&spec);
     logging::debug!(
         binding = spec.binding.label(),
         status = "running",
@@ -1365,10 +1283,7 @@ async fn execute(spec: RunSpec, sender: &mpsc::Sender<A2aEvent>) -> Option<A2aOu
         "a2a run started"
     );
     if spec.streaming {
-        let request = match serde_json::from_value(request_value) {
-            Ok(request) => request,
-            Err(_) => return Some(protocol_failed(&projection)),
-        };
+        let request = build_send_request(&spec);
         let started = Instant::now();
         let polled = Arc::new(AtomicBool::new(false));
         let mark = polled.clone();
@@ -1408,33 +1323,21 @@ async fn execute(spec: RunSpec, sender: &mpsc::Sender<A2aEvent>) -> Option<A2aOu
         );
         loop {
             match wait(stream.next(), deadline, &cancel).await {
-                Ok(Some(Ok(event))) => {
-                    let value = match serde_json::to_value(&event) {
-                        Ok(value) => value,
-                        Err(_) => {
-                            return Some(
-                                finish_after_break(&spec, &*transport, &params, &mut projection)
-                                    .await,
-                            );
-                        }
-                    };
-                    match handle_event(value, &mut projection, sender).await {
-                        Ok(Some(outcome)) => return Some(outcome),
-                        Ok(None) => {}
-                        Err(EventError::Closed) => return None,
-                        Err(EventError::Connector(error))
-                            if error.kind() == ConnectorErrorCode::A2aIdentityMismatch =>
-                        {
-                            return Some(projection.outcome(A2aStatus::Failed, Some(error)));
-                        }
-                        Err(EventError::Connector(_)) => {
-                            return Some(
-                                finish_after_break(&spec, &*transport, &params, &mut projection)
-                                    .await,
-                            );
-                        }
+                Ok(Some(Ok(event))) => match handle_event(event, &mut projection, sender).await {
+                    Ok(Some(outcome)) => return Some(outcome),
+                    Ok(None) => {}
+                    Err(EventError::Closed) => return None,
+                    Err(EventError::Connector(error))
+                        if error.kind() == ConnectorErrorCode::A2aIdentityMismatch =>
+                    {
+                        return Some(projection.outcome(A2aStatus::Failed, Some(error)));
                     }
-                }
+                    Err(EventError::Connector(_)) => {
+                        return Some(
+                            finish_after_break(&spec, &*transport, &params, &mut projection).await,
+                        );
+                    }
+                },
                 Ok(Some(Err(_))) | Ok(None) => {
                     return Some(
                         finish_after_break(&spec, &*transport, &params, &mut projection).await,
@@ -1453,69 +1356,62 @@ async fn execute(spec: RunSpec, sender: &mpsc::Sender<A2aEvent>) -> Option<A2aOu
             }
         }
     } else {
-        let request = match serde_json::from_value(request_value) {
-            Ok(request) => request,
-            Err(_) => return Some(protocol_failed(&projection)),
-        };
-        let started = Instant::now();
-        let polled = Arc::new(AtomicBool::new(false));
-        let mark = polled.clone();
-        let send = async {
-            mark.store(true, Ordering::Relaxed);
-            transport.send_message(&params, &request).await
-        };
-        let response = wait(send, deadline, &cancel).await;
-        match response {
-            Ok(Ok(response)) => {
-                let value = match serde_json::to_value(&response) {
-                    Ok(value) => value,
-                    Err(_) => return Some(protocol_failed(&projection)),
-                };
-                logging::debug!(
-                    binding = spec.binding.label(),
-                    duration_ms = millis(started.elapsed()),
-                    status = "completed",
-                    operation = "send",
-                    "a2a response received"
-                );
-                match handle_event(value, &mut projection, sender).await {
-                    Ok(Some(outcome)) => Some(outcome),
-                    Ok(None) => {
-                        return Some(
+        'outcome: {
+            let request = build_send_request(&spec);
+            let started = Instant::now();
+            let polled = Arc::new(AtomicBool::new(false));
+            let mark = polled.clone();
+            let send = async {
+                mark.store(true, Ordering::Relaxed);
+                transport.send_message(&params, &request).await
+            };
+            let response = wait(send, deadline, &cancel).await;
+            match response {
+                Ok(Ok(response)) => {
+                    let event = match response {
+                        SendMessageResponse::Task(task) => StreamResponse::Task(task),
+                        SendMessageResponse::Message(message) => StreamResponse::Message(message),
+                    };
+                    logging::debug!(
+                        binding = spec.binding.label(),
+                        duration_ms = millis(started.elapsed()),
+                        status = "completed",
+                        operation = "send",
+                        "a2a response received"
+                    );
+                    match handle_event(event, &mut projection, sender).await {
+                        Ok(Some(outcome)) => Some(outcome),
+                        Ok(None) => Some(
                             finish_after_break(&spec, &*transport, &params, &mut projection).await,
-                        );
-                    }
-                    Err(EventError::Closed) => return None,
-                    Err(EventError::Connector(error))
-                        if error.kind() == ConnectorErrorCode::A2aIdentityMismatch =>
-                    {
-                        return Some(projection.outcome(A2aStatus::Failed, Some(error)));
-                    }
-                    Err(EventError::Connector(_)) => {
-                        return Some(
+                        ),
+                        Err(EventError::Closed) => break 'outcome None,
+                        Err(EventError::Connector(error))
+                            if error.kind() == ConnectorErrorCode::A2aIdentityMismatch =>
+                        {
+                            Some(projection.outcome(A2aStatus::Failed, Some(error)))
+                        }
+                        Err(EventError::Connector(_)) => Some(
                             finish_after_break(&spec, &*transport, &params, &mut projection).await,
-                        );
+                        ),
                     }
                 }
-            }
-            Ok(Err(_)) => {
-                return Some(
-                    finish_after_break(&spec, &*transport, &params, &mut projection).await,
-                );
-            }
-            Err(WaitError::Cancelled) => {
-                if !polled.load(Ordering::Relaxed) {
-                    return Some(projection.outcome(A2aStatus::Cancelled, None));
+                Ok(Err(_)) => {
+                    Some(finish_after_break(&spec, &*transport, &params, &mut projection).await)
                 }
-                return Some(finish_cancelled(&spec, &*transport, &params, &mut projection).await);
-            }
-            Err(WaitError::Timeout) => {
-                if !polled.load(Ordering::Relaxed) {
-                    return Some(failed_timeout(&projection));
+                Err(WaitError::Cancelled) => {
+                    if !polled.load(Ordering::Relaxed) {
+                        Some(projection.outcome(A2aStatus::Cancelled, None))
+                    } else {
+                        Some(finish_cancelled(&spec, &*transport, &params, &mut projection).await)
+                    }
                 }
-                return Some(
-                    finish_after_break(&spec, &*transport, &params, &mut projection).await,
-                );
+                Err(WaitError::Timeout) => {
+                    if !polled.load(Ordering::Relaxed) {
+                        Some(failed_timeout(&projection))
+                    } else {
+                        Some(finish_after_break(&spec, &*transport, &params, &mut projection).await)
+                    }
+                }
             }
         }
     }
@@ -1533,65 +1429,63 @@ fn build_transport(spec: &RunSpec) -> Box<dyn Transport> {
 
 fn service_params(token: Option<&str>, forward: bool) -> ServiceParams {
     let mut params = ServiceParams::new();
-    params.insert("A2A-Version".to_owned(), vec![A2A_VERSION.to_owned()]);
+    params.insert(SVC_PARAM_VERSION.to_owned(), vec![VERSION.to_owned()]);
     if forward && let Some(token) = token {
         params.insert("Authorization".to_owned(), vec![format!("Bearer {token}")]);
     }
     params
 }
 
-fn build_send_request(spec: &RunSpec) -> Value {
-    let mut message = json!({
-        "messageId": Uuid::new_v4().to_string(),
-        "role": "ROLE_USER",
-        "parts": [{ "text": spec.input.text() }],
-    });
+fn build_send_request(spec: &RunSpec) -> SendMessageRequest {
+    let mut message = Message::new(Role::User, vec![Part::text(spec.input.text())]);
     if let Some(continuation) = spec.input.continuation() {
-        if let Some(task_id) = continuation.task_id() {
-            message["taskId"] = json!(task_id);
-        }
-        if let Some(context_id) = continuation.context_id() {
-            message["contextId"] = json!(context_id);
-        }
+        message.task_id = continuation.task_id().map(str::to_owned);
+        message.context_id = continuation.context_id().map(str::to_owned);
     }
-    let mut request = json!({ "message": message });
-    if let Some(tenant) = &spec.tenant {
-        request["tenant"] = json!(tenant);
+    SendMessageRequest {
+        message,
+        configuration: None,
+        metadata: None,
+        tenant: spec.tenant.clone(),
     }
-    request
 }
 
 async fn handle_event(
-    value: Value,
+    event: StreamResponse,
     projection: &mut Projection,
     sender: &mpsc::Sender<A2aEvent>,
 ) -> Result<Option<A2aOutcome>, EventError> {
-    let terminal = if let Some(task) = value.get("task") {
-        let terminal = projection.apply_task(task).map_err(EventError::Connector)?;
-        send_announcement(projection, sender).await?;
-        send_progress(projection, sender)?;
-        terminal
-    } else if let Some(message) = value.get("message") {
-        let terminal = projection
-            .apply_message(message)
-            .map_err(EventError::Connector)?;
-        send_announcement(projection, sender).await?;
-        terminal
-    } else if let Some(update) = value.get("statusUpdate") {
-        let terminal = projection
-            .apply_status_update(update)
-            .map_err(EventError::Connector)?;
-        send_announcement(projection, sender).await?;
-        send_progress(projection, sender)?;
-        terminal
-    } else if let Some(update) = value.get("artifactUpdate") {
-        projection
-            .apply_artifact_update(update)
-            .map_err(EventError::Connector)?;
-        send_announcement(projection, sender).await?;
-        None
-    } else {
-        return Err(EventError::Connector(ConnectorError::protocol_error()));
+    let terminal = match event {
+        StreamResponse::Task(task) => {
+            let terminal = projection
+                .apply_task(&task)
+                .map_err(EventError::Connector)?;
+            send_announcement(projection, sender).await?;
+            send_progress(projection, sender)?;
+            terminal
+        }
+        StreamResponse::Message(message) => {
+            let terminal = projection
+                .apply_message(&message)
+                .map_err(EventError::Connector)?;
+            send_announcement(projection, sender).await?;
+            terminal
+        }
+        StreamResponse::StatusUpdate(update) => {
+            let terminal = projection
+                .apply_status_update(&update)
+                .map_err(EventError::Connector)?;
+            send_announcement(projection, sender).await?;
+            send_progress(projection, sender)?;
+            terminal
+        }
+        StreamResponse::ArtifactUpdate(update) => {
+            projection
+                .apply_artifact_update(&update)
+                .map_err(EventError::Connector)?;
+            send_announcement(projection, sender).await?;
+            None
+        }
     };
     Ok(terminal.map(|status| outcome_for_status(projection, status)))
 }
@@ -1633,27 +1527,18 @@ async fn finish_after_break(
         note_degradation(&spec.degraded, ConnectorErrorCode::A2aResultUnknown);
         return result_unknown(projection);
     };
-    let mut request = json!({ "id": task_id });
-    if let Some(tenant) = &spec.tenant {
-        request["tenant"] = json!(tenant);
-    }
-    let request = match serde_json::from_value(request) {
-        Ok(request) => request,
-        Err(_) => {
-            note_degradation(&spec.degraded, ConnectorErrorCode::A2aResultUnknown);
-            return result_unknown(projection);
-        }
+    let request = GetTaskRequest {
+        id: task_id,
+        history_length: None,
+        tenant: spec.tenant.clone(),
     };
     let started = Instant::now();
     let response = tokio::time::timeout(FINISH_BUDGET, transport.get_task(params, &request)).await;
     let status = match response {
-        Ok(Ok(task)) => {
-            let value = serde_json::to_value(&task).unwrap_or(Value::Null);
-            match projection.apply_task(&value) {
-                Ok(Some(status)) => Some(status),
-                _ => None,
-            }
-        }
+        Ok(Ok(task)) => match projection.apply_task(&task) {
+            Ok(Some(status)) => Some(status),
+            _ => None,
+        },
         _ => None,
     };
     let outcome = match status {
@@ -1684,29 +1569,18 @@ async fn finish_cancelled(
         note_degradation(&spec.degraded, ConnectorErrorCode::A2aResultUnknown);
         return result_unknown(projection);
     };
-    let mut request = json!({ "id": task_id });
-    if let Some(tenant) = &spec.tenant {
-        request["tenant"] = json!(tenant);
-    }
-    let request = match serde_json::from_value(request) {
-        Ok(request) => request,
-        Err(_) => {
-            note_degradation(&spec.degraded, ConnectorErrorCode::A2aResultUnknown);
-            return result_unknown(projection);
-        }
+    let request = CancelTaskRequest {
+        id: task_id,
+        metadata: None,
+        tenant: spec.tenant.clone(),
     };
     let started = Instant::now();
     let response =
         tokio::time::timeout(FINISH_BUDGET, transport.cancel_task(params, &request)).await;
     let confirmed = match response {
-        Ok(Ok(task)) => {
-            let value = serde_json::to_value(&task).unwrap_or(Value::Null);
-            if confirms_cancel(&value, projection) {
-                let _ = projection.apply_task(&value);
-                true
-            } else {
-                false
-            }
+        Ok(Ok(task)) if confirms_cancel(&task, projection) => {
+            let _ = projection.apply_task(&task);
+            true
         }
         _ => false,
     };
@@ -1727,29 +1601,17 @@ async fn finish_cancelled(
     outcome
 }
 
-fn confirms_cancel(task: &Value, projection: &Projection) -> bool {
-    let id_matches = task.get("id").and_then(Value::as_str) == projection.task_id.as_deref();
-    let context_matches = match (
-        task.get("contextId").and_then(Value::as_str),
-        projection.context_id.as_deref(),
-    ) {
-        (Some(remote), Some(known)) => remote == known,
-        _ => true,
+fn confirms_cancel(task: &Task, projection: &Projection) -> bool {
+    let id_matches = projection.task_id.as_deref() == Some(task.id.as_str());
+    let context_matches = match projection.context_id.as_deref() {
+        Some(known) => task.context_id == known,
+        None => true,
     };
-    let canceled = task
-        .get("status")
-        .and_then(|status| status.get("state"))
-        .and_then(Value::as_str)
-        == Some("TASK_STATE_CANCELED");
-    id_matches && context_matches && canceled
+    id_matches && context_matches && task.status.state == TaskState::Canceled
 }
 
 fn failed_timeout(projection: &Projection) -> A2aOutcome {
     projection.outcome(A2aStatus::Failed, Some(ConnectorError::timeout()))
-}
-
-fn protocol_failed(projection: &Projection) -> A2aOutcome {
-    projection.outcome(A2aStatus::Failed, Some(ConnectorError::protocol_error()))
 }
 
 fn result_unknown(projection: &Projection) -> A2aOutcome {
