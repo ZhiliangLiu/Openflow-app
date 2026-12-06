@@ -59,6 +59,14 @@ async fn opens_root_by_identity() {
     std::fs::remove_file(&alias).expect("remove alias");
 }
 
+#[test]
+fn ambiguous_alias_error_code_is_stable() {
+    assert_eq!(
+        WorkspaceError::AmbiguousAlias.code().as_str(),
+        "workspace.ambiguous_alias"
+    );
+}
+
 #[tokio::test]
 async fn rejects_linked_components() {
     let directory = tempfile::tempdir().expect("tempdir");

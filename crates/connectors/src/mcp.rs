@@ -37,6 +37,7 @@ use url::Url;
 use uuid::Uuid;
 
 use crate::contracts::{ConnectorError, ConnectorErrorCode, RequestContext};
+use crate::mcp_bundle::McpBundleTreeDigest;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const CATALOG_TIMEOUT: Duration = Duration::from_secs(15);
@@ -63,6 +64,15 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 fn duration_millis(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
+fn count_u32(value: usize) -> [u8; 4] {
+    u32::try_from(value).unwrap_or(u32::MAX).to_be_bytes()
+}
+
+fn digest_text(hasher: &mut Sha256, value: &str) {
+    hasher.update(count_u32(value.len()));
+    hasher.update(value.as_bytes());
 }
 
 fn check_context(context: &RequestContext) -> Result<(), ConnectorError> {
@@ -270,7 +280,7 @@ impl McpServerDraft {
         &self.transport
     }
 
-    pub fn parse_import(source: &[u8]) -> Result<Vec<McpServerDraft>, ConnectorError> {
+    pub fn parse_import(source: &[u8]) -> Result<McpImportOutcome, ConnectorError> {
         if source.len() > IMPORT_LIMIT {
             return Err(ConnectorError::too_large());
         }
@@ -281,14 +291,23 @@ impl McpServerDraft {
             return Err(ConnectorError::invalid_request());
         }
         let mut drafts = Vec::with_capacity(entries.len());
-        for (outer_name, value) in entries {
+        let mut skipped = Vec::new();
+        for (index, (outer_name, value)) in entries.into_iter().enumerate() {
             let object = value
                 .as_object()
                 .ok_or_else(ConnectorError::invalid_request)?;
+            if import_transport_tag(object)?.is_none() {
+                skipped.push(McpImportSkipped {
+                    index,
+                    name: import_skip_name(object, outer_name.as_deref()),
+                    reason: McpImportSkipReason::UnsupportedTransport,
+                });
+                continue;
+            }
             let (draft, _) = draft_from_object(object, outer_name.as_deref(), true)?;
             drafts.push(draft);
         }
-        Ok(drafts)
+        Ok(McpImportOutcome { drafts, skipped })
     }
 
     fn to_value(&self) -> Result<Value, serde_json::Error> {
@@ -340,6 +359,110 @@ impl<'de> Deserialize<'de> for McpServerDraft {
         draft_from_object(object, None, true)
             .map(|(draft, _)| draft)
             .map_err(D::Error::custom)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum McpImportSkipReason {
+    UnsupportedTransport,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct McpImportSkipped {
+    index: usize,
+    name: Option<String>,
+    reason: McpImportSkipReason,
+}
+
+impl McpImportSkipped {
+    pub fn index(&self) -> usize {
+        self.index
+    }
+
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    pub fn reason(&self) -> McpImportSkipReason {
+        self.reason
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct McpImportOutcome {
+    drafts: Vec<McpServerDraft>,
+    skipped: Vec<McpImportSkipped>,
+}
+
+impl McpImportOutcome {
+    pub fn drafts(&self) -> &[McpServerDraft] {
+        &self.drafts
+    }
+
+    pub fn skipped(&self) -> &[McpImportSkipped] {
+        &self.skipped
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[non_exhaustive]
+pub struct ApprovalDigest([u8; 32]);
+
+impl ApprovalDigest {
+    pub fn from_sha256(value: [u8; 32]) -> Self {
+        Self(value)
+    }
+
+    pub fn from_hex(value: &str) -> Result<Self, ConnectorError> {
+        let decoded = hex::decode(value).map_err(|_| ConnectorError::invalid_request())?;
+        let bytes: [u8; 32] = decoded
+            .as_slice()
+            .try_into()
+            .map_err(|_| ConnectorError::invalid_request())?;
+        Ok(Self(bytes))
+    }
+
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    pub fn to_hex(&self) -> String {
+        hex::encode(self.0)
+    }
+}
+
+impl fmt::Display for ApprovalDigest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(&self.to_hex())
+    }
+}
+
+impl fmt::Debug for ApprovalDigest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_tuple("ApprovalDigest")
+            .field(&self.to_hex())
+            .finish()
+    }
+}
+
+impl Serialize for ApprovalDigest {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str(&self.to_hex())
+    }
+}
+
+impl<'de> Deserialize<'de> for ApprovalDigest {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        Self::from_hex(&value).map_err(|_| D::Error::custom("invalid approval digest"))
     }
 }
 
@@ -397,6 +520,55 @@ impl McpServerRecord {
 
     pub fn transport(&self) -> &McpTransport {
         self.draft.transport()
+    }
+
+    pub fn approval_digest(&self, bundle_tree: Option<&McpBundleTreeDigest>) -> ApprovalDigest {
+        let mut hasher = Sha256::new();
+        match self.transport() {
+            McpTransport::Stdio {
+                command,
+                args,
+                env,
+                cwd,
+            } => {
+                hasher.update([0u8]);
+                digest_text(&mut hasher, command);
+                hasher.update(count_u32(args.len()));
+                for argument in args {
+                    digest_text(&mut hasher, argument);
+                }
+                for (name, value) in env {
+                    digest_text(&mut hasher, name);
+                    hasher.update(Sha256::digest(value.as_bytes()));
+                }
+                let cwd = cwd
+                    .as_ref()
+                    .map(|path| path.to_string_lossy())
+                    .unwrap_or_default();
+                digest_text(&mut hasher, &cwd);
+            }
+            McpTransport::StreamableHttp { url, headers } => {
+                hasher.update([1u8]);
+                digest_text(&mut hasher, url);
+                let names: BTreeSet<String> = headers
+                    .keys()
+                    .map(|name| name.to_ascii_lowercase())
+                    .collect();
+                for name in names {
+                    digest_text(&mut hasher, &name);
+                }
+            }
+        }
+        match bundle_tree {
+            Some(tree) => {
+                hasher.update([1u8]);
+                hasher.update(tree.as_bytes());
+            }
+            None => hasher.update([0u8]),
+        }
+        let mut value = [0u8; 32];
+        value.copy_from_slice(&hasher.finalize());
+        ApprovalDigest::from_sha256(value)
     }
 
     fn to_value(&self) -> Result<Value, serde_json::Error> {
@@ -489,18 +661,28 @@ pub struct McpConnectConfig {
     transport: McpTransport,
     executable: Option<PathBuf>,
     allow_non_loopback_http: bool,
-    bearer_token: Option<Arc<Secret<String>>>,
+    secret_headers: BTreeMap<String, Arc<Secret<String>>>,
 }
 
 impl McpConnectConfig {
     pub fn new(server: McpServerId, revision: u64, transport: McpTransport) -> Self {
+        let transport = match transport {
+            McpTransport::StreamableHttp { url, headers } => McpTransport::StreamableHttp {
+                url,
+                headers: headers
+                    .into_keys()
+                    .map(|name| (name, String::new()))
+                    .collect(),
+            },
+            other => other,
+        };
         Self {
             server,
             revision,
             transport,
             executable: None,
             allow_non_loopback_http: false,
-            bearer_token: None,
+            secret_headers: BTreeMap::new(),
         }
     }
 
@@ -514,9 +696,19 @@ impl McpConnectConfig {
         self
     }
 
-    pub fn with_bearer_token(mut self, token: Secret<String>) -> Self {
-        self.bearer_token = Some(Arc::new(token));
-        self
+    pub fn with_secret_header(
+        mut self,
+        name: &str,
+        value: Secret<String>,
+    ) -> Result<Self, ConnectorError> {
+        if !matches!(self.transport, McpTransport::StreamableHttp { .. }) {
+            return Err(ConnectorError::invalid_request());
+        }
+        validate_header_value(value.expose())?;
+        let header = validate_header_name(name)?;
+        self.secret_headers
+            .insert(header.as_str().to_owned(), Arc::new(value));
+        Ok(self)
     }
 
     pub fn server(&self) -> McpServerId {
@@ -541,7 +733,7 @@ impl fmt::Debug for McpConnectConfig {
             .field("transport", &self.transport)
             .field("executable", &self.executable.is_some())
             .field("allow_non_loopback_http", &self.allow_non_loopback_http)
-            .field("bearer_token", &self.bearer_token.is_some())
+            .field("secret_headers", &self.secret_headers.len())
             .finish()
     }
 }
@@ -569,7 +761,6 @@ impl McpTestReport {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct McpTool {
-    agent_name: String,
     name: String,
     title: Option<String>,
     description: Option<String>,
@@ -579,13 +770,12 @@ pub struct McpTool {
 }
 
 impl McpTool {
-    fn from_remote(server: McpServerId, tool: Tool) -> Self {
+    fn from_remote(tool: Tool) -> Self {
         let annotations = tool
             .annotations
             .as_ref()
             .and_then(|annotations| serde_json::to_value(annotations).ok());
         Self {
-            agent_name: agent_tool_name(server, &tool.name),
             name: tool.name.to_string(),
             title: tool.title.clone(),
             description: tool.description.as_ref().map(ToString::to_string),
@@ -596,10 +786,6 @@ impl McpTool {
                 .map(|schema| Value::Object((**schema).clone())),
             annotations,
         }
-    }
-
-    pub fn agent_name(&self) -> &str {
-        &self.agent_name
     }
 
     pub fn name(&self) -> &str {
@@ -1480,7 +1666,6 @@ impl ConnectionInner {
             )?;
             for index in keep {
                 tools.push(McpTool::from_remote(
-                    self.server,
                     (*page
                         .tools
                         .get(index)
@@ -1594,7 +1779,6 @@ impl McpConnection {
             )?;
             for index in keep {
                 tools.push(McpTool::from_remote(
-                    self.inner.server,
                     (*page
                         .tools
                         .get(index)
@@ -2624,40 +2808,29 @@ fn http_transport_config(
         if !config.allow_non_loopback_http {
             return Err(ConnectorError::permission_denied());
         }
-        for name in headers.keys() {
-            if is_sensitive_header(name) {
-                return Err(ConnectorError::invalid_request());
-            }
-        }
-        if config.bearer_token.is_some() {
+        let sensitive = headers
+            .keys()
+            .map(String::as_str)
+            .chain(config.secret_headers.keys().map(String::as_str))
+            .any(is_sensitive_header);
+        if sensitive {
             return Err(ConnectorError::invalid_request());
         }
     }
-    if config.bearer_token.is_some()
-        && headers
-            .keys()
-            .any(|name| name.eq_ignore_ascii_case("authorization"))
-    {
-        return Err(ConnectorError::invalid_request());
-    }
     let mut custom_headers = HashMap::new();
-    for (name, value) in headers {
+    for (name, value) in &config.secret_headers {
         let header_name = validate_header_name(name)?;
         let header_value =
-            HeaderValue::from_str(value).map_err(|_| ConnectorError::invalid_request())?;
+            HeaderValue::from_str(value.expose()).map_err(|_| ConnectorError::invalid_request())?;
         custom_headers.insert(header_name, header_value);
     }
-    let mut builder = StreamableHttpClientTransportConfig::with_uri(url.to_owned())
-        .reinit_on_expired_session(false)
-        .max_sse_event_size(STREAM_LIMIT)
-        .max_json_response_size(STREAM_LIMIT)
-        .custom_headers(custom_headers);
-    if let Some(token) = &config.bearer_token {
-        let value = token.expose().clone();
-        validate_secret(&value)?;
-        builder = builder.auth_header(value);
-    }
-    Ok(builder)
+    Ok(
+        StreamableHttpClientTransportConfig::with_uri(url.to_owned())
+            .reinit_on_expired_session(false)
+            .max_sse_event_size(STREAM_LIMIT)
+            .max_json_response_size(STREAM_LIMIT)
+            .custom_headers(custom_headers),
+    )
 }
 
 fn map_service_error(error: ServiceError) -> ConnectorError {
@@ -2747,8 +2920,8 @@ fn validate_connect_config(config: &McpConnectConfig) -> Result<(), ConnectorErr
         McpTransport::StreamableHttp { url, headers } => {
             validate_http_url(url)?;
             validate_headers(headers)?;
-            if let Some(token) = &config.bearer_token {
-                validate_secret(token.expose())?;
+            for value in config.secret_headers.values() {
+                validate_header_value(value.expose())?;
             }
         }
     }
@@ -2766,12 +2939,8 @@ fn validate_text(value: &str, limit: usize) -> Result<(), ConnectorError> {
     Ok(())
 }
 
-fn validate_secret(value: &str) -> Result<(), ConnectorError> {
-    if value.trim().is_empty()
-        || value.contains('\0')
-        || value.chars().count() > ARGUMENT_MAX
-        || HeaderValue::from_str(&format!("Bearer {value}")).is_err()
-    {
+fn validate_header_value(value: &str) -> Result<(), ConnectorError> {
+    if value.chars().count() > ARGUMENT_MAX || HeaderValue::from_str(value).is_err() {
         return Err(ConnectorError::invalid_request());
     }
     Ok(())
@@ -2987,16 +3156,18 @@ fn resolve_enabled(object: &Map<String, Value>, import: bool) -> Result<bool, Co
     }
 }
 
-fn normalize_import_transport(value: &str) -> Result<&'static str, ConnectorError> {
+fn normalize_import_transport(value: &str) -> Result<Option<&'static str>, ConnectorError> {
     match value {
-        "stdio" => Ok("stdio"),
-        "http" | "streamable-http" | "streamable_http" => Ok("streamable_http"),
-        "sse" => Err(ConnectorError::unsupported()),
+        "stdio" => Ok(Some("stdio")),
+        "http" | "streamable-http" | "streamable_http" => Ok(Some("streamable_http")),
+        "sse" => Ok(None),
         _ => Err(ConnectorError::invalid_request()),
     }
 }
 
-fn import_transport(object: &Map<String, Value>) -> Result<McpTransport, ConnectorError> {
+fn import_transport_tag(
+    object: &Map<String, Value>,
+) -> Result<Option<&'static str>, ConnectorError> {
     let from_type = match object.get("type") {
         Some(Value::String(value)) => Some(normalize_import_transport(value)?),
         Some(_) => return Err(ConnectorError::invalid_request()),
@@ -3014,13 +3185,29 @@ fn import_transport(object: &Map<String, Value>) -> Result<McpTransport, Connect
         (Some(tag), _) | (_, Some(tag)) => tag,
         (None, None) => {
             if object.contains_key("url") {
-                "streamable_http"
+                Some("streamable_http")
             } else {
-                "stdio"
+                Some("stdio")
             }
         }
     };
-    transport_from_object(object, tag)
+    Ok(tag)
+}
+
+fn import_transport(object: &Map<String, Value>) -> Result<McpTransport, ConnectorError> {
+    match import_transport_tag(object)? {
+        Some(tag) => transport_from_object(object, tag),
+        None => Err(ConnectorError::unsupported()),
+    }
+}
+
+fn import_skip_name(object: &Map<String, Value>, outer_name: Option<&str>) -> Option<String> {
+    let name = outer_name.or_else(|| object.get("name").and_then(Value::as_str))?;
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > NAME_LIMIT || name.contains('\0') {
+        return None;
+    }
+    Some(name.to_owned())
 }
 
 fn record_transport(object: &Map<String, Value>) -> Result<McpTransport, ConnectorError> {
@@ -3184,7 +3371,7 @@ async fn spawn_stdio(
     }
 }
 
-fn minimal_environment() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+pub(crate) fn minimal_environment() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
     #[cfg(unix)]
     const KEYS: &[&str] = &[
         "PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE", "TERM",
@@ -3222,26 +3409,6 @@ fn minimal_environment() -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
             })
         })
         .collect()
-}
-
-fn agent_tool_name(server: McpServerId, remote: &str) -> String {
-    let sanitized: String = remote
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() || character == '_' {
-                character
-            } else {
-                '_'
-            }
-        })
-        .take(32)
-        .collect();
-    let mut hasher = Sha256::new();
-    hasher.update(server.as_uuid().to_string().as_bytes());
-    hasher.update([0]);
-    hasher.update(remote.as_bytes());
-    let digest = hex::encode(hasher.finalize());
-    format!("mcp_{sanitized}_{}", &digest[..16])
 }
 
 fn project_tool_result(
@@ -3479,19 +3646,6 @@ mod tests {
     }
 
     #[test]
-    fn agent_tool_name_is_bounded_and_stable() {
-        let server = McpServerId::from_uuid(
-            Uuid::parse_str("2f9f4d9e-52c2-4b5e-9f60-00ca71ad2c47").expect("uuid"),
-        );
-        let first = agent_tool_name(server, "read file/naïve");
-        let second = agent_tool_name(server, "read file/naïve");
-        assert_eq!(first, second);
-        assert!(first.starts_with("mcp_read_file_na_ve_"));
-        let bounded = agent_tool_name(server, &"x".repeat(100));
-        assert_eq!(bounded.len(), 4 + 32 + 1 + 16);
-    }
-
-    #[test]
     fn public_handles_are_send_and_sync() {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<McpClient>();
@@ -3502,11 +3656,19 @@ mod tests {
 
     #[test]
     fn fixed_auth_headers_remain_available() {
-        let mut headers = BTreeMap::new();
-        headers.insert("Authorization".to_owned(), "Bearer legacy".to_owned());
-        headers.insert("Cookie".to_owned(), "session=1".to_owned());
-        headers.insert("X-Api-Key".to_owned(), "key".to_owned());
-        assert!(validate_headers(&headers).is_ok());
+        let transport = McpTransport::streamable_http("https://example.test/mcp");
+        let config = McpConnectConfig::new(McpServerId::new(), 1, transport)
+            .with_secret_header("Authorization", Secret::new("Bearer legacy".to_owned()))
+            .expect("authorization header");
+        assert!(format!("{config:?}").contains("secret_headers"));
+        assert!(!format!("{config:?}").contains("Bearer legacy"));
+        let rejected = McpConnectConfig::new(
+            McpServerId::new(),
+            1,
+            McpTransport::streamable_http("https://example.test/mcp"),
+        )
+        .with_secret_header("Host", Secret::new("example.test".to_owned()));
+        assert!(rejected.is_err());
         assert!(is_sensitive_header("Authorization"));
         assert!(is_sensitive_header("Cookie"));
         assert!(is_sensitive_header("X-Api-Key"));

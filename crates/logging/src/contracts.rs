@@ -8,9 +8,37 @@ pub use tracing::{
     trace, trace_span, warn, warn_span,
 };
 
-pub use crate::handle::{LogGuard, LogHandle, init};
+pub use crate::handle::{LogGuard, LogHandle, init, record_startup_failure};
 pub use crate::live::LogStream;
 pub use crate::redact::Secret;
+
+#[derive(Clone, Copy, Debug)]
+pub struct LogEvents {
+    events: &'static [&'static str],
+    numeric_fields: &'static [&'static str],
+}
+
+impl LogEvents {
+    pub const fn new(events: &'static [&'static str]) -> Self {
+        Self {
+            events,
+            numeric_fields: &[],
+        }
+    }
+
+    pub const fn with_numeric_fields(mut self, fields: &'static [&'static str]) -> Self {
+        self.numeric_fields = fields;
+        self
+    }
+
+    pub(crate) fn events(&self) -> &'static [&'static str] {
+        self.events
+    }
+
+    pub(crate) fn numeric_fields(&self) -> &'static [&'static str] {
+        self.numeric_fields
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct LogConfig {
@@ -24,6 +52,7 @@ pub struct LogConfig {
     pub(crate) normal_capacity: usize,
     pub(crate) fallback_bytes: u64,
     pub(crate) stderr: bool,
+    pub(crate) events: Vec<LogEvents>,
 }
 
 impl LogConfig {
@@ -44,6 +73,7 @@ impl LogConfig {
             normal_capacity: 8192,
             fallback_bytes: 5_000_000,
             stderr: cfg!(debug_assertions),
+            events: Vec::new(),
         }
     }
 
@@ -82,6 +112,11 @@ impl LogConfig {
         self.stderr = enabled;
         self
     }
+
+    pub fn with_events(mut self, events: LogEvents) -> Self {
+        self.events.push(events);
+        self
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -99,8 +134,14 @@ pub enum LogError {
     InvalidRetention,
     #[error("Invalid log capacity threshold")]
     InvalidSizeThreshold,
+    #[error("Invalid log events")]
+    InvalidEvents,
+    #[error("Log filter fixed by environment")]
+    FilterPinned,
     #[error("Diagnostic export failed")]
     Export,
+    #[error("Diagnostic export cancelled")]
+    ExportCancelled,
     #[error("Logging worker unavailable")]
     Worker,
     #[error("Logging already initialized")]
@@ -209,6 +250,7 @@ pub struct LogQuery {
     pub(crate) targets: Vec<String>,
     pub(crate) task_id: Option<String>,
     pub(crate) session_id: Option<String>,
+    pub(crate) project_id: Option<String>,
     pub(crate) run_id: Option<String>,
     pub(crate) text: Option<String>,
     pub(crate) cursor: Option<i64>,
@@ -244,6 +286,10 @@ impl LogQuery {
         self.session_id = Some(session_id.into());
         self
     }
+    pub fn with_project_id(mut self, project_id: impl Into<String>) -> Self {
+        self.project_id = Some(project_id.into());
+        self
+    }
     pub fn with_run_id(mut self, run_id: impl Into<String>) -> Self {
         self.run_id = Some(run_id.into());
         self
@@ -276,6 +322,7 @@ impl Default for LogQuery {
             targets: Vec::new(),
             task_id: None,
             session_id: None,
+            project_id: None,
             run_id: None,
             text: None,
             cursor: None,
@@ -315,6 +362,32 @@ pub enum RunExit {
     PanicObserved,
     SuspectedAbnormal,
     Unknown,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum GpuBackend {
+    Metal,
+    Vulkan,
+    Dx12,
+}
+
+impl GpuBackend {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Metal => "metal",
+            Self::Vulkan => "vulkan",
+            Self::Dx12 => "dx12",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FilterSource {
+    Configuration,
+    Environment,
+    EnvironmentRejected,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -408,6 +481,7 @@ pub struct LogStatus {
     pub(crate) storage_failure: Option<StorageFailure>,
     pub(crate) bridge_degraded: bool,
     pub(crate) fallback_failed: bool,
+    pub(crate) filter_source: FilterSource,
     pub(crate) latest_maintenance: Option<MaintenanceReport>,
     pub(crate) file_sizes: Option<FileSizes>,
 }
@@ -433,6 +507,9 @@ impl LogStatus {
     }
     pub fn fallback_failed(&self) -> bool {
         self.fallback_failed
+    }
+    pub fn filter_source(&self) -> FilterSource {
+        self.filter_source
     }
     pub fn latest_maintenance(&self) -> Option<&MaintenanceReport> {
         self.latest_maintenance.as_ref()
@@ -478,6 +555,9 @@ impl PreviousRun {
     pub fn crash_report(&self) -> Option<&Path> {
         self.crash_report.as_deref()
     }
+    pub fn panic_observed(&self) -> bool {
+        self.run.panic_observed_at.is_some()
+    }
     pub fn exit(&self) -> RunExit {
         if self.run.ended_at.is_some() {
             RunExit::Clean
@@ -497,15 +577,71 @@ impl PreviousRun {
 
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub enum ExportRange {
-    Since(SystemTime),
-    Run(String),
+pub struct ExportRange {
+    from: Option<SystemTime>,
+    to: Option<SystemTime>,
+    run: Option<String>,
+    max_records: u64,
+}
+
+impl ExportRange {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_from(mut self, from: SystemTime) -> Self {
+        self.from = Some(from);
+        self
+    }
+
+    pub fn with_to(mut self, to: SystemTime) -> Self {
+        self.to = Some(to);
+        self
+    }
+
+    pub fn with_run(mut self, run_id: impl Into<String>) -> Self {
+        self.run = Some(run_id.into());
+        self
+    }
+
+    pub fn with_max_records(mut self, max_records: u64) -> Self {
+        self.max_records = max_records.clamp(1, 1_000_000);
+        self
+    }
+
+    pub(crate) fn from(&self) -> Option<SystemTime> {
+        self.from
+    }
+
+    pub(crate) fn to(&self) -> Option<SystemTime> {
+        self.to
+    }
+
+    pub(crate) fn run(&self) -> Option<&str> {
+        self.run.as_deref()
+    }
+
+    pub(crate) fn max_records(&self) -> u64 {
+        self.max_records
+    }
+}
+
+impl Default for ExportRange {
+    fn default() -> Self {
+        Self {
+            from: None,
+            to: None,
+            run: None,
+            max_records: 100_000,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
 pub struct DiagnosticsReport {
     pub(crate) directory: PathBuf,
     pub(crate) record_count: u64,
+    pub(crate) truncated: bool,
     pub(crate) files: Vec<PathBuf>,
 }
 
@@ -515,6 +651,9 @@ impl DiagnosticsReport {
     }
     pub fn record_count(&self) -> u64 {
         self.record_count
+    }
+    pub fn truncated(&self) -> bool {
+        self.truncated
     }
     pub fn files(&self) -> &[PathBuf] {
         &self.files
@@ -615,5 +754,44 @@ mod tests {
         assert_eq!(previous.exit(), RunExit::PanicObserved);
         previous.run.ended_at = Some(2);
         assert_eq!(previous.exit(), RunExit::Clean);
+    }
+
+    #[test]
+    fn export_range_defaults_and_clamps() {
+        assert_eq!(ExportRange::new().max_records(), 100_000);
+        assert_eq!(ExportRange::new().with_max_records(0).max_records(), 1);
+        assert_eq!(
+            ExportRange::new().with_max_records(2_000_000).max_records(),
+            1_000_000
+        );
+    }
+
+    #[test]
+    fn previous_run_reports_panic_after_clean_exit() {
+        let previous = PreviousRun {
+            run: RunInfo {
+                run_id: String::new(),
+                started_at: 0,
+                ended_at: Some(1),
+                heartbeat: Some(0),
+                panic_observed_at: Some(1),
+                version: String::new(),
+                os: String::new(),
+                arch: String::new(),
+                gpu_backend: None,
+            },
+            observed_at: 2,
+            crash_report: None,
+        };
+        assert_eq!(previous.exit(), RunExit::Clean);
+        assert!(previous.panic_observed());
+    }
+
+    #[test]
+    fn log_events_are_const_constructible() {
+        const EVENTS: LogEvents =
+            LogEvents::new(&["logging.sample"]).with_numeric_fields(&["models"]);
+        assert_eq!(EVENTS.events(), ["logging.sample"].as_slice());
+        assert_eq!(EVENTS.numeric_fields(), ["models"].as_slice());
     }
 }

@@ -1,7 +1,9 @@
 use std::os::unix::fs::PermissionsExt;
+use std::time::Duration;
 
 use serde_json::Value;
 use workspace::ProjectRegistry;
+use workspace::SettingsChange;
 use workspace::SettingsStore;
 use workspace::WorkspaceError;
 use workspace::WorkspaceRoot;
@@ -15,6 +17,199 @@ async fn fixture_store() -> (tempfile::TempDir, SettingsStore) {
     .expect("fixture");
     let store = SettingsStore::open(directory.path()).await.expect("store");
     (directory, store)
+}
+
+#[tokio::test]
+async fn revision_changes_after_set() {
+    let (_directory, store) = fixture_store().await;
+    let before = store.revision();
+    store
+        .set(
+            &["settings", "ui", "theme"],
+            Value::String("light".to_owned()),
+        )
+        .await
+        .expect("set");
+    assert_ne!(store.revision(), before);
+}
+
+#[tokio::test]
+async fn set_if_with_stale_revision_conflicts_without_writing() {
+    let (_directory, store) = fixture_store().await;
+    let stale = store.revision();
+    store
+        .set(
+            &["settings", "ui", "theme"],
+            Value::String("light".to_owned()),
+        )
+        .await
+        .expect("first set");
+    assert!(matches!(
+        store
+            .set_if(
+                &stale,
+                &["settings", "ui", "lang"],
+                Value::String("zh".to_owned())
+            )
+            .await,
+        Err(WorkspaceError::Conflict)
+    ));
+    assert!(store.snapshot()["settings"]["ui"]["lang"].is_null());
+}
+
+#[tokio::test]
+async fn set_if_with_current_revision_writes() {
+    let (_directory, store) = fixture_store().await;
+    let current = store.revision();
+    store
+        .set_if(
+            &current,
+            &["settings", "ui", "theme"],
+            Value::String("dark".to_owned()),
+        )
+        .await
+        .expect("conditional set");
+    assert_eq!(store.snapshot()["settings"]["ui"]["theme"], "dark");
+}
+
+#[tokio::test]
+async fn external_edit_emits_reloaded() {
+    let (directory, store) = fixture_store().await;
+    let mut watcher = store.watch().await.expect("watcher");
+    let path = directory.path().join("settings.json");
+    let mut value: Value =
+        serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("json");
+    value["settings"]["ui"]["theme"] = Value::String("external".to_owned());
+    std::fs::write(&path, serde_json::to_vec(&value).expect("json")).expect("write");
+    let change = tokio::time::timeout(Duration::from_secs(3), watcher.next())
+        .await
+        .expect("reload")
+        .expect("change");
+    assert!(matches!(change, SettingsChange::Reloaded(_)));
+    assert_eq!(store.snapshot()["settings"]["ui"]["theme"], "external");
+}
+
+#[tokio::test]
+async fn corrupt_external_edit_emits_reload_failed_and_keeps_cache() {
+    let (directory, store) = fixture_store().await;
+    let before = store.snapshot();
+    let mut watcher = store.watch().await.expect("watcher");
+    let path = directory.path().join("settings.json");
+    std::fs::write(&path, b"{broken").expect("write");
+    let change = tokio::time::timeout(Duration::from_secs(3), watcher.next())
+        .await
+        .expect("reload")
+        .expect("change");
+    assert!(matches!(change, SettingsChange::ReloadFailed(_)));
+    assert_eq!(store.snapshot(), before);
+    assert_eq!(std::fs::read(path).expect("read"), b"{broken");
+}
+
+#[tokio::test]
+async fn own_write_does_not_emit_reloaded() {
+    let (_directory, store) = fixture_store().await;
+    let mut watcher = store.watch().await.expect("watcher");
+    store
+        .set(
+            &["settings", "ui", "theme"],
+            Value::String("dark".to_owned()),
+        )
+        .await
+        .expect("set");
+    assert!(
+        tokio::time::timeout(Duration::from_millis(600), watcher.next())
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn rename_trims_and_rejects_blank_name() {
+    let (_directory, store) = fixture_store().await;
+    let registry = ProjectRegistry::new(store.clone());
+    let current = registry.current().expect("current").expect("project");
+    assert!(matches!(
+        registry.rename(current.directory(), "  ").await,
+        Err(WorkspaceError::InvalidName)
+    ));
+    let renamed = registry
+        .rename(current.directory(), "  Renamed  ")
+        .await
+        .expect("rename");
+    assert_eq!(renamed.name(), "Renamed");
+    assert_eq!(
+        registry
+            .current()
+            .expect("current")
+            .expect("project")
+            .name(),
+        "Renamed"
+    );
+}
+
+#[tokio::test]
+async fn rename_unknown_directory_is_not_found() {
+    let (_directory, store) = fixture_store().await;
+    let registry = ProjectRegistry::new(store);
+    assert!(matches!(
+        registry
+            .rename(std::path::Path::new("/example/missing"), "Name")
+            .await,
+        Err(WorkspaceError::NotFound)
+    ));
+}
+
+#[tokio::test]
+async fn scene_register_dedupes_and_moves_to_front() {
+    let (_directory, store) = fixture_store().await;
+    let registry = ProjectRegistry::new(store);
+    let first = tempfile::tempdir().expect("first");
+    let second = tempfile::tempdir().expect("second");
+    let root = WorkspaceRoot::open(first.path()).await.expect("root");
+    let other = WorkspaceRoot::open(second.path()).await.expect("other");
+    let scene = registry.register_scene(&root).await.expect("scene");
+    assert_eq!(
+        scene.name(),
+        first.path().file_name().expect("name").to_str().unwrap()
+    );
+    registry.register_scene(&other).await.expect("other scene");
+    registry.register_scene(&root).await.expect("dedupe");
+    let scenes = registry.scenes().expect("scenes");
+    assert_eq!(scenes.len(), 3);
+    assert_eq!(
+        scenes[0].directory(),
+        std::fs::canonicalize(first.path()).expect("canonical")
+    );
+}
+
+#[tokio::test]
+async fn scene_rename_and_forget_keep_other_lists() {
+    let (_directory, store) = fixture_store().await;
+    let registry = ProjectRegistry::new(store.clone());
+    let project = tempfile::tempdir().expect("project");
+    let root = WorkspaceRoot::open(project.path()).await.expect("root");
+    registry.register_scene(&root).await.expect("scene");
+    let renamed = registry
+        .rename_scene(project.path(), "Scene name")
+        .await
+        .expect("rename scene");
+    assert_eq!(renamed.name(), "Scene name");
+    assert_eq!(registry.scenes().expect("scenes").len(), 2);
+    registry
+        .forget_scene(project.path())
+        .await
+        .expect("forget scene");
+    assert_eq!(registry.scenes().expect("scenes").len(), 1);
+    assert_eq!(registry.recent().expect("projects").len(), 2);
+}
+
+#[tokio::test]
+async fn key_order_is_preserved_when_only_workspace_is_built() {
+    let (_directory, store) = fixture_store().await;
+    let snapshot = store.snapshot();
+    let keys = snapshot.keys().map(String::as_str).collect::<Vec<_>>();
+    assert_eq!(keys.first(), Some(&"settings"));
+    assert!(keys.contains(&"unknownRoot"));
 }
 
 #[tokio::test]

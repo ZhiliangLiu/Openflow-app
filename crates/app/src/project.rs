@@ -1,16 +1,6 @@
-use std::path::{Path, PathBuf};
-
 use types::CancellationToken;
 
 use super::*;
-
-pub(super) fn project_lock_directory() -> Result<PathBuf, AppError> {
-    let home = std::env::var_os("HOME")
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .ok_or_else(|| app_error("app.lock_directory_unavailable"))?;
-    Ok(home.join("Library/Application Support/Openflow Locks/projects"))
-}
 
 impl AppHandle {
     pub async fn open_project(
@@ -59,10 +49,10 @@ impl AppHandle {
         let weak = Arc::downgrade(&self.0);
         let (watcher, watcher_failure) = match watcher {
             Ok(watcher) => (
-                Some(tokio::spawn(watch_project(weak, id, watcher)).abort_handle()),
+                Some(tokio::spawn(super::watcher::watch_project(weak, id, watcher)).abort_handle()),
                 None,
             ),
-            Err(error) => (None, Some(watcher_error(Some(error)))),
+            Err(error) => (None, Some(super::watcher::watcher_error(Some(error)))),
         };
         let previous = state.project.replace(Project {
             id,
@@ -280,68 +270,4 @@ impl State {
         self.unavailable
             .retain(|error| error.code().as_str() != "app.workspace_watcher_unavailable");
     }
-}
-
-async fn watch_project(
-    shared: Weak<Shared>,
-    project_id: u64,
-    mut watcher: workspace::WorkspaceWatcher,
-) {
-    while let Some(change) = watcher.next().await {
-        let Some(shared) = shared.upgrade() else {
-            return;
-        };
-        let handle = AppHandle(shared);
-        let canvases = {
-            let mut state = handle.state();
-            let Some(project) = state
-                .project
-                .as_mut()
-                .filter(|project| project.id == project_id)
-            else {
-                return;
-            };
-            project.watch_revision += 1;
-            match change {
-                workspace::WorkspaceChange::PathChanged(ref path) => {
-                    let matching: Vec<_> = project
-                        .canvases
-                        .iter()
-                        .filter(|(_, canvas)| {
-                            Path::new(canvas.path.as_str()).starts_with(path.as_str())
-                        })
-                        .map(|(id, _)| *id)
-                        .collect();
-                    if matching.is_empty() {
-                        project.canvases.keys().copied().collect()
-                    } else {
-                        matching
-                    }
-                }
-                _ => project.canvases.keys().copied().collect(),
-            }
-        };
-        for id in canvases {
-            handle.refresh_external_change(id).await;
-        }
-    }
-    if let Some(shared) = shared.upgrade() {
-        let handle = AppHandle(shared);
-        let mut state = handle.state();
-        if state
-            .project
-            .as_ref()
-            .is_some_and(|project| project.id == project_id)
-        {
-            state.capability_unavailable(watcher_error(None));
-        }
-    }
-}
-
-fn watcher_error(cause: Option<WorkspaceError>) -> AppError {
-    let mut error = AppError::builder(ErrorCode::from_static("app.workspace_watcher_unavailable"));
-    if let Some(cause) = cause {
-        error = error.cause(cause.code());
-    }
-    error.build()
 }

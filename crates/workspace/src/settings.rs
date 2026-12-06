@@ -22,6 +22,7 @@ use crate::files::WriteMode;
 use crate::path::WorkspacePath;
 use crate::platform::EntryIdentity;
 use crate::platform::WorkspaceRoot;
+use crate::settings_watch::SettingsWatcher;
 
 const SETTINGS_FILE: &str = "settings.json";
 const PROJECT_REGISTRY: [&str; 3] = ["settings", "stores", "openflow.projectList"];
@@ -109,6 +110,37 @@ impl SettingsStore {
         self.set_locked(path, value).await
     }
 
+    pub(crate) fn root_path(&self) -> &Path {
+        self.state.workspace.root().path()
+    }
+
+    pub fn revision(&self) -> SettingsRevision {
+        SettingsRevision(
+            self.state
+                .revision
+                .read()
+                .unwrap_or_else(|error| error.into_inner())
+                .clone(),
+        )
+    }
+
+    pub async fn set_if(
+        &self,
+        expected: &SettingsRevision,
+        path: &[&str],
+        value: Value,
+    ) -> Result<(), WorkspaceError> {
+        let _guard = self.state.write_lock.lock().await;
+        if &self.revision() != expected {
+            return Err(WorkspaceError::Conflict);
+        }
+        self.set_locked(path, value).await
+    }
+
+    pub async fn watch(&self) -> Result<SettingsWatcher, WorkspaceError> {
+        crate::settings_watch::watch(self).await
+    }
+
     async fn set_locked(&self, path: &[&str], value: Value) -> Result<(), WorkspaceError> {
         if path.is_empty() {
             return Err(WorkspaceError::InvalidSettingsValue);
@@ -139,7 +171,7 @@ impl SettingsStore {
         let result = self
             .state
             .workspace
-            .write_with_options(
+            .write_internal(
                 &WorkspacePath::parse(SETTINGS_FILE)?,
                 &bytes,
                 mode,
@@ -182,6 +214,15 @@ impl SettingsStore {
             value = next.clone();
         }
         Ok(Some(value))
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SettingsRevision(Option<FileRevision>);
+
+impl SettingsRevision {
+    pub fn file(&self) -> Option<&FileRevision> {
+        self.0.as_ref()
     }
 }
 
@@ -437,6 +478,199 @@ impl ProjectRegistry {
             .collect();
         let value = registry.to_value(project, list);
         self.settings.set_locked(&PROJECT_REGISTRY, value).await
+    }
+
+    pub async fn rename(
+        &self,
+        directory: &Path,
+        name: &str,
+    ) -> Result<ProjectEntry, WorkspaceError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(WorkspaceError::InvalidName);
+        }
+        let _guard = self.settings.state.write_lock.lock().await;
+        let registry = RegistryData::parse(self.settings.get_path(&PROJECT_REGISTRY)?)?;
+        let canonical = canonical_path(directory);
+        let matches =
+            |entry: &ProjectEntry| entry.directory == canonical || entry.directory == directory;
+        let Some(mut raw) = registry
+            .project_list
+            .iter()
+            .find(|entry| matches(entry))
+            .map(ProjectEntry::to_raw)
+        else {
+            return Err(WorkspaceError::NotFound);
+        };
+        raw.insert("name".to_owned(), Value::String(name.to_owned()));
+        let renamed = ProjectEntry::from_raw(raw.clone())?;
+        let list = registry
+            .project_list
+            .iter()
+            .map(|entry| {
+                if matches(entry) {
+                    raw.clone()
+                } else {
+                    entry.to_raw()
+                }
+            })
+            .collect();
+        let project = registry.project.as_ref().map(|entry| {
+            if matches(entry) {
+                raw.clone()
+            } else {
+                entry.to_raw()
+            }
+        });
+        let value = registry.to_value(project, list);
+        self.settings.set_locked(&PROJECT_REGISTRY, value).await?;
+        Ok(renamed)
+    }
+
+    pub fn scenes(&self) -> Result<Vec<ProjectEntry>, WorkspaceError> {
+        let registry = RegistryData::parse(self.settings.get_path(&PROJECT_REGISTRY)?)?;
+        scene_raw(&registry)?
+            .into_iter()
+            .map(ProjectEntry::from_raw)
+            .collect()
+    }
+
+    pub async fn register_scene(
+        &self,
+        root: &WorkspaceRoot,
+    ) -> Result<ProjectEntry, WorkspaceError> {
+        let _guard = self.settings.state.write_lock.lock().await;
+        let mut registry = RegistryData::parse(self.settings.get_path(&PROJECT_REGISTRY)?)?;
+        let canonical = canonical_path(root.path());
+        let mut scenes = scene_raw(&registry)?;
+        let position = scenes.iter().position(|raw| {
+            raw.get("directory")
+                .and_then(Value::as_str)
+                .is_some_and(|directory| {
+                    Path::new(directory) == canonical || Path::new(directory) == root.path()
+                })
+        });
+        let mut raw = position
+            .map(|position| scenes.remove(position))
+            .unwrap_or_default();
+        let directory = canonical
+            .to_str()
+            .ok_or(WorkspaceError::InvalidPath)?
+            .to_owned();
+        raw.insert("directory".to_owned(), Value::String(directory.clone()));
+        let existing_name = raw
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned);
+        let fallback_name = root
+            .path()
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| directory.clone());
+        raw.insert(
+            "name".to_owned(),
+            Value::String(existing_name.unwrap_or(fallback_name)),
+        );
+        raw.insert(
+            "lastOpenedAt".to_owned(),
+            Value::Number(serde_json::Number::from(now_millis())),
+        );
+        let entry = ProjectEntry::from_raw(raw.clone())?;
+        scenes.insert(0, raw);
+        registry.scene_list = Some(Value::Array(
+            scenes.into_iter().map(Value::Object).collect(),
+        ));
+        let project = registry.project.as_ref().map(ProjectEntry::to_raw);
+        let list = registry
+            .project_list
+            .iter()
+            .map(ProjectEntry::to_raw)
+            .collect();
+        let value = registry.to_value(project, list);
+        self.settings.set_locked(&PROJECT_REGISTRY, value).await?;
+        Ok(entry)
+    }
+
+    pub async fn rename_scene(
+        &self,
+        directory: &Path,
+        name: &str,
+    ) -> Result<ProjectEntry, WorkspaceError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(WorkspaceError::InvalidName);
+        }
+        let _guard = self.settings.state.write_lock.lock().await;
+        let mut registry = RegistryData::parse(self.settings.get_path(&PROJECT_REGISTRY)?)?;
+        let canonical = canonical_path(directory);
+        let mut scenes = scene_raw(&registry)?;
+        let matches = |raw: &Map<String, Value>| {
+            raw.get("directory")
+                .and_then(Value::as_str)
+                .is_some_and(|entry| Path::new(entry) == canonical || Path::new(entry) == directory)
+        };
+        let Some(raw) = scenes.iter_mut().find(|raw| matches(raw)) else {
+            return Err(WorkspaceError::NotFound);
+        };
+        raw.insert("name".to_owned(), Value::String(name.to_owned()));
+        let entry = ProjectEntry::from_raw(raw.clone())?;
+        registry.scene_list = Some(Value::Array(
+            scenes.into_iter().map(Value::Object).collect(),
+        ));
+        let project = registry.project.as_ref().map(ProjectEntry::to_raw);
+        let list = registry
+            .project_list
+            .iter()
+            .map(ProjectEntry::to_raw)
+            .collect();
+        let value = registry.to_value(project, list);
+        self.settings.set_locked(&PROJECT_REGISTRY, value).await?;
+        Ok(entry)
+    }
+
+    pub async fn forget_scene(&self, directory: &Path) -> Result<(), WorkspaceError> {
+        let _guard = self.settings.state.write_lock.lock().await;
+        let mut registry = RegistryData::parse(self.settings.get_path(&PROJECT_REGISTRY)?)?;
+        let canonical = canonical_path(directory);
+        let scenes = scene_raw(&registry)?;
+        let retained = scenes
+            .into_iter()
+            .filter(|raw| {
+                !raw.get("directory")
+                    .and_then(Value::as_str)
+                    .is_some_and(|entry| {
+                        Path::new(entry) == canonical || Path::new(entry) == directory
+                    })
+            })
+            .map(Value::Object)
+            .collect::<Vec<_>>();
+        registry.scene_list = Some(Value::Array(retained));
+        let project = registry.project.as_ref().map(ProjectEntry::to_raw);
+        let list = registry
+            .project_list
+            .iter()
+            .map(ProjectEntry::to_raw)
+            .collect();
+        let value = registry.to_value(project, list);
+        self.settings.set_locked(&PROJECT_REGISTRY, value).await
+    }
+}
+
+fn scene_raw(registry: &RegistryData) -> Result<Vec<Map<String, Value>>, WorkspaceError> {
+    match &registry.scene_list {
+        None => Ok(Vec::new()),
+        Some(Value::Array(entries)) => entries
+            .iter()
+            .map(|entry| match entry {
+                Value::Object(object) => Ok(object.clone()),
+                _ => Err(WorkspaceError::InvalidSettingsValue),
+            })
+            .collect(),
+        Some(_) => Err(WorkspaceError::InvalidSettingsValue),
     }
 }
 

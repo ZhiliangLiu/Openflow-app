@@ -32,7 +32,6 @@
 | [`app-canvas-lock-latency.md`](app-canvas-lock-latency.md) | app | 画布命令和视图克隆在应用状态锁内同步执行，大画布可能阻塞 GPUI 线程。 |
 | [`app-connectors-boundary.md`](app-connectors-boundary.md) | app | 连接器边界与 app、plugins、workspace 的 HTTP 与审批装配描述不一致。 |
 | [`app-connectors-integration.md`](app-connectors-integration.md) | app | `app` 尚未装配连接器设置、授权、任务操作、浏览器视图和 Agent 工具。 |
-| [`app-contract-alignment.md`](app-contract-alignment.md) | app | app 公开契约与连接器、任务与设置契约不一致。 |
 | [`app-legacy-connector-import.md`](app-legacy-connector-import.md) | app | 旧连接器设置没有导入流程。 |
 | [`app-lock-directory-platforms.md`](app-lock-directory-platforms.md) | app | 项目锁目录硬编码 macOS 路径，Windows/Linux 未实现。 |
 | [`app-master-route-entrypoints.md`](app-master-route-entrypoints.md) | app | master 的工作区文件、导出、下载与桌面入口没有 app 入口。 |
@@ -55,26 +54,17 @@
 | [`connectors-browser-cdp-message-limit.md`](connectors-browser-cdp-message-limit.md) | connectors | 浏览器缺少 CDP 消息解析前 8 MiB 上限。 |
 | [`connectors-browser-popup-first-navigation.md`](connectors-browser-popup-first-navigation.md) | connectors | 弹出页首个顶层请求可能绕过导航策略。 |
 | [`connectors-browser-profile-temp.md`](connectors-browser-profile-temp.md) | connectors | 浏览器资料目录不在私有临时根下原子创建。 |
-| [`connectors-browser-tls-ignored.md`](connectors-browser-tls-ignored.md) | connectors | 浏览器默认忽略 HTTPS 证书错误。 |
 | [`connectors-close-deadline.md`](connectors-close-deadline.md) | connectors | McpClient::close 顺序关闭连接且不受期限约束。 |
-| [`connectors-credential-model.md`](connectors-credential-model.md) | connectors | MCP 凭据有三条进入连接的路径，与统一的 Secret 模型不一致。 |
 | [`connectors-cross-platform-verification.md`](connectors-cross-platform-verification.md) | connectors | MCP 与浏览器子进程只在 macOS 验证。 |
 | [`connectors-durable-approval.md`](connectors-durable-approval.md) | connectors | 连接器授权没有按配置摘要持久化。 |
 | [`connectors-live-service-verification.md`](connectors-live-service-verification.md) | connectors | 真实 MCP、A2A 和搜索服务未做脱敏联调。 |
-| [`connectors-mcp-host-contract.md`](connectors-mcp-host-contract.md) | connectors | MCP 导入整批拒绝 sse 条目，且 McpTool 携带应用侧工具名。 |
 | [`connectors-mcp-stdio-test-server.md`](connectors-mcp-stdio-test-server.md) | connectors | MCP stdio 集成测试使用 Unix shell 假服务。 |
-| [`connectors-mcpb-compat.md`](connectors-mcpb-compat.md) | connectors | MCPB 只接受清单 0.3 与 0.4，且没有运行时探测。 |
-| [`connectors-mcpb-signature-status.md`](connectors-mcpb-signature-status.md) | connectors | MCPB 预览不报告包签名状态。 |
 | [`connectors-web-egress.md`](connectors-web-egress.md) | connectors | 网页能力没有代理模式、受限下载和插件 HTTP 出口。 |
 | [`connectors-web-tls-verification.md`](connectors-web-tls-verification.md) | connectors | 网页抓取的 TLS 对端校验没有端到端夹具。 |
 | [`logging-diagnostics-export.md`](logging-diagnostics-export.md) | logging | 接近容量阈值时诊断导出的耗时、峰值内存、压缩和取消未验证。 |
 | [`logging-event-vocabulary.md`](logging-event-vocabulary.md) | logging | logging 的消息与字段白名单写死在代码里，业务 crate 的事件几乎全被丢弃。 |
-| [`logging-export-contract.md`](logging-export-contract.md) | logging | logging 诊断导出写入调用方指定目录，缺少上界、记录上限和取消。 |
-| [`logging-filter-precedence.md`](logging-filter-precedence.md) | logging | logging 的 OPENFLOW_LOG 只在初始化时生效，且非法值使初始化失败。 |
 | [`logging-performance.md`](logging-performance.md) | logging | GPUI 生产负载、队列饱和、慢盘延迟和关键词 `LIKE` 查询未测。 |
 | [`logging-platform-coverage.md`](logging-platform-coverage.md) | logging | Windows/Linux 权限、WAL、文件占用、退出期限和断电未实测。 |
-| [`logging-query-project-filter.md`](logging-query-project-filter.md) | logging | logging 查询不能按项目筛选。 |
-| [`logging-run-evidence-api.md`](logging-run-evidence-api.md) | logging | logging 的运行证据没有完整的公共接口：panic 标记不可读、图形后端无法写入。 |
 | [`logging-startup-failure-file.md`](logging-startup-failure-file.md) | logging | logging 初始化失败后没有任何可见记录。 |
 | [`providers-builtin-model-scope.md`](providers-builtin-model-scope.md) | providers | 首批内置只覆盖 Seedance 2.5 和 Seedream 5.5，其他模型依赖用户覆盖模型 ID，且没有报价、余额和更新检查。 |
 | [`providers-builtin-ui-localization.md`](providers-builtin-ui-localization.md) | providers | 内置火山供应商的规则标题、校验消息和说明是 crate 内的中文文案，没有走 `ui` 的本地化键。 |
@@ -92,8 +82,6 @@
 | [`providers-request-coverage.md`](providers-request-coverage.md) | providers | 文本与媒体请求缺少旧版的字段、上限与错误细节。 |
 | [`providers-signed-url-refresh.md`](providers-signed-url-refresh.md) | providers | 签名产物 URL 过期后不会用检查点里的远端任务 ID 重新查询刷新，Seedance 恢复可能因此失败。 |
 | [`providers-template-v1-limits.md`](providers-template-v1-limits.md) | providers | 模板 v1 不支持 POST 轮询、动态认证/签名、模型列表、取消和幂等重放，复杂供应商必须走内置或 Wasm。 |
-| [`types-interrupted-resumability.md`](types-interrupted-resumability.md) | types | TaskEvent::Interrupted 不带可恢复标记和原因。 |
-| [`types-text-format-characters.md`](types-text-format-characters.md) | types | ExternalMessage 和错误参数文本保留双向控制与不可见格式字符。 |
 | [`workspace-contract-gaps.md`](workspace-contract-gaps.md) | workspace | workspace 缺数据目录、素材库、私有临时根和删除身份的公开接口。 |
 | [`workspace-executable-archive.md`](workspace-executable-archive.md) | workspace | 缺少可执行包暂存、目录树检查和删除身份比对。 |
 | [`workspace-hard-link-alias.md`](workspace-hard-link-alias.md) | workspace | 同一 inode 多硬链接的别名拼写被拒绝，用户路径和替代方案未定义。 |
@@ -102,9 +90,6 @@
 | [`workspace-platform-coverage.md`](workspace-platform-coverage.md) | workspace | Windows/Linux、大小写敏感 APFS、ACL、断电和外部修改竞态未验证。 |
 | [`workspace-project-export.md`](workspace-project-export.md) | workspace | workspace 没有项目导出 ZIP 和克隆目录命名。 |
 | [`workspace-published-file-mode.md`](workspace-published-file-mode.md) | workspace | 写入接口缺 WriteOptions 与 owner_only，复制、导入和解包的发布模式没有统一测试。 |
-| [`workspace-registry-rename-scenes.md`](workspace-registry-rename-scenes.md) | workspace | ProjectRegistry 缺改名和场景登记操作。 |
-| [`workspace-settings-external-change.md`](workspace-settings-external-change.md) | workspace | SettingsStore 缺修订号查询、条件写入和外部修改监听。 |
-| [`workspace-structural-alias-intersection.md`](workspace-structural-alias-intersection.md) | workspace | 尚不存在叶子的别名拼写不共享结构许可，可能并发执行相交操作。 |
 | [`workspace-temporary-file-visibility.md`](workspace-temporary-file-visibility.md) | workspace | 暂存文件和目录对枚举与监听可见，遗留暂存物无清理。 |
 
 模块文档和施工单不再重复缺口记录；本目录是唯一入口。

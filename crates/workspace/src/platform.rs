@@ -352,12 +352,23 @@ impl DirectoryHandle {
                 continue;
             }
             if candidate.is_some() {
-                return Err(WorkspaceError::UnsupportedFilesystem);
+                return Err(WorkspaceError::AmbiguousAlias);
             }
             candidate = Some(name);
         }
         candidate.ok_or(WorkspaceError::NotFound)
     }
+}
+
+#[expect(dead_code, reason = "WS-4 and WS-5 consume directory identities")]
+pub(crate) fn directory_identity(
+    handle: &DirectoryHandle,
+) -> crate::directories::DirectoryIdentity {
+    let identity = handle.identity();
+    crate::directories::DirectoryIdentity::from_text(format!(
+        "{:x}:{:x}",
+        identity.device, identity.inode
+    ))
 }
 
 #[derive(Clone)]

@@ -173,7 +173,9 @@ impl MediaProviderPlugin for FakeAdapter {
 
 fn media_client(adapter: Arc<FakeAdapter>, sink: Arc<Sink>) -> MediaClient {
     let mut registry = ProviderRegistry::new();
-    registry.register_plugin(adapter).unwrap();
+    registry
+        .register_plugin(MediaProviderConfig::new("fake", "fake-1"), adapter)
+        .unwrap();
     MediaClient::new(registry, sink).unwrap()
 }
 

@@ -66,7 +66,7 @@ impl ExternalMessage {
     pub fn new(text: &str) -> Option<Self> {
         let message: String = text
             .chars()
-            .filter(|character| !character.is_control() || *character == '\n')
+            .filter(|character| *character == '\n' || !removable(*character))
             .take(MAX_EXTERNAL_MESSAGE_CHARS)
             .collect();
         if message.is_empty() {
@@ -105,16 +105,34 @@ fn valid_param_key(key: &str) -> bool {
         && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
-fn truncate_text(text: &str) -> String {
-    text.chars().take(MAX_PARAM_TEXT_CHARS).collect()
+fn removable(character: char) -> bool {
+    character.is_control()
+        || matches!(
+            character,
+            '\u{2028}'
+                | '\u{2029}'
+                | '\u{061C}'
+                | '\u{200E}'
+                | '\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{00AD}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200D}'
+                | '\u{2060}'..='\u{2064}'
+                | '\u{206A}'..='\u{206F}'
+                | '\u{FEFF}'
+                | '\u{FFF9}'..='\u{FFFB}'
+                | '\u{E0001}'
+                | '\u{E0020}'..='\u{E007F}'
+        )
 }
 
 fn truncate_owned_text(text: String) -> String {
-    if text.chars().count() <= MAX_PARAM_TEXT_CHARS {
-        text
-    } else {
-        truncate_text(&text)
-    }
+    text.chars()
+        .filter(|character| !removable(*character))
+        .take(MAX_PARAM_TEXT_CHARS)
+        .collect()
 }
 
 fn insert_param(params: &mut BTreeMap<String, ParamValue>, key: &str, value: ParamValue) {
@@ -149,13 +167,13 @@ impl<'de> Visitor<'de> for ParamValueVisitor {
 
     fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> {
         Ok(ParamValueFields {
-            value: Some(ParamValue::Text(truncate_text(value))),
+            value: Some(ParamValue::Text(value.to_owned())),
         })
     }
 
     fn visit_string<E: de::Error>(self, value: String) -> Result<Self::Value, E> {
         Ok(ParamValueFields {
-            value: Some(ParamValue::Text(truncate_owned_text(value))),
+            value: Some(ParamValue::Text(value)),
         })
     }
 
@@ -596,6 +614,34 @@ mod tests {
             .external_message("\r\t\u{0}")
             .build();
         assert!(error.external_message().is_none());
+    }
+
+    #[test]
+    fn param_text_strips_controls_and_format_characters() {
+        let error = AppError::builder(test_code())
+            .param("text", "a\nb\u{202E}c\u{200B}d\u{2028}e")
+            .build();
+        assert_eq!(
+            error.params().get("text"),
+            Some(&ParamValue::Text("abcde".to_owned()))
+        );
+
+        let text = format!("{}{}", "\u{200B}".repeat(10), "中".repeat(300));
+        let error = AppError::builder(test_code()).param("text", text).build();
+        let Some(ParamValue::Text(text)) = error.params().get("text") else {
+            panic!("parameter is not text");
+        };
+        assert_eq!(text.chars().count(), 256);
+        assert!(text.chars().all(|character| character == '中'));
+    }
+
+    #[test]
+    fn external_message_strips_format_and_separator_characters() {
+        let message =
+            ExternalMessage::new("x\u{202E}y\u{200B}z\u{FEFF}\u{2028}w\u{E0041}").unwrap();
+        assert_eq!(message.as_str(), "xyzw");
+        assert!(ExternalMessage::new("\u{202E}\u{200B}").is_none());
+        assert_eq!(ExternalMessage::new("a\nb").unwrap().as_str(), "a\nb");
     }
 
     #[test]

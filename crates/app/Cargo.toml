@@ -13,8 +13,15 @@ logging.workspace = true
 types.workspace = true
 canvas.workspace = true
 workspace.workspace = true
-tokio = { version = "1", features = ["rt", "sync", "time"] }
+agent.workspace = true
+providers.workspace = true
+connectors.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["fs", "rt", "sync", "time"] }
+uuid = "1"
 
 [dev-dependencies]
+futures = "0.3.34"
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }

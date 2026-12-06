@@ -69,6 +69,55 @@ pub(crate) struct Database {
     _lease: File,
 }
 
+fn query_conditions(query: &LogQuery) -> (Vec<String>, Vec<Value>) {
+    let mut conditions = Vec::new();
+    let mut values = Vec::new();
+    if let Some(from) = query.from {
+        conditions.push("ts >= ?".to_owned());
+        values.push(Value::Integer(time_to_micros(from)));
+    }
+    if let Some(to) = query.to {
+        conditions.push("ts <= ?".to_owned());
+        values.push(Value::Integer(time_to_micros(to)));
+    }
+    conditions.push("level <= ?".to_owned());
+    values.push(Value::Integer(level_number(query.min_level) as i64));
+    if !query.targets.is_empty() {
+        conditions.push(format!(
+            "target IN ({})",
+            vec!["?"; query.targets.len()].join(", ")
+        ));
+        values.extend(query.targets.iter().cloned().map(Value::Text));
+    }
+    for (column, value) in [
+        ("task_id", &query.task_id),
+        ("session_id", &query.session_id),
+        ("project_id", &query.project_id),
+        ("run_id", &query.run_id),
+    ] {
+        if let Some(value) = value {
+            conditions.push(format!("{column} = ?"));
+            values.push(Value::Text(value.clone()));
+        }
+    }
+    if let Some(text) = &query.text {
+        conditions.push("(message LIKE ? ESCAPE '\\' OR fields LIKE ? ESCAPE '\\')".to_owned());
+        let pattern = format!("%{}%", escape_like(text));
+        values.push(Value::Text(pattern.clone()));
+        values.push(Value::Text(pattern));
+    }
+    if let Some(to_id) = query.to_id {
+        conditions.push("id <= ?".to_owned());
+        values.push(Value::Integer(to_id));
+    }
+    if let Some(cursor) = query.cursor {
+        let operator = if query.newest_first { "<" } else { ">" };
+        conditions.push(format!("id {operator} ?"));
+        values.push(Value::Integer(cursor));
+    }
+    (conditions, values)
+}
+
 fn sqlite_failure(error: rusqlite::Error) -> StorageFailure {
     match error.sqlite_error_code() {
         Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase) => StorageFailure::Corrupt,
@@ -555,51 +604,7 @@ impl Database {
     }
 
     pub(crate) fn query(&self, query: &LogQuery) -> Result<LogPage, StorageFailure> {
-        let mut conditions = Vec::new();
-        let mut values = Vec::new();
-        if let Some(from) = query.from {
-            conditions.push("ts >= ?".to_owned());
-            values.push(Value::Integer(time_to_micros(from)));
-        }
-        if let Some(to) = query.to {
-            conditions.push("ts <= ?".to_owned());
-            values.push(Value::Integer(time_to_micros(to)));
-        }
-        conditions.push("level <= ?".to_owned());
-        values.push(Value::Integer(level_number(query.min_level) as i64));
-        if !query.targets.is_empty() {
-            conditions.push(format!(
-                "target IN ({})",
-                vec!["?"; query.targets.len()].join(", ")
-            ));
-            values.extend(query.targets.iter().cloned().map(Value::Text));
-        }
-        for (column, value) in [
-            ("task_id", &query.task_id),
-            ("session_id", &query.session_id),
-            ("run_id", &query.run_id),
-        ] {
-            if let Some(value) = value {
-                conditions.push(format!("{column} = ?"));
-                values.push(Value::Text(value.clone()));
-            }
-        }
-        if let Some(text) = &query.text {
-            conditions.push("(message LIKE ? ESCAPE '\\' OR fields LIKE ? ESCAPE '\\')".to_owned());
-            let pattern = format!("%{}%", escape_like(text));
-            values.push(Value::Text(pattern.clone()));
-            values.push(Value::Text(pattern));
-        }
-
-        if let Some(to_id) = query.to_id {
-            conditions.push("id <= ?".to_owned());
-            values.push(Value::Integer(to_id));
-        }
-        if let Some(cursor) = query.cursor {
-            let operator = if query.newest_first { "<" } else { ">" };
-            conditions.push(format!("id {operator} ?"));
-            values.push(Value::Integer(cursor));
-        }
+        let (conditions, mut values) = query_conditions(query);
         let order = if query.newest_first { "DESC" } else { "ASC" };
         let limit = query.limit.clamp(1, 1000) as usize;
         values.push(Value::Integer((limit + 1) as i64));
@@ -625,6 +630,35 @@ impl Database {
             records,
             next_cursor,
         })
+    }
+
+    pub(crate) fn count(&self, query: &LogQuery) -> Result<u64, StorageFailure> {
+        let (conditions, values) = query_conditions(query);
+        let sql = format!(
+            "SELECT COUNT(*) FROM logs WHERE {}",
+            conditions.join(" AND ")
+        );
+        self.connection
+            .query_row(&sql, params_from_iter(&values), |row| row.get::<_, i64>(0))
+            .map(|count| count as u64)
+            .map_err(sqlite_failure)
+    }
+
+    pub(crate) fn id_at_offset(
+        &self,
+        query: &LogQuery,
+        offset: u64,
+    ) -> Result<Option<i64>, StorageFailure> {
+        let (conditions, mut values) = query_conditions(query);
+        values.push(Value::Integer(offset as i64));
+        let sql = format!(
+            "SELECT id FROM logs WHERE {} ORDER BY id DESC LIMIT 1 OFFSET ?",
+            conditions.join(" AND ")
+        );
+        self.connection
+            .query_row(&sql, params_from_iter(&values), |row| row.get(0))
+            .optional()
+            .map_err(sqlite_failure)
     }
 
     pub(crate) fn max_record_id(&self) -> Result<Option<i64>, StorageFailure> {
@@ -656,30 +690,71 @@ impl Database {
         limit: usize,
         export_started: i64,
     ) -> Result<Vec<RunInfo>, StorageFailure> {
-        let (condition, range) = match range {
-            ExportRange::Since(start) => (
-                "(runs.started_at >= ?1 OR runs.panic_observed_at >= ?1 OR EXISTS (
-                    SELECT 1 FROM logs WHERE logs.run_id = runs.run_id AND logs.ts >= ?1
-                ))",
-                Value::Integer(time_to_micros(*start)),
-            ),
-            ExportRange::Run(run_id) => ("runs.run_id = ?1", Value::Text(run_id.clone())),
-        };
+        let mut conditions = vec!["runs.started_at <= ?".to_owned()];
+        let mut values = vec![Value::Integer(export_started)];
+        let mut has_range = false;
+        if let Some(start) = range.from() {
+            has_range = true;
+            let start = time_to_micros(start);
+            conditions.push(
+                "(runs.started_at >= ? OR runs.panic_observed_at >= ? OR EXISTS (
+                    SELECT 1 FROM logs WHERE logs.run_id = runs.run_id AND logs.ts >= ?
+                ))"
+                .to_owned(),
+            );
+            values.push(Value::Integer(start));
+            values.push(Value::Integer(start));
+            values.push(Value::Integer(start));
+        }
+        if let Some(end) = range.to() {
+            has_range = true;
+            conditions.push("runs.started_at <= ?".to_owned());
+            values.push(Value::Integer(time_to_micros(end)));
+        }
+        if let Some(run_id) = range.run() {
+            has_range = true;
+            conditions.push("runs.run_id = ?".to_owned());
+            values.push(Value::Text(run_id.to_owned()));
+        }
+        if !has_range {
+            return Ok(Vec::new());
+        }
+        if let Some(after) = after {
+            conditions.push("runs.run_id > ?".to_owned());
+            values.push(Value::Text(after.to_owned()));
+        }
+        values.push(Value::Integer(limit.clamp(1, 1000) as i64));
         let sql = format!(
             "SELECT run_id, started_at, ended_at, heartbeat, panic_observed_at,
                 version, os, arch, gpu_backend FROM runs
-             WHERE {condition} AND (?2 IS NULL OR run_id > ?2) AND started_at <= ?3
-             ORDER BY run_id LIMIT ?4"
+             WHERE {} ORDER BY run_id LIMIT ?",
+            conditions.join(" AND ")
         );
         let mut statement = self.connection.prepare(&sql).map_err(sqlite_failure)?;
         let rows = statement
-            .query_map(
-                params![range, after, export_started, limit.clamp(1, 1000) as i64],
-                row_run,
-            )
+            .query_map(params_from_iter(&values), row_run)
             .map_err(sqlite_failure)?;
         rows.collect::<rusqlite::Result<Vec<_>>>()
             .map_err(sqlite_failure)
+    }
+
+    pub(crate) fn update_gpu_backend(
+        &mut self,
+        run_id: &str,
+        backend: &str,
+    ) -> Result<(), StorageFailure> {
+        let updated = self
+            .connection
+            .execute(
+                "UPDATE runs SET gpu_backend = ?2 WHERE run_id = ?1",
+                params![run_id, backend],
+            )
+            .map_err(sqlite_failure)?;
+        if updated == 1 {
+            Ok(())
+        } else {
+            Err(StorageFailure::Database)
+        }
     }
 
     pub(crate) fn maintain(
@@ -964,6 +1039,104 @@ mod tests {
             session_id: None,
             project_id: None,
         })
+    }
+
+    fn record_for_project(
+        run_id: &str,
+        time: i64,
+        project_id: Option<&str>,
+        message: impl Into<String>,
+    ) -> Arc<LogRecord> {
+        let mut record = Arc::try_unwrap(record(run_id, time, message)).expect("unique record");
+        record.project_id = project_id.map(str::to_owned);
+        Arc::new(record)
+    }
+
+    #[test]
+    fn project_filter_selects_only_matching_records() {
+        let directory = TestDirectory::new();
+        let mut database = open_writer(&directory.database_path()).expect("database");
+        database.insert_run(&run("run-a", 1, None)).expect("run a");
+        database.insert_run(&run("run-b", 2, None)).expect("run b");
+        database
+            .write_batch(&[
+                record_for_project("run-a", 10, Some("project-a"), "first"),
+                record_for_project("run-a", 11, Some("project-a"), "second"),
+                record_for_project("run-b", 12, Some("project-b"), "other"),
+            ])
+            .expect("records");
+
+        let page = database
+            .query(
+                &LogQuery::new()
+                    .with_project_id("project-a")
+                    .with_limit(1)
+                    .with_newest_first(false),
+            )
+            .expect("first page");
+        assert_eq!(page.records().len(), 1);
+        assert_eq!(page.records()[0].project_id(), Some("project-a"));
+        let cursor = page.next_cursor().expect("next cursor");
+        let next = database
+            .query(
+                &LogQuery::new()
+                    .with_project_id("project-a")
+                    .with_limit(1)
+                    .with_newest_first(false)
+                    .with_cursor(cursor),
+            )
+            .expect("second page");
+        assert_eq!(next.records().len(), 1);
+        assert_eq!(next.records()[0].message(), "second");
+    }
+
+    #[test]
+    fn runs_respect_from_to_and_run_intersection() {
+        let directory = TestDirectory::new();
+        let mut database = open_writer(&directory.database_path()).expect("database");
+        for (run_id, started_at) in [("a", 10), ("b", 20), ("c", 30)] {
+            database
+                .insert_run(&run(run_id, started_at, None))
+                .expect("run");
+        }
+        let from = ExportRange::new().with_from(micros_to_time(15));
+        let ids = |range: &ExportRange| {
+            database
+                .runs(range, None, 10, 100)
+                .expect("runs")
+                .into_iter()
+                .map(|run| run.run_id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&from), ["b", "c"]);
+        assert_eq!(ids(&from.clone().with_to(micros_to_time(25))), ["b"]);
+        assert_eq!(ids(&ExportRange::new().with_run("c")), ["c"]);
+        assert_eq!(
+            ids(&ExportRange::new()
+                .with_from(micros_to_time(15))
+                .with_run("b")),
+            ["b"]
+        );
+        assert!(ids(&ExportRange::new()).is_empty());
+    }
+
+    #[test]
+    fn gpu_backend_update_is_visible_to_readers() {
+        let directory = TestDirectory::new();
+        let mut database = open_writer(&directory.database_path()).expect("database");
+        database.insert_run(&run("run-a", 1, None)).expect("run");
+        database
+            .update_gpu_backend("run-a", "metal")
+            .expect("gpu backend");
+        let runs = database
+            .runs(&ExportRange::new().with_run("run-a"), None, 10, 100)
+            .expect("runs");
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].gpu_backend.as_deref(), Some("metal"));
+        assert_eq!(
+            database.update_gpu_backend("missing", "metal"),
+            Err(StorageFailure::Database)
+        );
     }
 
     #[test]

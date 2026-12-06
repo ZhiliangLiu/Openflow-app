@@ -161,6 +161,13 @@ fn map_event(root: &Path, event: Event) -> Result<Vec<WorkspaceChange>, ()> {
         if text.is_empty() {
             continue;
         }
+        if text
+            .rsplit('/')
+            .next()
+            .is_some_and(crate::operations::is_temporary_name)
+        {
+            continue;
+        }
         let path = WorkspacePath::parse(text).map_err(|_| ())?;
         changes.push(WorkspaceChange::PathChanged(path));
     }

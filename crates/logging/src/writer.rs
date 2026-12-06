@@ -10,8 +10,9 @@ use std::time::{Duration, Instant, SystemTime};
 use tracing::Level;
 
 use crate::contracts::{
-    FileSizes, FlushOutcome, LogError, LogRecord, LogStatus, MaintenanceOutcome, MaintenanceReport,
-    MaintenanceTrigger, RunInfo, StorageFailure, level_number, now_micros,
+    FileSizes, FilterSource, FlushOutcome, GpuBackend, LogError, LogRecord, LogStatus,
+    MaintenanceOutcome, MaintenanceReport, MaintenanceTrigger, RunInfo, StorageFailure,
+    level_number, now_micros,
 };
 use crate::{crash, database, fallback};
 
@@ -64,6 +65,13 @@ struct Status {
 
 type MaintenanceReply = SyncSender<MaintenanceReport>;
 
+struct GpuBackendRequest {
+    backend: GpuBackend,
+    reply: SyncSender<Result<(), StorageFailure>>,
+}
+
+const CONTROL_TIMEOUT: Duration = Duration::from_secs(2);
+
 pub(crate) struct Shared {
     queues: Mutex<Queues>,
     urgent_capacity: usize,
@@ -75,8 +83,11 @@ pub(crate) struct Shared {
     retention_days: AtomicU32,
     status: Mutex<Status>,
     bridge_degraded: AtomicBool,
+    filter_source: Mutex<FilterSource>,
     maintenance_sender: SyncSender<MaintenanceReply>,
     maintenance_receiver: Mutex<Option<Receiver<MaintenanceReply>>>,
+    gpu_sender: SyncSender<GpuBackendRequest>,
+    gpu_receiver: Mutex<Option<Receiver<GpuBackendRequest>>>,
     stop: AtomicBool,
     stopped: AtomicBool,
     worker: OnceLock<Thread>,
@@ -85,6 +96,7 @@ pub(crate) struct Shared {
 impl Shared {
     pub(crate) fn new(retention_days: u32, urgent_capacity: usize, normal_capacity: usize) -> Self {
         let (maintenance_sender, maintenance_receiver) = mpsc::sync_channel(1);
+        let (gpu_sender, gpu_receiver) = mpsc::sync_channel(1);
         Self {
             queues: Mutex::new(Queues::default()),
             urgent_capacity,
@@ -96,8 +108,11 @@ impl Shared {
             retention_days: AtomicU32::new(retention_days),
             status: Mutex::new(Status::default()),
             bridge_degraded: AtomicBool::new(false),
+            filter_source: Mutex::new(FilterSource::Configuration),
             maintenance_sender,
             maintenance_receiver: Mutex::new(Some(maintenance_receiver)),
+            gpu_sender,
+            gpu_receiver: Mutex::new(Some(gpu_receiver)),
             stop: AtomicBool::new(false),
             stopped: AtomicBool::new(false),
             worker: OnceLock::new(),
@@ -204,6 +219,22 @@ impl Shared {
         self.retention_days.store(days, Ordering::Relaxed);
     }
 
+    pub(crate) fn set_gpu_backend(&self, backend: GpuBackend) -> Result<(), LogError> {
+        if self.stopped.load(Ordering::Acquire) || self.stop.load(Ordering::Acquire) {
+            return Err(LogError::Worker);
+        }
+        let (reply, receive) = mpsc::sync_channel(1);
+        self.gpu_sender
+            .try_send(GpuBackendRequest { backend, reply })
+            .map_err(|_| LogError::Worker)?;
+        self.wake();
+        match receive.recv_timeout(CONTROL_TIMEOUT) {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(failure)) => Err(LogError::from(failure)),
+            Err(_) => Err(LogError::Worker),
+        }
+    }
+
     pub(crate) fn maintenance(&self) -> Result<MaintenanceReport, LogError> {
         let (reply, receive) = mpsc::sync_channel(1);
         if self.stopped.load(Ordering::Acquire) || self.stop.load(Ordering::Acquire) {
@@ -225,6 +256,7 @@ impl Shared {
             storage_failure: status.storage_failure.or(status.read_failure),
             bridge_degraded: self.bridge_degraded.load(Ordering::Relaxed),
             fallback_failed: status.fallback_failed,
+            filter_source: *lock(&self.filter_source),
             latest_maintenance: status.latest_maintenance.clone(),
             file_sizes: status.file_sizes,
         }
@@ -232,6 +264,14 @@ impl Shared {
 
     pub(crate) fn set_bridge_degraded(&self) {
         self.bridge_degraded.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn filter_source(&self) -> FilterSource {
+        *lock(&self.filter_source)
+    }
+
+    pub(crate) fn set_filter_source(&self, source: FilterSource) {
+        *lock(&self.filter_source) = source;
     }
 
     pub(crate) fn set_read_failure(&self, failure: StorageFailure) {
@@ -333,6 +373,7 @@ pub(crate) fn spawn(shared: Arc<Shared>, settings: WriterSettings) -> Result<(),
     let maintenance = lock(&shared.maintenance_receiver)
         .take()
         .ok_or(LogError::Worker)?;
+    let gpu = lock(&shared.gpu_receiver).take().ok_or(LogError::Worker)?;
     let (ready, receive) = mpsc::sync_channel(0);
     thread::Builder::new()
         .name("logging-writer".to_owned())
@@ -344,7 +385,7 @@ pub(crate) fn spawn(shared: Arc<Shared>, settings: WriterSettings) -> Result<(),
             match Worker::new(&shared, settings) {
                 Ok(mut worker) => {
                     if ready.send(Ok(())).is_ok() {
-                        worker.run(&maintenance);
+                        worker.run(&maintenance, &gpu);
                     }
                 }
                 Err(error) => {
@@ -388,7 +429,7 @@ impl<'a> Worker<'a> {
         Ok(worker)
     }
 
-    fn run(&mut self, maintenance: &Receiver<MaintenanceReply>) {
+    fn run(&mut self, maintenance: &Receiver<MaintenanceReply>, gpu: &Receiver<GpuBackendRequest>) {
         let mut batch = Vec::with_capacity(BATCH_LIMIT);
         let mut next_heartbeat = Instant::now() + HEARTBEAT_INTERVAL;
         let mut next_maintenance = Instant::now() + MAINTENANCE_INTERVAL;
@@ -422,6 +463,16 @@ impl<'a> Worker<'a> {
             if let Ok(reply) = maintenance.try_recv() {
                 let report = self.maintain(MaintenanceTrigger::Manual);
                 if reply.send(report).is_err() {
+                    self.shared.wake();
+                }
+            }
+            if let Ok(request) = gpu.try_recv() {
+                let result = match &mut self.database {
+                    Some(database) => database
+                        .update_gpu_backend(&self.settings.run.run_id, request.backend.as_str()),
+                    None => Err(StorageFailure::Database),
+                };
+                if request.reply.send(result).is_err() {
                     self.shared.wake();
                 }
             }
@@ -494,7 +545,7 @@ impl<'a> Worker<'a> {
             time: SystemTime::now(),
             level: Level::WARN,
             target: "logging".to_owned(),
-            message: "log delivery losses".to_owned(),
+            message: "logging.delivery_losses".to_owned(),
             fields: ["error", "warn", "info", "debug", "trace"]
                 .into_iter()
                 .zip(dropped.into_iter().zip(failed))
@@ -645,7 +696,9 @@ fn emit_stderr(records: &[Arc<LogRecord>]) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{MarkStopped, REOPEN_INTERVAL, Shared, Worker, WriterSettings, lock};
-    use crate::contracts::{FlushOutcome, LogError, LogQuery, LogRecord, RunInfo, now_micros};
+    use crate::contracts::{
+        FlushOutcome, GpuBackend, LogError, LogQuery, LogRecord, RunInfo, now_micros,
+    };
     use crate::crash;
     use crate::live::LiveBuffer;
     use std::error::Error;
@@ -762,6 +815,10 @@ mod tests {
         assert_eq!(shared.status("test").dropped, [0, 0, 1, 0, 0]);
         assert_eq!(shared.flush(Duration::ZERO), FlushOutcome::Degraded);
         assert!(matches!(shared.maintenance(), Err(LogError::Worker)));
+        assert!(matches!(
+            shared.set_gpu_backend(GpuBackend::Metal),
+            Err(LogError::Worker)
+        ));
     }
 
     #[test]
@@ -821,7 +878,8 @@ mod tests {
         assert!(shared.status("test").storage_failure.is_none());
         shared.shutdown(Duration::ZERO);
         let (_maintenance, requests) = mpsc::sync_channel(1);
-        worker.run(&requests);
+        let (_gpu, gpu_requests) = mpsc::sync_channel(1);
+        worker.run(&requests, &gpu_requests);
         let database = worker.database.as_ref().ok_or("storage did not reopen")?;
         let run = database
             .previous_run("another-run")
@@ -833,7 +891,7 @@ mod tests {
         let [summary] = page.records.as_slice() else {
             return Err("missing single loss summary".into());
         };
-        assert_eq!(summary.message, "log delivery losses");
+        assert_eq!(summary.message, "logging.delivery_losses");
         assert!(
             summary
                 .fields

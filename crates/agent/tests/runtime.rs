@@ -37,13 +37,21 @@ impl SessionStore for MemorySessions {
     fn list(
         &self,
         workspace: WorkspaceId,
-    ) -> futures::future::BoxFuture<'_, Result<Vec<SessionFile>, AgentError>> {
+    ) -> futures::future::BoxFuture<'_, Result<Vec<SessionListing>, AgentError>> {
         Box::pin(async move {
             let files = self.files.lock().unwrap();
             Ok(files
-                .keys()
-                .filter(|(root, _)| root == workspace.as_str())
-                .filter_map(|(_, file)| SessionFile::parse(file).ok())
+                .iter()
+                .filter(|((root, _), _)| root == workspace.as_str())
+                .filter_map(|((_, file), (bytes, revision))| {
+                    let file = SessionFile::parse(file).ok()?;
+                    Some(SessionListing::new(
+                        file,
+                        SessionRevision::from_host(revision.clone()),
+                        0,
+                        bytes.len() as u64,
+                    ))
+                })
                 .collect())
         })
     }
@@ -111,6 +119,15 @@ impl SessionStore for MemorySessions {
 struct MemoryAttachments;
 
 impl AttachmentStore for MemoryAttachments {
+    fn snapshot_media(
+        &self,
+        _workspace: WorkspaceId,
+        source: MentionMedia,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<MentionMedia, AgentError>> {
+        Box::pin(async move { Ok(source) })
+    }
+
     fn read(
         &self,
         _workspace: WorkspaceId,
@@ -176,19 +193,71 @@ impl SkillCatalog for EmptySkills {
 struct EmptyTeams;
 
 impl TeamCatalog for EmptyTeams {
+    fn list(
+        &self,
+        _workspace: WorkspaceId,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<Vec<TeamSummary>, AgentError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
     fn load(
         &self,
         _workspace: WorkspaceId,
-        team_id: String,
+        _team_id: String,
         _cancel: types::CancellationToken,
     ) -> futures::future::BoxFuture<'_, Result<TeamDefinition, AgentError>> {
-        Box::pin(async move {
-            Ok(TeamDefinition {
-                id: team_id,
-                name: String::new(),
-                members: Vec::new(),
-            })
-        })
+        Box::pin(async { Ok(TeamDefinition::default()) })
+    }
+
+    fn write_resource(
+        &self,
+        _workspace: WorkspaceId,
+        _team_id: String,
+        _path: String,
+        _content: String,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<(), AgentError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+struct UnusedModelResolver;
+
+impl ModelResolver for UnusedModelResolver {
+    fn resolve<'a>(
+        &'a self,
+        _request: ModelResolveRequest,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'a, Result<ModelSelection, AgentError>> {
+        Box::pin(async { Err(AgentError::ModelUnavailable) })
+    }
+}
+
+struct UnusedRemoteTeams;
+
+impl RemoteTeamPort for UnusedRemoteTeams {
+    fn send<'a>(
+        &'a self,
+        _request: RemoteTeamRequest,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'a, Result<RemoteTeamReply, AgentError>> {
+        Box::pin(async { Err(AgentError::InvalidCommand("remote_team".to_owned())) })
+    }
+}
+
+struct FixedTools {
+    tools: Vec<Arc<dyn Tool>>,
+}
+
+impl ToolProvider for FixedTools {
+    fn tools<'a>(
+        &'a self,
+        _request: ToolRequest,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'a, Result<Vec<Arc<dyn Tool>>, AgentError>> {
+        let tools = self.tools.clone();
+        Box::pin(async move { Ok(tools) })
     }
 }
 
@@ -427,16 +496,18 @@ fn dependencies_with_sessions(
 ) -> AgentDependencies {
     AgentDependencies::new(
         model,
+        Arc::new(UnusedModelResolver),
         sessions,
         Arc::new(MemoryAttachments),
         Arc::new(ApprovingQuestions),
         Arc::new(EmptySkills),
         Arc::new(EmptyTeams),
+        Arc::new(UnusedRemoteTeams),
         Arc::new(AcceptingAdmission),
         Arc::new(MemoryAutomations),
         Arc::new(FakeClock),
+        Arc::new(FixedTools { tools }),
     )
-    .with_tools(tools)
     .with_environment(HostEnvironment {
         platform: "test".to_owned(),
         time_zone: "UTC".to_owned(),

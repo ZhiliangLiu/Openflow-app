@@ -13,8 +13,7 @@ use tracing_subscriber::registry::LookupSpan;
 use crate::contracts::{LogRecord, SpanInfo};
 use crate::live::LiveBuffer;
 use crate::redact::{
-    identifier_field, safe_message, safe_module, safe_number_field, safe_span_name,
-    safe_text_field, text_field_name,
+    Vocabulary, identifier_field, safe_module, safe_span_name, safe_text_field, text_field_name,
 };
 use crate::writer::Shared;
 
@@ -69,15 +68,25 @@ impl Fields {
     }
 }
 
-#[derive(Default)]
-struct FieldVisitor {
+struct FieldVisitor<'a> {
+    vocabulary: &'a Vocabulary,
+    module: Option<&'a str>,
     message: Option<String>,
     fields: Fields,
 }
 
-impl FieldVisitor {
+impl<'a> FieldVisitor<'a> {
+    fn new(vocabulary: &'a Vocabulary, module: Option<&'a str>) -> Self {
+        Self {
+            vocabulary,
+            module,
+            message: None,
+            fields: Fields::default(),
+        }
+    }
+
     fn number(&mut self, field: &Field, value: impl fmt::Display) {
-        if safe_number_field(field.name()) {
+        if self.vocabulary.numeric_field(field.name()) {
             self.fields.set(field.name(), || value.to_string());
         }
     }
@@ -94,7 +103,7 @@ impl FieldVisitor {
     }
 }
 
-impl Visit for FieldVisitor {
+impl Visit for FieldVisitor<'_> {
     fn record_debug(&mut self, field: &Field, value: &dyn fmt::Debug) {
         let name = field.name();
         if !text_field_name(name) {
@@ -111,7 +120,10 @@ impl Visit for FieldVisitor {
     fn record_str(&mut self, field: &Field, value: &str) {
         let name = field.name();
         if name == "message" {
-            self.message = safe_message(value).map(str::to_owned);
+            self.message = self
+                .module
+                .and_then(|module| self.vocabulary.message(value, module))
+                .map(str::to_owned);
         } else if safe_text_field(name, value) {
             self.fields.set(name, || value.to_owned());
         }
@@ -197,14 +209,21 @@ pub(crate) struct StoreLayer {
     live: Arc<LiveBuffer>,
     writer: Arc<Shared>,
     run_id: Arc<str>,
+    vocabulary: Arc<Vocabulary>,
 }
 
 impl StoreLayer {
-    pub(crate) fn new(live: Arc<LiveBuffer>, writer: Arc<Shared>, run_id: Arc<str>) -> Self {
+    pub(crate) fn new(
+        live: Arc<LiveBuffer>,
+        writer: Arc<Shared>,
+        run_id: Arc<str>,
+        vocabulary: Arc<Vocabulary>,
+    ) -> Self {
         Self {
             live,
             writer,
             run_id,
+            vocabulary,
         }
     }
 }
@@ -215,9 +234,10 @@ where
 {
     fn on_new_span(&self, attributes: &Attributes<'_>, id: &Id, context: Context<'_, S>) {
         if let Some(span) = context.span(id)
-            && source_module(span.metadata().target(), span.metadata().module_path()).is_some()
+            && let Some(module) =
+                source_module(span.metadata().target(), span.metadata().module_path())
         {
-            let mut visitor = FieldVisitor::default();
+            let mut visitor = FieldVisitor::new(&self.vocabulary, Some(module));
             attributes.record(&mut visitor);
             span.extensions_mut().insert(visitor.fields);
         }
@@ -225,9 +245,10 @@ where
 
     fn on_record(&self, id: &Id, values: &Record<'_>, context: Context<'_, S>) {
         if let Some(span) = context.span(id)
-            && source_module(span.metadata().target(), span.metadata().module_path()).is_some()
+            && let Some(module) =
+                source_module(span.metadata().target(), span.metadata().module_path())
         {
-            let mut visitor = FieldVisitor::default();
+            let mut visitor = FieldVisitor::new(&self.vocabulary, Some(module));
             values.record(&mut visitor);
             if let Some(fields) = span.extensions_mut().get_mut::<Fields>() {
                 for (name, value) in visitor.fields.0 {
@@ -245,7 +266,7 @@ where
             source_module(metadata.target(), metadata.module_path())
         };
 
-        let mut visitor = FieldVisitor::default();
+        let mut visitor = FieldVisitor::new(&self.vocabulary, module);
         if module.is_some() {
             event.record(&mut visitor);
         }
@@ -295,6 +316,17 @@ mod tests {
     use tracing_subscriber::{Registry, prelude::*};
 
     use super::*;
+    use crate::contracts::LogEvents;
+
+    fn vocabulary() -> Arc<Vocabulary> {
+        Arc::new(
+            Vocabulary::build(&[
+                LogEvents::new(&["agent.task_started", "agent.task_finished"])
+                    .with_numeric_fields(&["models"]),
+            ])
+            .expect("vocabulary"),
+        )
+    }
 
     struct RawValue<'a>(&'a AtomicBool);
 
@@ -310,7 +342,8 @@ mod tests {
         let live = Arc::new(LiveBuffer::new(4));
         let stream = live.subscribe();
         let writer = Arc::new(Shared::new(7, 8, 8));
-        let subscriber = Registry::default().with(StoreLayer::new(live, writer, "run-1".into()));
+        let subscriber =
+            Registry::default().with(StoreLayer::new(live, writer, "run-1".into(), vocabulary()));
         let formatted = AtomicBool::new(false);
 
         tracing::subscriber::with_default(subscriber, || {
@@ -325,7 +358,7 @@ mod tests {
             let _entered = span.enter();
             tracing::info!(
                 target: "agent::work",
-                message = "task started",
+                message = "agent.task_started",
                 state = "running",
                 count = 4_u64,
                 project_id = "/private/SYNTHETIC_PATH",
@@ -335,7 +368,7 @@ mod tests {
             );
             tracing::error!(
                 target: "agent",
-                message = "task finished",
+                message = "agent.task_finished",
                 "error.code" = "agent.tool_failed",
                 "error.id" = "423a8e7c-fe86-4fa2-afe6-350d64aff801",
                 "error.causes" = "providers.timeout",
@@ -347,7 +380,7 @@ mod tests {
 
         let entry = stream.try_next().expect("captured event");
         assert_eq!(entry.target, "agent");
-        assert_eq!(entry.message, "task started");
+        assert_eq!(entry.message, "agent.task_started");
         assert_eq!(entry.task_id.as_deref(), Some("task-1"));
         assert_eq!(entry.session_id.as_deref(), Some("session-1"));
         assert_eq!(entry.project_id, None);
@@ -365,7 +398,7 @@ mod tests {
         );
         assert!(!format!("{entry:?}").contains("SYNTHETIC"));
         let failure = stream.try_next().expect("captured failure");
-        assert_eq!(failure.message, "task finished");
+        assert_eq!(failure.message, "agent.task_finished");
         assert_eq!(failure.project_id.as_deref(), Some("project-7"));
         assert_eq!(
             failure.fields,
@@ -390,7 +423,8 @@ mod tests {
         let live = Arc::new(LiveBuffer::new(4));
         let stream = live.subscribe();
         let writer = Arc::new(Shared::new(7, 8, 8));
-        let subscriber = Registry::default().with(StoreLayer::new(live, writer, "run-1".into()));
+        let subscriber =
+            Registry::default().with(StoreLayer::new(live, writer, "run-1".into(), vocabulary()));
 
         tracing::subscriber::with_default(subscriber, || {
             tracing::warn!(
@@ -449,7 +483,8 @@ mod tests {
         let live = Arc::new(LiveBuffer::new(4));
         let stream = live.subscribe();
         let writer = Arc::new(Shared::new(7, 8, 8));
-        let subscriber = Registry::default().with(StoreLayer::new(live, writer, "run-1".into()));
+        let subscriber =
+            Registry::default().with(StoreLayer::new(live, writer, "run-1".into(), vocabulary()));
         tracing::subscriber::with_default(subscriber, || nested(MAX_SPANS + 2));
 
         let entry = stream.try_next().expect("captured event");
@@ -465,5 +500,99 @@ mod tests {
                 .and_then(|span| field_value(&span.fields, "count")),
             Some("1")
         );
+    }
+
+    #[test]
+    fn registered_event_and_numeric_field_are_kept() {
+        let live = Arc::new(LiveBuffer::new(4));
+        let stream = live.subscribe();
+        let writer = Arc::new(Shared::new(7, 8, 8));
+        let subscriber =
+            Registry::default().with(StoreLayer::new(live, writer, "run-1".into(), vocabulary()));
+
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!(
+                target: "agent::work",
+                message = "agent.task_started",
+                models = 3_u64
+            );
+        });
+
+        let entry = stream.try_next().expect("captured event");
+        assert_eq!(entry.message, "agent.task_started");
+        assert_eq!(entry.fields, [("models".into(), "3".into())]);
+    }
+
+    #[test]
+    fn event_from_other_crate_is_replaced() {
+        let live = Arc::new(LiveBuffer::new(4));
+        let stream = live.subscribe();
+        let writer = Arc::new(Shared::new(7, 8, 8));
+        let subscriber =
+            Registry::default().with(StoreLayer::new(live, writer, "run-1".into(), vocabulary()));
+
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!(target: "connectors", message = "agent.task_started");
+        });
+
+        let entry = stream.try_next().expect("captured event");
+        assert_eq!(entry.message, "log event");
+        assert!(entry.fields.is_empty());
+    }
+
+    #[test]
+    fn unregistered_message_and_field_are_dropped() {
+        let live = Arc::new(LiveBuffer::new(4));
+        let stream = live.subscribe();
+        let writer = Arc::new(Shared::new(7, 8, 8));
+        let subscriber =
+            Registry::default().with(StoreLayer::new(live, writer, "run-1".into(), vocabulary()));
+
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!(
+                target: "agent",
+                message = "task started",
+                phase_count = 2_u64
+            );
+        });
+
+        let entry = stream.try_next().expect("captured event");
+        assert_eq!(entry.message, "log event");
+        assert!(entry.fields.is_empty());
+    }
+
+    #[test]
+    fn agent_run_id_accepts_only_uuid() {
+        let live = Arc::new(LiveBuffer::new(4));
+        let stream = live.subscribe();
+        let writer = Arc::new(Shared::new(7, 8, 8));
+        let subscriber =
+            Registry::default().with(StoreLayer::new(live, writer, "run-1".into(), vocabulary()));
+
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!(
+                target: "agent",
+                message = "agent.task_started",
+                agent_run_id = "423a8e7c-fe86-4fa2-afe6-350d64aff801",
+                run_id = "run-1",
+                task_id = "task-1"
+            );
+            tracing::info!(
+                target: "agent",
+                message = "agent.task_started",
+                agent_run_id = "run-1"
+            );
+        });
+
+        let entry = stream.try_next().expect("captured event");
+        assert_eq!(
+            field_value(&entry.fields, "agent_run_id"),
+            Some("423a8e7c-fe86-4fa2-afe6-350d64aff801")
+        );
+        assert!(entry.fields.iter().all(|(name, _)| name != "run_id"));
+        assert_eq!(entry.task_id.as_deref(), Some("task-1"));
+
+        let invalid = stream.try_next().expect("captured invalid id");
+        assert!(field_value(&invalid.fields, "agent_run_id").is_none());
     }
 }

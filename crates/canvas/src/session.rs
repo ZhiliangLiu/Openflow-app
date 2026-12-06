@@ -269,20 +269,45 @@ impl Edit {
         canvas_change(&self.operations, document, forward)
     }
 
+    fn apply_checked(
+        &mut self,
+        document: &mut CanvasDocument,
+        forward: bool,
+    ) -> Result<CanvasChange, CanvasError> {
+        self.try_apply_operations(document, forward, true)?;
+        Ok(canvas_change(&self.operations, document, forward))
+    }
+
     fn apply_operations(&mut self, document: &mut CanvasDocument, forward: bool) {
+        self.try_apply_operations(document, forward, false)
+            .unwrap_or_default();
+    }
+
+    fn try_apply_operations(
+        &mut self,
+        document: &mut CanvasDocument,
+        forward: bool,
+        strict: bool,
+    ) -> Result<(), CanvasError> {
         if forward {
             for operation in &mut self.operations {
-                apply_operation(operation, document, true);
+                apply_operation(operation, document, true, strict)?;
             }
         } else {
             for operation in self.operations.iter_mut().rev() {
-                apply_operation(operation, document, false);
+                apply_operation(operation, document, false, strict)?;
             }
         }
+        Ok(())
     }
 }
 
-fn apply_operation(operation: &mut EditOperation, document: &mut CanvasDocument, forward: bool) {
+fn apply_operation(
+    operation: &mut EditOperation,
+    document: &mut CanvasDocument,
+    forward: bool,
+    strict: bool,
+) -> Result<(), CanvasError> {
     match operation {
         EditOperation::SetNodeField {
             node,
@@ -292,8 +317,11 @@ fn apply_operation(operation: &mut EditOperation, document: &mut CanvasDocument,
             cleanup_empty_container,
         } => {
             let Some(target) = document.node_mut(node) else {
+                if strict {
+                    return Err(CanvasError::NodeNotFound);
+                }
                 logging::warn!("canvas edit lost node");
-                return;
+                return Ok(());
             };
             let (departing, value) = if forward {
                 (before, after)
@@ -315,14 +343,20 @@ fn apply_operation(operation: &mut EditOperation, document: &mut CanvasDocument,
                 value.as_ref(),
                 *cleanup_empty_container,
             ) {
-                return;
+                return Ok(());
+            }
+            if strict {
+                return Err(CanvasError::InvalidCommand);
             }
             logging::warn!("canvas edit lost field");
         }
         EditOperation::SetData { node, data, .. } => {
             let Some(target) = document.node_mut(node) else {
+                if strict {
+                    return Err(CanvasError::NodeNotFound);
+                }
                 logging::warn!("canvas edit lost node");
-                return;
+                return Ok(());
             };
             target.fields_mut().insert("data".to_owned(), data.clone());
         }
@@ -333,63 +367,102 @@ fn apply_operation(operation: &mut EditOperation, document: &mut CanvasDocument,
         EditOperation::InsertNode { index, node } => {
             if forward {
                 if let Err(error) = document.insert_node(*index, node.clone()) {
+                    if strict {
+                        return Err(error);
+                    }
                     logging::warn!(code = %error.code(), "canvas edit could not insert node");
                 }
-                return;
+                return Ok(());
             }
             let Some(current) = document.node(node.id()).cloned() else {
+                if strict {
+                    return Err(CanvasError::NodeNotFound);
+                }
                 logging::warn!("canvas edit lost inserted node");
-                return;
+                return Ok(());
             };
             *node = current;
             let Some(position) = document.node_index(node.id()) else {
+                if strict {
+                    return Err(CanvasError::NodeNotFound);
+                }
                 logging::warn!("canvas edit lost inserted node");
-                return;
+                return Ok(());
             };
             if document.remove_node_at(position).is_none() {
+                if strict {
+                    return Err(CanvasError::NodeNotFound);
+                }
                 logging::warn!("canvas edit lost inserted node");
             }
         }
         EditOperation::RemoveNode { index, node } => {
             if forward {
                 let Some(current) = document.node(node.id()).cloned() else {
+                    if strict {
+                        return Err(CanvasError::NodeNotFound);
+                    }
                     logging::warn!("canvas edit lost removed node");
-                    return;
+                    return Ok(());
                 };
                 *node = current;
                 let Some(position) = document.node_index(node.id()) else {
+                    if strict {
+                        return Err(CanvasError::NodeNotFound);
+                    }
                     logging::warn!("canvas edit lost removed node");
-                    return;
+                    return Ok(());
                 };
                 if document.remove_node_at(position).is_none() {
+                    if strict {
+                        return Err(CanvasError::NodeNotFound);
+                    }
                     logging::warn!("canvas edit lost removed node");
                 }
-                return;
+                return Ok(());
             }
             if let Err(error) = document.insert_node(*index, node.clone()) {
+                if strict {
+                    return Err(error);
+                }
                 logging::warn!(code = %error.code(), "canvas edit could not restore node");
             }
         }
         EditOperation::InsertEdge { index, edge } => {
             if forward {
                 document.insert_edge(*index, edge.clone());
-                return;
+                return Ok(());
             }
             if remove_edge(document, Some(*index), edge).is_none() {
+                if strict {
+                    return Err(CanvasError::EdgeNotFound);
+                }
                 logging::warn!("canvas edit lost inserted edge");
             }
         }
         EditOperation::RemoveEdge { index, edge } => {
             if !forward {
                 document.insert_edge(*index, edge.clone());
-                return;
+                return Ok(());
             }
             match remove_edge(document, Some(*index), edge) {
                 Some(current) => *edge = current,
-                None => logging::warn!("canvas edit lost removed edge"),
+                None => {
+                    if strict {
+                        return Err(CanvasError::EdgeNotFound);
+                    }
+                    logging::warn!("canvas edit lost removed edge");
+                }
             }
         }
     }
+    Ok(())
+}
+
+fn preflight(document: &CanvasDocument, edit: &Edit, forward: bool) -> Result<(), CanvasError> {
+    let mut probe = document.clone();
+    let mut edit = edit.clone();
+    edit.try_apply_operations(&mut probe, forward, true)
 }
 
 fn is_label_path(path: &[String]) -> bool {
@@ -715,10 +788,16 @@ impl CanvasSession {
         }
     }
 
-    pub fn undo(&mut self) -> Option<CanvasChange> {
+    pub fn undo(&mut self) -> Result<Option<CanvasChange>, CanvasError> {
+        let Some(edit) = self.undo.last() else {
+            return Ok(None);
+        };
+        preflight(&self.document, edit, false).map_err(|_| CanvasError::HistoryConflict)?;
         let started = Instant::now();
-        let mut edit = self.undo.pop()?;
-        let change = edit.apply(&mut self.document, false);
+        let mut edit = self.undo.pop().ok_or(CanvasError::HistoryConflict)?;
+        let change = edit
+            .apply_checked(&mut self.document, false)
+            .map_err(|_| CanvasError::HistoryConflict)?;
         self.document.invalidate_original_bytes();
         self.edit_revision = self.edit_revision.saturating_add(1);
         self.content_revision = self.content_revision.saturating_add(1);
@@ -728,13 +807,19 @@ impl CanvasSession {
             duration_ms = started.elapsed().as_millis() as u64,
             "canvas undo applied"
         );
-        Some(change)
+        Ok(Some(change))
     }
 
-    pub fn redo(&mut self) -> Option<CanvasChange> {
+    pub fn redo(&mut self) -> Result<Option<CanvasChange>, CanvasError> {
+        let Some(edit) = self.redo.last() else {
+            return Ok(None);
+        };
+        preflight(&self.document, edit, true).map_err(|_| CanvasError::HistoryConflict)?;
         let started = Instant::now();
-        let mut edit = self.redo.pop()?;
-        let change = edit.apply(&mut self.document, true);
+        let mut edit = self.redo.pop().ok_or(CanvasError::HistoryConflict)?;
+        let change = edit
+            .apply_checked(&mut self.document, true)
+            .map_err(|_| CanvasError::HistoryConflict)?;
         self.document.invalidate_original_bytes();
         self.edit_revision = self.edit_revision.saturating_add(1);
         self.content_revision = self.content_revision.saturating_add(1);
@@ -744,7 +829,7 @@ impl CanvasSession {
             duration_ms = started.elapsed().as_millis() as u64,
             "canvas redo applied"
         );
-        Some(change)
+        Ok(Some(change))
     }
 
     pub fn can_undo(&self) -> bool {
@@ -777,7 +862,7 @@ impl CanvasSession {
         self.edit_revision
     }
 
-    pub(crate) fn content_revision(&self) -> u64 {
+    pub fn content_revision(&self) -> u64 {
         self.content_revision
     }
 
@@ -990,21 +1075,112 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    #[test]
-    fn content_revision_ignores_viewport_updates() {
+    fn session_with_nodes() -> CanvasSession {
         let value = json!({
             "openflowCanvas": true,
-            "nodes": [{
-                "id": "a",
-                "type": "testNode",
-                "position": {"x": 0, "y": 0},
-                "data": {"label": "a"}
-            }],
+            "nodes": [
+                {
+                    "id": "a",
+                    "type": "testNode",
+                    "position": {"x": 0, "y": 0},
+                    "data": {"label": "a"}
+                },
+                {
+                    "id": "b",
+                    "type": "testNode",
+                    "position": {"x": 20, "y": 0},
+                    "data": {"label": "b"}
+                }
+            ],
             "edges": [],
             "viewport": {"x": 0, "y": 0, "zoom": 1}
         });
-        let document = CanvasDocument::parse(&serde_json::to_vec(&value).unwrap()).unwrap();
-        let mut session = CanvasSession::open(document);
+        CanvasSession::open(CanvasDocument::parse(&serde_json::to_vec(&value).unwrap()).unwrap())
+    }
+
+    fn move_node(session: &mut CanvasSession, id: &str, x: f64) {
+        session
+            .apply(CanvasCommand::MoveNodes {
+                moves: vec![(NodeId::parse(id).unwrap(), Point::new(x, 10.0).unwrap())],
+            })
+            .unwrap();
+    }
+
+    fn remove_directly(session: &mut CanvasSession, id: &str) {
+        let id = NodeId::parse(id).unwrap();
+        let position = session.document.node_index(&id).unwrap();
+        session.document.remove_node_at(position).unwrap();
+    }
+
+    #[test]
+    fn undo_with_inconsistent_record_returns_history_conflict_and_changes_nothing() {
+        let mut session = session_with_nodes();
+        move_node(&mut session, "a", 10.0);
+        remove_directly(&mut session, "a");
+        let edit_revision = session.edit_revision();
+        let content_revision = session.content_revision();
+        let undo_len = session.undo.len();
+        let redo_len = session.redo.len();
+
+        assert!(matches!(session.undo(), Err(CanvasError::HistoryConflict)));
+        assert_eq!(session.edit_revision(), edit_revision);
+        assert_eq!(session.content_revision(), content_revision);
+        assert_eq!(session.undo.len(), undo_len);
+        assert_eq!(session.redo.len(), redo_len);
+        assert!(
+            session
+                .document()
+                .node(&NodeId::parse("a").unwrap())
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn redo_with_inconsistent_record_returns_history_conflict_and_changes_nothing() {
+        let mut session = session_with_nodes();
+        move_node(&mut session, "a", 10.0);
+        session.undo().unwrap().unwrap();
+        remove_directly(&mut session, "a");
+        let edit_revision = session.edit_revision();
+        let content_revision = session.content_revision();
+        let undo_len = session.undo.len();
+        let redo_len = session.redo.len();
+
+        assert!(matches!(session.redo(), Err(CanvasError::HistoryConflict)));
+        assert_eq!(session.edit_revision(), edit_revision);
+        assert_eq!(session.content_revision(), content_revision);
+        assert_eq!(session.undo.len(), undo_len);
+        assert_eq!(session.redo.len(), redo_len);
+        assert!(
+            session
+                .document()
+                .node(&NodeId::parse("a").unwrap())
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn conflict_keeps_both_stacks() {
+        let mut session = session_with_nodes();
+        move_node(&mut session, "a", 10.0);
+        move_node(&mut session, "b", 30.0);
+        session.undo().unwrap().unwrap();
+        remove_directly(&mut session, "a");
+        let edit_revision = session.edit_revision();
+        let content_revision = session.content_revision();
+        let undo_len = session.undo.len();
+        let redo_len = session.redo.len();
+
+        assert!(matches!(session.undo(), Err(CanvasError::HistoryConflict)));
+        assert_eq!(session.edit_revision(), edit_revision);
+        assert_eq!(session.content_revision(), content_revision);
+        assert_eq!(session.undo.len(), undo_len);
+        assert_eq!(session.redo.len(), redo_len);
+    }
+
+    #[test]
+    fn content_revision_ignores_viewport_updates() {
+        let mut session = session_with_nodes();
         assert_eq!(session.content_revision(), 0);
         session
             .apply(CanvasCommand::MoveNodes {
@@ -1018,9 +1194,9 @@ mod tests {
             })
             .unwrap();
         assert_eq!(session.content_revision(), 1);
-        session.undo().unwrap();
+        session.undo().unwrap().unwrap();
         assert_eq!(session.content_revision(), 2);
-        session.redo().unwrap();
+        session.redo().unwrap().unwrap();
         assert_eq!(session.content_revision(), 3);
     }
 }

@@ -125,7 +125,7 @@ pub(crate) fn generate(
                         }
                         Ok(MediaCancel::NotCancellable) | Err(_) => {
                             yield result_unknown(&task_id, ProviderError::ResultUnknown {
-                                remote_id: non_empty(&data.remote_id),
+                                remote_id: remote_id(&data),
                             });
                             return;
                         }
@@ -139,7 +139,7 @@ pub(crate) fn generate(
                     }
                     if stage.expired() {
                         yield result_unknown(&task_id, ProviderError::ResultUnknown {
-                            remote_id: non_empty(&data.remote_id),
+                            remote_id: remote_id(&data),
                         });
                         return;
                     }
@@ -293,7 +293,7 @@ pub(crate) fn resume(
             }
             if stage.expired() {
                 yield result_unknown(&task_id, ProviderError::ResultUnknown {
-                    remote_id: non_empty(&data.remote_id),
+                    remote_id: remote_id(&data),
                 });
                 return;
             }
@@ -566,8 +566,10 @@ async fn download_asset(
         && length > MAX_MEDIA_BYTES
     {
         return Err(ProviderError::RequestTooLarge {
-            size: length,
+            budget: RequestBudget::Upstream,
             limit: MAX_MEDIA_BYTES,
+            size: Some(length),
+            image_index: None,
         });
     }
     let content_type = response
@@ -587,8 +589,10 @@ async fn download_asset(
     {
         if bytes.len() as u64 + chunk.len() as u64 > MAX_MEDIA_BYTES {
             return Err(ProviderError::RequestTooLarge {
-                size: bytes.len() as u64 + chunk.len() as u64,
+                budget: RequestBudget::Upstream,
                 limit: MAX_MEDIA_BYTES,
+                size: Some(bytes.len() as u64 + chunk.len() as u64),
+                image_index: None,
             });
         }
         bytes.extend_from_slice(&chunk);
@@ -705,7 +709,9 @@ fn validate_task_data(data: &ProviderTaskData) -> Result<(), ProviderError> {
             "task data must not exceed 1 MiB",
         ));
     }
-    validate_task_value(&Value::String(data.remote_id.clone()), 0)?;
+    if let Some(remote_id) = &data.remote_id {
+        validate_task_value(&Value::String(remote_id.clone()), 0)?;
+    }
     for value in data.extra.values() {
         validate_task_value(value, 0)?;
     }
@@ -764,12 +770,11 @@ fn validate_task_value(value: &Value, depth: usize) -> Result<(), ProviderError>
     Ok(())
 }
 
-fn non_empty(value: &str) -> Option<String> {
-    if value.is_empty() {
-        None
-    } else {
-        Some(value.to_owned())
-    }
+fn remote_id(data: &ProviderTaskData) -> Option<String> {
+    data.remote_id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .map(str::to_owned)
 }
 
 pub(crate) fn now_millis() -> i64 {

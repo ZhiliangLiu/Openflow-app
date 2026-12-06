@@ -1,12 +1,16 @@
 use std::io;
 use std::io::Read;
 use std::path::Path;
+use std::time::Duration;
 use std::time::Instant;
+use std::time::SystemTime;
 
 use rustix::fs::Mode;
 use rustix::fs::OFlags;
 use types::CancellationToken;
+use uuid::Uuid;
 
+use crate::directories::DirectoryIdentity;
 use crate::error::WorkspaceError;
 use crate::files::FileInfo;
 use crate::files::Workspace;
@@ -21,6 +25,23 @@ use crate::platform::WorkspaceEntryKey;
 
 const MAX_IMPORT_BYTES: u64 = 100 * 1024 * 1024;
 const COPY_CHUNK: usize = 64 * 1024;
+
+pub(crate) fn is_temporary_name(name: &str) -> bool {
+    let candidate = name
+        .strip_prefix(".openflow-")
+        .and_then(|rest| {
+            rest.strip_suffix(".tmp")
+                .or_else(|| rest.strip_suffix(".stage"))
+        })
+        .or_else(|| {
+            name.strip_prefix(".write-")
+                .and_then(|rest| rest.strip_suffix(".tmp"))
+        });
+    let Some(candidate) = candidate else {
+        return false;
+    };
+    Uuid::parse_str(candidate).is_ok_and(|uuid| uuid.hyphenated().to_string() == candidate)
+}
 
 pub struct DeletionTarget {
     workspace: Workspace,
@@ -365,6 +386,85 @@ impl Workspace {
         })
         .await
     }
+
+    pub async fn prepare_deletion_expecting(
+        &self,
+        target: &WorkspacePath,
+        recursive: bool,
+        expected: &DirectoryIdentity,
+    ) -> Result<DeletionTarget, WorkspaceError> {
+        let _ = (target, recursive, expected);
+        Err(WorkspaceError::UnsupportedFilesystem)
+    }
+
+    pub async fn remove_stale_temporaries(
+        &self,
+        older_than: Duration,
+        cancel: &CancellationToken,
+    ) -> Result<u64, WorkspaceError> {
+        if cancel.is_cancelled() {
+            return Err(WorkspaceError::Cancelled);
+        }
+        let workspace = self.clone();
+        let cancel = cancel.clone();
+        blocking("remove stale temporaries", move || {
+            let started = Instant::now();
+            let cutoff = SystemTime::now()
+                .checked_sub(older_than)
+                .unwrap_or(SystemTime::UNIX_EPOCH);
+            let mut removed = 0_u64;
+            remove_stale_in(workspace.root().handle(), cutoff, &cancel, &mut removed)?;
+            let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+            logging::info!(count = removed, duration_ms, "stale temporaries removed");
+            Ok(removed)
+        })
+        .await
+    }
+}
+
+fn remove_stale_in(
+    directory: &DirectoryHandle,
+    cutoff: SystemTime,
+    cancel: &CancellationToken,
+    removed: &mut u64,
+) -> Result<(), WorkspaceError> {
+    for entry in directory.entries()? {
+        if cancel.is_cancelled() {
+            return Err(WorkspaceError::Cancelled);
+        }
+        let entry = entry.map_err(|error| WorkspaceError::io("list temporaries", None, error))?;
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let info = match directory.inspect(&name) {
+            Ok(Some(info)) => info,
+            Ok(None) | Err(WorkspaceError::Symlink | WorkspaceError::UnsupportedEntry) => continue,
+            Err(error) => return Err(error),
+        };
+        if is_temporary_name(&name) {
+            if info.modified >= cutoff {
+                continue;
+            }
+            let result = match info.kind {
+                EntryKind::File if name.ends_with(".tmp") => directory.remove_file(&name),
+                EntryKind::Directory if name.ends_with(".stage") => directory.remove_dir_all(&name),
+                _ => continue,
+            };
+            match result {
+                Ok(()) => *removed = removed.saturating_add(1),
+                Err(error) => logging::warn!(
+                    code = %error.code(),
+                    "stale temporary cleanup failed"
+                ),
+            }
+            continue;
+        }
+        if info.kind == EntryKind::Directory {
+            let child = directory.open_dir(&name)?;
+            remove_stale_in(&child, cutoff, cancel, removed)?;
+        }
+    }
+    Ok(())
 }
 
 fn import_file(
@@ -375,7 +475,7 @@ fn import_file(
     cancel: &CancellationToken,
 ) -> Result<(), WorkspaceError> {
     let temp = temp_name();
-    let mut target_file = parent.create_temp_file(&temp, 0o644)?;
+    let mut target_file = parent.create_temp_file(&temp, 0o600)?;
     let temp_identity = target_file
         .metadata()
         .map(|metadata| EntryIdentity::from_std_metadata(&metadata))
@@ -435,7 +535,7 @@ fn copy_file(
 ) -> Result<(), WorkspaceError> {
     let mut source = source_parent.open_regular_file(source_leaf)?;
     let temp = temp_name();
-    let mut target = target_parent.create_temp_file(&temp, 0o644)?;
+    let mut target = target_parent.create_temp_file(&temp, 0o600)?;
     let temp_identity = target
         .metadata()
         .map(|metadata| EntryIdentity::from_std_metadata(&metadata))
@@ -487,6 +587,9 @@ fn copy_directory(
             .to_str()
             .ok_or(WorkspaceError::UnsupportedEntry)?
             .to_owned();
+        if is_temporary_name(&name) {
+            continue;
+        }
         WorkspacePath::parse(&name).map_err(|_| WorkspaceError::UnsupportedEntry)?;
         names.push(name);
     }

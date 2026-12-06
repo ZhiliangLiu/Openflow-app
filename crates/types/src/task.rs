@@ -76,13 +76,30 @@ impl TaskProgress {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum TaskEvent<Output> {
-    Started { task_id: TaskId },
+    Started {
+        task_id: TaskId,
+    },
     Progress(TaskProgress),
-    Succeeded { task_id: TaskId, output: Output },
-    Failed { task_id: TaskId, error: AppError },
-    ResultUnknown { task_id: TaskId, error: AppError },
-    Cancelled { task_id: TaskId },
-    Interrupted { task_id: TaskId },
+    Succeeded {
+        task_id: TaskId,
+        output: Output,
+    },
+    Failed {
+        task_id: TaskId,
+        error: AppError,
+    },
+    ResultUnknown {
+        task_id: TaskId,
+        error: AppError,
+    },
+    Cancelled {
+        task_id: TaskId,
+    },
+    Interrupted {
+        task_id: TaskId,
+        resumable: bool,
+        error: Option<AppError>,
+    },
 }
 
 impl<Output> TaskEvent<Output> {
@@ -94,7 +111,7 @@ impl<Output> TaskEvent<Output> {
             Self::Failed { task_id, .. } => task_id,
             Self::ResultUnknown { task_id, .. } => task_id,
             Self::Cancelled { task_id } => task_id,
-            Self::Interrupted { task_id } => task_id,
+            Self::Interrupted { task_id, .. } => task_id,
         }
     }
 
@@ -120,7 +137,15 @@ impl<Output> TaskEvent<Output> {
             Self::Failed { task_id, error } => TaskEvent::Failed { task_id, error },
             Self::ResultUnknown { task_id, error } => TaskEvent::ResultUnknown { task_id, error },
             Self::Cancelled { task_id } => TaskEvent::Cancelled { task_id },
-            Self::Interrupted { task_id } => TaskEvent::Interrupted { task_id },
+            Self::Interrupted {
+                task_id,
+                resumable,
+                error,
+            } => TaskEvent::Interrupted {
+                task_id,
+                resumable,
+                error,
+            },
         }
     }
 }
@@ -246,6 +271,8 @@ mod tests {
             (
                 TaskEvent::Interrupted {
                     task_id: task_id.clone(),
+                    resumable: true,
+                    error: None,
                 },
                 true,
             ),
@@ -336,9 +363,65 @@ mod tests {
 
         let interrupted: TaskEvent<u8> = TaskEvent::Interrupted {
             task_id: task_id.clone(),
+            resumable: true,
+            error: None,
         };
         match interrupted.map_output(|_| unreachable!()) {
-            TaskEvent::Interrupted { task_id: mapped_id } => assert_eq!(mapped_id, task_id),
+            TaskEvent::Interrupted {
+                task_id: mapped_id,
+                resumable,
+                error,
+            } => {
+                assert_eq!(mapped_id, task_id);
+                assert!(resumable);
+                assert!(error.is_none());
+            }
+            _ => panic!("interrupted changed variant"),
+        }
+    }
+
+    #[test]
+    fn interrupted_carries_resumability_and_reason() {
+        let task_id = TaskId::new();
+        let resumable = TaskEvent::<u8>::Interrupted {
+            task_id: task_id.clone(),
+            resumable: true,
+            error: None,
+        };
+        assert_eq!(resumable.task_id(), &task_id);
+        assert!(resumable.is_terminal());
+        match resumable.map_output(|_| unreachable!()) {
+            TaskEvent::Interrupted {
+                task_id: mapped_id,
+                resumable,
+                error,
+            } => {
+                assert_eq!(mapped_id, task_id);
+                assert!(resumable);
+                assert!(error.is_none());
+            }
+            _ => panic!("interrupted changed variant"),
+        }
+
+        let error = AppError::new(ErrorCode::from_static("types.test"));
+        let error_id = error.id().clone();
+        let blocked = TaskEvent::<u8>::Interrupted {
+            task_id: task_id.clone(),
+            resumable: false,
+            error: Some(error),
+        };
+        assert_eq!(blocked.task_id(), &task_id);
+        assert!(blocked.is_terminal());
+        match blocked.map_output(|_| unreachable!()) {
+            TaskEvent::Interrupted {
+                task_id: mapped_id,
+                resumable,
+                error,
+            } => {
+                assert_eq!(mapped_id, task_id);
+                assert!(!resumable);
+                assert_eq!(error.map(|error| error.id().clone()), Some(error_id));
+            }
             _ => panic!("interrupted changed variant"),
         }
     }

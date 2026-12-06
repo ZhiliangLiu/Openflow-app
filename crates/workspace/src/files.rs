@@ -13,6 +13,8 @@ use types::CancellationToken;
 
 use crate::access::Coordinator;
 use crate::access::ReadPermit;
+use crate::access::StructuralEntry;
+use crate::access::StructuralKey;
 use crate::access::StructuralPermit;
 use crate::access::WritePermit;
 use crate::access::coordinator_for;
@@ -133,6 +135,35 @@ pub enum WriteMode {
     CreateNew,
 }
 
+#[derive(Clone, Default)]
+#[non_exhaustive]
+pub struct WriteOptions {
+    owner_only: bool,
+    cancel: Option<CancellationToken>,
+    expected_entry: Option<WorkspaceEntryKey>,
+}
+
+impl WriteOptions {
+    pub fn owner_only(mut self) -> Self {
+        self.owner_only = true;
+        self
+    }
+
+    pub fn with_cancel(mut self, cancel: CancellationToken) -> Self {
+        self.cancel = Some(cancel);
+        self
+    }
+
+    pub fn with_expected_entry(mut self, entry: WorkspaceEntryKey) -> Self {
+        self.expected_entry = Some(entry);
+        self
+    }
+
+    pub(crate) fn into_parts(self) -> (bool, Option<CancellationToken>, Option<WorkspaceEntryKey>) {
+        (self.owner_only, self.cancel, self.expected_entry)
+    }
+}
+
 #[derive(Clone)]
 pub struct Workspace {
     root: WorkspaceRoot,
@@ -152,6 +183,12 @@ struct PreparedWrite {
     leaf: String,
     key: WorkspaceEntryKey,
     path: WorkspacePath,
+}
+
+struct ResolvedLock {
+    directory: Option<DirectoryHandle>,
+    canonical: WorkspacePath,
+    structural: StructuralEntry,
 }
 
 impl Workspace {
@@ -256,6 +293,9 @@ impl Workspace {
                 let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
                     continue;
                 };
+                if crate::operations::is_temporary_name(&name) {
+                    continue;
+                }
                 let Ok(entry_path) = requested.join(&name) else {
                     continue;
                 };
@@ -293,7 +333,7 @@ impl Workspace {
         bytes: &[u8],
         mode: WriteMode,
     ) -> Result<FileRevision, WorkspaceError> {
-        self.write_with_options(path, bytes, mode, None, None, None)
+        self.write_with_options(path, bytes, mode, WriteOptions::default())
             .await
     }
 
@@ -304,11 +344,16 @@ impl Workspace {
         mode: WriteMode,
         expected_entry: &WorkspaceEntryKey,
     ) -> Result<FileRevision, WorkspaceError> {
-        self.write_with_options(path, bytes, mode, None, None, Some(expected_entry))
-            .await
+        self.write_with_options(
+            path,
+            bytes,
+            mode,
+            WriteOptions::default().with_expected_entry(expected_entry.clone()),
+        )
+        .await
     }
 
-    pub(crate) async fn write_with_options(
+    pub(crate) async fn write_internal(
         &self,
         path: &WorkspacePath,
         bytes: &[u8],
@@ -661,22 +706,22 @@ impl Workspace {
         &self,
         paths: &[&WorkspacePath],
     ) -> Result<StructuralPermit, WorkspaceError> {
-        let canonical = paths
+        let requests = paths
             .iter()
-            .map(|path| self.structural_path(path))
+            .map(|path| self.structural_request(path))
             .collect::<Result<Vec<_>, _>>()?;
-        let permit = self.coordinator.try_acquire_structural(canonical.clone())?;
-        for (path, expected) in paths.iter().zip(canonical) {
-            if self.structural_path(path)? != expected {
+        let permit = self.coordinator.try_acquire_structural(requests.clone())?;
+        for (path, expected) in paths.iter().zip(requests) {
+            if self.structural_request(path)? != expected {
                 return Err(WorkspaceError::Busy);
             }
         }
         Ok(permit)
     }
 
-    fn structural_path(&self, path: &WorkspacePath) -> Result<WorkspacePath, WorkspaceError> {
+    fn structural_request(&self, path: &WorkspacePath) -> Result<StructuralEntry, WorkspaceError> {
         self.resolve_lock_path(path, false)
-            .map(|(_, canonical)| canonical)
+            .map(|resolved| resolved.structural)
     }
 
     pub(crate) fn resolve_access_parent(
@@ -685,39 +730,76 @@ impl Workspace {
     ) -> Result<(DirectoryHandle, String, WorkspacePath), WorkspaceError> {
         let leaf = path.leaf().ok_or(WorkspaceError::Protected)?.to_owned();
         let parent = path.parent().ok_or(WorkspaceError::Protected)?;
-        let (directory, canonical) = self.resolve_lock_path(&parent, true)?;
-        let directory = directory.ok_or(WorkspaceError::NotFound)?;
-        Ok((directory, leaf, canonical))
+        let resolved = self.resolve_lock_path(&parent, true)?;
+        let directory = resolved.directory.ok_or(WorkspaceError::NotFound)?;
+        Ok((directory, leaf, resolved.canonical))
     }
 
     fn resolve_lock_path(
         &self,
         path: &WorkspacePath,
         require_directory: bool,
-    ) -> Result<(Option<DirectoryHandle>, WorkspacePath), WorkspaceError> {
+    ) -> Result<ResolvedLock, WorkspaceError> {
         let mut directory = Some(self.root.handle().try_clone()?);
         let mut canonical = WorkspacePath::parse("")?;
+        let mut ancestor_path = canonical.clone();
+        let mut ancestor_key = WorkspaceEntryKey::new(self.root.identity(), String::new());
+        let mut missing = false;
         let mut segments = path.segments().peekable();
         while let Some(segment) = segments.next() {
             let mut name = segment.to_owned();
-            if let Some(parent) = directory.take()
-                && let Some(info) = parent.inspect(segment)?
-            {
-                match info.kind {
-                    EntryKind::Directory => {
-                        let child = parent.open_dir(segment)?;
-                        name = parent.actual_name_for_identity(segment, child.identity())?;
-                        directory = Some(child);
+            if !missing {
+                if let Some(parent) = directory.take() {
+                    match parent.inspect(segment)? {
+                        Some(info) if info.kind == EntryKind::Directory => {
+                            let child = parent.open_dir(segment)?;
+                            name = parent.actual_name_for_identity(segment, child.identity())?;
+                            ancestor_key = WorkspaceEntryKey::new(parent.identity(), name.clone());
+                            ancestor_path = canonical.join(&name)?;
+                            directory = Some(child);
+                        }
+                        Some(info) if !require_directory && segments.peek().is_none() => {
+                            name = parent.actual_name_for_identity(segment, info.identity)?;
+                            let canonical = canonical.join(&name)?;
+                            return Ok(ResolvedLock {
+                                directory: Some(parent),
+                                structural: StructuralEntry {
+                                    key: StructuralKey::Existing(canonical.as_str().to_owned()),
+                                    path: canonical.clone(),
+                                },
+                                canonical,
+                            });
+                        }
+                        Some(_) => return Err(WorkspaceError::UnsupportedEntry),
+                        None => missing = true,
                     }
-                    EntryKind::File if !require_directory && segments.peek().is_none() => {
-                        name = parent.actual_name_for_identity(segment, info.identity)?;
-                    }
-                    EntryKind::File => return Err(WorkspaceError::UnsupportedEntry),
+                } else {
+                    missing = true;
                 }
             }
             canonical = canonical.join(&name)?;
         }
-        Ok((directory, canonical))
+        if missing {
+            Ok(ResolvedLock {
+                directory: None,
+                canonical: ancestor_path.clone(),
+                structural: StructuralEntry {
+                    key: StructuralKey::Missing {
+                        ancestor: ancestor_key,
+                    },
+                    path: ancestor_path,
+                },
+            })
+        } else {
+            Ok(ResolvedLock {
+                directory,
+                canonical: canonical.clone(),
+                structural: StructuralEntry {
+                    key: StructuralKey::Existing(canonical.as_str().to_owned()),
+                    path: canonical.clone(),
+                },
+            })
+        }
     }
 
     pub(crate) fn resolve_parent(
@@ -797,6 +879,32 @@ pub(crate) async fn blocking<T: Send + 'static>(
     match tokio::task::spawn_blocking(move || span.in_scope(work)).await {
         Ok(result) => result,
         Err(error) => Err(WorkspaceError::io(operation, None, io::Error::other(error))),
+    }
+}
+
+impl Workspace {
+    pub async fn write_with_options(
+        &self,
+        path: &WorkspacePath,
+        bytes: &[u8],
+        mode: WriteMode,
+        options: WriteOptions,
+    ) -> Result<FileRevision, WorkspaceError> {
+        let (owner_only, cancel, expected_entry) = options.into_parts();
+        #[cfg(unix)]
+        let permissions = owner_only.then_some(0o600);
+        #[cfg(not(unix))]
+        let permissions = None;
+        let _ = owner_only;
+        self.write_internal(
+            path,
+            bytes,
+            mode,
+            permissions,
+            cancel,
+            expected_entry.as_ref(),
+        )
+        .await
     }
 }
 
@@ -1044,6 +1152,58 @@ mod tests {
         ));
         drop(structural);
         assert!(workspace.read(&alias_file, &cancel).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn alias_spelled_missing_leaf_conflicts() {
+        let (directory, root) = temporary_root();
+        std::fs::create_dir(directory.path().join("Assets")).expect("assets");
+        if !directory.path().join("assets").exists() {
+            return;
+        }
+        let workspace = Workspace::new(root);
+        let first = WorkspacePath::parse("Assets/New.txt").expect("path");
+        let second = WorkspacePath::parse("assets/new.txt").expect("path");
+        let permit = workspace.lock_structure(&[&first]).expect("first permit");
+        assert!(matches!(
+            workspace.lock_structure(&[&second]),
+            Err(WorkspaceError::Busy)
+        ));
+        drop(permit);
+        workspace
+            .lock_structure(&[&second])
+            .expect("alias permit after release");
+    }
+
+    #[tokio::test]
+    async fn missing_leaves_in_different_parents_do_not_conflict() {
+        let (directory, root) = temporary_root();
+        std::fs::create_dir(directory.path().join("Assets")).expect("assets");
+        std::fs::create_dir(directory.path().join("Other")).expect("other");
+        let workspace = Workspace::new(root);
+        let assets = WorkspacePath::parse("Assets/New.txt").expect("path");
+        let other = WorkspacePath::parse("Other/New.txt").expect("path");
+        let first = workspace.lock_structure(&[&assets]).expect("assets permit");
+        let second = workspace.lock_structure(&[&other]).expect("other permit");
+        drop((first, second));
+    }
+
+    #[tokio::test]
+    async fn existing_target_alias_still_resolves_to_disk_spelling() {
+        let (directory, root) = temporary_root();
+        std::fs::create_dir(directory.path().join("Assets")).expect("assets");
+        std::fs::write(directory.path().join("Assets/Existing.txt"), b"value").expect("file");
+        if !directory.path().join("assets").exists() {
+            return;
+        }
+        let workspace = Workspace::new(root);
+        let alias = WorkspacePath::parse("assets/existing.txt").expect("path");
+        let permit = workspace.lock_structure(&[&alias]).expect("alias permit");
+        drop(permit);
+        let exact = WorkspacePath::parse("Assets/Existing.txt").expect("path");
+        workspace
+            .lock_structure(&[&exact])
+            .expect("disk spelling permit");
     }
 
     #[tokio::test]

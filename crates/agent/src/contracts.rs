@@ -1,8 +1,10 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures::StreamExt;
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
 use serde::{Deserialize, Serialize};
@@ -186,6 +188,37 @@ pub struct StoredSession {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SessionListing {
+    pub file: SessionFile,
+    pub revision: SessionRevision,
+    pub modified_ms: i64,
+    pub bytes: u64,
+}
+
+impl SessionListing {
+    pub fn new(file: SessionFile, revision: SessionRevision, modified_ms: i64, bytes: u64) -> Self {
+        Self {
+            file,
+            revision,
+            modified_ms,
+            bytes,
+        }
+    }
+}
+
+impl Default for SessionListing {
+    fn default() -> Self {
+        Self {
+            file: SessionFile::default(),
+            revision: SessionRevision::from_host(String::new()),
+            modified_ms: 0,
+            bytes: 0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ImageInput {
     pub id: String,
     pub bytes: Vec<u8>,
@@ -204,9 +237,26 @@ pub struct ImageReference {
     pub note: Option<String>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct MentionMedia {
+    pub path: String,
+    pub mime_type: String,
+}
+
+impl MentionMedia {
+    pub fn new(path: impl Into<String>, mime_type: impl Into<String>) -> Self {
+        Self {
+            path: path.into(),
+            mime_type: mime_type.into(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SkillEntry {
     pub name: String,
+    pub display_name: String,
     pub description: String,
     pub location: String,
     pub disable_model_invocation: bool,
@@ -223,22 +273,171 @@ pub struct PromptResources {
     pub time_zone: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct TeamMember {
-    pub file: String,
-    pub name: String,
-    pub task: String,
-    pub provider_id: Option<String>,
-    pub model_id: Option<String>,
-    pub thinking_level: Option<providers::ThinkingLevel>,
+    pub description: String,
+    pub instructions: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub instructions_content: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub delegates: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub knowledge: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking_level: Option<providers::ThinkingLevel>,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, Value>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+impl TeamMember {
+    pub fn new(description: impl Into<String>, instructions: impl Into<String>) -> Self {
+        Self {
+            description: description.into(),
+            instructions: instructions.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn with_instructions_content(mut self, content: impl Into<String>) -> Self {
+        self.instructions_content = content.into();
+        self
+    }
+
+    pub fn with_delegates(mut self, delegates: Vec<String>) -> Self {
+        self.delegates = delegates;
+        self
+    }
+
+    pub fn with_tools(mut self, tools: Vec<String>) -> Self {
+        self.tools = Some(tools);
+        self
+    }
+
+    pub fn with_skills(mut self, skills: Vec<String>) -> Self {
+        self.skills = skills;
+        self
+    }
+
+    pub fn with_knowledge(mut self, knowledge: Vec<String>) -> Self {
+        self.knowledge = knowledge;
+        self
+    }
+
+    pub fn with_model(
+        mut self,
+        provider_id: impl Into<String>,
+        model_id: impl Into<String>,
+        thinking_level: Option<providers::ThinkingLevel>,
+    ) -> Self {
+        self.provider_id = Some(provider_id.into());
+        self.model_id = Some(model_id.into());
+        self.thinking_level = thinking_level;
+        self
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
 pub struct TeamDefinition {
-    pub id: String,
     pub name: String,
-    pub members: Vec<TeamMember>,
+    pub display_name: String,
+    pub description: String,
+    pub version: String,
+    pub entry: String,
+    pub members: BTreeMap<String, TeamMember>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tools: BTreeMap<String, Value>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub resources: BTreeMap<String, Vec<String>>,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, Value>,
+}
+
+impl TeamDefinition {
+    pub fn new(name: impl Into<String>, entry: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            entry: entry.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn with_display_name(mut self, display_name: impl Into<String>) -> Self {
+        self.display_name = display_name.into();
+        self
+    }
+
+    pub fn with_description(mut self, description: impl Into<String>) -> Self {
+        self.description = description.into();
+        self
+    }
+
+    pub fn with_version(mut self, version: impl Into<String>) -> Self {
+        self.version = version.into();
+        self
+    }
+
+    pub fn with_members(mut self, members: BTreeMap<String, TeamMember>) -> Self {
+        self.members = members;
+        self
+    }
+
+    pub fn with_tools(mut self, tools: BTreeMap<String, Value>) -> Self {
+        self.tools = tools;
+        self
+    }
+
+    pub fn with_resources(mut self, resources: BTreeMap<String, Vec<String>>) -> Self {
+        self.resources = resources;
+        self
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TeamSummary {
+    pub name: String,
+    pub display_name: String,
+    pub description: String,
+    pub remote: bool,
+    pub enabled: bool,
+}
+
+impl TeamSummary {
+    pub fn new(
+        name: impl Into<String>,
+        display_name: impl Into<String>,
+        description: impl Into<String>,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            display_name: display_name.into(),
+            description: description.into(),
+            remote: false,
+            enabled: true,
+        }
+    }
+
+    pub fn with_remote(mut self, remote: bool) -> Self {
+        self.remote = remote;
+        self
+    }
+
+    pub fn with_enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -678,12 +877,54 @@ pub struct ToolInvocation {
     pub arguments: Value,
 }
 
+pub type ToolProgress = Arc<dyn Fn(ToolUpdate) + Send + Sync>;
+
 #[derive(Clone)]
 pub struct ToolContext {
     pub run_id: RunId,
     pub session: SessionHandle,
     pub cancel: CancellationToken,
     pub questions: Arc<dyn QuestionSink>,
+    plan_active: bool,
+    progress: Option<ToolProgress>,
+}
+
+impl ToolContext {
+    pub fn new(
+        run_id: RunId,
+        session: SessionHandle,
+        cancel: CancellationToken,
+        questions: Arc<dyn QuestionSink>,
+    ) -> Self {
+        Self {
+            run_id,
+            session,
+            cancel,
+            questions,
+            plan_active: false,
+            progress: None,
+        }
+    }
+
+    pub fn with_plan_active(mut self, plan_active: bool) -> Self {
+        self.plan_active = plan_active;
+        self
+    }
+
+    pub fn with_progress(mut self, progress: ToolProgress) -> Self {
+        self.progress = Some(progress);
+        self
+    }
+
+    pub fn plan_active(&self) -> bool {
+        self.plan_active
+    }
+
+    pub fn progress(&self, update: ToolUpdate) {
+        if let Some(progress) = &self.progress {
+            progress(update);
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -692,10 +933,33 @@ pub enum ToolContent {
     Image { mime_type: String, bytes: Vec<u8> },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct ToolUpdate {
+    pub content: Vec<ToolContent>,
+    pub details: Option<Value>,
+}
+
+impl ToolUpdate {
+    pub fn new(content: Vec<ToolContent>) -> Self {
+        Self {
+            content,
+            details: None,
+        }
+    }
+
+    pub fn with_details(mut self, details: Value) -> Self {
+        self.details = Some(details);
+        self
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct ToolOutput {
     pub content: Vec<ToolContent>,
     pub failed: bool,
+    pub details: Option<Value>,
+    pub usage: Option<providers::TokenUsage>,
 }
 
 impl ToolOutput {
@@ -703,6 +967,8 @@ impl ToolOutput {
         Self {
             content: vec![ToolContent::Text(text.into())],
             failed: false,
+            details: None,
+            usage: None,
         }
     }
 
@@ -710,7 +976,19 @@ impl ToolOutput {
         Self {
             content: vec![ToolContent::Text(text.into())],
             failed: true,
+            details: None,
+            usage: None,
         }
+    }
+
+    pub fn with_details(mut self, details: Value) -> Self {
+        self.details = Some(details);
+        self
+    }
+
+    pub fn with_usage(mut self, usage: providers::TokenUsage) -> Self {
+        self.usage = Some(usage);
+        self
     }
 
     pub fn text_content(&self) -> String {
@@ -757,6 +1035,55 @@ pub trait Tool: Send + Sync {
         call: ToolInvocation,
         context: ToolContext,
     ) -> BoxFuture<'_, Result<ToolOutput, ToolError>>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ToolScope {
+    Main,
+    Child,
+    Scheduled,
+    Temporary,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ToolRequest {
+    pub workspace: WorkspaceId,
+    pub session: Option<SessionFile>,
+    pub run_id: RunId,
+    pub scope: ToolScope,
+    pub team_member: Option<String>,
+}
+
+impl ToolRequest {
+    pub fn new(workspace: WorkspaceId, run_id: RunId, scope: ToolScope) -> Self {
+        Self {
+            workspace,
+            session: None,
+            run_id,
+            scope,
+            team_member: None,
+        }
+    }
+
+    pub fn with_session(mut self, session: SessionFile) -> Self {
+        self.session = Some(session);
+        self
+    }
+
+    pub fn with_team_member(mut self, team_member: impl Into<String>) -> Self {
+        self.team_member = Some(team_member.into());
+        self
+    }
+}
+
+pub trait ToolProvider: Send + Sync {
+    fn tools<'a>(
+        &'a self,
+        request: ToolRequest,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'a, Result<Vec<Arc<dyn Tool>>, AgentError>>;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1249,8 +1576,48 @@ pub trait ModelStream: Send + Sync {
 
 pub type ModelEvents = BoxStream<'static, Result<providers::TextEvent, providers::ProviderError>>;
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ModelResolveRequest {
+    pub provider_id: String,
+    pub model_id: String,
+    pub thinking_level: Option<providers::ThinkingLevel>,
+    pub protocol: Option<providers::Protocol>,
+}
+
+impl ModelResolveRequest {
+    pub fn new(provider_id: impl Into<String>, model_id: impl Into<String>) -> Self {
+        Self {
+            provider_id: provider_id.into(),
+            model_id: model_id.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn with_thinking_level(mut self, thinking_level: providers::ThinkingLevel) -> Self {
+        self.thinking_level = Some(thinking_level);
+        self
+    }
+
+    pub fn with_protocol(mut self, protocol: providers::Protocol) -> Self {
+        self.protocol = Some(protocol);
+        self
+    }
+}
+
+pub trait ModelResolver: Send + Sync {
+    fn resolve<'a>(
+        &'a self,
+        request: ModelResolveRequest,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'a, Result<ModelSelection, AgentError>>;
+}
+
 pub trait SessionStore: Send + Sync {
-    fn list(&self, workspace: WorkspaceId) -> BoxFuture<'_, Result<Vec<SessionFile>, AgentError>>;
+    fn list(
+        &self,
+        workspace: WorkspaceId,
+    ) -> BoxFuture<'_, Result<Vec<SessionListing>, AgentError>>;
     fn load(
         &self,
         workspace: WorkspaceId,
@@ -1272,6 +1639,12 @@ pub trait SessionStore: Send + Sync {
 }
 
 pub trait AttachmentStore: Send + Sync {
+    fn snapshot_media(
+        &self,
+        workspace: WorkspaceId,
+        source: MentionMedia,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'_, Result<MentionMedia, AgentError>>;
     fn read(
         &self,
         workspace: WorkspaceId,
@@ -1295,26 +1668,278 @@ pub trait SkillCatalog: Send + Sync {
 }
 
 pub trait TeamCatalog: Send + Sync {
+    fn list(
+        &self,
+        workspace: WorkspaceId,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'_, Result<Vec<TeamSummary>, AgentError>>;
     fn load(
         &self,
         workspace: WorkspaceId,
         team_id: String,
         cancel: CancellationToken,
     ) -> BoxFuture<'_, Result<TeamDefinition, AgentError>>;
+    fn write_resource(
+        &self,
+        workspace: WorkspaceId,
+        team_id: String,
+        path: String,
+        content: String,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'_, Result<(), AgentError>>;
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct RemoteTeamRequest {
+    pub team: String,
+    pub message: String,
+    pub task_id: Option<String>,
+    pub context_id: Option<String>,
+}
+
+impl RemoteTeamRequest {
+    pub fn new(team: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            team: team.into(),
+            message: message.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn with_task_id(mut self, task_id: impl Into<String>) -> Self {
+        self.task_id = Some(task_id.into());
+        self
+    }
+
+    pub fn with_context_id(mut self, context_id: impl Into<String>) -> Self {
+        self.context_id = Some(context_id.into());
+        self
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum RemoteTeamReply {
+    Completed {
+        text: String,
+        usage: Option<providers::TokenUsage>,
+    },
+    InputRequired {
+        task_id: String,
+        context_id: Option<String>,
+        question: String,
+    },
+    Failed {
+        code: String,
+    },
+}
+
+pub trait RemoteTeamPort: Send + Sync {
+    fn send<'a>(
+        &'a self,
+        request: RemoteTeamRequest,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'a, Result<RemoteTeamReply, AgentError>>;
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub struct TemporaryOptions {
+    pub workspace: Option<WorkspaceId>,
+    pub system_prompt: Option<String>,
+    pub tools: Vec<String>,
+    pub client_tools: Vec<ToolDefinition>,
+}
+
+impl TemporaryOptions {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_workspace(mut self, workspace: WorkspaceId) -> Self {
+        self.workspace = Some(workspace);
+        self
+    }
+
+    pub fn with_system_prompt(mut self, system_prompt: impl Into<String>) -> Self {
+        self.system_prompt = Some(system_prompt.into());
+        self
+    }
+
+    pub fn with_tools(mut self, tools: Vec<String>) -> Self {
+        self.tools = tools;
+        self
+    }
+
+    pub fn with_client_tools(mut self, client_tools: Vec<ToolDefinition>) -> Self {
+        self.client_tools = client_tools;
+        self
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct TemporaryHandle {
+    id: String,
+}
+
+impl TemporaryHandle {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct TemporaryRun {
+    pub prompt: String,
+    pub images: Vec<providers::MediaInput>,
+    pub provider_id: String,
+    pub model_id: String,
+    pub thinking_level: Option<providers::ThinkingLevel>,
+    pub include_tool_results: bool,
+    pub compaction: bool,
+}
+
+impl TemporaryRun {
+    pub fn new(
+        prompt: impl Into<String>,
+        provider_id: impl Into<String>,
+        model_id: impl Into<String>,
+    ) -> Self {
+        Self {
+            prompt: prompt.into(),
+            provider_id: provider_id.into(),
+            model_id: model_id.into(),
+            ..Self::default()
+        }
+    }
+
+    pub fn with_images(mut self, images: Vec<providers::MediaInput>) -> Self {
+        self.images = images;
+        self
+    }
+
+    pub fn with_thinking_level(mut self, thinking_level: providers::ThinkingLevel) -> Self {
+        self.thinking_level = Some(thinking_level);
+        self
+    }
+
+    pub fn with_include_tool_results(mut self, include_tool_results: bool) -> Self {
+        self.include_tool_results = include_tool_results;
+        self
+    }
+
+    pub fn with_compaction(mut self, compaction: bool) -> Self {
+        self.compaction = compaction;
+        self
+    }
+}
+
+impl Default for TemporaryRun {
+    fn default() -> Self {
+        Self {
+            prompt: String::new(),
+            images: Vec::new(),
+            provider_id: String::new(),
+            model_id: String::new(),
+            thinking_level: None,
+            include_tool_results: true,
+            compaction: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TemporaryControl {
+    Pause,
+    Resume,
+    Stop,
+    Close,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TemporaryStatus {
+    Idle,
+    Running,
+    Pausing,
+    Paused,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum ClientToolResult {
+    Completed(ToolOutput),
+    Partial(ToolOutput),
+    Failed(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct TemporaryToolResult {
+    pub id: String,
+    pub name: String,
+    pub output: ToolOutput,
+}
+
+impl TemporaryToolResult {
+    pub fn new(id: impl Into<String>, name: impl Into<String>, output: ToolOutput) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            output,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub enum TemporaryEvent {
+    ClientTool {
+        call_id: String,
+        tool_call_id: String,
+        name: String,
+        arguments: Value,
+    },
+    ToolResult(TemporaryToolResult),
+    Status(TemporaryStatus),
+    Completed {
+        text: String,
+        tool_results: Vec<TemporaryToolResult>,
+    },
+    Error {
+        error: AppError,
+    },
+}
+
+#[non_exhaustive]
+pub struct TemporaryEvents {
+    pub(crate) events: BoxStream<'static, TemporaryEvent>,
+}
+
+impl TemporaryEvents {
+    pub async fn next(&mut self) -> Option<TemporaryEvent> {
+        self.events.next().await
+    }
 }
 
 #[derive(Clone)]
 pub struct AgentDependencies {
     pub model: Arc<dyn ModelStream>,
+    pub model_resolver: Arc<dyn ModelResolver>,
     pub sessions: Arc<dyn SessionStore>,
     pub attachments: Arc<dyn AttachmentStore>,
     pub questions: Arc<dyn QuestionSink>,
     pub skills: Arc<dyn SkillCatalog>,
     pub teams: Arc<dyn TeamCatalog>,
+    pub remote_teams: Arc<dyn RemoteTeamPort>,
     pub admission: Arc<dyn RunAdmission>,
     pub automations: Arc<dyn AutomationStore>,
     pub clock: Arc<dyn Clock>,
-    pub tools: Vec<Arc<dyn Tool>>,
+    pub tool_provider: Arc<dyn ToolProvider>,
     pub environment: HostEnvironment,
 }
 
@@ -1325,33 +1950,33 @@ impl AgentDependencies {
     )]
     pub fn new(
         model: Arc<dyn ModelStream>,
+        model_resolver: Arc<dyn ModelResolver>,
         sessions: Arc<dyn SessionStore>,
         attachments: Arc<dyn AttachmentStore>,
         questions: Arc<dyn QuestionSink>,
         skills: Arc<dyn SkillCatalog>,
         teams: Arc<dyn TeamCatalog>,
+        remote_teams: Arc<dyn RemoteTeamPort>,
         admission: Arc<dyn RunAdmission>,
         automations: Arc<dyn AutomationStore>,
         clock: Arc<dyn Clock>,
+        tool_provider: Arc<dyn ToolProvider>,
     ) -> Self {
         Self {
             model,
+            model_resolver,
             sessions,
             attachments,
             questions,
             skills,
             teams,
+            remote_teams,
             admission,
             automations,
             clock,
-            tools: Vec::new(),
+            tool_provider,
             environment: HostEnvironment::default(),
         }
-    }
-
-    pub fn with_tools(mut self, tools: Vec<Arc<dyn Tool>>) -> Self {
-        self.tools = tools;
-        self
     }
 
     pub fn with_environment(mut self, environment: HostEnvironment) -> Self {
@@ -1419,6 +2044,12 @@ pub enum AgentError {
     RunFailed,
     #[error("compaction failed")]
     CompactionFailed,
+    #[error("reasoning effort is not supported")]
+    UnsupportedReasoningEffort,
+    #[error("mention is invalid")]
+    MentionInvalid,
+    #[error("nothing to compact")]
+    NothingToCompact,
 }
 
 impl AgentError {
@@ -1452,6 +2083,9 @@ impl AgentError {
             Self::PlanInvalid => "agent.plan_invalid",
             Self::RunFailed => "agent.run_failed",
             Self::CompactionFailed => "agent.compaction_failed",
+            Self::UnsupportedReasoningEffort => "agent.unsupported_reasoning_effort",
+            Self::MentionInvalid => "agent.mention_invalid",
+            Self::NothingToCompact => "agent.nothing_to_compact",
         }
     }
 
@@ -1574,6 +2208,9 @@ mod tests {
             AgentError::PlanInvalid,
             AgentError::RunFailed,
             AgentError::CompactionFailed,
+            AgentError::UnsupportedReasoningEffort,
+            AgentError::MentionInvalid,
+            AgentError::NothingToCompact,
         ];
         for error in errors {
             let code = error.code();
@@ -1601,5 +2238,82 @@ mod tests {
             })
             .collect();
         assert!(message.validate().is_err());
+    }
+
+    #[test]
+    fn new_error_codes_match_the_contract() {
+        assert_eq!(
+            AgentError::UnsupportedReasoningEffort.code(),
+            "agent.unsupported_reasoning_effort"
+        );
+        assert_eq!(AgentError::MentionInvalid.code(), "agent.mention_invalid");
+        assert_eq!(
+            AgentError::NothingToCompact.code(),
+            "agent.nothing_to_compact"
+        );
+    }
+
+    #[test]
+    fn tool_requests_carry_scope_and_identity() {
+        let workspace = WorkspaceId::parse("/tmp/project").unwrap();
+        let run_id = RunId::new();
+        let file = SessionFile::parse("session.jsonl").unwrap();
+        let request = ToolRequest::new(workspace.clone(), run_id.clone(), ToolScope::Child)
+            .with_session(file.clone())
+            .with_team_member("director");
+        assert_eq!(request.workspace, workspace);
+        assert_eq!(request.run_id, run_id);
+        assert_eq!(request.session, Some(file));
+        assert_eq!(request.scope, ToolScope::Child);
+        assert_eq!(request.team_member.as_deref(), Some("director"));
+        for scope in [
+            ToolScope::Main,
+            ToolScope::Child,
+            ToolScope::Scheduled,
+            ToolScope::Temporary,
+        ] {
+            assert_eq!(
+                ToolRequest::new(workspace.clone(), run_id.clone(), scope).scope,
+                scope
+            );
+        }
+    }
+
+    #[test]
+    fn team_definitions_round_trip_team_json_shape() {
+        let source = json!({
+            "name": "storyboardTeam",
+            "displayName": "Storyboard Team",
+            "description": "Plans storyboards",
+            "version": "2.0.0",
+            "author": "Openflow",
+            "entry": "director",
+            "members": {
+                "director": {
+                    "description": "Leads the team",
+                    "instructions": "members/director.md",
+                    "delegates": ["writer", "reviewer"],
+                    "tools": ["read", "ls"],
+                    "skills": ["storyboard"],
+                    "knowledge": ["continuity.md"]
+                }
+            }
+        });
+        let definition: TeamDefinition = serde_json::from_value(source.clone()).unwrap();
+        assert_eq!(definition.entry, "director");
+        assert_eq!(definition.display_name, "Storyboard Team");
+        assert_eq!(definition.extra.get("author"), Some(&json!("Openflow")));
+        let director = definition.members.get("director").unwrap();
+        assert_eq!(director.instructions, "members/director.md");
+        assert_eq!(director.delegates, vec!["writer", "reviewer"]);
+        assert_eq!(
+            director.tools,
+            Some(vec!["read".to_owned(), "ls".to_owned()])
+        );
+        assert_eq!(director.skills, vec!["storyboard"]);
+        assert_eq!(director.knowledge, vec!["continuity.md"]);
+        let encoded = serde_json::to_value(&definition).unwrap();
+        let decoded: TeamDefinition = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, definition);
     }
 }

@@ -18,11 +18,11 @@ impl AppHandle {
     }
 
     pub async fn undo(&self, id: &CanvasId) -> Result<Option<CanvasChange>, AppError> {
-        self.edit_canvas(id, |session| Ok(session.undo()))
+        self.edit_canvas(id, |session| session.undo())
     }
 
     pub async fn redo(&self, id: &CanvasId) -> Result<Option<CanvasChange>, AppError> {
-        self.edit_canvas(id, |session| Ok(session.redo()))
+        self.edit_canvas(id, |session| session.redo())
     }
 
     fn edit_canvas(

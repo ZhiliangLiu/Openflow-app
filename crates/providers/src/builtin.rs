@@ -225,8 +225,10 @@ impl VolcengineAdapter {
         })?;
         if body_bytes.len() as u64 > 64 * 1024 * 1024 {
             return Err(ProviderError::RequestTooLarge {
-                size: body_bytes.len() as u64,
+                budget: RequestBudget::Request,
                 limit: 64 * 1024 * 1024,
+                size: Some(body_bytes.len() as u64),
+                image_index: None,
             });
         }
         let response = self
@@ -455,10 +457,10 @@ impl MediaProviderPlugin for VolcengineAdapter {
                     "volcengine task is not a video task",
                 ));
             }
-            if !valid_task_id(&data.remote_id) {
+            let Some(remote_id) = data.remote_id.as_deref().filter(|id| valid_task_id(id)) else {
                 return Err(ProviderError::bad_response("video task id is invalid"));
-            }
-            let path = format!("contents/generations/tasks/{}", data.remote_id);
+            };
+            let path = format!("contents/generations/tasks/{remote_id}");
             let response = match self
                 .send(
                     reqwest::Method::GET,
@@ -522,12 +524,13 @@ impl MediaProviderPlugin for VolcengineAdapter {
         context: PluginContext,
     ) -> BoxFuture<'_, Result<MediaCancel, ProviderError>> {
         Box::pin(async move {
-            if data.extra.get("kind").and_then(Value::as_str) != Some("video")
-                || !valid_task_id(&data.remote_id)
-            {
+            if data.extra.get("kind").and_then(Value::as_str) != Some("video") {
                 return Ok(MediaCancel::NotCancellable);
             }
-            let path = format!("contents/generations/tasks/{}", data.remote_id);
+            let Some(remote_id) = data.remote_id.as_deref().filter(|id| valid_task_id(id)) else {
+                return Ok(MediaCancel::NotCancellable);
+            };
+            let path = format!("contents/generations/tasks/{remote_id}");
             match self
                 .send(
                     reqwest::Method::DELETE,
@@ -716,8 +719,10 @@ fn image_url(input: &MediaInput, allow_inline: bool) -> Result<String, ProviderE
             let encoded = data.split_once(',').map(|(_, data)| data).unwrap_or(data);
             if (encoded.len() as u64).div_ceil(4) * 3 > MAX_IMAGE_BYTES {
                 return Err(ProviderError::RequestTooLarge {
-                    size: (encoded.len() as u64).div_ceil(4) * 3,
+                    budget: RequestBudget::Images,
                     limit: MAX_IMAGE_BYTES,
+                    size: Some((encoded.len() as u64).div_ceil(4) * 3),
+                    image_index: None,
                 });
             }
             if data.starts_with("data:") {
@@ -734,8 +739,10 @@ fn image_url(input: &MediaInput, allow_inline: bool) -> Result<String, ProviderE
             }
             if bytes.len() as u64 > MAX_IMAGE_BYTES {
                 return Err(ProviderError::RequestTooLarge {
-                    size: bytes.len() as u64,
+                    budget: RequestBudget::Images,
                     limit: MAX_IMAGE_BYTES,
+                    size: Some(bytes.len() as u64),
+                    image_index: None,
                 });
             }
             Ok(format!(
@@ -782,8 +789,10 @@ async fn read_limited_body(
         };
         if bytes.len() as u64 + chunk.len() as u64 > limit {
             return Err(ProviderError::RequestTooLarge {
-                size: bytes.len() as u64 + chunk.len() as u64,
+                budget: RequestBudget::Upstream,
                 limit,
+                size: Some(bytes.len() as u64 + chunk.len() as u64),
+                image_index: None,
             });
         }
         bytes.extend_from_slice(&chunk);
@@ -799,8 +808,10 @@ fn map_status(status: u16, retry_after: Option<u64>, body: &str, secret: &str) -
         404 => ProviderError::Server { status },
         409 => ProviderError::Server { status },
         413 => ProviderError::RequestTooLarge {
-            size: 0,
+            budget: RequestBudget::Upstream,
             limit: 64 * 1024 * 1024,
+            size: None,
+            image_index: None,
         },
         429 => ProviderError::RateLimited {
             retry_after_seconds: retry_after,

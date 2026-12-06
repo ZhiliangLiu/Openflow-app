@@ -2,7 +2,7 @@ use std::fs::{self, DirBuilder, File, Metadata, OpenOptions};
 use std::io::ErrorKind;
 use std::io::{BufWriter, Write};
 #[cfg(unix)]
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 #[cfg(windows)]
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -71,16 +71,30 @@ impl Export {
         }
         result
     }
-    fn new(destination: &Path, id: &str) -> Result<Self, LogError> {
-        if !crash::valid_run_id(id)
-            || !fs::symlink_metadata(destination).is_ok_and(|metadata| metadata.is_dir())
-        {
+    fn new(log_directory: &Path, id: &str) -> Result<Self, LogError> {
+        if !crash::valid_run_id(id) {
             return Err(LogError::Export);
         }
-        let directory = destination
-            .canonicalize()
-            .map_err(|_| LogError::Export)?
-            .join(format!("openflow-diagnostics-{id}"));
+        let exports = log_directory.join("exports");
+        match fs::symlink_metadata(&exports) {
+            Ok(metadata) => {
+                if !metadata.is_dir() {
+                    return Err(LogError::Export);
+                }
+                #[cfg(unix)]
+                if metadata.permissions().mode() & 0o077 != 0 {
+                    return Err(LogError::Export);
+                }
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                let mut builder = DirBuilder::new();
+                #[cfg(unix)]
+                builder.mode(0o700);
+                builder.create(&exports).map_err(|_| LogError::Export)?;
+            }
+            Err(_) => return Err(LogError::Export),
+        }
+        let directory = exports.join(format!("openflow-diagnostics-{id}"));
         let mut builder = DirBuilder::new();
         #[cfg(unix)]
         builder.mode(0o700);
@@ -125,21 +139,39 @@ pub(crate) fn export(
     reader: &Database,
     log_directory: &Path,
     range: &ExportRange,
-    destination: &Path,
+    should_cancel: &dyn Fn() -> bool,
     id: &str,
 ) -> Result<DiagnosticsReport, LogError> {
-    let mut output = Export::new(destination, id)?;
-    let result = write_bundle(&mut output, reader, log_directory, range);
-    match result.and_then(|record_count| output.verify_files().map(|()| record_count)) {
-        Ok(record_count) => Ok(DiagnosticsReport {
+    if range.from().is_none() && range.to().is_none() && range.run().is_none() {
+        return Err(LogError::Export);
+    }
+    let mut output = Export::new(log_directory, id)?;
+    let result = write_bundle(&mut output, reader, log_directory, range, should_cancel).and_then(
+        |(record_count, truncated)| output.verify_files().map(|()| (record_count, truncated)),
+    );
+    match result {
+        Ok((record_count, truncated)) => Ok(DiagnosticsReport {
             directory: output.directory,
             record_count,
+            truncated,
             files: output.paths.into_iter().map(|(path, _)| path).collect(),
         }),
+        Err(LogError::ExportCancelled) => {
+            let _ = output.cleanup();
+            Err(LogError::ExportCancelled)
+        }
         Err(error) => {
             output.cleanup()?;
             Err(error)
         }
+    }
+}
+
+fn check_cancel(should_cancel: &dyn Fn() -> bool) -> Result<(), LogError> {
+    if should_cancel() {
+        Err(LogError::ExportCancelled)
+    } else {
+        Ok(())
     }
 }
 
@@ -148,20 +180,40 @@ fn write_bundle(
     reader: &Database,
     log_directory: &Path,
     range: &ExportRange,
-) -> Result<u64, LogError> {
+    should_cancel: &dyn Fn() -> bool,
+) -> Result<(u64, bool), LogError> {
     let export_started = now_micros();
     let highest_id = reader.max_record_id().map_err(|_| LogError::Export)?;
-    let mut logs = output.create("logs.jsonl")?;
-    let mut query = match range {
-        ExportRange::Since(since) => LogQuery::new().with_from(*since),
-        ExportRange::Run(run_id) => LogQuery::new().with_run_id(run_id),
+    let mut query = LogQuery::new()
+        .with_limit(PAGE_LIMIT)
+        .with_newest_first(false);
+    if let Some(from) = range.from() {
+        query = query.with_from(from);
     }
-    .with_limit(PAGE_LIMIT)
-    .with_newest_first(false);
+    if let Some(to) = range.to() {
+        query = query.with_to(to);
+    }
+    if let Some(run_id) = range.run() {
+        query = query.with_run_id(run_id);
+    }
     query.to_id = highest_id;
+    let total = reader.count(&query).map_err(|_| LogError::Export)?;
+    let mut truncated = false;
+    if total > range.max_records() {
+        let offset = range.max_records().saturating_sub(1);
+        let lower = reader
+            .id_at_offset(&query, offset)
+            .map_err(|_| LogError::Export)?
+            .ok_or(LogError::Export)?;
+        query = query.with_cursor(lower.saturating_sub(1));
+        truncated = true;
+    }
+    check_cancel(should_cancel)?;
+    let mut logs = output.create("logs.jsonl")?;
     let mut record_count = 0u64;
     if highest_id.is_some() {
         loop {
+            check_cancel(should_cancel)?;
             let page = reader.query(&query).map_err(|_| LogError::Export)?;
             for record in page.records() {
                 write_json(&mut logs, &record_json(record))?;
@@ -175,10 +227,12 @@ fn write_bundle(
         }
     }
     logs.flush().map_err(|_| LogError::Export)?;
+    check_cancel(should_cancel)?;
     let mut runs = output.create("runs.json")?;
     write_bytes(&mut runs, b"[")?;
     let mut after: Option<String> = None;
     loop {
+        check_cancel(should_cancel)?;
         let page = reader
             .runs(range, after.as_deref(), PAGE_LIMIT as usize, export_started)
             .map_err(|_| LogError::Export)?;
@@ -195,6 +249,7 @@ fn write_bundle(
                 && matches_range(range, observed)
                 && crash::has_report(log_directory, &run.run_id)
             {
+                check_cancel(should_cancel)?;
                 let mut report = output.create(&format!("crash-{}.txt", run.run_id))?;
                 write_bytes(&mut report, crash::report_text(&run, observed).as_bytes())?;
                 report.flush().map_err(|_| LogError::Export)?;
@@ -204,20 +259,24 @@ fn write_bundle(
     }
     write_bytes(&mut runs, b"]\n")?;
     runs.flush().map_err(|_| LogError::Export)?;
+    check_cancel(should_cancel)?;
     let mut system = output.create("system.json")?;
     write_json(
         &mut system,
         &json!({"format_version": 1, "os": std::env::consts::OS, "arch": std::env::consts::ARCH}),
     )?;
     system.flush().map_err(|_| LogError::Export)?;
-    Ok(record_count)
+    Ok((record_count, truncated))
 }
 
 fn matches_range(range: &ExportRange, observed: i64) -> bool {
-    match range {
-        ExportRange::Since(since) => observed >= time_to_micros(*since),
-        ExportRange::Run(_) => true,
+    if range.run().is_some() {
+        return true;
     }
+    range
+        .from()
+        .is_none_or(|from| observed >= time_to_micros(from))
+        && range.to().is_none_or(|to| observed <= time_to_micros(to))
 }
 
 fn write_bytes(writer: &mut impl Write, bytes: &[u8]) -> Result<(), LogError> {
@@ -281,7 +340,238 @@ fn run_json(run: &RunInfo) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::{Duration, SystemTime};
+
+    use tracing::Level;
+
     use super::*;
+
+    const RUN_ID: &str = "0123456789abcdef-0123456789abcdef";
+
+    fn test_directory(name: &str) -> PathBuf {
+        std::env::temp_dir()
+            .canonicalize()
+            .expect("temporary root")
+            .join(format!(
+                "openflow-diagnostics-{name}-{}-{}",
+                std::process::id(),
+                now_micros()
+            ))
+    }
+
+    fn run_info() -> RunInfo {
+        RunInfo {
+            run_id: RUN_ID.to_owned(),
+            started_at: 1,
+            ended_at: None,
+            heartbeat: Some(1),
+            panic_observed_at: None,
+            version: "1.0.0".to_owned(),
+            os: "macos".to_owned(),
+            arch: "x86_64".to_owned(),
+            gpu_backend: None,
+        }
+    }
+
+    fn record_at(seconds: u64, message: impl Into<String>) -> Arc<LogRecord> {
+        Arc::new(LogRecord {
+            id: None,
+            time: SystemTime::UNIX_EPOCH + Duration::from_secs(seconds),
+            level: Level::INFO,
+            target: "test".to_owned(),
+            message: message.into(),
+            fields: Vec::new(),
+            spans: Vec::new(),
+            run_id: RUN_ID.to_owned(),
+            task_id: None,
+            session_id: None,
+            project_id: None,
+        })
+    }
+
+    fn record(message: impl Into<String>) -> Arc<LogRecord> {
+        record_at(1, message)
+    }
+
+    fn seed(directory: &Path, count: usize) -> Result<Database, LogError> {
+        fs::create_dir(directory).map_err(|_| LogError::Directory)?;
+        let mut database =
+            crate::database::open_writer(&directory.join("logs.db")).map_err(LogError::from)?;
+        database.insert_run(&run_info()).map_err(LogError::from)?;
+        let records = (0..count)
+            .map(|index| record(format!("record-{index}")))
+            .collect::<Vec<_>>();
+        database.write_batch(&records).map_err(LogError::from)?;
+        Ok(database)
+    }
+
+    fn cleanup(report: &DiagnosticsReport, directory: &Path) -> std::io::Result<()> {
+        fs::remove_dir_all(report.directory())?;
+        fs::remove_dir(directory.join("exports"))?;
+        fs::remove_dir_all(directory)
+    }
+
+    #[test]
+    fn export_is_created_under_exports_directory() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = test_directory("under-exports");
+        let database = seed(&directory, 0)?;
+        let report = export(
+            &database,
+            &directory,
+            &ExportRange::new().with_run(RUN_ID),
+            &|| false,
+            RUN_ID,
+        )?;
+        assert_eq!(
+            report.directory().parent(),
+            Some(directory.join("exports").as_path())
+        );
+        #[cfg(unix)]
+        assert_eq!(
+            fs::metadata(report.directory())?.permissions().mode() & 0o777,
+            0o700
+        );
+        cleanup(&report, &directory)?;
+        Ok(())
+    }
+
+    #[test]
+    fn empty_range_is_rejected() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = test_directory("empty-range");
+        fs::create_dir(&directory)?;
+        let database =
+            crate::database::open_writer(&directory.join("logs.db")).map_err(LogError::from)?;
+        assert!(matches!(
+            export(
+                &database,
+                &directory,
+                &ExportRange::new(),
+                &|| false,
+                RUN_ID
+            ),
+            Err(LogError::Export)
+        ));
+        assert!(!directory.join("exports").exists());
+        fs::remove_dir_all(directory)?;
+        Ok(())
+    }
+
+    #[test]
+    fn max_records_keeps_newest_and_marks_truncated() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = test_directory("max-records");
+        let database = seed(&directory, 10)?;
+        let report = export(
+            &database,
+            &directory,
+            &ExportRange::new().with_run(RUN_ID).with_max_records(3),
+            &|| false,
+            RUN_ID,
+        )?;
+        assert_eq!(report.record_count(), 3);
+        assert!(report.truncated());
+        let logs = fs::read_to_string(report.directory().join("logs.jsonl"))?;
+        let messages = logs
+            .lines()
+            .map(|line| {
+                serde_json::from_str::<Value>(line).expect("record json")["message"]
+                    .as_str()
+                    .expect("message")
+                    .to_owned()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(messages, ["record-7", "record-8", "record-9"]);
+        cleanup(&report, &directory)?;
+        Ok(())
+    }
+
+    #[test]
+    fn cancel_between_batches_cleans_up() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = test_directory("cancel");
+        let database = seed(&directory, 300)?;
+        let calls = AtomicUsize::new(0);
+        let result = export(
+            &database,
+            &directory,
+            &ExportRange::new().with_run(RUN_ID),
+            &|| calls.fetch_add(1, Ordering::SeqCst) >= 2,
+            RUN_ID,
+        );
+        assert!(matches!(result, Err(LogError::ExportCancelled)));
+        let exports = directory.join("exports");
+        assert_eq!(fs::read_dir(&exports)?.count(), 0);
+        fs::remove_dir(exports)?;
+        fs::remove_dir_all(directory)?;
+        Ok(())
+    }
+
+    #[test]
+    fn from_to_and_run_intersect() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = test_directory("intersection");
+        fs::create_dir(&directory)?;
+        let mut database =
+            crate::database::open_writer(&directory.join("logs.db")).map_err(LogError::from)?;
+        database.insert_run(&run_info()).map_err(LogError::from)?;
+        database
+            .write_batch(&[
+                record_at(1, "one"),
+                record_at(2, "two"),
+                record_at(3, "three"),
+                record_at(4, "four"),
+            ])
+            .map_err(LogError::from)?;
+        let from = SystemTime::UNIX_EPOCH + Duration::from_secs(2);
+        let to = SystemTime::UNIX_EPOCH + Duration::from_secs(4);
+        let report = export(
+            &database,
+            &directory,
+            &ExportRange::new()
+                .with_from(from)
+                .with_to(to)
+                .with_run(RUN_ID),
+            &|| false,
+            RUN_ID,
+        )?;
+        assert_eq!(report.record_count(), 3);
+        let logs = fs::read_to_string(report.directory().join("logs.jsonl"))?;
+        let messages = logs
+            .lines()
+            .map(|line| {
+                serde_json::from_str::<Value>(line).expect("record json")["message"]
+                    .as_str()
+                    .expect("message")
+                    .to_owned()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(messages, ["two", "three", "four"]);
+        cleanup(&report, &directory)?;
+        Ok(())
+    }
+
+    #[test]
+    fn existing_directory_is_not_overwritten() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = test_directory("existing");
+        let database = seed(&directory, 0)?;
+        let existing = directory
+            .join("exports")
+            .join(format!("openflow-diagnostics-{RUN_ID}"));
+        fs::create_dir_all(&existing)?;
+        fs::write(existing.join("foreign"), b"foreign")?;
+        assert!(matches!(
+            export(
+                &database,
+                &directory,
+                &ExportRange::new().with_run(RUN_ID),
+                &|| false,
+                RUN_ID
+            ),
+            Err(LogError::Export)
+        ));
+        assert_eq!(fs::read(existing.join("foreign"))?, b"foreign");
+        fs::remove_dir_all(directory)?;
+        Ok(())
+    }
 
     #[test]
     fn collision_and_cleanup_preserve_foreign_files() -> Result<(), Box<dyn std::error::Error>> {
@@ -303,6 +593,7 @@ mod tests {
         assert_eq!(fs::read(&foreign)?, b"foreign");
         fs::remove_file(foreign)?;
         fs::remove_dir(&first.directory)?;
+        fs::remove_dir(directory.join("exports"))?;
         fs::remove_dir(directory)?;
         Ok(())
     }
@@ -329,6 +620,7 @@ mod tests {
         fs::remove_file(original)?;
         fs::remove_file(moved)?;
         fs::remove_dir(export.directory)?;
+        fs::remove_dir(directory.join("exports"))?;
         fs::remove_dir(directory)?;
         Ok(())
     }

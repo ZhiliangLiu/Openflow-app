@@ -102,7 +102,7 @@ fn deleting_node_restores_edges_without_ids() {
     assert!(session.document().edges().is_empty());
     assert!(session.can_undo());
 
-    session.undo().unwrap();
+    session.undo().unwrap().unwrap();
     assert_eq!(session.document().nodes().len(), 3);
     assert_eq!(session.document().edges().len(), 2);
     let restored: Vec<Value> = session
@@ -340,7 +340,7 @@ fn group_drop_is_one_edit() {
         "114px"
     );
 
-    session.undo().unwrap();
+    session.undo().unwrap().unwrap();
     let a = session.document().node(&id("a")).unwrap();
     assert_eq!(a.parent(), None);
     assert_eq!(a.position().unwrap().x(), 300.0);
@@ -361,7 +361,7 @@ fn group_drop_is_one_edit() {
     );
     assert!(!session.can_undo());
 
-    session.redo().unwrap();
+    session.redo().unwrap().unwrap();
     assert_eq!(
         session.document().node(&id("a")).unwrap().parent(),
         Some("group")

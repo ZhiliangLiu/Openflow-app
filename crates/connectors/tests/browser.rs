@@ -1,3 +1,4 @@
+use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -5,7 +6,7 @@ use connectors::browser::{
     BrowserAction, BrowserClient, BrowserEvent, BrowserInput, BrowserInputTarget, BrowserOptions,
     BrowserOutput, BrowserRequest, BrowserState, BrowserStatus,
 };
-use connectors::contracts::RequestContext;
+use connectors::contracts::{ConnectorErrorCode, RequestContext};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use types::CancellationToken;
@@ -88,6 +89,66 @@ fn test_options(profile: &std::path::Path) -> BrowserOptions {
         .expect("profile root")
 }
 
+struct TlsServer {
+    child: Child,
+}
+
+impl Drop for TlsServer {
+    fn drop(&mut self) {
+        self.child.kill().ok();
+        self.child.wait().ok();
+    }
+}
+
+async fn start_tls_server(directory: &std::path::Path) -> (String, TlsServer) {
+    let certificate = directory.join("certificate.pem");
+    let key = directory.join("key.pem");
+    let generated = Command::new("openssl")
+        .args([
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=localhost",
+            "-keyout",
+        ])
+        .arg(&key)
+        .arg("-out")
+        .arg(&certificate)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("openssl certificate");
+    assert!(generated.success(), "openssl certificate generation failed");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("tls port");
+    let port = listener.local_addr().expect("tls address").port();
+    drop(listener);
+    let child = Command::new("openssl")
+        .args(["s_server", "-accept", &format!("127.0.0.1:{port}"), "-cert"])
+        .arg(&certificate)
+        .arg("-key")
+        .arg(&key)
+        .args(["-www", "-quiet"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("openssl server");
+    let server = TlsServer { child };
+    let address = format!("127.0.0.1:{port}");
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(5))
+        .expect("tls deadline");
+    while tokio::net::TcpStream::connect(&address).await.is_err() {
+        assert!(Instant::now() < deadline, "openssl server did not start");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    (format!("https://{address}/"), server)
+}
+
 async fn open(client: &BrowserClient, owner: &TaskId, url: String) -> BrowserState {
     client
         .execute(
@@ -164,6 +225,27 @@ async fn tab_total(client: &BrowserClient, owner: &TaskId, session: &BrowserStat
         BrowserOutput::Tabs { page, .. } => page.total(),
         _ => panic!("tabs output"),
     }
+}
+
+#[tokio::test]
+#[ignore = "requires a local Chromium installation and openssl"]
+async fn tls_errors_fail_navigation() {
+    let profile = tempfile::tempdir().expect("profile");
+    let certificates = tempfile::tempdir().expect("certificates");
+    let (url, _server) = start_tls_server(certificates.path()).await;
+    let client = BrowserClient::new(test_options(profile.path())).expect("client");
+    let owner = TaskId::new();
+    let error = client
+        .execute(
+            &owner,
+            BrowserRequest::new(BrowserAction::Open { url: Some(url) }),
+            request_context(),
+        )
+        .await
+        .expect_err("certificate navigation");
+    assert_eq!(error.kind(), ConnectorErrorCode::BrowserNavigationFailed);
+    assert!(error.external_message().is_none());
+    client.shutdown().await.expect("shutdown");
 }
 
 #[tokio::test]

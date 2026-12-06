@@ -61,6 +61,12 @@ pub enum WorkspaceError {
     },
     #[error("the operation was cancelled")]
     Cancelled,
+    #[error("the requested name is ambiguous")]
+    AmbiguousAlias,
+    #[error("the name is invalid")]
+    InvalidName,
+    #[error("the cursor is stale")]
+    StaleCursor,
 }
 
 impl WorkspaceError {
@@ -91,6 +97,9 @@ impl WorkspaceError {
             Self::PermissionDenied => ErrorCode::from_static("workspace.permission_denied"),
             Self::Io { .. } => ErrorCode::from_static("workspace.io"),
             Self::Cancelled => ErrorCode::from_static("workspace.cancelled"),
+            Self::AmbiguousAlias => ErrorCode::from_static("workspace.ambiguous_alias"),
+            Self::InvalidName => ErrorCode::from_static("workspace.invalid_name"),
+            Self::StaleCursor => ErrorCode::from_static("workspace.stale_cursor"),
         }
     }
 
@@ -152,6 +161,9 @@ mod tests {
             WorkspaceError::FileTooLarge,
             WorkspaceError::PermissionDenied,
             WorkspaceError::Cancelled,
+            WorkspaceError::AmbiguousAlias,
+            WorkspaceError::InvalidName,
+            WorkspaceError::StaleCursor,
         ];
         for error in errors {
             let code = error.code();

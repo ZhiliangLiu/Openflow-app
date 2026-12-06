@@ -314,8 +314,10 @@ impl TemplateAdapter {
             })?;
             if encoded.len() as u64 > 64 * 1024 * 1024 {
                 return Err(ProviderError::RequestTooLarge {
-                    size: encoded.len() as u64,
+                    budget: RequestBudget::Request,
                     limit: 64 * 1024 * 1024,
+                    size: Some(encoded.len() as u64),
+                    image_index: None,
                 });
             }
             builder = builder.json(&body);
@@ -483,9 +485,12 @@ impl TemplateAdapter {
                 "template generation is not resumable",
             ));
         };
-        validate_remote_id(&data.remote_id)?;
+        let Some(remote_id) = data.remote_id.as_deref() else {
+            return Err(ProviderError::bad_response("template remote id is invalid"));
+        };
+        validate_remote_id(remote_id)?;
         let input = serde_json::json!({
-            "remoteId": data.remote_id,
+            "remoteId": remote_id,
             "kind": kind,
             "task": data.extra,
         });
@@ -1210,7 +1215,11 @@ fn template_request_value(request: &MediaRequest) -> Result<Value, ProviderError
                 Value::String(request.selection.model.clone()),
             );
             map.insert("prompt".to_owned(), Value::String(request.prompt.clone()));
-            insert_option(&mut map, "mode", request.mode.clone().map(Value::String));
+            insert_option(
+                &mut map,
+                "mode",
+                request.mode.as_ref().map(video_mode_value),
+            );
             map.insert("images".to_owned(), media_inputs(&request.images)?);
             map.insert("videos".to_owned(), media_inputs(&request.videos)?);
             map.insert("audios".to_owned(), media_inputs(&request.audios)?);
@@ -1285,6 +1294,24 @@ fn template_request_value(request: &MediaRequest) -> Result<Value, ProviderError
         }
     }
     Ok(Value::Object(map))
+}
+
+fn video_mode_value(mode: &VideoMode) -> Value {
+    match mode {
+        VideoMode::Named(name) => Value::String(name.clone()),
+        VideoMode::References(references) => Value::Array(
+            references
+                .iter()
+                .map(|reference| {
+                    Value::String(format!(
+                        "{}Reference:{}",
+                        reference.media_type.as_str(),
+                        reference.count
+                    ))
+                })
+                .collect(),
+        ),
+    }
 }
 
 fn media_inputs(inputs: &[MediaInput]) -> Result<Value, ProviderError> {
@@ -1517,8 +1544,10 @@ async fn read_limited_body(
         };
         if bytes.len() as u64 + chunk.len() as u64 > limit {
             return Err(ProviderError::RequestTooLarge {
-                size: bytes.len() as u64 + chunk.len() as u64,
+                budget: RequestBudget::Upstream,
                 limit,
+                size: Some(bytes.len() as u64 + chunk.len() as u64),
+                image_index: None,
             });
         }
         bytes.extend_from_slice(&chunk);
@@ -1534,8 +1563,10 @@ fn map_status(status: u16, retry_after: Option<u64>, body: &str, secret: &str) -
         404 => ProviderError::Server { status },
         409 => ProviderError::Server { status },
         413 => ProviderError::RequestTooLarge {
-            size: 0,
+            budget: RequestBudget::Upstream,
             limit: 32 * 1024 * 1024,
+            size: None,
+            image_index: None,
         },
         429 => ProviderError::RateLimited {
             retry_after_seconds: retry_after,

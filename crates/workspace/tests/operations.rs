@@ -1,4 +1,6 @@
 use std::os::unix::fs::symlink;
+use std::time::Duration;
+use std::time::SystemTime;
 
 use types::CancellationToken;
 use workspace::Workspace;
@@ -14,6 +16,131 @@ async fn temporary_workspace() -> (tempfile::TempDir, Workspace) {
 
 fn path(text: &str) -> WorkspacePath {
     WorkspacePath::parse(text).expect("path")
+}
+
+const TEMP_FILE: &str = ".openflow-01234567-89ab-cdef-0123-456789abcdef.tmp";
+const TEMP_STAGE: &str = ".openflow-01234567-89ab-cdef-0123-456789abcdef.stage";
+const OLD_TEMP: &str = ".write-01234567-89ab-cdef-0123-456789abcdef.tmp";
+
+fn set_old(path: &std::path::Path) {
+    let file = std::fs::File::open(path).expect("open for times");
+    file.set_times(
+        std::fs::FileTimes::new().set_modified(SystemTime::now() - Duration::from_secs(86_400 * 2)),
+    )
+    .expect("set times");
+}
+
+#[tokio::test]
+async fn list_hides_temporary_names() {
+    let (directory, workspace) = temporary_workspace().await;
+    std::fs::write(directory.path().join(TEMP_FILE), b"temp").expect("temp");
+    std::fs::create_dir(directory.path().join(TEMP_STAGE)).expect("stage");
+    std::fs::write(directory.path().join(OLD_TEMP), b"old").expect("old");
+    std::fs::write(directory.path().join(".openflow-not-a-uuid.tmp"), b"bad").expect("bad");
+    std::fs::write(directory.path().join("visible"), b"visible").expect("visible");
+
+    let entries = workspace.list(&path("")).await.expect("list");
+    let names = entries
+        .iter()
+        .map(|entry| entry.path().as_str().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(names, [".openflow-not-a-uuid.tmp", "visible"]);
+}
+
+#[tokio::test]
+async fn copy_skips_temporary_names() {
+    let (directory, workspace) = temporary_workspace().await;
+    std::fs::create_dir(directory.path().join("source")).expect("source");
+    std::fs::write(directory.path().join("source/visible"), b"visible").expect("visible");
+    std::fs::write(directory.path().join("source").join(TEMP_FILE), b"temp").expect("temp");
+    std::fs::create_dir(directory.path().join("source").join(TEMP_STAGE)).expect("stage");
+    std::fs::write(
+        directory.path().join("source/.openflow-not-a-uuid.tmp"),
+        b"bad",
+    )
+    .expect("bad");
+
+    workspace
+        .copy(&path("source"), &path("target"))
+        .await
+        .expect("copy");
+    assert!(directory.path().join("target/visible").is_file());
+    assert!(
+        directory
+            .path()
+            .join("target/.openflow-not-a-uuid.tmp")
+            .is_file()
+    );
+    assert!(!directory.path().join("target").join(TEMP_FILE).exists());
+    assert!(!directory.path().join("target").join(TEMP_STAGE).exists());
+}
+
+#[tokio::test]
+async fn stale_temporaries_older_than_threshold_are_removed() {
+    let (directory, workspace) = temporary_workspace().await;
+    let temp = directory.path().join(TEMP_FILE);
+    std::fs::write(&temp, b"temp").expect("temp");
+    set_old(&temp);
+    let stage = directory.path().join(TEMP_STAGE);
+    std::fs::create_dir(&stage).expect("stage");
+    let outside = tempfile::tempdir().expect("outside");
+    symlink(outside.path(), stage.join("link")).expect("link");
+    set_old(&stage);
+
+    let removed = workspace
+        .remove_stale_temporaries(Duration::from_secs(86_400), &CancellationToken::new())
+        .await
+        .expect("cleanup");
+    assert_eq!(removed, 2);
+    assert!(!temp.exists());
+    assert!(!stage.exists());
+    assert!(outside.path().is_dir());
+}
+
+#[tokio::test]
+async fn stale_cleanup_does_not_follow_symlinks_inside_stage_directory() {
+    let (directory, workspace) = temporary_workspace().await;
+    let stage = directory.path().join(TEMP_STAGE);
+    std::fs::create_dir(&stage).expect("stage");
+    let outside = tempfile::tempdir().expect("outside");
+    std::fs::write(outside.path().join("keep"), b"keep").expect("keep");
+    symlink(outside.path(), stage.join("link")).expect("link");
+    set_old(&stage);
+    let removed = workspace
+        .remove_stale_temporaries(Duration::ZERO, &CancellationToken::new())
+        .await
+        .expect("cleanup");
+    assert_eq!(removed, 1);
+    assert_eq!(
+        std::fs::read(outside.path().join("keep")).expect("outside content"),
+        b"keep"
+    );
+}
+
+#[tokio::test]
+async fn stale_temporaries_newer_than_threshold_are_kept() {
+    let (directory, workspace) = temporary_workspace().await;
+    let temp = directory.path().join(TEMP_FILE);
+    std::fs::write(&temp, b"temp").expect("temp");
+    let removed = workspace
+        .remove_stale_temporaries(Duration::from_secs(86_400), &CancellationToken::new())
+        .await
+        .expect("cleanup");
+    assert_eq!(removed, 0);
+    assert!(temp.exists());
+}
+
+#[tokio::test]
+async fn names_with_openflow_prefix_but_bad_uuid_are_kept() {
+    let (directory, workspace) = temporary_workspace().await;
+    let path = directory.path().join(".openflow-not-a-uuid.tmp");
+    std::fs::write(&path, b"keep").expect("bad");
+    let removed = workspace
+        .remove_stale_temporaries(Duration::ZERO, &CancellationToken::new())
+        .await
+        .expect("cleanup");
+    assert_eq!(removed, 0);
+    assert!(path.exists());
 }
 
 #[tokio::test]

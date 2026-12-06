@@ -1,5 +1,6 @@
 use std::io::Cursor;
 use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
 
 use types::CancellationToken;
 use workspace::ArchiveLimits;
@@ -59,6 +60,33 @@ async fn legacy_archive_is_published_as_a_complete_tree() {
     assert_eq!(
         std::fs::read(directory.path().join("parent/project/assets/pixel.bin")).expect("asset"),
         [0, 1, 2, 3]
+    );
+}
+
+#[tokio::test]
+async fn unpacked_files_are_owner_only() {
+    let (directory, workspace) = temporary_workspace().await;
+    let target = path("project");
+    let staged = workspace
+        .stage_project_archive(
+            include_bytes!("fixtures/legacy-project.zip"),
+            &target,
+            ArchiveLimits::default(),
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("stage");
+    staged
+        .publish(&CancellationToken::new())
+        .await
+        .expect("publish");
+    assert_eq!(
+        std::fs::metadata(directory.path().join("project/canvas.json"))
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
     );
 }
 

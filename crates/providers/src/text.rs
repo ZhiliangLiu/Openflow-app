@@ -47,8 +47,10 @@ pub(crate) async fn stream(
         .unwrap_or(DEFAULT_MAX_REQUEST_BYTES);
     if bytes.len() as u64 > max_request_bytes {
         return Err(ProviderError::RequestTooLarge {
-            size: bytes.len() as u64,
+            budget: RequestBudget::Request,
             limit: max_request_bytes,
+            size: Some(bytes.len() as u64),
+            image_index: None,
         });
     }
     let max_image_bytes = client
@@ -58,8 +60,10 @@ pub(crate) async fn stream(
     let image_bytes = request_image_bytes(&request);
     if image_bytes > max_image_bytes {
         return Err(ProviderError::RequestTooLarge {
-            size: image_bytes,
+            budget: RequestBudget::Images,
             limit: max_image_bytes,
+            size: Some(image_bytes),
+            image_index: None,
         });
     }
     logging::debug!(
@@ -251,7 +255,10 @@ fn validate_request(
                         ));
                     }
                 }
-                MessageBlock::Text(_) | MessageBlock::Thinking { .. } => {}
+                MessageBlock::Text(_)
+                | MessageBlock::Thinking { .. }
+                | MessageBlock::Video { .. }
+                | MessageBlock::Document { .. } => {}
             }
         }
     }
@@ -378,7 +385,10 @@ fn chat_messages(
                                 })?,
                             }
                         })),
-                        MessageBlock::Image { .. } | MessageBlock::ToolResult { .. } => {}
+                        MessageBlock::Image { .. }
+                        | MessageBlock::ToolResult { .. }
+                        | MessageBlock::Video { .. }
+                        | MessageBlock::Document { .. } => {}
                     }
                 }
                 let content = if text.is_empty() {
@@ -436,7 +446,9 @@ fn chat_content(blocks: &[MessageBlock], config: &ProviderConfig) -> Result<Valu
             })),
             MessageBlock::Thinking { .. }
             | MessageBlock::ToolCall { .. }
-            | MessageBlock::ToolResult { .. } => {}
+            | MessageBlock::ToolResult { .. }
+            | MessageBlock::Video { .. }
+            | MessageBlock::Document { .. } => {}
         }
     }
     if parts.len() == 1
@@ -649,7 +661,9 @@ fn responses_input(
                                 })?,
                             }));
                         }
-                        MessageBlock::ToolResult { .. } => {}
+                        MessageBlock::ToolResult { .. }
+                        | MessageBlock::Video { .. }
+                        | MessageBlock::Document { .. } => {}
                     }
                 }
                 if !content.is_empty() {
@@ -711,7 +725,9 @@ fn responses_content(
             MessageBlock::Image { input } => content.push(responses_image(input, config)?),
             MessageBlock::Thinking { .. }
             | MessageBlock::ToolCall { .. }
-            | MessageBlock::ToolResult { .. } => {}
+            | MessageBlock::ToolResult { .. }
+            | MessageBlock::Video { .. }
+            | MessageBlock::Document { .. } => {}
         }
     }
     Ok(Value::Array(content))
@@ -889,7 +905,9 @@ fn anthropic_content(
                     }));
                 }
             }
-            MessageBlock::ToolResult { .. } => {}
+            MessageBlock::ToolResult { .. }
+            | MessageBlock::Video { .. }
+            | MessageBlock::Document { .. } => {}
         }
     }
     Ok(content)
@@ -963,7 +981,9 @@ fn request_image_bytes(request: &TextRequest) -> u64 {
                 }
                 MessageBlock::Text(_)
                 | MessageBlock::Thinking { .. }
-                | MessageBlock::ToolCall { .. } => {}
+                | MessageBlock::ToolCall { .. }
+                | MessageBlock::Video { .. }
+                | MessageBlock::Document { .. } => {}
             }
         }
     }
@@ -1630,7 +1650,12 @@ fn status_error(
     match status {
         401 | 403 => ProviderError::Unauthorized { status },
         402 => ProviderError::InsufficientBalance { status },
-        413 => ProviderError::RequestTooLarge { size: 0, limit },
+        413 => ProviderError::RequestTooLarge {
+            budget: RequestBudget::Upstream,
+            limit,
+            size: None,
+            image_index: None,
+        },
         429 => ProviderError::RateLimited {
             retry_after_seconds: retry_after,
         },
@@ -1664,8 +1689,10 @@ async fn read_limited(
         && length > limit
     {
         return Err(ProviderError::RequestTooLarge {
-            size: length,
+            budget: RequestBudget::Upstream,
             limit,
+            size: Some(length),
+            image_index: None,
         });
     }
     let mut response = response;
@@ -1682,8 +1709,10 @@ async fn read_limited(
         };
         if bytes.len() as u64 + chunk.len() as u64 > limit {
             return Err(ProviderError::RequestTooLarge {
-                size: bytes.len() as u64 + chunk.len() as u64,
+                budget: RequestBudget::Upstream,
                 limit,
+                size: Some(bytes.len() as u64 + chunk.len() as u64),
+                image_index: None,
             });
         }
         bytes.extend_from_slice(&chunk);

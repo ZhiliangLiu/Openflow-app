@@ -29,6 +29,31 @@ fn point(x: f64, y: f64) -> Point {
 }
 
 #[test]
+fn empty_stacks_return_ok_none() {
+    let mut session = CanvasSession::open(CanvasDocument::new());
+    assert!(session.undo().unwrap().is_none());
+    assert!(session.redo().unwrap().is_none());
+}
+
+#[test]
+fn content_revision_is_public_and_ignores_viewport() {
+    let mut session = CanvasSession::open(document(json!([node("a", 0.0, 0.0)])));
+    assert_eq!(session.content_revision(), 0);
+    session
+        .apply(CanvasCommand::SetViewport {
+            viewport: Viewport::new(1.0, 2.0, 3.0).unwrap(),
+        })
+        .unwrap();
+    assert_eq!(session.content_revision(), 0);
+    session
+        .apply(CanvasCommand::MoveNodes {
+            moves: vec![(id("a"), point(10.0, 10.0))],
+        })
+        .unwrap();
+    assert_eq!(session.content_revision(), 1);
+}
+
+#[test]
 fn drag_undo_and_viewport_are_independent() {
     let document = document(json!([node("a", 0.0, 0.0), node("b", 20.0, 0.0)]));
     let mut session = CanvasSession::open(document);
@@ -56,7 +81,7 @@ fn drag_undo_and_viewport_are_independent() {
     assert!(session.edit_revision() > after_move);
     assert!(session.can_undo());
 
-    let change = session.undo().unwrap();
+    let change = session.undo().unwrap().unwrap();
     assert_eq!(change.changed(), &[id("a")]);
     assert_eq!(
         session
@@ -71,7 +96,7 @@ fn drag_undo_and_viewport_are_independent() {
     assert_eq!(session.document().viewport().x(), 5.0);
     assert!(session.can_redo());
 
-    let change = session.redo().unwrap();
+    let change = session.redo().unwrap().unwrap();
     assert_eq!(change.changed(), &[id("a")]);
     assert_eq!(
         session
@@ -171,9 +196,9 @@ fn undo_history_keeps_one_hundred_edits() {
             .unwrap();
     }
     for _ in 0..100 {
-        assert!(session.undo().is_some());
+        assert!(session.undo().unwrap().is_some());
     }
-    assert!(session.undo().is_none());
+    assert!(session.undo().unwrap().is_none());
     assert_eq!(
         session
             .document()
@@ -258,7 +283,7 @@ fn rename_writes_only_data_label() {
             data: json!({"label": "new", "keep": 2}),
         })
         .unwrap();
-    session.undo().unwrap();
+    session.undo().unwrap().unwrap();
     let data = session
         .document()
         .node(&id("a"))
@@ -279,7 +304,7 @@ fn rename_writes_only_data_label() {
         session.document().node(&id("empty")).unwrap().label(),
         Some("filled")
     );
-    session.undo().unwrap();
+    session.undo().unwrap().unwrap();
     assert!(
         session
             .document()
@@ -344,7 +369,7 @@ fn data_update_keeps_redo_available() {
             moves: vec![(id("a"), point(10.0, 0.0))],
         })
         .unwrap();
-    session.undo().unwrap();
+    session.undo().unwrap().unwrap();
     assert!(session.can_redo());
     let change = session
         .apply(CanvasCommand::UpdateNodeData {
@@ -354,7 +379,7 @@ fn data_update_keeps_redo_available() {
         .unwrap();
     assert_eq!(change.changed(), &[id("a")]);
     assert!(session.can_redo());
-    session.redo().unwrap();
+    session.redo().unwrap().unwrap();
     assert_eq!(
         session.document().node(&id("a")).unwrap().data(),
         Some(&json!({"label": "a", "keep": 1}))
@@ -395,7 +420,7 @@ fn failed_batch_keeps_document_and_history() {
         })
         .unwrap();
     assert!(session.can_undo());
-    session.undo().unwrap();
+    session.undo().unwrap().unwrap();
     assert!(!session.can_undo());
 }
 
@@ -416,7 +441,7 @@ fn batch_viewport_is_not_undone() {
         })
         .unwrap();
     assert_eq!(session.document().viewport().x(), 7.0);
-    session.undo().unwrap();
+    session.undo().unwrap().unwrap();
     assert_eq!(
         session
             .document()
@@ -441,7 +466,7 @@ fn content_and_viewport_keep_redo_available() {
             moves: vec![(id("a"), point(10.0, 0.0))],
         })
         .unwrap();
-    session.undo().unwrap();
+    session.undo().unwrap().unwrap();
     assert!(session.can_redo());
     session
         .apply(CanvasCommand::UpdateNodeData {
@@ -456,7 +481,7 @@ fn content_and_viewport_keep_redo_available() {
         })
         .unwrap();
     assert!(session.can_redo());
-    session.redo().unwrap();
+    session.redo().unwrap().unwrap();
     assert_eq!(
         session
             .document()
@@ -620,7 +645,7 @@ fn nested_batch_is_one_edit() {
         })
         .unwrap();
     assert_eq!(session.edit_revision(), 1);
-    session.undo().unwrap();
+    session.undo().unwrap().unwrap();
     assert_eq!(
         session
             .document()
@@ -652,7 +677,7 @@ fn undo_preserves_later_node_data() {
             data: json!({"label": "a", "later": true}),
         })
         .unwrap();
-    session.undo().unwrap();
+    session.undo().unwrap().unwrap();
     assert_eq!(
         session
             .document()
@@ -676,16 +701,16 @@ fn redo_reuses_current_node_data() {
     session
         .apply(CanvasCommand::DeleteNodes { ids: vec![id("a")] })
         .unwrap();
-    session.undo().unwrap();
+    session.undo().unwrap().unwrap();
     session
         .apply(CanvasCommand::UpdateNodeData {
             id: id("a"),
             data: json!({"label": "a", "keep": 7}),
         })
         .unwrap();
-    session.redo().unwrap();
+    session.redo().unwrap().unwrap();
     assert!(session.document().node(&id("a")).is_none());
-    session.undo().unwrap();
+    session.undo().unwrap().unwrap();
     assert_eq!(
         session.document().node(&id("a")).unwrap().data(),
         Some(&json!({"label": "a", "keep": 7}))
@@ -708,14 +733,14 @@ fn batch_data_before_delete_is_restored() {
         })
         .unwrap();
     assert!(session.document().node(&id("a")).is_none());
-    session.undo().unwrap();
+    session.undo().unwrap().unwrap();
     assert_eq!(
         session.document().node(&id("a")).unwrap().data(),
         Some(&json!({"label": "a", "keep": 7}))
     );
-    session.redo().unwrap();
+    session.redo().unwrap().unwrap();
     assert!(session.document().node(&id("a")).is_none());
-    session.undo().unwrap();
+    session.undo().unwrap().unwrap();
     assert_eq!(
         session.document().node(&id("a")).unwrap().data(),
         Some(&json!({"label": "a", "keep": 7}))
@@ -730,7 +755,7 @@ fn retained_nodes_include_removed_history() {
         .apply(CanvasCommand::DeleteNodes { ids: vec![id("a")] })
         .unwrap();
     assert!(session.retained_nodes().any(|node| node.id() == &id("a")));
-    session.undo().unwrap();
+    session.undo().unwrap().unwrap();
     assert!(session.retained_nodes().any(|node| node.id() == &id("a")));
 }
 
@@ -744,12 +769,12 @@ fn update_data_keeps_non_string_label_value() {
             data: json!({"label": 7, "keep": 1}),
         })
         .unwrap();
-    session.undo().unwrap();
+    session.undo().unwrap().unwrap();
     assert_eq!(
         session.document().node(&id("a")).unwrap().label(),
         Some("a")
     );
-    session.redo().unwrap();
+    session.redo().unwrap().unwrap();
     assert_eq!(
         session.document().node(&id("a")).unwrap().data(),
         Some(&json!({"label": 7, "keep": 1}))
@@ -770,12 +795,12 @@ fn redo_keeps_the_latest_non_string_label() {
         })
         .unwrap();
     for label in [8, 9] {
-        session.undo().unwrap();
+        session.undo().unwrap().unwrap();
         assert_eq!(
             session.document().node(&id("a")).unwrap().label(),
             Some("a")
         );
-        session.redo().unwrap();
+        session.redo().unwrap().unwrap();
         assert_eq!(
             session.document().node(&id("a")).unwrap().data(),
             Some(&json!({"label": label}))
@@ -813,7 +838,7 @@ fn undo_skips_canceled_renames_in_a_structural_batch() {
         })
         .unwrap();
 
-    session.undo().unwrap();
+    session.undo().unwrap().unwrap();
     let restored = session.document().node(&id("a")).unwrap();
     assert_eq!(restored.position(), Some(point(0.0, 0.0)));
     assert_eq!(restored.data(), Some(&json!({"label": 8})));
@@ -830,7 +855,7 @@ fn update_data_label_change_enters_history() {
         })
         .unwrap();
     assert!(session.can_undo());
-    session.undo().unwrap();
+    session.undo().unwrap().unwrap();
     assert_eq!(
         session.document().node(&id("a")).unwrap().label(),
         Some("a")
@@ -850,7 +875,7 @@ fn canceled_membership_changes_keep_redo_available() {
             moves: vec![(id("a"), point(10.0, 0.0))],
         })
         .unwrap();
-    session.undo().unwrap();
+    session.undo().unwrap().unwrap();
 
     let change = session
         .apply(CanvasCommand::Batch {
@@ -906,12 +931,12 @@ fn batch_update_before_replacing_node_keeps_both_versions() {
         session.document().node(&id("a")).unwrap().data(),
         Some(&json!({"label": "a", "body": "new"}))
     );
-    assert_eq!(session.undo().unwrap().changed(), &[id("a")]);
+    assert_eq!(session.undo().unwrap().unwrap().changed(), &[id("a")]);
     assert_eq!(
         session.document().node(&id("a")).unwrap().data(),
         Some(&json!({"label": "a", "body": "old"}))
     );
-    assert_eq!(session.redo().unwrap().changed(), &[id("a")]);
+    assert_eq!(session.redo().unwrap().unwrap().changed(), &[id("a")]);
     assert_eq!(
         session.document().node(&id("a")).unwrap().data(),
         Some(&json!({"label": "a", "body": "new"}))
@@ -948,12 +973,12 @@ fn batch_update_after_replacing_node_keeps_original_snapshot() {
         session.document().node(&id("a")).unwrap().data(),
         Some(&json!({"label": "edited", "body": "new"}))
     );
-    assert_eq!(session.undo().unwrap().changed(), &[id("a")]);
+    assert_eq!(session.undo().unwrap().unwrap().changed(), &[id("a")]);
     assert_eq!(
         session.document().node(&id("a")).unwrap().data(),
         Some(&json!({"label": "a"}))
     );
-    assert_eq!(session.redo().unwrap().changed(), &[id("a")]);
+    assert_eq!(session.redo().unwrap().unwrap().changed(), &[id("a")]);
     assert_eq!(
         session.document().node(&id("a")).unwrap().data(),
         Some(&json!({"label": "edited", "body": "new"}))
@@ -985,12 +1010,12 @@ fn replacing_a_node_with_equal_fields_keeps_a_separate_history_entry() {
         })
         .unwrap();
 
-    session.undo().unwrap();
+    session.undo().unwrap().unwrap();
     assert_eq!(
         session.document().node(&id("a")).unwrap().data(),
         Some(&json!({"label": "a"}))
     );
-    session.redo().unwrap();
+    session.redo().unwrap().unwrap();
     assert_eq!(
         session.document().node(&id("a")).unwrap().data(),
         Some(&json!({"label": "a", "body": "new"}))
@@ -1030,7 +1055,7 @@ fn undo_resize_restores_missing_and_empty_style() {
             sizes: vec![(id("a"), size), (id("b"), size)],
         })
         .unwrap();
-    session.undo().unwrap();
+    session.undo().unwrap().unwrap();
 
     assert!(
         !session

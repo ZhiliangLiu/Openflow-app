@@ -11,6 +11,28 @@ async fn temporary_workspace() -> (tempfile::TempDir, Workspace) {
 }
 
 #[tokio::test]
+async fn temporary_names_do_not_emit_events() {
+    let (directory, workspace) = temporary_workspace().await;
+    let mut watcher = workspace.watch().await.expect("watcher");
+    std::fs::write(
+        directory
+            .path()
+            .join(".openflow-01234567-89ab-cdef-0123-456789abcdef.tmp"),
+        b"temp",
+    )
+    .expect("temp");
+    std::fs::write(directory.path().join("visible"), b"visible").expect("visible");
+    let change = tokio::time::timeout(Duration::from_secs(5), watcher.next())
+        .await
+        .expect("event")
+        .expect("change");
+    match change {
+        WorkspaceChange::PathChanged(path) => assert_eq!(path.as_str(), "visible"),
+        other => panic!("unexpected change: {other:?}"),
+    }
+}
+
+#[tokio::test]
 async fn outside_write_and_rename_are_hints() {
     let (directory, workspace) = temporary_workspace().await;
     let mut watcher = workspace.watch().await.expect("watcher");

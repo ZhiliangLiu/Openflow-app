@@ -1,15 +1,17 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use connectors::contracts::{ConnectorError, ConnectorErrorCode, RequestContext};
 use connectors::mcp::{
-    McpClient, McpConnectConfig, McpContent, McpServerDraft, McpServerId, McpServerRecord,
-    McpTransport,
+    ApprovalDigest, McpClient, McpConnectConfig, McpContent, McpImportSkipReason, McpServerDraft,
+    McpServerId, McpServerRecord, McpTransport,
 };
+use connectors::mcp_bundle::McpBundleTreeDigest;
 use logging::Secret;
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;
@@ -51,8 +53,10 @@ fn json_import_is_validated_as_one_batch() {
             "delta": {"id": "external-id", "url": "https://example.test/later"}
         }
     }"#;
-    let drafts = McpServerDraft::parse_import(source).expect("valid import");
-    assert_eq!(drafts.len(), 4);
+    let outcome = McpServerDraft::parse_import(source).expect("valid import");
+    assert!(outcome.skipped().is_empty());
+    assert_eq!(outcome.drafts().len(), 4);
+    let drafts = outcome.drafts();
     let alpha = drafts
         .iter()
         .find(|draft| draft.name() == "alpha")
@@ -77,20 +81,35 @@ fn json_import_is_validated_as_one_batch() {
     assert_eq!(delta.transport().url(), Some("https://example.test/later"));
 
     let array = br#"[{"name":"one","command":"/bin/echo"},{"name":"two","type":"streamable-http","url":"https://example.test/mcp"}]"#;
-    let drafts = McpServerDraft::parse_import(array).expect("array import");
+    let outcome = McpServerDraft::parse_import(array).expect("array import");
+    let drafts = outcome.drafts();
     assert_eq!(drafts.len(), 2);
     assert_eq!(drafts[0].name(), "one");
 
     let single = br#"{"name":"single","command":"/bin/echo","args":["--flag"]}"#;
-    let drafts = McpServerDraft::parse_import(single).expect("single import");
+    let outcome = McpServerDraft::parse_import(single).expect("single import");
+    let drafts = outcome.drafts();
     assert_eq!(drafts.len(), 1);
     assert_eq!(drafts[0].name(), "single");
 
     let sse = br#"{"name":"legacy","transport":"sse","url":"https://example.test/sse"}"#;
+    let outcome = McpServerDraft::parse_import(sse).expect("sse is skipped");
+    assert!(outcome.drafts().is_empty());
+    assert_eq!(outcome.skipped().len(), 1);
+    assert_eq!(outcome.skipped()[0].index(), 0);
+    assert_eq!(outcome.skipped()[0].name(), Some("legacy"));
     assert_eq!(
-        error_kind(McpServerDraft::parse_import(sse)),
-        ConnectorErrorCode::Unsupported
+        outcome.skipped()[0].reason(),
+        McpImportSkipReason::UnsupportedTransport
     );
+
+    let mixed = br#"[{"name":"legacy","type":"sse","url":"https://example.test/sse"},{"name":"kept","command":"/bin/echo"}]"#;
+    let outcome = McpServerDraft::parse_import(mixed).expect("mixed import");
+    assert_eq!(outcome.drafts().len(), 1);
+    assert_eq!(outcome.drafts()[0].name(), "kept");
+    assert_eq!(outcome.skipped().len(), 1);
+    assert_eq!(outcome.skipped()[0].index(), 0);
+    assert_eq!(outcome.skipped()[0].name(), Some("legacy"));
 
     let unknown = br#"{"name":"bad","command":"/bin/echo","surprise":true}"#;
     assert_eq!(
@@ -214,8 +233,129 @@ fn json_import_is_validated_as_one_batch() {
     );
 }
 
-const HTTP_SESSION: &str = "session-test";
+#[test]
+fn approval_digest_tracks_configuration() {
+    let mut env = BTreeMap::new();
+    env.insert("TOKEN".to_owned(), "first".to_owned());
+    let transport = McpTransport::stdio("/bin/echo")
+        .with_args(["one", "two"])
+        .with_env(env)
+        .with_cwd(PathBuf::from("/srv/work"));
+    let record = McpServerRecord::new(
+        McpServerId::new(),
+        McpServerDraft::new("service", transport.clone()),
+        None,
+    );
+    let digest = record.approval_digest(None);
+    assert_eq!(digest.to_hex().len(), 64);
+    assert_eq!(
+        ApprovalDigest::from_hex(&digest.to_hex()).expect("digest hex"),
+        digest
+    );
+    let round_trip: ApprovalDigest =
+        serde_json::from_value(serde_json::to_value(digest).expect("digest json"))
+            .expect("digest round trip");
+    assert_eq!(round_trip, digest);
 
+    let renamed = record
+        .clone()
+        .with_draft(McpServerDraft::new("renamed", transport.clone()).with_enabled(false))
+        .with_bundle_id(Some(Uuid::new_v4()));
+    assert_eq!(renamed.approval_digest(None), digest);
+
+    let changed_args = McpServerRecord::new(
+        McpServerId::new(),
+        McpServerDraft::new("service", transport.clone().with_args(["one"])),
+        None,
+    );
+    assert_ne!(changed_args.approval_digest(None), digest);
+
+    let changed_command = McpServerRecord::new(
+        McpServerId::new(),
+        McpServerDraft::new("service", McpTransport::stdio("/bin/true")),
+        None,
+    );
+    assert_ne!(changed_command.approval_digest(None), digest);
+
+    let mut renamed_env = BTreeMap::new();
+    renamed_env.insert("REGION".to_owned(), "first".to_owned());
+    let changed_env_name = McpServerRecord::new(
+        McpServerId::new(),
+        McpServerDraft::new("service", transport.clone().with_env(renamed_env)),
+        None,
+    );
+    assert_ne!(changed_env_name.approval_digest(None), digest);
+
+    let mut changed_env_value = BTreeMap::new();
+    changed_env_value.insert("TOKEN".to_owned(), "second".to_owned());
+    let changed_env_value = McpServerRecord::new(
+        McpServerId::new(),
+        McpServerDraft::new("service", transport.clone().with_env(changed_env_value)),
+        None,
+    );
+    assert_ne!(changed_env_value.approval_digest(None), digest);
+
+    let changed_cwd = McpServerRecord::new(
+        McpServerId::new(),
+        McpServerDraft::new(
+            "service",
+            transport.clone().with_cwd(PathBuf::from("/srv/other")),
+        ),
+        None,
+    );
+    assert_ne!(changed_cwd.approval_digest(None), digest);
+
+    let mut headers = BTreeMap::new();
+    headers.insert("X-API-Key".to_owned(), "first".to_owned());
+    let http_transport =
+        McpTransport::streamable_http("https://example.test/mcp").with_headers(headers);
+    let http = McpServerRecord::new(
+        McpServerId::new(),
+        McpServerDraft::new("service", http_transport.clone()),
+        None,
+    );
+    let http_digest = http.approval_digest(None);
+    let mut rotated = BTreeMap::new();
+    rotated.insert("x-api-key".to_owned(), "second".to_owned());
+    let rotated = McpServerRecord::new(
+        McpServerId::new(),
+        McpServerDraft::new("service", http_transport.clone().with_headers(rotated)),
+        None,
+    );
+    assert_eq!(rotated.approval_digest(None), http_digest);
+    let mut extra_header = BTreeMap::new();
+    extra_header.insert("X-API-Key".to_owned(), "first".to_owned());
+    extra_header.insert("X-Trace".to_owned(), "on".to_owned());
+    let extra_header = McpServerRecord::new(
+        McpServerId::new(),
+        McpServerDraft::new("service", http_transport.clone().with_headers(extra_header)),
+        None,
+    );
+    assert_ne!(extra_header.approval_digest(None), http_digest);
+    let changed_url = McpServerRecord::new(
+        McpServerId::new(),
+        McpServerDraft::new(
+            "service",
+            McpTransport::streamable_http("https://example.test/other"),
+        ),
+        None,
+    );
+    assert_ne!(changed_url.approval_digest(None), http_digest);
+
+    let tree = McpBundleTreeDigest::from_sha256([7; 32]);
+    let other_tree = McpBundleTreeDigest::from_sha256([8; 32]);
+    assert_ne!(record.approval_digest(Some(&tree)), digest);
+    assert_eq!(
+        record.approval_digest(Some(&tree)),
+        record.approval_digest(Some(&tree))
+    );
+    assert_ne!(
+        record.approval_digest(Some(&tree)),
+        record.approval_digest(Some(&other_tree))
+    );
+}
+
+const HTTP_SESSION: &str = "session-test";
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum HttpMode {
     Modern,
@@ -1070,14 +1210,14 @@ async fn streamable_http_negotiates_supported_versions() {
         );
     }
 
-    let mut legacy_headers = BTreeMap::new();
-    legacy_headers.insert("Authorization".to_owned(), "Bearer legacy".to_owned());
     let legacy = client
         .connect(
             modern_config(
                 McpServerId::new(),
-                McpTransport::streamable_http(loopback.url()).with_headers(legacy_headers),
-            ),
+                McpTransport::streamable_http(loopback.url()),
+            )
+            .with_secret_header("Authorization", Secret::new("Bearer legacy".to_owned()))
+            .expect("legacy authorization"),
             &context(10),
         )
         .await;
@@ -1092,7 +1232,8 @@ async fn streamable_http_negotiates_supported_versions() {
         .connect(
             modern_config(McpServerId::new(), remote)
                 .with_non_loopback_http_authorized(true)
-                .with_bearer_token(Secret::new("fake-token".to_owned())),
+                .with_secret_header("Authorization", Secret::new("fake-token".to_owned()))
+                .expect("secret header"),
             &context(5),
         )
         .await;
@@ -1976,7 +2117,10 @@ async fn diagnostics_do_not_expose_credentials() {
         McpServerId::new(),
         7,
         McpTransport::streamable_http(url).with_headers(headers),
-    );
+    )
+    .with_secret_header("X-Credential", Secret::new(HEADER_SECRET.to_owned()))
+    .expect("secret header");
+    assert!(!format!("{config:?}").contains(HEADER_SECRET));
     let error = match client.connect(config, &context(10)).await {
         Ok(_) => panic!("redirect must fail"),
         Err(error) => error,

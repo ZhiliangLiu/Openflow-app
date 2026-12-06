@@ -66,6 +66,10 @@ impl WorkspacePath {
         Ok(Self(text.to_owned()))
     }
 
+    pub(crate) fn root() -> Self {
+        Self(String::new())
+    }
+
     pub fn as_str(&self) -> &str {
         &self.0
     }

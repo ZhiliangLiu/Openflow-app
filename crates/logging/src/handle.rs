@@ -1,9 +1,9 @@
 use std::collections::hash_map::RandomState;
-use std::fs::{self, DirBuilder};
+use std::fs::{self, DirBuilder, OpenOptions};
 use std::hash::BuildHasher;
-use std::io;
+use std::io::{self, Write};
 #[cfg(unix)]
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -13,8 +13,9 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::{Registry, reload};
 
 use crate::contracts::{
-    DiagnosticsReport, ExportRange, FlushOutcome, LogConfig, LogError, LogPage, LogQuery,
-    LogStatus, MaintenanceReport, PreviousRun, RunInfo, now_micros, safe_version,
+    DiagnosticsReport, ExportRange, FilterSource, FlushOutcome, GpuBackend, LogConfig, LogError,
+    LogPage, LogQuery, LogStatus, MaintenanceReport, PreviousRun, RunInfo, now_micros,
+    safe_version,
 };
 use crate::crash;
 use crate::database;
@@ -92,11 +93,18 @@ pub fn init(config: LogConfig) -> Result<(LogHandle, LogGuard), LogError> {
     if config.max_database_bytes == 0 || config.fallback_bytes == 0 {
         return Err(LogError::InvalidSizeThreshold);
     }
-    let directives = std::env::var("OPENFLOW_LOG")
+    let environment = std::env::var("OPENFLOW_LOG")
         .ok()
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or(config.filter);
-    let (layer, reload) = reload::Layer::new(filter(&directives)?);
+        .filter(|value| !value.trim().is_empty());
+    let (initial_filter, filter_source) = match environment {
+        Some(value) => match filter(&value) {
+            Ok(filter) => (filter, FilterSource::Environment),
+            Err(_) => (filter(&config.filter)?, FilterSource::EnvironmentRejected),
+        },
+        None => (filter(&config.filter)?, FilterSource::Configuration),
+    };
+    let (layer, reload) = reload::Layer::new(initial_filter);
+    let vocabulary = Arc::new(crate::redact::Vocabulary::build(&config.events)?);
     let directory = private_directory(&config.directory)?;
     let run = new_run(&config.app_version);
     let database_path = directory.join("logs.db");
@@ -105,6 +113,7 @@ pub fn init(config: LogConfig) -> Result<(LogHandle, LogGuard), LogError> {
         config.urgent_capacity,
         config.normal_capacity,
     ));
+    shared.set_filter_source(filter_source);
     let live = Arc::new(LiveBuffer::new(config.live_capacity));
     writer::spawn(
         shared.clone(),
@@ -122,6 +131,7 @@ pub fn init(config: LogConfig) -> Result<(LogHandle, LogGuard), LogError> {
         live.clone(),
         shared.clone(),
         Arc::from(run.run_id.as_str()),
+        vocabulary,
     ));
     tracing::subscriber::set_global_default(subscriber)
         .map_err(|_| LogError::AlreadyInitialized)?;
@@ -143,6 +153,70 @@ pub fn init(config: LogConfig) -> Result<(LogHandle, LogGuard), LogError> {
     ))
 }
 
+pub fn record_startup_failure(
+    directory: &Path,
+    app_version: &str,
+    failure: LogError,
+) -> Result<PathBuf, LogError> {
+    let mut builder = DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    builder.mode(0o700);
+    match builder.create(directory) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(_) => return Err(LogError::Directory),
+    }
+    if !fs::symlink_metadata(directory).is_ok_and(|metadata| metadata.is_dir()) {
+        return Err(LogError::Directory);
+    }
+    let target = directory.join("openflow-startup-failure.txt");
+    if let Ok(metadata) = fs::symlink_metadata(&target) {
+        if !metadata.is_file() {
+            return Err(LogError::Directory);
+        }
+        #[cfg(unix)]
+        if metadata.nlink() != 1 {
+            return Err(LogError::Directory);
+        }
+    }
+    let temporary = directory.join("openflow-startup-failure.txt.tmp");
+    match fs::remove_file(&temporary) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => return Err(LogError::Directory),
+    }
+    let mut options = OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    options.mode(0o600);
+    let mut file = options.open(&temporary).map_err(|_| LogError::Directory)?;
+    let version = safe_version(app_version);
+    let os = match std::env::consts::OS {
+        "macos" | "windows" | "linux" => std::env::consts::OS,
+        _ => "unknown",
+    };
+    let arch = match std::env::consts::ARCH {
+        "x86" | "x86_64" | "arm" | "aarch64" => std::env::consts::ARCH,
+        _ => "unknown",
+    };
+    let content = format!(
+        "version={version}\nos={os}\narch={arch}\nfailure={failure}\nat={}\n",
+        now_micros()
+    );
+    if file.write_all(content.as_bytes()).is_err() || file.sync_data().is_err() {
+        drop(file);
+        let _ = fs::remove_file(&temporary);
+        return Err(LogError::Directory);
+    }
+    drop(file);
+    if fs::rename(&temporary, &target).is_err() {
+        let _ = fs::remove_file(&temporary);
+        return Err(LogError::Directory);
+    }
+    Ok(target)
+}
+
 fn new_run(version: &str) -> RunInfo {
     let started_at = now_micros();
     let first = RandomState::new().hash_one((std::process::id(), started_at));
@@ -162,10 +236,15 @@ fn new_run(version: &str) -> RunInfo {
 
 impl LogHandle {
     pub fn set_filter(&self, directives: &str) -> Result<(), LogError> {
+        if self.0.shared.filter_source() == FilterSource::Environment {
+            return Err(LogError::FilterPinned);
+        }
         self.0
             .filter
             .reload(filter(directives)?)
-            .map_err(|_| LogError::Worker)
+            .map_err(|_| LogError::Worker)?;
+        self.0.shared.set_filter_source(FilterSource::Configuration);
+        Ok(())
     }
 
     pub fn set_retention_days(&self, days: u32) -> Result<(), LogError> {
@@ -227,10 +306,14 @@ impl LogHandle {
         self.0.shared.maintenance()
     }
 
+    pub fn set_gpu_backend(&self, backend: GpuBackend) -> Result<(), LogError> {
+        self.0.shared.set_gpu_backend(backend)
+    }
+
     pub fn export_diagnostics(
         &self,
         range: ExportRange,
-        destination: &Path,
+        should_cancel: &dyn Fn() -> bool,
     ) -> Result<DiagnosticsReport, LogError> {
         let reader = database::open_reader(&self.0.database_path).map_err(|failure| {
             self.0.shared.set_read_failure(failure);
@@ -240,7 +323,7 @@ impl LogHandle {
             &reader,
             &self.0.directory,
             &range,
-            destination,
+            should_cancel,
             &new_run("").run_id,
         )
         .inspect(|_| self.0.shared.clear_read_failure())

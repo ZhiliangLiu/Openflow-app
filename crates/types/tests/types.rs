@@ -67,6 +67,25 @@ fn identifiers_and_codes_round_trip_as_strings() {
 }
 
 #[test]
+fn deserialization_strips_format_characters() {
+    let input = r#"{
+        "id": "423a8e7c-fe86-4fa2-afe6-350d64aff801",
+        "code": "types.test",
+        "params": { "name": "c\u200bd" },
+        "external_message": "a\u202eb"
+    }"#;
+    let error: AppError = serde_json::from_str(input).unwrap();
+    assert_eq!(
+        error.external_message().map(ExternalMessage::as_str),
+        Some("ab")
+    );
+    assert_eq!(
+        error.params().get("name"),
+        Some(&ParamValue::Text("cd".to_owned()))
+    );
+}
+
+#[test]
 fn public_types_are_send_sync_static() {
     assert_send_sync::<TaskId>();
     assert_send_sync::<SessionId>();

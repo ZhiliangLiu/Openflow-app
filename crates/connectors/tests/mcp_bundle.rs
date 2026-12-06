@@ -8,7 +8,8 @@ use connectors::mcp_bundle::{
     McpBundle, McpBundleDestination, McpBundleDigest, McpBundleEnvironment, McpBundleFieldType,
     McpBundlePlatform, McpBundlePlatformStatus, McpBundlePublication, McpBundleRecord,
     McpBundleRuntime, McpBundleRuntimeKind, McpBundleRuntimeStatus, McpBundleServerType,
-    McpBundleState, McpBundleTreeDigest, McpBundleTreeEntry, McpBundleValue, McpBundleValues,
+    McpBundleSignatureStatus, McpBundleState, McpBundleTreeDigest, McpBundleTreeEntry,
+    McpBundleValue, McpBundleValues,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -137,6 +138,31 @@ fn corrupt_at(bytes: &[u8], marker: &[u8]) -> Vec<u8> {
     let mut corrupted = bytes.to_vec();
     corrupted[offset] ^= 0xff;
     corrupted
+}
+
+const SIGNATURE_MAGIC: &[u8] = b"MCPB_SIG_V1";
+const SIGNATURE_END: &[u8] = b"MCPB_SIG_END";
+
+fn signature_block(payload: &[u8]) -> Vec<u8> {
+    let mut block = Vec::new();
+    block.extend_from_slice(SIGNATURE_MAGIC);
+    block.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+    block.extend_from_slice(payload);
+    block.extend_from_slice(SIGNATURE_END);
+    block
+}
+
+fn signed_zip(zip: &[u8], block: &[u8], adjust_comment: bool) -> Vec<u8> {
+    let eocd = zip
+        .windows(4)
+        .rposition(|window| window == b"PK\x05\x06")
+        .expect("end of central directory");
+    let mut signed = zip.to_vec();
+    signed.extend_from_slice(block);
+    if adjust_comment {
+        signed[eocd + 20..eocd + 22].copy_from_slice(&(block.len() as u16).to_le_bytes());
+    }
+    signed
 }
 
 fn base_manifest(kind: &str, entry: &str) -> Value {
@@ -492,16 +518,39 @@ fn static_mcpb_manifests_preview_without_execution() {
         ConnectorErrorCode::Unsupported
     );
 
-    let mut legacy = base_manifest("node", "server/index.js");
-    legacy["manifest_version"] = json!("0.2");
-    let legacy_zip = bundle_zip(&legacy, &[("server/index.js", b"server")]);
+    for version in ["0.1", "0.2", "0.3", "0.4"] {
+        let mut manifest = base_manifest("node", "server/index.js");
+        manifest["manifest_version"] = json!(version);
+        let zip = bundle_zip(&manifest, &[("server/index.js", b"server")]);
+        let preview = McpBundle::inspect("legacy.mcpb", &zip, &env, &context)
+            .expect("supported manifest version");
+        assert_eq!(preview.format_version(), version);
+    }
+
+    let mut dxt = base_manifest("node", "server/index.js");
+    dxt.as_object_mut()
+        .expect("manifest object")
+        .remove("manifest_version");
+    dxt["dxt_version"] = json!("0.2");
+    let dxt_zip = bundle_zip(&dxt, &[("server/index.js", b"server")]);
+    let dxt_preview =
+        McpBundle::inspect("dxt.mcpb", &dxt_zip, &env, &context).expect("dxt version");
+    assert_eq!(dxt_preview.format_version(), "0.2");
+
+    let mut conflicting_version = base_manifest("node", "server/index.js");
+    conflicting_version["manifest_version"] = json!("0.2");
+    conflicting_version["dxt_version"] = json!("0.3");
+    let conflicting_zip = bundle_zip(&conflicting_version, &[("server/index.js", b"server")]);
     assert_eq!(
-        kind(McpBundle::inspect(
-            "legacy.mcpb",
-            &legacy_zip,
-            &env,
-            &context
-        )),
+        inspect_kind(&conflicting_zip),
+        ConnectorErrorCode::McpBundleInvalidBundle
+    );
+
+    let mut unsupported_version = base_manifest("node", "server/index.js");
+    unsupported_version["manifest_version"] = json!("0.5");
+    let unsupported_zip = bundle_zip(&unsupported_version, &[("server/index.js", b"server")]);
+    assert_eq!(
+        inspect_kind(&unsupported_zip),
         ConnectorErrorCode::Unsupported
     );
 
@@ -545,6 +594,85 @@ fn static_mcpb_manifests_preview_without_execution() {
         inspect_kind(&bad_constraint_zip),
         ConnectorErrorCode::McpBundleInvalidBundle
     );
+}
+
+#[test]
+fn mcpb_signature_block_is_reported_without_trust() {
+    let zip = bundle_zip(
+        &base_manifest("node", "server/index.js"),
+        &[("server/index.js", b"server")],
+    );
+    let env = environment(McpBundlePlatform::Darwin);
+    let unsigned =
+        McpBundle::inspect("unsigned.mcpb", &zip, &env, &context(10)).expect("unsigned preview");
+    assert_eq!(unsigned.signature(), &McpBundleSignatureStatus::Unsigned);
+    assert_eq!(unsigned.digest(), &McpBundleDigest::from_bytes(&zip));
+
+    let mut block = signature_block(b"der-encoded-pkcs7-placeholder");
+    for adjust_comment in [false, true] {
+        let signed = signed_zip(&zip, &block, adjust_comment);
+        let preview =
+            McpBundle::inspect("signed.mcpb", &signed, &env, &context(10)).expect("signed preview");
+        let McpBundleSignatureStatus::PresentUnverified { block_sha256 } = preview.signature()
+        else {
+            panic!("expected unverified signature");
+        };
+        assert_eq!(block_sha256, &McpBundleDigest::from_bytes(&block));
+        assert_eq!(preview.digest(), &McpBundleDigest::from_bytes(&signed));
+
+        let temp = TempDir::new().expect("temp dir");
+        let dest = destination(&temp);
+        let plan = McpBundle::plan_install(
+            "signed.mcpb",
+            &signed,
+            preview.digest(),
+            &dest,
+            &McpBundleValues::new(),
+            &env,
+            &context(10),
+        )
+        .expect("signed plan");
+        assert_eq!(plan.signature(), preview.signature());
+        let record = McpBundleRecord::new(
+            &plan,
+            McpServerId::new(),
+            format!("connector-mcpb/{}", dest.bundle_id()),
+        )
+        .expect("record");
+        assert_eq!(record.signature(), preview.signature());
+        let mut value = serde_json::to_value(&record).expect("record json");
+        let restored: McpBundleRecord =
+            serde_json::from_value(value.clone()).expect("record round trip");
+        assert_eq!(restored.signature(), preview.signature());
+        value
+            .as_object_mut()
+            .expect("record object")
+            .remove("signature");
+        let legacy: McpBundleRecord =
+            serde_json::from_value(value).expect("legacy record without signature");
+        assert_eq!(legacy.signature(), &McpBundleSignatureStatus::Unsigned);
+    }
+
+    block[11] ^= 0xff;
+    let malformed = signed_zip(&zip, &block, false);
+    let preview =
+        McpBundle::inspect("malformed.mcpb", &malformed, &env, &context(10)).expect("malformed");
+    assert_eq!(preview.signature(), &McpBundleSignatureStatus::Malformed);
+
+    let mut oversized = Vec::new();
+    oversized.extend_from_slice(SIGNATURE_MAGIC);
+    oversized.extend_from_slice(&(1024u32 * 1024 + 1).to_le_bytes());
+    oversized.extend_from_slice(SIGNATURE_END);
+    let oversized = signed_zip(&zip, &oversized, false);
+    let preview =
+        McpBundle::inspect("oversized.mcpb", &oversized, &env, &context(10)).expect("oversized");
+    assert_eq!(preview.signature(), &McpBundleSignatureStatus::Malformed);
+
+    let mut trailing_marker = zip.clone();
+    trailing_marker.extend_from_slice(SIGNATURE_END);
+    let preview = McpBundle::inspect("marker.mcpb", &trailing_marker, &env, &context(10))
+        .expect("trailing marker");
+    assert_eq!(preview.signature(), &McpBundleSignatureStatus::Malformed);
 }
 
 #[test]
@@ -1606,4 +1734,43 @@ fn tree_digest_rejects_conflicting_entries_and_is_order_independent() {
         ])),
         ConnectorErrorCode::InvalidRequest
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn runtime_probe_reads_version_with_minimal_environment() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let temp = TempDir::new().expect("temp dir");
+    let executable = temp.path().join("node");
+    std::fs::write(
+        &executable,
+        "#!/bin/sh\nif [ -n \"$CARGO\" ] || [ -n \"$CARGO_MANIFEST_DIR\" ]; then exit 7; fi\nprintf 'v20.11.1\\n'\n",
+    )
+    .expect("probe script");
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755))
+        .expect("probe permissions");
+
+    let runtime = McpBundleRuntime::probe(McpBundleRuntimeKind::Node, &executable)
+        .await
+        .expect("probe runtime");
+    assert_eq!(runtime.kind(), McpBundleRuntimeKind::Node);
+    assert_eq!(runtime.version(), "v20.11.1");
+    assert_eq!(runtime.path(), executable);
+
+    let env = environment_without_runtimes(McpBundlePlatform::Darwin).with_runtime(runtime);
+    let zip = bundle_zip(
+        &base_manifest("node", "server/index.js"),
+        &[("server/index.js", b"server")],
+    );
+    let preview =
+        McpBundle::inspect("probed.mcpb", &zip, &env, &context(10)).expect("probed preview");
+    assert_eq!(preview.runtime_status(), McpBundleRuntimeStatus::Available);
+
+    let missing = McpBundleRuntime::probe(
+        McpBundleRuntimeKind::Node,
+        temp.path().join("missing-runtime"),
+    )
+    .await;
+    assert_eq!(kind(missing), ConnectorErrorCode::McpBundleRuntimeMissing);
 }

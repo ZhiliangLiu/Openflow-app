@@ -12,6 +12,10 @@ use types::{AppError, ErrorCode, TaskId};
 
 pub use types::CancellationToken;
 
+pub const PROGRESS_SUBMITTING: &str = "providers.submitting";
+pub const PROGRESS_DOWNLOADING: &str = "providers.downloading";
+pub const PROGRESS_CHECKPOINT_UNSAVED: &str = "providers.checkpoint_unsaved";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 #[non_exhaustive]
@@ -407,6 +411,12 @@ pub enum MessageBlock {
         images: Vec<MediaInput>,
         failed: bool,
     },
+    Video {
+        input: MediaInput,
+    },
+    Document {
+        input: MediaInput,
+    },
 }
 
 impl MessageBlock {
@@ -416,6 +426,14 @@ impl MessageBlock {
 
     pub fn image(input: MediaInput) -> Self {
         Self::Image { input }
+    }
+
+    pub fn video(input: MediaInput) -> Self {
+        Self::Video { input }
+    }
+
+    pub fn document(input: MediaInput) -> Self {
+        Self::Document { input }
     }
 
     pub fn thinking(text: impl Into<String>, replay: Option<ReasoningReplay>) -> Self {
@@ -508,6 +526,34 @@ impl TextRequest {
         self.max_output_tokens = Some(max_output_tokens);
         self
     }
+
+    pub fn validate_limits(&self, _limits: &TextRequestLimits) -> Result<(), ProviderError> {
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TextRequestLimits {
+    pub messages: usize,
+    pub blocks_per_message: usize,
+    pub tools: usize,
+    pub tool_parameters_bytes: usize,
+    pub system_characters: usize,
+    pub total_bytes: u64,
+}
+
+impl TextRequestLimits {
+    pub fn node_generation() -> Self {
+        Self {
+            messages: 2000,
+            blocks_per_message: 1000,
+            tools: 32,
+            tool_parameters_bytes: 100 * 1024,
+            system_characters: 100_000,
+            total_bytes: 8 * 1024 * 1024,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -545,21 +591,67 @@ pub enum TextEvent {
     },
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RequestBudget {
+    Request,
+    Images,
+    Upload,
+    Upstream,
+}
+
+impl RequestBudget {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Request => "request",
+            Self::Images => "images",
+            Self::Upload => "upload",
+            Self::Upstream => "upstream",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ProviderError {
-    InvalidConfig { message: String },
-    Unauthorized { status: u16 },
-    RateLimited { retry_after_seconds: Option<u64> },
-    InsufficientBalance { status: u16 },
-    Network { message: String },
-    Server { status: u16 },
-    BadResponse { message: String },
-    Unsupported { message: String },
-    RequestTooLarge { size: u64, limit: u64 },
+    InvalidConfig {
+        message: String,
+    },
+    Unauthorized {
+        status: u16,
+    },
+    RateLimited {
+        retry_after_seconds: Option<u64>,
+    },
+    InsufficientBalance {
+        status: u16,
+    },
+    Network {
+        message: String,
+    },
+    Server {
+        status: u16,
+    },
+    BadResponse {
+        message: String,
+    },
+    Unsupported {
+        message: String,
+    },
+    #[non_exhaustive]
+    RequestTooLarge {
+        budget: RequestBudget,
+        limit: u64,
+        size: Option<u64>,
+        image_index: Option<usize>,
+    },
     NotSubmitted,
-    ResultUnknown { remote_id: Option<String> },
-    TaskFailed { message: String },
+    ResultUnknown {
+        remote_id: Option<String>,
+    },
+    TaskFailed {
+        message: String,
+    },
     Cancelled,
 }
 
@@ -685,10 +777,21 @@ impl From<ProviderError> for AppError {
                     builder = builder.param("retry_after_seconds", *seconds as i64);
                 }
             }
-            ProviderError::RequestTooLarge { size, limit } => {
+            ProviderError::RequestTooLarge {
+                budget,
+                limit,
+                size,
+                image_index,
+            } => {
                 builder = builder
-                    .param("size", *size as i64)
+                    .param("budget", budget.as_str())
                     .param("limit", *limit as i64);
+                if let Some(size) = size {
+                    builder = builder.param("size", *size as i64);
+                }
+                if let Some(image_index) = image_index {
+                    builder = builder.param("image_index", *image_index as i64);
+                }
             }
             ProviderError::ResultUnknown { remote_id } => {
                 if let Some(remote_id) = remote_id {
@@ -849,12 +952,45 @@ impl ImageRequest {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum VideoMode {
+    Named(String),
+    References(Vec<ReferenceMode>),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct ReferenceMode {
+    pub media_type: MediaType,
+    pub count: u16,
+}
+
+impl ReferenceMode {
+    pub fn new(media_type: MediaType, count: u16) -> Self {
+        Self { media_type, count }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub enum ReferenceSlot {
+    Media { media_type: MediaType, index: usize },
+    FirstFrame,
+    LastFrame,
+    Text,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct VideoRequest {
     pub selection: MediaSelection,
     pub prompt: String,
-    pub mode: Option<String>,
+    pub mode: Option<VideoMode>,
+    pub reference_order: Vec<ReferenceSlot>,
     pub images: Vec<MediaInput>,
     pub videos: Vec<MediaInput>,
     pub audios: Vec<MediaInput>,
@@ -873,6 +1009,7 @@ impl VideoRequest {
             selection,
             prompt: prompt.into(),
             mode: None,
+            reference_order: Vec::new(),
             images: Vec::new(),
             videos: Vec::new(),
             audios: Vec::new(),
@@ -947,6 +1084,10 @@ pub struct AudioReference {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "the public contract keeps media request variants unboxed"
+)]
 #[non_exhaustive]
 pub enum MediaRequest {
     Image(ImageRequest),
@@ -1027,8 +1168,8 @@ impl GeneratedMedia {
 #[serde(rename_all = "camelCase")]
 #[non_exhaustive]
 pub struct ProviderTaskData {
-    #[serde(default, rename = "remoteId")]
-    pub remote_id: String,
+    #[serde(default, rename = "remoteId", skip_serializing_if = "Option::is_none")]
+    pub remote_id: Option<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -1036,7 +1177,7 @@ pub struct ProviderTaskData {
 impl ProviderTaskData {
     pub fn new(remote_id: impl Into<String>) -> Self {
         Self {
-            remote_id: remote_id.into(),
+            remote_id: Some(remote_id.into()),
             extra: Map::new(),
         }
     }
@@ -1503,6 +1644,10 @@ pub trait MediaProviderPlugin: Send + Sync {
         &self,
         context: PluginContext,
     ) -> BoxFuture<'_, Result<ProviderBalance, ProviderError>>;
+
+    fn legacy_task_data(&self, _data: &Map<String, Value>) -> Option<ProviderTaskData> {
+        None
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -1526,10 +1671,51 @@ pub trait TaskCheckpointSink: Send + Sync {
     ) -> BoxFuture<'a, Result<(), ProviderError>>;
 }
 
+pub trait FileCache: Send + Sync {
+    fn get<'a>(&'a self, key: &'a FileCacheKey) -> BoxFuture<'a, Option<CachedFile>>;
+
+    fn put<'a>(&'a self, key: &'a FileCacheKey, file: CachedFile) -> BoxFuture<'a, ()>;
+
+    fn remove<'a>(&'a self, key: &'a FileCacheKey) -> BoxFuture<'a, ()>;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct FileCacheKey {
+    pub provider_id: String,
+    pub content_sha256: String,
+}
+
+impl FileCacheKey {
+    pub fn new(provider_id: impl Into<String>, content_sha256: impl Into<String>) -> Self {
+        Self {
+            provider_id: provider_id.into(),
+            content_sha256: content_sha256.into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CachedFile {
+    pub file_id: String,
+    pub expires_at: i64,
+}
+
+impl CachedFile {
+    pub fn new(file_id: impl Into<String>, expires_at: i64) -> Self {
+        Self {
+            file_id: file_id.into(),
+            expires_at,
+        }
+    }
+}
+
 pub struct TextClient {
     pub(crate) config: ProviderConfig,
     pub(crate) secret: std::sync::Arc<logging::Secret<String>>,
     pub(crate) http: reqwest::Client,
+    pub(crate) cache: Option<std::sync::Arc<dyn FileCache>>,
 }
 
 impl Clone for TextClient {
@@ -1538,6 +1724,7 @@ impl Clone for TextClient {
             config: self.config.clone(),
             secret: self.secret.clone(),
             http: self.http.clone(),
+            cache: self.cache.clone(),
         }
     }
 }
@@ -1553,7 +1740,13 @@ impl TextClient {
             config,
             secret: std::sync::Arc::new(secret),
             http,
+            cache: None,
         })
+    }
+
+    pub fn with_file_cache(mut self, cache: std::sync::Arc<dyn FileCache>) -> Self {
+        self.cache = Some(cache);
+        self
     }
 
     pub fn config(&self) -> &ProviderConfig {
@@ -1691,15 +1884,6 @@ impl ProviderRegistry {
     }
 
     pub fn register_plugin(
-        &mut self,
-        plugin: std::sync::Arc<dyn MediaProviderPlugin>,
-    ) -> Result<(), ProviderError> {
-        let descriptor = plugin.descriptor();
-        let config = MediaProviderConfig::new(&descriptor.id, plugin.adapter_identity());
-        self.register_plugin_with_config(config, plugin)
-    }
-
-    pub fn register_plugin_with_config(
         &mut self,
         config: MediaProviderConfig,
         plugin: std::sync::Arc<dyn MediaProviderPlugin>,
@@ -1929,4 +2113,99 @@ pub fn quote_total(price: &str, details: &str) -> Option<f64> {
         return None;
     }
     Some(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use types::ParamValue;
+
+    #[test]
+    fn provider_task_data_round_trips_with_and_without_remote_id() {
+        let missing: ProviderTaskData =
+            serde_json::from_value(serde_json::json!({ "job": "queued" })).unwrap();
+        assert_eq!(missing.remote_id, None);
+        assert_eq!(
+            missing.extra.get("job"),
+            Some(&Value::String("queued".to_owned()))
+        );
+        let encoded = serde_json::to_value(&missing).unwrap();
+        assert!(encoded.get("remoteId").is_none());
+
+        let present: ProviderTaskData =
+            serde_json::from_value(serde_json::json!({ "remoteId": "job-1", "job": 1 })).unwrap();
+        assert_eq!(present.remote_id.as_deref(), Some("job-1"));
+        let encoded = serde_json::to_value(&present).unwrap();
+        assert_eq!(
+            encoded.get("remoteId"),
+            Some(&Value::String("job-1".to_owned()))
+        );
+        assert_eq!(encoded.get("job"), Some(&Value::from(1)));
+    }
+
+    #[test]
+    fn video_mode_round_trips_both_forms() {
+        let named = VideoMode::Named("singleImage".to_owned());
+        let encoded = serde_json::to_string(&named).unwrap();
+        assert_eq!(serde_json::from_str::<VideoMode>(&encoded).unwrap(), named);
+
+        let references = VideoMode::References(vec![
+            ReferenceMode::new(MediaType::Image, 2),
+            ReferenceMode::new(MediaType::Video, 1),
+        ]);
+        let encoded = serde_json::to_string(&references).unwrap();
+        assert!(encoded.contains("\"mediaType\""));
+        assert_eq!(
+            serde_json::from_str::<VideoMode>(&encoded).unwrap(),
+            references
+        );
+    }
+
+    #[test]
+    fn request_too_large_keeps_code_and_app_error_params() {
+        let error = ProviderError::RequestTooLarge {
+            budget: RequestBudget::Images,
+            limit: 20,
+            size: Some(24),
+            image_index: Some(2),
+        };
+        assert_eq!(error.code(), "providers.request_too_large");
+        let app: AppError = error.into();
+        assert_eq!(app.code().as_str(), "providers.request_too_large");
+        assert_eq!(
+            app.params().get("budget"),
+            Some(&ParamValue::Text("images".to_owned()))
+        );
+        assert_eq!(app.params().get("limit"), Some(&ParamValue::Integer(20)));
+        assert_eq!(app.params().get("size"), Some(&ParamValue::Integer(24)));
+        assert_eq!(
+            app.params().get("image_index"),
+            Some(&ParamValue::Integer(2))
+        );
+
+        let upstream: AppError = ProviderError::RequestTooLarge {
+            budget: RequestBudget::Upstream,
+            limit: 32,
+            size: None,
+            image_index: None,
+        }
+        .into();
+        assert_eq!(
+            upstream.params().get("budget"),
+            Some(&ParamValue::Text("upstream".to_owned()))
+        );
+        assert!(upstream.params().get("size").is_none());
+        assert!(upstream.params().get("image_index").is_none());
+    }
+
+    #[test]
+    fn node_generation_limits_match_the_legacy_generation_path() {
+        let limits = TextRequestLimits::node_generation();
+        assert_eq!(limits.messages, 2000);
+        assert_eq!(limits.blocks_per_message, 1000);
+        assert_eq!(limits.tools, 32);
+        assert_eq!(limits.tool_parameters_bytes, 100 * 1024);
+        assert_eq!(limits.system_characters, 100_000);
+        assert_eq!(limits.total_bytes, 8 * 1024 * 1024);
+    }
 }

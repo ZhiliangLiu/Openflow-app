@@ -2,7 +2,7 @@ use std::error::Error;
 use std::fs::{self, DirBuilder};
 use std::io;
 #[cfg(unix)]
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -10,7 +10,8 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use logging::{
-    ExportRange, FlushOutcome, Level, LogConfig, LogError, LogQuery, MaintenanceTrigger, RunExit,
+    ExportRange, FilterSource, FlushOutcome, GpuBackend, Level, LogConfig, LogError, LogEvents,
+    LogQuery, MaintenanceTrigger, RunExit, record_startup_failure,
 };
 
 const CHILD_MODE: &str = "OPENFLOW_LOG_TEST_MODE";
@@ -53,6 +54,18 @@ fn child(mode: &str, directory: &Path) -> io::Result<Child> {
         .env_remove("OPENFLOW_LOG")
         .env(CHILD_MODE, mode)
         .env(CHILD_DIRECTORY, directory)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+}
+
+fn child_with_env(mode: &str, directory: &Path, name: &str, value: &str) -> io::Result<Child> {
+    Command::new(std::env::current_exe()?)
+        .args(["--exact", "subprocess", "--nocapture"])
+        .env_remove("OPENFLOW_LOG")
+        .env(CHILD_MODE, mode)
+        .env(CHILD_DIRECTORY, directory)
+        .env(name, value)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -122,6 +135,53 @@ fn clean_shutdown_takes_precedence_over_a_recorded_panic() -> Result<(), Box<dyn
     await_child(child("previous", &directory.0)?)
 }
 
+#[test]
+fn environment_filter_wins_and_pins_set_filter() -> Result<(), Box<dyn Error>> {
+    let directory = TestDirectory::new()?;
+    await_child(child_with_env(
+        "filter-env",
+        &directory.0,
+        "OPENFLOW_LOG",
+        "warn",
+    )?)
+}
+
+#[test]
+fn invalid_environment_filter_is_ignored() -> Result<(), Box<dyn Error>> {
+    let directory = TestDirectory::new()?;
+    await_child(child_with_env(
+        "filter-invalid",
+        &directory.0,
+        "OPENFLOW_LOG",
+        "bad!!",
+    )?)
+}
+
+#[test]
+fn invalid_events_fail_init_without_global_state() -> Result<(), Box<dyn Error>> {
+    let directory = TestDirectory::new()?;
+    await_child(child("invalid-events", &directory.0)?)
+}
+
+#[test]
+fn startup_failure_file_has_fixed_content() -> Result<(), Box<dyn Error>> {
+    let directory = TestDirectory::new()?;
+    await_child(child("startup-failure", &directory.0)?)
+}
+
+#[cfg(unix)]
+#[test]
+fn startup_failure_rejects_links() -> Result<(), Box<dyn Error>> {
+    let directory = TestDirectory::new()?;
+    await_child(child("startup-link", &directory.0)?)
+}
+
+#[test]
+fn gpu_backend_reaches_diagnostics() -> Result<(), Box<dyn Error>> {
+    let directory = TestDirectory::new()?;
+    await_child(child("gpu", &directory.0)?)
+}
+
 struct OtherLogger;
 
 impl log::Log for OtherLogger {
@@ -139,7 +199,47 @@ fn subprocess() -> Result<(), Box<dyn Error>> {
     };
     let directory =
         PathBuf::from(std::env::var_os(CHILD_DIRECTORY).ok_or("missing child directory")?);
-    let config = LogConfig::new(&directory, "1.2.3").with_stderr(mode == "capture");
+    let mut config = LogConfig::new(&directory, "1.2.3").with_stderr(mode == "capture");
+    if mode == "filter-env" {
+        config = config.with_filter("debug");
+    }
+    if mode == "startup-link" {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let foreign = directory.join("foreign.txt");
+            fs::write(&foreign, b"foreign")?;
+            symlink(&foreign, directory.join("openflow-startup-failure.txt"))?;
+            assert_eq!(
+                record_startup_failure(&directory, "1.2.3", LogError::Directory),
+                Err(LogError::Directory)
+            );
+            assert_eq!(fs::read(foreign)?, b"foreign");
+        }
+        return Ok(());
+    }
+    if mode == "startup-failure" {
+        let path = record_startup_failure(
+            &directory,
+            "1.2.3+PRIVATE_PASSWORD_MARKER",
+            LogError::Directory,
+        )?;
+        let text = fs::read_to_string(path)?;
+        assert_eq!(text.lines().count(), 5);
+        assert!(text.starts_with("version=1.2.3\n"));
+        assert!(!text.contains(PRIVACY_MARKER));
+        let path_text = directory.to_string_lossy();
+        assert!(!text.contains(path_text.as_ref()));
+        #[cfg(unix)]
+        assert_eq!(
+            fs::metadata(directory.join("openflow-startup-failure.txt"))?
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        return Ok(());
+    }
     if mode == "subscriber-conflict" {
         tracing::subscriber::set_global_default(tracing::subscriber::NoSubscriber::default())?;
         assert_eq!(
@@ -158,6 +258,12 @@ fn subprocess() -> Result<(), Box<dyn Error>> {
     } else {
         None
     };
+    if mode == "invalid-events" {
+        assert_eq!(
+            logging::init(config.clone().with_events(LogEvents::new(&["Bad.name"]))).err(),
+            Some(LogError::InvalidEvents)
+        );
+    }
     if mode == "bridge-conflict" {
         log::set_logger(&OtherLogger)?;
     }
@@ -238,8 +344,8 @@ fn subprocess() -> Result<(), Box<dyn Error>> {
                 Some(MaintenanceTrigger::Manual)
             );
             let export = logging.export_diagnostics(
-                ExportRange::Run(logging.status().run_id().into()),
-                &directory,
+                ExportRange::new().with_run(logging.status().run_id()),
+                &|| false,
             )?;
             assert_eq!(export.record_count(), 2);
             for file in export.files() {
@@ -260,6 +366,35 @@ fn subprocess() -> Result<(), Box<dyn Error>> {
             assert!(!fallback.is_empty());
             assert!(!fallback.contains(PRIVACY_MARKER));
             assert_eq!(Some(fs::read(logging.database_path())?), old_database);
+        }
+        "filter-env" => {
+            assert_eq!(logging.status().filter_source(), FilterSource::Environment);
+            assert_eq!(logging.set_filter("info"), Err(LogError::FilterPinned));
+        }
+        "filter-invalid" => {
+            assert_eq!(
+                logging.status().filter_source(),
+                FilterSource::EnvironmentRejected
+            );
+            assert_eq!(logging.set_filter("info"), Ok(()));
+            assert_eq!(
+                logging.status().filter_source(),
+                FilterSource::Configuration
+            );
+        }
+        "invalid-events" => {}
+        "gpu" => {
+            logging.set_gpu_backend(GpuBackend::Dx12)?;
+            let export = logging.export_diagnostics(
+                ExportRange::new().with_run(logging.status().run_id()),
+                &|| false,
+            )?;
+            let runs = export
+                .files()
+                .iter()
+                .find(|path| path.ends_with("runs.json"))
+                .ok_or("missing runs.json")?;
+            assert!(fs::read_to_string(runs)?.contains("\"gpu_backend\":\"dx12\""));
         }
         "seed" => {}
         "write" => {
@@ -286,10 +421,11 @@ fn subprocess() -> Result<(), Box<dyn Error>> {
         "previous" => {
             let previous = logging.previous_run().ok_or("previous run missing")?;
             assert_eq!(previous.exit(), RunExit::Clean);
+            assert!(previous.panic_observed());
             let report = previous.crash_report().ok_or("panic report missing")?;
             assert!(!fs::read_to_string(report)?.contains(PRIVACY_MARKER));
             let since = SystemTime::UNIX_EPOCH;
-            logging.export_diagnostics(ExportRange::Since(since), &directory)?;
+            logging.export_diagnostics(ExportRange::new().with_from(since), &|| false)?;
             #[cfg(unix)]
             {
                 let foreign = directory.join("foreign.txt");
@@ -301,7 +437,8 @@ fn subprocess() -> Result<(), Box<dyn Error>> {
                         .previous_run()
                         .is_some_and(|run| run.crash_report().is_none())
                 );
-                let bundle = logging.export_diagnostics(ExportRange::Since(since), &directory)?;
+                let bundle =
+                    logging.export_diagnostics(ExportRange::new().with_from(since), &|| false)?;
                 assert_eq!(bundle.files().len(), 3);
                 fs::remove_file(report)?;
                 fs::hard_link(&foreign, report)?;
@@ -310,7 +447,8 @@ fn subprocess() -> Result<(), Box<dyn Error>> {
                         .previous_run()
                         .is_some_and(|run| run.crash_report().is_none())
                 );
-                let bundle = logging.export_diagnostics(ExportRange::Since(since), &directory)?;
+                let bundle =
+                    logging.export_diagnostics(ExportRange::new().with_from(since), &|| false)?;
                 assert_eq!(bundle.files().len(), 3);
                 assert_eq!(fs::read_to_string(foreign)?, PRIVACY_MARKER);
             }

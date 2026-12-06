@@ -70,7 +70,7 @@ impl SessionStore for MemorySessions {
     fn list(
         &self,
         _workspace: WorkspaceId,
-    ) -> futures::future::BoxFuture<'_, Result<Vec<SessionFile>, AgentError>> {
+    ) -> futures::future::BoxFuture<'_, Result<Vec<SessionListing>, AgentError>> {
         Box::pin(async { Ok(Vec::new()) })
     }
 
@@ -105,6 +105,15 @@ impl SessionStore for MemorySessions {
 struct EmptyAttachments;
 
 impl AttachmentStore for EmptyAttachments {
+    fn snapshot_media(
+        &self,
+        _workspace: WorkspaceId,
+        source: MentionMedia,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<MentionMedia, AgentError>> {
+        Box::pin(async move { Ok(source) })
+    }
+
     fn read(
         &self,
         _workspace: WorkspaceId,
@@ -151,19 +160,68 @@ impl SkillCatalog for EmptySkills {
 struct EmptyTeams;
 
 impl TeamCatalog for EmptyTeams {
+    fn list(
+        &self,
+        _workspace: WorkspaceId,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<Vec<TeamSummary>, AgentError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
     fn load(
         &self,
         _workspace: WorkspaceId,
         _team_id: String,
         _cancel: types::CancellationToken,
     ) -> futures::future::BoxFuture<'_, Result<TeamDefinition, AgentError>> {
-        Box::pin(async {
-            Ok(TeamDefinition {
-                id: String::new(),
-                name: String::new(),
-                members: Vec::new(),
-            })
-        })
+        Box::pin(async { Ok(TeamDefinition::default()) })
+    }
+
+    fn write_resource(
+        &self,
+        _workspace: WorkspaceId,
+        _team_id: String,
+        _path: String,
+        _content: String,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<(), AgentError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+struct EmptyModelResolver;
+
+impl ModelResolver for EmptyModelResolver {
+    fn resolve<'a>(
+        &'a self,
+        _request: ModelResolveRequest,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'a, Result<ModelSelection, AgentError>> {
+        Box::pin(async { Err(AgentError::ModelUnavailable) })
+    }
+}
+
+struct EmptyRemoteTeams;
+
+impl RemoteTeamPort for EmptyRemoteTeams {
+    fn send<'a>(
+        &'a self,
+        _request: RemoteTeamRequest,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'a, Result<RemoteTeamReply, AgentError>> {
+        Box::pin(async { Err(AgentError::InvalidCommand("remote_team".to_owned())) })
+    }
+}
+
+struct EmptyTools;
+
+impl ToolProvider for EmptyTools {
+    fn tools<'a>(
+        &'a self,
+        _request: ToolRequest,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'a, Result<Vec<Arc<dyn Tool>>, AgentError>> {
+        Box::pin(async { Ok(Vec::new()) })
     }
 }
 
@@ -245,11 +303,13 @@ async fn automation_save_run_and_list_round_trip() {
     let runtime = AgentRuntime::new(
         AgentDependencies::new(
             Arc::new(EmptyModel),
+            Arc::new(EmptyModelResolver),
             Arc::new(MemorySessions),
             Arc::new(EmptyAttachments),
             Arc::new(EmptyQuestions),
             Arc::new(EmptySkills),
             Arc::new(EmptyTeams),
+            Arc::new(EmptyRemoteTeams),
             Arc::new(EmptyAdmission),
             Arc::new(MemoryAutomations {
                 stored: stored.clone(),
@@ -258,6 +318,7 @@ async fn automation_save_run_and_list_round_trip() {
             Arc::new(TestClock {
                 now: AtomicU64::new(1_767_225_600_000),
             }),
+            Arc::new(EmptyTools),
         )
         .with_environment(HostEnvironment {
             platform: "test".to_owned(),

@@ -1,4 +1,7 @@
+use std::collections::HashSet;
 use std::fmt;
+
+use crate::contracts::{LogError, LogEvents};
 
 const REDACTED: &str = "[redacted]";
 const MODULES: &[&str] = &[
@@ -103,6 +106,86 @@ fn error_code(value: &str) -> bool {
     segments.next().is_none() && error_code_segment(module) && error_code_segment(name)
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct Vocabulary {
+    events: HashSet<String>,
+    numeric_fields: HashSet<String>,
+}
+
+impl Vocabulary {
+    pub(crate) fn build(events: &[LogEvents]) -> Result<Self, LogError> {
+        let mut vocabulary = Self::default();
+        for entry in events {
+            for event in entry.events() {
+                if !valid_event_name(event) {
+                    return Err(LogError::InvalidEvents);
+                }
+                vocabulary.events.insert((*event).to_owned());
+            }
+            for field in entry.numeric_fields() {
+                if !valid_numeric_field(field) {
+                    return Err(LogError::InvalidEvents);
+                }
+                vocabulary.numeric_fields.insert((*field).to_owned());
+            }
+        }
+        Ok(vocabulary)
+    }
+
+    pub(crate) fn message<'a>(&self, value: &'a str, module: &str) -> Option<&'a str> {
+        let normalized = module.replace('-', "_");
+        let (module_name, _) = value.split_once('.')?;
+        (module_name == normalized && self.events.contains(value)).then_some(value)
+    }
+
+    pub(crate) fn numeric_field(&self, name: &str) -> bool {
+        matches!(
+            name,
+            "attempt"
+                | "bytes"
+                | "count"
+                | "duration_ms"
+                | "duration_us"
+                | "elapsed_ms"
+                | "elapsed_us"
+                | "retry_count"
+                | "size"
+                | "size_bytes"
+                | "status_code"
+        ) || self.numeric_fields.contains(name)
+    }
+}
+
+fn valid_event_name(value: &str) -> bool {
+    if value.len() > 96 {
+        return false;
+    }
+    let Some((module, event)) = value.split_once('.') else {
+        return false;
+    };
+    !event.contains('.') && error_code_segment(module) && error_code_segment(event)
+}
+
+fn valid_numeric_field(value: &str) -> bool {
+    if value.len() > 48 || !error_code_segment(value) {
+        return false;
+    }
+    !matches!(
+        value,
+        "task_id"
+            | "session_id"
+            | "project_id"
+            | "agent_run_id"
+            | "state"
+            | "status"
+            | "error.code"
+            | "error.id"
+            | "error.causes"
+            | "message"
+            | "run_id"
+    )
+}
+
 fn error_causes(value: &str) -> bool {
     if value.is_empty() {
         return true;
@@ -127,6 +210,7 @@ pub(crate) fn text_field_name(name: &str) -> bool {
         "task_id"
             | "session_id"
             | "project_id"
+            | "agent_run_id"
             | "state"
             | "status"
             | "error.code"
@@ -140,6 +224,7 @@ pub(crate) fn safe_text_field(name: &str, value: &str) -> bool {
         "task_id" => safe_identifier(value, "task-"),
         "session_id" => safe_identifier(value, "session-"),
         "project_id" => safe_identifier(value, "project-"),
+        "agent_run_id" => uuid(value),
         "error.code" => error_code(value),
         "error.id" => uuid(value),
         "error.causes" => error_causes(value),
@@ -162,33 +247,6 @@ pub(crate) fn safe_text_field(name: &str, value: &str) -> bool {
     }
 }
 
-pub(crate) fn safe_number_field(name: &str) -> bool {
-    matches!(
-        name,
-        "attempt"
-            | "bytes"
-            | "count"
-            | "duration_ms"
-            | "duration_us"
-            | "elapsed_ms"
-            | "elapsed_us"
-            | "retry_count"
-            | "size"
-            | "size_bytes"
-            | "status_code"
-    )
-}
-
-pub(crate) fn safe_message(value: &str) -> Option<&str> {
-    match value {
-        "app started" | "app stopped" | "project opened" | "project saved" | "task started"
-        | "task finished" | "task cancelled" | "request finished" | "export finished" => {
-            Some(value)
-        }
-        _ => None,
-    }
-}
-
 pub(crate) fn safe_span_name(value: &str) -> &str {
     match value {
         "task" | "session" | "run" | "query" | "request" | "export" => value,
@@ -199,7 +257,7 @@ pub(crate) fn safe_span_name(value: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contracts::safe_version;
+    use crate::contracts::{LogEvents, safe_version};
 
     #[test]
     fn secret_formatting_does_not_require_formatting_the_inner_value() {
@@ -264,10 +322,52 @@ mod tests {
             "agent.a,agent.b,agent.c,agent.d,agent.e,agent.f,agent.g,agent.h,agent.i"
         ));
         assert!(!safe_text_field("body", "running"));
-        assert!(!safe_number_field("api_key"));
-        assert_eq!(safe_message("private prompt"), None);
+        assert!(safe_text_field(
+            "agent_run_id",
+            "423a8e7c-fe86-4fa2-afe6-350d64aff801"
+        ));
+        for marker in ["run-1", "/private/path", "task-1"] {
+            assert!(!safe_text_field("agent_run_id", marker), "{marker}");
+        }
+        assert!(text_field_name("agent_run_id"));
         assert!(text_field_name("error.code"));
         assert!(!text_field_name("error.source"));
+    }
+
+    #[test]
+    fn vocabulary_rejects_invalid_names() {
+        let invalid = [
+            LogEvents::new(&["Bad.name"]),
+            LogEvents::new(&["agent."]),
+            LogEvents::new(&["a.b.c"]),
+            LogEvents::new(&[concat!(
+                "agent.",
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            )]),
+            LogEvents::new(&["agent.task"]).with_numeric_fields(&["task_id"]),
+        ];
+        for events in invalid {
+            assert!(matches!(
+                Vocabulary::build(&[events]),
+                Err(LogError::InvalidEvents)
+            ));
+        }
+    }
+
+    #[test]
+    fn vocabulary_keeps_registered_values() {
+        let vocabulary = Vocabulary::build(&[
+            LogEvents::new(&["agent.task_started"]).with_numeric_fields(&["models"])
+        ])
+        .unwrap();
+        assert_eq!(
+            vocabulary.message("agent.task_started", "agent"),
+            Some("agent.task_started")
+        );
+        assert_eq!(vocabulary.message("agent.task_started", "connectors"), None);
+        assert!(vocabulary.numeric_field("models"));
+        assert!(vocabulary.numeric_field("count"));
+        assert!(!vocabulary.numeric_field("phase_count"));
     }
 
     #[test]

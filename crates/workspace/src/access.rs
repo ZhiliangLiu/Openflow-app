@@ -17,6 +17,18 @@ use crate::platform::WorkspaceEntryKey;
 
 const MAX_READERS: usize = 64;
 
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum StructuralKey {
+    Existing(String),
+    Missing { ancestor: WorkspaceEntryKey },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) struct StructuralEntry {
+    pub(crate) key: StructuralKey,
+    pub(crate) path: WorkspacePath,
+}
+
 #[derive(Default)]
 struct EntryState {
     readers: usize,
@@ -54,7 +66,7 @@ impl Drop for PendingWaiter<'_> {
 struct State {
     entries: HashMap<WorkspaceEntryKey, EntryState>,
     active_paths: HashMap<WorkspaceEntryKey, WorkspacePath>,
-    structural: Vec<WorkspacePath>,
+    structural: Vec<StructuralEntry>,
 }
 
 pub(crate) struct Coordinator {
@@ -127,7 +139,11 @@ impl Coordinator {
     ) -> Result<(), WorkspaceError> {
         let waiter = {
             let mut state = self.lock();
-            if state.structural.iter().any(|active| active.overlaps(&path)) {
+            if state
+                .structural
+                .iter()
+                .any(|active| active.path.overlaps(&path))
+            {
                 return Err(WorkspaceError::Busy);
             }
             let entry = state.entries.entry(key.clone()).or_default();
@@ -195,23 +211,27 @@ impl Coordinator {
 
     pub(crate) fn try_acquire_structural(
         self: &Arc<Self>,
-        mut paths: Vec<WorkspacePath>,
+        mut requests: Vec<StructuralEntry>,
     ) -> Result<StructuralPermit, WorkspaceError> {
-        paths.sort_unstable();
-        paths.dedup();
+        requests.sort_by(|left, right| left.path.as_str().cmp(right.path.as_str()));
+        requests.dedup_by(|left, right| left.key == right.key && left.path == right.path);
         let mut state = self.lock();
         if state
             .active_paths
             .values()
-            .chain(&state.structural)
-            .any(|active| paths.iter().any(|path| active.overlaps(path)))
+            .chain(state.structural.iter().map(|entry| &entry.path))
+            .any(|active| {
+                requests
+                    .iter()
+                    .any(|request| active.overlaps(&request.path))
+            })
         {
             return Err(WorkspaceError::Busy);
         }
-        state.structural.extend(paths.iter().cloned());
+        state.structural.extend(requests.iter().cloned());
         Ok(StructuralPermit {
             coordinator: self.clone(),
-            paths,
+            requests,
         })
     }
 }
@@ -250,7 +270,7 @@ fn dispatch(state: &mut State, key: &WorkspaceEntryKey) {
             && state
                 .structural
                 .iter()
-                .any(|active| active.overlaps(&front.path))
+                .any(|active| active.path.overlaps(&front.path))
         {
             return;
         }
@@ -327,13 +347,18 @@ impl Drop for WritePermit {
 
 pub(crate) struct StructuralPermit {
     coordinator: Arc<Coordinator>,
-    paths: Vec<WorkspacePath>,
+    requests: Vec<StructuralEntry>,
 }
 
 impl Drop for StructuralPermit {
     fn drop(&mut self) {
         let mut state = self.coordinator.lock();
-        state.structural.retain(|path| !self.paths.contains(path));
+        state.structural.retain(|active| {
+            !self
+                .requests
+                .iter()
+                .any(|request| request.key == active.key && request.path == active.path)
+        });
         let keys = state.entries.keys().cloned().collect::<Vec<_>>();
         for key in keys {
             dispatch(&mut state, &key);
@@ -362,6 +387,13 @@ mod tests {
 
     fn path(text: &str) -> WorkspacePath {
         WorkspacePath::parse(text).expect("path")
+    }
+
+    fn structural(text: &str) -> StructuralEntry {
+        StructuralEntry {
+            key: StructuralKey::Existing(text.to_owned()),
+            path: path(text),
+        }
     }
 
     #[tokio::test]
@@ -477,12 +509,12 @@ mod tests {
             .await
             .expect("reader");
         assert!(matches!(
-            coordinator.try_acquire_structural(vec![path("a")]),
+            coordinator.try_acquire_structural(vec![structural("a")]),
             Err(WorkspaceError::Busy)
         ));
         drop(reader);
         coordinator
-            .try_acquire_structural(vec![path("a")])
+            .try_acquire_structural(vec![structural("a")])
             .expect("structural");
     }
 }

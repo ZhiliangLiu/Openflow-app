@@ -25,6 +25,10 @@ pub enum CanvasError {
     InvalidCommand,
     #[error("stale arrangement")]
     StaleArrangement,
+    #[error("canvas history conflict")]
+    HistoryConflict,
+    #[error("canvas source changed")]
+    SourceChanged,
     #[error("invalid canvas query")]
     InvalidQuery,
     #[error("invalid query cursor")]
@@ -53,6 +57,8 @@ impl CanvasError {
             Self::MissingDimensions => ErrorCode::from_static("canvas.missing_dimensions"),
             Self::InvalidCommand => ErrorCode::from_static("canvas.invalid_command"),
             Self::StaleArrangement => ErrorCode::from_static("canvas.stale_arrangement"),
+            Self::HistoryConflict => ErrorCode::from_static("canvas.history_conflict"),
+            Self::SourceChanged => ErrorCode::from_static("canvas.source_changed"),
             Self::InvalidQuery => ErrorCode::from_static("canvas.invalid_query"),
             Self::InvalidQueryCursor => ErrorCode::from_static("canvas.invalid_query_cursor"),
             Self::StaleQueryCursor => ErrorCode::from_static("canvas.stale_query_cursor"),
@@ -89,6 +95,8 @@ mod tests {
             CanvasError::MissingDimensions,
             CanvasError::InvalidCommand,
             CanvasError::StaleArrangement,
+            CanvasError::HistoryConflict,
+            CanvasError::SourceChanged,
             CanvasError::InvalidQuery,
             CanvasError::InvalidQueryCursor,
             CanvasError::StaleQueryCursor,

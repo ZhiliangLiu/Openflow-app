@@ -3,17 +3,19 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::io::{Cursor, Read};
 use std::path::{Component, Path, PathBuf};
-use std::time::Instant;
+use std::process::Stdio;
+use std::time::{Duration, Instant};
 
 use serde::de::Error as DeError;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
+use tokio::io::{AsyncRead, AsyncReadExt};
 use uuid::Uuid;
 use zip::{CompressionMethod, ZipArchive, ZipReadOptions};
 
 use crate::contracts::{ConnectorError, ConnectorErrorCode, RequestContext};
-use crate::mcp::{McpServerDraft, McpTransport};
+use crate::mcp::{McpServerDraft, McpTransport, minimal_environment};
 
 const MAX_ARCHIVE_BYTES: u64 = 50 * 1024 * 1024;
 const MAX_UNPACKED_BYTES: u64 = 200 * 1024 * 1024;
@@ -33,6 +35,11 @@ const MAX_TITLE_CHARS: usize = 200;
 const MAX_DESCRIPTION_CHARS: usize = 4000;
 const MAX_AUTHOR_CHARS: usize = 200;
 const MAX_RUNTIME_CONSTRAINT_CHARS: usize = 256;
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+const PROBE_OUTPUT_LIMIT: usize = 256;
+const SIGNATURE_MAGIC: &[u8] = b"MCPB_SIG_V1";
+const SIGNATURE_END: &[u8] = b"MCPB_SIG_END";
+const SIGNATURE_MAX_BYTES: usize = 1024 * 1024;
 
 fn invalid_bundle() -> ConnectorError {
     ConnectorError::new(ConnectorErrorCode::McpBundleInvalidBundle)
@@ -341,6 +348,122 @@ impl McpBundleRuntime {
     pub fn path(&self) -> &Path {
         &self.path
     }
+
+    pub async fn probe(
+        kind: McpBundleRuntimeKind,
+        path: impl AsRef<Path>,
+    ) -> Result<Self, ConnectorError> {
+        let started = Instant::now();
+        let path = path.as_ref().to_path_buf();
+        let result = probe_runtime(kind, &path).await;
+        let status = match &result {
+            Ok(_) => "success",
+            Err(error) if error.kind() == ConnectorErrorCode::Timeout => "timeout",
+            Err(_) => "failed",
+        };
+        let code = match &result {
+            Ok(_) => "ok".to_owned(),
+            Err(error) => error.code().to_string(),
+        };
+        logging::debug!(
+            runtime = kind.as_str(),
+            duration_ms = elapsed_millis(started),
+            status = status,
+            code = code,
+            "MCP bundle runtime probed"
+        );
+        result
+    }
+}
+
+async fn probe_runtime(
+    kind: McpBundleRuntimeKind,
+    path: &Path,
+) -> Result<McpBundleRuntime, ConnectorError> {
+    if path.as_os_str().is_empty() || path.to_str().is_none() || !path.is_absolute() {
+        return Err(runtime_missing());
+    }
+    let mut child = tokio::process::Command::new(path)
+        .arg("--version")
+        .env_clear()
+        .envs(minimal_environment())
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|_| runtime_missing())?;
+    let stdout = child.stdout.take().ok_or_else(runtime_missing)?;
+    let stderr = child.stderr.take().ok_or_else(runtime_missing)?;
+    let version = match tokio::time::timeout(
+        PROBE_TIMEOUT,
+        collect_probe(&mut child, stdout, stderr),
+    )
+    .await
+    {
+        Ok(Ok(version)) => version,
+        Ok(Err(error)) => return Err(error),
+        Err(_) => {
+            if let Err(_error) = child.kill().await {
+                logging::debug!(
+                    error.code = %ConnectorErrorCode::McpBundleRuntimeMissing.code(),
+                    status = "failed",
+                    "MCP bundle runtime probe cleanup failed"
+                );
+            }
+            match tokio::time::timeout(Duration::from_secs(2), child.wait()).await {
+                Ok(Ok(_)) | Ok(Err(_)) | Err(_) => {}
+            }
+            return Err(ConnectorError::timeout());
+        }
+    };
+    Ok(McpBundleRuntime::new(kind, version, path.to_path_buf()))
+}
+
+async fn collect_probe(
+    child: &mut tokio::process::Child,
+    stdout: tokio::process::ChildStdout,
+    stderr: tokio::process::ChildStderr,
+) -> Result<String, ConnectorError> {
+    let (stdout, stderr) = tokio::join!(read_probe_output(stdout), read_probe_output(stderr));
+    let status = child.wait().await.map_err(|_| runtime_missing())?;
+    if !status.success() {
+        return Err(runtime_missing());
+    }
+    let output = stdout?;
+    let errors = stderr?;
+    probe_version(&String::from_utf8_lossy(&output))
+        .or_else(|| probe_version(&String::from_utf8_lossy(&errors)))
+        .ok_or_else(runtime_missing)
+}
+
+async fn read_probe_output(mut reader: impl AsyncRead + Unpin) -> Result<Vec<u8>, ConnectorError> {
+    let mut data = Vec::new();
+    let mut buffer = [0u8; 64];
+    while data.len() < PROBE_OUTPUT_LIMIT {
+        let length = (PROBE_OUTPUT_LIMIT - data.len()).min(buffer.len());
+        let read = reader
+            .read(&mut buffer[..length])
+            .await
+            .map_err(|_| runtime_missing())?;
+        if read == 0 {
+            break;
+        }
+        data.extend_from_slice(&buffer[..read]);
+    }
+    Ok(data)
+}
+
+fn probe_version(output: &str) -> Option<String> {
+    for token in output.split_whitespace() {
+        let token = token.trim_matches(|character: char| {
+            !(character.is_ascii_alphanumeric() || character == '.' || character == 'v')
+        });
+        if parse_version(token).is_some() {
+            return Some(token.to_owned());
+        }
+    }
+    None
 }
 
 #[derive(Clone)]
@@ -623,6 +746,107 @@ impl<'de> Deserialize<'de> for McpBundleDigest {
     {
         let value = String::deserialize(deserializer)?;
         Self::from_hex(&value).map_err(|_| D::Error::custom("invalid SHA-256 digest"))
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum McpBundleSignatureStatus {
+    #[default]
+    Unsigned,
+    PresentUnverified {
+        block_sha256: McpBundleDigest,
+    },
+    Malformed,
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+fn signature_status(bytes: &[u8]) -> McpBundleSignatureStatus {
+    if !bytes.ends_with(SIGNATURE_END) {
+        return McpBundleSignatureStatus::Unsigned;
+    }
+    let limit = bytes.len() - SIGNATURE_END.len();
+    let mut offset = 0;
+    while offset < limit {
+        let Some(relative) = find_bytes(&bytes[offset..limit], SIGNATURE_MAGIC) else {
+            break;
+        };
+        let start = offset + relative;
+        let length_start = start + SIGNATURE_MAGIC.len();
+        if let Some(length_bytes) = bytes.get(length_start..length_start + 4) {
+            let length = u32::from_le_bytes([
+                length_bytes[0],
+                length_bytes[1],
+                length_bytes[2],
+                length_bytes[3],
+            ]) as usize;
+            let content_start = length_start + 4;
+            if length <= SIGNATURE_MAX_BYTES
+                && content_start
+                    .checked_add(length)
+                    .is_some_and(|end| end + SIGNATURE_END.len() == bytes.len())
+            {
+                return McpBundleSignatureStatus::PresentUnverified {
+                    block_sha256: McpBundleDigest::from_bytes(&bytes[start..]),
+                };
+            }
+        }
+        offset = start + 1;
+    }
+    McpBundleSignatureStatus::Malformed
+}
+
+fn signature_value(status: &McpBundleSignatureStatus) -> Value {
+    match status {
+        McpBundleSignatureStatus::Unsigned => Value::String("unsigned".to_owned()),
+        McpBundleSignatureStatus::Malformed => Value::String("malformed".to_owned()),
+        McpBundleSignatureStatus::PresentUnverified { block_sha256 } => {
+            let mut map = Map::new();
+            map.insert(
+                "status".to_owned(),
+                Value::String("present_unverified".to_owned()),
+            );
+            map.insert(
+                "block_sha256".to_owned(),
+                Value::String(block_sha256.to_hex()),
+            );
+            Value::Object(map)
+        }
+    }
+}
+
+fn signature_from_value(value: Value) -> Result<McpBundleSignatureStatus, ConnectorError> {
+    match value {
+        Value::String(value) if value == "unsigned" => Ok(McpBundleSignatureStatus::Unsigned),
+        Value::String(value) if value == "malformed" => Ok(McpBundleSignatureStatus::Malformed),
+        Value::Object(mut map) => {
+            let status = map
+                .remove("status")
+                .and_then(|value| value.as_str().map(str::to_owned))
+                .ok_or_else(ConnectorError::invalid_request)?;
+            if status != "present_unverified" {
+                return Err(ConnectorError::invalid_request());
+            }
+            let digest = map
+                .remove("block_sha256")
+                .and_then(|value| value.as_str().map(str::to_owned))
+                .ok_or_else(ConnectorError::invalid_request)?;
+            if !map.is_empty() {
+                return Err(ConnectorError::invalid_request());
+            }
+            Ok(McpBundleSignatureStatus::PresentUnverified {
+                block_sha256: McpBundleDigest::from_hex(&digest)?,
+            })
+        }
+        _ => Err(ConnectorError::invalid_request()),
     }
 }
 
@@ -918,6 +1142,7 @@ pub struct McpBundlePreview {
     tools: Vec<McpBundleToolPreview>,
     prompts: Vec<McpBundlePromptPreview>,
     digest: McpBundleDigest,
+    signature: McpBundleSignatureStatus,
     archive_size: u64,
     unpacked_size: u64,
     entry_count: usize,
@@ -992,6 +1217,10 @@ impl McpBundlePreview {
         &self.digest
     }
 
+    pub fn signature(&self) -> &McpBundleSignatureStatus {
+        &self.signature
+    }
+
     pub fn archive_size(&self) -> u64 {
         self.archive_size
     }
@@ -1015,6 +1244,7 @@ impl fmt::Debug for McpBundlePreview {
             .field("server_type", &self.server_type)
             .field("fields", &self.fields.len())
             .field("digest", &self.digest)
+            .field("signature", &self.signature)
             .finish()
     }
 }
@@ -1176,6 +1406,7 @@ pub struct McpBundleInstallPlan {
     format_version: String,
     directory: PathBuf,
     archive_digest: McpBundleDigest,
+    signature: McpBundleSignatureStatus,
     manifest_digest: McpBundleDigest,
     tree_digest: McpBundleTreeDigest,
     executable_entries: Vec<String>,
@@ -1223,6 +1454,10 @@ impl McpBundleInstallPlan {
 
     pub fn archive_digest(&self) -> &McpBundleDigest {
         &self.archive_digest
+    }
+
+    pub fn signature(&self) -> &McpBundleSignatureStatus {
+        &self.signature
     }
 
     pub fn manifest_digest(&self) -> &McpBundleDigest {
@@ -1307,6 +1542,7 @@ impl fmt::Debug for McpBundleInstallPlan {
             .field("name", &self.name)
             .field("directory", &"[redacted]")
             .field("archive_digest", &self.archive_digest)
+            .field("signature", &self.signature)
             .field("tree_digest", &self.tree_digest)
             .field("executable_entries", &self.executable_entries.len())
             .field("args", &self.args.len())
@@ -1354,6 +1590,7 @@ pub struct McpBundleRecord {
     directory: String,
     directory_identity: Option<String>,
     state: McpBundleState,
+    signature: McpBundleSignatureStatus,
     name: String,
     version: String,
     unknown: Map<String, Value>,
@@ -1384,6 +1621,7 @@ impl McpBundleRecord {
             directory,
             directory_identity: None,
             state: McpBundleState::PendingPublication,
+            signature: plan.signature().clone(),
             name: plan.name.clone(),
             version: plan.version.clone(),
             unknown: Map::new(),
@@ -1446,6 +1684,10 @@ impl McpBundleRecord {
         self.state
     }
 
+    pub fn signature(&self) -> &McpBundleSignatureStatus {
+        &self.signature
+    }
+
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -1491,6 +1733,7 @@ impl McpBundleRecord {
             "state".to_owned(),
             Value::String(self.state.as_str().to_owned()),
         );
+        map.insert("signature".to_owned(), signature_value(&self.signature));
         map.insert("name".to_owned(), Value::String(self.name.clone()));
         map.insert("version".to_owned(), Value::String(self.version.clone()));
         for (key, value) in &self.unknown {
@@ -1558,6 +1801,10 @@ impl McpBundleRecord {
             .remove("state")
             .and_then(|value| value.as_str().and_then(McpBundleState::from_name))
             .ok_or_else(ConnectorError::invalid_request)?;
+        let signature = match object.remove("signature") {
+            Some(value) => signature_from_value(value)?,
+            None => McpBundleSignatureStatus::Unsigned,
+        };
         let name = object
             .remove("name")
             .and_then(|value| value.as_str().map(str::to_owned))
@@ -1584,6 +1831,7 @@ impl McpBundleRecord {
             directory,
             directory_identity,
             state,
+            signature,
             name,
             version,
             unknown: object,
@@ -1598,6 +1846,7 @@ impl fmt::Debug for McpBundleRecord {
             .field("bundle_id", &self.bundle_id)
             .field("server_id", &self.server_id)
             .field("state", &self.state)
+            .field("signature", &self.signature)
             .field("name", &self.name)
             .field("unknown", &self.unknown.len())
             .finish()
@@ -2094,7 +2343,7 @@ fn manifest_format_version(raw: &RawManifest) -> Result<String, ConnectorError> 
         (_, Some(value)) => value,
         (None, None) => return Err(invalid_bundle()),
     };
-    if version != "0.3" && version != "0.4" {
+    if !matches!(version.as_str(), "0.1" | "0.2" | "0.3" | "0.4") {
         return Err(ConnectorError::unsupported());
     }
     Ok(version.clone())
@@ -2884,6 +3133,7 @@ fn parse_bundle(
     context: &RequestContext,
     bundle_id: Uuid,
 ) -> Result<ParsedBundle, ConnectorError> {
+    let signature = signature_status(bytes);
     let contents = read_archive(file_name, bytes, context, bundle_id)?;
     check_context(context)?;
     let raw = decode_manifest(&contents.manifest)?;
@@ -2947,6 +3197,7 @@ fn parse_bundle(
         tools,
         prompts,
         digest: contents.archive_digest,
+        signature,
         archive_size: contents.archive_size,
         unpacked_size: contents.unpacked_size,
         entry_count: contents.entry_count,
@@ -3337,6 +3588,7 @@ fn plan_install_inner(
     check_context(context)?;
     let executable_entries = executable_entry.iter().cloned().collect();
     let entry_count = parsed.preview.entry_count;
+    let signature = parsed.preview.signature().clone();
     let plan = McpBundleInstallPlan {
         bundle_id: destination.bundle_id(),
         platform: environment.platform(),
@@ -3347,6 +3599,7 @@ fn plan_install_inner(
         format_version: parsed.manifest.format_version.clone(),
         directory: destination.directory().to_path_buf(),
         archive_digest: actual_digest,
+        signature,
         manifest_digest: parsed.manifest_digest,
         tree_digest,
         executable_entries,

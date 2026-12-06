@@ -293,7 +293,7 @@ fn selection_layout_preserves_parent_links_and_group_bounds() {
             .unwrap()
             .ends_with("px")
     );
-    session.undo().unwrap();
+    session.undo().unwrap().unwrap();
     let restored_a = session
         .document()
         .node(&id("a"))

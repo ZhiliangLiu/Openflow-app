@@ -7,6 +7,7 @@ use std::time::Instant;
 
 use types::CancellationToken;
 
+use crate::directories::DirectoryIdentity;
 use crate::error::WorkspaceError;
 use crate::files::Workspace;
 use crate::files::blocking;
@@ -176,6 +177,41 @@ impl Drop for StagedProject {
     }
 }
 
+pub struct ArchiveTreeInspection {
+    identity: DirectoryIdentity,
+    entries: Vec<ArchiveTreeEntry>,
+}
+
+impl ArchiveTreeInspection {
+    pub fn identity(&self) -> &DirectoryIdentity {
+        &self.identity
+    }
+
+    pub fn entries(&self) -> &[ArchiveTreeEntry] {
+        &self.entries
+    }
+}
+
+pub struct ArchiveTreeEntry {
+    path: WorkspacePath,
+    sha256: [u8; 32],
+    executable: bool,
+}
+
+impl ArchiveTreeEntry {
+    pub fn path(&self) -> &WorkspacePath {
+        &self.path
+    }
+
+    pub fn sha256(&self) -> &[u8; 32] {
+        &self.sha256
+    }
+
+    pub fn executable(&self) -> bool {
+        self.executable
+    }
+}
+
 impl Workspace {
     pub async fn stage_project_archive(
         &self,
@@ -201,6 +237,29 @@ impl Workspace {
             stage_archive(&workspace, &archive, &target, limits, &cancel)
         })
         .await
+    }
+
+    pub async fn stage_executable_archive(
+        &self,
+        archive: &[u8],
+        target: &WorkspacePath,
+        limits: ArchiveLimits,
+        executable_entries: &[WorkspacePath],
+        cancel: &CancellationToken,
+    ) -> Result<StagedProject, WorkspaceError> {
+        let _ = (archive, target, limits, executable_entries, cancel);
+        Err(WorkspaceError::UnsupportedFilesystem)
+    }
+
+    pub async fn inspect_executable_archive(
+        &self,
+        target: &WorkspacePath,
+        limits: ArchiveLimits,
+        executable_entries: &[WorkspacePath],
+        cancel: &CancellationToken,
+    ) -> Result<ArchiveTreeInspection, WorkspaceError> {
+        let _ = (target, limits, executable_entries, cancel);
+        Err(WorkspaceError::UnsupportedFilesystem)
     }
 }
 
@@ -360,7 +419,7 @@ fn extract_archive(
         if unpacked.saturating_add(declared) > limits.max_unpacked_bytes {
             return Err(WorkspaceError::ArchiveLimit);
         }
-        let mut target = match directory.create_temp_file(leaf, 0o644) {
+        let mut target = match directory.create_temp_file(leaf, 0o600) {
             Ok(file) => file,
             Err(WorkspaceError::AlreadyExists) => return Err(WorkspaceError::InvalidArchive),
             Err(error) => return Err(error),

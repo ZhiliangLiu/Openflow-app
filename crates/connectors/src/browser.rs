@@ -38,6 +38,7 @@ use chromiumoxide::cdp::browser_protocol::target::{
 };
 use chromiumoxide::cdp::js_protocol::runtime::EvaluateParams;
 use chromiumoxide::error::CdpError;
+use chromiumoxide::handler::HandlerConfig;
 use chromiumoxide::page::{Page, ScreenshotParams};
 use futures::StreamExt;
 use process_wrap::tokio::{CommandWrap, KillOnDrop};
@@ -1191,6 +1192,13 @@ fn key_spec(name: &str) -> Option<KeySpec> {
 
 fn free_port_file_path(profile: &Path) -> PathBuf {
     profile.join("DevToolsActivePort")
+}
+
+fn handler_config() -> HandlerConfig {
+    HandlerConfig {
+        ignore_https_errors: false,
+        ..HandlerConfig::default()
+    }
 }
 
 fn is_executable_file(path: &Path) -> bool {
@@ -3894,7 +3902,11 @@ impl RealBackend {
             }
             return Err(connector_error(ConnectorErrorCode::BrowserLaunchFailed));
         };
-        let connection = tokio::time::timeout(CDP_TIMEOUT, Browser::connect(&websocket)).await;
+        let connection = tokio::time::timeout(
+            CDP_TIMEOUT,
+            Browser::connect_with_config(&websocket, handler_config()),
+        )
+        .await;
         let (browser, handler) = match connection {
             Ok(Ok(value)) => value,
             _ => {
@@ -5033,6 +5045,7 @@ mod tests {
         disposed: Vec<ContextKey>,
         closed_pages: Vec<PageKey>,
         block_next: bool,
+        navigation_fails: bool,
         gate: Option<Gate>,
     }
 
@@ -5069,6 +5082,7 @@ mod tests {
                     disposed: Vec::new(),
                     closed_pages: Vec::new(),
                     block_next: false,
+                    navigation_fails: false,
                     gate: None,
                 }),
                 disconnect,
@@ -5102,6 +5116,10 @@ mod tests {
             if let Some(page) = state.pages.get_mut(&key) {
                 page.popup = Some(url.to_owned());
             }
+        }
+
+        fn fail_navigation(&self) {
+            lock(&self.state).navigation_fails = true;
         }
 
         fn block_next(&self) -> (Arc<Notify>, Arc<Notify>) {
@@ -5259,6 +5277,10 @@ mod tests {
             Box::pin(async move {
                 self.maybe_block().await;
                 let mut state = lock(&self.state);
+                if state.navigation_fails {
+                    state.navigation_fails = false;
+                    return Err(connector_error(ConnectorErrorCode::BrowserNavigationFailed));
+                }
                 let entry = state
                     .pages
                     .get_mut(&page)
@@ -5732,6 +5754,32 @@ mod tests {
         assert!(lock(&backend.state).mouse.is_empty());
         assert!(lock(&backend.state).keys.is_empty());
         assert!(lock(&backend.state).inserts.is_empty());
+    }
+
+    #[tokio::test]
+    async fn tls_errors_fail_navigation() {
+        assert!(!handler_config().ignore_https_errors);
+        let error = map_navigation_error(CdpError::ChromeMessage(
+            "net::ERR_CERT_AUTHORITY_INVALID".to_owned(),
+        ));
+        assert_eq!(error.kind(), ConnectorErrorCode::BrowserNavigationFailed);
+        let (client, backend) = test_client();
+        let owner = TaskId::new();
+        open(&client, &owner).await;
+        backend.fail_navigation();
+        let error = client
+            .execute(
+                &owner,
+                BrowserRequest::new(BrowserAction::Navigate {
+                    url: "https://127.0.0.1/private".to_owned(),
+                }),
+                context(5),
+            )
+            .await
+            .expect_err("certificate navigation");
+        assert_eq!(error.kind(), ConnectorErrorCode::BrowserNavigationFailed);
+        assert!(error.external_message().is_none());
+        client.shutdown().await.expect("shutdown");
     }
 
     #[tokio::test]
