@@ -134,7 +134,7 @@ pub struct GraphConfig { pub min_zoom: f32, pub max_zoom: f32, pub snap: Option<
 ```
 
 - `NodeId`、`PortId`、`EdgeId` 是本包自己的字符串新类型；`ui` 与 `canvas` 的 ID 之间由 `ui` 转换。
-- `GraphData::new` 构造每个打开图的投影，`replace` 只在已确认的图数据变化时提交，复用未变化项的索引和几何。原型通过后按所选后端最小化该接口。
+- `GraphData::new` 构造每个打开图的投影，`replace` 只在已确认的图数据变化时提交，复用未变化项的索引和几何。
 - 调用方传入重复 ID、不存在的端口或连线引用：控件忽略该项并以 `warn` 记录（每个原因每个会话一次），不 panic。
 - 所有事件处理在前台线程调用。
 
