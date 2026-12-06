@@ -97,14 +97,14 @@ flowchart LR
 | `space/panel_inset` | `style.space.panel_inset` | 0 | 8 |
 | `space/panel_padding` | `style.space.panel_padding` | 12 | 16 |
 | `space/section_gap` | `style.space.section_gap` | 12 | 16 |
-| `space/control_height` | `style.space.control_height` | 28 | 32 |
-| `space/control_padding_x` | `style.space.control_padding_x` | 8 | 12 |
-| `space/control_gap` | `style.space.control_gap` | 6 | 8 |
+| `space/control_height` | `style.space.control_height` | 24 | 32 |
+| `space/control_padding_x` | `style.space.control_padding_x` | 8 | 10 |
+| `space/control_gap` | `style.space.control_gap` | 4 | 8 |
 | `space/node_padding` | `style.space.node_padding` | 10 | 14 |
-| `space/row_height` | `style.space.row_height` | 28 | 32 |
-| `font/size_sm` | `style.font.size_sm` | 11 | 12 |
-| `font/size_md` | `style.font.size_md` | 13 | 13 |
-| `font/size_lg` | `style.font.size_lg` | 15 | 16 |
+| `space/row_height` | `style.space.row_height` | 24 | 32 |
+| `font/size_sm` | `style.font.size_sm` | 12 | 12 |
+| `font/size_md` | `style.font.size_md` | 14 | 14 |
+| `font/size_lg` | `style.font.size_lg` | 16 | 16 |
 | `elevation/panel_blur` | `style.elevation.panel_blur` | 0 | 24 |
 | `elevation/panel_y` | `style.elevation.panel_y` | 0 | 8 |
 | `elevation/panel_spread` | `style.elevation.panel_spread` | 0 | -4 |
@@ -127,9 +127,31 @@ flowchart LR
 | 投影 | 面板与节点无投影；浮层用 `elevation/popover`（4px 偏移、16px 模糊） | 面板 `elevation/panel`，节点 `elevation/node`，浮层 `elevation/popover`（16px 偏移、40px 模糊） |
 | 顶部内高光 | 无（`highlight/offset_y` 为 0） | 面板、节点、浮层、按钮内侧顶边 1px `effect/highlight` |
 | 材质 | 不透明表面 | 浮层表面不透明度 0.92，叠加 `material/backdrop_blur`（24px）背景模糊；GPU 不支持时退回不透明 |
-| 面板间距与密度 | 面板紧贴（`space/panel_gap` 0），控件高 28px，行高 28px，正文 13px、辅助文字 11px | 面板间隔 8px 并距窗口边缘 8px，控件高 32px，行高 32px，正文 13px、辅助文字 12px |
+| 面板间距与密度 | 面板紧贴（`space/panel_gap` 0），控件取尺寸档 sm（高 24px），行高 24px，正文 14px、辅助文字 12px | 面板间隔 8px 并距窗口边缘 8px，控件取尺寸档 md（高 32px），行高 32px，正文 14px、辅助文字 12px |
 | 画布底纹 | 16px 点阵，点径 2px，颜色 `canvas/grid` | 24px 点阵，点径 2px，颜色 `canvas/grid` |
 | 连线 | 1.5px `canvas/edge`，选中或运行中 2px `canvas/edge_active` | 2px `canvas/edge`，选中或运行中 2.5px `canvas/edge_active` |
+
+#### 尺寸档
+
+控件尺寸沿用 GPUI Kit 的 `Size`（`xs`、`sm`、`md`、`lg`），数值在 rem = 16px 下取自 `gpui-component` 0.12 的 `sizing.rs`、`button.rs`、`switch.rs`、`checkbox.rs`、`tag.rs`。尺寸档与风格无关；风格只决定默认档：Precision 为 `sm`，Tactile 为 `md`。`space/control_height` 与 `space/row_height` 等于默认档的高度，供自绘控件对齐。`ui` 创建 Kit 组件时用 `Sizable::with_size(theme.style.default_size)`，不在调用处写死档位。
+
+| Figma 变量（`Size`） | xs | sm | md | lg | Kit 来源 |
+|---|---|---|---|---|---|
+| `<tier>/button_height` | 20 | 24 | 32 | 32 | `Button`：Large 与 Medium 同高，只加大内边距与字号 |
+| `<tier>/input_height` | 20 | 24 | 32 | 44 | `StyleSized::input_h` |
+| `<tier>/text`、`<tier>/button_text` | 12 | 14 | 14 | 16 | `input_text_size`、`button_text_size` |
+| `<tier>/button_padding_x` | 4 | 8 | 10 | 12 | `Button` 的 `px_1`…`px_3` |
+| `<tier>/input_padding_x` | 4 | 8 | 10 | 12 | `Size::input_px` |
+| `<tier>/gap` | 4 | 4 | 8 | 8 | `Button` 内部间距 |
+| `<tier>/switch_width` × `switch_height` | 28 × 16 | 28 × 16 | 36 × 20 | 44 × 24 | `Switch` |
+| `<tier>/checkbox` | 12 | 14 | 16 | 18 | `Checkbox` |
+| `<tier>/tag_text` | 10 | 10 | 12 | 14 | `Tag` |
+| `<tier>/list_row_height` | 20 | 24 | 28 | 40 | `list_size` |
+| `<tier>/table_row_height` | 26 | 30 | 32 | 40 | `Size::table_row_height` |
+| `<tier>/tab_height` | 20 | 24 | 32 | 36 | `TabVariant::height`（Segmented、Pill 等） |
+| `<tier>/tab_underline_height` | 26 | 30 | 36 | 44 | `TabVariant::height`（Underline） |
+
+`Size` 集合不带风格或配色前缀，改绑脚本不改动它。Kit 升级时按上述源文件复核这些数值。
 
 #### 控件状态
 
@@ -379,6 +401,7 @@ pub struct EffectColors { pub shadow: Hsla, pub highlight: Hsla }
 
 #[derive(Clone, Debug)]
 pub struct StyleTokens {
+    pub default_size: gpui_kit::component::Size,
     pub radius: RadiusTokens,
     pub border: BorderTokens,
     pub space: SpaceTokens,
