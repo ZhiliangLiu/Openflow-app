@@ -1,0 +1,36 @@
+{
+  "id": "search-fixture-1",
+  "results": [
+    {
+      "url": "https://example.com/a",
+      "title": "Alpha result",
+      "snippet": "First snippet",
+      "date": "2026-01-02",
+      "score": 0.91,
+      "extra": { "unknown": true }
+    },
+    {
+      "url": "mailto:someone@example.com",
+      "title": "Invalid scheme",
+      "snippet": "Dropped because the URL is not HTTP(S)."
+    },
+    {
+      "url": "https://example.org/b",
+      "title": "Beta result",
+      "snippet": "Second snippet",
+      "date": ""
+    },
+    {
+      "url": "https://example.net/c",
+      "title": "Gamma result",
+      "snippet": "Third snippet"
+    },
+    {
+      "url": "/relative",
+      "title": "Relative result",
+      "snippet": "Dropped because the URL is relative."
+    }
+  ],
+  "total": 5,
+  "request_id": "fixture"
+}
