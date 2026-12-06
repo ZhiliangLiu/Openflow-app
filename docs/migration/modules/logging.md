@@ -198,6 +198,4 @@ impl PreviousRun {
 ## 待定问题
 
 - **日志目录与权限（项目所有者决策）**：建议 macOS `~/Library/Logs/Openflow/`、Windows `%LOCALAPPDATA%\Openflow\logs`、Linux `$XDG_STATE_HOME/openflow/logs`。选定后验证仅授权用户可读的目录和文件权限。
-- **诊断导出**：先测目录版的耗时与峰值内存，再决定是否需要压缩及独立任务进度与取消。
 - **项目标识**：如需从路径派生稳定 ID，由 `app` 评估本机盐与匿名导出行为。
-- **关键词查询**：先测 7 天留存数据上的 `LIKE`，超出查询预算再评估 FTS5。

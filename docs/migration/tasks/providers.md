@@ -22,7 +22,7 @@
 | 3 | T3 文本、T4 媒体流程、T5 适配来源 | T2 后按文件并行；T5 使用 T2 固定的 `MediaProviderPlugin` 端口。 |
 | 4 | T6 独立验收 | T3–T5 完成；由 `providers` 所有者合并并执行发布检查。 |
 
-`agent` 在文本契约稳定后可用脚本化模型流实现测试；真实接入由 `app` 集成验收。Colab Wasm 组件不在本批，留给 `plugins`/`app`，本 crate 只用 fake 端口验收。
+`agent` 在文本契约稳定后可用脚本化模型流实现测试；真实接入由 `app` 集成验收。
 
 ## 4. 文件
 
@@ -105,7 +105,7 @@ MediaRequest → MediaClient → 适配器提交与查询 → TaskEvent → app
 - **文件**　修改 `src/template.rs`、`src/builtin.rs`；创建 `tests/media_adapters.rs`。
 - **接口**　实现 `TemplateAdapter::parse`、`ProviderRegistry::register_template`、`volcengine` 的 `MediaProviderPlugin`。
 - **步骤**　模板完整校验后才注册：版本、ID、label/icon/rules、基地址、认证冲突、模型唯一性、路径、请求方法、状态分类、JSON Pointer 和 `assetOrigins`。实现同步资源、异步远端 ID/轮询、报价和余额。`volcengine` 使用一个供应商暴露 Seedream 与 Seedance，支持 `baseUrl`、`videoModel`、`imageModel` 覆盖；图片同步、视频异步、DELETE 取消；不支持报价与余额。
-- **注意事项**　模板 GET 不带 JSON 体；异步轮询只 GET；远端 ID 作为单段百分号编码；不把凭据或 URL 查询参数写入错误。Colab Wasm 不在本任务。
+- **注意事项**　模板 GET 不带 JSON 体；异步轮询只 GET；远端 ID 作为单段百分号编码；不把凭据或 URL 查询参数写入错误。
 - **日志与本地化**　复用 T4 的 `task_id` 日志；模板未知字段记 `debug`。错误码沿用 `providers.*`。
 - **测试与完成条件**　`cargo test -p providers --test media_adapters` 通过。覆盖模板同步、异步、报价、余额、重复模型、非法路径、认证冲突；火山图片、视频、取消和保存失败取消。
 
@@ -115,7 +115,7 @@ MediaRequest → MediaClient → 适配器提交与查询 → TaskEvent → app
 - **前置**　T3–T5。
 - **文件**　更新模块规格的验收点和有证据的未通过项。
 - **接口**　比较 `src/contracts.rs` 与规格，核对调用方导入和稳定码。
-- **步骤**　运行 code-review-skill，核对凭据清洗、SSE 完成边界、取消、检查点恢复与依赖图。记录文本首事件、下载峰值内存和取消收尾；真实供应商联调列入手动清单。
+- **步骤**　运行 code-review-skill，核对凭据清洗、SSE 完成边界、取消、检查点恢复与依赖图。记录文本首事件、下载峰值内存和取消收尾。
 - **日志与本地化**　确认无提示词、回复、文件内容进入 `info` 及以上；交付错误码与阶段码表。
 - **测试与完成条件**　执行第 7 节并记录平台与结果。
 
@@ -130,12 +130,4 @@ cargo metadata --locked --no-deps --format-version 1
 git diff --check
 ```
 
-命令均退出 0。验收以模块规格为准。真实供应商联调、Colab Wasm 组件、完整旧检查点文件和跨平台 TLS/代理验证不在本 crate 的自动验收内，分别列入手动清单或后续 `plugins`/`app` 批次。
-
-## 8. 待定问题和已知缺口
-
-完整缺口列表与来龙去脉见 [`issues/README.md`](../../../issues/README.md)。
-
-- Colab Wasm 宿主需要 provider 世界的 HTTP 二进制句柄、动态 localhost 权限、配置注入和取消导出；`plugins` 设计与其施工单尚未补齐，因此本批只用 fake。
-- 完整旧 `MediaGenerationCheckpoint` 与 `app` 任务记录的兼容恢复由 `app` 集成测试验收。
-- 真实供应商联调与三平台 TLS/代理验证需要手动执行。
+命令均退出 0。验收以模块规格为准。

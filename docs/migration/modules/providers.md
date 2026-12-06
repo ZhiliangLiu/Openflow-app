@@ -78,7 +78,7 @@
 
 每个文本请求使用单个输出选择。独立缓冲交错调用的分片，仅对收到协议完成边界且可解析为 JSON 对象的调用发布 `ToolCallFinished`。空参数必须由协议明确表示为空对象。无调用 ID、冲突的完成内容、未闭合的调用、非法 JSON 或缺少结束标记的断流以 `BadResponse` 终止。先归一化最终用量，再发唯一的 `Finished`。失败和取消由错误结束流，保留此前已交付的增量。协议要求后续请求回传的签名或加密推理数据用 `ReasoningReplay` 原样交给调用方，与相应思考块关联，只回传给原协议与供应商，且按会话内容处理。`providers` 管工具参数的线协议解析，`agent` 验证工具 schema 并决定执行时机。
 
-三协议直接建立在 `reqwest` 与 `eventsource-stream` 上，保证请求头、地址规范化、图片预算、思考增量、交错工具分片、用量、结束原因和取消都有同一套测试。夹具按官方文档构造并脱敏；真实供应商联调只在手动清单中执行。
+三协议直接建立在 `reqwest` 与 `eventsource-stream` 上，保证请求头、地址规范化、图片预算、思考增量、交错工具分片、用量、结束原因和取消都有同一套测试。夹具按官方文档构造并脱敏。
 
 ### 供应商迁移
 
@@ -540,7 +540,7 @@ pub trait TaskCheckpointSink: Send + Sync {
 - `agent` 消费 `TextClient`、`TextRequest`、`TextEvent` 及相关文本类型，媒体能力经 `app` 工具端口交付。
 - `app` 分配任务 ID，持久化检查点和终态，把生成结果经 `workspace` 保存与验哈希。供应商的流式成功只表示结果已获得。工作区发布成功后，`app` 才登记任务成功。发布失败后从已有产物或远端任务恢复，保持原提交不变。
 - 文本请求以 `debug` 记录 provider、模型与协议；媒体以 `task_id` 记录开始、轮询、检查点失败、取消与终态。结果未知及检查点失败记 `warn`，不记录凭据、提示词、回复或文件内容。
-- 首事件延迟、媒体下载峰值内存和取消收尾耗时列入手动验收。macOS 先验收，Windows 和 Linux 使用相同回放验证 TLS、代理和取消。界面通过稳定码本地化。
+- 首事件延迟、媒体下载峰值内存和取消收尾耗时列入手动验收。界面通过稳定码本地化。
 
 ## 验收与测试
 
@@ -551,14 +551,13 @@ pub trait TaskCheckpointSink: Send + Sync {
 - **模型限制**：`model_limits` 的优先级与兜底值。
 - **请求头与地址**：非法请求头、重复（大小写）、基地址规范化、图片与请求体预算、取消。
 - **取消与超时**：预取消的文本请求返回 `Cancelled`；流进行中取消停止读取；媒体接单后本地取消进入 `ResultUnknown`；适配器超时保留检查点。
-- **媒体任务**：假适配器记录提交、查询与取消次数。覆盖发送前检查点失败、接单后保存失败并取消远端、适配器身份或连接变更、任务超时、重复结果索引、已验证产物跳过下载，以及检查点产物字段的旧 camelCase 读取。真实项目租约与并行恢复由 `app` 验收。
-- **适配来源**：内置 `volcengine` 覆盖 Seedream 同步出图、Seedance 异步提交/轮询/取消；模板覆盖同步、异步轮询、报价、余额、重复模型、无效路径与认证冲突；Wasm 端口用脚本化 fake 覆盖提交、恢复、取消和缺失只读能力。真实 Colab Wasm 组件由后续 `plugins`/`app` 批次验收。
+- **媒体任务**：假适配器记录提交、查询与取消次数。覆盖发送前检查点失败、接单后保存失败并取消远端、适配器身份或连接变更、任务超时、重复结果索引、已验证产物跳过下载，以及检查点产物字段的旧 camelCase 读取。
+- **适配来源**：内置 `volcengine` 覆盖 Seedream 同步出图、Seedance 异步提交/轮询/取消；模板覆盖同步、异步轮询、报价、余额、重复模型、无效路径与认证冲突；Wasm 端口用脚本化 fake 覆盖提交、恢复、取消和缺失只读能力。
 - **报价与比例**：`quote_total` 的总价、单价、区间、货币符号和过长小数用例；`video_ratios` 的时长/分辨率合并与缺省比例。
 - **文本配置**：`model_reasoning` 的未知模型缺省低中高、显式关闭、显式接口值、中转站交集与 Anthropic adaptive 开关；`model_limits` 的上限表、目录、用户配置和兜底优先级；三协议请求头的重复与非法值校验。
-- **旧检查点**：`CheckpointAsset` 的 camelCase 字段往返已覆盖；完整 `MediaGenerationCheckpoint` 旧文件与 `app` 任务记录的兼容恢复仍需在 `app` 集成测试中补齐。真实供应商联调、日志清洗固定样本和跨平台 TLS/代理验证属于手动验收，不进 CI。
-- **已知缺口**：签名 URL 过期后的自动刷新见 [`providers-signed-url-refresh.md`](../../../issues/providers-signed-url-refresh.md)，只读请求重试见 [`providers-read-only-retries.md`](../../../issues/providers-read-only-retries.md)；完整缺口索引在 [`issues/README.md`](../../../issues/README.md)。
+- **旧检查点**：`CheckpointAsset` 的 camelCase 字段往返已覆盖。
+
 ## 待定问题
 
-- **Colab Wasm 宿主能力**（项目所有者确认）：Colab 插件需要 provider 世界的 HTTP 二进制句柄、动态 `127.0.0.1:<port>` 权限、配置注入与取消导出。`plugins` 的 provider 世界和施工单尚未定义这些能力；在补齐前，`providers` 只以 fake 端口验收。详见 [`providers-colab-wasm-host.md`](../../../issues/providers-colab-wasm-host.md)。
 - **密钥存放**：`settings.json` 沿用旧格式。本次迁移使用该存储，系统钥匙串是否提供另行决定；接口继续接收独立凭据。
 - **内置模型目录**：`model_catalog.json` 与 `model_limits.json` 从 `@earendil-works/pi-ai@0.85.1`（MIT）和旧版上限表提取，保留来源说明；随发行包更新或独立更新由使用反馈决定，本批采用随版本发布的静态数据。
