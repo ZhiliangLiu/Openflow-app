@@ -1246,6 +1246,9 @@ fn public_ipv6(address: std::net::Ipv6Addr) -> bool {
     if segments[0] == 0x2001 && segments[1] <= 0x01ff {
         return false;
     }
+    if segments[0] == 0x0064 && segments[1] == 0xff9b {
+        return false;
+    }
     if segments[0] == 0x2002 {
         let embedded = std::net::Ipv4Addr::new(
             (segments[1] >> 8) as u8,
@@ -2663,6 +2666,7 @@ mod tests {
             "2002:7f00:1::",
             "2001:db8::1",
             "2001:20::1",
+            "64:ff9b::a00:1",
         ] {
             assert!(
                 !public_address(blocked.parse().unwrap(), false),
