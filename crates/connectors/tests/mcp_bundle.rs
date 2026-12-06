@@ -1489,6 +1489,45 @@ fn pending_bundle_records_round_trip() {
 }
 
 #[test]
+fn install_tree_digest_covers_manifest_and_files() {
+    let temp = TempDir::new().expect("temp");
+    let manifest = base_manifest("node", "server/index.js");
+    let manifest_bytes = serde_json::to_vec(&manifest).expect("manifest");
+    let file = b"console.log('x')";
+    let zip = bundle_zip(&manifest, &[("server/index.js", file)]);
+    let preview = McpBundle::inspect(
+        "tree.mcpb",
+        &zip,
+        &environment(McpBundlePlatform::Darwin),
+        &context(10),
+    )
+    .expect("preview");
+    let destination = destination(&temp);
+    let plan = McpBundle::plan_install(
+        "tree.mcpb",
+        &zip,
+        preview.digest(),
+        &destination,
+        &McpBundleValues::new(),
+        &environment(McpBundlePlatform::Darwin),
+        &context(10),
+    )
+    .expect("plan");
+    let entries = vec![
+        McpBundleTreeEntry::new(
+            "manifest.json",
+            McpBundleDigest::from_bytes(&manifest_bytes),
+            false,
+        )
+        .expect("manifest entry"),
+        McpBundleTreeEntry::new("server/index.js", McpBundleDigest::from_bytes(file), false)
+            .expect("file entry"),
+    ];
+    let expected = McpBundleTreeDigest::from_entries(&entries).expect("tree digest");
+    assert_eq!(plan.tree_digest(), &expected);
+}
+
+#[test]
 fn tree_digest_rejects_conflicting_entries_and_is_order_independent() {
     let file_digest = McpBundleDigest::from_bytes(b"file bytes");
     let first = McpBundleTreeEntry::new("a.txt", file_digest, true).expect("first");

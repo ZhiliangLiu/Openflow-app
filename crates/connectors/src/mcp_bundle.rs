@@ -2843,10 +2843,7 @@ fn read_archive(
             }
             continue;
         }
-        if path == "manifest.json" {
-            manifest = Some(data);
-            continue;
-        }
+        let is_manifest = path == "manifest.json";
         let executable = file
             .unix_mode()
             .map(|mode| mode & 0o100 != 0)
@@ -2856,6 +2853,9 @@ fn read_archive(
             digest: McpBundleDigest::from_bytes(&data),
             executable,
         });
+        if is_manifest {
+            manifest = Some(data);
+        }
     }
     let manifest = manifest.ok_or_else(invalid_bundle)?;
     let manifest_digest = McpBundleDigest::from_bytes(&manifest);
