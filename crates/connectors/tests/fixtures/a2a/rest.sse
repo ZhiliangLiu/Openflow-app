@@ -1,0 +1,3 @@
+data: {"statusUpdate":{"taskId":"task-r","contextId":"ctx-r","status":{"state":"TASK_STATE_WORKING","message":{"messageId":"r-work","role":"ROLE_AGENT","parts":[{"text":"rest working"}]}}}}
+
+data: {"statusUpdate":{"taskId":"task-r","contextId":"ctx-r","status":{"state":"TASK_STATE_COMPLETED","message":{"messageId":"r-done","role":"ROLE_AGENT","parts":[{"text":"rest done"}]}}}}

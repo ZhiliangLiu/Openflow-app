@@ -10,6 +10,7 @@ path = "src/connectors.rs"
 
 [dependencies]
 a2a-client-lf = "0.3.0"
+a2a-lf = "0.4.3"
 bytes = "1"
 chromiumoxide = "0.9.1"
 encoding_rs = "0.8"
