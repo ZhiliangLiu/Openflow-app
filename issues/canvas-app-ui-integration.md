@@ -24,6 +24,7 @@
 ## 相关
 
 - [canvas 模块规格](../docs/migration/modules/canvas.md#验收与测试)
+- [canvas 施工单](../docs/migration/tasks/canvas.md)
 - [app 模块规格](../docs/migration/modules/app.md)
 - [canvas 剪贴板实现](../crates/canvas/src/clipboard.rs)
 - [app 保存链路测试](../crates/app/tests/save_chain.rs)
