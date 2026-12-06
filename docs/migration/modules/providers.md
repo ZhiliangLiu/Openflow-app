@@ -551,9 +551,9 @@ pub trait TaskCheckpointSink: Send + Sync {
 - **报价与比例**：`quote_total` 的总价、单价、区间、货币符号和过长小数用例；`video_ratios` 的时长/分辨率合并与缺省比例。
 - **文本配置**：`model_reasoning` 的未知模型缺省低中高、显式关闭、显式接口值、中转站交集与 Anthropic adaptive 开关；`model_limits` 的上限表、目录、用户配置和兜底优先级；三协议请求头的重复与非法值校验。
 - **旧检查点**：`CheckpointAsset` 的 camelCase 字段往返已覆盖；完整 `MediaGenerationCheckpoint` 旧文件与 `app` 任务记录的兼容恢复仍需在 `app` 集成测试中补齐。真实供应商联调、日志清洗固定样本和跨平台 TLS/代理验证属于手动验收，不进 CI。
-- **已知缺口**：签名 URL 过期后的自动刷新见 [`providers-signed-url-refresh.md`](../../../issue/providers-signed-url-refresh.md)，只读请求重试见 [`providers-read-only-retries.md`](../../../issue/providers-read-only-retries.md)；完整缺口索引在 [`issue/README.md`](../../../issue/README.md)。
+- **已知缺口**：签名 URL 过期后的自动刷新见 [`providers-signed-url-refresh.md`](../../../issues/providers-signed-url-refresh.md)，只读请求重试见 [`providers-read-only-retries.md`](../../../issues/providers-read-only-retries.md)；完整缺口索引在 [`issues/README.md`](../../../issues/README.md)。
 ## 待定问题
 
-- **Colab Wasm 宿主能力**（项目所有者确认）：Colab 插件需要 provider 世界的 HTTP 二进制句柄、动态 `127.0.0.1:<port>` 权限、配置注入与取消导出。`plugins` 的 provider 世界和施工单尚未定义这些能力；在补齐前，`providers` 只以 fake 端口验收。详见 [`providers-colab-wasm-host.md`](../../../issue/providers-colab-wasm-host.md)。
+- **Colab Wasm 宿主能力**（项目所有者确认）：Colab 插件需要 provider 世界的 HTTP 二进制句柄、动态 `127.0.0.1:<port>` 权限、配置注入与取消导出。`plugins` 的 provider 世界和施工单尚未定义这些能力；在补齐前，`providers` 只以 fake 端口验收。详见 [`providers-colab-wasm-host.md`](../../../issues/providers-colab-wasm-host.md)。
 - **密钥存放**：`settings.json` 沿用旧格式。本次迁移使用该存储，系统钥匙串是否提供另行决定；接口继续接收独立凭据。
 - **内置模型目录**：`model_catalog.json` 与 `model_limits.json` 从 `@earendil-works/pi-ai@0.85.1`（MIT）和旧版上限表提取，保留来源说明；随发行包更新或独立更新由使用反馈决定，本批采用随版本发布的静态数据。

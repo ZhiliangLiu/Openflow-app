@@ -134,7 +134,7 @@ git diff --check
 
 ## 8. 待定问题和已知缺口
 
-完整缺口列表与来龙去脉见 [`issue/README.md`](../../../issue/README.md)。
+完整缺口列表与来龙去脉见 [`issues/README.md`](../../../issues/README.md)。
 
 - Colab Wasm 宿主需要 provider 世界的 HTTP 二进制句柄、动态 localhost 权限、配置注入和取消导出；`plugins` 设计与其施工单尚未补齐，因此本批只用 fake。
 - 完整旧 `MediaGenerationCheckpoint` 与 `app` 任务记录的兼容恢复由 `app` 集成测试验收。
