@@ -63,11 +63,12 @@
 
 ### 2.2 `library/` 通用包
 
-`node-graph` 与 `rich-text` 是适配和验证的候选位置。能直接复用上游接口时，使用上游接口。有明确缺口时才实现通用适配或组件。旧格式、项目路径、撤销和节点业务分别留在所属业务 crate。
+`node-graph` 与 `rich-text` 是适配和验证的候选位置。`theme` 是视觉基础设施，供 `ui` 与其他通用 UI 包依赖。能直接复用上游接口时，使用上游接口。有明确缺口时才实现通用适配或组件。旧格式、项目路径、撤销和节点业务分别留在所属业务 crate。
 
 | 包 | 验证方向 | 使用方 | 文档 |
 |---|---|---|---|
 | `node-graph` | 先验证 FerrumFlow 的受控图、命中、驻留图数据和交互性能，再决定通用适配范围。 | `ui` | [node-graph](modules/node-graph.md) |
+| `theme` | 风格、调色板与明暗模式三层令牌，合成唯一外观来源并投影到 GPUI Kit `Theme`。Kit `Theme` 只有单层颜色与圆角，缺少风格层令牌、画布语义色和投影参数，且 `node-graph`、`rich-text` 不能依赖 `crates/` 下的 crate。 | `ui`、`node-graph`、`rich-text` | [theme](modules/theme.md) |
 | `rich-text` | 先验证 GPUI 编辑器的中文输入法、结构化编辑与复杂表格。通用文档树与编辑器适配须有具体需求和验证结果。 | `ui`。若通用文档树确有必要，再评估由 `text` 使用，并同步修改依赖表与模块契约 | [rich-text](modules/rich-text.md) |
 
 ## 3. 模块迁移与依赖选型
