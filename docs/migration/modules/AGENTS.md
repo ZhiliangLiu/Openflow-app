@@ -1,121 +1,127 @@
-# AGENTS.md — Writing module designs
+# AGENTS.md — 编写模块设计
 
-Rules for the documents in `docs/migration/modules/`. One file per module, named after the crate (`logging.md`, `canvas.md`, `node-graph.md`). A module doc is the **design and interface specification** of that module. It is the document other modules, `app` and `ui` code against.
+`docs/migration/modules/` 中文档的规则。每个模块一个文件，文件名与 crate 同名（`logging.md`、`canvas.md`、`node-graph.md`）。模块文档是该模块的**设计与接口规格**。其他模块、`app` 和 `ui` 代码依据它编写。
 
-What goes where:
+内容归属：
 
-| Document | Holds | Does not hold |
+| 文档 | 包含 | 不包含 |
 |---|---|---|
-| `modules/<name>.md` (this directory) | Responsibility, boundaries, interface design (contract), data formats, error model, behavior rules, acceptance, open questions, references to `master` | Step-by-step implementation, full source files, per-file instructions |
-| [`../tasks/<name>.md`](../tasks/) | How to build it: files, steps, verified code, per-task checks, parallel waves | Design rationale beyond a link back to the module doc |
-| [`../MIGRATION_PLAN.md`](../MIGRATION_PLAN.md) | Decisions across modules: goals, dependency choices, phases | Per-module interface details |
-| [`../AGENTS.md`](../AGENTS.md) | Migration-wide rules | Anything module-specific |
+| `modules/<name>.md`（本目录） | 职责、边界、接口设计（契约）、数据格式、错误模型、行为规则、验收、待定问题、对 `master` 的参考 | 分步实施、完整源文件、逐文件指令 |
+| [`../tasks/<name>.md`](../tasks/) | 如何构建：文件、步骤、已验证代码、逐任务检查、并行波次 | 超出回链模块文档范围的设计理由 |
+| [`../MIGRATION_PLAN.md`](../MIGRATION_PLAN.md) | 跨模块决策：目标、依赖选择、阶段 | 各模块接口细节 |
+| [`../AGENTS.md`](../AGENTS.md) | 迁移全局规则 | 任何模块特定内容 |
 
-Do not duplicate content between these documents; link instead. The root `AGENTS.md`, [`../../AGENTS.md`](../../AGENTS.md) and [`../AGENTS.md`](../AGENTS.md) apply here as well.
+不要在这些文档之间重复内容；改用链接。根 `AGENTS.md`、[`../../AGENTS.md`](../../AGENTS.md) 和 [`../AGENTS.md`](../AGENTS.md) 同样适用。
 
-## Header and currency
+## 兼容性与覆盖
 
-The header line states priority, owner, type and location, for example `> 优先级：P0　负责 agent：未分配　类型：业务 crate　位置：crates/logging/`.
+兼容性只到“能打开”：新版能打开旧版写出的项目，并继续用旧版的文件工作；旧版不需要打开新版。其他一律不兼容。所有模块都按新契约重新设计；旧接口、UI、命令、事件和模块边界都不沿用旧形式。旧数据只在打开和继续工作所需的范围内兼容；必须保留的内容见 [`../MIGRATION_PLAN.md`](../MIGRATION_PLAN.md) §4。
 
-When code and this document disagree, fix the document in the same change as the code. The document is not allowed to describe a design that was abandoned.
+每个模块的设计一次覆盖 `master` 中与它相关的全部代码和桌面功能。账号订阅、产品公告等线上运营功能除外。不要把旧功能留到后续阶段。`master` 是覆盖清单，不是实现模板：重新设计、合并、优化并扩展旧代码，而不是逐行照搬。文档漏掉的旧行为就是遗漏；有意改变的行为要写明改变点和理由；决定不迁移的行为要写明原因和替代。
 
-## Required sections, in this order
+## 头部与时效性
 
-Every module doc has these sections (Chinese headings, as in the existing files). Write "无" with a reason instead of omitting one.
+头部行说明优先级、负责人、类型和位置，例如 `> 优先级：P0　负责 agent：未分配　类型：业务 crate　位置：crates/logging/`。
 
-1. **职责**: what the module is for, in a short list. Say what it owns end to end.
-2. **master 现状 / master 参考**: see the dedicated rules below.
-3. **边界（不做什么）**: what is explicitly not done here and who does it instead (another module, `app`, `ui`). This section prevents scope creep and duplicate work.
-4. **允许的依赖**: internal dependencies (must match the rules in `../AGENTS.md`; every crate except `types` and `library/` depends on `logging`), then third-party crates with purpose, choice and a dated note. Choices follow `MIGRATION_PLAN.md` §3; a different crate needs the check described there.
-5. **设计**: whatever the module needs to be understood: storage layout, state machines, data flow, concurrency model, failure and degrade behavior, performance budget. Use diagrams and tables. Explain **why**, so the next person does not undo it.
-6. **契约（Contracts）**: see below.
-7. **对其他模块的要求**: conventions every consumer must follow (field names, ID formats, usage rules).
-8. **验收与测试**: see below.
-9. **待定问题**: decisions not made yet, each with the options and a recommendation.
+当代码与本文档不一致时，在同一次变更中修正文档。文档不得描述已被放弃的设计。
 
-## The contract section
+## 必需章节（按顺序）
 
-The contract is the public API as seen from outside. It is written before the implementation and kept equal to `src/contracts.rs`.
+每份模块文档都有以下章节（中文标题，与现有文件一致）。用带理由的“无”代替省略章节。
 
-* **对外提供**: public types, traits, functions and constants as Rust signatures. Show fields, builders, defaults and which types are `#[non_exhaustive]`. Plain data and traits only; no GPUI types and no `anyhow::Error` across the boundary.
-* **需要的端口**: traits this module defines for others to implement (the consumer owns the port; `app` provides the adapter). For each port say who implements it and what a fake in tests looks like. Write "无" when there is none.
-* **事件与错误**: typed errors with stable variants and when each is returned; events with their payloads; for long-running work the progress, cancellation and result shapes (shared through `types`). No UI text anywhere: say which variant or code `ui` maps to a localized message.
-* **数据格式**: every persisted or exchanged format (files, database tables, wire formats): fields, versions, defaults, unknown-field handling, migration direction. For formats inherited from `master`, state compatibility rules and link to the fixtures that prove them.
-* **并发与线程**: which calls block, which are async, which thread they may be called from, what is `Send`/`Sync`, how cancellation is signaled. Nothing in a module may block the UI thread.
-* **稳定性**: which parts are expected to change, and how (additive only).
+1. **职责**：模块的用途，用简短列表。说明它端到端拥有什么。
+2. **master 现状 / master 参考**：见下文专用规则。
+3. **边界（不做什么）**：这里明确不做什么，以及改由谁做（另一个模块、`app`、`ui`）。本章节防止范围蔓延和重复工作。
+4. **允许的依赖**：内部依赖（必须符合 `../AGENTS.md` 的规则；除 `types` 与 `library/` 外，每个 crate 都依赖 `logging`），然后是第三方 crate 及其用途、选择和带日期的说明。选择遵循 `MIGRATION_PLAN.md` §3；使用不同的 crate 需要该处描述的检查。
+5. **设计**：理解模块所需的一切：存储布局、状态机、数据流、并发模型、失败与降级行为、性能预算。使用图和表。解释**为什么**，以免下一个人推翻它。
+6. **契约（Contracts）**：见下文。
+7. **对其他模块的要求**：每个消费方必须遵循的约定（字段名、ID 格式、使用规则）。
+8. **验收与测试**：见下文。
+9. **待定问题**：尚未决定的事项，每项带选项和建议。
 
-Rules for writing interfaces:
+## 契约章节
 
-* Show the shape, not the implementation: signatures and a sentence per item. Private types and helper functions belong in the tasks, not here.
-* Every item says what it is for and its failure behavior. If a consumer could call it wrongly, say what happens.
-* Names follow the root `AGENTS.md`: full words, no `Kind` suffix, no `Ctx`.
-* Prefer one narrow, additive API over a wide one. When unsure, leave it out and list it under open questions.
+契约是从外部看到的公共 API。它在实现之前编写，并保持与 `src/contracts.rs` 一致。
 
-## References to `master`
+* **对外提供**：公共类型、trait、函数和常量，以 Rust 签名表示。展示字段、构建器、默认值，以及哪些类型是 `#[non_exhaustive]`。只允许普通数据和 trait；边界上不出现 GPUI 类型，也不出现 `anyhow::Error`。
+* **需要的端口**：本模块定义、由他人实现的 trait（消费方拥有端口；`app` 提供适配器）。每个端口说明由谁实现，以及测试中的假实现是什么样。没有时写“无”。
+* **事件与错误**：带稳定变体的类型化错误，以及每种错误何时返回；事件及其负载；长时间运行工作的进度、取消和结果形状（通过 `types` 共享）。任何地方都不出现 UI 文本：说明 `ui` 把哪个变体或代码映射为本地化消息。
+* **数据格式**：每个持久化或交换的格式（文件、数据库表、传输格式）：字段、版本、默认值、未知字段处理、迁移方向。对于从 `master` 继承的格式，说明兼容规则，并链接到证明它们的夹具。
+* **并发与线程**：哪些调用阻塞、哪些异步、可以从哪个线程调用、什么类型是 `Send`/`Sync`、取消如何发出信号。模块中的任何东西都不得阻塞 UI 线程。
+* **稳定性**：哪些部分预期会变化，以及如何变化（只增不改）。
 
-The `master` branch is the previous TypeScript/Vue version and the source of truth for **behavior and data formats**. Each module doc must say what exists there, so implementers read the right code before writing.
+编写接口的规则：
 
-* Use the heading **master 参考** when the module migrates existing behavior, and **master 现状（不迁移，重新设计）** when it replaces something that is only loosely related.
-* List exact paths on `master` (`apps/server/src/...`, `packages/...`) and the symbols to read: functions, types, routes, store names. A directory name alone is not enough; build the list by reading the files.
-* For each path, one line each on: what it does, **what to keep** (behavior, field names, defaults, error cases, edge cases, ordering guarantees), and **what to drop** (HTTP shell, multi-tenant, JS-only workarounds, Electrobun-specific code).
-* Point at the data: where the old format is written and read, a real sample to copy as a fixture, and the compatibility rule (unknown fields kept, IDs unchanged, relative paths unchanged).
-* Record behaviors that are easy to miss: implicit defaults, normalization on load, ordering, timing, retries, limits, platform branches (for example code that only runs on one OS).
-* Say when `master` has nothing relevant, so the reader knows the search was done.
-* If `master` contradicts this document, `master` wins on behavior; fix the document or record the discrepancy under open questions.
-* Read files with `git show master:<path>`. Never paste TypeScript into the doc or the crate; describe behavior in words and in tests.
-* Paths under "Not migrated" in `../AGENTS.md` are never ported. Route and view files there may be read
-  only for the behavior the module doc names.
+* 展示形状，而不是实现：签名加上每项一句话。私有类型和辅助函数属于施工单，不属于这里。
+* 每一项都说明用途和失败行为。如果消费方可能错误调用，说明会发生什么。
+* 命名遵循根 `AGENTS.md`：完整单词，不加 `Kind` 后缀，不用 `Ctx`。
+* 优先使用一个狭窄、只增的 API，而不是宽泛的 API。不确定时，省略它并列入待定问题。
 
-## Cross-cutting requirements to design in
+## 对 `master` 的参考
 
-State how the module handles each of these, or "不适用" with the reason:
+`master` 分支是之前的 TypeScript/Vue 版本，也是**旧行为与数据格式**的事实来源。每份模块文档都必须说明那里有什么，以便实施者在动手前阅读正确的代码。
 
-* **Logging**: which events the module emits (level, target, fields), which spans it opens (task, session, run), and what it must never log. Rules are in `../AGENTS.md`; `library/` packages use `tracing` directly.
-* **i18n**: the module produces no UI strings. List the errors and states `ui` has to localize, so the `ui` doc can derive its keys.
-* **Data safety**: which user data it reads or writes, and that all writes go through `workspace`. Deletions need explicit, operation-specific confirmation.
-* **Cancellation and progress**: for every long operation, how it is cancelled and how progress is reported.
-* **Failure and degradation**: what happens when disk, network, a provider or a subprocess fails; what is retried, what is surfaced.
-* **Performance**: the budget that matters for the module (latency, memory, throughput) tied to the targets in `MIGRATION_PLAN.md`, and how it is measured.
-* **Platform**: macOS is the first target; list Windows and Linux differences that affect the design.
-* **Security and privacy**: secrets handling, sandboxing, paths and symlinks, untrusted input.
+* 模块迁移现有行为时使用标题 **master 参考**；模块只替换松散相关的内容时使用 **master 现状（不迁移，重新设计）**。
+* 列出 `master` 上的精确路径（`apps/server/src/...`、`packages/...`）和要阅读的符号：函数、类型、路由、store 名称。只给目录名不够；通过阅读文件来建立清单。
+* 对每个路径用一行说明：它做什么，**保留什么**（行为、字段名、默认值、错误情况、边界情况、排序保证），以及**丢弃什么**（HTTP 外壳、多租户、仅 JS 的变通、Electrobun 专用代码）。
+* 指向数据：旧格式在哪里写入和读取，一个可复制为夹具的真实样本，以及兼容规则（保留未知字段、ID 不变、相对路径不变）。
+* 记录容易遗漏的行为：隐式默认值、加载时的规范化、排序、时序、重试、限制、平台分支（例如只在某个操作系统运行的代码）。
+* 说明 `master` 没有相关内容时也要写明，让读者知道搜索已经做过。
+* 如果模块文档对旧行为的描述与 `master` 矛盾，以 `master` 为准，修正文档或在待定问题下记录差异；有意改变旧行为的，写明改变点和理由，不视为矛盾。
+* 用 `git show master:<path>` 阅读文件。绝不把 TypeScript 粘贴进文档或 crate；用文字和测试描述行为。
+* `../AGENTS.md` 中“不迁移”下的路径永不移植。那里的路由和视图文件只能为模块文档点名的行为而阅读。
 
-## Acceptance and tests
+## 须设计覆盖的横切要求
 
-* List behaviors, not test names: each item is something a reviewer can check, grouped as in the existing docs.
-* Include old-data round trips where the module reads or writes user data (fixtures copied from `master`, secrets and personal data removed), behavior comparisons with `master`, and cancellation, failure and progress paths.
-* Mark each item as covered by the reference implementation or as a known gap. Do not list an acceptance item the tests do not cover without saying so.
-* Say which tests need a platform or hardware the CI does not have.
-* Follow the testing rules in the root `AGENTS.md`; say which tests are integration tests and which need `insta` snapshots.
+说明模块如何处理以下各项，或写“不适用”及原因：
 
-## Open questions
+* **日志**：模块发出哪些事件（级别、target、字段），打开哪些 span（任务、会话、运行），以及绝不记录什么。规则见 `../AGENTS.md`；`library/` 包直接使用 `tracing`。
+* **i18n**：模块不产生 UI 字符串。列出 `ui` 需要本地化的错误和状态，以便 `ui` 文档派生其键。
+* **数据安全**：模块读写哪些用户数据，以及所有写入都经过 `workspace`。删除需要按操作明确确认。
+* **取消与进度**：对每个长时间操作，说明如何取消、如何报告进度。
+* **失败与降级**：磁盘、网络、供应商或子进程失败时发生什么；哪些重试，哪些呈现给用户。
+* **性能**：模块重要的预算（延迟、内存、吞吐），与 `MIGRATION_PLAN.md` 中的目标挂钩，以及如何测量。
+* **平台**：macOS 是首个目标；列出影响设计的 Windows 和 Linux 差异。
+* **安全与隐私**：密钥处理、沙箱、路径与符号链接、不可信输入。
 
-* One bullet per question, with the options, your recommendation and what depends on the answer.
-* Questions only the project owner can answer (naming, directories, licenses, product behavior, freezing a contract) are marked as such and are not decided by the implementer.
-* Remove a question once it is decided and move the decision into the relevant section or `MIGRATION_PLAN.md`.
+## 验收与测试
 
-## Writing style
+* 列出行为，而不是测试名称：每项都是审阅者可以检查的内容，按现有文档的方式分组。
+* 在模块读写用户数据的地方包括旧数据往返（从 `master` 复制的夹具，去除密钥和个人数据）、与 `master` 的行为对比，以及取消、失败和进度路径。
+* 把每项标记为参考实现已覆盖，或标记为已知缺口。不要列出测试未覆盖的验收项而不说明。
+* 说明哪些测试需要 CI 没有的平台或硬件。
+* 遵循根 `AGENTS.md` 的测试规则；说明哪些是集成测试，哪些需要 `insta` 快照。
 
-* Chinese prose, English identifiers and code, matching the existing module docs.
-* Code blocks in module docs are interface sketches and are kept free of comments, like all code in this repository. Explain in the surrounding prose or in a table.
-* Prefer tables for dependencies, errors, fields and file lists; short diagrams for flows; short paragraphs for rationale.
-* Define a term where it first appears and keep the same name for the same thing across all module docs.
-* Dated facts (stars, versions, benchmark numbers) carry their date.
-* No conversation or iteration history, no "as discussed", no TODOs.
+## 待定问题
 
-## Changing a module doc
+* 每个问题一条，带选项、建议，以及什么依赖答案。
+* 只有项目所有者能回答的问题（命名、目录、许可证、产品行为、冻结契约）标明为所有者问题，实施者不代为决定。
+* 问题一旦决定，移除它并把决定移入相关章节或 `MIGRATION_PLAN.md`。
 
-* A contract change is its own change: update this module's doc and every consumer doc affected, say what breaks, and prefer additive changes.
-* A consumer that needs something missing writes the port it wants in its own doc and asks `app` to adapt; it does not edit another module's doc.
-* Changing a dependency edge between workspace crates updates the affected module docs and `MIGRATION_PLAN.md` §2 first.
-* When a module's design changes, update `../tasks/<name>.md` in the same change. A task breakdown that no longer matches the design is rewritten, not marked stale.
+## 写作风格
 
-## Review checklist
+* 中文叙述，英文标识符和代码，与现有模块文档一致。
+* 模块文档中的代码块是接口草图，像仓库中的所有代码一样不带注释。在周围文字或表格中解释。
+* 依赖、错误、字段和文件清单优先用表格；流程用短图；理由用短段落。
+* 术语首次出现时定义，并在所有模块文档中对同一事物使用同一名称。
+* 带日期的事实（Star 数、版本、基准数字）标注日期。
+* 不出现对话或迭代历史，不出现“如前所述”，不出现 TODO。
 
-* Can another module's author code against the contract section alone?
-* Does every public item state its purpose and failure behavior, with no UI strings?
-* Are `master` paths and symbols listed after actually reading them, with what to keep and drop?
-* Do boundaries say who does the neighboring work?
-* Are logging, i18n, data safety, cancellation, failure, performance and platform each addressed?
-* Does acceptance separate covered items from gaps, and include old-data round trips where relevant?
-* Are open questions decided where possible and owner-only questions marked?
-* Does the document match the code and the task breakdown?
+## 修改模块文档
+
+* 契约变更是独立变更：更新本模块文档和每个受影响的消费方文档，说明什么会破坏，并优先使用增量变更。
+* 需要缺失内容的消费方在自己的文档中写下想要的端口，并请 `app` 适配；它不编辑另一个模块的文档。
+* 修改工作区 crate 之间的依赖边，先更新受影响的模块文档和 `MIGRATION_PLAN.md` §2。
+* 模块设计变化时，在同一变更中更新 `../tasks/<name>.md`。不再匹配设计的施工单应重写，而不是标记为过时。
+
+## 审阅清单
+
+* 另一个模块的作者能否只依据契约章节编写代码？
+* 每个公共项是否说明用途和失败行为，且没有 UI 字符串？
+* 是否在真正阅读后列出 `master` 路径和符号，并说明保留和丢弃什么？
+* 边界是否说明谁做相邻工作？
+* 日志、i18n、数据安全、取消、失败、性能和平台是否都得到处理？
+* 验收是否区分已覆盖项和缺口，并在相关处包括旧数据往返？
+* 待定问题是否在可能处已决定，仅所有者能回答的问题是否标明？
+* 文档是否一次覆盖其范围内 `master` 的全部功能，以重新设计和扩展代替照搬，并且兼容承诺只到新版打开旧项目并继续工作？
+* 文档是否与代码和施工单一致？
