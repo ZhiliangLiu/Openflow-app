@@ -337,6 +337,60 @@ async fn popup_joins_context_and_closing_tabs_closes_session() {
 
 #[tokio::test]
 #[ignore = "requires a local Chromium installation"]
+async fn blank_popup_is_retained_and_navigates() {
+    let (base, _requests) = start_server().await;
+    let profile = tempfile::tempdir().expect("profile");
+    let client = BrowserClient::new(test_options(profile.path())).expect("client");
+    let owner = TaskId::new();
+    let state = open(&client, &owner, format!("{base}/")).await;
+    let snapshot = snapshot_all(&client, &owner).await;
+    let popup = reference(&snapshot, "Blank popup target");
+    client
+        .execute(
+            &owner,
+            BrowserRequest::new(BrowserAction::Click { reference: popup }),
+            request_context(),
+        )
+        .await
+        .expect("click blank popup");
+    let active = state.clone();
+    let mut navigated = false;
+    for _ in 0..60 {
+        let result = client
+            .execute(
+                &owner,
+                BrowserRequest::new(BrowserAction::Tabs { offset: 0 })
+                    .with_session(active.session_id().clone()),
+                request_context(),
+            )
+            .await
+            .expect("tabs");
+        if let BrowserOutput::Tabs { tabs, page } = result.output()
+            && page.total() >= 2
+            && let Some(tab) = tabs.iter().find(|tab| tab.active())
+            && tab.url().ends_with("/popup")
+        {
+            navigated = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(navigated, "blank popup did not navigate to the fixture");
+    assert!(tab_total(&client, &owner, &active).await >= 2);
+    client
+        .execute(
+            &owner,
+            BrowserRequest::new(BrowserAction::CloseTab { tab_id: None })
+                .with_session(active.session_id().clone()),
+            request_context(),
+        )
+        .await
+        .expect("close first tab");
+    client.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+#[ignore = "requires a local Chromium installation"]
 async fn live_frame_is_bounded_and_shutdown_reaps_processes() {
     let (base, _requests) = start_server().await;
     let profile = tempfile::tempdir().expect("profile");

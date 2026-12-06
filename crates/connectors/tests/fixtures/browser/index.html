@@ -14,6 +14,7 @@
 <div id="hoverMenu" hidden><a id="hoverLink" href="/hovered">Hovered link</a></div>
 <a id="blocked" href="http://user:secret@127.0.0.1:{{PORT}}/forbidden">Blocked target</a>
 <a id="popup" href="/popup" target="_blank">Popup target</a>
+<button id="blankPopup" aria-label="Blank popup target">Blank popup target</button>
 <iframe src="/frame" title="Fixture frame"></iframe>
 <p id="echo"></p>
 <script>
@@ -25,6 +26,12 @@ document.getElementById('name').addEventListener('input', (event) => {
 });
 document.getElementById('hover').addEventListener('mouseover', () => {
   document.getElementById('hoverMenu').hidden = false;
+});
+document.getElementById('blankPopup').addEventListener('click', () => {
+  const child = window.open('about:blank', '_blank');
+  window.setTimeout(() => {
+    if (child) child.location.href = '/popup';
+  }, 250);
 });
 </script>
 </body>

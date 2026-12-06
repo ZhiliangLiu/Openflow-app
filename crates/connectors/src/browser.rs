@@ -524,7 +524,6 @@ pub enum BrowserInput {
     Reload,
 }
 
-#[derive(Clone)]
 pub struct BrowserEvents {
     subscriber: Arc<Subscriber>,
     runtime: Arc<Runtime>,
@@ -638,6 +637,7 @@ struct PageKey(u64);
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct PageInfo {
     url: Option<String>,
+    raw_url: Option<String>,
     title: String,
     can_go_back: bool,
     can_go_forward: bool,
@@ -851,6 +851,15 @@ fn allowed_document_url(value: &str) -> bool {
         matches!(parsed.scheme(), "http" | "https")
             && parsed.username().is_empty()
             && parsed.password().is_none()
+    })
+}
+
+fn is_internal_popup_document(url: Option<&str>) -> bool {
+    url.is_none_or(|value| {
+        value.is_empty()
+            || value.starts_with("about:blank")
+            || value.starts_with("chrome-error://")
+            || allowed_document_url(value)
     })
 }
 
@@ -2311,6 +2320,7 @@ impl Runtime {
                         tab_id.clone(),
                         PageInfo {
                             url: None,
+                            raw_url: None,
                             title: String::new(),
                             can_go_back: false,
                             can_go_forward: false,
@@ -2604,11 +2614,7 @@ impl Runtime {
             .await?;
             match page_info {
                 Ok(info) => {
-                    if info
-                        .url
-                        .as_deref()
-                        .is_some_and(|url| !allowed_document_url(url))
-                    {
+                    if !is_internal_popup_document(info.raw_url.as_deref()) {
                         if let Err(error) = self.backend.close_page(descriptor.page).await {
                             logging::debug!(session_id = %session.id, phase = "popup", code = %error.code(), "browser popup close failed");
                         }
@@ -4314,7 +4320,7 @@ impl BrowserBackend for RealBackend {
     fn page_info(&self, page: PageKey) -> BackendFuture<'_, PageInfo> {
         Box::pin(async move {
             let page = self.page(page)?;
-            let url = page.url().await.map_err(map_backend_error)?;
+            let raw_url = page.url().await.map_err(map_backend_error)?;
             let title = match page.get_title().await {
                 Ok(Some(title)) => title,
                 Ok(None) | Err(_) => String::new(),
@@ -4328,11 +4334,13 @@ impl BrowserBackend for RealBackend {
                 .ok()
                 .and_then(|index| history.entries.get(index))
                 .map(|entry| entry.url.clone());
-            let url = url
+            let url = raw_url
+                .clone()
                 .filter(|value| allowed_document_url(value))
                 .or_else(|| history_url.filter(|value| allowed_document_url(value)));
             Ok(PageInfo {
                 url,
+                raw_url,
                 title,
                 can_go_back: history.current_index > 0,
                 can_go_forward: usize::try_from(history.current_index)
@@ -5298,7 +5306,8 @@ mod tests {
                     .filter(|entry| !entry.closed)
                     .ok_or_else(|| connector_error(ConnectorErrorCode::BrowserTabUnavailable))?;
                 Ok(PageInfo {
-                    url: entry.url.clone(),
+                    url: entry.url.clone().filter(|url| allowed_document_url(url)),
+                    raw_url: entry.url.clone(),
                     title: entry.title.clone(),
                     can_go_back: entry.index > 0,
                     can_go_forward: entry.index + 1 < entry.history.len(),
@@ -5642,6 +5651,9 @@ mod tests {
             },
             BrowserAction::Navigate {
                 url: "javascript:alert(1)".to_owned(),
+            },
+            BrowserAction::Navigate {
+                url: "about:blank".to_owned(),
             },
             BrowserAction::Click {
                 reference: "x".repeat(101),
@@ -6413,6 +6425,125 @@ mod tests {
         };
         assert_eq!(tabs.len(), 2);
         assert_eq!(tabs.iter().filter(|tab| tab.active()).count(), 1);
+    }
+
+    #[tokio::test]
+    async fn subscriptions_are_independent() {
+        let (client, backend) = test_client();
+        let owner = TaskId::new();
+        let state = open(&client, &owner).await;
+        let mut first = client
+            .subscribe(&owner, state.session_id())
+            .expect("first subscription");
+        let mut second = client
+            .subscribe(&owner, state.session_id())
+            .expect("second subscription");
+        assert!(matches!(
+            first.next().await.expect("first state"),
+            BrowserEvent::State(_)
+        ));
+        assert!(matches!(
+            second.next().await.expect("second state"),
+            BrowserEvent::State(_)
+        ));
+        drop(first);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        assert_eq!(lock(&backend.state).stopped_streams, 0);
+        let page = backend.page_key();
+        backend.send_frame(
+            page,
+            RawFrame {
+                jpeg: Arc::from(vec![3_u8; 8]),
+                width: 640,
+                height: 480,
+            },
+        );
+        let frame = loop {
+            match second.next().await.expect("event") {
+                BrowserEvent::Frame(frame) => break frame,
+                BrowserEvent::State(_) => continue,
+                other => panic!("unexpected event {other:?}"),
+            }
+        };
+        assert_eq!(frame.width(), 640);
+        drop(second);
+        for _ in 0..100 {
+            if lock(&backend.state).stopped_streams > 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(lock(&backend.state).stopped_streams > 0);
+    }
+
+    #[tokio::test]
+    async fn blank_popup_stays_open_and_can_navigate() {
+        let (client, backend) = test_client();
+        let owner = TaskId::new();
+        let state = open(&client, &owner).await;
+        let initial_page = backend.page_key();
+        backend.set_snapshot(vec![node(0, "open popup")]);
+        let snapshot = client
+            .execute(
+                &owner,
+                BrowserRequest::new(BrowserAction::Snapshot { offset: 0 }),
+                context(5),
+            )
+            .await
+            .expect("snapshot");
+        let BrowserOutput::Snapshot { snapshot, .. } = snapshot.output() else {
+            panic!("snapshot output");
+        };
+        let reference = snapshot
+            .split_once(']')
+            .map(|(prefix, _)| prefix.trim_start().trim_start_matches('[').to_owned())
+            .expect("reference");
+        backend.set_popup("about:blank");
+        let clicked = client
+            .execute(
+                &owner,
+                BrowserRequest::new(BrowserAction::Click { reference }),
+                context(5),
+            )
+            .await
+            .expect("click popup");
+        assert_ne!(clicked.state().tab_id(), state.tab_id());
+        let popup_page = {
+            let fake = lock(&backend.state);
+            fake.pages
+                .iter()
+                .find(|(key, page)| {
+                    **key != initial_page && page.url.as_deref() == Some("about:blank")
+                })
+                .map(|(key, _)| *key)
+                .expect("popup page")
+        };
+        let tabs = client
+            .execute(
+                &owner,
+                BrowserRequest::new(BrowserAction::Tabs { offset: 0 }),
+                context(5),
+            )
+            .await
+            .expect("tabs");
+        let BrowserOutput::Tabs { tabs, .. } = tabs.output() else {
+            panic!("tabs output");
+        };
+        assert_eq!(tabs.len(), 2);
+        let url = "http://127.0.0.1/popup".to_owned();
+        let navigated = client
+            .execute(
+                &owner,
+                BrowserRequest::new(BrowserAction::Navigate { url: url.clone() }),
+                context(5),
+            )
+            .await
+            .expect("navigate popup");
+        assert_eq!(navigated.state().url(), Some(url.as_str()));
+        assert_eq!(
+            lock(&backend.state).navigated_pages.last(),
+            Some(&(popup_page, url))
+        );
     }
 
     #[tokio::test]
