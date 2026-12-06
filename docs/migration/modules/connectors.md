@@ -99,6 +99,7 @@ Agent 工具的应用侧名称沿用 `mcp_` 前缀。将远端名称的非 ASCII
 | `McpTestReport`、`McpTool`、`McpToolResult` | 测试报告含服务名和工具摘要。工具描述含原始名称、标题、描述、输入/输出 Schema 与注解。工具结果含内容有序列表、可选结构化 JSON 和 `is_error`。 |
 | `McpResource`、`McpResourceTemplate`、`McpResourceContent`、`McpPrompt`、`McpPromptResult` | 保留名称、标题、描述、原始 URI 或 URI 模板、MIME 类型、文本/二进制内容，以及提示参数定义和角色消息。 |
 | `McpObservation`、`McpStatus`、`McpEvent` | 观察持有初始快照与游标。状态包括停用、空闲、连接中、已连接、失败。事件包括 `StatusChanged`、`CatalogInvalidated`、`ResyncRequired`。错误携带稳定码，目录失效带资源/资源模板/提示/工具分类及当前连接修订。 |
+| `McpConnectConfig`、`McpServerRecord` | `McpConnectConfig` 由 `app` 用 `new(server, revision, transport)` 构造，`with_executable`、`with_non_loopback_http_authorized` 和 `with_bearer_token` 补充当次授权值。`McpServerRecord` 的 serde 形状与 `settings.json` 的 `connectors.mcp.servers` 一致，未知字段原样保留。 |
 
 缺失 `mcp` 时服务和安装包列表默认空。
 
@@ -218,6 +219,7 @@ pub enum A2aStatus {
 | `A2aProgress` | Submitted/Working 区分和类型化的结果片段。无片段时由宿主显示相应状态。 |
 | `A2aOutcome` | `A2aStatus`、可选最后已知续接值、类型化的结果片段、`truncated` 和可选的清洗后 `ConnectorError`。 |
 | `A2aResultPart` | 枚举含 `Text(String)`、`RemoteUrl { filename: Option<String>, url: String }`、`RemoteAttachment { filename: Option<String>, bytes: u64 }`；JSON 已投影为文本。 |
+| `A2aTeamRecord` | `card_url`、可选 `approved_service_origin`、`enabled`、可选 `token`、`installed_at_ms`、`card` 摘要和未知字段。serde 往返原生设置，`Debug` 隐藏地址和令牌。 |
 
 `new` 创建受限 HTTP 客户端且不发送网络请求。`connect` 负责读取 Card 和选择接口。配置验证只读取返回的摘要。每次实际调用取新连接后，宿主在短暂的设置准入边界内重新核对配置状态和权限，再同步调用 `run` 登记本轮发送。登记失败不提交。登记只取得执行权。开始向传输交付消息时标记为可能已发送，执行权、首次发送与取消采用同一准入状态裁决；取消发生在发送前可安全结束。运行流交接后，发送失败、取消、协议错误与远端结果统一通过一次 `Finished` 结束。远端错误和本地错误对用户的呈现由宿主决定。应用把远端任务作为现有子任务工具的远端分支，单项结果仍关联请求数组原位置，远端用量不计入本地模型。适配器根据应用任务和授权状态消费事件，保存可续接引用并提交终态。
 
