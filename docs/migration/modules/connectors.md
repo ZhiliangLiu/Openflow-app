@@ -354,3 +354,4 @@ A2A 使用共享 `ConnectorError`，连接失败、权限拒绝、超时、取�
 - A2A 运行响应和 SSE 事件没有解析前大小上限。`a2a-client-lf` 的 JSON/SSE 读取无界，当前只限制投影后的文本和产物数量。需要收紧时替换 `Transport` 实现，公共 `A2aClient` 不变。
 - `reqwest` 的连接后 peer 校验已通过 `connector_layer` 验证：包装 `hyper_util::client::legacy::connect::Connected` 的 `HttpInfo` 读取实际 `remote_addr`。网页抓取每跳新建客户端并校验，不依赖自写 connector。
 - 浏览器快照文本的行格式沿用 `master:packages/tools/browser/src/host.ts` 的 `[ref] role "name" value disabled checked` 与 depth 缩进，不定义新格式。
+- MCPB 0.3/0.4 清单没有签名字段，`McpBundlePreview` 当前不报告签名状态。若引入签名格式，需要扩展预览、安装计划和安装记录。

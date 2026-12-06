@@ -6,6 +6,7 @@ use std::time::Instant;
 pub use crate::a2a::*;
 pub use crate::browser::*;
 pub use crate::mcp::*;
+pub use crate::mcp_bundle::*;
 pub use crate::web::*;
 
 use types::AppError;
