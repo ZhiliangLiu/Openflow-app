@@ -1,5 +1,7 @@
 # connectors 施工单
 
+## 概览
+
 实现[连接器规格](../modules/connectors.md)的 MCP、A2A、浏览器、网页搜索与抓取。各能力在临时目录和本地假服务中独立验收。`app` 在模块验收后接入设置、权限与工具注册。
 
 ## 实现约定
@@ -25,7 +27,23 @@
 
 实现模块在 T1 创建空文件并声明，T2–T6 各自补齐所拥有的模块。T1 拥有连接器依赖解析。T7 在同步 T1 的锁文件后仅解析应用新增依赖。若候选验证决定更换依赖，先独立更新相应规格与依赖清单，再同步这些分支。
 
+T2–T6 合并后，由集成者在同一 worktree 把各模块的公开类型从 `contracts.rs` 重导出，并把实际签名补进模块规格，再运行整体验收。各分支不得修改 `contracts.rs`、`connectors.rs` 或模块规格。
+
 `app` 读取原生设置并取得授权，创建 `RequestContext` 后调用连接器。连接器向远端发出操作并返回类型化数据。需要落盘或注册为工具的结果交回 `app`，写入由 `workspace` 处理。
+
+## 数据流
+
+```
+settings.json ──app──▶ 授权与连接修订 ──▶ McpClient / A2aClient / BrowserClient / WebClient
+                                              │
+Agent 工具调用 ──app──▶ RequestContext ────────┤
+                                              ▼
+                                  类型化结果 / 事件 / ConnectorError
+                                              │
+                        app 投影为工具结果、TaskEvent、设置状态或浏览器视图
+```
+
+设置和凭据只由 `app` 读取；连接器不持久化设置、浏览器数据或页面正文。
 
 ## 任务
 
@@ -33,11 +51,11 @@
 
 - **目的**　为五项能力建立统一取消、错误、状态和构建边界。
 - **前置**　读取模块规格、`types::CancellationToken`、`types::AppError` 及 `SettingsStore::set`；按迁移计划核验候选依赖的客户端模式、TLS、代理与平台支持。
-- **文件**　修改 `crates/connectors/{Cargo.toml,src/connectors.rs,src/contracts.rs}` 与根 `Cargo.lock`，创建上表五个实现模块。共享契约测试放在 `src/contracts.rs` 末尾。
-- **接口**　按规格声明 `RequestContext` 和 `ConnectorError`，统一从 `contracts` 对外重导出。错误使用稳定码和安全原因，业务路径仅使用 `types` 已有的取消与错误类型。
-- **步骤**　先声明模块，再实现共享值和转换。依赖限定为计划内功能且不启用服务端入口；记录构建和试验命令。本任务是 T1–T6 中唯一写根锁文件的任务。
-- **注意事项**　取消由请求入口继承，业务网络和进程操作写在对应任务。错误码映射到 `error.connectors.<suffix>`。本任务无运行日志。
-- **验收**　`cargo test -p connectors --locked --lib contracts` 覆盖已取消、过期及期限继承，错误转换覆盖稳定码和清理的原因。`cargo build -p connectors --locked` 和 `cargo metadata --locked --no-deps --format-version 1` 退出 0。
+- **文件**　修改 `crates/connectors/{Cargo.toml,src/connectors.rs,src/contracts.rs}` 与根 `Cargo.lock`，创建上表五个实现模块和 `crates/connectors/tests/dependencies.rs`。共享契约测试放在 `src/contracts.rs` 末尾。
+- **接口**　只声明 `RequestContext`、`ConnectorError`、通用错误码、模块树和空模块；各能力的公开类型由 T2–T6 在自己的模块文件声明，合并后由契约冻结步骤统一从 `contracts` 重导出。错误使用稳定码和安全原因，业务路径仅使用 `types` 已有的取消与错误类型。
+- **步骤**　先声明模块，再实现共享值和转换，再写依赖 spike。spike 覆盖 `rmcp` stdio 与 Streamable HTTP 类型、`a2a-client-lf` 两种绑定、`chromiumoxide` 连接、`process-wrap` 子进程包装和 `reqwest::ClientBuilder::connector_layer` 的 peer 校验路径。依赖限定为计划内功能且不启用服务端入口；记录构建和试验命令。本任务是 T1–T6 中唯一写根锁文件的任务。
+- **注意事项**　取消由请求入口继承，业务网络和进程操作写在对应任务。错误码映射到 `error.connectors.<suffix>`。本任务无运行日志。`rmcp` 的 `reinit_on_expired_session` 必须在 T2 关闭；浏览器子进程用 `process-wrap` 启动，再用 `chromiumoxide::Browser::connect` 接管。
+- **验收**　`cargo test -p connectors --locked --lib contracts` 覆盖已取消、过期及期限继承，错误转换覆盖稳定码和清理的原因。`cargo test -p connectors --locked --test dependencies` 编译并运行依赖 spike。`cargo build -p connectors --locked` 和 `cargo metadata --locked --no-deps --format-version 1` 退出 0。
 
 ### T2 实现 MCP 连接、目录与调用
 
@@ -66,11 +84,11 @@
 - **目的**　提供可继续、可查询、可取消的远程团队委派。
 - **前置**　共享请求上下文与错误映射可用。读取 `master:packages/teamScaffold/src/a2a.ts` 的 Card 客户端、`master:apps/server/src/agent/teams/remote.ts` 的远端投影和断流处理、`master:apps/server/src/agent/tools/subAgent.ts` 的工具参数和远端分派、`master:apps/server/src/routes/agents/connect.ts` 的验证保存流程。记录 `master` 提交及 `@a2a-js/sdk` 1.2.0 的锁文件来源。
 - **文件**　实现 `crates/connectors/src/a2a.rs` 和 `crates/connectors/tests/a2a.rs`，夹具放入 `crates/connectors/tests/fixtures/a2a/card.json`、`jsonrpc.sse`、`rest.sse` 与 `direct-message.json`，分别固定 Card、两种事件流及普通回复。由共享契约任务声明公开类型和依赖，由应用装配任务实现设置与工具适配。
-- **协议验证**　用本地 HTTP 假端点分别回放 v1.0 JSON-RPC 和 REST。固定 Card 绝对 URL、协议头、绑定顺序、租户、接口来源授权、Bearer 同源和禁止重定向。请求侧用官方 SDK 类型序列化。使用同一带边界策略的 HTTP 客户端获取精确 Card URL 并构造 SDK 传输，锁定通过验证的依赖版本。若 SDK 不能对解析前的响应与单帧实施流式大小限制，在 SDK 传输接口下补最薄的 HTTP 限流适配，协议类型和会话逻辑仍用 SDK。
+- **协议验证**　用本地 HTTP 假端点分别回放 v1.0 JSON-RPC 和 REST。固定 Card 绝对 URL、协议头、绑定顺序、租户、接口来源授权、Bearer 同源和禁止重定向。请求侧用官方 SDK 类型序列化。Card 由连接器自己的受限 HTTP 客户端按原样获取，运行使用 SDK 的 `JsonRpcTransport` / `RestTransport`，两者都注入禁止重定向、禁用系统代理和不自动重试的 `reqwest::Client`。运行响应和 SSE 事件不设解析前字节上限，按模块规格的待定问题记录。
 - **运行实现**　为 `connect` 应用最多 20 秒的 Card 验证预算并生成安全摘要；为 `run` 实现单次提交、流与普通回复共用投影、续接 ID 验证、产物替换与追加，以及唯一终态。保留状态快照的身份和终态；中间进度允许在观察落后时合并。断流与取消的独立 15 秒收尾只查询或取消同一任务，统计请求次数证明用户消息没有重发。稳定错误码和结构化日志使用模块规格。
 - **验收**　`cargo test -p connectors --locked --test a2a` 通过以下测试。真实远端和系统账户不参与自动化。
   - `resolves_exact_card_and_selects_jsonrpc_or_rest` 覆盖 URL 精确读取、两种绑定、Card 顺序、租户、流与普通回复和不支持的接口。
-  - `rejects_redirects_and_cross_origin_bearer` 覆盖 Card 与接口重定向、HTTP(S) URL 验证、未经授权的跨源候选、已批准接口仍不收 Card 凭据、过大响应和日志脱敏。
+  - `rejects_redirects_and_cross_origin_bearer` 覆盖 Card 与接口重定向、HTTP(S) URL 验证、未经授权的跨源候选、已批准接口仍不收 Card 凭据、Card 超过 2 MiB 和日志脱敏。
   - `projects_direct_reply_and_streamed_task` 覆盖直接回复、最新快照、状态消息、追加产物、有界 UTF-16 结果、二进制附件元信息及输出顺序。
   - `continues_same_task_after_input_and_rejects_mismatched_ids` 覆盖补充输入、等待认证、原任务与上下文 ID、错配拒绝和仅有上下文 ID 时的串行准入。每轮都有独立用户消息 ID。
   - `checks_known_task_after_disconnect_without_resending` 覆盖查询到各终态、远端仍忙、查询超时、无任务 ID 和结果未知。
@@ -84,12 +102,12 @@
 - **文件**　修改 `crates/connectors/src/browser.rs` 的 `BrowserClient` 与私有运行时。创建 `crates/connectors/tests/browser.rs`、`crates/connectors/tests/fixtures/browser/index.html`、`crates/connectors/tests/fixtures/browser/frame.html`，分别覆盖运行时契约、交互页面与 iframe。公共声明、crate 根、依赖和锁文件由 T1 负责。
 - **接口**　实现规格的 `BrowserClient::{new,execute,input,subscribe,close_owner,shutdown}` 与 `BrowserEvents::next`。接受 `app` 已绑定的所有者 ID、私有临时资料根和请求上下文，返回版本化状态及受限的帧；原型内部伪 CDP 与真 CDP 使用同一状态机。后续 `app` 绑定项目或临时对话并对 UI 暴露只读画面与人工输入句柄。
 - **步骤**
-  1. 在 `browser.rs` 解析绝对程序路径或依既定平台顺序发现，启动并验证应用持有的 Chromium 子进程和 CDP 通道；为空闲所有者创建隔离上下文，测试探测和关闭失败。
+  1. 在 `browser.rs` 解析绝对程序路径或依既定平台顺序发现，用 `process-wrap` 启动应用持有的 Chromium 子进程（私有资料目录、`--remote-debugging-port=0`），从 `DevToolsActivePort` 读取回环端口，再用 `chromiumoxide::Browser::connect` 接管 CDP 通道；为空闲所有者创建隔离上下文，测试探测和关闭失败。
   2. 在 `browser.rs` 实现作用域查找、有界串行队列、导航请求拦截、规格中的动作、分页与引用失效。真实 CDP 使用浏览器生成的页面及无障碍树，所有外部参数走同一校验。
   3. 在 `browser.rs` 实现人工输入世代、释放路径、活动页订阅和 JPEG 发布。采集与流量控制先于 UI，稳定状态与终态从订阅恢复。
   4. 在 `browser.rs` 接入启动、关闭、取消及断开日志，按规格记录会话 ID、阶段、耗时、稳定码与缓冲计数。错误及会话状态映射到 `error.connectors.*` 与 `state.connectors.browser.*`，不生成界面文案。
 - **要点**　复用进程仍须隔离资料和会话。常规 Agent 轮次完成保留会话，所有者关闭或已派发操作取消的清理不同。保证人工输入没有跨导航或跨标签残留，慢订阅者只接最新有效帧。脚本执行与任意 CDP 命令没有公开入口。页面和实时画面采用有界读取，帧不落盘。
-- **测试**　`browser.rs` 验证跨所有者访问、动作字段错误、UTF-16 分页、超限消息、引用世代、队列饱和时释放、视口变化后丢弃旧帧、暂停重订阅、慢消费者、已派发取消、排队取消和临时所有者退出。真实浏览器测试标为 `#[ignore]` 并使用本地页面验证禁用目标未发起顶层请求、导航历史、iframe、悬停与填充、弹窗与最后一页、截图和实时帧、退出无遗留受管进程。
+- **测试**　`browser.rs` 验证跨所有者访问、动作字段错误、UTF-16 分页、输出上限、引用世代、队列饱和时释放、视口变化后丢弃旧帧、暂停重订阅、慢消费者、已派发取消、排队取消和临时所有者退出。真实浏览器测试标为 `#[ignore]` 并使用本地页面验证禁用目标未发起顶层请求、导航历史、iframe、悬停与填充、弹窗与最后一页、截图和实时帧、退出无遗留受管进程。
 - **完成条件**　`cargo test -p connectors --locked --test browser` 通过；分别在 macOS、Windows、Linux 安装受支持浏览器后运行 `cargo test -p connectors --locked --test browser -- --ignored`，记录浏览器版本和验收结果。
 
 ### T6 联网搜索与网页读取
@@ -100,7 +118,7 @@
 - **接口**　实现规格的 `WebClient::{new,search,fetch}`，及 `SearchOptions` 和 `FetchOptions` 的验证与默认值；结果按规格提供受限文本和来源。设置变更交由 `app` 管理，通过替换客户端生效。私有测试传输与解析器共用生产校验状态。
 - **步骤**
   1. 在 `web.rs` 实现 DuckDuckGo HTML 解析、DeepSeek Search JSON 与 Tavily basic JSON，设置各自固定端点、独立 Bearer 配置、严格的响应大小、取消和截止时间，保持来源顺序。
-  2. 在 `web.rs` 实现网页抓取的地址校验、每跳按已核验地址新建直连、禁用代理和自动重试、拒绝重定向协议降级。连接读取上限基于解压后字节数。
+  2. 在 `web.rs` 实现网页抓取的地址校验、每跳按已核验地址新建直连、禁用代理和自动重试、拒绝重定向协议降级。用 `reqwest` 的 `connector_layer` 包装 `Connected` 的 `HttpInfo` 校验实际对端，每跳新建客户端。连接读取上限基于解压后字节数。
   3. 在 `web.rs` 按响应编码增量解码，做静态纯文本抽取和 UTF-16 截断。将最终 URL、真实 HTTP 状态和截断标记交给应用。
   4. 在 `web.rs` 加入安全的阶段日志、稳定码映射与资源上限检测。应用映射 `error.connectors.*` 和截断标记，无业务文案进入 crate。
 - **要点**　DeepSeek 128 Unicode 字符限制先于网络；禁自动切换和重发付费搜索。区分挑战页、缺失结果结构与有效空列表。抓取使用已验证公网地址直接连接，连接池与环境代理不能替换目标。抓取最终 4xx/5xx 可包含可读正文；搜索保留规格映射的认证、额度和限流错误，其余失败按后端状态和响应类别映射。
@@ -136,3 +154,10 @@ git diff --check
 ```
 
 命令均应退出 0。`cargo metadata` 中 `connectors` 仅依赖业务工作区的 `types` 和 `logging`，`app` 组合客户端，`ui` 经 `app` 调用。独立记录 macOS、Windows、Linux 的进程启动与回收、系统浏览器路径及字节流行为；测试机缺少的浏览器和平台在记录中逐项标明。真实服务的手工验证在隔离环境进行，仓库只保留脱敏输入和重放结果。
+
+## 待定问题与已知缺口
+
+- 浏览器没有 CDP 消息前置大小限制，A2A 运行响应和 SSE 事件也没有解析前大小上限。两者与 `master` 的 Puppeteer / `fetch` 行为相同，已记入模块规格；需要收紧时替换内部传输实现，公共 API 不变。
+- `reqwest` 的连接后 peer 校验由 T1 的 `connector_layer` spike 决定；不可行时改为自写 hyper/rustls connector，T6 相应延期。
+- 通用 HTTP 出口和项目包下载留在 `app`；`plugins.md` 与 `workspace.md` 的相关表述由各自所有者修正，本施工单不修改那两个文件。
+- Windows 和 Linux 的浏览器启动、子进程回收和真实搜索服务验收需要对应平台与授权环境；本机只记录 macOS 结果。

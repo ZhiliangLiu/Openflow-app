@@ -9,5 +9,32 @@ publish.workspace = true
 path = "src/connectors.rs"
 
 [dependencies]
+a2a-client-lf = "0.3.0"
+bytes = "1"
+chromiumoxide = "0.9.1"
+encoding_rs = "0.8"
+futures = "0.3"
+hex = "0.4"
+http = "1"
+hyper-util = { version = "0.1", default-features = false, features = ["client-legacy"] }
 logging.workspace = true
+mime = "0.3"
+process-wrap = { version = "11.0.0", features = ["tokio1"] }
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "rustls", "charset", "gzip", "brotli", "deflate", "http2", "system-proxy"] }
+rmcp = { version = "3.12.1", default-features = false, features = ["client", "transport-async-rw", "transport-streamable-http-client-reqwest", "reqwest"] }
+scraper = "0.29.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11.3"
+thiserror = "2"
+tokio = { version = "1", features = ["rt", "sync", "time", "process", "net", "io-util"] }
+tower = { version = "0.5", features = ["util"] }
 types.workspace = true
+url = "2"
+uuid = { version = "1", features = ["v4", "serde"] }
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[dev-dependencies]
+insta = { version = "1", features = ["json"] }
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }
