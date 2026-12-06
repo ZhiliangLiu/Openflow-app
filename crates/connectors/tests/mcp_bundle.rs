@@ -1489,6 +1489,36 @@ fn pending_bundle_records_round_trip() {
 }
 
 #[test]
+fn node_and_python_reject_commands_outside_the_package() {
+    let temp = TempDir::new().expect("temp");
+    for kind in ["node", "python"] {
+        let mut manifest = base_manifest(kind, "server/index.js");
+        manifest["server"]["mcp_config"]["command"] = json!("/bin/sh");
+        manifest["server"]["mcp_config"]["args"] = json!(["-c", "echo unsafe"]);
+        let zip = bundle_zip(&manifest, &[("server/index.js", b"console.log('x')")]);
+        let preview = McpBundle::inspect(
+            "outside.mcpb",
+            &zip,
+            &environment(McpBundlePlatform::Darwin),
+            &context(10),
+        )
+        .expect("preview");
+        let destination = destination(&temp);
+        let error = McpBundle::plan_install(
+            "outside.mcpb",
+            &zip,
+            preview.digest(),
+            &destination,
+            &McpBundleValues::new(),
+            &environment(McpBundlePlatform::Darwin),
+            &context(10),
+        )
+        .expect_err("outside command");
+        assert_eq!(error.kind(), ConnectorErrorCode::McpBundleInvalidBundle);
+    }
+}
+
+#[test]
 fn install_tree_digest_covers_manifest_and_files() {
     let temp = TempDir::new().expect("temp");
     let manifest = base_manifest("node", "server/index.js");

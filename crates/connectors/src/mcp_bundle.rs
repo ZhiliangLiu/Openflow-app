@@ -3161,17 +3161,17 @@ fn resolve_command(
         } else {
             destination.join(path)
         };
-        if let Ok(relative) = path.strip_prefix(destination) {
-            let relative = relative_path_string(relative)?;
-            if !tree
-                .iter()
-                .any(|item| path_eq(platform, item.path(), &relative))
-            {
-                return Err(invalid_bundle());
-            }
-            return Ok((path_text(&path)?.to_owned(), Some(relative)));
+        let relative = path
+            .strip_prefix(destination)
+            .map_err(|_| invalid_bundle())?;
+        let relative = relative_path_string(relative)?;
+        if !tree
+            .iter()
+            .any(|item| path_eq(platform, item.path(), &relative))
+        {
+            return Err(invalid_bundle());
         }
-        return Ok((path_text(&path)?.to_owned(), None));
+        return Ok((path_text(&path)?.to_owned(), Some(relative)));
     }
     let runtime = runtime_path.ok_or_else(runtime_missing)?;
     if runtime.is_empty() || runtime.contains('\0') {
