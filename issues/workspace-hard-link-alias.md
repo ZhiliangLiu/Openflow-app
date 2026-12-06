@@ -24,5 +24,6 @@
 ## 相关
 
 - [workspace 模块规格](../docs/migration/modules/workspace.md)
+- [workspace 施工单](../docs/migration/tasks/workspace.md)
 - [平台名称解析](../crates/workspace/src/platform.rs)
 - [文件访问实现](../crates/workspace/src/files.rs)

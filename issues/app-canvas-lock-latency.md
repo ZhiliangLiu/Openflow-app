@@ -24,6 +24,7 @@
 ## 相关
 
 - [app 模块规格](../docs/migration/modules/app.md)
+- [app 施工单](../docs/migration/tasks/app.md)
 - [画布命令实现](../crates/app/src/save.rs)
 - [视图实现](../crates/app/src/app.rs)
 - [画布性能问题](canvas-performance.md)

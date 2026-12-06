@@ -24,6 +24,7 @@ Windows/Linux 上项目打开可能失败，或把锁写到不独立于项目/�
 ## 相关
 
 - [app 模块规格](../docs/migration/modules/app.md)
+- [app 施工单](../docs/migration/tasks/app.md)
 - [锁目录实现](../crates/app/src/project.rs)
 - [workspace 租约实现](../crates/workspace/src/lease.rs)
 - [workspace 平台问题](workspace-platform-coverage.md)

@@ -24,6 +24,7 @@
 ## 相关
 
 - [workspace 模块规格](../docs/migration/modules/workspace.md)
+- [workspace 施工单](../docs/migration/tasks/workspace.md)
 - [结构许可实现](../crates/workspace/src/access.rs)
 - [路径解析与许可](../crates/workspace/src/files.rs)
 - [结构操作测试](../crates/workspace/tests/operations.rs)
