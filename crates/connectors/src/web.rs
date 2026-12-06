@@ -761,7 +761,8 @@ struct JsonSearchResponse {
 
 #[derive(Deserialize)]
 struct JsonSearchItem {
-    url: String,
+    #[serde(default)]
+    url: serde_json::Value,
     #[serde(default)]
     title: Option<String>,
     #[serde(default)]
@@ -796,7 +797,7 @@ fn parse_json_search(
         .map_err(|_| phase_error(ConnectorErrorCode::ProtocolError, service, "parse", None))?;
     let mut sources = Vec::new();
     for item in response.results {
-        let Some(url) = normalize_result_url(&item.url) else {
+        let Some(url) = item.url.as_str().and_then(normalize_result_url) else {
             continue;
         };
         sources.push(SearchSource {
@@ -2233,6 +2234,31 @@ mod tests {
         );
         let error = client.search("open flow", context()).await.unwrap_err();
         assert_eq!(error.kind(), ConnectorErrorCode::TooLarge);
+    }
+
+    #[tokio::test]
+    async fn search_skips_items_with_missing_or_invalid_urls() {
+        let body = r#"{"results": [
+            {"url": "https://example.com/valid", "title": "Valid"},
+            {"title": "Missing URL"},
+            {"url": 42, "title": "Non-string URL"},
+            {"url": "mailto:someone@example.com", "title": "Bad scheme"},
+            {"url": "https://example.com/second", "title": "Second valid"}
+        ]}"#;
+        let server = TestServer::start(vec![Reply::json(body)]).await;
+        let client = search_client(
+            SearchProvider::DeepSeek {
+                api_key: Secret::new("test-key".to_owned()),
+            },
+            8,
+            &server,
+        );
+        let results = client.search("open flow", context()).await.unwrap();
+        let sources = results.sources();
+        assert_eq!(sources.len(), 2);
+        assert_eq!(sources[0].url(), "https://example.com/valid");
+        assert_eq!(sources[0].title(), Some("Valid"));
+        assert_eq!(sources[1].url(), "https://example.com/second");
     }
 
     #[tokio::test]
