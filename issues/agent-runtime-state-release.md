@@ -20,13 +20,16 @@
 
 ## 建议下一步
 
-1. 在 `AgentRuntime` 增加 `close_session(&SessionHandle)`，由 `app` 在项目关闭时调用；释放会话状态并停止接受新运行。
-2. 为 `RunControl` 设置终态保留策略（例如按数量或时间清理），或在会话关闭时清理该会话的运行；`stop` 对已释放运行返回 `agent.run_not_found`。
-3. 明确已启动运行句柄、订阅和 `RunCompletion` 在会话关闭时的行为，保留已提交内容和终态观察者。
-4. 用打开/关闭/重开、终态重取、关闭后发送、运行中关闭和大量运行清理覆盖；收口条件为 `cargo test -p agent --locked lifecycle` 通过，并断言关闭后可重新打开同一会话。
+1. [AG-1](../docs/migration/tasks/remediation.md#ag-1) 在契约中增加 `AgentRuntime::close_session(&SessionHandle)`；[AG-7](../docs/migration/tasks/remediation.md#ag-7) 实现：停止接受新运行、等待在途运行收尾、释放 `SessionState`、文档与事件发送器。
+2. `RunControl` 登记在终态后以弱引用保留到 `Done` 被观察者取走，之后释放；`stop` 对已释放运行返回 `agent.run_not_found`，已启动运行句柄、订阅与 `RunCompletion` 在会话关闭后仍能观察到终态。
+3. `app` 在项目关闭时调用 `close_session`。
+4. 用打开/关闭/重开、终态重取、关闭后发送、运行中关闭和大量运行清理覆盖。
+5. 收口条件：`cargo test -p agent --locked --test lifecycle` 通过，断言关闭后可重新打开同一会话且两个映射的条目数回到零。
 
 ## 相关
 
 - [agent 模块规格](../docs/migration/modules/agent.md)
 - [agent 施工单](../docs/migration/tasks/agent.md)
+- [修复施工单 AG-1](../docs/migration/tasks/remediation.md#ag-1)
+- [修复施工单 AG-7](../docs/migration/tasks/remediation.md#ag-7)
 - `crates/agent/src/runtime.rs`

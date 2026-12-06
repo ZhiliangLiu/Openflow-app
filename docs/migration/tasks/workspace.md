@@ -41,7 +41,7 @@
 | `crates/workspace/src/settings.rs` | 设置及项目登记。 |
 | `crates/workspace/src/archive.rs` | 有界 ZIP 解包、暂存与独占发布。 |
 | `crates/workspace/tests/{paths,files,lease,watch,operations,settings,archive}.rs` | 公共接口与跨进程集成测试。 |
-| `crates/workspace/tests/fixtures/{legacy-settings.json,legacy-project.zip}` | 从 `master` 桌面运行生成再脱敏的设置和项目 ZIP。 |
+| `crates/workspace/tests/fixtures/{legacy-settings.json,legacy-project.zip}` | 按 `master` 的 `conf` 格式和旧项目布局合成的脱敏设置和项目 ZIP。 |
 
 ## 5. 数据流
 
@@ -75,7 +75,7 @@
 - **接口**　`workspace.rs` 使用私有模块声明，保留 `pub mod contracts;` 并 `pub use contracts::*;`。`contracts.rs` 从其所属文件再导出 [模块规格的全部公共类型](../modules/workspace.md#对外提供)。
 - **步骤**
 
-  1. 保持当前 `types`、`logging` 路径依赖。对已经锁定的 `tokio`、`uuid`、`serde_json`、`thiserror` 和测试用 `tempfile` 复用锁文件版本，`tokio` 使用 `rt`、`sync`、`time`、`macros`，测试另开 `rt-multi-thread`，`uuid` 使用 `v4`。平台封装使用 `cap-std` / `cap-fs-ext` 4.0.3 和 `rustix` 1.1.6（`fs`）；`sha2` 0.11.3、`notify` 9.0.0、`zip` 9.9.0 使用 `default-features = false` 与 `deflate-flate2-zlib-rs`。
+  1. 保持当前 `types`、`logging` 路径依赖。对已经锁定的 `tokio`、`uuid`、`serde_json`、`thiserror` 和测试用 `tempfile` 复用锁文件版本，`serde_json` 启用 `preserve_order`，`tokio` 使用 `rt`、`sync`、`time`、`macros`，测试另开 `rt-multi-thread`，`uuid` 使用 `v4`。平台封装使用 `cap-std` / `cap-fs-ext` 4.0.3 和 `rustix` 1.1.6（`fs`）；`sha2` 0.11.3、`notify` 9.0.0、`zip` 9.9.0 使用 `default-features = false` 与 `deflate-flate2-zlib-rs`。
   2. 依最终树创建模块、公开类型和签名，用类型化 `UnsupportedFilesystem` 返回占位的 IO 接口。只暴露能在各任务完成后编译的最小内部依赖，T2、T3 完成前以下游提供公共签名为主。
   3. 运行 `cargo build -p workspace` 与 `cargo test -p workspace --no-run` 更新锁文件并审查依赖差异。第三方依赖在 crate 清单内声明，保留锁文件中已解析的兼容版本。
 
@@ -192,7 +192,7 @@
 
   1. 校验压缩字节数，打开 ZIP 中央目录并校验条目数。每项使用原始名称经可移植路径规则验证，目录条目剥离单个结尾分隔符。只允许普通文件和目录，拒绝链接、未知类型、重复名和冲突。同一名称的目录占位只允许用于之后首次声明该目录。校验声明大小和分段解压实际大小，检查总量与 CRC，每个条目及分段检查取消。
   2. 在目标父目录中独占创建本次拥有的稍后发布目录，以工作区句柄分段写文件和同步。解析失败、取消或超限时检查身份并清理，本次目标保持不可见。完成后返回持有暂存、父目录与目标信息的 `StagedProject`，供 `app` 读取候选。
-  3. `publish` 在相交路径许可内重验暂存目录身份，进入原子独占改名前检查取消。已发布后返回提交结果。已有目标时返回 `AlreadyExists`。`discard` 显式清理。析构只安排本次拥有的暂存目录后台清理。进程异常中断留下的目录不得仅凭名字自动回收。
+  3. `publish` 在相交路径许可内重验暂存目录身份，进入原子独占改名前检查取消。已发布后返回提交结果。已有目标时返回 `AlreadyExists`。`discard` 显式清理。析构只安排本次拥有的暂存目录后台清理。进程异常中断留下的目录不由暂存或析构路径凭名字回收，只由 `remove_stale_temporaries` 在持有编辑租约且超过保留时长后清理。
   4. 按旧项目布局合成含画布及普通素材的 `tests/fixtures/legacy-project.zip`。另用少量数据和调低的 `ArchiveLimits` 构造超过实际输出上限、恶意路径、链接与别名冲突的测试包。
 
 - **注意事项**　在目标卷暂存，发布只使用目录独占改名。`workspace` 不解释任何画布结构。成功发布发 `debug`，字段 `state = "success"`、`count`、`duration_ms`。回收失败发 `warn`，字段 `state = "degraded"`、`error.code = "workspace.io"`。按调用方 span 关联。i18n 使用 `workspace.invalid_archive`、`workspace.archive_limit`、`workspace.already_exists`、`workspace.cancelled`。

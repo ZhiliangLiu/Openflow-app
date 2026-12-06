@@ -20,12 +20,13 @@
 
 ## 建议下一步
 
-1. 在 `crates/agent/tests` 或 `runtime.rs` 内部测试中调用 `build_system_prompt`，用 `insta` 快照固定默认、无工具、有技能、计划模式和定时任务输出。
+1. 按 [AG-11](../docs/migration/tasks/remediation.md#ag-11) 在 `crates/agent/tests/prompt.rs` 调用 `build_system_prompt`（拆分后在 `crates/agent/src/context.rs`），用 `insta` 快照固定默认、无工具、有技能、计划模式、定时任务和宿主环境优先级的输出。
 2. 覆盖 50000 字符上限、空自定义提示词和资源追加顺序。
-3. 收口条件为 `cargo test -p agent --locked prompt` 通过，且新增快照经人工审阅。
+3. 收口条件：`cargo test -p agent --locked --test prompt` 通过，新增快照经人工审阅。
 
 ## 相关
 
 - [agent 模块规格](../docs/migration/modules/agent.md)
 - [agent 施工单](../docs/migration/tasks/agent.md)
+- [修复施工单 AG-11](../docs/migration/tasks/remediation.md#ag-11)
 - `crates/agent/src/runtime.rs`

@@ -21,14 +21,15 @@
 
 ## 建议下一步
 
-1. 在 `app` 集成测试中使用真实 `AutomationStore` 与文件锁，启动两个子进程竞争同一数据根，断言只有一个认领成功。
-2. 用可推进的真实时钟和睡眠/唤醒模拟覆盖 `next_schedule_at`、60 秒复查和退出期限。
-3. 在 macOS、Windows、Linux 跑同一组时区/DST 与退出样本，记录平台差异。
-4. 收口条件为三平台自动化验收通过，且 `cargo test -p agent --locked automation` 与 `cargo test -p app --locked` 均通过。
+1. 按 [AG-14](../docs/migration/tasks/remediation.md#ag-14) 在 `crates/agent/tests/automation_process.rs` 用真实 `AutomationStore` 适配（临时目录加文件锁）启动两个子进程竞争同一数据根，断言只有一个认领成功。
+2. 用可推进的真实时钟覆盖 `next_schedule_at`、60 秒复查和退出期限；时区与夏令时沿用固定样本。
+3. 在 macOS、Windows、Linux 各运行一次同一组样本，把平台差异记录在本文件。
+4. 收口条件：三个平台上 `cargo test -p agent --locked --test automation_process` 与 `cargo test -p agent --locked --test automation` 均通过，差异已有结论；`app` 的集成测试 `cargo test -p app --locked` 同样通过。
 
 ## 相关
 
 - [agent 模块规格](../docs/migration/modules/agent.md)
 - [agent 施工单](../docs/migration/tasks/agent.md)
+- [修复施工单 AG-14](../docs/migration/tasks/remediation.md#ag-14)
 - `crates/agent/src/schedule.rs`
 - `crates/agent/src/automation.rs`

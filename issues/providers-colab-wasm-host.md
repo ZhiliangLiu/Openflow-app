@@ -16,9 +16,15 @@
 
 ## 建议下一步
 
-先更新 `docs/migration/modules/plugins.md` 的 provider 世界和 `HostServices`，补 `tasks/plugins.md`，再实现 Rust WIT 组件和 `app` 适配器。二进制结果由宿主句柄接收，避免 100 MiB 视频复制进插件线性内存；网络权限只允许配置的本地客户端源，不能放行整个 localhost。测试沿用旧 `providers.test.mjs` 的提交、轮询、恢复、保存失败取消、取消不取消远端和重试场景。
+1. 先更新 `docs/migration/modules/plugins.md` 的 provider 世界和 `HostServices`，补 `tasks/plugins.md`；`providers` 一侧的契约（`remote_id: Option<String>`、`legacy_task_data`、按实例绑定配置）由 [PRV-1](../docs/migration/tasks/remediation.md#prv-1) 提供。
+2. 实现 Rust WIT 组件和 `app` 适配器。二进制结果由宿主句柄接收，避免 100 MiB 视频复制进插件线性内存；网络权限只允许配置的本地客户端源，不能放行整个 localhost。
+3. 按 [PRV-9](../docs/migration/tasks/remediation.md#prv-9) 在 `providers` 用脚本化 fake 复现旧 `providers.test.mjs` 的提交、轮询、恢复、保存失败后继续（不取消远端）、取消不取消远端和重试场景，作为组件的行为基线。
+4. 收口条件：`cargo test -p providers --locked --test plugin_port` 通过；真实 Colab 组件在 `app` 集成测试中通过同一组场景。
 
 ## 相关
 
 - [providers 模块规格](../docs/migration/modules/providers.md)
 - [providers 施工单](../docs/migration/tasks/providers.md)
+- [修复施工单 PRV-1](../docs/migration/tasks/remediation.md#prv-1)
+- [修复施工单 PRV-9](../docs/migration/tasks/remediation.md#prv-9)
+- [plugins 模块规格](../docs/migration/modules/plugins.md)

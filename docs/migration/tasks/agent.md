@@ -56,7 +56,7 @@ AutomationStore → 持久认领 → RunAdmission → 同一运行入口
 - **文件**　修改 `crates/agent/src/agent.rs` 的模块声明与重导出，填充 `crates/agent/src/contracts.rs`。修改 `crates/agent/Cargo.toml` 与 `Cargo.lock`。创建第 4 节列出的五个空私有实现文件供后续任务使用。
 - **接口**　按规格声明公开输入输出、错误与宿主端口。保留 `RunId`、`SessionId` 和 `CancellationToken` 的现有共享类型。所有需要动态注入的异步端口使用 `BoxFuture`。`AgentRuntime`、启动句柄、`RunCompletion` 与事件流的行为在 T4 实现。
 - **步骤**
-  1. 在 `contracts.rs` 定义会话、运行、队列、工具、模式和调度值类型。定义 `SessionStore`、`AttachmentStore`、`ModelStream`、`QuestionSink`、`RunAdmission`、`AutomationStore`、`AutomationLease`、`SkillCatalog`、`TeamCatalog` 和 `Clock`，为试验使用的假端口保留相同签名。
+  1. 在 `contracts.rs` 定义会话、运行、队列、工具、模式和调度值类型。定义 `SessionStore`、`AttachmentStore`、`ModelStream`、`ModelResolver`、`ToolProvider`、`RemoteTeamPort`、`QuestionSink`、`RunAdmission`、`AutomationStore`、`AutomationLease`、`SkillCatalog`、`TeamCatalog` 和 `Clock`，为试验使用的假端口保留相同签名。
   2. 在 `contracts.rs` 给 `AgentError` 实现稳定码和 `AppError` 转换。供应商错误用稳定码作为原因。构造器校验文件名、ID 与受限输入。
   3. 在 crate 根声明实现模块，统一公开重导出。写入并固定以下依赖：`chrono` 0.4、`chrono-tz` 0.10、`futures` 0.3、`serde` 1（`derive`）、`serde_json` 1、`sha2` 0.10、`thiserror` 2、`tokio` 1（`macros`、`rt`、`sync`、`time`）、`uuid` 1（`v4`）；测试依赖 `insta` 1（`json`）与 `tempfile` 3。时区选择用固定样本复核后与 `MIGRATION_PLAN.md` §3 一并登记。
 - **要点**　`SessionRevision` 和 `AutomationRevision` 是宿主管理的比较标记，Agent 只传递。`RunAdmission` 接收所有权独立的 `RunCompletion`。宿主登记观察者后才返回确认，启动仍竞争同一取消状态。契约声明不执行 I/O，错误码由 UI 本地化，无运行日志。
@@ -87,7 +87,7 @@ AutomationStore → 持久认领 → RunAdmission → 同一运行入口
   1. 在 `schedule.rs` 实现 `once`、`interval`、`daily` 和 `weekly`，按规格处理起算点、夏令时和整数边界。使用 T1 已验证并锁定的时区依赖。
   2. 在 `schedule.rs` 解码旧数组，区分缺失文件、空数组和损坏内容。保留 `manual`、可空时间、五种旧运行状态以及未知字段。命令验证与读旧记录分开。
   3. 在 `schedule.rs` 的单元测试比较回放的下次到期时间及序列化结果。命令错误用 `agent.invalid_command`，损坏文件用 `agent.automation_store_invalid`。纯计算无日志。
-- **要点**　墙上时间重复时取较早的一次。已经过去的重复时段由 T6 合并。禁止按界面分页批量截断磁盘历史。
+- **要点**　墙上时间重复时取较早的一次。已经过去的重复时段由 T6 合并。每个任务的 `runs` 在认领那次写入中只保留最近 30 条，见[自动化调度](../modules/agent.md#自动化调度认领与恢复)；其他地方不得截断磁盘历史，也不得按界面分页批量截断。
 - **测试**　覆盖 UTC 边界、最长间隔、跨午夜、周序、跳过与重复时刻、无效时区、未知字段和破损快照。
 - **完成条件**　`cargo build -p agent --locked` 和 `cargo test -p agent --locked --lib schedule` 均退出 0。
 
@@ -96,7 +96,7 @@ AutomationStore → 持久认领 → RunAdmission → 同一运行入口
 - **目的**　使用户运行和后续的内部运行共用可停止、可重订阅的模型循环。
 - **前置**　T1 的模型流、工具、提问及运行绑定接口，T2 的会话树与条件提交。对照 `master:apps/server/src/agent/runtime/index.ts`、`requests.ts`、`delivery.ts`、`prompt.ts`、`resources.ts`、`sessions.ts` 的运行、队列与资源函数，以及 `master:patches/piAgentCore.patch`、`master:patches/piCodingAgent.patch`。在 `master:apps/server/src/agent/runtime/` 下按完整路径分别读取。
 - **文件**　实现 `crates/agent/src/runtime.rs`。创建 `crates/agent/tests/runtime.rs`。
-- **接口**　实现规格中的 `open_session`、`list_sessions`、`send`、`stop`、`subscribe`、`queue`、`edit_queued`、`apply`、`RunHandle::start`、`RunHandle::completion` 和 `EventStream::next`。运行内提供 `exit_plan_mode`、`getGoal`、`updateGoal`、`subAgent`、`report` 五个内置工具；前三个调用 `modes.rs` 的状态机，后两个使用 `RunAdmission` 和子会话。`AgentRuntime::new` 校验工具重名并返回 `Result`。
+- **接口**　实现规格中的 `open_session`、`list_sessions`、`send`、`stop`、`subscribe`、`queue`、`edit_queued`、`apply`、`RunHandle::start`、`RunHandle::completion` 和 `EventStream::next`。运行内提供 `exit_plan_mode`、`getGoal`、`updateGoal`、`subAgent`、`report` 五个内置工具；前三个调用 `modes.rs` 的状态机，后两个使用 `RunAdmission` 和子会话。宿主工具经 `ToolProvider` 按运行取得，内置工具按[运行装配与工具作用域](../modules/agent.md#运行装配与工具作用域)注册；`AgentRuntime::new` 返回 `Result`，工具重名在每次运行装配时报 `agent.tool_duplicate`。
 - **步骤**
   1. 在 `runtime.rs` 用一个准备入口供发送新消息、重发、显式压缩和目标启动登记运行及取消令牌。启动前保留运行槽，不执行请求和会话变更。在同一观察边界决定先启动还是先取消。先启动的运行仍可接受后续取消。在取消或放弃未启动句柄时发布终态并按运行 ID 释放运行槽。终态观察者不保留启动所有权。
   2. 在 `runtime.rs` 组装系统提示词、授权资源、附件、历史和压缩上下文，消费规范化文本流。以请求范围和供应商块 ID 识别文本与思考。只从已成功提交的块回传不透明数据，并核对当前供应商、协议与宿主连接修订。仅在 `FinishReason::ToolCalls` 且所有调用完整时调度。检查计划模式、工具权限与 schema，持久提交变更调用记录后再派发。宿主实际提交前再次核对权限。普通工具错误进入模型上下文，副作用待核对或会话结果写入失败使用 `agent.tool_result_unknown` 停止运行。提问只等待所属请求的有效宿主答复。

@@ -4,7 +4,7 @@
 
 ## 来龙去脉
 
-T2 的 stdio 测试和 T5 的真实浏览器测试目前只在 macOS 运行。代码为 Unix 使用 `process-wrap` 的进程组、Windows 使用 `JobObject`，浏览器按 macOS、Windows、Linux 的候选顺序发现可执行文件；这些平台分支没有实际运行记录。施工单要求在三个平台分别执行子进程正常退出、取消和浏览器清理测试。
+T2 的 stdio 测试和 T5 的真实浏览器测试目前只在 macOS 运行。代码为 Unix 使用 `process-wrap` 的进程组、Windows 使用 `JobObject`，浏览器按三平台候选顺序发现可执行文件；这些平台分支没有运行记录。
 
 ## 当前缺口
 
@@ -18,15 +18,14 @@ T2 的 stdio 测试和 T5 的真实浏览器测试目前只在 macOS 运行。�
 
 ## 建议下一步
 
-1. 在 Windows 和 Linux 安装受支持运行时和 Chromium/Chrome/Edge，运行 `cargo test -p connectors --locked --test mcp` 与 `cargo test -p connectors --locked --test browser -- --ignored`。
-2. 记录系统版本、运行时版本、浏览器版本、首帧延迟和遗留进程检查结果。
-3. 修复平台差异，并把仍然存在的差异登记到本文件或新的根因文件。
-4. 收口条件：三平台测试通过或未通过项有明确记录，且没有遗留受管进程。
+1. 与 [`connectors-mcp-stdio-test-server`](connectors-mcp-stdio-test-server.md) 共用 [remediation `CN-8`](../docs/migration/tasks/remediation.md#cn-8)：先完成可移植测试二进制，再在三平台运行。
+2. 收口条件：`cargo test -p connectors --locked --test mcp` 与 `cargo test -p connectors --locked --test browser -- --ignored` 在 macOS、Windows、Linux 各自通过，结果表（系统版本、浏览器版本、遗留进程数为 0）附在变更说明中；未通过项修复后重跑，不留未登记的差异。
 
 ## 相关
 
 - [connectors 模块规格](../docs/migration/modules/connectors.md#验收与测试)
 - [connectors 施工单](../docs/migration/tasks/connectors.md#t2-实现-mcp-连接目录与调用)
 - [connectors 施工单](../docs/migration/tasks/connectors.md#t5-浏览器工具与实时画面)
+- [remediation CN-8](../docs/migration/tasks/remediation.md#cn-8)
 - `crates/connectors/src/mcp.rs`
 - `crates/connectors/src/browser.rs`

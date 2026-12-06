@@ -20,14 +20,15 @@
 
 ## 建议下一步
 
-1. 在 `crates/agent/src/contracts.rs` 为附件增加受控的文本正文承载方式，或在 `app` 的发送流程中读取正文后以独立上下文块传入。
-2. 在 `append_user`/`build_context` 中按旧版上限校验并解码文本；超限返回 `agent.invalid_command` 或附件错误码。
-3. 保留非文本附件的路径语义，不把所有文件读入内存。
-4. 用固定编码、BOM、超限和无效 UTF-8 夹具覆盖；收口条件为 `cargo test -p agent --locked attachment` 通过，并断言请求中的文本块与旧版正文一致。
+1. 在 [AG-6](../docs/migration/tasks/remediation.md#ag-6) 按规格的[提及、附件与技能命令](../docs/migration/modules/agent.md#提及附件与技能命令)：`app` 读取 `text/plain` 附件正文（不超过 400 000 字节、解码后不超过 100 000 字符、去除 BOM、拒绝非法 UTF-8），随附件交给 `agent`；超限在发送阶段拒绝而不截断。
+2. 为 `Attachment` 增加受控的 `content` 承载字段，`build_context` 把它放进附件 JSON 的 `content`；非文本附件保持只有路径。
+3. 用固定编码、BOM、超限和无效 UTF-8 夹具覆盖。
+4. 收口条件：`cargo test -p agent --locked --test context` 通过，并断言请求中的文本块与旧版正文一致。
 
 ## 相关
 
 - [agent 模块规格](../docs/migration/modules/agent.md)
 - [agent 施工单](../docs/migration/tasks/agent.md)
+- [修复施工单 AG-6](../docs/migration/tasks/remediation.md#ag-6)
 - `master:apps/server/src/agent/runtime/index.ts`
 - `crates/agent/src/contracts.rs`

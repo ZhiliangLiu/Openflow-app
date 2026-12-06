@@ -4,7 +4,11 @@
 
 ## 来龙去脉
 
-Seedream 5.5 同步出图返回的图片 URL 有效期约 24 小时，Seedance 2.5 查询结果的视频 URL 同样只有 24 小时，任务 ID 则有 7 天。检查点会保存签名 URL 和过期时间；恢复时优先使用已保存的产物地址。当前代码在下载失败时直接报错，不会用检查点里的远端任务 ID 重新查询并刷新地址。
+Seedream 5.5 同步出图返回的图片 URL 有效期约 24 小时，Seedance 2.5 查询结果的视频 URL 同样只有 24 小时，任务 ID 则有 7 天。检查点会保存签名 URL 和过期时间；恢复时优先使用已保存的产物地址。模块规格的[下载](../docs/migration/modules/providers.md#下载)一节规定：401、403、404、410 视为地址过期，检查点有 `provider_data` 时经恢复端口刷新一次，没有远端 ID 的同步结果返回 `ResultUnknown`。旧版同样只刷新一次（`master:apps/server/src/utils/media/generation.ts`）。
+
+## 当前缺口
+
+`crates/providers/src/media.rs` 的下载在失败时直接报错，不识别过期状态，也不会用检查点里的远端任务 ID 重新查询并刷新地址；`MediaTimeouts.download` 也未被使用。
 
 ## 影响
 
@@ -12,9 +16,13 @@ Seedream 5.5 同步出图返回的图片 URL 有效期约 24 小时，Seedance 2
 
 ## 建议下一步
 
-在产物下载返回 401、403、404、410 或已过期时，如果检查点有 `provider_data`，调用适配器恢复端口重新取回资源列表，按原索引刷新 URL，再继续下载。保留已发布文件和已验证索引；Seedream 这类没有远端 ID 的任务明确返回 `ResultUnknown` 或失败，不做静默重提。
+1. 在 [PRV-2](../docs/migration/tasks/remediation.md#prv-2) 实现下载错误分类与一次刷新：按原索引替换地址、数量变化即中止、保留已发布文件与已验证索引。
+2. 用 `wiremock` 覆盖：过期后刷新成功、刷新后数量变化、没有远端 ID 返回 `ResultUnknown`、同一任务只刷新一次。
+3. 收口条件：`cargo test -p providers --locked --test media_download` 通过。
 
 ## 相关
 
 - [providers 模块规格](../docs/migration/modules/providers.md)
 - [providers 施工单](../docs/migration/tasks/providers.md)
+- [修复施工单 PRV-2](../docs/migration/tasks/remediation.md#prv-2)
+- [providers-download-validation](providers-download-validation.md)

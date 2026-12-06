@@ -4,7 +4,7 @@
 
 ## 来龙去脉
 
-模块规格要求记录同一设备上 2k/5k 节点的解析、移动和撤销耗时与内存，并对照旧版基线。当前测试只使用小夹具验证行为，没有性能测量；`app` 的画布命令还在应用状态锁内同步执行，放大了大画布阻塞的风险。
+模块规格要求记录同一设备上 2k/5k 节点的解析、移动和撤销耗时与内存，并对照旧版基线。当前测试只使用小夹具验证行为，没有性能测量。`app` 的画布命令仍在应用状态锁内同步执行；共享快照的设计（[共享快照](../docs/migration/modules/canvas.md#共享快照)）由 [CV-6](../docs/migration/tasks/remediation.md#cv-6) 落地，测量需要在其前后各做一次。
 
 ## 当前缺口
 
@@ -16,13 +16,14 @@
 
 ## 建议下一步
 
-1. 生成 2k 和 5k 节点的合成画布，在 macOS 同一设备上测解析、单节点移动、批量移动、撤销/重做、`to_bytes` 和保存链路的耗时与峰值内存。
+1. 按 [CV-9](../docs/migration/tasks/remediation.md#cv-9) 生成 2k 和 5k 节点的合成画布，在 macOS 同一设备上测解析、单节点移动、批量移动、撤销/重做、`to_bytes`、`shared_document` 与保存链路的耗时和峰值内存。
 2. 用同一设备运行旧版对照，记录输入、版本、文件大小和测量方法。
-3. 把测量脚本或忽略测试放进 `crates/canvas/tests/` 或 CI 性能任务，避免只留一次性数字。
-4. 收口条件：测量结果写入验收记录；超过迁移计划门槛时在同一次修复中优化并重测。
+3. 把测量写成被 `#[ignore]` 标记的测试 `crates/canvas/tests/performance.rs`，避免只留一次性数字。
+4. 收口条件：`cargo test -p canvas --release --test performance -- --ignored --nocapture` 输出各项指标并写入验收记录；超过迁移计划门槛时在同一次修复中优化并重测。
 
 ## 相关
 
 - [canvas 模块规格 › 验收与测试](../docs/migration/modules/canvas.md#验收与测试)
 - [canvas 施工单](../docs/migration/tasks/canvas.md)
+- [修复施工单 CV-9](../docs/migration/tasks/remediation.md#cv-9)
 - [app 状态锁问题](app-canvas-lock-latency.md)
