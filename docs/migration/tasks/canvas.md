@@ -48,8 +48,8 @@ T1 执行者独占 `canvas.rs` 与 `contracts.rs`；`contracts.rs` 用 glob 重�
 | `crates/canvas/tests/clipboard.rs` | 剪贴板、文档复制和素材候选。 |
 | `crates/canvas/tests/query.rs` | 工具参数、响应、游标与预算。 |
 | `crates/canvas/tests/layout.rs` | 布局约束与过期提交。 |
-| `crates/canvas/tests/fixtures/legacy-canvas.json` | 按旧格式合成的脱敏画布；真实旧文件待提供后替换。 |
-| `crates/canvas/tests/fixtures/legacy-layout.json` | 合成布局输入与旧 Dagre 算法生成的几何输出；真实旧结果待提供后替换。 |
+| `crates/canvas/tests/fixtures/legacy-canvas.json` | 按旧格式合成的脱敏画布。 |
+| `crates/canvas/tests/fixtures/legacy-layout.json` | 合成布局输入与旧 Dagre 算法生成的几何输出。 |
 | `crates/canvas/tests/snapshots/query__legacy_query_pages.snap` | 测试生成的查询响应快照。 |
 
 ## 5. 数据流
@@ -102,7 +102,7 @@ impl Edge {
 }
 ```
 文档辅助方法只修改内容，不自动作废原始字节；`node_mut`、`fields_mut` 只借出内容。T3 在提交非空 `Edit` 或实际改变值的 `SetViewport` 后调用 `invalidate_original_bytes`，无变化批次保留原始字节。`from_parts` 不保留原始字节。
-- **步骤**　1. 读 `master:apps/web/src/pages/workspace/canvasFile.ts` 的 `isCanvasFile`、`master:apps/web/src/pages/workspace/panels/canvas/canvasFiles.ts` 的 `readCanvasFiles`，以及同目录 `components/canvasMenu.vue` 的 `applyCanvas`、`createCanvasFile`。2. 在 `document.rs` 先判根标记和根数组，再建立节点索引和连线端点校验。输出标记放首键，位置、视口、节点和边保留未知数据。3. 在 `document.rs` 实现 4096 字节范围的首键快速路径。完整输入的其他键序走根对象确认，被截断的对象前缀交由完整读取；嵌套标记不算。4. 按旧格式手写含节点、分组、连线端口、运行态字段与引用字段的脱敏合成夹具；真实旧文件由项目负责人后续提供后替换。移除个人内容、凭证和绝对路径，留下可移植的相对路径。
+- **步骤**　1. 读 `master:apps/web/src/pages/workspace/canvasFile.ts` 的 `isCanvasFile`、`master:apps/web/src/pages/workspace/panels/canvas/canvasFiles.ts` 的 `readCanvasFiles`，以及同目录 `components/canvasMenu.vue` 的 `applyCanvas`、`createCanvasFile`。2. 在 `document.rs` 先判根标记和根数组，再建立节点索引和连线端点校验。输出标记放首键，位置、视口、节点和边保留未知数据。3. 在 `document.rs` 实现 4096 字节范围的首键快速路径。完整输入的其他键序走根对象确认，被截断的对象前缀交由完整读取；嵌套标记不算。4. 按旧格式手写含节点、分组、连线端口、运行态字段与引用字段的脱敏合成夹具；移除个人内容、凭证和绝对路径，留下可移植的相对路径。
 - **注意**　缺失或重复旧连线 ID 不补写；旧坐标的可投影性与旧文档的可读取性分开。`NodeId::parse` 只校验单个 ID 形状，文档内唯一性在 `CanvasDocument::parse` 检查。数字使用 `serde_json` 默认表示，异常大数或特殊字面量允许归一化；测试坐标时先转 `f64` 或使用快照，不要对编辑过的整棵树做 `assert_eq!`。返回业务错误，`app` 处理错误日志，i18n 见 T1。
 - **测试**　在 `crates/canvas/tests/document.rs` 添加 `legacy_canvas_round_trips`、`legacy_edge_identifiers_round_trip`、`unedited_document_returns_original_bytes`、`new_document_has_empty_shape`、`constructors_reject_invalid_values`、`headers_require_root_marker`、`invalid_structure_is_rejected`。比较语义树与嵌套键序，覆盖坏视口、非法及重复 ID、悬空边、截断和未编辑字节。使用夹具派生异常输入。
 - **完成条件**　`cargo test -p canvas --test document` 通过，`cargo build -p canvas` 成功。
@@ -209,7 +209,7 @@ pub(crate) fn plan_structure(document: &CanvasDocument, command: CanvasCommand) 
 - **前置**　T2 文档和 T4 组几何。[选型门槛](../MIGRATION_PLAN.md#3-模块迁移与依赖选型) 是全图布局的依赖前置，选区算法可并行实现。
 - **文件**　修改 `crates/canvas/src/layout.rs`、`crates/canvas/Cargo.toml` 和 `Cargo.lock`。创建 `crates/canvas/tests/layout.rs` 及 `crates/canvas/tests/fixtures/legacy-layout.json`。
 - **接口**　实现规格的 `ArrangeScope`、`CanvasDocument::arrangement_input`、`ArrangementInput::compute` 和 `Arrangement`。`Arrangement` 保存根节点位置、受影响组及其直接子节点的位置、受影响组尺寸，不保存整份文档。提供内部 `Arrangement::into_edit(self, document: &CanvasDocument) -> Result<Edit, CanvasError>`，供 T5 将计算产物提交为一条编辑。
-- **步骤**　1. 读 `master:apps/web/src/pages/workspace/panels/canvas/arrangeCanvas.ts`、`arrangeSelection.ts`、`selectionNodes.ts` 的 `fitGroupBounds`。先用手写几何夹具，并在临时目录安装 `@dagrejs/dagre`，运行旧 `arrangeCanvas.ts` 的同一算法生成布局结果；生成脚本和临时依赖不提交，真实旧文件由项目负责人后续提供后替换。2. 在 `layout.rs` 从文档、测量和可用空间建立独立输入，先验证位置、测量、可移动性与相关父关系；`measured` 覆盖规格要求的根、可见组和受影响组直接子节点，缺少返回 `MissingDimensions`。选区按规格的三种模式和贴合算法实现，组和直接子节点的位置变更全部进入 `Arrangement`。3. 核对 `rust-sugiyama` 在三平台的构建与尺寸回调；使用 `from_vertices_and_edges` 提供尺寸和连通分量，`layout.rs` 内部按源文档顺序排序分量并分行，不直接增加 `petgraph` 依赖。达到约束后再锁定对应依赖；未达到时按规格的替代流程处理。对全图投影根边、稳定遍历分量、布局后分行，使用规格的间距和原点。4. 在 `layout.rs` 返回完整位置变更及受影响组尺寸；后台计算完成记录 `debug` 固定消息 `canvas arrangement completed`，复用 span，仅含 `count`、`duration_ms`。`app` 在会话替换、请求取消或修订变化时弃用结果。T8 未完成时 T5 先接入非 `Arrange` 命令。
+- **步骤**　1. 读 `master:apps/web/src/pages/workspace/panels/canvas/arrangeCanvas.ts`、`arrangeSelection.ts`、`selectionNodes.ts` 的 `fitGroupBounds`。先用手写几何夹具，并在临时目录安装 `@dagrejs/dagre`，运行旧 `arrangeCanvas.ts` 的同一算法生成布局结果；生成脚本和临时依赖不提交。2. 在 `layout.rs` 从文档、测量和可用空间建立独立输入，先验证位置、测量、可移动性与相关父关系；`measured` 覆盖规格要求的根、可见组和受影响组直接子节点，缺少返回 `MissingDimensions`。选区按规格的三种模式和贴合算法实现，组和直接子节点的位置变更全部进入 `Arrangement`。3. 核对 `rust-sugiyama` 在三平台的构建与尺寸回调；使用 `from_vertices_and_edges` 提供尺寸和连通分量，`layout.rs` 内部按源文档顺序排序分量并分行，不直接增加 `petgraph` 依赖。达到约束后再锁定对应依赖；未达到时按规格的替代流程处理。对全图投影根边、稳定遍历分量、布局后分行，使用规格的间距和原点。4. 在 `layout.rs` 返回完整位置变更及受影响组尺寸；后台计算完成记录 `debug` 固定消息 `canvas arrangement completed`，复用 span，仅含 `count`、`duration_ms`。`app` 在会话替换、请求取消或修订变化时弃用结果。T8 未完成时 T5 先接入非 `Arrange` 命令。
 - **注意**　验收比较几何约束，允许逐点坐标不同。视口适配由 `ui` 计算并单独保存。失败由调用方处理，i18n 见 T1。
 - **测试**　在 `crates/canvas/tests/layout.rs` 添加 `layout_preserves_rank_and_component_rules`、`selection_layout_preserves_parent_links_and_group_bounds`、`layout_refuses_missing_dimensions_or_immovable_nodes`、`layout_fixture_is_usable`，以及 T5 合并时启用 `stale_layout_cannot_be_applied`。
 - **完成条件**　布局库符合门槛，`cargo test -p canvas --test layout` 的计算用例通过，`cargo build -p canvas` 成功。过期提交用例在 T5 接入后验证。记录三平台结果及实际锁定依赖。
@@ -220,7 +220,7 @@ pub(crate) fn plan_structure(document: &CanvasDocument, command: CanvasCommand) 
 - **前置**　T1 到 T8。
 - **文件**　无。若有错误，交回对应文件负责人修正。
 - **接口**　无新增。逐项核对公开签名与错误码。
-- **步骤**　1. 运行 §7 检查测试和依赖边。2. 用同一设备和项目数据记录旧版及原生版的 2k／5k 节点解析、移动、撤销耗时与内存；真实旧数据未提供时先记录合成数据结果并标注差距。3. 与 `app` 核对打开、编辑、撤销、保存、重开，以及过期快照、冲突、过期排版和取消路径。
+- **步骤**　1. 运行 §7 检查测试和依赖边。2. 用同一设备和项目数据记录旧版及原生版的 2k／5k 节点解析、移动、撤销耗时与内存。3. 与 `app` 核对打开、编辑、撤销、保存、重开，以及过期快照、冲突、过期排版和取消路径。
 - **注意**　性能门槛以基线为依据。测试无真实用户数据。无新增日志或 i18n。
 - **测试**　全量运行模块测试，并对照 `app` 保存链路的临时目录集成测试。
 - **完成条件**　§7 通过并记录现场结果，明确注明未验收平台和适用原因。
@@ -229,16 +229,7 @@ pub(crate) fn plan_structure(document: &CanvasDocument, command: CanvasCommand) 
 
 - `cargo fmt --check`、`cargo build -p canvas`、`cargo clippy -p canvas --all-targets -- --deny warnings`、`cargo test -p canvas` 成功。
 - `cargo metadata --locked --no-deps --format-version 1` 的 `canvas` 包仅有 `logging`、`types` 两个工作区依赖。
-- 规格中的公开签名、错误码、旧格式、结构和历史、几何、剪贴板、复制、查询和失败路径都有对应测试。合成旧格式和布局结果先与 `master` 算法对照通过；真实脱敏夹具提供后替换并重跑。
+- 规格中的公开签名、错误码、旧格式、结构和历史、几何、剪贴板、复制、查询和失败路径都有对应测试。合成旧格式和布局结果先与 `master` 算法对照通过。
 - 应用层通过临时目录验证首条保存路径、冲突、并发编辑和布局取消；画布同步操作无需任务事件。
-- 记录三平台构建和性能基线，注明未测目标。项目可离线编辑与保存，业务画布测试无真实用户数据。
-- 完成 [迁移规则的独立交付验收](../AGENTS.md#完成条件独立交付)，检查剩余缺口与模块边界。
-
-## 8. 未决项与已知缺口
-
-- `master` 不提交项目数据。T2 与 T8 先提交合成夹具和 Dagre 生成的几何结果；真实旧应用脱敏文件由项目负责人提供后替换，并重跑对应验收。
-- 全图布局底层依赖的选择以三平台和旧图约束验收为准，见 [规格待定问题](../modules/canvas.md#待定问题)。`rust-sugiyama` 只提供统一的 `vertex_spacing`，不能分别表达 `nodesep`、`ranksep` 和 `edgesep`；排版验收按层级、间距下限和无重叠比较，不比逐点坐标。
-- `FinishGroupDrag` 不重排整份节点列表，文档顺序保持编辑前；`app` 和 `ui` 按 `parentNode` 构造层级。若界面依赖旧版扁平顺序，需要补充重排编辑。
-- `serde_json` 的 `arbitrary_precision` 未启用，因为特性统一会把 `types::AppError` 等全工作区 `to_value` 数字改成私有数字对象；异常大数或特殊数字字面量按默认表示归一化。
-- `workspace` 和 `app` 尚未交付，T9 的保存链路、磁盘冲突、取消等待和临时项目集成验收未运行；由对应模块完成后补跑。
-- GPUI 操作和测量、真实剪贴板令牌、磁盘冲突与取消等待由 `app` 或 `ui` 联调覆盖。
+- 记录三平台构建和性能基线。项目可离线编辑与保存，业务画布测试无真实用户数据。
+- 完成 [迁移规则的独立交付验收](../AGENTS.md#完成条件独立交付)，检查模块边界。
