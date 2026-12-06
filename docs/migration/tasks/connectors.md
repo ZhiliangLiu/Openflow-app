@@ -161,3 +161,4 @@ git diff --check
 - `reqwest` 的连接后 peer 校验由 T1 的 `connector_layer` spike 决定；不可行时改为自写 hyper/rustls connector，T6 相应延期。
 - 通用 HTTP 出口和项目包下载留在 `app`；`plugins.md` 与 `workspace.md` 的相关表述由各自所有者修正，本施工单不修改那两个文件。
 - Windows 和 Linux 的浏览器启动、子进程回收和真实搜索服务验收需要对应平台与授权环境；本机只记录 macOS 结果。
+- MCP stdio 集成测试当前使用 Unix shell 假服务；Windows 的 `JobObject` 与 Linux 的真实子进程清理尚未执行。真实浏览器测试只在 macOS + Chrome 运行。
