@@ -16,9 +16,9 @@
 |---|---|---|
 | `packages/mcp/src/client.ts` 的 `mcpServerSchema`、`connectMcpServer`；`apps/server/src/utils/mcp/servers.ts` 的 `importMcpServers`、`testMcpServer`、`setMcpServerEnabled`、`createMcpAgentTools` | 设置管理、批量导入、试连、连接缓存和 Agent 工具 | MCP 原生设置和出站客户端，独立 HTTP+SSE 无运行入口 |
 | `apps/server/src/utils/mcp/dxt.ts` 的 `inspectDxt`、`importDxt`、`removeMcpBundle` | 检查包、填写选项、安装和移除 | 标准 MCPB 本地安装生命周期 |
-| `packages/mcp/src/index.ts`、`packages/mcp/src/stdio.ts`；`apps/server/src/utils/mcp/{runtime,control,operations,resources,tools}.ts` | 对外提供 Openflow MCP 服务、控制通道和 stdio 桥 | 桌面内部业务由 `app` 提供。入站服务与桥按[迁移边界](../AGENTS.md#hard-constraints)退出 |
+| `packages/mcp/src/index.ts`、`packages/mcp/src/stdio.ts`；`apps/server/src/utils/mcp/{runtime,control,operations,resources,tools}.ts` | 对外提供 Openflow MCP 服务、控制通道和 stdio 桥 | 桌面内部业务由 `app` 提供。入站服务与桥按[迁移边界](../AGENTS.md#硬性约束)退出 |
 | `apps/server/src/routes/agents/connect.ts`；`apps/server/src/utils/teams/index.ts` 的 `RemoteTeam`；`apps/server/src/agent/teams/remote.ts` 的 `runRemoteTeam`；`packages/teamScaffold/src/a2a.ts` 的 `createTeamA2aClient` | 远程团队设置、Agent Card、JSON-RPC / REST、流、产物、补充输入、断流查询及取消 | 出站 A2A v1 与远程团队适配 |
-| `apps/server/src/agent/a2a/{index,settings}.ts` 的 `createA2aRouter` 及入站设置 | 按团队发布 Agent Card 及入站任务 | 按[迁移边界](../AGENTS.md#hard-constraints)退出 |
+| `apps/server/src/agent/a2a/{index,settings}.ts` 的 `createA2aRouter` 及入站设置 | 按团队发布 Agent Card 及入站任务 | 按[迁移边界](../AGENTS.md#硬性约束)退出 |
 | `packages/tools/browser/src/{protocol,host,client}.ts` 的 `createBrowserRuntime`；`browserPanel.vue`；`apps/server/src/utils/singleAgent/index.ts` 的 `getBrowserScope`、`assertWorkspaceBrowserAccess` | 浏览器工具、分页、标签页、会话隔离和实时用户接管 | CDP 客户端和原生画面、输入契约 |
 | `packages/tools/webSearch/src/index.ts` 的 `searchSchema` 和三个适配分支；`packages/tools/webFetch/src/index.ts` 的工具参数、重定向和正文处理 | 查询、结构化来源和静态正文抓取 | 原生搜索适配和只读 HTTP 抓取 |
 | `apps/server/src/utils/conf/index.ts`、`apps/server/src/utils/plugins/tools.ts` 的 `getToolConfig` | `mcpServers`、`mcpBundles`、`remoteConnections`、`a2a`、`toolConfigs` 根键与 JS 工具安装状态 | 原生 `connectors` 子树。旧键由设置层原样保留，既有数据中的命令和凭据不会激活原生会话 |

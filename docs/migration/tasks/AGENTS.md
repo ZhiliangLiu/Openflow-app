@@ -1,111 +1,111 @@
-# AGENTS.md — Writing task breakdowns
+# AGENTS.md — 编写施工单
 
-Rules for writing the documents in `docs/migration/tasks/`. A task breakdown is a work order: a weak model, running as a subagent, will write the code from it and nothing else. Assume the implementer cannot infer intent, cannot choose between options, and will not notice a missing step. If a step can be misread, it will be. The root `AGENTS.md`, [`../../AGENTS.md`](../../AGENTS.md) and [`../AGENTS.md`](../AGENTS.md) apply as well; this file only adds rules for breakdowns.
+`docs/migration/tasks/` 中文档的规则。施工单是工作指令：一个较弱的模型以子 agent 身份运行时，只会依据它写代码，不会看别的。假定实施者无法推断意图、无法在选项间选择，也不会发现缺失的步骤。如果一步可能被误读，它就会被误读。根 `AGENTS.md`、[`../../AGENTS.md`](../../AGENTS.md) 和 [`../AGENTS.md`](../AGENTS.md) 同样适用；本文件只追加施工单规则。
 
-## Who reads a breakdown
+## 施工单的读者
 
-* A weak model, one task at a time, with no memory of your session and no access to your reasoning.
-* Several subagents at once, each owning a different task, who must not collide.
-* A reviewer who must be able to tell, per step, what was intended and whether it was done.
+* 一个较弱的模型，一次执行一个任务，没有你这次会话的记忆，也无法访问你的推理。
+* 多个子 agent 同时工作，各自负责不同任务，且不得冲突。
+* 一个审阅者，必须能逐步判断原本意图是什么、是否完成。
 
-Write for all three. Anything left to "judgment" is a defect in the document.
+为这三者写作。任何留给“判断”的内容都是文档缺陷。
 
-## Order of work
+## 工作顺序
 
-1. Read the module spec in `../modules/<name>.md`, the `master` reference files it lists, and every contract the module consumes.
-2. Write the breakdown: exact files, interfaces, steps, tests and acceptance commands. The implementer writes the full code from it.
-3. Keep code sketches short and comment-free when a signature or data shape is easier to show than describe. Complete files and functions are not required in the breakdown.
-4. State the commands the implementer must run and the expected results. Running them and recording the actual results belongs to the implementation phase.
+1. 阅读 `../modules/<name>.md` 中的模块规格、它列出的 `master` 参考文件，以及模块消费的每个契约。
+2. 编写施工单：精确的文件、接口、步骤、测试和验收命令。实施者据此写出完整代码。
+3. 当签名或数据形状比文字更好展示时，代码草图保持简短且无注释。施工单不要求完整文件或函数。
+4. 写明实施者必须运行的命令和预期结果。运行它们并记录实际结果属于实施阶段。
 
-## Required structure of a breakdown file
+## 施工单文件的必需结构
 
-`tasks/<module>.md` contains, in this order:
+`tasks/<module>.md` 按以下顺序包含：
 
-1. **Overview**: what the module is for, in three sentences, and a link to `../modules/<name>.md`.
-2. **Rules for the implementer**: no comments in code, no new dependencies, only touch the listed files, no `unwrap`/`panic!`/`unsafe` outside tests, verify with the listed commands. Repeat these in every breakdown; the implementer may only read one file.
-3. **Dependency graph and parallelism**: see below.
-4. **Final file tree**, with one line per file saying what it is responsible for.
-5. **Data flow or architecture sketch** so the implementer sees how the pieces connect before writing any of them.
-6. **Tasks**, numbered, each with the fields below.
-7. **Final acceptance**: exact commands, expected output, and the dependency-graph check (`cargo metadata`).
-8. **Open questions and known gaps**, honestly listed.
+1. **概览**：模块的用途，三句话，以及指向 `../modules/<name>.md` 的链接。
+2. **实施者规则**：代码中无注释、不新增依赖、只修改列出的文件、测试之外不用 `unwrap`/`panic!`/`unsafe`、用列出的命令验证。每份施工单都重复这些；实施者可能只会读一个文件。
+3. **依赖图与并行**：见下文。
+4. **最终文件树**：每个文件一行，说明它负责什么。
+5. **数据流或架构草图**：让实施者在写任何一块之前看到它们如何连接。
+6. **任务**：编号，每个带以下字段。
+7. **最终验收**：精确命令、预期输出，以及依赖图检查（`cargo metadata`）。
+8. **待定问题与已知缺口**：如实列出。
 
-## Required fields of every task
+## 每个任务的必需字段
 
-Each task is self-contained and states these fields; only **Code sketch** is optional:
+每个任务自包含，并写明这些字段；只有**代码草图**可选：
 
-* **Purpose**: why this step exists and what breaks without it. One or two sentences, not a restatement of the title.
-* **Prerequisites**: task numbers that must be finished, and the exact items from them this task uses.
-* **Files**: every file created or modified, as an exact path from the repository root, with one line saying what the file is for. State "create" or "modify". For a modified file, say where the change goes (after which line, inside which function) or give the whole new content.
-* **Interfaces**: the full public and crate-internal signatures this task introduces (types, fields, functions, traits, error variants, events), with parameter meaning, return value, error cases and who calls it. Other tasks and other modules are written against these, so they must be exact.
-* **Steps**: an ordered list. Each step names the file, says what to write, and says why. One action per step.
-* **Code sketch (optional)**: a short, comment-free snippet when a signature or data shape is easier to show than describe. The full implementation is written and verified in the implementation phase; complete files or functions are not required. Any snippet follows the repository rules, including no comments of any kind.
-* **Notes and traps**: what a weak model would likely get wrong here (API quirks, ordering requirements, panics, blocking calls, locking order, encoding, platform differences), and what to do instead.
-* **Tests**: which tests to add or run, in which file, what each asserts, and the fixture it uses. Name tests after the scenario they protect.
-* **Done when**: commands with expected results (for example "`cargo test -p logging database` reports 15 passed"). A task without a runnable check is not finished being written.
+* **目的**：这一步为何存在，缺少它会破坏什么。一两句话，不要复述标题。
+* **前置**：必须完成的任务编号，以及本任务从它们使用的精确项。
+* **文件**：创建或修改的每个文件，用从仓库根开始的精确路径，一行说明文件用途。注明“创建”或“修改”。修改的文件要说明改动位置（哪一行之后、哪个函数内），或给出完整的新内容。
+* **接口**：本任务引入的全部公共和 crate 内部签名（类型、字段、函数、trait、错误变体、事件），带参数含义、返回值、错误情况和调用者。其他任务和其他模块依据这些编写，因此必须精确。
+* **步骤**：有序列表。每步点名文件、说明写什么、说明为什么。每步一个动作。
+* **代码草图（可选）**：当签名或数据形状比文字更好展示时，给出简短、无注释的片段。完整实现将在实施阶段编写并验证；不要求完整文件或函数。任何片段都遵循仓库规则，包括不出现任何注释。
+* **注意事项与陷阱**：较弱的模型在这里可能出错的地方（API 怪癖、顺序要求、panic、阻塞调用、锁顺序、编码、平台差异），以及应该怎么做。
+* **测试**：要添加或运行哪些测试、在哪个文件、各自断言什么、使用哪个夹具。测试按它保护的场景命名。
+* **完成条件**：带预期结果的命令（例如“`cargo test -p logging database` 报告 15 passed”）。没有可运行检查的任务不算写完。
 
-## Interfaces and contracts
+## 接口与契约
 
-* Interfaces come from the contract in the module doc. If something is missing, write it into the module doc first and update every consumer; do not invent an interface inside a task.
-* Show every cross-module interaction as a port: the trait defined in the consumer's crate, the fake used in its tests, and the adapter that `app` provides. Say which task writes which of the three.
-* Use typed errors with stable variants. State which variant each failure maps to.
-* Public data types follow the root `AGENTS.md` rules (`#[non_exhaustive]`, `Default`, private fields with builders across crate boundaries).
+* 接口来自模块文档中的契约。缺少内容时，先写进模块文档并更新每个消费方；不要在任务里发明接口。
+* 每个跨模块交互都展示为端口：消费方 crate 中定义的 trait、其测试中使用的假实现，以及 `app` 提供的适配器。说明哪个任务写这三者中的哪一个。
+* 使用带稳定变体的类型化错误。说明每种失败映射到哪个变体。
+* 公共数据类型遵循根 `AGENTS.md` 的规则（`#[non_exhaustive]`、`Default`、跨 crate 边界使用带构建器的私有字段）。
 
-## Logging and i18n are part of the design
+## 日志与 i18n 属于设计的一部分
 
-Every breakdown must say, task by task, how each requires them; "add logging later" is not allowed.
+每份施工单都必须逐任务说明日志和 i18n 各自的要求；不允许“以后再加日志”。
 
-* **Logging**: every crate except `types` and `library/` uses `logging`. For each task that performs IO, long-running work, a state change or error handling, list the events to emit: level, message, structured fields, and the span (task, session or run ID). Apply the level rules in `../AGENTS.md` and never put secrets or user content at `info` or above. State where an error is logged (once, where it is handled). `library/` packages use `tracing` directly.
-* **i18n**: business crates produce no UI strings. For each error and event a task introduces, say which stable variant or code the `ui` crate maps to a localized message, and add the key to the `ui` breakdown (keys, default `en` text, and `zh-CN` text) rather than putting text in the business crate. Anything shown to a user, including validation messages, notification titles and menu labels, gets a key. Accessibility labels may stay in English. Keys are reused from `resources/i18n/` where the old app already had them; list the old key next to the new one.
-* If a module has neither logging nor user-visible text to localize in a given task, write "no logging" or "no i18n" with the reason, so the omission is clearly deliberate.
+* **日志**：除 `types` 与 `library/` 外，每个 crate 都使用 `logging`。对每个执行 IO、长时间工作、状态变更或错误处理的任务，列出要发出的事件：级别、消息、结构化字段，以及 span（任务、会话或运行 ID）。应用 `../AGENTS.md` 的级别规则，绝不在 `info` 及以上放置密钥或用户内容。说明错误在哪里记录（只记录一次，在处理它的地方）。`library/` 包直接使用 `tracing`。
+* **i18n**：业务 crate 不产生 UI 字符串。对任务引入的每个错误和事件，说明 `ui` crate 把哪个稳定变体或代码映射为本地化消息，并把键加到 `ui` 施工单（键、默认 `en` 文本和 `zh-CN` 文本），而不是把文本放进业务 crate。任何展示给用户的内容，包括验证消息、通知标题和菜单标签，都要有键。无障碍标签可以保留英文。旧应用已有的键从 `resources/i18n/` 复用；在新键旁列出旧键。
+* 若某个模块在给定任务中既没有日志，也没有需要本地化的用户可见文本，写“无日志”或“无 i18n”并说明原因，使省略明显是有意的。
 
-## Migrated code must point at its origin
+## 迁移代码必须指明来源
 
-When a task ports behavior or data formats from the TypeScript version:
+任务从 TypeScript 版本移植行为或数据格式时：
 
-* Give the exact path on `master` for each ported function, type or file, for example `master:apps/server/src/agent/bridge/canvas.ts`, plus the function or symbol names to read. Tell the implementer to read it with `git show master:<path>` before writing.
-* Say what to preserve (behavior, field names, defaults, edge cases, error text that is part of a data format) and what to drop (HTTP shell, multi-tenant, JS-only workarounds).
-* Reference fixtures: which real files to copy from `master` into `tests/fixtures/`, what to strip (secrets, personal data), and which round-trip test proves compatibility. Unknown fields must survive the round trip.
-* Never paste TypeScript into the Rust crate. Describe the behavior in words and tests.
-* If the `master` code is unclear or contradicts the module doc, write the discrepancy under open questions; `master` wins on behavior.
+* 给出每个移植函数、类型或文件在 `master` 上的精确路径，例如 `master:apps/server/src/agent/bridge/canvas.ts`，以及要阅读的函数或符号名。告诉实施者在编写前用 `git show master:<path>` 阅读。
+* 说明保留什么（行为、字段名、默认值、边界情况、属于数据格式的错误文本）和丢弃什么（HTTP 外壳、多租户、仅 JS 的变通）。
+* 引用夹具：从 `master` 复制哪些真实文件到 `tests/fixtures/`，去除什么（密钥、个人数据），以及哪个往返测试证明兼容性。未知字段必须在往返中保留。
+* 绝不把 TypeScript 粘贴进 Rust crate。用文字和测试描述行为。
+* 若 `master` 代码不清楚，或与模块文档对旧行为的描述矛盾，把差异写入待定问题，旧行为以 `master` 为准；有意改变旧行为的，写明改变点和理由。
 
-## Parallelism
+## 并行
 
-The work will be split across subagents, so the document must say what can run at the same time.
+工作会分给多个子 agent，因此文档必须说明什么可以同时运行。
 
-* Provide a dependency graph (a list is enough: `task 4 needs 1, 3`) and a **parallel groups** table: which tasks can run simultaneously, in which wave, and what each wave needs to have finished.
-* Two tasks may run in parallel only if they touch **different files** and neither needs an interface that the other is still writing. Interfaces shared between tasks are written first, in their own early task (typically the contracts file), so later tasks can proceed in parallel against them.
-* Shared files (a crate root with `mod` lines, `Cargo.toml`, a module index) are edited by exactly one task. If several tasks need a line there, the early scaffolding task adds all of them up front, with the files they refer to created empty or as stubs that compile.
-* Across modules, say which tasks can start against fakes of another module's ports and which must wait for the real thing. Each module proceeds against the contract in its module doc; never order work so that one module's tasks need another module's unfinished code.
-* Say how results are merged: which subagent owns which paths, who runs the final acceptance, and that nobody edits paths outside their task's file list.
+* 提供依赖图（列表即可：`任务 4 需要 1、3`）和**并行分组**表：哪些任务可同时运行、在第几波、每波需要什么已完成。
+* 两个任务只有修改**不同文件**，且都不需要对方仍在编写的接口时，才可以并行。任务之间共享的接口先在自己的早期任务中编写（通常是契约文件），使后续任务能并行地依据它们推进。
+* 共享文件（带 `mod` 行的 crate 根、`Cargo.toml`、模块索引）只由一个任务编辑。若多个任务需要在那里加一行，早期脚手架任务预先加好全部内容，并把它们引用的文件创建为空文件或可编译的桩。
+* 跨模块时，说明哪些任务可以依据另一模块端口的假实现开始，哪些必须等待真实实现。每个模块依据其模块文档中的契约推进；绝不要让一个模块的任务需要另一个模块未完成的代码。
+* 说明结果如何合并：哪个子 agent 拥有哪些路径、谁运行最终验收，以及任何人都不修改其任务文件清单之外的路径。
 
-## Task size
+## 任务规模
 
-* One task is one cohesive file or one tightly related set of files. There is no limit on lines of code per task; split by responsibility and by what can run in parallel, not by size.
-* Every task leaves the crate in a state where `cargo build -p <name>` works. If intermediate warnings are unavoidable, say exactly which ones and that they must not be suppressed.
-* Order tasks so the earliest ones are the lowest risk and the ones others depend on.
+* 一个任务是一个内聚文件或一组紧密相关的文件。每个任务的代码行数不限；按职责和可并行性拆分，而不是按规模。
+* 每个任务结束时 crate 必须处于 `cargo build -p <name>` 可用的状态。若无法避免中间警告，明确说明是哪些，并说明不得抑制它们。
+* 安排任务顺序，使最早的任务风险最低，并让其他任务依赖它们。
 
-## Tests and verification
+## 测试与验证
 
-* Follow the testing rules in the root `AGENTS.md`: integration tests over unit tests where practical, `insta` snapshots following nearby tests, fixtures under `tests/fixtures/`, temporary directories, no real user data, no live provider APIs.
-* Cover failure, cancellation and progress paths, not only success.
-* Each breakdown ends with the module's definition-of-done list from `../AGENTS.md`, each item mapped to the command or test that proves it.
+* 遵循根 `AGENTS.md` 的测试规则：实际可行时优先集成测试而非单元测试，`insta` 快照遵循附近测试的用法，夹具放在 `tests/fixtures/`，使用临时目录，不用真实用户数据，不调用真实供应商 API。
+* 覆盖失败、取消和进度路径，而不只是成功路径。
+* 每份施工单以 `../AGENTS.md` 中模块的完成条件清单结尾，每项映射到证明它的命令或测试。
 
-## Style
+## 文风
 
-* Write instructions as imperatives with concrete nouns: "create `crates/logging/src/redact.rs` with the exported functions and behavior below", not "add redaction support".
-* Explain the why in prose before any code; never in code comments.
-* Prefer tables for file lists and interface summaries, code blocks for signatures or examples, numbered lists for steps.
-* Define a term where it first appears, and use the same name for the same thing everywhere.
-* No conversation or iteration history, no "as discussed", no TODOs. Unknowns go under open questions.
-* Numbers such as expected test counts and versions are targets at the time of writing; the implementer confirms them and updates the document when the implementation differs.
+* 用祈使句和具体名词写指令：“创建 `crates/logging/src/redact.rs`，实现下面导出的函数和行为”，而不是“增加脱敏支持”。
+* 在任何代码之前用文字解释为什么；绝不在代码注释中解释。
+* 文件清单和接口摘要优先用表格，签名或示例用代码块，步骤用编号列表。
+* 术语首次出现时定义，并在所有地方对同一事物使用同一名称。
+* 不出现对话或迭代历史，不出现“如前所述”，不出现 TODO。未知项放入待定问题。
+* 预期测试数量和版本等数字是写作时的目标；实施者确认它们，并在实现不同时更新文档。
 
-## Review checklist before committing a breakdown
+## 提交施工单前的审阅清单
 
-* Could a model that has only this file and the repository complete every task without asking a question?
-* Does every task state its purpose, files, interfaces, steps, notes, tests and done-when check?
-* Are any shown code blocks comment-free and consistent with the stated interfaces?
-* Are logging events and i18n keys specified for every task that needs them?
-* Are `master` references given for every migrated behavior, with fixtures named?
-* Are parallel groups and file ownership unambiguous, with no two tasks editing the same file?
-* Do the final acceptance commands match the definition of done?
+* 一个只有本文件和仓库的模型，能否不经提问完成每个任务？
+* 每个任务是否说明目的、文件、接口、步骤、注意事项、测试和完成条件？
+* 展示的代码块是否无注释，并与声明的接口一致？
+* 每个需要日志和 i18n 键的任务是否都写明了它们？
+* 每个迁移行为是否给出 `master` 参考，并点名夹具？
+* 并行分组和文件归属是否明确，没有两个任务编辑同一文件？
+* 最终验收命令是否与完成条件一致？

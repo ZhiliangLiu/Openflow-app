@@ -361,7 +361,7 @@ cargo metadata --locked --format-version 1 --no-deps
 
 以 `tests/types.rs` 从 crate 外验证根级公共导出。
 
-定义完成清单（来自 [`../AGENTS.md`](../AGENTS.md#definition-of-done-independent-delivery)）：
+定义完成清单（来自 [`../AGENTS.md`](../AGENTS.md#完成条件独立交付)）：
 
 | 条件 | 证据 |
 |---|---|
