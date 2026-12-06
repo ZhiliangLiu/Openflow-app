@@ -109,7 +109,7 @@ library/<name>/    自研通用包
 
 ## 已知缺口
 
-设计和实现中发现的能力缺陷、未实现路径或未验证行为，记录到 `../../issues/<module>-<slug>.md`，遵守 [`../../issues/AGENTS.md`](../../issues/AGENTS.md)，并更新 `../../issues/README.md` 索引。`issues/` 是已知缺口的唯一入口：模块文档和施工单不记录缺陷，也不保留缺口摘要或章节；每个 issue 的“相关”必须链接对应的模块文档和施工单。不要用代码注释、TODO、`shortcut:` 或会话记录代替缺口文件；修复时按 `issues/AGENTS.md` 的规则一次修完并删除文件。
+设计和实现中发现的能力缺陷、未实现路径或未验证行为，记录到 `../../issues/<module>-<slug>.md`，遵守 [`../../issues/AGENTS.md`](../../issues/AGENTS.md)，并更新 `../../issues/README.md` 索引。`issues/` 是已知缺口的唯一入口：模块文档和施工单不记录缺陷，也不保留缺口摘要或章节；每个 issue 的“相关”必须链接对应的模块文档和施工单。不要用代码注释、TODO、`shortcut:` 或会话记录代替缺口文件；修复时按 `issues/AGENTS.md` 的规则一次修完，并把文件移入 `archive/issues/`。
 
 ## 文档规范
 
