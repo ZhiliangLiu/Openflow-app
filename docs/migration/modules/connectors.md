@@ -23,7 +23,8 @@
 | crate | 用途 | 说明 |
 |---|---|---|
 | `rmcp` | MCP stdio 与 Streamable HTTP 出站 | 关闭默认 server 功能，只启用客户端和两种传输 |
-| `a2a-client-lf` | A2A v1 JSON-RPC 与 REST | 复用其协议类型和两种绑定 |
+| `a2a-client-lf` | A2A v1 JSON-RPC 与 REST | 复用其两种绑定和传输 |
+| `a2a-lf` | A2A 协议类型 | `a2a-client-lf` 的公开签名引用这些类型，必须直接声明才能命名 |
 | `chromiumoxide` | CDP 客户端 | 只支持 TCP；子进程由 `connectors` 启动和回收 |
 | `reqwest` | 搜索、Card 与网页抓取 | 与 rmcp、A2A 共用 0.13 |
 | `scraper` | 静态 HTML 抽取 | 不执行页面脚本 |

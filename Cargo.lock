@@ -556,6 +556,7 @@ name = "connectors"
 version = "0.1.0"
 dependencies = [
  "a2a-client-lf",
+ "a2a-lf",
  "bytes",
  "chromiumoxide",
  "encoding_rs",
