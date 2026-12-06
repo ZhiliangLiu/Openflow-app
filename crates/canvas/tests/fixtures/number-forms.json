@@ -1,0 +1,28 @@
+{
+  "openflowCanvas": true,
+  "nodes": [
+    {
+      "id": "number-forms",
+      "type": "numberNode",
+      "position": { "x": 0, "y": 0 },
+      "data": {
+        "label": "number forms",
+        "aboveTwoPow53": 9007199254740993,
+        "u64Max": 18446744073709551615,
+        "beyondU64": 18446744073709551616,
+        "hugeInteger": 123456789012345678901234567890,
+        "decimal": 0.1,
+        "maxDouble": 1.7976931348623157e308,
+        "longDecimal": 0.30000000000000004,
+        "tinyNormal": 2.2250738585072011e-308,
+        "exponentInteger": 1E2,
+        "exponentDecimal": 2.5e-3,
+        "negativeZero": -0,
+        "negativeZeroDecimal": -0.0,
+        "underflow": 1e-400
+      }
+    }
+  ],
+  "edges": [],
+  "viewport": { "x": 0, "y": 0, "zoom": 1 }
+}

@@ -37,12 +37,17 @@ async fn start_server() -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
     let address = listener.local_addr().expect("address");
     let base = format!("http://{address}");
+    let port = address.port();
     let requests = Arc::new(Mutex::new(Vec::new()));
-    let index = INDEX.replace("{{PORT}}", &address.port().to_string());
+    let index = INDEX.replace("{{PORT}}", &port.to_string());
     let second = "<!doctype html><html><head><meta charset=\"utf-8\"><title>Second</title></head><body><h1>Second page marker</h1><a href=\"/\">Back home</a></body></html>";
     let popup = "<!doctype html><html><head><meta charset=\"utf-8\"><title>Popup</title></head><body><h1>Popup page marker</h1></body></html>";
     let hovered = "<!doctype html><html><head><meta charset=\"utf-8\"><title>Hovered</title></head><body><h1>Hovered page marker</h1></body></html>";
     let forbidden = "<!doctype html><html><head><meta charset=\"utf-8\"><title>Forbidden</title></head><body><h1>Forbidden marker</h1></body></html>";
+    let popup_blocked = "<!doctype html><html><head><meta charset=\"utf-8\"><title>Popup blocked</title></head><body><h1>Popup blocked marker</h1><a id=\"forbiddenPopup\" href=\"/popup-late\" target=\"_blank\">Forbidden popup target</a></body></html>";
+    let popup_late = format!(
+        "<!doctype html><html><head><meta charset=\"utf-8\"><title>Popup late</title></head><body><h1>Popup late marker</h1><script>window.setTimeout(() => {{ window.location.href = 'http://user:secret@127.0.0.1:{port}/forbidden'; }}, 500);</script></body></html>"
+    );
     let recorded = requests.clone();
     tokio::spawn(async move {
         loop {
@@ -63,6 +68,10 @@ async fn start_server() -> (String, Arc<Mutex<Vec<String>>>) {
                 FRAME
             } else if path.starts_with("/second") {
                 second
+            } else if path.starts_with("/popup-blocked") {
+                popup_blocked
+            } else if path.starts_with("/popup-late") {
+                popup_late.as_str()
             } else if path.starts_with("/popup") {
                 popup
             } else if path.starts_with("/hovered") {
@@ -87,6 +96,43 @@ fn test_options(profile: &std::path::Path) -> BrowserOptions {
     BrowserOptions::default()
         .with_profile_root(profile.to_path_buf())
         .expect("profile root")
+}
+
+#[cfg(unix)]
+fn profile_directories(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            name.to_str()
+                .filter(|name| name.starts_with("openflow-browser-"))
+                .map(|_| entry.path())
+        })
+        .collect()
+}
+
+#[cfg(unix)]
+fn browser_processes(root: &std::path::Path) -> Vec<(u32, std::path::PathBuf)> {
+    let output = Command::new("ps")
+        .args(["-axo", "pid=,command="])
+        .output()
+        .expect("ps");
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim_start();
+            let (pid, command) = line.split_once(char::is_whitespace)?;
+            let pid: u32 = pid.trim().parse().ok()?;
+            let marker = "--user-data-dir=";
+            let start = command.find(marker)? + marker.len();
+            let value = command[start..].split_whitespace().next()?;
+            let directory = std::path::PathBuf::from(value);
+            directory.starts_with(root).then_some((pid, directory))
+        })
+        .collect()
 }
 
 struct TlsServer {
@@ -516,4 +562,224 @@ async fn live_frame_is_bounded_and_shutdown_reaps_processes() {
             "managed browser process left behind"
         );
     }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn profile_directory_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().expect("profile root");
+    let executable = root.path().join("fake-browser");
+    std::fs::write(&executable, "#!/bin/sh\nsleep 30\n").expect("fake browser");
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700))
+        .expect("fake browser mode");
+    let options = BrowserOptions::default()
+        .with_executable_path(executable)
+        .expect("executable")
+        .with_profile_root(root.path().to_path_buf())
+        .expect("profile root");
+    let client = BrowserClient::new(options).expect("client");
+    let owner = TaskId::new();
+    let cancel = CancellationToken::new();
+    let task = tokio::spawn({
+        let client = client.clone();
+        let cancel = cancel.clone();
+        async move {
+            client
+                .execute(
+                    &owner,
+                    BrowserRequest::new(BrowserAction::Open { url: None }),
+                    RequestContext::new(
+                        Instant::now()
+                            .checked_add(Duration::from_secs(60))
+                            .expect("deadline"),
+                        cancel,
+                    ),
+                )
+                .await
+        }
+    });
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(5))
+        .expect("directory deadline");
+    let directory = loop {
+        if let Some(directory) = profile_directories(root.path()).into_iter().next() {
+            break directory;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "profile directory was not created"
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+    let mode = std::fs::metadata(&directory)
+        .expect("profile metadata")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o700);
+    cancel.cancel();
+    let result = tokio::time::timeout(Duration::from_secs(5), task)
+        .await
+        .expect("open task")
+        .expect("open join");
+    assert!(result.is_err());
+    client.shutdown().await.expect("shutdown");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+#[ignore = "requires a local Chromium installation"]
+async fn owners_use_separate_processes() {
+    let (base, _requests) = start_server().await;
+    let profile = tempfile::tempdir().expect("profile");
+    let client = BrowserClient::new(test_options(profile.path())).expect("client");
+    let first_owner = TaskId::new();
+    let second_owner = TaskId::new();
+    let first = open(&client, &first_owner, format!("{base}/")).await;
+    let second = open(&client, &second_owner, format!("{base}/")).await;
+    let processes = browser_processes(profile.path());
+    let directories: std::collections::HashSet<_> = processes
+        .iter()
+        .map(|(_, directory)| directory.clone())
+        .collect();
+    assert!(
+        directories.len() >= 2,
+        "owners share a browser process: {directories:?}"
+    );
+    let victim = directories
+        .into_iter()
+        .next()
+        .expect("browser profile directory");
+    let pids: Vec<u32> = processes
+        .iter()
+        .filter(|(_, directory)| directory == &victim)
+        .map(|(pid, _)| *pid)
+        .collect();
+    assert!(!pids.is_empty());
+    for pid in pids {
+        Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .stderr(Stdio::null())
+            .status()
+            .expect("kill");
+    }
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(10))
+        .expect("close deadline");
+    let (survivor, survivor_state) = loop {
+        let first_alive = client.subscribe(&first_owner, first.session_id()).is_ok();
+        let second_alive = client.subscribe(&second_owner, second.session_id()).is_ok();
+        if first_alive != second_alive {
+            break if first_alive {
+                (&first_owner, &first)
+            } else {
+                (&second_owner, &second)
+            };
+        }
+        assert!(
+            Instant::now() < deadline,
+            "killing one owner closed both sessions"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let result = client
+        .execute(
+            survivor,
+            BrowserRequest::new(BrowserAction::Snapshot { offset: 0 })
+                .with_session(survivor_state.session_id().clone()),
+            request_context(),
+        )
+        .await
+        .expect("surviving owner");
+    assert_eq!(result.state().session_id(), survivor_state.session_id());
+    client
+        .close_owner(&first_owner)
+        .await
+        .expect("close first owner");
+    client
+        .close_owner(&second_owner)
+        .await
+        .expect("close second owner");
+    client.shutdown().await.expect("shutdown");
+    let deadline = Instant::now()
+        .checked_add(Duration::from_secs(5))
+        .expect("reap deadline");
+    while !browser_processes(profile.path()).is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "managed browser process left behind"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a local Chromium installation"]
+async fn popup_policy_installs_on_target_created() {
+    let (base, requests) = start_server().await;
+    let profile = tempfile::tempdir().expect("profile");
+    let client = BrowserClient::new(test_options(profile.path())).expect("client");
+    let owner = TaskId::new();
+    let state = open(&client, &owner, format!("{base}/popup-blocked")).await;
+    let snapshot = snapshot_all(&client, &owner).await;
+    let popup = reference(&snapshot, "Forbidden popup target");
+    client
+        .execute(
+            &owner,
+            BrowserRequest::new(BrowserAction::Click { reference: popup }),
+            request_context(),
+        )
+        .await
+        .expect("click popup");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    {
+        let requests = requests.lock().expect("requests");
+        assert!(
+            !requests.iter().any(|path| path.contains("/forbidden")),
+            "popup policy did not apply to the delayed navigation"
+        );
+    }
+    let result = client
+        .execute(
+            &owner,
+            BrowserRequest::new(BrowserAction::Snapshot { offset: 0 })
+                .with_session(state.session_id().clone()),
+            request_context(),
+        )
+        .await
+        .expect("source session");
+    assert_eq!(result.state().status(), BrowserStatus::Running);
+    client.shutdown().await.expect("shutdown");
+}
+
+#[tokio::test]
+#[ignore = "requires a local Chromium installation"]
+async fn browser_process_limit_returns_busy() {
+    let (base, _requests) = start_server().await;
+    let profile = tempfile::tempdir().expect("profile");
+    let client = BrowserClient::new(test_options(profile.path())).expect("client");
+    let mut owners = Vec::new();
+    for _ in 0..4 {
+        let owner = TaskId::new();
+        open(&client, &owner, format!("{base}/")).await;
+        owners.push(owner);
+    }
+    let extra = TaskId::new();
+    let error = client
+        .execute(
+            &extra,
+            BrowserRequest::new(BrowserAction::Open {
+                url: Some(format!("{base}/")),
+            }),
+            request_context(),
+        )
+        .await
+        .expect_err("browser process limit");
+    assert_eq!(error.kind(), ConnectorErrorCode::BrowserBusy);
+    for owner in &owners {
+        client.close_owner(owner).await.expect("close owner");
+    }
+    client.shutdown().await.expect("shutdown");
 }

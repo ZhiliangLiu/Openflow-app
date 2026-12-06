@@ -1,6 +1,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
+use std::fs::DirBuilder;
 use std::future::Future;
+#[cfg(unix)]
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -34,7 +37,7 @@ use chromiumoxide::cdp::browser_protocol::page::{
     StartScreencastParams, StopScreencastParams,
 };
 use chromiumoxide::cdp::browser_protocol::target::{
-    CreateBrowserContextParams, CreateTargetParams, GetTargetsParams,
+    CreateBrowserContextParams, CreateTargetParams, EventTargetCreated, GetTargetsParams,
 };
 use chromiumoxide::cdp::js_protocol::runtime::EvaluateParams;
 use chromiumoxide::error::CdpError;
@@ -72,6 +75,8 @@ const FRAME_MAX_HEIGHT: u32 = 800;
 const FRAME_MAX_BYTES: usize = 2 * 1024 * 1024;
 const SCREENSHOT_QUALITY: i64 = 80;
 const FRAME_QUALITY: i64 = 65;
+const MAX_BROWSER_PROCESSES: usize = 4;
+const CLEANUP_TIMEOUT: Duration = Duration::from_secs(3);
 
 type BackendFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, ConnectorError>> + Send + 'a>>;
 
@@ -737,9 +742,10 @@ struct KeyStroke {
 }
 
 trait BrowserBackend: Send + Sync + 'static {
-    fn ensure_started(&self) -> BackendFuture<'_, ()>;
+    fn ensure_started(&self, owner: TaskId) -> BackendFuture<'_, ()>;
+    fn release_owner(&self, owner: TaskId) -> BackendFuture<'_, ()>;
     fn shutdown(&self) -> BackendFuture<'_, ()>;
-    fn create_context(&self) -> BackendFuture<'_, ContextKey>;
+    fn create_context(&self, owner: TaskId) -> BackendFuture<'_, ContextKey>;
     fn dispose_context(&self, context: ContextKey) -> BackendFuture<'_, ()>;
     fn new_page(&self, context: ContextKey) -> BackendFuture<'_, PageKey>;
     fn close_page(&self, page: PageKey) -> BackendFuture<'_, ()>;
@@ -771,7 +777,7 @@ trait BrowserBackend: Send + Sync + 'static {
         sink: mpsc::UnboundedSender<RawFrame>,
     ) -> BackendFuture<'_, ()>;
     fn stop_screencast(&self, page: PageKey) -> BackendFuture<'_, ()>;
-    fn disconnect_watch(&self) -> watch::Receiver<bool>;
+    fn disconnect_events(&self) -> Option<mpsc::UnboundedReceiver<TaskId>>;
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -1210,7 +1216,6 @@ fn is_executable_file(path: &Path) -> bool {
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
         metadata.permissions().mode() & 0o111 != 0
     }
     #[cfg(not(unix))]
@@ -1609,19 +1614,24 @@ impl Runtime {
         if self.watcher_started.swap(true, Ordering::SeqCst) {
             return;
         }
-        let mut receiver = self.backend.disconnect_watch();
+        let Some(mut receiver) = self.backend.disconnect_events() else {
+            self.watcher_started.store(false, Ordering::SeqCst);
+            return;
+        };
         let weak = self.weak_self.clone();
         tokio::spawn(async move {
-            while receiver.changed().await.is_ok() {
-                if !*receiver.borrow() {
-                    continue;
-                }
+            while let Some(owner) = receiver.recv().await {
                 let Some(runtime) = weak.upgrade() else {
                     return;
                 };
                 let sessions: Vec<Arc<Session>> = {
                     let state = lock(&runtime.state);
-                    state.sessions.values().cloned().collect()
+                    state
+                        .sessions
+                        .values()
+                        .filter(|session| session.owner == owner)
+                        .cloned()
+                        .collect()
                 };
                 for session in sessions {
                     runtime
@@ -1631,8 +1641,7 @@ impl Runtime {
                         )
                         .await;
                 }
-                runtime.watcher_started.store(false, Ordering::SeqCst);
-                return;
+                runtime.release_owner(&owner).await;
             }
         });
     }
@@ -1759,6 +1768,12 @@ impl Runtime {
         }
     }
 
+    async fn release_owner(&self, owner: &TaskId) {
+        if let Err(error) = self.backend.release_owner(owner.clone()).await {
+            logging::debug!(owner_id = %owner, phase = "release", code = %error.code(), "browser owner release failed");
+        }
+    }
+
     async fn ensure_session(
         self: &Arc<Self>,
         owner: &TaskId,
@@ -1788,7 +1803,7 @@ impl Runtime {
         }
         let started = Instant::now();
         match with_deadline(
-            self.backend.ensure_started(),
+            self.backend.ensure_started(owner.clone()),
             self.sub_deadline(deadline, CDP_TIMEOUT),
             cancel,
         )
@@ -1803,11 +1818,12 @@ impl Runtime {
                     code = %error.code(),
                     "browser launch failed"
                 );
+                self.release_owner(owner).await;
                 return Err(error);
             }
         }
         let context = match with_deadline(
-            self.backend.create_context(),
+            self.backend.create_context(owner.clone()),
             self.sub_deadline(deadline, CDP_TIMEOUT),
             cancel,
         )
@@ -1816,6 +1832,7 @@ impl Runtime {
             Ok(Ok(context)) => context,
             Ok(Err(error)) | Err(error) => {
                 logging::warn!(owner_id = %owner, phase = "context", code = %error.code(), "browser context failed");
+                self.release_owner(owner).await;
                 return Err(error);
             }
         };
@@ -1831,6 +1848,7 @@ impl Runtime {
                 if let Err(cleanup) = self.backend.dispose_context(context).await {
                     logging::debug!(owner_id = %owner, phase = "cleanup", code = %cleanup.code(), "browser cleanup failed");
                 }
+                self.release_owner(owner).await;
                 return Err(error);
             }
         };
@@ -3618,6 +3636,7 @@ impl Runtime {
             self.close_session(&session, None).await;
         }
         lock(&self.state).owners.remove(owner);
+        self.release_owner(owner).await;
         Ok(())
     }
 
@@ -3768,47 +3787,163 @@ where
     }
 }
 
+async fn install_document_policy(slot: &BrowserSlot, page: &Page) -> Result<(), ConnectorError> {
+    let target = page.target_id().as_ref().to_owned();
+    let _guard = slot.policy_lock.lock().await;
+    if lock(&slot.policies).contains(&target) {
+        return Ok(());
+    }
+    enable_document_policy(page).await?;
+    lock(&slot.policies).insert(target);
+    Ok(())
+}
+
+async fn enable_document_policy(page: &Page) -> Result<(), ConnectorError> {
+    let main_frame = match page.execute(GetFrameTreeParams {}).await {
+        Ok(response) => Some(response.result.frame_tree.frame.id),
+        Err(_) => page.mainframe().await.map_err(map_backend_error)?,
+    };
+    let mut events = page
+        .event_listener::<EventRequestPaused>()
+        .await
+        .map_err(map_backend_error)?;
+    let pattern = RequestPattern::builder()
+        .resource_type(ResourceType::Document)
+        .build();
+    page.execute(FetchEnableParams {
+        patterns: Some(vec![pattern]),
+        handle_auth_requests: None,
+    })
+    .await
+    .map_err(map_backend_error)?;
+    let policy_page = page.clone();
+    tokio::spawn(async move {
+        while let Some(event) = events.next().await {
+            let top_level = main_frame
+                .as_ref()
+                .is_none_or(|frame| &event.frame_id == frame);
+            let allowed = !top_level || allowed_document_url(&event.request.url);
+            let outcome = if allowed {
+                policy_page
+                    .execute(ContinueRequestParams::new(event.request_id.clone()))
+                    .await
+                    .map(|_| ())
+            } else {
+                policy_page
+                    .execute(FailRequestParams {
+                        request_id: event.request_id.clone(),
+                        error_reason: ErrorReason::BlockedByClient,
+                    })
+                    .await
+                    .map(|_| ())
+            };
+            if outcome.is_err() {
+                break;
+            }
+        }
+    });
+    Ok(())
+}
+
+fn create_profile_directory(profile_root: &Path) -> Result<PathBuf, ConnectorError> {
+    let profile = profile_root.join(format!("openflow-browser-{}", Uuid::new_v4()));
+    let mut builder = DirBuilder::new();
+    #[cfg(unix)]
+    builder.mode(0o700);
+    if builder.create(&profile).is_err() {
+        return Err(connector_error(ConnectorErrorCode::BrowserLaunchFailed));
+    }
+    if !profile_directory_is_private(&profile) {
+        if let Err(_error) = std::fs::remove_dir_all(&profile) {
+            logging::debug!(phase = "profile", "browser profile cleanup failed");
+        }
+        return Err(connector_error(ConnectorErrorCode::BrowserLaunchFailed));
+    }
+    Ok(profile)
+}
+
+fn profile_directory_is_private(path: &Path) -> bool {
+    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !metadata.is_dir() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        metadata.permissions().mode() & 0o777 == 0o700
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+async fn remove_profile_directory(profile: &Path) {
+    if let Err(error) = tokio::fs::remove_dir_all(profile).await
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        logging::debug!(phase = "profile", "browser profile cleanup failed");
+    }
+}
+
+async fn discard_process(process: Box<dyn process_wrap::tokio::ChildWrapper>, profile: &Path) {
+    let mut process = process;
+    if let Err(_error) = Box::into_pin(process.kill()).await {
+        logging::debug!(phase = "launch", "browser process cleanup failed");
+    }
+    remove_profile_directory(profile).await;
+}
+
 struct RealBackend {
     options: BrowserOptions,
-    slot: tokio::sync::Mutex<BrowserSlot>,
+    slots: tokio::sync::Mutex<HashMap<TaskId, Arc<BrowserSlot>>>,
+    next_slot: AtomicU64,
     contexts: Mutex<HashMap<ContextKey, BrowserContextId>>,
+    context_slots: Mutex<HashMap<ContextKey, Arc<BrowserSlot>>>,
     pages: Mutex<HashMap<PageKey, Page>>,
     page_contexts: Mutex<HashMap<PageKey, ContextKey>>,
-    targets: Mutex<HashMap<String, PageKey>>,
+    page_targets: Mutex<HashMap<PageKey, (u64, String)>>,
+    targets: Mutex<HashMap<(u64, String), PageKey>>,
     streams: Mutex<HashMap<PageKey, tokio::task::JoinHandle<()>>>,
     next_context: AtomicU64,
     next_page: AtomicU64,
-    disconnect: watch::Sender<bool>,
+    disconnect: mpsc::UnboundedSender<TaskId>,
+    disconnect_receiver: Mutex<Option<mpsc::UnboundedReceiver<TaskId>>>,
 }
 
 struct BrowserSlot {
-    browser: Option<Browser>,
-    process: Option<Box<dyn process_wrap::tokio::ChildWrapper>>,
-    profile: Option<PathBuf>,
-    handler: Option<tokio::task::JoinHandle<()>>,
-    executable: Option<PathBuf>,
+    id: u64,
+    owner: TaskId,
+    browser: tokio::sync::Mutex<Option<Browser>>,
+    process: Mutex<Option<Box<dyn process_wrap::tokio::ChildWrapper>>>,
+    profile: PathBuf,
+    handler: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    target_watcher: Mutex<Option<tokio::task::JoinHandle<()>>>,
+    disconnected: AtomicBool,
+    contexts: Mutex<HashSet<BrowserContextId>>,
+    policies: Mutex<HashSet<String>>,
+    policy_lock: tokio::sync::Mutex<()>,
 }
 
 impl RealBackend {
     fn new(options: BrowserOptions) -> Self {
-        let (disconnect, _) = watch::channel(false);
+        let (disconnect, receiver) = mpsc::unbounded_channel();
         Self {
             options,
-            slot: tokio::sync::Mutex::new(BrowserSlot {
-                browser: None,
-                process: None,
-                profile: None,
-                handler: None,
-                executable: None,
-            }),
+            slots: tokio::sync::Mutex::new(HashMap::new()),
+            next_slot: AtomicU64::new(1),
             contexts: Mutex::new(HashMap::new()),
+            context_slots: Mutex::new(HashMap::new()),
             pages: Mutex::new(HashMap::new()),
             page_contexts: Mutex::new(HashMap::new()),
+            page_targets: Mutex::new(HashMap::new()),
             targets: Mutex::new(HashMap::new()),
             streams: Mutex::new(HashMap::new()),
             next_context: AtomicU64::new(1),
             next_page: AtomicU64::new(1),
             disconnect,
+            disconnect_receiver: Mutex::new(Some(receiver)),
         }
     }
 
@@ -3819,31 +3954,28 @@ impl RealBackend {
             .ok_or_else(|| connector_error(ConnectorErrorCode::BrowserTabUnavailable))
     }
 
+    fn context_slot(&self, context: ContextKey) -> Option<Arc<BrowserSlot>> {
+        lock(&self.context_slots).get(&context).cloned()
+    }
+
+    async fn owner_slot(&self, owner: &TaskId) -> Result<Arc<BrowserSlot>, ConnectorError> {
+        let slot = self.slots.lock().await.get(owner).cloned();
+        match slot {
+            Some(slot) if !slot.disconnected.load(Ordering::SeqCst) => Ok(slot),
+            _ => Err(connector_error(ConnectorErrorCode::BrowserDisconnected)),
+        }
+    }
+
     async fn launch(
         &self,
-        slot: &mut BrowserSlot,
+        owner: &TaskId,
         executable: &Path,
         profile_root: &Path,
-    ) -> Result<(), ConnectorError> {
+    ) -> Result<Arc<BrowserSlot>, ConnectorError> {
         if !is_executable_file(executable) {
             return Err(connector_error(ConnectorErrorCode::BrowserMissing));
         }
-        let profile = profile_root.join(format!("openflow-browser-{}", Uuid::new_v4()));
-        if let Err(_error) = tokio::fs::create_dir_all(&profile).await {
-            return Err(connector_error(ConnectorErrorCode::BrowserLaunchFailed));
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if let Err(_error) =
-                std::fs::set_permissions(&profile, std::fs::Permissions::from_mode(0o700))
-            {
-                if let Err(_remove) = tokio::fs::remove_dir_all(&profile).await {
-                    logging::debug!(phase = "profile", "browser profile cleanup failed");
-                }
-                return Err(connector_error(ConnectorErrorCode::BrowserLaunchFailed));
-            }
-        }
+        let profile = create_profile_directory(profile_root)?;
         let mut command = CommandWrap::with_new(executable, |command| {
             command.arg(format!("--user-data-dir={}", profile.display()));
             command.arg("--remote-debugging-port=0");
@@ -3867,9 +3999,7 @@ impl RealBackend {
         let mut process = match command.spawn() {
             Ok(process) => process,
             Err(_error) => {
-                if let Err(_remove) = tokio::fs::remove_dir_all(&profile).await {
-                    logging::debug!(phase = "profile", "browser profile cleanup failed");
-                }
+                remove_profile_directory(&profile).await;
                 return Err(connector_error(ConnectorErrorCode::BrowserLaunchFailed));
             }
         };
@@ -3894,12 +4024,7 @@ impl RealBackend {
             tokio::time::sleep(Duration::from_millis(50)).await;
         };
         let Some(websocket) = websocket else {
-            if let Err(_kill) = Box::into_pin(process.kill()).await {
-                logging::debug!(phase = "launch", "browser process cleanup failed");
-            }
-            if let Err(_remove) = tokio::fs::remove_dir_all(&profile).await {
-                logging::debug!(phase = "profile", "browser profile cleanup failed");
-            }
+            discard_process(process, &profile).await;
             return Err(connector_error(ConnectorErrorCode::BrowserLaunchFailed));
         };
         let connection = tokio::time::timeout(
@@ -3910,15 +4035,24 @@ impl RealBackend {
         let (browser, handler) = match connection {
             Ok(Ok(value)) => value,
             _ => {
-                if let Err(_kill) = Box::into_pin(process.kill()).await {
-                    logging::debug!(phase = "launch", "browser process cleanup failed");
-                }
-                if let Err(_remove) = tokio::fs::remove_dir_all(&profile).await {
-                    logging::debug!(phase = "profile", "browser profile cleanup failed");
-                }
+                discard_process(process, &profile).await;
                 return Err(connector_error(ConnectorErrorCode::BrowserLaunchFailed));
             }
         };
+        let slot = Arc::new(BrowserSlot {
+            id: self.next_slot.fetch_add(1, Ordering::SeqCst),
+            owner: owner.clone(),
+            browser: tokio::sync::Mutex::new(Some(browser)),
+            process: Mutex::new(Some(process)),
+            profile,
+            handler: Mutex::new(None),
+            target_watcher: Mutex::new(None),
+            disconnected: AtomicBool::new(false),
+            contexts: Mutex::new(HashSet::new()),
+            policies: Mutex::new(HashSet::new()),
+            policy_lock: tokio::sync::Mutex::new(()),
+        });
+        let handler_slot = Arc::downgrade(&slot);
         let sender = self.disconnect.clone();
         let handler_task = tokio::spawn(async move {
             let mut handler = handler;
@@ -3927,29 +4061,91 @@ impl RealBackend {
                     break;
                 }
             }
-            if sender.send(true).is_err() {
-                logging::debug!(phase = "disconnect", "browser disconnect has no observers");
+            if let Some(slot) = handler_slot.upgrade() {
+                slot.disconnected.store(true, Ordering::SeqCst);
+                if sender.send(slot.owner.clone()).is_err() {
+                    logging::debug!(phase = "disconnect", "browser disconnect has no observers");
+                }
             }
         });
-        slot.browser = Some(browser);
-        slot.process = Some(process);
-        slot.profile = Some(profile);
-        slot.handler = Some(handler_task);
-        slot.executable = Some(executable.to_path_buf());
-        Ok(())
+        *lock(&slot.handler) = Some(handler_task);
+        let watcher_slot = slot.clone();
+        let watcher = tokio::spawn(async move {
+            let mut events = {
+                let guard = watcher_slot.browser.lock().await;
+                let Some(browser) = guard.as_ref() else {
+                    return;
+                };
+                match browser.event_listener::<EventTargetCreated>().await {
+                    Ok(events) => events,
+                    Err(_) => return,
+                }
+            };
+            while let Some(event) = events.next().await {
+                let info = &event.target_info;
+                if info.r#type != "page" {
+                    continue;
+                }
+                let Some(context_id) = info.browser_context_id.as_ref() else {
+                    continue;
+                };
+                if !lock(&watcher_slot.contexts).contains(context_id) {
+                    continue;
+                }
+                let deadline = Instant::now()
+                    .checked_add(Duration::from_secs(1))
+                    .unwrap_or_else(Instant::now);
+                let page = loop {
+                    let attempt = tokio::time::timeout(Duration::from_millis(250), async {
+                        let guard = watcher_slot.browser.lock().await;
+                        match guard.as_ref() {
+                            Some(browser) => Some(browser.get_page(info.target_id.clone()).await),
+                            None => None,
+                        }
+                    })
+                    .await;
+                    match attempt {
+                        Ok(Some(Ok(page))) => break Some(page),
+                        Ok(None) => return,
+                        Ok(Some(Err(_))) | Err(_) => {
+                            if Instant::now() >= deadline {
+                                break None;
+                            }
+                        }
+                    }
+                };
+                let Some(page) = page else {
+                    continue;
+                };
+                if let Err(error) = install_document_policy(&watcher_slot, &page).await {
+                    logging::debug!(owner_id = %watcher_slot.owner, phase = "popup", code = %error.code(), "browser popup policy failed");
+                }
+            }
+        });
+        *lock(&slot.target_watcher) = Some(watcher);
+        Ok(slot)
     }
 
-    async fn stop_slot(&self, slot: &mut BrowserSlot) {
-        if let Some(mut browser) = slot.browser.take()
-            && tokio::time::timeout(Duration::from_secs(3), browser.close())
+    async fn stop_slot(&self, slot: &Arc<BrowserSlot>) {
+        let started = Instant::now();
+        slot.disconnected.store(true, Ordering::SeqCst);
+        let browser = match tokio::time::timeout(CLEANUP_TIMEOUT, slot.browser.lock()).await {
+            Ok(mut guard) => guard.take(),
+            Err(_) => {
+                logging::debug!(phase = "shutdown", "browser close lock timed out");
+                None
+            }
+        };
+        if let Some(mut browser) = browser
+            && tokio::time::timeout(CLEANUP_TIMEOUT, browser.close())
                 .await
                 .is_err()
         {
             logging::debug!(phase = "shutdown", "browser close timed out");
         }
-        if let Some(mut process) = slot.process.take() {
-            match tokio::time::timeout(Duration::from_secs(3), Box::into_pin(process.kill())).await
-            {
+        let process = lock(&slot.process).take();
+        if let Some(mut process) = process {
+            match tokio::time::timeout(CLEANUP_TIMEOUT, Box::into_pin(process.kill())).await {
                 Ok(Ok(())) => {}
                 Ok(Err(_error)) => {
                     logging::debug!(phase = "shutdown", "browser process kill failed");
@@ -3959,14 +4155,41 @@ impl RealBackend {
                 }
             }
         }
-        if let Some(handler) = slot.handler.take() {
+        if let Some(handler) = lock(&slot.handler).take() {
             handler.abort();
         }
-        if let Some(profile) = slot.profile.take()
-            && let Err(_error) = tokio::fs::remove_dir_all(&profile).await
-        {
-            logging::debug!(phase = "profile", "browser profile cleanup failed");
+        if let Some(watcher) = lock(&slot.target_watcher).take() {
+            watcher.abort();
         }
+        remove_profile_directory(&slot.profile).await;
+        self.forget_slot(slot.id).await;
+        logging::info!(
+            owner_id = %slot.owner,
+            phase = "reclaim",
+            duration_ms = started.elapsed().as_millis() as u64,
+            "browser process reclaimed"
+        );
+    }
+
+    async fn forget_slot(&self, slot_id: u64) {
+        let contexts: Vec<ContextKey> = lock(&self.context_slots)
+            .iter()
+            .filter(|(_, slot)| slot.id == slot_id)
+            .map(|(context, _)| *context)
+            .collect();
+        for context in contexts {
+            lock(&self.context_slots).remove(&context);
+            lock(&self.contexts).remove(&context);
+            let pages: Vec<PageKey> = lock(&self.page_contexts)
+                .iter()
+                .filter(|(_, value)| **value == context)
+                .map(|(key, _)| *key)
+                .collect();
+            for key in pages {
+                self.remove_page(key).await;
+            }
+        }
+        lock(&self.targets).retain(|(slot, _), _| *slot != slot_id);
     }
 
     fn context_id(&self, context: ContextKey) -> Result<BrowserContextId, ConnectorError> {
@@ -3978,6 +4201,7 @@ impl RealBackend {
 
     async fn install_page(
         &self,
+        slot: &Arc<BrowserSlot>,
         page: &Page,
         context: ContextKey,
     ) -> Result<PageKey, ConnectorError> {
@@ -4004,58 +4228,21 @@ impl RealBackend {
         )
         .await
         .map_err(map_backend_error)?;
-        let main_frame = page.mainframe().await.map_err(map_backend_error)?;
-        let pattern = RequestPattern::builder()
-            .resource_type(ResourceType::Document)
-            .build();
-        page.execute(FetchEnableParams {
-            patterns: Some(vec![pattern]),
-            handle_auth_requests: None,
-        })
-        .await
-        .map_err(map_backend_error)?;
-        let mut events = page
-            .event_listener::<EventRequestPaused>()
-            .await
-            .map_err(map_backend_error)?;
-        let policy_page = page.clone();
-        tokio::spawn(async move {
-            while let Some(event) = events.next().await {
-                let top_level = main_frame
-                    .as_ref()
-                    .is_none_or(|frame| &event.frame_id == frame);
-                let allowed = !top_level || allowed_document_url(&event.request.url);
-                let outcome = if allowed {
-                    policy_page
-                        .execute(ContinueRequestParams::new(event.request_id.clone()))
-                        .await
-                        .map(|_| ())
-                } else {
-                    policy_page
-                        .execute(FailRequestParams {
-                            request_id: event.request_id.clone(),
-                            error_reason: ErrorReason::BlockedByClient,
-                        })
-                        .await
-                        .map(|_| ())
-                };
-                if outcome.is_err() {
-                    break;
-                }
-            }
-        });
+        install_document_policy(slot, page).await?;
         let key = PageKey(self.next_page.fetch_add(1, Ordering::SeqCst));
+        let target = page.target_id().as_ref().to_owned();
         lock(&self.pages).insert(key, page.clone());
         lock(&self.page_contexts).insert(key, context);
-        lock(&self.targets).insert(page.target_id().as_ref().to_owned(), key);
+        lock(&self.page_targets).insert(key, (slot.id, target.clone()));
+        lock(&self.targets).insert((slot.id, target), key);
         Ok(key)
     }
 
     async fn remove_page(&self, key: PageKey) {
-        let page = lock(&self.pages).remove(&key);
+        lock(&self.pages).remove(&key);
         lock(&self.page_contexts).remove(&key);
-        if let Some(page) = page {
-            lock(&self.targets).remove(page.target_id().as_ref());
+        if let Some((slot_id, target)) = lock(&self.page_targets).remove(&key) {
+            lock(&self.targets).remove(&(slot_id, target));
         }
         if let Some(handle) = lock(&self.streams).remove(&key) {
             handle.abort();
@@ -4064,15 +4251,33 @@ impl RealBackend {
 }
 
 impl BrowserBackend for RealBackend {
-    fn ensure_started(&self) -> BackendFuture<'_, ()> {
+    fn ensure_started(&self, owner: TaskId) -> BackendFuture<'_, ()> {
         Box::pin(async move {
-            let mut slot = self.slot.lock().await;
-            if slot.browser.is_some() && !*self.disconnect.borrow() {
+            let started = Instant::now();
+            let mut slots = self.slots.lock().await;
+            let stale: Vec<TaskId> = slots
+                .iter()
+                .filter(|(_, slot)| slot.disconnected.load(Ordering::SeqCst))
+                .map(|(owner, _)| owner.clone())
+                .collect();
+            for stale_owner in stale {
+                if let Some(slot) = slots.remove(&stale_owner) {
+                    self.stop_slot(&slot).await;
+                }
+            }
+            if let Some(slot) = slots.get(&owner)
+                && !slot.disconnected.load(Ordering::SeqCst)
+            {
                 return Ok(());
             }
-            if slot.browser.is_some() || slot.process.is_some() {
-                self.stop_slot(&mut slot).await;
-                self.disconnect.send_replace(false);
+            if slots.len() >= MAX_BROWSER_PROCESSES {
+                logging::warn!(
+                    owner_id = %owner,
+                    count = slots.len(),
+                    code = %ConnectorErrorCode::BrowserBusy.code(),
+                    "browser process limit reached"
+                );
+                return Err(connector_error(ConnectorErrorCode::BrowserBusy));
             }
             let profile_root = self
                 .options
@@ -4088,65 +4293,89 @@ impl BrowserBackend for RealBackend {
                 if !is_executable_file(&candidate) {
                     continue;
                 }
-                match self.launch(&mut slot, &candidate, &profile_root).await {
-                    Ok(()) => {
-                        logging::info!(phase = "launch", "browser process started");
+                match self.launch(&owner, &candidate, &profile_root).await {
+                    Ok(slot) => {
+                        let count = slots.len() + 1;
+                        slots.insert(owner.clone(), slot);
+                        logging::info!(
+                            owner_id = %owner,
+                            count,
+                            phase = "launch",
+                            duration_ms = started.elapsed().as_millis() as u64,
+                            "browser process started"
+                        );
                         return Ok(());
                     }
-                    Err(error) => {
-                        last_error = error;
-                        self.stop_slot(&mut slot).await;
-                    }
+                    Err(error) => last_error = error,
                 }
             }
             Err(last_error)
         })
     }
 
-    fn shutdown(&self) -> BackendFuture<'_, ()> {
+    fn release_owner(&self, owner: TaskId) -> BackendFuture<'_, ()> {
         Box::pin(async move {
-            {
-                let mut slot = self.slot.lock().await;
-                self.stop_slot(&mut slot).await;
-                self.disconnect.send_replace(false);
+            let slot = self.slots.lock().await.remove(&owner);
+            if let Some(slot) = slot {
+                self.stop_slot(&slot).await;
             }
-            {
-                let keys: Vec<PageKey> = lock(&self.pages).keys().copied().collect();
-                for key in keys {
-                    self.remove_page(key).await;
-                }
-            }
-            lock(&self.contexts).clear();
             Ok(())
         })
     }
 
-    fn create_context(&self) -> BackendFuture<'_, ContextKey> {
+    fn shutdown(&self) -> BackendFuture<'_, ()> {
         Box::pin(async move {
-            let slot = self.slot.lock().await;
-            let browser = slot
-                .browser
-                .as_ref()
-                .ok_or_else(|| connector_error(ConnectorErrorCode::BrowserDisconnected))?;
-            let id = browser
-                .create_browser_context(
-                    CreateBrowserContextParams::builder()
-                        .dispose_on_detach(true)
-                        .build(),
-                )
-                .await
-                .map_err(map_backend_error)?;
-            browser
-                .execute(SetDownloadBehaviorParams {
-                    behavior: SetDownloadBehaviorBehavior::Deny,
-                    browser_context_id: Some(id.clone()),
-                    download_path: None,
-                    events_enabled: None,
-                })
-                .await
-                .map_err(map_backend_error)?;
+            let slots: Vec<Arc<BrowserSlot>> = {
+                let mut slots = self.slots.lock().await;
+                slots.drain().map(|(_, slot)| slot).collect()
+            };
+            for slot in slots {
+                self.stop_slot(&slot).await;
+            }
+            let keys: Vec<PageKey> = lock(&self.pages).keys().copied().collect();
+            for key in keys {
+                self.remove_page(key).await;
+            }
+            lock(&self.contexts).clear();
+            lock(&self.context_slots).clear();
+            lock(&self.page_contexts).clear();
+            lock(&self.page_targets).clear();
+            lock(&self.targets).clear();
+            Ok(())
+        })
+    }
+
+    fn create_context(&self, owner: TaskId) -> BackendFuture<'_, ContextKey> {
+        Box::pin(async move {
+            let slot = self.owner_slot(&owner).await?;
+            let id = {
+                let guard = slot.browser.lock().await;
+                let browser = guard
+                    .as_ref()
+                    .ok_or_else(|| connector_error(ConnectorErrorCode::BrowserDisconnected))?;
+                let id = browser
+                    .create_browser_context(
+                        CreateBrowserContextParams::builder()
+                            .dispose_on_detach(true)
+                            .build(),
+                    )
+                    .await
+                    .map_err(map_backend_error)?;
+                browser
+                    .execute(SetDownloadBehaviorParams {
+                        behavior: SetDownloadBehaviorBehavior::Deny,
+                        browser_context_id: Some(id.clone()),
+                        download_path: None,
+                        events_enabled: None,
+                    })
+                    .await
+                    .map_err(map_backend_error)?;
+                id
+            };
+            lock(&slot.contexts).insert(id.clone());
             let key = ContextKey(self.next_context.fetch_add(1, Ordering::SeqCst));
             lock(&self.contexts).insert(key, id);
+            lock(&self.context_slots).insert(key, slot);
             Ok(key)
         })
     }
@@ -4154,6 +4383,7 @@ impl BrowserBackend for RealBackend {
     fn dispose_context(&self, context: ContextKey) -> BackendFuture<'_, ()> {
         Box::pin(async move {
             let id = lock(&self.contexts).remove(&context);
+            let slot = lock(&self.context_slots).remove(&context);
             let page_keys: Vec<PageKey> = lock(&self.page_contexts)
                 .iter()
                 .filter(|(_, value)| **value == context)
@@ -4162,17 +4392,22 @@ impl BrowserBackend for RealBackend {
             for key in page_keys {
                 self.remove_page(key).await;
             }
-            let Some(id) = id else {
+            let (Some(id), Some(slot)) = (id, slot) else {
                 return Ok(());
             };
-            let slot = self.slot.lock().await;
-            let Some(browser) = slot.browser.as_ref() else {
+            lock(&slot.contexts).remove(&id);
+            let guard = match tokio::time::timeout(CLEANUP_TIMEOUT, slot.browser.lock()).await {
+                Ok(guard) => guard,
+                Err(_) => return Err(ConnectorError::timeout()),
+            };
+            let Some(browser) = guard.as_ref() else {
                 return Ok(());
             };
-            match browser.dispose_browser_context(id).await {
-                Ok(()) => Ok(()),
-                Err(CdpError::Chrome(error)) if error.code == -32000 => Ok(()),
-                Err(error) => Err(map_backend_error(error)),
+            match tokio::time::timeout(CLEANUP_TIMEOUT, browser.dispose_browser_context(id)).await {
+                Ok(Ok(())) => Ok(()),
+                Ok(Err(CdpError::Chrome(error))) if error.code == -32000 => Ok(()),
+                Ok(Err(error)) => Err(map_backend_error(error)),
+                Err(_) => Err(ConnectorError::timeout()),
             }
         })
     }
@@ -4180,15 +4415,19 @@ impl BrowserBackend for RealBackend {
     fn new_page(&self, context: ContextKey) -> BackendFuture<'_, PageKey> {
         Box::pin(async move {
             let context_id = self.context_id(context)?;
-            let slot = self.slot.lock().await;
-            let browser = slot
-                .browser
-                .as_ref()
+            let slot = self
+                .context_slot(context)
                 .ok_or_else(|| connector_error(ConnectorErrorCode::BrowserDisconnected))?;
-            let mut params = CreateTargetParams::new("about:blank");
-            params.browser_context_id = Some(context_id);
-            let page = browser.new_page(params).await.map_err(map_backend_error)?;
-            match self.install_page(&page, context).await {
+            let page = {
+                let guard = slot.browser.lock().await;
+                let browser = guard
+                    .as_ref()
+                    .ok_or_else(|| connector_error(ConnectorErrorCode::BrowserDisconnected))?;
+                let mut params = CreateTargetParams::new("about:blank");
+                params.browser_context_id = Some(context_id);
+                browser.new_page(params).await.map_err(map_backend_error)?
+            };
+            match self.install_page(&slot, &page, context).await {
                 Ok(key) => Ok(key),
                 Err(error) => {
                     if let Err(_close) = page.close().await {
@@ -4203,19 +4442,18 @@ impl BrowserBackend for RealBackend {
     fn close_page(&self, page: PageKey) -> BackendFuture<'_, ()> {
         Box::pin(async move {
             let key = page;
-            let page = {
-                let page = lock(&self.pages).remove(&key);
-                lock(&self.page_contexts).remove(&key);
-                page
-            };
-            if let Some(page) = page {
-                lock(&self.targets).remove(page.target_id().as_ref());
-                if let Some(handle) = lock(&self.streams).remove(&key) {
-                    handle.abort();
-                }
-                if let Err(error) = page.close().await {
-                    logging::debug!(phase = "page", code = %map_backend_error(error).code(), "browser page close failed");
-                }
+            let page = lock(&self.pages).remove(&key);
+            lock(&self.page_contexts).remove(&key);
+            if let Some((slot_id, target)) = lock(&self.page_targets).remove(&key) {
+                lock(&self.targets).remove(&(slot_id, target));
+            }
+            if let Some(handle) = lock(&self.streams).remove(&key) {
+                handle.abort();
+            }
+            if let Some(page) = page
+                && let Err(error) = page.close().await
+            {
+                logging::debug!(phase = "page", code = %map_backend_error(error).code(), "browser page close failed");
             }
             Ok(())
         })
@@ -4224,9 +4462,11 @@ impl BrowserBackend for RealBackend {
     fn context_pages(&self, context: ContextKey) -> BackendFuture<'_, Vec<PageDescriptor>> {
         Box::pin(async move {
             let context_id = self.context_id(context)?;
-            let slot = self.slot.lock().await;
-            let browser = slot
-                .browser
+            let slot = self
+                .context_slot(context)
+                .ok_or_else(|| connector_error(ConnectorErrorCode::BrowserDisconnected))?;
+            let guard = slot.browser.lock().await;
+            let browser = guard
                 .as_ref()
                 .ok_or_else(|| connector_error(ConnectorErrorCode::BrowserDisconnected))?;
             let targets = browser
@@ -4242,7 +4482,8 @@ impl BrowserBackend for RealBackend {
                 {
                     continue;
                 }
-                let existing = { lock(&self.targets).get(target.target_id.as_ref()).copied() };
+                let target_key = (slot.id, target.target_id.as_ref().to_owned());
+                let existing = { lock(&self.targets).get(&target_key).copied() };
                 let key = match existing {
                     Some(key) => key,
                     None => {
@@ -4258,13 +4499,14 @@ impl BrowserBackend for RealBackend {
                                 Err(error) => return Err(map_backend_error(error)),
                             }
                         };
-                        self.install_page(&page, context).await?
+                        self.install_page(&slot, &page, context).await?
                     }
                 };
-                let opener = target
-                    .opener_id
-                    .as_ref()
-                    .and_then(|id| lock(&self.targets).get(id.as_ref()).copied());
+                let opener = target.opener_id.as_ref().and_then(|id| {
+                    lock(&self.targets)
+                        .get(&(slot.id, id.as_ref().to_owned()))
+                        .copied()
+                });
                 result.push(PageDescriptor { page: key, opener });
             }
             Ok(result)
@@ -4690,8 +4932,8 @@ impl BrowserBackend for RealBackend {
         })
     }
 
-    fn disconnect_watch(&self) -> watch::Receiver<bool> {
-        self.disconnect.subscribe()
+    fn disconnect_events(&self) -> Option<mpsc::UnboundedReceiver<TaskId>> {
+        lock(&self.disconnect_receiver).take()
     }
 }
 
@@ -5044,6 +5286,7 @@ mod tests {
         activated: Vec<PageKey>,
         disposed: Vec<ContextKey>,
         closed_pages: Vec<PageKey>,
+        released: Vec<TaskId>,
         block_next: bool,
         navigation_fails: bool,
         gate: Option<Gate>,
@@ -5051,12 +5294,13 @@ mod tests {
 
     struct FakeBackend {
         state: Mutex<FakeState>,
-        disconnect: watch::Sender<bool>,
+        disconnect: mpsc::UnboundedSender<TaskId>,
+        disconnect_receiver: Mutex<Option<mpsc::UnboundedReceiver<TaskId>>>,
     }
 
     impl FakeBackend {
         fn new() -> Self {
-            let (disconnect, _) = watch::channel(false);
+            let (disconnect, receiver) = mpsc::unbounded_channel();
             Self {
                 state: Mutex::new(FakeState {
                     contexts: HashMap::new(),
@@ -5081,12 +5325,20 @@ mod tests {
                     activated: Vec::new(),
                     disposed: Vec::new(),
                     closed_pages: Vec::new(),
+                    released: Vec::new(),
                     block_next: false,
                     navigation_fails: false,
                     gate: None,
                 }),
                 disconnect,
+                disconnect_receiver: Mutex::new(Some(receiver)),
             }
+        }
+
+        fn disconnect(&self, owner: &TaskId) {
+            self.disconnect
+                .send(owner.clone())
+                .expect("fake disconnect");
         }
 
         fn page_key(&self) -> PageKey {
@@ -5187,9 +5439,16 @@ mod tests {
     }
 
     impl BrowserBackend for FakeBackend {
-        fn ensure_started(&self) -> BackendFuture<'_, ()> {
+        fn ensure_started(&self, _owner: TaskId) -> BackendFuture<'_, ()> {
             Box::pin(async move {
                 lock(&self.state).started += 1;
+                Ok(())
+            })
+        }
+
+        fn release_owner(&self, owner: TaskId) -> BackendFuture<'_, ()> {
+            Box::pin(async move {
+                lock(&self.state).released.push(owner);
                 Ok(())
             })
         }
@@ -5203,7 +5462,7 @@ mod tests {
             })
         }
 
-        fn create_context(&self) -> BackendFuture<'_, ContextKey> {
+        fn create_context(&self, _owner: TaskId) -> BackendFuture<'_, ContextKey> {
             Box::pin(async move {
                 let mut state = lock(&self.state);
                 let key = ContextKey(state.next_context);
@@ -5535,8 +5794,8 @@ mod tests {
             })
         }
 
-        fn disconnect_watch(&self) -> watch::Receiver<bool> {
-            self.disconnect.subscribe()
+        fn disconnect_events(&self) -> Option<mpsc::UnboundedReceiver<TaskId>> {
+            lock(&self.disconnect_receiver).take()
         }
     }
 
@@ -6401,6 +6660,39 @@ mod tests {
             .expect("other owner");
         assert_eq!(result.state().session_id(), second.session_id());
         client.close_owner(&owner).await.expect("repeat close");
+    }
+
+    #[tokio::test]
+    async fn owner_disconnect_closes_only_that_owner() {
+        let (client, backend) = test_client();
+        let owner = TaskId::new();
+        let other = TaskId::new();
+        let first = open(&client, &owner).await;
+        let second = open(&client, &other).await;
+        backend.disconnect(&owner);
+        let deadline = Instant::now()
+            .checked_add(Duration::from_secs(5))
+            .expect("deadline");
+        loop {
+            let closed = client.subscribe(&owner, first.session_id()).is_err();
+            let released = lock(&backend.state).released.clone();
+            if closed && released.contains(&owner) {
+                break;
+            }
+            assert!(Instant::now() < deadline, "disconnect was not applied");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let result = client
+            .execute(
+                &other,
+                BrowserRequest::new(BrowserAction::Snapshot { offset: 0 }),
+                context(5),
+            )
+            .await
+            .expect("other owner");
+        assert_eq!(result.state().session_id(), second.session_id());
+        assert!(!lock(&backend.state).released.contains(&other));
+        client.shutdown().await.expect("shutdown");
     }
 
     #[tokio::test]

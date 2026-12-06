@@ -4,7 +4,7 @@ use canvas::{
     CanvasCommand, CanvasDocument, CanvasError, CanvasSession, ClipboardPayload, NodeId, Point,
     removable_asset_directories,
 };
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 const LEGACY: &[u8] = include_bytes!("fixtures/legacy-canvas.json");
 
@@ -283,17 +283,17 @@ fn clipboard_flags_relative_media_and_text() {
     assert!(
         ClipboardPayload::copy(&document, &[id("text")], &HashMap::new())
             .unwrap()
-            .has_workspace_references()
+            .has_workspace_references(&["textPath"])
     );
     assert!(
         ClipboardPayload::copy(&document, &[id("media")], &HashMap::new())
             .unwrap()
-            .has_workspace_references()
+            .has_workspace_references(&["textPath"])
     );
     assert!(
         !ClipboardPayload::copy(&document, &[id("remote")], &HashMap::new())
             .unwrap()
-            .has_workspace_references()
+            .has_workspace_references(&["textPath"])
     );
 }
 
@@ -303,7 +303,13 @@ fn clipboard_remaps_groups_ports_and_references() {
     let payload = ClipboardPayload::copy(
         &document,
         &[id("group:1")],
-        &HashMap::from([(id("text."), "snapshot text".to_owned())]),
+        &HashMap::from([(
+            id("text."),
+            Map::from_iter([
+                ("textSnapshot".to_owned(), json!("snapshot text")),
+                ("textPath".to_owned(), Value::Null),
+            ]),
+        )]),
     )
     .unwrap();
     let mut session = CanvasSession::open(document);
@@ -474,4 +480,183 @@ fn cleanup_keeps_referenced_or_retained_directories() {
         removable_asset_directories(&removed, &retained),
         vec!["assets/a".to_owned(), "assets/C".to_owned()]
     );
+}
+
+#[test]
+fn text_patch_sets_snapshot_and_removes_path() {
+    let document = document();
+    let patch = Map::from_iter([
+        ("textSnapshot".to_owned(), json!("补丁正文")),
+        ("textPath".to_owned(), Value::Null),
+    ]);
+    let payload = ClipboardPayload::copy(
+        &document,
+        &[id("group:1")],
+        &HashMap::from([(id("text."), patch)]),
+    )
+    .unwrap();
+    let text = payload
+        .nodes()
+        .iter()
+        .find(|node| node.id().as_str() == "text.")
+        .unwrap();
+    let data = text.data().unwrap();
+    assert_eq!(data["textSnapshot"], json!("补丁正文"));
+    assert!(data.get("textPath").is_none());
+    assert_eq!(data["label"], json!("文本节点"));
+}
+
+#[test]
+fn truman_map_patch_sets_snapshot_and_removes_path() {
+    let value = json!({
+        "openflowCanvas": true,
+        "nodes": [
+            {
+                "id": "map",
+                "type": "trumanMapNode",
+                "position": {"x": 0, "y": 0},
+                "data": {
+                    "label": "场景",
+                    "trumanMapPath": "assets/map/scene.json",
+                    "trumanMapSnapshot": {"columns": ["旧"]}
+                }
+            }
+        ],
+        "edges": [],
+        "viewport": {"x": 0, "y": 0, "zoom": 1}
+    });
+    let document = CanvasDocument::parse(&serde_json::to_vec(&value).unwrap()).unwrap();
+    let patch = Map::from_iter([
+        ("trumanMapSnapshot".to_owned(), json!({"columns": ["新"]})),
+        ("trumanMapPath".to_owned(), Value::Null),
+    ]);
+    let payload = ClipboardPayload::copy(
+        &document,
+        &[id("map")],
+        &HashMap::from([(id("map"), patch)]),
+    )
+    .unwrap();
+    let data = payload.nodes()[0].data().unwrap();
+    assert_eq!(data["trumanMapSnapshot"], json!({"columns": ["新"]}));
+    assert!(data.get("trumanMapPath").is_none());
+    assert!(!payload.has_workspace_references(&["trumanMapPath"]));
+}
+
+#[test]
+fn frame_analysis_patch_sets_value() {
+    let value = json!({
+        "openflowCanvas": true,
+        "nodes": [
+            {
+                "id": "analysis",
+                "type": "frameAnalysisNode",
+                "position": {"x": 0, "y": 0},
+                "data": {"label": "镜头分析"}
+            }
+        ],
+        "edges": [],
+        "viewport": {"x": 0, "y": 0, "zoom": 1}
+    });
+    let document = CanvasDocument::parse(&serde_json::to_vec(&value).unwrap()).unwrap();
+    let patch = Map::from_iter([(
+        "frameAnalysis".to_owned(),
+        json!({"settings": {"threshold": 3}, "frames": [1, 2]}),
+    )]);
+    let payload = ClipboardPayload::copy(
+        &document,
+        &[id("analysis")],
+        &HashMap::from([(id("analysis"), patch)]),
+    )
+    .unwrap();
+    let data = payload.nodes()[0].data().unwrap();
+    assert_eq!(
+        data["frameAnalysis"],
+        json!({"settings": {"threshold": 3}, "frames": [1, 2]})
+    );
+    assert_eq!(data["label"], json!("镜头分析"));
+}
+
+#[test]
+fn null_patch_value_removes_key() {
+    let document = document();
+    let patch = Map::from_iter([("nestedUnknown".to_owned(), Value::Null)]);
+    let payload = ClipboardPayload::copy(
+        &document,
+        &[id("text.")],
+        &HashMap::from([(id("text."), patch)]),
+    )
+    .unwrap();
+    let data = payload.nodes()[0].data().unwrap();
+    assert!(data.get("nestedUnknown").is_none());
+    assert_eq!(data["textSnapshot"], json!("内嵌正文"));
+    assert_eq!(data["label"], json!("文本节点"));
+}
+
+#[test]
+fn patch_for_node_outside_selection_is_rejected() {
+    let document = document();
+    let patch = Map::from_iter([("label".to_owned(), json!("外部节点"))]);
+    let result = ClipboardPayload::copy(
+        &document,
+        &[id("text.")],
+        &HashMap::from([(id("image-1"), patch)]),
+    );
+    assert!(matches!(result, Err(CanvasError::ClipboardInvalid)));
+}
+
+#[test]
+fn reference_keys_block_cross_project_paste() {
+    let value = json!({
+        "openflowCanvas": true,
+        "nodes": [
+            {
+                "id": "text",
+                "type": "textNode",
+                "position": {"x": 0, "y": 0},
+                "data": {"label": "文本", "textPath": "assets/text/content.md"}
+            },
+            {
+                "id": "map",
+                "type": "trumanMapNode",
+                "position": {"x": 10, "y": 0},
+                "data": {"label": "场景", "trumanMapPath": "assets/map/scene.json"}
+            },
+            {
+                "id": "blank",
+                "type": "textNode",
+                "position": {"x": 20, "y": 0},
+                "data": {"label": "空", "textPath": ""}
+            }
+        ],
+        "edges": [],
+        "viewport": {"x": 0, "y": 0, "zoom": 1}
+    });
+    let document = CanvasDocument::parse(&serde_json::to_vec(&value).unwrap()).unwrap();
+    let text = ClipboardPayload::copy(&document, &[id("text")], &HashMap::new()).unwrap();
+    assert!(text.has_workspace_references(&["textPath"]));
+    assert!(!text.has_workspace_references(&["trumanMapPath"]));
+    assert!(!text.has_workspace_references(&["frameAnalysis"]));
+    let map = ClipboardPayload::copy(&document, &[id("map")], &HashMap::new()).unwrap();
+    assert!(map.has_workspace_references(&["trumanMapPath"]));
+    assert!(!map.has_workspace_references(&["textPath"]));
+    let blank = ClipboardPayload::copy(&document, &[id("blank")], &HashMap::new()).unwrap();
+    assert!(!blank.has_workspace_references(&["textPath"]));
+}
+
+#[test]
+fn removed_reference_key_is_not_counted() {
+    let document = document();
+    let kept = ClipboardPayload::copy(&document, &[id("text.")], &HashMap::new()).unwrap();
+    assert!(kept.has_workspace_references(&["textPath"]));
+    let patch = Map::from_iter([
+        ("textSnapshot".to_owned(), json!("内嵌正文")),
+        ("textPath".to_owned(), Value::Null),
+    ]);
+    let removed = ClipboardPayload::copy(
+        &document,
+        &[id("text.")],
+        &HashMap::from([(id("text."), patch)]),
+    )
+    .unwrap();
+    assert!(!removed.has_workspace_references(&["textPath"]));
 }

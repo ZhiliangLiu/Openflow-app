@@ -1,0 +1,23 @@
+name: workspace platform
+
+on:
+  pull_request:
+  push:
+    branches:
+      - rust
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os:
+          - ubuntu-latest
+          - macos-latest
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p workspace --locked
+      - if: runner.os == 'Linux'
+        run: cargo clippy -p workspace --locked --all-targets -- --deny warnings

@@ -19,3 +19,4 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["e
 
 [dev-dependencies]
 log = "0.4"
+rusqlite = { version = "0.43", features = ["bundled"] }

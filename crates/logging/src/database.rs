@@ -60,6 +60,7 @@ CREATE TABLE logs (
 );
 CREATE INDEX logs_oldest ON logs(ts, id);
 CREATE INDEX logs_run_time ON logs(run_id, ts);
+CREATE INDEX logs_run_id_id ON logs(run_id, id);
 CREATE INDEX runs_started ON runs(started_at, run_id);
 ";
 
@@ -262,11 +263,18 @@ fn connect_versioned(path: &Path, writable: bool) -> Result<Option<Connection>, 
         connection
             .execute_batch("PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;")
             .map_err(sqlite_failure)?;
+        ensure_indexes(&connection)?;
         connection
     } else {
         reader
     };
     Ok(Some(connection))
+}
+
+fn ensure_indexes(connection: &Connection) -> Result<(), StorageFailure> {
+    connection
+        .execute_batch("CREATE INDEX IF NOT EXISTS logs_run_id_id ON logs(run_id, id);")
+        .map_err(sqlite_failure)
 }
 
 fn open_versioned(
@@ -1392,6 +1400,90 @@ mod tests {
         );
     }
 
+    fn query_p95(database: &Database, query: &LogQuery) -> Duration {
+        let mut samples = Vec::with_capacity(10);
+        for _ in 0..10 {
+            let started = Instant::now();
+            database.query(query).expect("query latency sample");
+            samples.push(started.elapsed());
+        }
+        samples.sort_unstable();
+        let rank = samples
+            .len()
+            .saturating_mul(95)
+            .div_ceil(100)
+            .saturating_sub(1);
+        samples.get(rank).copied().unwrap_or_default()
+    }
+
+    #[test]
+    #[ignore = "seven-day query latency measurement; run with --ignored"]
+    fn seven_day_query_latency() {
+        const ROWS: usize = 2_000_000;
+        const BATCH: usize = 500;
+        let directory = TestDirectory::new();
+        let mut database = open_writer(&directory.database_path()).expect("database");
+        let now = now_micros();
+        let span: i64 = 7 * 86_400_000_000;
+        database
+            .insert_run(&run("seven-day", now - span, Some(now)))
+            .expect("run");
+        let mut written = 0;
+        while written < ROWS {
+            let length = BATCH.min(ROWS - written);
+            let batch: Vec<_> = (written..written + length)
+                .map(|index| {
+                    let offset =
+                        i64::try_from(index as i128 * i128::from(span) / (ROWS as i128 - 1))
+                            .expect("row time offset");
+                    let message = if index % 1_000 == 0 {
+                        format!("logging.seven_day RARE_KEYWORD {index}")
+                    } else {
+                        format!("logging.seven_day {index}")
+                    };
+                    Arc::new(LogRecord {
+                        id: None,
+                        time: micros_to_time(now - span + offset),
+                        level: Level::INFO,
+                        target: "logging".to_owned(),
+                        message,
+                        fields: vec![("count".to_owned(), (index % 100).to_string())],
+                        spans: Vec::new(),
+                        run_id: "seven-day".to_owned(),
+                        task_id: Some(format!("task-{}", index % 1_000)),
+                        session_id: Some(format!("session-{}", index % 50)),
+                        project_id: Some(format!("project-{:02}", index % 20)),
+                    })
+                })
+                .collect();
+            database.write_batch(&batch).expect("row batch");
+            written += length;
+        }
+
+        let text_query = LogQuery::new().with_text("RARE_KEYWORD");
+        let project_query = LogQuery::new().with_project_id("project-07");
+        let task_query = LogQuery::new().with_task_id("task-123");
+        for query in [&text_query, &project_query, &task_query] {
+            assert_eq!(
+                database
+                    .query(query)
+                    .expect("matching page")
+                    .records()
+                    .len(),
+                200
+            );
+        }
+        let text = query_p95(&database, &text_query);
+        let project = query_p95(&database, &project_query);
+        let task = query_p95(&database, &task_query);
+        println!(
+            "rows={ROWS} text_p95_ms={:.3} project_p95_ms={:.3} task_p95_ms={:.3}",
+            text.as_secs_f64() * 1000.0,
+            project.as_secs_f64() * 1000.0,
+            task.as_secs_f64() * 1000.0,
+        );
+    }
+
     #[test]
     fn partial_isolation_blocks_current_and_later_database_creation() {
         let directory = TestDirectory::new();
@@ -1412,5 +1504,37 @@ mod tests {
             fs::read(&path).expect("unreplaced database"),
             b"corrupt original"
         );
+    }
+
+    #[test]
+    fn writable_open_restores_ordered_paging_index() {
+        let directory = TestDirectory::new();
+        let path = directory.database_path();
+        drop(open_writer(&path).expect("new database"));
+        {
+            let connection = Connection::open(&path).expect("fixture database");
+            connection
+                .execute_batch("DROP INDEX logs_run_id_id;")
+                .expect("drop paging index");
+        }
+        let database = open_writer(&path).expect("reopen database");
+        let mut statement = database
+            .connection
+            .prepare(
+                "EXPLAIN QUERY PLAN SELECT id FROM logs
+                 WHERE run_id = 'run-a' AND id > 0 AND id <= 10 ORDER BY id LIMIT 1",
+            )
+            .expect("query plan");
+        let details = statement
+            .query_map([], |row| row.get::<_, String>(3))
+            .expect("plan rows")
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .expect("plan details");
+        assert!(
+            details
+                .iter()
+                .any(|detail| detail.contains("logs_run_id_id"))
+        );
+        assert!(!details.iter().any(|detail| detail.contains("TEMP B-TREE")));
     }
 }

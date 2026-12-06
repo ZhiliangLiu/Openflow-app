@@ -5,6 +5,8 @@ use canvas::{
 use serde_json::{Value, json};
 
 const LEGACY: &[u8] = include_bytes!("fixtures/legacy-canvas.json");
+const LEGACY_WRITTEN: &[u8] = include_bytes!("fixtures/legacy-canvas-written.json");
+const LEGACY_REFERENCE: &[u8] = include_bytes!("fixtures/legacy-layout-reference.json");
 
 fn node_id(text: &str) -> NodeId {
     NodeId::parse(text).unwrap()
@@ -58,6 +60,21 @@ fn legacy_context() -> CanvasQueryContext {
         .with_node_types(vec![
             ("textNode".to_owned(), "文本".to_owned()),
             ("remote-imageNode".to_owned(), "图片".to_owned()),
+        ])
+}
+
+fn written_context() -> CanvasQueryContext {
+    CanvasQueryContext::new("scene:01.json".to_owned())
+        .with_selection(vec![node_id("text:lead"), node_id("image:frame-01")])
+        .with_canvases(vec![
+            ("scene:01.json".to_owned(), "第一幕画布".to_owned()),
+            ("scene:02.json".to_owned(), "第二幕画布".to_owned()),
+        ])
+        .with_node_types(vec![
+            ("textNode".to_owned(), "文本".to_owned()),
+            ("remote-imageNode".to_owned(), "图片".to_owned()),
+            ("remote-audioNode".to_owned(), "音频".to_owned()),
+            ("canvasGroup".to_owned(), "分组".to_owned()),
         ])
 }
 
@@ -137,6 +154,52 @@ fn legacy_query_pages() {
     });
     redact_cursors(&mut snapshot);
     insta::assert_snapshot!(serde_json::to_string_pretty(&snapshot).unwrap());
+}
+
+#[test]
+fn query_fields_match_legacy_reference() {
+    let session = CanvasSession::open(CanvasDocument::parse(LEGACY_WRITTEN).unwrap());
+    let context = written_context();
+    let reference: Value = serde_json::from_slice(LEGACY_REFERENCE).unwrap();
+
+    let overview = session
+        .query(
+            &CanvasQuery::Overview(json!({
+                "include": ["canvases", "nodeTypes"],
+                "limit": 100
+            })),
+            &context,
+        )
+        .unwrap();
+    assert_eq!(overview, reference["getCanvas"]);
+
+    let find_nodes = session
+        .query(&CanvasQuery::FindNodes(json!({"limit": 100})), &context)
+        .unwrap();
+    assert_eq!(find_nodes, reference["findCanvasNodes"]);
+
+    let nodes = session
+        .query(
+            &CanvasQuery::Nodes(json!({
+                "nodeIds": [
+                    "scene:01",
+                    "group:inner",
+                    "text:lead",
+                    "image:frame-01",
+                    "audio:cue",
+                    "note:loose"
+                ],
+                "fields": ["label", "type", "position", "ports", "data", "outputs"]
+            })),
+            &context,
+        )
+        .unwrap();
+    assert_eq!(nodes, reference["getCanvasNodes"]);
+
+    let edges = session
+        .query(&CanvasQuery::Edges(json!({"limit": 100})), &context)
+        .unwrap();
+    assert_eq!(edges, reference["getCanvasEdges"]);
 }
 
 #[test]

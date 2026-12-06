@@ -1,3 +1,4 @@
+use std::io::Write as _;
 use std::os::unix::fs::symlink;
 use std::time::Duration;
 use std::time::SystemTime;
@@ -12,6 +13,14 @@ async fn temporary_workspace() -> (tempfile::TempDir, Workspace) {
     let directory = tempfile::tempdir().expect("tempdir");
     let root = WorkspaceRoot::open(directory.path()).await.expect("root");
     (directory, Workspace::new(root))
+}
+
+fn report_case_sensitive_skip(test: &str) {
+    writeln!(
+        std::io::stderr(),
+        "{test} skipped: filesystem is case-sensitive"
+    )
+    .expect("report skipped test");
 }
 
 fn path(text: &str) -> WorkspacePath {
@@ -172,6 +181,7 @@ async fn copy_rejects_destination_under_case_alias() {
     let (directory, workspace) = temporary_workspace().await;
     std::fs::create_dir_all(directory.path().join("Source/nested")).expect("source tree");
     if !directory.path().join("source").is_dir() {
+        report_case_sensitive_skip("copy_rejects_destination_under_case_alias");
         return;
     }
 

@@ -1,0 +1,105 @@
+{
+  "mcpServers": [
+    {
+      "id": "aaaaaaaa-1111-4111-8111-111111111111",
+      "name": "alpha",
+      "transport": "stdio",
+      "enabled": true,
+      "command": "/example/bin/alpha-mcp",
+      "args": ["--config", "/example/config/alpha.json"],
+      "env": {
+        "ALPHA_TOKEN": "fixture-secret-alpha"
+      },
+      "cwd": "/example/workspace/alpha"
+    },
+    {
+      "id": "bbbbbbbb-2222-4222-8222-222222222222",
+      "name": "beta",
+      "transport": "http",
+      "enabled": true,
+      "url": "https://mcp.example/rpc",
+      "headers": {
+        "Authorization": "Bearer fixture-secret-beta"
+      }
+    },
+    {
+      "id": "cccccccc-3333-4333-8333-333333333333",
+      "name": "gamma",
+      "transport": "sse",
+      "enabled": true,
+      "url": "https://sse.example/events"
+    },
+    {
+      "id": "dddddddd-4444-4444-8444-444444444444",
+      "name": "bundled",
+      "transport": "stdio",
+      "enabled": true,
+      "command": "/example/bundles/bundled/server",
+      "args": [],
+      "env": {},
+      "cwd": "/example/bundles/bundled"
+    }
+  ],
+  "mcpBundles": {
+    "dddddddd-4444-4444-8444-444444444444": "eeeeeeee-5555-4555-8555-555555555555"
+  },
+  "remoteConnections": {
+    "researchTeam": {
+      "name": "researchTeam",
+      "cardUrl": "https://teams.example/research/card",
+      "token": "fixture-secret-team",
+      "enabled": true,
+      "card": {
+        "name": "Research Team",
+        "description": "Fixture research team",
+        "version": "0.9.0"
+      }
+    },
+    "offlineTeam": {
+      "name": "offlineTeam",
+      "cardUrl": "https://teams.example/offline/card",
+      "token": "fixture-secret-offline",
+      "enabled": true,
+      "card": {
+        "name": "Offline Team",
+        "description": "Fixture offline team",
+        "version": "0.5.0"
+      }
+    }
+  },
+  "a2a": {
+    "enabled": true,
+    "directory": "/example/a2a",
+    "token": "fixture-secret-inbound",
+    "providerId": "provider",
+    "modelId": "model"
+  },
+  "toolConfigs": {
+    "webSearch": {
+      "provider": "deepseek",
+      "apiKey": "fixture-secret-search",
+      "tavilyApiKey": "fixture-secret-tavily",
+      "maxResults": 6,
+      "timeoutMs": 12000
+    },
+    "webFetch": {
+      "timeoutMs": 9000,
+      "maxChars": 12000
+    },
+    "browser": {
+      "executablePath": "/example/browser/chrome"
+    }
+  },
+  "connectors": {
+    "version": 1,
+    "future_connectors": ["keep"],
+    "mcp": {
+      "future_section": {
+        "keep": true
+      }
+    }
+  },
+  "unrelated": {
+    "keep": true
+  }
+}

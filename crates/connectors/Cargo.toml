@@ -11,6 +11,7 @@ path = "src/connectors.rs"
 [dependencies]
 a2a-client-lf = "0.3.0"
 a2a-lf = "0.4.3"
+async-trait = "0.1.92"
 bytes = "1"
 chromiumoxide = "0.9.1"
 encoding_rs = "0.8"
@@ -36,5 +37,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [dev-dependencies]
+rustls-pki-types = "1.16.0"
 tempfile = "3"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }
+tokio-rustls = "0.26.6"

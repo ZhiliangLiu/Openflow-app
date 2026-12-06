@@ -1,14 +1,19 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Instant;
 
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
-use crate::clipboard::{ClipboardPayload, plan_paste};
+use crate::clipboard::{
+    ClipboardPayload, plan_paste, remap_references, strip_edge_runtime, strip_node_runtime,
+};
 use crate::document::{CanvasDocument, Edge, Node, NodeId, Point, Size, Viewport};
 use crate::error::CanvasError;
 use crate::layout::Arrangement;
-use crate::structure::{NewConnection, plan_structure};
+use crate::structure::{
+    NewConnection, plan_structure, selection_roots, selection_tree, world_position,
+};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CanvasChange {
@@ -99,6 +104,24 @@ pub enum CanvasCommand {
         moves: Vec<(NodeId, Point)>,
         measured: Vec<(NodeId, Size)>,
     },
+    DuplicateNodes {
+        ids: Vec<NodeId>,
+        copy_ids: HashMap<NodeId, NodeId>,
+        data_patches: HashMap<NodeId, Map<String, Value>>,
+        measured: Vec<(NodeId, Size)>,
+        copy_incoming_edges: bool,
+        label_suffix: String,
+        fallback_label: String,
+        expected_content_revision: u64,
+    },
+    PatchNodeData {
+        id: NodeId,
+        set: Map<String, Value>,
+        remove: Vec<String>,
+    },
+    SetNodeStyle {
+        styles: Vec<(NodeId, NodeStyle)>,
+    },
     Paste {
         payload: ClipboardPayload,
         at: Point,
@@ -110,6 +133,42 @@ pub enum CanvasCommand {
     Batch {
         commands: Vec<CanvasCommand>,
     },
+}
+
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct NodeStyle {
+    group_color: Option<String>,
+    group_opacity: Option<u8>,
+}
+
+impl NodeStyle {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_group_color(mut self, color: &str) -> Result<Self, CanvasError> {
+        let Some(hex) = color.strip_prefix('#') else {
+            return Err(CanvasError::InvalidCommand);
+        };
+        if hex.len() != 6 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(CanvasError::InvalidCommand);
+        }
+        self.group_color = Some(color.to_owned());
+        Ok(self)
+    }
+
+    pub fn with_group_opacity(mut self, percent: u8) -> Result<Self, CanvasError> {
+        if percent > 100 {
+            return Err(CanvasError::InvalidCommand);
+        }
+        self.group_opacity = Some(percent);
+        Ok(self)
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.group_color.is_none() && self.group_opacity.is_none()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -137,6 +196,11 @@ enum EditOperation {
     RemoveNode {
         index: usize,
         node: Node,
+    },
+    MoveNode {
+        id: NodeId,
+        from: usize,
+        to: usize,
     },
     InsertEdge {
         index: usize,
@@ -191,6 +255,16 @@ impl Edit {
     pub(crate) fn insert_node(&mut self, index: usize, node: Node) {
         self.operations
             .push(EditOperation::InsertNode { index, node });
+    }
+
+    pub(crate) fn move_node(&mut self, id: &NodeId, from: usize, to: usize) {
+        if from != to {
+            self.operations.push(EditOperation::MoveNode {
+                id: id.clone(),
+                from,
+                to,
+            });
+        }
     }
 
     pub(crate) fn remove_node(
@@ -428,6 +502,35 @@ fn apply_operation(
                 logging::warn!(code = %error.code(), "canvas edit could not restore node");
             }
         }
+        EditOperation::MoveNode { id, from, to } => {
+            let (source, target) = if forward { (*from, *to) } else { (*to, *from) };
+            let Some(node) = document.remove_node_at(source) else {
+                if strict {
+                    return Err(CanvasError::NodeNotFound);
+                }
+                logging::warn!("canvas edit lost moved node");
+                return Ok(());
+            };
+            if node.id().as_str() != id.as_str() {
+                if let Err(error) = document.insert_node(source, node) {
+                    if strict {
+                        return Err(error);
+                    }
+                    logging::warn!(code = %error.code(), "canvas edit could not restore moved node");
+                }
+                if strict {
+                    return Err(CanvasError::InvalidCommand);
+                }
+                logging::warn!("canvas edit found unexpected moved node");
+                return Ok(());
+            }
+            if let Err(error) = document.insert_node(target, node) {
+                if strict {
+                    return Err(error);
+                }
+                logging::warn!(code = %error.code(), "canvas edit could not move node");
+            }
+        }
         EditOperation::InsertEdge { index, edge } => {
             if forward {
                 document.insert_edge(*index, edge.clone());
@@ -631,6 +734,7 @@ fn canvas_change(
                     added.push(node.id().clone());
                 }
             }
+            EditOperation::MoveNode { id, .. } => changed.push(id.clone()),
             EditOperation::InsertEdge { .. } | EditOperation::RemoveEdge { .. } => {
                 edges_changed = true;
             }
@@ -685,7 +789,7 @@ fn canvas_change(
 }
 
 pub struct CanvasSession {
-    document: CanvasDocument,
+    document: Arc<CanvasDocument>,
     undo: Vec<Edit>,
     redo: Vec<Edit>,
     edit_revision: u64,
@@ -697,7 +801,7 @@ pub struct CanvasSession {
 impl CanvasSession {
     pub fn open(document: CanvasDocument) -> Self {
         Self {
-            document,
+            document: Arc::new(document),
             undo: Vec::new(),
             redo: Vec::new(),
             edit_revision: 0,
@@ -712,8 +816,14 @@ impl CanvasSession {
         let change = match command {
             CanvasCommand::Batch { commands } => self.apply_batch(commands)?,
             command => {
-                let mut edit = plan_command(&self.document, command, self.edit_revision, false)?;
-                let change = edit.apply(&mut self.document, true);
+                let mut edit = plan_command(
+                    self.document.as_ref(),
+                    command,
+                    self.edit_revision,
+                    false,
+                    self.content_revision,
+                )?;
+                let change = edit.apply(Arc::make_mut(&mut self.document), true);
                 let history = edit.into_history(|_| true);
                 self.record_change(&change, history);
                 change
@@ -728,7 +838,7 @@ impl CanvasSession {
     }
 
     fn apply_batch(&mut self, commands: Vec<CanvasCommand>) -> Result<CanvasChange, CanvasError> {
-        let mut staged = self.document.clone();
+        let mut staged = (*self.document).clone();
         let mut edit = Edit::new();
         let mut content_changed = false;
         plan_batch(
@@ -737,6 +847,7 @@ impl CanvasSession {
             commands,
             self.edit_revision,
             &mut content_changed,
+            self.content_revision,
         )?;
         let removed: HashSet<NodeId> = edit
             .operations
@@ -746,7 +857,7 @@ impl CanvasSession {
                 _ => None,
             })
             .collect();
-        let (change, structural) = batch_change(&self.document, &staged, &removed);
+        let (change, structural) = batch_change(self.document.as_ref(), &staged, &removed);
         if !change.is_empty() {
             let history = if structural {
                 edit.into_history(|id| {
@@ -760,7 +871,7 @@ impl CanvasSession {
             } else {
                 Edit::new()
             };
-            self.document = staged;
+            self.document = Arc::new(staged);
             self.record_change(&change, history);
         }
         Ok(change)
@@ -770,7 +881,7 @@ impl CanvasSession {
         if change.is_empty() {
             return;
         }
-        self.document.invalidate_original_bytes();
+        Arc::make_mut(&mut self.document).invalidate_original_bytes();
         self.edit_revision = self.edit_revision.saturating_add(1);
         if !change.added.is_empty()
             || !change.removed.is_empty()
@@ -792,13 +903,13 @@ impl CanvasSession {
         let Some(edit) = self.undo.last() else {
             return Ok(None);
         };
-        preflight(&self.document, edit, false).map_err(|_| CanvasError::HistoryConflict)?;
+        preflight(self.document.as_ref(), edit, false).map_err(|_| CanvasError::HistoryConflict)?;
         let started = Instant::now();
         let mut edit = self.undo.pop().ok_or(CanvasError::HistoryConflict)?;
         let change = edit
-            .apply_checked(&mut self.document, false)
+            .apply_checked(Arc::make_mut(&mut self.document), false)
             .map_err(|_| CanvasError::HistoryConflict)?;
-        self.document.invalidate_original_bytes();
+        Arc::make_mut(&mut self.document).invalidate_original_bytes();
         self.edit_revision = self.edit_revision.saturating_add(1);
         self.content_revision = self.content_revision.saturating_add(1);
         self.redo.push(edit);
@@ -814,13 +925,13 @@ impl CanvasSession {
         let Some(edit) = self.redo.last() else {
             return Ok(None);
         };
-        preflight(&self.document, edit, true).map_err(|_| CanvasError::HistoryConflict)?;
+        preflight(self.document.as_ref(), edit, true).map_err(|_| CanvasError::HistoryConflict)?;
         let started = Instant::now();
         let mut edit = self.redo.pop().ok_or(CanvasError::HistoryConflict)?;
         let change = edit
-            .apply_checked(&mut self.document, true)
+            .apply_checked(Arc::make_mut(&mut self.document), true)
             .map_err(|_| CanvasError::HistoryConflict)?;
-        self.document.invalidate_original_bytes();
+        Arc::make_mut(&mut self.document).invalidate_original_bytes();
         self.edit_revision = self.edit_revision.saturating_add(1);
         self.content_revision = self.content_revision.saturating_add(1);
         self.undo.push(edit);
@@ -841,11 +952,15 @@ impl CanvasSession {
     }
 
     pub fn document(&self) -> &CanvasDocument {
-        &self.document
+        self.document.as_ref()
+    }
+
+    pub fn shared_document(&self) -> Arc<CanvasDocument> {
+        Arc::clone(&self.document)
     }
 
     pub fn retained_nodes(&self) -> impl Iterator<Item = &Node> {
-        self.document.nodes().iter().chain(
+        self.document.nodes().iter().map(Arc::as_ref).chain(
             self.undo
                 .iter()
                 .chain(&self.redo)
@@ -948,11 +1063,40 @@ fn plan_command(
     command: CanvasCommand,
     expected_revision: u64,
     prior_content_changed: bool,
+    content_revision: u64,
 ) -> Result<Edit, CanvasError> {
     match command {
         CanvasCommand::MoveNodes { moves } => plan_move(document, moves),
         CanvasCommand::RenameNodes { renames } => plan_rename(document, renames),
         CanvasCommand::UpdateNodeData { id, data } => plan_data(document, id, data),
+        CanvasCommand::PatchNodeData { id, set, remove } => {
+            plan_patch_node_data(document, id, set, remove)
+        }
+        CanvasCommand::SetNodeStyle { styles } => plan_set_node_style(document, styles),
+        CanvasCommand::DuplicateNodes {
+            ids,
+            copy_ids,
+            data_patches,
+            measured,
+            copy_incoming_edges,
+            label_suffix,
+            fallback_label,
+            expected_content_revision,
+        } => {
+            if expected_content_revision != content_revision || prior_content_changed {
+                return Err(CanvasError::SourceChanged);
+            }
+            plan_duplicate_nodes(
+                document,
+                ids,
+                copy_ids,
+                data_patches,
+                measured,
+                copy_incoming_edges,
+                &label_suffix,
+                &fallback_label,
+            )
+        }
         CanvasCommand::SetViewport { viewport } => Ok(plan_viewport(document, viewport)),
         CanvasCommand::AddNode { .. }
         | CanvasCommand::DeleteNodes { .. }
@@ -996,19 +1140,261 @@ fn plan_data(document: &CanvasDocument, id: NodeId, data: Value) -> Result<Edit,
     Ok(edit)
 }
 
+fn plan_patch_node_data(
+    document: &CanvasDocument,
+    id: NodeId,
+    set: Map<String, Value>,
+    remove: Vec<String>,
+) -> Result<Edit, CanvasError> {
+    let node = document.node(&id).ok_or(CanvasError::NodeNotFound)?;
+    let remove_set: HashSet<&str> = remove.iter().map(String::as_str).collect();
+    if set.keys().any(|key| remove_set.contains(key.as_str())) {
+        return Err(CanvasError::InvalidCommand);
+    }
+    let mut data = match node.data() {
+        Some(value) => value
+            .as_object()
+            .cloned()
+            .ok_or(CanvasError::InvalidCommand)?,
+        None => Map::new(),
+    };
+    for (key, value) in set {
+        data.insert(key, value);
+    }
+    for key in remove_set {
+        data.shift_remove(key);
+    }
+    plan_data(document, id, Value::Object(data))
+}
+
+fn plan_set_node_style(
+    document: &CanvasDocument,
+    styles: Vec<(NodeId, NodeStyle)>,
+) -> Result<Edit, CanvasError> {
+    let mut edit = Edit::new();
+    let mut seen = HashSet::new();
+    for (id, style) in styles {
+        if !seen.insert(id.clone()) || style.is_empty() {
+            return Err(CanvasError::InvalidCommand);
+        }
+        let node = document.node(&id).ok_or(CanvasError::NodeNotFound)?;
+        if node.node_type() != Some("canvasGroup") {
+            return Err(CanvasError::InvalidCommand);
+        }
+        if let Some(color) = &style.group_color {
+            edit.set_node_field(
+                document,
+                &id,
+                &["style", "--groupColor"],
+                Some(Value::String(color.clone())),
+            )?;
+        }
+        if let Some(opacity) = style.group_opacity {
+            edit.set_node_field(
+                document,
+                &id,
+                &["style", "--groupOpacity"],
+                Some(Value::String(format!("{opacity}%"))),
+            )?;
+        }
+    }
+    Ok(edit)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "DuplicateNodes command fields are passed through unchanged"
+)]
+fn plan_duplicate_nodes(
+    document: &CanvasDocument,
+    ids: Vec<NodeId>,
+    copy_ids: HashMap<NodeId, NodeId>,
+    data_patches: HashMap<NodeId, Map<String, Value>>,
+    measured: Vec<(NodeId, Size)>,
+    copy_incoming_edges: bool,
+    label_suffix: &str,
+    fallback_label: &str,
+) -> Result<Edit, CanvasError> {
+    let tree = selection_tree(document, &ids)?;
+    if tree.is_empty() {
+        return Err(CanvasError::InvalidCommand);
+    }
+    let tree_set: HashSet<NodeId> = tree.iter().cloned().collect();
+    if copy_ids.len() != tree.len() || tree.iter().any(|id| !copy_ids.contains_key(id)) {
+        return Err(CanvasError::InvalidCommand);
+    }
+    let mut targets = HashSet::new();
+    for target in copy_ids.values() {
+        if document.node(target).is_some() || !targets.insert(target.clone()) {
+            return Err(CanvasError::InvalidCommand);
+        }
+    }
+    if data_patches.keys().any(|id| !tree_set.contains(id)) {
+        return Err(CanvasError::InvalidCommand);
+    }
+    let mut sizes = HashMap::new();
+    for (id, size) in measured {
+        if sizes.insert(id, size).is_some() {
+            return Err(CanvasError::InvalidCommand);
+        }
+    }
+    if tree.iter().any(|id| !sizes.contains_key(id)) {
+        return Err(CanvasError::MissingDimensions);
+    }
+    let roots: HashSet<NodeId> = selection_roots(document, &ids)?.into_iter().collect();
+    let mut min_x = f64::INFINITY;
+    let mut max_right = f64::NEG_INFINITY;
+    for id in &tree {
+        let position = world_position(document, id)?;
+        let size = sizes
+            .get(id)
+            .copied()
+            .ok_or(CanvasError::MissingDimensions)?;
+        min_x = min_x.min(position.x());
+        max_right = max_right.max(position.x() + size.width());
+    }
+    let offset = max_right - min_x + 64.0;
+    if !offset.is_finite() {
+        return Err(CanvasError::InvalidCommand);
+    }
+    let mut edit = Edit::new();
+    let node_base = document.nodes().len();
+    for (index, id) in tree.iter().enumerate() {
+        let node = document.node(id).ok_or(CanvasError::NodeNotFound)?;
+        node.position().ok_or(CanvasError::InvalidCommand)?;
+        let target = copy_ids.get(id).ok_or(CanvasError::InvalidCommand)?;
+        let mut fields = node.fields().clone();
+        fields.insert("id".to_owned(), Value::String(target.as_str().to_owned()));
+        if let Some(parent) = node.parent().and_then(|parent| NodeId::parse(parent).ok())
+            && let Some(copy_parent) = copy_ids.get(&parent)
+        {
+            fields.insert(
+                "parentNode".to_owned(),
+                Value::String(copy_parent.as_str().to_owned()),
+            );
+        }
+        let mut data = match node.data() {
+            Some(value) => value
+                .as_object()
+                .cloned()
+                .ok_or(CanvasError::InvalidCommand)?,
+            None => Map::new(),
+        };
+        if let Some(patch) = data_patches.get(id) {
+            for (key, value) in patch {
+                if value.is_null() {
+                    data.shift_remove(key);
+                } else {
+                    data.insert(key.clone(), value.clone());
+                }
+            }
+        }
+        let mut data_value = Value::Object(data);
+        remap_references(&mut data_value, &copy_ids);
+        let Some(data) = data_value.as_object_mut() else {
+            return Err(CanvasError::InvalidCommand);
+        };
+        let label = data
+            .get("label")
+            .and_then(Value::as_str)
+            .filter(|label| !label.is_empty())
+            .unwrap_or(fallback_label);
+        data.insert(
+            "label".to_owned(),
+            Value::String(format!("{label}{label_suffix}")),
+        );
+        fields.insert("data".to_owned(), data_value);
+        if roots.contains(id) {
+            let Some(position) = fields.get_mut("position").and_then(Value::as_object_mut) else {
+                return Err(CanvasError::InvalidCommand);
+            };
+            let x = position
+                .get("x")
+                .and_then(Value::as_f64)
+                .ok_or(CanvasError::InvalidCommand)?;
+            position.insert("x".to_owned(), Value::from(x + offset));
+        }
+        strip_node_runtime(&mut fields);
+        let copy = Node::from_fields(fields).map_err(|_| CanvasError::InvalidCommand)?;
+        edit.insert_node(node_base + index, copy);
+    }
+    if copy_incoming_edges {
+        let edge_base = document.edges().len();
+        let mut taken = HashSet::new();
+        let mut created = 0;
+        for edge in document.edges() {
+            if !tree_set.contains(edge.target()) {
+                continue;
+            }
+            let source = match copy_ids.get(edge.source()) {
+                Some(copy) => copy.clone(),
+                None if document.node(edge.source()).is_some() => edge.source().clone(),
+                None => continue,
+            };
+            let target = copy_ids
+                .get(edge.target())
+                .ok_or(CanvasError::InvalidCommand)?
+                .clone();
+            let mut fields = edge.fields().clone();
+            let id = duplicate_edge_id(document, &mut taken);
+            fields.insert("id".to_owned(), Value::String(id));
+            fields.insert(
+                "source".to_owned(),
+                Value::String(source.as_str().to_owned()),
+            );
+            fields.insert(
+                "target".to_owned(),
+                Value::String(target.as_str().to_owned()),
+            );
+            strip_edge_runtime(&mut fields);
+            let copy = Edge::from_fields(fields).map_err(|_| CanvasError::InvalidCommand)?;
+            edit.insert_edge(edge_base + created, copy);
+            created += 1;
+        }
+    }
+    Ok(edit)
+}
+
+fn duplicate_edge_id(document: &CanvasDocument, taken: &mut HashSet<String>) -> String {
+    loop {
+        let candidate = Uuid::new_v4().to_string();
+        let exists = document
+            .edges()
+            .iter()
+            .any(|edge| edge.id().is_some_and(|id| id.as_str() == candidate));
+        if !exists && taken.insert(candidate.clone()) {
+            return candidate;
+        }
+    }
+}
+
 fn plan_batch(
     staged: &mut CanvasDocument,
     edit: &mut Edit,
     commands: Vec<CanvasCommand>,
     expected_revision: u64,
     content_changed: &mut bool,
+    content_revision: u64,
 ) -> Result<(), CanvasError> {
     for command in commands {
         if let CanvasCommand::Batch { commands } = command {
-            plan_batch(staged, edit, commands, expected_revision, content_changed)?;
+            plan_batch(
+                staged,
+                edit,
+                commands,
+                expected_revision,
+                content_changed,
+                content_revision,
+            )?;
             continue;
         }
-        let mut planned = plan_command(staged, command, expected_revision, *content_changed)?;
+        let mut planned = plan_command(
+            staged,
+            command,
+            expected_revision,
+            *content_changed,
+            content_revision,
+        )?;
         *content_changed |= planned
             .operations
             .iter()
@@ -1029,8 +1415,8 @@ fn batch_change(
         edges_changed: !before
             .edges()
             .iter()
-            .map(Edge::fields)
-            .eq(after.edges().iter().map(Edge::fields)),
+            .map(|edge| edge.fields())
+            .eq(after.edges().iter().map(|edge| edge.fields())),
         ..CanvasChange::default()
     };
     let mut structural = change.edges_changed;
@@ -1043,7 +1429,7 @@ fn batch_change(
             change.added.push(node.id().clone());
             continue;
         };
-        let order_changed = previous_order.next().map(Node::id) != Some(node.id());
+        let order_changed = previous_order.next().map(|node| node.id()) != Some(node.id());
         let replaced = removed.contains(node.id());
         if order_changed || replaced || previous.fields() != node.fields() {
             change.changed.push(node.id().clone());
@@ -1108,8 +1494,9 @@ mod tests {
 
     fn remove_directly(session: &mut CanvasSession, id: &str) {
         let id = NodeId::parse(id).unwrap();
-        let position = session.document.node_index(&id).unwrap();
-        session.document.remove_node_at(position).unwrap();
+        let document = Arc::make_mut(&mut session.document);
+        let position = document.node_index(&id).unwrap();
+        document.remove_node_at(position).unwrap();
     }
 
     #[test]

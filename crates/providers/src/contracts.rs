@@ -527,8 +527,8 @@ impl TextRequest {
         self
     }
 
-    pub fn validate_limits(&self, _limits: &TextRequestLimits) -> Result<(), ProviderError> {
-        Ok(())
+    pub fn validate_limits(&self, limits: &TextRequestLimits) -> Result<(), ProviderError> {
+        crate::text::validate_limits(self, limits)
     }
 }
 

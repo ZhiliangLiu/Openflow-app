@@ -38,6 +38,10 @@ impl Sink {
             .map(|checkpoint| checkpoint.stage)
             .collect()
     }
+
+    fn latest(&self) -> Option<MediaCheckpoint> {
+        self.checkpoints.lock().unwrap().last().cloned()
+    }
 }
 
 impl TaskCheckpointSink for Sink {
@@ -50,7 +54,14 @@ impl TaskCheckpointSink for Sink {
             if self.fail_on.is_some() && self.fail_on == checkpoint.stage {
                 return Err(ProviderError::NotSubmitted);
             }
-            self.checkpoints.lock().unwrap().push(checkpoint.clone());
+            let mut checkpoints = self.checkpoints.lock().unwrap();
+            let mut stored = checkpoint.clone();
+            if stored.files.is_empty()
+                && let Some(previous) = checkpoints.last()
+            {
+                stored.files = previous.files.clone();
+            }
+            checkpoints.push(stored);
             Ok(())
         })
     }
@@ -61,6 +72,8 @@ struct FakeAdapter {
     identity: String,
     mode: GenerateMode,
     polls: Mutex<VecDeque<MediaPoll>>,
+    received: Mutex<Vec<ProviderTaskData>>,
+    legacy: Mutex<Option<ProviderTaskData>>,
     cancel_result: MediaCancel,
     calls: Arc<Mutex<Vec<String>>>,
 }
@@ -87,6 +100,8 @@ impl FakeAdapter {
             identity: "fake-1".to_owned(),
             mode,
             polls: Mutex::new(VecDeque::new()),
+            received: Mutex::new(Vec::new()),
+            legacy: Mutex::new(None),
             cancel_result: MediaCancel::Confirmed,
             calls: Arc::new(Mutex::new(Vec::new())),
         })
@@ -94,6 +109,11 @@ impl FakeAdapter {
 
     fn with_polls(self: &Arc<Self>, polls: Vec<MediaPoll>) -> Arc<Self> {
         *self.polls.lock().unwrap() = polls.into();
+        self.clone()
+    }
+
+    fn with_legacy(self: &Arc<Self>, data: ProviderTaskData) -> Arc<Self> {
+        *self.legacy.lock().unwrap() = Some(data);
         self.clone()
     }
 }
@@ -132,10 +152,11 @@ impl MediaProviderPlugin for FakeAdapter {
 
     fn resume(
         &self,
-        _data: ProviderTaskData,
+        data: ProviderTaskData,
         _context: PluginContext,
     ) -> BoxFuture<'_, Result<MediaPoll, ProviderError>> {
         self.calls.lock().unwrap().push("resume".to_owned());
+        self.received.lock().unwrap().push(data);
         let poll = self
             .polls
             .lock()
@@ -169,14 +190,29 @@ impl MediaProviderPlugin for FakeAdapter {
     ) -> BoxFuture<'_, Result<ProviderBalance, ProviderError>> {
         Box::pin(async { Err(ProviderError::unsupported("no balance")) })
     }
+
+    fn legacy_task_data(
+        &self,
+        _data: &serde_json::Map<String, serde_json::Value>,
+    ) -> Option<ProviderTaskData> {
+        self.legacy.lock().unwrap().clone()
+    }
+}
+
+fn media_client_with_revision(
+    adapter: Arc<FakeAdapter>,
+    sink: Arc<Sink>,
+    revision: &str,
+) -> MediaClient {
+    let mut registry = ProviderRegistry::new();
+    registry
+        .register_plugin(MediaProviderConfig::new("fake", revision), adapter)
+        .unwrap();
+    MediaClient::new(registry, sink).unwrap()
 }
 
 fn media_client(adapter: Arc<FakeAdapter>, sink: Arc<Sink>) -> MediaClient {
-    let mut registry = ProviderRegistry::new();
-    registry
-        .register_plugin(MediaProviderConfig::new("fake", "fake-1"), adapter)
-        .unwrap();
-    MediaClient::new(registry, sink).unwrap()
+    media_client_with_revision(adapter, sink, "fake-1")
 }
 
 fn image_request() -> MediaRequest {
@@ -199,13 +235,29 @@ async fn collect(
     stream.collect().await
 }
 
+fn progress_stages(events: &[TaskEvent<Vec<GeneratedMedia>>]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            TaskEvent::Progress(progress) => {
+                progress.stage().map(|stage| stage.as_str().to_owned())
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn byte_asset(index: usize, media_type: MediaType, bytes: &[u8], mime: &str) -> GeneratedMedia {
+    GeneratedMedia::new(index, media_type, MediaSource::Bytes(bytes.to_vec()), mime)
+}
+
 #[tokio::test]
 async fn sync_generation_saves_prepared_and_result_checkpoints() {
     let sink = Sink::new();
-    let adapter = FakeAdapter::new(GenerateMode::Sync(vec![GeneratedMedia::new(
+    let adapter = FakeAdapter::new(GenerateMode::Sync(vec![byte_asset(
         0,
         MediaType::Image,
-        MediaSource::Bytes(vec![1, 2, 3]),
+        &[1, 2, 3],
         "image/png",
     )]));
     let client = media_client(adapter, sink.clone());
@@ -213,8 +265,8 @@ async fn sync_generation_saves_prepared_and_result_checkpoints() {
         collect(client.generate(TaskId::new(), image_request(), CancellationToken::new())).await;
     assert!(matches!(events[0], TaskEvent::Started { .. }));
     assert!(matches!(
-        &events[1],
-        TaskEvent::Succeeded { output, .. } if output.len() == 1
+        events.last(),
+        Some(TaskEvent::Succeeded { output, .. }) if output.len() == 1
     ));
     assert_eq!(
         sink.stages(),
@@ -223,6 +275,7 @@ async fn sync_generation_saves_prepared_and_result_checkpoints() {
             Some(SubmissionStage::ResultsAvailable)
         ]
     );
+    assert_eq!(progress_stages(&events), [PROGRESS_SUBMITTING]);
 }
 
 #[tokio::test]
@@ -234,37 +287,58 @@ async fn prepared_checkpoint_failure_does_not_call_provider() {
     let events =
         collect(client.generate(TaskId::new(), image_request(), CancellationToken::new())).await;
     assert!(matches!(
-        &events[1],
-        TaskEvent::Failed { error, .. } if error.code().as_str() == "providers.not_submitted"
+        events.last(),
+        Some(TaskEvent::Failed { error, .. }) if error.code().as_str() == "providers.not_submitted"
     ));
     assert!(calls.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
-async fn accepted_checkpoint_failure_cancels_remote_task() {
+async fn accepted_checkpoint_failure_keeps_polling_without_cancelling_remote_task() {
     let sink = Sink::failing(SubmissionStage::Accepted);
-    let adapter = FakeAdapter::new(GenerateMode::Async);
+    let adapter =
+        FakeAdapter::new(GenerateMode::Async).with_polls(vec![MediaPoll::Complete(vec![
+            byte_asset(0, MediaType::Video, &[1], "video/mp4"),
+        ])]);
     let calls = adapter.calls.clone();
     let client = media_client(adapter, sink);
     let events =
         collect(client.generate(TaskId::new(), video_request(), CancellationToken::new())).await;
-    assert!(matches!(events[1], TaskEvent::Cancelled { .. }));
+    assert!(matches!(
+        events.last(),
+        Some(TaskEvent::Succeeded { output, .. }) if output.len() == 1
+    ));
+    assert!(
+        progress_stages(&events)
+            .iter()
+            .any(|stage| stage == PROGRESS_CHECKPOINT_UNSAVED)
+    );
     assert_eq!(
-        calls.lock().unwrap().as_slice(),
-        ["generate:video", "cancel"]
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|call| *call == "cancel")
+            .count(),
+        0
+    );
+    assert_eq!(
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|call| *call == "resume")
+            .count(),
+        1
     );
 }
 
 #[tokio::test]
-async fn async_generation_downloads_result_and_saves_acceptance() {
+async fn sync_result_checkpoint_failure_reports_result_unknown_without_downloading() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/asset.png"))
-        .respond_with(
-            ResponseTemplate::new(200)
-                .insert_header("content-type", "image/png")
-                .set_body_bytes(vec![9, 8, 7]),
-        )
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![1]))
         .mount(&server)
         .await;
     let asset = GeneratedMedia::new(
@@ -273,25 +347,45 @@ async fn async_generation_downloads_result_and_saves_acceptance() {
         MediaSource::Url(Url::parse(&format!("{}/asset.png", server.uri())).unwrap()),
         "image/png",
     );
-    let adapter =
-        FakeAdapter::new(GenerateMode::Async).with_polls(vec![MediaPoll::Complete(vec![asset])]);
-    let sink = Sink::new();
-    let client = media_client(adapter, sink.clone());
+    let sink = Sink::failing(SubmissionStage::ResultsAvailable);
+    let adapter = FakeAdapter::new(GenerateMode::Sync(vec![asset]));
+    let client = media_client(adapter, sink);
     let events =
         collect(client.generate(TaskId::new(), image_request(), CancellationToken::new())).await;
     assert!(matches!(
-        &events[1],
-        TaskEvent::Succeeded { output, .. }
-            if output[0].source == MediaSource::Bytes(vec![9, 8, 7])
+        events.last(),
+        Some(TaskEvent::ResultUnknown { error, .. }) if error.code().as_str() == "providers.result_unknown"
     ));
-    assert_eq!(
-        sink.stages(),
-        vec![
-            Some(SubmissionStage::Prepared),
-            Some(SubmissionStage::Accepted),
-            Some(SubmissionStage::ResultsAvailable)
-        ]
+    let requests = server.received_requests().await.unwrap();
+    assert!(requests.is_empty());
+}
+
+#[tokio::test]
+async fn async_result_checkpoint_failure_reports_result_unknown_without_downloading() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/asset.png"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![1]))
+        .mount(&server)
+        .await;
+    let asset = GeneratedMedia::new(
+        0,
+        MediaType::Image,
+        MediaSource::Url(Url::parse(&format!("{}/asset.png", server.uri())).unwrap()),
+        "image/png",
     );
+    let sink = Sink::failing(SubmissionStage::ResultsAvailable);
+    let adapter =
+        FakeAdapter::new(GenerateMode::Async).with_polls(vec![MediaPoll::Complete(vec![asset])]);
+    let client = media_client(adapter, sink);
+    let events =
+        collect(client.generate(TaskId::new(), image_request(), CancellationToken::new())).await;
+    assert!(matches!(
+        events.last(),
+        Some(TaskEvent::ResultUnknown { error, .. }) if error.code().as_str() == "providers.result_unknown"
+    ));
+    let requests = server.received_requests().await.unwrap();
+    assert!(requests.is_empty());
 }
 
 #[tokio::test]
@@ -299,12 +393,20 @@ async fn resume_uses_saved_assets_and_skips_verified_indices() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
         .and(path("/one.png"))
-        .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![1]))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "image/png")
+                .set_body_bytes(vec![1]),
+        )
         .mount(&server)
         .await;
     Mock::given(method("GET"))
         .and(path("/two.png"))
-        .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![2]))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "image/png")
+                .set_body_bytes(vec![2]),
+        )
         .mount(&server)
         .await;
     let adapter = FakeAdapter::new(GenerateMode::Async);
@@ -334,17 +436,20 @@ async fn resume_uses_saved_assets_and_skips_verified_indices() {
     ))
     .await;
     assert!(matches!(
-        &events[1],
-        TaskEvent::Succeeded { output, .. }
+        events.last(),
+        Some(TaskEvent::Succeeded { output, .. })
             if output.len() == 1 && output[0].index == 1
     ));
 }
 
 #[tokio::test]
-async fn resume_rejects_changed_adapter_identity() {
-    let adapter = FakeAdapter::new(GenerateMode::Async);
-    let sink = Sink::new();
-    let client = media_client(adapter, sink);
+async fn resume_continues_after_adapter_identity_change_without_resubmitting() {
+    let adapter =
+        FakeAdapter::new(GenerateMode::Async).with_polls(vec![MediaPoll::Complete(vec![
+            byte_asset(0, MediaType::Image, &[1], "image/png"),
+        ])]);
+    let calls = adapter.calls.clone();
+    let client = media_client(adapter, Sink::new());
     let mut checkpoint = MediaCheckpoint::prepared("fake", "other", "fake-1");
     checkpoint.provider_data = Some(ProviderTaskData::new("job-1"));
     let events = collect(client.resume(
@@ -355,22 +460,238 @@ async fn resume_rejects_changed_adapter_identity() {
     ))
     .await;
     assert!(matches!(
-        &events[1],
-        TaskEvent::Failed { error, .. } if error.code().as_str() == "providers.invalid_config"
+        events.last(),
+        Some(TaskEvent::Succeeded { output, .. }) if output.len() == 1
     ));
+    assert_eq!(
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|call| call.starts_with("generate"))
+            .count(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn resume_skips_identity_comparison_when_checkpoint_identity_is_empty() {
+    let adapter =
+        FakeAdapter::new(GenerateMode::Async).with_polls(vec![MediaPoll::Complete(vec![
+            byte_asset(0, MediaType::Image, &[1], "image/png"),
+        ])]);
+    let calls = adapter.calls.clone();
+    let client = media_client(adapter, Sink::new());
+    let mut checkpoint = MediaCheckpoint::prepared("fake", "", "fake-1");
+    checkpoint.provider_data = Some(ProviderTaskData::new("job-1"));
+    let events = collect(client.resume(
+        TaskId::new(),
+        checkpoint,
+        BTreeSet::new(),
+        CancellationToken::new(),
+    ))
+    .await;
+    assert!(matches!(events.last(), Some(TaskEvent::Succeeded { .. })));
+    assert_eq!(
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|call| call.starts_with("generate"))
+            .count(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn resume_continues_after_connection_revision_change() {
+    let adapter =
+        FakeAdapter::new(GenerateMode::Async).with_polls(vec![MediaPoll::Complete(vec![
+            byte_asset(0, MediaType::Image, &[1], "image/png"),
+        ])]);
+    let calls = adapter.calls.clone();
+    let client = media_client_with_revision(adapter, Sink::new(), "revision-2");
+    let mut checkpoint = MediaCheckpoint::prepared("fake", "fake-1", "revision-1");
+    checkpoint.provider_data = Some(ProviderTaskData::new("job-1"));
+    let events = collect(client.resume(
+        TaskId::new(),
+        checkpoint,
+        BTreeSet::new(),
+        CancellationToken::new(),
+    ))
+    .await;
+    assert!(matches!(events.last(), Some(TaskEvent::Succeeded { .. })));
+    assert_eq!(
+        calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|call| call.starts_with("generate"))
+            .count(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn resume_of_prepared_checkpoint_without_remote_id_reports_result_unknown() {
+    let adapter = FakeAdapter::new(GenerateMode::Async);
+    let calls = adapter.calls.clone();
+    let client = media_client(adapter, Sink::new());
+    let checkpoint = MediaCheckpoint::prepared("fake", "fake-1", "fake-1");
+    let events = collect(client.resume(
+        TaskId::new(),
+        checkpoint,
+        BTreeSet::new(),
+        CancellationToken::new(),
+    ))
+    .await;
+    assert!(matches!(
+        events.last(),
+        Some(TaskEvent::ResultUnknown { error, .. }) if error.code().as_str() == "providers.result_unknown"
+    ));
+    assert!(calls.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn resume_of_unregistered_provider_is_unsupported() {
+    let adapter = FakeAdapter::new(GenerateMode::Async);
+    let client = media_client(adapter, Sink::new());
+    let checkpoint = MediaCheckpoint::prepared("other", "fake-1", "fake-1");
+    let events = collect(client.resume(
+        TaskId::new(),
+        checkpoint,
+        BTreeSet::new(),
+        CancellationToken::new(),
+    ))
+    .await;
+    assert!(matches!(
+        events.last(),
+        Some(TaskEvent::Failed { error, .. }) if error.code().as_str() == "providers.unsupported"
+    ));
+}
+
+#[tokio::test]
+async fn mixed_url_and_byte_results_only_persist_the_asset_count() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/first.png"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "image/png")
+                .set_body_bytes(vec![1]),
+        )
+        .mount(&server)
+        .await;
+    let assets = vec![
+        GeneratedMedia::new(
+            0,
+            MediaType::Image,
+            MediaSource::Url(Url::parse(&format!("{}/first.png", server.uri())).unwrap()),
+            "image/png",
+        ),
+        byte_asset(1, MediaType::Image, &[2], "image/png"),
+    ];
+    let sink = Sink::new();
+    let adapter = FakeAdapter::new(GenerateMode::Sync(assets));
+    let client = media_client(adapter, sink.clone());
+    let events =
+        collect(client.generate(TaskId::new(), image_request(), CancellationToken::new())).await;
+    assert!(matches!(
+        events.last(),
+        Some(TaskEvent::Succeeded { output, .. }) if output.len() == 2
+    ));
+    let checkpoint = sink.latest().unwrap();
+    assert_eq!(checkpoint.asset_count, Some(2));
+    assert!(checkpoint.assets.is_empty());
+}
+
+#[tokio::test]
+async fn host_files_survive_provider_checkpoint_saves() {
+    let sink = Sink::new();
+    let adapter =
+        FakeAdapter::new(GenerateMode::Async).with_polls(vec![MediaPoll::Complete(vec![
+            byte_asset(0, MediaType::Image, &[1], "image/png"),
+        ])]);
+    let client = media_client(adapter, sink.clone());
+    let mut checkpoint = MediaCheckpoint::prepared("fake", "fake-1", "fake-1");
+    checkpoint.stage = Some(SubmissionStage::Accepted);
+    checkpoint.provider_data = Some(ProviderTaskData::new("job-1"));
+    checkpoint.files = vec![CheckpointFile::new(
+        0,
+        "assets/image0.png",
+        3,
+        "sha256",
+        "image/png",
+        Some(MediaType::Image),
+    )];
+    let events = collect(client.resume(
+        TaskId::new(),
+        checkpoint,
+        BTreeSet::new(),
+        CancellationToken::new(),
+    ))
+    .await;
+    assert!(matches!(events.last(), Some(TaskEvent::Succeeded { .. })));
+    let stored = sink.latest().unwrap();
+    assert_eq!(stored.files.len(), 1);
+    assert_eq!(stored.files[0].path, "assets/image0.png");
+}
+
+#[tokio::test]
+async fn legacy_provider_data_is_mapped_by_the_adapter() {
+    let adapter = FakeAdapter::new(GenerateMode::Async)
+        .with_legacy(ProviderTaskData::new("legacy-job"))
+        .with_polls(vec![MediaPoll::Complete(vec![byte_asset(
+            0,
+            MediaType::Image,
+            &[1],
+            "image/png",
+        )])]);
+    let client = media_client(adapter.clone(), Sink::new());
+    let mut checkpoint = MediaCheckpoint::prepared("fake", "", "");
+    checkpoint.version = 0;
+    checkpoint.stage = None;
+    checkpoint.extra.insert(
+        "providerData".to_owned(),
+        serde_json::json!({ "jobId": "legacy-job" }),
+    );
+    let events = collect(client.resume(
+        TaskId::new(),
+        checkpoint,
+        BTreeSet::new(),
+        CancellationToken::new(),
+    ))
+    .await;
+    assert!(matches!(events.last(), Some(TaskEvent::Succeeded { .. })));
+    assert_eq!(
+        adapter
+            .received
+            .lock()
+            .unwrap()
+            .first()
+            .unwrap()
+            .remote_id
+            .as_deref(),
+        Some("legacy-job")
+    );
 }
 
 #[tokio::test]
 async fn task_timeout_reports_result_unknown() {
     let sink = Sink::new();
-    let mut adapter = FakeAdapter::new(GenerateMode::Async);
-    let mut descriptor = adapter.descriptor.clone();
-    descriptor.timeouts.task = Duration::from_millis(1);
-    adapter = Arc::new(FakeAdapter {
+    let adapter = FakeAdapter::new(GenerateMode::Async);
+    let descriptor = {
+        let mut descriptor = adapter.descriptor.clone();
+        descriptor.timeouts.task = Duration::from_millis(1);
+        descriptor
+    };
+    let adapter = Arc::new(FakeAdapter {
         descriptor,
         identity: adapter.identity.clone(),
         mode: GenerateMode::Async,
         polls: Mutex::new(VecDeque::new()),
+        received: Mutex::new(Vec::new()),
+        legacy: Mutex::new(None),
         cancel_result: MediaCancel::Confirmed,
         calls: adapter.calls.clone(),
     });
@@ -384,28 +705,43 @@ async fn task_timeout_reports_result_unknown() {
 }
 
 #[tokio::test]
+async fn resume_result_count_change_reports_result_unknown() {
+    let adapter =
+        FakeAdapter::new(GenerateMode::Async).with_polls(vec![MediaPoll::Complete(vec![
+            byte_asset(0, MediaType::Image, &[1], "image/png"),
+            byte_asset(1, MediaType::Image, &[2], "image/png"),
+        ])]);
+    let client = media_client(adapter, Sink::new());
+    let mut checkpoint = MediaCheckpoint::prepared("fake", "fake-1", "fake-1");
+    checkpoint.stage = Some(SubmissionStage::Accepted);
+    checkpoint.provider_data = Some(ProviderTaskData::new("job-1"));
+    checkpoint.asset_count = Some(1);
+    let events = collect(client.resume(
+        TaskId::new(),
+        checkpoint,
+        BTreeSet::new(),
+        CancellationToken::new(),
+    ))
+    .await;
+    assert!(matches!(
+        events.last(),
+        Some(TaskEvent::ResultUnknown { error, .. }) if error.code().as_str() == "providers.result_unknown"
+    ));
+}
+
+#[tokio::test]
 async fn duplicate_asset_indexes_are_rejected() {
     let sink = Sink::new();
     let adapter = FakeAdapter::new(GenerateMode::Sync(vec![
-        GeneratedMedia::new(
-            0,
-            MediaType::Image,
-            MediaSource::Bytes(vec![1]),
-            "image/png",
-        ),
-        GeneratedMedia::new(
-            0,
-            MediaType::Image,
-            MediaSource::Bytes(vec![2]),
-            "image/png",
-        ),
+        byte_asset(0, MediaType::Image, &[1], "image/png"),
+        byte_asset(0, MediaType::Image, &[2], "image/png"),
     ]));
     let client = media_client(adapter, sink);
     let events =
         collect(client.generate(TaskId::new(), image_request(), CancellationToken::new())).await;
     assert!(matches!(
-        &events[1],
-        TaskEvent::Failed { error, .. } if error.code().as_str() == "providers.bad_response"
+        events.last(),
+        Some(TaskEvent::Failed { error, .. }) if error.code().as_str() == "providers.bad_response"
     ));
 }
 
@@ -452,6 +788,7 @@ fn legacy_checkpoint_without_version_or_bytes_still_parses() {
 #[tokio::test]
 async fn resume_with_all_verified_results_needs_no_remote_request() {
     let adapter = FakeAdapter::new(GenerateMode::Async);
+    let calls = adapter.calls.clone();
     let sink = Sink::new();
     let client = media_client(adapter, sink);
     let identity = "fake-1".to_owned();
@@ -474,7 +811,8 @@ async fn resume_with_all_verified_results_needs_no_remote_request() {
     ))
     .await;
     assert!(matches!(
-        &events[1],
-        TaskEvent::Succeeded { output, .. } if output.is_empty()
+        events.last(),
+        Some(TaskEvent::Succeeded { output, .. }) if output.is_empty()
     ));
+    assert!(calls.lock().unwrap().is_empty());
 }

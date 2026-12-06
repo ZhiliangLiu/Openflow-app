@@ -18,6 +18,8 @@ use rustix::fs::Mode;
 use rustix::fs::OFlags;
 use rustix::fs::RenameFlags;
 
+use crate::access::Coordinator;
+use crate::access::coordinator_for;
 use crate::error::WorkspaceError;
 
 fn open_error(operation: &'static str, error: rustix::io::Errno) -> WorkspaceError {
@@ -186,6 +188,11 @@ impl DirectoryHandle {
         self.dir
             .create_dir(name)
             .map_err(|error| WorkspaceError::io("create directory", None, error))
+    }
+
+    pub(crate) fn create_dir_mode(&self, name: &str, mode: u16) -> Result<(), WorkspaceError> {
+        rustix::fs::mkdirat(self, name, Mode::from_bits_truncate(mode))
+            .map_err(|error| WorkspaceError::io("create directory", None, error.into()))
     }
 
     pub(crate) fn entries(&self) -> Result<cap_std::fs::ReadDir, WorkspaceError> {
@@ -360,7 +367,6 @@ impl DirectoryHandle {
     }
 }
 
-#[expect(dead_code, reason = "WS-4 and WS-5 consume directory identities")]
 pub(crate) fn directory_identity(
     handle: &DirectoryHandle,
 ) -> crate::directories::DirectoryIdentity {
@@ -375,6 +381,7 @@ pub(crate) fn directory_identity(
 pub struct WorkspaceRoot {
     handle: Arc<DirectoryHandle>,
     path: Arc<PathBuf>,
+    coordinator: Arc<Coordinator>,
 }
 
 impl WorkspaceRoot {
@@ -385,10 +392,24 @@ impl WorkspaceRoot {
 
     pub(crate) fn open_blocking(path: &Path) -> Result<Self, WorkspaceError> {
         let (handle, canonical) = DirectoryHandle::open_root(path)?;
+        let coordinator = coordinator_for(handle.identity());
         Ok(Self {
             handle: Arc::new(handle),
             path: Arc::new(canonical),
+            coordinator,
         })
+    }
+
+    pub(crate) fn from_handle(
+        handle: DirectoryHandle,
+        path: PathBuf,
+        coordinator: Arc<Coordinator>,
+    ) -> Self {
+        Self {
+            handle: Arc::new(handle),
+            path: Arc::new(path),
+            coordinator,
+        }
     }
 
     pub fn path(&self) -> &Path {
@@ -405,5 +426,9 @@ impl WorkspaceRoot {
 
     pub(crate) fn identity(&self) -> EntryIdentity {
         self.handle.identity()
+    }
+
+    pub(crate) fn coordinator(&self) -> &Arc<Coordinator> {
+        &self.coordinator
     }
 }

@@ -393,8 +393,30 @@ impl Workspace {
         recursive: bool,
         expected: &DirectoryIdentity,
     ) -> Result<DeletionTarget, WorkspaceError> {
-        let _ = (target, recursive, expected);
-        Err(WorkspaceError::UnsupportedFilesystem)
+        if target.as_str().is_empty() {
+            return Err(WorkspaceError::Protected);
+        }
+        let workspace = self.clone();
+        let requested = target.clone();
+        let expected = expected.clone();
+        blocking("prepare deletion", move || {
+            let (parent, leaf, _) = workspace.resolve_parent(&requested)?;
+            let info = parent.inspect(&leaf)?.ok_or(WorkspaceError::NotFound)?;
+            if info.kind != EntryKind::Directory {
+                return Err(WorkspaceError::UnsupportedEntry);
+            }
+            let directory = parent.open_dir(&leaf)?;
+            if crate::platform::directory_identity(&directory) != expected {
+                return Err(WorkspaceError::Conflict);
+            }
+            Ok(DeletionTarget {
+                workspace,
+                path: requested,
+                identity: info.identity,
+                recursive,
+            })
+        })
+        .await
     }
 
     pub async fn remove_stale_temporaries(

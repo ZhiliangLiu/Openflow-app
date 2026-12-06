@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,6 +18,7 @@ const DEFAULT_VIDEO_MODEL: &str = "doubao-seedance-2-5-260628";
 const DEFAULT_IMAGE_MODEL: &str = "doubao-seedream-5-5-261028";
 const MAX_IMAGE_BYTES: u64 = 30 * 1024 * 1024;
 const ASSET_TTL_MILLIS: i64 = 24 * 60 * 60 * 1000;
+const DECLARES_REFERENCE_ORDER: bool = true;
 
 pub(crate) fn create_builtin(
     config: &MediaProviderConfig,
@@ -308,64 +310,17 @@ impl VolcengineAdapter {
         if request.prompt.trim().is_empty() {
             return Err(ProviderError::invalid_config("video prompt is empty"));
         }
-        let mut content = vec![json!({ "type": "text", "text": request.prompt })];
         let has_frames = request.first_frame.is_some() || request.last_frame.is_some();
-        if has_frames {
-            if !request.images.is_empty()
+        if has_frames
+            && (!request.images.is_empty()
                 || !request.videos.is_empty()
-                || !request.audios.is_empty()
-            {
-                return Err(ProviderError::invalid_config(
-                    "first and last frames cannot be combined with reference media",
-                ));
-            }
-            if let Some(frame) = &request.first_frame {
-                ensure_kind(frame, MediaType::Image)?;
-                content.push(json!({
-                    "type": "image_url",
-                    "image_url": { "url": image_url(frame, true)? },
-                    "role": "first_frame",
-                }));
-            }
-            if let Some(frame) = &request.last_frame {
-                ensure_kind(frame, MediaType::Image)?;
-                content.push(json!({
-                    "type": "image_url",
-                    "image_url": { "url": image_url(frame, true)? },
-                    "role": "last_frame",
-                }));
-            }
-        } else {
-            for image in &request.images {
-                ensure_kind(image, MediaType::Image)?;
-                content.push(json!({
-                    "type": "image_url",
-                    "image_url": { "url": image_url(image, true)? },
-                    "role": "reference_image",
-                }));
-            }
-            for video in &request.videos {
-                ensure_kind(video, MediaType::Video)?;
-                if !matches!(video.source, MediaInputSource::Url(_)) {
-                    return Err(ProviderError::unsupported(
-                        "video references must be public urls",
-                    ));
-                }
-                content.push(json!({
-                    "type": "video_url",
-                    "video_url": { "url": image_url(video, false)? },
-                    "role": "reference_video",
-                }));
-            }
-            for audio in &request.audios {
-                ensure_kind(audio, MediaType::Audio)?;
-                content.push(json!({
-                    "type": "audio_url",
-                    "audio_url": { "url": image_url(audio, true)? },
-                    "role": "reference_audio",
-                }));
-            }
+                || !request.audios.is_empty())
+        {
+            return Err(ProviderError::invalid_config(
+                "first and last frames cannot be combined with reference media",
+            ));
         }
+        let content = video_content(&request, has_frames)?;
         let duration = match request.duration {
             Some(value) if value.fract() == 0.0 => value as i64,
             Some(_) => {
@@ -569,39 +524,229 @@ impl MediaProviderPlugin for VolcengineAdapter {
     }
 }
 
+fn video_content(request: &VideoRequest, has_frames: bool) -> Result<Vec<Value>, ProviderError> {
+    let mut content = vec![json!({ "type": "text", "text": request.prompt })];
+    let mut images = BTreeSet::new();
+    let mut videos = BTreeSet::new();
+    let mut audios = BTreeSet::new();
+    let mut used_first_frame = false;
+    let mut used_last_frame = false;
+    if uses_reference_order(request) {
+        for slot in &request.reference_order {
+            match slot {
+                ReferenceSlot::Text => {}
+                ReferenceSlot::FirstFrame => {
+                    if !used_first_frame {
+                        let frame = request.first_frame.as_ref().ok_or_else(|| {
+                            ProviderError::invalid_config(
+                                "video reference order points to a missing first frame",
+                            )
+                        })?;
+                        push_frame(&mut content, frame, "first_frame")?;
+                        used_first_frame = true;
+                    }
+                }
+                ReferenceSlot::LastFrame => {
+                    if !used_last_frame {
+                        let frame = request.last_frame.as_ref().ok_or_else(|| {
+                            ProviderError::invalid_config(
+                                "video reference order points to a missing last frame",
+                            )
+                        })?;
+                        push_frame(&mut content, frame, "last_frame")?;
+                        used_last_frame = true;
+                    }
+                }
+                ReferenceSlot::Media { media_type, index } => match media_type {
+                    MediaType::Image => {
+                        let image = request.images.get(*index).ok_or_else(|| {
+                            ProviderError::invalid_config(
+                                "video reference order points to a missing image",
+                            )
+                        })?;
+                        if images.insert(*index) {
+                            push_image_reference(&mut content, image)?;
+                        }
+                    }
+                    MediaType::Video => {
+                        let video = request.videos.get(*index).ok_or_else(|| {
+                            ProviderError::invalid_config(
+                                "video reference order points to a missing video",
+                            )
+                        })?;
+                        if videos.insert(*index) {
+                            push_video_reference(&mut content, video)?;
+                        }
+                    }
+                    MediaType::Audio => {
+                        let audio = request.audios.get(*index).ok_or_else(|| {
+                            ProviderError::invalid_config(
+                                "video reference order points to a missing audio",
+                            )
+                        })?;
+                        if audios.insert(*index) {
+                            push_audio_reference(&mut content, audio)?;
+                        }
+                    }
+                },
+            }
+        }
+    }
+    if !uses_reference_order(request)
+        && let Some(VideoMode::References(references)) = &request.mode
+    {
+        for reference in references {
+            for index in 0..usize::from(reference.count) {
+                match reference.media_type {
+                    MediaType::Image => {
+                        let image = request.images.get(index).ok_or_else(|| {
+                            ProviderError::invalid_config(
+                                "video reference mode expects more images than provided",
+                            )
+                        })?;
+                        if images.insert(index) {
+                            push_image_reference(&mut content, image)?;
+                        }
+                    }
+                    MediaType::Video => {
+                        let video = request.videos.get(index).ok_or_else(|| {
+                            ProviderError::invalid_config(
+                                "video reference mode expects more videos than provided",
+                            )
+                        })?;
+                        if videos.insert(index) {
+                            push_video_reference(&mut content, video)?;
+                        }
+                    }
+                    MediaType::Audio => {
+                        let audio = request.audios.get(index).ok_or_else(|| {
+                            ProviderError::invalid_config(
+                                "video reference mode expects more audios than provided",
+                            )
+                        })?;
+                        if audios.insert(index) {
+                            push_audio_reference(&mut content, audio)?;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    for (index, image) in request.images.iter().enumerate() {
+        if images.insert(index) {
+            push_image_reference(&mut content, image)?;
+        }
+    }
+    for (index, video) in request.videos.iter().enumerate() {
+        if videos.insert(index) {
+            push_video_reference(&mut content, video)?;
+        }
+    }
+    for (index, audio) in request.audios.iter().enumerate() {
+        if audios.insert(index) {
+            push_audio_reference(&mut content, audio)?;
+        }
+    }
+    if has_frames {
+        if !used_first_frame && let Some(frame) = &request.first_frame {
+            push_frame(&mut content, frame, "first_frame")?;
+        }
+        if !used_last_frame && let Some(frame) = &request.last_frame {
+            push_frame(&mut content, frame, "last_frame")?;
+        }
+    }
+    Ok(content)
+}
+
+fn uses_reference_order(request: &VideoRequest) -> bool {
+    DECLARES_REFERENCE_ORDER
+        && matches!(request.mode, Some(VideoMode::References(_)))
+        && !request.reference_order.is_empty()
+}
+
+fn push_image_reference(content: &mut Vec<Value>, image: &MediaInput) -> Result<(), ProviderError> {
+    ensure_kind(image, MediaType::Image)?;
+    content.push(json!({
+        "type": "image_url",
+        "image_url": { "url": image_url(image, true)? },
+        "role": "reference_image",
+    }));
+    Ok(())
+}
+
+fn push_video_reference(content: &mut Vec<Value>, video: &MediaInput) -> Result<(), ProviderError> {
+    ensure_kind(video, MediaType::Video)?;
+    if !matches!(video.source, MediaInputSource::Url(_)) {
+        return Err(ProviderError::unsupported(
+            "video references must be public urls",
+        ));
+    }
+    content.push(json!({
+        "type": "video_url",
+        "video_url": { "url": image_url(video, false)? },
+        "role": "reference_video",
+    }));
+    Ok(())
+}
+
+fn push_audio_reference(content: &mut Vec<Value>, audio: &MediaInput) -> Result<(), ProviderError> {
+    ensure_kind(audio, MediaType::Audio)?;
+    content.push(json!({
+        "type": "audio_url",
+        "audio_url": { "url": image_url(audio, true)? },
+        "role": "reference_audio",
+    }));
+    Ok(())
+}
+
+fn push_frame(
+    content: &mut Vec<Value>,
+    frame: &MediaInput,
+    role: &str,
+) -> Result<(), ProviderError> {
+    ensure_kind(frame, MediaType::Image)?;
+    content.push(json!({
+        "type": "image_url",
+        "image_url": { "url": image_url(frame, true)? },
+        "role": role,
+    }));
+    Ok(())
+}
+
 fn descriptor(video_model: &str, image_model: &str) -> ProviderDescriptor {
-    let mut descriptor = ProviderDescriptor::new(PROVIDER_ID, "火山方舟", "1");
+    let mut descriptor = ProviderDescriptor::new(PROVIDER_ID, "Volcengine", "1");
     descriptor.icon = None;
-    descriptor.readme = Some(
-        "火山方舟 Seedance 与 Seedream。API Key 来自方舟控制台；沙箱或自建网关可通过服务地址和模型 ID 覆盖。"
-            .to_owned(),
-    );
+    descriptor.readme = Some("providers.rules.volcengine.readme".to_owned());
     descriptor.rules = vec![
         json!({
             "type": "input",
             "field": "apiKey",
-            "title": "API Key",
+            "titleKey": "providers.rules.volcengine.apiKey",
             "value": "",
             "props": { "type": "password", "showPassword": true, "autocomplete": "off" },
-            "validate": [{ "required": true, "whitespace": true, "message": "请填写火山方舟 API Key" }],
+            "validate": [{
+                "required": true,
+                "whitespace": true,
+                "messageKey": "providers.rules.volcengine.apiKeyRequired"
+            }],
         }),
         json!({
             "type": "input",
             "field": "baseUrl",
-            "title": "服务地址",
+            "titleKey": "providers.rules.volcengine.baseUrl",
             "value": DEFAULT_BASE_URL,
             "props": { "autocomplete": "off" },
         }),
         json!({
             "type": "input",
             "field": "videoModel",
-            "title": "Seedance 模型 ID",
+            "titleKey": "providers.rules.volcengine.videoModel",
             "value": DEFAULT_VIDEO_MODEL,
         }),
         json!({
             "type": "input",
             "field": "imageModel",
-            "title": "Seedream 模型 ID",
+            "titleKey": "providers.rules.volcengine.imageModel",
             "value": DEFAULT_IMAGE_MODEL,
         }),
     ];
@@ -612,6 +757,7 @@ fn descriptor(video_model: &str, image_model: &str) -> ProviderDescriptor {
     };
     let video_extra = json!({
         "mode": ["text", "singleImage", "multiReference"],
+        "referenceOrder": DECLARES_REFERENCE_ORDER,
         "audio": true,
         "durationResolutionMap": [{
             "duration": [4, 5, 6, 8, 10, 12, 15, 20, 30],
@@ -626,7 +772,7 @@ fn descriptor(video_model: &str, image_model: &str) -> ProviderDescriptor {
         "rules": [{
             "type": "select",
             "field": "output_format",
-            "title": "输出格式",
+            "titleKey": "providers.rules.volcengine.outputFormat",
             "value": "png",
             "options": [
                 { "label": "PNG", "value": "png" },

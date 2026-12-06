@@ -44,13 +44,16 @@ impl ClipboardPayload {
     pub fn copy(
         document: &CanvasDocument,
         selection: &[NodeId],
-        text_snapshots: &HashMap<NodeId, String>,
+        data_patches: &HashMap<NodeId, Map<String, Value>>,
     ) -> Result<Self, CanvasError> {
         let tree = selection_tree(document, selection)?;
         if tree.is_empty() {
             return Err(CanvasError::ClipboardInvalid);
         }
         let copied: HashSet<NodeId> = tree.iter().cloned().collect();
+        if data_patches.keys().any(|id| !copied.contains(id)) {
+            return Err(CanvasError::ClipboardInvalid);
+        }
         let mut nodes = Vec::with_capacity(tree.len());
         for id in &tree {
             let node = document.node(id).ok_or(CanvasError::NodeNotFound)?;
@@ -77,14 +80,10 @@ impl ClipboardPayload {
                 projected.insert("y".to_owned(), Value::from(position.y()));
                 fields.insert("position".to_owned(), Value::Object(projected));
             }
-            strip_node_runtime(&mut fields);
-            if let Some(text) = text_snapshots.get(id) {
-                let Some(data) = fields.get_mut("data").and_then(Value::as_object_mut) else {
-                    return Err(CanvasError::ClipboardInvalid);
-                };
-                data.insert("textSnapshot".to_owned(), Value::String(text.clone()));
-                data.shift_remove("textPath");
+            if let Some(patch) = data_patches.get(id) {
+                apply_data_patch(&mut fields, patch)?;
             }
+            strip_node_runtime(&mut fields);
             nodes.push(Node::from_fields(fields).map_err(|_| CanvasError::ClipboardInvalid)?);
         }
         let mut edges = Vec::new();
@@ -99,12 +98,16 @@ impl ClipboardPayload {
         Ok(Self { nodes, edges })
     }
 
-    pub fn has_workspace_references(&self) -> bool {
+    pub fn has_workspace_references(&self, reference_keys: &[&str]) -> bool {
         self.nodes.iter().any(|node| {
             let Some(data) = node.data().and_then(Value::as_object) else {
                 return false;
             };
-            if data.get("textPath").and_then(Value::as_str).is_some() {
+            if reference_keys.iter().any(|key| {
+                data.get(*key)
+                    .and_then(Value::as_str)
+                    .is_some_and(|value| !value.is_empty())
+            }) {
                 return true;
             }
             data.get("outputs")
@@ -411,7 +414,30 @@ pub(crate) fn plan_paste(
     Ok(edit)
 }
 
-fn strip_node_runtime(fields: &mut Map<String, Value>) {
+fn apply_data_patch(
+    fields: &mut Map<String, Value>,
+    patch: &Map<String, Value>,
+) -> Result<(), CanvasError> {
+    if patch.is_empty() {
+        return Ok(());
+    }
+    if !fields.contains_key("data") {
+        fields.insert("data".to_owned(), Value::Object(Map::new()));
+    }
+    let Some(data) = fields.get_mut("data").and_then(Value::as_object_mut) else {
+        return Err(CanvasError::ClipboardInvalid);
+    };
+    for (key, value) in patch {
+        if value.is_null() {
+            data.shift_remove(key);
+        } else {
+            data.insert(key.clone(), value.clone());
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn strip_node_runtime(fields: &mut Map<String, Value>) {
     for field in NODE_RUNTIME_FIELDS {
         fields.shift_remove(*field);
     }
@@ -420,7 +446,7 @@ fn strip_node_runtime(fields: &mut Map<String, Value>) {
     }
 }
 
-fn strip_edge_runtime(fields: &mut Map<String, Value>) {
+pub(crate) fn strip_edge_runtime(fields: &mut Map<String, Value>) {
     for field in EDGE_RUNTIME_FIELDS {
         fields.shift_remove(*field);
     }
@@ -585,7 +611,7 @@ fn remap_paths(value: &mut Value, prefixes: &[(&str, &str)]) {
     }
 }
 
-fn remap_references(value: &mut Value, ids: &HashMap<NodeId, NodeId>) {
+pub(crate) fn remap_references(value: &mut Value, ids: &HashMap<NodeId, NodeId>) {
     let Some(object) = value.as_object_mut() else {
         return;
     };

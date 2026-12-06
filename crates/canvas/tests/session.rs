@@ -1,11 +1,18 @@
-use canvas::{CanvasCommand, CanvasDocument, CanvasError, CanvasSession, NodeId, Point, Viewport};
+use canvas::{
+    CanvasCommand, CanvasDocument, CanvasError, CanvasSession, NodeId, NodeStyle, Point, Size,
+    Viewport,
+};
 use serde_json::json;
 
 fn document(nodes: serde_json::Value) -> CanvasDocument {
+    document_with_edges(nodes, json!([]))
+}
+
+fn document_with_edges(nodes: serde_json::Value, edges: serde_json::Value) -> CanvasDocument {
     let value = json!({
         "openflowCanvas": true,
         "nodes": nodes,
-        "edges": [],
+        "edges": edges,
         "viewport": {"x": 0, "y": 0, "zoom": 1}
     });
     CanvasDocument::parse(&serde_json::to_vec(&value).unwrap()).unwrap()
@@ -18,6 +25,63 @@ fn node(id: &str, x: f64, y: f64) -> serde_json::Value {
         "position": {"x": x, "y": y},
         "data": {"label": id}
     })
+}
+
+fn group(id_text: &str, x: f64, y: f64, width: f64, height: f64) -> serde_json::Value {
+    json!({
+        "id": id_text,
+        "type": "canvasGroup",
+        "position": {"x": x, "y": y},
+        "style": {"width": format!("{width}px"), "height": format!("{height}px")},
+        "connectable": false,
+        "expandParent": false,
+        "data": {"label": id_text}
+    })
+}
+
+fn child(id_text: &str, parent: &str, x: f64, y: f64) -> serde_json::Value {
+    json!({
+        "id": id_text,
+        "type": "testNode",
+        "parentNode": parent,
+        "position": {"x": x, "y": y},
+        "data": {"label": id_text}
+    })
+}
+
+fn size(width: f64, height: f64) -> Size {
+    Size::new(width, height).unwrap()
+}
+
+fn order(session: &CanvasSession) -> Vec<String> {
+    session
+        .document()
+        .nodes()
+        .iter()
+        .map(|node| node.id().as_str().to_owned())
+        .collect()
+}
+
+fn parent_of(session: &CanvasSession, node_id: &NodeId) -> Option<String> {
+    session
+        .document()
+        .node(node_id)
+        .and_then(|node| node.parent().map(str::to_owned))
+}
+
+fn copy_ids(pairs: &[(&str, &str)]) -> std::collections::HashMap<NodeId, NodeId> {
+    pairs
+        .iter()
+        .map(|(source, target)| (id(source), id(target)))
+        .collect()
+}
+
+fn data(session: &CanvasSession, node_id: &NodeId) -> serde_json::Value {
+    session
+        .document()
+        .node(node_id)
+        .and_then(|node| node.data().cloned())
+        .expect("data")
 }
 
 fn id(text: &str) -> NodeId {
@@ -1074,4 +1138,563 @@ fn undo_resize_restores_missing_and_empty_style() {
             .get("style"),
         Some(&json!({}))
     );
+}
+
+#[test]
+fn finish_group_drag_reorders_parent_before_children() {
+    let document = document(json!([
+        node("a", 300.0, 300.0),
+        group("group", 0.0, 0.0, 200.0, 200.0),
+        child("child", "group", 10.0, 10.0)
+    ]));
+    let mut session = CanvasSession::open(document);
+    session
+        .apply(CanvasCommand::FinishGroupDrag {
+            moves: vec![(id("a"), point(20.0, 30.0))],
+            measured: vec![
+                (id("a"), size(50.0, 50.0)),
+                (id("group"), size(200.0, 200.0)),
+                (id("child"), size(20.0, 20.0)),
+            ],
+        })
+        .unwrap();
+    assert_eq!(parent_of(&session, &id("a")), Some("group".to_owned()));
+    assert_eq!(order(&session), vec!["group", "a", "child"]);
+
+    session.undo().unwrap().unwrap();
+    assert_eq!(order(&session), vec!["a", "group", "child"]);
+}
+
+#[test]
+fn finish_group_drag_without_reparent_keeps_order() {
+    let document = document(json!([node("a", 0.0, 0.0), node("b", 100.0, 100.0)]));
+    let mut session = CanvasSession::open(document);
+    session
+        .apply(CanvasCommand::FinishGroupDrag {
+            moves: vec![(id("b"), point(300.0, 300.0))],
+            measured: vec![(id("b"), size(40.0, 40.0))],
+        })
+        .unwrap();
+    assert_eq!(order(&session), vec!["a", "b"]);
+    assert_eq!(parent_of(&session, &id("b")), None);
+}
+
+#[test]
+fn finish_group_drag_reorder_is_one_undo_step() {
+    let document = document(json!([
+        node("a", 300.0, 300.0),
+        group("group", 0.0, 0.0, 200.0, 200.0)
+    ]));
+    let mut session = CanvasSession::open(document);
+    session
+        .apply(CanvasCommand::FinishGroupDrag {
+            moves: vec![(id("a"), point(20.0, 30.0))],
+            measured: vec![
+                (id("a"), size(50.0, 50.0)),
+                (id("group"), size(200.0, 200.0)),
+            ],
+        })
+        .unwrap();
+    assert_eq!(session.edit_revision(), 1);
+    assert_eq!(order(&session), vec!["group", "a"]);
+    assert!(session.can_undo());
+    session.undo().unwrap().unwrap();
+    assert_eq!(session.edit_revision(), 2);
+    assert_eq!(order(&session), vec!["a", "group"]);
+    assert!(!session.can_undo());
+}
+
+#[test]
+fn finish_group_drag_cross_group_reorders() {
+    let document = document(json!([
+        group("first", 0.0, 0.0, 100.0, 100.0),
+        child("a", "first", 10.0, 10.0),
+        group("second", 400.0, 400.0, 100.0, 100.0),
+        child("b", "second", 10.0, 10.0)
+    ]));
+    let mut session = CanvasSession::open(document);
+    session
+        .apply(CanvasCommand::FinishGroupDrag {
+            moves: vec![(id("a"), point(420.0, 420.0))],
+            measured: vec![
+                (id("first"), size(100.0, 100.0)),
+                (id("a"), size(20.0, 20.0)),
+                (id("second"), size(100.0, 100.0)),
+                (id("b"), size(20.0, 20.0)),
+            ],
+        })
+        .unwrap();
+    assert_eq!(parent_of(&session, &id("a")), Some("second".to_owned()));
+    assert_eq!(order(&session), vec!["first", "second", "a", "b"]);
+    session.undo().unwrap().unwrap();
+    assert_eq!(order(&session), vec!["first", "a", "second", "b"]);
+}
+
+#[test]
+fn finish_group_drag_leave_group_reorders() {
+    let document = document(json!([
+        group("group", 0.0, 0.0, 100.0, 100.0),
+        child("a", "group", 10.0, 10.0),
+        child("b", "group", 20.0, 20.0)
+    ]));
+    let mut session = CanvasSession::open(document);
+    session
+        .apply(CanvasCommand::FinishGroupDrag {
+            moves: vec![(id("a"), point(500.0, 500.0))],
+            measured: vec![
+                (id("group"), size(100.0, 100.0)),
+                (id("a"), size(20.0, 20.0)),
+                (id("b"), size(20.0, 20.0)),
+            ],
+        })
+        .unwrap();
+    assert_eq!(parent_of(&session, &id("a")), None);
+    assert_eq!(order(&session), vec!["group", "b", "a"]);
+    session.undo().unwrap().unwrap();
+    assert_eq!(order(&session), vec!["group", "a", "b"]);
+}
+
+#[test]
+fn duplicate_offsets_roots_by_bounds_plus_sixty_four() {
+    let document = document(json!([node("a", 0.0, 0.0), child("b", "a", 10.0, 10.0)]));
+    let mut session = CanvasSession::open(document);
+    session
+        .apply(CanvasCommand::DuplicateNodes {
+            ids: vec![id("a")],
+            copy_ids: copy_ids(&[("a", "x"), ("b", "y")]),
+            data_patches: std::collections::HashMap::new(),
+            measured: vec![(id("a"), size(100.0, 50.0)), (id("b"), size(20.0, 20.0))],
+            copy_incoming_edges: false,
+            label_suffix: " - copy".to_owned(),
+            fallback_label: "Node".to_owned(),
+            expected_content_revision: 0,
+        })
+        .unwrap();
+    assert_eq!(order(&session), vec!["a", "b", "x", "y"]);
+    let copied_root = session.document().node(&id("x")).unwrap();
+    assert_eq!(copied_root.position().unwrap().x(), 164.0);
+    assert_eq!(copied_root.position().unwrap().y(), 0.0);
+    assert_eq!(parent_of(&session, &id("y")), Some("x".to_owned()));
+    let copied_child = session.document().node(&id("y")).unwrap();
+    assert_eq!(copied_child.position().unwrap().x(), 10.0);
+    assert_eq!(copied_child.position().unwrap().y(), 10.0);
+}
+
+#[test]
+fn duplicate_uses_caller_supplied_ids() {
+    let document = document(json!([node("a", 0.0, 0.0)]));
+    let mut session = CanvasSession::open(document);
+    session
+        .apply(CanvasCommand::DuplicateNodes {
+            ids: vec![id("a")],
+            copy_ids: copy_ids(&[("a", "copy-a")]),
+            data_patches: std::collections::HashMap::new(),
+            measured: vec![(id("a"), size(10.0, 10.0))],
+            copy_incoming_edges: false,
+            label_suffix: " - copy".to_owned(),
+            fallback_label: "Node".to_owned(),
+            expected_content_revision: 0,
+        })
+        .unwrap();
+    assert!(session.document().node(&id("copy-a")).is_some());
+    assert_eq!(session.document().nodes().len(), 2);
+}
+
+#[test]
+fn duplicate_appends_label_suffix_with_fallback() {
+    let labelled = node("a", 0.0, 0.0);
+    let unlabelled = json!({
+        "id": "b",
+        "type": "testNode",
+        "position": {"x": 100, "y": 0},
+        "data": {"keep": 1}
+    });
+    let document = document(json!([labelled, unlabelled]));
+    let mut session = CanvasSession::open(document);
+    session
+        .apply(CanvasCommand::DuplicateNodes {
+            ids: vec![id("a"), id("b")],
+            copy_ids: copy_ids(&[("a", "x"), ("b", "y")]),
+            data_patches: std::collections::HashMap::new(),
+            measured: vec![(id("a"), size(10.0, 10.0)), (id("b"), size(10.0, 10.0))],
+            copy_incoming_edges: false,
+            label_suffix: " - copy".to_owned(),
+            fallback_label: "Node".to_owned(),
+            expected_content_revision: 0,
+        })
+        .unwrap();
+    assert_eq!(data(&session, &id("x"))["label"], json!("a - copy"));
+    assert_eq!(data(&session, &id("y"))["label"], json!("Node - copy"));
+}
+
+#[test]
+fn duplicate_copies_internal_and_external_incoming_edges_when_requested() {
+    let document = document_with_edges(
+        json!([
+            node("a", 0.0, 0.0),
+            child("b", "a", 10.0, 10.0),
+            node("c", 100.0, 100.0)
+        ]),
+        json!([
+            {"id": "e1", "source": "c", "target": "a"},
+            {"id": "e2", "source": "a", "target": "b"}
+        ]),
+    );
+    let mut session = CanvasSession::open(document);
+    session
+        .apply(CanvasCommand::DuplicateNodes {
+            ids: vec![id("a")],
+            copy_ids: copy_ids(&[("a", "x"), ("b", "y")]),
+            data_patches: std::collections::HashMap::new(),
+            measured: vec![(id("a"), size(50.0, 50.0)), (id("b"), size(10.0, 10.0))],
+            copy_incoming_edges: true,
+            label_suffix: " - copy".to_owned(),
+            fallback_label: "Node".to_owned(),
+            expected_content_revision: 0,
+        })
+        .unwrap();
+    assert_eq!(session.document().edges().len(), 4);
+    let copied = session
+        .document()
+        .edges()
+        .iter()
+        .filter(|edge| edge.target() == &id("x") || edge.target() == &id("y"))
+        .collect::<Vec<_>>();
+    assert_eq!(copied.len(), 2);
+    let external = copied
+        .iter()
+        .find(|edge| edge.target() == &id("x"))
+        .expect("external edge");
+    assert_eq!(external.source().as_str(), "c");
+    let internal = copied
+        .iter()
+        .find(|edge| edge.target() == &id("y"))
+        .expect("internal edge");
+    assert_eq!(internal.source().as_str(), "x");
+    assert!(copied.iter().all(|edge| edge.id().is_some()));
+    assert!(
+        copied
+            .iter()
+            .all(|edge| edge.id().map(|id| id.as_str()) != Some("e1")
+                && edge.id().map(|id| id.as_str()) != Some("e2"))
+    );
+}
+
+#[test]
+fn duplicate_copies_no_edges_when_not_requested() {
+    let document = document_with_edges(
+        json!([node("a", 0.0, 0.0), child("b", "a", 10.0, 10.0)]),
+        json!([{"id": "e1", "source": "a", "target": "b"}]),
+    );
+    let mut session = CanvasSession::open(document);
+    session
+        .apply(CanvasCommand::DuplicateNodes {
+            ids: vec![id("a")],
+            copy_ids: copy_ids(&[("a", "x"), ("b", "y")]),
+            data_patches: std::collections::HashMap::new(),
+            measured: vec![(id("a"), size(50.0, 50.0)), (id("b"), size(10.0, 10.0))],
+            copy_incoming_edges: false,
+            label_suffix: " - copy".to_owned(),
+            fallback_label: "Node".to_owned(),
+            expected_content_revision: 0,
+        })
+        .unwrap();
+    assert_eq!(session.document().edges().len(), 1);
+    assert!(
+        !session
+            .document()
+            .edges()
+            .iter()
+            .any(|edge| edge.target() == &id("x") || edge.target() == &id("y"))
+    );
+}
+
+#[test]
+fn duplicate_merges_patches_and_removes_null_keys() {
+    let mut source = node("a", 0.0, 0.0);
+    source["data"] = json!({"label": "a", "textPath": "old", "keep": 1});
+    let document = document(json!([source]));
+    let mut session = CanvasSession::open(document);
+    let patch = json!({"textSnapshot": "snap", "textPath": null});
+    let patches =
+        std::collections::HashMap::from([(id("a"), patch.as_object().expect("patch").clone())]);
+    session
+        .apply(CanvasCommand::DuplicateNodes {
+            ids: vec![id("a")],
+            copy_ids: copy_ids(&[("a", "x")]),
+            data_patches: patches,
+            measured: vec![(id("a"), size(10.0, 10.0))],
+            copy_incoming_edges: false,
+            label_suffix: " - copy".to_owned(),
+            fallback_label: "Node".to_owned(),
+            expected_content_revision: 0,
+        })
+        .unwrap();
+    let copy = data(&session, &id("x"));
+    assert_eq!(copy["textSnapshot"], json!("snap"));
+    assert_eq!(copy["keep"], json!(1));
+    assert!(copy.get("textPath").is_none());
+    assert_eq!(data(&session, &id("a"))["textPath"], json!("old"));
+}
+
+#[test]
+fn duplicate_with_stale_content_revision_returns_source_changed() {
+    let document = document(json!([node("a", 0.0, 0.0)]));
+    let mut session = CanvasSession::open(document);
+    session
+        .apply(CanvasCommand::MoveNodes {
+            moves: vec![(id("a"), point(10.0, 10.0))],
+        })
+        .unwrap();
+    let result = session.apply(CanvasCommand::DuplicateNodes {
+        ids: vec![id("a")],
+        copy_ids: copy_ids(&[("a", "x")]),
+        data_patches: std::collections::HashMap::new(),
+        measured: vec![(id("a"), size(10.0, 10.0))],
+        copy_incoming_edges: false,
+        label_suffix: " - copy".to_owned(),
+        fallback_label: "Node".to_owned(),
+        expected_content_revision: 0,
+    });
+    assert!(matches!(result, Err(CanvasError::SourceChanged)));
+    assert!(session.document().node(&id("x")).is_none());
+    assert_eq!(session.document().nodes().len(), 1);
+}
+
+#[test]
+fn duplicate_rejects_duplicate_ids() {
+    let document = document(json!([node("a", 0.0, 0.0), node("b", 10.0, 0.0)]));
+    let mut session = CanvasSession::open(document);
+    let result = session.apply(CanvasCommand::DuplicateNodes {
+        ids: vec![id("a"), id("b")],
+        copy_ids: copy_ids(&[("a", "x"), ("b", "x")]),
+        data_patches: std::collections::HashMap::new(),
+        measured: vec![(id("a"), size(10.0, 10.0)), (id("b"), size(10.0, 10.0))],
+        copy_incoming_edges: false,
+        label_suffix: " - copy".to_owned(),
+        fallback_label: "Node".to_owned(),
+        expected_content_revision: 0,
+    });
+    assert!(matches!(result, Err(CanvasError::InvalidCommand)));
+    assert_eq!(session.document().nodes().len(), 2);
+}
+
+#[test]
+fn duplicate_then_finish_group_drag_is_one_undo_step() {
+    let document = document(json!([
+        group("g", 0.0, 0.0, 100.0, 100.0),
+        node("a", 300.0, 300.0)
+    ]));
+    let mut session = CanvasSession::open(document);
+    session
+        .apply(CanvasCommand::Batch {
+            commands: vec![
+                CanvasCommand::DuplicateNodes {
+                    ids: vec![id("a")],
+                    copy_ids: copy_ids(&[("a", "x")]),
+                    data_patches: std::collections::HashMap::new(),
+                    measured: vec![(id("a"), size(20.0, 20.0))],
+                    copy_incoming_edges: false,
+                    label_suffix: " - copy".to_owned(),
+                    fallback_label: "Node".to_owned(),
+                    expected_content_revision: 0,
+                },
+                CanvasCommand::FinishGroupDrag {
+                    moves: vec![(id("x"), point(20.0, 20.0))],
+                    measured: vec![(id("x"), size(20.0, 20.0)), (id("g"), size(100.0, 100.0))],
+                },
+            ],
+        })
+        .unwrap();
+    assert_eq!(session.edit_revision(), 1);
+    assert_eq!(parent_of(&session, &id("x")), Some("g".to_owned()));
+    assert_eq!(order(&session), vec!["g", "x", "a"]);
+    session.undo().unwrap().unwrap();
+    assert_eq!(session.edit_revision(), 2);
+    assert!(session.document().node(&id("x")).is_none());
+    assert_eq!(order(&session), vec!["g", "a"]);
+}
+
+#[test]
+fn patch_node_data_changes_only_listed_keys() {
+    let mut source = node("a", 0.0, 0.0);
+    source["data"] = json!({"label": "a", "keep": 1, "old": true});
+    let mut session = CanvasSession::open(document(json!([source])));
+    session
+        .apply(CanvasCommand::PatchNodeData {
+            id: id("a"),
+            set: json!({"label": "New", "extra": 2})
+                .as_object()
+                .expect("set")
+                .clone(),
+            remove: vec!["old".to_owned()],
+        })
+        .unwrap();
+    assert_eq!(
+        data(&session, &id("a")),
+        json!({"label": "New", "keep": 1, "extra": 2})
+    );
+}
+
+#[test]
+fn patch_node_data_rejects_overlapping_keys() {
+    let mut source = node("a", 0.0, 0.0);
+    source["data"] = json!({"label": "a", "x": 1});
+    let mut session = CanvasSession::open(document(json!([source])));
+    let result = session.apply(CanvasCommand::PatchNodeData {
+        id: id("a"),
+        set: json!({"x": 2}).as_object().expect("set").clone(),
+        remove: vec!["x".to_owned()],
+    });
+    assert!(matches!(result, Err(CanvasError::InvalidCommand)));
+    assert_eq!(data(&session, &id("a")), json!({"label": "a", "x": 1}));
+}
+
+#[test]
+fn set_node_style_changes_only_group_style_keys() {
+    let mut group = group("g", 0.0, 0.0, 100.0, 100.0);
+    group["style"]["--groupColor"] = json!("#000000");
+    group["style"]["--groupOpacity"] = json!("25%");
+    let mut session = CanvasSession::open(document(json!([group])));
+    let style = NodeStyle::new()
+        .with_group_color("#ff0000")
+        .expect("color")
+        .with_group_opacity(40)
+        .expect("opacity");
+    session
+        .apply(CanvasCommand::SetNodeStyle {
+            styles: vec![(id("g"), style)],
+        })
+        .unwrap();
+    let node = session.document().node(&id("g")).unwrap();
+    assert_eq!(node.fields()["style"]["--groupColor"], json!("#ff0000"));
+    assert_eq!(node.fields()["style"]["--groupOpacity"], json!("40%"));
+    assert_eq!(node.fields()["style"]["width"], json!("100px"));
+    assert_eq!(node.fields()["style"]["height"], json!("100px"));
+}
+
+#[test]
+fn set_node_style_rejects_non_group() {
+    let mut session = CanvasSession::open(document(json!([node("a", 0.0, 0.0)])));
+    let style = NodeStyle::new().with_group_color("#ffffff").expect("color");
+    let result = session.apply(CanvasCommand::SetNodeStyle {
+        styles: vec![(id("a"), style)],
+    });
+    assert!(matches!(result, Err(CanvasError::InvalidCommand)));
+}
+
+#[test]
+fn set_node_style_is_undoable() {
+    let mut group = group("g", 0.0, 0.0, 100.0, 100.0);
+    group["style"]["--groupColor"] = json!("#000000");
+    group["style"]["--groupOpacity"] = json!("25%");
+    let mut session = CanvasSession::open(document(json!([group])));
+    let style = NodeStyle::new()
+        .with_group_color("#ff0000")
+        .expect("color")
+        .with_group_opacity(40)
+        .expect("opacity");
+    session
+        .apply(CanvasCommand::SetNodeStyle {
+            styles: vec![(id("g"), style)],
+        })
+        .unwrap();
+    session.undo().unwrap().unwrap();
+    let node = session.document().node(&id("g")).unwrap();
+    assert_eq!(node.fields()["style"]["--groupColor"], json!("#000000"));
+    assert_eq!(node.fields()["style"]["--groupOpacity"], json!("25%"));
+}
+
+#[test]
+fn snapshot_is_unchanged_by_later_edits() {
+    let document = document(json!([node("a", 0.0, 0.0)]));
+    let mut session = CanvasSession::open(document);
+    let snapshot = session.shared_document();
+    session
+        .apply(CanvasCommand::MoveNodes {
+            moves: vec![(id("a"), point(50.0, 60.0))],
+        })
+        .unwrap();
+    assert_eq!(
+        snapshot.node(&id("a")).unwrap().position().unwrap().x(),
+        0.0
+    );
+    assert_eq!(
+        session
+            .document()
+            .node(&id("a"))
+            .unwrap()
+            .position()
+            .unwrap()
+            .x(),
+        50.0
+    );
+}
+
+#[test]
+fn snapshot_is_unchanged_by_undo() {
+    let document = document(json!([node("a", 0.0, 0.0)]));
+    let mut session = CanvasSession::open(document);
+    session
+        .apply(CanvasCommand::MoveNodes {
+            moves: vec![(id("a"), point(50.0, 60.0))],
+        })
+        .unwrap();
+    let snapshot = session.shared_document();
+    session.undo().unwrap().unwrap();
+    assert_eq!(
+        snapshot.node(&id("a")).unwrap().position().unwrap().x(),
+        50.0
+    );
+    assert_eq!(
+        session
+            .document()
+            .node(&id("a"))
+            .unwrap()
+            .position()
+            .unwrap()
+            .x(),
+        0.0
+    );
+}
+
+#[test]
+fn edit_with_live_snapshot_copies_only_touched_node() {
+    let document = document(json!([node("a", 0.0, 0.0), node("b", 10.0, 0.0)]));
+    let mut session = CanvasSession::open(document);
+    let snapshot = session.shared_document();
+    session
+        .apply(CanvasCommand::MoveNodes {
+            moves: vec![(id("a"), point(50.0, 60.0))],
+        })
+        .unwrap();
+    let current = session.shared_document();
+    assert!(!std::sync::Arc::ptr_eq(
+        &snapshot.nodes()[0],
+        &current.nodes()[0]
+    ));
+    assert!(std::sync::Arc::ptr_eq(
+        &snapshot.nodes()[1],
+        &current.nodes()[1]
+    ));
+}
+
+#[test]
+fn shared_document_is_constant_time_shape() {
+    let nodes = (0..5000)
+        .map(|index| node(&format!("n{index}"), index as f64, 0.0))
+        .collect::<Vec<_>>();
+    let document = document(json!(nodes));
+    let session = CanvasSession::open(document);
+    let before = std::sync::Arc::strong_count(&session.document().nodes()[0]);
+    let snapshot = session.shared_document();
+    assert_eq!(
+        std::sync::Arc::strong_count(&session.document().nodes()[0]),
+        before
+    );
+    assert_eq!(snapshot.nodes().len(), 5000);
+    assert!(std::sync::Arc::ptr_eq(
+        &snapshot.nodes()[0],
+        &session.document().nodes()[0]
+    ));
 }

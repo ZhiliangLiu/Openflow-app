@@ -1,15 +1,17 @@
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::stream::StreamExt;
 use serde_json::{Map, Value, json};
 
 use crate::contracts::{
-    AgentError, AgentEvent, ModelSelection, ToolCallView, ToolStatus, usage_to_value,
+    AgentError, AgentEvent, DeliveryMode, ModelSelection, ToolCallView, ToolStatus, usage_to_value,
 };
 use crate::runtime::{RuntimeInner, SessionState, StreamingMessage, StreamingPart};
+use crate::session::now_iso;
 
 const RETRY_DELAYS_MS: [u64; 3] = [2_000, 4_000, 8_000];
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(60);
 
 #[derive(Default)]
 pub(crate) struct Turn {
@@ -17,6 +19,13 @@ pub(crate) struct Turn {
     pub(crate) calls: Vec<TurnCall>,
     usage: providers::TokenUsage,
     pub(crate) reason: Option<providers::FinishReason>,
+    pub(crate) decode_ms: u64,
+}
+
+enum RetryWake {
+    Elapsed,
+    Steered,
+    Cancelled,
 }
 
 impl Turn {
@@ -60,12 +69,14 @@ impl RuntimeInner {
         state: &Arc<SessionState>,
         run_id: &types::RunId,
         selection: &ModelSelection,
-        request: providers::TextRequest,
+        tools: &[Arc<dyn crate::contracts::Tool>],
+        mut request: providers::TextRequest,
         cancel: &types::CancellationToken,
         turn_index: usize,
-        task_id: &str,
+        task_id: &mut String,
     ) -> Result<Turn, AgentError> {
         let mut attempt = 0usize;
+        let mut retry_message: Option<String> = None;
         loop {
             if cancel.is_cancelled() {
                 return Err(AgentError::Cancelled);
@@ -78,37 +89,99 @@ impl RuntimeInner {
             {
                 Ok(stream) => stream,
                 Err(error) => {
-                    if attempt < RETRY_DELAYS_MS.len() && error.retryable() {
+                    if attempt < RETRY_DELAYS_MS.len()
+                        && error.retryable()
+                        && let Some(delay) = retry_delay(attempt, provider_retry_after(&error))
+                    {
                         self.publish_retry(state, turn_index, task_id);
+                        logging::debug!(
+                            attempt,
+                            wait_ms = delay.as_millis(),
+                            error.code = error.code(),
+                            "agent request retry"
+                        );
                         if !self
-                            .retry_wait(state, attempt, provider_retry_after(&error), cancel)
-                            .await
+                            .wake_after_retry(
+                                state,
+                                run_id,
+                                selection,
+                                tools,
+                                delay,
+                                cancel,
+                                &mut request,
+                                task_id,
+                            )
+                            .await?
                         {
                             return Err(AgentError::Cancelled);
                         }
                         attempt += 1;
                         continue;
                     }
+                    logging::warn!(
+                        attempt,
+                        error.code = error.code(),
+                        "agent request retry abandoned"
+                    );
                     return Err(AgentError::from(error));
                 }
             };
+            let mut turn = Turn::default();
             match self
-                .consume_turn(state, run_id, stream, task_id, cancel)
+                .consume_turn(
+                    state,
+                    run_id,
+                    stream,
+                    task_id,
+                    cancel,
+                    &mut turn,
+                    &mut retry_message,
+                )
                 .await
             {
-                Ok(turn) => return Ok(turn),
-                Err(AgentError::Provider(error)) => {
-                    if attempt < RETRY_DELAYS_MS.len() && error.retryable() {
+                Ok(()) => return Ok(turn),
+                Err(AgentError::Provider(error)) if error.retryable() => {
+                    let timestamp = now_iso(self.dependencies.clock.as_ref());
+                    let persisted = self
+                        .persist_assistant(state, selection, &turn, task_id, &timestamp, true)
+                        .await?;
+                    if let Some(message_id) = persisted {
+                        retry_message = Some(message_id);
+                        self.publish_stats(state, selection);
+                    }
+                    if attempt < RETRY_DELAYS_MS.len()
+                        && let Some(delay) = retry_delay(attempt, provider_retry_after(&error))
+                    {
                         self.publish_retry(state, turn_index, task_id);
+                        logging::debug!(
+                            attempt,
+                            wait_ms = delay.as_millis(),
+                            error.code = error.code(),
+                            "agent request retry"
+                        );
                         if !self
-                            .retry_wait(state, attempt, provider_retry_after(&error), cancel)
-                            .await
+                            .wake_after_retry(
+                                state,
+                                run_id,
+                                selection,
+                                tools,
+                                delay,
+                                cancel,
+                                &mut request,
+                                task_id,
+                            )
+                            .await?
                         {
                             return Err(AgentError::Cancelled);
                         }
                         attempt += 1;
                         continue;
                     }
+                    logging::warn!(
+                        attempt,
+                        error.code = error.code(),
+                        "agent request retry abandoned"
+                    );
                     return Err(AgentError::Provider(error));
                 }
                 Err(error) => return Err(error),
@@ -125,23 +198,74 @@ impl RuntimeInner {
         });
     }
 
-    async fn retry_wait(
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "run coordination needs the explicit run state"
+    )]
+    async fn wake_after_retry(
         &self,
-        state: &SessionState,
-        attempt: usize,
-        retry_after: Option<Duration>,
+        state: &Arc<SessionState>,
+        run_id: &types::RunId,
+        selection: &ModelSelection,
+        tools: &[Arc<dyn crate::contracts::Tool>],
+        delay: Duration,
         cancel: &types::CancellationToken,
-    ) -> bool {
-        let delay = retry_after.unwrap_or_else(|| {
-            Duration::from_millis(RETRY_DELAYS_MS[attempt.min(RETRY_DELAYS_MS.len() - 1)])
-        });
-        tokio::select! {
-            _ = self.dependencies.clock.sleep(delay, cancel.clone()) => !cancel.is_cancelled(),
-            _ = cancel.cancelled() => false,
-            _ = state.queue_notify.notified() => !cancel.is_cancelled(),
+        request: &mut providers::TextRequest,
+        task_id: &mut String,
+    ) -> Result<bool, AgentError> {
+        match self.retry_wait(state, run_id, delay, cancel).await {
+            RetryWake::Elapsed => Ok(true),
+            RetryWake::Cancelled => Ok(false),
+            RetryWake::Steered => {
+                if let Some(result) = self
+                    .drain_queue(state, run_id, DeliveryMode::Steer, task_id)
+                    .await
+                {
+                    result?;
+                }
+                *request = self
+                    .build_request(state, selection, tools, task_id, cancel)
+                    .await?;
+                Ok(true)
+            }
         }
     }
 
+    async fn retry_wait(
+        &self,
+        state: &SessionState,
+        run_id: &types::RunId,
+        delay: Duration,
+        cancel: &types::CancellationToken,
+    ) -> RetryWake {
+        let deadline = Instant::now() + delay;
+        loop {
+            let notified = state.queue_notify.notified();
+            if state.has_steering(run_id) {
+                return RetryWake::Steered;
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return RetryWake::Elapsed;
+            }
+            tokio::select! {
+                _ = self.dependencies.clock.sleep(remaining, cancel.clone()) => {
+                    return if cancel.is_cancelled() {
+                        RetryWake::Cancelled
+                    } else {
+                        RetryWake::Elapsed
+                    };
+                }
+                _ = cancel.cancelled() => return RetryWake::Cancelled,
+                _ = notified => {}
+            }
+        }
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "run coordination needs the explicit run state"
+    )]
     async fn consume_turn(
         &self,
         state: &Arc<SessionState>,
@@ -149,16 +273,40 @@ impl RuntimeInner {
         mut stream: crate::contracts::ModelEvents,
         task_id: &str,
         cancel: &types::CancellationToken,
-    ) -> Result<Turn, AgentError> {
-        let mut turn = Turn::default();
+        turn: &mut Turn,
+        retry_message: &mut Option<String>,
+    ) -> Result<(), AgentError> {
+        let mut started: Option<Instant> = None;
         while let Some(item) = stream.next().await {
             if cancel.is_cancelled() {
+                turn.decode_ms = decode_ms(started);
                 return Err(AgentError::Cancelled);
             }
-            let event = item.map_err(AgentError::from)?;
+            let event = match item {
+                Ok(event) => event,
+                Err(error) => {
+                    turn.decode_ms = decode_ms(started);
+                    return Err(AgentError::from(error));
+                }
+            };
+            if let Some(message_id) = retry_message.take() {
+                let timestamp = now_iso(self.dependencies.clock.as_ref());
+                self.commit(state, |document| {
+                    document.append_custom(
+                        "openflowRetriedMessage",
+                        json!({"messageId": message_id}),
+                        &timestamp,
+                    )?;
+                    Ok(())
+                })
+                .await?;
+            }
             match event {
                 providers::TextEvent::TextDelta { block_id, text } => {
-                    let position = ensure_block(&mut turn, &block_id, TurnBlockKind::Text, "");
+                    if !text.is_empty() {
+                        started.get_or_insert_with(Instant::now);
+                    }
+                    let position = ensure_block(turn, &block_id, TurnBlockKind::Text, "");
                     if let Some(block) = turn.blocks.get_mut(position) {
                         block.text.push_str(&text);
                     }
@@ -179,7 +327,10 @@ impl RuntimeInner {
                     });
                 }
                 providers::TextEvent::ThinkingDelta { block_id, text } => {
-                    let position = ensure_block(&mut turn, &block_id, TurnBlockKind::Thinking, "");
+                    if !text.is_empty() {
+                        started.get_or_insert_with(Instant::now);
+                    }
+                    let position = ensure_block(turn, &block_id, TurnBlockKind::Thinking, "");
                     if let Some(block) = turn.blocks.get_mut(position) {
                         block.text.push_str(&text);
                     }
@@ -200,7 +351,7 @@ impl RuntimeInner {
                     });
                 }
                 providers::TextEvent::ReasoningReplay { block_id, data } => {
-                    let position = ensure_block(&mut turn, &block_id, TurnBlockKind::Thinking, "");
+                    let position = ensure_block(turn, &block_id, TurnBlockKind::Thinking, "");
                     if let Some(block) = turn.blocks.get_mut(position) {
                         block.replay = Some(data);
                     }
@@ -210,9 +361,8 @@ impl RuntimeInner {
                     call_id,
                     name,
                 } => {
-                    ensure_call(&mut turn, &call_id, &name, Value::Null);
-                    let position =
-                        ensure_block(&mut turn, &block_id, TurnBlockKind::ToolCall, &name);
+                    ensure_call(turn, &call_id, &name, Value::Null);
+                    let position = ensure_block(turn, &block_id, TurnBlockKind::ToolCall, &name);
                     if let Some(block) = turn.blocks.get_mut(position) {
                         block.call_id = call_id.clone();
                         block.name = name.clone();
@@ -241,7 +391,11 @@ impl RuntimeInner {
                         },
                     });
                 }
-                providers::TextEvent::ToolCallArguments { .. } => {}
+                providers::TextEvent::ToolCallArguments { delta, .. } => {
+                    if !delta.is_empty() {
+                        started.get_or_insert_with(Instant::now);
+                    }
+                }
                 providers::TextEvent::ToolCallFinished {
                     block_id,
                     call_id,
@@ -253,13 +407,12 @@ impl RuntimeInner {
                         .find(|call| call.id == call_id)
                         .map(|call| call.name.clone())
                         .unwrap_or_default();
-                    ensure_call(&mut turn, &call_id, &name, arguments.clone());
+                    ensure_call(turn, &call_id, &name, arguments.clone());
                     if let Some(call) = turn.calls.iter_mut().find(|call| call.id == call_id) {
                         call.arguments = arguments.clone();
                         call.completed = true;
                     }
-                    let position =
-                        ensure_block(&mut turn, &block_id, TurnBlockKind::ToolCall, &name);
+                    let position = ensure_block(turn, &block_id, TurnBlockKind::ToolCall, &name);
                     if let Some(block) = turn.blocks.get_mut(position) {
                         block.call_id = call_id.clone();
                         block.arguments = arguments.clone();
@@ -300,6 +453,7 @@ impl RuntimeInner {
                 _ => {}
             }
         }
+        turn.decode_ms = decode_ms(started);
         for block in &mut turn.blocks {
             if (block.kind == TurnBlockKind::Text || block.kind == TurnBlockKind::Thinking)
                 && !block.done
@@ -335,7 +489,7 @@ impl RuntimeInner {
                 providers::ProviderError::bad_response("incomplete text stream"),
             ));
         }
-        Ok(turn)
+        Ok(())
     }
 
     #[expect(
@@ -518,6 +672,7 @@ impl RuntimeInner {
         turn: &Turn,
         task_id: &str,
         timestamp: &str,
+        failed: bool,
     ) -> Result<Option<String>, AgentError> {
         if turn.blocks.is_empty() {
             return Ok(None);
@@ -560,14 +715,18 @@ impl RuntimeInner {
         if content.is_empty() {
             return Ok(None);
         }
-        let stop_reason = match &turn.reason {
-            Some(providers::FinishReason::Stop) => "stop",
-            Some(providers::FinishReason::ToolCalls) => "toolUse",
-            Some(providers::FinishReason::Length) => "length",
-            Some(providers::FinishReason::ContentFilter) => "error",
-            Some(providers::FinishReason::Other(_)) => "error",
-            Some(_) => "error",
-            None => "stop",
+        let stop_reason = if failed {
+            "error"
+        } else {
+            match &turn.reason {
+                Some(providers::FinishReason::Stop) => "stop",
+                Some(providers::FinishReason::ToolCalls) => "toolUse",
+                Some(providers::FinishReason::Length) => "length",
+                Some(providers::FinishReason::ContentFilter) => "error",
+                Some(providers::FinishReason::Other(_)) => "error",
+                Some(_) => "error",
+                None => "error",
+            }
         };
         let mut message = Map::new();
         message.insert("role".to_owned(), Value::String("assistant".to_owned()));
@@ -585,7 +744,7 @@ impl RuntimeInner {
             "stopReason".to_owned(),
             Value::String(stop_reason.to_owned()),
         );
-        if turn.reason.is_none() {
+        if failed || turn.reason.is_none() {
             message.insert(
                 "errorMessage".to_owned(),
                 Value::String("模型请求失败".to_owned()),
@@ -595,8 +754,8 @@ impl RuntimeInner {
         let entry_id = self
             .commit(state, |document| {
                 let entry_id = document.append_message_map(message, &timestamp)?;
-                if turn.usage.output > 0 {
-                    document.append_timing(turn.usage.output, 0, &timestamp)?;
+                if turn.usage.output > 0 && turn.decode_ms > 0 {
+                    document.append_timing(turn.usage.output, turn.decode_ms, &timestamp)?;
                 }
                 let _ = task_id;
                 Ok(entry_id)
@@ -604,6 +763,19 @@ impl RuntimeInner {
             .await?;
         Ok(Some(entry_id))
     }
+}
+
+fn retry_delay(attempt: usize, retry_after: Option<Duration>) -> Option<Duration> {
+    let delay = retry_after.unwrap_or_else(|| {
+        Duration::from_millis(RETRY_DELAYS_MS[attempt.min(RETRY_DELAYS_MS.len() - 1)])
+    });
+    (delay <= MAX_RETRY_DELAY).then_some(delay)
+}
+
+fn decode_ms(started: Option<Instant>) -> u64 {
+    started
+        .and_then(|started| u64::try_from(started.elapsed().as_millis()).ok())
+        .unwrap_or(0)
 }
 
 fn provider_retry_after(error: &providers::ProviderError) -> Option<Duration> {

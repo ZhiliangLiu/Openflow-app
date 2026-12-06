@@ -6,6 +6,7 @@ use eventsource_stream::Eventsource;
 use futures::StreamExt;
 use futures::stream::BoxStream;
 use serde_json::{Map, Value, json};
+use sha2::Digest;
 use types::CancellationToken;
 
 use crate::contracts::*;
@@ -15,10 +16,19 @@ const DEFAULT_MAX_REQUEST_BYTES: u64 = 32 * 1024 * 1024;
 const DEFAULT_MAX_REQUEST_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 const MAX_ERROR_BYTES: usize = 16 * 1024;
 const MAX_MODELS_BYTES: u64 = 8 * 1024 * 1024;
+const MAX_UPLOAD_RESPONSE_BYTES: u64 = 64 * 1024;
+const DEEPSEEK_FILES_URL: &str = "https://api.deepseek.com/files";
+const DEEPSEEK_FILE_TTL_SECONDS: i64 = 7 * 24 * 60 * 60;
+const DEEPSEEK_MIN_REMAINING_SECONDS: i64 = 60 * 60;
+const DEEPSEEK_MAX_FILE_BYTES: u64 = 64 * 1024 * 1024;
+const DEEPSEEK_MAX_TOTAL_BYTES: u64 = 200 * 1024 * 1024;
+const DEEPSEEK_MAX_FILES: usize = 600;
+const DEEPSEEK_VIDEO_NOTE: &str =
+    "当前 DeepSeek 接口不接收视频输入；本次未发送视频内容，尚未读取或理解视频画面和声音。";
 
 pub(crate) async fn stream(
     client: &TextClient,
-    request: TextRequest,
+    mut request: TextRequest,
     cancel: CancellationToken,
 ) -> Result<BoxStream<'static, Result<TextEvent, ProviderError>>, ProviderError> {
     let model = client
@@ -27,91 +37,113 @@ pub(crate) async fn stream(
         .cloned()
         .ok_or_else(|| ProviderError::unsupported("selected model is not configured"))?;
     validate_request(&client.config, &model, &request)?;
+    request.tools = portable_tools(request.tools);
     let limits = model_limits(&client.config.id, &model);
     let reasoning = model_reasoning(&client.config.id, &model, client.config.protocol);
     let compat = model_compat(&client.config.id, &model.id, client.config.protocol);
-    let body = build_body(
-        &client.config,
-        &model,
-        &request,
-        &limits,
-        &reasoning,
-        &compat,
-    )?;
-    let bytes = serde_json::to_vec(&body).map_err(|error| {
-        ProviderError::invalid_config(format!("request serialization failed: {error}"))
-    })?;
+    let mut files = deepseek_endpoint(&client.config)
+        .map(|endpoint| DeepSeekFiles::new(client.config.protocol, endpoint));
+    if files.is_some() {
+        logging::debug!(provider_id = %client.config.id, "deepseek file upload adapter active");
+        offload_videos(&mut request);
+    }
     let max_request_bytes = client
         .config
         .max_request_bytes
         .unwrap_or(DEFAULT_MAX_REQUEST_BYTES);
-    if bytes.len() as u64 > max_request_bytes {
-        return Err(ProviderError::RequestTooLarge {
-            budget: RequestBudget::Request,
-            limit: max_request_bytes,
-            size: Some(bytes.len() as u64),
-            image_index: None,
-        });
-    }
     let max_image_bytes = client
         .config
         .max_request_image_bytes
         .unwrap_or(DEFAULT_MAX_REQUEST_IMAGE_BYTES);
-    let image_bytes = request_image_bytes(&request);
-    if image_bytes > max_image_bytes {
-        return Err(ProviderError::RequestTooLarge {
-            budget: RequestBudget::Images,
-            limit: max_image_bytes,
-            size: Some(image_bytes),
-            image_index: None,
-        });
-    }
-    logging::debug!(
-        provider_id = %client.config.id,
-        model = %request.model,
-        protocol = client.config.protocol.as_str(),
-        "text request started"
-    );
-    let url = request_url(&client.config, Endpoint::Messages);
-    let headers = build_headers(
-        &client.config,
-        client.secret_value(),
-        matches!(
-            client.config.protocol,
-            Protocol::OpenAiCompletions | Protocol::OpenAiResponses
-        ),
-        compat.force_adaptive_thinking || reasoning.force_adaptive_thinking,
-    )?;
-    let response = tokio::select! {
-        _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
-        response = client.http.post(url).headers(headers).json(&body).send() => {
-            response.map_err(|error| ProviderError::Network { message: error.to_string() })?
+    let mut recovered = false;
+    loop {
+        if let Some(files) = files.as_mut() {
+            prepare_uploads(client, &request, files, &cancel).await?;
         }
-    };
-    let status = response.status();
-    if !status.is_success() {
-        let retry_after = response
-            .headers()
-            .get(reqwest::header::RETRY_AFTER)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.trim().parse::<u64>().ok());
-        let body = read_error_body(response).await;
-        return Err(status_error(
-            status.as_u16(),
-            retry_after,
-            body,
+        let body = build_body(
+            &client.config,
+            &model,
+            &request,
+            &limits,
+            &reasoning,
+            &compat,
+            files.as_ref(),
+        )?;
+        let bytes = serde_json::to_vec(&body).map_err(|error| {
+            ProviderError::invalid_config(format!("request serialization failed: {error}"))
+        })?;
+        if bytes.len() as u64 > max_request_bytes {
+            return Err(ProviderError::RequestTooLarge {
+                budget: RequestBudget::Request,
+                limit: max_request_bytes,
+                size: Some(bytes.len() as u64),
+                image_index: None,
+            });
+        }
+        validate_image_budget(&request, files.as_ref(), max_image_bytes)?;
+        logging::debug!(
+            provider_id = %client.config.id,
+            model = %request.model,
+            protocol = client.config.protocol.as_str(),
+            "text request started"
+        );
+        let url = request_url(&client.config, Endpoint::Messages);
+        let mut headers = build_headers(
+            &client.config,
             client.secret_value(),
-            max_request_bytes,
-        ));
+            matches!(
+                client.config.protocol,
+                Protocol::OpenAiCompletions | Protocol::OpenAiResponses
+            ),
+            compat.force_adaptive_thinking || reasoning.force_adaptive_thinking,
+        )?;
+        if files.is_some() && client.config.protocol == Protocol::AnthropicMessages {
+            add_files_beta(&mut headers)?;
+        }
+        let response = tokio::select! {
+            _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
+            response = client.http.post(url).headers(headers).json(&body).send() => {
+                response.map_err(|error| ProviderError::Network { message: error.to_string() })?
+            }
+        };
+        let status = response.status();
+        if !status.is_success() {
+            let retry_after = response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.trim().parse::<u64>().ok());
+            let error_body = read_error_body(response).await;
+            if !recovered && let Some(files) = files.as_mut() {
+                let stale = stale_file_ids(status.as_u16(), &error_body, &files.referenced_ids());
+                if !stale.is_empty() {
+                    recovered = true;
+                    logging::debug!(
+                        provider_id = %client.config.id,
+                        stale = stale.len(),
+                        "retrying text request after stale file references"
+                    );
+                    files.invalidate(client, &stale).await;
+                    continue;
+                }
+            }
+            return Err(status_error(
+                status.as_u16(),
+                retry_after,
+                error_body,
+                client.secret_value(),
+                max_request_bytes,
+            ));
+        }
+        let secret = client.secret_value().to_owned();
+        let provider_id = client.config.id.clone();
+        let events = match client.config.protocol {
+            Protocol::OpenAiCompletions => chat_stream(response, cancel, provider_id, secret),
+            Protocol::OpenAiResponses => responses_stream(response, cancel, provider_id, secret),
+            Protocol::AnthropicMessages => anthropic_stream(response, cancel, provider_id, secret),
+        };
+        return Ok(events);
     }
-    let secret = client.secret_value().to_owned();
-    let provider_id = client.config.id.clone();
-    let events = match client.config.protocol {
-        Protocol::OpenAiCompletions => chat_stream(response, cancel, provider_id, secret),
-        Protocol::OpenAiResponses => responses_stream(response, cancel, provider_id, secret),
-        Protocol::AnthropicMessages => anthropic_stream(response, cancel, provider_id, secret),
-    };
-    Ok(events)
 }
 
 #[derive(Clone, Copy)]
@@ -255,10 +287,33 @@ fn validate_request(
                         ));
                     }
                 }
-                MessageBlock::Text(_)
-                | MessageBlock::Thinking { .. }
-                | MessageBlock::Video { .. }
-                | MessageBlock::Document { .. } => {}
+                MessageBlock::Video { input } => {
+                    if input.kind() != Some(MediaType::Video) {
+                        return Err(ProviderError::invalid_config(
+                            "text request video blocks must use a video media type",
+                        ));
+                    }
+                    if config.protocol == Protocol::AnthropicMessages
+                        && deepseek_endpoint(config).is_none()
+                    {
+                        return Err(ProviderError::unsupported(
+                            "anthropic messages does not accept video input",
+                        ));
+                    }
+                }
+                MessageBlock::Document { input } => {
+                    if input.kind().is_some() {
+                        return Err(ProviderError::invalid_config(
+                            "text request document blocks must use a document media type",
+                        ));
+                    }
+                    if config.protocol == Protocol::OpenAiCompletions {
+                        return Err(ProviderError::unsupported(
+                            "openai chat completions does not accept document input",
+                        ));
+                    }
+                }
+                MessageBlock::Text(_) | MessageBlock::Thinking { .. } => {}
             }
         }
     }
@@ -272,16 +327,17 @@ fn build_body(
     limits: &ModelLimits,
     reasoning: &ModelReasoning,
     compat: &ModelCompat,
+    files: Option<&DeepSeekFiles>,
 ) -> Result<Value, ProviderError> {
     match config.protocol {
         Protocol::OpenAiCompletions => {
-            build_chat_body(config, model, request, limits, reasoning, compat)
+            build_chat_body(config, model, request, limits, reasoning, compat, files)
         }
         Protocol::OpenAiResponses => {
-            build_responses_body(config, model, request, limits, reasoning, compat)
+            build_responses_body(config, model, request, limits, reasoning, compat, files)
         }
         Protocol::AnthropicMessages => {
-            build_anthropic_body(config, model, request, limits, reasoning, compat)
+            build_anthropic_body(config, model, request, limits, reasoning, compat, files)
         }
     }
 }
@@ -301,12 +357,13 @@ fn build_chat_body(
     limits: &ModelLimits,
     reasoning: &ModelReasoning,
     compat: &ModelCompat,
+    files: Option<&DeepSeekFiles>,
 ) -> Result<Value, ProviderError> {
     let mut body = Map::new();
     body.insert("model".to_owned(), Value::String(request.model.clone()));
     body.insert(
         "messages".to_owned(),
-        Value::Array(chat_messages(config, request, compat)?),
+        Value::Array(chat_messages(config, request, compat, files)?),
     );
     body.insert("stream".to_owned(), Value::Bool(true));
     if compat.supports_usage_in_streaming {
@@ -348,6 +405,7 @@ fn chat_messages(
     config: &ProviderConfig,
     request: &TextRequest,
     compat: &ModelCompat,
+    files: Option<&DeepSeekFiles>,
 ) -> Result<Vec<Value>, ProviderError> {
     let mut messages = Vec::new();
     if let Some(system) = request.system.as_ref().filter(|system| !system.is_empty()) {
@@ -358,7 +416,7 @@ fn chat_messages(
             MessageRole::User => {
                 messages.push(json!({
                     "role": "user",
-                    "content": chat_content(&message.blocks, config)?,
+                    "content": chat_content(&message.blocks, config, files)?,
                 }));
             }
             MessageRole::Assistant => {
@@ -424,7 +482,7 @@ fn chat_messages(
                         if !images.is_empty() {
                             messages.push(json!({
                                 "role": "user",
-                                "content": chat_image_content(images, config)?,
+                                "content": chat_image_content(images, config, files)?,
                             }));
                         }
                     }
@@ -435,19 +493,23 @@ fn chat_messages(
     Ok(messages)
 }
 
-fn chat_content(blocks: &[MessageBlock], config: &ProviderConfig) -> Result<Value, ProviderError> {
+fn chat_content(
+    blocks: &[MessageBlock],
+    config: &ProviderConfig,
+    files: Option<&DeepSeekFiles>,
+) -> Result<Value, ProviderError> {
     let mut parts = Vec::new();
     for block in blocks {
         match block {
             MessageBlock::Text(text) => parts.push(json!({ "type": "text", "text": text })),
-            MessageBlock::Image { input } => parts.push(json!({
-                "type": "image_url",
-                "image_url": { "url": media_data_url(input, config)? }
+            MessageBlock::Image { input } => parts.push(chat_image(input, config, files)?),
+            MessageBlock::Video { input } => parts.push(json!({
+                "type": "video_url",
+                "video_url": { "url": media_data_url(input, config)? }
             })),
             MessageBlock::Thinking { .. }
             | MessageBlock::ToolCall { .. }
             | MessageBlock::ToolResult { .. }
-            | MessageBlock::Video { .. }
             | MessageBlock::Document { .. } => {}
         }
     }
@@ -459,16 +521,30 @@ fn chat_content(blocks: &[MessageBlock], config: &ProviderConfig) -> Result<Valu
     Ok(Value::Array(parts))
 }
 
+fn chat_image(
+    input: &MediaInput,
+    config: &ProviderConfig,
+    files: Option<&DeepSeekFiles>,
+) -> Result<Value, ProviderError> {
+    if let Some(files) = files
+        && let Some(file_id) = files.file_id(input)
+    {
+        return Ok(files.reference(file_id));
+    }
+    Ok(json!({
+        "type": "image_url",
+        "image_url": { "url": media_data_url(input, config)? }
+    }))
+}
+
 fn chat_image_content(
     images: &[MediaInput],
     config: &ProviderConfig,
+    files: Option<&DeepSeekFiles>,
 ) -> Result<Value, ProviderError> {
     let mut parts = Vec::new();
     for image in images {
-        parts.push(json!({
-            "type": "image_url",
-            "image_url": { "url": media_data_url(image, config)? }
-        }));
+        parts.push(chat_image(image, config, files)?);
     }
     Ok(Value::Array(parts))
 }
@@ -564,12 +640,13 @@ fn build_responses_body(
     limits: &ModelLimits,
     reasoning: &ModelReasoning,
     compat: &ModelCompat,
+    files: Option<&DeepSeekFiles>,
 ) -> Result<Value, ProviderError> {
     let mut body = Map::new();
     body.insert("model".to_owned(), Value::String(request.model.clone()));
     body.insert(
         "input".to_owned(),
-        Value::Array(responses_input(config, request)?),
+        Value::Array(responses_input(config, request, files)?),
     );
     if let Some(system) = request.system.as_ref().filter(|system| !system.is_empty()) {
         body.insert("instructions".to_owned(), Value::String(system.clone()));
@@ -616,6 +693,7 @@ fn build_responses_body(
 fn responses_input(
     config: &ProviderConfig,
     request: &TextRequest,
+    files: Option<&DeepSeekFiles>,
 ) -> Result<Vec<Value>, ProviderError> {
     let mut input = Vec::new();
     for message in &request.messages {
@@ -623,7 +701,7 @@ fn responses_input(
             MessageRole::User => {
                 input.push(json!({
                     "role": "user",
-                    "content": responses_content(&message.blocks, config, false)?,
+                    "content": responses_content(&message.blocks, config, false, files)?,
                 }));
             }
             MessageRole::Assistant => {
@@ -634,7 +712,7 @@ fn responses_input(
                             content.push(json!({ "type": "output_text", "text": text }));
                         }
                         MessageBlock::Image { input } => {
-                            content.push(responses_image(input, config)?);
+                            content.push(responses_image(input, config, files)?);
                         }
                         MessageBlock::Thinking { replay, .. } => {
                             if let Some(replay) = replay
@@ -661,9 +739,10 @@ fn responses_input(
                                 })?,
                             }));
                         }
-                        MessageBlock::ToolResult { .. }
-                        | MessageBlock::Video { .. }
-                        | MessageBlock::Document { .. } => {}
+                        MessageBlock::Video { input } | MessageBlock::Document { input } => {
+                            content.push(responses_file(input, config)?);
+                        }
+                        MessageBlock::ToolResult { .. } => {}
                     }
                 }
                 if !content.is_empty() {
@@ -691,7 +770,7 @@ fn responses_input(
                                 "text": if *failed { format!("Error: {text}") } else { text.clone() },
                             })];
                             for image in images {
-                                parts.push(responses_image(image, config)?);
+                                parts.push(responses_image(image, config, files)?);
                             }
                             Value::Array(parts)
                         };
@@ -712,6 +791,7 @@ fn responses_content(
     blocks: &[MessageBlock],
     config: &ProviderConfig,
     assistant: bool,
+    files: Option<&DeepSeekFiles>,
 ) -> Result<Value, ProviderError> {
     let text_type = if assistant {
         "output_text"
@@ -722,22 +802,52 @@ fn responses_content(
     for block in blocks {
         match block {
             MessageBlock::Text(text) => content.push(json!({ "type": text_type, "text": text })),
-            MessageBlock::Image { input } => content.push(responses_image(input, config)?),
+            MessageBlock::Image { input } => {
+                content.push(responses_image(input, config, files)?);
+            }
+            MessageBlock::Video { input } | MessageBlock::Document { input } => {
+                content.push(responses_file(input, config)?);
+            }
             MessageBlock::Thinking { .. }
             | MessageBlock::ToolCall { .. }
-            | MessageBlock::ToolResult { .. }
-            | MessageBlock::Video { .. }
-            | MessageBlock::Document { .. } => {}
+            | MessageBlock::ToolResult { .. } => {}
         }
     }
     Ok(Value::Array(content))
 }
 
-fn responses_image(input: &MediaInput, config: &ProviderConfig) -> Result<Value, ProviderError> {
+fn responses_image(
+    input: &MediaInput,
+    config: &ProviderConfig,
+    files: Option<&DeepSeekFiles>,
+) -> Result<Value, ProviderError> {
+    if let Some(files) = files
+        && let Some(file_id) = files.file_id(input)
+    {
+        return Ok(json!({
+            "type": "input_image",
+            "file_id": file_id,
+        }));
+    }
     Ok(json!({
         "type": "input_image",
         "image_url": media_data_url(input, config)?,
     }))
+}
+
+fn responses_file(input: &MediaInput, config: &ProviderConfig) -> Result<Value, ProviderError> {
+    match &input.source {
+        MediaInputSource::Url(url) => Ok(json!({
+            "type": "input_file",
+            "filename": media_file_name(input),
+            "file_url": url.as_str(),
+        })),
+        MediaInputSource::Base64(_) | MediaInputSource::Bytes(_) => Ok(json!({
+            "type": "input_file",
+            "filename": media_file_name(input),
+            "file_data": media_data_url(input, config)?,
+        })),
+    }
 }
 
 fn build_anthropic_body(
@@ -747,6 +857,7 @@ fn build_anthropic_body(
     limits: &ModelLimits,
     reasoning: &ModelReasoning,
     _compat: &ModelCompat,
+    files: Option<&DeepSeekFiles>,
 ) -> Result<Value, ProviderError> {
     let mut body = Map::new();
     body.insert("model".to_owned(), Value::String(request.model.clone()));
@@ -755,7 +866,7 @@ fn build_anthropic_body(
     }
     body.insert(
         "messages".to_owned(),
-        Value::Array(anthropic_messages(config, request)?),
+        Value::Array(anthropic_messages(config, request, files)?),
     );
     if !request.tools.is_empty() {
         body.insert(
@@ -818,17 +929,18 @@ fn thinking_budget(level: ThinkingLevel, max_tokens: u64) -> u64 {
 fn anthropic_messages(
     config: &ProviderConfig,
     request: &TextRequest,
+    files: Option<&DeepSeekFiles>,
 ) -> Result<Vec<Value>, ProviderError> {
     let mut messages = Vec::new();
     for message in &request.messages {
         match message.role {
             MessageRole::User => messages.push(json!({
                 "role": "user",
-                "content": anthropic_content(config, &message.blocks, false)?,
+                "content": anthropic_content(config, &message.blocks, false, files)?,
             })),
             MessageRole::Assistant => messages.push(json!({
                 "role": "assistant",
-                "content": anthropic_content(config, &message.blocks, true)?,
+                "content": anthropic_content(config, &message.blocks, true, files)?,
             })),
             MessageRole::Tool => {
                 let mut content = Vec::new();
@@ -842,7 +954,7 @@ fn anthropic_messages(
                     {
                         let mut parts = vec![json!({ "type": "text", "text": text })];
                         for image in images {
-                            parts.push(anthropic_image(image, config)?);
+                            parts.push(anthropic_image(image, config, files)?);
                         }
                         content.push(json!({
                             "type": "tool_result",
@@ -865,12 +977,18 @@ fn anthropic_content(
     config: &ProviderConfig,
     blocks: &[MessageBlock],
     assistant: bool,
+    files: Option<&DeepSeekFiles>,
 ) -> Result<Vec<Value>, ProviderError> {
     let mut content = Vec::new();
     for block in blocks {
         match block {
             MessageBlock::Text(text) => content.push(json!({ "type": "text", "text": text })),
-            MessageBlock::Image { input } => content.push(anthropic_image(input, config)?),
+            MessageBlock::Image { input } => {
+                content.push(anthropic_image(input, config, files)?);
+            }
+            MessageBlock::Document { input } => {
+                content.push(anthropic_document(input, config)?);
+            }
             MessageBlock::Thinking { text, replay } => {
                 if assistant
                     && let Some(replay) = replay
@@ -905,15 +1023,25 @@ fn anthropic_content(
                     }));
                 }
             }
-            MessageBlock::ToolResult { .. }
-            | MessageBlock::Video { .. }
-            | MessageBlock::Document { .. } => {}
+            MessageBlock::ToolResult { .. } | MessageBlock::Video { .. } => {}
         }
     }
     Ok(content)
 }
 
-fn anthropic_image(input: &MediaInput, config: &ProviderConfig) -> Result<Value, ProviderError> {
+fn anthropic_image(
+    input: &MediaInput,
+    config: &ProviderConfig,
+    files: Option<&DeepSeekFiles>,
+) -> Result<Value, ProviderError> {
+    if let Some(files) = files
+        && let Some(file_id) = files.file_id(input)
+    {
+        return Ok(json!({
+            "type": "image",
+            "source": { "type": "file", "file_id": file_id },
+        }));
+    }
     match &input.source {
         MediaInputSource::Url(url) => Ok(json!({
             "type": "image",
@@ -923,6 +1051,22 @@ fn anthropic_image(input: &MediaInput, config: &ProviderConfig) -> Result<Value,
             let (media_type, data) = media_base64(input, config)?;
             Ok(json!({
                 "type": "image",
+                "source": { "type": "base64", "media_type": media_type, "data": data },
+            }))
+        }
+    }
+}
+
+fn anthropic_document(input: &MediaInput, config: &ProviderConfig) -> Result<Value, ProviderError> {
+    match &input.source {
+        MediaInputSource::Url(url) => Ok(json!({
+            "type": "document",
+            "source": { "type": "url", "url": url },
+        })),
+        MediaInputSource::Base64(_) | MediaInputSource::Bytes(_) => {
+            let (media_type, data) = media_base64(input, config)?;
+            Ok(json!({
+                "type": "document",
                 "source": { "type": "base64", "media_type": media_type, "data": data },
             }))
         }
@@ -970,26 +1114,6 @@ fn media_base64(
     Ok((media_type, data))
 }
 
-fn request_image_bytes(request: &TextRequest) -> u64 {
-    let mut total = 0u64;
-    for message in &request.messages {
-        for block in &message.blocks {
-            match block {
-                MessageBlock::Image { input } => total += image_bytes(input),
-                MessageBlock::ToolResult { images, .. } => {
-                    total += images.iter().map(image_bytes).sum::<u64>();
-                }
-                MessageBlock::Text(_)
-                | MessageBlock::Thinking { .. }
-                | MessageBlock::ToolCall { .. }
-                | MessageBlock::Video { .. }
-                | MessageBlock::Document { .. } => {}
-            }
-        }
-    }
-    total
-}
-
 fn image_bytes(input: &MediaInput) -> u64 {
     match &input.source {
         MediaInputSource::Url(_) => 0,
@@ -999,6 +1123,804 @@ fn image_bytes(input: &MediaInput) -> u64 {
         }
         MediaInputSource::Bytes(bytes) => (bytes.len() as u64).div_ceil(3) * 4,
     }
+}
+
+fn image_inputs(request: &TextRequest) -> Vec<(usize, &MediaInput)> {
+    let mut inputs = Vec::new();
+    for message in &request.messages {
+        for block in &message.blocks {
+            match block {
+                MessageBlock::Image { input } => inputs.push(input),
+                MessageBlock::ToolResult { images, .. } => inputs.extend(images.iter()),
+                MessageBlock::Text(_)
+                | MessageBlock::Thinking { .. }
+                | MessageBlock::ToolCall { .. }
+                | MessageBlock::Video { .. }
+                | MessageBlock::Document { .. } => {}
+            }
+        }
+    }
+    inputs
+        .into_iter()
+        .filter(|input| input.kind() == Some(MediaType::Image))
+        .enumerate()
+        .collect()
+}
+
+fn inline_image_inputs(request: &TextRequest) -> Vec<(usize, &MediaInput)> {
+    image_inputs(request)
+        .into_iter()
+        .filter(|(_, input)| !matches!(&input.source, MediaInputSource::Url(_)))
+        .collect()
+}
+
+fn validate_image_budget(
+    request: &TextRequest,
+    files: Option<&DeepSeekFiles>,
+    limit: u64,
+) -> Result<(), ProviderError> {
+    let mut total = 0u64;
+    let mut over_limit = None;
+    for (index, input) in image_inputs(request) {
+        if files.is_some_and(|files| files.file_id(input).is_some()) {
+            continue;
+        }
+        total += image_bytes(input);
+        if over_limit.is_none() && total > limit {
+            over_limit = Some(index);
+        }
+    }
+    if let Some(image_index) = over_limit {
+        return Err(ProviderError::RequestTooLarge {
+            budget: RequestBudget::Images,
+            limit,
+            size: Some(total),
+            image_index: Some(image_index),
+        });
+    }
+    Ok(())
+}
+
+fn offload_videos(request: &mut TextRequest) {
+    for message in &mut request.messages {
+        for block in &mut message.blocks {
+            if let MessageBlock::Video { .. } = block {
+                *block = MessageBlock::Text(DEEPSEEK_VIDEO_NOTE.to_owned());
+            }
+        }
+    }
+}
+
+fn deepseek_endpoint(config: &ProviderConfig) -> Option<String> {
+    let url = &config.api_url;
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    let path = url.path().trim_end_matches('/');
+    if !matches!(path, "" | "/v1" | "/anthropic" | "/anthropic/v1") {
+        return None;
+    }
+    if url.scheme() == "https"
+        && url
+            .host_str()
+            .is_some_and(|host| host.eq_ignore_ascii_case("api.deepseek.com"))
+        && url.port().is_none_or(|port| port == 443)
+    {
+        return Some(DEEPSEEK_FILES_URL.to_owned());
+    }
+    let loopback = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "::1"));
+    if url.scheme() == "http" && config.id.eq_ignore_ascii_case("deepseek") && loopback {
+        return Some(format!("{}/files", url.origin().ascii_serialization()));
+    }
+    None
+}
+
+struct DeepSeekFiles {
+    protocol: Protocol,
+    endpoint: String,
+    ids: BTreeMap<String, String>,
+}
+
+impl DeepSeekFiles {
+    fn new(protocol: Protocol, endpoint: String) -> Self {
+        Self {
+            protocol,
+            endpoint,
+            ids: BTreeMap::new(),
+        }
+    }
+
+    fn reference(&self, file_id: &str) -> Value {
+        match self.protocol {
+            Protocol::OpenAiCompletions => json!({ "type": "file", "file_id": file_id }),
+            Protocol::OpenAiResponses => json!({ "type": "input_image", "file_id": file_id }),
+            Protocol::AnthropicMessages => json!({
+                "type": "image",
+                "source": { "type": "file", "file_id": file_id },
+            }),
+        }
+    }
+
+    fn file_id(&self, input: &MediaInput) -> Option<&str> {
+        let digest = image_digest(input)?;
+        self.ids.get(&digest).map(String::as_str)
+    }
+
+    fn referenced_ids(&self) -> Vec<String> {
+        self.ids
+            .values()
+            .cloned()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect()
+    }
+
+    async fn ensure(
+        &mut self,
+        client: &TextClient,
+        input: &MediaInput,
+        cancel: &CancellationToken,
+    ) -> Result<(), ProviderError> {
+        if !supported_image_mime(&input.mime_type) {
+            return Ok(());
+        }
+        let Some(bytes) = inline_media_bytes(input)? else {
+            return Ok(());
+        };
+        let digest = sha256_hex(&bytes);
+        if self.ids.contains_key(&digest) {
+            return Ok(());
+        }
+        let cache_key = FileCacheKey::new(client.config.id.clone(), digest.clone());
+        if let Some(cache) = client.cache.as_ref()
+            && let Some(cached) = cache.get(&cache_key).await
+            && reusable(&cached)
+        {
+            logging::debug!(provider_id = %client.config.id, "file upload cache hit");
+            self.ids.insert(digest, cached.file_id);
+            return Ok(());
+        }
+        let file = self
+            .upload(client, &bytes, &digest, &input.mime_type, cancel)
+            .await?;
+        if let Some(cache) = client.cache.as_ref() {
+            cache
+                .put(
+                    &cache_key,
+                    CachedFile::new(file.file_id.clone(), file.expires_at),
+                )
+                .await;
+        }
+        self.ids.insert(digest, file.file_id);
+        Ok(())
+    }
+
+    async fn invalidate(&mut self, client: &TextClient, stale: &[String]) {
+        let digests = self
+            .ids
+            .iter()
+            .filter(|(_, file_id)| stale.contains(*file_id))
+            .map(|(digest, _)| digest.clone())
+            .collect::<Vec<_>>();
+        for digest in digests {
+            self.ids.remove(&digest);
+            if let Some(cache) = client.cache.as_ref() {
+                cache
+                    .remove(&FileCacheKey::new(client.config.id.clone(), digest))
+                    .await;
+            }
+        }
+        logging::debug!(
+            provider_id = %client.config.id,
+            invalidated = stale.len(),
+            "stale file references removed"
+        );
+    }
+
+    async fn upload(
+        &self,
+        client: &TextClient,
+        bytes: &[u8],
+        digest: &str,
+        mime_type: &str,
+        cancel: &CancellationToken,
+    ) -> Result<UploadedFile, ProviderError> {
+        let mime_type = normalized_mime(mime_type);
+        let prefix = digest.get(..16).unwrap_or(digest);
+        let part = reqwest::multipart::Part::bytes(bytes.to_vec())
+            .file_name(format!("openflow-{prefix}.{}", image_extension(&mime_type)))
+            .mime_str(&mime_type)
+            .map_err(|error| {
+                ProviderError::invalid_config(format!("invalid image mime type: {error}"))
+            })?;
+        let form = reqwest::multipart::Form::new()
+            .text("purpose", "user_data")
+            .text("expires_after[anchor]", "created_at")
+            .text(
+                "expires_after[seconds]",
+                DEEPSEEK_FILE_TTL_SECONDS.to_string(),
+            )
+            .part("file", part);
+        let headers = upload_headers(client)?;
+        logging::debug!(provider_id = %client.config.id, bytes = bytes.len(), "file upload started");
+        let response = tokio::select! {
+            _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
+            response = client.http.post(&self.endpoint).headers(headers).multipart(form).send() => {
+                response.map_err(|error| ProviderError::Network {
+                    message: crate::redact::sanitize(&error.to_string(), client.secret_value()),
+                })?
+            }
+        };
+        let status = response.status();
+        if !status.is_success() {
+            let retry_after = response
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.trim().parse::<u64>().ok());
+            let body = read_error_body(response).await;
+            return Err(status_error(
+                status.as_u16(),
+                retry_after,
+                body,
+                client.secret_value(),
+                DEEPSEEK_MAX_FILE_BYTES,
+            ));
+        }
+        let response_bytes = read_limited(
+            response,
+            MAX_UPLOAD_RESPONSE_BYTES,
+            cancel,
+            client.secret_value(),
+        )
+        .await?;
+        let value: Value = serde_json::from_slice(&response_bytes).map_err(|error| {
+            ProviderError::bad_response(crate::redact::sanitize(
+                &format!("file upload response is not valid JSON: {error}"),
+                client.secret_value(),
+            ))
+        })?;
+        let file_id = value
+            .get("id")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| {
+                ProviderError::bad_response("file upload response is missing a file id")
+            })?
+            .to_owned();
+        let expires_at = value
+            .get("expires_at")
+            .and_then(|value| {
+                value
+                    .as_i64()
+                    .or_else(|| value.as_f64().map(|seconds| seconds as i64))
+            })
+            .ok_or_else(|| {
+                ProviderError::bad_response("file upload response is missing an expiry")
+            })?;
+        if expires_at <= now_seconds() + DEEPSEEK_MIN_REMAINING_SECONDS {
+            return Err(ProviderError::bad_response(
+                "file upload response expires too soon",
+            ));
+        }
+        logging::debug!(
+            provider_id = %client.config.id,
+            bytes = bytes.len(),
+            "file upload finished"
+        );
+        Ok(UploadedFile {
+            file_id,
+            expires_at,
+        })
+    }
+}
+
+struct UploadedFile {
+    file_id: String,
+    expires_at: i64,
+}
+
+async fn prepare_uploads(
+    client: &TextClient,
+    request: &TextRequest,
+    files: &mut DeepSeekFiles,
+    cancel: &CancellationToken,
+) -> Result<(), ProviderError> {
+    let images = inline_image_inputs(request);
+    validate_upload_limits(&images)?;
+    for (_, input) in images {
+        files.ensure(client, input, cancel).await?;
+    }
+    Ok(())
+}
+
+fn validate_upload_limits(images: &[(usize, &MediaInput)]) -> Result<(), ProviderError> {
+    let lengths = images
+        .iter()
+        .map(|(index, input)| (*index, inline_image_len(input)))
+        .collect::<Vec<_>>();
+    validate_upload_lengths(&lengths)
+}
+
+fn validate_upload_lengths(lengths: &[(usize, u64)]) -> Result<(), ProviderError> {
+    let mut total = 0u64;
+    let mut over_total = None;
+    for (index, bytes) in lengths {
+        if *bytes > DEEPSEEK_MAX_FILE_BYTES {
+            return Err(upload_too_large(DEEPSEEK_MAX_FILE_BYTES, *bytes, *index));
+        }
+        total += bytes;
+        if over_total.is_none() && total > DEEPSEEK_MAX_TOTAL_BYTES {
+            over_total = Some(*index);
+        }
+    }
+    if let Some(index) = over_total {
+        return Err(upload_too_large(DEEPSEEK_MAX_TOTAL_BYTES, total, index));
+    }
+    if lengths.len() > DEEPSEEK_MAX_FILES {
+        return Err(upload_too_large(
+            DEEPSEEK_MAX_FILES as u64,
+            lengths.len() as u64,
+            lengths
+                .get(DEEPSEEK_MAX_FILES)
+                .map_or(0, |(index, _)| *index),
+        ));
+    }
+    Ok(())
+}
+
+fn upload_too_large(limit: u64, size: u64, image_index: usize) -> ProviderError {
+    ProviderError::RequestTooLarge {
+        budget: RequestBudget::Upload,
+        limit,
+        size: Some(size),
+        image_index: Some(image_index),
+    }
+}
+
+fn inline_image_len(input: &MediaInput) -> u64 {
+    match &input.source {
+        MediaInputSource::Url(_) => 0,
+        MediaInputSource::Bytes(bytes) => bytes.len() as u64,
+        MediaInputSource::Base64(data) => base64_decoded_len(data),
+    }
+}
+
+fn base64_decoded_len(data: &str) -> u64 {
+    let data = data.split_once(',').map(|(_, data)| data).unwrap_or(data);
+    let mut length = 0u64;
+    let mut padding = 0u64;
+    for byte in data.bytes().filter(|byte| !byte.is_ascii_whitespace()) {
+        length += 1;
+        if byte == b'=' {
+            padding += 1;
+        } else {
+            padding = 0;
+        }
+    }
+    (length * 3 / 4).saturating_sub(padding)
+}
+
+fn inline_media_bytes(input: &MediaInput) -> Result<Option<Vec<u8>>, ProviderError> {
+    match &input.source {
+        MediaInputSource::Url(_) => Ok(None),
+        MediaInputSource::Bytes(bytes) => Ok(Some(bytes.clone())),
+        MediaInputSource::Base64(data) => decode_base64(data).map(Some),
+    }
+}
+
+fn decode_base64(data: &str) -> Result<Vec<u8>, ProviderError> {
+    let data = data.split_once(',').map(|(_, data)| data).unwrap_or(data);
+    let compact = data
+        .chars()
+        .filter(|character| !character.is_whitespace())
+        .collect::<String>();
+    base64::engine::general_purpose::STANDARD
+        .decode(&compact)
+        .or_else(|_| base64::engine::general_purpose::STANDARD_NO_PAD.decode(&compact))
+        .map_err(|_| ProviderError::invalid_config("image data is not valid base64"))
+}
+
+fn image_digest(input: &MediaInput) -> Option<String> {
+    match &input.source {
+        MediaInputSource::Url(_) => None,
+        MediaInputSource::Base64(data) => decode_base64(data).ok().map(|bytes| sha256_hex(&bytes)),
+        MediaInputSource::Bytes(bytes) => Some(sha256_hex(bytes)),
+    }
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn normalized_mime(mime_type: &str) -> String {
+    mime_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase()
+}
+
+fn supported_image_mime(mime_type: &str) -> bool {
+    matches!(
+        normalized_mime(mime_type).as_str(),
+        "image/jpeg" | "image/png" | "image/gif" | "image/webp"
+    )
+}
+
+fn image_extension(mime_type: &str) -> &'static str {
+    match mime_type {
+        "image/jpeg" => "jpg",
+        "image/png" => "png",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        _ => "bin",
+    }
+}
+
+fn media_file_name(input: &MediaInput) -> String {
+    if let Some(name) = input.name.as_deref().filter(|name| !name.trim().is_empty()) {
+        return name.to_owned();
+    }
+    let extension = input
+        .mime_type
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .split('/')
+        .nth(1)
+        .map(str::trim)
+        .filter(|extension| !extension.is_empty())
+        .unwrap_or("bin");
+    format!("reference.{extension}")
+}
+
+fn reusable(file: &CachedFile) -> bool {
+    !file.file_id.trim().is_empty()
+        && file.expires_at > now_seconds() + DEEPSEEK_MIN_REMAINING_SECONDS
+}
+
+fn now_seconds() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn upload_headers(client: &TextClient) -> Result<reqwest::header::HeaderMap, ProviderError> {
+    let mut headers = reqwest::header::HeaderMap::new();
+    let secret = client.secret_value();
+    if !secret.is_empty() {
+        headers.insert(
+            reqwest::header::AUTHORIZATION,
+            reqwest::header::HeaderValue::from_str(&format!("Bearer {secret}")).map_err(|_| {
+                ProviderError::invalid_config("provider key contains invalid header characters")
+            })?,
+        );
+    }
+    for (name, value) in &client.config.headers {
+        if name.eq_ignore_ascii_case("content-type") || name.eq_ignore_ascii_case("content-length")
+        {
+            continue;
+        }
+        let name = reqwest::header::HeaderName::from_bytes(name.as_bytes())
+            .map_err(|_| ProviderError::invalid_config("invalid header name"))?;
+        let value = reqwest::header::HeaderValue::from_str(value)
+            .map_err(|_| ProviderError::invalid_config("invalid header value"))?;
+        headers.insert(name, value);
+    }
+    headers.insert(
+        reqwest::header::CONNECTION,
+        reqwest::header::HeaderValue::from_static("close"),
+    );
+    Ok(headers)
+}
+
+fn add_files_beta(headers: &mut reqwest::header::HeaderMap) -> Result<(), ProviderError> {
+    let name = reqwest::header::HeaderName::from_static("anthropic-beta");
+    let mut values = BTreeSet::new();
+    if let Some(existing) = headers.get(&name).and_then(|value| value.to_str().ok()) {
+        for value in existing.split(',') {
+            let value = value.trim();
+            if !value.is_empty() {
+                values.insert(value.to_owned());
+            }
+        }
+    }
+    values.insert("files-api-2025-04-14".to_owned());
+    let joined = values.into_iter().collect::<Vec<_>>().join(",");
+    headers.insert(
+        name,
+        reqwest::header::HeaderValue::from_str(&joined)
+            .map_err(|_| ProviderError::invalid_config("invalid anthropic-beta header"))?,
+    );
+    Ok(())
+}
+
+fn stale_file_ids(status: u16, body: &str, file_ids: &[String]) -> Vec<String> {
+    if !matches!(status, 400 | 404 | 422) || file_ids.is_empty() {
+        return Vec::new();
+    }
+    let Ok(value) = serde_json::from_str::<Value>(body) else {
+        return Vec::new();
+    };
+    let error = value
+        .get("error")
+        .filter(|error| error.is_object())
+        .unwrap_or(&value);
+    let message = error.get("message").and_then(Value::as_str).unwrap_or("");
+    let code = [error.get("code"), error.get("type")]
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect::<Vec<_>>()
+        .join(" ");
+    if !stale_code(&code) && !stale_message(message) {
+        return Vec::new();
+    }
+    let named = file_ids
+        .iter()
+        .filter(|file_id| contains_token(message, file_id))
+        .cloned()
+        .collect::<Vec<_>>();
+    if !named.is_empty() {
+        return named;
+    }
+    file_ids.to_vec()
+}
+
+fn stale_code(code: &str) -> bool {
+    let code = code.to_ascii_lowercase();
+    [
+        "file_not_found",
+        "file-not-found",
+        "file_expired",
+        "file-expired",
+        "file_deleted",
+        "file-deleted",
+        "file_not_owned",
+        "file-not-owned",
+        "file_not_exist",
+        "file-not-exist",
+    ]
+    .iter()
+    .any(|pattern| code.contains(pattern))
+}
+
+fn stale_message(message: &str) -> bool {
+    let message = message.to_ascii_lowercase();
+    if !message.contains("file") {
+        return false;
+    }
+    [
+        "expired",
+        "deleted",
+        "not found",
+        "does not exist",
+        "not created",
+        "not owned",
+        "does not belong",
+        "not belong",
+    ]
+    .iter()
+    .any(|needle| message.contains(needle))
+}
+
+fn contains_token(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let mut start = 0;
+    while let Some(position) = haystack[start..].find(needle) {
+        let index = start + position;
+        let before = haystack[..index].chars().next_back();
+        let after = haystack[index + needle.len()..].chars().next();
+        let boundary = |character: Option<char>| {
+            character.is_none_or(|character| {
+                !(character.is_alphanumeric() || character == '_' || character == '-')
+            })
+        };
+        if boundary(before) && boundary(after) {
+            return true;
+        }
+        start = index + needle.len();
+    }
+    false
+}
+
+fn portable_tools(tools: Vec<ToolDefinition>) -> Vec<ToolDefinition> {
+    tools
+        .into_iter()
+        .map(|mut tool| {
+            tool.parameters = portable_schema(tool.parameters);
+            tool
+        })
+        .collect()
+}
+
+fn portable_schema(parameters: Value) -> Value {
+    let any = any_json_schema();
+    let mut refs = BTreeSet::new();
+    for key in ["$defs", "definitions"] {
+        let Some(definitions) = parameters.get(key).and_then(Value::as_object) else {
+            continue;
+        };
+        for (name, definition) in definitions {
+            let reference = format!("#/{key}/{name}");
+            let mut self_refs = BTreeSet::new();
+            self_refs.insert(reference.clone());
+            if strip_refs(definition, &self_refs) == any {
+                refs.insert(reference);
+            }
+        }
+    }
+    if refs.is_empty() {
+        return parameters;
+    }
+    let mut parameters = strip_refs(&parameters, &refs);
+    for key in ["$defs", "definitions"] {
+        let remove =
+            if let Some(definitions) = parameters.get_mut(key).and_then(Value::as_object_mut) {
+                definitions.retain(|name, _| !refs.contains(&format!("#/{key}/{name}")));
+                definitions.is_empty()
+            } else {
+                false
+            };
+        if remove && let Some(object) = parameters.as_object_mut() {
+            object.remove(key);
+        }
+    }
+    parameters
+}
+
+fn any_json_schema() -> Value {
+    json!({
+        "anyOf": [
+            { "type": "string" },
+            { "type": "number" },
+            { "type": "boolean" },
+            { "type": "null" },
+            { "type": "array", "items": {} },
+            { "type": "object", "propertyNames": { "type": "string" }, "additionalProperties": {} }
+        ]
+    })
+}
+
+fn strip_refs(value: &Value, refs: &BTreeSet<String>) -> Value {
+    match value {
+        Value::Array(items) => {
+            Value::Array(items.iter().map(|item| strip_refs(item, refs)).collect())
+        }
+        Value::Object(object) => {
+            let mut stripped = Map::new();
+            for (key, item) in object {
+                if key == "$ref"
+                    && item
+                        .as_str()
+                        .is_some_and(|reference| refs.contains(reference))
+                {
+                    continue;
+                }
+                let next = strip_refs(item, refs);
+                if key == "allOf" && next == json!([{}]) {
+                    continue;
+                }
+                stripped.insert(key.clone(), next);
+            }
+            Value::Object(stripped)
+        }
+        other => other.clone(),
+    }
+}
+
+pub(crate) fn validate_limits(
+    request: &TextRequest,
+    limits: &TextRequestLimits,
+) -> Result<(), ProviderError> {
+    if request.messages.len() > limits.messages {
+        return Err(request_limit(
+            limits.messages as u64,
+            request.messages.len() as u64,
+        ));
+    }
+    for message in &request.messages {
+        if message.blocks.len() > limits.blocks_per_message {
+            return Err(request_limit(
+                limits.blocks_per_message as u64,
+                message.blocks.len() as u64,
+            ));
+        }
+    }
+    if request.tools.len() > limits.tools {
+        return Err(request_limit(
+            limits.tools as u64,
+            request.tools.len() as u64,
+        ));
+    }
+    for tool in &request.tools {
+        let size = serialized_len(&tool.parameters)?;
+        if size > limits.tool_parameters_bytes as u64 {
+            return Err(request_limit(limits.tool_parameters_bytes as u64, size));
+        }
+    }
+    let system_characters = request
+        .system
+        .as_ref()
+        .map_or(0, |system| system.chars().count() as u64);
+    if system_characters > limits.system_characters as u64 {
+        return Err(request_limit(
+            limits.system_characters as u64,
+            system_characters,
+        ));
+    }
+    let total = request_size_bytes(request)?;
+    if total > limits.total_bytes {
+        return Err(request_limit(limits.total_bytes, total));
+    }
+    Ok(())
+}
+
+fn request_limit(limit: u64, size: u64) -> ProviderError {
+    ProviderError::RequestTooLarge {
+        budget: RequestBudget::Request,
+        limit,
+        size: Some(size),
+        image_index: None,
+    }
+}
+
+fn serialized_len(value: &Value) -> Result<u64, ProviderError> {
+    serde_json::to_vec(value)
+        .map(|bytes| bytes.len() as u64)
+        .map_err(|error| {
+            ProviderError::invalid_config(format!("request serialization failed: {error}"))
+        })
+}
+
+fn request_size_bytes(request: &TextRequest) -> Result<u64, ProviderError> {
+    let mut size = request
+        .system
+        .as_ref()
+        .map_or(0u64, |system| system.len() as u64);
+    for message in &request.messages {
+        for block in &message.blocks {
+            size += match block {
+                MessageBlock::Text(text) => text.len() as u64,
+                MessageBlock::Image { input } => image_bytes(input),
+                MessageBlock::Thinking { text, replay } => {
+                    text.len() as u64
+                        + replay
+                            .as_ref()
+                            .map_or(Ok(0), |replay| serialized_len(&replay.data))?
+                }
+                MessageBlock::ToolCall {
+                    id,
+                    name,
+                    arguments,
+                } => (id.len() + name.len()) as u64 + serialized_len(arguments)?,
+                MessageBlock::ToolResult {
+                    id, text, images, ..
+                } => (id.len() + text.len()) as u64 + images.iter().map(image_bytes).sum::<u64>(),
+                MessageBlock::Video { input } | MessageBlock::Document { input } => {
+                    image_bytes(input)
+                }
+            };
+        }
+    }
+    for tool in &request.tools {
+        size +=
+            (tool.name.len() + tool.description.len()) as u64 + serialized_len(&tool.parameters)?;
+    }
+    Ok(size)
 }
 
 fn chat_stream(
@@ -1244,7 +2166,6 @@ fn responses_stream(
         if !state.tools.is_empty() {
             Err(ProviderError::bad_response("stream completed with unfinished tool calls"))?;
         }
-        logging::debug!(provider_id = %provider_id, "text stream finished");
         logging::debug!(provider_id = %provider_id, "text stream finished");
         yield TextEvent::Usage(state.usage);
         yield TextEvent::Finished { reason: state.finish.unwrap_or(FinishReason::Stop) };
@@ -1734,12 +2655,34 @@ pub(crate) async fn list_models(
     client: &TextClient,
     cancel: CancellationToken,
 ) -> Result<Vec<DiscoveredModel>, ProviderError> {
+    let deadline = crate::readonly::DEFAULT_MODELS_DEADLINE;
+    logging::debug!(provider_id = %client.config.id, "model list request started");
+    let models = tokio::select! {
+        _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
+        result = tokio::time::timeout(
+            deadline,
+            crate::readonly::retry(deadline, &cancel, || {
+                Box::pin(list_models_once(client, &cancel))
+            }),
+        ) => {
+            result.map_err(|_| ProviderError::Network {
+                message: "model list request timed out".to_owned(),
+            })??
+        }
+    };
+    logging::debug!(provider_id = %client.config.id, models = models.len(), "model list finished");
+    Ok(models)
+}
+
+async fn list_models_once(
+    client: &TextClient,
+    cancel: &CancellationToken,
+) -> Result<Vec<DiscoveredModel>, ProviderError> {
     let mut url =
         reqwest::Url::parse(&request_url(&client.config, Endpoint::Models)).map_err(|error| {
             ProviderError::invalid_config(format!("invalid model list url: {error}"))
         })?;
     let anthropic = client.config.protocol == Protocol::AnthropicMessages;
-    logging::debug!(provider_id = %client.config.id, "model list request started");
     if anthropic {
         url.query_pairs_mut().append_pair("limit", "1000");
     }
@@ -1755,7 +2698,7 @@ pub(crate) async fn list_models(
     loop {
         let response = tokio::select! {
             _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
-            response = client.http.get(url.clone()).headers(headers.clone()).timeout(Duration::from_secs(30)).send() => {
+            response = client.http.get(url.clone()).headers(headers.clone()).send() => {
                 response.map_err(|error| ProviderError::Network {
                     message: crate::redact::sanitize(&error.to_string(), client.secret_value()),
                 })?
@@ -1777,8 +2720,7 @@ pub(crate) async fn list_models(
                 MAX_MODELS_BYTES,
             ));
         }
-        let bytes =
-            read_limited(response, MAX_MODELS_BYTES, &cancel, client.secret_value()).await?;
+        let bytes = read_limited(response, MAX_MODELS_BYTES, cancel, client.secret_value()).await?;
         let raw: RawModels = serde_json::from_slice(&bytes).map_err(|error| {
             ProviderError::bad_response(crate::redact::sanitize(
                 &format!("model list is not valid JSON: {error}"),
@@ -1827,6 +2769,54 @@ pub(crate) async fn list_models(
         }
         url.query_pairs_mut().append_pair("after_id", &cursor);
     }
-    logging::debug!(provider_id = %client.config.id, models = models.len(), "model list finished");
     Ok(models)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upload_limits_enforce_file_total_and_count() {
+        assert!(matches!(
+            validate_upload_lengths(&[(0, DEEPSEEK_MAX_FILE_BYTES + 1)]),
+            Err(ProviderError::RequestTooLarge {
+                budget: RequestBudget::Upload,
+                limit: 67_108_864,
+                image_index: Some(0),
+                ..
+            })
+        ));
+
+        let total = [
+            (0, DEEPSEEK_MAX_FILE_BYTES),
+            (1, DEEPSEEK_MAX_FILE_BYTES),
+            (2, DEEPSEEK_MAX_FILE_BYTES),
+            (3, 8 * 1024 * 1024 + 1),
+        ];
+        assert!(matches!(
+            validate_upload_lengths(&total),
+            Err(ProviderError::RequestTooLarge {
+                budget: RequestBudget::Upload,
+                limit: 209_715_200,
+                size: Some(209_715_201),
+                image_index: Some(3),
+                ..
+            })
+        ));
+
+        let lengths = (0..601).map(|index| (index, 1u64)).collect::<Vec<_>>();
+        assert!(matches!(
+            validate_upload_lengths(&lengths),
+            Err(ProviderError::RequestTooLarge {
+                budget: RequestBudget::Upload,
+                limit: 600,
+                size: Some(601),
+                image_index: Some(600),
+                ..
+            })
+        ));
+
+        assert!(validate_upload_lengths(&[(0, DEEPSEEK_MAX_FILE_BYTES)]).is_ok());
+    }
 }

@@ -7,21 +7,19 @@ impl AppHandle {
         &self,
         location: ProjectLocation,
     ) -> Result<ProjectSummary, AppError> {
+        if let Some(error) = &self.0.lock_error {
+            return Err(error.clone());
+        }
         let handle = self.clone();
-        tokio::spawn(async move { handle.switch_project(location).await })
+        self.on_runtime(async move { handle.switch_project(location).await })
             .await
-            .map_err(join_error)?
     }
 
     async fn switch_project(&self, location: ProjectLocation) -> Result<ProjectSummary, AppError> {
         let _lifecycle = self.0.lifecycle.lock().await;
         self.state().available()?;
         let root = WorkspaceRoot::open(&location.0).await?;
-        if root.same_directory(&self.0.installation)
-            || root.path().starts_with(self.0.installation.path())
-        {
-            return Err(app_error("app.project_in_installation"));
-        }
+        super::project_checks::check_project_location(&self.0, &root)?;
         if let Some(project) = &self.state().project
             && project.root.same_directory(&root)
         {
@@ -30,6 +28,7 @@ impl AppHandle {
         let lease = root.try_lock_editing(&self.0.lock_directory).await?;
         let ids = self.freeze_project();
         let result = async {
+            self.settle_project_operations().await?;
             self.flush_canvases(ids).await?;
             self.register_project(&root).await
         }
@@ -104,17 +103,21 @@ impl AppHandle {
     }
 
     pub async fn list_projects(&self) -> Result<Vec<ProjectSummary>, AppError> {
-        let Some(registry) = &self.0.registry else {
-            return Ok(Vec::new());
-        };
-        Ok(registry
-            .recent()?
-            .into_iter()
-            .map(|entry| ProjectSummary {
-                directory: entry.directory().to_path_buf(),
-                name: entry.name().to_owned(),
-            })
-            .collect())
+        let handle = self.clone();
+        self.on_runtime(async move {
+            let Some(registry) = &handle.0.registry else {
+                return Ok(Vec::new());
+            };
+            Ok(registry
+                .recent()?
+                .into_iter()
+                .map(|entry| ProjectSummary {
+                    directory: entry.directory().to_path_buf(),
+                    name: entry.name().to_owned(),
+                })
+                .collect())
+        })
+        .await
     }
 
     pub async fn close_project(&self) -> Result<(), AppError> {
@@ -123,9 +126,8 @@ impl AppHandle {
 
     pub(super) async fn close(&self, shutdown: bool) -> Result<(), AppError> {
         let handle = self.clone();
-        tokio::spawn(async move { handle.close_inner(shutdown).await })
+        self.on_runtime(async move { handle.close_inner(shutdown).await })
             .await
-            .map_err(join_error)?
     }
 
     async fn close_inner(&self, shutdown: bool) -> Result<(), AppError> {
@@ -139,6 +141,7 @@ impl AppHandle {
         }
         let ids = self.freeze_project();
         let result = async {
+            self.settle_project_operations().await?;
             self.flush_canvases(ids).await?;
             let directory = self
                 .state()
@@ -186,7 +189,7 @@ impl AppHandle {
         let Some(project) = &mut state.project else {
             return Vec::new();
         };
-        for canvas in project.canvases.values_mut() {
+        for canvas in project.canvases.values() {
             canvas.cancel_timer();
         }
         project.canvases.keys().copied().collect()
@@ -195,33 +198,50 @@ impl AppHandle {
     fn resume_project(&self) {
         let mut state = self.state();
         state.closing = false;
-        if let Some(project) = &mut state.project {
-            for (id, canvas) in &mut project.canvases {
-                if canvas.session.is_modified() && canvas.save_error.is_none() {
-                    self.schedule_save(*id, canvas);
-                }
-            }
+        let canvases = state
+            .project
+            .as_ref()
+            .map(|project| {
+                project
+                    .canvases
+                    .values()
+                    .filter(|canvas| canvas.is_modified() && canvas.save().save_error.is_none())
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        drop(state);
+        for canvas in canvases {
+            self.schedule_save(canvas);
         }
     }
 
     async fn flush_canvases(&self, ids: Vec<CanvasId>) -> Result<(), AppError> {
         for id in ids {
-            self.save_inner(id, None, true).await?;
+            let slot = self.canvas_slot(&id)?;
+            self.save_inner(slot, None, true).await?;
         }
         Ok(())
     }
 
     pub async fn open_canvas(&self, path: &WorkspacePath) -> Result<CanvasView, AppError> {
+        let handle = self.clone();
+        let path = path.clone();
+        self.on_runtime(async move { handle.open_canvas_inner(path).await })
+            .await
+    }
+
+    async fn open_canvas_inner(&self, path: WorkspacePath) -> Result<CanvasView, AppError> {
         let (project_id, watch_revision, workspace) = {
             let state = self.state();
             state.available()?;
             let project = state.project()?;
-            if let Some((id, canvas)) = project
+            if let Some((_, canvas)) = project
                 .canvases
                 .iter()
-                .find(|(_, canvas)| &canvas.path == path)
+                .find(|(_, canvas)| canvas.path == path)
             {
-                return Ok(canvas.view(*id));
+                return Ok(canvas.view());
             }
             (
                 project.id,
@@ -229,7 +249,7 @@ impl AppHandle {
                 project.workspace.clone(),
             )
         };
-        let snapshot = workspace.read(path, &CancellationToken::default()).await?;
+        let snapshot = workspace.read(&path, &CancellationToken::default()).await?;
         let path = snapshot.path().clone();
         let entry = snapshot.entry_key().clone();
         let (bytes, revision) = snapshot.into_parts();
@@ -242,24 +262,27 @@ impl AppHandle {
         if project.id != project_id {
             return Err(app_error("app.not_found"));
         }
-        if let Some((id, canvas)) = project
+        if let Some((_, canvas)) = project
             .canvases
             .iter()
             .find(|(_, canvas)| canvas.entry == entry || canvas.path == path)
         {
-            return Ok(canvas.view(*id));
+            return Ok(canvas.view());
         }
         let needs_check = project.watch_revision != watch_revision;
-        let canvas = OpenCanvas::new(path, entry, revision, document?);
         let id = CanvasId(state.id());
-        let view = canvas.view(id);
+        let canvas = CanvasSlot::new(id, path, entry, revision, document?);
+        let view = canvas.view();
         if let Some(project) = &mut state.project {
             project.canvases.insert(id, canvas);
         }
         state.emit(AppEvent::CanvasOpened { canvas: id });
+        drop(state);
         if needs_check {
             let handle = self.clone();
-            tokio::spawn(async move { handle.refresh_external_change(id).await });
+            self.0
+                .runtime
+                .spawn(async move { handle.refresh_external_change(id).await });
         }
         Ok(view)
     }

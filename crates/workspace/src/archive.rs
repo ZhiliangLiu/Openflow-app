@@ -3,8 +3,12 @@ use std::io;
 use std::io::Cursor;
 use std::io::Read;
 use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
 use std::time::Instant;
 
+use rustix::fs::Mode;
+use sha2::Digest;
+use sha2::Sha256;
 use types::CancellationToken;
 
 use crate::directories::DirectoryIdentity;
@@ -234,7 +238,7 @@ impl Workspace {
         let target = target.clone();
         let cancel = cancel.clone();
         blocking("stage project archive", move || {
-            stage_archive(&workspace, &archive, &target, limits, &cancel)
+            stage_archive(&workspace, &archive, &target, limits, &cancel, None)
         })
         .await
     }
@@ -247,8 +251,39 @@ impl Workspace {
         executable_entries: &[WorkspacePath],
         cancel: &CancellationToken,
     ) -> Result<StagedProject, WorkspaceError> {
-        let _ = (archive, target, limits, executable_entries, cancel);
-        Err(WorkspaceError::UnsupportedFilesystem)
+        #[cfg(not(unix))]
+        {
+            let _ = (archive, target, limits, executable_entries, cancel);
+            return Err(WorkspaceError::UnsupportedFilesystem);
+        }
+        #[cfg(unix)]
+        {
+            if target.as_str().is_empty() {
+                return Err(WorkspaceError::Protected);
+            }
+            let executable = ExecutableEntrySet::new(executable_entries)?;
+            if cancel.is_cancelled() {
+                return Err(WorkspaceError::Cancelled);
+            }
+            if archive.len() as u64 > limits.max_archive_bytes {
+                return Err(WorkspaceError::ArchiveLimit);
+            }
+            let workspace = self.clone();
+            let archive = archive.to_vec();
+            let target = target.clone();
+            let cancel = cancel.clone();
+            blocking("stage executable archive", move || {
+                stage_archive(
+                    &workspace,
+                    &archive,
+                    &target,
+                    limits,
+                    &cancel,
+                    Some(&executable),
+                )
+            })
+            .await
+        }
     }
 
     pub async fn inspect_executable_archive(
@@ -258,9 +293,210 @@ impl Workspace {
         executable_entries: &[WorkspacePath],
         cancel: &CancellationToken,
     ) -> Result<ArchiveTreeInspection, WorkspaceError> {
-        let _ = (target, limits, executable_entries, cancel);
-        Err(WorkspaceError::UnsupportedFilesystem)
+        #[cfg(not(unix))]
+        {
+            let _ = (target, limits, executable_entries, cancel);
+            return Err(WorkspaceError::UnsupportedFilesystem);
+        }
+        #[cfg(unix)]
+        {
+            if target.as_str().is_empty() {
+                return Err(WorkspaceError::Protected);
+            }
+            if cancel.is_cancelled() {
+                return Err(WorkspaceError::Cancelled);
+            }
+            let executable_entries = executable_entries
+                .iter()
+                .map(|entry| entry.as_str().to_owned())
+                .collect::<HashSet<_>>();
+            let workspace = self.clone();
+            let requested = target.clone();
+            let cancel = cancel.clone();
+            blocking("inspect executable archive", move || {
+                inspect_archive(&workspace, &requested, limits, &executable_entries, &cancel)
+            })
+            .await
+        }
     }
+}
+
+struct ExecutableEntrySet {
+    exact: HashSet<String>,
+}
+
+impl ExecutableEntrySet {
+    fn new(entries: &[WorkspacePath]) -> Result<Self, WorkspaceError> {
+        let mut exact = HashSet::new();
+        let mut folded = HashSet::new();
+        for entry in entries {
+            if entry.as_str().is_empty() || !folded.insert(entry.as_str().to_lowercase()) {
+                return Err(WorkspaceError::InvalidPath);
+            }
+            exact.insert(entry.as_str().to_owned());
+        }
+        Ok(Self { exact })
+    }
+
+    fn contains(&self, path: &WorkspacePath) -> bool {
+        self.exact.contains(path.as_str())
+    }
+}
+
+fn set_directory_mode(handle: &DirectoryHandle, mode: u16) -> Result<(), WorkspaceError> {
+    rustix::fs::fchmod(handle, Mode::from_bits_truncate(mode)).map_err(|error| {
+        WorkspaceError::io("set archive directory permissions", None, error.into())
+    })
+}
+
+fn set_file_mode(file: &std::fs::File, mode: u16) -> Result<(), WorkspaceError> {
+    rustix::fs::fchmod(file, Mode::from_bits_truncate(mode))
+        .map_err(|error| WorkspaceError::io("set archive file permissions", None, error.into()))
+}
+
+fn directory_is_owner_only(handle: &DirectoryHandle) -> Result<bool, WorkspaceError> {
+    let metadata = rustix::fs::fstat(handle)
+        .map_err(|error| WorkspaceError::io("read directory metadata", None, error.into()))?;
+    Ok(metadata.st_mode & 0o7777 == 0o700)
+}
+
+struct TreeInspection<'a> {
+    limits: ArchiveLimits,
+    executable_entries: &'a HashSet<String>,
+    entries: Vec<ArchiveTreeEntry>,
+    visited: usize,
+    bytes: u64,
+}
+
+impl<'a> TreeInspection<'a> {
+    fn new(limits: ArchiveLimits, executable_entries: &'a HashSet<String>) -> Self {
+        Self {
+            limits,
+            executable_entries,
+            entries: Vec::new(),
+            visited: 0,
+            bytes: 0,
+        }
+    }
+
+    fn walk(
+        &mut self,
+        directory: &DirectoryHandle,
+        parent: &WorkspacePath,
+        pending: &mut Vec<(DirectoryHandle, WorkspacePath)>,
+        cancel: &CancellationToken,
+    ) -> Result<(), WorkspaceError> {
+        for entry in directory.entries()? {
+            if cancel.is_cancelled() {
+                return Err(WorkspaceError::Cancelled);
+            }
+            let entry =
+                entry.map_err(|error| WorkspaceError::io("list archive tree", None, error))?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                return Err(WorkspaceError::InvalidArchive);
+            };
+            let path = parent
+                .join(name)
+                .map_err(|_| WorkspaceError::InvalidArchive)?;
+            let file_type = entry
+                .file_type()
+                .map_err(|error| WorkspaceError::io("read archive entry type", None, error))?;
+            self.visited = self.visited.saturating_add(1);
+            if self.visited > self.limits.max_entries {
+                return Err(WorkspaceError::ArchiveLimit);
+            }
+            if file_type.is_symlink() {
+                return Err(WorkspaceError::Symlink);
+            }
+            if file_type.is_dir() {
+                let child = directory.open_dir(name)?;
+                if !directory_is_owner_only(&child)? {
+                    return Err(WorkspaceError::UnsupportedEntry);
+                }
+                pending.push((child, path));
+            } else if file_type.is_file() {
+                let file = directory.open_regular_file(name)?;
+                let executable = self.executable_entries.contains(path.as_str());
+                let sha256 = self.hash_file(file, cancel)?;
+                self.entries.push(ArchiveTreeEntry {
+                    path,
+                    sha256,
+                    executable,
+                });
+            } else {
+                return Err(WorkspaceError::UnsupportedEntry);
+            }
+        }
+        Ok(())
+    }
+
+    fn hash_file(
+        &mut self,
+        mut file: std::fs::File,
+        cancel: &CancellationToken,
+    ) -> Result<[u8; 32], WorkspaceError> {
+        let metadata = file
+            .metadata()
+            .map_err(|error| WorkspaceError::io("read file metadata", None, error))?;
+        let mode = metadata.permissions().mode() & 0o7777;
+        if mode != 0o600 && mode != 0o700 {
+            return Err(WorkspaceError::UnsupportedEntry);
+        }
+        if self.bytes.saturating_add(metadata.len()) > self.limits.max_unpacked_bytes {
+            return Err(WorkspaceError::ArchiveLimit);
+        }
+        let mut hasher = Sha256::new();
+        let mut buffer = [0_u8; ARCHIVE_CHUNK];
+        loop {
+            if cancel.is_cancelled() {
+                return Err(WorkspaceError::Cancelled);
+            }
+            let read = file
+                .read(&mut buffer)
+                .map_err(|error| WorkspaceError::io("read archive file", None, error))?;
+            if read == 0 {
+                break;
+            }
+            self.bytes = self.bytes.saturating_add(read as u64);
+            if self.bytes > self.limits.max_unpacked_bytes {
+                return Err(WorkspaceError::ArchiveLimit);
+            }
+            hasher.update(&buffer[..read]);
+        }
+        Ok(hasher.finalize().into())
+    }
+
+    fn finish(self, identity: DirectoryIdentity) -> ArchiveTreeInspection {
+        let mut entries = self.entries;
+        entries.sort_by(|left, right| left.path.as_str().cmp(right.path.as_str()));
+        ArchiveTreeInspection { identity, entries }
+    }
+}
+
+fn inspect_archive(
+    workspace: &Workspace,
+    target: &WorkspacePath,
+    limits: ArchiveLimits,
+    executable_entries: &HashSet<String>,
+    cancel: &CancellationToken,
+) -> Result<ArchiveTreeInspection, WorkspaceError> {
+    let root = workspace.resolve_directory(target)?;
+    if !directory_is_owner_only(&root)? {
+        return Err(WorkspaceError::UnsupportedEntry);
+    }
+    let identity = crate::platform::directory_identity(&root);
+    let mut inspection = TreeInspection::new(limits, executable_entries);
+    let mut pending = vec![(root, WorkspacePath::root())];
+    while let Some((directory, parent)) = pending.pop() {
+        inspection.walk(&directory, &parent, &mut pending, cancel)?;
+    }
+    match workspace.resolve_directory(target) {
+        Ok(current) if crate::platform::directory_identity(&current) == identity => {}
+        Ok(_) | Err(WorkspaceError::NotFound) => return Err(WorkspaceError::Conflict),
+        Err(error) => return Err(error),
+    }
+    Ok(inspection.finish(identity))
 }
 
 fn stage_archive(
@@ -269,6 +505,7 @@ fn stage_archive(
     target: &WorkspacePath,
     limits: ArchiveLimits,
     cancel: &CancellationToken,
+    executable: Option<&ExecutableEntrySet>,
 ) -> Result<StagedProject, WorkspaceError> {
     if archive.len() as u64 > limits.max_archive_bytes {
         return Err(WorkspaceError::ArchiveLimit);
@@ -288,12 +525,22 @@ fn stage_archive(
         return Err(WorkspaceError::AlreadyExists);
     }
     let staging_name = format!(".openflow-{}.stage", uuid::Uuid::new_v4());
-    parent.create_dir(&staging_name)?;
+    if executable.is_some() {
+        parent.create_dir_mode(&staging_name, 0o700)?;
+    } else {
+        parent.create_dir(&staging_name)?;
+    }
     let staging = parent.open_dir(&staging_name)?;
     let staging_identity = staging.identity();
+    if executable.is_some()
+        && let Err(error) = set_directory_mode(&staging, 0o700)
+    {
+        cleanup_staging(&parent, &staging_name, staging_identity);
+        return Err(error);
+    }
     let started = Instant::now();
     let entry_count = zip.len();
-    let extracted = extract_archive(&mut zip, &staging, limits, cancel);
+    let extracted = extract_archive(&mut zip, &staging, limits, cancel, executable);
     if let Err(error) = extracted {
         cleanup_staging(&parent, &staging_name, staging_identity);
         return Err(error);
@@ -348,11 +595,14 @@ fn extract_archive(
     staging: &DirectoryHandle,
     limits: ArchiveLimits,
     cancel: &CancellationToken,
+    executable: Option<&ExecutableEntrySet>,
 ) -> Result<(), WorkspaceError> {
     let mut files = HashSet::new();
     let mut explicit_dirs = HashSet::new();
     let mut implicit_dirs = HashSet::new();
+    let mut folded_names = HashSet::new();
     let mut unpacked = 0_u64;
+    let directory_mode = executable.map(|_| 0o700_u16);
     for index in 0..zip.len() {
         if cancel.is_cancelled() {
             return Err(WorkspaceError::Cancelled);
@@ -360,13 +610,21 @@ fn extract_archive(
         let mut entry = zip
             .by_index(index)
             .map_err(|_| WorkspaceError::InvalidArchive)?;
-        if entry.encrypted() || entry.is_symlink() {
+        if entry.encrypted() {
             return Err(WorkspaceError::InvalidArchive);
         }
         let name = entry
             .name()
             .map_err(|_| WorkspaceError::InvalidArchive)?
             .into_owned();
+        if entry.is_symlink() {
+            if let Ok(path) = WorkspacePath::parse(name.strip_suffix('/').unwrap_or(&name))
+                && executable.is_some_and(|entries| entries.contains(&path))
+            {
+                return Err(WorkspaceError::UnsupportedEntry);
+            }
+            return Err(WorkspaceError::InvalidArchive);
+        }
         if entry.is_dir() {
             if entry.size() != 0 {
                 return Err(WorkspaceError::InvalidArchive);
@@ -379,11 +637,14 @@ fn extract_archive(
             {
                 return Err(WorkspaceError::InvalidArchive);
             }
+            if executable.is_some() && !folded_names.insert(path.as_str().to_lowercase()) {
+                return Err(WorkspaceError::InvalidArchive);
+            }
             register_parents(&path, &files, &mut implicit_dirs)?;
-            let directory = ensure_directory(staging, &path)?;
+            let directory = ensure_directory(staging, &path, directory_mode)?;
             if let Some(leaf) = path.leaf() {
                 let parent_path = path.parent().ok_or(WorkspaceError::InvalidArchive)?;
-                let parent = ensure_directory(staging, &parent_path)?;
+                let parent = ensure_directory(staging, &parent_path, directory_mode)?;
                 let actual = parent
                     .actual_name_for_identity(leaf, directory.identity())
                     .map_err(|_| WorkspaceError::InvalidArchive)?;
@@ -411,19 +672,29 @@ fn extract_archive(
         {
             return Err(WorkspaceError::InvalidArchive);
         }
+        if executable.is_some() && !folded_names.insert(path.as_str().to_lowercase()) {
+            return Err(WorkspaceError::InvalidArchive);
+        }
         register_parents(&path, &files, &mut implicit_dirs)?;
         let leaf = path.leaf().ok_or(WorkspaceError::InvalidArchive)?;
         let parent_path = path.parent().ok_or(WorkspaceError::InvalidArchive)?;
-        let directory = ensure_directory(staging, &parent_path)?;
+        let directory = ensure_directory(staging, &parent_path, directory_mode)?;
         let declared = entry.size();
         if unpacked.saturating_add(declared) > limits.max_unpacked_bytes {
             return Err(WorkspaceError::ArchiveLimit);
         }
-        let mut target = match directory.create_temp_file(leaf, 0o600) {
+        let mode: u16 = match executable {
+            Some(entries) if entries.contains(&path) => 0o700,
+            Some(_) | None => 0o600,
+        };
+        let mut target = match directory.create_temp_file(leaf, u32::from(mode)) {
             Ok(file) => file,
             Err(WorkspaceError::AlreadyExists) => return Err(WorkspaceError::InvalidArchive),
             Err(error) => return Err(error),
         };
+        if executable.is_some() {
+            set_file_mode(&target, mode)?;
+        }
         let mut buffer = [0_u8; ARCHIVE_CHUNK];
         let mut actual = 0_u64;
         loop {
@@ -453,6 +724,17 @@ fn extract_archive(
             .map_err(|error| WorkspaceError::io("sync staged archive", None, error))?;
         drop(target);
         files.insert(path.as_str().to_owned());
+    }
+    if let Some(entries) = executable {
+        for entry in &entries.exact {
+            if files.contains(entry) {
+                continue;
+            }
+            if explicit_dirs.contains(entry) || implicit_dirs.contains(entry) {
+                return Err(WorkspaceError::UnsupportedEntry);
+            }
+            return Err(WorkspaceError::InvalidPath);
+        }
     }
     Ok(())
 }
@@ -485,25 +767,32 @@ fn register_parents(
 fn ensure_directory(
     base: &DirectoryHandle,
     path: &WorkspacePath,
+    mode: Option<u16>,
 ) -> Result<DirectoryHandle, WorkspaceError> {
     let mut handle = base.try_clone()?;
     for segment in path.segments() {
-        match handle.inspect(segment)? {
-            Some(info) if info.kind == EntryKind::Directory => {
-                handle = handle.open_dir(segment)?;
-            }
+        let child = match handle.inspect(segment)? {
+            Some(info) if info.kind == EntryKind::Directory => handle.open_dir(segment)?,
             Some(_) => return Err(WorkspaceError::InvalidArchive),
             None => {
-                match handle.create_dir(segment) {
+                let created = match mode {
+                    Some(mode) => handle.create_dir_mode(segment, mode),
+                    None => handle.create_dir(segment),
+                };
+                match created {
                     Ok(()) => {}
                     Err(WorkspaceError::AlreadyExists) => {
                         return Err(WorkspaceError::InvalidArchive);
                     }
                     Err(error) => return Err(error),
                 }
-                handle = handle.open_dir(segment)?;
+                handle.open_dir(segment)?
             }
+        };
+        if let Some(mode) = mode {
+            set_directory_mode(&child, mode)?;
         }
+        handle = child;
     }
     Ok(handle)
 }

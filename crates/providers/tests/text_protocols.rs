@@ -1,6 +1,9 @@
+use std::time::Duration;
+
 use futures::StreamExt;
 use logging::Secret;
 use providers::*;
+use serde_json::json;
 use url::Url;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -420,5 +423,380 @@ async fn responses_tool_calls_finish_with_tool_calls_reason() {
         TextEvent::Finished {
             reason: FinishReason::ToolCalls
         }
+    ));
+}
+
+#[tokio::test]
+async fn request_images_budget_reports_first_over_limit_index() {
+    let server = MockServer::start().await;
+    let config = ProviderConfig::new(
+        "test",
+        Url::parse(&format!("{}/v1", server.uri())).unwrap(),
+        Protocol::OpenAiCompletions,
+    )
+    .with_models(vec![ModelConfig::new("fixture", "Fixture")])
+    .with_request_limits(None, Some(10));
+    let client = TextClient::new(config, Secret::new("key".to_owned())).unwrap();
+    let error = client
+        .stream(
+            TextRequest::new(
+                "fixture",
+                vec![Message::new(
+                    MessageRole::User,
+                    vec![
+                        MessageBlock::image(MediaInput::bytes("image/png", vec![1, 2, 3, 4])),
+                        MessageBlock::image(MediaInput::bytes("image/png", vec![5, 6, 7, 8])),
+                    ],
+                )],
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .err()
+        .unwrap();
+    assert!(matches!(
+        error,
+        ProviderError::RequestTooLarge {
+            budget: RequestBudget::Images,
+            limit: 10,
+            size: Some(16),
+            image_index: Some(1),
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
+async fn upstream_413_maps_to_the_upstream_request_budget() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(413).set_body_json(json!({
+            "error": { "message": "request entity too large" }
+        })))
+        .mount(&server)
+        .await;
+    let client = client(&server, Protocol::OpenAiCompletions, "fixture").await;
+    let error = client
+        .stream(
+            TextRequest::new(
+                "fixture",
+                vec![Message::new(
+                    MessageRole::User,
+                    vec![MessageBlock::text("Hi")],
+                )],
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .err()
+        .unwrap();
+    assert!(matches!(
+        error,
+        ProviderError::RequestTooLarge {
+            budget: RequestBudget::Upstream,
+            limit: 33_554_432,
+            size: None,
+            image_index: None,
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
+async fn tool_parameters_strip_any_json_definitions() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(ResponseTemplate::new(200).insert_header("content-type", "text/event-stream"))
+        .mount(&server)
+        .await;
+    let client = client(&server, Protocol::OpenAiCompletions, "fixture").await;
+    let parameters = json!({
+        "type": "object",
+        "properties": {
+            "value": { "$ref": "#/$defs/JsonValue" },
+            "wrapped": { "allOf": [{ "$ref": "#/$defs/JsonValue" }] },
+            "kept": { "$ref": "#/$defs/Other" }
+        },
+        "$defs": {
+            "JsonValue": {
+                "anyOf": [
+                    { "type": "string" },
+                    { "type": "number" },
+                    { "type": "boolean" },
+                    { "type": "null" },
+                    { "type": "array", "items": {} },
+                    {
+                        "type": "object",
+                        "propertyNames": { "type": "string" },
+                        "additionalProperties": {}
+                    }
+                ]
+            },
+            "Other": { "type": "string" }
+        }
+    });
+    let stream = client
+        .stream(
+            TextRequest::new(
+                "fixture",
+                vec![Message::new(
+                    MessageRole::User,
+                    vec![MessageBlock::text("Hi")],
+                )],
+            )
+            .with_tools(vec![ToolDefinition::new("tool", "Tool", parameters)]),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    drop(stream);
+    let requests = server.received_requests().await.unwrap();
+    let body: serde_json::Value = serde_json::from_slice(&requests[0].body).unwrap();
+    let parameters = &body["tools"][0]["function"]["parameters"];
+    assert_eq!(parameters["properties"]["value"], json!({}));
+    assert_eq!(parameters["properties"]["wrapped"], json!({}));
+    assert_eq!(parameters["properties"]["kept"]["$ref"], "#/$defs/Other");
+    assert!(parameters["$defs"].get("JsonValue").is_none());
+    assert_eq!(parameters["$defs"]["Other"], json!({ "type": "string" }));
+}
+
+#[tokio::test]
+async fn list_models_succeeds_after_one_transient_failure() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{ "id": "one" }]
+        })))
+        .mount(&server)
+        .await;
+    let client = client(&server, Protocol::OpenAiCompletions, "fixture").await;
+    let models = client.list_models(CancellationToken::new()).await.unwrap();
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0].id, "one");
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn list_models_succeeds_after_two_transient_failures() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(2)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "data": [{ "id": "one" }]
+        })))
+        .mount(&server)
+        .await;
+    let client = client(&server, Protocol::OpenAiCompletions, "fixture").await;
+    let models = client.list_models(CancellationToken::new()).await.unwrap();
+    assert_eq!(models.len(), 1);
+    assert_eq!(server.received_requests().await.unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn list_models_returns_the_last_error_after_two_retries() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&server)
+        .await;
+    let client = client(&server, Protocol::OpenAiCompletions, "fixture").await;
+    let error = client
+        .list_models(CancellationToken::new())
+        .await
+        .err()
+        .unwrap();
+    assert!(matches!(error, ProviderError::Server { status: 503 }));
+    assert_eq!(server.received_requests().await.unwrap().len(), 3);
+}
+
+#[tokio::test(start_paused = true)]
+async fn list_models_stops_at_the_read_only_deadline() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/v1/models"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({ "data": [] }))
+                .set_delay(Duration::from_secs(31)),
+        )
+        .mount(&server)
+        .await;
+    let client = client(&server, Protocol::OpenAiCompletions, "fixture").await;
+    let error = client
+        .list_models(CancellationToken::new())
+        .await
+        .err()
+        .unwrap();
+    assert!(matches!(error, ProviderError::Network { .. }));
+}
+
+#[tokio::test]
+async fn anthropic_rejects_video_blocks() {
+    let server = MockServer::start().await;
+    let client = client(&server, Protocol::AnthropicMessages, "fixture").await;
+    let error = client
+        .stream(
+            TextRequest::new(
+                "fixture",
+                vec![Message::new(
+                    MessageRole::User,
+                    vec![MessageBlock::video(MediaInput::bytes(
+                        "video/mp4",
+                        vec![1, 2, 3],
+                    ))],
+                )],
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .err()
+        .unwrap();
+    assert!(matches!(error, ProviderError::Unsupported { .. }));
+}
+
+#[tokio::test]
+async fn chat_completions_rejects_document_blocks() {
+    let server = MockServer::start().await;
+    let client = client(&server, Protocol::OpenAiCompletions, "fixture").await;
+    let error = client
+        .stream(
+            TextRequest::new(
+                "fixture",
+                vec![Message::new(
+                    MessageRole::User,
+                    vec![MessageBlock::document(MediaInput::bytes(
+                        "application/pdf",
+                        vec![1, 2, 3],
+                    ))],
+                )],
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .err()
+        .unwrap();
+    assert!(matches!(error, ProviderError::Unsupported { .. }));
+}
+
+#[test]
+fn validate_limits_enforces_each_node_generation_cap() {
+    let mut limits = TextRequestLimits::node_generation();
+    limits.messages = 1;
+    let request = TextRequest::new(
+        "fixture",
+        vec![
+            Message::new(MessageRole::User, vec![MessageBlock::text("one")]),
+            Message::new(MessageRole::User, vec![MessageBlock::text("two")]),
+        ],
+    );
+    assert!(matches!(
+        request.validate_limits(&limits),
+        Err(ProviderError::RequestTooLarge {
+            budget: RequestBudget::Request,
+            limit: 1,
+            size: Some(2),
+            ..
+        })
+    ));
+
+    let mut limits = TextRequestLimits::node_generation();
+    limits.blocks_per_message = 1;
+    let request = TextRequest::new(
+        "fixture",
+        vec![Message::new(
+            MessageRole::User,
+            vec![MessageBlock::text("one"), MessageBlock::text("two")],
+        )],
+    );
+    assert!(matches!(
+        request.validate_limits(&limits),
+        Err(ProviderError::RequestTooLarge {
+            budget: RequestBudget::Request,
+            limit: 1,
+            size: Some(2),
+            ..
+        })
+    ));
+
+    let mut limits = TextRequestLimits::node_generation();
+    limits.tools = 0;
+    let request = TextRequest::new("fixture", Vec::new()).with_tools(vec![ToolDefinition::new(
+        "tool",
+        "Tool",
+        json!({ "type": "object" }),
+    )]);
+    assert!(matches!(
+        request.validate_limits(&limits),
+        Err(ProviderError::RequestTooLarge {
+            budget: RequestBudget::Request,
+            limit: 0,
+            size: Some(1),
+            ..
+        })
+    ));
+
+    let mut limits = TextRequestLimits::node_generation();
+    limits.tool_parameters_bytes = 2;
+    let request = TextRequest::new("fixture", Vec::new()).with_tools(vec![ToolDefinition::new(
+        "tool",
+        "Tool",
+        json!({ "type": "object" }),
+    )]);
+    assert!(matches!(
+        request.validate_limits(&limits),
+        Err(ProviderError::RequestTooLarge {
+            budget: RequestBudget::Request,
+            limit: 2,
+            size: Some(17),
+            ..
+        })
+    ));
+
+    let mut limits = TextRequestLimits::node_generation();
+    limits.system_characters = 2;
+    let request = TextRequest::new("fixture", Vec::new()).with_system("三个字");
+    assert!(matches!(
+        request.validate_limits(&limits),
+        Err(ProviderError::RequestTooLarge {
+            budget: RequestBudget::Request,
+            limit: 2,
+            size: Some(3),
+            ..
+        })
+    ));
+
+    let mut limits = TextRequestLimits::node_generation();
+    limits.total_bytes = 2;
+    let request = TextRequest::new(
+        "fixture",
+        vec![Message::new(
+            MessageRole::User,
+            vec![MessageBlock::text("three")],
+        )],
+    );
+    assert!(matches!(
+        request.validate_limits(&limits),
+        Err(ProviderError::RequestTooLarge {
+            budget: RequestBudget::Request,
+            limit: 2,
+            size: Some(5),
+            ..
+        })
     ));
 }

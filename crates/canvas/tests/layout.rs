@@ -2,6 +2,7 @@ use canvas::{
     ArrangeScope, CanvasCommand, CanvasDocument, CanvasError, CanvasSession, NodeId, Point, Size,
 };
 use serde_json::{Value, json};
+use std::collections::HashMap;
 
 fn parse_document(value: Value) -> CanvasDocument {
     CanvasDocument::parse(&serde_json::to_vec(&value).unwrap()).unwrap()
@@ -442,4 +443,307 @@ fn stale_layout_cannot_be_applied() {
         .position()
         .unwrap();
     assert_eq!(before, after);
+}
+
+struct MultirowLayout {
+    session: CanvasSession,
+    sizes: HashMap<String, Size>,
+    components: Vec<Vec<String>>,
+}
+
+#[derive(Clone, Copy)]
+struct Rectangle {
+    left: f64,
+    top: f64,
+    width: f64,
+    height: f64,
+}
+
+impl Rectangle {
+    fn right(self) -> f64 {
+        self.left + self.width
+    }
+
+    fn bottom(self) -> f64 {
+        self.top + self.height
+    }
+
+    fn overlaps(self, other: Rectangle) -> bool {
+        self.left < other.right()
+            && other.left < self.right()
+            && self.top < other.bottom()
+            && other.top < self.bottom()
+    }
+}
+
+impl MultirowLayout {
+    fn rectangle(&self, name: &str) -> Rectangle {
+        let position = self
+            .session
+            .document()
+            .node(&id(name))
+            .unwrap()
+            .position()
+            .unwrap();
+        let size = self.sizes[name];
+        Rectangle {
+            left: position.x(),
+            top: position.y(),
+            width: size.width(),
+            height: size.height(),
+        }
+    }
+
+    fn ranks(&self, component: &[String]) -> Vec<Vec<String>> {
+        let mut ranks: Vec<(f64, Vec<String>)> = Vec::new();
+        for name in component {
+            let left = self.rectangle(name).left;
+            match ranks.iter_mut().find(|(rank_left, _)| *rank_left == left) {
+                Some((_, names)) => names.push(name.clone()),
+                None => ranks.push((left, vec![name.clone()])),
+            }
+        }
+        ranks.sort_by(|left, right| left.0.total_cmp(&right.0));
+        for (_, names) in &mut ranks {
+            names.sort_by(|left, right| {
+                self.rectangle(left)
+                    .top
+                    .total_cmp(&self.rectangle(right).top)
+            });
+        }
+        ranks.into_iter().map(|(_, names)| names).collect()
+    }
+
+    fn bounds(&self, names: &[String]) -> Rectangle {
+        let rectangles = names
+            .iter()
+            .map(|name| self.rectangle(name))
+            .collect::<Vec<_>>();
+        let left = rectangles
+            .iter()
+            .map(|rectangle| rectangle.left)
+            .fold(f64::INFINITY, f64::min);
+        let top = rectangles
+            .iter()
+            .map(|rectangle| rectangle.top)
+            .fold(f64::INFINITY, f64::min);
+        let right = rectangles
+            .iter()
+            .map(|rectangle| rectangle.right())
+            .fold(f64::NEG_INFINITY, f64::max);
+        let bottom = rectangles
+            .iter()
+            .map(|rectangle| rectangle.bottom())
+            .fold(f64::NEG_INFINITY, f64::max);
+        Rectangle {
+            left,
+            top,
+            width: right - left,
+            height: bottom - top,
+        }
+    }
+
+    fn root_names(&self) -> Vec<&String> {
+        self.components.iter().flatten().collect()
+    }
+}
+
+const DAGRE_RANKS: &[&[&[&str]]] = &[
+    &[
+        &["a0", "a1"],
+        &["b0", "b1", "b2"],
+        &["c0", "c1"],
+        &["d0", "d1"],
+    ],
+    &[&["g"], &["e0"], &["e1"]],
+    &[&["h0"], &["h1"], &["h2"]],
+];
+
+fn multirow_layout() -> MultirowLayout {
+    let fixture: Value =
+        serde_json::from_slice(include_bytes!("fixtures/layout-multirow.json")).unwrap();
+    let document =
+        CanvasDocument::parse(&serde_json::to_vec(&fixture["document"]).unwrap()).unwrap();
+    let measured = fixture["measured"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| {
+            (
+                id(item["id"].as_str().unwrap()),
+                size(
+                    item["width"].as_f64().unwrap(),
+                    item["height"].as_f64().unwrap(),
+                ),
+            )
+        })
+        .collect::<Vec<_>>();
+    let available = size(
+        fixture["available"]["width"].as_f64().unwrap(),
+        fixture["available"]["height"].as_f64().unwrap(),
+    );
+    let components = fixture["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|component| {
+            component
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|name| name.as_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    let arrangement = document
+        .arrangement_input(ArrangeScope::All, &measured, Some(available))
+        .unwrap()
+        .compute()
+        .unwrap();
+    let mut session = CanvasSession::open(document);
+    session
+        .apply(CanvasCommand::Arrange {
+            arrangement,
+            expected_revision: 0,
+        })
+        .unwrap();
+    MultirowLayout {
+        session,
+        sizes: measured
+            .into_iter()
+            .map(|(node_id, node_size)| (node_id.as_str().to_owned(), node_size))
+            .collect(),
+        components,
+    }
+}
+
+fn median(values: &mut [f64]) -> f64 {
+    values.sort_by(f64::total_cmp);
+    values[values.len() / 2]
+}
+
+fn gap_floors(layout: &MultirowLayout) -> (f64, f64) {
+    let mut widths = layout
+        .root_names()
+        .into_iter()
+        .map(|name| layout.sizes[name].width())
+        .collect::<Vec<_>>();
+    let mut heights = layout
+        .root_names()
+        .into_iter()
+        .map(|name| layout.sizes[name].height())
+        .collect::<Vec<_>>();
+    let node_gap = (median(&mut heights) / 4.0).clamp(96.0, 160.0);
+    let rank_gap = (median(&mut widths) / 2.0).clamp(160.0, 320.0);
+    (node_gap, rank_gap)
+}
+
+#[test]
+fn multirow_layout_has_no_overlaps() {
+    let layout = multirow_layout();
+    let roots = layout.root_names();
+    for (index, first) in roots.iter().enumerate() {
+        for second in &roots[index + 1..] {
+            assert!(
+                !layout.rectangle(first).overlaps(layout.rectangle(second)),
+                "{first} overlaps {second}"
+            );
+        }
+    }
+    let mut row_tops = layout
+        .components
+        .iter()
+        .map(|component| layout.bounds(component).top)
+        .collect::<Vec<_>>();
+    row_tops.sort_by(f64::total_cmp);
+    row_tops.dedup();
+    assert!(row_tops.len() >= 2);
+}
+
+#[test]
+fn multirow_layout_respects_gap_floors() {
+    let layout = multirow_layout();
+    let (node_gap, rank_gap) = gap_floors(&layout);
+    assert_eq!((node_gap, rank_gap), (96.0, 160.0));
+    for component in &layout.components {
+        let ranks = layout.ranks(component);
+        for rank in &ranks {
+            for pair in rank.windows(2) {
+                let first = layout.rectangle(&pair[0]);
+                let second = layout.rectangle(&pair[1]);
+                assert!(
+                    second.top - first.bottom() >= node_gap,
+                    "{} and {} are closer than the node gap",
+                    pair[0],
+                    pair[1]
+                );
+            }
+        }
+        for pair in ranks.windows(2) {
+            let first = layout.bounds(&pair[0]);
+            let second = layout.bounds(&pair[1]);
+            assert!(
+                second.left - first.right() >= rank_gap,
+                "ranks are closer than the rank gap"
+            );
+        }
+    }
+}
+
+#[test]
+fn components_do_not_cross() {
+    let layout = multirow_layout();
+    assert!(layout.components.len() >= 3);
+    for (index, first) in layout.components.iter().enumerate() {
+        for second in &layout.components[index + 1..] {
+            assert!(
+                !layout.bounds(first).overlaps(layout.bounds(second)),
+                "components overlap"
+            );
+        }
+    }
+}
+
+#[test]
+fn tall_nodes_are_top_aligned_per_rank() {
+    let layout = multirow_layout();
+    assert_eq!(layout.components.len(), DAGRE_RANKS.len());
+    let mut saw_tall_rank = false;
+    for (index, component) in layout.components.iter().enumerate() {
+        assert_eq!(layout.ranks(component).len(), DAGRE_RANKS[index].len());
+        for rank in DAGRE_RANKS[index] {
+            let left = layout.rectangle(rank[0]).left;
+            for name in *rank {
+                assert_eq!(layout.rectangle(name).left, left);
+            }
+            let mut heights = rank
+                .iter()
+                .map(|name| layout.sizes[*name].height())
+                .collect::<Vec<_>>();
+            heights.sort_by(f64::total_cmp);
+            if heights[heights.len() - 1] - heights[0] >= 500.0 {
+                saw_tall_rank = true;
+            }
+        }
+    }
+    assert!(saw_tall_rank);
+}
+
+#[test]
+fn rank_assignment_matches_dagre_reference() {
+    let layout = multirow_layout();
+    assert_eq!(layout.components.len(), DAGRE_RANKS.len());
+    for (index, component) in layout.components.iter().enumerate() {
+        let ranks = layout.ranks(component);
+        let actual = ranks;
+        let expected = DAGRE_RANKS[index]
+            .iter()
+            .map(|rank| {
+                rank.iter()
+                    .map(|name| (*name).to_owned())
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected);
+    }
 }

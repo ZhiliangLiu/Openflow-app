@@ -17,9 +17,10 @@ pub use runtime::AppHandle;
 pub use startup::App;
 
 pub(crate) use canvas::CanvasSession;
+pub(crate) use canvas_slot::CanvasSlot;
 pub(crate) use contracts::unavailable;
 pub(crate) use logging::LogGuard;
-pub(crate) use runtime::{OpenCanvas, Project, Shared, State, app_error, join_error};
+pub(crate) use runtime::{Project, Shared, State, app_error, join_error};
 pub(crate) use std::collections::HashMap;
 pub(crate) use std::sync::{Arc, Mutex as StateMutex, Weak};
 pub(crate) use std::time::Duration;

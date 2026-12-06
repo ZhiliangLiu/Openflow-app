@@ -22,6 +22,28 @@ fn node(id: &str, x: f64, y: f64) -> Value {
     })
 }
 
+fn group(id_text: &str, x: f64, y: f64, width: f64, height: f64) -> Value {
+    json!({
+        "id": id_text,
+        "type": "canvasGroup",
+        "position": {"x": x, "y": y},
+        "style": {"width": format!("{width}px"), "height": format!("{height}px")},
+        "connectable": false,
+        "expandParent": false,
+        "data": {"label": id_text}
+    })
+}
+
+fn child(id_text: &str, parent: &str, x: f64, y: f64) -> Value {
+    json!({
+        "id": id_text,
+        "type": "testNode",
+        "parentNode": parent,
+        "position": {"x": x, "y": y},
+        "data": {"label": id_text}
+    })
+}
+
 fn id(text: &str) -> NodeId {
     NodeId::parse(text).unwrap()
 }
@@ -367,4 +389,63 @@ fn group_drop_is_one_edit() {
         Some("group")
     );
     assert_eq!(world(session.document(), &id("a")), (20.0, 30.0));
+}
+
+#[test]
+fn merge_groups_inserts_before_first_child() {
+    let document = document(
+        json!([
+            group("first", 0.0, 0.0, 100.0, 100.0),
+            child("a", "first", 10.0, 10.0),
+            group("second", 200.0, 200.0, 100.0, 100.0),
+            child("b", "second", 10.0, 10.0)
+        ]),
+        json!([]),
+    );
+    let mut session = CanvasSession::open(document);
+    session
+        .apply(CanvasCommand::MergeGroups {
+            ids: vec![id("first"), id("second")],
+            measured: vec![
+                (id("first"), size(100.0, 100.0)),
+                (id("second"), size(100.0, 100.0)),
+            ],
+        })
+        .unwrap();
+    let order = session
+        .document()
+        .nodes()
+        .iter()
+        .map(|node| node.id().as_str().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(order, vec!["first", "a", "b"]);
+}
+
+#[test]
+fn merge_groups_without_children_appends() {
+    let document = document(
+        json!([
+            node("x", 0.0, 0.0),
+            group("first", 100.0, 0.0, 100.0, 100.0),
+            group("second", 300.0, 0.0, 100.0, 100.0)
+        ]),
+        json!([]),
+    );
+    let mut session = CanvasSession::open(document);
+    session
+        .apply(CanvasCommand::MergeGroups {
+            ids: vec![id("first"), id("second")],
+            measured: vec![
+                (id("first"), size(100.0, 100.0)),
+                (id("second"), size(100.0, 100.0)),
+            ],
+        })
+        .unwrap();
+    let order = session
+        .document()
+        .nodes()
+        .iter()
+        .map(|node| node.id().as_str().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(order, vec!["x", "first"]);
 }

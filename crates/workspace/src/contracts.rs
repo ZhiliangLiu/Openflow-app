@@ -64,6 +64,11 @@ mod tests {
     }
 
     #[test]
+    fn directory_page_default_limit_is_twenty() {
+        assert_eq!(DirectoryPageRequest::default().parts().0, 20);
+    }
+
+    #[test]
     fn directory_identity_rejects_malformed_text() {
         for text in [
             "", "1", ":", "1:", ":1", "1:2:3", " 1:2", "1:2 ", "0x1:2", "A:2", "1:B",

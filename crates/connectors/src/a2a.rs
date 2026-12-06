@@ -1,14 +1,18 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+use a2a::A2AError;
 use a2a::AgentCard;
 use a2a::Artifact;
 use a2a::CancelTaskRequest;
 use a2a::GetTaskRequest;
+use a2a::JsonRpcId;
+use a2a::JsonRpcRequest;
+use a2a::JsonRpcResponse;
 use a2a::Message;
 use a2a::Part;
 use a2a::PartContent;
@@ -24,11 +28,16 @@ use a2a::TaskState;
 use a2a::TaskStatus;
 use a2a::TaskStatusUpdateEvent;
 use a2a::TransportProtocol;
+use a2a::TypedDetail;
 use a2a::VERSION;
-use a2a_client::jsonrpc::JsonRpcTransport;
-use a2a_client::rest::RestTransport;
+use a2a::error_code;
+use a2a::methods;
 use a2a_client::{ServiceParams, Transport};
+use async_trait::async_trait;
+use bytes::Bytes;
 use futures::StreamExt;
+use futures::stream;
+use futures::stream::BoxStream;
 use logging::Secret;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -49,6 +58,7 @@ const ID_LIMIT: usize = 512;
 const AGGREGATE_LIMIT: usize = 16000;
 const ARTIFACT_LIMIT: usize = 128;
 const CHANNEL_CAPACITY: usize = 16;
+const RUN_LIMIT_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -521,6 +531,7 @@ impl A2aClient {
             .redirect(reqwest::redirect::Policy::custom(|attempt| {
                 attempt.error("redirects are not allowed")
             }))
+            .retry(reqwest::retry::never())
             .no_proxy()
             .build()
             .map_err(|_| ConnectorError::connection_failed())?;
@@ -618,6 +629,639 @@ impl Binding {
             Self::JsonRpc => "jsonrpc",
             Self::Rest => "rest",
         }
+    }
+}
+
+pub struct BoundedA2aTransport {
+    http: reqwest::Client,
+    endpoint: String,
+    binding: Binding,
+    oversized: Arc<AtomicBool>,
+}
+
+impl BoundedA2aTransport {
+    pub fn json_rpc(http: reqwest::Client, endpoint: impl Into<String>) -> Self {
+        Self {
+            http,
+            endpoint: endpoint.into(),
+            binding: Binding::JsonRpc,
+            oversized: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    pub fn rest(http: reqwest::Client, endpoint: impl Into<String>) -> Self {
+        Self {
+            http,
+            endpoint: endpoint.into().trim_end_matches('/').to_owned(),
+            binding: Binding::Rest,
+            oversized: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    pub fn is_oversized(&self) -> bool {
+        self.oversized.load(Ordering::Relaxed)
+    }
+
+    fn params(
+        &self,
+        mut builder: reqwest::RequestBuilder,
+        params: &ServiceParams,
+    ) -> reqwest::RequestBuilder {
+        for (name, values) in params {
+            for value in values {
+                builder = builder.header(name, value);
+            }
+        }
+        builder
+    }
+
+    fn tenant_path(tenant: Option<&str>, path: &str) -> String {
+        match tenant {
+            Some(tenant) if !tenant.is_empty() => format!("/{}{}", encode_segment(tenant), path),
+            _ => path.to_owned(),
+        }
+    }
+
+    fn rest_url(&self, path: &str) -> String {
+        format!("{}{}", self.endpoint, path)
+    }
+
+    async fn read_response(
+        &self,
+        response: reqwest::Response,
+        event: usize,
+    ) -> Result<Vec<u8>, A2AError> {
+        let mut body = Vec::new();
+        let mut stream = response.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(|_| A2AError::internal("failed to read response body"))?;
+            let total = body.len().saturating_add(chunk.len());
+            if total > RUN_LIMIT_BYTES {
+                self.mark_oversized(event, total);
+                return Err(limit_error());
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(body)
+    }
+
+    fn mark_oversized(&self, event: usize, bytes: usize) {
+        self.oversized.store(true, Ordering::Relaxed);
+        logging::warn!(
+            error.code = %ConnectorErrorCode::TooLarge,
+            event,
+            bytes,
+            "a2a response limit exceeded"
+        );
+    }
+
+    async fn rpc_call(
+        &self,
+        params: &ServiceParams,
+        method: &str,
+        payload: Value,
+    ) -> Result<Value, A2AError> {
+        let id = JsonRpcId::String(uuid::Uuid::new_v4().to_string());
+        let envelope = JsonRpcRequest::new(id.clone(), method, Some(payload));
+        let builder = self
+            .params(self.http.post(&self.endpoint), params)
+            .json(&envelope);
+        let response = builder
+            .send()
+            .await
+            .map_err(|_| A2AError::internal("HTTP request failed"))?;
+        let status = response.status();
+        let body = self.read_response(response, 0).await?;
+        let text =
+            std::str::from_utf8(&body).map_err(|_| A2AError::internal("response was not UTF-8"))?;
+        let parsed = serde_json::from_str::<JsonRpcResponse>(text).map_err(|_| {
+            A2AError::internal(format!(
+                "HTTP {status} response was not a JSON-RPC envelope"
+            ))
+        })?;
+        validate_response_id(&parsed, &id)?;
+        if let Some(error) = parsed.error {
+            return Err(jsonrpc_error(error));
+        }
+        parsed
+            .result
+            .ok_or_else(|| A2AError::internal("JSON-RPC response missing result"))
+    }
+
+    async fn rest_call(&self, builder: reqwest::RequestBuilder) -> Result<Value, A2AError> {
+        let response = builder
+            .send()
+            .await
+            .map_err(|_| A2AError::internal("HTTP request failed"))?;
+        let status = response.status();
+        let body = self.read_response(response, 0).await?;
+        if !status.is_success() {
+            return Err(
+                rest_error(&body).unwrap_or_else(|| A2AError::internal(format!("HTTP {status}")))
+            );
+        }
+        serde_json::from_slice(&body).map_err(|_| A2AError::internal("response was not JSON"))
+    }
+
+    fn stream_events(
+        &self,
+        stream: impl futures::Stream<Item = Result<Bytes, reqwest::Error>> + Send + 'static,
+        expected_id: Option<JsonRpcId>,
+    ) -> BoxStream<'static, Result<StreamResponse, A2AError>> {
+        struct State {
+            source: Option<BoxStream<'static, Result<Bytes, reqwest::Error>>>,
+            buffer: Vec<u8>,
+            search: usize,
+            pending: VecDeque<Result<StreamResponse, A2AError>>,
+            event: usize,
+            binding: Binding,
+            expected_id: Option<JsonRpcId>,
+            oversized: Arc<AtomicBool>,
+            done: bool,
+        }
+        let state = State {
+            source: Some(stream.boxed()),
+            buffer: Vec::new(),
+            search: 0,
+            pending: VecDeque::new(),
+            event: 0,
+            binding: self.binding,
+            expected_id,
+            oversized: self.oversized.clone(),
+            done: false,
+        };
+        Box::pin(stream::unfold(state, |mut state| async move {
+            loop {
+                if let Some(item) = state.pending.pop_front() {
+                    return Some((item, state));
+                }
+                if state.done {
+                    return None;
+                }
+                let source = state.source.as_mut()?;
+                match source.next().await {
+                    Some(Ok(chunk)) => {
+                        state.buffer.extend_from_slice(&chunk);
+                        while let Some((start, end)) =
+                            event_boundary(&state.buffer, &mut state.search)
+                        {
+                            let event: Vec<u8> = state.buffer.drain(..end).collect();
+                            state.search = 0;
+                            let index = state.event;
+                            state.event += 1;
+                            if start > RUN_LIMIT_BYTES {
+                                mark_event_oversized(&state.oversized, index, start);
+                                state.done = true;
+                                state.pending.push_back(Err(limit_error()));
+                                break;
+                            }
+                            if let Some(item) = parse_event(
+                                &event[..start],
+                                state.binding,
+                                state.expected_id.as_ref(),
+                            ) {
+                                state.pending.push_back(item);
+                            }
+                        }
+                        if !state.done && state.buffer.len() > RUN_LIMIT_BYTES {
+                            mark_event_oversized(&state.oversized, state.event, state.buffer.len());
+                            state.done = true;
+                            state.pending.push_back(Err(limit_error()));
+                        }
+                    }
+                    Some(Err(_)) => {
+                        state.done = true;
+                        state
+                            .pending
+                            .push_back(Err(A2AError::internal("SSE stream failed")));
+                    }
+                    None => {
+                        state.source = None;
+                        state.done = true;
+                        let tail = std::mem::take(&mut state.buffer);
+                        if !tail.is_empty()
+                            && let Some(item) =
+                                parse_tail(&tail, state.binding, state.expected_id.as_ref())
+                        {
+                            state.pending.push_back(item);
+                        }
+                    }
+                }
+            }
+        }))
+    }
+}
+
+fn mark_event_oversized(flag: &AtomicBool, event: usize, bytes: usize) {
+    flag.store(true, Ordering::Relaxed);
+    logging::warn!(
+        error.code = %ConnectorErrorCode::TooLarge,
+        event,
+        bytes,
+        "a2a event limit exceeded"
+    );
+}
+
+fn limit_error() -> A2AError {
+    A2AError::internal("response exceeds the 8 MiB limit")
+}
+
+fn encode_segment(value: &str) -> String {
+    let mut encoded = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push('%');
+            encoded.push_str(&format!("{byte:02X}"));
+        }
+    }
+    encoded
+}
+
+fn event_boundary(buffer: &[u8], search: &mut usize) -> Option<(usize, usize)> {
+    let mut index = (*search).min(buffer.len().saturating_sub(1));
+    while index + 1 < buffer.len() {
+        if buffer[index] == b'\n' && buffer[index + 1] == b'\n' {
+            return Some((index, index + 2));
+        }
+        if buffer[index] == b'\r' && buffer[index + 1] == b'\r' {
+            return Some((index, index + 2));
+        }
+        if buffer[index] == b'\r'
+            && buffer.get(index + 1) == Some(&b'\n')
+            && buffer.get(index + 2) == Some(&b'\r')
+            && buffer.get(index + 3) == Some(&b'\n')
+        {
+            return Some((index, index + 4));
+        }
+        index += 1;
+    }
+    *search = buffer.len().saturating_sub(3);
+    None
+}
+
+fn event_data(event: &[u8]) -> Result<Option<String>, A2AError> {
+    let text =
+        std::str::from_utf8(event).map_err(|_| A2AError::internal("SSE event was not UTF-8"))?;
+    let mut data = String::new();
+    for line in text.lines() {
+        if let Some(value) = line.strip_prefix("data: ") {
+            if !data.is_empty() {
+                data.push('\n');
+            }
+            data.push_str(value);
+        } else if let Some(value) = line.strip_prefix("data:") {
+            if !data.is_empty() {
+                data.push('\n');
+            }
+            data.push_str(value);
+        }
+    }
+    if data.is_empty() {
+        Ok(None)
+    } else {
+        Ok(Some(data))
+    }
+}
+
+fn parse_event(
+    event: &[u8],
+    binding: Binding,
+    expected_id: Option<&JsonRpcId>,
+) -> Option<Result<StreamResponse, A2AError>> {
+    let data = match event_data(event) {
+        Ok(Some(data)) => data,
+        Ok(None) => return None,
+        Err(error) => return Some(Err(error)),
+    };
+    Some(match binding {
+        Binding::JsonRpc => jsonrpc_event(&data, expected_id),
+        Binding::Rest => rest_event(&data),
+    })
+}
+
+fn parse_tail(
+    tail: &[u8],
+    binding: Binding,
+    expected_id: Option<&JsonRpcId>,
+) -> Option<Result<StreamResponse, A2AError>> {
+    let text = match std::str::from_utf8(tail) {
+        Ok(text) => text,
+        Err(_) => return Some(Err(A2AError::internal("SSE tail was not UTF-8"))),
+    };
+    if text.trim().is_empty() {
+        return None;
+    }
+    if text.lines().any(|line| line.starts_with("data:")) {
+        return parse_event(tail, binding, expected_id);
+    }
+    match binding {
+        Binding::JsonRpc => Some(jsonrpc_event(text, expected_id)),
+        Binding::Rest => Some(rest_event(text)),
+    }
+}
+
+fn jsonrpc_event(data: &str, expected_id: Option<&JsonRpcId>) -> Result<StreamResponse, A2AError> {
+    let Ok(response) = serde_json::from_str::<JsonRpcResponse>(data) else {
+        return serde_json::from_str::<StreamResponse>(data)
+            .map_err(|_| A2AError::internal("SSE event was not an A2A response"));
+    };
+    if let Some(expected) = expected_id {
+        validate_response_id(&response, expected)?;
+    }
+    if let Some(error) = response.error {
+        return Err(jsonrpc_error(error));
+    }
+    let result = response
+        .result
+        .ok_or_else(|| A2AError::internal("JSON-RPC response missing result"))?;
+    serde_json::from_value::<StreamResponse>(result)
+        .map_err(|_| A2AError::internal("SSE event was not an A2A response"))
+}
+
+fn rest_event(data: &str) -> Result<StreamResponse, A2AError> {
+    if let Some(error) = rest_error(data.as_bytes()) {
+        return Err(error);
+    }
+    serde_json::from_str::<StreamResponse>(data)
+        .map_err(|_| A2AError::internal("SSE event was not an A2A response"))
+}
+
+#[derive(Deserialize)]
+struct RestErrorEnvelope {
+    error: RestErrorBody,
+}
+
+#[derive(Deserialize)]
+struct RestErrorBody {
+    #[serde(default)]
+    message: String,
+    #[serde(default)]
+    details: Vec<TypedDetail>,
+}
+
+fn rest_error(body: &[u8]) -> Option<A2AError> {
+    let envelope = serde_json::from_slice::<RestErrorEnvelope>(body).ok()?;
+    Some(a2a::a2a_error_from_details(
+        error_code::INTERNAL_ERROR,
+        envelope.error.message,
+        envelope.error.details,
+    ))
+}
+
+fn validate_response_id(response: &JsonRpcResponse, expected: &JsonRpcId) -> Result<(), A2AError> {
+    if response.id == *expected || (response.id == JsonRpcId::Null && response.error.is_some()) {
+        return Ok(());
+    }
+    Err(A2AError::new(
+        error_code::INVALID_AGENT_RESPONSE,
+        "JSON-RPC response ID mismatch",
+    ))
+}
+
+fn jsonrpc_error(error: a2a::JsonRpcError) -> A2AError {
+    let details = error
+        .data
+        .and_then(|data| match data {
+            Value::Array(values) => Some(values),
+            _ => None,
+        })
+        .map(|values| {
+            values
+                .into_iter()
+                .filter_map(|value| serde_json::from_value::<TypedDetail>(value).ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    a2a::a2a_error_from_details(error.code, error.message, details)
+}
+
+#[async_trait]
+impl Transport for BoundedA2aTransport {
+    async fn send_message(
+        &self,
+        params: &ServiceParams,
+        request: &SendMessageRequest,
+    ) -> Result<SendMessageResponse, A2AError> {
+        match self.binding {
+            Binding::JsonRpc => {
+                let payload = serde_json::to_value(request)
+                    .map_err(|_| A2AError::internal("failed to serialize request"))?;
+                let value = self
+                    .rpc_call(params, methods::SEND_MESSAGE, payload)
+                    .await?;
+                serde_json::from_value(value)
+                    .map_err(|_| A2AError::internal("response was not a send message result"))
+            }
+            Binding::Rest => {
+                let path = Self::tenant_path(request.tenant.as_deref(), "/message:send");
+                let builder = self
+                    .params(self.http.post(self.rest_url(&path)), params)
+                    .json(request);
+                let value = self.rest_call(builder).await?;
+                serde_json::from_value(value)
+                    .map_err(|_| A2AError::internal("response was not a send message result"))
+            }
+        }
+    }
+
+    async fn send_streaming_message(
+        &self,
+        params: &ServiceParams,
+        request: &SendMessageRequest,
+    ) -> Result<BoxStream<'static, Result<StreamResponse, A2AError>>, A2AError> {
+        match self.binding {
+            Binding::JsonRpc => {
+                let id = JsonRpcId::String(uuid::Uuid::new_v4().to_string());
+                let payload = serde_json::to_value(request)
+                    .map_err(|_| A2AError::internal("failed to serialize request"))?;
+                let envelope =
+                    JsonRpcRequest::new(id.clone(), methods::SEND_STREAMING_MESSAGE, Some(payload));
+                let builder = self
+                    .params(self.http.post(&self.endpoint), params)
+                    .header(reqwest::header::ACCEPT, "text/event-stream")
+                    .json(&envelope);
+                let response = builder
+                    .send()
+                    .await
+                    .map_err(|_| A2AError::internal("HTTP request failed"))?;
+                let status = response.status();
+                let is_event_stream = status.is_success()
+                    && response
+                        .headers()
+                        .get(reqwest::header::CONTENT_TYPE)
+                        .map(|value| value.as_bytes().starts_with(b"text/event-stream"))
+                        .unwrap_or(true);
+                if is_event_stream {
+                    return Ok(self.stream_events(response.bytes_stream(), Some(id)));
+                }
+                let body = self.read_response(response, 0).await?;
+                let text = std::str::from_utf8(&body)
+                    .map_err(|_| A2AError::internal("response was not UTF-8"))?;
+                let parsed = serde_json::from_str::<JsonRpcResponse>(text).map_err(|_| {
+                    A2AError::internal(format!(
+                        "HTTP {status} response was not a JSON-RPC envelope"
+                    ))
+                })?;
+                validate_response_id(&parsed, &id)?;
+                match parsed.error {
+                    Some(error) => Err(jsonrpc_error(error)),
+                    None => Err(A2AError::internal(
+                        "expected a streaming response but received a single result",
+                    )),
+                }
+            }
+            Binding::Rest => {
+                let path = Self::tenant_path(request.tenant.as_deref(), "/message:stream");
+                let builder = self
+                    .params(self.http.post(self.rest_url(&path)), params)
+                    .header(reqwest::header::ACCEPT, "text/event-stream")
+                    .json(request);
+                let response = builder
+                    .send()
+                    .await
+                    .map_err(|_| A2AError::internal("HTTP request failed"))?;
+                if !response.status().is_success() {
+                    let status = response.status();
+                    let body = self.read_response(response, 0).await?;
+                    return Err(rest_error(&body)
+                        .unwrap_or_else(|| A2AError::internal(format!("HTTP {status}"))));
+                }
+                Ok(self.stream_events(response.bytes_stream(), None))
+            }
+        }
+    }
+
+    async fn get_task(
+        &self,
+        params: &ServiceParams,
+        request: &GetTaskRequest,
+    ) -> Result<Task, A2AError> {
+        match self.binding {
+            Binding::JsonRpc => {
+                let payload = serde_json::to_value(request)
+                    .map_err(|_| A2AError::internal("failed to serialize request"))?;
+                let value = self.rpc_call(params, methods::GET_TASK, payload).await?;
+                serde_json::from_value(value)
+                    .map_err(|_| A2AError::internal("response was not a task"))
+            }
+            Binding::Rest => {
+                let path = Self::tenant_path(
+                    request.tenant.as_deref(),
+                    &format!("/tasks/{}", encode_segment(&request.id)),
+                );
+                let mut builder = self.params(self.http.get(self.rest_url(&path)), params);
+                if let Some(history_length) = request.history_length {
+                    builder = builder.query(&[("historyLength", history_length)]);
+                }
+                let value = self.rest_call(builder).await?;
+                serde_json::from_value(value)
+                    .map_err(|_| A2AError::internal("response was not a task"))
+            }
+        }
+    }
+
+    async fn cancel_task(
+        &self,
+        params: &ServiceParams,
+        request: &CancelTaskRequest,
+    ) -> Result<Task, A2AError> {
+        match self.binding {
+            Binding::JsonRpc => {
+                let payload = serde_json::to_value(request)
+                    .map_err(|_| A2AError::internal("failed to serialize request"))?;
+                let value = self.rpc_call(params, methods::CANCEL_TASK, payload).await?;
+                serde_json::from_value(value)
+                    .map_err(|_| A2AError::internal("response was not a task"))
+            }
+            Binding::Rest => {
+                let path = Self::tenant_path(
+                    request.tenant.as_deref(),
+                    &format!("/tasks/{}:cancel", encode_segment(&request.id)),
+                );
+                let builder = self
+                    .params(self.http.post(self.rest_url(&path)), params)
+                    .json(request);
+                let value = self.rest_call(builder).await?;
+                serde_json::from_value(value)
+                    .map_err(|_| A2AError::internal("response was not a task"))
+            }
+        }
+    }
+
+    async fn list_tasks(
+        &self,
+        _params: &ServiceParams,
+        _request: &a2a::ListTasksRequest,
+    ) -> Result<a2a::ListTasksResponse, A2AError> {
+        Err(A2AError::unsupported_operation(
+            "list_tasks is not supported",
+        ))
+    }
+
+    async fn subscribe_to_task(
+        &self,
+        _params: &ServiceParams,
+        _request: &a2a::SubscribeToTaskRequest,
+    ) -> Result<BoxStream<'static, Result<StreamResponse, A2AError>>, A2AError> {
+        Err(A2AError::unsupported_operation(
+            "subscribe_to_task is not supported",
+        ))
+    }
+
+    async fn create_push_config(
+        &self,
+        _params: &ServiceParams,
+        _request: &a2a::TaskPushNotificationConfig,
+    ) -> Result<a2a::TaskPushNotificationConfig, A2AError> {
+        Err(A2AError::unsupported_operation(
+            "create_push_config is not supported",
+        ))
+    }
+
+    async fn get_push_config(
+        &self,
+        _params: &ServiceParams,
+        _request: &a2a::GetTaskPushNotificationConfigRequest,
+    ) -> Result<a2a::TaskPushNotificationConfig, A2AError> {
+        Err(A2AError::unsupported_operation(
+            "get_push_config is not supported",
+        ))
+    }
+
+    async fn list_push_configs(
+        &self,
+        _params: &ServiceParams,
+        _request: &a2a::ListTaskPushNotificationConfigsRequest,
+    ) -> Result<a2a::ListTaskPushNotificationConfigsResponse, A2AError> {
+        Err(A2AError::unsupported_operation(
+            "list_push_configs is not supported",
+        ))
+    }
+
+    async fn delete_push_config(
+        &self,
+        _params: &ServiceParams,
+        _request: &a2a::DeleteTaskPushNotificationConfigRequest,
+    ) -> Result<(), A2AError> {
+        Err(A2AError::unsupported_operation(
+            "delete_push_config is not supported",
+        ))
+    }
+
+    async fn get_extended_agent_card(
+        &self,
+        _params: &ServiceParams,
+        _request: &a2a::GetExtendedAgentCardRequest,
+    ) -> Result<AgentCard, A2AError> {
+        Err(A2AError::unsupported_operation(
+            "get_extended_agent_card is not supported",
+        ))
+    }
+
+    async fn destroy(&self) -> Result<(), A2AError> {
+        Err(A2AError::unsupported_operation("destroy is not supported"))
     }
 }
 
@@ -1290,21 +1934,35 @@ async fn execute(spec: RunSpec, sender: &mpsc::Sender<A2aEvent>) -> Option<A2aOu
             Ok(Ok(stream)) => stream,
             Ok(Err(_)) => {
                 return Some(
-                    finish_after_break(&spec, &*transport, &params, &mut projection).await,
+                    finish_after_break(
+                        &spec,
+                        &transport,
+                        &params,
+                        &mut projection,
+                        limit_failure(&transport),
+                    )
+                    .await,
                 );
             }
             Err(WaitError::Cancelled) => {
                 if !polled.load(Ordering::Relaxed) {
                     return Some(projection.outcome(A2aStatus::Cancelled, None));
                 }
-                return Some(finish_cancelled(&spec, &*transport, &params, &mut projection).await);
+                return Some(finish_cancelled(&spec, &transport, &params, &mut projection).await);
             }
             Err(WaitError::Timeout) => {
                 if !polled.load(Ordering::Relaxed) {
                     return Some(failed_timeout(&projection));
                 }
                 return Some(
-                    finish_after_break(&spec, &*transport, &params, &mut projection).await,
+                    finish_after_break(
+                        &spec,
+                        &transport,
+                        &params,
+                        &mut projection,
+                        limit_failure(&transport),
+                    )
+                    .await,
                 );
             }
         };
@@ -1328,23 +1986,44 @@ async fn execute(spec: RunSpec, sender: &mpsc::Sender<A2aEvent>) -> Option<A2aOu
                     }
                     Err(EventError::Connector(_)) => {
                         return Some(
-                            finish_after_break(&spec, &*transport, &params, &mut projection).await,
+                            finish_after_break(
+                                &spec,
+                                &transport,
+                                &params,
+                                &mut projection,
+                                limit_failure(&transport),
+                            )
+                            .await,
                         );
                     }
                 },
                 Ok(Some(Err(_))) | Ok(None) => {
                     return Some(
-                        finish_after_break(&spec, &*transport, &params, &mut projection).await,
+                        finish_after_break(
+                            &spec,
+                            &transport,
+                            &params,
+                            &mut projection,
+                            limit_failure(&transport),
+                        )
+                        .await,
                     );
                 }
                 Err(WaitError::Cancelled) => {
                     return Some(
-                        finish_cancelled(&spec, &*transport, &params, &mut projection).await,
+                        finish_cancelled(&spec, &transport, &params, &mut projection).await,
                     );
                 }
                 Err(WaitError::Timeout) => {
                     return Some(
-                        finish_after_break(&spec, &*transport, &params, &mut projection).await,
+                        finish_after_break(
+                            &spec,
+                            &transport,
+                            &params,
+                            &mut projection,
+                            limit_failure(&transport),
+                        )
+                        .await,
                     );
                 }
             }
@@ -1376,7 +2055,14 @@ async fn execute(spec: RunSpec, sender: &mpsc::Sender<A2aEvent>) -> Option<A2aOu
                     match handle_event(event, &mut projection, sender).await {
                         Ok(Some(outcome)) => Some(outcome),
                         Ok(None) => Some(
-                            finish_after_break(&spec, &*transport, &params, &mut projection).await,
+                            finish_after_break(
+                                &spec,
+                                &transport,
+                                &params,
+                                &mut projection,
+                                limit_failure(&transport),
+                            )
+                            .await,
                         ),
                         Err(EventError::Closed) => break 'outcome None,
                         Err(EventError::Connector(error))
@@ -1385,25 +2071,48 @@ async fn execute(spec: RunSpec, sender: &mpsc::Sender<A2aEvent>) -> Option<A2aOu
                             Some(projection.outcome(A2aStatus::Failed, Some(error)))
                         }
                         Err(EventError::Connector(_)) => Some(
-                            finish_after_break(&spec, &*transport, &params, &mut projection).await,
+                            finish_after_break(
+                                &spec,
+                                &transport,
+                                &params,
+                                &mut projection,
+                                limit_failure(&transport),
+                            )
+                            .await,
                         ),
                     }
                 }
-                Ok(Err(_)) => {
-                    Some(finish_after_break(&spec, &*transport, &params, &mut projection).await)
-                }
+                Ok(Err(_)) => Some(
+                    finish_after_break(
+                        &spec,
+                        &transport,
+                        &params,
+                        &mut projection,
+                        limit_failure(&transport),
+                    )
+                    .await,
+                ),
                 Err(WaitError::Cancelled) => {
                     if !polled.load(Ordering::Relaxed) {
                         Some(projection.outcome(A2aStatus::Cancelled, None))
                     } else {
-                        Some(finish_cancelled(&spec, &*transport, &params, &mut projection).await)
+                        Some(finish_cancelled(&spec, &transport, &params, &mut projection).await)
                     }
                 }
                 Err(WaitError::Timeout) => {
                     if !polled.load(Ordering::Relaxed) {
                         Some(failed_timeout(&projection))
                     } else {
-                        Some(finish_after_break(&spec, &*transport, &params, &mut projection).await)
+                        Some(
+                            finish_after_break(
+                                &spec,
+                                &transport,
+                                &params,
+                                &mut projection,
+                                limit_failure(&transport),
+                            )
+                            .await,
+                        )
                     }
                 }
             }
@@ -1411,14 +2120,15 @@ async fn execute(spec: RunSpec, sender: &mpsc::Sender<A2aEvent>) -> Option<A2aOu
     }
 }
 
-fn build_transport(spec: &RunSpec) -> Box<dyn Transport> {
+fn build_transport(spec: &RunSpec) -> BoundedA2aTransport {
     match spec.binding {
-        Binding::JsonRpc => Box::new(JsonRpcTransport::new(
-            spec.http.clone(),
-            spec.endpoint.clone(),
-        )),
-        Binding::Rest => Box::new(RestTransport::new(spec.http.clone(), spec.endpoint.clone())),
+        Binding::JsonRpc => BoundedA2aTransport::json_rpc(spec.http.clone(), spec.endpoint.clone()),
+        Binding::Rest => BoundedA2aTransport::rest(spec.http.clone(), spec.endpoint.clone()),
     }
+}
+
+fn limit_failure(transport: &BoundedA2aTransport) -> Option<ConnectorError> {
+    transport.is_oversized().then(ConnectorError::too_large)
 }
 
 fn service_params(token: Option<&str>, forward: bool) -> ServiceParams {
@@ -1516,13 +2226,20 @@ fn send_progress(
 
 async fn finish_after_break(
     spec: &RunSpec,
-    transport: &dyn Transport,
+    transport: &BoundedA2aTransport,
     params: &ServiceParams,
     projection: &mut Projection,
+    fallback: Option<ConnectorError>,
 ) -> A2aOutcome {
+    let fallback = fallback.or_else(|| limit_failure(transport));
     let Some(task_id) = projection.task_id.clone() else {
-        note_degradation(&spec.degraded, ConnectorErrorCode::A2aResultUnknown);
-        return result_unknown(projection);
+        return match fallback {
+            Some(error) => projection.outcome(A2aStatus::ResultUnknown, Some(error)),
+            None => {
+                note_degradation(&spec.degraded, ConnectorErrorCode::A2aResultUnknown);
+                result_unknown(projection)
+            }
+        };
     };
     let request = GetTaskRequest {
         id: task_id,
@@ -1540,10 +2257,13 @@ async fn finish_after_break(
     };
     let outcome = match status {
         Some(status) => outcome_for_status(projection, status),
-        None => {
-            note_degradation(&spec.degraded, ConnectorErrorCode::A2aResultUnknown);
-            result_unknown(projection)
-        }
+        None => match fallback.or_else(|| limit_failure(transport)) {
+            Some(error) => projection.outcome(A2aStatus::ResultUnknown, Some(error)),
+            None => {
+                note_degradation(&spec.degraded, ConnectorErrorCode::A2aResultUnknown);
+                result_unknown(projection)
+            }
+        },
     };
     logging::debug!(
         binding = spec.binding.label(),
@@ -1558,7 +2278,7 @@ async fn finish_after_break(
 
 async fn finish_cancelled(
     spec: &RunSpec,
-    transport: &dyn Transport,
+    transport: &BoundedA2aTransport,
     params: &ServiceParams,
     projection: &mut Projection,
 ) -> A2aOutcome {

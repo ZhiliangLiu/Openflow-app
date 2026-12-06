@@ -1785,6 +1785,10 @@ pub struct TemporaryHandle {
 }
 
 impl TemporaryHandle {
+    pub(crate) fn from_id(id: impl Into<String>) -> Self {
+        Self { id: id.into() }
+    }
+
     pub fn id(&self) -> &str {
         &self.id
     }

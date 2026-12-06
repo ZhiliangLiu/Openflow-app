@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use tokio::time::{Instant, sleep_until};
 use types::CancellationToken;
 use workspace::{FileContent, WriteMode};
@@ -12,41 +14,36 @@ impl AppHandle {
         id: &CanvasId,
         command: CanvasCommand,
     ) -> Result<CanvasChange, AppError> {
-        Ok(self
-            .edit_canvas(id, |session| session.apply(command).map(Some))?
-            .unwrap_or_default())
+        let handle = self.clone();
+        let id = *id;
+        self.on_runtime(async move { handle.apply_canvas_inner(id, command).await })
+            .await
     }
 
-    pub async fn undo(&self, id: &CanvasId) -> Result<Option<CanvasChange>, AppError> {
-        self.edit_canvas(id, |session| session.undo())
-    }
-
-    pub async fn redo(&self, id: &CanvasId) -> Result<Option<CanvasChange>, AppError> {
-        self.edit_canvas(id, |session| session.redo())
-    }
-
-    fn edit_canvas(
+    async fn apply_canvas_inner(
         &self,
-        id: &CanvasId,
-        edit: impl FnOnce(&mut CanvasSession) -> Result<Option<CanvasChange>, canvas::CanvasError>,
-    ) -> Result<Option<CanvasChange>, AppError> {
-        let mut state = self.state();
-        state.available()?;
-        let canvas = state.canvas_mut(id)?;
-        let revision = canvas.session.edit_revision();
-        let was_dirty = canvas.session.is_modified();
-        let change = edit(&mut canvas.session)?;
-        if canvas.session.edit_revision() != revision {
-            self.schedule_save(*id, canvas);
-            if let Some(change) = change.clone() {
-                state.emit(AppEvent::CanvasChanged {
-                    canvas: *id,
-                    change,
-                });
-            }
-            if !was_dirty {
+        id: CanvasId,
+        command: CanvasCommand,
+    ) -> Result<CanvasChange, AppError> {
+        self.state().available()?;
+        let slot = self.canvas_slot(&id)?;
+        let mut session = slot.session.lock().await;
+        let revision = session.edit_revision();
+        let was_dirty = session.is_modified();
+        let change = session.apply(command)?;
+        if session.edit_revision() != revision {
+            slot.publish(&session);
+            let dirty = session.is_modified();
+            drop(session);
+            self.schedule_save(Arc::clone(&slot));
+            let mut state = self.state();
+            state.emit(AppEvent::CanvasChanged {
+                canvas: id,
+                change: change.clone(),
+            });
+            if !was_dirty && dirty {
                 state.emit(AppEvent::CanvasDirty {
-                    canvas: *id,
+                    canvas: id,
                     dirty: true,
                 });
             }
@@ -54,37 +51,88 @@ impl AppHandle {
         Ok(change)
     }
 
-    pub(super) fn schedule_save(&self, id: CanvasId, canvas: &mut OpenCanvas) {
-        canvas.cancel_timer();
-        if canvas.conflict {
-            return;
-        }
-        let deadline = Instant::now() + AUTOSAVE_DELAY;
-        canvas.deadline = Some(deadline);
-        let weak = Arc::downgrade(&self.0);
-        let lane = canvas.lane.clone();
-        let timer = tokio::spawn(async move {
-            sleep_until(deadline).await;
-            let lane = lane.lock_owned().await;
-            if let Some(shared) = weak.upgrade() {
-                tokio::spawn(async move {
-                    let _lane = lane;
-                    let handle = AppHandle(shared);
-                    if let Err(error) = handle.save_locked(id, None, Some(deadline), false).await {
-                        let state = handle.state();
-                        if !state.closing
-                            && !state.closed
-                            && state
-                                .canvas(&id)
-                                .is_ok_and(|canvas| canvas.save_error.is_none())
-                        {
-                            logging::warn!(error.code = %error.code(), error.id = %error.id(), "autosave did not complete");
-                        }
-                    }
-                });
+    pub async fn undo(&self, id: &CanvasId) -> Result<Option<CanvasChange>, AppError> {
+        self.history(*id, false).await
+    }
+
+    pub async fn redo(&self, id: &CanvasId) -> Result<Option<CanvasChange>, AppError> {
+        self.history(*id, true).await
+    }
+
+    async fn history(&self, id: CanvasId, redo: bool) -> Result<Option<CanvasChange>, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            let slot = handle.canvas_slot(&id)?;
+            let mut session = slot.session.lock().await;
+            let revision = session.edit_revision();
+            let was_dirty = session.is_modified();
+            let change = if redo {
+                session.redo()?
+            } else {
+                session.undo()?
+            };
+            if session.edit_revision() != revision {
+                slot.publish(&session);
+                let dirty = session.is_modified();
+                drop(session);
+                handle.schedule_save(Arc::clone(&slot));
+                let mut state = handle.state();
+                if let Some(change) = change.clone() {
+                    state.emit(AppEvent::CanvasChanged { canvas: id, change });
+                }
+                if !was_dirty && dirty {
+                    state.emit(AppEvent::CanvasDirty {
+                        canvas: id,
+                        dirty: true,
+                    });
+                }
             }
-        });
-        canvas.timer = Some(timer.abort_handle());
+            Ok(change)
+        })
+        .await
+    }
+
+    pub(super) fn schedule_save(&self, slot: Arc<CanvasSlot>) {
+        slot.cancel_timer();
+        let deadline = Instant::now() + AUTOSAVE_DELAY;
+        let id = slot.id;
+        let weak = Arc::downgrade(&self.0);
+        let lane = Arc::clone(&slot.lane);
+        {
+            let mut save = slot.save();
+            if save.conflict {
+                return;
+            }
+            save.deadline = Some(deadline);
+            let timer = self.0.runtime.spawn(async move {
+                sleep_until(deadline).await;
+                let lane = lane.lock_owned().await;
+                let Some(shared) = weak.upgrade() else {
+                    return;
+                };
+                let handle = AppHandle(shared);
+                let _lane = lane;
+                let Ok(slot) = handle.canvas_slot(&id) else {
+                    return;
+                };
+                if let Err(error) = handle
+                    .save_locked(slot, None, Some(deadline), false, true)
+                    .await
+                {
+                    let state = handle.state();
+                    if !state.closing
+                        && !state.closed
+                        && state
+                            .canvas(&id)
+                            .is_ok_and(|canvas| canvas.save().save_error.is_none())
+                    {
+                        logging::warn!(error.code = %error.code(), error.id = %error.id(), "autosave did not complete");
+                    }
+                }
+            });
+            save.timer = Some(timer.abort_handle());
+        }
     }
 
     pub async fn save_canvas(
@@ -92,64 +140,63 @@ impl AppHandle {
         id: &CanvasId,
         resolution: Option<SaveResolution>,
     ) -> Result<(), AppError> {
+        let slot = self.canvas_slot(id)?;
         let handle = self.clone();
-        let id = *id;
-        tokio::spawn(async move { handle.save_inner(id, resolution, false).await })
+        self.on_runtime(async move { handle.save_inner(slot, resolution, false).await })
             .await
-            .map_err(join_error)?
     }
 
     pub(super) async fn save_inner(
         &self,
-        id: CanvasId,
+        slot: Arc<CanvasSlot>,
         resolution: Option<SaveResolution>,
         closing: bool,
     ) -> Result<(), AppError> {
-        let lane = {
-            let mut state = self.state();
-            let canvas = state.canvas_mut(&id)?;
-            if matches!(&resolution, Some(SaveResolution::Reload { .. })) {
-                canvas.cancel_timer();
-            }
-            canvas.lane.clone()
-        };
+        if matches!(&resolution, Some(SaveResolution::Reload { .. })) {
+            slot.cancel_timer();
+        }
+        let lane = Arc::clone(&slot.lane);
         let _lane = lane.lock().await;
-        self.save_locked(id, resolution, None, closing).await
+        self.save_locked(slot, resolution, None, closing, false)
+            .await
     }
 
     async fn save_locked(
         &self,
-        id: CanvasId,
+        slot: Arc<CanvasSlot>,
         resolution: Option<SaveResolution>,
         deadline: Option<Instant>,
         closing: bool,
+        from_timer: bool,
     ) -> Result<(), AppError> {
         if let Some(SaveResolution::Reload { edit_revision }) = resolution {
-            let (workspace, path) = {
+            let workspace = {
                 let state = self.state();
                 state.available()?;
-                let canvas = state.canvas(&id)?;
-                if canvas.session.edit_revision() != edit_revision {
+                state.project()?.workspace.clone()
+            };
+            {
+                let session = slot.session.lock().await;
+                if session.edit_revision() != edit_revision {
                     return Err(app_error("app.stale_edit"));
                 }
-                (state.project()?.workspace.clone(), canvas.path.clone())
-            };
-            return self
-                .reload_canvas(&workspace, id, &path, edit_revision)
-                .await;
+            }
+            return self.reload_canvas(&workspace, slot, edit_revision).await;
         }
 
-        let (workspace, path, entry, revision, document, mode) = {
-            let mut state = self.state();
+        let workspace = {
+            let state = self.state();
             if state.closed || (!closing && state.closing) {
                 return Err(app_error("app.shutdown_in_progress"));
             }
-            let workspace = state.project()?.workspace.clone();
-            let canvas = state.canvas_mut(&id)?;
-            if deadline.is_some() && canvas.deadline != deadline {
+            state.project()?.workspace.clone()
+        };
+        let mode = {
+            let mut save = slot.save();
+            if deadline.is_some() && save.deadline != deadline {
                 return Ok(());
             }
-            let mode = match &resolution {
+            match &resolution {
                 Some(SaveResolution::SaveCopy(_)) => WriteMode::CreateNew,
                 Some(SaveResolution::Overwrite { observed_revision }) => match observed_revision {
                     Some(expected) => WriteMode::Overwrite {
@@ -159,96 +206,130 @@ impl AppHandle {
                 },
                 Some(SaveResolution::Reload { .. }) => return Err(app_error("app.stale_edit")),
                 None => {
-                    canvas.cancel_timer();
-                    if canvas.conflict {
-                        return Err(canvas
+                    save.deadline = None;
+                    if let Some(timer) = save.timer.take()
+                        && !from_timer
+                    {
+                        timer.abort();
+                    }
+                    if save.conflict {
+                        return Err(save
                             .save_error
                             .clone()
                             .unwrap_or_else(|| app_error("app.conflict")));
                     }
-                    if !canvas.session.is_modified() {
-                        return Ok(());
-                    }
                     WriteMode::Overwrite {
-                        expected: Some(canvas.disk_revision.clone()),
+                        expected: Some(save.disk_revision.clone()),
                     }
                 }
-            };
-            (
-                workspace,
-                canvas.path.clone(),
-                canvas.entry.clone(),
-                canvas.session.edit_revision(),
-                canvas.session.document().clone(),
-                mode,
-            )
+            }
         };
 
+        let (edit_revision, document) = {
+            let session = slot.session.lock().await;
+            if resolution.is_none() && !session.is_modified() {
+                return Ok(());
+            }
+            (session.edit_revision(), session.shared_document())
+        };
         let bytes = match tokio::task::spawn_blocking(move || document.to_bytes()).await {
             Ok(bytes) => bytes,
-            Err(error) => return self.save_failed(id, join_error(error), false),
+            Err(error) => return self.save_failed(&slot, join_error(error), false),
         };
         if let Some(SaveResolution::SaveCopy(destination)) = resolution {
             workspace.write(&destination, &bytes?, mode).await?;
             return Ok(());
         }
         let writing = match bytes {
-            Ok(bytes) => workspace.write_checked(&path, &bytes, mode, &entry).await,
-            Err(error) => return self.save_failed(id, error.into(), false),
+            Ok(bytes) => {
+                workspace
+                    .write_checked(&slot.path, &bytes, mode, &slot.entry)
+                    .await
+            }
+            Err(error) => return self.save_failed(&slot, error.into(), false),
         };
         match writing {
-            Ok(disk_revision) => self.save_completed(id, revision, disk_revision),
+            Ok(disk_revision) => {
+                self.save_completed(&slot, edit_revision, disk_revision)
+                    .await
+            }
             Err(error @ (WorkspaceError::Conflict | WorkspaceError::AlreadyExists)) => {
-                let observed = workspace.read(&path, &CancellationToken::default()).await;
-                if let Err(observation_error) = self.record_observation(id, observed) {
+                let observed = workspace
+                    .read(&slot.path, &CancellationToken::default())
+                    .await;
+                if let Err(observation_error) = self.record_observation(&slot, observed) {
                     logging::warn!(error.code = %observation_error.code(), error.id = %observation_error.id(), "could not read save conflict target");
                 }
                 let conflict = AppError::builder(ErrorCode::from_static("app.conflict"))
                     .retryable(true)
                     .cause(error.code())
                     .build();
-                self.save_failed(id, conflict, true)
+                self.save_failed(&slot, conflict, true)
             }
-            Err(error) => self.save_failed(id, error.into(), false),
+            Err(error) => self.save_failed(&slot, error.into(), false),
         }
     }
 
-    fn save_completed(
+    async fn save_completed(
         &self,
-        id: CanvasId,
+        slot: &Arc<CanvasSlot>,
         edit_revision: u64,
         disk_revision: FileRevision,
     ) -> Result<(), AppError> {
+        let (was_dirty, dirty) = {
+            let mut session = slot.session.lock().await;
+            let was_dirty = session.is_modified();
+            session.mark_saved(edit_revision);
+            slot.publish(&session);
+            let dirty = session.is_modified();
+            let mut save = slot.save();
+            save.disk_revision = disk_revision;
+            save.save_error = None;
+            save.conflict = false;
+            save.external_change = None;
+            (was_dirty, dirty)
+        };
         let mut state = self.state();
-        let canvas = state.canvas_mut(&id)?;
-        let was_dirty = canvas.session.is_modified();
-        canvas.disk_revision = disk_revision;
-        canvas.session.mark_saved(edit_revision);
-        canvas.save_error = None;
-        canvas.conflict = false;
-        let dirty = canvas.session.is_modified();
-        if dirty && canvas.deadline.is_none() && !state.closing {
-            self.schedule_save(id, state.canvas_mut(&id)?);
+        if state
+            .canvas(&slot.id)
+            .is_ok_and(|current| Arc::ptr_eq(current, slot))
+        {
+            if was_dirty != dirty {
+                state.emit(AppEvent::CanvasDirty {
+                    canvas: slot.id,
+                    dirty,
+                });
+            }
+            state.emit(AppEvent::SaveSucceeded { canvas: slot.id });
         }
-        state.set_external_change(id, None)?;
-        if was_dirty != dirty {
-            state.emit(AppEvent::CanvasDirty { canvas: id, dirty });
+        let closing = state.closing;
+        drop(state);
+        if dirty && !closing {
+            self.schedule_save(Arc::clone(slot));
         }
-        state.emit(AppEvent::SaveSucceeded { canvas: id });
         Ok(())
     }
 
-    fn save_failed(&self, id: CanvasId, error: AppError, conflict: bool) -> Result<(), AppError> {
-        let mut state = self.state();
-        let canvas = state.canvas_mut(&id)?;
-        canvas.save_error = Some(error.clone());
-        canvas.conflict |= conflict;
-        if canvas.conflict {
-            canvas.cancel_timer();
+    fn save_failed(
+        &self,
+        slot: &Arc<CanvasSlot>,
+        error: AppError,
+        conflict: bool,
+    ) -> Result<(), AppError> {
+        {
+            let mut save = slot.save();
+            save.save_error = Some(error.clone());
+            save.conflict |= conflict;
+            if save.conflict {
+                save.deadline = None;
+                if let Some(timer) = save.timer.take() {
+                    timer.abort();
+                }
+            }
         }
         logging::warn!(error.code = %error.code(), error.id = %error.id(), "canvas save failed");
-        state.emit(AppEvent::SaveFailed {
-            canvas: id,
+        self.state().emit(AppEvent::SaveFailed {
+            canvas: slot.id,
             error: error.clone(),
         });
         Err(error)
@@ -257,59 +338,66 @@ impl AppHandle {
     async fn reload_canvas(
         &self,
         workspace: &Workspace,
-        id: CanvasId,
-        path: &WorkspacePath,
+        slot: Arc<CanvasSlot>,
         edit_revision: u64,
     ) -> Result<(), AppError> {
-        let snapshot = workspace.read(path, &CancellationToken::default()).await?;
+        let snapshot = workspace
+            .read(&slot.path, &CancellationToken::default())
+            .await?;
         let path = snapshot.path().clone();
         let entry = snapshot.entry_key().clone();
         let (bytes, revision) = snapshot.into_parts();
         let document = tokio::task::spawn_blocking(move || CanvasDocument::parse(&bytes))
             .await
             .map_err(join_error)??;
+        let session = slot.session.lock().await;
+        if session.edit_revision() != edit_revision {
+            return Err(app_error("app.stale_edit"));
+        }
         let mut state = self.state();
         state.available()?;
-        if state.canvas(&id)?.session.edit_revision() != edit_revision {
-            return Err(app_error("app.stale_edit"));
+        let old_id = slot.id;
+        if !Arc::ptr_eq(state.canvas(&old_id)?, &slot) {
+            return Err(app_error("app.not_found"));
         }
         if state
             .project()?
             .canvases
             .iter()
-            .any(|(other, canvas)| *other != id && canvas.entry == entry)
+            .any(|(other, canvas)| *other != old_id && canvas.entry == entry)
         {
             return Err(app_error("app.canvas_already_open"));
         }
         let new_id = CanvasId(state.id());
+        let new_slot = CanvasSlot::new(new_id, path, entry, revision, document);
         if let Some(project) = &mut state.project {
-            project.canvases.remove(&id);
-            project
-                .canvases
-                .insert(new_id, OpenCanvas::new(path, entry, revision, document));
+            project.canvases.remove(&old_id);
+            project.canvases.insert(new_id, new_slot);
         }
         state.emit(AppEvent::CanvasReloaded {
-            previous: id,
+            previous: old_id,
             canvas: new_id,
         });
         Ok(())
     }
 
     pub(super) async fn refresh_external_change(&self, id: CanvasId) {
-        let lane = match self.state().canvas(&id) {
-            Ok(canvas) => canvas.lane.clone(),
-            Err(_) => return,
+        let Ok(slot) = self.canvas_slot(&id) else {
+            return;
         };
+        let lane = Arc::clone(&slot.lane);
         let _lane = lane.lock().await;
-        let (workspace, path) = {
+        let workspace = {
             let state = self.state();
-            let (Ok(project), Ok(canvas)) = (state.project(), state.canvas(&id)) else {
+            let Ok(project) = state.project() else {
                 return;
             };
-            (project.workspace.clone(), canvas.path.clone())
+            project.workspace.clone()
         };
-        let observed = workspace.read(&path, &CancellationToken::default()).await;
-        if let Err(error) = self.record_observation(id, observed) {
+        let observed = workspace
+            .read(&slot.path, &CancellationToken::default())
+            .await;
+        if let Err(error) = self.record_observation(&slot, observed) {
             let mut state = self.state();
             if state.canvas(&id).is_ok() {
                 logging::warn!(error.code = %error.code(), error.id = %error.id(), "canvas file check failed");
@@ -320,16 +408,15 @@ impl AppHandle {
 
     fn record_observation(
         &self,
-        id: CanvasId,
+        slot: &Arc<CanvasSlot>,
         observed: Result<FileContent, WorkspaceError>,
     ) -> Result<(), AppError> {
-        let mut state = self.state();
-        let canvas = state.canvas(&id)?;
         let change = match observed {
             Ok(snapshot) => {
-                let same_entry = snapshot.entry_key() == &canvas.entry;
+                let same_entry = snapshot.entry_key() == &slot.entry;
                 let (_, revision) = snapshot.into_parts();
-                if same_entry && revision == canvas.disk_revision {
+                let baseline = slot.save().disk_revision.clone();
+                if same_entry && revision == baseline {
                     None
                 } else {
                     Some(ExternalFileChange::Modified { revision })
@@ -338,21 +425,12 @@ impl AppHandle {
             Err(WorkspaceError::NotFound) => Some(ExternalFileChange::Removed),
             Err(error) => return Err(error.into()),
         };
-        state.set_external_change(id, change)
-    }
-}
-
-impl State {
-    fn set_external_change(
-        &mut self,
-        id: CanvasId,
-        change: Option<ExternalFileChange>,
-    ) -> Result<(), AppError> {
-        let canvas = self.canvas_mut(&id)?;
-        if canvas.external_change != change {
-            canvas.external_change = change.clone();
-            let path = canvas.path.clone();
-            self.emit(AppEvent::ExternalChange { path, change });
+        let path = slot.path.clone();
+        let mut save = slot.save();
+        if save.external_change != change {
+            save.external_change = change.clone();
+            drop(save);
+            self.state().emit(AppEvent::ExternalChange { path, change });
         }
         Ok(())
     }
@@ -389,9 +467,15 @@ mod tests {
         let entry = snapshot.entry_key().clone();
         let (_, baseline) = snapshot.into_parts();
         let id = CanvasId(2);
+        let slot = CanvasSlot::new(id, path.clone(), entry, baseline, initial);
         let handle = AppHandle(Arc::new(Shared {
+            runtime: tokio::runtime::Handle::current(),
             installation: root.clone(),
+            data_directory: directory.to_path_buf(),
+            startup_directory: None,
             lock_directory: directory.join("locks"),
+            lock_error: None,
+            ports: PlatformPorts::default(),
             registry: None,
             settings: None,
             lifecycle: Mutex::new(()),
@@ -407,10 +491,7 @@ mod tests {
                         directory: directory.to_path_buf(),
                         name: "test".into(),
                     },
-                    canvases: HashMap::from([(
-                        id,
-                        OpenCanvas::new(path.clone(), entry, baseline, initial),
-                    )]),
+                    canvases: HashMap::from([(id, slot)]),
                 }),
                 closing: false,
                 closed: false,
@@ -430,7 +511,7 @@ mod tests {
         let (entry, baseline) = {
             let state = handle.state();
             let canvas = state.canvas(&id).expect("canvas");
-            (canvas.entry.clone(), canvas.disk_revision.clone())
+            (canvas.entry.clone(), canvas.save().disk_revision.clone())
         };
 
         handle
@@ -453,8 +534,10 @@ mod tests {
             )
             .await
             .expect("first publication");
+        let slot = handle.canvas_slot(&id).expect("slot");
         handle
-            .save_completed(id, submitted.edit_revision(), published)
+            .save_completed(&slot, submitted.edit_revision(), published)
+            .await
             .expect("older completion");
         assert!(handle.subscribe().0.canvases()[0].is_modified());
 
@@ -481,7 +564,7 @@ mod tests {
     async fn reload_cancels_queued_autosave_before_reading_disk() {
         let directory = tempfile::tempdir().expect("project");
         let (handle, id, path, workspace) = app_with_canvas(directory.path()).await;
-        let lane = handle.state().canvas(&id).expect("canvas").lane.clone();
+        let lane = handle.canvas_slot(&id).expect("slot").lane.clone();
         let guard = lane.lock().await;
         handle
             .apply_canvas(&id, viewport(10.0))
@@ -502,9 +585,9 @@ mod tests {
         };
         for _ in 0..16 {
             if handle
-                .state()
-                .canvas(&id)
+                .canvas_slot(&id)
                 .expect("canvas")
+                .save()
                 .deadline
                 .is_none()
             {
@@ -514,9 +597,9 @@ mod tests {
         }
         assert!(
             handle
-                .state()
-                .canvas(&id)
+                .canvas_slot(&id)
                 .expect("canvas")
+                .save()
                 .deadline
                 .is_none()
         );
