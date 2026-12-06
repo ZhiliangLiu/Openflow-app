@@ -234,6 +234,9 @@ pub(crate) fn plan_structure(
         | CanvasCommand::RenameNodes { .. }
         | CanvasCommand::SetViewport { .. }
         | CanvasCommand::UpdateNodeData { .. }
+        | CanvasCommand::DuplicateNodes { .. }
+        | CanvasCommand::PatchNodeData { .. }
+        | CanvasCommand::SetNodeStyle { .. }
         | CanvasCommand::Paste { .. }
         | CanvasCommand::Arrange { .. }
         | CanvasCommand::Batch { .. } => Err(CanvasError::InvalidCommand),
@@ -827,6 +830,7 @@ fn plan_finish_group_drag(
     }
     drag_groups.sort_by(|left, right| right.1.cmp(&left.1).then(left.2.total_cmp(&right.2)));
     let mut affected = HashSet::new();
+    let mut reparented = false;
     for root in &roots {
         loop_ancestors(&preview, root, |ancestor| {
             let is_group = preview
@@ -901,6 +905,7 @@ fn plan_finish_group_drag(
         plan_parent(&mut edit, &mut preview, root, target.as_ref())?;
         plan_position(&mut edit, &mut preview, root, relative)?;
         plan_detach(&mut edit, &mut preview, root)?;
+        reparented = true;
         if let Some(group_id) = &target {
             affected.insert(group_id.clone());
             loop_ancestors(&preview, group_id, |ancestor| {
@@ -914,7 +919,68 @@ fn plan_finish_group_drag(
         }
     }
     fit_group_bounds(&preview, &affected, &measured, &mut edit)?;
+    if reparented {
+        reorder_after_reparent(&preview, &mut edit);
+    }
     Ok(edit)
+}
+
+fn reorder_after_reparent(document: &CanvasDocument, edit: &mut Edit) {
+    let order = depth_first_order(document);
+    let mut current: Vec<NodeId> = document
+        .nodes()
+        .iter()
+        .map(|node| node.id())
+        .cloned()
+        .collect();
+    for (target_index, desired) in order.iter().enumerate() {
+        let Some(from) = current.iter().position(|id| id == desired) else {
+            continue;
+        };
+        if from != target_index {
+            edit.move_node(desired, from, target_index);
+            current.remove(from);
+            current.insert(target_index, desired.clone());
+        }
+    }
+}
+
+fn depth_first_order(document: &CanvasDocument) -> Vec<NodeId> {
+    let mut children: HashMap<String, Vec<NodeId>> = HashMap::new();
+    let mut roots = Vec::new();
+    for node in document.nodes() {
+        let parent = node
+            .parent()
+            .and_then(|parent| NodeId::parse(parent).ok())
+            .filter(|parent| document.node(parent).is_some());
+        match parent {
+            Some(parent) => children
+                .entry(parent.as_str().to_owned())
+                .or_default()
+                .push(node.id().clone()),
+            None => roots.push(node.id().clone()),
+        }
+    }
+    let mut order = Vec::with_capacity(document.nodes().len());
+    let mut visited = HashSet::new();
+    let mut stack: Vec<NodeId> = roots.into_iter().rev().collect();
+    while let Some(id) = stack.pop() {
+        if !visited.insert(id.clone()) {
+            continue;
+        }
+        order.push(id.clone());
+        if let Some(kids) = children.get(id.as_str()) {
+            for kid in kids.iter().rev() {
+                stack.push(kid.clone());
+            }
+        }
+    }
+    for node in document.nodes() {
+        if !visited.contains(node.id()) {
+            order.push(node.id().clone());
+        }
+    }
+    order
 }
 
 fn parent_node<'a>(document: &'a CanvasDocument, node: &Node) -> Option<&'a Node> {

@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::sync::Arc;
 
 use serde_json::{Map, Value};
 use uuid::Uuid;
@@ -389,12 +390,12 @@ fn escaped_utf16_unit(bytes: &[u8]) -> Option<u16> {
 #[derive(Clone, Debug)]
 pub struct CanvasDocument {
     root: Map<String, Value>,
-    nodes: Vec<Node>,
-    edges: Vec<Edge>,
+    nodes: Vec<Arc<Node>>,
+    edges: Vec<Arc<Edge>>,
     index: HashMap<NodeId, usize>,
     viewport: Viewport,
     viewport_fields: Map<String, Value>,
-    original_bytes: Option<Vec<u8>>,
+    original_bytes: Option<Arc<[u8]>>,
 }
 
 impl CanvasDocument {
@@ -451,7 +452,7 @@ impl CanvasDocument {
             if index.insert(node.id.clone(), stored_nodes.len()).is_some() {
                 return Err(CanvasError::InvalidNodeId);
             }
-            stored_nodes.push(node);
+            stored_nodes.push(Arc::new(node));
         }
 
         let mut stored_edges = Vec::with_capacity(edges.len());
@@ -463,7 +464,7 @@ impl CanvasDocument {
             if !index.contains_key(&edge.source) || !index.contains_key(&edge.target) {
                 return Err(CanvasError::DanglingEdge);
             }
-            stored_edges.push(edge);
+            stored_edges.push(Arc::new(edge));
         }
 
         Ok(Self {
@@ -473,14 +474,14 @@ impl CanvasDocument {
             index,
             viewport,
             viewport_fields,
-            original_bytes: Some(bytes.to_vec()),
+            original_bytes: Some(Arc::from(bytes)),
         })
     }
 
     pub fn to_bytes(&self) -> Result<Vec<u8>, CanvasError> {
         self.validate()?;
         if let Some(bytes) = &self.original_bytes {
-            return Ok(bytes.clone());
+            return Ok(bytes.to_vec());
         }
         let mut root = Map::new();
         root.insert("openflowCanvas".to_owned(), Value::Bool(true));
@@ -512,11 +513,11 @@ impl CanvasDocument {
         serde_json::to_vec(&Value::Object(root)).map_err(CanvasError::Json)
     }
 
-    pub fn nodes(&self) -> &[Node] {
+    pub fn nodes(&self) -> &[Arc<Node>] {
         &self.nodes
     }
 
-    pub fn edges(&self) -> &[Edge] {
+    pub fn edges(&self) -> &[Arc<Edge>] {
         &self.edges
     }
 
@@ -525,7 +526,10 @@ impl CanvasDocument {
     }
 
     pub fn node(&self, id: &NodeId) -> Option<&Node> {
-        self.index.get(id).and_then(|&index| self.nodes.get(index))
+        self.index
+            .get(id)
+            .and_then(|&index| self.nodes.get(index))
+            .map(Arc::as_ref)
     }
 
     pub fn validate(&self) -> Result<(), CanvasError> {
@@ -581,14 +585,15 @@ impl CanvasDocument {
 
     pub(crate) fn node_mut(&mut self, id: &NodeId) -> Option<&mut Node> {
         let index = self.node_index(id)?;
-        self.nodes.get_mut(index)
+        let node = self.nodes.get_mut(index)?;
+        Some(Arc::make_mut(node))
     }
 
     pub(crate) fn insert_node(&mut self, index: usize, node: Node) -> Result<(), CanvasError> {
         if index > self.nodes.len() || self.index.contains_key(node.id()) {
             return Err(CanvasError::InvalidNodeId);
         }
-        self.nodes.insert(index, node);
+        self.nodes.insert(index, Arc::new(node));
         self.reindex();
         Ok(())
     }
@@ -599,23 +604,23 @@ impl CanvasDocument {
         }
         let node = self.nodes.remove(index);
         self.reindex();
-        Some(node)
+        Some(into_owned_node(node))
     }
 
     pub(crate) fn edge_at(&self, index: usize) -> Option<&Edge> {
-        self.edges.get(index)
+        self.edges.get(index).map(Arc::as_ref)
     }
 
     pub(crate) fn insert_edge(&mut self, index: usize, edge: Edge) {
         let index = index.min(self.edges.len());
-        self.edges.insert(index, edge);
+        self.edges.insert(index, Arc::new(edge));
     }
 
     pub(crate) fn remove_edge_at(&mut self, index: usize) -> Option<Edge> {
         if index >= self.edges.len() {
             return None;
         }
-        Some(self.edges.remove(index))
+        Some(into_owned_edge(self.edges.remove(index)))
     }
 
     pub(crate) fn set_viewport(&mut self, viewport: &Viewport) {
@@ -635,6 +640,8 @@ impl CanvasDocument {
         edges: Vec<Edge>,
     ) -> Result<Self, CanvasError> {
         let (viewport, viewport_fields) = parse_viewport(&viewport_fields)?;
+        let nodes: Vec<Arc<Node>> = nodes.into_iter().map(Arc::new).collect();
+        let edges: Vec<Arc<Edge>> = edges.into_iter().map(Arc::new).collect();
         let mut index = HashMap::new();
         for (position, node) in nodes.iter().enumerate() {
             if index.insert(node.id.clone(), position).is_some() {
@@ -677,6 +684,20 @@ impl Default for CanvasDocument {
     }
 }
 
+fn into_owned_node(node: Arc<Node>) -> Node {
+    match Arc::try_unwrap(node) {
+        Ok(node) => node,
+        Err(node) => (*node).clone(),
+    }
+}
+
+fn into_owned_edge(edge: Arc<Edge>) -> Edge {
+    match Arc::try_unwrap(edge) {
+        Ok(edge) => edge,
+        Err(edge) => (*edge).clone(),
+    }
+}
+
 fn parse_viewport(
     fields: &Map<String, Value>,
 ) -> Result<(Viewport, Map<String, Value>), CanvasError> {
@@ -695,4 +716,20 @@ fn parse_viewport(
     let viewport =
         Viewport::new(x, y, zoom).map_err(|_| CanvasError::InvalidDocument("viewport"))?;
     Ok((viewport, fields.clone()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unedited_bytes_are_shared_not_copied() {
+        let bytes =
+            br#"{"openflowCanvas":true,"nodes":[],"edges":[],"viewport":{"x":0,"y":0,"zoom":1}}"#;
+        let document = CanvasDocument::parse(bytes).unwrap();
+        let clone = document.clone();
+        let original = document.original_bytes.as_ref().expect("bytes");
+        let copied = clone.original_bytes.as_ref().expect("bytes");
+        assert!(Arc::ptr_eq(original, copied));
+    }
 }

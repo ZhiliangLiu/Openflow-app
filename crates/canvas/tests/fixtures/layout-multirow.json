@@ -1,0 +1,84 @@
+{
+  "document": {
+    "openflowCanvas": true,
+    "nodes": [
+      { "id": "a0", "type": "testNode", "position": { "x": 0, "y": 0 }, "data": { "label": "a0" } },
+      { "id": "a1", "type": "testNode", "position": { "x": 0, "y": 400 }, "data": { "label": "a1" } },
+      { "id": "b0", "type": "testNode", "position": { "x": 400, "y": 0 }, "data": { "label": "b0" } },
+      { "id": "b1", "type": "testNode", "position": { "x": 400, "y": 700 }, "data": { "label": "b1" } },
+      { "id": "b2", "type": "testNode", "position": { "x": 400, "y": 1100 }, "data": { "label": "b2" } },
+      { "id": "c0", "type": "testNode", "position": { "x": 1000, "y": 0 }, "data": { "label": "c0" } },
+      { "id": "c1", "type": "testNode", "position": { "x": 1000, "y": 700 }, "data": { "label": "c1" } },
+      { "id": "d0", "type": "testNode", "position": { "x": 1600, "y": 0 }, "data": { "label": "d0" } },
+      { "id": "d1", "type": "testNode", "position": { "x": 1600, "y": 700 }, "data": { "label": "d1" } },
+      {
+        "id": "g",
+        "type": "canvasGroup",
+        "position": { "x": 2400, "y": 0 },
+        "style": { "width": "520px", "height": "440px" },
+        "data": { "label": "g" }
+      },
+      {
+        "id": "g0",
+        "type": "testNode",
+        "parentNode": "g",
+        "position": { "x": 40, "y": 40 },
+        "data": { "label": "g0" }
+      },
+      {
+        "id": "g1",
+        "type": "testNode",
+        "parentNode": "g",
+        "position": { "x": 240, "y": 60 },
+        "data": { "label": "g1" }
+      },
+      { "id": "e0", "type": "testNode", "position": { "x": 3000, "y": 0 }, "data": { "label": "e0" } },
+      { "id": "e1", "type": "testNode", "position": { "x": 3500, "y": 0 }, "data": { "label": "e1" } },
+      { "id": "h0", "type": "testNode", "position": { "x": 4000, "y": 0 }, "data": { "label": "h0" } },
+      { "id": "h1", "type": "testNode", "position": { "x": 4600, "y": 0 }, "data": { "label": "h1" } },
+      { "id": "h2", "type": "testNode", "position": { "x": 5200, "y": 0 }, "data": { "label": "h2" } }
+    ],
+    "edges": [
+      { "id": "a0-b0", "source": "a0", "target": "b0" },
+      { "id": "a0-b1", "source": "a0", "target": "b1" },
+      { "id": "a1-b1", "source": "a1", "target": "b1" },
+      { "id": "a1-b2", "source": "a1", "target": "b2" },
+      { "id": "b0-c0", "source": "b0", "target": "c0" },
+      { "id": "b1-c0", "source": "b1", "target": "c0" },
+      { "id": "b1-c1", "source": "b1", "target": "c1" },
+      { "id": "b2-c1", "source": "b2", "target": "c1" },
+      { "id": "c0-d0", "source": "c0", "target": "d0" },
+      { "id": "c1-d1", "source": "c1", "target": "d1" },
+      { "id": "g0-e0", "source": "g0", "target": "e0" },
+      { "id": "e0-e1", "source": "e0", "target": "e1" },
+      { "id": "h0-h1", "source": "h0", "target": "h1" },
+      { "id": "h1-h2", "source": "h1", "target": "h2" }
+    ],
+    "viewport": { "x": 0, "y": 0, "zoom": 1 }
+  },
+  "measured": [
+    { "id": "a0", "width": 180, "height": 240 },
+    { "id": "a1", "width": 140, "height": 320 },
+    { "id": "b0", "width": 240, "height": 600 },
+    { "id": "b1", "width": 160, "height": 80 },
+    { "id": "b2", "width": 200, "height": 280 },
+    { "id": "c0", "width": 220, "height": 400 },
+    { "id": "c1", "width": 120, "height": 160 },
+    { "id": "d0", "width": 260, "height": 120 },
+    { "id": "d1", "width": 180, "height": 520 },
+    { "id": "g", "width": 520, "height": 440 },
+    { "id": "g0", "width": 120, "height": 80 },
+    { "id": "g1", "width": 200, "height": 300 },
+    { "id": "e0", "width": 160, "height": 200 },
+    { "id": "e1", "width": 140, "height": 320 },
+    { "id": "h0", "width": 280, "height": 360 },
+    { "id": "h1", "width": 140, "height": 600 },
+    { "id": "h2", "width": 200, "height": 80 }
+  ],
+  "available": { "width": 1400, "height": 900 },
+  "components": [
+    ["a0", "a1", "b0", "b1", "b2", "c0", "c1", "d0", "d1"],
+    ["g", "e0", "e1"],
+    ["h0", "h1", "h2"]
+  ]
+}

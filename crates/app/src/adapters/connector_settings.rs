@@ -1,29 +1,1021 @@
 use crate::*;
+use connectors::{
+    A2aEndpoint, A2aTeamRecord, FetchOptions, McpBundleRecord, McpBundleState, McpServerDraft,
+    McpServerRecord, McpTransport, SearchOptions,
+};
+use serde::Deserialize;
+use serde_json::{Map, Value};
+use std::collections::hash_map::DefaultHasher;
+use std::collections::{BTreeMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+use workspace::SettingsStore;
+
+pub(crate) const CONNECTORS_KEY: &str = "connectors";
+const SETTINGS_VERSION: u64 = 1;
+const MAX_MCP_SERVERS: usize = 128;
+const MAX_MCP_BUNDLES: usize = 128;
+const MAX_REMOTE_TEAMS: usize = 128;
+const MAX_SECRET_CHARS: usize = 4096;
+
+#[derive(Deserialize)]
+struct McpSection {
+    #[serde(default)]
+    servers: Vec<McpServerRecord>,
+    #[serde(default)]
+    bundles: Vec<McpBundleRecord>,
+}
+
+#[derive(Deserialize)]
+struct A2aSection {
+    #[serde(default)]
+    remote_teams: BTreeMap<String, A2aTeamRecord>,
+}
+
+#[derive(Deserialize)]
+struct BrowserSection {
+    #[serde(default)]
+    executable_path: Option<PathBuf>,
+}
+
+#[derive(Deserialize)]
+struct WebSearchSection {
+    #[serde(default = "default_search_provider")]
+    provider: String,
+    #[serde(default = "default_search_results")]
+    max_results: u8,
+    #[serde(default = "default_search_timeout")]
+    timeout_ms: u64,
+    #[serde(default)]
+    deepseek_api_key: Option<String>,
+    #[serde(default)]
+    tavily_api_key: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct WebFetchSection {
+    #[serde(default = "default_fetch_chars")]
+    max_chars: usize,
+    #[serde(default = "default_fetch_timeout")]
+    timeout_ms: u64,
+    #[serde(default = "default_fetch_network")]
+    network: String,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+enum ConnectorSettingsAction {
+    UpsertMcpServer { server: Value },
+    RemoveMcpServer { server: Value },
+    SetMcpServerEnabled { server: Value, enabled: bool },
+    ImportMcpServers { source: Value },
+    UpsertRemoteTeam { name: String, team: Value },
+    RemoveRemoteTeam { name: String },
+    SetRemoteTeamEnabled { name: String, enabled: bool },
+    ReplaceMcpBundles { bundles: Value },
+    ReplaceBrowser { browser: Value },
+    ReplaceWebSearch { web_search: Value },
+    ReplaceWebFetch { web_fetch: Value },
+}
+
+fn default_search_provider() -> String {
+    "duckduckgo".to_owned()
+}
+
+fn default_search_results() -> u8 {
+    8
+}
+
+fn default_search_timeout() -> u64 {
+    30_000
+}
+
+fn default_fetch_chars() -> usize {
+    40_000
+}
+
+fn default_fetch_timeout() -> u64 {
+    20_000
+}
+
+fn default_fetch_network() -> String {
+    "direct".to_owned()
+}
+
+fn invalid_settings() -> AppError {
+    app_error("app.connectors_invalid_settings")
+}
+
+fn conflict() -> AppError {
+    app_error("app.conflict")
+}
+
+fn unavailable_operation() -> AppError {
+    app_error("app.connector_operation_unavailable")
+}
+
+pub(crate) fn default_connectors() -> Value {
+    Value::Object(Map::from_iter([
+        ("version".to_owned(), Value::Number(SETTINGS_VERSION.into())),
+        (
+            "mcp".to_owned(),
+            serde_json::json!({"servers": [], "bundles": []}),
+        ),
+        ("a2a".to_owned(), serde_json::json!({"remote_teams": {}})),
+        ("browser".to_owned(), serde_json::json!({})),
+        (
+            "web_search".to_owned(),
+            serde_json::json!({
+                "provider": "duckduckgo",
+                "max_results": 8,
+                "timeout_ms": 30_000
+            }),
+        ),
+        (
+            "web_fetch".to_owned(),
+            serde_json::json!({
+                "max_chars": 40_000,
+                "timeout_ms": 20_000,
+                "network": "direct"
+            }),
+        ),
+        ("grants".to_owned(), Value::Array(Vec::new())),
+    ]))
+}
 
 impl AppHandle {
+    pub(crate) fn connector_settings_value(
+        &self,
+    ) -> Result<(Value, ConnectorSettingsRevision), AppError> {
+        let store = self
+            .0
+            .settings
+            .as_ref()
+            .ok_or_else(|| app_error("app.settings_unavailable"))?;
+        let value = read_connectors(store)?;
+        let revision = connectors_revision(&value)?;
+        Ok((value, revision))
+    }
+
     pub async fn connector_settings(&self) -> Result<ConnectorSettingsSnapshot, AppError> {
-        Err(unavailable())
+        let (value, revision) = self.connector_settings_value()?;
+        Ok(ConnectorSettingsSnapshot {
+            revision,
+            settings: project_settings(&value),
+        })
     }
 
     pub async fn apply_connector_settings(
         &self,
-        _expected: ConnectorSettingsRevision,
-        _change: ConnectorSettingsChange,
+        expected: ConnectorSettingsRevision,
+        change: ConnectorSettingsChange,
     ) -> Result<ConnectorSettingsSnapshot, AppError> {
-        Err(unavailable())
+        let store = self
+            .0
+            .settings
+            .as_ref()
+            .ok_or_else(|| app_error("app.settings_unavailable"))?;
+        let started = Instant::now();
+        let file_revision = store.revision();
+        let current = read_connectors(store)?;
+        if connectors_revision(&current)? != expected {
+            logging::warn!(code = "app.conflict", "connector settings conflict");
+            return Err(conflict());
+        }
+        let mut updated = current.clone();
+        apply_change(&mut updated, change.value())?;
+        validate_connectors(&updated)?;
+        remove_grants_for_missing_servers(&current, &mut updated)?;
+        store
+            .set_if(&file_revision, &[CONNECTORS_KEY], updated.clone())
+            .await
+            .map_err(write_error)?;
+        self.refresh_connector_approvals();
+        self.register_connector_approvals(&updated)?;
+        let revision = connectors_revision(&updated)?;
+        let servers = servers_from(&updated)?.len();
+        logging::info!(
+            servers,
+            duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            "connector settings applied"
+        );
+        Ok(ConnectorSettingsSnapshot {
+            revision,
+            settings: project_settings(&updated),
+        })
     }
 
     pub fn start_connector_operation(
         &self,
-        _operation: ConnectorOperation,
+        operation: ConnectorOperation,
     ) -> Result<TaskHandle<ConnectorOperationResult>, AppError> {
-        Err(unavailable())
+        match operation {
+            ConnectorOperation::ImportLegacySettings => {
+                let handle = self.clone();
+                Ok(TaskHandle {
+                    id: TaskId::new(),
+                    cancel: None,
+                    result: Some(Box::pin(async move {
+                        handle
+                            .import_legacy_connector_settings()
+                            .await
+                            .map(ConnectorOperationResult::LegacyImport)
+                    })),
+                })
+            }
+            ConnectorOperation::BundleInspect { .. }
+            | ConnectorOperation::McpTest { .. }
+            | ConnectorOperation::BundleInstall { .. }
+            | ConnectorOperation::BundleRemove { .. }
+            | ConnectorOperation::RuntimeProbe { .. }
+            | ConnectorOperation::A2aCard { .. } => Err(unavailable_operation()),
+        }
     }
 
     pub fn connector_operation_result(
         &self,
         _task: &TaskId,
     ) -> Result<Option<ConnectorOperationResult>, AppError> {
-        Err(unavailable())
+        Err(app_error("app.not_found"))
     }
+
+    pub fn connector_grants(&self) -> Result<Vec<ConnectorGrant>, AppError> {
+        let (value, _) = self.connector_settings_value()?;
+        grants_from(&value)
+    }
+
+    pub fn connector_server_authorized(
+        &self,
+        server: &McpServerId,
+        scope: ConnectorGrantScope,
+    ) -> Result<bool, AppError> {
+        let (value, _) = self.connector_settings_value()?;
+        let Some(record) = server_record(&value, server)? else {
+            return Ok(false);
+        };
+        if !record.enabled() || !server_available(&value, &record)? {
+            return Ok(false);
+        }
+        let scope_matches = match record.transport() {
+            McpTransport::Stdio { .. } => scope == ConnectorGrantScope::ProcessLaunch,
+            McpTransport::StreamableHttp { .. } => {
+                scope == ConnectorGrantScope::NonLoopbackHttp
+                    && requires_non_loopback_approval(record.transport())
+            }
+            _ => false,
+        };
+        if !scope_matches {
+            return Ok(false);
+        }
+        let digest = server_digest(&value, &record)?;
+        Ok(grant_for(&value, server, scope)?.is_some_and(|grant| grant.digest() == &digest))
+    }
+}
+
+fn write_error(error: WorkspaceError) -> AppError {
+    match error {
+        WorkspaceError::Conflict => conflict(),
+        other => other.into(),
+    }
+}
+
+fn read_connectors(store: &SettingsStore) -> Result<Value, AppError> {
+    let mut value = default_connectors();
+    match store.get(CONNECTORS_KEY) {
+        None => {}
+        Some(Value::Object(raw)) => {
+            match raw.get("version") {
+                Some(Value::Number(version)) if version.as_u64() == Some(SETTINGS_VERSION) => {}
+                _ => return Err(invalid_settings()),
+            }
+            merge_value(&mut value, &Value::Object(raw));
+        }
+        Some(_) => return Err(invalid_settings()),
+    }
+    validate_connectors(&value)?;
+    Ok(value)
+}
+
+fn merge_value(base: &mut Value, overlay: &Value) {
+    match (base, overlay) {
+        (Value::Object(base_map), Value::Object(overlay_map)) => {
+            for (key, value) in overlay_map {
+                match base_map.get_mut(key) {
+                    Some(existing) => merge_value(existing, value),
+                    None => {
+                        base_map.insert(key.clone(), value.clone());
+                    }
+                }
+            }
+        }
+        (base, overlay) => *base = overlay.clone(),
+    }
+}
+
+fn connectors_revision(value: &Value) -> Result<ConnectorSettingsRevision, AppError> {
+    let text = serde_json::to_string(value).map_err(|error| {
+        AppError::builder(invalid_settings().code().clone())
+            .source(error)
+            .build()
+    })?;
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    Ok(ConnectorSettingsRevision::from_host(format!(
+        "{:016x}",
+        hasher.finish()
+    )))
+}
+
+fn section_object<'a>(value: &'a Value, key: &str) -> Result<&'a Map<String, Value>, AppError> {
+    value
+        .get(key)
+        .and_then(Value::as_object)
+        .ok_or_else(invalid_settings)
+}
+
+fn validate_connectors(value: &Value) -> Result<(), AppError> {
+    let root = value.as_object().ok_or_else(invalid_settings)?;
+    match root.get("version") {
+        Some(Value::Number(version)) if version.as_u64() == Some(SETTINGS_VERSION) => {}
+        _ => return Err(invalid_settings()),
+    }
+    let mcp: McpSection =
+        serde_json::from_value(Value::Object(section_object(value, "mcp")?.clone()))
+            .map_err(|_| invalid_settings())?;
+    validate_mcp(&mcp)?;
+    let a2a: A2aSection =
+        serde_json::from_value(Value::Object(section_object(value, "a2a")?.clone()))
+            .map_err(|_| invalid_settings())?;
+    validate_remote_teams(&a2a)?;
+    let browser: BrowserSection =
+        serde_json::from_value(Value::Object(section_object(value, "browser")?.clone()))
+            .map_err(|_| invalid_settings())?;
+    if browser
+        .executable_path
+        .as_ref()
+        .is_some_and(|path| !path.is_absolute())
+    {
+        return Err(invalid_settings());
+    }
+    let search: WebSearchSection =
+        serde_json::from_value(Value::Object(section_object(value, "web_search")?.clone()))
+            .map_err(|_| invalid_settings())?;
+    validate_web_search(&search)?;
+    let fetch: WebFetchSection =
+        serde_json::from_value(Value::Object(section_object(value, "web_fetch")?.clone()))
+            .map_err(|_| invalid_settings())?;
+    validate_web_fetch(&fetch)?;
+    grants_from(value)?;
+    Ok(())
+}
+
+fn validate_mcp(section: &McpSection) -> Result<(), AppError> {
+    if section.servers.len() > MAX_MCP_SERVERS || section.bundles.len() > MAX_MCP_BUNDLES {
+        return Err(invalid_settings());
+    }
+    let mut server_ids = HashSet::new();
+    for server in &section.servers {
+        if !server_ids.insert(server.id()) {
+            return Err(invalid_settings());
+        }
+    }
+    let mut bundle_ids = HashSet::new();
+    let mut bundle_servers = HashSet::new();
+    for bundle in &section.bundles {
+        if !bundle_ids.insert(bundle.bundle_id()) {
+            return Err(invalid_settings());
+        }
+        if !bundle_servers.insert(bundle.server_id()) {
+            return Err(invalid_settings());
+        }
+        if bundle.state() != McpBundleState::PendingPublication
+            && !server_ids.contains(&bundle.server_id())
+        {
+            return Err(invalid_settings());
+        }
+        if let Some(server) = section
+            .servers
+            .iter()
+            .find(|server| server.id() == bundle.server_id())
+            && server.bundle_id() != Some(bundle.bundle_id())
+        {
+            return Err(invalid_settings());
+        }
+    }
+    for server in &section.servers {
+        if let Some(bundle_id) = server.bundle_id()
+            && !section
+                .bundles
+                .iter()
+                .any(|bundle| bundle.bundle_id() == bundle_id && bundle.server_id() == server.id())
+        {
+            return Err(invalid_settings());
+        }
+    }
+    Ok(())
+}
+
+fn validate_remote_teams(section: &A2aSection) -> Result<(), AppError> {
+    if section.remote_teams.len() > MAX_REMOTE_TEAMS {
+        return Err(invalid_settings());
+    }
+    let mut names = Vec::new();
+    for (name, record) in &section.remote_teams {
+        validate_team_name(name)?;
+        if names
+            .iter()
+            .any(|existing: &String| existing.eq_ignore_ascii_case(name))
+        {
+            return Err(invalid_settings());
+        }
+        names.push(name.clone());
+        let endpoint = A2aEndpoint::new(record.card_url()).map_err(AppError::from)?;
+        let endpoint = match record.approved_service_origin() {
+            Some(origin) => endpoint
+                .with_approved_service_origin(origin)
+                .map_err(AppError::from)?,
+            None => endpoint,
+        };
+        if let Some(token) = record.token() {
+            endpoint.with_token(token).map_err(AppError::from)?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_team_name(name: &str) -> Result<(), AppError> {
+    let bytes = name.as_bytes();
+    let Some(first) = bytes.first() else {
+        return Err(invalid_settings());
+    };
+    if !first.is_ascii_lowercase()
+        || bytes.len() > 96
+        || !bytes[1..].iter().all(u8::is_ascii_alphanumeric)
+    {
+        return Err(invalid_settings());
+    }
+    Ok(())
+}
+
+fn validate_web_search(section: &WebSearchSection) -> Result<(), AppError> {
+    match section.provider.as_str() {
+        "duckduckgo" | "deepseek" | "tavily" => {}
+        _ => return Err(invalid_settings()),
+    }
+    SearchOptions::default()
+        .with_max_results(section.max_results)
+        .map_err(AppError::from)?
+        .with_timeout(Duration::from_millis(section.timeout_ms))
+        .map_err(AppError::from)?;
+    validate_secret(&section.deepseek_api_key)?;
+    validate_secret(&section.tavily_api_key)
+}
+
+fn validate_secret(value: &Option<String>) -> Result<(), AppError> {
+    let Some(value) = value else {
+        return Ok(());
+    };
+    let trimmed = value.trim();
+    if trimmed.is_empty() || trimmed.encode_utf16().count() > MAX_SECRET_CHARS {
+        return Err(invalid_settings());
+    }
+    Ok(())
+}
+
+fn validate_web_fetch(section: &WebFetchSection) -> Result<(), AppError> {
+    FetchOptions::default()
+        .with_max_chars(section.max_chars)
+        .map_err(AppError::from)?
+        .with_timeout(Duration::from_millis(section.timeout_ms))
+        .map_err(AppError::from)?;
+    match section.network.as_str() {
+        "direct" | "system_proxy" => Ok(()),
+        _ => Err(invalid_settings()),
+    }
+}
+
+fn apply_change(value: &mut Value, change: &Value) -> Result<(), AppError> {
+    if let Value::Array(items) = change {
+        for item in items {
+            apply_change(value, item)?;
+        }
+        return Ok(());
+    }
+    let Value::Object(change_map) = change else {
+        return Err(invalid_settings());
+    };
+    if let Some(Value::Object(inner)) = change_map.get(CONNECTORS_KEY) {
+        return apply_change(value, &Value::Object(inner.clone()));
+    }
+    if let Some(version) = change_map.get("version")
+        && version.as_u64() != Some(SETTINGS_VERSION)
+    {
+        return Err(invalid_settings());
+    }
+    if change_map.contains_key("action") {
+        let action: ConnectorSettingsAction =
+            serde_json::from_value(change.clone()).map_err(|_| invalid_settings())?;
+        return apply_action(value, action);
+    }
+    let Some(target) = value.as_object_mut() else {
+        return Err(invalid_settings());
+    };
+    for (key, entry) in change_map {
+        if key == "version" || key == "action" {
+            continue;
+        }
+        if key == "grants" {
+            if target.get(key) != Some(entry) {
+                return Err(invalid_settings());
+            }
+            continue;
+        }
+        match target.get_mut(key) {
+            Some(existing) => merge_value(existing, entry),
+            None => {
+                target.insert(key.clone(), entry.clone());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn apply_action(value: &mut Value, action: ConnectorSettingsAction) -> Result<(), AppError> {
+    match action {
+        ConnectorSettingsAction::UpsertMcpServer { server } => upsert_server(value, &server),
+        ConnectorSettingsAction::RemoveMcpServer { server } => {
+            let id = parse_server_id(&server)?;
+            let servers = servers_mut(value)?;
+            servers.retain(|entry| {
+                entry
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .and_then(|text| uuid::Uuid::parse_str(text).ok())
+                    != Some(*id.as_uuid())
+            });
+            remove_grants_for_server(value, &id)
+        }
+        ConnectorSettingsAction::SetMcpServerEnabled { server, enabled } => {
+            let id = parse_server_id(&server)?;
+            let servers = servers_mut(value)?;
+            let Some(entry) = servers.iter_mut().find(|entry| {
+                entry
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .and_then(|text| uuid::Uuid::parse_str(text).ok())
+                    == Some(*id.as_uuid())
+            }) else {
+                return Err(invalid_settings());
+            };
+            let Some(object) = entry.as_object_mut() else {
+                return Err(invalid_settings());
+            };
+            object.insert("enabled".to_owned(), Value::Bool(enabled));
+            Ok(())
+        }
+        ConnectorSettingsAction::ImportMcpServers { source } => import_servers(value, &source),
+        ConnectorSettingsAction::UpsertRemoteTeam { name, team } => {
+            validate_team_name(&name)?;
+            let record: A2aTeamRecord =
+                serde_json::from_value(team).map_err(|_| invalid_settings())?;
+            let teams = remote_teams_mut(value)?;
+            let collision = teams
+                .keys()
+                .any(|existing| existing != &name && existing.eq_ignore_ascii_case(&name));
+            if collision {
+                return Err(invalid_settings());
+            }
+            teams.insert(
+                name,
+                serde_json::to_value(record).map_err(|_| invalid_settings())?,
+            );
+            Ok(())
+        }
+        ConnectorSettingsAction::RemoveRemoteTeam { name } => {
+            remote_teams_mut(value)?.remove(&name);
+            Ok(())
+        }
+        ConnectorSettingsAction::SetRemoteTeamEnabled { name, enabled } => {
+            let teams = remote_teams_mut(value)?;
+            let Some(team) = teams.get_mut(&name) else {
+                return Err(invalid_settings());
+            };
+            let Some(object) = team.as_object_mut() else {
+                return Err(invalid_settings());
+            };
+            object.insert("enabled".to_owned(), Value::Bool(enabled));
+            Ok(())
+        }
+        ConnectorSettingsAction::ReplaceMcpBundles { bundles } => {
+            let mcp = section_object_mut(value, "mcp")?;
+            mcp.insert("bundles".to_owned(), bundles);
+            Ok(())
+        }
+        ConnectorSettingsAction::ReplaceBrowser { browser } => {
+            merge_section(value, "browser", &browser)
+        }
+        ConnectorSettingsAction::ReplaceWebSearch { web_search } => {
+            merge_section(value, "web_search", &web_search)
+        }
+        ConnectorSettingsAction::ReplaceWebFetch { web_fetch } => {
+            merge_section(value, "web_fetch", &web_fetch)
+        }
+    }
+}
+
+fn parse_server_id(value: &Value) -> Result<McpServerId, AppError> {
+    let text = value.as_str().ok_or_else(invalid_settings)?;
+    let uuid = uuid::Uuid::parse_str(text).map_err(|_| invalid_settings())?;
+    Ok(McpServerId::from_uuid(uuid))
+}
+
+fn parse_server(value: &Value) -> Result<McpServerRecord, AppError> {
+    let object = value.as_object().ok_or_else(invalid_settings)?;
+    if object.contains_key("id") {
+        serde_json::from_value(value.clone()).map_err(|_| invalid_settings())
+    } else {
+        let draft: McpServerDraft =
+            serde_json::from_value(value.clone()).map_err(|_| invalid_settings())?;
+        Ok(McpServerRecord::new(McpServerId::new(), draft, None))
+    }
+}
+
+fn upsert_server(value: &mut Value, server: &Value) -> Result<(), AppError> {
+    let record = parse_server(server)?;
+    let serialized = serde_json::to_value(&record).map_err(|_| invalid_settings())?;
+    let servers = servers_mut(value)?;
+    if let Some(existing) = servers.iter_mut().find(|entry| {
+        entry
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|text| uuid::Uuid::parse_str(text).ok())
+            == Some(*record.id().as_uuid())
+    }) {
+        *existing = serialized;
+        return Ok(());
+    }
+    if servers.len() >= MAX_MCP_SERVERS {
+        return Err(invalid_settings());
+    }
+    servers.push(serialized);
+    Ok(())
+}
+
+fn import_servers(value: &mut Value, source: &Value) -> Result<(), AppError> {
+    let bytes = match source {
+        Value::String(text) => text.as_bytes().to_vec(),
+        other => serde_json::to_vec(other).map_err(|_| invalid_settings())?,
+    };
+    let outcome = McpServerDraft::parse_import(&bytes).map_err(AppError::from)?;
+    let servers = servers_mut(value)?;
+    for draft in outcome.drafts() {
+        if servers.len() >= MAX_MCP_SERVERS {
+            return Err(invalid_settings());
+        }
+        let record = McpServerRecord::new(McpServerId::new(), draft.clone(), None);
+        servers.push(serde_json::to_value(&record).map_err(|_| invalid_settings())?);
+    }
+    Ok(())
+}
+
+fn merge_section(value: &mut Value, key: &str, overlay: &Value) -> Result<(), AppError> {
+    let object = overlay.as_object().ok_or_else(invalid_settings)?;
+    let section = section_object_mut(value, key)?;
+    for (name, entry) in object {
+        section.insert(name.clone(), entry.clone());
+    }
+    Ok(())
+}
+
+fn section_object_mut<'a>(
+    value: &'a mut Value,
+    key: &str,
+) -> Result<&'a mut Map<String, Value>, AppError> {
+    let Some(root) = value.as_object_mut() else {
+        return Err(invalid_settings());
+    };
+    let entry = root
+        .entry(key.to_owned())
+        .or_insert_with(|| Value::Object(Map::new()));
+    entry.as_object_mut().ok_or_else(invalid_settings)
+}
+
+fn servers_mut(value: &mut Value) -> Result<&mut Vec<Value>, AppError> {
+    let mcp = section_object_mut(value, "mcp")?;
+    let entry = mcp
+        .entry("servers".to_owned())
+        .or_insert_with(|| Value::Array(Vec::new()));
+    entry.as_array_mut().ok_or_else(invalid_settings)
+}
+
+fn remote_teams_mut(value: &mut Value) -> Result<&mut Map<String, Value>, AppError> {
+    let a2a = section_object_mut(value, "a2a")?;
+    let teams = a2a
+        .entry("remote_teams".to_owned())
+        .or_insert_with(|| Value::Object(Map::new()));
+    teams.as_object_mut().ok_or_else(invalid_settings)
+}
+
+pub(crate) fn servers_from(value: &Value) -> Result<Vec<McpServerRecord>, AppError> {
+    let mcp = section_object(value, "mcp")?;
+    serde_json::from_value(
+        mcp.get("servers")
+            .cloned()
+            .unwrap_or(Value::Array(Vec::new())),
+    )
+    .map_err(|_| invalid_settings())
+}
+
+pub(crate) fn bundles_from(value: &Value) -> Result<Vec<McpBundleRecord>, AppError> {
+    let mcp = section_object(value, "mcp")?;
+    serde_json::from_value(
+        mcp.get("bundles")
+            .cloned()
+            .unwrap_or(Value::Array(Vec::new())),
+    )
+    .map_err(|_| invalid_settings())
+}
+
+pub(crate) fn server_record(
+    value: &Value,
+    server: &McpServerId,
+) -> Result<Option<McpServerRecord>, AppError> {
+    Ok(servers_from(value)?
+        .into_iter()
+        .find(|record| record.id() == *server))
+}
+
+pub(crate) fn server_digest(
+    value: &Value,
+    server: &McpServerRecord,
+) -> Result<ApprovalDigest, AppError> {
+    let tree = match server.bundle_id() {
+        Some(bundle_id) => {
+            let bundle = bundles_from(value)?
+                .into_iter()
+                .find(|bundle| bundle.bundle_id() == bundle_id)
+                .ok_or_else(invalid_settings)?;
+            Some(*bundle.tree_digest())
+        }
+        None => None,
+    };
+    Ok(server.approval_digest(tree.as_ref()))
+}
+
+pub(crate) fn server_available(value: &Value, server: &McpServerRecord) -> Result<bool, AppError> {
+    match server.bundle_id() {
+        Some(bundle_id) => Ok(bundles_from(value)?.into_iter().any(|bundle| {
+            bundle.bundle_id() == bundle_id && bundle.state() == McpBundleState::Available
+        })),
+        None => Ok(true),
+    }
+}
+
+pub(crate) fn requires_non_loopback_approval(transport: &McpTransport) -> bool {
+    match transport {
+        McpTransport::Stdio { .. } => false,
+        McpTransport::StreamableHttp { url, .. } => match url_host(url) {
+            Some(host) => !is_loopback_host(host),
+            None => true,
+        },
+        _ => true,
+    }
+}
+
+fn url_host(url: &str) -> Option<&str> {
+    let (_, rest) = url.split_once("://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let authority = authority.rsplit('@').next()?;
+    match authority.strip_prefix('[') {
+        Some(stripped) => stripped.split_once(']').map(|(host, _)| host),
+        None => authority.split(':').next(),
+    }
+}
+
+fn is_loopback_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|address| address.is_loopback())
+}
+
+pub(crate) fn grant_scope_name(scope: ConnectorGrantScope) -> &'static str {
+    match scope {
+        ConnectorGrantScope::ProcessLaunch => "process_launch",
+        ConnectorGrantScope::NonLoopbackHttp => "non_loopback_http",
+    }
+}
+
+pub(crate) fn approval_subject(scope: ConnectorGrantScope, server: &McpServerId) -> String {
+    format!("{}:{}", grant_scope_name(scope), server.as_uuid())
+}
+
+fn grant_scope_from_name(name: &str) -> Option<ConnectorGrantScope> {
+    match name {
+        "process_launch" => Some(ConnectorGrantScope::ProcessLaunch),
+        "non_loopback_http" => Some(ConnectorGrantScope::NonLoopbackHttp),
+        _ => None,
+    }
+}
+
+pub(crate) fn grants_from(value: &Value) -> Result<Vec<ConnectorGrant>, AppError> {
+    let Some(grants) = value.get("grants") else {
+        return Ok(Vec::new());
+    };
+    let Value::Array(items) = grants else {
+        return Err(invalid_settings());
+    };
+    items.iter().map(parse_grant).collect()
+}
+
+fn parse_grant(value: &Value) -> Result<ConnectorGrant, AppError> {
+    let object = value.as_object().ok_or_else(invalid_settings)?;
+    let server = object
+        .get("server")
+        .and_then(Value::as_str)
+        .ok_or_else(invalid_settings)
+        .and_then(parse_server_id_text)?;
+    let scope = object
+        .get("scope")
+        .and_then(Value::as_str)
+        .and_then(grant_scope_from_name)
+        .ok_or_else(invalid_settings)?;
+    let digest = object
+        .get("digest")
+        .and_then(Value::as_str)
+        .ok_or_else(invalid_settings)
+        .and_then(|text| ApprovalDigest::from_hex(text).map_err(AppError::from))?;
+    let granted_at_ms = object
+        .get("granted_at_ms")
+        .and_then(Value::as_u64)
+        .ok_or_else(invalid_settings)?;
+    Ok(ConnectorGrant {
+        server,
+        scope,
+        digest,
+        granted_at_ms,
+    })
+}
+
+fn parse_server_id_text(text: &str) -> Result<McpServerId, AppError> {
+    uuid::Uuid::parse_str(text)
+        .map(McpServerId::from_uuid)
+        .map_err(|_| invalid_settings())
+}
+
+pub(crate) fn grant_for(
+    value: &Value,
+    server: &McpServerId,
+    scope: ConnectorGrantScope,
+) -> Result<Option<ConnectorGrant>, AppError> {
+    Ok(grants_from(value)?
+        .into_iter()
+        .find(|grant| grant.server() == server && grant.scope() == scope))
+}
+
+pub(crate) fn upsert_grant(value: &mut Value, grant: ConnectorGrant) -> Result<(), AppError> {
+    let Some(root) = value.as_object_mut() else {
+        return Err(invalid_settings());
+    };
+    let entry = root
+        .entry("grants".to_owned())
+        .or_insert_with(|| Value::Array(Vec::new()));
+    let grants = entry.as_array_mut().ok_or_else(invalid_settings)?;
+    let serialized = serde_json::json!({
+        "server": grant.server().as_uuid().to_string(),
+        "scope": grant_scope_name(grant.scope()),
+        "digest": grant.digest().to_hex(),
+        "granted_at_ms": grant.granted_at_ms(),
+    });
+    let existing = grants.iter_mut().find(|entry| {
+        entry
+            .get("server")
+            .and_then(Value::as_str)
+            .and_then(|text| uuid::Uuid::parse_str(text).ok())
+            == Some(*grant.server().as_uuid())
+            && entry.get("scope").and_then(Value::as_str) == Some(grant_scope_name(grant.scope()))
+    });
+    match existing {
+        Some(entry) => {
+            let Some(object) = entry.as_object_mut() else {
+                return Err(invalid_settings());
+            };
+            if let Value::Object(values) = serialized {
+                for (key, field) in values {
+                    object.insert(key, field);
+                }
+            }
+        }
+        None => grants.push(serialized),
+    }
+    Ok(())
+}
+
+pub(crate) fn remove_grants_for_server(
+    value: &mut Value,
+    server: &McpServerId,
+) -> Result<(), AppError> {
+    let Some(root) = value.as_object_mut() else {
+        return Err(invalid_settings());
+    };
+    let Some(grants) = root.get_mut("grants").and_then(Value::as_array_mut) else {
+        return Ok(());
+    };
+    grants.retain(|entry| {
+        entry
+            .get("server")
+            .and_then(Value::as_str)
+            .and_then(|text| uuid::Uuid::parse_str(text).ok())
+            != Some(*server.as_uuid())
+    });
+    Ok(())
+}
+
+fn remove_grants_for_missing_servers(
+    previous: &Value,
+    updated: &mut Value,
+) -> Result<(), AppError> {
+    let remaining: HashSet<McpServerId> =
+        servers_from(updated)?.into_iter().map(|s| s.id()).collect();
+    for server in servers_from(previous)? {
+        if !remaining.contains(&server.id()) {
+            remove_grants_for_server(updated, &server.id())?;
+        }
+    }
+    Ok(())
+}
+
+fn project_settings(value: &Value) -> Value {
+    let mut projected = value.clone();
+    if let Some(servers) = projected
+        .pointer_mut("/mcp/servers")
+        .and_then(Value::as_array_mut)
+    {
+        for server in servers {
+            redact_server(server);
+        }
+    }
+    if let Some(teams) = projected
+        .pointer_mut("/a2a/remote_teams")
+        .and_then(Value::as_object_mut)
+    {
+        for team in teams.values_mut() {
+            if let Some(object) = team.as_object_mut() {
+                let configured = object
+                    .remove("token")
+                    .is_some_and(|value| value.as_str().is_some_and(|text| !text.is_empty()));
+                object.insert("token_configured".to_owned(), Value::Bool(configured));
+            }
+        }
+    }
+    if let Some(search) = projected
+        .get_mut("web_search")
+        .and_then(Value::as_object_mut)
+    {
+        for (key, configured_key) in [
+            ("deepseek_api_key", "deepseek_configured"),
+            ("tavily_api_key", "tavily_configured"),
+        ] {
+            let configured = search
+                .remove(key)
+                .is_some_and(|value| value.as_str().is_some_and(|text| !text.is_empty()));
+            search.insert(configured_key.to_owned(), Value::Bool(configured));
+        }
+    }
+    projected
+}
+
+fn redact_server(value: &mut Value) {
+    let Some(object) = value.as_object_mut() else {
+        return;
+    };
+    let transport = object
+        .get("transport")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    match transport.as_deref() {
+        Some("stdio") => {
+            if let Some(env) = object.get_mut("env").and_then(Value::as_object_mut) {
+                for value in env.values_mut() {
+                    *value = Value::Bool(true);
+                }
+            }
+        }
+        Some("streamable_http") => {
+            if let Some(headers) = object.get_mut("headers").and_then(Value::as_object_mut) {
+                for value in headers.values_mut() {
+                    *value = Value::Bool(true);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+pub(crate) fn grant_now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
 }

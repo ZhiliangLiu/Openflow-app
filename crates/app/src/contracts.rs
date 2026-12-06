@@ -11,7 +11,7 @@ pub use agent::{
     AgentCommand, AgentEvent, Attachment, EventStream, QuestionAnswer, QuestionRequest, RunOptions,
     RunOutcome, SessionDelivery, SessionFile, SessionHandle, SessionSnapshot, UserMessage,
 };
-pub use canvas::{CanvasChange, CanvasCommand, CanvasDocument, NodeId, Point};
+pub use canvas::{CanvasChange, CanvasCommand, CanvasDocument, NodeId, Point, Viewport};
 pub use connectors::{
     A2aCardSummary, ApprovalDigest, BrowserEvent as ConnectorBrowserViewEvent, BrowserInput,
     BrowserInputTarget, BrowserSessionId, BrowserState, McpBundleDigest, McpBundlePreview,
@@ -243,7 +243,7 @@ pub struct CanvasId(pub(crate) u64);
 pub struct CanvasView {
     pub(crate) id: CanvasId,
     pub(crate) path: WorkspacePath,
-    pub(crate) document: CanvasDocument,
+    pub(crate) document: Arc<CanvasDocument>,
     pub(crate) edit_revision: u64,
     pub(crate) can_undo: bool,
     pub(crate) can_redo: bool,
@@ -259,7 +259,11 @@ impl CanvasView {
     }
 
     pub fn document(&self) -> &CanvasDocument {
-        &self.document
+        self.document.as_ref()
+    }
+
+    pub fn shared_document(&self) -> Arc<CanvasDocument> {
+        Arc::clone(&self.document)
     }
 
     pub fn edit_revision(&self) -> u64 {

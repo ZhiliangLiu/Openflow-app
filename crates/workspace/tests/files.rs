@@ -1,4 +1,10 @@
+use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::time::Duration;
+use std::time::Instant;
 
 use types::CancellationToken;
 use workspace::Workspace;
@@ -8,10 +14,24 @@ use workspace::WorkspaceRoot;
 use workspace::WriteMode;
 use workspace::WriteOptions;
 
+const KILL_CHILD: &str = "WORKSPACE_KILL_CHILD";
+const KILL_ROOT: &str = "WORKSPACE_KILL_ROOT";
+const KILL_TARGET: &str = "WORKSPACE_KILL_TARGET";
+const KILL_WRITE_BYTES: usize = 64 * 1024 * 1024;
+const KILL_FILL: u8 = 0x5a;
+
 async fn temporary_workspace() -> (tempfile::TempDir, Workspace) {
     let directory = tempfile::tempdir().expect("tempdir");
     let root = WorkspaceRoot::open(directory.path()).await.expect("root");
     (directory, Workspace::new(root))
+}
+
+fn report_case_sensitive_skip(test: &str) {
+    writeln!(
+        std::io::stderr(),
+        "{test} skipped: filesystem is case-sensitive"
+    )
+    .expect("report skipped test");
 }
 
 #[tokio::test]
@@ -147,6 +167,10 @@ async fn range_stops_at_eof() {
 async fn alias_key_survives_overwrite() {
     let (directory, workspace) = temporary_workspace().await;
     std::fs::write(directory.path().join("Hello.txt"), b"one").expect("write");
+    if !directory.path().join("hello.txt").exists() {
+        report_case_sensitive_skip("alias_key_survives_overwrite");
+        return;
+    }
     let alias = WorkspacePath::parse("hello.txt").expect("path");
     let cancel = CancellationToken::new();
     let content = workspace.read(&alias, &cancel).await.expect("read");
@@ -272,6 +296,7 @@ async fn ambiguous_hard_link_alias_is_rejected() {
     )
     .expect("hard link");
     if !directory.path().join("FIRST").exists() {
+        report_case_sensitive_skip("ambiguous_hard_link_alias_is_rejected");
         return;
     }
     let alias = WorkspacePath::parse("FIRST").expect("path");
@@ -317,6 +342,7 @@ async fn ambiguous_alias_is_not_not_found() {
     )
     .expect("hard link");
     if !directory.path().join("FIRST").exists() {
+        report_case_sensitive_skip("ambiguous_alias_is_not_not_found");
         return;
     }
     let alias = WorkspacePath::parse("FIRST").expect("path");
@@ -448,4 +474,132 @@ async fn checked_create_rebuilds_missing_entry_but_preserves_existing_target() {
         .await;
     assert!(matches!(result, Err(WorkspaceError::AlreadyExists)));
     assert_eq!(std::fs::read(disk_path).expect("read"), b"new");
+}
+
+#[test]
+fn killed_writer_child() {
+    if std::env::var_os(KILL_CHILD).is_none() {
+        return;
+    }
+    let root = std::env::var_os(KILL_ROOT).expect("root");
+    let target = std::env::var_os(KILL_TARGET).expect("target");
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    runtime.block_on(async {
+        let root = WorkspaceRoot::open(Path::new(&root)).await.expect("root");
+        let workspace = Workspace::new(root);
+        let target = target.to_str().expect("target name");
+        let path = WorkspacePath::parse(target).expect("path");
+        let bytes = vec![KILL_FILL; KILL_WRITE_BYTES];
+        workspace
+            .write(&path, &bytes, WriteMode::Overwrite { expected: None })
+            .await
+            .expect("write");
+        tokio::time::sleep(Duration::from_secs(60)).await;
+    });
+}
+
+async fn wait_for_writer(
+    child: &mut std::process::Child,
+    directory: &Path,
+    target: &Path,
+) -> Option<PathBuf> {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline {
+        if let Ok(entries) = std::fs::read_dir(directory) {
+            for entry in entries.flatten() {
+                let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                    continue;
+                };
+                if name.starts_with(".openflow-") && name.ends_with(".tmp") {
+                    return Some(entry.path());
+                }
+            }
+        }
+        if std::fs::metadata(target).is_ok_and(|metadata| metadata.len() == KILL_WRITE_BYTES as u64)
+        {
+            return None;
+        }
+        if child.try_wait().expect("check child").is_some() {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    panic!("writer neither created a temporary file nor published the target");
+}
+
+#[tokio::test]
+async fn killed_writer_leaves_target_intact() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let root = WorkspaceRoot::open(directory.path()).await.expect("root");
+    let workspace = Workspace::new(root);
+    let target = directory.path().join("target");
+    std::fs::write(&target, b"old").expect("old target");
+    let cancel = CancellationToken::new();
+
+    let mut child = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .args(["--exact", "killed_writer_child", "--nocapture"])
+        .env(KILL_CHILD, "1")
+        .env(KILL_ROOT, directory.path())
+        .env(KILL_TARGET, "target")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("child");
+    let temporary = wait_for_writer(&mut child, directory.path(), &target).await;
+    if child.try_wait().expect("check child").is_none() {
+        child.kill().expect("kill");
+    }
+    child.wait().expect("wait");
+    let temporary_name = temporary
+        .as_ref()
+        .and_then(|path| path.file_name())
+        .and_then(|name| name.to_str())
+        .map(str::to_owned);
+    let temporary_existed = temporary.as_ref().is_some_and(|path| path.exists());
+
+    let entries = workspace
+        .list(&WorkspacePath::parse("").expect("root"))
+        .await
+        .expect("list");
+    let names = entries
+        .iter()
+        .map(|entry| entry.path().as_str().to_owned())
+        .collect::<Vec<_>>();
+    assert!(names.contains(&"target".to_owned()), "{names:?}");
+    if let Some(temporary_name) = &temporary_name {
+        assert!(!names.contains(temporary_name), "{names:?}");
+    }
+    assert!(
+        !names
+            .iter()
+            .any(|name| name.starts_with(".openflow-") && name.ends_with(".tmp")),
+        "{names:?}"
+    );
+
+    let expected = vec![KILL_FILL; KILL_WRITE_BYTES];
+    let bytes = workspace
+        .read(&WorkspacePath::parse("target").expect("path"), &cancel)
+        .await
+        .expect("read target")
+        .into_parts()
+        .0;
+    if bytes == expected {
+        assert!(!temporary_existed);
+    } else {
+        assert_eq!(bytes, b"old");
+        assert!(temporary_existed);
+    }
+
+    let removed = workspace
+        .remove_stale_temporaries(Duration::ZERO, &cancel)
+        .await
+        .expect("cleanup");
+    assert_eq!(removed, u64::from(temporary_existed));
+    if let Some(temporary) = temporary {
+        assert!(!temporary.exists());
+    }
+    assert_eq!(std::fs::read(&target).expect("target"), bytes);
 }

@@ -66,6 +66,71 @@ impl SessionEntry {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ConfirmedError {
+    pub(crate) line: usize,
+    pub(crate) offset: usize,
+}
+
+#[derive(Clone, Debug)]
+struct ConfirmedParts {
+    header: Option<Map<String, Value>>,
+    entries: Vec<SessionEntry>,
+    version: u32,
+    error: Option<ConfirmedError>,
+}
+
+impl ConfirmedParts {
+    fn into_document(self, readonly: bool) -> SessionDocument {
+        let index = self
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(position, entry)| (entry.id.clone(), position))
+            .collect();
+        let leaf = self.entries.last().map(|entry| entry.id.clone());
+        SessionDocument {
+            header: self.header.unwrap_or_default(),
+            entries: self.entries,
+            index,
+            leaf,
+            version: self.version,
+            readonly,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ConfirmedSession {
+    bytes: Vec<u8>,
+    parts: ConfirmedParts,
+}
+
+impl ConfirmedSession {
+    pub(crate) fn document(&self) -> SessionDocument {
+        self.parts.clone().into_document(true)
+    }
+
+    pub(crate) fn readonly(&self) -> bool {
+        self.parts.error.is_some()
+            || self.parts.header.is_none()
+            || self.parts.version > SESSION_VERSION
+    }
+
+    pub(crate) fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub(crate) fn error(&self) -> Option<&ConfirmedError> {
+        self.parts.error.as_ref()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn entries(&self) -> &[SessionEntry] {
+        &self.parts.entries
+    }
+}
+
 pub(crate) struct SessionDocument {
     header: Map<String, Value>,
     entries: Vec<SessionEntry>,
@@ -94,71 +159,30 @@ impl SessionDocument {
     }
 
     pub(crate) fn parse(bytes: &[u8]) -> Result<Self, AgentError> {
-        let text = std::str::from_utf8(bytes).map_err(|_| AgentError::SessionInvalid)?;
-        let mut lines = text.lines().filter(|line| !line.trim().is_empty());
-        let Some(header_line) = lines.next() else {
-            return Err(AgentError::SessionInvalid);
-        };
-        let header_value: Value =
-            serde_json::from_str(header_line).map_err(|_| AgentError::SessionInvalid)?;
-        let mut header = header_value
-            .as_object()
-            .cloned()
-            .ok_or(AgentError::SessionInvalid)?;
-        if header.get("type").and_then(Value::as_str) != Some("session") {
+        let parts = parse_confirmed_parts(bytes);
+        if parts.header.is_none() || parts.error.is_some() {
             return Err(AgentError::SessionInvalid);
         }
-        if !header.get("id").is_some_and(|value| value.is_string()) {
-            return Err(AgentError::SessionInvalid);
-        }
-        let version = header
-            .get("version")
-            .and_then(Value::as_u64)
-            .map(|value| value as u32)
-            .unwrap_or(1);
-        let readonly = version > SESSION_VERSION;
-        if header.get("timestamp").is_none() {
-            header.insert(
-                "timestamp".to_owned(),
-                Value::String("1970-01-01T00:00:00.000Z".to_owned()),
-            );
-        }
-        let mut document = Self {
-            header,
-            entries: Vec::new(),
-            index: HashMap::new(),
-            leaf: None,
-            version,
-            readonly,
-        };
-        for line in lines {
-            let value: Value =
-                serde_json::from_str(line).map_err(|_| AgentError::SessionInvalid)?;
-            let raw = value
-                .as_object()
-                .cloned()
-                .ok_or(AgentError::SessionInvalid)?;
-            let entry_type = raw
-                .get("type")
-                .and_then(Value::as_str)
-                .ok_or(AgentError::SessionInvalid)?
-                .to_owned();
-            if entry_type == "session" {
-                return Err(AgentError::SessionInvalid);
-            }
-            document.push_raw(raw)?;
-        }
-        if version == 1 {
+        let mut document = parts.into_document(false);
+        if document.version == 1 {
             document.upgrade_v1();
         }
-        if version == 2 {
+        if document.version == 2 {
             document.upgrade_v2();
         }
         document.validate_structure()?;
         if let Some(last) = document.entries.last() {
             document.leaf = Some(last.id.clone());
         }
+        document.readonly = document.version > SESSION_VERSION;
         Ok(document)
+    }
+
+    pub(crate) fn parse_confirmed_prefix(bytes: &[u8]) -> ConfirmedSession {
+        ConfirmedSession {
+            bytes: bytes.to_vec(),
+            parts: parse_confirmed_parts(bytes),
+        }
     }
 
     fn push_raw(&mut self, mut raw: Map<String, Value>) -> Result<(), AgentError> {
@@ -1046,6 +1070,108 @@ pub(crate) struct SubAgentRecord {
     pub thinking_level: Option<String>,
 }
 
+fn parse_confirmed_parts(bytes: &[u8]) -> ConfirmedParts {
+    let mut parts = ConfirmedParts {
+        header: None,
+        entries: Vec::new(),
+        version: 1,
+        error: None,
+    };
+    let mut document = SessionDocument {
+        header: Map::new(),
+        entries: Vec::new(),
+        index: HashMap::new(),
+        leaf: None,
+        version: 1,
+        readonly: true,
+    };
+    let mut offset = 0usize;
+    let mut saw_content = false;
+    for (index, segment) in bytes.split(|byte| *byte == b'\n').enumerate() {
+        let line_offset = offset;
+        offset += segment.len() + 1;
+        let line_number = index + 1;
+        let line = segment.trim_ascii();
+        if line.is_empty() {
+            continue;
+        }
+        saw_content = true;
+        if parts.header.is_none() {
+            match parse_header(line) {
+                Ok((header, version)) => {
+                    document.header = header.clone();
+                    document.version = version;
+                    parts.header = Some(header);
+                    parts.version = version;
+                }
+                Err(_) => {
+                    parts.error = Some(ConfirmedError {
+                        line: line_number,
+                        offset: line_offset,
+                    });
+                    break;
+                }
+            }
+            continue;
+        }
+        let Some(raw) = serde_json::from_slice::<Value>(line)
+            .ok()
+            .and_then(|value| value.as_object().cloned())
+        else {
+            parts.error = Some(ConfirmedError {
+                line: line_number,
+                offset: line_offset,
+            });
+            break;
+        };
+        if raw.get("type").and_then(Value::as_str) == Some("session") {
+            parts.error = Some(ConfirmedError {
+                line: line_number,
+                offset: line_offset,
+            });
+            break;
+        }
+        if document.push_raw(raw).is_err() {
+            parts.error = Some(ConfirmedError {
+                line: line_number,
+                offset: line_offset,
+            });
+            break;
+        }
+    }
+    if !saw_content {
+        parts.error = Some(ConfirmedError { line: 1, offset: 0 });
+    }
+    parts.entries = document.entries;
+    parts
+}
+
+fn parse_header(line: &[u8]) -> Result<(Map<String, Value>, u32), AgentError> {
+    let value: Value = serde_json::from_slice(line).map_err(|_| AgentError::SessionInvalid)?;
+    let mut header = value
+        .as_object()
+        .cloned()
+        .ok_or(AgentError::SessionInvalid)?;
+    if header.get("type").and_then(Value::as_str) != Some("session") {
+        return Err(AgentError::SessionInvalid);
+    }
+    if !header.get("id").is_some_and(|value| value.is_string()) {
+        return Err(AgentError::SessionInvalid);
+    }
+    let version = header
+        .get("version")
+        .and_then(Value::as_u64)
+        .map(|value| value as u32)
+        .unwrap_or(1);
+    if header.get("timestamp").is_none() {
+        header.insert(
+            "timestamp".to_owned(),
+            Value::String("1970-01-01T00:00:00.000Z".to_owned()),
+        );
+    }
+    Ok((header, version))
+}
+
 fn is_task_boundary(entry: &SessionEntry) -> bool {
     if entry.entry_type == "custom_message" && entry.custom_type() == Some("openflowGoalRound") {
         return true;
@@ -1149,6 +1275,33 @@ mod tests {
         bytes.push_str("{\"type\":\"message\",\"id\":\"a\",\"parentId\":null,\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n");
         bytes.push_str("{\"type\":\"message\",\"id\":\"a\",\"parentId\":null,\"timestamp\":\"2026-01-01T00:00:02.000Z\",\"message\":{\"role\":\"user\",\"content\":\"again\"}}\n");
         assert!(SessionDocument::parse(bytes.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn confirmed_prefix_stops_at_first_unconfirmed_line() {
+        let first = header("s4", 3);
+        let second = "{\"type\":\"message\",\"id\":\"a\",\"parentId\":null,\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"kept\"}}\n";
+        let third = "{\"type\":\"message\",\"id\":\"b\",\"parentId\":null,\"timestamp\":";
+        let bytes = format!("{first}{second}{third}\n");
+        let confirmed = SessionDocument::parse_confirmed_prefix(bytes.as_bytes());
+        assert_eq!(confirmed.entries().len(), 1);
+        assert_eq!(confirmed.entries()[0].id, "a");
+        let error = confirmed.error().unwrap();
+        assert_eq!(error.line, 3);
+        assert_eq!(error.offset, first.len() + second.len());
+        assert!(SessionDocument::parse(bytes.as_bytes()).is_err());
+        let mut document = confirmed.document();
+        assert!(document.readonly());
+        assert!(document.encode().is_err());
+        assert!(
+            document
+                .append_message(
+                    "user",
+                    Value::String("blocked".to_owned()),
+                    "2026-01-01T00:00:02.000Z"
+                )
+                .is_err()
+        );
     }
 }
 

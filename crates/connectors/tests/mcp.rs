@@ -1940,6 +1940,40 @@ done
 "#;
 
 #[cfg(unix)]
+const CLOSE_SCRIPT: &str = r#"
+set -u
+trap '' TERM INT HUP
+pidfile="${CONNECTORS_MCP_TEST_PIDFILE-}"
+ready="${CONNECTORS_MCP_TEST_READY-}"
+if [ -n "$pidfile" ]; then
+  sleep 300 &
+  echo $! > "$pidfile"
+fi
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | awk '{if (match($0, /"id":[0-9]+/)) print substr($0,RSTART+5,RLENGTH-5)}')
+  method=$(printf '%s' "$line" | awk '{if (match($0, /"method":"[^"]*"/)) print substr($0,RSTART+10,RLENGTH-11)}')
+  case "$method" in
+    server/discover)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"tools":{}},"ttlMs":0,"cacheScope":"private"}}\n' "$id"
+      ;;
+    initialize)
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"close-fake","version":"1"}}}\n' "$id"
+      ;;
+    notifications/initialized)
+      ;;
+    tools/call)
+      case "$line" in
+        *'"name":"wait"'*)
+          if [ -n "$ready" ]; then : > "$ready"; fi
+          sleep 300
+          ;;
+      esac
+      ;;
+  esac
+done
+"#;
+
+#[cfg(unix)]
 fn decode_hex(value: &str) -> String {
     let bytes: Vec<u8> = value
         .as_bytes()
@@ -2076,6 +2110,111 @@ async fn stdio_uses_approved_argv_and_closes_process_tree() {
         error_kind(connection.list_tools(&context(5)).await),
         ConnectorErrorCode::Conflict
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn close_runs_connections_concurrently_within_deadline() {
+    const CONNECTIONS: usize = 6;
+    let temporary = TempDir::new().expect("temp dir");
+    let client = McpClient::new().expect("client");
+    let mut connections = Vec::new();
+    let mut pid_files = Vec::new();
+    let mut ready_files = Vec::new();
+    for index in 0..CONNECTIONS {
+        let pid_file = temporary.path().join(format!("close-{index}.pid"));
+        let ready_file = temporary.path().join(format!("close-{index}.ready"));
+        let mut env = BTreeMap::new();
+        env.insert(
+            "CONNECTORS_MCP_TEST_PIDFILE".to_owned(),
+            pid_file.to_string_lossy().into_owned(),
+        );
+        env.insert(
+            "CONNECTORS_MCP_TEST_READY".to_owned(),
+            ready_file.to_string_lossy().into_owned(),
+        );
+        let transport = McpTransport::stdio("/bin/sh")
+            .with_args(["-c", CLOSE_SCRIPT])
+            .with_env(env);
+        let connection = client
+            .connect(
+                McpConnectConfig::new(McpServerId::new(), 1, transport),
+                &context(20),
+            )
+            .await
+            .expect("close connection");
+        connections.push(connection);
+        pid_files.push(pid_file);
+        ready_files.push(ready_file);
+    }
+    let mut calls = Vec::new();
+    for connection in &connections {
+        let connection = connection.clone();
+        let call_context = context(20);
+        calls.push(tokio::spawn(async move {
+            connection
+                .call_tool("wait", json!({"text": "small"}), &call_context)
+                .await
+        }));
+    }
+    for ready_file in &ready_files {
+        let mut ready = false;
+        for _ in 0..100 {
+            if ready_file.exists() {
+                ready = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(ready, "fake server did not pause: {}", ready_file.display());
+    }
+    let payload = "x".repeat(1024 * 1024);
+    for connection in &connections {
+        let connection = connection.clone();
+        let call_context = context(20);
+        let arguments = json!({"text": payload.clone()});
+        calls.push(tokio::spawn(async move {
+            connection.call_tool("wait", arguments, &call_context).await
+        }));
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let started = Instant::now();
+    tokio::time::timeout(Duration::from_secs(5), client.close(&context(2)))
+        .await
+        .expect("close within deadline")
+        .expect("close result");
+    let elapsed = started.elapsed();
+    assert!(
+        elapsed >= Duration::from_secs(1),
+        "close skipped the deadline: {elapsed:?}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(4),
+        "close took {elapsed:?} for {CONNECTIONS} connections"
+    );
+    for pid_file in &pid_files {
+        let pid: u32 = std::fs::read_to_string(pid_file)
+            .expect("pid file")
+            .trim()
+            .parse()
+            .expect("pid");
+        let mut alive = true;
+        for _ in 0..40 {
+            if !process_alive(pid) {
+                alive = false;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(!alive, "background process survived close: {pid}");
+    }
+    for call in calls {
+        let result = tokio::time::timeout(Duration::from_secs(5), call)
+            .await
+            .expect("call settled")
+            .expect("call task");
+        assert!(result.is_err());
+    }
 }
 
 fn public_error_text(error: &ConnectorError) -> String {

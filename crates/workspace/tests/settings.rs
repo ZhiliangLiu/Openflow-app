@@ -257,6 +257,61 @@ async fn legacy_settings_round_trip_preserves_unknown_fields() {
 }
 
 #[tokio::test]
+async fn written_settings_round_trip_preserves_unknown_fields_and_key_order() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let path = directory.path().join("settings.json");
+    let fixture = include_bytes!("fixtures/legacy-settings-written.json");
+    std::fs::write(&path, fixture).expect("fixture");
+    let store = SettingsStore::open(directory.path()).await.expect("store");
+    let registry = ProjectRegistry::new(store.clone());
+    assert_eq!(
+        registry
+            .current()
+            .expect("current")
+            .expect("project")
+            .name(),
+        "一号项目"
+    );
+    assert_eq!(registry.recent().expect("recent").len(), 2);
+    assert_eq!(registry.scenes().expect("scenes").len(), 1);
+
+    let mut expected: Value = serde_json::from_slice(fixture).expect("json");
+    expected["settings"]["ui"]["startupAnimation"] = Value::Bool(false);
+    store
+        .set(&["settings", "ui", "startupAnimation"], Value::Bool(false))
+        .await
+        .expect("set");
+    store.reload().await.expect("reload");
+    let written: Value =
+        serde_json::from_slice(&std::fs::read(&path).expect("read")).expect("json");
+    assert_eq!(
+        serde_json::to_string(&written).expect("json"),
+        serde_json::to_string(&expected).expect("json")
+    );
+    assert_eq!(
+        written
+            .as_object()
+            .expect("object")
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        [
+            "settings",
+            "pluginInstalledAt",
+            "mediaGenerationDisabledOnce",
+            "mcpServers",
+            "unknownTopLevel",
+            "非ASCII顶层",
+        ]
+    );
+    assert_eq!(
+        written["settings"]["stores"]["openflow.projectList"]["projectList"][0]["未知项目字段"],
+        "保留"
+    );
+    assert_eq!(written["非ASCII顶层"]["value"], "保留");
+}
+
+#[tokio::test]
 async fn clearing_current_project_preserves_recent_projects_and_unknown_fields() {
     let (directory, store) = fixture_store().await;
     let registry = ProjectRegistry::new(store.clone());

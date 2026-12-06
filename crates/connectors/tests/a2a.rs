@@ -6,6 +6,16 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use a2a::CancelTaskRequest;
+use a2a::GetTaskRequest;
+use a2a::Message;
+use a2a::Part;
+use a2a::Role;
+use a2a::SendMessageRequest;
+use a2a_client::ServiceParams;
+use a2a_client::Transport;
+use a2a_client::jsonrpc::JsonRpcTransport;
+use a2a_client::rest::RestTransport;
 use connectors::a2a::A2aCardSummary;
 use connectors::a2a::A2aClient;
 use connectors::a2a::A2aContinuation;
@@ -18,6 +28,7 @@ use connectors::a2a::A2aRun;
 use connectors::a2a::A2aRunInput;
 use connectors::a2a::A2aStatus;
 use connectors::a2a::A2aTeamRecord;
+use connectors::a2a::BoundedA2aTransport;
 use connectors::contracts::ConnectorErrorCode;
 use connectors::contracts::RequestContext;
 use serde_json::Value;
@@ -2026,4 +2037,520 @@ async fn requires_remote_confirmation_before_reporting_cancelled() {
     assert!(late_run.next().await.is_none());
     assert_eq!(cancel_count(&server), 5);
     assert_eq!(user_send_count(&server), 6);
+}
+
+const OVERSIZED_BYTES: usize = 8 * 1024 * 1024 + 1024;
+
+fn oversized_json_body(request: &RecordedRequest) -> Reply {
+    let text = "x".repeat(OVERSIZED_BYTES);
+    let task = task_value("task-large", "ctx-large", "TASK_STATE_WORKING", Some(&text));
+    let body = json!({
+        "jsonrpc": "2.0",
+        "id": rpc_id(request),
+        "result": { "task": task }
+    })
+    .to_string();
+    Reply::Fixed {
+        status: 200,
+        content_type: "application/json".to_owned(),
+        body: gzip_deflate(body.as_bytes()),
+        headers: vec![("content-encoding".to_owned(), "gzip".to_owned())],
+    }
+}
+
+fn oversized_event() -> Value {
+    let text = "x".repeat(OVERSIZED_BYTES);
+    json!({
+        "task": task_value("task-event", "ctx-event", "TASK_STATE_WORKING", Some(&text))
+    })
+}
+
+struct BitWriter {
+    bytes: Vec<u8>,
+    bit: u8,
+}
+
+impl BitWriter {
+    fn new() -> Self {
+        Self {
+            bytes: Vec::new(),
+            bit: 0,
+        }
+    }
+
+    fn push(&mut self, value: bool) {
+        if self.bit == 0 {
+            self.bytes.push(0);
+        }
+        if value && let Some(last) = self.bytes.last_mut() {
+            *last |= 1 << self.bit;
+        }
+        self.bit = (self.bit + 1) % 8;
+    }
+
+    fn put(&mut self, value: u32, count: u32) {
+        for index in 0..count {
+            self.push((value >> index) & 1 == 1);
+        }
+    }
+
+    fn code(&mut self, value: u16, count: u32) {
+        for index in (0..count).rev() {
+            self.push((value >> index) & 1 == 1);
+        }
+    }
+}
+
+fn literal_code(value: u8) -> (u16, u32) {
+    match value {
+        0..=143 => (0x30 + u16::from(value), 8),
+        _ => (0x190 + u16::from(value) - 144, 9),
+    }
+}
+
+fn length_code(length: usize) -> (u16, u32, u32) {
+    let (symbol, extra, bits) = match length {
+        3..=10 => (257 + (length - 3) as u16, 0, 0),
+        11..=18 => (
+            265 + ((length - 11) / 2) as u16,
+            ((length - 11) % 2) as u32,
+            1,
+        ),
+        19..=34 => (
+            269 + ((length - 19) / 4) as u16,
+            ((length - 19) % 4) as u32,
+            2,
+        ),
+        35..=66 => (
+            273 + ((length - 35) / 8) as u16,
+            ((length - 35) % 8) as u32,
+            3,
+        ),
+        67..=130 => (
+            277 + ((length - 67) / 16) as u16,
+            ((length - 67) % 16) as u32,
+            4,
+        ),
+        131..=257 => (
+            281 + ((length - 131) / 32) as u16,
+            ((length - 131) % 32) as u32,
+            5,
+        ),
+        _ => (285, 0, 0),
+    };
+    let code = if symbol < 280 {
+        symbol - 256
+    } else {
+        0xC0 + (symbol - 280)
+    };
+    (code, extra, bits)
+}
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut table = [0u32; 256];
+    for (index, slot) in table.iter_mut().enumerate() {
+        let mut value = index as u32;
+        for _ in 0..8 {
+            value = if value & 1 == 1 {
+                (value >> 1) ^ 0xedb8_8320
+            } else {
+                value >> 1
+            };
+        }
+        *slot = value;
+    }
+    let mut crc = 0xffff_ffffu32;
+    for byte in bytes {
+        let index = usize::try_from((crc ^ u32::from(*byte)) & 0xff).unwrap_or(0);
+        crc = (crc >> 8) ^ table[index];
+    }
+    !crc
+}
+
+fn gzip_deflate(input: &[u8]) -> Vec<u8> {
+    let mut writer = BitWriter::new();
+    writer.put(1, 1);
+    writer.put(1, 2);
+    let mut index = 0;
+    while index < input.len() {
+        let byte = input[index];
+        let mut run = 1;
+        while index + run < input.len() && input[index + run] == byte && run < 258 {
+            run += 1;
+        }
+        if run >= 4 {
+            let (code, count) = literal_code(byte);
+            writer.code(code, count);
+            let mut remaining = run - 1;
+            while remaining >= 3 {
+                let length = remaining.min(258);
+                let (code, extra, count) = length_code(length);
+                writer.code(code, if code < 0xC0 { 7 } else { 8 });
+                writer.put(extra, count);
+                writer.put(0, 5);
+                remaining -= length;
+            }
+            for _ in 0..remaining {
+                let (code, count) = literal_code(byte);
+                writer.code(code, count);
+            }
+            index += run;
+        } else {
+            let (code, count) = literal_code(byte);
+            writer.code(code, count);
+            index += 1;
+        }
+    }
+    writer.code(0, 7);
+    let mut gzip = vec![0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff];
+    gzip.extend_from_slice(&writer.bytes);
+    gzip.extend_from_slice(&crc32(input).to_le_bytes());
+    let size = u32::try_from(input.len()).unwrap_or(u32::MAX);
+    gzip.extend_from_slice(&size.to_le_bytes());
+    gzip
+}
+
+fn user_send_requests(server: &Server) -> usize {
+    server.count(|request| {
+        matches!(
+            rpc_method(request).as_str(),
+            "SendMessage" | "SendStreamingMessage"
+        )
+    })
+}
+
+#[tokio::test]
+async fn rejects_oversized_response_and_event() {
+    let server = Server::start(|base| {
+        let interface = format!("{base}/jsonrpc");
+        let streaming_card = simple_card(&interface, "JSONRPC", true);
+        let single_card = simple_card(&interface, "JSONRPC", false);
+        Arc::new(move |request| {
+            let streaming_card = streaming_card.clone();
+            let single_card = single_card.clone();
+            Box::pin(async move {
+                if request.method == "GET" && request.path == "/stream-card" {
+                    return Reply::raw_json(streaming_card);
+                }
+                if request.method == "GET" && request.path == "/single-card" {
+                    return Reply::raw_json(single_card);
+                }
+                if request.method == "POST" && request.path == "/jsonrpc" {
+                    match rpc_method(&request).as_str() {
+                        "SendMessage" => {
+                            let text = message_text(&request).unwrap_or_default();
+                            if matches!(text.as_str(), "once-large" | "once-known-large") {
+                                return oversized_json_body(&request);
+                            }
+                        }
+                        "SendStreamingMessage" => {
+                            let text = message_text(&request).unwrap_or_default();
+                            match text.as_str() {
+                                "event-large" => {
+                                    return Reply::sse(sse(
+                                        &[oversized_event()],
+                                        true,
+                                        Some(&request),
+                                    ));
+                                }
+                                "event-known-large" => {
+                                    let first = json!({ "task": task_value(
+                                        "task-event",
+                                        "ctx-event",
+                                        "TASK_STATE_WORKING",
+                                        Some("partial"),
+                                    ) });
+                                    let mut body = sse(&[first], true, Some(&request));
+                                    body.push_str(&sse(&[oversized_event()], true, Some(&request)));
+                                    return Reply::sse(body);
+                                }
+                                "event-bomb" => {
+                                    let event = json!({ "task": task_value(
+                                        "task-bomb",
+                                        "ctx-bomb",
+                                        "TASK_STATE_WORKING",
+                                        Some(&"y".repeat(OVERSIZED_BYTES)),
+                                    ) });
+                                    let body = sse(&[event], true, Some(&request));
+                                    return Reply::Fixed {
+                                        status: 200,
+                                        content_type: "text/event-stream".to_owned(),
+                                        body: gzip_deflate(body.as_bytes()),
+                                        headers: vec![(
+                                            "content-encoding".to_owned(),
+                                            "gzip".to_owned(),
+                                        )],
+                                    };
+                                }
+                                _ => {}
+                            }
+                        }
+                        "GetTask" => {
+                            let id = rpc_param(&request, "id").unwrap_or_default();
+                            let context_id = match id.as_str() {
+                                "task-event" => "ctx-event",
+                                "task-bomb" => "ctx-bomb",
+                                _ => "ctx",
+                            };
+                            if matches!(id.as_str(), "task-known" | "task-event") {
+                                return rpc_result(
+                                    &request,
+                                    task_value(
+                                        &id,
+                                        context_id,
+                                        "TASK_STATE_COMPLETED",
+                                        Some("recovered"),
+                                    ),
+                                );
+                            }
+                            return rpc_result(
+                                &request,
+                                task_value(&id, context_id, "TASK_STATE_WORKING", Some("busy")),
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+                Reply::status(404)
+            })
+        })
+    })
+    .await;
+    let client = A2aClient::new().expect("client");
+    let single = client
+        .connect(
+            &A2aEndpoint::new(server.url("/single-card")).expect("endpoint"),
+            context(60, CancellationToken::new()),
+        )
+        .await
+        .expect("connection");
+    let streaming = client
+        .connect(
+            &A2aEndpoint::new(server.url("/stream-card")).expect("endpoint"),
+            context(60, CancellationToken::new()),
+        )
+        .await
+        .expect("connection");
+
+    let mut unknown = single
+        .run(
+            A2aRunInput::new("once-large").expect("input"),
+            context(60, CancellationToken::new()),
+        )
+        .expect("run");
+    let events = collect_events(&mut unknown).await;
+    assert_eq!(finished(&events).status(), A2aStatus::ResultUnknown);
+    assert_eq!(
+        finished(&events).error().map(|error| error.kind()),
+        Some(ConnectorErrorCode::TooLarge)
+    );
+    assert_eq!(query_count(&server), 0);
+
+    let continuation = A2aContinuation::new(Some("task-known"), None).expect("continuation");
+    let mut known = single
+        .run(
+            A2aRunInput::new("once-known-large")
+                .expect("input")
+                .with_continuation(continuation.clone()),
+            context(60, CancellationToken::new()),
+        )
+        .expect("run");
+    let events = collect_events(&mut known).await;
+    assert_eq!(finished(&events).status(), A2aStatus::Completed);
+    assert_eq!(finished(&events).error().map(|error| error.kind()), None);
+    assert_eq!(text_of(finished(&events).parts()), "recovered");
+    assert_eq!(query_count(&server), 1);
+
+    let mut event_unknown = streaming
+        .run(
+            A2aRunInput::new("event-large").expect("input"),
+            context(60, CancellationToken::new()),
+        )
+        .expect("run");
+    let events = collect_events(&mut event_unknown).await;
+    assert_eq!(finished(&events).status(), A2aStatus::ResultUnknown);
+    assert_eq!(
+        finished(&events).error().map(|error| error.kind()),
+        Some(ConnectorErrorCode::TooLarge)
+    );
+    assert_eq!(query_count(&server), 1);
+
+    let mut event_known = streaming
+        .run(
+            A2aRunInput::new("event-known-large").expect("input"),
+            context(60, CancellationToken::new()),
+        )
+        .expect("run");
+    let events = collect_events(&mut event_known).await;
+    assert_eq!(finished(&events).status(), A2aStatus::Completed);
+    assert_eq!(finished(&events).error().map(|error| error.kind()), None);
+    assert_eq!(query_count(&server), 2);
+
+    let bomb_continuation = A2aContinuation::new(Some("task-bomb"), None).expect("continuation");
+    let mut bomb = streaming
+        .run(
+            A2aRunInput::new("event-bomb")
+                .expect("input")
+                .with_continuation(bomb_continuation),
+            context(60, CancellationToken::new()),
+        )
+        .expect("run");
+    let events = collect_events(&mut bomb).await;
+    assert_eq!(finished(&events).status(), A2aStatus::ResultUnknown);
+    assert_eq!(
+        finished(&events).error().map(|error| error.kind()),
+        Some(ConnectorErrorCode::TooLarge)
+    );
+    assert_eq!(query_count(&server), 3);
+
+    assert_eq!(user_send_requests(&server), 5);
+    for text in [
+        "once-large",
+        "once-known-large",
+        "event-large",
+        "event-known-large",
+        "event-bomb",
+    ] {
+        assert_eq!(
+            server.count(|request| message_text(request).as_deref() == Some(text)),
+            1,
+            "{text}"
+        );
+    }
+    assert_eq!(
+        server.count(|request| {
+            rpc_method(request) == "GetTask"
+                && rpc_param(request, "id").as_deref() == Some("task-bomb")
+        }),
+        1
+    );
+}
+
+fn normalized_rpc_body(request: &RecordedRequest) -> Value {
+    let mut value = request_value(request);
+    if value.get("jsonrpc").is_some()
+        && let Some(object) = value.as_object_mut()
+    {
+        object.remove("id");
+    }
+    value
+}
+
+fn last_request(server: &Server) -> RecordedRequest {
+    server.requests().pop().expect("recorded request")
+}
+
+fn compare_requests(expected: &RecordedRequest, actual: &RecordedRequest) {
+    assert_eq!(actual.method, expected.method);
+    assert_eq!(actual.path, expected.path);
+    assert_eq!(normalized_rpc_body(actual), normalized_rpc_body(expected));
+    assert_eq!(
+        actual.headers.get("a2a-version"),
+        expected.headers.get("a2a-version")
+    );
+}
+
+#[tokio::test]
+async fn wire_format_matches_sdk_transports() {
+    let server = Server::start(|_base| {
+        Arc::new(move |request| {
+            Box::pin(async move {
+                if request.method == "POST" && request.path == "/jsonrpc" {
+                    match rpc_method(&request).as_str() {
+                        "SendMessage" => {
+                            let task =
+                                task_value("task-wire", "ctx-wire", "TASK_STATE_COMPLETED", None);
+                            return rpc_result(&request, json!({ "task": task }));
+                        }
+                        "GetTask" | "CancelTask" => {
+                            let id = rpc_param(&request, "id").unwrap_or_default();
+                            let state = if rpc_method(&request) == "CancelTask" {
+                                "TASK_STATE_CANCELED"
+                            } else {
+                                "TASK_STATE_COMPLETED"
+                            };
+                            return rpc_result(&request, task_value(&id, "ctx-wire", state, None));
+                        }
+                        _ => {}
+                    }
+                }
+                if request.method == "POST" && request.path.ends_with("/message:send") {
+                    return Reply::json(json!({
+                        "task": task_value("task-wire", "ctx-wire", "TASK_STATE_COMPLETED", None)
+                    }));
+                }
+                if request.method == "GET" && request.path.contains("/tasks/") {
+                    return Reply::json(task_value(
+                        "task/one two?three",
+                        "ctx-wire",
+                        "TASK_STATE_COMPLETED",
+                        None,
+                    ));
+                }
+                if request.method == "POST" && request.path.ends_with(":cancel") {
+                    return Reply::json(task_value(
+                        "task/one two?three",
+                        "ctx-wire",
+                        "TASK_STATE_CANCELED",
+                        None,
+                    ));
+                }
+                Reply::status(404)
+            })
+        })
+    })
+    .await;
+    let http = reqwest::Client::builder().build().expect("http client");
+    let mut message = Message::new(Role::User, vec![Part::text("wire")]);
+    message.message_id = "message-wire".to_owned();
+    let send = SendMessageRequest {
+        message,
+        configuration: None,
+        metadata: None,
+        tenant: Some("team/a b".to_owned()),
+    };
+    let get = GetTaskRequest {
+        id: "task/one two?three".to_owned(),
+        history_length: Some(4),
+        tenant: Some("team/a b".to_owned()),
+    };
+    let cancel = CancelTaskRequest {
+        id: "task/one two?three".to_owned(),
+        metadata: None,
+        tenant: Some("team/a b".to_owned()),
+    };
+    let mut params = ServiceParams::new();
+    params.insert("A2A-Version".to_owned(), vec!["1.0".to_owned()]);
+
+    let sdk_rpc = JsonRpcTransport::new(http.clone(), server.url("/jsonrpc"));
+    let sdk_rest = RestTransport::new(http.clone(), server.url("/rest"));
+    let ours_rpc = BoundedA2aTransport::json_rpc(http.clone(), server.url("/jsonrpc"));
+    let ours_rest = BoundedA2aTransport::rest(http.clone(), server.url("/rest"));
+
+    for (sdk, ours) in [
+        (&sdk_rpc as &dyn Transport, &ours_rpc as &dyn Transport),
+        (&sdk_rest as &dyn Transport, &ours_rest as &dyn Transport),
+    ] {
+        sdk.send_message(&params, &send).await.expect("sdk send");
+        let expected = last_request(&server);
+        ours.send_message(&params, &send)
+            .await
+            .expect("bounded send");
+        let actual = last_request(&server);
+        compare_requests(&expected, &actual);
+
+        sdk.get_task(&params, &get).await.expect("sdk get");
+        let expected = last_request(&server);
+        ours.get_task(&params, &get).await.expect("bounded get");
+        let actual = last_request(&server);
+        compare_requests(&expected, &actual);
+
+        sdk.cancel_task(&params, &cancel).await.expect("sdk cancel");
+        let expected = last_request(&server);
+        ours.cancel_task(&params, &cancel)
+            .await
+            .expect("bounded cancel");
+        let actual = last_request(&server);
+        compare_requests(&expected, &actual);
+    }
 }

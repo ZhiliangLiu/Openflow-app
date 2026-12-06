@@ -17,7 +17,6 @@ use crate::access::StructuralEntry;
 use crate::access::StructuralKey;
 use crate::access::StructuralPermit;
 use crate::access::WritePermit;
-use crate::access::coordinator_for;
 use crate::error::WorkspaceError;
 use crate::path::WorkspacePath;
 use crate::platform::DirectoryHandle;
@@ -126,6 +125,10 @@ impl DirectoryEntry {
     pub fn entry_type(&self) -> EntryType {
         self.entry_type
     }
+
+    pub(crate) fn new(path: WorkspacePath, entry_type: EntryType) -> Self {
+        Self { path, entry_type }
+    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -193,7 +196,7 @@ struct ResolvedLock {
 
 impl Workspace {
     pub fn new(root: WorkspaceRoot) -> Self {
-        let coordinator = coordinator_for(root.identity());
+        let coordinator = root.coordinator().clone();
         Self { root, coordinator }
     }
 
@@ -228,7 +231,36 @@ impl Workspace {
             .await?;
         let cancel = cancel.clone();
         blocking("read file", move || {
-            Self::read_prepared(prepared, permit, cancel)
+            Self::read_prepared(prepared, permit, cancel, None)
+        })
+        .await
+    }
+
+    pub async fn read_limited(
+        &self,
+        path: &WorkspacePath,
+        max_bytes: u64,
+        cancel: &CancellationToken,
+    ) -> Result<FileContent, WorkspaceError> {
+        if path.as_str().is_empty() {
+            return Err(WorkspaceError::UnsupportedEntry);
+        }
+        if cancel.is_cancelled() {
+            return Err(WorkspaceError::Cancelled);
+        }
+        let workspace = self.clone();
+        let requested = path.clone();
+        let prepared = blocking("prepare file read", move || {
+            workspace.prepare_read(&requested)
+        })
+        .await?;
+        let permit = self
+            .coordinator
+            .acquire_read(prepared.key.clone(), prepared.path.clone(), cancel)
+            .await?;
+        let cancel = cancel.clone();
+        blocking("read file", move || {
+            Self::read_prepared(prepared, permit, cancel, Some(max_bytes))
         })
         .await
     }
@@ -480,25 +512,21 @@ impl Workspace {
         prepared: PreparedRead,
         permit: ReadPermit,
         cancel: CancellationToken,
+        max_bytes: Option<u64>,
     ) -> Result<FileContent, WorkspaceError> {
         let _permit = permit;
         let mut file = prepared.parent.open_regular_file(&prepared.leaf)?;
-        let mut bytes = Vec::new();
-        let mut hasher = Sha256::new();
-        let mut buffer = [0_u8; READ_CHUNK];
-        loop {
-            if cancel.is_cancelled() {
-                return Err(WorkspaceError::Cancelled);
+        if let Some(max_bytes) = max_bytes {
+            let length = file
+                .metadata()
+                .map(|metadata| metadata.len())
+                .map_err(|error| WorkspaceError::io("read file metadata", None, error))?;
+            if length > max_bytes {
+                return Err(WorkspaceError::FileTooLarge);
             }
-            let read = file
-                .read(&mut buffer)
-                .map_err(|error| WorkspaceError::io("read file", None, error))?;
-            if read == 0 {
-                break;
-            }
-            bytes.extend_from_slice(&buffer[..read]);
-            hasher.update(&buffer[..read]);
         }
+        let mut hasher = Sha256::new();
+        let bytes = read_all_limited(&mut file, max_bytes, &cancel, &mut hasher)?;
         Ok(FileContent {
             path: prepared.path,
             entry_key: prepared.key,
@@ -854,6 +882,35 @@ fn hash_file(mut file: std::fs::File) -> Result<FileRevision, WorkspaceError> {
     Ok(FileRevision::from_digest(hasher.finalize()))
 }
 
+fn read_all_limited(
+    reader: &mut impl Read,
+    max_bytes: Option<u64>,
+    cancel: &CancellationToken,
+    hasher: &mut Sha256,
+) -> Result<Vec<u8>, WorkspaceError> {
+    let mut bytes = Vec::new();
+    let mut buffer = [0_u8; READ_CHUNK];
+    loop {
+        if cancel.is_cancelled() {
+            return Err(WorkspaceError::Cancelled);
+        }
+        let read = reader
+            .read(&mut buffer)
+            .map_err(|error| WorkspaceError::io("read file", None, error))?;
+        if read == 0 {
+            break;
+        }
+        if let Some(max_bytes) = max_bytes
+            && bytes.len() as u64 + read as u64 > max_bytes
+        {
+            return Err(WorkspaceError::FileTooLarge);
+        }
+        bytes.extend_from_slice(&buffer[..read]);
+        hasher.update(&buffer[..read]);
+    }
+    Ok(bytes)
+}
+
 fn cleanup_temp(parent: &DirectoryHandle, temp: &str, identity: EntryIdentity) {
     let matches = matches!(
         parent.inspect(temp),
@@ -928,7 +985,16 @@ mod failpoints {
 mod tests {
     use super::*;
     use crate::platform::WorkspaceRoot;
+    use std::io::Write as _;
     use std::os::unix::fs::PermissionsExt;
+
+    fn report_case_sensitive_skip(test: &str) {
+        writeln!(
+            std::io::stderr(),
+            "{test} skipped: filesystem is case-sensitive"
+        )
+        .expect("report skipped test");
+    }
 
     fn temporary_root() -> (tempfile::TempDir, WorkspaceRoot) {
         let directory = tempfile::tempdir().expect("tempdir");
@@ -1125,6 +1191,7 @@ mod tests {
         std::fs::create_dir(directory.path().join("Assets")).expect("assets");
         std::fs::write(directory.path().join("Assets/canvas.json"), b"canvas").expect("canvas");
         if !directory.path().join("assets").exists() {
+            report_case_sensitive_skip("structural_permits_cover_directory_aliases");
             return;
         }
         let workspace = Workspace::new(root);
@@ -1159,6 +1226,7 @@ mod tests {
         let (directory, root) = temporary_root();
         std::fs::create_dir(directory.path().join("Assets")).expect("assets");
         if !directory.path().join("assets").exists() {
+            report_case_sensitive_skip("alias_spelled_missing_leaf_conflicts");
             return;
         }
         let workspace = Workspace::new(root);
@@ -1194,6 +1262,7 @@ mod tests {
         std::fs::create_dir(directory.path().join("Assets")).expect("assets");
         std::fs::write(directory.path().join("Assets/Existing.txt"), b"value").expect("file");
         if !directory.path().join("assets").exists() {
+            report_case_sensitive_skip("existing_target_alias_still_resolves_to_disk_spelling");
             return;
         }
         let workspace = Workspace::new(root);
@@ -1210,6 +1279,10 @@ mod tests {
     async fn alias_key_survives_overwrite() {
         let (directory, root) = temporary_root();
         std::fs::write(directory.path().join("Hello.txt"), b"one").expect("write");
+        if !directory.path().join("hello.txt").exists() {
+            report_case_sensitive_skip("alias_key_survives_overwrite");
+            return;
+        }
         let workspace = Workspace::new(root);
         let cancel = CancellationToken::new();
         let alias = WorkspacePath::parse("hello.txt").expect("path");
@@ -1298,5 +1371,13 @@ mod tests {
             .map(|entry| entry.path().as_str().to_owned())
             .collect::<Vec<_>>();
         assert_eq!(names, vec!["ok.txt".to_owned()]);
+    }
+
+    #[test]
+    fn read_limited_rejects_while_streaming() {
+        let mut reader = std::io::Cursor::new(vec![7_u8; 32]);
+        let mut hasher = Sha256::new();
+        let result = read_all_limited(&mut reader, Some(8), &CancellationToken::new(), &mut hasher);
+        assert!(matches!(result, Err(WorkspaceError::FileTooLarge)));
     }
 }

@@ -125,8 +125,8 @@ async fn template_sync_generation_downloads_asset() {
     ))
     .await;
     assert!(matches!(
-        &events[1],
-        TaskEvent::Succeeded { output, .. }
+        events.last(),
+        Some(TaskEvent::Succeeded { output, .. })
             if output[0].source == MediaSource::Bytes(vec![4, 5, 6])
     ));
 }
@@ -202,8 +202,9 @@ async fn template_async_poll_resumes_and_reports_identity() {
     ))
     .await;
     assert!(matches!(
-        &events[1],
-        TaskEvent::Succeeded { output, .. } if output[0].source == MediaSource::Bytes(vec![7])
+        events.last(),
+        Some(TaskEvent::Succeeded { output, .. })
+            if output[0].source == MediaSource::Bytes(vec![7])
     ));
     assert!(
         sink.checkpoints
@@ -374,8 +375,8 @@ async fn volcengine_seedream_is_sync_and_downloads_url() {
     ))
     .await;
     assert!(matches!(
-        &events[1],
-        TaskEvent::Succeeded { output, .. }
+        events.last(),
+        Some(TaskEvent::Succeeded { output, .. })
             if output[0].source == MediaSource::Bytes(vec![1, 2])
     ));
 }
@@ -420,14 +421,14 @@ async fn volcengine_seedance_submits_polls_and_cancels() {
     ))
     .await;
     assert!(matches!(
-        &events[1],
-        TaskEvent::Succeeded { output, .. }
+        events.last(),
+        Some(TaskEvent::Succeeded { output, .. })
             if output[0].source == MediaSource::Bytes(vec![3, 4])
     ));
 }
 
 #[tokio::test]
-async fn volcengine_cancels_after_acceptance_checkpoint_failure() {
+async fn volcengine_keeps_polling_after_acceptance_checkpoint_failure() {
     let server = MockServer::start().await;
     Mock::given(method("POST"))
         .and(path("/api/v3/contents/generations/tasks"))
@@ -436,9 +437,17 @@ async fn volcengine_cancels_after_acceptance_checkpoint_failure() {
         })))
         .mount(&server)
         .await;
-    Mock::given(method("DELETE"))
+    Mock::given(method("GET"))
         .and(path("/api/v3/contents/generations/tasks/task-1"))
-        .respond_with(ResponseTemplate::new(204))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "status": "succeeded",
+            "content": { "video_url": format!("{}/video.mp4", server.uri()) }
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/video.mp4"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![3, 4]))
         .mount(&server)
         .await;
     let sink = Sink::failing(SubmissionStage::Accepted);
@@ -452,5 +461,13 @@ async fn volcengine_cancels_after_acceptance_checkpoint_failure() {
         CancellationToken::new(),
     ))
     .await;
-    assert!(matches!(events[1], TaskEvent::Cancelled { .. }));
+    assert!(matches!(events.last(), Some(TaskEvent::Succeeded { .. })));
+    let deletes = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|request| request.method == wiremock::http::Method::DELETE)
+        .count();
+    assert_eq!(deletes, 0);
 }

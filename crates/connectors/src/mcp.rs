@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
+use futures::future::join_all;
 use http::header::{HeaderName, HeaderValue};
 use logging::Secret;
 use rmcp::model::{
@@ -55,6 +56,7 @@ const HEADER_NAME_LIMIT: usize = 256;
 const EVENT_CAPACITY: usize = 32;
 const STDERR_LIMIT: usize = 8 * 1024;
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(1);
+const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex
@@ -1600,8 +1602,13 @@ impl ConnectionInner {
     }
 
     async fn shutdown(&self, status: McpStatus) {
+        self.shutdown_until(status, Instant::now() + CLEANUP_TIMEOUT)
+            .await;
+    }
+
+    async fn shutdown_until(&self, status: McpStatus, deadline: Instant) -> bool {
         if self.closed.swap(true, Ordering::AcqRel) {
-            return;
+            return false;
         }
         self.events.set_status(status);
         self.cancel.cancel();
@@ -1609,13 +1616,16 @@ impl ConnectionInner {
         if let Some(handle) = handle {
             handle.abort();
         }
+        let mut forced = false;
         let service = lock(&self.service).take();
         if let Some(mut service) = service {
-            match service.close_with_timeout(CLEANUP_TIMEOUT).await {
-                Ok(_) => {}
-                Err(_) => {
+            let deadline = tokio::time::Instant::from_std(deadline);
+            match tokio::time::timeout_at(deadline, service.close()).await {
+                Ok(Ok(_)) => {}
+                Ok(Err(_)) => {
                     logging::debug!(status = "failed", "request finished");
                 }
+                Err(_) => forced = true,
             }
         }
         let process = lock(&self.stdio).take();
@@ -1637,6 +1647,7 @@ impl ConnectionInner {
             status = "stopped",
             "connection closed"
         );
+        forced
     }
 
     async fn list_tools_for_test(
@@ -2525,8 +2536,10 @@ impl McpClient {
     pub async fn disconnect(
         &self,
         server: McpServerId,
-        _context: &RequestContext,
+        context: &RequestContext,
     ) -> Result<(), ConnectorError> {
+        let started = Instant::now();
+        let deadline = effective_deadline(context, CLOSE_TIMEOUT);
         let slot = lock(&self.registry).remove(&server);
         if let Some(slot) = slot {
             slot.closed.store(true, Ordering::Release);
@@ -2541,19 +2554,33 @@ impl McpClient {
                     SlotState::Failed { .. } | SlotState::Empty => (None, false),
                 };
             bump_version(&slot);
-            if let Some(connection) = connection {
-                connection.shutdown(McpStatus::Disabled).await;
+            if let Some(connection) = connection
+                && connection
+                    .shutdown_until(McpStatus::Disabled, deadline)
+                    .await
+            {
+                logging::warn!(
+                    connections = 1,
+                    duration_ms = duration_millis(started),
+                    status = "forced",
+                    "connections force terminated"
+                );
             }
             if connecting {
-                match tokio::time::timeout(Duration::from_secs(3), receiver.changed()).await {
-                    Ok(Ok(())) | Ok(Err(_)) | Err(_) => {}
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if !remaining.is_zero() {
+                    match tokio::time::timeout(remaining, receiver.changed()).await {
+                        Ok(Ok(())) | Ok(Err(_)) | Err(_) => {}
+                    }
                 }
             }
         }
         Ok(())
     }
 
-    pub async fn close(&self, _context: &RequestContext) -> Result<(), ConnectorError> {
+    pub async fn close(&self, context: &RequestContext) -> Result<(), ConnectorError> {
+        let started = Instant::now();
+        let deadline = effective_deadline(context, CLOSE_TIMEOUT);
         let slots: Vec<ServerSlot> = {
             let mut registry = lock(&self.registry);
             if self.closed.swap(true, Ordering::AcqRel) {
@@ -2583,18 +2610,24 @@ impl McpClient {
             }
             bump_version(&slot);
         }
-        for connection in connections {
-            connection.shutdown(McpStatus::Disabled).await;
-        }
-        let wait_until = Instant::now() + Duration::from_secs(3);
-        for mut receiver in connecting {
-            let remaining = wait_until.saturating_duration_since(Instant::now());
-            if remaining.is_zero() {
-                break;
-            }
-            match tokio::time::timeout(remaining, receiver.changed()).await {
+        let shutdowns = connections
+            .iter()
+            .map(|connection| connection.shutdown_until(McpStatus::Disabled, deadline));
+        let timeout_deadline = tokio::time::Instant::from_std(deadline);
+        let connect_waits = connecting.into_iter().map(|mut receiver| async move {
+            match tokio::time::timeout_at(timeout_deadline, receiver.changed()).await {
                 Ok(Ok(())) | Ok(Err(_)) | Err(_) => {}
             }
+        });
+        let (forced, _) = tokio::join!(join_all(shutdowns), join_all(connect_waits));
+        let forced = forced.iter().filter(|forced| **forced).count();
+        if forced > 0 {
+            logging::warn!(
+                connections = forced,
+                duration_ms = duration_millis(started),
+                status = "forced",
+                "connections force terminated"
+            );
         }
         Ok(())
     }

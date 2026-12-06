@@ -12,9 +12,18 @@ use url::Url;
 
 use crate::contracts::*;
 use crate::media::{http_client, now_millis};
+use crate::readonly::{DEFAULT_BALANCE_DEADLINE, DEFAULT_PRICE_DEADLINE, retry};
 use logging::Secret;
 
 const TEMPLATE_VERSION: u32 = 1;
+const UNSUPPORTED_TOP_LEVEL_FIELDS: [&str; 5] = [
+    "modelsUrl",
+    "refreshToken",
+    "refreshUrl",
+    "tokenUrl",
+    "oauth",
+];
+const UNSUPPORTED_MAPPING_FIELDS: [&str; 5] = ["expression", "expr", "concat", "join", "script"];
 
 pub(crate) struct TemplateAdapter {
     base_url: Url,
@@ -147,6 +156,8 @@ struct RequestTemplate {
     query: Option<Map<String, Value>>,
     #[serde(default)]
     json: Option<Value>,
+    #[serde(flatten)]
+    extra: Map<String, Value>,
 }
 
 impl TemplateAdapter {
@@ -156,7 +167,11 @@ impl TemplateAdapter {
         secret: Secret<String>,
     ) -> Result<Arc<dyn MediaProviderPlugin>, ProviderError> {
         let identity = format!("template-{:x}", Sha256::digest(document));
-        let document: TemplateDocument = serde_json::from_slice(document).map_err(|error| {
+        let value: Value = serde_json::from_slice(document).map_err(|error| {
+            ProviderError::invalid_config(format!("template is not valid JSON: {error}"))
+        })?;
+        validate_document_boundary(&value)?;
+        let document: TemplateDocument = serde_json::from_value(value).map_err(|error| {
             ProviderError::invalid_config(format!("template is not valid JSON: {error}"))
         })?;
         let adapter = Self::from_document(config, document, secret, identity)?;
@@ -554,9 +569,10 @@ impl TemplateAdapter {
             return Ok(None);
         };
         let input = price_request_value(&request);
-        let response = self
-            .send(&operation.request, &input, &context.cancel)
-            .await?;
+        let response = retry(DEFAULT_PRICE_DEADLINE, &context.cancel, || {
+            Box::pin(self.send(&operation.request, &input, &context.cancel))
+        })
+        .await?;
         let price = operation
             .response
             .get("price")
@@ -593,9 +609,10 @@ impl TemplateAdapter {
             ));
         };
         let input = Value::Object(Map::new());
-        let response = self
-            .send(&operation.request, &input, &context.cancel)
-            .await?;
+        let response = retry(DEFAULT_BALANCE_DEADLINE, &context.cancel, || {
+            Box::pin(self.send(&operation.request, &input, &context.cancel))
+        })
+        .await?;
         let balance = operation
             .response
             .get("balance")
@@ -748,6 +765,45 @@ fn template_models(models: &[Value]) -> Result<Vec<ProviderModel>, ProviderError
     Ok(result)
 }
 
+fn unsupported_field(field: &str) -> ProviderError {
+    ProviderError::invalid_config(format!("template version 1 does not support field {field}"))
+}
+
+fn validate_document_boundary(document: &Value) -> Result<(), ProviderError> {
+    let Some(object) = document.as_object() else {
+        return Err(ProviderError::invalid_config(
+            "template document must be an object",
+        ));
+    };
+    for field in UNSUPPORTED_TOP_LEVEL_FIELDS {
+        if object.contains_key(field) {
+            return Err(unsupported_field(field));
+        }
+    }
+    if let Some(models) = object.get("models")
+        && !models.is_array()
+    {
+        return Err(unsupported_field("models"));
+    }
+    if let Some(authentication) = object.get("authentication") {
+        let Some(authentication) = authentication.as_object() else {
+            return Err(unsupported_field("authentication"));
+        };
+        let allowed: &[&str] = match authentication.get("type").and_then(Value::as_str) {
+            Some("none" | "bearer") => &["type"],
+            Some("header") => &["type", "name"],
+            _ => return Err(unsupported_field("authentication.type")),
+        };
+        if let Some(field) = authentication
+            .keys()
+            .find(|key| !allowed.contains(&key.as_str()))
+        {
+            return Err(unsupported_field(field));
+        }
+    }
+    Ok(())
+}
+
 fn validate_operations(operations: &Operations) -> Result<(), ProviderError> {
     if operations
         .image
@@ -790,6 +846,9 @@ fn validate_operations(operations: &Operations) -> Result<(), ProviderError> {
                 ResponseTemplate::Async { remote_id, poll } => {
                     validate_pointer(remote_id)?;
                     validate_request(&poll.request, false)?;
+                    if poll.request.method != "GET" {
+                        return Err(unsupported_field("poll.request.method"));
+                    }
                     validate_pointer(&poll.status)?;
                     validate_pointer(&poll.assets)?;
                     validate_pointer(&poll.asset_url)?;
@@ -850,6 +909,9 @@ fn validate_balance(balance: &ReadOperation) -> Result<(), ProviderError> {
 }
 
 fn validate_request(request: &RequestTemplate, generate: bool) -> Result<(), ProviderError> {
+    if let Some(field) = request.extra.keys().next() {
+        return Err(unsupported_field(field));
+    }
     let method = request
         .method
         .parse::<reqwest::Method>()
@@ -889,15 +951,22 @@ fn validate_mapping(value: &Value) -> Result<(), ProviderError> {
             }
         }
         Value::Object(object) => {
+            if let Some(field) = object
+                .keys()
+                .find(|key| UNSUPPORTED_MAPPING_FIELDS.contains(&key.as_str()))
+            {
+                return Err(unsupported_field(field));
+            }
             if object.contains_key("from") {
                 let pointer = object.get("from").and_then(Value::as_str).ok_or_else(|| {
                     ProviderError::invalid_config("template mapping is missing a pointer")
                 })?;
                 validate_pointer(pointer)?;
-                if object.keys().any(|key| key != "from" && key != "optional") {
-                    return Err(ProviderError::invalid_config(
-                        "template mapping has unknown fields",
-                    ));
+                if let Some(field) = object
+                    .keys()
+                    .find(|key| key.as_str() != "from" && key.as_str() != "optional")
+                {
+                    return Err(unsupported_field(field));
                 }
                 if let Some(optional) = object.get("optional")
                     && !optional.is_boolean()
@@ -907,10 +976,8 @@ fn validate_mapping(value: &Value) -> Result<(), ProviderError> {
                     ));
                 }
             } else if object.contains_key("const") {
-                if object.len() != 1 {
-                    return Err(ProviderError::invalid_config(
-                        "template constant mapping has unknown fields",
-                    ));
+                if let Some(field) = object.keys().find(|key| key.as_str() != "const") {
+                    return Err(unsupported_field(field));
                 }
             } else {
                 for value in object.values() {

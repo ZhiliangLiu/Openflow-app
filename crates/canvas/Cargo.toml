@@ -12,7 +12,7 @@ path = "src/canvas.rs"
 logging.workspace = true
 rust-sugiyama = "0.4"
 serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["preserve_order"] }
+serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 sha2 = "0.11"
 thiserror = "2"
 types.workspace = true

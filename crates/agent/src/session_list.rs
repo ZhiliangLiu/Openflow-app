@@ -1,64 +1,181 @@
-use crate::contracts::{AgentError, SessionSummary, WorkspaceId};
+use std::collections::{HashMap, HashSet};
+use std::sync::{LazyLock, Mutex};
+
+use crate::contracts::{AgentError, SessionFile, SessionListing, SessionSummary, WorkspaceId};
 use crate::runtime::{RuntimeInner, SessionKey, summary_name};
 use crate::session::SessionDocument;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct CacheKey {
+    workspace: String,
+    file: String,
+    revision: String,
+}
+
+#[derive(Clone)]
+struct CachedSummary {
+    summary: SessionSummary,
+    child: bool,
+}
+
+static CACHE: LazyLock<Mutex<HashMap<CacheKey, CachedSummary>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn cache() -> std::sync::MutexGuard<'static, HashMap<CacheKey, CachedSummary>> {
+    CACHE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 pub(crate) async fn list(
     inner: &RuntimeInner,
     workspace: &WorkspaceId,
 ) -> Result<Vec<SessionSummary>, AgentError> {
     let listings = inner.dependencies.sessions.list(workspace.clone()).await?;
+    let workspace_key = workspace.as_str().to_owned();
+    let current: HashSet<(&str, &str)> = listings
+        .iter()
+        .map(|listing| (listing.file.as_str(), listing.revision.as_str()))
+        .collect();
+    {
+        let mut cache = cache();
+        cache.retain(|key, _| {
+            key.workspace != workspace_key
+                || current.contains(&(key.file.as_str(), key.revision.as_str()))
+        });
+    }
     let mut summaries = Vec::new();
+    let mut cache_hits = 0usize;
+    let mut reloads = 0usize;
     for listing in listings {
-        let file = listing.file;
-        let stored = match inner
-            .dependencies
-            .sessions
-            .load(workspace.clone(), file.clone())
-            .await
-        {
-            Ok(stored) => stored,
-            Err(_) => {
-                summaries.push(crate::contracts::SessionSummary {
-                    file: file.clone(),
-                    session_id: types::SessionId::parse(file.as_str().trim_end_matches(".jsonl"))
-                        .map_err(|_| AgentError::SessionInvalid)?,
+        let key = CacheKey {
+            workspace: workspace_key.clone(),
+            file: listing.file.as_str().to_owned(),
+            revision: listing.revision.as_str().to_owned(),
+        };
+        let cached = cache().get(&key).cloned();
+        let cached = match cached {
+            Some(cached) => {
+                cache_hits += 1;
+                cached
+            }
+            None => {
+                reloads += 1;
+                let Some((summary, child)) = load_summary(inner, workspace, &listing).await else {
+                    continue;
+                };
+                let cached = CachedSummary { summary, child };
+                cache().insert(key, cached.clone());
+                cached
+            }
+        };
+        if cached.child {
+            continue;
+        }
+        let summary = cached.summary;
+        let (running, run_id) = session_state(inner, workspace, &summary.file);
+        summaries.push(SessionSummary {
+            running,
+            run_id,
+            ..summary
+        });
+    }
+    logging::debug!(cache_hits, reloads, "agent session summaries listed");
+    summaries.sort_by_key(|summary| std::cmp::Reverse(summary.modified_ms));
+    Ok(summaries)
+}
+
+async fn load_summary(
+    inner: &RuntimeInner,
+    workspace: &WorkspaceId,
+    listing: &SessionListing,
+) -> Option<(SessionSummary, bool)> {
+    let file = listing.file.clone();
+    let stem = file
+        .as_str()
+        .strip_suffix(".jsonl")
+        .unwrap_or(file.as_str());
+    let Some(fallback_id) = types::SessionId::parse(stem).ok() else {
+        logging::warn!(file = %file, error.code = AgentError::SessionInvalid.code(), "agent session file ignored");
+        return None;
+    };
+    let stored = match inner
+        .dependencies
+        .sessions
+        .load(workspace.clone(), file.clone())
+        .await
+    {
+        Ok(stored) => stored,
+        Err(error) => {
+            logging::warn!(file = %file, error.code = error.code(), "agent session read failed");
+            return Some((
+                SessionSummary {
+                    file,
+                    session_id: fallback_id,
                     name: None,
-                    modified_ms: 0,
+                    modified_ms: listing.modified_ms,
                     message_count: 0,
                     readonly: true,
                     parent_file: None,
                     running: false,
                     run_id: None,
-                });
-                continue;
-            }
-        };
-        let document = SessionDocument::parse(&stored.bytes)?;
-        if document.parent_session().is_some() {
-            continue;
+                },
+                false,
+            ));
         }
-        let session_id = types::SessionId::parse(&document.header_id())
-            .map_err(|_| AgentError::SessionInvalid)?;
-        let key = SessionKey::from_parts(workspace, &file);
-        let (running, run_id) = inner
-            .sessions
-            .lock()
-            .expect("agent sessions lock")
-            .get(&key)
-            .map(|state| (state.is_running(), state.active_run_id()))
-            .unwrap_or((false, None));
-        summaries.push(crate::contracts::SessionSummary {
-            file,
+    };
+    let confirmed = SessionDocument::parse_confirmed_prefix(&stored.bytes);
+    let document = confirmed.document();
+    let session_id = types::SessionId::parse(&document.header_id()).unwrap_or(fallback_id);
+    if let Some(error) = confirmed.error() {
+        logging::warn!(
+            file = %file,
+            error.code = AgentError::SessionInvalid.code(),
+            line = error.line,
+            bytes = confirmed.bytes().len(),
+            "agent session file is damaged"
+        );
+    }
+    let modified_ms = {
+        let modified = document.modified_ms();
+        if modified == 0 {
+            listing.modified_ms
+        } else {
+            modified
+        }
+    };
+    let parent = document.parent_session();
+    let parent_file = parent
+        .as_ref()
+        .and_then(|parent| SessionFile::parse(parent).ok());
+    let child = parent.is_some();
+    Some((
+        SessionSummary {
+            file: file.clone(),
             session_id,
             name: summary_name(&document),
-            modified_ms: document.modified_ms(),
+            modified_ms,
             message_count: document.message_count(),
-            readonly: document.readonly(),
-            parent_file: None,
-            running,
-            run_id,
-        });
-    }
-    summaries.sort_by_key(|summary| std::cmp::Reverse(summary.modified_ms));
-    Ok(summaries)
+            readonly: confirmed.readonly(),
+            parent_file,
+            running: false,
+            run_id: None,
+        },
+        child,
+    ))
+}
+
+fn session_state(
+    inner: &RuntimeInner,
+    workspace: &WorkspaceId,
+    file: &SessionFile,
+) -> (bool, Option<types::RunId>) {
+    let key = SessionKey::from_parts(workspace, file);
+    inner
+        .sessions
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .get(&key)
+        .map(|state| (state.is_running(), state.active_run_id()))
+        .unwrap_or((false, None))
 }

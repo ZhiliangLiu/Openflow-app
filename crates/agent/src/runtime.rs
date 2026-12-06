@@ -1,15 +1,17 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures::stream::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::{Notify, broadcast, watch};
 
+use crate::automation_tool::ManageAutomationTool;
 use crate::builtin_tools::{
-    GoalGetTool, GoalUpdateTool, PlanTool, ReportTool, SessionQuestionSink, SubAgentTool,
+    GoalGetTool, GoalUpdateTool, ListAgentsTool, PlanTool, ReportTool, SendAgentMessageTool,
+    SessionQuestionSink, SubAgentTool,
 };
 use crate::contracts::{
     AgentCommand, AgentDependencies, AgentError, AgentEvent, AgentQueue, AgentStats, AppError,
@@ -30,6 +32,35 @@ use crate::session::{
 };
 
 const EVENT_CAPACITY: usize = 256;
+
+const MAIN_BUILTIN_TOOLS: &[&str] = &[
+    "exit_plan_mode",
+    "getGoal",
+    "updateGoal",
+    "subAgent",
+    "listAgents",
+    "sendAgentMessage",
+    "manageAutomation",
+];
+const CHILD_BUILTIN_TOOLS: &[&str] = &["subAgent", "listAgents", "sendAgentMessage", "report"];
+const SCHEDULED_BUILTIN_TOOLS: &[&str] = &[
+    "exit_plan_mode",
+    "getGoal",
+    "updateGoal",
+    "subAgent",
+    "listAgents",
+    "sendAgentMessage",
+];
+const TEMPORARY_BUILTIN_TOOLS: &[&str] = &[];
+
+fn builtin_tool_names(scope: ToolScope) -> &'static [&'static str] {
+    match scope {
+        ToolScope::Main => MAIN_BUILTIN_TOOLS,
+        ToolScope::Child => CHILD_BUILTIN_TOOLS,
+        ToolScope::Scheduled => SCHEDULED_BUILTIN_TOOLS,
+        ToolScope::Temporary => TEMPORARY_BUILTIN_TOOLS,
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct SessionKey {
@@ -134,6 +165,7 @@ pub(crate) struct SessionState {
     pub(crate) queue_notify: Notify,
     terminal: Mutex<Option<RunOutcome>>,
     pub(crate) streaming: Mutex<Option<StreamingMessage>>,
+    closed: AtomicBool,
 }
 
 impl SessionState {
@@ -154,6 +186,7 @@ impl SessionState {
             queue_notify: Notify::new(),
             terminal: Mutex::new(None),
             streaming: Mutex::new(None),
+            closed: AtomicBool::new(false),
         }
     }
 
@@ -190,33 +223,70 @@ impl SessionState {
     pub(crate) fn is_running(&self) -> bool {
         self.active.lock().expect("agent active lock").is_some()
     }
+
+    pub(crate) fn has_steering(&self, run_id: &types::RunId) -> bool {
+        let queue = self
+            .queue
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        queue.run_id.as_ref() == Some(run_id) && !queue.steering.is_empty()
+    }
+
+    fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+    }
+
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+}
+
+pub(crate) trait RunObserver: Send + Sync {
+    fn run_finished(&self, run_id: &types::RunId, outcome: &RunOutcome);
 }
 
 pub(crate) struct RunControl {
     id: types::RunId,
     cancel: types::CancellationToken,
     started: AtomicBool,
+    finished: AtomicBool,
     outcome_tx: watch::Sender<Option<RunOutcome>>,
     outcome_rx: watch::Receiver<Option<RunOutcome>>,
-    session: Weak<SessionState>,
+    session: Option<Weak<SessionState>>,
+    observer: Option<Weak<dyn RunObserver>>,
 }
 
 impl RunControl {
     fn new(id: types::RunId, session: &Arc<SessionState>) -> Self {
+        Self::build(id, Some(Arc::downgrade(session)), None)
+    }
+
+    pub(crate) fn observed(id: types::RunId, observer: Weak<dyn RunObserver>) -> Self {
+        Self::build(id, None, Some(observer))
+    }
+
+    fn build(
+        id: types::RunId,
+        session: Option<Weak<SessionState>>,
+        observer: Option<Weak<dyn RunObserver>>,
+    ) -> Self {
         let (outcome_tx, outcome_rx) = watch::channel(None);
         Self {
             id,
             cancel: types::CancellationToken::new(),
             started: AtomicBool::new(false),
+            finished: AtomicBool::new(false),
             outcome_tx,
             outcome_rx,
-            session: Arc::downgrade(session),
+            session,
+            observer,
         }
     }
 
-    pub(crate) fn completion(&self) -> RunCompletion {
-        let mut receiver = self.outcome_rx.clone();
+    pub(crate) fn completion(control: &Arc<Self>) -> RunCompletion {
+        let control = control.clone();
         Box::pin(async move {
+            let mut receiver = control.outcome_rx.clone();
             loop {
                 if let Some(outcome) = receiver.borrow().clone() {
                     return outcome;
@@ -228,12 +298,11 @@ impl RunControl {
         })
     }
 
-    fn finish(&self, outcome: RunOutcome) {
-        if self.outcome_tx.borrow().is_some() {
+    pub(crate) fn finish(&self, outcome: RunOutcome) {
+        if self.finished.swap(true, Ordering::SeqCst) {
             return;
         }
-        let _ = self.outcome_tx.send(Some(outcome.clone()));
-        if let Some(session) = self.session.upgrade() {
+        if let Some(session) = self.session.as_ref().and_then(Weak::upgrade) {
             *session.terminal.lock().expect("agent terminal lock") = Some(outcome.clone());
             if let RunOutcome::Failed(error)
             | RunOutcome::Limited(error)
@@ -245,14 +314,72 @@ impl RunControl {
             }
             session.publish(AgentEvent::Done {
                 run_id: self.id.clone(),
-                outcome,
+                outcome: outcome.clone(),
             });
             session.clear_active(&self.id);
         }
+        if let Some(observer) = self.observer.as_ref().and_then(Weak::upgrade) {
+            observer.run_finished(&self.id, &outcome);
+        }
+        if self.outcome_tx.send(Some(outcome)).is_err() {
+            logging::trace!("no agent run completion observer");
+        }
+    }
+
+    pub(crate) fn stop(&self) {
+        self.cancel();
+        if !self.started.load(Ordering::SeqCst) {
+            self.finish(RunOutcome::Cancelled);
+        }
+    }
+
+    fn belongs_to(&self, session: &Arc<SessionState>) -> bool {
+        self.session
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .is_some_and(|current| Arc::ptr_eq(&current, session))
     }
 
     pub(crate) fn cancel(&self) {
         self.cancel.cancel();
+    }
+
+    pub(crate) fn token(&self) -> types::CancellationToken {
+        self.cancel.clone()
+    }
+}
+
+#[derive(Clone)]
+pub(crate) struct RunSlot {
+    control: Weak<RunControl>,
+}
+
+impl RunSlot {
+    fn new(control: &Arc<RunControl>) -> Self {
+        Self {
+            control: Arc::downgrade(control),
+        }
+    }
+
+    pub(crate) fn cancel(&self) {
+        if let Some(control) = self.control.upgrade() {
+            control.cancel();
+        }
+    }
+
+    fn stop(&self) -> Result<(), AgentError> {
+        let control = self.control.upgrade().ok_or(AgentError::RunNotFound)?;
+        control.cancel();
+        if !control.started.load(Ordering::SeqCst) {
+            control.finish(RunOutcome::Cancelled);
+        }
+        Ok(())
+    }
+
+    fn belongs_to(&self, session: &Arc<SessionState>) -> bool {
+        self.control
+            .upgrade()
+            .is_some_and(|control| control.belongs_to(session))
     }
 }
 
@@ -281,6 +408,14 @@ pub struct RunHandle {
 }
 
 impl RunHandle {
+    pub(crate) fn attach(
+        id: types::RunId,
+        control: Arc<RunControl>,
+        start: Arc<dyn Fn() -> Result<(), AgentError> + Send + Sync>,
+    ) -> Self {
+        Self { id, control, start }
+    }
+
     pub fn id(&self) -> &types::RunId {
         &self.id
     }
@@ -308,7 +443,7 @@ impl RunHandle {
     }
 
     pub fn completion(&self) -> RunCompletion {
-        self.control.completion()
+        RunControl::completion(&self.control)
     }
 }
 
@@ -382,12 +517,13 @@ impl EventStream {
 #[derive(Clone)]
 pub struct AgentRuntime {
     inner: Arc<RuntimeInner>,
+    temporary: crate::temporary::TemporaryRegistry,
 }
 
 pub(crate) struct RuntimeInner {
     pub(crate) dependencies: AgentDependencies,
     pub(crate) sessions: Mutex<HashMap<SessionKey, Arc<SessionState>>>,
-    pub(crate) runs: Mutex<HashMap<types::RunId, Arc<RunControl>>>,
+    pub(crate) runs: Mutex<HashMap<types::RunId, RunSlot>>,
     pub(crate) automation: Mutex<crate::automation::AutomationManager>,
 }
 
@@ -400,6 +536,7 @@ impl AgentRuntime {
                 runs: Mutex::new(HashMap::new()),
                 automation: Mutex::new(crate::automation::AutomationManager::default()),
             }),
+            temporary: Default::default(),
         })
     }
 
@@ -419,43 +556,66 @@ impl AgentRuntime {
         crate::session_list::list(&self.inner, workspace).await
     }
 
-    pub async fn close_session(&self, _session: &SessionHandle) -> Result<(), AgentError> {
-        Err(AgentError::InvalidCommand("close_session".to_owned()))
+    pub async fn close_session(&self, session: &SessionHandle) -> Result<(), AgentError> {
+        let started = Instant::now();
+        let key = SessionKey::new(session);
+        let state = {
+            let mut sessions = self
+                .inner
+                .sessions
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let state = sessions
+                .get(&key)
+                .cloned()
+                .ok_or(AgentError::SessionNotFound)?;
+            state.close();
+            sessions.remove(&key);
+            state
+        };
+        self.inner.wait_for_idle(&state).await;
+        let released = self.inner.release_runs(&state);
+        logging::info!(
+            session_id = %session.session_id(),
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            released_runs = released,
+            "agent session closed"
+        );
+        logging::debug!(released_runs = released, "agent session state released");
+        Ok(())
     }
 
     pub async fn create_temporary(
         &self,
-        _options: TemporaryOptions,
+        options: TemporaryOptions,
     ) -> Result<TemporaryHandle, AgentError> {
-        Err(AgentError::InvalidCommand("create_temporary".to_owned()))
+        crate::temporary::create(self.temporary.clone(), options)
     }
 
     pub async fn run_temporary(
         &self,
-        _handle: &TemporaryHandle,
-        _run: TemporaryRun,
+        handle: &TemporaryHandle,
+        run: TemporaryRun,
     ) -> Result<(RunHandle, TemporaryEvents), AgentError> {
-        Err(AgentError::InvalidCommand("run_temporary".to_owned()))
+        crate::temporary::run(self.temporary.clone(), self.inner.clone(), handle, run).await
     }
 
     pub async fn control_temporary(
         &self,
-        _handle: &TemporaryHandle,
-        _run_id: Option<types::RunId>,
-        _action: TemporaryControl,
+        handle: &TemporaryHandle,
+        run_id: Option<types::RunId>,
+        action: TemporaryControl,
     ) -> Result<TemporaryStatus, AgentError> {
-        Err(AgentError::InvalidCommand("control_temporary".to_owned()))
+        crate::temporary::control(self.temporary.clone(), handle, run_id, action).await
     }
 
     pub async fn submit_client_tool_result(
         &self,
-        _handle: &TemporaryHandle,
-        _call_id: String,
-        _result: ClientToolResult,
+        handle: &TemporaryHandle,
+        call_id: String,
+        result: ClientToolResult,
     ) -> Result<(), AgentError> {
-        Err(AgentError::InvalidCommand(
-            "submit_client_tool_result".to_owned(),
-        ))
+        crate::temporary::submit(self.temporary.clone(), handle, call_id, result)
     }
 
     pub async fn send(
@@ -489,7 +649,10 @@ impl AgentRuntime {
                 content: message.content.clone(),
             };
             match delivery {
-                DeliveryMode::Steer => queue.steering.push(item),
+                DeliveryMode::Steer => {
+                    queue.steering.push(item);
+                    state.queue_notify.notify_one();
+                }
                 DeliveryMode::FollowUp => queue.follow_up.push(item),
             }
             queue.revision += 1;
@@ -505,7 +668,6 @@ impl AgentRuntime {
                 mode: delivery,
             });
             state.publish(AgentEvent::Queue(queue_view));
-            state.queue_notify.notify_waiters();
             return Ok(SendOutcome::Queued {
                 run_id: active_run,
                 message_id,
@@ -528,19 +690,16 @@ impl AgentRuntime {
     }
 
     pub async fn stop(&self, run: &types::RunId) -> Result<(), AgentError> {
-        let control = self
+        self.inner.prune_runs();
+        let slot = self
             .inner
             .runs
             .lock()
-            .expect("agent runs lock")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .get(run)
             .cloned()
             .ok_or(AgentError::RunNotFound)?;
-        control.cancel();
-        if !control.started.load(Ordering::SeqCst) {
-            control.finish(RunOutcome::Cancelled);
-        }
-        Ok(())
+        slot.stop()
     }
 
     pub async fn subscribe(
@@ -644,6 +803,7 @@ impl AgentRuntime {
             QueueCommand::Take { .. } => {}
             QueueCommand::Steer { .. } => {
                 queue.steering.push(message.clone());
+                state.queue_notify.notify_one();
             }
         }
         queue.revision += 1;
@@ -803,6 +963,15 @@ impl AgentRuntime {
                 options,
             } => {
                 ensure_idle(&state)?;
+                {
+                    let document = state
+                        .document
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    if !modes::has_messages(&document.document) {
+                        return Err(AgentError::NothingToCompact);
+                    }
+                }
                 let selection = options
                     .selection
                     .clone()
@@ -905,13 +1074,8 @@ impl AgentRuntime {
     }
 
     fn session_state(&self, session: &SessionHandle) -> Result<Arc<SessionState>, AgentError> {
-        let key = SessionKey::new(session);
         self.inner
-            .sessions
-            .lock()
-            .expect("agent sessions lock")
-            .get(&key)
-            .cloned()
+            .session_state(session)
             .ok_or(AgentError::SessionNotFound)
     }
 
@@ -967,12 +1131,58 @@ pub(crate) fn summary_name(document: &SessionDocument) -> Option<String> {
     })
 }
 
+fn automatic_session_name(message: &UserMessage) -> Option<String> {
+    let triggered = message.automation.is_some()
+        || !message.attachments.is_empty()
+        || !message.mentions.is_empty()
+        || message.content.trim_start().starts_with("/skill:");
+    if !triggered {
+        return None;
+    }
+    let content = mention_text(message.content.trim(), &message.mentions);
+    let name = message
+        .automation
+        .as_ref()
+        .map(|automation| automation.name.clone())
+        .filter(|name| !name.trim().is_empty())
+        .or_else(|| Some(content).filter(|content| !content.is_empty()))
+        .or_else(|| {
+            message
+                .attachments
+                .first()
+                .map(|attachment| attachment.name.clone())
+        })
+        .or_else(|| {
+            message
+                .mentions
+                .first()
+                .map(|mention| mention.label.clone())
+        })?;
+    let name = name.trim();
+    if name.is_empty() {
+        return None;
+    }
+    Some(name.chars().take(60).collect())
+}
+
+fn mention_text(content: &str, mentions: &[crate::contracts::AgentMention]) -> String {
+    let mut text = content.to_owned();
+    for mention in mentions {
+        text = text.replace(
+            &format!("{{{{mention:{}}}}}", mention.id),
+            &format!("@{}", mention.label),
+        );
+    }
+    text
+}
+
 impl RuntimeInner {
     pub(crate) async fn open_session(
         self: Arc<Self>,
         workspace: crate::contracts::WorkspaceId,
         file: Option<crate::contracts::SessionFile>,
     ) -> Result<SessionHandle, AgentError> {
+        let started = Instant::now();
         let key = match &file {
             Some(file) => SessionKey::from_parts(&workspace, file),
             None => SessionKey {
@@ -996,7 +1206,17 @@ impl RuntimeInner {
                     .sessions
                     .load(workspace.clone(), file.clone())
                     .await?;
-                let document = SessionDocument::parse(&stored.bytes)?;
+                let document = match SessionDocument::parse(&stored.bytes) {
+                    Ok(document) => document,
+                    Err(error) => {
+                        logging::warn!(
+                            file = %file,
+                            error.code = error.code(),
+                            "agent session opened read only"
+                        );
+                        SessionDocument::parse_confirmed_prefix(&stored.bytes).document()
+                    }
+                };
                 (file, document, stored.revision)
             }
             None => {
@@ -1014,8 +1234,16 @@ impl RuntimeInner {
                 (file, document, revision)
             }
         };
-        let session_id = types::SessionId::parse(&document.header_id())
-            .map_err(|_| AgentError::SessionInvalid)?;
+        let session_id = match types::SessionId::parse(&document.header_id()) {
+            Ok(session_id) => session_id,
+            Err(_) => {
+                let stem = file
+                    .as_str()
+                    .strip_suffix(".jsonl")
+                    .unwrap_or(file.as_str());
+                types::SessionId::parse(stem).map_err(|_| AgentError::SessionInvalid)?
+            }
+        };
         let handle = SessionHandle::new(workspace, file.clone(), session_id);
         let state = Arc::new(SessionState::new(handle.clone(), document, revision));
         let key = SessionKey::new(&handle);
@@ -1026,6 +1254,7 @@ impl RuntimeInner {
         logging::info!(
             session_id = %handle.session_id(),
             file = %handle.file(),
+            elapsed_ms = started.elapsed().as_millis() as u64,
             "agent session opened"
         );
         Ok(handle)
@@ -1037,6 +1266,7 @@ impl RuntimeInner {
             .lock()
             .expect("agent sessions lock")
             .get(&key)
+            .filter(|state| !state.is_closed())
             .cloned()
     }
 
@@ -1048,6 +1278,9 @@ impl RuntimeInner {
         options: RunOptions,
         kind: RunKind,
     ) -> Result<RunHandle, AgentError> {
+        if state.is_closed() {
+            return Err(AgentError::SessionNotFound);
+        }
         if state
             .document
             .lock()
@@ -1057,6 +1290,7 @@ impl RuntimeInner {
         {
             return Err(AgentError::SessionInvalid);
         }
+        self.prune_runs();
         let mut active = state.active.lock().expect("agent active lock");
         if active.is_some() {
             return Err(AgentError::RunActive);
@@ -1081,7 +1315,7 @@ impl RuntimeInner {
         self.runs
             .lock()
             .expect("agent runs lock")
-            .insert(run_id.clone(), control.clone());
+            .insert(run_id.clone(), RunSlot::new(&control));
         let prepared = PreparedRun {
             state,
             control: control.clone(),
@@ -1090,13 +1324,19 @@ impl RuntimeInner {
             options,
             kind,
         };
+        let prepared = Arc::new(Mutex::new(Some(prepared)));
         let start_inner = self.clone();
         let start: Arc<dyn Fn() -> Result<(), AgentError> + Send + Sync> = Arc::new(move || {
-            let inner = start_inner.clone();
-            let prepared = prepared.clone();
-            tokio::spawn(async move {
-                inner.start_prepared(prepared).await;
-            });
+            let prepared = prepared
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take();
+            if let Some(prepared) = prepared {
+                let inner = start_inner.clone();
+                tokio::spawn(async move {
+                    inner.start_prepared(prepared).await;
+                });
+            }
             Ok(())
         });
         Ok(RunHandle {
@@ -1106,12 +1346,51 @@ impl RuntimeInner {
         })
     }
 
+    fn prune_runs(&self) {
+        let mut runs = self
+            .runs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        runs.retain(|_, slot| slot.control.strong_count() > 0);
+    }
+
+    fn release_runs(&self, state: &Arc<SessionState>) -> usize {
+        let mut runs = self
+            .runs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let before = runs.len();
+        runs.retain(|_, slot| slot.control.strong_count() > 0 && !slot.belongs_to(state));
+        before.saturating_sub(runs.len())
+    }
+
+    async fn wait_for_idle(&self, state: &Arc<SessionState>) {
+        loop {
+            let control = {
+                let active = state
+                    .active
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                active.as_ref().map(|active| active.control.clone())
+            };
+            let Some(control) = control else {
+                break;
+            };
+            if !control.started.load(Ordering::SeqCst) {
+                control.cancel();
+                control.finish(RunOutcome::Cancelled);
+            }
+            RunControl::completion(&control).await;
+            tokio::task::yield_now().await;
+        }
+    }
+
     async fn start_prepared(self: Arc<Self>, prepared: PreparedRun) {
         if prepared.control.cancel.is_cancelled() {
             prepared.control.finish(RunOutcome::Cancelled);
             return;
         }
-        let completion = prepared.control.completion();
+        let completion = RunControl::completion(&prepared.control);
         match self
             .dependencies
             .admission
@@ -1254,6 +1533,8 @@ impl RuntimeInner {
         if let Err(error) = selection.validate() {
             return RunOutcome::Failed(error);
         }
+        let scope = Self::run_scope(&state, &internal.source);
+        let reasoning = reasoning_level(selection.thinking_level);
         let cancel = control.cancel.clone();
         let timestamp = now_iso(self.dependencies.clock.as_ref());
         if matches!(kind, RunKind::Compact { .. }) {
@@ -1305,7 +1586,7 @@ impl RuntimeInner {
                         &timestamp,
                     )?;
                     document.append_thinking_level_change(selection.thinking_level, &timestamp)?;
-                    document.append_reasoning(Some(selection.thinking_level), &timestamp)?;
+                    document.append_reasoning(reasoning, &timestamp)?;
                     Ok(())
                 })
                 .await;
@@ -1321,7 +1602,7 @@ impl RuntimeInner {
                         &timestamp,
                     )?;
                     document.append_thinking_level_change(selection.thinking_level, &timestamp)?;
-                    document.append_reasoning(Some(selection.thinking_level), &timestamp)?;
+                    document.append_reasoning(reasoning, &timestamp)?;
                     Ok(())
                 })
                 .await;
@@ -1353,7 +1634,10 @@ impl RuntimeInner {
             state.publish(AgentEvent::UserMessage(view));
         }
         self.publish_stats(&state, &selection);
-        let tools = match self.run_tools(&state, &run_id, &selection, &cancel).await {
+        let tools = match self
+            .run_tools(&state, &run_id, &selection, &cancel, scope)
+            .await
+        {
             Ok(tools) => tools,
             Err(error) => return RunOutcome::Failed(error),
         };
@@ -1443,7 +1727,7 @@ impl RuntimeInner {
             };
             let turn = match self
                 .model_turn(
-                    state, run_id, selection, request, cancel, turn_index, task_id,
+                    state, run_id, selection, tools, request, cancel, turn_index, task_id,
                 )
                 .await
             {
@@ -1460,7 +1744,7 @@ impl RuntimeInner {
             turn_index += 1;
             let timestamp = now_iso(self.dependencies.clock.as_ref());
             let assistant_id = match self
-                .persist_assistant(state, selection, &turn, task_id, &timestamp)
+                .persist_assistant(state, selection, &turn, task_id, &timestamp, false)
                 .await
             {
                 Ok(assistant_id) => assistant_id,
@@ -1551,6 +1835,16 @@ impl RuntimeInner {
         };
         let (entry_id, _) = self
             .commit(state, |document| {
+                let first_user_message = !document
+                    .branch()
+                    .iter()
+                    .any(|entry| entry.role() == Some("user"));
+                if first_user_message
+                    && document.name().is_none()
+                    && let Some(name) = automatic_session_name(&message)
+                {
+                    document.append_session_info(&name, &timestamp)?;
+                }
                 let entry_id =
                     document.append_message("user", Value::String(content.clone()), &timestamp)?;
                 let metadata = UserMetadata {
@@ -1653,12 +1947,7 @@ impl RuntimeInner {
         task_id: &str,
     ) -> Option<RunOutcome> {
         let _ = task_id;
-        let plan_active = state
-            .document
-            .lock()
-            .expect("agent document lock")
-            .document
-            .plan_active();
+        let plan_active = self.plan_active_for(state);
         let mut index = 0usize;
         while index < turn.calls.len() {
             let mode = tools
@@ -1843,7 +2132,7 @@ impl RuntimeInner {
         });
     }
 
-    async fn drain_queue(
+    pub(crate) async fn drain_queue(
         &self,
         state: &Arc<SessionState>,
         run_id: &types::RunId,
@@ -1857,7 +2146,12 @@ impl RuntimeInner {
             }
             let items = match mode {
                 DeliveryMode::Steer => std::mem::take(&mut queue.steering),
-                DeliveryMode::FollowUp => queue.follow_up.drain(..1).collect(),
+                DeliveryMode::FollowUp => {
+                    if queue.follow_up.is_empty() {
+                        return None;
+                    }
+                    queue.follow_up.drain(..1).collect()
+                }
             };
             if items.is_empty() {
                 return None;
@@ -1880,19 +2174,16 @@ impl RuntimeInner {
         Some(Ok(()))
     }
 
-    async fn run_tools(
+    pub(crate) async fn run_tools(
         self: &Arc<Self>,
         state: &Arc<SessionState>,
         run_id: &types::RunId,
         selection: &ModelSelection,
         cancel: &types::CancellationToken,
+        scope: ToolScope,
     ) -> Result<Vec<Arc<dyn crate::contracts::Tool>>, AgentError> {
-        let request = ToolRequest::new(
-            state.handle.workspace().clone(),
-            run_id.clone(),
-            ToolScope::Main,
-        )
-        .with_session(state.handle.file().clone());
+        let request = ToolRequest::new(state.handle.workspace().clone(), run_id.clone(), scope)
+            .with_session(state.handle.file().clone());
         let mut tools = self
             .dependencies
             .tool_provider
@@ -1906,32 +2197,10 @@ impl RuntimeInner {
                 return Err(AgentError::ToolDuplicate(name));
             }
         }
-        let internal: Vec<Arc<dyn crate::contracts::Tool>> = vec![
-            Arc::new(PlanTool {
-                inner: Arc::downgrade(self),
-                state: state.clone(),
-                run_id: run_id.clone(),
-            }),
-            Arc::new(GoalGetTool {
-                state: state.clone(),
-            }),
-            Arc::new(GoalUpdateTool {
-                inner: Arc::downgrade(self),
-                state: state.clone(),
-            }),
-            Arc::new(SubAgentTool {
-                inner: Arc::downgrade(self),
-                state: state.clone(),
-                run_id: run_id.clone(),
-                selection: selection.clone(),
-            }),
-            Arc::new(ReportTool {
-                inner: Arc::downgrade(self),
-                state: state.clone(),
-                run_id: run_id.clone(),
-            }),
-        ];
-        for tool in internal {
+        for name in builtin_tool_names(scope) {
+            let Some(tool) = builtin_tool(self, state, run_id, selection, name) else {
+                continue;
+            };
             let name = tool.definition().name;
             if !names.insert(name.clone()) {
                 return Err(AgentError::ToolDuplicate(name));
@@ -1940,9 +2209,121 @@ impl RuntimeInner {
         }
         Ok(tools)
     }
+
+    fn run_scope(state: &SessionState, source: &RunSource) -> ToolScope {
+        let subagent = state
+            .document
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .document
+            .subagent_info()
+            .is_some();
+        if subagent {
+            return ToolScope::Child;
+        }
+        match source {
+            RunSource::User => ToolScope::Main,
+            RunSource::SubAgent { .. } => ToolScope::Child,
+            RunSource::Automation { .. } => ToolScope::Scheduled,
+        }
+    }
+
+    fn plan_active_for(&self, state: &SessionState) -> bool {
+        let (plan_active, parent_file) = {
+            let document = state
+                .document
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let parent_file = document
+                .document
+                .subagent_info()
+                .and_then(|info| info.get("parentFile")?.as_str().map(str::to_owned));
+            (document.document.plan_active(), parent_file)
+        };
+        if plan_active {
+            return true;
+        }
+        let Some(parent_file) = parent_file else {
+            return false;
+        };
+        let Ok(parent_file) = crate::contracts::SessionFile::parse(&parent_file) else {
+            return false;
+        };
+        let key = SessionKey::from_parts(state.handle.workspace(), &parent_file);
+        let parent = self
+            .sessions
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(&key)
+            .cloned();
+        parent.is_some_and(|parent| {
+            parent
+                .document
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .document
+                .plan_active()
+        })
+    }
 }
 
-fn validate_arguments(schema: &Value, value: &Value) -> Result<(), String> {
+fn builtin_tool(
+    inner: &Arc<RuntimeInner>,
+    state: &Arc<SessionState>,
+    run_id: &types::RunId,
+    selection: &ModelSelection,
+    name: &str,
+) -> Option<Arc<dyn crate::contracts::Tool>> {
+    match name {
+        "exit_plan_mode" => Some(Arc::new(PlanTool {
+            inner: Arc::downgrade(inner),
+            state: state.clone(),
+            run_id: run_id.clone(),
+        })),
+        "getGoal" => Some(Arc::new(GoalGetTool {
+            state: state.clone(),
+        })),
+        "updateGoal" => Some(Arc::new(GoalUpdateTool {
+            inner: Arc::downgrade(inner),
+            state: state.clone(),
+        })),
+        "subAgent" => Some(Arc::new(SubAgentTool {
+            inner: Arc::downgrade(inner),
+            state: state.clone(),
+            run_id: run_id.clone(),
+            selection: selection.clone(),
+        })),
+        "listAgents" => Some(Arc::new(ListAgentsTool {
+            inner: Arc::downgrade(inner),
+            state: state.clone(),
+        })),
+        "sendAgentMessage" => Some(Arc::new(SendAgentMessageTool {
+            inner: Arc::downgrade(inner),
+            state: state.clone(),
+            run_id: run_id.clone(),
+            selection: selection.clone(),
+        })),
+        "report" => Some(Arc::new(ReportTool {
+            inner: Arc::downgrade(inner),
+            state: state.clone(),
+            run_id: run_id.clone(),
+        })),
+        "manageAutomation" => Some(Arc::new(ManageAutomationTool {
+            inner: Arc::downgrade(inner),
+            selection: selection.clone(),
+        })),
+        _ => None,
+    }
+}
+
+fn reasoning_level(level: providers::ThinkingLevel) -> Option<providers::ThinkingLevel> {
+    match level {
+        providers::ThinkingLevel::Off => None,
+        level => Some(level),
+    }
+}
+
+pub(crate) fn validate_arguments(schema: &Value, value: &Value) -> Result<(), String> {
     let Some(object) = schema.as_object() else {
         return Ok(());
     };
@@ -2156,7 +2537,7 @@ impl RuntimeInner {
         Ok(true)
     }
 
-    fn publish_stats(&self, state: &SessionState, selection: &ModelSelection) {
+    pub(crate) fn publish_stats(&self, state: &SessionState, selection: &ModelSelection) {
         let loaded = state.document.lock().expect("agent document lock");
         let stats = compute_stats(&loaded.document);
         let context = compute_context(&loaded.document, selection.context_window);
@@ -2757,4 +3138,41 @@ fn report(entry: &SessionEntry) -> Option<ReportView> {
         name: details.get("name")?.as_str()?.to_owned(),
         content: entry.text_content(),
     })
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::*;
+
+    #[test]
+    fn builtin_tool_names_follow_the_scope_table() {
+        assert_eq!(
+            builtin_tool_names(ToolScope::Main),
+            &[
+                "exit_plan_mode",
+                "getGoal",
+                "updateGoal",
+                "subAgent",
+                "listAgents",
+                "sendAgentMessage",
+                "manageAutomation",
+            ]
+        );
+        assert_eq!(
+            builtin_tool_names(ToolScope::Child),
+            &["subAgent", "listAgents", "sendAgentMessage", "report"]
+        );
+        assert_eq!(
+            builtin_tool_names(ToolScope::Scheduled),
+            &[
+                "exit_plan_mode",
+                "getGoal",
+                "updateGoal",
+                "subAgent",
+                "listAgents",
+                "sendAgentMessage",
+            ]
+        );
+        assert!(builtin_tool_names(ToolScope::Temporary).is_empty());
+    }
 }

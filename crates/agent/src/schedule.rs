@@ -46,13 +46,15 @@ impl AutomationDocument {
     pub(crate) fn find_mut(&mut self, id: &str) -> Option<&mut StoredAutomation> {
         self.records.iter_mut().find(|record| record.task.id == id)
     }
+}
 
-    pub(crate) fn remove(&mut self, id: &str) -> Option<StoredAutomation> {
-        let position = self
-            .records
-            .iter()
-            .position(|record| record.task.id == id)?;
-        Some(self.records.remove(position))
+impl AutomationSchedule {
+    pub(crate) fn is_once_before(&self, now: i64) -> bool {
+        matches!(self, Self::Once { at } if *at <= now)
+    }
+
+    pub(crate) fn supports_next(&self) -> bool {
+        !matches!(self, Self::Once { .. })
     }
 }
 

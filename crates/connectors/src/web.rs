@@ -13,6 +13,9 @@ use std::time::Instant;
 use encoding_rs::Encoding;
 use encoding_rs::UTF_8;
 use http::Extensions;
+use http::HeaderName;
+use http::HeaderValue;
+use http::Method;
 use hyper_util::client::legacy::connect::Connection;
 use hyper_util::client::legacy::connect::HttpInfo;
 use logging::Secret;
@@ -23,6 +26,7 @@ use reqwest::dns::Name;
 use reqwest::dns::Resolve;
 use reqwest::dns::Resolving;
 use reqwest::header::ACCEPT;
+use reqwest::header::CONTENT_LENGTH;
 use reqwest::header::CONTENT_TYPE;
 use reqwest::header::LOCATION;
 use reqwest::redirect::Policy;
@@ -59,6 +63,19 @@ const MAX_DEEPSEEK_QUERY_CHARS: usize = 128;
 const MAX_SEARCH_RESULTS: u8 = 20;
 const MIN_TEXT_CHARS: usize = 1000;
 const MAX_TEXT_CHARS: usize = 100_000;
+const MAX_DOWNLOAD_BYTES: usize = 512 * 1024 * 1024;
+const MAX_ACCEPT_UNITS: usize = 1024;
+const DEFAULT_RESPONSE_LIMIT: usize = 8 * 1024 * 1024;
+const MAX_RESPONSE_LIMIT: usize = 64 * 1024 * 1024;
+const DEFAULT_REQUEST_LIMIT: usize = 1024 * 1024;
+const MAX_REQUEST_LIMIT: usize = 16 * 1024 * 1024;
+const PROXY_BLOCKED_SUFFIXES: [&str; 5] = [
+    ".localhost",
+    ".local",
+    ".internal",
+    ".localdomain",
+    ".home.arpa",
+];
 
 const SKIPPED_ELEMENTS: &[&str] = &["script", "style", "head", "noscript", "svg", "template"];
 const PARAGRAPH_ELEMENTS: &[&str] = &[
@@ -169,10 +186,28 @@ impl SearchKind {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WebNetwork {
+    #[default]
+    Direct,
+    SystemProxy,
+}
+
+impl WebNetwork {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Direct => "direct",
+            Self::SystemProxy => "system_proxy",
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct FetchOptions {
     max_chars: usize,
     timeout: Duration,
+    network: WebNetwork,
 }
 
 impl Default for FetchOptions {
@@ -180,6 +215,7 @@ impl Default for FetchOptions {
         Self {
             max_chars: 40_000,
             timeout: Duration::from_secs(20),
+            network: WebNetwork::Direct,
         }
     }
 }
@@ -197,6 +233,189 @@ impl FetchOptions {
         validate_timeout(timeout)?;
         self.timeout = timeout;
         Ok(self)
+    }
+
+    pub fn with_network(mut self, network: WebNetwork) -> Self {
+        self.network = network;
+        self
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DownloadLimits {
+    max_bytes: usize,
+    https_only: bool,
+    accept: Option<String>,
+}
+
+impl DownloadLimits {
+    pub fn new(max_bytes: usize) -> Result<Self, ConnectorError> {
+        if !(1..=MAX_DOWNLOAD_BYTES).contains(&max_bytes) {
+            return Err(ConnectorError::invalid_request());
+        }
+        Ok(Self {
+            max_bytes,
+            https_only: false,
+            accept: None,
+        })
+    }
+
+    pub fn with_https_only(mut self, https_only: bool) -> Self {
+        self.https_only = https_only;
+        self
+    }
+
+    pub fn with_accept(mut self, accept: impl Into<String>) -> Result<Self, ConnectorError> {
+        let accept = accept.into();
+        if accept.is_empty()
+            || accept.encode_utf16().count() > MAX_ACCEPT_UNITS
+            || accept.chars().any(char::is_control)
+            || HeaderValue::from_str(&accept).is_err()
+        {
+            return Err(ConnectorError::invalid_request());
+        }
+        self.accept = Some(accept);
+        Ok(self)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DownloadedFile {
+    bytes: Vec<u8>,
+    url: String,
+    content_type: Option<String>,
+}
+
+impl DownloadedFile {
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    pub fn content_type(&self) -> Option<&str> {
+        self.content_type.as_deref()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct HttpRequest {
+    method: Method,
+    url: String,
+    headers: Vec<(String, String)>,
+    body: Option<Vec<u8>>,
+}
+
+impl HttpRequest {
+    pub fn new(method: Method, url: impl Into<String>) -> Self {
+        Self {
+            method,
+            url: url.into(),
+            headers: Vec::new(),
+            body: None,
+        }
+    }
+
+    pub fn with_header(mut self, name: &str, value: &str) -> Result<Self, ConnectorError> {
+        validate_request_header(name, value)?;
+        self.headers.push((name.to_owned(), value.to_owned()));
+        Ok(self)
+    }
+
+    pub fn with_body(mut self, body: Vec<u8>) -> Self {
+        self.body = Some(body);
+        self
+    }
+
+    pub fn method(&self) -> &Method {
+        &self.method
+    }
+
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    pub fn headers(&self) -> &[(String, String)] {
+        &self.headers
+    }
+
+    pub fn body(&self) -> Option<&[u8]> {
+        self.body.as_deref()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct HttpPolicy {
+    hosts: Vec<String>,
+    max_response_bytes: usize,
+    max_request_bytes: usize,
+}
+
+impl HttpPolicy {
+    pub fn new(hosts: Vec<String>) -> Result<Self, ConnectorError> {
+        let mut normalized = Vec::with_capacity(hosts.len());
+        for host in hosts {
+            let host = normalize_policy_host(&host)?;
+            if !normalized.contains(&host) {
+                normalized.push(host);
+            }
+        }
+        Ok(Self {
+            hosts: normalized,
+            max_response_bytes: DEFAULT_RESPONSE_LIMIT,
+            max_request_bytes: DEFAULT_REQUEST_LIMIT,
+        })
+    }
+
+    pub fn with_response_limit(mut self, bytes: usize) -> Result<Self, ConnectorError> {
+        if !(1..=MAX_RESPONSE_LIMIT).contains(&bytes) {
+            return Err(ConnectorError::invalid_request());
+        }
+        self.max_response_bytes = bytes;
+        Ok(self)
+    }
+
+    pub fn with_request_limit(mut self, bytes: usize) -> Result<Self, ConnectorError> {
+        if bytes > MAX_REQUEST_LIMIT {
+            return Err(ConnectorError::invalid_request());
+        }
+        self.max_request_bytes = bytes;
+        Ok(self)
+    }
+
+    fn allows(&self, url: &Url) -> Result<(), ConnectorError> {
+        let Some(host) = url.host_str() else {
+            return Err(ConnectorError::permission_denied());
+        };
+        let host = host.trim_end_matches('.').to_ascii_lowercase();
+        if self.hosts.iter().any(|allowed| allowed == &host) {
+            Ok(())
+        } else {
+            Err(ConnectorError::permission_denied())
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct HttpResponse {
+    status_code: u16,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl HttpResponse {
+    pub fn status_code(&self) -> u16 {
+        self.status_code
+    }
+
+    pub fn headers(&self) -> &[(String, String)] {
+        &self.headers
+    }
+
+    pub fn body(&self) -> &[u8] {
+        &self.body
     }
 }
 
@@ -302,6 +521,7 @@ struct Network {
     allow_loopback: bool,
     proxy_probe: Option<Url>,
     peer_override: Option<Vec<IpAddr>>,
+    root_certificate: Option<reqwest::Certificate>,
 }
 
 impl Network {
@@ -311,6 +531,7 @@ impl Network {
             allow_loopback: false,
             proxy_probe: None,
             peer_override: None,
+            root_certificate: None,
         }
     }
 }
@@ -348,6 +569,29 @@ impl AddressResolver for SystemResolver {
 impl WebClient {
     pub fn new(search: SearchOptions, fetch: FetchOptions) -> Result<Self, ConnectorError> {
         Self::build(search, fetch, Endpoints::official()?, Network::production())
+    }
+
+    #[doc(hidden)]
+    pub fn with_test_network(
+        fetch: FetchOptions,
+        root_certificate_pem: &[u8],
+        allowed_peers: Option<Vec<IpAddr>>,
+        proxy_probe: Option<Url>,
+    ) -> Result<Self, ConnectorError> {
+        let root_certificate = reqwest::Certificate::from_pem(root_certificate_pem)
+            .map_err(|_| ConnectorError::invalid_request())?;
+        Self::build(
+            SearchOptions::default(),
+            fetch,
+            Endpoints::official()?,
+            Network {
+                resolver: Arc::new(SystemResolver),
+                allow_loopback: true,
+                proxy_probe,
+                peer_override: allowed_peers,
+                root_certificate: Some(root_certificate),
+            },
+        )
     }
 
     fn build(
@@ -559,6 +803,297 @@ impl WebClient {
         result
     }
 
+    pub async fn download(
+        &self,
+        url: &str,
+        limits: DownloadLimits,
+        context: RequestContext,
+    ) -> Result<DownloadedFile, ConnectorError> {
+        let cancel = context.cancellation().clone();
+        let started = Instant::now();
+        let result = run_with_limits(
+            self.download_inner(url, &limits, &cancel),
+            context.deadline(),
+            &cancel,
+        )
+        .await;
+        let duration_ms = started.elapsed().as_millis() as u64;
+        match &result {
+            Ok(file) => logging::debug!(
+                service = "download",
+                network = self.fetch.network.label(),
+                phase = "complete",
+                bytes = file.bytes.len(),
+                duration_ms,
+                "web download finished"
+            ),
+            Err(error) if error.kind() == ConnectorErrorCode::Cancelled => logging::debug!(
+                service = "download",
+                network = self.fetch.network.label(),
+                code = %error.code(),
+                phase = "complete",
+                duration_ms,
+                "web download cancelled"
+            ),
+            Err(error) => logging::warn!(
+                service = "download",
+                network = self.fetch.network.label(),
+                code = %error.code(),
+                phase = "complete",
+                duration_ms,
+                "web download failed"
+            ),
+        }
+        result
+    }
+
+    async fn download_inner(
+        &self,
+        start: &str,
+        limits: &DownloadLimits,
+        cancel: &CancellationToken,
+    ) -> Result<DownloadedFile, ConnectorError> {
+        let mut url = parse_fetch_url(start)?;
+        if limits.https_only && url.scheme() != "https" {
+            return Err(ConnectorError::invalid_request());
+        }
+        let mut redirects = 0u8;
+        loop {
+            if cancel.is_cancelled() {
+                return Err(ConnectorError::cancelled());
+            }
+            let client = self.hop_client(&url, "download").await?;
+            let mut builder = client.get(url.clone());
+            if let Some(accept) = &limits.accept {
+                builder = builder.header(ACCEPT, accept);
+            }
+            let mut response = builder
+                .send()
+                .await
+                .map_err(|error| request_error(error, "download", "request"))?;
+            let status = response.status();
+            logging::debug!(
+                service = "download",
+                network = self.fetch.network.label(),
+                phase = "response",
+                hop = redirects,
+                status = status.as_u16(),
+                "web download response"
+            );
+            if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
+                if redirects >= MAX_REDIRECTS {
+                    return Err(phase_error(
+                        ConnectorErrorCode::FetchRedirectLimit,
+                        "download",
+                        "redirect",
+                        Some(status.as_u16()),
+                    ));
+                }
+                let location = response
+                    .headers()
+                    .get(LOCATION)
+                    .and_then(|value| value.to_str().ok())
+                    .ok_or_else(|| {
+                        phase_error(
+                            ConnectorErrorCode::FetchInvalidRedirect,
+                            "download",
+                            "redirect",
+                            Some(status.as_u16()),
+                        )
+                    })?;
+                let next = next_hop(&url, location)?;
+                if limits.https_only && next.scheme() != "https" {
+                    return Err(ConnectorError::invalid_request());
+                }
+                url = next;
+                redirects += 1;
+                continue;
+            }
+            if !status.is_success() {
+                return Err(phase_error(
+                    ConnectorErrorCode::RemoteError,
+                    "download",
+                    "status",
+                    Some(status.as_u16()),
+                ));
+            }
+            if response_length_exceeds(response.headers(), limits.max_bytes) {
+                return Err(phase_error(
+                    ConnectorErrorCode::TooLarge,
+                    "download",
+                    "length",
+                    Some(status.as_u16()),
+                ));
+            }
+            let content_type = response
+                .headers()
+                .get(CONTENT_TYPE)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned);
+            let (bytes, _) =
+                read_body(&mut response, limits.max_bytes, cancel, "download", false).await?;
+            return Ok(DownloadedFile {
+                bytes,
+                url: url.to_string(),
+                content_type,
+            });
+        }
+    }
+
+    pub async fn request(
+        &self,
+        request: HttpRequest,
+        policy: HttpPolicy,
+        context: RequestContext,
+    ) -> Result<HttpResponse, ConnectorError> {
+        let cancel = context.cancellation().clone();
+        let started = Instant::now();
+        let result = run_with_limits(
+            self.request_inner(&request, &policy, &cancel),
+            context.deadline(),
+            &cancel,
+        )
+        .await;
+        let duration_ms = started.elapsed().as_millis() as u64;
+        match &result {
+            Ok(response) => logging::debug!(
+                service = "request",
+                network = self.fetch.network.label(),
+                phase = "complete",
+                status = response.status_code,
+                bytes = response.body.len(),
+                duration_ms,
+                "web request finished"
+            ),
+            Err(error) if error.kind() == ConnectorErrorCode::Cancelled => logging::debug!(
+                service = "request",
+                network = self.fetch.network.label(),
+                code = %error.code(),
+                phase = "complete",
+                duration_ms,
+                "web request cancelled"
+            ),
+            Err(error) => logging::warn!(
+                service = "request",
+                network = self.fetch.network.label(),
+                code = %error.code(),
+                phase = "complete",
+                duration_ms,
+                "web request failed"
+            ),
+        }
+        result
+    }
+
+    async fn request_inner(
+        &self,
+        request: &HttpRequest,
+        policy: &HttpPolicy,
+        cancel: &CancellationToken,
+    ) -> Result<HttpResponse, ConnectorError> {
+        if !plugin_method_allowed(&request.method) {
+            return Err(ConnectorError::invalid_request());
+        }
+        let mut url = parse_fetch_url(&request.url)?;
+        let mut method = request.method.clone();
+        let mut body = request.body.clone();
+        if body
+            .as_ref()
+            .is_some_and(|payload| payload.len() > policy.max_request_bytes)
+        {
+            return Err(phase_error(
+                ConnectorErrorCode::TooLarge,
+                "request",
+                "body",
+                None,
+            ));
+        }
+        let mut redirects = 0u8;
+        loop {
+            if cancel.is_cancelled() {
+                return Err(ConnectorError::cancelled());
+            }
+            policy.allows(&url)?;
+            let client = self.hop_client(&url, "request").await?;
+            let mut builder = client.request(method.clone(), url.clone());
+            for (name, value) in &request.headers {
+                builder = builder.header(name, value);
+            }
+            if let Some(payload) = &body {
+                builder = builder.body(payload.clone());
+            }
+            let mut response = builder
+                .send()
+                .await
+                .map_err(|error| request_error(error, "request", "request"))?;
+            let status = response.status();
+            logging::debug!(
+                service = "request",
+                network = self.fetch.network.label(),
+                phase = "response",
+                hop = redirects,
+                status = status.as_u16(),
+                "web request response"
+            );
+            if matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
+                if redirects >= MAX_REDIRECTS {
+                    return Err(phase_error(
+                        ConnectorErrorCode::FetchRedirectLimit,
+                        "request",
+                        "redirect",
+                        Some(status.as_u16()),
+                    ));
+                }
+                let location = response
+                    .headers()
+                    .get(LOCATION)
+                    .and_then(|value| value.to_str().ok())
+                    .ok_or_else(|| {
+                        phase_error(
+                            ConnectorErrorCode::FetchInvalidRedirect,
+                            "request",
+                            "redirect",
+                            Some(status.as_u16()),
+                        )
+                    })?;
+                let next = next_hop(&url, location)?;
+                policy.allows(&next)?;
+                if (301..=303).contains(&status.as_u16())
+                    && method != Method::GET
+                    && method != Method::HEAD
+                {
+                    method = Method::GET;
+                    body = None;
+                }
+                url = next;
+                redirects += 1;
+                continue;
+            }
+            if response_length_exceeds(response.headers(), policy.max_response_bytes) {
+                return Err(phase_error(
+                    ConnectorErrorCode::TooLarge,
+                    "request",
+                    "length",
+                    Some(status.as_u16()),
+                ));
+            }
+            let headers = response_headers(response.headers());
+            let (bytes, _) = read_body(
+                &mut response,
+                policy.max_response_bytes,
+                cancel,
+                "request",
+                false,
+            )
+            .await?;
+            return Ok(HttpResponse {
+                status_code: status.as_u16(),
+                headers,
+                body: bytes,
+            });
+        }
+    }
+
     async fn fetch_inner(
         &self,
         start: Url,
@@ -570,10 +1105,10 @@ impl WebClient {
             if cancel.is_cancelled() {
                 return Err(ConnectorError::cancelled());
             }
-            let addresses = self.resolve_hop(&url).await?;
-            let client = self.fetch_client(&addresses)?;
+            let client = self.hop_client(&url, "fetch").await?;
             logging::debug!(
                 service = "fetch",
+                network = self.fetch.network.label(),
                 phase = "request",
                 hop = redirects,
                 "web fetch request"
@@ -660,7 +1195,28 @@ impl WebClient {
         }
     }
 
-    async fn resolve_hop(&self, url: &Url) -> Result<Vec<SocketAddr>, ConnectorError> {
+    async fn hop_client(
+        &self,
+        url: &Url,
+        service: &'static str,
+    ) -> Result<reqwest::Client, ConnectorError> {
+        match self.fetch.network {
+            WebNetwork::Direct => {
+                let addresses = self.resolve_hop(url, service).await?;
+                self.direct_client(&addresses, service)
+            }
+            WebNetwork::SystemProxy => {
+                validate_proxy_target(url, service)?;
+                self.proxy_client(service)
+            }
+        }
+    }
+
+    async fn resolve_hop(
+        &self,
+        url: &Url,
+        service: &'static str,
+    ) -> Result<Vec<SocketAddr>, ConnectorError> {
         let host = url
             .host()
             .ok_or_else(ConnectorError::invalid_request)?
@@ -676,7 +1232,7 @@ impl WebClient {
         if addresses.is_empty() {
             return Err(phase_error(
                 ConnectorErrorCode::ConnectionFailed,
-                "fetch",
+                service,
                 "resolve",
                 None,
             ));
@@ -687,7 +1243,7 @@ impl WebClient {
         {
             return Err(phase_error(
                 ConnectorErrorCode::PermissionDenied,
-                "fetch",
+                service,
                 "address",
                 None,
             ));
@@ -695,7 +1251,11 @@ impl WebClient {
         Ok(addresses)
     }
 
-    fn fetch_client(&self, addresses: &[SocketAddr]) -> Result<reqwest::Client, ConnectorError> {
+    fn direct_client(
+        &self,
+        addresses: &[SocketAddr],
+        service: &'static str,
+    ) -> Result<reqwest::Client, ConnectorError> {
         let allowed = self
             .network
             .peer_override
@@ -704,37 +1264,61 @@ impl WebClient {
         if allowed.is_empty() {
             return Err(phase_error(
                 ConnectorErrorCode::PermissionDenied,
-                "fetch",
+                service,
                 "address",
                 None,
             ));
         }
-        let mut builder = reqwest::Client::builder()
+        let builder = reqwest::Client::builder()
             .user_agent(USER_AGENT_VALUE)
             .redirect(Policy::none())
             .retry(reqwest::retry::never())
             .dns_resolver(PinnedResolver::new(addresses.to_vec()))
             .connector_layer(PeerGuard::new(allowed))
+            .pool_max_idle_per_host(0)
+            .no_proxy();
+        self.trust_configured_root(builder).build().map_err(|_| {
+            phase_error(
+                ConnectorErrorCode::ConnectionFailed,
+                service,
+                "client",
+                None,
+            )
+        })
+    }
+
+    fn proxy_client(&self, service: &'static str) -> Result<reqwest::Client, ConnectorError> {
+        let mut builder = reqwest::Client::builder()
+            .user_agent(USER_AGENT_VALUE)
+            .redirect(Policy::none())
+            .retry(reqwest::retry::never())
             .pool_max_idle_per_host(0);
-        if let Some(proxy) = &self.network.proxy_probe {
-            let proxy = reqwest::Proxy::all(proxy.as_str()).map_err(|_| {
+        if let Some(probe) = &self.network.proxy_probe {
+            let proxy = reqwest::Proxy::all(probe.as_str()).map_err(|_| {
                 phase_error(
                     ConnectorErrorCode::ConnectionFailed,
-                    "fetch",
+                    service,
                     "client",
                     None,
                 )
             })?;
             builder = builder.proxy(proxy);
         }
-        builder.no_proxy().build().map_err(|_| {
+        self.trust_configured_root(builder).build().map_err(|_| {
             phase_error(
                 ConnectorErrorCode::ConnectionFailed,
-                "fetch",
+                service,
                 "client",
                 None,
             )
         })
+    }
+
+    fn trust_configured_root(&self, builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+        match &self.network.root_certificate {
+            Some(certificate) => builder.tls_certs_only([certificate.clone()]),
+            None => builder,
+        }
     }
 }
 
@@ -1200,6 +1784,118 @@ fn next_hop(current: &Url, location: &str) -> Result<Url, ConnectorError> {
     Ok(next)
 }
 
+fn validate_proxy_target(url: &Url, service: &'static str) -> Result<(), ConnectorError> {
+    let allowed = match url.host() {
+        Some(Host::Ipv4(address)) => public_address(IpAddr::V4(address), false),
+        Some(Host::Ipv6(address)) => public_address(IpAddr::V6(address), false),
+        Some(Host::Domain(domain)) => proxy_domain_allowed(domain),
+        None => false,
+    };
+    if allowed {
+        Ok(())
+    } else {
+        Err(phase_error(
+            ConnectorErrorCode::PermissionDenied,
+            service,
+            "address",
+            None,
+        ))
+    }
+}
+
+fn proxy_domain_allowed(domain: &str) -> bool {
+    let domain = domain.trim_end_matches('.').to_ascii_lowercase();
+    if !domain.contains('.') {
+        return false;
+    }
+    !PROXY_BLOCKED_SUFFIXES
+        .iter()
+        .any(|suffix| domain.ends_with(suffix))
+}
+
+fn plugin_method_allowed(method: &Method) -> bool {
+    method == Method::GET
+        || method == Method::POST
+        || method == Method::PUT
+        || method == Method::PATCH
+        || method == Method::DELETE
+        || method == Method::HEAD
+}
+
+fn validate_request_header(name: &str, value: &str) -> Result<(), ConnectorError> {
+    let name =
+        HeaderName::from_bytes(name.as_bytes()).map_err(|_| ConnectorError::invalid_request())?;
+    if matches!(
+        name.as_str(),
+        "host"
+            | "content-length"
+            | "transfer-encoding"
+            | "connection"
+            | "upgrade"
+            | "proxy-authorization"
+            | "proxy-authenticate"
+    ) {
+        return Err(ConnectorError::invalid_request());
+    }
+    HeaderValue::from_str(value).map_err(|_| ConnectorError::invalid_request())?;
+    Ok(())
+}
+
+fn normalize_policy_host(value: &str) -> Result<String, ConnectorError> {
+    let value = value.trim().trim_end_matches('.');
+    if value.is_empty() || value.contains('*') {
+        return Err(ConnectorError::invalid_request());
+    }
+    match Host::parse(value) {
+        Ok(Host::Domain(domain)) => {
+            let domain = domain.trim_end_matches('.').to_ascii_lowercase();
+            if valid_domain(&domain) {
+                Ok(domain)
+            } else {
+                Err(ConnectorError::invalid_request())
+            }
+        }
+        _ => Err(ConnectorError::invalid_request()),
+    }
+}
+
+fn valid_domain(domain: &str) -> bool {
+    !domain.is_empty()
+        && domain.len() <= 253
+        && domain.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .chars()
+                    .all(|character| character.is_ascii_alphanumeric() || character == '-')
+        })
+}
+
+fn response_length_exceeds(headers: &reqwest::header::HeaderMap, limit: usize) -> bool {
+    let Some(length) = headers
+        .get(CONTENT_LENGTH)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<u64>().ok())
+    else {
+        return false;
+    };
+    length > u64::try_from(limit).unwrap_or(u64::MAX)
+}
+
+fn response_headers(headers: &reqwest::header::HeaderMap) -> Vec<(String, String)> {
+    headers
+        .iter()
+        .filter_map(|(name, value)| {
+            value
+                .to_str()
+                .ok()
+                .map(|value| (name.as_str().to_owned(), value.to_owned()))
+        })
+        .collect()
+}
+
 fn public_address(address: IpAddr, allow_loopback: bool) -> bool {
     match address {
         IpAddr::V4(address) => public_ipv4(address) || (allow_loopback && address.is_loopback()),
@@ -1650,6 +2346,7 @@ mod tests {
         delay: Option<Duration>,
         partial: Option<(usize, Duration)>,
         closed: bool,
+        no_length: bool,
     }
 
     impl Reply {
@@ -1661,6 +2358,7 @@ mod tests {
                 delay: None,
                 partial: None,
                 closed: false,
+                no_length: false,
             }
         }
 
@@ -1707,6 +2405,11 @@ mod tests {
                 closed: true,
                 ..Self::status(200)
             }
+        }
+
+        fn without_length(mut self) -> Self {
+            self.no_length = true;
+            self
         }
     }
 
@@ -1833,7 +2536,7 @@ mod tests {
             head.push_str(value);
             head.push_str("\r\n");
         }
-        if !has_length {
+        if !has_length && !reply.no_length {
             head.push_str(&format!("content-length: {}\r\n", reply.body.len()));
         }
         head.push_str("connection: close\r\n\r\n");
@@ -1892,7 +2595,18 @@ mod tests {
     }
 
     fn fetch_client(max_chars: usize, network: Network) -> WebClient {
-        let fetch = FetchOptions::default().with_max_chars(max_chars).unwrap();
+        fetch_client_with_network(max_chars, WebNetwork::Direct, network)
+    }
+
+    fn fetch_client_with_network(
+        max_chars: usize,
+        network_mode: WebNetwork,
+        network: Network,
+    ) -> WebClient {
+        let fetch = FetchOptions::default()
+            .with_max_chars(max_chars)
+            .unwrap()
+            .with_network(network_mode);
         WebClient::build(
             SearchOptions::default(),
             fetch,
@@ -1908,6 +2622,7 @@ mod tests {
             allow_loopback: true,
             proxy_probe: None,
             peer_override: None,
+            root_certificate: None,
         }
     }
 
@@ -2545,6 +3260,7 @@ mod tests {
             allow_loopback: true,
             proxy_probe: None,
             peer_override: None,
+            root_certificate: None,
         };
         let client = fetch_client(40_000, network);
         let url = format!("http://pinned.example:{port}/");
@@ -2564,6 +3280,7 @@ mod tests {
             allow_loopback: true,
             proxy_probe: None,
             peer_override: Some(vec![IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2))]),
+            root_certificate: None,
         };
         let client = fetch_client(40_000, network);
         let error = client.fetch(&server.url("/"), context()).await.unwrap_err();
@@ -2579,6 +3296,7 @@ mod tests {
             allow_loopback: true,
             proxy_probe: Some(Url::parse(&proxy.url("/")).unwrap()),
             peer_override: None,
+            root_certificate: None,
         };
         let client = fetch_client(40_000, network);
         let page = client.fetch(&server.url("/"), context()).await.unwrap();
@@ -2750,6 +3468,316 @@ mod tests {
         let page = client.fetch(&url, context()).await.unwrap();
         assert_eq!(page.url(), server.url("/page?a=1"));
         assert_eq!(server.requests()[0].path, "/page?a=1");
+    }
+
+    #[tokio::test]
+    async fn system_proxy_mode_applies_to_downloads_and_plugin_requests() {
+        let proxy = TestServer::start(vec![
+            Reply::status(200)
+                .header("content-type", "application/octet-stream")
+                .body(b"file".to_vec()),
+            Reply::status(200).body(b"plugin".to_vec()),
+        ])
+        .await;
+        let resolver = Arc::new(SequenceResolver::new(
+            Vec::new(),
+            vec![SocketAddr::from(([10, 0, 0, 1], 1))],
+        ));
+        let network = Network {
+            resolver: resolver.clone(),
+            allow_loopback: true,
+            proxy_probe: Some(Url::parse(&proxy.url("/")).unwrap()),
+            peer_override: None,
+            root_certificate: None,
+        };
+        let client = fetch_client_with_network(40_000, WebNetwork::SystemProxy, network);
+        let file = client
+            .download(
+                "http://public.example:8080/file",
+                DownloadLimits::new(1024).unwrap(),
+                context(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(file.bytes(), b"file");
+        let response = client
+            .request(
+                HttpRequest::new(Method::GET, "http://public.example:8080/plugin"),
+                HttpPolicy::new(vec!["public.example".to_owned()]).unwrap(),
+                context(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.body(), b"plugin");
+        assert_eq!(resolver.calls(), 0);
+        assert_eq!(proxy.requests().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn system_proxy_mode_uses_configured_proxy_without_resolving() {
+        let proxy = TestServer::start(vec![Reply::text("proxied")]).await;
+        let resolver = Arc::new(SequenceResolver::new(
+            Vec::new(),
+            vec![SocketAddr::from(([10, 0, 0, 1], 1))],
+        ));
+        let network = Network {
+            resolver: resolver.clone(),
+            allow_loopback: true,
+            proxy_probe: Some(Url::parse(&proxy.url("/")).unwrap()),
+            peer_override: None,
+            root_certificate: None,
+        };
+        let client = fetch_client_with_network(40_000, WebNetwork::SystemProxy, network);
+        let page = client
+            .fetch("http://public.example:8080/page", context())
+            .await
+            .unwrap();
+        assert_eq!(page.text(), "proxied");
+        assert_eq!(resolver.calls(), 0);
+        let requests = proxy.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].path, "http://public.example:8080/page");
+    }
+
+    #[tokio::test]
+    async fn direct_download_ignores_configured_proxy() {
+        let proxy = TestServer::start(vec![Reply::text("proxied")]).await;
+        let server = TestServer::start(vec![
+            Reply::status(200)
+                .header("content-type", "application/octet-stream")
+                .body(b"file".to_vec()),
+        ])
+        .await;
+        let network = Network {
+            resolver: Arc::new(SystemResolver),
+            allow_loopback: true,
+            proxy_probe: Some(Url::parse(&proxy.url("/")).unwrap()),
+            peer_override: None,
+            root_certificate: None,
+        };
+        let client = fetch_client(40_000, network);
+        let file = client
+            .download(
+                &server.url("/file"),
+                DownloadLimits::new(1024).unwrap(),
+                context(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(file.bytes(), b"file");
+        assert_eq!(file.content_type(), Some("application/octet-stream"));
+        assert!(proxy.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn download_enforces_content_length_and_streaming_limits() {
+        let header = TestServer::start(vec![
+            Reply::status(200)
+                .header("content-length", "100")
+                .body(b"0123456789".to_vec()),
+        ])
+        .await;
+        let client = fetch_client(40_000, network());
+        let error = client
+            .download(
+                &header.url("/"),
+                DownloadLimits::new(10).unwrap(),
+                context(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), ConnectorErrorCode::TooLarge);
+        assert_eq!(header.requests().len(), 1);
+
+        let streamed = TestServer::start(vec![
+            Reply::status(200)
+                .body(b"0123456789A".to_vec())
+                .without_length(),
+        ])
+        .await;
+        let client = fetch_client(40_000, network());
+        let error = client
+            .download(
+                &streamed.url("/"),
+                DownloadLimits::new(10).unwrap(),
+                context(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), ConnectorErrorCode::TooLarge);
+        assert_eq!(streamed.requests().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn download_follows_redirects_and_rejects_non_public_targets() {
+        let public = TestServer::start(vec![
+            Reply::status(302).header("location", "/next"),
+            Reply::status(200).body(b"final".to_vec()),
+        ])
+        .await;
+        let client = fetch_client(40_000, network());
+        let file = client
+            .download(
+                &public.url("/start"),
+                DownloadLimits::new(1024).unwrap(),
+                context(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(file.bytes(), b"final");
+        assert_eq!(file.url(), public.url("/next"));
+
+        let private = TestServer::start(vec![
+            Reply::status(302).header("location", "http://10.1.2.3/secret"),
+        ])
+        .await;
+        let client = fetch_client(40_000, network());
+        let error = client
+            .download(
+                &private.url("/"),
+                DownloadLimits::new(1024).unwrap(),
+                context(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), ConnectorErrorCode::PermissionDenied);
+        assert_eq!(private.requests().len(), 1);
+
+        let replies = (0..=MAX_REDIRECTS)
+            .map(|index| Reply::status(302).header("location", &format!("/r{index}")))
+            .collect();
+        let looped = TestServer::start(replies).await;
+        let client = fetch_client(40_000, network());
+        let error = client
+            .download(
+                &looped.url("/start"),
+                DownloadLimits::new(1024).unwrap(),
+                context(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), ConnectorErrorCode::FetchRedirectLimit);
+        assert_eq!(looped.requests().len(), usize::from(MAX_REDIRECTS) + 1);
+    }
+
+    #[tokio::test]
+    async fn request_enforces_host_list_and_redirect_exit() {
+        let server = TestServer::start(vec![
+            Reply::status(302).header("location", "http://other.example:9/steal"),
+            Reply::status(200)
+                .header("content-type", "text/plain")
+                .body(b"done".to_vec()),
+        ])
+        .await;
+        let port = server.address.port();
+        let resolver = Arc::new(SequenceResolver::new(
+            Vec::new(),
+            vec![SocketAddr::from(([127, 0, 0, 1], port))],
+        ));
+        let network = Network {
+            resolver,
+            allow_loopback: true,
+            proxy_probe: None,
+            peer_override: None,
+            root_certificate: None,
+        };
+        let client = fetch_client(40_000, network);
+        let policy = HttpPolicy::new(vec!["target.example".to_owned()]).unwrap();
+        let request = HttpRequest::new(Method::GET, format!("http://target.example:{port}/start"))
+            .with_header("x-plugin", "one")
+            .unwrap();
+        let error = client
+            .request(request.clone(), policy.clone(), context())
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), ConnectorErrorCode::PermissionDenied);
+        assert_eq!(server.requests().len(), 1);
+
+        let allowed = HttpPolicy::new(vec![
+            "target.example".to_owned(),
+            "other.example".to_owned(),
+        ])
+        .unwrap();
+        let server = TestServer::start(vec![
+            Reply::status(302).header("location", "/second"),
+            Reply::status(200).body(b"done".to_vec()),
+        ])
+        .await;
+        let port = server.address.port();
+        let resolver = Arc::new(SequenceResolver::new(
+            Vec::new(),
+            vec![SocketAddr::from(([127, 0, 0, 1], port))],
+        ));
+        let network = Network {
+            resolver,
+            allow_loopback: true,
+            proxy_probe: None,
+            peer_override: None,
+            root_certificate: None,
+        };
+        let client = fetch_client(40_000, network);
+        let request = HttpRequest::new(Method::POST, format!("http://target.example:{port}/start"))
+            .with_header("x-plugin", "one")
+            .unwrap()
+            .with_body(b"payload".to_vec());
+        let response = client.request(request, allowed, context()).await.unwrap();
+        assert_eq!(response.status_code(), 200);
+        assert_eq!(response.body(), b"done");
+        assert_eq!(server.requests().len(), 2);
+        assert_eq!(server.requests()[0].path, "/start");
+        assert_eq!(server.requests()[1].path, "/second");
+
+        let other = HttpPolicy::new(vec!["elsewhere.example".to_owned()]).unwrap();
+        let request = HttpRequest::new(Method::POST, format!("http://target.example:{port}/start"));
+        let error = client.request(request, other, context()).await.unwrap_err();
+        assert_eq!(error.kind(), ConnectorErrorCode::PermissionDenied);
+    }
+
+    #[tokio::test]
+    async fn request_enforces_body_and_response_limits() {
+        let server =
+            TestServer::start(vec![Reply::status(200).body(b"0123456789ABCDEF".to_vec())]).await;
+        let port = server.address.port();
+        let resolver = Arc::new(SequenceResolver::new(
+            Vec::new(),
+            vec![SocketAddr::from(([127, 0, 0, 1], port))],
+        ));
+        let network = Network {
+            resolver,
+            allow_loopback: true,
+            proxy_probe: None,
+            peer_override: None,
+            root_certificate: None,
+        };
+        let client = fetch_client(40_000, network);
+        let policy = HttpPolicy::new(vec!["target.example".to_owned()])
+            .unwrap()
+            .with_request_limit(2)
+            .unwrap();
+        let request =
+            HttpRequest::new(Method::POST, format!("http://target.example:{port}/upload"))
+                .with_body(b"abc".to_vec());
+        let error = client
+            .request(request, policy, context())
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), ConnectorErrorCode::TooLarge);
+        assert!(server.requests().is_empty());
+
+        let policy = HttpPolicy::new(vec!["target.example".to_owned()])
+            .unwrap()
+            .with_response_limit(8)
+            .unwrap();
+        let request = HttpRequest::new(
+            Method::GET,
+            format!("http://target.example:{port}/download"),
+        );
+        let error = client
+            .request(request, policy, context())
+            .await
+            .unwrap_err();
+        assert_eq!(error.kind(), ConnectorErrorCode::TooLarge);
+        assert_eq!(server.requests().len(), 1);
     }
 
     struct CapturedLog {

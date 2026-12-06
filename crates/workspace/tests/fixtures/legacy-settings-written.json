@@ -1,0 +1,137 @@
+{
+	"settings": {
+		"ui": {
+			"theme": "system",
+			"language": "zh-CN",
+			"primaryColor": "#409eff",
+			"fontScale": 100,
+			"startupAnimation": true,
+			"界面备注": "保留未知界面字段"
+		},
+		"general": {
+			"agentNotificationsEnabled": false,
+			"canvasLayoutMode": "classic",
+			"旧版实验开关": {
+				"enabled": true,
+				"weight": 0.5
+			}
+		},
+		"stores": {
+			"openflow.projectList": {
+				"project": {
+					"directory": "/example/projects/一号项目",
+					"name": "一号项目",
+					"lastOpenedAt": 1700000000000,
+					"tags": [
+						"示例",
+						"未知字段"
+					],
+					"未来字段": {
+						"keep": true,
+						"levels": [
+							1,
+							2,
+							3
+						]
+					}
+				},
+				"projectList": [
+					{
+						"directory": "/example/projects/二号项目",
+						"name": "二号项目",
+						"lastOpenedAt": 1690000000000,
+						"未知项目字段": "保留"
+					},
+					{
+						"directory": "/example/projects/一号项目",
+						"name": "一号项目",
+						"lastOpenedAt": 1700000000000,
+						"tags": [
+							"示例",
+							"未知字段"
+						],
+						"未来字段": {
+							"keep": true,
+							"levels": [
+								1,
+								2,
+								3
+							]
+						}
+					}
+				],
+				"sceneList": [
+					{
+						"directory": "/example/scenes/白模场景",
+						"name": "白模场景",
+						"lastOpenedAt": 1680000000000,
+						"preview": {
+							"width": 1280,
+							"height": 720
+						}
+					}
+				],
+				"未来登记字段": {
+					"nested": [
+						{
+							"deep": "值"
+						}
+					],
+					"enabled": true
+				}
+			},
+			"openflow.另一个存储": {
+				"键": "值",
+				"unknown": [
+					true,
+					null,
+					1.5
+				]
+			},
+			"其他.商店": {
+				"keep": "me"
+			}
+		},
+		"非ASCII设置": {
+			"说明": "由旧版 conf 写入",
+			"数组": [
+				"甲",
+				"乙"
+			]
+		}
+	},
+	"pluginInstalledAt": {
+		"example-plugin": 1700000001000,
+		"另一个插件": 1700000002000
+	},
+	"mediaGenerationDisabledOnce": false,
+	"mcpServers": [
+		{
+			"id": "example",
+			"name": "示例 MCP",
+			"command": "example-command",
+			"args": [
+				"--example"
+			],
+			"env": {
+				"EXAMPLE_ENV_VALUE": "not-a-secret"
+			}
+		}
+	],
+	"unknownTopLevel": {
+		"keep": true,
+		"nested": [
+			{
+				"深度": 2
+			},
+			[
+				1,
+				2,
+				3
+			]
+		]
+	},
+	"非ASCII顶层": {
+		"value": "保留"
+	}
+}

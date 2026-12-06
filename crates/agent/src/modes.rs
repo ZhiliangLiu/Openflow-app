@@ -59,6 +59,13 @@ pub(crate) fn read_plan(document: &SessionDocument) -> PlanState {
     }
 }
 
+pub(crate) fn has_messages(document: &SessionDocument) -> bool {
+    document
+        .branch()
+        .iter()
+        .any(|entry| entry.entry_type == "message")
+}
+
 pub(crate) fn save_plan(
     document: &mut SessionDocument,
     active: bool,

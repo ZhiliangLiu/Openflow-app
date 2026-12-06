@@ -1,25 +1,46 @@
+use std::path::PathBuf;
+
 use crate::*;
 
 pub struct App {
     handle: AppHandle,
-    logs: LogHandle,
+    logs: Option<LogHandle>,
     log_guard: Option<LogGuard>,
 }
 
 impl App {
-    pub async fn start(config: AppConfig, _ports: PlatformPorts) -> Result<Self, AppError> {
-        let _runtime = config.runtime();
-        let lock_directory = super::directories::project_lock_directory()?;
+    pub async fn start(config: AppConfig, ports: PlatformPorts) -> Result<Self, AppError> {
+        let runtime = config
+            .runtime()
+            .cloned()
+            .or_else(|| tokio::runtime::Handle::try_current().ok())
+            .ok_or_else(|| app_error("app.runtime_unavailable"))?;
+        let task = runtime.spawn(Self::start_inner(config, ports, runtime.clone()));
+        task.await.map_err(join_error)?
+    }
+
+    async fn start_inner(
+        config: AppConfig,
+        ports: PlatformPorts,
+        runtime: tokio::runtime::Handle,
+    ) -> Result<Self, AppError> {
+        let environment = crate::directories::DirectoryEnvironment::current();
+        let startup_directory = crate::directories::startup_directory(&environment);
         let installation = WorkspaceRoot::open(&config.installation_directory).await?;
-        let (logs, log_guard) =
-            tokio::task::spawn_blocking(move || logging::init(config.log_config))
-                .await
-                .map_err(join_error)?
-                .map_err(|error| {
-                    AppError::builder(ErrorCode::from_static("app.logging_unavailable"))
-                        .source(error)
-                        .build()
-                })?;
+        let log_config = config.log_config.clone();
+        let logging = runtime
+            .spawn_blocking(move || logging::init(log_config))
+            .await
+            .map_err(join_error);
+        let (logs, log_guard, logging_error) = match logging {
+            Ok(Ok((logs, guard))) => (Some(logs), Some(guard), None),
+            Ok(Err(error)) => (None, None, Some(logging_failure(&startup_directory, error))),
+            Err(error) => (None, None, Some(logging_worker_failure(error))),
+        };
+        let (lock_directory, lock_error) = match crate::directories::lock_directory(&environment) {
+            Ok(directory) => (directory, None),
+            Err(error) => (PathBuf::new(), Some(error)),
+        };
         let (settings, registry, settings_error) =
             match workspace::SettingsStore::open(&config.data_directory).await {
                 Ok(settings) => {
@@ -33,8 +54,13 @@ impl App {
             };
         let (events, _) = broadcast::channel(256);
         let handle = AppHandle(Arc::new(Shared {
+            runtime,
             installation,
+            data_directory: config.data_directory.clone(),
+            startup_directory: startup_directory.as_ref().ok().cloned(),
             lock_directory,
+            lock_error,
+            ports,
             registry,
             settings,
             lifecycle: Mutex::new(()),
@@ -48,6 +74,15 @@ impl App {
                 unavailable: Vec::new(),
             }),
         }));
+        if let Some(error) = logging_error {
+            handle.state().capability_unavailable(error);
+        }
+        if let Err(error) = startup_directory {
+            handle.state().capability_unavailable(error);
+        }
+        if let Some(error) = &handle.0.lock_error {
+            handle.state().capability_unavailable(error.clone());
+        }
         if let Some(error) = settings_error {
             handle.state().capability_unavailable(error);
         }
@@ -69,7 +104,7 @@ impl App {
         Ok(Self {
             handle,
             logs,
-            log_guard: Some(log_guard),
+            log_guard,
         })
     }
 
@@ -79,17 +114,42 @@ impl App {
 
     pub async fn shutdown(&mut self) -> Result<FlushOutcome, AppError> {
         self.handle.close(true).await?;
-        let logs = self.logs.clone();
+        let Some(logs) = self.logs.take() else {
+            return Ok(FlushOutcome::Degraded);
+        };
         let guard = self.log_guard.take();
+        let runtime = self.handle.0.runtime.clone();
         logging::info!("application stopped");
-        tokio::task::spawn_blocking(move || {
-            let outcome = logs.flush(Duration::from_secs(2));
-            drop(guard);
-            outcome
-        })
-        .await
-        .map_err(join_error)
+        runtime
+            .spawn_blocking(move || {
+                let outcome = logs.flush(Duration::from_secs(2));
+                drop(guard);
+                outcome
+            })
+            .await
+            .map_err(join_error)
     }
+}
+
+fn logging_failure(
+    startup_directory: &Result<PathBuf, AppError>,
+    error: logging::LogError,
+) -> AppError {
+    let failure =
+        AppError::builder(ErrorCode::from_static("app.logging_unavailable")).source(error);
+    if let Ok(directory) = startup_directory
+        && let Err(write_error) =
+            logging::record_startup_failure(directory, env!("CARGO_PKG_VERSION"), error)
+    {
+        return failure.source(write_error).build();
+    }
+    failure.build()
+}
+
+fn logging_worker_failure(error: AppError) -> AppError {
+    AppError::builder(ErrorCode::from_static("app.logging_unavailable"))
+        .source(error)
+        .build()
 }
 
 impl AppHandle {

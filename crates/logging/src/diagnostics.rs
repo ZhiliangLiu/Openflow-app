@@ -340,15 +340,32 @@ fn run_json(run: &RunInfo) -> Value {
 
 #[cfg(test)]
 mod tests {
+    use std::io::Read;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::{Duration, SystemTime};
+    use std::time::{Duration, Instant, SystemTime};
 
     use tracing::Level;
 
     use super::*;
 
     const RUN_ID: &str = "0123456789abcdef-0123456789abcdef";
+    const THRESHOLD_BYTES: u64 = 480_000_000;
+    const THRESHOLD_BATCH: u64 = 500;
+    const THRESHOLD_MESSAGE: &str = "logging.threshold";
+    const THRESHOLD_BASELINE: &str = "logs.db.baseline";
+    const THRESHOLD_FIELDS: [&str; 8] = [
+        "attempt",
+        "bytes",
+        "count",
+        "duration_ms",
+        "duration_us",
+        "elapsed_ms",
+        "elapsed_us",
+        "retry_count",
+    ];
+    const CANCEL_DELAY: Duration = Duration::from_secs(1);
+    const CANCEL_TARGET: Duration = Duration::from_secs(2);
 
     fn test_directory(name: &str) -> PathBuf {
         std::env::temp_dir()
@@ -623,5 +640,164 @@ mod tests {
         fs::remove_dir(directory.join("exports"))?;
         fs::remove_dir(directory)?;
         Ok(())
+    }
+
+    fn threshold_record(index: u64) -> Arc<LogRecord> {
+        let value = format!("{index:019}");
+        Arc::new(LogRecord {
+            id: None,
+            time: SystemTime::UNIX_EPOCH + Duration::from_micros(index),
+            level: Level::INFO,
+            target: "logging".to_owned(),
+            message: THRESHOLD_MESSAGE.to_owned(),
+            fields: THRESHOLD_FIELDS
+                .iter()
+                .map(|name| ((*name).to_owned(), value.clone()))
+                .collect(),
+            spans: Vec::new(),
+            run_id: RUN_ID.to_owned(),
+            task_id: None,
+            session_id: None,
+            project_id: None,
+        })
+    }
+
+    fn threshold_same_bytes(left: &Path, right: &Path) -> std::io::Result<bool> {
+        let mut left = fs::File::open(left)?;
+        let mut right = fs::File::open(right)?;
+        let mut left_buffer = [0u8; 64 * 1024];
+        let mut right_buffer = [0u8; 64 * 1024];
+        loop {
+            let left_read = left.read(&mut left_buffer)?;
+            let right_read = right.read(&mut right_buffer)?;
+            if left_read != right_read || left_buffer[..left_read] != right_buffer[..right_read] {
+                return Ok(false);
+            }
+            if left_read == 0 {
+                return Ok(true);
+            }
+        }
+    }
+
+    fn threshold_directory_size(path: &Path) -> std::io::Result<u64> {
+        let mut total = 0u64;
+        for entry in fs::read_dir(path)? {
+            let entry = entry?;
+            let metadata = fs::symlink_metadata(entry.path())?;
+            if metadata.is_file() {
+                total += metadata.len();
+            }
+        }
+        Ok(total)
+    }
+
+    fn threshold_build(
+        directory: &Path,
+        database_path: &Path,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut database = crate::database::open_writer(database_path).map_err(LogError::from)?;
+        database.insert_run(&run_info()).map_err(LogError::from)?;
+        let mut records_written = 0u64;
+        let mut sizes = crate::database::file_sizes(database_path).map_err(LogError::from)?;
+        while sizes.total() < THRESHOLD_BYTES {
+            let records = (0..THRESHOLD_BATCH)
+                .map(|offset| threshold_record(records_written + offset))
+                .collect::<Vec<_>>();
+            database.write_batch(&records).map_err(LogError::from)?;
+            records_written += THRESHOLD_BATCH;
+            sizes = crate::database::file_sizes(database_path).map_err(LogError::from)?;
+        }
+        println!(
+            "phase=build records={records_written} database={} wal={} total={}",
+            sizes.database(),
+            sizes.wal(),
+            sizes.total()
+        );
+        drop(database);
+        let closed = crate::database::file_sizes(database_path).map_err(LogError::from)?;
+        fs::copy(database_path, directory.join(THRESHOLD_BASELINE))?;
+        println!(
+            "phase=build closed database={} wal={}",
+            closed.database(),
+            closed.wal()
+        );
+        Ok(())
+    }
+
+    fn threshold_export(
+        directory: &Path,
+        database_path: &Path,
+        max_records: Option<u64>,
+        cancel: bool,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let baseline = directory.join(THRESHOLD_BASELINE);
+        assert!(
+            threshold_same_bytes(database_path, &baseline)?,
+            "database changed before the phase"
+        );
+        let reader = crate::database::open_reader(database_path).map_err(LogError::from)?;
+        let mut range = ExportRange::new().with_run(RUN_ID);
+        if let Some(max_records) = max_records {
+            range = range.with_max_records(max_records);
+        }
+        let id = format!("{:016x}-{:016x}", now_micros() as u64, std::process::id());
+        let started = Instant::now();
+        let should_cancel = || cancel && started.elapsed() >= CANCEL_DELAY;
+        let result = export(&reader, directory, &range, &should_cancel, &id);
+        let elapsed = started.elapsed();
+        assert!(
+            threshold_same_bytes(database_path, &baseline)?,
+            "database changed by the phase"
+        );
+        match result {
+            Ok(report) => {
+                assert!(!cancel, "export finished before cancellation");
+                let export_bytes = threshold_directory_size(report.directory())?;
+                println!(
+                    "phase=export elapsed_s={:.3} records={} truncated={} export_bytes={export_bytes}",
+                    elapsed.as_secs_f64(),
+                    report.record_count(),
+                    report.truncated()
+                );
+                assert!(report.record_count() <= range.max_records());
+                assert!(!report.truncated() || report.record_count() == range.max_records());
+            }
+            Err(LogError::ExportCancelled) => {
+                assert!(cancel, "export cancelled when it should not be");
+                let response = elapsed.checked_sub(CANCEL_DELAY);
+                println!(
+                    "phase=cancel elapsed_s={:.3} response_s={:.3}",
+                    elapsed.as_secs_f64(),
+                    response.map_or(0.0, |response| response.as_secs_f64())
+                );
+                assert!(response.is_some_and(|response| response <= CANCEL_TARGET));
+            }
+            Err(error) => return Err(error.into()),
+        }
+        Ok(())
+    }
+
+    #[ignore]
+    #[test]
+    fn threshold_export_phase() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = PathBuf::from(
+            std::env::var_os("OPENFLOW_LOG_THRESHOLD_DIR")
+                .ok_or("OPENFLOW_LOG_THRESHOLD_DIR is required")?,
+        );
+        let phase = std::env::var("OPENFLOW_LOG_THRESHOLD_PHASE")
+            .map_err(|_| "OPENFLOW_LOG_THRESHOLD_PHASE is required")?;
+        let max_records = std::env::var("OPENFLOW_LOG_THRESHOLD_MAX")
+            .ok()
+            .map(|value| value.parse::<u64>())
+            .transpose()?;
+        fs::create_dir_all(&directory)?;
+        let directory = directory.canonicalize()?;
+        let database_path = directory.join("logs.db");
+        match phase.as_str() {
+            "build" => threshold_build(&directory, &database_path),
+            "export" => threshold_export(&directory, &database_path, max_records, false),
+            "cancel" => threshold_export(&directory, &database_path, max_records, true),
+            _ => Err("unknown OPENFLOW_LOG_THRESHOLD_PHASE".into()),
+        }
     }
 }

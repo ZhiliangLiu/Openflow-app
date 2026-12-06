@@ -1,14 +1,40 @@
 use std::collections::BTreeSet;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures::stream::BoxStream;
 use serde_json::Value;
-use tokio::time::sleep;
+use tokio::time::{Instant, sleep};
 use types::{CancellationToken, StageCode, TaskEvent, TaskId, TaskProgress};
+use url::Url;
 
 use crate::contracts::*;
 
 const MAX_MEDIA_BYTES: u64 = 100 * 1024 * 1024;
+const MAX_REDIRECTS: usize = 5;
+const MAX_DOWNLOAD_ATTEMPTS: usize = 3;
+const INITIAL_DOWNLOAD_BACKOFF: Duration = Duration::from_millis(500);
+const MEDIA_EXTENSIONS: [&str; 20] = [
+    "image/png",
+    "image/jpeg",
+    "image/webp",
+    "image/gif",
+    "image/avif",
+    "image/bmp",
+    "image/tiff",
+    "video/mp4",
+    "video/webm",
+    "video/quicktime",
+    "video/ogg",
+    "audio/mpeg",
+    "audio/wav",
+    "audio/ogg",
+    "audio/webm",
+    "audio/flac",
+    "audio/aac",
+    "audio/mp4",
+    "audio/opus",
+    "audio/pcm",
+];
 
 pub(crate) fn http_client() -> Result<reqwest::Client, ProviderError> {
     reqwest::Client::builder()
@@ -63,9 +89,11 @@ pub(crate) fn generate(
             connection_revision,
         );
         if let Err(error) = client.checkpoints.save(&task_id, &checkpoint).await {
-            yield failed(&task_id, error);
+            logging::warn!(task_id = %task_id, error.code = error.code(), "media prepared checkpoint write failed");
+            yield failed_event(&task_id, ProviderError::NotSubmitted);
             return;
         }
+        yield stage_progress(&task_id, PROGRESS_SUBMITTING);
         let context = PluginContext::new(Some(task_id.clone()), cancel.clone());
         let generated = tokio::time::timeout(
             descriptor.timeouts.submit,
@@ -93,10 +121,20 @@ pub(crate) fn generate(
                 checkpoint.assets = checkpoint_assets(&assets);
                 if let Err(error) = client.checkpoints.save(&task_id, &checkpoint).await {
                     logging::warn!(task_id = %task_id, error.code = error.code(), "media result checkpoint write failed");
+                    yield unknown_event(&task_id, ProviderError::ResultUnknown { remote_id: None });
+                    return;
                 }
-                match finish_assets(&client, &task_id, assets, &BTreeSet::new(), &cancel).await {
+                let verified = BTreeSet::new();
+                if downloads_needed(&assets, &verified) {
+                    yield stage_progress(&task_id, PROGRESS_DOWNLOADING);
+                }
+                let source = DownloadSource {
+                    adapter: &adapter,
+                    timeouts: descriptor.timeouts,
+                };
+                match finish_assets(&client, &task_id, &source, assets, &verified, &mut checkpoint, &cancel).await {
                     Ok(output) => yield succeeded(&task_id, output),
-                    Err(error) => yield finish_error(&task_id, error),
+                    Err(error) => yield download_error(&task_id, error, remote_identifier(&checkpoint)),
                 }
             }
             MediaSubmission::Accepted(data) => {
@@ -113,23 +151,12 @@ pub(crate) fn generate(
                         }
                     }
                 }
+                let remote = remote_id(&data);
                 checkpoint.stage = Some(SubmissionStage::Accepted);
                 checkpoint.provider_data = Some(data.clone());
                 if let Err(error) = client.checkpoints.save(&task_id, &checkpoint).await {
                     logging::warn!(task_id = %task_id, error.code = error.code(), "media acceptance checkpoint write failed");
-                    let cancel_context = PluginContext::new(Some(task_id.clone()), cancel.clone());
-                    match adapter.cancel(data.clone(), cancel_context).await {
-                        Ok(MediaCancel::Confirmed) => {
-                            yield cancelled(&task_id);
-                            return;
-                        }
-                        Ok(MediaCancel::NotCancellable) | Err(_) => {
-                            yield result_unknown(&task_id, ProviderError::ResultUnknown {
-                                remote_id: remote_id(&data),
-                            });
-                            return;
-                        }
-                    }
+                    yield stage_progress(&task_id, PROGRESS_CHECKPOINT_UNSAVED);
                 }
                 let mut stage = PollStage::new(descriptor.timeouts.task, cancel.clone());
                 loop {
@@ -139,19 +166,14 @@ pub(crate) fn generate(
                     }
                     if stage.expired() {
                         yield result_unknown(&task_id, ProviderError::ResultUnknown {
-                            remote_id: remote_id(&data),
+                            remote_id: remote.clone(),
                         });
                         return;
                     }
                     let context = PluginContext::new(Some(task_id.clone()), cancel.clone());
                     match adapter.resume(data.clone(), context).await {
                         Ok(MediaPoll::Pending(fraction)) => {
-                            let mut progress = TaskProgress::new(task_id.clone())
-                                .with_stage(StageCode::from_static("providers.polling"));
-                            if let Some(fraction) = fraction {
-                                progress = progress.with_fraction(f64::from(fraction));
-                            }
-                            yield TaskEvent::Progress(progress);
+                            yield polling_progress(&task_id, fraction);
                             if stage.sleep_next().await == PollWait::Cancelled {
                                 yield result_unknown(&task_id, ProviderError::Cancelled);
                                 return;
@@ -167,10 +189,22 @@ pub(crate) fn generate(
                             checkpoint.assets = checkpoint_assets(&assets);
                             if let Err(error) = client.checkpoints.save(&task_id, &checkpoint).await {
                                 logging::warn!(task_id = %task_id, error.code = error.code(), "media result checkpoint write failed");
+                                yield unknown_event(&task_id, ProviderError::ResultUnknown {
+                                    remote_id: remote.clone(),
+                                });
+                                return;
                             }
-                            match finish_assets(&client, &task_id, assets, &BTreeSet::new(), &cancel).await {
+                            let verified = BTreeSet::new();
+                            if downloads_needed(&assets, &verified) {
+                                yield stage_progress(&task_id, PROGRESS_DOWNLOADING);
+                            }
+                            let source = DownloadSource {
+                                adapter: &adapter,
+                                timeouts: descriptor.timeouts,
+                            };
+                            match finish_assets(&client, &task_id, &source, assets, &verified, &mut checkpoint, &cancel).await {
                                 Ok(output) => yield succeeded(&task_id, output),
-                                Err(error) => yield finish_error(&task_id, error),
+                                Err(error) => yield download_error(&task_id, error, remote_identifier(&checkpoint)),
                             }
                             return;
                         }
@@ -235,26 +269,30 @@ pub(crate) fn resume(
             yield failed(&task_id, ProviderError::unsupported("media provider is not registered"));
             return;
         };
-        if checkpoint.adapter_identity != adapter.adapter_identity()
-            || checkpoint.connection_revision != connection_revision
-        {
-            yield failed(&task_id, ProviderError::invalid_config(
-                "checkpoint adapter identity or connection revision changed",
-            ));
-            return;
+        let identity_changed = !checkpoint.adapter_identity.is_empty()
+            && checkpoint.adapter_identity != adapter.adapter_identity();
+        let revision_changed = checkpoint.connection_revision != connection_revision;
+        if identity_changed || revision_changed {
+            logging::debug!(
+                task_id = %task_id,
+                adapter_identity_changed = identity_changed,
+                connection_revision_changed = revision_changed,
+                "media checkpoint identity differs; resuming saved state without resubmitting"
+            );
         }
-        if let (Some(asset_count), true) = (checkpoint.asset_count, !verified_indices.is_empty())
-            && verified_indices.iter().any(|index| *index >= asset_count) {
+        if !verified_indices.is_empty() {
+            let Some(asset_count) = checkpoint.asset_count else {
+                yield failed(&task_id, ProviderError::invalid_config(
+                    "verified asset indexes require a recorded asset count",
+                ));
+                return;
+            };
+            if verified_indices.iter().any(|index| *index >= asset_count) {
                 yield failed(&task_id, ProviderError::invalid_config(
                     "verified asset index is outside the checkpoint asset count",
                 ));
                 return;
             }
-        if checkpoint.effective_stage() == SubmissionStage::Prepared
-            && checkpoint.assets.is_empty()
-        {
-            yield failed(&task_id, ProviderError::NotSubmitted);
-            return;
         }
         if let Some(count) = checkpoint.asset_count
             && (checkpoint.assets.len() > count
@@ -273,18 +311,33 @@ pub(crate) fn resume(
             yield succeeded(&task_id, Vec::new());
             return;
         }
+        if checkpoint.provider_data.is_none() {
+            checkpoint.provider_data = legacy_task_data(&adapter, &checkpoint);
+        }
         if !checkpoint.assets.is_empty() {
             let assets = assets_from_checkpoint(&checkpoint);
-            match finish_assets(&client, &task_id, assets, &verified_indices, &cancel).await {
+            if downloads_needed(&assets, &verified_indices) {
+                yield stage_progress(&task_id, PROGRESS_DOWNLOADING);
+            }
+            let source = DownloadSource {
+                adapter: &adapter,
+                timeouts: descriptor.timeouts,
+            };
+            match finish_assets(&client, &task_id, &source, assets, &verified_indices, &mut checkpoint, &cancel).await {
                 Ok(output) => yield succeeded(&task_id, output),
-                Err(error) => yield finish_error(&task_id, error),
+                Err(error) => yield download_error(&task_id, error, remote_identifier(&checkpoint)),
             }
             return;
         }
         let Some(data) = checkpoint.provider_data.clone() else {
-            yield failed(&task_id, ProviderError::NotSubmitted);
+            yield result_unknown(&task_id, ProviderError::ResultUnknown { remote_id: None });
             return;
         };
+        let remote = remote_id(&data);
+        if remote.is_none() {
+            yield result_unknown(&task_id, ProviderError::ResultUnknown { remote_id: None });
+            return;
+        }
         let mut stage = PollStage::new(descriptor.timeouts.task, cancel.clone());
         loop {
             if cancel.is_cancelled() {
@@ -293,35 +346,68 @@ pub(crate) fn resume(
             }
             if stage.expired() {
                 yield result_unknown(&task_id, ProviderError::ResultUnknown {
-                    remote_id: remote_id(&data),
+                    remote_id: remote.clone(),
                 });
                 return;
             }
             let context = PluginContext::new(Some(task_id.clone()), cancel.clone());
             match adapter.resume(data.clone(), context).await {
                 Ok(MediaPoll::Pending(fraction)) => {
-                    let mut progress = TaskProgress::new(task_id.clone())
-                        .with_stage(StageCode::from_static("providers.polling"));
-                    if let Some(fraction) = fraction {
-                        progress = progress.with_fraction(f64::from(fraction));
-                    }
-                    yield TaskEvent::Progress(progress);
+                    yield polling_progress(&task_id, fraction);
                     if stage.sleep_next().await == PollWait::Cancelled {
                         yield result_unknown(&task_id, ProviderError::Cancelled);
                         return;
                     }
                 }
                 Ok(MediaPoll::Complete(assets)) => {
-                    let mut updated = checkpoint.clone();
-                    updated.stage = Some(SubmissionStage::ResultsAvailable);
-                    updated.asset_count = Some(assets.len());
-                    updated.assets = checkpoint_assets(&assets);
-                    if let Err(error) = client.checkpoints.save(&task_id, &updated).await {
-                        logging::warn!(task_id = %task_id, error.code = error.code(), "media result checkpoint write failed");
+                    let Some(kind) = assets.first().map(|asset| asset.kind) else {
+                        yield failed(&task_id, ProviderError::bad_response(
+                            "media provider returned no results",
+                        ));
+                        return;
+                    };
+                    if let Err(error) = validate_assets(&assets, kind) {
+                        yield failed(&task_id, error);
+                        return;
                     }
-                    match finish_assets(&client, &task_id, assets, &verified_indices, &cancel).await {
+                    let count_changed = checkpoint
+                        .asset_count
+                        .is_some_and(|expected| assets.len() != expected);
+                    let index_out_of_range = checkpoint.asset_count.is_some_and(|expected| {
+                        assets.iter().any(|asset| asset.index >= expected)
+                    });
+                    if count_changed || index_out_of_range {
+                        logging::debug!(
+                            task_id = %task_id,
+                            expected = checkpoint.asset_count,
+                            actual = assets.len(),
+                            "media resume result set changed"
+                        );
+                        yield result_unknown(&task_id, ProviderError::ResultUnknown {
+                            remote_id: remote.clone(),
+                        });
+                        return;
+                    }
+                    checkpoint.stage = Some(SubmissionStage::ResultsAvailable);
+                    checkpoint.asset_count = Some(assets.len());
+                    checkpoint.assets = checkpoint_assets(&assets);
+                    if let Err(error) = client.checkpoints.save(&task_id, &checkpoint).await {
+                        logging::warn!(task_id = %task_id, error.code = error.code(), "media result checkpoint write failed");
+                        yield unknown_event(&task_id, ProviderError::ResultUnknown {
+                            remote_id: remote.clone(),
+                        });
+                        return;
+                    }
+                    if downloads_needed(&assets, &verified_indices) {
+                        yield stage_progress(&task_id, PROGRESS_DOWNLOADING);
+                    }
+                    let source = DownloadSource {
+                        adapter: &adapter,
+                        timeouts: descriptor.timeouts,
+                    };
+                    match finish_assets(&client, &task_id, &source, assets, &verified_indices, &mut checkpoint, &cancel).await {
                         Ok(output) => yield succeeded(&task_id, output),
-                        Err(error) => yield finish_error(&task_id, error),
+                        Err(error) => yield download_error(&task_id, error, remote_identifier(&checkpoint)),
                     }
                     return;
                 }
@@ -331,6 +417,14 @@ pub(crate) fn resume(
                 }
                 Ok(MediaPoll::Cancelled) => {
                     yield cancelled(&task_id);
+                    return;
+                }
+                Err(ProviderError::Cancelled) => {
+                    if cancel.is_cancelled() {
+                        yield result_unknown(&task_id, ProviderError::Cancelled);
+                    } else {
+                        yield cancelled(&task_id);
+                    }
                     return;
                 }
                 Err(error) if error.retryable() => {
@@ -426,17 +520,24 @@ fn validate_request(
 }
 
 fn checkpoint_assets(assets: &[GeneratedMedia]) -> Vec<CheckpointAsset> {
+    if !assets
+        .iter()
+        .all(|asset| matches!(asset.source, MediaSource::Url(_)))
+    {
+        return Vec::new();
+    }
     assets
         .iter()
-        .filter_map(|asset| match &asset.source {
-            MediaSource::Url(url) => {
+        .filter_map(|asset| {
+            if let MediaSource::Url(url) = &asset.source {
                 let mut checkpoint =
                     CheckpointAsset::new(asset.index, url.clone(), asset.mime_type.clone());
                 checkpoint.media_type = Some(asset.kind);
                 checkpoint.expires_at = asset.expires_at;
                 Some(checkpoint)
+            } else {
+                None
             }
-            MediaSource::Bytes(_) => None,
         })
         .collect()
 }
@@ -463,11 +564,24 @@ fn assets_from_checkpoint(checkpoint: &MediaCheckpoint) -> Vec<GeneratedMedia> {
     assets
 }
 
+fn downloads_needed(assets: &[GeneratedMedia], verified_indices: &BTreeSet<usize>) -> bool {
+    assets.iter().any(|asset| {
+        matches!(asset.source, MediaSource::Url(_)) && !verified_indices.contains(&asset.index)
+    })
+}
+
+struct DownloadSource<'a> {
+    adapter: &'a std::sync::Arc<dyn MediaProviderPlugin>,
+    timeouts: MediaTimeouts,
+}
+
 async fn finish_assets(
     client: &MediaClient,
     task_id: &TaskId,
+    source: &DownloadSource<'_>,
     assets: Vec<GeneratedMedia>,
     verified_indices: &BTreeSet<usize>,
+    checkpoint: &mut MediaCheckpoint,
     cancel: &CancellationToken,
 ) -> Result<Vec<GeneratedMedia>, ProviderError> {
     if assets.is_empty() {
@@ -475,158 +589,581 @@ async fn finish_assets(
             "media provider returned no results",
         ));
     }
-    let mut seen = BTreeSet::new();
     let mut ordered = assets;
     ordered.sort_by_key(|asset| asset.index);
-    let mut output = Vec::new();
-    for asset in ordered {
+    let mut seen = BTreeSet::new();
+    for asset in &ordered {
         if !seen.insert(asset.index) {
             return Err(ProviderError::bad_response(
                 "media provider returned duplicate result indexes",
             ));
         }
-        if verified_indices.contains(&asset.index) {
+    }
+    let mut output: Vec<GeneratedMedia> = Vec::new();
+    let mut refreshed = false;
+    let mut position = 0;
+    while position < ordered.len() {
+        let Some(current) = ordered.get(position) else {
+            break;
+        };
+        let index = current.index;
+        let kind = current.kind;
+        let mime_type = current.mime_type.clone();
+        let expires_at = current.expires_at;
+        if output.iter().any(|asset| asset.index == index) || verified_indices.contains(&index) {
+            position += 1;
             continue;
         }
-        let GeneratedMedia {
-            index,
-            kind,
-            source,
-            mime_type,
-            expires_at,
-        } = asset;
         if media_type_from_mime(&mime_type) != Some(kind) {
             return Err(ProviderError::bad_response(
                 "media result mime type does not match its media type",
             ));
         }
-        let source = match source {
-            MediaSource::Bytes(bytes) => {
-                if bytes.is_empty() || bytes.len() as u64 > MAX_MEDIA_BYTES {
-                    return Err(ProviderError::bad_response("media result size is invalid"));
+        if matches!(ordered[position].source, MediaSource::Url(_)) {
+            let asset = ordered[position].clone();
+            match download_asset(client, task_id, &asset, source.timeouts, cancel).await {
+                Ok((bytes, mime)) => {
+                    output.push(GeneratedMedia {
+                        index,
+                        kind,
+                        source: MediaSource::Bytes(bytes),
+                        mime_type: mime,
+                        expires_at,
+                    });
+                    position += 1;
                 }
-                MediaSource::Bytes(bytes)
+                Err(DownloadFailure::Expired) => {
+                    if refreshed {
+                        return Err(ProviderError::ResultUnknown {
+                            remote_id: remote_identifier(checkpoint),
+                        });
+                    }
+                    refreshed = true;
+                    ordered = refresh_assets(
+                        client,
+                        task_id,
+                        source.adapter,
+                        checkpoint,
+                        &ordered,
+                        cancel,
+                    )
+                    .await?;
+                    position = 0;
+                }
+                Err(DownloadFailure::Retryable(error)) | Err(DownloadFailure::Fatal(error)) => {
+                    return Err(error);
+                }
             }
-            MediaSource::Url(url) => {
-                let (bytes, mime) =
-                    download_asset(client, task_id, &url, &mime_type, cancel).await?;
-                output.push(GeneratedMedia {
-                    index,
-                    kind,
-                    source: MediaSource::Bytes(bytes),
-                    mime_type: mime,
-                    expires_at,
-                });
-                continue;
-            }
-        };
+            continue;
+        }
+        let mut bytes = Vec::new();
+        if let Some(asset) = ordered.get_mut(position)
+            && let MediaSource::Bytes(stored) = &mut asset.source
+        {
+            bytes = std::mem::take(stored);
+        }
+        if bytes.is_empty() || bytes.len() as u64 > MAX_MEDIA_BYTES {
+            return Err(ProviderError::bad_response("media result size is invalid"));
+        }
         output.push(GeneratedMedia {
             index,
             kind,
-            source,
+            source: MediaSource::Bytes(bytes),
             mime_type,
             expires_at,
         });
+        position += 1;
     }
+    output.sort_by_key(|asset| asset.index);
     Ok(output)
+}
+
+async fn refresh_assets(
+    client: &MediaClient,
+    task_id: &TaskId,
+    adapter: &std::sync::Arc<dyn MediaProviderPlugin>,
+    checkpoint: &mut MediaCheckpoint,
+    current: &[GeneratedMedia],
+    cancel: &CancellationToken,
+) -> Result<Vec<GeneratedMedia>, ProviderError> {
+    let Some(data) = checkpoint.provider_data.clone() else {
+        return Err(ProviderError::ResultUnknown { remote_id: None });
+    };
+    let Some(remote) = remote_id(&data) else {
+        return Err(ProviderError::ResultUnknown { remote_id: None });
+    };
+    let context = PluginContext::new(Some(task_id.clone()), cancel.clone());
+    let poll = tokio::select! {
+        _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
+        result = adapter.resume(data, context) => match result {
+            Ok(poll) => poll,
+            Err(ProviderError::Cancelled) => return Err(ProviderError::Cancelled),
+            Err(_) => {
+                return Err(ProviderError::ResultUnknown {
+                    remote_id: Some(remote),
+                });
+            }
+        },
+    };
+    let assets = match poll {
+        MediaPoll::Complete(assets) => assets,
+        MediaPoll::Pending(_) => {
+            return Err(ProviderError::ResultUnknown {
+                remote_id: Some(remote),
+            });
+        }
+        MediaPoll::Failed(error @ ProviderError::TaskFailed { .. }) => return Err(error),
+        MediaPoll::Failed(_) => {
+            return Err(ProviderError::ResultUnknown {
+                remote_id: Some(remote),
+            });
+        }
+        MediaPoll::Cancelled => return Err(ProviderError::Cancelled),
+    };
+    let Some(kind) = current.first().map(|asset| asset.kind) else {
+        return Err(ProviderError::ResultUnknown {
+            remote_id: Some(remote),
+        });
+    };
+    if validate_assets(&assets, kind).is_err() {
+        return Err(ProviderError::ResultUnknown {
+            remote_id: Some(remote),
+        });
+    }
+    let mut refreshed = assets;
+    refreshed.sort_by_key(|asset| asset.index);
+    let expected = current
+        .iter()
+        .map(|asset| asset.index)
+        .collect::<BTreeSet<_>>();
+    let actual = refreshed
+        .iter()
+        .map(|asset| asset.index)
+        .collect::<BTreeSet<_>>();
+    if refreshed.len() != current.len() || actual != expected {
+        logging::debug!(
+            task_id = %task_id,
+            expected = current.len(),
+            actual = refreshed.len(),
+            "media asset refresh changed the result set"
+        );
+        return Err(ProviderError::ResultUnknown {
+            remote_id: Some(remote),
+        });
+    }
+    checkpoint.stage = Some(SubmissionStage::ResultsAvailable);
+    checkpoint.asset_count = Some(refreshed.len());
+    checkpoint.assets = checkpoint_assets(&refreshed);
+    if client.checkpoints.save(task_id, checkpoint).await.is_err() {
+        return Err(ProviderError::ResultUnknown {
+            remote_id: Some(remote),
+        });
+    }
+    logging::info!(task_id = %task_id, count = refreshed.len(), "media asset urls refreshed");
+    Ok(refreshed)
+}
+
+enum DownloadFailure {
+    Expired,
+    Retryable(ProviderError),
+    Fatal(ProviderError),
 }
 
 async fn download_asset(
     client: &MediaClient,
     task_id: &TaskId,
-    url: &url::Url,
-    expected_mime: &str,
+    asset: &GeneratedMedia,
+    timeouts: MediaTimeouts,
     cancel: &CancellationToken,
-) -> Result<(Vec<u8>, String), ProviderError> {
-    if !matches!(url.scheme(), "http" | "https")
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.fragment().is_some()
-        || url.scheme() == "http" && !is_loopback(url)
-    {
-        return Err(ProviderError::bad_response("media asset url is invalid"));
-    }
-    let response = tokio::select! {
-        _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
-        response = client
-            .http
-            .get(url.clone())
-            .timeout(Duration::from_secs(120))
-            .send() => response.map_err(|error| ProviderError::Network {
-                message: crate::redact::sanitize(&error.to_string(), ""),
-            })?,
-    };
-    if !response.status().is_success() {
-        return Err(ProviderError::bad_response(format!(
-            "media asset download failed with status {}",
-            response.status().as_u16()
+) -> Result<(Vec<u8>, String), DownloadFailure> {
+    let MediaSource::Url(url) = &asset.source else {
+        return Err(DownloadFailure::Fatal(ProviderError::bad_response(
+            "media result is not a download url",
         )));
+    };
+    let deadline = Instant::now() + timeouts.download;
+    let mut backoff = INITIAL_DOWNLOAD_BACKOFF;
+    let mut attempt = 1;
+    loop {
+        match download_once(client, task_id, asset, url, deadline, cancel).await {
+            Ok(result) => return Ok(result),
+            Err(DownloadFailure::Retryable(error)) if attempt < MAX_DOWNLOAD_ATTEMPTS => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(DownloadFailure::Retryable(error));
+                }
+                let wait = match &error {
+                    ProviderError::RateLimited {
+                        retry_after_seconds: Some(seconds),
+                    } => backoff.max(Duration::from_secs(*seconds)),
+                    _ => backoff,
+                };
+                if wait > remaining {
+                    return Err(DownloadFailure::Retryable(error));
+                }
+                tokio::select! {
+                    _ = cancel.cancelled() => return Err(DownloadFailure::Fatal(ProviderError::Cancelled)),
+                    _ = sleep(wait) => {}
+                }
+                backoff *= 2;
+                attempt += 1;
+            }
+            Err(error) => return Err(error),
+        }
     }
-    if let Some(length) = response.content_length()
-        && length > MAX_MEDIA_BYTES
-    {
-        return Err(ProviderError::RequestTooLarge {
-            budget: RequestBudget::Upstream,
-            limit: MAX_MEDIA_BYTES,
-            size: Some(length),
-            image_index: None,
-        });
-    }
-    let content_type = response
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or(expected_mime)
-        .to_owned();
-    let mut response = response;
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response
-        .chunk()
-        .await
-        .map_err(|error| ProviderError::Network {
-            message: error.to_string(),
-        })?
-    {
-        if bytes.len() as u64 + chunk.len() as u64 > MAX_MEDIA_BYTES {
-            return Err(ProviderError::RequestTooLarge {
+}
+
+async fn download_once(
+    client: &MediaClient,
+    task_id: &TaskId,
+    asset: &GeneratedMedia,
+    url: &Url,
+    deadline: Instant,
+    cancel: &CancellationToken,
+) -> Result<(Vec<u8>, String), DownloadFailure> {
+    let original_loopback = is_loopback_host(url);
+    validate_download_url(url, original_loopback).map_err(DownloadFailure::Fatal)?;
+    let mut current = url.clone();
+    let mut redirects = 0;
+    let mut headers = reqwest::header::HeaderMap::new();
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(DownloadFailure::Retryable(download_timeout()));
+        }
+        let response = tokio::select! {
+            _ = cancel.cancelled() => return Err(DownloadFailure::Fatal(ProviderError::Cancelled)),
+            result = tokio::time::timeout(
+                remaining,
+                client
+                    .http
+                    .get(current.clone())
+                    .headers(headers.clone())
+                    .send(),
+            ) => match result {
+                Ok(Ok(response)) => response,
+                Ok(Err(error)) => {
+                    return Err(DownloadFailure::Retryable(ProviderError::Network {
+                        message: crate::redact::sanitize(&error.to_string(), ""),
+                    }));
+                }
+                Err(_) => return Err(DownloadFailure::Retryable(download_timeout())),
+            },
+        };
+        let status = response.status();
+        if status.is_redirection() {
+            if redirects >= MAX_REDIRECTS {
+                return Err(DownloadFailure::Fatal(ProviderError::bad_response(
+                    "media download followed too many redirects",
+                )));
+            }
+            let Some(location) = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|value| value.to_str().ok())
+            else {
+                return Err(DownloadFailure::Fatal(ProviderError::bad_response(
+                    "media download redirect is missing its location",
+                )));
+            };
+            let next = current.join(location).map_err(|_| {
+                DownloadFailure::Fatal(ProviderError::bad_response(
+                    "media download redirect is not a valid url",
+                ))
+            })?;
+            validate_download_url(&next, original_loopback).map_err(DownloadFailure::Fatal)?;
+            apply_download_headers(&mut headers, &current, &next);
+            redirects += 1;
+            current = next;
+            continue;
+        }
+        if is_expired_status(status.as_u16()) {
+            return Err(DownloadFailure::Expired);
+        }
+        if status.is_server_error() {
+            return Err(DownloadFailure::Retryable(ProviderError::Server {
+                status: status.as_u16(),
+            }));
+        }
+        if status.as_u16() == 429 {
+            return Err(DownloadFailure::Retryable(ProviderError::RateLimited {
+                retry_after_seconds: retry_after_seconds(&response),
+            }));
+        }
+        if !status.is_success() {
+            return Err(DownloadFailure::Fatal(ProviderError::bad_response(
+                format!("media download failed with status {}", status.as_u16()),
+            )));
+        }
+        if let Some(length) = response.content_length()
+            && length > MAX_MEDIA_BYTES
+        {
+            return Err(DownloadFailure::Fatal(ProviderError::RequestTooLarge {
                 budget: RequestBudget::Upstream,
                 limit: MAX_MEDIA_BYTES,
-                size: Some(bytes.len() as u64 + chunk.len() as u64),
+                size: Some(length),
                 image_index: None,
-            });
+            }));
+        }
+        let header_mime = response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(normalize_mime);
+        let bytes = read_download_body(response, deadline, cancel).await?;
+        let declared = header_mime.or_else(|| normalize_mime(&asset.mime_type));
+        let hint = declared.as_deref().unwrap_or("");
+        let mime = detect_mime(&bytes, hint)
+            .map(str::to_owned)
+            .or(declared)
+            .ok_or_else(|| {
+                DownloadFailure::Fatal(ProviderError::bad_response(
+                    "media download has no recognizable media type",
+                ))
+            })?;
+        if !MEDIA_EXTENSIONS.contains(&mime.as_str())
+            || media_type_from_mime(&mime) != Some(asset.kind)
+        {
+            return Err(DownloadFailure::Fatal(ProviderError::bad_response(
+                "media download is not a supported file for the requested media type",
+            )));
+        }
+        logging::debug!(task_id = %task_id, redirects, bytes = bytes.len() as u64, "media asset downloaded");
+        return Ok((bytes, mime));
+    }
+}
+
+async fn read_download_body(
+    mut response: reqwest::Response,
+    deadline: Instant,
+    cancel: &CancellationToken,
+) -> Result<Vec<u8>, DownloadFailure> {
+    let mut bytes = Vec::new();
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(DownloadFailure::Retryable(download_timeout()));
+        }
+        let chunk = tokio::select! {
+            _ = cancel.cancelled() => return Err(DownloadFailure::Fatal(ProviderError::Cancelled)),
+            result = tokio::time::timeout(remaining, response.chunk()) => match result {
+                Ok(Ok(chunk)) => chunk,
+                Ok(Err(error)) => {
+                    return Err(DownloadFailure::Retryable(ProviderError::Network {
+                        message: crate::redact::sanitize(&error.to_string(), ""),
+                    }));
+                }
+                Err(_) => return Err(DownloadFailure::Retryable(download_timeout())),
+            },
+        };
+        let Some(chunk) = chunk else {
+            break;
+        };
+        let total = bytes.len() as u64 + chunk.len() as u64;
+        if total > MAX_MEDIA_BYTES {
+            return Err(DownloadFailure::Fatal(ProviderError::RequestTooLarge {
+                budget: RequestBudget::Upstream,
+                limit: MAX_MEDIA_BYTES,
+                size: Some(total),
+                image_index: None,
+            }));
         }
         bytes.extend_from_slice(&chunk);
     }
     if bytes.is_empty() {
-        return Err(ProviderError::bad_response("media asset download is empty"));
+        return Err(DownloadFailure::Fatal(ProviderError::bad_response(
+            "media download is empty",
+        )));
     }
-    let mime = content_type.split(';').next().unwrap_or("").trim();
-    if let (Some(actual), Some(expected)) = (
-        media_type_from_mime(mime),
-        media_type_from_mime(expected_mime),
-    ) {
-        if actual != expected {
-            return Err(ProviderError::bad_response(
-                "media asset content type does not match its media type",
-            ));
-        }
-    } else if !mime.is_empty()
-        && mime != "application/octet-stream"
-        && !expected_mime.is_empty()
-        && !mime.eq_ignore_ascii_case(expected_mime)
-    {
-        logging::debug!(task_id = %task_id, expected = expected_mime, actual = mime, "media asset content type differs");
-    }
-    let mime = if mime.is_empty() || mime.eq_ignore_ascii_case("application/octet-stream") {
-        expected_mime.to_owned()
-    } else {
-        mime.to_ascii_lowercase()
-    };
-    Ok((bytes, mime))
+    Ok(bytes)
 }
 
-fn is_loopback(url: &url::Url) -> bool {
-    matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "::1"))
+fn apply_download_headers(headers: &mut reqwest::header::HeaderMap, previous: &Url, next: &Url) {
+    let same_origin = previous.scheme() == next.scheme()
+        && previous.host_str() == next.host_str()
+        && previous.port_or_known_default() == next.port_or_known_default();
+    if !same_origin {
+        for name in [
+            reqwest::header::AUTHORIZATION,
+            reqwest::header::PROXY_AUTHORIZATION,
+            reqwest::header::COOKIE,
+        ] {
+            headers.remove(name);
+        }
+    }
+}
+
+fn validate_download_url(url: &Url, original_loopback: bool) -> Result<(), ProviderError> {
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(ProviderError::bad_response(
+            "media download url contains credentials",
+        ));
+    }
+    if url.fragment().is_some() {
+        return Err(ProviderError::bad_response(
+            "media download url contains a fragment",
+        ));
+    }
+    let scheme_supported = match url.scheme() {
+        "https" => true,
+        "http" => is_loopback_host(url),
+        _ => false,
+    };
+    if !scheme_supported {
+        return Err(ProviderError::bad_response(
+            "media download url must use https or loopback http",
+        ));
+    }
+    if url.host().is_none() {
+        return Err(ProviderError::bad_response(
+            "media download url is missing its host",
+        ));
+    }
+    if !original_loopback && is_forbidden_host(url) {
+        return Err(ProviderError::bad_response(
+            "media download url targets a private, link-local or loopback address",
+        ));
+    }
+    Ok(())
+}
+
+fn is_loopback_host(url: &Url) -> bool {
+    match url.host() {
+        Some(url::Host::Ipv4(address)) => address.is_loopback(),
+        Some(url::Host::Ipv6(address)) => address.is_loopback(),
+        Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+        None => false,
+    }
+}
+
+fn is_forbidden_host(url: &Url) -> bool {
+    match url.host() {
+        Some(url::Host::Ipv4(address)) => forbidden_ipv4(address),
+        Some(url::Host::Ipv6(address)) => {
+            if let Some(address) = address.to_ipv4_mapped() {
+                return forbidden_ipv4(address);
+            }
+            let segments = address.segments();
+            address.is_loopback()
+                || address.is_unspecified()
+                || (segments[0] & 0xfe00) == 0xfc00
+                || (segments[0] & 0xffc0) == 0xfe80
+        }
+        Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+        None => true,
+    }
+}
+
+fn forbidden_ipv4(address: std::net::Ipv4Addr) -> bool {
+    let octets = address.octets();
+    address.is_loopback()
+        || address.is_private()
+        || address.is_link_local()
+        || address.is_unspecified()
+        || address.is_broadcast()
+        || (octets[0] == 100 && (octets[1] & 0xc0) == 64)
+}
+
+fn is_expired_status(status: u16) -> bool {
+    matches!(status, 401 | 403 | 404 | 410)
+}
+
+fn retry_after_seconds(response: &reqwest::Response) -> Option<u64> {
+    response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse().ok())
+}
+
+fn download_timeout() -> ProviderError {
+    ProviderError::Network {
+        message: "media download timed out".to_owned(),
+    }
+}
+
+fn normalize_mime(value: &str) -> Option<String> {
+    let mime = value.split(';').next()?.trim().to_ascii_lowercase();
+    if mime.is_empty() || mime == "application/octet-stream" {
+        return None;
+    }
+    Some(match mime.as_str() {
+        "image/jpg" | "image/pjpeg" => "image/jpeg".to_owned(),
+        "audio/mp3" => "audio/mpeg".to_owned(),
+        "audio/x-wav" | "audio/wave" => "audio/wav".to_owned(),
+        "audio/x-flac" => "audio/flac".to_owned(),
+        "audio/x-m4a" => "audio/mp4".to_owned(),
+        _ => mime,
+    })
+}
+
+fn detect_mime(bytes: &[u8], hint: &str) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) {
+        return Some("image/png");
+    }
+    if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        return Some("image/jpeg");
+    }
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return Some("image/gif");
+    }
+    if bytes.len() >= 12 && bytes.starts_with(b"RIFF") {
+        match &bytes[8..12] {
+            b"WEBP" => return Some("image/webp"),
+            b"WAVE" => return Some("audio/wav"),
+            _ => {}
+        }
+    }
+    if bytes.starts_with(b"fLaC") {
+        return Some("audio/flac");
+    }
+    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        let brand = &bytes[8..12];
+        if brand == b"avif" || brand == b"avis" {
+            return Some("image/avif");
+        }
+        if brand == b"M4A " || brand == b"M4B " || hint.starts_with("audio/") {
+            return Some("audio/mp4");
+        }
+        if brand == b"qt  " {
+            return Some("video/quicktime");
+        }
+        return Some("video/mp4");
+    }
+    if bytes.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]) {
+        return Some(if hint.starts_with("audio/") {
+            "audio/webm"
+        } else {
+            "video/webm"
+        });
+    }
+    if bytes.starts_with(b"OggS") {
+        return Some(if hint.starts_with("video/") {
+            "video/ogg"
+        } else if hint == "audio/opus" {
+            "audio/opus"
+        } else {
+            "audio/ogg"
+        });
+    }
+    if bytes.len() >= 2 && bytes[0] == 0xff && (bytes[1] & 0xf6) == 0xf0 {
+        return Some("audio/aac");
+    }
+    if bytes.starts_with(b"ID3")
+        || (bytes.len() >= 2
+            && bytes[0] == 0xff
+            && (bytes[1] & 0xe0) == 0xe0
+            && (bytes[1] & 0x06) != 0)
+    {
+        return Some("audio/mpeg");
+    }
+    if bytes.starts_with(b"BM") {
+        return Some("image/bmp");
+    }
+    if bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*") {
+        return Some("image/tiff");
+    }
+    None
 }
 
 fn media_type_from_mime(mime: &str) -> Option<MediaType> {
@@ -642,9 +1179,35 @@ fn media_type_from_mime(mime: &str) -> Option<MediaType> {
     }
 }
 
+fn stage_progress(task_id: &TaskId, stage: &'static str) -> TaskEvent<Vec<GeneratedMedia>> {
+    TaskEvent::Progress(
+        TaskProgress::new(task_id.clone()).with_stage(StageCode::from_static(stage)),
+    )
+}
+
+fn polling_progress(task_id: &TaskId, fraction: Option<f32>) -> TaskEvent<Vec<GeneratedMedia>> {
+    let mut progress =
+        TaskProgress::new(task_id.clone()).with_stage(StageCode::from_static("providers.polling"));
+    if let Some(fraction) = fraction {
+        progress = progress.with_fraction(f64::from(fraction));
+    }
+    TaskEvent::Progress(progress)
+}
+
+fn failed_event(task_id: &TaskId, error: ProviderError) -> TaskEvent<Vec<GeneratedMedia>> {
+    TaskEvent::Failed {
+        task_id: task_id.clone(),
+        error: error.into(),
+    }
+}
+
 fn failed(task_id: &TaskId, error: ProviderError) -> TaskEvent<Vec<GeneratedMedia>> {
     logging::warn!(task_id = %task_id, error.code = error.code(), "media task failed");
-    TaskEvent::Failed {
+    failed_event(task_id, error)
+}
+
+fn unknown_event(task_id: &TaskId, error: ProviderError) -> TaskEvent<Vec<GeneratedMedia>> {
+    TaskEvent::ResultUnknown {
         task_id: task_id.clone(),
         error: error.into(),
     }
@@ -652,10 +1215,7 @@ fn failed(task_id: &TaskId, error: ProviderError) -> TaskEvent<Vec<GeneratedMedi
 
 fn result_unknown(task_id: &TaskId, error: ProviderError) -> TaskEvent<Vec<GeneratedMedia>> {
     logging::warn!(task_id = %task_id, error.code = error.code(), "media task result unknown");
-    TaskEvent::ResultUnknown {
-        task_id: task_id.clone(),
-        error: error.into(),
-    }
+    unknown_event(task_id, error)
 }
 
 fn succeeded(task_id: &TaskId, output: Vec<GeneratedMedia>) -> TaskEvent<Vec<GeneratedMedia>> {
@@ -684,10 +1244,19 @@ fn generate_error(task_id: &TaskId, error: ProviderError) -> TaskEvent<Vec<Gener
     }
 }
 
-fn finish_error(task_id: &TaskId, error: ProviderError) -> TaskEvent<Vec<GeneratedMedia>> {
+fn download_error(
+    task_id: &TaskId,
+    error: ProviderError,
+    remote_id: Option<String>,
+) -> TaskEvent<Vec<GeneratedMedia>> {
     match error {
         ProviderError::Cancelled | ProviderError::ResultUnknown { .. } => {
             result_unknown(task_id, error)
+        }
+        ProviderError::Network { .. }
+        | ProviderError::Server { .. }
+        | ProviderError::RateLimited { .. } => {
+            result_unknown(task_id, ProviderError::ResultUnknown { remote_id })
         }
         error => failed(task_id, error),
     }
@@ -770,11 +1339,24 @@ fn validate_task_value(value: &Value, depth: usize) -> Result<(), ProviderError>
     Ok(())
 }
 
+fn legacy_task_data(
+    adapter: &std::sync::Arc<dyn MediaProviderPlugin>,
+    checkpoint: &MediaCheckpoint,
+) -> Option<ProviderTaskData> {
+    let value = checkpoint.extra.get("providerData")?;
+    let data = value.as_object()?;
+    adapter.legacy_task_data(data)
+}
+
 fn remote_id(data: &ProviderTaskData) -> Option<String> {
     data.remote_id
         .as_deref()
         .filter(|id| !id.is_empty())
         .map(str::to_owned)
+}
+
+fn remote_identifier(checkpoint: &MediaCheckpoint) -> Option<String> {
+    checkpoint.provider_data.as_ref().and_then(remote_id)
 }
 
 pub(crate) fn now_millis() -> i64 {
@@ -818,5 +1400,77 @@ impl PollStage {
                 PollWait::Ready
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(value: &str) -> Url {
+        Url::parse(value).unwrap()
+    }
+
+    #[test]
+    fn private_link_local_and_loopback_download_targets_are_rejected() {
+        for value in [
+            "https://10.0.0.1/file.png",
+            "https://172.16.4.1/file.png",
+            "https://192.168.1.2/file.png",
+            "https://127.0.0.1/file.png",
+            "https://169.254.1.1/file.png",
+            "https://[::1]/file.png",
+            "https://[fd00::1]/file.png",
+            "https://[fe80::1]/file.png",
+            "https://localhost/file.png",
+        ] {
+            assert!(
+                validate_download_url(&parse(value), false).is_err(),
+                "{value}"
+            );
+        }
+    }
+
+    #[test]
+    fn loopback_initial_urls_may_redirect_to_private_targets() {
+        assert!(validate_download_url(&parse("https://10.0.0.1/file.png"), true).is_ok());
+        assert!(validate_download_url(&parse("http://127.0.0.1:8080/file.png"), true).is_ok());
+        assert!(
+            validate_download_url(&parse("https://cdn.example.invalid/file.png"), false).is_ok()
+        );
+    }
+
+    #[test]
+    fn download_urls_reject_credentials_plain_http_and_fragments() {
+        assert!(
+            validate_download_url(&parse("https://user:key@example.invalid/a.png"), false).is_err()
+        );
+        assert!(validate_download_url(&parse("http://example.invalid/a.png"), false).is_err());
+        assert!(
+            validate_download_url(&parse("https://example.invalid/a.png#part"), false).is_err()
+        );
+        assert!(validate_download_url(&parse("file:///tmp/a.png"), false).is_err());
+    }
+
+    #[test]
+    fn magic_numbers_take_precedence_over_declared_media_types() {
+        assert_eq!(
+            detect_mime(
+                &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0],
+                "video/mp4"
+            ),
+            Some("image/png")
+        );
+        assert_eq!(
+            detect_mime(&[0xff, 0xd8, 0xff, 0xe0], ""),
+            Some("image/jpeg")
+        );
+        let mut audio = vec![0, 0, 0, 0x20];
+        audio.extend_from_slice(b"ftypM4A ");
+        assert_eq!(detect_mime(&audio, "video/mp4"), Some("audio/mp4"));
+        let mut video = vec![0, 0, 0, 0x18];
+        video.extend_from_slice(b"ftypisom");
+        assert_eq!(detect_mime(&video, ""), Some("video/mp4"));
+        assert_eq!(detect_mime(b"not a media file", ""), None);
     }
 }
