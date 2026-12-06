@@ -1,0 +1,11 @@
+data: {"jsonrpc":"2.0","id":"{id}","result":{"task":{"id":"task-1","contextId":"ctx-1","status":{"state":"TASK_STATE_WORKING"},"history":[{"messageId":"m-user","role":"ROLE_USER","parts":[{"text":"delegate"}]},{"messageId":"m-agent","role":"ROLE_AGENT","parts":[{"text":"draft"}]}],"artifacts":[{"artifactId":"a1","parts":[{"text":"first"}]}]}}}
+
+data: {"jsonrpc":"2.0","id":"{id}","result":{"statusUpdate":{"taskId":"task-1","contextId":"ctx-1","status":{"state":"TASK_STATE_WORKING","message":{"messageId":"m-work","role":"ROLE_AGENT","parts":[{"text":"working"}]}}}}}
+
+data: {"jsonrpc":"2.0","id":"{id}","result":{"artifactUpdate":{"taskId":"task-1","contextId":"ctx-1","artifact":{"artifactId":"a1","parts":[{"text":" more"}]},"append":true}}}
+
+data: {"jsonrpc":"2.0","id":"{id}","result":{"artifactUpdate":{"taskId":"task-1","contextId":"ctx-1","artifact":{"artifactId":"a2","parts":[{"url":"https://files.example/report.txt","filename":"report.txt"}]}}}}
+
+data: {"jsonrpc":"2.0","id":"{id}","result":{"artifactUpdate":{"taskId":"task-1","contextId":"ctx-1","artifact":{"artifactId":"a3","parts":[{"raw":"aGVsbG8=","filename":"note.bin"}]}}}}
+
+data: {"jsonrpc":"2.0","id":"{id}","result":{"statusUpdate":{"taskId":"task-1","contextId":"ctx-1","status":{"state":"TASK_STATE_COMPLETED","message":{"messageId":"m-done","role":"ROLE_AGENT","parts":[{"text":"done"}]}}}}}
