@@ -79,7 +79,7 @@ flowchart LR
 
 #### 数值对照
 
-下表与 `Style` 集合中的变量一一对应。`radius/full` 用于胶囊形标签与开关；`border/divider_width` 为 0 表示不画面板分隔线；`elevation/*` 与 `highlight/offset_y` 是投影样式的参数。
+下表与 `Style` 集合中的变量一一对应。`radius/full` 用于胶囊形标签与开关；`border/divider_width` 为 0 表示不画面板内分隔线；`border/panel_outline` 是面板非相邻边的描边宽度（Precision 面板贴窗口边缘，不描外框）；`radius/panel` 是侧栏、顶栏、对话面板等大面板的圆角；`elevation/*` 与 `highlight/offset_y` 是投影样式的参数。
 
 | Figma 变量（`Style`） | Rust 字段 | Precision | Tactile |
 |---|---|---|---|
@@ -88,9 +88,11 @@ flowchart LR
 | `radius/md` | `style.radius.md` | 6 | 10 |
 | `radius/lg` | `style.radius.lg` | 6 | 14 |
 | `radius/full` | `style.radius.full` | 999 | 999 |
+| `radius/panel` | `style.radius.panel` | 0 | 14 |
 | `border/width` | `style.border.width` | 1 | 1 |
 | `border/divider_width` | `style.border.divider_width` | 1 | 0 |
 | `border/control_width` | `style.border.control_width` | 1 | 0 |
+| `border/panel_outline` | `style.border.panel_outline` | 0 | 1 |
 | `space/panel_gap` | `style.space.panel_gap` | 0 | 8 |
 | `space/panel_inset` | `style.space.panel_inset` | 0 | 8 |
 | `space/panel_padding` | `style.space.panel_padding` | 12 | 16 |
@@ -100,9 +102,9 @@ flowchart LR
 | `space/control_gap` | `style.space.control_gap` | 6 | 8 |
 | `space/node_padding` | `style.space.node_padding` | 10 | 14 |
 | `space/row_height` | `style.space.row_height` | 28 | 32 |
-| `type/size_sm` | `style.r#type.size_sm` | 11 | 12 |
-| `type/size_md` | `style.r#type.size_md` | 13 | 13 |
-| `type/size_lg` | `style.r#type.size_lg` | 15 | 16 |
+| `font/size_sm` | `style.font.size_sm` | 11 | 12 |
+| `font/size_md` | `style.font.size_md` | 13 | 13 |
+| `font/size_lg` | `style.font.size_lg` | 15 | 16 |
 | `elevation/panel_blur` | `style.elevation.panel_blur` | 0 | 24 |
 | `elevation/panel_y` | `style.elevation.panel_y` | 0 | 8 |
 | `elevation/panel_spread` | `style.elevation.panel_spread` | 0 | -4 |
@@ -121,12 +123,12 @@ flowchart LR
 
 | 项 | Precision | Tactile |
 |---|---|---|
-| 边框 | 面板、输入框、节点均为 1px `border/default`；分栏之间画 1px `border/subtle` 分隔线 | 输入框与节点保留 1px `border/subtle`；面板与按钮不画边框，层级由投影与表面色区分 |
+| 边框 | 面板、输入框、节点均为 1px `border/default`；相邻面板只在相接的一侧画 1px `border/default`，不画外框 | 面板四周 1px `border/default`（`border/panel_outline`），在暗色模式下投影较弱时仍能分辨卡片边缘；次按钮不画边框（`border/control_width` 为 0），面板内不画分隔线 |
 | 投影 | 面板与节点无投影；浮层用 `elevation/popover`（4px 偏移、16px 模糊） | 面板 `elevation/panel`，节点 `elevation/node`，浮层 `elevation/popover`（16px 偏移、40px 模糊） |
 | 顶部内高光 | 无（`highlight/offset_y` 为 0） | 面板、节点、浮层、按钮内侧顶边 1px `effect/highlight` |
 | 材质 | 不透明表面 | 浮层表面不透明度 0.92，叠加 `material/backdrop_blur`（24px）背景模糊；GPU 不支持时退回不透明 |
 | 面板间距与密度 | 面板紧贴（`space/panel_gap` 0），控件高 28px，行高 28px，正文 13px、辅助文字 11px | 面板间隔 8px 并距窗口边缘 8px，控件高 32px，行高 32px，正文 13px、辅助文字 12px |
-| 画布底纹 | 16px 点阵，点径 1px，颜色 `canvas/grid` | 24px 点阵，点径 1.5px，颜色 `canvas/grid` |
+| 画布底纹 | 16px 点阵，点径 2px，颜色 `canvas/grid` | 24px 点阵，点径 2px，颜色 `canvas/grid` |
 | 连线 | 1.5px `canvas/edge`，选中或运行中 2px `canvas/edge_active` | 2px `canvas/edge`，选中或运行中 2.5px `canvas/edge_active` |
 
 #### 控件状态
@@ -136,7 +138,7 @@ flowchart LR
 | 默认 | 主按钮填充 `accent/default`；次按钮 `surface/panel` 加 1px `border/default` | 主按钮填充 `accent/default` 叠加自上而下的微渐变（顶端混入 `effect/highlight`）、`elevation/control` 与顶部内高光；次按钮 `surface/raised` 加 `elevation/control` |
 | 悬停 | 主按钮 `accent/hover`；次按钮叠加 `state/hover` | 同左，投影不变 |
 | 激活（按下） | 主按钮 `accent/hover` 叠加 `state/pressed` | 同左，去掉投影与高光，内容下移 0.5px |
-| 禁用 | 不透明度 0.4，不响应悬停 | 同左，同时去掉投影与渐变 |
+| 禁用 | 不透明度 0.45，不响应悬停 | 同左，同时去掉投影与渐变 |
 | 焦点 | 2px `border/focus` 外环，偏移 1px | 3px `border/focus` 外环，偏移 2px，圆角随控件 |
 | 选中（列表、节点） | 填充 `state/selected`，节点边框换为 `canvas/edge_active` | 同左，节点投影保持 |
 
@@ -280,7 +282,7 @@ flowchart LR
 
 ### 外部调色板
 
-`ThemeRegistry` 持有内置调色板和外部调色板。外部调色板是 `ColorPalette` 的 JSON 或 TOML 表示：`id`、`name`、`light`、`dark`，后两者的键与 Figma 变量名一致（如 `"surface/canvas" = "#F3F3F3"`）。
+`ThemeRegistry` 持有内置调色板和外部调色板。外部调色板是 `ColorPalette` 的 JSON 或 TOML 表示：`id`、`name`、`light`、`dark`，后两者的键为令牌名，即 Figma 变量名去掉首段前缀（如 `"surface/canvas" = "#F3F3F3"`）。
 
 - 未知字段忽略，以便新版本的调色板文件在旧版本中仍可加载。
 - 缺失令牌或无法解析的颜色返回 `PaletteError`，指明模式与令牌名；不以默认值补齐，避免出现看似可用却不可读的组合。
@@ -289,20 +291,19 @@ flowchart LR
 
 ### 令牌命名
 
-Figma 变量名与 Rust 字段一一对应：变量名中的 `/` 对应结构体层级，名称段即字段名，全部为 `snake_case`。
+Figma 变量名与 Rust 字段一一对应：变量名去掉首段（风格或配色模式名）后，其余 `/` 对应结构体层级，名称段即字段名，全部为 `snake_case`。
+
+Openflow 的 Figma 文件所在套餐每个变量集合只允许一个模式，因此风格与配色模式以变量组前缀表达，而不是集合模式：
 
 | Figma | Rust |
 |---|---|
-| 集合 `Color`，变量 `surface/canvas` | `AppTheme.colors.surface.canvas` |
-| 集合 `Color`，任一变量 `<group>/<name>` | `colors.<group>.<name>` |
-| 集合 `Style`，变量 `type/size_md` | `style.r#type.size_md`（`type` 是 Rust 关键字，字段写作原始标识符） |
-| 集合 `Style`，变量 `radius/md` | `AppTheme.style.radius.md` |
-| 集合 `Style` 的模式 `Precision`、`Tactile` | `StyleTheme::Precision`、`StyleTheme::Tactile` |
-| 集合 `Color` 的模式 `Graphite Light` … `Tide Dark` | 调色板 `graphite`/`paper`/`tide` 的 `light`/`dark` |
-| 投影样式 `elevation/panel`、`elevation/popover`、`elevation/node`、`elevation/control` | `AppTheme::shadow(Elevation::Panel)` 等，参数取 `style.elevation.*`，颜色取 `colors.effect.shadow` |
-| 投影样式 `highlight/top` | `AppTheme::top_highlight()`，偏移取 `style.highlight.offset_y`，颜色取 `colors.effect.highlight` |
+| 集合 `Color`，变量 `<Palette> <Light\|Dark>/<group>/<name>`，如 `Graphite Light/surface/canvas` | 调色板 `graphite` 的 `light` 中 `colors.surface.canvas` |
+| 集合 `Style`，变量 `<Precision\|Tactile>/<group>/<name>`，如 `Tactile/radius/md` | `StyleTokens::for_style(StyleTheme::Tactile).radius.md` |
+| 集合 `Style`，变量 `<Style>/font/size_md` | `style.font.size_md` |
+| 投影样式 `<Style> · <Palette Mode>/elevation/{panel,popover,node,control}` | `AppTheme::shadow(Elevation::Panel)` 等，参数取 `style.elevation.*`，颜色取 `colors.effect.shadow`；每级都叠加顶部内高光，`popover` 另加背景模糊 `style.material.backdrop_blur` |
+| 投影样式 `<Style> · <Palette Mode>/highlight/top` | `AppTheme::top_highlight()`，偏移取 `style.highlight.offset_y`，颜色取 `colors.effect.highlight` |
 
-Figma 投影样式的模糊、偏移、扩散绑定到 `Style` 变量，颜色绑定到 `Color` 变量，因此切换两个集合的模式即可预览全部 12 种组合。
+投影样式的模糊、偏移、扩散绑定到 `Style` 变量，颜色绑定到 `Color` 变量。每个预览画板只绑定一组前缀；换成其他组合时，把画板内每个绑定替换为同名令牌在目标前缀下的变量（画板 `03 · Workspace Preview` 旁的说明给出脚本）。Figma 套餐支持多模式后，前缀转为集合模式，令牌名不变。
 
 ### 日志与横切要求
 
@@ -381,7 +382,7 @@ pub struct StyleTokens {
     pub radius: RadiusTokens,
     pub border: BorderTokens,
     pub space: SpaceTokens,
-    pub r#type: TypeTokens,
+    pub font: FontTokens,
     pub elevation: ElevationTokens,
     pub highlight: HighlightTokens,
     pub material: MaterialTokens,
@@ -472,12 +473,12 @@ pub enum PaletteError {
 pub struct ContrastFailure { pub mode: ResolvedMode, pub foreground: &'static str, pub background: &'static str, pub ratio: f32, pub minimum: f32 }
 ```
 
-`token`、`foreground`、`background` 取 Figma 变量名（如 `text/muted`）。`ui` 把每个变体映射为本地化消息。无事件。
+`token`、`foreground`、`background` 取令牌名（如 `text/muted`）。`ui` 把每个变体映射为本地化消息。无事件。
 
 ### 数据格式
 
 - **`ThemePreference`**：由 `ui` 写入设置，见[对其他模块的要求](#对其他模块的要求)。字段只增；删除或改名的字段须继续接受旧名。
-- **外部调色板**：JSON 或 TOML，结构同 `ColorPalette`，令牌键为 Figma 变量名，颜色为 `#rrggbb` 或 `#rrggbbaa`。规则见[外部调色板](#外部调色板)。
+- **外部调色板**：JSON 或 TOML，结构同 `ColorPalette`，令牌键为令牌名，颜色为 `#rrggbb` 或 `#rrggbbaa`。规则见[外部调色板](#外部调色板)。
 
 ### 并发与线程
 
@@ -516,11 +517,11 @@ pub struct ContrastFailure { pub mode: ResolvedMode, pub foreground: &'static st
 - **偏好兼容**：`ThemePreference` 能反序列化空对象、缺字段对象和带未知字段的对象；未知调色板 id 回落为 `graphite`。
 - **外部调色板**：缺令牌、非法颜色、超限大小、保留 id、对比度不达标各返回对应 `PaletteError`；未知字段被忽略。
 - **Kit 桥接**：`apply_to_kit` 后 Kit 主题的已映射字段与 `AppTheme` 一致（GPUI `TestAppContext`）。
-- **设计稿对齐**：导出 Figma `Style`、`Color` 变量与投影样式名称，与 Rust 字段路径做集合比较，无差异。导出需要连接 Figma，CI 中改为比较仓库内导出的变量清单。
+- **设计稿对齐**：导出 Figma `Style`、`Color` 变量与投影样式名称，按前缀分组并去掉前缀后，每组都与 Rust 字段路径做集合比较，无差异。导出需要连接 Figma，CI 中改为比较仓库内导出的变量清单。
 - **旧设置**（`ui` 验收）：`master` 的 `settings.json` 样本中 `ui.theme` 三种取值与 `ui.primaryColor` 正确映射，保存后 `ui.radius` 等旧键原样保留。
 
 ## 待定问题
 
 - **Kit 字段映射范围**：上表之外，GPUI Kit `Theme` 的其余颜色字段（列表、选择、滚动条、输入、提示、图表等）的名称与语义需对照固定版本源码核实后补齐映射。建议实施时逐字段列入本文档，无对应令牌的字段从已有令牌派生而不新增令牌。
 - **外部调色板的位置与发现**（所有者问题）：外部调色板文件放在应用数据目录的哪个子目录、是否在设置界面提供导入。依赖 `ui` 与 `workspace` 的设置布局。建议放在应用数据目录 `themes/`，由 `ui` 经 `app` 列出。
-- **字号与 `fontScale`**：`type/size_*` 是否在 `fontScale` 之上再乘以缩放，或改为以 rem 表示。建议令牌以 rem 基准下的像素给出，`ui` 统一缩放 rem 基准。
+- **字号与 `fontScale`**：`font/size_*` 是否在 `fontScale` 之上再乘以缩放，或改为以 rem 表示。建议令牌以 rem 基准下的像素给出，`ui` 统一缩放 rem 基准。
