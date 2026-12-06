@@ -23,6 +23,8 @@
 | [`agent-token-rate-timing.md`](agent-token-rate-timing.md) | agent | `openflowTiming` 的 `decodeMs` 恒为 0，`tokens_per_second` 不可用。 |
 | [`app-agent-port-integration.md`](app-agent-port-integration.md) | app | `app` 尚未装配 Agent 宿主端口、模型流、画布工具和集成验收。 |
 | [`app-canvas-lock-latency.md`](app-canvas-lock-latency.md) | app | 画布命令和视图克隆在应用状态锁内同步执行，大画布可能阻塞 GPUI 线程。 |
+| [`app-connectors-boundary.md`](app-connectors-boundary.md) | app | 连接器边界与 app、plugins、workspace 的 HTTP 与审批装配描述不一致。 |
+| [`app-connectors-integration.md`](app-connectors-integration.md) | app | `app` 尚未装配连接器设置、授权、任务操作、浏览器视图和 Agent 工具。 |
 | [`app-lock-directory-platforms.md`](app-lock-directory-platforms.md) | app | 项目锁目录硬编码 macOS 路径，Windows/Linux 未实现。 |
 | [`canvas-app-ui-integration.md`](canvas-app-ui-integration.md) | canvas | GPUI 操作、真实剪贴板令牌、素材授权和冲突/取消联调未验收。 |
 | [`canvas-group-order.md`](canvas-group-order.md) | canvas | `FinishGroupDrag` 不重排扁平节点列表，旧版顺序语义未验证。 |
@@ -30,6 +32,14 @@
 | [`canvas-legacy-fixtures.md`](canvas-legacy-fixtures.md) | canvas | 旧画布和旧 Dagre 布局只有合成夹具，真实文件未验证。 |
 | [`canvas-legacy-number-precision.md`](canvas-legacy-number-precision.md) | canvas | 编辑旧画布后异常大数或特殊数字字面量会被归一化。 |
 | [`canvas-performance.md`](canvas-performance.md) | canvas | 2k/5k 节点的解析、编辑、撤销和保存耗时与内存未测。 |
+| [`connectors-a2a-run-response-limit.md`](connectors-a2a-run-response-limit.md) | connectors | A2A 运行响应和 SSE 事件没有解析前 8 MiB 上限。 |
+| [`connectors-browser-cdp-message-limit.md`](connectors-browser-cdp-message-limit.md) | connectors | 浏览器缺少 CDP 消息解析前 8 MiB 上限。 |
+| [`connectors-browser-popup-first-navigation.md`](connectors-browser-popup-first-navigation.md) | connectors | 弹出页首个顶层请求可能绕过导航策略。 |
+| [`connectors-cross-platform-verification.md`](connectors-cross-platform-verification.md) | connectors | MCP 与浏览器子进程只在 macOS 验证。 |
+| [`connectors-live-service-verification.md`](connectors-live-service-verification.md) | connectors | 真实 MCP、A2A 和搜索服务未做脱敏联调。 |
+| [`connectors-mcp-stdio-test-server.md`](connectors-mcp-stdio-test-server.md) | connectors | MCP stdio 集成测试使用 Unix shell 假服务。 |
+| [`connectors-mcpb-signature-status.md`](connectors-mcpb-signature-status.md) | connectors | MCPB 预览不报告包签名状态。 |
+| [`connectors-web-tls-verification.md`](connectors-web-tls-verification.md) | connectors | 网页抓取的 TLS 对端校验没有端到端夹具。 |
 | [`logging-diagnostics-export.md`](logging-diagnostics-export.md) | logging | 接近容量阈值时诊断导出的耗时、峰值内存、压缩和取消未验证。 |
 | [`logging-performance.md`](logging-performance.md) | logging | GPUI 生产负载、队列饱和、慢盘延迟和关键词 `LIKE` 查询未测。 |
 | [`logging-platform-coverage.md`](logging-platform-coverage.md) | logging | Windows/Linux 权限、WAL、文件占用、退出期限和断电未实测。 |
@@ -44,6 +54,7 @@
 | [`providers-real-protocol-fixtures.md`](providers-real-protocol-fixtures.md) | providers | 三协议使用按文档构造的合成 SSE，尚无真实供应商脱敏录像和手动联调证据。 |
 | [`providers-signed-url-refresh.md`](providers-signed-url-refresh.md) | providers | 签名产物 URL 过期后不会用检查点里的远端任务 ID 重新查询刷新，Seedance 恢复可能因此失败。 |
 | [`providers-template-v1-limits.md`](providers-template-v1-limits.md) | providers | 模板 v1 不支持 POST 轮询、动态认证/签名、模型列表、取消和幂等重放，复杂供应商必须走内置或 Wasm。 |
+| [`workspace-executable-archive.md`](workspace-executable-archive.md) | workspace | 缺少可执行包暂存、目录树检查和删除身份比对。 |
 | [`workspace-hard-link-alias.md`](workspace-hard-link-alias.md) | workspace | 同一 inode 多硬链接的别名拼写被拒绝，用户路径和替代方案未定义。 |
 | [`workspace-legacy-fixtures.md`](workspace-legacy-fixtures.md) | workspace | 旧设置和旧项目包只有合成夹具，真实旧版数据未验证。 |
 | [`workspace-performance.md`](workspace-performance.md) | workspace | 10 万条枚举、1 GB 读取和别名线性扫描成本未测。 |

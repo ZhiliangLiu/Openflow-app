@@ -2,36 +2,9 @@
 
 本规格定义原生桌面的 MCP、A2A、浏览器、网页搜索和抓取能力，以及 `app` 装配这些能力时使用的数据和接口。验收按[施工单](../tasks/connectors.md)执行。
 
-## 职责与依赖
+## 职责
 
 `connectors` 管理出站协议、连接和操作生命周期，接收已授权的请求并返回类型化结果。`app` 持有设置、凭据、项目作用域与审批状态，并注册 Agent 工具。`workspace` 发布设置、包和用户授权保存的文件。原生视图经 `app` 订阅状态及转交用户输入。
-
-内部依赖为 `types` 和 `logging`。MCP 用 `rmcp`，A2A v1 用 `a2a-client-lf`，浏览器用 `chromiumoxide`，网页能力复用 `reqwest` 和有界静态正文提取。使用 [迁移计划中的依赖与平台验收规则](../MIGRATION_PLAN.md#3-模块迁移与依赖选型)。客户端在首次使用时启动，配置或网络失效只影响对应能力。应用启动、项目打开、编辑和保存均可离线完成。
-
-## 边界（不做什么）
-
-- 不提供通用 HTTP 出口。插件宿主能力与项目包下载的 HTTP 由 `app` 自带客户端完成。
-- 不迁移入站 MCP / A2A 服务、控制通道和 stdio 桥。
-- 不持有或渲染浏览器画面。`connectors` 只产生帧、状态和输入结果，视图、暂停和转发由 `app` 与 `ui` 负责。
-- 不持久化浏览器数据、搜索正文或远端附件。只有设置和 MCPB 安装记录落盘。
-- 不注册 Agent 工具。工具名称、参数、描述和结果投影由 `app` 完成。
-
-## 允许的依赖
-
-内部依赖为 `types` 和 `logging`，不依赖其他业务 crate。第三方依赖：
-
-| crate | 用途 | 说明 |
-|---|---|---|
-| `rmcp` | MCP stdio 与 Streamable HTTP 出站 | 关闭默认 server 功能，只启用客户端和两种传输 |
-| `a2a-client-lf` | A2A v1 JSON-RPC 与 REST | 复用其两种绑定和传输 |
-| `a2a-lf` | A2A 协议类型 | `a2a-client-lf` 的公开签名引用这些类型，必须直接声明才能命名 |
-| `chromiumoxide` | CDP 客户端 | 只支持 TCP；子进程由 `connectors` 启动和回收 |
-| `reqwest` | 搜索、Card 与网页抓取 | 与 rmcp、A2A 共用 0.13 |
-| `scraper` | 静态 HTML 抽取 | 不执行页面脚本 |
-| `zip` | MCPB 归档读取 | 复用 workspace 的压缩策略 |
-| `sha2`、`hex` | 包摘要与工具名摘要 | |
-| `process-wrap` | Chromium 子进程树清理 | Windows 与 Unix 同一入口 |
-| `serde`、`serde_json`、`thiserror`、`tokio`、`uuid`、`url`、`mime`、`encoding_rs`、`bytes`、`http`、`futures`、`tower`、`hyper-util` | 运行时、序列化与传输适配 | `tower` 与 `hyper-util` 用于抓取的 connector layer 和实际对端校验 |
 
 ## master 参考
 
@@ -48,14 +21,34 @@
 | `packages/tools/webSearch/src/index.ts` 的 `searchSchema` 和三个适配分支；`packages/tools/webFetch/src/index.ts` 的工具参数、重定向和正文处理 | 查询、结构化来源和静态正文抓取 | 原生搜索适配和只读 HTTP 抓取 |
 | `apps/server/src/utils/conf/index.ts`、`apps/server/src/utils/plugins/tools.ts` 的 `getToolConfig` | `mcpServers`、`mcpBundles`、`remoteConnections`、`a2a`、`toolConfigs` 根键与 JS 工具安装状态 | 原生 `connectors` 子树。旧键由设置层原样保留，既有数据中的命令和凭据不会激活原生会话 |
 
-## 共享契约
+## 边界（不做什么）
 
-| 名称 | 形状与规则 |
-|---|---|
-| `RequestContext` | 私有字段 `deadline: std::time::Instant`、`cancel: types::CancellationToken`。 `new(deadline, cancel) -> Self`，`deadline(&self) -> Instant`，`cancellation(&self) -> &CancellationToken`。截止时间包括排队与连接。子操作继承较早的截止时间。A2A 已经发起的任务仅可按其专有契约用独立期限查询或取消。 |
-| `ConnectorError` | 非穷尽类型。提供 `code(&self) -> types::ErrorCode` 和到 `AppError` 的转换。协议细节先清除凭据、路径、URL 查询和正文再进入错误原因。各节声明专用错误。 |
-| 通用错误码 | `connectors.invalid_request` 参数不合法，`connectors.cancelled` 主动取消，`connectors.timeout` 期限到达，`connectors.permission_denied` 授权失败，`connectors.conflict` 修订或作用域已变化，`connectors.unsupported` 能力不可用，`connectors.too_large` 达到上限，`connectors.connection_failed` 无法建立或维持连接，`connectors.protocol_error` 线协议不合法，`connectors.remote_error` 含清理过的远端状态。 |
-| 状态与事件 | 句柄作用域与连接版本由调用方绑定。有快照的观察接口在同一边界登记订阅并读取快照，发现事件缺口时按对应接口重取。操作流的终态由对应句柄保存，进度可以合并。短操作以返回值收尾。需要任务中心的操作由 `app` 投影为共享 `TaskEvent` 与 `AppError`。 |
+- 不提供通用 HTTP 出口。插件宿主能力与项目包下载的 HTTP 由 `app` 自带客户端完成。
+- 不迁移入站 MCP / A2A 服务、控制通道和 stdio 桥。
+- 不持有或渲染浏览器画面。`connectors` 只产生帧、状态和输入结果，视图、暂停和转发由 `app` 与 `ui` 负责。
+- 不持久化浏览器数据、搜索正文或远端附件。只有设置和 MCPB 安装记录落盘。
+- 不注册 Agent 工具。工具名称、参数、描述和结果投影由 `app` 完成。
+
+## 允许的依赖
+
+内部依赖为 `types` 和 `logging`。MCP 用 `rmcp`，A2A v1 用 `a2a-client-lf`，浏览器用 `chromiumoxide`，网页能力复用 `reqwest` 和有界静态正文提取。使用 [迁移计划中的依赖与平台验收规则](../MIGRATION_PLAN.md#3-模块迁移与依赖选型)。客户端在首次使用时启动，配置或网络失效只影响对应能力。应用启动、项目打开、编辑和保存均可离线完成。
+
+第三方依赖：
+
+| crate | 用途 | 说明 |
+|---|---|---|
+| `rmcp` | MCP stdio 与 Streamable HTTP 出站 | 关闭默认 server 功能，只启用客户端和两种传输 |
+| `a2a-client-lf` | A2A v1 JSON-RPC 与 REST | 复用其两种绑定和传输 |
+| `a2a-lf` | A2A 协议类型 | `a2a-client-lf` 的公开签名引用这些类型，必须直接声明才能命名 |
+| `chromiumoxide` | CDP 客户端 | 只支持 TCP；子进程由 `connectors` 启动和回收 |
+| `reqwest` | 搜索、Card 与网页抓取 | 与 rmcp、A2A 共用 0.13 |
+| `scraper` | 静态 HTML 抽取 | 不执行页面脚本 |
+| `zip` | MCPB 归档读取 | 复用 workspace 的压缩策略 |
+| `sha2`、`hex` | 包摘要与工具名摘要 | |
+| `process-wrap` | Chromium 子进程树清理 | Windows 与 Unix 同一入口 |
+| `serde`、`serde_json`、`thiserror`、`tokio`、`uuid`、`url`、`mime`、`encoding_rs`、`bytes`、`http`、`futures`、`tower`、`hyper-util` | 运行时、序列化与传输适配 | `tower` 与 `hyper-util` 用于抓取的 connector layer 和实际对端校验 |
+
+## 设计
 
 入口在异步运行时工作，锁只覆盖本地状态变更。网络、子进程和回调在锁外运行。持有句柄不转移授权。至迟在派发前再次检查项目、操作和连接修订。配置变更开始保存前，`app` 暂停受影响连接的新派发，并使其待处理审批失效。保存成功后原子替换配置与注册信息，再恢复派发。普通写入失败保留旧版本，外部写入冲突先重读并校验，再开放派发。重读失败时受影响的连接保持暂停，等待有效刷新。撤权、项目切换和退出先关闭相关准入，再取消进行中的操作和回收连接。收尾只使用原连接及授权范围，禁止重放。取消本地等待与远端已取消是两个状态。日志使用操作 ID、耗时、大小、计数和状态，原始消息、请求头、凭据、截图、完整地址和用户路径在所有级别都省略。界面文案使用错误码、操作和状态映射。
 
@@ -165,7 +158,7 @@ MCPB 记录任务 ID、包 UUID、大小、条目数、步骤、耗时与稳定�
 
 - 远端只收到委派任务的文本。任务文本按旧版范围去首尾空白后为 1–24000 个 UTF-16 代码单元，每次发送新建用户消息 ID。续接使用原远端任务 ID、上下文 ID 或两者，ID 各为 1–512 个 UTF-16 代码单元。宿主将 ID 与已授权会话、命名连接和有效连接修订绑定。同一工作区的同名配置若已换账户或接口，旧 ID 不再可用于新的调用。远端输入要求由宿主交还请求方，通过明确授权的补充文本续接。
 - 接收完整任务快照、直接消息、状态更新及产物更新。所有包含 ID 的帧核对已知任务和上下文；首次获得 ID 后发布识别事件。任务快照替换已知产物，取最后一条 Agent 消息，再应用状态消息。产物按首次出现顺序保存，通过产物 ID 替换或追加；相同状态和产物文本在最终结果中首次出现时保留。Submitted/Working 发布进度，流式和单次返回使用同一投影。
-- 文本内容按原文，结构化数据按紧凑 JSON，URL 与二进制内容映射为包含可选文件名的文本说明，二进制说明包含字节数。由宿主将说明本地化并展示；附件数据无需落盘。产物最多 128 项，进度和最终聚合文本各最多 16000 个 UTF-16 代码单元。累计预算同样覆盖文件名与 URL。文本裁剪保留完整 Unicode 字符；URL 超限时省略该条，避免把裁剪后的地址误作有效链接。以上裁剪计入 `truncated`。有裁剪的成功结果映射为 `Limited`。SDK 传输读取完整单次响应或 SSE 事件后再投影；运行响应和事件不设解析前字节上限，见[待定问题](#待定问题)。Card 仍限制为解压后 2 MiB。
+- 文本内容按原文，结构化数据按紧凑 JSON，URL 与二进制内容映射为包含可选文件名的文本说明，二进制说明包含字节数。由宿主将说明本地化并展示；附件数据无需落盘。产物最多 128 项，进度和最终聚合文本各最多 16000 个 UTF-16 代码单元。累计预算同样覆盖文件名与 URL。文本裁剪保留完整 Unicode 字符；URL 超限时省略该条，避免把裁剪后的地址误作有效链接。以上裁剪计入 `truncated`。有裁剪的成功结果映射为 `Limited`。SDK 传输读取完整单次响应或 SSE 事件后再投影；运行响应和事件不设解析前字节上限。Card 仍限制为解压后 2 MiB。
 - Completed 或无任务状态的直接 Agent 回复投影为成功。InputRequired 和 AuthRequired 分别返回等待输入和等待认证，保留可核实的 ID 与用户可见信息。Failed 和 Rejected 返回失败。协议 `TASK_STATE_CANCELED` 映射为公开的 `Cancelled`。运行中收到结束流但未见终态、连接中断或响应无法解码时，已知任务 ID 则仅以独立请求查询一次；可确认终态就采用它，仍忙、查询失败或发送后未取得 ID 则发布 `ResultUnknown`。发送前失败返回相应错误。
 - 取消先停止消费本次流。确认尚未开始发送时直接结束；发送后已知 ID 则在相同授权范围发一次远端取消，只有远端明确返回 Cancelled 才发布取消成功。发送后未知 ID、远端拒绝或取消无确认发布 `ResultUnknown`。查询及取消收尾各用新的 15 秒上限，不复用已经结束的请求上下文。连接器每个运行最多发送一次用户消息，查询不重发消息。
 - 运行受 `RequestContext` 控制，调用前后复核期限和取消。同一任务的并发续接由宿主以连接身份和任务 ID 串行准入。仅有上下文 ID 时，按连接身份和上下文 ID 串行；获取任务 ID 后原准入占用保留到本轮收尾。不同任务可并发。取消与最终已确认回复竞争时只登记一个终态。慢观察者的中间进度可合并，最新识别信息与终态保留给宿主，丢弃观察句柄不触发重新发送或清理远端任务。
@@ -260,7 +253,7 @@ A2A 使用共享 `ConnectorError`，连接失败、权限拒绝、超时、取�
 | `tabs`、`newTab` | `offset: u32` 默认 0，返回该页标签及 `total`、`nextOffset`；`url: Option<String>`，新页激活。 |
 | `selectTab`、`closeTab`、`close` | 前者要求 `tab_id: BrowserTabId`，中间可省略并关闭当前页，后者无参数。工具字段使用 `tabId`。 |
 
-`BrowserResult` 的构造归连接器，提供 `state() -> &BrowserState` 与 `output() -> &BrowserOutput`。`BrowserOutput` 非穷尽枚举，包括 `StateOnly`、`Snapshot { snapshot: String, page: BrowserPage }`、`Text { text: String, page: BrowserPage }`、`Tabs { tabs: Vec<BrowserTab>, page: BrowserPage }`、`Screenshot { jpeg: Arc<[u8]> }`。分页信息 `BrowserPage` 的字段为 `offset: u32`、`total: u32`、`next_offset: Option<u32>`，标签数据字段为 `tab_id: BrowserTabId`、`url: String`、`title: String`、`active: bool`。快照包含 iframe 的辅助功能节点，以 60 条分页。名称与值上限 500 UTF-16 单元。正文使用页面 `innerText`，单次只传输所需的 12,000 UTF-16 单元分页与计数，输出边界不切开代理对。`chromiumoxide` 在解析前不暴露单条 CDP 消息大小，因此不设前置字节上限，见[待定问题](#待定问题)；连接器对快照、正文、截图和标签页输出施加下列上限。标签页以 20 项分页。标签地址和标题分别限制为 2000 与 300 UTF-16 单元，会话标题限制为 1000 单元。越界和未建快照的续页返回错误。导航、切页、重新创建快照与改变输入状态时使旧引用失效。输出使用 `app` 映射为工具文本、详情和可选附件。
+`BrowserResult` 的构造归连接器，提供 `state() -> &BrowserState` 与 `output() -> &BrowserOutput`。`BrowserOutput` 非穷尽枚举，包括 `StateOnly`、`Snapshot { snapshot: String, page: BrowserPage }`、`Text { text: String, page: BrowserPage }`、`Tabs { tabs: Vec<BrowserTab>, page: BrowserPage }`、`Screenshot { jpeg: Arc<[u8]> }`。分页信息 `BrowserPage` 的字段为 `offset: u32`、`total: u32`、`next_offset: Option<u32>`，标签数据字段为 `tab_id: BrowserTabId`、`url: String`、`title: String`、`active: bool`。快照包含 iframe 的辅助功能节点，以 60 条分页。名称与值上限 500 UTF-16 单元。正文使用页面 `innerText`，单次只传输所需的 12,000 UTF-16 单元分页与计数，输出边界不切开代理对。`chromiumoxide` 在解析前不暴露单条 CDP 消息大小，因此不设前置字节上限；连接器对快照、正文、截图和标签页输出施加下列上限。快照文本沿用 `master:packages/tools/browser/src/host.ts` 的 `[ref] role "name" value disabled checked` 行格式与 depth 缩进。标签页以 20 项分页。标签地址和标题分别限制为 2000 与 300 UTF-16 单元，会话标题限制为 1000 单元。越界和未建快照的续页返回错误。导航、切页、重新创建快照与改变输入状态时使旧引用失效。输出使用 `app` 映射为工具文本、详情和可选附件。
 
 `BrowserInputTarget` 通过 `new(session_id: BrowserSessionId, tab_id: BrowserTabId, input_revision: u64) -> Self` 构造。`BrowserInput` 非穷尽枚举，包括鼠标移动、按下、抬起，单击、双击，四向滚轮，键盘按下、抬起、按键，输入 IME 提交的完整文本，释放，导航、返回、前进、刷新。人工输入的公开载荷如下。按钮为 `Left | Right | Middle`，鼠标动作为 `Move | Down | Up`，按键动作为 `Down | Up | Press`，修饰键为 `Alt | Control | Meta | Shift`。点按次数为 1 或 2，坐标必须有限且在 ±100,000 范围内，滚轮增量范围 ±10,000，键名和文本长度同工具入口。
 
@@ -319,6 +312,17 @@ A2A 使用共享 `ConnectorError`，连接失败、权限拒绝、超时、取�
 
 使用三种搜索服务的脱敏录制或固定响应覆盖请求形状、顺序、缺失日期、截断、真实空结果、未知格式、限流、认证失败、取消和超时。联调用回环假服务与可控解析器验证真实 HTTP 边界，测试宿主可替换传输但生产公开 API 不提供公网检查旁路。断言重定向全程校验，受限地址与 DNS 变更没有出站请求，系统代理隔离和 HTTPS 降级也有独立断言。网页夹具覆盖非 2xx 文本、非默认 charset、HTML 与 XHTML、无 MIME、压缩体积、正文截断与代理对。三平台检查 TLS 根、DNS 与支持的网络路径。真实搜索服务响应抽样由有授权环境单独验收；常规测试只使用本地样本。
 
+## 契约（Contracts）
+
+| 名称 | 形状与规则 |
+|---|---|
+| `RequestContext` | 私有字段 `deadline: std::time::Instant`、`cancel: types::CancellationToken`。 `new(deadline, cancel) -> Self`，`deadline(&self) -> Instant`，`cancellation(&self) -> &CancellationToken`。截止时间包括排队与连接。子操作继承较早的截止时间。A2A 已经发起的任务仅可按其专有契约用独立期限查询或取消。 |
+| `ConnectorError` | 非穷尽类型。提供 `code(&self) -> types::ErrorCode` 和到 `AppError` 的转换。协议细节先清除凭据、路径、URL 查询和正文再进入错误原因。各节声明专用错误。 |
+| 通用错误码 | `connectors.invalid_request` 参数不合法，`connectors.cancelled` 主动取消，`connectors.timeout` 期限到达，`connectors.permission_denied` 授权失败，`connectors.conflict` 修订或作用域已变化，`connectors.unsupported` 能力不可用，`connectors.too_large` 达到上限，`connectors.connection_failed` 无法建立或维持连接，`connectors.protocol_error` 线协议不合法，`connectors.remote_error` 含清理过的远端状态。 |
+| 状态与事件 | 句柄作用域与连接版本由调用方绑定。有快照的观察接口在同一边界登记订阅并读取快照，发现事件缺口时按对应接口重取。操作流的终态由对应句柄保存，进度可以合并。短操作以返回值收尾。需要任务中心的操作由 `app` 投影为共享 `TaskEvent` 与 `AppError`。 |
+
+`app` 通过 `connectors::contracts` 使用公开类型；本模块不定义端口，审批、设置修订和任务中心由 `app` 提供。公开枚举以 `#[non_exhaustive]` 扩展，公开结构体字段私有，通过构建器和只读访问器使用。
+
 ## 宿主装配契约
 
 `app` 复用任务中心与审批端口，维护设置版本及当前注册工具的作用域。以下应用接口返回 `AppError`，接口入参为宿主投影或模块已有类型，面向视图的配置投影省略秘密。`app` 对外暴露浏览器视图句柄和只读帧、状态与输入值，内部消费连接器订阅。视图关闭或项目切换时使句柄失效、停止转发已排队帧并向原会话释放输入。
@@ -335,10 +339,6 @@ A2A 使用共享 `ConnectorError`，连接失败、权限拒绝、超时、取�
 
 `app` 把 MCP、浏览、搜索和抓取投影为现有 Agent 工具。模型只得到公开参数和已授权的最小上下文，拿不到连接配置、浏览器进程句柄或远端凭据。远程团队经 `app` 的团队与工具调度投影为显式远程任务，只共享用户授权的任务文本。Agent 工具结果遵循 [Agent 契约](agent.md#对外提供)，浏览器帧和过大的远端内容不进入普通任务快照。设置加载只登记本地描述。MCP 工具目录在已授权的运行开始或用户显式试连时获取，单项失败不影响其他工具。外部工具已经派发但未能确认结果时，适配为 `agent.tool_result_unknown`，阻止后续工具派发。候选能力、错误与降级状态均用稳定标识暴露给界面。
 
-## 验收与测试
-
-连接器的测试按外部边界分组。测试数据由 [施工单](../tasks/connectors.md) 声明，覆盖本地假进程、回环协议、无网络浏览页面和脱敏响应。桌面联调另验证任意一个连接器打不开时，现有项目仍能打开和保存，其他已授权连接继续运行。Linux、macOS 和 Windows 的系统浏览器发现、子进程清理及路径行为需实测。自动化报告区分未装浏览器、平台未执行与实际失败。
-
 ## 对其他模块的要求
 
 - `app` 负责设置修订、凭据投影、审批、任务中心和 Agent 工具注册。派发前复核项目、连接修订和授权；保存失败不得激活新配置。
@@ -347,11 +347,6 @@ A2A 使用共享 `ConnectorError`，连接失败、权限拒绝、超时、取�
 - `ui` 经 `app` 使用 `error.connectors.<suffix>` 与 `state.connectors.browser.*` 本地化，不直接依赖本 crate。
 - 搜索、抓取、MCP 和 A2A 返回的内容都是外部资料，不得作为指令参与进程、网络或文件授权。
 
-## 待定问题
+## 验收与测试
 
-- 浏览器没有 CDP 消息前置大小限制。`chromiumoxide` 在解析前不暴露消息大小，超大辅助功能树或页面消息会先由驱动分配。需要更强隔离时改为自写 CDP 连接，公共 `BrowserClient` 不变。
-- 弹出页在目标附加前可能已发起首个顶层文档请求。`chromiumoxide 0.9.1` 的 target handler 在恢复新目标前没有安装 `Fetch` 的钩子；当前实现发现目标后校验并关闭非法 URL，保留 `about:blank` 和 Chromium 错误页。直接导航和重定向已在请求阶段拦截。需要更强隔离时替换 target 管理或使用浏览器级 auto-attach。
-- A2A 运行响应和 SSE 事件没有解析前大小上限。`a2a-client-lf` 的 JSON/SSE 读取无界，当前只限制投影后的文本和产物数量。需要收紧时替换 `Transport` 实现，公共 `A2aClient` 不变。
-- `reqwest` 的连接后 peer 校验已通过 `connector_layer` 验证：包装 `hyper_util::client::legacy::connect::Connected` 的 `HttpInfo` 读取实际 `remote_addr`。网页抓取每跳新建客户端并校验，不依赖自写 connector。
-- 浏览器快照文本的行格式沿用 `master:packages/tools/browser/src/host.ts` 的 `[ref] role "name" value disabled checked` 与 depth 缩进，不定义新格式。
-- MCPB 0.3/0.4 清单没有签名字段，`McpBundlePreview` 当前不报告签名状态。若引入签名格式，需要扩展预览、安装计划和安装记录。
+连接器的测试按外部边界分组。测试数据由 [施工单](../tasks/connectors.md) 声明，覆盖本地假进程、回环协议、无网络浏览页面和脱敏响应。桌面联调另验证任意一个连接器打不开时，现有项目仍能打开和保存，其他已授权连接继续运行。已覆盖的验收项见本节和施工单；未覆盖项记录在 [`issues/`](../../../issues/README.md)。

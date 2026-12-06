@@ -6,7 +6,7 @@
 
 ## 实现约定
 
-在独立 worktree 施工。遵循 [Rust 规则](../../../crates/AGENTS.md) 与 [迁移规则](../AGENTS.md)。只修改本任务所列文件，依赖按迁移计划核验和锁定。源文件不写注释，测试之外禁用 `unwrap`、`panic!` 和 `unsafe`。测试中禁用真实网络服务、真实凭据与用户目录。对比旧行为时读取规格固定的 `master` 提交。
+在独立 worktree 施工。遵循 [Rust 规则](../../../crates/AGENTS.md) 与 [迁移规则](../AGENTS.md)。只修改本任务所列文件，依赖按迁移计划核验和锁定。源文件不写注释，测试之外禁用 `unwrap`、`panic!` 和 `unsafe`。测试中禁用真实网络服务、真实凭据与用户目录。对比旧行为时读取规格固定的 `master` 提交。已知缺口统一记录在 [`issues/README.md`](../../../issues/README.md)，施工单不重复。
 
 ## 依赖图与文件归属
 
@@ -84,7 +84,7 @@ Agent 工具调用 ──app──▶ RequestContext ────────┤
 - **目的**　提供可继续、可查询、可取消的远程团队委派。
 - **前置**　共享请求上下文与错误映射可用。读取 `master:packages/teamScaffold/src/a2a.ts` 的 Card 客户端、`master:apps/server/src/agent/teams/remote.ts` 的远端投影和断流处理、`master:apps/server/src/agent/tools/subAgent.ts` 的工具参数和远端分派、`master:apps/server/src/routes/agents/connect.ts` 的验证保存流程。记录 `master` 提交及 `@a2a-js/sdk` 1.2.0 的锁文件来源。
 - **文件**　实现 `crates/connectors/src/a2a.rs` 和 `crates/connectors/tests/a2a.rs`，夹具放入 `crates/connectors/tests/fixtures/a2a/card.json`、`jsonrpc.sse`、`rest.sse` 与 `direct-message.json`，分别固定 Card、两种事件流及普通回复。由共享契约任务声明公开类型和依赖，由应用装配任务实现设置与工具适配。
-- **协议验证**　用本地 HTTP 假端点分别回放 v1.0 JSON-RPC 和 REST。固定 Card 绝对 URL、协议头、绑定顺序、租户、接口来源授权、Bearer 同源和禁止重定向。请求侧用官方 SDK 类型序列化。Card 由连接器自己的受限 HTTP 客户端按原样获取，运行使用 SDK 的 `JsonRpcTransport` / `RestTransport`，两者都注入禁止重定向、禁用系统代理和不自动重试的 `reqwest::Client`。运行响应和 SSE 事件不设解析前字节上限，按模块规格的待定问题记录。
+- **协议验证**　用本地 HTTP 假端点分别回放 v1.0 JSON-RPC 和 REST。固定 Card 绝对 URL、协议头、绑定顺序、租户、接口来源授权、Bearer 同源和禁止重定向。请求侧用官方 SDK 类型序列化。Card 由连接器自己的受限 HTTP 客户端按原样获取，运行使用 SDK 的 `JsonRpcTransport` / `RestTransport`，两者都注入禁止重定向、禁用系统代理和不自动重试的 `reqwest::Client`。运行响应和 SSE 事件由 SDK 整段读取，不设解析前字节上限。
 - **运行实现**　为 `connect` 应用最多 20 秒的 Card 验证预算并生成安全摘要；为 `run` 实现单次提交、流与普通回复共用投影、续接 ID 验证、产物替换与追加，以及唯一终态。保留状态快照的身份和终态；中间进度允许在观察落后时合并。断流与取消的独立 15 秒收尾只查询或取消同一任务，统计请求次数证明用户消息没有重发。稳定错误码和结构化日志使用模块规格。
 - **验收**　`cargo test -p connectors --locked --test a2a` 通过以下测试。真实远端和系统账户不参与自动化。
   - `resolves_exact_card_and_selects_jsonrpc_or_rest` 覆盖 URL 精确读取、两种绑定、Card 顺序、租户、流与普通回复和不支持的接口。
@@ -154,11 +154,3 @@ git diff --check
 ```
 
 命令均应退出 0。`cargo metadata` 中 `connectors` 仅依赖业务工作区的 `types` 和 `logging`，`app` 组合客户端，`ui` 经 `app` 调用。独立记录 macOS、Windows、Linux 的进程启动与回收、系统浏览器路径及字节流行为；测试机缺少的浏览器和平台在记录中逐项标明。真实服务的手工验证在隔离环境进行，仓库只保留脱敏输入和重放结果。
-
-## 待定问题与已知缺口
-
-- 浏览器没有 CDP 消息前置大小限制，A2A 运行响应和 SSE 事件也没有解析前大小上限。两者与 `master` 的 Puppeteer / `fetch` 行为相同，已记入模块规格；需要收紧时替换内部传输实现，公共 API 不变。
-- `reqwest` 的连接后 peer 校验由 T1 的 `connector_layer` spike 决定；不可行时改为自写 hyper/rustls connector，T6 相应延期。
-- 通用 HTTP 出口和项目包下载留在 `app`；`plugins.md` 与 `workspace.md` 的相关表述由各自所有者修正，本施工单不修改那两个文件。
-- Windows 和 Linux 的浏览器启动、子进程回收和真实搜索服务验收需要对应平台与授权环境；本机只记录 macOS 结果。
-- MCP stdio 集成测试当前使用 Unix shell 假服务；Windows 的 `JobObject` 与 Linux 的真实子进程清理尚未执行。真实浏览器测试只在 macOS + Chrome 运行。
