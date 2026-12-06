@@ -1489,10 +1489,13 @@ async fn send_announcement(
     sender: &mpsc::Sender<A2aEvent>,
 ) -> Result<(), EventError> {
     if let Some(continuation) = projection.take_announcement() {
-        sender
-            .send(A2aEvent::Identified(continuation))
-            .await
-            .map_err(|_| EventError::Closed)?;
+        match sender.try_send(A2aEvent::Identified(continuation)) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                projection.announce = true;
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => return Err(EventError::Closed),
+        }
     }
     Ok(())
 }
