@@ -13,6 +13,11 @@ Conventions for Rust code under `crates/`, including GPUI usage, testing and bui
 * Split independent work across subagents instead of doing it sequentially; keep work that touches the same files in one agent.
 * After every code change, run the `code-review-skill` skill on the diff and address its findings before reporting back.
 
+# Asking questions
+
+* Put every question to the user as option cards (`question` tool), never as a prose list of choices in the reply. Fall back to open-ended wording only when the answer is a free-form value with no meaningful options.
+* Keep the `label` to a few words. The `description` must state the pros, the cons, and whether the option fixes the root cause or only mitigates the symptom.
+
 # Writing and review
 
 * Write documentation and PR descriptions for their eventual reader, not for the current agent conversation. Do not leak conversation, prompt or iteration history into code, docs or PR text.
