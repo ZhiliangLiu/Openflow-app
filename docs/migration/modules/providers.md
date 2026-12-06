@@ -365,6 +365,11 @@ pub enum MessageBlock {
 }
 pub struct ReasoningReplay { pub provider_id: String, pub protocol: Protocol, pub data: Value }
 pub struct ToolDefinition { pub name: String, pub description: String, pub parameters: Value }
+```
+
+`MessageBlock` 为 `#[non_exhaustive]`，外部 crate 通过 `text`、`image`、`thinking`、`tool_call`、`tool_result` 构造器创建块；块结束事件由调用方在 `Finished` 前统一收尾。
+
+```rust
 
 pub struct MediaClient;
 impl MediaClient {

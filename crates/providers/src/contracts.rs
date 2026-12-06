@@ -409,6 +409,45 @@ pub enum MessageBlock {
     },
 }
 
+impl MessageBlock {
+    pub fn text(text: impl Into<String>) -> Self {
+        Self::Text(text.into())
+    }
+
+    pub fn image(input: MediaInput) -> Self {
+        Self::Image { input }
+    }
+
+    pub fn thinking(text: impl Into<String>, replay: Option<ReasoningReplay>) -> Self {
+        Self::Thinking {
+            text: text.into(),
+            replay,
+        }
+    }
+
+    pub fn tool_call(id: impl Into<String>, name: impl Into<String>, arguments: Value) -> Self {
+        Self::ToolCall {
+            id: id.into(),
+            name: name.into(),
+            arguments,
+        }
+    }
+
+    pub fn tool_result(
+        id: impl Into<String>,
+        text: impl Into<String>,
+        images: Vec<MediaInput>,
+        failed: bool,
+    ) -> Self {
+        Self::ToolResult {
+            id: id.into(),
+            text: text.into(),
+            images,
+            failed,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct ReasoningReplay {

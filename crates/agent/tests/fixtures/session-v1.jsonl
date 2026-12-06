@@ -1,0 +1,4 @@
+{"type":"session","id":"11111111-1111-4111-8111-111111111111","timestamp":"2026-01-01T00:00:00.000Z","cwd":"/tmp/project","version":1}
+{"type":"message","timestamp":"2026-01-01T00:00:01.000Z","message":{"role":"user","content":"hello"}}
+{"type":"message","timestamp":"2026-01-01T00:00:02.000Z","message":{"role":"assistant","content":[{"type":"text","text":"hi"}],"stopReason":"stop"}}
+{"type":"compaction","timestamp":"2026-01-01T00:00:03.000Z","summary":"summary","firstKeptEntryIndex":0,"tokensBefore":12}
