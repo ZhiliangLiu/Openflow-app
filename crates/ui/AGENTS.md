@@ -6,6 +6,7 @@ Before designing or editing UI code, read the installed `gpui-kit` and `gpui-kit
 
 ## Dependency and seam boundaries
 
+* **`gpui-kit` before custom code**: build every component from an existing `gpui_kit::component` widget, fall back to `gpui_kit::base` primitives when no widget fits, and write a custom `Element` only for Openflow-specific rendering the kit cannot express.
 * **Single GPUI source**: import GPUI types through `gpui-kit` re-exports so `Entity`, `App`, `Window`, and `AnyElement` resolve to one GPUI version across `ui` and `library/*`. Do not add a parallel `gpui` dependency or any JS runtime (`gpui-shell`). After changing UI dependencies, verify with `cargo tree -d` that GPUI is not duplicated.
 * **Leaf binary boundary**: direct workspace dependencies are restricted to `app`, `logging`, and approved `library/*` UI adapters. Never call into `workspace`, `canvas`, `agent`, `providers`, or `std::fs` directly; route all business commands, queries, and settings persistence through `app::AppHandle`.
 * **Never invent APIs**: GPUI and GPUI Kit APIs evolve quickly. Search the pinned crate source or the `gpui-kit` skill references for exact signatures instead of translating React, CSS, or older GPUI examples by analogy.
