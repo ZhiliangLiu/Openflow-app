@@ -1,0 +1,11 @@
+{
+  "message": {
+    "messageId": "msg-direct",
+    "role": "ROLE_AGENT",
+    "parts": [
+      {
+        "text": "direct answer"
+      }
+    ]
+  }
+}
