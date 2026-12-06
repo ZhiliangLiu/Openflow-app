@@ -1,9 +1,3 @@
-//! A2A v1 remote team client.
-//!
-//! Run responses and SSE events have no pre-parse byte limit because the
-//! `a2a-client-lf` transport reads them unbounded. Only projected text and
-//! artifact counts are bounded.
-
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::future::Future;
