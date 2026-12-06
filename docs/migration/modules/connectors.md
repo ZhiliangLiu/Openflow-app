@@ -31,7 +31,7 @@
 | `zip` | MCPB 归档读取 | 复用 workspace 的压缩策略 |
 | `sha2`、`hex` | 包摘要与工具名摘要 | |
 | `process-wrap` | Chromium 子进程树清理 | Windows 与 Unix 同一入口 |
-| `serde`、`serde_json`、`thiserror`、`tokio`、`uuid`、`url`、`mime`、`encoding_rs`、`bytes`、`http`、`futures`、`tower` | 运行时、序列化与传输适配 | `tower` 只用于 T1 的 connector layer 验证 |
+| `serde`、`serde_json`、`thiserror`、`tokio`、`uuid`、`url`、`mime`、`encoding_rs`、`bytes`、`http`、`futures`、`tower`、`hyper-util` | 运行时、序列化与传输适配 | `tower` 与 `hyper-util` 用于抓取的 connector layer 和实际对端校验 |
 
 ## master 参考
 
