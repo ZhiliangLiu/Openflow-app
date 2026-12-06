@@ -1,0 +1,7 @@
+{"type":"session","id":"33333333-3333-4333-8333-333333333333","timestamp":"2026-01-01T00:00:00.000Z","cwd":"/tmp/project","version":3}
+{"type":"custom","id":"m1","parentId":null,"timestamp":"2026-01-01T00:00:01.000Z","customType":"model_change","data":{"provider":"provider","modelId":"model"}}
+{"type":"message","id":"u1","parentId":"m1","timestamp":"2026-01-01T00:00:02.000Z","message":{"role":"user","content":"hello"}}
+{"type":"custom","id":"a1","parentId":"u1","timestamp":"2026-01-01T00:00:02.100Z","customType":"openflowUserMessage","data":{"messageId":"u1","content":"hello","attachments":[],"mentions":[],"delivery":null,"automation":null,"queueId":null}}
+{"type":"message","id":"r1","parentId":"a1","timestamp":"2026-01-01T00:00:03.000Z","message":{"role":"assistant","content":[{"type":"text","text":"hi"}],"provider":"provider","model":"model","usage":{"input":1,"output":1,"cacheRead":0,"cacheWrite":0},"stopReason":"stop"}}
+{"type":"custom","id":"p1","parentId":"r1","timestamp":"2026-01-01T00:00:04.000Z","customType":"openflowPlanMode","data":false}
+{"type":"custom","id":"g1","parentId":"p1","timestamp":"2026-01-01T00:00:05.000Z","customType":"openflowGoal","data":{"id":"g","revision":1,"objective":"ship","status":"active","rounds":0,"maxRounds":256}}

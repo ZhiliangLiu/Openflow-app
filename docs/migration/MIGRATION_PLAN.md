@@ -93,7 +93,7 @@
 | [Bevy](https://github.com/bevyengine/bevy)、[rerecast](https://github.com/janhohenheim/rerecast)、[polyanya](https://github.com/vleue/polyanya)、[vleue_navigator](https://github.com/vleue/vleue_navigator)、[dodgy_2d](https://github.com/andriyDev/dodgy) | 50,199★ / 12-04。188★ / 11-15。532★ / 11-09。507★ / 10-27。39★ / 03-09。均 MIT 或 Apache-2.0 | Bevy 桌面三平台与生态版本并行验证，导航和避让为 Rust 实现 | 在独立轨道对照真实场景，验证 glTF、寻路、避让、三平台独立窗口、场景与画布保存顺序。 |
 | [cargo-packager / updater](https://github.com/crabnebula-dev/cargo-packager) | 516★，12-03 推送，MIT 或 Apache-2.0 | NSIS、DMG、deb、AppImage；按 §3.2 验证安装和更新产物 | 以平台包和签名更新的安装、升级及数据保留测试为准。 |
 
-各模块规格列出其基础候选和用法。例如 `tokio`、`reqwest`、`serde`、`thiserror` 用于通用运行时和数据，`cpal`、`symphonia`、`rubato` 用于音频，`rust-i18n` 用于文案，`chromiumoxide`、`scraper`、`htmd` 用于连接器。这些依赖随对应模块原型一起复核和锁定。
+各模块规格列出其基础候选和用法。例如 `tokio`、`reqwest`、`serde`、`thiserror` 用于通用运行时和数据，`cpal`、`symphonia`、`rubato` 用于音频，`rust-i18n` 用于文案，`chromiumoxide`、`scraper`、`htmd` 用于连接器。这些依赖随对应模块原型一起复核和锁定。`agent` 的日历调度使用 `chrono` 0.4 与 `chrono-tz` 0.10 读取 IANA 时区，夏令时跳过与回拨按 [agent](modules/agent.md#自动化调度认领与恢复) 的固定样本验收。
 
 ### 3.1 插件破坏性变更
 

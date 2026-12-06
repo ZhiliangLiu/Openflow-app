@@ -1,0 +1,995 @@
+use std::collections::HashMap;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures::stream;
+use serde_json::{Value, json};
+
+use agent::*;
+
+type StoredFiles = HashMap<(String, String), (Vec<u8>, String)>;
+
+#[derive(Clone)]
+struct MemorySessions {
+    files: Arc<Mutex<StoredFiles>>,
+    revision: Arc<AtomicU64>,
+}
+
+impl MemorySessions {
+    fn new() -> Self {
+        Self {
+            files: Arc::new(Mutex::new(HashMap::new())),
+            revision: Arc::new(AtomicU64::new(1)),
+        }
+    }
+
+    fn next_revision(&self) -> SessionRevision {
+        SessionRevision::from_host(format!(
+            "rev-{}",
+            self.revision.fetch_add(1, Ordering::SeqCst)
+        ))
+    }
+}
+
+impl SessionStore for MemorySessions {
+    fn list(
+        &self,
+        workspace: WorkspaceId,
+    ) -> futures::future::BoxFuture<'_, Result<Vec<SessionFile>, AgentError>> {
+        Box::pin(async move {
+            let files = self.files.lock().unwrap();
+            Ok(files
+                .keys()
+                .filter(|(root, _)| root == workspace.as_str())
+                .filter_map(|(_, file)| SessionFile::parse(file).ok())
+                .collect())
+        })
+    }
+
+    fn load(
+        &self,
+        workspace: WorkspaceId,
+        file: SessionFile,
+    ) -> futures::future::BoxFuture<'_, Result<StoredSession, AgentError>> {
+        Box::pin(async move {
+            let files = self.files.lock().unwrap();
+            let (bytes, revision) = files
+                .get(&(workspace.as_str().to_owned(), file.as_str().to_owned()))
+                .cloned()
+                .ok_or(AgentError::SessionNotFound)?;
+            Ok(StoredSession {
+                bytes,
+                revision: SessionRevision::from_host(revision),
+            })
+        })
+    }
+
+    fn create(
+        &self,
+        workspace: WorkspaceId,
+        file: SessionFile,
+        bytes: Vec<u8>,
+    ) -> futures::future::BoxFuture<'_, Result<SessionRevision, AgentError>> {
+        let revision = self.next_revision();
+        Box::pin(async move {
+            let key = (workspace.as_str().to_owned(), file.as_str().to_owned());
+            let mut files = self.files.lock().unwrap();
+            if files.contains_key(&key) {
+                return Err(AgentError::SessionWriteConflict);
+            }
+            files.insert(key, (bytes, revision.as_str().to_owned()));
+            Ok(revision)
+        })
+    }
+
+    fn replace(
+        &self,
+        workspace: WorkspaceId,
+        file: SessionFile,
+        expected: SessionRevision,
+        bytes: Vec<u8>,
+    ) -> futures::future::BoxFuture<'_, Result<SessionRevision, AgentError>> {
+        let revision = self.next_revision();
+        Box::pin(async move {
+            let key = (workspace.as_str().to_owned(), file.as_str().to_owned());
+            let mut files = self.files.lock().unwrap();
+            let Some((stored, current)) = files.get_mut(&key) else {
+                return Err(AgentError::SessionNotFound);
+            };
+            if current != expected.as_str() {
+                return Err(AgentError::SessionWriteConflict);
+            }
+            *stored = bytes;
+            *current = revision.as_str().to_owned();
+            Ok(revision)
+        })
+    }
+}
+
+struct MemoryAttachments;
+
+impl AttachmentStore for MemoryAttachments {
+    fn read(
+        &self,
+        _workspace: WorkspaceId,
+        _reference: ImageReference,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<Vec<u8>, AgentError>> {
+        Box::pin(async { Ok(vec![1, 2, 3]) })
+    }
+
+    fn publish(
+        &self,
+        _workspace: WorkspaceId,
+        image: ImageInput,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<ImageReference, AgentError>> {
+        Box::pin(async move {
+            Ok(ImageReference {
+                id: image.id,
+                path: ".agent/attachments/image.png".to_owned(),
+                source_path: ".agent/attachments/image.png".to_owned(),
+                mime_type: image.mime_type,
+                bytes: 3,
+                note: None,
+            })
+        })
+    }
+}
+
+struct ApprovingQuestions;
+
+impl QuestionSink for ApprovingQuestions {
+    fn ask(
+        &self,
+        _request: QuestionRequest,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<QuestionAnswer, AgentError>> {
+        Box::pin(async {
+            let mut values = serde_json::Map::new();
+            values.insert("decision".to_owned(), Value::String("approve".to_owned()));
+            Ok(QuestionAnswer { values })
+        })
+    }
+}
+
+struct EmptySkills;
+
+impl SkillCatalog for EmptySkills {
+    fn load(
+        &self,
+        _workspace: WorkspaceId,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<PromptResources, AgentError>> {
+        Box::pin(async {
+            Ok(PromptResources {
+                platform: "test".to_owned(),
+                time_zone: "UTC".to_owned(),
+                ..PromptResources::default()
+            })
+        })
+    }
+}
+
+struct EmptyTeams;
+
+impl TeamCatalog for EmptyTeams {
+    fn load(
+        &self,
+        _workspace: WorkspaceId,
+        team_id: String,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<TeamDefinition, AgentError>> {
+        Box::pin(async move {
+            Ok(TeamDefinition {
+                id: team_id,
+                name: String::new(),
+                members: Vec::new(),
+            })
+        })
+    }
+}
+
+struct AcceptingAdmission;
+
+impl RunAdmission for AcceptingAdmission {
+    fn bind(
+        &self,
+        _run: InternalRun,
+        _completion: RunCompletion,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<(), AgentError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+struct MemoryAutomations;
+
+struct MemoryLease;
+
+impl AutomationStore for MemoryAutomations {
+    fn claim_scheduler(
+        &self,
+    ) -> futures::future::BoxFuture<'_, Result<Box<dyn AutomationLease>, AgentError>> {
+        Box::pin(async { Ok(Box::new(MemoryLease) as Box<dyn AutomationLease>) })
+    }
+
+    fn load(&self) -> futures::future::BoxFuture<'_, Result<AutomationSnapshot, AgentError>> {
+        Box::pin(async {
+            Ok(AutomationSnapshot {
+                bytes: None,
+                revision: AutomationRevision::from_host("empty"),
+            })
+        })
+    }
+
+    fn workspace_for_directory(
+        &self,
+        _directory: &str,
+    ) -> futures::future::BoxFuture<'_, Result<Option<WorkspaceId>, AgentError>> {
+        Box::pin(async { Ok(None) })
+    }
+}
+
+impl AutomationLease for MemoryLease {
+    fn replace<'lease>(
+        &'lease self,
+        _expected: &'lease AutomationRevision,
+        _bytes: &'lease [u8],
+    ) -> futures::future::BoxFuture<'lease, Result<AutomationRevision, AgentError>> {
+        Box::pin(async { Ok(AutomationRevision::from_host("next")) })
+    }
+}
+
+struct FakeClock;
+
+impl Clock for FakeClock {
+    fn wall_time_ms(&self) -> i64 {
+        1_767_225_600_000
+    }
+
+    fn sleep(
+        &self,
+        _duration: Duration,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, ()> {
+        Box::pin(async {})
+    }
+}
+
+type ScriptedTurn = Vec<Result<providers::TextEvent, providers::ProviderError>>;
+
+struct ScriptedModel {
+    turns: Arc<Mutex<VecDeque<ScriptedTurn>>>,
+    started: Arc<tokio::sync::Notify>,
+}
+
+impl ScriptedModel {
+    fn new(turns: Vec<Vec<providers::TextEvent>>) -> Self {
+        Self {
+            turns: Arc::new(Mutex::new(
+                turns
+                    .into_iter()
+                    .map(|turn| turn.into_iter().map(Ok).collect())
+                    .collect(),
+            )),
+            started: Arc::new(tokio::sync::Notify::new()),
+        }
+    }
+}
+
+impl ModelStream for ScriptedModel {
+    fn stream(
+        &self,
+        _selection: ModelSelection,
+        _request: providers::TextRequest,
+        cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<ModelEvents, providers::ProviderError>> {
+        let turns = self.turns.clone();
+        let started = self.started.clone();
+        Box::pin(async move {
+            if cancel.is_cancelled() {
+                return Err(providers::ProviderError::Cancelled);
+            }
+            started.notify_one();
+            let events = turns.lock().unwrap().pop_front().unwrap_or_else(|| {
+                vec![Ok(providers::TextEvent::Finished {
+                    reason: providers::FinishReason::Stop,
+                })]
+            });
+            let stream: ModelEvents = Box::pin(stream::iter(events));
+            Ok(stream)
+        })
+    }
+}
+
+struct BlockingModel {
+    started: Arc<tokio::sync::Notify>,
+    release: Arc<tokio::sync::Notify>,
+}
+
+impl ModelStream for BlockingModel {
+    fn stream(
+        &self,
+        _selection: ModelSelection,
+        _request: providers::TextRequest,
+        cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<ModelEvents, providers::ProviderError>> {
+        let started = self.started.clone();
+        let release = self.release.clone();
+        Box::pin(async move {
+            started.notify_one();
+            let events = stream::once(async move {
+                release.notified().await;
+                if cancel.is_cancelled() {
+                    return Err(providers::ProviderError::Cancelled);
+                }
+                Ok(providers::TextEvent::Finished {
+                    reason: providers::FinishReason::Stop,
+                })
+            });
+            let stream: ModelEvents = Box::pin(events);
+            Ok(stream)
+        })
+    }
+}
+
+struct BarrierTool {
+    started: Arc<AtomicU64>,
+    release: Arc<tokio::sync::Notify>,
+}
+
+impl Tool for BarrierTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition::new(
+            "barrier",
+            "Wait for the test barrier",
+            json!({"type": "object", "properties": {}, "additionalProperties": false}),
+        )
+    }
+
+    fn execute(
+        &self,
+        _call: ToolInvocation,
+        _context: ToolContext,
+    ) -> futures::future::BoxFuture<'_, Result<ToolOutput, ToolError>> {
+        let started = self.started.clone();
+        let release = self.release.clone();
+        Box::pin(async move {
+            started.fetch_add(1, Ordering::SeqCst);
+            release.notified().await;
+            Ok(ToolOutput::text("released"))
+        })
+    }
+}
+
+struct CountingTool {
+    calls: Arc<AtomicU64>,
+}
+
+impl Tool for CountingTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition::new(
+            "echo",
+            "Echo text",
+            json!({
+                "type": "object",
+                "properties": {"text": {"type": "string"}},
+                "required": ["text"],
+                "additionalProperties": false
+            }),
+        )
+    }
+
+    fn execute(
+        &self,
+        call: ToolInvocation,
+        _context: ToolContext,
+    ) -> futures::future::BoxFuture<'_, Result<ToolOutput, ToolError>> {
+        let calls = self.calls.clone();
+        Box::pin(async move {
+            calls.fetch_add(1, Ordering::SeqCst);
+            let text = call
+                .arguments
+                .get("text")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            Ok(ToolOutput::text(format!("echo {text}")))
+        })
+    }
+}
+
+fn selection() -> ModelSelection {
+    ModelSelection::new(
+        "provider",
+        providers::Protocol::OpenAiCompletions,
+        "model",
+        100_000,
+        4_096,
+    )
+    .with_connection_revision("revision-1")
+}
+
+fn workspace() -> WorkspaceId {
+    WorkspaceId::parse("/tmp/agent-runtime-test").unwrap()
+}
+
+fn dependencies(model: Arc<dyn ModelStream>, tools: Vec<Arc<dyn Tool>>) -> AgentDependencies {
+    dependencies_with_sessions(model, tools, Arc::new(MemorySessions::new()))
+}
+
+fn dependencies_with_sessions(
+    model: Arc<dyn ModelStream>,
+    tools: Vec<Arc<dyn Tool>>,
+    sessions: Arc<MemorySessions>,
+) -> AgentDependencies {
+    AgentDependencies::new(
+        model,
+        sessions,
+        Arc::new(MemoryAttachments),
+        Arc::new(ApprovingQuestions),
+        Arc::new(EmptySkills),
+        Arc::new(EmptyTeams),
+        Arc::new(AcceptingAdmission),
+        Arc::new(MemoryAutomations),
+        Arc::new(FakeClock),
+    )
+    .with_tools(tools)
+    .with_environment(HostEnvironment {
+        platform: "test".to_owned(),
+        time_zone: "UTC".to_owned(),
+        system_prompt: None,
+    })
+}
+
+async fn collect_events(stream: &mut EventStream) -> Vec<AgentEvent> {
+    let mut events = Vec::new();
+    while let Some(delivery) = stream.next().await {
+        match delivery {
+            SessionDelivery::Event { event, .. } => {
+                let done = matches!(event, AgentEvent::Done { .. });
+                events.push(event);
+                if done {
+                    break;
+                }
+            }
+            SessionDelivery::ResyncRequired => break,
+            _ => break,
+        }
+    }
+    events
+}
+
+#[tokio::test]
+async fn text_turn_persists_and_publishes() {
+    let model = Arc::new(ScriptedModel::new(vec![vec![
+        providers::TextEvent::TextDelta {
+            block_id: "b1".to_owned(),
+            text: "hello".to_owned(),
+        },
+        providers::TextEvent::Finished {
+            reason: providers::FinishReason::Stop,
+        },
+    ]]));
+    let sessions = Arc::new(MemorySessions::new());
+    let runtime = AgentRuntime::new(dependencies_with_sessions(
+        model,
+        Vec::new(),
+        sessions.clone(),
+    ))
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let (snapshot, mut events) = runtime.subscribe(&session).await.unwrap();
+    assert!(snapshot.messages.is_empty());
+    let handle = match runtime
+        .send(
+            &session,
+            UserMessage::new("hi"),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap()
+    {
+        SendOutcome::Prepared(handle) => handle,
+        SendOutcome::Queued { .. } => panic!("unexpected queue"),
+        _ => panic!("unexpected send outcome"),
+    };
+    handle.start().unwrap();
+    let outcome = handle.completion().await;
+    assert!(matches!(outcome, RunOutcome::Completed));
+    let events = collect_events(&mut events).await;
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, AgentEvent::Text { .. }))
+    );
+    assert!(events.iter().any(|event| matches!(
+        event,
+        AgentEvent::Done {
+            outcome: RunOutcome::Completed,
+            ..
+        }
+    )));
+    let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
+    assert_eq!(snapshot.messages.len(), 2);
+    assert_eq!(snapshot.messages[0].role, SessionMessageRole::User);
+    assert_eq!(snapshot.messages[1].role, SessionMessageRole::Assistant);
+    assert!(snapshot.messages[1].content.contains("hello"));
+}
+
+#[tokio::test]
+async fn tool_call_is_executed_and_result_returns_to_model() {
+    let calls = Arc::new(AtomicU64::new(0));
+    let model = Arc::new(ScriptedModel::new(vec![
+        vec![
+            providers::TextEvent::ToolCallStarted {
+                block_id: "block-call-1".to_owned(),
+                call_id: "call-1".to_owned(),
+                name: "echo".to_owned(),
+            },
+            providers::TextEvent::ToolCallFinished {
+                block_id: "block-call-1".to_owned(),
+                call_id: "call-1".to_owned(),
+                arguments: json!({"text": "world"}),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::ToolCalls,
+            },
+        ],
+        vec![
+            providers::TextEvent::TextDelta {
+                block_id: "b2".to_owned(),
+                text: "done".to_owned(),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::Stop,
+            },
+        ],
+    ]));
+    let runtime = AgentRuntime::new(dependencies(
+        model,
+        vec![Arc::new(CountingTool {
+            calls: calls.clone(),
+        })],
+    ))
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let handle = match runtime
+        .send(
+            &session,
+            UserMessage::new("run"),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap()
+    {
+        SendOutcome::Prepared(handle) => handle,
+        SendOutcome::Queued { .. } => panic!("unexpected queue"),
+        _ => panic!("unexpected send outcome"),
+    };
+    handle.start().unwrap();
+    let outcome = handle.completion().await;
+    assert!(matches!(outcome, RunOutcome::Completed));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
+    let tool_part = snapshot
+        .messages
+        .iter()
+        .flat_map(|message| &message.parts)
+        .find_map(|part| match part {
+            MessagePart::Tool { call, .. } => Some(call),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(tool_part.status, ToolStatus::Success);
+    assert!(
+        tool_part
+            .result
+            .as_deref()
+            .unwrap_or_default()
+            .contains("echo world")
+    );
+}
+
+#[tokio::test]
+async fn plan_tool_requires_approval_and_closes_plan_mode() {
+    let model = Arc::new(ScriptedModel::new(vec![
+        vec![
+            providers::TextEvent::ToolCallStarted {
+                block_id: "block-plan-1".to_owned(),
+                call_id: "plan-1".to_owned(),
+                name: "exit_plan_mode".to_owned(),
+            },
+            providers::TextEvent::ToolCallFinished {
+                block_id: "block-plan-1".to_owned(),
+                call_id: "plan-1".to_owned(),
+                arguments: json!({"plan": "# Plan\nDo the thing."}),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::ToolCalls,
+            },
+        ],
+        vec![
+            providers::TextEvent::TextDelta {
+                block_id: "b3".to_owned(),
+                text: "planned".to_owned(),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::Stop,
+            },
+        ],
+    ]));
+    let runtime = AgentRuntime::new(dependencies(model, Vec::new())).unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let changed = runtime
+        .apply(&session, AgentCommand::Plan { enabled: true })
+        .await
+        .unwrap();
+    assert!(matches!(changed, CommandOutcome::SessionChanged(snapshot) if snapshot.plan.active));
+    let handle = match runtime
+        .send(
+            &session,
+            UserMessage::new("plan"),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap()
+    {
+        SendOutcome::Prepared(handle) => handle,
+        SendOutcome::Queued { .. } => panic!("unexpected queue"),
+        _ => panic!("unexpected send outcome"),
+    };
+    handle.start().unwrap();
+    assert!(matches!(handle.completion().await, RunOutcome::Completed));
+    let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
+    assert!(!snapshot.plan.active);
+}
+
+#[tokio::test]
+async fn queue_edit_and_stop_cancel_active_run() {
+    let model = Arc::new(BlockingModel {
+        started: Arc::new(tokio::sync::Notify::new()),
+        release: Arc::new(tokio::sync::Notify::new()),
+    });
+    let runtime = AgentRuntime::new(dependencies(model.clone(), Vec::new())).unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let handle = match runtime
+        .send(
+            &session,
+            UserMessage::new("first"),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap()
+    {
+        SendOutcome::Prepared(handle) => handle,
+        SendOutcome::Queued { .. } => panic!("unexpected queue"),
+        _ => panic!("unexpected send outcome"),
+    };
+    handle.start().unwrap();
+    tokio::time::timeout(Duration::from_secs(1), model.started.notified())
+        .await
+        .unwrap();
+    let queued = runtime
+        .send(
+            &session,
+            UserMessage::new("steer"),
+            RunOptions::queued(DeliveryMode::Steer),
+        )
+        .await
+        .unwrap();
+    let (run_id, message_id, revision) = match queued {
+        SendOutcome::Queued {
+            run_id,
+            message_id,
+            queue_revision,
+        } => (run_id, message_id, queue_revision),
+        SendOutcome::Prepared(_) => panic!("unexpected prepared"),
+        _ => panic!("unexpected send outcome"),
+    };
+    let queue = runtime.queue(&session).await.unwrap();
+    assert_eq!(queue.steering.len(), 1);
+    assert_eq!(queue.revision, revision);
+    let edited = runtime
+        .edit_queued(
+            &session,
+            QueueCommand::Edit {
+                run_id: run_id.clone(),
+                message_id,
+                revision,
+                content: "edited".to_owned(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(edited.message.unwrap().content, "edited");
+    runtime.stop(&run_id).await.unwrap();
+    model.release.notify_one();
+    assert!(matches!(handle.completion().await, RunOutcome::Cancelled));
+}
+
+#[tokio::test]
+async fn goal_commands_enforce_revision_and_clear() {
+    let model = Arc::new(ScriptedModel::new(Vec::new()));
+    let runtime = AgentRuntime::new(dependencies(model, Vec::new())).unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let changed = runtime
+        .apply(
+            &session,
+            AgentCommand::Goal(GoalCommand::Create {
+                objective: "finish the work".to_owned(),
+            }),
+        )
+        .await
+        .unwrap();
+    let goal = match changed {
+        CommandOutcome::SessionChanged(snapshot) => snapshot.goal.unwrap(),
+        _ => panic!("unexpected command outcome"),
+    };
+    assert_eq!(goal.objective, "finish the work");
+    assert_eq!(goal.revision, 1);
+    let conflict = runtime
+        .apply(
+            &session,
+            AgentCommand::Goal(GoalCommand::Pause {
+                id: goal.id.clone(),
+                revision: 99,
+            }),
+        )
+        .await;
+    assert!(matches!(conflict, Err(AgentError::GoalConflict)));
+    let changed = runtime
+        .apply(
+            &session,
+            AgentCommand::Goal(GoalCommand::Pause {
+                id: goal.id.clone(),
+                revision: 1,
+            }),
+        )
+        .await
+        .unwrap();
+    let paused = match changed {
+        CommandOutcome::SessionChanged(snapshot) => snapshot.goal.unwrap(),
+        _ => panic!("unexpected command outcome"),
+    };
+    assert_eq!(paused.status, GoalStatus::Paused);
+    let changed = runtime
+        .apply(
+            &session,
+            AgentCommand::Goal(GoalCommand::Resume {
+                id: goal.id.clone(),
+                revision: paused.revision,
+            }),
+        )
+        .await
+        .unwrap();
+    let resumed = match changed {
+        CommandOutcome::SessionChanged(snapshot) => snapshot.goal.unwrap(),
+        _ => panic!("unexpected command outcome"),
+    };
+    let changed = runtime
+        .apply(
+            &session,
+            AgentCommand::Goal(GoalCommand::Clear {
+                id: goal.id.clone(),
+                revision: resumed.revision,
+            }),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        changed,
+        CommandOutcome::SessionChanged(snapshot) if snapshot.goal.is_none()
+    ));
+}
+
+#[tokio::test]
+async fn goal_run_completes_through_update_goal_tool() {
+    let model = Arc::new(ScriptedModel::new(Vec::new()));
+    let runtime = AgentRuntime::new(dependencies(model.clone(), Vec::new())).unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let changed = runtime
+        .apply(
+            &session,
+            AgentCommand::Goal(GoalCommand::Create {
+                objective: "ship".to_owned(),
+            }),
+        )
+        .await
+        .unwrap();
+    let goal = match changed {
+        CommandOutcome::SessionChanged(snapshot) => snapshot.goal.unwrap(),
+        _ => panic!("unexpected command outcome"),
+    };
+    model.turns.lock().unwrap().extend([
+        vec![
+            Ok(providers::TextEvent::ToolCallStarted {
+                block_id: "block-goal-1".to_owned(),
+                call_id: "goal-1".to_owned(),
+                name: "updateGoal".to_owned(),
+            }),
+            Ok(providers::TextEvent::ToolCallFinished {
+                block_id: "block-goal-1".to_owned(),
+                call_id: "goal-1".to_owned(),
+                arguments: json!({
+                    "id": goal.id,
+                    "revision": 2,
+                    "status": "completed"
+                }),
+            }),
+            Ok(providers::TextEvent::Finished {
+                reason: providers::FinishReason::ToolCalls,
+            }),
+        ],
+        vec![
+            Ok(providers::TextEvent::TextDelta {
+                block_id: "done".to_owned(),
+                text: "finished".to_owned(),
+            }),
+            Ok(providers::TextEvent::Finished {
+                reason: providers::FinishReason::Stop,
+            }),
+        ],
+    ]);
+    let handle = match runtime
+        .apply(
+            &session,
+            AgentCommand::StartGoal {
+                id: goal.id.clone(),
+                revision: goal.revision,
+                options: RunOptions::new(selection()),
+            },
+        )
+        .await
+        .unwrap()
+    {
+        CommandOutcome::Prepared(handle) => handle,
+        _ => panic!("unexpected command outcome"),
+    };
+    handle.start().unwrap();
+    assert!(matches!(handle.completion().await, RunOutcome::Completed));
+    let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
+    let goal = snapshot.goal.unwrap();
+    assert_eq!(goal.status, GoalStatus::Completed);
+    assert_eq!(goal.rounds, 1);
+}
+
+#[tokio::test]
+async fn subagent_delegates_and_records_result() {
+    let model = Arc::new(ScriptedModel::new(vec![
+        vec![
+            providers::TextEvent::ToolCallStarted {
+                block_id: "block-sub-1".to_owned(),
+                call_id: "sub-1".to_owned(),
+                name: "subAgent".to_owned(),
+            },
+            providers::TextEvent::ToolCallFinished {
+                block_id: "block-sub-1".to_owned(),
+                call_id: "sub-1".to_owned(),
+                arguments: json!({"name": "child", "task": "child task"}),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::ToolCalls,
+            },
+        ],
+        vec![
+            providers::TextEvent::TextDelta {
+                block_id: "child".to_owned(),
+                text: "child result".to_owned(),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::Stop,
+            },
+        ],
+        vec![
+            providers::TextEvent::TextDelta {
+                block_id: "parent".to_owned(),
+                text: "parent done".to_owned(),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::Stop,
+            },
+        ],
+    ]));
+    let runtime = AgentRuntime::new(dependencies(model, Vec::new())).unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let handle = match runtime
+        .send(
+            &session,
+            UserMessage::new("delegate"),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap()
+    {
+        SendOutcome::Prepared(handle) => handle,
+        _ => panic!("unexpected send outcome"),
+    };
+    handle.start().unwrap();
+    assert!(matches!(handle.completion().await, RunOutcome::Completed));
+    let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
+    assert_eq!(snapshot.sub_agents.len(), 1);
+    assert_eq!(snapshot.sub_agents[0].status, SubAgentStatus::Completed);
+    assert!(
+        snapshot.sub_agents[0]
+            .result
+            .as_deref()
+            .unwrap_or_default()
+            .contains("child result")
+    );
+}
+
+#[tokio::test]
+async fn parallel_tool_batch_starts_together() {
+    let started = Arc::new(AtomicU64::new(0));
+    let release = Arc::new(tokio::sync::Notify::new());
+    let model = Arc::new(ScriptedModel::new(vec![
+        vec![
+            providers::TextEvent::ToolCallStarted {
+                block_id: "block-p1".to_owned(),
+                call_id: "p1".to_owned(),
+                name: "barrier".to_owned(),
+            },
+            providers::TextEvent::ToolCallFinished {
+                block_id: "block-p1".to_owned(),
+                call_id: "p1".to_owned(),
+                arguments: json!({}),
+            },
+            providers::TextEvent::ToolCallStarted {
+                block_id: "block-p2".to_owned(),
+                call_id: "p2".to_owned(),
+                name: "barrier".to_owned(),
+            },
+            providers::TextEvent::ToolCallFinished {
+                block_id: "block-p2".to_owned(),
+                call_id: "p2".to_owned(),
+                arguments: json!({}),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::ToolCalls,
+            },
+        ],
+        vec![
+            providers::TextEvent::TextDelta {
+                block_id: "done".to_owned(),
+                text: "done".to_owned(),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::Stop,
+            },
+        ],
+    ]));
+    let runtime = AgentRuntime::new(dependencies(
+        model,
+        vec![Arc::new(BarrierTool {
+            started: started.clone(),
+            release: release.clone(),
+        })],
+    ))
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let handle = match runtime
+        .send(
+            &session,
+            UserMessage::new("go"),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap()
+    {
+        SendOutcome::Prepared(handle) => handle,
+        _ => panic!("unexpected send outcome"),
+    };
+    handle.start().unwrap();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while started.load(Ordering::SeqCst) < 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    release.notify_waiters();
+    assert!(matches!(handle.completion().await, RunOutcome::Completed));
+}
