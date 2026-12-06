@@ -570,7 +570,7 @@ pub trait TaskCheckpointSink: Send + Sync {
 
 - `MediaProviderPlugin` 由内置适配器、声明式模板和 `app` 适配的 Wasm 组件实现。生成端口只发起一次提交并返回结果或远端 ID，恢复端口只查询已接单的任务。生成或恢复端口返回 `Cancelled` 前必须确认远端已取消，或确认提交从未离开本机；否则返回 `ResultUnknown`。
 - `adapter_identity` 标识适配器定义：内置 Rust 使用版本，模板使用定义内容的 SHA-256，Wasm 使用插件版本与组件哈希。`connection_revision` 由宿主保存在 `MediaProviderConfig`，表示供应商地址、账户和凭据配置，与 `adapter_identity` 相互独立，注册时不得由其中一项推导另一项。两项的用途是检查点身份记录与重新提交的守卫：身份不同时禁止重新提交，不阻止用已保存资源或远端 ID 恢复。
-- 插件实例在构建时绑定自己的配置与密钥，`register_plugin` 只登记已绑定的实例及其 `MediaProviderConfig`，注册表不再提供不带配置的登记方式。设置变更后由 `app` 重新构建实例并构造新的注册表。
+- 插件实例在构建时绑定自己的配置与密钥，`register_plugin` 只登记已绑定的实例及其 `MediaProviderConfig`，注册表只提供带配置的登记方式。设置变更后由 `app` 重新构建实例并构造新的注册表。
 - `legacy_task_data` 默认返回 `None`；适配器声明支持旧 `MediaGenerationCheckpoint.providerData` 时返回映射结果。`ProviderTaskData.remote_id` 为空表示适配器没有远端任务标识（例如同步结果），此时恢复只能依赖已保存的 `assets`。
 - `TaskCheckpointSink` 由 `app` 实现，经 `workspace` 写入并以任务为单位串行合并产物记录，合并规则见[恢复](#恢复)。保存失败的三种处理见同一节的表格：发送前返回 `NotSubmitted`，接单后保留内存中的远端 ID 并继续，结果列表保存失败返回 `ResultUnknown`。
 - `ProviderRegistry` 按 ID 校验注册，冲突返回 `InvalidConfig`。内置清单不存在的 ID 返回 `Unsupported`。注册完成后的 `MediaClient` 持有不可变注册表；设置变更构造新客户端，在途任务保留原适配身份。

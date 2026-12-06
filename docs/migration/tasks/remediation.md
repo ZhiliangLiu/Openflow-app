@@ -55,7 +55,7 @@
 | CV-3 | canvas | 2 | CV-1 | `crates/canvas/src/session.rs`、`tests/session.rs`、`tests/structure.rs` |
 | CV-4 | canvas | 2 | CV-1 | `crates/canvas/src/clipboard.rs`、`tests/clipboard.rs`、`crates/app/src/` 中调用 `ClipboardPayload::copy` 与 `has_workspace_references` 的位置 |
 | CV-5 | canvas | 2 | CV-1、CV-3 | `crates/canvas/src/session.rs`、`src/contracts.rs`、`tests/session.rs` |
-| CV-6 | canvas | 2 | CV-5 | `crates/canvas/src/document.rs`、`src/session.rs`、`src/query.rs`、`src/structure.rs`、`src/clipboard.rs`、`tests/document.rs`、`tests/session.rs` |
+| CV-6 | canvas | 2 | CV-4、CV-5 | `crates/canvas/src/document.rs`、`src/session.rs`、`src/query.rs`、`src/structure.rs`、`src/clipboard.rs`、`tests/document.rs`、`tests/session.rs` |
 | CV-7 | canvas | 4 | CV-3 | `crates/canvas/tests/layout.rs`、`tests/fixtures/layout-multirow.json`、`crates/canvas/src/layout.rs`（仅当测试暴露缺陷） |
 | CV-8 | canvas | 4 | CV-2 | `crates/canvas/tests/fixtures/` 新增文件、`tests/document.rs`、`tests/query.rs` |
 | CV-9 | canvas | 4 | CV-6 | 创建 `crates/canvas/tests/performance.rs` |
@@ -1042,7 +1042,7 @@ cargo metadata --locked --no-deps --format-version 1
 **标题**　以共享所有权实现文档快照并提供 shared_document
 
 - **目的**　`app` 为刷新视图和保存深拷贝整份文档，成本随节点数线性增长且发生在状态锁内。
-- **前置**　CV-5（避免与新命令的 `session.rs` 改动冲突）。读 [模块规格“共享快照”](../modules/canvas.md#共享快照)。
+- **前置**　CV-5（避免与新命令的 `session.rs` 改动冲突）、CV-4（同样修改 `clipboard.rs`）。读 [模块规格“共享快照”](../modules/canvas.md#共享快照)。
 - **文件**　修改 `crates/canvas/src/document.rs`、`session.rs`、`query.rs`、`structure.rs`、`clipboard.rs`、`tests/document.rs`、`tests/session.rs`。
 - **接口**
   - `CanvasSession::shared_document(&self) -> std::sync::Arc<CanvasDocument>`：O(1)，返回当前文档的共享快照；已发出的快照永不改变。
