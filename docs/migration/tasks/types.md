@@ -210,9 +210,10 @@ flowchart LR
 |---|---|
 | 常量 | 模块私有：`MAX_PARAMS = 16`、`MAX_PARAM_KEY_BYTES = 48`、`MAX_PARAM_TEXT_CHARS = 256`、`MAX_EXTERNAL_MESSAGE_CHARS = 1024`、`MAX_CAUSES = 8`，类型均为 `usize`。 |
 | `ParamValue` | `#[derive(Clone, Debug, PartialEq)]`、`#[non_exhaustive]`，变体 `Text(String)`、`Integer(i64)`、`Bool(bool)`。`From<String>`、`From<&str>`、`From<i64>`、`From<bool>`。`Serialize` 手写：三变体分别 `serialize_str`、`serialize_i64`、`serialize_bool`。不实现 `Deserialize`，参数的反序列化在 `AppError` 内处理（见下）。 |
-| `ExternalMessage` | 元组结构体包私有 `String`，`#[derive(Clone, PartialEq, Eq)]`。`pub fn new(text: &str) -> Option<Self>`：删除 `char::is_control()` 为真且不等于 `'\n'` 的字符，再取前 1024 个 `char`，结果为空返回 `None`。`pub fn as_str(&self) -> &str`。手写 `Debug` 输出固定文本 `ExternalMessage([redacted])`。`Serialize` 为字符串。不实现 `Display`、`Deserialize`。 |
+| `ExternalMessage` | 元组结构体包私有 `String`，`#[derive(Clone, PartialEq, Eq)]`。`pub fn new(text: &str) -> Option<Self>`：删除 [模块规格 › 文本清洗](../modules/types.md#文本清洗) 列出的字符（`\n` 除外），再取前 1024 个 `char`，结果为空返回 `None`。`pub fn as_str(&self) -> &str`。手写 `Debug` 输出固定文本 `ExternalMessage([redacted])`。`Serialize` 为字符串。不实现 `Display`、`Deserialize`。 |
 | 参数键校验 | 模块私有函数，输入 `&str` 返回 `bool`：非空、字节数不超过 48、首字节为 ASCII 小写字母、其余为小写字母、数字或 `_`。 |
-| 参数插入 | 模块私有函数，参数为 `&mut BTreeMap<String, ParamValue>`、`&str` 键、`ParamValue` 值：键不合法则返回；值为 `Text` 时截断到 256 个 `char`；键已存在则覆盖；否则仅当当前项数小于 16 时插入。构建器与反序列化都调用此函数。 |
+| 文本清洗 | 模块私有函数 `fn removable(character: char) -> bool`：`character.is_control()`、U+2028、U+2029、U+061C、U+200E、U+200F、U+202A 至 U+202E、U+2066 至 U+2069、U+00AD、U+180E、U+200B 至 U+200D、U+2060 至 U+2064、U+206A 至 U+206F、U+FEFF、U+FFF9 至 U+FFFB、U+E0001、U+E0020 至 U+E007F 返回 `true`。用 `matches!` 区间模式写，不引入依赖。`ExternalMessage::new` 用它并保留 `'\n'`，参数文本用它且不保留 `'\n'`。 |
+| 参数插入 | 模块私有函数，参数为 `&mut BTreeMap<String, ParamValue>`、`&str` 键、`ParamValue` 值：键不合法则返回；值为 `Text` 时先按文本清洗过滤，再截断到 256 个 `char`；键已存在则覆盖；否则仅当当前项数小于 16 时插入。构建器与反序列化都调用此函数。 |
 | 内部结构 | 模块私有 `struct AppErrorInner { id: ErrorId, code: ErrorCode, retryable: bool, params: BTreeMap<String, ParamValue>, external_message: Option<ExternalMessage>, causes: Vec<ErrorCode>, source: Option<Box<dyn std::error::Error + Send + Sync + 'static>> }`。 |
 | `AppError` | `#[derive(Clone)] pub struct AppError(Arc<AppErrorInner>)`。方法见模块规格。`new(code)` 调用 `builder(code).build()`；访问器借用内部字段，`params()` 返回 `&BTreeMap<String, ParamValue>`，`causes()` 返回切片。 |
 | `AppErrorBuilder` | 私有字段与 `AppErrorInner` 除 `id` 外相同。`builder(code)` 生成全默认值的构建器。`retryable` 直接赋值；`param(key, value: impl Into<ParamValue>)` 调用参数插入；`external_message(text)` 赋 `ExternalMessage::new(text)`；`cause(code)` 在不足 8 项时追加；`source(error)` 存 `Box::new(error)`；`build()` 用 `ErrorId::new()` 生成 `id` 并装入 `Arc`。 |
@@ -236,7 +237,8 @@ flowchart LR
   - 针对参数顺序或重复键的测试直接用 `serde_json::from_str` 读取原始文本。`serde_json::Value` 会合并重复键，默认还会按键排序。 [对象存储](https://docs.rs/serde_json/latest/serde_json/map/index.html) · [对象反序列化](https://docs.rs/serde_json/latest/src/serde_json/value/de.rs.html#121-146)
   - 非负整数会调用 `visit_u64`，测试必须覆盖 `{"count": 3}`。
   - `visit_seq`、`visit_map` 不消耗内容就返回会让后续解析错位。
-  - 截断用 `chars().take(n).collect::<String>()`，不要按字节切片，否则会切断多字节字符或 panic。
+  - 截断用 `chars().take(n).collect::<String>()`，不要按字节切片，否则会切断多字节字符或 panic。先清洗再截断，使被删除的字符不占用上限。
+  - 参数 `Text` 的清洗必须同时覆盖构建器与 `ParamValueVisitor` 的 `visit_str`、`visit_string`，两者都经参数插入函数，不要在两处各写一份。
   - `external_message` 的字段反序列化函数用字符串 Visitor 接收 `&str` 或 `String`，再调用 `ExternalMessage::new`；显式 `null` 在读取时失败。
   - `causes` 用逐项 Visitor 读取并校验每一项，只保留前 8 项。任一项读取或校验失败时传播错误。
   - `Debug`、`Display` 绝不能输出 `params`、`external_message`、`source`。不要 `#[derive(Debug)]` 在 `AppErrorInner` 或 `AppErrorBuilder` 上再委托，`AppErrorBuilder` 也手写 `Debug`，只输出 `code` 并 `finish_non_exhaustive()`。
@@ -249,7 +251,9 @@ flowchart LR
 | `app_error_is_one_pointer_wide` | `size_of::<AppError>() == size_of::<usize>()`。 |
 | `builder_drops_invalid_keys_and_caps_param_count` | 键 `Bad`、空键、49 字节键、`a-b` 被丢弃；插入 20 个合法键后只剩前 16 个；对已有键再设置会覆盖且不增加项数。 |
 | `builder_truncates_text_without_splitting_characters` | 300 个 `中` 的参数文本截断为 256 个 `中`，`String` 有效。 |
+| `param_text_strips_controls_and_format_characters` | 参数文本 `"a\nb\u{202E}c\u{200B}d\u{2028}e"` 变为 `"abcde"`；300 个 `中` 前加 10 个 `\u{200B}` 后仍保留 256 个 `中`。 |
 | `external_message_strips_controls_then_truncates` | `"a\r\nb\t\u{0}c"` 变为 `"a\nbc"`；给 1100 个 `中` 加 1024 个前导 `\0`，结果保留前 1024 个 `中`；只有待删除的控制字符时 `new` 返回 `None`，构建器结果的 `external_message()` 为 `None`。 |
+| `external_message_strips_format_and_separator_characters` | `"x\u{202E}y\u{200B}z\u{FEFF}\u{2028}w\u{E0041}"` 变为 `"xyzw"`；`"\u{202E}\u{200B}"` 使 `new` 返回 `None`；换行 `\n` 保留。 |
 | `external_message_debug_is_redacted` | 含 `SECRET_MARKER` 的 `ExternalMessage` 的 `Debug` 输出固定为 `ExternalMessage([redacted])`。 |
 | `builder_caps_causes_at_eight` | 追加 10 个码后 `causes()` 长度为 8 且为前 8 个。 |
 | `display_and_debug_hide_private_fields` | 构造带 `PARAM_MARKER` 参数、`EXTERNAL_MARKER` 外部消息、`SOURCE_MARKER` 源错误的 `AppError`；构建器的 `Debug` 与 `AppError` 的 `Debug`、`Display` 都不含三个标记，`Display` 等于 `<code> (<id>)`。 |
@@ -261,7 +265,7 @@ flowchart LR
 | `deserialize_applies_limits_without_reordering_input` | 从 JSON 文本读取 17 个按逆字典序出现的合法参数和一个无效键。保留前 16 个合法键；已有键被后续合法值覆盖，再出现的无效值不覆盖；多字节参数及外部消息按构建器规则规整；9 个合法原因只留下前 8 个。 |
 | `deserialize_rejects_invalid_top_level_fields` | 从原始 JSON 文本读取，拒绝顶层数组、缺少 `code`、重复 `id`、重复且第一个值被清洗为空的 `external_message`、`params` 为数组、四个可选字段各自为显式 `null` 的输入。 |
 
-- **完成条件**　`cargo test -p types --locked --lib error::tests` 报告 14 passed、0 failed。
+- **完成条件**　`cargo test -p types --locked --lib error::tests` 报告 16 passed、0 failed。
 
 ### T5 任务协议
 
@@ -279,10 +283,10 @@ flowchart LR
 | `with_total(total)` | `total == 0` 时设为 `None`，否则 `Some(total)`。 |
 | `with_fraction(fraction)` | `fraction.is_finite()` 且 `0.0 <= fraction <= 1.0` 时设为 `Some(fraction + 0.0)`（把 `-0.0` 变为 `0.0`），否则设为 `None`。 |
 | 访问器 | `task_id()`、`stage()`、`completed()`、`total()` 原样返回。`fraction()`：`fraction` 为 `Some` 时返回它；否则 `completed` 与 `total` 都为 `Some` 时返回 `(completed as f64 / total as f64).min(1.0)`；否则 `None`。 |
-| `TaskEvent<Output>` | `#[derive(Clone, Debug)]`、`#[non_exhaustive]`，七个变体与模块规格一致。 |
+| `TaskEvent<Output>` | `#[derive(Clone, Debug)]`、`#[non_exhaustive]`，七个变体与模块规格一致。`Interrupted { task_id: TaskId, resumable: bool, error: Option<AppError> }`。 |
 | `task_id(&self) -> &TaskId` | 穷尽匹配七个变体，`Progress(progress)` 返回 `progress.task_id()`。 |
 | `is_terminal(&self) -> bool` | `Started`、`Progress` 为 `false`，其余五个为 `true`，穷尽匹配，不用通配。 |
-| `map_output(self, map) -> TaskEvent<Mapped>` | `Succeeded { task_id, output }` 变为 `Succeeded { task_id, output: map(output) }`，其余变体按字段搬移到新类型。 |
+| `map_output(self, map) -> TaskEvent<Mapped>` | `Succeeded { task_id, output }` 变为 `Succeeded { task_id, output: map(output) }`，其余变体按字段搬移到新类型，`Interrupted` 的 `resumable` 与 `error` 原样带走。 |
 
 - **步骤**
   1. 写 `TaskProgress` 与构建器、访问器。
@@ -306,9 +310,10 @@ flowchart LR
 | `progress_drops_invalid_fractions` | `NaN`、`INFINITY`、`NEG_INFINITY`、`-0.1`、`1.1` 结果为 `None`；先设有效值再设无效值后为 `None`。 |
 | `progress_derives_fraction_from_counts` | `completed = 25`、`total = 100` 时为 `0.25`；`total = 0` 时 `total()` 为 `None` 且 `fraction()` 为 `None`；`completed = 150`、`total = 100` 时 `fraction()` 为 `1.0`，`completed()` 仍为 `150`；显式 `0.9` 优先于计数派生值。 |
 | `task_event_reports_identity_and_terminal_state` | 七个变体的 `task_id()` 都返回构造时的 ID；`is_terminal()` 只有 `Started`、`Progress` 为 `false`。`Failed` 与 `ResultUnknown` 用 `AppError::new(ErrorCode::from_static("types.test"))` 构造。 |
-| `map_output_changes_only_success` | `Succeeded` 经过一次映射，输出由整数 `2` 变为字符串 `"20"`。逐一匹配其余六个变体，断言变体、ID、进度或错误编号原样保留，映射函数未被调用。 |
+| `map_output_changes_only_success` | `Succeeded` 经过一次映射，输出由整数 `2` 变为字符串 `"20"`。逐一匹配其余六个变体，断言变体、ID、进度或错误编号原样保留，映射函数未被调用；`Interrupted` 的 `resumable` 与错误编号同样保留。 |
+| `interrupted_carries_resumability_and_reason` | `Interrupted { resumable: true, error: None }` 与 `Interrupted { resumable: false, error: Some(..) }` 的 `task_id()`、`is_terminal()` 为真；`map_output` 后 `resumable` 和错误编号不变。 |
 
-- **完成条件**　`cargo test -p types --locked --lib task::tests` 报告 7 passed、0 failed。
+- **完成条件**　`cargo test -p types --locked --lib task::tests` 报告 8 passed、0 failed。
 
 ### T6 集成测试与验收
 
@@ -340,10 +345,11 @@ flowchart LR
 | `app_error_wire_shape_minimal` | 只有 `code` 的错误，快照只有 `id` 与 `code`。 |
 | `identifiers_and_codes_round_trip_as_strings` | 四种 ID 与两种码序列化为 JSON 字符串，内容与 `as_str()` 相同，反序列化相等。`SessionId` 覆盖 200 字节的旧会话名样本，`TaskId` 覆盖混合大小写 UUID；`"chat.jsonl"` 反序列化为 `SessionId` 失败，`"Bad"` 反序列化为 `ErrorCode` 和 `StageCode` 失败。 |
 | `public_types_are_send_sync_static` | 对 `TaskId`、`SessionId`、`RunId`、`ErrorId`、`ErrorCode`、`StageCode`、`TaskProgress`、`TaskEvent<String>`、`ParamValue`、`ExternalMessage`、`AppError`、`AppErrorBuilder`、`CancellationToken`、`IdentifierError`、`CodeError` 调用 `assert_send_sync`。 |
+| `deserialization_strips_format_characters` | 从 JSON 文本读取 `external_message` 为 `"a\u202eb"`、`params.name` 为 `"c\u200bd"` 的 `AppError`，结果的 `external_message().map(ExternalMessage::as_str)` 为 `Some("ab")`，`params["name"]` 为 `Text("cd")`。 |
 | `child_token_follows_parent_only` | 父取消后子 `is_cancelled()` 为真；另一组中取消子令牌后父仍未取消。 |
 | `error_codes_from_downstream_constants_parse` | 定义 `const SAMPLE: ErrorCode = ErrorCode::from_static("types.sample");` 及另一个 `const SAMPLE_STAGE: StageCode = StageCode::from_static("types.sample");`，分别用对应类型的 `parse` 解析并比较等值；作为各 crate 码测试的示范写法。 |
 
-- **完成条件**　`cargo test -p types --locked --test types` 报告 6 passed、0 failed，快照文件已提交；§7 全部命令通过。
+- **完成条件**　`cargo test -p types --locked --test types` 报告 7 passed、0 failed，快照文件已提交；§7 全部命令通过。
 
 ## 7. 最终验收
 
@@ -357,7 +363,7 @@ cargo test -p types --locked
 cargo metadata --locked --format-version 1 --no-deps
 ```
 
-预期 `cargo test -p types --locked` 报告单元测试 32 项（T2 5、T3 6、T4 14、T5 7）、集成测试 6 项全部通过，0 failed。检查 `cargo metadata` 输出中 `packages` 的 `name` 为 `types` 的项，其 `dependencies` 的所有 `path` 均为 `null`（含开发依赖）。
+预期 `cargo test -p types --locked` 报告单元测试 35 项（T2 5、T3 6、T4 16、T5 8）、集成测试 7 项全部通过，0 failed。检查 `cargo metadata` 输出中 `packages` 的 `name` 为 `types` 的项，其 `dependencies` 的所有 `path` 均为 `null`（含开发依赖）。
 
 以 `tests/types.rs` 从 crate 外验证根级公共导出。
 

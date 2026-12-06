@@ -2,7 +2,7 @@
 
 ## 1. 概览
 
-`app` 持有项目租约和已打开画布的会话。首批实现无界面的打开、编辑、撤销、保存、重载和关闭，复用工作区写入和画布数据接口。公开签名、错误及行为以 [app 模块规格](../modules/app.md) 为准。
+`app` 持有项目租约和已打开画布的会话。本施工单实现无界面的打开、编辑、撤销、保存、重载和关闭，复用工作区写入和画布数据接口。公开签名、错误及行为以 [app 模块规格](../modules/app.md) 为准。
 
 ## 2. 实现约定
 
@@ -23,7 +23,7 @@
 | 文件 | 职责 |
 |---|---|
 | `docs/migration/modules/app.md`、`docs/migration/tasks/app.md`、`docs/migration/tasks/README.md` | 公开契约、施工与索引 |
-| `crates/app/Cargo.toml`、`Cargo.lock` | 接入首批依赖与锁定解析结果 |
+| `crates/app/Cargo.toml`、`Cargo.lock` | 接入依赖与锁定解析结果 |
 | `crates/app/src/contracts.rs` | 应用公开数据、事件和相关业务重导出 |
 | `crates/app/src/app.rs`、`crates/app/src/project.rs`、`crates/app/src/save.rs` | 生命周期、项目会话与画布保存 |
 | `crates/app/tests/save_chain.rs` | 旧数据往返与保存行为的无界面集成测试 |
@@ -44,10 +44,10 @@
 
 ### T1 确认契约
 
-- **目的**　将首批交付的入口与后续业务接口明确下来。
+- **目的**　将本施工单交付的入口与其余业务接口明确下来。
 - **前置**　读取 `master:apps/web/src/pages/workspace/panels/canvas/index.vue` 中的 `scheduleCanvasSave`、`saveCanvas`、`flushCanvasSave`，`master:apps/web/src/pages/workspace/index.vue` 的 `flushSave` 和离开守卫，`master:apps/web/src/stores/workspace.ts` 的 `useWorkspaceStore`，以及 `master:apps/server/src/routes/workspaces/files/write.ts` 的 `expectedRevision` 比较。
 - **文件**　修改 `docs/migration/modules/app.md`；新增本施工单并更新 `docs/migration/tasks/README.md`。
-- **接口**　见 [首批公开契约](../modules/app.md#对外提供)。确认 `CanvasId` 是进程内会话标识，`WorkspacePath` 是持久化数据所用的相对路径。
+- **接口**　见 [公开契约](../modules/app.md#对外提供)。确认 `CanvasId` 是进程内会话标识，`WorkspacePath` 是持久化数据所用的相对路径。
 - **步骤**　记录 500 ms 尾沿保存、项目切换先保存、旧设置原地兼容和内容修订比较。将关闭失败定义为保留项目及编辑后返回原错误。
 - **注意事项**　保存成功只确认该次提交的修订。日志结构和 i18n 码在规格中定义，测试直接比对状态和稳定码。
 - **测试与完成条件**　逐项核对规格与上一版本源码，再运行 `git diff --check`。
@@ -67,7 +67,7 @@
 - **目的**　提供项目会话、可重试关闭和可订阅的保存状态。
 - **前置**　T1 的公开签名和 T2 的目录项校验入口。
 - **文件**　修改 `crates/app/src/app.rs`、`crates/app/src/contracts.rs`、`crates/app/Cargo.toml`，新增私有模块 `crates/app/src/project.rs` 与 `crates/app/src/save.rs`。
-- **接口**　使用 [首批公开契约](../modules/app.md#对外提供) 中的 `App`、`AppHandle`、`CanvasView`、`SaveResolution` 和事件。重载用新会话 ID 发布 `CanvasReloaded { previous, canvas }`。
+- **接口**　使用 [公开契约](../modules/app.md#对外提供) 中的 `App`、`AppHandle`、`CanvasView`、`SaveResolution` 和事件。重载用新会话 ID 发布 `CanvasReloaded { previous, canvas }`。
 - **步骤**　用目录同一性合并项目别名。获取候选项目的租约，暂停接收旧项目的写命令并等保存完成，登记成功后才切换。按 `WorkspaceEntryKey` 索引已打开画布并复用 `CanvasSession`。同一画布串行派发写入，写入期间重复编辑只更新最新待保存状态。监听复查在该文件的写入完成后比较状态，项目已切换时丢弃旧通知。快照读取、事件序号与订阅注册在同一观察边界内。
 - **注意事项**　调用者停止等待后仍等待已派发写入。确认重建缺失目标使用 `CreateNew`。重载成功前核对本地编辑修订号。覆盖仅对先前观察的磁盘修订进行条件写入。记录打开与关闭的 `info` 和冲突的 `warn`，使用错误码与结构化状态，避免文件内容及完整路径。i18n 由调用方使用模块规格的稳定码。
 - **测试与完成条件**　`cargo build -p app --locked` 和 T4 的集成测试通过。
@@ -101,17 +101,21 @@ cargo metadata --locked --no-deps --format-version 1
 git diff --check
 ```
 
-所有命令退出码为 0。`app` 的首批本地依赖为 `logging`、`types`、`workspace` 和 `canvas`。无 GPUI 依赖。
+所有命令退出码为 0。`app` 在本施工单的本地依赖为 `logging`、`types`、`workspace` 和 `canvas`。无 GPUI 依赖。
 
 ## 8. 供应商与 Agent 装配
 
 此批次由 `app` 所有者在 [providers](providers.md) 和 [agent](agent.md) 独立验收通过后执行。沿用第 2 节约定。只使用已通过两份施工单验收的依赖。公共接口以 [app 规格](../modules/app.md#对外提供)为准。
 
+**文件归属。** `crates/app/src/{app,contracts,adapters}.rs`、`crates/app/Cargo.toml` 与根 `Cargo.lock` 只由 [remediation 施工单](remediation.md) 的 `APP-1` 脚手架任务编辑：它预先声明本节与 [connectors 施工单](connectors.md#t7-应用装配与无界面验收)用到的全部模块和公开类型，并把每个端口适配器创建为 `crates/app/src/adapters/<port>.rs` 的可编译桩。I1–I3 与 connectors T7 只填充各自列出的适配器文件和测试，不得修改共享文件。
+
+**前置清单。** I2 开工前须具备：`agent` 的按运行 `ToolProvider`、`ModelResolver`、远程团队端口与 `close_session`；`providers::TextClient`；`workspace` 的设置修订与 `set_if`；`app` 的运行时桥接与 `CanvasSlot`（`APP-2`）；本节 I1 的任务中心。
+
 ### I1 接入应用任务与审批
 
 - **目的**　为 Agent 运行与媒体生成提供同一任务生命周期，并确保用户回复只影响所属操作。
 - **前置**　两个模块的终态、取消和事件契约，以及 T3 的快照与订阅边界。
-- **文件**　修改 `crates/app/src/app.rs`、`crates/app/src/contracts.rs`，新增 `crates/app/src/tasks.rs` 和 `crates/app/tests/task_integration.rs`。
+- **文件**　创建（填充脚手架桩）`crates/app/src/tasks.rs` 和 `crates/app/tests/task_integration.rs`。不修改共享文件。
 - **接口**　实现 `AppHandle::{task,cancel,answer_question,answer_approval}` 和 `AppSnapshot::{tasks,pending_questions,pending_approvals}`。
 - **步骤**　任务先登记再消费业务事件。登记提问与审批后才通知订阅者。核对项目、运行与请求 ID，结束时原子移除未决项。终态提交后可经新订阅读取。日志记录任务 ID 和终态类别。本地化从 `AppError` 稳定码和任务状态取得。
 - **测试与完成条件**　`cargo test -p app --locked --test task_integration` 通过。覆盖取消与成功竞争、掉队重订阅、重复回复和项目切换时的旧回复。同一 `TaskId` 恢复后，旧句柄保留原执行终态，旧取消和迟到事件不影响新执行。
@@ -120,8 +124,8 @@ git diff --check
 
 - **目的**　把运行交到项目、会话和任务的共同作用域，让画布操作经过原有编辑和保存机制。
 - **前置**　I1、`agent` 运行及存储端口、`providers` 文本客户端。核对 `master:apps/server/src/agent/bridge/canvas.ts` 的 `createCanvasContext`、`finishCanvasCall` 和 `bridge/question.ts` 的 `createQuestionContext`、`answerQuestion`，保留调用归属和等待行为。
-- **文件**　修改 `crates/app/src/app.rs`、`crates/app/src/contracts.rs`、`crates/app/Cargo.toml`、根 `Cargo.lock`，新增 `crates/app/src/agent.rs` 和 `crates/app/tests/agent_integration.rs`。
-- **接口**　实现 `AppHandle::{open_agent_session,subscribe_agent_session,send_agent_message,apply_agent_command}`、`agent` 定义的宿主端口以及真实 `TextClient` 的模型流适配。使用已有 `AppHandle::undo` 和保存接口。
+- **文件**　填充脚手架桩 `crates/app/src/adapters/{session_store,attachment_store,skill_catalog,team_catalog,automation_store,clock,question_sink,model_resolver,model_stream,run_admission,canvas_tools,tool_provider}.rs`，创建 `crates/app/tests/agent_integration.rs`。不修改共享文件和 `Cargo.toml`。
+- **接口**　实现 `AppHandle::{open_agent_session,subscribe_agent_session,send_agent_message,apply_agent_command}`（方法体放在适配器文件的 `impl AppHandle` 块中）、`agent` 定义的宿主端口、`ModelResolver`、按运行 `ToolProvider`（聚合画布、工作区、媒体工具，连接器与插件工具由各自任务提供）以及真实 `TextClient` 的模型流适配。纯文本附件由 `app` 读取（至多 400 000 字节、100 000 字符，去 BOM，拒绝非法 UTF-8）后嵌入用户消息。使用已有 `AppHandle::undo` 和保存接口。
 - **步骤**　取得待启动句柄后绑定项目、会话、画布和运行，再启动模型流。宿主端口用 `workspace` 验证路径、文件身份及写入修订。画布调用在应用队列复核授权后提交。项目切换或应用退出取消所属运行和待处理请求。自动化用独立命名空间持有数据根租约直至收尾。日志只记录任务、会话标识与结果类别。本地化沿用模块稳定码。
 - **测试与完成条件**　`cargo test -p app --locked --test agent_integration` 通过。用本地流式响应和临时旧项目验证发送及启动类命令在绑定前均无模型请求、思考、画布修改、撤销、保存重开、模型流和待答取消、订阅恢复、磁盘写冲突、迟到调用与调度租约。
 
@@ -129,7 +133,7 @@ git diff --check
 
 - **目的**　让用户在应用重启后继续查询原任务或完成产物挂接，避免为同一次任务重复付费。
 - **前置**　I1、I2 的依赖调整、`providers` 注册表与检查点契约。核对 `master:apps/server/src/utils/media/generation.ts` 的 `generateMedia`、`isMediaNotSubmitted` 和 `tasks.ts` 的任务状态与恢复路径。
-- **文件**　修改 `crates/app/src/app.rs`、`crates/app/src/contracts.rs`，新增 `crates/app/src/media_generation.rs`、`crates/app/tests/media_integration.rs` 和 `crates/app/tests/fixtures/legacy-media-task.json`。
+- **文件**　填充脚手架桩 `crates/app/src/media_generation.rs` 与 `crates/app/src/adapters/{task_checkpoint_sink,media_provider_plugin}.rs`，创建 `crates/app/tests/media_integration.rs` 和 `crates/app/tests/fixtures/legacy-media-task.json`。不修改共享文件。
 - **接口**　实现 `AppHandle::{generate,resume_generation}` 和 `providers::TaskCheckpointSink`。经注册表挂接可用的内置、模板和 Wasm 适配器。
 - **步骤**　持有项目租约时登记任务并独占创建原生记录，再按检查点契约提交。按 `TaskId` 合并并发恢复，校验已有产物并把已验证索引传给供应商层。读取检查点时核对工作区、适配器与有效供应商连接，复用可验证产物，按索引合并缺失结果。挂接前记录原引用和目标引用，确认画布已保存后发布成功。日志记录阶段、任务 ID 和稳定码。清洗后的 `AppError` 为界面提供本地化输入。
 - **测试与完成条件**　`cargo test -p app --locked --test media_integration` 通过。用脱敏 v1 样本验证兼容恢复和原件保留。验证并发恢复与项目切换、接单后超时、检查点写入失败、只有部分索引有效、画布保存后终态写入失败及用户修改原引用。统计假供应商提交和查询次数，确认连接改变但旧标记仍在时没有历史查询，重启及修改无关设置时原连接仍可恢复，完整本地产物不依赖供应商在线，且已保存挂接只确认一次。

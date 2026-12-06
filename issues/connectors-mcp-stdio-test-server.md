@@ -4,7 +4,7 @@
 
 ## 来龙去脉
 
-施工单要求 stdio 测试用测试二进制的子进程模式，覆盖 argv、最小环境、工作目录、stderr 限额和进程树清理。当前 `crates/connectors/tests/mcp.rs` 在 Unix 上用本地 POSIX shell 假服务，Windows 的 `JobObject` 路径没有执行；测试只证明 macOS 的 shell 子进程行为。
+施工单要求 stdio 测试用测试二进制的子进程模式，覆盖 argv、最小环境、工作目录、stderr 限额和进程树清理。当前 `crates/connectors/tests/mcp.rs` 在 Unix 上用 POSIX shell 假服务，Windows 的 `JobObject` 路径没有执行。
 
 ## 当前缺口
 
@@ -18,14 +18,13 @@ stdio 测试与真实 MCP 子进程的启动方式存在差异，Windows 行为�
 
 ## 建议下一步
 
-1. 在 `crates/connectors/tests/mcp.rs` 增加只在特定环境变量下运行的 `stdio_server_mode` 测试，父测试用 `std::env::current_exe()` 启动它。
-2. 用该模式覆盖 argv、最小环境、cwd、stderr 限额、取消和正常退出。
-3. 在 Windows 和 Linux 运行同一组用例，记录进程树清理结果。
-4. 收口条件：`cargo test -p connectors --locked --test mcp` 在三平台通过，且不依赖 POSIX shell。
+1. 与 [`connectors-cross-platform-verification`](connectors-cross-platform-verification.md) 共用 [remediation `CN-8`](../docs/migration/tasks/remediation.md#cn-8)：增加 `stdio_server_mode` 并替换 shell 假服务。
+2. 收口条件：`cargo test -p connectors --locked --test mcp` 在三平台通过，且 `crates/connectors/tests/mcp.rs` 不再引用 `/bin/sh`。
 
 ## 相关
 
 - [connectors 模块规格](../docs/migration/modules/connectors.md#mcp-客户端)
 - [connectors 施工单](../docs/migration/tasks/connectors.md#t2-实现-mcp-连接目录与调用)
+- [remediation CN-8](../docs/migration/tasks/remediation.md#cn-8)
 - `crates/connectors/tests/mcp.rs`
 - `crates/connectors/src/mcp.rs`

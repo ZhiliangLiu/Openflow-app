@@ -1,6 +1,6 @@
 # `canvas`
 
-> 优先级：P0　类型：业务 crate　位置：`crates/canvas/`
+> 优先级：P0　负责 agent：未分配　类型：业务 crate　位置：`crates/canvas/`
 
 本规格定义旧画布文件、画布命令与查询、撤销语义，以及 `app` 保存画布所需的契约。实现顺序见 [canvas 施工单](../tasks/canvas.md)。
 
@@ -8,7 +8,8 @@
 
 - 解析、校验和序列化旧 `openflowCanvas` JSON。保留节点、连线、视口、分组和扩展字段。
 - 按命令更新会话，维护结构撤销、重做及编辑修订号。
-- 计算选区、排版、剪贴板和画布副本，生成素材清理候选。提供有界的节点与连线查询。
+- 计算选区、排版、剪贴板、节点副本和画布副本，生成素材清理候选。提供有界的节点与连线查询。
+- 以写时复制的共享快照向 `app` 提供只读文档，使视图刷新与保存不深拷贝画布。
 
 ## master 参考
 
@@ -20,10 +21,10 @@
 | `apps/web/src/pages/workspace/panels/canvas/canvasFiles.ts` | `readCanvasFiles` 校验根标记、数组、视口、节点 ID 与连线端点；`findRemainingCanvas` 跳过 `assets`、`.agent` 和待删子树；`copyCanvasFiles` 保留共享路径，复制自有目录与正文，重映射 ID、引用和素材路径后发布；`remapNodeReferences` 清除 `mediaTask` 并重映射引用。 |
 | `apps/web/src/pages/workspace/panels/canvas/components/canvasMenu.vue` | `applyCanvas` 载入文件且避免初始化触发写入。视图忽略旧 `edge.interactionWidth` 和 `remote-videoNode.data.exportProgress`。`createCanvasFile` 独占创建，空视口为 `(0, 0, 1)`。 |
 | `apps/web/src/pages/workspace/panels/canvas/index.vue`、`useCanvasHistory.ts`、`useMediaToolResults.ts` | `saveCanvas` 写持久图和视口，500 ms 防抖，旧写完成后仍保留更新的未保存编辑。`getSnapshot` 排除未完成的媒体节点与关联连线。`capture`、`restore`、`onNodeDragStart/Stop` 维护 100 步结构历史，一次拖动记一步，视口单独保存。 |
-| `apps/web/src/pages/workspace/panels/canvas/selectionNodes.ts`、`selectionConnections.ts`、`components/selectionToolbar.vue` | `getSelectionRoots`、`getSelectionTree`、`getSelectionConnections` 保留选择根、后代与连线语义。`groupNodes`、`ungroupNodes`、`mergeGroups`、`finishGroupDrag` 保留原位置、相对坐标、贴合边界和组归属。 |
-| `apps/web/src/pages/workspace/panels/canvas/nodeClipboard.ts`、`index.vue`、`packages/nodeScaffold/src/values.ts`、`packages/nodes/textNode/src/index.vue` | `copyNodesToClipboard`、`readClipboardNodes`、`pasteClipboardNode`、`isNodeOutput` 保留令牌、最新快照和相对媒体引用的项目限制；文本节点复制钩子将正文放入 `textSnapshot` 并清除 `textPath`。 |
+| `apps/web/src/pages/workspace/panels/canvas/selectionNodes.ts`、`selectionConnections.ts`、`components/selectionToolbar.vue` | `getSelectionRoots`、`getSelectionTree`、`getSelectionConnections` 保留选择根、后代与连线语义。`groupNodes`、`ungroupNodes`、`mergeGroups`、`finishGroupDrag` 保留原位置、相对坐标、贴合边界和组归属。`groupNodes` 把新组插在第一个选择根之前；`mergeGroups` 把合并后的组插在其第一个子节点之前（无子节点时放末尾）；`finishGroupDrag` 在有节点换父后把整份扁平节点列表重排为 `getSelectionTree` 的顺序（父先于子、深度优先），重排与换父同属一步历史。`duplicateNodes`、`startDragCopy` 创建副本，`changeGroupColor` 写组的 `--groupColor` 与 `--groupOpacity` 样式。 |
+| `apps/web/src/pages/workspace/panels/canvas/nodeClipboard.ts`、`index.vue`、`packages/nodeScaffold/src/values.ts`、`packages/nodeScaffold/src/nodeEvent.ts`、`packages/nodes/textNode/src/index.vue`、`packages/nodes/trumanMap/src/index.vue`、`packages/nodes/frameAnalysisNode/src/index.vue` | `copyNodesToClipboard`、`readClipboardNodes`、`pasteClipboardNode`、`isNodeOutput` 保留令牌、最新快照和相对媒体引用的项目限制。节点的 `copy` 事件由各节点钩子返回一份数据补丁，复制与创建副本都把它浅合并进节点的 `data`：文本节点返回 `textSnapshot` 并清除 `textPath`，TrumanMap 返回 `trumanMapSnapshot` 并清除 `trumanMapPath`，镜头分析节点返回 `frameAnalysis`。补丁里的 `undefined` 表示删除该键。 |
 | `apps/web/src/pages/workspace/panels/canvas/canvasDrop.ts` | `getCanvasFileType`、`importCanvasSource`、`importCanvasFiles` 区分实际导入类型，并在素材成功写入后新增节点。浏览器拖放转换由 `ui` 替代，应用内编排由 `app` 完成。 |
-| `apps/web/src/pages/workspace/panels/canvas/arrangeCanvas.ts`、`arrangeSelection.ts` | `arrangeCanvas` 将连线投影到顶层节点并分量排版；`arrangeSelection` 使用实际尺寸和 80 px 间距，按模式排列、贴合原父组。保留几何规则，坐标允许随布局库变化。 |
+| `apps/web/src/pages/workspace/panels/canvas/arrangeCanvas.ts`、`arrangeSelection.ts` | `arrangeCanvas` 将连线投影到顶层节点并分量排版；`arrangeSelection` 使用实际尺寸和 80 px 间距，按模式排列、贴合原父组。保留几何规则，坐标允许随布局库变化。整次排版在旧版历史中是一步；`arrangeCanvas` 结尾的 `fitView` 属于视口。 |
 | `apps/web/src/pages/workspace/panels/canvas/canvasQueries.ts`、`useCanvasTools.ts`、`packages/tools/canvas/src/runtime.ts` | `createCanvasQueries`、`projectValue`、`canvasSchemas` 定义查询、分页、预算与参数；`moveNodes`、`renameNodes` 先校验全部目标，名称写入 `data.label`。画布和节点工具的注册、权限、切换和执行由 `app` 负责。 |
 
 旧版的 HTTP、WebView、IndexedDB 与 Vue Flow 响应式状态由原生进程内接口替代。
@@ -32,6 +33,7 @@
 
 - `workspace` 负责文件读写和路径验证，`app` 编排读写、保存冲突、选择状态、确认、任务副作用和副本发布。
 - `ui` 和 [node-graph](node-graph.md) 负责渲染、命中、拖放反馈、焦点与瞬时拖动预览。测量结果由调用方提供，`canvas` 计算业务位置。
+- `saveSelectionToAssets`（把选区节点的输出另存到全局素材库）和 `fitCanvas`（按节点适应视口）归 `app` 与 `ui`：前者读取 `Node::data` 中的输出，经 [workspace](workspace.md) 的素材库根写入；后者计算视口后以 `SetViewport` 提交。`canvas` 不提供对应接口。
 - 节点业务与工具权限由调用方或插件注册方处理。节点数据对本模块为不透明 JSON，协议明确的名称、端口、路径与引用字段按各操作读取。新节点允许任何非空类型名，插件是否可用由 `app` 核对。
 
 ## 允许的依赖
@@ -40,13 +42,13 @@
 
 | 用途 | 依赖 |
 |---|---|
-| 文件与查询格式 | `serde`、`serde_json`。后者启用 `preserve_order`，保留嵌套键序；数字使用 `serde_json` 默认表示。 |
+| 文件与查询格式 | `serde`、`serde_json`。后者启用 `preserve_order`（保留嵌套键序）和 `float_roundtrip`（小数按 IEEE 754 正确舍入，与 JavaScript 解析同值）；不启用 `arbitrary_precision`。 |
 | 新节点、连线、查询会话标识 | 复用工作区锁定的 `uuid` v4。 |
 | 兼容查询游标签名 | `sha2`，按标准化的操作名、参数与外部元数据计算 SHA-256。 |
 | 分层排版 | 按迁移计划验证 `rust-sugiyama` 及其图类型。图索引、组件枚举与布局调用留在内部。 |
 | 错误和快照测试 | `thiserror`、开发依赖 `insta`（启用 `json` 与 `redactions`）。 |
 
-`serde_json` 的特性在整个 workspace 的同一构建中统一生效；启用 `preserve_order` 后要回归 `logging` 和 `types` 的既有 JSON 行为。`arbitrary_precision` 会改变全工作区 `serde_json::to_value` 的数字表示（`types::AppError` 的整数参数会变成私有数字对象），因此不启用；异常大数或特殊数字字面量允许按默认表示归一化。
+`serde_json` 的特性在整个 workspace 的同一构建中统一生效；启用 `preserve_order` 与 `float_roundtrip` 后要回归 `logging`、`types` 及其他依赖 JSON 的 crate 的既有行为（`float_roundtrip` 只改变小数解析的精度与速度，不改变序列化）。`arbitrary_precision` 会改变全工作区 `serde_json::to_value` 的数字表示（`types::AppError` 的整数参数会变成私有数字对象），因此不启用。数字的兼容基线见[数字表示](#数字表示)。
 
 ## 设计
 
@@ -58,15 +60,40 @@
 
 `CanvasDocument` 保存解析时的原始字节。在会话产生首个持久改动前，`to_bytes` 校验后原样返回这些字节；首次实际改动后丢弃原始字节并改为序列化。克隆保留原始字节；`copy_with_remap` 产生的新文档不继承源字节。接受带 UTF-8 BOM 的画布。JavaScript 写出的未配对 UTF-16 代理项在字符串值的读取和编辑后重写中以 U+FFFD 表示。字段名含未配对代理项时返回 JSON 错误，以保留不同字段名的区别。
 
+### 共享快照
+
+`CanvasSession` 持有 `Arc<CanvasDocument>`，`shared_document()` 以 O(1) 返回当前文档的共享快照，`app` 用它刷新视图和捕获保存数据，不在会话锁内深拷贝。节点与连线的字段以共享所有权存放，`CanvasDocument` 克隆只复制指针和索引；原始字节为 `Arc<[u8]>`。会话改动时，若有快照仍存活，先复制文档外壳（指针级），再只复制被改动的节点或连线（写时复制）；已发出的快照永不改变。快照存活期间的首次编辑付出一次与节点数成正比的指针复制，不复制节点 JSON。
+
+### 数字表示
+
+兼容基线是 JavaScript：旧应用写出的数字，经 JavaScript 的 `JSON.parse` 读到的值，与原生版编辑后写出的数字经同一函数读到的值相同。未编辑时 `to_bytes` 返回原字节，不受下列规则影响。
+
+| 输入字面量 | 解析 | 编辑后写出 |
+|---|---|---|
+| 不超出 `i64`/`u64` 的整数 | 精确保存为整数 | 同一整数。超过 2^53 的整数在 JavaScript 中本就被舍入，精确保存不改变其读到的值 |
+| 超出 `u64`/`i64` 的整数 | 舍入为 `f64`（与 JavaScript 同值） | `f64` 的最短往返形式，例如 `1.8446744073709552e19` |
+| 小数、指数形式 | 按 IEEE 754 正确舍入为 `f64`（`float_roundtrip`） | 最短往返形式；整数值的小数保留小数点，如 `3.0` |
+| `-0`、`-0.0` | `f64` 的负零 | `-0.0`；JavaScript 读到同一个负零 |
+| 向上溢出，如 `1e400` | 解析错误（`serde_json` 的 `NumberOutOfRange`），整份画布按 `Json` 错误拒绝打开 | 不适用 |
+| 向下溢出，如 `1e-400` | `0.0` | `0.0` |
+
+溢出字面量按错误处理的理由：旧应用写文件用 `JSON.stringify`，非有限数写为 `null`，任何旧应用写出的画布不含溢出字面量；这类文件只能来自手工编辑，拒绝比静默改成 `Infinity` 或 `null` 更安全。字段值是否为有限数由各命令校验。
+
 ### 命令与撤销
 
 - 每个实际改变持久数据的操作递增一次会话编辑修订号。等值更新无变化，空批次成功且无变化。失败、空操作都保留修订号和历史。一个批次先顺序验证子命令的结果，然后原子提交；嵌套批次遵循同一规则。
 - 撤销只恢复结构变更，包括成员、连线、顺序、位置、尺寸操作写入的持久样式、父子关系及节点名称。内部数据更新保留届时的值，撤销名称只改变 `data.label`。批次中的数据替换只保留最终值，不进入撤销记录；撤销批次保留届时的数据值。删除时使用该对象当下的全部内容保存离场状态，再进入历史；撤销期间恢复相同的对象内容及附带连线，重做也保留对象在再次移除前的更新。
 - 历史保留最近 100 次实际结构变动。新结构命令截断重做，视口和普通节点内容更新保留重做。拖动的每次按下到松开由 `ui` 提交一次命令，涉及入组或出组时与位移作为一次结构变更。两次拖动始终是两步。缩放和平移递增编辑修订号并保存，撤销结构操作时保留当前视口。
-- 结构变更以受影响字段、节点或连线为单位保存前后数据。普通移动不深拷贝整个文档或全图不透明数据。支持批量操作而避免逐帧提交。第一条原生链路的命令子集为移动、重命名和视口更新，随后补齐其他命令。
-- 会话另维护内容修订号：除视口更新外的实际持久变动、撤销和重做各递增一次，视口更新不改变它。查询游标绑定内容修订号，避免平移缩放使翻页失效。
+- 结构变更以受影响字段、节点或连线为单位保存前后数据。普通移动不深拷贝整个文档或全图不透明数据。支持批量操作而避免逐帧提交。
+- 会话另维护内容修订号，由 `content_revision()` 公开：除视口更新外的实际持久变动、撤销和重做各递增一次，视口更新不改变它。查询游标和 `app` 的视图缓存绑定内容修订号，避免平移缩放使翻页或缓存失效。
+- 撤销与重做是原子的：`undo`、`redo` 先对栈顶记录的全部操作做预检（涉及的节点和连线存在、列表位置有效、字段路径可写），预检通过才应用，应用不再失败。预检失败返回 `HistoryConflict`，文档、撤销栈、重做栈和各修订号都保持不变。栈空返回 `Ok(None)`。
+- 全图和选区排版作为一次命令、一条历史记录进入同一撤销栈：撤销一步还原整次排版的全部位置、组尺寸与贴合变更。适应视图只写视口，不进入历史。
 - `mark_saved` 接受同一会话已发布快照的编辑修订号。修订号小于当前已保存修订号或超过当前编辑修订号时忽略。尚未保存的新编辑保持未保存。撤销回到同样内容仍有新的编辑修订号。会话开立时编辑、内容与已保存修订均为 0；`mark_saved` 只比较编辑修订与已保存修订。
-- 删除节点同时移除涉及的连线；缺少任何待删节点的直接子节点、节点或关联连线禁止删除时拒绝整个命令。分组保留世界位置，以选区根的共同父组为父级，有多个父组时使用根。组节点类型为 `canvasGroup`，`connectable` 与 `expandParent` 为假，使用调用方提供的名称；组插在文档顺序中第一个选区根之前。解组只移除所选组，将保留子节点提升到最近未解组的祖先。合并至少需要两个选择根组，使用第一组的 ID、名称和现有样式，把各组子节点移入共同边界，保留世界位置。新父关系通过旧 `parentNode` 写入，重新归组时清除 `extent`（删除键，不写 `null`）、将 `expandParent` 设为假。组尺寸写入旧 `style.width/height` 尺寸字符串，测量数据不落盘。
+- 删除节点同时移除涉及的连线；缺少任何待删节点的直接子节点、节点或关联连线禁止删除时拒绝整个命令。分组保留世界位置，以选区根的共同父组为父级，有多个父组时使用根。组节点类型为 `canvasGroup`，`connectable` 与 `expandParent` 为假，使用调用方提供的名称；组插在文档顺序中第一个选区根之前。解组只移除所选组，将保留子节点提升到最近未解组的祖先。合并至少需要两个选择根组，使用第一组的 ID、名称和现有样式，把各组子节点移入共同边界，保留世界位置。新父关系通过旧 `parentNode` 写入，重新归组时清除 `extent`（删除键，不写 `null`）、将 `expandParent` 设为假。组尺寸写入旧 `style.width/height` 尺寸字符串，测量数据不落盘。合并后的组放在文档顺序中其第一个子节点之前，没有子节点时放在列表末尾。
+- `FinishGroupDrag` 在至少一个节点换了父级时，把整份扁平节点列表重排为父先于子、同级保持原相对顺序的深度优先顺序（顶层节点按原顺序，其后代紧随，等同旧版 `getSelectionTree(nodes, nodes)`），重排与换父、贴合同属一条历史记录，撤销恢复原顺序。没有换父时不重排。
+- `PatchNodeData { id, set, remove }` 只改 `data` 对象的顶层键：`set` 中的键写入或替换，`remove` 中的键删除，同一键不得同时出现在两者。节点的 `data` 缺失时创建对象，非对象时返回 `InvalidCommand`。涉及 `label` 的变化与 `UpdateNodeData` 一样进入结构历史，其余键不进入。
+- `SetNodeStyle { styles }` 修改组的 `style["--groupColor"]`（形如 `#rrggbb`）与 `style["--groupOpacity"]`（形如 `25%`，0 到 100），目标必须是 `canvasGroup`，其余样式键保留。样式属于持久样式，进入结构历史。
+- `DuplicateNodes` 创建选区及其后代的副本：副本 ID 由调用方在 `copy_ids` 中给出，以便同一批次的后续命令引用；每个副本节点的 `data` 先浅合并 `data_patches` 中该节点的补丁（`null` 删除该键），再清除 `mediaTask`、重映射 `referenceOrder` 和 `promptModel` 的引用，运行态字段按[剪贴板](#剪贴板)的表清除。选区根的位置在父坐标系内向右平移“选区树包围盒宽度 + 64”，后代保持相对位置；副本沿用原节点的父级。每个副本的 `data.label` 为原名称（缺失或为空时取 `fallback_label`）加 `label_suffix`，两段文本由 `app` 本地化后传入。`copy_incoming_edges` 为真时复制目标在选区树内的连线：来源在选区树内的改指副本，来源在树外但仍存在的保持原来源，连线 ID 新生成；为假时不复制任何连线（含选区内部连线）。命令携带调用方读取补丁时的内容修订号 `expected_content_revision`，不同则返回 `SourceChanged`，不产生变更。拖动复制在同一 `Batch` 中紧跟 `FinishGroupDrag`，把副本根移到松手位置并重新归组，整批为一步历史。
 
 ### 校验
 
@@ -104,7 +131,8 @@
 | 连线 | `selected`、`sourceNode`、`targetNode`、`sourceX`、`sourceY`、`targetX`、`targetY`、`events` |
 | 节点数据 | `mediaTask` |
 
-- 同项目可以保留经 `app` 验证的相对文件引用。跨项目时，若副本含相对媒体输出或已知的工作区正文路径，`app` 拒绝粘贴。相对媒体输出沿用 `isNodeOutput` 与非协议、非 `//` URL 的判定。文本复制钩子由 `app` 提供 `textSnapshot` 并移除该副本的 `textPath` 后，可像其他内嵌数据一样粘贴。任何引用本身均不授予文件访问权限。
+- 节点的复制钩子由 `app` 收集：对选区树内的每个节点取得一份数据补丁，传给 `ClipboardPayload::copy` 的 `data_patches`。补丁是 JSON 对象，浅合并进该节点副本的 `data`，值为 `null` 的键从副本中删除（对应旧版钩子返回的 `undefined`）。文本节点补丁为 `textSnapshot` 加删除 `textPath`，TrumanMap 为 `trumanMapSnapshot` 加删除 `trumanMapPath`，镜头分析为 `frameAnalysis`；键名由节点自己定义，`canvas` 不解释，补丁的目标节点不在选区树内时返回 `ClipboardInvalid`。
+- 同项目可以保留经 `app` 验证的相对文件引用。跨项目时，若副本含相对媒体输出，或其 `data` 含 `has_workspace_references` 的 `reference_keys` 所列任一键（`app` 按节点类型传入，例如 `textPath`、`trumanMapPath`）且值为非空字符串，`app` 拒绝粘贴。相对媒体输出沿用 `isNodeOutput` 与非协议、非 `//` URL 的判定。被补丁删除的引用键不再计入，补丁提供的快照可像其他内嵌数据一样粘贴。任何引用本身均不授予文件访问权限。
 
 ### 引用与素材
 
@@ -213,14 +241,16 @@ pub struct CanvasSession { }
 impl CanvasSession {
     pub fn open(document: CanvasDocument) -> Self;
     pub fn apply(&mut self, command: CanvasCommand) -> Result<CanvasChange, CanvasError>;
-    pub fn undo(&mut self) -> Option<CanvasChange>;
-    pub fn redo(&mut self) -> Option<CanvasChange>;
+    pub fn undo(&mut self) -> Result<Option<CanvasChange>, CanvasError>;
+    pub fn redo(&mut self) -> Result<Option<CanvasChange>, CanvasError>;
     pub fn can_undo(&self) -> bool;
     pub fn can_redo(&self) -> bool;
     pub fn document(&self) -> &CanvasDocument;
     pub fn retained_nodes(&self) -> impl Iterator<Item = &Node>;
     pub fn query(&self, request: &CanvasQuery, context: &CanvasQueryContext) -> Result<CanvasQueryResult, CanvasError>;
     pub fn edit_revision(&self) -> u64;
+    pub fn content_revision(&self) -> u64;
+    pub fn shared_document(&self) -> std::sync::Arc<CanvasDocument>;
     pub fn is_modified(&self) -> bool;
     pub fn mark_saved(&mut self, edit_revision: u64);
 }
@@ -241,8 +271,29 @@ pub enum CanvasCommand {
     MergeGroups { ids: Vec<NodeId>, measured: Vec<(NodeId, Size)> },
     FinishGroupDrag { moves: Vec<(NodeId, Point)>, measured: Vec<(NodeId, Size)> },
     Paste { payload: ClipboardPayload, at: Point },
+    DuplicateNodes {
+        ids: Vec<NodeId>,
+        copy_ids: std::collections::HashMap<NodeId, NodeId>,
+        data_patches: std::collections::HashMap<NodeId, serde_json::Map<String, serde_json::Value>>,
+        measured: Vec<(NodeId, Size)>,
+        copy_incoming_edges: bool,
+        label_suffix: String,
+        fallback_label: String,
+        expected_content_revision: u64,
+    },
+    PatchNodeData { id: NodeId, set: serde_json::Map<String, serde_json::Value>, remove: Vec<String> },
+    SetNodeStyle { styles: Vec<(NodeId, NodeStyle)> },
     Arrange { arrangement: Arrangement, expected_revision: u64 },
     Batch { commands: Vec<CanvasCommand> },
+}
+
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct NodeStyle { }
+impl NodeStyle {
+    pub fn new() -> Self;
+    pub fn with_group_color(self, color: &str) -> Result<Self, CanvasError>;
+    pub fn with_group_opacity(self, percent: u8) -> Result<Self, CanvasError>;
 }
 
 pub struct NewConnection { }
@@ -278,9 +329,9 @@ impl ClipboardPayload {
     pub fn copy(
         document: &CanvasDocument,
         selection: &[NodeId],
-        text_snapshots: &std::collections::HashMap<NodeId, String>,
+        data_patches: &std::collections::HashMap<NodeId, serde_json::Map<String, serde_json::Value>>,
     ) -> Result<Self, CanvasError>;
-    pub fn has_workspace_references(&self) -> bool;
+    pub fn has_workspace_references(&self, reference_keys: &[&str]) -> bool;
     pub fn nodes(&self) -> &[Node];
 }
 
@@ -304,12 +355,14 @@ impl CanvasQueryContext {
 }
 ```
 
-- `CanvasDocument::new` 和 `Default` 创建空画布。`parse` 保留原始字节；在会话产生首个持久改动前，`to_bytes` 校验后原样返回这些字节，之后改为序列化。克隆保留原始字节；`copy_with_remap` 产生的新文档不继承源字节。`validate` 在完整旧格式校验失败时返回类型化错误。`node` 按 ID 原值查找。文档可克隆，调用方对同一会话和编辑修订号捕获保存数据。
+- `CanvasDocument::new` 和 `Default` 创建空画布。`parse` 保留原始字节（内部为 `Arc<[u8]>`，克隆不复制）；在会话产生首个持久改动前，`to_bytes` 校验后原样返回这些字节，之后改为序列化。克隆保留原始字节；`copy_with_remap` 产生的新文档不继承源字节。`validate` 在完整旧格式校验失败时返回类型化错误。`node` 按 ID 原值查找。文档可克隆，调用方对同一会话和编辑修订号捕获保存数据。
 - `NodeId`、`EdgeId` 实现克隆、比较和哈希。`NodeId::new` 和 `Default` 生成小写 UUID v4；`parse` 只校验单个旧 ID 形状，文档内唯一性由 `CanvasDocument::parse` 检查。`EdgeId::parse` 接受非空字符串。访问器只借用源字段或返回数值投影。`Node::label` 只返回 `data.label`，查询摘要的名称回退在查询实现内完成。圆整前的未知 JSON、异常旧字段以及缺失与 `null` 的差异通过 `fields` 保留。`Point`、`Size`、`Viewport` 可复制比较，构造拒绝非有限值；尺寸和缩放必须为正。
 - `apply` 由 `app` 调用；所有节点命令先核对目标存在、参数有效、批量目标不冲突。移动尊重 `draggable: false`，以节点当前父坐标系为准。重命名接受非空名称，修改现有 `data` 对象或为缺失的数据创建对象。非对象旧值在重命名时返回 `InvalidCommand` 并保持原值。
-- `UpdateNodeData` 只接受对象，整体替换节点数据。与 `RenameNodes` 一样，名称实质变化进入结构历史，其他数据字段不进入。撤销重做返回净变更，栈空时返回 `None`。`CanvasChange` 实现 `Default`，未发生持久变动时为空；节点列表互斥，按相应的文档顺序去重。节点被替换并保留同一 ID 时报告 `changed`。
+- `UpdateNodeData` 只接受对象，整体替换节点数据。与 `RenameNodes` 一样，名称实质变化进入结构历史，其他数据字段不进入。撤销重做返回净变更，栈空时返回 `Ok(None)`，预检失败时返回 `HistoryConflict` 并保持原状。`CanvasChange` 实现 `Default`，未发生持久变动时为空；节点列表互斥，按相应的文档顺序去重。节点被替换并保留同一 ID 时报告 `changed`。
+- `DuplicateNodes` 要求 `copy_ids` 与选区树的节点一一对应、新 ID 合法且不与文档现有 ID 或彼此重复（否则 `InvalidCommand`），`measured` 覆盖选区树的全部节点（否则 `MissingDimensions`），`data_patches` 的键属于选区树（否则 `InvalidCommand`）。`SetNodeStyle` 的 `NodeStyle` 至少设置一项，`with_group_color` 只接受 `#` 加六位十六进制，`with_group_opacity` 只接受 0 到 100；目标不是 `canvasGroup` 返回 `InvalidCommand`。
 - `NewConnection::new` 要求端口非空。`Connect` 提交多个新端点，按端点与端口的四元组去重，已有连线和批次内重复连接为无变化。节点或连线显式禁止该操作时返回 `InvalidCommand`。在业务调用前由 `app` 判断输入和输出端口可连及权限。`Group` 与 `MergeGroups` 根据给定尺寸计算边界；组命令保持未选节点的关系。`FinishGroupDrag` 使用松手时的父坐标系位置及测量结果，合并位移、重新归组和边界贴合。
-- `copy_with_remap` 由 `app` 调用。节点映射必须与源文档节点集合一一对应；缺少节点、额外 ID 或重复目标 ID 返回 `InvalidCommand`，新 ID 需唯一；`text_paths` 以原节点 ID 为键；`asset_prefixes` 按最长整段前缀匹配，空源或空目标返回 `InvalidCommand`。副本为每条边重发 ID，保留画布视口和未知数据，并按剪贴板同一张表清除运行态字段。`ClipboardPayload` 可克隆；`copy` 复制非空有效选区，`text_snapshots` 以原节点 ID 为键且只作用于该选区。错误返回 `ClipboardInvalid` 或 `NodeNotFound`。`retained_nodes` 同时访问现有和历史中仍能恢复的节点。`removable_asset_directories` 只提供保守建议，`app` 汇集保留对象并校验候选。
+- `copy_with_remap` 由 `app` 调用。节点映射必须与源文档节点集合一一对应；缺少节点、额外 ID 或重复目标 ID 返回 `InvalidCommand`，新 ID 需唯一；`text_paths` 以原节点 ID 为键；`asset_prefixes` 按最长整段前缀匹配，空源或空目标返回 `InvalidCommand`。副本为每条边重发 ID，保留画布视口和未知数据，并按剪贴板同一张表清除运行态字段。`ClipboardPayload` 可克隆；`copy` 复制非空有效选区，`data_patches` 以原节点 ID 为键且只作用于该选区树，规则见[剪贴板](#剪贴板)。`has_workspace_references(reference_keys)` 在副本含相对媒体输出，或任一节点的 `data` 含所列键且值为非空字符串时返回真。错误返回 `ClipboardInvalid` 或 `NodeNotFound`。`retained_nodes` 同时访问现有和历史中仍能恢复的节点。`removable_asset_directories` 只提供保守建议，`app` 汇集保留对象并校验候选。
+- `shared_document` 返回当前文档的共享快照，`app` 在会话锁内取得它并同时读取 `edit_revision`，解锁后序列化或渲染。`content_revision` 与查询游标使用的内容修订号相同。
 - `arrangement_input` 校验参与排版的测量、位置和父关系；失败见错误表。`compute` 拥有输入，可在后台读取和输出计划，保持原文档稳定。`Arrangement` 包含根节点、受影响组及其直接子节点的全部位置变更和组尺寸，应用时不能只提交组尺寸。把记录的编辑修订传给 `Arrange`，同一会话由 `app` 验证；修订不同返回 `StaleArrangement`。
 - 查询变体的 JSON 参数使用旧工具的参数名称、默认值和范围。`CanvasQueryContext` 的列表项分别为 `(id, name)` 和 `(type, label)`，默认无选区或列表。`query` 将上下文和当前会话投影为已验证的旧响应 JSON。`app` 只向询问者返回被请求的页。
 
@@ -339,7 +392,9 @@ impl CanvasQueryContext {
 | `StaleQueryCursor` | `canvas.stale_query_cursor` | 游标与当前会话、修订或查询不匹配 |
 | `QueryBudget` | `canvas.query_budget` | 单项或完整响应超过预算 |
 | `Json` | `canvas.json` | JSON 解码或编码失败，携带 `serde_json::Error` |
-| `ClipboardInvalid` | `canvas.clipboard_invalid` | 剪贴板选区或快照格式无效 |
+| `ClipboardInvalid` | `canvas.clipboard_invalid` | 剪贴板选区或快照格式无效，或数据补丁的目标不在选区树内 |
+| `HistoryConflict` | `canvas.history_conflict` | 撤销或重做记录与当前文档不一致，预检失败，历史与文档保持原状 |
+| `SourceChanged` | `canvas.source_changed` | `DuplicateNodes` 携带的内容修订号与当前不同，源节点可能已变化 |
 
 `app` 在错误处理处记一次结构化事件。命令提交、撤销重做及排版完成在 `debug` 记录固定操作名、数量和耗时；复用调用方提供的会话 span。没有失败的重试或降级时直接返回错误，日志不影响命令结果。业务 crate 不产出界面文本，错误码对应的文案见 [ui](ui.md#多语言)。
 
@@ -351,11 +406,11 @@ impl CanvasQueryContext {
 { "openflowCanvas": true, "nodes": [], "edges": [], "viewport": { "x": 0, "y": 0, "zoom": 1 } }
 ```
 
-序列化将标记写在根对象首键。其余对象保留键序，已知根键顺序和空白可统一。节点与连线依旧使用 `type`、`position`、`parentNode`、`sourceHandle`、`targetHandle` 等旧键。节点位置和视口更新只替换已知坐标键。首次打开且未编辑的会话保留原文件字节；`CanvasDocument` 在首个持久改动前由 `to_bytes` 原样返回解析输入。编辑后 JSON 往返保持未参与编辑的内容及嵌套未知字段，允许统一文本转义和数字表示。命令、历史和剪贴板快照留在进程内。
+序列化将标记写在根对象首键。其余对象保留键序，已知根键顺序和空白可统一。节点与连线依旧使用 `type`、`position`、`parentNode`、`sourceHandle`、`targetHandle` 等旧键。节点位置和视口更新只替换已知坐标键。数字的解析与写出规则见[数字表示](#数字表示)。首次打开且未编辑的会话保留原文件字节；`CanvasDocument` 在首个持久改动前由 `to_bytes` 原样返回解析输入。编辑后 JSON 往返保持未参与编辑的内容及嵌套未知字段，允许统一文本转义和数字表示。命令、历史和剪贴板快照留在进程内。
 
 ### 并发与线程
 
-`app` 串行修改会话，数据快照和几何输入可送到后台线程。大画布的解析、序列化、布局和值投影由后台调用。工作区 IO、取消等待和保存队列由 `app` 管理。常规命令同步返回，画布实现无平台专用路径或文件访问。
+`app` 串行修改会话，数据快照（`shared_document` 的 `Arc`）和几何输入可送到后台线程。大画布的解析、序列化、布局和值投影由后台调用。工作区 IO、取消等待和保存队列由 `app` 管理。常规命令同步返回，画布实现无平台专用路径或文件访问。
 
 ### 稳定性
 
@@ -363,8 +418,10 @@ impl CanvasQueryContext {
 
 ## 对其他模块的要求
 
-- `ui` 提交一次完成的手势，按 `CanvasChange` 更新投影。保存状态由 `app` 从修订号判定。节点 UI 测量、临时媒体节点和视口预览与持久数据分离。
+- `ui` 提交一次完成的手势，按 `CanvasChange` 更新投影。拖动复制由 `app` 把 `DuplicateNodes` 与 `FinishGroupDrag` 放进同一 `Batch`。保存状态由 `app` 从修订号判定。节点 UI 测量、临时媒体节点和视口预览与持久数据分离。
 - `app` 绑定画布会话身份、编辑修订号和工作区磁盘修订号。快照写入成功后只标记对应编辑修订。未修改的会话跳过写入即可保留原文件字节。另见 [保存与冲突](app.md#保存与冲突)。
+- `app` 在复制节点和创建副本时先向各节点钩子收集数据补丁（旧版节点事件 `copy` 的等价物），再提交命令；补丁收集期间读到的内容修订号随命令一起提交。复制画布时仍用 `copy_with_remap`。
+- 契约变化影响的消费方：[app](app.md)（`undo`、`redo` 的返回类型、`ClipboardPayload::copy` 与 `has_workspace_references` 的参数、新命令、`shared_document`；复制钩子与保存快照的描述见其“项目文件操作”和“保存与冲突”）、[node-graph](node-graph.md) 与 [ui](ui.md)（把手势和样式、数据补丁转成命令；新增错误码 `canvas.history_conflict`、`canvas.source_changed` 的文案键）。新增命令变体与方法是增量变更；`undo`、`redo`、`ClipboardPayload::copy` 和 `has_workspace_references` 的签名变化会使旧调用点编译失败，需在同一变更中改完。
 - `app` 在执行复制、粘贴、排版、删除与工具查询时提供已验证的权限与输入。`Connect` 后按四元组从会话文档读取新连线 ID，`DeleteNodes` 前按被删节点读取关联连线 ID；`CanvasChange` 只报告连线是否变化。清理素材和旧渲染字段的运行态处理均保持模块边界。
 
 ## 验收与测试
@@ -374,7 +431,11 @@ impl CanvasQueryContext {
 | 旧数据往返 | 先使用按旧格式合成的脱敏夹具，含分组、节点样式、端口、`referenceOrder`、`promptModel`、`mediaTask`。覆盖嵌套未知字段、异常但可往返的旧 ID 与连线字段，验证编辑只改变命令指定的数据，未编辑时 `to_bytes` 返回原字节。 |
 | 结构与文件头 | 拒绝非画布、无效视口、非法或重复节点 ID 与悬空连线。覆盖根键换序、文件头截断和嵌套假标记。 |
 | 命令与历史 | 覆盖原子批量编辑、失败回退、100 步上限、一次拖动一步、视口只保存、内容更新跨撤销保留、删除及恢复连线。 |
-| 剪贴板与复制 | 覆盖父子和内部边重映射、运行态字段清除、临时任务清除、引用改写、粘贴位置、相对引用及清理候选；`app` 测跨项目、令牌和删除授权。 |
+| 剪贴板与复制 | 覆盖父子和内部边重映射、运行态字段清除、临时任务清除、引用改写、粘贴位置、相对引用、数据补丁（文本、TrumanMap、镜头分析三类形状）、引用键列表及清理候选；`app` 测跨项目、令牌和删除授权。 |
+| 撤销原子性与共享快照 | 构造栈顶记录与文档不一致的情形，`undo`、`redo` 返回 `HistoryConflict` 且文档、两个栈、修订号不变；存活的 `shared_document` 快照在后续编辑与撤销后保持原内容；快照期间编辑不深拷贝节点（以节点字段指针相等断言）。 |
+| 数字表示 | 夹具含大整数、`u64` 边界、超出 `u64` 的整数、17 位小数、指数形式、`-0`、`1e-400` 与 `1e400`：编辑无关字段后，数字字段按[数字表示](#数字表示)的表写出，`1e400` 的文件返回 `Json`，未编辑时字节不变。 |
+| 副本、补丁与样式 | `DuplicateNodes` 的偏移、副本 ID、标签后缀、入边选项、补丁合并（`null` 删除）、源已变返回 `SourceChanged`、与 `FinishGroupDrag` 同批一步撤销；`PatchNodeData` 只改所列键；`SetNodeStyle` 只改组样式键且可撤销。 |
+| 分组顺序 | `FinishGroupDrag` 换父后列表为父先深度优先，撤销恢复原顺序；不换父不重排；`MergeGroups` 的组位于其第一个子节点之前。 |
 | 排版 | 对异构尺寸、跨组连线和多个分量，比较旧图的层级、顶部对齐、间距、分行及无重叠，不比逐点坐标。覆盖选区三种排列、组位置与子节点位置贴合、过期提交与缺尺寸。 |
 | 查询 | 固定旧格式响应快照。覆盖空分页、过期和坏游标、视口变化后游标仍有效、限定端口、嵌套值、文本分段、数组和对象预算及截断信息。 |
 | 保存与性能 | 在 `app` 联调打开、编辑、撤销、保存、重开，以及旧保存结果和磁盘冲突。记录同一设备上 2k／5k 节点的解析、移动和撤销耗时及内存，按 [迁移计划](../MIGRATION_PLAN.md#12-指标先测基线再定目标) 对照旧版基线。 |

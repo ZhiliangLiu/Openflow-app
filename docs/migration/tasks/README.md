@@ -12,6 +12,9 @@
 | providers | [`providers.md`](providers.md) |
 | agent | [`agent.md`](agent.md) |
 | connectors | [`connectors.md`](connectors.md) |
+| 设计修订（跨模块） | [`remediation.md`](remediation.md) |
+
+`remediation.md` 在各模块首次交付的施工单之后执行，按波次落实模块规格的修订设计并关闭 `issues/` 中对应的缺口；与模块施工单冲突时以它为准。
 
 通用规则见根目录 `AGENTS.md`、[`../../AGENTS.md`](../../AGENTS.md) 与 [`../AGENTS.md`](../AGENTS.md)。写施工单的约定：
 

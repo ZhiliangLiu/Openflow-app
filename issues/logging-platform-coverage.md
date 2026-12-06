@@ -16,14 +16,16 @@
 
 ## 建议下一步
 
-1. 在 Windows 和 Linux 上用独立进程运行初始化、写入、查询、维护和关闭测试，覆盖 ACL、文件占用、只读目录、磁盘满和不可写目录。
-2. 分别在进程强杀和设备断电后重启，检查 SQLite 完整性、WAL 恢复、回退文件和最近提交丢失范围。
-3. 核验 `app` 传入的日志目录在 Windows 上的 ACL 继承，补稳定错误码。
+1. 按 LOG-8 在 Windows 与 Linux 的 CI 上运行 `cargo test -p logging --locked`，覆盖文件占用、只读目录与不可写目录。
+2. 在 Windows 上用 `icacls` 核验日志目录与导出目录的 ACL 不含 `Everyone` 与 `BUILTIN\Users`；Windows 图形程序没有可见 stderr，同时核验启动失败文件与 `status()` 是可见的降级信号。
+3. 按 LOG-8 的两阶段命令分别在进程强杀和虚拟机断电后重启，检查 SQLite 完整性、WAL 恢复和最近提交丢失范围。
 4. 收口条件：三平台测试和断电记录写入验收，未通过平台在模块规格中明确不支持。
 
 ## 相关
 
 - [logging 模块规格](../docs/migration/modules/logging.md#验收与测试)
 - [logging 施工单](../docs/migration/tasks/logging.md)
+- 修复任务：[LOG-8](../docs/migration/tasks/remediation.md#log-8)
+- [启动失败文件缺口](logging-startup-failure-file.md)
 - [数据库实现](../crates/logging/src/database.rs)
 - [回退实现](../crates/logging/src/fallback.rs)

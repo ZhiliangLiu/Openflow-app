@@ -4,27 +4,28 @@
 
 ## 来龙去脉
 
-`app` 规格要求 `AppHandle` 方法不阻塞 GPUI 线程，画布命令按会话处理，应用状态锁在 IO 或模块调用前释放。当前 `edit_canvas` 在持有应用状态锁时调用 `CanvasSession::apply`，`canvas_view` 也在锁内克隆视图数据。
+`app` 规格要求 `AppHandle` 方法不阻塞 GPUI 线程；画布按 `CanvasSlot` 各有独立的 `tokio::sync::Mutex<CanvasSession>`，锁顺序先 slot 后全局状态，视图与保存快照是 O(1) 的 `Arc` 克隆（依赖 canvas 的 `Arc<CanvasDocument>` 快照）。当前 `edit_canvas` 在持有应用状态锁时调用 `CanvasSession::apply`，`canvas_view` 在锁内克隆整份 `CanvasDocument`。
 
 ## 当前缺口
 
-`crates/app/src/save.rs:34-59` 的 `apply_canvas`/`undo`/`redo` 走 `edit_canvas`，后者在 `self.state()` 互斥锁内执行画布命令；`crates/app/src/app.rs:303` 的 `canvas_view` 在锁内构造 `CanvasView`。2k/5k 画布的批量移动、撤销或视图克隆可能长时间占用锁。
+- `crates/app/src/save.rs` 的 `apply_canvas`、`undo`、`redo` 走 `edit_canvas`，在 `self.state()` 互斥锁内执行画布命令。
+- `crates/app/src/app.rs` 的 `OpenCanvas::view` 克隆 `CanvasDocument`，`canvas_view` 在锁内调用它。
+- 没有 `CanvasSlot`，没有并发测试和 2k/5k 画布的耗时记录。
 
 ## 影响
 
-大画布编辑、撤销、切换或订阅快照时可能阻塞 GPUI 线程，造成输入卡顿；其他 `AppHandle` 调用也会等待同一把状态锁。这与规格的非阻塞承诺不符。
+大画布编辑、撤销、切换或订阅快照时可能阻塞 GPUI 线程，造成输入卡顿；其他 `AppHandle` 调用也会等待同一把状态锁。
 
 ## 建议下一步
 
-1. 把画布命令移到每画布串行队列或独立任务，状态锁只用于取会话句柄和提交结果；`canvas_view` 改为锁内取快照句柄、锁外构造视图。
-2. 保持保存队列、编辑修订号和事件顺序不变，补并发测试：命令执行期间其他句柄调用不被阻塞。
-3. 在 2k/5k 画布上测输入延迟和命令耗时，对照迁移计划门槛。
-4. 收口条件：并发测试和性能测量通过，`app` 规格的非阻塞承诺有测试证明。
+1. 依赖 canvas 的 `Arc<CanvasDocument>` 快照契约；按[运行时与画布槽位](../docs/migration/modules/app.md#运行时与画布槽位)改造，由 [remediation `APP-2`](../docs/migration/tasks/remediation.md#app-2) 施工。
+2. 收口条件：`cargo test -p app --locked --test runtime_bridge` 中“长命令期间 `subscribe`、`canvas_view` 与其他画布命令不被阻塞”与 `Arc::ptr_eq` 用例通过，并在变更说明里记录 2k/5k 画布的命令与视图耗时。
 
 ## 相关
 
-- [app 模块规格](../docs/migration/modules/app.md)
+- [app 模块规格](../docs/migration/modules/app.md#运行时与画布槽位)
 - [app 施工单](../docs/migration/tasks/app.md)
+- [remediation APP-2](../docs/migration/tasks/remediation.md#app-2)
 - [画布命令实现](../crates/app/src/save.rs)
 - [视图实现](../crates/app/src/app.rs)
 - [画布性能问题](canvas-performance.md)

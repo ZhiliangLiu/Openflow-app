@@ -21,15 +21,17 @@
 
 ## 建议下一步
 
-1. 在 `persist_tool_result` 和 assistant 图片块处理路径中，把 `AttachmentStore::publish` 返回的 `ImageReference` 追加为 `openflowImageAttachment`。
-2. 在 `build_context` 检测预算或图片数量超限时，按旧版顺序选择要卸载的图片，追加 `openflowImageOffload { images, thinking }`，并只在本轮投影中保留文字提示。
+1. 在 [AG-6](../docs/migration/tasks/remediation.md#ag-6) 把 `persist_tool_result`（拆分后位于 `crates/agent/src/attachments.rs`）里 `AttachmentStore::publish` 返回的 `ImageReference` 追加为 `openflowImageAttachment`。
+2. 按规格的图片预算规则：请求超出预算时从最旧的图片块开始卸载，先追加 `openflowImageOffload { images, thinking }` 再重建请求，同一次请求最多重建 4 次，仍超出返回 `agent.context_overflow`。
 3. 让 `openflowImageOffload` 的思考哈希与 assistant 消息内容哈希一致，并在 `build_context` 中继续过滤。
-4. 用内存附件端口和脚本模型覆盖首次保存、缓存复用、预算卸载、重开恢复、哈希不符和越界引用；收口条件为 `cargo test -p agent --locked attachment` 通过，且新增夹具在重开前后引用一致。
+4. 用内存附件端口和脚本模型覆盖首次保存、缓存复用、预算卸载、重建上限、重开恢复、哈希不符和越界引用。
+5. 收口条件：`cargo test -p agent --locked --test context` 通过，且重开前后引用一致。
 
 ## 相关
 
 - [agent 模块规格](../docs/migration/modules/agent.md)
 - [agent 施工单](../docs/migration/tasks/agent.md)
+- [修复施工单 AG-6](../docs/migration/tasks/remediation.md#ag-6)
 - `master:apps/server/src/agent/runtime/imageAttachments.ts`
 - `master:apps/server/src/agent/runtime/requests.ts`
 - `crates/agent/src/runtime.rs`

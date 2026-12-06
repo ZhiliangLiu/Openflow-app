@@ -144,7 +144,7 @@ pub fn read_skill_package(file_name: &str, bytes: &[u8], limits: ArchiveLimits) 
 
 | 端口 | 由谁实现 | 作用 |
 |---|---|---|
-| `HostServices`（HTTP、受限文件、配置、剪贴板、通知） | `app`（经 `workspace`、`connectors`）| 插件导入的宿主能力；每个调用先检查权限，接收绝对期限与取消令牌，超时和取消都要向下传递 |
+| `HostServices`（HTTP、受限文件、配置、剪贴板、通知） | `app`（文件经 `workspace`，HTTP 经 [connectors](connectors.md) 的 `WebClient::request`）| 插件导入的宿主能力；每个调用先检查权限，接收绝对期限与取消令牌，超时和取消都要向下传递。HTTP 只能访问清单 `network` 权限声明的主机，目标须解析到公网地址，宿主不提供其他 HTTP 出口 |
 | `PluginStorage` | `app`（经 `workspace`） | 保存与读取已安装的插件包与每个插件的配置 |
 
 ### 事件与错误

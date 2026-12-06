@@ -4,11 +4,11 @@
 
 ## 来龙去脉
 
-`master` 不跟踪用户的 `settings.json` 或项目目录。`workspace` 的旧格式测试使用 `crates/workspace/tests/fixtures/legacy-settings.json` 和 `legacy-project.zip`，两份都是按 `master` 的 `conf` 格式与项目布局合成的脱敏样本。
+`master` 不跟踪用户的 `settings.json` 或项目目录。`workspace` 的旧格式测试使用 `crates/workspace/tests/fixtures/legacy-settings.json` 和 `legacy-project.zip`，两份都是按 `master` 的 `conf` 格式与项目布局合成的脱敏样本，[验收](../docs/migration/modules/workspace.md#验收与测试)据此编写。
 
 ## 当前缺口
 
-没有从真实旧版运行录制的设置或项目包。旧设置中的未知顶层键、`stores["openflow.projectList"]` 的额外字段、`sceneList`、旧项目 ZIP 的边界条目和权限/时间戳组合尚未在真实数据上验证。
+没有由旧版写入代码生成的设置文件或项目包。旧设置中的未知顶层键、`stores["openflow.projectList"]` 的额外字段、`sceneList`、旧项目 ZIP 的边界条目和权限/时间戳组合尚未在旧版真实写出的字节上验证；`conf` 的序列化细节（缩进、键序）只来自推断。
 
 ## 影响
 
@@ -16,14 +16,14 @@
 
 ## 建议下一步
 
-1. 从旧版运行生成脱敏设置和项目包，去掉真实路径、凭据、用户内容与个人信息。
-2. 替换或补充现有夹具，重跑 `legacy-settings.json` 往返、项目列表迁移、ZIP 展开和同名冲突测试。
-3. 对照 `master` 的设置读写与项目包导入行为，记录逐项差异。
-4. 收口条件：新夹具通过全部 workspace 集成测试，验收记录写明来源、脱敏方式和未覆盖的旧字段。
+1. 按 [WS-10](../docs/migration/tasks/remediation.md#ws-10) 的步骤，在 `master` 工作树用旧版 `conf` 包写出设置文件，用旧版 `fflate` 打包流程生成项目 ZIP，路径和内容全部为虚构值。
+2. 把生成物放入 `crates/workspace/tests/fixtures/` 的新文件，重跑设置往返、项目列表、ZIP 展开和同名冲突测试。
+3. 收口条件：`cargo test -p workspace --locked --test settings --test archive` 使用新夹具通过，PR 说明写明生成命令、脱敏方式和未覆盖的旧字段。
 
 ## 相关
 
 - [workspace 模块规格](../docs/migration/modules/workspace.md#验收与测试)
 - [workspace 施工单](../docs/migration/tasks/workspace.md)
+- [修复施工单 WS-10](../docs/migration/tasks/remediation.md#ws-10)
 - [旧设置夹具](../crates/workspace/tests/fixtures/legacy-settings.json)
 - [旧项目包夹具](../crates/workspace/tests/fixtures/legacy-project.zip)

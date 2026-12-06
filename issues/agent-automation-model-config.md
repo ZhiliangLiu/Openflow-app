@@ -20,13 +20,17 @@
 
 ## 建议下一步
 
-1. 在 `AgentDependencies` 增加模型配置解析端口，或在 `RunAdmission` 绑定前由 `app` 提供已解析的 `ModelSelection`。
-2. 保存自动化时写入协议；加载旧记录时由 `app` 解析当前供应商配置，无法解析则保留记录并报告。
-3. 用假解析端口覆盖三种协议、缺失供应商、上下文上限和输出上限；收口条件为 `cargo test -p agent --locked automation` 通过，并断言请求使用记录对应的协议。
+1. [AG-1](../docs/migration/tasks/remediation.md#ag-1) 增加 `ModelResolver` 端口与 `ModelResolveRequest`；规格的[运行装配与工具作用域](../docs/migration/modules/agent.md#运行装配与工具作用域)规定自动化、团队、子 Agent 与临时会话共用它。
+2. [AG-3](../docs/migration/tasks/remediation.md#ag-3) 让 `crates/agent/src/automation.rs` 的 `run_options` 经 `ModelResolver` 得到协议、连接修订和上下文上限，删除固定的 `openai-completions`、`262144`、`32768`；无法解析时保留记录并以类型化状态报告。
+3. `app` 保存自动化时写入已解析的协议；旧记录在加载时由 `app` 补全。
+4. 用假 `ModelResolver` 覆盖三种协议、缺失供应商、上下文上限和输出上限。
+5. 收口条件：`cargo test -p agent --locked --test automation` 通过，并断言脚本模型收到的 `ModelSelection` 与记录对应的协议和上限一致。
 
 ## 相关
 
 - [agent 模块规格](../docs/migration/modules/agent.md)
 - [agent 施工单](../docs/migration/tasks/agent.md)
+- [修复施工单 AG-1](../docs/migration/tasks/remediation.md#ag-1)
+- [修复施工单 AG-3](../docs/migration/tasks/remediation.md#ag-3)
 - `master:apps/server/src/agent/runtime/automations.ts`
 - `crates/agent/src/automation.rs`

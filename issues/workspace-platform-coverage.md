@@ -1,29 +1,31 @@
-# workspace 只交付 macOS，其他平台和断电行为未验证
+# workspace 只在 macOS 验证，Linux、Windows 和断电行为未验证
 
 模块：workspace
 
 ## 来龙去脉
 
-`workspace` 的路径、独占发布、租约和 ACL 依赖平台原语。当前只在 macOS 默认大小写不敏感 APFS 上完成 T0 探针和集成测试；Windows 的文件身份、独占目录发布、叶子不跟随和 ACL 仍缺 stable 安全封装，Linux 未运行探针。模块规格也要求记录外部进程在最终比较与发布之间修改、以及断电时的持久性边界。
+`workspace` 的路径、独占发布、租约和 ACL 依赖平台原语。[平台原语](../docs/migration/modules/workspace.md#平台原语)表列出了三个平台的选型与已核对的来源。当前代码只有 Unix 实现（`platform.rs`、`lease.rs` 使用 `rustix`，没有 `cfg(windows)` 分支），测试只在 macOS 默认大小写不敏感 APFS 上运行。
 
 ## 当前缺口
 
-Windows/Linux 平台分支未实现；大小写敏感 APFS、NTFS 和 Linux 本地文件系统未实测。断电、目录同步、文件被外部替换和最终比较后的竞态窗口没有实测记录。`workspace.md` 只声明了 macOS 边界。
+- Linux 本地文件系统和大小写敏感 APFS 没有运行过现有路径、文件、租约、监听测试。
+- Windows 分支未实现：句柄相对打开与 reparse point 拒绝、独占发布、`File::try_lock` 租约、属主 SID 与 ACL、覆盖式重命名的 5 秒重试（模块规格的“原子写”一节）。独占发布原语与 ACL 的安全封装属于模块规格“待定问题”中的所有者问题，决定前这些调用在 Windows 上应返回 `UnsupportedFilesystem`。
+- 断电、目录同步、外部替换和最终比较后的竞态窗口没有实测记录。
 
 ## 影响
 
-在 Windows/Linux 上无法安全打开项目或保存；在不支持的原语上可能退化为不安全操作，或把外部修改误判为可覆盖。断电后可能丢失最近发布或留下临时文件。
+在 Windows 上无法打开项目或保存；在不支持的原语上可能退化为不安全操作，或把外部修改误判为可覆盖。断电后可能丢失最近发布或留下临时文件。
 
 ## 建议下一步
 
-1. 按平台实现 `platform.rs` 的目录打开、身份比较、独占发布和 ACL 分支；Linux 先跑 `openat2` 探针，Windows 先确认稳定 API。
-2. 在 APFS 大小写敏感卷、NTFS、Linux 本地文件系统运行现有路径/文件/租约测试。
-3. 增加外部替换、最终比较后修改、断电/强杀后的临时文件和目标完整性测试。
-4. 收口条件：三个平台的目标测试通过，验收记录列出文件系统、挂载选项和未支持边界。
+1. [WS-9](../docs/migration/tasks/remediation.md#ws-9)：在 Linux（CI 容器）与大小写敏感 APFS 卷运行 `cargo test -p workspace --locked`，补齐失败项；增加强杀后暂存名与目标完整性测试。
+2. Windows：所有者先决定模块规格“待定问题”中的 ACL 与独占发布方案，再为 `platform.rs` 与 `lease.rs` 增加 `cfg(windows)` 分支并在 NTFS 上运行同一套测试。
+3. 收口条件：Linux、大小写敏感 APFS、NTFS 三处 `cargo test -p workspace --locked` 通过，PR 说明列出文件系统、挂载选项和未支持边界。
 
 ## 相关
 
-- [workspace 模块规格](../docs/migration/modules/workspace.md#验收与测试)
+- [workspace 模块规格](../docs/migration/modules/workspace.md#平台原语)
 - [workspace 施工单](../docs/migration/tasks/workspace.md)
+- [修复施工单 WS-9](../docs/migration/tasks/remediation.md#ws-9)
 - [平台实现](../crates/workspace/src/platform.rs)
-- [文件写入实现](../crates/workspace/src/files.rs)
+- [租约实现](../crates/workspace/src/lease.rs)

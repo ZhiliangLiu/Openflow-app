@@ -11,6 +11,7 @@
 3. 每项任务运行 `cargo build -p logging --locked` 和本任务列出的测试。全部任务完成后执行 §7。只用 debug 构建。中间阶段因尚未接入的类型和函数可能有 Rust `dead_code` 警告，完成后要通过 Clippy，途中不要压掉这些警告。
 4. 日志初始化要先于桌面入口加载。用 `git show master:apps/desktop/src/bootstrap.ts` 核对 Windows `console` 包装与其后的 `import("./index")`。旧 `app.log` 原位保留，T10 用合成旧文件检查。用 `git show master:apps/server/src/utils/media/debug.ts` 读 `runProviderSource`，延续有界采集和脱敏原则。原生版日志字段、存储和诊断包采用 [logging 契约](../modules/logging.md)。
 5. 实际注册、受控故障和生命周期由 `logging` 独立验证。它无外部业务端口。`app` 在 GPUI 前调用 `init` 并持有 guard，接入和 UI 文案的测试见 §7。
+6. 事件词表、过滤规则优先级、诊断导出（目的地、范围、记录上限、取消）、启动失败文件、`GpuBackend`、`LogQuery::with_project_id` 与 `PreviousRun::panic_observed` 以 [模块规格](../modules/logging.md) 为准。T1、T2、T4、T6、T7、T8、T10 的代码块按这些规则改写，对应任务见 [修复施工单](remediation.md#logging) 的 LOG-1 至 LOG-5。
 
 ## 3. 依赖图与并行批次
 
@@ -4069,11 +4070,11 @@ mod tests {
 
 - **目的**　生成可交给用户的脱敏诊断包，保护现存文件并能在导出错误时收尾。
 - **前置**　T1 的公共类型和版本清洗、T4 的短读和 T9 的安全报告接口。
-- **文件与接口**　修改 `crates/logging/src/diagnostics.rs`。T10 调用 `export(&Database, &Path, &ExportRange, &Path, &str) -> Result<DiagnosticsReport, LogError>`。所有打开、序列化、写入和清理失败归为 `LogError::Export`。
+- **文件与接口**　修改 `crates/logging/src/diagnostics.rs`。T10 调用 `export(&Database, &Path, &ExportRange, &dyn Fn() -> bool, &str) -> Result<DiagnosticsReport, LogError>`，日志目录由第二个参数给出。打开、序列化、写入和清理失败归为 `LogError::Export`，取消归为 `LogError::ExportCancelled`。
 - **步骤**
   1. 用下列完整内容替换 `crates/logging/src/diagnostics.rs`。
   2. 执行本项测试与 debug 构建。
-- **注意事项**　在用户选定目录下独占创建诊断目录。先取最大行 ID，随后用短事务分页，持续写日志时也能结束，不保证导出期间未被维护删除的行仍可见。成功返回与错误清理均核对目录和文件身份，文件在原路径被替换时保留替代项。从白名单运行证据重建符合条件的 panic 报告。无日志，UI 映射导出结果。
+- **注意事项**　在 `<日志目录>/exports/` 下独占创建诊断目录，不接受调用方指定的目的地，范围、记录上限与取消按 [模块规格 › 诊断导出](../modules/logging.md#诊断导出)。先取最大行 ID，随后用短事务分页，持续写日志时也能结束，不保证导出期间未被维护删除的行仍可见。成功返回与错误清理均核对目录和文件身份，文件在原路径被替换时保留替代项。从白名单运行证据重建符合条件的 panic 报告。无日志，UI 映射导出结果。
 - **测试**　验证独占冲突和失败清理只移除本次文件，Unix 验证原路径被替换时保留替代项。T10 覆盖公共导出、隐私和报告链接。
 - **完成条件**　`cargo test -p logging --locked --lib diagnostics::tests` 通过 2 项（Unix，Windows 跳过原路径替换用例），debug 构建退出 0。
 
@@ -4918,7 +4919,7 @@ mod tests {
   1. 用下列内容替换 `crates/logging/src/handle.rs`。验证目录，完成落点启动后注册进程订阅器。将桥接冲突记为部分降级。
   2. 创建 `crates/logging/tests/logging.rs` 为下列内容。通过当前测试二进制的子进程运行涉及全局状态的场景。
   3. 执行 §7。
-- **注意事项**　调用方按目标和级别指定过滤。非法规则不替换旧过滤配置。对已有日志目录先验证类型和权限，再使用规范路径。guard 在后台释放，最多等待 3 秒。无递归日志。调用方通过下面的稳定键本地化。
+- **注意事项**　调用方按目标和级别指定过滤。非法规则不替换旧过滤配置。初始过滤规则的优先级与 `FilterPinned` 见 [模块规格 › 过滤规则优先级](../modules/logging.md#过滤规则优先级)。`record_startup_failure` 与 `init` 同在 `handle.rs`，见 [启动失败文件](../modules/logging.md#启动失败文件)。对已有日志目录先验证类型和权限，再使用规范路径。guard 在后台释放，最多等待 3 秒。无递归日志。调用方通过下面的稳定键本地化。
 - **测试**　公共 API 子进程覆盖全局状态、桥接干净路径和冲突、旧 app.log 原样保留、安全字段、数据库/WAL/实时/导出/stderr/回退隐私、并发进程和正常退出优先级。Unix 验证报告链接不会被复制。
 - **完成条件**　`cargo test -p logging --locked --test logging` 通过 7 项，随后执行最终验收。
 
@@ -5524,13 +5525,21 @@ fn subprocess() -> Result<(), Box<dyn Error>> {
 | `LogError::Export` | `log.error.export` | Exporting diagnostics failed. | 导出诊断信息失败。 |
 | `LogError::Worker` | `log.error.worker` | The logging worker is unavailable. | 日志写入线程不可用。 |
 | `LogError::AlreadyInitialized` | `log.error.already_initialized` | Logging was already initialized. | 日志已初始化。 |
+| `LogError::InvalidEvents` | `log.error.invalid_events` | The log event list is not valid. | 日志事件列表无效。 |
+| `LogError::FilterPinned` | `log.error.filter_pinned` | The log filter is fixed by the OPENFLOW_LOG environment variable. | 日志过滤规则由环境变量 OPENFLOW_LOG 固定。 |
+| `LogError::ExportCancelled` | `log.error.export_cancelled` | Exporting diagnostics was cancelled. | 已取消导出诊断信息。 |
 | 存储降级 | `log.status.storage_degraded` | The log database is unavailable. New logs use a fallback file when possible. | 日志数据库不可用，新日志会尝试写入回退文件。 |
+| 回退文件失败 | `log.status.fallback_failed` | Logs could not be written to the database or the fallback file. | 日志无法写入数据库或回退文件。 |
+| `FilterSource::EnvironmentRejected` | `log.status.filter_environment_rejected` | The OPENFLOW_LOG value is not valid and was ignored. | OPENFLOW_LOG 的值无效，已忽略。 |
+| 日志初始化失败 | `log.startup.unavailable` | Logging could not start. Details were saved to the startup failure file. | 日志无法启动，详情已写入启动失败文件。 |
 | `log` 桥接注册冲突 | `log.status.bridge_degraded` | Some third-party logs cannot be captured. | 部分第三方日志无法采集。 |
 | `FlushOutcome::Degraded` | `log.status.flush_degraded` | The log writer could not confirm that all logs reached the database. | 日志写入线程无法确认所有日志均已写入数据库。 |
 | `FlushOutcome::TimedOut` | `log.status.flush_timed_out` | The log writer did not respond in time. | 日志写入线程未及时响应。 |
 | `RunExit::PanicObserved` | `log.previous_run.panic_observed` | An application error was recorded during the previous run. | 上次运行期间记录到应用异常。 |
 | `RunExit::SuspectedAbnormal` | `log.previous_run.suspected_abnormal` | The previous run may have ended unexpectedly. | 上次运行可能异常退出。 |
 | 导出成功 | `log.export.done` | Diagnostics exported. | 诊断信息已导出。 |
+| 导出被记录上限截断 | `log.export.truncated` | Only the newest records were exported. | 只导出了最新的记录。 |
+| `PreviousRun::panic_observed` | `log.previous_run.panic_recorded` | An application error was recorded during the previous run, although it exited normally. | 上次运行虽然正常退出，期间仍记录到应用异常。 |
 
 ## 7. 最终验收
 

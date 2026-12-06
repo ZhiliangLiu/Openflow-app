@@ -19,14 +19,15 @@
 
 ## 建议下一步
 
-1. 使用锁定版本的旧版运行时录制 v1/v2/v3、分支、压缩、自定义条目、子 Agent、目标轮次和自动化文件。
-2. 按 `crates/agent/tests/fixtures/README.md` 的脱敏规则去除凭据、路径和个人内容，保留记录顺序与未知字段。
-3. 用同一批样本比较 Rust 与旧版的叶、投影、压缩摘要和 CJK 估算；记录差异并修正实现或明确偏差。
-4. 收口条件为 `cargo test -p agent --locked fixtures` 通过，且对照记录包含样本来源、校验和和压缩切点结果。
+1. 按 [AG-10](../docs/migration/tasks/remediation.md#ag-10) 使用锁定版本的旧版运行时在临时工作区录制 v1/v2/v3、分支、压缩、自定义条目、子 Agent、目标轮次和自动化文件。
+2. 按 `crates/agent/tests/fixtures/README.md` 的脱敏规则去除凭据、路径和个人内容，保留记录顺序与未知字段，并在 README 记录样本来源与校验和。
+3. 用同一批样本比较 Rust 与旧版的叶、投影、压缩摘要和 CJK 估算，记录差异并修正实现或明确偏差。
+4. 收口条件：`cargo test -p agent --locked --test legacy` 通过，且对照记录包含样本来源、校验和和压缩切点结果。
 
 ## 相关
 
 - [agent 模块规格](../docs/migration/modules/agent.md)
 - [agent 施工单](../docs/migration/tasks/agent.md)
+- [修复施工单 AG-10](../docs/migration/tasks/remediation.md#ag-10)
 - `crates/agent/tests/fixtures/README.md`
 - `crates/agent/src/session.rs`

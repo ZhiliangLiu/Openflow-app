@@ -93,10 +93,10 @@ MediaRequest → MediaClient → 适配器提交与查询 → TaskEvent → app
 - **前置**　T2 媒体契约。
 - **文件**　修改 `src/media.rs`；创建 `tests/media_recovery.rs`。
 - **接口**　实现 `MediaClient::{new,generate,resume,price,balance}`、`ProviderRegistry` 的注册与查找、`MediaCheckpoint::effective_stage`。
-- **步骤**　`Started` 后先保存 `Prepared`；发送前失败返回 `NotSubmitted`。接单后保存 `Accepted`，保存失败时保留内存远端 ID、尝试 `cancel`，成功则 `Cancelled`，否则 `ResultUnknown`。按适配器声明的超时轮询，结果先保存数量与可持久化 URL，再把 URL 下载为字节。恢复优先使用已验证索引与已保存资源，不重放提交。校验重复/越界索引、适配器身份与连接修订。
+- **步骤**　`Started` 后先保存 `Prepared`；发送前保存失败返回 `NotSubmitted`。接单后保存 `Accepted`，保存失败时保留内存远端 ID、继续轮询与下载并发出 `providers.checkpoint_unsaved`，不尝试远端取消；结果列表保存失败返回 `ResultUnknown`。按适配器声明的三个期限（提交、任务、下载）计时，结果先保存数量与可持久化 URL（全部为 URL 时才写 `assets`），再把 URL 下载为字节；下载失败返回 `ResultUnknown`，401/403/404/410 先刷新一次地址。恢复优先使用已验证索引与已保存资源，不重放提交；`Prepared` 且无远端 ID 返回 `ResultUnknown`。校验重复/越界索引，身份或连接修订变化时仍允许恢复，只禁止重新提交。
 - **注意事项**　签名 URL 可进本地检查点但不得进日志；`Verified` 集合只跳过下载，不删除检查点证据；单件媒体上限 100 MiB；取消本地等待时远端未确认用 `ResultUnknown`。
 - **日志与本地化**　`task_id` 字段记录开始、提交、轮询、下载、终态；检查点失败与结果未知记 `warn`；不记录提示词或文件内容。
-- **测试与完成条件**　`cargo test -p providers --test media_recovery` 通过。覆盖发送前失败、接单后保存失败取消、身份变更、超时、已验证索引、重复索引和旧资产字段往返。
+- **测试与完成条件**　`cargo test -p providers --test media_recovery` 通过。覆盖发送前失败、接单后保存失败继续、结果保存失败、身份变更后仍可恢复、下载超时与刷新、已验证索引、重复索引和旧资产字段往返。
 
 ### T5 适配来源
 
@@ -107,7 +107,7 @@ MediaRequest → MediaClient → 适配器提交与查询 → TaskEvent → app
 - **步骤**　模板完整校验后才注册：版本、ID、label/icon/rules、基地址、认证冲突、模型唯一性、路径、请求方法、状态分类、JSON Pointer 和 `assetOrigins`。实现同步资源、异步远端 ID/轮询、报价和余额。`volcengine` 使用一个供应商暴露 Seedream 与 Seedance，支持 `baseUrl`、`videoModel`、`imageModel` 覆盖；图片同步、视频异步、DELETE 取消；不支持报价与余额。
 - **注意事项**　模板 GET 不带 JSON 体；异步轮询只 GET；远端 ID 作为单段百分号编码；不把凭据或 URL 查询参数写入错误。
 - **日志与本地化**　复用 T4 的 `task_id` 日志；模板未知字段记 `debug`。错误码沿用 `providers.*`。
-- **测试与完成条件**　`cargo test -p providers --test media_adapters` 通过。覆盖模板同步、异步、报价、余额、重复模型、非法路径、认证冲突；火山图片、视频、取消和保存失败取消。
+- **测试与完成条件**　`cargo test -p providers --test media_adapters` 通过。覆盖模板同步、异步、报价、余额、重复模型、非法路径、认证冲突；火山图片、视频、取消和接单后保存失败继续。
 
 ### T6 复核与交接
 

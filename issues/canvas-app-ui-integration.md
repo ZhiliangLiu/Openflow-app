@@ -4,11 +4,11 @@
 
 ## 来龙去脉
 
-`canvas` 的模块测试覆盖文档、结构、历史、剪贴板和查询，但 GPUI 操作与测量、真实剪贴板令牌、跨项目粘贴、素材删除授权、节点类型/工具权限和文本复制 hook 属于 `app`/`ui` 联调。`app` 的首批保存链路已经接通真实 `canvas` 和 `workspace`，但这些界面相关路径还没有验收。
+`canvas` 的模块测试覆盖文档、结构、历史、剪贴板和查询，但 GPUI 操作与测量、真实剪贴板令牌、跨项目粘贴、素材删除授权、节点类型/工具权限和复制钩子属于 `app`/`ui` 联调。复制钩子的数据补丁和引用键契约由 [CV-4](../docs/migration/tasks/remediation.md#cv-4) 落地；本 issue 只记录剩余的界面联调验收。
 
 ## 当前缺口
 
-没有使用真实 `CanvasSession`、真实剪贴板令牌和 GPUI 视图的集成测试。磁盘冲突后的重载、取消等待、跨项目剪贴板、活动节点素材保护和节点类型权限只在模块级假实现或代码审阅中检查。
+没有使用真实 `CanvasSession`、真实剪贴板令牌和 GPUI 视图的集成测试。磁盘冲突后的重载、取消等待、跨项目剪贴板、活动节点素材保护和节点类型权限只在模块级假实现或代码审阅中检查；`DuplicateNodes` 与 `FinishGroupDrag` 同批的拖动复制路径依赖 `app` 与 `ui` 接线（[CV-5](../docs/migration/tasks/remediation.md#cv-5) 之后）。
 
 ## 影响
 
@@ -16,7 +16,7 @@
 
 ## 建议下一步
 
-1. 在 `app`/`ui` 集成测试中使用真实 `canvas` 和 `workspace`，覆盖剪贴板令牌的过期、跨项目和撤销。
+1. 在 `app`/`ui` 的施工单中为真实 `canvas` 与 `workspace` 的集成测试建任务，覆盖剪贴板令牌过期、跨项目和撤销，以及拖动复制同批撤销。
 2. 覆盖测量完成前布局、取消测量、磁盘冲突重载和最后画布保护。
 3. 用真实 GPUI 视图测拖放、框选、分组拖动和缩放平移的输入到绘制延迟。
 4. 收口条件：集成测试通过，并在验收记录中列出仍由人工完成的 GPUI 交互项。
@@ -25,6 +25,7 @@
 
 - [canvas 模块规格](../docs/migration/modules/canvas.md#验收与测试)
 - [canvas 施工单](../docs/migration/tasks/canvas.md)
+- [修复施工单 CV-4](../docs/migration/tasks/remediation.md#cv-4)
 - [app 模块规格](../docs/migration/modules/app.md)
 - [canvas 剪贴板实现](../crates/canvas/src/clipboard.rs)
 - [app 保存链路测试](../crates/app/tests/save_chain.rs)
