@@ -370,13 +370,7 @@ cargo metadata --locked --format-version 1 --no-deps
 | 模块验收项 | [模块规格 › 验收与测试](../modules/types.md#验收与测试) 的每一行对应：标识符 → T2；稳定码 → T3；进度、任务事件 → T5；取消令牌 → T6 `child_token_follows_parent_only`；`AppError` → T4 与 T6 快照；线程与依赖 → T6 `public_types_are_send_sync_static` 与 `cargo metadata`。 |
 | 依赖边 | `cargo metadata` 检查无内部依赖，且 `types` 不依赖 `logging`。 |
 | 失败、取消与进度路径 | 解析失败（T2、T3）、反序列化失败与规整（T4）、进度未知与无效值（T5）、取消传播（T6）。本 crate 没有 IO，没有其他失败路径。 |
-| 缺口如实列出 | §8。 |
 
 ### UI 本地化交接
 
 `types` 不定义错误码或阶段码，没有需要登记到 `ui` 施工单的键。`ui` 施工单需要实现两条映射规则：`ErrorCode` → `error.<code>`，`StageCode` → `task.stage.<code>`，未映射的码显示通用文案并附码。见 [ui 模块规格 › 多语言](../modules/ui.md#多语言)。
-
-## 8. 未决项与已知缺口
-
-- 事件序列由生产者遵守，验收归属见 [模块规格 › 验收与测试](../modules/types.md#验收与测试)。
-- `Output` 大对象是否改为句柄，见 [模块规格 › 待定问题](../modules/types.md#待定问题)。

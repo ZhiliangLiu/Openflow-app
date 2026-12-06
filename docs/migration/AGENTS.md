@@ -98,7 +98,7 @@ library/<name>/    自研通用包
 3. 模块文档列出的验收项通过，包括模块读写用户数据时的旧数据往返（夹具是 `tests/fixtures/` 下真实项目的副本，不含密钥和个人数据）以及与 `master` 的行为对比。
 4. 依赖边符合上述规则。
 5. 覆盖取消、失败和进度路径，而不只是成功路径。
-6. 模块文档如实列出剩余待定问题和已知缺口；跳过的测试有解释。
+6. 模块文档如实列出剩余待定问题；已知缺口只在 `issues/` 记录，模块文档和施工单不重复；跳过的测试有解释。
 7. 通过本文件的范围检查。
 
 `app` 与 `ui` 以同样方式交付；它们的集成测试先用假实现，后用真实模块。
@@ -106,6 +106,10 @@ library/<name>/    自研通用包
 ## 不迁移
 
 不要移植或设计：服务器、Web 和移动部署形态，或作为产品界面的旧 Web UI；云社区功能；在线插件市场；多租户功能（管理、网关、计费）及其代码（`apps/server/src/utils/multiTenant/`、`routes/multiTenant/`、`packages/multiTenant/`、`apps/web/src/pages/multiTenant/`、`apps/web/src/stores/multiTenant.ts`）；或 Express HTTP 外壳（`apps/server/src/app.ts`、`core.ts`、`router.ts`，以及 `routes/` 中的路由包装）。服务器路由和 Web 视图背后的行为与业务逻辑只作为桌面行为迁移，路径以模块文档所写的为准。
+
+## 已知缺口
+
+设计和实现中发现的能力缺陷、未实现路径或未验证行为，记录到 `../../issues/<module>-<slug>.md`，遵守 [`../../issues/AGENTS.md`](../../issues/AGENTS.md)，并更新 `../../issues/README.md` 索引。`issues/` 是已知缺口的唯一入口：模块文档和施工单不记录缺陷，也不保留缺口摘要或章节；每个 issue 的“相关”必须链接对应的模块文档和施工单。不要用代码注释、TODO、`shortcut:` 或会话记录代替缺口文件；修复时按 `issues/AGENTS.md` 的规则一次修完，并把文件移入 `archive/issues/`。
 
 ## 文档规范
 

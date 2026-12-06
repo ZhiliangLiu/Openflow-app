@@ -134,7 +134,7 @@ Agent 工具调用 ──app──▶ RequestContext ────────┤
 3. 用 `cargo test -p workspace --locked --lib archive` 验证权限、树内容替换、路径复用、取消和原项目解包回归。
 
 - **目的**　将四类客户端装配进桌面进程，保证设置、授权、工具发布与项目生命周期归属一致。
-- **前置**　T1–T6。复用 [Agent 装配](app.md#9-供应商与-agent-装配)的运行作用域、工具注册、任务及审批接口，并核对 `SettingsStore::set` 的冲突语义。
+- **前置**　T1–T6。复用 [Agent 装配](app.md#8-供应商与-agent-装配)的运行作用域、工具注册、任务及审批接口，并核对 `SettingsStore::set` 的冲突语义。
 - **文件**　修改 `crates/app/{Cargo.toml,src/app.rs,src/contracts.rs}` 与根 `Cargo.lock`，新增 `crates/app/src/connectors.rs` 与 `crates/app/tests/connectors_integration.rs`。同一装配提交串行更新根锁文件。
 - **接口**　`AppHandle` 按 [宿主装配契约](../modules/connectors.md#宿主装配契约)公开设置读取、设置更新与操作入口。Agent 工具适配实现 `agent::Tool`，媒体、画布和已有的工具适配沿用各自作用域。
 - **步骤**　先装配版本化设置和安全投影，再将授权和凭据随连接修订注入对应客户端。将客户端输出变成 Agent 内容或面向视图的状态。按规格为受影响连接关闭派发，设置发布成功后原子切换注册表。磁盘冲突时重读设置再打开派发。已有连接只用于收尾。应用退出停止新派发，取消会话，回收由应用启动的进程。全程使用当前项目、运行和连接修订重新核对延迟回传。

@@ -5556,9 +5556,3 @@ cargo metadata --locked --format-version 1 --no-deps
 | 平台与设备 | macOS、Windows、Linux 各运行上述命令，抽测本地目录和 ACL、文件占用、WAL/回退、关闭期限。分别执行进程强杀和设备断电场景，按 `synchronous=NORMAL` 判断持久性。 |
 
 验证环境：macOS 15.8.3 x86_64、Rust 1.100.1、SQLite 3.54.1。验证结果：build、fmt、Clippy 与全量 logging 测试报告单元测试 35 项、集成测试 7 项、文档测试 0 项。工作区 Cargo 清单报告未使用的 `ui` workspace 依赖。锁文件 SHA-256 为 `28d9a8a8fe1bce66bb98c5a458c59fdfe82359e17a3e26a4c178ec4a08bafd76`。
-
-## 8. 未决项与已知缺口
-
-- 真实 Windows、Linux 文件权限、设备断电和 GPUI 生产负载尚未实测，完成 §7 平台与性能验收后交付。
-- 日志目录由 `app` 选择并传入，Windows 使用该目录继承的 ACL，须在接入时核验。默认目录选择见 [模块规格](../modules/logging.md#待定问题)。
-- 诊断导出按批读取。接近容量阈值的导出样本仍需实测耗时和峰值内存，再按本文规格确认压缩、取消和进度。关键词和项目标识的后续评估同见模块规格。

@@ -6,10 +6,10 @@
 
 ## 2. 实现约定
 
-- 在独立 worktree 工作。只改任务列出的文件，按 [Rust 约定](../../../crates/AGENTS.md) 和 [迁移依赖规则](../AGENTS.md) 执行。实现文件不写注释，测试之外禁止 `unwrap`、`panic!` 和 `unsafe`。只使用迁移计划已批准的依赖。T1 登记前以固定样本比较时区候选，选型记录与依赖变更一起评审。
+- 在独立 worktree 工作。只改任务列出的文件，按 [Rust 约定](../../../crates/AGENTS.md) 和 [迁移依赖规则](../AGENTS.md) 执行。实现文件不写注释，测试之外禁止 `unwrap`、`panic!` 和 `unsafe`。只使用迁移计划已批准的依赖。时区使用 `chrono` 0.4 + `chrono-tz` 0.10，固定样本与依赖变更一起评审。
 - 以模块规格的公开契约为准。对照旧行为时用 `git show master:<路径>`。会话夹具使用锁定的 Pi 0.85.1、`bun.lock` 校验和与 Openflow 补丁，去除凭据、可识别路径、个人内容，保留字段和记录顺序。
 - 文本流使用脚本化 `ModelStream`，存储使用内存假端口或临时目录。录制、回放和自动验收均使用固定输入。真实适配器由 `app` 接入，验收范围见 [app 契约](../modules/app.md#契约contracts)。
-- 核对本施工单列出的构建和验收命令。结构化日志只记录会话与运行 ID、字节数、计数、耗时和稳定码。i18n 交接遵循 [UI 多语言映射](../modules/ui.md#多语言)。
+- 核对本施工单列出的构建和验收命令。结构化日志只记录会话与运行 ID、字节数、计数、耗时和稳定码。i18n 交接遵循 [UI 多语言映射](../modules/ui.md#多语言)；本模块只返回稳定码与模型可见的工具/提示词文本，不生成界面文案。`ui` 施工单建立时按模块文档的错误码表补键。
 
 ## 3. 依赖图与并行顺序
 
@@ -27,11 +27,11 @@ T1 单独更新 crate 根、清单和工作区锁文件。各任务分支只改�
 
 | 文件 | 所属任务与职责 |
 |---|---|
-| `crates/agent/src/agent.rs`、`crates/agent/src/contracts.rs`、`crates/agent/Cargo.toml`、`Cargo.lock` | T1。模块声明、共享输入输出、宿主端口与依赖 |
-| `crates/agent/src/session.rs`、`crates/agent/tests/fixtures/session-v1.jsonl`、`crates/agent/tests/fixtures/session-v2.jsonl`、`crates/agent/tests/fixtures/session-v3.jsonl` | T2。旧会话树、历史操作、附件读取与覆盖 |
+| `crates/agent/src/agent.rs`、`crates/agent/src/contracts.rs`、`crates/agent/src/session.rs`、`crates/agent/src/schedule.rs`、`crates/agent/src/runtime.rs`、`crates/agent/src/modes.rs`、`crates/agent/src/automation.rs`、`crates/agent/Cargo.toml`、`Cargo.lock` | T1。模块声明、共享输入输出、宿主端口、依赖与可编译的占位实现 |
+| `crates/agent/src/session.rs`、`crates/agent/tests/fixtures/session-v1.jsonl`、`crates/agent/tests/fixtures/session-v2.jsonl`、`crates/agent/tests/fixtures/session-v3.jsonl`、`crates/agent/tests/fixtures/README.md` | T2。旧会话树、历史操作、附件读取与覆盖；夹具来源见 README |
 | `crates/agent/src/schedule.rs`、`crates/agent/tests/fixtures/agent-automations.json` | T3。日历计算、自动化快照与旧格式夹具 |
 | `crates/agent/src/runtime.rs`、`crates/agent/tests/runtime.rs` | T4。模型循环、工具派发、队列、快照与取消 |
-| `crates/agent/src/modes.rs`、`crates/agent/tests/modes.rs` | T5。计划、目标、子运行与团队 |
+| `crates/agent/src/modes.rs` | T5。计划与目标状态机；测试在文件内 |
 | `crates/agent/src/automation.rs`、`crates/agent/tests/automation.rs` | T6。认领、时钟、退出和失败恢复 |
 
 ## 5. 数据流
@@ -58,7 +58,7 @@ AutomationStore → 持久认领 → RunAdmission → 同一运行入口
 - **步骤**
   1. 在 `contracts.rs` 定义会话、运行、队列、工具、模式和调度值类型。定义 `SessionStore`、`AttachmentStore`、`ModelStream`、`QuestionSink`、`RunAdmission`、`AutomationStore`、`AutomationLease`、`SkillCatalog`、`TeamCatalog` 和 `Clock`，为试验使用的假端口保留相同签名。
   2. 在 `contracts.rs` 给 `AgentError` 实现稳定码和 `AppError` 转换。供应商错误用稳定码作为原因。构造器校验文件名、ID 与受限输入。
-  3. 在 crate 根声明实现模块，统一公开重导出。更新批准的依赖后固定锁文件。
+  3. 在 crate 根声明实现模块，统一公开重导出。写入并固定以下依赖：`chrono` 0.4、`chrono-tz` 0.10、`futures` 0.3、`serde` 1（`derive`）、`serde_json` 1、`sha2` 0.10、`thiserror` 2、`tokio` 1（`macros`、`rt`、`sync`、`time`）、`uuid` 1（`v4`）；测试依赖 `insta` 1（`json`）与 `tempfile` 3。时区选择用固定样本复核后与 `MIGRATION_PLAN.md` §3 一并登记。
 - **要点**　`SessionRevision` 和 `AutomationRevision` 是宿主管理的比较标记，Agent 只传递。`RunAdmission` 接收所有权独立的 `RunCompletion`。宿主登记观察者后才返回确认，启动仍竞争同一取消状态。契约声明不执行 I/O，错误码由 UI 本地化，无运行日志。
 - **测试**　在 `contracts.rs` 覆盖会话文件名、输入限制、稳定码与原因链，使用固定字符串。
 - **完成条件**　`cargo build -p agent --locked`、`cargo test -p agent --locked contracts`、`cargo metadata --locked --no-deps --format-version 1` 均退出 0。Agent 本地依赖边为 `logging`、`providers` 和 `types`。
@@ -96,7 +96,7 @@ AutomationStore → 持久认领 → RunAdmission → 同一运行入口
 - **目的**　使用户运行和后续的内部运行共用可停止、可重订阅的模型循环。
 - **前置**　T1 的模型流、工具、提问及运行绑定接口，T2 的会话树与条件提交。对照 `master:apps/server/src/agent/runtime/index.ts`、`requests.ts`、`delivery.ts`、`prompt.ts`、`resources.ts`、`sessions.ts` 的运行、队列与资源函数，以及 `master:patches/piAgentCore.patch`、`master:patches/piCodingAgent.patch`。在 `master:apps/server/src/agent/runtime/` 下按完整路径分别读取。
 - **文件**　实现 `crates/agent/src/runtime.rs`。创建 `crates/agent/tests/runtime.rs`。
-- **接口**　实现规格中的 `send`、`stop`、`subscribe`、`queue`、`edit_queued`、`RunHandle::start`、`RunHandle::completion` 和 `EventStream::next`。提供私有共享入口 `AgentRuntime::prepare_internal(&self, run: InternalRun, message: UserMessage, options: RunOptions) -> Result<RunHandle, AgentError>`，让子运行和调度取得预备句柄，经 `RunAdmission` 绑定后启动。
+- **接口**　实现规格中的 `open_session`、`list_sessions`、`send`、`stop`、`subscribe`、`queue`、`edit_queued`、`apply`、`RunHandle::start`、`RunHandle::completion` 和 `EventStream::next`。运行内提供 `exit_plan_mode`、`getGoal`、`updateGoal`、`subAgent`、`report` 五个内置工具；前三个调用 `modes.rs` 的状态机，后两个使用 `RunAdmission` 和子会话。`AgentRuntime::new` 校验工具重名并返回 `Result`。
 - **步骤**
   1. 在 `runtime.rs` 用一个准备入口供发送新消息、重发、显式压缩和目标启动登记运行及取消令牌。启动前保留运行槽，不执行请求和会话变更。在同一观察边界决定先启动还是先取消。先启动的运行仍可接受后续取消。在取消或放弃未启动句柄时发布终态并按运行 ID 释放运行槽。终态观察者不保留启动所有权。
   2. 在 `runtime.rs` 组装系统提示词、授权资源、附件、历史和压缩上下文，消费规范化文本流。以请求范围和供应商块 ID 识别文本与思考。只从已成功提交的块回传不透明数据，并核对当前供应商、协议与宿主连接修订。仅在 `FinishReason::ToolCalls` 且所有调用完整时调度。检查计划模式、工具权限与 schema，持久提交变更调用记录后再派发。宿主实际提交前再次核对权限。普通工具错误进入模型上下文，副作用待核对或会话结果写入失败使用 `agent.tool_result_unknown` 停止运行。提问只等待所属请求的有效宿主答复。
@@ -110,15 +110,15 @@ AutomationStore → 持久认领 → RunAdmission → 同一运行入口
 
 - **目的**　让计划、目标和团队流程复用同一会话身份、取消链和宿主交互。
 - **前置**　T2 的分支和持久提交、T4 的运行准备与计划模式工具限制。对照 `master:apps/server/src/agent/runtime/plan.ts` 的 `createPlanTool`、`readAgentPlan`，`master:apps/server/src/agent/runtime/goal.ts` 的 `applyGoalCommand`、`beginGoalRound`、`finishGoalRun`，以及规格列出的 `subAgent.ts`、`delegation.ts`、`agentTeam.ts` 和 `report.ts`。
-- **文件**　实现 `crates/agent/src/modes.rs`。创建 `crates/agent/tests/modes.rs`。
+- **文件**　实现 `crates/agent/src/modes.rs`，测试放在文件内的 `#[cfg(test)]`。
 - **接口**　实现 `AgentRuntime::apply` 中的计划和目标命令，以及消费 `ToolContext` 的内置计划审阅和团队工具。项目、会话与活动运行绑定由宿主验证。
 - **步骤**
-  1. 在 `modes.rs` 按分支保存计划状态，验证提交的 Markdown，通过 `QuestionSink` 等待审阅。仅当前项目、分支、模式修订与工具调用的批准有效，状态持久提交后打开写能力。
+  1. 在 `modes.rs` 按分支保存计划状态，验证提交的 Markdown，通过 `QuestionSink` 等待审阅。仅当前项目、分支与当前工具调用的批准有效；计划状态保持 bool，不引入额外模式修订。状态持久提交后打开写能力。
   2. 在 `modes.rs` 实现目标引用、每轮持久记录、轮次上限、暂停和受阻。以旧版 `revision` 和 `maxRounds` 作为验收对照。
-  3. 在 `modes.rs` 由 `TeamCatalog` 读取团队定义与成员资料，验证父子关系拥有同一个已授权工作区，传递收窄后的权限和取消令牌。子运行经 `RunAdmission` 注册完成观察并绑定许可，随后使用 `start`。将报告与同伴消息按目标会话验证并先提交。聚合用量时按子运行 ID 去重。
+  3. 由 `TeamCatalog` 读取团队定义与成员资料，验证父子关系拥有同一个已授权工作区，传递收窄后的权限和取消令牌。子运行经 `RunAdmission` 注册完成观察并绑定许可，随后使用 `start`。将报告与同伴消息按目标会话验证并先提交。聚合用量时按子运行 ID 去重。
 - **要点**　计划模式的限制由执行阶段强制。损坏或属于其他项目的会话不能证明授权，项目旧路径不能提供授权。等补充输入时使用 `inputRequired`。仅记录父子运行 ID、状态和耗时，拒绝授权记录稳定码。计划、目标、团队状态交给 UI 本地化。
 - **测试**　固定 `QuestionSink` 和团队目录，覆盖无回复、拒绝、批准、旧模式或旧分支的答复、取消、持久化失败、计划写入拦截、达轮次上限、目标版本冲突、伪造或损坏会话拒绝授权、用量去重，以及子运行不得在绑定之前产生请求。
-- **完成条件**　`cargo build -p agent --locked` 和 `cargo test -p agent --locked --test modes` 均退出 0。
+- **完成条件**　`cargo build -p agent --locked` 和 `cargo test -p agent --locked --lib modes` 均退出 0。
 
 ### T6 自动化认领与恢复
 
@@ -144,7 +144,7 @@ AutomationStore → 持久认领 → RunAdmission → 同一运行入口
 - **步骤**　对照规格审查 diff，验证普通消息、显式重发、压缩、目标、委派及自动化的派发前宿主绑定。检查启动取消、唯一终态、快照重订阅和旧格式往返。运行第 7 节命令与宿主侧无界面验收。记录未具备的平台证据。
 - **要点**　跨模块失败由处理错误的宿主记录一次。窗口或流消费者离开后任务仍可重取。记录交付时的本地化状态与错误码映射。
 - **测试**　在宿主集成测试中用旧项目副本打开会话，让脚本模型调用已授权的画布操作，观察流事件，取消或撤销已完成的操作，保存后重新打开。并验证宿主尚未绑定、项目切换、待答提问以及重订阅。
-- **完成条件**　第 7 节命令全部退出 0。宿主侧画布、会话、任务与自动化的验收用例通过，所有跨平台验证缺口都有记录。
+- **完成条件**　第 7 节命令全部退出 0，且 `cargo test -p agent --locked` 覆盖本模块。宿主侧画布、会话、任务与自动化的验收由 [app 施工单](app.md#8-供应商与-agent-装配) 负责，不在本模块独立交付门槛内。
 
 ## 7. 最终验收
 
@@ -154,14 +154,11 @@ cargo build -p agent --locked
 cargo clippy -p agent --locked --all-targets -- --deny warnings
 cargo test -p agent --locked
 cargo metadata --locked --no-deps --format-version 1
-cargo test -p app --locked
 git diff --check
 ~~~
 
 所有命令退出 0。核对 `agent` 的公开契约、仓库外部依赖和数据写入端口。各测试组分别验证旧数据、取消、进度、失败收尾和状态重取。编写实现后按根目录规则复核 diff，并在验收记录注明实际平台与证据。
 
-## 8. 待定问题与已知缺口
+## 8. 待定问题
 
-- 实现验证需要先生成已脱敏的旧会话与自动化夹具，并复测 Pi 压缩切点和 CJK 估算。
-- 时区候选以旧版固定样本决定。数据根独占、休眠恢复和关停期限需要 macOS、Windows、Linux 实测。
-- 浏览器、远程连接、媒体和插件工具通过端口验收 Agent 调度。真实端口实现随对应模块交付。
+无。

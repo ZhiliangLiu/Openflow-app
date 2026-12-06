@@ -103,12 +103,7 @@ git diff --check
 
 所有命令退出码为 0。`app` 的首批本地依赖为 `logging`、`types`、`workspace` 和 `canvas`。无 GPUI 依赖。
 
-## 8. 已知缺口
-
-- 首批文件系统验收范围是 macOS 默认大小写不敏感的 APFS。其他文件系统的现状以 [workspace 施工单](workspace.md#8-已知缺口) 为准。
-- 保存失败时，应用留在当前项目以便重试和处置。恢复副本与文件管理随各自后续批次交付。
-
-## 9. 供应商与 Agent 装配
+## 8. 供应商与 Agent 装配
 
 此批次由 `app` 所有者在 [providers](providers.md) 和 [agent](agent.md) 独立验收通过后执行。沿用第 2 节约定。只使用已通过两份施工单验收的依赖。公共接口以 [app 规格](../modules/app.md#对外提供)为准。
 

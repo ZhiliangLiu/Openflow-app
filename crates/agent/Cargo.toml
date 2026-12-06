@@ -12,3 +12,16 @@ path = "src/agent.rs"
 logging.workspace = true
 types.workspace = true
 providers.workspace = true
+chrono = { version = "0.4", features = ["serde"] }
+chrono-tz = "0.10"
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+insta = { version = "1", features = ["json"] }
+tempfile = "3"

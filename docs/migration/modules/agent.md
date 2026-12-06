@@ -1,5 +1,7 @@
 # `agent`
 
+> 优先级：P1　负责 agent：未分配　类型：业务 crate　位置：`crates/agent/`
+
 本规格定义 `crates/agent/` 的运行时契约、旧会话兼容与模块验收。实施见 [agent 施工单](../tasks/agent.md)。
 
 ## 职责
@@ -25,7 +27,7 @@ Agent 的**运行时**：会话、上下文、模型流消费、工具调度、�
 | `apps/server/src/agent/runtime/sessions.ts` | 活跃会话与运行登记、停止、队列（取回、改为插话）、命令（计划、目标）、子 Agent 更新、用户消息校验（附件最多 20 个，类型限图片、视频、`text/plain` 或可读文档）、`getAgentTaskId`（任务边界：用户消息、`openflowDeletedUser`、目标轮次、发起新一轮的同伴消息）；会话文件在 `<工作区>/.agent/sessions/<名>.jsonl`，名字匹配 `^[\w-]+\.jsonl$` | 会话目录、文件名规则、任务边界规则、队列语义（已被取走但未显示的消息不能再编辑）、请求进入时即登记（停止可覆盖授权与初始化期间）、进程退出不恢复任务 | 文件锁与单进程假设的 SDK 细节 |
 | `apps/server/src/agent/runtime/prompt.ts` | 默认系统提示词（Openflow 创作搭档）、回复语言规则、`buildSystemPrompt`（技能目录、平台、时间、条件块与插值，只支持单层条件块）、长度上限 50000 | 提示词内容与上限；回复沿用用户本轮语言和字形 | 无 |
 | `apps/server/src/agent/runtime/model.ts`（`getAgentModelConfiguration`）、`apps/server/src/agent/runtime/requests.ts`（`configureAgentRequests`） | 模型配置组装（旧版 `off` 档位语义）；请求配置：重试与退避（真正开始下一次生成才替换失败片段）、请求体与图片大小限制、图片附件化、上传后文件 ID 不占内联预算、停止时不等待挂起的返回 | 重试语义、预算规则（部分移入 `providers`） | Pi 的钩子机制 |
-| `apps/server/src/agent/runtime/plan.ts`（`createPlanTool`）、`apps/server/src/agent/runtime/goal.ts`（`applyGoalCommand`） | 计划模式：开启后只读，方案完整后调用 `exit_plan_mode` 提交 Markdown，批准才执行；目标：`id`、`revision`、`objective`、`status`、`rounds`、`maxRounds`、`reason`、`running`，命令 `create/edit/pause/resume/clear` 需 `revision` 匹配 | 全部状态机与乐观并发（`revision`） | 无 |
+| `apps/server/src/agent/runtime/plan.ts`（`createPlanTool`）、`apps/server/src/agent/runtime/goal.ts`（`applyGoalCommand`） | 计划模式：开启后只读，方案完整后调用 `exit_plan_mode` 提交 Markdown，批准才执行；目标：`id`、`revision`、`objective`、`status`、`rounds`、`maxRounds`、`reason`、`running`，命令 `create` 不需要引用；`edit/pause/resume/clear` 需 `id` 与 `revision` 匹配 | 全部状态机与乐观并发（`revision`） | 无 |
 | `apps/server/src/agent/runtime/subAgent.ts`、`apps/server/src/agent/runtime/delegation.ts`、`apps/server/src/agent/runtime/agentTeam.ts`（`getAgentTeam`）及 `apps/server/src/agent/tools/subAgent.ts`、`apps/server/src/agent/tools/agentTeam.ts`、`apps/server/src/agent/tools/report.ts` | 子 Agent、团队、委派与累计用量 | 授权、汇报、同伴消息、`inputRequired`；遇到提问时暂停该批后续操作 | 无 |
 | `apps/server/src/agent/runtime/automations.ts`（`readStore`、`saveStore`、`launch`、`execute`、`restoreSchedule`、`startAutomations`、`stopAutomations`）、`apps/server/src/agent/runtime/schedule.ts`（`automationSchema`、`nextScheduleAt`）及 `apps/server/src/agent/tools/automation.ts` | 自动化格式校验、认领、定时、手动派发、关停和恢复 | 一次提交运行 ID、手动队列请求与下次时间；切换系统时间后重算、会话忙时稍后尝试；重启标记中断 | SDK 调用和在单 JS 事件循环中同步记账的实现 |
 | `apps/server/src/utils/conf/index.ts`（`configDirectory`、`config`）、`apps/desktop/src/connection.ts`（`createDesktopConnection`） | 设置数据目录与桌面调度器的启动、退出时机 | 自动化文件和 `settings.json` 同级；生命周期由宿主驱动 | HTTP 宿主 |
@@ -55,10 +57,11 @@ Agent 的**运行时**：会话、上下文、模型流消费、工具调度、�
 |---|---|---|
 | 异步与流 | `tokio`、`futures` | |
 | 序列化 | `serde`、`serde_json` | 会话 JSONL、自动化快照和明确需要交换的记录；内部运行事件无需格式承诺 |
-| 时间与调度 | 四种规则与 IANA 时区库（候选 `jiff`、`chrono-tz`） | 保留旧调度的夏令时与周序，采用前按同一组时间样本验证并按迁移计划 §3 复核候选 |
+| 时间与调度 | `chrono` 0.4、`chrono-tz` 0.10 | 保留旧调度的夏令时与周序；等待与墙钟由 `Clock` 端口隔离，测试注入假时钟 |
 | 令牌估算 | Pi 0.85.1 与 CJK 补丁的字符估算 | 首先复现旧压缩触发点与切分点，供应商实际用量从 `providers` 获取 |
-| JSON Schema | `schemars`、`jsonschema` | 工具参数 |
+| JSON Schema | 内部 draft-07 子集校验 | 校验工具参数的类型、必填、枚举、对象、数组与组合关键字；不引入额外依赖 |
 | 错误 | `thiserror` | |
+| 标识与哈希 | `uuid` 1（`v4`）、`sha2` 0.10 | 会话条目 ID、运行来源 ID、附件与思考块内容哈希 |
 
 ## 设计
 
@@ -85,7 +88,26 @@ AutomationStore 端口（同一数据根内独占调度与持久认领）
 | `message` | `message.role` 区分 `user`、`assistant`、`toolResult` 等，保留文本、思考、图像与工具块、工具调用 ID、供应商字段、用量与结束原因。缺少内容的旧记录在上下文投影中视为空，持久化仍保留原值。 |
 | 模型与会话元数据 | `thinking_level_change.thinkingLevel`、`model_change.{provider,modelId}`、`session_info.name` 和 `label.{targetId,label}`。旧分支的缺省思考档为 `off`。 |
 | 压缩与分支摘要 | `compaction.{summary,firstKeptEntryId,tokensBefore}` 与 `branch_summary.{fromId,summary}`，保留可选 `details`、`usage`、`fromHook`。最新压缩记录仅改变上下文投影，历史树仍全量保存。 |
-| 扩展记录 | `custom.{customType,data?}` 保存状态。`custom_message.{customType,content,display,details?}` 还参与上下文投影。保留 Openflow 附件和原文（`openflowAttachments`、`openflowUserMessage`）、删除占位（`openflowDeletedUser`、`openflowDeletedEntry`）、子 Agent（`openflowSubAgent`、`openflowSubAgentInfo`）、思考档、时间、重试标记，以及 `openflowGoalRound`、`agentMessage`、`subAgentReport` 和未知扩展。 |
+| 扩展记录 | `custom.{customType,data?}` 保存状态。`custom_message.{customType,content,display,details?}` 还参与上下文投影。未知 `customType`、未知字段和未知条目必须原样往返。 |
+
+Openflow 扩展记录及其投影规则：
+
+| `customType` / 记录 | 内容 | 投影或行为 |
+|---|---|---|
+| `openflowAttachments`、`openflowUserMessage` | `messageId`、`content`、`attachments`、`mentions`、`delivery`、`automation`、`queueId` | 用户原文、附件、提及和投递来源；快照按 `messageId` 关联用户消息 |
+| `openflowDeletedUser`、`openflowDeletedEntry` | 可选 `data.delivery` | 保留节点与 `parentId`，历史投影不显示正文 |
+| `openflowSubAgent`、`openflowSubAgentInfo` | `file`、`runId`、`parentFile`、`name`、`task`、`status`、`result`、模型与思考档 | 父会话记录委派，子会话记录身份；同一 `file` 以最后一条为准 |
+| `openflowPlanMode` | bool | 当前分支的计划模式开关 |
+| `openflowGoal` | 目标对象或 `null` | 目标状态机；`revision` 随每轮和每条命令递增 |
+| `openflowGoalRound` | 轮次说明正文（`custom_message`） | 任务边界，`GoalRound { reply_to }` 使用该条目的 ID |
+| `openflowReasoning` | `{ thinkingLevel }` | 当前思考档；新运行写入，旧会话缺省为 `off` |
+| `openflowRetriedMessage` | `{ messageId }` | 历史投影隐藏被重试替换的失败 assistant 片段 |
+| `openflowTiming` | `{ outputTokens, decodeMs }` | 统计 tokens/s；只记录有首个内容增量的生成 |
+| `openflowImageAttachment` | `ImageReference` | 外置图片引用；请求投影按引用读取原图或发送版 |
+| `openflowImageOffload` | `{ images, thinking }` | 记录已移出请求预算的图片与需要丢弃的思考块 |
+| `openflowInterrupted` | 工具结果 `details` 中的 bool | 工具被取消时标记 `Interrupted`，不当作普通失败 |
+| `agentMessage`、`subAgentReport` | 同伴消息 / 子 Agent 上报的 `details` | 作为 assistant 投影，`startsTurn` 改变任务边界 |
+| `session_info`、`model_change`、`thinking_level_change`、`label`、`compaction`、`branch_summary` | Pi 0.85.1 记录 | 名称、模型、思考档、标签、压缩与分支摘要按会话文件规则处理 |
 
 v1 的顺序条目按 Pi 迁移规则补为链式 ID，并将压缩的 `firstKeptEntryIndex` 映射为 `firstKeptEntryId`。v2 的 `message.role:"hookMessage"` 读为 v3 的 `custom`。初次打开只构建内存视图，首次显式保存时经 `SessionStore` 按已读修订原子写入迁移后的版本。保持未知字段和未知条目，展示损坏文件时只用可确认的条目。无法确认结构或版本超前时拒绝续写和重写。Pi 的容错解析会跳过破损行，因此不能用于证明重写安全。参照发布包 `dist/core/session-manager.js`、`dist/core/session-manager.d.ts` 和 `pi-ai/dist/types.d.ts`。 [Pi 0.85.1 会话管理源码](https://github.com/earendil-works/pi/blob/v0.85.1/packages/coding-agent/src/core/session-manager.ts)
 
@@ -94,7 +116,7 @@ v1 的顺序条目按 Pi 迁移规则补为链式 ID，并将压缩的 `firstKep
 ### 历史操作、附件与长期记忆
 
 - 列表只显示工作区能力根内的合法会话文件。创建和分支独占发布完整 JSONL。改名追加 `session_info`，重发按当前分支上的用户消息 ID 取回原文、附件和提及。删除消息经宿主取得操作确认，保留旧版删除占位与节点关系。忙碌会话拒绝历史改写。磁盘修订冲突保留原件并要求调用方重取快照。
-- 外置图像引用沿用 `openflowImage`，包含 `id`、`path`、`sourcePath`、`mimeType`、`bytes` 和可选 `note`。原图和发送版都使用 `.agent/attachments/<sha256>.<ext>`。读取请求素材时经已授权的工作区附件端口核对长度、格式和哈希。复用已存在的附件前校验内容。缩放或发送预算不足时保留原图及引用，根据旧版规则省略超预算的请求副本。
+- 外置图像引用沿用 `openflowImage`，包含 `id`、`path`、`sourcePath`、`mimeType`、`bytes` 和可选 `note`。原图和发送版都使用 `.agent/attachments/<sha256>.<ext>`。读取请求素材时经已授权的工作区附件端口核对长度、格式和哈希。复用已存在的附件前校验内容。`AttachmentStore::publish` 接收原图字节和 `max_send_bytes`，由宿主适配器生成发送版、维护缓存并返回引用；`agent` 不引入图像缩放依赖。缩放或发送预算不足时保留原图及引用，根据旧版规则省略超预算的请求副本。
 - 全局指令读取数据根的 `AGENTS.md`。长期记忆读取 `memories/memory.md`，仅当旧设置 `settings.personalization.memoryEnabled` 明确为 `false` 时关闭注入及工具。宿主注入已授权的读取资源及 `memory` 工具。记忆工具只访问该文件，保留旧版 20000 UTF-16 码元上限、去除前导 BOM 后的 SHA-256 工具修订和读后条件写入。宿主另校验磁盘目录项与内容修订，冲突时保留现有内容。
 
 ### 一轮对话
@@ -116,14 +138,14 @@ v1 的顺序条目按 Pi 迁移规则补为链式 ID，并将压缩的 `firstKep
 
 ### 计划、目标与团队
 
-- 计划状态沿用当前分支的 `openflowPlanMode`。激活时只允许声明只读且经宿主确认的能力，以及请求用户审阅计划。限制同时应用于工具执行入口与子运行权限。提交计划须为带一级标题的 Markdown，旧版长度上限为 64000。用户批准后持久提交退出状态，同一运行的下一次请求才开放写能力。拒绝、取消和写入失败均保留计划模式。审阅与会话、分支、模式修订及当前调用绑定，模式变化或项目关闭后旧批准失效。计划开启与工具提交使用同一权限检查边界，已经提交的操作按原结果保留。
-- 目标命令按 `id` 和 `revision` 比对，沿用 `active/paused/completed/blocked` 与默认 256 轮。仅主会话发起目标执行，每轮递增并记录 `openflowGoalRound` 后开始请求。显式暂停、清除、达上限与失败按旧状态机收尾。仅当前目标轮次可上报完成或受阻，受阻需要理由且至少尝试三轮。继续已取消或中断的目标须由用户发起。
+- 计划状态沿用当前分支的 `openflowPlanMode`，值只有 bool，不引入额外的“模式修订”。激活时只允许声明只读且经宿主确认的能力，以及请求用户审阅计划。限制同时应用于工具执行入口与子运行权限。提交计划须为带一级标题的 Markdown，旧版长度上限为 64000。用户批准后持久提交退出状态，同一运行的下一次请求才开放写能力。拒绝、取消和写入失败均保留计划模式。审阅与会话、分支及当前工具调用绑定；计划模式关闭、项目关闭或调用已结束时旧批准失效。计划开启与工具提交使用同一权限检查边界，已经提交的操作按原结果保留。
+- 目标命令按 `id` 和 `revision` 比对，沿用 `active/paused/completed/blocked` 与默认 256 轮；`create` 不带 `revision`，仅在已有未完成目标时拒绝，`edit/pause/resume/clear` 才使用 `id` 与 `revision`。仅主会话发起目标执行，每轮递增并记录 `openflowGoalRound` 后开始请求。显式暂停、清除、达上限与失败按旧状态机收尾。仅当前目标轮次可上报完成或受阻，受阻需要理由且至少尝试三轮。继续已取消或中断的目标须由用户发起。
 - 子会话身份由已授权的工作区、父会话记录和子会话元数据共同证明。同一工作区中的会话文件名只用于查找。父子关系缺失、不一致或会话损坏时拒绝委派、上报和同伴消息。子运行继承并可进一步收窄父运行权限，多级运行的取消沿父子关系传播。
 - 团队解析沿用 `team.json`、成员 Markdown 与知识库。父会话记录 `openflowSubAgent`，子会话记录 `openflowSubAgentInfo`。上报与同伴消息经目标会话持久提交后投影，等待补充输入时报告 `inputRequired` 并暂停后续操作，恢复使用同一已授权的会话。子 Agent 的结果与用量按运行 ID 归并一次。
 
 ### 自动化调度、认领与恢复
 
-1. `app` 通过已打开的数据根取得调度所有权。每个根最多有一个调度器，各应用进程竞争同一份独占租约，窗口打开或关闭不改变所有权。自动化记录的 `directory` 必须对应已授权的工作区根，会话在该根内单独校验。匹配失败时保留记录并报告。
+1. `app` 通过已打开的数据根取得调度所有权。每个根最多有一个调度器，各应用进程竞争同一份独占租约，窗口打开或关闭不改变所有权。自动化记录的 `directory` 必须对应已授权的工作区根，会话在该根内单独校验。`AutomationStore::workspace_for_directory` 把旧绝对路径解析为当前 `WorkspaceId`；`agent` 只按该结果过滤和授权，不自行解释路径。匹配失败时保留记录并报告。
 2. `once` 使用严格晚于当前时间的 UTC 毫秒；`interval` 以 `createdAt` 为锚点，间隔 300 至 2147483647 秒；`daily` 和 `weekly` 使用 `HH:mm` 与有效 IANA 时区，周一至周日为 1 至 7。夏令时跳过不存在的墙上时间，重复墙上时间取较早的一次。按最早到期项安排定时器，存在待执行时间时最迟每 60 秒用墙钟重算，空队列不轮询。
 3. 读取持久快照并验证任务 `id`、`revision` 和当前运行。手动请求由持久 `manual:true` 表示。以一次带磁盘修订比对的原子替换写入新的 `run.id` 和 `running`、消费 `manual`，若当前调度项到期则推进 `nextRunAt` 或关闭一次性调度。收到持久写入成功确认后才开始运行，冲突时重读。已发现绑定会话繁忙则保留待投递状态，约 3 秒后复查。若运行准备阶段再次遇到会话锁，仅在能够确认本次请求未接受也未发出且认领仍匹配时退回或重排。
 4. 绑定 `sessionFile` 的任务续用已授权的主会话。没有绑定时为每个运行新建会话，将生成的文件名按 `run.id` 持久化后才发请求。在会话原始用户消息记录中保存关联 `{taskId, runId, name}`。运行结果按 `run.id` 合并到最新快照，保留并发产生的调度编辑。运行期间错过的重复时段向前合并；没有已认领运行的过期事项在启动时最多执行一个到期实例。
@@ -145,7 +167,7 @@ use types::{CancellationToken, RunId};
 
 pub struct AgentRuntime { }
 impl AgentRuntime {
-    pub fn new(dependencies: AgentDependencies) -> Self;
+    pub fn new(dependencies: AgentDependencies) -> Result<Self, AgentError>;
     pub async fn open_session(&self, workspace: WorkspaceId, file: Option<SessionFile>) -> Result<SessionHandle, AgentError>;
     pub async fn list_sessions(&self, workspace: &WorkspaceId) -> Result<Vec<SessionSummary>, AgentError>;
     pub async fn send(&self, session: &SessionHandle, message: UserMessage, options: RunOptions) -> Result<SendOutcome, AgentError>;
@@ -231,6 +253,7 @@ pub enum RunOutcome {
     Failed(AgentError),
     Cancelled,
     Interrupted,
+    Limited(AgentError),
     ResultUnknown(AgentError),
 }
 
@@ -285,6 +308,8 @@ pub trait RunAdmission: Send + Sync {
 pub trait AutomationStore: Send + Sync {
     fn claim_scheduler(&self) -> BoxFuture<'_, Result<Box<dyn AutomationLease>, AgentError>>;
     fn load(&self) -> BoxFuture<'_, Result<AutomationSnapshot, AgentError>>;
+    fn workspace_for_directory(&self, directory: &str)
+        -> BoxFuture<'_, Result<Option<WorkspaceId>, AgentError>>;
 }
 
 pub trait AutomationLease: Send + Sync {
@@ -293,15 +318,133 @@ pub trait AutomationLease: Send + Sync {
 }
 ```
 
+```rust
+pub struct WorkspaceId(String);
+pub struct SessionFile(String);
+pub struct SessionRevision(String);
+pub struct AutomationRevision(String);
+pub struct SessionHandle { }
+pub struct SessionSummary {
+    pub file: SessionFile,
+    pub session_id: SessionId,
+    pub name: Option<String>,
+    pub modified_ms: i64,
+    pub message_count: usize,
+    pub readonly: bool,
+    pub parent_file: Option<SessionFile>,
+    pub running: bool,
+    pub run_id: Option<RunId>,
+}
+pub struct StoredSession { pub bytes: Vec<u8>, pub revision: SessionRevision }
+pub struct SessionSnapshot {
+    pub sequence: u64,
+    pub file: SessionFile,
+    pub session_id: SessionId,
+    pub name: Option<String>,
+    pub messages: Vec<SessionMessage>,
+    pub plan: PlanState,
+    pub goal: Option<GoalState>,
+    pub sub_agents: Vec<SubAgentView>,
+    pub provider_id: Option<String>,
+    pub model_id: Option<String>,
+    pub thinking_level: Option<providers::ThinkingLevel>,
+    pub parent_file: Option<SessionFile>,
+    pub running: bool,
+    pub scheduled: bool,
+    pub run_id: Option<RunId>,
+    pub queue: AgentQueue,
+    pub stats: AgentStats,
+    pub context_usage: Option<ContextUsage>,
+    pub readonly: bool,
+    pub terminal: Option<RunOutcome>,
+}
+pub struct SessionMessage {
+    pub id: String,
+    pub entry_id: String,
+    pub role: SessionMessageRole,
+    pub content: String,
+    pub parts: Vec<MessagePart>,
+    pub reply_to: Option<String>,
+    pub error: Option<AppError>,
+    pub streaming: bool,
+    pub attachments: Vec<Attachment>,
+    pub mentions: Vec<AgentMention>,
+    pub automation: Option<AutomationSource>,
+    pub queue_id: Option<String>,
+    pub delivery: Option<DeliveryMode>,
+    pub report: Option<ReportView>,
+    pub peer_message: Option<PeerMessageView>,
+}
+pub struct ModelSelection {
+    pub provider_id: String,
+    pub protocol: providers::Protocol,
+    pub model_id: String,
+    pub thinking_level: providers::ThinkingLevel,
+    pub connection_revision: String,
+    pub context_window: u64,
+    pub max_output_tokens: u64,
+}
+pub struct RunOptions { pub delivery: Option<DeliveryMode>, pub selection: Option<ModelSelection> }
+pub struct UserMessage { pub content: String, pub attachments: Vec<Attachment>, pub mentions: Vec<AgentMention>, pub automation: Option<AutomationSource> }
+pub struct ToolDefinition {
+    pub name: String,
+    pub description: String,
+    pub prompt_snippet: Option<String>,
+    pub prompt_guidelines: Vec<String>,
+    pub parameters: serde_json::Value,
+    pub execution_mode: ExecutionMode,
+    pub access: ToolAccess,
+    pub timeout: Option<Duration>,
+}
+pub struct ToolContext {
+    pub run_id: RunId,
+    pub session: SessionHandle,
+    pub cancel: CancellationToken,
+    pub questions: Arc<dyn QuestionSink>,
+}
+pub struct PromptResources {
+    pub instructions: String,
+    pub global_instructions: String,
+    pub memory: Option<String>,
+    pub skills: Vec<SkillEntry>,
+    pub system_prompt: Option<String>,
+    pub platform: String,
+    pub time_zone: String,
+}
+pub struct GoalState {
+    pub id: String,
+    pub revision: u64,
+    pub objective: String,
+    pub status: GoalStatus,
+    pub rounds: u32,
+    pub max_rounds: u32,
+    pub reason: Option<String>,
+    pub running: bool,
+}
+pub enum AgentCommand {
+    Rename { name: String, expected: Option<SessionRevision> },
+    Branch { entry_id: Option<String>, reply_to: Option<String> },
+    Resend { message_id: String, options: RunOptions },
+    DeleteMessages { entry_ids: Vec<String>, reply_to: Option<String> },
+    Compact { instructions: Option<String>, options: RunOptions },
+    Plan { enabled: bool },
+    Goal(GoalCommand),
+    StartGoal { id: String, revision: u64, options: RunOptions },
+}
+pub enum RunOutcome { Completed, Failed(AgentError), Cancelled, Interrupted, Limited(AgentError), ResultUnknown(AgentError) }
+```
+
+`AgentRuntime::new` 返回 `Result<Self, AgentError>`，重复工具名返回 `agent.tool_duplicate`。`WorkspaceId` 由宿主分配，同时作为会话 header 的 `cwd`；它不授权访问路径，实际读写仍由 `SessionStore`、`AttachmentStore` 验证。`SessionSummary::name` 不包含“新对话”等界面文案，由 `ui` 回退。
+
 | 类型 | 字段与行为 |
 |---|---|
 | `WorkspaceId`、`SessionFile`、`SessionHandle` | `WorkspaceId` 是宿主分配的活动工作区身份。`SessionFile` 验证文件名。`SessionHandle` 绑定工作区、文件与会话 ID，同一目录项的别名共享运行槽。工作区关闭时由宿主撤销访问。 |
-| `SessionSummary`、`StoredSession`、`SessionRevision` | 列表项含文件名、会话 ID、显示名、最后活动时间与只读状态。`StoredSession` 含完整字节与不透明修订。宿主修订同时验证目录项身份和内容。缺失、损坏与普通读失败分别处理。 |
-| `UserMessage`、`RunOptions`、`ModelSelection` | 消息含 ID、原文、最多 20 个经宿主校验的附件，以及提及。运行选项含投递模式、供应商 ID、协议、模型 ID、思考档及上下文与输出上限。宿主解析模型时提供当次请求的连接修订。新运行要求有效模型选择，追加消息沿用当前运行配置。 |
-| `QueueCommand`、`QueueOutcome` | 编辑、取回、改派使用当前 `run_id`、消息 ID 与队列修订。成功返回更新后的队列，取回另外返回完整原文与附件引用。修订失配或消息已出队返回冲突。 |
+| `SessionSummary`、`StoredSession`、`SessionRevision` | 列表项含文件名、会话 ID、可选显示名、最后活动时间、消息数、只读状态、父会话、运行状态与运行 ID；不显示子 Agent 会话。`StoredSession` 含完整字节与不透明修订。宿主修订同时验证目录项身份和内容。缺失、损坏与普通读失败分别处理。 |
+| `UserMessage`、`RunOptions`、`ModelSelection` | 消息含原文、最多 20 个经宿主校验的附件、提及与自动化来源；消息 ID 在首次持久化时生成。运行选项含投递模式与模型选择；模型选择含供应商 ID、协议、模型 ID、思考档、连接修订、上下文窗口与输出上限。新运行要求有效模型选择，追加消息沿用当前运行配置。 |
+| `QueueCommand`、`QueueOutcome` | 编辑、取回、改派使用当前 `run_id`、消息 ID 与队列修订。成功返回更新后的队列与被操作消息；排队消息只允许文字。修订失配或消息已出队返回冲突。 |
 | `AgentCommand`、`CommandOutcome` | 重命名、分支、重发、删除消息、显式压缩、计划与目标命令。分支返回新会话句柄，重发、压缩与主动开始目标轮次返回预备运行句柄，其余返回更新后的会话状态。历史改写使用已读修订，破坏性操作经宿主确认。 |
 | `SessionSnapshot`、`EventStream` | 快照含序号、历史投影、在途块、队列、计划、目标、子会话、运行状态和可见终态。建立快照与注册订阅共用观察边界。有界流掉队先交付一次 `ResyncRequired` 再结束。 |
-| `ToolDefinition`、`ToolInvocation`、`ToolContext`、`ToolOutput` | 定义含名称、模型说明、参数 schema、执行模式、访问类别和超时。调用包含模型调用 ID 与完整参数。上下文包含所属运行、已授权会话和取消令牌。返回协议无关的内容与结果状态。 |
+| `ToolDefinition`、`ToolInvocation`、`ToolContext`、`ToolOutput` | 定义含名称、模型说明、参数 schema、`prompt_snippet`、`prompt_guidelines`、执行模式、访问类别和超时。调用包含模型调用 ID 与完整参数。上下文包含所属运行、已授权会话、取消令牌和 `QuestionSink`，让内置或宿主工具按当前调用提问。返回协议无关的内容与结果状态。 |
 | `ImageInput`、`ImageReference` | 输入含调用方指定的图片 ID、内容和 MIME，输出含历史附件引用所需字段。无效引用、摘要不符和超限使用类型化错误，读取失败不修改历史。 |
 | `QuestionRequest`、`QuestionAnswer` | 请求含归属、等待期限和表单或计划内容。宿主只接受当前请求对应的用户答复。取消或超时清除待答项，迟到的答复返回失效。 |
 | `InternalRun` | 包含运行 ID、已授权工作区与会话、来源及来源关联 ID。来源区分子运行的父运行和调度的持久认领。`RunAdmission` 注册终态观察后确认绑定，不能在绑定时等待终态。已失败的绑定由宿主撤销部分登记。 |
@@ -324,7 +467,7 @@ pub trait AutomationLease: Send + Sync {
 | `SessionStore` | `app` 经 `workspace` | 列出、读取完整快照及磁盘修订。能力根内独占创建会话，逻辑追加和改写按修订比较后原子提交。 |
 | `AttachmentStore` | `app` 经 `workspace` | 根据工作区身份和已校验的相对引用读取或发布外置附件，独占创建或校验已有哈希。测试注入内存附件、坏哈希和越界引用。 |
 | `RunAdmission` | `app` | 绑定调度和委派运行所属的任务及最小能力。测试使用可暂停、拒绝或成功确认的假宿主。 |
-| `AutomationStore` | `app` 经 `workspace` | 打开数据根目录、获取调度权、读写自动化快照；写请求使用原子替换与磁盘修订比对 |
+| `AutomationStore` | `app` 经 `workspace` | 打开数据根目录、获取调度权、读写自动化快照；写请求使用原子替换与磁盘修订比对；把旧绝对目录解析为当前 `WorkspaceId` |
 | `Tool`（每个工具一个实现） | `app` 与 `connectors`/`media` 的适配 | 画布、工作区、素材、浏览器、搜索、抓取、ffmpeg、技能管理、提问等 |
 | `SkillCatalog` | `app` | 列出技能与读取 `SKILL.md`，提供已授权的全局指令、记忆与项目提示资源。测试注入固定资源。 |
 | `TeamCatalog` | `app` | 读取团队定义（`team.json`、成员说明、知识库） |
@@ -335,12 +478,25 @@ pub trait AutomationLease: Send + Sync {
 
 ### 事件与错误
 
-`AgentError`（`#[non_exhaustive]`，稳定码）：`agent.session_not_found`、`agent.session_invalid`（会话文件损坏或版本不支持）、`agent.session_store_io`（普通读写失败）、`agent.run_not_found`（从未登记或已释放的运行）、`agent.run_active`（同一会话已有运行）、`agent.model_unavailable`、`agent.provider_error`（`providers` 的码记入 `AppError` 的 `causes`）、`agent.tool_failed`（确定的工具错误）、`agent.tool_result_unknown`（副作用或会话结果记录待核对）、`agent.context_overflow`、`agent.queue_conflict`（`revision` 不匹配）、`agent.invalid_command`、`agent.cancelled`、`agent.session_write_conflict`、`agent.automation_unavailable`、`agent.automation_conflict`、`agent.automation_store_invalid`、`agent.automation_store_io`、`agent.shutdown_timeout`。普通工具错误作为结果回给模型。会阻断后续操作的取消、持久化失败和未确认结果通过运行终态交给 `app`。
+`AgentError`（`#[non_exhaustive]`，稳定码）：`agent.session_not_found`、`agent.session_invalid`（会话文件损坏或版本不支持）、`agent.session_store_io`（普通读写失败）、`agent.session_write_conflict`、`agent.run_not_found`（从未登记或已释放的运行）、`agent.run_active`（同一会话已有运行）、`agent.model_unavailable`、`agent.provider_error`（`providers` 的码记入 `AppError` 的 `causes`）、`agent.tool_failed`（确定的工具错误）、`agent.tool_result_unknown`（副作用或会话结果记录待核对）、`agent.tool_duplicate`（工具重名）、`agent.context_overflow`、`agent.compaction_failed`、`agent.queue_conflict`（`revision` 不匹配）、`agent.invalid_command`、`agent.cancelled`、`agent.attachment_invalid`、`agent.attachment_read_failed`、`agent.attachment_publish_failed`、`agent.question_invalid`、`agent.plan_invalid`、`agent.goal_conflict`、`agent.run_failed`、`agent.automation_unavailable`、`agent.automation_conflict`、`agent.automation_store_invalid`、`agent.automation_store_io`、`agent.shutdown_timeout`。普通工具错误作为结果回给模型。会阻断后续操作的取消、持久化失败和未确认结果通过运行终态交给 `app`。
+
+事件字段语义：
+
+| 事件 | 规则 |
+|---|---|
+| `Text` / `Thinking` | 首个增量同时作为块的开始事件，`delta` 携带本次增量，`content` 为空；流结束时只发一次 `done: true`，此时 `content` 为完整正文、`delta` 为空。重试使用 `block_prefix` 删除上一轮尚未提交的块 |
+| `Tool` | 调用开始时 `status: Running` 并带已知参数；参数完成后再发一次 Running；工具结束发 `Success/Error/Interrupted`，`result` 为文本结果。`block_id` 使用供应商块 ID，调用 ID 独立 |
+| `Retry` | `block_prefix` 为 `"<本轮序号>:"`；`reply_to` 为当前任务边界。收到后丢弃该前缀下未提交的增量，失败片段不进入历史 |
+| `Queue` / `Accepted` | `Queue.revision` 只在队列变更时递增；`Accepted` 先于 `Queue`。已被 runtime 取走的消息不再可编辑 |
+| `Stats` | 每轮持久提交后发送；`context` 仅在当前运行已知上下文窗口时存在 |
+| `Done` | 唯一终态，先于订阅关闭；之前所有可确认内容已提交。`RunHandle::completion` 观察同一终态 |
+| 快照 | `sequence` 是会话事件序号。订阅先注册再取快照，`EventStream` 丢弃不大于快照序号的重复事件；在途 assistant 内容作为 `streaming` 消息随快照返回 |
+| 子 Agent | 子会话事件经 `SubAgentEvent` 转发；子 Agent 的 `Done` 只作为子事件，父运行终态不因此改变 |
 
 ### 数据格式
 
 - 会话：`<工作区>/.agent/sessions/<名>.jsonl`，见[会话文件](#会话文件)。
-- 自动化：`dirname(conf.path)/agentAutomations.json`，即旧数据根下与 `settings.json` 同级的文件。顶层数组，每项为 `{directory, task, manual?}`，`directory` 是旧绝对工作区路径。`task` 含 `id`、`revision`、`name`、`prompt`、`schedule`、可选 `sessionFile`、`providerId`、`modelId`、可选 `thinkingLevel`、`enabled`、`createdAt`、可空 `nextRunAt`、可选 `cancelledAt`、`runs[]`。调度的 `kind` 与参数沿旧 `automationSchema`。
+- 自动化：`dirname(conf.path)/agentAutomations.json`，即旧数据根下与 `settings.json` 同级的文件。顶层数组，每项为 `{directory, task, manual?}`，`directory` 是旧绝对工作区路径。`task` 含 `id`、`revision`、`name`、`prompt`、`schedule`、可选 `sessionFile`、`providerId`、`modelId`、可选 `thinkingLevel` 与 `protocol`、`enabled`、`createdAt`、可空 `nextRunAt`、可选 `cancelledAt`、`runs[]`。未知 `protocol` 缺省按 `openai-completions` 处理，`app` 保存时写入已解析的协议。调度的 `kind` 与参数沿旧 `automationSchema`。
 - 运行记录按最新优先排列。每项含 `id`、`startedAt`、可选 `finishedAt`、`sessionFile`、`status`、可选 `error`，时间用 Unix 毫秒。保留五个旧状态 `running/completed/failed/interrupted/cancelled` 和未知字段。未能确认执行结果时持久化为 `interrupted` 并保留安全原因，活动任务中心用 `ResultUnknown` 表示。恢复路径的 `cancelled` 记录持久取消请求，已执行操作仍可能存在。界面列表的 `queued` 从 `manual` 派生；旧版每次认领只保留最近 30 次运行。原生版列表按该规模分页，保留已有磁盘记录。历史错误字符串按原格式往返，界面使用类型化状态与清洗后的信息。
 - 团队、技能：沿用 master 的 `packages/teams/storyboardTeam/`、`packages/skills/` 及用户安装的同格式数据。
 - 提及：`{id, label, source: canvas{...} | asset{path}, dataType, value}`。
@@ -375,7 +531,7 @@ pub trait AutomationLease: Send + Sync {
 - **计划与目标**：计划模式只读、批准后执行；目标状态机与 `revision`、`maxRounds`、受阻。
 - **子 Agent 与团队**：委派授权、汇报、同伴消息、`inputRequired`、团队成员读取（含会话损坏时拒绝授权）。
 - **自动化**：用旧版生成的 `agentAutomations.json` 副本覆盖 `manual`、可空时间、运行状态及未知字段。核对四种调度在时区、夏令时跳跃与回拨、系统时间变化下的行为。模拟双窗口与双进程认领、会话忙、认领写前与写后硬退出、派发后结果写失败、启动补跑、暂停及取消，确认同一认领最多启动一次 Agent 运行，以及单轮模型桩的首次请求不会被恢复流程重复提交。
-- **Pi 补丁行为**：逐条补丁行为各有对应用例（取消、队列、重试、压缩）。
+- **Pi 补丁行为**：逐条补丁行为必须有对应用例（取消、队列、重试、压缩）。
 - **事件恢复**：测试快照建立时并发产生的增量、落后后重新订阅、进行中的提问及终态保留。用新快照和后续事件还原界面，最终状态与持久会话对照。
 - **推理回传**：复用同供应商同协议的块数据，重开会话、切换供应商、协议或更换同名供应商连接均验证范围。失败或取消的流不能留下可用于下一请求的回传数据。快照、事件、摘要输入与日志中没有其原始数据。
 - **提示词**：`buildSystemPrompt` 条件块与插值的快照；长度上限。
@@ -383,5 +539,4 @@ pub trait AutomationLease: Send + Sync {
 
 ## 待定问题
 
-- **兼容验证**：源码与 npm 发布包形状已核对。交付前还需录制旧版会话与自动化样本，并比较 Rust 压缩切点、CJK 估算误差及实际模型用量。
-- **跨平台**：单数据根调度权、休眠恢复、时区规则及退出期限需在 macOS、Windows、Linux 实测。
+无。
