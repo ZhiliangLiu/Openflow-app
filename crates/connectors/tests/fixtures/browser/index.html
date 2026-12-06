@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Connector Browser Fixture</title>
+</head>
+<body>
+<h1>Connector Browser Fixture</h1>
+<label for="name">Name</label>
+<input id="name" aria-label="Name field">
+<button id="reveal" aria-label="Reveal menu">Reveal menu</button>
+<div id="menu" hidden><a id="second" href="/second">Second page</a></div>
+<button id="hover" aria-label="Hover menu">Hover menu</button>
+<div id="hoverMenu" hidden><a id="hoverLink" href="/hovered">Hovered link</a></div>
+<a id="blocked" href="http://user:secret@127.0.0.1:{{PORT}}/forbidden">Blocked target</a>
+<a id="popup" href="/popup" target="_blank">Popup target</a>
+<iframe src="/frame" title="Fixture frame"></iframe>
+<p id="echo"></p>
+<script>
+document.getElementById('reveal').addEventListener('click', () => {
+  document.getElementById('menu').hidden = false;
+});
+document.getElementById('name').addEventListener('input', (event) => {
+  document.getElementById('echo').textContent = event.target.value;
+});
+document.getElementById('hover').addEventListener('mouseover', () => {
+  document.getElementById('hoverMenu').hidden = false;
+});
+</script>
+</body>
+</html>
