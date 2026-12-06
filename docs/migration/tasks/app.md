@@ -1,4 +1,4 @@
-# app 首批施工单
+# app 施工单
 
 ## 1. 概览
 
@@ -107,3 +107,47 @@ git diff --check
 
 - 首批文件系统验收范围是 macOS 默认大小写不敏感的 APFS。其他文件系统的现状以 [workspace 施工单](workspace.md#8-已知缺口) 为准。
 - 保存失败时，应用留在当前项目以便重试和处置。恢复副本与文件管理随各自后续批次交付。
+
+## 9. 供应商与 Agent 装配
+
+此批次由 `app` 所有者在 [providers](providers.md) 和 [agent](agent.md) 独立验收通过后执行。沿用第 2 节约定。只使用已通过两份施工单验收的依赖。公共接口以 [app 规格](../modules/app.md#对外提供)为准。
+
+### I1 接入应用任务与审批
+
+- **目的**　为 Agent 运行与媒体生成提供同一任务生命周期，并确保用户回复只影响所属操作。
+- **前置**　两个模块的终态、取消和事件契约，以及 T3 的快照与订阅边界。
+- **文件**　修改 `crates/app/src/app.rs`、`crates/app/src/contracts.rs`，新增 `crates/app/src/tasks.rs` 和 `crates/app/tests/task_integration.rs`。
+- **接口**　实现 `AppHandle::{task,cancel,answer_question,answer_approval}` 和 `AppSnapshot::{tasks,pending_questions,pending_approvals}`。
+- **步骤**　任务先登记再消费业务事件。登记提问与审批后才通知订阅者。核对项目、运行与请求 ID，结束时原子移除未决项。终态提交后可经新订阅读取。日志记录任务 ID 和终态类别。本地化从 `AppError` 稳定码和任务状态取得。
+- **测试与完成条件**　`cargo test -p app --locked --test task_integration` 通过。覆盖取消与成功竞争、掉队重订阅、重复回复和项目切换时的旧回复。同一 `TaskId` 恢复后，旧句柄保留原执行终态，旧取消和迟到事件不影响新执行。
+
+### I2 装配 Agent 会话与工具
+
+- **目的**　把运行交到项目、会话和任务的共同作用域，让画布操作经过原有编辑和保存机制。
+- **前置**　I1、`agent` 运行及存储端口、`providers` 文本客户端。核对 `master:apps/server/src/agent/bridge/canvas.ts` 的 `createCanvasContext`、`finishCanvasCall` 和 `bridge/question.ts` 的 `createQuestionContext`、`answerQuestion`，保留调用归属和等待行为。
+- **文件**　修改 `crates/app/src/app.rs`、`crates/app/src/contracts.rs`、`crates/app/Cargo.toml`、根 `Cargo.lock`，新增 `crates/app/src/agent.rs` 和 `crates/app/tests/agent_integration.rs`。
+- **接口**　实现 `AppHandle::{open_agent_session,subscribe_agent_session,send_agent_message,apply_agent_command}`、`agent` 定义的宿主端口以及真实 `TextClient` 的模型流适配。使用已有 `AppHandle::undo` 和保存接口。
+- **步骤**　取得待启动句柄后绑定项目、会话、画布和运行，再启动模型流。宿主端口用 `workspace` 验证路径、文件身份及写入修订。画布调用在应用队列复核授权后提交。项目切换或应用退出取消所属运行和待处理请求。自动化用独立命名空间持有数据根租约直至收尾。日志只记录任务、会话标识与结果类别。本地化沿用模块稳定码。
+- **测试与完成条件**　`cargo test -p app --locked --test agent_integration` 通过。用本地流式响应和临时旧项目验证发送及启动类命令在绑定前均无模型请求、思考、画布修改、撤销、保存重开、模型流和待答取消、订阅恢复、磁盘写冲突、迟到调用与调度租约。
+
+### I3 装配媒体任务与恢复
+
+- **目的**　让用户在应用重启后继续查询原任务或完成产物挂接，避免为同一次任务重复付费。
+- **前置**　I1、I2 的依赖调整、`providers` 注册表与检查点契约。核对 `master:apps/server/src/utils/media/generation.ts` 的 `generateMedia`、`isMediaNotSubmitted` 和 `tasks.ts` 的任务状态与恢复路径。
+- **文件**　修改 `crates/app/src/app.rs`、`crates/app/src/contracts.rs`，新增 `crates/app/src/media_generation.rs`、`crates/app/tests/media_integration.rs` 和 `crates/app/tests/fixtures/legacy-media-task.json`。
+- **接口**　实现 `AppHandle::{generate,resume_generation}` 和 `providers::TaskCheckpointSink`。经注册表挂接可用的内置、模板和 Wasm 适配器。
+- **步骤**　持有项目租约时登记任务并独占创建原生记录，再按检查点契约提交。按 `TaskId` 合并并发恢复，校验已有产物并把已验证索引传给供应商层。读取检查点时核对工作区、适配器与有效供应商连接，复用可验证产物，按索引合并缺失结果。挂接前记录原引用和目标引用，确认画布已保存后发布成功。日志记录阶段、任务 ID 和稳定码。清洗后的 `AppError` 为界面提供本地化输入。
+- **测试与完成条件**　`cargo test -p app --locked --test media_integration` 通过。用脱敏 v1 样本验证兼容恢复和原件保留。验证并发恢复与项目切换、接单后超时、检查点写入失败、只有部分索引有效、画布保存后终态写入失败及用户修改原引用。统计假供应商提交和查询次数，确认连接改变但旧标记仍在时没有历史查询，重启及修改无关设置时原连接仍可恢复，完整本地产物不依赖供应商在线，且已保存挂接只确认一次。
+
+### 整体验收
+
+```sh
+cargo fmt --check
+cargo build -p app --locked
+cargo clippy -p app --locked --all-targets -- --deny warnings
+cargo test -p app --locked
+cargo metadata --locked --no-deps --format-version 1
+git diff --check
+```
+
+应用既有保存链路和三份新集成测试均通过。核对 `app` 对两个业务 crate 的依赖，保持与 GPUI 隔离。记录真实供应商和跨平台租约实测的平台与结果，第三方可选模块通过端口测试，真实装配随各自模块交付。此批次验收通过后开工 UI。

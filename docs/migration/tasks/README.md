@@ -9,6 +9,8 @@
 | workspace | [`workspace.md`](workspace.md) |
 | canvas | [`canvas.md`](canvas.md) |
 | app | [`app.md`](app.md) |
+| providers | [`providers.md`](providers.md) |
+| agent | [`agent.md`](agent.md) |
 
 通用规则见根目录 `AGENTS.md`、[`../../AGENTS.md`](../../AGENTS.md) 与 [`../AGENTS.md`](../AGENTS.md)。写施工单的约定：
 
@@ -17,3 +19,9 @@
 * 任务按依赖顺序排列，每个任务都有可执行的验收命令。
 
 `workspace` 与 `canvas` 的设计和实现可并行。两个施工单中更新根 `Cargo.lock` 的步骤须串行，后提交的一方先同步前一方的锁文件，再解析本模块的依赖。
+
+## 供应商与 Agent
+
+1. 由 `providers` 所有者确定 `TextRequest`、`TextEvent`、错误和取消契约，`agent` 所有者核对消费语义。
+2. `providers` 实现文本与媒体供应商，`agent` 用脚本化模型流实现会话和运行时。各模块独立验收。根 `Cargo.lock` 仍由各模块按顺序更新，后合入的一方先同步已合入的锁文件。
+3. `app` 所有者完成[供应商与 Agent 装配](app.md#9-供应商与-agent-装配)，在临时工作区及本地假供应商上完成无界面验收，再开工 UI。

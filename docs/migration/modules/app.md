@@ -65,7 +65,9 @@ ui ◀─AppEvent(事件流)──────── app ◀── 任务事件�
 |---|---|---|
 | `CanvasTool`（Agent 的 `Tool` trait，`agent`） | Agent 读写画布 | 把参数转为 `CanvasCommand`/`CanvasQuery`，提供 `CanvasQueryContext` 所需的选区、项目画布列表和可用节点类型。编辑进入同一撤销栈，工具列表及权限由 `app` 提供 |
 | `WorkspaceTool`、`MediaTool`、`ConnectorTool`、`PluginTool` | Agent 读写素材、调用媒体、联网、插件工具 | 各自包装，权限与确认由 `app` 决定 |
-| `SessionStore`、`SkillCatalog`、`TeamCatalog`、`AutomationStore`、`Clock`、`QuestionSink`（`agent`） | 会话持久化、技能、团队、时间、向用户提问 | 项目会话经 `workspace` 读写 `.agent/`。自动化配置和认领状态用数据目录的 `agentAutomations.json`，调度占用该目录的进程级独占租约。登记提问后再通知 `ui` 并等待回答 |
+| `SessionStore`、`AttachmentStore`、`SkillCatalog`、`TeamCatalog`、`AutomationStore`、`Clock`、`QuestionSink`（`agent`） | 会话与附件持久化、技能、团队、时间、向用户提问 | 项目会话和附件经 `workspace` 读写 `.agent/`。自动化配置和认领状态用数据目录的 `agentAutomations.json`，调度占用该目录的进程级独占租约。登记提问后再通知 `ui` 并等待回答 |
+| `ModelStream`（`agent`） | 打开模型流 | 按用户选择从已验证设置解析供应商和模型，用 `providers::TextClient` 发请求 |
+| `RunAdmission`（`agent`） | 登记子 Agent 和自动化运行 | 核对父运行及其授权，或核对持久认领与项目权限。绑定运行与应用任务并登记 `RunCompletion` 后再确认绑定。失败时清理临时登记 |
 | `MediaProviderPlugin`、`TaskCheckpointSink`（`providers`） | 插件供应商、任务断点 | `plugins` 的 provider 世界；每个 `TaskId` 的检查点经 `workspace` 原子写入，失败回传给提供方，进程内保留已观察到的远端 ID |
 | `ModelStore`（`local-models`） | 模型文件存取 | 经 `workspace` 的数据目录 |
 | `HostServices`、`PluginStorage`（`plugins`） | 插件宿主能力与存储 | 经 `workspace`、`connectors` |
@@ -108,6 +110,8 @@ ui ◀─AppEvent(事件流)──────── app ◀── 任务事件�
 
 调用方提供的 `TaskId` 由 `app` 分配或从已验证的检查点恢复，在分发前登记。模块提供 ID 时，`app` 在第一次轮询其事件流前登记。任务表保存最新进度、取消请求、恢复状态及终态摘要，终态在当前应用进程内仍可按 ID 查询。成功结果的大块字节由负责模块或工作区承载，任务表只保留摘要或引用。关闭视图或订阅只解除观察。一次执行只提交一次终态，取消与已确定结果的竞争按 [任务协议](types.md#任务协议) 处理。
 
+恢复沿用原 `TaskId`，并在同一状态更新中登记新的执行实例。事件、终态提交和 `TaskHandle` 均绑定创建它们的执行实例。旧句柄能读取原执行的终态，取消旧句柄不会影响新执行。`AppHandle::cancel` 在处理调用时按 ID 找到当前执行并取消。旧执行的迟到更新不能更改新执行的快照或持久记录。
+
 提问和审批包含所属项目、任务或会话及本次请求 ID，先写入待处理表再发事件。用户有效回应、所属操作取消或结束时原子移除对应条目，过期、重复或不属于当前操作的回应返回类型化错误。项目切换和应用退出使所属审批失效。重启后恢复工作若仍需审批，应产生新请求。
 
 `AppHandle::subscribe` 在一次状态读取中取得快照、游标和后续事件订阅。每条更新先提交状态再发布递增序号。通道满导致丢失事件时向该订阅者返回 `ResyncRequired`，调用方重新取得快照与新订阅，再消费严格晚于快照游标的事件。终态、审批和提问的正确性来自可重取的状态，进度或流式增量可以丢失。重新订阅后所需的画布或会话详情使用各自的当前快照。
@@ -116,13 +120,29 @@ ui ◀─AppEvent(事件流)──────── app ◀── 任务事件�
 
 `app` 将同一个 `TaskId` 传给 `MediaClient::generate` 或 `resume`，通过 `TaskCheckpointSink` 等待提交意图和检查点落盘。只有明确允许的情况下采用供应商的幂等重试。接单后若检查点写入失败，保留已观察到的远端 ID 供本次运行继续查询。重启只使用已持久化的远端 ID 或其他可核实的记录，校验和复用已经保存的产物。`TaskEvent::ResultUnknown` 表示本地已结束等待且远端结果待查，保持检查点并提供查询或手动处置。仅取消本地等待不能将这类任务显示为已撤销。详见 [providers](providers.md)。
 
-供应商完成仅表示产物已交给 `app`。媒体产物经 `workspace` 落盘。`app` 使用同一任务 ID 记录预定路径、校验信息与已完成的写入。恢复时查验目标是否已有匹配产物，冲突不覆盖。文件完整后更新画布节点并确认保存，再发布应用任务的成功终态。文件已发布但画布更新失败时保留产物，恢复只补做附加与保存。场景保存同样先发布场景与素材，再改画布引用。
+媒体任务绑定项目身份和项目编辑租约。新任务独占创建原生记录后才允许提交。恢复在持有原项目租约的前提下读取或导入记录，并按 `TaskId` 合并同进程并发请求。项目关闭或切换时停止接收该项目的提交与恢复，取消在途等待，完成已开始的持久更新后才释放租约。未收尾的任务不得在另一进程取得同一项目租约后继续写入。
+
+供应商完成仅表示产物已交给 `app`。媒体产物经 `workspace` 落盘，由 `app` 记录每项固定索引、预定路径、校验信息与已完成的写入。恢复先检查本地文件的身份、大小和哈希，产物齐全时直接补做本地挂接。产物不齐时将已验证的索引交给 `providers`，按原索引合并缺失项。冲突文件保留。挂接前记录目标画布、节点、原引用与目标引用，保存后才发布成功。重启若已看到目标引用，直接确认已挂接。若仍是原引用且目标身份和保存基准仍有效，可应用一次挂接。无法确认状态时保留产物并报告冲突。场景保存同样先发布场景与素材，再改画布引用。
+
+装配时从已验证的供应商设置构造注册表，并将内置适配器、模板和可用的 Wasm 适配器交给 `providers` 使用同一提交路径。`app` 以 `workspace` 的设置修订保护配置更新，凭据交给客户端使用。旧 `.ts` 供应商的迁移信息提供文件名、供应商 ID 和迁移状态，原始文件与配置保留供用户迁移。恢复检查点时核对原供应商与任务身份。适配器未安装或无法解释旧恢复数据时，保留检查点和已写产物，将未知结果交给任务中心。只有 `app` 从已授权输入重建并核验原请求后，才将可用于幂等重试的请求传给 `MediaClient::resume`。
+
+宿主为实际使用的供应商连接计算 `connection_revision`。以本地验证密钥对无歧义编码的已解析连接配置（供应商 ID、协议、目标地址、账户及实际认证材料）计算 HMAC-SHA-256，仅保存认证标记。密钥由宿主经 `workspace` 在私有数据目录独占创建并限制访问，所有进程读取同一把已发布的密钥。每次装配重新从实际生效配置计算，避免外部编辑保留旧标记时误判连接。恢复核对标记和适配器身份，标记缺失或不匹配时只复用已校验的本地产物，其余结果保留为未知。更改无关设置不影响标记。原始配置和密钥不进入任务记录、会话投影或日志。
+
+### Agent 装配
+
+`app` 从当前项目会话解析 Agent 会话、画布和已授权资源。新运行先由 `agent` 返回待启动句柄，`app` 将任务和运行 ID 绑定到已验证的范围后调用 `RunHandle::start`。如果绑定失败，放弃或取消该句柄。子 Agent 继承父运行的授权上限，自动化按持久认领时核验的项目绑定，两者也须完成各自运行登记后才能派发。模型配置按所选供应商和模型解析，真实模型流经 `TextClient` 接入。工具每次提交前复核项目、运行和能力授权。画布工具把参数转成已有命令，在同一会话队列提交，结果进入原有撤销栈。只读计划期间，工具执行及委派均受同一份只读授权约束。
+
+会话、附件和自动化端口经 `workspace` 打开相应的项目根或数据根。逐层验证已有目录，目录缺失时使用 `Workspace::create_directory`。会话更新绑定读取时的文件身份与内容修订，冲突保留磁盘版本并报告。自动化调度租约与项目编辑租约使用独立的锁命名空间，关闭应用时先停止派发并等待运行收尾。提问和审批使用[任务中心](#任务中心)的作用域与快照契约，过期回复和切换项目后的旧工具提交均失败。
+
+取消通过任务 ID 传到对应运行。画布命令进入既有编辑队列后，在提交前再次核对取消状态和授权。保留已经提交的会话条目和画布命令，已提交的画布操作仍使用正常的撤销入口。工具返回 `agent.tool_result_unknown` 时，保留结果未知状态，停止后续工具派发。订阅丢失后，任务和审批经应用快照恢复，正在生成的内容经 Agent 会话快照恢复。
+
+文本模型适配复用连接标记规则。发生同 ID 的连接配置变更时，适配器拒绝用新连接发送带旧连接推理回放数据的请求。请求校验和构造使用同一份已验证配置快照，防止验证后更换发送目标。
 
 ### 生命周期
 
 首批启动打开安装目录并取得用户锁目录，初始化进程级日志，读取全局设置并恢复上次活动项目。插件扫描与其业务装配在对应批次接入。自动化调度仅由持有数据目录租约的实例启动，按 [agent](agent.md) 的契约持久化认领后才能派发，重启复查未完成的认领，不重新执行结果未知的操作。
 
-关闭时先停止接收新工作，停止调度并取消可取消的活动任务。限时等待终态和检查点，尚待确认的付费结果保留检查点并在下次启动恢复。首批遇到保存失败时返回错误并保留会话，调用方可处置后重试。未保存内容的恢复副本由后续批次实现。关闭业务模块之后在后台有界 `flush` 日志，按 [logging](logging.md) 的结果区分完整写入、降级和超时，再释放日志 guard。
+关闭时先停止接收新工作，停止调度并取消可取消的活动任务。限时等待终态和检查点，尚待确认的付费结果保留检查点。下次启动重建可恢复状态，供应商网络恢复通过 `resume_generation` 显式发起。首批遇到保存失败时返回错误并保留会话，调用方可处置后重试。未保存内容的恢复副本由后续批次实现。关闭业务模块之后在后台有界 `flush` 日志，按 [logging](logging.md) 的结果区分完整写入、降级和超时，再释放日志 guard。
 
 ### 降级与失败
 
@@ -257,7 +277,10 @@ impl AppHandle {
 
     pub fn generate(&self, request: GenerationRequest) -> Result<TaskHandle<GenerationOutput>, AppError>;
     pub fn resume_generation(&self, task: &TaskId) -> Result<TaskHandle<GenerationOutput>, AppError>;
-    pub fn send_agent_message(&self, request: AgentMessage) -> Result<TaskHandle<AgentOutput>, AppError>;
+    pub async fn open_agent_session(&self, file: Option<SessionFile>) -> Result<SessionHandle, AppError>;
+    pub async fn subscribe_agent_session(&self, session: &SessionHandle) -> Result<(SessionSnapshot, EventStream), AppError>;
+    pub async fn send_agent_message(&self, request: AgentMessage) -> Result<TaskHandle<AgentOutput>, AppError>;
+    pub async fn apply_agent_command(&self, session: &SessionHandle, command: AgentCommand) -> Result<AgentCommandResult, AppError>;
     pub fn task(&self, task: &TaskId) -> Option<TaskSnapshot>;
     pub fn cancel(&self, task: &TaskId) -> Result<(), AppError>;
     pub fn answer_question(&self, id: QuestionId, answer: QuestionAnswer) -> Result<(), AppError>;
@@ -298,6 +321,9 @@ pub enum TaskState {
 
 - `TaskSnapshot` 提供最新进度、取消状态和终态摘要。`Failed` 与 `ResultUnknown` 携带 `AppError`。`PendingQuestion` 和 `PendingApproval` 提供请求 ID、所属对象及表单或审批内容。`CanvasSaveState` 提供画布 ID、当前编辑是否未保存、最近保存错误及已核实的外部变更。变更事件中 `None` 表示此前的变更提示已清除，重订阅可从快照读取最新状态。
 - `resume_generation` 按既有任务 ID 查询、校验产物或恢复附加。并发请求共享已运行的恢复任务。无恢复证据时返回 `app.task_not_resumable`，保留结果未知状态。
+- `open_agent_session` 在当前项目中打开指定旧会话，或在 `file` 为空时创建会话。`SessionFile`、`SessionHandle`、`SessionSnapshot`、`EventStream` 和 `SessionDelivery` 经 `app` 重导出。订阅和发送均验证会话属于当前项目。Agent 会话订阅落后返回 `SessionDelivery::ResyncRequired`，通过 `subscribe_agent_session` 取新的快照与流。
+- `AgentMessage` 绑定已打开的会话、可选的当前画布、消息和运行选项。`UserMessage` 与 `RunOptions` 经 `app` 重导出。`SendOutcome::Prepared` 分配新的应用任务 ID，`Queued` 返回已登记运行对应的任务句柄。`AgentOutput` 返回运行 ID、会话和终态摘要。
+- `apply_agent_command` 验证会话仍属于当前项目，重导出 `AgentCommand`。`AgentCommandResult` 返回 `SessionChanged(SessionSnapshot)`、`Branched(SessionHandle)` 或 `Started(TaskHandle<AgentOutput>)`。启动类命令和发送共用待启动句柄的任务登记、作用域绑定及启动顺序。
 - `AppEvents::next` 返回 `None` 表示订阅已结束。`ResyncRequired` 后停止交付旧订阅中的增量。恢复流程由 `ui` 重新调用 `subscribe`，用新快照更新界面。
 - `SaveResolution::Overwrite` 的 `None` 只表示用户确认时目标缺失，提交仍使用独占新建。实时变更导致挂起冲突失效时返回新的冲突。
 - 其余方法按对应业务契约补全。旧版业务映射的未验证项见待定问题。
@@ -334,6 +360,8 @@ pub enum TaskState {
 
 画布、设置、会话和自动化采用对应模块的格式。`app` 还持久化媒体检查点、产物引用和未保存内容的恢复副本，格式单独版本化并经 `workspace` 写入。持久化的终态带 `AppError` 时同时记录终态时间（UTC Unix 微秒），因为 `AppError` 不带时间，日志只保留 7 天。首批沿用画布 JSON 与旧设置登记格式。画布会话 ID、应用事件和订阅游标仅在当前进程内有效。任务摘要和待处理审批随对应业务启用，也按当前进程管理。启动从检查点、自动化记录及会话 JSONL 重建可恢复状态。
 
+原生媒体记录存放于数据根 `mediaTasks/v2/<task-id>.json`，文件名使用经 `TaskId` 验证的 UUID 小写形式。记录包含 `version`、原任务 ID、已授权项目定位、可选挂接意图、供应商与模型标识、应用任务状态、`providers` 检查点和已发布产物引用。通过 `workspace` 独占创建或按文件身份及修订原子替换。恢复先读原生记录，缺失时按 `master:apps/server/src/utils/media/tasks.ts` 的 `taskPath` 查找旧 `version: 1` 记录。只读适配旧任务中可验证的工作区、任务、产物及供应商数据。后续写入使用原生记录，旧文件保留。读取原生记录失败时保留该记录并报告失败，以免旧记录覆盖更晚的恢复证据。
+
 ### 并发与线程
 
 `AppHandle` 可克隆且为 `Send + Sync`，方法不阻塞 GPUI 线程。画布命令按会话处理，磁盘写入按文件串行，保护最后画布的文件操作按项目串行。有界事件通道服务视图增量，快照读取和注册订阅与状态提交共用顺序。应用状态锁在 IO、用户确认或模块调用前释放，保存队列和文件操作许可贯穿各自的异步流程。
@@ -365,11 +393,14 @@ pub enum TaskState {
 | 剪贴板 | 最新令牌、过期令牌、旧运行时令牌。同项目保留相对引用，跨项目仅允许无工作区文件引用的快照。验证节点插件不可用、复制正文快照且拒绝粘贴时画布不变。 |
 | 设置恢复 | 文件缺失可启动，损坏、权限失败和其他 IO 失败分别可见。失败时原件完整，无自动覆盖和落盘临时默认值。 |
 | 任务与审批 | 用模块返回 ID 的假实现验证首次轮询前已登记。排队取消仅发布一次 `Cancelled`；取消分别与已确定的成功、失败竞争时保留原结果。发布者可持续写入，有界订阅变慢返回 `ResyncRequired`。重取当前游标时同时见到最新进度、待处理审批和已完成任务。另覆盖订阅交界、重复回答、切换项目和关闭视图。 |
+| Agent 与旧项目 | 本地假供应商返回思考、工具调用和后续文本。经 `AppHandle` 启动真实运行，将批准的画布修改提交到当前会话，验证可撤销、保存并重开。覆盖流中取消、等待提问时取消、旧项目迟到提交、订阅重取及磁盘修订冲突。旧会话和附件经真实 `workspace` 读写。 |
 | 媒体与场景恢复 | 假供应商模拟发送后超时、5xx 和检查点写失败，保留结果未知状态，除供应商明确支持的幂等重试外，不自动重复提交。重启优先复用远端 ID 和已校验产物。场景和媒体先写文件后改引用，注入局部失败后恢复接续。 |
 | 启动与退出 | 模块失败可降级。调度实例独占、认领落盘后派发，强制退出重开不会重放结果未知的自动化。日志最后有界刷盘并报告降级或超时。 |
 | 依赖边界 | 用 `cargo metadata --locked --no-deps` 核对 `app` 的直接依赖。验证不含 `gpui`、`ui`、`library/*`。 |
 
 对话框、通知和 `openflow://` 协议注册在 [ui](ui.md) 与平台层验收。
+
+供应商与 Agent 的无界面整体验收须使用真实 `providers`、`agent`、`canvas`、`workspace`，用本地假供应商控制协议响应及提交次数。可选外部能力经对应端口注入测试替身。执行项见 [装配施工单](../tasks/app.md#9-供应商与-agent-装配)。
 
 ## 待定问题
 
