@@ -1052,17 +1052,40 @@ async fn streamable_http_negotiates_supported_versions() {
         .await;
     assert_eq!(error_kind(denied), ConnectorErrorCode::PermissionDenied);
 
-    let mut sensitive_headers = BTreeMap::new();
-    sensitive_headers.insert("X-Api-Key".to_owned(), "fake".to_owned());
-    let remote =
-        McpTransport::streamable_http("http://192.0.2.1/mcp").with_headers(sensitive_headers);
-    let rejected = client
+    for name in ["X-Api-Key", "Authorization", "Cookie"] {
+        let mut sensitive_headers = BTreeMap::new();
+        sensitive_headers.insert(name.to_owned(), "fake".to_owned());
+        let remote =
+            McpTransport::streamable_http("http://192.0.2.1/mcp").with_headers(sensitive_headers);
+        let rejected = client
+            .connect(
+                modern_config(McpServerId::new(), remote).with_non_loopback_http_authorized(true),
+                &context(5),
+            )
+            .await;
+        assert_eq!(
+            error_kind(rejected),
+            ConnectorErrorCode::InvalidRequest,
+            "{name}"
+        );
+    }
+
+    let mut legacy_headers = BTreeMap::new();
+    legacy_headers.insert("Authorization".to_owned(), "Bearer legacy".to_owned());
+    let legacy = client
         .connect(
-            modern_config(McpServerId::new(), remote).with_non_loopback_http_authorized(true),
-            &context(5),
+            modern_config(
+                McpServerId::new(),
+                McpTransport::streamable_http(loopback.url()).with_headers(legacy_headers),
+            ),
+            &context(10),
         )
         .await;
-    assert_eq!(error_kind(rejected), ConnectorErrorCode::InvalidRequest);
+    assert!(legacy.is_ok());
+    client
+        .disconnect(legacy.expect("legacy auth").server(), &context(5))
+        .await
+        .expect("disconnect legacy auth");
 
     let remote = McpTransport::streamable_http("http://192.0.2.1/mcp");
     let rejected = client
@@ -1085,7 +1108,6 @@ async fn streamable_http_negotiates_supported_versions() {
         "Accept",
         "Connection",
         "Transfer-Encoding",
-        "Authorization",
     ] {
         let mut headers = BTreeMap::new();
         headers.insert(forbidden.to_owned(), "fake".to_owned());

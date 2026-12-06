@@ -348,6 +348,7 @@ A2A 使用共享 `ConnectorError`，连接失败、权限拒绝、超时、取�
 ## 待定问题
 
 - 浏览器没有 CDP 消息前置大小限制。`chromiumoxide` 在解析前不暴露消息大小，超大辅助功能树或页面消息会先由驱动分配。需要更强隔离时改为自写 CDP 连接，公共 `BrowserClient` 不变。
+- 弹出页在目标附加前可能已发起首个顶层文档请求。`chromiumoxide 0.9.1` 的 target handler 在恢复新目标前没有安装 `Fetch` 的钩子；当前实现发现目标后校验并关闭非法 URL，保留 `about:blank` 和 Chromium 错误页。直接导航和重定向已在请求阶段拦截。需要更强隔离时替换 target 管理或使用浏览器级 auto-attach。
 - A2A 运行响应和 SSE 事件没有解析前大小上限。`a2a-client-lf` 的 JSON/SSE 读取无界，当前只限制投影后的文本和产物数量。需要收紧时替换 `Transport` 实现，公共 `A2aClient` 不变。
 - `reqwest` 的连接后 peer 校验已通过 `connector_layer` 验证：包装 `hyper_util::client::legacy::connect::Connected` 的 `HttpInfo` 读取实际 `remote_addr`。网页抓取每跳新建客户端并校验，不依赖自写 connector。
 - 浏览器快照文本的行格式沿用 `master:packages/tools/browser/src/host.ts` 的 `[ref] role "name" value disabled checked` 与 depth 缩进，不定义新格式。

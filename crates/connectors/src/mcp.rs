@@ -1638,31 +1638,48 @@ impl McpConnection {
         }
         let params = CallToolRequestParams::new(name.to_owned()).with_arguments(arguments);
         let deadline = tokio::time::Instant::from_std(effective_deadline(context, TOOL_TIMEOUT));
-        let request = self.inner.peer.call_tool_once(params);
+        let mut request = Box::pin(self.inner.peer.call_tool_once(params));
+        let polled = Arc::new(AtomicBool::new(false));
+        let poll_mark = polled.clone();
+        let request = std::future::poll_fn(move |waker| {
+            poll_mark.store(true, Ordering::Relaxed);
+            request.as_mut().poll(waker)
+        });
         let response = tokio::select! {
             biased;
             _ = context.cancellation().cancelled() => {
+                let error = if polled.load(Ordering::Relaxed) {
+                    ConnectorError::new(ConnectorErrorCode::McpResultUnknown)
+                } else {
+                    ConnectorError::cancelled()
+                };
                 logging::debug!(
                     server_id = %self.inner.server,
                     revision = self.inner.revision,
                     request = "call_tool",
-                    status = "cancelled",
+                    status = if error.kind() == ConnectorErrorCode::Cancelled { "cancelled" } else { "failed" },
+                    error.code = %error.code(),
                     duration_ms = duration_millis(started),
                     "request finished"
                 );
-                return Err(ConnectorError::new(ConnectorErrorCode::McpResultUnknown));
+                return Err(error);
             }
             _ = tokio::time::sleep_until(deadline) => {
+                let error = if polled.load(Ordering::Relaxed) {
+                    ConnectorError::new(ConnectorErrorCode::McpResultUnknown)
+                } else {
+                    ConnectorError::timeout()
+                };
                 logging::debug!(
                     server_id = %self.inner.server,
                     revision = self.inner.revision,
                     request = "call_tool",
                     status = "failed",
-                    error.code = %ConnectorErrorCode::McpResultUnknown.code(),
+                    error.code = %error.code(),
                     duration_ms = duration_millis(started),
                     "request finished"
                 );
-                return Err(ConnectorError::new(ConnectorErrorCode::McpResultUnknown));
+                return Err(error);
             }
             response = request => response,
         };
@@ -2616,6 +2633,13 @@ fn http_transport_config(
             return Err(ConnectorError::invalid_request());
         }
     }
+    if config.bearer_token.is_some()
+        && headers
+            .keys()
+            .any(|name| name.eq_ignore_ascii_case("authorization"))
+    {
+        return Err(ConnectorError::invalid_request());
+    }
     let mut custom_headers = HashMap::new();
     for (name, value) in headers {
         let header_name = validate_header_name(name)?;
@@ -2815,9 +2839,7 @@ fn forbidden_header(header: &HeaderName) -> bool {
             | "upgrade"
             | "keep-alive"
             | "proxy-connection"
-            | "authorization"
             | "proxy-authorization"
-            | "cookie"
             | "location"
             | "referer"
             | "refresh"
@@ -3476,5 +3498,18 @@ mod tests {
         assert_send_sync::<McpConnection>();
         assert_send_sync::<McpObservation>();
         assert_send_sync::<McpServerRecord>();
+    }
+
+    #[test]
+    fn fixed_auth_headers_remain_available() {
+        let mut headers = BTreeMap::new();
+        headers.insert("Authorization".to_owned(), "Bearer legacy".to_owned());
+        headers.insert("Cookie".to_owned(), "session=1".to_owned());
+        headers.insert("X-Api-Key".to_owned(), "key".to_owned());
+        assert!(validate_headers(&headers).is_ok());
+        assert!(is_sensitive_header("Authorization"));
+        assert!(is_sensitive_header("Cookie"));
+        assert!(is_sensitive_header("X-Api-Key"));
+        assert!(!is_sensitive_header("X-Trace"));
     }
 }
