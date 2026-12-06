@@ -11,6 +11,7 @@
 | app | [`app.md`](app.md) |
 | providers | [`providers.md`](providers.md) |
 | agent | [`agent.md`](agent.md) |
+| connectors | [`connectors.md`](connectors.md) |
 
 通用规则见根目录 `AGENTS.md`、[`../../AGENTS.md`](../../AGENTS.md) 与 [`../AGENTS.md`](../AGENTS.md)。写施工单的约定：
 
