@@ -63,13 +63,13 @@
 
 ### 2.2 `library/` 通用包
 
-`node-graph` 与 `rich-text` 是适配和验证的候选位置。`theme` 是视觉基础设施，供 `ui` 与其他通用 UI 包依赖。能直接复用上游接口时，使用上游接口。有明确缺口时才实现通用适配或组件。旧格式、项目路径、撤销和节点业务分别留在所属业务 crate。
+`node-graph` 与 `rich-text` 是自研的通用控件包，参考项目与许可证规则见 [§3.3](#33-自研控件的参考项目)。`theme` 是视觉基础设施，供 `ui` 与其他通用 UI 包依赖。旧格式、项目路径、撤销和节点业务分别留在所属业务 crate。
 
 | 包 | 验证方向 | 使用方 | 文档 |
 |---|---|---|---|
-| `node-graph` | 先验证 FerrumFlow 的受控图、命中、驻留图数据和交互性能，再决定通用适配范围。 | `ui` | [node-graph](modules/node-graph.md) |
+| `node-graph` | 自研 GPUI 无限画布控件：受控图、命中、驻留图数据，以及 2k/5k 节点的交互性能。 | `ui` | [node-graph](modules/node-graph.md) |
 | `theme` | 风格、调色板与明暗模式三层令牌，合成唯一外观来源并投影到 GPUI Kit `Theme`。Kit `Theme` 只有单层颜色与圆角，缺少风格层令牌、画布语义色和投影参数，且 `node-graph`、`rich-text` 不能依赖 `crates/` 下的 crate。 | `ui`、`node-graph`、`rich-text` | [theme](modules/theme.md) |
-| `rich-text` | 先验证 GPUI 编辑器的中文输入法、结构化编辑与复杂表格。通用文档树与编辑器适配须有具体需求和验证结果。 | `ui`。若通用文档树确有必要，再评估由 `text` 使用，并同步修改依赖表与模块契约 | [rich-text](modules/rich-text.md) |
+| `rich-text` | 自研 GPUI 富文本编辑器：中文输入法、结构化编辑、复杂表格与源块写回。 | `ui`。若通用文档树确有必要，再评估由 `text` 使用，并同步修改依赖表与模块契约 | [rich-text](modules/rich-text.md) |
 
 ## 3. 模块迁移与依赖选型
 
@@ -78,9 +78,7 @@
 | 领域与候选 | Star、维护活动与许可证 | 平台线索 | 选用条件 |
 |---|---|---|---|
 | [GPUI Kit 0.12.0 + GPUI](https://gpui-kit.com/docs/installation/) | Kit 21,962★，Zed 96,387★，均 12-04 推送。发布的 `gpui-kit` 与 `gpui-pre 0.3.15` 为 Apache-2.0 | 上游安装指南覆盖 macOS 15+、Windows 10+ MSVC、Linux Wayland/X11 | 优先按 Kit 发布清单成对使用，复用其 `TextView` 与原文编辑器。三平台运行窗口、菜单、IME 与高 DPI，并用 `cargo tree` 确认 GPUI 及配套 crate 源一致，发行功能使用原生窗口。 |
-| [FerrumFlow](https://github.com/tu6ge/ferrum-flow) | 97★，06-07 推送，Apache-2.0 | 依赖 GPUI 0.2.2，与 Kit 发布快照存在版本和包身份差异 | 先证明同源兼容，再跑受控变更、命中以及 2k/5k 节点交互。平移缩放复用已维护的图数据，撤销归 `canvas`。不合格时仅补足验证发现的通用缺口。 |
 | [rust-sugiyama 0.4.0](https://docs.rs/rust-sugiyama/0.4.0/rust_sugiyama/fn.from_graph.html) | 28★，2025-09-21 发布，MIT | 纯 Rust 图布局，三平台构建待验证 | `from_graph` 的回调可提供节点宽高。用旧 Node Dagre 夹具比较对齐、间距、分组约束和耗时。重新排版由用户显式触发。 |
-| [GPUI Markdown Editor 0.5.1](https://docs.rs/crate/gpui-kit-markdown-editor/0.5.1) | 25★，12-01 发布，Apache-2.0 | 声明兼容 Kit 0.12，随其平台验证 | 用真实 Tiptap 和 Markdown 样本验证中文 IME、复杂表格的结构化编辑及未知字段往返。先借用能通过验收的组件。 |
 | [AnyDoc 0.2.4 Rust 核心](https://docs.rs/anydoc/0.2.4/anydoc/) | 上游 23,842★，11-18 推送，MIT | 内存字节接口，三平台构建待验证 | 以旧 AnyDoc 0.2.4 结果为基准，验证二进制 Office 格式、加密或损坏文件、旧输入与输出限额。保持原文字节和编辑后的编码规则。 |
 | [cap-std / cap-fs-ext](https://github.com/cap-std/cap-std)、[notify](https://github.com/notify-rs/notify)、[sha2](https://github.com/RustCrypto/hashes) | 849★ / 12-02 / Apache-2.0 WITH LLVM-exception 或 Apache-2.0 或 MIT。约 3,500★ / 11-21 发布 / CC0-1.0。约 2,400★ / 11-30 发布 / MIT 或 Apache-2.0 | Unix 与 Windows 目录能力及监听接口，SHA-256 为纯 Rust | 在三平台通过逐组件拒绝符号链接与重解析点、句柄相对发布、独占创建和修订冲突测试后采用文件原语。监听以外部变更提示为验收，事件丢失须能触发重扫。保存仍校验内容修订号。 |
 | [tracing](https://github.com/tokio-rs/tracing)、[rusqlite](https://github.com/rusqlite/rusqlite) | 7,110★ / 11-12 / MIT。4,611★ / 12-03 / MIT | SQLite 本地存储，三平台打包时验证绑定和 SQLite 版本 | 按 [logging](modules/logging.md) 验证脱敏、队列背压与丢弃统计、降级、期限和 checkpoint。 |
@@ -126,6 +124,28 @@
 | Linux | `${XDG_DATA_HOME:-$HOME/.local/share}/openflow/data` | 与上方目标路径一致。`apps/desktop/src/linuxLauncher.ts` 接受绝对且非根目录的 `XDG_DATA_HOME`。 |
 
 只发现旧目录时，若可写可按用户选择原地使用。如果旧路径不可写，可由用户选择复制，经 `workspace` 校验后发布并保留源。新旧目录不同且同时存在时各自完整保留，用户显式选择使用哪一份。更新、卸载、签名失败与更新中止均须验证数据保留。项目列表中的项目目录独立于应用数据根，继续按各自路径打开。
+
+### 3.3 自研控件的参考项目
+
+`node-graph`、`rich-text` 与视频播放器自研。GPUI 生态中同类开源实现 Star 少、维护不活跃，且多数锁定与 GPUI Kit 不同的 GPUI 来源，不作为依赖。下表项目只作实现参考，数据为 2026-12-07 的 GitHub 仓库信息，用 `gh api repos/<仓库>` 复查。
+
+Openflow 保持 MIT 许可证。参考规则：
+
+- 可以阅读任何项目的公开文档与行为。
+- 复制 MIT 或 Apache-2.0 代码时，在文件头保留原版权与许可证声明；Apache-2.0 另保留 NOTICE 内容。
+- 不复制 GPL、AGPL 或未声明许可证项目的代码。Zed 的界面与编辑器 crate（`editor`、`markdown`、`markdown_preview`、`image_viewer`、`keymap_editor`、`agent_ui`、`ui` 等）为 GPL-3.0-or-later，并依赖 Zed 自身的 `workspace`、`project`、`settings` 与 git 版 `gpui`，与 GPUI Kit 使用的 `gpui-pre` 不是同一个包，因此不复用。Zed 中 Apache-2.0 的只有 `gpui`、`sum_tree`、`collections`、`util`、`gpui_macros` 等底层 crate，GPUI Kit 已覆盖所需部分。
+
+| 控件 | 参考项目 | Star、许可证、GPUI 来源 | 可参考内容 |
+|---|---|---|---|
+| `node-graph` | [tu6ge/ferrum-flow](https://github.com/tu6ge/ferrum-flow) | 98★，Apache-2.0，`gpui 0.2.2`，最近推送 2026-06-07 | 插件式交互、视口与连线绘制 |
+| `node-graph` | [pacifio/gpui-flow](https://github.com/pacifio/gpui-flow) | 57★，MIT，Zed git `gpui`，最近推送 2026-03-23 | 仿 React Flow 的节点渲染、吸附与多选拖动、适配视图 |
+| `node-graph` | [JetSquirrel/gpui-graph](https://github.com/JetSquirrel/gpui-graph) | 5★，Apache-2.0，`gpui-base 0.12.0`（与 GPUI Kit 同源） | 在同一 GPUI 版本上的绘制与输入接入 |
+| `rich-text` | [wabzqem/gpui-kit-markdown-editor](https://github.com/wabzqem/gpui-kit-markdown-editor) | 25★，Apache-2.0（`Cargo.toml`），基于 GPUI Kit 的编辑器宿主接口 | 块编辑、跨块选择、输入法、输入规则与撤销 |
+| `rich-text` | [mattrbdr/gpui-editor-ui](https://github.com/mattrbdr/gpui-editor-ui) | 1★，MIT，核心 crate 不依赖 GPUI | ProseMirror/Tiptap JSON 无损往返的块文档模型、斜杠与提及菜单 |
+| 视频播放器 | [cijiugechu/gpui-video-player](https://github.com/cijiugechu/gpui-video-player) | 104★，MIT，GStreamer，`gpui-pre =0.3.9` | 帧上传为纹理、YUV 转换、播放状态与控件 |
+| 视频播放器 | [karyalabs/gpui-av](https://github.com/karyalabs/gpui-av) | 0★，MIT，实验性 | 平台原生解码器接入 |
+
+视频播放器不引入 GStreamer：解码与音画同步由 [media](modules/media.md#播放) 负责，`ui` 只呈现帧与控件，见 [ui 组件映射](modules/ui.md#组件映射)。
 
 ## 4. 数据兼容与性能验收
 

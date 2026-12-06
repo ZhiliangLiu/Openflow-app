@@ -10,7 +10,7 @@
 - **首页**：项目列表与选择、素材库、最近项目。
 - **工作区**：多标签与分栏的面板、画布面板、文档面板、悬浮 Agent、工具按钮、工作区菜单。
 - **画布视图**：通过 [node-graph](node-graph.md) 的受控接口承载节点、工具条、搜索、菜单和素材浏览器。
-- **文档视图**：用 GPUI Kit 的 `TextView` 预览、`Editor` 编辑原文。富文本后端经 [rich-text](rich-text.md) 的行为验收后选定。
+- **文档视图**：用 GPUI Kit 的 `TextView` 预览、`Editor` 编辑原文。富文本编辑使用自研的 [rich-text](rich-text.md)。
 - **Agent 界面**：会话列表、消息流（Markdown 渲染、思考、工具调用卡片、提问卡片、模型选择、上下文用量）、团队与自动化界面。
 - **设置**：供应商、模型、Agent、插件、语言、主题、日志面板与诊断包导出。
 - **插件 UI**由 `ui` 绘制。界面树、增量更新和用户事件使用 `app` 重导出的业务数据，通过 `AppHandle` 交接。
@@ -37,12 +37,12 @@
 - **不含业务逻辑**：画布规则、保存、生成、Agent 循环都在 `app` 及各业务 crate；`ui` 只把用户操作翻译为 `AppHandle` 调用，把 `AppEvent` 翻译为视图状态。
 - **不直接依赖业务 crate 的内部**：通过 `app` 重导出的数据类型。
 - **不写磁盘**（用户数据）：窗口状态等界面偏好也走 `AppHandle::update_settings`；`ui` 自己不用 `std::fs` 写。
-- 通用控件使用 GPUI Kit；画布与富文本控件使用 [node-graph](node-graph.md) 与 [rich-text](rich-text.md) 选定的实现。
+- 通用控件使用 GPUI Kit；画布与富文本控件使用自研的 [node-graph](node-graph.md) 与 [rich-text](rich-text.md)。
 - 不处理多租户页面与账号。
 
 ## 允许的依赖
 
-内部：`app`、`logging` 和经原型确认仍需保留的 `library/node-graph`、`library/rich-text` 适配包。业务数据经 `app` 的接口与重导出传入。TrumanMap 的 Bevy 编辑器与后续装配方式见 [trumanmap](trumanmap.md#进程与窗口)。第三方：
+内部：`app`、`logging` 和自研控件包 `library/node-graph`、`library/rich-text`。业务数据经 `app` 的接口与重导出传入。TrumanMap 的 Bevy 编辑器与后续装配方式见 [trumanmap](trumanmap.md#进程与窗口)。第三方：
 
 | 用途 | 选型 | 说明 |
 |---|---|---|
@@ -54,7 +54,7 @@
 | 语法高亮 | `tree-sitter` 及各语言语法 | 代码块、Markdown |
 | 打包 | `cargo-packager` 及其 updater | 安装、更新与旧数据根见 [迁移计划 §3.2](../MIGRATION_PLAN.md#32-发行与旧数据目录) |
 
-验证同时覆盖 GPUI Kit、画布和编辑器候选。用 `cargo tree -d` 与 `cargo metadata --locked` 检查原型，确保交换 `Entity`、`App`、`Window` 或 `AnyElement` 的包解析到同一个 GPUI 来源与版本。不引入 `gpui-shell` 或其他 JS 运行时。
+验证同时覆盖 GPUI Kit、画布与富文本编辑器原型。用 `cargo tree -d` 与 `cargo metadata --locked` 检查原型，确保交换 `Entity`、`App`、`Window` 或 `AnyElement` 的包解析到同一个 GPUI 来源与版本。不引入 `gpui-shell` 或其他 JS 运行时。
 
 ## 设计
 
