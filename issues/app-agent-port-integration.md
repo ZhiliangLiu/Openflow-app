@@ -21,7 +21,7 @@
 
 ## 建议下一步
 
-1. 按 [app 施工单](../docs/migration/tasks/app.md#9-供应商与-agent-装配) 新增 `crates/app/src/agent.rs` 与 `tests/agent_integration.rs`，实现 Agent 端口、模型流和任务绑定。
+1. 按 [app 施工单](../docs/migration/tasks/app.md#8-供应商与-agent-装配) 新增 `crates/app/src/agent.rs` 与 `tests/agent_integration.rs`，实现 Agent 端口、模型流和任务绑定。
 2. 先注册会话、附件、技能、团队、自动化和时钟，再接入画布/工作区工具与 `QuestionSink`。
 3. 用本地假供应商覆盖启动前绑定、取消、待答提问、画布工具、保存重开、订阅恢复和磁盘修订冲突。
 4. 收口条件为 `cargo test -p app --locked --test agent_integration` 通过，并记录真实 `providers` 文本适配的协议覆盖。
