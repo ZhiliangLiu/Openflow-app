@@ -28,7 +28,7 @@ T1 单独更新 crate 根、清单和工作区锁文件。各任务分支只改�
 | 文件 | 所属任务与职责 |
 |---|---|
 | `crates/agent/src/agent.rs`、`crates/agent/src/contracts.rs`、`crates/agent/src/session.rs`、`crates/agent/src/schedule.rs`、`crates/agent/src/runtime.rs`、`crates/agent/src/modes.rs`、`crates/agent/src/automation.rs`、`crates/agent/Cargo.toml`、`Cargo.lock` | T1。模块声明、共享输入输出、宿主端口、依赖与可编译的占位实现 |
-| `crates/agent/src/session.rs`、`crates/agent/tests/fixtures/session-v1.jsonl`、`crates/agent/tests/fixtures/session-v2.jsonl`、`crates/agent/tests/fixtures/session-v3.jsonl`、`crates/agent/tests/fixtures/README.md` | T2。旧会话树、历史操作、附件读取与覆盖；夹具来源与缺口见 README |
+| `crates/agent/src/session.rs`、`crates/agent/tests/fixtures/session-v1.jsonl`、`crates/agent/tests/fixtures/session-v2.jsonl`、`crates/agent/tests/fixtures/session-v3.jsonl`、`crates/agent/tests/fixtures/README.md` | T2。旧会话树、历史操作、附件读取与覆盖；夹具来源见 README |
 | `crates/agent/src/schedule.rs`、`crates/agent/tests/fixtures/agent-automations.json` | T3。日历计算、自动化快照与旧格式夹具 |
 | `crates/agent/src/runtime.rs`、`crates/agent/tests/runtime.rs` | T4。模型循环、工具派发、队列、快照与取消 |
 | `crates/agent/src/modes.rs` | T5。计划与目标状态机；测试在文件内 |
@@ -111,11 +111,11 @@ AutomationStore → 持久认领 → RunAdmission → 同一运行入口
 - **目的**　让计划、目标和团队流程复用同一会话身份、取消链和宿主交互。
 - **前置**　T2 的分支和持久提交、T4 的运行准备与计划模式工具限制。对照 `master:apps/server/src/agent/runtime/plan.ts` 的 `createPlanTool`、`readAgentPlan`，`master:apps/server/src/agent/runtime/goal.ts` 的 `applyGoalCommand`、`beginGoalRound`、`finishGoalRun`，以及规格列出的 `subAgent.ts`、`delegation.ts`、`agentTeam.ts` 和 `report.ts`。
 - **文件**　实现 `crates/agent/src/modes.rs`，测试放在文件内的 `#[cfg(test)]`。
-- **接口**　实现 `modes.rs` 的计划与目标状态机：`read_plan`、`save_plan`、`read_goal`、`apply_goal_command`、`begin_goal_round`、`finish_goal_run`、`update_goal`。`AgentRuntime::apply` 的分派和内置计划/目标工具在 `runtime.rs` 调用这些函数。团队目录（`TeamCatalog`）与同伴消息工具仍按规格保留端口，但本任务只验证券商无关的状态机。
+- **接口**　实现 `AgentRuntime::apply` 中的计划和目标命令，以及消费 `ToolContext` 的内置计划审阅和团队工具。项目、会话与活动运行绑定由宿主验证。
 - **步骤**
   1. 在 `modes.rs` 按分支保存计划状态，验证提交的 Markdown，通过 `QuestionSink` 等待审阅。仅当前项目、分支与当前工具调用的批准有效；计划状态保持 bool，不引入额外模式修订。状态持久提交后打开写能力。
   2. 在 `modes.rs` 实现目标引用、每轮持久记录、轮次上限、暂停和受阻。以旧版 `revision` 和 `maxRounds` 作为验收对照。
-  3. `TeamCatalog` 读取与同伴消息工具按规格保留端口；`subAgent`/`report` 已在 `runtime.rs` 用 `RunAdmission`、父子会话身份和取消链实现。`listAgents`、`sendAgentMessage`、`inputRequired` 与团队知识库读取是当前交付缺口，列在 §8。
+  3. 由 `TeamCatalog` 读取团队定义与成员资料，验证父子关系拥有同一个已授权工作区，传递收窄后的权限和取消令牌。子运行经 `RunAdmission` 注册完成观察并绑定许可，随后使用 `start`。将报告与同伴消息按目标会话验证并先提交。聚合用量时按子运行 ID 去重。
 - **要点**　计划模式的限制由执行阶段强制。损坏或属于其他项目的会话不能证明授权，项目旧路径不能提供授权。等补充输入时使用 `inputRequired`。仅记录父子运行 ID、状态和耗时，拒绝授权记录稳定码。计划、目标、团队状态交给 UI 本地化。
 - **测试**　固定 `QuestionSink` 和团队目录，覆盖无回复、拒绝、批准、旧模式或旧分支的答复、取消、持久化失败、计划写入拦截、达轮次上限、目标版本冲突、伪造或损坏会话拒绝授权、用量去重，以及子运行不得在绑定之前产生请求。
 - **完成条件**　`cargo build -p agent --locked` 和 `cargo test -p agent --locked --lib modes` 均退出 0。
@@ -161,13 +161,4 @@ git diff --check
 
 ## 8. 待定问题与已知缺口
 
-- 当前 `crates/agent/tests/fixtures/` 是按文档格式构造的合成样本，覆盖 v1/v2/v3、compaction 与未知字段；发布前仍需用锁定的 Pi 0.85.1 和 Openflow 补丁录制、脱敏并替换，再复测压缩切点与 CJK 估算。
-- 时区选择为 `chrono-tz` 0.10 + `chrono` 0.4；数据根独占、休眠恢复和关停期限需要 macOS、Windows、Linux 实测。
-- 团队目录与同伴消息工具（`listAgents`、`sendAgentMessage`）尚未接入；`subAgent` 与 `report` 已通过假宿主验收。`openflowImageAttachment`/`openflowImageOffload` 目前只读取和投影，写入仍待附件适配器。
-- 纯文本附件当前只传路径，未像旧版在发送时读取正文；需要 `app` 附带正文或新增附件内容端口。
-- 损坏会话解析失败时列表只返回只读摘要，未构建可确认条目的部分历史。
-- 失败重试片段的持久化、`tokens/s` 解码时长仍是缺口；当前丢弃未提交增量并记录零解码时长。并行工具批次与 `Sequential` 屏障已有运行时用例。
-- 自动化保存时 `protocol` 缺省按 `openai-completions`；`app` 应在保存命令中写入已解析协议，并按供应商配置提供上下文与输出上限。
-- 自动化调度器当前串行等待单次运行收尾；`stop_automations` 已实现有界等待与 `agent.shutdown_timeout`，目录无法映射到工作区时只跳过记录；认领冲突、硬退出的真实存储验收仍待补。
-- 事件重订阅、推理回传、提示词快照、日志字段和 Pi 补丁逐条用例尚未覆盖；当前测试覆盖线性对话、并行/顺序工具、计划、目标、子 Agent、队列、调度计算、会话迁移和自动化保存。
-- 浏览器、远程连接、媒体和插件工具通过端口验收 Agent 调度。真实端口实现随对应模块交付。
+无。

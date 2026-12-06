@@ -109,8 +109,6 @@ Openflow 扩展记录及其投影规则：
 | `agentMessage`、`subAgentReport` | 同伴消息 / 子 Agent 上报的 `details` | 作为 assistant 投影，`startsTurn` 改变任务边界 |
 | `session_info`、`model_change`、`thinking_level_change`、`label`、`compaction`、`branch_summary` | Pi 0.85.1 记录 | 名称、模型、思考档、标签、压缩与分支摘要按会话文件规则处理 |
 
-当前实现写入 `openflowUserMessage`、`openflowDeletedUser`、`openflowDeletedEntry`、`openflowSubAgent`、`openflowSubAgentInfo`、`openflowPlanMode`、`openflowGoal`、`openflowGoalRound`、`openflowReasoning`、`openflowTiming`；读取并投影 `openflowRetriedMessage`、`openflowImageAttachment`、`openflowImageOffload`、`openflowInterrupted`。`openflowImageAttachment` 和 `openflowImageOffload` 的写入缺口列在待定问题。
-
 v1 的顺序条目按 Pi 迁移规则补为链式 ID，并将压缩的 `firstKeptEntryIndex` 映射为 `firstKeptEntryId`。v2 的 `message.role:"hookMessage"` 读为 v3 的 `custom`。初次打开只构建内存视图，首次显式保存时经 `SessionStore` 按已读修订原子写入迁移后的版本。保持未知字段和未知条目，展示损坏文件时只用可确认的条目。无法确认结构或版本超前时拒绝续写和重写。Pi 的容错解析会跳过破损行，因此不能用于证明重写安全。参照发布包 `dist/core/session-manager.js`、`dist/core/session-manager.d.ts` 和 `pi-ai/dist/types.d.ts`。 [Pi 0.85.1 会话管理源码](https://github.com/earendil-works/pi/blob/v0.85.1/packages/coding-agent/src/core/session-manager.ts)
 
 新写入的 assistant 思考块可带可选扩展 `openflowReasoningReplay`，保存 `providerId`、`protocol`、`connectionRevision` 和原样 `data`。协议要求保留但没有可见思考文本时，允许以空文本关联该块。旧会话中的供应商签名保留原字段。回传前由 `agent` 核对当前已授权的供应商、协议及连接修订。`app` 在实际开启流时用同一份已解析连接配置复核，地址、账户或凭据变更后必须使用新修订。来源不明或任一项改变时省略不透明数据，仅保留允许的可见内容。只有正常结束并提交的 assistant 块可用于回传，失败或取消请求的块只用于恢复可见历史。快照、事件、工具参数、摘要输入与日志均排除不透明数据。
@@ -525,15 +523,15 @@ pub enum RunOutcome { Completed, Failed(AgentError), Cancelled, Interrupted, Lim
 
 验收项如下。运行 `cargo test -p agent`，使用脚本化模型与假工具，无需联网。
 
-- **旧会话兼容**：`crates/agent/tests/fixtures/` 现有合成样本覆盖 v1–v3、链式迁移、v2 `hookMessage`、compaction 引用、自定义条目和未知字段往返。发布前仍需用锁定的旧版录制真实分支、压缩、子 Agent 和目标轮次样本并替换合成夹具；真实样本的叶恢复、外置附件、复制项目和磁盘修订冲突是当前验收缺口。
+- **旧会话兼容**：`master` 未跟踪真实会话文件。用锁定的旧版在临时工作区离线录制分支、压缩、自定义条目、子 Agent 和目标轮次，脱敏后存入 `crates/agent/tests/fixtures/`。验证 v1–v3、最终叶、外置附件、未知条目、复制项目、续写与发生磁盘修订冲突时原文件保留。
 - **运行绑定**：在启动前阻塞宿主绑定，确认无模型请求与工具调用。覆盖发送、重发、显式压缩、目标启动。启动前取消或放弃释放运行槽，开始后重复启动只启动一次。订阅释放、取消与正在返回的绑定竞争时，登记方仍看到同一终态。调度和子运行按自身运行 ID 绑定权限。
 - **对话循环**：文本、思考、多轮工具、并行与顺序工具、工具错误回给模型、提问暂停与回答、重试退避与片段替换、压缩触发、上下文溢出。
 - **取消**：模型流中、工具执行中、提问等待中、子 Agent 中、排队消息；取消后状态一致，已产生内容保留。
 - **队列**：steer 与 followUp；编辑与取回的 `revision` 冲突；已被取走的消息不可编辑。
 - **计划与目标**：计划模式只读、批准后执行；目标状态机与 `revision`、`maxRounds`、受阻。
-- **子 Agent 与团队**：`subAgent` 委派、`report` 汇报、父子会话身份与子事件转发已覆盖；同伴消息工具（`listAgents`、`sendAgentMessage`）、`inputRequired` 和团队知识库读取仍是缺口。
-- **自动化**：合成 `agentAutomations.json` 覆盖 `manual`、可空时间、运行状态及未知字段；保存、暂停、恢复、取消、手动派发与列表已通过内存存储验收。四种调度在时区、夏令时跳跃与回拨下的计算已覆盖；双进程认领、会话忙、认领写前与写后硬退出、派发后结果写失败、启动补跑和退出期限仍需真实存储与三平台实测。
-- **Pi 补丁行为**：逐条补丁行为各有对应用例（取消、队列、重试、压缩）。
+- **子 Agent 与团队**：委派授权、汇报、同伴消息、`inputRequired`、团队成员读取（含会话损坏时拒绝授权）。
+- **自动化**：用旧版生成的 `agentAutomations.json` 副本覆盖 `manual`、可空时间、运行状态及未知字段。核对四种调度在时区、夏令时跳跃与回拨、系统时间变化下的行为。模拟双窗口与双进程认领、会话忙、认领写前与写后硬退出、派发后结果写失败、启动补跑、暂停及取消，确认同一认领最多启动一次 Agent 运行，以及单轮模型桩的首次请求不会被恢复流程重复提交。
+- **Pi 补丁行为**：逐条补丁行为必须有对应用例（取消、队列、重试、压缩）。
 - **事件恢复**：测试快照建立时并发产生的增量、落后后重新订阅、进行中的提问及终态保留。用新快照和后续事件还原界面，最终状态与持久会话对照。
 - **推理回传**：复用同供应商同协议的块数据，重开会话、切换供应商、协议或更换同名供应商连接均验证范围。失败或取消的流不能留下可用于下一请求的回传数据。快照、事件、摘要输入与日志中没有其原始数据。
 - **提示词**：`buildSystemPrompt` 条件块与插值的快照；长度上限。
@@ -541,13 +539,4 @@ pub enum RunOutcome { Completed, Failed(AgentError), Cancelled, Interrupted, Lim
 
 ## 待定问题
 
-- **兼容验证**：源码与 npm 发布包形状已核对。`tests/fixtures/` 当前是合成样本；交付前需录制旧版会话与自动化样本，并比较 Rust 压缩切点、CJK 估算误差及实际模型用量。
-- **重试片段**：重试会发出 `Retry` 并丢弃未提交增量，但失败片段尚未持久化为可抑制的 assistant 记录，`tokens/s` 的解码时长也固定为零；原始失败记录与用量保留尚未达到旧版行为。
-- **图片扩展写入**：`openflowImageAttachment` 与 `openflowImageOffload` 已读取并参与投影，但新图片的写入仍依赖 `app` 的 `AttachmentStore::publish` 实现；在适配器完成前，新会话不会生成这两类记录。
-- **文本附件正文**：`UserMessage.attachments` 只携带名称、路径和 MIME；旧版在发送时读取 `text/plain` 正文并放进上下文。当前由模型通过 `read` 读取，纯文本附件不会自动内联；需要 `app` 在发送前附带正文或新增附件内容端口。
-- **损坏会话**：解析失败时列表返回只读摘要，未构建“可确认条目”的部分历史；旧版损坏文件的展示与重写保护仍需补齐。
-- **团队工具**：`TeamCatalog` 端口和 `subAgent`/`report` 已接入；`listAgents` 与 `sendAgentMessage` 的同伴消息工具尚未实现。
-- **自动化协议**：旧记录没有 `protocol` 字段；保存时由 `app` 写入已解析协议，缺省按 `openai-completions`。上下文窗口与输出上限同样需要宿主提供。
-- **自动化调度器**：当前调度循环串行等待一次运行收尾；`stop_automations` 已实现有界等待并返回 `agent.shutdown_timeout`，目录无法映射到工作区时只跳过记录；双窗口认领与硬退出恢复仍需真实存储验收。
-- **验收缺口**：事件重订阅、推理回传、提示词快照、日志字段和 Pi 补丁逐条用例尚未覆盖；当前测试覆盖线性对话、并行/顺序工具、计划、目标、子 Agent、队列、调度计算、会话迁移和自动化保存。
-- **跨平台**：单数据根调度权、休眠恢复、时区规则及退出期限需在 macOS、Windows、Linux 实测。
+无。
