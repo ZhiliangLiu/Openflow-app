@@ -897,6 +897,8 @@ impl CommandApproval {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
     use crate::contracts::{AgentError, ChecklistStatus, ExecutionMode, ToolAccess};
 
     #[test]
@@ -1002,6 +1004,179 @@ mod tests {
         assert_eq!(definition.name, "apply_patch");
         assert_eq!(definition.access, ToolAccess::Mutating);
         assert_eq!(definition.execution_mode, ExecutionMode::Sequential);
+    }
+
+    struct TestHost {
+        environment: crate::contracts::ExecutionEnvironment,
+    }
+
+    impl ExecutionHost for TestHost {
+        fn environment<'a>(
+            &'a self,
+            _request: ExecutionRequest,
+            _cancel: types::CancellationToken,
+        ) -> BoxFuture<'a, Result<crate::contracts::ExecutionEnvironment, AgentError>> {
+            let environment = self.environment.clone();
+            Box::pin(async move { Ok(environment) })
+        }
+
+        fn files<'a>(
+            &'a self,
+            _workspace: crate::contracts::WorkspaceId,
+            _cancel: types::CancellationToken,
+        ) -> BoxFuture<'a, Result<Arc<dyn crate::contracts::WorkspaceFiles>, AgentError>> {
+            Box::pin(async { Err(AgentError::SessionNotFound) })
+        }
+    }
+
+    struct TestQuestions {
+        decision: crate::contracts::ApprovalDecision,
+        requests: AtomicUsize,
+    }
+
+    impl crate::contracts::QuestionSink for TestQuestions {
+        fn ask(
+            &self,
+            _request: crate::contracts::QuestionRequest,
+            _cancel: types::CancellationToken,
+        ) -> BoxFuture<'_, Result<crate::contracts::QuestionAnswer, AgentError>> {
+            Box::pin(async { Ok(crate::contracts::QuestionAnswer::default()) })
+        }
+
+        fn approve<'a>(
+            &'a self,
+            _request: ApprovalRequest,
+            _cancel: types::CancellationToken,
+        ) -> BoxFuture<'a, Result<crate::contracts::ApprovalDecision, AgentError>> {
+            self.requests.fetch_add(1, Ordering::SeqCst);
+            let decision = self.decision;
+            Box::pin(async move { Ok(decision) })
+        }
+    }
+
+    fn test_context(questions: Arc<dyn crate::contracts::QuestionSink>) -> ToolContext {
+        ToolContext::new(
+            types::RunId::new(),
+            crate::contracts::SessionHandle::new(
+                crate::contracts::WorkspaceId::new(),
+                crate::contracts::SessionFile::new(),
+                types::SessionId::parse("test-session").expect("session id"),
+            ),
+            types::CancellationToken::new(),
+            questions,
+        )
+    }
+
+    #[tokio::test]
+    async fn exec_command_runs_inside_the_sandbox() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let host = Arc::new(TestHost {
+            environment: crate::contracts::ExecutionEnvironment::new(
+                root.path().to_path_buf(),
+                Vec::new(),
+                root.path().to_path_buf(),
+            ),
+        });
+        let questions = Arc::new(TestQuestions {
+            decision: crate::contracts::ApprovalDecision::Approved,
+            requests: AtomicUsize::new(0),
+        });
+        let tool = ExecCommandTool::new(
+            host,
+            questions.clone(),
+            crate::contracts::WorkspaceId::new(),
+            types::RunId::new(),
+            ToolScope::Main,
+            command_sessions(),
+        );
+        let output = tool
+            .execute(
+                ToolInvocation {
+                    call_id: "call".to_owned(),
+                    name: "exec_command".to_owned(),
+                    arguments: json!({"cmd": "printf hi"}),
+                },
+                test_context(questions.clone()),
+            )
+            .await
+            .expect("execute");
+        assert!(!output.failed);
+        assert!(output.text_content().contains("hi"));
+        assert_eq!(questions.requests.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn denied_command_returns_a_failed_tool_result() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let host = Arc::new(TestHost {
+            environment: crate::contracts::ExecutionEnvironment::new(
+                root.path().to_path_buf(),
+                Vec::new(),
+                root.path().to_path_buf(),
+            ),
+        });
+        let questions = Arc::new(TestQuestions {
+            decision: crate::contracts::ApprovalDecision::Denied,
+            requests: AtomicUsize::new(0),
+        });
+        let tool = ExecCommandTool::new(
+            host,
+            questions.clone(),
+            crate::contracts::WorkspaceId::new(),
+            types::RunId::new(),
+            ToolScope::Main,
+            command_sessions(),
+        );
+        let output = tool
+            .execute(
+                ToolInvocation {
+                    call_id: "call".to_owned(),
+                    name: "exec_command".to_owned(),
+                    arguments: json!({"cmd": "printf hi"}),
+                },
+                test_context(questions.clone()),
+            )
+            .await
+            .expect("execute");
+        assert!(output.failed);
+        assert_eq!(questions.requests.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn scheduled_command_never_asks_for_approval() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let host = Arc::new(TestHost {
+            environment: crate::contracts::ExecutionEnvironment::new(
+                root.path().to_path_buf(),
+                Vec::new(),
+                root.path().to_path_buf(),
+            ),
+        });
+        let questions = Arc::new(TestQuestions {
+            decision: crate::contracts::ApprovalDecision::Denied,
+            requests: AtomicUsize::new(0),
+        });
+        let tool = ExecCommandTool::new(
+            host,
+            questions.clone(),
+            crate::contracts::WorkspaceId::new(),
+            types::RunId::new(),
+            ToolScope::Scheduled,
+            command_sessions(),
+        );
+        let output = tool
+            .execute(
+                ToolInvocation {
+                    call_id: "call".to_owned(),
+                    name: "exec_command".to_owned(),
+                    arguments: json!({"cmd": "printf hi"}),
+                },
+                test_context(questions.clone()),
+            )
+            .await
+            .expect("execute");
+        assert!(!output.failed);
+        assert_eq!(questions.requests.load(Ordering::SeqCst), 0);
     }
 
     struct UnusedHost;
