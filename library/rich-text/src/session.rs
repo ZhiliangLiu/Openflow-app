@@ -47,7 +47,7 @@ pub(crate) struct EditSession {
 
 impl EditSession {
     pub(crate) fn new(mut document: SourceDocument) -> Result<EditSession, EditError> {
-        document.ensure_editable_leaf();
+        document.ensure_editable_leaf()?;
         let selection = document
             .first_position()
             .map(Selection::caret)

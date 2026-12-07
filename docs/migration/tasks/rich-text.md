@@ -396,7 +396,7 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
         pub(crate) fn replace_blocks(&mut self, at: usize, remove: usize, insert: Vec<Block>) -> Result<Vec<Block>, EditError>;
         pub(crate) fn reassemble(&self, write_edited: impl Fn(&BlockContent) -> Result<String, EditError>) -> Result<String, EditError>;
         pub(crate) fn has_legacy_table(&self) -> bool;
-        pub(crate) fn ensure_editable_leaf(&mut self);
+        pub(crate) fn ensure_editable_leaf(&mut self) -> Result<(), EditError>;
     }
     ```
 

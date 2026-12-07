@@ -648,17 +648,22 @@ impl SourceDocument {
         })
     }
 
-    pub(crate) fn ensure_editable_leaf(&mut self) {
+    pub(crate) fn ensure_editable_leaf(&mut self) -> Result<(), EditError> {
         if self
             .blocks
             .iter()
             .all(|block| block.content.leaves().is_empty())
         {
-            self.blocks.push(Block::new(
-                BlockContent::Paragraph(Leaf::default()),
-                self.line_ending.double().to_string(),
-            ));
+            self.replace_blocks(
+                self.blocks.len(),
+                0,
+                vec![Block::new(
+                    BlockContent::Paragraph(Leaf::default()),
+                    self.line_ending.double().to_string(),
+                )],
+            )?;
         }
+        Ok(())
     }
 }
 
