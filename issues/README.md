@@ -23,7 +23,7 @@
 | [`app-agent-port-integration.md`](app-agent-port-integration.md) | app | `app` 尚未装配 Agent 宿主端口、模型流、画布工具和集成验收。 |
 | [`app-connectors-boundary.md`](app-connectors-boundary.md) | app | 连接器边界与 app、plugins、workspace 的 HTTP 与审批装配描述不一致。 |
 | [`app-connectors-integration.md`](app-connectors-integration.md) | app | `app` 尚未装配连接器设置、授权、任务操作、浏览器视图和 Agent 工具。 |
-| [`app-lock-directory-platforms.md`](app-lock-directory-platforms.md) | app | 项目锁目录硬编码 macOS 路径，Windows/Linux 未实现。 |
+| [`app-lock-directory-platforms.md`](app-lock-directory-platforms.md) | app | 三平台锁目录已解析，Windows/Linux 的项目锁竞争与 Windows 租约未验证。 |
 | [`canvas-app-ui-integration.md`](canvas-app-ui-integration.md) | canvas | GPUI 操作、真实剪贴板令牌、素材授权和冲突/取消联调未验收。 |
 | [`canvas-layout-verification.md`](canvas-layout-verification.md) | canvas | 排版只验证单行小图，多行/高组件和三平台 `rust-sugiyama` 几何未覆盖。 |
 | [`canvas-performance.md`](canvas-performance.md) | canvas | 2k/5k 节点的解析、编辑、撤销和保存耗时与内存未测。 |
