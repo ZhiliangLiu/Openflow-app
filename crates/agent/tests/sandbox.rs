@@ -109,10 +109,12 @@ fn read_only_profile_denies_all_writes() {
 #[test]
 fn network_is_denied() {
     let root = fixture();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+    let port = listener.local_addr().expect("address").port();
     let output = sandbox(
         &profile(root.path(), true, &[]),
         root.path(),
-        "/usr/bin/curl -sS --max-time 2 https://example.com > network.txt",
+        &format!("/usr/bin/nc -z -w 2 127.0.0.1 {port}"),
     );
     assert!(!output.status.success(), "{output:?}");
 }

@@ -232,6 +232,12 @@ impl Tool for ExecCommandTool {
                 .get("yield_time_ms")
                 .and_then(Value::as_u64)
                 .map(Duration::from_millis);
+            let output_limit = call
+                .arguments
+                .get("max_output_chars")
+                .and_then(Value::as_u64)
+                .map(|value| value.clamp(256, 200_000) as usize)
+                .unwrap_or(MAX_OUTPUT_CHARS);
             let mut command = Command::new("/usr/bin/sandbox-exec");
             if unsandboxed {
                 command = Command::new(
@@ -278,8 +284,8 @@ impl Tool for ExecCommandTool {
                 }
                 match child.child_mut()?.try_wait() {
                     Ok(Some(status)) => {
-                        let stdout = take_text(&stdout);
-                        let stderr = take_text(&stderr);
+                        let stdout = take_text(&stdout, output_limit);
+                        let stderr = take_text(&stderr, output_limit);
                         let code = status.code();
                         return Ok(command_output(code, &stdout, &stderr, false, !unsandboxed));
                     }
@@ -396,6 +402,12 @@ impl Tool for WriteStdinTool {
                 .and_then(Value::as_u64)
                 .map(Duration::from_millis)
                 .unwrap_or(Duration::from_millis(DEFAULT_YIELD_MS));
+            let output_limit = call
+                .arguments
+                .get("max_output_chars")
+                .and_then(Value::as_u64)
+                .map(|value| value.clamp(256, 200_000) as usize)
+                .unwrap_or(MAX_OUTPUT_CHARS);
             let deadline = Instant::now() + yield_time;
             loop {
                 if context.cancel.is_cancelled() {
@@ -414,8 +426,8 @@ impl Tool for WriteStdinTool {
                 }
                 match session.child.try_wait() {
                     Ok(Some(status)) => {
-                        let stdout = take_text(&session.stdout);
-                        let stderr = take_text(&session.stderr);
+                        let stdout = take_text(&session.stdout, output_limit);
+                        let stderr = take_text(&session.stderr, output_limit);
                         let elapsed = session.started.elapsed().as_millis() as u64;
                         sessions.remove(session_id);
                         return Ok(command_output(status.code(), &stdout, &stderr, false, true)
@@ -425,8 +437,8 @@ impl Tool for WriteStdinTool {
                     Err(_) => return Err(ToolError::Failed("命令状态未知".to_owned())),
                 }
                 if Instant::now() >= deadline {
-                    let stdout = take_text(&session.stdout);
-                    let stderr = take_text(&session.stderr);
+                    let stdout = take_text(&session.stdout, output_limit);
+                    let stderr = take_text(&session.stderr, output_limit);
                     return Ok(command_output(None, &stdout, &stderr, false, true)
                         .with_details(json!({"running": true, "sessionId": session_id})));
                 }
@@ -791,23 +803,23 @@ fn capture<T: std::io::Read + Send + 'static>(
     Ok(())
 }
 
-fn take_text(buffer: &Arc<Mutex<Vec<u8>>>) -> String {
+fn take_text(buffer: &Arc<Mutex<Vec<u8>>>, limit: usize) -> String {
     let bytes = buffer
         .lock()
         .map(|mut output| std::mem::take(&mut *output))
         .unwrap_or_default();
-    truncate(&String::from_utf8_lossy(&bytes))
+    truncate(&String::from_utf8_lossy(&bytes), limit)
 }
 
-fn truncate(text: &str) -> String {
-    if text.chars().count() <= MAX_OUTPUT_CHARS {
+fn truncate(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
         return text.to_owned();
     }
-    let head: String = text.chars().take(MAX_OUTPUT_CHARS / 2).collect();
+    let head: String = text.chars().take(limit / 2).collect();
     let tail: String = text
         .chars()
         .rev()
-        .take(MAX_OUTPUT_CHARS / 2)
+        .take(limit / 2)
         .collect::<String>()
         .chars()
         .rev()

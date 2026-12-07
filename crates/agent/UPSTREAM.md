@@ -7,6 +7,8 @@ Pinned revision: `01bc072f45c6283e3af55b9d4ab32f88c9818a91` (2026-12-07).
 
 | Local path | Upstream path | Status | Changes |
 |---|---|---|---|
+| `LICENSE` | `LICENSE` | verbatim | |
+| `NOTICE` | `NOTICE` | verbatim | |
 | `src/codex/sandboxing/seatbelt_base_policy.sbpl` | `codex-rs/sandboxing/src/seatbelt_base_policy.sbpl` | verbatim | Added the source header line |
 | `src/codex/sandboxing/seatbelt_network_policy.sbpl` | `codex-rs/sandboxing/src/seatbelt_network_policy.sbpl` | verbatim | Added the source header line |
 | `src/codex/sandboxing/seatbelt_preferences_policy.sbpl` | `codex-rs/sandboxing/src/seatbelt_preferences_policy.sbpl` | verbatim | Added the source header line |
