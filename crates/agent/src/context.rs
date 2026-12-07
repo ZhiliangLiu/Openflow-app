@@ -165,7 +165,7 @@ impl RuntimeInner {
                             })
                             .unwrap_or_default();
                         entries.extend(branch[position + 1..].iter().cloned());
-                        (summary, entries)
+                        (None, entries)
                     }
                 }
             }

@@ -1517,7 +1517,7 @@ impl RuntimeInner {
         let run_id = prepared.internal.run_id.clone();
         let session_id = prepared.state.handle.session_id().clone();
         logging::info!(run_id = %run_id, session_id = %session_id, "agent run started");
-        let result = self.execute_run_inner(prepared).await;
+        let result = self.clone().execute_run_inner(prepared).await;
         match &result {
             RunOutcome::Completed => {
                 logging::info!(run_id = %run_id, session_id = %session_id, "agent run completed")
@@ -1547,6 +1547,7 @@ impl RuntimeInner {
                 "agent run result unknown"
             ),
         }
+        crate::codex_tools::kill_sessions_for_run(&self.command_sessions, &run_id).await;
         result
     }
 
@@ -2409,7 +2410,6 @@ fn builtin_tool(
         "update_plan" => Some(Arc::new(UpdatePlanTool::new(
             Arc::downgrade(inner),
             state.clone(),
-            run_id.clone(),
         ))),
         "exit_plan_mode" => Some(Arc::new(PlanTool {
             inner: Arc::downgrade(inner),

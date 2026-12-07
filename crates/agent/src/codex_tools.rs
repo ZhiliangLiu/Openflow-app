@@ -55,7 +55,6 @@ pub(crate) struct ToolSearchTool {
 pub(crate) struct UpdatePlanTool {
     inner: std::sync::Weak<RuntimeInner>,
     state: Arc<SessionState>,
-    run_id: types::RunId,
 }
 
 pub(crate) struct CommandSession {
@@ -63,6 +62,7 @@ pub(crate) struct CommandSession {
     stdout: Arc<Mutex<Vec<u8>>>,
     stderr: Arc<Mutex<Vec<u8>>>,
     started: Instant,
+    run_id: types::RunId,
 }
 
 pub(crate) type CommandSessions = Arc<tokio::sync::Mutex<HashMap<String, CommandSession>>>;
@@ -131,16 +131,8 @@ impl ToolSearchTool {
 }
 
 impl UpdatePlanTool {
-    pub(crate) fn new(
-        inner: std::sync::Weak<RuntimeInner>,
-        state: Arc<SessionState>,
-        run_id: types::RunId,
-    ) -> Self {
-        Self {
-            inner,
-            state,
-            run_id,
-        }
+    pub(crate) fn new(inner: std::sync::Weak<RuntimeInner>, state: Arc<SessionState>) -> Self {
+        Self { inner, state }
     }
 }
 
@@ -268,22 +260,23 @@ impl Tool for ExecCommandTool {
             for (key, value) in sandbox::environment_from(&environment) {
                 command.env(key, value);
             }
-            let mut child = command
+            let child = command
                 .spawn()
                 .map_err(|_| ToolError::Failed("命令启动失败".to_owned()))?;
+            let mut child = ChildGuard::new(child);
             let stdout = Arc::new(Mutex::new(Vec::new()));
             let stderr = Arc::new(Mutex::new(Vec::new()));
-            capture(child.stdout.take(), stdout.clone())?;
-            capture(child.stderr.take(), stderr.clone())?;
+            capture(child.child_mut()?.stdout.take(), stdout.clone())?;
+            capture(child.child_mut()?.stderr.take(), stderr.clone())?;
             let session_id = call.call_id.clone();
             let deadline =
                 Instant::now() + timeout.unwrap_or(Duration::from_millis(DEFAULT_YIELD_MS));
             loop {
                 if context.cancel.is_cancelled() {
-                    terminate(&mut child);
+                    terminate(child.child_mut()?);
                     return Err(ToolError::Cancelled);
                 }
-                match child.try_wait() {
+                match child.child_mut()?.try_wait() {
                     Ok(Some(status)) => {
                         let stdout = take_text(&stdout);
                         let stderr = take_text(&stderr);
@@ -297,10 +290,13 @@ impl Tool for ExecCommandTool {
                     self.sessions.lock().await.insert(
                         session_id.clone(),
                         CommandSession {
-                            child,
+                            child: child
+                                .take()
+                                .ok_or_else(|| ToolError::Failed("命令状态未知".to_owned()))?,
                             stdout: stdout.clone(),
                             stderr: stderr.clone(),
                             started: Instant::now(),
+                            run_id: self.run_id.clone(),
                         },
                     );
                     return Ok(
@@ -311,6 +307,50 @@ impl Tool for ExecCommandTool {
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
         })
+    }
+}
+
+struct ChildGuard {
+    child: Option<Child>,
+}
+
+impl ChildGuard {
+    fn new(child: Child) -> Self {
+        Self { child: Some(child) }
+    }
+
+    fn child_mut(&mut self) -> Result<&mut Child, ToolError> {
+        self.child
+            .as_mut()
+            .ok_or_else(|| ToolError::Failed("命令状态未知".to_owned()))
+    }
+
+    fn take(&mut self) -> Option<Child> {
+        self.child.take()
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take()
+            && let Err(error) = child.kill()
+        {
+            logging::debug!(error = %error, "agent command cleanup failed");
+        }
+    }
+}
+
+pub(crate) async fn kill_sessions_for_run(sessions: &CommandSessions, run_id: &types::RunId) {
+    let mut sessions = sessions.lock().await;
+    let ids = sessions
+        .iter()
+        .filter(|(_, session)| session.run_id == *run_id)
+        .map(|(id, _)| id.clone())
+        .collect::<Vec<_>>();
+    for id in ids {
+        if let Some(mut session) = sessions.remove(&id) {
+            terminate(&mut session.child);
+        }
     }
 }
 
@@ -590,7 +630,7 @@ impl Tool for UpdatePlanTool {
     fn execute(
         &self,
         call: ToolInvocation,
-        context: ToolContext,
+        _context: ToolContext,
     ) -> BoxFuture<'_, Result<ToolOutput, ToolError>> {
         Box::pin(async move {
             let checklist = parse_checklist(&call.arguments)?;
@@ -610,8 +650,6 @@ impl Tool for UpdatePlanTool {
             self.state.publish(crate::contracts::AgentEvent::Checklist {
                 checklist: checklist.clone(),
             });
-            let _ = self.run_id;
-            let _ = context;
             Ok(ToolOutput::text("待办清单已更新").with_details(data))
         })
     }
@@ -652,11 +690,13 @@ fn command_argv(arguments: &Value) -> Result<Vec<String>, ToolError> {
             Ok(vec!["/bin/sh".to_owned(), "-c".to_owned(), command.clone()])
         }
         Some(Value::Array(values)) => {
-            let argv: Vec<String> = values
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect();
+            let mut argv = Vec::new();
+            for value in values {
+                let Some(argument) = value.as_str() else {
+                    return Err(ToolError::InvalidArguments("cmd".to_owned()));
+                };
+                argv.push(argument.to_owned());
+            }
             if argv.is_empty() {
                 return Err(ToolError::InvalidArguments("cmd".to_owned()));
             }
@@ -851,6 +891,38 @@ mod tests {
     fn command_strings_run_through_the_shell() {
         let argv = command_argv(&json!({"cmd": "printf hi"})).expect("argv");
         assert_eq!(argv, vec!["/bin/sh", "-c", "printf hi"]);
+        assert!(command_argv(&json!({"cmd": ["ls", 1]})).is_err());
+    }
+
+    #[tokio::test]
+    async fn run_cleanup_removes_its_command_sessions() {
+        let sessions = command_sessions();
+        let child = Command::new("/bin/sh")
+            .arg("-c")
+            .arg("sleep 5")
+            .spawn()
+            .expect("child");
+        sessions.lock().await.insert(
+            "call".to_owned(),
+            CommandSession {
+                child,
+                stdout: Arc::new(Mutex::new(Vec::new())),
+                stderr: Arc::new(Mutex::new(Vec::new())),
+                started: Instant::now(),
+                run_id: types::RunId::new(),
+            },
+        );
+        kill_sessions_for_run(&sessions, &types::RunId::new()).await;
+        assert_eq!(sessions.lock().await.len(), 1);
+        let run_id = sessions
+            .lock()
+            .await
+            .values()
+            .next()
+            .map(|session| session.run_id.clone())
+            .expect("session");
+        kill_sessions_for_run(&sessions, &run_id).await;
+        assert!(sessions.lock().await.is_empty());
     }
 
     #[test]

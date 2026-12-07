@@ -192,11 +192,13 @@ async fn wait_timeout(timeout: Option<Duration>) {
 }
 
 fn terminate(process_id: Option<u32>) {
-    if let Some(process_id) = process_id {
-        let _ = std::process::Command::new("/bin/kill")
+    if let Some(process_id) = process_id
+        && let Err(error) = std::process::Command::new("/bin/kill")
             .arg("-KILL")
             .arg(format!("-{process_id}"))
-            .status();
+            .status()
+    {
+        logging::debug!(error = %error, "agent sandbox cleanup failed");
     }
 }
 

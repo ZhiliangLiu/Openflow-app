@@ -124,6 +124,7 @@ pub(crate) fn parse(input: &str) -> Result<Patch, AgentError> {
     let lines = input.lines();
     let mut patch = Patch::default();
     let mut started = false;
+    let mut ended = false;
     let mut current: Option<FilePatch> = None;
     for line in lines {
         if line == "*** Begin Patch" {
@@ -131,6 +132,7 @@ pub(crate) fn parse(input: &str) -> Result<Patch, AgentError> {
             continue;
         }
         if line == "*** End Patch" {
+            ended = true;
             break;
         }
         if let Some(rest) = line.strip_prefix("*** Add File: ") {
@@ -211,7 +213,7 @@ pub(crate) fn parse(input: &str) -> Result<Patch, AgentError> {
             FilePatch::Delete { .. } => return Err(invalid()),
         }
     }
-    if !started {
+    if !started || !ended {
         return Err(invalid());
     }
     finish(&mut patch, &mut current);
@@ -452,5 +454,6 @@ mod tests {
     fn incomplete_patch_is_rejected() {
         assert!(parse("not a patch").is_err());
         assert!(parse("*** Begin Patch\n*** End Patch").is_err());
+        assert!(parse("*** Begin Patch\n*** Add File: a\n+x\n").is_err());
     }
 }
