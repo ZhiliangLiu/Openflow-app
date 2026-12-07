@@ -90,6 +90,7 @@ pub enum EditorCommand {
     Undo,
     Redo,
     InsertText(String),
+    InsertMarkdown(String),
     InsertImage { source: String, alt: String },
     InsertTable { rows: usize, columns: usize },
     Table(TableCommand),
@@ -124,7 +125,7 @@ pub struct SearchSummary { pub matches: usize, pub current: Option<usize> }
 
 ### 需要的端口
 
-无跨模块 Rust 端口。宿主解释链接、图片与粘贴/拖入事件，并通过 `provide_image` 交回已授权的图片、通过 `execute(InsertText/InsertImage)` 完成插入。
+无跨模块 Rust 端口。宿主解释链接、图片与粘贴/拖入事件，并通过 `provide_image` 交回已授权的图片、通过 `execute(InsertText/InsertMarkdown/InsertImage)` 完成插入。
 
 ### 事件与错误
 

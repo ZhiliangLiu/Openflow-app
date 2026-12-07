@@ -201,6 +201,7 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
         Undo,
         Redo,
         InsertText(String),
+        InsertMarkdown(String),
         InsertImage { source: String, alt: String },
         InsertTable { rows: usize, columns: usize },
         Table(TableCommand),
@@ -954,7 +955,7 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
 
   `after_change`：`Content` 时按每个 `Splice` 重建对应的 `RenderedBlock` 并 `list_state.splice(at..at + removed, inserted)`，发出 `EditorEvent::Changed`，调用 `window.notify_text_input_changed(&focus_handle)`；`Display(block)` 时只重建该块；`Selection` 时调用 `window.notify_text_selection_changed(&focus_handle)`；除 `Unchanged` 外都 `cx.notify()` 并把光标所在块滚入视野（`list_state.scroll_to_reveal_item`）。任务 8、10、11 通过它提交变化。
 
-  `execute` 把公共命令映射到 `EditOperation` 或会话动作：`ToggleMark`、`SetBlockType`、`ToggleQuote`、`ToggleList`、`SetAlignment`、`ToggleTask`、`Undo`、`Redo`、`InsertText`、`InsertImage`、`InsertTable`、`Table`。`ToggleTask` 检查光标所在任务列表项；`InsertImage` 插入 `U+FFFC` 与 `Atom`；`InsertTable` 生成 `rows × columns` 的 GFM 表格，`rows` 含表头行；`Table` 调用 `table::plan_table_operation`。`find` 用 `search::find` 重算匹配并选中下一个（`forward` 决定方向），`replace_current` 替换当前匹配，`replace_all` 用 `search::plan_replace` 提交一个事务。`has_opaque_blocks` 委托 `document.has_legacy_table()` 或任一 `BlockContent::Opaque`。`provide_image` 存入 `images` 并 `cx.notify()`。
+  `execute` 把公共命令映射到 `EditOperation` 或会话动作：`ToggleMark`、`SetBlockType`、`ToggleQuote`、`ToggleList`、`SetAlignment`、`ToggleTask`、`Undo`、`Redo`、`InsertText`、`InsertMarkdown`、`InsertImage`、`InsertTable`、`Table`。`ToggleTask` 检查光标所在任务列表项；`InsertMarkdown` 用 `parse_fragment` 解析后按 `InsertFragment` 插入；`InsertImage` 插入 `U+FFFC` 与 `Atom`；`InsertTable` 生成 `rows × columns` 的 GFM 表格，`rows` 含表头行；`Table` 调用 `table::plan_table_operation`。`find` 用 `search::find` 重算匹配并选中下一个（`forward` 决定方向），`replace_current` 替换当前匹配，`replace_all` 用 `search::plan_replace` 提交一个事务。`has_opaque_blocks` 委托 `document.has_legacy_table()` 或任一 `BlockContent::Opaque`。`provide_image` 存入 `images` 并 `cx.notify()`。
 - **步骤**
   1. 阅读 `master:packages/ext/md/src/index.vue` 的 `editorOptions`（`aria` 属性、`handleClick`）、`handleShortcut`、`setMode`，`master:packages/nodes/textNode/src/markdownEditor.vue` 的 `rebuild`、`locked`、`copyText`，以及 `master:packages/nodes/textNode/src/markdownPreview.vue`。保留：只读时可选择与复制、切换模式不改原文、多行文本框角色。丢弃：Vue 组件、模式工具栏与提示文案（属于 `ui`）、`master` 的 50,000 字符或 1,000 行默认原文规则（由 `ui` 决定何时调用 `open`）。
   2. 在 `editor.rs` 实现 `open`：`parse_document(source)?`；`has_legacy_table()` 为真时返回 `UnsupportedStructure`；`EditSession::new`；`cx.new` 创建实体：`focus_handle = cx.focus_handle()`，`ListState::new(块数, ListAlignment::Top, px(800.))`，构建 `rendered`，订阅 `cx.observe_global::<AppTheme>(|this, cx| { 重建全部 rendered; cx.notify() })`。
@@ -1139,7 +1140,7 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
 - **接口**　不新增公共项。`editor.rs` 增加：
   - `RenderedBlock::TaskList { id: BlockId, list: List }` 变体：任务列表（任一项 `checked` 为 `Some`）由本模块自绘。
   - 私有字段 `images: HashMap<String, Arc<Image>>` 与 `requested_images: HashSet<String>`。
-  - 根元素挂 `on_drop::<ExternalPaths>`：把光标放到落点，发出 `EditorEvent::PasteRequested { text: None, paths }`；粘贴键发出 `PasteRequested { text, paths }`，不在控件内直接插入，由宿主决定如何处理并调用 `execute(InsertText)` 或 `provide_image` + `execute(InsertImage)`。
+  - 根元素挂 `on_drop::<ExternalPaths>`：把光标放到落点，发出 `EditorEvent::PasteRequested { text: None, paths }`；粘贴键发出 `PasteRequested { text, paths }`，不在控件内直接插入，由宿主决定如何处理并调用 `execute(InsertMarkdown)`（代码块内用 `InsertText`）或 `provide_image` + `execute(InsertImage)`。
 - **步骤**
   1. 阅读 `master:packages/ext/md/src/index.vue` 的 `editorProps.handleClick`、`handlePaste`、`pasteImages`、`queueImages`，`master:packages/ext/md/src/markdownContent.ts` 的 `loadMarkdownImage`、`resolveMarkdownPath`，以及 `master:packages/nodes/textNode/src/markdownPreview.vue` 的 `openLink`。保留：编辑态需 Ctrl/Cmd 点击才打开链接、预览（只读）态单击打开；`text/markdown` 或纯文本按 Markdown 解析后插入；代码块内粘贴纯文本；图片默认不加载、由宿主授权。丢弃：在控件内解析相对路径与读取文件（由宿主用 `text::resolve_relative_path` 与 `app` 完成）、图片落盘（`queueImages` 的写文件属于宿主）。
   2. 在 `editor.rs` 补全 `on_link_click`：只读或按住 `secondary` 修饰键时，经捕获的 `WeakEntity<RichTextEditor>` 发出 `EditorEvent::LinkActivated(href.to_string())`（`href` 为原文中的地址原值）；否则不做事，由鼠标处理放置光标。`WeakEntity::update` 的错误用 `if let Err(error)` 记录 `trace`，不丢弃。
@@ -1157,7 +1158,7 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
   - 图片：`tracing::debug!(count, "rich text images requested")`。
   - 粘贴/拖入：`tracing::debug!(kind, bytes, paths, "rich text paste")`，`kind` 为 `"text"`、`"files"` 或 `"mixed"`；不记录文本或路径。
   - 无 i18n：复选框的无障碍标签为英文 `Task`；其余没有文案。
-- **测试**（`tests/interaction.rs`；宿主在测试内订阅 `PasteRequested`，按事件调用 `execute(InsertText)` 或 `provide_image` + `execute(InsertImage)`）
+- **测试**（`tests/interaction.rs`；宿主在测试内订阅 `PasteRequested`，按事件调用 `execute(InsertMarkdown)`（代码块内 `InsertText`）或 `provide_image` + `execute(InsertImage)`）
   - `secondary_click_on_link_emits_link_activated`：文档 `"见 [说明](../docs/a.md)\n"`，按住 Mod 点击链接，收到 `LinkActivated("../docs/a.md")`。
   - `plain_click_on_link_places_caret`：不按修饰键点击后不发事件，随后输入字符插入在链接附近。
   - `read_only_click_on_link_emits_link_activated`

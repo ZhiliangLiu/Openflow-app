@@ -221,7 +221,7 @@ fn paste_emits_paste_requested_and_host_inserts_blocks(cx: &mut TestAppContext) 
     let (host, test_cx) = mount(cx, "start\n");
     draw(test_cx);
     click_text(test_cx, "start", px(60.), Modifiers::default());
-    set_clipboard_text(test_cx, "第一段\n\n第二段");
+    set_clipboard_text(test_cx, "# 标题\n\n第一段\n\n第二段");
     test_cx.simulate_keystrokes(&command_key("v"));
     let pasted = match events(test_cx, &host).as_slice() {
         [EditorEvent::PasteRequested { text, paths }] => {
@@ -230,9 +230,9 @@ fn paste_emits_paste_requested_and_host_inserts_blocks(cx: &mut TestAppContext) 
         }
         other => panic!("unexpected events: {other:?}"),
     };
-    execute(test_cx, &host, EditorCommand::InsertText(pasted)).expect("paste inserts");
+    execute(test_cx, &host, EditorCommand::InsertMarkdown(pasted)).expect("paste inserts");
     let source = edited_source(test_cx, &host).unwrap_or_default();
-    assert!(source.contains("第一段\n\n第二段"), "{source}");
+    assert!(source.contains("# 标题\n\n第一段\n\n第二段"), "{source}");
 }
 
 #[gpui_kit::test]

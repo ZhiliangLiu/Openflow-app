@@ -417,6 +417,9 @@ impl RichTextEditor {
                 leaf: self.session.selection().head.leaf,
             },
             EditorCommand::InsertText(text) => EditOperation::InsertText(text),
+            EditorCommand::InsertMarkdown(text) => {
+                EditOperation::InsertFragment(crate::parse::parse_fragment(&text)?)
+            }
             EditorCommand::InsertImage { source, alt } => {
                 EditOperation::InsertFragment(vec![BlockContent::Paragraph(Leaf {
                     text: OBJECT_REPLACEMENT.to_string(),

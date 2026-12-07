@@ -84,6 +84,7 @@ pub enum EditorCommand {
     Undo,
     Redo,
     InsertText(String),
+    InsertMarkdown(String),
     InsertImage { source: String, alt: String },
     InsertTable { rows: usize, columns: usize },
     Table(TableCommand),
