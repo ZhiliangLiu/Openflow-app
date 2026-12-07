@@ -1,81 +1,972 @@
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Instant;
 
-use gpui_kit::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, Image, IntoElement, Render, Window,
-    div,
+use gpui_kit::TestSupportExt as _;
+use gpui_kit::base::Theme as KitTheme;
+use gpui_kit::base::text::editor_host::{
+    BlockNode, CodeBlock, ColumnAlign, FlowPosition, ImageNode, InlineNode, LeafGeometry, LinkMark,
+    Paragraph, RenderContext, Table, TextMark, collect_leaf_geometry, parse_markdown,
 };
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    AbsoluteLength, AnyElement, App, AppContext as _, Bounds, ClipboardItem, Context,
+    DefiniteLength, Element, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
+    GlobalElementId, Hsla, Image, ImageSource, InspectorElementId, InteractiveElement as _,
+    IntoElement, KeyDownEvent, LayoutId, ListAlignment, ListState, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render, Role,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, fill, list, point, px,
+    size,
+};
+use theme::{AppTheme, ResolvedMode, ThemePreference, ThemeRegistry};
 
-use crate::contracts::{EditError, EditorCommand, EditorEvent, SearchSummary};
+use crate::contracts::{
+    BlockStyle, EditError, EditorCommand, EditorEvent, InlineMark, ListStyle, SearchSummary,
+    TableCommand, TextAlignment,
+};
+use crate::document::{
+    Align, Atom, BlockContent, BlockId, Leaf, List, Mark, OBJECT_REPLACEMENT, Position, Selection,
+    TableCell, TableGrid, TableRow, leaf_key,
+};
+use crate::editing::{
+    BlockType, Direction, EditOperation, Granularity, ListType, move_position, selected_text,
+    selection_ranges, word_selection,
+};
+use crate::markdown_writer::needs_html;
+use crate::parse::parse_document;
+use crate::search::{self, SearchMatch, SearchQuery};
+use crate::session::{EditSession, SessionChange};
+use crate::table;
+use crate::table_view;
 
 pub struct RichTextEditor {
+    session: EditSession,
     focus_handle: FocusHandle,
+    list_state: ListState,
+    rendered: Rc<Vec<RenderedBlock>>,
+    geometry: HashMap<u64, LeafGeometry>,
+    dragging: bool,
+    search: Option<(SearchQuery, Vec<SearchMatch>, usize)>,
+    images: HashMap<String, Arc<Image>>,
+    requested_images: HashSet<String>,
+    _subscriptions: Vec<Subscription>,
+}
+
+pub(crate) enum RenderedBlock {
+    Kit {
+        id: BlockId,
+        node: BlockNode,
+        flow: FlowPosition,
+    },
+    Table {
+        id: BlockId,
+        grid: TableGrid,
+    },
+    TaskList {
+        id: BlockId,
+        list: List,
+    },
 }
 
 impl RichTextEditor {
     pub fn open(
-        _source: &str,
+        source: &str,
         _window: &mut Window,
-        _cx: &mut App,
+        cx: &mut App,
     ) -> Result<Entity<Self>, EditError> {
-        Err(EditError::UnsupportedStructure)
+        let started = Instant::now();
+        let document = parse_document(source)?;
+        let block_count = document.blocks.len();
+        if document.has_legacy_table() {
+            tracing::debug!(reason = "legacy_table", "rich text open refused");
+            return Err(EditError::UnsupportedStructure);
+        }
+        let session = EditSession::new(document)?;
+        let editor = cx.new(|cx| {
+            let focus_handle = cx.focus_handle();
+            let theme = app_theme(cx);
+            let rendered = build_rendered(&session, &theme);
+            let list_state = ListState::new(rendered.len(), ListAlignment::Top, px(800.));
+            let subscription = cx.observe_global::<AppTheme>(|this: &mut RichTextEditor, cx| {
+                this.refresh_rendered(cx);
+                cx.notify();
+            });
+            RichTextEditor {
+                session,
+                focus_handle,
+                list_state,
+                rendered: Rc::new(rendered),
+                geometry: HashMap::new(),
+                dragging: false,
+                search: None,
+                images: HashMap::new(),
+                requested_images: HashSet::new(),
+                _subscriptions: vec![subscription],
+            }
+        });
+        tracing::debug!(
+            blocks = block_count,
+            bytes = source.len(),
+            duration_ms = started.elapsed().as_millis() as u64,
+            "rich text editor opened"
+        );
+        Ok(editor)
     }
 
     pub fn edited_source(&self) -> Option<&str> {
-        None
+        self.session.edited_source()
     }
 
-    pub fn set_read_only(&mut self, _read_only: bool, _cx: &mut Context<Self>) {}
+    pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
+        let change = self.session.set_read_only(read_only);
+        if change != SessionChange::Unchanged {
+            self.scroll_to_caret();
+            cx.notify();
+        }
+    }
 
     pub fn has_opaque_blocks(&self) -> bool {
-        false
+        self.session.document().has_legacy_table()
+            || self
+                .session
+                .document()
+                .blocks
+                .iter()
+                .any(|block| matches!(block.content, BlockContent::Opaque(_)))
     }
 
     pub fn execute(
         &mut self,
-        _command: EditorCommand,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
+        command: EditorCommand,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Result<(), EditError> {
-        Err(EditError::InvalidEdit)
+        match command {
+            EditorCommand::Undo => {
+                let change = self.session.undo()?;
+                self.after_change(change, window, cx);
+                Ok(())
+            }
+            EditorCommand::Redo => {
+                let change = self.session.redo()?;
+                self.after_change(change, window, cx);
+                Ok(())
+            }
+            EditorCommand::Table(command) => {
+                let operation = table_operation(command);
+                let transaction = table::plan_table_operation(
+                    self.session.document(),
+                    &self.session.selection(),
+                    operation,
+                )?;
+                let change = self.session.apply_planned(transaction)?;
+                self.after_change(change, window, cx);
+                Ok(())
+            }
+            command => {
+                let operation = self.operation(command)?;
+                let change = self.session.edit(operation)?;
+                self.after_change(change, window, cx);
+                Ok(())
+            }
+        }
     }
 
     pub fn find(
         &mut self,
-        _query: &str,
-        _case_sensitive: bool,
-        _forward: bool,
-        _cx: &mut Context<Self>,
+        query: &str,
+        case_sensitive: bool,
+        forward: bool,
+        cx: &mut Context<Self>,
     ) -> SearchSummary {
-        SearchSummary {
-            matches: 0,
-            current: None,
+        let query = SearchQuery {
+            text: query.to_string(),
+            case_sensitive,
+        };
+        let matches = search::find(self.session.document(), &query);
+        if matches.is_empty() {
+            self.search = Some((query, Vec::new(), 0));
+            return SearchSummary {
+                matches: 0,
+                current: None,
+            };
         }
+        let previous = match &self.search {
+            Some((existing, _, index)) if existing == &query => Some(*index),
+            _ => None,
+        };
+        let index = match previous {
+            Some(previous) => {
+                if forward {
+                    (previous + 1) % matches.len()
+                } else {
+                    (previous + matches.len() - 1) % matches.len()
+                }
+            }
+            None => {
+                if forward {
+                    0
+                } else {
+                    matches.len() - 1
+                }
+            }
+        };
+        let target = &matches[index];
+        let selection = Selection {
+            anchor: Position {
+                block: target.block,
+                leaf: target.leaf,
+                offset: target.range.start,
+            },
+            head: Position {
+                block: target.block,
+                leaf: target.leaf,
+                offset: target.range.end,
+            },
+        };
+        let change = self.session.set_selection(selection);
+        if change != SessionChange::Unchanged {
+            self.scroll_to_caret();
+            cx.notify();
+        }
+        let summary = SearchSummary {
+            matches: matches.len(),
+            current: Some(index),
+        };
+        self.search = Some((query, matches, index));
+        summary
     }
 
     pub fn replace_current(
         &mut self,
-        _query: &str,
-        _replacement: &str,
-        _case_sensitive: bool,
-        _cx: &mut Context<Self>,
+        query: &str,
+        replacement: &str,
+        case_sensitive: bool,
+        cx: &mut Context<Self>,
     ) -> Result<SearchSummary, EditError> {
-        Ok(SearchSummary {
-            matches: 0,
-            current: None,
-        })
+        let summary = self.find(query, case_sensitive, true, cx);
+        let Some(index) = summary.current else {
+            return Ok(summary);
+        };
+        let Some((query, matches, _)) = self.search.clone() else {
+            return Ok(summary);
+        };
+        let Some(target) = matches.get(index) else {
+            return Ok(summary);
+        };
+        let transaction = search::plan_replace(
+            self.session.document(),
+            &self.session.selection(),
+            &query,
+            std::slice::from_ref(target),
+            replacement,
+        )?;
+        let change = self.session.apply_planned(transaction)?;
+        self.apply_windowless(change, cx);
+        self.search = None;
+        Ok(self.find(query.text.as_str(), case_sensitive, true, cx))
     }
 
     pub fn replace_all(
         &mut self,
-        _query: &str,
-        _replacement: &str,
-        _case_sensitive: bool,
-        _cx: &mut Context<Self>,
+        query: &str,
+        replacement: &str,
+        case_sensitive: bool,
+        cx: &mut Context<Self>,
     ) -> Result<usize, EditError> {
-        Ok(0)
+        let query = SearchQuery {
+            text: query.to_string(),
+            case_sensitive,
+        };
+        let matches = search::find(self.session.document(), &query);
+        if matches.is_empty() {
+            return Ok(0);
+        }
+        let count = matches.len();
+        let transaction = search::plan_replace(
+            self.session.document(),
+            &self.session.selection(),
+            &query,
+            &matches,
+            replacement,
+        )?;
+        let change = self.session.apply_planned(transaction)?;
+        self.apply_windowless(change, cx);
+        self.search = None;
+        Ok(count)
     }
 
-    pub fn provide_image(&mut self, _source: &str, _image: Arc<Image>, _cx: &mut Context<Self>) {}
+    pub fn provide_image(&mut self, source: &str, image: Arc<Image>, cx: &mut Context<Self>) {
+        self.images.insert(source.to_string(), image);
+        cx.notify();
+    }
+
+    pub(crate) fn session(&self) -> &EditSession {
+        &self.session
+    }
+
+    pub(crate) fn session_mut(&mut self) -> &mut EditSession {
+        &mut self.session
+    }
+
+    pub(crate) fn leaf_geometry(&self, key: u64) -> Option<&LeafGeometry> {
+        self.geometry.get(&key)
+    }
+
+    pub(crate) fn after_change(
+        &mut self,
+        change: SessionChange,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let handled = self.rebuild_change(&change, cx);
+        if !handled {
+            return;
+        }
+        match &change {
+            SessionChange::Content(_) => {
+                cx.emit(EditorEvent::Changed);
+                window.notify_text_input_changed(&self.focus_handle);
+            }
+            SessionChange::Selection => {
+                window.notify_text_selection_changed(&self.focus_handle);
+            }
+            SessionChange::Display(_) | SessionChange::Unchanged => {}
+        }
+        self.scroll_to_caret();
+        cx.notify();
+    }
+
+    fn apply_windowless(&mut self, change: SessionChange, cx: &mut Context<Self>) {
+        let handled = self.rebuild_change(&change, cx);
+        if !handled {
+            return;
+        }
+        if matches!(change, SessionChange::Content(_)) {
+            cx.emit(EditorEvent::Changed);
+        }
+        self.scroll_to_caret();
+        cx.notify();
+    }
+
+    fn rebuild_change(&mut self, change: &SessionChange, cx: &App) -> bool {
+        match change {
+            SessionChange::Content(splices) => {
+                self.refresh_rendered(cx);
+                for splice in splices {
+                    self.list_state
+                        .splice(splice.at..splice.at + splice.removed, splice.inserted);
+                }
+                true
+            }
+            SessionChange::Display(_) => {
+                self.refresh_rendered(cx);
+                true
+            }
+            SessionChange::Selection => true,
+            SessionChange::Unchanged => false,
+        }
+    }
+
+    fn refresh_rendered(&mut self, cx: &App) {
+        let theme = app_theme(cx);
+        self.rendered = Rc::new(build_rendered(&self.session, &theme));
+    }
+
+    fn scroll_to_caret(&self) {
+        if let Some(index) = self
+            .session
+            .document()
+            .index_of(self.session.selection().head.block)
+        {
+            self.list_state.scroll_to_reveal_item(index);
+        }
+    }
+
+    fn operation(&self, command: EditorCommand) -> Result<EditOperation, EditError> {
+        Ok(match command {
+            EditorCommand::ToggleMark(mark) => EditOperation::ToggleMark(mark_of(mark)),
+            EditorCommand::SetBlockType(style) => {
+                EditOperation::SetBlockType(block_type_of(style)?)
+            }
+            EditorCommand::ToggleQuote => EditOperation::ToggleQuote,
+            EditorCommand::ToggleList(style) => EditOperation::ToggleList(list_type_of(style)),
+            EditorCommand::SetAlignment(alignment) => {
+                EditOperation::SetAlign(alignment.map(align_of))
+            }
+            EditorCommand::ToggleTask => EditOperation::ToggleTask {
+                block: self.session.selection().head.block,
+                leaf: self.session.selection().head.leaf,
+            },
+            EditorCommand::InsertText(text) => EditOperation::InsertText(text),
+            EditorCommand::InsertImage { source, alt } => {
+                EditOperation::InsertFragment(vec![BlockContent::Paragraph(Leaf {
+                    text: OBJECT_REPLACEMENT.to_string(),
+                    atoms: vec![Atom {
+                        src: source,
+                        alt,
+                        title: None,
+                        width: None,
+                        height: None,
+                    }],
+                    ..Leaf::default()
+                })])
+            }
+            EditorCommand::InsertTable { rows, columns } => {
+                EditOperation::InsertFragment(vec![BlockContent::Table(empty_table(
+                    rows, columns,
+                )?)])
+            }
+            EditorCommand::Undo | EditorCommand::Redo | EditorCommand::Table(_) => {
+                return Err(EditError::InvalidEdit);
+            }
+        })
+    }
+
+    fn handle_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.session.composition().is_some() {
+            return;
+        }
+        if self.handle_key(event, window, cx) {
+            cx.stop_propagation();
+        }
+    }
+
+    fn handle_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let modifiers = event.keystroke.modifiers;
+        let key = event.keystroke.key.as_str();
+        let secondary = modifiers.secondary(cx);
+        let shift = modifiers.shift;
+        let alt = modifiers.alt;
+        let is_mac = cx.platform_info().is_mac();
+        if secondary && !alt {
+            if shift {
+                match key {
+                    "z" => return self.redo(window, cx),
+                    "s" => return self.apply(EditOperation::ToggleMark(Mark::Strike), window, cx),
+                    "h" => {
+                        return self.apply(EditOperation::ToggleMark(Mark::Highlight), window, cx);
+                    }
+                    "7" => {
+                        return self.apply(
+                            EditOperation::ToggleList(ListType::Ordered),
+                            window,
+                            cx,
+                        );
+                    }
+                    "8" => {
+                        return self.apply(EditOperation::ToggleList(ListType::Bullet), window, cx);
+                    }
+                    "9" => {
+                        return self.apply(EditOperation::ToggleList(ListType::Task), window, cx);
+                    }
+                    "b" => return self.apply(EditOperation::ToggleQuote, window, cx),
+                    "l" => return self.align(Some(Align::Left), window, cx),
+                    "e" => return self.align(Some(Align::Center), window, cx),
+                    "r" => return self.align(Some(Align::Right), window, cx),
+                    "j" => return self.align(Some(Align::Justify), window, cx),
+                    _ => {}
+                }
+            } else {
+                match key {
+                    "a" => return self.select_all(window, cx),
+                    "c" => return self.copy(cx),
+                    "x" => return self.cut(window, cx),
+                    "z" => return self.undo(window, cx),
+                    "y" => return self.redo(window, cx),
+                    "b" => return self.apply(EditOperation::ToggleMark(Mark::Bold), window, cx),
+                    "i" => return self.apply(EditOperation::ToggleMark(Mark::Italic), window, cx),
+                    "u" => {
+                        return self.apply(EditOperation::ToggleMark(Mark::Underline), window, cx);
+                    }
+                    "e" => return self.apply(EditOperation::ToggleMark(Mark::Code), window, cx),
+                    "." => {
+                        return self.apply(
+                            EditOperation::ToggleMark(Mark::Superscript),
+                            window,
+                            cx,
+                        );
+                    }
+                    "," => {
+                        return self.apply(EditOperation::ToggleMark(Mark::Subscript), window, cx);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if secondary && alt {
+            match key {
+                "0" => {
+                    return self.apply(
+                        EditOperation::SetBlockType(BlockType::Paragraph),
+                        window,
+                        cx,
+                    );
+                }
+                "1" | "2" | "3" | "4" | "5" | "6" => {
+                    let level = key.parse::<u8>().unwrap_or(1);
+                    return self.apply(
+                        EditOperation::SetBlockType(BlockType::Heading(level)),
+                        window,
+                        cx,
+                    );
+                }
+                "c" => {
+                    return self.apply(
+                        EditOperation::SetBlockType(BlockType::CodeBlock),
+                        window,
+                        cx,
+                    );
+                }
+                _ => {}
+            }
+        }
+        match key {
+            "left" | "right" | "up" | "down" => {
+                let direction = if matches!(key, "left" | "up") {
+                    Direction::Backward
+                } else {
+                    Direction::Forward
+                };
+                if matches!(key, "up" | "down") {
+                    let document_end = if is_mac { secondary } else { modifiers.control };
+                    if document_end {
+                        let head = move_position(
+                            self.session.document(),
+                            self.session.selection().head,
+                            direction,
+                            Granularity::Document,
+                        );
+                        self.set_head(head, shift, window, cx);
+                    } else {
+                        self.move_vertical(direction, shift, window, cx);
+                    }
+                    return true;
+                }
+                let word = if is_mac { alt } else { modifiers.control };
+                let granularity = if word {
+                    Granularity::Word
+                } else {
+                    Granularity::Grapheme
+                };
+                let head = move_position(
+                    self.session.document(),
+                    self.session.selection().head,
+                    direction,
+                    granularity,
+                );
+                self.set_head(head, shift, window, cx);
+                true
+            }
+            "home" | "end" => {
+                let document_end = if is_mac {
+                    secondary && matches!(key, "home" | "end")
+                } else {
+                    modifiers.control
+                };
+                let granularity = if document_end {
+                    Granularity::Document
+                } else {
+                    Granularity::Leaf
+                };
+                let direction = if key == "home" {
+                    Direction::Backward
+                } else {
+                    Direction::Forward
+                };
+                let head = move_position(
+                    self.session.document(),
+                    self.session.selection().head,
+                    direction,
+                    granularity,
+                );
+                self.set_head(head, shift, window, cx);
+                true
+            }
+            "backspace" | "delete" => {
+                let word = if is_mac { alt } else { modifiers.control };
+                let granularity = if word {
+                    Granularity::Word
+                } else {
+                    Granularity::Grapheme
+                };
+                let direction = if key == "backspace" {
+                    Direction::Backward
+                } else {
+                    Direction::Forward
+                };
+                self.apply(EditOperation::Delete(direction, granularity), window, cx)
+            }
+            "enter" => {
+                let operation = if shift || secondary {
+                    EditOperation::InsertHardBreak
+                } else {
+                    EditOperation::SplitBlock
+                };
+                self.apply(operation, window, cx)
+            }
+            "tab" => {
+                let target =
+                    table::tab_target(self.session.document(), &self.session.selection(), !shift);
+                match target {
+                    Some(table::TabTarget::Move(position)) => {
+                        let change = self.session.set_selection(Selection::caret(position));
+                        self.after_change(change, window, cx);
+                        true
+                    }
+                    Some(table::TabTarget::Plan(transaction)) => {
+                        match self.session.apply_planned(transaction) {
+                            Ok(change) => {
+                                self.after_change(change, window, cx);
+                                true
+                            }
+                            Err(error) => {
+                                tracing::debug!(error = %error, "rich text edit failed");
+                                true
+                            }
+                        }
+                    }
+                    None => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
+    fn apply(
+        &mut self,
+        operation: EditOperation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match self.session.edit(operation) {
+            Ok(change) => {
+                self.after_change(change, window, cx);
+                true
+            }
+            Err(error) => {
+                tracing::debug!(error = %error, "rich text edit failed");
+                true
+            }
+        }
+    }
+
+    fn align(&mut self, align: Option<Align>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.apply(EditOperation::SetAlign(align), window, cx)
+    }
+
+    fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match self.session.undo() {
+            Ok(change) => {
+                self.after_change(change, window, cx);
+                true
+            }
+            Err(error) => {
+                tracing::debug!(error = %error, "rich text edit failed");
+                true
+            }
+        }
+    }
+
+    fn redo(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        match self.session.redo() {
+            Ok(change) => {
+                self.after_change(change, window, cx);
+                true
+            }
+            Err(error) => {
+                tracing::debug!(error = %error, "rich text edit failed");
+                true
+            }
+        }
+    }
+
+    fn select_all(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let document = self.session.document();
+        let (Some(anchor), Some(head)) = (document.first_position(), document.last_position())
+        else {
+            return true;
+        };
+        let change = self.session.set_selection(Selection { anchor, head });
+        self.after_change(change, window, cx);
+        true
+    }
+
+    fn copy(&mut self, cx: &mut Context<Self>) -> bool {
+        let text = selected_text(self.session.document(), &self.session.selection());
+        if !text.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(text));
+        }
+        true
+    }
+
+    fn cut(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.copy(cx);
+        if !self.session.read_only() && !self.session.selection().is_collapsed() {
+            self.apply(
+                EditOperation::Delete(Direction::Backward, Granularity::Grapheme),
+                window,
+                cx,
+            );
+        }
+        true
+    }
+
+    fn set_head(
+        &mut self,
+        head: Position,
+        extend: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let selection = if extend {
+            Selection {
+                anchor: self.session.selection().anchor,
+                head,
+            }
+        } else {
+            Selection::caret(head)
+        };
+        let change = self.session.set_selection(selection);
+        self.after_change(change, window, cx);
+    }
+
+    fn move_vertical(
+        &mut self,
+        direction: Direction,
+        extend: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let head = self.session.selection().head;
+        if let Some(target) = self.vertical_target(head, direction) {
+            self.set_head(target, extend, window, cx);
+        } else {
+            let target = move_position(self.session.document(), head, direction, Granularity::Leaf);
+            self.set_head(target, extend, window, cx);
+        }
+    }
+
+    fn vertical_target(&self, head: Position, direction: Direction) -> Option<Position> {
+        let key = leaf_key(head.block, head.leaf);
+        let geometry = self.geometry.get(&key)?;
+        let origin = geometry.position_for_index(head.offset);
+        let line_height = geometry.line_height();
+        let target_y = match direction {
+            Direction::Backward => origin.y - line_height,
+            Direction::Forward => origin.y + line_height,
+        };
+        let mut best: Option<(u64, Pixels)> = None;
+        for (key, candidate) in &self.geometry {
+            let bounds = candidate.bounds();
+            let distance = if target_y < bounds.top() {
+                bounds.top() - target_y
+            } else if target_y > bounds.bottom() {
+                target_y - bounds.bottom()
+            } else {
+                px(0.)
+            };
+            if best.as_ref().is_none_or(|(_, best)| distance < *best) {
+                best = Some((*key, distance));
+            }
+        }
+        let (key, _) = best?;
+        let candidate = self.geometry.get(&key)?;
+        let bounds = candidate.bounds();
+        let y = target_y.clamp(bounds.top(), (bounds.bottom() - px(0.5)).max(bounds.top()));
+        let offset = candidate.index_for_position(point(origin.x, y));
+        Some(Position {
+            block: BlockId(key >> 20),
+            leaf: (key & 0x000F_FFFF) as u32,
+            offset,
+        })
+    }
+
+    fn handle_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if event.button != MouseButton::Left {
+            return;
+        }
+        self.focus_handle.focus(window, cx);
+        self.dragging = true;
+        self.select_at(
+            event.position,
+            event.modifiers.shift,
+            event.click_count,
+            window,
+            cx,
+        );
+    }
+
+    fn handle_mouse_move(
+        &mut self,
+        event: &MouseMoveEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.dragging && event.pressed_button == Some(MouseButton::Left) {
+            self.select_at(event.position, true, 1, window, cx);
+        }
+    }
+
+    fn handle_mouse_up(
+        &mut self,
+        _event: &MouseUpEvent,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        self.dragging = false;
+    }
+
+    fn select_at(
+        &mut self,
+        point: Point<Pixels>,
+        extend: bool,
+        click_count: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(position) = self.position_for_point(point) else {
+            return;
+        };
+        let selection = if click_count >= 3 {
+            let len = self
+                .session
+                .document()
+                .leaf(position)
+                .map(|leaf| leaf.len())
+                .unwrap_or(0);
+            Selection {
+                anchor: Position {
+                    offset: 0,
+                    ..position
+                },
+                head: Position {
+                    offset: len,
+                    ..position
+                },
+            }
+        } else if click_count == 2 {
+            word_selection(self.session.document(), position)
+        } else if extend {
+            Selection {
+                anchor: self.session.selection().anchor,
+                head: position,
+            }
+        } else {
+            Selection::caret(position)
+        };
+        let change = self.session.set_selection(selection);
+        self.after_change(change, window, cx);
+    }
+
+    fn position_for_point(&self, point: Point<Pixels>) -> Option<Position> {
+        let mut best: Option<(u64, Pixels)> = None;
+        for (key, geometry) in &self.geometry {
+            let bounds = geometry.bounds();
+            if bounds.contains(&point) {
+                return Some(Position {
+                    block: BlockId(key >> 20),
+                    leaf: (key & 0x000F_FFFF) as u32,
+                    offset: geometry.index_for_position(point),
+                });
+            }
+            let distance = if point.y < bounds.top() {
+                bounds.top() - point.y
+            } else if point.y > bounds.bottom() {
+                point.y - bounds.bottom()
+            } else {
+                px(0.)
+            };
+            if best.as_ref().is_none_or(|(_, best)| distance < *best) {
+                best = Some((*key, distance));
+            }
+        }
+        let (key, _) = best?;
+        let geometry = self.geometry.get(&key)?;
+        Some(Position {
+            block: BlockId(key >> 20),
+            leaf: (key & 0x000F_FFFF) as u32,
+            offset: geometry.index_for_position(point),
+        })
+    }
+
+    fn selection_decorations(
+        &self,
+        color: Hsla,
+    ) -> HashMap<u64, Vec<(std::ops::Range<usize>, Hsla)>> {
+        let document = self.session.document();
+        let selection = self.session.selection();
+        let mut decorations: HashMap<u64, Vec<(std::ops::Range<usize>, Hsla)>> = HashMap::new();
+        for (block, leaf, range) in selection_ranges(document, &selection) {
+            decorations
+                .entry(leaf_key(block, leaf))
+                .or_default()
+                .push((range, color));
+        }
+        if let Some((block, leaves)) = table::cell_selection(document, &selection) {
+            for leaf in leaves {
+                let len = document
+                    .leaf(Position {
+                        block,
+                        leaf,
+                        offset: 0,
+                    })
+                    .map(|leaf| leaf.len())
+                    .unwrap_or(0);
+                if len > 0 {
+                    decorations
+                        .entry(leaf_key(block, leaf))
+                        .or_default()
+                        .push((0..len, color));
+                }
+            }
+        }
+        decorations
+    }
+
+    fn caret_bounds(&self, color: Hsla) -> Option<(Bounds<Pixels>, Hsla)> {
+        let head = self.session.selection().head;
+        let geometry = self.geometry.get(&leaf_key(head.block, head.leaf))?;
+        let origin = geometry.position_for_index(head.offset);
+        Some((
+            Bounds::new(origin, size(px(2.), geometry.caret_height())),
+            color,
+        ))
+    }
+
+    fn render_context(&self, cx: &App) -> (RenderContext, AppTheme) {
+        let theme = app_theme(cx);
+        let kit_theme = KitTheme::global(cx);
+        let style = gpui_kit::base::text::TextViewStyle::from_theme(&kit_theme)
+            .with_foreground(theme.colors.text.primary)
+            .with_muted_foreground(theme.colors.text.muted)
+            .with_link(theme.colors.accent.text)
+            .with_selection(theme.colors.state.selected)
+            .with_code_background(theme.colors.surface.sunken)
+            .with_border(theme.colors.border.default)
+            .with_dark(matches!(theme.mode, ResolvedMode::Dark));
+        let context = RenderContext::new(style)
+            .with_body_font_size(theme.style.font.size_md)
+            .with_image_source(|_| ImageSource::Custom(Arc::new(|_, _| None)))
+            .on_link_click(|_, _, _, _| {});
+        (context, theme)
+    }
 }
 
 impl EventEmitter<EditorEvent> for RichTextEditor {}
@@ -87,7 +978,564 @@ impl Focusable for RichTextEditor {
 }
 
 impl Render for RichTextEditor {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (render_context, theme) = self.render_context(cx);
+        let rendered = self.rendered.clone();
+        let content = list(self.list_state.clone(), move |index, window, cx| {
+            let Some(block) = rendered.get(index) else {
+                return div().into_any_element();
+            };
+            match block {
+                RenderedBlock::Kit { id, node, flow } => node.render_with_id(
+                    ("rich-text-block", id.0),
+                    *flow,
+                    &render_context,
+                    window,
+                    cx,
+                ),
+                RenderedBlock::Table { id, grid } => {
+                    table_view::render_table(grid, *id, &[], &render_context, window, cx)
+                }
+                RenderedBlock::TaskList { id, list } => {
+                    render_task_list(*id, list, &render_context, &theme, window, cx)
+                }
+            }
+        })
+        .size_full();
         div()
+            .id("rich-text-editor")
+            .key_context("RichTextEditor")
+            .track_focus(&self.focus_handle)
+            .role(Role::MultilineTextInput)
+            .aria_label("Rich text editor")
+            .size_full()
+            .on_key_down(cx.listener(Self::handle_key_down))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::handle_mouse_down))
+            .on_mouse_move(cx.listener(Self::handle_mouse_move))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::handle_mouse_up))
+            .child(EditorElement {
+                editor: cx.entity().clone(),
+                content: Some(content.into_any_element()),
+            })
+            .test_support()
     }
+}
+
+struct EditorElement {
+    editor: Entity<RichTextEditor>,
+    content: Option<AnyElement>,
+}
+
+impl Element for EditorElement {
+    type RequestLayoutState = AnyElement;
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, AnyElement) {
+        let mut content = self
+            .content
+            .take()
+            .unwrap_or_else(|| div().into_any_element());
+        let layout = content.request_layout(window, cx);
+        (layout, content)
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        content: &mut AnyElement,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let decorations = self.editor.read_with(cx, |editor, app| {
+            let theme = app_theme(app);
+            editor.selection_decorations(theme.colors.state.selected)
+        });
+        let (_, geometry) = collect_leaf_geometry(decorations, || content.prepaint(window, cx));
+        self.editor.update(cx, |editor, _| {
+            editor.geometry = geometry;
+        });
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        content: &mut AnyElement,
+        _prepaint: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        content.paint(window, cx);
+        let (focus_handle, focused, read_only, caret) = self.editor.read_with(cx, |editor, app| {
+            let theme = app_theme(app);
+            let caret = if editor.focus_handle.is_focused(window) && !editor.session.read_only() {
+                editor.caret_bounds(theme.colors.text.primary)
+            } else {
+                None
+            };
+            (
+                editor.focus_handle.clone(),
+                editor.focus_handle.is_focused(window),
+                editor.session.read_only(),
+                caret,
+            )
+        });
+        if focused
+            && !read_only
+            && let Some((caret_bounds, color)) = caret
+        {
+            window.paint_quad(fill(caret_bounds, color));
+        }
+        window.handle_input(
+            &focus_handle,
+            gpui_kit::ElementInputHandler::new(bounds, self.editor.clone()),
+            cx,
+        );
+    }
+}
+
+fn app_theme(cx: &App) -> AppTheme {
+    cx.try_global::<AppTheme>().cloned().unwrap_or_else(|| {
+        ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None)
+    })
+}
+
+fn build_rendered(session: &EditSession, theme: &AppTheme) -> Vec<RenderedBlock> {
+    enum Draft {
+        Kit(BlockId, BlockNode),
+        Table(BlockId, TableGrid),
+        TaskList(BlockId, List),
+    }
+    let document = session.document();
+    let mut drafts = Vec::with_capacity(document.blocks.len());
+    for block in &document.blocks {
+        let mut counter = 0;
+        let draft = match &block.content {
+            BlockContent::Table(grid) if !needs_html(&block.content) => Draft::Kit(
+                block.id,
+                BlockNode::Table(kit_table(
+                    Some(session),
+                    grid,
+                    block.id,
+                    &mut counter,
+                    theme,
+                )),
+            ),
+            BlockContent::Table(grid) => Draft::Table(block.id, grid.clone()),
+            BlockContent::List(list) if list.items.iter().any(|item| item.checked.is_some()) => {
+                Draft::TaskList(block.id, list.clone())
+            }
+            content => Draft::Kit(
+                block.id,
+                kit_block(Some(session), content, block.id, &mut counter, theme),
+            ),
+        };
+        drafts.push(draft);
+    }
+    let flows: Vec<FlowPosition> = {
+        let nodes: Vec<&BlockNode> = drafts
+            .iter()
+            .filter_map(|draft| match draft {
+                Draft::Kit(_, node) => Some(node),
+                Draft::Table(_, _) | Draft::TaskList(_, _) => None,
+            })
+            .collect();
+        (0..nodes.len())
+            .map(|index| FlowPosition::at(&nodes, index, index + 1 == nodes.len()))
+            .collect()
+    };
+    let mut kit_index = 0;
+    let mut rendered = Vec::with_capacity(drafts.len());
+    for draft in drafts {
+        rendered.push(match draft {
+            Draft::Kit(id, node) => {
+                let flow = flows
+                    .get(kit_index)
+                    .copied()
+                    .unwrap_or_else(|| FlowPosition::at(std::slice::from_ref(&&node), 0, true));
+                kit_index += 1;
+                RenderedBlock::Kit { id, node, flow }
+            }
+            Draft::Table(id, grid) => RenderedBlock::Table { id, grid },
+            Draft::TaskList(id, list) => RenderedBlock::TaskList { id, list },
+        });
+    }
+    rendered
+}
+
+fn kit_block(
+    session: Option<&EditSession>,
+    content: &BlockContent,
+    block_id: BlockId,
+    counter: &mut u32,
+    theme: &AppTheme,
+) -> BlockNode {
+    match content {
+        BlockContent::Paragraph(leaf) => {
+            BlockNode::Paragraph(kit_paragraph(session, leaf, block_id, counter, theme))
+        }
+        BlockContent::Heading { level, text } => BlockNode::Heading {
+            level: *level,
+            children: kit_paragraph(session, text, block_id, counter, theme),
+            span: None,
+        },
+        BlockContent::CodeBlock { info, text, .. } => {
+            let index = *counter;
+            *counter += 1;
+            let leaf = leaf_for(session, block_id, index, text);
+            let mut parts = info.split_whitespace();
+            let lang = parts.next();
+            let meta = parts.collect::<Vec<&str>>().join(" ");
+            let mut code = CodeBlock::from_code(leaf.text.clone(), lang.map(ToOwned::to_owned));
+            if !meta.is_empty() {
+                code = code.with_meta(Some(meta.into()));
+            }
+            BlockNode::CodeBlock(code.with_leaf_key(leaf_key(block_id, index)))
+        }
+        BlockContent::Quote(children) => BlockNode::Blockquote {
+            children: children
+                .iter()
+                .map(|child| kit_block(session, child, block_id, counter, theme))
+                .collect(),
+            span: None,
+        },
+        BlockContent::List(list) => BlockNode::List {
+            children: list
+                .items
+                .iter()
+                .map(|item| BlockNode::ListItem {
+                    children: item
+                        .children
+                        .iter()
+                        .map(|child| kit_block(session, child, block_id, counter, theme))
+                        .collect(),
+                    spread: list.spread,
+                    checked: item.checked,
+                    task_marker: None,
+                    span: None,
+                })
+                .collect(),
+            ordered: list.ordered,
+            start: Some(list.start),
+            span: None,
+        },
+        BlockContent::Table(grid) => {
+            BlockNode::Table(kit_table(session, grid, block_id, counter, theme))
+        }
+        BlockContent::ThematicBreak => BlockNode::HorizontalRule { span: None },
+        BlockContent::Opaque(opaque) => match parse_markdown(&opaque.raw, Arc::default()) {
+            Ok(children) => BlockNode::Root {
+                children,
+                span: None,
+            },
+            Err(_) => {
+                tracing::debug!(
+                    reason = "opaque_render_failed",
+                    "rich text block rendered as text"
+                );
+                let mut paragraph = Paragraph::default();
+                paragraph.push(InlineNode::new(opaque.raw.clone()));
+                BlockNode::Paragraph(paragraph)
+            }
+        },
+    }
+}
+
+fn kit_paragraph(
+    session: Option<&EditSession>,
+    fallback: &Leaf,
+    block_id: BlockId,
+    counter: &mut u32,
+    theme: &AppTheme,
+) -> Paragraph {
+    let index = *counter;
+    *counter += 1;
+    let leaf = leaf_for(session, block_id, index, fallback);
+    let mut paragraph = Paragraph::default();
+    push_inline_runs(&mut paragraph, &leaf, theme);
+    paragraph.with_leaf_key(leaf_key(block_id, index))
+}
+
+fn leaf_for(session: Option<&EditSession>, block_id: BlockId, index: u32, fallback: &Leaf) -> Leaf {
+    session
+        .and_then(|session| session.display_leaf(block_id, index))
+        .map(|leaf| leaf.into_owned())
+        .unwrap_or_else(|| fallback.clone())
+}
+
+fn push_inline_runs(paragraph: &mut Paragraph, leaf: &Leaf, theme: &AppTheme) {
+    let text = leaf.text.as_str();
+    let mut run_start = 0;
+    let mut atom_index = 0;
+    for (offset, character) in text.char_indices() {
+        if character != OBJECT_REPLACEMENT {
+            continue;
+        }
+        if run_start < offset {
+            push_text_run(paragraph, leaf, run_start..offset, theme);
+        }
+        if let Some(atom) = leaf.atoms.get(atom_index) {
+            paragraph.push(InlineNode::image(image_node(atom, leaf, offset)));
+        }
+        atom_index += 1;
+        run_start = offset + character.len_utf8();
+    }
+    if run_start < text.len() {
+        push_text_run(paragraph, leaf, run_start..text.len(), theme);
+    }
+}
+
+fn push_text_run(
+    paragraph: &mut Paragraph,
+    leaf: &Leaf,
+    range: std::ops::Range<usize>,
+    theme: &AppTheme,
+) {
+    let mut marks = Vec::new();
+    for span in &leaf.marks {
+        let start = span.range.start.max(range.start);
+        let end = span.range.end.min(range.end);
+        if start < end {
+            marks.push((
+                start - range.start..end - range.start,
+                text_mark(&span.mark, theme),
+            ));
+        }
+    }
+    paragraph.push(InlineNode::new(leaf.text[range].to_string()).marks(marks));
+}
+
+fn text_mark(mark: &Mark, theme: &AppTheme) -> TextMark {
+    let mark_style = TextMark::default();
+    match mark {
+        Mark::Bold => mark_style.bold(),
+        Mark::Italic => mark_style.italic(),
+        Mark::Strike => mark_style.strikethrough(),
+        Mark::Code => mark_style.code(),
+        Mark::Underline => mark_style.underline(),
+        Mark::Highlight => mark_style.highlight(theme.colors.accent.subtle),
+        Mark::Superscript | Mark::Subscript => mark_style,
+        Mark::Link { href, title } => mark_style.link(LinkMark {
+            url: href.clone().into(),
+            identifier: None,
+            title: title.clone().map(Into::into),
+        }),
+    }
+}
+
+fn image_node(atom: &Atom, leaf: &Leaf, offset: usize) -> ImageNode {
+    let mut image = ImageNode::default();
+    image.url = atom.src.clone().into();
+    image.alt = Some(atom.alt.clone().into());
+    image.title = atom.title.clone().map(Into::into);
+    image.width = atom.width.as_deref().and_then(definite_length);
+    image.height = atom.height.as_deref().and_then(definite_length);
+    let atom_end = offset + OBJECT_REPLACEMENT.len_utf8();
+    if let Some(span) = leaf.marks.iter().find(|span| {
+        span.range.start <= offset
+            && span.range.end >= atom_end
+            && matches!(span.mark, Mark::Link { .. })
+    }) && let Mark::Link { href, title } = &span.mark
+    {
+        image.link = Some(LinkMark {
+            url: href.clone().into(),
+            identifier: None,
+            title: title.clone().map(Into::into),
+        });
+    }
+    image
+}
+
+fn definite_length(value: &str) -> Option<DefiniteLength> {
+    if let Some(percent) = value.strip_suffix('%') {
+        return percent
+            .parse::<f32>()
+            .ok()
+            .map(|percent| DefiniteLength::Fraction(percent / 100.));
+    }
+    let number = value.strip_suffix("px").unwrap_or(value);
+    number
+        .parse::<f32>()
+        .ok()
+        .map(|number| DefiniteLength::Absolute(AbsoluteLength::Pixels(px(number))))
+}
+
+fn kit_table(
+    session: Option<&EditSession>,
+    grid: &TableGrid,
+    block_id: BlockId,
+    counter: &mut u32,
+    theme: &AppTheme,
+) -> Table {
+    let rows: Vec<Vec<Paragraph>> = grid
+        .rows
+        .iter()
+        .map(|row| {
+            row.cells
+                .iter()
+                .map(|cell| {
+                    let fallback = cell.paragraphs.first().cloned().unwrap_or_default();
+                    kit_paragraph(session, &fallback, block_id, counter, theme)
+                })
+                .collect()
+        })
+        .collect();
+    let aligns: Vec<ColumnAlign> = grid
+        .column_aligns
+        .iter()
+        .map(|align| match align {
+            Some(Align::Left) => ColumnAlign::Left,
+            Some(Align::Center) => ColumnAlign::Center,
+            Some(Align::Right) => ColumnAlign::Right,
+            Some(Align::Justify) | None => ColumnAlign::None,
+        })
+        .collect();
+    Table::new(rows, aligns)
+}
+
+fn render_task_list(
+    block_id: BlockId,
+    list: &List,
+    render_context: &RenderContext,
+    theme: &AppTheme,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let mut container = div().flex().flex_col().gap_1();
+    let mut leaf_offset = 0u32;
+    for (item_index, item) in list.items.iter().enumerate() {
+        let mut row = div().flex().items_start().gap_2();
+        row = row.child(
+            div()
+                .flex_shrink_0()
+                .mt(px(2.))
+                .size(px(16.))
+                .border_1()
+                .border_color(theme.colors.border.default)
+                .rounded(px(3.))
+                .when(item.checked == Some(true), |this| {
+                    this.child(
+                        div()
+                            .m(px(3.))
+                            .size(px(8.))
+                            .rounded(px(1.))
+                            .bg(theme.colors.accent.default),
+                    )
+                }),
+        );
+        let mut children = div().flex().flex_col().flex_1();
+        let item_start = leaf_offset;
+        let mut counter = item_start;
+        for (child_index, content) in item.children.iter().enumerate() {
+            let node = kit_block(None, content, block_id, &mut counter, theme);
+            let flow = FlowPosition::at(std::slice::from_ref(&&node), 0, true);
+            children = children.child(node.render_with_id(
+                (
+                    "rich-text-task",
+                    u64::from(item_index as u32) << 20 | u64::from(child_index as u32),
+                ),
+                flow,
+                render_context,
+                window,
+                cx,
+            ));
+        }
+        leaf_offset = counter;
+        row = row.child(children);
+        container = container.child(row);
+    }
+    container.into_any_element()
+}
+
+fn mark_of(mark: InlineMark) -> Mark {
+    match mark {
+        InlineMark::Bold => Mark::Bold,
+        InlineMark::Italic => Mark::Italic,
+        InlineMark::Strike => Mark::Strike,
+        InlineMark::Code => Mark::Code,
+        InlineMark::Underline => Mark::Underline,
+        InlineMark::Highlight => Mark::Highlight,
+        InlineMark::Superscript => Mark::Superscript,
+        InlineMark::Subscript => Mark::Subscript,
+    }
+}
+
+fn block_type_of(style: BlockStyle) -> Result<BlockType, EditError> {
+    match style {
+        BlockStyle::Paragraph => Ok(BlockType::Paragraph),
+        BlockStyle::Heading(level) if (1..=6).contains(&level) => Ok(BlockType::Heading(level)),
+        BlockStyle::Heading(_) => Err(EditError::InvalidEdit),
+        BlockStyle::CodeBlock => Ok(BlockType::CodeBlock),
+    }
+}
+
+fn list_type_of(style: ListStyle) -> ListType {
+    match style {
+        ListStyle::Bullet => ListType::Bullet,
+        ListStyle::Ordered => ListType::Ordered,
+        ListStyle::Task => ListType::Task,
+    }
+}
+
+fn align_of(alignment: TextAlignment) -> Align {
+    match alignment {
+        TextAlignment::Left => Align::Left,
+        TextAlignment::Center => Align::Center,
+        TextAlignment::Right => Align::Right,
+        TextAlignment::Justify => Align::Justify,
+    }
+}
+
+fn table_operation(command: TableCommand) -> table::TableOperation {
+    match command {
+        TableCommand::InsertRowBefore => table::TableOperation::InsertRowBefore,
+        TableCommand::InsertRowAfter => table::TableOperation::InsertRowAfter,
+        TableCommand::DeleteRow => table::TableOperation::DeleteRow,
+        TableCommand::InsertColumnBefore => table::TableOperation::InsertColumnBefore,
+        TableCommand::InsertColumnAfter => table::TableOperation::InsertColumnAfter,
+        TableCommand::DeleteColumn => table::TableOperation::DeleteColumn,
+        TableCommand::MergeCells => table::TableOperation::MergeCells,
+        TableCommand::SplitCell => table::TableOperation::SplitCell,
+        TableCommand::DeleteTable => table::TableOperation::DeleteTable,
+    }
+}
+
+fn empty_table(rows: usize, columns: usize) -> Result<TableGrid, EditError> {
+    if rows == 0 || columns == 0 {
+        return Err(EditError::InvalidEdit);
+    }
+    Ok(TableGrid {
+        rows: (0..rows)
+            .map(|row| TableRow {
+                cells: (0..columns)
+                    .map(|_| TableCell {
+                        header: row == 0,
+                        row_span: 1,
+                        col_span: 1,
+                        col_widths: None,
+                        align: None,
+                        paragraphs: vec![Leaf::default()],
+                    })
+                    .collect(),
+            })
+            .collect(),
+        column_aligns: vec![None; columns],
+    })
 }
