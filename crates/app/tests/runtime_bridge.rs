@@ -106,6 +106,27 @@ fn async_methods_work_outside_tokio() {
     let projects = futures::executor::block_on(handle.list_projects()).expect("list");
     let canonical = project.path().canonicalize().expect("canonical");
     assert!(projects.iter().any(|entry| entry.directory() == canonical));
+    let entries =
+        futures::executor::block_on(handle.list_project_entries(&path(""))).expect("entries");
+    assert!(
+        entries
+            .iter()
+            .any(|entry| entry.path().as_str() == "画布1.json")
+    );
+    let bytes =
+        futures::executor::block_on(handle.read_project_file(&path("画布1.json"))).expect("read");
+    assert!(!bytes.is_empty());
+    let settings = futures::executor::block_on(handle.connector_settings()).expect("settings");
+    let updated = futures::executor::block_on(handle.apply_connector_settings(
+        settings.revision().clone(),
+        app::ConnectorSettingsChange::new(serde_json::json!({
+            "action": "replace_web_fetch",
+            "web_fetch": {"max_chars": 20000, "timeout_ms": 15000, "network": "direct"}
+        })),
+    ))
+    .expect("apply settings");
+    assert_eq!(updated.settings()["web_fetch"]["max_chars"], 20000);
+    futures::executor::block_on(handle.close_connector_clients()).expect("close connectors");
     runtime().block_on(handle.close_project()).expect("close");
 }
 

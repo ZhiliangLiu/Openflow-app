@@ -440,16 +440,18 @@ async fn collect_probe(
 async fn read_probe_output(mut reader: impl AsyncRead + Unpin) -> Result<Vec<u8>, ConnectorError> {
     let mut data = Vec::new();
     let mut buffer = [0u8; 64];
-    while data.len() < PROBE_OUTPUT_LIMIT {
-        let length = (PROBE_OUTPUT_LIMIT - data.len()).min(buffer.len());
+    loop {
         let read = reader
-            .read(&mut buffer[..length])
+            .read(&mut buffer)
             .await
             .map_err(|_| runtime_missing())?;
         if read == 0 {
             break;
         }
-        data.extend_from_slice(&buffer[..read]);
+        let remaining = PROBE_OUTPUT_LIMIT.saturating_sub(data.len());
+        if remaining > 0 {
+            data.extend_from_slice(&buffer[..read.min(remaining)]);
+        }
     }
     Ok(data)
 }
@@ -789,7 +791,8 @@ fn signature_status(bytes: &[u8]) -> McpBundleSignatureStatus {
                 length_bytes[3],
             ]) as usize;
             let content_start = length_start + 4;
-            if length <= SIGNATURE_MAX_BYTES
+            if length > 0
+                && length <= SIGNATURE_MAX_BYTES
                 && content_start
                     .checked_add(length)
                     .is_some_and(|end| end + SIGNATURE_END.len() == bytes.len())

@@ -535,15 +535,8 @@ impl Database {
             .connection
             .query_row(
                 "SELECT EXISTS (SELECT 1 FROM runs WHERE run_id = ?1 AND started_at = ?2
-                AND version = ?3 AND os = ?4 AND arch = ?5 AND gpu_backend IS ?6)",
-                params![
-                    run.run_id,
-                    run.started_at,
-                    run.version,
-                    run.os,
-                    run.arch,
-                    run.gpu_backend
-                ],
+                AND version = ?3 AND os = ?4 AND arch = ?5)",
+                params![run.run_id, run.started_at, run.version, run.os, run.arch],
                 |row| row.get(0),
             )
             .map_err(sqlite_failure)?;
@@ -1536,5 +1529,33 @@ mod tests {
                 .any(|detail| detail.contains("logs_run_id_id"))
         );
         assert!(!details.iter().any(|detail| detail.contains("TEMP B-TREE")));
+    }
+
+    #[test]
+    fn insert_run_succeeds_after_gpu_backend_update() {
+        let directory = TestDirectory::new();
+        let path = directory.database_path();
+        let mut database = open_writer(&path).expect("database");
+        let original = run("run-gpu", 100, None);
+        database.insert_run(&original).expect("initial run");
+        database
+            .update_gpu_backend(&original.run_id, "metal")
+            .expect("gpu backend update");
+        drop(database);
+
+        let mut reopened = open_writer(&path).expect("reopened database");
+        reopened
+            .insert_run(&original)
+            .expect("reopen with original run info");
+        let mut updated = original.clone();
+        updated.gpu_backend = Some("metal".to_owned());
+        reopened
+            .insert_run(&updated)
+            .expect("reopen with updated run info");
+        let stored = reopened
+            .previous_run("another-run")
+            .expect("stored run query")
+            .expect("stored run");
+        assert_eq!(stored.gpu_backend.as_deref(), Some("metal"));
     }
 }

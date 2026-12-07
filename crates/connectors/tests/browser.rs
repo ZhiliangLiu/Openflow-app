@@ -783,3 +783,14 @@ async fn browser_process_limit_returns_busy() {
     }
     client.shutdown().await.expect("shutdown");
 }
+
+#[test]
+fn missing_executable_returns_browser_missing_without_chromium() {
+    let profile = tempfile::tempdir().expect("profile");
+    let error = BrowserOptions::default()
+        .with_profile_root(profile.path().to_path_buf())
+        .expect("profile root")
+        .with_executable_path(profile.path().join("nonexistent-chromium"))
+        .expect_err("missing executable");
+    assert_eq!(error.kind(), ConnectorErrorCode::BrowserMissing);
+}

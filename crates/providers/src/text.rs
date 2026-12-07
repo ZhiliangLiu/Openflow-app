@@ -8,6 +8,7 @@ use futures::stream::BoxStream;
 use serde_json::{Map, Value, json};
 use sha2::Digest;
 use types::CancellationToken;
+use url::{Host, Url};
 
 use crate::contracts::*;
 use crate::text_config::{ModelCompat, model_compat};
@@ -36,12 +37,12 @@ pub(crate) async fn stream(
         .model(&request.model)
         .cloned()
         .ok_or_else(|| ProviderError::unsupported("selected model is not configured"))?;
-    validate_request(&client.config, &model, &request)?;
+    validate_request(client, &model, &request)?;
     request.tools = portable_tools(request.tools);
     let limits = model_limits(&client.config.id, &model);
     let reasoning = model_reasoning(&client.config.id, &model, client.config.protocol);
     let compat = model_compat(&client.config.id, &model.id, client.config.protocol);
-    let mut files = deepseek_endpoint(&client.config)
+    let mut files = deepseek_endpoint(&client.config, client.allow_loopback_deepseek)
         .map(|endpoint| DeepSeekFiles::new(client.config.protocol, endpoint));
     if files.is_some() {
         logging::debug!(provider_id = %client.config.id, "deepseek file upload adapter active");
@@ -62,7 +63,6 @@ pub(crate) async fn stream(
         }
         let body = build_body(
             &client.config,
-            &model,
             &request,
             &limits,
             &reasoning,
@@ -103,7 +103,9 @@ pub(crate) async fn stream(
         let response = tokio::select! {
             _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
             response = client.http.post(url).headers(headers).json(&body).send() => {
-                response.map_err(|error| ProviderError::Network { message: error.to_string() })?
+                response.map_err(|error| ProviderError::Network {
+                    message: crate::redact::sanitize(&error.to_string(), client.secret_value()),
+                })?
             }
         };
         let status = response.status();
@@ -243,10 +245,11 @@ fn build_headers(
 }
 
 fn validate_request(
-    config: &ProviderConfig,
+    client: &TextClient,
     model: &ModelConfig,
     request: &TextRequest,
 ) -> Result<(), ProviderError> {
+    let config = &client.config;
     let reasoning = model_reasoning(&config.id, model, config.protocol);
     if request.thinking != ThinkingLevel::Off && !reasoning.levels.contains(&request.thinking) {
         return Err(ProviderError::unsupported(
@@ -294,7 +297,7 @@ fn validate_request(
                         ));
                     }
                     if config.protocol == Protocol::AnthropicMessages
-                        && deepseek_endpoint(config).is_none()
+                        && deepseek_endpoint(config, client.allow_loopback_deepseek).is_none()
                     {
                         return Err(ProviderError::unsupported(
                             "anthropic messages does not accept video input",
@@ -302,7 +305,7 @@ fn validate_request(
                     }
                 }
                 MessageBlock::Document { input } => {
-                    if input.kind().is_some() {
+                    if input.kind().is_some() || input.mime_type.trim().is_empty() {
                         return Err(ProviderError::invalid_config(
                             "text request document blocks must use a document media type",
                         ));
@@ -322,7 +325,6 @@ fn validate_request(
 
 fn build_body(
     config: &ProviderConfig,
-    model: &ModelConfig,
     request: &TextRequest,
     limits: &ModelLimits,
     reasoning: &ModelReasoning,
@@ -331,13 +333,13 @@ fn build_body(
 ) -> Result<Value, ProviderError> {
     match config.protocol {
         Protocol::OpenAiCompletions => {
-            build_chat_body(config, model, request, limits, reasoning, compat, files)
+            build_chat_body(config, request, limits, reasoning, compat, files)
         }
         Protocol::OpenAiResponses => {
-            build_responses_body(config, model, request, limits, reasoning, compat, files)
+            build_responses_body(config, request, limits, reasoning, compat, files)
         }
         Protocol::AnthropicMessages => {
-            build_anthropic_body(config, model, request, limits, reasoning, compat, files)
+            build_anthropic_body(config, request, limits, reasoning, files)
         }
     }
 }
@@ -352,7 +354,6 @@ fn max_output_tokens(request: &TextRequest, limits: &ModelLimits) -> u64 {
 
 fn build_chat_body(
     config: &ProviderConfig,
-    model: &ModelConfig,
     request: &TextRequest,
     limits: &ModelLimits,
     reasoning: &ModelReasoning,
@@ -397,7 +398,7 @@ fn build_chat_body(
         compat.max_tokens_field.clone(),
         Value::from(max_output_tokens(request, limits)),
     );
-    apply_chat_thinking(&mut body, config, model, request, reasoning, compat);
+    apply_chat_thinking(&mut body, request, reasoning, compat);
     Ok(Value::Object(body))
 }
 
@@ -551,8 +552,6 @@ fn chat_image_content(
 
 fn apply_chat_thinking(
     body: &mut Map<String, Value>,
-    config: &ProviderConfig,
-    _model: &ModelConfig,
     request: &TextRequest,
     reasoning: &ModelReasoning,
     compat: &ModelCompat,
@@ -630,12 +629,10 @@ fn apply_chat_thinking(
             }
         }
     }
-    let _ = config;
 }
 
 fn build_responses_body(
     config: &ProviderConfig,
-    model: &ModelConfig,
     request: &TextRequest,
     limits: &ModelLimits,
     reasoning: &ModelReasoning,
@@ -686,7 +683,6 @@ fn build_responses_body(
     {
         body.insert("reasoning".to_owned(), json!({ "effort": wire }));
     }
-    let _ = model;
     Ok(Value::Object(body))
 }
 
@@ -852,11 +848,9 @@ fn responses_file(input: &MediaInput, config: &ProviderConfig) -> Result<Value, 
 
 fn build_anthropic_body(
     config: &ProviderConfig,
-    _model: &ModelConfig,
     request: &TextRequest,
     limits: &ModelLimits,
     reasoning: &ModelReasoning,
-    _compat: &ModelCompat,
     files: Option<&DeepSeekFiles>,
 ) -> Result<Value, ProviderError> {
     let mut body = Map::new();
@@ -1191,7 +1185,7 @@ fn offload_videos(request: &mut TextRequest) {
     }
 }
 
-fn deepseek_endpoint(config: &ProviderConfig) -> Option<String> {
+fn deepseek_endpoint(config: &ProviderConfig, allow_loopback: bool) -> Option<String> {
     let url = &config.api_url;
     if !url.username().is_empty()
         || url.password().is_some()
@@ -1212,11 +1206,23 @@ fn deepseek_endpoint(config: &ProviderConfig) -> Option<String> {
     {
         return Some(DEEPSEEK_FILES_URL.to_owned());
     }
-    let loopback = matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "::1"));
-    if url.scheme() == "http" && config.id.eq_ignore_ascii_case("deepseek") && loopback {
+    if allow_loopback
+        && url.scheme() == "http"
+        && config.id.eq_ignore_ascii_case("deepseek")
+        && is_loopback_host(url)
+    {
         return Some(format!("{}/files", url.origin().ascii_serialization()));
     }
     None
+}
+
+fn is_loopback_host(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Ipv4(address)) => address.is_loopback(),
+        Some(Host::Ipv6(address)) => address.is_loopback(),
+        Some(Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+        None => false,
+    }
 }
 
 struct DeepSeekFiles {
@@ -2556,7 +2562,12 @@ async fn read_error_body(response: reqwest::Response) -> String {
             bytes.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
         }
     };
-    let _ = tokio::time::timeout(Duration::from_secs(3), read).await;
+    if tokio::time::timeout(Duration::from_secs(3), read)
+        .await
+        .is_err()
+    {
+        logging::debug!(bytes = bytes.len(), "timed out reading provider error body");
+    }
     String::from_utf8_lossy(&bytes).into_owned()
 }
 

@@ -9,7 +9,9 @@ use types::CancellationToken;
 use uuid::Uuid;
 
 use crate::error::WorkspaceError;
+use crate::files::Workspace;
 use crate::files::blocking;
+use crate::path::WorkspacePath;
 use crate::path::is_valid_segment;
 use crate::platform::EntryIdentity;
 use crate::platform::EntryKind;
@@ -25,7 +27,10 @@ pub struct PrivateTemporaryRoot {
 
 impl PrivateTemporaryRoot {
     pub async fn open(data_directory: &WorkspaceRoot) -> Result<Self, WorkspaceError> {
-        let root = WorkspaceRoot::open_or_create(&data_directory.path().join("tmp")).await?;
+        let workspace = Workspace::new(data_directory.clone());
+        let tmp = WorkspacePath::parse("tmp")?;
+        workspace.create_private_directory(&tmp).await?;
+        let root = workspace.open_directory_root(&tmp).await?;
         Ok(Self { root })
     }
 
@@ -212,7 +217,9 @@ struct CleanupTask {
 
 impl CleanupTask {
     fn cleanup(&mut self) {
-        let _owner = self.owner.take();
+        let Some(_owner) = self.owner.take() else {
+            return;
+        };
         if let Err(error) = remove_directory(&self.root, &self.name, self.identity) {
             log_cleanup_failure(&error);
         }

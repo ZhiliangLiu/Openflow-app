@@ -208,7 +208,9 @@ impl Workspace {
         options: ExportOptions,
         cancel: &CancellationToken,
     ) -> Result<ExportSummary, WorkspaceError> {
-        if destination.path().starts_with(self.root().path()) {
+        if destination.same_directory(self.root())
+            || destination.path().starts_with(self.root().path())
+        {
             return Err(WorkspaceError::InvalidPath);
         }
         if file_name.as_str().is_empty() || file_name.as_str().contains('/') {
@@ -252,6 +254,7 @@ fn export_project(
     let mut prefix = Vec::new();
     collect_entries(
         &project.root().handle().try_clone()?,
+        destination.identity(),
         &mut prefix,
         &mut entries,
         max_entries,
@@ -340,6 +343,7 @@ fn export_project(
 
 fn collect_entries(
     directory: &DirectoryHandle,
+    destination_identity: EntryIdentity,
     prefix: &mut Vec<String>,
     entries: &mut Vec<ArchiveEntry>,
     max_entries: usize,
@@ -380,8 +384,18 @@ fn collect_entries(
         });
         if info.kind == EntryKind::Directory {
             let child = directory.open_dir(&name)?;
+            if child.identity() == destination_identity {
+                return Err(WorkspaceError::InvalidPath);
+            }
             prefix.push(name);
-            collect_entries(&child, prefix, entries, max_entries, cancel)?;
+            collect_entries(
+                &child,
+                destination_identity,
+                prefix,
+                entries,
+                max_entries,
+                cancel,
+            )?;
             prefix.pop();
         }
     }
@@ -464,7 +478,15 @@ fn open_project_file(
     };
     let mut directory = project.root().handle().try_clone()?;
     for parent in parents {
-        directory = directory.open_dir(parent)?;
+        directory = match directory.open_dir(parent) {
+            Ok(child) => child,
+            Err(
+                WorkspaceError::NotFound
+                | WorkspaceError::Symlink
+                | WorkspaceError::UnsupportedEntry,
+            ) => return Err(WorkspaceError::Conflict),
+            Err(error) => return Err(error),
+        };
     }
     match directory.open_regular_file(leaf) {
         Ok(file) => Ok(file),

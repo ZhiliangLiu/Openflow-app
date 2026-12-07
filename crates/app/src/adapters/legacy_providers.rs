@@ -1,5 +1,3 @@
-#![allow(dead_code, reason = "host ports are wired by the app assembly")]
-
 use serde_json::{Map, Value};
 use types::{AppError, ErrorCode};
 use workspace::{EntryType, Workspace, WorkspacePath, WorkspaceRoot};

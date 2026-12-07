@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::*;
 
@@ -31,8 +31,20 @@ pub(crate) fn check_project_location(
 }
 
 fn is_ancestor_or_equal(ancestor: &Path, descendant: &Path) -> bool {
-    let descendant = std::fs::canonicalize(descendant).unwrap_or_else(|_| descendant.to_path_buf());
+    let descendant = canonicalize_deepest(descendant);
     descendant == ancestor || descendant.starts_with(ancestor)
+}
+
+fn canonicalize_deepest(path: &Path) -> PathBuf {
+    for existing in path.ancestors() {
+        if let Ok(canonical) = std::fs::canonicalize(existing) {
+            return match path.strip_prefix(existing) {
+                Ok(suffix) if !suffix.as_os_str().is_empty() => canonical.join(suffix),
+                _ => canonical,
+            };
+        }
+    }
+    path.to_path_buf()
 }
 
 pub(crate) fn case_insensitive_root(root: &Path) -> bool {

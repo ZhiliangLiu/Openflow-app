@@ -533,7 +533,17 @@ fn apply_operation(
         }
         EditOperation::InsertEdge { index, edge } => {
             if forward {
-                document.insert_edge(*index, edge.clone());
+                let target = if strict {
+                    *index
+                } else {
+                    (*index).min(document.edges().len())
+                };
+                if let Err(error) = document.insert_edge(target, edge.clone()) {
+                    if strict {
+                        return Err(error);
+                    }
+                    logging::warn!(code = %error.code(), "canvas edit could not insert edge");
+                }
                 return Ok(());
             }
             if remove_edge(document, Some(*index), edge).is_none() {
@@ -545,7 +555,17 @@ fn apply_operation(
         }
         EditOperation::RemoveEdge { index, edge } => {
             if !forward {
-                document.insert_edge(*index, edge.clone());
+                let target = if strict {
+                    *index
+                } else {
+                    (*index).min(document.edges().len())
+                };
+                if let Err(error) = document.insert_edge(target, edge.clone()) {
+                    if strict {
+                        return Err(error);
+                    }
+                    logging::warn!(code = %error.code(), "canvas edit could not restore edge");
+                }
                 return Ok(());
             }
             match remove_edge(document, Some(*index), edge) {
@@ -562,10 +582,19 @@ fn apply_operation(
     Ok(())
 }
 
-fn preflight(document: &CanvasDocument, edit: &Edit, forward: bool) -> Result<(), CanvasError> {
+fn preflight(
+    document: &CanvasDocument,
+    edit: &Edit,
+    forward: bool,
+) -> Result<(CanvasDocument, Edit, CanvasChange), CanvasError> {
     let mut probe = document.clone();
     let mut edit = edit.clone();
-    edit.try_apply_operations(&mut probe, forward, true)
+    let change = edit
+        .apply_checked(&mut probe, forward)
+        .map_err(|_| CanvasError::HistoryConflict)?;
+    probe.validate().map_err(|_| CanvasError::HistoryConflict)?;
+    probe.invalidate_original_bytes();
+    Ok((probe, edit, change))
 }
 
 fn is_label_path(path: &[String]) -> bool {
@@ -823,6 +852,9 @@ impl CanvasSession {
                     false,
                     self.content_revision,
                 )?;
+                if edit.is_empty() {
+                    return Ok(CanvasChange::default());
+                }
                 let change = edit.apply(Arc::make_mut(&mut self.document), true);
                 let history = edit.into_history(|_| true);
                 self.record_change(&change, history);
@@ -903,16 +935,13 @@ impl CanvasSession {
         let Some(edit) = self.undo.last() else {
             return Ok(None);
         };
-        preflight(self.document.as_ref(), edit, false).map_err(|_| CanvasError::HistoryConflict)?;
         let started = Instant::now();
-        let mut edit = self.undo.pop().ok_or(CanvasError::HistoryConflict)?;
-        let change = edit
-            .apply_checked(Arc::make_mut(&mut self.document), false)
-            .map_err(|_| CanvasError::HistoryConflict)?;
-        Arc::make_mut(&mut self.document).invalidate_original_bytes();
+        let (probe, updated_edit, change) = preflight(self.document.as_ref(), edit, false)?;
+        self.undo.pop();
+        self.document = Arc::new(probe);
         self.edit_revision = self.edit_revision.saturating_add(1);
         self.content_revision = self.content_revision.saturating_add(1);
-        self.redo.push(edit);
+        self.redo.push(updated_edit);
         logging::debug!(
             count = change.added().len() + change.removed().len() + change.changed().len(),
             duration_ms = started.elapsed().as_millis() as u64,
@@ -925,16 +954,13 @@ impl CanvasSession {
         let Some(edit) = self.redo.last() else {
             return Ok(None);
         };
-        preflight(self.document.as_ref(), edit, true).map_err(|_| CanvasError::HistoryConflict)?;
         let started = Instant::now();
-        let mut edit = self.redo.pop().ok_or(CanvasError::HistoryConflict)?;
-        let change = edit
-            .apply_checked(Arc::make_mut(&mut self.document), true)
-            .map_err(|_| CanvasError::HistoryConflict)?;
-        Arc::make_mut(&mut self.document).invalidate_original_bytes();
+        let (probe, updated_edit, change) = preflight(self.document.as_ref(), edit, true)?;
+        self.redo.pop();
+        self.document = Arc::new(probe);
         self.edit_revision = self.edit_revision.saturating_add(1);
         self.content_revision = self.content_revision.saturating_add(1);
-        self.undo.push(edit);
+        self.undo.push(updated_edit);
         logging::debug!(
             count = change.added().len() + change.removed().len() + change.changed().len(),
             duration_ms = started.elapsed().as_millis() as u64,
@@ -1151,6 +1177,9 @@ fn plan_patch_node_data(
     if set.keys().any(|key| remove_set.contains(key.as_str())) {
         return Err(CanvasError::InvalidCommand);
     }
+    if node.data().is_none() && set.is_empty() {
+        return Ok(Edit::new());
+    }
     let mut data = match node.data() {
         Some(value) => value
             .as_object()
@@ -1215,6 +1244,9 @@ fn plan_duplicate_nodes(
     label_suffix: &str,
     fallback_label: &str,
 ) -> Result<Edit, CanvasError> {
+    for id in &ids {
+        document.node(id).ok_or(CanvasError::NodeNotFound)?;
+    }
     let tree = selection_tree(document, &ids)?;
     if tree.is_empty() {
         return Err(CanvasError::InvalidCommand);
@@ -1312,7 +1344,11 @@ fn plan_duplicate_nodes(
                 .get("x")
                 .and_then(Value::as_f64)
                 .ok_or(CanvasError::InvalidCommand)?;
-            position.insert("x".to_owned(), Value::from(x + offset));
+            let next_x = x + offset;
+            if !next_x.is_finite() {
+                return Err(CanvasError::InvalidCommand);
+            }
+            position.insert("x".to_owned(), Value::from(next_x));
         }
         strip_node_runtime(&mut fields);
         let copy = Node::from_fields(fields).map_err(|_| CanvasError::InvalidCommand)?;
@@ -1459,6 +1495,7 @@ fn batch_change(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::document::EdgeId;
     use serde_json::json;
 
     fn session_with_nodes() -> CanvasSession {
@@ -1585,5 +1622,150 @@ mod tests {
         assert_eq!(session.content_revision(), 2);
         session.redo().unwrap().unwrap();
         assert_eq!(session.content_revision(), 3);
+    }
+
+    fn session_with_edges() -> CanvasSession {
+        let value = json!({
+            "openflowCanvas": true,
+            "nodes": [
+                {
+                    "id": "a",
+                    "type": "testNode",
+                    "position": {"x": 0, "y": 0},
+                    "data": {"label": "a"}
+                },
+                {
+                    "id": "b",
+                    "type": "testNode",
+                    "position": {"x": 20, "y": 0},
+                    "data": {"label": "b"}
+                },
+                {
+                    "id": "c",
+                    "type": "testNode",
+                    "position": {"x": 40, "y": 0},
+                    "data": {"label": "c"}
+                }
+            ],
+            "edges": [
+                {"id": "e1", "source": "a", "target": "b"},
+                {"id": "e2", "source": "b", "target": "c"}
+            ],
+            "viewport": {"x": 0, "y": 0, "zoom": 1}
+        });
+        CanvasSession::open(CanvasDocument::parse(&serde_json::to_vec(&value).unwrap()).unwrap())
+    }
+
+    #[test]
+    fn undo_with_out_of_bounds_edge_index_returns_history_conflict() {
+        let mut session = session_with_edges();
+        session
+            .apply(CanvasCommand::DeleteEdges {
+                ids: vec![EdgeId::parse("e2").unwrap()],
+            })
+            .unwrap();
+        Arc::make_mut(&mut session.document)
+            .remove_edge_at(0)
+            .unwrap();
+        let edit_revision = session.edit_revision();
+        let content_revision = session.content_revision();
+        let undo_len = session.undo.len();
+        let redo_len = session.redo.len();
+
+        assert!(matches!(session.undo(), Err(CanvasError::HistoryConflict)));
+        assert_eq!(session.edit_revision(), edit_revision);
+        assert_eq!(session.content_revision(), content_revision);
+        assert_eq!(session.undo.len(), undo_len);
+        assert_eq!(session.redo.len(), redo_len);
+        assert!(session.document().edges().is_empty());
+    }
+
+    #[test]
+    fn redo_with_out_of_bounds_edge_index_returns_history_conflict() {
+        let mut session = session_with_edges();
+        session
+            .apply(CanvasCommand::Connect {
+                connections: vec![
+                    NewConnection::new(
+                        NodeId::parse("a").unwrap(),
+                        "out".to_owned(),
+                        NodeId::parse("c").unwrap(),
+                        "in".to_owned(),
+                    )
+                    .unwrap(),
+                ],
+            })
+            .unwrap();
+        session.undo().unwrap().unwrap();
+        Arc::make_mut(&mut session.document)
+            .remove_edge_at(1)
+            .unwrap();
+        Arc::make_mut(&mut session.document)
+            .remove_edge_at(0)
+            .unwrap();
+        let edit_revision = session.edit_revision();
+        let content_revision = session.content_revision();
+        let undo_len = session.undo.len();
+        let redo_len = session.redo.len();
+
+        assert!(matches!(session.redo(), Err(CanvasError::HistoryConflict)));
+        assert_eq!(session.edit_revision(), edit_revision);
+        assert_eq!(session.content_revision(), content_revision);
+        assert_eq!(session.undo.len(), undo_len);
+        assert_eq!(session.redo.len(), redo_len);
+        assert!(session.document().edges().is_empty());
+    }
+
+    #[test]
+    fn undo_with_dangling_edge_returns_history_conflict() {
+        let mut session = session_with_edges();
+        session
+            .apply(CanvasCommand::DeleteEdges {
+                ids: vec![EdgeId::parse("e2").unwrap()],
+            })
+            .unwrap();
+        remove_directly(&mut session, "c");
+        let edit_revision = session.edit_revision();
+        let content_revision = session.content_revision();
+        let undo_len = session.undo.len();
+        let redo_len = session.redo.len();
+
+        assert!(matches!(session.undo(), Err(CanvasError::HistoryConflict)));
+        assert_eq!(session.edit_revision(), edit_revision);
+        assert_eq!(session.content_revision(), content_revision);
+        assert_eq!(session.undo.len(), undo_len);
+        assert_eq!(session.redo.len(), redo_len);
+        assert_eq!(session.document().edges().len(), 1);
+    }
+
+    #[test]
+    fn redo_with_dangling_edge_returns_history_conflict() {
+        let mut session = session_with_nodes();
+        session
+            .apply(CanvasCommand::Connect {
+                connections: vec![
+                    NewConnection::new(
+                        NodeId::parse("a").unwrap(),
+                        "out".to_owned(),
+                        NodeId::parse("b").unwrap(),
+                        "in".to_owned(),
+                    )
+                    .unwrap(),
+                ],
+            })
+            .unwrap();
+        session.undo().unwrap().unwrap();
+        remove_directly(&mut session, "b");
+        let edit_revision = session.edit_revision();
+        let content_revision = session.content_revision();
+        let undo_len = session.undo.len();
+        let redo_len = session.redo.len();
+
+        assert!(matches!(session.redo(), Err(CanvasError::HistoryConflict)));
+        assert_eq!(session.edit_revision(), edit_revision);
+        assert_eq!(session.content_revision(), content_revision);
+        assert_eq!(session.undo.len(), undo_len);
+        assert_eq!(session.redo.len(), redo_len);
+        assert!(session.document().edges().is_empty());
     }
 }

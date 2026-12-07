@@ -76,23 +76,21 @@ impl Export {
             return Err(LogError::Export);
         }
         let exports = log_directory.join("exports");
-        match fs::symlink_metadata(&exports) {
-            Ok(metadata) => {
-                if !metadata.is_dir() {
-                    return Err(LogError::Export);
-                }
-                #[cfg(unix)]
-                if metadata.permissions().mode() & 0o077 != 0 {
-                    return Err(LogError::Export);
-                }
-            }
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                let mut builder = DirBuilder::new();
-                #[cfg(unix)]
-                builder.mode(0o700);
-                builder.create(&exports).map_err(|_| LogError::Export)?;
-            }
+        let mut exports_builder = DirBuilder::new();
+        #[cfg(unix)]
+        exports_builder.mode(0o700);
+        match exports_builder.create(&exports) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
             Err(_) => return Err(LogError::Export),
+        }
+        let exports_metadata = fs::symlink_metadata(&exports).map_err(|_| LogError::Export)?;
+        if !exports_metadata.is_dir() {
+            return Err(LogError::Export);
+        }
+        #[cfg(unix)]
+        if exports_metadata.permissions().mode() & 0o077 != 0 {
+            return Err(LogError::Export);
         }
         let directory = exports.join(format!("openflow-diagnostics-{id}"));
         let mut builder = DirBuilder::new();
@@ -156,10 +154,9 @@ pub(crate) fn export(
             truncated,
             files: output.paths.into_iter().map(|(path, _)| path).collect(),
         }),
-        Err(LogError::ExportCancelled) => {
-            let _ = output.cleanup();
-            Err(LogError::ExportCancelled)
-        }
+        Err(LogError::ExportCancelled) => match output.cleanup() {
+            Ok(()) | Err(_) => Err(LogError::ExportCancelled),
+        },
         Err(error) => {
             output.cleanup()?;
             Err(error)
@@ -197,16 +194,19 @@ fn write_bundle(
         query = query.with_run_id(run_id);
     }
     query.to_id = highest_id;
-    let total = reader.count(&query).map_err(|_| LogError::Export)?;
     let mut truncated = false;
-    if total > range.max_records() {
-        let offset = range.max_records().saturating_sub(1);
-        let lower = reader
-            .id_at_offset(&query, offset)
-            .map_err(|_| LogError::Export)?
-            .ok_or(LogError::Export)?;
-        query = query.with_cursor(lower.saturating_sub(1));
-        truncated = true;
+    if highest_id.is_some() {
+        let total = reader.count(&query).map_err(|_| LogError::Export)?;
+        if total > range.max_records() {
+            let offset = range.max_records().saturating_sub(1);
+            if let Some(lower) = reader
+                .id_at_offset(&query, offset)
+                .map_err(|_| LogError::Export)?
+            {
+                query = query.with_cursor(lower.saturating_sub(1));
+                truncated = true;
+            }
+        }
     }
     check_cancel(should_cancel)?;
     let mut logs = output.create("logs.jsonl")?;
@@ -270,9 +270,6 @@ fn write_bundle(
 }
 
 fn matches_range(range: &ExportRange, observed: i64) -> bool {
-    if range.run().is_some() {
-        return true;
-    }
     range
         .from()
         .is_none_or(|from| observed >= time_to_micros(from))
@@ -563,6 +560,57 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(messages, ["two", "three", "four"]);
         cleanup(&report, &directory)?;
+        Ok(())
+    }
+
+    #[test]
+    fn run_and_time_bounds_intersect_for_crash_report() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = test_directory("crash-intersection");
+        fs::create_dir(&directory)?;
+        let mut database =
+            crate::database::open_writer(&directory.join("logs.db")).map_err(LogError::from)?;
+        let observed = time_to_micros(SystemTime::UNIX_EPOCH + Duration::from_secs(10));
+        let mut run = run_info();
+        run.panic_observed_at = Some(observed);
+        database.insert_run(&run).map_err(LogError::from)?;
+        crash::write_report(&directory, &run, observed)?;
+
+        let outside = export(
+            &database,
+            &directory,
+            &ExportRange::new()
+                .with_run(RUN_ID)
+                .with_from(SystemTime::UNIX_EPOCH + Duration::from_secs(20))
+                .with_to(SystemTime::UNIX_EPOCH + Duration::from_secs(30)),
+            &|| false,
+            "0123456789abcdef-0123456789abcde1",
+        )?;
+        assert!(
+            !outside
+                .files()
+                .iter()
+                .any(|path| path.ends_with(format!("crash-{RUN_ID}.txt")))
+        );
+
+        let inside = export(
+            &database,
+            &directory,
+            &ExportRange::new()
+                .with_run(RUN_ID)
+                .with_from(SystemTime::UNIX_EPOCH + Duration::from_secs(5))
+                .with_to(SystemTime::UNIX_EPOCH + Duration::from_secs(15)),
+            &|| false,
+            "0123456789abcdef-0123456789abcde2",
+        )?;
+        assert!(
+            inside
+                .files()
+                .iter()
+                .any(|path| path.ends_with(format!("crash-{RUN_ID}.txt")))
+        );
+
+        fs::remove_dir_all(outside.directory())?;
+        cleanup(&inside, &directory)?;
         Ok(())
     }
 

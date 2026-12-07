@@ -1,6 +1,7 @@
 use std::ffi::OsStr;
 use std::time::Instant;
 
+use notify::EventKind;
 use notify::RecursiveMode;
 use notify::Watcher;
 use tokio::sync::mpsc;
@@ -43,12 +44,21 @@ pub(crate) async fn watch(store: &SettingsStore) -> Result<SettingsWatcher, Work
         let Ok(event) = result else {
             return;
         };
+        match event.kind {
+            EventKind::Access(_) => return,
+            EventKind::Any
+            | EventKind::Other
+            | EventKind::Create(_)
+            | EventKind::Modify(_)
+            | EventKind::Remove(_) => {}
+        }
         if event
             .paths
             .iter()
             .any(|path| path.file_name() == Some(OsStr::new("settings.json")))
+            && event_sender.send(()).is_err()
         {
-            let _ = event_sender.send(());
+            logging::debug!(state = "stopped", "settings watch channel closed");
         }
     })
     .map_err(|error| {
@@ -69,25 +79,22 @@ pub(crate) async fn watch(store: &SettingsStore) -> Result<SettingsWatcher, Work
         while event_receiver.recv().await.is_some() {
             tokio::time::sleep(DEBOUNCE).await;
             while event_receiver.try_recv().is_ok() {}
-            let previous = store.revision();
             let started = Instant::now();
-            match store.reload().await {
-                Ok(()) => {
-                    let current = store.revision();
-                    if current != previous {
-                        let duration_ms =
-                            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-                        logging::info!(duration_ms, "settings reloaded");
-                        if change_sender
-                            .send(SettingsChange::Reloaded(current))
-                            .is_err()
-                        {
-                            break;
-                        }
+            match store.reload_if_changed().await {
+                Ok(Some(current)) => {
+                    let duration_ms =
+                        u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    logging::info!(duration_ms, "settings reloaded");
+                    if change_sender
+                        .send(SettingsChange::Reloaded(current))
+                        .is_err()
+                    {
+                        break;
                     }
                 }
+                Ok(None) => {}
                 Err(error) => {
-                    logging::warn!(error.code = %error.code(), "settings reload failed");
+                    logging::warn!("error.code" = %error.code(), "settings reload failed");
                     if change_sender
                         .send(SettingsChange::ReloadFailed(error))
                         .is_err()

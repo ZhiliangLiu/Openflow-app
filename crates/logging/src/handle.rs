@@ -206,13 +206,15 @@ pub fn record_startup_failure(
     );
     if file.write_all(content.as_bytes()).is_err() || file.sync_data().is_err() {
         drop(file);
-        let _ = fs::remove_file(&temporary);
-        return Err(LogError::Directory);
+        return match fs::remove_file(&temporary) {
+            Ok(()) | Err(_) => Err(LogError::Directory),
+        };
     }
     drop(file);
     if fs::rename(&temporary, &target).is_err() {
-        let _ = fs::remove_file(&temporary);
-        return Err(LogError::Directory);
+        return match fs::remove_file(&temporary) {
+            Ok(()) | Err(_) => Err(LogError::Directory),
+        };
     }
     Ok(target)
 }

@@ -41,35 +41,49 @@ impl AppHandle {
             }
         };
         let workspace = Workspace::new(root.clone());
+        let case_insensitive_root = super::project_checks::case_insensitive_root(root.path());
         let watcher = workspace.watch().await;
-        let mut state = self.state();
-        state.clear_watcher_failure();
-        let id = state.id();
-        let weak = Arc::downgrade(&self.0);
-        let (watcher, watcher_failure) = match watcher {
-            Ok(watcher) => (
-                Some(tokio::spawn(super::watcher::watch_project(weak, id, watcher)).abort_handle()),
-                None,
-            ),
-            Err(error) => (None, Some(super::watcher::watcher_error(Some(error)))),
+        let previous = {
+            let mut state = self.state();
+            state.clear_watcher_failure();
+            let id = state.id();
+            let weak = Arc::downgrade(&self.0);
+            let (watcher, watcher_failure) = match watcher {
+                Ok(watcher) => (
+                    Some(
+                        tokio::spawn(super::watcher::watch_project(weak, id, watcher))
+                            .abort_handle(),
+                    ),
+                    None,
+                ),
+                Err(error) => (None, Some(super::watcher::watcher_error(Some(error)))),
+            };
+            let previous = state.project.replace(Project {
+                id,
+                root,
+                case_insensitive_root,
+                workspace,
+                summary: summary.clone(),
+                canvases: HashMap::new(),
+                watcher,
+                watch_revision: 0,
+                _lease: lease,
+            });
+            state.closing = false;
+            state.emit(AppEvent::ProjectChanged(Some(summary.clone())));
+            if let Some(error) = watcher_failure {
+                state.capability_unavailable(error);
+            }
+            previous
         };
-        let previous = state.project.replace(Project {
-            id,
-            root,
-            workspace,
-            summary: summary.clone(),
-            canvases: HashMap::new(),
-            watcher,
-            watch_revision: 0,
-            _lease: lease,
-        });
-        state.closing = false;
-        state.emit(AppEvent::ProjectChanged(Some(summary.clone())));
-        if let Some(error) = watcher_failure {
-            state.capability_unavailable(error);
-        }
-        drop(state);
+        let switched_from_project = previous.is_some();
         drop(previous);
+        if switched_from_project && let Err(error) = self.close_connector_browser_inner().await {
+            logging::warn!(
+                error.code = %error.code(),
+                "connector browser close failed on project switch"
+            );
+        }
         logging::info!("project opened");
         Ok(summary)
     }
@@ -126,11 +140,15 @@ impl AppHandle {
 
     pub(super) async fn close(&self, shutdown: bool) -> Result<(), AppError> {
         let handle = self.clone();
-        self.on_runtime(async move { handle.close_inner(shutdown).await })
+        self.on_runtime(async move { handle.close_inner(shutdown, false).await })
             .await
     }
 
-    async fn close_inner(&self, shutdown: bool) -> Result<(), AppError> {
+    pub(super) async fn close_inner(
+        &self,
+        shutdown: bool,
+        discard_unsaved: bool,
+    ) -> Result<(), AppError> {
         let _lifecycle = self.0.lifecycle.lock().await;
         if self.state().closed {
             return if shutdown {
@@ -139,10 +157,17 @@ impl AppHandle {
                 Err(app_error("app.shutdown_in_progress"))
             };
         }
+        if !shutdown && discard_unsaved && self.state().project.is_none() {
+            return Ok(());
+        }
         let ids = self.freeze_project();
         let result = async {
             self.settle_project_operations().await?;
-            self.flush_canvases(ids).await?;
+            if discard_unsaved {
+                self.discard_canvases(ids).await?;
+            } else {
+                self.flush_canvases(ids).await?;
+            }
             let directory = self
                 .state()
                 .project
@@ -166,20 +191,33 @@ impl AppHandle {
             self.resume_project();
             return Err(error);
         }
-        let mut state = self.state();
-        let project = state.project.take();
-        state.clear_watcher_failure();
-        state.closing = false;
-        state.closed = shutdown;
-        if project.is_some() {
-            state.emit(AppEvent::ProjectChanged(None));
-            logging::info!("project closed");
-        }
-        if shutdown {
-            state.events = None;
-        }
-        drop(state);
+        let project = {
+            let mut state = self.state();
+            let project = state.project.take();
+            state.clear_watcher_failure();
+            state.closing = false;
+            state.closed = shutdown;
+            if project.is_some() {
+                state.emit(AppEvent::ProjectChanged(None));
+                if discard_unsaved {
+                    logging::info!("project closed discarding unsaved edits");
+                } else {
+                    logging::info!("project closed");
+                }
+            }
+            if shutdown {
+                state.events = None;
+            }
+            project
+        };
+        let had_project = project.is_some();
         drop(project);
+        if had_project && let Err(error) = self.close_connector_browser_inner().await {
+            logging::warn!(
+                error.code = %error.code(),
+                "connector browser close failed on project close"
+            );
+        }
         Ok(())
     }
 
@@ -220,6 +258,24 @@ impl AppHandle {
         for id in ids {
             let slot = self.canvas_slot(&id)?;
             self.save_inner(slot, None, true).await?;
+        }
+        Ok(())
+    }
+
+    async fn discard_canvases(&self, ids: Vec<CanvasId>) -> Result<(), AppError> {
+        for id in ids {
+            let slot = self.canvas_slot(&id)?;
+            let lane = Arc::clone(&slot.lane);
+            let _lane = lane.lock().await;
+            slot.cancel_timer();
+            let mut session = slot.session.lock().await;
+            let revision = session.edit_revision();
+            session.mark_saved(revision);
+            slot.publish(&session);
+            drop(session);
+            let mut save = slot.save();
+            save.conflict = false;
+            save.save_error = None;
         }
         Ok(())
     }

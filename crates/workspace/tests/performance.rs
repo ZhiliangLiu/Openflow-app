@@ -15,9 +15,9 @@ use workspace::Workspace;
 use workspace::WorkspacePath;
 use workspace::WorkspaceRoot;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::process::Command;
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use std::sync::Mutex;
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -33,9 +33,9 @@ const PAGE_TOTAL: usize = ENTRY_COUNT / PAGE_LIMIT;
 const QUERY: &str = "f09999";
 const QUERY_MATCHES: usize = 10;
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 const CHILD_ENV: &str = "OPENFLOW_WORKSPACE_PERF_CHILD";
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 static MEASUREMENT_LOCK: Mutex<()> = Mutex::new(());
 
 #[tokio::test]
@@ -80,31 +80,42 @@ async fn run_measurement(
     test_name: &str,
     measurement: impl Future<Output = TestResult>,
 ) -> TestResult {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
         if !in_child() {
             return run_isolated(test_name);
         }
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let _ = test_name;
-    measurement.await
+    let result = measurement.await;
+    #[cfg(target_os = "linux")]
+    if result.is_ok() {
+        eprintln!("peak_rss_kb={}", current_peak_rss_kb()?);
+    }
+    result
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn in_child() -> bool {
     std::env::var_os(CHILD_ENV).is_some()
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn run_isolated(test_name: &str) -> TestResult {
     let _guard = MEASUREMENT_LOCK
         .lock()
         .map_err(|_| io::Error::other("measurement lock poisoned"))?;
     let executable = std::env::current_exe()?;
-    let output = Command::new("/usr/bin/time")
-        .arg("-l")
-        .arg(executable)
+    #[cfg(target_os = "macos")]
+    let mut command = {
+        let mut command = Command::new("/usr/bin/time");
+        command.arg("-l").arg(executable);
+        command
+    };
+    #[cfg(target_os = "linux")]
+    let mut command = Command::new(executable);
+    let output = command
         .args([
             "--exact",
             test_name,
@@ -136,6 +147,26 @@ fn peak_rss_kb(stderr: &str) -> Result<u64, Box<dyn Error>> {
         .and_then(|value| value.parse::<u64>().ok())
         .ok_or_else(|| io::Error::other("missing maximum resident set size"))?;
     Ok(bytes / 1024)
+}
+
+#[cfg(target_os = "linux")]
+fn peak_rss_kb(stderr: &str) -> Result<u64, Box<dyn Error>> {
+    stderr
+        .lines()
+        .find_map(|line| line.strip_prefix("peak_rss_kb="))
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .ok_or_else(|| io::Error::other("missing peak_rss_kb").into())
+}
+
+#[cfg(target_os = "linux")]
+fn current_peak_rss_kb() -> Result<u64, Box<dyn Error>> {
+    let status = std::fs::read_to_string("/proc/self/status")?;
+    status
+        .lines()
+        .find_map(|line| line.strip_prefix("VmHWM:"))
+        .and_then(|value| value.split_whitespace().next())
+        .and_then(|value| value.parse::<u64>().ok())
+        .ok_or_else(|| io::Error::other("missing VmHWM in /proc/self/status").into())
 }
 
 async fn measure_directory_listing_inner() -> TestResult {

@@ -1,5 +1,3 @@
-#![allow(dead_code, reason = "host ports are wired by the app assembly")]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use agent::{AgentError, TeamCatalog, TeamDefinition, TeamSummary, WorkspaceId};

@@ -1,5 +1,3 @@
-#![allow(dead_code, reason = "host ports are wired by the app assembly")]
-
 use agent::{AgentError, AttachmentStore, ImageInput, ImageReference, MentionMedia, WorkspaceId};
 use types::CancellationToken;
 use workspace::{EntryType, Workspace, WorkspacePath, WorkspaceRoot, WriteMode, WriteOptions};
@@ -255,7 +253,7 @@ fn infer_mime(path: &str) -> Option<String> {
     Some(mime_type.to_owned())
 }
 
-pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256(bytes: &[u8]) -> [u8; 32] {
     const INITIAL: [u32; 8] = [
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
         0x5be0cd19,
@@ -326,5 +324,16 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
         state[6] = state[6].wrapping_add(g);
         state[7] = state[7].wrapping_add(h);
     }
-    state.iter().map(|word| format!("{word:08x}")).collect()
+    let mut digest = [0u8; 32];
+    for (index, word) in state.iter().enumerate() {
+        digest[index * 4..index * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    digest
+}
+
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    sha256(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }

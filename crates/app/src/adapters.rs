@@ -1,3 +1,4 @@
+#[expect(dead_code, reason = "host ports are wired by the app assembly")]
 pub(crate) mod attachment_store;
 pub(crate) mod automation_store;
 pub(crate) mod browser_view;
@@ -8,12 +9,16 @@ pub(crate) mod connector_approvals;
 pub(crate) mod connector_settings;
 pub(crate) mod connector_tools;
 pub(crate) mod dialogs;
+#[expect(dead_code, reason = "host ports are wired by the app assembly")]
 pub(crate) mod file_cache;
 pub(crate) mod file_manager;
 pub(crate) mod legacy_import;
+#[expect(dead_code, reason = "host ports are wired by the app assembly")]
 pub(crate) mod legacy_providers;
+#[expect(dead_code, reason = "host ports are wired by the app assembly")]
 pub(crate) mod media_checkpoint;
 pub(crate) mod media_provider_plugin;
+#[expect(dead_code, reason = "host ports are wired by the app assembly")]
 pub(crate) mod model_resolver;
 pub(crate) mod model_stream;
 pub(crate) mod plugin_http;
@@ -22,10 +27,14 @@ pub(crate) mod project_export;
 pub(crate) mod question_sink;
 pub(crate) mod remote_team;
 pub(crate) mod run_admission;
+#[expect(dead_code, reason = "host ports are wired by the app assembly")]
 pub(crate) mod session_store;
 pub(crate) mod skill_catalog;
 pub(crate) mod task_checkpoint_sink;
+#[expect(dead_code, reason = "host ports are wired by the app assembly")]
 pub(crate) mod team_catalog;
+#[expect(dead_code, reason = "host ports are wired by the app assembly")]
 pub(crate) mod temporary_session;
+#[expect(dead_code, reason = "host ports are wired by the app assembly")]
 pub(crate) mod tool_provider;
 pub(crate) mod url_opener;

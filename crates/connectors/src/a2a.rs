@@ -509,8 +509,10 @@ impl A2aConnection {
         let handle =
             tokio::runtime::Handle::try_current().map_err(|_| ConnectorError::unsupported())?;
         handle.spawn(async move {
-            if let Some(outcome) = execute(spec, &sender).await {
-                let _ = sender.send(A2aEvent::Finished(outcome)).await;
+            if let Some(outcome) = execute(spec, &sender).await
+                && sender.send(A2aEvent::Finished(outcome)).await.is_err()
+            {
+                logging::debug!("a2a run receiver dropped before final event");
             }
         });
         Ok(A2aRun {
@@ -811,6 +813,7 @@ impl BoundedA2aTransport {
                             state.event += 1;
                             if start > RUN_LIMIT_BYTES {
                                 mark_event_oversized(&state.oversized, index, start);
+                                state.source = None;
                                 state.done = true;
                                 state.pending.push_back(Err(limit_error()));
                                 break;
@@ -825,11 +828,13 @@ impl BoundedA2aTransport {
                         }
                         if !state.done && state.buffer.len() > RUN_LIMIT_BYTES {
                             mark_event_oversized(&state.oversized, state.event, state.buffer.len());
+                            state.source = None;
                             state.done = true;
                             state.pending.push_back(Err(limit_error()));
                         }
                     }
                     Some(Err(_)) => {
+                        state.source = None;
                         state.done = true;
                         state
                             .pending
@@ -2296,7 +2301,13 @@ async fn finish_cancelled(
         tokio::time::timeout(FINISH_BUDGET, transport.cancel_task(params, &request)).await;
     let confirmed = match response {
         Ok(Ok(task)) if confirms_cancel(&task, projection) => {
-            let _ = projection.apply_task(&task);
+            if let Err(error) = projection.apply_task(&task) {
+                logging::debug!(
+                    binding = spec.binding.label(),
+                    code = %error.code(),
+                    "a2a cancel task projection failed"
+                );
+            }
             true
         }
         _ => false,

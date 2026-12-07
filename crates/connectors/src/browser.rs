@@ -3895,9 +3895,38 @@ async fn discard_process(process: Box<dyn process_wrap::tokio::ChildWrapper>, pr
     remove_profile_directory(profile).await;
 }
 
+enum SlotEntry {
+    Launching(u64, tokio::sync::watch::Receiver<bool>),
+    Ready(Arc<BrowserSlot>),
+}
+
+struct SlotReservation<'a> {
+    slots: &'a Mutex<HashMap<TaskId, SlotEntry>>,
+    owner: TaskId,
+    token: u64,
+    sender: tokio::sync::watch::Sender<bool>,
+    armed: bool,
+}
+
+impl Drop for SlotReservation<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let mut slots = lock(self.slots);
+        if let Some(SlotEntry::Launching(existing, _)) = slots.get(&self.owner)
+            && *existing == self.token
+        {
+            slots.remove(&self.owner);
+        }
+        drop(slots);
+        self.sender.send_replace(true);
+    }
+}
+
 struct RealBackend {
     options: BrowserOptions,
-    slots: tokio::sync::Mutex<HashMap<TaskId, Arc<BrowserSlot>>>,
+    slots: Mutex<HashMap<TaskId, SlotEntry>>,
     next_slot: AtomicU64,
     contexts: Mutex<HashMap<ContextKey, BrowserContextId>>,
     context_slots: Mutex<HashMap<ContextKey, Arc<BrowserSlot>>>,
@@ -3931,7 +3960,7 @@ impl RealBackend {
         let (disconnect, receiver) = mpsc::unbounded_channel();
         Self {
             options,
-            slots: tokio::sync::Mutex::new(HashMap::new()),
+            slots: Mutex::new(HashMap::new()),
             next_slot: AtomicU64::new(1),
             contexts: Mutex::new(HashMap::new()),
             context_slots: Mutex::new(HashMap::new()),
@@ -3959,7 +3988,10 @@ impl RealBackend {
     }
 
     async fn owner_slot(&self, owner: &TaskId) -> Result<Arc<BrowserSlot>, ConnectorError> {
-        let slot = self.slots.lock().await.get(owner).cloned();
+        let slot = match lock(&self.slots).get(owner) {
+            Some(SlotEntry::Ready(slot)) => Some(slot.clone()),
+            Some(SlotEntry::Launching(_, _)) | None => None,
+        };
         match slot {
             Some(slot) if !slot.disconnected.load(Ordering::SeqCst) => Ok(slot),
             _ => Err(connector_error(ConnectorErrorCode::BrowserDisconnected)),
@@ -4107,7 +4139,13 @@ impl RealBackend {
                     match attempt {
                         Ok(Some(Ok(page))) => break Some(page),
                         Ok(None) => return,
-                        Ok(Some(Err(_))) | Err(_) => {
+                        Ok(Some(Err(_))) => {
+                            if Instant::now() >= deadline {
+                                break None;
+                            }
+                            tokio::time::sleep(Duration::from_millis(10)).await;
+                        }
+                        Err(_) => {
                             if Instant::now() >= deadline {
                                 break None;
                             }
@@ -4254,31 +4292,80 @@ impl BrowserBackend for RealBackend {
     fn ensure_started(&self, owner: TaskId) -> BackendFuture<'_, ()> {
         Box::pin(async move {
             let started = Instant::now();
-            let mut slots = self.slots.lock().await;
-            let stale: Vec<TaskId> = slots
-                .iter()
-                .filter(|(_, slot)| slot.disconnected.load(Ordering::SeqCst))
-                .map(|(owner, _)| owner.clone())
-                .collect();
-            for stale_owner in stale {
-                if let Some(slot) = slots.remove(&stale_owner) {
+            let mut reservation = loop {
+                enum SlotLookup<'a> {
+                    Ready,
+                    Wait(tokio::sync::watch::Receiver<bool>),
+                    Reserved(SlotReservation<'a>),
+                    Busy,
+                }
+                let (stale_slots, outcome) = {
+                    let mut slots = lock(&self.slots);
+                    let stale_owners: Vec<TaskId> = slots
+                        .iter()
+                        .filter_map(|(owner, entry)| match entry {
+                            SlotEntry::Ready(slot) if slot.disconnected.load(Ordering::SeqCst) => {
+                                Some(owner.clone())
+                            }
+                            SlotEntry::Ready(_) | SlotEntry::Launching(_, _) => None,
+                        })
+                        .collect();
+                    let mut stale_slots = Vec::with_capacity(stale_owners.len());
+                    for stale_owner in stale_owners {
+                        if let Some(SlotEntry::Ready(slot)) = slots.remove(&stale_owner) {
+                            stale_slots.push(slot);
+                        }
+                    }
+                    let outcome = match slots.get(&owner) {
+                        Some(SlotEntry::Ready(slot))
+                            if !slot.disconnected.load(Ordering::SeqCst) =>
+                        {
+                            SlotLookup::Ready
+                        }
+                        Some(SlotEntry::Launching(_, receiver)) => {
+                            SlotLookup::Wait(receiver.clone())
+                        }
+                        Some(SlotEntry::Ready(_)) | None => {
+                            if slots.len() >= MAX_BROWSER_PROCESSES {
+                                logging::warn!(
+                                    owner_id = %owner,
+                                    count = slots.len(),
+                                    code = %ConnectorErrorCode::BrowserBusy.code(),
+                                    "browser process limit reached"
+                                );
+                                SlotLookup::Busy
+                            } else {
+                                let token = self.next_slot.fetch_add(1, Ordering::Relaxed);
+                                let (sender, receiver) = tokio::sync::watch::channel(false);
+                                slots.insert(owner.clone(), SlotEntry::Launching(token, receiver));
+                                SlotLookup::Reserved(SlotReservation {
+                                    slots: &self.slots,
+                                    owner: owner.clone(),
+                                    token,
+                                    sender,
+                                    armed: true,
+                                })
+                            }
+                        }
+                    };
+                    (stale_slots, outcome)
+                };
+                for slot in stale_slots {
                     self.stop_slot(&slot).await;
                 }
-            }
-            if let Some(slot) = slots.get(&owner)
-                && !slot.disconnected.load(Ordering::SeqCst)
-            {
-                return Ok(());
-            }
-            if slots.len() >= MAX_BROWSER_PROCESSES {
-                logging::warn!(
-                    owner_id = %owner,
-                    count = slots.len(),
-                    code = %ConnectorErrorCode::BrowserBusy.code(),
-                    "browser process limit reached"
-                );
-                return Err(connector_error(ConnectorErrorCode::BrowserBusy));
-            }
+                match outcome {
+                    SlotLookup::Ready => return Ok(()),
+                    SlotLookup::Busy => {
+                        return Err(connector_error(ConnectorErrorCode::BrowserBusy));
+                    }
+                    SlotLookup::Reserved(reservation) => break reservation,
+                    SlotLookup::Wait(mut receiver) => {
+                        if receiver.wait_for(|done| *done).await.is_err() {
+                            logging::debug!(owner_id = %owner, "browser launch waiter channel closed");
+                        }
+                    }
+                }
+            };
             let profile_root = self
                 .options
                 .profile_root
@@ -4295,16 +4382,34 @@ impl BrowserBackend for RealBackend {
                 }
                 match self.launch(&owner, &candidate, &profile_root).await {
                     Ok(slot) => {
-                        let count = slots.len() + 1;
-                        slots.insert(owner.clone(), slot);
-                        logging::info!(
-                            owner_id = %owner,
-                            count,
-                            phase = "launch",
-                            duration_ms = started.elapsed().as_millis() as u64,
-                            "browser process started"
-                        );
-                        return Ok(());
+                        let inserted = {
+                            let mut slots = lock(&self.slots);
+                            let still_reserved = matches!(
+                                slots.get(&owner),
+                                Some(SlotEntry::Launching(existing, _))
+                                    if *existing == reservation.token
+                            );
+                            if still_reserved {
+                                slots.insert(owner.clone(), SlotEntry::Ready(slot.clone()));
+                                Some(slots.len())
+                            } else {
+                                None
+                            }
+                        };
+                        reservation.armed = false;
+                        reservation.sender.send_replace(true);
+                        if let Some(count) = inserted {
+                            logging::info!(
+                                owner_id = %owner,
+                                count,
+                                phase = "launch",
+                                duration_ms = started.elapsed().as_millis() as u64,
+                                "browser process started"
+                            );
+                            return Ok(());
+                        }
+                        self.stop_slot(&slot).await;
+                        return Err(connector_error(ConnectorErrorCode::BrowserDisconnected));
                     }
                     Err(error) => last_error = error,
                 }
@@ -4315,8 +4420,8 @@ impl BrowserBackend for RealBackend {
 
     fn release_owner(&self, owner: TaskId) -> BackendFuture<'_, ()> {
         Box::pin(async move {
-            let slot = self.slots.lock().await.remove(&owner);
-            if let Some(slot) = slot {
+            let entry = lock(&self.slots).remove(&owner);
+            if let Some(SlotEntry::Ready(slot)) = entry {
                 self.stop_slot(&slot).await;
             }
             Ok(())
@@ -4326,8 +4431,14 @@ impl BrowserBackend for RealBackend {
     fn shutdown(&self) -> BackendFuture<'_, ()> {
         Box::pin(async move {
             let slots: Vec<Arc<BrowserSlot>> = {
-                let mut slots = self.slots.lock().await;
-                slots.drain().map(|(_, slot)| slot).collect()
+                let mut slots = lock(&self.slots);
+                slots
+                    .drain()
+                    .filter_map(|(_, entry)| match entry {
+                        SlotEntry::Ready(slot) => Some(slot),
+                        SlotEntry::Launching(_, _) => None,
+                    })
+                    .collect()
             };
             for slot in slots {
                 self.stop_slot(&slot).await;
@@ -5287,6 +5398,9 @@ mod tests {
         disposed: Vec<ContextKey>,
         closed_pages: Vec<PageKey>,
         released: Vec<TaskId>,
+        owners: HashSet<TaskId>,
+        owner_limit: Option<usize>,
+        policy_installed: HashSet<PageKey>,
         block_next: bool,
         navigation_fails: bool,
         gate: Option<Gate>,
@@ -5326,6 +5440,9 @@ mod tests {
                     disposed: Vec::new(),
                     closed_pages: Vec::new(),
                     released: Vec::new(),
+                    owners: HashSet::new(),
+                    owner_limit: None,
+                    policy_installed: HashSet::new(),
                     block_next: false,
                     navigation_fails: false,
                     gate: None,
@@ -5335,7 +5452,16 @@ mod tests {
             }
         }
 
+        fn set_owner_limit(&self, limit: usize) {
+            lock(&self.state).owner_limit = Some(limit);
+        }
+
+        fn policy_installed(&self, page: PageKey) -> bool {
+            lock(&self.state).policy_installed.contains(&page)
+        }
+
         fn disconnect(&self, owner: &TaskId) {
+            lock(&self.state).owners.remove(owner);
             self.disconnect
                 .send(owner.clone())
                 .expect("fake disconnect");
@@ -5434,21 +5560,33 @@ mod tests {
                 },
             );
             state.contexts.entry(context).or_default().push(key);
+            state.policy_installed.insert(key);
             key
         }
     }
 
     impl BrowserBackend for FakeBackend {
-        fn ensure_started(&self, _owner: TaskId) -> BackendFuture<'_, ()> {
+        fn ensure_started(&self, owner: TaskId) -> BackendFuture<'_, ()> {
             Box::pin(async move {
-                lock(&self.state).started += 1;
+                let mut state = lock(&self.state);
+                if !state.owners.contains(&owner) {
+                    if let Some(limit) = state.owner_limit
+                        && state.owners.len() >= limit
+                    {
+                        return Err(connector_error(ConnectorErrorCode::BrowserBusy));
+                    }
+                    state.owners.insert(owner);
+                }
+                state.started += 1;
                 Ok(())
             })
         }
 
         fn release_owner(&self, owner: TaskId) -> BackendFuture<'_, ()> {
             Box::pin(async move {
-                lock(&self.state).released.push(owner);
+                let mut state = lock(&self.state);
+                state.owners.remove(&owner);
+                state.released.push(owner);
                 Ok(())
             })
         }
@@ -5457,6 +5595,7 @@ mod tests {
             Box::pin(async move {
                 let mut state = lock(&self.state);
                 state.stopped += 1;
+                state.owners.clear();
                 state.frames.clear();
                 Ok(())
             })
@@ -6903,5 +7042,121 @@ mod tests {
             panic!("screenshot output");
         };
         assert_eq!(jpeg.as_ref(), lock(&backend.state).screenshot.as_ref());
+    }
+
+    #[tokio::test]
+    async fn per_owner_isolation_and_process_limit_enforced_with_fake_backend() {
+        let (client, backend) = test_client();
+        backend.set_owner_limit(MAX_BROWSER_PROCESSES);
+        let mut owners = Vec::new();
+        let mut states = Vec::new();
+        for _ in 0..MAX_BROWSER_PROCESSES {
+            let owner = TaskId::new();
+            let state = open(&client, &owner).await;
+            owners.push(owner);
+            states.push(state);
+        }
+        let extra = TaskId::new();
+        let busy = client
+            .execute(
+                &extra,
+                BrowserRequest::new(BrowserAction::Open {
+                    url: Some("http://127.0.0.1/".to_owned()),
+                }),
+                context(5),
+            )
+            .await
+            .expect_err("limit should reject extra owner");
+        assert_eq!(busy.kind(), ConnectorErrorCode::BrowserBusy);
+
+        backend.disconnect(&owners[0]);
+        for _ in 0..100 {
+            if client
+                .subscribe(&owners[0], states[0].session_id())
+                .is_err()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(
+            client
+                .subscribe(&owners[0], states[0].session_id())
+                .is_err()
+        );
+        for (owner, state) in owners[1..].iter().zip(&states[1..]) {
+            let snapshot = client
+                .execute(
+                    owner,
+                    BrowserRequest::new(BrowserAction::Snapshot { offset: 0 })
+                        .with_session(state.session_id().clone()),
+                    context(5),
+                )
+                .await
+                .expect("other owners remain isolated and running");
+            assert_eq!(snapshot.state().session_id(), state.session_id());
+        }
+
+        let recovered = open(&client, &extra).await;
+        assert_eq!(recovered.status(), BrowserStatus::Running);
+        client.shutdown().await.expect("shutdown");
+    }
+
+    #[tokio::test]
+    async fn popup_target_creation_installs_policy_and_blocks_forbidden_navigation() {
+        let (client, backend) = test_client();
+        let owner = TaskId::new();
+        let initial = open(&client, &owner).await;
+        let initial_page = backend.page_key();
+        backend.set_snapshot(vec![node(0, "open popup")]);
+        let snapshot = client
+            .execute(
+                &owner,
+                BrowserRequest::new(BrowserAction::Snapshot { offset: 0 }),
+                context(5),
+            )
+            .await
+            .expect("snapshot");
+        let BrowserOutput::Snapshot { snapshot, .. } = snapshot.output() else {
+            panic!("snapshot output");
+        };
+        let reference = snapshot
+            .split_once(']')
+            .map(|(prefix, _)| prefix.trim_start().trim_start_matches('[').to_owned())
+            .expect("reference");
+        backend.set_popup("http://127.0.0.1/popup");
+        let clicked = client
+            .execute(
+                &owner,
+                BrowserRequest::new(BrowserAction::Click { reference }),
+                context(5),
+            )
+            .await
+            .expect("click popup");
+        assert_ne!(clicked.state().tab_id(), initial.tab_id());
+        let popup_page = {
+            let fake = lock(&backend.state);
+            fake.pages
+                .keys()
+                .copied()
+                .find(|key| *key != initial_page)
+                .expect("popup page")
+        };
+        assert!(
+            backend.policy_installed(popup_page),
+            "policy must be installed on popup target creation"
+        );
+        let forbidden = client
+            .execute(
+                &owner,
+                BrowserRequest::new(BrowserAction::Navigate {
+                    url: "http://user:secret@127.0.0.1/forbidden".to_owned(),
+                }),
+                context(5),
+            )
+            .await
+            .expect_err("forbidden navigation on popup must fail");
+        assert_eq!(forbidden.kind(), ConnectorErrorCode::InvalidRequest);
+        client.shutdown().await.expect("shutdown");
     }
 }

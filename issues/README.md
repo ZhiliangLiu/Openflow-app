@@ -31,24 +31,18 @@
 | [`connectors-browser-profile-temp.md`](connectors-browser-profile-temp.md) | connectors | 浏览器资料目录不在私有临时根下原子创建。 |
 | [`connectors-cross-platform-verification.md`](connectors-cross-platform-verification.md) | connectors | MCP 与浏览器子进程只在 macOS 验证。 |
 | [`connectors-live-service-verification.md`](connectors-live-service-verification.md) | connectors | 真实 MCP、A2A 和搜索服务未做脱敏联调。 |
-| [`connectors-mcp-stdio-test-server.md`](connectors-mcp-stdio-test-server.md) | connectors | MCP stdio 集成测试使用 Unix shell 假服务。 |
 | [`connectors-web-tls-verification.md`](connectors-web-tls-verification.md) | connectors | 网页抓取的 TLS 对端校验没有端到端夹具。 |
 | [`logging-diagnostics-export.md`](logging-diagnostics-export.md) | logging | 接近容量阈值时诊断导出的耗时、峰值内存、压缩和取消未验证。 |
 | [`logging-event-vocabulary.md`](logging-event-vocabulary.md) | logging | logging 的消息与字段白名单写死在代码里，业务 crate 的事件几乎全被丢弃。 |
 | [`logging-performance.md`](logging-performance.md) | logging | GPUI 生产负载、队列饱和、慢盘延迟和关键词 `LIKE` 查询未测。 |
 | [`logging-platform-coverage.md`](logging-platform-coverage.md) | logging | Windows/Linux 权限、WAL、文件占用、退出期限和断电未实测。 |
 | [`providers-builtin-model-scope.md`](providers-builtin-model-scope.md) | providers | 首批内置只覆盖 Seedance 2.5 和 Seedream 5.5，其他模型依赖用户覆盖模型 ID，且没有报价、余额和更新检查。 |
-| [`providers-builtin-ui-localization.md`](providers-builtin-ui-localization.md) | providers | 内置火山供应商的规则标题、校验消息和说明是 crate 内的中文文案，没有走 `ui` 的本地化键。 |
 | [`providers-colab-wasm-host.md`](providers-colab-wasm-host.md) | providers | Colab 供应商尚未做成 Rust WIT 组件；`plugins` 的 provider 世界和宿主二进制 HTTP、本地端口权限、配置注入与取消能力未定义。 |
 | [`providers-cross-platform-network.md`](providers-cross-platform-network.md) | providers | TLS、代理和取消只在 macOS 本地验证，Windows 和 Linux 没有相同回放结果。 |
-| [`providers-files-upload.md`](providers-files-upload.md) | providers | 文本请求缺少 DeepSeek 文件上传与缓存。 |
 | [`providers-legacy-checkpoint.md`](providers-legacy-checkpoint.md) | providers | 完整旧检查点与 `app` 任务记录的恢复链路未验证，旧 Colab 的 `jobId + kind` 恢复数据也未接入。 |
 | [`providers-legacy-typescript-migration.md`](providers-legacy-typescript-migration.md) | providers | 旧 `.ts` 供应商文件保留但不可执行，缺少按 ID 选择内置/模板/Wasm 的迁移入口和替代更新流程。 |
 | [`providers-performance-metrics.md`](providers-performance-metrics.md) | providers | 首事件延迟、100 MiB 下载峰值内存和取消收尾耗时没有测量记录。 |
 | [`providers-real-protocol-fixtures.md`](providers-real-protocol-fixtures.md) | providers | 三协议使用按文档构造的合成 SSE，尚无真实供应商脱敏录像和手动联调证据。 |
-| [`providers-template-v1-limits.md`](providers-template-v1-limits.md) | providers | 模板 v1 不支持 POST 轮询、动态认证/签名、模型列表、取消和幂等重放，复杂供应商必须走内置或 Wasm。 |
-| [`workspace-executable-archive.md`](workspace-executable-archive.md) | workspace | 缺少可执行包暂存、目录树检查和删除身份比对。 |
-| [`workspace-hard-link-alias.md`](workspace-hard-link-alias.md) | workspace | 同一 inode 多硬链接的别名拼写被拒绝，用户路径和替代方案未定义。 |
 | [`workspace-performance.md`](workspace-performance.md) | workspace | 10 万条枚举、1 GB 读取和别名线性扫描成本未测。 |
 | [`workspace-platform-coverage.md`](workspace-platform-coverage.md) | workspace | Windows/Linux、大小写敏感 APFS、ACL、断电和外部修改竞态未验证。 |
 | [`workspace-published-file-mode.md`](workspace-published-file-mode.md) | workspace | 写入接口缺 WriteOptions 与 owner_only，复制、导入和解包的发布模式没有统一测试。 |

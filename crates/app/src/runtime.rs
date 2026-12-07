@@ -33,6 +33,7 @@ pub(crate) struct State {
 pub(crate) struct Project {
     pub(crate) id: u64,
     pub(crate) root: WorkspaceRoot,
+    pub(crate) case_insensitive_root: bool,
     pub(crate) workspace: Workspace,
     pub(crate) summary: ProjectSummary,
     pub(crate) canvases: HashMap<CanvasId, Arc<CanvasSlot>>,
@@ -106,6 +107,7 @@ impl AppHandle {
     }
 
     pub fn subscribe(&self) -> (AppSnapshot, AppEvents) {
+        let pending_approvals = self.connector_pending_approvals();
         let state = self.state();
         let canvases = state
             .project
@@ -123,7 +125,7 @@ impl AppHandle {
             unavailable: state.unavailable.clone(),
             tasks: Vec::new(),
             pending_questions: Vec::new(),
-            pending_approvals: Vec::new(),
+            pending_approvals,
         };
         (
             snapshot,

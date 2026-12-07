@@ -141,7 +141,8 @@ fn insert_param(params: &mut BTreeMap<String, ParamValue>, key: &str, value: Par
     }
     let value = match value {
         ParamValue::Text(text) => ParamValue::Text(truncate_owned_text(text)),
-        other => other,
+        ParamValue::Integer(value) => ParamValue::Integer(value),
+        ParamValue::Bool(value) => ParamValue::Bool(value),
     };
     if let Some(existing) = params.get_mut(key) {
         *existing = value;

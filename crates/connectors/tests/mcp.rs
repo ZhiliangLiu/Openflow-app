@@ -1890,88 +1890,187 @@ async fn test_connection_is_temporary() {
     assert_eq!(error_kind(after_close), ConnectorErrorCode::Conflict);
 }
 
-#[cfg(unix)]
-const STDIO_SCRIPT: &str = r#"
-set -u
-pidfile="${CONNECTORS_MCP_TEST_PIDFILE-}"
-if [ -n "$pidfile" ]; then
-  sleep 300 &
-  echo $! > "$pidfile"
-fi
-line_index=0
-while [ "$line_index" -lt 128 ]; do
-  printf 'stderr-line-%03d xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n' "$line_index" >&2
-  line_index=$((line_index + 1))
-done
-args_text=""
-arg_index=1
-for argument in "$@"; do
-  hex=$(printf '%s' "$argument" | od -An -tx1 | tr -d ' \n')
-  args_text="${args_text}ARG${arg_index}:${hex},"
-  arg_index=$((arg_index + 1))
-done
-cwd_hex=$(pwd -P | tr -d '\n' | od -An -tx1 | tr -d ' \n')
-if [ -n "${OPENFLOW_MCP_TEST_ENV-}" ]; then env_state="set"; else env_state="unset"; fi
-if [ -n "${PATH-}" ]; then path_state="set"; else path_state="unset"; fi
-if [ -n "${CARGO_PKG_NAME-}" ]; then cargo_state="set"; else cargo_state="unset"; fi
-while IFS= read -r line; do
-  id=$(printf '%s' "$line" | awk '{if (match($0, /"id":[0-9]+/)) print substr($0,RSTART+5,RLENGTH-5)}')
-  method=$(printf '%s' "$line" | awk '{if (match($0, /"method":"[^"]*"/)) print substr($0,RSTART+10,RLENGTH-11)}')
-  case "$method" in
-    server/discover)
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"tools":{}},"ttlMs":0,"cacheScope":"private"}}\n' "$id"
-      ;;
-    initialize)
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"stdio-fake","version":"1"}}}\n' "$id"
-      ;;
-    notifications/initialized)
-      ;;
-    tools/list)
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"resultType":"complete","tools":[{"name":"echo","description":"Echo","inputSchema":{"type":"object"}},{"name":"wait","inputSchema":{"type":"object"}}]}}\n' "$id"
-      ;;
-    tools/call)
-      case "$line" in
-        *'"name":"wait"'*) sleep 300 ;;
-      esac
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"resultType":"complete","content":[{"type":"text","text":"ARGS:%sCWD:%s ENV:%s PATH:%s CARGO:%s"}],"structuredContent":{"argc":%s}}}\n' "$id" "$args_text" "$cwd_hex" "$env_state" "$path_state" "$cargo_state" "$#"
-      ;;
-  esac
-done
-"#;
+fn current_test_exe() -> String {
+    std::env::current_exe()
+        .expect("current test exe")
+        .to_string_lossy()
+        .into_owned()
+}
 
-#[cfg(unix)]
-const CLOSE_SCRIPT: &str = r#"
-set -u
-trap '' TERM INT HUP
-pidfile="${CONNECTORS_MCP_TEST_PIDFILE-}"
-ready="${CONNECTORS_MCP_TEST_READY-}"
-if [ -n "$pidfile" ]; then
-  sleep 300 &
-  echo $! > "$pidfile"
-fi
-while IFS= read -r line; do
-  id=$(printf '%s' "$line" | awk '{if (match($0, /"id":[0-9]+/)) print substr($0,RSTART+5,RLENGTH-5)}')
-  method=$(printf '%s' "$line" | awk '{if (match($0, /"method":"[^"]*"/)) print substr($0,RSTART+10,RLENGTH-11)}')
-  case "$method" in
-    server/discover)
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"resultType":"complete","supportedVersions":["2026-07-28"],"capabilities":{"tools":{}},"ttlMs":0,"cacheScope":"private"}}\n' "$id"
-      ;;
-    initialize)
-      printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"serverInfo":{"name":"close-fake","version":"1"}}}\n' "$id"
-      ;;
-    notifications/initialized)
-      ;;
-    tools/call)
-      case "$line" in
-        *'"name":"wait"'*)
-          if [ -n "$ready" ]; then : > "$ready"; fi
-          sleep 300
-          ;;
-      esac
-      ;;
-  esac
-done
-"#;
+#[test]
+fn stdio_server_mode() {
+    let mode = match std::env::var("CONNECTORS_STDIO_SERVER") {
+        Ok(value) => value,
+        Err(_) => return,
+    };
+    if mode == "sleep" {
+        std::thread::sleep(Duration::from_secs(300));
+        std::process::exit(0);
+    }
+    if mode != "1" {
+        return;
+    }
+    let server_kind =
+        std::env::var("CONNECTORS_MCP_TEST_MODE").unwrap_or_else(|_| "stdio".to_owned());
+    let mut sleep_child = if let Ok(pid_file) = std::env::var("CONNECTORS_MCP_TEST_PIDFILE")
+        && !pid_file.is_empty()
+    {
+        let child = std::process::Command::new(current_test_exe())
+            .args(["--exact", "stdio_server_mode", "--nocapture"])
+            .env("CONNECTORS_STDIO_SERVER", "sleep")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn sleep child");
+        std::fs::write(&pid_file, format!("{}\n", child.id())).expect("write pid file");
+        Some(child)
+    } else {
+        None
+    };
+    if server_kind == "stdio" {
+        for line_index in 0..128 {
+            eprintln!(
+                "stderr-line-{line_index:03} xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+            );
+        }
+    }
+    let raw_args: Vec<String> = std::env::args().collect();
+    let user_args: Vec<String> = raw_args
+        .iter()
+        .position(|arg| arg == "--nocapture")
+        .map(|index| raw_args[index + 1..].to_vec())
+        .unwrap_or_default();
+    let mut args_text = String::new();
+    for (index, argument) in user_args.iter().enumerate() {
+        args_text.push_str(&format!(
+            "ARG{}:{},",
+            index + 1,
+            hex::encode(argument.as_bytes())
+        ));
+    }
+    let cwd = std::env::current_dir()
+        .expect("current dir")
+        .canonicalize()
+        .expect("canonical cwd");
+    let cwd_hex = hex::encode(cwd.to_string_lossy().as_bytes());
+    let env_state = if std::env::var_os("OPENFLOW_MCP_TEST_ENV").is_some() {
+        "set"
+    } else {
+        "unset"
+    };
+    let path_state = if std::env::var_os("PATH").is_some() {
+        "set"
+    } else {
+        "unset"
+    };
+    let cargo_state = if std::env::var_os("CARGO_PKG_NAME").is_some() {
+        "set"
+    } else {
+        "unset"
+    };
+    let ready_file = std::env::var("CONNECTORS_MCP_TEST_READY").ok();
+    let stdin = io::stdin();
+    let mut stdout = io::stdout();
+    let mut reader = io::BufReader::new(stdin.lock());
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let read = io::BufRead::read_line(&mut reader, &mut line).expect("read stdin");
+        if read == 0 {
+            break;
+        }
+        let Ok(message) = serde_json::from_str::<Value>(line.trim()) else {
+            continue;
+        };
+        let id = message.get("id").cloned();
+        let method = message
+            .get("method")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let response = match method {
+            "server/discover" => Some(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "resultType": "complete",
+                    "supportedVersions": ["2026-07-28"],
+                    "capabilities": {"tools": {}},
+                    "ttlMs": 0,
+                    "cacheScope": "private"
+                }
+            })),
+            "initialize" => Some(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": {"tools": {}},
+                    "serverInfo": {
+                        "name": if server_kind == "close" { "close-fake" } else { "stdio-fake" },
+                        "version": "1"
+                    }
+                }
+            })),
+            "notifications/initialized" => None,
+            "tools/list" if server_kind == "stdio" => Some(json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "result": {
+                    "resultType": "complete",
+                    "tools": [
+                        {"name": "echo", "description": "Echo", "inputSchema": {"type": "object"}},
+                        {"name": "wait", "inputSchema": {"type": "object"}}
+                    ]
+                }
+            })),
+            "tools/call" => {
+                let tool_name = message
+                    .get("params")
+                    .and_then(|params| params.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                if tool_name == "wait" {
+                    if let Some(ready) = ready_file.as_deref()
+                        && !ready.is_empty()
+                    {
+                        std::fs::write(ready, b"").expect("write ready file");
+                    }
+                    std::thread::sleep(Duration::from_secs(300));
+                    None
+                } else if server_kind == "stdio" {
+                    Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "resultType": "complete",
+                            "content": [{
+                                "type": "text",
+                                "text": format!(
+                                    "ARGS:{args_text}CWD:{cwd_hex} ENV:{env_state} PATH:{path_state} CARGO:{cargo_state}"
+                                )
+                            }],
+                            "structuredContent": {"argc": user_args.len()}
+                        }
+                    }))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        if let Some(payload) = response {
+            use io::Write;
+            writeln!(stdout, "{payload}").expect("write stdout");
+            stdout.flush().expect("flush stdout");
+        }
+    }
+    if let Some(child) = sleep_child.as_mut()
+        && child.kill().is_ok()
+        && child.wait().is_err()
+    {}
+    std::process::exit(0);
+}
 
 #[cfg(unix)]
 fn decode_hex(value: &str) -> String {
@@ -2014,9 +2113,9 @@ async fn stdio_uses_approved_argv_and_closes_process_tree() {
     std::fs::create_dir(&cwd).expect("work dir");
     let pid_file = temporary.path().join("sleep.pid");
     let mut arguments = vec![
-        "-c".to_owned(),
-        STDIO_SCRIPT.to_owned(),
-        "openflow-test".to_owned(),
+        "--exact".to_owned(),
+        "stdio_server_mode".to_owned(),
+        "--nocapture".to_owned(),
     ];
     arguments.extend([
         "space value".to_owned(),
@@ -2025,12 +2124,14 @@ async fn stdio_uses_approved_argv_and_closes_process_tree() {
         "中文".to_owned(),
     ]);
     let mut env = BTreeMap::new();
+    env.insert("CONNECTORS_STDIO_SERVER".to_owned(), "1".to_owned());
+    env.insert("CONNECTORS_MCP_TEST_MODE".to_owned(), "stdio".to_owned());
     env.insert("OPENFLOW_MCP_TEST_ENV".to_owned(), "configured".to_owned());
     env.insert(
         "CONNECTORS_MCP_TEST_PIDFILE".to_owned(),
         pid_file.to_string_lossy().into_owned(),
     );
-    let transport = McpTransport::stdio("/bin/sh")
+    let transport = McpTransport::stdio(current_test_exe())
         .with_args(arguments)
         .with_env(env)
         .with_cwd(cwd.clone());
@@ -2067,8 +2168,8 @@ async fn stdio_uses_approved_argv_and_closes_process_tree() {
         expected_cwd.to_string_lossy()
     );
 
-    let invalid_cwd = McpTransport::stdio("/bin/sh")
-        .with_args(["-c", "exit 0"])
+    let invalid_cwd = McpTransport::stdio(current_test_exe())
+        .with_args(["--exact", "stdio_server_mode", "--nocapture"])
         .with_cwd(temporary.path().join("missing"));
     let invalid = client
         .connect(
@@ -2125,6 +2226,8 @@ async fn close_runs_connections_concurrently_within_deadline() {
         let pid_file = temporary.path().join(format!("close-{index}.pid"));
         let ready_file = temporary.path().join(format!("close-{index}.ready"));
         let mut env = BTreeMap::new();
+        env.insert("CONNECTORS_STDIO_SERVER".to_owned(), "1".to_owned());
+        env.insert("CONNECTORS_MCP_TEST_MODE".to_owned(), "close".to_owned());
         env.insert(
             "CONNECTORS_MCP_TEST_PIDFILE".to_owned(),
             pid_file.to_string_lossy().into_owned(),
@@ -2133,8 +2236,8 @@ async fn close_runs_connections_concurrently_within_deadline() {
             "CONNECTORS_MCP_TEST_READY".to_owned(),
             ready_file.to_string_lossy().into_owned(),
         );
-        let transport = McpTransport::stdio("/bin/sh")
-            .with_args(["-c", CLOSE_SCRIPT])
+        let transport = McpTransport::stdio(current_test_exe())
+            .with_args(["--exact", "stdio_server_mode", "--nocapture"])
             .with_env(env);
         let connection = client
             .connect(
@@ -2269,8 +2372,13 @@ async fn diagnostics_do_not_expose_credentials() {
     assert!(!text.contains(HEADER_SECRET), "{text}");
 
     let cwd = temporary.path().join(CWD_SECRET);
-    let transport = McpTransport::stdio("/bin/sh")
-        .with_args(["-c", "exit 0", ARGUMENT_SECRET])
+    let transport = McpTransport::stdio(current_test_exe())
+        .with_args([
+            "--exact",
+            "stdio_server_mode",
+            "--nocapture",
+            ARGUMENT_SECRET,
+        ])
         .with_cwd(cwd);
     let error = match client
         .connect(

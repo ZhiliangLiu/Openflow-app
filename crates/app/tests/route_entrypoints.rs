@@ -361,4 +361,41 @@ async fn master_route_entrypoints() {
             .as_str(),
         "app.invalid_url"
     );
+
+    handle
+        .delete_project_entry(&path("folder/renamed.txt"), false)
+        .await
+        .expect("delete regular file");
+    assert!(!project.join("folder/renamed.txt").exists());
+    assert_eq!(
+        handle
+            .delete_project_entry(&path("Canvas.json"), false)
+            .await
+            .expect_err("cannot delete last valid canvas")
+            .code()
+            .as_str(),
+        "app.last_canvas"
+    );
+    assert!(project.join("Canvas.json").exists());
+
+    fs::write(
+        project.join("folder/Canvas2.json"),
+        CanvasDocument::new().to_bytes().expect("second canvas"),
+    )
+    .expect("second canvas file");
+    handle
+        .delete_project_entry(&path("Canvas.json"), false)
+        .await
+        .expect("delete first canvas when second exists");
+    assert!(!project.join("Canvas.json").exists());
+    assert_eq!(
+        handle
+            .delete_project_entry(&path("folder"), true)
+            .await
+            .expect_err("cannot recursively delete directory containing last canvas")
+            .code()
+            .as_str(),
+        "app.last_canvas"
+    );
+    assert!(project.join("folder/Canvas2.json").exists());
 }

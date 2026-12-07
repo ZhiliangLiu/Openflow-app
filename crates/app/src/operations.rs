@@ -114,22 +114,13 @@ impl AppHandle {
         {
             return Ok(());
         }
-        let mut cancellable = Vec::new();
         let mut writes = Vec::new();
         for entry in entries {
             if entry.cancellable {
                 entry.cancellation.cancel();
-                cancellable.push(entry);
             } else {
                 writes.push(entry);
             }
-        }
-        if !cancellable.is_empty()
-            && tokio::time::timeout(SETTLE_DEADLINE, wait_operations(&cancellable))
-                .await
-                .is_err()
-        {
-            return Err(app_error("app.operation_in_progress"));
         }
         wait_operations(&writes).await;
         Ok(())

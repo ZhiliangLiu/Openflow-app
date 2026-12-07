@@ -12,6 +12,7 @@ use crate::files::Workspace;
 use crate::files::blocking;
 use crate::path::WorkspacePath;
 use crate::platform::DirectoryHandle;
+use crate::platform::EntryIdentity;
 use crate::platform::EntryKind;
 use crate::platform::WorkspaceRoot;
 
@@ -202,6 +203,12 @@ impl WorkspaceRoot {
         let canonical = std::fs::canonicalize(path).map_err(|error| {
             WorkspaceError::io("canonicalize workspace root", Some(path), error)
         })?;
+        let canonical_metadata = std::fs::symlink_metadata(&canonical).map_err(|error| {
+            WorkspaceError::io("inspect workspace root", Some(&canonical), error)
+        })?;
+        if EntryIdentity::from_std_metadata(&canonical_metadata) != handle.identity() {
+            return Err(WorkspaceError::Conflict);
+        }
         let coordinator = coordinator_for(handle.identity());
         Ok(Self::from_handle(handle, canonical, coordinator))
     }
@@ -331,11 +338,7 @@ impl Workspace {
         };
         walk_page(&directory, path, 0, &mut state)?;
         let next = if state.stopped {
-            state
-                .entries
-                .last()
-                .map(|entry| entry.path().clone())
-                .or_else(|| state.last_scanned.clone())
+            state.last_scanned
         } else {
             None
         };
@@ -408,15 +411,26 @@ fn walk_page(
         if state.cancel.is_cancelled() {
             return Err(WorkspaceError::Cancelled);
         }
-        let entry_path = prefix.join(&name)?;
+        let Ok(entry_path) = prefix.join(&name) else {
+            continue;
+        };
         if let Some(resume) = state.resume {
             match entry_path.as_str().cmp(resume) {
                 std::cmp::Ordering::Equal => {
                     state.resume = None;
+                    if entry_type == EntryType::Directory
+                        && state.query.is_some()
+                        && depth + 1 < MAX_SEARCH_DEPTH
+                    {
+                        let child = directory.open_dir(&name)?;
+                        walk_page(&child, &entry_path, depth + 1, state)?;
+                    }
                     continue;
                 }
                 std::cmp::Ordering::Less => {
                     if entry_type == EntryType::Directory
+                        && state.query.is_some()
+                        && depth + 1 < MAX_SEARCH_DEPTH
                         && is_strict_prefix(entry_path.as_str(), resume)
                     {
                         let child = directory.open_dir(&name)?;
@@ -515,7 +529,7 @@ fn take_field(rest: &mut &str) -> Result<String, WorkspaceError> {
     let length = length
         .parse::<usize>()
         .map_err(|_| WorkspaceError::StaleCursor)?;
-    if tail.len() < length {
+    if tail.len() < length || !tail.is_char_boundary(length) {
         return Err(WorkspaceError::StaleCursor);
     }
     let (value, remaining) = tail.split_at(length);

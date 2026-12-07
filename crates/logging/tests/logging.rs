@@ -182,6 +182,18 @@ fn gpu_backend_reaches_diagnostics() -> Result<(), Box<dyn Error>> {
     await_child(child("gpu", &directory.0)?)
 }
 
+#[test]
+fn export_goes_to_exports_directory_and_can_cancel() -> Result<(), Box<dyn Error>> {
+    let directory = TestDirectory::new()?;
+    await_child(child("export-cancel", &directory.0)?)
+}
+
+#[test]
+fn set_filter_applies_without_environment() -> Result<(), Box<dyn Error>> {
+    let directory = TestDirectory::new()?;
+    await_child(child("filter-config", &directory.0)?)
+}
+
 struct OtherLogger;
 
 impl log::Log for OtherLogger {
@@ -209,12 +221,20 @@ fn subprocess() -> Result<(), Box<dyn Error>> {
             use std::os::unix::fs::symlink;
             let foreign = directory.join("foreign.txt");
             fs::write(&foreign, b"foreign")?;
-            symlink(&foreign, directory.join("openflow-startup-failure.txt"))?;
+            let target = directory.join("openflow-startup-failure.txt");
+            symlink(&foreign, &target)?;
             assert_eq!(
                 record_startup_failure(&directory, "1.2.3", LogError::Directory),
                 Err(LogError::Directory)
             );
-            assert_eq!(fs::read(foreign)?, b"foreign");
+            assert_eq!(fs::read(&foreign)?, b"foreign");
+            fs::remove_file(&target)?;
+            fs::hard_link(&foreign, &target)?;
+            assert_eq!(
+                record_startup_failure(&directory, "1.2.3", LogError::Directory),
+                Err(LogError::Directory)
+            );
+            assert_eq!(fs::read(&foreign)?, b"foreign");
         }
         return Ok(());
     }
@@ -224,20 +244,21 @@ fn subprocess() -> Result<(), Box<dyn Error>> {
             "1.2.3+PRIVATE_PASSWORD_MARKER",
             LogError::Directory,
         )?;
-        let text = fs::read_to_string(path)?;
+        let text = fs::read_to_string(&path)?;
         assert_eq!(text.lines().count(), 5);
         assert!(text.starts_with("version=1.2.3\n"));
         assert!(!text.contains(PRIVACY_MARKER));
         let path_text = directory.to_string_lossy();
         assert!(!text.contains(path_text.as_ref()));
         #[cfg(unix)]
-        assert_eq!(
-            fs::metadata(directory.join("openflow-startup-failure.txt"))?
-                .permissions()
-                .mode()
-                & 0o777,
-            0o600
-        );
+        assert_eq!(fs::metadata(&path)?.permissions().mode() & 0o777, 0o600);
+        let replaced = record_startup_failure(&directory, "2.0.0", LogError::Worker)?;
+        assert_eq!(replaced, path);
+        let updated = fs::read_to_string(&replaced)?;
+        assert_eq!(updated.lines().count(), 5);
+        assert!(updated.starts_with("version=2.0.0\n"));
+        assert!(updated.contains(&format!("failure={}\n", LogError::Worker)));
+        assert!(!updated.contains("version=1.2.3\n"));
         return Ok(());
     }
     if mode == "subscriber-conflict" {
@@ -370,6 +391,44 @@ fn subprocess() -> Result<(), Box<dyn Error>> {
         "filter-env" => {
             assert_eq!(logging.status().filter_source(), FilterSource::Environment);
             assert_eq!(logging.set_filter("info"), Err(LogError::FilterPinned));
+            logging::debug!(target: "app", state = "filtered");
+            logging::warn!(target: "app", state = "kept");
+            assert_eq!(logging.flush(TIMEOUT), FlushOutcome::Written);
+            let page = logging.query(LogQuery::new().with_min_level(Level::DEBUG))?;
+            assert_eq!(page.records().len(), 1);
+            assert_eq!(
+                page.records().first().map(|record| record.level()),
+                Some(Level::WARN)
+            );
+        }
+        "filter-config" => {
+            assert_eq!(
+                logging.status().filter_source(),
+                FilterSource::Configuration
+            );
+            logging.set_filter("error")?;
+            logging::warn!(target: "app", state = "filtered");
+            logging.set_filter("debug")?;
+            logging::debug!(target: "app", state = "kept");
+            assert_eq!(logging.flush(TIMEOUT), FlushOutcome::Written);
+            let page = logging.query(LogQuery::new().with_min_level(Level::DEBUG))?;
+            assert_eq!(page.records().len(), 1);
+            assert_eq!(
+                page.records().first().map(|record| record.level()),
+                Some(Level::DEBUG)
+            );
+        }
+        "export-cancel" => {
+            logging::warn!(target: "app", state = "running");
+            assert_eq!(logging.flush(TIMEOUT), FlushOutcome::Written);
+            let range = ExportRange::new().with_run(logging.status().run_id());
+            let completed = logging.export_diagnostics(range.clone(), &|| false)?;
+            let exports = directory.join("exports").canonicalize()?;
+            assert_eq!(completed.directory().parent(), Some(exports.as_path()));
+            assert_eq!(completed.record_count(), 1);
+            let cancelled = logging.export_diagnostics(range, &|| true);
+            assert!(matches!(cancelled, Err(LogError::ExportCancelled)));
+            assert_eq!(fs::read_dir(&exports)?.count(), 1);
         }
         "filter-invalid" => {
             assert_eq!(

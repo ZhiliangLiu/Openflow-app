@@ -140,52 +140,8 @@ impl AppHandle {
 
     pub async fn close_project_discarding_unsaved(&self) -> Result<(), AppError> {
         let handle = self.clone();
-        self.on_runtime(async move { handle.discard_project().await })
+        self.on_runtime(async move { handle.close_inner(false, true).await })
             .await
-    }
-
-    async fn discard_project(&self) -> Result<(), AppError> {
-        {
-            let mut state = self.state();
-            state.available()?;
-            if state.project.is_none() {
-                return Ok(());
-            }
-            state.closing = true;
-        }
-        if let Err(error) = self.settle_project_operations().await {
-            self.state().closing = false;
-            return Err(error);
-        }
-        let canvases = {
-            let state = self.state();
-            state
-                .project
-                .as_ref()
-                .map(|project| project.canvases.values().cloned().collect::<Vec<_>>())
-                .unwrap_or_default()
-        };
-        for canvas in canvases {
-            canvas.cancel_timer();
-            let mut session = canvas.session.lock().await;
-            let revision = session.edit_revision();
-            session.mark_saved(revision);
-            canvas.publish(&session);
-            drop(session);
-            let mut save = canvas.save();
-            save.conflict = false;
-            save.save_error = None;
-        }
-        match self.close(false).await {
-            Ok(()) => {
-                logging::info!("project closed discarding unsaved edits");
-                Ok(())
-            }
-            Err(error) => {
-                self.state().closing = false;
-                Err(error)
-            }
-        }
     }
 
     pub fn take_pending_agent_message(&self) -> Option<PendingAgentMessage> {

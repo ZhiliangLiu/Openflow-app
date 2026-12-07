@@ -114,6 +114,12 @@ impl App {
 
     pub async fn shutdown(&mut self) -> Result<FlushOutcome, AppError> {
         self.handle.close(true).await?;
+        if let Err(error) = self.handle.close_connector_clients().await {
+            logging::warn!(
+                error.code = %error.code(),
+                "connector clients shutdown failed"
+            );
+        }
         let Some(logs) = self.logs.take() else {
             return Ok(FlushOutcome::Degraded);
         };

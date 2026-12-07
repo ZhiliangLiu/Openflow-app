@@ -539,15 +539,18 @@ impl McpServerRecord {
                 for argument in args {
                     digest_text(&mut hasher, argument);
                 }
+                hasher.update(count_u32(env.len()));
                 for (name, value) in env {
                     digest_text(&mut hasher, name);
                     hasher.update(Sha256::digest(value.as_bytes()));
                 }
-                let cwd = cwd
-                    .as_ref()
-                    .map(|path| path.to_string_lossy())
-                    .unwrap_or_default();
-                digest_text(&mut hasher, &cwd);
+                match cwd {
+                    Some(path) => {
+                        hasher.update([1u8]);
+                        digest_text(&mut hasher, &path.to_string_lossy());
+                    }
+                    None => hasher.update([0u8]),
+                }
             }
             McpTransport::StreamableHttp { url, headers } => {
                 hasher.update([1u8]);
