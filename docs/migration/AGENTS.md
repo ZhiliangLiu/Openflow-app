@@ -34,9 +34,9 @@
 * 交付的应用中没有 JavaScript 运行时（Bun、Node、WebView）。没有本地 HTTP 监听。没有 Express 风格路由：原来的每个 HTTP 路由都变成进程内 Rust 调用。
 * 入站 MCP / A2A 服务器不迁移。出站客户端迁移。
 * 插件 UI 是**声明式描述**，由宿主用 GPUI 渲染。插件自己不绘制 UI。
-* 现有用户数据必须在新版中原地打开并往返：保留未知字段、节点 ID、端口、分组坐标、素材相对路径、设置和对话历史。细节与验收见 `MIGRATION_PLAN.md` §4。
+* 现有用户数据必须在新版中原地打开并往返：保留未知字段、节点 ID、端口、分组坐标、素材相对路径和设置。`master` 写入的会话文件不迁移，见 [agent 规格](modules/agent.md#会话文件)。细节与验收见 `MIGRATION_PLAN.md` §4。
 * 旧数据中属于范围外功能的字段是不透明的：只在所属模块的往返规则要求时保留，绝不据此行动、扩展或作为产品功能呈现。
-* 用户数据的每次磁盘写入都经过 `workspace` 模块（原子覆盖、独占创建、根目录与符号链接检查）。其他 crate 只接收和返回字节或值。唯一例外是 `logging`，它在给定的日志目录中写入自己的追加式日志文件和诊断包。
+* 用户数据的每次磁盘写入都经过 `workspace` 模块（原子覆盖、独占创建、根目录与符号链接检查）。其他 crate 只接收和返回字节或值。例外有两个：`logging` 在给定的日志目录中写入自己的追加式日志文件和诊断包；`agent` 启动的沙箱子进程按 [agent 规格](modules/agent.md#命令执行与沙箱) 写项目目录，`agent` 自身仍不写磁盘，补丁类写入经 `app` 实现的文件端口。
 * 未经针对具体操作的明确确认，不得删除用户数据、线上存储对象或数据库记录。
 * 依赖选择遵循 `MIGRATION_PLAN.md` §3。要使用不同的 crate，先检查 Star 数、近期活动、许可证和平台支持，然后在同一变更中更新 §3。
 
@@ -62,7 +62,7 @@ library/<name>/    自研通用包
 
 ## 日志
 
-`logging` 是 P0，最先交付。日志保存在本地 SQLite 数据库中，默认保留 7 天（见 [`modules/logging.md`](modules/logging.md)）。除 `types` 与 `library/` 包外，每个 crate 都依赖 `logging` 并使用它再导出的宏（`logging::info!`、`logging::warn!` 等）；提交的代码中绝不使用 `println!`、`eprintln!` 或 `dbg!`，也不要直接依赖 `tracing`。`library/` 包不得依赖 `logging`；它们直接使用 `tracing`，事件同样会被采集。
+`logging` 是 P0，最先交付。日志保存在本地 SQLite 数据库中，默认保留 7 天（见 [`modules/logging.md`](modules/logging.md)）。除 `types` 与 `library/` 包外，每个 crate 都依赖 `logging` 并使用它再导出的宏（`logging::info!`、`logging::warn!` 等）；提交的代码中绝不使用 `println!`、`eprintln!` 或 `dbg!`，也不要直接依赖 `tracing`。`library/` 包不得依赖 `logging`；它们直接使用 `tracing`，事件同样会被采集。从上游复制的文件（见 [crates/AGENTS.md](../../crates/AGENTS.md#copied-upstream-code)）同样直接使用 `tracing`，其事件不在词表内登记，按词表规则只保留放行的字段。
 
 * 使用结构化字段，不要格式化字符串：`tracing::info!(task_id = %id, duration_ms, "export finished")`。默认 target 是 crate 名；不要覆盖它。
 * 级别：`error` = 用户可见的失败或数据面临风险；`warn` = 已恢复或降级；`info` = 生命周期（项目打开/保存、任务开始/结束/取消、应用启动/退出）；`debug` = 面向开发者的诊断；`trace` = 高频事件。逐帧、逐拖动、逐 token 和逐块事件最多为 `trace`。

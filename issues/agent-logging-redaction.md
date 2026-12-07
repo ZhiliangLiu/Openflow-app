@@ -20,7 +20,7 @@
 
 ## 建议下一步
 
-1. 按 [AG-13](../docs/migration/tasks/remediation.md#ag-13) 在 `crates/agent/tests/logging.rs` 用 `tracing` 捕获器记录运行日志，覆盖正常、工具失败、模型失败、重试、压缩、取消和自动化认领路径。
+1. 在 [agent 施工单](../docs/migration/tasks/agent.md)完成后，在 `crates/agent/tests/logging.rs` 用 `tracing` 捕获器记录运行日志，覆盖正常、工具失败、模型失败、重试、压缩、取消和自动化认领路径。
 2. 断言 `info` 及以上只含 ID、计数、字节数、耗时和稳定码，`debug` 不含外部消息原文。
 3. 收口条件：`cargo test -p agent --locked --test logging` 通过。
 
@@ -28,5 +28,4 @@
 
 - [agent 模块规格](../docs/migration/modules/agent.md)
 - [agent 施工单](../docs/migration/tasks/agent.md)
-- [修复施工单 AG-13](../docs/migration/tasks/remediation.md#ag-13)
 - `crates/agent/src/runtime.rs`
