@@ -960,7 +960,7 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
   2. 在 `editor.rs` 实现 `open`：`parse_document(source)?`；`has_legacy_table()` 为真时返回 `UnsupportedStructure`；`EditSession::new`；`cx.new` 创建实体：`focus_handle = cx.focus_handle()`，`ListState::new(块数, ListAlignment::Top, px(800.))`，构建 `rendered`，订阅 `cx.observe_global::<AppTheme>(|this, cx| { 重建全部 rendered; cx.notify() })`。
   3. 在 `editor.rs` 实现块到 Kit 节点的映射（`gpui_kit::base::text::editor_host`）：叶子用 `session.display_leaf` 取文本，构造 `Paragraph::default()` 并 `push(InlineNode::new(文本).marks(标记))`，图片位置先 `let mut image = ImageNode::default();`，再分别赋 `image.url`、`image.alt = Some(..)`、`image.title = Some(..)`（`ImageNode` 有私有字段，不能用结构体字面量构造），然后 `push(InlineNode::image(image))`，最后 `.with_leaf_key(leaf_key(id, 叶子号))`；`TextMark` 是带 bool 字段的结构体：从 `TextMark::default()` 出发，`Bold`、`Italic`、`Strike`、`Underline`、`Code`、`Highlight`、`Link` 依次调用 `bold()`、`italic()`、`strikethrough()`、`underline()`、`code()`、`highlight(colors.accent.subtle)`、`link(..)`；`Superscript`、`Subscript` 不加视觉标记（见待定问题）。标题用 `BlockNode::Heading`，代码块用 `CodeBlock::from_code(..).with_leaf_key(..)`，引用和列表用对应 `BlockNode` 变体，`needs_html` 为假的表格用 `Table::new(rows, aligns)`，为真的表格生成 `RenderedBlock::Table`，原样块用 `editor_host::parse_markdown(raw, Arc::default())` 的结果包进 `BlockNode::Root`（不带叶子键，因而只读）；它返回 `Result<Vec<BlockNode>, SharedString>`，`Err` 时把 `raw` 当作一段纯文本 `Paragraph` 显示，并记 `tracing::debug!(reason = "opaque_render_failed", ...)`，不 `unwrap`。`FlowPosition::at` 在重建时计算并存入 `RenderedBlock::Kit`。
   4. 在 `editor.rs` 构建每帧的 `RenderContext`：从 `cx.try_global::<AppTheme>()` 取主题；没有时用 `ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None)`。`TextViewStyle::from_theme(&gpui_kit::base::Theme::global(cx))` 之后依次 `with_foreground(colors.text.primary)`、`with_muted_foreground(colors.text.muted)`、`with_link(colors.accent.text)`、`with_selection(colors.state.selected)`、`with_code_background(colors.surface.sunken)`、`with_border(colors.border.default)`、`with_dark(match theme.mode { ResolvedMode::Light => false, ResolvedMode::Dark => true })`；`RenderContext::new(style).with_body_font_size(theme.style.font.size_md)`；必须同时设置 `with_image_source`（每个地址都返回 `ImageSource::Custom(Arc::new(|_, _| None))`，即占位、不加载）和 `on_link_click`（本任务为空处理，任务 10 补全），否则 Kit 会自行加载远程图片或调用 `App::open_url`。
-  5. 在 `editor.rs` 实现 `Render`：外层 `div().id("rich-text-editor").key_context("RichTextEditor").track_focus(&self.focus_handle).role(Role::MultilineTextInput).aria_label("Rich text editor").size_full()`，挂 `on_key_down`、`on_mouse_down`、`on_mouse_move`、`on_mouse_up`，子元素为 `EditorElement`（见代码草图），其内容为 `list(list_state, 渲染闭包)`。渲染闭包捕获 `Rc<Vec<RenderedBlock>>` 与 `RenderContext` 的克隆：`Kit` 调用 `node.render_with_id(("rich-text-block", id.0), flow, &render_context, window, cx)`，`Table` 调用 `table_view::render_table`。
+  5. 在 `editor.rs` 实现 `Render`：外层 `div().id("rich-text-editor").key_context("RichTextEditor").track_focus(&self.focus_handle).role(Role::MultilineTextInput).aria_label("Rich text editor").size_full()`，挂 `on_key_down`、`on_mouse_down`、`on_mouse_move`、`on_mouse_up`，链末调用 `.test_support()` 以注册测试观察；子元素为 `EditorElement`（见代码草图），其内容为 `list(list_state, 渲染闭包).size_full()`（列表必须铺满编辑器，否则首帧高度为零、文字不绘制）。渲染闭包捕获 `Rc<Vec<RenderedBlock>>`、`RenderContext` 与 `AppTheme` 的克隆：`Kit` 调用 `node.render_with_id(("rich-text-block", id.0), flow, &render_context, window, cx)`，`Table` 调用 `table_view::render_table`。
   6. 在 `editor.rs` 实现 `EditorElement`：`prepaint` 中用 `editing::selection_ranges` 与 `table::cell_selection` 计算装饰（颜色 `colors.state.selected`），在 `collect_leaf_geometry(装饰, || 内容.prepaint(window, cx))` 中预绘内容并把几何写回实体；`paint` 中先画内容，再在聚焦、非只读且选区头的叶子有几何时画宽 `px(2.)`、高 `caret_height()`、颜色 `colors.text.primary` 的光标，最后 `window.handle_input(&focus_handle, ElementInputHandler::new(bounds, editor.clone()), cx)`。
   7. 在 `editor.rs` 实现鼠标：按下时聚焦，找出包含该点的叶子几何（没有时取纵向最近者），`caret_for_position` 得到偏移；单击设光标、Shift 单击扩展、双击 `word_selection`、三击选整叶子；按住移动时扩展选区头；松开结束拖动。
   8. 在 `editor.rs` 实现 `on_key_down`。`Mod` 在 macOS 为 Cmd，其余平台为 Ctrl（用 `Modifiers::secondary(cx)` 判断）。组合进行中（`session.composition().is_some()`）不处理任何键，也不阻止传播。只在下表命中时调用 `cx.stop_propagation()`；其余键（含可打印字符）不处理、不阻止传播，交给输入处理器。快捷键沿用 `master` 所用 Tiptap 扩展的默认键位：
@@ -988,17 +988,17 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
   ```rust
   struct EditorElement {
       editor: Entity<RichTextEditor>,
-      content: AnyElement,
+      content: Option<AnyElement>,
   }
 
   impl Element for EditorElement {
-      type RequestLayoutState = ();
+      type RequestLayoutState = AnyElement;
       type PrepaintState = ();
       fn id(&self) -> Option<ElementId>;
       fn source_location(&self) -> Option<&'static std::panic::Location<'static>>;
-      fn request_layout(&mut self, id: Option<&GlobalElementId>, inspector_id: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ());
-      fn prepaint(&mut self, id: Option<&GlobalElementId>, inspector_id: Option<&InspectorElementId>, bounds: Bounds<Pixels>, request_layout: &mut (), window: &mut Window, cx: &mut App);
-      fn paint(&mut self, id: Option<&GlobalElementId>, inspector_id: Option<&InspectorElementId>, bounds: Bounds<Pixels>, request_layout: &mut (), prepaint: &mut (), window: &mut Window, cx: &mut App);
+      fn request_layout(&mut self, id: Option<&GlobalElementId>, inspector_id: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, AnyElement);
+      fn prepaint(&mut self, id: Option<&GlobalElementId>, inspector_id: Option<&InspectorElementId>, bounds: Bounds<Pixels>, request_layout: &mut AnyElement, window: &mut Window, cx: &mut App);
+      fn paint(&mut self, id: Option<&GlobalElementId>, inspector_id: Option<&InspectorElementId>, bounds: Bounds<Pixels>, request_layout: &mut AnyElement, prepaint: &mut (), window: &mut Window, cx: &mut App);
   }
   ```
 
@@ -1017,10 +1017,10 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
       }
   }
 
-  fn mount(cx: &mut TestAppContext, source: &str) -> (Entity<Host>, &mut VisualTestContext) {
+  fn mount<'a>(cx: &'a mut TestAppContext, source: &str) -> (Entity<Host>, &'a mut VisualTestContext) {
       cx.update(|cx| {
           gpui_kit::init(cx);
-          cx.set_global(ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None));
+          theme::install(ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None), cx);
       });
       cx.add_window_view(|window, cx| Host {
           editor: RichTextEditor::open(source, window, cx).expect("fixture opens"),
@@ -1029,6 +1029,8 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
   ```
 - **注意事项与陷阱**
   - GPUI 对所有实现 `Element` 的类型自动提供 `IntoElement`；不要再为 `EditorElement` 手写 `impl IntoElement`，否则会与通用实现冲突（E0119）。
+  - `Element::prepaint` 返回 `Self::PrepaintState`，`request_layout` 的状态类型也必须是布局后的子元素；`AnyElement` 不实现 `Clone`，`EditorElement` 用 `Option::take` 取内容，并在 `request_layout` 返回它、`prepaint`/`paint` 继续使用同一份。
+  - `window.find` 来自 `gpui_kit::test::TestWindowExt`，只观察链末调用 `.test_support()` 的元素；没有 `.test_support()` 时注册路径为 `<none>`。
   - `EditorElement::prepaint` 中更新实体（写回几何）时，编辑器实体并不处于 `update` 中，这是安全的；不要在 `Render::render` 内对自身调用 `update`。
   - `collect_leaf_geometry` 只返回本帧预绘过的叶子；虚拟列表外的叶子没有几何，光标、上下移动与输入法边界都要处理“没有几何”的情形。
   - 叶子装饰的范围以叶子文本字节计，图片按一个 `U+FFFC` 计（与本包叶子文本一致）。
@@ -1041,16 +1043,17 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
   - 编辑失败：`tracing::debug!(error = %error, "rich text edit failed")`，在键盘处理处记录一次。
   - 无 i18n：控件不显示文字；根元素的无障碍标签为英文 `Rich text editor`。`open` 的错误按任务 1 的键由 `ui` 显示。
 - **测试**（`tests/editor.rs`，`#[gpui_kit::test]`）
-  - `opening_without_edits_reports_no_edited_source`：四份夹具（`complex-html-table.md` 在任务 11 前预期 `UnsupportedStructure`，测试按 `open` 结果分支：`Ok` 时断言 `edited_source() == None`，`Err` 时断言是 `UnsupportedStructure`）。
+  - `opening_without_edits_reports_no_edited_source`：四份夹具（`readme-mixed-html.md` 与 `complex-html-table.md` 都含 HTML 表格，在任务 11 前预期 `UnsupportedStructure`，测试按 `open` 结果分支：`Ok` 时断言 `edited_source() == None`，`Err` 时断言是 `UnsupportedStructure`）。
   - `open_refuses_unparseable_html_table`：`"<table><tr><td><table><tr><td>x</td></tr></table></td></tr></table>\n"` 返回 `UnsupportedStructure`（任务 11 后仍成立）。
   - `backspace_emits_changed_and_updates_edited_source`：订阅事件，点击段落末尾后按 Backspace，收到一次 `Changed`，`edited_source` 为去掉末字的全文。
   - `undo_to_original_emits_changed_and_clears_edited_source`
   - `shift_arrow_extends_selection_across_blocks`：从首段末尾 Shift+→ 两次后 Mod+C，剪贴板为跨块文本。
   - `read_only_keeps_selection_and_copy`、`typing_keys_are_ignored_in_read_only_mode`
   - `mod_b_toggles_bold_on_selection`
+  - `find_and_replace_all_update_edited_source`：`find` 返回匹配数并选中第一个，`replace_all` 更新 `edited_source`。
   - `render_without_app_theme_uses_builtin_fallback`：不设置 `AppTheme` 时打开并渲染一帧不崩溃。
   - `editor_root_exposes_multiline_text_role`：`window.find("rich-text-editor").role() == Some(Role::MultilineTextInput)`。
-- **完成条件**　`cargo test -p rich-text --test editor` 报告 10 passed；`cargo build -p rich-text` 成功，剩余警告只有 `dead_code`。
+- **完成条件**　`cargo test -p rich-text --test editor` 报告 11 passed；`cargo build -p rich-text` 成功，剩余警告只有 `dead_code`。
 
 ### 任务 8　输入法
 
@@ -1245,7 +1248,7 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
 | `cargo fmt --check` | 无输出，退出码 0 |
 | `cargo build -p rich-text` | 成功，无警告 |
 | `cargo build -p rich-text --examples` | 成功 |
-| `cargo test -p rich-text` | 全部通过；单元测试与 `editor`、`ime`、`interaction`、`table` 四个集成测试目标均有结果，单元测试 75 passed，集成测试 36 passed（`editor` 10、`ime` 10、`interaction` 9、`table` 7） |
+| `cargo test -p rich-text` | 全部通过；单元测试与 `editor`、`ime`、`interaction`、`table` 四个集成测试目标均有结果，单元测试 75 passed，集成测试 37 passed（`editor` 11、`ime` 10、`interaction` 9、`table` 7） |
 | `cargo clippy -p rich-text --all-targets -- --deny warnings` | 无警告，不允许任何 `expect(dead_code)` 或 `allow` 抑制 |
 | `cargo metadata --format-version 1 --locked --no-deps \| jq -r '.packages[] \| select(.name == "rich-text") \| .dependencies[] \| select(.path != null) \| .name'` | 只输出 `theme`（证明不依赖 `crates/`、`types`、`logging`） |
 | `cargo tree -p rich-text -e normal --prefix none --locked \| grep -E '^(logging\|types\|canvas\|workspace\|agent\|providers\|media\|local-models\|text\|connectors\|plugins\|scene\|trumanmap\|app\|ui) v'` | 无输出 |
