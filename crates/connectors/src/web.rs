@@ -1009,6 +1009,7 @@ impl WebClient {
             ));
         }
         let mut redirects = 0u8;
+        let mut headers = request.headers.clone();
         loop {
             if cancel.is_cancelled() {
                 return Err(ConnectorError::cancelled());
@@ -1016,7 +1017,7 @@ impl WebClient {
             policy.allows(&url)?;
             let client = self.hop_client(&url, "request").await?;
             let mut builder = client.request(method.clone(), url.clone());
-            for (name, value) in &request.headers {
+            for (name, value) in &headers {
                 builder = builder.header(name, value);
             }
             if let Some(payload) = &body {
@@ -1058,6 +1059,7 @@ impl WebClient {
                     })?;
                 let next = next_hop(&url, location)?;
                 policy.allows(&next)?;
+                strip_sensitive_headers(&mut headers, &url, &next);
                 if (301..=303).contains(&status.as_u16())
                     && method != Method::GET
                     && method != Method::HEAD
@@ -1820,6 +1822,19 @@ fn plugin_method_allowed(method: &Method) -> bool {
         || method == Method::PATCH
         || method == Method::DELETE
         || method == Method::HEAD
+}
+
+fn strip_sensitive_headers(headers: &mut Vec<(String, String)>, previous: &Url, next: &Url) {
+    if previous.origin() != next.origin() {
+        headers.retain(|(name, _)| !sensitive_request_header(name));
+    }
+}
+
+fn sensitive_request_header(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "authorization" | "proxy-authorization" | "cookie" | "cookie2"
+    )
 }
 
 fn validate_request_header(name: &str, value: &str) -> Result<(), ConnectorError> {
@@ -3849,5 +3864,32 @@ mod tests {
                 assert!(!rendered.contains(private), "{private} leaked");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod redirect_header_tests {
+    use super::*;
+
+    #[test]
+    fn cross_origin_redirect_drops_sensitive_headers() {
+        let previous = Url::parse("https://a.example.com/path").expect("url");
+        let next = Url::parse("https://b.example.com/path").expect("url");
+        let mut headers = vec![
+            ("Authorization".to_owned(), "secret".to_owned()),
+            ("Cookie".to_owned(), "session".to_owned()),
+            ("X-Api-Version".to_owned(), "1".to_owned()),
+        ];
+        strip_sensitive_headers(&mut headers, &previous, &next);
+        assert_eq!(headers, vec![("X-Api-Version".to_owned(), "1".to_owned())]);
+    }
+
+    #[test]
+    fn same_origin_redirect_keeps_headers() {
+        let previous = Url::parse("https://a.example.com/one").expect("url");
+        let next = Url::parse("https://a.example.com/two").expect("url");
+        let mut headers = vec![("Authorization".to_owned(), "secret".to_owned())];
+        strip_sensitive_headers(&mut headers, &previous, &next);
+        assert_eq!(headers.len(), 1);
     }
 }

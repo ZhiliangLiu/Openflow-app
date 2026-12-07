@@ -1671,7 +1671,7 @@ impl RuntimeInner {
             .await;
         if let Some(round) = &goal_round {
             let finish_timestamp = now_iso(self.dependencies.clock.as_ref());
-            let _ = self
+            if let Err(error) = self
                 .commit(&state, |document| {
                     modes::finish_goal_run(
                         document,
@@ -1680,7 +1680,10 @@ impl RuntimeInner {
                         &finish_timestamp,
                     )
                 })
-                .await;
+                .await
+            {
+                logging::warn!(error.code = error.code(), "goal finish commit failed");
+            }
             state.publish(AgentEvent::Goal(modes::read_goal(
                 &state.document.lock().expect("agent document lock").document,
                 false,
@@ -2085,17 +2088,29 @@ impl RuntimeInner {
             }
             ToolExecution::Cancelled => {
                 let output = ToolOutput::failure("已停止生成");
-                let _ = self
+                if let Err(error) = self
                     .persist_tool_result(state, call, &output, true, true, cancel)
-                    .await;
+                    .await
+                {
+                    logging::warn!(
+                        error.code = error.code(),
+                        "cancelled tool result was not persisted"
+                    );
+                }
                 self.publish_tool_result(state, call, &output, true, true);
                 Some(RunOutcome::Cancelled)
             }
             ToolExecution::Unknown(message) => {
                 let output = ToolOutput::failure(format!("工具结果未知：{message}"));
-                let _ = self
+                if let Err(error) = self
                     .persist_tool_result(state, call, &output, true, false, cancel)
-                    .await;
+                    .await
+                {
+                    logging::warn!(
+                        error.code = error.code(),
+                        "unknown tool result was not persisted"
+                    );
+                }
                 self.publish_tool_result(state, call, &output, true, false);
                 Some(RunOutcome::ResultUnknown(AgentError::ToolResultUnknown(
                     message,
