@@ -851,7 +851,7 @@ impl MiniMap {
 | 命令 | 预期 |
 |---|---|
 | `cargo build -p node-graph --locked` | 成功，无警告 |
-| `cargo test -p node-graph --locked` | 单元测试 26 passed、1 ignored；集成测试 39 passed；示例编译成功 |
+| `cargo test -p node-graph --locked` | 单元测试 29 passed、1 ignored；集成测试 42 passed；示例编译成功 |
 | `cargo clippy -p node-graph --all-targets --locked -- --deny warnings` | 通过 |
 | `cargo fmt --check` | 无输出 |
 | `cargo metadata --locked --format-version 1 \| jq -r '.packages[] \| select(.name == "node-graph") \| .dependencies[] \| "\(.name) \(.kind // "normal") \(.path // "registry")"'` | 恰好四行：`gpui-kit normal registry`、`theme normal <仓库>/library/theme`、`tracing normal registry`、`gpui-kit dev registry`；没有任何路径含 `/crates/`，没有 `types`、`logging` |

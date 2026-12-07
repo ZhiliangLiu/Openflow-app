@@ -772,7 +772,7 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
   - `code_block_fence_grows_past_content`、`lists_keep_marker_start_and_task_state`、`crlf_documents_write_crlf_in_edited_blocks`。
   - `needs_html_matches_legacy_rules`：逐条覆盖步骤 1 列出的表格条件、四种标记与三种对齐。
   - `written_blocks_reparse_to_same_content`：对四份夹具中所有非原样块，`write_block` 后经 `parse_fragment` 读回，内容与原内容相等（`needs_html` 为真的块跳过，由任务 4、11 覆盖）。
-- **完成条件**　`cargo test -p rich-text --lib markdown_writer::tests` 报告 9 passed；`cargo build -p rich-text` 成功。
+- **完成条件**　`cargo test -p rich-text --lib markdown_writer::tests` 报告 11 passed；`cargo build -p rich-text` 成功。
 
 ### 任务 4　旧版混合 HTML 块
 
@@ -873,7 +873,7 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
   - `transaction_apply_and_reverse_restore_blocks`、`apply_rejects_mismatched_block_ids`
   - `edited_block_keeps_id_gap_source_and_baseline`
   - `word_and_grapheme_movement_cross_leaves`、`selected_text_joins_leaves_and_blocks`
-- **完成条件**　`cargo test -p rich-text --lib editing::tests` 报告 19 passed；`cargo build -p rich-text` 成功。
+- **完成条件**　`cargo test -p rich-text --lib editing::tests` 报告 25 passed；`cargo build -p rich-text` 成功。
 
 ### 任务 6　编辑会话：撤销重做与 `edited_source`
 
@@ -914,7 +914,7 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
   - `read_only_rejects_edits_but_allows_selection`
   - `failed_serialization_rolls_back`：用 `apply_planned` 提交一个插入 `TableGrid` 的事务，该表格两个单元格的跨度占用同一格位（布局无效）；`write_table_html` 在任务 11 前是返回错误的桩，任务 11 后因 `table_map` 校验失败同样返回错误。断言返回 `UnsupportedStructure`，且文档块、选区、`edited_source` 与提交前相同。
   - `backspace_into_table_moves_caret`
-- **完成条件**　`cargo test -p rich-text --lib session::tests` 报告 13 passed；`cargo build -p rich-text` 成功。
+- **完成条件**　`cargo test -p rich-text --lib session::tests` 报告 17 passed；`cargo build -p rich-text` 成功。
 
 ### 任务 7　GPUI 编辑视图
 
@@ -1054,7 +1054,7 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
   - `find_and_replace_all_update_edited_source`：`find` 返回匹配数并选中第一个，`replace_all` 更新 `edited_source`。
   - `render_without_app_theme_uses_builtin_fallback`：不设置 `AppTheme` 时打开并渲染一帧不崩溃。
   - `editor_root_exposes_multiline_text_role`：`window.find("rich-text-editor").role() == Some(Role::MultilineTextInput)`。
-- **完成条件**　`cargo test -p rich-text --test editor` 报告 11 passed；`cargo build -p rich-text` 成功，剩余警告只有 `dead_code`。
+- **完成条件**　`cargo test -p rich-text --test editor` 报告 12 passed；`cargo build -p rich-text` 成功，剩余警告只有 `dead_code`。
 
 ### 任务 8　输入法
 
@@ -1101,7 +1101,7 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
   - `text_input_is_refused_in_read_only_mode`：`accepts_text_input` 为假，`window.input("a")` 不改变内容。
   - `newline_commit_splits_block`
   - `plain_typing_inserts_text_and_coalesces_undo`：`window.input("abc")` 后一次 Mod+Z 撤回三个字符。
-- **完成条件**　`cargo test -p rich-text --test ime` 报告 10 passed；`cargo build -p rich-text` 成功。
+- **完成条件**　`cargo test -p rich-text --test ime` 报告 12 passed；`cargo build -p rich-text` 成功。
 
 ### 任务 9　查找替换引擎
 
@@ -1249,7 +1249,7 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
 | `cargo fmt --check` | 无输出，退出码 0 |
 | `cargo build -p rich-text` | 成功，无警告 |
 | `cargo build -p rich-text --examples` | 成功 |
-| `cargo test -p rich-text` | 全部通过；单元测试与 `editor`、`ime`、`interaction`、`table` 四个集成测试目标均有结果，单元测试 75 passed，集成测试 39 passed（`editor` 11、`ime` 10、`interaction` 10、`table` 8） |
+| `cargo test -p rich-text` | 全部通过；单元测试与 `editor`、`ime`、`interaction`、`table` 四个集成测试目标均有结果，单元测试 88 passed，集成测试 42 passed（`editor` 12、`ime` 12、`interaction` 10、`table` 8） |
 | `cargo clippy -p rich-text --all-targets -- --deny warnings` | 无警告，不允许任何 `expect(dead_code)` 或 `allow` 抑制 |
 | `cargo metadata --format-version 1 --locked --no-deps \| jq -r '.packages[] \| select(.name == "rich-text") \| .dependencies[] \| select(.path != null) \| .name'` | 只输出 `theme`（证明不依赖 `crates/`、`types`、`logging`） |
 | `cargo tree -p rich-text -e normal --prefix none --locked \| grep -E '^(logging\|types\|canvas\|workspace\|agent\|providers\|media\|local-models\|text\|connectors\|plugins\|scene\|trumanmap\|app\|ui) v'` | 无输出 |
