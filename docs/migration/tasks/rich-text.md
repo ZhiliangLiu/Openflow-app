@@ -1144,8 +1144,8 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
   1. 阅读 `master:packages/ext/md/src/index.vue` 的 `editorProps.handleClick`、`handlePaste`、`pasteImages`、`queueImages`，`master:packages/ext/md/src/markdownContent.ts` 的 `loadMarkdownImage`、`resolveMarkdownPath`，以及 `master:packages/nodes/textNode/src/markdownPreview.vue` 的 `openLink`。保留：编辑态需 Ctrl/Cmd 点击才打开链接、预览（只读）态单击打开；`text/markdown` 或纯文本按 Markdown 解析后插入；代码块内粘贴纯文本；图片默认不加载、由宿主授权。丢弃：在控件内解析相对路径与读取文件（由宿主用 `text::resolve_relative_path` 与 `app` 完成）、图片落盘（`queueImages` 的写文件属于宿主）。
   2. 在 `editor.rs` 补全 `on_link_click`：只读或按住 `secondary` 修饰键时，经捕获的 `WeakEntity<RichTextEditor>` 发出 `EditorEvent::LinkActivated(href.to_string())`（`href` 为原文中的地址原值）；否则不做事，由鼠标处理放置光标。`WeakEntity::update` 的错误用 `if let Err(error)` 记录 `trace`，不丢弃。
   3. 在 `editor.rs` 的块重建中收集图片 `src`；`render` 中若出现未请求过的地址，加入 `requested_images` 并用 `cx.defer_in(window, ...)` 发出一次 `EditorEvent::ImageRequested(source)`（同一帧多张新图片各发一次）。`with_image_source` 先查 `images`，命中返回 `ImageSource::Image`，否则返回占位。
-  4. 在 `editor.rs` 为任务列表自绘：每项一行，左侧 `div().id(("rich-text-task", 块号, 项号)).role(Role::CheckBox).aria_toggled(..)` 复选框（边框 `colors.border.default`，勾选时填充 `colors.accent.default`），点击时 `edit(ToggleTask { block, leaf: 该项首叶子 })` 并 `after_change`；只读时点击不切换；右侧为该项子块的 Kit 渲染（带叶子键）。
-  5. 在 `editor.rs` 的按键表增加 Mod+V：只读时忽略；读取 `cx.read_from_clipboard()`，把文本与文件路径收集为 `PasteRequested { text, paths }` 并发出，不直接修改文档。根元素再挂 `on_drop::<ExternalPaths>`，把落点换算为光标位置后发出 `PasteRequested { text: None, paths }`。
+  4. 在 `editor.rs` 为任务列表自绘：每项一行，左侧 `div().id(("rich-text-task", (块号 << 20) | 项号)).role(Role::CheckBox).aria_toggled(Toggled::True/False)` 复选框（边框 `colors.border.default`，勾选时填充 `colors.accent.default`），点击时 `edit(ToggleTask { block, leaf: 该项首叶子 })` 并 `after_change`；只读时点击不切换；右侧为该项子块的 Kit 渲染（带叶子键）。
+  5. 在 `editor.rs` 的按键表增加 Mod+V：只读时忽略；读取 `cx.read_from_clipboard()`，把文本与文件路径收集为 `PasteRequested { text, paths }` 并发出，不直接修改文档。根元素再挂 `on_drop::<ExternalPaths>`，把落点换算为光标位置后发出 `PasteRequested { text: None, paths }`。`on_drop` 不携带坐标，落点由同时注册的 `on_drag_move::<ExternalPaths>` 记录。宿主负责把文本按 Markdown 解析为块；控件没有插入块的公共命令，本任务的原样块提示（`parse_fragment`）暂不接线。
   6. 编写 `tests/interaction.rs`。
 - **注意事项与陷阱**
   - `on_link_click` 与 `with_image_source` 的闭包要求 `Send + Sync`；`WeakEntity` 满足，`Rc` 不满足，不要捕获 `Rc`。
@@ -1162,7 +1162,7 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
   - `plain_click_on_link_places_caret`：不按修饰键点击后不发事件，随后输入字符插入在链接附近。
   - `read_only_click_on_link_emits_link_activated`
   - `images_render_as_placeholder_and_emit_image_requested_once`：只含图片段落的内联文档首帧后收到一次 `ImageRequested(src)`，再渲染不重复；调用 `provide_image` 后图片源可解析。
-  - `task_checkbox_click_toggles_and_undoes`：`task-list-and-table.md` 中点击首个复选框后 `edited_source` 含 `- [x]`，Mod+Z 后为 `None`。
+  - `task_checkbox_click_toggles_and_undoes`：点击 `- [ ] 任务` 的首个复选框后 `edited_source` 含 `- [x]`，Mod+Z 后为 `None`。大夹具的任务列表位于虚拟列表首屏之外，点击测试使用最小文档。
   - `paste_emits_paste_requested_and_host_inserts_blocks`、`paste_in_code_block_host_inserts_plain_text`、`paste_with_image_only_reports_paths`、`paste_is_ignored_in_read_only_mode`、`file_drop_emits_paste_requested_with_paths`
 - **完成条件**　`cargo test -p rich-text --test interaction` 报告 10 passed；`cargo test -p rich-text --test editor` 仍全部通过；`cargo build -p rich-text` 成功。
 
@@ -1248,7 +1248,7 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
 | `cargo fmt --check` | 无输出，退出码 0 |
 | `cargo build -p rich-text` | 成功，无警告 |
 | `cargo build -p rich-text --examples` | 成功 |
-| `cargo test -p rich-text` | 全部通过；单元测试与 `editor`、`ime`、`interaction`、`table` 四个集成测试目标均有结果，单元测试 75 passed，集成测试 37 passed（`editor` 11、`ime` 10、`interaction` 9、`table` 7） |
+| `cargo test -p rich-text` | 全部通过；单元测试与 `editor`、`ime`、`interaction`、`table` 四个集成测试目标均有结果，单元测试 75 passed，集成测试 38 passed（`editor` 11、`ime` 10、`interaction` 10、`table` 7） |
 | `cargo clippy -p rich-text --all-targets -- --deny warnings` | 无警告，不允许任何 `expect(dead_code)` 或 `allow` 抑制 |
 | `cargo metadata --format-version 1 --locked --no-deps \| jq -r '.packages[] \| select(.name == "rich-text") \| .dependencies[] \| select(.path != null) \| .name'` | 只输出 `theme`（证明不依赖 `crates/`、`types`、`logging`） |
 | `cargo tree -p rich-text -e normal --prefix none --locked \| grep -E '^(logging\|types\|canvas\|workspace\|agent\|providers\|media\|local-models\|text\|connectors\|plugins\|scene\|trumanmap\|app\|ui) v'` | 无输出 |

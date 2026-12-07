@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
@@ -11,13 +12,13 @@ use gpui_kit::base::text::editor_host::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AbsoluteLength, AnyElement, App, AppContext as _, Bounds, ClipboardItem, Context,
-    DefiniteLength, Element, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
-    GlobalElementId, Hsla, Image, ImageSource, InspectorElementId, InteractiveElement as _,
-    IntoElement, KeyDownEvent, LayoutId, ListAlignment, ListState, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render, Role,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div, fill, list, point, px,
-    size,
+    AbsoluteLength, AnyElement, App, AppContext as _, Bounds, ClipboardEntry, ClipboardItem,
+    Context, DefiniteLength, Element, ElementId, Entity, EventEmitter, ExternalPaths, FocusHandle,
+    Focusable, GlobalElementId, Hsla, Image, ImageSource, InspectorElementId,
+    InteractiveElement as _, IntoElement, KeyDownEvent, LayoutId, ListAlignment, ListState,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point,
+    Render, Role, StatefulInteractiveElement as _, Styled as _, Subscription, Toggled, Window, div,
+    fill, list, point, px, size,
 };
 use theme::{AppTheme, ResolvedMode, ThemePreference, ThemeRegistry};
 
@@ -50,6 +51,7 @@ pub struct RichTextEditor {
     search: Option<(SearchQuery, Vec<SearchMatch>, usize)>,
     images: HashMap<String, Arc<Image>>,
     requested_images: HashSet<String>,
+    drop_position: Option<Point<Pixels>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -102,6 +104,7 @@ impl RichTextEditor {
                 search: None,
                 images: HashMap::new(),
                 requested_images: HashSet::new(),
+                drop_position: None,
                 _subscriptions: vec![subscription],
             }
         });
@@ -374,6 +377,20 @@ impl RichTextEditor {
         self.rendered = Rc::new(build_rendered(&self.session, &theme));
     }
 
+    fn requested_image_sources(&mut self) -> Vec<String> {
+        let mut sources = Vec::new();
+        for block in &self.session.document().blocks {
+            for leaf in block.content.leaves() {
+                for atom in &leaf.atoms {
+                    if self.requested_images.insert(atom.src.clone()) {
+                        sources.push(atom.src.clone());
+                    }
+                }
+            }
+        }
+        sources
+    }
+
     fn scroll_to_caret(&self) {
         if let Some(index) = self
             .session
@@ -483,6 +500,7 @@ impl RichTextEditor {
                     "a" => return self.select_all(window, cx),
                     "c" => return self.copy(cx),
                     "x" => return self.cut(window, cx),
+                    "v" => return self.paste(cx),
                     "z" => return self.undo(window, cx),
                     "y" => return self.redo(window, cx),
                     "b" => return self.apply(EditOperation::ToggleMark(Mark::Bold), window, cx),
@@ -723,6 +741,90 @@ impl RichTextEditor {
         true
     }
 
+    fn paste(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.session.read_only() {
+            return true;
+        }
+        let Some(item) = cx.read_from_clipboard() else {
+            return true;
+        };
+        let mut text = String::new();
+        let mut paths = Vec::new();
+        for entry in item.entries {
+            match entry {
+                ClipboardEntry::String(value) => text.push_str(&value.text),
+                ClipboardEntry::ExternalPaths(value) => paths.extend(value.0),
+                ClipboardEntry::Image(_) => {}
+            }
+        }
+        let text = (!text.is_empty()).then_some(text);
+        let kind = match (text.is_some(), paths.is_empty()) {
+            (true, false) => "mixed",
+            (false, false) => "files",
+            (_, true) => "text",
+        };
+        tracing::debug!(
+            kind,
+            bytes = text.as_ref().map_or(0, |text| text.len()),
+            paths = paths.len(),
+            "rich text paste"
+        );
+        cx.emit(EditorEvent::PasteRequested { text, paths });
+        true
+    }
+
+    fn accept_drop(&mut self, paths: &ExternalPaths, window: &mut Window, cx: &mut Context<Self>) {
+        if self.session.read_only() {
+            return;
+        }
+        if let Some(position) = self.drop_position.take() {
+            self.select_at(position, false, 1, window, cx);
+        }
+        let paths: Vec<PathBuf> = paths.paths().to_vec();
+        tracing::debug!(
+            kind = "files",
+            bytes = 0,
+            paths = paths.len(),
+            "rich text paste"
+        );
+        cx.emit(EditorEvent::PasteRequested { text: None, paths });
+    }
+
+    fn record_drop_position(&mut self, position: Point<Pixels>) {
+        self.drop_position = Some(position);
+    }
+
+    fn toggle_task(
+        &mut self,
+        block: BlockId,
+        leaf: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.session.read_only() {
+            return;
+        }
+        match self.session.edit(EditOperation::ToggleTask { block, leaf }) {
+            Ok(change) => self.after_change(change, window, cx),
+            Err(error) => tracing::debug!(error = %error, "rich text edit failed"),
+        }
+    }
+
+    fn activate_link(&mut self, href: &str, cx: &mut Context<Self>) {
+        let kind = if href.starts_with('#') {
+            "anchor"
+        } else if href.starts_with("http://")
+            || href.starts_with("https://")
+            || href.starts_with("mailto:")
+        {
+            "external"
+        } else {
+            "relative"
+        };
+        tracing::debug!(kind, "rich text link activated");
+        cx.emit(EditorEvent::LinkActivated(href.to_string()));
+    }
+
     fn set_head(
         &mut self,
         head: Position,
@@ -950,7 +1052,7 @@ impl RichTextEditor {
         ))
     }
 
-    fn render_context(&self, cx: &App) -> (RenderContext, AppTheme) {
+    fn render_context(&self, cx: &mut Context<Self>) -> (RenderContext, AppTheme) {
         let theme = app_theme(cx);
         let kit_theme = KitTheme::global(cx);
         let style = gpui_kit::base::text::TextViewStyle::from_theme(&kit_theme)
@@ -961,10 +1063,35 @@ impl RichTextEditor {
             .with_code_background(theme.colors.surface.sunken)
             .with_border(theme.colors.border.default)
             .with_dark(matches!(theme.mode, ResolvedMode::Dark));
+        let images = self.images.clone();
+        let weak = cx.entity().downgrade();
         let context = RenderContext::new(style)
             .with_body_font_size(theme.style.font.size_md)
-            .with_image_source(|_| ImageSource::Custom(Arc::new(|_, _| None)))
-            .on_link_click(|_, _, _, _| {});
+            .with_image_source(move |uri: &gpui_kit::SharedUri| {
+                let source = uri.to_string();
+                match images.get(&source) {
+                    Some(image) => ImageSource::Image(image.clone()),
+                    None => ImageSource::Custom(Arc::new(|_, _| None)),
+                }
+            })
+            .on_link_click(move |href, event, _window, cx| {
+                let secondary = event.modifiers().secondary(cx);
+                let read_only = match weak.read_with(cx, |editor, _| editor.session.read_only()) {
+                    Ok(read_only) => read_only,
+                    Err(error) => {
+                        tracing::trace!(error = %error, "rich text link ignored");
+                        return;
+                    }
+                };
+                if !read_only && !secondary {
+                    return;
+                }
+                if let Err(error) = weak.update(cx, |editor, cx| {
+                    editor.activate_link(href.as_ref(), cx);
+                }) {
+                    tracing::trace!(error = %error, "rich text link ignored");
+                }
+            });
         (context, theme)
     }
 }
@@ -978,8 +1105,20 @@ impl Focusable for RichTextEditor {
 }
 
 impl Render for RichTextEditor {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let sources = self.requested_image_sources();
+        if !sources.is_empty() {
+            tracing::debug!(count = sources.len(), "rich text images requested");
+            for source in sources {
+                cx.defer_in(window, move |_editor, _window, cx| {
+                    cx.emit(EditorEvent::ImageRequested(source));
+                });
+            }
+        }
         let (render_context, theme) = self.render_context(cx);
+        let weak = cx.entity().downgrade();
+        let drag_weak = weak.clone();
+        let drop_weak = weak.clone();
         let rendered = self.rendered.clone();
         let content = list(self.list_state.clone(), move |index, window, cx| {
             let Some(block) = rendered.get(index) else {
@@ -997,7 +1136,7 @@ impl Render for RichTextEditor {
                     table_view::render_table(grid, *id, &[], &render_context, window, cx)
                 }
                 RenderedBlock::TaskList { id, list } => {
-                    render_task_list(*id, list, &render_context, &theme, window, cx)
+                    render_task_list(*id, list, &render_context, &theme, &weak, window, cx)
                 }
             }
         })
@@ -1013,6 +1152,20 @@ impl Render for RichTextEditor {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::handle_mouse_down))
             .on_mouse_move(cx.listener(Self::handle_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::handle_mouse_up))
+            .on_drag_move::<ExternalPaths>(move |event, _window, cx| {
+                if let Err(error) = drag_weak.update(cx, |editor, _| {
+                    editor.record_drop_position(event.event.position);
+                }) {
+                    tracing::trace!(error = %error, "rich text drop ignored");
+                }
+            })
+            .on_drop::<ExternalPaths>(move |paths, window, cx| {
+                if let Err(error) = drop_weak.update(cx, |editor, cx| {
+                    editor.accept_drop(paths, window, cx);
+                }) {
+                    tracing::trace!(error = %error, "rich text drop ignored");
+                }
+            })
             .child(EditorElement {
                 editor: cx.entity().clone(),
                 content: Some(content.into_any_element()),
@@ -1415,22 +1568,45 @@ fn render_task_list(
     list: &List,
     render_context: &RenderContext,
     theme: &AppTheme,
+    editor: &gpui_kit::WeakEntity<RichTextEditor>,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     let mut container = div().flex().flex_col().gap_1();
     let mut leaf_offset = 0u32;
     for (item_index, item) in list.items.iter().enumerate() {
+        let checked = item.checked == Some(true);
+        let weak = editor.clone();
+        let toggle_block = block_id;
+        let toggle_leaf = leaf_offset;
         let mut row = div().flex().items_start().gap_2();
         row = row.child(
             div()
+                .id((
+                    "rich-text-task",
+                    (block_id.0 << 20) | u64::from(item_index as u32),
+                ))
+                .role(Role::CheckBox)
+                .aria_label("Task")
+                .aria_toggled(if checked {
+                    Toggled::True
+                } else {
+                    Toggled::False
+                })
                 .flex_shrink_0()
                 .mt(px(2.))
                 .size(px(16.))
                 .border_1()
                 .border_color(theme.colors.border.default)
                 .rounded(px(3.))
-                .when(item.checked == Some(true), |this| {
+                .on_click(move |_, window, cx| {
+                    if let Err(error) = weak.update(cx, |editor, cx| {
+                        editor.toggle_task(toggle_block, toggle_leaf, window, cx);
+                    }) {
+                        tracing::trace!(error = %error, "rich text task ignored");
+                    }
+                })
+                .when(checked, |this| {
                     this.child(
                         div()
                             .m(px(3.))
@@ -1448,7 +1624,7 @@ fn render_task_list(
             let flow = FlowPosition::at(std::slice::from_ref(&&node), 0, true);
             children = children.child(node.render_with_id(
                 (
-                    "rich-text-task",
+                    "rich-text-task-block",
                     u64::from(item_index as u32) << 20 | u64::from(child_index as u32),
                 ),
                 flow,
