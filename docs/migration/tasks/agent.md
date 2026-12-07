@@ -9,7 +9,7 @@
 - 在独立 worktree 工作，只改任务列出的文件，按 [Rust 约定](../../../crates/AGENTS.md) 和 [迁移依赖规则](../AGENTS.md) 执行。
 - Openflow 编写的文件不写注释，测试之外禁止 `unwrap`、`panic!`，禁止 `unsafe`。只使用迁移计划已批准的依赖，新增依赖只在 AGX-1 登记。
 - 复制的文件按 [Copied upstream code](../../../crates/AGENTS.md#copied-upstream-code) 处理：保留上游注释、许可证头和 `unsafe`，文件首行写明来源路径、固定修订与 `verbatim` 或 `adapted`。
-- 复制方法：用 `gh api repos/openai/codex/contents/codex-rs/<路径>?ref=01bc072f45c6283e3af55b9d4ab32f88c9818a91` 或本地克隆在同一修订下取文件，目标路径按规格的路径规则（`codex-rs/<crate 目录>/src/<相对路径>` 到 `crates/agent/src/codex/<crate 目录，连字符改下划线>/<相对路径>`）。改写 `codex_<name>::` 与 `crate::` 路径使其指向 `crate::codex::<name>::`，再运行一次 `cargo fmt`。其余改动才算 `adapted`，每个 `adapted` 文件在 `UPSTREAM.md` 用一行写明改了什么。
+- 复制方法：用 `gh api repos/openai/codex/contents/codex-rs/<路径>?ref=01bc072f45c6283e3af55b9d4ab32f88c9818a91` 或本地克隆在同一修订下取文件，目标路径按规格的路径规则（`codex-rs/<crate 目录>/src/<相对路径>` 到 `crates/agent/src/codex/<crate 目录，连字符改下划线>/<相对路径>`）。闭包结论后本模块只复制 `.sbpl` 策略数据文件；Openflow 编写的 Rust 不放进 `src/codex/`。
 - 上游测试随被测文件复制。依赖已排除功能而无法运行的测试删除，并在 `UPSTREAM.md` 写明原因，不得用 `#[ignore]` 保留。
 - 不复制规格"不复制"清单里的内容。遇到对它们的引用，在截断点按 `UPSTREAM.md` 截断表的处理方式处理：删除调用、改用 Openflow 的 trait，或替换为常量。
 - 对照旧行为时用 `git show master:<路径>`。文本流使用脚本化 `ModelStream`，存储使用内存假端口或临时目录，不联网。
@@ -39,8 +39,8 @@
 | `src/contracts.rs` | AGX-2。增量契约 |
 | `src/session.rs`、`src/session_list.rs`、`tests/session_files.rs`、`tests/fixtures/sessions/` | AGX-3。会话记录日志格式、列表与夹具 |
 | `src/model_client.rs`、`tests/model_client.rs` | AGX-4。`ResponseItem` 与 `providers` 的互转 |
-| `src/codex/sandboxing.rs`、`src/codex/sandboxing/`、`tests/sandbox.rs` | AGX-5。Seatbelt 调用、命令解析与策略 |
-| `src/codex/apply_patch.rs`、`src/execution.rs`、`tests/patch.rs` | AGX-6。补丁、文件端口与 `WorkspaceFiles` 适配 |
+| `src/sandbox.rs`、`src/codex/sandboxing/`、`tests/sandbox.rs` | AGX-5。Seatbelt 调用、命令解析与策略 |
+| `src/patch.rs`、`src/execution.rs`、`tests/patch.rs` | AGX-6。补丁、文件端口与 `WorkspaceFiles` 适配 |
 | `src/context.rs`、`tests/compaction.rs` | AGX-7。上下文与本地压缩（Openflow 编写） |
 | `src/codex_tools.rs`、`src/builtin_tools.rs`、`tests/tools.rs` | AGX-8。工具框架与命令、补丁、图片、工具搜索、待办清单 |
 | `src/runtime.rs`、`src/turn.rs`、`src/context.rs`、`tests/runtime.rs`、`tests/lifecycle.rs`、`tests/retry.rs` | AGX-9。回合循环与 Openflow 层运行时（Openflow 编写） |
@@ -81,7 +81,7 @@ AutomationStore → 持久认领 → RunAdmission → 同一运行入口
 - **测试**　`tests/sandbox.rs` 覆盖复制的策略文件在 macOS 上的读写与网络限制。
 - **日志**　无日志（只有声明与复制）。**i18n**　无。
 - **来源 Codex**　`codex-rs/sandboxing/src/seatbelt_*.sbpl`，状态 `verbatim`。
-- **完成条件**　`cargo build -p agent --locked`、`cargo test -p agent --locked --lib -- codex::sandboxing codex::apply_patch`、`cargo fmt --check` 退出 0；`UPSTREAM.md` 的文件清单与 `src/codex/` 下的文件一一对应。
+- **完成条件**　`cargo build -p agent --locked`、`cargo test -p agent --locked --lib -- sandbox patch`、`cargo fmt --check` 退出 0；`UPSTREAM.md` 的文件清单与 `src/codex/` 下的文件一一对应。
 
 ### AGX-2 契约增量
 
@@ -137,7 +137,7 @@ AutomationStore → 持久认领 → RunAdmission → 同一运行入口
 
 - **目的**　取得 macOS Seatbelt 沙箱与命令安全判定，支持 Apple 芯片与 Intel。
 - **前置**　AGX-1、AGX-2。读[命令执行与沙箱](../modules/agent.md#命令执行与沙箱)。
-- **文件**　创建 `crates/agent/src/codex/sandboxing.rs`，填充 `src/codex/sandboxing/`（已由 AGX-1 复制策略文件），创建 `tests/sandbox.rs`。
+- **文件**　创建 `crates/agent/src/sandbox.rs`，填充 `src/codex/sandboxing/`（已由 AGX-1 复制策略文件），创建 `tests/sandbox.rs`。
 - **接口**　`SandboxPolicy`（`ReadOnly`、`WorkspaceWrite`）；`build_profile(policy, environment) -> String`；`run(CommandRequest, environment, cancel) -> Result<CommandResult, SandboxError>`；固定路径 `/usr/bin/sandbox-exec`。`tests/sandbox.rs` 直接调用 `sandbox-exec` 验证策略文件。
 - **步骤**
   1. 用 `include_str!` 加载三个策略文件，拼接只读、工作区写、保护路径与网络拒绝规则；路径先规范化，避免 `/var` 与 `/private/var` 不一致。
@@ -145,16 +145,16 @@ AutomationStore → 持久认领 → RunAdmission → 同一运行入口
   3. 取消或超时时向整个进程组发送 `SIGKILL` 并等待收尾；输出按字符上限截断。
   4. 在 `tests/sandbox.rs` 用临时目录验证根内写入、根外写入、保护路径、只读与网络。
 - **注意事项与陷阱**　不要在 Openflow 文件中写 `unsafe`；终止进程组用 `/bin/kill`。受保护路径列表来自 `ExecutionEnvironment`，不要硬编码画布文件。非 macOS 返回 `SandboxUnavailable`。
-- **测试**　`sandbox.rs`（仅 macOS）：根内写入成功；根外写入被拒；`protected_paths` 下写入被拒；`ReadOnly` 下任何写入被拒；网络连接被拒。`codex::sandboxing` 的单测覆盖 profile、取消与敏感环境过滤。
+- **测试**　`sandbox.rs`（仅 macOS）：根内写入成功；根外写入被拒；`protected_paths` 下写入被拒；`ReadOnly` 下任何写入被拒；网络连接被拒。`sandbox` 的单测覆盖 profile、取消与敏感环境过滤。
 - **日志**　沙箱选择与拒绝 `debug`，只记录沙箱类型、退出类别、耗时。**i18n**　无。
 - **来源 Codex**　`codex-rs/sandboxing/src/seatbelt*.sbpl`（已复制，AGX-1）；`sandboxing/src/seatbelt.rs` 与 `shell-command/` 只作行为参考，沙箱调用和已知安全判定由本任务编写。
-- **完成条件**　`cargo test -p agent --locked --lib -- codex::sandboxing` 与 `cargo test -p agent --locked --test sandbox` 在 macOS 退出 0。
+- **完成条件**　`cargo test -p agent --locked --lib -- sandbox` 与 `cargo test -p agent --locked --test sandbox` 在 macOS 退出 0。
 
 ### AGX-6 补丁与文件端口
 
 - **目的**　让 `apply_patch` 只经 `WorkspaceFiles` 写文件，使补丁写入仍然经过 `workspace`。
 - **前置**　AGX-1、AGX-2。
-- **文件**　创建 `crates/agent/src/codex/apply_patch.rs`，实现 `crates/agent/src/execution.rs`，创建 `tests/patch.rs`。
+- **文件**　创建 `crates/agent/src/patch.rs`，实现 `crates/agent/src/execution.rs`，创建 `tests/patch.rs`。
 - **接口**　`apply_patch::parse(&str) -> Result<Patch, AgentError>`；`Patch::apply(&SandboxedFiles)`；`Patch::views() -> Vec<PatchFileView>`。`execution.rs` 的 `SandboxedFiles` 包装 `Arc<dyn WorkspaceFiles>` 与 `ExecutionEnvironment`，逐组件校验根、拒绝保护路径。
 - **步骤**
   1. 实现 `*** Begin Patch`、`*** Add File:`、`*** Update File:`、`*** Delete File:`、`*** Move to:`、`@@` 与 `+`/`-`/空格行的解析。
@@ -164,7 +164,7 @@ AutomationStore → 持久认领 → RunAdmission → 同一运行入口
 - **测试**　`patch.rs`：新增、修改、删除、移动；根外路径、保护路径被拒；修订冲突原文件不变。
 - **日志**　补丁应用 `info`（文件数、增删行数、耗时，不记路径与内容）。**i18n**　无。
 - **来源 Codex**　`apply-patch/src/parser.rs` 与 `apply-patch/src/lib.rs` 的补丁语法只作行为参考；解析与应用由本任务编写，写入经 `WorkspaceFiles`。
-- **完成条件**　`cargo test -p agent --locked --lib -- codex::apply_patch` 与 `cargo test -p agent --locked --test patch` 退出 0。
+- **完成条件**　`cargo test -p agent --locked --lib -- patch` 与 `cargo test -p agent --locked --test patch` 退出 0。
 
 ### AGX-7 上下文与压缩
 

@@ -2081,7 +2081,7 @@ impl RuntimeInner {
                 .arguments
                 .get("patch")
                 .and_then(Value::as_str)
-                .and_then(|input| crate::codex::apply_patch::parse(input).ok())
+                .and_then(|input| crate::patch::parse(input).ok())
         {
             state.publish(AgentEvent::Patch {
                 call_id: call.id.clone(),

@@ -8,15 +8,15 @@ use std::time::{Duration, Instant};
 use futures::future::BoxFuture;
 use serde_json::{Value, json};
 
-use crate::codex::apply_patch;
-use crate::codex::sandboxing::{self, SandboxPolicy};
 use crate::contracts::{
     ApprovalDecision, ApprovalRequest, CommandApproval, ExecutionHost, ExecutionRequest,
     PatchApproval, Tool, ToolAccess, ToolContext, ToolDefinition, ToolError, ToolInvocation,
     ToolOutput, ToolScope,
 };
 use crate::execution::SandboxedFiles;
+use crate::patch;
 use crate::runtime::{RuntimeInner, SessionState};
+use crate::sandbox::{self, SandboxPolicy};
 use crate::session::now_iso;
 
 const DEFAULT_YIELD_MS: u64 = 10_000;
@@ -190,7 +190,7 @@ impl Tool for ExecCommandTool {
             if unsandboxed && (self.scope == ToolScope::Scheduled || context.plan_active()) {
                 return Ok(ToolOutput::failure("当前运行不允许脱离沙箱"));
             }
-            if !sandboxing::available() {
+            if !sandbox::available() {
                 return Err(ToolError::Failed("agent.sandbox_unavailable".to_owned()));
             }
             let environment = self
@@ -249,7 +249,7 @@ impl Tool for ExecCommandTool {
             }
             if !unsandboxed {
                 command.arg("-p");
-                command.arg(sandboxing::build_profile(policy, &environment));
+                command.arg(sandbox::build_profile(policy, &environment));
                 command.arg("--");
                 command.arg(
                     argv.first()
@@ -265,7 +265,7 @@ impl Tool for ExecCommandTool {
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
             command.env_clear();
-            for (key, value) in sandboxing::environment_from(&environment) {
+            for (key, value) in sandbox::environment_from(&environment) {
                 command.env(key, value);
             }
             let mut child = command
@@ -426,7 +426,7 @@ impl Tool for ApplyPatchTool {
                 .get("patch")
                 .and_then(Value::as_str)
                 .ok_or_else(|| ToolError::InvalidArguments("patch".to_owned()))?;
-            let patch = apply_patch::parse(input)?;
+            let patch = patch::parse(input)?;
             let environment = self
                 .host
                 .environment(

@@ -1,17 +1,17 @@
 use std::sync::Arc;
 
-use crate::codex::sandboxing::{CommandRequest, SandboxPolicy};
 use crate::contracts::{
     AgentError, ExecutionEnvironment, ModelSelection, PatchFileView, WorkspaceFiles,
 };
 use crate::execution::SandboxedFiles;
+use crate::sandbox::{CommandRequest, SandboxPolicy};
 
 pub async fn apply_patch(
     files: Arc<dyn WorkspaceFiles>,
     environment: ExecutionEnvironment,
     input: &str,
 ) -> Result<Vec<PatchFileView>, AgentError> {
-    let patch = crate::codex::apply_patch::parse(input)?;
+    let patch = crate::patch::parse(input)?;
     let views = patch.views();
     let sandboxed = SandboxedFiles::new(files, environment);
     patch.apply(&sandboxed).await?;
@@ -62,7 +62,7 @@ pub async fn run_command(
     argv: Vec<String>,
     cancel: types::CancellationToken,
 ) -> Result<CommandOutput, AgentError> {
-    let result = crate::codex::sandboxing::run(
+    let result = crate::sandbox::run(
         CommandRequest {
             argv,
             working_directory: environment.root.clone(),
