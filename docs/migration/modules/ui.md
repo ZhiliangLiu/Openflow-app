@@ -42,7 +42,7 @@
 
 ## 允许的依赖
 
-内部：`app`、`logging` 和自研控件包 `library/node-graph`、`library/rich-text`。业务数据经 `app` 的接口与重导出传入。TrumanMap 的 Bevy 编辑器与后续装配方式见 [trumanmap](trumanmap.md#进程与窗口)。第三方：
+内部：`app`、`logging` 和自研控件包 `library/node-graph`、`library/theme`、`library/rich-text`。业务数据经 `app` 的接口与重导出传入。TrumanMap 的 Bevy 编辑器与后续装配方式见 [trumanmap](trumanmap.md#进程与窗口)。第三方：
 
 | 用途 | 选型 | 说明 |
 |---|---|---|
@@ -160,11 +160,11 @@ Window
 
 | Element Plus（master） | 用量 | GPUI Kit | 处理 |
 |---|---|---|---|
-| `el-button` / `el-button-group` | 595 / 5 | `Button`、`ButtonGroup` | 直接用；变体 primary、默认、secondary、ghost、danger、link，另有纯图标按钮。Kit 中 Large 与 Medium 同高 |
+| `el-button` / `el-button-group` | 598 / 5 | `Button`、`ButtonGroup` | 直接用；变体 primary、默认、secondary、ghost、danger、link，另有纯图标按钮。Kit 中 Large 与 Medium 同高 |
 | `ElMessage` / `ElNotification` | 336 / 8 | `Notification` | 直接用；成功、警告、错误、信息，经 `Root` 的通知层显示 |
-| `el-input`（含 `type="textarea"`） | 111 | `Input`、`Textarea`、`InputGroup` | 直接用；前后缀用 `InputGroupAddon` |
-| `el-form` / `el-form-item` | 27 / 103 | `Form`、`Field` | 直接用；标签左置或上置，错误文本在控件下方 |
-| `el-dropdown` / `el-dropdown-item` | 20 / 88 | `DropdownButton`、`PopupMenu`、`ContextMenu` | 直接用；画布与文件树右键菜单使用同一套菜单 |
+| `el-input`（含 `type="textarea"`） | 112 | `Input`、`Textarea`、`InputGroup` | 直接用；前后缀用 `InputGroupAddon` |
+| `el-form` / `el-form-item` | 27 / 104 | `Form`、`Field` | 直接用；标签左置或上置，错误文本在控件下方 |
+| `el-dropdown` / `el-dropdown-item` | 20 / 89 | `DropdownButton`、`PopupMenu`、`ContextMenu` | 直接用；画布与文件树右键菜单使用同一套菜单 |
 | `el-select` / `el-option` / `el-option-group` | 50 / 85 / 10 | `Select`、`Combobox` | 直接用；需要筛选的用 `Combobox` |
 | `el-alert` | 72 | `Alert` | 直接用；Info、Success、Warning、Error |
 | `ElMessageBox` | 70 | `AlertDialog` | 直接用；删除确认逐项写明目标与范围 |

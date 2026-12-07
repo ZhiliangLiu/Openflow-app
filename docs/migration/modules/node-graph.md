@@ -166,7 +166,7 @@ pub struct GraphConfig { pub min_zoom: f32, pub max_zoom: f32, pub snap: Option<
 
 ## 验收与测试
 
-验收项如下。保留适配包时运行 `cargo test -p node-graph`，采用上游控件时在 `ui` 跑同一组交互验收。GPUI 测试用 `TestAppContext` 或 `VisualTestContext`，计时用 GPUI 执行器。
+验收项如下。控件测试运行 `cargo test -p node-graph`，宿主交互验收在 `ui` 跑同一组行为。GPUI 测试用 `TestAppContext` 或 `VisualTestContext`，计时用 GPUI 执行器。
 
 - **坐标**：屏幕与世界往返、以光标为锚点缩放不漂移、范围夹取。
 - **命中**：端口索引与暴力扫描在随机数据上结果一致（含同距离稳定顺序）；连线命中；框选相交与包含规则。

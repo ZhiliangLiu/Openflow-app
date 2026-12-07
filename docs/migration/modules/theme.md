@@ -45,8 +45,9 @@
 | 用途 | 选型 | 说明 |
 |---|---|---|
 | GPUI 与组件库 | 与 [ui](ui.md) 同源的 GPUI Kit，GPUI 类型经其再导出 | `Hsla`、`Pixels`、`Global` 与 Kit 的 `Theme`、`ThemeMode` 都来自同一源，不另加 `gpui` 依赖 |
-| 序列化 | `serde` | `ThemePreference`、`ColorPalette` |
+| 序列化 | `serde` | `ThemePreference` |
 | 外部调色板解析 | `serde_json`、`toml` | 仅用于 `ThemeRegistry::load_palette` |
+| 错误派生 | `thiserror` | `PaletteError` 的 `std::error::Error` 实现 |
 | 日志 | `tracing` | 见[设计](#日志与横切要求) |
 
 ## 设计
@@ -176,7 +177,7 @@ flowchart LR
 | `paper` | Paper | 暖调纸感、低眩光，用于长文本阅读与夜间使用；暗色文字为米白而非纯白，强调色为赭红 |
 | `tide` | Tide | 冷调石板灰配靛紫品牌强调色，用于需要品牌感的默认工作区 |
 
-暗色模式的最深表面为 `#161616`、`#1B1815`、`#0E1320`，不使用纯黑 `#000000`；表面按 `canvas` < `sunken` < `panel` < `node` < `raised` 逐级提亮，使层级在暗色下依旧可辨。`surface/scrim`、`accent/subtle`、`state/*`、`effect/*` 带透明度，其余为不透明色。
+暗色模式的最深表面为 `#161616`、`#1B1815`、`#0E1320`，不使用纯黑 `#000000`；表面按 `canvas` → `sunken` → `panel` → `node` → `raised` 的次序提亮（浅色下相邻层级可同色），使层级在暗色下依旧可辨。`surface/scrim`、`accent/subtle`、`state/*`、`effect/*` 带透明度，其余为不透明色。
 
 #### 语义色
 
@@ -304,7 +305,7 @@ flowchart LR
 
 ### 外部调色板
 
-`ThemeRegistry` 持有内置调色板和外部调色板。外部调色板是 `ColorPalette` 的 JSON 或 TOML 表示：`id`、`name`、`light`、`dark`，后两者的键为令牌名，即 Figma 变量名去掉首段前缀（如 `"surface/canvas" = "#F3F3F3"`）。
+`ThemeRegistry` 持有内置调色板和外部调色板。外部调色板以 JSON 或 TOML 给出 `id`、`name`、`light`、`dark`；`light`、`dark` 是扁平表，键为令牌名，即 Figma 变量名去掉首段前缀（如 `"surface/canvas": "#F3F3F3"`）。`load_palette` 把它解析为 `ColorPalette`。
 
 - 未知字段忽略，以便新版本的调色板文件在旧版本中仍可加载。
 - 缺失令牌或无法解析的颜色返回 `PaletteError`，指明模式与令牌名；不以默认值补齐，避免出现看似可用却不可读的组合。
@@ -370,7 +371,13 @@ pub struct ThemePreference {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct PaletteId(pub String);
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+impl Default for PaletteId {
+    fn default() -> Self {
+        PaletteId("graphite".into())
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct ColorPalette {
     pub id: PaletteId,
     pub name: String,
@@ -378,7 +385,7 @@ pub struct ColorPalette {
     pub dark: ColorTokens,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug)]
 pub struct ColorTokens {
     pub surface: SurfaceColors,
     pub text: TextColors,
@@ -390,13 +397,21 @@ pub struct ColorTokens {
     pub effect: EffectColors,
 }
 
+#[derive(Clone, Debug)]
 pub struct SurfaceColors { pub canvas: Hsla, pub panel: Hsla, pub sunken: Hsla, pub raised: Hsla, pub node: Hsla, pub scrim: Hsla }
+#[derive(Clone, Debug)]
 pub struct TextColors { pub primary: Hsla, pub secondary: Hsla, pub muted: Hsla, pub on_accent: Hsla }
+#[derive(Clone, Debug)]
 pub struct BorderColors { pub default: Hsla, pub subtle: Hsla, pub focus: Hsla }
+#[derive(Clone, Debug)]
 pub struct AccentColors { pub default: Hsla, pub hover: Hsla, pub subtle: Hsla, pub text: Hsla }
+#[derive(Clone, Debug)]
 pub struct StateColors { pub hover: Hsla, pub pressed: Hsla, pub selected: Hsla }
+#[derive(Clone, Debug)]
 pub struct StatusColors { pub success: Hsla, pub warning: Hsla, pub danger: Hsla, pub info: Hsla }
+#[derive(Clone, Debug)]
 pub struct CanvasColors { pub grid: Hsla, pub edge: Hsla, pub edge_active: Hsla, pub port: Hsla }
+#[derive(Clone, Debug)]
 pub struct EffectColors { pub shadow: Hsla, pub highlight: Hsla }
 
 #[derive(Clone, Debug)]
@@ -429,7 +444,7 @@ pub struct AppTheme {
     pub colors: ColorTokens,
 }
 
-impl gpui::Global for AppTheme {}
+impl gpui_kit::Global for AppTheme {}
 
 impl AppTheme {
     pub fn resolve(style: &StyleTokens, palette: &ColorPalette, mode: ResolvedMode, accent_override: Option<Rgba>) -> AppTheme;
@@ -465,9 +480,9 @@ pub fn apply_to_kit(theme: &AppTheme, kit: &mut gpui_kit::component::Theme);
 | `ThemeRegistry::resolve` | 调色板 id 未注册时使用 `graphite` 并记 `warn`，从不失败 |
 | `AppTheme::shadow` | 返回该层级的投影序列；值为零的投影（如 Precision 的面板）返回空序列 |
 | `AppTheme::top_highlight` | `highlight.offset_y` 为 0 时返回 `None` |
-| `apply_to_kit` | 在 `gpui_kit::component::Theme::update(cx, \|kit\| apply_to_kit(&theme, kit))` 中调用。确定映射：`mode` ← `ResolvedMode`，`background` ← `surface.canvas`，`surface` ← `surface.panel`，`foreground` ← `text.primary`，`muted` ← `surface.sunken`，`border` ← `border.default`，`primary` ← `accent.default`，`destructive` ← `status.danger`，`radius` ← `style.radius.md`。Kit 的其余字段见[待定问题](#待定问题) |
+| `apply_to_kit` | 在 `gpui_kit::component::Theme::update(cx, \|kit\| apply_to_kit(&theme, kit))` 中调用。确定映射：`mode` ← `ResolvedMode`，`background` ← `surface.canvas`，`popover` ← `surface.panel`，`foreground` ← `text.primary`，`muted` ← `surface.sunken`，`border` ← `border.default`，`primary` ← `accent.default`，`danger` ← `status.danger`，`radius` ← `style.radius.md`。Kit 的其余字段见[待定问题](#待定问题) |
 
-`Hsla`、`Rgba`、`BoxShadow` 为经 GPUI Kit 再导出的 GPUI 类型。本包是 `library/` 控件基础设施，契约中的 GPUI 类型只在 `ui` 与 `library/` 控件包之间交换，不进入业务 crate。
+`Hsla`、`Rgba`、`BoxShadow` 为经 GPUI Kit 再导出的 GPUI 类型。本包是 `library/` 控件基础设施，契约中的 GPUI 类型只在 `ui` 与 `library/` 控件包之间交换，不进入业务 crate。`Hsla` 与 `Rgba` 不带 serde 实现；`ThemePreference::accent_override` 用本包的十六进制适配器以 `#rrggbb` 读写。
 
 ### 需要的端口
 
@@ -501,7 +516,7 @@ pub struct ContrastFailure { pub mode: ResolvedMode, pub foreground: &'static st
 ### 数据格式
 
 - **`ThemePreference`**：由 `ui` 写入设置，见[对其他模块的要求](#对其他模块的要求)。字段只增；删除或改名的字段须继续接受旧名。
-- **外部调色板**：JSON 或 TOML，结构同 `ColorPalette`，令牌键为令牌名，颜色为 `#rrggbb` 或 `#rrggbbaa`。规则见[外部调色板](#外部调色板)。
+- **外部调色板**：JSON 或 TOML，字段为 `id`、`name`、`light`、`dark`；`light`、`dark` 是令牌名到颜色的扁平表，颜色为 `#rrggbb` 或 `#rrggbbaa`。规则见[外部调色板](#外部调色板)。
 
 ### 并发与线程
 
