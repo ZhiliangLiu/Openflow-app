@@ -900,7 +900,7 @@ fn emit(inputs: &FrameInputs, event: GraphEvent, window: &mut Window, cx: &mut A
     window.refresh();
 }
 
-fn event_name(event: &GraphEvent) -> &'static str {
+pub(crate) fn event_name(event: &GraphEvent) -> &'static str {
     match event {
         GraphEvent::NodesMoved(_) => "nodes_moved",
         GraphEvent::NodeResized(_, _) => "node_resized",
@@ -920,7 +920,7 @@ fn event_name(event: &GraphEvent) -> &'static str {
     }
 }
 
-fn event_count(event: &GraphEvent) -> usize {
+pub(crate) fn event_count(event: &GraphEvent) -> usize {
     match event {
         GraphEvent::NodesMoved(positions) => positions.len(),
         GraphEvent::NodeResized(_, _) => 1,

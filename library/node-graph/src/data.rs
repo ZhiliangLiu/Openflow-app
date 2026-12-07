@@ -284,7 +284,11 @@ impl GraphData {
     }
 
     pub(crate) fn node_rect(&self, id: &NodeId) -> Option<Rect> {
-        self.node_record(id).map(|record| record.rect)
+        self.node_index.rect(id)
+    }
+
+    pub(crate) fn nodes(&self) -> impl Iterator<Item = &GraphNode> {
+        self.nodes.iter().map(|record| &record.node)
     }
 
     pub(crate) fn node_sequence(&self, id: &NodeId) -> Option<u32> {
@@ -415,7 +419,7 @@ impl GraphData {
             Some(record) => (
                 record.node.layer,
                 selection.contains_node(id),
-                record.sequence,
+                self.node_sequence(id).unwrap_or(record.sequence),
             ),
             None => (i32::MIN, false, u32::MAX),
         });

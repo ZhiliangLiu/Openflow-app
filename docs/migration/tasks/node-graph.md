@@ -813,7 +813,7 @@ impl MiniMap {
   - `center_on_keeps_zoom_when_none`。
   - `minimap_click_centers_view`、`minimap_drag_pans`、`minimap_wheel_zooms`。
   - `minimap_node_events_report_click_double_click_and_hover`。
-- **完成条件**：`cargo test -p node-graph --test integration --locked controller::` 报告 6 passed；`cargo clippy -p node-graph --all-targets --locked -- --deny warnings` 通过；模块规格的契约与代码一致。
+- **完成条件**：`cargo test -p node-graph --test integration --locked controller::` 报告 7 passed；`cargo clippy -p node-graph --all-targets --locked -- --deny warnings` 通过；模块规格的契约与代码一致。
 
 ### T9 大图示例与人工验收
 
@@ -848,7 +848,7 @@ impl MiniMap {
 | 命令 | 预期 |
 |---|---|
 | `cargo build -p node-graph --locked` | 成功，无警告 |
-| `cargo test -p node-graph --locked` | 单元测试 26 passed、1 ignored；集成测试 36 passed；示例编译成功 |
+| `cargo test -p node-graph --locked` | 单元测试 26 passed、1 ignored；集成测试 39 passed；示例编译成功 |
 | `cargo clippy -p node-graph --all-targets --locked -- --deny warnings` | 通过 |
 | `cargo fmt --check` | 无输出 |
 | `cargo metadata --locked --format-version 1 \| jq -r '.packages[] \| select(.name == "node-graph") \| .dependencies[] \| "\(.name) \(.kind // "normal") \(.path // "registry")"'` | 恰好四行：`gpui-kit normal registry`、`theme normal <仓库>/library/theme`、`tracing normal registry`、`gpui-kit dev registry`；没有任何路径含 `/crates/`，没有 `types`、`logging` |
@@ -885,7 +885,7 @@ impl MiniMap {
 | 旧版对照：吸附半径与选择规则 | `GraphConfig::default` 的 `connection_radius 20` 与 `viewport::tests::snap_matches_master_rounding`；`spatial::tests::port_grid_matches_brute_force`（旧补丁的候选与同距规则）；`spatial::tests::marquee_partial_and_contain_rules`（`SelectionMode.Partial`）；与阶段 0 记录的基准值逐项比较后填 §7.3 |
 | 渲染：`LevelOfDetail` 回调与节点按变换定位 | `render::node_elements_follow_viewport_transform`、`node_content_scales_with_zoom`、`detail_level_resolver_receives_zoom` |
 | 测量回传 | `render::unmeasured_node_reports_measured_size_once` |
-| 小地图与控制器 | `controller::*` 6 个测试 |
+| 小地图与控制器 | `controller::*` 7 个测试 |
 
 ### 7.3 人工验收记录
 

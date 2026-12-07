@@ -51,6 +51,7 @@ use crate::contracts::PortRef;
 use crate::contracts::Selection;
 use crate::contracts::Size;
 use crate::contracts::Viewport;
+use crate::controller::GraphController;
 use crate::data::GraphData;
 use crate::edge_path::EdgeGeometry;
 use crate::edge_path::port_anchor;
@@ -90,6 +91,7 @@ pub struct NodeGraph {
     validator: Option<ConnectionValidator>,
     detail_level: Option<DetailResolver>,
     node_renderer: Option<NodeRenderer>,
+    controller: Option<GraphController>,
 }
 
 impl NodeGraph {
@@ -104,6 +106,7 @@ impl NodeGraph {
             validator: None,
             detail_level: None,
             node_renderer: None,
+            controller: None,
         }
     }
 
@@ -150,6 +153,11 @@ impl NodeGraph {
         self.node_renderer = Some(Rc::new(renderer));
         self
     }
+
+    pub fn controller(mut self, controller: &GraphController) -> Self {
+        self.controller = Some(controller.clone());
+        self
+    }
 }
 
 impl IntoElement for NodeGraph {
@@ -193,6 +201,7 @@ impl IntoElement for NodeGraph {
                 validator: self.validator,
                 detail_level: self.detail_level,
                 node_renderer: self.node_renderer,
+                controller: self.controller,
             })
     }
 }
@@ -207,6 +216,7 @@ pub(crate) struct GraphCanvas {
     validator: Option<ConnectionValidator>,
     detail_level: Option<DetailResolver>,
     node_renderer: Option<NodeRenderer>,
+    controller: Option<GraphController>,
 }
 
 pub(crate) struct CanvasFrame {
@@ -612,6 +622,9 @@ impl GraphCanvas {
             on_event: self.on_event.clone(),
             validator: self.validator.clone(),
         });
+        if let Some(controller) = &self.controller {
+            controller.attach(inputs.clone());
+        }
         *state.key_inputs.borrow_mut() = Some((hitbox.clone(), inputs.clone()));
         if state.key_subscription.is_none() {
             let key_inputs = state.key_inputs.clone();

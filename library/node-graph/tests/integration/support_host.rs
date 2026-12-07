@@ -2,6 +2,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use gpui_kit::AppContext;
+use gpui_kit::Bounds;
 use gpui_kit::Context;
 use gpui_kit::Entity;
 use gpui_kit::InteractiveElement;
@@ -22,10 +23,12 @@ use node_graph::DetailLevel;
 use node_graph::EdgeId;
 use node_graph::EdgeStyle;
 use node_graph::GraphConfig;
+use node_graph::GraphController;
 use node_graph::GraphData;
 use node_graph::GraphEdge;
 use node_graph::GraphEvent;
 use node_graph::GraphNode;
+use node_graph::MiniMap;
 use node_graph::NodeGraph;
 use node_graph::NodeId;
 use node_graph::Point;
@@ -52,6 +55,9 @@ pub struct Host {
     pub detail_threshold: f32,
     pub node_rem_width: Option<f32>,
     pub node_rem_height: f32,
+    pub controller: Option<GraphController>,
+    pub canvas_bounds: Option<Bounds<Pixels>>,
+    pub show_minimap: bool,
 }
 
 impl Host {
@@ -76,6 +82,9 @@ impl Host {
             detail_threshold: 0.5,
             node_rem_width: None,
             node_rem_height: 4.0,
+            controller: None,
+            canvas_bounds: None,
+            show_minimap: false,
         }
     }
 
@@ -132,36 +141,63 @@ impl Render for Host {
         if !self.accept_connections {
             graph = graph.validate_connection(|_, _| false);
         }
-        div().size_full().relative().child(
-            graph
-                .on_event(move |event, _window, cx| {
-                    events.borrow_mut().push(event.clone());
-                    weak.update(cx, |host, cx| host.apply(event, cx)).unwrap();
-                })
-                .detail_level(move |zoom| {
-                    if zoom < threshold {
-                        DetailLevel::Simplified
-                    } else {
-                        DetailLevel::Full
-                    }
-                })
-                .node_renderer(move |id, level, _window, _cx| {
-                    rendered.borrow_mut().push(id.clone());
-                    levels.borrow_mut().push((id.clone(), level));
-                    let label = format!("node-{}", id.as_str());
-                    let mut element = div().size_full().debug_selector(move || label);
-                    if let Some(width) = rem_width {
-                        let content_label = format!("content-{}", id.as_str());
-                        element = element.child(
-                            div()
-                                .w(rems(width))
-                                .h(rems(rem_height))
-                                .debug_selector(move || content_label),
-                        );
-                    }
-                    element.into_any_element()
-                }),
-        )
+        if let Some(controller) = &self.controller {
+            graph = graph.controller(controller);
+        }
+        let graph = graph
+            .on_event(move |event, _window, cx| {
+                events.borrow_mut().push(event.clone());
+                weak.update(cx, |host, cx| host.apply(event, cx)).unwrap();
+            })
+            .detail_level(move |zoom| {
+                if zoom < threshold {
+                    DetailLevel::Simplified
+                } else {
+                    DetailLevel::Full
+                }
+            })
+            .node_renderer(move |id, level, _window, _cx| {
+                rendered.borrow_mut().push(id.clone());
+                levels.borrow_mut().push((id.clone(), level));
+                let label = format!("node-{}", id.as_str());
+                let mut element = div().size_full().debug_selector(move || label);
+                if let Some(width) = rem_width {
+                    let content_label = format!("content-{}", id.as_str());
+                    element = element.child(
+                        div()
+                            .w(rems(width))
+                            .h(rems(rem_height))
+                            .debug_selector(move || content_label),
+                    );
+                }
+                element.into_any_element()
+            });
+        let canvas = match self.canvas_bounds {
+            Some(bounds) => div()
+                .absolute()
+                .left(bounds.origin.x)
+                .top(bounds.origin.y)
+                .w(bounds.size.width)
+                .h(bounds.size.height)
+                .child(graph),
+            None => div().size_full().child(graph),
+        };
+        let mut root = div().size_full().relative().child(canvas);
+        if self.show_minimap
+            && let Some(controller) = &self.controller
+        {
+            root = root.child(
+                div()
+                    .absolute()
+                    .right(px(10.0))
+                    .bottom(px(10.0))
+                    .w(px(200.0))
+                    .h(px(150.0))
+                    .debug_selector(|| "minimap".to_string())
+                    .child(MiniMap::new("minimap", self.graph.clone(), controller)),
+            );
+        }
+        root
     }
 }
 
