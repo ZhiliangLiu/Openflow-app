@@ -24,7 +24,7 @@
 | 1 | 契约与脚手架 | TYP-1、TYP-2、LOG-1、WS-1、CV-1、PRV-1、AG-1、AG-2、CN-1、CN-2、CN-3、APP-1 |
 | 2 | 模块内修复 | LOG-2、LOG-3、LOG-4、LOG-5、WS-2、WS-3、WS-4、WS-5、WS-6、WS-7、WS-8、CV-2、CV-3、CV-4、CV-5、CV-6、PRV-2、PRV-3、PRV-4、PRV-5、AG-3、AG-4、AG-5、AG-6、AG-7、AG-8、AG-9、CN-4、CN-5、CN-6、CN-7、APP-2、APP-3 |
 | 3 | app 装配 | APP-4、APP-5、APP-6、APP-7、APP-8、APP-9、APP-11 |
-| 4 | 验证与收口 | LOG-6、LOG-7、LOG-8、LOG-9、WS-9、WS-10、WS-11、CV-7、CV-8、CV-9、PRV-6、PRV-7、PRV-8、PRV-9、AG-10、AG-11、AG-12、AG-13、AG-14、CN-8、CN-9、CN-10、APP-10 |
+| 4 | 验证与收口 | LOG-6、LOG-7、LOG-8、LOG-9、WS-9、WS-10、WS-11、CV-7、CV-8、CV-9、PRV-6、PRV-7、PRV-8、PRV-9、CN-8、CN-9、CN-10、APP-10 |
 
 | 任务 | 模块 | 波次 | 前置 | 触及的 crates 文件 |
 |---|---|---|---|---|
@@ -77,11 +77,6 @@
 | AG-7 | agent | 2 | AG-1、AG-2 | `crates/agent/src/runtime.rs`、`crates/agent/src/modes.rs`、`crates/agent/tests/lifecycle.rs`（新） |
 | AG-8 | agent | 2 | AG-1、AG-2 | `crates/agent/src/builtin_tools.rs`、`crates/agent/src/team.rs`、`crates/agent/tests/team.rs`（新）、`crates/agent/tests/fixtures/storyboard-team/`（新） |
 | AG-9 | agent | 2 | AG-1、AG-2 | `crates/agent/src/temporary.rs`、`crates/agent/tests/temporary.rs`（新） |
-| AG-10 | agent | 4 | AG-4 | `crates/agent/tests/legacy.rs`（新）、`crates/agent/tests/fixtures/` 下的真实录制样本与 `README.md` |
-| AG-11 | agent | 4 | AG-5、AG-6 | `crates/agent/tests/patches.rs`（新）、`crates/agent/tests/prompt.rs`（新）、`crates/agent/tests/snapshots/`（新） |
-| AG-12 | agent | 4 | AG-5、AG-7 | `crates/agent/tests/replay.rs`（新）、`crates/agent/tests/resubscribe.rs`（新） |
-| AG-13 | agent | 4 | AG-3、AG-5 | `crates/agent/tests/logging.rs`（新） |
-| AG-14 | agent | 4 | AG-3 | `crates/agent/tests/automation_process.rs`（新） |
 | CN-1 | connectors | 1 | 无 | `crates/connectors/src/browser.rs`、`crates/connectors/tests/browser.rs` |
 | CN-2 | connectors | 1 | 无 | `crates/connectors/src/mcp.rs`、`crates/connectors/tests/mcp.rs`、`crates/connectors/tests/fixtures/mcp/` |
 | CN-3 | connectors | 1 | 无 | `crates/connectors/src/mcp_bundle.rs`、`crates/connectors/tests/mcp_bundle.rs`、`crates/connectors/tests/fixtures/mcp_bundle/` |
@@ -1596,102 +1591,6 @@ cargo metadata --locked --no-deps --format-version 1
 - **完成条件**：通用命令（agent）退出 0；`cargo test -p agent --locked --test temporary` 通过。
 - **关闭的 issue**：`agent-temporary-session`。
 
-### AG-10
-
-**旧会话与自动化夹具的真实样本**
-
-- **目的**：用真实旧数据证明格式兼容与压缩切点。
-- **前置**：AG-4。
-- **文件**：创建 `crates/agent/tests/legacy.rs`；替换 `crates/agent/tests/fixtures/` 下的合成样本并更新 `README.md`。
-- **接口**：无。
-- **步骤**：
-  1. 使用 `bun.lock` 锁定的 Pi 0.85.1 与 Openflow 补丁，在临时工作区离线录制 v1/v2/v3、分支、压缩、自定义条目、子 Agent、目标轮次与 `agentAutomations.json`。
-  2. 按 README 的脱敏规则处理，保留记录顺序与未知字段，README 记录来源与 SHA-256。
-  3. 同一批样本比较叶、投影、压缩摘要与 CJK 估算，记录差异。
-- **注意事项与陷阱**：不放任何路径、密钥与个人内容。
-- **测试**：`legacy.rs`：每个样本的打开、续写、重开与原字节往返。
-- **日志**：无。
-- **i18n**：无。
-- **来源 master**：`apps/server/src/agent/runtime/sessions.ts`、`patches/*`。
-- **完成条件**：通用命令（agent）退出 0；`cargo test -p agent --locked --test legacy` 通过；README 含来源、校验和与压缩切点对照。
-- **关闭的 issue**：`agent-legacy-fixtures`。
-
-### AG-11
-
-**Pi 补丁逐条回归与提示词快照**
-
-- **目的**：补丁行为与提示词输出有可对照的测试。
-- **前置**：AG-5、AG-6。
-- **文件**：创建 `crates/agent/tests/patches.rs`、`crates/agent/tests/prompt.rs`、`crates/agent/tests/snapshots/`。
-- **接口**：无。
-- **步骤**：
-  1. 从 `patches/piAgentCore.patch` 与 `patches/piCodingAgent.patch` 提取行为清单，每条一个用例，用例名带条目标识。
-  2. CJK 估算与普通字符的固定样本比较，记录与旧版压缩切点的差异。
-  3. 用 `insta` 快照固定默认、无工具、有技能、计划模式、定时任务与宿主环境优先级下的 `build_system_prompt` 输出，覆盖 50000 字符上限、空自定义提示词与资源追加顺序。
-- **注意事项与陷阱**：快照需人工审阅后再提交；`insta` 已是 agent 的测试依赖，不新增依赖。
-- **测试**：同上。
-- **日志**：无。
-- **i18n**：无（系统提示词不是界面文案）。
-- **来源 master**：`patches/piAgentCore.patch`、`patches/piCodingAgent.patch`、`apps/server/src/agent/runtime/prompt.ts`。
-- **完成条件**：通用命令（agent）退出 0；`cargo test -p agent --locked --test patches --test prompt` 通过。
-- **关闭的 issue**：`agent-pi-patch-coverage`、`agent-prompt-snapshot`。
-
-### AG-12
-
-**推理回传范围与事件重订阅并发**
-
-- **目的**：证明推理数据只在正确范围回传，快照与增量在并发下一致。
-- **前置**：AG-5、AG-7。
-- **文件**：创建 `crates/agent/tests/replay.rs`、`crates/agent/tests/resubscribe.rs`。
-- **接口**：无。
-- **步骤**：
-  1. `replay.rs`：可记录 `TextRequest` 的脚本模型，覆盖同供应商同协议重开、切换供应商、协议、连接修订、失败流、取消流；对快照、`AgentEvent`、日志断言不含 `data`。
-  2. `resubscribe.rs`：阻塞模型与可控广播容量，覆盖快照与增量并发、落后后的 `ResyncRequired`、提问挂起、取消、失败终态、子 Agent 事件转发；最终快照与持久 JSONL 的投影一致。
-- **注意事项与陷阱**：并发测试用确定性的通道与暂停点，不用 `sleep` 竞争。
-- **测试**：同上。
-- **日志**：日志捕获复用 AG-13 的捕获器（若 AG-13 未完成，在本文件内自建）。
-- **i18n**：无。
-- **来源 master**：`apps/server/src/agent/runtime/requests.ts`、`apps/web/src/components/agent/replyStream.ts`。
-- **完成条件**：通用命令（agent）退出 0；`cargo test -p agent --locked --test replay --test resubscribe` 通过。
-- **关闭的 issue**：`agent-reasoning-replay-coverage`、`agent-event-resubscribe-coverage`。
-
-### AG-13
-
-**日志脱敏回归**
-
-- **目的**：防止提示词、回复、附件正文与工具参数进入 `info` 及以上日志。
-- **前置**：AG-3、AG-5。
-- **文件**：创建 `crates/agent/tests/logging.rs`。
-- **接口**：无。
-- **步骤**：用 `tracing` 捕获器记录运行日志，覆盖正常、工具失败、模型失败、重试、压缩、取消与自动化认领；断言 `info` 及以上只含 ID、计数、字节数、耗时与稳定码，`debug` 不含外部消息原文。
-- **注意事项与陷阱**：捕获器按线程局部订阅，异步测试用 `tracing::subscriber::with_default` 与 `#[tokio::test(flavor = "current_thread")]`。
-- **测试**：同上。
-- **日志**：本任务即日志验证。
-- **i18n**：无。
-- **来源 master**：无。
-- **完成条件**：通用命令（agent）退出 0；`cargo test -p agent --locked --test logging` 通过。
-- **关闭的 issue**：`agent-logging-redaction`。
-
-### AG-14
-
-**数据根租约、休眠与退出期限的跨进程与跨平台验证**
-
-- **目的**：用真实文件租约与子进程验证认领独占、休眠恢复与退出期限。
-- **前置**：AG-3。
-- **文件**：创建 `crates/agent/tests/automation_process.rs`。
-- **接口**：无。
-- **步骤**：
-  1. 用 `std::process::Command` 启动测试二进制自身的子进程模式，两个进程竞争同一临时数据根的文件锁（锁实现用 `app` 的 `AutomationStore` 适配的最小测试版本，放在测试内），断言只有一个认领成功。
-  2. 可推进的时钟覆盖 `next_schedule_at`、60 秒复查与 `stop_automations(timeout)` 在运行中请求、工具与提问等待下的收口。
-  3. 在 macOS、Windows、Linux 运行同一组样本并记录差异。
-- **注意事项与陷阱**：不新增依赖；子进程模式用环境变量区分，不依赖外部命令。
-- **测试**：同上。
-- **日志**：无。
-- **i18n**：无。
-- **来源 master**：`apps/server/src/agent/runtime/automations.ts`。
-- **完成条件**：三个平台上 `cargo test -p agent --locked --test automation_process --test automation` 通过；`cargo test -p app --locked` 通过（由 app 任务承接）。仓库内没有 CI 配置，平台结果记录在 PR 描述与 `issues/agent-cross-platform-verification.md`。
-- **关闭的 issue**：`agent-cross-platform-verification`。
-
 ## connectors
 
 ### CN-1
@@ -2118,9 +2017,9 @@ git diff --check
 |---|---|
 | 契约与代码一致 | 各模块波次 1 任务的接口栏与模块规格逐项对照；LOG-9 的词表测试 |
 | fmt、clippy、test | 各任务完成条件中的命令 |
-| 验收项与旧数据往返 | 波次 4 的夹具任务：WS-10、CV-8、PRV-6、PRV-8、AG-10、CN-9、APP-9 |
+| 验收项与旧数据往返 | 波次 4 的夹具任务：WS-10、CV-8、PRV-6、PRV-8、CN-9、APP-9 |
 | 依赖边 | 本节依赖图检查 |
-| 取消、失败、进度路径 | 各任务测试栏中的取消与失败用例，AG-12、CN-8 |
+| 取消、失败、进度路径 | 各任务测试栏中的取消与失败用例，CN-8 |
 | 待定问题如实列出 | 模块规格的待定问题章节 |
 | 范围检查 | 任务不引入服务器、租户或必需的外部服务 |
 

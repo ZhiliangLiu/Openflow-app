@@ -32,11 +32,22 @@ Rules for every crate under `crates/`. The repository root `AGENTS.md` applies a
   ```
 * Avoid `panic!`, `unreachable!`, `.unwrap()` and clippy rule ignores. Prefer `if let` and let chains to handle fallibility.
 * Prefer exhaustive `match` expressions without wildcard (`_`) arms over `matches!`, so new enum variants require explicit handling.
-* Never add `unsafe` code to this repository. Use a safe standard or third-party API; if a capability appears to require an `unsafe` block or direct FFI, stop and report the gap instead. Prefer `#[expect(...)]` over `#[allow(...)]` if clippy must be disabled.
+* Never add `unsafe` code that Openflow writes. Use a safe standard or third-party API; if a capability appears to require an `unsafe` block or direct FFI, stop and report the gap instead. Copied upstream files keep the `unsafe` they came with (see [Copied upstream code](#copied-upstream-code)). Prefer `#[expect(...)]` over `#[allow(...)]` if clippy must be disabled.
 * Prefer top-level imports over local imports or fully qualified names.
 * Avoid `Kind` as a type-name suffix. Name the type after what its variants are.
 * Spell `Context` out: name a context type `ComboboxTriggerContext`, never `...Ctx`. `cx` is reserved for GPUI's `App`, `Context<T>` and `AsyncApp`.
 * Public data types: keep fields private and construct with a builder where the type crosses a crate boundary; mark public structs that expose `pub` fields `#[non_exhaustive]` and implement `Default`, so adding a field is not a breaking change.
+
+## Copied upstream code
+
+Files copied from an Apache-2.0 or MIT project stay diffable against upstream, so they are exempt from the rules above on comments, `unwrap`, `panic!`, `unreachable!`, `unsafe`, `mod.rs`, `let _ =`, wildcard `match` arms, naming and the ban on calling `tracing` directly.
+
+* Keep the upstream comments, license headers and `unsafe` blocks. Put one line at the top of each file naming the upstream repository, path and revision, and whether the file is `verbatim` or `adapted`.
+* Keep the upstream `LICENSE` and `NOTICE` in the crate directory. List every copied file, its upstream path and its status in the crate's `UPSTREAM.md`, together with the pinned upstream revision.
+* Copied files live only under one subtree of the crate, declared from a single module file that carries the `#[allow(...)]` attributes for the lints that subtree trips. Openflow-written files never sit in that subtree and reach it only through that module's re-exports.
+* `cargo fmt --check` and `cargo clippy --workspace --all-targets --all-features -- --deny warnings` still pass. Run `cargo fmt` over the copied subtree once after copying; formatting changes do not make a file `adapted`.
+* Adapters between copied code and Openflow contracts are Openflow-written code and follow every rule above.
+* Never copy GPL, AGPL or unlicensed code.
 
 ## Naming
 
@@ -50,7 +61,7 @@ Follow the Rust API Guidelines and the default `rustc`/`clippy` lints:
 
 ## Data compatibility
 
-* Existing projects (canvas, conversations, settings) must open in place. Keep unknown fields on round trip, e.g. with `#[serde(flatten)] extra: Map<String, Value>`.
+* Existing projects (canvas, settings) must open in place. Session files written by `master` are not migrated. Keep unknown fields on round trip, e.g. with `#[serde(flatten)] extra: Map<String, Value>`.
 * All disk writes go through the workspace module: atomic overwrite for full snapshots, exclusive create for new files, with workspace-root and symlink validation. Do not call `std::fs` write functions outside it.
 * Never delete user data, online storage objects or database records without explicit, operation-specific confirmation from the user.
 
@@ -65,7 +76,7 @@ Follow the Rust API Guidelines and the default `rustc`/`clippy` lints:
 * DO NOT repeat tests for every flag alias or unrelated option combination. Include a variant only when it exercises behavior specific to the change.
 * PREFER running specific tests over the entire suite.
 * Add tests when a change affects behavior, interaction, data flow or prevents a meaningful regression. Do not add tests only to assert presentation dimensions.
-* Required coverage: round trips of old project/conversation/settings files (fixtures are copies from `main`), agent behavior against recorded sessions, workspace write safety, canvas commands and undo.
+* Required coverage: round trips of old project/settings files (fixtures are copies from `main`), agent behavior against scripted model streams, workspace write safety, canvas commands and undo.
 * Tests use temporary directories and fixtures under `tests/fixtures/`. They never touch real user data, online storage, databases or live provider APIs, and fixtures never contain secrets.
 * In GPUI tests, prefer GPUI executor timers over `smol::Timer::after(...)`: use `cx.background_executor().timer(duration).await` so work is tracked by GPUI's scheduler and `run_until_parked()` works.
 * NEVER assume clippy warnings or test failures are pre-existing.

@@ -8,10 +8,9 @@
 | [`agent-cross-platform-verification.md`](agent-cross-platform-verification.md) | agent | 数据根租约、休眠恢复、时区与退出期限只在 macOS 验证。 |
 | [`agent-event-resubscribe-coverage.md`](agent-event-resubscribe-coverage.md) | agent | 快照与事件重订阅、落后恢复、在途提问和终态没有并发用例。 |
 | [`agent-image-attachment-persistence.md`](agent-image-attachment-persistence.md) | agent | `openflowImageAttachment` 与 `openflowImageOffload` 只读取，没有新图片和预算卸载的写入路径。 |
-| [`agent-legacy-fixtures.md`](agent-legacy-fixtures.md) | agent | 旧会话与自动化夹具仍是合成样本，缺少真实录制和压缩/CJK 对照。 |
+| [`agent-legacy-fixtures.md`](agent-legacy-fixtures.md) | agent | 旧自动化夹具仍是合成样本，缺少真实录制。 |
 | [`agent-logging-redaction.md`](agent-logging-redaction.md) | agent | 日志字段没有提示词/回复/附件正文/工具参数不泄露的回归测试。 |
 | [`agent-mentions-snapshot.md`](agent-mentions-snapshot.md) | agent | 提及没有校验与快照，视频附件没有请求投影。 |
-| [`agent-pi-patch-coverage.md`](agent-pi-patch-coverage.md) | agent | Pi 补丁的队列、取消、重试、压缩和 CJK 估算行为没有逐条用例。 |
 | [`agent-prompt-snapshot.md`](agent-prompt-snapshot.md) | agent | 系统提示词条件块、插值和长度上限没有快照验收。 |
 | [`agent-reasoning-replay-coverage.md`](agent-reasoning-replay-coverage.md) | agent | 推理回传的供应商/协议/连接修订范围与排除没有自动化验证。 |
 | [`agent-run-preparation.md`](agent-run-preparation.md) | agent | 运行准备阶段缺少会话命名、思考档语义、技能命令与资源优先级。 |

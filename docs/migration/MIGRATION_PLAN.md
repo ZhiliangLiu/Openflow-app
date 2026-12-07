@@ -83,6 +83,7 @@
 | [cap-std / cap-fs-ext](https://github.com/cap-std/cap-std)、[notify](https://github.com/notify-rs/notify)、[sha2](https://github.com/RustCrypto/hashes) | 849★ / 12-02 / Apache-2.0 WITH LLVM-exception 或 Apache-2.0 或 MIT。约 3,500★ / 11-21 发布 / CC0-1.0。约 2,400★ / 11-30 发布 / MIT 或 Apache-2.0 | Unix 与 Windows 目录能力及监听接口，SHA-256 为纯 Rust | 在三平台通过逐组件拒绝符号链接与重解析点、句柄相对发布、独占创建和修订冲突测试后采用文件原语。监听以外部变更提示为验收，事件丢失须能触发重扫。保存仍校验内容修订号。 |
 | [tracing](https://github.com/tokio-rs/tracing)、[rusqlite](https://github.com/rusqlite/rusqlite) | 7,110★ / 11-12 / MIT。4,611★ / 12-03 / MIT | SQLite 本地存储，三平台打包时验证绑定和 SQLite 版本 | 按 [logging](modules/logging.md) 验证脱敏、队列背压与丢弃统计、降级、期限和 checkpoint。 |
 | [Rig](https://github.com/0xPlaygrounds/rig)、[genai](https://github.com/jeremychone/rust-genai) | 9,388★ / 12-04 / MIT。960★ / 12-03 / MIT 或 Apache-2.0 | Rust 协议层，验证三平台同一 TLS 与代理设置 | 先验证 Rig 的三种协议、思考增量、工具参数分片、图像与用量，再按同一验收评估 genai 以填补缺口。 |
+| [OpenAI Codex `codex-rs`](https://github.com/openai/codex) | 137,499★，2026-12-07 推送，Apache-2.0。crates.io 上无 `codex-core`，workspace 版本为 `0.0.0` | 复制的命令沙箱只覆盖 macOS（Apple 芯片与 Intel），其他平台不注册命令工具 | 按固定修订复制回合循环、工具框架、命令与补丁工具、Seatbelt 沙箱和 multi-agent v2，范围与规则见 [agent](modules/agent.md#codex-来源)。复制文件保留上游许可证头，crate 内保留 `LICENSE` 与 `NOTICE`。复制闭包所需的第三方 crate 在 agent 施工单的依赖任务中逐个核对许可证与 macOS 双架构支持后登记在本表。 |
 | [rmcp](https://github.com/modelcontextprotocol/rust-sdk) | 4,192★，12-03 推送，Apache-2.0 | Rust stdio 子进程和 Streamable HTTP，均须跑三平台连接测试 | 统一采用官方 SDK 两种出站传输。原生配置仅接受这两种出站传输。旧独立 SSE 数据随设置保留，连接器不读取旧配置。 |
 | [官方 A2A Rust SDK](https://a2a-protocol.org/latest/sdk/rust/) | [a2aproject/a2a-rs](https://github.com/a2aproject/a2a-rs) 128★，12-04 推送，Apache-2.0 | 纯客户端 Rust 路径，三平台及旧远端团队实测待完成 | 优先官方发布的 [`a2a-client-lf`](https://docs.rs/crate/a2a-client-lf/latest)，在 Rust 中导入为 `a2a_client`，核对 Cargo 源。用旧 Agent Card、JSON-RPC、流、补充输入、状态查询和取消作验收。 |
 | [Wasmtime](https://github.com/bytecodealliance/wasmtime) + WIT | 18,940★，12-04 推送，Apache-2.0 WITH LLVM-exception | 有 [分平台支持层级](https://docs.wasmtime.dev/stability-tiers.html) | 在三平台验证组件模型与所选架构。测客体和宿主导入的共同期限、取消和授权。 |
@@ -153,9 +154,9 @@ Openflow 保持 MIT 许可证。参考规则：
 
 | 验收 | 样本与操作 | 应验证的结果 |
 |---|---|---|
-| 旧数据往返 | 从 `master` 复制画布、对话 JSONL、项目列表及设置样本。逐一执行打开、编辑、保存、重开和导出。 | 未知字段、旧 ID、端口、分组坐标和素材相对路径保留。文本无编辑时逐字节一致。设置损坏与读取失败分开处理。 |
+| 旧数据往返 | 从 `master` 复制画布、项目列表及设置样本。逐一执行打开、编辑、保存、重开和导出。 | 未知字段、旧 ID、端口、分组坐标和素材相对路径保留。文本无编辑时逐字节一致。设置损坏与读取失败分开处理。 |
 | 写入安全与撤销 | 并发保存、外部修改、跨项目粘贴、删除最后一个画布、发布中断、Unix 符号链接与 Windows 重解析点。 | 完整文件独占发布，旧修订不会覆盖新内容，失败后编辑仍为未保存。画布命令与撤销可对照，保留最后一个画布。 |
-| 任务与订阅恢复 | 录制的 Pi 0.85.1 会话及本地补丁夹具，模拟订阅落后、待审批时重订阅、退出和自动化认领后崩溃。 | 保留可重取快照、审批和终态。验证流式工具分片、取消、分支、压缩和恢复，无重复认领和派发。 |
+| 任务与订阅恢复 | 脚本化模型流与本地假供应商的会话夹具，模拟订阅落后、待审批时重订阅、退出和自动化认领后崩溃。 | 保留可重取快照、审批和终态。验证流式工具分片、取消、分支、压缩和恢复，无重复认领和派发。 |
 | 重复付费提交 | 假供应商先接单再超时、返回 5xx、应用写检查点失败或重启。 | 显示结果未知，优先恢复远端 ID 和已验证产物，无幂等支持时提交计数保持一次。 |
 | 三平台构建与 IME | 在各平台用目标工具链运行 GPUI 原型和 `cargo tree`，实际录入中文拼音及编辑复杂表格。 | 依赖来源一致、窗口正常、组合输入与撤销可靠，旧文档结构保留。 |
 | GPU 与媒体性能 | 同一设备和旧版基线运行 2k/5k 节点、持续预览、定位与长流输入。单测 GPU 读回、合成和多节点压力。 | 报告帧耗时、输入响应、资源上限、音画误差和画质，按 §1.2 的基线确定选用路径。 |
@@ -201,4 +202,4 @@ GPUI 产品界面在两个模块及 `app` 无界面链路均验收通过后开�
 ## 6. 前置规范与风险
 
 - **Rust 规范见 AGENTS.md**：命名遵循 Rust 惯例（`snake_case` / `UpperCamelCase`），`rust` 分支允许并要求新增测试，重点覆盖旧数据往返、agent 行为对照、写入安全和画布撤销。
-- **主要风险**：GPUI 快照与 Kit 的版本一致性及辅助技术支持、跨 GPU 后端的纹理交接、富文本和 TrumanMap 的旧格式兼容、Pi 行为与自动化恢复。
+- **主要风险**：GPUI 快照与 Kit 的版本一致性及辅助技术支持、跨 GPU 后端的纹理交接、富文本和 TrumanMap 的旧格式兼容、Codex 复制件的闭包范围与自动化恢复。
