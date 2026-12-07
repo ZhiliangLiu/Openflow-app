@@ -198,6 +198,9 @@ fn block_content(
                 for grandchild in &item.children {
                     contents.push(block_content(grandchild, source, definitions)?);
                 }
+                if contents.is_empty() {
+                    contents.push(BlockContent::Paragraph(Leaf::default()));
+                }
                 items.push(ListItem {
                     checked: item.checked,
                     children: contents,
@@ -322,6 +325,7 @@ fn inline_leaf(children: &[Node], definitions: &Definitions) -> Result<Leaf, Opa
         append_inline(child, &mut leaf, definitions)?;
     }
     leaf.marks.retain(|span| span.range.start < span.range.end);
+    leaf.marks.dedup();
     Ok(leaf)
 }
 
