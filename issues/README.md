@@ -24,7 +24,6 @@
 | [`agent-write-stdin.md`](agent-write-stdin.md) | agent | `write_stdin` 无法向 `exec_command` 留下的会话写入。 |
 | [`agent-temporary-session.md`](agent-temporary-session.md) | agent | 缺少供 AI 布景使用的临时会话。 |
 | [`agent-text-attachment-inlining.md`](agent-text-attachment-inlining.md) | agent | 纯文本附件正文没有进入上下文，也没有旧版大小/字符上限。 |
-| [`app-agent-port-integration.md`](app-agent-port-integration.md) | app | `app` 尚未装配 Agent 宿主端口、模型流、画布工具和集成验收。 |
 | [`app-connectors-boundary.md`](app-connectors-boundary.md) | app | 连接器边界与 app、plugins、workspace 的 HTTP 与审批装配描述不一致。 |
 | [`app-connectors-integration.md`](app-connectors-integration.md) | app | `app` 尚未装配连接器设置、授权、任务操作、浏览器视图和 Agent 工具。 |
 | [`app-lock-directory-platforms.md`](app-lock-directory-platforms.md) | app | 三平台锁目录已解析，Windows/Linux 的项目锁竞争与 Windows 租约未验证。 |

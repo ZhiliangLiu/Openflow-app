@@ -84,34 +84,21 @@ impl ModelResolver for SettingsModelResolver {
     }
 }
 
-fn connection_digest(config: &ProviderConfig, api_key: &str) -> String {
+pub(crate) fn connection_digest(config: &ProviderConfig, api_key: &str) -> String {
     let mut input = String::new();
     push_part(&mut input, &config.id);
     push_part(&mut input, config.protocol.as_str());
     push_part(&mut input, config.api_url.as_str());
     push_part(&mut input, api_key);
-    for (name, value) in &config.headers {
+    let mut headers: Vec<(&str, &str)> = config
+        .headers
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    headers.sort_by(|left, right| left.0.cmp(right.0).then_with(|| left.1.cmp(right.1)));
+    for (name, value) in headers {
         push_part(&mut input, name);
         push_part(&mut input, value);
-    }
-    for model in &config.models {
-        push_part(&mut input, &model.id);
-        push_part(&mut input, &model.label);
-        push_part(
-            &mut input,
-            &model
-                .context_window
-                .map(|v| v.to_string())
-                .unwrap_or_default(),
-        );
-        push_part(
-            &mut input,
-            &model
-                .max_output_tokens
-                .map(|v| v.to_string())
-                .unwrap_or_default(),
-        );
-        push_part(&mut input, &format!("{:?}", model.reasoning_efforts));
     }
     if let Ok(extra) = serde_json::to_string(&config.extra) {
         push_part(&mut input, &extra);

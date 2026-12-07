@@ -47,7 +47,7 @@ impl App {
                     let registry = ProjectRegistry::new(settings.clone());
                     match registry.recent().and_then(|_| registry.current()) {
                         Ok(_) => (Some(settings), Some(registry), None),
-                        Err(error) => (None, None, Some(error.into())),
+                        Err(error) => (Some(settings), None, Some(error.into())),
                     }
                 }
                 Err(error) => (None, None, Some(error.into())),
@@ -63,6 +63,12 @@ impl App {
             ports,
             registry,
             settings,
+            logs: logs.clone(),
+            media: Arc::new(crate::media_generation::MediaCoordinator::new()),
+            agent: Arc::new(crate::adapters::session_store::AgentCoordinator::new()),
+            clipboard: StateMutex::new(None),
+            clipboard_lock: Mutex::new(()),
+            settings_error: settings_error.clone(),
             lifecycle: Mutex::new(()),
             state: StateMutex::new(State {
                 project: None,
@@ -72,6 +78,7 @@ impl App {
                 next_id: 0,
                 events: Some(events),
                 unavailable: Vec::new(),
+                tasks: crate::tasks::TaskRegistry::default(),
             }),
         }));
         if let Some(error) = logging_error {
@@ -114,12 +121,21 @@ impl App {
 
     pub async fn shutdown(&mut self) -> Result<FlushOutcome, AppError> {
         self.handle.close(true).await?;
-        if let Err(error) = self.handle.close_connector_clients().await {
-            logging::warn!(
-                error.code = %error.code(),
-                "connector clients shutdown failed"
-            );
-        }
+        let handle = self.handle.clone();
+        self.handle
+            .on_runtime(async move {
+                handle.cancel_all_tasks_on_shutdown();
+                handle.0.agent.on_shutdown().await;
+                handle.0.media.on_shutdown().await;
+                if let Err(error) = handle.close_connector_clients().await {
+                    logging::warn!(
+                        error.code = %error.code(),
+                        "connector clients shutdown failed"
+                    );
+                }
+                Ok(())
+            })
+            .await?;
         let Some(logs) = self.logs.take() else {
             return Ok(FlushOutcome::Degraded);
         };
@@ -160,18 +176,74 @@ fn logging_worker_failure(error: AppError) -> AppError {
 
 impl AppHandle {
     pub async fn settings(&self) -> Result<Settings, AppError> {
-        Err(unavailable())
+        let handle = self.clone();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            match &handle.0.settings {
+                Some(store) => Ok(Settings {
+                    revision: store.revision(),
+                    values: store.snapshot(),
+                }),
+                None => Err(handle
+                    .0
+                    .settings_error
+                    .clone()
+                    .unwrap_or_else(|| app_error("app.settings_unavailable"))),
+            }
+        })
+        .await
     }
 
     pub async fn update_settings(
         &self,
-        _expected: SettingsRevision,
-        _patch: SettingsPatch,
+        expected: SettingsRevision,
+        patch: SettingsPatch,
     ) -> Result<Settings, AppError> {
-        Err(unavailable())
+        let handle = self.clone();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            let store = match &handle.0.settings {
+                Some(store) => store,
+                None => {
+                    return Err(handle
+                        .0
+                        .settings_error
+                        .clone()
+                        .unwrap_or_else(|| app_error("app.settings_unavailable")));
+                }
+            };
+            let mut revision = expected;
+            if patch.values().is_empty() {
+                if store.revision() != revision {
+                    return Err(app_error("app.conflict"));
+                }
+            } else {
+                for (key, value) in patch.values() {
+                    store
+                        .set_if(&revision, &[key.as_str()], value.clone())
+                        .await
+                        .map_err(|error| match error {
+                            WorkspaceError::Conflict => app_error("app.conflict"),
+                            other => other.into(),
+                        })?;
+                    revision = store.revision();
+                }
+            }
+            let updated = Settings {
+                revision: store.revision(),
+                values: store.snapshot(),
+            };
+            handle.state().emit(AppEvent::SettingsChanged {
+                settings: updated.clone(),
+            });
+            Ok(updated)
+        })
+        .await
     }
 
     pub fn logs(&self) -> LogsHandle {
-        LogsHandle::default()
+        LogsHandle {
+            handle: self.0.logs.clone(),
+        }
     }
 }

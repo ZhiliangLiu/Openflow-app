@@ -17,6 +17,7 @@ struct ApprovalEntry {
     approval: PendingApproval,
     subject: String,
     superseded: bool,
+    in_progress: bool,
     project: Option<PathBuf>,
 }
 
@@ -75,6 +76,7 @@ impl AppHandle {
                     approval,
                     subject,
                     superseded: false,
+                    in_progress: false,
                     project,
                 },
             );
@@ -158,17 +160,49 @@ impl AppHandle {
             .await
     }
 
+    pub(crate) fn clear_all_connector_approvals(&self) {
+        let owner = Arc::downgrade(&self.0);
+        let removed: Vec<ApprovalId> = {
+            let mut registry = approvals()
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let ids: Vec<ApprovalId> = registry
+                .iter()
+                .filter(|(_, entry)| Weak::ptr_eq(&entry.owner, &owner))
+                .map(|(id, _)| id.clone())
+                .collect();
+            for id in &ids {
+                registry.remove(id);
+            }
+            ids
+        };
+        if !removed.is_empty() {
+            let mut state = self.state();
+            for id in removed {
+                state.emit(AppEvent::ApprovalChanged { id });
+            }
+        }
+    }
+
     pub(crate) async fn resolve_connector_approval_inner(
         &self,
         id: &ApprovalId,
         decision: ApprovalDecision,
     ) -> Result<(), AppError> {
-        let entry = self.take_valid_approval_entry(id)?;
+        if decision == ApprovalDecision::Abort {
+            let _ = self.peek_valid_approval_entry(id)?;
+            return Err(app_error("app.invalid_approval_decision"));
+        }
+        let entry = self.claim_valid_approval_entry(id)?;
         match decision {
             ApprovalDecision::Deny => {
                 self.remove_approval(id);
                 logging::info!(approval = %id, decision = "deny", "connector approval resolved");
                 Ok(())
+            }
+            ApprovalDecision::Abort => {
+                self.release_approval_claim(id);
+                Err(app_error("app.invalid_approval_decision"))
             }
             ApprovalDecision::Approve => match self.persist_grant(&entry).await {
                 Ok(()) => {
@@ -180,7 +214,10 @@ impl AppHandle {
                     self.remove_approval(id);
                     Err(error)
                 }
-                Err(error) => Err(error),
+                Err(error) => {
+                    self.release_approval_claim(id);
+                    Err(error)
+                }
             },
         }
     }
@@ -190,8 +227,12 @@ impl AppHandle {
         id: ApprovalId,
         decision: ApprovalDecision,
     ) -> Result<(), AppError> {
-        let entry = self.take_valid_approval_entry(&id)?;
+        let entry = self.peek_valid_approval_entry(&id)?;
+        if decision == ApprovalDecision::Abort {
+            return Err(app_error("app.invalid_approval_decision"));
+        }
         if decision == ApprovalDecision::Deny {
+            let _ = self.claim_valid_approval_entry(&id)?;
             self.remove_approval(&id);
             logging::info!(approval = %id, decision = "deny", "connector approval resolved");
             return Ok(());
@@ -218,10 +259,29 @@ impl AppHandle {
                     .map_err(|_| app_error("app.worker_failed"))?
             });
         }
-        Err(app_error("app.worker_failed"))
+        let _ = self.claim_valid_approval_entry(&id)?;
+        let handle = self.clone();
+        self.0.runtime.spawn(async move {
+            if let Err(error) = handle.persist_grant(&entry).await {
+                logging::warn!(
+                    approval = %id,
+                    error.code = %error.code(),
+                    "connector approval persistence failed"
+                );
+                if error.code().as_str() == "app.conflict" {
+                    handle.remove_approval(&id);
+                } else {
+                    handle.release_approval_claim(&id);
+                }
+                return;
+            }
+            handle.remove_approval(&id);
+            logging::info!(approval = %id, decision = "approve", "connector approval resolved");
+        });
+        Ok(())
     }
 
-    fn take_valid_approval_entry(&self, id: &ApprovalId) -> Result<ApprovalEntry, AppError> {
+    fn peek_valid_approval_entry(&self, id: &ApprovalId) -> Result<ApprovalEntry, AppError> {
         let owner = Arc::downgrade(&self.0);
         let (_, project) = current_project(self);
         let entry = {
@@ -236,11 +296,52 @@ impl AppHandle {
             }
             entry.clone()
         };
-        if entry.superseded || entry.project != project {
-            self.remove_approval(id);
+        if entry.superseded || entry.in_progress || entry.project != project {
+            if entry.superseded || entry.project != project {
+                self.remove_approval(id);
+            }
             return Err(conflict());
         }
         Ok(entry)
+    }
+
+    fn claim_valid_approval_entry(&self, id: &ApprovalId) -> Result<ApprovalEntry, AppError> {
+        let owner = Arc::downgrade(&self.0);
+        let (_, project) = current_project(self);
+        let mut stale = false;
+        let result = {
+            let mut registry = approvals()
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let Some(entry) = registry.get_mut(id) else {
+                return Err(app_error("app.approval_not_found"));
+            };
+            if !Weak::ptr_eq(&entry.owner, &owner) {
+                return Err(app_error("app.approval_not_found"));
+            }
+            if entry.superseded || entry.project != project {
+                stale = true;
+                Err(conflict())
+            } else if entry.in_progress {
+                Err(conflict())
+            } else {
+                entry.in_progress = true;
+                Ok(entry.clone())
+            }
+        };
+        if stale {
+            self.remove_approval(id);
+        }
+        result
+    }
+
+    fn release_approval_claim(&self, id: &ApprovalId) {
+        let mut registry = approvals()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(entry) = registry.get_mut(id) {
+            entry.in_progress = false;
+        }
     }
 
     fn validate_grant(
@@ -257,7 +358,9 @@ impl AppHandle {
             }
             ApprovalRequest::BundleInstall { .. }
             | ApprovalRequest::BundleRemoval { .. }
-            | ApprovalRequest::RuntimeProbe { .. } => {
+            | ApprovalRequest::RuntimeProbe { .. }
+            | ApprovalRequest::AgentCommand { .. }
+            | ApprovalRequest::AgentPatch { .. } => {
                 return Err(app_error("app.connector_operation_unavailable"));
             }
         };
@@ -372,7 +475,9 @@ fn approval_matches(approval: &PendingApproval, value: &Value) -> bool {
         | ApprovalRequest::NonLoopbackHttp { server, digest } => (server, digest),
         ApprovalRequest::BundleInstall { .. }
         | ApprovalRequest::BundleRemoval { .. }
-        | ApprovalRequest::RuntimeProbe { .. } => return true,
+        | ApprovalRequest::RuntimeProbe { .. }
+        | ApprovalRequest::AgentCommand { .. }
+        | ApprovalRequest::AgentPatch { .. } => return true,
     };
     let Ok(Some(record)) = server_record(value, server) else {
         return false;
