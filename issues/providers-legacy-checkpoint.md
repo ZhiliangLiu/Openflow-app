@@ -27,4 +27,4 @@
 - [providers 施工单](../docs/migration/tasks/providers.md)
 - [修复施工单 PRV-2](../docs/migration/tasks/remediation.md#prv-2)
 - [修复施工单 PRV-6](../docs/migration/tasks/remediation.md#prv-6)
-- [providers-recovery-semantics](providers-recovery-semantics.md)
+- [providers-recovery-semantics](../archive/issues/providers-recovery-semantics.md)

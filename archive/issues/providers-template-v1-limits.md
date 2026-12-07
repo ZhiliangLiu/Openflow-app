@@ -16,12 +16,12 @@
 
 ## 建议下一步
 
-1. 在 [PRV-4](../docs/migration/tasks/remediation.md#prv-4) 为边界表的每一行增加拒绝用例，错误为 `InvalidConfig`。
+1. 在 [PRV-4](../../docs/migration/tasks/remediation.md#prv-4) 为边界表的每一行增加拒绝用例，错误为 `InvalidConfig`。
 2. 所有者按实际供应商盘点决定是否需要模板新版本；需要时再追加设计，不在版本 1 内扩展。
 3. 收口条件：`cargo test -p providers --locked --test template_adapter` 通过，每个边界项都有一个对应的拒绝用例。
 
 ## 相关
 
-- [providers 模块规格](../docs/migration/modules/providers.md)
-- [providers 施工单](../docs/migration/tasks/providers.md)
-- [修复施工单 PRV-4](../docs/migration/tasks/remediation.md#prv-4)
+- [providers 模块规格](../../docs/migration/modules/providers.md)
+- [providers 施工单](../../docs/migration/tasks/providers.md)
+- [修复施工单 PRV-4](../../docs/migration/tasks/remediation.md#prv-4)

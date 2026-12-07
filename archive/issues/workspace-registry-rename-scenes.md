@@ -4,7 +4,7 @@
 
 ## 来龙去脉
 
-旧版 `useWorkspaceStore` 提供 `renameProject`、`addScene`、`renameScene`、`removeScene`。[workspace 模块规格](../docs/migration/modules/workspace.md#设置文件与项目列表)定义 `ProjectRegistry::rename`、`scenes`、`register_scene`、`rename_scene`、`forget_scene` 与 `InvalidName`。`crates/workspace/src/settings.rs` 的 `ProjectRegistry` 只有登记、移除、移动和最近使用。
+旧版 `useWorkspaceStore` 提供 `renameProject`、`addScene`、`renameScene`、`removeScene`。[workspace 模块规格](../../docs/migration/modules/workspace.md#设置文件与项目列表)定义 `ProjectRegistry::rename`、`scenes`、`register_scene`、`rename_scene`、`forget_scene` 与 `InvalidName`。`crates/workspace/src/settings.rs` 的 `ProjectRegistry` 只有登记、移除、移动和最近使用。
 
 ## 当前缺口
 
@@ -17,14 +17,14 @@
 
 ## 建议下一步
 
-1. [WS-7](../docs/migration/tasks/remediation.md#ws-7) 实现，依赖 [WS-1](../docs/migration/tasks/remediation.md#ws-1)。
+1. [WS-7](../../docs/migration/tasks/remediation.md#ws-7) 实现，依赖 [WS-1](../../docs/migration/tasks/remediation.md#ws-1)。
 2. 覆盖验收行“项目与场景登记”。
 3. 收口条件：`cargo test -p workspace --locked --test settings` 通过。
 
 ## 相关
 
-- [workspace 模块规格](../docs/migration/modules/workspace.md#设置文件与项目列表)
-- [workspace 施工单](../docs/migration/tasks/workspace.md)
-- [修复施工单 WS-7](../docs/migration/tasks/remediation.md#ws-7)
-- [settings.rs](../crates/workspace/src/settings.rs)
+- [workspace 模块规格](../../docs/migration/modules/workspace.md#设置文件与项目列表)
+- [workspace 施工单](../../docs/migration/tasks/workspace.md)
+- [修复施工单 WS-7](../../docs/migration/tasks/remediation.md#ws-7)
+- [settings.rs](../../crates/workspace/src/settings.rs)
 - 旧实现参考：`master:apps/web/src/stores/workspace.ts`

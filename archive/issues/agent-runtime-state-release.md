@@ -20,7 +20,7 @@
 
 ## 建议下一步
 
-1. [AG-1](../docs/migration/tasks/remediation.md#ag-1) 在契约中增加 `AgentRuntime::close_session(&SessionHandle)`；[AG-7](../docs/migration/tasks/remediation.md#ag-7) 实现：停止接受新运行、等待在途运行收尾、释放 `SessionState`、文档与事件发送器。
+1. [AG-1](../../docs/migration/tasks/remediation.md#ag-1) 在契约中增加 `AgentRuntime::close_session(&SessionHandle)`；[AG-7](../../docs/migration/tasks/remediation.md#ag-7) 实现：停止接受新运行、等待在途运行收尾、释放 `SessionState`、文档与事件发送器。
 2. `RunControl` 登记在终态后以弱引用保留到 `Done` 被观察者取走，之后释放；`stop` 对已释放运行返回 `agent.run_not_found`，已启动运行句柄、订阅与 `RunCompletion` 在会话关闭后仍能观察到终态。
 3. `app` 在项目关闭时调用 `close_session`。
 4. 用打开/关闭/重开、终态重取、关闭后发送、运行中关闭和大量运行清理覆盖。
@@ -28,8 +28,8 @@
 
 ## 相关
 
-- [agent 模块规格](../docs/migration/modules/agent.md)
-- [agent 施工单](../docs/migration/tasks/agent.md)
-- [修复施工单 AG-1](../docs/migration/tasks/remediation.md#ag-1)
-- [修复施工单 AG-7](../docs/migration/tasks/remediation.md#ag-7)
+- [agent 模块规格](../../docs/migration/modules/agent.md)
+- [agent 施工单](../../docs/migration/tasks/agent.md)
+- [修复施工单 AG-1](../../docs/migration/tasks/remediation.md#ag-1)
+- [修复施工单 AG-7](../../docs/migration/tasks/remediation.md#ag-7)
 - `crates/agent/src/runtime.rs`

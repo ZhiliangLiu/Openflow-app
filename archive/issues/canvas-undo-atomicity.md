@@ -4,7 +4,7 @@
 
 ## 来龙去脉
 
-[canvas 模块规格](../docs/migration/modules/canvas.md#命令与撤销)规定 `undo`、`redo` 先预检栈顶记录的全部操作，预检通过才应用，失败返回 `HistoryConflict` 并保持文档、两个栈和修订号不变；`CanvasSession::content_revision()` 公开，供 `app` 的视图缓存和复制命令的 `expected_content_revision` 使用。`crates/canvas/src/session.rs` 的 `undo`、`redo` 返回 `Option<CanvasChange>`，`content_revision` 是 `pub(crate)`。
+[canvas 模块规格](../../docs/migration/modules/canvas.md#命令与撤销)规定 `undo`、`redo` 先预检栈顶记录的全部操作，预检通过才应用，失败返回 `HistoryConflict` 并保持文档、两个栈和修订号不变；`CanvasSession::content_revision()` 公开，供 `app` 的视图缓存和复制命令的 `expected_content_revision` 使用。`crates/canvas/src/session.rs` 的 `undo`、`redo` 返回 `Option<CanvasChange>`，`content_revision` 是 `pub(crate)`。
 
 ## 当前缺口
 
@@ -19,14 +19,14 @@
 
 ## 建议下一步
 
-1. 实现预检与新签名，`HistoryConflict` 文案键登记，同步修改 `crates/app/src/save.rs` 的调用点，实施见 [CV-1](../docs/migration/tasks/remediation.md#cv-1)。
+1. 实现预检与新签名，`HistoryConflict` 文案键登记，同步修改 `crates/app/src/save.rs` 的调用点，实施见 [CV-1](../../docs/migration/tasks/remediation.md#cv-1)。
 2. 增加构造不一致记录的测试，断言返回 `HistoryConflict` 且文档、栈、修订号不变。
 3. 收口条件：`cargo test -p canvas --locked` 与 `cargo test -p app --locked` 通过。
 
 ## 相关
 
-- [canvas 模块规格](../docs/migration/modules/canvas.md#命令与撤销)
-- [canvas 施工单](../docs/migration/tasks/canvas.md)
-- [修复施工单 CV-1](../docs/migration/tasks/remediation.md#cv-1)
-- [session.rs](../crates/canvas/src/session.rs)
-- [app 保存链路](../crates/app/src/save.rs)
+- [canvas 模块规格](../../docs/migration/modules/canvas.md#命令与撤销)
+- [canvas 施工单](../../docs/migration/tasks/canvas.md)
+- [修复施工单 CV-1](../../docs/migration/tasks/remediation.md#cv-1)
+- [session.rs](../../crates/canvas/src/session.rs)
+- [app 保存链路](../../crates/app/src/save.rs)

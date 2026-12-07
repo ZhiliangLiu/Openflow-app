@@ -89,7 +89,7 @@ AutomationStore → 持久认领 → RunAdmission → 同一运行入口
 - **目的**　固定命令、补丁、审批与执行环境的公开边界，让 `app` 可对着假实现并行开发。
 - **前置**　无。读[规格的契约](../modules/agent.md#契约contracts)。
 - **文件**　修改 `crates/agent/src/contracts.rs`。
-- **接口**　新增 `ApprovalRequest`、`CommandApproval`、`PatchApproval`、`ApprovalDecision`、`ExecutionHost`、`ExecutionRequest`、`ExecutionEnvironment`、`WorkspaceFiles`、`PatchFileView`；`QuestionSink::approve`（默认返回 `Denied`）；`AgentDependencies::with_execution_host`；`AgentEvent::{Approval, CommandOutput, Patch}`；`AgentError` 的 `SandboxUnavailable`（`agent.sandbox_unavailable`）与 `ApprovalInvalid`（`agent.approval_invalid`），都映射到 `AppError`。
+- **接口**　新增 `ApprovalRequest`、`CommandApproval`、`PatchApproval`、`ApprovalDecision`、`ExecutionHost`、`ExecutionRequest`、`ExecutionEnvironment`、`WorkspaceFiles`、`PatchFileView`；`QuestionSink::approve`（默认返回 `Denied`）；`AgentDependencies::with_execution_host`；`AgentEvent::{Approval, CommandOutput, Patch, Checklist}`、`ChecklistItem { step, status }`、`ChecklistStatus`（`Pending`、`InProgress`、`Completed`）；`AgentError` 的 `SandboxUnavailable`（`agent.sandbox_unavailable`）与 `ApprovalInvalid`（`agent.approval_invalid`），都映射到 `AppError`。
 - **步骤**
   1. 在 `contracts.rs` 按规格的代码草图添加类型和 trait，公开数据类型加 `#[non_exhaustive]` 与构造器。`WorkspaceFiles` 的方法集合取 `codex-rs/file-system/src/lib.rs` 中 `ExecutorFileSystem` 的读、写、元数据、建目录、删除、复制、列目录，去掉沙箱上下文参数，返回 `AgentError`。
   2. 给新错误变体添加稳定码与 `AppError` 转换。
@@ -188,12 +188,13 @@ AutomationStore → 持久认领 → RunAdmission → 同一运行入口
 - **文件**　创建并填充 `crates/agent/src/codex/tools/`、`src/codex/core/tools/`（不含 `handlers/multi_agents*`）、`src/codex/core/{unified_exec,exec.rs,exec_env.rs,exec_policy.rs,exec_policy,safety.rs,sandboxing,sandbox_tags.rs}`，创建 `tests/tools.rs`。
 - **接口**　宿主工具以 `dynamic.rs` 的动态工具形态注册，`ToolDefinition::execution_mode` 映射并行声明。审批经 `QuestionSink::approve`，决定只允许 `Approved`、`Denied`、`Abort`，不实现"本会话同意"和前缀同意。
 - **步骤**
-  1. 复制规格表"工具框架""命令工具""其他内置工具"行的文件，截断 guardian、网络审批与遥测。
+  1. 复制规格表"工具框架""命令工具""其他内置工具"行的文件（含 `update_plan` 的 `plan.rs`、`plan_spec.rs`），截断 guardian、网络审批、遥测、`code_mode` 与 `ModeKind`。
   2. 把审批请求桥接到 `ApprovalRequest`，沙箱拒绝后的逃逸重试发出 `unsandboxed: true` 的新审批。
   3. 按作用域表注册内置工具：`Scheduled` 命令固定只读沙箱且不审批，补丁只允许工作区根内。
   4. 在命令的执行与输出处发出 `CommandOutput` 事件，按帧合并。
+  5. `update_plan` 成功后发出 `Checklist` 事件；计划模式下返回工具错误。
 - **注意事项与陷阱**　取消必须终止整个进程组。只在 macOS 且有 `ExecutionHost` 时注册命令工具。重名检查对复制工具与宿主工具同样生效，报 `agent.tool_duplicate`。
-- **测试**　`tools.rs`：审批批准、拒绝、中止、取消；迟到答复返回 `agent.approval_invalid`；沙箱拒绝后的逃逸要求新审批；`Scheduled` 从不请求审批；已知安全命令免审批；输出截断；并行与顺序；计划模式降为只读；宿主工具重名；上游工具测试。
+- **测试**　`tools.rs`：审批批准、拒绝、中止、取消；迟到答复返回 `agent.approval_invalid`；沙箱拒绝后的逃逸要求新审批；`Scheduled` 从不请求审批；已知安全命令免审批；输出截断；并行与顺序；计划模式降为只读；宿主工具重名；上游工具测试；`update_plan` 的事件、重订阅后从历史重建最近清单、计划模式拒绝。
 - **日志**　工具开始与结束 `debug`（调用 ID、工具名、耗时、退出类别），审批请求与决定 `info`（只记 ID 与决定类别）。**i18n**　复用 AGX-2 的键。
 - **来源 Codex**　见规格表"工具框架""命令工具""其他内置工具"行。
 - **完成条件**　`cargo test -p agent --locked --lib -- codex::core::tools codex::tools` 与 `cargo test -p agent --locked --test tools` 退出 0。

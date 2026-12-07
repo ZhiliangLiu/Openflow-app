@@ -17,13 +17,13 @@ master 的 `settings.json` 有 `mcpServers`、`mcpBundles`、`remoteConnections`
 
 ## 建议下一步
 
-1. 按[旧连接器设置导入](../docs/migration/modules/app.md#旧连接器设置导入)由 [remediation `APP-9`](../docs/migration/tasks/remediation.md#app-9) 施工，依赖 [`CN-2`](../docs/migration/tasks/remediation.md#cn-2) 的 `McpImportOutcome`。
+1. 按[旧连接器设置导入](../../docs/migration/modules/app.md#旧连接器设置导入)由 [remediation `APP-9`](../../docs/migration/tasks/remediation.md#app-9) 施工，依赖 [`CN-2`](../../docs/migration/tasks/remediation.md#cn-2) 的 `McpImportOutcome`。
 2. 收口条件：`cargo test -p app --locked --test connectors_integration imports_legacy_settings_with_report` 使用脱敏旧设置夹具通过，旧键在导入后仍原样保留。
 
 ## 相关
 
-- [app 模块规格](../docs/migration/modules/app.md#旧连接器设置导入)
-- [connectors 模块规格](../docs/migration/modules/connectors.md#mcp-客户端)
-- [connectors 施工单](../docs/migration/tasks/connectors.md#t7-应用装配与无界面验收)
-- [remediation APP-9](../docs/migration/tasks/remediation.md#app-9)
+- [app 模块规格](../../docs/migration/modules/app.md#旧连接器设置导入)
+- [connectors 模块规格](../../docs/migration/modules/connectors.md#mcp-客户端)
+- [connectors 施工单](../../docs/migration/tasks/connectors.md#t7-应用装配与无界面验收)
+- [remediation APP-9](../../docs/migration/tasks/remediation.md#app-9)
 - [connectors-mcp-host-contract](connectors-mcp-host-contract.md)

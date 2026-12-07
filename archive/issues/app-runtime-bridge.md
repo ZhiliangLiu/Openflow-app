@@ -18,14 +18,14 @@ GPUI 的执行器不在 Tokio 运行时内；`tokio::spawn` 在运行时之外�
 
 ## 建议下一步
 
-1. 按[运行时与画布槽位](../docs/migration/modules/app.md#运行时与画布槽位)改造，由 [remediation `APP-2`](../docs/migration/tasks/remediation.md#app-2) 施工；脚手架 [`APP-1`](../docs/migration/tasks/remediation.md#app-1) 先加入 `with_runtime`。
+1. 按[运行时与画布槽位](../../docs/migration/modules/app.md#运行时与画布槽位)改造，由 [remediation `APP-2`](../../docs/migration/tasks/remediation.md#app-2) 施工；脚手架 [`APP-1`](../../docs/migration/tasks/remediation.md#app-1) 先加入 `with_runtime`。
 2. 收口条件：`cargo test -p app --locked --test runtime_bridge` 用 `futures::executor::block_on` 调用全部异步 `AppHandle` 方法不 panic。
 
 ## 相关
 
-- [app 模块规格](../docs/migration/modules/app.md#运行时与画布槽位)
-- [app 施工单](../docs/migration/tasks/app.md)
-- [remediation APP-2](../docs/migration/tasks/remediation.md#app-2)
+- [app 模块规格](../../docs/migration/modules/app.md#运行时与画布槽位)
+- [app 施工单](../../docs/migration/tasks/app.md)
+- [remediation APP-2](../../docs/migration/tasks/remediation.md#app-2)
 - [app-canvas-lock-latency](app-canvas-lock-latency.md)
 - `crates/app/src/project.rs`
 - `crates/app/src/save.rs`

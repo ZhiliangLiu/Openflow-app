@@ -18,12 +18,12 @@
 
 ## 建议下一步
 
-1. 按 [remediation `CN-2`](../docs/migration/tasks/remediation.md#cn-2) 修改返回类型、删除 `agent_name`，并把命名测试迁到 app 的 `connector_tools.rs`。
+1. 按 [remediation `CN-2`](../../docs/migration/tasks/remediation.md#cn-2) 修改返回类型、删除 `agent_name`，并把命名测试迁到 app 的 `connector_tools.rs`。
 2. 收口条件：`cargo test -p connectors --locked --test mcp json_import_is_validated_as_one_batch` 断言 `sse` 条目被跳过并出现在报告，且 `McpTool` 没有 `agent_name`。
 
 ## 相关
 
-- [connectors 模块规格](../docs/migration/modules/connectors.md#mcp-客户端)
-- [connectors 施工单](../docs/migration/tasks/connectors.md#t2-实现-mcp-连接目录与调用)
-- [remediation CN-2](../docs/migration/tasks/remediation.md#cn-2)
+- [connectors 模块规格](../../docs/migration/modules/connectors.md#mcp-客户端)
+- [connectors 施工单](../../docs/migration/tasks/connectors.md#t2-实现-mcp-连接目录与调用)
+- [remediation CN-2](../../docs/migration/tasks/remediation.md#cn-2)
 - `crates/connectors/src/mcp.rs`

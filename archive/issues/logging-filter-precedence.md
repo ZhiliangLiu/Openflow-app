@@ -4,7 +4,7 @@
 
 ## 来龙去脉
 
-模块规格规定过滤规则优先级为合法的 `OPENFLOW_LOG`、`LogConfig::with_filter`、默认值，环境变量生效期间 `set_filter` 返回 `FilterPinned`，非法环境变量被忽略并报告，见 [过滤规则优先级](../docs/migration/modules/logging.md#过滤规则优先级)。旧版没有过滤设置。
+模块规格规定过滤规则优先级为合法的 `OPENFLOW_LOG`、`LogConfig::with_filter`、默认值，环境变量生效期间 `set_filter` 返回 `FilterPinned`，非法环境变量被忽略并报告，见 [过滤规则优先级](../../docs/migration/modules/logging.md#过滤规则优先级)。旧版没有过滤设置。
 
 ## 当前缺口
 
@@ -24,7 +24,7 @@
 
 ## 相关
 
-- [logging 模块规格 › 过滤规则优先级](../docs/migration/modules/logging.md#过滤规则优先级)
-- [logging 施工单](../docs/migration/tasks/logging.md)
-- 修复任务：[LOG-1](../docs/migration/tasks/remediation.md#log-1)、[LOG-3](../docs/migration/tasks/remediation.md#log-3)
-- [初始化实现](../crates/logging/src/handle.rs)
+- [logging 模块规格 › 过滤规则优先级](../../docs/migration/modules/logging.md#过滤规则优先级)
+- [logging 施工单](../../docs/migration/tasks/logging.md)
+- 修复任务：[LOG-1](../../docs/migration/tasks/remediation.md#log-1)、[LOG-3](../../docs/migration/tasks/remediation.md#log-3)
+- [初始化实现](../../crates/logging/src/handle.rs)

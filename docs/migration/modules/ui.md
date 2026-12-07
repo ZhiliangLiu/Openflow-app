@@ -11,7 +11,7 @@
 - **工作区**：多标签与分栏的面板、画布面板、文档面板、悬浮 Agent、工具按钮、工作区菜单。
 - **画布视图**：通过 [node-graph](node-graph.md) 的受控接口承载节点、工具条、搜索、菜单和素材浏览器。
 - **文档视图**：用 GPUI Kit 的 `TextView` 预览、`Editor` 编辑原文。富文本编辑使用自研的 [rich-text](rich-text.md)。
-- **Agent 界面**：会话列表、消息流（Markdown 渲染、思考、工具调用卡片、提问卡片、模型选择、上下文用量）、团队与自动化界面。
+- **Agent 界面**：会话列表、消息流（Markdown 渲染、思考、工具调用卡片、提问卡片、命令输出与命令、补丁审批卡片、待办清单卡片、模型选择、上下文用量）、团队与自动化界面。
 - **设置**：供应商、模型、Agent、插件、语言、主题、日志面板与诊断包导出。
 - **插件 UI**由 `ui` 绘制。界面树、增量更新和用户事件使用 `app` 重导出的业务数据，通过 `AppHandle` 交接。
 - **多语言**：`rust-i18n`，全部可见文案的唯一来源；所有业务错误码到文案的映射。
@@ -198,6 +198,7 @@ Window
 |---|---|---|
 | `components/agent/conversation/messageList.vue`、`attachmentList.vue` | `MessageScroller`、`Message`、`Bubble`、`Attachment` | 直接用；思考流卡片与工具调用卡片自绘 |
 | `components/agent/mentionMenu.vue`、`skillMenu.vue`，命令面板 | `Command`、`List` | 直接用 |
+| 无（新增：命令输出卡片，命令与补丁审批卡片） | `Button`、`Tag` | 自绘：命令文本与输出等宽显示，补丁按文件列出改动，操作与状态用 `Button`、`Tag` |
 | `components/settings/panels/general/keyInput.vue` | `Kbd` | 显示用 `Kbd`；按键录制自绘 |
 | `components/settings/**` | `Settings`、`SettingPage`、`SettingGroup`、`SettingField` | 直接用 |
 | 侧栏、窗口标题栏、状态栏、停靠面板 | `Sidebar`、`TitleBar`、`StatusBar`、Dock | 直接用 |
@@ -248,6 +249,8 @@ Window
 - 同一项目已在另一个进程打开时显示 `workspace.project_in_use`，允许用户关闭对方项目后重试。文件删除确认要指明目标与递归范围，并明确说明将永久删除。
 - 任务等待审批、终态及付费请求结果未知分别显示。结果未知时呈现恢复或核对状态，避免重新提交未经确认的请求。
 - 删除类操作（节点、画布文件、素材、会话）在 `app` 要求"明确确认"时由 `ui` 弹出针对该操作的确认，不提供"全部同意"。
+- 待办清单卡片按 `Checklist` 事件显示每一步的 `pending`、`in_progress`、`completed`，重订阅后从会话快照恢复最新清单。
+- Agent 命令与补丁审批：卡片显示完整命令、工作目录与是否不带沙箱（不带沙箱时有醒目提示），补丁按文件显示改动。操作只有批准、拒绝、中止，不提供"本会话同意"或"全部同意"。请求失效后卡片变为已失效，迟到答复返回 `agent.approval_invalid`。命令输出随 `CommandOutput` 按帧追加，完整结果以工具结果卡片为准。`agent.sandbox_unavailable`、`agent.approval_invalid` 按稳定码取 `error.<code>` 键。`master` 写入的会话在列表中以只读呈现，打开时显示 `agent.session_invalid` 的文案。
 - 日志记录用户操作的**类别**与耗时（`debug`），不记录内容。
 
 ### 数据格式
@@ -274,7 +277,7 @@ Window
 
 - **依赖边界**用 `cargo metadata --locked --no-deps --format-version 1` 核对 `ui` 的工作区直接依赖，仅允许 `app`、`logging` 和已确认的通用 UI 包。
 - **多语言完整性**：所有 `t!` 键在 `en` 与 `zh-CN` 中存在；所有稳定错误码有 `error.<code>` 键（脚本从各模块契约收集）；占位符一致；与旧键对应表中的旧键文案在复用处一致。
-- **视图行为**（集成测试，按行为清单）：首页项目操作、工作区标签与分栏（`TabAction` 全部）、画布交互（选择、拖放、连接、右键菜单）、文档编辑与保存冲突对话框、Agent 对话（流式、取消、提问、审批）、设置修改与持久化、日志面板查询与诊断导出。
+- **视图行为**（集成测试，按行为清单）：首页项目操作、工作区标签与分栏（`TabAction` 全部）、画布交互（选择、拖放、连接、右键菜单）、文档编辑与保存冲突对话框、Agent 对话（流式、取消、提问、命令输出、命令与补丁审批的三种答复、不带沙箱重试的提示、只读旧会话）、设置修改与持久化、日志面板查询与诊断导出。
 - **预览引用**：用假资源加载器验证工作区图片正常显示、拒绝路径与远程图片只显示占位符，并确认链接进入宿主处理流程。分片输入和整段输入的 Markdown 最终表现一致。
 - **外部变更**：覆盖文件修改与移走、未保存缓冲的重载确认、重订阅恢复提示及监听降级。
 - **删除确认**：每个删除入口都需要针对该操作的确认；取消时不调用 `app`（用假 `app` 断言）。

@@ -27,5 +27,5 @@
 ## 供应商与 Agent
 
 1. 由 `providers` 所有者确定 `TextRequest`、`TextEvent`、错误和取消契约，`agent` 所有者核对消费语义。
-2. `providers` 实现文本与媒体供应商，`agent` 用脚本化模型流实现会话和运行时。各模块独立验收。根 `Cargo.lock` 仍由各模块按顺序更新，后合入的一方先同步已合入的锁文件。
+2. `providers` 实现文本与媒体供应商，`agent` 按 [agent 施工单](agent.md)复制 Codex 的回合循环与工具并接入 Openflow 的会话和运行时，用脚本化模型流验收。各模块独立验收。根 `Cargo.lock` 仍由各模块按顺序更新，后合入的一方先同步已合入的锁文件。
 3. `app` 所有者完成[供应商与 Agent 装配](app.md#8-供应商与-agent-装配)，在临时工作区及本地假供应商上完成无界面验收，再开工 UI。

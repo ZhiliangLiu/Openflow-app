@@ -22,6 +22,6 @@
 
 ## 相关
 
-- [providers 模块规格](../docs/migration/modules/providers.md)
-- [providers 施工单](../docs/migration/tasks/providers.md)
-- [修复施工单 PRV-5](../docs/migration/tasks/remediation.md#prv-5)
+- [providers 模块规格](../../docs/migration/modules/providers.md)
+- [providers 施工单](../../docs/migration/tasks/providers.md)
+- [修复施工单 PRV-5](../../docs/migration/tasks/remediation.md#prv-5)

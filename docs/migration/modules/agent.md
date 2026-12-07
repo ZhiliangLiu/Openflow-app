@@ -11,6 +11,7 @@ Agent 的**运行时**：会话、上下文、模型流消费、工具编排、�
 - **会话**：创建、续写、分支、压缩、重试、取消；会话使用 Openflow 的 JSONL 记录日志格式，见[会话文件](#会话文件)。
 - **一轮对话**：Codex 的回合（turn）循环：组装系统提示词、技能目录、上下文，调用模型，处理思考、文本、工具调用，直到完成或被打断。
 - **工具编排**：Codex 的注册表、路由、编排器与并行调度。宿主工具经 `Tool` trait 注入，支持授权、超时、取消、提问（向用户询问）。
+- **待办清单**：`update_plan` 让模型维护可见的步骤清单，随 `Checklist` 事件交给界面。
 - **命令与补丁**：`exec_command`、`write_stdin` 在 macOS Seatbelt 沙箱内执行命令，`apply_patch` 经 `WorkspaceFiles` 端口修改工作区文件。命令与补丁的审批逐次向用户确认。
 - **消息队列**：运行中收到的新消息分"插话（steer）"与"追加（followUp）"，可编辑、取回、改派。队列由 Openflow 层持有，在 Codex 回合的注入点交付。
 - **计划模式、目标模式**：计划模式只读探索并提交计划；目标模式按轮次推进直到完成、暂停或受阻。
@@ -59,13 +60,13 @@ Agent 的**运行时**：会话、上下文、模型流消费、工具编排、�
 | 命令工具 | `core/src/tools/handlers/{unified_exec/,shell_spec.rs}`、`core/src/tools/runtimes/unified_exec/`、`core/src/unified_exec/`、`core/src/{exec.rs,exec_env.rs,exec_policy.rs,exec_policy/,safety.rs}` | 改编 | 仅在 macOS 注册。网络审批、Windows 与 Linux 分支截断 |
 | 命令解析与策略 | `shell-command/src/{bash.rs,parse_command.rs,shell_detect.rs,command_safety/}`、`execpolicy/src/`、`utils/pty/`、`process-hardening/src/` | 原样为主 | 已知安全命令清单与前缀规则解析 |
 | 补丁与文件端口 | `apply-patch/src/`（不含 `main.rs`、`standalone_executable.rs`）、`core/src/tools/handlers/{apply_patch.rs,apply_patch_spec.rs}`、`core/src/tools/runtimes/apply_patch.rs`、`file-system/src/` | 改编 | `ExecutorFileSystem` 的实现是 `WorkspaceFiles`，补丁不经子进程 |
-| 其他内置工具 | `core/src/tools/handlers/{view_image.rs,view_image_spec.rs,tool_search.rs,tool_search_spec.rs,dynamic.rs}` | 改编 | |
+| 其他内置工具 | `core/src/tools/handlers/{view_image.rs,view_image_spec.rs,tool_search.rs,tool_search_spec.rs,plan.rs,plan_spec.rs,dynamic.rs}` | 改编 | `plan.rs` 是 `update_plan` 待办清单工具，与计划模式的 `exit_plan_mode` 无关；截断其 `code_mode` 与 `ModeKind` 依赖 |
 | 沙箱 | `sandboxing/src/{lib.rs,manager.rs,policy_transforms.rs,seatbelt.rs,seatbelt_base_policy.sbpl,seatbelt_network_policy.sbpl,seatbelt_preferences_policy.sbpl,spawn.rs,denial.rs,violation.rs}`、`core/src/{sandbox_tags.rs,sandboxing/}` | 原样为主 | 只含 macOS Seatbelt |
 | 子 Agent | `core/src/agent/`、`core/src/tools/handlers/{multi_agents_v2/,multi_agents_common.rs}`、`agent-roles/src/` | 改编 | 子会话与邮箱消息写入会话记录日志的 Openflow 记录 |
 | 协议类型 | `protocol/src/` 中被闭包到达的文件（`models.rs`、`items/`、`approvals.rs`、`permissions*`、`exec_output.rs`、`parse_command.rs`、`error.rs` 等） | 原样为主 | |
 | 通用工具 | `utils/{absolute-path,path-utils,output-truncation,string,cache,process,elapsed,head-tail-buffer}/` 中被闭包到达的文件 | 原样 | |
 
-**不复制**：guardian 与审阅、realtime 与语音、`statsig`、`analytics`、`otel` 及遥测、`login`、`chatgpt`、`cloud-*`、`app-server*`、`exec-server`（只取 `ExecutorFileSystem` 相关类型）、`code-mode*` 与 V8、`plugins` 与 `skills`（技能由 `SkillCatalog` 提供）、`mcp`/`rmcp-client`（出站 MCP 属 `connectors`）、`hooks`、`memories`（`memory` 工具由 Openflow 提供）、`codex-api`、`client*.rs` 与 Responses 请求代码（模型请求属 `providers`）、`compact_remote_*`、`linux-sandbox`、`windows-sandbox*`、`network-proxy`、`config`（模型与上限来自 `ModelSelection`）、`rollout`、`thread-store`、状态数据库（会话存储是 `SessionStore` 上的记录日志）、`tui`、`cli`、`agent-message-board*`、`request_user_input`、`plan`、`goal` 工具（Openflow 的提问、`exit_plan_mode` 与目标状态机保留，见[计划、目标与团队](#计划目标与团队)）。
+**不复制**：guardian 与审阅、realtime 与语音、`statsig`、`analytics`、`otel` 及遥测、`login`、`chatgpt`、`cloud-*`、`app-server*`、`exec-server`（只取 `ExecutorFileSystem` 相关类型）、`code-mode*` 与 V8、`plugins` 与 `skills`（技能由 `SkillCatalog` 提供）、`mcp`/`rmcp-client`（出站 MCP 属 `connectors`）、`hooks`、`memories`（`memory` 工具由 Openflow 提供）、`codex-api`、`client*.rs` 与 Responses 请求代码（模型请求属 `providers`）、`compact_remote_*`、`linux-sandbox`、`windows-sandbox*`、`network-proxy`、`config`（模型与上限来自 `ModelSelection`）、`rollout`、`thread-store`、状态数据库（会话存储是 `SessionStore` 上的记录日志）、`tui`、`cli`、`agent-message-board*`、`request_user_input`、`goal` 工具（Openflow 的提问与目标状态机保留，见[计划、目标与团队](#计划目标与团队)）。
 
 ## 边界（不做什么）
 
@@ -201,6 +202,7 @@ Openflow 记录（`custom`）：
 | `exec_command`、`write_stdin`（仅 macOS 且有 `ExecutionHost`） | 工作区可写沙箱，逐次审批 | 继承父运行的沙箱与审批 | 只读沙箱，不审批 | 否 |
 | `apply_patch` | 是，逐次审批 | 继承父运行 | 是，只允许工作区根内，不审批 | 否 |
 | `view_image`、`tool_search` | 是 | 是 | 是 | 否 |
+| `update_plan`（待办清单） | 是 | 是 | 是 | 否 |
 | `spawn_agent`、`send_message`、`followup_task`、`wait_agent`、`interrupt_agent`、`stop_agent`、`list_agents` | 是 | 是 | 是 | 否 |
 | `delegate`、`teamResources`、`requestInput`（团队成员运行） | 按团队定义 | 按团队定义 | 按团队定义 | 否 |
 | `memory`（记忆开启时） | 是 | 是 | 是 | 否 |
@@ -208,7 +210,7 @@ Openflow 记录（`custom`）：
 | 计划与目标工具 | 是 | 否 | 是 | 否 |
 | `manageAutomation` | 是 | 否 | 否 | 否 |
 
-显式压缩、目标启动与自动化命令在子会话中返回 `agent.invalid_command`。模型由 `ModelResolver` 解析：自动化、团队成员、子 Agent 和临时会话在只有供应商 ID、模型 ID 与可选思考档时，都经同一端口得到 `ModelSelection`（协议、连接修订、上下文窗口与输出上限来自当前供应商配置），不得使用固定默认值。思考档按[会话命名与思考档](#会话命名与思考档)处理。
+`update_plan` 只维护模型自己的待办清单，不改变权限；计划模式下调用它返回工具错误，计划方案只经 `exit_plan_mode` 提交。显式压缩、目标启动与自动化命令在子会话中返回 `agent.invalid_command`。模型由 `ModelResolver` 解析：自动化、团队成员、子 Agent 和临时会话在只有供应商 ID、模型 ID 与可选思考档时，都经同一端口得到 `ModelSelection`（协议、连接修订、上下文窗口与输出上限来自当前供应商配置），不得使用固定默认值。思考档按[会话命名与思考档](#会话命名与思考档)处理。
 
 用户发起的运行不经过 `RunAdmission`：`app` 拿到 `Prepared` 的 `RunHandle` 后自行登记并调用 `start`。`RunAdmission` 只服务 `InternalRun`，即调度认领与子运行。
 
@@ -773,6 +775,7 @@ pub struct ExecutionEnvironment {
 | `Approval` | 审批请求开始等待时发出，带请求 ID 与 `ApprovalRequest`；答复、取消或失效后发出对应的收尾状态。快照含未决审批 |
 | `CommandOutput` | 命令输出按帧合并，带调用 ID、流类别与文本；完整结果仍以 `Tool` 事件的工具结果为准 |
 | `Patch` | 补丁应用前后各一次，带文件、增删行数与结果 |
+| `Checklist` | `update_plan` 成功后发出，带可选说明和 `ChecklistItem { step, status }` 列表，`status` 为 `pending`、`in_progress`、`completed`。快照含最新清单，由会话历史中最近一次成功的 `update_plan` 调用重建，不新增记录类型 |
 
 ### 数据格式
 
@@ -801,7 +804,8 @@ pub struct ExecutionEnvironment {
 - `app` 持有自动化宿主生命周期，应用退出前请求停止派发、取消与收尾。`ui` 经 `app` 获取活动会话投影与任务快照。
 - 每次运行与会话开启带 `run_id`、`session_id` 的 span，自动化认领和退出记录状态与耗时。日志字段限 ID、计数、字节数、耗时、重试次数和结束类别。使用稳定错误码交接 UI 本地化，映射规则见 [ui](ui.md#多语言)。
 - `app` 实现 `ExecutionHost`：工作区根、受保护路径（至少 `.agent/` 与该项目的画布文件）、私有临时目录和经 `workspace` 的 `WorkspaceFiles`；实现 `QuestionSink::approve` 并在任务快照中保留未决审批；把沙箱内命令造成的目录变化当作外部修改处理。
-- `ui` 为 `agent.sandbox_unavailable`、`agent.approval_invalid` 增加错误键，并显示命令与补丁审批，不提供"全部同意"。
+- `ui` 为 `agent.sandbox_unavailable`、`agent.approval_invalid` 增加错误键，并显示命令与补丁审批，不提供"全部同意"，另显示 `Checklist` 待办清单。
+- `app` 经 `ToolProvider` 在所有平台提供文件工具（`read`、`ls`、`find`、`grep`，非只读模式再加 `write`、`edit`）、联网工具（抓取、搜索、浏览器）和 MCP 资源工具（`list_mcp_resources`、`list_mcp_resource_templates`、`read_mcp_resource`）。非 macOS 平台没有 `exec_command`，读取与搜索完全依赖这些工具。
 
 ## 验收与测试
 
@@ -818,7 +822,9 @@ pub struct ExecutionEnvironment {
 - **Codex 复制件**：随文件复制的上游测试在 `cargo test -p agent` 中运行；删除或跳过的测试逐个列在 `UPSTREAM.md` 并说明原因。`UPSTREAM.md` 与 `src/codex/` 中的文件逐一对应，修订号与本规格一致。
 - **命令与沙箱**（仅 macOS，Apple 芯片原生，Intel 以 `x86_64-apple-darwin` 运行）：可写根内写入成功；根外、`protected_paths`（`.agent/`、画布文件）写入被拒；`ReadOnly` 下任何写入被拒；网络访问被拒；被拒后的无沙箱重试要求新的审批；`Scheduled` 作用域永不请求审批；取消终止整个进程组；输出截断与事件合并。
 - **审批**：请求绑定项目、会话、运行与调用 ID；取消、超时、项目切换后的旧答复返回 `agent.approval_invalid`；没有"本会话一律同意"；没有审批通道的宿主默认拒绝。
-- **补丁**：`apply_patch` 只经 `WorkspaceFiles`；根外路径、保护路径与修订冲突被拒且原文件不变；计划模式下被拒绝。- **事件恢复**：测试快照建立时并发产生的增量、落后后重新订阅、进行中的提问及终态保留。用新快照和后续事件还原界面，最终状态与持久会话对照。
+- **补丁**：`apply_patch` 只经 `WorkspaceFiles`；根外路径、保护路径与修订冲突被拒且原文件不变；计划模式下被拒绝。
+- **待办清单**：`update_plan` 成功后发出 `Checklist`；快照从历史重建最近一次清单；计划模式下调用返回工具错误；子会话与定时运行同样可用。
+- **事件恢复**：测试快照建立时并发产生的增量、落后后重新订阅、进行中的提问及终态保留。用新快照和后续事件还原界面，最终状态与持久会话对照。
 - **推理回传**：复用同供应商同协议的块数据，重开会话、切换供应商、协议或更换同名供应商连接均验证范围。失败或取消的流不能留下可用于下一请求的回传数据。快照、事件、摘要输入与日志中没有其原始数据。
 - **提示词**：`buildSystemPrompt` 条件块与插值的快照；长度上限。
 - **日志**：没有提示词或回复内容进入 `info` 及以上。

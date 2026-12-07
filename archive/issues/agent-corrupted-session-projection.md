@@ -21,16 +21,16 @@
 
 ## 建议下一步
 
-1. 在 [AG-4](../docs/migration/tasks/remediation.md#ag-4) 给 `SessionDocument` 增加只读的部分解析：按行收集结构可确认的前缀条目，遇到首个无法确认的行即停止，保留原始字节与错误位置。
-2. `list_sessions` 对单个坏文件不再失败，给出带可确认 header 信息的只读条目；[AG-7](../docs/migration/tasks/remediation.md#ag-7) 让 `open_session` 对只读文档返回句柄，快照只投影确认条目，所有写命令返回 `agent.session_invalid`，原文件字节不变。
+1. 在 [AG-4](../../docs/migration/tasks/remediation.md#ag-4) 给 `SessionDocument` 增加只读的部分解析：按行收集结构可确认的前缀条目，遇到首个无法确认的行即停止，保留原始字节与错误位置。
+2. `list_sessions` 对单个坏文件不再失败，给出带可确认 header 信息的只读条目；[AG-7](../../docs/migration/tasks/remediation.md#ag-7) 让 `open_session` 对只读文档返回句柄，快照只投影确认条目，所有写命令返回 `agent.session_invalid`，原文件字节不变。
 3. 用截断行、坏 JSON、重复 ID、未来版本和重复父节点夹具覆盖，同时包含一个坏文件和多个好文件的目录。
 4. 收口条件：`cargo test -p agent --locked --test session_files` 通过，断言列表仍返回全部好文件、坏文件为只读条目、原文件字节不变。
 
 ## 相关
 
-- [agent 模块规格](../docs/migration/modules/agent.md)
-- [agent 施工单](../docs/migration/tasks/agent.md)
-- [修复施工单 AG-4](../docs/migration/tasks/remediation.md#ag-4)
-- [修复施工单 AG-7](../docs/migration/tasks/remediation.md#ag-7)
+- [agent 模块规格](../../docs/migration/modules/agent.md)
+- [agent 施工单](../../docs/migration/tasks/agent.md)
+- [修复施工单 AG-4](../../docs/migration/tasks/remediation.md#ag-4)
+- [修复施工单 AG-7](../../docs/migration/tasks/remediation.md#ag-7)
 - `master:apps/server/src/agent/runtime/sessions.ts`
 - `crates/agent/src/session.rs`

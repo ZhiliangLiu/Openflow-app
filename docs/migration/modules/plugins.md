@@ -27,7 +27,7 @@
 | `apps/server/src/lib/nodeMenu.ts` | 节点菜单：`NodeMenuItem`、`StoredNodeMenuItem`（字符串或 `{type, alias?, hidden?}` 或分组）；`normalizeNodeMenu`（超过三级的旧配置提升子项并保留隐藏状态）、`resolveNodeMenu`、`filterNodeMenu`、`serializeNodeMenu` | 全部规范化规则（旧配置要读得懂） | 无 |
 | `packages/nodeScaffold/`、`nodeShared/`、`toolScaffold/`、`extScaffold/`、`teamScaffold/`（readme） | 脚手架约定：节点骨架（标题栏、内容卡、连接点）、固定输出结构、输入读取、事件、插件多语言（插件目录下 `i18n/*.json` 并入产物）、共享 Markdown 编辑依赖 | **插件能力清单**：节点的输入输出端口、输出类型、事件（输入、输出、删除、连接校验）、文件能力、生成与历史等 `nodeShared` 业务复用；工具插件的参数 schema 与"本地模型"能力；扩展的组件上下文（文本绑定、保存、搜索、链接打开） | Vue 组件、Vite 构建 |
 | `packages/pluginServer/src/`、`apps/server/src/utils/pluginServer/`、`routes/pluginServer/`、`packages/extScaffold/readme.md` 的"HTTP 与 WebSocket 服务" | 插件后台服务：HTTP 与 WebSocket 路由、握手 30 秒、整消息 8 MB 上限、进程内租约 | 能力需求（插件需要后台逻辑与双向消息）→ 以 WIT 的导出函数与宿主事件替代 | **HTTP 与 WebSocket 本身**（不监听端口） |
-| `packages/tools/*`（`askUser`、`assetOperator`、`browser`、`canvas`、`ffmpeg`、`pluginDeveloper`、`sandbox`、`skillOperator`、`webFetch`、`webSearch`、`workspace`） | **内置工具**：名称、参数 schema、执行模式 | 这些变为内置 Rust 工具（在 `app` 注册给 `agent`），不再是插件；留下"第三方工具插件"这一接口 | `sandbox`（JS 沙箱，无对应） |
+| `packages/tools/*`（`askUser`、`assetOperator`、`browser`、`canvas`、`ffmpeg`、`pluginDeveloper`、`sandbox`、`skillOperator`、`webFetch`、`webSearch`、`workspace`） | **内置工具**：名称、参数 schema、执行模式 | 这些变为内置 Rust 工具（在 `app` 注册给 `agent`），不再是插件；留下"第三方工具插件"这一接口 | `sandbox`（JS 沙箱，无对应；命令执行由 `agent` 的 `exec_command` 在 macOS 沙箱内提供，不是插件能力） |
 | `packages/ext/*`（`canvasNode`、`image`、`md`、`media`、`txt`） | 内置文件扩展：后缀关联、元数据（`id`、`displayName`、`icon`、`extensions`、`resourceKind`、`text`） | 后缀关联与元数据（`settings` 里的关联表） | 内置扩展改为 `ui` 内置视图，第三方扩展走声明式 UI |
 | `apps/server/src/routes/plugins/`、`nodes/`、`tools/`、`ext/` | 列举、安装、启用、配置、卸载 | 业务行为：安装前确认（`pluginInstallConfirmation.ts` 在前端） | 路由壳 |
 | `packages/skills/canvas/SKILL.md`、`packages/teams/storyboardTeam/team.json` | 技能与团队内容 | 原样复用 | 无 |
@@ -196,4 +196,3 @@ WIT 以包版本区分，宿主同时支持当前与前一个主版本；新增�
 - **迁移指南与弃用时间表**：旧 JS 插件的处理；市场（`marketVersion`）是否继续。
 - **WIT 的参考设计**：对照 Zed 扩展系统的 WIT 与权限设计，阶段 0 验证 Wasmtime 组件模型的启动耗时与内存。
 - **插件后台服务**：旧 `pluginServer` 的使用场景清单，确认是否都能用导出函数加宿主事件替代。
-- **`sandbox` 工具**：旧版 JS 沙箱执行代码，原生版是否提供 Wasm 沙箱。

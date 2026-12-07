@@ -26,4 +26,4 @@
 - [canvas 模块规格 › 验收与测试](../docs/migration/modules/canvas.md#验收与测试)
 - [canvas 施工单](../docs/migration/tasks/canvas.md)
 - [修复施工单 CV-9](../docs/migration/tasks/remediation.md#cv-9)
-- [app 状态锁问题](app-canvas-lock-latency.md)
+- [app 状态锁问题](../archive/issues/app-canvas-lock-latency.md)

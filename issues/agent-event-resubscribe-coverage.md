@@ -22,7 +22,7 @@ UI 可能在重订阅时重复显示文本、漏掉最终增量或丢失终态�
 1. 在 [agent 施工单](../docs/migration/tasks/agent.md)完成后，在 `crates/agent/tests/resubscribe.rs` 用阻塞模型和可控广播容量构造快照与增量并发，断言序号单调、无重复块。
 2. 让订阅者暂停后继续，断言收到一次 `ResyncRequired` 并结束，再用新快照恢复。
 3. 覆盖工具提问挂起、取消、失败终态和子 Agent 事件转发。
-4. 收口条件：`cargo test -p agent --locked --test resubscribe` 通过，并断言最终快照与持久 JSONL 的投影一致。
+4. 收口条件：`cargo test -p agent --locked --test resubscribe` 通过，并断言最终快照与持久会话记录日志的投影一致。
 
 ## 相关
 

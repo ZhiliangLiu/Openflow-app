@@ -20,15 +20,15 @@
 
 ## 建议下一步
 
-1. 在 [AG-5](../docs/migration/tasks/remediation.md#ag-5) 的 `consume_turn` 返回可恢复的流错误时保留已收集的 `Turn`，用 `append_message_map` 持久化带 `stopReason: "error"` 的 assistant 消息和用量。
+1. 在 [AG-5](../../docs/migration/tasks/remediation.md#ag-5) 的 `consume_turn` 返回可恢复的流错误时保留已收集的 `Turn`，用 `append_message_map` 持久化带 `stopReason: "error"` 的 assistant 消息和用量。
 2. 在下一次尝试的首个事件到来时追加 `openflowRetriedMessage { messageId }`，只抑制该失败片段；退避中收到插话时的行为见 [agent-retry-deadline](agent-retry-deadline.md)。
 3. 用脚本模型覆盖首事件失败、中途失败、退避中取消、重试成功；取消时保留已提交记录。
 4. 收口条件：`cargo test -p agent --locked --test retry` 通过，并断言重开快照不显示被抑制片段。
 
 ## 相关
 
-- [agent 模块规格](../docs/migration/modules/agent.md)
-- [agent 施工单](../docs/migration/tasks/agent.md)
-- [修复施工单 AG-5](../docs/migration/tasks/remediation.md#ag-5)
+- [agent 模块规格](../../docs/migration/modules/agent.md)
+- [agent 施工单](../../docs/migration/tasks/agent.md)
+- [修复施工单 AG-5](../../docs/migration/tasks/remediation.md#ag-5)
 - `master:apps/server/src/agent/runtime/requests.ts`
 - `crates/agent/src/runtime.rs`

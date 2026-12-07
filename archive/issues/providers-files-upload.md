@@ -16,15 +16,15 @@
 
 ## 建议下一步
 
-1. [PRV-1](../docs/migration/tasks/remediation.md#prv-1) 定义 `FileCache`、`FileCacheKey`、`CachedFile` 与 `TextClient::with_file_cache`。
-2. [PRV-3](../docs/migration/tasks/remediation.md#prv-3) 实现来源识别、上传（`Connection: close`、7 天过期、过期时间校验）、替换引用、失效重试一次和限额；`app` 提供落盘缓存。
+1. [PRV-1](../../docs/migration/tasks/remediation.md#prv-1) 定义 `FileCache`、`FileCacheKey`、`CachedFile` 与 `TextClient::with_file_cache`。
+2. [PRV-3](../../docs/migration/tasks/remediation.md#prv-3) 实现来源识别、上传（`Connection: close`、7 天过期、过期时间校验）、替换引用、失效重试一次和限额；`app` 提供落盘缓存。
 3. 用 `wiremock` 覆盖三种协议的上传、缓存命中、过期、失效 ID 重试、超限。
 4. 收口条件：`cargo test -p providers --locked --test text_files` 通过。
 
 ## 相关
 
-- [providers 模块规格](../docs/migration/modules/providers.md)
-- [providers 施工单](../docs/migration/tasks/providers.md)
-- [修复施工单 PRV-1](../docs/migration/tasks/remediation.md#prv-1)
-- [修复施工单 PRV-3](../docs/migration/tasks/remediation.md#prv-3)
-- [remediation APP-11](../docs/migration/tasks/remediation.md#app-11)
+- [providers 模块规格](../../docs/migration/modules/providers.md)
+- [providers 施工单](../../docs/migration/tasks/providers.md)
+- [修复施工单 PRV-1](../../docs/migration/tasks/remediation.md#prv-1)
+- [修复施工单 PRV-3](../../docs/migration/tasks/remediation.md#prv-3)
+- [remediation APP-11](../../docs/migration/tasks/remediation.md#app-11)

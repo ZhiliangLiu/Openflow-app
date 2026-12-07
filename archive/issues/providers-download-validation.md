@@ -4,7 +4,7 @@
 
 ## 来龙去脉
 
-旧版下载产物时校验 100 MB 上限、按魔数检测 MIME、只接受白名单扩展名并区分地址过期（`master:apps/server/src/utils/media/generation.ts` 的 `downloadAsset`、`assetBytes`）。模块规格的[下载](../docs/migration/modules/providers.md#下载)一节把这些规则与 `MediaTimeouts.download`、重定向和进度码一并写成契约。
+旧版下载产物时校验 100 MB 上限、按魔数检测 MIME、只接受白名单扩展名并区分地址过期（`master:apps/server/src/utils/media/generation.ts` 的 `downloadAsset`、`assetBytes`）。模块规格的[下载](../../docs/migration/modules/providers.md#下载)一节把这些规则与 `MediaTimeouts.download`、重定向和进度码一并写成契约。
 
 ## 当前缺口
 
@@ -22,13 +22,13 @@
 
 ## 建议下一步
 
-1. 在 [PRV-2](../docs/migration/tasks/remediation.md#prv-2) 实现下载规则：重定向最多 5 次且逐跳校验、跨主机不带认证、`download` 期限、魔数检测与白名单、进度码。
+1. 在 [PRV-2](../../docs/migration/tasks/remediation.md#prv-2) 实现下载规则：重定向最多 5 次且逐跳校验、跨主机不带认证、`download` 期限、魔数检测与白名单、进度码。
 2. 用 `wiremock` 覆盖重定向成功与被拒、期限超时、伪装 MIME、超过 100 MiB、进度码顺序。
 3. 收口条件：`cargo test -p providers --locked --test media_download` 通过。
 
 ## 相关
 
-- [providers 模块规格](../docs/migration/modules/providers.md)
-- [providers 施工单](../docs/migration/tasks/providers.md)
-- [修复施工单 PRV-2](../docs/migration/tasks/remediation.md#prv-2)
+- [providers 模块规格](../../docs/migration/modules/providers.md)
+- [providers 施工单](../../docs/migration/tasks/providers.md)
+- [修复施工单 PRV-2](../../docs/migration/tasks/remediation.md#prv-2)
 - [providers-signed-url-refresh](providers-signed-url-refresh.md)

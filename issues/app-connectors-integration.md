@@ -20,7 +20,7 @@
 
 ## 建议下一步
 
-1. 前置条件：(1) `workspace` 的 `stage_executable_archive`、`inspect_executable_archive`、`SettingsStore::set_if`、私有临时根（[workspace 可执行包问题](workspace-executable-archive.md)）；(2) `agent` 的按运行 `ToolProvider`、`ModelResolver`、远程团队端口；(3) [`APP-1`](../docs/migration/tasks/remediation.md#app-1) 脚手架与 [`APP-2`](../docs/migration/tasks/remediation.md#app-2) 运行时桥接；(4) `app` 任务中心（[app 施工单 I1](../docs/migration/tasks/app.md#i1-接入应用任务与审批)）；(5) [`CN-2`](../docs/migration/tasks/remediation.md#cn-2)、[`CN-3`](../docs/migration/tasks/remediation.md#cn-3)、[`CN-5`](../docs/migration/tasks/remediation.md#cn-5) 的连接器契约。
+1. 前置条件：(1) `workspace` 的 `stage_executable_archive`、`inspect_executable_archive`、`SettingsStore::set_if`、私有临时根（[workspace 可执行包问题](../archive/issues/workspace-executable-archive.md)）；(2) `agent` 的按运行 `ToolProvider`、`ModelResolver`、远程团队端口；(3) [`APP-1`](../docs/migration/tasks/remediation.md#app-1) 脚手架与 [`APP-2`](../docs/migration/tasks/remediation.md#app-2) 运行时桥接；(4) `app` 任务中心（[app 施工单 I1](../docs/migration/tasks/app.md#i1-接入应用任务与审批)）；(5) [`CN-2`](../docs/migration/tasks/remediation.md#cn-2)、[`CN-3`](../docs/migration/tasks/remediation.md#cn-3)、[`CN-5`](../docs/migration/tasks/remediation.md#cn-5) 的连接器契约。
 2. 依次施工 [`APP-7`](../docs/migration/tasks/remediation.md#app-7)（设置与审批）、[`APP-8`](../docs/migration/tasks/remediation.md#app-8)（工具、远程团队、浏览器视图、关闭）、[`APP-9`](../docs/migration/tasks/remediation.md#app-9)（旧设置导入）。
 3. 收口条件：`cargo test -p app --locked --test connectors_integration --test save_chain` 退出 0，且 `cargo test -p connectors --locked` 保持通过。
 
@@ -32,5 +32,5 @@
 - [remediation APP-7](../docs/migration/tasks/remediation.md#app-7)
 - [remediation APP-8](../docs/migration/tasks/remediation.md#app-8)
 - [remediation APP-9](../docs/migration/tasks/remediation.md#app-9)
-- [workspace 可执行包暂存与目录树检查](workspace-executable-archive.md)
+- [workspace 可执行包暂存与目录树检查](../archive/issues/workspace-executable-archive.md)
 - [app-connectors-boundary](app-connectors-boundary.md)

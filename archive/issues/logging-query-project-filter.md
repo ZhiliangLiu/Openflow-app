@@ -4,7 +4,7 @@
 
 ## 来龙去脉
 
-`logs.project_id` 列和 `LogRecord::project_id()` 已存在，事件与 span 里的 `project_id` 会写入该列。模块规格规定 `LogQuery::with_project_id`，见 [契约](../docs/migration/modules/logging.md#对外提供)。
+`logs.project_id` 列和 `LogRecord::project_id()` 已存在，事件与 span 里的 `project_id` 会写入该列。模块规格规定 `LogQuery::with_project_id`，见 [契约](../../docs/migration/modules/logging.md#对外提供)。
 
 ## 当前缺口
 
@@ -17,12 +17,12 @@
 ## 建议下一步
 
 1. LOG-1 增加 `with_project_id`，LOG-4 在 `query` 的筛选列表里加入 `project_id = ?`。
-2. 查询耗时随 [logging-performance](logging-performance.md) 的 LOG-7 一并测量，超出预算时再评估索引。
+2. 查询耗时随 [logging-performance](../../issues/logging-performance.md) 的 LOG-7 一并测量，超出预算时再评估索引。
 3. 收口条件：`cargo test -p logging --locked` 中两个项目的记录按 `with_project_id` 分别查出，且与其他筛选同时使用时仍分页正确。
 
 ## 相关
 
-- [logging 模块规格 › 契约](../docs/migration/modules/logging.md#对外提供)
-- [logging 施工单](../docs/migration/tasks/logging.md)
-- 修复任务：[LOG-1](../docs/migration/tasks/remediation.md#log-1)、[LOG-4](../docs/migration/tasks/remediation.md#log-4)
-- [查询实现](../crates/logging/src/database.rs)
+- [logging 模块规格 › 契约](../../docs/migration/modules/logging.md#对外提供)
+- [logging 施工单](../../docs/migration/tasks/logging.md)
+- 修复任务：[LOG-1](../../docs/migration/tasks/remediation.md#log-1)、[LOG-4](../../docs/migration/tasks/remediation.md#log-4)
+- [查询实现](../../crates/logging/src/database.rs)

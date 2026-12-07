@@ -16,13 +16,13 @@
 
 ## 建议下一步
 
-1. 在 [AG-3](../docs/migration/tasks/remediation.md#ag-3) 新增 `crates/agent/src/automation_tool.rs`，实现该工具的参数 schema、动作语义、`ToolContext::plan_active` 拒绝和输出（`timeZone`、本地时间、任务列表），经 `AgentRuntime::update_automation` 提交。
-2. 按规格作用域表只在 `Main` 作用域注册（由 [AG-7](../docs/migration/tasks/remediation.md#ag-7) 接入）。
+1. 在 [AG-3](../../docs/migration/tasks/remediation.md#ag-3) 新增 `crates/agent/src/automation_tool.rs`，实现该工具的参数 schema、动作语义、`ToolContext::plan_active` 拒绝和输出（`timeZone`、本地时间、任务列表），经 `AgentRuntime::update_automation` 提交。
+2. 按规格作用域表只在 `Main` 作用域注册（由 [AG-7](../../docs/migration/tasks/remediation.md#ag-7) 接入）。
 3. 收口条件：`cargo test -p agent --locked --test automation manage_automation` 通过，覆盖各动作、修订冲突、`after` 调度、`destination` 与计划模式拒绝。
 
 ## 相关
 
-- [agent 模块规格](../docs/migration/modules/agent.md)
-- [agent 施工单](../docs/migration/tasks/agent.md)
-- [修复施工单 AG-3](../docs/migration/tasks/remediation.md#ag-3)
-- [修复施工单 AG-7](../docs/migration/tasks/remediation.md#ag-7)
+- [agent 模块规格](../../docs/migration/modules/agent.md)
+- [agent 施工单](../../docs/migration/tasks/agent.md)
+- [修复施工单 AG-3](../../docs/migration/tasks/remediation.md#ag-3)
+- [修复施工单 AG-7](../../docs/migration/tasks/remediation.md#ag-7)

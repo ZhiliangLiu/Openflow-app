@@ -18,12 +18,12 @@
 
 ## 建议下一步
 
-1. 按[凭据模型](../docs/migration/modules/connectors.md#凭据模型)改造，由 [remediation `CN-2`](../docs/migration/tasks/remediation.md#cn-2) 施工，删除 `with_bearer_token`。
+1. 按[凭据模型](../../docs/migration/modules/connectors.md#凭据模型)改造，由 [remediation `CN-2`](../../docs/migration/tasks/remediation.md#cn-2) 施工，删除 `with_bearer_token`。
 2. 收口条件：`cargo test -p connectors --locked --test mcp diagnostics_do_not_expose_credentials` 通过，且 `McpConnectConfig` 的 `Debug` 输出不含任何头值。
 
 ## 相关
 
-- [connectors 模块规格](../docs/migration/modules/connectors.md#凭据模型)
-- [connectors 施工单](../docs/migration/tasks/connectors.md#t2-实现-mcp-连接目录与调用)
-- [remediation CN-2](../docs/migration/tasks/remediation.md#cn-2)
+- [connectors 模块规格](../../docs/migration/modules/connectors.md#凭据模型)
+- [connectors 施工单](../../docs/migration/tasks/connectors.md#t2-实现-mcp-连接目录与调用)
+- [remediation CN-2](../../docs/migration/tasks/remediation.md#cn-2)
 - `crates/connectors/src/mcp.rs`
