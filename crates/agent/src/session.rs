@@ -46,6 +46,20 @@ impl SessionEntry {
         })
     }
 
+    pub(crate) fn from_replacement_item(item: Value) -> Option<Self> {
+        let mut raw = Map::new();
+        raw.insert(
+            "id".to_owned(),
+            Value::String(uuid::Uuid::new_v4().to_string()),
+        );
+        raw.insert(
+            "timestamp".to_owned(),
+            Value::String("1970-01-01T00:00:00.000Z".to_owned()),
+        );
+        raw.insert("item".to_owned(), item);
+        Self::new(raw, None).ok()
+    }
+
     pub(crate) fn custom_type(&self) -> Option<&str> {
         self.raw.get("customType").and_then(Value::as_str)
     }

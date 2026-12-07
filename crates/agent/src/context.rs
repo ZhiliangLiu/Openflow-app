@@ -135,23 +135,41 @@ impl RuntimeInner {
         let compaction = branch
             .iter()
             .rposition(|entry| entry.entry_type == "compaction");
-        let (start, summary) = match compaction {
+        let (summary, entries) = match compaction {
             Some(position) => {
                 let entry = &branch[position];
                 let first_kept = entry
                     .raw
                     .get("firstKeptEntryId")
                     .and_then(Value::as_str)
-                    .and_then(|id| branch.iter().position(|entry| entry.id == id))
-                    .unwrap_or(position + 1);
+                    .and_then(|id| branch.iter().position(|entry| entry.id == id));
                 let summary = entry
                     .raw
                     .get("summary")
                     .and_then(Value::as_str)
                     .map(str::to_owned);
-                (first_kept, summary)
+                match first_kept {
+                    Some(start) => (summary, branch[start..].to_vec()),
+                    None => {
+                        let mut entries = entry
+                            .raw
+                            .get("replacement")
+                            .and_then(Value::as_array)
+                            .map(|values| {
+                                values
+                                    .iter()
+                                    .filter_map(|value| {
+                                        SessionEntry::from_replacement_item(value.clone())
+                                    })
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default();
+                        entries.extend(branch[position + 1..].iter().cloned());
+                        (summary, entries)
+                    }
+                }
             }
-            None => (0, None),
+            None => (None, branch.clone()),
         };
         let mut messages = Vec::new();
         if let Some(summary) = summary.filter(|summary| !summary.trim().is_empty()) {
@@ -163,7 +181,7 @@ impl RuntimeInner {
             ));
         }
         let mut last_tool_call_ids = HashSet::new();
-        for entry in &branch[start..] {
+        for entry in &entries {
             if entry.custom_type() == Some("openflowDeletedUser")
                 || entry.custom_type() == Some("openflowDeletedEntry")
             {
