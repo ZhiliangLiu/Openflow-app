@@ -5334,6 +5334,11 @@ dependencies = [
 [[package]]
 name = "node-graph"
 version = "0.1.0"
+dependencies = [
+ "gpui-kit",
+ "theme",
+ "tracing",
+]
 
 [[package]]
 name = "nohash-hasher"
