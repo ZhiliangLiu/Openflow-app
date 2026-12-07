@@ -955,6 +955,7 @@ mod tests {
             sessions: Mutex::new(HashMap::new()),
             runs: Mutex::new(HashMap::new()),
             automation: Mutex::new(Default::default()),
+            command_sessions: crate::codex_tools::command_sessions(),
         });
         (inner, automations)
     }

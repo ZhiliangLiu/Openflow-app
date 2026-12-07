@@ -10,19 +10,22 @@ use tokio::sync::{Notify, broadcast, watch};
 
 use crate::automation_tool::ManageAutomationTool;
 use crate::builtin_tools::{
-    GoalGetTool, GoalUpdateTool, ListAgentsTool, PlanTool, ReportTool, SendAgentMessageTool,
-    SessionQuestionSink, SubAgentTool,
+    AgentMessageTool, GoalGetTool, GoalUpdateTool, InterruptAgentTool, ListAgentsTool, PlanTool,
+    ReportTool, SessionQuestionSink, SpawnAgentTool, WaitAgentTool,
+};
+use crate::codex_tools::{
+    ApplyPatchTool, ExecCommandTool, ToolSearchTool, UpdatePlanTool, ViewImageTool, WriteStdinTool,
 };
 use crate::contracts::{
     AgentCommand, AgentDependencies, AgentError, AgentEvent, AgentQueue, AgentStats, AppError,
-    Attachment, ClientToolResult, ContextUsage, DeliveryMode, ExecutionMode, InternalRun,
-    MessagePart, ModelSelection, QueueCommand, QueueOutcome, QueuedMessage, ReportView,
-    RunCompletion, RunOptions, RunOutcome, RunSource, SessionDelivery, SessionHandle,
-    SessionMessage, SessionMessageRole, SessionSnapshot, SessionSummary, SubAgentStatus,
-    SubAgentView, TemporaryControl, TemporaryEvents, TemporaryHandle, TemporaryOptions,
-    TemporaryRun, TemporaryStatus, ToolAccess, ToolCallView, ToolContext, ToolError,
-    ToolInvocation, ToolOutput, ToolRequest, ToolScope, ToolStatus, UserMessage, UserMessageView,
-    usage_from_value,
+    Attachment, ClientToolResult, CommandStream, ContextUsage, DeliveryMode, ExecutionMode,
+    InternalRun, MessagePart, ModelSelection, PatchPhase, QueueCommand, QueueOutcome,
+    QueuedMessage, ReportView, RunCompletion, RunOptions, RunOutcome, RunSource, SessionDelivery,
+    SessionHandle, SessionMessage, SessionMessageRole, SessionSnapshot, SessionSummary,
+    SubAgentStatus, SubAgentView, TemporaryControl, TemporaryEvents, TemporaryHandle,
+    TemporaryOptions, TemporaryRun, TemporaryStatus, ToolAccess, ToolCallView, ToolContext,
+    ToolError, ToolInvocation, ToolOutput, ToolRequest, ToolScope, ToolStatus, UserMessage,
+    UserMessageView, usage_from_value,
 };
 use crate::modes;
 use crate::turn::{Turn, TurnCall};
@@ -34,22 +37,57 @@ use crate::session::{
 const EVENT_CAPACITY: usize = 256;
 
 const MAIN_BUILTIN_TOOLS: &[&str] = &[
+    "exec_command",
+    "write_stdin",
+    "apply_patch",
+    "view_image",
+    "tool_search",
+    "update_plan",
     "exit_plan_mode",
     "getGoal",
     "updateGoal",
-    "subAgent",
-    "listAgents",
-    "sendAgentMessage",
+    "spawn_agent",
+    "send_message",
+    "followup_task",
+    "wait_agent",
+    "interrupt_agent",
+    "stop_agent",
+    "list_agents",
     "manageAutomation",
 ];
-const CHILD_BUILTIN_TOOLS: &[&str] = &["subAgent", "listAgents", "sendAgentMessage", "report"];
+const CHILD_BUILTIN_TOOLS: &[&str] = &[
+    "exec_command",
+    "write_stdin",
+    "apply_patch",
+    "view_image",
+    "tool_search",
+    "update_plan",
+    "spawn_agent",
+    "send_message",
+    "followup_task",
+    "wait_agent",
+    "interrupt_agent",
+    "stop_agent",
+    "list_agents",
+    "report",
+];
 const SCHEDULED_BUILTIN_TOOLS: &[&str] = &[
+    "exec_command",
+    "write_stdin",
+    "apply_patch",
+    "view_image",
+    "tool_search",
+    "update_plan",
     "exit_plan_mode",
     "getGoal",
     "updateGoal",
-    "subAgent",
-    "listAgents",
-    "sendAgentMessage",
+    "spawn_agent",
+    "send_message",
+    "followup_task",
+    "wait_agent",
+    "interrupt_agent",
+    "stop_agent",
+    "list_agents",
 ];
 const TEMPORARY_BUILTIN_TOOLS: &[&str] = &[];
 
@@ -367,7 +405,7 @@ impl RunSlot {
         }
     }
 
-    fn stop(&self) -> Result<(), AgentError> {
+    pub(crate) fn stop(&self) -> Result<(), AgentError> {
         let control = self.control.upgrade().ok_or(AgentError::RunNotFound)?;
         control.cancel();
         if !control.started.load(Ordering::SeqCst) {
@@ -525,6 +563,7 @@ pub(crate) struct RuntimeInner {
     pub(crate) sessions: Mutex<HashMap<SessionKey, Arc<SessionState>>>,
     pub(crate) runs: Mutex<HashMap<types::RunId, RunSlot>>,
     pub(crate) automation: Mutex<crate::automation::AutomationManager>,
+    pub(crate) command_sessions: crate::codex_tools::CommandSessions,
 }
 
 impl AgentRuntime {
@@ -535,6 +574,7 @@ impl AgentRuntime {
                 sessions: Mutex::new(HashMap::new()),
                 runs: Mutex::new(HashMap::new()),
                 automation: Mutex::new(crate::automation::AutomationManager::default()),
+                command_sessions: crate::codex_tools::command_sessions(),
             }),
             temporary: Default::default(),
         })
@@ -844,13 +884,7 @@ impl AgentRuntime {
                 let timestamp = now_iso(self.inner.dependencies.clock.as_ref());
                 let name = name.to_owned();
                 self.inner
-                    .commit(&state, |document| {
-                        if let Some(expected) = &expected {
-                            let current = state.document.lock().expect("agent document lock");
-                            if &current.revision != expected {
-                                return Err(AgentError::SessionWriteConflict);
-                            }
-                        }
+                    .commit_checked(&state, expected.as_ref(), |document| {
                         document.append_session_info(&name, &timestamp)?;
                         Ok(())
                     })
@@ -2042,6 +2076,20 @@ impl RuntimeInner {
             name: call.name.clone(),
             arguments: call.arguments.clone(),
         };
+        if call.name == "apply_patch"
+            && let Some(patch) = call
+                .arguments
+                .get("patch")
+                .and_then(Value::as_str)
+                .and_then(|input| crate::codex::apply_patch::parse(input).ok())
+        {
+            state.publish(AgentEvent::Patch {
+                call_id: call.id.clone(),
+                files: patch.views(),
+                phase: PatchPhase::Before,
+                result: None,
+            });
+        }
         let future = tool.execute(invocation, context);
         let result = tokio::select! {
             _ = cancel.cancelled() => Err(ToolError::Cancelled),
@@ -2084,6 +2132,7 @@ impl RuntimeInner {
                     )));
                 }
                 self.publish_tool_result(state, call, &output, output.failed, false);
+                self.publish_tool_details(state, call, &output);
                 None
             }
             ToolExecution::Cancelled => {
@@ -2116,6 +2165,33 @@ impl RuntimeInner {
                     message,
                 )))
             }
+        }
+    }
+
+    fn publish_tool_details(&self, state: &SessionState, call: &TurnCall, output: &ToolOutput) {
+        match call.name.as_str() {
+            "apply_patch" => {
+                let files = output
+                    .details
+                    .as_ref()
+                    .and_then(|details| details.get("files"))
+                    .and_then(|files| serde_json::from_value(files.clone()).ok())
+                    .unwrap_or_default();
+                state.publish(AgentEvent::Patch {
+                    call_id: call.id.clone(),
+                    files,
+                    phase: PatchPhase::After,
+                    result: Some(output.text_content()),
+                });
+            }
+            "exec_command" | "write_stdin" => {
+                state.publish(AgentEvent::CommandOutput {
+                    call_id: call.id.clone(),
+                    stream: CommandStream::Stdout,
+                    text: output.text_content(),
+                });
+            }
+            _ => {}
         }
     }
 
@@ -2213,7 +2289,7 @@ impl RuntimeInner {
             }
         }
         for name in builtin_tool_names(scope) {
-            let Some(tool) = builtin_tool(self, state, run_id, selection, name) else {
+            let Some(tool) = builtin_tool(self, state, run_id, selection, scope, name) else {
                 continue;
             };
             let name = tool.definition().name;
@@ -2221,6 +2297,18 @@ impl RuntimeInner {
                 return Err(AgentError::ToolDuplicate(name));
             }
             tools.push(tool);
+        }
+        if builtin_tool_names(scope).contains(&"tool_search")
+            && names.insert("tool_search".to_owned())
+        {
+            let available = tools
+                .iter()
+                .map(|tool| {
+                    let definition = tool.definition();
+                    (definition.name, definition.description)
+                })
+                .collect();
+            tools.push(Arc::new(ToolSearchTool::new(available)));
         }
         Ok(tools)
     }
@@ -2287,9 +2375,42 @@ fn builtin_tool(
     state: &Arc<SessionState>,
     run_id: &types::RunId,
     selection: &ModelSelection,
+    scope: ToolScope,
     name: &str,
 ) -> Option<Arc<dyn crate::contracts::Tool>> {
+    let host = inner.dependencies.execution_host().cloned();
     match name {
+        "exec_command" if cfg!(target_os = "macos") => host.map(|host| {
+            Arc::new(ExecCommandTool::new(
+                host,
+                inner.dependencies.questions.clone(),
+                state.handle.workspace().clone(),
+                run_id.clone(),
+                scope,
+                inner.command_sessions.clone(),
+            )) as Arc<dyn crate::contracts::Tool>
+        }),
+        "write_stdin" if cfg!(target_os = "macos") => Some(Arc::new(WriteStdinTool::new(
+            inner.command_sessions.clone(),
+        ))),
+        "apply_patch" => host.map(|host| {
+            Arc::new(ApplyPatchTool::new(
+                host,
+                inner.dependencies.questions.clone(),
+                state.handle.workspace().clone(),
+                run_id.clone(),
+                scope,
+            )) as Arc<dyn crate::contracts::Tool>
+        }),
+        "view_image" => host.map(|host| {
+            Arc::new(ViewImageTool::new(host, state.handle.workspace().clone()))
+                as Arc<dyn crate::contracts::Tool>
+        }),
+        "update_plan" => Some(Arc::new(UpdatePlanTool::new(
+            Arc::downgrade(inner),
+            state.clone(),
+            run_id.clone(),
+        ))),
         "exit_plan_mode" => Some(Arc::new(PlanTool {
             inner: Arc::downgrade(inner),
             state: state.clone(),
@@ -2302,21 +2423,43 @@ fn builtin_tool(
             inner: Arc::downgrade(inner),
             state: state.clone(),
         })),
-        "subAgent" => Some(Arc::new(SubAgentTool {
+        "spawn_agent" => Some(Arc::new(SpawnAgentTool {
             inner: Arc::downgrade(inner),
             state: state.clone(),
             run_id: run_id.clone(),
             selection: selection.clone(),
         })),
-        "listAgents" => Some(Arc::new(ListAgentsTool {
-            inner: Arc::downgrade(inner),
-            state: state.clone(),
-        })),
-        "sendAgentMessage" => Some(Arc::new(SendAgentMessageTool {
+        "send_message" => Some(Arc::new(AgentMessageTool {
             inner: Arc::downgrade(inner),
             state: state.clone(),
             run_id: run_id.clone(),
             selection: selection.clone(),
+            followup: false,
+        })),
+        "followup_task" => Some(Arc::new(AgentMessageTool {
+            inner: Arc::downgrade(inner),
+            state: state.clone(),
+            run_id: run_id.clone(),
+            selection: selection.clone(),
+            followup: true,
+        })),
+        "wait_agent" => Some(Arc::new(WaitAgentTool {
+            inner: Arc::downgrade(inner),
+            state: state.clone(),
+        })),
+        "interrupt_agent" => Some(Arc::new(InterruptAgentTool {
+            inner: Arc::downgrade(inner),
+            state: state.clone(),
+            stop: false,
+        })),
+        "stop_agent" => Some(Arc::new(InterruptAgentTool {
+            inner: Arc::downgrade(inner),
+            state: state.clone(),
+            stop: true,
+        })),
+        "list_agents" => Some(Arc::new(ListAgentsTool {
+            inner: Arc::downgrade(inner),
+            state: state.clone(),
         })),
         "report" => Some(Arc::new(ReportTool {
             inner: Arc::downgrade(inner),
@@ -2581,7 +2724,7 @@ fn compute_stats(document: &SessionDocument) -> AgentStats {
     let mut stats = AgentStats::default();
     let mut decode_ms = 0u64;
     let mut timed_output = 0u64;
-    for entry in document.branch() {
+    for entry in document.stats_entries() {
         if let Some(usage) = entry
             .message()
             .and_then(|message| message.get("usage"))
@@ -2705,6 +2848,13 @@ pub(crate) fn build_snapshot(state: &SessionState) -> SessionSnapshot {
         queue: state.queue.lock().expect("agent queue lock").view(),
         stats: compute_stats(document),
         context_usage: compute_context(document, context_window),
+        checklist: document
+            .branch()
+            .into_iter()
+            .rev()
+            .find(|entry| entry.custom_type() == Some("openflowChecklist"))
+            .and_then(|entry| entry.data())
+            .and_then(|data| serde_json::from_value(data.clone()).ok()),
         readonly: document.readonly(),
         terminal: state.terminal.lock().expect("agent terminal lock").clone(),
     }
@@ -3164,28 +3314,63 @@ mod scope_tests {
         assert_eq!(
             builtin_tool_names(ToolScope::Main),
             &[
+                "exec_command",
+                "write_stdin",
+                "apply_patch",
+                "view_image",
+                "tool_search",
+                "update_plan",
                 "exit_plan_mode",
                 "getGoal",
                 "updateGoal",
-                "subAgent",
-                "listAgents",
-                "sendAgentMessage",
+                "spawn_agent",
+                "send_message",
+                "followup_task",
+                "wait_agent",
+                "interrupt_agent",
+                "stop_agent",
+                "list_agents",
                 "manageAutomation",
             ]
         );
         assert_eq!(
             builtin_tool_names(ToolScope::Child),
-            &["subAgent", "listAgents", "sendAgentMessage", "report"]
+            &[
+                "exec_command",
+                "write_stdin",
+                "apply_patch",
+                "view_image",
+                "tool_search",
+                "update_plan",
+                "spawn_agent",
+                "send_message",
+                "followup_task",
+                "wait_agent",
+                "interrupt_agent",
+                "stop_agent",
+                "list_agents",
+                "report"
+            ]
         );
         assert_eq!(
             builtin_tool_names(ToolScope::Scheduled),
             &[
+                "exec_command",
+                "write_stdin",
+                "apply_patch",
+                "view_image",
+                "tool_search",
+                "update_plan",
                 "exit_plan_mode",
                 "getGoal",
                 "updateGoal",
-                "subAgent",
-                "listAgents",
-                "sendAgentMessage",
+                "spawn_agent",
+                "send_message",
+                "followup_task",
+                "wait_agent",
+                "interrupt_agent",
+                "stop_agent",
+                "list_agents",
             ]
         );
         assert!(builtin_tool_names(ToolScope::Temporary).is_empty());
