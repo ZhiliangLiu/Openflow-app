@@ -56,7 +56,7 @@ GPUI 无限画布**控件**：视口（平移、缩放）、节点与连线的�
 
 ### 受控模式
 
-调用方持有已确认的常驻图投影，按画布变更提交节点、端口或连线更新。视口与选择单独更新。平移、缩放和框选复用该投影、世界坐标索引和未变化的连线几何。拖动用本地偏移预览，松手时发出一次最终位置事件；被拒绝后复位。调用方经 `app` 把事件提交为 `CanvasCommand`，[canvas](canvas.md) 管理业务数据与撤销。
+调用方持有已确认的常驻图投影，按画布变更提交节点、端口或连线更新。视口、选择与连线表现（`EdgePresentation`）每帧单独传入。平移、缩放、框选与连线表现更新复用该投影、世界坐标索引和未变化的连线几何，绝不触发 `GraphData::replace` 或索引重建。拖动用本地偏移预览，松手时发出一次最终位置事件；被拒绝后复位。空白画布双击（`CanvasDoubleClicked`）与节点悬停变化（`NodeHovered`）同样以事件上报由调用方决定响应。调用方经 `app` 把事件提交为 `CanvasCommand`，[canvas](canvas.md) 管理业务数据与撤销。
 
 ### 虚拟化与命中
 
@@ -68,6 +68,13 @@ GPUI 无限画布**控件**：视口（平移、缩放）、节点与连线的�
 ### 渲染
 
 节点元素由调用方构建；控件用一个自定义 GPUI 元素绘制背景网格、连线与选择框（`paint` 阶段直接画路径），节点元素按世界到屏幕的变换定位。拖动与缩放预览同时作用于节点框、端口圆点与连线端点。大缩小（低于阈值）时可让调用方切换到"简化节点"（`LevelOfDetail` 回调）。
+
+连线表现由调用方通过 `EdgePresentation` 按帧控制：
+
+- **活动连线判定**：连线本身被选中、任一端节点被选中或处于拖动／缩放预览，或连线 ID 位于 `highlighted_edges` 中时视为活动连线。
+- **显隐与焦点降权**：`visible` 为 `false` 时跳过非活动连线的绘制与命中，活动连线始终保持可见并可命中。当选择非空、处于节点拖动／缩放预览或 `highlighted_edges` 非空且 `visible` 为 `true` 时，非活动连线降低不透明度以突出视觉焦点，活动连线绘制在非活动连线之上。
+- **活动连线颜色**：`active_color` 为 `Some(color)` 时覆写活动连线描边色；为 `None` 时使用 `AppTheme::colors.canvas.edge_active`。
+- **虚线流动动画与零空闲重绘不变量**：仅对可见的活动连线按屏幕像素虚线步长推进流动相位。动画帧请求（`request_animation_frame`）严格只在 `animated && !reduced_motion && !is_viewport_moving && has_visible_active_edges` 同时成立时发出；在平移、缩放、拖动、框选或连线手势期间以及视口变化后的短静置窗口内暂停动画并回退为实线绘制，确保 1000 节点／3000 连线场景的平移缩放保持在 16.7 ms 预算内；开启 `reduced_motion` 或空闲且无可见活动连线时请求零帧。
 
 ### 性能预算
 
@@ -86,10 +93,28 @@ impl NodeGraph {
     pub fn selection(self, selection: &Selection) -> Self;
     pub fn viewport(self, viewport: Viewport) -> Self;
     pub fn config(self, config: GraphConfig) -> Self;
+    pub fn edge_presentation(self, presentation: EdgePresentation) -> Self;
     pub fn on_event(self, handler: impl Fn(GraphEvent, &mut Window, &mut App) + 'static) -> Self;
     pub fn validate_connection(self, validator: impl Fn(&PortRef, &PortRef) -> bool + 'static) -> Self;
     pub fn detail_level(self, resolver: impl Fn(f32) -> DetailLevel + 'static) -> Self;
     pub fn node_renderer(self, renderer: impl Fn(&NodeId, DetailLevel, &mut Window, &mut App) -> AnyElement + 'static) -> Self;
+}
+
+#[non_exhaustive]
+pub struct EdgePresentation { }
+impl Default for EdgePresentation { }
+impl EdgePresentation {
+    pub fn new() -> Self;
+    pub fn with_visible(self, visible: bool) -> Self;
+    pub fn with_active_color(self, color: Option<Hsla>) -> Self;
+    pub fn with_highlighted_edges(self, edges: Arc<HashSet<EdgeId>>) -> Self;
+    pub fn with_animated(self, animated: bool) -> Self;
+    pub fn with_reduced_motion(self, reduced_motion: bool) -> Self;
+    pub fn visible(&self) -> bool;
+    pub fn active_color(&self) -> Option<Hsla>;
+    pub fn highlighted_edges(&self) -> &Arc<HashSet<EdgeId>>;
+    pub fn animated(&self) -> bool;
+    pub fn reduced_motion(&self) -> bool;
 }
 
 pub struct GraphData { }
@@ -117,6 +142,8 @@ pub enum GraphEvent {
     ViewportChanged(Viewport),
     NodeActivated(NodeId),
     EdgeActivated(EdgeId),
+    NodeHovered(Option<NodeId>),
+    CanvasDoubleClicked { position: Point },
     ContextMenu { target: GraphTarget, position: Point },
     Drop { position: Point, payload: DropPayload },
     MiniMapNodeClicked(NodeId),
@@ -128,6 +155,7 @@ pub struct GraphController { }
 impl GraphController {
     pub fn new() -> Self;
     pub fn fit(&self, nodes: Option<&[NodeId]>, padding: f32, window: &mut Window);
+    pub fn fit_with_max_zoom(&self, nodes: Option<&[NodeId]>, padding: f32, max_zoom: f32, window: &mut Window);
     pub fn center_on(&self, point: Point, zoom: Option<f32>, window: &mut Window);
     pub fn screen_to_world(&self, point: Point) -> Point;
     pub fn world_to_screen(&self, point: Point) -> Point;
@@ -151,7 +179,10 @@ pub struct GraphConfig { pub min_zoom: f32, pub max_zoom: f32, pub snap: Option<
 - `GraphPort.direction` 为 `Input` 或 `Output`；`Connect` 的合法性由校验回调裁决，回调未判断方向时控件允许任意方向。
 - `GraphConfig.tool` 为 `Select`、`Pan`、`Marquee`，缺省 `Select`。调用方每帧传入当前工具；`Space`、修饰键与工具切换按键由 `ui` 处理，`Shift`/`Cmd` 追加选择由控件按事件修饰键处理。
 - 选区含连线时按 `Delete` 或 `Backspace` 发出一次 `EdgeRemoveRequested`；其余删除、复制、撤销快捷键由 `ui` 处理。
-- `GraphController::new` 创建可复制的句柄，经 `NodeGraph::controller` 挂到画布；`screen_to_world` 与 `world_to_screen` 使用窗口坐标。`fit` 的 `padding` 按旧版比例语义。控制器未挂接时按原点与缺省视口换算，`fit` 与 `center_on` 不发事件。
+- `GraphController::new` 创建可复制的句柄，经 `NodeGraph::controller` 挂到画布；`screen_to_world` 与 `world_to_screen` 使用窗口坐标。`fit` 的 `padding` 按旧版比例语义，并将计算得到的缩放夹取到 `[config.min_zoom, config.max_zoom]`；`fit_with_max_zoom` 将缩放夹取到 `[config.min_zoom, max_zoom.min(config.max_zoom)]`（`max_zoom` 非有限或 `<= 0` 时回退到 `config.max_zoom`，小于 `config.min_zoom` 时夹取到 `config.min_zoom`），`fit` 以 `config.max_zoom` 委托给它。控制器未挂接时按原点与缺省视口换算，`fit`、`fit_with_max_zoom` 与 `center_on` 不发事件。
+- `EdgePresentation` 全部字段私有，派生 `Clone, Debug, PartialEq`，缺省值为 `visible = true`、`active_color = None`、`highlighted_edges` 为空集合、`animated = false`、`reduced_motion = false`。调用方每帧经 `NodeGraph::edge_presentation` 传入，不触发 `GraphData::replace` 或空间索引重建。
+- `GraphEvent::NodeHovered(Option<NodeId>)` 仅在悬停节点 ID 实际变化时发出一次，绝不随同节点内的指针移动重复触发；指针离开画布命中区、离开窗口、开始拖拽／平移／框选／连线／缩放手势，或当前悬停节点从 `GraphData` 移除时清空并发出 `None`。
+- `GraphEvent::CanvasDoubleClicked { position }` 在左键双击空白画布时发出，`position` 为世界坐标。
 - `MiniMap::new` 接收画布实体与控制器。单击居中、拖动平移、滚轮缩放；单击节点同时发 `MiniMapNodeClicked`，双击发 `MiniMapNodeActivated`，悬停进出发 `MiniMapNodeHovered`。小地图不调用节点渲染回调。
 
 ### 需要的端口
@@ -172,7 +203,7 @@ pub struct GraphConfig { pub min_zoom: f32, pub max_zoom: f32, pub snap: Option<
 
 ### 稳定性
 
-`GraphEvent`、`GraphConfig`、`NodeGraph` 为 `#[non_exhaustive]`，新增事件与配置项向后兼容。
+`GraphEvent`、`GraphConfig`、`EdgePresentation`、`NodeGraph` 为 `#[non_exhaustive]`，新增事件与配置项向后兼容。
 
 ## 对其他模块的要求
 
@@ -186,7 +217,8 @@ pub struct GraphConfig { pub min_zoom: f32, pub max_zoom: f32, pub snap: Option<
 
 - **坐标**：屏幕与世界往返、以光标为锚点缩放不漂移、范围夹取。
 - **命中**：端口索引与暴力扫描在随机数据上结果一致（含同距离稳定顺序）；连线命中；框选相交与包含规则。
-- **交互**：拖动节点只在松手发出一次 `NodesMoved`；多选整体拖动；拖拽连线并通过与拒绝校验；点击空白取消选择；右键与双击事件。
+- **交互**：拖动节点只在松手发出一次 `NodesMoved`；多选整体拖动；拖拽连线并通过与拒绝校验；点击空白取消选择；右键与节点／连线／空白画布双击事件（含世界坐标 `CanvasDoubleClicked`）；节点悬停仅在悬停 ID 变化时发出 `NodeHovered` 并在离开或开始拖拽时清空为 `None`。
+- **连线表现与控制器**：`EdgePresentation` 隐藏非活动连线时保持活动连线可见且跳过隐藏连线命中、焦点激活时降低非活动连线不透明度、覆写活动连线颜色；更新 `EdgePresentation` 产生零投影、零索引重建与零路径重算；虚线流动动画仅在 `animated && !reduced_motion && !is_viewport_moving && has_visible_active_edges` 成立时请求动画帧，在平移／缩放／拖拽期间与开启 `reduced_motion` 时暂停且空闲零帧请求；`GraphController::fit_with_max_zoom` 按 `[config.min_zoom, max_zoom.min(config.max_zoom)]` 夹取缩放并保持 `fit` 语义兼容。
 - **受控**：调用方不应用事件时，控件回到原位置；传入非法数据被忽略并有 `warn`。
 - **虚拟化**：5k 节点场景断言只创建视口或 overscan 内的元素。对纯视口更新计数，断言零全图投影、零索引重建、零未变化路径重算；移动一个节点后验证相关节点、端口和连线的索引正确更新。
 - **性能与依赖**：同机测 2k、5k 节点场景的平移、缩放和端口查询，与旧版基线对照。分别用真实 macOS、Windows、Linux 窗口核查输入和渲染，用 `cargo metadata --locked` 排除同时解析两份 GPUI。

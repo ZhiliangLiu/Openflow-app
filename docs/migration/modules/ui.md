@@ -2,89 +2,545 @@
 
 > 优先级：P1　负责 agent：未分配　类型：二进制 crate（可执行入口）　位置：`crates/ui/`
 
+本文是 `ui` 的设计与接口规格：按 Figma 原型定义每个界面的内容、交互、状态和对 `AppHandle` 的调用，给出画布与 AI 对话的性能预算、视觉与交互规则和验收项。分步施工见 [ui 施工单](../tasks/ui.md)。
+
 ## 职责
 
-负责 Openflow 主应用的 GPUI 界面与可执行入口，包括窗口、产品视图、菜单、快捷键、输入法、主题、本地化、插件界面绘制、3D 预览合成与平台打包。所有业务调用经 `AppHandle`。
+负责 Openflow 的 GPUI 界面与可执行入口。所有业务调用经 `AppHandle`。
 
-- **应用外壳**：窗口与标题栏、主菜单与上下文菜单、托盘（如需要）、对话框与通知（实现 `PlatformPorts`）、协议链接注册、单实例、窗口状态记忆。
-- **首页**：项目列表与选择、素材库、最近项目。
-- **工作区**：多标签与分栏的面板、画布面板、文档面板、悬浮 Agent、工具按钮、工作区菜单。
-- **画布视图**：通过 [node-graph](node-graph.md) 的受控接口承载节点、工具条、搜索、菜单和素材浏览器。
-- **文档视图**：用 GPUI Kit 的 `TextView` 预览、`Editor` 编辑原文。富文本编辑使用自研的 [rich-text](rich-text.md)。
-- **Agent 界面**：会话列表、消息流（Markdown 渲染、思考、工具调用卡片、提问卡片、命令输出与命令、补丁审批卡片、待办清单卡片、模型选择、上下文用量）、团队与自动化界面。
-- **设置**：供应商、模型、Agent、插件、语言、主题、日志面板与诊断包导出。
-- **插件 UI**由 `ui` 绘制。界面树、增量更新和用户事件使用 `app` 重导出的业务数据，通过 `AppHandle` 交接。
-- **多语言**：`rust-i18n`，全部可见文案的唯一来源；所有业务错误码到文案的映射。
-- **主题**：语义化令牌（颜色、间距、圆角、字体、阴影），亮暗两套。
-- **打包**：按平台生成安装包与独立的更新产物，交给对应安装器或包管理器。
+- **应用外壳**：窗口、主页外壳、工作区外壳、设置外壳、全局命令面板、通知与错误中心、原生菜单、快捷键、窗口状态、`openflow://` 协议链接与单实例。
+- **主页**：首页（创作输入、快速开始、继续创作、任务队列、Agent 动态）、项目（网格与列表、新建、打开、重定位、移除）、素材库（全局素材库、预览、加入画布）、插件（本地插件管理）、白模预演入口。
+- **工作区**：文件标签（预览标签、固定与重开）、画布 / 文档 / 分栏三种中区模式、左栏（文件、大纲、素材、技能）、右栏 AI 助手、状态栏、项目全文搜索与替换、导出项目包。
+- **画布**：承载 [node-graph](node-graph.md)；节点卡与 9 个内置节点视图；运行编排与费用提醒；选区工具条与选区连接柄；拖放、剪贴板、撤销。
+- **文档**：富文本、原文、预览三种视图；保存冲突、外部变更与文件扩展打开方式。
+- **AI 助手**：会话转录（流式文本、思考、工具调用、命令输出、浏览器面板、补丁与命令审批、提问表单、计划清单与评审、目标栏、子 Agent）、输入框（`@` 引用、`/` 命令与技能、附件）、模型与推理档位、上下文用量、节点工具控制、历史对话、自动化。
+- **设置**：通用、文字模型、媒体模型、外观、个性化、连接器、插件、开发者、日志与诊断、关于。
+- **插件界面**：把插件的声明式 `UiTree` 渲染为 GPUI 组件；3D 预览帧合成。
+- **多语言**：`rust-i18n` 是全部可见文案的唯一来源，含所有稳定错误码与阶段码的映射。
+- **主题**：经 [theme](theme.md) 解析并挂载 `AppTheme`，读写主题偏好。
+- **平台**：实现 `PlatformPorts`；按平台打包与更新界面。
 
 ## master 参考
 
-路径相对仓库根目录，用 `git show master:<路径>` 查看。旧版是 Vue 3 + Element Plus（`apps/web`）。视图不逐文件翻译，而是以**行为清单**驱动：每个页面与组件列出"用户能做什么、能看到什么、边界与空状态"，在 `tasks/ui.md` 中拆成任务。
+路径相对仓库根目录，用 `git show master:<路径>` 查看。旧版是 Vue 3 + Element Plus（`apps/web`）。视图不逐文件翻译：本节列出每个旧界面保留的行为，界面形态以原型为准，施工单把行为拆成任务。
+
+旧词典的键是中文源字符串（`{0}` 为位置参数），施工单的 i18n 表在「复用的旧键」列引用它们。
 
 | 路径 | 内容 | 保留 | 丢弃 |
 |---|---|---|---|
-| `apps/web/src/pages/home/index.vue` 的 `openProject`、`createProject`；`apps/web/src/pages/home/workspacePicker.vue` 的 `chooseDirectory` | 项目选择、迁移定位和文件夹选择 | 项目操作与空状态 | Vue 路由 |
-| `apps/web/src/pages/workspace/index.vue` 的 `switchPanel`、`flushSave`；`apps/web/src/pages/workspace/panels/document/documentSession.ts` 的 `createDocumentSession`、`TabAction`；`apps/web/src/pages/workspace/panels/document/extensions.ts` 的 `extensionCandidates`、`resolveExtension` | 工作区外壳、文档宿主与后缀关联 | 标签与分栏行为、保存绑定已打开文件、扩展候选选择 | Vue 组件与旧扩展执行 |
-| `apps/web/src/pages/workspace/panels/canvas/index.vue` 的 `persistentNodes`、`panOnDrag`；`apps/web/src/pages/workspace/panels/canvas/canvasHost.vue` | 画布面板和后台节点运行时 | 选择、拖放、命令和剪贴板规则见 [node-graph](node-graph.md) 与 [canvas](canvas.md) | Vue Flow |
-| `packages/nodes/textNode/src/index.vue`、`packages/nodeShared/src/components/mediaHistory.vue`、`packages/nodeShared/src/useNodeGeneration.ts` | 节点骨架、生成历史与错误反馈 | 每个内置节点记录端口、参数、状态、空状态和错误 | Vue 节点、原脚手架 |
-| `apps/web/src/components/agent/index.vue` 的 `receiveAgentEvent`、`applyAutomationList`；`packages/nodes/trumanMap/src/agentConversation/agentQuestionCard.vue`、`packages/nodes/trumanMap/src/agentConversation/useAgentFollow.ts`；`apps/web/src/components/messageMarkdown.vue` 的 `renderLink` | 对话卡片、流式消息、自动化和跟随滚动 | 内容分段、工具或提问卡片、跟随滚动、链接处理 | Vue 消息与渲染器 |
-| `packages/i18n/src/locales/en.json`、`packages/i18n/src/locales/zhCn.json`、`packages/nodeShared/i18n/en.json`、`packages/nodeShared/i18n/zhCn.json` | 宿主和节点字典 | 复用键与文案、占位符规则 | Vue 转换与抽取机制 |
+| `apps/web/src/pages/home/index.vue`、`workspacePicker.vue` | 主页外壳、项目打开与新建、文件夹选择 | 侧栏 240 px 可收起到 72 px、窄窗口自动收起；打开时文件夹缺失 → 确认「工作目录不存在」（重新选择 / 取消）→ 选择文件夹 → 以新位置重开；从创作输入新建要求空文件夹，空文件夹写入 `画布1.json`，消息作为待发送消息；从「新建项目」卡选择非空文件夹按已有项目打开 | 服务端目录浏览对话框、移动端工作区、角色 `user` 的隐藏规则 |
+| `apps/web/src/pages/home/pages/home/index.vue` | 首页创作输入 | 3–8 行输入、10 条轮换占位语（减少动态效果时只显示第一条）；附件按钮、粘贴、拖入（覆盖层「松开添加附件」）；图片、视频、可读文档，单文件 ≤ 100 MB 且非空，文本 ≤ 400 KB，最多 20 个；文本附件可「还原到输入框」；模型与推理档位弹层；最近 3 个项目 | 无 |
+| `apps/web/src/pages/home/pages/projects/*` | 项目列表、项目卡、封面 | 按最近打开降序；卡片菜单：打开、重命名（只改显示名）、导出项目包（文件名清洗，Windows 保留名回落 `Openflow`）、从列表移除（不删文件、不确认）；封面懒加载，无图片时显示文件夹图标 | 封面取 `assets/` 下广度优先的第一张图片（改为最近修改的图片） |
+| `apps/web/src/pages/home/pages/assets/index.vue`、`apps/web/src/pages/workspace/panels/canvas/components/assetLibrary.vue`、`assetBrowser.vue` | 全局素材库 | 文件夹树、搜索、本地上传（≤ 100 MB）、新建文件夹、预览；项菜单：插入到画布、移动到、下载（改为在访达中显示）、重命名、删除；类型筛选「全部 / 图片 / 视频 / 音频 / 其他」带计数；多选模式的序号与「已选 n 项」；「保存到素材库」对话框（文件名、输出、文件夹） | 角色 `user` 的隐藏规则 |
+| `apps/web/src/pages/home/pages/trumanMap/*` | 白模预演首页 | 预演描述、画面比例（16:9、9:16、2.39:1、1.85:1、4:3）、时长（自动、5、10、15 秒）、粘贴参考图（≤ 4 张，PNG/JPEG/WebP/GIF，单张 ≤ 10 MB、合计 ≤ 20 MB）、示例描述、「我的白模场景」列表（重命名、移除）；生成要求空文件夹 | 装饰性镜头动画；在线插件版本检查 |
+| `apps/web/src/pages/hello/index.vue` | 首次启动引导 | 语言选择；「配置第三方模型」入口；`helloCompleted` 键原样保留 | 独立引导路由 |
+| `apps/web/src/pages/workspace/index.vue`、`components/workspaceMenu.vue`、`components/floatingAgent.vue`、`components/canvasToolButtons.vue` | 工作区外壳 | 离开文档视图先保存，失败时提示并停留；离开项目时保存失败 → 确认「项目未保存」（仍然退出 / 留在项目）；画布保存进行中时阻止离开；退出项目确认「是否退出当前项目并返回首页？」；工具按钮：添加节点、移动 / 抓手切换、搜索节点、素材库、帮助（使用教程、反馈问题链接） | 7 种画布布局模式 `general.canvasLayoutMode`（键原样保留）；悬浮 Agent 的拖动与位置；鼠标侧键屏蔽 |
+| `apps/web/src/pages/workspace/panels/document/index.vue`、`documentSession.ts`、`extensions.ts`、`components/{editorTab,extView,editorEmpty,openWithDialog}.vue` | 文档工作区 | 预览标签（单击预览并替换同组未修改的预览标签，双击、编辑或「保留打开」固定）；同名标签显示父路径；`TabAction`：关闭、关闭其他、关闭右侧、关闭全部、重新打开已关闭（最多 20 个）、保留打开；编辑停止 400 ms 后自动保存；冲突时「载入磁盘版本」（确认）、「另存副本」（不覆盖同名）、「重试」；窗口获得焦点时重读未修改的标签；`documentExtensions` 后缀 → 文件扩展，单一候选或有默认时直接打开，否则「选择打开方式」；画布 `.json` 不作为文本打开 | dockview 任意拆分（改为固定的文档 / 画布分栏）；`openflow:documentLayout:<dir>` 存储（改为 `ui.workspace_layouts`） |
+| `apps/web/src/pages/workspace/panels/document/components/fileTree.vue` | 文件树 | 新建文件（默认 `文档.md`）、新建文件夹、刷新；筛选 200 ms 防抖，匹配文件名、路径和画布节点名；定位当前标签；多选与批量复制、剪切、删除（进度「已完成 n / m 项」）；虚拟化行；文件夹优先，再按后缀与名称；画布文件可展开为节点（含分组层级）；`assets/<节点 ID>` 目录显示节点名加 8 位 ID；单击预览、双击或 Enter 打开；方向键、Home/End、Space、⇧F10、⌘C/X/V、F2、Delete；拖动移动，悬停 650 ms 展开；右键菜单（在画布上聚焦、打开方式…、新建文件…、新建文件夹…、在访达中显示、复制、剪切、粘贴、复制相对 / 绝对路径、重命名、删除）；副本命名「名 副本」「名 副本 2」；删除总是确认；展开状态按项目保存 | 移动端行高 |
+| `apps/web/src/pages/workspace/panels/document/components/quickOpen.vue`、`workspaceSearch.vue` | 快速打开与全文搜索 | 快速打开：最多扫描 10000 项，所有词都须匹配，前缀匹配优先，最多显示 100 项；全文搜索：字面匹配、区分大小写选项、上限（1000 文件、20 MiB、500 处、单文件 2 MiB）、可取消、按文件分组的「行:列」与片段；替换先预览差异，逐文件按期望文本校验，可停止，已完成文件不回滚 | 无 |
+| `apps/web/src/pages/workspace/panels/canvas/index.vue`、`canvasHost.vue`、`components/*`（`nodeMenu`、`canvasControls`、`selectionToolbar`、`nodeSearch`、`canvasMenu` 等） | 画布面板 | 空状态（无画布、无节点「双击画布 自由生成节点」及快捷生成按钮、视窗内无节点「返回节点」）；添加节点菜单（双击、右键、Tab、拖出端口落空处触发；端口触发时只列兼容类型并自动连线）；节点菜单树 `general.nodeMenu`；节点搜索；选区、节点、连线、分组的操作；选区连接柄；整理画布后可「撤销整理」；网格吸附 16 px、显示 / 隐藏连线与小地图；缩放 20%–800%；关联连线高亮与动画（视图移动时暂停）；剪贴板与拖放规则；后台保持已打开画布的任务运行 | Vue Flow、IntersectionObserver 挂载策略、`will-change` 合成开关、供应商余额角标（余额改在设置的媒体模型详情显示） |
+| `packages/nodeScaffold`、`packages/nodeShared/src/{useNodeGeneration.ts,useNodeReferences.ts,components/mediaHistory.vue}`、`packages/nodes/*/src` | 节点骨架、生成流程、引用、历史与 9 个内置节点 | 节点标题栏（图标、名称双击重命名、标题详情、刷新 / 移除 / 更多）、选中时的顶部工具条与底部参数面板、处理遮罩与「取消处理」；生成状态（准备、估价与费用确认、运行、成功、失败、复查任务、结果未知）；引用顺序 `data.referenceOrder` 与 `{{ref N}}` 提示词标记；历史记录每页 20 项与「设为当前结果」；各节点端口、参数与工具见[内置节点](#内置节点) | UMD 远程脚本加载 |
+| `apps/web/src/components/generationCostDialog.vue`、`components/videoPlayer.vue` | 费用提醒与视频播放器 | 报价超过提醒值时确认（「{0} 费用提醒」、预计费用、提醒值可编辑、「不再提醒此供应商」、取消、继续生成），一次处理一个请求，批量按合计报价确认一次；播放器：播放、进度、音量、倍速、全屏，空格、←/→ ±5 秒、↑/↓ 音量 | Artplayer |
+| `apps/web/src/components/agent/**`、`apps/web/src/components/messageMarkdown.vue`、`markdownImage.vue`、`modelPopover.vue`、`packages/nodes/trumanMap/src/agentConversation/{agentQuestionCard.vue,useAgentFollow.ts}` | AI 对话 | 见 [AI 助手](#ai-助手) 的行为清单：会话新建、重命名（1–80 字）、删除（仅剩一个时不可删）、分支、子 Agent；斜杠命令；排队与引导；编辑重发、删除、复制、停止、压缩；计划评审、目标栏、自动化栏；工具卡与专用卡片；提及与技能菜单；附件规则；上下文用量；模型与推理档位；提问卡表单；按 8 KB 分块并只重绘末块的 Markdown；距底部 48 px 内视为跟随 | lodash 节流、vue-virtual、浏览器语音识别 |
+| `apps/web/src/components/settings/**`（`general`、`languageModel`、`mediaModel`、`pluginMarket`、`personalization`、`developer`、`about`） | 设置 | 见[设置分区](#设置分区)的字段与键；修改即保存，带修订检测冲突（「设置已更新，请重新读取后保存」） | `.ts` 供应商的代码编辑、AI 生成供应商、调试面板（`providers` 不再执行 TS 供应商）；开发者选项中的模拟平台、浏览器持久缓存、DevTools |
+| `packages/i18n/src/locales/{en,zhCn}.json`、`packages/nodeShared/i18n/{en,zhCn}.json`、`packages/nodes/*/i18n/{en,zhCn}.json` | 宿主和节点字典 | 复用键与文案、占位符规则 | Vue 转换与抽取机制 |
 | `apps/desktop/src/index.ts` 的 `start`、`openUrl`、`restoreInstallRegistration`；`apps/desktop/src/protocol.ts` 的 `parseInstallUrl`；`apps/desktop/scripts/packageMacPkg.ts`、`apps/desktop/scripts/packageLinux.ts`、`apps/desktop/installer/installer.nsi` | 菜单、安装、旧数据目录与协议注册 | 本地菜单快捷键、冷启动链接队列、保留已有 `openflow://` 注册、签名与公证 | Electrobun、WebView、运行时启动器 |
+
+### 与 master 的有意差异
+
+| 差异 | 理由 |
+|---|---|
+| 悬浮 Agent 窗改为工作区右侧停靠的「AI 助手」栏，宽度可调、可收起 | 原型 B1；对话与画布同时可见，长会话不遮挡画布 |
+| 设置对话框改为整页设置外壳（侧栏 + 分区页） | 原型 D 系列；模型表格、日志表格需要整页宽度 |
+| 首次启动引导页改为首页的欢迎空状态（A5） | 原型 A5；不再单独维护引导路由 |
+| 全局命令面板（⌘K）合并旧 `quickOpen`、节点搜索与工作区搜索入口 | 原型 A7；一个入口检索项目、文件、素材、技能和命令 |
+| 日志与诊断成为设置分区，提供查询表格和诊断包导出 | 原型 D6–D8；旧版没有日志面板 |
+| 画布「运行」「从此运行」「仅此节点」按连线拓扑序运行节点 | 原型 B1；旧版只能逐节点生成，编排由 [app](app.md#画布运行编排) 提供 |
+| 首页任务队列与 Agent 动态取自任务中心与待处理交互 | 原型 A1；旧版首页没有跨项目任务视图 |
+| 项目卡状态只显示当前打开项目的运行或待核对任务数 | 「已完成」「草稿」等状态在本地数据中没有来源 |
+| 文档区的任意拆分改为固定的「文档 + 画布」分栏 | 原型 B1、C2 的标签行与分段控件；两个视图并排已覆盖旧版拆分的主要用途 |
+| 7 种画布布局模式合为原型的单一布局 | 原型只有一种布局；`general.canvasLayoutMode` 原样保留不读取 |
+| 引导页的语言选择与「配置第三方模型」并入 A5 与首页 | A5 右上角提供语言选择；没有可用文字模型时 A5 与首页创作输入显示「配置文字模型后即可开始创作」并链接到设置 |
+| 语音输入依赖本地语音识别 | 旧版用浏览器语音识别；原生应用在 [local-models](local-models.md) 提供语音识别后才显示麦克风入口 |
+| 主题明暗切换为单帧即时切换 | 旧版用 Web 圆形扩散遮罩；GPUI 原生单帧重绘确保下一帧生效且无全屏离屏截图开销，保留 `ui.startupAnimation` 用于冷启动首屏轻量入场 |
+
+### 不迁移
+
+`apps/web/src/pages/home/homeAccount.vue` 的账号、余额与退出登录（其中「设置」与项目主页链接保留在菜单与「关于」）；`components/settings/panels/multiTenant/**`（多租户）；`components/settings/panels/mcp/**`（Openflow 作为 MCP 服务器，入站服务不迁移）；入站 A2A 设置（`a2aSettingsDialog`）；在线插件市场、`modelInstallDialog` 与社区「探索」；开发者选项中的模拟平台、浏览器持久缓存与 DevTools（Web 专用）；`.ts` 媒体供应商的代码编辑、AI 生成与调试面板（替代方式见 [providers 供应商迁移](providers.md#供应商迁移)）。原型侧栏中的「探索」不实现；「插件市场」实现为本地「插件」管理页，入口文字用「插件」。
 
 ## 边界（不做什么）
 
-- **不含业务逻辑**：画布规则、保存、生成、Agent 循环都在 `app` 及各业务 crate；`ui` 只把用户操作翻译为 `AppHandle` 调用，把 `AppEvent` 翻译为视图状态。
-- **不直接依赖业务 crate 的内部**：通过 `app` 重导出的数据类型。
-- **不写磁盘**（用户数据）：窗口状态等界面偏好也走 `AppHandle::update_settings`；`ui` 自己不用 `std::fs` 写。
-- 通用控件使用 GPUI Kit；画布与富文本控件使用自研的 [node-graph](node-graph.md) 与 [rich-text](rich-text.md)。
-- 不处理多租户页面与账号。
+- **不含业务逻辑**：画布规则、保存、生成、运行编排的拓扑与停止规则、Agent 循环都在 `app` 及各业务 crate；`ui` 把用户操作翻译为 `AppHandle` 调用，把 `AppEvent` 与快照翻译为视图状态。
+- **不直接依赖业务 crate**：业务类型经 `app` 重导出取得。
+- **不写磁盘**：界面偏好经 `AppHandle::update_settings` 保存；`ui` 不使用 `std::fs` 读写用户数据。媒体文件的读取只用 `app` 返回的已校验来源（`ProjectFileSource` 等）。
+- 通用控件用 GPUI Kit；画布与富文本控件用 [node-graph](node-graph.md) 与 [rich-text](rich-text.md)。
+- 没有账号、租户、在线市场、社区页面。
 
 ## 允许的依赖
 
-内部：`app`、`logging` 和自研控件包 `library/node-graph`、`library/theme`、`library/rich-text`。业务数据经 `app` 的接口与重导出传入。TrumanMap 的 Bevy 编辑器与后续装配方式见 [trumanmap](trumanmap.md#进程与窗口)。第三方：
+内部：`app`、`logging`，以及 `library/node-graph`、`library/theme`、`library/rich-text`。业务数据经 `app` 的接口与重导出传入。TrumanMap 的 Bevy 编辑器与装配方式见 [trumanmap](trumanmap.md#进程与窗口)。第三方：
 
 | 用途 | 选型 | 说明 |
 |---|---|---|
-| UI | GPUI Kit 与匹配的 GPUI 发布版本 | 2026-12-05 核查：`gpui-kit 0.12.0` 配 `gpui-pre 0.3.15`。优先从 Kit 重导出取得 GPUI 类型，统一整个依赖图的版本和来源。需要 Git 时锁定精确 `rev`。见 [安装文档](https://gpui-kit.com/docs/installation/) |
-| 多语言 | `rust-i18n` | 复用旧键值字典；复数与性别需要时评估 `fluent` |
-| 系统对话框 | `rfd` | 选文件与文件夹 |
-| 菜单与托盘 | GPUI 自带优先；`muda`、`tray-icon` 备选 | macOS 主菜单走 GPUI |
-| 密钥 | `keyring`（可选） | 存放 API Key，需所有者确认 |
-| 语法高亮 | `tree-sitter` 及各语言语法 | 代码块、Markdown |
+| UI | GPUI Kit 与匹配的 GPUI 发布版本 | 2026-12-07 核查：`gpui-kit 0.12.0` 解析 `gpui-pre 0.3.15`。工作区依赖关闭默认特性、启用 `gpui-pre`、`component`、`x11`；`ui` 另启用 `assets`（Lucide 图标）与 `syntect`（代码块高亮），开发依赖启用 `test-support`。GPUI 类型一律经 Kit 重导出取得。见 [安装文档](https://gpui-kit.com/docs/installation/) |
+| 异步运行时 | `tokio` | 创建多线程运行时并以 `AppConfig::with_runtime` 交给 `app`；GPUI 线程不进入该运行时 |
+| 多语言 | `rust-i18n` | 2026-12-08 核查：复用工作区锁文件 `4.2.4`；`i18n!("locales", fallback = "en")`，词条文件在 crate 根 `locales/`，`_version: 2` 格式每文件同时含 `en` 与 `zh-CN`，编译期合并多文件 |
+| 缩略图解码 | `image` | 2026-12-08 核查：复用工作区锁文件 `0.25.10`（与 GPUI 位图管线同源）；供后台线程解码并缩放画布/素材缩略图 |
+| 系统对话框 | `rfd` | 2026-12-08 核查：`0.18.0`（~856★，MIT，见 [迁移计划 §3](../MIGRATION_PLAN.md#3-模块迁移与依赖选型)）；选择文件、文件夹与保存位置，实现 `Dialogs` |
+| 原生菜单 | GPUI `cx.set_menus`、GPUI Kit `menu::AppMenuBar` 与 `native_menu::NativeMenu` | macOS 原生菜单栏、Windows 与 Linux 应用菜单栏回落，以及平台原生右键菜单；绑定快捷键须在 `cx.set_menus` 之前 |
+| 密钥 | `keyring`（可选） | 存放 API Key，需所有者确认，见待定问题 |
 | 打包 | `cargo-packager` 及其 updater | 安装、更新与旧数据根见 [迁移计划 §3.2](../MIGRATION_PLAN.md#32-发行与旧数据目录) |
 
-验证同时覆盖 GPUI Kit、画布与富文本编辑器原型。用 `cargo tree -d` 与 `cargo metadata --locked` 检查原型，确保交换 `Entity`、`App`、`Window` 或 `AnyElement` 的包解析到同一个 GPUI 来源与版本。不引入 `gpui-shell` 或其他 JS 运行时。
+用 `cargo tree -d` 与 `cargo metadata --locked` 确认交换 `Entity`、`App`、`Window` 或 `AnyElement` 的包解析到同一个 GPUI 来源与版本。不引入 `gpui-shell` 或其他 JS 运行时。
 
 ## 设计
 
-### 视图层次
+### 原型与设计源
+
+设计源是 Figma 文件 `Openflow`（file key `DoruiFxLIlXrBfCn0tEFkG`）：
+
+- `Theme / 05 · Screens`：全部界面，每屏 Graphite 暗、亮两版。界面形态、文案、间距与状态以它为准。
+- `Components`：组件库与 `Screen Components`（`Project/Card`、`Project/TableRow`、`Asset/GridItem`、`Agent/ToolCall`、`Agent/PatchApproval`、`Agent/Todo`、`Settings/ProviderRow`、`Settings/ModelRow`、`Settings/LogRow` 及设置表格行）、`06 · Component Variants`（Button、Input、Select、Checkbox、Radio、Switch、Segmented、Tabs、Tag、Kbd、Alert、Menu、Table 的变体、尺寸与状态）和 Lucide 图标。
+- 尺寸档 `xs/sm/md/lg` 以 rem = 16px 标注；Precision 默认 `sm`，Tactile 默认 `md`，见 [theme 尺寸档](theme.md#尺寸档)。
+
+原型中的示例数据（项目名、模型名、任务数）只用于版式，界面数据全部来自 `app`。
+
+原型帧索引（节点 ID，暗 / 亮）：
+
+| 屏 | 名称 | 暗 | 亮 |
+|---|---|---|---|
+| A1 | 首页 | `34:14089` | `39:20028` |
+| A2 | 项目 · 网格 | `39:14983` | `39:20882` |
+| A3 | 项目 · 列表 | `39:15230` | `39:21028` |
+| A4 | 新建项目 | `39:15515` | `39:21204` |
+| A5 | 欢迎 | `39:15658` | `39:21372` |
+| A6 | 项目 · 空状态 | `39:15837` | `39:21437` |
+| A7 | 全局命令面板 | `39:16025` | `39:21527` |
+| A8 | 项目 · 文件夹已有内容 | `40:28599` | `41:29140` |
+| B1 | 工作区 · 画布 + AI 助手 | `34:14284` | `39:20219` |
+| B2 | 工作区 · 添加节点 | `37:14669` | `39:21744` |
+| B3 | 工作区 · 运行结果待核对 | `41:29511` | `41:30359` |
+| C1 | 文档 · 富文本 | `39:16243` | `39:22058` |
+| C2 | 文档与画布分栏 | `39:16476` | `39:22193` |
+| C3 | 文档 · 保存冲突 | `39:16801` | `39:22445` |
+| C4 | 素材库 | `39:17051` | `39:22712` |
+| C5 | 素材预览 · 图像 | `39:17346` | `39:22876` |
+| C6 | 素材预览 · 视频 | `39:17532` | `39:23062` |
+| C7 | 素材拖入画布 | `39:19456` | `39:23245` |
+| C8 | 文档 · 确认覆盖磁盘版本 | `41:28714` | `41:29913` |
+| C9 | 素材 · 已添加到画布 | `41:30805` | `41:31402` |
+| C10 | 文档 · 已保存 | `41:31146` | `41:31743` |
+| C11 | 文档分栏 · 磁盘版本已载入 | `41:31999` | `41:32315` |
+| D1 | 设置 · 文字模型总览 | `39:17715` | `39:23548` |
+| D2 | 设置 · 编辑供应商 | `39:17982` | `39:23662` |
+| D3 | 设置 · 编辑模型 | `39:18129` | `39:23809` |
+| D4 | 设置 · 外观 | `39:18279` | `39:20508` |
+| D5 | 设置 · 连接器 | `39:18626` | `39:23959` |
+| D6 | 设置 · 日志与诊断 | `39:19021` | `39:24055` |
+| D7 | 设置 · 导出诊断包 | `39:19286` | `39:24174` |
+| D8 | 设置 · 诊断包已导出 | `39:19732` | `39:24316` |
+| D9 | 设置 · 添加 MCP 服务器 | `39:19864` | `39:24446` |
+| D10 | 设置 · 获取模型列表失败 | `41:29356` | `41:30226` |
+| D11 | 设置 · 模型列表已获取 | `41:32631` | `41:32740` |
+| D12 | 设置 · 文字模型 | `45:37417` | `45:37796` |
+| D13 | 设置 · 媒体模型 | `45:37596` | `45:37963` |
+| D14 | 设置 · 文字模型 · 编辑 V3 | `45:41283` | `45:41759` |
+| D15 | 设置 · 文字模型 · DeepSeek Flash | `45:38181` | `45:39732` |
+| D16 | 设置 · 文字模型 · 已保存 | `45:38348` | `45:39899` |
+| D17 | 设置 · 媒体模型 · 图像 | `45:38516` | `45:40067` |
+| D18 | 设置 · 媒体模型 · 视频 | `45:38677` | `45:40228` |
+| D19 | 设置 · 媒体模型 · 音频 | `45:38847` | `45:40398` |
+| D20 | 设置 · 媒体模型 · 配置视频供应商 | `45:41525` | `45:42001` |
+| D21 | 设置 · 媒体模型 · 视频已配置 | `45:39008` | `45:40559` |
+| D22 | 设置 · 媒体模型 · 图像详情 | `45:39179` | `45:40730` |
+| D23 | 设置 · 媒体模型 · 音频详情 | `45:39360` | `45:40911` |
+| D24 | 设置 · 文字模型 · 编辑 Flash | `45:41404` | `45:41880` |
+| D25 | 设置 · 媒体模型 · 全部（已配置） | `45:39541` | `45:41092` |
+| D26 | 设置 · 媒体模型 · 配置供应商 | `45:41640` | `45:42116` |
+| D27 | 设置 · 文字模型 · OpenRouter | `49:45352` | `49:45917` |
+| D28 | 设置 · 媒体模型 · OpenAI | `49:45507` | `49:46072` |
+| D29 | 设置 · 媒体模型 · Colab | `49:45595` | `49:46160` |
+| D30 | 设置 · 媒体模型 · MiniMax | `49:45686` | `49:46251` |
+| D31 | 设置 · 媒体模型 · Colab 已配置 | `49:45774` | `49:46339` |
+| D32 | 设置 · 媒体模型 · 配置 Colab | `49:46686` | `49:47376` |
+| D33 | 设置 · 文字模型 · 配置 OpenRouter | `49:46794` | `49:47484` |
+| D35 | 设置 · 媒体模型 · 配置 OpenAI | `49:46962` | `49:47652` |
+| D36 | 设置 · 媒体模型 · 配置 MiniMax | `49:47067` | `49:47757` |
+| D37 | 设置 · 文字模型 · 编辑 OpenRouter 模型 | `49:47862` | `49:48851` |
+
+原型没有 D34。原型未画的界面（通用、个性化、插件、开发者、关于、自动化、历史对话、视频与音频节点、白模预演、插件页）沿用同一外壳、组件和间距规则绘制。
+
+### 信息架构与路由
 
 ```
-Window
- └ Root（主题、语言、全局快捷键）
-    ├ Home（项目列表、素材库）
-    └ Workspace
-       ├ Dock（标签与分栏，GPUI Kit Dock）
-       │   ├ CanvasPanel（NodeGraph + 节点视图 + 工具条）
-       │   └ DocumentPanel（Editor / TextView / 富文本）
-       ├ FloatingAgent / AgentPanel
-       └ Overlays（搜索、菜单、对话框、提示）
+Window（gpui_kit Root）
+ └ AppShell（主题、语言、全局快捷键、通知、错误中心、命令面板）
+    ├ HomeShell（Sidebar ＋ 路由页：首页 / 项目 / 素材库 / 插件 / 白模预演）
+    ├ WorkspaceShell（TitleBar、标签行、左栏、中区、AI 助手栏、StatusBar）
+    │   中区：CanvasPanel ｜ DocumentPanel ｜ 分栏（DocumentPanel ＋ CanvasPanel）
+    └ SettingsShell（Sidebar：返回 ＋ 分区；分区页）
 ```
+
+`Route` 枚举是界面路由的唯一状态：`Home`、`Projects`、`Assets`、`Plugins`、`TrumanMap`、`Workspace`、`Settings(SettingsSection)`。
+
+- 启动时没有打开的项目且最近列表为空进入 A5 欢迎；有最近项目进入首页；`app` 恢复了上次项目时进入工作区。
+- 打开项目进入 `Workspace`；工作区标签行最左侧的「项目」入口回到 `Projects`，项目保持打开，侧栏「最近打开」里当前项目或 ⌘K 可回到工作区。
+- 设置从侧栏齿轮、⌘, 或菜单进入，「返回」回到进入前的路由；重新进入设置时打开上次访问的分区。
+- 路由切换保留每个页面的滚动位置、筛选与选中项（进程内）。
+
+### 外壳
+
+**主页外壳（A1–A8、C4–C6）**：GPUI Kit `Sidebar`。与内容区用 `h_flex().items_stretch().size_full()` 组合，避免全高栏在默认居中对齐下截断顶栏；内容区设置 `flex_1().min_w_0().min_h_0()`。侧栏宽 240 px，可手动收起到 72 px，窗口窄于 900 px 时自动收起；切换导航分组时内容区回到顶部；项目打开或创建期间禁用重复提交。
+
+| 区域 | 内容 | 数据 |
+|---|---|---|
+| 顶部 | Openflow 标志；搜索按钮「搜索项目、素材、命令」（以 `Button` 实现，点击或聚焦即打开命令面板） | — |
+| 导航 | 首页、项目（数量）、素材库（数量）、插件、白模预演 | 项目数 = `list_projects` 条数；素材数 = 全局素材库根目录的条目总数 |
+| 最近打开 | 最近 5 个项目，当前项目带状态点（有运行中任务为强调色，有待核对任务为警示色） | `list_projects`、`AppSnapshot::tasks` |
+| 底部 | 「本地工作区」与本地模型状态（空闲 / 运行中 / 下载中 n%）、设置齿轮 | 本地模型状态随 [local-models](local-models.md) 接入前显示「本地模型 · 未启用」 |
+
+**工作区外壳（B、C1–C3、C7–C11）**：三栏与分栏用 `h_resizable` 组合并带 `items_stretch()`，每个可滚动面板持有独立的 `Scrollable`（内边距放在滚动容器内部，使滚动条贴合面板边缘）。离开文档视图前先刷盘保存，失败时提示并停留；离开项目前刷盘保存文档与画布，画布正在保存时阻止离开，保存失败弹 `AlertDialog`「项目未保存」（「仍然退出」经 `close_project_discarding_unsaved` /「留在项目」）。退出项目经菜单确认「退出当前项目并返回首页？」（保留当前已保存内容）。
+
+| 区域 | 内容 | 行为 |
+|---|---|---|
+| 标题栏（`TitleBar`） | 面包屑「项目 / 目录 / 文件」、保存状态 `Tag`、历史、分享、运行 | 保留窗口拖动区；面包屑段可点击，定位文件树对应目录；保存状态：已保存、未保存、保存中、保存失败、有冲突，点击失败或冲突状态打开对应处理；「历史」打开 AI 助手的历史对话；「分享」导出项目包（`project_export_file_name` 生成建议名 → `select_save_file` → `export_project`，任务进入队列，完成通知带「在访达中显示」）；「运行」对当前画布 `run_canvas(All)`，中区不是画布时禁用 |
+| 标签行（`TabBar`） | 固定的「项目」入口、文件标签、「+」、右侧分段控件「画布 / 文档 / 分栏」 | 标签显示图标、文件名、同名时的父目录名（根目录为「工作区」）、未保存圆点、关闭按钮；单击文件树以预览标签打开（替换当前未修改的预览标签），双击、编辑或「保留打开」固定；中键或 ⌘W 关闭；拖动排序；右键菜单：关闭、关闭其他标签、关闭右侧标签、关闭全部标签、重新打开已关闭标签（栈深 20，⌘⇧T）、保留打开；「+」菜单：新建画布、新建文档、打开文件；分段控件切换中区模式；分栏模式左为最近的文档标签、右为最近的画布标签；选中某类标签时自动切到对应模式 |
+| 左栏 | 标签页：文件、大纲、素材、技能 | 宽度可调（180–420 px，默认 240），⌘B 收起 |
+| 中区 | 画布、文档或分栏 | 分栏比例可调，双击分隔条恢复 1:1 |
+| 右栏 | AI 助手 | 宽度可调（320–640 px，默认 380），⌘J 收起或展开 |
+| 状态栏（`StatusBar`） | 左：保存状态、任务摘要（「n 个任务运行中」「n 个任务待核对」，点击打开任务队列浮层）；右：画布为「节点 n · 连线 m」与缩放比例，文档为「富文本 · 已保存」「Markdown · UTF-8 / UTF-16」 | 计数来自投影，不重新遍历文档；状态变化由 `LiveRegion` 通知辅助技术 |
+
+左栏四个标签页：
+
+- **文件**：头部操作：新建文件（默认 `文档.md`）、新建文件夹、刷新；工具行：筛选框（200 ms 防抖，递归匹配文件名、路径和画布节点名）、快速打开、全文搜索（⌘⇧F）、定位当前标签、多选开关（多选时显示批量条「已选 n 项」：复制、剪切、删除，批量操作报告「已完成 n / m 项」）。虚拟化行，文件夹优先，再按后缀与名称排序；画布文件可展开为节点（含分组层级）；`assets/<节点 ID>` 目录显示节点名加 8 位 ID。单击预览并展开、双击或 Enter 固定打开；拖动移动到文件夹，悬停 650 ms 自动展开，禁止拖入自身子树；键盘支持方向键、Home/End、Space、⇧F10、⌘C/X/V、F2、Delete；右键菜单：在画布上聚焦、打开方式…、新建文件…、新建文件夹…、在访达中显示、复制、剪切、粘贴、复制相对 / 绝对路径、重命名、删除（总是确认，副本命名「名 副本」「名 副本 2」）。展开状态按项目保存在 `ui.workspace_layouts`。下部附当前标签的可折叠大纲小节（画布为「节点 · 画布名」带状态点，文档为标题层级）。
+- **大纲**：当前标签大纲的全高视图。画布按分组层级列出节点，文档列出标题；点击定位（画布 `center_on`，文档滚动到标题）。两者都用虚拟列表。
+- **素材**：项目 `assets/` 与全局素材库的浏览器：面包屑、类型筛选（全部 / 图片 / 视频 / 音频 / 其他，带计数）、网格、搜索、本地上传、新建文件夹、预览；项菜单：插入到画布、移动到、在访达中显示、重命名、删除；项可拖到画布（C7），或点「添加到画布」放在视口中心（C9）。默认展开文件夹树由 `general.assetFoldersExpanded` 控制。
+- **技能**：`list_skills` 的列表，点击把 `/skill:<name>` 插入 AI 助手输入框。
+
+**设置外壳（D）**：侧栏顶部「返回」与标题「设置」，分区依次为：通用、文字模型、媒体模型、外观、个性化、连接器、插件、开发者、日志与诊断、关于。分区页用 GPUI Kit `SettingPage`、`SettingGroup` 与表格组件，版式取原型 D 系列。
+
+**命令面板（A7）**：GPUI Kit `Command`，⌘K 在任何路由打开（工作区也支持 ⌘P 直接以文件模式打开）。文件扫描上限 10000 项，所有词均须匹配、前缀匹配优先、最多展示 100 项。结果分组：项目（`list_projects`）、当前项目文件与画布节点、素材（全局素材库名称匹配）、技能、命令（新建项目、打开项目、新建画布、项目全文搜索、打开设置分区、切换主题、导出项目包、运行画布等）。底部提示「↑↓ 选择 ↵ 打开 Esc 关闭」。前缀 `>` 只搜命令，`@` 只搜文件，`#` 只搜当前画布节点（选中后聚焦节点并调用 `GraphController::fit_with_max_zoom`，边距 0.4、最大缩放 1.4）。打开时先显示最近使用的条目，且各集合分组带清晰标题不混排。
+
+**通知与错误中心**：所有错误经 `ErrorCenter` 实体：可恢复的错误显示为带操作按钮的通知（重试、重新载入、另存、打开设置）；阻断性错误（设置损坏、项目被占用）显示为对话框；能力降级（`unavailable_capabilities`）在状态栏右侧显示一个警示图标，点开列出各项。同码同对象的错误 5 秒内合并为一条并计数。
+
+### 首页与项目
+
+**A1 首页**：
+
+- 问候语按本地时间分早上 / 下午 / 晚上；副标题固定文案。
+- 「⌘K 命令面板」提示按钮点击打开命令面板。
+- 创作输入框：3–8 行多行输入、10 条轮换占位语（遵守「减少动态效果」，开启时只显示第一条）；附件支持按钮（`Dialogs::select_file`）、粘贴与拖入（拖入遮罩「松开添加附件」），允许图片、视频与可读文本/文档，单文件 ≤ 100 MB 且非空、文本 ≤ 400 KB、最多 20 个，文本附件可「还原到输入框」；项目选择（默认当前项目，可选「新建项目」）；模型选择（文字模型与推理档位，来自 `text_provider_settings`；无可用文字模型时显示「配置文字模型后即可开始创作」并跳转文字模型设置）；「开始创作」。
+  - 选择已有项目：打开项目并把消息与附件作为 AI 助手的第一条消息发送。
+  - 选择新建项目：进入 A4，初始指令预填输入内容，要求空文件夹（写入 `画布1.json`）；创建后经 `take_pending_agent_message` 发送。
+- 「试试」提示词块点击填入输入框，不立即发送。
+- 快速开始 4 张卡：「空白画布」= 新建项目（A4，无初始指令）；「小说 → 分镜」「角色设定集」「图生视频」= 把内置提示词模板填入输入框并聚焦。模板文案是 i18n 键。
+- 继续创作：最近 3 个项目的卡片（`Project/Card`）：封面、名称、「画布数 · 最近打开时间」，当前项目附运行与待核对任务数；「全部项目」进入 A2。
+- 右栏「任务队列」：`AppSnapshot::tasks` 中未终结的任务，显示阶段文案（`task.stage.<code>`）、进度条、取消按钮；标题旁计数「n 运行中」。终结任务移入 Agent 动态。
+- 右栏「Agent 动态」：最近 20 条：Agent 运行完成（会话名 · 改动摘要）、等待批准（点击跳到对应会话的审批卡）、失败（错误文案 · 「重试」）、结果待核对。筛选「全部 / 需处理」。
+- 「提示」卡：轮换显示快捷键提示，可关闭，关闭状态存 `ui.home.tips_dismissed`。
+
+**A2 / A3 项目**：工具条「打开项目…」「新建项目…」、搜索、排序（最近打开 / 名称）、网格与列表切换（`ui.projects.view`）。网格用 `Project/Card`，列表用 `Project/TableRow`（名称、内容摘要、状态、最近打开）。每页 12 项分页。行菜单：打开（目录缺失时弹窗「工作目录不存在」提供「重新选择…」「取消」，选定新目录后调用 `relocate_project` 重开）、重命名…（`rename_project`，只改登记显示名不改目录，空白被拒）、导出项目包…（当前打开项目走 `export_project`，未打开项目走 `export_registered_project`，建议文件名经 `project_export_file_name` 清洗）、在访达中显示、重新定位…（文件夹缺失时项目卡显示「找不到文件夹」并以此为主操作）、从最近列表移除（不删文件、不弹窗；当前项目禁用并提示 `app.project_is_open`）。原型中的「全部状态」筛选实现为「全部 / 当前项目」。
+
+**A4 / A8 新建项目**：对话框：项目文件夹（readonly 路径 + 「选择文件夹…」）、提示「项目文件和素材将保存在这个文件夹。」、初始指令（可选，多行）。选择文件夹后调用 `check_project_directory`：不存在或不可写时在字段下显示错误并禁用创建；非空且有初始指令时显示 A8 警示「此文件夹已有内容…」，主按钮变为「移除指令并打开」（清空指令后 `create_project`，按已有项目打开）；非空且无指令时主按钮为「打开项目」。`create_project` 失败时对话框保持打开并显示错误。
+
+**A5 欢迎 / A6 空状态**：标题、说明、「新建项目…」「打开项目…」。A5 右上角提供语言选择（`ui.language`），未配置文字模型时提供「配置文字模型」按钮；首次进入或完成引导后保留 `helloCompleted` 键兼容。
+
+**白模预演（`Route::TrumanMap`）**：预演描述输入、画面比例（16:9 / 9:16 / 2.39:1 / 1.85:1 / 4:3）、时长（自动 / 5 / 10 / 15 秒）、粘贴参考图（最多 4 张 PNG/JPEG/WebP/GIF，单张 ≤ 10 MB、合计 ≤ 20 MB）、3 条示例描述、「我的白模场景」列表（新建场景、重命名、移除）；生成要求空文件夹（`白模预演.json`）。在 [trumanmap](trumanmap.md) 接入前保留入口与空态说明。
+
+**项目卡数据**：名称与路径来自 `ProjectSummary`；封面、画布数、最近打开时间来自 `project_overview`（只读、有上限扫描，结果按目录与最近打开时间在进程内缓存）；封面按可视区域懒加载，缺失时显示由项目名首字生成的占位块。
+
+### 素材库（C4–C9）
+
+全局素材库根是 `<数据目录>/assets`，由 [app 全局素材库](app.md#全局素材库) 提供列举与操作。
+
+- 工具条：「新建文件夹…」「导入素材…」（`Dialogs::select_file` 多选 → `import_assets`，单文件 ≤ 100 MB，任务进入队列）。
+- 左列文件夹树（默认展开状态遵循 `general.assetFoldersExpanded`）；中列搜索、类型筛选（全部 / 图像 / 视频 / 音频 / 文档 / 3D / 其他，带各项计数）、排序（最近修改 / 名称 / 大小）、面包屑与「n 项」、网格（`Asset/GridItem`：缩略图、名称、「格式 · 尺寸或时长或大小」）；多选模式下网格项显示顺序编号角标，底栏显示「已选 n 项 / 取消 / 确定」；右列详情：预览、「预览…」「添加到画布」、类型、尺寸、大小、来源、位置；底部提示「可将素材拖入已打开的画布」。
+- 网格虚拟化，缩略图后台解码到格子尺寸并缓存；滚动时只为可见项和前后一屏请求缩略图，离开视口即取消尚未开始的解码任务。
+- 右键菜单：预览、添加到画布、移动到…、在访达中显示、重命名、删除（确认框写明名称与「永久删除」，文件夹写明含全部内容）。「保存到素材库」对话框提供文件名、输出选择（多输出节点时）与目标文件夹树，提交调用 `save_selection_to_assets`。
+- **C5 图像查看器**：全屏浮层，「1 / n」、关闭、上一项 / 下一项（← →）、缩放（−、百分比、＋、适配）、拖动平移、滚轮缩放、Escape 关闭。
+- **C6 视频查看器**：播放 / 暂停（空格）、时间「00:00 / 00:08」、进度条拖动、快退/快进（← / → ±5 秒）、音量（↑ / ↓）、倍速、全屏；画面与解码来自 [media](media.md#播放)，`media` 接入前显示「无法预览此视频」并提供「在访达中显示」。
+- **C7 拖入画布**：从素材库或左栏素材拖到画布时，画布显示落点占位卡「松开以创建图像节点」（按文件类型显示图像 / 视频 / 音频 / 文本节点），松开调用 `add_asset_to_canvas(canvas, vec![asset], 世界坐标)`；拖出画布或 Escape 取消。系统文件拖入（`GraphEvent::Drop { position, payload: DropPayload::Files(files) }`）调用 `import_files_to_canvas`，多文件按 32 px 错开，不支持类型提示错误。
+- **C9 已添加**：新节点闪烁一次选中描边并显示通知「已添加到画布」与「撤销」。
+
+### 画布
+
+`CanvasPanel` 是 `node-graph` 的受控宿主。已打开的画布在后台保留任务运行状态，切走标签不中断在途生成。
+
+**空状态与提示**：无已打开画布时显示「从左侧打开或新建画布开始创作」；画布为空时显示「双击画布添加节点」及快捷生成按钮（图片生成、视频生成、音频生成、白模预演，创建于视口中心）；画布有节点但当前视口内无节点时浮出可关闭提示「当前视窗没有节点」与「返回节点」（调用 `GraphController::fit`）。
+
+**数据**：打开或重订阅时取 `canvas_view`，由 `CanvasProjection` 生成 `GraphData` 与每个节点的 `NodeViewModel`（见[性能设计](#性能设计)）。`GraphEvent` → `CanvasCommand`：
+
+| `GraphEvent` | 处理 |
+|---|---|
+| `NodesMoved` | 一次 `MoveNodes`；涉及入组或出组（归入相交的最小最深分组）时一次 `FinishGroupDrag`；按住 `Alt` 拖动复制、按住 `⌥⌘`（Windows `Ctrl+Alt`）拖动复制并保留入边时同批 `DuplicateNodes` + `FinishGroupDrag` 一次撤销 |
+| `NodeResized` | `ResizeNodes`（分组最小 120×80） |
+| `NodeMeasured` | 写入投影的测量尺寸（不进历史、不保存） |
+| `Connected` | `Connect`；`validate_connection` 回调按端口类型预检（拒绝自连、检查 `*` / 数组 / 节点自定义规则如音频生成禁止同时引用图像与音频），非法连线不出现吸附 |
+| `ConnectionDropped` | 在落点打开添加节点弹层（B2），仅列兼容类型，选中后创建节点并自动连接首个合法端口；无兼容端口时给出提示 |
+| `EdgeRemoveRequested` | `DeleteEdges` |
+| `SelectionChanged` | 更新选择（宿主状态），刷新选区工具条与相关连线高亮 |
+| `ViewportChanged` | 存视口；手势结束 300 ms 后提交一次 `SetViewport` |
+| `NodeActivated` | 打开节点的编辑态（文本节点进入正文编辑，媒体节点打开查看器） |
+| `NodeHovered(Option<NodeId>)` | 更新宿主悬停节点，经 `ReferenceIndex` O(度) 计算相关连线集合并传入 `EdgePresentation`（不重建 `GraphData`） |
+| `CanvasDoubleClicked { position }` | 在世界坐标 `position` 打开添加节点弹层（B2） |
+| `EdgeActivated` | 选中连线并在连线中点显示「断开连接」按钮 |
+| `ContextMenu` | 画布（上传、添加节点、撤销、重做、粘贴）、选区（保存到素材库、创建副本、水平/垂直/宫格排列、删除选中节点）、节点（保存到素材库、重命名、复制节点、创建副本、仅此节点、从此运行、删除节点）、分组各自的右键菜单 |
+| `Drop { position, payload: DropPayload::Files(files) }` | 见 C7 |
+
+**工具条与画布控件**：左上工具条：「+ 节点」（B2）、选择（V）/ 抓手（H）/ 框选、搜索节点（⌘F / 命令面板 `#` 模式）、自动排列（`arrange_canvas`，选中时排列选区否则全图；完成后弹一次性「撤销整理」提示）、网格吸附（16 px）、显示 / 隐藏连线、显示 / 隐藏小地图、帮助菜单（使用教程与反馈问题为外部 `Link`）。左下缩放控件：−、百分比（支持滚轮 1% 微调与点击输入 20%–800%）、＋、适配（`GraphController::fit` 后提交 `SetViewport`）。右下 `MiniMap` 支持拖动平移、滚轮缩放与点击居中。
+
+**选区工具条与选区连接柄**：选中单个节点、多个节点或分组时，在选区边界上方浮出选区工具条：选中计数；单选可运行节点时显示「仅此节点」「从此运行」；选中分组时提供分组背景色弹层（11 色卡 + 自定义透明度，默认 25%）；多选时提供水平 / 垂直 / 宫格排列（80 px 间距）、创建副本（名称附「 - 副本」并保留入边）、打组（`canvas.group.default_name`）、合并分组、解组、保存到素材库、删除。多选区或分组右侧绘制**选区连接柄**，拖到目标节点或端口时回溯匹配全部源端口、绘制合法/非法预览路径并高亮匹配端口，拖到画布边缘 40 px 内自动平移；落空处打开仅列接收全部源类型的添加节点弹层。
+
+**B2 添加节点**：通过工具条「+ 节点」、双击空白、画布右键菜单、Tab（指针处）或端口/选区连接柄拖空触发。顶部搜索框「搜索节点…」，下方按 `general.nodeMenu` 配置的树形顺序与最多 3 级分组（支持别名与隐藏，未配置时默认文本/图像/视频/音频后按字母排序，帧分析默认隐藏，底部附「上传」）列出内置节点与插件节点，每项带图标、名称、类型标签（Text、LLM、Image、Video、Audio、Scene），↑↓ 选择、→ 展开子菜单、← / Esc 返回或关闭、↵ 插入。
+
+**节点卡与引用高亮**（对应原型 B1 节点）：顶部状态点、图标、标题（`data.label`，回退旧顶层 `label`，双击或 F2 重命名）、分辨率/摘要元信息、类型标签与操作按钮（刷新 / 移除 / 更多）；正文摘要；底部「输入 / 输出」端口行。选中时描边用 `border/focus`，悬停（`GraphEvent::NodeHovered`）或选中节点时经 `ReferenceIndex` O(度) 算出关联连线集合并通过 `NodeGraph::edge_presentation(EdgePresentation::new().with_visible(...).with_active_color(...).with_highlighted_edges(...).with_animated(...).with_reduced_motion(...))` 传入（不触发 `GraphData::replace`）：关联连线与端口保持高亮（即使关闭「显示连线」也可见），其余连线降低不透明度；活动连线颜色遵循 `general.canvasEdgeColorMode`（`none` / `theme` / `custom` + `general.canvasEdgeColor`），流动动画由 `with_animated` 随 `general.canvasEdgeAnimationEnabled` 控制，并在视口移动期间或开启减少动态效果（`with_reduced_motion(true)`）时自动暂停。
+
+**运行状态、报价与费用确认**：
+- 节点卡状态点与标签按 `NodeRunState` 显示：等待（中性）、运行中（强调色，状态点缓慢呼吸，仅在运行时动画）、生成中 n/m（带进度）、结果待核对（警示色，B3）、失败（错误色，通知含「错误详情」与调用文本模型的「AI 解释」入口及「重试」）、完成（短暂显示后回到默认）。
+- **B3 结果待核对**：节点标签「结果待核对」，正文「供应商是否收到请求尚未确认。」，AI 助手对应工具卡显示「请求可能已提交。请先核对供应商的任务状态。」与「核对任务状态」（`resume_generation`）；打开画布存在待恢复 `data.mediaTask` 时节点发送按钮显示「复查任务」并自动核对恢复。状态栏显示「n 个任务待核对」。
+- **运行入口**：标题栏「运行」= `run_canvas(All)`；选区工具条与节点右键菜单「仅此节点」= `run_canvas(Node)`、「从此运行」= `run_canvas(Downstream)`；运行中「运行」变为「停止」（取消该运行任务）。
+- **报价与费用提醒**：媒体生成节点底部展示预估价标签（调用 `quote_generation`：「正在估价…」/ 展示价 /「无法计算价格」），费用提醒开启且估价加载中时禁用发送。当 `ApprovalRequest::GenerationCost` 到达时，弹出「{供应商} 费用提醒」对话框：显示预计费用、「单次报价超过 {阈值} 时提醒」及行内「编辑」阈值（≥ 0，保存经 `MediaProviderChange::SetCostReminder`）、复选框「不再提醒此供应商」、「取消」「继续生成」；每次顺序处理一个确认请求，批量任务按合计总额只确认一次。
+
+**键盘与剪贴板**：`node-graph` 不持有焦点，`CanvasPanel` 持有 `.tab_stop(true)` 的 `FocusHandle` 并按 `general.canvasShortcuts` 处理：Delete / Backspace 删除选区（含连线）、Tab 添加节点、V / H 切换移动与抓手、⌘F 节点搜索、⌘A 全选、⌘C / ⌘X / ⌘V、⌘D 创建副本、⌘Z / ⇧⌘Z 撤销重做、⌘G / ⌥⌘G / ⇧⌘G 成组 / 合并分组 / 解组、Alt+Shift+F 整理画布、空格按住临时抓手、方向键微移 1 px（⇧ 10 px，松开后提交一次）、⌘0 适配、⌘= / ⌘- 缩放、Escape 取消当前拖动或清空选择、F2 重命名节点。剪贴板：单选带图像输出的节点按 ⌘C 复制位图到系统剪贴板并提示「已复制图片」；其余选区调用 `copy_canvas_nodes` / `paste_canvas_nodes`（粘贴在指针处或视口中心，跨项目含文件引用被拒）；系统剪贴板非令牌时，图片 / 视频 / 音频文件或纯文本（存为 `粘贴文本.txt` 文本节点）自动创建对应节点。
+
+#### 内置节点
+
+每类节点一个视图模块，提供 Full 视图、Simplified 视图、选中时的浮动操作条与底部参数面板、右键菜单项与可接受文件类型。所有生成节点的提示词编辑器支持 `{{ref N}}` 引用芯片、拖动或 `Alt+←/→` 调整 `data.referenceOrder` 顺序，以及输入 `@` 打开三级菜单（参考引用 / 素材引用 / 全局素材库）；图片生成与视频生成节点提供「历史记录」对话框（每页 20 项，标注「当前结果」并支持「设为当前结果」）。类型字符串与数据字段以 [canvas](canvas.md#文档模型) 和 `master:packages/nodes/*` 为准。
+
+| 节点 | 端口 | 正文与空态 | 核心参数与操作 | 依赖 |
+|---|---|---|---|---|
+| 文本（`text`） | 入 `[VIDEO, IMAGE, STRING, FILE]`；出 `STRING` | Markdown 摘要（前 200 字，纯文本排版不做 Markdown 解析）或字幕纯文本 | 激活以 `RichTextEditor` 编辑正文（支持原文切换），存于 `assets/<id>/content.md`；底部引用卡、提示词、文本模型选择与流式生成（无费用弹窗）；读取失败提供复制正文与重读磁盘 | [app 画布运行编排](app.md#画布运行编排) |
+| 图像（`image`） | 入 `IMAGE`；出 `IMAGE` | 缩略图（解码到卡片尺寸）与分辨率；空态「上传」「从素材库选择」 | 激活打开 C5；对比原图、涂抹重画（标注生成子节点）、调整光线、更换视角、全景图、分格切图、标记画笔、替换图片、更多修图/抠图工具 | — |
+| 图像生成（`imageGeneration`） | 入 `[IMAGE, STRING]`；出 `IMAGE` | 提示词摘要、模型名、候选缩略图条、生成历史；空态占位图标 | 图像工具条 + 历史记录（20/页）；底部引用卡、可展开提示词、按媒体类型记忆的模型选择、设置（比例/分辨率/张数/模型规则表单）、价格标签、生成/停止/复查任务 | `generate`、[app 画布运行编排](app.md#画布运行编排) |
+| 视频（`video`） | 出 `VIDEO` | 首帧缩略图与时长，悬停预览；空态「上传」「从素材库选择」；导出进度环 | 激活打开 C6；片段重拍、提取声音、分离音视频、截取片段、逐帧拉片、截取视频帧（当前/首/尾帧）、替换视频、更多剪辑/调色/字幕工具 | [media](media.md) |
+| 视频生成（`videoGeneration`） | 入 `[IMAGE, VIDEO, AUDIO, STRING]`；出 `VIDEO` | 播放器与生成进度 | 视频工具条 + 历史记录；6 种生成模式（文生视频 / 单图参考 / 首尾帧必填 / 尾帧可选 / 首帧可选 / 混合参考，按连入引用自动切换）及 `retake` 片段重拍轨道（最多 5 段、每段 4–30 秒）、时长、分辨率、比例、生成音频开关、价格标签、生成/停止/复查任务 | [media](media.md)、[app 画布运行编排](app.md#画布运行编排) |
+| 音频（`audio`） | 出 `AUDIO` | 波形缩略或文件名与时长；空态「上传」「从素材库选择」 | 波形播放、语音转文字（生成文本节点）、剪辑音频、调整倍速、替换音频 | [media](media.md) |
+| 音频生成（`audioGeneration`） | 入 `[IMAGE, AUDIO, STRING]`；出 `AUDIO` | 波形播放器（连线校验：图像与音频引用互斥且合计至多 1 个，文本不限） | 语种（中文 / 英文）、采样率（8k–48k）、输出格式（wav / mp3 / pcm / ogg_opus）、价格标签、生成/停止/复查任务 | [media](media.md)、[app 画布运行编排](app.md#画布运行编排) |
+| 帧分析（`frameAnalysis`） | 入 `VIDEO` | 播放器或「等待上游视频」、进度、「n 个镜头」与关键帧缩略条 | 勾选导出关键帧 / 视频片段 / 原音轨（按 12 个一组生成 `S01`/`M01`/`A01`）、检测参数、AI 辅助开关（关注提示 ≤ 2000 字与模型）、开始/重新分析、查看报告 | [media](media.md) |
+| 白模预演（`trumanMap`） | 入 `STRING`；无输出 | 场景缩略帧与「打开场景编辑器」 | 打开全屏 3D 场景编辑器并向画布导出图像 / 视频 / 文本节点或打包下载 | [scene](scene.md)、[trumanmap](trumanmap.md) |
+| 分组（`group`） | 无（容器） | 标题条（双击重命名，默认「分组」）与半透明背景色 | 背景色卡、解组、合并分组、四角调尺寸（最小 120×80） | — |
+| 插件节点 | 插件声明 | 插件 `UiTree` | 由插件事件驱动 | [plugins](plugins.md) |
+
+依赖 `media`、`scene`、`plugins` 的节点在对应模块接入前用 Simplified 视图加「此节点需要 X」的提示显示，数据原样保留。
+
+### 文档
+
+`DocumentPanel` 打开项目内的文本文件（[app 文档会话](app.md#文档会话)）。头部：「富文本 / 原文 / 预览」分段控件、「保存」。画布 `.json` 文件不能作为普通文本打开，须在文件树展开或以画布打开。
+
+- **富文本（C1、C10）**：`RichTextEditor::open`；工具条：段落样式（正文、标题 1–3）、粗体、斜体、列表、链接、插入素材…；`EditError::UnsupportedStructure` 时自动切到原文并显示一次性提示。
+- **原文（C2、C11）**：GPUI Kit `Editor`，行号、Markdown 语法高亮（`syntect`）、换行开关、查找替换（⌘F）、编码标签（显示 `DocumentView::encoding`：UTF-8 / UTF-8 BOM / UTF-16 LE / UTF-16 BE）。
+- **预览**：`TextViewState::markdown`，图片与链接经宿主策略（`TextView::image_source`、`TextView::on_link_click`）：工作区内图片经 `project_file_source`，远程图片与拒绝路径显示占位符；链接交 `open_url`。
+- **保存与编码**：三种视图共享同一个编辑缓冲与磁盘修订号；切换视图不保存。`app` 原样支持 UTF-8、UTF-8 BOM、UTF-16 LE、UTF-16 BE 四种编码并在写回时保留原编码；超过 20 MiB、含 `\0` 的二进制或不支持编码打开被拒（`app.unsupported_text_encoding`）且不修改原文件。未保存时标签显示圆点、状态栏显示「有未保存修改」；⌘S 手动保存，编辑停止 400 ms 尾沿自动保存（偏好 `ui.document.autosave`，默认开），离开文档视图前刷盘保存；窗口获得焦点或标签恢复可见时，对未修改标签复查磁盘版本（并发至多 2 个读取）。
+- **C3 保存冲突**：对话框「“文件名” 已在其他地方修改」，「取消 / 重新加载 / 保存副本… / 覆盖…」；重新加载确认后丢弃缓冲（`save_document` 的 `Reload`）；保存副本选择项目内新相对路径（不覆盖同名文件）；覆盖进入 C8 二次确认「覆盖“文件名”的磁盘版本？」→ `Overwrite`。
+- **C11 磁盘版本已载入**：外部修改且缓冲未修改时自动载入并显示通知「已载入磁盘版本」；缓冲已修改时显示内联横幅「磁盘上的文件已修改」与「从磁盘重新载入」。
+- **打开方式与文件扩展**：扩展名映射读取设置键 `documentExtensions`（含 `"canvasNode"`）；单一候选或已设默认时直接打开，多候选弹「选择打开方式」对话框（单选列表显示扩展名与版本，默认勾选「对此类文件设为默认」）；无可用扩展时提示到插件启用。扩展停用时关闭未修改标签，有未保存编辑的标签保留并显示错误横幅。
+- **项目全文搜索与替换（⌘⇧F）**：侧栏或面板视图调用 [app 项目全文搜索与替换](app.md#项目全文搜索与替换)。字面匹配与区分大小写选项；跳过二进制、画布 JSON、> 2 MiB 文件与不支持编码；上限 1000 文件、1000 文件夹、20 MiB 文本、500 处匹配；可随时取消并展示已找到的部分结果及前 5 条读错原因。结果按文件分组显示复选框、「行:列」与上下文片段，点击命中直接打开文件并定位。替换先通过 `Diff` 预览 −/+ 差异（超上限文件标注不参与替换），确认后逐文件按期望文本与内容修订替换，可随时停止且已完成文件不回滚。
+- **大纲**：从缓冲提取标题，编辑停止 300 ms 后后台重算。
+
+### AI 助手
+
+右栏 `AgentPanel`，每个项目可打开多个会话并保持活动会话在切走时继续接收流式输出。
+
+**头部**：会话名（双击或 Enter 内联重命名，1–80 字，IME 安全；新会话首次发送自动截取首条提示前 80 字命名）、「长思考」标签（推理档位为高及以上时显示）、子 Agent 弹层按钮（列出子会话状态与任务摘要，点击切入子会话并显示「返回父 Agent」）、节点工具控制按钮（对话框读写 `agentNodeTools`：图片/视频/音频生成三个开关 + 高级设置每类最多 100 个工具名，自动去掉 `node:` 前缀）、⋯ 菜单：新对话、分支当前会话（未保存消息提示先等待保存）、压缩上下文（`/compact`，运行中禁用）、历史对话、自动化、在访达中显示会话文件。
+
+**面板纵向栈（自上而下）**：消息列表（`MessageScroller`）→ 压缩状态条（「正在压缩上下文…」）→ **目标栏**（未完成时显示状态「进行中 / 受阻 / 已暂停 / 等待恢复」与「已开始轮数 / 轮数上限」，操作：内联编辑 ≤ 8000 字、暂停 / 恢复、清除）→ **自动化状态条**（显示最紧迫的运行中 / 排队 / 即将到期任务、相对倒计时、「+n 项」与取消按钮）→ **排队面板**（运行中已排队的后续消息，每条可立即引导、编辑取回或删除；编辑要求输入框为空）→ **计划评审卡**（等待 `exit_plan_mode` 提问时替代输入框：Markdown 计划正文与「讨论」「继续规划」「批准执行」三按钮）→ 输入框。
+
+**转录**（`TranscriptModel`，见[性能设计](#性能设计)）：
+
+| 行 | 内容 | 交互 |
+|---|---|---|
+| 空态欢迎卡 | 欢迎语与 3 条推荐提示词 | 点击填入输入框（不立即发送） |
+| 用户消息 | 气泡（`Bubble`）、引导/自动化标签、附件 chip、`@` 引用 chip（点击预览，文本截断至 12000 字） | 悬停或聚焦显示：复制（提及序列化为 `@画布 / 标签`）、编辑并重发（保存草稿、`AgentCommand::Resend` 经服务确认后替换后续记录）、从此消息创建分支、删除（运行中与上报/代理消息禁用） |
+| 助手文本段 | Markdown（`TextView`），流式淡入；安全链接策略与 512 图尺寸缓存；流式期间链接与图片保持惰性 | 选择复制；链接经宿主 `open_url` |
+| 思考卡 | 流式自动展开并实时计时（「思考中 · 12.3 秒」）+ 末 3 行微光；思考结束或正文/工具开始时自动折叠为「已思考 12.3 秒」+「展开」 | 展开时按需构建全文虚拟化行 |
+| 工具调用卡（`Agent/ToolCall`） | 专用卡（画布工具展示节点定位 chip；浏览器工具按单回合折叠为一个浏览器面板；提问工具渲染提问卡）+ 默认折叠的原始参数/结果视图（≤ 16 KB 高亮 JSON，> 16 KB 纯文本滚动 + 复制） | 展开参数与结果；画布工具结果可「定位节点」 |
+| 命令卡 | 命令、工作目录、是否不带沙箱（醒目提示）、输出末 200 行 | 「查看全部输出」打开侧拉面板（虚拟列表） |
+| 审批卡（`Agent/PatchApproval`） | 「需要批准 · 修改 n 个文件」/ 命令审批、待批准标签、补丁按文件的 `Diff` 视图 | 拒绝、中止、批准（`answer_approval`）；失效后变灰并标「已失效」 |
+| 提问卡 | 标题、问题、状态标签（等你回答 / 已回答 / 已跳过 / 准备中 / 已结束）；支持单选、复选、下拉、数字、开关、多行/单行输入（≤ 8000 字）或选项 + 自行填写 | 必填校验、「提交回答」（`answer_question`）、「跳过」；回答后按「字段：值」展示 |
+| 计划清单（`Agent/Todo`） | 「计划 · 完成数 / 总数」，每步 `pending` / `in_progress` / `completed` | 只读 |
+| 子 Agent 卡 | 子会话名、状态（准备中 / 执行中 / 已完成 / 失败 / 达到限制 / 已取消 / 等待补充 / 状态待确认）、结果摘要 | 点击进入子会话转录 |
+| 状态行 | 重试、压缩中、已停止（「已停止生成」）、错误（`error.<code>`） | 错误行带「重试」 |
+
+审批与提问以 `AppSnapshot::pending_approvals` / `pending_questions` 为准：`ApprovalChanged`、`QuestionChanged` 事件只带 ID，界面用 `pending_approval(id)` / `pending_question(id)` 取当前内容，取不到即视为已结束。等待确认或回复完成且窗口失焦时发出通知（受 `general.agentNotificationsEnabled` 控制）。批准只有批准、拒绝、中止三种；没有「本会话同意」「全部同意」。
+
+**输入框**：顶部拖柄可调高度（44 px 至半屏，键盘 ↑/↓ 16 px 步进）；占位「继续说… @ 引用节点或文件，/ 调用技能」；
+- **`@` 提及菜单**：调用 `mention_candidates`，三来源（当前画布 / 其他画布 / 全局素材）带面包屑与 180 ms 防抖搜索、虚拟化列表、分页「加载更多」；多输出节点支持多选后「插入引用」；确认后经 `resolve_mention` 生成 `AgentMention` chip，每条消息最多 20 个提及。
+- **`/` 命令与技能菜单**：输入 `/`（兼容全角 `／` 与 `、` 自动规范化）弹出内置命令（`/plan [off|文本]`、`/goal [文本|pause|resume|clear|edit]`、`/compact [说明]`、`/automations`、`/timer`）与项目技能（`/skill:<name>`），运行中隐藏不可用项；纯命令仅支持文字。
+- **附件**：选择、粘贴或拖入（遮罩「松开添加附件」），图片 / 视频 / 可读文档单文件 ≤ 100 MB、文本 ≤ 400 KB、最多 20 个；粘贴文本超过 2000 字或 30 行自动转为 `粘贴文本.txt`（≤ 100000 字）并可「还原到输入框」；运行中不允许添加附件或提及。
+- **发送与排队**：空闲时 Enter 发送、⇧Enter 换行（输入法组合期间 Enter、Escape、方向键交给输入法）；运行中「发送」变为「停止」，此时 Enter 将纯文字消息加入后续队列（follow-up），⌘Enter 立即引导当前任务（steer）。
+- **底栏**：模型与推理档位弹层（按供应商分组、可搜索；切换模型重置不兼容的推理档位，档位含默认及模型支持的 `off`–`max`）；上下文用量环形指示（75% 警示、90% 危险）与文案「上下文 42% · 54k/128k」（悬停展示输入/输出、缓存命中率、tok/s 明细）。
+
+**历史对话**：侧拉面板，`list_agent_sessions` 按修改时间分组（今天、昨天、更早），每项名称、消息数、运行中标记；只读会话（`master` 写入）显示「只读」并在打开时显示 `agent.session_invalid` 文案；搜索按名称过滤；行菜单：打开、重命名、分支、删除（`delete_agent_session`，确认框写明会话名；仅剩一个会话时隐藏/禁用删除并兜底处理 `app.last_session`）。
+
+**自动化**：侧拉面板三视图（列表 / 新建与编辑 / 运行记录），调用 `automations()` / `update_automation`。列表按运行中、排队、未读、下次运行排序，支持立即运行、编辑、暂停/继续、取消与删除（需确认）；点击运行结果定位到对应会话回复并高亮。编辑校验名称（≤ 120）、内容（≤ 8000）、频率（仅一次须在未来 / 固定间隔 ≥ 5 分钟 / 每天 / 每周）、时区、运行位置（新建 / 当前 / 原对话）与模型。
+
+### 设置分区
+
+各分区字段、设置键与旧行为以 `master:apps/web/src/components/settings/panels/**` 与 `master:apps/web/src/stores/settings.ts` 为准；分区页按原型 D 的版式：分区标题、分组标题、左标签右控件或整宽表格、右侧详情栏。修改即时生效并带设置修订保存，修订冲突（`app.conflict`）提示「设置已更新，请重新读取后保存」并允许重读。
+
+- **文字模型（D1–D3、D10–D12、D14–D16、D24、D27、D33、D37）**：顶部「n 个模型」与供应商切换 chips、「编辑供应商…」「添加供应商…」；模型表（模型、供应商、上下文、最大输出、推理）；详情栏（模型 ID、供应商、上下文窗口、最大输出、推理档位、「编辑模型…」）。编辑供应商对话框：Provider ID（字母或数字开头，含 `._-`，大小写不敏感唯一）、显示名称、协议（`openai-completions` / `openai-responses` / `anthropic-messages`）、Base URL（仅 HTTP(S)，无凭据/查询/片段）、API 密钥（密码框，可显示，留空沿用已存值或用于本地无鉴权服务）、自定义请求头（名称为 HTTP token 且唯一，值为 Latin-1 无控制字符）、「获取模型列表」（`discover_text_models`，按钮变为进行中且可取消；失败显示 D10 错误文案与「重试获取」；成功在虚拟表中显示「找到 n 个可用模型」支持搜索多选「添加勾选的模型（n）」）；支持删除供应商（二次确认「删除供应商“X”及其全部模型？」）。编辑模型对话框：模型 ID（编辑时只读，手动添加时必填唯一）、显示名称、上下文窗口（正整数）、最大输出（正整数）、思考强度档位（继承模型目录 / 禁用 / 自定义 `off`–`max` 各档接口值，仅 `off` 可留空）。保存成功显示「已保存模型设置」（D16）。读写经 `text_provider_settings` / `apply_text_provider_settings`。
+- **媒体模型（D13、D17–D23、D25、D26、D28–D32、D35、D36）**：供应商 chips（全部 + 各供应商）、类型 chips（全部 / 图像 / 视频 / 音频）、「n 个模型」、模型表（模型、供应商、类型、状态 可用 / 待配置）、详情栏（模型 ID、供应商、媒体类型、支持输入、连接状态、供应商余额与「刷新」按钮经 `media_balance`、「费用提醒…」「配置供应商…」）。配置媒体供应商对话框：供应商必填配置项、API 密钥与说明「应用将使用此密钥连接 X。」；保存后显示「已保存供应商设置」并刷新状态。费用提醒弹窗配置 `mediaCostReminders.<providerId>`（启用开关、提醒值 ≥ 0，默认启用 / 30，经 `MediaProviderChange::SetCostReminder`）。下方附旧 `.ts` 供应商只读清单（文件名、供应商 ID、SHA-256、配置键）与删除入口（须输入完整文件名确认，经 `MediaProviderChange::RemoveLegacy`）。
+- **外观（D4）**：外观模式（系统 / 亮 / 暗，`ToggleGroup`，读写 `ui.theme`）、视觉风格（Precision / Tactile，`ui.theme_style`）、配色（Graphite / Paper / Tide，`ui.theme_palette`）、强调色覆盖（可选，6 预设色卡 + 自定义十六进制，`ui.primaryColor`）、启动动画开关（`ui.startupAnimation`，下次启动生效）、界面缩放（85%–125%，步进 5%，默认 100，`ui.fontScale`，改 rem 基准）、「恢复界面默认设置」（保留语言与启动动画）、右侧「实时预览」（缩小的工作区预览，随选择即时变化）。
+- **连接器（D5、D9）**：MCP 服务器表（名称、类型 stdio / Streamable HTTP / SSE、状态 运行中 / 已停止 / 连接失败）、行选中后「查看连接详情…」（工具列表、最近错误、授权状态）、「添加连接器…」对话框（快速创建：名称 ≤ 100、传输方式、启动命令与参数或服务 URL、工作目录、环境变量 / 请求头；从 JSON 导入 ≤ 1 MB；导入 `.dxt`/`.mcpb` ≤ 50 MB；「测试连接」、取消、添加；提示「保存后在下一轮 Agent 对话生效」）；A2A 团队列表（名称、地址、在线标签、「断开连接」）与「连接团队…」。操作经 `connector_settings`、`apply_connector_settings`、`start_connector_operation`；连接器授权审批卡写明授权不覆盖外部可执行文件内容的变化。
+- **日志与诊断（D6–D8）**：时间范围（最近 15 分钟 / 30 分钟 / 1 小时 / 24 小时 / 7 天）、级别（全部 / 错误 / 警告 / 信息 / 调试）、搜索；表格（时间、级别、来源、事件），`DataTable` 虚拟化并分页读取 `LogHandle` 查询；行展开显示结构化字段。「导出诊断包…」对话框（范围、时间范围、说明「诊断包将保存在 Openflow 日志目录的 exports 文件夹。」）→ 导出任务（可取消）；完成对话框显示文件名与「完成」「在访达中显示」。日志不可用（`app.logging_unavailable`）时分区显示空状态与原因。
+- **通用**：语言（`ui.language`，默认 `system`，即时生效）；Agent 通知开关（`general.agentNotificationsEnabled`，默认开）；素材库文件夹默认展开（`general.assetFoldersExpanded`，默认关）；画布连线动画开关（`general.canvasEdgeAnimationEnabled`，默认开）；画布连线高亮颜色（`general.canvasEdgeColorMode`：`none` / `theme` / `custom`，自选时写 `general.canvasEdgeColor`）；画布快捷键（`general.canvasShortcuts.<action>`，支持「按键录制」与「手动填写」两模式、恢复默认、同手势类型冲突校验、拖拽/追加选择仅允许修饰键、只读触摸板/鼠标手势说明行）；节点菜单编辑（`general.nodeMenu`，至多 3 级级联列，支持拖拽排序与进出分组、隐藏开关、≤ 40 字别名、新建分组、移除分组保留子项、恢复默认）；默认打开方式对话框（`documentExtensions` 表，可清除恢复「自动选择 / 每次询问」，已卸载扩展标「（不可用）」）。
+- **个性化**：经 [app 个性化文档与本地记忆](app.md#个性化文档与本地记忆) 管理：Openflow 说明（`PersonalizationDocument::Agents`，`AGENTS.md`，多行编辑 ≤ 20000 字，显示字数与未保存状态、「重新加载」带放弃确认、「保存」带 `PersonalizationRevision` 校验，冲突返回 `app.conflict` 保留当前草稿并提示）；启用本地记忆开关（`personalization.memoryEnabled`，默认开）；「查看 / 编辑本地记忆」对话框（`PersonalizationDocument::Memory`，`memories/memory.md`，Markdown 视图与编辑保存，无内容显示「暂无本地记忆」）；「删除本地记忆」（`delete_local_memory`，确认框写明「将删除所有工作区共用的本地记忆，此操作无法撤销。Openflow 说明会保留。」）。
+- **插件**：分三页签：已安装（搜索、安装插件文件 ≤ 20 MB、类型筛选带计数：全部 / 节点 / 文件扩展 / 技能 / 工具、「隐藏内置插件」复选框、启停、配置对话框、导出分享、点击查看技能文件树或 README、卸载确认）；FFmpeg（`ffmpeg.mode` / `ffmpeg.source`、状态标签、重新检测、下载线路与安装/取消、高级路径）；本地模型（ONNX Runtime / whisper.cpp 状态、缺失依赖提示、下载线路、导入文件、删除确认）。插件与本地模型的操作随对应模块的 `app` 装配接入，接入前页签显示「暂不可用」说明。
+- **开发者**：首次进入确认遮罩（状态存 `ui.developer_unlocked`）；Agent 系统提示词（`agentSystemPrompt`，留空或默认存空串，校验保留 `{{tools}}`、`{{guidelines}}`、`{{environment}}` 占位符，附「恢复默认」）；日志级别；「打开数据目录」「打开日志目录」（经 `FileManager::reveal`）；重置首次欢迎状态（`helloCompleted`）；手动安装本地插件（强制覆盖选项）。
+- **关于**：Openflow 标志、版本号、Desktop 标签、「GitHub 仓库」外部 `Link`、MIT License、检查更新（按安装渠道，`.deb` 显示系统包管理器提示）、当前数据目录与「在访达中显示」。
 
 ### 状态与数据流
 
-- 每个视图持有 `Entity` 状态，并以 `app` 的快照和事件更新投影。任务视图启动、重开或事件订阅落后时按 [app 的任务契约](app.md) 重取快照，恢复待处理审批与终态。
-- 用户操作 → `AppHandle` 异步调用（`cx.spawn`）→ 结果与事件回到前台线程更新实体；错误统一进入全局"提示中心"。
-- 拖动中只更新瞬态预览。指针释放时提交一次 `MoveNodes`，涉及入组或出组时提交一次 `FinishGroupDrag`，取消时丢弃预览。提交后的投影以 `app` 返回的 `CanvasChange` 为准。
-- 画布面板保留图投影，平移和缩放只更新视口。Agent 消息、文档和文本节点的 Markdown 预览使用 `TextView`，原文用 `Editor`。分片合并、链接打开、素材授权与保存由宿主管理。与富文本互切时沿用同一个会话和磁盘修订号。见 [TextView](https://gpui-kit.com/component/text-view/) 与 [Editor](https://gpui-kit.com/component/editor/)。
-- `TextView` 接入宿主的链接回调和素材加载策略。渲染副本仅引用已授权资源或占位符，避免被拒绝的 URI 落入默认网络加载器。原文继续保留原始引用。
+```
+AppHandle ──subscribe──▶ EventPump（后台任务）──▶ AppState（前台实体）
+                                               │ 每帧合并后分发
+                    ┌──────────────┬───────────┼──────────────┬─────────────┐
+                    ▼              ▼           ▼              ▼             ▼
+               ProjectState   CanvasPanel  DocumentPanel  AgentPanel    TaskCenter
+```
+
+- `AppState` 持有 `AppHandle`、最新 `AppSnapshot` 和订阅。`EventPump` 在后台等待 `AppEvents::next`，把事件放入队列并请求一次前台刷新；前台在下一帧一次性取出全部事件，按对象合并（同一画布的多次 `CanvasChanged` 合并为一次投影更新，同一任务只保留最新 `TaskSnapshot`），再分发给各实体。每个实体只在自己的状态变化时 `cx.notify()`。
+- `ResyncRequired`、面板重开、项目切换时重新 `subscribe`，用新快照替换状态，打开的画布重新取 `canvas_view` 并走全量投影，打开的会话重新 `subscribe_agent_session`。Agent 会话的 `SessionDelivery::ResyncRequired` 同理。
+- 用户操作 → `cx.spawn` 调用 `AppHandle` → 结果回前台更新实体。错误进入 `ErrorCenter`。所有异步按钮在 100 ms 内显示进行中状态，期间防重复提交。
+- 拖动中只更新 `node-graph` 内部预览；释放时提交一次命令；提交后的投影以 `CanvasChanged` 为准。
+- 界面偏好由 `UiPreferences` 实体从 `settings()` 读取；写入合并 500 ms 后用 `update_settings` 带修订提交，`app.conflict` 时重新读取并重放尚未保存的修改。
+
+**状态保留**：
+
+| 状态 | 保留范围 | 位置 |
+|---|---|---|
+| 打开的标签、中区模式、左右栏宽度与收起、分栏比例 | 跨重启，每项目 | 设置键 `ui.workspace_layouts`（按项目目录，最多 20 项，最近使用优先） |
+| 画布视口 | 跨重启 | 画布文件（`SetViewport`） |
+| 画布选择、会话滚动位置与是否跟随、输入框草稿、文档光标与滚动、页面筛选 | 进程内，切换项目和路由后恢复 | 内存 |
+| 窗口位置、尺寸、全屏 | 跨重启 | 设置键 `ui.window` |
+
+### 性能设计
+
+**预算**：参考机为 macOS Apple Silicon、release 构建、120 Hz 或 60 Hz 显示器。帧耗时由真实窗口基准测量（`crates/ui/examples/{canvas_bench,chat_bench}.rs`）；工作量计数（重建节点数、刷新行数、投影次数）在 CI 中用 `TestAppContext` 断言。
+
+| 场景 | 预算 |
+|---|---|
+| 1000 节点 ＋ 3000 连线（含跨全图的长连线、10% 图像节点）平移、缩放、拖动 | 帧耗时 p95 ≤ 16.7 ms，p99 ≤ 33 ms |
+| 同上，全图适配（1000 节点同时可见） | p95 ≤ 16.7 ms |
+| 打开该画布到首帧 | ≤ 500 ms |
+| 单条画布命令（含 Agent 修改一个节点）提交后的界面更新 | `ui` 侧投影 ≤ 2 ms，下一帧可见 |
+| 全选、框选 1000 节点 | ≤ 50 ms |
+| 会话累计 100 万字（含单条 30 万字回复、10 万字思考、50 张大参数或长输出工具卡）以约 6000 字 / 秒流式追加 | 帧耗时 p95 ≤ 16.7 ms；输入框按键到绘制 p95 ≤ 16.7 ms |
+| 打开上述会话到末屏可见 | ≤ 300 ms |
+| 在上述会话中滚动 | 帧耗时 p95 ≤ 16.7 ms |
+| 冷启动到首页可交互 | 对照 [迁移计划 §1.2](../MIGRATION_PLAN.md#12-指标先测基线再定目标) 的基线 |
+
+**画布管线**：
+
+1. `CanvasView` 是 O(1) 的 `Arc` 快照，节点和连线是写时复制的 `Arc<Node>`、`Arc<Edge>`。`CanvasProjection` 以节点 ID 缓存 `NodeViewModel`（标题、类型标签、截断到 200 字的摘要、端口、运行状态、缩略图句柄、报价摘要）和对应的 `GraphNode`。
+2. 增量路径：`CanvasChanged` 带的 `CanvasChange` 列出增删改的节点与连线，投影只重建这些项。重订阅、重载与首次打开走全量路径：逐项 `Arc::ptr_eq` 比较上次快照，指针相同的项不重建。
+3. 只有节点的位置、尺寸、端口、层级或连线集合变化时才调用 `GraphData::replace`；正文、标题、运行状态、报价的变化只更新 `NodeViewModel` 并通知画布实体，`node-graph` 不重建索引。视口变化（平移缩放）不触发投影。
+4. 引用关系索引（`ReferenceIndex`）：在 `CanvasChange::edges_changed()` 或引用顺序变化时按 O(V + E) 重建邻接表（节点 → 入边、出边与按 `data.referenceOrder` 排序的引用源列表）；悬停与选中高亮相关节点与连线、连线合法性预检、选区连接柄匹配均为 O(度)，不扫描全图。
+5. 三档缩放细节分级：`node-graph` 的 `detail_level` 在缩放 ≥ 0.5 时返回 `DetailLevel::Full`（完整节点卡），< 0.5 时返回 `DetailLevel::Simplified`；`ui` 的 `node_renderer` 在 `Simplified` 下按当前视口缩放进一步分层：0.25–0.5 仅绘标题条与状态色，缩放 < 0.25 仅绘色块与状态点，零文字排版。`node-graph` 只为可见区域加 200 px 外扩内的节点调用 `node_renderer`。
+6. 节点正文的渲染只读 `NodeViewModel`：不解析 Markdown、不读文件、不格式化 JSON。图像在后台解码到显示尺寸（按设备像素比与目标尺寸档位），按视口可见优先级排队，节点滚出视口加外扩区即取消尚未开始的解码任务；解码结果按「路径 ＋ 内容修订 ＋ 尺寸档」缓存，缓存上限 256 MiB，按最近使用淘汰。
+7. 拖动、框选、缩放的逐帧预览在 `node-graph` 内部完成，宿主每帧零工作；释放时提交一次命令。连线动画在视口移动期间自动暂停。
+8. 运行进度与任务事件在 `AppState` 按帧合并后更新对应节点的 `NodeViewModel`；同一帧内多个节点状态变化只通知一次画布实体。
+9. 左栏节点列表与大纲用虚拟列表，计数取自投影。
+10. `node-graph` 已有空间索引、视口裁剪和逐项比较的 `replace`（`library/node-graph/src/data.rs`）；基准不达标先按 [node-graph 性能基线](../../../issues/node-graph-performance-baseline.md) 定位，在 `node-graph` 中修复，不在 `ui` 里绕过。
+
+**对话管线**：
+
+1. `TranscriptModel` 是会话视图的唯一状态实体，行类型见 [AI 助手](#ai-助手)。行交给 GPUI Kit `MessageScrollerState`（GPUI `ListState` 虚拟列表，可变行高，尾随滚动，距底 48 px 内视为跟随）。
+2. 长回复按 Markdown 块边界切段：段内累计超过 8 KB 时在下一个块边界封段，代码围栏内不切，引用式链接定义前置到各段。每段一个 `TextViewState`，只有尾段接收 `push_str`（GPUI Kit 在后台线程解析追加内容）；已封段的行不再变化，列表只对变化行调用 `remeasure_items`。新段用 `append` 追加。
+3. 流式增量（`AgentEvent::Text`、`Thinking`、`CommandOutput`）先进入缓冲，每帧最多刷新一次，只通知会话实体；输入框是独立实体，流式期间不被通知。
+4. 思考卡流式时只渲染耗时和末 3 行；完成后折叠为「已思考 n 秒」；展开时才按同样的切段规则构建全文行。
+5. 工具卡参数与结果在 ≤ 16 KB 时以高亮 JSON 呈现（默认截断到 20 行 / 4 KB，可展开），超过 16 KB 切为纯文本滚动视图并带复制按钮；命令输出卡只保留末 200 行，完整输出在侧拉面板中用虚拟列表按行显示。补丁审批用 GPUI Kit `DiffState`：超过 3 个文件或 500 行时调用 `set_file_collapsed` 默认按文件折叠，设置 `with_syntax_max_line_length` 与 `with_inline_max_line_length` 上限并在后台高亮，展开时才解析该文件。
+6. 代码块高亮与流式零卡顿：活跃流式尾段渲染通过 `gpui_kit::base::text::TextView::new(&state).code_block_highlighter(|_| Vec::new())` 禁用 `syntect` 避免流式每帧重复解析；一旦 8 KB 块边界封段（或历史预解析块已封段），该行切换为 `gpui_kit::component::text::TextView::new(&state)`，直接复用 `gpui-component` 自动注册的 `syntect` 后端（`gpui-base` 在 `CodeBlock` 上按块缓存着色结果，每个 ≤ 8 KB 已封段代码块至多着色一次，无需新增第三方依赖）。Markdown 图片经 `TextView::image_source` 缓存最近 512 张图的自然尺寸以预留高度防滚动抖动，流式期间保持惰性加载。
+7. 打开会话或重订阅时，`SessionSnapshot` 的消息在后台线程切段并预解析，先构建并显示末屏所需的行，其余行在后台补齐后用 `splice` 插入，保持滚动锚点不跳动。
+8. 跟随规则：位于底部 48 px 内时尾随新内容；用户上滚后停止尾随，显示「回到最新」按钮与新内容计数；消息流底部启用 `MessageScroller::with_bottom_fade(colors.surface.panel)` 柔和渐变消隐，避免文字硬截断在输入框上沿；发送消息时回到底部并恢复尾随；流式结束、错误或审批到达时经 `LiveRegion` 通知辅助技术。
+9. 文本淡入只作用于活跃流式尾段新追加的块：使用 `TextViewMotion::default().with_stream_fade(Duration::from_millis(280)).with_stream_fade_stagger(Duration::from_millis(10))`（或 `gpui_kit::component::text::TextView::stream_fade(true)` 的内置 280 ms / 10 ms 节拍）；`cx.reduce_motion()` 开启时自动关闭。
+
+**`rem` 缩放与缓存失效**：界面缩放（`ui.fontScale`，85–125，默认 100）按 `style.font.size_md`（14 px）乘以 `fontScale / 100` 更新 `cx.theme().font_size` 并驱动 `window.rem_size()`，每次 `theme::install` 后立即重施缩放避免被覆盖。`MessageScrollerState` 的行高（调用 `remeasure`）、虚拟列表测量值与画布节点卡布局度量把 `rem_revision` 纳入失效键（GPUI Kit `CommandState` 已随 `rem_size` 内部自动重测），缩放变化时无截断、无对齐漂移。
+
+### 视觉与交互体验
+
+视觉、动效、材质特效与交互同等对待，均有明确 API 归属与验收项，并遵循 GPUI Kit 的桌面设计与编码规范。
+
+**视觉与结构**：
+
+- 每个视图对照原型帧（明暗两版）实现：布局、层级、间距、圆角、阴影、字号与字重、图标、文案。原型帧 ID 见[原型与设计源](#原型与设计源)。
+- 颜色、圆角、阴影、间距、字号只取 `AppTheme` 与 `cx.theme()` 令牌，控件尺寸用风格默认档，`px(...)` 只用于物理几何（画布测量坐标、1 px 细线、位图边界）。禁止在界面代码中出现裸十六进制、`rgb`/`rgba`、`hsla` 字面量。
+- 嵌套表面遵循同心圆角关系（`inner ≈ max(0, outer - gap)`）；相邻区域由单一边界所有者绘制细线，避免双线叠加；同类列表、表格和表单建立稳定的垂直对齐脊线（图标、标题、状态、数字、尾部操作列宽固定）；滚动条贴合实际滚动区域的边缘，内容内边距放在滚动容器内部。
+- 图标用 GPUI Kit 自带的 Lucide 图标集，尺寸随控件档位。仅图标按钮必须具备无障碍名称，语义不直观时附 `Tooltip`。
+- 每个列表、表格、面板都有设计过的空状态（插图或图标、说明、主操作）、加载状态（骨架或微光，不用整页转圈；切换已就绪的设置页不显示假加载）和错误状态（文案、错误编号、重试）。
+- 组件的 hover、active、focus、disabled、selected 状态以 `Components / 06 · Component Variants` 为准；选中态由条目自身表面填充、前景色或字重表达，不在侧栏或列表项左侧加 Web 式单边竖条；焦点环只在键盘导航（`focus_visible`）时显示，且不被祖先 `overflow_hidden()` 截断。
+- 数字使用等宽数字（任务进度、计数、时间、报价），长文本单行省略并在悬停时显示完整内容。
+- 语义分工：`Button` 用于所有应用内命令与页内导航（低强调时用 `ghost` 或 `outline`），`Link` 仅用于外部 URL（GitHub 仓库、教程、反馈链接）；`primary` 变体只授予决策区的默认 Enter 提交动作，不因位于右上角或唯一按钮而设为 `primary`；`Tag` / `Badge` 的语义色（成功/警示/错误）保持稀缺，普通元信息用中性色。
+
+**材质、层级阴影与高光特效（`Precision` vs `Tactile` 逐表面落位）**：
+
+全部表面特效严格消费 [theme](theme.md) 提供的令牌（`AppTheme::shadow`、`AppTheme::top_highlight`、`style.material.backdrop_blur`、`colors.surface.scrim`），不在 `ui` 手写阴影或高光字面量。`AppTheme::shadow(Elevation::...)` 已自动将 `top_highlight()` 作为末项 `BoxShadow` 合并返回，调用方只需应用 `theme.shadow(Elevation::...)` 而不要再额外叠加一次 `top_highlight()`（`AppTheme::top_highlight()` 仅用于无外投影表面）：
+
+| 表面层 | `Precision`（克制扁平） | `Tactile`（轻质感深度） | 使用位置 |
+|---|---|---|---|
+| 基础底面 | `surface/canvas` / `surface/panel` + 1 px 单所有者细线，无阴影 | 同左，靠明度阶梯分层 | 主页、工作区三栏、设置页底面 |
+| 控件表面 | `theme.shadow(Elevation::Control)`（Precision 返回空列表，由 `border/default` 界定边界） | `theme.shadow(Elevation::Control)`（含外投影与顶部 1 px 内高光） | 主按钮、分段控件选中项、创作输入框容器 |
+| 画布节点卡 | `theme.shadow(Elevation::Node)`（Precision 返回空列表，由 `border/default` 界定；选中加 `border/focus`） | `theme.shadow(Elevation::Node)`（含外投影与顶部 1 px 内高光） | 画布全部节点卡与分组标题栏 |
+| 画布浮动控件 | `theme.shadow(Elevation::Panel)`（空列表）+ `surface/panel` + 细线（`backdrop_blur = 0`） | `theme.shadow(Elevation::Panel)`（含外投影与内高光）+ `surface/raised`（`style.material.backdrop_blur > 0` 指示半透明质感；当前 `gpui-pre 0.3.15` 无元素级模糊 API 时统一回落高不透明度 `surface/raised` + 细线分层） | 选区工具条、缩放控件、小地图、返回节点提示条 |
+| 浮层与模态 | `theme.shadow(Elevation::Popover)`（Precision 唯一保留柔阴影层级）+ 模态底层 `colors.surface.scrim` 淡入遮罩 | `theme.shadow(Elevation::Popover)`（含外投影与内高光）+ `colors.surface.scrim` | B2 添加节点、A7 命令面板、C3/A4/D 对话框、侧拉面板、通知 Toast |
+| 对话边界过渡 | `MessageScroller::with_bottom_fade(colors.surface.panel)` | 同左 | AI 助手消息流下沿与输入框交界处 |
+
+**动效体系与 `gpui_kit::base::motion` 落位**：
+
+全应用动效由 `crates/ui/src/motion.rs` 统一管理时长阶梯（`Fast = 100 ms` / `Normal = 180 ms` / `Emphasis = 260 ms`）、标准 `Easing`（`Easing::EaseOut` / `Easing::EaseIn` / `Easing::EaseInOut` 或 `Easing::CubicBezier`）并直接读取 `gpui_kit::init(cx)` 同步的系统 `cx.reduce_motion()` 状态，所有动画必须使用 GPUI Kit 内置原语，禁止散落自建循环定时器：
+
+| 类别与场景 | 时长 | 原语 / API | 性能与降级约束 |
+|---|---|---|---|
+| 微交互（hover、按压、开关、选中） | 100–150 ms | GPUI 样式状态 + `gpui_kit::base::motion::Easing` | 仅过渡颜色与不透明度；中断从当前采样值平滑反向 |
+| 侧栏收起展开（240 ↔ 72 px）与分栏复位 | 180 ms | `gpui_kit::base::motion::Transition` + `Easing::EaseOut` | `cx.reduce_motion()` 下瞬时切换 |
+| 浮层（B2、`@`/`/` 菜单、右键菜单、选区工具条、C7 拖入幽灵卡、Toast） | 入 120–150 ms / 出 90–110 ms | `gpui_kit::base::motion::Presence`（淡入 + 4 px 位移） | 按 `PresencePhase` 完成退出后再卸载；打开响应 ≤ 50 ms |
+| 折叠与展开（思考卡、工具 JSON、文件树目录、设置手风琴） | 180 ms | `Transition` / `Presence` 驱动进度传入 `gpui_kit::base::motion::MotionReveal::new(id, progress, child)` | 内容折叠后不渲染隐藏子树 |
+| 对话框与侧拉面板（A4/A7/C3/D 对话框、历史/自动化/输出侧拉） | 150–180 ms | `Presence` + `colors.surface.scrim` 淡入 | 与 `FocusTrapElement` 协同，退出不卡焦点归还 |
+| 冷启动首屏轻量入场（`ui.startupAnimation`） | 总时长 ≤ 260 ms | `Stagger`（30 ms 步进）+ `Presence`（问候 / 创作框 / 快速开始卡错峰淡入） | 仅首帧可交互后异步触发一次，**绝不阻塞冷启动可交互时间**；关闭开关或减少动态效果时直接跳过 |
+| 流式文字与思考微光 | 280 ms 淡入 + 10 ms 词间错峰 | `TextViewMotion::default().with_stream_fade(280 ms).with_stream_fade_stagger(10 ms)` / `TextView::stream_fade(true)` + `ShimmerText` + `MessageScroller::with_bottom_fade` | 仅作用于尾段新块；思考结束后立即停止 `ShimmerText`；`cx.reduce_motion()` 自动关闭淡入 |
+| 状态脉冲与单次高亮反馈 | 运行中 1.2 s 循环；添加/定位单次 450–600 ms | `gpui_kit::base::motion::Keyframes` | 运行中节点状态点与 AI 首字前等待三点脉冲仅在活动时存在；C9 新节点描边闪烁、审批到达与自动化结果定位高亮单次结束即停帧 |
+| 画布关联连线流动 | 低频虚线相位推进 | `node_graph::EdgePresentation::with_animated`（受 `general.canvasEdgeAnimationEnabled` 控制） | 仅作用于悬停/选中活动连线；视口平移/缩放期间自动暂停；无活动连线或减少动态效果时零帧请求 |
+
+所有动效严守三条红线：① 遵守系统「减少动态效果」（改为瞬时切换，保留颜色与语义反馈，停用 `Keyframes` / `Shimmer` / `Stagger` / 流动连线）；② 中断时从当前采样值平滑反向，不跳回旧端点；③ **空闲零重绘**（窗口失焦、路由切走、任务完成或无活动动画时零帧请求、零常驻定时器）。
+
+**交互与文案原则**：
+
+- 每个输入在一帧内有可见反馈；异步操作在 100 ms 内显示进行中状态并防重复提交；超过 1 秒的操作显示进度或阶段文案。
+- 长任务不弹模态，进入任务队列并可随时取消：停止生成、取消生成任务、取消导入与导出、取消全文搜索与替换、取消模型列表获取。
+- 画布编辑可撤销；删除文件、素材、会话、插件、本地模型时用 `AlertDialog` 按对象逐项确认，标题与确认按钮点名对象与动词（如「删除“主流程.canvas”？」+「删除」，不用「确定吗？」+「确定」），取消不调用 `app`。打开对话框、侧拉面板或需要进一步输入的命令文案末尾带单个省略号 `…`（不用 `...`）。
+- 全部操作可由快捷键或命令面板触达，不把关键或破坏性动作藏成仅悬停可见；同一逻辑命令在工具栏、右键菜单、原生菜单与快捷键共享同一 `Action` 与启用策略；所有交互视图的 `FocusHandle` 显式设置 `.tab_stop(true)`，模态浮层使用 `FocusTrapElement`，Tab 顺序与视觉顺序一致，Escape 关闭最上层浮层并把焦点还给触发者。
+- 表单内联校验：失去焦点时校验，错误显示在字段下方，主按钮在必填项缺失时禁用并在悬停时说明原因。
+- 拖放：可接收的区域在拖入时高亮，落点显示幽灵预览（C7），不可接收时显示禁止指针。
+- 通知不打断：成功提示仅在结果不直接可见时显示，4 秒自动消失并可带「撤销」；错误通知停留到用户关闭或操作成功。
+- 输入法：组合期间 Enter、Escape、方向键交给输入法；候选窗跟随光标。
+- 右键菜单与快捷键提示同源：菜单项右侧显示 `Kbd`；修改快捷键或切换语言时先调用 `cx.bind_keys` 再调用 `cx.set_menus` 使原生菜单快捷键保持同步。
+
+**交互预算**：
+
+| 交互 | 预算 |
+|---|---|
+| 弹层、菜单、对话框打开 | ≤ 50 ms |
+| 命令面板打开到首屏结果 | ≤ 50 ms；每次按键过滤 ≤ 16 ms（索引在后台构建，前台只做匹配） |
+| 标签切换 | ≤ 100 ms，保留视图状态 |
+| 路由切换（首页、项目、素材库、设置） | ≤ 100 ms，数据先显示缓存再刷新 |
+| 设置项生效（主题、缩放、语言） | 下一帧 |
+
+### 快捷键
+
+快捷键按平台：macOS 用 ⌘，Windows 与 Linux 用 Ctrl。编辑类快捷键由对应控件处理。用户可在设置「通用」中改键，改键存 `general.canvasShortcuts.<action>`（旧键名，保留未知项），启动、改键或切语言时先 `cx.bind_keys` 再 `cx.set_menus`。
+
+| 范围 | 快捷键 |
+|---|---|
+| 全局 | ⌘K 命令面板、⌘P 快速打开、⌘, 设置、⌘N 新建项目、⌘O 打开项目、⌘W 关闭标签、⌘⇧T 重新打开已关闭标签、⌘⇧] / ⌘⇧[ 切换标签、⌘1–9 跳到第 n 个标签、⌘B 左栏、⌘J AI 助手、⌘\ 切换分栏 |
+| 画布 | 见[画布](#画布)「键盘与剪贴板」（默认键位表与 `master:apps/web/src/lib/canvasShortcuts.ts` 一致） |
+| 文档 | ⌘S 保存、⌘F 查找、⌘⇧F 项目全文搜索与替换、⌘/ 切换原文与富文本 |
+| AI 助手 | ⌘L 聚焦输入框、Enter 发送 / 运行中排队、⌘Enter 运行中引导、⇧Enter 换行、⌘. 停止生成、↑ 在空输入框编辑上一条消息 |
 
 ### 多语言
 
-- 所有可见文案走 `t!("key")`；键命名 `area.component.item`，与旧键并列记录于 `tasks/ui.md`；默认语言 `en`，另有 `zh-CN`，其余语言按旧版已有的补齐。
-- **错误码映射**：每个稳定错误码（如 `workspace.path_outside_root`、`providers.rate_limited`）对应一个键 `error.<code>`；未映射的码显示通用错误并附码，且在测试中被检出。键对应的文案以 `AppError` 的 `params` 填充占位符，并显示 `id` 作为错误编号。`external_message` 作为引文显示在本地化句子下方，不替代它。每个业务模块文档的"事件与错误"列出需要本地化的码，`tasks/ui.md` 汇总为表。
-- **任务阶段映射**：`TaskProgress` 的阶段码 `StageCode`（如 `local_models.downloading`）对应键 `task.stage.<code>`，规则与错误码相同；无阶段码时只显示进度。`fraction()` 为 `None` 时显示不确定进度。码的语法见 [types](types.md#稳定码)。
+- 所有可见文案走 `t!("key")`；键命名 `area.component.item`，语言集合与 `master:packages/i18n/src/locales/` 一致，为 `en`（回落语言）与 `zh-CN`。词条文件按区域拆分在 `crates/ui/locales/<area>.yml`，键与 `en`、`zh-CN` 文案及复用的旧键记录在 [ui 施工单](../tasks/ui.md) 的各任务中。
+- **错误码映射**：每个稳定错误码对应键 `error.<code>`；未映射的码显示通用错误并附码，并在测试中被检出。文案以 `AppError` 的 `params` 填充占位符，并显示 `id` 作为错误编号。`external_message` 作为引文显示在本地化句子下方，不替代它。各业务模块文档的「事件与错误」列出需要本地化的码；需要专门措辞的码在下表或施工单的 `errors.yml` 任务中给出文案。
+- **任务阶段映射**：`TaskProgress` 的阶段码 `StageCode` 对应键 `task.stage.<code>`，规则与错误码相同；无阶段码时只显示进度。`fraction()` 为 `None` 时显示不确定进度。码的语法见 [types](types.md#稳定码)。
 - 插件提供的文案来自插件包 `i18n/*.json`，与宿主语言联动；缺失时回落英文。
 - 无障碍标签可保持英文。
 
@@ -146,7 +602,13 @@ Window
 
 ### 主题
 
-语义令牌集（背景层级、前景、强调、边框、状态色、间距尺度、圆角、字号、阴影），亮暗两套；组件按令牌取值，不写死颜色。令牌、风格与调色板由 [theme](theme.md) 提供，`ui` 负责偏好读写与挂载，见 [theme 对其他模块的要求](theme.md#对其他模块的要求)。尺寸体系 `xs/sm/md/lg`。桌面习惯：按钮用默认光标，仅链接用手形。
+令牌、风格与调色板由 [theme](theme.md) 提供，`ui` 负责偏好读写与挂载，见 [theme 对其他模块的要求](theme.md#对其他模块的要求)。
+
+- 启动时在首帧前 `gpui_kit::init`，然后经统一辅助函数先 `theme::install(registry.resolve(&preference, system), cx)`，再立即通过 `Theme::update(cx, |theme| theme.font_size = px(style.font.size_md.as_f32() * f32::from(font_scale) / 100.0))` 施加 `ui.fontScale`（确保每次主题、配色或系统明暗切换都不覆盖用户缩放），绝不直接改 `Theme::global_mut`。
+- 系统外观取窗口外观并观察其变化；GPUI 0.3.15 的窗口外观总有值，因此 `System` 模式始终传入窗口外观，不传 `None`。
+- 界面缩放（`ui.fontScale`，85–125，步进 5，默认 100，基准对应 `theme` 的 `style.font.size_md = 14 px`）驱动 `window.rem_size()`，令牌不再另乘字号缩放；变更后递增 `rem_revision` 并失效受 `window.rem_size()` 影响的缓存。
+- 焦点环宽度与偏移、禁用不透明度、按压位移、浮层不透明度在 [theme](theme.md#待定问题) 有令牌前使用 GPUI Kit 默认值，不在 `ui` 写字面量。
+- 桌面习惯：按钮用默认光标，仅外部 `Link` 用手形。
 
 ### 组件映射
 
@@ -160,7 +622,7 @@ Window
 
 | Element Plus（master） | 用量 | GPUI Kit | 处理 |
 |---|---|---|---|
-| `el-button` / `el-button-group` | 598 / 5 | `Button`、`ButtonGroup` | 直接用；变体 primary、默认、secondary、ghost、danger、link，另有纯图标按钮。Kit 中 Large 与 Medium 同高 |
+| `el-button` / `el-button-group` | 598 / 5 | `Button`、`ButtonGroup` | 直接用；变体 primary、默认、secondary、ghost、outline、danger，另有纯图标按钮。应用内命令一律用 `Button` 而非 `Link`。Kit 中 Large 与 Medium 同高 |
 | `ElMessage` / `ElNotification` | 336 / 8 | `Notification` | 直接用；成功、警告、错误、信息，经 `Root` 的通知层显示 |
 | `el-input`（含 `type="textarea"`） | 112 | `Input`、`Textarea`、`InputGroup` | 直接用；前后缀用 `InputGroupAddon` |
 | `el-form` / `el-form-item` | 27 / 104 | `Form`、`Field` | 直接用；标签左置或上置，错误文本在控件下方 |
@@ -191,109 +653,146 @@ Window
 | `el-color-picker` | 4 | `ColorPicker` | 直接用 |
 | `el-collapse` | 4 | `Accordion`、`Collapsible` | 直接用 |
 | `el-input-tag` | 4 | `Input` + `Tag` | 组合 |
-| `el-skeleton` / `ElLoading` | 3 / 5 | `Skeleton`、`Spinner` | 直接用 |
+| `el-skeleton` / `ElLoading` | 3 / 5 | `Skeleton`、`Spinner`、`Shimmer` | 直接用；加载优先骨架与微光 |
 | `el-pagination` / `el-empty` / `el-badge` / `el-link` | 2 / 2 / 2 / 1 | `Pagination`、`Empty`、`Badge`、`Link` | 直接用 |
 
-| 自研组件（master） | GPUI Kit | 处理 |
+| 自研组件（master）或原型组件 | GPUI Kit | 处理 |
 |---|---|---|
-| `components/agent/conversation/messageList.vue`、`attachmentList.vue` | `MessageScroller`、`Message`、`Bubble`、`Attachment` | 直接用；思考流卡片与工具调用卡片自绘 |
-| `components/agent/mentionMenu.vue`、`skillMenu.vue`，命令面板 | `Command`、`List` | 直接用 |
-| 无（新增：命令输出卡片，命令与补丁审批卡片） | `Button`、`Tag` | 自绘：命令文本与输出等宽显示，补丁按文件列出改动，操作与状态用 `Button`、`Tag` |
+| `components/agent/conversation/messageList.vue`、`attachmentList.vue` | `MessageScroller`、`Message`、`Bubble`、`Attachment` | 直接用；行模型由 `TranscriptModel` 管理 |
+| 思考卡、工具调用卡（`Agent/ToolCall`）、计划清单（`Agent/Todo`）、命令卡 | `Collapsible`、`Shimmer`、`Progress`、`Tag`、`Button` | 组合 |
+| 补丁审批卡（`Agent/PatchApproval`） | `diff`（`Diff`、`DiffState`、`DiffFile`）、`Button`、`Tag` | 组合；大补丁经 `DiffState::set_file_collapsed` 按文件折叠 |
+| `components/agent/mentionMenu.vue`、`skillMenu.vue`，命令面板 | `Command`、`List`（`ListState::searchable(true)`） | 直接用 |
 | `components/settings/panels/general/keyInput.vue` | `Kbd` | 显示用 `Kbd`；按键录制自绘 |
 | `components/settings/**` | `Settings`、`SettingPage`、`SettingGroup`、`SettingField` | 直接用 |
-| 侧栏、窗口标题栏、状态栏、停靠面板 | `Sidebar`、`TitleBar`、`StatusBar`、Dock | 直接用 |
+| 侧栏、窗口标题栏、状态栏、无障碍实时播报 | `Sidebar`、`TitleBar`、`StatusBar`、`LiveRegion` | 直接用 |
+| 工作区三栏与分栏 | `h_resizable`、`TabBar` | 组合；原型是固定三栏，不用 `DockArea` |
+| 项目卡、项目行、素材格、设置表格行 | `GroupBox`、`Table`、`Tag`、`Badge` | 组合，版式取原型 `Screen Components` |
 | `components/videoPlayer.vue` | 无 | 自绘：画面由 [media](media.md) 提供帧，控件用 `Button`、`Slider`、`Tag` |
 | 画布节点与连线 | 无 | 由 [node-graph](node-graph.md) 与 `ui` 自绘 |
 
-各组件在两套风格、明暗模式和四个尺寸档下的视觉稿见 Openflow Figma 文件的 `Components` 页。
+各组件在两套风格、明暗模式和四个尺寸档下的视觉稿见 Figma 文件的 `Components` 页。
 
 ### 3D 与插件视图
 
 - [scene](scene.md) 自持设备并提供有界异步读回的 CPU RGBA `PreviewFrame`，`ui` 合成。帧未就绪可继续显示上一张有效帧，GPU 不可用时显示降级提示。TrumanMap 的主应用入口和画布节点视图由 `ui` 实现，Bevy 编辑器及装配验证见 [TrumanMap 规格](trumanmap.md#进程与窗口)。
 - 插件 `UiTree`：映射到固定的组件集合与主题令牌，不允许插件指定任意样式或脚本；树节点与深度有上限；事件回传 `UiEvent`。
 
-### 输入与快捷键
+### 平台端口与窗口
 
-快捷键表按平台（macOS 用 Cmd，其余用 Ctrl）；编辑类快捷键由对应控件处理；输入法由 GPUI 输入处理器接入（阶段 0 在三个平台验证中文输入法与高 DPI）。
+| 端口 | 实现 |
+|---|---|
+| `Dialogs` | `rfd` 的异步对话框：选择文件夹、选择文件、选择保存位置（返回 `SaveTarget`）；同一时刻只有一个保存对话框；操作确认用 GPUI Kit `AlertDialog`，经前台通道等待用户选择 |
+| `FileManager` | macOS `open -R`，Windows `explorer /select,`，Linux 打开所在目录 |
+| `UrlOpener` | GPUI `open_url` |
+| `Notifications` | 窗口获得焦点时用 GPUI Kit 通知；失焦时用系统通知（受「通知」设置控制） |
+| `ClipboardAccess` | GPUI 剪贴板 |
+
+- 窗口：最小 960×600；记住位置、尺寸、全屏（`ui.window`），恢复时校正到当前显示器范围内。无系统托盘（与 `master:apps/desktop/src/index.ts` 一致），自动化任务仅在应用打开期间运行。
+- 单实例：第二个实例把命令行参数与 `openflow://` 链接交给已运行实例后退出；冷启动时链接排队到首页就绪后处理。
+- 关闭窗口：有未保存文档或画布保存失败时先询问（保存、不保存、取消），然后 `App::shutdown`。
 
 ### 安装、更新与旧数据目录
 
-界面按 [迁移计划 §3.2](../MIGRATION_PLAN.md#32-发行与旧数据目录) 的安装渠道呈现更新，`.deb` 显示系统包管理器提示。启动交给 `app` 和 [workspace](workspace.md) 发现旧目录并选择可写数据根。新旧目录都存在时保留两份，界面显示当前使用的根并允许显式选择。
+界面按 [迁移计划 §3.2](../MIGRATION_PLAN.md#32-发行与旧数据目录) 的安装渠道呈现更新，`.deb` 显示系统包管理器提示。启动交给 `app` 和 [workspace](workspace.md) 发现旧目录并选择可写数据根。新旧目录都存在时保留两份，「关于」显示当前使用的根并允许显式选择。
 
-### 性能预算
+### 日志
 
-窗口交互 60 fps；5k 节点画布平移缩放达标（见 `node-graph`）；长流式输出（思考与回复）期间输入框延迟不劣化（基线与目标见 `MIGRATION_PLAN.md` §1.2）；冷启动到首页可交互的耗时；节点视图在视口外不构建。
+- `info`：应用启动与退出、窗口创建、项目打开与关闭的界面耗时。
+- `debug`：用户操作类别与耗时（`action = "canvas.run"` 等固定名）、路由切换、重订阅次数。
+- `warn`：未映射的错误码或阶段码（每码只记一次）、渲染降级（缩略图解码失败、帧超预算的连续 30 帧）。
+- `trace`：逐帧计数（重建节点数、刷新行数）。
+- 不记录提示词、回复、文件内容、文件路径、URL 或密钥。
 
 ## 契约（Contracts）
 
-`ui` 是叶子（可执行文件），对外没有 Rust 公共 API；它的"契约"是对 `app` 的**使用约定**与自身的**可测试面**。
+`ui` 是叶子（可执行文件），对外没有 Rust 公共 API；它的契约是可执行文件接口、对 `app` 的使用约定和平台端口的实现。
 
 ### 对外提供
 
-- 可执行文件 `openflow`（入口 `crates/ui/src/main.rs`）。
+- 可执行文件 `openflow`（入口 `crates/ui/src/main.rs`）；同时在 `crates/ui/Cargo.toml` 声明内部 `[lib]`（`src/ui.rs`）仅供 `crates/ui/tests/` 集成测试与 `crates/ui/examples/` 基准导入生产视图，不向其他工作区 crate 暴露公共 API。
 - 命令行：`openflow [--data-dir <路径>] [--workspace <路径>] [--log-level <级别>] [<openflow://...>]`（开发模式默认使用仓库根 `data/`，延续旧版规则）。
 - 协议：`openflow://` 链接（安装插件、技能等），冷启动与已运行实例均能接收。
-- 实现 `PlatformPorts`：`Dialogs`、`Notifications`、`ClipboardAccess`。
+- 实现 `PlatformPorts` 的五个端口：`Dialogs`、`FileManager`、`UrlOpener`、`Notifications`、`ClipboardAccess`。
 
 ### 需要的端口
 
-业务调用使用 `app::AppHandle` 与事件订阅接口。测试时用 `app` 提供的假实现装配（`App` 以假模块启动）。
+业务调用使用 `app::AppHandle` 与事件订阅接口，所需接口见[对其他模块的要求](#对其他模块的要求)。测试用 `app` 的 `test-support` 特性装配（`app::test_support::{TestAppHarness, RecordingPlatformPorts, ScriptedTextProvider, ScriptedMediaProvider}`），见 [app 界面支撑接口](app.md#界面支撑接口)。
 
 ### 事件与错误
 
-`ui` 消费 `AppEvent` 与 `AppError`，把它们翻译成视图状态与提示；规则：
+`ui` 消费 `AppEvent` 与 `AppError`，把它们翻译成视图状态与提示：
 
 - 每个稳定错误码有文案键；用户可恢复的错误提供对应动作（重试、重新读取、另存）。
-- 外部变更提示以 `AppEvent::ExternalChange` 和重订阅取得的画布状态为准。提供重新载入操作，当前画布有未保存编辑时先请求明确确认。监听降级时仍提供手动重新载入。
-- 保存冲突提供重新读取、另存和经确认的覆盖。尝试删除最后一个画布时显示 [app](app.md) 的保护错误。设置损坏与 I/O 错误分别提示，保留可恢复的原件或编辑缓冲。
-- 同一项目已在另一个进程打开时显示 `workspace.project_in_use`，允许用户关闭对方项目后重试。文件删除确认要指明目标与递归范围，并明确说明将永久删除。
-- 任务等待审批、终态及付费请求结果未知分别显示。结果未知时呈现恢复或核对状态，避免重新提交未经确认的请求。
-- 删除类操作（节点、画布文件、素材、会话）在 `app` 要求"明确确认"时由 `ui` 弹出针对该操作的确认，不提供"全部同意"。
-- 待办清单卡片按 `Checklist` 事件显示每一步的 `pending`、`in_progress`、`completed`，重订阅后从会话快照恢复最新清单。
-- Agent 命令与补丁审批：卡片显示完整命令、工作目录与是否不带沙箱（不带沙箱时有醒目提示），补丁按文件显示改动。操作只有批准、拒绝、中止，不提供"本会话同意"或"全部同意"。请求失效后卡片变为已失效，迟到答复返回 `agent.approval_invalid`。命令输出随 `CommandOutput` 按帧追加，完整结果以工具结果卡片为准。`agent.sandbox_unavailable`、`agent.approval_invalid` 按稳定码取 `error.<code>` 键。`master` 写入的会话在列表中以只读呈现，打开时显示 `agent.session_invalid` 的文案。
-- 日志记录用户操作的**类别**与耗时（`debug`），不记录内容。
+- 外部变更提示以 `AppEvent::ExternalChange` 和重订阅取得的状态为准。提供重新载入操作，有未保存编辑时先请求明确确认。监听降级时仍提供手动重新载入。
+- 保存冲突提供重新读取、另存和经确认的覆盖。尝试删除最后一个画布时显示 `app.last_canvas` 的文案。设置损坏与 IO 错误分别提示，保留可恢复的原件或编辑缓冲。
+- 同一项目已在另一个进程打开时显示 `workspace.project_in_use`，允许用户关闭对方项目后重试。
+- 任务等待审批、终态及付费请求结果未知分别显示。结果未知时呈现核对状态，避免重新提交未经确认的请求。
+- 删除类操作（节点、画布文件、文档、素材、会话、插件、本地模型）由 `ui` 弹出针对该操作的确认，不提供「全部同意」；取消时不调用 `app`。
+- 计划清单按 `Checklist` 事件显示每一步的 `pending`、`in_progress`、`completed`，重订阅后从会话快照恢复。
+- 命令与补丁审批卡显示完整命令、工作目录与是否不带沙箱（不带沙箱时醒目提示），补丁按文件显示改动。请求失效后卡片变为已失效，迟到答复返回 `agent.approval_invalid`。`master` 写入的会话在列表中以只读呈现，打开时显示 `agent.session_invalid` 的文案。
 
 ### 数据格式
 
-`ui` 不拥有持久化格式；界面偏好（语言、主题、窗口状态、面板布局）作为设置项经 `app` 保存，键名沿用旧 `settings.json` 中已有项，新增项加前缀并保留未知键。
+`ui` 不拥有持久化文件。全部界面与客户端设置经 `AppHandle::settings` / `update_settings` 的嵌套路径接口（`SettingsPatch::with_path`）读写 `settings.json` 的顶层 `settings` 对象下（如 `["settings", "ui", "theme"]`、`["settings", "general", "canvasShortcuts", ...]`），与 `master:apps/web/src/stores/settings.ts` 及 `legacy-settings.json` 原地兼容；新增界面键落于 `["settings", "ui", ...]`，未知根键、未知嵌套键及不消费的旧键（如 `general.canvasLayoutMode`、`general.canvasCompositingEnabled`、`ui.mobileScale`、`ui.radius`、`helloCompleted`）原样保留。
+
+| 键 | 内容 | 来源 |
+|---|---|---|
+| `ui.language` | 界面语言（`system` / `en` / `zh-CN` 等） | 旧键 |
+| `ui.theme`、`ui.primaryColor`、`ui.radius` | 外观模式、强调色覆盖、旧圆角（只保留） | 旧键，映射见 [theme](theme.md#对其他模块的要求) |
+| `ui.fontScale` | 界面缩放百分比（85–125，步进 5，默认 100），驱动 rem 基准 | 旧键 |
+| `ui.startupAnimation` | 启动动画开关（默认 `true`） | 旧键 |
+| `ui.theme_style`、`ui.theme_palette` | 视觉风格（`precision` / `tactile`）、配色（`graphite` / `paper` / `tide`） | theme 规格 |
+| `ui.window` | 窗口位置、尺寸、全屏 | `ui` |
+| `ui.workspace_layouts` | 每项目的标签、中区模式、栏宽、分栏比例、文件树展开状态（最多 20 项） | `ui` |
+| `ui.projects.view`、`ui.home.tips_dismissed`、`ui.document.autosave`、`ui.developer_unlocked` | 页面与开发者入口偏好 | `ui` |
+| `general.agentNotificationsEnabled`、`general.assetFoldersExpanded`、`general.canvasEdgeAnimationEnabled`、`general.canvasEdgeColorMode`、`general.canvasEdgeColor`、`general.canvasShortcuts`、`general.nodeMenu` | 通用与画布设置 | 旧键 |
+| `documentExtensions`、`personalization.memoryEnabled`、`agentNodeTools`、`agentSystemPrompt`、`mediaCostReminders`、`ffmpeg.mode`、`ffmpeg.source` | 文档关联、个性化、Agent 工具权限、费用提醒与 FFmpeg | 旧键 |
 
 ### 并发与线程
 
-所有视图与状态在前台线程。异步工作通过 `cx.spawn` 调用 `AppHandle`，独立前台任务消费事件并调用 `cx.notify()`。进度和流式 token 可按帧合并，审批与终态按快照和事件的恢复约定保留。
+所有视图与状态在前台线程。异步工作通过 `cx.spawn` 调用 `AppHandle`；事件泵在后台等待事件、在前台按帧分发。Markdown 解析、代码高亮、图像解码、会话切段、命令面板索引在后台线程执行，结果回前台时只做替换。前台单帧工作不超过 4 ms（基准中统计）。
 
 ### 稳定性
 
-对 `app` 的依赖限于 `AppHandle`；视图内部随时可改。
+对 `app` 的依赖限于 `AppHandle`、`AppEvent` 与重导出类型；视图内部随时可改。
 
 ## 对其他模块的要求
 
-- `app` 提供足够的投影数据，避免 `ui` 反向拼装业务规则。
-- 业务模块的"事件与错误"必须列全稳定码，`ui` 据此生成键表；新增码需同步 `ui`。
-- 日志：`ui` 通过 `logging` 记录启动、窗口、渲染降级、未映射错误码（`warn`）；帧级事件 `trace`。
+- **`app`**：提供 [文档会话](app.md#文档会话)、[全局素材库](app.md#全局素材库)、[画布运行编排](app.md#画布运行编排)、[界面支撑接口](app.md#界面支撑接口)（重导出、待处理交互同步读取、进度合并、会话/技能/自动化、`mention_candidates`/`resolve_mention`、项目概览/改名/未打开项目导出/`project_export_file_name`、新建画布与排版、供应商与模型设置、媒体余额与报价、`test-support` 测试装配）、[项目全文搜索与替换](app.md#项目全文搜索与替换) 与 [个性化文档与本地记忆](app.md#个性化文档与本地记忆)；施工见 [app 施工单 §9](../tasks/app.md#9-界面支撑接口)。连接器操作见 [`issues/app-connectors-integration.md`](../../../issues/app-connectors-integration.md)。
+- **`media`、`plugins`、`local-models`、`scene`、`trumanmap`**：对应界面在模块与其 `app` 装配交付后接入；接入前界面显示不可用说明，数据原样保留。
+- **`node-graph`**：提供宿主交互与连线表现扩展（`GraphEvent::CanvasDoubleClicked`、`GraphEvent::NodeHovered`、`EdgePresentation` 含显隐/自定义高亮色/外部高亮集合/低频虚线流动动画且平移缩放暂停、`GraphController::fit_with_max_zoom`，见 [node-graph 规格](node-graph.md#对外提供) 与 [node-graph 施工单 T10](../tasks/node-graph.md#t10-宿主交互与连线表现扩展)）；基准不达预算时在 `node-graph` 中优化，见[性能设计](#性能设计)。
+- 业务模块的「事件与错误」必须列全稳定码，`ui` 据此生成键表；新增码需同步 `ui`。
 
 ## 验收与测试
 
-验收项如下。集成测试运行 `cargo test -p ui`，使用 GPUI 测试上下文与假 `app`：
+UI 集成测试运行 `cargo test -p ui`，使用 `#[gpui_kit::test]`、`gpui_kit::test::{TestWindowExt, TestSupportExt, TestInput, TestAppContextExt}` 与 `app` 的 `test-support` 装配（测试文件按需显式导入 Kit 类型，不写 `use gpui_kit::*;` 以免遮蔽 `#[test]`；自定义可测元素把 `.id(...).test_support()` 放在 `.track_focus(&handle)` 之前）。
 
-- **依赖边界**用 `cargo metadata --locked --no-deps --format-version 1` 核对 `ui` 的工作区直接依赖，仅允许 `app`、`logging` 和已确认的通用 UI 包。
-- **多语言完整性**：所有 `t!` 键在 `en` 与 `zh-CN` 中存在；所有稳定错误码有 `error.<code>` 键（脚本从各模块契约收集）；占位符一致；与旧键对应表中的旧键文案在复用处一致。
-- **视图行为**（集成测试，按行为清单）：首页项目操作、工作区标签与分栏（`TabAction` 全部）、画布交互（选择、拖放、连接、右键菜单）、文档编辑与保存冲突对话框、Agent 对话（流式、取消、提问、命令输出、命令与补丁审批的三种答复、不带沙箱重试的提示、只读旧会话）、设置修改与持久化、日志面板查询与诊断导出。
-- **预览引用**：用假资源加载器验证工作区图片正常显示、拒绝路径与远程图片只显示占位符，并确认链接进入宿主处理流程。分片输入和整段输入的 Markdown 最终表现一致。
-- **外部变更**：覆盖文件修改与移走、未保存缓冲的重载确认、重订阅恢复提示及监听降级。
-- **删除确认**：每个删除入口都需要针对该操作的确认；取消时不调用 `app`（用假 `app` 断言）。
-- **订阅恢复**：模拟事件落后、面板重开及项目切换，验证待处理审批、终态和结果未知在重新取快照后准确呈现。
+- **依赖边界**：`cargo metadata --locked --no-deps --format-version 1` 核对 `ui` 的工作区直接依赖仅为 `app`、`logging`、`node-graph`、`theme`、`rich-text`；`cargo tree -d` 中 GPUI 不重复。
+- **多语言完整性**：所有 `t!` 键在 `en` 与 `zh-CN` 中存在；所有稳定错误码有 `error.<code>` 键（脚本从各模块契约收集）；占位符一致；复用旧键处文案与旧词典一致；无三点省略号 `...` 与英文资源残留中文。
+- **屏幕行为**（UI 集成测试，按屏幕分组）：
+  - 首页与项目：创作输入的三种项目选择、附件限制与还原文本、快速开始卡、任务队列取消、Agent 动态跳转；项目网格与列表、搜索、排序、分页、重命名、未打开项目导出包、重定位、移除（当前项目被拒）；新建项目的四种目录状态（不存在、不可写、空、非空带指令）；A5 语言切换。
+  - 素材库：导入与取消、多选序号、文件夹创建与重命名、保存到素材库、删除确认与取消、查看器键盘操作、拖入画布与 Escape 取消、添加后撤销。
+  - 工作区：预览标签替换与固定、同名父路径、关闭与 ⌘⇧T 重开、模式切换与分栏、离开文档/项目保存守卫、栏宽与收起的保存与恢复、文件树虚拟化与 200 ms 筛选及多选批量进度、导出项目包与取消、项目切换后状态恢复。
+  - 画布：三种空态、选择、拖动只在释放时提交一次、Alt/⌥⌘ 拖动复制同批撤销、连接与非法连接、选区连接柄、右键菜单、剪贴板（图像位图、过期令牌、跨项目被拒、纯文本粘贴）、撤销重做、键盘全部快捷键、添加节点弹层与 `general.nodeMenu`、整理画布与撤销整理、运行三种范围、停止、估价标签、费用提醒确认弹窗、结果待核对与复查任务。
+  - 文档：三种视图切换共享缓冲、四种编码保存保留原编码、超过 20 MiB 或二进制被拒、400 ms 自动保存、冲突四种处理、覆盖二次确认、外部修改两种情形与失焦重读、富文本不支持时回落原文、打开方式对话与 `documentExtensions`、项目全文搜索取消与上限、差异预览与可停止替换。
+  - AI 助手：流式、停止、排队与引导（Enter / ⌘Enter）、队列编辑撤回、斜杠命令与技能菜单、`@` 三来源提及与多输出选择、长粘贴转文本附件与还原、提问多字段表单与跳过、计划评审三按钮、目标栏、命令与补丁审批三种答复、失效审批、不带沙箱提示、节点工具控制、子 Agent 切换与返回、只读旧会话、历史对话与最后会话保护、分支、自动化增删改与结果跳转。
+  - 设置：每个分区的读写与持久化、修订冲突重读、获取模型列表成功与失败、自定义请求头与思考档位、媒体余额刷新与费用提醒及旧 `.ts` 删除确认、个性化说明与本地记忆查看编辑删除、通用快捷键录制与冲突校验及节点菜单 3 级编辑、连接器测试、日志查询与诊断导出、开发者遮罩与系统提示词占位符校验。
+- **交互脚本与缩放**：每个视图经 `TestWindowExt` 测试指针、键盘、焦点顺序（`focused()`）、Escape 关闭浮层并归还焦点、取消路径；用 `TestInput::compose_text` / `commit_text` 验证输入法组合期间 Enter 不发送；用 `simulate_window_resize`、`simulate_window_scale_factor_change` 与 `ui.fontScale`（85% / 100% / 125%）验证 `rem` 缩放下无截断、对齐脊线与虚拟列表行高重算。
+- **工作量计数**（CI）：画布单节点正文变更只重建 1 个 `NodeViewModel` 且不调用 `GraphData::replace`；视口变化零投影；1000 节点画布重订阅时未变化节点零重建；悬停高亮 O(度)；流式追加时每帧只刷新尾行；输入框按键不通知会话实体。
+- **性能基准**（需要真实窗口与 GPU，CI 标记为需要环境）：`cargo run -p ui --release --example canvas_bench` 与 `--example chat_bench` 的输出逐项对照[性能设计](#性能设计)的预算表；冷启动耗时。
+- **预览引用**：用假资源加载器验证工作区图片正常显示、拒绝路径与远程图片只显示占位符，链接进入宿主处理流程；分片输入和整段输入的 Markdown 最终表现一致。
+- **外部变更**：文件修改与移走、未保存缓冲的重载确认、重订阅恢复提示及监听降级。
+- **删除确认**：每个删除入口都需要针对该操作的确认，标题与按钮点名目标与动词；取消时不调用 `app`（用记录调用的假端口断言）。
+- **订阅恢复**：模拟事件落后、面板重开及项目切换，验证待处理审批、终态、结果待核对和节点运行状态在重新取快照后准确呈现。
 - **插件 UI**：`UiTree` 渲染的组件覆盖、非法树被拒、事件回传。
-- **主题**：亮暗令牌覆盖所有组件，无硬编码颜色（脚本检查）。
-- **性能**：5k 节点画布帧耗时、长流式输出时的输入延迟、冷启动耗时（基准，需要真实窗口与 GPU，CI 标记为需要环境）。
-- **平台**：分别在 macOS、Windows、Linux 构建并启动原型，真人输入法验证原文与富文本的拼音组合、候选窗、提交与取消；验证高 DPI、菜单、快捷键和协议链接。
+- **主题、动效与设计规范**：亮暗令牌覆盖所有组件，无硬编码颜色、圆角与阴影（脚本扫描 `crates/ui/src` 中的颜色字面量、非几何 `px(` 与自建动画定时器）；应用内命令一律用 `Button` 而非 `Link`；旧 `settings.ui.{theme,primaryColor,fontScale}` 嵌套路径映射；验证切换主题/外观不重置 `ui.fontScale`；验证通过 `set_reduce_motion_preference(ReduceMotionPreference::Reduce, cx)` 开启减少动态效果时 `Presence`/`MotionReveal`/`Stagger`/`Keyframes`/`TextViewMotion`/`EdgePresentation::with_animated` 全部瞬时切换且空闲状态下零帧请求；验证 `Precision` 与 `Tactile` 按表面层通过 `AppTheme::shadow(Elevation::...)` 与 `style.material.backdrop_blur` 正确呈现质感差异（不重复叠加 `top_highlight()`）。
+- **视觉**：每个原型帧在明暗两版下截图，与原型并排人工核对，记录差异与处理；关键视图结构稳定后加入 `insta` 布局快照。
+- **平台**：分别在 macOS、Windows、Linux 构建并启动，真人输入法验证原文、富文本与 AI 输入框的拼音组合、候选窗、提交与取消；验证高 DPI、原生菜单（`cx.bind_keys` 后 `cx.set_menus`）、快捷键、协议链接与单实例。
 - **发行**：在临时目录或干净机器逐个平台安装、升级与卸载，检查签名验证、损坏更新拒绝、`.deb` 的包管理器渠道、旧根发现、新旧根并存时两份数据均保留。
-- **视觉**：关键视图的 `insta` 截图或布局快照，仅在稳定后加入。
 
 ## 待定问题
 
-- **应用商店**（仅所有者可决定）：如增加 Mac App Store 发行再验证沙盒要求，当前用 DMG。
-- **密钥存放**：API Key 继续放设置文件，还是用 `keyring`；涉及迁移与旧数据兼容，需所有者决定。
-- **节点视图清单**：逐个内置节点（文本、图片、视频、音频、各生成节点、分组、画布引用等）整理行为清单，写入 `tasks/ui.md`；工作量最大，按轨道拆分。
-- **托盘与后台常驻**：旧版是否有，读 `apps/desktop/src/index.ts` 后确认。
+- **应用商店**（所有者问题）：如增加 Mac App Store 发行再验证沙盒要求，当前用 DMG。
+- **密钥存放**（所有者问题）：API Key 继续放设置文件，还是用 `keyring`；涉及旧数据兼容。建议继续放设置文件，界面以密码框显示并提供显示切换。
 - **更新产物生成**：按工具实际输出验证 NSIS 与 AppImage 归档、更新清单和失败恢复后确定发布脚本。
 - **3D 纹理共享**：有界读回是基线。三个平台分别验证满足何种条件才启用零拷贝，见 [scene](scene.md)。

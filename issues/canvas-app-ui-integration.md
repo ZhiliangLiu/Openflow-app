@@ -16,10 +16,10 @@
 
 ## 建议下一步
 
-1. 在 `app`/`ui` 的施工单中为真实 `canvas` 与 `workspace` 的集成测试建任务，覆盖剪贴板令牌过期、跨项目和撤销，以及拖动复制同批撤销。
-2. 覆盖测量完成前布局、取消测量、磁盘冲突重载和最后画布保护。
-3. 用真实 GPUI 视图测拖放、框选、分组拖动和缩放平移的输入到绘制延迟。
-4. 收口条件：集成测试通过，并在验收记录中列出仍由人工完成的 GPUI 交互项。
+1. 在 [ui 施工单 › UI-11b](../docs/migration/tasks/ui.md#ui-11b-画布面板交互连线表现添加节点b2与-1000-节点基准) 与 [UI-27](../docs/migration/tasks/ui.md#ui-27-最终验收静态扫描与全平台核对) 中用真实 `canvas` 与 `workspace` 跑完集成测试，覆盖剪贴板令牌过期、跨项目和撤销，以及拖动复制同批撤销。
+2. 在 [UI-11b](../docs/migration/tasks/ui.md#ui-11b-画布面板交互连线表现添加节点b2与-1000-节点基准)、[UI-13](../docs/migration/tasks/ui.md#ui-13-画布保存状态冲突弹窗与外部变更) 与 [UI-10](../docs/migration/tasks/ui.md#ui-10-左栏文件树大纲与项目文件操作) 中覆盖测量完成前布局、取消测量、磁盘冲突重载和最后画布保护。
+3. 在 [UI-P](../docs/migration/tasks/ui.md#ui-p-性能夹具工作量计数器与双基准骨架) 与 [UI-11b](../docs/migration/tasks/ui.md#ui-11b-画布面板交互连线表现添加节点b2与-1000-节点基准) 用真实 GPUI 视图基准测拖放、框选、分组拖动和缩放平移的输入到绘制延迟。
+4. 收口条件：[UI-27](../docs/migration/tasks/ui.md#ui-27-最终验收静态扫描与全平台核对) 的集成测试通过，并在验收记录中列出仍由人工完成的 GPUI 交互项。
 
 ## 相关
 
@@ -27,5 +27,8 @@
 - [canvas 施工单](../docs/migration/tasks/canvas.md)
 - [修复施工单 CV-4](../docs/migration/tasks/remediation.md#cv-4)
 - [app 模块规格](../docs/migration/modules/app.md)
+- [app 施工单 §9](../docs/migration/tasks/app.md#9-界面支撑接口)
+- [ui 模块规格](../docs/migration/modules/ui.md)
+- [ui 施工单](../docs/migration/tasks/ui.md)
 - [canvas 剪贴板实现](../crates/canvas/src/clipboard.rs)
 - [app 保存链路测试](../crates/app/tests/save_chain.rs)
