@@ -24,3 +24,24 @@ impl std::fmt::Display for ResolvedMode {
         })
     }
 }
+
+impl AppearanceMode {
+    pub fn resolve(self, system: Option<ResolvedMode>) -> ResolvedMode {
+        match self {
+            AppearanceMode::Light => ResolvedMode::Light,
+            AppearanceMode::Dark => ResolvedMode::Dark,
+            AppearanceMode::System => system.unwrap_or(ResolvedMode::Dark),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ThemePreference {
+    pub style: crate::StyleTheme,
+    pub palette: crate::PaletteId,
+    pub appearance: AppearanceMode,
+    #[serde(with = "crate::color::accent_hex")]
+    pub accent_override: Option<gpui_kit::Rgba>,
+}

@@ -1,0 +1,21 @@
+---
+source: library/theme/src/app_theme.rs
+expression: report
+---
+Precision Control
+Precision Node
+Precision Panel
+Precision Popover
+#00000099 0 4 16 -4 false
+Tactile Control
+#00000099 0 1 2 0 false
+#ffffff14 0 1 0 0 true
+Tactile Node
+#00000099 0 4 12 0 false
+#ffffff14 0 1 0 0 true
+Tactile Panel
+#00000099 0 8 24 -4 false
+#ffffff14 0 1 0 0 true
+Tactile Popover
+#00000099 0 16 40 -8 false
+#ffffff14 0 1 0 0 true

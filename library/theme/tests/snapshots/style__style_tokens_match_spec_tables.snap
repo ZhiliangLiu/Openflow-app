@@ -1,0 +1,120 @@
+---
+source: library/theme/tests/style.rs
+expression: "format!(\"Precision\\n{:#?}\\nTactile\\n{:#?}\",\nStyleTokens::for_style(StyleTheme::Precision),\nStyleTokens::for_style(StyleTheme::Tactile))"
+---
+Precision
+StyleTokens {
+    default_size: Small,
+    radius: RadiusTokens {
+        xs: 2px,
+        sm: 4px,
+        md: 6px,
+        lg: 6px,
+        full: 999px,
+        panel: 0px,
+    },
+    border: BorderTokens {
+        width: 1px,
+        divider_width: 1px,
+        control_width: 1px,
+        panel_outline: 0px,
+    },
+    space: SpaceTokens {
+        panel_gap: 0px,
+        panel_inset: 0px,
+        panel_padding: 12px,
+        section_gap: 12px,
+        control_height: 24px,
+        control_padding_x: 8px,
+        control_gap: 4px,
+        node_padding: 10px,
+        row_height: 24px,
+    },
+    font: FontTokens {
+        size_sm: 12px,
+        size_md: 14px,
+        size_lg: 16px,
+    },
+    elevation: ElevationTokens {
+        panel_blur: 0px,
+        panel_y: 0px,
+        panel_spread: 0px,
+        popover_blur: 16px,
+        popover_y: 4px,
+        popover_spread: -4px,
+        node_blur: 0px,
+        node_y: 0px,
+        control_blur: 0px,
+        control_y: 0px,
+    },
+    highlight: HighlightTokens {
+        offset_y: 0px,
+    },
+    material: MaterialTokens {
+        backdrop_blur: 0px,
+    },
+    canvas: CanvasStyleTokens {
+        grid_size: 16px,
+        grid_dot: 2px,
+        edge_width: 1.5px,
+        edge_active_width: 2px,
+    },
+}
+Tactile
+StyleTokens {
+    default_size: Medium,
+    radius: RadiusTokens {
+        xs: 6px,
+        sm: 8px,
+        md: 10px,
+        lg: 14px,
+        full: 999px,
+        panel: 14px,
+    },
+    border: BorderTokens {
+        width: 1px,
+        divider_width: 0px,
+        control_width: 0px,
+        panel_outline: 1px,
+    },
+    space: SpaceTokens {
+        panel_gap: 8px,
+        panel_inset: 8px,
+        panel_padding: 16px,
+        section_gap: 16px,
+        control_height: 32px,
+        control_padding_x: 10px,
+        control_gap: 8px,
+        node_padding: 14px,
+        row_height: 32px,
+    },
+    font: FontTokens {
+        size_sm: 12px,
+        size_md: 14px,
+        size_lg: 16px,
+    },
+    elevation: ElevationTokens {
+        panel_blur: 24px,
+        panel_y: 8px,
+        panel_spread: -4px,
+        popover_blur: 40px,
+        popover_y: 16px,
+        popover_spread: -8px,
+        node_blur: 12px,
+        node_y: 4px,
+        control_blur: 2px,
+        control_y: 1px,
+    },
+    highlight: HighlightTokens {
+        offset_y: 1px,
+    },
+    material: MaterialTokens {
+        backdrop_blur: 24px,
+    },
+    canvas: CanvasStyleTokens {
+        grid_size: 24px,
+        grid_dot: 2px,
+        edge_width: 2px,
+        edge_active_width: 2.5px,
+    },
+}

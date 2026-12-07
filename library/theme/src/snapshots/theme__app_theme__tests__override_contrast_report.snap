@@ -1,0 +1,22 @@
+---
+source: library/theme/src/app_theme.rs
+expression: "lines.join(\"\\n\")"
+---
+#409eff graphite light #006bd9 #218eff #1c8cff #000000
+#409eff graphite dark #409eff #409eff #409eff #000000
+#409eff paper light #0068d4 #1789ff #1287ff #000000
+#409eff paper dark #409eff #409eff #409eff #000000
+#409eff tide light #006bd9 #1c8cff #1789ff #000000
+#409eff tide dark #409eff #409eff #409eff #000000
+#ffff00 graphite light #707000 #949400 #8f8f00 #000000
+#ffff00 graphite dark #ffff00 #ffff00 #ffff00 #000000
+#ffff00 paper light #707000 #8f8f00 #8a8a00 #000000
+#ffff00 paper dark #ffff00 #ffff00 #ffff00 #000000
+#ffff00 tide light #707000 #8f8f00 #8f8f00 #000000
+#ffff00 tide dark #ffff00 #ffff00 #ffff00 #000000
+#000080 graphite light #000080 #000080 #000080 #ffffff
+#000080 graphite dark #8080ff #4d4dff #4848ff #ffffff
+#000080 paper light #000080 #000080 #000080 #ffffff
+#000080 paper dark #8585ff #5252ff #4848ff #ffffff
+#000080 tide light #000080 #000080 #000080 #ffffff
+#000080 tide dark #7b7bff #4848ff #4343ff #ffffff
