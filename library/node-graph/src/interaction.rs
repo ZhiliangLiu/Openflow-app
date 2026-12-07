@@ -441,7 +441,7 @@ fn handle_mouse_up(
                 let graph = inputs.graph.read(cx);
                 graph.nearest_port(
                     world,
-                    inputs.config.connection_radius,
+                    world_connection_radius(inputs),
                     Some(&connecting.from),
                 )
             };
@@ -687,7 +687,7 @@ fn update_connection(
         let graph = inputs.graph.read(cx);
         graph.nearest_port(
             world,
-            inputs.config.connection_radius,
+            world_connection_radius(inputs),
             Some(&connecting.from),
         )
     };
@@ -715,6 +715,10 @@ fn update_connection(
     }
     drop(state);
     window.refresh();
+}
+
+fn world_connection_radius(inputs: &FrameInputs) -> f32 {
+    inputs.config.connection_radius / inputs.viewport.zoom
 }
 
 fn marquee_selection(

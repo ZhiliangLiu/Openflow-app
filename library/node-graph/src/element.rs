@@ -523,26 +523,14 @@ impl GraphCanvas {
         let node_renderer = self.node_renderer.clone();
         let mut painted_nodes = Vec::with_capacity(node_data.len());
         for node in &node_data {
-            let position = preview
-                .moved
-                .get(&node.id)
-                .copied()
-                .unwrap_or(node.position);
-            let size = match &preview.resized {
-                Some((id, size)) if id == &node.id => Some(*size),
-                _ => node.size,
-            };
+            let (position, size) = preview_geometry(node, &preview);
             let selected = self.selection.contains_node(&node.id);
             let frame = node_bounds(bounds.origin, viewport, position, size);
             let content_origin = point(
                 frame.origin.x + px(padding * viewport.zoom),
                 frame.origin.y + px(padding * viewport.zoom),
             );
-            let ports = node
-                .ports
-                .iter()
-                .map(|port| port_screen(node.position, node.size, port, bounds.origin, viewport))
-                .collect();
+            let ports = node_ports(node, position, size, bounds.origin, viewport);
             let level = match &detail_level {
                 Some(resolver) => resolver(viewport.zoom),
                 None => DetailLevel::Full,
@@ -689,6 +677,32 @@ fn node_bounds(
     )
 }
 
+fn preview_geometry(node: &GraphNode, preview: &Preview) -> (Point, Option<Size>) {
+    let position = preview
+        .moved
+        .get(&node.id)
+        .copied()
+        .unwrap_or(node.position);
+    let size = match &preview.resized {
+        Some((id, size)) if id == &node.id => Some(*size),
+        _ => node.size,
+    };
+    (position, size)
+}
+
+fn node_ports(
+    node: &GraphNode,
+    position: Point,
+    size: Option<Size>,
+    origin: PixelPoint,
+    viewport: Viewport,
+) -> Vec<PixelPoint> {
+    node.ports
+        .iter()
+        .map(|port| port_screen(position, size, port, origin, viewport))
+        .collect()
+}
+
 fn port_screen(
     position: Point,
     size: Option<Size>,
@@ -753,4 +767,78 @@ fn paint_resize_handle(bounds: Bounds<Pixels>, theme: &AppTheme, window: &mut Wi
         fill(handle, theme.colors.canvas.edge_active)
             .corner_radii(px(f32::from(theme.style.radius.xs))),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contracts::GraphPort;
+    use crate::contracts::PortId;
+    use crate::contracts::PortSide;
+
+    fn port(id: &str, side: PortSide, offset: f32) -> GraphPort {
+        GraphPort {
+            id: PortId::new(id),
+            side,
+            offset,
+            ..GraphPort::default()
+        }
+    }
+
+    fn node() -> GraphNode {
+        GraphNode {
+            id: NodeId::new("a"),
+            position: Point::new(10.0, 20.0),
+            size: Some(Size::new(200.0, 100.0)),
+            ports: vec![
+                port("right", PortSide::Right, 50.0),
+                port("bottom", PortSide::Bottom, 100.0),
+            ],
+            ..GraphNode::default()
+        }
+    }
+
+    #[test]
+    fn port_dots_follow_drag_preview() {
+        let node = node();
+        let mut preview = Preview::default();
+        preview
+            .moved
+            .insert(NodeId::new("a"), Point::new(40.0, 60.0));
+        let viewport = Viewport {
+            offset: Point::new(5.0, 7.0),
+            zoom: 2.0,
+        };
+        let origin = point(px(3.0), px(4.0));
+        let (position, size) = preview_geometry(&node, &preview);
+        assert_eq!(
+            node_ports(&node, position, size, origin, viewport),
+            vec![
+                point(px(3.0 + 240.0 * 2.0 + 5.0), px(4.0 + 110.0 * 2.0 + 7.0)),
+                point(px(3.0 + 140.0 * 2.0 + 5.0), px(4.0 + 160.0 * 2.0 + 7.0)),
+            ]
+        );
+    }
+
+    #[test]
+    fn port_dots_follow_resize_preview() {
+        let node = node();
+        let preview = Preview {
+            resized: Some((NodeId::new("a"), Size::new(300.0, 240.0))),
+            ..Preview::default()
+        };
+        let viewport = Viewport {
+            offset: Point::new(5.0, 7.0),
+            zoom: 2.0,
+        };
+        let origin = point(px(3.0), px(4.0));
+        let (position, size) = preview_geometry(&node, &preview);
+        assert_eq!(
+            node_ports(&node, position, size, origin, viewport),
+            vec![
+                point(px(3.0 + 310.0 * 2.0 + 5.0), px(4.0 + 70.0 * 2.0 + 7.0)),
+                point(px(3.0 + 110.0 * 2.0 + 5.0), px(4.0 + 260.0 * 2.0 + 7.0)),
+            ]
+        );
+    }
 }
