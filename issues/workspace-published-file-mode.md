@@ -16,6 +16,8 @@
 
 设置、密钥和凭据调用方无法声明“仅当前用户”这一保证，Windows 上会静默继承目录 ACL；其他路径若与规格不一致会因缺测试而不被发现。
 
+覆盖写不保留旧模式是规格行为，但有代价：经 `write` 或 `write_checked` 覆盖一个 `0755` 的脚本后可执行位丢失，覆盖一个 `0644` 的共享文件后其他用户或进程无法再读取。规格只为可执行包留了例外，用户在项目里自行维护的脚本和共享文件没有例外。是保留现状、按既有模式覆盖，还是为调用方提供保留模式的选项，需要在 [workspace 模块规格](../docs/migration/modules/workspace.md#原子写)层面决定，不能在实现里单方面改。
+
 ## 建议下一步
 
 1. [WS-1](../docs/migration/tasks/remediation.md#ws-1) 声明 `WriteOptions`，[WS-2](../docs/migration/tasks/remediation.md#ws-2) 统一模式并实现 `owner_only`（Unix 实现，Windows 返回 `UnsupportedFilesystem`）。

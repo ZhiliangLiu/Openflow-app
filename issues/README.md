@@ -9,11 +9,13 @@
 | [`agent-event-resubscribe-coverage.md`](agent-event-resubscribe-coverage.md) | agent | 快照与事件重订阅、落后恢复、在途提问和终态没有并发用例。 |
 | [`agent-image-attachment-persistence.md`](agent-image-attachment-persistence.md) | agent | `openflowImageAttachment` 与 `openflowImageOffload` 只读取，没有新图片和预算卸载的写入路径。 |
 | [`agent-legacy-fixtures.md`](agent-legacy-fixtures.md) | agent | 旧自动化夹具仍是合成样本，缺少真实录制。 |
+| [`agent-lock-poison-panics.md`](agent-lock-poison-panics.md) | agent | 会话状态锁 49 处 `expect`，锁中毒后同一会话的每次调用都 panic。 |
 | [`agent-logging-redaction.md`](agent-logging-redaction.md) | agent | 日志字段没有提示词/回复/附件正文/工具参数不泄露的回归测试。 |
 | [`agent-mentions-snapshot.md`](agent-mentions-snapshot.md) | agent | 提及没有校验与快照，视频附件没有请求投影。 |
 | [`agent-prompt-snapshot.md`](agent-prompt-snapshot.md) | agent | 系统提示词条件块、插值和长度上限没有快照验收。 |
 | [`agent-reasoning-replay-coverage.md`](agent-reasoning-replay-coverage.md) | agent | 推理回传的供应商/协议/连接修订范围与排除没有自动化验证。 |
 | [`agent-run-preparation.md`](agent-run-preparation.md) | agent | 运行准备阶段缺少会话命名、思考档语义、技能命令与资源优先级。 |
+| [`agent-run-queue-delivery.md`](agent-run-queue-delivery.md) | agent | 最后一轮的插话和收尾窗口内受理的消息不投递，写入失败时已出队的插话丢失。 |
 | [`agent-session-list-full-loads.md`](agent-session-list-full-loads.md) | agent | 会话列表逐文件读取完整 JSONL，大会话历史面板开销高。 |
 | [`agent-team-definition.md`](agent-team-definition.md) | agent | 团队定义、subAgent 参数与工具中间进度与旧版不一致。 |
 | [`agent-team-peer-messaging.md`](agent-team-peer-messaging.md) | agent | 团队 `listAgents`、`sendAgentMessage`、同伴消息持久化和 `inputRequired` 未接入。 |
@@ -27,7 +29,7 @@
 | [`canvas-layout-verification.md`](canvas-layout-verification.md) | canvas | 排版只验证单行小图，多行/高组件和三平台 `rust-sugiyama` 几何未覆盖。 |
 | [`canvas-performance.md`](canvas-performance.md) | canvas | 2k/5k 节点的解析、编辑、撤销和保存耗时与内存未测。 |
 | [`connectors-browser-popup-first-navigation.md`](connectors-browser-popup-first-navigation.md) | connectors | 弹出页首个顶层请求可能绕过导航策略。 |
-| [`connectors-browser-profile-temp.md`](connectors-browser-profile-temp.md) | connectors | 浏览器资料目录不在私有临时根下原子创建。 |
+| [`connectors-browser-profile-temp.md`](connectors-browser-profile-temp.md) | connectors | 浏览器资料目录的启动清扫未接入，删除失败只记 `debug` 日志，Windows 未核对 ACL。 |
 | [`connectors-cross-platform-verification.md`](connectors-cross-platform-verification.md) | connectors | MCP 与浏览器子进程只在 macOS 验证。 |
 | [`connectors-live-service-verification.md`](connectors-live-service-verification.md) | connectors | 真实 MCP、A2A 和搜索服务未做脱敏联调。 |
 | [`connectors-web-tls-verification.md`](connectors-web-tls-verification.md) | connectors | 网页抓取的 TLS 对端校验没有端到端夹具。 |
@@ -35,7 +37,10 @@
 | [`logging-event-vocabulary.md`](logging-event-vocabulary.md) | logging | logging 的消息与字段白名单写死在代码里，业务 crate 的事件几乎全被丢弃。 |
 | [`logging-performance.md`](logging-performance.md) | logging | GPUI 生产负载、队列饱和、慢盘延迟和关键词 `LIKE` 查询未测。 |
 | [`logging-platform-coverage.md`](logging-platform-coverage.md) | logging | Windows/Linux 权限、WAL、文件占用、退出期限和断电未实测。 |
+| [`providers-anthropic-empty-tool-result-text.md`](providers-anthropic-empty-tool-result-text.md) | providers | Anthropic 工具结果和 assistant 消息会写入空文本块，旧版从不发送。 |
+| [`providers-anthropic-redacted-thinking.md`](providers-anthropic-redacted-thinking.md) | providers | Anthropic 流丢弃 `redacted_thinking`，后续请求无法原样回传。 |
 | [`providers-builtin-model-scope.md`](providers-builtin-model-scope.md) | providers | 首批内置只覆盖 Seedance 2.5 和 Seedream 5.5，其他模型依赖用户覆盖模型 ID，且没有报价、余额和更新检查。 |
+| [`providers-chat-tool-call-index.md`](providers-chat-tool-call-index.md) | providers | Chat Completions 分片缺 `index` 时归入 0，并行工具调用被合并后流以 `BadResponse` 失败。 |
 | [`providers-colab-wasm-host.md`](providers-colab-wasm-host.md) | providers | Colab 供应商尚未做成 Rust WIT 组件；`plugins` 的 provider 世界和宿主二进制 HTTP、本地端口权限、配置注入与取消能力未定义。 |
 | [`providers-cross-platform-network.md`](providers-cross-platform-network.md) | providers | TLS、代理和取消只在 macOS 本地验证，Windows 和 Linux 没有相同回放结果。 |
 | [`providers-legacy-checkpoint.md`](providers-legacy-checkpoint.md) | providers | 完整旧检查点与 `app` 任务记录的恢复链路未验证，旧 Colab 的 `jobId + kind` 恢复数据也未接入。 |
