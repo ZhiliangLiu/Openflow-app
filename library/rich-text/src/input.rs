@@ -1,18 +1,86 @@
 use std::ops::Range;
 
-use gpui_kit::{Bounds, Context, Pixels, Point, UTF16Selection, Window};
+use gpui_kit::{
+    Bounds, Context, EntityInputHandler, Pixels, Point, UTF16Selection, Window, px, size,
+};
 
+use crate::document::{Position, Selection, leaf_key};
+use crate::editing::EditOperation;
 use crate::editor::RichTextEditor;
 
-impl gpui_kit::EntityInputHandler for RichTextEditor {
+fn utf8_offset(text: &str, offset_utf16: usize) -> usize {
+    let mut units = 0;
+    for (index, character) in text.char_indices() {
+        if units >= offset_utf16 {
+            return index;
+        }
+        units += character.len_utf16();
+    }
+    text.len()
+}
+
+fn utf16_offset(text: &str, byte_offset: usize) -> usize {
+    let mut offset = byte_offset.min(text.len());
+    while !text.is_char_boundary(offset) {
+        offset += 1;
+    }
+    text[..offset].encode_utf16().count()
+}
+
+fn utf16_to_utf8(text: &str, range: &Range<usize>) -> Range<usize> {
+    let end = range.end.max(range.start);
+    let start = utf8_offset(text, range.start);
+    let end = utf8_offset(text, end);
+    let adjusted = utf16_offset(text, start)..utf16_offset(text, end);
+    if adjusted.start != range.start || adjusted.end != range.end {
+        tracing::trace!(reason = "clamped", "rich text input range adjusted");
+    }
+    start..end
+}
+
+fn utf8_to_utf16(text: &str, range: &Range<usize>) -> Range<usize> {
+    utf16_offset(text, range.start)..utf16_offset(text, range.end)
+}
+
+impl RichTextEditor {
+    fn input_text(&self) -> Option<String> {
+        let head = self.session().selection().head;
+        self.session()
+            .display_leaf(head.block, head.leaf)
+            .map(|leaf| leaf.into_owned().text)
+    }
+
+    fn composition_range(&self, text: &str) -> Option<Range<usize>> {
+        let composition = self.session().composition()?;
+        let start = utf16_offset(text, composition.replaced.start);
+        Some(start..start + composition.text.encode_utf16().count())
+    }
+
+    fn apply_input(
+        &mut self,
+        operation: EditOperation,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match self.session_mut().edit(operation) {
+            Ok(change) => self.after_change(change, window, cx),
+            Err(error) => tracing::debug!(error = %error, "rich text edit failed"),
+        }
+    }
+}
+
+impl EntityInputHandler for RichTextEditor {
     fn text_for_range(
         &mut self,
-        _range: Range<usize>,
-        _adjusted_range: &mut Option<Range<usize>>,
+        range: Range<usize>,
+        adjusted_range: &mut Option<Range<usize>>,
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<String> {
-        None
+        let text = self.input_text()?;
+        let range = utf16_to_utf8(&text, &range);
+        adjusted_range.replace(utf8_to_utf16(&text, &range));
+        text.get(range).map(ToOwned::to_owned)
     }
 
     fn selected_text_range(
@@ -21,7 +89,41 @@ impl gpui_kit::EntityInputHandler for RichTextEditor {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        None
+        let text = self.input_text()?;
+        if let Some(composition) = self.session().composition() {
+            let base = utf16_offset(&text, composition.replaced.start);
+            let (start, end) = match &composition.selected {
+                Some(selected) => (
+                    base + utf16_offset(&composition.text, selected.start),
+                    base + utf16_offset(&composition.text, selected.end),
+                ),
+                None => {
+                    let end = base + composition.text.encode_utf16().count();
+                    (end, end)
+                }
+            };
+            return Some(UTF16Selection {
+                range: start..end,
+                reversed: false,
+            });
+        }
+        let selection = self.session().selection();
+        if selection.anchor.block == selection.head.block
+            && selection.anchor.leaf == selection.head.leaf
+        {
+            let start = selection.anchor.offset.min(selection.head.offset);
+            let end = selection.anchor.offset.max(selection.head.offset);
+            Some(UTF16Selection {
+                range: utf16_offset(&text, start)..utf16_offset(&text, end),
+                reversed: selection.head.offset < selection.anchor.offset,
+            })
+        } else {
+            let offset = utf16_offset(&text, selection.head.offset);
+            Some(UTF16Selection {
+                range: offset..offset,
+                reversed: false,
+            })
+        }
     }
 
     fn marked_text_range(
@@ -29,46 +131,145 @@ impl gpui_kit::EntityInputHandler for RichTextEditor {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Range<usize>> {
-        None
+        let text = self.input_text()?;
+        self.composition_range(&text)
     }
 
-    fn unmark_text(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.session_mut().commit_composition(None) {
+            Ok(change) => self.after_change(change, window, cx),
+            Err(error) => tracing::debug!(error = %error, "rich text edit failed"),
+        }
+    }
 
     fn replace_text_in_range(
         &mut self,
-        _range: Option<Range<usize>>,
-        _text: &str,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
+        range: Option<Range<usize>>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) {
+        if self.session().composition().is_some() {
+            let marked = self
+                .input_text()
+                .and_then(|display| self.composition_range(&display));
+            if range
+                .as_ref()
+                .is_none_or(|range| Some(range) == marked.as_ref())
+            {
+                match self.session_mut().commit_composition(Some(text)) {
+                    Ok(change) => self.after_change(change, window, cx),
+                    Err(error) => tracing::debug!(error = %error, "rich text edit failed"),
+                }
+                return;
+            }
+            let change = self.session_mut().cancel_composition();
+            self.after_change(change, window, cx);
+        }
+        let head = self.session().selection().head;
+        let range = match range {
+            Some(range) => match self.input_text() {
+                Some(display) => Some(utf16_to_utf8(&display, &range)),
+                None => return,
+            },
+            None => None,
+        };
+        let operation = if text == "\n" {
+            EditOperation::SplitBlock
+        } else if let Some(range) = range {
+            EditOperation::ReplaceRange {
+                block: head.block,
+                leaf: head.leaf,
+                range,
+                text: text.to_string(),
+            }
+        } else {
+            EditOperation::InsertText(text.to_string())
+        };
+        self.apply_input(operation, window, cx);
     }
 
     fn replace_and_mark_text_in_range(
         &mut self,
-        _range: Option<Range<usize>>,
-        _new_text: &str,
-        _new_selected_range: Option<Range<usize>>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
+        range: Option<Range<usize>>,
+        new_text: &str,
+        new_selected_range: Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) {
+        if self.session().composition().is_none()
+            && let Some(range) = range
+            && let Some(display) = self.input_text()
+        {
+            let range = utf16_to_utf8(&display, &range);
+            let head = self.session().selection().head;
+            let selection = Selection {
+                anchor: Position {
+                    offset: range.start,
+                    ..head
+                },
+                head: Position {
+                    offset: range.end,
+                    ..head
+                },
+            };
+            let change = self.session_mut().set_selection(selection);
+            self.after_change(change, window, cx);
+        }
+        let selected = new_selected_range.map(|range| utf16_to_utf8(new_text, &range));
+        match self.session_mut().compose(new_text, selected) {
+            Ok(change) => self.after_change(change, window, cx),
+            Err(error) => tracing::debug!(error = %error, "rich text edit failed"),
+        }
     }
 
     fn bounds_for_range(
         &mut self,
-        _range_utf16: Range<usize>,
+        range_utf16: Range<usize>,
         _element_bounds: Bounds<Pixels>,
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        None
+        let head = self.session().selection().head;
+        let geometry = self.leaf_geometry(leaf_key(head.block, head.leaf))?;
+        let text = self.input_text()?;
+        let range = utf16_to_utf8(&text, &range_utf16);
+        let start = geometry.position_for_index(range.start);
+        let end = geometry.position_for_index(range.end);
+        let width = if end.y == start.y {
+            (end.x - start.x).max(px(1.))
+        } else {
+            px(1.)
+        };
+        Some(Bounds::new(start, size(width, geometry.line_height())))
     }
 
     fn character_index_for_point(
         &mut self,
-        _point: Point<Pixels>,
+        point: Point<Pixels>,
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<usize> {
-        None
+        let head = self.session().selection().head;
+        let geometry = self.leaf_geometry(leaf_key(head.block, head.leaf))?;
+        let text = self.input_text()?;
+        let offset = geometry.index_for_position(point).min(text.len());
+        Some(utf16_offset(&text, offset))
+    }
+
+    fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
+        !self.session().read_only()
+    }
+
+    fn text_length_utf16(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        Some(
+            self.input_text()
+                .map(|text| text.encode_utf16().count())
+                .unwrap_or_default(),
+        )
     }
 }
