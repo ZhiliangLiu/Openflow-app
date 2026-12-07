@@ -8,8 +8,8 @@ use tokio::process::Command;
 use crate::contracts::{AgentError, ExecutionEnvironment};
 
 pub(crate) const MACOS_PATH_TO_SEATBELT_EXECUTABLE: &str = "/usr/bin/sandbox-exec";
-const BASE_POLICY: &str = include_str!("codex/sandboxing/seatbelt_base_policy.sbpl");
-const PREFERENCES_POLICY: &str = include_str!("codex/sandboxing/seatbelt_preferences_policy.sbpl");
+use crate::codex::SEATBELT_BASE_POLICY as BASE_POLICY;
+use crate::codex::SEATBELT_PREFERENCES_POLICY as PREFERENCES_POLICY;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SandboxPolicy {
