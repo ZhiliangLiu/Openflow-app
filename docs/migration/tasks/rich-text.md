@@ -1208,7 +1208,7 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
 - **测试**
   - `table.rs` 单元测试：`legacy_table_parses_spans_headers_and_paragraphs`（夹具表格：3 列 4 行，`(1,0)` 跨两行，`(0,1)` 跨两列，`(1,1)` 有两个段落，第 4 行首格为表头）、`table_map_rejects_overlaps`、`nested_or_unknown_table_markup_is_rejected`、`insert_and_delete_rows_and_columns_respect_spans`、`merge_and_split_cells`、`merge_rejects_partial_span_cover`、`gfm_table_stays_compact_until_merge`、`written_table_reparses_to_same_grid`。
   - `tests/table.rs`：`opens_legacy_table_in_rich_mode`、`unedited_legacy_table_round_trips_bytes`（打开后 `edited_source() == None`）、`editing_cell_rewrites_only_table_block`（改一个单元格后，标题、段落和图片行与原文相同）、`written_table_reopens_with_same_structure`（把 `edited_source` 再 `open` 并比对网格）、`tab_moves_between_cells_and_adds_row_at_end`、`cell_selection_is_rectangular_across_spans`（拖选后复制，剪贴板含矩形内各格文本）、`table_edits_undo_and_redo`。
-- **完成条件**　`cargo test -p rich-text --lib table::tests` 报告 8 passed，`cargo test -p rich-text --test table` 报告 7 passed；`cargo test -p rich-text --test editor` 中 `opening_without_edits_reports_no_edited_source` 对 `complex-html-table.md` 走 `Ok` 分支；`cargo build -p rich-text 2>&1 | grep -E 'src/table(_view)?\.rs'` 无输出。
+- **完成条件**　`cargo test -p rich-text --lib table::tests` 报告 8 passed，`cargo test -p rich-text --test table` 报告 8 passed；`cargo test -p rich-text --test editor` 中 `opening_without_edits_reports_no_edited_source` 对 `complex-html-table.md` 走 `Ok` 分支；`cargo build -p rich-text 2>&1 | grep -E 'src/table(_view)?\.rs'` 无输出。
 
 ### 任务 12　示例、人工验收与最终验收
 
@@ -1249,7 +1249,7 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
 | `cargo fmt --check` | 无输出，退出码 0 |
 | `cargo build -p rich-text` | 成功，无警告 |
 | `cargo build -p rich-text --examples` | 成功 |
-| `cargo test -p rich-text` | 全部通过；单元测试与 `editor`、`ime`、`interaction`、`table` 四个集成测试目标均有结果，单元测试 75 passed，集成测试 38 passed（`editor` 11、`ime` 10、`interaction` 10、`table` 7） |
+| `cargo test -p rich-text` | 全部通过；单元测试与 `editor`、`ime`、`interaction`、`table` 四个集成测试目标均有结果，单元测试 75 passed，集成测试 39 passed（`editor` 11、`ime` 10、`interaction` 10、`table` 8） |
 | `cargo clippy -p rich-text --all-targets -- --deny warnings` | 无警告，不允许任何 `expect(dead_code)` 或 `allow` 抑制 |
 | `cargo metadata --format-version 1 --locked --no-deps \| jq -r '.packages[] \| select(.name == "rich-text") \| .dependencies[] \| select(.path != null) \| .name'` | 只输出 `theme`（证明不依赖 `crates/`、`types`、`logging`） |
 | `cargo tree -p rich-text -e normal --prefix none --locked \| grep -E '^(logging\|types\|canvas\|workspace\|agent\|providers\|media\|local-models\|text\|connectors\|plugins\|scene\|trumanmap\|app\|ui) v'` | 无输出 |

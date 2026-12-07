@@ -27,12 +27,12 @@ use crate::contracts::{
     TableCommand, TextAlignment,
 };
 use crate::document::{
-    Align, Atom, BlockContent, BlockId, Leaf, List, Mark, OBJECT_REPLACEMENT, Position, Selection,
-    TableCell, TableGrid, TableRow, leaf_key,
+    Align, Atom, Block, BlockContent, BlockId, Leaf, List, Mark, OBJECT_REPLACEMENT, Position,
+    Selection, TableCell, TableGrid, TableRow, leaf_key,
 };
 use crate::editing::{
-    BlockType, Direction, EditOperation, Granularity, ListType, move_position, selected_text,
-    selection_ranges, word_selection,
+    BlockType, Direction, EditOperation, Granularity, ListType, Transaction, move_position,
+    selected_text, selection_ranges, word_selection,
 };
 use crate::markdown_writer::needs_html;
 use crate::parse::parse_document;
@@ -757,13 +757,62 @@ impl RichTextEditor {
     fn cut(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.copy(cx);
         if !self.session.read_only() && !self.session.selection().is_collapsed() {
-            self.apply(
-                EditOperation::Delete(Direction::Backward, Granularity::Grapheme),
-                window,
-                cx,
-            );
+            let cells = table::cell_selection(self.session.document(), &self.session.selection());
+            match cells {
+                Some((block, leaves)) => {
+                    if let Err(error) = self.clear_table_cells(block, &leaves, window, cx) {
+                        tracing::debug!(error = %error, "rich text edit failed");
+                    }
+                }
+                None => {
+                    self.apply(
+                        EditOperation::Delete(Direction::Backward, Granularity::Grapheme),
+                        window,
+                        cx,
+                    );
+                }
+            }
         }
         true
+    }
+
+    fn clear_table_cells(
+        &mut self,
+        block: BlockId,
+        leaves: &[u32],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), EditError> {
+        let document = self.session.document();
+        let index = document.index_of(block).ok_or(EditError::InvalidEdit)?;
+        let removed = document
+            .block(block)
+            .cloned()
+            .ok_or(EditError::InvalidEdit)?;
+        let mut content = removed.content.clone();
+        for leaf_index in leaves {
+            if let Some(leaf) = content.leaf_mut(*leaf_index) {
+                leaf.text.clear();
+                leaf.marks.clear();
+                leaf.atoms.clear();
+            }
+        }
+        let inserted = removed.with_content(content);
+        let caret = Position {
+            block,
+            leaf: leaves.iter().copied().min().unwrap_or(0),
+            offset: 0,
+        };
+        let transaction = Transaction {
+            at: index,
+            removed: vec![removed],
+            inserted: vec![inserted],
+            selection_before: self.session.selection(),
+            selection_after: Selection::caret(caret),
+        };
+        let change = self.session.apply_planned(transaction)?;
+        self.after_change(change, window, cx);
+        Ok(())
     }
 
     fn paste(&mut self, cx: &mut Context<Self>) -> bool {

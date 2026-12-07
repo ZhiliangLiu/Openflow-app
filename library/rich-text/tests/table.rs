@@ -262,6 +262,26 @@ fn cell_selection_is_rectangular_across_spans(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn cut_cell_selection_clears_rectangle(cx: &mut TestAppContext) {
+    let (host, test_cx) = mount(cx, COMPLEX_TABLE);
+    draw(test_cx);
+    click_start(test_cx, "固定");
+    extend_to_end(test_cx, "近景");
+    test_cx.simulate_keystrokes(&command("x"));
+    let edited = edited_source(test_cx, &host).expect("cut produces source");
+    for cleared in ["固定", "近景", "远景", "人物入画", "推"] {
+        assert!(
+            !edited.contains(cleared),
+            "{cleared} still present: {edited}"
+        );
+    }
+    assert!(edited.contains("镜号"));
+    assert!(edited.contains("2 个镜头"));
+    test_cx.simulate_keystrokes(&command("z"));
+    assert_eq!(edited_source(test_cx, &host), None);
+}
+
+#[gpui_kit::test]
 fn table_edits_undo_and_redo(cx: &mut TestAppContext) {
     let (host, test_cx) = mount(cx, COMPLEX_TABLE);
     draw(test_cx);
