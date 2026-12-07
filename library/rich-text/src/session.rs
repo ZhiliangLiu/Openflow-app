@@ -79,10 +79,10 @@ impl EditSession {
         if selection == self.selection {
             return SessionChange::Unchanged;
         }
-        if self.composition.is_some() {
-            if let Err(error) = self.commit_composition(None) {
-                tracing::trace!(error = %error, "rich text composition commit failed");
-            }
+        if self.composition.is_some()
+            && let Err(error) = self.commit_composition(None)
+        {
+            tracing::trace!(error = %error, "rich text composition commit failed");
         }
         self.selection = selection;
         self.stored_marks = None;
@@ -112,26 +112,26 @@ impl EditSession {
         if self.composition.is_some() {
             self.commit_composition(None)?;
         }
-        if let EditOperation::ToggleMark(mark) = &operation {
-            if self.selection.is_collapsed() {
-                if matches!(mark, Mark::Link { .. }) {
-                    return Err(EditError::InvalidEdit);
-                }
-                let mut marks = self.stored_marks.clone().unwrap_or_else(|| {
-                    self.document
-                        .leaf(self.selection.head)
-                        .map(|leaf| leaf.marks_at(self.selection.head.offset))
-                        .unwrap_or_default()
-                });
-                if let Some(index) = marks.iter().position(|candidate| candidate == mark) {
-                    marks.remove(index);
-                } else {
-                    marks.push(mark.clone());
-                }
-                self.stored_marks = Some(marks);
-                self.typing_end = None;
-                return Ok(SessionChange::Selection);
+        if let EditOperation::ToggleMark(mark) = &operation
+            && self.selection.is_collapsed()
+        {
+            if matches!(mark, Mark::Link { .. }) {
+                return Err(EditError::InvalidEdit);
             }
+            let mut marks = self.stored_marks.clone().unwrap_or_else(|| {
+                self.document
+                    .leaf(self.selection.head)
+                    .map(|leaf| leaf.marks_at(self.selection.head.offset))
+                    .unwrap_or_default()
+            });
+            if let Some(index) = marks.iter().position(|candidate| candidate == mark) {
+                marks.remove(index);
+            } else {
+                marks.push(mark.clone());
+            }
+            self.stored_marks = Some(marks);
+            self.typing_end = None;
+            return Ok(SessionChange::Selection);
         }
         let coalesce = matches!(
             &operation,

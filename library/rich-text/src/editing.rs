@@ -93,11 +93,13 @@ pub(crate) fn plan(
     if delete_first {
         caret = delete_range(&mut blocks, start, end)?;
     }
-    let mut selection_after;
+    let keep_selection = matches!(
+        operation,
+        EditOperation::ToggleMark(_) | EditOperation::SetAlign(_)
+    );
     match operation {
         EditOperation::InsertText(text) => {
             caret = insert_text(&mut blocks, caret, stored_marks, &text, &double)?;
-            selection_after = Selection::caret(caret);
         }
         EditOperation::Delete(direction, granularity) => {
             if !selection.is_collapsed() {
@@ -123,11 +125,9 @@ pub(crate) fn plan(
                     }
                 }
             }
-            selection_after = Selection::caret(caret);
         }
         EditOperation::SplitBlock => {
             caret = split_block_at(&mut blocks, caret, &double)?;
-            selection_after = Selection::caret(caret);
         }
         EditOperation::InsertHardBreak => {
             let leaf = leaf_mut_at(&mut blocks, caret).ok_or(EditError::InvalidEdit)?;
@@ -139,7 +139,6 @@ pub(crate) fn plan(
                 },
             )?;
             caret.offset += 1;
-            selection_after = Selection::caret(caret);
         }
         EditOperation::ToggleMark(mark) => {
             if matches!(mark, Mark::Link { .. }) || selection.is_collapsed() {
@@ -159,7 +158,6 @@ pub(crate) fn plan(
                 let target = content.leaf_mut(*leaf).ok_or(EditError::InvalidEdit)?;
                 target.set_mark(range.clone(), mark.clone(), enabled)?;
             }
-            selection_after = *selection;
         }
         EditOperation::SetBlockType(block_type) => {
             let index = blocks
@@ -186,7 +184,7 @@ pub(crate) fn plan(
                 }
                 (BlockContent::Heading { text, .. }, BlockType::Heading(target)) => {
                     BlockContent::Heading {
-                        level: target.max(1).min(6),
+                        level: target.clamp(1, 6),
                         text: text.clone(),
                     }
                 }
@@ -202,7 +200,7 @@ pub(crate) fn plan(
                 }
                 (BlockContent::CodeBlock { text, .. }, BlockType::Heading(level)) => {
                     BlockContent::Heading {
-                        level: level.max(1).min(6),
+                        level: level.clamp(1, 6),
                         text: text.clone(),
                     }
                 }
@@ -219,7 +217,6 @@ pub(crate) fn plan(
             caret.offset = caret
                 .offset
                 .min(leaf_at(&blocks, caret).map(|leaf| leaf.len()).unwrap_or(0));
-            selection_after = Selection::caret(caret);
         }
         EditOperation::ToggleQuote => {
             let first = document
@@ -227,7 +224,6 @@ pub(crate) fn plan(
                 .ok_or(EditError::InvalidEdit)?;
             let last = document.index_of(end.block).ok_or(EditError::InvalidEdit)?;
             caret = toggle_quote(&mut blocks, first, last)?;
-            selection_after = Selection::caret(caret);
         }
         EditOperation::ToggleList(list_type) => {
             let first = document
@@ -235,7 +231,6 @@ pub(crate) fn plan(
                 .ok_or(EditError::InvalidEdit)?;
             let last = document.index_of(end.block).ok_or(EditError::InvalidEdit)?;
             caret = toggle_list(&mut blocks, first, last, list_type)?;
-            selection_after = Selection::caret(caret);
         }
         EditOperation::SetAlign(align) => {
             let align = match align {
@@ -255,7 +250,6 @@ pub(crate) fn plan(
                     target.align = align;
                 }
             }
-            selection_after = *selection;
         }
         EditOperation::ToggleTask { block, leaf } => {
             let Some(content) = content_mut(&mut blocks, block) else {
@@ -285,15 +279,14 @@ pub(crate) fn plan(
             if !found {
                 return Err(EditError::InvalidEdit);
             }
-            selection_after = Selection::caret(Position {
+            caret = Position {
                 block,
                 leaf,
                 offset: 0,
-            });
+            };
         }
         EditOperation::InsertFragment(fragments) => {
             caret = insert_fragment(&mut blocks, caret, fragments, &double)?;
-            selection_after = Selection::caret(caret);
         }
         EditOperation::ReplaceRange {
             block,
@@ -322,9 +315,13 @@ pub(crate) fn plan(
                 leaf,
                 offset: range.start + text.len(),
             };
-            selection_after = Selection::caret(caret);
         }
     }
+    let selection_after = if keep_selection {
+        *selection
+    } else {
+        Selection::caret(caret)
+    };
     build_transaction(document, blocks, *selection, selection_after)
 }
 
@@ -454,10 +451,9 @@ fn move_word(text: &str, offset: usize, direction: Direction) -> Option<usize> {
 
 fn next_leaf_start(document: &SourceDocument, position: Position) -> Option<Position> {
     let block_index = document.index_of(position.block)?;
-    for index in block_index..document.blocks.len() {
-        let block = &document.blocks[index];
+    for (offset, block) in document.blocks[block_index..].iter().enumerate() {
         let leaves = block.content.leaves();
-        let start = if index == block_index {
+        let start = if offset == 0 {
             position.leaf as usize + 1
         } else {
             0
@@ -475,22 +471,21 @@ fn next_leaf_start(document: &SourceDocument, position: Position) -> Option<Posi
 
 fn previous_leaf_end(document: &SourceDocument, position: Position) -> Option<Position> {
     let block_index = document.index_of(position.block)?;
-    for index in (0..=block_index).rev() {
-        let block = &document.blocks[index];
+    for (offset, block) in document.blocks[..=block_index].iter().enumerate().rev() {
         let leaves = block.content.leaves();
-        let end = if index == block_index {
+        let end = if offset == block_index {
             position.leaf.checked_sub(1)
         } else {
             leaves.len().checked_sub(1).map(|leaf| leaf as u32)
         };
-        if let Some(end) = end {
-            if let Some(leaf) = leaves.get(end as usize) {
-                return Some(Position {
-                    block: block.id,
-                    leaf: end,
-                    offset: leaf.len(),
-                });
-            }
+        if let Some(end) = end
+            && let Some(leaf) = leaves.get(end as usize)
+        {
+            return Some(Position {
+                block: block.id,
+                leaf: end,
+                offset: leaf.len(),
+            });
         }
     }
     None
@@ -537,11 +532,10 @@ pub(crate) fn selection_ranges(
         return Vec::new();
     };
     let mut ranges = Vec::new();
-    for index in first_block..=last_block {
-        let block = &document.blocks[index];
+    for (offset, block) in document.blocks[first_block..=last_block].iter().enumerate() {
+        let index = first_block + offset;
         let leaves = block.content.leaves();
-        for leaf_index in 0..leaves.len() {
-            let leaf = leaves[leaf_index];
+        for (leaf_index, leaf) in leaves.iter().enumerate() {
             let range = if index == first_block && leaf_index == start.leaf as usize {
                 start.offset..leaf.len()
             } else if index == last_block && leaf_index == end.leaf as usize {
@@ -592,15 +586,12 @@ fn position_valid(document: &SourceDocument, position: Position) -> bool {
     }
 }
 
-fn leaf_at<'blocks>(blocks: &'blocks [Block], position: Position) -> Option<&'blocks Leaf> {
+fn leaf_at(blocks: &[Block], position: Position) -> Option<&Leaf> {
     let block = blocks.iter().find(|block| block.id == position.block)?;
     block.content.leaves().get(position.leaf as usize).copied()
 }
 
-fn leaf_mut_at<'blocks>(
-    blocks: &'blocks mut [Block],
-    position: Position,
-) -> Option<&'blocks mut Leaf> {
+fn leaf_mut_at(blocks: &mut [Block], position: Position) -> Option<&mut Leaf> {
     let block = blocks.iter_mut().find(|block| block.id == position.block)?;
     block.content.leaf_mut(position.leaf)
 }
@@ -847,11 +838,7 @@ fn lift_list_item(
         .collect();
     if list_empty {
         blocks.remove(index);
-        let mut insertion = index;
-        for block in new_blocks {
-            blocks.insert(insertion, block);
-            insertion += 1;
-        }
+        blocks.splice(index..index, new_blocks);
         let caret_block = blocks[index].id;
         Ok(Some(Position {
             block: caret_block,
@@ -859,12 +846,8 @@ fn lift_list_item(
             offset: 0,
         }))
     } else {
-        let mut insertion = index + 1;
         let caret_block = new_blocks.first().map(|block| block.id);
-        for block in new_blocks {
-            blocks.insert(insertion, block);
-            insertion += 1;
-        }
+        blocks.splice(index + 1..index + 1, new_blocks);
         Ok(caret_block.map(|block| Position {
             block,
             leaf: 0,

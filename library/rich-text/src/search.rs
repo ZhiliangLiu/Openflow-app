@@ -135,8 +135,7 @@ pub(crate) fn plan_replace(
         .filter(|character| *character != OBJECT_REPLACEMENT)
         .collect();
     let mut inserted = Vec::new();
-    for index in first..=last {
-        let block = &document.blocks[index];
+    for block in &document.blocks[first..=last] {
         let block_matches: Vec<&SearchMatch> = ordered
             .iter()
             .filter(|candidate| candidate.block == block.id)

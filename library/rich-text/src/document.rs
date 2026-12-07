@@ -228,7 +228,7 @@ impl Leaf {
                 .nth(1)
                 .map(|(index, _)| index)
                 .unwrap_or(self.text.len());
-            return (self.text.len() > 0).then_some((0, end));
+            return (!self.text.is_empty()).then_some((0, end));
         }
         let (start, _) = self.text[..offset].char_indices().next_back()?;
         Some((start, offset))
@@ -373,11 +373,12 @@ impl Leaf {
             .sort_by_key(|span| (span.range.start, span.range.end));
         let mut normalized: Vec<MarkSpan> = Vec::new();
         for span in self.marks.drain(..) {
-            if let Some(last) = normalized.last_mut() {
-                if last.mark == span.mark && span.range.start <= last.range.end {
-                    last.range.end = last.range.end.max(span.range.end);
-                    continue;
-                }
+            if let Some(last) = normalized.last_mut()
+                && last.mark == span.mark
+                && span.range.start <= last.range.end
+            {
+                last.range.end = last.range.end.max(span.range.end);
+                continue;
             }
             normalized.push(span);
         }
@@ -591,16 +592,18 @@ impl SourceDocument {
         };
         let removed: Vec<Block> = self.blocks.drain(at..at + remove).collect();
         let inserted = insert.len();
-        if let Some(leading) = leading {
-            if let Some(first) = insert.first_mut() {
-                first.gap_before = leading;
-            }
+        if let Some(leading) = leading
+            && let Some(first) = insert.first_mut()
+        {
+            first.gap_before = leading;
         }
         self.blocks.splice(at..at, insert);
-        if at == 0 && remove == 0 && inserted > 0 {
-            if let Some(kept) = self.blocks.get_mut(inserted) {
-                kept.gap_before = self.line_ending.double().to_string();
-            }
+        if at == 0
+            && remove == 0
+            && inserted > 0
+            && let Some(kept) = self.blocks.get_mut(inserted)
+        {
+            kept.gap_before = self.line_ending.double().to_string();
         }
         Ok(removed)
     }
