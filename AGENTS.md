@@ -4,7 +4,7 @@ Openflow is being rewritten as a native desktop app in Rust with GPUI. All Rust 
 `rust` branch; `master` holds the previous TypeScript/Vue version and is the reference for behavior
 and data formats. See [docs/migration/MIGRATION_PLAN.md](docs/migration/MIGRATION_PLAN.md).
 
-Conventions for Rust code under `crates/`, including GPUI usage, testing and build commands, live in [crates/AGENTS.md](crates/AGENTS.md).
+Conventions for Rust code under `crates/` and `library/`, including GPUI usage, testing and build commands, live in [crates/AGENTS.md](crates/AGENTS.md).
 
 # Workflow
 

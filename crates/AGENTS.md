@@ -1,6 +1,7 @@
-# AGENTS.md — Rust code under `crates/`
+# AGENTS.md — Rust code under `crates/` and `library/`
 
-Rules for every crate under `crates/`. The repository root `AGENTS.md` applies as well. A nested
+Rules for every crate under `crates/` and `library/`; `library/AGENTS.md` is a symlink to this file,
+so edit only `crates/AGENTS.md`. The repository root `AGENTS.md` applies as well. A nested
 `AGENTS.md` adds rules for its own directory; it must not contradict this file.
 
 # Rust coding guidelines
