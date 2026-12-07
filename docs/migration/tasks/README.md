@@ -15,6 +15,7 @@
 | theme | [`theme.md`](theme.md) |
 | node-graph | [`node-graph.md`](node-graph.md) |
 | rich-text | [`rich-text.md`](rich-text.md) |
+| ui | [`ui.md`](ui.md) |
 | 设计修订（跨模块） | [`remediation.md`](remediation.md) |
 
 `remediation.md` 在各模块首次交付的施工单之后执行，按波次落实模块规格的修订设计并关闭 `issues/` 中对应的缺口；与模块施工单冲突时以它为准。
@@ -36,3 +37,10 @@
 1. 由 `providers` 所有者确定 `TextRequest`、`TextEvent`、错误和取消契约，`agent` 所有者核对消费语义。
 2. `providers` 实现文本与媒体供应商，`agent` 按 [agent 施工单](agent.md)复制 Codex 的回合循环与工具并接入 Openflow 的会话和运行时，用脚本化模型流验收。各模块独立验收。根 `Cargo.lock` 仍由各模块按顺序更新，后合入的一方先同步已合入的锁文件。
 3. `app` 所有者完成[供应商与 Agent 装配](app.md#8-供应商与-agent-装配)，在临时工作区及本地假供应商上完成无界面验收，再开工 UI。
+
+## 界面
+
+1. `app` 所有者按 [app 施工单 §9](app.md#9-界面支撑接口) 先交付 `U1` 脚手架与重导出，随后 `U2`–`U11` 在独立文件上并行实施，补齐 `ui` 依赖的界面支撑接口、文档会话、全局素材库、画布运行编排、全文搜索替换、个性化与 `test-support`；`node-graph` 同步落地 [T10 宿主交互与连线表现扩展](node-graph.md#t10-宿主交互与连线表现扩展)。
+2. `ui` 波次 0–3（`UI-1`–`UI-13`、`UI-P`）与 `app` 的 `U2`–`U11` 及 `node-graph` `T10` 可并行推进：依赖尚未合入的接口的任务先针对 `U1` 契约桩与假实现开工，波次 3c（`UI-11b`）合并前切回真实 `app` 与 `node-graph` `T10` 实现。
+3. 波次 4（`UI-14`–`UI-21`）在对应 `app` 任务验收后接入真实实现；连接器测试与 MCPB/A2A 操作随 [`issues/app-connectors-integration.md`](../../../issues/app-connectors-integration.md) 合入。
+4. 波次 5（`UI-22`–`UI-25`）随 `media`、`plugins`、`local-models`、`scene`、`trumanmap` 及其 `app` 装配各自交付后合入；波次 6（`UI-26`、`UI-27`）完成原生菜单、打包与最终验收。根 `Cargo.lock` 的变更按顺序串行同步。

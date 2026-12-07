@@ -36,6 +36,7 @@ theme 的风格令牌类型为 `Pixels`，本包作为世界单位使用时用 `
 - T7 需要 T4、T5、T6。
 - T8 需要 T6。
 - T9 需要 T6。
+- T10 需要 T7、T8。
 
 ### 3.3 并行分组
 
@@ -47,7 +48,8 @@ theme 的风格令牌类型为 `Pixels`，本包作为世界单位使用时用 `
 | 4 | T5 元素与绘制 | T2、T4 与 theme T3、T7、T8 已合入 | `NodeGraph` 元素、绘制、测试宿主 |
 | 5 | T6 交互与事件 | T5 已合入 | 交互状态机与事件 |
 | 6 | T7 虚拟化与计数测试、T8 `GraphController` 与小地图、T9 示例 | T6 已合入 | 虚拟化与零重算证明；控制器、小地图；2k/5k 示例与人工计时 |
-| 7 | 最终验收（模块负责人） | T1–T9 已合入 | §7 的全部命令结果与人工记录 |
+| 7 | T10 宿主交互与连线表现扩展 | T7、T8 已合入 | 空白双击、节点悬停、`EdgePresentation` 与虚线流动动画、`fit_with_max_zoom` |
+| 8 | 最终验收（模块负责人） | T1–T10 已合入 | §7 的全部命令结果与人工记录 |
 
 ### 3.4 文件归属与合并
 
@@ -62,10 +64,11 @@ theme 的风格令牌类型为 `Pixels`，本包作为世界单位使用时用 `
 | T7 | `library/node-graph/tests/integration/virtualization.rs` |
 | T8 | `library/node-graph/src/controller.rs`、`library/node-graph/src/minimap.rs`、`library/node-graph/tests/integration/controller.rs`；在第 6 波修改 `library/node-graph/src/element.rs` 的两处（见 T8） |
 | T9 | `library/node-graph/examples/large_graph.rs` |
+| T10 | 在第 7 波修改 `library/node-graph/src/{contracts,viewport,data,controller,render,interaction,element}.rs` 与 `library/node-graph/tests/integration/{support_host,interaction,render,virtualization,controller}.rs` |
 
-- T8 修改 `element.rs` 是唯一的跨任务文件编辑。它发生在第 6 波，此时 T5 已合入；T6 不改 `element.rs`，同波次的 T7、T9 也不改，因此不会冲突。
+- T8 在第 6 波修改 `element.rs` 时 T5 已合入且同波次无其他任务编辑它；T10 在第 7 波独立运行，此时 T1–T8 均已合入，不与其他任务并发修改同一文件。
 - `Cargo.lock` 只由 T1 修改。T1 与 theme、rich-text 施工单中更新锁文件的任务串行：后合入的一方先把已合入的 `Cargo.lock` 同步到自己的分支，再运行 `cargo build -p node-graph` 解析本包依赖，最后提交。
-- 每个执行者只修改自己任务的文件。模块负责人按波次合并，并在第 7 波运行最终验收。
+- 每个执行者只修改自己任务的文件。模块负责人按波次合并，并在第 8 波运行最终验收。
 
 ## 4. 最终文件树
 
@@ -80,7 +83,7 @@ theme 的风格令牌类型为 `Pixels`，本包作为世界单位使用时用 `
 | `library/node-graph/src/spatial.rs` | 世界坐标空间索引、端口网格、框选规则 |
 | `library/node-graph/src/data.rs` | `GraphData` 受控投影、增量更新、非法输入过滤与告警 |
 | `library/node-graph/src/element.rs` | `NodeGraph` 构建器、`IntoElement`、自定义元素 `GraphCanvas`、虚拟化、节点布局与测量 |
-| `library/node-graph/src/render.rs` | 背景、网格、连线、节点外框、端口、预览、框选的绘制 |
+| `library/node-graph/src/render.rs` | 背景、网格、连线（实线、焦点降权与虚线流动）、节点外框、端口、预览、框选的绘制 |
 | `library/node-graph/src/interaction.rs` | 指针、滚轮、捏合、拖放的交互状态机与事件产出 |
 | `library/node-graph/src/controller.rs` | `GraphController` |
 | `library/node-graph/src/minimap.rs` | `MiniMap` |
@@ -101,7 +104,7 @@ theme 的风格令牌类型为 `Pixels`，本包作为世界单位使用时用 `
 ```text
 ui 视图
   ├─ Entity<GraphData> ── GraphData::new / replace（已确认的图）
-  ├─ Viewport、Selection、GraphConfig（每帧传入）
+  ├─ Viewport、Selection、GraphConfig、EdgePresentation（每帧传入）
   └─ NodeGraph::new(id, graph)…on_event(handler)
         │ IntoElement
         ▼
@@ -121,7 +124,7 @@ ui 视图
   handler(GraphEvent, window, cx) → ui → app → CanvasCommand → canvas → 新的 GraphData
 ```
 
-- 平移、缩放、框选只改变传入的 `Viewport`、`Selection` 或瞬态预览，不触发 `GraphData` 的投影、索引或连线几何重算。
+- 平移、缩放、框选与连线表现更新只改变传入的 `Viewport`、`Selection`、`EdgePresentation` 或瞬态预览，不触发 `GraphData` 的投影、索引或连线几何重算。
 - 坐标约定：世界坐标为 `f32`；`Viewport { offset, zoom }` 表示 `元素内屏幕坐标 = 世界坐标 × zoom + offset`，`offset` 以元素左上角为原点、单位为逻辑像素，与旧版 Vue Flow 视口的 `{x, y, zoom}` 一一对应。所有 `GraphEvent` 中的 `Point` 都是世界坐标。
 
 ## 6. 任务
@@ -689,7 +692,7 @@ pub(crate) const MIN_NODE_SIZE: f32 = 10.0;
   | 左键拖动 | `tool == Pan` | 平移：视口为起始视口加总位移，每次移动发出 `ViewportChanged` |
   | 左键单击（未超过阈值） | 节点 / 连线 / 空白 | 选择变为仅该节点 / 仅该连线 / 清空；`Shift` 或 `Cmd` 时改为追加或移除；与当前选择相同时不发事件 |
   | Delete / Backspace | 选区含连线 | 发出一次 `EdgeRemoveRequested`，携带全部选中连线 |
-  | 左键双击（`click_count == 2`） | 节点 / 连线 | `NodeActivated` / `EdgeActivated`；空白不发事件 |
+  | 左键双击（`click_count == 2`） | 节点 / 连线 / 空白 | `NodeActivated` / `EdgeActivated` / `CanvasDoubleClicked`（空白双击由 T10 接入） |
   | 中键拖动 | 任意位置 | 平移：视口为起始视口加总位移，每次移动发出 `ViewportChanged` |
   | 右键按下 | 节点 > 连线 > 空白 | `ContextMenu { target, position }`，`target` 为 `Node`、`Edge` 或 `Canvas` |
   | 滚轮，无 `control` 修饰 | 指针在画布命中区内 | 平移，位移为 `delta.pixel_delta(window.line_height())`，发出 `ViewportChanged` |
@@ -842,16 +845,231 @@ impl MiniMap {
   4. 在同一台机器上按 [迁移计划 §1.2](../MIGRATION_PLAN.md#12-指标先测基线再定目标) 与阶段 0 的方法测得旧版 2k/5k 画布的拖动与缩放帧耗时，与上面的数值对照。旧版基线不存在时，在记录中写明缺失。
 - **完成条件**：`cargo build -p node-graph --examples --locked` 成功；§7.3 的表格对三个平台都已填写，或注明未验收的平台与原因。
 
+### T10 宿主交互与连线表现扩展
+
+- **目的**：补齐画布控件的通用宿主交互与受控连线表现能力——空白画布双击、节点悬停变化事件、按帧传入且零 `GraphData::replace` 的 `EdgePresentation`（显隐、活动色覆写、外部高亮集合、焦点降权、遵守零空闲重绘与平移缩放暂停的虚线流动动画），以及带最大缩放上限的 `GraphController::fit_with_max_zoom`，同时保持 `library/node-graph` 100% 通用且不含任何宿主产品概念或设置键。
+- **前置**：T7、T8 已合入；`library/node-graph/src/{contracts,viewport,data,controller,render,interaction,element}.rs` 与 `library/node-graph/tests/integration/{support_host,interaction,render,virtualization,controller}.rs` 已存在并全部通过测试；[node-graph 模块规格](../modules/node-graph.md#对外提供) 已包含本任务全部公开签名。
+- **文件**：
+  | 路径 | 操作 | 用途 |
+  |---|---|---|
+  | `library/node-graph/src/contracts.rs` | 修改（在 `Selection` 之后与 `GraphEvent` 内） | 新增 `EdgePresentation` 结构体（私有字段、`Default`、`new`、`with_*` 构建器与读取器），并在 `GraphEvent` 中新增 `NodeHovered(Option<NodeId>)` 与 `CanvasDoubleClicked { position: Point }`（由 `src/node_graph.rs` 的 `pub use contracts::*;` 自动重导出） |
+  | `library/node-graph/src/viewport.rs` | 修改（在 `impl ZoomRange` 内及末尾 `tests`） | 新增 `ZoomRange::with_max_zoom(self, max_zoom: f32) -> ZoomRange` 与 2 个单元测试 |
+  | `library/node-graph/src/data.rs` | 修改（在 `edge_at` 处） | 抽出 `edge_at_if` 供隐藏非活动连线时过滤命中，`edge_at` 改为委托给它 |
+  | `library/node-graph/src/controller.rs` | 修改（在 `impl GraphController` 的 `fit` 处） | 新增 `fit_with_max_zoom(&self, nodes: Option<&[NodeId]>, padding: f32, max_zoom: f32, window: &mut Window)`，`fit` 改为调用它 |
+  | `library/node-graph/src/render.rs` | 修改（在 `paint_edge` 之后及末尾 `tests`） | 新增连线降权与虚线流动常量、`dash_segments`、`paint_edge_dashed` 与 2 个单元测试 |
+  | `library/node-graph/src/interaction.rs` | 修改（`Interaction`、`FrameInputs`、`register_listeners`、`handle_mouse_down`、`handle_mouse_move`、`begin_gesture`、`hit_target`、`event_name`、`event_count`） | 空白双击发出 `CanvasDoubleClicked`、节点悬停变化发出 `NodeHovered` 并在离区／离窗／开始手势时清空、隐藏非活动连线时跳过其命中、新增 `is_gesture_active` 与 `clear_hovered_if_missing` |
+  | `library/node-graph/src/element.rs` | 修改（`NodeGraph`、`GraphCanvas`、`CanvasFrame`、`CanvasState`、`prepaint_canvas`、`paint` 及末尾 `tests`） | 新增 `NodeGraph::edge_presentation`、连线显隐／降权／活动色／分层绘制、视口移动静置检测与零空闲重绘虚线动画调度、被删悬停节点清理与 2 个单元测试 |
+  | `library/node-graph/tests/integration/support_host.rs` | 修改（`Host` 结构体、`Host::new`、`Host::render`） | 在 `Host` 增加 `pub edge_presentation: EdgePresentation` 字段并传入 `NodeGraph::edge_presentation` |
+  | `library/node-graph/tests/integration/interaction.rs` | 修改（文件末尾） | 新增空白双击、节点悬停、隐藏连线命中过滤与删除悬停节点 4 个集成测试 |
+  | `library/node-graph/tests/integration/render.rs` | 修改（文件末尾） | 新增连线显隐与高亮、虚线动画帧请求条件、平移缩放拖拽暂停与恢复 3 个集成测试 |
+  | `library/node-graph/tests/integration/virtualization.rs` | 修改（文件末尾） | 新增更新 `EdgePresentation` 零图投影／索引／路径重算 1 个集成测试 |
+  | `library/node-graph/tests/integration/controller.rs` | 修改（文件末尾） | 新增 `fit_with_max_zoom` 上下界夹取与非法 `max_zoom` 回退 2 个集成测试 |
+- **接口**：
+  - 公共接口（与 [node-graph 模块规格](../modules/node-graph.md#对外提供) 逐字一致）：
+
+```rust
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct EdgePresentation {
+    visible: bool,
+    active_color: Option<Hsla>,
+    highlighted_edges: Arc<HashSet<EdgeId>>,
+    animated: bool,
+    reduced_motion: bool,
+}
+
+impl Default for EdgePresentation {
+    fn default() -> Self {
+        Self {
+            visible: true,
+            active_color: None,
+            highlighted_edges: Arc::new(HashSet::new()),
+            animated: false,
+            reduced_motion: false,
+        }
+    }
+}
+
+impl EdgePresentation {
+    pub fn new() -> Self;
+    pub fn with_visible(self, visible: bool) -> Self;
+    pub fn with_active_color(self, color: Option<Hsla>) -> Self;
+    pub fn with_highlighted_edges(self, edges: Arc<HashSet<EdgeId>>) -> Self;
+    pub fn with_animated(self, animated: bool) -> Self;
+    pub fn with_reduced_motion(self, reduced_motion: bool) -> Self;
+    pub fn visible(&self) -> bool;
+    pub fn active_color(&self) -> Option<Hsla>;
+    pub fn highlighted_edges(&self) -> &Arc<HashSet<EdgeId>>;
+    pub fn animated(&self) -> bool;
+    pub fn reduced_motion(&self) -> bool;
+}
+
+impl NodeGraph {
+    pub fn edge_presentation(self, presentation: EdgePresentation) -> Self;
+}
+
+impl GraphController {
+    pub fn fit_with_max_zoom(
+        &self,
+        nodes: Option<&[NodeId]>,
+        padding: f32,
+        max_zoom: f32,
+        window: &mut Window,
+    );
+}
+```
+
+  - `GraphEvent` 新增两个变体：
+    - `NodeHovered(Option<NodeId>)`：悬停节点 ID 变化时发出；离开画布命中区、离开窗口、开始任意拖拽／平移／框选／连线／缩放手势或悬停节点从 `GraphData` 移除时发出 `None`。
+    - `CanvasDoubleClicked { position: Point }`：左键在空白画布双击（`click_count >= 2`）时发出，`position` 为世界坐标。
+  - crate 内部接口：
+
+```rust
+impl ZoomRange {
+    pub(crate) fn with_max_zoom(self, max_zoom: f32) -> ZoomRange;
+}
+
+impl GraphData {
+    pub(crate) fn edge_at_if(
+        &self,
+        point: Point,
+        tolerance: f32,
+        predicate: impl Fn(&GraphEdge) -> bool,
+    ) -> Option<EdgeId>;
+}
+
+impl Interaction {
+    pub(crate) fn is_gesture_active(&self) -> bool;
+    pub(crate) fn clear_hovered_if_missing(&mut self, exists: impl Fn(&NodeId) -> bool) -> bool;
+}
+
+pub(crate) const DIMMED_EDGE_OPACITY: f32 = 0.35;
+pub(crate) const EDGE_FLOW_DASH_PX: f32 = 8.0;
+pub(crate) const EDGE_FLOW_GAP_PX: f32 = 6.0;
+pub(crate) const EDGE_FLOW_PERIOD_PX: f32 = EDGE_FLOW_DASH_PX + EDGE_FLOW_GAP_PX;
+pub(crate) const EDGE_FLOW_SPEED_PX_PER_SEC: f32 = 28.0;
+pub(crate) const VIEWPORT_SETTLE_DURATION: Duration = Duration::from_millis(120);
+
+pub(crate) fn dash_segments(
+    samples: &[Point],
+    viewport: Viewport,
+    dash_px: f32,
+    gap_px: f32,
+    phase_px: f32,
+) -> Vec<Vec<Point>>;
+
+pub(crate) fn paint_edge_dashed(
+    geometry: &EdgeGeometry,
+    viewport: Viewport,
+    origin: PixelPoint,
+    width: Pixels,
+    color: Hsla,
+    phase_px: f32,
+    window: &mut Window,
+) -> bool;
+
+pub(crate) fn should_animate_edges(
+    presentation: &EdgePresentation,
+    is_viewport_moving: bool,
+    has_visible_active_edges: bool,
+) -> bool;
+
+pub(crate) fn resolve_edge_colors(
+    presentation: &EdgePresentation,
+    focus_active: bool,
+    theme: &AppTheme,
+) -> (Hsla, Hsla);
+```
+
+- **步骤**：
+  1. 在 `library/node-graph/src/contracts.rs` 导入 `gpui_kit::Hsla`，在 `Selection` 之后添加 `EdgePresentation`（私有字段、`Default`、`new` 委托 `Self::default()`、五个 `with_*` 构建器与五个读取器），并在 `GraphEvent` 中加入 `NodeHovered(Option<NodeId>)` 与 `CanvasDoubleClicked { position: Point }`。
+  2. 在 `library/node-graph/src/viewport.rs` 的 `impl ZoomRange` 中实现 `with_max_zoom`：若 `!max_zoom.is_finite() || max_zoom <= 0.0` 返回 `self`，否则返回 `ZoomRange { min: self.min, max: max_zoom.min(self.max).max(self.min) }`，确保 `min <= max` 绝不在 `clamp` 中触发 panic。
+  3. 在 `library/node-graph/src/controller.rs` 实现 `GraphController::fit_with_max_zoom`：读取 `self.inputs()`，未挂接时记 `debug!("graph controller not attached")` 并返回；在 `window.on_next_frame` 内通过 `ZoomRange::from_config(&inputs.config).with_max_zoom(max_zoom)` 调用 `fit_viewport` 并发出 `GraphEvent::ViewportChanged`。将原有 `fit` 改为读取 `inputs.config.max_zoom`（未挂接时同样记一次 `debug` 并返回）后直接委托给 `self.fit_with_max_zoom(nodes, padding, max_zoom, window)`。
+  4. 在 `library/node-graph/src/data.rs` 将 `edge_at` 拆为 `edge_at_if(point, tolerance, predicate)`，在计算距离前按 `predicate(&record.edge)` 过滤，保留原有的最近距离与输入序号稳定顺序；`edge_at` 改为调用 `self.edge_at_if(point, tolerance, |_| true)`。
+  5. 在 `library/node-graph/src/render.rs` 新增常量 `DIMMED_EDGE_OPACITY`、`EDGE_FLOW_DASH_PX`、`EDGE_FLOW_GAP_PX`、`EDGE_FLOW_PERIOD_PX`、`EDGE_FLOW_SPEED_PX_PER_SEC` 与 `dash_segments`、`paint_edge_dashed`：`dash_segments` 将 `EdgeGeometry.samples` 用 `world_to_screen` 映射为屏幕折线，按屏幕像素弧长与 `phase_px.rem_euclid(period)` 切出沿源到目标方向推进的虚线子折线，跨采样顶点处于同一实线段内时连续拼接；`paint_edge_dashed` 将各子折线以 `PathBuilder::stroke(width)` 的多组 `move_to`/`line_to` 一次构建绘制，虚线列表为空时回退调用 `paint_edge`，`build()` 失败返回 `false`。
+  6. 在 `library/node-graph/src/interaction.rs` 更新 `Interaction`、`FrameInputs` 与交互逻辑：
+     - 在 `Interaction` 增加 `hovered_node: Option<NodeId>`，实现 `is_gesture_active(&self) -> bool`（`!matches!(self.state, GestureState::Idle | GestureState::Pressed(_))`）与 `clear_hovered_if_missing(&mut self, exists: impl Fn(&NodeId) -> bool) -> bool`（若当前悬停节点不再存在则清空为 `None` 并返回 `true`）。
+     - 在 `FrameInputs` 增加 `pub(crate) edge_presentation: EdgePresentation`。
+     - 在 `register_listeners` 中将 `move_hitbox = hitbox.clone()` 传入 `MouseMoveEvent` 监听，并新增 `MouseExitEvent` 监听（参照 `minimap.rs` 第 351–365 行）：在 `phase.bubble()` 时若 `hovered_node.take().is_some()`，释放借用后发出 `GraphEvent::NodeHovered(None)`。
+     - 在 `handle_mouse_down` 的 `MouseButton::Left` 且 `event.click_count >= 2` 分支（原第 273 行 `PressTarget::Canvas => None`）改为产出 `Some(GraphEvent::CanvasDoubleClicked { position: world })`；在 `MouseButton::Middle` 进入 `Panning` 时若 `hovered_node.take().is_some()`，释放借用后发出 `GraphEvent::NodeHovered(None)`。
+     - 在 `handle_mouse_move` 中接收 `inside: bool`（`move_hitbox.is_hovered(window)`）；当 `event.pressed_button.is_none()` 时，在既有取消检查之后计算 `next = if inside { inputs.graph.read(cx).node_at(world, &inputs.selection) } else { None }`，仅当 `state.hovered_node != next` 时更新字段、释放借用并发出 `GraphEvent::NodeHovered(next)`，避免同节点内重复发事件或无谓刷新。
+     - 在 `begin_gesture` 中每次进入非空闲手势（`DraggingNodes`、`ResizingNode`、`Connecting`、`Marquee`、`Panning`）前清空 `hovered_node`，若原为 `Some` 则释放借用后发出 `GraphEvent::NodeHovered(None)`。
+     - 在 `hit_target` 中当 `inputs.edge_presentation.visible()` 为 `true` 时继续调用 `graph.edge_at`；为 `false` 时调用 `graph.edge_at_if`，仅放行被选中、任一端节点被选中或位于 `inputs.edge_presentation.highlighted_edges()` 中的连线。
+     - 在 `event_name` 与 `event_count` 中补全 `NodeHovered`（`"node_hovered"`、`usize::from(node.is_some())`）与 `CanvasDoubleClicked`（`"canvas_double_clicked"`、`0`）的穷举匹配分支。
+  7. 在 `library/node-graph/src/element.rs` 接入 `EdgePresentation`、焦点降权与动画调度：
+     - 在 `NodeGraph` 与 `GraphCanvas` 增加 `edge_presentation: EdgePresentation` 字段（`NodeGraph::new` 设为 `EdgePresentation::default()`），在 `impl NodeGraph` 增加 `pub fn edge_presentation(mut self, presentation: EdgePresentation) -> Self`。
+     - 在 `CanvasState` 增加 `last_viewport: Option<Viewport>`、`viewport_settling: Rc<Cell<bool>>`、`viewport_settle_task: Option<gpui_kit::Task<()>>`、`edge_flow_phase_px: f32`、`last_flow_tick: Option<Instant>`。
+     - 实现纯函数 `should_animate_edges`（返回 `presentation.animated() && !presentation.reduced_motion() && !is_viewport_moving && has_visible_active_edges`）与 `resolve_edge_colors`（返回 `(inactive_color, active_color)`，其中 `active_color = presentation.active_color().unwrap_or(theme.colors.canvas.edge_active)`，`inactive_color` 在 `focus_active` 为真时将 `theme.colors.canvas.edge.a` 乘以 `render::DIMMED_EDGE_OPACITY`）。
+     - 在 `prepaint_canvas` 中：持有 `data = self.graph.read(cx)` 期间先调用 `state.interaction.borrow_mut().clear_hovered_if_missing(|id| data.node(id).is_some())`，若返回 `true` 则在释放借用后经 `window.defer` 发出 `GraphEvent::NodeHovered(None)` 并记 `trace` 事件；构造可见连线列表时将 `self.edge_presentation.highlighted_edges().contains(&edge.id)` 纳入 `active` 判定，且在 `!self.edge_presentation.visible() && !active` 时直接跳过，避免克隆隐藏连线的 `EdgeGeometry`。
+     - 在 `prepaint_canvas` 中检测 `viewport_changed = state.last_viewport.is_some_and(|previous| previous != viewport)` 并更新 `state.last_viewport = Some(viewport)`：若 `viewport_changed && self.edge_presentation.animated() && !self.edge_presentation.reduced_motion()`，置 `state.viewport_settling.set(true)` 并用 `cx.spawn` 创建新的 `VIEWPORT_SETTLE_DURATION` 定时器覆盖 `state.viewport_settle_task`（丢弃旧 `Task` 即取消前一次计时，到期后置 `settling.set(false)` 并经 `cx.update_window(window_handle, |_, window, _| window.refresh())` 触发一次恢复帧，返回 `Err` 时只记 `trace` 不用 `let _ =`）；若未开启动画或开启了 `reduced_motion`，立即置 `state.viewport_settling.set(false)` 并清空 `state.viewport_settle_task = None`。
+     - 计算 `is_viewport_moving = viewport_changed || state.viewport_settling.get() || state.interaction.borrow().is_gesture_active()`、`has_visible_active_edges = edges.iter().any(|edge| edge.active)`、`animate_edges = should_animate_edges(&self.edge_presentation, is_viewport_moving, has_visible_active_edges)`。当 `animate_edges` 为真时用 `state.last_flow_tick` 计算 `elapsed.min(0.1)` 推进 `state.edge_flow_phase_px`，记录 `state.last_flow_tick = Some(Instant::now())`，发出 `trace!(phase_px = state.edge_flow_phase_px, active_edges = visible_active_edges, "edge flow frame requested")`；为假时将 `state.last_flow_tick = None`，不请求动画帧。
+     - 将 `edge_presentation: self.edge_presentation.clone()` 写入 `FrameInputs`；调用 `resolve_edge_colors(&self.edge_presentation, focus_active, &theme)` 得到 `(inactive_color, active_color)`，连同 `edge_visible`、`animate_edges`、`edge_flow_phase_px` 一并写入 `CanvasFrame`。
+     - 在 `GraphCanvas::paint` 中分两遍绘制连线：第一遍仅在 `frame.edge_visible` 为真时绘制全部 `!edge.active` 连线（使用 `inactive_color` 与 `edge_width`）；第二遍绘制全部 `edge.active` 连线（`frame.animate_edges` 为真时调用 `render::paint_edge_dashed`，否则调用 `render::paint_edge`，使用 `active_color` 与 `active_width`），使活动连线始终位于非活动连线之上。绘制结束后仅在 `frame.animate_edges` 为真时调用 `window.request_animation_frame()`。
+  8. 更新 `library/node-graph/tests/integration/support_host.rs`（为 `Host` 增加 `pub edge_presentation: EdgePresentation` 并传给 `NodeGraph::edge_presentation`），并在 `viewport.rs`、`render.rs`、`element.rs` 及 `tests/integration/{interaction,render,virtualization,controller}.rs` 中补齐下述全部单元测试与集成测试。
+- **注意事项与陷阱**：
+  - `GraphController::fit_with_max_zoom` 必须接收 `window: &mut Window`（与现有 `fit`、`center_on` 一致），因为 `window.on_next_frame` 需要 `&mut Window`。
+  - `ZoomRange::with_max_zoom` 必须在 `max_zoom < self.min` 时将上界夹回 `self.min`，否则后续 `f32::clamp(self.min, self.max)` 会因 `min > max` panic；对 `NaN`、`<= 0.0` 或正无穷回退到 `self.max`。
+  - 严禁在 `EdgePresentation` 变化时调用 `GraphData::replace`、修改 `SpatialIndex` 或重算 `EdgeGeometry`；所有表现状态都只在 `prepaint_canvas`、`paint` 与 `hit_target` 中按帧读取。
+  - `window.request_animation_frame()` 只在 `animate_edges == true` 时调用；`animated == false`、`reduced_motion == true`、`is_viewport_moving == true` 或 `has_visible_active_edges == false` 时必须请求零帧，且暂停时必须将 `last_flow_tick` 置为 `None`，防止恢复后相位大幅跳变。
+  - 静置定时任务必须使用 `cx.background_executor().timer(VIEWPORT_SETTLE_DURATION)`，不得使用 `std::thread::sleep` 或 `smol::Timer`，以便 `VisualTestContext` 通过 `cx.background_executor().advance_clock(VIEWPORT_SETTLE_DURATION)` 确定性推进；刷新窗口的 `Result` 用 `if cx.update_window(...).is_err()` 处理并记 `trace`，不得用 `let _ =` 吞错。
+  - `VisualTestContext` 中验证多帧流动动画时，先确认 `run_until_parked()` 正常返回，再用与 `tests/integration/controller.rs` 相同的 `window.simulate_next_frame(cx)` + `window.render_frame(cx)` 推进单帧。
+  - 释放对 `state.interaction`（`RefCell`）和 `inputs.graph`（`Entity`）的借用之后再调用 `inputs.on_event`，防止宿主回调在收到 `NodeHovered` 或 `CanvasDoubleClicked` 时重入更新图数据或读取控制器导致借用 panic。
+  - `library/node-graph` 必须保持 100% 与具体宿主产品无关：代码、测试与日志中不得出现任何产品名称、业务节点类型或设置键名。
+  - 所有源文件与代码草图不得含任何注释；`event_name`、`event_count` 等 `match` 保持穷举无 `_` 分支。
+- **日志**：
+
+  | 级别 | 消息 | 字段 | 时机 |
+  |---|---|---|---|
+  | `trace` | `graph event emitted` | `event`（新增 `"node_hovered"`、`"canvas_double_clicked"`）、`count`（悬停为 `0` 或 `1`，空白双击为 `0`） | 发出对应 `GraphEvent` 时 |
+  | `trace` | `edge flow frame requested` | `phase_px`、`active_edges` | 仅当 `animate_edges == true` 准备请求下一动画帧时 |
+  | `trace` | `edge flow settle refresh skipped` | 无 | 视口静置定时器到期时窗口已关闭 |
+  | `debug` | `graph controller not attached` | 无 | 未挂接时调用 `fit` 或 `fit_with_max_zoom`（复用现有消息） |
+
+  不在 `info` 及以上级别记录高频悬停、双击或逐帧动画事件。
+- **i18n**：无 i18n。`node-graph` 是通用图形控件，不产生任何用户可见文字。
+- **测试**：
+  - 单元测试（新增 6 个）：
+    - `library/node-graph/src/viewport.rs`：
+      - `zoom_range_with_max_zoom_clamps_to_bounds`：验证常规上限、`max_zoom > config.max_zoom`、`max_zoom < config.min_zoom` 以及 `NaN`、`0.0`、`-1.0`、`f32::INFINITY` 回退且不 panic。
+      - `fit_viewport_respects_capped_max_zoom`：小包围盒在 `padding = 0.4` 与 `with_max_zoom(1.4)` 下缩放恰好为 `1.4` 且内容居中。
+    - `library/node-graph/src/render.rs`：
+      - `dash_segments_split_polyline_and_advance_with_phase`：验证实线与间隙屏幕长度、相位周期回绕以及跨拐点连续拼接。
+      - `dash_segments_handle_degenerate_and_invalid_inputs`：验证空点列、单点、零长度线段、非正周期返回空且不 panic。
+    - `library/node-graph/src/element.rs`：
+      - `should_animate_edges_obeys_pause_and_idle_invariants`：穷举 `animated`、`reduced_motion`、`is_viewport_moving`、`has_visible_active_edges` 的布尔组合，验证仅全真条件为 `true`。
+      - `edge_stroke_colors_apply_active_override_and_focus_dimming`：验证 `active_color` 为 `None` 与 `Some` 时的活动色选取，以及焦点激活时非活动连线透明度乘以 `DIMMED_EDGE_OPACITY`、无焦点时保持原色。
+  - 集成测试（新增 10 个，均为 `#[gpui_kit::test]`）：
+    - `library/node-graph/tests/integration/interaction.rs`：
+      - `double_click_blank_emits_canvas_double_clicked_in_world_coords`：在非默认视口偏移与缩放下双击空白发出世界坐标 `CanvasDoubleClicked`，同时双击节点／连线仍发出 `NodeActivated`／`EdgeActivated`。
+      - `node_hover_emits_only_on_change_and_clears_on_leave_or_drag`：同节点内多次移动只发 1 次 `NodeHovered(Some(a))`；移到另一节点发 `Some(b)`；移到空白或触发 `MouseExitEvent` 发 `None`；在悬停节点上开始拖动时清空并发 `None`。
+      - `hidden_inactive_edges_are_not_hit_while_highlighted_edges_remain_hittable`：`EdgePresentation::new().with_visible(false)` 下双击隐藏连线位置发出 `CanvasDoubleClicked` 而非 `EdgeActivated`；加入 `highlighted_edges` 后该连线可被单击选中与双击激活。
+      - `removing_hovered_node_clears_hover_to_none`：悬停节点后通过 `GraphData::replace` 删除该节点，下一帧收到 `NodeHovered(None)`。
+    - `library/node-graph/tests/integration/render.rs`：
+      - `edge_presentation_controls_visibility_and_keeps_highlighted_edges`：通过 `capture` 核对 `node graph frame` 的 `visible_edges` 字段：`visible = true` 绘制全部可见连线，`visible = false` 且无焦点时为 `0`，设置 `highlighted_edges` 或选中端节点后仅保留活动连线且不触发 `edge path skipped`。
+      - `edge_flow_animation_requests_frames_only_when_active_and_idle`：通过 `capture` 计数 `edge flow frame requested`：`animated = false` 为 `0`；`animated = true` 但无活动连线为 `0`；设置 `highlighted_edges` 后 `>= 1`；切换 `reduced_motion = true` 或清空 `highlighted_edges` 后下一帧立即归 `0`。
+      - `edge_flow_animation_pauses_during_pan_zoom_and_drag_and_resumes_after_settle`：开启动画并高亮连线后，触发视口平移／缩放与节点拖拽期间 `edge flow frame requested` 为 `0`；结束拖拽或经 `advance_clock(Duration::from_millis(120))` + `run_until_parked()` 后渲染恢复 `>= 1`。
+    - `library/node-graph/tests/integration/virtualization.rs`：
+      - `edge_presentation_updates_do_no_graph_work`：在 5000 节点图上多次切换 `visible`、`active_color`、`highlighted_edges`、`animated`、`reduced_motion`，断言 `graph projection built`、`graph projection updated`、`spatial index rebuilt`、`edge geometry computed` 计数均为 `0`。
+    - `library/node-graph/tests/integration/controller.rs`：
+      - `fit_with_max_zoom_clamps_small_selection_to_cap`：对单个小节点调用 `fit_with_max_zoom(Some(&[id]), 0.4, 1.4, window)` 断言 `zoom` 为 `1.4` 且节点居中；验证 `max_zoom > config.max_zoom` 夹取到 `config.max_zoom`、`max_zoom < config.min_zoom` 夹取到 `config.min_zoom`，原有 `fit` 行为不变。
+      - `fit_with_max_zoom_ignores_invalid_max_zoom`：传入 `f32::NAN` 与 `-1.0` 时回退到 `config.max_zoom` 且不 panic。
+- **完成条件**：
+  - `cargo test -p node-graph --lib --locked` 报告 35 passed、1 ignored。
+  - `cargo test -p node-graph --test integration --locked` 报告 52 passed。
+  - `cargo clippy -p node-graph --all-targets --locked -- --deny warnings` 通过。
+  - `cargo fmt --check` 无输出。
+  - `git diff --check` 无输出。
+
 ## 7. 最终验收
 
 ### 7.1 命令
 
-模块负责人在第 7 波、全部任务合入后运行：
+模块负责人在第 8 波、全部任务合入后运行：
 
 | 命令 | 预期 |
 |---|---|
 | `cargo build -p node-graph --locked` | 成功，无警告 |
-| `cargo test -p node-graph --locked` | 单元测试 29 passed、1 ignored；集成测试 42 passed；示例编译成功 |
+| `cargo test -p node-graph --locked` | 单元测试 35 passed、1 ignored；集成测试 52 passed；示例编译成功 |
 | `cargo clippy -p node-graph --all-targets --locked -- --deny warnings` | 通过 |
 | `cargo fmt --check` | 无输出 |
 | `cargo metadata --locked --format-version 1 \| jq -r '.packages[] \| select(.name == "node-graph") \| .dependencies[] \| "\(.name) \(.kind // "normal") \(.path // "registry")"'` | 恰好四行：`gpui-kit normal registry`、`theme normal <仓库>/library/theme`、`tracing normal registry`、`gpui-kit dev registry`；没有任何路径含 `/crates/`，没有 `types`、`logging` |
@@ -876,7 +1094,11 @@ impl MiniMap {
 | 交互：多选整体拖动 | `interaction::multi_selection_drag_moves_selected_draggable_nodes`、`drag_snaps_each_node_to_grid` |
 | 交互：拖拽连线并通过与拒绝校验 | `interaction::connection_accepted_by_validator_emits_connected`、`connection_rejected_or_released_on_blank_emits_dropped` |
 | 交互：点击空白取消选择 | `interaction::click_blank_clears_selection` |
-| 交互：右键与双击事件 | `interaction::right_click_reports_context_target`、`double_click_activates_node_and_edge` |
+| 交互：右键与双击事件 | `interaction::right_click_reports_context_target`、`double_click_activates_node_and_edge`、`double_click_blank_emits_canvas_double_clicked_in_world_coords` |
+| 交互：节点悬停仅在变化时上报并在离开或拖拽时清空 | `interaction::node_hover_emits_only_on_change_and_clears_on_leave_or_drag`、`removing_hovered_node_clears_hover_to_none` |
+| 连线表现：显隐、隐藏命中过滤、活动色覆写与焦点降权 | `element::tests::edge_stroke_colors_apply_active_override_and_focus_dimming`；`render::edge_presentation_controls_visibility_and_keeps_highlighted_edges`；`interaction::hidden_inactive_edges_are_not_hit_while_highlighted_edges_remain_hittable` |
+| 连线表现：更新零图重算 | `virtualization::edge_presentation_updates_do_no_graph_work` |
+| 连线表现：虚线流动动画、零空闲重绘与平移缩放拖拽暂停 | `render::tests::dash_segments_split_polyline_and_advance_with_phase`、`dash_segments_handle_degenerate_and_invalid_inputs`；`element::tests::should_animate_edges_obeys_pause_and_idle_invariants`；`render::edge_flow_animation_requests_frames_only_when_active_and_idle`、`edge_flow_animation_pauses_during_pan_zoom_and_drag_and_resumes_after_settle` |
 | 受控：调用方不应用事件时回到原位 | `interaction::rejected_move_restores_position` |
 | 受控：非法数据被忽略并有 `warn` | `data::tests::duplicate_ids_keep_first`、`dangling_edges_are_ignored`；集成 `data::invalid_input_warns_once_per_reason`；`viewport::tests::invalid_config_falls_back` |
 | 虚拟化：5k 节点只创建视口或 overscan 内的元素 | `virtualization::five_thousand_nodes_render_only_visible_and_overscan` |
@@ -888,7 +1110,7 @@ impl MiniMap {
 | 旧版对照：吸附半径与选择规则 | `GraphConfig::default` 的 `connection_radius 20` 与 `viewport::tests::snap_matches_master_rounding`；`spatial::tests::port_grid_matches_brute_force`（旧补丁的候选与同距规则）；`spatial::tests::marquee_partial_and_contain_rules`（`SelectionMode.Partial`）；与阶段 0 记录的基准值逐项比较后填 §7.3 |
 | 渲染：`LevelOfDetail` 回调与节点按变换定位 | `render::node_elements_follow_viewport_transform`、`node_content_scales_with_zoom`、`detail_level_resolver_receives_zoom` |
 | 测量回传 | `render::unmeasured_node_reports_measured_size_once` |
-| 小地图与控制器 | `controller::*` 7 个测试 |
+| 小地图与控制器（含 `fit_with_max_zoom`） | `viewport::tests::zoom_range_with_max_zoom_clamps_to_bounds`、`fit_viewport_respects_capped_max_zoom`；`controller::*` 9 个测试 |
 
 ### 7.3 人工验收记录
 
@@ -905,7 +1127,7 @@ impl MiniMap {
 
 | [迁移规则的完成条件](../AGENTS.md#完成条件独立交付) | 证明 |
 |---|---|
-| 1. 契约与代码一致 | T1 的类型与规格逐项对照；`contracts.rs`、`controller.rs`、`minimap.rs` 与规格一致 |
+| 1. 契约与代码一致 | T1、T10 的类型与规格逐项对照；`contracts.rs`、`controller.rs`、`element.rs`、`minimap.rs` 与规格一致 |
 | 2. fmt、clippy、test 通过 | §7.1 前四条命令 |
 | 3. 模块验收项通过（本包无用户数据读写，无旧数据往返） | §7.2 全部条目 |
 | 4. 依赖边符合规则 | §7.1 的 `cargo metadata` 与 `cargo tree` 命令 |
