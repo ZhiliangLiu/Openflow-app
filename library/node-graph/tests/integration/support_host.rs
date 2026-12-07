@@ -197,6 +197,13 @@ pub fn host_point(x: f32, y: f32) -> gpui_kit::Point<Pixels> {
     point(px(x), px(y))
 }
 
+pub fn screen_world(viewport: Viewport, x: f32, y: f32) -> Point {
+    Point::new(
+        (x - viewport.offset.x) / viewport.zoom,
+        (y - viewport.offset.y) / viewport.zoom,
+    )
+}
+
 pub fn default_padding() -> f32 {
     let theme = ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None);
     f32::from(theme.style.space.node_padding)
@@ -222,6 +229,7 @@ pub fn node_with_port(
     size: Size,
     port: &str,
     side: node_graph::PortSide,
+    offset: f32,
 ) -> (GraphNode, PortRef) {
     let mut node = GraphNode::default();
     node.id = NodeId::new(id);
@@ -230,6 +238,7 @@ pub fn node_with_port(
     let mut graph_port = node_graph::GraphPort::default();
     graph_port.id = PortId::new(port);
     graph_port.side = side;
+    graph_port.offset = offset;
     node.ports = vec![graph_port];
     let mut port_ref = PortRef::default();
     port_ref.node = node.id.clone();

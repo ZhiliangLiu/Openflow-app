@@ -26,6 +26,7 @@ use gpui_kit::Pixels;
 use gpui_kit::Size as PixelSize;
 use gpui_kit::Stateful;
 use gpui_kit::Styled;
+use gpui_kit::Subscription;
 use gpui_kit::Window;
 use gpui_kit::div;
 use gpui_kit::fill;
@@ -56,6 +57,7 @@ use crate::edge_path::port_anchor;
 use crate::interaction::FrameInputs;
 use crate::interaction::Interaction;
 use crate::interaction::Preview;
+use crate::interaction::handle_key;
 use crate::interaction::register_listeners;
 use crate::render;
 use crate::viewport::ConfigIssue;
@@ -75,6 +77,7 @@ pub(crate) type NodeRenderer =
 const PADDING_TOLERANCE: f32 = 0.5;
 
 type PixelPoint = gpui_kit::Point<Pixels>;
+type KeyInputs = Rc<RefCell<Option<(Hitbox, Rc<FrameInputs>)>>>;
 
 #[non_exhaustive]
 pub struct NodeGraph {
@@ -240,6 +243,8 @@ struct CanvasState {
     theme_missing_warned: bool,
     created_logged: bool,
     edge_skip_warned: Rc<Cell<bool>>,
+    key_inputs: KeyInputs,
+    key_subscription: Option<Subscription>,
 }
 
 impl Default for CanvasState {
@@ -252,6 +257,8 @@ impl Default for CanvasState {
             theme_missing_warned: false,
             created_logged: false,
             edge_skip_warned: Rc::new(Cell::new(false)),
+            key_inputs: Rc::new(RefCell::new(None)),
+            key_subscription: None,
         }
     }
 }
@@ -605,6 +612,20 @@ impl GraphCanvas {
             on_event: self.on_event.clone(),
             validator: self.validator.clone(),
         });
+        *state.key_inputs.borrow_mut() = Some((hitbox.clone(), inputs.clone()));
+        if state.key_subscription.is_none() {
+            let key_inputs = state.key_inputs.clone();
+            let subscription = cx.observe_keystrokes(move |event, window, cx| {
+                let Some((hitbox, inputs)) = key_inputs.borrow().clone() else {
+                    return;
+                };
+                if !hitbox.is_hovered_at(window.mouse_position(), window) {
+                    return;
+                }
+                handle_key(&inputs, event, window, cx);
+            });
+            state.key_subscription = Some(subscription);
+        }
         trace!(
             visible_nodes = painted_nodes.len(),
             visible_edges = edges.len(),

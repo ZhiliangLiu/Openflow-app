@@ -709,7 +709,7 @@ pub(crate) const MIN_NODE_SIZE: f32 = 10.0;
   - 文件拖放提交时 GPUI 会合成一次左键 `MouseUpEvent`；状态为空闲时的松开一律忽略。
   - 拖动中不要修改 `GraphData`，也不要发出 `NodesMoved`；只在松开时发一次。宿主不应用事件时，下一帧节点按 `GraphData` 中的原位置绘制，这就是「被拒绝后复位」。
   - 连线校验器只在候选端口变化时调用，并缓存当前候选的结果；松开时对最终候选再调用一次，以使用最新业务规则（旧补丁的 `finish` 同样在松手时重新校验）。
-  - 不处理键盘：删除、复制、撤销等快捷键由 `ui` 处理，旧版也把 `delete-key-code` 设为 `null`。
+  - 除 Delete 与 Backspace 外不处理键盘：复制、撤销等快捷键由 `ui` 处理，旧版也把 `delete-key-code` 设为 `null`。Delete 与 Backspace 经 `App::observe_keystrokes` 观察，只在选区含连线且最后一次指针位置落在画布命中区内时发出一次 `EdgeRemoveRequested`；控件没有 `FocusHandle`，因此以指针位置限定作用域，其余按键保持未处理。
   - 节点内容自己处理滚轮并调用 `cx.stop_propagation()` 时，画布不会收到该滚轮事件，这是预期行为。
   - 不实现边缘自动平移（见 Q10）。
 - **日志与 i18n**：每个发出的事件记 `trace`，消息 `graph event emitted`，字段 `event`（变体的蛇形名称，如 `nodes_moved`）与 `count`（涉及的节点或连线数）；取消记 `trace` 消息 `graph interaction cancelled`。不在任何级别记录 ID 以外的内容。无 i18n。
@@ -727,10 +727,12 @@ pub(crate) const MIN_NODE_SIZE: f32 = 10.0;
   - `wheel_pans_and_ctrl_wheel_zooms_at_cursor`：缩放后指针下的世界坐标不变。
   - `pinch_zooms_at_cursor`。
   - `middle_drag_pans`。
+  - `pan_tool_drag_pans_canvas`：`GraphConfig.tool = Pan` 时左键在空白处拖动按 `ViewportChanged` 平移。
   - `resize_emits_single_node_resized`：尺寸不小于 10。
   - `file_drop_reports_world_position`。
+  - `delete_emits_edge_remove_requested`：选中连线后 Delete 与 Backspace 各发出一次，携带全部选中连线。
   - `lost_button_cancels_drag`：移动事件的 `pressed_button` 为 `None` 后松开，没有 `NodesMoved`，预览清空。
-- **完成条件**：`cargo test -p node-graph --test integration --locked interaction::` 报告 18 passed；实施者规则第 9 条的中间警告检查无输出，剩余警告只能来自 T8 才调用的 `fit_viewport`、`center_viewport`、`content_bounds`；`cargo fmt --check` 无输出。
+- **完成条件**：`cargo test -p node-graph --test integration --locked interaction::` 报告 20 passed；实施者规则第 9 条的中间警告检查无输出，剩余警告只能来自 T8 才调用的 `fit_viewport`、`center_viewport`、`content_bounds`；`cargo fmt --check` 无输出。
 
 ### T7 虚拟化与计数测试
 
