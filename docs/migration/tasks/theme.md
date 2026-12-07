@@ -296,11 +296,12 @@ flowchart LR
   | `hex_format_rounds_channels` | `format_hex_rgb(parse_hex_color("#409eff"))` 为 `#409eff`；0 到 255 每个灰度值 `v`，经 `Rgba → Hsla → Rgba` 后格式化仍为 `#vvvvvv`。 |
   | `contrast_matches_wcag_reference` | 白对黑为 21.0（误差 0.01）；`#1A1A1A` 对 `#FFFFFF` 为 17.40（误差 0.01，规格 Graphite Light 的值）；`#00000080` 对 `#FFFFFF` 与 `#808080` 对 `#FFFFFF` 相差不超过 0.06（alpha 0x80 为 128/255，不是精确 0.5，理论差 0.0547）。 |
   | `translucent_background_uses_worse_case` | 前景 `#000000`、背景 `#FFFFFF80` 的结果等于前景 `#000000` 对“`#FFFFFF80` 合成到纯黑”的比值。 |
+  | `translucent_foreground_and_background_use_worst_case` | 前景与背景都半透明时，结果等于前景分别合成到“背景合成到白”“背景合成到黑”后两个比值中的较小者。 |
   | `srgb_mix_matches_color_mix` | `#409eff` 与黑按 0.8 混合为 `#337ecc`，与白按 0.8 混合为 `#66b1ff`。 |
   | `raise_contrast_moves_lightness_until_minimum` | `#ffff00` 以 `Light` 对 `#FFFFFF`、`#F3F3F3` 调整后两者比值都不低于 4.5，且明度低于原色；`#000080` 以 `Dark` 对 `#161616` 调整后不低于 4.5；已达标的 `#1A1A1A` 对 `#FFFFFF` 原样返回。 |
   | `accent_hex_serde_writes_rrggbb` | 测试内定义带 `#[serde(with = "super::accent_hex", default)]` 字段的结构：`Some(#409eff)` 序列化为 `"#409eff"`，`None` 为 `null`；读取 `"#409EFF"` 得 `Some`，读取 `"#409eff80"`、`"#fff"`、`"409eff"` 得 `None`，读取 `null` 得 `None`。 |
 
-- **完成条件**　`cargo test -p theme --lib color::tests` 报告 7 passed、0 failed；`cargo build -p theme` 退出 0（允许 §3 所述的 `dead_code` 警告）。
+- **完成条件**　`cargo test -p theme --lib color::tests` 报告 8 passed、0 failed；`cargo build -p theme` 退出 0（允许 §3 所述的 `dead_code` 警告）。
 
 ### T3 风格令牌
 
@@ -693,7 +694,7 @@ cargo tree -d --workspace -e normal,dev | grep -E '^gpui'
 预期：
 
 - 前五条退出 0，无警告。
-- `cargo test -p theme --locked` 报告单元测试 24 passed、1 ignored（T2 7、T4 4、T5 4、T7 7+1、T9 2），集成测试 20 passed（`style` 2、`preference` 5、`registry` 13），0 failed。
+- `cargo test -p theme --locked` 报告单元测试 25 passed、1 ignored（T2 8、T4 4、T5 4、T7 7+1、T9 2），集成测试 20 passed（`style` 2、`preference` 5、`registry` 13），0 failed。
 - 第六条无输出：`theme` 没有路径依赖，不依赖 `crates/` 下任何包、`types` 或其他 `library/` 包。
 - 第七条输出恰为 `gpui-kit 0.12.0,gpui-pre 0.3.15`。
 - 第八条无输出（`grep` 退出码 1）：工作区只解析到一份 GPUI。

@@ -31,16 +31,27 @@ pub(crate) fn format_hex_rgb(color: Rgba) -> String {
 pub(crate) fn contrast_ratio(foreground: Hsla, background: Hsla) -> f32 {
     let foreground: Rgba = foreground.into();
     let background: Rgba = background.into();
-    let foreground = if foreground.a < 1. {
-        composite(foreground, background)
-    } else {
-        foreground
-    };
     if background.a < 1. {
         let over_white = composite(background, opaque(1., 1., 1.));
         let over_black = composite(background, opaque(0., 0., 0.));
-        relative_contrast(foreground, over_white).min(relative_contrast(foreground, over_black))
+        let foreground_white = if foreground.a < 1. {
+            composite(foreground, over_white)
+        } else {
+            foreground
+        };
+        let foreground_black = if foreground.a < 1. {
+            composite(foreground, over_black)
+        } else {
+            foreground
+        };
+        relative_contrast(foreground_white, over_white)
+            .min(relative_contrast(foreground_black, over_black))
     } else {
+        let foreground = if foreground.a < 1. {
+            composite(foreground, background)
+        } else {
+            foreground
+        };
         relative_contrast(foreground, background)
     }
 }
@@ -247,6 +258,38 @@ mod tests {
         assert_eq!(
             contrast_ratio(foreground.into(), background.into()),
             contrast_ratio(foreground.into(), over_black.into())
+        );
+    }
+
+    #[test]
+    fn translucent_foreground_and_background_use_worst_case() {
+        let foreground = parse_hex_color("#00000080").unwrap();
+        let background = parse_hex_color("#ffffff80").unwrap();
+        let over_white = super::composite(
+            background,
+            Rgba {
+                r: 1.,
+                g: 1.,
+                b: 1.,
+                a: 1.,
+            },
+        );
+        let over_black = super::composite(
+            background,
+            Rgba {
+                r: 0.,
+                g: 0.,
+                b: 0.,
+                a: 1.,
+            },
+        );
+        let foreground_white = super::composite(foreground, over_white);
+        let foreground_black = super::composite(foreground, over_black);
+        let expected = super::relative_contrast(foreground_white, over_white)
+            .min(super::relative_contrast(foreground_black, over_black));
+        assert_eq!(
+            contrast_ratio(foreground.into(), background.into()),
+            expected
         );
     }
 
