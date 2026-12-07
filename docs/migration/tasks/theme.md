@@ -193,13 +193,15 @@ flowchart LR
   serde.workspace = true
   serde_json.workspace = true
   thiserror.workspace = true
-  toml.workspace = true
   tracing.workspace = true
 
   [dev-dependencies]
   gpui-kit = { workspace = true, features = ["test-support"] }
   insta.workspace = true
+  toml.workspace = true
   ```
+
+  `toml` 在 T1 只有测试使用；为避免 `cargo build` 的未使用依赖警告，T1 把它放在 `[dev-dependencies]`，T8 实现 `load_palette` 时移到 `[dependencies]`。这是本包唯一允许 T1 之外修改 `Cargo.toml` 的改动，不新增依赖。
 
   `src/theme.rs` 依次为：`mod app_theme;`、`mod appearance;`、`mod color;`、`mod contrast;`、`mod kit;`、`mod palette;`、`mod registry;`、`mod style;`、`pub mod contracts;`、`pub use contracts::*;`。
 
@@ -292,7 +294,7 @@ flowchart LR
   |---|---|
   | `hex_parser_accepts_only_six_or_eight_digits` | 接受 `#409eff`、`#409EFF`、`#00000080`；拒绝 `409eff`、`#fff`、`#ffff`、` #409eff`、`#409eff `、`#40 9eff`、`#gggggg`、`#409eff0`、空串。 |
   | `hex_format_rounds_channels` | `format_hex_rgb(parse_hex_color("#409eff"))` 为 `#409eff`；0 到 255 每个灰度值 `v`，经 `Rgba → Hsla → Rgba` 后格式化仍为 `#vvvvvv`。 |
-  | `contrast_matches_wcag_reference` | 白对黑为 21.0（误差 0.01）；`#1A1A1A` 对 `#FFFFFF` 为 17.40（误差 0.01，规格 Graphite Light 的值）；`#00000080` 对 `#FFFFFF` 与 `#808080` 对 `#FFFFFF` 相差不超过 0.05。 |
+  | `contrast_matches_wcag_reference` | 白对黑为 21.0（误差 0.01）；`#1A1A1A` 对 `#FFFFFF` 为 17.40（误差 0.01，规格 Graphite Light 的值）；`#00000080` 对 `#FFFFFF` 与 `#808080` 对 `#FFFFFF` 相差不超过 0.06（alpha 0x80 为 128/255，不是精确 0.5，理论差 0.0547）。 |
   | `translucent_background_uses_worse_case` | 前景 `#000000`、背景 `#FFFFFF80` 的结果等于前景 `#000000` 对“`#FFFFFF80` 合成到纯黑”的比值。 |
   | `srgb_mix_matches_color_mix` | `#409eff` 与黑按 0.8 混合为 `#337ecc`，与白按 0.8 混合为 `#66b1ff`。 |
   | `raise_contrast_moves_lightness_until_minimum` | `#ffff00` 以 `Light` 对 `#FFFFFF`、`#F3F3F3` 调整后两者比值都不低于 4.5，且明度低于原色；`#000080` 以 `Dark` 对 `#161616` 调整后不低于 4.5；已达标的 `#1A1A1A` 对 `#FFFFFF` 原样返回。 |
