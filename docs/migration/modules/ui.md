@@ -10,7 +10,7 @@
 - **首页**：项目列表与选择、素材库、最近项目。
 - **工作区**：多标签与分栏的面板、画布面板、文档面板、悬浮 Agent、工具按钮、工作区菜单。
 - **画布视图**：通过 [node-graph](node-graph.md) 的受控接口承载节点、工具条、搜索、菜单和素材浏览器。
-- **文档视图**：用 GPUI Kit 的 `TextView` 预览、`Editor` 编辑原文。富文本后端经 [rich-text](rich-text.md) 的行为验收后选定。
+- **文档视图**：用 GPUI Kit 的 `TextView` 预览、`Editor` 编辑原文。富文本编辑使用自研的 [rich-text](rich-text.md)。
 - **Agent 界面**：会话列表、消息流（Markdown 渲染、思考、工具调用卡片、提问卡片、模型选择、上下文用量）、团队与自动化界面。
 - **设置**：供应商、模型、Agent、插件、语言、主题、日志面板与诊断包导出。
 - **插件 UI**由 `ui` 绘制。界面树、增量更新和用户事件使用 `app` 重导出的业务数据，通过 `AppHandle` 交接。
@@ -37,12 +37,12 @@
 - **不含业务逻辑**：画布规则、保存、生成、Agent 循环都在 `app` 及各业务 crate；`ui` 只把用户操作翻译为 `AppHandle` 调用，把 `AppEvent` 翻译为视图状态。
 - **不直接依赖业务 crate 的内部**：通过 `app` 重导出的数据类型。
 - **不写磁盘**（用户数据）：窗口状态等界面偏好也走 `AppHandle::update_settings`；`ui` 自己不用 `std::fs` 写。
-- 通用控件使用 GPUI Kit；画布与富文本控件使用 [node-graph](node-graph.md) 与 [rich-text](rich-text.md) 选定的实现。
+- 通用控件使用 GPUI Kit；画布与富文本控件使用自研的 [node-graph](node-graph.md) 与 [rich-text](rich-text.md)。
 - 不处理多租户页面与账号。
 
 ## 允许的依赖
 
-内部：`app`、`logging` 和经原型确认仍需保留的 `library/node-graph`、`library/rich-text` 适配包。业务数据经 `app` 的接口与重导出传入。TrumanMap 的 Bevy 编辑器与后续装配方式见 [trumanmap](trumanmap.md#进程与窗口)。第三方：
+内部：`app`、`logging` 和自研控件包 `library/node-graph`、`library/rich-text`。业务数据经 `app` 的接口与重导出传入。TrumanMap 的 Bevy 编辑器与后续装配方式见 [trumanmap](trumanmap.md#进程与窗口)。第三方：
 
 | 用途 | 选型 | 说明 |
 |---|---|---|
@@ -54,7 +54,7 @@
 | 语法高亮 | `tree-sitter` 及各语言语法 | 代码块、Markdown |
 | 打包 | `cargo-packager` 及其 updater | 安装、更新与旧数据根见 [迁移计划 §3.2](../MIGRATION_PLAN.md#32-发行与旧数据目录) |
 
-验证同时覆盖 GPUI Kit、画布和编辑器候选。用 `cargo tree -d` 与 `cargo metadata --locked` 检查原型，确保交换 `Entity`、`App`、`Window` 或 `AnyElement` 的包解析到同一个 GPUI 来源与版本。不引入 `gpui-shell` 或其他 JS 运行时。
+验证同时覆盖 GPUI Kit、画布与富文本编辑器原型。用 `cargo tree -d` 与 `cargo metadata --locked` 检查原型，确保交换 `Entity`、`App`、`Window` 或 `AnyElement` 的包解析到同一个 GPUI 来源与版本。不引入 `gpui-shell` 或其他 JS 运行时。
 
 ## 设计
 
@@ -146,7 +146,65 @@ Window
 
 ### 主题
 
-语义令牌集（背景层级、前景、强调、边框、状态色、间距尺度、圆角、字号、阴影），亮暗两套；组件按令牌取值，不写死颜色。尺寸体系 `xs/sm/md/lg`。桌面习惯：按钮用默认光标，仅链接用手形。
+语义令牌集（背景层级、前景、强调、边框、状态色、间距尺度、圆角、字号、阴影），亮暗两套；组件按令牌取值，不写死颜色。令牌、风格与调色板由 [theme](theme.md) 提供，`ui` 负责偏好读写与挂载，见 [theme 对其他模块的要求](theme.md#对其他模块的要求)。尺寸体系 `xs/sm/md/lg`。桌面习惯：按钮用默认光标，仅链接用手形。
+
+### 组件映射
+
+下表把 `master` 中用到的 Element Plus 组件与自研界面组件映射到 GPUI Kit 0.12（`gpui-component` 0.12.0）。规则：
+
+- **直接用**：使用 GPUI Kit 组件，不在 `ui` 中复制或改写其实现。
+- **组合**：由多个 Kit 组件拼成，只在 `ui` 中编写组合逻辑。
+- **自绘**：Kit 没有对应组件，在 `ui` 或 `library/` 控件包中自绘，颜色、尺寸与阴影取 [theme](theme.md) 的 `AppTheme`。
+
+尺寸统一用 Kit 的 `Size` 档，默认档由视觉风格决定，见 [theme 尺寸档](theme.md#尺寸档)。旧版 301 处 `size="small"` 不逐处映射，统一跟随默认档。用量按标签计数，复查命令：`git grep -h -o -E "<el-[a-z-]+" master -- '*.vue' | sort | uniq -c | sort -rn`；`ElMessage` 等函数调用用 `git grep -h -o -E "ElMessage(Box)?|ElNotification|ElLoading" master -- apps/web/src packages | sort | uniq -c`。
+
+| Element Plus（master） | 用量 | GPUI Kit | 处理 |
+|---|---|---|---|
+| `el-button` / `el-button-group` | 595 / 5 | `Button`、`ButtonGroup` | 直接用；变体 primary、默认、secondary、ghost、danger、link，另有纯图标按钮。Kit 中 Large 与 Medium 同高 |
+| `ElMessage` / `ElNotification` | 336 / 8 | `Notification` | 直接用；成功、警告、错误、信息，经 `Root` 的通知层显示 |
+| `el-input`（含 `type="textarea"`） | 111 | `Input`、`Textarea`、`InputGroup` | 直接用；前后缀用 `InputGroupAddon` |
+| `el-form` / `el-form-item` | 27 / 103 | `Form`、`Field` | 直接用；标签左置或上置，错误文本在控件下方 |
+| `el-dropdown` / `el-dropdown-item` | 20 / 88 | `DropdownButton`、`PopupMenu`、`ContextMenu` | 直接用；画布与文件树右键菜单使用同一套菜单 |
+| `el-select` / `el-option` / `el-option-group` | 50 / 85 / 10 | `Select`、`Combobox` | 直接用；需要筛选的用 `Combobox` |
+| `el-alert` | 72 | `Alert` | 直接用；Info、Success、Warning、Error |
+| `ElMessageBox` | 70 | `AlertDialog` | 直接用；删除确认逐项写明目标与范围 |
+| `el-dialog` | 57 | `Dialog`（`DialogHeader`、`DialogContent`、`DialogFooter`） | 直接用 |
+| `el-text` | 52 | `Label` | 直接用；文字层级取 `text/*` 令牌 |
+| `el-slider` | 51 | `Slider` | 直接用 |
+| `el-switch` | 35 | `Switch` | 直接用 |
+| `el-popover` | 35 | `Popover`、`HoverCard` | 直接用 |
+| `el-input-number` | 35 | `NumberInput` | 直接用 |
+| `el-table` / `el-table-column` / `el-table-v2` | 9 / 35 / 1 | `DataTable`、`Table` | 直接用；行数不定或可能很大的列表用 `DataTable`（虚拟化） |
+| `el-card` | 34 | `GroupBox` | 直接用 |
+| `el-tag` | 28 | `Tag` | 直接用 |
+| `el-radio-group` / `el-radio-button` / `el-radio` | 23 / 25 / 11 | `RadioGroup`、`Radio`、`ToggleGroup` | 直接用；`el-radio-button` 对应 `ToggleGroup` |
+| `el-tooltip` | 20 | `Tooltip` | 直接用 |
+| `el-checkbox` / `el-checkbox-group` | 18 / 5 | `Checkbox` | 直接用 |
+| `el-scrollbar` | 17 | `Scrollable` | 直接用 |
+| `el-tabs` / `el-tab-pane` | 4 / 10 | `TabBar`、`Tab` | 直接用；Underline 与 Segmented 变体 |
+| `el-progress` | 10 | `Progress`、`ProgressCircle` | 直接用 |
+| `el-segmented` | 7 | `TabBar`（Segmented）、`ToggleGroup` | 直接用 |
+| `el-image` / `el-image-viewer` | 6 / 5 | 无 | 自绘：图片元素加基于 `Dialog` 的查看器，支持缩放、平移、切换与 Escape 关闭 |
+| `el-divider` | 6 | `Separator` | 直接用 |
+| `el-tree` | 5 | `Tree` | 直接用 |
+| `el-popconfirm` | 5 | `Popover` + `Button` | 组合 |
+| `el-color-picker` | 4 | `ColorPicker` | 直接用 |
+| `el-collapse` | 4 | `Accordion`、`Collapsible` | 直接用 |
+| `el-input-tag` | 4 | `Input` + `Tag` | 组合 |
+| `el-skeleton` / `ElLoading` | 3 / 5 | `Skeleton`、`Spinner` | 直接用 |
+| `el-pagination` / `el-empty` / `el-badge` / `el-link` | 2 / 2 / 2 / 1 | `Pagination`、`Empty`、`Badge`、`Link` | 直接用 |
+
+| 自研组件（master） | GPUI Kit | 处理 |
+|---|---|---|
+| `components/agent/conversation/messageList.vue`、`attachmentList.vue` | `MessageScroller`、`Message`、`Bubble`、`Attachment` | 直接用；思考流卡片与工具调用卡片自绘 |
+| `components/agent/mentionMenu.vue`、`skillMenu.vue`，命令面板 | `Command`、`List` | 直接用 |
+| `components/settings/panels/general/keyInput.vue` | `Kbd` | 显示用 `Kbd`；按键录制自绘 |
+| `components/settings/**` | `Settings`、`SettingPage`、`SettingGroup`、`SettingField` | 直接用 |
+| 侧栏、窗口标题栏、状态栏、停靠面板 | `Sidebar`、`TitleBar`、`StatusBar`、Dock | 直接用 |
+| `components/videoPlayer.vue` | 无 | 自绘：画面由 [media](media.md) 提供帧，控件用 `Button`、`Slider`、`Tag` |
+| 画布节点与连线 | 无 | 由 [node-graph](node-graph.md) 与 `ui` 自绘 |
+
+各组件在两套风格、明暗模式和四个尺寸档下的视觉稿见 Openflow Figma 文件的 `Components` 页。
 
 ### 3D 与插件视图
 

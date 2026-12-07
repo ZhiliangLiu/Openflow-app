@@ -1,6 +1,6 @@
 # `node-graph`
 
-> 优先级：P1（轨道 A）　负责 agent：未分配　类型：library（候选适配层）　位置：`library/node-graph/`
+> 优先级：P1（轨道 A）　负责 agent：未分配　类型：library（自研控件）　位置：`library/node-graph/`
 
 ## 职责
 
@@ -36,20 +36,19 @@ GPUI 无限画布**控件**：视口（平移、缩放）、节点与连线的�
 
 ## 允许的依赖
 
-内部：无。第三方：
+内部：[theme](theme.md)，提供画布网格、连线、端口与节点表面的令牌。第三方：
 
 | 用途 | 选型 | 说明 |
 |---|---|---|
 | UI | 使用 [ui](ui.md) 的 GPUI Kit 同源 GPUI | 控件与 `ui` 交换同源 GPUI 类型 |
-| 图控件候选 | [FerrumFlow](https://github.com/tu6ge/ferrum-flow) | 2026-12-05 核查：97 Star，Apache-2.0，alpha；上游清单使用 `gpui 0.2.2`。先验证能否统一至 Kit 配对的 GPUI 来源 |
 | 几何 | 自带轻量 `Point`、`Rect`（`f32`） | 不引入额外库 |
 | 日志 | `tracing` | 只记录创建与降级，高频事件用 `trace` |
 
 ## 设计
 
-### 候选验证
+### 实现参考
 
-先验证 FerrumFlow 的受控图更新、可取消的拖动预览、端口与连线命中，以及大画布虚拟化。候选必须支持公开 API 接收调用方的图数据、还原未被接受的操作、交换同源 GPUI 类型。范围和选取条件见 [迁移计划 §2](../MIGRATION_PLAN.md#2-rust-应用结构)。通过后采用上游，适配包仅保留实际需要的接口；逐项记录不通过的能力，再决定缺口是否需要本包实现。
+本包自研，不依赖第三方图控件。可参考的开源实现与许可证规则见 [迁移计划 §3.3](../MIGRATION_PLAN.md#33-自研控件的参考项目)；行为以本文件的 master 参考与契约为准。
 
 ### 坐标与视口
 
@@ -135,7 +134,7 @@ pub struct GraphConfig { pub min_zoom: f32, pub max_zoom: f32, pub snap: Option<
 ```
 
 - `NodeId`、`PortId`、`EdgeId` 是本包自己的字符串新类型；`ui` 与 `canvas` 的 ID 之间由 `ui` 转换。
-- `GraphData::new` 构造每个打开图的投影，`replace` 只在已确认的图数据变化时提交，复用未变化项的索引和几何。原型通过后按所选后端最小化该接口。
+- `GraphData::new` 构造每个打开图的投影，`replace` 只在已确认的图数据变化时提交，复用未变化项的索引和几何。
 - 调用方传入重复 ID、不存在的端口或连线引用：控件忽略该项并以 `warn` 记录（每个原因每个会话一次），不 panic。
 - 所有事件处理在前台线程调用。
 
@@ -179,7 +178,6 @@ pub struct GraphConfig { pub min_zoom: f32, pub max_zoom: f32, pub snap: Option<
 
 ## 待定问题
 
-- **FerrumFlow 集成**：优先尝试上游兼容发布版或由上游接受的精确 Git 修订。若不能合并 GPUI 依赖或不能达到受控与性能验收，保留实测记录，再定最小补齐范围。
 - **连线绘制方式**：GPUI `paint_path` 的曲线精度与性能；超大连线数可能需要合并路径或自定义着色器（阶段 0 验证）。
 - **节点元素的测量回传时机**：避免布局循环，建议"首帧用提示尺寸，测量后下一帧更新"。
 - **是否内置小地图**：建议内置，因为旧版有，且依赖空间索引。
