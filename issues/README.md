@@ -11,6 +11,7 @@
 | [`agent-legacy-fixtures.md`](agent-legacy-fixtures.md) | agent | 旧自动化夹具仍是合成样本，缺少真实录制。 |
 | [`agent-logging-redaction.md`](agent-logging-redaction.md) | agent | 日志字段没有提示词/回复/附件正文/工具参数不泄露的回归测试。 |
 | [`agent-mentions-snapshot.md`](agent-mentions-snapshot.md) | agent | 提及没有校验与快照，视频附件没有请求投影。 |
+| [`agent-patch-grammar.md`](agent-patch-grammar.md) | agent | `apply_patch` 只支持 Codex 补丁语法的核心子集。 |
 | [`agent-prompt-snapshot.md`](agent-prompt-snapshot.md) | agent | 系统提示词条件块、插值和长度上限没有快照验收。 |
 | [`agent-reasoning-replay-coverage.md`](agent-reasoning-replay-coverage.md) | agent | 推理回传的供应商/协议/连接修订范围与排除没有自动化验证。 |
 | [`agent-run-preparation.md`](agent-run-preparation.md) | agent | 运行准备阶段缺少会话命名、思考档语义、技能命令与资源优先级。 |
