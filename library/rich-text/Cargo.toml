@@ -9,3 +9,13 @@ publish.workspace = true
 path = "src/rich_text.rs"
 
 [dependencies]
+gpui-kit.workspace = true
+html5ever.workspace = true
+markdown.workspace = true
+markup5ever_rcdom.workspace = true
+theme.workspace = true
+tracing.workspace = true
+unicode-segmentation.workspace = true
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }

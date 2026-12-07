@@ -304,7 +304,20 @@ flowchart LR
 
 ### 强调色覆盖
 
-`ThemePreference::accent_override` 为 `Some(color)` 时，`AppTheme::resolve` 用它替换 `accent/default` 与 `border/focus`，并派生其余强调色：Light 下 `accent/hover` 与黑色按 80:20 混合，Dark 下与白色按 80:20 混合；`accent/subtle` 为该色 10%（Light）或 16%（Dark）透明度；`accent/text` 在该色与 `surface/panel` 对比不足 4.5 时，沿明度方向调整到满足为止。`text/on_accent` 在白色与 `surface/canvas` 之间取对比度更高者。`canvas/edge_active` 与 `state/selected` 同样跟随覆盖色。
+`ThemePreference::accent_override` 为 `Some(color)` 时，`AppTheme::resolve` 以它替换 `accent/default`，并派生其余强调色：
+
+| 令牌 | 派生规则 |
+|---|---|
+| `accent/default` | 覆盖色，alpha 设为 1。 |
+| `accent/hover` | Light 下与黑色按 80:20 混合，Dark 下与白色按 80:20 混合。 |
+| `accent/subtle` | 覆盖色的 alpha 0.10（Light）或 0.16（Dark）。 |
+| `accent/text` | 对 `surface/panel`、`surface/canvas`、`surface/node`、`surface/raised`、`surface/sunken` 五个表面都达到 4.5；不足时沿明度方向调整到满足为止。 |
+| `text/on_accent` | 在白色、黑色、`surface/canvas`、`surface/panel` 中取对 `accent/default` 与 `accent/hover` 最小对比度最高者，相等取白色。 |
+| `border/focus` | 对 `surface/panel`、`surface/sunken` 达到 3；不足时沿明度方向调整到满足为止。 |
+| `canvas/edge_active` | 对 `surface/canvas` 达到 3；不足时沿明度方向调整到满足为止。 |
+| `state/selected` | 覆盖色，alpha 保留调色板原 `state/selected` 的 alpha。 |
+
+`accent/default` 本身不调整，以保留用户选择的品牌色；派生结果必须满足[对比度](#对比度)全表。焦点环与选中连线允许偏离覆盖色本身，以换取可读性。
 
 ### 外部调色板
 
@@ -450,10 +463,13 @@ pub struct AppTheme {
 impl gpui_kit::Global for AppTheme {}
 
 impl AppTheme {
-    pub fn resolve(style: &StyleTokens, palette: &ColorPalette, mode: ResolvedMode, accent_override: Option<Rgba>) -> AppTheme;
+    pub fn resolve(style: StyleTheme, palette: &ColorPalette, mode: ResolvedMode, accent_override: Option<Rgba>) -> AppTheme;
     pub fn shadow(&self, elevation: Elevation) -> Vec<BoxShadow>;
     pub fn top_highlight(&self) -> Option<BoxShadow>;
 }
+
+pub fn install(theme: AppTheme, cx: &mut gpui_kit::App);
+pub fn apply_to_kit(theme: &AppTheme, kit: &mut gpui_kit::component::Theme);
 
 impl AppearanceMode {
     pub fn resolve(self, system: Option<ResolvedMode>) -> ResolvedMode;
@@ -472,20 +488,74 @@ impl ThemeRegistry {
 #[derive(Clone, Copy, Debug)]
 pub enum PaletteFormat { Json, Toml }
 
+pub fn install(theme: AppTheme, cx: &mut gpui_kit::App);
 pub fn apply_to_kit(theme: &AppTheme, kit: &mut gpui_kit::component::Theme);
 ```
 
 | 项 | 说明 |
 |---|---|
-| `ThemePreference` | 缺省为 `Precision`、`graphite`、`Dark`、无覆盖；缺失字段取缺省值，未知字段忽略。`accent_override` 序列化为 `#rrggbb` |
+| `ThemePreference` | 缺省为 `Precision`、`graphite`、`Dark`、无覆盖；缺失字段取缺省值，未知字段忽略。`accent_override` 序列化为 `#rrggbb`；读取非法颜色时回落为 `None`，其余字段照常读取 |
 | `PaletteId` | 内置为 `graphite`、`paper`、`tide` |
 | `AppearanceMode::resolve` | `System` 取 `system`，`system` 为 `None` 时为 `Dark` |
 | `ThemeRegistry::resolve` | 调色板 id 未注册时使用 `graphite` 并记 `warn`，从不失败 |
+| `AppTheme::resolve` | `style` 决定 `StyleTokens::for_style` 与 `style_theme`；`accent_override` 按[强调色覆盖](#强调色覆盖)派生 |
 | `AppTheme::shadow` | 返回该层级的投影序列；值为零的投影（如 Precision 的面板）返回空序列 |
 | `AppTheme::top_highlight` | `highlight.offset_y` 为 0 时返回 `None` |
-| `apply_to_kit` | 在 `gpui_kit::component::Theme::update(cx, \|kit\| apply_to_kit(&theme, kit))` 中调用。确定映射：`mode` ← `ResolvedMode`，`background` ← `surface.canvas`，`popover` ← `surface.panel`，`foreground` ← `text.primary`，`muted` ← `surface.sunken`，`border` ← `border.default`，`primary` ← `accent.default`，`danger` ← `status.danger`，`radius` ← `style.radius.md`。Kit 的其余字段见[待定问题](#待定问题) |
+| `install` | 依次 `cx.set_global(theme.clone())`、`Theme::change(mode, None, cx)`、`Theme::update(cx, \|kit\| apply_to_kit(&theme, kit))`。调用前须已执行 `gpui_kit::init(cx)`；`ui` 与示例只调用本函数 |
+| `apply_to_kit` | 颜色与几何映射见下表；未列出的图表色与基础色保持 Kit 自带值 |
 
-`Hsla`、`Rgba`、`BoxShadow` 为经 GPUI Kit 再导出的 GPUI 类型。本包是 `library/` 控件基础设施，契约中的 GPUI 类型只在 `ui` 与 `library/` 控件包之间交换，不进入业务 crate。`Hsla` 与 `Rgba` 不带 serde 实现；`ThemePreference::accent_override` 用本包的十六进制适配器以 `#rrggbb` 读写。
+`apply_to_kit` 的完整映射（左列为 Kit 字段，右列为 `AppTheme` 来源）：
+
+| Kit 字段 | 来源 |
+|---|---|
+| `mode` | `mode` |
+| `background` | `surface.canvas` |
+| `popover` / `popover_foreground` | `surface.panel` / `text.primary` |
+| `foreground` | `text.primary` |
+| `muted` / `muted_foreground` | `surface.sunken` / `text.muted` |
+| `border` / `input` / `window_border` | `border.default` |
+| `primary` / `primary_hover` / `primary_active` | `accent.default` / `accent.hover` / `accent.hover` |
+| `primary_foreground` | `text.on_accent` |
+| `danger` / `danger_hover` / `danger_active` / `danger_foreground` | `status.danger` / `status.danger` / `status.danger` / `text.on_accent` |
+| `success`、`warning`、`info` 及各自 `_hover`、`_active`、`_foreground` | 对应 `status.*` 与 `text.on_accent` |
+| `accent` / `accent_foreground` | `accent.subtle` / `text.primary` |
+| `secondary` / `secondary_hover` / `secondary_active` / `secondary_foreground` | `surface.raised` / `state.hover` / `state.pressed` / `text.primary` |
+| `ring` / `drag_border` | `border.focus` |
+| `selection` / `drop_target` / `list_active` / `tab_active` / `table_active` | `state.selected` |
+| `caret` | `text.primary` |
+| `link` / `link_hover` / `link_active` | `accent.text` / `accent.hover` / `accent.default` |
+| `list` / `list_hover` / `list_even` / `list_head` | `surface.panel` / `state.hover` / `surface.sunken` / `surface.raised` |
+| `list_active_border` / `table_active_border` | `border.focus` |
+| `list_highlight_foreground` | `accent.text` |
+| `table` / `table_hover` / `table_even` / `table_head` / `table_foot` | `surface.panel` / `state.hover` / `surface.sunken` / `surface.raised` / `surface.sunken` |
+| `table_head_foreground` / `table_foot_foreground` | `text.secondary` |
+| `table_row_border` | `border.subtle` |
+| `tab` / `tab_bar` / `tab_bar_segmented` / `tab_foreground` / `tab_active_foreground` | `surface.panel` / `surface.sunken` / `surface.raised` / `text.secondary` / `text.primary` |
+| `sidebar` / `sidebar_border` / `sidebar_foreground` | `surface.panel` / `border.default` / `text.secondary` |
+| `sidebar_accent` / `sidebar_accent_foreground` | `state.selected` / `text.primary` |
+| `sidebar_primary` / `sidebar_primary_foreground` | `accent.default` / `text.on_accent` |
+| `scrollbar` / `scrollbar_thumb` / `scrollbar_thumb_hover` | `surface.sunken` / `border.default` / `text.muted` |
+| `button` / `button_hover` / `button_active` / `button_foreground` | `surface.raised` / `state.hover` / `state.pressed` / `text.primary` |
+| `button_primary` / `button_primary_hover` / `button_primary_active` / `button_primary_foreground` | `accent.default` / `accent.hover` / `accent.hover` / `text.on_accent` |
+| `button_secondary` / `button_secondary_hover` / `button_secondary_active` / `button_secondary_foreground` | `surface.raised` / `state.hover` / `state.pressed` / `text.primary` |
+| `button_danger`、`button_success`、`button_warning`、`button_info` 及各自 `_hover`、`_active`、`_foreground` | 对应 `status.*` 与 `text.on_accent` |
+| `group_box` / `group_box_foreground` | `surface.panel` / `text.primary` |
+| `description_list_label` / `description_list_label_foreground` | `surface.sunken` / `text.secondary` |
+| `progress_bar` / `slider_thumb` | `accent.default` |
+| `slider_bar` / `switch` / `skeleton` | `border.default` / `surface.sunken` / `surface.sunken` |
+| `switch_thumb` | `surface.panel` |
+| `title_bar` / `title_bar_border` | `surface.panel` / `border.default` |
+| `status_bar` / `status_bar_border` | `surface.sunken` / `border.default` |
+| `overlay` | `surface.scrim` |
+| `radius` / `radius_lg` | `style.radius.md` / `style.radius.lg` |
+| `font_size` | `style.font.size_md` |
+| `shadow` / `focus_ring` | `true` |
+
+`Hsla`、`Rgba`、`BoxShadow` 为经 GPUI Kit 再导出的 GPUI 类型。本包是 `library/` 控件基础设施，契约中的 GPUI 类型只在 `ui` 与 `library/` 控件包之间交换，不进入业务 crate。GPUI 0.3.15 的 `Hsla` 与 `Rgba` 自带 serde（写出 `#rrggbbaa`、接受 `#rgb`）；`ThemePreference::accent_override` 仍用本包的十六进制适配器以 `#rrggbb` 读写，以保证偏好格式稳定。
+
+### 令牌结构
+
+`ColorPalette`、`ColorTokens`、`StyleTokens` 及其子结构是封闭值类型：字段公开、不加 `#[non_exhaustive]`、不实现 `Default`。控件包与测试需要构造假值，结构体字面量是契约的一部分。新增字段按稳定性规则只增不删，并在同一变更中更新所有构造点。
 
 ### 需要的端口
 
@@ -532,7 +602,7 @@ pub struct ContrastFailure { pub mode: ResolvedMode, pub foreground: &'static st
 ## 对其他模块的要求
 
 - **`ui`**：
-  - 启动时、首帧前用 `ThemeRegistry::resolve` 生成 `AppTheme`，`cx.set_global` 后调用 `apply_to_kit`；偏好或系统外观变化时整体替换。
+  - 启动时、首帧前用 `ThemeRegistry::resolve` 生成 `AppTheme`，调用 `theme::install` 挂载并投影到 Kit；偏好或系统外观变化时整体重新解析并再次调用 `install`。
   - 读取旧键 `ui.theme` → `appearance`（非法值按 `Dark`），`ui.primaryColor` → `accent_override`（值等于旧缺省 `#409eff` 时视为未覆盖）；新键使用 `ui.theme_style`、`ui.theme_palette`，按 [ui 数据格式](ui.md#数据格式) 规则保留未知键。`ui.radius` 不再读取但保留原值。
   - 连线着色设置 `canvasEdgeColorMode` 为 `"theme"` 时使用 `canvas/edge` 与 `canvas/edge_active`。
   - 不硬编码颜色、圆角与阴影，见 [ui 验收](ui.md#验收与测试)。
@@ -563,6 +633,8 @@ pub struct ContrastFailure { pub mode: ResolvedMode, pub foreground: &'static st
 
 ## 待定问题
 
-- **Kit 字段映射范围**：上表之外，GPUI Kit `Theme` 的其余颜色字段（列表、选择、滚动条、输入、提示、图表等）的名称与语义需对照固定版本源码核实后补齐映射。建议实施时逐字段列入本文档，无对应令牌的字段从已有令牌派生而不新增令牌。
 - **外部调色板的位置与发现**（所有者问题）：外部调色板文件放在应用数据目录的哪个子目录、是否在设置界面提供导入。依赖 `ui` 与 `workspace` 的设置布局。建议放在应用数据目录 `themes/`，由 `ui` 经 `app` 列出。
 - **字号与 `fontScale`**：`font/size_*` 是否在 `fontScale` 之上再乘以缩放，或改为以 rem 表示。建议令牌以 rem 基准下的像素给出，`ui` 统一缩放 rem 基准。
+- **规则值没有令牌**：焦点环宽度与偏移、禁用不透明度、按压位移、浮层不透明度都没有 `StyleTokens` 字段，`ui` 需要它们。是否作为新令牌加入契约待定；令牌只增不删。
+- **设计稿对齐输入**：仓库内还没有导出的 Figma 变量清单及约定格式，设计稿对齐测试暂不实现。
+- **`System` 取不到系统外观**：GPUI 0.3.15 的窗口外观总是有值，`ui` 何时传 `None` 由 `ui` 施工单确定。

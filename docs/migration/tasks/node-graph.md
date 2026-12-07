@@ -34,7 +34,7 @@ theme 的风格令牌类型为 `Pixels`，本包作为世界单位使用时用 `
 - T5 需要 T2、T4，以及 theme 的 T3、T7、T8。
 - T6 需要 T5。
 - T7 需要 T4、T5、T6。
-- T8 需要 T6，以及待定问题 Q1 在模块规格中定稿。
+- T8 需要 T6。
 - T9 需要 T6。
 
 ### 3.3 并行分组
@@ -46,7 +46,7 @@ theme 的风格令牌类型为 `Pixels`，本包作为世界单位使用时用 `
 | 3 | T4 `GraphData` 受控投影 | T3 已合入 | 投影、增量索引、非法输入处理 |
 | 4 | T5 元素与绘制 | T2、T4 与 theme T3、T7、T8 已合入 | `NodeGraph` 元素、绘制、测试宿主 |
 | 5 | T6 交互与事件 | T5 已合入 | 交互状态机与事件 |
-| 6 | T7 虚拟化与计数测试、T8 `GraphController` 与小地图、T9 示例 | T6 已合入；T8 另需 Q1 定稿 | 虚拟化与零重算证明；控制器、小地图；2k/5k 示例与人工计时 |
+| 6 | T7 虚拟化与计数测试、T8 `GraphController` 与小地图、T9 示例 | T6 已合入 | 虚拟化与零重算证明；控制器、小地图；2k/5k 示例与人工计时 |
 | 7 | 最终验收（模块负责人） | T1–T9 已合入 | §7 的全部命令结果与人工记录 |
 
 ### 3.4 文件归属与合并
@@ -147,15 +147,15 @@ ui 视图
 - **接口**：
   - ID 新类型 `NodeId`、`PortId`、`EdgeId`：内部为 `Arc<str>`，派生 `Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord`；提供 `new(id: impl Into<Arc<str>>) -> Self`、`as_str(&self) -> &str`、`From<&str>`、`From<String>`、`Display`。`ui` 负责与 `canvas` 的 ID 互转。
   - 几何值类型 `Point { x, y }`、`Size { width, height }`、`Rect { origin, size }`：`f32` 公共字段，派生 `Clone, Copy, Debug, Default, PartialEq`，提供 `const fn new`。`Rect` 另提供 `from_corners(a, b)`（任意两角，宽高非负）、`right()`、`bottom()`、`center()`、`contains(Point)`（闭区间）、`intersects(&Rect)`（闭区间）、`intersection_area(&Rect)`（无重叠为 0）、`contains_rect(&Rect)`、`inflate(f32)`、`union(&Rect)`。这三个类型是不会增字段的值类型，不加 `#[non_exhaustive]`。
-  - 带公共字段的图数据类型 `GraphNode`、`GraphPort`、`GraphEdge`、`PortRef`、`Viewport`、`GraphConfig` 按 `crates/AGENTS.md` 规则加 `#[non_exhaustive]` 并实现 `Default`；调用方用 `let mut node = GraphNode::default();` 后逐字段赋值。缺省值：`GraphNode` 的 `draggable` 为 `true`、`resizable` 为 `false`、`layer` 为 0、`size` 为 `None`；`Viewport` 为 `offset (0, 0)`、`zoom 1.0`；`GraphConfig` 为 `min_zoom 0.2`、`max_zoom 8.0`、`snap None`、`grid GridStyle::Dots`、`connection_radius 20.0`（旧版缩放范围与 Vue Flow 1.48.2 的缺省吸附半径）。
-  - `GraphPort.offset`：端口中心沿所在边、距该边起点（左上角）的世界距离。`Left`、`Right` 从顶边向下量，`Top`、`Bottom` 从左边向右量。
+  - 带公共字段的图数据类型 `GraphNode`、`GraphPort`、`GraphEdge`、`PortRef`、`Viewport`、`GraphConfig` 按 `crates/AGENTS.md` 规则加 `#[non_exhaustive]` 并实现 `Default`；调用方用 `let mut node = GraphNode::default();` 后逐字段赋值。缺省值：`GraphNode` 的 `draggable` 为 `true`、`resizable` 为 `false`、`layer` 为 0、`size` 为 `None`；`GraphPort` 的 `direction` 为 `Output`；`Viewport` 为 `offset (0, 0)`、`zoom 1.0`；`GraphConfig` 为 `min_zoom 0.2`、`max_zoom 8.0`、`snap None`、`grid GridStyle::Dots`、`connection_radius 20.0`、`tool GraphTool::Select`（旧版缩放范围与 Vue Flow 1.48.2 的缺省吸附半径）。
+  - `GraphPort.offset`：端口中心沿所在边、距该边起点（左上角）的世界距离。`Left`、`Right` 从顶边向下量，`Top`、`Bottom` 从左边向右量。`direction` 取 `Input` 或 `Output`，校验回调未判断方向时控件允许任意方向。
   - `Selection`：私有字段，派生 `Clone, Debug, Default, PartialEq, Eq`；内部保存按插入顺序去重的 `Vec<NodeId>`、`Vec<EdgeId>` 和对应 `HashSet`，使 5k 节点逐个判断选中时不是平方复杂度。方法 `new(nodes: impl IntoIterator<Item = NodeId>, edges: impl IntoIterator<Item = EdgeId>) -> Self`、`nodes(&self) -> &[NodeId]`、`edges(&self) -> &[EdgeId]`、`contains_node(&self, &NodeId) -> bool`、`contains_edge(&self, &EdgeId) -> bool`、`is_empty(&self) -> bool`。
-  - 枚举 `PortSide { Top, Right, Bottom, #[default] Left }`、`EdgeStyle { #[default] Bezier, Polyline }`、`GridStyle { #[default] Dots, Hidden }`、`DetailLevel { #[default] Full, Simplified }` 派生 `Clone, Copy, Debug, Default, PartialEq, Eq, Hash`；`GraphTarget { Canvas, Node(NodeId), Edge(EdgeId) }` 与 `DropPayload { Files(Vec<PathBuf>) }` 派生 `Clone, Debug, PartialEq, Eq`。除 `PortSide` 外全部 `#[non_exhaustive]`。`PortRef` 另派生 `Eq, Hash`。这些形状由规格文字和 master 行为推出，规格未列字段，见 Q2。
+  - 枚举 `PortSide { Top, Right, Bottom, #[default] Left }`、`PortDirection { #[default] Output, Input }`、`EdgeStyle { #[default] Bezier, Polyline }`、`GridStyle { #[default] Dots, Hidden }`、`DetailLevel { #[default] Full, Simplified }`、`GraphTool { #[default] Select, Pan, Marquee }` 派生 `Clone, Copy, Debug, Default, PartialEq, Eq, Hash`；`GraphTarget { Canvas, Node(NodeId), Edge(EdgeId) }` 与 `DropPayload { Files(Vec<PathBuf>) }` 派生 `Clone, Debug, PartialEq, Eq`。除 `PortSide` 外全部 `#[non_exhaustive]`。`PortRef` 另派生 `Eq, Hash`。这些形状与字段由模块规格的契约固定。
   - `GraphEvent` 与规格逐字一致，加 `#[non_exhaustive]`，派生 `Clone, Debug, PartialEq`。
   - `element.rs`：`NodeGraph` 全部字段私有，构建器方法签名与规格一致，后调用覆盖先调用；`impl IntoElement for NodeGraph`（`type Element = Stateful<Div>`），T1 版本只返回 `div().id(self.id)`，T5 换成完整实现。四个回调以 `Rc<dyn Fn…>` 保存，类型别名为 `pub(crate)`。
-  - `data.rs`：`pub struct GraphData` 带私有占位字段，`new` 返回空图，`replace` 不做事；参数名加下划线前缀以免未使用警告，T4 去掉前缀。
+  - `data.rs`：`GraphData` 桩带私有占位字段，`new` 返回空图，`replace` 不做事；参数名加下划线前缀以免未使用警告，T4 去掉前缀。
   - `interaction.rs`：见代码草图，函数体为空或返回缺省值，参数名加下划线前缀；`preview` 返回 `&self.preview`。T6 可以再加字段。
-  - `controller.rs`、`minimap.rs`：`#[non_exhaustive] pub struct GraphController {}`、`#[non_exhaustive] pub struct MiniMap {}`，不加方法；方法由 T8 按 Q1 定稿后的规格添加。
+  - `controller.rs`、`minimap.rs`：`#[non_exhaustive] pub struct GraphController {}`、`#[non_exhaustive] pub struct MiniMap {}`，不加方法；方法由 T8 按模块规格的契约添加。
 - **步骤**：
   1. 把 `library/node-graph/Cargo.toml` 替换为代码草图中的内容，保留现有 `[package]` 与 `[lib] path = "src/node_graph.rs"`。
   2. 把 `src/node_graph.rs` 整体替换为私有模块声明：`mod contracts; mod controller; mod data; mod edge_path; mod element; mod interaction; mod minimap; mod render; mod spatial; mod viewport;`，再加 `pub use contracts::*;`。原来的 `pub mod contracts;` 删除，使公共面只经重导出暴露。
@@ -213,6 +213,7 @@ pub struct GraphConfig {
     pub snap: Option<f32>,
     pub grid: GridStyle,
     pub connection_radius: f32,
+    pub tool: GraphTool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -230,6 +231,9 @@ pub enum GraphEvent {
     EdgeActivated(EdgeId),
     ContextMenu { target: GraphTarget, position: Point },
     Drop { position: Point, payload: DropPayload },
+    MiniMapNodeClicked(NodeId),
+    MiniMapNodeActivated(NodeId),
+    MiniMapNodeHovered(Option<NodeId>),
 }
 ```
 
@@ -447,11 +451,11 @@ pub(crate) fn marquee_selects(node: Rect, marquee: Rect, rule: MarqueeRule) -> b
   4. 在 `edge_path.rs` 实现 `EdgeStyle::Polyline`：源边为 `Left`/`Right` 时 `points = [from, (mx, from.y), (mx, to.y), to]`，`mx = (from.x + to.x) / 2`；为 `Top`/`Bottom` 时 `points = [from, (from.x, my), (to.x, my), to]`。`samples = points`。
   5. `bounds` 取 `samples` 的包围盒；`distance_to` 取点到相邻采样点线段的最小距离。
   6. 在 `spatial.rs` 实现 `SpatialIndex`：均匀网格，单元边长常量 `INDEX_CELL_SIZE = 256.0`，单元键 `(i32, i32)`；一个项覆盖超过 64 个单元时改放进「超大项」列表，每次查询都检查它。`query` 返回与查询矩形闭区间相交（含零面积矩形贴边）的项，去重后按 `order` 升序，`order` 相同时按插入先后。
-  7. 在 `spatial.rs` 实现 `PortGrid`：单元边长常量 `PORT_CELL_SIZE = 32.0`；`nearest` 遍历覆盖 `[point − radius, point + radius]` 的全部单元，跳过 `exclude`，候选条件为距离平方 `<= radius²`，取距离平方最小者，相等时取 `(节点序号, 端口序号)` 字典序较小者。`radius` 非有限或 `< 0` 时返回 `None`。
+  7. 在 `spatial.rs` 实现 `PortGrid`：单元边长常量 `PORT_CELL_SIZE = 32.0`；`nearest` 遍历覆盖 `[point − radius, point + radius]` 的全部单元，跳过 `exclude`，候选条件为距离平方 `<= radius²`，取距离平方最小者，相等时取 `(节点序号, 端口序号)` 字典序较小者。查询前把 `radius` 夹到 `PORT_QUERY_MAX_RADIUS = 1024.0` 世界单位（约 65×65 个单元），巨大有限半径不会遍历海量单元。`radius` 非有限或 `< 0` 时返回 `None`。
   8. 在 `spatial.rs` 实现 `marquee_selects`：`Partial` 要求 `intersection_area > 0`，`Contain` 要求 `marquee.contains_rect(node)`。零尺寸节点在 `Partial` 下永不入选，在 `Contain` 下位于框内即入选。
 - **注意事项与陷阱**：
   - 旧补丁按吸附半径设格宽、只查九宫格；这里改为固定格宽、按半径覆盖单元，查询结果相同，但端口网格不必随 `GraphConfig.connection_radius` 重建。旧补丁的 `reach = radius + 250` 节点包围盒过滤对边上的端口不起作用，丢弃。
-  - 旧版在同距时优先「与起点类型相反」的端口；本包的端口没有方向，只保留稳定顺序，见 Q3。
+  - 旧版在同距时优先「与起点类型相反」的端口；本包的端口有 `direction`，合法性由校验回调判断，同距只按稳定顺序。
   - 旧版 `getNodesInside` 会把未测量的节点一律算入框选；这里有意改为零尺寸节点不随部分相交入选，因为旧行为会选中框外的未测量节点。
   - 坐标转单元用 `floor` 后转 `i32`，转换前把值夹到 `i32` 可表示范围，避免极端坐标溢出。
   - 去重不要用每次分配的 `HashSet`：查询结果先收集再排序去重即可。
@@ -465,9 +469,10 @@ pub(crate) fn marquee_selects(node: Rect, marquee: Rect, rule: MarqueeRule) -> b
     - `port_tie_prefers_lower_order`：两个端口重叠时返回序号较小者。
     - `excluded_port_is_skipped`。
     - `invalid_radius_returns_none`：半径 `NaN` 与 `-1`。
+    - `huge_radius_is_bounded`：半径 `f32::MAX` 在 1 秒内返回并命中端口。
     - `marquee_partial_and_contain_rules`：贴边零面积不入选，重叠 1 单位入选，`Contain` 要求完全包含，零尺寸节点的两种规则。
     - `port_query_timing_report`：标 `#[ignore]`，5000 个节点各 4 个端口，10000 次查询，把平均与 p95 耗时（微秒）用 `writeln!` 写到 `std::io::stderr()`，写入失败时测试失败；供 T9 的人工计时使用。
-- **完成条件**：`cargo test -p node-graph --lib --locked edge_path::` 报告 4 passed；`cargo test -p node-graph --lib --locked spatial::` 报告 7 passed、1 ignored；`cargo build -p node-graph --locked` 成功；实施者规则第 9 条的中间警告检查无输出。
+- **完成条件**：`cargo test -p node-graph --lib --locked edge_path::` 报告 4 passed；`cargo test -p node-graph --lib --locked spatial::` 报告 8 passed、1 ignored；`cargo build -p node-graph --locked` 成功；实施者规则第 9 条的中间警告检查无输出。
 
 ### T4 `GraphData` 受控投影
 
@@ -532,7 +537,7 @@ pub fn grid_graph(columns: usize, rows: usize, spacing: f32, size: Option<Size>)
 `grid_graph` 生成 `columns × rows` 个节点，ID 为 `n-<行>-<列>`，位置为 `(列 × spacing, 行 × spacing)`；每个节点有 `Left` 端口 `in` 与 `Right` 端口 `out`，偏移为尺寸高度的一半（`size` 为 `None` 时为 0）；每个节点的 `out` 连到同行右侧邻居的 `in`，连线 ID 为 `e-<行>-<列>`，共 `(columns − 1) × rows` 条。
 
 - **注意事项与陷阱**：
-  - 「每个原因每个会话一次」在本施工单中解释为每个 `GraphData` 实例一次（每个打开的图），见 Q9；同一原因在同一次 `replace` 中出现多次，也只记一次。
+  - 「每个原因每个会话一次」在本施工单中解释为每个 `GraphData` 实例一次（每个打开的图）；同一原因在同一次 `replace` 中出现多次，也只记一次。
   - `replace` 绝不重建整张索引；即便所有节点都变了，也逐项更新，只是数量多。T7 依赖「纯视口更新零重建」的计数，所以「`spatial index rebuilt`」只能出现在 `new` 里。
   - 节点被删除后，引用它的连线在同一次 `replace` 的过滤中就会因 `missing_node` 被丢弃，不要在删除阶段再单独处理。
   - 不在 `info` 及以上记录节点或连线 ID；`warn` 只带原因与计数。
@@ -594,16 +599,18 @@ pub(crate) fn paint_background(bounds: Bounds<Pixels>, viewport: Viewport, grid:
 pub(crate) fn paint_edge(geometry: &EdgeGeometry, viewport: Viewport, origin: PixelPoint, width: Pixels, color: Hsla, window: &mut Window) -> bool;
 pub(crate) fn paint_node_frame(bounds: Bounds<Pixels>, zoom: f32, selected: bool, theme: &AppTheme, window: &mut Window);
 pub(crate) fn paint_ports(ports: &[PixelPoint], theme: &AppTheme, window: &mut Window);
-pub(crate) fn paint_connection_preview(preview: &ConnectionPreview, from_side: PortSide, viewport: Viewport, origin: PixelPoint, theme: &AppTheme, window: &mut Window) -> bool;
+pub(crate) fn paint_connection_preview(from: &PortHit, preview: &ConnectionPreview, target: Option<&PortHit>, viewport: Viewport, origin: PixelPoint, theme: &AppTheme, window: &mut Window) -> bool;
 pub(crate) fn paint_marquee(marquee: Rect, viewport: Viewport, origin: PixelPoint, theme: &AppTheme, window: &mut Window);
 ```
+
+  - `paint_connection_preview` 额外接收源端口与目标端口的 `PortHit`：源端点在 `ConnectionPreview` 中没有位置，目标端的边也必须从投影解析，二者由 `element.rs` 在绘制前从 `GraphData` 取得。只有合法目标才传入 `Some`，否则终点用 `preview.end`、目标边取源边的对边。
 
   - 元素状态 `CanvasState`（经 `window.with_element_state` 按 `GraphCanvas` 的全局 ID 保存）：`Rc<RefCell<Interaction>>`、已上报测量 `HashMap<NodeId, Size>`、已告警原因集合、缺省主题缓存 `Option<Rc<AppTheme>>`、是否已记创建日志。
 - **步骤**：
   1. 在 `element.rs` 把 `into_element` 改为返回 `div().id(id).size_full().relative().overflow_hidden().on_drop::<ExternalPaths>(…).child(GraphCanvas { … })`。拖放回调把 `window.mouse_position()` 减去元素原点再换成世界坐标，原点经一个 `Rc<Cell<PixelPoint>>` 从 `GraphCanvas` 的 `prepaint` 传给回调，回调发出 `GraphEvent::Drop { position, payload: DropPayload::Files(paths) }`。
   2. `GraphCanvas::id` 返回 `Some(ElementId::Name("node-graph-canvas".into()))`；`request_layout` 请求 `size_full` 的布局。
   3. `prepaint`：读取 `graph.read(cx)`；用 `sanitize_config` 与 `sanitize_viewport` 净化输入，新问题按原因记一次 `warn`；用 `visible_world_rect(viewport, 元素尺寸, OVERSCAN_PX)` 查询可见节点与连线；用 `draw_order` 排序；先 `window.insert_hitbox(bounds, HitboxBehavior::Normal)`，再处理节点，使节点内容的命中区在画布之上。
-  4. 对每个可见节点：调用解析器 `detail_level(zoom)`，调用 `node_renderer(&id, level, window, cx)`；在 `window.with_rem_size(Some(基准 rem × zoom), …)` 内调用 `layout_as_root`，有尺寸时可用空间为 `(size − 2 × node_padding) × zoom` 的确定值，无尺寸时为 `MinContent`；再在同一 rem 下 `prepaint_at(内容原点)`。拖动预览中的节点用 `Preview.moved` 的位置，缩放预览中的节点用 `Preview.resized` 的尺寸。
+  4. 对每个可见节点：调用解析器 `detail_level(zoom)`，调用 `node_renderer(&id, level, window, cx)`；在 `window.with_rem_size(Some(基准 rem × zoom), …)` 内调用 `layout_as_root`，有尺寸时可用空间为 `(size − 2 × node_padding) × zoom` 的确定值，无尺寸时为 `MinContent`；再在同一 rem 下 `prepaint_at(内容原点)`。拖动预览中的节点用 `Preview.moved` 的位置，缩放预览中的节点用 `Preview.resized` 的尺寸，端口圆点用同一预览位置与尺寸计算。
   5. 测量：内容布局尺寸除以 `zoom` 再加 `2 × node_padding` 得外框世界尺寸。与 `GraphNode.size` 在任一维相差超过 0.5，且与上次上报值不同，就记入状态并用 `window.defer(cx, …)` 发出 `NodeMeasured`。
   6. `prepaint` 末尾构造 `Rc<FrameInputs>`（净化后的配置、视口、选择、图实体、元素边界和两个回调），连同命中区、已布局的节点元素、可见连线列表放进 `CanvasFrame` 返回。
   7. `paint`：先调用 `interaction::register_listeners(状态.interaction, hitbox, frame.inputs, window)` 登记监听（`Window::on_mouse_event` 只能在 paint 阶段调用）；再在 `window.with_content_mask(Some(ContentMask { bounds }), …)` 内依次画背景与网格、可见连线、节点（外框 → 在同一 rem 下 `paint` 内容 → 端口）、选中且可缩放节点右下角 10 px 方形手柄、连线预览、框选矩形。
@@ -669,18 +676,20 @@ pub(crate) const RESIZE_HANDLE_PX: f32 = 10.0;
 pub(crate) const MIN_NODE_SIZE: f32 = 10.0;
 ```
 
-- **行为表**（缺省绑定取 master 的「移动工具」与 `defaultCanvasShortcuts`；抓手、框选工具与按键绑定见 Q4）：
+- **行为表**（`GraphConfig.tool` 决定左键拖动行为；`Space` 等按键由 `ui` 切换传入的 `Pan`；`Shift`/Cmd 追加选择由控件处理）：
 
   | 输入 | 命中顺序与条件 | 结果 |
   |---|---|---|
   | 左键按下 | 端口（`PORT_HIT_RADIUS_PX / zoom` 内）> 选中的可缩放节点的右下角手柄 > 最上层节点 > 连线（`EDGE_HIT_TOLERANCE_PX / zoom` 内）> 空白 | 进入对应的「按下」状态，尚不发事件 |
   | 左键拖过 `DRAG_THRESHOLD_PX` | 按下在节点上 | 节点已选中时拖动全部选中且 `draggable` 的节点，否则只拖该节点（`selectNodesOnDrag = false`）；`draggable = false` 的节点不动；预览位置为 `snap_point(起点 + 指针位移 / zoom)`，逐节点吸附 |
   | 左键松开 | 节点拖动中 | 发出一次 `NodesMoved`，含全部被拖节点的最终位置；清空预览 |
-  | 左键拖动并松开 | 按下在端口上 | 预览随指针；`nearest_port(指针世界坐标, connection_radius, Some(起点))` 命中且校验器返回 `true`（未设置校验器视为 `true`）时为合法目标。松开时合法则发出 `Connected { from, to }`；不合法且指针下没有节点时发出 `ConnectionDropped { from, position }`；不合法且指针在节点上时不发事件 |
+  | 左键拖动并松开 | 按下在端口上 | 预览随指针；`nearest_port(指针世界坐标, connection_radius / viewport.zoom, Some(起点))` 命中且校验器返回 `true`（未设置校验器视为 `true`）时为合法目标。松开时合法则发出 `Connected { from, to }`；不合法且指针下没有节点时发出 `ConnectionDropped { from, position }`；不合法且指针在节点上时不发事件 |
   | 左键拖动并松开 | 按下在缩放手柄上 | 预览尺寸为起始尺寸加位移 / zoom，每维不小于 `MIN_NODE_SIZE`；松开时发出一次 `NodeResized` |
-  | 左键拖动 | 按下在空白 | 框选：预览矩形为起点与当前点的世界矩形，`nodes_in_marquee` 结果变化时发出 `SelectionChanged`（旧版框选实时更新选择） |
-  | 左键单击（未超过阈值） | 节点 / 连线 / 空白 | 选择变为仅该节点 / 仅该连线 / 清空；与当前选择相同时不发事件 |
-  | 左键双击（`click_count == 2`） | 节点 / 连线 | `NodeActivated` / `EdgeActivated`；空白不发事件（见 Q6） |
+  | 左键拖动 | 按下在空白、`tool == Marquee` | 框选：预览矩形为起点与当前点的世界矩形，`nodes_in_marquee` 结果变化时发出 `SelectionChanged`（旧版框选实时更新选择） |
+  | 左键拖动 | `tool == Pan` | 平移：视口为起始视口加总位移，每次移动发出 `ViewportChanged` |
+  | 左键单击（未超过阈值） | 节点 / 连线 / 空白 | 选择变为仅该节点 / 仅该连线 / 清空；`Shift` 或 `Cmd` 时改为追加或移除；与当前选择相同时不发事件 |
+  | Delete / Backspace | 选区含连线 | 发出一次 `EdgeRemoveRequested`，携带全部选中连线 |
+  | 左键双击（`click_count == 2`） | 节点 / 连线 | `NodeActivated` / `EdgeActivated`；空白不发事件 |
   | 中键拖动 | 任意位置 | 平移：视口为起始视口加总位移，每次移动发出 `ViewportChanged` |
   | 右键按下 | 节点 > 连线 > 空白 | `ContextMenu { target, position }`，`target` 为 `Node`、`Edge` 或 `Canvas` |
   | 滚轮，无 `control` 修饰 | 指针在画布命中区内 | 平移，位移为 `delta.pixel_delta(window.line_height())`，发出 `ViewportChanged` |
@@ -701,9 +710,9 @@ pub(crate) const MIN_NODE_SIZE: f32 = 10.0;
   - 文件拖放提交时 GPUI 会合成一次左键 `MouseUpEvent`；状态为空闲时的松开一律忽略。
   - 拖动中不要修改 `GraphData`，也不要发出 `NodesMoved`；只在松开时发一次。宿主不应用事件时，下一帧节点按 `GraphData` 中的原位置绘制，这就是「被拒绝后复位」。
   - 连线校验器只在候选端口变化时调用，并缓存当前候选的结果；松开时对最终候选再调用一次，以使用最新业务规则（旧补丁的 `finish` 同样在松手时重新校验）。
-  - 不处理键盘：删除、复制、撤销等快捷键由 `ui` 处理，旧版也把 `delete-key-code` 设为 `null`。
+  - 除 Delete 与 Backspace 外不处理键盘：复制、撤销等快捷键由 `ui` 处理，旧版也把 `delete-key-code` 设为 `null`。Delete 与 Backspace 经 `App::observe_keystrokes` 观察，只在选区含连线且最后一次指针位置落在画布命中区内时发出一次 `EdgeRemoveRequested`；控件没有 `FocusHandle`，因此以指针位置限定作用域，其余按键保持未处理。
   - 节点内容自己处理滚轮并调用 `cx.stop_propagation()` 时，画布不会收到该滚轮事件，这是预期行为。
-  - 不实现边缘自动平移（见 Q10）。
+  - 不实现边缘自动平移（规格待定问题）。
 - **日志与 i18n**：每个发出的事件记 `trace`，消息 `graph event emitted`，字段 `event`（变体的蛇形名称，如 `nodes_moved`）与 `count`（涉及的节点或连线数）；取消记 `trace` 消息 `graph interaction cancelled`。不在任何级别记录 ID 以外的内容。无 i18n。
 - **测试**（`tests/integration/interaction.rs`，均为 `#[gpui_kit::test]`）：
   - `drag_emits_single_nodes_moved_on_release`：8 步移动期间没有 `NodesMoved`，松开后恰好 1 个，位置为起点加位移 / zoom。
@@ -713,16 +722,20 @@ pub(crate) const MIN_NODE_SIZE: f32 = 10.0;
   - `click_node_selects_it`、`click_blank_clears_selection`、`click_edge_selects_it`。
   - `marquee_selects_partially_overlapping_nodes`：框只覆盖节点一角也入选；拖动中选择事件随框变化。
   - `connection_accepted_by_validator_emits_connected`。
+  - `connection_snap_radius_is_screen_constant_at_min_zoom`、`connection_snap_radius_is_screen_constant_at_max_zoom`：缩放 0.2 与 8 时，距目标端口 10 px 松手都连成、30 px 都不连成，吸附距离以屏幕像素计。
+  - `huge_connection_radius_is_bounded`：`connection_radius = 1e30` 时拖动连线能完成并连成，不遍历海量端口网格单元。
   - `connection_rejected_or_released_on_blank_emits_dropped`：校验器返回 `false` 且松手处为空白时得到 `ConnectionDropped`；松手处在节点上时没有事件。
   - `right_click_reports_context_target`：节点、连线、空白三种目标。
   - `double_click_activates_node_and_edge`。
   - `wheel_pans_and_ctrl_wheel_zooms_at_cursor`：缩放后指针下的世界坐标不变。
   - `pinch_zooms_at_cursor`。
   - `middle_drag_pans`。
+  - `pan_tool_drag_pans_canvas`：`GraphConfig.tool = Pan` 时左键在空白处拖动按 `ViewportChanged` 平移。
   - `resize_emits_single_node_resized`：尺寸不小于 10。
   - `file_drop_reports_world_position`。
+  - `delete_emits_edge_remove_requested`：选中连线后 Delete 与 Backspace 各发出一次，携带全部选中连线。
   - `lost_button_cancels_drag`：移动事件的 `pressed_button` 为 `None` 后松开，没有 `NodesMoved`，预览清空。
-- **完成条件**：`cargo test -p node-graph --test integration --locked interaction::` 报告 18 passed；实施者规则第 9 条的中间警告检查无输出，剩余警告只能来自 T8 才调用的 `fit_viewport`、`center_viewport`、`content_bounds`；`cargo fmt --check` 无输出。
+- **完成条件**：`cargo test -p node-graph --test integration --locked interaction::` 报告 23 passed；实施者规则第 9 条的中间警告检查无输出，剩余警告只能来自 T8 才调用的 `fit_viewport`、`center_viewport`、`content_bounds`；`cargo fmt --check` 无输出。
 
 ### T7 虚拟化与计数测试
 
@@ -749,7 +762,7 @@ pub(crate) const MIN_NODE_SIZE: f32 = 10.0;
 ### T8 `GraphController` 与小地图
 
 - **目的**：给调用方提供适配内容、居中和坐标换算，并提供旧版就有的小地图；二者都依赖已有的投影与索引。
-- **前置**：T6 已合入；**待定问题 Q1 已在 `docs/migration/modules/node-graph.md` 的契约中定稿**。Q1 未定稿时不开工。下面的接口是本施工单建议、交模块负责人写入规格的形状；规格采用不同形状时以规格为准，并在同一变更中更新本任务。
+- **前置**：T6 已合入；模块规格的契约已包含 `GraphController`、`MiniMap` 与小地图事件。下面的接口照抄规格；规格变更时在同一变更中更新本任务。
 - **文件**：
   | 路径 | 操作 | 用途 |
   |---|---|---|
@@ -785,7 +798,7 @@ impl MiniMap {
   - `GraphController` 内部是 `Rc<RefCell<…>>`，保存最近一帧的元素边界（窗口坐标）、视口、配置、事件回调和图实体。派生 `Default`（clippy 的 `new_without_default`），`new` 返回 `Self::default()`。
   - `screen_to_world` 与 `world_to_screen` 的「屏幕」指窗口坐标：先减去或加上元素原点，再用 T2 的换算。控制器尚未挂到任何已绘制的 `NodeGraph` 时，按原点 `(0, 0)`、缺省视口换算。
   - `fit` 用 `content_bounds(nodes)` 与 T2 的 `fit_viewport` 计算新视口，`padding` 按旧版比例语义；`center_on` 用 `center_viewport`，`zoom` 为 `None` 时保持当前缩放。二者都用 `window.on_next_frame` 调用事件回调发出 `ViewportChanged`，不直接改视口（视口受控）。没有内容或未挂接时不发事件。
-  - `MiniMap` 实现 `IntoElement`，尺寸由父容器决定。它把 `content_bounds(None)` 与当前可见世界矩形的并集等比映射进自身边界，节点画为 `surface.node` 填充、`border.default` 描边的矩形，当前视口画为 `canvas.edge_active` 描边的矩形。左键单击把视图中心移到对应世界点并保持缩放（旧版 `setCenter(x, y, { zoom: viewport.zoom })`），左键拖动平移，滚轮缩放（旧版 `pannable`、`zoomable`）。
+  - `MiniMap` 实现 `IntoElement`，尺寸由父容器决定。它把 `content_bounds(None)` 与当前可见世界矩形的并集等比映射进自身边界，节点画为 `surface.node` 填充、`border.default` 描边的矩形，当前视口画为 `canvas.edge_active` 描边的矩形。左键单击把视图中心移到对应世界点并保持缩放（旧版 `setCenter(x, y, { zoom: viewport.zoom })`），同时发 `MiniMapNodeClicked`；双击发 `MiniMapNodeActivated`；指针进入或离开节点时发 `MiniMapNodeHovered(Some/None)`；左键拖动平移，滚轮缩放（旧版 `pannable`、`zoomable`）。
 - **步骤**：
   1. 阅读 `git show master:apps/web/src/pages/workspace/panels/canvas/components/canvasControls.vue` 的 `<mini-map>` 属性与 `@click`、`fitView`、`zoomTo`；`git show master:patches/vueFlowMinimap.patch`（节点点击、双击、悬停回调）；`git show master:apps/web/src/pages/workspace/panels/canvas/components/selectionToolbar.vue` 的 `selectionBounds` 与 `--selectionTop` 计算，确认 `ui` 定位浮动工具只需要 `world_to_screen`。
   2. 在 `controller.rs` 实现控制器状态与四个方法。
@@ -795,15 +808,15 @@ impl MiniMap {
 - **注意事项与陷阱**：
   - 旧版 `fitView` 与小地图点击带 250 ms 动画；视口受控，动画由 `ui` 决定，本包只发目标视口。
   - 控制器方法可能在事件回调里被调用，此时控制器状态不得处于借用中；所有方法只做短借用。
-  - 小地图节点的点击、双击、悬停事件没有对应的 `GraphEvent`，本任务不实现，见 Q1。
-  - 小地图对 5k 节点只画矩形，不调用节点渲染回调。
+  - 小地图节点的事件与其他 `GraphEvent` 一样经事件回调发出；5k 节点只画矩形，不调用节点渲染回调。
 - **日志与 i18n**：`fit` 与 `center_on` 发事件时记 `trace` 消息 `graph event emitted`（`event = "viewport_changed"`）；未挂接时调用记 `debug` 消息 `graph controller not attached`。无 i18n。
 - **测试**（`tests/integration/controller.rs`）：
   - `screen_world_conversion_uses_element_origin`：把 `NodeGraph` 放在距窗口左上 `(100, 50)` 的容器里，换算结果含该偏移。
   - `fit_emits_viewport_matching_master_formula`：与 T2 的 `fit_matches_master_padding_formula` 用同一组数据。
   - `center_on_keeps_zoom_when_none`。
   - `minimap_click_centers_view`、`minimap_drag_pans`、`minimap_wheel_zooms`。
-- **完成条件**：`cargo test -p node-graph --test integration --locked controller::` 报告 6 passed；`cargo clippy -p node-graph --all-targets --locked -- --deny warnings` 通过；模块规格的契约与代码一致。
+  - `minimap_node_events_report_click_double_click_and_hover`。
+- **完成条件**：`cargo test -p node-graph --test integration --locked controller::` 报告 7 passed；`cargo clippy -p node-graph --all-targets --locked -- --deny warnings` 通过；模块规格的契约与代码一致。
 
 ### T9 大图示例与人工验收
 
@@ -838,7 +851,7 @@ impl MiniMap {
 | 命令 | 预期 |
 |---|---|
 | `cargo build -p node-graph --locked` | 成功，无警告 |
-| `cargo test -p node-graph --locked` | 单元测试 26 passed、1 ignored；集成测试 36 passed；示例编译成功 |
+| `cargo test -p node-graph --locked` | 单元测试 29 passed、1 ignored；集成测试 42 passed；示例编译成功 |
 | `cargo clippy -p node-graph --all-targets --locked -- --deny warnings` | 通过 |
 | `cargo fmt --check` | 无输出 |
 | `cargo metadata --locked --format-version 1 \| jq -r '.packages[] \| select(.name == "node-graph") \| .dependencies[] \| "\(.name) \(.kind // "normal") \(.path // "registry")"'` | 恰好四行：`gpui-kit normal registry`、`theme normal <仓库>/library/theme`、`tracing normal registry`、`gpui-kit dev registry`；没有任何路径含 `/crates/`，没有 `types`、`logging` |
@@ -875,7 +888,7 @@ impl MiniMap {
 | 旧版对照：吸附半径与选择规则 | `GraphConfig::default` 的 `connection_radius 20` 与 `viewport::tests::snap_matches_master_rounding`；`spatial::tests::port_grid_matches_brute_force`（旧补丁的候选与同距规则）；`spatial::tests::marquee_partial_and_contain_rules`（`SelectionMode.Partial`）；与阶段 0 记录的基准值逐项比较后填 §7.3 |
 | 渲染：`LevelOfDetail` 回调与节点按变换定位 | `render::node_elements_follow_viewport_transform`、`node_content_scales_with_zoom`、`detail_level_resolver_receives_zoom` |
 | 测量回传 | `render::unmeasured_node_reports_measured_size_once` |
-| 小地图与控制器 | `controller::*` 6 个测试 |
+| 小地图与控制器 | `controller::*` 7 个测试 |
 
 ### 7.3 人工验收记录
 
@@ -892,7 +905,7 @@ impl MiniMap {
 
 | [迁移规则的完成条件](../AGENTS.md#完成条件独立交付) | 证明 |
 |---|---|
-| 1. 契约与代码一致 | T1 的类型与规格逐项对照；Q1、Q2 定稿后规格与 `contracts.rs`、`controller.rs`、`minimap.rs` 一致 |
+| 1. 契约与代码一致 | T1 的类型与规格逐项对照；`contracts.rs`、`controller.rs`、`minimap.rs` 与规格一致 |
 | 2. fmt、clippy、test 通过 | §7.1 前四条命令 |
 | 3. 模块验收项通过（本包无用户数据读写，无旧数据往返） | §7.2 全部条目 |
 | 4. 依赖边符合规则 | §7.1 的 `cargo metadata` 与 `cargo tree` 命令 |
@@ -902,14 +915,6 @@ impl MiniMap {
 
 ## 8. 待定问题
 
-- **Q1 `GraphController` 与 `MiniMap` 的接口**：规格只给出控制器的四个方法和空的 `MiniMap`，没有说明调用方如何取得控制器、如何把它挂到 `NodeGraph`、「屏幕坐标」指窗口还是元素坐标、`fit` 的 `padding` 是比例还是像素，以及小地图如何构造、节点点击、双击、悬停（旧补丁保留的交互）以何种事件上报。建议采用 T8 的形状：`GraphController::new`、`NodeGraph::controller`、窗口坐标、比例留白（旧版语义），`MiniMap::new(id, graph, controller)`；小地图节点事件需新增 `GraphEvent` 变体或回调，由模块负责人决定。T8 在此问题定稿前不开工。
-- **Q2 规格未列字段的公共类型**：`Selection`、`DetailLevel`、`EdgeStyle`、`PortSide`、`GridStyle`、`GraphTarget`、`DropPayload` 的形状，`GraphPort.offset` 与 `Viewport.offset` 的语义，事件坐标统一为世界坐标，以及 `#[non_exhaustive]` 的适用范围（规格只列三项，本施工单按 `crates/AGENTS.md` 对全部带公共字段的图数据类型都加）均由 T1 按规格文字与 master 行为推出，需写回模块规格。`DropPayload` 目前只有文件；从 `ui` 节点面板拖入画布的内部载荷如何表达未定。
-- **Q3 端口方向**：`GraphPort` 没有输入、输出方向。旧补丁在同距时优先与起点类型相反的端口，Vue Flow 的 `Strict` 模式也只允许输出连到输入；本包目前只保留稳定顺序，方向合法性完全交给校验回调。是否给 `GraphPort` 增加方向字段待定。
-- **Q4 工具模式与按键绑定**：旧版有移动、抓手、框选三种工具，`Space` 临时抓手、可配置的追加选择键与滚轮缩放键（`apps/web/src/lib/canvasShortcuts.ts`），以及框选工具下单击切换选择。`GraphConfig` 没有对应字段，T6 只实现旧版缺省设置下的移动工具。需要决定由 `GraphConfig` 新增字段、还是由 `ui` 处理按键后传入工具状态。
-- **Q5 未定的 theme 令牌**：节点外框圆角暂用 `style.radius.md`，框选用 `state.selected` 与 `canvas.edge_active`，小地图用 `surface.node`、`border.default`、`canvas.edge_active`，都需 theme 规格确认。theme 未提供这三个字段时 T5 停下，由两个模块负责人在 theme 规格中补齐，不在本包写死数值。
-- **Q6 未定的事件触发**：`EdgeRemoveRequested` 的触发方式未定（旧版删除由 `ui` 快捷键处理，`delete-key-code` 为 `null`），本包目前不发出它；旧版双击空白画布打开节点菜单（`index.vue` 的 `@dblclick="openNodeMenu"`），规格没有对应事件。
 - **Q7 节点内容随缩放**：GPUI 元素没有任意缩放变换，T5 以「缩放 rem」使 rem 单位的内容随缩放变化；像素单位的边框、图片与文字栅格化效果需在阶段 0 原型中验证，不满足时需要其他方案。
 - **Q8 绘制成本与测量时机（规格已列）**：`paint_path` 的曲线精度与 20k 连线的性能、低缩放下点阵的四边形数量（T5 已用间距倍增限制），以及「首帧用提示尺寸，测量后下一帧更新」的测量时机，以 T9 的测量结果为依据定稿。
-- **Q9 「每个会话一次」的含义**：本施工单解释为每个 `GraphData` 实例（数据告警）或每个 `NodeGraph` 元素状态（配置与主题告警）一次，需规格确认。
-- **Q10 边缘自动平移**：旧版 Vue Flow 在拖动节点或连线接近边缘时自动平移视口，规格未提及，本包暂不实现。
-- **Q11 内置小地图**（规格已列）：本施工单按规格建议内置，T8 实现。
+- **边缘自动平移**：旧版 Vue Flow 在拖动节点或连线接近边缘时自动平移视口，当前未实现，是否加入由性能测量结果决定。

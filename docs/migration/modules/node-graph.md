@@ -61,13 +61,13 @@ GPUI 无限画布**控件**：视口（平移、缩放）、节点与连线的�
 ### 虚拟化与命中
 
 - 节点与连线放入世界坐标空间索引；平移与缩放只查询视口相交的项，不触发图投影、索引或连线几何重建。图几何变化后更新受影响的索引项。
-- 端口命中使用独立的端口网格（对应旧补丁的 `createHandleIndex`），连线拖拽时只查半径内的端口，同距离按稳定顺序。
+- 端口命中使用独立的端口网格（对应旧补丁的 `createHandleIndex`），连线拖拽时只查半径内的端口，同距离按稳定顺序。连接吸附半径按 `connection_radius / zoom` 换算到世界坐标，屏幕上的吸附距离不随缩放变化；网格查询把世界半径限制在 1024 单位内，异常配置不会遍历海量单元。
 - 连线命中用路径采样的包围盒加距离阈值；连线数很大时只对视口相交的连线测试。
 - 缓存：路径几何随端点变化才重算。
 
 ### 渲染
 
-节点元素由调用方构建；控件用一个自定义 GPUI 元素绘制背景网格、连线与选择框（`paint` 阶段直接画路径），节点元素按世界到屏幕的变换定位。大缩小（低于阈值）时可让调用方切换到"简化节点"（`LevelOfDetail` 回调）。
+节点元素由调用方构建；控件用一个自定义 GPUI 元素绘制背景网格、连线与选择框（`paint` 阶段直接画路径），节点元素按世界到屏幕的变换定位。拖动与缩放预览同时作用于节点框、端口圆点与连线端点。大缩小（低于阈值）时可让调用方切换到"简化节点"（`LevelOfDetail` 回调）。
 
 ### 性能预算
 
@@ -99,7 +99,7 @@ impl GraphData {
 }
 
 pub struct GraphNode { pub id: NodeId, pub position: Point, pub size: Option<Size>, pub layer: i32, pub ports: Vec<GraphPort>, pub resizable: bool, pub draggable: bool }
-pub struct GraphPort { pub id: PortId, pub side: PortSide, pub offset: f32 }
+pub struct GraphPort { pub id: PortId, pub side: PortSide, pub direction: PortDirection, pub offset: f32 }
 pub struct GraphEdge { pub id: EdgeId, pub from: PortRef, pub to: PortRef, pub style: EdgeStyle }
 pub struct PortRef { pub node: NodeId, pub port: PortId }
 pub struct Viewport { pub offset: Point, pub zoom: f32 }
@@ -119,24 +119,40 @@ pub enum GraphEvent {
     EdgeActivated(EdgeId),
     ContextMenu { target: GraphTarget, position: Point },
     Drop { position: Point, payload: DropPayload },
+    MiniMapNodeClicked(NodeId),
+    MiniMapNodeActivated(NodeId),
+    MiniMapNodeHovered(Option<NodeId>),
 }
 
 pub struct GraphController { }
 impl GraphController {
+    pub fn new() -> Self;
     pub fn fit(&self, nodes: Option<&[NodeId]>, padding: f32, window: &mut Window);
     pub fn center_on(&self, point: Point, zoom: Option<f32>, window: &mut Window);
     pub fn screen_to_world(&self, point: Point) -> Point;
     pub fn world_to_screen(&self, point: Point) -> Point;
 }
 
+impl NodeGraph {
+    pub fn controller(self, controller: &GraphController) -> Self;
+}
+
 pub struct MiniMap { }
-pub struct GraphConfig { pub min_zoom: f32, pub max_zoom: f32, pub snap: Option<f32>, pub grid: GridStyle, pub connection_radius: f32 }
+impl MiniMap {
+    pub fn new(id: impl Into<ElementId>, graph: Entity<GraphData>, controller: &GraphController) -> Self;
+}
+pub struct GraphConfig { pub min_zoom: f32, pub max_zoom: f32, pub snap: Option<f32>, pub grid: GridStyle, pub connection_radius: f32, pub tool: GraphTool }
 ```
 
 - `NodeId`、`PortId`、`EdgeId` 是本包自己的字符串新类型；`ui` 与 `canvas` 的 ID 之间由 `ui` 转换。
 - `GraphData::new` 构造每个打开图的投影，`replace` 只在已确认的图数据变化时提交，复用未变化项的索引和几何。
 - 调用方传入重复 ID、不存在的端口或连线引用：控件忽略该项并以 `warn` 记录（每个原因每个会话一次），不 panic。
 - 所有事件处理在前台线程调用。
+- `GraphPort.direction` 为 `Input` 或 `Output`；`Connect` 的合法性由校验回调裁决，回调未判断方向时控件允许任意方向。
+- `GraphConfig.tool` 为 `Select`、`Pan`、`Marquee`，缺省 `Select`。调用方每帧传入当前工具；`Space`、修饰键与工具切换按键由 `ui` 处理，`Shift`/`Cmd` 追加选择由控件按事件修饰键处理。
+- 选区含连线时按 `Delete` 或 `Backspace` 发出一次 `EdgeRemoveRequested`；其余删除、复制、撤销快捷键由 `ui` 处理。
+- `GraphController::new` 创建可复制的句柄，经 `NodeGraph::controller` 挂到画布；`screen_to_world` 与 `world_to_screen` 使用窗口坐标。`fit` 的 `padding` 按旧版比例语义。控制器未挂接时按原点与缺省视口换算，`fit` 与 `center_on` 不发事件。
+- `MiniMap::new` 接收画布实体与控制器。单击居中、拖动平移、滚轮缩放；单击节点同时发 `MiniMapNodeClicked`，双击发 `MiniMapNodeActivated`，悬停进出发 `MiniMapNodeHovered`。小地图不调用节点渲染回调。
 
 ### 需要的端口
 
@@ -180,4 +196,5 @@ pub struct GraphConfig { pub min_zoom: f32, pub max_zoom: f32, pub snap: Option<
 
 - **连线绘制方式**：GPUI `paint_path` 的曲线精度与性能；超大连线数可能需要合并路径或自定义着色器（阶段 0 验证）。
 - **节点元素的测量回传时机**：避免布局循环，建议"首帧用提示尺寸，测量后下一帧更新"。
-- **是否内置小地图**：建议内置，因为旧版有，且依赖空间索引。
+- **边缘自动平移**：旧版 Vue Flow 在拖动节点或连线接近边缘时自动平移视口，当前未实现，是否加入由性能测量结果决定。
+- **复杂图数据的增量投影**：当前 `replace` 逐项比较；超大图的差异算法是否足够，由 5k 节点计时结果决定。
