@@ -26,6 +26,7 @@ mod legacy_providers;
 mod media_checkpoint;
 #[path = "../src/adapters/model_resolver.rs"]
 mod model_resolver;
+#[expect(dead_code, reason = "AgentCoordinator is wired by the app assembly")]
 #[path = "../src/adapters/session_store.rs"]
 mod session_store;
 #[path = "../src/adapters/team_catalog.rs"]

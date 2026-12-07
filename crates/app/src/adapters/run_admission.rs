@@ -1,1 +1,1119 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Weak};
 
+use agent::{
+    AgentCommand, AgentDependencies, AgentError, AgentEvent, AgentRuntime, Attachment,
+    AttachmentStore, CommandOutcome, EventStream, HostEnvironment, ImageInput, ImageReference,
+    InternalRun, MentionMedia, RemoteTeamPort, RemoteTeamReply, RemoteTeamRequest, RunAdmission,
+    RunCompletion, RunHandle, RunOutcome, RunSource, SendOutcome, SessionDelivery, SessionFile,
+    SessionHandle, SessionListing, SessionRevision, SessionSnapshot, SessionStore, StoredSession,
+    TeamCatalog, TeamDefinition, TeamSummary, Tool, ToolProvider, ToolRequest, ToolScope,
+    ToolStatus, UserMessage, WorkspaceId,
+};
+use tokio::sync::oneshot;
+use types::{CancellationToken, RunId, TaskId};
+use workspace::{Workspace, WorkspaceError, WorkspacePath, WorkspaceRoot};
+
+use crate::adapters::attachment_store::WorkspaceAttachmentStore;
+use crate::adapters::automation_store::WorkspaceAutomationStore;
+use crate::adapters::canvas_tools::AppCanvasAndWorkspaceToolProvider;
+use crate::adapters::clock::SystemClock;
+use crate::adapters::execution_host::{
+    ExecutionTemporaries, build_execution_host, refresh_open_canvases_after_command,
+};
+use crate::adapters::model_stream::{AppModelResolver, AppModelStream};
+use crate::adapters::question_sink::AppQuestionSink;
+use crate::adapters::session_store::{AgentLifecycle, WorkspaceSessionStore};
+use crate::adapters::skill_catalog::AppSkillCatalog;
+use crate::adapters::team_catalog::WorkspaceTeamCatalog;
+use crate::adapters::tool_provider::AppToolProvider;
+use crate::{
+    AgentCommandResult, AgentMessage, AgentOutput, AppError, AppHandle, CanvasId, PortFuture,
+    ProjectSummary, Shared, StateMutex, TaskHandle, TaskState, app_error,
+};
+
+const MAX_INLINE_TEXT_BYTES: usize = 400_000;
+const MAX_INLINE_TEXT_CHARS: usize = 100_000;
+
+#[derive(Clone)]
+pub(crate) struct ActiveRunBinding {
+    pub(crate) run_id: RunId,
+    pub(crate) project_id: u64,
+    pub(crate) project_summary: ProjectSummary,
+    pub(crate) task_id: TaskId,
+    pub(crate) execution_id: u64,
+    pub(crate) session: SessionHandle,
+    pub(crate) canvas: Option<CanvasId>,
+    pub(crate) scope: ToolScope,
+}
+
+#[derive(Default)]
+struct RunRegistryState {
+    runs: HashMap<RunId, ActiveRunBinding>,
+    execution_scopes: HashMap<RunId, ToolScope>,
+    latest_interactive_by_project: HashMap<u64, RunId>,
+}
+
+#[derive(Default)]
+pub(crate) struct RunRegistry {
+    inner: StateMutex<RunRegistryState>,
+}
+
+impl RunRegistry {
+    pub(crate) fn insert(&self, mut binding: ActiveRunBinding) {
+        let mut state = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(scope) = state.execution_scopes.get(&binding.run_id).copied()
+            && scope == ToolScope::Scheduled
+        {
+            binding.scope = ToolScope::Scheduled;
+        }
+        state.runs.insert(binding.run_id.clone(), binding);
+    }
+
+    pub(crate) fn remove(&self, run_id: &RunId) -> Option<ActiveRunBinding> {
+        let mut state = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        state.execution_scopes.remove(run_id);
+        state
+            .latest_interactive_by_project
+            .retain(|_, latest| latest != run_id);
+        state.runs.remove(run_id)
+    }
+
+    pub(crate) fn get(&self, run_id: &RunId) -> Option<ActiveRunBinding> {
+        let state = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        state.runs.get(run_id).cloned()
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn record_execution(&self, run_id: RunId, scope: ToolScope) {
+        let mut state = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        state.execution_scopes.insert(run_id.clone(), scope);
+        let project_id = if let Some(binding) = state.runs.get_mut(&run_id) {
+            if scope == ToolScope::Scheduled {
+                binding.scope = ToolScope::Scheduled;
+            }
+            Some((binding.project_id, binding.scope))
+        } else {
+            None
+        };
+        if let Some((project_id, effective_scope)) = project_id {
+            if effective_scope == ToolScope::Scheduled {
+                if state
+                    .latest_interactive_by_project
+                    .get(&project_id)
+                    .is_some_and(|latest| latest == &run_id)
+                {
+                    state.latest_interactive_by_project.remove(&project_id);
+                }
+            } else {
+                state
+                    .latest_interactive_by_project
+                    .insert(project_id, run_id);
+            }
+        }
+    }
+
+    pub(crate) fn latest_for_approval(
+        &self,
+        current_project_id: Option<u64>,
+    ) -> Option<ActiveRunBinding> {
+        let project_id = current_project_id?;
+        let state = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(run_id) = state.latest_interactive_by_project.get(&project_id)
+            && let Some(binding) = state.runs.get(run_id)
+            && binding.project_id == project_id
+            && binding.scope != ToolScope::Scheduled
+        {
+            return Some(binding.clone());
+        }
+        if let Some(binding) = state.runs.values().find(|binding| {
+            binding.project_id == project_id && binding.scope != ToolScope::Scheduled
+        }) {
+            return Some(binding.clone());
+        }
+        state
+            .runs
+            .values()
+            .find(|binding| binding.project_id == project_id)
+            .cloned()
+    }
+
+    pub(crate) fn runs_for_project(&self, project_id: u64) -> Vec<RunId> {
+        let state = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        state
+            .runs
+            .values()
+            .filter(|binding| binding.project_id == project_id)
+            .map(|binding| binding.run_id.clone())
+            .collect()
+    }
+
+    pub(crate) fn all_run_ids(&self) -> Vec<RunId> {
+        let state = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        state.runs.keys().cloned().collect()
+    }
+}
+
+struct ProjectAgentContext {
+    workspace_id: WorkspaceId,
+    root: WorkspaceRoot,
+    sessions: Vec<SessionHandle>,
+}
+
+struct DynamicWorkspaceStores {
+    projects: Arc<StateMutex<HashMap<u64, ProjectAgentContext>>>,
+}
+
+impl DynamicWorkspaceStores {
+    fn resolve(&self, workspace: &WorkspaceId) -> Option<(WorkspaceRoot, WorkspaceId)> {
+        let projects = self
+            .projects
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        projects.values().find_map(|context| {
+            if &context.workspace_id == workspace {
+                Some((context.root.clone(), context.workspace_id.clone()))
+            } else {
+                None
+            }
+        })
+    }
+}
+
+impl SessionStore for DynamicWorkspaceStores {
+    fn list(
+        &self,
+        workspace: WorkspaceId,
+    ) -> PortFuture<'_, Result<Vec<SessionListing>, AgentError>> {
+        Box::pin(async move {
+            let Some((root, workspace_id)) = self.resolve(&workspace) else {
+                return Err(AgentError::SessionNotFound);
+            };
+            WorkspaceSessionStore::new(root, workspace_id)
+                .list(workspace)
+                .await
+        })
+    }
+
+    fn load(
+        &self,
+        workspace: WorkspaceId,
+        file: SessionFile,
+    ) -> PortFuture<'_, Result<StoredSession, AgentError>> {
+        Box::pin(async move {
+            let Some((root, workspace_id)) = self.resolve(&workspace) else {
+                return Err(AgentError::SessionNotFound);
+            };
+            WorkspaceSessionStore::new(root, workspace_id)
+                .load(workspace, file)
+                .await
+        })
+    }
+
+    fn create(
+        &self,
+        workspace: WorkspaceId,
+        file: SessionFile,
+        bytes: Vec<u8>,
+    ) -> PortFuture<'_, Result<SessionRevision, AgentError>> {
+        Box::pin(async move {
+            let Some((root, workspace_id)) = self.resolve(&workspace) else {
+                return Err(AgentError::SessionNotFound);
+            };
+            WorkspaceSessionStore::new(root, workspace_id)
+                .create(workspace, file, bytes)
+                .await
+        })
+    }
+
+    fn replace(
+        &self,
+        workspace: WorkspaceId,
+        file: SessionFile,
+        expected: SessionRevision,
+        bytes: Vec<u8>,
+    ) -> PortFuture<'_, Result<SessionRevision, AgentError>> {
+        Box::pin(async move {
+            let Some((root, workspace_id)) = self.resolve(&workspace) else {
+                return Err(AgentError::SessionNotFound);
+            };
+            WorkspaceSessionStore::new(root, workspace_id)
+                .replace(workspace, file, expected, bytes)
+                .await
+        })
+    }
+}
+
+impl AttachmentStore for DynamicWorkspaceStores {
+    fn snapshot_media(
+        &self,
+        workspace: WorkspaceId,
+        source: MentionMedia,
+        cancel: CancellationToken,
+    ) -> PortFuture<'_, Result<MentionMedia, AgentError>> {
+        Box::pin(async move {
+            let Some((root, workspace_id)) = self.resolve(&workspace) else {
+                return Err(AgentError::MentionInvalid);
+            };
+            WorkspaceAttachmentStore::new(root, workspace_id)
+                .snapshot_media(workspace, source, cancel)
+                .await
+        })
+    }
+
+    fn read(
+        &self,
+        workspace: WorkspaceId,
+        reference: ImageReference,
+        cancel: CancellationToken,
+    ) -> PortFuture<'_, Result<Vec<u8>, AgentError>> {
+        Box::pin(async move {
+            let Some((root, workspace_id)) = self.resolve(&workspace) else {
+                return Err(AgentError::AttachmentInvalid);
+            };
+            WorkspaceAttachmentStore::new(root, workspace_id)
+                .read(workspace, reference, cancel)
+                .await
+        })
+    }
+
+    fn publish(
+        &self,
+        workspace: WorkspaceId,
+        image: ImageInput,
+        cancel: CancellationToken,
+    ) -> PortFuture<'_, Result<ImageReference, AgentError>> {
+        Box::pin(async move {
+            let Some((root, workspace_id)) = self.resolve(&workspace) else {
+                return Err(AgentError::AttachmentInvalid);
+            };
+            WorkspaceAttachmentStore::new(root, workspace_id)
+                .publish(workspace, image, cancel)
+                .await
+        })
+    }
+}
+
+impl TeamCatalog for DynamicWorkspaceStores {
+    fn list(
+        &self,
+        workspace: WorkspaceId,
+        cancel: CancellationToken,
+    ) -> PortFuture<'_, Result<Vec<TeamSummary>, AgentError>> {
+        Box::pin(async move {
+            let Some((root, workspace_id)) = self.resolve(&workspace) else {
+                return Ok(Vec::new());
+            };
+            WorkspaceTeamCatalog::new(root, workspace_id)
+                .list(workspace, cancel)
+                .await
+        })
+    }
+
+    fn load(
+        &self,
+        workspace: WorkspaceId,
+        team_id: String,
+        cancel: CancellationToken,
+    ) -> PortFuture<'_, Result<TeamDefinition, AgentError>> {
+        Box::pin(async move {
+            let Some((root, workspace_id)) = self.resolve(&workspace) else {
+                return Err(AgentError::InvalidCommand("workspace".to_owned()));
+            };
+            WorkspaceTeamCatalog::new(root, workspace_id)
+                .load(workspace, team_id, cancel)
+                .await
+        })
+    }
+
+    fn write_resource(
+        &self,
+        workspace: WorkspaceId,
+        team_id: String,
+        path: String,
+        content: String,
+        cancel: CancellationToken,
+    ) -> PortFuture<'_, Result<(), AgentError>> {
+        Box::pin(async move {
+            let Some((root, workspace_id)) = self.resolve(&workspace) else {
+                return Err(AgentError::InvalidCommand("workspace".to_owned()));
+            };
+            WorkspaceTeamCatalog::new(root, workspace_id)
+                .write_resource(workspace, team_id, path, content, cancel)
+                .await
+        })
+    }
+}
+
+struct GracefulConnectorToolProvider {
+    handle: Weak<Shared>,
+}
+
+impl ToolProvider for GracefulConnectorToolProvider {
+    fn tools<'a>(
+        &'a self,
+        request: ToolRequest,
+        cancel: CancellationToken,
+    ) -> PortFuture<'a, Result<Vec<Arc<dyn Tool>>, AgentError>> {
+        Box::pin(async move {
+            if cancel.is_cancelled() {
+                return Err(AgentError::Cancelled);
+            }
+            let Some(handle) = self.handle.upgrade().map(AppHandle) else {
+                return Ok(Vec::new());
+            };
+            match handle.connector_tools(request, cancel).await {
+                Ok(tools) => Ok(tools),
+                Err(error) => {
+                    logging::debug!(
+                        error.code = %error.code(),
+                        "connector tools skipped for agent run"
+                    );
+                    Ok(Vec::new())
+                }
+            }
+        })
+    }
+}
+
+struct WeakRemoteTeamPort {
+    handle: Weak<Shared>,
+}
+
+impl RemoteTeamPort for WeakRemoteTeamPort {
+    fn send<'a>(
+        &'a self,
+        request: RemoteTeamRequest,
+        cancel: CancellationToken,
+    ) -> PortFuture<'a, Result<RemoteTeamReply, AgentError>> {
+        Box::pin(async move {
+            if cancel.is_cancelled() {
+                return Err(AgentError::Cancelled);
+            }
+            let Some(handle) = self.handle.upgrade().map(AppHandle) else {
+                return Err(AgentError::Cancelled);
+            };
+            handle.remote_team_port().send(request, cancel).await
+        })
+    }
+}
+
+struct AppRunAdmission {
+    handle: Weak<Shared>,
+    runs: Arc<RunRegistry>,
+    temporaries: Arc<ExecutionTemporaries>,
+}
+
+impl RunAdmission for AppRunAdmission {
+    fn bind(
+        &self,
+        run: InternalRun,
+        completion: RunCompletion,
+        cancel: CancellationToken,
+    ) -> PortFuture<'_, Result<(), AgentError>> {
+        Box::pin(async move {
+            if cancel.is_cancelled() {
+                return Err(AgentError::Cancelled);
+            }
+            let Some(handle) = self.handle.upgrade().map(AppHandle) else {
+                return Err(AgentError::Cancelled);
+            };
+            let (project_id, project_summary, canvas, scope) = {
+                let state = handle.state();
+                if state.available().is_err() {
+                    return Err(AgentError::Cancelled);
+                }
+                match &run.source {
+                    RunSource::SubAgent { parent_run_id } => {
+                        let parent = self
+                            .runs
+                            .get(parent_run_id)
+                            .ok_or(AgentError::RunNotFound)?;
+                        let current = state.project.as_ref().map(|project| project.id);
+                        if current != Some(parent.project_id) {
+                            return Err(AgentError::RunNotFound);
+                        }
+                        let child_scope = match parent.scope {
+                            ToolScope::Scheduled => ToolScope::Scheduled,
+                            ToolScope::Main | ToolScope::Child | ToolScope::Temporary => {
+                                ToolScope::Child
+                            }
+                            _ => ToolScope::Child,
+                        };
+                        (
+                            parent.project_id,
+                            parent.project_summary,
+                            parent.canvas,
+                            child_scope,
+                        )
+                    }
+                    RunSource::Automation { .. } => {
+                        let project = state
+                            .project
+                            .as_ref()
+                            .ok_or(AgentError::AutomationUnavailable)?;
+                        let expected = format!("project-{}", project.id);
+                        if run.workspace.as_str() != expected {
+                            return Err(AgentError::AutomationUnavailable);
+                        }
+                        (
+                            project.id,
+                            project.summary.clone(),
+                            None,
+                            ToolScope::Scheduled,
+                        )
+                    }
+                    RunSource::User => {
+                        let project = state.project.as_ref().ok_or(AgentError::SessionNotFound)?;
+                        let expected = format!("project-{}", project.id);
+                        if run.workspace.as_str() != expected {
+                            return Err(AgentError::SessionNotFound);
+                        }
+                        (project.id, project.summary.clone(), None, ToolScope::Main)
+                    }
+                }
+            };
+            let cancel_callback = {
+                let token = cancel.clone();
+                Arc::new(move || token.cancel()) as Arc<dyn Fn() + Send + Sync>
+            };
+            let registration = handle.register_task(
+                TaskId::new(),
+                Some(project_id),
+                TaskState::Running,
+                Some(cancel_callback),
+            );
+            let run_id = run.run_id.clone();
+            let session = run.session.clone();
+            self.runs.insert(ActiveRunBinding {
+                run_id: run_id.clone(),
+                project_id,
+                project_summary,
+                task_id: registration.task_id.clone(),
+                execution_id: registration.execution_id,
+                session: run.session,
+                canvas,
+                scope,
+            });
+            let watcher = if cfg!(target_os = "macos")
+                && let Ok(manager) = AgentManager::for_handle(&handle)
+            {
+                manager
+                    .runtime
+                    .subscribe(&session)
+                    .await
+                    .ok()
+                    .map(|(_, stream)| {
+                        let handle = handle.clone();
+                        handle.0.runtime.spawn(watch_command_tool_completions(
+                            handle.clone(),
+                            project_id,
+                            run_id.clone(),
+                            stream,
+                        ))
+                    })
+            } else {
+                None
+            };
+            let runs = Arc::clone(&self.runs);
+            let temporaries = Arc::clone(&self.temporaries);
+            let task_id = registration.task_id;
+            let execution_id = registration.execution_id;
+            let runtime_handle = handle.0.runtime.clone();
+            runtime_handle.spawn(async move {
+                let outcome = completion.await;
+                if let Some(task) = watcher {
+                    let abort_handle = task.abort_handle();
+                    if tokio::time::timeout(std::time::Duration::from_secs(2), task)
+                        .await
+                        .is_err()
+                    {
+                        abort_handle.abort();
+                    }
+                }
+                runs.remove(&run_id);
+                temporaries.remove_run(&run_id);
+                handle.finish_task_execution(
+                    &task_id,
+                    execution_id,
+                    run_outcome_to_task_state(&outcome),
+                );
+            });
+            Ok(())
+        })
+    }
+}
+
+struct AgentManager {
+    handle: Weak<Shared>,
+    runtime: AgentRuntime,
+    projects: Arc<StateMutex<HashMap<u64, ProjectAgentContext>>>,
+    runs: Arc<RunRegistry>,
+    temporaries: Arc<ExecutionTemporaries>,
+}
+
+impl AgentManager {
+    fn for_handle(handle: &AppHandle) -> Result<Arc<Self>, AppError> {
+        let weak = Arc::downgrade(&handle.0);
+        handle.0.agent.get_or_init(|| {
+            let projects = Arc::new(StateMutex::new(HashMap::new()));
+            let runs = Arc::new(RunRegistry::default());
+            let temporaries = Arc::new(ExecutionTemporaries::new());
+            let dynamic = Arc::new(DynamicWorkspaceStores {
+                projects: Arc::clone(&projects),
+            });
+            let tool_provider = Arc::new(AppToolProvider::new(vec![
+                Arc::new(AppCanvasAndWorkspaceToolProvider::new(
+                    Weak::clone(&weak),
+                    Arc::clone(&runs),
+                )),
+                Arc::new(GracefulConnectorToolProvider {
+                    handle: Weak::clone(&weak),
+                }),
+            ]));
+            let mut dependencies = AgentDependencies::new(
+                Arc::new(AppModelStream::new(Weak::clone(&weak))),
+                Arc::new(AppModelResolver::new(Weak::clone(&weak))),
+                Arc::clone(&dynamic) as Arc<dyn SessionStore>,
+                Arc::clone(&dynamic) as Arc<dyn AttachmentStore>,
+                Arc::new(AppQuestionSink::new(Weak::clone(&weak), Arc::clone(&runs))),
+                Arc::new(AppSkillCatalog::new(Weak::clone(&weak))),
+                Arc::clone(&dynamic) as Arc<dyn TeamCatalog>,
+                Arc::new(WeakRemoteTeamPort {
+                    handle: Weak::clone(&weak),
+                }),
+                Arc::new(AppRunAdmission {
+                    handle: Weak::clone(&weak),
+                    runs: Arc::clone(&runs),
+                    temporaries: Arc::clone(&temporaries),
+                }),
+                Arc::new(WorkspaceAutomationStore::new(handle)),
+                Arc::new(SystemClock::new()),
+                tool_provider,
+            )
+            .with_environment(HostEnvironment {
+                platform: std::env::consts::OS.to_owned(),
+                time_zone: "UTC".to_owned(),
+                system_prompt: None,
+            });
+            if let Some(host) = build_execution_host(
+                Weak::clone(&weak),
+                Arc::clone(&runs),
+                Arc::clone(&temporaries),
+            ) {
+                dependencies = dependencies.with_execution_host(host);
+            }
+            let runtime = AgentRuntime::new(dependencies).map_err(AppError::from)?;
+            Ok(Arc::new(Self {
+                handle: weak,
+                runtime,
+                projects,
+                runs,
+                temporaries,
+            }))
+        })
+    }
+
+    fn app_handle(&self) -> Result<AppHandle, AppError> {
+        self.handle
+            .upgrade()
+            .map(AppHandle)
+            .ok_or_else(|| app_error("app.shutdown_in_progress"))
+    }
+
+    fn ensure_current_project(
+        &self,
+    ) -> Result<(u64, ProjectSummary, WorkspaceId, Workspace), AppError> {
+        let handle = self.app_handle()?;
+        let (project_id, root, summary, workspace) = {
+            let state = handle.state();
+            state.available()?;
+            let project = state.project()?;
+            (
+                project.id,
+                project.root.clone(),
+                project.summary.clone(),
+                project.workspace.clone(),
+            )
+        };
+        let workspace_id =
+            WorkspaceId::parse(&format!("project-{project_id}")).map_err(AppError::from)?;
+        let mut projects = self
+            .projects
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        projects
+            .entry(project_id)
+            .or_insert_with(|| ProjectAgentContext {
+                workspace_id: workspace_id.clone(),
+                root,
+                sessions: Vec::new(),
+            });
+        Ok((project_id, summary, workspace_id, workspace))
+    }
+
+    fn verify_session_project(
+        &self,
+        session: &SessionHandle,
+    ) -> Result<(u64, ProjectSummary, Workspace), AppError> {
+        let (project_id, summary, workspace_id, workspace) = self.ensure_current_project()?;
+        if session.workspace() != &workspace_id {
+            return Err(AgentError::SessionNotFound.into());
+        }
+        Ok((project_id, summary, workspace))
+    }
+
+    fn track_session(&self, project_id: u64, session: &SessionHandle) {
+        let mut projects = self
+            .projects
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(context) = projects.get_mut(&project_id)
+            && !context.sessions.iter().any(|existing| existing == session)
+        {
+            context.sessions.push(session.clone());
+        }
+    }
+
+    async fn bind_and_start_run(
+        &self,
+        project_id: u64,
+        project_summary: ProjectSummary,
+        session: SessionHandle,
+        canvas: Option<CanvasId>,
+        run_handle: RunHandle,
+    ) -> Result<TaskHandle<AgentOutput>, AppError> {
+        let handle = self.app_handle()?;
+        let run_id = run_handle.id().clone();
+        let on_cancel = {
+            let runtime = self.runtime.clone();
+            let runtime_handle = handle.0.runtime.clone();
+            let run_id = run_id.clone();
+            Arc::new(move || {
+                let runtime = runtime.clone();
+                let run_id = run_id.clone();
+                runtime_handle.spawn(async move {
+                    if let Err(error) = runtime.stop(&run_id).await {
+                        logging::debug!(error.code = error.code(), "agent run stop skipped");
+                    }
+                });
+            }) as Arc<dyn Fn() + Send + Sync>
+        };
+        let registration = handle.register_task(
+            TaskId::new(),
+            Some(project_id),
+            TaskState::Queued,
+            Some(on_cancel),
+        );
+        self.runs.insert(ActiveRunBinding {
+            run_id: run_id.clone(),
+            project_id,
+            project_summary,
+            task_id: registration.task_id.clone(),
+            execution_id: registration.execution_id,
+            session: session.clone(),
+            canvas,
+            scope: ToolScope::Main,
+        });
+        let watcher = if cfg!(target_os = "macos") {
+            self.runtime
+                .subscribe(&session)
+                .await
+                .ok()
+                .map(|(_, stream)| {
+                    let handle = handle.clone();
+                    handle.0.runtime.spawn(watch_command_tool_completions(
+                        handle.clone(),
+                        project_id,
+                        run_id.clone(),
+                        stream,
+                    ))
+                })
+        } else {
+            None
+        };
+        if registration.cancel.is_cancelled() {
+            if let Some(task) = watcher {
+                task.abort();
+            }
+            if let Err(error) = self.runtime.stop(&run_id).await {
+                logging::debug!(
+                    error.code = error.code(),
+                    "pre-start agent run stop skipped"
+                );
+            }
+            self.runs.remove(&run_id);
+            self.temporaries.remove_run(&run_id);
+            handle.finish_task_execution(
+                &registration.task_id,
+                registration.execution_id,
+                TaskState::Cancelled,
+            );
+            let (result_tx, result_rx) = oneshot::channel();
+            let task_handle = handle.make_task_handle(&registration, result_rx);
+            drop(result_tx.send(Ok(AgentOutput {
+                run_id,
+                session,
+                outcome: RunOutcome::Cancelled,
+            })));
+            return Ok(task_handle);
+        }
+        if let Err(error) = run_handle.start() {
+            if let Some(task) = watcher {
+                task.abort();
+            }
+            self.runs.remove(&run_id);
+            self.temporaries.remove_run(&run_id);
+            let app_err: AppError = error.into();
+            handle.finish_task_execution(
+                &registration.task_id,
+                registration.execution_id,
+                TaskState::Failed(app_err.clone()),
+            );
+            return Err(app_err);
+        }
+        handle.update_task_state(
+            &registration.task_id,
+            registration.execution_id,
+            TaskState::Running,
+            None,
+        );
+        let (result_tx, result_rx) = oneshot::channel();
+        let task_handle = handle.make_task_handle(&registration, result_rx);
+        let completion = run_handle.completion();
+        let runs = Arc::clone(&self.runs);
+        let temporaries = Arc::clone(&self.temporaries);
+        let task_id = registration.task_id;
+        let execution_id = registration.execution_id;
+        let runtime_handle = handle.0.runtime.clone();
+        runtime_handle.spawn(async move {
+            let outcome = completion.await;
+            if let Some(task) = watcher {
+                let abort_handle = task.abort_handle();
+                if tokio::time::timeout(std::time::Duration::from_secs(2), task)
+                    .await
+                    .is_err()
+                {
+                    abort_handle.abort();
+                }
+            }
+            runs.remove(&run_id);
+            temporaries.remove_run(&run_id);
+            handle.finish_task_execution(
+                &task_id,
+                execution_id,
+                run_outcome_to_task_state(&outcome),
+            );
+            drop(result_tx.send(Ok(AgentOutput {
+                run_id,
+                session,
+                outcome,
+            })));
+        });
+        Ok(task_handle)
+    }
+}
+
+impl AgentLifecycle for AgentManager {
+    fn on_project_closed(&self, project_id: u64) -> PortFuture<'_, ()> {
+        Box::pin(async move {
+            let run_ids = self.runs.runs_for_project(project_id);
+            for run_id in run_ids {
+                if let Err(error) = self.runtime.stop(&run_id).await {
+                    logging::debug!(error.code = error.code(), "agent run stop on close skipped");
+                }
+                self.runs.remove(&run_id);
+                self.temporaries.remove_run(&run_id);
+            }
+            let sessions = {
+                let mut projects = self
+                    .projects
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                projects
+                    .remove(&project_id)
+                    .map(|context| context.sessions)
+                    .unwrap_or_default()
+            };
+            for session in sessions {
+                if let Err(error) = self.runtime.close_session(&session).await {
+                    logging::debug!(
+                        error.code = error.code(),
+                        "agent session close on project close skipped"
+                    );
+                }
+            }
+        })
+    }
+
+    fn on_shutdown(&self) -> PortFuture<'_, ()> {
+        Box::pin(async move {
+            let run_ids = self.runs.all_run_ids();
+            for run_id in run_ids {
+                if let Err(error) = self.runtime.stop(&run_id).await {
+                    logging::debug!(
+                        error.code = error.code(),
+                        "agent run stop on shutdown skipped"
+                    );
+                }
+                self.runs.remove(&run_id);
+            }
+            self.temporaries.clear();
+            let all_sessions: Vec<SessionHandle> = {
+                let mut projects = self
+                    .projects
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                projects
+                    .drain()
+                    .flat_map(|(_, context)| context.sessions)
+                    .collect()
+            };
+            for session in all_sessions {
+                if let Err(error) = self.runtime.close_session(&session).await {
+                    logging::debug!(
+                        error.code = error.code(),
+                        "agent session close on shutdown skipped"
+                    );
+                }
+            }
+        })
+    }
+}
+
+fn is_completed_tool_status(status: ToolStatus) -> bool {
+    match status {
+        ToolStatus::Running => false,
+        ToolStatus::Success | ToolStatus::Error | ToolStatus::Interrupted => true,
+    }
+}
+
+async fn watch_command_tool_completions(
+    handle: AppHandle,
+    project_id: u64,
+    run_id: RunId,
+    mut stream: EventStream,
+) {
+    while let Some(delivery) = stream.next().await {
+        match delivery {
+            SessionDelivery::Event { event, .. } => match event {
+                AgentEvent::Tool { call, .. }
+                    if (call.name == "exec_command" || call.name == "write_stdin")
+                        && is_completed_tool_status(call.status) =>
+                {
+                    refresh_open_canvases_after_command(&handle, project_id).await;
+                }
+                AgentEvent::Done {
+                    run_id: done_run_id,
+                    ..
+                } if done_run_id == run_id => {
+                    break;
+                }
+                _ => {}
+            },
+            SessionDelivery::ResyncRequired => {
+                refresh_open_canvases_after_command(&handle, project_id).await;
+                break;
+            }
+            _ => {}
+        }
+    }
+}
+
+fn run_outcome_to_task_state(outcome: &RunOutcome) -> TaskState {
+    match outcome {
+        RunOutcome::Completed => TaskState::Succeeded,
+        RunOutcome::Cancelled => TaskState::Cancelled,
+        RunOutcome::Interrupted => TaskState::Interrupted,
+        RunOutcome::ResultUnknown(error) => TaskState::ResultUnknown(error.clone().into()),
+        RunOutcome::Failed(error) | RunOutcome::Limited(error) => {
+            TaskState::Failed(error.clone().into())
+        }
+        _ => TaskState::Failed(app_error("agent.run_failed")),
+    }
+}
+
+async fn inline_text_attachments(
+    workspace: &Workspace,
+    mut message: UserMessage,
+) -> Result<UserMessage, AppError> {
+    if message.attachments.is_empty() {
+        return Ok(message);
+    }
+    let mut kept = Vec::new();
+    let mut inlined_sections = Vec::new();
+    for attachment in message.attachments {
+        if is_plain_text_attachment(&attachment) {
+            let path = WorkspacePath::parse(attachment.path())
+                .map_err(|_| AppError::from(AgentError::AttachmentInvalid))?;
+            let content = workspace
+                .read_limited(
+                    &path,
+                    MAX_INLINE_TEXT_BYTES as u64,
+                    &CancellationToken::new(),
+                )
+                .await
+                .map_err(|error| match error {
+                    WorkspaceError::FileTooLarge => AppError::from(AgentError::AttachmentInvalid),
+                    _ => AppError::from(AgentError::AttachmentReadFailed),
+                })?;
+            let (bytes, _) = content.into_parts();
+            let text = String::from_utf8(bytes)
+                .map_err(|_| AppError::from(AgentError::AttachmentInvalid))?;
+            let stripped = text.strip_prefix('\u{feff}').unwrap_or(&text);
+            if stripped.chars().count() > MAX_INLINE_TEXT_CHARS {
+                return Err(AgentError::AttachmentInvalid.into());
+            }
+            inlined_sections.push(format!(
+                "<attachment name=\"{}\">\n{}\n</attachment>",
+                attachment.name(),
+                stripped
+            ));
+        } else {
+            kept.push(attachment);
+        }
+    }
+    if !inlined_sections.is_empty() {
+        if !message.content.is_empty() {
+            message.content.push_str("\n\n");
+        }
+        message.content.push_str(&inlined_sections.join("\n\n"));
+    }
+    message.attachments = kept;
+    Ok(message)
+}
+
+fn is_plain_text_attachment(attachment: &Attachment) -> bool {
+    let mime = attachment.mime_type().to_ascii_lowercase();
+    mime.starts_with("text/")
+        || mime == "application/json"
+        || mime == "application/xml"
+        || mime == "application/javascript"
+        || mime == "application/x-yaml"
+}
+
+impl AppHandle {
+    pub async fn open_agent_session(
+        &self,
+        file: Option<SessionFile>,
+    ) -> Result<SessionHandle, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            let manager = AgentManager::for_handle(&handle)?;
+            let (project_id, _, workspace_id, _) = manager.ensure_current_project()?;
+            let session = manager
+                .runtime
+                .open_session(workspace_id, file)
+                .await
+                .map_err(AppError::from)?;
+            manager.track_session(project_id, &session);
+            Ok(session)
+        })
+        .await
+    }
+
+    pub async fn subscribe_agent_session(
+        &self,
+        session: &SessionHandle,
+    ) -> Result<(SessionSnapshot, EventStream), AppError> {
+        let handle = self.clone();
+        let session = session.clone();
+        self.on_runtime(async move {
+            let manager = AgentManager::for_handle(&handle)?;
+            manager.verify_session_project(&session)?;
+            manager
+                .runtime
+                .subscribe(&session)
+                .await
+                .map_err(AppError::from)
+        })
+        .await
+    }
+
+    pub async fn send_agent_message(
+        &self,
+        request: AgentMessage,
+    ) -> Result<TaskHandle<AgentOutput>, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            let manager = AgentManager::for_handle(&handle)?;
+            let (project_id, project_summary, workspace) =
+                manager.verify_session_project(request.session())?;
+            if let Some(canvas_id) = request.canvas() {
+                handle.canvas_slot(canvas_id)?;
+            }
+            let message = inline_text_attachments(&workspace, request.message().clone()).await?;
+            let outcome = manager
+                .runtime
+                .send(request.session(), message, request.options().clone())
+                .await
+                .map_err(AppError::from)?;
+            match outcome {
+                SendOutcome::Prepared(run_handle) => {
+                    manager
+                        .bind_and_start_run(
+                            project_id,
+                            project_summary,
+                            request.session().clone(),
+                            request.canvas().copied(),
+                            run_handle,
+                        )
+                        .await
+                }
+                SendOutcome::Queued { run_id, .. } => {
+                    let registration = handle.register_task(
+                        TaskId::new(),
+                        Some(project_id),
+                        TaskState::Succeeded,
+                        None,
+                    );
+                    let (tx, rx) = oneshot::channel();
+                    let task_handle = handle.make_task_handle(&registration, rx);
+                    drop(tx.send(Ok(AgentOutput {
+                        run_id,
+                        session: request.session().clone(),
+                        outcome: RunOutcome::Completed,
+                    })));
+                    Ok(task_handle)
+                }
+                _ => Err(app_error("agent.run_failed")),
+            }
+        })
+        .await
+    }
+
+    pub async fn apply_agent_command(
+        &self,
+        session: &SessionHandle,
+        command: AgentCommand,
+    ) -> Result<AgentCommandResult, AppError> {
+        let handle = self.clone();
+        let session = session.clone();
+        self.on_runtime(async move {
+            let manager = AgentManager::for_handle(&handle)?;
+            let (project_id, project_summary, _) = manager.verify_session_project(&session)?;
+            let outcome = manager
+                .runtime
+                .apply(&session, command)
+                .await
+                .map_err(AppError::from)?;
+            match outcome {
+                CommandOutcome::SessionChanged(snapshot) => {
+                    Ok(AgentCommandResult::SessionChanged(snapshot))
+                }
+                CommandOutcome::Branched(branched) => {
+                    manager.track_session(project_id, &branched);
+                    Ok(AgentCommandResult::Branched(branched))
+                }
+                CommandOutcome::Prepared(run_handle) => {
+                    let task = manager
+                        .bind_and_start_run(project_id, project_summary, session, None, run_handle)
+                        .await?;
+                    Ok(AgentCommandResult::Started(task))
+                }
+                _ => Err(app_error("agent.run_failed")),
+            }
+        })
+        .await
+    }
+}
