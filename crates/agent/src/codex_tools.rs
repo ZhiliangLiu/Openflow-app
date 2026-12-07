@@ -424,7 +424,7 @@ impl Tool for WriteStdinTool {
                 {
                     stdin
                         .write_all(chars.as_bytes())
-                        .map_err(|_| ToolError::Failed("命令输入失败".to_owned()))?;
+                        .map_err(|error| ToolError::Failed(format!("命令输入失败：{error}")))?;
                 }
                 match session.child.try_wait() {
                     Ok(Some(status)) => {

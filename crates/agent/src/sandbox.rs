@@ -283,6 +283,39 @@ mod tests {
         assert!(result.exit_code.is_none());
     }
 
+    #[tokio::test]
+    async fn sandboxed_shell_reads_stdin() {
+        use std::io::Write;
+        let root = tempfile::tempdir().expect("tempdir");
+        let environment = ExecutionEnvironment {
+            root: root.path().to_path_buf(),
+            protected_paths: Vec::new(),
+            temporary_directory: root.path().to_path_buf(),
+        };
+        let profile = build_profile(SandboxPolicy::WorkspaceWrite, &environment);
+        let mut child = std::process::Command::new("/usr/bin/sandbox-exec")
+            .arg("-p")
+            .arg(profile)
+            .arg("--")
+            .arg("/bin/sh")
+            .arg("-c")
+            .arg("read line; printf 'got:%s' \"$line\"")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        child
+            .stdin
+            .as_mut()
+            .expect("stdin")
+            .write_all(b"hello\n")
+            .expect("write");
+        let output = child.wait_with_output().expect("wait");
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "got:hello");
+    }
+
     #[test]
     fn workspace_profile_allows_root_and_protects_metadata() {
         let profile = build_profile(SandboxPolicy::WorkspaceWrite, &environment());
