@@ -204,13 +204,7 @@ pub(crate) fn plan(
                         text: text.clone(),
                     }
                 }
-                (BlockContent::CodeBlock { text, .. }, BlockType::CodeBlock) => {
-                    BlockContent::CodeBlock {
-                        fence: None,
-                        info: String::new(),
-                        text: text.clone(),
-                    }
-                }
+                (content @ BlockContent::CodeBlock { .. }, BlockType::CodeBlock) => content.clone(),
                 (_, _) => return Err(EditError::InvalidEdit),
             };
             blocks[index] = blocks[index].with_content(converted);
@@ -813,19 +807,11 @@ fn lift_list_item(
     let Some(item_index) = item_index else {
         return Ok(None);
     };
-    let item_leaf_count = list.items[item_index]
-        .children
-        .iter()
-        .map(|child| child.leaves().len())
-        .sum::<usize>();
-    if item_leaf_count != 1 {
-        return Ok(None);
-    }
-    let first_empty = matches!(
+    let first_child_starts_item = matches!(
         list.items[item_index].children.first(),
-        Some(BlockContent::Paragraph(leaf)) if leaf.text.is_empty()
+        Some(BlockContent::Paragraph(_) | BlockContent::Heading { .. })
     );
-    if !first_empty {
+    if caret.leaf != base || caret.offset != 0 || !first_child_starts_item {
         return Ok(None);
     }
     let item = list.items.remove(item_index);

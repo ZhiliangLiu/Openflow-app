@@ -116,6 +116,9 @@ pub(crate) fn plan_replace(
             candidate.range.start,
         )
     });
+    if ordered.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(EditError::InvalidEdit);
+    }
     let first = document
         .index_of(ordered[0].block)
         .ok_or(EditError::InvalidEdit)?;
