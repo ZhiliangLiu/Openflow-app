@@ -21,6 +21,7 @@ use gpui_kit::rems;
 use gpui_kit::size;
 use node_graph::DetailLevel;
 use node_graph::EdgeId;
+use node_graph::EdgePresentation;
 use node_graph::EdgeStyle;
 use node_graph::GraphConfig;
 use node_graph::GraphController;
@@ -58,6 +59,7 @@ pub struct Host {
     pub controller: Option<GraphController>,
     pub canvas_bounds: Option<Bounds<Pixels>>,
     pub show_minimap: bool,
+    pub edge_presentation: EdgePresentation,
 }
 
 impl Host {
@@ -85,6 +87,7 @@ impl Host {
             controller: None,
             canvas_bounds: None,
             show_minimap: false,
+            edge_presentation: EdgePresentation::default(),
         }
     }
 
@@ -137,7 +140,8 @@ impl Render for Host {
         let mut graph = NodeGraph::new("node-graph", self.graph.clone())
             .selection(&self.selection)
             .viewport(self.viewport)
-            .config(self.config.clone());
+            .config(self.config.clone())
+            .edge_presentation(self.edge_presentation.clone());
         if !self.accept_connections {
             graph = graph.validate_connection(|_, _| false);
         }

@@ -252,3 +252,49 @@ fn minimap_node_events_report_click_double_click_and_hover(cx: &mut TestAppConte
         ]
     );
 }
+
+#[gpui_kit::test]
+fn fit_with_max_zoom_clamps_small_selection_to_cap(cx: &mut TestAppContext) {
+    let (host, cx) = open_host(cx, vec![node("a", 0.0, 0.0, 40.0, 30.0)], Vec::new());
+    let controller = GraphController::new();
+    attach(
+        &host,
+        cx,
+        &controller,
+        Bounds::new(host_point(0.0, 0.0), size(px(800.0), px(600.0))),
+    );
+    let ids = vec![NodeId::new("a")];
+    cx.update(|window, _| controller.fit_with_max_zoom(Some(&ids), 0.4, 1.4, window));
+    frame(cx);
+    let viewport = host.read_with(cx, |host, _| host.viewport);
+    assert_close(viewport.zoom, 1.4);
+    assert_close(viewport.offset.x, 400.0 - 20.0 * 1.4);
+    assert_close(viewport.offset.y, 300.0 - 15.0 * 1.4);
+    cx.update(|window, _| controller.fit_with_max_zoom(Some(&ids), 0.4, 20.0, window));
+    frame(cx);
+    assert_close(host.read_with(cx, |host, _| host.viewport.zoom), 8.0);
+    cx.update(|window, _| controller.fit_with_max_zoom(Some(&ids), 0.4, 0.05, window));
+    frame(cx);
+    assert_close(host.read_with(cx, |host, _| host.viewport.zoom), 0.2);
+    cx.update(|window, _| controller.fit(Some(&ids), 0.4, window));
+    frame(cx);
+    assert_close(host.read_with(cx, |host, _| host.viewport.zoom), 8.0);
+}
+
+#[gpui_kit::test]
+fn fit_with_max_zoom_ignores_invalid_max_zoom(cx: &mut TestAppContext) {
+    let (host, cx) = open_host(cx, vec![node("a", 0.0, 0.0, 40.0, 30.0)], Vec::new());
+    let controller = GraphController::new();
+    attach(
+        &host,
+        cx,
+        &controller,
+        Bounds::new(host_point(0.0, 0.0), size(px(800.0), px(600.0))),
+    );
+    let ids = vec![NodeId::new("a")];
+    for invalid in [f32::NAN, -1.0] {
+        cx.update(|window, _| controller.fit_with_max_zoom(Some(&ids), 0.4, invalid, window));
+        frame(cx);
+        assert_close(host.read_with(cx, |host, _| host.viewport.zoom), 8.0);
+    }
+}

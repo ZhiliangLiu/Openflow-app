@@ -66,6 +66,21 @@ impl GraphController {
             debug!("graph controller not attached");
             return;
         };
+        let max_zoom = inputs.config.max_zoom;
+        self.fit_with_max_zoom(nodes, padding, max_zoom, window);
+    }
+
+    pub fn fit_with_max_zoom(
+        &self,
+        nodes: Option<&[NodeId]>,
+        padding: f32,
+        max_zoom: f32,
+        window: &mut Window,
+    ) {
+        let Some(inputs) = self.inputs() else {
+            debug!("graph controller not attached");
+            return;
+        };
         let selected = nodes.map(<[NodeId]>::to_vec);
         let controller = self.clone();
         window.on_next_frame(move |window, cx| {
@@ -81,7 +96,7 @@ impl GraphController {
                 bounds,
                 view,
                 padding,
-                ZoomRange::from_config(&inputs.config),
+                ZoomRange::from_config(&inputs.config).with_max_zoom(max_zoom),
             );
             controller.emit(GraphEvent::ViewportChanged(viewport), window, cx);
         });

@@ -1,8 +1,12 @@
 use std::collections::HashSet;
+use std::sync::Arc;
 
+use gpui_kit::Hsla;
 use gpui_kit::Modifiers;
 use gpui_kit::MouseButton;
 use gpui_kit::TestAppContext;
+use node_graph::EdgeId;
+use node_graph::EdgePresentation;
 use node_graph::GraphEvent;
 use node_graph::GraphNode;
 use node_graph::NodeId;
@@ -177,4 +181,35 @@ fn moved_node_is_hit_at_new_position(cx: &mut TestAppContext) {
             .iter()
             .all(|event| event.level == tracing::Level::TRACE)
     );
+}
+
+#[gpui_kit::test]
+fn edge_presentation_updates_do_no_graph_work(cx: &mut TestAppContext) {
+    let (nodes, edges) = grid_graph(100, 50, 200.0, Some(Size::new(160.0, 80.0)));
+    let (host, cx) = open_host(cx, nodes, edges);
+    let highlight = Arc::new(HashSet::from([EdgeId::new("e-0-0")]));
+    let (_, events) = capture(|| {
+        for presentation in [
+            EdgePresentation::new().with_visible(false),
+            EdgePresentation::new().with_active_color(Some(Hsla {
+                h: 0.4,
+                s: 0.6,
+                l: 0.5,
+                a: 1.0,
+            })),
+            EdgePresentation::new().with_highlighted_edges(highlight.clone()),
+            EdgePresentation::new().with_animated(true),
+            EdgePresentation::new().with_reduced_motion(true),
+        ] {
+            host.update(cx, |host, cx| {
+                host.edge_presentation = presentation;
+                cx.notify();
+            });
+            cx.run_until_parked();
+        }
+    });
+    assert_eq!(count(&events, "graph projection built"), 0);
+    assert_eq!(count(&events, "graph projection updated"), 0);
+    assert_eq!(count(&events, "spatial index rebuilt"), 0);
+    assert_eq!(count(&events, "edge geometry computed"), 0);
 }

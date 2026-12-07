@@ -1,12 +1,31 @@
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::time::Duration;
+
+use gpui_kit::Entity;
+use gpui_kit::Modifiers;
+use gpui_kit::MouseButton;
 use gpui_kit::TestAppContext;
+use gpui_kit::VisualTestContext;
+use gpui_kit::test::TestWindowExt;
+use node_graph::EdgeId;
+use node_graph::EdgePresentation;
+use node_graph::EdgeStyle;
+use node_graph::GraphEdge;
 use node_graph::GraphNode;
 use node_graph::NodeId;
 use node_graph::Point;
+use node_graph::PortSide;
+use node_graph::Selection;
 use node_graph::Size;
 
+use crate::support::RecordedEvent;
 use crate::support::capture;
 use crate::support::count;
+use crate::support_host::Host;
 use crate::support_host::default_padding;
+use crate::support_host::host_point;
+use crate::support_host::node_with_port;
 use crate::support_host::open_host;
 use crate::support_host::open_host_without_theme;
 use crate::support_host::viewport as make_viewport;
@@ -147,4 +166,278 @@ fn missing_theme_warns_once_and_renders(cx: &mut TestAppContext) {
     });
     assert_eq!(count(&events, "theme global missing"), 1);
     assert_eq!(rendered, 1);
+}
+
+fn edge_fixture() -> (Vec<GraphNode>, Vec<GraphEdge>) {
+    let (a, from) = node_with_port(
+        "a",
+        Point::new(0.0, 0.0),
+        Size::new(200.0, 100.0),
+        "out",
+        PortSide::Right,
+        50.0,
+    );
+    let (b, to) = node_with_port(
+        "b",
+        Point::new(300.0, 0.0),
+        Size::new(200.0, 100.0),
+        "in",
+        PortSide::Left,
+        50.0,
+    );
+    let mut edge = GraphEdge::default();
+    edge.id = EdgeId::new("e");
+    edge.from = from;
+    edge.to = to;
+    edge.style = EdgeStyle::Bezier;
+    (vec![a, b], vec![edge])
+}
+
+fn set_presentation(
+    host: &Entity<Host>,
+    cx: &mut VisualTestContext,
+    presentation: EdgePresentation,
+) {
+    host.update(cx, |host, cx| {
+        host.edge_presentation = presentation;
+        cx.notify();
+    });
+    cx.run_until_parked();
+}
+
+fn frame(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        window.simulate_next_frame(cx);
+        window.render_frame(cx);
+    });
+    cx.run_until_parked();
+}
+
+fn last_field<'a>(events: &'a [RecordedEvent], message: &str, name: &str) -> Option<&'a str> {
+    events
+        .iter()
+        .rev()
+        .find(|event| event.message == message)
+        .and_then(|event| {
+            event
+                .fields
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.as_str())
+        })
+}
+
+fn last_visible_edges(events: &[RecordedEvent]) -> Option<usize> {
+    last_field(events, "node graph frame", "visible_edges").and_then(|value| value.parse().ok())
+}
+
+#[gpui_kit::test]
+fn edge_presentation_controls_visibility_and_keeps_highlighted_edges(cx: &mut TestAppContext) {
+    let (nodes, edges) = edge_fixture();
+    let (host, cx) = open_host(cx, nodes, edges);
+    let highlight = Arc::new(HashSet::from([EdgeId::new("e")]));
+
+    let (_, events) = capture(|| {
+        set_presentation(&host, cx, EdgePresentation::new());
+        frame(cx);
+    });
+    assert_eq!(last_visible_edges(&events), Some(1));
+
+    let (_, events) = capture(|| {
+        set_presentation(&host, cx, EdgePresentation::new().with_visible(false));
+        frame(cx);
+    });
+    assert_eq!(last_visible_edges(&events), Some(0));
+
+    let (_, events) = capture(|| {
+        set_presentation(
+            &host,
+            cx,
+            EdgePresentation::new()
+                .with_visible(false)
+                .with_highlighted_edges(highlight.clone()),
+        );
+        frame(cx);
+    });
+    assert_eq!(last_visible_edges(&events), Some(1));
+    assert_eq!(count(&events, "edge path skipped"), 0);
+
+    let (_, events) = capture(|| {
+        host.update(cx, |host, cx| {
+            host.selection = Selection::new(vec![NodeId::new("a")], Vec::new());
+            host.edge_presentation = EdgePresentation::new().with_visible(false);
+            cx.notify();
+        });
+        frame(cx);
+    });
+    assert_eq!(last_visible_edges(&events), Some(1));
+    assert_eq!(count(&events, "edge path skipped"), 0);
+}
+
+#[gpui_kit::test]
+fn edge_flow_animation_requests_frames_only_when_active_and_idle(cx: &mut TestAppContext) {
+    let (nodes, edges) = edge_fixture();
+    let (host, cx) = open_host(cx, nodes, edges);
+    let highlight = Arc::new(HashSet::from([EdgeId::new("e")]));
+    let (_, events) = capture(|| {
+        set_presentation(
+            &host,
+            cx,
+            EdgePresentation::new().with_highlighted_edges(highlight.clone()),
+        );
+        frame(cx);
+    });
+    assert_eq!(count(&events, "edge flow frame requested"), 0);
+
+    let (_, events) = capture(|| {
+        set_presentation(&host, cx, EdgePresentation::new().with_animated(true));
+        frame(cx);
+    });
+    assert_eq!(count(&events, "edge flow frame requested"), 0);
+
+    let (_, events) = capture(|| {
+        set_presentation(
+            &host,
+            cx,
+            EdgePresentation::new()
+                .with_animated(true)
+                .with_highlighted_edges(highlight.clone()),
+        );
+        frame(cx);
+    });
+    assert!(count(&events, "edge flow frame requested") >= 1);
+    assert_eq!(count(&events, "edge path skipped"), 0);
+
+    let (_, events) = capture(|| {
+        set_presentation(
+            &host,
+            cx,
+            EdgePresentation::new()
+                .with_animated(true)
+                .with_reduced_motion(true)
+                .with_highlighted_edges(highlight.clone()),
+        );
+        frame(cx);
+    });
+    assert_eq!(count(&events, "edge flow frame requested"), 0);
+
+    let (_, events) = capture(|| {
+        set_presentation(&host, cx, EdgePresentation::new().with_animated(true));
+        frame(cx);
+    });
+    assert_eq!(count(&events, "edge flow frame requested"), 0);
+
+    set_presentation(
+        &host,
+        cx,
+        EdgePresentation::new()
+            .with_animated(true)
+            .with_highlighted_edges(highlight.clone()),
+    );
+    host.update(cx, |host, cx| {
+        host.viewport = make_viewport(Point::new(40.0, 30.0), 1.0);
+        cx.notify();
+    });
+    frame(cx);
+    set_presentation(
+        &host,
+        cx,
+        EdgePresentation::new()
+            .with_animated(true)
+            .with_reduced_motion(true)
+            .with_highlighted_edges(highlight.clone()),
+    );
+    frame(cx);
+    let (_, events) = capture(|| {
+        cx.background_executor
+            .advance_clock(Duration::from_millis(120));
+        cx.run_until_parked();
+    });
+    assert_eq!(count(&events, "node graph frame"), 0);
+    assert_eq!(count(&events, "edge flow frame requested"), 0);
+
+    set_presentation(&host, cx, EdgePresentation::new().with_animated(true));
+    host.update(cx, |host, cx| {
+        host.viewport = make_viewport(Point::new(80.0, 60.0), 1.0);
+        cx.notify();
+    });
+    frame(cx);
+    let (_, events) = capture(|| {
+        cx.background_executor
+            .advance_clock(Duration::from_millis(120));
+        cx.run_until_parked();
+    });
+    assert_eq!(count(&events, "node graph frame"), 0);
+}
+
+#[gpui_kit::test]
+fn edge_flow_animation_pauses_during_pan_zoom_and_drag_and_resumes_after_settle(
+    cx: &mut TestAppContext,
+) {
+    let (nodes, edges) = edge_fixture();
+    let (host, cx) = open_host(cx, nodes, edges);
+    let highlight = Arc::new(HashSet::from([EdgeId::new("e")]));
+    set_presentation(
+        &host,
+        cx,
+        EdgePresentation::new()
+            .with_animated(true)
+            .with_highlighted_edges(highlight.clone()),
+    );
+    frame(cx);
+
+    let (_, events) = capture(|| {
+        host.update(cx, |host, cx| {
+            host.viewport = make_viewport(Point::new(10.0, 20.0), 1.0);
+            cx.notify();
+        });
+        frame(cx);
+    });
+    assert_eq!(count(&events, "edge flow frame requested"), 0);
+
+    let (_, events) = capture(|| {
+        host.update(cx, |host, cx| {
+            host.viewport = make_viewport(Point::new(10.0, 20.0), 2.0);
+            cx.notify();
+        });
+        frame(cx);
+    });
+    assert_eq!(count(&events, "edge flow frame requested"), 0);
+
+    let (_, events) = capture(|| {
+        cx.background_executor
+            .advance_clock(Duration::from_millis(120));
+        cx.run_until_parked();
+        frame(cx);
+    });
+    assert!(count(&events, "edge flow frame requested") >= 1);
+
+    cx.simulate_mouse_down(
+        host_point(100.0, 100.0),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    cx.simulate_mouse_move(
+        host_point(140.0, 140.0),
+        Some(MouseButton::Left),
+        Modifiers::default(),
+    );
+    let (_, events) = capture(|| {
+        frame(cx);
+    });
+    assert_eq!(count(&events, "edge flow frame requested"), 0);
+
+    let (_, events) = capture(|| {
+        cx.simulate_mouse_up(
+            host_point(140.0, 140.0),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        cx.background_executor
+            .advance_clock(Duration::from_millis(120));
+        cx.run_until_parked();
+        frame(cx);
+    });
+    assert!(count(&events, "edge flow frame requested") >= 1);
 }

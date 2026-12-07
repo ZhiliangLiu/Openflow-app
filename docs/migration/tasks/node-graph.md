@@ -1076,7 +1076,7 @@ pub(crate) fn resolve_edge_colors(
 | `cargo metadata --locked --format-version 1 \| jq -r '.packages[] \| select(.name == "node-graph") \| .dependencies[] \| "\(.name) \(.kind // "normal") \(.path // "registry")"'` | 恰好四行：`gpui-kit normal registry`、`theme normal <仓库>/library/theme`、`tracing normal registry`、`gpui-kit dev registry`；没有任何路径含 `/crates/`，没有 `types`、`logging` |
 | `cargo tree -p node-graph --locked -e normal,dev -i gpui-pre` | 只有一个根 `gpui-pre v0.3.15` |
 | `cargo tree -p node-graph --locked -e normal,dev -d \| grep -E '^(gpui\|gpui-pre\|gpui-base\|gpui-component\|gpui-fast) '` | 无输出 |
-| `cargo tree -p node-graph --locked -e normal,dev -i gpui-fast` | 报错：包规格没有匹配任何包 |
+| `cargo tree -p node-graph --locked -e normal,dev -i gpui-fast` | 无匹配输出（`cargo tree` 打印 `warning: nothing to print`，退出码 0）：依赖图中不存在 `gpui-fast` |
 | `cargo tree -p node-graph --locked -e normal,dev -i gpui` | 报错：包规格没有匹配任何包（GPUI 只以 `gpui-pre` 的包名出现） |
 
 数量是写作时的目标；实施者以实际实现为准确认，并在数量不同时更新本施工单。

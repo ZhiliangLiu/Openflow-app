@@ -3,9 +3,13 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::panic::Location;
 use std::rc::Rc;
+use std::time::Duration;
+use std::time::Instant;
 
 use gpui_kit::AnyElement;
+use gpui_kit::AnyWindowHandle;
 use gpui_kit::App;
+use gpui_kit::AppContext;
 use gpui_kit::AvailableSpace;
 use gpui_kit::Bounds;
 use gpui_kit::ContentMask;
@@ -17,6 +21,7 @@ use gpui_kit::ExternalPaths;
 use gpui_kit::GlobalElementId;
 use gpui_kit::Hitbox;
 use gpui_kit::HitboxBehavior;
+use gpui_kit::Hsla;
 use gpui_kit::InspectorElementId;
 use gpui_kit::InteractiveElement;
 use gpui_kit::IntoElement;
@@ -27,6 +32,7 @@ use gpui_kit::Size as PixelSize;
 use gpui_kit::Stateful;
 use gpui_kit::Styled;
 use gpui_kit::Subscription;
+use gpui_kit::Task;
 use gpui_kit::Window;
 use gpui_kit::div;
 use gpui_kit::fill;
@@ -41,7 +47,7 @@ use tracing::warn;
 
 use crate::contracts::DetailLevel;
 use crate::contracts::DropPayload;
-use crate::contracts::EdgeId;
+use crate::contracts::EdgePresentation;
 use crate::contracts::GraphConfig;
 use crate::contracts::GraphEvent;
 use crate::contracts::GraphNode;
@@ -76,6 +82,7 @@ pub(crate) type NodeRenderer =
     Rc<dyn Fn(&NodeId, DetailLevel, &mut Window, &mut App) -> AnyElement>;
 
 const PADDING_TOLERANCE: f32 = 0.5;
+pub(crate) const VIEWPORT_SETTLE_DURATION: Duration = Duration::from_millis(120);
 
 type PixelPoint = gpui_kit::Point<Pixels>;
 type KeyInputs = Rc<RefCell<Option<(Hitbox, Rc<FrameInputs>)>>>;
@@ -92,6 +99,7 @@ pub struct NodeGraph {
     detail_level: Option<DetailResolver>,
     node_renderer: Option<NodeRenderer>,
     controller: Option<GraphController>,
+    edge_presentation: EdgePresentation,
 }
 
 impl NodeGraph {
@@ -107,6 +115,7 @@ impl NodeGraph {
             detail_level: None,
             node_renderer: None,
             controller: None,
+            edge_presentation: EdgePresentation::default(),
         }
     }
 
@@ -158,6 +167,11 @@ impl NodeGraph {
         self.controller = Some(controller.clone());
         self
     }
+
+    pub fn edge_presentation(mut self, presentation: EdgePresentation) -> Self {
+        self.edge_presentation = presentation;
+        self
+    }
 }
 
 impl IntoElement for NodeGraph {
@@ -202,6 +216,7 @@ impl IntoElement for NodeGraph {
                 detail_level: self.detail_level,
                 node_renderer: self.node_renderer,
                 controller: self.controller,
+                edge_presentation: self.edge_presentation,
             })
     }
 }
@@ -217,6 +232,7 @@ pub(crate) struct GraphCanvas {
     detail_level: Option<DetailResolver>,
     node_renderer: Option<NodeRenderer>,
     controller: Option<GraphController>,
+    edge_presentation: EdgePresentation,
 }
 
 pub(crate) struct CanvasFrame {
@@ -230,6 +246,11 @@ pub(crate) struct CanvasFrame {
     edges: Vec<PaintedEdge>,
     rem_size: Pixels,
     edge_skip_warned: Rc<Cell<bool>>,
+    edge_visible: bool,
+    animate_edges: bool,
+    edge_flow_phase_px: f32,
+    inactive_edge_color: Hsla,
+    active_edge_color: Hsla,
 }
 
 struct PaintedNode {
@@ -255,6 +276,11 @@ struct CanvasState {
     edge_skip_warned: Rc<Cell<bool>>,
     key_inputs: KeyInputs,
     key_subscription: Option<Subscription>,
+    last_viewport: Option<Viewport>,
+    last_viewport_change: Option<Instant>,
+    viewport_settle_task: Option<Task<()>>,
+    edge_flow_phase_px: f32,
+    last_flow_tick: Option<Instant>,
 }
 
 impl Default for CanvasState {
@@ -269,6 +295,11 @@ impl Default for CanvasState {
             edge_skip_warned: Rc::new(Cell::new(false)),
             key_inputs: Rc::new(RefCell::new(None)),
             key_subscription: None,
+            last_viewport: None,
+            last_viewport_change: None,
+            viewport_settle_task: None,
+            edge_flow_phase_px: 0.0,
+            last_flow_tick: None,
         }
     }
 }
@@ -339,8 +370,6 @@ impl Element for GraphCanvas {
         let zoom = inputs.viewport.zoom;
         let edge_width = px(f32::from(frame.theme.style.canvas.edge_width));
         let active_width = px(f32::from(frame.theme.style.canvas.edge_active_width));
-        let edge_color = frame.theme.colors.canvas.edge;
-        let active_color = frame.theme.colors.canvas.edge_active;
         window.with_content_mask(
             Some(ContentMask {
                 bounds: frame.bounds,
@@ -353,21 +382,43 @@ impl Element for GraphCanvas {
                     &frame.theme,
                     window,
                 );
-                for edge in &frame.edges {
-                    let (width, color) = if edge.active {
-                        (active_width, active_color)
+                if frame.edge_visible {
+                    for edge in frame.edges.iter().filter(|edge| !edge.active) {
+                        if !render::paint_edge(
+                            &edge.geometry,
+                            inputs.viewport,
+                            frame.bounds.origin,
+                            edge_width,
+                            frame.inactive_edge_color,
+                            window,
+                        ) && !frame.edge_skip_warned.replace(true)
+                        {
+                            warn!(count = 1, "edge path skipped");
+                        }
+                    }
+                }
+                for edge in frame.edges.iter().filter(|edge| edge.active) {
+                    let painted = if frame.animate_edges {
+                        render::paint_edge_dashed(
+                            &edge.geometry,
+                            inputs.viewport,
+                            frame.bounds.origin,
+                            active_width,
+                            frame.active_edge_color,
+                            frame.edge_flow_phase_px,
+                            window,
+                        )
                     } else {
-                        (edge_width, edge_color)
+                        render::paint_edge(
+                            &edge.geometry,
+                            inputs.viewport,
+                            frame.bounds.origin,
+                            active_width,
+                            frame.active_edge_color,
+                            window,
+                        )
                     };
-                    if !render::paint_edge(
-                        &edge.geometry,
-                        inputs.viewport,
-                        frame.bounds.origin,
-                        width,
-                        color,
-                        window,
-                    ) && !frame.edge_skip_warned.replace(true)
-                    {
+                    if !painted && !frame.edge_skip_warned.replace(true) {
                         warn!(count = 1, "edge path skipped");
                     }
                 }
@@ -422,6 +473,9 @@ impl Element for GraphCanvas {
                 }
             },
         );
+        if frame.animate_edges {
+            window.request_animation_frame();
+        }
     }
 }
 
@@ -472,13 +526,29 @@ impl GraphCanvas {
                 (**fallback).clone()
             }
         };
+        let cleared_hover = {
+            let data = self.graph.read(cx);
+            state
+                .interaction
+                .borrow_mut()
+                .clear_hovered_if_missing(|id| data.node(id).is_some())
+        };
+        if cleared_hover {
+            let handler = self.on_event.clone();
+            window.defer(cx, move |window, cx| {
+                trace!(event = "node_hovered", count = 0, "graph event emitted");
+                if let Some(handler) = handler {
+                    handler(GraphEvent::NodeHovered(None), window, cx);
+                }
+            });
+        }
         let padding = f32::from(theme.style.space.node_padding);
         let view = Size::new(f32::from(bounds.size.width), f32::from(bounds.size.height));
         let visible = visible_world_rect(viewport, view, render::OVERSCAN_PX);
         let preview = state.interaction.borrow().preview().clone();
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
 
-        let (node_data, edge_data) = {
+        let (node_data, painted_edges) = {
             let data = self.graph.read(cx);
             let mut node_ids = data.nodes_in(visible);
             data.draw_order(&mut node_ids, &self.selection);
@@ -501,22 +571,90 @@ impl GraphCanvas {
                     }
                 }
             }
-            let edges: Vec<(EdgeId, EdgeGeometry, NodeId, NodeId)> = edge_ids
+            let edges: Vec<PaintedEdge> = edge_ids
                 .iter()
                 .filter_map(|id| {
                     let edge = data.edge(id)?;
+                    let active = self.selection.contains_edge(&edge.id)
+                        || self.selection.contains_node(&edge.from.node)
+                        || self.selection.contains_node(&edge.to.node)
+                        || preview.moved.contains_key(&edge.from.node)
+                        || preview.moved.contains_key(&edge.to.node)
+                        || matches!(&preview.resized, Some((id, _)) if id == &edge.from.node || id == &edge.to.node)
+                        || self.edge_presentation.highlighted_edges().contains(&edge.id);
+                    if !self.edge_presentation.visible() && !active {
+                        return None;
+                    }
                     let geometry = preview_edge_geometry(data, edge, &preview)
                         .or_else(|| data.edge_geometry(id).cloned())?;
-                    Some((
-                        edge.id.clone(),
-                        geometry,
-                        edge.from.node.clone(),
-                        edge.to.node.clone(),
-                    ))
+                    Some(PaintedEdge { geometry, active })
                 })
                 .collect();
             (nodes, edges)
         };
+
+        let now = cx.background_executor().now();
+        let viewport_changed = state
+            .last_viewport
+            .is_some_and(|previous| previous != viewport);
+        if viewport_changed {
+            state.last_viewport_change = Some(now);
+        }
+        state.last_viewport = Some(viewport);
+        let settle_remaining = state
+            .last_viewport_change
+            .map(|changed| {
+                VIEWPORT_SETTLE_DURATION.saturating_sub(now.saturating_duration_since(changed))
+            })
+            .unwrap_or_default();
+        let gesture_active = state.interaction.borrow().is_gesture_active();
+        let has_visible_active_edges = painted_edges.iter().any(|edge| edge.active);
+        let resumable = self.edge_presentation.animated()
+            && !self.edge_presentation.reduced_motion()
+            && has_visible_active_edges
+            && !gesture_active
+            && settle_remaining > Duration::ZERO;
+        if !resumable {
+            state.viewport_settle_task = None;
+        } else if viewport_changed || state.viewport_settle_task.is_none() {
+            state.viewport_settle_task = Some(spawn_settle_task(
+                cx,
+                window.window_handle(),
+                settle_remaining,
+            ));
+        }
+        let is_viewport_moving =
+            viewport_changed || settle_remaining > Duration::ZERO || gesture_active;
+        let animate_edges = should_animate_edges(
+            &self.edge_presentation,
+            is_viewport_moving,
+            has_visible_active_edges,
+        );
+        if animate_edges {
+            if let Some(last_tick) = state.last_flow_tick {
+                let elapsed = now
+                    .saturating_duration_since(last_tick)
+                    .as_secs_f32()
+                    .min(0.1);
+                state.edge_flow_phase_px = (state.edge_flow_phase_px
+                    + elapsed * render::EDGE_FLOW_SPEED_PX_PER_SEC)
+                    .rem_euclid(render::EDGE_FLOW_PERIOD_PX);
+            }
+            state.last_flow_tick = Some(now);
+            let active_edges = painted_edges.iter().filter(|edge| edge.active).count();
+            trace!(
+                phase_px = state.edge_flow_phase_px,
+                active_edges, "edge flow frame requested"
+            );
+        } else {
+            state.last_flow_tick = None;
+        }
+        let focus_active = !self.selection.is_empty()
+            || !preview.moved.is_empty()
+            || preview.resized.is_some()
+            || !self.edge_presentation.highlighted_edges().is_empty();
+        let (inactive_edge_color, active_edge_color) =
+            resolve_edge_colors(&self.edge_presentation, focus_active, &theme);
 
         let rem_size = window.rem_size();
         let detail_level = self.detail_level.clone();
@@ -588,19 +726,6 @@ impl GraphCanvas {
             });
         }
 
-        let edges: Vec<PaintedEdge> = edge_data
-            .into_iter()
-            .map(|(edge_id, geometry, from_node, to_node)| PaintedEdge {
-                active: self.selection.contains_edge(&edge_id)
-                    || self.selection.contains_node(&from_node)
-                    || self.selection.contains_node(&to_node)
-                    || preview.moved.contains_key(&from_node)
-                    || preview.moved.contains_key(&to_node)
-                    || matches!(&preview.resized, Some((id, _)) if id == &from_node || id == &to_node),
-                geometry,
-            })
-            .collect();
-
         let inputs = Rc::new(FrameInputs {
             graph: self.graph.clone(),
             selection: self.selection.clone(),
@@ -609,6 +734,7 @@ impl GraphCanvas {
             bounds,
             on_event: self.on_event.clone(),
             validator: self.validator.clone(),
+            edge_presentation: self.edge_presentation.clone(),
         });
         if let Some(controller) = &self.controller {
             controller.attach(inputs.clone());
@@ -632,7 +758,7 @@ impl GraphCanvas {
         }
         trace!(
             visible_nodes = painted_nodes.len(),
-            visible_edges = edges.len(),
+            visible_edges = painted_edges.len(),
             zoom = viewport.zoom,
             "node graph frame"
         );
@@ -644,11 +770,54 @@ impl GraphCanvas {
             theme,
             preview,
             nodes: painted_nodes,
-            edges,
+            edges: painted_edges,
             rem_size,
             edge_skip_warned: state.edge_skip_warned.clone(),
+            edge_visible: self.edge_presentation.visible(),
+            animate_edges,
+            edge_flow_phase_px: state.edge_flow_phase_px,
+            inactive_edge_color,
+            active_edge_color,
         }
     }
+}
+
+pub(crate) fn should_animate_edges(
+    presentation: &EdgePresentation,
+    is_viewport_moving: bool,
+    has_visible_active_edges: bool,
+) -> bool {
+    presentation.animated()
+        && !presentation.reduced_motion()
+        && !is_viewport_moving
+        && has_visible_active_edges
+}
+
+pub(crate) fn resolve_edge_colors(
+    presentation: &EdgePresentation,
+    focus_active: bool,
+    theme: &AppTheme,
+) -> (Hsla, Hsla) {
+    let active_color = presentation
+        .active_color()
+        .unwrap_or(theme.colors.canvas.edge_active);
+    let mut inactive_color = theme.colors.canvas.edge;
+    if focus_active {
+        inactive_color.a *= render::DIMMED_EDGE_OPACITY;
+    }
+    (inactive_color, active_color)
+}
+
+fn spawn_settle_task(cx: &mut App, window: AnyWindowHandle, remaining: Duration) -> Task<()> {
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(remaining).await;
+        if cx
+            .update_window(window, |_, window, _| window.refresh())
+            .is_err()
+        {
+            trace!("edge flow settle refresh skipped");
+        }
+    })
 }
 
 fn issue_reason(issue: ConfigIssue) -> &'static str {
@@ -840,5 +1009,56 @@ mod tests {
                 point(px(3.0 + 110.0 * 2.0 + 5.0), px(4.0 + 260.0 * 2.0 + 7.0)),
             ]
         );
+    }
+
+    #[test]
+    fn should_animate_edges_obeys_pause_and_idle_invariants() {
+        for animated in [false, true] {
+            for reduced_motion in [false, true] {
+                for is_viewport_moving in [false, true] {
+                    for has_visible_active_edges in [false, true] {
+                        let presentation = EdgePresentation::new()
+                            .with_animated(animated)
+                            .with_reduced_motion(reduced_motion);
+                        assert_eq!(
+                            should_animate_edges(
+                                &presentation,
+                                is_viewport_moving,
+                                has_visible_active_edges
+                            ),
+                            animated
+                                && !reduced_motion
+                                && !is_viewport_moving
+                                && has_visible_active_edges
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn edge_stroke_colors_apply_active_override_and_focus_dimming() {
+        let theme = ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None);
+        let custom = Hsla {
+            h: 0.5,
+            s: 0.4,
+            l: 0.3,
+            a: 0.8,
+        };
+        let (inactive, active) = resolve_edge_colors(&EdgePresentation::new(), false, &theme);
+        assert_eq!(active, theme.colors.canvas.edge_active);
+        assert_eq!(inactive, theme.colors.canvas.edge);
+        let (_, overridden) = resolve_edge_colors(
+            &EdgePresentation::new().with_active_color(Some(custom)),
+            false,
+            &theme,
+        );
+        assert_eq!(overridden, custom);
+        let (dimmed, _) = resolve_edge_colors(&EdgePresentation::new(), true, &theme);
+        assert!((dimmed.a - theme.colors.canvas.edge.a * render::DIMMED_EDGE_OPACITY).abs() < 1e-6);
+        assert_eq!(dimmed.h, theme.colors.canvas.edge.h);
+        assert_eq!(dimmed.s, theme.colors.canvas.edge.s);
+        assert_eq!(dimmed.l, theme.colors.canvas.edge.l);
     }
 }
