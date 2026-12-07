@@ -1190,10 +1190,14 @@ impl Render for RichTextEditor {
             }
         }
         let (render_context, theme) = self.render_context(cx);
+        let selected_cells =
+            table::cell_selection(self.session.document(), &self.session.selection());
         let weak = cx.entity().downgrade();
         let drag_weak = weak.clone();
         let drop_weak = weak.clone();
         let rendered = self.rendered.clone();
+        let selected_cells = Rc::new(selected_cells);
+        let table_selection = selected_cells.clone();
         let content = list(self.list_state.clone(), move |index, window, cx| {
             let Some(block) = rendered.get(index) else {
                 return div().into_any_element();
@@ -1207,7 +1211,11 @@ impl Render for RichTextEditor {
                     cx,
                 ),
                 RenderedBlock::Table { id, grid } => {
-                    table_view::render_table(grid, *id, &[], &render_context, window, cx)
+                    let leaves: &[u32] = match table_selection.as_ref() {
+                        Some((block, leaves)) if block == id => leaves,
+                        _ => &[],
+                    };
+                    table_view::render_table(grid, *id, leaves, &render_context, window, cx)
                 }
                 RenderedBlock::TaskList { id, list } => {
                     render_task_list(*id, list, &render_context, &theme, &weak, window, cx)
