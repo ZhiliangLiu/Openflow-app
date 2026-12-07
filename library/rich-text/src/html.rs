@@ -365,7 +365,10 @@ fn leaf_from_children(children: &[Handle]) -> Option<Leaf> {
 fn append_inline(node: &Handle, leaf: &mut Leaf) -> Option<()> {
     match &node.data {
         NodeData::Text { contents } => {
-            leaf.text.push_str(&contents.borrow());
+            let text = contents.borrow();
+            if !(text.trim().is_empty() && text.contains('\n')) {
+                leaf.text.push_str(&text);
+            }
             Some(())
         }
         NodeData::Comment { .. } => Some(()),
