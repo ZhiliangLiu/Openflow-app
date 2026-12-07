@@ -282,6 +282,90 @@ fn composition_replacing_selected_text_restores_on_cancel(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
+fn composition_over_cross_block_selection_does_not_delete_before_commit(cx: &mut TestAppContext) {
+    let (host, test_cx) = mount(cx, "ab\n\ncd\n");
+    draw(test_cx);
+    let (events, _subscription) = subscribe(test_cx, &host);
+    click_start(test_cx, "ab");
+    test_cx.simulate_keystrokes("shift-right shift-right shift-right shift-right");
+    with_input(test_cx, &host, |input, cx| {
+        input.compose_text(None, "x", None, cx);
+    });
+    assert!(events.borrow().is_empty());
+    assert_eq!(edited_source(test_cx, &host), None);
+    assert_eq!(
+        with_input(test_cx, &host, |input, cx| input.marked_text_range(cx)),
+        Some(0..1)
+    );
+    let text = with_handler(test_cx, &host, |handler, window, cx| {
+        let mut adjusted = None;
+        handler.text_for_range(0..3, &mut adjusted, window, cx)
+    });
+    assert_eq!(text.as_deref(), Some("xab"));
+    with_input(test_cx, &host, |input, cx| {
+        input.compose_text(None, "", None, cx);
+    });
+    assert!(events.borrow().is_empty());
+    assert_eq!(edited_source(test_cx, &host), None);
+    let text = with_handler(test_cx, &host, |handler, window, cx| {
+        let mut adjusted = None;
+        handler.text_for_range(0..2, &mut adjusted, window, cx)
+    });
+    assert_eq!(text.as_deref(), Some("ab"));
+    with_input(test_cx, &host, |input, cx| {
+        input.compose_text(None, "x", None, cx);
+        input.commit_text("你", cx);
+    });
+    assert_eq!(&*events.borrow(), &[EditorEvent::Changed]);
+    assert_eq!(
+        edited_source(test_cx, &host),
+        Some("你ab\n\ncd\n".to_string())
+    );
+}
+
+#[gpui_kit::test]
+fn composition_shows_preedit_in_task_list_and_table(cx: &mut TestAppContext) {
+    let (host, test_cx) = mount(cx, "- [ ] 任务\n");
+    draw(test_cx);
+    click_end(test_cx, "任务");
+    with_input(test_cx, &host, |input, cx| {
+        input.compose_text(None, "x", None, cx);
+    });
+    draw(test_cx);
+    let rendered: Vec<String> = test_cx.update(|window, _| {
+        texts(window)
+            .into_iter()
+            .map(|snapshot| snapshot.text().to_string())
+            .collect()
+    });
+    assert!(
+        rendered.iter().any(|text| text.contains("任务x")),
+        "{rendered:?}"
+    );
+    with_input(test_cx, &host, |input, cx| {
+        input.compose_text(None, "", None, cx);
+    });
+
+    let (host, test_cx) = mount(cx, include_str!("fixtures/complex-html-table.md"));
+    draw(test_cx);
+    click_end(test_cx, "固定");
+    with_input(test_cx, &host, |input, cx| {
+        input.compose_text(None, "x", None, cx);
+    });
+    draw(test_cx);
+    let rendered: Vec<String> = test_cx.update(|window, _| {
+        texts(window)
+            .into_iter()
+            .map(|snapshot| snapshot.text().to_string())
+            .collect()
+    });
+    assert!(
+        rendered.iter().any(|text| text.contains("固定x")),
+        "{rendered:?}"
+    );
+}
+
+#[gpui_kit::test]
 fn unmark_keeps_preedit_text(cx: &mut TestAppContext) {
     let (host, test_cx) = mount(cx, "ab\n");
     draw(test_cx);

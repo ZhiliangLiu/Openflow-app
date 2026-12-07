@@ -738,7 +738,7 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
 - **前置**　任务 2 的数据类型方法与 `parse_document`；任务 1 的 `html::write_html_block` 桩。
 - **文件**　修改 `library/rich-text/src/markdown_writer.rs`：实现三个函数，末尾加 `#[cfg(test)] mod tests`。
 - **接口**　实现任务 1 的签名：
-  - `needs_html(content)`：移植 `master` 的 `needsHtml`。表格在以下任一成立时为真：任一行单元格数不等于首行；首行有非表头单元格或其他行有表头单元格；任一单元格跨度大于 1、有 `col_widths`、段落数不为 1、对齐不等于首行同列单元格的对齐；单元格叶子含 `\n`。任意叶子 `align` 为 `Center`、`Right` 或 `Justify`，或含 `Underline`、`Highlight`、`Superscript`、`Subscript` 标记时为真。对引用、列表递归判断。
+  - `needs_html(content)`：移植 `master` 的 `needsHtml`。表格在以下任一成立时为真：任一行单元格数不等于首行；首行有非表头单元格或其他行有表头单元格；任一单元格跨度大于 1、有 `col_widths`、段落数不为 1、对齐不等于首行同列单元格的对齐；任一单元格或列对齐为 `Justify`；单元格叶子含 `\n`。任意叶子 `align` 为 `Center`、`Right` 或 `Justify`，或含 `Underline`、`Highlight`、`Superscript`、`Subscript` 标记时为真。对引用、列表递归判断。
   - `write_block(content, line_ending)`：`needs_html` 为真时返回 `html::write_html_block(content)`；否则写 Markdown（规则见步骤 2），最后若 `line_ending` 为 `CrLf` 把 `\n` 替换为 `\r\n`。`Opaque` 原样返回 `raw`。
   - `serialize(document)`：`document.reassemble(|content| write_block(content, document.line_ending))`。
 - **步骤**
@@ -756,7 +756,7 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
      | 分隔线 | `---` |
      | 原样块 | `raw` |
 
-     行内规则：标记从外到内按 `Link`、`Bold`（`**`）、`Italic`（`*`）、`Strike`（`~~`）、`Code` 嵌套写出；`Code` 用比内容中最长连续反引号多 1 个的反引号包裹，内容首尾为反引号时两侧各加一个空格；链接写 `[文本](href)`，有 `title` 写 `[文本](href "title")`；图片写 `![alt](src)` 或带 `title`；`href`、`src` 含空格、`(`、`)`、`<`、`>` 时写成 `<...>`，其中 `<`、`>` 转义为 `\<`、`\>`；地址原样写出，不做百分号编码。非代码文本中的 `\`、`` ` ``、`*`、`_`、`[`、`]`、`<` 前加 `\`；叶子开头的 `#`、`>`、`-`、`+`、`=`，以及形如“数字后接 `.` 或 `)`”的开头加 `\`；`\n`（硬换行）写成 `\` + 换行，续行在列表与引用中按上级缩进。
+     行内规则：标记从外到内按 `Link`、`Bold`（`**`）、`Italic`（`*`）、`Strike`（`~~`）、`Code` 嵌套写出；`Code` 用比内容中最长连续反引号多 1 个的反引号包裹，内容首尾为反引号时两侧各加一个空格；链接写 `[文本](href)`，有 `title` 写 `[文本](href "title")`；图片写 `![alt](src)` 或带 `title`；`href`、`src` 含空格、`(`、`)`、`<`、`>` 时写成 `<...>`，其中 `<`、`>` 转义为 `\<`、`\>`；地址或标题中的换行写成 `%0A`、回车写成 `%0D`，不做其他百分号编码。非代码文本中的 `\`、`` ` ``、`*`、`_`、`~`、`[`、`]`、`<` 前加 `\`；叶子开头的 `#`、`>`、`-`、`+`、`=`，以及形如“数字后接 `.` 或 `)`”的开头加 `\`；`\n`（硬换行）写成 `\` + 换行，续行在列表与引用中按上级缩进。
   3. 在 `markdown_writer.rs` 实现 `serialize`。
 - **注意事项与陷阱**
   - 写回器只服务改动过的块；不要为了“格式统一”改写原始块。
@@ -843,8 +843,8 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
      | 操作 | 语义 |
      |---|---|
      | `InsertText(t)` | 剔除 `U+FFFC`；在代码块内原样插入；在其他叶子中每个 `\n` 等价于一次 `SplitBlock`。插入文本的标记：`stored_marks` 为 `Some` 时用它，否则用 `marks_at(光标)` |
-     | 删除选区 | 同一叶子内删除范围；跨叶子时保留起点叶子前段与终点叶子后段并合并为起点叶子，删除其间全部叶子与块；起点与终点在同一表格的不同单元格时只清空涉及单元格的文本，不合并 |
-     | `Delete(方向, 粒度)` | 折叠选区时按 `move_position` 得到范围后删除；位于叶子开头的向后删除：前一块是原样块或分隔线时删除该块；前一块有叶子且不是表格时把当前叶子并入前一个叶子末尾；前一块是表格时只把光标移到最后一个单元格末尾（不产生事务，返回 `InvalidEdit`，会话据此改为移动光标）。位于列表项首段开头时先把该项提升为段落 |
+     | 删除选区 | 同一叶子内删除范围；跨叶子时保留起点叶子前段与终点叶子后段并合并为起点叶子，删除其间全部叶子与块；起点与终点在同一表格的不同单元格时，按矩形单元格选区清空涉及的单元格文本，不合并 |
+     | `Delete(方向, 粒度)` | 折叠选区时按 `move_position` 得到范围后删除；位于叶子开头的向后删除：叶子号大于 0 且当前块不是表格时，把当前叶子并入同一块的前一个叶子末尾（列表项第二段、引用子段据此合并）；列表项首段开头先把该项提升为段落；前一块是原样块或分隔线时删除该块；前一块有叶子且不是表格时把当前叶子并入前一个叶子末尾；前一块是表格时只把光标移到最后一个单元格末尾（不产生事务，返回 `InvalidEdit`，会话据此改为移动光标）。表格内的向后删除只移动光标：叶子开头移到前一个叶子末尾，首叶时移到前一块最后一个叶子末尾。位于叶子末尾的向前删除同理：同一块内并入下一个叶子；表格内只移动光标到下一个叶子开头，末叶时移到下一块第一个叶子开头 |
      | `SplitBlock` | 段落与标题在光标处拆成两块（标题后半段成为段落）；列表项拆成两项，空项再按一次变回列表后的段落；代码块内插入 `\n`；表格单元格内在单元格中新增段落 |
      | `InsertHardBreak` | 插入 `\n`（代码块外即硬换行） |
      | `ToggleMark(m)` | 选区内全部已有 `m` 时移除，否则添加；`Link` 返回 `InvalidEdit`（链接编辑待宿主接口）；折叠选区返回 `InvalidEdit`（由会话改为切换 `stored_marks`） |
@@ -883,18 +883,18 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
 - **接口**　实现任务 1 的签名：
   - `new(document)`：调用 `ensure_editable_leaf`，选区为 `first_position()` 处的光标，`history = UndoHistory::new().max_undos(100)`，`serialized = serialize(&document)?`，`edited = serialized != document.original`。
   - `edit(operation)`：只读返回 `ReadOnly`；组合进行中先 `commit_composition(None)`；`ToggleMark` 且选区折叠时切换 `stored_marks` 并返回 `Selection`；其他操作 `plan` 后进入 `commit`（见步骤 2）。`Delete` 计划返回 `InvalidEdit` 而光标在叶子开头、前一块为表格时，改为把光标移到表格最后一个单元格末尾并返回 `Selection`。
-  - `apply_planned(transaction)`：只读返回 `ReadOnly`；否则进入 `commit`，不参与输入合并。
-  - `undo` / `redo`：取出 `UndoHistory::undo` 或 `redo` 返回的事务组，依次反向或正向 `apply`；选区设为最早事务的 `selection_before`（撤销）或最后事务的 `selection_after`（重做）；重算序列化；返回 `Content`。无可撤销项返回 `Unchanged`。只读返回 `ReadOnly`。
+  - `apply_planned(transaction)`：只读返回 `ReadOnly`；先丢弃进行中的组合（不提交预编辑文本）；否则进入 `commit`，不参与输入合并。
+  - `undo` / `redo`：先丢弃进行中的组合；取出 `UndoHistory::undo` 或 `redo` 返回的事务组，依次反向或正向 `apply`；选区设为最早事务的 `selection_before`（撤销）或最后事务的 `selection_after`（重做）；重算序列化；返回 `Content`。无可撤销项返回 `Unchanged`（丢弃过组合时返回该组合所在块的 `Display`）。只读返回 `ReadOnly`。
   - `set_selection`：选区不同则清空 `stored_marks` 与 `typing_end`，返回 `Selection`；组合进行中先提交组合。
   - `set_read_only(true)`：取消组合；返回 `Selection`（视图据此重绘）。
-  - `compose(text, selected)`：只读返回 `ReadOnly`；`text` 为空等同 `cancel_composition`。没有组合时：选区跨叶子则先以一个独立事务删除选区（返回值仍为 `Content`，视图会重绘）；然后建立组合，`position` 为选区起点，`replaced` 为同一叶子内被选中的范围。已有组合时只替换 `text` 与 `selected`。不修改文档，返回 `Display(block)`。
-  - `commit_composition(text)`：没有组合返回 `Unchanged`；用 `text`（`None` 时用当前组合文本）规划一次 `ReplaceRange { range: replaced }`，作为独立的撤销步骤提交；文本与 `replaced` 都为空时只清除组合并返回 `Display`。
+  - `compose(text, selected)`：只读返回 `ReadOnly`；`text` 为空等同 `cancel_composition`。没有组合时：选区跨叶子时只把选区折叠到起点（不删除文本），`replaced` 为空范围；同一叶子内的选区把 `replaced` 设为选中的范围。已有组合时只替换 `text` 与 `selected`。不修改文档，返回 `Display(block)`。
+  - `commit_composition(text)`：没有组合返回 `Unchanged`；用 `text`（`None` 时用当前组合文本）规划一次 `ReplaceRange { range: replaced }`，作为独立的撤销步骤提交（结果为空操作时按 `commit` 规则不写历史）；文本与 `replaced` 都为空时只清除组合并返回 `Display`。
   - `cancel_composition()`：清除组合，返回 `Display(block)`；没有组合时返回 `Unchanged`。
   - `display_leaf(block, leaf)`：组合所在叶子返回把 `replaced` 替换为组合文本、并在该范围加 `Underline` 标记的副本；其他返回借用。
   - `edited_source()`：`edited` 为真时返回 `Some(&serialized)`，否则 `None`。
 - **步骤**
   1. 阅读 `master:packages/ext/md/src/index.vue` 的 `onUpdate`（写回时沿用原文换行）、`master:apps/web/src/pages/workspace/panels/document/documentSession.ts` 的 `updateText`（文本与当前相同时不标脏）。保留：只有实际变化才算已编辑；撤回到原文时不算已编辑。丢弃：保存、修订号与 Vue 状态（属于 `app`）。
-  2. 在 `session.rs` 实现私有 `commit(transaction, coalesce: bool) -> Result<SessionChange, EditError>`：`apply` 前向事务；`serialize` 失败时反向 `apply` 并返回该错误（文档与选区不变）；成功后 `coalesce` 为真时用 `start_grouping`/`push`/`end_grouping` 并入上一组，否则直接 `push`；更新选区、`serialized`、`edited`；返回 `Content(vec![Splice { at, removed, inserted }])`。
+  2. 在 `session.rs` 实现私有 `commit(transaction, coalesce: bool) -> Result<SessionChange, EditError>`：事务的 `removed` 与 `inserted` 在 `content` 和 `gap_before` 上完全一致时视为空操作——不应用、不写历史、不重算序列化、不改 `edited`，只在选区实际变化时更新选区并返回 `Selection`，否则返回 `Unchanged`；否则 `apply` 前向事务；`serialize` 失败时反向 `apply` 并返回该错误（文档与选区不变）；成功后 `coalesce` 为真时用 `start_grouping`/`push`/`end_grouping` 并入上一组，否则直接 `push`；更新选区、`serialized`、`edited`；返回 `Content(vec![Splice { at, removed, inserted }])`。
   3. 在 `session.rs` 实现输入合并：`InsertText` 的文本是单个字素簇、且光标等于 `typing_end`、且选区折叠时 `coalesce = true`；提交后 `typing_end` 设为新光标；其他操作、撤销、重做、组合提交、`set_selection` 到别处都清空 `typing_end`。
   4. 在 `session.rs` 实现组合与只读。
 - **注意事项与陷阱**

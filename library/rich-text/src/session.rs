@@ -7,7 +7,7 @@ use crate::contracts::EditError;
 use crate::document::{
     BlockContent, BlockId, Leaf, Mark, MarkSpan, Position, Selection, SourceDocument,
 };
-use crate::editing::{self, Direction, EditOperation, Granularity, Transaction};
+use crate::editing::{self, Direction, EditOperation, Transaction};
 use crate::markdown_writer::serialize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -185,6 +185,10 @@ impl EditSession {
         if self.read_only {
             return Err(EditError::ReadOnly);
         }
+        let discarded = self
+            .composition
+            .take()
+            .map(|composition| composition.position.block);
         let change = self.commit(transaction.clone(), false)?;
         self.typing_end = None;
         tracing::trace!(
@@ -193,17 +197,27 @@ impl EditSession {
             blocks_inserted = transaction.inserted.len(),
             "rich text edit applied"
         );
-        Ok(change)
+        match (change, discarded) {
+            (change @ SessionChange::Content(_), _) => Ok(change),
+            (_, Some(block)) => Ok(SessionChange::Display(block)),
+            (change, None) => Ok(change),
+        }
     }
 
     pub(crate) fn undo(&mut self) -> Result<SessionChange, EditError> {
         if self.read_only {
             return Err(EditError::ReadOnly);
         }
+        let discarded = self
+            .composition
+            .take()
+            .map(|composition| composition.position.block);
         let Some(transactions) = self.history.undo() else {
-            return Ok(SessionChange::Unchanged);
+            return Ok(match discarded {
+                Some(block) => SessionChange::Display(block),
+                None => SessionChange::Unchanged,
+            });
         };
-        self.composition = None;
         for transaction in &transactions {
             editing::apply(&mut self.document, transaction, false)?;
         }
@@ -229,10 +243,16 @@ impl EditSession {
         if self.read_only {
             return Err(EditError::ReadOnly);
         }
+        let discarded = self
+            .composition
+            .take()
+            .map(|composition| composition.position.block);
         let Some(transactions) = self.history.redo() else {
-            return Ok(SessionChange::Unchanged);
+            return Ok(match discarded {
+                Some(block) => SessionChange::Display(block),
+                None => SessionChange::Unchanged,
+            });
         };
-        self.composition = None;
         for transaction in &transactions {
             editing::apply(&mut self.document, transaction, true)?;
         }
@@ -279,24 +299,13 @@ impl EditSession {
             .document
             .ordered(&self.selection)
             .ok_or(EditError::InvalidEdit)?;
-        let mut change = None;
-        let position = if start.block != end.block || start.leaf != end.leaf {
-            let transaction = editing::plan(
-                &self.document,
-                &self.selection,
-                None,
-                EditOperation::Delete(Direction::Backward, Granularity::Grapheme),
-            )?;
-            change = Some(self.commit(transaction, false)?);
-            self.selection.head
-        } else {
-            self.selection = Selection::caret(start);
-            start
-        };
-        let replaced = if change.is_some() {
-            position.offset..position.offset
-        } else {
+        let same_leaf = start.block == end.block && start.leaf == end.leaf;
+        self.selection = Selection::caret(start);
+        let position = start;
+        let replaced = if same_leaf {
             start.offset..end.offset
+        } else {
+            start.offset..start.offset
         };
         self.stored_marks = None;
         self.typing_end = None;
@@ -311,7 +320,7 @@ impl EditSession {
             utf8_len = text.len(),
             "rich text composition"
         );
-        Ok(change.unwrap_or(SessionChange::Display(position.block)))
+        Ok(SessionChange::Display(position.block))
     }
 
     pub(crate) fn commit_composition(
@@ -344,7 +353,10 @@ impl EditSession {
             utf8_len = effective.len(),
             "rich text composition"
         );
-        Ok(change)
+        match change {
+            change @ SessionChange::Content(_) => Ok(change),
+            _ => Ok(SessionChange::Display(composition.position.block)),
+        }
     }
 
     pub(crate) fn cancel_composition(&mut self) -> SessionChange {
@@ -411,6 +423,13 @@ impl EditSession {
         transaction: Transaction,
         coalesce: bool,
     ) -> Result<SessionChange, EditError> {
+        if is_noop(&transaction) {
+            if transaction.selection_after == self.selection {
+                return Ok(SessionChange::Unchanged);
+            }
+            self.selection = transaction.selection_after;
+            return Ok(SessionChange::Selection);
+        }
         editing::apply(&mut self.document, &transaction, true)?;
         let serialized = match serialize(&self.document) {
             Ok(serialized) => serialized,
@@ -438,6 +457,17 @@ impl EditSession {
             inserted: transaction.inserted.len(),
         }]))
     }
+}
+
+fn is_noop(transaction: &Transaction) -> bool {
+    transaction.removed.len() == transaction.inserted.len()
+        && transaction
+            .removed
+            .iter()
+            .zip(&transaction.inserted)
+            .all(|(removed, inserted)| {
+                removed.content == inserted.content && removed.gap_before == inserted.gap_before
+            })
 }
 
 fn operation_category(operation: &EditOperation) -> &'static str {
@@ -487,6 +517,7 @@ fn table_before_caret(
 mod tests {
     use super::*;
     use crate::document::{Align, Block, TableCell, TableGrid, TableRow};
+    use crate::editing::{BlockType, Granularity};
     use crate::parse::parse_document;
 
     fn session(source: &str) -> EditSession {
@@ -691,6 +722,108 @@ mod tests {
         session.cancel_composition();
         assert_eq!(session.edited_source(), None);
         assert_eq!(leaf_text(&session, 0), "ab");
+    }
+
+    #[test]
+    fn composition_over_cross_leaf_selection_waits_for_commit() {
+        let mut session = session("ab\n\ncd\n");
+        let selection = Selection {
+            anchor: caret(&session, 0, 0, 1),
+            head: caret(&session, 1, 0, 1),
+        };
+        session.set_selection(selection);
+        let change = session.compose("x", None).expect("composition starts");
+        assert_eq!(
+            change,
+            SessionChange::Display(session.document().blocks[0].id)
+        );
+        assert!(session.selection().is_collapsed());
+        assert_eq!(session.selection().head, caret(&session, 0, 0, 1));
+        assert_eq!(leaf_text(&session, 0), "ab");
+        assert_eq!(leaf_text(&session, 1), "cd");
+        assert_eq!(session.edited_source(), None);
+        let display = session
+            .display_leaf(session.document().blocks[0].id, 0)
+            .expect("display leaf");
+        assert_eq!(display.text, "axb");
+        session.cancel_composition();
+        assert_eq!(leaf_text(&session, 0), "ab");
+        assert_eq!(leaf_text(&session, 1), "cd");
+        assert_eq!(session.edited_source(), None);
+
+        session.set_selection(selection);
+        session.compose("x", None).expect("composition starts");
+        let change = session
+            .commit_composition(Some("你"))
+            .expect("composition commits");
+        assert!(matches!(change, SessionChange::Content(_)));
+        assert_eq!(leaf_text(&session, 0), "a你b");
+        assert_eq!(leaf_text(&session, 1), "cd");
+        assert_eq!(session.edited_source(), Some("a你b\n\ncd\n"));
+    }
+
+    #[test]
+    fn noop_commands_do_not_change_or_add_history() {
+        let mut session = session("abc\n");
+        assert_eq!(
+            session
+                .edit(EditOperation::SetBlockType(BlockType::Paragraph))
+                .expect("block type applies"),
+            SessionChange::Unchanged
+        );
+        assert_eq!(
+            session
+                .edit(EditOperation::SetAlign(Some(Align::Left)))
+                .expect("alignment applies"),
+            SessionChange::Unchanged
+        );
+        assert_eq!(
+            session
+                .edit(EditOperation::InsertText(String::new()))
+                .expect("empty insert applies"),
+            SessionChange::Unchanged
+        );
+        assert!(!session.history.can_undo());
+        assert_eq!(session.edited_source(), None);
+        assert_eq!(leaf_text(&session, 0), "abc");
+    }
+
+    #[test]
+    fn apply_planned_discards_active_composition() {
+        let mut session = session("ab\n\ncd\n");
+        session.set_selection(Selection::caret(caret(&session, 0, 0, 2)));
+        session.compose("x", None).expect("composition starts");
+        let selection = Selection::caret(caret(&session, 1, 0, 0));
+        let transaction = editing::plan(
+            session.document(),
+            &selection,
+            None,
+            EditOperation::InsertText("Z".to_string()),
+        )
+        .expect("planned edit plans");
+        let change = session
+            .apply_planned(transaction)
+            .expect("planned edit applies");
+        assert!(matches!(change, SessionChange::Content(_)));
+        assert!(session.composition().is_none());
+        assert_eq!(leaf_text(&session, 0), "ab");
+        assert_eq!(leaf_text(&session, 1), "Zcd");
+        assert_eq!(session.edited_source(), Some("ab\n\nZcd\n"));
+    }
+
+    #[test]
+    fn undo_discards_active_composition() {
+        let mut session = session("ab\n");
+        session.set_selection(Selection::caret(caret(&session, 0, 0, 2)));
+        session
+            .edit(EditOperation::InsertText("x".to_string()))
+            .expect("insert applies");
+        session.compose("y", None).expect("composition starts");
+        let change = session.undo().expect("undo applies");
+        assert!(matches!(change, SessionChange::Content(_)));
+        assert!(session.composition().is_none());
+        assert_eq!(leaf_text(&session, 0), "ab");
+        assert_eq!(session.edited_source(), None);
     }
 
     #[test]

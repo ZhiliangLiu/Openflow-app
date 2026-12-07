@@ -42,6 +42,9 @@ fn table_needs_html(grid: &TableGrid) -> bool {
     let Some(first) = grid.rows.first() else {
         return false;
     };
+    if grid.column_aligns.contains(&Some(Align::Justify)) {
+        return true;
+    }
     let width = first.cells.len();
     let first_aligns: Vec<Option<Align>> = first.cells.iter().map(|cell| cell.align).collect();
     for (row_index, row) in grid.rows.iter().enumerate() {
@@ -50,6 +53,9 @@ fn table_needs_html(grid: &TableGrid) -> bool {
         }
         for (cell_index, cell) in row.cells.iter().enumerate() {
             if cell.header != (row_index == 0) {
+                return true;
+            }
+            if cell.align == Some(Align::Justify) {
                 return true;
             }
             if cell.row_span > 1
@@ -454,7 +460,7 @@ fn write_segment(leaf: &Leaf, start: usize, end: usize, code: bool, output: &mut
         if numeric_marker == Some(position) {
             output.push('\\');
         }
-        if matches!(character, '\\' | '`' | '*' | '_' | '[' | ']' | '<') {
+        if matches!(character, '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '~') {
             output.push('\\');
         }
         output.push(character);
@@ -475,14 +481,20 @@ fn write_atom(atom: &Atom, output: &mut String) {
 }
 
 fn write_destination(url: &str, title: &Option<String>) -> String {
+    let url = url.replace('\n', "%0A").replace('\r', "%0D");
     let mut destination = if url.contains([' ', '(', ')', '<', '>']) {
         format!("<{}>", url.replace('<', "\\<").replace('>', "\\>"))
     } else {
-        url.to_string()
+        url
     };
     if let Some(title) = title {
         destination.push_str(" \"");
-        destination.push_str(&title.replace('"', "\\\""));
+        destination.push_str(
+            &title
+                .replace('\n', "%0A")
+                .replace('\r', "%0D")
+                .replace('"', "\\\""),
+        );
         destination.push('"');
     }
     destination
@@ -491,7 +503,7 @@ fn write_destination(url: &str, title: &Option<String>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::document::{ListItem, MarkSpan, TableRow};
+    use crate::document::{Block, ListItem, MarkSpan, TableRow};
     use crate::parse::{parse_document, parse_fragment};
 
     const README: &str = include_str!("../tests/fixtures/readme-mixed-html.md");
@@ -644,6 +656,57 @@ mod tests {
             write_leaf_inline(&paragraph("a*_[]\\`<")),
             "a\\*\\_\\[\\]\\\\\\`\\<"
         );
+        assert_eq!(write_leaf_inline(&paragraph("a~b")), "a\\~b");
+    }
+
+    #[test]
+    fn destinations_do_not_emit_raw_newlines() {
+        let mut leaf = paragraph("x");
+        leaf.text.push(OBJECT_REPLACEMENT);
+        leaf.atoms.push(Atom {
+            src: "a\nb\r.png".to_string(),
+            alt: String::new(),
+            title: Some("t\ntitle\r".to_string()),
+            width: None,
+            height: None,
+        });
+        let written = write_leaf_inline(&leaf);
+        assert!(!written.contains('\n'));
+        assert!(!written.contains('\r'));
+        assert!(written.contains("a%0Ab%0D.png"), "{written}");
+        assert!(written.contains("t%0Atitle%0D"), "{written}");
+    }
+
+    #[test]
+    fn justified_tables_write_html_alignment() {
+        let grid = TableGrid {
+            rows: vec![
+                TableRow {
+                    cells: vec![
+                        cell("a", true, Some(Align::Justify)),
+                        cell("b", true, Some(Align::Justify)),
+                    ],
+                },
+                TableRow {
+                    cells: vec![
+                        cell("c", false, Some(Align::Justify)),
+                        cell("d", false, Some(Align::Justify)),
+                    ],
+                },
+            ],
+            column_aligns: vec![Some(Align::Justify), Some(Align::Justify)],
+        };
+        let content = BlockContent::Table(grid);
+        assert!(needs_html(&content));
+        let document = SourceDocument {
+            original: String::new(),
+            blocks: vec![Block::new(content, String::new())],
+            trailing: String::new(),
+            line_ending: LineEnding::Lf,
+        };
+        let written = serialize(&document).expect("table serializes");
+        assert!(written.contains("text-align: justify"), "{written}");
+        assert!(!written.contains("---:"), "{written}");
     }
 
     #[test]
