@@ -1,5 +1,7 @@
 use std::collections::HashMap;
 use std::io::Write;
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -262,6 +264,8 @@ impl Tool for ExecCommandTool {
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
+            #[cfg(unix)]
+            command.process_group(0);
             command.env_clear();
             for (key, value) in sandbox::environment_from(&environment) {
                 command.env(key, value);
@@ -338,10 +342,8 @@ impl ChildGuard {
 
 impl Drop for ChildGuard {
     fn drop(&mut self) {
-        if let Some(mut child) = self.child.take()
-            && let Err(error) = child.kill()
-        {
-            logging::debug!(error = %error, "agent command cleanup failed");
+        if let Some(mut child) = self.child.take() {
+            terminate(&mut child);
         }
     }
 }
@@ -866,8 +868,19 @@ fn command_output(
 }
 
 fn terminate(child: &mut Child) {
-    let _ = child.kill();
-    let _ = child.wait();
+    let process_id = child.id();
+    if let Err(error) = Command::new("/bin/kill")
+        .arg("-KILL")
+        .arg(format!("-{process_id}"))
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+    {
+        logging::debug!(error = %error, "agent command cleanup failed");
+    }
+    if let Err(error) = child.wait() {
+        logging::debug!(error = %error, "agent command wait failed");
+    }
 }
 
 fn image_mime(path: &str) -> String {
@@ -911,6 +924,14 @@ mod tests {
     #[tokio::test]
     async fn run_cleanup_removes_its_command_sessions() {
         let sessions = command_sessions();
+        #[cfg(unix)]
+        let child = Command::new("/bin/sh")
+            .arg("-c")
+            .arg("sleep 5")
+            .process_group(0)
+            .spawn()
+            .expect("child");
+        #[cfg(not(unix))]
         let child = Command::new("/bin/sh")
             .arg("-c")
             .arg("sleep 5")

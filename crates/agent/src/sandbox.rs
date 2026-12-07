@@ -141,6 +141,7 @@ pub(crate) async fn run(
         .kill_on_drop(true);
     command.env_clear();
     command.envs(request.environment.iter().map(|(key, value)| (key, value)));
+    #[cfg(unix)]
     command.process_group(0);
     let mut child = command.spawn().map_err(|_| SandboxError::Spawn)?;
     let process_id = child.id();
