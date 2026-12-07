@@ -148,3 +148,91 @@ pub fn apply_to_kit(theme: &AppTheme, kit: &mut Theme) {
     kit.shadow = true;
     kit.focus_ring = true;
 }
+
+#[cfg(test)]
+mod tests {
+    extern crate gpui_kit as gpui;
+
+    use super::install;
+    use crate::AppTheme;
+    use crate::ResolvedMode;
+    use crate::StyleTheme;
+    use crate::palette::builtin_palettes;
+    use gpui_kit::TestAppContext;
+    use gpui_kit::base::ThemeAppearance;
+    use gpui_kit::component::Theme;
+    use gpui_kit::component::ThemeMode;
+
+    fn app_theme(style: StyleTheme, palette_id: &str, mode: ResolvedMode) -> AppTheme {
+        let palette = builtin_palettes()
+            .into_iter()
+            .find(|palette| palette.id.0 == palette_id)
+            .unwrap();
+        AppTheme::resolve(style, &palette, mode, None)
+    }
+
+    fn kit_mode(mode: ResolvedMode) -> ThemeMode {
+        match mode {
+            ResolvedMode::Light => ThemeMode::Light,
+            ResolvedMode::Dark => ThemeMode::Dark,
+        }
+    }
+
+    fn base_appearance(mode: ResolvedMode) -> ThemeAppearance {
+        match mode {
+            ResolvedMode::Light => ThemeAppearance::Light,
+            ResolvedMode::Dark => ThemeAppearance::Dark,
+        }
+    }
+
+    #[gpui_kit::test]
+    fn kit_fields_follow_app_theme(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            for (style, palette_id, mode) in [
+                (StyleTheme::Precision, "graphite", ResolvedMode::Light),
+                (StyleTheme::Tactile, "tide", ResolvedMode::Dark),
+            ] {
+                let app_theme = app_theme(style, palette_id, mode);
+                install(app_theme.clone(), cx);
+                let kit = Theme::global(cx);
+                assert_eq!(kit.mode, kit_mode(mode));
+                assert_eq!(kit.background, app_theme.colors.surface.canvas);
+                assert_eq!(kit.popover, app_theme.colors.surface.panel);
+                assert_eq!(kit.foreground, app_theme.colors.text.primary);
+                assert_eq!(kit.muted, app_theme.colors.surface.sunken);
+                assert_eq!(kit.border, app_theme.colors.border.default);
+                assert_eq!(kit.primary, app_theme.colors.accent.default);
+                assert_eq!(kit.danger, app_theme.colors.status.danger);
+                assert_eq!(kit.primary_foreground, app_theme.colors.text.on_accent);
+                assert_eq!(kit.primary_hover, app_theme.colors.accent.hover);
+                assert_eq!(kit.selection, app_theme.colors.state.selected);
+                assert_eq!(kit.link, app_theme.colors.accent.text);
+                assert_eq!(kit.list_hover, app_theme.colors.state.hover);
+                assert_eq!(kit.table_row_border, app_theme.colors.border.subtle);
+                assert_eq!(kit.radius, app_theme.style.radius.md);
+                assert_eq!(kit.radius_lg, app_theme.style.radius.lg);
+                assert_eq!(kit.font_size, app_theme.style.font.size_md);
+
+                let base = gpui_kit::base::Theme::global(cx);
+                assert_eq!(base.appearance, base_appearance(mode));
+                assert_eq!(base.tokens.colors.primary, app_theme.colors.accent.default);
+                assert_eq!(base.tokens.radius.md, app_theme.style.radius.md);
+            }
+        });
+    }
+
+    #[gpui_kit::test]
+    fn kit_projection_survives_mode_switch(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            let light = app_theme(StyleTheme::Precision, "graphite", ResolvedMode::Light);
+            install(light, cx);
+            let dark = app_theme(StyleTheme::Precision, "graphite", ResolvedMode::Dark);
+            install(dark.clone(), cx);
+            let kit = Theme::global(cx);
+            assert_eq!(kit.background, dark.colors.surface.canvas);
+            assert_eq!(kit.mode, ThemeMode::Dark);
+        });
+    }
+}
