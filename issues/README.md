@@ -47,6 +47,13 @@
 | [`providers-legacy-typescript-migration.md`](providers-legacy-typescript-migration.md) | providers | 旧 `.ts` 供应商文件保留但不可执行，缺少按 ID 选择内置/模板/Wasm 的迁移入口和替代更新流程。 |
 | [`providers-performance-metrics.md`](providers-performance-metrics.md) | providers | 首事件延迟、100 MiB 下载峰值内存和取消收尾耗时没有测量记录。 |
 | [`providers-real-protocol-fixtures.md`](providers-real-protocol-fixtures.md) | providers | 三协议使用按文档构造的合成 SSE，尚无真实供应商脱敏录像和手动联调证据。 |
+| [`node-graph-performance-baseline.md`](node-graph-performance-baseline.md) | node-graph | 2k/5k 帧耗时与端口查询没有和旧版基线对照。 |
+| [`node-graph-platform-verification.md`](node-graph-platform-verification.md) | node-graph | Windows 与 Linux 真实窗口输入和渲染未验收。 |
+| [`rich-text-ime-candidate-window.md`](rich-text-ime-candidate-window.md) | rich-text | 真实中文输入法候选窗没有三平台验证。 |
+| [`rich-text-performance-baseline.md`](rich-text-performance-baseline.md) | rich-text | 10 万字文档与长表格性能没有和旧版基线对照。 |
+| [`rich-text-platform-verification.md`](rich-text-platform-verification.md) | rich-text | Windows 与 Linux 真实窗口、输入法和高 DPI 未验收。 |
+| [`rich-text-screen-reader-verification.md`](rich-text-screen-reader-verification.md) | rich-text | 表格导航与选区没有用真实屏幕阅读器验证。 |
+| [`theme-platform-verification.md`](theme-platform-verification.md) | theme | Windows 与 Linux 的窗口和系统外观未验收。 |
 | [`workspace-performance.md`](workspace-performance.md) | workspace | 10 万条枚举、1 GB 读取和别名线性扫描成本未测。 |
 | [`workspace-platform-coverage.md`](workspace-platform-coverage.md) | workspace | Windows/Linux、大小写敏感 APFS、ACL、断电和外部修改竞态未验证。 |
 | [`workspace-published-file-mode.md`](workspace-published-file-mode.md) | workspace | 写入接口缺 WriteOptions 与 owner_only，复制、导入和解包的发布模式没有统一测试。 |
