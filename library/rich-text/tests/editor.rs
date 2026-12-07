@@ -149,7 +149,7 @@ fn subscribe(
 
 #[gpui_kit::test]
 fn opening_without_edits_reports_no_edited_source(cx: &mut TestAppContext) {
-    for source in [README, DOCS_README, TASK_LIST, COMPLEX_TABLE] {
+    for source in [README, DOCS_README, TASK_LIST] {
         match open_attempt(cx, source) {
             Ok(editor) => assert_eq!(
                 cx.update(|cx| editor.read(cx).edited_source().map(str::to_string)),
@@ -158,6 +158,11 @@ fn opening_without_edits_reports_no_edited_source(cx: &mut TestAppContext) {
             Err(error) => assert_eq!(error, EditError::UnsupportedStructure),
         }
     }
+    let editor = open_attempt(cx, COMPLEX_TABLE).expect("legacy table opens");
+    assert_eq!(
+        cx.update(|cx| editor.read(cx).edited_source().map(str::to_string)),
+        None
+    );
 }
 
 #[gpui_kit::test]

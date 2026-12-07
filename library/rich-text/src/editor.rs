@@ -704,7 +704,29 @@ impl RichTextEditor {
     }
 
     fn copy(&mut self, cx: &mut Context<Self>) -> bool {
-        let text = selected_text(self.session.document(), &self.session.selection());
+        let document = self.session.document();
+        let selection = self.session.selection();
+        let text = match table::cell_selection(document, &selection) {
+            Some((block, leaves)) => leaves
+                .iter()
+                .filter_map(|leaf| {
+                    document
+                        .leaf(Position {
+                            block,
+                            leaf: *leaf,
+                            offset: 0,
+                        })
+                        .map(|leaf| {
+                            leaf.text
+                                .chars()
+                                .filter(|character| *character != OBJECT_REPLACEMENT)
+                                .collect::<String>()
+                        })
+                })
+                .collect::<Vec<String>>()
+                .join("\n"),
+            None => selected_text(document, &selection),
+        };
         if !text.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
