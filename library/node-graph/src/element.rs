@@ -629,6 +629,9 @@ impl GraphCanvas {
         if state.key_subscription.is_none() {
             let key_inputs = state.key_inputs.clone();
             let subscription = cx.observe_keystrokes(move |event, window, cx| {
+                if window.focused(cx).is_some() {
+                    return;
+                }
                 let Some((hitbox, inputs)) = key_inputs.borrow().clone() else {
                     return;
                 };
