@@ -19,15 +19,15 @@
 
 ## 建议下一步
 
-1. 前置条件：(1) `agent` 的 `ToolProvider`、`ModelResolver`、远程团队端口、`close_session` 已交付（见 [agent 规格](../docs/migration/modules/agent.md)）；(2) `app` 的运行时桥接与 `CanvasSlot` 完成（[remediation `APP-2`](../docs/migration/tasks/remediation.md#app-2)）；(3) 脚手架 [`APP-1`](../docs/migration/tasks/remediation.md#app-1) 已声明 `adapters/<port>.rs`；(4) 任务中心 I1 完成。
-2. 按 [app 施工单 I2](../docs/migration/tasks/app.md#i2-装配-agent-会话与工具) 填充适配器文件并写 `tests/agent_integration.rs`。
+1. 前置条件：(1) `agent` 的 `ToolProvider`、`ModelResolver`、远程团队端口、`close_session` 已交付（见 [agent 规格](../../docs/migration/modules/agent.md)）；(2) `app` 的运行时桥接与 `CanvasSlot` 完成（[remediation `APP-2`](../../docs/migration/tasks/remediation.md#app-2)）；(3) 脚手架 [`APP-1`](../../docs/migration/tasks/remediation.md#app-1) 已声明 `adapters/<port>.rs`；(4) 任务中心 I1 完成。
+2. 按 [app 施工单 I2](../../docs/migration/tasks/app.md#i2-装配-agent-会话与工具) 填充适配器文件并写 `tests/agent_integration.rs`。
 3. 收口条件：`cargo test -p app --locked --test agent_integration` 通过，覆盖启动前绑定、取消、待答提问、画布工具、保存重开、订阅恢复、磁盘修订冲突，并记录真实 `providers` 文本适配的协议覆盖。
 
 ## 相关
 
-- [agent 模块规格](../docs/migration/modules/agent.md)
-- [app 模块规格](../docs/migration/modules/app.md)
-- [app 施工单](../docs/migration/tasks/app.md)
-- [remediation APP-1](../docs/migration/tasks/remediation.md#app-1)
-- [remediation APP-2](../docs/migration/tasks/remediation.md#app-2)
+- [agent 模块规格](../../docs/migration/modules/agent.md)
+- [app 模块规格](../../docs/migration/modules/app.md)
+- [app 施工单](../../docs/migration/tasks/app.md)
+- [remediation APP-1](../../docs/migration/tasks/remediation.md#app-1)
+- [remediation APP-2](../../docs/migration/tasks/remediation.md#app-2)
 - `crates/app/src/app.rs`

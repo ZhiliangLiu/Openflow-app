@@ -6,6 +6,12 @@ use crate::*;
 #[derive(Clone)]
 pub struct AppHandle(pub(crate) Arc<Shared>);
 
+pub(crate) struct ClipboardEntry {
+    pub(crate) token: String,
+    pub(crate) project_id: u64,
+    pub(crate) payload: canvas::ClipboardPayload,
+}
+
 pub(crate) struct Shared {
     pub(crate) runtime: tokio::runtime::Handle,
     pub(crate) installation: WorkspaceRoot,
@@ -16,6 +22,12 @@ pub(crate) struct Shared {
     pub(crate) ports: PlatformPorts,
     pub(crate) registry: Option<ProjectRegistry>,
     pub(crate) settings: Option<workspace::SettingsStore>,
+    pub(crate) logs: Option<LogHandle>,
+    pub(crate) media: Arc<crate::media_generation::MediaCoordinator>,
+    pub(crate) agent: Arc<crate::adapters::session_store::AgentCoordinator>,
+    pub(crate) clipboard: StateMutex<Option<ClipboardEntry>>,
+    pub(crate) clipboard_lock: Mutex<()>,
+    pub(crate) settings_error: Option<AppError>,
     pub(crate) lifecycle: Mutex<()>,
     pub(crate) state: StateMutex<State>,
 }
@@ -28,6 +40,7 @@ pub(crate) struct State {
     pub(crate) next_id: u64,
     pub(crate) events: Option<broadcast::Sender<(u64, AppEvent)>>,
     pub(crate) unavailable: Vec<AppError>,
+    pub(crate) tasks: crate::tasks::TaskRegistry,
 }
 
 pub(crate) struct Project {
@@ -39,6 +52,7 @@ pub(crate) struct Project {
     pub(crate) canvases: HashMap<CanvasId, Arc<CanvasSlot>>,
     pub(crate) watcher: Option<tokio::task::AbortHandle>,
     pub(crate) watch_revision: u64,
+    pub(crate) file_ops: Arc<Mutex<()>>,
     pub(crate) _lease: ProjectEditLease,
 }
 
@@ -107,7 +121,7 @@ impl AppHandle {
     }
 
     pub fn subscribe(&self) -> (AppSnapshot, AppEvents) {
-        let pending_approvals = self.connector_pending_approvals();
+        let mut pending_approvals = self.connector_pending_approvals();
         let state = self.state();
         let canvases = state
             .project
@@ -115,6 +129,8 @@ impl AppHandle {
             .flat_map(|project| &project.canvases)
             .map(|(_, canvas)| canvas.save_state())
             .collect();
+        pending_approvals.extend(state.tasks.pending_approvals());
+        pending_approvals.sort_by(|left, right| left.id().as_str().cmp(right.id().as_str()));
         let snapshot = AppSnapshot {
             sequence: state.sequence,
             project: state
@@ -123,8 +139,8 @@ impl AppHandle {
                 .map(|project| project.summary.clone()),
             canvases,
             unavailable: state.unavailable.clone(),
-            tasks: Vec::new(),
-            pending_questions: Vec::new(),
+            tasks: state.tasks.snapshots(),
+            pending_questions: state.tasks.pending_questions(),
             pending_approvals,
         };
         (
@@ -151,14 +167,6 @@ impl AppHandle {
         task: impl std::future::Future<Output = Result<T, AppError>> + Send + 'static,
     ) -> Result<T, AppError> {
         self.0.runtime.spawn(task).await.map_err(join_error)?
-    }
-
-    pub fn task(&self, _task: &TaskId) -> Option<TaskSnapshot> {
-        None
-    }
-
-    pub fn cancel(&self, _task: &TaskId) -> Result<(), AppError> {
-        Err(unavailable())
     }
 }
 

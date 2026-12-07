@@ -1943,7 +1943,7 @@ cargo metadata --locked --no-deps --format-version 1
 - **日志**：浏览器与连接的状态变化记录 `info`，降级 `warn`。
 - **i18n**：沿用 `state.connectors.browser.<state>`。
 - **master 来源**：`apps/server/src/agent/tools/`、`apps/server/src/agent/remote/`。
-- **关闭的 issue**：[app-connectors-integration](../../../issues/app-connectors-integration.md)（工具部分）、[app-connectors-boundary](../../../issues/app-connectors-boundary.md)（插件 HTTP 部分）、[connectors-browser-profile-temp](../../../issues/connectors-browser-profile-temp.md)（app 侧）、[app-agent-port-integration](../../../issues/app-agent-port-integration.md)（连接器部分以外的端口由 [app 施工单 I2](../tasks/app.md#i2-装配-agent-会话与工具) 完成）。
+- **关闭的 issue**：[app-connectors-integration](../../../issues/app-connectors-integration.md)（工具部分）、[app-connectors-boundary](../../../issues/app-connectors-boundary.md)（插件 HTTP 部分）、[connectors-browser-profile-temp](../../../issues/connectors-browser-profile-temp.md)（app 侧）、[app-agent-port-integration](../../../archive/issues/app-agent-port-integration.md)（连接器部分以外的端口由 [app 施工单 I2](../tasks/app.md#i2-装配-agent-会话与工具) 完成）。
 
 ### APP-9
 **旧连接器设置导入**

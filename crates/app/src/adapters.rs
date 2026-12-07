@@ -9,6 +9,7 @@ pub(crate) mod connector_approvals;
 pub(crate) mod connector_settings;
 pub(crate) mod connector_tools;
 pub(crate) mod dialogs;
+pub(crate) mod execution_host;
 #[expect(dead_code, reason = "host ports are wired by the app assembly")]
 pub(crate) mod file_cache;
 pub(crate) mod file_manager;

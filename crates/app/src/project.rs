@@ -67,6 +67,7 @@ impl AppHandle {
                 canvases: HashMap::new(),
                 watcher,
                 watch_revision: 0,
+                file_ops: Arc::new(Mutex::new(())),
                 _lease: lease,
             });
             state.closing = false;
@@ -76,13 +77,21 @@ impl AppHandle {
             }
             previous
         };
-        let switched_from_project = previous.is_some();
-        drop(previous);
-        if switched_from_project && let Err(error) = self.close_connector_browser_inner().await {
-            logging::warn!(
-                error.code = %error.code(),
-                "connector browser close failed on project switch"
-            );
+        if let Some(mut previous) = previous {
+            if let Some(watcher) = previous.watcher.take() {
+                watcher.abort();
+            }
+            let previous_id = previous.id;
+            self.invalidate_project_interactions(previous_id);
+            self.0.agent.on_project_closed(previous_id).await;
+            self.0.media.on_project_closed(previous_id).await;
+            if let Err(error) = self.close_connector_browser_inner().await {
+                logging::warn!(
+                    error.code = %error.code(),
+                    "connector browser close failed on project switch"
+                );
+            }
+            drop(previous);
         }
         logging::info!("project opened");
         Ok(summary)
@@ -210,13 +219,21 @@ impl AppHandle {
             }
             project
         };
-        let had_project = project.is_some();
-        drop(project);
-        if had_project && let Err(error) = self.close_connector_browser_inner().await {
-            logging::warn!(
-                error.code = %error.code(),
-                "connector browser close failed on project close"
-            );
+        if let Some(mut project) = project {
+            if let Some(watcher) = project.watcher.take() {
+                watcher.abort();
+            }
+            let closed_project_id = project.id;
+            self.invalidate_project_interactions(closed_project_id);
+            self.0.agent.on_project_closed(closed_project_id).await;
+            self.0.media.on_project_closed(closed_project_id).await;
+            if let Err(error) = self.close_connector_browser_inner().await {
+                logging::warn!(
+                    error.code = %error.code(),
+                    "connector browser close failed on project close"
+                );
+            }
+            drop(project);
         }
         Ok(())
     }

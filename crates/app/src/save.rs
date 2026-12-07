@@ -16,18 +16,52 @@ impl AppHandle {
     ) -> Result<CanvasChange, AppError> {
         let handle = self.clone();
         let id = *id;
-        self.on_runtime(async move { handle.apply_canvas_inner(id, command).await })
-            .await
+        self.on_runtime(async move {
+            handle
+                .apply_canvas_inner_checked(
+                    id,
+                    command,
+                    Option::<fn() -> Result<(), AppError>>::None,
+                )
+                .await
+        })
+        .await
     }
 
-    async fn apply_canvas_inner(
+    pub(crate) async fn apply_canvas_checked<F>(
+        &self,
+        id: &CanvasId,
+        command: CanvasCommand,
+        check: F,
+    ) -> Result<CanvasChange, AppError>
+    where
+        F: FnOnce() -> Result<(), AppError> + Send + 'static,
+    {
+        let handle = self.clone();
+        let id = *id;
+        self.on_runtime(async move {
+            handle
+                .apply_canvas_inner_checked(id, command, Some(check))
+                .await
+        })
+        .await
+    }
+
+    async fn apply_canvas_inner_checked<F>(
         &self,
         id: CanvasId,
         command: CanvasCommand,
-    ) -> Result<CanvasChange, AppError> {
+        check: Option<F>,
+    ) -> Result<CanvasChange, AppError>
+    where
+        F: FnOnce() -> Result<(), AppError>,
+    {
         self.state().available()?;
         let slot = self.canvas_slot(&id)?;
         let mut session = slot.session.lock().await;
+        if let Some(check) = check {
+            check()?;
+        }
         let revision = session.edit_revision();
         let was_dirty = session.is_modified();
         let change = session.apply(command)?;
@@ -478,6 +512,12 @@ mod tests {
             ports: PlatformPorts::default(),
             registry: None,
             settings: None,
+            logs: None,
+            media: Arc::new(crate::media_generation::MediaCoordinator::new()),
+            agent: Arc::new(crate::adapters::session_store::AgentCoordinator::new()),
+            clipboard: StateMutex::new(None),
+            clipboard_lock: Mutex::new(()),
+            settings_error: None,
             lifecycle: Mutex::new(()),
             state: StateMutex::new(State {
                 project: Some(Project {
@@ -490,6 +530,7 @@ mod tests {
                     _lease: lease,
                     watcher: None,
                     watch_revision: 0,
+                    file_ops: Arc::new(Mutex::new(())),
                     summary: ProjectSummary {
                         directory: directory.to_path_buf(),
                         name: "test".into(),
@@ -502,6 +543,7 @@ mod tests {
                 next_id: 2,
                 events: None,
                 unavailable: Vec::new(),
+                tasks: crate::tasks::TaskRegistry::default(),
             }),
         }));
         (handle, id, path, workspace)

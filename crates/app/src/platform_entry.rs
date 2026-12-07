@@ -1,12 +1,17 @@
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use connectors::{FetchOptions, SearchOptions, WebClient};
+use serde_json::{Map, Value};
 use types::CancellationToken;
 
 use crate::adapters::{
     chat_image, dialogs, file_manager, project_clone, project_export, url_opener,
 };
+use crate::runtime::ClipboardEntry;
 use crate::*;
+
+const WORKSPACE_REFERENCE_KEYS: &[&str] = &["textPath", "trumanMapPath"];
 
 fn port_unavailable() -> AppError {
     app_error("app.port_unavailable")
@@ -33,57 +38,74 @@ impl AppHandle {
             .ok_or_else(port_unavailable)?;
         let client = WebClient::new(SearchOptions::default(), FetchOptions::default())
             .map_err(AppError::from)?;
-        let cancel = CancellationToken::new();
-        let task_cancel = cancel.clone();
-        let task_id = TaskId::new();
-        let task_log = task_id.clone();
-        let handle = self.clone();
+        let registration = self.register_task(TaskId::new(), None, TaskState::Queued, None);
+        let (result_tx, result_rx) = tokio::sync::oneshot::channel();
+        let task_handle = self.make_task_handle(&registration, result_rx);
+        let task_id = registration.task_id.clone();
+        let execution_id = registration.execution_id;
+        let cancel = registration.cancel.clone();
         let opener = self.clone();
         logging::info!(task_id = %task_id, "project clone started");
-        let result = Box::pin(async move {
-            let outcome = handle
-                .on_runtime(async move {
-                    if cancel.is_cancelled() {
-                        return Err(app_error("app.cancelled"));
-                    }
-                    let Some(parent) = dialogs.select_directory().await else {
-                        return Err(app_error("app.cancelled"));
-                    };
-                    let parent = WorkspaceRoot::open(&parent).await?;
-                    crate::project_checks::check_project_location(&opener.0, &parent)?;
-                    if cancel.is_cancelled() {
-                        return Err(app_error("app.cancelled"));
-                    }
-                    let summary =
-                        project_clone::clone(&client, parent, &request, cancel.clone()).await?;
-                    if cancel.is_cancelled() {
-                        return Err(app_error("app.cancelled"));
-                    }
-                    opener
-                        .open_project(ProjectLocation::new(summary.directory().to_path_buf()))
-                        .await
-                })
-                .await;
-            match &outcome {
-                Ok(_) => logging::info!(
-                    task_id = %task_log,
-                    state = "success",
-                    "project clone finished"
-                ),
-                Err(error) => logging::warn!(
-                    task_id = %task_log,
-                    state = "failed",
-                    "error.code" = %error.code(),
-                    "project clone failed"
-                ),
+        self.0.runtime.spawn(async move {
+            let outcome = async {
+                if cancel.is_cancelled()
+                    || !opener.update_task_state(&task_id, execution_id, TaskState::Running, None)
+                {
+                    return Err(app_error("app.cancelled"));
+                }
+                let parent = tokio::select! {
+                    _ = cancel.cancelled() => return Err(app_error("app.cancelled")),
+                    selected = dialogs.select_directory() => match selected {
+                        Some(directory) => directory,
+                        None => return Err(app_error("app.cancelled")),
+                    },
+                };
+                let parent = WorkspaceRoot::open(&parent).await?;
+                crate::project_checks::check_project_location(&opener.0, &parent)?;
+                if cancel.is_cancelled() {
+                    return Err(app_error("app.cancelled"));
+                }
+                let summary =
+                    project_clone::clone(&client, parent, &request, cancel.clone()).await?;
+                if cancel.is_cancelled() {
+                    return Err(app_error("app.cancelled"));
+                }
+                opener
+                    .open_project(ProjectLocation::new(summary.directory().to_path_buf()))
+                    .await
             }
-            outcome
+            .await;
+            let terminal = match &outcome {
+                Ok(_) => {
+                    logging::info!(
+                        task_id = %task_id,
+                        state = "success",
+                        "project clone finished"
+                    );
+                    TaskState::Succeeded
+                }
+                Err(error) if error.code().as_str() == "app.cancelled" => {
+                    logging::info!(
+                        task_id = %task_id,
+                        state = "cancelled",
+                        "project clone cancelled"
+                    );
+                    TaskState::Cancelled
+                }
+                Err(error) => {
+                    logging::warn!(
+                        task_id = %task_id,
+                        state = "failed",
+                        "error.code" = %error.code(),
+                        "project clone failed"
+                    );
+                    TaskState::Failed(error.clone())
+                }
+            };
+            opener.finish_task_execution(&task_id, execution_id, terminal);
+            drop(result_tx.send(outcome));
         });
-        Ok(TaskHandle {
-            id: task_id,
-            cancel: Some(Arc::new(move || task_cancel.cancel())),
-            result: Some(result),
-        })
+        Ok(task_handle)
     }
 
     pub async fn select_save_file(
@@ -105,41 +127,64 @@ impl AppHandle {
     ) -> Result<TaskHandle<ProjectExport>, AppError> {
         self.state().available()?;
         project_export::validate_target(&target)?;
-        let workspace = self.current_project()?.0;
-        let cancel = CancellationToken::new();
-        let task_cancel = cancel.clone();
-        let task_id = TaskId::new();
-        let task_log = task_id.clone();
+        let (project_id, workspace) = {
+            let state = self.state();
+            let project = state.project()?;
+            (project.id, project.workspace.clone())
+        };
+        let registration =
+            self.register_task(TaskId::new(), Some(project_id), TaskState::Queued, None);
+        let (result_tx, result_rx) = tokio::sync::oneshot::channel();
+        let task_handle = self.make_task_handle(&registration, result_rx);
+        let task_id = registration.task_id.clone();
+        let execution_id = registration.execution_id;
+        let cancel = registration.cancel.clone();
         let handle = self.clone();
         logging::info!(task_id = %task_id, "project export started");
-        let result = Box::pin(async move {
-            let outcome = handle
-                .on_runtime(
-                    async move { project_export::export(&workspace, &target, cancel).await },
-                )
-                .await;
-            match &outcome {
-                Ok(export) => logging::info!(
-                    task_id = %task_log,
-                    state = "success",
-                    entries = export.summary().entries(),
-                    archive_bytes = export.summary().archive_bytes(),
-                    "project export finished"
-                ),
-                Err(error) => logging::warn!(
-                    task_id = %task_log,
-                    state = "failed",
-                    "error.code" = %error.code(),
-                    "project export failed"
-                ),
-            }
-            outcome
+        self.0.runtime.spawn(async move {
+            let outcome = if cancel.is_cancelled()
+                || !handle.update_task_state(&task_id, execution_id, TaskState::Running, None)
+            {
+                Err(app_error("app.cancelled"))
+            } else {
+                project_export::export(&workspace, &target, cancel).await
+            };
+            let terminal = match &outcome {
+                Ok(export) => {
+                    logging::info!(
+                        task_id = %task_id,
+                        state = "success",
+                        entries = export.summary().entries(),
+                        archive_bytes = export.summary().archive_bytes(),
+                        "project export finished"
+                    );
+                    TaskState::Succeeded
+                }
+                Err(error)
+                    if error.code().as_str() == "app.cancelled"
+                        || error.code().as_str() == "workspace.cancelled" =>
+                {
+                    logging::info!(
+                        task_id = %task_id,
+                        state = "cancelled",
+                        "project export cancelled"
+                    );
+                    TaskState::Cancelled
+                }
+                Err(error) => {
+                    logging::warn!(
+                        task_id = %task_id,
+                        state = "failed",
+                        "error.code" = %error.code(),
+                        "project export failed"
+                    );
+                    TaskState::Failed(error.clone())
+                }
+            };
+            handle.finish_task_execution(&task_id, execution_id, terminal);
+            drop(result_tx.send(outcome));
         });
-        Ok(TaskHandle {
-            id: task_id,
-            cancel: Some(Arc::new(move || task_cancel.cancel())),
-            result: Some(result),
-        })
+        Ok(task_handle)
     }
 
     pub async fn list_project_entries(
@@ -319,14 +364,50 @@ impl AppHandle {
         let path = path.clone();
         self.on_runtime(async move {
             handle.state().available()?;
-            let (workspace, case_insensitive) = {
+            let (project_id, workspace, case_insensitive, file_ops) = {
                 let state = handle.state();
                 let project = state.project()?;
-                (project.workspace.clone(), project.case_insensitive_root)
+                (
+                    project.id,
+                    project.workspace.clone(),
+                    project.case_insensitive_root,
+                    Arc::clone(&project.file_ops),
+                )
             };
+            let _guard = file_ops.lock().await;
+            let affected: Vec<(CanvasId, Arc<CanvasSlot>)> = {
+                let state = handle.state();
+                let project = state.project()?;
+                if project.id != project_id {
+                    return Err(app_error("app.no_project"));
+                }
+                project
+                    .canvases
+                    .iter()
+                    .filter(|(_, slot)| {
+                        deletion_affects(&slot.path, &path, recursive, case_insensitive)
+                    })
+                    .map(|(id, slot)| (*id, Arc::clone(slot)))
+                    .collect()
+            };
+            for (_, slot) in &affected {
+                slot.cancel_timer();
+                let _writer = slot.lane.lock().await;
+            }
             let target = workspace.prepare_deletion(&path, recursive).await?;
             ensure_not_last_canvas(&workspace, &path, recursive, case_insensitive).await?;
             workspace.remove(target.confirmed_by_user()).await?;
+            if !affected.is_empty() {
+                let mut state = handle.state();
+                if let Some(project) = &mut state.project
+                    && project.id == project_id
+                {
+                    for (id, slot) in &affected {
+                        slot.cancel_timer();
+                        project.canvases.remove(id);
+                    }
+                }
+            }
             Ok(())
         })
         .await
@@ -334,23 +415,179 @@ impl AppHandle {
 
     pub async fn copy_canvas_nodes(
         &self,
-        _canvas: &CanvasId,
-        _selection: &[NodeId],
+        canvas: &CanvasId,
+        selection: &[NodeId],
     ) -> Result<(), AppError> {
-        Err(unavailable())
+        let handle = self.clone();
+        let canvas = *canvas;
+        let selection = selection.to_vec();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            let (project_id, workspace, slot) = {
+                let state = handle.state();
+                let project = state.project()?;
+                let slot = Arc::clone(state.canvas(&canvas)?);
+                (project.id, project.workspace.clone(), slot)
+            };
+            let document = slot.shared_view().shared_document();
+            let data_patches = collect_copy_data_patches(&workspace, &document, &selection).await;
+            let payload = canvas::ClipboardPayload::copy(&document, &selection, &data_patches)?;
+            let clipboard = handle
+                .0
+                .ports
+                .clipboard()
+                .cloned()
+                .ok_or_else(port_unavailable)?;
+            let _clipboard_guard = handle.0.clipboard_lock.lock().await;
+            let token = format!("openflow:paste-node:{}", uuid::Uuid::new_v4());
+            clipboard.write_text(token.clone()).await?;
+            *handle
+                .0
+                .clipboard
+                .lock()
+                .unwrap_or_else(|error| error.into_inner()) = Some(ClipboardEntry {
+                token,
+                project_id,
+                payload,
+            });
+            Ok(())
+        })
+        .await
     }
 
     pub async fn paste_canvas_nodes(
         &self,
-        _canvas: &CanvasId,
-        _token: &str,
-        _position: Point,
+        canvas: &CanvasId,
+        token: &str,
+        position: Point,
     ) -> Result<CanvasChange, AppError> {
-        Err(unavailable())
+        let handle = self.clone();
+        let canvas = *canvas;
+        let token = token.to_owned();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            let current_project_id = {
+                let state = handle.state();
+                let project = state.project()?;
+                state.canvas(&canvas)?;
+                project.id
+            };
+            let payload = {
+                let clipboard = handle
+                    .0
+                    .clipboard
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                let Some(entry) = clipboard.as_ref() else {
+                    return Err(app_error("app.clipboard_expired"));
+                };
+                if entry.token != token {
+                    return Err(app_error("app.clipboard_expired"));
+                }
+                if entry.project_id != current_project_id
+                    && entry
+                        .payload
+                        .has_workspace_references(WORKSPACE_REFERENCE_KEYS)
+                {
+                    return Err(app_error("app.clipboard_project_mismatch"));
+                }
+                entry.payload.clone()
+            };
+            handle
+                .apply_canvas(
+                    &canvas,
+                    CanvasCommand::Paste {
+                        payload,
+                        at: position,
+                    },
+                )
+                .await
+        })
+        .await
     }
 }
 
 const MAX_CANVAS_BYTES: u64 = 20 * 1024 * 1024;
+
+fn selection_tree_ids(document: &CanvasDocument, selection: &[NodeId]) -> Vec<NodeId> {
+    let mut selected: HashSet<NodeId> = selection
+        .iter()
+        .filter(|id| document.node(id).is_some())
+        .cloned()
+        .collect();
+    if selected.is_empty() {
+        return Vec::new();
+    }
+    let mut expanded = true;
+    while expanded {
+        expanded = false;
+        for node in document.nodes() {
+            if selected.contains(node.id()) {
+                continue;
+            }
+            if let Some(parent) = node.parent().and_then(|parent| NodeId::parse(parent).ok())
+                && selected.contains(&parent)
+            {
+                selected.insert(node.id().clone());
+                expanded = true;
+            }
+        }
+    }
+    document
+        .nodes()
+        .iter()
+        .filter(|node| selected.contains(node.id()))
+        .map(|node| node.id().clone())
+        .collect()
+}
+
+const MAX_TEXT_SNAPSHOT_BYTES: u64 = 400_000;
+
+async fn collect_copy_data_patches(
+    workspace: &Workspace,
+    document: &CanvasDocument,
+    selection: &[NodeId],
+) -> HashMap<NodeId, Map<String, Value>> {
+    let mut patches = HashMap::new();
+    let cancel = CancellationToken::new();
+    for id in selection_tree_ids(document, selection) {
+        let Some(node) = document.node(&id) else {
+            continue;
+        };
+        let Some(text_path) = node
+            .data()
+            .and_then(|data| data.get("textPath"))
+            .and_then(Value::as_str)
+            .filter(|path| !path.is_empty())
+        else {
+            continue;
+        };
+        let Ok(path) = WorkspacePath::parse(text_path) else {
+            continue;
+        };
+        if path
+            .as_str()
+            .split('/')
+            .any(|segment| segment.eq_ignore_ascii_case(".agent"))
+        {
+            continue;
+        }
+        let Ok(content) = workspace
+            .read_limited(&path, MAX_TEXT_SNAPSHOT_BYTES, &cancel)
+            .await
+        else {
+            continue;
+        };
+        let Ok(text) = String::from_utf8(content.into_parts().0) else {
+            continue;
+        };
+        let mut patch = Map::new();
+        patch.insert("textSnapshot".to_owned(), Value::String(text));
+        patch.insert("textPath".to_owned(), Value::Null);
+        patches.insert(id, patch);
+    }
+    patches
+}
 
 async fn ensure_not_last_canvas(
     workspace: &Workspace,
@@ -415,9 +652,9 @@ async fn ensure_not_last_canvas(
 }
 
 fn has_ignored_canvas_segment(path: &WorkspacePath) -> bool {
-    path.as_str()
-        .split('/')
-        .any(|segment| segment.eq_ignore_ascii_case("assets") || segment == ".agent")
+    path.as_str().split('/').any(|segment| {
+        segment.eq_ignore_ascii_case("assets") || segment.eq_ignore_ascii_case(".agent")
+    })
 }
 
 fn deletion_affects(

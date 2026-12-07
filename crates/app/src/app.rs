@@ -2,6 +2,7 @@ mod adapters;
 mod canvas_slot;
 pub mod contracts;
 mod directories;
+mod media_generation;
 mod operations;
 mod platform_entry;
 mod project;
@@ -10,6 +11,7 @@ mod project_library;
 mod runtime;
 mod save;
 mod startup;
+mod tasks;
 mod watcher;
 
 pub use contracts::*;
@@ -18,7 +20,6 @@ pub use startup::App;
 
 pub(crate) use canvas::CanvasSession;
 pub(crate) use canvas_slot::CanvasSlot;
-pub(crate) use contracts::unavailable;
 pub(crate) use logging::LogGuard;
 pub(crate) use runtime::{Project, Shared, State, app_error, join_error};
 pub(crate) use std::collections::HashMap;

@@ -1,5 +1,6 @@
-use std::time::SystemTime;
-use std::time::UNIX_EPOCH;
+use std::any::Any;
+use std::sync::{Arc, Mutex as StdMutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use agent::{
     AgentError, SessionFile, SessionListing, SessionRevision, SessionStore, StoredSession,
@@ -26,6 +27,7 @@ impl WorkspaceSessionStore {
             workspace_id,
         }
     }
+
     async fn ensure_directory(&self) -> Result<(), AgentError> {
         let path = WorkspacePath::parse(SESSION_ROOT).map_err(|_| AgentError::SessionStoreIo)?;
         self.workspace
@@ -210,43 +212,70 @@ fn system_time_ms(time: SystemTime) -> i64 {
         .unwrap_or(0)
 }
 
-#[cfg(not(test))]
-mod handle_ports {
-    use agent::{AgentCommand, EventStream, SessionFile, SessionHandle, SessionSnapshot};
-    use types::AppError;
+pub(crate) trait AgentLifecycle: Send + Sync {
+    fn on_project_closed(&self, project_id: u64) -> PortFuture<'_, ()>;
+    fn on_shutdown(&self) -> PortFuture<'_, ()>;
+}
 
-    use crate::{
-        AgentCommandResult, AgentMessage, AgentOutput, AppHandle, TaskHandle, unavailable,
-    };
+struct InstalledAgent {
+    lifecycle: Arc<dyn AgentLifecycle>,
+    handle: Arc<dyn Any + Send + Sync>,
+}
 
-    impl AppHandle {
-        pub async fn open_agent_session(
-            &self,
-            _file: Option<SessionFile>,
-        ) -> Result<SessionHandle, AppError> {
-            Err(unavailable())
+#[derive(Default)]
+pub(crate) struct AgentCoordinator {
+    installed: StdMutex<Option<InstalledAgent>>,
+}
+
+impl AgentCoordinator {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn get_or_init<T, E>(
+        &self,
+        init: impl FnOnce() -> Result<Arc<T>, E>,
+    ) -> Result<Arc<T>, E>
+    where
+        T: AgentLifecycle + 'static,
+    {
+        let mut slot = self
+            .installed
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(existing) = slot.as_ref()
+            && let Ok(typed) = Arc::clone(&existing.handle).downcast::<T>()
+        {
+            return Ok(typed);
         }
+        let created = init()?;
+        let lifecycle = Arc::clone(&created) as Arc<dyn AgentLifecycle>;
+        let handle = Arc::clone(&created) as Arc<dyn Any + Send + Sync>;
+        *slot = Some(InstalledAgent { lifecycle, handle });
+        Ok(created)
+    }
 
-        pub async fn subscribe_agent_session(
-            &self,
-            _session: &SessionHandle,
-        ) -> Result<(SessionSnapshot, EventStream), AppError> {
-            Err(unavailable())
+    pub(crate) async fn on_project_closed(&self, project_id: u64) {
+        let lifecycle = self
+            .installed
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .as_ref()
+            .map(|entry| Arc::clone(&entry.lifecycle));
+        if let Some(lifecycle) = lifecycle {
+            lifecycle.on_project_closed(project_id).await;
         }
+    }
 
-        pub async fn send_agent_message(
-            &self,
-            _request: AgentMessage,
-        ) -> Result<TaskHandle<AgentOutput>, AppError> {
-            Err(unavailable())
-        }
-
-        pub async fn apply_agent_command(
-            &self,
-            _session: &SessionHandle,
-            _command: AgentCommand,
-        ) -> Result<AgentCommandResult, AppError> {
-            Err(unavailable())
+    pub(crate) async fn on_shutdown(&self) {
+        let lifecycle = self
+            .installed
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take()
+            .map(|entry| entry.lifecycle);
+        if let Some(lifecycle) = lifecycle {
+            lifecycle.on_shutdown().await;
         }
     }
 }

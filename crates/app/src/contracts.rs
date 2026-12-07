@@ -8,8 +8,9 @@ use serde_json::{Map, Value};
 use tokio::sync::broadcast;
 
 pub use agent::{
-    AgentCommand, AgentEvent, Attachment, EventStream, QuestionAnswer, QuestionRequest, RunOptions,
-    RunOutcome, SessionDelivery, SessionFile, SessionHandle, SessionSnapshot, UserMessage,
+    AgentCommand, AgentEvent, Attachment, CommandApproval, EventStream, PatchApproval,
+    QuestionAnswer, QuestionRequest, RunOptions, RunOutcome, SessionDelivery, SessionFile,
+    SessionHandle, SessionSnapshot, UserMessage,
 };
 pub use canvas::{CanvasChange, CanvasCommand, CanvasDocument, NodeId, Point, Viewport};
 pub use connectors::{
@@ -551,6 +552,12 @@ pub enum ApprovalRequest {
         kind: McpBundleRuntimeKind,
         path: PathBuf,
     },
+    AgentCommand {
+        approval: CommandApproval,
+    },
+    AgentPatch {
+        approval: PatchApproval,
+    },
 }
 
 #[derive(Clone)]
@@ -589,6 +596,7 @@ impl PendingApproval {
 pub enum ApprovalDecision {
     Approve,
     Deny,
+    Abort,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
