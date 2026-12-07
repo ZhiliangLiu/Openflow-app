@@ -12,6 +12,9 @@
 | providers | [`providers.md`](providers.md) |
 | agent | [`agent.md`](agent.md) |
 | connectors | [`connectors.md`](connectors.md) |
+| theme | [`theme.md`](theme.md) |
+| node-graph | [`node-graph.md`](node-graph.md) |
+| rich-text | [`rich-text.md`](rich-text.md) |
 | 设计修订（跨模块） | [`remediation.md`](remediation.md) |
 
 `remediation.md` 在各模块首次交付的施工单之后执行，按波次落实模块规格的修订设计并关闭 `issues/` 中对应的缺口；与模块施工单冲突时以它为准。
@@ -23,6 +26,10 @@
 * 任务按依赖顺序排列，每个任务都有可执行的验收命令。
 
 `workspace` 与 `canvas` 的设计和实现可并行。两个施工单中更新根 `Cargo.lock` 的步骤须串行，后提交的一方先同步前一方的锁文件，再解析本模块的依赖。
+
+## `library/` 通用包
+
+`library/` 包不依赖业务模块，可以先于 `ui` 开工。[theme 施工单](theme.md)的脚手架任务唯一修改根 `Cargo.toml`，并锁定 GPUI Kit 版本。它合入后，`node-graph` 与 `rich-text` 并行实施；两者需要的令牌由 theme 施工单中对应的任务提供。
 
 ## 供应商与 Agent
 
