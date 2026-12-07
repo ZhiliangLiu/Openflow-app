@@ -20,11 +20,11 @@
 ## 2. 实施者规则
 
 - 只修改当前任务“文件”字段列出的路径。代码中不写任何注释（含 `///`、`//!`）；`#[expect(..., reason = "...")]` 等属性不算注释。测试之外不用 `unwrap`、`expect`、`panic!`、`unreachable!`、`todo!`、`unimplemented!`，不写 `unsafe`，不用 `let _ =` 丢弃可失败调用的结果。
-- 不新增依赖。只使用任务 1 写入 `library/rich-text/Cargo.toml` 的依赖；任务 1 之外的任何任务都不改 `Cargo.toml` 与 `Cargo.lock`。
+- 不新增依赖。只使用任务 1 写入 `library/rich-text/Cargo.toml` 的依赖；任务 1 之外的任何任务都不改 `library/rich-text/Cargo.toml` 与 `Cargo.lock`；根 `Cargo.toml` 只由 theme 施工单 T1 修改。
 - GPUI 只经 `gpui-kit` 取得：`use gpui_kit::{...}` 即 GPUI 类型，组件在 `gpui_kit::component`，基础层在 `gpui_kit::base`。不要直接依赖或引用 `gpui`、`gpui-pre` 包名。
 - `library/` 包不依赖 `crates/` 下任何 crate，也不依赖 `types`、`logging`。日志直接用 `tracing` 宏，带结构化字段，默认 target 不覆盖。禁止在任何级别记录原文、叶子文本、搜索词、链接地址、图片地址或图片数据；只记录 ID、计数、字节数、耗时和固定类别字符串。逐键、逐帧、逐次组合的事件最多 `trace`。
 - 控件不产生任何界面文案。需要展示给用户的错误由 `ui` 按 `EditError` 变体取本地化文案（键见任务 1）。无障碍标签可以保留英文。
-- 迁移行为前先用 `git -C /Users/liu/WebstormProjects/Openflow-app show master:<路径>` 阅读各任务列出的 `master` 符号；不要把 TypeScript 粘贴进 Rust。
+- 迁移行为前先用 `git -C <主检出路径> show master:<路径>` 阅读各任务列出的 `master` 符号；不要把 TypeScript 粘贴进 Rust。
 - 每个任务结束时 `cargo build -p rich-text` 必须成功。任务 1 至 11 之间，尚未接线的内部函数和枚举变体会产生 `dead_code` 警告（例如任务 10 之前的 `parse_fragment`、任务 11 之前的表格操作），这是允许的中间状态；任务 8、10、11 全部合入后，除第 7 节列出的两处 `expect` 外不得再有任何警告。任何时候都不得用 `allow` 抑制警告。
 - 用每个任务“完成条件”中的命令验证，并如实报告结果与跳过项。
 
@@ -32,14 +32,14 @@
 
 ### 3.1 前置（跨施工单）
 
-- **theme 施工单任务 1（脚手架）**：已合入。它在根 `Cargo.toml` 的 `[workspace.dependencies]` 中提供 `gpui-kit = { version = "=0.12.0", default-features = false, features = ["gpui-pre", "component", "x11"] }`、`theme = { path = "library/theme" }`、`rich-text = { path = "library/rich-text" }` 与 `tracing`，并创建可构建的 `library/theme`。本施工单任务 1 依赖它。
-- **theme 施工单中提供正文、选区令牌的任务**：已合入。按 [theme 施工单](theme.md) 当前编号，即 T3 风格令牌、T4 内置调色板、T7 主题合成与 T8 注册表（编号以 theme.md 为准）。它们提供 `theme::{AppTheme, ResolvedMode, ThemeRegistry, ThemePreference}`，其中 `AppTheme { mode, style, colors }` 实现 `gpui_kit::Global`，含 `colors.text.*`、`colors.accent.text`、`colors.accent.subtle`、`colors.state.selected`、`colors.surface.sunken`、`colors.border.default` 与 `style.font.size_md`（`Pixels`），`ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None)` 返回 `AppTheme`。本施工单任务 7 起依赖它；任务 2 至 6、9 不依赖 theme，可与 theme 施工单并行。
+- **theme 施工单任务 1（脚手架）**：已合入。它在根 `Cargo.toml` 的 `[workspace.dependencies]` 中提供 `gpui-kit = { version = "=0.12.0", default-features = false, features = ["gpui-pre", "component", "x11"] }`、`theme = { path = "library/theme" }`、`rich-text = { path = "library/rich-text" }`、`tracing`，以及 `markdown`、`html5ever`、`markup5ever_rcdom`、`unicode-segmentation` 四个解析依赖，并创建可构建的 `library/theme`。本施工单任务 1 依赖它。
+- **theme 施工单中提供正文、选区令牌的任务**：已合入。即 [theme 施工单](theme.md) 的 T3 风格令牌、T4 内置调色板、T7 主题合成与 T8 注册表。它们提供 `theme::{AppTheme, ResolvedMode, ThemeRegistry, ThemePreference}`，其中 `AppTheme { mode, style, colors }` 实现 `gpui_kit::Global`，含 `colors.text.*`、`colors.accent.text`、`colors.accent.subtle`、`colors.state.selected`、`colors.surface.sunken`、`colors.border.default` 与 `style.font.size_md`（`Pixels`），`ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None)` 返回 `AppTheme`。本施工单任务 7 起依赖它；任务 2 至 6、9 不依赖 theme，可与 theme 施工单并行。
 
 ### 3.2 依赖图
 
-任务 1 → 任务 2；任务 2 → {任务 3, 任务 4, 任务 5}；{任务 3, 任务 5} → 任务 6；任务 5 → 任务 9；{任务 6, theme 令牌任务} → 任务 7；任务 7 → {任务 8, 任务 10}；{任务 4, 任务 7} → 任务 11；{任务 8, 任务 9, 任务 10, 任务 11} → 任务 12。
+任务 1 → 任务 2；任务 2 → {任务 3, 任务 4, 任务 5}；{任务 3, 任务 5} → 任务 6；{任务 5, 任务 6} → 任务 9；{任务 6, theme 令牌任务} → 任务 7；任务 7 → {任务 8, 任务 10}；{任务 4, 任务 7} → 任务 11；{任务 8, 任务 9, 任务 10, 任务 11} → 任务 12。
 
-建议顺序与理由：先做不依赖 GPUI 的部分（块模型、写回、旧 HTML、编辑操作、会话与撤销、查找），它们风险最低、可用纯单元测试验证，并能与 theme 施工单同时推进；GPUI 视图建立在稳定的会话接口之上；输入法、交互和复杂表格各占独立文件，可在视图之后并行；复杂表格依规格待定问题的结论排在最后，完成前打开含旧 HTML 表格的文档返回 `UnsupportedStructure`，由宿主沿用原文编辑器。与最初的九步划分相比，把“编辑操作”“会话与撤销”“查找替换引擎”“旧版混合 HTML”拆成独立任务，是为了让它们按文件归属并行，且都在 GPUI 之前完成测试。
+建议顺序与理由：先做不依赖 GPUI 的部分（块模型、写回、旧 HTML、编辑操作、会话与撤销、查找），它们风险最低、可用纯单元测试验证，并能与 theme 施工单同时推进；GPUI 视图建立在稳定的会话接口之上；输入法、交互和复杂表格各占独立文件，可在视图之后并行；复杂表格依规格待定问题的结论排在最后，完成前打开含旧 HTML 表格的文档返回 `UnsupportedStructure`，由宿主沿用原文编辑器。“编辑操作”“会话与撤销”“查找替换引擎”“旧版混合 HTML”各为独立任务，使它们按文件归属并行，且都在 GPUI 之前完成测试。
 
 ### 3.3 并行分组
 
@@ -48,8 +48,8 @@
 | 1 | 任务 1 脚手架、契约与共享内部类型 | theme 施工单任务 1 |
 | 2 | 任务 2 块文档模型与源范围 | 任务 1 |
 | 3 | 任务 3 Markdown 写回；任务 4 旧版混合 HTML；任务 5 编辑操作 | 任务 2 |
-| 4 | 任务 6 编辑会话；任务 9 查找替换引擎 | 任务 6 需要 3、5；任务 9 需要 5 |
-| 5 | 任务 7 GPUI 编辑视图 | 任务 6、theme 令牌任务 |
+| 4 | 任务 6 编辑会话 | 任务 3、5 |
+| 5 | 任务 7 GPUI 编辑视图；任务 9 查找替换引擎 | 任务 7 需要 6 与 theme T3、T4、T7、T8；任务 9 需要 5、6 |
 | 6 | 任务 8 输入法；任务 10 链接、图片、任务列表与粘贴；任务 11 复杂表格 | 任务 7（任务 11 另需任务 4） |
 | 7 | 任务 12 示例、人工验收与最终验收 | 任务 8 至 11 |
 
@@ -59,7 +59,7 @@
 
 | 路径 | 创建 | 实现任务（按顺序） |
 |---|---|---|
-| `Cargo.toml`（根）、`Cargo.lock` | 已存在 | 任务 1 |
+| `Cargo.lock` | 已存在 | 任务 1 |
 | `library/rich-text/Cargo.toml`、`src/rich_text.rs`、`src/contracts.rs` | 已存在 | 任务 1 |
 | `src/document.rs`、`src/parse.rs` | 任务 1 | 任务 2 |
 | `src/markdown_writer.rs` | 任务 1 | 任务 3 |
@@ -134,10 +134,9 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
 
 ### 任务 1　脚手架、契约与共享内部类型
 
-- **目的**　固定公共契约和全部跨文件内部签名，使后续任务按文件并行实施；登记解析器依赖并锁定单一 GPUI 来源。缺少它，后续任务会在同一文件上冲突或各自发明接口。
-- **前置**　theme 施工单任务 1（脚手架）已合入：根 `[workspace.dependencies]` 已有 `gpui-kit`、`theme`、`rich-text`、`tracing`。
+- **目的**　固定公共契约和全部跨文件内部签名，使后续任务按文件并行实施；确认解析器依赖已登记，并锁定单一 GPUI 来源。缺少它，后续任务会在同一文件上冲突或各自发明接口。
+- **前置**　theme 施工单任务 1（脚手架）已合入：根 `[workspace.dependencies]` 已有 `gpui-kit`、`theme`、`rich-text`、`tracing`、`markdown`、`html5ever`、`markup5ever_rcdom`、`unicode-segmentation`。
 - **文件**
-  - 修改 `Cargo.toml`（根）：在 `[workspace.dependencies]` 中 `rich-text = { path = "library/rich-text" }` 一行之后追加四行（见步骤 1）。这是本施工单唯一修改根清单的地方。
   - 修改 `Cargo.lock`：由 `cargo build -p rich-text` 生成的增量。
   - 修改 `library/rich-text/Cargo.toml`：完整内容见步骤 2。
   - 修改 `library/rich-text/src/rich_text.rs`：完整内容见步骤 3。
@@ -195,7 +194,7 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
     }
     ```
 
-    桩行为：`open` 返回 `Err(EditError::UnsupportedStructure)`；`edited_source` 返回 `None`；`set_read_only` 不做事；`render` 返回 `div()`；`focus_handle` 返回字段克隆。未使用的参数加下划线前缀。
+    桩行为：`open` 返回 `Err(EditError::UnsupportedStructure)`；`edited_source` 返回 `None`；`set_read_only` 不做事；`render` 返回 `div()`；`focus_handle` 返回字段克隆。未使用的参数临时加下划线前缀，由实现该函数的任务去掉。
 
   - `input.rs`：`impl EntityInputHandler for RichTextEditor`，八个必需方法全部为空实现（返回 `None` 或什么也不做），供任务 7 安装输入处理器时编译通过。
 
@@ -512,7 +511,7 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
 
     桩返回 `div().into_any_element()`。
 - **步骤**
-  1. 在根 `Cargo.toml` 的 `rich-text = { path = "library/rich-text" }` 之后追加下列四行。版本与 GPUI Kit 0.12.0 锁文件中的版本一致，不会引入新包：
+  1. 确认根 `Cargo.toml` 的 `[workspace.dependencies]` 已有下列四行（由 theme 施工单 T1 提供，版本与 GPUI Kit 0.12.0 锁文件中的版本一致，不引入新包）。缺少任何一行时停止，上报 theme 模块负责人，不要自行修改根 `Cargo.toml`：
 
      ```toml
      markdown = { version = "=1.0.0", default-features = false }
@@ -646,7 +645,7 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
      | 其他行内节点 | 原样（`Unsupported`） |
 
   6. 在 `parse.rs` 统计叶子数，任一块超过 `LEAF_INDEX_LIMIT` 返回 `UnsupportedStructure`。
-  7. 用 `git -C /Users/liu/WebstormProjects/Openflow-app show master:<路径> > <夹具路径>` 复制三份真实夹具，按代码草图写入构造夹具。
+  7. 用 `git -C <主检出路径> show master:<路径> > <夹具路径>` 复制三份真实夹具，按代码草图写入构造夹具。
 - **代码草图**　`complex-html-table.md` 的完整内容（共 7 行，以换行结尾；表格是第 5 行这一整行）：
 
   ```markdown
@@ -678,7 +677,7 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
   - `line_ending_is_detected`：含 `\r\n` 时为 `CrLf`，否则 `Lf`。
   - `leaf_splice_keeps_marks_and_atoms`、`leaf_slice_rejects_non_char_boundaries`、`set_mark_keeps_super_and_subscript_exclusive`：`Leaf` 的基本操作。
   - `replace_blocks_moves_leading_gap_to_new_first_block`。
-- **完成条件**　`cargo test -p rich-text --lib -- parse::tests document::tests` 报告约 13 passed，0 failed；`cargo build -p rich-text` 成功。
+- **完成条件**　`cargo test -p rich-text --lib -- parse::tests document::tests` 报告 12 passed，0 failed；`cargo build -p rich-text` 成功。
 
 ### 任务 3　Markdown 写回与结构判定
 
@@ -720,7 +719,7 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
   - `code_block_fence_grows_past_content`、`lists_keep_marker_start_and_task_state`、`crlf_documents_write_crlf_in_edited_blocks`。
   - `needs_html_matches_legacy_rules`：逐条覆盖步骤 1 列出的表格条件、四种标记与三种对齐。
   - `written_blocks_reparse_to_same_content`：对四份夹具中所有非原样块，`write_block` 后经 `parse_fragment` 读回，内容与原内容相等（`needs_html` 为真的块跳过，由任务 4、11 覆盖）。
-- **完成条件**　`cargo test -p rich-text --lib markdown_writer::tests` 报告约 9 passed；`cargo build -p rich-text` 成功。
+- **完成条件**　`cargo test -p rich-text --lib markdown_writer::tests` 报告 9 passed；`cargo build -p rich-text` 成功。
 
 ### 任务 4　旧版混合 HTML 块
 
@@ -770,7 +769,7 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
   - `html_block_writes_single_line_with_escaped_newlines`：含硬换行与代码块的内容写出后不含 `\n`，含 `&#10;`。
   - `written_html_reparses_to_same_content`：第 2–4 块写出后再经 `parse_legacy_block` 读回，内容相等。
   - `text_and_attributes_are_escaped`：文本 `a<b&c` 与链接 `x"y` 的转义结果精确相等。
-- **完成条件**　`cargo test -p rich-text --lib html::tests` 报告约 7 passed；`cargo build -p rich-text` 成功。
+- **完成条件**　`cargo test -p rich-text --lib html::tests` 报告 7 passed；`cargo build -p rich-text` 成功。
 
 ### 任务 5　编辑操作
 
@@ -821,7 +820,7 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
   - `transaction_apply_and_reverse_restore_blocks`、`apply_rejects_mismatched_block_ids`
   - `edited_block_keeps_id_gap_source_and_baseline`
   - `word_and_grapheme_movement_cross_leaves`、`selected_text_joins_leaves_and_blocks`
-- **完成条件**　`cargo test -p rich-text --lib editing::tests` 报告约 20 passed；`cargo build -p rich-text` 成功。
+- **完成条件**　`cargo test -p rich-text --lib editing::tests` 报告 19 passed；`cargo build -p rich-text` 成功。
 
 ### 任务 6　编辑会话：撤销重做与 `edited_source`
 
@@ -862,7 +861,7 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
   - `read_only_rejects_edits_but_allows_selection`
   - `failed_serialization_rolls_back`：用 `apply_planned` 提交一个插入 `TableGrid` 的事务，该表格两个单元格的跨度占用同一格位（布局无效）；`write_table_html` 在任务 11 前是返回错误的桩，任务 11 后因 `table_map` 校验失败同样返回错误。断言返回 `UnsupportedStructure`，且文档块、选区、`edited_source` 与提交前相同。
   - `backspace_into_table_moves_caret`
-- **完成条件**　`cargo test -p rich-text --lib session::tests` 报告约 13 passed；`cargo build -p rich-text` 成功。
+- **完成条件**　`cargo test -p rich-text --lib session::tests` 报告 13 passed；`cargo build -p rich-text` 成功。
 
 ### 任务 7　GPUI 编辑视图
 
@@ -901,8 +900,8 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
 - **步骤**
   1. 阅读 `master:packages/ext/md/src/index.vue` 的 `editorOptions`（`aria` 属性、`handleClick`）、`handleShortcut`、`setMode`，`master:packages/nodes/textNode/src/markdownEditor.vue` 的 `rebuild`、`locked`、`copyText`，以及 `master:packages/nodes/textNode/src/markdownPreview.vue`。保留：只读时可选择与复制、切换模式不改原文、多行文本框角色。丢弃：Vue 组件、模式工具栏与提示文案（属于 `ui`）、`master` 的 50,000 字符或 1,000 行默认原文规则（由 `ui` 决定何时调用 `open`）。
   2. 在 `editor.rs` 实现 `open`：`parse_document(source)?`；`has_legacy_table()` 为真时返回 `UnsupportedStructure`；`EditSession::new`；`cx.new` 创建实体：`focus_handle = cx.focus_handle()`，`ListState::new(块数, ListAlignment::Top, px(800.))`，构建 `rendered`，订阅 `cx.observe_global::<AppTheme>(|this, cx| { 重建全部 rendered; cx.notify() })`。
-  3. 在 `editor.rs` 实现块到 Kit 节点的映射（`gpui_kit::base::text::editor_host`）：叶子用 `session.display_leaf` 取文本，构造 `Paragraph::default()` 并 `push(InlineNode::new(文本).marks(标记))`，图片位置 `push(InlineNode::image(ImageNode { url, alt, title, ..Default::default() }))`，最后 `.with_leaf_key(leaf_key(id, 叶子号))`；`Bold`、`Italic`、`Strike`、`Underline`、`Code`、`Highlight`、`Link` 分别映射到 `TextMark` 的同名构造（`Highlight` 颜色取 `colors.accent.subtle`）；`Superscript`、`Subscript` 不加视觉标记（见待定问题）。标题用 `BlockNode::Heading`，代码块用 `CodeBlock::from_code(..).with_leaf_key(..)`，引用和列表用对应 `BlockNode` 变体，`needs_html` 为假的表格用 `Table::new(rows, aligns)`，为真的表格生成 `RenderedBlock::Table`，原样块用 `editor_host::parse_markdown(raw, Arc::default())` 的结果包进 `BlockNode::Root`（不带叶子键，因而只读）。`FlowPosition::at` 在重建时计算并存入 `RenderedBlock::Kit`。
-  4. 在 `editor.rs` 构建每帧的 `RenderContext`：从 `cx.try_global::<AppTheme>()` 取主题；没有时用 `ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None)`。`TextViewStyle::from_theme(&gpui_kit::base::Theme::global(cx))` 之后依次 `with_foreground(colors.text.primary)`、`with_muted_foreground(colors.text.muted)`、`with_link(colors.accent.text)`、`with_selection(colors.state.selected)`、`with_code_background(colors.surface.sunken)`、`with_border(colors.border.default)`、`with_dark(matches!(theme.mode, ResolvedMode::Dark))`；`RenderContext::new(style).with_body_font_size(theme.style.font.size_md)`；必须同时设置 `with_image_source`（每个地址都返回 `ImageSource::Custom(Arc::new(|_, _| None))`，即占位、不加载）和 `on_link_click`（本任务为空处理，任务 10 补全），否则 Kit 会自行加载远程图片或调用 `App::open_url`。
+  3. 在 `editor.rs` 实现块到 Kit 节点的映射（`gpui_kit::base::text::editor_host`）：叶子用 `session.display_leaf` 取文本，构造 `Paragraph::default()` 并 `push(InlineNode::new(文本).marks(标记))`，图片位置先 `let mut image = ImageNode::default();`，再分别赋 `image.url`、`image.alt = Some(..)`、`image.title = Some(..)`（`ImageNode` 有私有字段，不能用结构体字面量构造），然后 `push(InlineNode::image(image))`，最后 `.with_leaf_key(leaf_key(id, 叶子号))`；`TextMark` 是带 bool 字段的结构体：从 `TextMark::default()` 出发，`Bold`、`Italic`、`Strike`、`Underline`、`Code`、`Highlight`、`Link` 依次调用 `bold()`、`italic()`、`strikethrough()`、`underline()`、`code()`、`highlight(colors.accent.subtle)`、`link(..)`；`Superscript`、`Subscript` 不加视觉标记（见待定问题）。标题用 `BlockNode::Heading`，代码块用 `CodeBlock::from_code(..).with_leaf_key(..)`，引用和列表用对应 `BlockNode` 变体，`needs_html` 为假的表格用 `Table::new(rows, aligns)`，为真的表格生成 `RenderedBlock::Table`，原样块用 `editor_host::parse_markdown(raw, Arc::default())` 的结果包进 `BlockNode::Root`（不带叶子键，因而只读）；它返回 `Result<Vec<BlockNode>, SharedString>`，`Err` 时把 `raw` 当作一段纯文本 `Paragraph` 显示，并记 `tracing::debug!(reason = "opaque_render_failed", ...)`，不 `unwrap`。`FlowPosition::at` 在重建时计算并存入 `RenderedBlock::Kit`。
+  4. 在 `editor.rs` 构建每帧的 `RenderContext`：从 `cx.try_global::<AppTheme>()` 取主题；没有时用 `ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None)`。`TextViewStyle::from_theme(&gpui_kit::base::Theme::global(cx))` 之后依次 `with_foreground(colors.text.primary)`、`with_muted_foreground(colors.text.muted)`、`with_link(colors.accent.text)`、`with_selection(colors.state.selected)`、`with_code_background(colors.surface.sunken)`、`with_border(colors.border.default)`、`with_dark(match theme.mode { ResolvedMode::Light => false, ResolvedMode::Dark => true })`；`RenderContext::new(style).with_body_font_size(theme.style.font.size_md)`；必须同时设置 `with_image_source`（每个地址都返回 `ImageSource::Custom(Arc::new(|_, _| None))`，即占位、不加载）和 `on_link_click`（本任务为空处理，任务 10 补全），否则 Kit 会自行加载远程图片或调用 `App::open_url`。
   5. 在 `editor.rs` 实现 `Render`：外层 `div().id("rich-text-editor").key_context("RichTextEditor").track_focus(&self.focus_handle).role(Role::MultilineTextInput).aria_label("Rich text editor").size_full()`，挂 `on_key_down`、`on_mouse_down`、`on_mouse_move`、`on_mouse_up`，子元素为 `EditorElement`（见代码草图），其内容为 `list(list_state, 渲染闭包)`。渲染闭包捕获 `Rc<Vec<RenderedBlock>>` 与 `RenderContext` 的克隆：`Kit` 调用 `node.render_with_id(("rich-text-block", id.0), flow, &render_context, window, cx)`，`Table` 调用 `table_view::render_table`。
   6. 在 `editor.rs` 实现 `EditorElement`：`prepaint` 中用 `editing::selection_ranges` 与 `table::cell_selection` 计算装饰（颜色 `colors.state.selected`），在 `collect_leaf_geometry(装饰, || 内容.prepaint(window, cx))` 中预绘内容并把几何写回实体；`paint` 中先画内容，再在聚焦、非只读且选区头的叶子有几何时画宽 `px(2.)`、高 `caret_height()`、颜色 `colors.text.primary` 的光标，最后 `window.handle_input(&focus_handle, ElementInputHandler::new(bounds, editor.clone()), cx)`。
   7. 在 `editor.rs` 实现鼠标：按下时聚焦，找出包含该点的叶子几何（没有时取纵向最近者），`caret_for_position` 得到偏移；单击设光标、Shift 单击扩展、双击 `word_selection`、三击选整叶子；按住移动时扩展选区头；松开结束拖动。
@@ -932,13 +931,6 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
   struct EditorElement {
       editor: Entity<RichTextEditor>,
       content: AnyElement,
-  }
-
-  impl IntoElement for EditorElement {
-      type Element = Self;
-      fn into_element(self) -> Self {
-          self
-      }
   }
 
   impl Element for EditorElement {
@@ -978,6 +970,7 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
   }
   ```
 - **注意事项与陷阱**
+  - GPUI 对所有实现 `Element` 的类型自动提供 `IntoElement`；不要再为 `EditorElement` 手写 `impl IntoElement`，否则会与通用实现冲突（E0119）。
   - `EditorElement::prepaint` 中更新实体（写回几何）时，编辑器实体并不处于 `update` 中，这是安全的；不要在 `Render::render` 内对自身调用 `update`。
   - `collect_leaf_geometry` 只返回本帧预绘过的叶子；虚拟列表外的叶子没有几何，光标、上下移动与输入法边界都要处理“没有几何”的情形。
   - 叶子装饰的范围以叶子文本字节计，图片按一个 `U+FFFC` 计（与本包叶子文本一致）。
@@ -999,7 +992,7 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
   - `mod_b_toggles_bold_on_selection`
   - `render_without_app_theme_uses_builtin_fallback`：不设置 `AppTheme` 时打开并渲染一帧不崩溃。
   - `editor_root_exposes_multiline_text_role`：`window.find("rich-text-editor").role() == Some(Role::MultilineTextInput)`。
-- **完成条件**　`cargo test -p rich-text --test editor` 报告约 10 passed；`cargo build -p rich-text` 成功，剩余警告只有 `dead_code`。
+- **完成条件**　`cargo test -p rich-text --test editor` 报告 10 passed；`cargo build -p rich-text` 成功，剩余警告只有 `dead_code`。
 
 ### 任务 8　输入法
 
@@ -1046,12 +1039,12 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
   - `text_input_is_refused_in_read_only_mode`：`accepts_text_input` 为假，`window.input("a")` 不改变内容。
   - `newline_commit_splits_block`
   - `plain_typing_inserts_text_and_coalesces_undo`：`window.input("abc")` 后一次 Mod+Z 撤回三个字符。
-- **完成条件**　`cargo test -p rich-text --test ime` 报告约 10 passed；`cargo build -p rich-text` 成功。
+- **完成条件**　`cargo test -p rich-text --test ime` 报告 10 passed；`cargo build -p rich-text` 成功。
 
 ### 任务 9　查找替换引擎
 
 - **目的**　提供不依赖 GPUI 的查找与替换计算，替换形成一个撤销步骤。规格要求查找替换；宿主入口尚未在契约中定义（见待定问题），本任务先交付引擎与测试。
-- **前置**　任务 5 的 `Transaction` 与 `plan`；任务 2 的数据类型。
+- **前置**　任务 5 的 `Transaction` 与 `plan`；任务 6 的 `EditSession::apply_planned`（测试 `replace_all_is_one_transaction`、`replace_in_read_only_session_fails` 调用它）；任务 2 的数据类型。
 - **文件**　修改 `library/rich-text/src/search.rs`：实现任务 1 的签名，末尾加 `#[cfg(test)] mod tests`。
 - **接口**　实现任务 1 的签名：
   - `find(document, query)`：在每个叶子文本内查找（不跨叶子，不查原样块）；`case_sensitive` 为假时按字符的 Unicode 小写序列比较，返回的范围是原文的字节范围；空查询返回空；匹配不重叠，从左到右。
@@ -1073,7 +1066,7 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
   - `replace_all_is_one_transaction`：经 `EditSession::apply_planned` 提交后一次撤销全部还原。
   - `replace_rejects_stale_matches`
   - `replace_in_read_only_session_fails`：`apply_planned` 返回 `ReadOnly`。
-- **完成条件**　`cargo test -p rich-text --lib search::tests` 报告约 7 passed；`cargo build -p rich-text 2>&1 | grep 'src/search.rs'` 无输出。
+- **完成条件**　`cargo test -p rich-text --lib search::tests` 报告 7 passed；`cargo build -p rich-text 2>&1 | grep 'src/search.rs'` 无输出。
 
 ### 任务 10　链接、图片、任务列表与粘贴
 
@@ -1109,7 +1102,7 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
   - `images_render_as_placeholder_and_emit_image_requested_once`：`complex-html-table.md` 的图片（任务 11 前用只含图片段落的内联文档）首帧后收到一次 `ImageRequested`，再渲染不重复。
   - `task_checkbox_click_toggles_and_undoes`：`task-list-and-table.md` 中点击首个复选框后 `edited_source` 含 `- [x]`，Mod+Z 后为 `None`。
   - `paste_markdown_inserts_blocks`、`paste_in_code_block_inserts_plain_text`、`paste_with_image_only_is_ignored`、`paste_is_ignored_in_read_only_mode`
-- **完成条件**　`cargo test -p rich-text --test interaction` 报告约 9 passed；`cargo test -p rich-text --test editor` 仍全部通过；`cargo build -p rich-text` 成功。
+- **完成条件**　`cargo test -p rich-text --test interaction` 报告 9 passed；`cargo test -p rich-text --test editor` 仍全部通过；`cargo build -p rich-text` 成功。
 
 ### 任务 11　复杂表格
 
@@ -1152,7 +1145,7 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
 - **测试**
   - `table.rs` 单元测试：`legacy_table_parses_spans_headers_and_paragraphs`（夹具表格：3 列 4 行，`(1,0)` 跨两行，`(0,1)` 跨两列，`(1,1)` 有两个段落，第 4 行首格为表头）、`table_map_rejects_overlaps`、`nested_or_unknown_table_markup_is_rejected`、`insert_and_delete_rows_and_columns_respect_spans`、`merge_and_split_cells`、`merge_rejects_partial_span_cover`、`gfm_table_stays_compact_until_merge`、`written_table_reparses_to_same_grid`。
   - `tests/table.rs`：`opens_legacy_table_in_rich_mode`、`unedited_legacy_table_round_trips_bytes`（打开后 `edited_source() == None`）、`editing_cell_rewrites_only_table_block`（改一个单元格后，标题、段落和图片行与原文相同）、`written_table_reopens_with_same_structure`（把 `edited_source` 再 `open` 并比对网格）、`tab_moves_between_cells_and_adds_row_at_end`、`cell_selection_is_rectangular_across_spans`（拖选后复制，剪贴板含矩形内各格文本）、`table_edits_undo_and_redo`。
-- **完成条件**　`cargo test -p rich-text --lib table::tests` 报告约 8 passed，`cargo test -p rich-text --test table` 报告约 7 passed；`cargo test -p rich-text --test editor` 中 `opening_without_edits_reports_no_edited_source` 对 `complex-html-table.md` 走 `Ok` 分支；`cargo build -p rich-text 2>&1 | grep -E 'src/table(_view)?\.rs'` 无输出。
+- **完成条件**　`cargo test -p rich-text --lib table::tests` 报告 8 passed，`cargo test -p rich-text --test table` 报告 7 passed；`cargo test -p rich-text --test editor` 中 `opening_without_edits_reports_no_edited_source` 对 `complex-html-table.md` 走 `Ok` 分支；`cargo build -p rich-text 2>&1 | grep -E 'src/table(_view)?\.rs'` 无输出。
 
 ### 任务 12　示例、人工验收与最终验收
 
@@ -1193,7 +1186,7 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
 | `cargo fmt --check` | 无输出，退出码 0 |
 | `cargo build -p rich-text` | 成功，无警告 |
 | `cargo build -p rich-text --examples` | 成功 |
-| `cargo test -p rich-text` | 全部通过；单元测试与 `editor`、`ime`、`interaction`、`table` 四个集成测试目标均有结果，合计约 110 个 |
+| `cargo test -p rich-text` | 全部通过；单元测试与 `editor`、`ime`、`interaction`、`table` 四个集成测试目标均有结果，单元测试 75 passed，集成测试 36 passed（`editor` 10、`ime` 10、`interaction` 9、`table` 7） |
 | `cargo clippy -p rich-text --all-targets -- --deny warnings` | 无警告。允许且仅允许 `search.rs` 的模块级 `cfg_attr(not(test), expect(dead_code, ...))` 与 `table.rs` 中 `TableOperation` 上的同类属性 |
 | `cargo metadata --format-version 1 --locked --no-deps \| jq -r '.packages[] \| select(.name == "rich-text") \| .dependencies[] \| select(.path != null) \| .name'` | 只输出 `theme`（证明不依赖 `crates/`、`types`、`logging`） |
 | `cargo tree -p rich-text -e normal --prefix none --locked \| grep -E '^(logging\|types\|canvas\|workspace\|agent\|providers\|media\|local-models\|text\|connectors\|plugins\|scene\|trumanmap\|app\|ui) v'` | 无输出 |
@@ -1201,11 +1194,11 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
 | `cargo tree -p rich-text -e normal -d --locked \| grep -E '^(gpui\|markdown\|html5ever\|markup5ever)'` | 无输出（GPUI 与解析器各只有一份） |
 | `rg -n '//' library/rich-text/src library/rich-text/tests library/rich-text/examples \| rg -v 'https?://'` | 无输出（代码无注释） |
 
-Markdown 解析器的选择：使用 `markdown` 1.0.0（wooorm/markdown-rs，MIT，1,602★，最近推送 2025-04-23，数据为 2026-12-07 `gh api repos/wooorm/markdown-rs`）。理由：它已经是 GPUI Kit `gpui-base` 渲染 `TextView` 所用的解析器并在锁文件中，直接依赖不增加任何新包，与预览的块边界一致；mdast 节点带字节偏移的源范围，支持 GFM 表格、任务列表、删除线、自动链接与前置元数据。备选 `pulldown-cmark`（2,773★，2026-11-30 推送，MIT，`into_offset_iter` 提供偏移）更活跃，但会新增依赖并与预览解析器不同；`comrak`（1,762★，2026-12-07 推送，BSD-2-Clause）只提供行列位置，且许可证不在 MIT/Apache 范围内。旧 HTML 解析使用同样已在锁文件中的 `html5ever 0.27`（MIT OR Apache-2.0）与 `markup5ever_rcdom 0.3`；字素与词边界使用已在锁文件中的 `unicode-segmentation`。若 `markdown` 包长期无维护导致无法随 Kit 升级，改用 `pulldown-cmark` 并在同一变更中更新 [迁移计划 §3](../MIGRATION_PLAN.md#3-模块迁移与依赖选型)。
+Markdown 解析器与旧 HTML 解析依赖的选型理由见 [迁移计划 §3](../MIGRATION_PLAN.md#3-模块迁移与依赖选型) 与 [rich-text 模块规格 › 允许的依赖](../modules/rich-text.md#允许的依赖)。
 
 ## 8. 待定问题
 
-- **theme 任务编号**：本文以名称引用“theme 施工单任务 1（脚手架）”与“theme 施工单中提供正文、选区令牌的任务”，并按 theme 施工单当前草稿注明 T3、T4、T7、T8；两份施工单同期编写，编号以 theme.md 为准。另按 theme 施工单的约定逐帧读取全局 `AppTheme`；本包在全局缺失时退回内置主题，是否需要这一退回由 theme 所有者确认。
+- **全局主题缺失时的退回**：本包逐帧读取全局 `AppTheme`，全局缺失时退回内置主题；是否需要这一退回由 theme 所有者确认。
 - **宿主命令接口**：规格契约只有 `open`、`edited_source`、`set_read_only`。工具栏格式与块类型、链接编辑、插入图片/表格/分隔线、查找替换、表格行列增删与合并拆分都没有宿主入口。本施工单用 `master` Tiptap 的默认快捷键覆盖格式与块类型，Tab 覆盖表格追加行；查找替换与其余表格操作已实现并测试，但以 `expect(dead_code)` 标注、尚无入口。候选方案：以 GPUI 动作（`actions!`）或实体方法公开命令，并为查找提供匹配数与当前序号的查询。需要所有者先更新规格契约，再追加接线任务。
 - **图片授权的交接**：`ImageRequested` 没有载荷，宿主无法知道请求的是哪张图片；也没有把授权后的图片交回控件的接口，因此图片目前只能显示占位。候选方案：`ImageRequested(String)` 携带原始 `src`，并增加 `provide_image(src, Arc<Image>)`，控件在 `with_image_source` 中查表。
 - **粘贴与拖入文件的交接**：规格要求“粘贴文件交给宿主授权”，但 `EditorEvent` 没有对应事件，`master` 的 `queueImages` 落盘与插入流程无法对接。当前只粘贴文本，图片与文件被忽略。

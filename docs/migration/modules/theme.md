@@ -119,6 +119,9 @@ flowchart LR
 | `highlight/offset_y` | `style.highlight.offset_y` | 0 | 1 |
 | `material/backdrop_blur` | `style.material.backdrop_blur` | 0 | 24 |
 | `canvas/grid_size` | `style.canvas.grid_size` | 16 | 24 |
+| `canvas/grid_dot` | `style.canvas.grid_dot` | 2 | 2 |
+| `canvas/edge_width` | `style.canvas.edge_width` | 1.5 | 2 |
+| `canvas/edge_active_width` | `style.canvas.edge_active_width` | 2 | 2.5 |
 
 #### 规则对照
 
@@ -129,8 +132,8 @@ flowchart LR
 | 顶部内高光 | 无（`highlight/offset_y` 为 0） | 面板、节点、浮层、按钮内侧顶边 1px `effect/highlight` |
 | 材质 | 不透明表面 | 浮层表面不透明度 0.92，叠加 `material/backdrop_blur`（24px）背景模糊；GPU 不支持时退回不透明 |
 | 面板间距与密度 | 面板紧贴（`space/panel_gap` 0），控件取尺寸档 sm（高 24px），行高 24px，正文 14px、辅助文字 12px | 面板间隔 8px 并距窗口边缘 8px，控件取尺寸档 md（高 32px），行高 32px，正文 14px、辅助文字 12px |
-| 画布底纹 | 16px 点阵，点径 2px，颜色 `canvas/grid` | 24px 点阵，点径 2px，颜色 `canvas/grid` |
-| 连线 | 1.5px `canvas/edge`，选中或运行中 2px `canvas/edge_active` | 2px `canvas/edge`，选中或运行中 2.5px `canvas/edge_active` |
+| 画布底纹 | 16px 点阵（`canvas/grid_size`），点径 2px（`canvas/grid_dot`），颜色 `canvas/grid` | 24px 点阵，点径 2px，颜色 `canvas/grid` |
+| 连线 | 1.5px（`canvas/edge_width`）`canvas/edge`，选中或运行中 2px（`canvas/edge_active_width`）`canvas/edge_active` | 2px `canvas/edge`，选中或运行中 2.5px `canvas/edge_active` |
 
 #### 尺寸档
 
@@ -533,7 +536,7 @@ pub struct ContrastFailure { pub mode: ResolvedMode, pub foreground: &'static st
   - 读取旧键 `ui.theme` → `appearance`（非法值按 `Dark`），`ui.primaryColor` → `accent_override`（值等于旧缺省 `#409eff` 时视为未覆盖）；新键使用 `ui.theme_style`、`ui.theme_palette`，按 [ui 数据格式](ui.md#数据格式) 规则保留未知键。`ui.radius` 不再读取但保留原值。
   - 连线着色设置 `canvasEdgeColorMode` 为 `"theme"` 时使用 `canvas/edge` 与 `canvas/edge_active`。
   - 不硬编码颜色、圆角与阴影，见 [ui 验收](ui.md#验收与测试)。
-- **`node-graph`**：网格间距与点径取 `style.canvas.grid_size` 与风格规则，颜色取 `colors.canvas.*`；节点外观取 `surface.node`、`border.*`、`style.space.node_padding`、`AppTheme::shadow(Elevation::Node)`。逐帧读取全局主题，不缓存副本。
+- **`node-graph`**：网格间距、点径与连线宽度取 `style.canvas.grid_size`、`style.canvas.grid_dot`、`style.canvas.edge_width`、`style.canvas.edge_active_width`，颜色取 `colors.canvas.*`；节点外观取 `surface.node`、`border.*`、`style.space.node_padding`、`AppTheme::shadow(Elevation::Node)`。逐帧读取全局主题，不缓存副本。
 - **`rich-text`**：正文、链接、选区、代码块分别取 `text.*`、`accent.text`、`state.selected`、`surface.sunken`。
 - **设计稿**：Figma 文件中的 `Style`、`Color` 集合与投影样式按[令牌命名](#令牌命名)维护；新增令牌时设计稿与代码在同一变更中更新。
 

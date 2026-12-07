@@ -14,24 +14,24 @@
 6. 日志直接用 `tracing`，不用 `logging`；默认 target 不覆盖；高频事件（逐帧、逐拖动、逐命中）最多 `trace`。控件不产生任何界面文字，因此没有 i18n 键；无障碍标签由调用方在节点元素里提供。
 7. 用 `git show master:<路径>` 阅读任务列出的旧行为，只用文字和测试迁移行为，不把 TypeScript 搬进 Rust。
 8. 每个任务结束时运行该任务「完成条件」中的命令。T1 第一次构建不带 `--locked` 以写入 `Cargo.lock`，其余命令一律带 `--locked`。
-9. 中间警告：T1 的桩和 T2–T6 的 crate 内函数在调用方任务合入前没有调用者，会产生 `dead_code` 警告（例如 `fit_viewport`、`center_viewport`、`content_bounds` 要到 T8 才被调用）。这是唯一允许的中间警告，不得用 `#[allow]`、`#[expect]`、下划线前缀字段或 `pub` 可见性压制。检查命令为 `cargo clippy -p node-graph --all-targets --locked 2>&1 | grep -E '^(warning|error)' | grep -v -E 'never (used|read|constructed)|generated [0-9]+ warnings?'`，预期无输出。T8 合入后改用 `--deny warnings`，届时不得再有任何警告。
+9. 中间警告：T1 的桩和 T2–T6 的 crate 内函数在调用方任务合入前没有调用者，会产生 `dead_code` 警告（例如 `fit_viewport`、`center_viewport`、`content_bounds` 要到 T8 才被调用）。这是唯一允许的中间警告，不得用 `#[allow]`、`#[expect]`、下划线前缀字段或 `pub` 可见性压制；T1 桩函数的未用参数可临时加 `_` 前缀，由实现该函数的任务去掉。检查命令为 `cargo clippy -p node-graph --all-targets --locked 2>&1 | grep -E '^(warning|error)' | grep -v -E 'never (used|read|constructed)|generated [0-9]+ warnings?'`，预期无输出。T8 合入后改用 `--deny warnings`，届时不得再有任何警告。
 
 ## 3. 依赖图与并行
 
 ### 3.1 跨模块前置
 
 - **theme 施工单任务 1（脚手架）**：在根 `[workspace.dependencies]` 提供 `gpui-kit = { version = "=0.12.0", default-features = false, features = ["gpui-pre", "component", "x11"] }`、`theme = { path = "library/theme" }`、`node-graph = { path = "library/node-graph" }` 和 `tracing`，创建可构建的 `library/theme` 包，并定义 `AppTheme`、`Elevation`、`impl gpui_kit::Global for AppTheme` 等契约类型。本施工单的 T1 依赖它。
-- **theme 施工单中提供画布令牌的任务**：写作时为 theme 的 T3 风格令牌（`style.canvas.grid_size`、`style.space.node_padding`、`style.border.width`、`style.radius.md`）、T4 内置调色板（`colors.surface.{canvas,node}`、`colors.border.default`、`colors.state.selected`、`colors.canvas.{grid,edge,edge_active,port}`）和 T7 主题合成（`AppTheme::resolve`、`AppTheme::shadow`）；另需待定问题 Q5 的 `style.canvas.grid_dot`、`style.canvas.edge_width`、`style.canvas.edge_active_width`（theme 施工单 §8 第 6 项的同一问题）。本施工单的 T5 依赖它们。
-- **theme 施工单中提供 `ThemeRegistry::with_builtins` 与 `ThemeRegistry::resolve` 的任务**：写作时为 theme 的 T8 注册表。T5 的缺省主题回退、T5 起的测试宿主与 T9 示例依赖它。
+- **theme 施工单中提供画布令牌的任务**：theme 的 T3 风格令牌（`style.canvas.grid_size`、`style.canvas.grid_dot`、`style.canvas.edge_width`、`style.canvas.edge_active_width`、`style.space.node_padding`、`style.border.width`、`style.radius.md`）、T4 内置调色板（`colors.surface.{canvas,node}`、`colors.border.default`、`colors.state.selected`、`colors.canvas.{grid,edge,edge_active,port}`）和 T7 主题合成（`AppTheme::resolve`、`AppTheme::shadow`）。本施工单的 T5 依赖它们。
+- **theme 施工单中提供 `ThemeRegistry::with_builtins` 与 `ThemeRegistry::resolve` 的任务**：theme 的 T8 注册表。T5 的缺省主题回退、T5 起的测试宿主与 T9 示例依赖它。
 
-theme 的任务编号以 `docs/migration/tasks/theme.md` 为准；编号变化时按任务名称对应（见待定问题 Q5）。theme 的风格令牌类型为 `Pixels`，本包作为世界单位使用时用 `f32::from(pixels)` 转换。
+theme 的风格令牌类型为 `Pixels`，本包作为世界单位使用时用 `f32::from(pixels)` 转换。
 
 ### 3.2 本模块依赖图
 
 - T2 需要 T1。
 - T3 需要 T1。
 - T4 需要 T1、T3。
-- T5 需要 T2、T4，以及 theme 的画布令牌任务。
+- T5 需要 T2、T4，以及 theme 的 T3、T7、T8。
 - T6 需要 T5。
 - T7 需要 T4、T5、T6。
 - T8 需要 T6，以及待定问题 Q1 在模块规格中定稿。
@@ -44,7 +44,7 @@ theme 的任务编号以 `docs/migration/tasks/theme.md` 为准；编号变化�
 | 1 | T1 脚手架与契约 | theme 任务 1 已合入 | crate 根、全部模块桩、公共类型、测试入口 |
 | 2 | T2 视口计算、T3 空间索引与连线几何 | T1 已合入 | 纯计算函数及单元测试 |
 | 3 | T4 `GraphData` 受控投影 | T3 已合入 | 投影、增量索引、非法输入处理 |
-| 4 | T5 元素与绘制 | T2、T4 与 theme 画布令牌任务已合入 | `NodeGraph` 元素、绘制、测试宿主 |
+| 4 | T5 元素与绘制 | T2、T4 与 theme T3、T7、T8 已合入 | `NodeGraph` 元素、绘制、测试宿主 |
 | 5 | T6 交互与事件 | T5 已合入 | 交互状态机与事件 |
 | 6 | T7 虚拟化与计数测试、T8 `GraphController` 与小地图、T9 示例 | T6 已合入；T8 另需 Q1 定稿 | 虚拟化与零重算证明；控制器、小地图；2k/5k 示例与人工计时 |
 | 7 | 最终验收（模块负责人） | T1–T9 已合入 | §7 的全部命令结果与人工记录 |
@@ -154,7 +154,7 @@ ui 视图
   - `GraphEvent` 与规格逐字一致，加 `#[non_exhaustive]`，派生 `Clone, Debug, PartialEq`。
   - `element.rs`：`NodeGraph` 全部字段私有，构建器方法签名与规格一致，后调用覆盖先调用；`impl IntoElement for NodeGraph`（`type Element = Stateful<Div>`），T1 版本只返回 `div().id(self.id)`，T5 换成完整实现。四个回调以 `Rc<dyn Fn…>` 保存，类型别名为 `pub(crate)`。
   - `data.rs`：`pub struct GraphData` 带私有占位字段，`new` 返回空图，`replace` 不做事；参数名加下划线前缀以免未使用警告，T4 去掉前缀。
-  - `interaction.rs`：见代码草图，函数体为空或返回缺省值，参数名加下划线前缀。
+  - `interaction.rs`：见代码草图，函数体为空或返回缺省值，参数名加下划线前缀；`preview` 返回 `&self.preview`。T6 可以再加字段。
   - `controller.rs`、`minimap.rs`：`#[non_exhaustive] pub struct GraphController {}`、`#[non_exhaustive] pub struct MiniMap {}`，不加方法；方法由 T8 按 Q1 定稿后的规格添加。
 - **步骤**：
   1. 把 `library/node-graph/Cargo.toml` 替换为代码草图中的内容，保留现有 `[package]` 与 `[lib] path = "src/node_graph.rs"`。
@@ -255,7 +255,9 @@ pub struct NodeGraph {
 
 ```rust
 #[derive(Default)]
-pub(crate) struct Interaction {}
+pub(crate) struct Interaction {
+    preview: Preview,
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Preview {
@@ -358,7 +360,7 @@ pub(crate) fn center_viewport(center: Point, zoom: f32, view: Size, range: ZoomR
   7. 实现 `snap_point`：每个分量取 `g × floor(v / g + 0.5)`，与 JavaScript 的 `Math.round` 一致（Vue Flow `snapPosition`）。
   8. 实现 `wheel_zoom_factor`：像素增量为 `2^(dy × 0.002)`，行增量为 `2^(dy × 0.05)`，两者都缺省时为 1.0。系数来自 `zoomCanvas` 中 `deltaMode` 为 0 与 1 的两支。GPUI 的滚轮 `dy` 为正表示内容向下移动，与浏览器 `deltaY` 符号相反，所以这里不再取负。
   9. 实现 `pinch_zoom_factor`：返回 `1.0 + delta`；结果非有限或 `<= 0` 时返回 `None`。
-  10. 实现 `fit_viewport`，公式取自 master 依赖的 `@vue-flow/core` 1.48.2 中 `getTransformForBounds` 与 `parsePadding`（数值参数视为比例）：每边留白 `pad_x = floor((w − w / (1 + padding)) × 0.5)`、`pad_y` 同理；`zoom = clamp(min((w − 2·pad_x) / bw, (h − 2·pad_y) / bh))`，`bw` 或 `bh` 为 0 时该轴取正无穷；`offset = (w/2 − cx·zoom, h/2 − cy·zoom)`，`(cx, cy)` 为 `bounds` 中心。`padding` 非有限或 `< 0` 时按 0 处理。
+  10. 实现 `fit_viewport`，公式取自 master 依赖的 `@vue-flow/core` 1.48.2 中 `getTransformForBounds` 与 `parsePadding`（数值参数视为比例）：每边留白 `pad_x = floor((w − w / (1 + padding)) × 0.5)`、`pad_y` 同理；`zoom = clamp(min((w − 2·pad_x) / bounds_width, (h − 2·pad_y) / bounds_height))`，`bounds_width` 或 `bounds_height` 为 0 时该轴取正无穷；`offset = (w/2 − center_x·zoom, h/2 − center_y·zoom)`，`(center_x, center_y)` 为 `bounds` 中心。`padding` 非有限或 `< 0` 时按 0 处理。
   11. 实现 `center_viewport`：`zoom` 先夹取，`offset = view/2 − center × zoom`。
 - **注意事项与陷阱**：
   - 不要用 `f32::round`：它对 `-0.5` 得 `-1`，而 `Math.round(-0.5)` 得 `-0`。
@@ -609,7 +611,7 @@ pub(crate) fn paint_marquee(marquee: Rect, viewport: Viewport, origin: PixelPoin
   9. 在 `render.rs` 实现绘制：
      - 背景：`surface.canvas` 填满。网格（`GridStyle::Dots`）：世界间距取 `style.canvas.grid_size`，`grid_spacing` 在屏幕间距小于 `MIN_GRID_SPACING_PX` 时把世界间距连续乘 2；点为直径 `style.canvas.grid_dot` 的圆形 `paint_quad`，颜色 `canvas.grid`，位于世界间距整数倍处。`GridStyle::Hidden` 只画背景。
      - 连线：常规为 `style.canvas.edge_width` 宽的 `canvas.edge`；连线被选中、或任一端节点被选中或正在拖动时为 `style.canvas.edge_active_width` 宽的 `canvas.edge_active`（对应旧版 `edgeNodeActive`）。用 `PathBuilder::stroke(px(width))`，`move_to` 后贝塞尔用 `cubic_bezier_to`、折线用 `line_to`，`build()` 失败时跳过该边并返回 `false`。连到拖动中节点的连线用预览位置临时计算几何，不写回 `GraphData`。
-     - 节点外框：先 `paint_drop_shadows(theme.shadow(Elevation::Node))`，再画 `surface.node` 填充、`style.border.width` 宽的 `border.default` 边框（选中时边框换成 `canvas.edge_active`，并叠一层 `state.selected` 填充），圆角 `style.radius.md × zoom`。
+     - 节点外框：先 `paint_drop_shadows(theme.shadow(Elevation::Node))`，再画 `surface.node` 填充；填充后调用 `window.paint_inset_shadows(bounds, corners, &shadows)` 画 Tactile 的顶部内高光（`paint_drop_shadows` 会跳过 inset 项）；然后画 `style.border.width` 宽的 `border.default` 边框（选中时边框换成 `canvas.edge_active`，并叠一层 `state.selected` 填充），圆角 `style.radius.md × zoom`。
      - 端口：直径 `PORT_DIAMETER_PX` 的 `canvas.port` 圆点。
      - 连线预览：起点为源端口，终点为预览的 `end`；有合法目标时用目标端口的边，否则用源边的对边；颜色与宽度同激活连线。
      - 框选：`state.selected` 填充，1 px `canvas.edge_active` 边框。
@@ -758,7 +760,7 @@ pub(crate) const MIN_NODE_SIZE: f32 = 10.0;
 - **接口**（建议形状，规格定稿后照抄）：
 
 ```rust
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct GraphController { }
 
 impl GraphController {
@@ -780,7 +782,7 @@ impl MiniMap {
 }
 ```
 
-  - `GraphController` 内部是 `Rc<RefCell<…>>`，保存最近一帧的元素边界（窗口坐标）、视口、配置、事件回调和图实体。
+  - `GraphController` 内部是 `Rc<RefCell<…>>`，保存最近一帧的元素边界（窗口坐标）、视口、配置、事件回调和图实体。派生 `Default`（clippy 的 `new_without_default`），`new` 返回 `Self::default()`。
   - `screen_to_world` 与 `world_to_screen` 的「屏幕」指窗口坐标：先减去或加上元素原点，再用 T2 的换算。控制器尚未挂到任何已绘制的 `NodeGraph` 时，按原点 `(0, 0)`、缺省视口换算。
   - `fit` 用 `content_bounds(nodes)` 与 T2 的 `fit_viewport` 计算新视口，`padding` 按旧版比例语义；`center_on` 用 `center_viewport`，`zoom` 为 `None` 时保持当前缩放。二者都用 `window.on_next_frame` 调用事件回调发出 `ViewportChanged`，不直接改视口（视口受控）。没有内容或未挂接时不发事件。
   - `MiniMap` 实现 `IntoElement`，尺寸由父容器决定。它把 `content_bounds(None)` 与当前可见世界矩形的并集等比映射进自身边界，节点画为 `surface.node` 填充、`border.default` 描边的矩形，当前视口画为 `canvas.edge_active` 描边的矩形。左键单击把视图中心移到对应世界点并保持缩放（旧版 `setCenter(x, y, { zoom: viewport.zoom })`），左键拖动平移，滚轮缩放（旧版 `pannable`、`zoomable`）。
@@ -904,7 +906,7 @@ impl MiniMap {
 - **Q2 规格未列字段的公共类型**：`Selection`、`DetailLevel`、`EdgeStyle`、`PortSide`、`GridStyle`、`GraphTarget`、`DropPayload` 的形状，`GraphPort.offset` 与 `Viewport.offset` 的语义，事件坐标统一为世界坐标，以及 `#[non_exhaustive]` 的适用范围（规格只列三项，本施工单按 `crates/AGENTS.md` 对全部带公共字段的图数据类型都加）均由 T1 按规格文字与 master 行为推出，需写回模块规格。`DropPayload` 目前只有文件；从 `ui` 节点面板拖入画布的内部载荷如何表达未定。
 - **Q3 端口方向**：`GraphPort` 没有输入、输出方向。旧补丁在同距时优先与起点类型相反的端口，Vue Flow 的 `Strict` 模式也只允许输出连到输入；本包目前只保留稳定顺序，方向合法性完全交给校验回调。是否给 `GraphPort` 增加方向字段待定。
 - **Q4 工具模式与按键绑定**：旧版有移动、抓手、框选三种工具，`Space` 临时抓手、可配置的追加选择键与滚轮缩放键（`apps/web/src/lib/canvasShortcuts.ts`），以及框选工具下单击切换选择。`GraphConfig` 没有对应字段，T6 只实现旧版缺省设置下的移动工具。需要决定由 `GraphConfig` 新增字段、还是由 `ui` 处理按键后传入工具状态。
-- **Q5 theme 画布令牌（编号以 theme.md 为准）**：theme 规格的规则表给出点阵点径 2px 与连线宽度（Precision 1.5 / 2，Tactile 2 / 2.5），但 `CanvasStyleTokens` 只列了 `grid_size`（theme 施工单 §8 第 6 项记录了同一问题）。本施工单要求 theme 提供 `style.canvas.grid_dot`、`style.canvas.edge_width`、`style.canvas.edge_active_width`，取值照规则表；节点外框圆角暂用 `style.radius.md`，框选用 `state.selected` 与 `canvas.edge_active`，小地图用 `surface.node`、`border.default`、`canvas.edge_active`，都需 theme 规格确认。theme 未提供这三个字段时 T5 停下，由两个模块负责人在 theme 规格中补齐，不在本包写死数值。
+- **Q5 未定的 theme 令牌**：节点外框圆角暂用 `style.radius.md`，框选用 `state.selected` 与 `canvas.edge_active`，小地图用 `surface.node`、`border.default`、`canvas.edge_active`，都需 theme 规格确认。theme 未提供这三个字段时 T5 停下，由两个模块负责人在 theme 规格中补齐，不在本包写死数值。
 - **Q6 未定的事件触发**：`EdgeRemoveRequested` 的触发方式未定（旧版删除由 `ui` 快捷键处理，`delete-key-code` 为 `null`），本包目前不发出它；旧版双击空白画布打开节点菜单（`index.vue` 的 `@dblclick="openNodeMenu"`），规格没有对应事件。
 - **Q7 节点内容随缩放**：GPUI 元素没有任意缩放变换，T5 以「缩放 rem」使 rem 单位的内容随缩放变化；像素单位的边框、图片与文字栅格化效果需在阶段 0 原型中验证，不满足时需要其他方案。
 - **Q8 绘制成本与测量时机（规格已列）**：`paint_path` 的曲线精度与 20k 连线的性能、低缩放下点阵的四边形数量（T5 已用间距倍增限制），以及「首帧用提示尺寸，测量后下一帧更新」的测量时机，以 T9 的测量结果为依据定稿。

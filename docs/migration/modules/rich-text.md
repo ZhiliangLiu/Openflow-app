@@ -32,6 +32,10 @@
 |---|---|---|
 | GPUI 与组件 | 与 [ui](ui.md) 统一 GPUI Kit 与 GPUI 来源 | 控件与 `ui` 交换同源 `Entity`、`Window`、`App` 类型 |
 | 日志 | `tracing` | 仅记录结构降级和操作类别 |
+| Markdown 解析 | `markdown` 1.0.0 | 带字节偏移的 mdast，支持 GFM 表格与任务列表；已是 `gpui-base` 依赖，与 `TextView` 预览的块边界一致。选型见 [迁移计划 §3](../MIGRATION_PLAN.md#3-模块迁移与依赖选型) |
+| 旧 HTML 解析 | `html5ever` 0.27 | 解析旧版混合 HTML 块与表格；已是 `gpui-base` 依赖 |
+| HTML DOM | `markup5ever_rcdom` 0.3 | `html5ever` 的 DOM 树；已是 `gpui-base` 依赖 |
+| 字素与词边界 | `unicode-segmentation` | 光标移动、删除与选词；已是 `gpui-base` 依赖 |
 
 ## 设计
 

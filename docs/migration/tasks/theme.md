@@ -62,22 +62,24 @@ T1 合入后，两包即可依据 T1 定义的类型（`AppTheme`、`ColorTokens
 
 | 消费方 | 用途 | 令牌或接口 | 提供任务 |
 |---|---|---|---|
-| node-graph | 画布网格 | `style.canvas.grid_size` | T3 |
+| node-graph | 画布网格 | `style.canvas.grid_size`、`style.canvas.grid_dot` | T3 |
 | node-graph | 画布网格 | `colors.canvas.grid` | T4 |
 | node-graph | 连线 | `colors.canvas.edge`、`colors.canvas.edge_active` | T4；强调色覆盖时 `edge_active` 由 T7 派生 |
+| node-graph | 连线宽度 | `style.canvas.edge_width`、`style.canvas.edge_active_width` | T3 |
 | node-graph | 端口 | `colors.canvas.port` | T4 |
 | node-graph | 节点表面 | `colors.surface.node`、`colors.border.default`、`colors.border.subtle`、`colors.border.focus`、`colors.state.selected` | T4；覆盖时 `border.focus`、`state.selected` 由 T7 派生 |
-| node-graph | 节点表面 | `style.space.node_padding`、`style.border.width` | T3 |
-| node-graph | 节点表面 | `AppTheme::shadow(Elevation::Node)`、`AppTheme::top_highlight()` | T7 |
+| node-graph | 节点表面 | `style.space.node_padding`、`style.border.width`、`style.radius.md` | T3 |
+| node-graph | 节点表面 | `AppTheme::shadow(Elevation::Node)`（Tactile 下末项为 inset 内高光）、`AppTheme::top_highlight()` | T7 |
 | rich-text | 正文 | `colors.text.primary`、`colors.text.secondary`、`colors.text.muted` | T4 |
-| rich-text | 正文字号 | `style.font.size_sm`、`style.font.size_md`、`style.font.size_lg` | T3 |
+| rich-text | 正文字号 | `style.font.size_md` | T3 |
 | rich-text | 链接 | `colors.accent.text` | T4；覆盖时由 T7 派生 |
+| rich-text | 强调与高亮 | `colors.accent.default`、`colors.accent.subtle` | T4；覆盖时由 T7 派生 |
+| rich-text | 表格与代码块边框 | `colors.border.default` | T4 |
 | rich-text | 选区 | `colors.state.selected` | T4；覆盖时由 T7 派生 |
 | rich-text | 代码块 | `colors.surface.sunken` | T4 |
 | 两者 | 全局主题类型与 `Global` 实现 | `AppTheme`、`impl gpui_kit::Global for AppTheme` | T1 |
 | 两者 | 真实主题 | `ThemeRegistry::with_builtins`、`ThemeRegistry::resolve` | T8 |
 
-画布点径（2px）与连线宽度（1.5/2px、2/2.5px）只出现在规格的规则对照表里，没有对应的 `StyleTokens` 字段，见 [§8 第 6 项](#8-待定问题)。
 
 ## 4. 最终文件树
 
@@ -154,12 +156,16 @@ flowchart LR
 
 - **接口**
 
-  根 `Cargo.toml` 追加的依赖块（版本于 2026-12-07 在 crates.io 核实；`serde`、`serde_json`、`thiserror`、`tracing`、`insta` 已在锁文件中，分别复用 1.0.229、1.0.154、2.0.21、0.1.44、1.49.0；`toml` 为新增，当日最新为 1.2.3）：
+  根 `Cargo.toml` 追加的依赖块（版本于 2026-12-07 在 crates.io 核实；`serde`、`serde_json`、`thiserror`、`tracing`、`insta` 已在锁文件中，分别复用 1.0.229、1.0.154、2.0.21、0.1.44、1.49.0；`toml` 为新增，当日最新为 1.2.3；`markdown`、`html5ever`、`markup5ever_rcdom`、`unicode-segmentation` 供 rich-text 使用，已是 gpui-base 的非可选依赖，不新增包）：
 
   ```toml
   theme = { path = "library/theme" }
   node-graph = { path = "library/node-graph" }
   rich-text = { path = "library/rich-text" }
+  markdown = { version = "=1.0.0", default-features = false }
+  html5ever = "=0.27.0"
+  markup5ever_rcdom = "=0.3.0"
+  unicode-segmentation = "1.12"
   gpui-kit = { version = "=0.12.0", default-features = false, features = ["gpui-pre", "component", "x11"] }
   insta = "1"
   serde = { version = "1", features = ["derive"] }
@@ -219,7 +225,7 @@ flowchart LR
   pub struct ElevationTokens { pub panel_blur: Pixels, pub panel_y: Pixels, pub panel_spread: Pixels, pub popover_blur: Pixels, pub popover_y: Pixels, pub popover_spread: Pixels, pub node_blur: Pixels, pub node_y: Pixels, pub control_blur: Pixels, pub control_y: Pixels }
   pub struct HighlightTokens { pub offset_y: Pixels }
   pub struct MaterialTokens { pub backdrop_blur: Pixels }
-  pub struct CanvasStyleTokens { pub grid_size: Pixels }
+  pub struct CanvasStyleTokens { pub grid_size: Pixels, pub grid_dot: Pixels, pub edge_width: Pixels, pub edge_active_width: Pixels }
   ```
 
   字段与 [规格 › 数值对照](../modules/theme.md#数值对照) 的 `Rust 字段` 列一一对应，顺序同表。
@@ -650,7 +656,7 @@ flowchart LR
   7. 运行完成条件中的构建命令，并在本机人工检查下列组合。
 - **注意事项**
   - 先读 `.agents/skills/gpui-kit` 与 `.agents/skills/gpui-kit-design-guides`，在固定版本源码中核对 `Button`、`Sizable`、`canvas`、`paint_quad`、`fill`、边框与圆角方法的精确签名；不要按 React 或旧版 GPUI 的写法类推。
-  - 示例里所有颜色、圆角、间距、投影都取令牌，不写颜色字面量。点阵的点径 2px 和连线宽度没有令牌（[§8 第 6 项](#8-待定问题)），示例只画点阵、不画连线，点径写 `px(2.)`。
+  - 示例里所有颜色、圆角、间距、投影都取令牌，不写颜色字面量。点阵的点径取 `style.canvas.grid_dot`；示例只画点阵、不画连线。
   - 点阵每帧按可见区域计算点位，点数随窗口面积增长；不要缓存成图片。
   - 跟随系统的平台差异：macOS 由系统外观通知触发 `observe_window_appearance`；Windows 与 Linux 依赖 GPUI 提供的窗口外观，Linux 上取决于桌面环境是否通过门户报告外观。GPUI 0.3.15 的 `Window::appearance` 总是返回一个值，示例始终传 `Some`；`None`（按 `Dark` 解析）只在调用方拿不到窗口外观时出现，见 [§8 第 13 项](#8-待定问题)。
   - 示例不调用 `ThemeRegistry::load_palette`，不读文件。
@@ -745,7 +751,7 @@ cargo tree -d --workspace -e normal,dev | grep -E '^gpui'
 3. **`AppTheme::resolve` 没有 `StyleTheme` 参数。** 契约的 `resolve(style: &StyleTokens, ...)` 无法得知 `AppTheme::style_theme` 应填哪一种风格。T7 用值比较判定：等于 Tactile 的令牌即 `Tactile`，否则 `Precision`，为此给样式结构加了 `PartialEq` 派生。建议契约改为接收 `StyleTheme`，或从 `StyleTokens` 中取得风格。
 4. **Kit 主题的调用顺序。** 规格写在单次 `Theme::update` 中调用 `apply_to_kit`，但 Kit 在 `mode` 变化时会在闭包后重载自带配置并覆盖颜色。T9 规定先 `Theme::change` 再 `Theme::update`。建议把该顺序写入规格的“对其他模块的要求”，或在契约中增加一个封装两步的函数。
 5. **Kit 其余字段映射（规格原有待定问题）。** T1 只映射规格给出的九项。Kit 0.12 的 `ThemeColor` 还有：`primary_foreground`、`primary_hover`、`primary_active`、`popover_foreground`、`muted_foreground`、`accent`、`accent_foreground`、`secondary` 系列、`ring`、`selection`、`input`、`caret`、`link` 系列、`list` 系列、`table` 系列、`tab` 系列、`sidebar` 系列、`scrollbar` 系列、`success`/`warning`/`info` 系列、`button_*` 系列、`title_bar`、`status_bar`、`overlay`、`drag_border`、`window_border`，`Theme` 上还有 `radius_lg`、`shadow`、`focus_ring`、`font_size`。在规格补齐映射前，这些字段保持 Kit 自带值，Kit 组件的悬停、前景与焦点环可能与本包配色不一致（T10 人工检查可见）。
-6. **规则值没有令牌。** 规则对照与控件状态中的画布点径 2px、连线宽 1.5/2px 与 2/2.5px、焦点环 2px 偏移 1px 与 3px 偏移 2px、禁用不透明度 0.45、按压位移 0.5px、浮层不透明度 0.92 都没有 `StyleTokens` 字段。node-graph 需要点径与连线宽，`ui` 需要焦点环与禁用值。需决定是否作为新令牌加入契约（令牌只增不删）。
+6. **规则值没有令牌。** 控件状态与规则对照中的焦点环 2px 偏移 1px 与 3px 偏移 2px、禁用不透明度 0.45、按压位移 0.5px、浮层不透明度 0.92 都没有 `StyleTokens` 字段。`ui` 需要焦点环与禁用值。需决定是否作为新令牌加入契约（令牌只增不删）。
 7. **公共数据类型规则与契约不一致。** `crates/AGENTS.md` 要求带 `pub` 字段的公共结构体加 `#[non_exhaustive]` 并实现 `Default`；契约中的 `ColorPalette`、`ColorTokens`、`StyleTokens` 及其子结构没有这两项。T1 按契约实现；加上 `#[non_exhaustive]` 会使控件包无法用结构字面量构造假值，需规格权衡。
 8. **规格关于 `Rgba` serde 的描述。** 规格称 `Hsla` 与 `Rgba` 不带 serde 实现；GPUI 0.3.15 的两者实际都带 serde（写出 `#rrggbbaa`，接受 `#rgb`）。本包仍按契约用自己的适配器写 `#rrggbb`，规格措辞需更正。
 9. **设计稿对齐测试缺少输入。** 规格要求 CI 比较“仓库内导出的变量清单”，仓库中目前没有该文件，也没有约定其格式与导出者。在该文件存在前，本施工单不实现设计稿对齐测试。
@@ -753,5 +759,6 @@ cargo tree -d --workspace -e normal,dev | grep -E '^gpui'
 11. **外部调色板 `id` 的取值。** 规格只禁止与内置重名，未限制空字符串、长度或字符集。T8 接受任意字符串。
 12. **`accent_override` 的非法值。** 按 serde 默认行为，非法字符串使整份 `ThemePreference` 读取失败。旧版对非法 `primaryColor` 回落缺省色；是否改为回落 `None` 需决定（旧键的回落由 `ui` 完成，不受影响）。
 13. **`System` 的“取不到”从何而来。** GPUI 0.3.15 的 `App::window_appearance` 与 `Window::appearance` 都返回非可选的 `WindowAppearance`，无法区分“系统没有报告”。`ui` 何时传 `None` 需在 `ui` 施工单中确定。
+14. **`accent/text` 的调整范围。** 规格只要求 `accent/text` 对 `surface/panel` 达到 4.5；为满足对比度规则表第①行，T7 对 `surface/panel`、`surface/canvas`、`surface/node`、`surface/raised`、`surface/sunken` 五个表面同时调整。需规格确认。
 
 规格原有的“外部调色板的位置与发现”和“字号与 `fontScale`”两项不影响本包实现，仍在 [规格 › 待定问题](../modules/theme.md#待定问题) 中跟踪。
