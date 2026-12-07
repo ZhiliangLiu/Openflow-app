@@ -598,9 +598,11 @@ pub(crate) fn paint_background(bounds: Bounds<Pixels>, viewport: Viewport, grid:
 pub(crate) fn paint_edge(geometry: &EdgeGeometry, viewport: Viewport, origin: PixelPoint, width: Pixels, color: Hsla, window: &mut Window) -> bool;
 pub(crate) fn paint_node_frame(bounds: Bounds<Pixels>, zoom: f32, selected: bool, theme: &AppTheme, window: &mut Window);
 pub(crate) fn paint_ports(ports: &[PixelPoint], theme: &AppTheme, window: &mut Window);
-pub(crate) fn paint_connection_preview(preview: &ConnectionPreview, from_side: PortSide, viewport: Viewport, origin: PixelPoint, theme: &AppTheme, window: &mut Window) -> bool;
+pub(crate) fn paint_connection_preview(from: &PortHit, preview: &ConnectionPreview, target: Option<&PortHit>, viewport: Viewport, origin: PixelPoint, theme: &AppTheme, window: &mut Window) -> bool;
 pub(crate) fn paint_marquee(marquee: Rect, viewport: Viewport, origin: PixelPoint, theme: &AppTheme, window: &mut Window);
 ```
+
+  - `paint_connection_preview` 额外接收源端口与目标端口的 `PortHit`：源端点在 `ConnectionPreview` 中没有位置，目标端的边也必须从投影解析，二者由 `element.rs` 在绘制前从 `GraphData` 取得。只有合法目标才传入 `Some`，否则终点用 `preview.end`、目标边取源边的对边。
 
   - 元素状态 `CanvasState`（经 `window.with_element_state` 按 `GraphCanvas` 的全局 ID 保存）：`Rc<RefCell<Interaction>>`、已上报测量 `HashMap<NodeId, Size>`、已告警原因集合、缺省主题缓存 `Option<Rc<AppTheme>>`、是否已记创建日志。
 - **步骤**：
@@ -707,7 +709,7 @@ pub(crate) const MIN_NODE_SIZE: f32 = 10.0;
   - 文件拖放提交时 GPUI 会合成一次左键 `MouseUpEvent`；状态为空闲时的松开一律忽略。
   - 拖动中不要修改 `GraphData`，也不要发出 `NodesMoved`；只在松开时发一次。宿主不应用事件时，下一帧节点按 `GraphData` 中的原位置绘制，这就是「被拒绝后复位」。
   - 连线校验器只在候选端口变化时调用，并缓存当前候选的结果；松开时对最终候选再调用一次，以使用最新业务规则（旧补丁的 `finish` 同样在松手时重新校验）。
-  - 不处理键盘：删除、复制、撤销等快捷键由 `ui` 处理，旧版也把 `delete-key-code` 设为 `null`。
+  - 除 Delete 与 Backspace 外不处理键盘：复制、撤销等快捷键由 `ui` 处理，旧版也把 `delete-key-code` 设为 `null`。Delete 与 Backspace 经 `App::observe_keystrokes` 观察，只在选区含连线且最后一次指针位置落在画布命中区内时发出一次 `EdgeRemoveRequested`；控件没有 `FocusHandle`，因此以指针位置限定作用域，其余按键保持未处理。
   - 节点内容自己处理滚轮并调用 `cx.stop_propagation()` 时，画布不会收到该滚轮事件，这是预期行为。
   - 不实现边缘自动平移（见 Q10）。
 - **日志与 i18n**：每个发出的事件记 `trace`，消息 `graph event emitted`，字段 `event`（变体的蛇形名称，如 `nodes_moved`）与 `count`（涉及的节点或连线数）；取消记 `trace` 消息 `graph interaction cancelled`。不在任何级别记录 ID 以外的内容。无 i18n。
@@ -725,10 +727,12 @@ pub(crate) const MIN_NODE_SIZE: f32 = 10.0;
   - `wheel_pans_and_ctrl_wheel_zooms_at_cursor`：缩放后指针下的世界坐标不变。
   - `pinch_zooms_at_cursor`。
   - `middle_drag_pans`。
+  - `pan_tool_drag_pans_canvas`：`GraphConfig.tool = Pan` 时左键在空白处拖动按 `ViewportChanged` 平移。
   - `resize_emits_single_node_resized`：尺寸不小于 10。
   - `file_drop_reports_world_position`。
+  - `delete_emits_edge_remove_requested`：选中连线后 Delete 与 Backspace 各发出一次，携带全部选中连线。
   - `lost_button_cancels_drag`：移动事件的 `pressed_button` 为 `None` 后松开，没有 `NodesMoved`，预览清空。
-- **完成条件**：`cargo test -p node-graph --test integration --locked interaction::` 报告 18 passed；实施者规则第 9 条的中间警告检查无输出，剩余警告只能来自 T8 才调用的 `fit_viewport`、`center_viewport`、`content_bounds`；`cargo fmt --check` 无输出。
+- **完成条件**：`cargo test -p node-graph --test integration --locked interaction::` 报告 20 passed；实施者规则第 9 条的中间警告检查无输出，剩余警告只能来自 T8 才调用的 `fit_viewport`、`center_viewport`、`content_bounds`；`cargo fmt --check` 无输出。
 
 ### T7 虚拟化与计数测试
 
@@ -809,7 +813,7 @@ impl MiniMap {
   - `center_on_keeps_zoom_when_none`。
   - `minimap_click_centers_view`、`minimap_drag_pans`、`minimap_wheel_zooms`。
   - `minimap_node_events_report_click_double_click_and_hover`。
-- **完成条件**：`cargo test -p node-graph --test integration --locked controller::` 报告 6 passed；`cargo clippy -p node-graph --all-targets --locked -- --deny warnings` 通过；模块规格的契约与代码一致。
+- **完成条件**：`cargo test -p node-graph --test integration --locked controller::` 报告 7 passed；`cargo clippy -p node-graph --all-targets --locked -- --deny warnings` 通过；模块规格的契约与代码一致。
 
 ### T9 大图示例与人工验收
 
@@ -844,7 +848,7 @@ impl MiniMap {
 | 命令 | 预期 |
 |---|---|
 | `cargo build -p node-graph --locked` | 成功，无警告 |
-| `cargo test -p node-graph --locked` | 单元测试 26 passed、1 ignored；集成测试 36 passed；示例编译成功 |
+| `cargo test -p node-graph --locked` | 单元测试 26 passed、1 ignored；集成测试 39 passed；示例编译成功 |
 | `cargo clippy -p node-graph --all-targets --locked -- --deny warnings` | 通过 |
 | `cargo fmt --check` | 无输出 |
 | `cargo metadata --locked --format-version 1 \| jq -r '.packages[] \| select(.name == "node-graph") \| .dependencies[] \| "\(.name) \(.kind // "normal") \(.path // "registry")"'` | 恰好四行：`gpui-kit normal registry`、`theme normal <仓库>/library/theme`、`tracing normal registry`、`gpui-kit dev registry`；没有任何路径含 `/crates/`，没有 `types`、`logging` |
@@ -881,7 +885,7 @@ impl MiniMap {
 | 旧版对照：吸附半径与选择规则 | `GraphConfig::default` 的 `connection_radius 20` 与 `viewport::tests::snap_matches_master_rounding`；`spatial::tests::port_grid_matches_brute_force`（旧补丁的候选与同距规则）；`spatial::tests::marquee_partial_and_contain_rules`（`SelectionMode.Partial`）；与阶段 0 记录的基准值逐项比较后填 §7.3 |
 | 渲染：`LevelOfDetail` 回调与节点按变换定位 | `render::node_elements_follow_viewport_transform`、`node_content_scales_with_zoom`、`detail_level_resolver_receives_zoom` |
 | 测量回传 | `render::unmeasured_node_reports_measured_size_once` |
-| 小地图与控制器 | `controller::*` 6 个测试 |
+| 小地图与控制器 | `controller::*` 7 个测试 |
 
 ### 7.3 人工验收记录
 
