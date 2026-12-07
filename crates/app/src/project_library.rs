@@ -23,14 +23,26 @@ impl AppHandle {
         if !empty && request.message.is_some() {
             return Err(app_error("app.project_not_empty"));
         }
-        if empty {
+        let created = if empty {
             let path = WorkspacePath::parse(INITIAL_CANVAS)?;
             let bytes = CanvasDocument::new().to_bytes()?;
-            workspace.write(&path, &bytes, WriteMode::CreateNew).await?;
-        }
-        let summary = self
+            let revision = workspace.write(&path, &bytes, WriteMode::CreateNew).await?;
+            Some((path, revision))
+        } else {
+            None
+        };
+        let summary = match self
             .open_project(ProjectLocation::new(root.path().to_path_buf()))
-            .await?;
+            .await
+        {
+            Ok(summary) => summary,
+            Err(error) => {
+                if let Some((path, revision)) = &created {
+                    cleanup_created_canvas(&workspace, path, revision).await;
+                }
+                return Err(error);
+            }
+        };
         if let Some(message) = request.message
             && (!message.content().trim().is_empty() || !message.attachments().is_empty())
         {
@@ -224,4 +236,65 @@ fn project_io_error(error: std::io::Error) -> AppError {
     AppError::builder(ErrorCode::from_static("app.io"))
         .source(error)
         .build()
+}
+
+async fn cleanup_created_canvas(
+    workspace: &Workspace,
+    path: &WorkspacePath,
+    revision: &workspace::FileRevision,
+) {
+    let Ok(content) = workspace
+        .read(path, &types::CancellationToken::default())
+        .await
+    else {
+        return;
+    };
+    let (_, current) = content.into_parts();
+    if &current != revision {
+        return;
+    }
+    let Ok(target) = workspace.prepare_deletion(path, false).await else {
+        return;
+    };
+    if let Err(error) = workspace.remove(target.confirmed_by_user()).await {
+        logging::warn!(
+            state = "degraded",
+            "error.code" = %error.code(),
+            "new project canvas cleanup failed"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cleanup_removes_only_the_unchanged_new_canvas() {
+        let directory = tempfile::tempdir().expect("project");
+        let workspace = Workspace::new(
+            WorkspaceRoot::open(directory.path())
+                .await
+                .expect("workspace"),
+        );
+        let path = WorkspacePath::parse(INITIAL_CANVAS).expect("path");
+        let revision = workspace
+            .write(&path, b"created", WriteMode::CreateNew)
+            .await
+            .expect("write");
+        cleanup_created_canvas(&workspace, &path, &revision).await;
+        assert!(workspace.stat(&path).await.expect("stat").is_none());
+
+        let other = WorkspacePath::parse("other.json").expect("path");
+        let old = workspace
+            .write(&other, b"old", WriteMode::CreateNew)
+            .await
+            .expect("write");
+        workspace
+            .write(&other, b"new", WriteMode::Overwrite { expected: None })
+            .await
+            .expect("overwrite");
+        cleanup_created_canvas(&workspace, &other, &old).await;
+        assert!(workspace.stat(&other).await.expect("stat").is_some());
+    }
 }
