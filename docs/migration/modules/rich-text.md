@@ -63,25 +63,72 @@ impl RichTextEditor {
     pub fn open(source: &str, window: &mut Window, cx: &mut App) -> Result<Entity<Self>, EditError>;
     pub fn edited_source(&self) -> Option<&str>;
     pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>);
+    pub fn has_opaque_blocks(&self) -> bool;
+    pub fn execute(&mut self, command: EditorCommand, window: &mut Window, cx: &mut Context<Self>) -> Result<(), EditError>;
+    pub fn find(&mut self, query: &str, case_sensitive: bool, forward: bool, cx: &mut Context<Self>) -> SearchSummary;
+    pub fn replace_current(&mut self, query: &str, replacement: &str, case_sensitive: bool, cx: &mut Context<Self>) -> Result<SearchSummary, EditError>;
+    pub fn replace_all(&mut self, query: &str, replacement: &str, case_sensitive: bool, cx: &mut Context<Self>) -> Result<usize, EditError>;
+    pub fn provide_image(&mut self, source: &str, image: std::sync::Arc<Image>, cx: &mut Context<Self>);
 }
 
 #[non_exhaustive]
 pub enum EditorEvent {
     Changed,
     LinkActivated(String),
-    ImageRequested,
+    ImageRequested(String),
+    PasteRequested { text: Option<String>, paths: Vec<PathBuf> },
 }
+
+#[non_exhaustive]
+pub enum EditorCommand {
+    ToggleMark(InlineMark),
+    SetBlockType(BlockStyle),
+    ToggleQuote,
+    ToggleList(ListStyle),
+    SetAlignment(Option<TextAlignment>),
+    ToggleTask,
+    Undo,
+    Redo,
+    InsertText(String),
+    InsertImage { source: String, alt: String },
+    InsertTable { rows: usize, columns: usize },
+    Table(TableCommand),
+}
+
+#[non_exhaustive]
+pub enum InlineMark { Bold, Italic, Strike, Code, Underline, Highlight, Superscript, Subscript }
+
+#[non_exhaustive]
+pub enum BlockStyle { Paragraph, Heading(u8), CodeBlock }
+
+#[non_exhaustive]
+pub enum ListStyle { Bullet, Ordered, Task }
+
+#[non_exhaustive]
+pub enum TextAlignment { Left, Center, Right, Justify }
+
+#[non_exhaustive]
+pub enum TableCommand {
+    InsertRowBefore, InsertRowAfter, DeleteRow,
+    InsertColumnBefore, InsertColumnAfter, DeleteColumn,
+    MergeCells, SplitCell, DeleteTable,
+}
+
+#[non_exhaustive]
+pub struct SearchSummary { pub matches: usize, pub current: Option<usize> }
 ```
 
 `open` 遇到编辑器不能忠实编辑的结构时返回 `UnsupportedStructure`，由宿主沿用原文编辑器。`Changed` 表示已提交的编辑变化；`edited_source` 仅提供成功结束的编辑结果，编辑被撤回至原内容时为空。只读状态保留选择、浏览和复制。
 
+`has_opaque_blocks` 在文档含只读原样块时为真，宿主据此提示可切换原文。`execute` 是工具栏、菜单与快捷键共用的命令入口；`Table` 命令作用于光标所在表格。查找与替换命令由宿主驱动：`find` 选中下一个匹配并返回总数与当前序号，`replace_current` 替换当前匹配，`replace_all` 替换全部，三者都形成一个撤销步骤。`provide_image` 把宿主授权后的图片交回控件，`source` 与 `ImageRequested` 携带的地址一致。
+
 ### 需要的端口
 
-无跨模块 Rust 端口。宿主解释链接和图片事件，并提供已经授权的图片内容与粘贴处理。适配测试用固定资源与事件接收器。
+无跨模块 Rust 端口。宿主解释链接、图片与粘贴/拖入事件，并通过 `provide_image` 交回已授权的图片、通过 `execute(InsertText/InsertImage)` 完成插入。
 
 ### 事件与错误
 
-控件返回 `UnsupportedStructure`、`InvalidEdit` 与 `ReadOnly`。失败命令保留编辑缓冲与选区；`ui` 把需显示的错误映射到本地化文案。图片加载结果由宿主报告。控件无独立的长任务。
+控件返回 `UnsupportedStructure`、`InvalidEdit` 与 `ReadOnly`。失败命令保留编辑缓冲与选区；`ui` 把需显示的错误映射到本地化文案。图片加载结果由宿主经 `provide_image` 交回。控件无独立的长任务。
 
 ### 数据格式
 
@@ -112,4 +159,4 @@ GPUI 编辑状态和事件在前台使用。宿主在后台读取或解码图片
 
 ## 待定问题
 
-- **复杂表格与源块写回的实现顺序**：先实现普通块与 GFM 表格的源范围写回；复杂 HTML 表格完成前走原文模式。富文本轨道的行为仍须验收。
+- **行内 HTML 的编辑**：Markdown 段落或 GFM 单元格中的行内 HTML（如 `<br>`、`<u>`）使整个顶层块成为原样块。是否把常见行内标签映射为可编辑标记并在写回时转为 HTML 块，待定；当前行为由 `has_opaque_blocks` 告知宿主。

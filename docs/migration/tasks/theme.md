@@ -151,7 +151,7 @@ flowchart LR
 | `library/theme/src/app_theme.rs` | 创建 | `Elevation`、`AppTheme` 与 `Global` 实现。 |
 | `library/theme/src/contrast.rs` | 创建 | `ContrastFailure`。 |
 | `library/theme/src/registry.rs` | 创建 | `PaletteFormat`、`PaletteError`。 |
-| `library/theme/src/kit.rs` | 创建 | `apply_to_kit`。 |
+| `library/theme/src/kit.rs` | 创建 | `apply_to_kit`、`install`。 |
 | `library/theme/src/color.rs` | 创建 | 空文件。 |
 
 - **接口**
@@ -215,7 +215,7 @@ flowchart LR
   | `app_theme.rs` | `Elevation`、`AppTheme`、`impl gpui_kit::Global for AppTheme {}` | 无。 |
   | `contrast.rs` | `ContrastFailure` | 派生 `Clone, Debug, PartialEq`（`PaletteError` 派生 `Debug` 需要它）。字段照规格。 |
   | `registry.rs` | `PaletteFormat`、`PaletteError` | 照规格，`#[error]` 文本逐字一致。`ThemeRegistry` 由 T8 定义，T1 不写，避免私有字段未读警告。 |
-  | `kit.rs` | `pub fn apply_to_kit(theme: &AppTheme, kit: &mut gpui_kit::component::Theme)` | 见下。 |
+  | `kit.rs` | `pub fn apply_to_kit(theme: &AppTheme, kit: &mut gpui_kit::component::Theme)`；`pub fn install(theme: AppTheme, cx: &mut gpui_kit::App)` | 见下。 |
 
   ```rust
   pub struct RadiusTokens { pub xs: Pixels, pub sm: Pixels, pub md: Pixels, pub lg: Pixels, pub full: Pixels, pub panel: Pixels }
@@ -230,7 +230,7 @@ flowchart LR
 
   字段与 [规格 › 数值对照](../modules/theme.md#数值对照) 的 `Rust 字段` 列一一对应，顺序同表。
 
-  `apply_to_kit` 只做规格列出的九项赋值，不改 Kit 的其他字段：`kit.mode` ← `ResolvedMode::Light` 映射 `ThemeMode::Light`、`Dark` 映射 `ThemeMode::Dark`（穷尽 `match`）；`kit.background` ← `colors.surface.canvas`；`kit.popover` ← `colors.surface.panel`；`kit.foreground` ← `colors.text.primary`；`kit.muted` ← `colors.surface.sunken`；`kit.border` ← `colors.border.default`；`kit.primary` ← `colors.accent.default`；`kit.danger` ← `colors.status.danger`；`kit.radius` ← `style.radius.md`。颜色字段在 `ThemeColor` 上，经 `Theme` 的 `DerefMut` 直接写 `kit.background = ...`。`ThemeMode` 从 `gpui_kit::component::ThemeMode` 导入。
+  `apply_to_kit` 按 [规格 › 契约](../modules/theme.md#契约contracts) 的完整映射表逐字段赋值，未列出的图表色与基础色保持 Kit 自带值。`install` 依次执行 `cx.set_global(theme.clone())`、`Theme::change(mode, None, cx)`、`Theme::update(cx, |kit| apply_to_kit(&theme, kit))`；`ThemeMode` 从 `gpui_kit::component::ThemeMode` 导入。颜色字段在 `ThemeColor` 上，经 `Theme` 的 `DerefMut` 直接写 `kit.background = ...`。
 
 - **步骤**
   1. 同步 `rust` 分支最新的 `Cargo.lock`。
@@ -270,7 +270,7 @@ flowchart LR
   | 对比度 | `pub(crate) fn contrast_ratio(foreground: Hsla, background: Hsla) -> f32` | WCAG 2.x：通道按 0.04045 阈值线性化，相对亮度 `0.2126 R + 0.7152 G + 0.0722 B`，比值 `(L1 + 0.05) / (L2 + 0.05)`，L1 取较大者。前景 alpha 小于 1 时先按 alpha 合成到背景上。背景 alpha 小于 1 时，分别把背景合成到纯白和纯黑上计算，取两者较小值。 |
   | 混色 | `pub(crate) fn mix_srgb(color: Rgba, other: Rgba, weight: f32) -> Rgba` | 在 sRGB 编码值上逐通道 `color * weight + other * (1 - weight)`，alpha 为 1。等价于 CSS `color-mix(in srgb, color weight, other)`。 |
   | 明度调整 | `pub(crate) fn raise_contrast(color: Hsla, backgrounds: &[Hsla], minimum: f32, mode: ResolvedMode) -> Hsla` | 若 `color` 对每个背景的 `contrast_ratio` 都不低于 `minimum`，原样返回。否则 `Light` 时 HSL 明度每步减 0.01、`Dark` 时每步加 0.01（夹在 0–1），每步重算，最多 100 步，首次全部达标即返回；100 步后返回最后一步的颜色（此时明度已到 0 或 1）。色相、饱和度、alpha 不变。 |
-  | serde 适配器 | `pub(crate) mod accent_hex`，内含 `pub(crate) fn serialize<S: Serializer>(value: &Option<Rgba>, serializer: S) -> Result<S::Ok, S::Error>` 与 `pub(crate) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Rgba>, D::Error>` | 供 `#[serde(with = "crate::color::accent_hex")]` 使用。`Some` 写 `format_hex_rgb` 的字符串，`None` 写 `null`。读取 `null` 得 `None`；读取字符串时只接受恰为 7 个字符的 `#rrggbb`（经 `parse_hex_color`），否则返回 `D::Error::custom("expected #rrggbb")`。 |
+  | serde 适配器 | `pub(crate) mod accent_hex`，内含 `pub(crate) fn serialize<S: Serializer>(value: &Option<Rgba>, serializer: S) -> Result<S::Ok, S::Error>` 与 `pub(crate) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Rgba>, D::Error>` | 供 `#[serde(with = "crate::color::accent_hex")]` 使用。`Some` 写 `format_hex_rgb` 的字符串，`None` 写 `null`。读取 `null` 得 `None`；读取字符串时只接受恰为 7 个字符的 `#rrggbb`（经 `parse_hex_color`），非法字符串回落为 `None`，不使整份偏好读取失败。 |
   | 测试辅助 | `#[cfg(test)] pub(crate) fn hex_string(color: Hsla) -> String` | 把颜色转为 `Rgba` 后按四舍五入输出小写 `#rrggbb`，alpha 舍入后不等于 255 时输出 `#rrggbbaa`。供本文件与 T7 的测试与快照使用。 |
 
 - **步骤**
@@ -296,7 +296,7 @@ flowchart LR
   | `translucent_background_uses_worse_case` | 前景 `#000000`、背景 `#FFFFFF80` 的结果等于前景 `#000000` 对“`#FFFFFF80` 合成到纯黑”的比值。 |
   | `srgb_mix_matches_color_mix` | `#409eff` 与黑按 0.8 混合为 `#337ecc`，与白按 0.8 混合为 `#66b1ff`。 |
   | `raise_contrast_moves_lightness_until_minimum` | `#ffff00` 以 `Light` 对 `#FFFFFF`、`#F3F3F3` 调整后两者比值都不低于 4.5，且明度低于原色；`#000080` 以 `Dark` 对 `#161616` 调整后不低于 4.5；已达标的 `#1A1A1A` 对 `#FFFFFF` 原样返回。 |
-  | `accent_hex_serde_writes_rrggbb` | 测试内定义带 `#[serde(with = "super::accent_hex", default)]` 字段的结构：`Some(#409eff)` 序列化为 `"#409eff"`，`None` 为 `null`；读取 `"#409EFF"` 得 `Some`，读取 `"#409eff80"`、`"#fff"`、`"409eff"` 失败，读取 `null` 得 `None`。 |
+  | `accent_hex_serde_writes_rrggbb` | 测试内定义带 `#[serde(with = "super::accent_hex", default)]` 字段的结构：`Some(#409eff)` 序列化为 `"#409eff"`，`None` 为 `null`；读取 `"#409EFF"` 得 `Some`，读取 `"#409eff80"`、`"#fff"`、`"409eff"` 得 `None`，读取 `null` 得 `None`。 |
 
 - **完成条件**　`cargo test -p theme --lib color::tests` 报告 7 passed、0 failed；`cargo build -p theme` 退出 0（允许 §3 所述的 `dead_code` 警告）。
 
@@ -449,7 +449,7 @@ flowchart LR
   3. 创建 `tests/preference.rs`，写下方测试，运行生成快照并审阅。
 - **注意事项**
   - `#[non_exhaustive]` 使其他 crate 不能用结构字面量构造 `ThemePreference`；测试与 `ui` 用 `ThemePreference::default()` 再给字段赋值。
-  - `accent_override` 的非法字符串使整个 `ThemePreference` 反序列化失败，这是 serde 的默认行为；是否改为回落 `None` 见 [§8 第 12 项](#8-待定问题)。
+  - `accent_override` 的非法字符串回落为 `None`（T2 的适配器负责），其余字段照常读取。`ResolvedMode` 不带 serde，它不持久化。
   - `ResolvedMode` 不带 serde，它不持久化。
   - 日志：无，纯函数与 serde；反序列化失败由 `ui` 处理并记录。i18n：风格、调色板、明暗模式的显示名由 `ui` 本地化，键见 [§7](#ui-本地化交接)。
 - **测试**（`tests/preference.rs`）
@@ -459,7 +459,7 @@ flowchart LR
   | `appearance_resolves_system_and_fixed_modes` | `System` + `Some(Light)` → `Light`；`System` + `Some(Dark)` → `Dark`；`System` + `None` → `Dark`；`Light` + `Some(Dark)` → `Light`；`Dark` + `Some(Light)` → `Dark`。 |
   | `preference_defaults_match_legacy` | `ThemePreference::default()` 为 `Precision`、`graphite`、`Dark`、`None`；`serde_json::to_string_pretty` 的结果做 `insta::assert_snapshot!`，快照为四个键且 `accent_override` 为 `null`。 |
   | `preference_reads_empty_partial_and_unknown_fields` | `{}` 读得缺省值；`{"appearance":"light"}` 只改变 `appearance`；`{"style":"tactile","palette":"tide","future_key":{"nested":1}}` 读得 `Tactile`、`tide`，其余缺省。 |
-  | `accent_override_round_trips_as_rrggbb` | `{"accent_override":"#409EFF"}` 读得 `Some`，再序列化得 `"accent_override": "#409eff"`；`"#409eff80"` 与 `"#fff"` 读取失败；`null` 读得 `None`。 |
+  | `accent_override_round_trips_as_rrggbb` | `{"accent_override":"#409EFF"}` 读得 `Some`，再序列化得 `"accent_override": "#409eff"`；`"#409eff80"` 与 `"#fff"` 读得 `None`；`null` 读得 `None`。 |
   | `resolved_mode_displays_lowercase` | `ResolvedMode::Light.to_string()` 为 `light`，`Dark` 为 `dark`。 |
 
 - **完成条件**　`cargo test -p theme --test preference` 报告 5 passed、0 failed，快照已审阅并提交；`cargo build -p theme` 退出 0。
@@ -473,17 +473,16 @@ flowchart LR
 
   ```rust
   impl AppTheme {
-      pub fn resolve(style: &StyleTokens, palette: &ColorPalette, mode: ResolvedMode, accent_override: Option<Rgba>) -> AppTheme;
+      pub fn resolve(style: StyleTheme, palette: &ColorPalette, mode: ResolvedMode, accent_override: Option<Rgba>) -> AppTheme;
       pub fn shadow(&self, elevation: Elevation) -> Vec<BoxShadow>;
       pub fn top_highlight(&self) -> Option<BoxShadow>;
   }
   ```
 
   `resolve`：
-  1. `colors` 取 `palette.light` 或 `palette.dark` 的克隆，`style` 取 `style` 的克隆，`palette` 字段取 `palette.id` 的克隆，`mode` 取参数。
-  2. `style_theme`：`*style == *StyleTokens::for_style(StyleTheme::Tactile)` 时为 `Tactile`，否则为 `Precision`（理由见 [§8 第 3 项](#8-待定问题)）。
-  3. `accent_override` 为 `Some(c)` 时，先把 `c` 的 alpha 设为 1，再按 [规格 › 强调色覆盖](../modules/theme.md#强调色覆盖) 改写：`accent.default`、`border.focus`、`canvas.edge_active` 为 `c`；`accent.hover` 为 `mix_srgb(c, 黑, 0.8)`（Light）或 `mix_srgb(c, 白, 0.8)`（Dark）；`accent.subtle` 为 `c` 的 alpha 0.10（Light）或 0.16（Dark）；`state.selected` 为 `c` 配上调色板原 `state.selected` 的 alpha；`accent.text` 为 `raise_contrast(c, 五个表面, 4.5, mode)`，五个表面为 `surface.panel`、`surface.canvas`、`surface.node`、`surface.raised`、`surface.sunken`；`text.on_accent` 在白色与 `surface.canvas` 中取对 `c` 的 `contrast_ratio` 较高者，相等取白色。
-  4. 发出日志后返回。
+  1. `colors` 取 `palette.light` 或 `palette.dark` 的克隆，`style` 取 `StyleTokens::for_style(style)` 的克隆，`style_theme` 取参数，`palette` 字段取 `palette.id` 的克隆，`mode` 取参数。
+  2. `accent_override` 为 `Some(c)` 时，先把 `c` 的 alpha 设为 1，再按 [规格 › 强调色覆盖](../modules/theme.md#强调色覆盖) 改写：`accent.default` 为 `c`；`accent.hover` 为 `mix_srgb(c, 黑, 0.8)`（Light）或 `mix_srgb(c, 白, 0.8)`（Dark）；`accent.subtle` 为 `c` 的 alpha 0.10（Light）或 0.16（Dark）；`state.selected` 为 `c` 配上调色板原 `state.selected` 的 alpha；`accent.text` 为 `raise_contrast(c, 五个表面, 4.5, mode)`，五个表面为 `surface.panel`、`surface.canvas`、`surface.node`、`surface.raised`、`surface.sunken`；`border.focus` 为 `raise_contrast(c, [panel, sunken], 3.0, mode)`；`canvas.edge_active` 为 `raise_contrast(c, [canvas], 3.0, mode)`；`text.on_accent` 在白色、黑色、`surface.canvas`、`surface.panel` 中取对 `accent.default` 与 `accent.hover` 最小对比度最高者，相等取白色。
+  3. 发出日志后返回。
 
   `shadow`：从 `style.elevation` 取该层级的模糊、纵向偏移与扩散（`Node`、`Control` 没有扩散令牌，扩散为 0），横向偏移恒为 0，颜色为 `colors.effect.shadow`，`inset` 为 `false`。模糊、偏移、扩散全为 0 时不加这一项。随后若 `top_highlight()` 为 `Some`，追加它。返回顺序：外投影在前，内高光在后。
 
@@ -500,18 +499,18 @@ flowchart LR
   - `BoxShadow`、`point`、`px`、`Rgba`、`Hsla` 从 `gpui_kit` 导入。`BoxShadow` 字段都是公开的，直接写结构字面量。
   - `resolve` 不分配大对象：只克隆两个令牌结构和 id 字符串；`raise_contrast` 最多 100 步。规格要求单次不超过 50µs。
   - 规格命名表中“`popover` 另加背景模糊”不是 `BoxShadow`，`shadow` 不返回它；浮层的背景模糊由调用方读取 `style.material.backdrop_blur`，GPU 不支持时按规格退回不透明表面。
-  - 覆盖后的结果不保证满足对比度规则表的全部行（例如 `#409eff` 在 Light 下 `text/on_accent` 只有 2.78），这是规格内的冲突，见 [§8 第 1 项](#8-待定问题)。测试只断言算法保证的部分，并用快照记录现状。
-  - `state.selected` 跟随覆盖色时保留调色板原 alpha，是对规格“同样跟随覆盖色”的实施解释，见 [§8 第 2 项](#8-待定问题)。
+  - 覆盖后的结果必须满足对比度全表：`accent/text`、`border/focus`、`canvas/edge_active` 不足时由 `raise_contrast` 调整，`text/on_accent` 从多个候选中选取。`accent/default` 保持覆盖色原值。
+  - `state.selected` 跟随覆盖色时保留调色板原 alpha；这是规格“同样跟随覆盖色”的实施解释。
   - 日志：在 `resolve` 末尾发 `tracing::debug!(style = ?style_theme, palette = %palette.id.0, mode = %mode, accent_override = accent_override.is_some(), "theme resolved")`。不开 span：解析是同步短操作，沿用调用方的 span。不记录颜色值。i18n：无，本任务没有用户可见文本。
 - **测试**（`app_theme.rs` 末尾 `#[cfg(test)] mod tests`，用 `crate::palette::builtin_palettes()` 与 `crate::color::hex_string`）
 
   | 测试名 | 断言 |
   |---|---|
   | `resolve_copies_tokens_without_override` | Graphite、Dark、Precision、无覆盖：`colors == palette.dark`，`style == *for_style(Precision)`，`style_theme`、`palette`、`mode` 正确。 |
-  | `resolve_detects_style_theme` | 传入 `for_style(Tactile)` 得 `Tactile`；传入其克隆仍得 `Tactile`；传入 `for_style(Precision)` 得 `Precision`。 |
-  | `accent_override_derives_family` | 覆盖 `#409eff`，Graphite Light：`accent.default`、`border.focus`、`canvas.edge_active` 为 `#409eff`，`accent.hover` 为 `#337ecc`，`accent.subtle` 为 `#409eff1a`，`state.selected` 为 `#409eff1f`，`text.on_accent` 为 `#ffffff`。Graphite Dark：`accent.hover` 为 `#66b1ff`，`accent.subtle` 为 `#409eff29`，`state.selected` 为 `#409eff33`，`text.on_accent` 为 `#161616`。 |
+  | `resolve_uses_style_parameter` | `Tactile` 得到 Tactile 令牌与 `Tactile`；`Precision` 得到 Precision 令牌与 `Precision`。 |
+  | `accent_override_derives_family` | 覆盖 `#409eff`，Graphite Light：`accent.default` 为 `#409eff`，`accent.hover` 为 `#337ecc`，`accent.subtle` 为 `#409eff1a`，`state.selected` 为 `#409eff1f`，`text.on_accent` 为 `#000000`。Graphite Dark：`accent.hover` 为 `#66b1ff`，`accent.subtle` 为 `#409eff29`，`state.selected` 为 `#409eff33`，`text.on_accent` 为 `#000000`。 |
   | `accent_text_meets_contrast_on_every_surface` | 覆盖色 `#409eff`、`#ffff00`、`#000080` × 三个调色板 × 两种模式：`accent.text` 对五个表面的 `contrast_ratio` 都不低于 4.5。 |
-  | `override_contrast_report` | 同上 18 种组合，把 `contrast_failures` 的结果按 `<覆盖色> <调色板> <模式> <前景> <背景> <比值保留两位>` 逐行输出并 `insta::assert_snapshot!`。快照记录现状，供 §8 第 1 项决策，不作通过标准。 |
+  | `override_contrast_report` | 同上 18 种组合，`contrast_failures` 的结果为空；把每组的 `accent.text`、`border.focus`、`canvas.edge_active`、`text.on_accent` 十六进制值按 `<覆盖色> <调色板> <模式> ...` 逐行输出并 `insta::assert_snapshot!`。 |
   | `shadows_follow_style_and_palette` | Graphite Dark 下两种风格 × 四个层级的 `shadow` 与 `top_highlight` 逐项格式化（颜色用 `hex_string`，几何用像素值）后快照；另断言 Precision 的 `Panel`、`Node`、`Control` 为空，`Popover` 恰 1 项（偏移 4、模糊 16、扩散 -4），Tactile 四个层级都是 2 项且第 2 项 `inset` 为真。 |
   | `top_highlight_absent_when_offset_zero` | Precision 为 `None`；Tactile 为 `Some`，`inset` 为真、纵向偏移 1、颜色等于 `colors.effect.highlight`。 |
   | `resolve_stays_within_budget` | `#[ignore = "timing check, run with --release"]`。带覆盖色 `#ffff00` 的 Graphite Light 连续解析 10 000 次，平均耗时低于 50µs。 |
@@ -543,7 +542,7 @@ flowchart LR
   | `load_palette` | 按下列顺序检查，首个失败即返回：① `source.len() > 65_536` → `TooLarge`；② 按 `format` 用 `serde_json::from_str` 或 `toml::from_str` 读成私有结构 `PaletteSource`，失败 → `Parse`；③ `id` 等于 `BUILTIN_PALETTE_IDS` 之一 → `ReservedId`；④ 依次对 `Light`、`Dark`，按令牌顺序检查每个令牌名：表中没有 → `MissingToken { mode, token }`，值不是字符串或 `parse_hex_color` 返回 `None` → `InvalidColor { mode, token }`；⑤ 对两种模式调用 `contrast_failures` 并按 Light、Dark 顺序拼接，非空 → `Contrast { failures }`。全部通过后构造 `ColorPalette`：已有同 id 的外部调色板时原位替换，否则追加到末尾；返回 `PaletteId`。失败时注册表不变。 |
   | `palette` | 按 id 查找。 |
   | `palettes` | `self.palettes.iter()`：内置在前，外部按首次加载顺序。 |
-  | `resolve` | `mode = preference.appearance.resolve(system)`；调色板按 `preference.palette` 查找，查不到时记 `warn` 并改用 `graphite`；`AppTheme::resolve(StyleTokens::for_style(preference.style), palette, mode, preference.accent_override)`。 |
+  | `resolve` | `mode = preference.appearance.resolve(system)`；调色板按 `preference.palette` 查找，查不到时记 `warn` 并改用 `graphite`；`AppTheme::resolve(preference.style, palette, mode, preference.accent_override)`。 |
 
   私有解析结构（未知顶层字段被忽略；`light`、`dark` 中的未知键与任意类型的值被忽略）：
 
@@ -613,19 +612,19 @@ flowchart LR
 - **目的**　证明 `apply_to_kit` 后 Kit 组件与 Base 层（滚动条、拖拽手柄）读到的颜色与 `AppTheme` 一致，并固定 `ui` 必须遵守的两步调用顺序；顺序错了，切换明暗时 Kit 会用自带配色覆盖本包的颜色。
 - **前置**　T1 的 `apply_to_kit`；T4 的内置调色板；T7 的 `AppTheme::resolve`。
 - **文件**　修改 `library/theme/src/kit.rs`（在 `apply_to_kit` 之后追加 `#[cfg(test)] mod tests`）。
-- **接口**　无新增公共项。规定调用顺序（写入 `ui` 施工单，并由 T10 示范）：
+- **接口**　无新增公共项。T1 已提供 `theme::install`，它固定以下顺序：
 
   1. `cx.set_global(app_theme.clone())`；
   2. `gpui_kit::component::Theme::change(kit_mode, None, cx)`，`kit_mode` 由 `app_theme.mode` 映射；
   3. `gpui_kit::component::Theme::update(cx, |kit| apply_to_kit(&app_theme, kit))`。
 
-  第 2 步之前须已调用过一次 `gpui_kit::init(cx)`。
+  第 2 步之前须已调用过一次 `gpui_kit::init(cx)`。`ui` 与示例只调用 `install`，不自行拆开三步。
 
 - **步骤**
   1. 阅读 `gpui-component-0.12.0/src/theme/mod.rs` 中 `Theme::update`、`Theme::edit`、`Theme::change`、`Theme::sync_base` 的源码说明（Kit 源码可在 `~/.cargo/registry/src/*/gpui-component-0.12.0/` 找到）。
   2. 在 `kit.rs` 写下方测试。
 - **注意事项**
-  - 规格写的是在一次 `Theme::update` 中调用 `apply_to_kit`。但 `Theme::edit` 在闭包返回后若发现 `mode` 变了，会重新加载该模式已注册的 Kit 配置，覆盖闭包写入的颜色。所以模式可能变化时必须先 `Theme::change` 再 `Theme::update`；模式不变时第 2 步是重载同一模式，结果不受影响。规格未写这一顺序，见 [§8 第 4 项](#8-待定问题)。
+  - `install` 内部先 `Theme::change` 再 `Theme::update`。`Theme::edit` 在闭包返回后若发现 `mode` 变了，会重新加载该模式已注册的 Kit 配置，覆盖闭包写入的颜色；封装后调用方不会漏掉顺序。
   - 投影目标是 `gpui_kit::component::Theme`。`gpui_kit::base::Theme` 不直接写：`Theme::update` 结束时调用 `sync_base`，按 Kit 主题重建 Base 层副本。不要用 `Theme::global_mut` 绕过 `update`，那样 Base 层与 `tokens` 不会同步。
   - `gpui_kit::component::Theme` 含 `Rc`，不是 `Send`；它只在 UI 线程使用，`AppTheme` 不持有它。
   - 测试使用 `#[gpui_kit::test]` 与 `gpui_kit::TestAppContext`。开启 `test-support` 后 `gpui_kit::*` 会导出 GPUI 的 `test` 宏并遮蔽 Rust 的 `#[test]`，所以测试模块只按名字导入所需类型，不写 `use gpui_kit::*`。若宏展开报找不到 `gpui`，在测试模块内加 `extern crate gpui_kit as gpui;`（Kit 的 `lib.rs` 说明了这一别名用法）。
@@ -635,8 +634,8 @@ flowchart LR
 
   | 测试名 | 断言 |
   |---|---|
-  | `kit_fields_follow_app_theme` | 对 Graphite Light Precision 与 Tide Dark Tactile 两个主题，按三步顺序应用后：`Theme::global(cx)` 的 `mode`、`background`、`popover`、`foreground`、`muted`、`border`、`primary`、`danger`、`radius` 与映射来源相等；`gpui_kit::base::Theme::global(cx)` 的 `appearance` 与模式一致，`tokens.colors.primary` 等于 `accent.default`，`tokens.radius.md` 等于 `style.radius.md`。 |
-  | `kit_projection_survives_mode_switch` | 先应用 Graphite Light，再按三步顺序应用 Graphite Dark：Kit 的 `background` 等于 Graphite Dark 的 `surface.canvas`，`mode` 为 `ThemeMode::Dark`。 |
+  | `kit_fields_follow_app_theme` | 对 Graphite Light Precision 与 Tide Dark Tactile 两个主题，调用 `install` 后：`Theme::global(cx)` 的 `mode`、`background`、`popover`、`foreground`、`muted`、`border`、`primary`、`danger`、`primary_foreground`、`primary_hover`、`selection`、`link`、`list_hover`、`table_row_border`、`radius`、`radius_lg`、`font_size` 与映射来源相等；`gpui_kit::base::Theme::global(cx)` 的 `appearance` 与模式一致，`tokens.colors.primary` 等于 `accent.default`，`tokens.radius.md` 等于 `style.radius.md`。 |
+  | `kit_projection_survives_mode_switch` | 先 `install` Graphite Light，再 `install` Graphite Dark：Kit 的 `background` 等于 Graphite Dark 的 `surface.canvas`，`mode` 为 `ThemeMode::Dark`。 |
 
 - **完成条件**　`cargo test -p theme --lib kit::tests` 报告 2 passed、0 failed；`cargo build -p theme` 退出 0。
 
@@ -649,7 +648,7 @@ flowchart LR
 - **步骤**
   1. `main` 中调用 `gpui_kit::application().run(|cx| { ... })`，先 `gpui_kit::init(cx)`，再 `gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| cx.new(|cx| Gallery::new(window, cx)))`；`open_window` 返回 `Result`，失败时调用 `cx.quit()` 退出，不 `unwrap`，不打印。
   2. `Gallery` 持有 `ThemeRegistry::with_builtins()`、一个 `ThemePreference`、系统外观 `Option<ResolvedMode>` 和外观订阅 `Subscription`。`new` 中用 `window.appearance()` 映射得到系统外观（`Light`、`VibrantLight` → `Light`；`Dark`、`VibrantDark` → `Dark`，穷尽 `match`），用 `cx.observe_window_appearance(window, ...)` 在系统外观变化时更新并重新应用，然后首次应用主题。
-  3. 写 `apply(&mut self, cx)`：`registry.resolve(&preference, system)`，按 T9 的三步顺序挂载，`cx.notify()`。
+  3. 写 `apply(&mut self, cx)`：`registry.resolve(&preference, system)`，调用 `theme::install(app_theme, cx)` 挂载，`cx.notify()`。
   4. 顶部工具条放三组 Kit `Button`：风格（Precision、Tactile）、调色板（遍历 `registry.palettes()` 的 id）、外观（System、Light、Dark），以及一个切换强调色覆盖（无、`#409eff`）的按钮。按钮尺寸用 `Sizable::with_size(theme.style.default_size)`。点击修改 `preference` 后调用 `apply`。
   5. 主体按风格令牌排版：外层 `gap(style.space.panel_gap)`、`p(style.space.panel_inset)`；左侧面板 `bg(surface.panel)`、圆角 `radius.panel`、边框宽 `border.panel_outline`、颜色 `border.default`、`shadow(Elevation::Panel)`，内容为 `text.primary`、`text.secondary`、`text.muted`、`accent.text` 的示例文字（字号 `font.size_md`、`font.size_sm`）和四种 `status/*` 色块；右侧为画布区，`bg(surface.canvas)`，用 GPUI `canvas` 元素按 `style.canvas.grid_size` 间距绘制点阵（颜色 `canvas.grid`），上面放两个节点卡片（`surface.node`、`border.default`、`radius.md`、`space.node_padding`、`shadow(Elevation::Node)`）和一个浮层卡片（`surface.raised`、`radius.lg`、`shadow(Elevation::Popover)`）。
   6. 底部放 30 个令牌色块，标注令牌名，字段逐个列出（示例看不到 `COLOR_TOKEN_NAMES`）。
@@ -707,7 +706,7 @@ cargo tree -d --workspace -e normal,dev | grep -E '^gpui'
 | 令牌完整性 | T4 `token_names_map_to_distinct_fields`、`builtin_palettes_define_every_token`；T3 `style_tokens_match_spec_tables`。 |
 | 对比度 | T5 `builtin_palettes_pass_contrast_rules`、`builtin_key_ratios_match_spec`；外部调色板 T8 `low_contrast_palette_is_rejected`。 |
 | 暗色无纯黑 | T4 `dark_surfaces_are_never_pure_black`。 |
-| 强调色覆盖 | T7 `accent_override_derives_family`、`accent_text_meets_contrast_on_every_surface`；规格要求的“派生结果满足全表”未达成，现状见 `override_contrast_report` 快照与 [§8 第 1 项](#8-待定问题)。 |
+| 强调色覆盖 | T7 `accent_override_derives_family`、`accent_text_meets_contrast_on_every_surface`、`override_contrast_report`；18 种组合的派生结果满足全表，`contrast_failures` 为空。 |
 | 偏好兼容 | T6 `preference_reads_empty_partial_and_unknown_fields`、`accent_override_round_trips_as_rrggbb`；未知调色板回落 T8 `resolve_falls_back_to_graphite`。 |
 | 外部调色板 | T8 的 `oversized_source_is_rejected`、`malformed_source_is_rejected`、`missing_token_names_mode_and_token`、`invalid_color_names_mode_and_token`、`builtin_ids_are_reserved`、`low_contrast_palette_is_rejected`、`unknown_fields_are_ignored`。 |
 | Kit 桥接 | T9 `kit_fields_follow_app_theme`、`kit_projection_survives_mode_switch`。 |
@@ -746,19 +745,10 @@ cargo tree -d --workspace -e normal,dev | grep -E '^gpui'
 
 ## 8. 待定问题
 
-1. **强调色覆盖与对比度验收冲突。** 规格的派生算法令 `border/focus`、`canvas/edge_active` 等于覆盖色，`text/on_accent` 只在白色与 `surface/canvas` 中选择，无法满足规格“任取 `#409eff`、`#ffff00`、`#000080`，派生结果满足上表”。按规格算法计算：`#409eff` 在三套 Light 下 `text/on_accent` 对 `accent/default` 为 2.78、`border/focus` 对 `surface/panel` 为 2.62–2.78、`canvas/edge_active` 对 `surface/canvas` 为 2.40–2.51；`#ffff00` 在三套 Light 下同类比值约 1.0–1.7；`#000080` 在三套 Dark 下 `border/focus` 与 `canvas/edge_active` 约 1.0–1.2。需要决定：放宽验收，或修改派生（例如焦点色与选中连线也做明度调整、`text/on_accent` 增加黑色候选）。T7 按规格算法实现，只测算法保证的部分，并用 `override_contrast_report` 快照记录现状。
-2. **覆盖时 `state/selected` 的透明度。** 规格只说“同样跟随覆盖色”。T7 保留调色板原 `state/selected` 的 alpha，只替换颜色；需规格确认。
-3. **`AppTheme::resolve` 没有 `StyleTheme` 参数。** 契约的 `resolve(style: &StyleTokens, ...)` 无法得知 `AppTheme::style_theme` 应填哪一种风格。T7 用值比较判定：等于 Tactile 的令牌即 `Tactile`，否则 `Precision`，为此给样式结构加了 `PartialEq` 派生。建议契约改为接收 `StyleTheme`，或从 `StyleTokens` 中取得风格。
-4. **Kit 主题的调用顺序。** 规格写在单次 `Theme::update` 中调用 `apply_to_kit`，但 Kit 在 `mode` 变化时会在闭包后重载自带配置并覆盖颜色。T9 规定先 `Theme::change` 再 `Theme::update`。建议把该顺序写入规格的“对其他模块的要求”，或在契约中增加一个封装两步的函数。
-5. **Kit 其余字段映射（规格原有待定问题）。** T1 只映射规格给出的九项。Kit 0.12 的 `ThemeColor` 还有：`primary_foreground`、`primary_hover`、`primary_active`、`popover_foreground`、`muted_foreground`、`accent`、`accent_foreground`、`secondary` 系列、`ring`、`selection`、`input`、`caret`、`link` 系列、`list` 系列、`table` 系列、`tab` 系列、`sidebar` 系列、`scrollbar` 系列、`success`/`warning`/`info` 系列、`button_*` 系列、`title_bar`、`status_bar`、`overlay`、`drag_border`、`window_border`，`Theme` 上还有 `radius_lg`、`shadow`、`focus_ring`、`font_size`。在规格补齐映射前，这些字段保持 Kit 自带值，Kit 组件的悬停、前景与焦点环可能与本包配色不一致（T10 人工检查可见）。
-6. **规则值没有令牌。** 控件状态与规则对照中的焦点环 2px 偏移 1px 与 3px 偏移 2px、禁用不透明度 0.45、按压位移 0.5px、浮层不透明度 0.92 都没有 `StyleTokens` 字段。`ui` 需要焦点环与禁用值。需决定是否作为新令牌加入契约（令牌只增不删）。
-7. **公共数据类型规则与契约不一致。** `crates/AGENTS.md` 要求带 `pub` 字段的公共结构体加 `#[non_exhaustive]` 并实现 `Default`；契约中的 `ColorPalette`、`ColorTokens`、`StyleTokens` 及其子结构没有这两项。T1 按契约实现；加上 `#[non_exhaustive]` 会使控件包无法用结构字面量构造假值，需规格权衡。
-8. **规格关于 `Rgba` serde 的描述。** 规格称 `Hsla` 与 `Rgba` 不带 serde 实现；GPUI 0.3.15 的两者实际都带 serde（写出 `#rrggbbaa`，接受 `#rgb`）。本包仍按契约用自己的适配器写 `#rrggbb`，规格措辞需更正。
-9. **设计稿对齐测试缺少输入。** 规格要求 CI 比较“仓库内导出的变量清单”，仓库中目前没有该文件，也没有约定其格式与导出者。在该文件存在前，本施工单不实现设计稿对齐测试。
-10. **半透明背景的对比度。** 规格只规定透明前景先合成。外部调色板的 `surface/*` 或 `accent/default` 可能带透明度；T2 对半透明背景取“合成到纯白”和“合成到纯黑”两者中较低的比值。需决定保留该算法，还是要求这些令牌不透明并在加载时拒绝。
-11. **外部调色板 `id` 的取值。** 规格只禁止与内置重名，未限制空字符串、长度或字符集。T8 接受任意字符串。
-12. **`accent_override` 的非法值。** 按 serde 默认行为，非法字符串使整份 `ThemePreference` 读取失败。旧版对非法 `primaryColor` 回落缺省色；是否改为回落 `None` 需决定（旧键的回落由 `ui` 完成，不受影响）。
-13. **`System` 的“取不到”从何而来。** GPUI 0.3.15 的 `App::window_appearance` 与 `Window::appearance` 都返回非可选的 `WindowAppearance`，无法区分“系统没有报告”。`ui` 何时传 `None` 需在 `ui` 施工单中确定。
-14. **`accent/text` 的调整范围。** 规格只要求 `accent/text` 对 `surface/panel` 达到 4.5；为满足对比度规则表第①行，T7 对 `surface/panel`、`surface/canvas`、`surface/node`、`surface/raised`、`surface/sunken` 五个表面同时调整。需规格确认。
+1. **规则值没有令牌。** 控件状态与规则对照中的焦点环 2px 偏移 1px 与 3px 偏移 2px、禁用不透明度 0.45、按压位移 0.5px、浮层不透明度 0.92 都没有 `StyleTokens` 字段。`ui` 需要焦点环与禁用值。需决定是否作为新令牌加入契约（令牌只增不删）。
+2. **设计稿对齐测试缺少输入。** 规格要求 CI 比较“仓库内导出的变量清单”，仓库中目前没有该文件，也没有约定其格式与导出者。在该文件存在前，本施工单不实现设计稿对齐测试。
+3. **半透明背景的对比度。** 规格只规定透明前景先合成。外部调色板的 `surface/*` 或 `accent/default` 可能带透明度；T2 对半透明背景取“合成到纯白”和“合成到纯黑”两者中较低的比值。保留该算法；不要求令牌不透明，避免拒绝作者有意设计的半透明表面。
+4. **外部调色板 `id` 的取值。** 规格只禁止与内置重名，未限制空字符串、长度或字符集。T8 接受任意字符串。
+5. **`System` 的“取不到”从何而来。** GPUI 0.3.15 的 `App::window_appearance` 与 `Window::appearance` 都返回非可选的 `WindowAppearance`，无法区分“系统没有报告”。`ui` 何时传 `None` 需在 `ui` 施工单中确定。
 
 规格原有的“外部调色板的位置与发现”和“字号与 `fontScale`”两项不影响本包实现，仍在 [规格 › 待定问题](../modules/theme.md#待定问题) 中跟踪。
