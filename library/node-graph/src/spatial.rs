@@ -6,6 +6,7 @@ use crate::contracts::{NodeId, Point, PortRef, PortSide, Rect};
 const INDEX_CELL_SIZE: f32 = 256.0;
 const INDEX_MAX_CELLS_PER_ITEM: u128 = 64;
 const PORT_CELL_SIZE: f32 = 32.0;
+const PORT_QUERY_MAX_RADIUS: f32 = 1024.0;
 
 #[derive(Clone, Debug)]
 struct IndexEntry<K> {
@@ -191,6 +192,7 @@ impl PortGrid {
         if !radius.is_finite() || radius < 0.0 {
             return None;
         }
+        let radius = radius.min(PORT_QUERY_MAX_RADIUS);
         let (min_x, max_x) = cell_range(point.x - radius, point.x + radius, PORT_CELL_SIZE);
         let (min_y, max_y) = cell_range(point.y - radius, point.y + radius, PORT_CELL_SIZE);
         let radius_squared = radius * radius;
@@ -579,6 +581,24 @@ mod tests {
         );
         assert_eq!(grid.nearest(Point::new(0.0, 0.0), f32::NAN, None), None);
         assert_eq!(grid.nearest(Point::new(0.0, 0.0), -1.0, None), None);
+    }
+
+    #[test]
+    fn huge_radius_is_bounded() {
+        let mut grid = PortGrid::new();
+        let port = PortRef {
+            node: NodeId::new("node"),
+            port: PortId::new("out"),
+        };
+        let node = port.node.clone();
+        grid.set_node_ports(
+            &node,
+            vec![(port.clone(), Point::new(0.0, 0.0), PortSide::Right, (0, 0))],
+        );
+        let started = Instant::now();
+        let hit = grid.nearest(Point::new(0.0, 0.0), f32::MAX, None);
+        assert!(started.elapsed().as_secs() < 1);
+        assert_eq!(hit.map(|hit| hit.port), Some(port));
     }
 
     #[test]

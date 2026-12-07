@@ -451,7 +451,7 @@ pub(crate) fn marquee_selects(node: Rect, marquee: Rect, rule: MarqueeRule) -> b
   4. 在 `edge_path.rs` 实现 `EdgeStyle::Polyline`：源边为 `Left`/`Right` 时 `points = [from, (mx, from.y), (mx, to.y), to]`，`mx = (from.x + to.x) / 2`；为 `Top`/`Bottom` 时 `points = [from, (from.x, my), (to.x, my), to]`。`samples = points`。
   5. `bounds` 取 `samples` 的包围盒；`distance_to` 取点到相邻采样点线段的最小距离。
   6. 在 `spatial.rs` 实现 `SpatialIndex`：均匀网格，单元边长常量 `INDEX_CELL_SIZE = 256.0`，单元键 `(i32, i32)`；一个项覆盖超过 64 个单元时改放进「超大项」列表，每次查询都检查它。`query` 返回与查询矩形闭区间相交（含零面积矩形贴边）的项，去重后按 `order` 升序，`order` 相同时按插入先后。
-  7. 在 `spatial.rs` 实现 `PortGrid`：单元边长常量 `PORT_CELL_SIZE = 32.0`；`nearest` 遍历覆盖 `[point − radius, point + radius]` 的全部单元，跳过 `exclude`，候选条件为距离平方 `<= radius²`，取距离平方最小者，相等时取 `(节点序号, 端口序号)` 字典序较小者。`radius` 非有限或 `< 0` 时返回 `None`。
+  7. 在 `spatial.rs` 实现 `PortGrid`：单元边长常量 `PORT_CELL_SIZE = 32.0`；`nearest` 遍历覆盖 `[point − radius, point + radius]` 的全部单元，跳过 `exclude`，候选条件为距离平方 `<= radius²`，取距离平方最小者，相等时取 `(节点序号, 端口序号)` 字典序较小者。查询前把 `radius` 夹到 `PORT_QUERY_MAX_RADIUS = 1024.0` 世界单位（约 65×65 个单元），巨大有限半径不会遍历海量单元。`radius` 非有限或 `< 0` 时返回 `None`。
   8. 在 `spatial.rs` 实现 `marquee_selects`：`Partial` 要求 `intersection_area > 0`，`Contain` 要求 `marquee.contains_rect(node)`。零尺寸节点在 `Partial` 下永不入选，在 `Contain` 下位于框内即入选。
 - **注意事项与陷阱**：
   - 旧补丁按吸附半径设格宽、只查九宫格；这里改为固定格宽、按半径覆盖单元，查询结果相同，但端口网格不必随 `GraphConfig.connection_radius` 重建。旧补丁的 `reach = radius + 250` 节点包围盒过滤对边上的端口不起作用，丢弃。
@@ -469,9 +469,10 @@ pub(crate) fn marquee_selects(node: Rect, marquee: Rect, rule: MarqueeRule) -> b
     - `port_tie_prefers_lower_order`：两个端口重叠时返回序号较小者。
     - `excluded_port_is_skipped`。
     - `invalid_radius_returns_none`：半径 `NaN` 与 `-1`。
+    - `huge_radius_is_bounded`：半径 `f32::MAX` 在 1 秒内返回并命中端口。
     - `marquee_partial_and_contain_rules`：贴边零面积不入选，重叠 1 单位入选，`Contain` 要求完全包含，零尺寸节点的两种规则。
     - `port_query_timing_report`：标 `#[ignore]`，5000 个节点各 4 个端口，10000 次查询，把平均与 p95 耗时（微秒）用 `writeln!` 写到 `std::io::stderr()`，写入失败时测试失败；供 T9 的人工计时使用。
-- **完成条件**：`cargo test -p node-graph --lib --locked edge_path::` 报告 4 passed；`cargo test -p node-graph --lib --locked spatial::` 报告 7 passed、1 ignored；`cargo build -p node-graph --locked` 成功；实施者规则第 9 条的中间警告检查无输出。
+- **完成条件**：`cargo test -p node-graph --lib --locked edge_path::` 报告 4 passed；`cargo test -p node-graph --lib --locked spatial::` 报告 8 passed、1 ignored；`cargo build -p node-graph --locked` 成功；实施者规则第 9 条的中间警告检查无输出。
 
 ### T4 `GraphData` 受控投影
 
@@ -609,7 +610,7 @@ pub(crate) fn paint_marquee(marquee: Rect, viewport: Viewport, origin: PixelPoin
   1. 在 `element.rs` 把 `into_element` 改为返回 `div().id(id).size_full().relative().overflow_hidden().on_drop::<ExternalPaths>(…).child(GraphCanvas { … })`。拖放回调把 `window.mouse_position()` 减去元素原点再换成世界坐标，原点经一个 `Rc<Cell<PixelPoint>>` 从 `GraphCanvas` 的 `prepaint` 传给回调，回调发出 `GraphEvent::Drop { position, payload: DropPayload::Files(paths) }`。
   2. `GraphCanvas::id` 返回 `Some(ElementId::Name("node-graph-canvas".into()))`；`request_layout` 请求 `size_full` 的布局。
   3. `prepaint`：读取 `graph.read(cx)`；用 `sanitize_config` 与 `sanitize_viewport` 净化输入，新问题按原因记一次 `warn`；用 `visible_world_rect(viewport, 元素尺寸, OVERSCAN_PX)` 查询可见节点与连线；用 `draw_order` 排序；先 `window.insert_hitbox(bounds, HitboxBehavior::Normal)`，再处理节点，使节点内容的命中区在画布之上。
-  4. 对每个可见节点：调用解析器 `detail_level(zoom)`，调用 `node_renderer(&id, level, window, cx)`；在 `window.with_rem_size(Some(基准 rem × zoom), …)` 内调用 `layout_as_root`，有尺寸时可用空间为 `(size − 2 × node_padding) × zoom` 的确定值，无尺寸时为 `MinContent`；再在同一 rem 下 `prepaint_at(内容原点)`。拖动预览中的节点用 `Preview.moved` 的位置，缩放预览中的节点用 `Preview.resized` 的尺寸。
+  4. 对每个可见节点：调用解析器 `detail_level(zoom)`，调用 `node_renderer(&id, level, window, cx)`；在 `window.with_rem_size(Some(基准 rem × zoom), …)` 内调用 `layout_as_root`，有尺寸时可用空间为 `(size − 2 × node_padding) × zoom` 的确定值，无尺寸时为 `MinContent`；再在同一 rem 下 `prepaint_at(内容原点)`。拖动预览中的节点用 `Preview.moved` 的位置，缩放预览中的节点用 `Preview.resized` 的尺寸，端口圆点用同一预览位置与尺寸计算。
   5. 测量：内容布局尺寸除以 `zoom` 再加 `2 × node_padding` 得外框世界尺寸。与 `GraphNode.size` 在任一维相差超过 0.5，且与上次上报值不同，就记入状态并用 `window.defer(cx, …)` 发出 `NodeMeasured`。
   6. `prepaint` 末尾构造 `Rc<FrameInputs>`（净化后的配置、视口、选择、图实体、元素边界和两个回调），连同命中区、已布局的节点元素、可见连线列表放进 `CanvasFrame` 返回。
   7. `paint`：先调用 `interaction::register_listeners(状态.interaction, hitbox, frame.inputs, window)` 登记监听（`Window::on_mouse_event` 只能在 paint 阶段调用）；再在 `window.with_content_mask(Some(ContentMask { bounds }), …)` 内依次画背景与网格、可见连线、节点（外框 → 在同一 rem 下 `paint` 内容 → 端口）、选中且可缩放节点右下角 10 px 方形手柄、连线预览、框选矩形。
@@ -682,7 +683,7 @@ pub(crate) const MIN_NODE_SIZE: f32 = 10.0;
   | 左键按下 | 端口（`PORT_HIT_RADIUS_PX / zoom` 内）> 选中的可缩放节点的右下角手柄 > 最上层节点 > 连线（`EDGE_HIT_TOLERANCE_PX / zoom` 内）> 空白 | 进入对应的「按下」状态，尚不发事件 |
   | 左键拖过 `DRAG_THRESHOLD_PX` | 按下在节点上 | 节点已选中时拖动全部选中且 `draggable` 的节点，否则只拖该节点（`selectNodesOnDrag = false`）；`draggable = false` 的节点不动；预览位置为 `snap_point(起点 + 指针位移 / zoom)`，逐节点吸附 |
   | 左键松开 | 节点拖动中 | 发出一次 `NodesMoved`，含全部被拖节点的最终位置；清空预览 |
-  | 左键拖动并松开 | 按下在端口上 | 预览随指针；`nearest_port(指针世界坐标, connection_radius, Some(起点))` 命中且校验器返回 `true`（未设置校验器视为 `true`）时为合法目标。松开时合法则发出 `Connected { from, to }`；不合法且指针下没有节点时发出 `ConnectionDropped { from, position }`；不合法且指针在节点上时不发事件 |
+  | 左键拖动并松开 | 按下在端口上 | 预览随指针；`nearest_port(指针世界坐标, connection_radius / viewport.zoom, Some(起点))` 命中且校验器返回 `true`（未设置校验器视为 `true`）时为合法目标。松开时合法则发出 `Connected { from, to }`；不合法且指针下没有节点时发出 `ConnectionDropped { from, position }`；不合法且指针在节点上时不发事件 |
   | 左键拖动并松开 | 按下在缩放手柄上 | 预览尺寸为起始尺寸加位移 / zoom，每维不小于 `MIN_NODE_SIZE`；松开时发出一次 `NodeResized` |
   | 左键拖动 | 按下在空白、`tool == Marquee` | 框选：预览矩形为起点与当前点的世界矩形，`nodes_in_marquee` 结果变化时发出 `SelectionChanged`（旧版框选实时更新选择） |
   | 左键拖动 | `tool == Pan` | 平移：视口为起始视口加总位移，每次移动发出 `ViewportChanged` |
@@ -721,6 +722,8 @@ pub(crate) const MIN_NODE_SIZE: f32 = 10.0;
   - `click_node_selects_it`、`click_blank_clears_selection`、`click_edge_selects_it`。
   - `marquee_selects_partially_overlapping_nodes`：框只覆盖节点一角也入选；拖动中选择事件随框变化。
   - `connection_accepted_by_validator_emits_connected`。
+  - `connection_snap_radius_is_screen_constant_at_min_zoom`、`connection_snap_radius_is_screen_constant_at_max_zoom`：缩放 0.2 与 8 时，距目标端口 10 px 松手都连成、30 px 都不连成，吸附距离以屏幕像素计。
+  - `huge_connection_radius_is_bounded`：`connection_radius = 1e30` 时拖动连线能完成并连成，不遍历海量端口网格单元。
   - `connection_rejected_or_released_on_blank_emits_dropped`：校验器返回 `false` 且松手处为空白时得到 `ConnectionDropped`；松手处在节点上时没有事件。
   - `right_click_reports_context_target`：节点、连线、空白三种目标。
   - `double_click_activates_node_and_edge`。
@@ -732,7 +735,7 @@ pub(crate) const MIN_NODE_SIZE: f32 = 10.0;
   - `file_drop_reports_world_position`。
   - `delete_emits_edge_remove_requested`：选中连线后 Delete 与 Backspace 各发出一次，携带全部选中连线。
   - `lost_button_cancels_drag`：移动事件的 `pressed_button` 为 `None` 后松开，没有 `NodesMoved`，预览清空。
-- **完成条件**：`cargo test -p node-graph --test integration --locked interaction::` 报告 20 passed；实施者规则第 9 条的中间警告检查无输出，剩余警告只能来自 T8 才调用的 `fit_viewport`、`center_viewport`、`content_bounds`；`cargo fmt --check` 无输出。
+- **完成条件**：`cargo test -p node-graph --test integration --locked interaction::` 报告 23 passed；实施者规则第 9 条的中间警告检查无输出，剩余警告只能来自 T8 才调用的 `fit_viewport`、`center_viewport`、`content_bounds`；`cargo fmt --check` 无输出。
 
 ### T7 虚拟化与计数测试
 
