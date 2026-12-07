@@ -25,7 +25,7 @@
 - `library/` 包不依赖 `crates/` 下任何 crate，也不依赖 `types`、`logging`。日志直接用 `tracing` 宏，带结构化字段，默认 target 不覆盖。禁止在任何级别记录原文、叶子文本、搜索词、链接地址、图片地址或图片数据；只记录 ID、计数、字节数、耗时和固定类别字符串。逐键、逐帧、逐次组合的事件最多 `trace`。
 - 控件不产生任何界面文案。需要展示给用户的错误由 `ui` 按 `EditError` 变体取本地化文案（键见任务 1）。无障碍标签可以保留英文。
 - 迁移行为前先用 `git -C <主检出路径> show master:<路径>` 阅读各任务列出的 `master` 符号；不要把 TypeScript 粘贴进 Rust。
-- 每个任务结束时 `cargo build -p rich-text` 必须成功。任务 1 至 11 之间，尚未接线的内部函数和枚举变体会产生 `dead_code` 警告（例如任务 10 之前的 `parse_fragment`、任务 11 之前的表格操作），这是允许的中间状态；任务 8、10、11 全部合入后，除第 7 节列出的两处 `expect` 外不得再有任何警告。任何时候都不得用 `allow` 抑制警告。
+- 每个任务结束时 `cargo build -p rich-text` 必须成功。任务 1 至 11 之间，尚未接线的内部函数和枚举变体会产生 `dead_code` 警告（例如任务 10 之前的 `parse_fragment`、任务 11 之前的表格操作），这是允许的中间状态；任务 8、10、11 全部合入后不得再有任何警告。任何时候都不得用 `allow` 抑制警告。
 - 用每个任务“完成条件”中的命令验证，并如实报告结果与跳过项。
 
 ## 3. 依赖图与并行
@@ -873,7 +873,7 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
   - `transaction_apply_and_reverse_restore_blocks`、`apply_rejects_mismatched_block_ids`
   - `edited_block_keeps_id_gap_source_and_baseline`
   - `word_and_grapheme_movement_cross_leaves`、`selected_text_joins_leaves_and_blocks`
-- **完成条件**　`cargo test -p rich-text --lib editing::tests` 报告 25 passed；`cargo build -p rich-text` 成功。
+- **完成条件**　`cargo test -p rich-text --lib editing::tests` 报告 26 passed；`cargo build -p rich-text` 成功。
 
 ### 任务 6　编辑会话：撤销重做与 `edited_source`
 
@@ -1249,7 +1249,7 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
 | `cargo fmt --check` | 无输出，退出码 0 |
 | `cargo build -p rich-text` | 成功，无警告 |
 | `cargo build -p rich-text --examples` | 成功 |
-| `cargo test -p rich-text` | 全部通过；单元测试与 `editor`、`ime`、`interaction`、`table` 四个集成测试目标均有结果，单元测试 88 passed，集成测试 42 passed（`editor` 12、`ime` 12、`interaction` 10、`table` 8） |
+| `cargo test -p rich-text` | 全部通过；单元测试与 `editor`、`ime`、`interaction`、`table` 四个集成测试目标均有结果，单元测试 89 passed，集成测试 42 passed（`editor` 12、`ime` 12、`interaction` 10、`table` 8） |
 | `cargo clippy -p rich-text --all-targets -- --deny warnings` | 无警告，不允许任何 `expect(dead_code)` 或 `allow` 抑制 |
 | `cargo metadata --format-version 1 --locked --no-deps \| jq -r '.packages[] \| select(.name == "rich-text") \| .dependencies[] \| select(.path != null) \| .name'` | 只输出 `theme`（证明不依赖 `crates/`、`types`、`logging`） |
 | `cargo tree -p rich-text -e normal --prefix none --locked \| grep -E '^(logging\|types\|canvas\|workspace\|agent\|providers\|media\|local-models\|text\|connectors\|plugins\|scene\|trumanmap\|app\|ui) v'` | 无输出 |

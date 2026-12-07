@@ -611,9 +611,14 @@ fn delete_range(
         .iter()
         .position(|block| block.id == end.block)
         .ok_or(EditError::InvalidEdit)?;
+    if start_index != end_index
+        && (matches!(blocks[start_index].content, BlockContent::Table(_))
+            || matches!(blocks[end_index].content, BlockContent::Table(_)))
+    {
+        return Err(EditError::InvalidEdit);
+    }
     if start_index == end_index {
-        let is_table = matches!(blocks[start_index].content, BlockContent::Table(_));
-        if is_table && start.leaf != end.leaf {
+        if matches!(blocks[start_index].content, BlockContent::Table(_)) && start.leaf != end.leaf {
             let selection = Selection {
                 anchor: start,
                 head: end,
@@ -1853,6 +1858,25 @@ mod tests {
         );
         assert_eq!(document.blocks.len(), 1);
         assert_eq!(first_leaf(&document).text, "oree");
+    }
+
+    #[test]
+    fn cross_table_selection_delete_is_rejected() {
+        let document = open("| a | b |\n|---|---|\n| c | d |\n\nparagraph\n");
+        let selection = Selection {
+            anchor: position(&document, 0, 1, 0),
+            head: position(&document, 1, 0, 0),
+        };
+        let result = plan(
+            &document,
+            &selection,
+            None,
+            EditOperation::Delete(Direction::Backward, Granularity::Grapheme),
+        );
+        assert!(matches!(result, Err(EditError::InvalidEdit)));
+        assert_eq!(document.blocks.len(), 2);
+        assert_eq!(document.blocks[0].content.leaves()[1].text, "b");
+        assert_eq!(document.blocks[1].content.leaves()[0].text, "paragraph");
     }
 
     #[test]
