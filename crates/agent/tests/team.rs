@@ -463,21 +463,19 @@ impl ModelStream for ScriptedModel {
     }
 }
 
-struct BarrierModel {
+struct UsageModel {
     calls: AtomicU64,
-    barrier: Arc<tokio::sync::Barrier>,
 }
 
-impl BarrierModel {
+impl UsageModel {
     fn new() -> Self {
         Self {
             calls: AtomicU64::new(0),
-            barrier: Arc::new(tokio::sync::Barrier::new(2)),
         }
     }
 }
 
-impl ModelStream for BarrierModel {
+impl ModelStream for UsageModel {
     fn stream(
         &self,
         _selection: ModelSelection,
@@ -485,24 +483,28 @@ impl ModelStream for BarrierModel {
         _cancel: types::CancellationToken,
     ) -> futures::future::BoxFuture<'_, Result<ModelEvents, providers::ProviderError>> {
         let index = self.calls.fetch_add(1, Ordering::SeqCst);
-        let barrier = self.barrier.clone();
         Box::pin(async move {
             let events: ModelEvents = match index {
                 0 => Box::pin(stream::iter(vec![
                     Ok(providers::TextEvent::ToolCallStarted {
                         block_id: "block-sub".to_owned(),
                         call_id: "call-sub".to_owned(),
-                        name: "subAgent".to_owned(),
+                        name: "spawn_agent".to_owned(),
                     }),
                     Ok(providers::TextEvent::ToolCallFinished {
                         block_id: "block-sub".to_owned(),
                         call_id: "call-sub".to_owned(),
-                        arguments: json!({
-                            "tasks": [
-                                {"name": "first", "task": "first task"},
-                                {"name": "second", "task": "second task"}
-                            ]
-                        }),
+                        arguments: json!({"name": "first", "task": "first task"}),
+                    }),
+                    Ok(providers::TextEvent::ToolCallStarted {
+                        block_id: "block-sub-2".to_owned(),
+                        call_id: "call-sub-2".to_owned(),
+                        name: "spawn_agent".to_owned(),
+                    }),
+                    Ok(providers::TextEvent::ToolCallFinished {
+                        block_id: "block-sub-2".to_owned(),
+                        call_id: "call-sub-2".to_owned(),
+                        arguments: json!({"name": "second", "task": "second task"}),
                     }),
                     Ok(providers::TextEvent::Finished {
                         reason: providers::FinishReason::ToolCalls,
@@ -510,7 +512,6 @@ impl ModelStream for BarrierModel {
                 ])),
                 1 | 2 => {
                     let usage = stream::once(async move {
-                        barrier.wait().await;
                         Ok(providers::TextEvent::Usage(providers::TokenUsage::new(
                             index * 10,
                             index,
@@ -644,31 +645,26 @@ fn tool_results(snapshot: &SessionSnapshot, name: &str) -> Vec<ToolCallView> {
 
 fn session_bytes(id: &str, parent: Option<&str>, records: Vec<(&str, Value)>) -> Vec<u8> {
     let mut header = json!({
-        "type": "session",
+        "format": "openflow-session",
+        "version": 1,
         "id": id,
         "timestamp": "2026-01-01T00:00:00.000Z",
         "cwd": "/tmp/agent-team-test",
-        "version": 3,
     });
     if let Some(parent) = parent {
         header["parentSession"] = json!(parent);
     }
     let mut output = header.to_string();
     output.push('\n');
-    let mut previous: Option<String> = None;
     for (index, (custom_type, data)) in records.into_iter().enumerate() {
-        let entry_id = format!("{id}-{index}");
         let entry = json!({
-            "type": "custom",
-            "id": entry_id,
-            "parentId": previous,
+            "id": format!("{id}-{index}"),
             "timestamp": "2026-01-01T00:00:01.000Z",
             "customType": custom_type,
             "data": data,
         });
         output.push_str(&entry.to_string());
         output.push('\n');
-        previous = Some(entry_id);
     }
     output.into_bytes()
 }
@@ -689,8 +685,8 @@ fn subagent_info(file: &str, parent: &str, name: &str) -> Value {
 }
 
 #[tokio::test]
-async fn subagent_tasks_run_concurrently_and_merge_usage() {
-    let model = Arc::new(BarrierModel::new());
+async fn spawn_agent_runs_children_and_reports_usage() {
+    let model = Arc::new(UsageModel::new());
     let runtime = AgentRuntime::new(dependencies(
         model,
         Arc::new(StoryboardTeams::default()),
@@ -703,17 +699,23 @@ async fn subagent_tasks_run_concurrently_and_merge_usage() {
     let outcome = drive(&runtime, &session, "delegate both").await;
     assert!(matches!(outcome, RunOutcome::Completed));
     let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
-    let results = tool_results(&snapshot, "subAgent");
-    let call = results.first().expect("subagent tool result");
-    assert_eq!(call.status, ToolStatus::Success);
-    let value: Value = serde_json::from_str(call.result.as_deref().unwrap_or_default()).unwrap();
-    assert_eq!(value["tasks"][0]["name"], "first");
-    assert_eq!(value["tasks"][0]["status"], "completed");
-    assert_eq!(value["tasks"][1]["name"], "second");
-    assert_eq!(value["tasks"][1]["status"], "completed");
-    assert_ne!(value["tasks"][0]["file"], value["tasks"][1]["file"]);
-    assert_eq!(value["usage"]["input"], 30);
-    assert_eq!(value["usage"]["output"], 3);
+    let results = tool_results(&snapshot, "spawn_agent");
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0].status, ToolStatus::Success);
+    assert_eq!(results[1].status, ToolStatus::Success);
+    let first: Value =
+        serde_json::from_str(results[0].result.as_deref().unwrap_or_default()).unwrap();
+    let second: Value =
+        serde_json::from_str(results[1].result.as_deref().unwrap_or_default()).unwrap();
+    assert_eq!(first["name"], "first");
+    assert_eq!(first["status"], "completed");
+    assert_eq!(second["name"], "second");
+    assert_eq!(second["status"], "completed");
+    assert_ne!(first["file"], second["file"]);
+    assert_eq!(first["usage"]["input"], 10);
+    assert_eq!(first["usage"]["output"], 1);
+    assert_eq!(second["usage"]["input"], 20);
+    assert_eq!(second["usage"]["output"], 2);
 }
 
 #[tokio::test]
@@ -723,19 +725,17 @@ async fn remote_team_input_required_continues_with_original_ids() {
             providers::TextEvent::ToolCallStarted {
                 block_id: "block-remote-1".to_owned(),
                 call_id: "remote-1".to_owned(),
-                name: "subAgent".to_owned(),
+                name: "spawn_agent".to_owned(),
             },
             providers::TextEvent::ToolCallFinished {
                 block_id: "block-remote-1".to_owned(),
                 call_id: "remote-1".to_owned(),
                 arguments: json!({
-                    "tasks": [{
-                        "name": "remote",
-                        "task": "draft a scene",
-                        "team": "remoteTeam",
-                        "taskId": "task-1",
-                        "contextId": "context-1"
-                    }]
+                    "name": "remote",
+                    "task": "draft a scene",
+                    "team": "remoteTeam",
+                    "taskId": "task-1",
+                    "contextId": "context-1"
                 }),
             },
             providers::TextEvent::Finished {
@@ -746,19 +746,17 @@ async fn remote_team_input_required_continues_with_original_ids() {
             providers::TextEvent::ToolCallStarted {
                 block_id: "block-remote-2".to_owned(),
                 call_id: "remote-2".to_owned(),
-                name: "subAgent".to_owned(),
+                name: "spawn_agent".to_owned(),
             },
             providers::TextEvent::ToolCallFinished {
                 block_id: "block-remote-2".to_owned(),
                 call_id: "remote-2".to_owned(),
                 arguments: json!({
-                    "tasks": [{
-                        "name": "remote",
-                        "task": "the answer is blue",
-                        "team": "remoteTeam",
-                        "taskId": "task-1",
-                        "contextId": "context-1"
-                    }]
+                    "name": "remote",
+                    "task": "the answer is blue",
+                    "team": "remoteTeam",
+                    "taskId": "task-1",
+                    "contextId": "context-1"
                 }),
             },
             providers::TextEvent::Finished {
@@ -798,18 +796,18 @@ async fn remote_team_input_required_continues_with_original_ids() {
     let outcome = drive(&runtime, &session, "ask the remote team").await;
     assert!(matches!(outcome, RunOutcome::Completed));
     let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
-    let results = tool_results(&snapshot, "subAgent");
+    let results = tool_results(&snapshot, "spawn_agent");
     assert_eq!(results.len(), 2);
     let first: Value =
         serde_json::from_str(results[0].result.as_deref().unwrap_or_default()).unwrap();
-    assert_eq!(first["tasks"][0]["status"], "inputRequired");
-    assert_eq!(first["tasks"][0]["taskId"], "task-1");
-    assert_eq!(first["tasks"][0]["contextId"], "context-1");
-    assert_eq!(first["tasks"][0]["result"], "which color?");
+    assert_eq!(first["status"], "inputRequired");
+    assert_eq!(first["taskId"], "task-1");
+    assert_eq!(first["contextId"], "context-1");
+    assert_eq!(first["result"], "which color?");
     let second: Value =
         serde_json::from_str(results[1].result.as_deref().unwrap_or_default()).unwrap();
-    assert_eq!(second["tasks"][0]["status"], "completed");
-    assert_eq!(second["tasks"][0]["result"], "blue storyboard");
+    assert_eq!(second["status"], "completed");
+    assert_eq!(second["result"], "blue storyboard");
     assert_eq!(second["usage"]["input"], 5);
     let requests = remote.requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
@@ -824,17 +822,15 @@ async fn local_team_entry_receives_member_instructions() {
             providers::TextEvent::ToolCallStarted {
                 block_id: "block-team".to_owned(),
                 call_id: "team-1".to_owned(),
-                name: "subAgent".to_owned(),
+                name: "spawn_agent".to_owned(),
             },
             providers::TextEvent::ToolCallFinished {
                 block_id: "block-team".to_owned(),
                 call_id: "team-1".to_owned(),
                 arguments: json!({
-                    "tasks": [{
-                        "name": "storyboard",
-                        "task": "make a board",
-                        "team": "storyboardTeam"
-                    }]
+                    "name": "storyboard",
+                    "task": "make a board",
+                    "team": "storyboardTeam"
                 }),
             },
             providers::TextEvent::Finished {
@@ -992,23 +988,21 @@ async fn report_rejects_forged_parent_relationship() {
 }
 
 #[tokio::test]
-async fn subagent_rejects_unknown_team_without_running_a_child() {
+async fn spawn_agent_rejects_unknown_team_without_running_a_child() {
     let model = Arc::new(ScriptedModel::new(vec![
         vec![
             providers::TextEvent::ToolCallStarted {
                 block_id: "block-missing".to_owned(),
                 call_id: "missing-1".to_owned(),
-                name: "subAgent".to_owned(),
+                name: "spawn_agent".to_owned(),
             },
             providers::TextEvent::ToolCallFinished {
                 block_id: "block-missing".to_owned(),
                 call_id: "missing-1".to_owned(),
                 arguments: json!({
-                    "tasks": [{
-                        "name": "missing",
-                        "task": "do work",
-                        "team": "unknownTeam"
-                    }]
+                    "name": "missing",
+                    "task": "do work",
+                    "team": "unknownTeam"
                 }),
             },
             providers::TextEvent::Finished {
@@ -1038,11 +1032,11 @@ async fn subagent_rejects_unknown_team_without_running_a_child() {
     let outcome = drive(&runtime, &session, "missing team").await;
     assert!(matches!(outcome, RunOutcome::Completed));
     let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
-    let results = tool_results(&snapshot, "subAgent");
+    let results = tool_results(&snapshot, "spawn_agent");
     let value: Value =
         serde_json::from_str(results[0].result.as_deref().unwrap_or_default()).unwrap();
-    assert_eq!(value["tasks"][0]["status"], "error");
-    assert_eq!(value["tasks"][0]["result"], "agent.invalid_command");
+    assert_eq!(value["status"], "error");
+    assert_eq!(value["result"], "agent.invalid_command");
     assert_eq!(sessions.files.lock().unwrap().len(), 1);
 }
 
@@ -1097,7 +1091,7 @@ async fn peer_messages_round_trip_between_siblings() {
             providers::TextEvent::ToolCallStarted {
                 block_id: "block-list".to_owned(),
                 call_id: "list-1".to_owned(),
-                name: "listAgents".to_owned(),
+                name: "list_agents".to_owned(),
             },
             providers::TextEvent::ToolCallFinished {
                 block_id: "block-list".to_owned(),
@@ -1112,7 +1106,7 @@ async fn peer_messages_round_trip_between_siblings() {
             providers::TextEvent::ToolCallStarted {
                 block_id: "block-send".to_owned(),
                 call_id: "send-1".to_owned(),
-                name: "sendAgentMessage".to_owned(),
+                name: "send_message".to_owned(),
             },
             providers::TextEvent::ToolCallFinished {
                 block_id: "block-send".to_owned(),
@@ -1130,7 +1124,7 @@ async fn peer_messages_round_trip_between_siblings() {
             providers::TextEvent::ToolCallStarted {
                 block_id: "block-reply".to_owned(),
                 call_id: "reply-1".to_owned(),
-                name: "sendAgentMessage".to_owned(),
+                name: "followup_task".to_owned(),
             },
             providers::TextEvent::ToolCallFinished {
                 block_id: "block-reply".to_owned(),
@@ -1189,7 +1183,7 @@ async fn peer_messages_round_trip_between_siblings() {
     )));
     let (snapshot, _) = runtime.subscribe(&child).await.unwrap();
     let listed: Value = serde_json::from_str(
-        tool_results(&snapshot, "listAgents")[0]
+        tool_results(&snapshot, "list_agents")[0]
             .result
             .as_deref()
             .unwrap_or_default(),
@@ -1199,7 +1193,7 @@ async fn peer_messages_round_trip_between_siblings() {
     assert_eq!(listed["rootFile"], "root.jsonl");
     assert_eq!(listed["members"].as_array().unwrap().len(), 3);
     let sent: Value = serde_json::from_str(
-        tool_results(&snapshot, "sendAgentMessage")[0]
+        tool_results(&snapshot, "send_message")[0]
             .result
             .as_deref()
             .unwrap_or_default(),
@@ -1221,6 +1215,14 @@ async fn peer_messages_round_trip_between_siblings() {
         .await
         .unwrap();
     let (sibling_snapshot, _) = runtime.subscribe(&sibling).await.unwrap();
+    let followup: Value = serde_json::from_str(
+        tool_results(&sibling_snapshot, "followup_task")[0]
+            .result
+            .as_deref()
+            .unwrap_or_default(),
+    )
+    .unwrap();
+    assert_eq!(followup["delivery"], "queued");
     assert!(sibling_snapshot.messages.iter().any(|message| {
         message.peer_message.as_ref().is_some_and(|peer| {
             peer.from_file.as_str() == "child-a.jsonl" && peer.to_file.as_str() == "child-b.jsonl"
@@ -1229,4 +1231,410 @@ async fn peer_messages_round_trip_between_siblings() {
     assert!(sibling_snapshot.messages.iter().any(|message| {
         message.role == SessionMessageRole::Assistant && message.content == "board is blue"
     }));
+}
+
+fn tool_call(block: &str, call: &str, name: &str, arguments: Value) -> Vec<providers::TextEvent> {
+    vec![
+        providers::TextEvent::ToolCallStarted {
+            block_id: block.to_owned(),
+            call_id: call.to_owned(),
+            name: name.to_owned(),
+        },
+        providers::TextEvent::ToolCallFinished {
+            block_id: block.to_owned(),
+            call_id: call.to_owned(),
+            arguments,
+        },
+        providers::TextEvent::Finished {
+            reason: providers::FinishReason::ToolCalls,
+        },
+    ]
+}
+
+fn text_events(text: &str) -> Vec<providers::TextEvent> {
+    vec![
+        providers::TextEvent::TextDelta {
+            block_id: "text".to_owned(),
+            text: text.to_owned(),
+        },
+        providers::TextEvent::Finished {
+            reason: providers::FinishReason::Stop,
+        },
+    ]
+}
+
+fn request_contains(request: &providers::TextRequest, needle: &str) -> bool {
+    request.messages.iter().any(|message| {
+        message.blocks.iter().any(|block| match block {
+            providers::MessageBlock::Text(text) => text.contains(needle),
+            _ => false,
+        })
+    })
+}
+
+fn assistant_messages(request: &providers::TextRequest) -> usize {
+    request
+        .messages
+        .iter()
+        .filter(|message| message.role == providers::MessageRole::Assistant)
+        .count()
+}
+
+struct WaitModel;
+
+impl ModelStream for WaitModel {
+    fn stream(
+        &self,
+        _selection: ModelSelection,
+        request: providers::TextRequest,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<ModelEvents, providers::ProviderError>> {
+        Box::pin(async move {
+            let events = if request_contains(&request, "child work") {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                text_events("child done")
+            } else if assistant_messages(&request) == 0 {
+                tool_call(
+                    "block-wait",
+                    "wait-1",
+                    "wait_agent",
+                    json!({"targets": ["child.jsonl"], "timeout_ms": 5000}),
+                )
+            } else {
+                text_events("root done")
+            };
+            Ok(Box::pin(stream::iter(events.into_iter().map(Ok))) as ModelEvents)
+        })
+    }
+}
+
+struct ControlModel;
+
+impl ModelStream for ControlModel {
+    fn stream(
+        &self,
+        _selection: ModelSelection,
+        request: providers::TextRequest,
+        _cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'_, Result<ModelEvents, providers::ProviderError>> {
+        Box::pin(async move {
+            let events = if request_contains(&request, "child work") {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+                text_events("child done")
+            } else {
+                match assistant_messages(&request) {
+                    0 => tool_call(
+                        "block-interrupt",
+                        "interrupt-1",
+                        "interrupt_agent",
+                        json!({"target": "child-a.jsonl"}),
+                    ),
+                    1 => tool_call(
+                        "block-stop",
+                        "stop-1",
+                        "stop_agent",
+                        json!({"target": "child-b.jsonl"}),
+                    ),
+                    _ => text_events("root done"),
+                }
+            };
+            Ok(Box::pin(stream::iter(events.into_iter().map(Ok))) as ModelEvents)
+        })
+    }
+}
+
+async fn start_run(
+    runtime: &AgentRuntime,
+    session: &SessionHandle,
+    prompt: &str,
+) -> agent::RunHandle {
+    match runtime
+        .send(
+            session,
+            UserMessage::new(prompt),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap()
+    {
+        SendOutcome::Prepared(handle) => {
+            handle.start().unwrap();
+            handle
+        }
+        _ => panic!("unexpected send outcome"),
+    }
+}
+
+fn seed_tree(sessions: &MemorySessions, workspace: &WorkspaceId, children: &[&str]) {
+    sessions.seed(
+        workspace,
+        "root.jsonl",
+        session_bytes(
+            "root",
+            None,
+            children
+                .iter()
+                .map(|child| {
+                    (
+                        "openflowSubAgent",
+                        subagent_info(child, "root.jsonl", child.trim_end_matches(".jsonl")),
+                    )
+                })
+                .collect(),
+        ),
+    );
+    for child in children {
+        sessions.seed(
+            workspace,
+            child,
+            session_bytes(
+                child.trim_end_matches(".jsonl"),
+                Some("root.jsonl"),
+                vec![(
+                    "openflowSubAgentInfo",
+                    subagent_info(child, "root.jsonl", child.trim_end_matches(".jsonl")),
+                )],
+            ),
+        );
+    }
+}
+
+#[tokio::test]
+async fn spawn_agent_creates_child_listed_by_list_agents() {
+    let model = Arc::new(ScriptedModel::new(vec![
+        tool_call(
+            "block-spawn",
+            "spawn-1",
+            "spawn_agent",
+            json!({"name": "writer", "task": "write a line"}),
+        ),
+        text_events("line"),
+        tool_call("block-list", "list-1", "list_agents", json!({})),
+        text_events("done"),
+    ]));
+    let sessions = Arc::new(MemorySessions::new());
+    let runtime = AgentRuntime::new(dependencies(
+        model,
+        Arc::new(StoryboardTeams::default()),
+        Arc::new(RemoteTeams::new(Vec::new())),
+        sessions.clone(),
+        Vec::new(),
+    ))
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let outcome = drive(&runtime, &session, "spawn a writer").await;
+    assert!(matches!(outcome, RunOutcome::Completed));
+    let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
+    let spawned: Value = serde_json::from_str(
+        tool_results(&snapshot, "spawn_agent")[0]
+            .result
+            .as_deref()
+            .unwrap_or_default(),
+    )
+    .unwrap();
+    assert_eq!(spawned["status"], "completed");
+    assert_eq!(spawned["result"], "line");
+    let file = spawned["file"].as_str().expect("child file").to_owned();
+    let listed: Value = serde_json::from_str(
+        tool_results(&snapshot, "list_agents")[0]
+            .result
+            .as_deref()
+            .unwrap_or_default(),
+    )
+    .unwrap();
+    let member = listed["members"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|member| member["file"] == file)
+        .expect("listed child");
+    assert_eq!(member["name"], "writer");
+    assert_eq!(member["status"], "completed");
+    assert_eq!(member["task"], "write a line");
+    assert_eq!(sessions.files.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn wait_agent_returns_when_child_is_idle() {
+    let sessions = Arc::new(MemorySessions::new());
+    let workspace = workspace();
+    seed_tree(&sessions, &workspace, &["child.jsonl"]);
+    let runtime = AgentRuntime::new(dependencies(
+        Arc::new(WaitModel),
+        Arc::new(StoryboardTeams::default()),
+        Arc::new(RemoteTeams::new(Vec::new())),
+        sessions.clone(),
+        Vec::new(),
+    ))
+    .unwrap();
+    let root = runtime
+        .open_session(
+            workspace.clone(),
+            Some(SessionFile::parse("root.jsonl").unwrap()),
+        )
+        .await
+        .unwrap();
+    let child = runtime
+        .open_session(
+            workspace.clone(),
+            Some(SessionFile::parse("child.jsonl").unwrap()),
+        )
+        .await
+        .unwrap();
+    let child_run = start_run(&runtime, &child, "child work").await;
+    let outcome = drive(&runtime, &root, "wait for child").await;
+    assert!(matches!(outcome, RunOutcome::Completed));
+    let child_outcome = tokio::time::timeout(Duration::from_secs(5), child_run.completion())
+        .await
+        .expect("child timeout");
+    assert!(matches!(child_outcome, RunOutcome::Completed));
+    let (snapshot, _) = runtime.subscribe(&root).await.unwrap();
+    let waited: Value = serde_json::from_str(
+        tool_results(&snapshot, "wait_agent")[0]
+            .result
+            .as_deref()
+            .unwrap_or_default(),
+    )
+    .unwrap();
+    assert_eq!(waited["timedOut"], false);
+    assert_eq!(waited["targets"][0]["file"], "child.jsonl");
+    assert_eq!(waited["targets"][0]["status"], "idle");
+}
+
+#[tokio::test]
+async fn interrupt_agent_and_stop_agent_stop_running_children() {
+    let sessions = Arc::new(MemorySessions::new());
+    let workspace = workspace();
+    seed_tree(&sessions, &workspace, &["child-a.jsonl", "child-b.jsonl"]);
+    let runtime = AgentRuntime::new(dependencies(
+        Arc::new(ControlModel),
+        Arc::new(StoryboardTeams::default()),
+        Arc::new(RemoteTeams::new(Vec::new())),
+        sessions.clone(),
+        Vec::new(),
+    ))
+    .unwrap();
+    let root = runtime
+        .open_session(
+            workspace.clone(),
+            Some(SessionFile::parse("root.jsonl").unwrap()),
+        )
+        .await
+        .unwrap();
+    let child_a = runtime
+        .open_session(
+            workspace.clone(),
+            Some(SessionFile::parse("child-a.jsonl").unwrap()),
+        )
+        .await
+        .unwrap();
+    let child_b = runtime
+        .open_session(
+            workspace.clone(),
+            Some(SessionFile::parse("child-b.jsonl").unwrap()),
+        )
+        .await
+        .unwrap();
+    let run_a = start_run(&runtime, &child_a, "child work").await;
+    let run_b = start_run(&runtime, &child_b, "child work").await;
+    let outcome = drive(&runtime, &root, "stop the children").await;
+    assert!(matches!(outcome, RunOutcome::Completed));
+    let stopped_a = tokio::time::timeout(Duration::from_secs(5), run_a.completion())
+        .await
+        .expect("child a timeout");
+    let stopped_b = tokio::time::timeout(Duration::from_secs(5), run_b.completion())
+        .await
+        .expect("child b timeout");
+    assert!(matches!(stopped_a, RunOutcome::Cancelled));
+    assert!(matches!(stopped_b, RunOutcome::Cancelled));
+    let (snapshot, _) = runtime.subscribe(&root).await.unwrap();
+    let interrupted: Value = serde_json::from_str(
+        tool_results(&snapshot, "interrupt_agent")[0]
+            .result
+            .as_deref()
+            .unwrap_or_default(),
+    )
+    .unwrap();
+    assert_eq!(interrupted["file"], "child-a.jsonl");
+    assert_eq!(interrupted["status"], "cancelled");
+    let stopped: Value = serde_json::from_str(
+        tool_results(&snapshot, "stop_agent")[0]
+            .result
+            .as_deref()
+            .unwrap_or_default(),
+    )
+    .unwrap();
+    assert_eq!(stopped["file"], "child-b.jsonl");
+    assert_eq!(stopped["status"], "cancelled");
+    assert!(snapshot.sub_agents.iter().any(|agent| {
+        agent.file.as_str() == "child-b.jsonl" && agent.status == SubAgentStatus::Cancelled
+    }));
+}
+
+#[tokio::test]
+async fn old_agent_tool_names_are_not_registered() {
+    let model = Arc::new(ScriptedModel::new(vec![
+        vec![
+            providers::TextEvent::ToolCallStarted {
+                block_id: "block-old-sub".to_owned(),
+                call_id: "old-sub".to_owned(),
+                name: "subAgent".to_owned(),
+            },
+            providers::TextEvent::ToolCallFinished {
+                block_id: "block-old-sub".to_owned(),
+                call_id: "old-sub".to_owned(),
+                arguments: json!({"name": "child", "task": "child task"}),
+            },
+            providers::TextEvent::ToolCallStarted {
+                block_id: "block-old-list".to_owned(),
+                call_id: "old-list".to_owned(),
+                name: "listAgents".to_owned(),
+            },
+            providers::TextEvent::ToolCallFinished {
+                block_id: "block-old-list".to_owned(),
+                call_id: "old-list".to_owned(),
+                arguments: json!({}),
+            },
+            providers::TextEvent::ToolCallStarted {
+                block_id: "block-old-send".to_owned(),
+                call_id: "old-send".to_owned(),
+                name: "sendAgentMessage".to_owned(),
+            },
+            providers::TextEvent::ToolCallFinished {
+                block_id: "block-old-send".to_owned(),
+                call_id: "old-send".to_owned(),
+                arguments: json!({"target": "other.jsonl", "content": "hello"}),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::ToolCalls,
+            },
+        ],
+        text_events("done"),
+    ]));
+    let sessions = Arc::new(MemorySessions::new());
+    let runtime = AgentRuntime::new(dependencies(
+        model,
+        Arc::new(StoryboardTeams::default()),
+        Arc::new(RemoteTeams::new(Vec::new())),
+        sessions.clone(),
+        Vec::new(),
+    ))
+    .unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let outcome = drive(&runtime, &session, "use old tools").await;
+    assert!(matches!(outcome, RunOutcome::Completed));
+    let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
+    for name in ["subAgent", "listAgents", "sendAgentMessage"] {
+        let results = tool_results(&snapshot, name);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].status, ToolStatus::Error);
+        assert!(
+            results[0]
+                .result
+                .as_deref()
+                .unwrap_or_default()
+                .contains("未知工具")
+        );
+    }
+    assert_eq!(sessions.files.lock().unwrap().len(), 1);
 }

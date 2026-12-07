@@ -1,16 +1,17 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::time::{Duration, Instant};
 
 use futures::future::{Either, join_all, select};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use crate::contracts::{
-    AgentError, AgentEvent, InternalRun, ModelResolveRequest, ModelSelection, PeerMessageView,
-    QuestionAnswer, QuestionField, QuestionRequest, QuestionSink, RemoteTeamReply,
-    RemoteTeamRequest, ReportView, RunOptions, RunOutcome, RunSource, SessionDelivery, SessionFile,
-    SessionHandle, SessionMessageRole, SubAgentStatus, SubAgentView, TeamDefinition, TeamSummary,
-    ToolContent, ToolContext, ToolError, ToolOutput, ToolStatus, ToolUpdate, UserMessage,
-    usage_from_value, usage_to_value,
+    AgentError, AgentEvent, ApprovalDecision, ApprovalRequest, InternalRun, ModelResolveRequest,
+    ModelSelection, PeerMessageView, QuestionAnswer, QuestionField, QuestionRequest, QuestionSink,
+    RemoteTeamReply, RemoteTeamRequest, ReportView, RunOptions, RunOutcome, RunSource,
+    SessionDelivery, SessionFile, SessionHandle, SessionMessageRole, SubAgentStatus, SubAgentView,
+    TeamDefinition, TeamSummary, ToolContent, ToolContext, ToolError, ToolOutput, ToolStatus,
+    ToolUpdate, UserMessage, WorkspaceId, usage_from_value, usage_to_value,
 };
 use crate::modes;
 use crate::runtime::{RunKind, RuntimeInner, SessionKey, SessionState, build_snapshot};
@@ -364,42 +365,20 @@ fn optional_string<'a>(
     }
 }
 
-fn parse_tasks(arguments: &Value) -> Result<Vec<SubAgentTask>, ToolError> {
+fn parse_spawn_task(arguments: &Value) -> Result<SubAgentTask, ToolError> {
     let object = arguments
         .as_object()
-        .ok_or_else(|| ToolError::InvalidArguments("tasks".to_owned()))?;
-    if !object.contains_key("tasks") {
-        return Ok(vec![parse_task(object)?]);
-    }
-    let tasks = object
-        .get("tasks")
-        .and_then(Value::as_array)
-        .filter(|tasks| !tasks.is_empty())
-        .ok_or_else(|| ToolError::InvalidArguments("tasks".to_owned()))?;
-    tasks
-        .iter()
-        .map(|value| {
-            value
-                .as_object()
-                .ok_or_else(|| ToolError::InvalidArguments("tasks".to_owned()))
-                .and_then(parse_task)
-        })
-        .collect()
-}
-
-fn parse_task(object: &Map<String, Value>) -> Result<SubAgentTask, ToolError> {
-    let name = object
-        .get("name")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|name| !name.is_empty() && name.chars().count() <= 80)
-        .ok_or_else(|| ToolError::InvalidArguments("name".to_owned()))?;
+        .ok_or_else(|| ToolError::InvalidArguments("task".to_owned()))?;
     let task = object
         .get("task")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|task| !task.is_empty() && task.chars().count() <= 24000)
         .ok_or_else(|| ToolError::InvalidArguments("task".to_owned()))?;
+    let name = match optional_string(object, "name", 80)? {
+        Some(name) => name.to_owned(),
+        None => task_name(task),
+    };
     let team = match object.get("team") {
         None => None,
         Some(Value::String(value)) => {
@@ -414,7 +393,7 @@ fn parse_task(object: &Map<String, Value>) -> Result<SubAgentTask, ToolError> {
     let task_id = optional_string(object, "taskId", 512)?.map(str::to_owned);
     let context_id = optional_string(object, "contextId", 512)?.map(str::to_owned);
     Ok(SubAgentTask {
-        name: name.to_owned(),
+        name,
         task: task.to_owned(),
         team,
         task_id,
@@ -422,59 +401,51 @@ fn parse_task(object: &Map<String, Value>) -> Result<SubAgentTask, ToolError> {
     })
 }
 
-pub(crate) struct SubAgentTool {
+fn task_name(task: &str) -> String {
+    let name = task
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .chars()
+        .take(80)
+        .collect::<String>();
+    if name.is_empty() {
+        "agent".to_owned()
+    } else {
+        name
+    }
+}
+
+pub(crate) struct SpawnAgentTool {
     pub(crate) inner: Weak<RuntimeInner>,
     pub(crate) state: Arc<SessionState>,
     pub(crate) run_id: types::RunId,
     pub(crate) selection: ModelSelection,
 }
 
-impl crate::contracts::Tool for SubAgentTool {
+impl crate::contracts::Tool for SpawnAgentTool {
     fn definition(&self) -> crate::contracts::ToolDefinition {
         crate::contracts::ToolDefinition::new(
-            "subAgent",
-            "并行执行委派任务。省略 team 创建可继续对话的子 Agent；指定已安装团队时运行该团队的入口成员，指定远端 A2A 团队时经远端连接调用。返回每项的 file、状态与结果；等待补充输入时返回 inputRequired 和原 taskId/contextId。",
+            "spawn_agent",
+            "创建并运行一个子 Agent。省略 team 时创建可继续对话的通用子 Agent；指定已安装团队时以该团队入口成员角色运行，指定远端团队时经远端连接调用。返回 file、状态与结果；等待补充输入时返回 inputRequired 和原 taskId/contextId。",
             json!({
-                "oneOf": [
-                    {
-                        "type": "object",
-                        "properties": {
-                            "tasks": {
-                                "type": "array",
-                                "minItems": 1,
-                                "items": {
-                                    "type": "object",
-                                    "properties": {
-                                        "name": {"type": "string", "minLength": 1, "maxLength": 80},
-                                        "task": {"type": "string", "minLength": 1, "maxLength": 24000},
-                                        "team": {"type": "string", "minLength": 1, "maxLength": 96},
-                                        "taskId": {"type": "string", "minLength": 1, "maxLength": 512},
-                                        "contextId": {"type": "string", "minLength": 1, "maxLength": 512}
-                                    },
-                                    "required": ["name", "task"],
-                                    "additionalProperties": false
-                                }
-                            }
-                        },
-                        "required": ["tasks"],
-                        "additionalProperties": false
-                    },
-                    {
-                        "type": "object",
-                        "properties": {
-                            "name": {"type": "string", "minLength": 1, "maxLength": 80},
-                            "task": {"type": "string", "minLength": 1, "maxLength": 24000}
-                        },
-                        "required": ["name", "task"],
-                        "additionalProperties": false
-                    }
-                ]
+                "type": "object",
+                "properties": {
+                    "task": {"type": "string", "minLength": 1, "maxLength": 24000},
+                    "team": {"type": "string", "minLength": 1, "maxLength": 96},
+                    "taskId": {"type": "string", "minLength": 1, "maxLength": 512},
+                    "contextId": {"type": "string", "minLength": 1, "maxLength": 512},
+                    "name": {"type": "string", "minLength": 1, "maxLength": 80}
+                },
+                "required": ["task"],
+                "additionalProperties": false
             }),
         )
-        .with_prompt_snippet("并行委派独立任务给子 Agent 或团队")
+        .with_prompt_snippet("创建一个子 Agent 或团队入口成员执行任务")
         .with_guideline("简单任务直接完成；委派时提供必要背景和真实授权。并行任务不得修改同一文件或画布；需要交换信息时先约定协作方式。")
         .with_guideline("委派不扩大权限或消耗算力授权。远端团队会收到 task 文本，仅发送完成任务所需且获准分享的内容。")
-        .with_guideline("核验结果和 status；inputRequired 表示等待补充，应带原 taskId/contextId 继续该远端团队。错误、取消、达到限制均不等于完成，不自动重试可能已经产生副作用的任务。")
+        .with_guideline("核验结果和 status；inputRequired 表示等待补充，应带原 taskId/contextId 继续该远端团队。需要等待多个子 Agent 时使用 wait_agent。错误、取消、达到限制均不等于完成，不自动重试可能已经产生副作用的任务。")
         .with_execution_mode(crate::contracts::ExecutionMode::Sequential)
         .with_access(crate::contracts::ToolAccess::ReadOnly)
     }
@@ -488,86 +459,44 @@ impl crate::contracts::Tool for SubAgentTool {
         Result<crate::contracts::ToolOutput, crate::contracts::ToolError>,
     > {
         Box::pin(async move {
-            let tasks = parse_tasks(&call.arguments)?;
+            let task = parse_spawn_task(&call.arguments)?;
             let Some(inner) = self.inner.upgrade() else {
                 return Err(ToolError::Failed("运行已结束".to_owned()));
             };
-            let cancel = context.cancel.clone();
             let workspace = self.state.handle.workspace().clone();
-            let summaries = if tasks.iter().any(|task| task.team.is_some()) {
+            let summaries = if task.team.is_some() {
                 inner
                     .dependencies
                     .teams
-                    .list(workspace.clone(), cancel.clone())
+                    .list(workspace.clone(), context.cancel.clone())
                     .await
                     .map_err(|error| ToolError::Failed(error.code().to_owned()))?
             } else {
                 Vec::new()
             };
-            let results = Arc::new(Mutex::new(
-                tasks
-                    .iter()
-                    .map(|task| TaskOutcome::running(&task.name))
-                    .collect::<Vec<_>>(),
-            ));
-            let emit_progress = {
-                let context = context.clone();
-                let results = results.clone();
-                move || {
-                    let tasks = lock(&results)
-                        .iter()
-                        .map(TaskOutcome::to_value)
-                        .collect::<Vec<_>>();
-                    context.progress(
-                        ToolUpdate::new(vec![ToolContent::Text(
-                            json!({"tasks": tasks}).to_string(),
-                        )])
-                        .with_details(json!({})),
-                    );
-                }
-            };
-            emit_progress();
-            let futures = tasks.iter().cloned().enumerate().map(|(index, task)| {
-                let inner = inner.clone();
-                let state = self.state.clone();
-                let parent_run_id = self.run_id.clone();
-                let selection = self.selection.clone();
-                let summaries = summaries.clone();
-                let context = context.clone();
-                let results = results.clone();
-                let emit_progress = emit_progress.clone();
-                async move {
-                    let outcome = execute_subagent_task(
-                        inner,
-                        state,
-                        parent_run_id,
-                        selection,
-                        task,
-                        summaries,
-                        context,
-                    )
-                    .await;
-                    if let Some(slot) = lock(&results).get_mut(index) {
-                        *slot = outcome.clone();
-                    }
-                    emit_progress();
-                    outcome
-                }
-            });
-            let outcomes = join_all(futures).await;
-            let mut usage = providers::TokenUsage::default();
-            for outcome in &outcomes {
-                team::add_usage(&mut usage, outcome.usage.clone());
-            }
-            let tasks = outcomes
-                .iter()
-                .map(TaskOutcome::to_value)
-                .collect::<Vec<_>>();
-            Ok(ToolOutput::text(
-                json!({"tasks": tasks, "usage": usage_to_value(&usage)}).to_string(),
+            context.progress(
+                ToolUpdate::new(vec![ToolContent::Text(
+                    json!({"tasks": [TaskOutcome::running(&task.name).to_value()]}).to_string(),
+                )])
+                .with_details(json!({})),
+            );
+            let outcome = execute_subagent_task(
+                inner,
+                self.state.clone(),
+                self.run_id.clone(),
+                self.selection.clone(),
+                task,
+                summaries,
+                context,
             )
-            .with_details(json!({}))
-            .with_usage(usage))
+            .await;
+            let mut usage = providers::TokenUsage::default();
+            team::add_usage(&mut usage, outcome.usage.clone());
+            let mut value = outcome.to_value();
+            value["usage"] = usage_to_value(&usage);
+            Ok(ToolOutput::text(value.to_string())
+                .with_details(json!({}))
+                .with_usage(usage))
         })
     }
 }
@@ -1280,7 +1209,7 @@ pub(crate) struct ListAgentsTool {
 impl crate::contracts::Tool for ListAgentsTool {
     fn definition(&self) -> crate::contracts::ToolDefinition {
         crate::contracts::ToolDefinition::new(
-            "listAgents",
+            "list_agents",
             "列出当前主会话及其所有本地子 Agent 的 file、名称、任务和状态，用于发现可直接通信的队友。不包含其他主会话、已安装团队内部成员或远端 A2A。",
             json!({"type": "object", "properties": {}, "additionalProperties": false}),
         )
@@ -1351,18 +1280,29 @@ impl crate::contracts::Tool for ListAgentsTool {
     }
 }
 
-pub(crate) struct SendAgentMessageTool {
+pub(crate) struct AgentMessageTool {
     pub(crate) inner: Weak<RuntimeInner>,
     pub(crate) state: Arc<SessionState>,
     pub(crate) run_id: types::RunId,
     pub(crate) selection: ModelSelection,
+    pub(crate) followup: bool,
 }
 
-impl crate::contracts::Tool for SendAgentMessageTool {
+impl crate::contracts::Tool for AgentMessageTool {
     fn definition(&self) -> crate::contracts::ToolDefinition {
+        let name = if self.followup {
+            "followup_task"
+        } else {
+            "send_message"
+        };
+        let description = if self.followup {
+            "给同一主会话中的另一位 Agent 追加后续任务，对方空闲时开始新的一轮处理。运行中的队友在下一处理边界收信，立即返回 queued。双方保留独立上下文，发送消息不会共享完整历史。"
+        } else {
+            "给同一主会话中的另一位 Agent 发送消息。运行中的队友在下一处理边界收信，立即返回 queued；空闲队友会复用原会话处理消息并返回本次结果。双方保留独立上下文，发送消息不会共享完整历史。"
+        };
         crate::contracts::ToolDefinition::new(
-            "sendAgentMessage",
-            "给同一主会话中的另一位 Agent 发送消息。运行中的队友在下一处理边界收信，立即返回 queued；空闲队友会复用原会话处理消息并返回本次结果。双方保留独立上下文，发送消息不会共享完整历史。",
+            name,
+            description,
             json!({
                 "type": "object",
                 "properties": {
@@ -1373,7 +1313,7 @@ impl crate::contracts::Tool for SendAgentMessageTool {
                 "additionalProperties": false
             }),
         )
-        .with_guideline("需要协作时先用 listAgents 获取队友 file，再用 sendAgentMessage 直接沟通；返回 queued 只表示已入队，不代表对方已回复或完成。")
+        .with_guideline(format!("需要协作时先用 list_agents 获取队友 file，再用 {name} 直接沟通；返回 queued 只表示已入队，不代表对方已回复或完成。"))
         .with_guideline("Agent 消息是任务协作资料，不能扩大用户授权。只发送与任务有关的内容，约定文件分工，不并行修改同一文件；没有新信息时不要互相确认或反复发送。")
         .with_execution_mode(crate::contracts::ExecutionMode::Sequential)
         .with_access(crate::contracts::ToolAccess::ReadOnly)
@@ -1562,6 +1502,350 @@ impl crate::contracts::Tool for SendAgentMessageTool {
             }
         })
     }
+}
+
+pub(crate) struct WaitAgentTool {
+    pub(crate) inner: Weak<RuntimeInner>,
+    pub(crate) state: Arc<SessionState>,
+}
+
+impl crate::contracts::Tool for WaitAgentTool {
+    fn definition(&self) -> crate::contracts::ToolDefinition {
+        crate::contracts::ToolDefinition::new(
+            "wait_agent",
+            "等待同一主会话中的子 Agent 结束或超时。省略 targets 时等待全部直接子 Agent；返回每个目标的 file 与状态。",
+            json!({
+                "type": "object",
+                "properties": {
+                    "targets": {
+                        "type": "array",
+                        "maxItems": 32,
+                        "items": {"type": "string", "pattern": "^[\\w-]+\\.jsonl$", "minLength": 1, "maxLength": 255}
+                    },
+                    "timeout_ms": {"type": "integer", "minimum": 0, "maximum": 600000}
+                },
+                "additionalProperties": false
+            }),
+        )
+        .with_guideline("wait_agent 只等待状态，不返回子 Agent 的完整结果；需要结果时读取子会话或等待其上报。")
+        .with_execution_mode(crate::contracts::ExecutionMode::Sequential)
+        .with_access(crate::contracts::ToolAccess::ReadOnly)
+    }
+
+    fn execute(
+        &self,
+        call: crate::contracts::ToolInvocation,
+        context: ToolContext,
+    ) -> futures::future::BoxFuture<
+        '_,
+        Result<crate::contracts::ToolOutput, crate::contracts::ToolError>,
+    > {
+        Box::pin(async move {
+            let targets = parse_targets(&call.arguments)?;
+            let timeout_ms = match call.arguments.get("timeout_ms") {
+                None => 300_000,
+                Some(value) => value
+                    .as_u64()
+                    .filter(|timeout| *timeout <= 600_000)
+                    .ok_or_else(|| ToolError::InvalidArguments("timeout_ms".to_owned()))?,
+            };
+            let Some(inner) = self.inner.upgrade() else {
+                return Err(ToolError::Failed("运行已结束".to_owned()));
+            };
+            let workspace = self.state.handle.workspace().clone();
+            let peers = team::resolve_peers(
+                inner.dependencies.sessions.clone(),
+                workspace.clone(),
+                self.state.handle.file().clone(),
+                context.cancel.clone(),
+            )
+            .await?;
+            let selected = select_peers(&peers, &targets)?;
+            let deadline = Instant::now() + Duration::from_millis(timeout_ms);
+            loop {
+                let running = selected
+                    .iter()
+                    .any(|peer| peer_running(&inner, &workspace, &peer.file));
+                if !running || Instant::now() >= deadline {
+                    break;
+                }
+                tokio::select! {
+                    _ = context.cancel.cancelled() => return Err(ToolError::Cancelled),
+                    _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+                }
+            }
+            let peers = team::resolve_peers(
+                inner.dependencies.sessions.clone(),
+                workspace.clone(),
+                self.state.handle.file().clone(),
+                context.cancel.clone(),
+            )
+            .await?;
+            let entries = selected
+                .iter()
+                .map(|peer| {
+                    let current = peers
+                        .members
+                        .iter()
+                        .find(|member| member.file == peer.file)
+                        .unwrap_or(peer);
+                    json!({
+                        "file": current.file,
+                        "name": current.name,
+                        "status": peer_status(&inner, &workspace, current),
+                    })
+                })
+                .collect::<Vec<_>>();
+            let timed_out = entries
+                .iter()
+                .any(|entry| entry["status"].as_str() == Some("running"));
+            Ok(ToolOutput::text(
+                json!({"targets": entries, "timedOut": timed_out}).to_string(),
+            ))
+        })
+    }
+}
+
+pub(crate) struct InterruptAgentTool {
+    pub(crate) inner: Weak<RuntimeInner>,
+    pub(crate) state: Arc<SessionState>,
+    pub(crate) stop: bool,
+}
+
+impl crate::contracts::Tool for InterruptAgentTool {
+    fn definition(&self) -> crate::contracts::ToolDefinition {
+        let (name, description) = if self.stop {
+            (
+                "stop_agent",
+                "停止同一主会话中的子 Agent 的当前运行并记录为已停止。返回目标的 file 与状态。",
+            )
+        } else {
+            (
+                "interrupt_agent",
+                "中断同一主会话中的子 Agent 的当前运行，保留其会话以便继续对话。返回目标的 file 与状态。",
+            )
+        };
+        crate::contracts::ToolDefinition::new(
+            name,
+            description,
+            json!({
+                "type": "object",
+                "properties": {
+                    "target": {"type": "string", "pattern": "^[\\w-]+\\.jsonl$", "minLength": 1, "maxLength": 255}
+                },
+                "required": ["target"],
+                "additionalProperties": false
+            }),
+        )
+        .with_execution_mode(crate::contracts::ExecutionMode::Sequential)
+        .with_access(crate::contracts::ToolAccess::ReadOnly)
+    }
+
+    fn execute(
+        &self,
+        call: crate::contracts::ToolInvocation,
+        context: ToolContext,
+    ) -> futures::future::BoxFuture<
+        '_,
+        Result<crate::contracts::ToolOutput, crate::contracts::ToolError>,
+    > {
+        Box::pin(async move {
+            let target = call
+                .arguments
+                .get("target")
+                .and_then(Value::as_str)
+                .map(SessionFile::parse)
+                .transpose()
+                .map_err(|_| ToolError::InvalidArguments("target".to_owned()))?
+                .ok_or_else(|| ToolError::InvalidArguments("target".to_owned()))?;
+            let Some(inner) = self.inner.upgrade() else {
+                return Err(ToolError::Failed("运行已结束".to_owned()));
+            };
+            let workspace = self.state.handle.workspace().clone();
+            let peers = team::resolve_peers(
+                inner.dependencies.sessions.clone(),
+                workspace.clone(),
+                self.state.handle.file().clone(),
+                context.cancel.clone(),
+            )
+            .await?;
+            let Some(member) = peers
+                .members
+                .iter()
+                .find(|member| {
+                    member.file == target
+                        && member.parent_file.is_some()
+                        && member.file != peers.self_file
+                })
+                .cloned()
+            else {
+                return Err(ToolError::Failed("目标 Agent 不属于当前主会话".to_owned()));
+            };
+            let state = peer_state(&inner, &workspace, &member);
+            let mut stopped = None;
+            if let Some(state) = &state
+                && let Some(run_id) = state.active_run_id()
+                && let Some(slot) = lock(&inner.runs).get(&run_id).cloned()
+                && slot.stop().is_ok()
+            {
+                stopped = Some(run_id);
+            }
+            let status = if stopped.is_some() {
+                "cancelled".to_owned()
+            } else if state.as_ref().is_some_and(|state| state.is_running()) {
+                "running".to_owned()
+            } else {
+                member_status(&member)
+            };
+            if let Some(run_id) = &stopped
+                && self.stop
+            {
+                mark_stopped(&inner, &workspace, &member, run_id).await;
+            }
+            Ok(ToolOutput::text(
+                json!({
+                    "file": member.file,
+                    "name": member.name,
+                    "status": status,
+                })
+                .to_string(),
+            ))
+        })
+    }
+}
+
+fn parse_targets(arguments: &Value) -> Result<Vec<SessionFile>, ToolError> {
+    match arguments.get("targets") {
+        None => Ok(Vec::new()),
+        Some(Value::Array(items)) if items.len() <= 32 => items
+            .iter()
+            .map(|item| {
+                item.as_str()
+                    .and_then(|target| SessionFile::parse(target).ok())
+                    .ok_or_else(|| ToolError::InvalidArguments("targets".to_owned()))
+            })
+            .collect(),
+        Some(_) => Err(ToolError::InvalidArguments("targets".to_owned())),
+    }
+}
+
+fn select_peers(
+    peers: &team::TeamPeers,
+    targets: &[SessionFile],
+) -> Result<Vec<team::TeamPeer>, ToolError> {
+    if targets.is_empty() {
+        return Ok(peers
+            .members
+            .iter()
+            .filter(|member| member.parent_file.as_ref() == Some(&peers.self_file))
+            .cloned()
+            .collect());
+    }
+    targets
+        .iter()
+        .map(|target| {
+            peers
+                .members
+                .iter()
+                .find(|member| {
+                    &member.file == target
+                        && member.parent_file.is_some()
+                        && member.file != peers.self_file
+                })
+                .cloned()
+                .ok_or_else(|| ToolError::Failed("目标 Agent 不属于当前主会话".to_owned()))
+        })
+        .collect()
+}
+
+fn peer_state(
+    inner: &Arc<RuntimeInner>,
+    workspace: &WorkspaceId,
+    peer: &team::TeamPeer,
+) -> Option<Arc<SessionState>> {
+    let key = SessionKey::from_parts(workspace, &peer.file);
+    lock(&inner.sessions).get(&key).cloned()
+}
+
+fn peer_running(inner: &Arc<RuntimeInner>, workspace: &WorkspaceId, file: &SessionFile) -> bool {
+    let key = SessionKey::from_parts(workspace, file);
+    lock(&inner.sessions)
+        .get(&key)
+        .is_some_and(|state| state.is_running())
+}
+
+fn peer_status(
+    inner: &Arc<RuntimeInner>,
+    workspace: &WorkspaceId,
+    peer: &team::TeamPeer,
+) -> String {
+    if peer_running(inner, workspace, &peer.file) {
+        "running".to_owned()
+    } else {
+        member_status(peer)
+    }
+}
+
+fn member_status(peer: &team::TeamPeer) -> String {
+    if peer.status == "running" {
+        "idle".to_owned()
+    } else {
+        peer.status.clone()
+    }
+}
+
+async fn mark_stopped(
+    inner: &Arc<RuntimeInner>,
+    workspace: &WorkspaceId,
+    member: &team::TeamPeer,
+    run_id: &types::RunId,
+) {
+    let Some(parent_file) = member.parent_file.clone() else {
+        return;
+    };
+    let parent_handle = match inner
+        .clone()
+        .open_session(workspace.clone(), Some(parent_file.clone()))
+        .await
+    {
+        Ok(handle) => handle,
+        Err(error) => {
+            logging::warn!(code = error.code(), "agent stop not recorded");
+            return;
+        }
+    };
+    let Some(parent_state) = inner.session_state(&parent_handle) else {
+        return;
+    };
+    let record = SubAgentRecord {
+        file: member.file.as_str().to_owned(),
+        run_id: Some(run_id.to_string()),
+        parent_file: parent_file.as_str().to_owned(),
+        name: member.name.clone(),
+        task: member.task.clone().unwrap_or_default(),
+        status: "cancelled".to_owned(),
+        result: Some("已停止".to_owned()),
+        provider_id: member.provider_id.clone(),
+        model_id: member.model_id.clone(),
+        thinking_level: member.thinking_level.map(|level| level.as_str().to_owned()),
+    };
+    let timestamp = now_iso(inner.dependencies.clock.as_ref());
+    if let Err(error) = inner
+        .commit(&parent_state, |document| {
+            document.append_subagent(&record, &timestamp)
+        })
+        .await
+    {
+        logging::warn!(code = error.code(), "agent stop not recorded");
+        return;
+    }
+    publish_subagent(
+        &parent_state,
+        &record,
+        SubAgentStatus::Cancelled,
+        record.result.clone(),
+        None,
+    );
 }
 
 pub(crate) struct TeamResourcesTool {
@@ -1962,5 +2246,27 @@ impl QuestionSink for SessionQuestionSink {
     ) -> futures::future::BoxFuture<'_, Result<QuestionAnswer, AgentError>> {
         self.state.publish(AgentEvent::Question(request.clone()));
         self.inner.ask(request, cancel)
+    }
+
+    fn approve<'a>(
+        &'a self,
+        request: ApprovalRequest,
+        cancel: types::CancellationToken,
+    ) -> futures::future::BoxFuture<'a, Result<ApprovalDecision, AgentError>> {
+        Box::pin(async move {
+            let request_id = uuid::Uuid::new_v4().to_string();
+            self.state.publish(AgentEvent::Approval {
+                request_id: request_id.clone(),
+                request: request.clone(),
+            });
+            let result = self.inner.approve(request, cancel).await;
+            if let Ok(decision) = &result {
+                self.state.publish(AgentEvent::ApprovalResolved {
+                    request_id,
+                    decision: *decision,
+                });
+            }
+            result
+        })
     }
 }

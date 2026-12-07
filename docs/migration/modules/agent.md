@@ -2,15 +2,15 @@
 
 > 优先级：P1　负责 agent：未分配　类型：业务 crate　位置：`crates/agent/`
 
-本规格定义 `crates/agent/` 的运行时契约、会话文件格式与模块验收。回合循环、工具框架、命令与补丁工具、macOS 沙箱和多 Agent 生命周期取自 OpenAI Codex（下称 Codex）的 Rust 实现，按[Codex 来源](#codex-来源)复制并改编。会话存储、团队、自动化、提示词与宿主端口由 Openflow 编写。实施见 [agent 施工单](../tasks/agent.md)。
+本规格定义 `crates/agent/` 的运行时契约、会话文件格式与模块验收。回合循环、工具框架、命令与补丁工具、上下文压缩和子 Agent 编排由 Openflow 编写；macOS Seatbelt 策略取自 OpenAI Codex（下称 Codex）的 Rust 实现，按[Codex 来源](#codex-来源)复制。会话存储、团队、自动化、提示词与宿主端口由 Openflow 编写。实施见 [agent 施工单](../tasks/agent.md)。
 
 ## 职责
 
 Agent 的**运行时**：会话、上下文、模型流消费、工具编排、命令与补丁、子 Agent、团队、自动化、取消。模型请求通过 `providers` 完成。
 
 - **会话**：创建、续写、分支、压缩、重试、取消；会话使用 Openflow 的 JSONL 记录日志格式，见[会话文件](#会话文件)。
-- **一轮对话**：Codex 的回合（turn）循环：组装系统提示词、技能目录、上下文，调用模型，处理思考、文本、工具调用，直到完成或被打断。
-- **工具编排**：Codex 的注册表、路由、编排器与并行调度。宿主工具经 `Tool` trait 注入，支持授权、超时、取消、提问（向用户询问）。
+- **一轮对话**：Openflow 的回合（turn）循环，行为参考 Codex：组装系统提示词、技能目录、上下文，调用模型，处理思考、文本、工具调用，直到完成或被打断。
+- **工具编排**：工具注册表、路由、编排器与并行调度，行为参考 Codex。宿主工具经 `Tool` trait 注入，支持授权、超时、取消、提问（向用户询问）。
 - **待办清单**：`update_plan` 让模型维护可见的步骤清单，随 `Checklist` 事件交给界面。
 - **命令与补丁**：`exec_command`、`write_stdin` 在 macOS Seatbelt 沙箱内执行命令，`apply_patch` 经 `WorkspaceFiles` 端口修改工作区文件。命令与补丁的审批逐次向用户确认。
 - **消息队列**：运行中收到的新消息分"插话（steer）"与"追加（followUp）"，可编辑、取回、改派。队列由 Openflow 层持有，在 Codex 回合的注入点交付。
@@ -30,7 +30,7 @@ Agent 的**运行时**：会话、上下文、模型流消费、工具编排、�
 | `apps/server/src/agent/runtime/types.ts` | `AgentEvent` 联合：`plan`、`goal`、`goalRound`、`text`/`thinking`（`blockId`、`delta`、`content`、`done`）、`retry`、`compaction`、`tool`、`canvasCall`、`question`、`error`、`session`、`userMessage`、`subAgent`、`subAgentEvent`、`report`、`agentMessage`、`accepted`、`queue`、`stats`、`done`；`AgentSchedule`、`AgentAutomation*`、`AgentGoal`、`AgentMention`、`AgentSubAgent`、`AgentQueue`、`AgentStats`、`AgentContext` | 事件集合与字段语义（`ui` 依赖）；调度四种；目标状态 `active/paused/completed/blocked`；子 Agent 状态 `running/completed/error/limited/cancelled/inputRequired` | `canvasCall` 回传 HTTP 桥的形态（改为 `app` 端口） |
 | `apps/server/src/agent/runtime/sessions.ts` | 活跃会话与运行登记、停止、队列（取回、改为插话）、命令（计划、目标）、子 Agent 更新、用户消息校验（附件最多 20 个，类型限图片、视频、`text/plain` 或可读文档）、`getAgentTaskId`（任务边界：用户消息、`openflowDeletedUser`、目标轮次、发起新一轮的同伴消息）；会话文件在 `<工作区>/.agent/sessions/<名>.jsonl`，名字匹配 `^[\w-]+\.jsonl$` | 会话目录、文件名规则、任务边界规则、队列语义（已被取走但未显示的消息不能再编辑）、请求进入时即登记（停止可覆盖授权与初始化期间）、进程退出不恢复任务 | 文件锁与单进程假设的 SDK 细节 |
 | `apps/server/src/agent/runtime/prompt.ts` | 默认系统提示词（Openflow 创作搭档）、回复语言规则、`buildSystemPrompt`（技能目录、平台、时间、条件块与插值，只支持单层条件块）、长度上限 50000 | 提示词内容与上限；回复沿用用户本轮语言和字形 | 无 |
-| `apps/server/src/agent/runtime/model.ts`（`getAgentModelConfiguration`）、`apps/server/src/agent/runtime/requests.ts`（`configureAgentRequests`） | 模型配置组装：`thinkingLevel` 为 `off` 而模型没有声明 `off` 档时按未指定处理；指定了模型不支持的档位返回 400 `UNSUPPORTED_REASONING_EFFORT`；未指定时有效档位为 `off`，`openflowReasoning` 写 `null`。请求配置：重试与退避（真正开始下一次生成才替换失败片段，只有排队的插话用户消息能唤醒退避）、请求体与图片大小限制、图片附件化、上传后文件 ID 不占内联预算、停止时不等待挂起的返回 | 档位语义、预算规则（部分移入 `providers`）；重试节奏与退避由复制的重试逻辑决定 | Pi 的钩子机制 |
+| `apps/server/src/agent/runtime/model.ts`（`getAgentModelConfiguration`）、`apps/server/src/agent/runtime/requests.ts`（`configureAgentRequests`） | 模型配置组装：`thinkingLevel` 为 `off` 而模型没有声明 `off` 档时按未指定处理；指定了模型不支持的档位返回 400 `UNSUPPORTED_REASONING_EFFORT`；未指定时有效档位为 `off`，`openflowReasoning` 写 `null`。请求配置：重试与退避（真正开始下一次生成才替换失败片段，只有排队的插话用户消息能唤醒退避）、请求体与图片大小限制、图片附件化、上传后文件 ID 不占内联预算、停止时不等待挂起的返回 | 档位语义、预算规则（部分移入 `providers`）；重试节奏与退避由 Openflow 的重试逻辑决定 | Pi 的钩子机制 |
 | `apps/server/src/agent/runtime/plan.ts`（`createPlanTool`）、`apps/server/src/agent/runtime/goal.ts`（`applyGoalCommand`） | 计划模式：开启后只读，方案完整后调用 `exit_plan_mode` 提交 Markdown，批准才执行；目标：`id`、`revision`、`objective`、`status`、`rounds`、`maxRounds`、`reason`、`running`，命令 `create` 不需要引用；`edit/pause/resume/clear` 需 `id` 与 `revision` 匹配 | 全部状态机与乐观并发（`revision`） | 无 |
 | `apps/server/src/agent/runtime/subAgent.ts`、`apps/server/src/agent/runtime/delegation.ts`、`apps/server/src/agent/runtime/agentTeam.ts`（`getAgentTeam`）及 `apps/server/src/agent/tools/subAgent.ts`、`apps/server/src/agent/tools/agentTeam.ts`、`apps/server/src/agent/tools/report.ts` | 子 Agent、团队、委派与累计用量 | 授权、汇报、同伴消息、`inputRequired`；遇到提问时暂停该批后续操作 | 无 |
 | `apps/server/src/agent/runtime/automations.ts`（`readStore`、`saveStore`、`launch`、`execute`、`restoreSchedule`、`startAutomations`、`stopAutomations`）、`apps/server/src/agent/runtime/schedule.ts`（`automationSchema`、`nextScheduleAt`）及 `apps/server/src/agent/tools/automation.ts`（`manageAutomation`） | 自动化格式校验、认领、定时、手动派发、关停和恢复；`manageAutomation` 工具的动作（`list`、`create`、`edit`、`pause`、`resume`、`run`、`cancel`、`delete`）、`destination`（`current`、`new`）、`after` 相对秒数调度和修订校验 | 一次提交运行 ID、手动队列请求与下次时间；切换系统时间后重算、会话忙时稍后尝试；重启标记中断 | SDK 调用和在单 JS 事件循环中同步记账的实现 |
@@ -48,25 +48,10 @@ Agent 的**运行时**：会话、上下文、模型流消费、工具编排、�
 [openai/codex](https://github.com/openai/codex) 的 `codex-rs` 为 Apache-2.0 许可，仓库根目录有 `NOTICE`。其 workspace 版本为 `0.0.0`，crates.io 上不存在 `codex-core`（2026-12-07 查询），因此以复制代码的方式引入。复制规则见 [crates/AGENTS.md](../../../crates/AGENTS.md#copied-upstream-code)。
 
 - **固定修订**：`01bc072f45c6283e3af55b9d4ab32f88c9818a91`（`main`，2026-12-07）。更换修订是单独的变更，更新 `crates/agent/UPSTREAM.md` 与本节。
-- **规模**（该修订下非测试 `.rs`，2026-12-07 统计）：`core` 497 个文件 6.5 MiB，`protocol` 69 个 1.0 MiB，`utils` 94 个 715 KiB，`shell-command` 18 个 276 KiB，`sandboxing` 22 个 205 KiB，`apply-patch` 9 个 152 KiB，`tools` 28 个 137 KiB，`file-system` 7 个 48 KiB，`execpolicy` 7 个 35 KiB。`core` 的 `session/` 与 `state/` 同时牵连 guardian、realtime、插件和 MCP，因此只从回合循环入口沿真实的 `use` 闭包向外取，遇到下表"不复制"的功能就在边界处截断。闭包的实际文件集合由施工单的闭包任务固定，写入 `UPSTREAM.md`。
-- **路径规则**：`codex-rs/<crate 目录>/src/<相对路径>` 复制到 `crates/agent/src/codex/<crate 目录>/<相对路径>`，目录名中的连字符改为下划线（`shell-command` 对应 `shell_command`）。上游 `codex_<name>::` 路径与 `crate::` 路径改写为 `crate::codex::<name>::`，这类改写不使文件变为 `adapted`。
-- **测试**：上游测试与被测文件一起复制。依赖已排除功能而无法运行的测试删除，并在 `UPSTREAM.md` 写明原因。
-
-| 功能 | 上游路径（`codex-rs/` 下） | 状态 | 说明 |
-|---|---|---|---|
-| 回合循环 | `core/src/{session/,tasks/,state/,codex_thread.rs,thread_manager.rs,thread_input.rs,turn_diff_tracker.rs,turn_timing/,stream_events_utils.rs,responses_retry.rs}` | 改编 | 截断 guardian、realtime、插件、MCP 刷新与扩展钩子。记录由 `session.rs` 的记录日志适配器写入。重试依据 `providers::ProviderError` 的可重试分类 |
-| 上下文与压缩 | `core/src/{context_manager/,context/,compact.rs,compact_token_budget.rs,compact_pending_input.rs,compact_retained_tool_outputs.rs}`、`core/src/session/{context_window.rs,compaction_replacement.rs}` | 改编 | 只取本地压缩，结果写成 `compaction` 条目 |
-| 工具框架 | `core/src/tools/{registry,router,orchestrator,parallel,approvals,sandboxing,context,events,lifecycle,spec_plan}.rs`、`tools/src/` | 改编 | 宿主工具以 `dynamic.rs` 的动态工具形态接入 |
-| 命令工具 | `core/src/tools/handlers/{unified_exec/,shell_spec.rs}`、`core/src/tools/runtimes/unified_exec/`、`core/src/unified_exec/`、`core/src/{exec.rs,exec_env.rs,exec_policy.rs,exec_policy/,safety.rs}` | 改编 | 仅在 macOS 注册。网络审批、Windows 与 Linux 分支截断 |
-| 命令解析与策略 | `shell-command/src/{bash.rs,parse_command.rs,shell_detect.rs,command_safety/}`、`execpolicy/src/`、`utils/pty/`、`process-hardening/src/` | 原样为主 | 已知安全命令清单与前缀规则解析 |
-| 补丁与文件端口 | `apply-patch/src/`（不含 `main.rs`、`standalone_executable.rs`）、`core/src/tools/handlers/{apply_patch.rs,apply_patch_spec.rs}`、`core/src/tools/runtimes/apply_patch.rs`、`file-system/src/` | 改编 | `ExecutorFileSystem` 的实现是 `WorkspaceFiles`，补丁不经子进程 |
-| 其他内置工具 | `core/src/tools/handlers/{view_image.rs,view_image_spec.rs,tool_search.rs,tool_search_spec.rs,plan.rs,plan_spec.rs,dynamic.rs}` | 改编 | `plan.rs` 是 `update_plan` 待办清单工具，与计划模式的 `exit_plan_mode` 无关；截断其 `code_mode` 与 `ModeKind` 依赖 |
-| 沙箱 | `sandboxing/src/{lib.rs,manager.rs,policy_transforms.rs,seatbelt.rs,seatbelt_base_policy.sbpl,seatbelt_network_policy.sbpl,seatbelt_preferences_policy.sbpl,spawn.rs,denial.rs,violation.rs}`、`core/src/{sandbox_tags.rs,sandboxing/}` | 原样为主 | 只含 macOS Seatbelt |
-| 子 Agent | `core/src/agent/`、`core/src/tools/handlers/{multi_agents_v2/,multi_agents_common.rs}`、`agent-roles/src/` | 改编 | 子会话与邮箱消息写入会话记录日志的 Openflow 记录 |
-| 协议类型 | `protocol/src/` 中被闭包到达的文件（`models.rs`、`items/`、`approvals.rs`、`permissions*`、`exec_output.rs`、`parse_command.rs`、`error.rs` 等） | 原样为主 | |
-| 通用工具 | `utils/{absolute-path,path-utils,output-truncation,string,cache,process,elapsed,head-tail-buffer}/` 中被闭包到达的文件 | 原样 | |
-
-**不复制**：guardian 与审阅、realtime 与语音、`statsig`、`analytics`、`otel` 及遥测、`login`、`chatgpt`、`cloud-*`、`app-server*`、`exec-server`（只取 `ExecutorFileSystem` 相关类型）、`code-mode*` 与 V8、`plugins` 与 `skills`（技能由 `SkillCatalog` 提供）、`mcp`/`rmcp-client`（出站 MCP 属 `connectors`）、`hooks`、`memories`（`memory` 工具由 Openflow 提供）、`codex-api`、`client*.rs` 与 Responses 请求代码（模型请求属 `providers`）、`compact_remote_*`、`linux-sandbox`、`windows-sandbox*`、`network-proxy`、`config`（模型与上限来自 `ModelSelection`）、`rollout`、`thread-store`、状态数据库（会话存储是 `SessionStore` 上的记录日志）、`tui`、`cli`、`agent-message-board*`、`request_user_input`、`goal` 工具（Openflow 的提问与目标状态机保留，见[计划、目标与团队](#计划目标与团队)）。
+- **复制范围**：该修订的回合循环入口 `core/src/codex_thread.rs` 直接依赖 `codex_thread_store`、`codex_rollout`、`codex_history`、`codex_exec_server`、`codex_extension_api`、`codex_models_manager`、`codex_otel` 和 `rmcp`，`core/src/session/mod.rs` 还依赖 `codex_config`、`codex_mcp`、`codex_login`、`codex_core_plugins`、`codex_hooks`、`codex_network_proxy` 等被排除的功能。闭包覆盖 `core` 的 482 个文件（467 个非测试文件加 15 个测试文件），其中 244 个直接引用被排除的 crate；截断后无法在不引入这些功能的情况下编译。因此**不复制 `core` 的回合循环、工具框架、上下文压缩和子 Agent 编排**，这些由 Openflow 按本规格重写。
+- **实际复制**：`sandboxing/src/seatbelt_base_policy.sbpl`、`seatbelt_network_policy.sbpl`、`seatbelt_preferences_policy.sbpl` 三个策略文件原样复制到 `crates/agent/src/codex/sandboxing/`；沙箱调用、命令解析、补丁解析、工具框架与子 Agent 工具由 Openflow 编写，行为参考 Codex 的 `sandboxing`、`shell-command`、`execpolicy`、`apply-patch` 与 `core/src/agent/`。
+- **路径规则**：复制文件保留上游注释与许可证头，首行写明来源路径、固定修订与 `verbatim`；Openflow 编写的适配文件不放进 `src/codex/`，`src/codex.rs` 只声明复制子树。
+- **测试**：复制的策略文件不带上游测试；沙箱行为由 `crates/agent/tests/sandbox.rs` 在 macOS 上覆盖。删除或跳过的上游测试在 `UPSTREAM.md` 写明原因。
 
 ## 边界（不做什么）
 
@@ -75,7 +60,7 @@ Agent 的**运行时**：会话、上下文、模型流消费、工具编排、�
 - **磁盘由宿主管理**。会话与自动化字节分别经 `SessionStore`、`AutomationStore` 交给 `app`，补丁写入经 `WorkspaceFiles`，均由 `app` 经 `workspace` 落盘。沙箱内命令写项目目录是[命令执行与沙箱](#命令执行与沙箱)规定的例外。
 - **不渲染、不做界面文案**：事件与错误只有稳定码，`ui` 本地化。系统提示词是给模型的，不是界面文案，留在本模块。
 - **不做 MCP、A2A、浏览器的协议**：那些在 `connectors`，经 `app` 变成工具。
-- **会话格式是 Openflow 记录日志**：不使用 Codex 的 rollout 与状态数据库（二者牵连账户、线程历史模式和 SQLite），`ResponseItem` 与压缩替换历史的类型取自复制的 `protocol`。
+- **会话格式是 Openflow 记录日志**：不使用 Codex 的 rollout 与状态数据库（二者牵连账户、线程历史模式和 SQLite），`ResponseItem` 是 Openflow 定义的消息对象子集。
 - **临时会话不落盘**：历史只在内存，私有工作目录由 `app` 创建并在关闭时删除。
 - **不做 Linux、Windows 的命令沙箱**：这两个平台不注册命令工具。
 - **不做账户与计费**。
@@ -89,10 +74,10 @@ Agent 的**运行时**：会话、上下文、模型流消费、工具编排、�
 | 异步与流 | `tokio`、`futures` | |
 | 序列化 | `serde`、`serde_json` | 会话 JSONL、自动化快照和明确需要交换的记录；内部运行事件无需格式承诺 |
 | 时间与调度 | `chrono` 0.4、`chrono-tz` 0.10 | 保留旧调度的夏令时与周序；等待与墙钟由 `Clock` 端口隔离，测试注入假时钟 |
-| 回合、工具、命令、补丁、沙箱、子 Agent | 复制自 Codex，见[Codex 来源](#codex-来源) | 复制文件使用的第三方 crate 由施工单的依赖任务逐个核对许可证与 macOS 双架构支持后登记到 `MIGRATION_PLAN.md` §3。不引入 Codex 的网络、登录和遥测依赖 |
-| 令牌估算与压缩触发 | 复制的 `compact*.rs` 与 `ContextManager` | 供应商实际用量从 `providers` 获取。对 CJK 文本的偏差见待定问题 |
+| 回合、工具、命令、补丁、沙箱、子 Agent | Seatbelt 策略复制自 Codex，其余由 Openflow 编写，见[Codex 来源](#codex-来源) | 不引入 Codex 的网络、登录和遥测依赖 |
+| 令牌估算与压缩触发 | Openflow 的上下文与压缩实现 | 供应商实际用量从 `providers` 获取。对 CJK 文本的偏差见待定问题 |
 | JSON Schema | 内部 draft-07 子集校验 | 校验宿主与 Openflow 工具的参数类型、必填、枚举、对象、数组与组合关键字；不引入额外依赖 |
-| 日志 | `logging`；复制文件直接使用 `tracing` | Openflow 编写的文件只用 `logging` 的宏。`tracing` 只为复制子树声明依赖，事件同样被采集，见[迁移规则的日志一节](../AGENTS.md#日志) |
+| 日志 | `logging` | 本模块不使用 `tracing`；日志规则见[迁移规则的日志一节](../AGENTS.md#日志) |
 | 错误 | `thiserror` | |
 | 标识与哈希 | `uuid` 1（`v4`）、`sha2` 0.10 | 会话条目 ID、运行来源 ID、附件与思考块内容哈希 |
 
@@ -105,7 +90,7 @@ AgentRuntime（Openflow 层：会话表、运行登记、队列、命令、事�
   └─ Thread（Codex 层：回合循环、任务、历史、压缩、重试）
        ├─ 模型适配（ResponseItem 与 providers::TextRequest、TextEvent 互转，经 ModelStream）
        ├─ 工具编排（registry、router、orchestrator、parallel、approvals）
-       │    ├─ 复制的工具：exec_command、write_stdin、apply_patch、view_image、tool_search、multi-agent v2
+       │    ├─ 内置工具：exec_command、write_stdin、apply_patch、view_image、tool_search、multi-agent v2
        │    └─ Openflow 工具：宿主工具、memory、report、exit_plan_mode、目标、manageAutomation、团队工具
        ├─ 沙箱（Seatbelt，经 /usr/bin/sandbox-exec）
        └─ 会话记录适配（ResponseItem 与记录日志互转，session.rs）
@@ -127,8 +112,8 @@ Openflow 层与 Codex 层的分工：Openflow 层决定"谁可以运行、用哪
 | 记录 | 字段与规则 |
 |---|---|
 | `header` | 首行。`format: "openflow-session"`、`version`（当前为 1）、`id`（会话 UUID）、`timestamp`、`cwd`（`WorkspaceId`）、可选 `parentSession`。全新空会话先独占写入 header，之后才可被历史面板列出。 |
-| `item` | `id`、`timestamp`、`item`：Codex 的一个 `ResponseItem`（用户与 assistant 消息、思考、工具调用、工具输出、同伴消息），序列化形态取复制的 `protocol/src/models.rs`。每条 `item` 是进入模型上下文与界面历史的原子单位。 |
-| `compaction` | `id`、`timestamp`、`replacement`（复制的本地压缩给出的替换历史，`ResponseItem` 序列）、`tokensBefore`。上下文投影用 `replacement` 取代该记录之前的全部上下文，界面历史仍显示被取代的条目。 |
+| `item` | `id`、`timestamp`、`item`：Openflow 的 ResponseItem 子集（用户与 assistant 消息、思考、工具调用、工具输出、同伴消息），序列化形态沿用运行时写入的消息对象。每条 `item` 是进入模型上下文与界面历史的原子单位。 |
+| `compaction` | `id`、`timestamp`、`replacement`（本地压缩给出的替换历史，`ResponseItem` 序列）、`tokensBefore`。上下文投影用 `replacement` 取代该记录之前的全部上下文，界面历史仍显示被取代的条目。 |
 | `custom` | `id`、`timestamp`、`customType`、`data`。Openflow 的状态与标注，见下表。 |
 
 投影按顺序重放有效记录：`openflowRewind` 把有效记录截断到 `entryId`（含），其后的记录留在文件中但不再参与投影，之后追加的新记录重新生效。上下文投影等于最近一条有效 `compaction` 的 `replacement`，加上其后的有效 `item`，去掉被 `openflowDeleted` 与 `openflowRetriedMessage` 隐藏的条目。记录 ID 在文件内唯一，与文件名无关。
@@ -172,10 +157,10 @@ Openflow 记录（`custom`）：
 1. 登记运行（`RunId`），此后立即可以停止。等待宿主登记任务与绑定能力，再开始准备模型请求。
 2. 组装请求：系统提示词（用户自定义的系统提示词，上限 50000 字符）作为 Thread 的基础指令，技能目录、历史、`@` 提及展开和附件作为上下文项。图片预算按图片块计：请求超出预算时，从最旧的图片块开始卸载，先追加 `openflowImageOffload` 再重建请求，同一次请求最多重建 4 次，仍超出则返回 `agent.context_overflow`。工具结果里的图片在持久化前经 `AttachmentStore::publish` 外置并追加 `openflowImageAttachment`。
 3. 模型适配层经 `ModelStream` 消费 `providers::TextEvent`，转成 Codex 层的流事件和 `AgentEvent`。文本与思考分别使用供应商的块 ID，并在运行投影中添加请求范围以避免重试冲突。`ReasoningReplay` 按绑定的思考块保存，视为会话私有内容。`providers` 按调用 ID 拼装工具参数并验证 JSON。适配层按模型声明顺序缓存本轮的完整调用，仅在 `Finished { reason: FinishReason::ToolCalls }` 且所有调用都已完成时一并交给 Thread。过滤、长度截断和未知结束原因阻止派发。取消、流中断或参数不完整均不派发该批调用。 [模型供应商规格](providers.md)
-4. 工具编排由复制的注册表、路由器与编排器执行：按名字查表，用完整参数校验 schema，校验运行权限后才能进入宿主或沙箱。未知工具、参数错误和拒绝授权作为结构化工具结果交回模型。并行与顺序由复制的调度器决定，宿主工具的 `ExecutionMode` 映射为它的并行声明。需要审批或提问的调用等待期间暂停后续派发。审批与回答绑定项目、会话、运行和调用 ID，只有 `app` 能提交用户交互结果。宿主在实际副作用前再次核对当前授权和取消，并核对审批仍对应原参数与目标。
+4. 工具编排由 Openflow 的注册表、路由器与编排器执行：按名字查表，用完整参数校验 schema，校验运行权限后才能进入宿主或沙箱。未知工具、参数错误和拒绝授权作为结构化工具结果交回模型。并行与顺序由调度器决定，宿主工具的 `ExecutionMode` 映射为它的并行声明。需要审批或提问的调用等待期间暂停后续派发。审批与回答绑定项目、会话、运行和调用 ID，只有 `app` 能提交用户交互结果。宿主在实际副作用前再次核对当前授权和取消，并核对审批仍对应原参数与目标。
 5. 在派发变更前持久化 assistant 的完整调用记录。结果持久提交后才继续下一次请求。已有调用记录但缺少工具结果时保留原记录，恢复只投影待核对状态，不自动派发该调用。同一运行中以请求范围和调用 ID 保证每个调用至多派发一次。无工具调用时结束。
-6. 文本请求的自动重试由复制的重试逻辑驱动，供应商客户端单次调用只发送一次。可重试的错误是 `providers::ProviderError` 中分类为临时网络错误、限流或临时服务失败的变体。每次重试前核对取消、运行归属和授权。失败的 assistant 片段（含已收到的文本、思考、工具调用和用量）照常持久化为 `item` 与 `openflowUsage`，下一次尝试的首个事件到来时追加 `openflowRetriedMessage`，历史投影隐藏该片段，原始记录与用量保留。已经派发的工具永远由原调用结算，已落盘结果继续进入上下文。
-7. 上下文接近 `ModelSelection::context_window` 时由复制的本地压缩任务生成摘要。压缩期间发出 `compaction` 事件。摘要为空、失败或取消时保留原上下文。替换历史落盘为 `compaction` 记录后更新上下文投影，完整历史保留。
+6. 文本请求的自动重试由 Openflow 的重试逻辑驱动，供应商客户端单次调用只发送一次。可重试的错误是 `providers::ProviderError` 中分类为临时网络错误、限流或临时服务失败的变体。每次重试前核对取消、运行归属和授权。失败的 assistant 片段（含已收到的文本、思考、工具调用和用量）照常持久化为 `item` 与 `openflowUsage`，下一次尝试的首个事件到来时追加 `openflowRetriedMessage`，历史投影隐藏该片段，原始记录与用量保留。已经派发的工具永远由原调用结算，已落盘结果继续进入上下文。
+7. 上下文接近 `ModelSelection::context_window` 时由本地压缩任务生成摘要。压缩期间发出 `compaction` 事件。摘要为空、失败或取消时保留原上下文。替换历史落盘为 `compaction` 记录后更新上下文投影，完整历史保留。
 8. 收尾时交付 `stats` 与唯一的结构化运行结果。`app` 登记任务终态。局部错误、用户请求取消和真正的执行结果分别处理，保留已提交的会话内容。
 
 ### 队列与取消
@@ -219,16 +204,16 @@ Openflow 记录（`custom`）：
 ### 命令执行与沙箱
 
 - **平台**：命令工具只在 macOS 注册，Apple 芯片（`aarch64-apple-darwin`）与 Intel（`x86_64-apple-darwin`）都支持。Seatbelt 通过固定路径 `/usr/bin/sandbox-exec` 调用，策略文件与调用方式与架构无关，代码中没有按架构分支的逻辑。其他平台不注册命令工具；宿主强制要求命令工具时返回 `agent.sandbox_unavailable`。`apply_patch` 与 `view_image` 在所有平台可用。
-- **沙箱策略**：`ReadOnly` 与 `WorkspaceWrite` 两种。`WorkspaceWrite` 的可写根是 `ExecutionEnvironment::root` 与 `temporary_directory`，禁止网络。可写根内的 `protected_paths`（至少含 `.agent/` 与画布文件，另沿用复制的受保护元数据名）仍为只读。没有"完全放开"的策略。
-- **逃逸**：命令被沙箱拒绝时，Codex 的编排器可请求不带沙箱重试。Openflow 保留这一步，但它是一次新的审批，请求带 `unsandboxed: true` 并显示完整命令。`Scheduled` 作用域没有审批通道，沙箱拒绝作为工具结果交回模型。
-- **环境**：子进程环境使用复制的环境过滤，工作目录必须位于可写根或已授权的只读位置。
-- **输出与取消**：输出按复制的截断规则交给模型，同时以 `CommandOutput` 事件按帧合并交给界面。取消终止整个进程组并等待收尾。命令超时由工具参数和复制的默认值决定。
+- **沙箱策略**：`ReadOnly` 与 `WorkspaceWrite` 两种。`WorkspaceWrite` 的可写根是 `ExecutionEnvironment::root` 与 `temporary_directory`，禁止网络。可写根内的 `protected_paths`（至少含 `.agent/` 与画布文件，另沿用受保护的元数据名）仍为只读。没有"完全放开"的策略。
+- **逃逸**：命令被沙箱拒绝时，编排器可请求不带沙箱重试。保留这一步，但它是一次新的审批，请求带 `unsandboxed: true` 并显示完整命令。`Scheduled` 作用域没有审批通道，沙箱拒绝作为工具结果交回模型。
+- **环境**：子进程环境经过敏感变量过滤，工作目录必须位于可写根或已授权的只读位置。
+- **输出与取消**：输出按截断规则交给模型，同时以 `CommandOutput` 事件按帧合并交给界面。取消终止整个进程组并等待收尾。命令超时由工具参数和默认值决定。
 - **写入与 workspace**：沙箱内的命令直接写项目目录，不经 `workspace`。`app` 的目录监听把这些变化当作外部修改处理（见 [app](app.md)）。画布文件与 `.agent/` 受保护，所以会话和画布仍只经 `workspace` 写入。
 - **日志**：命令文本、参数、输出、工作目录的完整路径不进入 `info` 及以上。记录调用 ID、退出类别、耗时、字节数和沙箱类型。
 
 ### 审批
 
-- 命令与补丁的审批策略固定为"仅已知安全命令免审批"（上游的 `UnlessTrusted`）：复制的已知安全命令清单中的只读命令在沙箱内直接运行，其余命令、所有 `apply_patch` 和所有不带沙箱的重试都请求审批。`Scheduled` 作用域不请求审批：命令固定只读沙箱，补丁只允许工作区根内。
+- 命令与补丁的审批策略固定为"仅已知安全命令免审批"（上游的 `UnlessTrusted`）：已知安全命令清单中的只读命令在沙箱内直接运行，其余命令、所有 `apply_patch` 和所有不带沙箱的重试都请求审批。`Scheduled` 作用域不请求审批：命令固定只读沙箱，补丁只允许工作区根内。
 - 决定只有三种：`Approved`、`Denied`、`Abort`。不提供"本会话一律同意"和"同类命令前缀一律同意"。`Abort` 终止当前回合。
 - 审批请求绑定项目、会话、运行和调用 ID，显示完整命令（或补丁涉及的文件与增删行数）、工作目录和是否不带沙箱。取消、超时与迟到的答复使旧请求失效，返回 `agent.approval_invalid`。
 - 审批经 `QuestionSink::approve` 登记，界面只能经 `app` 提交答复。拒绝后返回给模型的是结构化工具结果，不是运行错误。
@@ -247,7 +232,7 @@ Openflow 记录（`custom`）：
 
 ### 团队与子 Agent
 
-子 Agent 使用复制的 multi-agent v2：`spawn_agent`、`send_message`、`followup_task`、`wait_agent`、`interrupt_agent`、`stop_agent`、`list_agents` 七个工具，生命周期、邮箱、生成数量与深度限制由复制的 `AgentControl` 决定，默认值不改。参数以复制的工具规格为准，Openflow 增加以下约定：
+子 Agent 使用 multi-agent v2 工具集：`spawn_agent`、`send_message`、`followup_task`、`wait_agent`、`interrupt_agent`、`stop_agent`、`list_agents` 七个工具，生命周期、邮箱、生成数量与深度限制由 Openflow 的 AgentControl 实现决定，默认值沿用旧版。Openflow 增加以下约定：
 
 - `spawn_agent` 可带 `team`：省略时创建可继续对话的通用子 Agent；指定本地团队时以该团队的入口成员角色运行；指定远程团队时经 `RemoteTeamPort` 调用，`taskId` 与 `contextId` 只对远程团队有效，用于继续等待补充输入的任务。
 - 子 Agent 状态向界面投影为 `running`、`completed`、`error`、`limited`、`cancelled`、`inputRequired`。子会话有待回答的提问时，父运行把该子 Agent 报告为 `inputRequired` 并暂停同批后续操作。
@@ -265,7 +250,7 @@ Openflow 记录（`custom`）：
 | `tools` | 团队私有工具插件及其配置，由宿主经 `ToolProvider` 提供 |
 | `resources` | 成员可经 `teamResources` 读写的路径集合：成员指令文件、`skills/<名>` 与 `knowledge/<路径>` 下的文件 |
 
-团队成员映射为复制的 Agent 角色：成员指令作为运行的系统提示追加段（声明其不能扩大宿主权限），`tools` 限定该角色的工具集合，`skills` 与 `knowledge` 限定可读材料，模型来自成员的模型选择并经 `ModelResolver` 解析。成员运行时自动获得 `teamResources`（`list`、`read`、`write`，只能访问该成员的授权路径，写入经 `TeamCatalog::write_resource`）、有 `delegates` 时获得 `delegate`（`tasks[]`，只能生成授权成员，并发执行，结果与用量合并返回）、入口成员且调用方允许补充输入时获得 `requestInput`。
+团队成员映射为 Agent 角色：成员指令作为运行的系统提示追加段（声明其不能扩大宿主权限），`tools` 限定该角色的工具集合，`skills` 与 `knowledge` 限定可读材料，模型来自成员的模型选择并经 `ModelResolver` 解析。成员运行时自动获得 `teamResources`（`list`、`read`、`write`，只能访问该成员的授权路径，写入经 `TeamCatalog::write_resource`）、有 `delegates` 时获得 `delegate`（`tasks[]`，只能生成授权成员，并发执行，结果与用量合并返回）、入口成员且调用方允许补充输入时获得 `requestInput`。
 ### 临时会话
 
 临时会话是内存中的对话，供 AI 布景等调用方使用：
@@ -706,7 +691,7 @@ pub struct ExecutionEnvironment {
 }
 ```
 
-`approve` 是 `QuestionSink` 的带默认实现的方法，默认返回 `Denied`，没有审批通道的宿主因此不会放行任何命令或补丁。`WorkspaceFiles` 的方法集合取复制的 `ExecutorFileSystem` 的子集（读、写、元数据、建目录、删除、复制、列目录），签名去掉沙箱上下文参数，由 `app` 经 `workspace` 实现：写入使用原子发布与修订比较，路径逐组件校验，保护路径与工作区根外的路径返回错误。`AgentDependencies` 增加可选的 `execution_host`：为空时不注册 `exec_command`、`write_stdin`、`apply_patch`。契约变更是增量的，受影响的是 `app` 的装配与 `QuestionSink` 适配器。
+`approve` 是 `QuestionSink` 的带默认实现的方法，默认返回 `Denied`，没有审批通道的宿主因此不会放行任何命令或补丁。`WorkspaceFiles` 的方法集合参考 `ExecutorFileSystem` 的子集（读、写、元数据、建目录、删除、复制、列目录），签名去掉沙箱上下文参数，由 `app` 经 `workspace` 实现：写入使用原子发布与修订比较，路径逐组件校验，保护路径与工作区根外的路径返回错误。`AgentDependencies` 增加可选的 `execution_host`：为空时不注册 `exec_command`、`write_stdin`、`apply_patch`。`ExecutionEnvironment` 用 `new(root, protected_paths, temporary_directory)` 构造。契约变更是增量的，受影响的是 `app` 的装配与 `QuestionSink` 适配器。
 
 
 | 类型 | 字段与行为 |
@@ -773,6 +758,7 @@ pub struct ExecutionEnvironment {
 | 快照 | `sequence` 是会话事件序号。订阅先注册再取快照，`EventStream` 丢弃不大于快照序号的重复事件；在途 assistant 内容作为 `streaming` 消息随快照返回 |
 | 子 Agent | 子会话事件经 `SubAgentEvent` 转发；子 Agent 的 `Done` 只作为子事件，父运行终态不因此改变 |
 | `Approval` | 审批请求开始等待时发出，带请求 ID 与 `ApprovalRequest`；答复、取消或失效后发出对应的收尾状态。快照含未决审批 |
+| `ApprovalResolved` | 审批结束时发出，带请求 ID 与 `Approved`、`Denied` 或 `Abort` |
 | `CommandOutput` | 命令输出按帧合并，带调用 ID、流类别与文本；完整结果仍以 `Tool` 事件的工具结果为准 |
 | `Patch` | 补丁应用前后各一次，带文件、增删行数与结果 |
 | `Checklist` | `update_plan` 成功后发出，带可选说明和 `ChecklistItem { step, status }` 列表，`status` 为 `pending`、`in_progress`、`completed`。快照含最新清单，由会话历史中最近一次成功的 `update_plan` 调用重建，不新增记录类型 |
@@ -819,7 +805,7 @@ pub struct ExecutionEnvironment {
 - **计划与目标**：计划模式只读、批准后执行；目标状态机与 `revision`、`maxRounds`、受阻。
 - **子 Agent 与团队**：委派授权、汇报、同伴消息、`inputRequired`、团队成员读取（含会话损坏时拒绝授权）。
 - **自动化**：用旧版生成的 `agentAutomations.json` 副本覆盖 `manual`、可空时间、运行状态及未知字段。核对四种调度在时区、夏令时跳跃与回拨、系统时间变化下的行为。模拟双窗口与双进程认领、会话忙、认领写前与写后硬退出、派发后结果写失败、启动补跑、暂停及取消，确认同一认领最多启动一次 Agent 运行，以及单轮模型桩的首次请求不会被恢复流程重复提交。
-- **Codex 复制件**：随文件复制的上游测试在 `cargo test -p agent` 中运行；删除或跳过的测试逐个列在 `UPSTREAM.md` 并说明原因。`UPSTREAM.md` 与 `src/codex/` 中的文件逐一对应，修订号与本规格一致。
+- **Codex 复制件**：`UPSTREAM.md` 与 `src/codex/` 中的文件逐一对应，修订号与本规格一致；复制的策略文件由 `tests/sandbox.rs` 覆盖，不上游测试。
 - **命令与沙箱**（仅 macOS，Apple 芯片原生，Intel 以 `x86_64-apple-darwin` 运行）：可写根内写入成功；根外、`protected_paths`（`.agent/`、画布文件）写入被拒；`ReadOnly` 下任何写入被拒；网络访问被拒；被拒后的无沙箱重试要求新的审批；`Scheduled` 作用域永不请求审批；取消终止整个进程组；输出截断与事件合并。
 - **审批**：请求绑定项目、会话、运行与调用 ID；取消、超时、项目切换后的旧答复返回 `agent.approval_invalid`；没有"本会话一律同意"；没有审批通道的宿主默认拒绝。
 - **补丁**：`apply_patch` 只经 `WorkspaceFiles`；根外路径、保护路径与修订冲突被拒且原文件不变；计划模式下被拒绝。
@@ -840,7 +826,6 @@ pub struct ExecutionEnvironment {
 
 ## 待定问题
 
-- **闭包宽度（所有者与实施者）**：`core` 的 `session/` 与 `state/` 牵连的功能多于本规格列出的截断点。施工单的闭包任务固定实际文件集合；若回合循环的闭包截断后仍需要超出[Codex 来源](#codex-来源)“不复制”清单的功能，或改编文件占复制文件的多数，改为只复制工具框架、命令、补丁、沙箱与子 Agent，回合循环由 Openflow 重写，并同步修订本规格。
 - **令牌估算对 CJK 文本的偏差**：压缩触发依赖令牌估算与供应商用量。压缩任务用中文长会话夹具测量偏差，偏低时在适配层补充字符估算。
 - **`sandbox-exec` 的弃用**：Apple 已将 `sandbox-exec` 标记为弃用。当前沿用上游的调用方式；若后续系统版本移除或限制，需另评估替代方案。macOS 以外的平台沙箱不在本规格范围内，增加时单独设计。
 - **上游跟进（所有者）**：固定修订之后是否定期合并上游变更，以及合并的节奏与测试门槛，由所有者决定。未决定前不更换修订。

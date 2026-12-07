@@ -934,7 +934,7 @@ async fn subagent_delegates_and_records_result() {
             providers::TextEvent::ToolCallStarted {
                 block_id: "block-sub-1".to_owned(),
                 call_id: "sub-1".to_owned(),
-                name: "subAgent".to_owned(),
+                name: "spawn_agent".to_owned(),
             },
             providers::TextEvent::ToolCallFinished {
                 block_id: "block-sub-1".to_owned(),
@@ -1063,4 +1063,62 @@ async fn parallel_tool_batch_starts_together() {
     .unwrap();
     release.notify_waiters();
     assert!(matches!(handle.completion().await, RunOutcome::Completed));
+}
+
+#[tokio::test]
+async fn update_plan_publishes_a_checklist_and_rebuilds_it_in_the_snapshot() {
+    let model = Arc::new(ScriptedModel::new(vec![
+        vec![
+            providers::TextEvent::ToolCallStarted {
+                block_id: "plan-block".to_owned(),
+                call_id: "plan-call".to_owned(),
+                name: "update_plan".to_owned(),
+            },
+            providers::TextEvent::ToolCallFinished {
+                block_id: "plan-block".to_owned(),
+                call_id: "plan-call".to_owned(),
+                arguments: json!({
+                    "explanation": "working",
+                    "plan": [
+                        {"step": "read", "status": "completed"},
+                        {"step": "write", "status": "in_progress"}
+                    ]
+                }),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::ToolCalls,
+            },
+        ],
+        vec![
+            providers::TextEvent::TextDelta {
+                block_id: "done".to_owned(),
+                text: "done".to_owned(),
+            },
+            providers::TextEvent::Finished {
+                reason: providers::FinishReason::Stop,
+            },
+        ],
+    ]));
+    let runtime = AgentRuntime::new(dependencies(model, Vec::new())).unwrap();
+    let session = runtime.open_session(workspace(), None).await.unwrap();
+    let handle = match runtime
+        .send(
+            &session,
+            UserMessage::new("plan"),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap()
+    {
+        SendOutcome::Prepared(handle) => handle,
+        SendOutcome::Queued { .. } => panic!("unexpected queue"),
+        _ => panic!("unexpected send outcome"),
+    };
+    handle.start().unwrap();
+    assert!(matches!(handle.completion().await, RunOutcome::Completed));
+    let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
+    let checklist = snapshot.checklist.expect("checklist");
+    assert_eq!(checklist.explanation.as_deref(), Some("working"));
+    assert_eq!(checklist.items.len(), 2);
+    assert_eq!(checklist.items[1].status, ChecklistStatus::InProgress);
 }
