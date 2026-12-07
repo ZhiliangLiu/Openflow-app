@@ -1,0 +1,10 @@
+---
+source: library/theme/tests/preference.rs
+expression: "serde_json::to_string_pretty(&preference).unwrap()"
+---
+{
+  "style": "precision",
+  "palette": "graphite",
+  "appearance": "dark",
+  "accent_override": null
+}
