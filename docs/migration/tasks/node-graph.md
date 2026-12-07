@@ -598,9 +598,11 @@ pub(crate) fn paint_background(bounds: Bounds<Pixels>, viewport: Viewport, grid:
 pub(crate) fn paint_edge(geometry: &EdgeGeometry, viewport: Viewport, origin: PixelPoint, width: Pixels, color: Hsla, window: &mut Window) -> bool;
 pub(crate) fn paint_node_frame(bounds: Bounds<Pixels>, zoom: f32, selected: bool, theme: &AppTheme, window: &mut Window);
 pub(crate) fn paint_ports(ports: &[PixelPoint], theme: &AppTheme, window: &mut Window);
-pub(crate) fn paint_connection_preview(preview: &ConnectionPreview, from_side: PortSide, viewport: Viewport, origin: PixelPoint, theme: &AppTheme, window: &mut Window) -> bool;
+pub(crate) fn paint_connection_preview(from: &PortHit, preview: &ConnectionPreview, target: Option<&PortHit>, viewport: Viewport, origin: PixelPoint, theme: &AppTheme, window: &mut Window) -> bool;
 pub(crate) fn paint_marquee(marquee: Rect, viewport: Viewport, origin: PixelPoint, theme: &AppTheme, window: &mut Window);
 ```
+
+  - `paint_connection_preview` 额外接收源端口与目标端口的 `PortHit`：源端点在 `ConnectionPreview` 中没有位置，目标端的边也必须从投影解析，二者由 `element.rs` 在绘制前从 `GraphData` 取得。只有合法目标才传入 `Some`，否则终点用 `preview.end`、目标边取源边的对边。
 
   - 元素状态 `CanvasState`（经 `window.with_element_state` 按 `GraphCanvas` 的全局 ID 保存）：`Rc<RefCell<Interaction>>`、已上报测量 `HashMap<NodeId, Size>`、已告警原因集合、缺省主题缓存 `Option<Rc<AppTheme>>`、是否已记创建日志。
 - **步骤**：

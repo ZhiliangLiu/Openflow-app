@@ -15,6 +15,3 @@ tracing.workspace = true
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
-
-[lints.cargo]
-unused_dependencies = "allow"
