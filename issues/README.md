@@ -14,6 +14,7 @@
 | [`agent-prompt-snapshot.md`](agent-prompt-snapshot.md) | agent | 系统提示词条件块、插值和长度上限没有快照验收。 |
 | [`agent-reasoning-replay-coverage.md`](agent-reasoning-replay-coverage.md) | agent | 推理回传的供应商/协议/连接修订范围与排除没有自动化验证。 |
 | [`agent-run-preparation.md`](agent-run-preparation.md) | agent | 运行准备阶段缺少会话命名、思考档语义、技能命令与资源优先级。 |
+| [`agent-spawn-wait.md`](agent-spawn-wait.md) | agent | `spawn_agent` 等待子 Agent 结束才返回，缺少并行生成路径。 |
 | [`agent-session-list-full-loads.md`](agent-session-list-full-loads.md) | agent | 会话列表逐文件读取完整 JSONL，大会话历史面板开销高。 |
 | [`agent-team-definition.md`](agent-team-definition.md) | agent | 团队定义、subAgent 参数与工具中间进度与旧版不一致。 |
 | [`agent-team-peer-messaging.md`](agent-team-peer-messaging.md) | agent | 团队 `listAgents`、`sendAgentMessage`、同伴消息持久化和 `inputRequired` 未接入。 |

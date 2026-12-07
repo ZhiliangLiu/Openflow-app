@@ -47,7 +47,7 @@
 | `types` | 标识、稳定错误码与阶段码、任务事件、取消令牌和通用错误 `AppError`。序列化限于实际交换或持久化字段。 | 无 | [types](modules/types.md) |
 | `canvas` | 旧画布格式、命令、撤销、排版。输入输出为字节或值。 | types、logging | [canvas](modules/canvas.md) |
 | `workspace` | 目录能力、路径验证、文件修订与安全发布、项目列表、全局设置。用户数据的磁盘写入由本模块管理。 | types、logging | [workspace](modules/workspace.md) |
-| `agent` | 复制自 Codex 的回合循环、工具框架、命令与补丁工具、macOS 沙箱和子 Agent；Openflow 的会话记录日志、上下文、模型流、团队、自动化调度与恢复。所需能力由端口注入。 | types、providers、logging | [agent](modules/agent.md) |
+| `agent` | Openflow 的回合循环、工具框架、命令与补丁工具、macOS 沙箱和子 Agent；Seatbelt 策略取自 Codex。会话记录日志、上下文、模型流、团队、自动化调度与恢复由 Openflow 编写。所需能力由端口注入。 | types、providers、logging | [agent](modules/agent.md) |
 | `providers` | 文本协议、媒体生成与查询、检查点和重复提交控制。 | types、logging | [providers](modules/providers.md) |
 | `media` | 录音、播放、探测、预览、转码、导出。 | types、logging | [media](modules/media.md) |
 | `local-models` | 模型目录、下载、进程内推理与语音处理。 | types、logging | [local-models](modules/local-models.md) |
@@ -83,7 +83,7 @@
 | [cap-std / cap-fs-ext](https://github.com/cap-std/cap-std)、[notify](https://github.com/notify-rs/notify)、[sha2](https://github.com/RustCrypto/hashes) | 849★ / 12-02 / Apache-2.0 WITH LLVM-exception 或 Apache-2.0 或 MIT。约 3,500★ / 11-21 发布 / CC0-1.0。约 2,400★ / 11-30 发布 / MIT 或 Apache-2.0 | Unix 与 Windows 目录能力及监听接口，SHA-256 为纯 Rust | 在三平台通过逐组件拒绝符号链接与重解析点、句柄相对发布、独占创建和修订冲突测试后采用文件原语。监听以外部变更提示为验收，事件丢失须能触发重扫。保存仍校验内容修订号。 |
 | [tracing](https://github.com/tokio-rs/tracing)、[rusqlite](https://github.com/rusqlite/rusqlite) | 7,110★ / 11-12 / MIT。4,611★ / 12-03 / MIT | SQLite 本地存储，三平台打包时验证绑定和 SQLite 版本 | 按 [logging](modules/logging.md) 验证脱敏、队列背压与丢弃统计、降级、期限和 checkpoint。 |
 | [Rig](https://github.com/0xPlaygrounds/rig)、[genai](https://github.com/jeremychone/rust-genai) | 9,388★ / 12-04 / MIT。960★ / 12-03 / MIT 或 Apache-2.0 | Rust 协议层，验证三平台同一 TLS 与代理设置 | 先验证 Rig 的三种协议、思考增量、工具参数分片、图像与用量，再按同一验收评估 genai 以填补缺口。 |
-| [OpenAI Codex `codex-rs`](https://github.com/openai/codex) | 137,499★，2026-12-07 推送，Apache-2.0。crates.io 上无 `codex-core`，workspace 版本为 `0.0.0` | 复制的命令沙箱只覆盖 macOS（Apple 芯片与 Intel），其他平台不注册命令工具 | 按固定修订复制回合循环、工具框架、命令与补丁工具、Seatbelt 沙箱和 multi-agent v2，范围与规则见 [agent](modules/agent.md#codex-来源)。复制文件保留上游许可证头，crate 内保留 `LICENSE` 与 `NOTICE`。复制闭包所需的第三方 crate 在 agent 施工单的依赖任务中逐个核对许可证与 macOS 双架构支持后登记在本表。 |
+| [OpenAI Codex `codex-rs`](https://github.com/openai/codex) | 137,499★，2026-12-07 推送，Apache-2.0。crates.io 上无 `codex-core`，workspace 版本为 `0.0.0` | 复制的命令沙箱只覆盖 macOS（Apple 芯片与 Intel），其他平台不注册命令工具 | 按固定修订复制 Seatbelt 策略文件；工具框架、命令与补丁、回合循环和 multi-agent v2 由 Openflow 编写，范围与规则见 [agent](modules/agent.md#codex-来源)。复制文件保留上游许可证头，crate 内保留 `LICENSE` 与 `NOTICE`。 |
 | [rmcp](https://github.com/modelcontextprotocol/rust-sdk) | 4,192★，12-03 推送，Apache-2.0 | Rust stdio 子进程和 Streamable HTTP，均须跑三平台连接测试 | 统一采用官方 SDK 两种出站传输。原生配置仅接受这两种出站传输。旧独立 SSE 数据随设置保留，连接器不读取旧配置。 |
 | [官方 A2A Rust SDK](https://a2a-protocol.org/latest/sdk/rust/) | [a2aproject/a2a-rs](https://github.com/a2aproject/a2a-rs) 128★，12-04 推送，Apache-2.0 | 纯客户端 Rust 路径，三平台及旧远端团队实测待完成 | 优先官方发布的 [`a2a-client-lf`](https://docs.rs/crate/a2a-client-lf/latest)，在 Rust 中导入为 `a2a_client`，核对 Cargo 源。用旧 Agent Card、JSON-RPC、流、补充输入、状态查询和取消作验收。 |
 | [Wasmtime](https://github.com/bytecodealliance/wasmtime) + WIT | 18,940★，12-04 推送，Apache-2.0 WITH LLVM-exception | 有 [分平台支持层级](https://docs.wasmtime.dev/stability-tiers.html) | 在三平台验证组件模型与所选架构。测客体和宿主导入的共同期限、取消和授权。 |
@@ -181,14 +181,14 @@ Openflow 保持 MIT 许可证。参考规则：
 
 ### 阶段 2：并行轨道
 
-先确定 `providers` 的文本请求和流事件契约。契约确定后，`providers` 的文本协议、媒体生成及恢复，可与 `agent` 的 Codex 复制件、会话、团队及自动化并行实现。`agent` 的施工单以依赖闭包任务开头，闭包过宽时按规格的待定问题缩小复制范围。`agent` 通过脚本化模型流独立验收，两个模块通过各自完整的验收矩阵后，由 `app` 用真实模块、脱敏数据和本地假供应商跑通无界面链路。施工顺序见 [任务索引](tasks/README.md#供应商与-agent)。
+先确定 `providers` 的文本请求和流事件契约。契约确定后，`providers` 的文本协议、媒体生成及恢复，可与 `agent` 的会话、团队、自动化及工具实现并行。`agent` 通过脚本化模型流独立验收，两个模块通过各自完整的验收矩阵后，由 `app` 用真实模块、脱敏数据和本地假供应商跑通无界面链路。施工顺序见 [任务索引](tasks/README.md#供应商与-agent)。
 
 GPUI 产品界面在两个模块及 `app` 无界面链路均验收通过后开工。外部连接器、媒体处理和插件宿主各按本轨道交付，各模块对这些能力的端口验收使用假实现。
 
 | 轨道 | 内容 |
 |---|---|
 | A 核心 | 供应商、工作区、画布、项目与设置、GPUI 外壳及安装能力。 |
-| B agent | 复制 Codex 的回合循环、工具框架、命令与补丁工具、macOS 沙箱和子 Agent，自研会话记录日志、团队与自动化。以脚本化模型流和「长思考流 → 工具修改当前画布 → 取消或撤销」验收。 |
+| B agent | 编写回合循环、工具框架、命令与补丁工具、macOS 沙箱和子 Agent；Seatbelt 策略取自 Codex，自研会话记录日志、团队与自动化。以脚本化模型流和「长思考流 → 工具修改当前画布 → 取消或撤销」验收。 |
 | C 媒体与本地模型 | 媒体节点、录音播放、导出、本地推理。每迁完一条链路，就移除它对旧运行时的依赖。 |
 | D 文档编辑器 | 交付自研的 GPUI 富文本编辑器，验收中文输入法、表格、任务列表与旧数据往返。 |
 | E TrumanMap | 独立验证 Bevy 编辑器及其与桌面应用的装配。主线切换时是否允许暂缺，需在立项时写明。 |
