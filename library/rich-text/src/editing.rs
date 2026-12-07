@@ -91,7 +91,7 @@ pub(crate) fn plan(
                 | EditOperation::InsertFragment(_)
         );
     if delete_first {
-        caret = delete_range(&mut blocks, start, end)?;
+        caret = delete_range(document, &mut blocks, start, end)?;
     }
     let keep_selection = matches!(
         operation,
@@ -103,23 +103,23 @@ pub(crate) fn plan(
         }
         EditOperation::Delete(direction, granularity) => {
             if !selection.is_collapsed() {
-                caret = delete_range(&mut blocks, start, end)?;
+                caret = delete_range(document, &mut blocks, start, end)?;
             } else {
                 let leaf = leaf_at(&blocks, caret).ok_or(EditError::InvalidEdit)?;
                 let at_start = caret.offset == 0;
                 let at_end = caret.offset == leaf.len();
                 if direction == Direction::Backward && at_start {
-                    caret = delete_backward_at_start(&mut blocks, caret, &double)?;
+                    caret = delete_backward_at_start(document, &mut blocks, caret, &double)?;
                 } else if direction == Direction::Forward && at_end {
-                    caret = delete_forward_at_end(&mut blocks, caret)?;
+                    caret = delete_forward_at_end(document, &mut blocks, caret)?;
                 } else {
                     let moved = move_position(document, caret, direction, granularity);
                     match document.compare(caret, moved) {
                         Some(Ordering::Greater) => {
-                            caret = delete_range(&mut blocks, moved, caret)?;
+                            caret = delete_range(document, &mut blocks, moved, caret)?;
                         }
                         Some(Ordering::Less) => {
-                            caret = delete_range(&mut blocks, caret, moved)?;
+                            caret = delete_range(document, &mut blocks, caret, moved)?;
                         }
                         Some(Ordering::Equal) | None => {}
                     }
@@ -217,14 +217,14 @@ pub(crate) fn plan(
                 .index_of(start.block)
                 .ok_or(EditError::InvalidEdit)?;
             let last = document.index_of(end.block).ok_or(EditError::InvalidEdit)?;
-            caret = toggle_quote(&mut blocks, first, last)?;
+            caret = toggle_quote(&mut blocks, first, last, &double)?;
         }
         EditOperation::ToggleList(list_type) => {
             let first = document
                 .index_of(start.block)
                 .ok_or(EditError::InvalidEdit)?;
             let last = document.index_of(end.block).ok_or(EditError::InvalidEdit)?;
-            caret = toggle_list(&mut blocks, first, last, list_type)?;
+            caret = toggle_list(&mut blocks, first, last, list_type, &double)?;
         }
         EditOperation::SetAlign(align) => {
             let align = match align {
@@ -598,6 +598,7 @@ fn content_mut(blocks: &mut [Block], id: BlockId) -> Option<&mut BlockContent> {
 }
 
 fn delete_range(
+    document: &SourceDocument,
     blocks: &mut Vec<Block>,
     start: Position,
     end: Position,
@@ -613,14 +614,22 @@ fn delete_range(
     if start_index == end_index {
         let is_table = matches!(blocks[start_index].content, BlockContent::Table(_));
         if is_table && start.leaf != end.leaf {
-            for leaf in start.leaf..=end.leaf {
-                if let Some(target) = blocks[start_index].content.leaf_mut(leaf) {
-                    target.text.clear();
-                    target.marks.clear();
-                    target.atoms.clear();
+            let selection = Selection {
+                anchor: start,
+                head: end,
+            };
+            if let Some((block, leaves)) = crate::table::cell_selection(document, &selection)
+                && block == start.block
+            {
+                for leaf in leaves {
+                    if let Some(target) = blocks[start_index].content.leaf_mut(leaf) {
+                        target.text.clear();
+                        target.marks.clear();
+                        target.atoms.clear();
+                    }
                 }
+                return Ok(Position { offset: 0, ..start });
             }
-            return Ok(Position { offset: 0, ..start });
         }
         if start.leaf == end.leaf {
             let target = blocks[start_index]
@@ -724,7 +733,51 @@ fn prune_empty_containers(content: &mut BlockContent) {
     }
 }
 
+fn previous_block_leaf_end(blocks: &[Block], index: usize, caret: Position) -> Option<Position> {
+    if caret.leaf > 0 {
+        let leaf = caret.leaf - 1;
+        let leaves = blocks[index].content.leaves();
+        let target = leaves.get(leaf as usize)?;
+        return Some(Position {
+            leaf,
+            offset: target.len(),
+            ..caret
+        });
+    }
+    let previous = index.checked_sub(1)?;
+    let leaves = blocks[previous].content.leaves();
+    let leaf = leaves.len().checked_sub(1)?;
+    Some(Position {
+        block: blocks[previous].id,
+        leaf: leaf as u32,
+        offset: leaves[leaf].len(),
+    })
+}
+
+fn next_block_leaf_start(blocks: &[Block], index: usize, caret: Position) -> Option<Position> {
+    let leaves = blocks[index].content.leaves();
+    let leaf = caret.leaf as usize + 1;
+    if leaf < leaves.len() {
+        return Some(Position {
+            leaf: leaf as u32,
+            offset: 0,
+            ..caret
+        });
+    }
+    for block in &blocks[index + 1..] {
+        if !block.content.leaves().is_empty() {
+            return Some(Position {
+                block: block.id,
+                leaf: 0,
+                offset: 0,
+            });
+        }
+    }
+    None
+}
+
 fn delete_backward_at_start(
+    document: &SourceDocument,
     blocks: &mut Vec<Block>,
     caret: Position,
     double: &str,
@@ -733,11 +786,29 @@ fn delete_backward_at_start(
         .iter()
         .position(|block| block.id == caret.block)
         .ok_or(EditError::InvalidEdit)?;
-    if index == 0 {
+    if matches!(blocks[index].content, BlockContent::Table(_)) {
+        return Ok(previous_block_leaf_end(blocks, index, caret).unwrap_or(caret));
+    }
+    if index == 0 && caret.leaf == 0 {
         return Ok(caret);
     }
     if let Some(position) = lift_list_item(blocks, index, caret, double)? {
         return Ok(position);
+    }
+    if caret.leaf > 0 {
+        let previous = caret.leaf - 1;
+        let previous_len = blocks[index]
+            .content
+            .leaves()
+            .get(previous as usize)
+            .map(|leaf| leaf.len())
+            .ok_or(EditError::InvalidEdit)?;
+        let start = Position {
+            leaf: previous,
+            offset: previous_len,
+            ..caret
+        };
+        return delete_range(document, blocks, start, caret);
     }
     let previous = index - 1;
     match &blocks[previous].content {
@@ -842,11 +913,26 @@ fn lift_list_item(
     }
 }
 
-fn delete_forward_at_end(blocks: &mut Vec<Block>, caret: Position) -> Result<Position, EditError> {
+fn delete_forward_at_end(
+    document: &SourceDocument,
+    blocks: &mut Vec<Block>,
+    caret: Position,
+) -> Result<Position, EditError> {
     let index = blocks
         .iter()
         .position(|block| block.id == caret.block)
         .ok_or(EditError::InvalidEdit)?;
+    if matches!(blocks[index].content, BlockContent::Table(_)) {
+        return Ok(next_block_leaf_start(blocks, index, caret).unwrap_or(caret));
+    }
+    if caret.leaf as usize + 1 < blocks[index].content.leaves().len() {
+        let next = Position {
+            leaf: caret.leaf + 1,
+            offset: 0,
+            ..caret
+        };
+        return delete_range(document, blocks, caret, next);
+    }
     if index + 1 >= blocks.len() {
         return Ok(caret);
     }
@@ -1210,7 +1296,12 @@ fn locate_item(list: &List, leaf: u32) -> Result<(usize, u32), EditError> {
     Err(EditError::InvalidEdit)
 }
 
-fn toggle_quote(blocks: &mut Vec<Block>, first: usize, last: usize) -> Result<Position, EditError> {
+fn toggle_quote(
+    blocks: &mut Vec<Block>,
+    first: usize,
+    last: usize,
+    double: &str,
+) -> Result<Position, EditError> {
     if first > last || last >= blocks.len() {
         return Err(EditError::InvalidEdit);
     }
@@ -1231,7 +1322,7 @@ fn toggle_quote(blocks: &mut Vec<Block>, first: usize, last: usize) -> Result<Po
                 if index == 0 {
                     replacements.push(block.with_content(child.clone()));
                 } else {
-                    replacements.push(Block::new(child.clone(), "\n\n".to_string()));
+                    replacements.push(Block::new(child.clone(), double.to_string()));
                 }
             }
         }
@@ -1274,6 +1365,7 @@ fn toggle_list(
     first: usize,
     last: usize,
     list_type: ListType,
+    double: &str,
 ) -> Result<Position, EditError> {
     if first > last || last >= blocks.len() {
         return Err(EditError::InvalidEdit);
@@ -1301,7 +1393,7 @@ fn toggle_list(
                 if index == 0 {
                     replacements.push(block.with_content(content));
                 } else {
-                    replacements.push(Block::new(content, "\n\n".to_string()));
+                    replacements.push(Block::new(content, double.to_string()));
                 }
             }
         }
@@ -2031,5 +2123,203 @@ mod tests {
         let ranges = selection_ranges(&document, &selection);
         assert_eq!(ranges.len(), 2);
         assert!(!text.contains(OBJECT_REPLACEMENT));
+    }
+
+    #[test]
+    fn backspace_at_table_cell_start_moves_caret_without_editing() {
+        let mut document = open("| a | b |\n| --- | --- |\n| c | d |\n");
+        let block = document.blocks[0].id;
+        let selection = Selection::caret(position(&document, 0, 1, 0));
+        let transaction = run(
+            &mut document,
+            selection,
+            None,
+            EditOperation::Delete(Direction::Backward, Granularity::Grapheme),
+        );
+        assert!(transaction.removed.is_empty());
+        assert!(transaction.inserted.is_empty());
+        assert_eq!(
+            transaction.selection_after.head,
+            Position {
+                block,
+                leaf: 0,
+                offset: 1
+            }
+        );
+        assert_eq!(document.blocks.len(), 1);
+        let texts: Vec<&str> = document.blocks[0]
+            .content
+            .leaves()
+            .iter()
+            .map(|leaf| leaf.text.as_str())
+            .collect();
+        assert_eq!(texts, vec!["a", "b", "c", "d"]);
+    }
+
+    #[test]
+    fn backspace_at_first_table_cell_start_moves_to_previous_block() {
+        let mut document = open("para\n\n| a | b |\n| --- | --- |\n");
+        let selection = Selection::caret(position(&document, 1, 0, 0));
+        let transaction = run(
+            &mut document,
+            selection,
+            None,
+            EditOperation::Delete(Direction::Backward, Granularity::Grapheme),
+        );
+        assert!(transaction.removed.is_empty());
+        assert!(transaction.inserted.is_empty());
+        assert_eq!(
+            transaction.selection_after.head,
+            position(&document, 0, 0, 4)
+        );
+        assert_eq!(document.blocks.len(), 2);
+        assert_eq!(document.blocks[1].content.leaves()[0].text, "a");
+        assert_eq!(document.blocks[1].content.leaves()[1].text, "b");
+    }
+
+    #[test]
+    fn backspace_in_list_item_second_paragraph_merges_within_item() {
+        let mut document = open("- one\n\n  two\n");
+        let selection = Selection::caret(position(&document, 0, 1, 0));
+        run(
+            &mut document,
+            selection,
+            None,
+            EditOperation::Delete(Direction::Backward, Granularity::Grapheme),
+        );
+        let BlockContent::List(list) = &document.blocks[0].content else {
+            panic!("expected list");
+        };
+        assert_eq!(list.items.len(), 1);
+        assert_eq!(list.items[0].children.len(), 1);
+        assert_eq!(list.items[0].children[0].leaves()[0].text, "onetwo");
+    }
+
+    #[test]
+    fn delete_at_table_cell_end_moves_caret_without_editing() {
+        let mut document = open("| a | b |\n| --- | --- |\n| c | d |\n\ntail\n");
+        let selection = Selection::caret(position(&document, 0, 0, 1));
+        let transaction = run(
+            &mut document,
+            selection,
+            None,
+            EditOperation::Delete(Direction::Forward, Granularity::Grapheme),
+        );
+        assert!(transaction.removed.is_empty());
+        assert!(transaction.inserted.is_empty());
+        assert_eq!(
+            transaction.selection_after.head,
+            position(&document, 0, 1, 0)
+        );
+        let last = document.blocks[0].content.leaves().len() as u32 - 1;
+        let len = document.blocks[0].content.leaves()[last as usize].len();
+        let selection = Selection::caret(position(&document, 0, last, len));
+        let transaction = run(
+            &mut document,
+            selection,
+            None,
+            EditOperation::Delete(Direction::Forward, Granularity::Grapheme),
+        );
+        assert!(transaction.removed.is_empty());
+        assert!(transaction.inserted.is_empty());
+        assert_eq!(
+            transaction.selection_after.head,
+            position(&document, 1, 0, 0)
+        );
+        let texts: Vec<&str> = document.blocks[0]
+            .content
+            .leaves()
+            .iter()
+            .map(|leaf| leaf.text.as_str())
+            .collect();
+        assert_eq!(texts, vec!["a", "b", "c", "d"]);
+        assert_eq!(document.blocks[1].content.leaves()[0].text, "tail");
+    }
+
+    #[test]
+    fn deleting_rectangular_table_selection_clears_only_highlighted_cells() {
+        let mut document = open(include_str!("../tests/fixtures/complex-html-table.md"));
+        let table_index = document
+            .blocks
+            .iter()
+            .position(|block| matches!(block.content, BlockContent::Table(_)))
+            .expect("fixture has a table");
+        let block = document.blocks[table_index].id;
+        let original: Vec<Leaf> = document.blocks[table_index]
+            .content
+            .leaves()
+            .iter()
+            .map(|leaf| (*leaf).clone())
+            .collect();
+        let anchor = original
+            .iter()
+            .position(|leaf| leaf.text == "固定")
+            .expect("fixture has 固定") as u32;
+        let head = original
+            .iter()
+            .position(|leaf| leaf.text == "近景")
+            .expect("fixture has 近景") as u32;
+        let selection = Selection {
+            anchor: Position {
+                block,
+                leaf: anchor,
+                offset: 0,
+            },
+            head: Position {
+                block,
+                leaf: head,
+                offset: original[head as usize].len(),
+            },
+        };
+        let expected = crate::table::cell_selection(&document, &selection)
+            .expect("cell rectangle")
+            .1;
+        assert!(expected.contains(&5) && expected.contains(&7));
+        run(
+            &mut document,
+            selection,
+            None,
+            EditOperation::Delete(Direction::Backward, Granularity::Grapheme),
+        );
+        let leaves = document.blocks[table_index].content.leaves();
+        for (index, leaf) in leaves.iter().enumerate() {
+            if expected.contains(&(index as u32)) {
+                assert!(leaf.text.is_empty(), "leaf {index} not cleared");
+                assert!(leaf.marks.is_empty(), "leaf {index} keeps marks");
+                assert!(leaf.atoms.is_empty(), "leaf {index} keeps atoms");
+            } else {
+                assert_eq!(leaf.text, original[index].text, "leaf {index} changed");
+                assert_eq!(
+                    leaf.marks, original[index].marks,
+                    "leaf {index} marks changed"
+                );
+            }
+        }
+        assert!(matches!(
+            document.blocks[table_index].content,
+            BlockContent::Table(_)
+        ));
+    }
+
+    #[test]
+    fn toggling_quote_and_list_on_crlf_document_keeps_crlf_gaps() {
+        let mut document = open("> a\r\n>\r\n> b\r\n");
+        let selection = Selection::caret(position(&document, 0, 0, 0));
+        run(&mut document, selection, None, EditOperation::ToggleQuote);
+        let output = serialize(&document).expect("document serializes");
+        assert_eq!(output, "a\r\n\r\nb\r\n");
+        assert!(!output.replace("\r\n", "").contains('\n'));
+
+        let mut document = open("- a\r\n\r\n  b\r\n");
+        let selection = Selection::caret(position(&document, 0, 0, 0));
+        run(
+            &mut document,
+            selection,
+            None,
+            EditOperation::ToggleList(ListType::Bullet),
+        );
+        let output = serialize(&document).expect("document serializes");
+        assert_eq!(output, "a\r\n\r\nb\r\n");
+        assert!(!output.replace("\r\n", "").contains('\n'));
     }
 }

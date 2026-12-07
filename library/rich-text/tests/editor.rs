@@ -9,7 +9,7 @@ use gpui::{
     App, Bounds, Context, Entity, IntoElement, Modifiers, Pixels, Render, Role, TestAppContext,
     VisualTestContext, Window, div, point, px,
 };
-use rich_text::{EditError, EditorEvent, RichTextEditor};
+use rich_text::{BlockStyle, EditError, EditorCommand, EditorEvent, RichTextEditor, TextAlignment};
 use theme::{ThemePreference, ThemeRegistry};
 
 const README: &str = include_str!("fixtures/readme-mixed-html.md");
@@ -147,6 +147,17 @@ fn subscribe(
     (events, subscription)
 }
 
+fn execute(
+    cx: &mut VisualTestContext,
+    host: &Entity<Host>,
+    command: EditorCommand,
+) -> Result<(), EditError> {
+    host.update_in(cx, |host, window, cx| {
+        let editor = host.editor.clone();
+        editor.update(cx, |editor, cx| editor.execute(command, window, cx))
+    })
+}
+
 #[gpui_kit::test]
 fn opening_without_edits_reports_no_edited_source(cx: &mut TestAppContext) {
     for source in [README, DOCS_README, TASK_LIST] {
@@ -204,6 +215,30 @@ fn undo_to_original_emits_changed_and_clears_edited_source(cx: &mut TestAppConte
         &*events.borrow(),
         &[EditorEvent::Changed, EditorEvent::Changed]
     );
+}
+
+#[gpui_kit::test]
+fn noop_commands_emit_no_changed_event(cx: &mut TestAppContext) {
+    let (host, test_cx) = mount(cx, "abc\n");
+    draw(test_cx);
+    let (events, _subscription) = subscribe(test_cx, &host);
+    click_end(test_cx, "abc");
+    execute(
+        test_cx,
+        &host,
+        EditorCommand::SetBlockType(BlockStyle::Paragraph),
+    )
+    .expect("paragraph command applies");
+    execute(
+        test_cx,
+        &host,
+        EditorCommand::SetAlignment(Some(TextAlignment::Left)),
+    )
+    .expect("alignment command applies");
+    execute(test_cx, &host, EditorCommand::InsertText(String::new()))
+        .expect("empty insert applies");
+    assert!(events.borrow().is_empty());
+    assert_eq!(edited_source(test_cx, &host), None);
 }
 
 #[gpui_kit::test]

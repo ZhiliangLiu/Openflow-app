@@ -27,8 +27,8 @@ use crate::contracts::{
     TableCommand, TextAlignment,
 };
 use crate::document::{
-    Align, Atom, BlockContent, BlockId, Leaf, List, Mark, OBJECT_REPLACEMENT, Position, Selection,
-    TableCell, TableGrid, TableRow, leaf_key,
+    Align, Atom, BlockContent, BlockId, Leaf, List, ListItem, Mark, OBJECT_REPLACEMENT, Position,
+    Selection, TableCell, TableGrid, TableRow, leaf_key,
 };
 use crate::editing::{
     BlockType, Direction, EditOperation, Granularity, ListType, Transaction, move_position,
@@ -1086,34 +1086,7 @@ impl RichTextEditor {
         &self,
         color: Hsla,
     ) -> HashMap<u64, Vec<(std::ops::Range<usize>, Hsla)>> {
-        let document = self.session.document();
-        let selection = self.session.selection();
-        let mut decorations: HashMap<u64, Vec<(std::ops::Range<usize>, Hsla)>> = HashMap::new();
-        for (block, leaf, range) in selection_ranges(document, &selection) {
-            decorations
-                .entry(leaf_key(block, leaf))
-                .or_default()
-                .push((range, color));
-        }
-        if let Some((block, leaves)) = table::cell_selection(document, &selection) {
-            for leaf in leaves {
-                let len = document
-                    .leaf(Position {
-                        block,
-                        leaf,
-                        offset: 0,
-                    })
-                    .map(|leaf| leaf.len())
-                    .unwrap_or(0);
-                if len > 0 {
-                    decorations
-                        .entry(leaf_key(block, leaf))
-                        .or_default()
-                        .push((0..len, color));
-                }
-            }
-        }
-        decorations
+        selection_decorations(self.session.document(), &self.session.selection(), color)
     }
 
     fn caret_bounds(&self, color: Hsla) -> Option<(Bounds<Pixels>, Hsla)> {
@@ -1346,6 +1319,40 @@ impl Element for EditorElement {
     }
 }
 
+fn selection_decorations(
+    document: &crate::document::SourceDocument,
+    selection: &Selection,
+    color: Hsla,
+) -> HashMap<u64, Vec<(std::ops::Range<usize>, Hsla)>> {
+    let mut decorations: HashMap<u64, Vec<(std::ops::Range<usize>, Hsla)>> = HashMap::new();
+    if let Some((block, leaves)) = table::cell_selection(document, selection) {
+        for leaf in leaves {
+            let len = document
+                .leaf(Position {
+                    block,
+                    leaf,
+                    offset: 0,
+                })
+                .map(|leaf| leaf.len())
+                .unwrap_or(0);
+            if len > 0 {
+                decorations
+                    .entry(leaf_key(block, leaf))
+                    .or_default()
+                    .push((0..len, color));
+            }
+        }
+        return decorations;
+    }
+    for (block, leaf, range) in selection_ranges(document, selection) {
+        decorations
+            .entry(leaf_key(block, leaf))
+            .or_default()
+            .push((range, color));
+    }
+    decorations
+}
+
 fn app_theme(cx: &App) -> AppTheme {
     cx.try_global::<AppTheme>().cloned().unwrap_or_else(|| {
         ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None)
@@ -1373,9 +1380,15 @@ fn build_rendered(session: &EditSession, theme: &AppTheme) -> Vec<RenderedBlock>
                     theme,
                 )),
             ),
-            BlockContent::Table(grid) => Draft::Table(block.id, grid.clone()),
+            BlockContent::Table(grid) => Draft::Table(
+                block.id,
+                display_grid(session, block.id, grid, &mut counter),
+            ),
             BlockContent::List(list) if list.items.iter().any(|item| item.checked.is_some()) => {
-                Draft::TaskList(block.id, list.clone())
+                Draft::TaskList(
+                    block.id,
+                    display_list(session, block.id, list, &mut counter),
+                )
             }
             content => Draft::Kit(
                 block.id,
@@ -1413,6 +1426,110 @@ fn build_rendered(session: &EditSession, theme: &AppTheme) -> Vec<RenderedBlock>
         });
     }
     rendered
+}
+
+fn display_leaf(
+    session: &EditSession,
+    block_id: BlockId,
+    counter: &mut u32,
+    fallback: &Leaf,
+) -> Leaf {
+    let index = *counter;
+    *counter += 1;
+    session
+        .display_leaf(block_id, index)
+        .map(|leaf| leaf.into_owned())
+        .unwrap_or_else(|| fallback.clone())
+}
+
+fn display_grid(
+    session: &EditSession,
+    block_id: BlockId,
+    grid: &TableGrid,
+    counter: &mut u32,
+) -> TableGrid {
+    TableGrid {
+        rows: grid
+            .rows
+            .iter()
+            .map(|row| TableRow {
+                cells: row
+                    .cells
+                    .iter()
+                    .map(|cell| TableCell {
+                        header: cell.header,
+                        row_span: cell.row_span,
+                        col_span: cell.col_span,
+                        col_widths: cell.col_widths.clone(),
+                        align: cell.align,
+                        paragraphs: cell
+                            .paragraphs
+                            .iter()
+                            .map(|leaf| display_leaf(session, block_id, counter, leaf))
+                            .collect(),
+                    })
+                    .collect(),
+            })
+            .collect(),
+        column_aligns: grid.column_aligns.clone(),
+    }
+}
+
+fn display_list(session: &EditSession, block_id: BlockId, list: &List, counter: &mut u32) -> List {
+    List {
+        ordered: list.ordered,
+        start: list.start,
+        spread: list.spread,
+        marker: list.marker,
+        items: list
+            .items
+            .iter()
+            .map(|item| ListItem {
+                checked: item.checked,
+                children: item
+                    .children
+                    .iter()
+                    .map(|child| display_content(session, block_id, child, counter))
+                    .collect(),
+            })
+            .collect(),
+    }
+}
+
+fn display_content(
+    session: &EditSession,
+    block_id: BlockId,
+    content: &BlockContent,
+    counter: &mut u32,
+) -> BlockContent {
+    match content {
+        BlockContent::Paragraph(leaf) => {
+            BlockContent::Paragraph(display_leaf(session, block_id, counter, leaf))
+        }
+        BlockContent::Heading { level, text } => BlockContent::Heading {
+            level: *level,
+            text: display_leaf(session, block_id, counter, text),
+        },
+        BlockContent::CodeBlock { fence, info, text } => BlockContent::CodeBlock {
+            fence: fence.clone(),
+            info: info.clone(),
+            text: display_leaf(session, block_id, counter, text),
+        },
+        BlockContent::Quote(children) => BlockContent::Quote(
+            children
+                .iter()
+                .map(|child| display_content(session, block_id, child, counter))
+                .collect(),
+        ),
+        BlockContent::List(list) => {
+            BlockContent::List(display_list(session, block_id, list, counter))
+        }
+        BlockContent::Table(grid) => {
+            BlockContent::Table(display_grid(session, block_id, grid, counter))
+        }
+        BlockContent::ThematicBreak => BlockContent::ThematicBreak,
+        BlockContent::Opaque(opaque) => BlockContent::Opaque(opaque.clone()),
+    }
 }
 
 fn kit_block(
@@ -1796,4 +1913,56 @@ fn empty_table(rows: usize, columns: usize) -> Result<TableGrid, EditError> {
             .collect(),
         column_aligns: vec![None; columns],
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const COMPLEX: &str = include_str!("../tests/fixtures/complex-html-table.md");
+
+    #[test]
+    fn rectangular_table_selection_decorates_only_rectangle() {
+        let document = parse_document(COMPLEX).expect("fixture parses");
+        let table_index = document
+            .blocks
+            .iter()
+            .position(|block| matches!(block.content, BlockContent::Table(_)))
+            .expect("fixture has a table");
+        let block = document.blocks[table_index].id;
+        let leaves = document.blocks[table_index].content.leaves();
+        let anchor = leaves
+            .iter()
+            .position(|leaf| leaf.text == "固定")
+            .expect("fixture has 固定") as u32;
+        let head = leaves
+            .iter()
+            .position(|leaf| leaf.text == "近景")
+            .expect("fixture has 近景") as u32;
+        let selection = Selection {
+            anchor: Position {
+                block,
+                leaf: anchor,
+                offset: 0,
+            },
+            head: Position {
+                block,
+                leaf: head,
+                offset: leaves[head as usize].len(),
+            },
+        };
+        let expected = table::cell_selection(&document, &selection)
+            .expect("cell rectangle")
+            .1;
+        assert!(expected.contains(&5) && expected.contains(&7));
+        let decorations = selection_decorations(&document, &selection, Hsla::default());
+        assert_eq!(decorations.len(), expected.len());
+        for leaf in expected {
+            let ranges = decorations
+                .get(&leaf_key(block, leaf))
+                .expect("rectangle leaf decorated");
+            assert_eq!(ranges.len(), 1);
+            assert_eq!(ranges[0].0, 0..leaves[leaf as usize].len());
+        }
+    }
 }
