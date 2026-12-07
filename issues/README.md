@@ -19,6 +19,7 @@
 | [`agent-session-list-full-loads.md`](agent-session-list-full-loads.md) | agent | 会话列表逐文件读取完整 JSONL，大会话历史面板开销高。 |
 | [`agent-team-definition.md`](agent-team-definition.md) | agent | 团队定义、subAgent 参数与工具中间进度与旧版不一致。 |
 | [`agent-team-peer-messaging.md`](agent-team-peer-messaging.md) | agent | 团队 `listAgents`、`sendAgentMessage`、同伴消息持久化和 `inputRequired` 未接入。 |
+| [`agent-write-stdin.md`](agent-write-stdin.md) | agent | `write_stdin` 无法向 `exec_command` 留下的会话写入。 |
 | [`agent-temporary-session.md`](agent-temporary-session.md) | agent | 缺少供 AI 布景使用的临时会话。 |
 | [`agent-text-attachment-inlining.md`](agent-text-attachment-inlining.md) | agent | 纯文本附件正文没有进入上下文，也没有旧版大小/字符上限。 |
 | [`app-agent-port-integration.md`](app-agent-port-integration.md) | app | `app` 尚未装配 Agent 宿主端口、模型流、画布工具和集成验收。 |
