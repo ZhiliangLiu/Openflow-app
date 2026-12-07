@@ -4,7 +4,8 @@ use serde_json::{Map, Value};
 
 use crate::contracts::AgentError;
 
-pub(crate) const SESSION_VERSION: u32 = 3;
+pub(crate) const SESSION_VERSION: u32 = 1;
+pub(crate) const SESSION_FORMAT: &str = "openflow-session";
 
 #[derive(Clone, Debug)]
 pub(crate) struct SessionEntry {
@@ -13,9 +14,38 @@ pub(crate) struct SessionEntry {
     pub parent_id: Option<String>,
     pub timestamp: String,
     pub entry_type: String,
+    line: Option<String>,
 }
 
 impl SessionEntry {
+    fn new(raw: Map<String, Value>, line: Option<String>) -> Result<Self, AgentError> {
+        let entry_type = classify_record(&raw);
+        let id = match raw.get("id").and_then(Value::as_str) {
+            Some(id) if !id.is_empty() => id.to_owned(),
+            _ if entry_type == "unknown" => uuid::Uuid::new_v4().to_string(),
+            _ => return Err(AgentError::SessionInvalid),
+        };
+        let timestamp = match raw.get("timestamp").and_then(Value::as_str) {
+            Some(timestamp) => timestamp.to_owned(),
+            None if entry_type == "unknown" => String::new(),
+            None => return Err(AgentError::SessionInvalid),
+        };
+        if entry_type == "compaction"
+            && (!raw.get("replacement").is_some_and(Value::is_array)
+                || raw.get("tokensBefore").and_then(Value::as_u64).is_none())
+        {
+            return Err(AgentError::SessionInvalid);
+        }
+        Ok(Self {
+            raw,
+            id,
+            parent_id: None,
+            timestamp,
+            entry_type: entry_type.to_owned(),
+            line,
+        })
+    }
+
     pub(crate) fn custom_type(&self) -> Option<&str> {
         self.raw.get("customType").and_then(Value::as_str)
     }
@@ -25,11 +55,15 @@ impl SessionEntry {
     }
 
     pub(crate) fn details(&self) -> Option<&Value> {
-        self.raw.get("details")
+        match self.entry_type.as_str() {
+            "message" => self.message()?.get("details"),
+            "custom_message" => self.data()?.get("details"),
+            _ => None,
+        }
     }
 
     pub(crate) fn message(&self) -> Option<&Map<String, Value>> {
-        self.raw.get("message").and_then(Value::as_object)
+        self.raw.get("item").and_then(Value::as_object)
     }
 
     pub(crate) fn role(&self) -> Option<&str> {
@@ -37,32 +71,15 @@ impl SessionEntry {
     }
 
     pub(crate) fn content(&self) -> Option<&Value> {
-        self.message()?.get("content")
+        match self.entry_type.as_str() {
+            "message" => self.message()?.get("content"),
+            "custom_message" => self.data()?.get("content"),
+            _ => None,
+        }
     }
 
     pub(crate) fn text_content(&self) -> String {
-        let Some(content) = self.content() else {
-            return String::new();
-        };
-        match content {
-            Value::String(text) => text.clone(),
-            Value::Array(parts) => parts
-                .iter()
-                .filter_map(|part| {
-                    let object = part.as_object()?;
-                    if object.get("type").and_then(Value::as_str) == Some("text") {
-                        object
-                            .get("text")
-                            .and_then(Value::as_str)
-                            .map(str::to_owned)
-                    } else {
-                        None
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join(""),
-            _ => String::new(),
-        }
+        self.content().map(text_from_content).unwrap_or_default()
     }
 }
 
@@ -75,28 +92,27 @@ pub(crate) struct ConfirmedError {
 #[derive(Clone, Debug)]
 struct ConfirmedParts {
     header: Option<Map<String, Value>>,
+    header_line: Option<String>,
     entries: Vec<SessionEntry>,
     version: u32,
     error: Option<ConfirmedError>,
 }
 
 impl ConfirmedParts {
-    fn into_document(self, readonly: bool) -> SessionDocument {
-        let index = self
-            .entries
-            .iter()
-            .enumerate()
-            .map(|(position, entry)| (entry.id.clone(), position))
-            .collect();
-        let leaf = self.entries.last().map(|entry| entry.id.clone());
-        SessionDocument {
+    fn into_document(self, readonly: bool, original: Option<Vec<u8>>) -> SessionDocument {
+        let mut document = SessionDocument {
             header: self.header.unwrap_or_default(),
+            header_line: self.header_line,
+            original,
             entries: self.entries,
-            index,
-            leaf,
-            version: self.version,
+            index: HashMap::new(),
+            effective: Vec::new(),
             readonly,
-        }
+            dirty: false,
+            header_dirty: false,
+        };
+        document.refresh();
+        document
     }
 }
 
@@ -108,13 +124,15 @@ pub(crate) struct ConfirmedSession {
 
 impl ConfirmedSession {
     pub(crate) fn document(&self) -> SessionDocument {
-        self.parts.clone().into_document(true)
+        self.parts
+            .clone()
+            .into_document(true, Some(self.bytes.clone()))
     }
 
     pub(crate) fn readonly(&self) -> bool {
         self.parts.error.is_some()
             || self.parts.header.is_none()
-            || self.parts.version > SESSION_VERSION
+            || self.parts.version != SESSION_VERSION
     }
 
     pub(crate) fn bytes(&self) -> &[u8] {
@@ -133,49 +151,46 @@ impl ConfirmedSession {
 
 pub(crate) struct SessionDocument {
     header: Map<String, Value>,
+    header_line: Option<String>,
+    original: Option<Vec<u8>>,
     entries: Vec<SessionEntry>,
     index: HashMap<String, usize>,
-    leaf: Option<String>,
-    version: u32,
+    effective: Vec<usize>,
     readonly: bool,
+    dirty: bool,
+    header_dirty: bool,
 }
 
 impl SessionDocument {
     pub(crate) fn new(session_id: String, timestamp: String, cwd: String) -> Self {
         let mut header = Map::new();
-        header.insert("type".to_owned(), Value::String("session".to_owned()));
+        header.insert(
+            "format".to_owned(),
+            Value::String(SESSION_FORMAT.to_owned()),
+        );
+        header.insert("version".to_owned(), Value::from(SESSION_VERSION));
         header.insert("id".to_owned(), Value::String(session_id));
         header.insert("timestamp".to_owned(), Value::String(timestamp));
         header.insert("cwd".to_owned(), Value::String(cwd));
-        header.insert("version".to_owned(), Value::from(SESSION_VERSION));
         Self {
             header,
+            header_line: None,
+            original: None,
             entries: Vec::new(),
             index: HashMap::new(),
-            leaf: None,
-            version: SESSION_VERSION,
+            effective: Vec::new(),
             readonly: false,
+            dirty: true,
+            header_dirty: true,
         }
     }
 
     pub(crate) fn parse(bytes: &[u8]) -> Result<Self, AgentError> {
         let parts = parse_confirmed_parts(bytes);
-        if parts.header.is_none() || parts.error.is_some() {
+        if parts.header.is_none() || parts.error.is_some() || parts.version != SESSION_VERSION {
             return Err(AgentError::SessionInvalid);
         }
-        let mut document = parts.into_document(false);
-        if document.version == 1 {
-            document.upgrade_v1();
-        }
-        if document.version == 2 {
-            document.upgrade_v2();
-        }
-        document.validate_structure()?;
-        if let Some(last) = document.entries.last() {
-            document.leaf = Some(last.id.clone());
-        }
-        document.readonly = document.version > SESSION_VERSION;
-        Ok(document)
+        Ok(parts.into_document(false, Some(bytes.to_vec())))
     }
 
     pub(crate) fn parse_confirmed_prefix(bytes: &[u8]) -> ConfirmedSession {
@@ -185,162 +200,61 @@ impl SessionDocument {
         }
     }
 
-    fn push_raw(&mut self, mut raw: Map<String, Value>) -> Result<(), AgentError> {
-        let entry_type = raw
-            .get("type")
-            .and_then(Value::as_str)
-            .ok_or(AgentError::SessionInvalid)?
-            .to_owned();
-        let timestamp = raw
-            .get("timestamp")
-            .and_then(Value::as_str)
-            .unwrap_or("1970-01-01T00:00:00.000Z")
-            .to_owned();
-        if raw.get("timestamp").is_none() {
-            raw.insert("timestamp".to_owned(), Value::String(timestamp.clone()));
-        }
-        let id = match raw.get("id").and_then(Value::as_str) {
-            Some(id) if !id.is_empty() => id.to_owned(),
-            _ => {
-                if self.version == 1 {
-                    let id = uuid::Uuid::new_v4().to_string();
-                    raw.insert("id".to_owned(), Value::String(id.clone()));
-                    id
-                } else {
-                    return Err(AgentError::SessionInvalid);
-                }
-            }
-        };
-        let parent_id = match raw.get("parentId") {
-            Some(Value::String(parent)) if !parent.is_empty() => Some(parent.clone()),
-            Some(Value::Null) => None,
-            Some(_) => return Err(AgentError::SessionInvalid),
-            None => {
-                if self.version == 1 {
-                    let parent = self.leaf.clone();
-                    raw.insert(
-                        "parentId".to_owned(),
-                        parent
-                            .as_ref()
-                            .map(|id| Value::String(id.clone()))
-                            .unwrap_or(Value::Null),
-                    );
-                    parent
-                } else {
-                    return Err(AgentError::SessionInvalid);
-                }
-            }
-        };
-        if let Some(parent) = &parent_id
-            && !self.index.contains_key(parent)
-        {
-            return Err(AgentError::SessionInvalid);
-        }
-        if self.index.contains_key(&id) {
-            return Err(AgentError::SessionInvalid);
-        }
-        let position = self.entries.len();
-        self.index.insert(id.clone(), position);
-        self.leaf = Some(id.clone());
-        self.entries.push(SessionEntry {
-            raw,
-            id,
-            parent_id,
-            timestamp,
-            entry_type,
-        });
-        Ok(())
-    }
-
-    fn upgrade_v1(&mut self) {
-        let mut first_kept = Vec::new();
+    fn refresh(&mut self) {
+        self.index.clear();
         for (position, entry) in self.entries.iter().enumerate() {
-            if entry.entry_type == "compaction"
-                && let Some(index) = entry.raw.get("firstKeptEntryIndex").and_then(Value::as_u64)
-            {
-                first_kept.push((position, index as usize));
-            }
+            self.index.insert(entry.id.clone(), position);
         }
-        for (position, index) in first_kept {
-            if let Some(target) = self.entries.get(index).map(|entry| entry.id.clone())
-                && let Some(entry) = self.entries.get_mut(position)
-            {
-                entry.raw.remove("firstKeptEntryIndex");
-                entry
-                    .raw
-                    .insert("firstKeptEntryId".to_owned(), Value::String(target));
-            }
-        }
-    }
-
-    fn upgrade_v2(&mut self) {
+        self.effective = project_entries(&self.entries, true);
+        let ids: Vec<String> = self
+            .effective
+            .iter()
+            .filter_map(|position| self.entries.get(*position))
+            .map(|entry| entry.id.clone())
+            .collect();
         for entry in &mut self.entries {
-            let is_hook = entry
-                .message()
-                .and_then(|message| message.get("role"))
-                .and_then(Value::as_str)
-                == Some("hookMessage");
-            if !is_hook {
-                continue;
-            }
-            let message = entry.message().cloned().unwrap_or_default();
-            let custom_type = message
-                .get("customType")
-                .and_then(Value::as_str)
-                .unwrap_or("hookMessage")
-                .to_owned();
-            let data = message
-                .get("content")
-                .cloned()
-                .or_else(|| message.get("data").cloned())
-                .unwrap_or(Value::Null);
-            entry
-                .raw
-                .insert("type".to_owned(), Value::String("custom".to_owned()));
-            entry
-                .raw
-                .insert("customType".to_owned(), Value::String(custom_type));
-            entry.raw.insert("data".to_owned(), data);
-            entry.raw.remove("message");
-            entry.entry_type = "custom".to_owned();
+            entry.parent_id = None;
         }
-    }
-
-    fn validate_structure(&mut self) -> Result<(), AgentError> {
-        let mut seen = HashSet::new();
-        for entry in &self.entries {
-            if !seen.insert(entry.id.clone()) {
-                return Err(AgentError::SessionInvalid);
-            }
-            if let Some(parent) = &entry.parent_id
-                && !seen.contains(parent)
+        for (position, id) in ids.iter().enumerate() {
+            let parent = position
+                .checked_sub(1)
+                .and_then(|previous| ids.get(previous))
+                .cloned();
+            if let Some(index) = self.index.get(id).copied()
+                && let Some(entry) = self.entries.get_mut(index)
             {
-                return Err(AgentError::SessionInvalid);
-            }
-            if entry.raw.get("timestamp").is_none() {
-                return Err(AgentError::SessionInvalid);
+                entry.parent_id = parent;
             }
         }
-        Ok(())
     }
 
     pub(crate) fn encode(&self) -> Result<Vec<u8>, AgentError> {
         if self.readonly {
             return Err(AgentError::SessionInvalid);
         }
-        let mut header = self.header.clone();
-        header.insert("version".to_owned(), Value::from(SESSION_VERSION));
+        if !self.dirty
+            && !self.header_dirty
+            && let Some(original) = &self.original
+        {
+            return Ok(original.clone());
+        }
         let mut output = String::new();
-        output.push_str(
-            &serde_json::to_string(&Value::Object(header))
-                .map_err(|_| AgentError::SessionInvalid)?,
-        );
+        match (&self.header_line, self.header_dirty) {
+            (Some(line), false) => output.push_str(line),
+            _ => output.push_str(
+                &serde_json::to_string(&Value::Object(self.header.clone()))
+                    .map_err(|_| AgentError::SessionInvalid)?,
+            ),
+        }
         output.push('\n');
         for entry in &self.entries {
-            output.push_str(
-                &serde_json::to_string(&Value::Object(entry.raw.clone()))
-                    .map_err(|_| AgentError::SessionInvalid)?,
-            );
+            match &entry.line {
+                Some(line) => output.push_str(line),
+                None => output.push_str(
+                    &serde_json::to_string(&Value::Object(entry.raw.clone()))
+                        .map_err(|_| AgentError::SessionInvalid)?,
+                ),
+            }
             output.push('\n');
         }
         Ok(output.into_bytes())
@@ -362,8 +276,12 @@ impl SessionDocument {
     }
 
     pub(crate) fn set_parent_session(&mut self, parent: &str) {
+        if self.parent_session().as_deref() == Some(parent) {
+            return;
+        }
         self.header
             .insert("parentSession".to_owned(), Value::String(parent.to_owned()));
+        self.header_dirty = true;
     }
 
     pub(crate) fn cwd(&self) -> String {
@@ -372,11 +290,6 @@ impl SessionDocument {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_owned()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn version(&self) -> u32 {
-        self.version
     }
 
     pub(crate) fn readonly(&self) -> bool {
@@ -395,17 +308,27 @@ impl SessionDocument {
     }
 
     pub(crate) fn branch(&self) -> Vec<&SessionEntry> {
-        let mut branch = Vec::new();
-        let mut current = self.leaf.clone();
-        while let Some(id) = current {
-            let Some(entry) = self.entry(&id) else {
-                break;
-            };
-            branch.push(entry);
-            current = entry.parent_id.clone();
-        }
-        branch.reverse();
-        branch
+        self.effective
+            .iter()
+            .filter_map(|position| self.entries.get(*position))
+            .collect()
+    }
+
+    pub(crate) fn stats_entries(&self) -> Vec<&SessionEntry> {
+        project_entries(&self.entries, false)
+            .iter()
+            .filter_map(|position| self.entries.get(*position))
+            .collect()
+    }
+
+    pub(crate) fn compaction_replacement(&self) -> Option<&[Value]> {
+        self.branch()
+            .into_iter()
+            .rev()
+            .find(|entry| entry.entry_type == "compaction")
+            .and_then(|entry| entry.raw.get("replacement"))
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
     }
 
     pub(crate) fn set_leaf(&mut self, entry_id: Option<String>) -> Result<(), AgentError> {
@@ -414,28 +337,66 @@ impl SessionDocument {
         {
             return Err(AgentError::SessionInvalid);
         }
-        self.leaf = entry_id;
+        let timestamp = self
+            .entries
+            .last()
+            .map(|entry| entry.timestamp.clone())
+            .filter(|timestamp| !timestamp.is_empty())
+            .unwrap_or_else(|| self.header_timestamp());
+        let mut data = Map::new();
+        data.insert(
+            "entryId".to_owned(),
+            Value::String(entry_id.unwrap_or_default()),
+        );
+        self.append_custom("openflowRewind", Value::Object(data), &timestamp)?;
         Ok(())
+    }
+
+    fn append_record(&mut self, mut raw: Map<String, Value>) -> Result<String, AgentError> {
+        if self.readonly {
+            return Err(AgentError::SessionInvalid);
+        }
+        let id = uuid::Uuid::new_v4().to_string();
+        raw.insert("id".to_owned(), Value::String(id.clone()));
+        let entry = SessionEntry::new(raw, None)?;
+        self.entries.push(entry);
+        self.dirty = true;
+        self.refresh();
+        Ok(id)
+    }
+
+    fn push_record(&mut self, raw: Map<String, Value>) -> Result<String, AgentError> {
+        if self.readonly {
+            return Err(AgentError::SessionInvalid);
+        }
+        let entry = SessionEntry::new(raw, None)?;
+        let id = entry.id.clone();
+        self.entries.push(entry);
+        self.dirty = true;
+        self.refresh();
+        Ok(id)
     }
 
     pub(crate) fn append_entry(
         &mut self,
         mut raw: Map<String, Value>,
     ) -> Result<String, AgentError> {
-        if self.readonly {
-            return Err(AgentError::SessionInvalid);
+        if !raw.contains_key("timestamp") {
+            let timestamp = self.header_timestamp();
+            raw.insert("timestamp".to_owned(), Value::String(timestamp));
         }
-        let id = uuid::Uuid::new_v4().to_string();
-        raw.insert("id".to_owned(), Value::String(id.clone()));
-        raw.insert(
-            "parentId".to_owned(),
-            self.leaf
-                .as_ref()
-                .map(|parent| Value::String(parent.clone()))
-                .unwrap_or(Value::Null),
-        );
-        self.push_raw(raw)?;
-        Ok(id)
+        self.append_record(raw)
+    }
+
+    fn append_item(
+        &mut self,
+        item: Map<String, Value>,
+        timestamp: &str,
+    ) -> Result<String, AgentError> {
+        let mut raw = Map::new();
+        raw.insert("timestamp".to_owned(), Value::String(timestamp.to_owned()));
+        raw.insert("item".to_owned(), Value::Object(item));
+        self.append_entry(raw)
     }
 
     pub(crate) fn append_message(
@@ -444,14 +405,10 @@ impl SessionDocument {
         content: Value,
         timestamp: &str,
     ) -> Result<String, AgentError> {
-        let mut message = Map::new();
-        message.insert("role".to_owned(), Value::String(role.to_owned()));
-        message.insert("content".to_owned(), content);
-        let mut raw = Map::new();
-        raw.insert("type".to_owned(), Value::String("message".to_owned()));
-        raw.insert("timestamp".to_owned(), Value::String(timestamp.to_owned()));
-        raw.insert("message".to_owned(), Value::Object(message));
-        self.append_entry(raw)
+        let mut item = Map::new();
+        item.insert("role".to_owned(), Value::String(role.to_owned()));
+        item.insert("content".to_owned(), content);
+        self.append_item(item, timestamp)
     }
 
     pub(crate) fn append_message_map(
@@ -459,11 +416,7 @@ impl SessionDocument {
         message: Map<String, Value>,
         timestamp: &str,
     ) -> Result<String, AgentError> {
-        let mut raw = Map::new();
-        raw.insert("type".to_owned(), Value::String("message".to_owned()));
-        raw.insert("timestamp".to_owned(), Value::String(timestamp.to_owned()));
-        raw.insert("message".to_owned(), Value::Object(message));
-        self.append_entry(raw)
+        self.append_item(message, timestamp)
     }
 
     pub(crate) fn append_custom(
@@ -473,7 +426,6 @@ impl SessionDocument {
         timestamp: &str,
     ) -> Result<String, AgentError> {
         let mut raw = Map::new();
-        raw.insert("type".to_owned(), Value::String("custom".to_owned()));
         raw.insert("timestamp".to_owned(), Value::String(timestamp.to_owned()));
         raw.insert(
             "customType".to_owned(),
@@ -491,22 +443,13 @@ impl SessionDocument {
         details: Option<Value>,
         timestamp: &str,
     ) -> Result<String, AgentError> {
-        let mut raw = Map::new();
-        raw.insert(
-            "type".to_owned(),
-            Value::String("custom_message".to_owned()),
-        );
-        raw.insert("timestamp".to_owned(), Value::String(timestamp.to_owned()));
-        raw.insert(
-            "customType".to_owned(),
-            Value::String(custom_type.to_owned()),
-        );
-        raw.insert("content".to_owned(), Value::String(content));
-        raw.insert("display".to_owned(), Value::Bool(display));
+        let mut data = Map::new();
+        data.insert("content".to_owned(), Value::String(content));
+        data.insert("display".to_owned(), Value::Bool(display));
         if let Some(details) = details {
-            raw.insert("details".to_owned(), details);
+            data.insert("details".to_owned(), details);
         }
-        self.append_entry(raw)
+        self.append_custom(custom_type, Value::Object(data), timestamp)
     }
 
     pub(crate) fn append_session_info(
@@ -569,19 +512,43 @@ impl SessionDocument {
         usage: Option<providers::TokenUsage>,
         timestamp: &str,
     ) -> Result<String, AgentError> {
+        let replacement = self.compaction_replacement_items(summary, first_kept_entry_id);
         let mut raw = Map::new();
-        raw.insert("type".to_owned(), Value::String("compaction".to_owned()));
         raw.insert("timestamp".to_owned(), Value::String(timestamp.to_owned()));
-        raw.insert("summary".to_owned(), Value::String(summary.to_owned()));
+        raw.insert("replacement".to_owned(), Value::Array(replacement));
+        raw.insert("tokensBefore".to_owned(), Value::from(tokens_before));
         raw.insert(
             "firstKeptEntryId".to_owned(),
             Value::String(first_kept_entry_id.to_owned()),
         );
-        raw.insert("tokensBefore".to_owned(), Value::from(tokens_before));
+        raw.insert("summary".to_owned(), Value::String(summary.to_owned()));
         if let Some(usage) = usage {
             raw.insert("usage".to_owned(), crate::contracts::usage_to_value(&usage));
         }
         self.append_entry(raw)
+    }
+
+    fn compaction_replacement_items(&self, summary: &str, first_kept_entry_id: &str) -> Vec<Value> {
+        let branch = self.branch();
+        let start = branch
+            .iter()
+            .position(|entry| entry.id == first_kept_entry_id)
+            .unwrap_or(branch.len());
+        let mut items = Vec::new();
+        if !summary.trim().is_empty() {
+            let mut item = Map::new();
+            item.insert("role".to_owned(), Value::String("user".to_owned()));
+            item.insert("content".to_owned(), Value::String(summary.to_owned()));
+            items.push(Value::Object(item));
+        }
+        for entry in branch.iter().skip(start) {
+            if entry.entry_type == "message"
+                && let Some(item) = entry.raw.get("item")
+            {
+                items.push(item.clone());
+            }
+        }
+        items
     }
 
     pub(crate) fn name(&self) -> Option<String> {
@@ -602,7 +569,7 @@ impl SessionDocument {
     }
 
     pub(crate) fn message_count(&self) -> usize {
-        self.entries
+        self.branch()
             .iter()
             .filter(|entry| {
                 matches!(
@@ -637,7 +604,7 @@ impl SessionDocument {
             {
                 return Some((provider.to_owned(), model.to_owned()));
             }
-            if entry.entry_type == "model_change"
+            if entry.custom_type() == Some("model_change")
                 && let Some(data) = entry.data()
                 && let Some(provider) = data.get("provider").and_then(Value::as_str)
                 && let Some(model) = data.get("modelId").and_then(Value::as_str)
@@ -650,20 +617,14 @@ impl SessionDocument {
 
     pub(crate) fn thinking_level(&self) -> Option<providers::ThinkingLevel> {
         for entry in self.branch().into_iter().rev() {
-            if entry.custom_type() == Some("openflowReasoning")
-                && let Some(value) = entry
+            let value = match entry.custom_type() {
+                Some("openflowReasoning") | Some("thinking_level_change") => entry
                     .data()
                     .and_then(|data| data.get("thinkingLevel"))
-                    .and_then(Value::as_str)
-            {
-                return providers::ThinkingLevel::parse(value);
-            }
-            if entry.entry_type == "thinking_level_change"
-                && let Some(value) = entry
-                    .data()
-                    .and_then(|data| data.get("thinkingLevel"))
-                    .and_then(Value::as_str)
-            {
+                    .and_then(Value::as_str),
+                _ => None,
+            };
+            if let Some(value) = value {
                 return providers::ThinkingLevel::parse(value);
             }
         }
@@ -716,8 +677,8 @@ impl SessionDocument {
     }
 
     pub(crate) fn subagent_entries(&self) -> Vec<Value> {
-        self.entries
-            .iter()
+        self.branch()
+            .into_iter()
             .filter(|entry| entry.custom_type() == Some("openflowSubAgent"))
             .filter_map(|entry| entry.data().cloned())
             .collect()
@@ -806,17 +767,12 @@ impl SessionDocument {
             return Err(AgentError::InvalidCommand("branch".to_owned()));
         }
         let branch = self.branch();
-        let index = if let Some(reply_to) = reply_to {
-            branch
-                .iter()
-                .position(|entry| entry.id == reply_to)
-                .ok_or(AgentError::InvalidCommand("branch".to_owned()))?
-        } else {
-            branch
-                .iter()
-                .position(|entry| Some(entry.id.as_str()) == entry_id)
-                .ok_or(AgentError::InvalidCommand("branch".to_owned()))?
-        };
+        let index = match (entry_id, reply_to) {
+            (Some(entry_id), _) => branch.iter().position(|entry| entry.id == entry_id),
+            (_, Some(reply_to)) => branch.iter().position(|entry| entry.id == reply_to),
+            _ => None,
+        }
+        .ok_or(AgentError::InvalidCommand("branch".to_owned()))?;
         let selected = branch
             .get(index)
             .ok_or(AgentError::InvalidCommand("branch".to_owned()))?;
@@ -834,7 +790,9 @@ impl SessionDocument {
                 .find(|(_, entry)| is_task_boundary(entry))
                 .map(|(position, _)| position)
                 .unwrap_or(branch.len());
-            if !branch[index + 1..next]
+            if !branch
+                .get(index + 1..next)
+                .unwrap_or_default()
                 .iter()
                 .any(|entry| entry.role() == Some("assistant"))
             {
@@ -852,47 +810,18 @@ impl SessionDocument {
                 .map(|(position, _)| position)
                 .unwrap_or(branch.len())
         };
-        let retained = &branch[..end];
+        let retained = branch.get(..end).unwrap_or(branch.as_slice());
         let source_name = self
             .name()
             .or_else(|| self.first_user_text())
             .unwrap_or_else(|| "新对话".to_owned());
         let mut target = Self::new(session_id, timestamp.clone(), self.cwd());
-        let mut previous: Option<String> = None;
-        let mut copied_ids = HashSet::new();
+        target.set_parent_session(&self.header_id());
         for entry in retained {
-            if matches!(
-                entry.custom_type(),
-                Some("openflowSubAgentInfo") | Some("openflowSubAgent")
-            ) {
+            if is_branch_control(entry) {
                 continue;
             }
-            let mut raw = entry.raw.clone();
-            raw.insert(
-                "parentId".to_owned(),
-                previous
-                    .as_ref()
-                    .map(|id| Value::String(id.clone()))
-                    .unwrap_or(Value::Null),
-            );
-            if entry.entry_type == "compaction"
-                && let Some(first) = raw.get("firstKeptEntryId").and_then(Value::as_str)
-                && !copied_ids.contains(first)
-                && let Some(previous) = &previous
-            {
-                raw.insert(
-                    "firstKeptEntryId".to_owned(),
-                    Value::String(previous.clone()),
-                );
-            }
-            let id = raw
-                .get("id")
-                .and_then(Value::as_str)
-                .ok_or(AgentError::SessionInvalid)?
-                .to_owned();
-            target.push_raw(raw)?;
-            copied_ids.insert(id.clone());
-            previous = Some(id);
+            target.push_record(entry.raw.clone())?;
         }
         let name = format!(
             "{} · 分支",
@@ -908,38 +837,36 @@ impl SessionDocument {
         reply_to: Option<&str>,
         timestamp: &str,
     ) -> Result<(), AgentError> {
-        let branch: Vec<String> = self.branch().iter().map(|entry| entry.id.clone()).collect();
+        let branch = self.branch();
         let mut targets = Vec::new();
         if let Some(reply_to) = reply_to {
-            let Some(index) = branch
+            let index = branch
                 .iter()
-                .position(|id| self.entry(id).is_some_and(|entry| entry.id == reply_to))
-            else {
-                return Err(AgentError::InvalidCommand("message".to_owned()));
-            };
-            if !self.entry(&branch[index]).is_some_and(is_task_boundary) {
+                .position(|entry| entry.id == reply_to)
+                .ok_or(AgentError::InvalidCommand("message".to_owned()))?;
+            let selected = branch
+                .get(index)
+                .ok_or(AgentError::InvalidCommand("message".to_owned()))?;
+            if !is_task_boundary(selected) {
                 return Err(AgentError::InvalidCommand("message".to_owned()));
             }
             let next = branch
                 .iter()
                 .enumerate()
                 .skip(index + 1)
-                .find(|(_, id)| self.entry(id).is_some_and(is_task_boundary))
+                .find(|(_, entry)| is_task_boundary(entry))
                 .map(|(position, _)| position)
                 .unwrap_or(branch.len());
-            for id in &branch[index + 1..next] {
-                if self
-                    .entry(id)
-                    .is_some_and(|entry| entry.role() == Some("assistant"))
-                {
-                    targets.push(id.clone());
+            for entry in branch.get(index + 1..next).unwrap_or_default() {
+                if entry.role() == Some("assistant") {
+                    targets.push(entry.id.clone());
                 }
             }
         } else {
             for id in entry_ids {
-                let Some(entry) = self.entry(id) else {
-                    return Err(AgentError::InvalidCommand("message".to_owned()));
-                };
+                let entry = self
+                    .entry(id)
+                    .ok_or(AgentError::InvalidCommand("message".to_owned()))?;
                 if !matches!(entry.role(), Some("user") | Some("assistant")) {
                     return Err(AgentError::InvalidCommand("message".to_owned()));
                 }
@@ -950,107 +877,62 @@ impl SessionDocument {
             return Ok(());
         }
         let target_set: HashSet<String> = targets.iter().cloned().collect();
-        let mut removed = target_set.clone();
-        let mut tool_call_ids = HashSet::new();
+        let mut call_ids = HashSet::new();
         for target in &targets {
             if let Some(entry) = self.entry(target)
                 && entry.role() == Some("assistant")
             {
-                collect_tool_calls(entry, &mut tool_call_ids);
+                collect_tool_calls(entry, &mut call_ids);
             }
         }
+        let mut removed = target_set.clone();
+        let mut delivery = None;
         for entry in &self.entries {
-            if entry
-                .parent_id
-                .as_ref()
-                .is_some_and(|parent| removed.contains(parent))
+            if entry.custom_type() == Some("openflowUserMessage")
+                && let Some(data) = entry.data()
+                && data
+                    .get("messageId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| target_set.contains(id))
             {
                 removed.insert(entry.id.clone());
+                if delivery.is_none() {
+                    delivery = data
+                        .get("delivery")
+                        .cloned()
+                        .filter(|value| !value.is_null());
+                }
             }
             if entry.role() == Some("toolResult")
                 && entry
                     .message()
                     .and_then(|message| message.get("toolCallId"))
                     .and_then(Value::as_str)
-                    .is_some_and(|id| tool_call_ids.contains(id))
-            {
-                removed.insert(entry.id.clone());
-            }
-            if (entry.custom_type() == Some("openflowUserMessage")
-                || entry.custom_type() == Some("openflowAttachments"))
-                && entry
-                    .data()
-                    .and_then(|data| data.get("messageId"))
-                    .and_then(Value::as_str)
-                    .is_some_and(|id| target_set.contains(id))
-            {
-                removed.insert(entry.id.clone());
-            }
-            if entry.entry_type == "label"
-                && entry
-                    .raw
-                    .get("targetId")
-                    .and_then(Value::as_str)
-                    .is_some_and(|id| removed.contains(id))
-            {
-                removed.insert(entry.id.clone());
-            }
-            if entry.entry_type == "compaction"
-                && entry
-                    .raw
-                    .get("firstKeptEntryId")
-                    .and_then(Value::as_str)
-                    .is_some_and(|id| removed.contains(id))
-            {
-                removed.insert(entry.id.clone());
-            }
-            if entry.entry_type == "branch_summary"
-                && entry
-                    .raw
-                    .get("fromId")
-                    .and_then(Value::as_str)
-                    .is_some_and(|id| removed.contains(id))
+                    .is_some_and(|id| call_ids.contains(id))
             {
                 removed.insert(entry.id.clone());
             }
         }
-        for entry in &mut self.entries {
-            if !removed.contains(&entry.id) {
-                continue;
+        let mut deleted = Vec::new();
+        for id in targets {
+            if !deleted.contains(&id) {
+                deleted.push(id);
             }
-            let is_user = matches!(entry.role(), Some("user"))
-                || entry.custom_type() == Some("openflowDeletedUser");
-            let delivery = entry.data().and_then(|data| data.get("delivery")).cloned();
-            let mut raw = Map::new();
-            raw.insert("type".to_owned(), Value::String("custom".to_owned()));
-            raw.insert("id".to_owned(), Value::String(entry.id.clone()));
-            raw.insert(
-                "parentId".to_owned(),
-                entry
-                    .parent_id
-                    .as_ref()
-                    .map(|parent| Value::String(parent.clone()))
-                    .unwrap_or(Value::Null),
-            );
-            raw.insert("timestamp".to_owned(), Value::String(timestamp.to_owned()));
-            raw.insert(
-                "customType".to_owned(),
-                Value::String(if is_user {
-                    "openflowDeletedUser".to_owned()
-                } else {
-                    "openflowDeletedEntry".to_owned()
-                }),
-            );
-            if let Some(delivery) = delivery {
-                let mut data = Map::new();
-                data.insert("delivery".to_owned(), delivery);
-                raw.insert("data".to_owned(), Value::Object(data));
-            }
-            entry.raw = raw;
-            entry.entry_type = "custom".to_owned();
-            entry.timestamp = timestamp.to_owned();
         }
-        self.leaf = self.entries.last().map(|entry| entry.id.clone());
+        for entry in &self.entries {
+            if removed.contains(&entry.id) && !deleted.contains(&entry.id) {
+                deleted.push(entry.id.clone());
+            }
+        }
+        let mut data = Map::new();
+        data.insert(
+            "entryIds".to_owned(),
+            Value::Array(deleted.into_iter().map(Value::String).collect()),
+        );
+        if let Some(delivery) = delivery {
+            data.insert("delivery".to_owned(), delivery);
+        }
+        self.append_custom("openflowDeleted", Value::Object(data), timestamp)?;
         Ok(())
     }
 }
@@ -1070,121 +952,157 @@ pub(crate) struct SubAgentRecord {
     pub thinking_level: Option<String>,
 }
 
-fn parse_confirmed_parts(bytes: &[u8]) -> ConfirmedParts {
-    let mut parts = ConfirmedParts {
-        header: None,
-        entries: Vec::new(),
-        version: 1,
-        error: None,
-    };
-    let mut document = SessionDocument {
-        header: Map::new(),
-        entries: Vec::new(),
-        index: HashMap::new(),
-        leaf: None,
-        version: 1,
-        readonly: true,
-    };
-    let mut offset = 0usize;
-    let mut saw_content = false;
-    for (index, segment) in bytes.split(|byte| *byte == b'\n').enumerate() {
-        let line_offset = offset;
-        offset += segment.len() + 1;
-        let line_number = index + 1;
-        let line = segment.trim_ascii();
-        if line.is_empty() {
-            continue;
-        }
-        saw_content = true;
-        if parts.header.is_none() {
-            match parse_header(line) {
-                Ok((header, version)) => {
-                    document.header = header.clone();
-                    document.version = version;
-                    parts.header = Some(header);
-                    parts.version = version;
-                }
-                Err(_) => {
-                    parts.error = Some(ConfirmedError {
-                        line: line_number,
-                        offset: line_offset,
-                    });
-                    break;
-                }
-            }
-            continue;
-        }
-        let Some(raw) = serde_json::from_slice::<Value>(line)
-            .ok()
-            .and_then(|value| value.as_object().cloned())
-        else {
-            parts.error = Some(ConfirmedError {
-                line: line_number,
-                offset: line_offset,
-            });
-            break;
-        };
-        if raw.get("type").and_then(Value::as_str) == Some("session") {
-            parts.error = Some(ConfirmedError {
-                line: line_number,
-                offset: line_offset,
-            });
-            break;
-        }
-        if document.push_raw(raw).is_err() {
-            parts.error = Some(ConfirmedError {
-                line: line_number,
-                offset: line_offset,
-            });
-            break;
-        }
-    }
-    if !saw_content {
-        parts.error = Some(ConfirmedError { line: 1, offset: 0 });
-    }
-    parts.entries = document.entries;
-    parts
+enum Control {
+    Rewind(String),
+    Delete(HashSet<String>),
+    Retry(String),
 }
 
-fn parse_header(line: &[u8]) -> Result<(Map<String, Value>, u32), AgentError> {
-    let value: Value = serde_json::from_slice(line).map_err(|_| AgentError::SessionInvalid)?;
-    let mut header = value
-        .as_object()
-        .cloned()
-        .ok_or(AgentError::SessionInvalid)?;
-    if header.get("type").and_then(Value::as_str) != Some("session") {
-        return Err(AgentError::SessionInvalid);
+enum HeaderOutcome {
+    Valid(Map<String, Value>, u32),
+    Unsupported(Map<String, Value>, u32),
+    Invalid,
+}
+
+fn classify_record(raw: &Map<String, Value>) -> &'static str {
+    if raw.get("item").is_some_and(Value::is_object) {
+        return "message";
     }
-    if !header.get("id").is_some_and(|value| value.is_string()) {
-        return Err(AgentError::SessionInvalid);
+    if let Some(custom_type) = raw.get("customType").and_then(Value::as_str) {
+        return if matches!(
+            custom_type,
+            "agentMessage" | "subAgentReport" | "openflowGoalRound" | "openflowPeerMessage"
+        ) {
+            "custom_message"
+        } else {
+            "custom"
+        };
     }
-    let version = header
-        .get("version")
-        .and_then(Value::as_u64)
-        .map(|value| value as u32)
-        .unwrap_or(1);
-    if header.get("timestamp").is_none() {
-        header.insert(
-            "timestamp".to_owned(),
-            Value::String("1970-01-01T00:00:00.000Z".to_owned()),
-        );
+    if raw.get("replacement").is_some_and(Value::is_array) {
+        return "compaction";
     }
-    Ok((header, version))
+    "unknown"
+}
+
+fn project_entries(entries: &[SessionEntry], hide_retried: bool) -> Vec<usize> {
+    let mut effective: Vec<usize> = Vec::new();
+    for (position, entry) in entries.iter().enumerate() {
+        match control(entry) {
+            Some(Control::Rewind(entry_id)) => {
+                let keep = effective.iter().position(|index| {
+                    entries
+                        .get(*index)
+                        .is_some_and(|entry| entry.id == entry_id)
+                });
+                if let Some(keep) = keep {
+                    effective.truncate(keep + 1);
+                } else {
+                    effective.clear();
+                }
+            }
+            Some(Control::Delete(ids)) => {
+                effective.retain(|index| {
+                    !entries
+                        .get(*index)
+                        .is_some_and(|entry| ids.contains(&entry.id))
+                });
+                effective.push(position);
+            }
+            Some(Control::Retry(message_id)) => {
+                if hide_retried {
+                    effective.retain(|index| {
+                        !entries
+                            .get(*index)
+                            .is_some_and(|entry| entry.id == message_id)
+                    });
+                }
+                effective.push(position);
+            }
+            None => {
+                if entry.entry_type != "unknown" {
+                    effective.push(position);
+                }
+            }
+        }
+    }
+    effective
+}
+
+fn control(entry: &SessionEntry) -> Option<Control> {
+    match entry.custom_type()? {
+        "openflowRewind" => Some(Control::Rewind(
+            entry
+                .data()
+                .and_then(|data| data.get("entryId"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+        )),
+        "openflowDeleted" => Some(Control::Delete(deleted_ids(entry, false))),
+        "openflowDeletedUser" | "openflowDeletedEntry" => {
+            Some(Control::Delete(deleted_ids(entry, true)))
+        }
+        "openflowRetriedMessage" => entry
+            .data()
+            .and_then(|data| data.get("messageId"))
+            .and_then(Value::as_str)
+            .map(|id| Control::Retry(id.to_owned())),
+        _ => None,
+    }
+}
+
+fn deleted_ids(entry: &SessionEntry, include_self: bool) -> HashSet<String> {
+    let mut ids = HashSet::new();
+    if include_self {
+        ids.insert(entry.id.clone());
+    }
+    if let Some(data) = entry.data() {
+        if let Some(items) = data.get("entryIds").and_then(Value::as_array) {
+            for item in items {
+                if let Some(id) = item.as_str() {
+                    ids.insert(id.to_owned());
+                }
+            }
+        }
+        for key in ["messageId", "entryId"] {
+            if let Some(id) = data.get(key).and_then(Value::as_str) {
+                ids.insert(id.to_owned());
+            }
+        }
+    }
+    ids
+}
+
+fn is_branch_control(entry: &SessionEntry) -> bool {
+    matches!(
+        entry.custom_type(),
+        Some(
+            "openflowRewind"
+                | "openflowDeleted"
+                | "openflowDeletedUser"
+                | "openflowDeletedEntry"
+                | "openflowRetriedMessage"
+                | "openflowSubAgent"
+                | "openflowSubAgentInfo"
+        )
+    )
 }
 
 fn is_task_boundary(entry: &SessionEntry) -> bool {
-    if entry.entry_type == "custom_message" && entry.custom_type() == Some("openflowGoalRound") {
+    if entry.custom_type() == Some("openflowGoalRound") {
         return true;
     }
     if entry.role() == Some("user") || entry.custom_type() == Some("openflowDeletedUser") {
         return true;
     }
-    entry.custom_type() == Some("agentMessage")
-        && entry
-            .details()
-            .and_then(|details| details.get("startsTurn"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
+    matches!(
+        entry.custom_type(),
+        Some("agentMessage") | Some("openflowPeerMessage")
+    ) && entry
+        .details()
+        .and_then(|details| details.get("startsTurn"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
 }
 
 fn collect_tool_calls(entry: &SessionEntry, calls: &mut HashSet<String>) {
@@ -1199,6 +1117,131 @@ fn collect_tool_calls(entry: &SessionEntry, calls: &mut HashSet<String>) {
                 calls.insert(id.to_owned());
             }
         }
+    }
+}
+
+fn text_from_content(content: &Value) -> String {
+    match content {
+        Value::String(text) => text.clone(),
+        Value::Array(parts) => parts
+            .iter()
+            .filter_map(|part| {
+                let object = part.as_object()?;
+                if object.get("type").and_then(Value::as_str) == Some("text") {
+                    object
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned)
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(""),
+        _ => String::new(),
+    }
+}
+
+fn parse_confirmed_parts(bytes: &[u8]) -> ConfirmedParts {
+    let mut parts = ConfirmedParts {
+        header: None,
+        header_line: None,
+        entries: Vec::new(),
+        version: 0,
+        error: None,
+    };
+    let mut ids = HashSet::new();
+    let mut offset = 0usize;
+    let mut saw_content = false;
+    for (index, segment) in bytes.split(|byte| *byte == b'\n').enumerate() {
+        let line_offset = offset;
+        offset += segment.len() + 1;
+        let line_number = index + 1;
+        let line = segment.trim_ascii();
+        if line.is_empty() {
+            continue;
+        }
+        saw_content = true;
+        if parts.header.is_none() && parts.error.is_none() {
+            match parse_header(line) {
+                HeaderOutcome::Valid(header, version) => {
+                    parts.header = Some(header);
+                    parts.header_line = String::from_utf8(segment.to_vec()).ok();
+                    parts.version = version;
+                }
+                HeaderOutcome::Unsupported(header, version) => {
+                    parts.header = Some(header);
+                    parts.header_line = String::from_utf8(segment.to_vec()).ok();
+                    parts.version = version;
+                    break;
+                }
+                HeaderOutcome::Invalid => {
+                    parts.error = Some(ConfirmedError {
+                        line: line_number,
+                        offset: line_offset,
+                    });
+                    break;
+                }
+            }
+            continue;
+        }
+        let entry = serde_json::from_slice::<Value>(line)
+            .ok()
+            .and_then(|value| value.as_object().cloned())
+            .filter(|raw| raw.get("format").and_then(Value::as_str) != Some(SESSION_FORMAT))
+            .and_then(|raw| SessionEntry::new(raw, String::from_utf8(segment.to_vec()).ok()).ok());
+        let Some(entry) = entry else {
+            parts.error = Some(ConfirmedError {
+                line: line_number,
+                offset: line_offset,
+            });
+            break;
+        };
+        if !ids.insert(entry.id.clone()) {
+            parts.error = Some(ConfirmedError {
+                line: line_number,
+                offset: line_offset,
+            });
+            break;
+        }
+        parts.entries.push(entry);
+    }
+    if !saw_content || parts.header.is_none() {
+        parts.error = Some(ConfirmedError { line: 1, offset: 0 });
+    }
+    parts
+}
+
+fn parse_header(line: &[u8]) -> HeaderOutcome {
+    let Some(header) = serde_json::from_slice::<Value>(line)
+        .ok()
+        .and_then(|value| value.as_object().cloned())
+    else {
+        return HeaderOutcome::Invalid;
+    };
+    if header.get("format").and_then(Value::as_str) != Some(SESSION_FORMAT) {
+        return HeaderOutcome::Invalid;
+    }
+    let Some(version) = header.get("version").and_then(Value::as_u64) else {
+        return HeaderOutcome::Invalid;
+    };
+    if !header
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| !id.is_empty())
+        || !header.get("timestamp").is_some_and(Value::is_string)
+    {
+        return HeaderOutcome::Invalid;
+    }
+    if version > u64::from(SESSION_VERSION) {
+        let Ok(version) = u32::try_from(version) else {
+            return HeaderOutcome::Invalid;
+        };
+        HeaderOutcome::Unsupported(header, version)
+    } else if version == u64::from(SESSION_VERSION) {
+        HeaderOutcome::Valid(header, SESSION_VERSION)
+    } else {
+        HeaderOutcome::Invalid
     }
 }
 
@@ -1225,124 +1268,345 @@ pub(crate) fn new_session_document(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    fn header(id: &str, version: u32) -> String {
-        format!(
-            "{{\"type\":\"session\",\"id\":\"{id}\",\"timestamp\":\"2026-01-01T00:00:00.000Z\",\"cwd\":\"/tmp/project\",\"version\":{version}}}\n"
-        )
-    }
-
-    #[test]
-    fn v1_entries_are_chained_and_compaction_index_maps_to_id() {
-        let mut bytes = header("s1", 1);
-        bytes.push_str(
-            "{\"type\":\"message\",\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n",
-        );
-        bytes.push_str(
-            "{\"type\":\"compaction\",\"timestamp\":\"2026-01-01T00:00:02.000Z\",\"summary\":\"sum\",\"firstKeptEntryIndex\":0,\"tokensBefore\":10}\n",
-        );
-        let document = SessionDocument::parse(bytes.as_bytes()).unwrap();
-        assert_eq!(document.version(), 1);
-        assert_eq!(document.entries().len(), 2);
-        assert!(document.entries()[0].raw.get("id").unwrap().is_string());
-        assert_eq!(
-            document.entries()[1].raw.get("firstKeptEntryId").unwrap(),
-            document.entries()[0].raw.get("id").unwrap()
-        );
-        assert!(
-            document.entries()[1]
-                .raw
-                .get("firstKeptEntryIndex")
-                .is_none()
-        );
-        let encoded = document.encode().unwrap();
-        let parsed = SessionDocument::parse(&encoded).unwrap();
-        assert_eq!(parsed.version(), 3);
-    }
-
-    #[test]
-    fn future_versions_are_read_only() {
-        let bytes = header("s2", 99);
-        let document = SessionDocument::parse(bytes.as_bytes()).unwrap();
-        assert!(document.readonly());
-        assert!(document.encode().is_err());
-    }
-
-    #[test]
-    fn duplicate_ids_are_rejected() {
-        let mut bytes = header("s3", 3);
-        bytes.push_str("{\"type\":\"message\",\"id\":\"a\",\"parentId\":null,\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n");
-        bytes.push_str("{\"type\":\"message\",\"id\":\"a\",\"parentId\":null,\"timestamp\":\"2026-01-01T00:00:02.000Z\",\"message\":{\"role\":\"user\",\"content\":\"again\"}}\n");
-        assert!(SessionDocument::parse(bytes.as_bytes()).is_err());
-    }
-
-    #[test]
-    fn confirmed_prefix_stops_at_first_unconfirmed_line() {
-        let first = header("s4", 3);
-        let second = "{\"type\":\"message\",\"id\":\"a\",\"parentId\":null,\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"kept\"}}\n";
-        let third = "{\"type\":\"message\",\"id\":\"b\",\"parentId\":null,\"timestamp\":";
-        let bytes = format!("{first}{second}{third}\n");
-        let confirmed = SessionDocument::parse_confirmed_prefix(bytes.as_bytes());
-        assert_eq!(confirmed.entries().len(), 1);
-        assert_eq!(confirmed.entries()[0].id, "a");
-        let error = confirmed.error().unwrap();
-        assert_eq!(error.line, 3);
-        assert_eq!(error.offset, first.len() + second.len());
-        assert!(SessionDocument::parse(bytes.as_bytes()).is_err());
-        let mut document = confirmed.document();
-        assert!(document.readonly());
-        assert!(document.encode().is_err());
-        assert!(
-            document
-                .append_message(
-                    "user",
-                    Value::String("blocked".to_owned()),
-                    "2026-01-01T00:00:02.000Z"
-                )
-                .is_err()
-        );
-    }
-}
-
-#[cfg(test)]
-mod history_tests {
-    use super::*;
     use serde_json::json;
+
+    use super::*;
+
+    const HEADER_TS: &str = "2026-01-01T00:00:00.000Z";
+    const TS1: &str = "2026-01-01T00:00:01.000Z";
+    const TS2: &str = "2026-01-01T00:00:02.000Z";
+    const TS3: &str = "2026-01-01T00:00:03.000Z";
+    const TS4: &str = "2026-01-01T00:00:04.000Z";
 
     fn document() -> SessionDocument {
         SessionDocument::new(
             "session-id".to_owned(),
-            "2026-01-01T00:00:00.000Z".to_owned(),
-            "/tmp/project".to_owned(),
+            HEADER_TS.to_owned(),
+            "workspace".to_owned(),
         )
     }
 
+    fn header_line(id: &str) -> String {
+        json!({
+            "format": SESSION_FORMAT,
+            "version": SESSION_VERSION,
+            "id": id,
+            "timestamp": HEADER_TS,
+            "cwd": "workspace",
+        })
+        .to_string()
+    }
+
+    fn item_line(id: &str, role: &str, content: Value) -> String {
+        json!({
+            "id": id,
+            "timestamp": TS1,
+            "item": {"role": role, "content": content},
+        })
+        .to_string()
+    }
+
+    fn custom_line(id: &str, custom_type: &str, data: Value) -> String {
+        json!({
+            "id": id,
+            "timestamp": TS1,
+            "customType": custom_type,
+            "data": data,
+        })
+        .to_string()
+    }
+
+    fn lines(bytes: &[u8]) -> Vec<String> {
+        String::from_utf8_lossy(bytes)
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn ids(document: &SessionDocument) -> Vec<String> {
+        document
+            .branch()
+            .iter()
+            .map(|entry| entry.id.clone())
+            .collect()
+    }
+
+    fn item_ids(document: &SessionDocument) -> Vec<String> {
+        document
+            .branch()
+            .iter()
+            .filter(|entry| entry.role().is_some())
+            .map(|entry| entry.id.clone())
+            .collect()
+    }
+
     #[test]
-    fn branch_keeps_retained_entries_and_adds_branch_name() {
-        let mut source = document();
-        let user = source
-            .append_message(
-                "user",
-                Value::String("hello".to_owned()),
+    fn header_item_custom_and_compaction_round_trip() {
+        let mut document = document();
+        let user = document
+            .append_message("user", Value::String("hello".to_owned()), TS1)
+            .unwrap();
+        document
+            .append_custom(
+                "openflowUserMessage",
+                json!({"messageId": user, "content": "hello", "attachments": [], "mentions": []}),
+                TS1,
+            )
+            .unwrap();
+        let assistant = document
+            .append_message_map(
+                json!({
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "hi"}],
+                    "provider": "provider",
+                    "model": "model",
+                    "stopReason": "stop",
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+                TS2,
+            )
+            .unwrap();
+        let compaction = document
+            .append_compaction("summary", &user, 42, None, TS3)
+            .unwrap();
+        let bytes = document.encode().unwrap();
+        let parsed = SessionDocument::parse(&bytes).unwrap();
+        assert_eq!(parsed.header_id(), "session-id");
+        assert_eq!(parsed.cwd(), "workspace");
+        assert_eq!(parsed.message_count(), 2);
+        assert_eq!(
+            parsed.entry(&user).and_then(SessionEntry::role),
+            Some("user")
+        );
+        assert_eq!(
+            parsed.entry(&assistant).and_then(SessionEntry::role),
+            Some("assistant")
+        );
+        assert_eq!(
+            parsed
+                .entry(&compaction)
+                .map(|entry| entry.entry_type.as_str()),
+            Some("compaction")
+        );
+        let replacement = parsed.compaction_replacement().unwrap();
+        assert_eq!(
+            replacement.first(),
+            Some(&json!({"role": "user", "content": "summary"}))
+        );
+        assert_eq!(replacement.len(), 3);
+        assert_eq!(parsed.encode().unwrap(), bytes);
+    }
+
+    #[test]
+    fn unknown_records_and_fields_are_preserved_byte_for_byte() {
+        let header = json!({
+            "format": SESSION_FORMAT,
+            "version": SESSION_VERSION,
+            "id": "session-id",
+            "timestamp": HEADER_TS,
+            "cwd": "workspace",
+            "futureHeader": {"x": 1},
+        })
+        .to_string();
+        let unknown = json!({
+            "id": "future-1",
+            "timestamp": TS1,
+            "futureKind": {"nested": [1, 2]},
+            "extra": true,
+        })
+        .to_string();
+        let item = json!({
+            "id": "a",
+            "timestamp": TS2,
+            "item": {"role": "user", "content": "hello", "futureItem": 7},
+            "futureTop": "keep",
+        })
+        .to_string();
+        let bytes = format!("{header}\n{unknown}\n{item}\n");
+        let mut document = SessionDocument::parse(bytes.as_bytes()).unwrap();
+        assert_eq!(document.encode().unwrap(), bytes.as_bytes());
+
+        document.append_session_info("Renamed", TS3).unwrap();
+        let encoded = document.encode().unwrap();
+        let encoded_lines = lines(&encoded);
+        assert_eq!(
+            encoded_lines.first().map(String::as_str),
+            Some(header.as_str())
+        );
+        assert_eq!(
+            encoded_lines.get(1).map(String::as_str),
+            Some(unknown.as_str())
+        );
+        assert_eq!(
+            encoded_lines.get(2).map(String::as_str),
+            Some(item.as_str())
+        );
+        assert_eq!(encoded_lines.len(), 4);
+
+        document.set_parent_session("parent-session");
+        let encoded = document.encode().unwrap();
+        let modified_lines = lines(&encoded);
+        let modified_header: Value = serde_json::from_str(modified_lines.first().unwrap()).unwrap();
+        assert_eq!(modified_header["parentSession"], json!("parent-session"));
+        assert_eq!(modified_header["futureHeader"], json!({"x": 1}));
+        assert_eq!(
+            modified_lines.get(1).map(String::as_str),
+            Some(unknown.as_str())
+        );
+        assert_eq!(
+            modified_lines.get(2).map(String::as_str),
+            Some(item.as_str())
+        );
+    }
+
+    #[test]
+    fn no_edit_encode_is_byte_identical() {
+        let mut document = document();
+        document
+            .append_custom(
+                "openflowPlanMode",
+                Value::Bool(true),
                 "2026-01-01T00:00:01.000Z",
             )
             .unwrap();
-        let assistant = source
-            .append_message_map(
-                json!({"role": "assistant", "content": [{"type": "text", "text": "hi"}]})
-                    .as_object()
-                    .unwrap()
-                    .clone(),
-                "2026-01-01T00:00:02.000Z",
+        let bytes = document.encode().unwrap();
+        let parsed = SessionDocument::parse(&bytes).unwrap();
+        assert_eq!(parsed.encode().unwrap(), bytes);
+    }
+
+    #[test]
+    fn rewinds_truncate_and_later_appends_are_effective_again() {
+        let mut document = document();
+        let first = document
+            .append_message("user", Value::String("a".to_owned()), TS1)
+            .unwrap();
+        let second = document
+            .append_message("user", Value::String("b".to_owned()), TS2)
+            .unwrap();
+        let rewind = document
+            .append_custom("openflowRewind", json!({"entryId": first}), TS3)
+            .unwrap();
+        assert_eq!(ids(&document), vec![first.clone()]);
+        assert!(document.entry(&rewind).is_some());
+        assert!(document.branch().iter().all(|entry| entry.id != rewind));
+        assert!(document.entry(&second).is_some());
+
+        let third = document
+            .append_message("user", Value::String("c".to_owned()), TS4)
+            .unwrap();
+        assert_eq!(ids(&document), vec![first, third]);
+        let reopened = SessionDocument::parse(&document.encode().unwrap()).unwrap();
+        assert_eq!(reopened.branch().len(), 2);
+        assert_eq!(reopened.branch()[1].text_content(), "c");
+    }
+
+    #[test]
+    fn deleted_and_retried_records_hide_items() {
+        let mut document = document();
+        let user = document
+            .append_message("user", Value::String("hello".to_owned()), TS1)
+            .unwrap();
+        let metadata = document
+            .append_custom(
+                "openflowUserMessage",
+                json!({"messageId": user, "delivery": "steer"}),
+                TS1,
             )
+            .unwrap();
+        let assistant = document
+            .append_message("assistant", Value::String("failed".to_owned()), TS2)
+            .unwrap();
+        document
+            .append_custom(
+                "openflowRetriedMessage",
+                json!({"messageId": assistant}),
+                TS2,
+            )
+            .unwrap();
+        assert!(ids(&document).contains(&user));
+        assert!(!ids(&document).contains(&assistant));
+
+        document
+            .append_custom(
+                "openflowDeleted",
+                json!({"entryIds": [user, metadata]}),
+                TS3,
+            )
+            .unwrap();
+        assert!(!ids(&document).contains(&user));
+        assert!(!ids(&document).contains(&metadata));
+        assert!(!ids(&document).contains(&assistant));
+        assert!(
+            document
+                .branch()
+                .iter()
+                .any(|entry| entry.custom_type() == Some("openflowRetriedMessage"))
+        );
+    }
+
+    #[test]
+    fn legacy_delete_markers_hide_matching_items() {
+        let header = header_line("session-id");
+        let user = item_line("a", "user", Value::String("hello".to_owned()));
+        let marker = custom_line("a2", "openflowDeletedUser", json!({"entryIds": ["a"]}));
+        let bytes = format!("{header}\n{user}\n{marker}\n");
+        let document = SessionDocument::parse(bytes.as_bytes()).unwrap();
+        assert!(document.branch().iter().all(|entry| entry.id != "a"));
+        assert!(
+            document
+                .branch()
+                .iter()
+                .any(|entry| entry.custom_type() == Some("openflowDeletedUser"))
+        );
+    }
+
+    #[test]
+    fn compaction_does_not_remove_effective_entries() {
+        let mut document = document();
+        let user = document
+            .append_message("user", Value::String("hello".to_owned()), TS1)
+            .unwrap();
+        document
+            .append_compaction("summary", &user, 10, None, TS2)
+            .unwrap();
+        assert!(ids(&document).contains(&user));
+        assert_eq!(
+            document
+                .branch()
+                .iter()
+                .filter(|entry| entry.entry_type == "compaction")
+                .count(),
+            1
+        );
+        let replacement = document.compaction_replacement().unwrap();
+        assert_eq!(replacement.len(), 2);
+        assert_eq!(replacement[0]["content"], json!("summary"));
+        assert_eq!(replacement[1]["content"], json!("hello"));
+    }
+
+    #[test]
+    fn branch_creates_a_document_with_parent_and_without_controls() {
+        let mut source = document();
+        let user = source
+            .append_message("user", Value::String("hello".to_owned()), TS1)
+            .unwrap();
+        let assistant = source
+            .append_message("assistant", Value::String("hi".to_owned()), TS2)
+            .unwrap();
+        source
+            .append_custom("openflowDeleted", json!({"entryIds": ["ghost"]}), TS2)
+            .unwrap();
+        source
+            .append_custom("openflowRetriedMessage", json!({"messageId": "ghost"}), TS2)
             .unwrap();
         source
             .append_subagent_info(
                 &SubAgentRecord {
                     file: "child.jsonl".to_owned(),
                     run_id: None,
-                    parent_file: "parent.jsonl".to_owned(),
+                    parent_file: "session.jsonl".to_owned(),
                     name: "child".to_owned(),
                     task: "task".to_owned(),
                     status: "running".to_owned(),
@@ -1351,115 +1615,260 @@ mod history_tests {
                     model_id: None,
                     thinking_level: None,
                 },
-                "2026-01-01T00:00:03.000Z",
+                TS2,
             )
             .unwrap();
+        let later = source
+            .append_message("user", Value::String("next".to_owned()), TS3)
+            .unwrap();
+        source
+            .append_message("assistant", Value::String("next reply".to_owned()), TS4)
+            .unwrap();
+
         let branch = source
-            .branch_document(
-                None,
-                Some(&user),
-                "branch-id".to_owned(),
-                "2026-01-01T00:00:04.000Z".to_owned(),
-            )
+            .branch_document(Some(&later), None, "branch-id".to_owned(), TS4.to_owned())
             .unwrap();
+        assert_eq!(branch.header_id(), "branch-id");
+        assert_eq!(branch.parent_session().as_deref(), Some("session-id"));
         assert_eq!(branch.name().as_deref(), Some("hello · 分支"));
-        let ids: Vec<&str> = branch
-            .branch()
-            .iter()
-            .map(|entry| entry.id.as_str())
-            .collect();
         assert_eq!(
-            ids,
-            vec![
-                user.as_str(),
-                assistant.as_str(),
-                branch.entries()[2].id.as_str()
-            ]
+            item_ids(&branch),
+            vec![user.clone(), assistant.clone(), later.clone()]
         );
-        assert!(
-            branch
-                .entries()
-                .iter()
-                .all(|entry| entry.custom_type() != Some("openflowSubAgentInfo"))
+        let bytes = branch.encode().unwrap();
+        let reopened = SessionDocument::parse(&bytes).unwrap();
+        assert_eq!(item_ids(&reopened), item_ids(&branch));
+        assert!(reopened.branch().iter().all(|entry| {
+            !matches!(
+                entry.custom_type(),
+                Some(
+                    "openflowDeleted"
+                        | "openflowRetriedMessage"
+                        | "openflowSubAgentInfo"
+                        | "openflowSubAgent"
+                )
+            )
+        }));
+
+        let reply = source
+            .branch_document(None, Some(&user), "reply-id".to_owned(), TS4.to_owned())
+            .unwrap();
+        assert_eq!(item_ids(&reply), vec![user, assistant]);
+    }
+
+    #[test]
+    fn empty_session_has_only_the_header() {
+        let document = new_session_document(
+            "empty-id".to_owned(),
+            "workspace".to_owned(),
+            HEADER_TS.to_owned(),
+        );
+        let bytes = document.encode().unwrap();
+        let lines = lines(&bytes);
+        assert_eq!(lines.len(), 1);
+        let header: Value = serde_json::from_str(&lines[0]).unwrap();
+        assert_eq!(header["format"], json!(SESSION_FORMAT));
+        assert_eq!(header["version"], json!(SESSION_VERSION));
+        assert_eq!(header["id"], json!("empty-id"));
+        assert_eq!(header["cwd"], json!("workspace"));
+        assert!(header.get("type").is_none());
+        let parsed = SessionDocument::parse(&bytes).unwrap();
+        assert!(parsed.entries().is_empty());
+        assert!(parsed.branch().is_empty());
+        assert_eq!(parsed.encode().unwrap(), bytes);
+    }
+
+    #[test]
+    fn pi_tree_headers_are_read_only_and_invalid() {
+        let bytes = concat!(
+            "{\"type\":\"session\",\"id\":\"pi\",\"timestamp\":\"2026-01-01T00:00:00.000Z\",\"cwd\":\"/tmp\",\"version\":3}\n",
+            "{\"type\":\"message\",\"id\":\"a\",\"parentId\":null,\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{\"role\":\"user\",\"content\":\"hi\"}}\n",
+        );
+        let confirmed = SessionDocument::parse_confirmed_prefix(bytes.as_bytes());
+        assert!(confirmed.readonly());
+        assert!(confirmed.entries().is_empty());
+        assert_eq!(confirmed.bytes(), bytes.as_bytes());
+        let document = confirmed.document();
+        assert!(document.readonly());
+        assert!(document.encode().is_err());
+        assert_eq!(
+            SessionDocument::parse(bytes.as_bytes()).err(),
+            Some(AgentError::SessionInvalid)
         );
     }
 
     #[test]
-    fn delete_keeps_nodes_as_placeholders_and_removes_tool_results() {
-        let mut source = document();
-        let user = source
-            .append_message(
-                "user",
-                Value::String("hello".to_owned()),
-                "2026-01-01T00:00:01.000Z",
+    fn future_versions_are_read_only_and_invalid() {
+        let bytes = format!(
+            "{}\n",
+            json!({
+                "format": SESSION_FORMAT,
+                "version": SESSION_VERSION + 1,
+                "id": "future",
+                "timestamp": HEADER_TS,
+                "cwd": "workspace",
+            })
+        );
+        let confirmed = SessionDocument::parse_confirmed_prefix(bytes.as_bytes());
+        assert!(confirmed.readonly());
+        assert_eq!(
+            SessionDocument::parse(bytes.as_bytes()).err(),
+            Some(AgentError::SessionInvalid)
+        );
+    }
+
+    #[test]
+    fn damaged_lines_stop_the_confirmed_prefix() {
+        let first = header_line("session-id");
+        let second = item_line("a", "user", Value::String("kept".to_owned()));
+        let third = "{\"id\":\"b\",\"timestamp\":";
+        let bytes = format!("{first}\n{second}\n{third}");
+        let confirmed = SessionDocument::parse_confirmed_prefix(bytes.as_bytes());
+        assert_eq!(confirmed.entries().len(), 1);
+        assert_eq!(confirmed.entries()[0].id, "a");
+        let error = confirmed.error().unwrap();
+        assert_eq!(error.line, 3);
+        assert_eq!(error.offset, first.len() + second.len() + 2);
+        assert!(SessionDocument::parse(bytes.as_bytes()).is_err());
+        let document = confirmed.document();
+        assert!(document.readonly());
+        assert!(document.encode().is_err());
+    }
+
+    #[test]
+    fn duplicate_record_ids_are_rejected() {
+        let bytes = format!(
+            "{}\n{}\n{}\n",
+            header_line("session-id"),
+            item_line("a", "user", Value::String("first".to_owned())),
+            item_line("a", "assistant", Value::String("again".to_owned())),
+        );
+        assert_eq!(
+            SessionDocument::parse(bytes.as_bytes()).err(),
+            Some(AgentError::SessionInvalid)
+        );
+    }
+
+    #[test]
+    fn apply_delete_appends_one_record_with_tool_results_and_metadata() {
+        let mut document = document();
+        let user = document
+            .append_message("user", Value::String("hello".to_owned()), TS1)
+            .unwrap();
+        let metadata = document
+            .append_custom(
+                "openflowUserMessage",
+                json!({"messageId": user, "delivery": "followUp"}),
+                TS1,
             )
             .unwrap();
-        let assistant = source
+        let assistant = document
             .append_message_map(
                 json!({
                     "role": "assistant",
-                    "content": [{"type": "toolCall", "id": "call-1", "name": "echo", "arguments": {}}]
+                    "content": [{"type": "toolCall", "id": "call-1", "name": "echo", "arguments": {}}],
                 })
                 .as_object()
                 .unwrap()
                 .clone(),
-                "2026-01-01T00:00:02.000Z",
+                TS2,
             )
             .unwrap();
-        let tool = source
+        let tool = document
             .append_message_map(
                 json!({
                     "role": "toolResult",
                     "toolCallId": "call-1",
-                    "content": [{"type": "text", "text": "result"}]
+                    "content": [{"type": "text", "text": "result"}],
                 })
                 .as_object()
                 .unwrap()
                 .clone(),
-                "2026-01-01T00:00:03.000Z",
+                TS3,
             )
             .unwrap();
-        source
-            .apply_delete(
-                std::slice::from_ref(&assistant),
-                None,
-                "2026-01-01T00:00:04.000Z",
-            )
+        let before = document.encode().unwrap();
+        document
+            .apply_delete(std::slice::from_ref(&assistant), None, TS4)
             .unwrap();
-        let deleted = source.entry(&assistant).unwrap();
-        assert_eq!(deleted.custom_type(), Some("openflowDeletedEntry"));
+        let after = document.encode().unwrap();
+        assert!(after.starts_with(&before));
+        assert_eq!(lines(&after).len(), lines(&before).len() + 1);
+        let record: Value = serde_json::from_str(lines(&after).last().unwrap()).unwrap();
+        assert_eq!(record["customType"], json!("openflowDeleted"));
         assert_eq!(
-            source.entry(&tool).unwrap().custom_type(),
-            Some("openflowDeletedEntry")
+            record["data"]["entryIds"],
+            json!([assistant.clone(), tool.clone()])
         );
-        assert!(source.entry(&user).is_some());
-    }
-}
 
-#[cfg(test)]
-mod fixture_tests {
-    use super::*;
+        document
+            .apply_delete(std::slice::from_ref(&user), None, TS4)
+            .unwrap();
+        let record: Value =
+            serde_json::from_str(lines(&document.encode().unwrap()).last().unwrap()).unwrap();
+        assert_eq!(
+            record["data"]["entryIds"],
+            json!([user.clone(), metadata.clone()])
+        );
+        assert_eq!(record["data"]["delivery"], json!("followUp"));
+    }
+
+    #[test]
+    fn set_leaf_appends_a_rewind_record() {
+        let mut document = document();
+        let first = document
+            .append_message("user", Value::String("a".to_owned()), TS1)
+            .unwrap();
+        document
+            .append_message("user", Value::String("b".to_owned()), TS2)
+            .unwrap();
+        document.set_leaf(Some(first.clone())).unwrap();
+        assert_eq!(ids(&document), vec![first]);
+        assert!(
+            document
+                .branch()
+                .iter()
+                .all(|entry| entry.custom_type() != Some("openflowRewind"))
+        );
+        let third = document
+            .append_message("user", Value::String("c".to_owned()), TS3)
+            .unwrap();
+        assert_eq!(document.branch().len(), 2);
+        assert_eq!(document.branch()[1].id, third);
+
+        document.set_leaf(None).unwrap();
+        assert!(document.branch().is_empty());
+        let reopened = SessionDocument::parse(&document.encode().unwrap()).unwrap();
+        assert!(reopened.branch().is_empty());
+    }
+
+    #[test]
+    fn appended_records_use_unique_ids_and_supplied_timestamps() {
+        let mut document = document();
+        let mut seen = HashSet::new();
+        for index in 0..16 {
+            let id = document
+                .append_message("user", Value::String(format!("message {index}")), TS1)
+                .unwrap();
+            assert!(seen.insert(id));
+        }
+        assert_eq!(seen.len(), 16);
+        assert!(document.branch().iter().all(|entry| entry.timestamp == TS1));
+    }
 
     #[test]
     fn documented_fixtures_parse_and_round_trip() {
-        for (name, bytes) in [
-            (
-                "v1",
-                include_bytes!("../tests/fixtures/session-v1.jsonl").as_slice(),
-            ),
-            (
-                "v2",
-                include_bytes!("../tests/fixtures/session-v2.jsonl").as_slice(),
-            ),
-            (
-                "v3",
-                include_bytes!("../tests/fixtures/session-v3.jsonl").as_slice(),
-            ),
-        ] {
-            let document = SessionDocument::parse(bytes).unwrap_or_else(|_| panic!("{name}"));
-            let encoded = document.encode().unwrap_or_else(|_| panic!("{name}"));
-            let reopened = SessionDocument::parse(&encoded).unwrap_or_else(|_| panic!("{name}"));
-            assert_eq!(reopened.version(), 3);
-        }
+        let openflow = include_bytes!("../tests/fixtures/sessions/openflow-v1.jsonl");
+        let document = SessionDocument::parse(openflow).unwrap();
+        assert_eq!(document.encode().unwrap(), openflow);
+        assert!(document.name().is_some());
+        assert_eq!(document.message_count(), 2);
+
+        let pi = include_bytes!("../tests/fixtures/sessions/pi-tree-v3.jsonl");
+        assert_eq!(
+            SessionDocument::parse(pi).err(),
+            Some(AgentError::SessionInvalid)
+        );
+        assert!(SessionDocument::parse_confirmed_prefix(pi).readonly());
     }
 }

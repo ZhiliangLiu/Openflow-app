@@ -3,7 +3,8 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use crate::contracts::{AgentError, ImageReference, ModelSelection, protocol_from_str};
+use crate::contracts::{AgentError, ImageReference, ModelSelection};
+use crate::model_client::reasoning_replay;
 use crate::modes;
 use crate::runtime::{RuntimeInner, SessionState, UserMetadata};
 use crate::session::SessionEntry;
@@ -372,30 +373,6 @@ fn apply_mentions(mut text: String, mentions: &[crate::contracts::AgentMention])
         text = text.replace(&token, &format!("@{}", mention.label));
     }
     text
-}
-
-fn reasoning_replay(
-    part: &Value,
-    selection: &ModelSelection,
-) -> Option<providers::ReasoningReplay> {
-    let replay = part.get("openflowReasoningReplay")?;
-    let provider_id = replay.get("providerId")?.as_str()?;
-    let protocol = replay
-        .get("protocol")
-        .and_then(Value::as_str)
-        .and_then(protocol_from_str)?;
-    let revision = replay.get("connectionRevision")?.as_str()?;
-    if provider_id != selection.provider_id
-        || revision != selection.connection_revision
-        || protocol != selection.protocol
-    {
-        return None;
-    }
-    Some(providers::ReasoningReplay::new(
-        provider_id,
-        protocol,
-        replay.get("data")?.clone(),
-    ))
 }
 
 fn content_hash(entry: &SessionEntry) -> String {

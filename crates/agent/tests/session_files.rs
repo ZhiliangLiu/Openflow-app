@@ -4,18 +4,22 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use agent::*;
+use serde_json::{Value, json};
 
 #[derive(Clone)]
 struct FileState {
     bytes: Vec<u8>,
-    revision: String,
+    revision: u64,
     modified_ms: i64,
 }
 
 #[derive(Default)]
 struct Counters {
     loads: AtomicUsize,
+    creates: AtomicUsize,
     replaces: AtomicUsize,
+    writes: AtomicUsize,
+    conflicts: AtomicUsize,
 }
 
 struct FakeSessions {
@@ -33,13 +37,13 @@ impl FakeSessions {
         }
     }
 
-    fn insert(&mut self, workspace: &WorkspaceId, file: &str, bytes: Vec<u8>, revision: &str) {
+    fn insert(&self, workspace: &WorkspaceId, file: &str, bytes: Vec<u8>, revision: u64) {
         self.files.lock().unwrap().insert(
             (workspace.as_str().to_owned(), file.to_owned()),
             FileState {
                 bytes,
-                revision: revision.to_owned(),
-                modified_ms: 1_700_000_000_000,
+                revision,
+                modified_ms: 1_700_000_000_000 + revision as i64,
             },
         );
     }
@@ -57,16 +61,32 @@ impl FakeSessions {
             .unwrap_or_default()
     }
 
-    fn set_revision(&self, workspace: &WorkspaceId, file: &str, revision: &str) {
+    fn contains(&self, workspace: &WorkspaceId, file: &str) -> bool {
+        self.files
+            .lock()
+            .unwrap()
+            .contains_key(&(workspace.as_str().to_owned(), file.to_owned()))
+    }
+
+    fn set_revision(&self, workspace: &WorkspaceId, file: &str, revision: u64) {
         if let Some(state) = self
             .files
             .lock()
             .unwrap()
             .get_mut(&(workspace.as_str().to_owned(), file.to_owned()))
         {
-            state.revision = revision.to_owned();
+            state.revision = revision;
             state.modified_ms += 1;
         }
+    }
+
+    fn revision(&self, workspace: &WorkspaceId, file: &str) -> u64 {
+        self.files
+            .lock()
+            .unwrap()
+            .get(&(workspace.as_str().to_owned(), file.to_owned()))
+            .map(|state| state.revision)
+            .unwrap_or(0)
     }
 }
 
@@ -75,23 +95,23 @@ impl SessionStore for FakeSessions {
         &self,
         workspace: WorkspaceId,
     ) -> futures::future::BoxFuture<'_, Result<Vec<SessionListing>, AgentError>> {
-        Box::pin(async move {
-            let files = self.files.lock().unwrap();
-            let mut listings = Vec::new();
-            for ((root, name), state) in files.iter() {
-                if root != workspace.as_str() {
-                    continue;
-                }
-                let file = SessionFile::parse(name)?;
-                listings.push(SessionListing::new(
-                    file,
-                    SessionRevision::from_host(state.revision.clone()),
-                    state.modified_ms,
-                    state.bytes.len() as u64,
-                ));
+        let files = self.files.lock().unwrap();
+        let mut listings = Vec::new();
+        for ((root, name), state) in files.iter() {
+            if root != workspace.as_str() {
+                continue;
             }
-            Ok(listings)
-        })
+            let Ok(file) = SessionFile::parse(name) else {
+                continue;
+            };
+            listings.push(SessionListing::new(
+                file,
+                SessionRevision::from_host(format!("rev-{}", state.revision)),
+                state.modified_ms,
+                state.bytes.len() as u64,
+            ));
+        }
+        Box::pin(async move { Ok(listings) })
     }
 
     fn load(
@@ -110,29 +130,73 @@ impl SessionStore for FakeSessions {
             let state = stored.ok_or(AgentError::SessionNotFound)?;
             Ok(StoredSession {
                 bytes: state.bytes,
-                revision: SessionRevision::from_host(state.revision),
+                revision: SessionRevision::from_host(format!("rev-{}", state.revision)),
             })
         })
     }
 
+    #[expect(
+        clippy::map_entry,
+        reason = "the fixture keeps the conflicting create path explicit"
+    )]
     fn create(
         &self,
-        _workspace: WorkspaceId,
-        _file: SessionFile,
-        _bytes: Vec<u8>,
+        workspace: WorkspaceId,
+        file: SessionFile,
+        bytes: Vec<u8>,
     ) -> futures::future::BoxFuture<'_, Result<SessionRevision, AgentError>> {
-        Box::pin(async { Err(AgentError::SessionWriteConflict) })
+        self.counters.creates.fetch_add(1, Ordering::SeqCst);
+        let key = (workspace.as_str().to_owned(), file.as_str().to_owned());
+        let result = {
+            let mut files = self.files.lock().unwrap();
+            if files.contains_key(&key) {
+                Err(AgentError::SessionWriteConflict)
+            } else {
+                files.insert(
+                    key,
+                    FileState {
+                        bytes,
+                        revision: 1,
+                        modified_ms: 1_700_000_000_001,
+                    },
+                );
+                Ok(SessionRevision::from_host("rev-1"))
+            }
+        };
+        Box::pin(async move { result })
     }
 
     fn replace(
         &self,
-        _workspace: WorkspaceId,
-        _file: SessionFile,
-        _expected: SessionRevision,
-        _bytes: Vec<u8>,
+        workspace: WorkspaceId,
+        file: SessionFile,
+        expected: SessionRevision,
+        bytes: Vec<u8>,
     ) -> futures::future::BoxFuture<'_, Result<SessionRevision, AgentError>> {
         self.counters.replaces.fetch_add(1, Ordering::SeqCst);
-        Box::pin(async { Err(AgentError::SessionWriteConflict) })
+        let key = (workspace.as_str().to_owned(), file.as_str().to_owned());
+        let result = {
+            let mut files = self.files.lock().unwrap();
+            match files.get_mut(&key) {
+                None => Err(AgentError::SessionNotFound),
+                Some(state) => {
+                    if expected.as_str() != format!("rev-{}", state.revision) {
+                        self.counters.conflicts.fetch_add(1, Ordering::SeqCst);
+                        Err(AgentError::SessionWriteConflict)
+                    } else {
+                        state.bytes = bytes;
+                        state.revision += 1;
+                        state.modified_ms += 1;
+                        self.counters.writes.fetch_add(1, Ordering::SeqCst);
+                        Ok(SessionRevision::from_host(format!(
+                            "rev-{}",
+                            state.revision
+                        )))
+                    }
+                }
+            }
+        };
+        Box::pin(async move { result })
     }
 }
 
@@ -346,24 +410,6 @@ impl ModelStream for NoModel {
     }
 }
 
-fn header(id: &str, version: u32, parent: Option<&str>) -> String {
-    let parent = parent
-        .map(|parent| format!(",\"parentSession\":\"{parent}\""))
-        .unwrap_or_default();
-    format!(
-        "{{\"type\":\"session\",\"id\":\"{id}\",\"timestamp\":\"2026-01-01T00:00:00.000Z\",\"cwd\":\"/tmp/project\",\"version\":{version}{parent}}}\n"
-    )
-}
-
-fn message(id: &str, parent: Option<&str>, role: &str, text: &str) -> String {
-    let parent = parent
-        .map(|parent| format!("\"{parent}\""))
-        .unwrap_or_else(|| "null".to_owned());
-    format!(
-        "{{\"type\":\"message\",\"id\":\"{id}\",\"parentId\":{parent},\"timestamp\":\"2026-01-01T00:00:01.000Z\",\"message\":{{\"role\":\"{role}\",\"content\":\"{text}\"}}}}\n"
-    )
-}
-
 fn runtime(sessions: Arc<FakeSessions>) -> AgentRuntime {
     AgentRuntime::new(
         AgentDependencies::new(
@@ -389,133 +435,217 @@ fn runtime(sessions: Arc<FakeSessions>) -> AgentRuntime {
     .unwrap()
 }
 
+fn selection() -> ModelSelection {
+    ModelSelection::new(
+        "fixture",
+        providers::Protocol::OpenAiResponses,
+        "fixture-model",
+        100_000,
+        4_000,
+    )
+    .with_connection_revision("fixture-revision")
+}
+
+fn header(id: &str, cwd: &str, parent: Option<&str>) -> String {
+    let mut value = json!({
+        "format": "openflow-session",
+        "version": 1,
+        "id": id,
+        "timestamp": "2026-01-01T00:00:00.000Z",
+        "cwd": cwd,
+    });
+    if let Some(parent) = parent {
+        value["parentSession"] = json!(parent);
+    }
+    value.to_string()
+}
+
+fn future_header(id: &str, cwd: &str) -> String {
+    json!({
+        "format": "openflow-session",
+        "version": 2,
+        "id": id,
+        "timestamp": "2026-01-01T00:00:00.000Z",
+        "cwd": cwd,
+    })
+    .to_string()
+}
+
+fn item(id: &str, role: &str, content: &str) -> String {
+    json!({
+        "id": id,
+        "timestamp": "2026-01-01T00:00:01.000Z",
+        "item": {"role": role, "content": content},
+    })
+    .to_string()
+}
+
+fn item_map(id: &str, item: Value) -> String {
+    json!({
+        "id": id,
+        "timestamp": "2026-01-01T00:00:01.000Z",
+        "item": item,
+    })
+    .to_string()
+}
+
+fn custom(id: &str, custom_type: &str, data: Value) -> String {
+    json!({
+        "id": id,
+        "timestamp": "2026-01-01T00:00:01.000Z",
+        "customType": custom_type,
+        "data": data,
+    })
+    .to_string()
+}
+
+fn compaction(id: &str, replacement: Value, tokens_before: u64) -> String {
+    json!({
+        "id": id,
+        "timestamp": "2026-01-01T00:00:01.000Z",
+        "replacement": replacement,
+        "tokensBefore": tokens_before,
+    })
+    .to_string()
+}
+
+fn session_bytes(lines: &[String]) -> Vec<u8> {
+    let mut output = lines.join("\n");
+    output.push('\n');
+    output.into_bytes()
+}
+
+fn lines(bytes: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(bytes)
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+fn records(bytes: &[u8]) -> Vec<Value> {
+    lines(bytes)
+        .iter()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .collect()
+}
+
+fn custom_records(records: &[Value], custom_type: &str) -> Vec<Value> {
+    records
+        .iter()
+        .filter(|record| record["customType"] == json!(custom_type))
+        .cloned()
+        .collect()
+}
+
 #[tokio::test]
-async fn damaged_session_files_are_listed_read_only_and_cached_by_revision() {
+async fn damaged_and_foreign_session_files_are_listed_read_only_and_cached_by_revision() {
     let workspace = WorkspaceId::parse("/tmp/agent-session-files-test").unwrap();
+    let cwd = workspace.as_str();
     let counters = Arc::new(Counters::default());
     let mut sessions = FakeSessions::new(counters.clone());
     sessions.insert(
         &workspace,
         "good-one.jsonl",
-        format!(
-            "{}{}{}",
-            header("good-one", 3, None),
-            message("a", None, "user", "hello"),
-            message("b", Some("a"), "assistant", "hi")
-        )
-        .into_bytes(),
-        "rev-1",
+        session_bytes(&[
+            header("good-one", cwd, None),
+            item("a", "user", "hello"),
+            item("b", "assistant", "hi"),
+        ]),
+        1,
     );
     sessions.insert(
         &workspace,
         "good-two.jsonl",
-        format!(
-            "{}{}",
-            header("good-two", 3, None),
-            message("c", None, "user", "second")
-        )
-        .into_bytes(),
-        "rev-1",
+        session_bytes(&[header("good-two", cwd, None), item("c", "user", "second")]),
+        1,
     );
-    let truncated = format!(
-        "{}{}{{\"type\":\"message\",\"id\":\"d\",\"parentId\":null,\"timest",
-        header("truncated", 3, None),
-        message("e", None, "user", "kept")
-    )
-    .into_bytes();
-    sessions.insert(&workspace, "truncated.jsonl", truncated.clone(), "rev-1");
+    let truncated = session_bytes(&[
+        header("truncated", cwd, None),
+        item("e", "user", "kept"),
+        "{\"id\":\"d\",\"timestamp\":".to_owned(),
+    ]);
+    sessions.insert(&workspace, "truncated.jsonl", truncated.clone(), 1);
     sessions.insert(
         &workspace,
         "bad-json.jsonl",
-        format!(
-            "{}{}{{not json}}\n",
-            header("bad-json", 3, None),
-            message("f", None, "user", "before")
-        )
-        .into_bytes(),
-        "rev-1",
+        session_bytes(&[
+            header("bad-json", cwd, None),
+            item("f", "user", "before"),
+            "{not json}".to_owned(),
+        ]),
+        1,
     );
     sessions.insert(
         &workspace,
         "duplicate-id.jsonl",
-        format!(
-            "{}{}{}",
-            header("duplicate-id", 3, None),
-            message("g", None, "user", "first"),
-            message("g", Some("g"), "assistant", "again")
-        )
-        .into_bytes(),
-        "rev-1",
+        session_bytes(&[
+            header("duplicate-id", cwd, None),
+            item("g", "user", "first"),
+            item("g", "assistant", "again"),
+        ]),
+        1,
     );
     sessions.insert(
         &workspace,
         "future.jsonl",
-        format!(
-            "{}{}",
-            header("future", 99, None),
-            message("h", None, "user", "future")
-        )
-        .into_bytes(),
-        "rev-1",
+        session_bytes(&[future_header("future", cwd), item("h", "user", "future")]),
+        1,
     );
+    let pi = include_bytes!("fixtures/sessions/pi-tree-v3.jsonl").to_vec();
+    sessions.insert(&workspace, "pi.jsonl", pi.clone(), 1);
     sessions.insert(
         &workspace,
-        "repeated-parent.jsonl",
-        format!(
-            "{}{}",
-            header("repeated-parent", 3, None),
-            message("self", Some("self"), "user", "cycle")
-        )
-        .into_bytes(),
-        "rev-1",
+        "no-header.jsonl",
+        session_bytes(&[item("k", "user", "headerless")]),
+        1,
     );
     sessions.insert(
         &workspace,
         "unreadable.jsonl",
-        format!(
-            "{}{}",
-            header("unreadable", 3, None),
-            message("i", None, "user", "hidden")
-        )
-        .into_bytes(),
-        "rev-1",
+        session_bytes(&[header("unreadable", cwd, None), item("i", "user", "hidden")]),
+        1,
     );
     sessions.insert(
         &workspace,
-        "no-header.jsonl",
-        message("k", None, "user", "headerless").into_bytes(),
-        "rev-1",
+        "unknown.jsonl",
+        session_bytes(&[
+            header("unknown", cwd, None),
+            json!({
+                "id": "future-1",
+                "timestamp": "2026-01-01T00:00:01.000Z",
+                "futureKind": {"nested": [1, 2]},
+            })
+            .to_string(),
+            item("j", "user", "unknown hello"),
+        ]),
+        1,
     );
-    sessions.mark_unreadable("unreadable.jsonl");
     sessions.insert(
         &workspace,
         "child.jsonl",
-        format!(
-            "{}{}",
-            header("child", 3, Some("good-one.jsonl")),
-            message("j", None, "user", "child")
-        )
-        .into_bytes(),
-        "rev-1",
+        session_bytes(&[
+            header("child", cwd, Some("good-one.jsonl")),
+            item("l", "user", "child"),
+        ]),
+        1,
     );
     sessions.insert(
         &workspace,
         "child-path.jsonl",
-        format!(
-            "{}{}",
-            header("child-path", 3, Some("/tmp/other/child.jsonl")),
-            message("k", None, "user", "child path")
-        )
-        .into_bytes(),
-        "rev-1",
+        session_bytes(&[
+            header("child-path", cwd, Some("/tmp/other/child.jsonl")),
+            item("m", "user", "child path"),
+        ]),
+        1,
     );
+    sessions.mark_unreadable("unreadable.jsonl");
     let sessions = Arc::new(sessions);
     let runtime = runtime(sessions.clone());
 
     let listed = runtime.list_sessions(&workspace).await.unwrap();
-    assert_eq!(listed.len(), 9);
+    assert_eq!(listed.len(), 10);
     let first_loads = counters.loads.load(Ordering::SeqCst);
-    assert_eq!(first_loads, 11);
+    assert_eq!(first_loads, 12);
 
     let by_file = |name: &str| {
         listed
@@ -525,6 +655,7 @@ async fn damaged_session_files_are_listed_read_only_and_cached_by_revision() {
     };
     assert!(!by_file("good-one.jsonl").readonly);
     assert_eq!(by_file("good-one.jsonl").message_count, 2);
+    assert_eq!(by_file("good-one.jsonl").name.as_deref(), Some("hello"));
     assert!(!by_file("good-two.jsonl").readonly);
     let truncated_summary = by_file("truncated.jsonl");
     assert!(truncated_summary.readonly);
@@ -536,8 +667,11 @@ async fn damaged_session_files_are_listed_read_only_and_cached_by_revision() {
     assert!(by_file("duplicate-id.jsonl").readonly);
     let future = by_file("future.jsonl");
     assert!(future.readonly);
-    assert_eq!(future.name.as_deref(), Some("future"));
-    assert!(by_file("repeated-parent.jsonl").readonly);
+    assert!(future.name.is_none());
+    let pi_summary = by_file("pi.jsonl");
+    assert!(pi_summary.readonly);
+    assert!(pi_summary.name.is_none());
+    assert_eq!(pi_summary.message_count, 0);
     let unreadable = by_file("unreadable.jsonl");
     assert!(unreadable.readonly);
     assert_eq!(
@@ -547,10 +681,8 @@ async fn damaged_session_files_are_listed_read_only_and_cached_by_revision() {
     let no_header = by_file("no-header.jsonl");
     assert!(no_header.readonly);
     assert!(no_header.name.is_none());
-    assert_eq!(
-        no_header.session_id,
-        types::SessionId::parse("no-header").unwrap()
-    );
+    assert!(!by_file("unknown.jsonl").readonly);
+    assert_eq!(by_file("unknown.jsonl").message_count, 1);
     assert!(
         listed
             .iter()
@@ -564,13 +696,576 @@ async fn damaged_session_files_are_listed_read_only_and_cached_by_revision() {
 
     let listed = runtime.list_sessions(&workspace).await.unwrap();
     assert_eq!(counters.loads.load(Ordering::SeqCst), first_loads);
-    assert_eq!(listed.len(), 9);
+    assert_eq!(listed.len(), 10);
 
-    sessions.set_revision(&workspace, "good-one.jsonl", "rev-2");
+    sessions.set_revision(&workspace, "good-one.jsonl", 2);
     let listed = runtime.list_sessions(&workspace).await.unwrap();
     assert_eq!(counters.loads.load(Ordering::SeqCst), first_loads + 1);
-    assert_eq!(listed.len(), 9);
+    assert_eq!(listed.len(), 10);
 
-    assert_eq!(counters.replaces.load(Ordering::SeqCst), 0);
     assert_eq!(sessions.bytes(&workspace, "truncated.jsonl"), truncated);
+    assert_eq!(sessions.bytes(&workspace, "pi.jsonl"), pi);
+    assert_eq!(counters.writes.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn empty_session_creation_writes_only_a_header() {
+    let workspace = WorkspaceId::parse("/tmp/agent-empty-session-test").unwrap();
+    let sessions = Arc::new(FakeSessions::new(Arc::new(Counters::default())));
+    let runtime = runtime(sessions.clone());
+
+    let session = runtime.open_session(workspace.clone(), None).await.unwrap();
+    let bytes = sessions.bytes(&workspace, session.file().as_str());
+    let lines = lines(&bytes);
+    assert_eq!(lines.len(), 1);
+    let header: Value = serde_json::from_str(&lines[0]).unwrap();
+    assert_eq!(header["format"], json!("openflow-session"));
+    assert_eq!(header["version"], json!(1));
+    assert_eq!(header["cwd"], json!(workspace.as_str()));
+    assert_eq!(header["id"], json!(session.session_id().as_str()));
+    assert!(header.get("type").is_none());
+    assert_eq!(sessions.revision(&workspace, session.file().as_str()), 1);
+
+    let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
+    assert!(snapshot.messages.is_empty());
+    assert!(snapshot.name.is_none());
+    assert!(!snapshot.readonly);
+}
+
+#[tokio::test]
+async fn runtime_appends_items_and_custom_metadata() {
+    let workspace = WorkspaceId::parse("/tmp/agent-append-session-test").unwrap();
+    let sessions = Arc::new(FakeSessions::new(Arc::new(Counters::default())));
+    let runtime = runtime(sessions.clone());
+    let session = runtime.open_session(workspace.clone(), None).await.unwrap();
+
+    let SendOutcome::Prepared(run) = runtime
+        .send(
+            &session,
+            UserMessage::new("hello"),
+            RunOptions::new(selection()),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected prepared run");
+    };
+    run.start().unwrap();
+    let outcome = run.completion().await;
+    assert!(matches!(outcome, RunOutcome::Completed));
+
+    let bytes = sessions.bytes(&workspace, session.file().as_str());
+    let records = records(&bytes);
+    assert!(records.iter().all(|record| record.get("type").is_none()));
+    let item = records
+        .iter()
+        .find(|record| record["item"]["role"] == json!("user"))
+        .expect("user item");
+    assert_eq!(item["item"]["content"], json!("hello"));
+    let metadata = custom_records(&records, "openflowUserMessage");
+    assert_eq!(metadata.len(), 1);
+    assert_eq!(metadata[0]["data"]["messageId"], item["id"]);
+    assert_eq!(metadata[0]["data"]["content"], json!("hello"));
+    let ids: HashSet<&str> = records
+        .iter()
+        .filter_map(|record| record["id"].as_str())
+        .collect();
+    assert_eq!(ids.len(), records.len());
+
+    let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
+    assert_eq!(snapshot.messages.len(), 1);
+    assert_eq!(snapshot.messages[0].entry_id, item["id"].as_str().unwrap());
+    assert_eq!(snapshot.messages[0].content, "hello");
+}
+
+#[tokio::test]
+async fn rename_preserves_unknown_records_and_fields() {
+    let workspace = WorkspaceId::parse("/tmp/agent-preserve-session-test").unwrap();
+    let sessions = Arc::new(FakeSessions::new(Arc::new(Counters::default())));
+    let header = json!({
+        "format": "openflow-session",
+        "version": 1,
+        "id": "preserve",
+        "timestamp": "2026-01-01T00:00:00.000Z",
+        "cwd": workspace.as_str(),
+        "futureHeader": {"x": 1},
+    })
+    .to_string();
+    let unknown = json!({
+        "id": "future-1",
+        "timestamp": "2026-01-01T00:00:01.000Z",
+        "futureKind": {"nested": [1, 2]},
+        "extra": true,
+    })
+    .to_string();
+    let item = json!({
+        "id": "a",
+        "timestamp": "2026-01-01T00:00:02.000Z",
+        "item": {"role": "user", "content": "hello", "futureItem": 7},
+        "futureTop": "keep",
+    })
+    .to_string();
+    let original = session_bytes(&[header.clone(), unknown.clone(), item.clone()]);
+    sessions.insert(&workspace, "preserve.jsonl", original.clone(), 1);
+    let runtime = runtime(sessions.clone());
+    let session = runtime
+        .open_session(
+            workspace.clone(),
+            Some(SessionFile::parse("preserve.jsonl").unwrap()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sessions.bytes(&workspace, "preserve.jsonl"), original);
+
+    let outcome = runtime
+        .apply(
+            &session,
+            AgentCommand::Rename {
+                name: "Renamed".to_owned(),
+                expected: None,
+            },
+        )
+        .await
+        .unwrap();
+    let CommandOutcome::SessionChanged(snapshot) = outcome else {
+        panic!("expected session change");
+    };
+    assert_eq!(snapshot.name.as_deref(), Some("Renamed"));
+
+    let after = sessions.bytes(&workspace, "preserve.jsonl");
+    let before_lines = lines(&original);
+    let after_lines = lines(&after);
+    assert_eq!(after_lines.len(), before_lines.len() + 1);
+    assert_eq!(&after_lines[..3], &before_lines[..]);
+    let rename: Value = serde_json::from_str(after_lines.last().unwrap()).unwrap();
+    assert_eq!(rename["customType"], json!("session_info"));
+    assert_eq!(rename["data"]["name"], json!("Renamed"));
+}
+
+#[tokio::test]
+async fn revision_conflicts_keep_original_bytes() {
+    let workspace = WorkspaceId::parse("/tmp/agent-conflict-session-test").unwrap();
+    let counters = Arc::new(Counters::default());
+    let sessions = Arc::new(FakeSessions::new(counters.clone()));
+    let original = session_bytes(&[
+        header("conflict", workspace.as_str(), None),
+        item("a", "user", "hello"),
+    ]);
+    sessions.insert(&workspace, "conflict.jsonl", original.clone(), 1);
+    let runtime = runtime(sessions.clone());
+    let session = runtime
+        .open_session(
+            workspace.clone(),
+            Some(SessionFile::parse("conflict.jsonl").unwrap()),
+        )
+        .await
+        .unwrap();
+
+    let conflict = runtime
+        .apply(
+            &session,
+            AgentCommand::Rename {
+                name: "Renamed".to_owned(),
+                expected: Some(SessionRevision::from_host("rev-0")),
+            },
+        )
+        .await;
+    assert_eq!(conflict.err(), Some(AgentError::SessionWriteConflict));
+    assert_eq!(sessions.bytes(&workspace, "conflict.jsonl"), original);
+    assert_eq!(counters.writes.load(Ordering::SeqCst), 0);
+
+    let direct = SessionStore::replace(
+        sessions.as_ref(),
+        workspace.clone(),
+        SessionFile::parse("conflict.jsonl").unwrap(),
+        SessionRevision::from_host("rev-0"),
+        b"replaced".to_vec(),
+    )
+    .await;
+    assert_eq!(direct.err(), Some(AgentError::SessionWriteConflict));
+    assert_eq!(counters.conflicts.load(Ordering::SeqCst), 1);
+    assert_eq!(sessions.bytes(&workspace, "conflict.jsonl"), original);
+
+    runtime
+        .apply(
+            &session,
+            AgentCommand::Rename {
+                name: "Renamed".to_owned(),
+                expected: Some(SessionRevision::from_host("rev-1")),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(counters.writes.load(Ordering::SeqCst), 1);
+    let after = records(&sessions.bytes(&workspace, "conflict.jsonl"));
+    assert_eq!(after.last().unwrap()["data"]["name"], json!("Renamed"));
+}
+
+#[tokio::test]
+async fn branch_writes_a_new_file_with_parent_and_without_controls() {
+    let workspace = WorkspaceId::parse("/tmp/agent-branch-session-test").unwrap();
+    let sessions = Arc::new(FakeSessions::new(Arc::new(Counters::default())));
+    let source = session_bytes(&[
+        header(
+            "11111111-1111-4111-8111-111111111111",
+            workspace.as_str(),
+            None,
+        ),
+        item("user-a", "user", "hello"),
+        item("asst-a", "assistant", "hi"),
+        custom("del-1", "openflowDeleted", json!({"entryIds": ["ghost"]})),
+        custom(
+            "retry-1",
+            "openflowRetriedMessage",
+            json!({"messageId": "ghost"}),
+        ),
+        item("user-b", "user", "next"),
+        item("asst-b", "assistant", "next reply"),
+    ]);
+    sessions.insert(&workspace, "source.jsonl", source.clone(), 1);
+    let runtime = runtime(sessions.clone());
+    let session = runtime
+        .open_session(
+            workspace.clone(),
+            Some(SessionFile::parse("source.jsonl").unwrap()),
+        )
+        .await
+        .unwrap();
+
+    let outcome = runtime
+        .apply(
+            &session,
+            AgentCommand::Branch {
+                entry_id: Some("user-b".to_owned()),
+                reply_to: None,
+            },
+        )
+        .await
+        .unwrap();
+    let CommandOutcome::Branched(branch) = outcome else {
+        panic!("expected branch");
+    };
+    assert_ne!(branch.file().as_str(), "source.jsonl");
+    assert_eq!(sessions.bytes(&workspace, "source.jsonl"), source);
+    let bytes = sessions.bytes(&workspace, branch.file().as_str());
+    let records = records(&bytes);
+    assert_eq!(
+        records[0]["parentSession"],
+        json!("11111111-1111-4111-8111-111111111111")
+    );
+    assert_ne!(
+        records[0]["id"],
+        json!("11111111-1111-4111-8111-111111111111")
+    );
+    let names: Vec<&str> = records
+        .iter()
+        .filter(|record| record["customType"] == json!("session_info"))
+        .filter_map(|record| record["data"]["name"].as_str())
+        .collect();
+    assert_eq!(names, vec!["hello · 分支"]);
+    for control in [
+        "openflowDeleted",
+        "openflowRetriedMessage",
+        "openflowSubAgent",
+        "openflowSubAgentInfo",
+    ] {
+        assert!(custom_records(&records, control).is_empty(), "{control}");
+    }
+    let ids: Vec<&str> = records
+        .iter()
+        .filter_map(|record| {
+            record["item"]["role"]
+                .as_str()
+                .map(|_| record["id"].as_str().unwrap())
+        })
+        .collect();
+    assert_eq!(ids, vec!["user-a", "asst-a", "user-b"]);
+
+    let listed = runtime.list_sessions(&workspace).await.unwrap();
+    assert!(
+        listed
+            .iter()
+            .all(|summary| summary.file.as_str() != branch.file().as_str())
+    );
+}
+
+#[tokio::test]
+async fn delete_appends_a_record_and_preserves_earlier_lines() {
+    let workspace = WorkspaceId::parse("/tmp/agent-delete-session-test").unwrap();
+    let sessions = Arc::new(FakeSessions::new(Arc::new(Counters::default())));
+    let original = session_bytes(&[
+        header("delete", workspace.as_str(), None),
+        item("user-a", "user", "hello"),
+        custom(
+            "meta-a",
+            "openflowUserMessage",
+            json!({
+                "messageId": "user-a",
+                "content": "hello",
+                "attachments": [],
+                "mentions": [],
+                "delivery": "steer",
+            }),
+        ),
+        item_map(
+            "asst-a",
+            json!({
+                "role": "assistant",
+                "content": [{"type": "toolCall", "id": "call-1", "name": "echo", "arguments": {}}],
+            }),
+        ),
+        item_map(
+            "tool-a",
+            json!({
+                "role": "toolResult",
+                "toolCallId": "call-1",
+                "content": [{"type": "text", "text": "result"}],
+            }),
+        ),
+    ]);
+    sessions.insert(&workspace, "delete.jsonl", original.clone(), 1);
+    let runtime = runtime(sessions.clone());
+    let session = runtime
+        .open_session(
+            workspace.clone(),
+            Some(SessionFile::parse("delete.jsonl").unwrap()),
+        )
+        .await
+        .unwrap();
+
+    runtime
+        .apply(
+            &session,
+            AgentCommand::DeleteMessages {
+                entry_ids: vec!["asst-a".to_owned()],
+                reply_to: None,
+            },
+        )
+        .await
+        .unwrap();
+    let after = sessions.bytes(&workspace, "delete.jsonl");
+    assert!(after.starts_with(&original));
+    assert_eq!(lines(&after).len(), lines(&original).len() + 1);
+    let record: Value = serde_json::from_str(lines(&after).last().unwrap()).unwrap();
+    assert_eq!(record["customType"], json!("openflowDeleted"));
+    assert_eq!(record["data"]["entryIds"], json!(["asst-a", "tool-a"]));
+
+    runtime
+        .apply(
+            &session,
+            AgentCommand::DeleteMessages {
+                entry_ids: vec!["user-a".to_owned()],
+                reply_to: None,
+            },
+        )
+        .await
+        .unwrap();
+    let after = sessions.bytes(&workspace, "delete.jsonl");
+    let record: Value = serde_json::from_str(lines(&after).last().unwrap()).unwrap();
+    assert_eq!(record["data"]["entryIds"], json!(["user-a", "meta-a"]));
+    assert_eq!(record["data"]["delivery"], json!("steer"));
+    let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
+    assert!(snapshot.messages.is_empty());
+}
+
+#[tokio::test]
+async fn resend_appends_a_rewind_and_reopens_with_the_new_message() {
+    let workspace = WorkspaceId::parse("/tmp/agent-resend-session-test").unwrap();
+    let sessions = Arc::new(FakeSessions::new(Arc::new(Counters::default())));
+    let original = session_bytes(&[
+        header("resend", workspace.as_str(), None),
+        item("user-a", "user", "hello"),
+        custom(
+            "meta-a",
+            "openflowUserMessage",
+            json!({
+                "messageId": "user-a",
+                "content": "hello",
+                "attachments": [],
+                "mentions": [],
+            }),
+        ),
+        item("asst-a", "assistant", "hi"),
+    ]);
+    sessions.insert(&workspace, "resend.jsonl", original.clone(), 1);
+    let runtime = runtime(sessions.clone());
+    let session = runtime
+        .open_session(
+            workspace.clone(),
+            Some(SessionFile::parse("resend.jsonl").unwrap()),
+        )
+        .await
+        .unwrap();
+
+    let CommandOutcome::Prepared(run) = runtime
+        .apply(
+            &session,
+            AgentCommand::Resend {
+                message_id: "user-a".to_owned(),
+                options: RunOptions::new(selection()),
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("expected prepared run");
+    };
+    run.start().unwrap();
+    assert!(matches!(run.completion().await, RunOutcome::Completed));
+
+    let bytes = sessions.bytes(&workspace, "resend.jsonl");
+    let records = records(&bytes);
+    let rewind = custom_records(&records, "openflowRewind");
+    assert_eq!(rewind.len(), 1);
+    assert_eq!(rewind[0]["data"]["entryId"], json!(""));
+    assert!(records.iter().any(|record| record["id"] == json!("user-a")));
+
+    runtime.close_session(&session).await.unwrap();
+    let reopened = runtime
+        .open_session(
+            workspace.clone(),
+            Some(SessionFile::parse("resend.jsonl").unwrap()),
+        )
+        .await
+        .unwrap();
+    let (snapshot, _) = runtime.subscribe(&reopened).await.unwrap();
+    let users: Vec<&SessionMessage> = snapshot
+        .messages
+        .iter()
+        .filter(|message| message.role == SessionMessageRole::User)
+        .collect();
+    assert_eq!(users.len(), 1);
+    assert_eq!(users[0].content, "hello");
+    assert!(
+        snapshot
+            .messages
+            .iter()
+            .all(|message| message.role != SessionMessageRole::Assistant)
+    );
+}
+
+#[tokio::test]
+async fn copied_project_cwd_stays_header_data() {
+    let workspace = WorkspaceId::parse("/tmp/agent-copied-project").unwrap();
+    let original_project = WorkspaceId::parse("/tmp/agent-original-project").unwrap();
+    let sessions = Arc::new(FakeSessions::new(Arc::new(Counters::default())));
+    sessions.insert(
+        &workspace,
+        "copied.jsonl",
+        session_bytes(&[
+            header("copied", original_project.as_str(), None),
+            item("a", "user", "hello"),
+        ]),
+        1,
+    );
+    let runtime = runtime(sessions.clone());
+    let session = runtime
+        .open_session(
+            workspace.clone(),
+            Some(SessionFile::parse("copied.jsonl").unwrap()),
+        )
+        .await
+        .unwrap();
+    runtime
+        .apply(
+            &session,
+            AgentCommand::Rename {
+                name: "Renamed".to_owned(),
+                expected: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    let records = records(&sessions.bytes(&workspace, "copied.jsonl"));
+    assert_eq!(records[0]["cwd"], json!(original_project.as_str()));
+    assert!(sessions.contains(&workspace, "copied.jsonl"));
+    assert!(!sessions.contains(&original_project, "copied.jsonl"));
+    assert!(sessions.bytes(&original_project, "copied.jsonl").is_empty());
+}
+
+#[tokio::test]
+async fn pi_and_future_sessions_open_read_only_without_rewriting_bytes() {
+    let workspace = WorkspaceId::parse("/tmp/agent-foreign-session-test").unwrap();
+    let sessions = Arc::new(FakeSessions::new(Arc::new(Counters::default())));
+    let pi = include_bytes!("fixtures/sessions/pi-tree-v3.jsonl").to_vec();
+    let future = session_bytes(&[
+        future_header("future", workspace.as_str()),
+        item("a", "user", "future"),
+    ]);
+    sessions.insert(&workspace, "pi.jsonl", pi.clone(), 1);
+    sessions.insert(&workspace, "future.jsonl", future.clone(), 1);
+    let runtime = runtime(sessions.clone());
+
+    let listed = runtime.list_sessions(&workspace).await.unwrap();
+    assert_eq!(listed.len(), 2);
+    assert!(listed.iter().all(|summary| summary.readonly));
+
+    for file in ["pi.jsonl", "future.jsonl"] {
+        let session = runtime
+            .open_session(workspace.clone(), Some(SessionFile::parse(file).unwrap()))
+            .await
+            .unwrap();
+        let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
+        assert!(snapshot.readonly);
+        assert!(snapshot.messages.is_empty());
+        let error = runtime
+            .apply(
+                &session,
+                AgentCommand::Rename {
+                    name: "Renamed".to_owned(),
+                    expected: None,
+                },
+            )
+            .await;
+        assert_eq!(error.err(), Some(AgentError::SessionInvalid));
+    }
+    assert_eq!(sessions.bytes(&workspace, "pi.jsonl"), pi);
+    assert_eq!(sessions.bytes(&workspace, "future.jsonl"), future);
+    assert_eq!(counters_writes(&sessions), 0);
+}
+
+fn counters_writes(sessions: &FakeSessions) -> usize {
+    sessions.counters.writes.load(Ordering::SeqCst)
+}
+
+#[tokio::test]
+async fn compaction_keeps_ui_entries_and_round_trips() {
+    let workspace = WorkspaceId::parse("/tmp/agent-compaction-session-test").unwrap();
+    let sessions = Arc::new(FakeSessions::new(Arc::new(Counters::default())));
+    let original = session_bytes(&[
+        header("compaction", workspace.as_str(), None),
+        item("user-a", "user", "hello"),
+        item_map(
+            "asst-a",
+            json!({
+                "role": "assistant",
+                "content": [{"type": "text", "text": "hi"}],
+            }),
+        ),
+        compaction(
+            "compact-1",
+            json!([{"role": "user", "content": "summary"}]),
+            128,
+        ),
+        item("user-b", "user", "again"),
+    ]);
+    sessions.insert(&workspace, "compaction.jsonl", original.clone(), 1);
+    let runtime = runtime(sessions.clone());
+    let session = runtime
+        .open_session(
+            workspace.clone(),
+            Some(SessionFile::parse("compaction.jsonl").unwrap()),
+        )
+        .await
+        .unwrap();
+    let (snapshot, _) = runtime.subscribe(&session).await.unwrap();
+    assert_eq!(snapshot.messages.len(), 3);
+    assert_eq!(snapshot.messages[0].content, "hello");
+    assert_eq!(snapshot.messages[2].content, "again");
+    let records = records(&sessions.bytes(&workspace, "compaction.jsonl"));
+    assert_eq!(records.len(), 5);
+    assert_eq!(records[3]["replacement"][0]["content"], json!("summary"));
+    assert_eq!(records[3]["tokensBefore"], json!(128));
+    assert_eq!(sessions.bytes(&workspace, "compaction.jsonl"), original);
 }
