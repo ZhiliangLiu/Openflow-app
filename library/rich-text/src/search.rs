@@ -1,9 +1,7 @@
 use std::time::Instant;
 
 use crate::contracts::EditError;
-use crate::document::{
-    BlockContent, BlockId, Leaf, MarkSpan, OBJECT_REPLACEMENT, Selection, SourceDocument,
-};
+use crate::document::{BlockId, Leaf, MarkSpan, OBJECT_REPLACEMENT, Selection, SourceDocument};
 use crate::editing::Transaction;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -227,6 +225,7 @@ pub(crate) fn plan_replace(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::document::BlockContent;
     use crate::parse::parse_document;
     use crate::session::{EditSession, SessionChange};
 
