@@ -1,13 +1,781 @@
-use crate::contracts::{GraphEdge, GraphNode};
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+use tracing::debug;
+use tracing::trace;
+use tracing::warn;
+
+use crate::contracts::{
+    EdgeId, GraphEdge, GraphNode, NodeId, Point, PortId, PortRef, Rect, Selection, Size,
+};
+use crate::edge_path::EdgeGeometry;
+use crate::edge_path::port_anchor;
+use crate::spatial::MarqueeRule;
+use crate::spatial::PortGrid;
+use crate::spatial::PortHit;
+use crate::spatial::SpatialIndex;
+use crate::spatial::marquee_selects;
+
+const REPLACE_BUDGET: Duration = Duration::from_millis(16);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum InvalidReason {
+    DuplicateNode,
+    DuplicatePort,
+    InvalidGeometry,
+    DuplicateEdge,
+    MissingNode,
+    MissingPort,
+}
+
+impl InvalidReason {
+    fn as_str(self) -> &'static str {
+        match self {
+            InvalidReason::DuplicateNode => "duplicate_node",
+            InvalidReason::DuplicatePort => "duplicate_port",
+            InvalidReason::InvalidGeometry => "invalid_geometry",
+            InvalidReason::DuplicateEdge => "duplicate_edge",
+            InvalidReason::MissingNode => "missing_node",
+            InvalidReason::MissingPort => "missing_port",
+        }
+    }
+}
+
+struct NodeRecord {
+    node: GraphNode,
+    sequence: u32,
+    rect: Rect,
+}
+
+struct EdgeRecord {
+    edge: GraphEdge,
+    sequence: u32,
+    geometry: Option<EdgeGeometry>,
+}
+
+struct FilteredInput {
+    nodes: Vec<GraphNode>,
+    edges: Vec<GraphEdge>,
+    ignored: Vec<(InvalidReason, usize)>,
+}
 
 pub struct GraphData {
-    placeholder: (),
+    nodes: Vec<NodeRecord>,
+    node_indices: HashMap<NodeId, usize>,
+    edges: Vec<EdgeRecord>,
+    edge_indices: HashMap<EdgeId, usize>,
+    edges_of_node: HashMap<NodeId, Vec<EdgeId>>,
+    node_index: SpatialIndex<NodeId>,
+    edge_index: SpatialIndex<EdgeId>,
+    port_grid: PortGrid,
+    warned_reasons: HashSet<InvalidReason>,
+    slow_update_warned: bool,
 }
 
 impl GraphData {
-    pub fn new(_nodes: Vec<GraphNode>, _edges: Vec<GraphEdge>) -> Self {
-        Self { placeholder: () }
+    pub fn new(nodes: Vec<GraphNode>, edges: Vec<GraphEdge>) -> Self {
+        let started = Instant::now();
+        let filtered = filter_input(nodes, edges);
+        let mut data = Self::empty();
+        data.report_ignored(&filtered.ignored);
+        for (sequence, node) in filtered.nodes.into_iter().enumerate() {
+            let sequence = sequence as u32;
+            let rect = node_rect(&node);
+            data.node_index.insert(node.id.clone(), rect, sequence);
+            data.set_ports(&node, sequence);
+            data.node_indices.insert(node.id.clone(), data.nodes.len());
+            data.nodes.push(NodeRecord {
+                node,
+                sequence,
+                rect,
+            });
+        }
+        for (sequence, edge) in filtered.edges.into_iter().enumerate() {
+            let sequence = sequence as u32;
+            let geometry = data.compute_geometry(&edge);
+            if geometry.is_some() {
+                trace!("edge geometry computed");
+            }
+            if let Some(geometry) = &geometry {
+                data.edge_index
+                    .insert(edge.id.clone(), geometry.bounds, sequence);
+            }
+            data.edge_indices.insert(edge.id.clone(), data.edges.len());
+            data.edges_of_node
+                .entry(edge.from.node.clone())
+                .or_default()
+                .push(edge.id.clone());
+            data.edges_of_node
+                .entry(edge.to.node.clone())
+                .or_default()
+                .push(edge.id.clone());
+            data.edges.push(EdgeRecord {
+                edge,
+                sequence,
+                geometry,
+            });
+        }
+        trace!(
+            nodes = data.nodes.len(),
+            edges = data.edges.len(),
+            "graph projection built"
+        );
+        trace!(
+            items = data.node_index.len() + data.edge_index.len(),
+            "spatial index rebuilt"
+        );
+        debug!(
+            nodes = data.nodes.len(),
+            edges = data.edges.len(),
+            duration_us = started.elapsed().as_micros() as u64,
+            "graph data created"
+        );
+        data
     }
 
-    pub fn replace(&mut self, _nodes: Vec<GraphNode>, _edges: Vec<GraphEdge>) {}
+    pub fn replace(&mut self, nodes: Vec<GraphNode>, edges: Vec<GraphEdge>) {
+        let started = Instant::now();
+        let filtered = filter_input(nodes, edges);
+        self.report_ignored(&filtered.ignored);
+
+        let mut old_nodes: HashMap<NodeId, NodeRecord> = std::mem::take(&mut self.nodes)
+            .into_iter()
+            .map(|record| (record.node.id.clone(), record))
+            .collect();
+        let mut dirty_nodes = HashSet::new();
+        let mut changed_nodes = 0;
+        let mut new_nodes = Vec::with_capacity(filtered.nodes.len());
+        let mut node_indices = HashMap::with_capacity(filtered.nodes.len());
+        for (sequence, node) in filtered.nodes.into_iter().enumerate() {
+            let sequence = sequence as u32;
+            let rect = node_rect(&node);
+            let record = match old_nodes.remove(&node.id) {
+                Some(mut old) => {
+                    if old.node == node && old.sequence == sequence {
+                        old
+                    } else {
+                        let geometry_changed = old.node.position != node.position
+                            || old.node.size != node.size
+                            || old.node.ports != node.ports;
+                        if geometry_changed {
+                            dirty_nodes.insert(node.id.clone());
+                        }
+                        if geometry_changed || old.sequence != sequence {
+                            self.node_index.update(&node.id, rect, sequence);
+                            self.set_ports(&node, sequence);
+                        }
+                        old.node = node;
+                        old.sequence = sequence;
+                        old.rect = rect;
+                        changed_nodes += 1;
+                        old
+                    }
+                }
+                None => {
+                    self.node_index.insert(node.id.clone(), rect, sequence);
+                    self.set_ports(&node, sequence);
+                    dirty_nodes.insert(node.id.clone());
+                    changed_nodes += 1;
+                    NodeRecord {
+                        node,
+                        sequence,
+                        rect,
+                    }
+                }
+            };
+            node_indices.insert(record.node.id.clone(), new_nodes.len());
+            new_nodes.push(record);
+        }
+        let removed_nodes = old_nodes.len();
+        for id in old_nodes.keys() {
+            self.node_index.remove(id);
+            self.port_grid.remove_node(id);
+        }
+        self.nodes = new_nodes;
+        self.node_indices = node_indices;
+
+        let mut old_edges: HashMap<EdgeId, EdgeRecord> = std::mem::take(&mut self.edges)
+            .into_iter()
+            .map(|record| (record.edge.id.clone(), record))
+            .collect();
+        let mut changed_edges = 0;
+        let mut new_edges = Vec::with_capacity(filtered.edges.len());
+        let mut edge_indices = HashMap::with_capacity(filtered.edges.len());
+        let mut edges_of_node: HashMap<NodeId, Vec<EdgeId>> = HashMap::new();
+        for (sequence, edge) in filtered.edges.into_iter().enumerate() {
+            let sequence = sequence as u32;
+            let endpoint_dirty =
+                dirty_nodes.contains(&edge.from.node) || dirty_nodes.contains(&edge.to.node);
+            let (geometry, sequence_changed, rebuilt) = match old_edges.remove(&edge.id) {
+                Some(old) if old.edge == edge && !endpoint_dirty => {
+                    (old.geometry, old.sequence != sequence, false)
+                }
+                _ => {
+                    let geometry = self.compute_geometry(&edge);
+                    if geometry.is_some() {
+                        trace!("edge geometry computed");
+                    }
+                    (geometry, true, true)
+                }
+            };
+            let record = EdgeRecord {
+                edge,
+                sequence,
+                geometry,
+            };
+            if rebuilt || sequence_changed {
+                match &record.geometry {
+                    Some(geometry) => {
+                        self.edge_index
+                            .update(&record.edge.id, geometry.bounds, sequence)
+                    }
+                    None => self.edge_index.remove(&record.edge.id),
+                }
+                changed_edges += 1;
+            }
+            let id = record.edge.id.clone();
+            edge_indices.insert(id.clone(), new_edges.len());
+            edges_of_node
+                .entry(record.edge.from.node.clone())
+                .or_default()
+                .push(id.clone());
+            edges_of_node
+                .entry(record.edge.to.node.clone())
+                .or_default()
+                .push(id);
+            new_edges.push(record);
+        }
+        let removed_edges = old_edges.len();
+        for id in old_edges.keys() {
+            self.edge_index.remove(id);
+        }
+        self.edges = new_edges;
+        self.edge_indices = edge_indices;
+        self.edges_of_node = edges_of_node;
+
+        let elapsed = started.elapsed();
+        if elapsed > REPLACE_BUDGET {
+            let duration_ms = elapsed.as_millis() as u64;
+            if self.slow_update_warned {
+                debug!(
+                    duration_ms,
+                    nodes = self.nodes.len(),
+                    edges = self.edges.len(),
+                    "graph projection update exceeded budget"
+                );
+            } else {
+                self.slow_update_warned = true;
+                warn!(
+                    duration_ms,
+                    nodes = self.nodes.len(),
+                    edges = self.edges.len(),
+                    "graph projection update exceeded budget"
+                );
+            }
+        }
+        trace!(
+            changed_nodes,
+            removed_nodes, changed_edges, removed_edges, "graph projection updated"
+        );
+    }
+
+    pub(crate) fn node(&self, id: &NodeId) -> Option<&GraphNode> {
+        self.node_record(id).map(|record| &record.node)
+    }
+
+    pub(crate) fn node_rect(&self, id: &NodeId) -> Option<Rect> {
+        self.node_record(id).map(|record| record.rect)
+    }
+
+    pub(crate) fn node_sequence(&self, id: &NodeId) -> Option<u32> {
+        self.node_record(id).map(|record| record.sequence)
+    }
+
+    pub(crate) fn nodes_in(&self, area: Rect) -> Vec<NodeId> {
+        self.node_index.query(area)
+    }
+
+    pub(crate) fn node_at(&self, point: Point, selection: &Selection) -> Option<NodeId> {
+        let mut best: Option<(&NodeRecord, (i32, bool, u32))> = None;
+        for record in &self.nodes {
+            if !record.rect.contains(point) {
+                continue;
+            }
+            let key = (
+                record.node.layer,
+                selection.contains_node(&record.node.id),
+                record.sequence,
+            );
+            if best.as_ref().is_none_or(|(_, best_key)| key > *best_key) {
+                best = Some((record, key));
+            }
+        }
+        best.map(|(record, _)| record.node.id.clone())
+    }
+
+    pub(crate) fn nodes_in_marquee(&self, marquee: Rect) -> Vec<NodeId> {
+        self.nodes
+            .iter()
+            .filter(|record| marquee_selects(record.rect, marquee, MarqueeRule::Partial))
+            .map(|record| record.node.id.clone())
+            .collect()
+    }
+
+    pub(crate) fn edge(&self, id: &EdgeId) -> Option<&GraphEdge> {
+        self.edge_record(id).map(|record| &record.edge)
+    }
+
+    pub(crate) fn edge_geometry(&self, id: &EdgeId) -> Option<&EdgeGeometry> {
+        self.edge_record(id)
+            .and_then(|record| record.geometry.as_ref())
+    }
+
+    pub(crate) fn edges_in(&self, area: Rect) -> Vec<EdgeId> {
+        self.edge_index.query(area)
+    }
+
+    pub(crate) fn edges_of_node(&self, id: &NodeId) -> &[EdgeId] {
+        self.edges_of_node.get(id).map_or(&[], Vec::as_slice)
+    }
+
+    pub(crate) fn edge_at(&self, point: Point, tolerance: f32) -> Option<EdgeId> {
+        if !tolerance.is_finite() || tolerance < 0.0 {
+            return None;
+        }
+        let area = Rect::new(
+            Point::new(point.x - tolerance, point.y - tolerance),
+            Size::new(tolerance * 2.0, tolerance * 2.0),
+        );
+        let mut best: Option<(f32, u32, EdgeId)> = None;
+        for id in self.edge_index.query(area) {
+            let Some(record) = self.edge_record(&id) else {
+                continue;
+            };
+            let Some(geometry) = &record.geometry else {
+                continue;
+            };
+            let distance = geometry.distance_to(point);
+            if distance > tolerance {
+                continue;
+            }
+            let better = match &best {
+                None => true,
+                Some((best_distance, best_sequence, _)) => {
+                    distance < *best_distance
+                        || (distance == *best_distance && record.sequence < *best_sequence)
+                }
+            };
+            if better {
+                best = Some((distance, record.sequence, id.clone()));
+            }
+        }
+        best.map(|(_, _, id)| id)
+    }
+
+    pub(crate) fn port(&self, port_ref: &PortRef) -> Option<PortHit> {
+        let record = self.node_record(&port_ref.node)?;
+        let port = record
+            .node
+            .ports
+            .iter()
+            .find(|port| port.id == port_ref.port)?;
+        let size = record.node.size?;
+        Some(PortHit {
+            port: port_ref.clone(),
+            position: port_anchor(record.node.position, size, port.side, port.offset),
+            side: port.side,
+        })
+    }
+
+    pub(crate) fn nearest_port(
+        &self,
+        point: Point,
+        radius: f32,
+        exclude: Option<&PortRef>,
+    ) -> Option<PortHit> {
+        self.port_grid.nearest(point, radius, exclude)
+    }
+
+    pub(crate) fn content_bounds(&self, nodes: Option<&[NodeId]>) -> Option<Rect> {
+        match nodes {
+            Some(ids) => ids
+                .iter()
+                .filter_map(|id| self.node_rect(id))
+                .reduce(|bounds, rect| bounds.union(&rect)),
+            None => self
+                .nodes
+                .iter()
+                .map(|record| record.rect)
+                .reduce(|bounds, rect| bounds.union(&rect)),
+        }
+    }
+
+    pub(crate) fn draw_order(&self, nodes: &mut [NodeId], selection: &Selection) {
+        nodes.sort_by_key(|id| match self.node_record(id) {
+            Some(record) => (
+                record.node.layer,
+                selection.contains_node(id),
+                record.sequence,
+            ),
+            None => (i32::MIN, false, u32::MAX),
+        });
+    }
+
+    pub(crate) fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+
+    pub(crate) fn edge_count(&self) -> usize {
+        self.edges.len()
+    }
+
+    fn empty() -> Self {
+        Self {
+            nodes: Vec::new(),
+            node_indices: HashMap::new(),
+            edges: Vec::new(),
+            edge_indices: HashMap::new(),
+            edges_of_node: HashMap::new(),
+            node_index: SpatialIndex::new(),
+            edge_index: SpatialIndex::new(),
+            port_grid: PortGrid::new(),
+            warned_reasons: HashSet::new(),
+            slow_update_warned: false,
+        }
+    }
+
+    fn report_ignored(&mut self, ignored: &[(InvalidReason, usize)]) {
+        for (reason, count) in ignored {
+            if self.warned_reasons.insert(*reason) {
+                warn!(
+                    reason = reason.as_str(),
+                    ignored = count,
+                    "ignored invalid graph input"
+                );
+            }
+        }
+    }
+
+    fn set_ports(&mut self, node: &GraphNode, sequence: u32) {
+        let Some(size) = node.size else {
+            self.port_grid.remove_node(&node.id);
+            return;
+        };
+        let ports = node
+            .ports
+            .iter()
+            .enumerate()
+            .map(|(index, port)| {
+                (
+                    PortRef {
+                        node: node.id.clone(),
+                        port: port.id.clone(),
+                    },
+                    port_anchor(node.position, size, port.side, port.offset),
+                    port.side,
+                    (sequence, index as u32),
+                )
+            })
+            .collect();
+        self.port_grid.set_node_ports(&node.id, ports);
+    }
+
+    fn compute_geometry(&self, edge: &GraphEdge) -> Option<EdgeGeometry> {
+        let from_record = self.node_record(&edge.from.node)?;
+        let from_port = from_record
+            .node
+            .ports
+            .iter()
+            .find(|port| port.id == edge.from.port)?;
+        let from_size = from_record.node.size?;
+        let to_record = self.node_record(&edge.to.node)?;
+        let to_port = to_record
+            .node
+            .ports
+            .iter()
+            .find(|port| port.id == edge.to.port)?;
+        let to_size = to_record.node.size?;
+        Some(EdgeGeometry::compute(
+            edge.style,
+            port_anchor(
+                from_record.node.position,
+                from_size,
+                from_port.side,
+                from_port.offset,
+            ),
+            from_port.side,
+            port_anchor(
+                to_record.node.position,
+                to_size,
+                to_port.side,
+                to_port.offset,
+            ),
+            to_port.side,
+        ))
+    }
+
+    fn node_record(&self, id: &NodeId) -> Option<&NodeRecord> {
+        self.node_indices
+            .get(id)
+            .and_then(|index| self.nodes.get(*index))
+    }
+
+    fn edge_record(&self, id: &EdgeId) -> Option<&EdgeRecord> {
+        self.edge_indices
+            .get(id)
+            .and_then(|index| self.edges.get(*index))
+    }
+}
+
+fn filter_input(nodes: Vec<GraphNode>, edges: Vec<GraphEdge>) -> FilteredInput {
+    let mut counts: HashMap<InvalidReason, usize> = HashMap::new();
+    let mut seen_nodes = HashSet::new();
+    let mut kept_nodes = Vec::new();
+    for mut node in nodes {
+        if !seen_nodes.insert(node.id.clone()) {
+            *counts.entry(InvalidReason::DuplicateNode).or_insert(0) += 1;
+            continue;
+        }
+        let mut seen_ports = HashSet::new();
+        let mut ports = Vec::with_capacity(node.ports.len());
+        for port in node.ports.drain(..) {
+            if seen_ports.insert(port.id.clone()) {
+                ports.push(port);
+            } else {
+                *counts.entry(InvalidReason::DuplicatePort).or_insert(0) += 1;
+            }
+        }
+        node.ports = ports;
+        if !valid_geometry(&node) {
+            *counts.entry(InvalidReason::InvalidGeometry).or_insert(0) += 1;
+            continue;
+        }
+        kept_nodes.push(node);
+    }
+
+    let port_sets: HashMap<NodeId, HashSet<PortId>> = kept_nodes
+        .iter()
+        .map(|node| {
+            (
+                node.id.clone(),
+                node.ports.iter().map(|port| port.id.clone()).collect(),
+            )
+        })
+        .collect();
+
+    let mut seen_edges = HashSet::new();
+    let mut kept_edges = Vec::new();
+    for edge in edges {
+        if !seen_edges.insert(edge.id.clone()) {
+            *counts.entry(InvalidReason::DuplicateEdge).or_insert(0) += 1;
+            continue;
+        }
+        let Some(from_ports) = port_sets.get(&edge.from.node) else {
+            *counts.entry(InvalidReason::MissingNode).or_insert(0) += 1;
+            continue;
+        };
+        let Some(to_ports) = port_sets.get(&edge.to.node) else {
+            *counts.entry(InvalidReason::MissingNode).or_insert(0) += 1;
+            continue;
+        };
+        if !from_ports.contains(&edge.from.port) || !to_ports.contains(&edge.to.port) {
+            *counts.entry(InvalidReason::MissingPort).or_insert(0) += 1;
+            continue;
+        }
+        kept_edges.push(edge);
+    }
+
+    let ignored = [
+        InvalidReason::DuplicateNode,
+        InvalidReason::DuplicatePort,
+        InvalidReason::InvalidGeometry,
+        InvalidReason::DuplicateEdge,
+        InvalidReason::MissingNode,
+        InvalidReason::MissingPort,
+    ]
+    .into_iter()
+    .filter_map(|reason| counts.remove(&reason).map(|count| (reason, count)))
+    .collect();
+
+    FilteredInput {
+        nodes: kept_nodes,
+        edges: kept_edges,
+        ignored,
+    }
+}
+
+fn valid_geometry(node: &GraphNode) -> bool {
+    if !node.position.x.is_finite() || !node.position.y.is_finite() {
+        return false;
+    }
+    if let Some(size) = node.size
+        && (!size.width.is_finite()
+            || !size.height.is_finite()
+            || size.width < 0.0
+            || size.height < 0.0)
+    {
+        return false;
+    }
+    node.ports.iter().all(|port| port.offset.is_finite())
+}
+
+fn node_rect(node: &GraphNode) -> Rect {
+    Rect::new(node.position, node.size.unwrap_or_default())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contracts::{EdgeStyle, GraphPort, PortDirection, PortSide};
+
+    fn node(id: &str, x: f32, y: f32, width: f32, height: f32) -> GraphNode {
+        GraphNode {
+            id: NodeId::new(id),
+            position: Point::new(x, y),
+            size: Some(Size::new(width, height)),
+            layer: 0,
+            ports: Vec::new(),
+            resizable: false,
+            draggable: true,
+        }
+    }
+
+    fn port(id: &str, side: PortSide) -> GraphPort {
+        GraphPort {
+            id: PortId::new(id),
+            side,
+            direction: PortDirection::Output,
+            offset: 25.0,
+        }
+    }
+
+    fn edge(id: &str, from: (&str, &str), to: (&str, &str)) -> GraphEdge {
+        GraphEdge {
+            id: EdgeId::new(id),
+            from: PortRef {
+                node: NodeId::new(from.0),
+                port: PortId::new(from.1),
+            },
+            to: PortRef {
+                node: NodeId::new(to.0),
+                port: PortId::new(to.1),
+            },
+            style: EdgeStyle::Bezier,
+        }
+    }
+
+    #[test]
+    fn duplicate_ids_keep_first() {
+        let first = node("a", 0.0, 0.0, 100.0, 50.0);
+        let mut duplicate = node("a", 500.0, 0.0, 100.0, 50.0);
+        duplicate.layer = 3;
+        let data = GraphData::new(vec![first, duplicate], Vec::new());
+        assert_eq!(data.node_count(), 1);
+        assert_eq!(
+            data.node(&NodeId::new("a")).map(|node| node.position),
+            Some(Point::new(0.0, 0.0))
+        );
+        assert_eq!(data.node(&NodeId::new("a")).map(|node| node.layer), Some(0));
+    }
+
+    #[test]
+    fn dangling_edges_are_ignored() {
+        let data = GraphData::new(
+            vec![
+                node("a", 0.0, 0.0, 100.0, 50.0),
+                node("b", 300.0, 0.0, 100.0, 50.0),
+            ],
+            vec![
+                edge("e1", ("ghost", "out"), ("b", "in")),
+                edge("e2", ("a", "nope"), ("b", "in")),
+            ],
+        );
+        assert_eq!(data.edge_count(), 0);
+        assert!(data.edge(&EdgeId::new("e1")).is_none());
+        assert!(data.edge(&EdgeId::new("e2")).is_none());
+    }
+
+    #[test]
+    fn moved_node_updates_node_port_and_edge_index() {
+        let mut a = node("a", 0.0, 0.0, 100.0, 50.0);
+        a.ports = vec![port("out", PortSide::Right)];
+        let mut b = node("b", 300.0, 0.0, 100.0, 50.0);
+        b.ports = vec![port("in", PortSide::Left)];
+        let edge = edge("e", ("a", "out"), ("b", "in"));
+        let mut data = GraphData::new(vec![a.clone(), b.clone()], vec![edge.clone()]);
+        let empty = Selection::default();
+        assert_eq!(
+            data.node_at(Point::new(10.0, 10.0), &empty),
+            Some(NodeId::new("a"))
+        );
+        assert_eq!(
+            data.nearest_port(Point::new(100.0, 25.0), 5.0, None)
+                .map(|hit| hit.port),
+            Some(PortRef {
+                node: NodeId::new("a"),
+                port: PortId::new("out")
+            })
+        );
+        assert_eq!(
+            data.edge_at(Point::new(200.0, 25.0), 1.0),
+            Some(EdgeId::new("e"))
+        );
+
+        a.position = Point::new(0.0, 200.0);
+        data.replace(vec![a, b], vec![edge]);
+        assert_eq!(data.node_at(Point::new(10.0, 10.0), &empty), None);
+        assert_eq!(
+            data.node_at(Point::new(10.0, 210.0), &empty),
+            Some(NodeId::new("a"))
+        );
+        assert_eq!(data.nearest_port(Point::new(100.0, 25.0), 5.0, None), None);
+        assert_eq!(
+            data.nearest_port(Point::new(100.0, 225.0), 5.0, None)
+                .map(|hit| hit.port),
+            Some(PortRef {
+                node: NodeId::new("a"),
+                port: PortId::new("out")
+            })
+        );
+        assert_eq!(data.edge_at(Point::new(200.0, 25.0), 1.0), None);
+        assert_eq!(
+            data.edge_at(Point::new(200.0, 125.0), 2.0),
+            Some(EdgeId::new("e"))
+        );
+    }
+
+    #[test]
+    fn reordered_nodes_update_draw_order() {
+        let a = node("a", 0.0, 0.0, 100.0, 50.0);
+        let b = node("b", 200.0, 0.0, 100.0, 50.0);
+        let c = node("c", 400.0, 0.0, 100.0, 50.0);
+        let data = GraphData::new(vec![c.clone(), a.clone(), b.clone()], Vec::new());
+        let mut ids = vec![a.id.clone(), b.id.clone(), c.id.clone()];
+        data.draw_order(&mut ids, &Selection::default());
+        assert_eq!(ids, vec![c.id.clone(), a.id.clone(), b.id.clone()]);
+        let area = Rect::new(Point::new(-10.0, -10.0), Size::new(1000.0, 200.0));
+        assert_eq!(data.nodes_in(area), vec![c.id.clone(), a.id, b.id]);
+        assert_eq!(data.node_sequence(&NodeId::new("c")), Some(0));
+    }
+
+    #[test]
+    fn unsized_node_has_no_ports_or_edge_geometry() {
+        let mut a = node("a", 0.0, 0.0, 0.0, 0.0);
+        a.size = None;
+        a.ports = vec![port("out", PortSide::Right)];
+        let mut b = node("b", 5000.0, 0.0, 100.0, 50.0);
+        b.ports = vec![port("in", PortSide::Left)];
+        let data = GraphData::new(vec![a, b], vec![edge("e", ("a", "out"), ("b", "in"))]);
+        let port_ref = PortRef {
+            node: NodeId::new("a"),
+            port: PortId::new("out"),
+        };
+        assert!(data.port(&port_ref).is_none());
+        assert!(
+            data.nearest_port(Point::new(0.0, 0.0), 100.0, None)
+                .is_none()
+        );
+        assert!(data.edge_geometry(&EdgeId::new("e")).is_none());
+        assert!(data.edge_at(Point::new(2500.0, 25.0), 10000.0).is_none());
+    }
 }
