@@ -190,28 +190,28 @@ pub(crate) fn table_map(grid: &TableGrid) -> Result<TableMap, EditError> {
             }
             let col_span = cell.col_span as usize;
             let row_span = cell.row_span as usize;
+            if row_index + row_span > height {
+                return Err(EditError::InvalidEdit);
+            }
             while slots[row_index]
                 .get(column)
                 .is_some_and(|slot| slot.is_some())
             {
                 column += 1;
             }
-            for at_row in row_index..row_index + row_span {
-                if at_row >= height {
-                    return Err(EditError::InvalidEdit);
+            let end = column + col_span;
+            while slots.len() < row_index + row_span {
+                slots.push(Vec::new());
+            }
+            for row_slots in slots.iter_mut().skip(row_index).take(row_span) {
+                if row_slots.len() < end {
+                    row_slots.resize(end, None);
                 }
-                if slots.len() <= at_row {
-                    slots.resize_with(at_row + 1, Vec::new);
-                }
-                let end = column + col_span;
-                if slots[at_row].len() < end {
-                    slots[at_row].resize(end, None);
-                }
-                for at_column in column..end {
-                    if slots[at_row][at_column].is_some() {
+                for slot in row_slots.iter_mut().take(end).skip(column) {
+                    if slot.is_some() {
                         return Err(EditError::InvalidEdit);
                     }
-                    slots[at_row][at_column] = Some((row_index, cell_index));
+                    *slot = Some((row_index, cell_index));
                 }
             }
             column += col_span;
@@ -1110,9 +1110,15 @@ fn split_cell(
         col_widths: first_width,
         ..original.clone()
     };
-    for at_row in rect.top..rect.bottom {
+    for (at_row, table_row) in grid
+        .rows
+        .iter_mut()
+        .enumerate()
+        .skip(rect.top)
+        .take(rect.bottom - rect.top)
+    {
         let mut cells = Vec::new();
-        for (cell_index, table_cell) in grid.rows[at_row].cells.iter().enumerate() {
+        for (cell_index, table_cell) in table_row.cells.iter().enumerate() {
             let column = rects
                 .get(at_row)
                 .and_then(|row| row.get(cell_index))
@@ -1144,7 +1150,7 @@ fn split_cell(
             ));
         }
         cells.sort_by_key(|(column, _)| *column);
-        grid.rows[at_row].cells = cells.into_iter().map(|(_, cell)| cell).collect();
+        table_row.cells = cells.into_iter().map(|(_, cell)| cell).collect();
     }
     Ok(())
 }
@@ -1391,7 +1397,7 @@ mod tests {
 
     #[test]
     fn merge_rejects_partial_span_cover() {
-        let mut document = document_with(grid(vec![
+        let document = document_with(grid(vec![
             vec![plain_cell(1, 1), plain_cell(2, 1)],
             vec![plain_cell(1, 1), plain_cell(1, 1), plain_cell(1, 1)],
         ]));

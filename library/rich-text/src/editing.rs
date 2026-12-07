@@ -1528,7 +1528,9 @@ mod tests {
 
     fn open(source: &str) -> SourceDocument {
         let mut document = parse_document(source).expect("document parses");
-        document.ensure_editable_leaf();
+        document
+            .ensure_editable_leaf()
+            .expect("document gains an editable leaf");
         document
     }
 

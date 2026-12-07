@@ -27,8 +27,8 @@ use crate::contracts::{
     TableCommand, TextAlignment,
 };
 use crate::document::{
-    Align, Atom, Block, BlockContent, BlockId, Leaf, List, Mark, OBJECT_REPLACEMENT, Position,
-    Selection, TableCell, TableGrid, TableRow, leaf_key,
+    Align, Atom, BlockContent, BlockId, Leaf, List, Mark, OBJECT_REPLACEMENT, Position, Selection,
+    TableCell, TableGrid, TableRow, leaf_key,
 };
 use crate::editing::{
     BlockType, Direction, EditOperation, Granularity, ListType, Transaction, move_position,
