@@ -26,6 +26,6 @@
 - [logging 模块规格](../docs/migration/modules/logging.md#验收与测试)
 - [logging 施工单](../docs/migration/tasks/logging.md)
 - 修复任务：[LOG-8](../docs/migration/tasks/remediation.md#log-8)
-- [启动失败文件缺口](logging-startup-failure-file.md)
+- [启动失败文件缺口](../archive/issues/logging-startup-failure-file.md)
 - [数据库实现](../crates/logging/src/database.rs)
 - [回退实现](../crates/logging/src/fallback.rs)

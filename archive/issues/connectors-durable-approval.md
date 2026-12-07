@@ -9,7 +9,7 @@
 ## 当前缺口
 
 - 没有 `ApprovalDigest` 与 `McpServerRecord::approval_digest`。
-- `app` 没有 `connectors.grants` 的读写和派发前比较（见 [`app-connectors-integration`](app-connectors-integration.md)）。
+- `app` 没有 `connectors.grants` 的读写和派发前比较（见 [`app-connectors-integration`](../../issues/app-connectors-integration.md)）。
 - 没有“配置变更使授权失效、改名与启停不影响、头值变化不影响”的测试。
 
 ## 影响
@@ -18,13 +18,13 @@
 
 ## 建议下一步
 
-1. 在 `mcp.rs` 实现摘要函数，由 [remediation `CN-2`](../docs/migration/tasks/remediation.md#cn-2) 施工；`app` 侧记录与比较由 [`APP-7`](../docs/migration/tasks/remediation.md#app-7) 施工。
+1. 在 `mcp.rs` 实现摘要函数，由 [remediation `CN-2`](../../docs/migration/tasks/remediation.md#cn-2) 施工；`app` 侧记录与比较由 [`APP-7`](../../docs/migration/tasks/remediation.md#app-7) 施工。
 2. 收口条件：`cargo test -p connectors --locked --test mcp approval_digest_tracks_configuration` 与 `cargo test -p app --locked --test connectors_integration persists_grant_by_digest_and_invalidates_on_change` 通过。
 
 ## 相关
 
-- [connectors 模块规格](../docs/migration/modules/connectors.md#持久授权)
-- [app 模块规格](../docs/migration/modules/app.md#连接器授权与审批)
-- [connectors 施工单](../docs/migration/tasks/connectors.md#t2-实现-mcp-连接目录与调用)
-- [remediation CN-2](../docs/migration/tasks/remediation.md#cn-2)
-- [remediation APP-7](../docs/migration/tasks/remediation.md#app-7)
+- [connectors 模块规格](../../docs/migration/modules/connectors.md#持久授权)
+- [app 模块规格](../../docs/migration/modules/app.md#连接器授权与审批)
+- [connectors 施工单](../../docs/migration/tasks/connectors.md#t2-实现-mcp-连接目录与调用)
+- [remediation CN-2](../../docs/migration/tasks/remediation.md#cn-2)
+- [remediation APP-7](../../docs/migration/tasks/remediation.md#app-7)

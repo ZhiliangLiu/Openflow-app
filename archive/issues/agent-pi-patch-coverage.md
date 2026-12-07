@@ -19,16 +19,15 @@
 
 ## 建议下一步
 
-1. 按 [AG-11](../docs/migration/tasks/remediation.md#ag-11) 从两个补丁提取行为清单，在 `crates/agent/tests/patches.rs` 增加对应脚本模型/假工具用例，测试名带补丁条目标识。
+1. 从两个补丁提取行为清单，在 `crates/agent/tests/patches.rs` 增加对应脚本模型/假工具用例，测试名带补丁条目标识。
 2. 用固定文本样本比较 CJK 与普通字符的估算结果，记录与旧版压缩切点的差异。
 3. 覆盖取消、重试、压缩三者的交叉顺序，保留已提交工具结果和队列修订。
 4. 收口条件：`cargo test -p agent --locked --test patches` 通过，且每条补丁行为在测试名中可对照。
 
 ## 相关
 
-- [agent 模块规格](../docs/migration/modules/agent.md)
-- [agent 施工单](../docs/migration/tasks/agent.md)
-- [修复施工单 AG-11](../docs/migration/tasks/remediation.md#ag-11)
+- [agent 模块规格](../../docs/migration/modules/agent.md)
+- [agent 施工单](../../docs/migration/tasks/agent.md)
 - `patches/piAgentCore.patch`
 - `patches/piCodingAgent.patch`
 - `crates/agent/tests/runtime.rs`

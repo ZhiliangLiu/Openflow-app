@@ -1493,7 +1493,7 @@ cargo metadata --locked --no-deps --format-version 1
 - **测试**：`tests/retry.rs`：`Retry-After` 为 59、60、61 秒；`followUp` 不唤醒；`steering` 唤醒后请求包含插话；首事件失败、中途失败、退避中取消、重试成功后重开快照不显示被抑制片段；计时用例（首 token 延迟、长流、取消、空输出、只有工具调用）断言快照 `tokens_per_second` 非空。
 - **日志**：重试记 `debug`（字段 `attempt`、`wait_ms`、`error.code`）；放弃重试记 `warn`；不记请求与回复内容。
 - **i18n**：沿用 `agent.provider_error`；无新增。
-- **来源 master**：`apps/server/src/agent/runtime/requests.ts`、`sessions.ts`（`getAgentStats`）、`index.ts`（`openflowTiming`）；Pi 0.85.1 `settings-manager.js` 的 `maxRetryDelayMs` 默认 60000。
+- **来源 master**：`apps/server/src/agent/runtime/requests.ts`、`sessions.ts`（`getAgentStats`）、`index.ts`（`openflowTiming`）；重试最大等待默认 60000 ms。
 - **完成条件**：通用命令（agent）退出 0；`cargo test -p agent --locked --test retry` 通过。
 - **关闭的 issue**：`agent-retry-fragment-persistence`、`agent-retry-deadline`、`agent-token-rate-timing`。
 
@@ -1610,7 +1610,7 @@ cargo metadata --locked --no-deps --format-version 1
 - **日志**：沿用模块默认 target，导航失败记录稳定码，不记录 URL。
 - **i18n**：沿用 `error.connectors.browser_navigation_failed`，无新键。
 - **master 来源**：`apps/server/src/agent/tools/browser/`（旧浏览器启动与导航处理，未使用忽略证书参数）。
-- **关闭的 issue**：[connectors-browser-tls-ignored](../../../issues/connectors-browser-tls-ignored.md)。
+- **关闭的 issue**：[connectors-browser-tls-ignored](../../../archive/issues/connectors-browser-tls-ignored.md)。
 
 ### CN-2
 **MCP 凭据、导入结果与持久授权摘要**
@@ -1631,7 +1631,7 @@ cargo metadata --locked --no-deps --format-version 1
 - **日志**：不新增日志；摘要与凭据不记录。
 - **i18n**：无。
 - **master 来源**：`apps/server/src/mcp/` 的 `mcpServerSchema`、旧导入解析。
-- **关闭的 issue**：[connectors-credential-model](../../../issues/connectors-credential-model.md)、[connectors-durable-approval](../../../issues/connectors-durable-approval.md)（连接器侧）、[connectors-mcp-host-contract](../../../issues/connectors-mcp-host-contract.md)。
+- **关闭的 issue**：[connectors-credential-model](../../../archive/issues/connectors-credential-model.md)、[connectors-durable-approval](../../../archive/issues/connectors-durable-approval.md)（连接器侧）、[connectors-mcp-host-contract](../../../archive/issues/connectors-mcp-host-contract.md)。
 
 ### CN-3
 **MCPB 清单 0.1 至 0.4、签名状态与运行时探测**
@@ -1651,7 +1651,7 @@ cargo metadata --locked --no-deps --format-version 1
 - **日志**：`probe` 只记录运行时类型、耗时、稳定码；不记录路径。
 - **i18n**：沿用 `error.connectors.*`；签名状态文案键由 `ui` 定义，不属本任务。
 - **master 来源**：`apps/server/src/mcp/bundle/` 的 `readDxt`（接受 0.1 至 0.3）。
-- **关闭的 issue**：[connectors-mcpb-signature-status](../../../issues/connectors-mcpb-signature-status.md)、[connectors-mcpb-compat](../../../issues/connectors-mcpb-compat.md)。
+- **关闭的 issue**：[connectors-mcpb-signature-status](../../../archive/issues/connectors-mcpb-signature-status.md)、[connectors-mcpb-compat](../../../archive/issues/connectors-mcpb-compat.md)。
 
 ### CN-4
 **A2A 有界传输**
@@ -1672,7 +1672,7 @@ cargo metadata --locked --no-deps --format-version 1
 - **日志**：超限记录 `warn`（稳定码、事件序号、字节数），不含内容。
 - **i18n**：沿用既有 A2A 错误键，无新键。
 - **master 来源**：`apps/server/src/agent/remote/` 与 `packages/a2a` 的客户端读取逻辑（旧实现无上限）。
-- **关闭的 issue**：[connectors-a2a-run-response-limit](../../../issues/connectors-a2a-run-response-limit.md)。
+- **关闭的 issue**：[connectors-a2a-run-response-limit](../../../archive/issues/connectors-a2a-run-response-limit.md)。
 
 ### CN-5
 **网页出口：网络模式、受限下载与插件 HTTP**
@@ -1693,7 +1693,7 @@ cargo metadata --locked --no-deps --format-version 1
 - **日志**：记录模式、阶段、耗时、稳定码，不记录 URL 与响应内容。
 - **i18n**：新增 `error.connectors.web_*` 稳定码文案由 `ui`/`app` 定义；本任务只新增稳定码。
 - **master 来源**：`apps/server/src/utils/workspace/download.ts`（`downloadPublicFile`，含 `198.18.0.0/15` 的 DoH 回退，原生版不保留 DoH）、`apps/server/src/agent/tools/web/`。
-- **关闭的 issue**：[connectors-web-egress](../../../issues/connectors-web-egress.md)。
+- **关闭的 issue**：[connectors-web-egress](../../../archive/issues/connectors-web-egress.md)。
 
 ### CN-6
 **MCP 并发关闭与期限**
@@ -1712,7 +1712,7 @@ cargo metadata --locked --no-deps --format-version 1
 - **日志**：超时强制结束记录 `warn`（连接数、耗时）。
 - **i18n**：无。
 - **master 来源**：`apps/server/src/mcp/` 的客户端关闭逻辑。
-- **关闭的 issue**：[connectors-close-deadline](../../../issues/connectors-close-deadline.md)。
+- **关闭的 issue**：[connectors-close-deadline](../../../archive/issues/connectors-close-deadline.md)。
 
 ### CN-7
 **浏览器：每所有者一进程、事件级弹出页策略、私有资料目录**
@@ -1732,7 +1732,7 @@ cargo metadata --locked --no-deps --format-version 1
 - **日志**：进程启动、回收、数量上限命中记录状态、所有者作用域 ID、耗时，不记录路径与 URL。
 - **i18n**：沿用 `error.connectors.browser_busy`。
 - **master 来源**：`apps/server/src/agent/tools/browser/` 的浏览器会话管理（旧版单浏览器），弹出页处理为新增行为。
-- **关闭的 issue**：[connectors-browser-cdp-message-limit](../../../issues/connectors-browser-cdp-message-limit.md)、[connectors-browser-popup-first-navigation](../../../issues/connectors-browser-popup-first-navigation.md)、[connectors-browser-profile-temp](../../../issues/connectors-browser-profile-temp.md)（connectors 侧）。
+- **关闭的 issue**：[connectors-browser-cdp-message-limit](../../../archive/issues/connectors-browser-cdp-message-limit.md)、[connectors-browser-popup-first-navigation](../../../issues/connectors-browser-popup-first-navigation.md)、[connectors-browser-profile-temp](../../../issues/connectors-browser-profile-temp.md)（connectors 侧）。
 
 ### CN-8
 **stdio 假服务可移植化与三平台验证**
@@ -1754,7 +1754,7 @@ cargo metadata --locked --no-deps --format-version 1
 - **日志**：无。
 - **i18n**：无。
 - **master 来源**：无（新增验证）。
-- **关闭的 issue**：[connectors-mcp-stdio-test-server](../../../issues/connectors-mcp-stdio-test-server.md)、[connectors-cross-platform-verification](../../../issues/connectors-cross-platform-verification.md)。
+- **关闭的 issue**：[connectors-mcp-stdio-test-server](../../../archive/issues/connectors-mcp-stdio-test-server.md)、[connectors-cross-platform-verification](../../../issues/connectors-cross-platform-verification.md)。
 
 ### CN-9
 **真实服务脱敏联调与回放夹具**
@@ -1806,8 +1806,8 @@ cargo metadata --locked --no-deps --format-version 1
 
 - **目的**：一次性声明全部公开类型、方法桩、适配器桩与依赖，使后续任务不再修改共享文件。
 - **前置**：无。
-- **文件**：修改 `crates/app/src/app.rs`、`crates/app/src/contracts.rs`、`crates/app/Cargo.toml`、根 `Cargo.lock`；创建 `crates/app/src/{adapters,startup,directories,watcher,project_checks,operations,project_library,platform_entry,runtime,canvas_slot}.rs` 与 `crates/app/src/adapters/{connector_settings,connector_approvals,connector_tools,remote_team,browser_view,plugin_http,legacy_import,dialogs,file_manager,url_opener,project_export,project_clone,chat_image,session_store,attachment_store,skill_catalog,team_catalog,automation_store,clock,question_sink,model_resolver,model_stream,run_admission,canvas_tools,tool_provider,task_checkpoint_sink,media_provider_plugin,file_cache,temporary_session,legacy_providers,media_checkpoint}.rs`（可编译桩）。
-- **接口**：规格[对外提供](../modules/app.md#契约contracts)列出的全部新增类型与方法，包括 `AppConfig::with_runtime`、`TaskHandle<T>`、`ApprovalRequest`、`PendingApproval`、`ConnectorGrant`、`PlatformPorts` 的五个端口、`create_project` 等项目库方法、旧路由入口方法、连接器五方法、`update_settings(expected, patch)`。均为新增或加参，`update_settings` 的签名变化破坏现有调用方（`tests/save_chain.rs` 与 `ui`）。
+- **文件**：修改 `crates/app/src/app.rs`、`crates/app/src/contracts.rs`、`crates/app/Cargo.toml`、根 `Cargo.lock`；创建 `crates/app/src/{adapters,startup,directories,watcher,project_checks,operations,project_library,platform_entry,runtime,canvas_slot}.rs` 与 `crates/app/src/adapters/{connector_settings,connector_approvals,connector_tools,remote_team,browser_view,plugin_http,legacy_import,dialogs,file_manager,url_opener,project_export,project_clone,chat_image,session_store,attachment_store,skill_catalog,team_catalog,automation_store,clock,question_sink,execution_host,model_resolver,model_stream,run_admission,canvas_tools,tool_provider,task_checkpoint_sink,media_provider_plugin,file_cache,temporary_session,legacy_providers,media_checkpoint}.rs`（可编译桩）。
+- **接口**：规格[对外提供](../modules/app.md#契约contracts)列出的全部新增类型与方法，包括 `AppConfig::with_runtime`、`TaskHandle<T>`、`ApprovalRequest`（含 `AgentCommand`、`AgentPatch` 变体）、`PendingApproval`、`ConnectorGrant`、`PlatformPorts` 的五个端口、`create_project` 等项目库方法、旧路由入口方法、连接器五方法、`update_settings(expected, patch)`。均为新增或加参，`update_settings` 的签名变化破坏现有调用方（`tests/save_chain.rs` 与 `ui`）。
 - **步骤**：
   1. 把 `app.rs` 中的状态、启动、监听代码按桩文件划分搬出，`app.rs` 只保留声明与重导出；行为不变。
   2. 声明所有公开类型；方法体在桩中返回 `app.unavailable` 类错误，不加注释。
@@ -1819,7 +1819,7 @@ cargo metadata --locked --no-deps --format-version 1
 - **日志**：无新增。
 - **i18n**：无。
 - **master 来源**：`apps/server/src/routes/` 全部路由（用于方法清单，见 app 规格旧路由入口表）。
-- **关闭的 issue**：[app-contract-alignment](../../../issues/app-contract-alignment.md)。
+- **关闭的 issue**：[app-contract-alignment](../../../archive/issues/app-contract-alignment.md)。
 
 ### APP-2
 **运行时桥接、画布槽位与快照**
@@ -1839,7 +1839,7 @@ cargo metadata --locked --no-deps --format-version 1
 - **日志**：运行时缺失只记录稳定码。
 - **i18n**：新增稳定码 `app.runtime_unavailable`，文案由 `ui` 定义。
 - **master 来源**：无（原生运行时约束）。
-- **关闭的 issue**：[app-runtime-bridge](../../../issues/app-runtime-bridge.md)、[app-canvas-lock-latency](../../../issues/app-canvas-lock-latency.md)。
+- **关闭的 issue**：[app-runtime-bridge](../../../archive/issues/app-runtime-bridge.md)、[app-canvas-lock-latency](../../../archive/issues/app-canvas-lock-latency.md)。
 
 ### APP-3
 **启动顺序、目录解析与日志降级**
@@ -1859,7 +1859,7 @@ cargo metadata --locked --no-deps --format-version 1
 - **日志**：日志可用后记录降级信息；日志不可用时只写启动失败文件。
 - **i18n**：沿用稳定码。
 - **master 来源**：`apps/desktop/src/index.ts`（数据目录与启动流程）。
-- **关闭的 issue**：[app-startup-degrade](../../../issues/app-startup-degrade.md)、[app-lock-directory-platforms](../../../issues/app-lock-directory-platforms.md)（目录函数部分，三平台竞争见 APP-10）。
+- **关闭的 issue**：[app-startup-degrade](../../../archive/issues/app-startup-degrade.md)、[app-lock-directory-platforms](../../../issues/app-lock-directory-platforms.md)（目录函数部分，三平台竞争见 APP-10）。
 
 ### APP-4
 **监听范围与项目根祖先检查**
@@ -1879,7 +1879,7 @@ cargo metadata --locked --no-deps --format-version 1
 - **日志**：忽略与拒绝只记录计数与稳定码。
 - **i18n**：新稳定码。
 - **master 来源**：`apps/server/src/utils/workspace/index.ts`（拒绝安装目录）。
-- **关闭的 issue**：[app-watcher-refresh-scope](../../../issues/app-watcher-refresh-scope.md)、[app-project-location-ancestors](../../../issues/app-project-location-ancestors.md)。
+- **关闭的 issue**：[app-watcher-refresh-scope](../../../archive/issues/app-watcher-refresh-scope.md)、[app-project-location-ancestors](../../../archive/issues/app-project-location-ancestors.md)。
 
 ### APP-5
 **项目库操作与离开项目**
@@ -1895,7 +1895,7 @@ cargo metadata --locked --no-deps --format-version 1
 - **日志**：创建、重定位、移除、关闭记录 `info`（项目作用域 ID），不记录路径。
 - **i18n**：新增稳定码文案由 `ui` 定义。
 - **master 来源**：`apps/web/src/pages/home/index.vue`、`apps/web/src/stores/workspace.ts`、`apps/web/src/pages/workspace/index.vue`。
-- **关闭的 issue**：[app-project-lifecycle-coverage](../../../issues/app-project-lifecycle-coverage.md)。
+- **关闭的 issue**：[app-project-lifecycle-coverage](../../../archive/issues/app-project-lifecycle-coverage.md)。
 
 ### APP-6
 **旧路由入口与平台端口**
@@ -1911,7 +1911,7 @@ cargo metadata --locked --no-deps --format-version 1
 - **日志**：任务级记录开始与终态，不记录路径与 URL。
 - **i18n**：沿用稳定码。
 - **master 来源**：`apps/server/src/routes/workspaces/**`、`apps/server/src/routes/desktop/**`、`apps/server/src/utils/workspace/{download,chatImages}.ts`。
-- **关闭的 issue**：[app-master-route-entrypoints](../../../issues/app-master-route-entrypoints.md)、[app-connectors-boundary](../../../issues/app-connectors-boundary.md)（下载部分，插件 HTTP 见 APP-8）。
+- **关闭的 issue**：[app-master-route-entrypoints](../../../archive/issues/app-master-route-entrypoints.md)、[app-connectors-boundary](../../../issues/app-connectors-boundary.md)（下载部分，插件 HTTP 见 APP-8）。
 
 ### APP-7
 **连接器设置与持久授权**
@@ -1927,7 +1927,7 @@ cargo metadata --locked --no-deps --format-version 1
 - **日志**：成功激活、禁用记录 `info`，冲突 `warn`，只含本地 ID、计数、耗时。
 - **i18n**：审批文案由 `ui` 定义。
 - **master 来源**：`apps/server/src/mcp/`、`apps/server/src/routes/settings/`。
-- **关闭的 issue**：[app-connectors-integration](../../../issues/app-connectors-integration.md)（设置与授权部分）、[connectors-durable-approval](../../../issues/connectors-durable-approval.md)（app 侧）。
+- **关闭的 issue**：[app-connectors-integration](../../../issues/app-connectors-integration.md)（设置与授权部分）、[connectors-durable-approval](../../../archive/issues/connectors-durable-approval.md)（app 侧）。
 
 ### APP-8
 **连接器工具、远程团队、浏览器视图与关闭**
@@ -1936,7 +1936,7 @@ cargo metadata --locked --no-deps --format-version 1
 - **前置**：APP-7、CN-5、CN-6、CN-7，以及 `agent` 的按运行 `ToolProvider` 与远程团队端口。
 - **文件**：修改 `crates/app/src/adapters/{connector_tools,remote_team,browser_view,plugin_http}.rs`，创建 `crates/app/tests/connectors_tools.rs`。
 - **接口**：`watch_connector_browser`、`ToolProvider` 的连接器部分、插件 `HostServices` HTTP。
-- **步骤**：生成 `mcp_` 工具名；每次运行固定授权与连接修订；`agent.tool_result_unknown` 后停止派发；浏览器视图撤销先于排队帧投递；项目切换调用 `close_owner`，退出调用 `McpClient::close` 与 `BrowserClient::shutdown`；浏览器资料目录使用 `workspace` 私有临时根；插件 HTTP 经 `WebClient::request`，主机来自清单 `network`。
+- **步骤**：生成 `mcp_` 工具名；增加 `list_mcp_resources`、`list_mcp_resource_templates`、`read_mcp_resource` 三个资源工具，经 `McpConnection::{list_resources,list_resource_templates,read_resource}` 调用，只对已启用且已授权的服务可见；每次运行固定授权与连接修订；`agent.tool_result_unknown` 后停止派发；浏览器视图撤销先于排队帧投递；项目切换调用 `close_owner`，退出调用 `McpClient::close` 与 `BrowserClient::shutdown`；浏览器资料目录使用 `workspace` 私有临时根；插件 HTTP 经 `WebClient::request`，主机来自清单 `network`。
 - **注意事项与陷阱**：一个服务失败不得注销其他服务；延迟回传前复核项目、运行与连接修订。
 - **测试**：`registers_only_authorized_current_revision_tools`、`projects_agent_results_without_credentials`、`closes_project_scoped_browser_on_switch`、`revokes_browser_view_before_delivering_queued_frames`、`stops_tool_dispatch_on_unknown_remote_result`、`plugin_http_restricted_to_manifest_hosts`。
 - **完成条件**：`cargo test -p app --locked --test connectors_tools --test connectors_integration --test save_chain` 通过，通用完成条件。
@@ -1959,7 +1959,7 @@ cargo metadata --locked --no-deps --format-version 1
 - **日志**：记录导入与跳过的计数。
 - **i18n**：报告原因的文案键由 `ui` 定义。
 - **master 来源**：`apps/server/src/utils/conf/index.ts`（设置根键）、`apps/server/src/mcp/`。
-- **关闭的 issue**：[app-legacy-connector-import](../../../issues/app-legacy-connector-import.md)。
+- **关闭的 issue**：[app-legacy-connector-import](../../../archive/issues/app-legacy-connector-import.md)。
 
 ### APP-10
 **项目锁三平台竞争验证**
@@ -1996,7 +1996,7 @@ cargo metadata --locked --no-deps --format-version 1
 - **完成条件**　`cargo test -p app --locked --test agent_providers_ports` 通过，加通用验收命令。
 - **日志**　事件登记在 LOG-9：缓存命中与未命中、blob 还原、清单生成，字段只含 ID、大小、计数；不记录文件名以外的路径与内容。**i18n**　`ui` 为清单与删除确认提供键。
 - **来源 master**　`master:apps/server/src/utils/ai/files.ts`、`master:apps/server/src/utils/media/tasks.ts`（`prepareBlobs`/`restoreBlobs`）、`master:apps/server/src/utils/singleAgent/index.ts`。
-- **关闭的 issue**　[providers-files-upload](../../../issues/providers-files-upload.md)、[agent-temporary-session](../../../issues/agent-temporary-session.md)、[providers-legacy-typescript-migration](../../../issues/providers-legacy-typescript-migration.md)（app 侧部分）、[providers-legacy-checkpoint](../../../issues/providers-legacy-checkpoint.md)（app 侧部分）。
+- **关闭的 issue**　[providers-files-upload](../../../archive/issues/providers-files-upload.md)、[agent-temporary-session](../../../issues/agent-temporary-session.md)、[providers-legacy-typescript-migration](../../../issues/providers-legacy-typescript-migration.md)（app 侧部分）、[providers-legacy-checkpoint](../../../issues/providers-legacy-checkpoint.md)（app 侧部分）。
 
 ## 7. 最终验收
 

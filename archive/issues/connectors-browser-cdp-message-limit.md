@@ -18,12 +18,12 @@
 
 ## 建议下一步
 
-1. 按[浏览器与实时画面](../docs/migration/modules/connectors.md#浏览器与实时画面)把 `RealBackend` 改为每个所有者一个进程，由 [remediation `CN-7`](../docs/migration/tasks/remediation.md#cn-7) 施工。
+1. 按[浏览器与实时画面](../../docs/migration/modules/connectors.md#浏览器与实时画面)把 `RealBackend` 改为每个所有者一个进程，由 [remediation `CN-7`](../../docs/migration/tasks/remediation.md#cn-7) 施工。
 2. 收口条件：`cargo test -p connectors --locked --test browser owners_use_separate_processes` 通过；`cargo test -p connectors --locked --test browser -- --ignored` 在 macOS 通过。
 
 ## 相关
 
-- [connectors 模块规格](../docs/migration/modules/connectors.md#浏览器与实时画面)
-- [connectors 施工单](../docs/migration/tasks/connectors.md#t5-浏览器工具与实时画面)
-- [remediation CN-7](../docs/migration/tasks/remediation.md#cn-7)
+- [connectors 模块规格](../../docs/migration/modules/connectors.md#浏览器与实时画面)
+- [connectors 施工单](../../docs/migration/tasks/connectors.md#t5-浏览器工具与实时画面)
+- [remediation CN-7](../../docs/migration/tasks/remediation.md#cn-7)
 - `crates/connectors/src/browser.rs`

@@ -109,25 +109,25 @@ git diff --check
 
 **文件归属。** `crates/app/src/{app,contracts,adapters}.rs`、`crates/app/Cargo.toml` 与根 `Cargo.lock` 只由 [remediation 施工单](remediation.md) 的 `APP-1` 脚手架任务编辑：它预先声明本节与 [connectors 施工单](connectors.md#t7-应用装配与无界面验收)用到的全部模块和公开类型，并把每个端口适配器创建为 `crates/app/src/adapters/<port>.rs` 的可编译桩。I1–I3 与 connectors T7 只填充各自列出的适配器文件和测试，不得修改共享文件。
 
-**前置清单。** I2 开工前须具备：`agent` 的按运行 `ToolProvider`、`ModelResolver`、远程团队端口与 `close_session`；`providers::TextClient`；`workspace` 的设置修订与 `set_if`；`app` 的运行时桥接与 `CanvasSlot`（`APP-2`）；本节 I1 的任务中心。
+**前置清单。** I2 开工前须具备：`agent` 的按运行 `ToolProvider`、`ModelResolver`、`ExecutionHost`、`QuestionSink::approve`、远程团队端口与 `close_session`（以 [agent 施工单](agent.md)验收通过的契约为准）；`providers::TextClient`；`workspace` 的设置修订与 `set_if`；`app` 的运行时桥接与 `CanvasSlot`（`APP-2`）；本节 I1 的任务中心。
 
 ### I1 接入应用任务与审批
 
 - **目的**　为 Agent 运行与媒体生成提供同一任务生命周期，并确保用户回复只影响所属操作。
-- **前置**　两个模块的终态、取消和事件契约，以及 T3 的快照与订阅边界。
+- **前置**　两个模块的终态、取消和事件契约，以及 T3 的快照与订阅边界。核对 [app 规格](../modules/app.md#连接器授权与审批)中 `AgentCommand`、`AgentPatch` 变体。
 - **文件**　创建（填充脚手架桩）`crates/app/src/tasks.rs` 和 `crates/app/tests/task_integration.rs`。不修改共享文件。
 - **接口**　实现 `AppHandle::{task,cancel,answer_question,answer_approval}` 和 `AppSnapshot::{tasks,pending_questions,pending_approvals}`。
-- **步骤**　任务先登记再消费业务事件。登记提问与审批后才通知订阅者。核对项目、运行与请求 ID，结束时原子移除未决项。终态提交后可经新订阅读取。日志记录任务 ID 和终态类别。本地化从 `AppError` 稳定码和任务状态取得。
+- **步骤**　任务先登记再消费业务事件。登记提问与审批后才通知订阅者。核对项目、运行与请求 ID，结束时原子移除未决项。`answer_approval` 对 Agent 审批只接受批准、拒绝、中止，请求已失效时返回 `agent.approval_invalid`。终态提交后可经新订阅读取。日志记录任务 ID 和终态类别。本地化从 `AppError` 稳定码和任务状态取得。
 - **测试与完成条件**　`cargo test -p app --locked --test task_integration` 通过。覆盖取消与成功竞争、掉队重订阅、重复回复和项目切换时的旧回复。同一 `TaskId` 恢复后，旧句柄保留原执行终态，旧取消和迟到事件不影响新执行。
 
 ### I2 装配 Agent 会话与工具
 
 - **目的**　把运行交到项目、会话和任务的共同作用域，让画布操作经过原有编辑和保存机制。
 - **前置**　I1、`agent` 运行及存储端口、`providers` 文本客户端。核对 `master:apps/server/src/agent/bridge/canvas.ts` 的 `createCanvasContext`、`finishCanvasCall` 和 `bridge/question.ts` 的 `createQuestionContext`、`answerQuestion`，保留调用归属和等待行为。
-- **文件**　填充脚手架桩 `crates/app/src/adapters/{session_store,attachment_store,skill_catalog,team_catalog,automation_store,clock,question_sink,model_resolver,model_stream,run_admission,canvas_tools,tool_provider}.rs`，创建 `crates/app/tests/agent_integration.rs`。不修改共享文件和 `Cargo.toml`。
-- **接口**　实现 `AppHandle::{open_agent_session,subscribe_agent_session,send_agent_message,apply_agent_command}`（方法体放在适配器文件的 `impl AppHandle` 块中）、`agent` 定义的宿主端口、`ModelResolver`、按运行 `ToolProvider`（聚合画布、工作区、媒体工具，连接器与插件工具由各自任务提供）以及真实 `TextClient` 的模型流适配。纯文本附件由 `app` 读取（至多 400 000 字节、100 000 字符，去 BOM，拒绝非法 UTF-8）后嵌入用户消息。使用已有 `AppHandle::undo` 和保存接口。
-- **步骤**　取得待启动句柄后绑定项目、会话、画布和运行，再启动模型流。宿主端口用 `workspace` 验证路径、文件身份及写入修订。画布调用在应用队列复核授权后提交。项目切换或应用退出取消所属运行和待处理请求。自动化用独立命名空间持有数据根租约直至收尾。日志只记录任务、会话标识与结果类别。本地化沿用模块稳定码。
-- **测试与完成条件**　`cargo test -p app --locked --test agent_integration` 通过。用本地流式响应和临时旧项目验证发送及启动类命令在绑定前均无模型请求、思考、画布修改、撤销、保存重开、模型流和待答取消、订阅恢复、磁盘写冲突、迟到调用与调度租约。
+- **文件**　填充脚手架桩 `crates/app/src/adapters/{session_store,attachment_store,skill_catalog,team_catalog,automation_store,clock,question_sink,execution_host,model_resolver,model_stream,run_admission,canvas_tools,tool_provider}.rs`，创建 `crates/app/tests/agent_integration.rs`。不修改共享文件和 `Cargo.toml`。
+- **接口**　实现 `AppHandle::{open_agent_session,subscribe_agent_session,send_agent_message,apply_agent_command}`（方法体放在适配器文件的 `impl AppHandle` 块中）、`agent` 定义的宿主端口（含 `QuestionSink::approve` 和仅 macOS 装配的 `ExecutionHost`、`WorkspaceFiles`，见 [app 规格](../modules/app.md#agent-装配)）、`ModelResolver`、按运行 `ToolProvider`（聚合画布、工作区文件（`read`、`ls`、`find`、`grep`，非只读模式再加 `write`、`edit`）、媒体工具，连接器（含 MCP 资源三个工具）与插件工具由各自任务提供）以及真实 `TextClient` 的模型流适配。纯文本附件由 `app` 读取（至多 400 000 字节、100 000 字符，去 BOM，拒绝非法 UTF-8）后嵌入用户消息。使用已有 `AppHandle::undo` 和保存接口。
+- **步骤**　取得待启动句柄后绑定项目、会话、画布和运行，再启动模型流。宿主端口用 `workspace` 验证路径、文件身份及写入修订。画布调用在应用队列复核授权后提交。`execution_host.rs` 按每次运行取当前项目的画布列表计算保护路径（`.agent/` 与全部画布文件），`WorkspaceFiles` 的写入走 `workspace` 的原子发布与修订比较；`Scheduled` 运行不登记审批；命令结束后对已打开画布做一次外部变更比较。项目切换或应用退出取消所属运行和待处理请求。自动化用独立命名空间持有数据根租约直至收尾。日志只记录任务、会话标识与结果类别。本地化沿用模块稳定码。
+- **测试与完成条件**　`cargo test -p app --locked --test agent_integration` 通过。用本地流式响应和临时旧项目验证发送及启动类命令在绑定前均无模型请求、思考、画布修改、撤销、保存重开、模型流和待答取消、订阅恢复、磁盘写冲突、迟到调用与调度租约。macOS 上另测命令与补丁审批的三种答复、取消与项目切换使审批失效、沙箱外与保护路径写入被拒、命令改文件后的外部变更提示、补丁写入无外部变更提示；`master` 写入的会话文件在列表中只读且打开返回 `agent.session_invalid`。
 
 ### I3 装配媒体任务与恢复
 

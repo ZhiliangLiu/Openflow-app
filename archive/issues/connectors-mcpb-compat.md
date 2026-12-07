@@ -18,12 +18,12 @@ master 的 `readDxt` 接受 `manifest_version` 或 `dxt_version` 为 0.1、0.2�
 
 ## 建议下一步
 
-1. 按 [remediation `CN-3`](../docs/migration/tasks/remediation.md#cn-3) 实现，与签名状态一并施工。
+1. 按 [remediation `CN-3`](../../docs/migration/tasks/remediation.md#cn-3) 实现，与签名状态一并施工。
 2. 收口条件：`cargo test -p connectors --locked --test mcp_bundle static_mcpb_manifests_preview_without_execution` 覆盖四个版本，`McpBundleRuntime::probe` 的假可执行文件测试通过。
 
 ## 相关
 
-- [connectors 模块规格](../docs/migration/modules/connectors.md#mcpb-本地服务器包)
-- [connectors 施工单](../docs/migration/tasks/connectors.md#t3-实现-mcpb-包预检配置与发布交接)
-- [remediation CN-3](../docs/migration/tasks/remediation.md#cn-3)
+- [connectors 模块规格](../../docs/migration/modules/connectors.md#mcpb-本地服务器包)
+- [connectors 施工单](../../docs/migration/tasks/connectors.md#t3-实现-mcpb-包预检配置与发布交接)
+- [remediation CN-3](../../docs/migration/tasks/remediation.md#cn-3)
 - `crates/connectors/src/mcp_bundle.rs`

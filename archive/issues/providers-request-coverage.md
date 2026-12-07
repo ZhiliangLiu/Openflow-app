@@ -22,14 +22,14 @@
 
 ## 建议下一步
 
-1. [PRV-1](../docs/migration/tasks/remediation.md#prv-1) 增加 `VideoMode`、`ReferenceSlot`、`MessageBlock::Video` 与 `MessageBlock::Document`、`RequestTooLarge` 新字段、`TextRequestLimits`。
-2. [PRV-3](../docs/migration/tasks/remediation.md#prv-3) 实现文本侧的 schema 剥离、上限校验、413 映射和视频/文档块序列化；[PRV-5](../docs/migration/tasks/remediation.md#prv-5) 让内置适配器处理新的 `mode` 与 `reference_order`。
+1. [PRV-1](../../docs/migration/tasks/remediation.md#prv-1) 增加 `VideoMode`、`ReferenceSlot`、`MessageBlock::Video` 与 `MessageBlock::Document`、`RequestTooLarge` 新字段、`TextRequestLimits`。
+2. [PRV-3](../../docs/migration/tasks/remediation.md#prv-3) 实现文本侧的 schema 剥离、上限校验、413 映射和视频/文档块序列化；[PRV-5](../../docs/migration/tasks/remediation.md#prv-5) 让内置适配器处理新的 `mode` 与 `reference_order`。
 3. 收口条件：`cargo test -p providers --locked --test text_protocols --test text_config --test builtin_adapter` 通过，其中包含每项字段与上限的用例。
 
 ## 相关
 
-- [providers 模块规格](../docs/migration/modules/providers.md)
-- [providers 施工单](../docs/migration/tasks/providers.md)
-- [修复施工单 PRV-1](../docs/migration/tasks/remediation.md#prv-1)
-- [修复施工单 PRV-3](../docs/migration/tasks/remediation.md#prv-3)
-- [修复施工单 PRV-5](../docs/migration/tasks/remediation.md#prv-5)
+- [providers 模块规格](../../docs/migration/modules/providers.md)
+- [providers 施工单](../../docs/migration/tasks/providers.md)
+- [修复施工单 PRV-1](../../docs/migration/tasks/remediation.md#prv-1)
+- [修复施工单 PRV-3](../../docs/migration/tasks/remediation.md#prv-3)
+- [修复施工单 PRV-5](../../docs/migration/tasks/remediation.md#prv-5)

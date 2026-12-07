@@ -18,12 +18,12 @@
 
 ## 建议下一步
 
-1. 按 [remediation `CN-6`](../docs/migration/tasks/remediation.md#cn-6) 并发关闭并施加期限。
+1. 按 [remediation `CN-6`](../../docs/migration/tasks/remediation.md#cn-6) 并发关闭并施加期限。
 2. 收口条件：`cargo test -p connectors --locked --test mcp close_runs_connections_concurrently_within_deadline` 通过。
 
 ## 相关
 
-- [connectors 模块规格](../docs/migration/modules/connectors.md#mcp-客户端)
-- [connectors 施工单](../docs/migration/tasks/connectors.md#t2-实现-mcp-连接目录与调用)
-- [remediation CN-6](../docs/migration/tasks/remediation.md#cn-6)
+- [connectors 模块规格](../../docs/migration/modules/connectors.md#mcp-客户端)
+- [connectors 施工单](../../docs/migration/tasks/connectors.md#t2-实现-mcp-连接目录与调用)
+- [remediation CN-6](../../docs/migration/tasks/remediation.md#cn-6)
 - `crates/connectors/src/mcp.rs`

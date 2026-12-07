@@ -4,7 +4,7 @@
 
 ## 来龙去脉
 
-旧版 `master:apps/server/src/agent/runtime/index.ts` 按会话种类注册工具：`report` 只在子会话，计划与目标工具只在主会话，`manageAutomation` 只在主会话且不是定时运行，团队通讯与 `subAgent` 在所有非命令运行里；宿主工具每次运行按工作区重新创建。模块规格的[运行装配与工具作用域](../docs/migration/modules/agent.md#运行装配与工具作用域)把它写成 `ToolProvider` 端口加作用域表。
+旧版 `master:apps/server/src/agent/runtime/index.ts` 按会话种类注册工具：`report` 只在子会话，计划与目标工具只在主会话，`manageAutomation` 只在主会话且不是定时运行，团队通讯与 `subAgent` 在所有非命令运行里；宿主工具每次运行按工作区重新创建。模块规格的[运行装配与工具作用域](../../docs/migration/modules/agent.md#运行装配与工具作用域)把它写成 `ToolProvider` 端口加作用域表。
 
 ## 当前缺口
 
@@ -19,14 +19,14 @@
 
 ## 建议下一步
 
-1. [AG-1](../docs/migration/tasks/remediation.md#ag-1) 在契约中增加 `ToolProvider`、`ToolRequest`、`ToolScope`、`ToolContext::plan_active`，以 `tool_provider` 取代 `AgentDependencies::tools`。
-2. [AG-7](../docs/migration/tasks/remediation.md#ag-7) 实现按作用域注册与子会话命令拒绝，计划模式限制在调度入口统一执行并由子运行继承。
+1. [AG-1](../../docs/migration/tasks/remediation.md#ag-1) 在契约中增加 `ToolProvider`、`ToolRequest`、`ToolScope`、`ToolContext::plan_active`，以 `tool_provider` 取代 `AgentDependencies::tools`。
+2. [AG-7](../../docs/migration/tasks/remediation.md#ag-7) 实现按作用域注册与子会话命令拒绝，计划模式限制在调度入口统一执行并由子运行继承。
 3. `app` 实现 `ToolProvider`，把 `connectors` 的工具目录与自有工具汇总。
 4. 收口条件：`cargo test -p agent --locked --test lifecycle tool_scope` 通过，断言四种作用域的内置工具集合与规格表一致。
 
 ## 相关
 
-- [agent 模块规格](../docs/migration/modules/agent.md)
-- [agent 施工单](../docs/migration/tasks/agent.md)
-- [修复施工单 AG-1](../docs/migration/tasks/remediation.md#ag-1)
-- [修复施工单 AG-7](../docs/migration/tasks/remediation.md#ag-7)
+- [agent 模块规格](../../docs/migration/modules/agent.md)
+- [agent 施工单](../../docs/migration/tasks/agent.md)
+- [修复施工单 AG-1](../../docs/migration/tasks/remediation.md#ag-1)
+- [修复施工单 AG-7](../../docs/migration/tasks/remediation.md#ag-7)

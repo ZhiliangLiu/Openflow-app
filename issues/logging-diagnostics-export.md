@@ -4,7 +4,7 @@
 
 ## 来龙去脉
 
-诊断导出按批读取日志和数据库状态，输出为目录，不压缩。模块规格已决定导出位置、记录上限（默认 100,000，最大 1,000,000）、批间取消和无进度流，见 [诊断导出](../docs/migration/modules/logging.md#诊断导出)；代码与该设计的差距记在 [logging-export-contract](logging-export-contract.md)。上限默认值是否合适取决于实测。
+诊断导出按批读取日志和数据库状态，输出为目录，不压缩。模块规格已决定导出位置、记录上限（默认 100,000，最大 1,000,000）、批间取消和无进度流，见 [诊断导出](../docs/migration/modules/logging.md#诊断导出)；代码与该设计的差距记在 [logging-export-contract](../archive/issues/logging-export-contract.md)。上限默认值是否合适取决于实测。
 
 ## 当前缺口
 

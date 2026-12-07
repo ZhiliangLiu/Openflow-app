@@ -18,13 +18,13 @@ stdio 测试与真实 MCP 子进程的启动方式存在差异，Windows 行为�
 
 ## 建议下一步
 
-1. 与 [`connectors-cross-platform-verification`](connectors-cross-platform-verification.md) 共用 [remediation `CN-8`](../docs/migration/tasks/remediation.md#cn-8)：增加 `stdio_server_mode` 并替换 shell 假服务。
+1. 与 [`connectors-cross-platform-verification`](../../issues/connectors-cross-platform-verification.md) 共用 [remediation `CN-8`](../../docs/migration/tasks/remediation.md#cn-8)：增加 `stdio_server_mode` 并替换 shell 假服务。
 2. 收口条件：`cargo test -p connectors --locked --test mcp` 在三平台通过，且 `crates/connectors/tests/mcp.rs` 不再引用 `/bin/sh`。
 
 ## 相关
 
-- [connectors 模块规格](../docs/migration/modules/connectors.md#mcp-客户端)
-- [connectors 施工单](../docs/migration/tasks/connectors.md#t2-实现-mcp-连接目录与调用)
-- [remediation CN-8](../docs/migration/tasks/remediation.md#cn-8)
+- [connectors 模块规格](../../docs/migration/modules/connectors.md#mcp-客户端)
+- [connectors 施工单](../../docs/migration/tasks/connectors.md#t2-实现-mcp-连接目录与调用)
+- [remediation CN-8](../../docs/migration/tasks/remediation.md#cn-8)
 - `crates/connectors/tests/mcp.rs`
 - `crates/connectors/src/mcp.rs`

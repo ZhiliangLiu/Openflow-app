@@ -92,7 +92,7 @@ impl ExtractedDocument {
 }
 ```
 
-`encode_edit` 收到相同的解码原文时返回原始字节；编辑引入非法 NUL 时返回错误。`resolve_relative_path` 返回规范化的可授权相对路径，支持的外部链接或锚点返回 `None`，非法路径或越界返回错误。`extract` 只接收已授权的文档字节。调用方识别普通文本后使用 `TextSource`，并在 Agent 读取边界应用 Pi 的行分页规则。
+`encode_edit` 收到相同的解码原文时返回原始字节；编辑引入非法 NUL 时返回错误。`resolve_relative_path` 返回规范化的可授权相对路径，支持的外部链接或锚点返回 `None`，非法路径或越界返回错误。`extract` 只接收已授权的文档字节。调用方识别普通文本后使用 `TextSource`，并在宿主工具的读取边界按行分页。
 
 ### 需要的端口
 

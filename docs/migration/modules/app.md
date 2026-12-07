@@ -67,8 +67,9 @@ ui ◀─AppEvent(事件流)──────── app ◀── 任务事件�
 | 端口（定义于） | 作用 | `app` 的适配实现 |
 |---|---|---|
 | `CanvasTool`（Agent 的 `Tool` trait，`agent`） | Agent 读写画布 | 把参数转为 `CanvasCommand`/`CanvasQuery`，提供 `CanvasQueryContext` 所需的选区、项目画布列表和可用节点类型。编辑进入同一撤销栈，工具列表及权限由 `app` 提供 |
-| `ToolProvider`（`agent`，按运行取得工具快照） | Agent 本次运行可用的工具集 | 聚合画布、`WorkspaceTool`、`MediaTool`、连接器与插件工具，每次运行开始时固定授权与连接修订，权限与确认由 `app` 决定 |
-| `SessionStore`、`AttachmentStore`、`SkillCatalog`、`TeamCatalog`、`AutomationStore`、`Clock`、`QuestionSink`（`agent`） | 会话与附件持久化、技能、团队、时间、向用户提问 | 项目会话和附件经 `workspace` 读写 `.agent/`。自动化配置和认领状态用数据目录的 `agentAutomations.json`，调度占用该目录的进程级独占租约。登记提问后再通知 `ui` 并等待回答 |
+| `ToolProvider`（`agent`，按运行取得工具快照） | Agent 本次运行可用的工具集 | 聚合画布、`WorkspaceTool`（所有平台提供 `read`、`ls`、`find`、`grep`，非只读模式再加 `write`、`edit`、`downloadImage`）、`MediaTool`、连接器与插件工具。连接器工具含 MCP 资源的 `list_mcp_resources`、`list_mcp_resource_templates`、`read_mcp_resource`，经 `McpConnection` 的资源接口调用，只对已启用且已授权的服务可见。每次运行开始时固定授权与连接修订，权限与确认由 `app` 决定 |
+| `SessionStore`、`AttachmentStore`、`SkillCatalog`、`TeamCatalog`、`AutomationStore`、`Clock`、`QuestionSink`（`agent`） | 会话与附件持久化、技能、团队、时间、向用户提问与审批 | 项目会话和附件经 `workspace` 读写 `.agent/`。自动化配置和认领状态用数据目录的 `agentAutomations.json`，调度占用该目录的进程级独占租约。登记提问或审批后再通知 `ui` 并等待回答；`approve` 的答复只有批准、拒绝、中止 |
+| `ExecutionHost`、`WorkspaceFiles`（`agent`） | 命令与补丁的执行环境和受限文件端口 | 仅在 macOS 装配。返回项目根、受保护路径（`.agent/` 与该项目全部画布文件）、私有临时目录；`WorkspaceFiles` 的写入经 `workspace` 的原子发布与修订比较，路径逐组件校验，根外与保护路径返回错误。其他平台不设置 `execution_host`，`agent` 因此不注册命令与补丁工具 |
 | `ModelResolver`、`ModelStream`（`agent`） | 解析模型选择并打开模型流 | `ModelResolver` 由自动化、团队和子 Agent 共用，从已验证设置解析供应商和模型；`ModelStream` 用 `providers::TextClient` 发请求 |
 | 远程团队端口（`agent`） | 把子任务委派给 A2A 远端团队 | 核对团队启用状态、连接身份与授权后调用 `connectors::A2aClient`，事件投影为 agent 的子任务结果 |
 | `RunAdmission`（`agent`） | 登记子 Agent 和自动化运行 | 核对父运行及其授权，或核对持久认领与项目权限。绑定运行与应用任务并登记 `RunCompletion` 后再确认绑定。失败时清理临时登记 |
@@ -149,7 +150,7 @@ GPUI 的执行器不在 Tokio 运行时内。`tokio::spawn`、`spawn_blocking`�
 
 ### 连接器授权与审批
 
-`ApprovalRequest` 是 `app` 的非穷尽枚举，连接器相关变体为 `ProcessLaunch { server, digest }`、`NonLoopbackHttp { server, digest }`、`BundleInstall { plan }`、`BundleRemoval { bundle }`、`RuntimeProbe { kind, path }`。`PendingApproval` 含请求 ID、所属项目、任务或会话和 `ApprovalRequest`，先写入待处理表再通知 `ui`。`ConnectorGrant { server, scope, digest, granted_at_ms }` 是 `connectors.grants` 中的持久授权记录，`scope` 为 `ProcessLaunch` 或 `NonLoopbackHttp`，`digest` 是 [connectors](connectors.md#持久授权) 的 `ApprovalDigest`。
+`ApprovalRequest` 是 `app` 的非穷尽枚举，连接器相关变体为 `ProcessLaunch { server, digest }`、`NonLoopbackHttp { server, digest }`、`BundleInstall { plan }`、`BundleRemoval { bundle }`、`RuntimeProbe { kind, path }`；Agent 相关变体为 `AgentCommand { approval }` 与 `AgentPatch { approval }`，分别携带 `agent` 的 `CommandApproval` 与 `PatchApproval`，由 `QuestionSink::approve` 的适配器转换，`agent` 自己的 `ApprovalRequest` 不对外重导出。`PendingApproval` 含请求 ID、所属项目、任务或会话和 `ApprovalRequest`，先写入待处理表再通知 `ui`。`ConnectorGrant { server, scope, digest, granted_at_ms }` 是 `connectors.grants` 中的持久授权记录，`scope` 为 `ProcessLaunch` 或 `NonLoopbackHttp`，`digest` 是 [connectors](connectors.md#持久授权) 的 `ApprovalDigest`。
 
 用户批准后，`app` 用 `SettingsStore::set_if` 带期望修订写入授权记录；派发前重新计算当前配置摘要并与记录比较，不一致视为未授权，同时核对进程内连接修订。服务被删除时同时删除它的授权。授权不覆盖外部可执行文件内容的变化，界面须说明这一点。
 
@@ -206,6 +207,8 @@ GPUI 的执行器不在 Tokio 运行时内。`tokio::spawn`、`spawn_blocking`�
 `app` 从当前项目会话解析 Agent 会话、画布和已授权资源。新运行先由 `agent` 返回待启动句柄，`app` 将任务和运行 ID 绑定到已验证的范围后调用 `RunHandle::start`。如果绑定失败，放弃或取消该句柄。子 Agent 继承父运行的授权上限，自动化按持久认领时核验的项目绑定，两者也须完成各自运行登记后才能派发。模型配置经 `ModelResolver` 按所选供应商和模型解析，真实模型流经 `TextClient` 接入。每次运行的工具集由 `ToolProvider` 在运行开始时固定。工具每次提交前复核项目、运行和能力授权。画布工具把参数转成已有命令，在同一会话队列提交，结果进入原有撤销栈。只读计划期间，工具执行及委派均受同一份只读授权约束。
 
 会话、附件和自动化端口经 `workspace` 打开相应的项目根或数据根。逐层验证已有目录，目录缺失时使用 `Workspace::create_directory`。会话更新绑定读取时的文件身份与内容修订，冲突保留磁盘版本并报告。自动化调度租约与项目编辑租约使用独立的锁命名空间，关闭应用时先停止派发并等待运行收尾。提问和审批使用[任务中心](#任务中心)的作用域与快照契约，过期回复和切换项目后的旧工具提交均失败。
+
+命令与补丁：每次运行开始时，`ExecutionHost::environment` 按作用域返回执行环境，保护路径取当时项目的全部画布文件和 `.agent/`。`AgentCommand`、`AgentPatch` 审批作为待处理审批登记，只接受批准、拒绝、中止三种答复，不提供会话级或前缀级放行；取消、超时、项目切换、运行结束使其失效，之后的答复返回 `agent.approval_invalid`。`Scheduled` 运行没有审批通道，`app` 不为它登记审批。沙箱内命令改动的项目文件对 `app` 等同外部修改：命令结束后 `app` 对所有已打开画布各做一次与重扫通知相同的修订比较（见[项目打开与锁](#项目打开与锁)的监听规则），有未保存编辑的画布走同一冲突保护。`apply_patch` 的写入经 `WorkspaceFiles` 落盘，不是外部修改。
 
 取消通过任务 ID 传到对应运行。画布命令进入既有编辑队列后，在提交前再次核对取消状态和授权。保留已经提交的会话条目和画布命令，已提交的画布操作仍使用正常的撤销入口。工具返回 `agent.tool_result_unknown` 时，保留结果未知状态，停止后续工具派发。订阅丢失后，任务和审批经应用快照恢复，正在生成的内容经 Agent 会话快照恢复。
 
@@ -451,7 +454,7 @@ pub enum TaskState {
 - `TaskHandle<T>` 是所有长任务入口的统一返回；`send_agent_message`、`generate`、`clone_project`、`export_project` 与连接器操作都返回它，其中 `T` 为各自的输出类型。
 - `update_settings` 与 `apply_connector_settings` 带调用方观察到的修订；修订已变化时返回 `app.conflict`，不写入。
 - `resume_generation` 按既有任务 ID 查询、校验产物或恢复附加。并发请求共享已运行的恢复任务。无恢复证据时返回 `app.task_not_resumable`，保留结果未知状态。
-- `open_agent_session` 在当前项目中打开指定旧会话，或在 `file` 为空时创建会话。`SessionFile`、`SessionHandle`、`SessionSnapshot`、`EventStream` 和 `SessionDelivery` 经 `app` 重导出。订阅和发送均验证会话属于当前项目。Agent 会话订阅落后返回 `SessionDelivery::ResyncRequired`，通过 `subscribe_agent_session` 取新的快照与流。
+- `open_agent_session` 在当前项目中打开指定会话，或在 `file` 为空时创建会话。`master` 写入的会话和格式不受支持的会话只出现在列表中，打开返回 `agent.session_invalid`。`SessionFile`、`SessionHandle`、`SessionSnapshot`、`EventStream` 和 `SessionDelivery` 经 `app` 重导出。订阅和发送均验证会话属于当前项目。Agent 会话订阅落后返回 `SessionDelivery::ResyncRequired`，通过 `subscribe_agent_session` 取新的快照与流。
 - `AgentMessage` 绑定已打开的会话、可选的当前画布、消息和运行选项。`UserMessage` 与 `RunOptions` 经 `app` 重导出。`SendOutcome::Prepared` 分配新的应用任务 ID，`Queued` 返回已登记运行对应的任务句柄。`AgentOutput` 返回运行 ID、会话和终态摘要。
 - `apply_agent_command` 验证会话仍属于当前项目，重导出 `AgentCommand`。`AgentCommandResult` 返回 `SessionChanged(SessionSnapshot)`、`Branched(SessionHandle)` 或 `Started(TaskHandle<AgentOutput>)`。启动类命令和发送共用待启动句柄的任务登记、作用域绑定及启动顺序。
 - `AppEvents::next` 返回 `None` 表示订阅已结束。`ResyncRequired` 后停止交付旧订阅中的增量。恢复流程由 `ui` 重新调用 `subscribe`，用新快照更新界面。
@@ -526,7 +529,7 @@ pub enum TaskState {
 | 剪贴板 | 最新令牌、过期令牌、旧运行时令牌。同项目保留相对引用，跨项目仅允许无工作区文件引用的快照。验证节点插件不可用、复制正文快照且拒绝粘贴时画布不变。 |
 | 设置恢复 | 文件缺失可启动，损坏、权限失败和其他 IO 失败分别可见。失败时原件完整，无自动覆盖和落盘临时默认值。 |
 | 任务与审批 | 用模块返回 ID 的假实现验证首次轮询前已登记。排队取消仅发布一次 `Cancelled`；取消分别与已确定的成功、失败竞争时保留原结果。发布者可持续写入，有界订阅变慢返回 `ResyncRequired`。重取当前游标时同时见到最新进度、待处理审批和已完成任务。另覆盖订阅交界、重复回答、切换项目和关闭视图。 |
-| Agent 与旧项目 | 本地假供应商返回思考、工具调用和后续文本。经 `AppHandle` 启动真实运行，将批准的画布修改提交到当前会话，验证可撤销、保存并重开。覆盖流中取消、等待提问时取消、旧项目迟到提交、订阅重取及磁盘修订冲突。旧会话和附件经真实 `workspace` 读写。 |
+| Agent 与旧项目 | 本地假供应商返回思考、工具调用和后续文本。经 `AppHandle` 启动真实运行，将批准的画布修改提交到当前会话，验证可撤销、保存并重开。覆盖流中取消、等待提问时取消、旧项目迟到提交、订阅重取及磁盘修订冲突。会话和附件经真实 `workspace` 读写，`master` 写入的会话文件只读且字节不变。命令与补丁（仅 macOS）：批准、拒绝、中止三种答复；取消与项目切换使审批失效；`Scheduled` 运行不登记审批；沙箱外写入与保护路径写入被拒；命令改动项目文件后已打开画布出现外部变更提示；补丁写入经 `workspace` 且无外部变更提示。 |
 | 媒体与场景恢复 | 假供应商模拟发送后超时、5xx 和检查点写失败，保留结果未知状态，除供应商明确支持的幂等重试外，不自动重复提交。重启优先复用远端 ID 和已校验产物。场景和媒体先写文件后改引用，注入局部失败后恢复接续。 |
 | 启动与退出 | 模块失败可降级。调度实例独占、认领落盘后派发，强制退出重开不会重放结果未知的自动化。日志最后有界刷盘并报告降级或超时。 |
 | 运行时桥接与画布槽位 | 用不带 Tokio 上下文的执行器（`futures::executor::block_on`）调用全部异步 `AppHandle` 方法不 panic；一个画布的长命令执行期间，`subscribe`、`canvas_view` 与其他画布的命令不被阻塞；`canvas_view` 返回的快照与槽位发布的快照 `Arc::ptr_eq`。2k 与 5k 节点画布的命令耗时和视图读取记录在变更说明中。 |

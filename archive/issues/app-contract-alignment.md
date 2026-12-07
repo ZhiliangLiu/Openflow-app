@@ -18,13 +18,13 @@
 
 ## 建议下一步
 
-1. 由 [remediation `APP-1`](../docs/migration/tasks/remediation.md#app-1) 一次性完成脚手架：搬移状态与启动代码、声明全部公开类型与方法桩、创建适配器桩。
+1. 由 [remediation `APP-1`](../../docs/migration/tasks/remediation.md#app-1) 一次性完成脚手架：搬移状态与启动代码、声明全部公开类型与方法桩、创建适配器桩。
 2. 收口条件：`cargo build -p app --locked` 与 `cargo test -p app --locked --test save_chain` 通过，`cargo metadata --locked --no-deps --format-version 1` 显示 `app` 不依赖 `gpui`、`ui`、`library/*`。
 
 ## 相关
 
-- [app 模块规格](../docs/migration/modules/app.md#契约contracts)
-- [app 施工单](../docs/migration/tasks/app.md)
-- [connectors 模块规格](../docs/migration/modules/connectors.md#宿主装配契约)
-- [remediation APP-1](../docs/migration/tasks/remediation.md#app-1)
+- [app 模块规格](../../docs/migration/modules/app.md#契约contracts)
+- [app 施工单](../../docs/migration/tasks/app.md)
+- [connectors 模块规格](../../docs/migration/modules/connectors.md#宿主装配契约)
+- [remediation APP-1](../../docs/migration/tasks/remediation.md#app-1)
 - `crates/app/src/contracts.rs`

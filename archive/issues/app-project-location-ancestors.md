@@ -17,12 +17,12 @@
 
 ## 建议下一步
 
-1. 由 [remediation `APP-4`](../docs/migration/tasks/remediation.md#app-4) 增加 `project_checks`，比较使用 `WorkspaceRoot` 的目录身份与路径。
+1. 由 [remediation `APP-4`](../../docs/migration/tasks/remediation.md#app-4) 增加 `project_checks`，比较使用 `WorkspaceRoot` 的目录身份与路径。
 2. 收口条件：`cargo test -p app --locked --test project_scope` 覆盖安装、数据、锁、启动记录目录的祖先与同一目录被拒绝。
 
 ## 相关
 
-- [app 模块规格](../docs/migration/modules/app.md#项目打开与锁)
-- [app 施工单](../docs/migration/tasks/app.md)
-- [remediation APP-4](../docs/migration/tasks/remediation.md#app-4)
+- [app 模块规格](../../docs/migration/modules/app.md#项目打开与锁)
+- [app 施工单](../../docs/migration/tasks/app.md)
+- [remediation APP-4](../../docs/migration/tasks/remediation.md#app-4)
 - `crates/app/src/project.rs`

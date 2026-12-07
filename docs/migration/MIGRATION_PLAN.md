@@ -47,7 +47,7 @@
 | `types` | 标识、稳定错误码与阶段码、任务事件、取消令牌和通用错误 `AppError`。序列化限于实际交换或持久化字段。 | 无 | [types](modules/types.md) |
 | `canvas` | 旧画布格式、命令、撤销、排版。输入输出为字节或值。 | types、logging | [canvas](modules/canvas.md) |
 | `workspace` | 目录能力、路径验证、文件修订与安全发布、项目列表、全局设置。用户数据的磁盘写入由本模块管理。 | types、logging | [workspace](modules/workspace.md) |
-| `agent` | 会话、上下文、模型流、工具、团队、自动化调度与恢复。所需能力由端口注入。 | types、providers、logging | [agent](modules/agent.md) |
+| `agent` | 复制自 Codex 的回合循环、工具框架、命令与补丁工具、macOS 沙箱和子 Agent；Openflow 的会话记录日志、上下文、模型流、团队、自动化调度与恢复。所需能力由端口注入。 | types、providers、logging | [agent](modules/agent.md) |
 | `providers` | 文本协议、媒体生成与查询、检查点和重复提交控制。 | types、logging | [providers](modules/providers.md) |
 | `media` | 录音、播放、探测、预览、转码、导出。 | types、logging | [media](modules/media.md) |
 | `local-models` | 模型目录、下载、进程内推理与语音处理。 | types、logging | [local-models](modules/local-models.md) |
@@ -181,14 +181,14 @@ Openflow 保持 MIT 许可证。参考规则：
 
 ### 阶段 2：并行轨道
 
-先确定 `providers` 的文本请求和流事件契约。契约确定后，`providers` 的文本协议、媒体生成及恢复，可与 `agent` 的会话、对话循环、团队及自动化并行实现。`agent` 通过脚本化模型流独立验收，两个模块通过各自完整的验收矩阵后，由 `app` 用真实模块、脱敏数据和本地假供应商跑通无界面链路。施工顺序见 [任务索引](tasks/README.md#供应商与-agent)。
+先确定 `providers` 的文本请求和流事件契约。契约确定后，`providers` 的文本协议、媒体生成及恢复，可与 `agent` 的 Codex 复制件、会话、团队及自动化并行实现。`agent` 的施工单以依赖闭包任务开头，闭包过宽时按规格的待定问题缩小复制范围。`agent` 通过脚本化模型流独立验收，两个模块通过各自完整的验收矩阵后，由 `app` 用真实模块、脱敏数据和本地假供应商跑通无界面链路。施工顺序见 [任务索引](tasks/README.md#供应商与-agent)。
 
 GPUI 产品界面在两个模块及 `app` 无界面链路均验收通过后开工。外部连接器、媒体处理和插件宿主各按本轨道交付，各模块对这些能力的端口验收使用假实现。
 
 | 轨道 | 内容 |
 |---|---|
 | A 核心 | 供应商、工作区、画布、项目与设置、GPUI 外壳及安装能力。 |
-| B agent | 自研 Agent 循环、会话兼容、团队与自动化。以旧会话副本和「长思考流 → 工具修改当前画布 → 取消或撤销」验收。 |
+| B agent | 复制 Codex 的回合循环、工具框架、命令与补丁工具、macOS 沙箱和子 Agent，自研会话记录日志、团队与自动化。以脚本化模型流和「长思考流 → 工具修改当前画布 → 取消或撤销」验收。 |
 | C 媒体与本地模型 | 媒体节点、录音播放、导出、本地推理。每迁完一条链路，就移除它对旧运行时的依赖。 |
 | D 文档编辑器 | 交付自研的 GPUI 富文本编辑器，验收中文输入法、表格、任务列表与旧数据往返。 |
 | E TrumanMap | 独立验证 Bevy 编辑器及其与桌面应用的装配。主线切换时是否允许暂缺，需在立项时写明。 |

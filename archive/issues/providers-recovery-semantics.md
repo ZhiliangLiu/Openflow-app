@@ -4,7 +4,7 @@
 
 ## 来龙去脉
 
-旧版把任务检查点交给宿主保存，恢复时不重复提交（`master:apps/server/src/utils/media/generation.ts`、`tasks.ts`）。模块规格的[恢复](../docs/migration/modules/providers.md#恢复)一节规定：`Prepared` 且无远端 ID 的任务按结果未知处理；身份或连接修订变化只禁止重新提交，不阻止用已保存资源或远端 ID 恢复；缺少 `adapterIdentity` 的旧记录可恢复；保存失败按时机只有三种处理；资源列表混有字节时不写 `assets`；`ProviderTaskData.remote_id` 可为空。
+旧版把任务检查点交给宿主保存，恢复时不重复提交（`master:apps/server/src/utils/media/generation.ts`、`tasks.ts`）。模块规格的[恢复](../../docs/migration/modules/providers.md#恢复)一节规定：`Prepared` 且无远端 ID 的任务按结果未知处理；身份或连接修订变化只禁止重新提交，不阻止用已保存资源或远端 ID 恢复；缺少 `adapterIdentity` 的旧记录可恢复；保存失败按时机只有三种处理；资源列表混有字节时不写 `assets`；`ProviderTaskData.remote_id` 可为空。
 
 ## 当前缺口
 
@@ -25,16 +25,16 @@
 
 ## 建议下一步
 
-1. [PRV-1](../docs/migration/tasks/remediation.md#prv-1) 先落契约：`remote_id` 改为 `Option`、`legacy_task_data`、保存失败进度码、`TaskCheckpointSink` 的合并语义说明。
-2. [PRV-2](../docs/migration/tasks/remediation.md#prv-2) 实现恢复状态机：`Prepared` 无远端 ID 返回 `ResultUnknown`；身份变化与缺失时仍可恢复；三种保存失败按规格表处理；下载失败返回 `ResultUnknown`；混有字节不写 `assets`。
+1. [PRV-1](../../docs/migration/tasks/remediation.md#prv-1) 先落契约：`remote_id` 改为 `Option`、`legacy_task_data`、保存失败进度码、`TaskCheckpointSink` 的合并语义说明。
+2. [PRV-2](../../docs/migration/tasks/remediation.md#prv-2) 实现恢复状态机：`Prepared` 无远端 ID 返回 `ResultUnknown`；身份变化与缺失时仍可恢复；三种保存失败按规格表处理；下载失败返回 `ResultUnknown`；混有字节不写 `assets`。
 3. 在 `tests/media_recovery.rs` 为上述每一项增加用例。
 4. 收口条件：`cargo test -p providers --locked --test media_recovery` 通过。
 
 ## 相关
 
-- [providers 模块规格](../docs/migration/modules/providers.md)
-- [providers 施工单](../docs/migration/tasks/providers.md)
-- [修复施工单 PRV-1](../docs/migration/tasks/remediation.md#prv-1)
-- [修复施工单 PRV-2](../docs/migration/tasks/remediation.md#prv-2)
-- [providers-legacy-checkpoint](providers-legacy-checkpoint.md)
+- [providers 模块规格](../../docs/migration/modules/providers.md)
+- [providers 施工单](../../docs/migration/tasks/providers.md)
+- [修复施工单 PRV-1](../../docs/migration/tasks/remediation.md#prv-1)
+- [修复施工单 PRV-2](../../docs/migration/tasks/remediation.md#prv-2)
+- [providers-legacy-checkpoint](../../issues/providers-legacy-checkpoint.md)
 - [providers-signed-url-refresh](providers-signed-url-refresh.md)

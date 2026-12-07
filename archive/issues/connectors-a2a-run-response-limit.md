@@ -18,12 +18,12 @@
 
 ## 建议下一步
 
-1. 按[有界传输](../docs/migration/modules/connectors.md#有界传输)在 `crates/connectors/src/a2a.rs` 实现 `BoundedA2aTransport`，由 [remediation `CN-4`](../docs/migration/tasks/remediation.md#cn-4) 施工。
+1. 按[有界传输](../../docs/migration/modules/connectors.md#有界传输)在 `crates/connectors/src/a2a.rs` 实现 `BoundedA2aTransport`，由 [remediation `CN-4`](../../docs/migration/tasks/remediation.md#cn-4) 施工。
 2. 收口条件：`cargo test -p connectors --locked --test a2a` 通过 `rejects_oversized_response_and_event`，断言超限后只发起一次 `GetTask`、用户消息只发送一次。
 
 ## 相关
 
-- [connectors 模块规格](../docs/migration/modules/connectors.md#a2a-远端团队)
-- [connectors 施工单](../docs/migration/tasks/connectors.md#t4-实现-a2a-远端团队客户端)
-- [remediation CN-4](../docs/migration/tasks/remediation.md#cn-4)
+- [connectors 模块规格](../../docs/migration/modules/connectors.md#a2a-远端团队)
+- [connectors 施工单](../../docs/migration/tasks/connectors.md#t4-实现-a2a-远端团队客户端)
+- [remediation CN-4](../../docs/migration/tasks/remediation.md#cn-4)
 - `crates/connectors/src/a2a.rs`

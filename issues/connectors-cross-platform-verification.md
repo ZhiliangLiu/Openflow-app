@@ -18,7 +18,7 @@ T2 的 stdio 测试和 T5 的真实浏览器测试目前只在 macOS 运行。�
 
 ## 建议下一步
 
-1. 与 [`connectors-mcp-stdio-test-server`](connectors-mcp-stdio-test-server.md) 共用 [remediation `CN-8`](../docs/migration/tasks/remediation.md#cn-8)：先完成可移植测试二进制，再在三平台运行。
+1. 与 [`connectors-mcp-stdio-test-server`](../archive/issues/connectors-mcp-stdio-test-server.md) 共用 [remediation `CN-8`](../docs/migration/tasks/remediation.md#cn-8)：先完成可移植测试二进制，再在三平台运行。
 2. 收口条件：`cargo test -p connectors --locked --test mcp` 与 `cargo test -p connectors --locked --test browser -- --ignored` 在 macOS、Windows、Linux 各自通过，结果表（系统版本、浏览器版本、遗留进程数为 0）附在变更说明中；未通过项修复后重跑，不留未登记的差异。
 
 ## 相关

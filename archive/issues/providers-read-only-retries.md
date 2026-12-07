@@ -16,15 +16,15 @@
 
 ## 建议下一步
 
-1. [PRV-1](../docs/migration/tasks/remediation.md#prv-1) 新增共享的只读重试辅助 `src/readonly.rs`：退避起点、两次重试、总期限、`Retry-After` 不超过剩余期限、取消。
-2. [PRV-3](../docs/migration/tasks/remediation.md#prv-3) 接入 `list_models`，[PRV-4](../docs/migration/tasks/remediation.md#prv-4) 接入模板报价与余额。
+1. [PRV-1](../../docs/migration/tasks/remediation.md#prv-1) 新增共享的只读重试辅助 `src/readonly.rs`：退避起点、两次重试、总期限、`Retry-After` 不超过剩余期限、取消。
+2. [PRV-3](../../docs/migration/tasks/remediation.md#prv-3) 接入 `list_models`，[PRV-4](../../docs/migration/tasks/remediation.md#prv-4) 接入模板报价与余额。
 3. 用 `wiremock` 覆盖一次成功、两次后成功、期限耗尽、取消、持续 5xx 和 `Retry-After` 超出期限。
 4. 收口条件：`cargo test -p providers --locked` 中上述用例通过。
 
 ## 相关
 
-- [providers 模块规格](../docs/migration/modules/providers.md)
-- [providers 施工单](../docs/migration/tasks/providers.md)
-- [修复施工单 PRV-1](../docs/migration/tasks/remediation.md#prv-1)
-- [修复施工单 PRV-3](../docs/migration/tasks/remediation.md#prv-3)
-- [修复施工单 PRV-4](../docs/migration/tasks/remediation.md#prv-4)
+- [providers 模块规格](../../docs/migration/modules/providers.md)
+- [providers 施工单](../../docs/migration/tasks/providers.md)
+- [修复施工单 PRV-1](../../docs/migration/tasks/remediation.md#prv-1)
+- [修复施工单 PRV-3](../../docs/migration/tasks/remediation.md#prv-3)
+- [修复施工单 PRV-4](../../docs/migration/tasks/remediation.md#prv-4)

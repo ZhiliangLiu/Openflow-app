@@ -16,13 +16,13 @@
 
 ## 建议下一步
 
-1. [PRV-1](../docs/migration/tasks/remediation.md#prv-1) 删除不带配置的 `register_plugin`，把带配置的登记改名为 `register_plugin`，并禁止由一项推导另一项。
+1. [PRV-1](../../docs/migration/tasks/remediation.md#prv-1) 删除不带配置的 `register_plugin`，把带配置的登记改名为 `register_plugin`，并禁止由一项推导另一项。
 2. 在 `tests/media_recovery.rs` 增加"连接修订变化而身份不变"与"身份变化而连接修订不变"两种用例。
 3. 收口条件：`cargo test -p providers --locked --test media_recovery` 通过，且 `rg "register_plugin_with_config" crates` 无结果。
 
 ## 相关
 
-- [providers 模块规格](../docs/migration/modules/providers.md)
-- [providers 施工单](../docs/migration/tasks/providers.md)
-- [修复施工单 PRV-1](../docs/migration/tasks/remediation.md#prv-1)
-- [plugins 模块规格](../docs/migration/modules/plugins.md)
+- [providers 模块规格](../../docs/migration/modules/providers.md)
+- [providers 施工单](../../docs/migration/tasks/providers.md)
+- [修复施工单 PRV-1](../../docs/migration/tasks/remediation.md#prv-1)
+- [plugins 模块规格](../../docs/migration/modules/plugins.md)

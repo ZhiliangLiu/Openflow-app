@@ -4,7 +4,7 @@
 
 ## 来龙去脉
 
-[workspace 模块规格](../docs/migration/modules/workspace.md#数据目录素材库与私有临时根)定义：`WorkspaceRoot::open_or_create`、`Workspace::create_private_directory`、`open_directory_root`、`read_limited`、`list_page`（`DirectoryPageRequest`、`DirectoryCursor`、`StaleCursor`）、`PrivateTemporaryRoot`（含 `sweep_abandoned`）和 `prepare_deletion_expecting`。旧版的数据目录创建、全局素材库读写与分页检索、浏览器资料目录均由 `app` 与 `connectors` 依赖这些接口。`crates/workspace/src/` 现有的 `WorkspaceRoot::open` 要求目录已存在，没有分页枚举，也没有私有临时根。
+[workspace 模块规格](../../docs/migration/modules/workspace.md#数据目录素材库与私有临时根)定义：`WorkspaceRoot::open_or_create`、`Workspace::create_private_directory`、`open_directory_root`、`read_limited`、`list_page`（`DirectoryPageRequest`、`DirectoryCursor`、`StaleCursor`）、`PrivateTemporaryRoot`（含 `sweep_abandoned`）和 `prepare_deletion_expecting`。旧版的数据目录创建、全局素材库读写与分页检索、浏览器资料目录均由 `app` 与 `connectors` 依赖这些接口。`crates/workspace/src/` 现有的 `WorkspaceRoot::open` 要求目录已存在，没有分页枚举，也没有私有临时根。
 
 ## 当前缺口
 
@@ -20,13 +20,13 @@
 
 ## 建议下一步
 
-1. [WS-1](../docs/migration/tasks/remediation.md#ws-1) 声明类型与错误，[WS-4](../docs/migration/tasks/remediation.md#ws-4) 实现上述方法与测试。
+1. [WS-1](../../docs/migration/tasks/remediation.md#ws-1) 声明类型与错误，[WS-4](../../docs/migration/tasks/remediation.md#ws-4) 实现上述方法与测试。
 2. 覆盖：逐级创建与权限 `0700`、链接拒绝、`read_limited` 两阶段上限、分页游标失效、两个进程并发时清扫不删对方持有锁的目录、强杀后可清除。
 3. 收口条件：`cargo test -p workspace --locked --test directories --test private_temporary` 通过。
 
 ## 相关
 
-- [workspace 模块规格](../docs/migration/modules/workspace.md#数据目录素材库与私有临时根)
-- [workspace 施工单](../docs/migration/tasks/workspace.md)
-- [修复施工单 WS-4](../docs/migration/tasks/remediation.md#ws-4)
-- [connectors 模块规格](../docs/migration/modules/connectors.md)
+- [workspace 模块规格](../../docs/migration/modules/workspace.md#数据目录素材库与私有临时根)
+- [workspace 施工单](../../docs/migration/tasks/workspace.md)
+- [修复施工单 WS-4](../../docs/migration/tasks/remediation.md#ws-4)
+- [connectors 模块规格](../../docs/migration/modules/connectors.md)

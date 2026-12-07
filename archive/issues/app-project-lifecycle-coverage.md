@@ -18,12 +18,12 @@ master 的首页支持选择空文件夹新建项目（独占写入 `画布1.jso
 
 ## 建议下一步
 
-1. 按[项目库操作](../docs/migration/modules/app.md#项目库操作)由 [remediation `APP-5`](../docs/migration/tasks/remediation.md#app-5) 施工。
+1. 按[项目库操作](../../docs/migration/modules/app.md#项目库操作)由 [remediation `APP-5`](../../docs/migration/tasks/remediation.md#app-5) 施工。
 2. 收口条件：`cargo test -p app --locked --test project_lifecycle` 覆盖新建（空/非空/带消息）、重定位、移除不删文件、离开等待与取消、丢弃后关闭。
 
 ## 相关
 
-- [app 模块规格](../docs/migration/modules/app.md#项目库操作)
-- [app 施工单](../docs/migration/tasks/app.md)
-- [remediation APP-5](../docs/migration/tasks/remediation.md#app-5)
+- [app 模块规格](../../docs/migration/modules/app.md#项目库操作)
+- [app 施工单](../../docs/migration/tasks/app.md)
+- [remediation APP-5](../../docs/migration/tasks/remediation.md#app-5)
 - `crates/app/src/project.rs`

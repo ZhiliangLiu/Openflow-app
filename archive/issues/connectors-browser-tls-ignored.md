@@ -17,12 +17,12 @@ Agent 或用户通过浏览器访问的 HTTPS 站点遭中间人攻击时不会�
 
 ## 建议下一步
 
-1. 按 [remediation `CN-1`](../docs/migration/tasks/remediation.md#cn-1) 改用 `Browser::connect_with_config` 并设 `ignore_https_errors: false`，证书错误映射为 `connectors.browser_navigation_failed`。
+1. 按 [remediation `CN-1`](../../docs/migration/tasks/remediation.md#cn-1) 改用 `Browser::connect_with_config` 并设 `ignore_https_errors: false`，证书错误映射为 `connectors.browser_navigation_failed`。
 2. 收口条件：`cargo test -p connectors --locked --test browser tls_errors_fail_navigation` 通过；`cargo test -p connectors --locked --test browser -- --ignored` 在 macOS 通过。
 
 ## 相关
 
-- [connectors 模块规格](../docs/migration/modules/connectors.md#浏览器与实时画面)
-- [connectors 施工单](../docs/migration/tasks/connectors.md#t5-浏览器工具与实时画面)
-- [remediation CN-1](../docs/migration/tasks/remediation.md#cn-1)
+- [connectors 模块规格](../../docs/migration/modules/connectors.md#浏览器与实时画面)
+- [connectors 施工单](../../docs/migration/tasks/connectors.md#t5-浏览器工具与实时画面)
+- [remediation CN-1](../../docs/migration/tasks/remediation.md#cn-1)
 - `crates/connectors/src/browser.rs`

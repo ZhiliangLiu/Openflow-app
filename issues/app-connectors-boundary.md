@@ -4,7 +4,7 @@
 
 ## 来龙去脉
 
-四份模块文档现在一致：`connectors` 不定义端口，审批由 `app` 登记；HTTP 出站只有 `connectors::WebClient` 的搜索、`fetch`、`download` 和 `request` 四类；插件 HTTP 限定在清单声明的主机内，项目包与聊天图片经 `WebClient::download`。代码尚未跟上：`WebClient` 没有 `download`、`request`（见 [`connectors-web-egress`](connectors-web-egress.md)），`app` 没有项目克隆、聊天图片导入和插件 `HostServices` 的 HTTP 适配。
+四份模块文档现在一致：`connectors` 不定义端口，审批由 `app` 登记；HTTP 出站只有 `connectors::WebClient` 的搜索、`fetch`、`download` 和 `request` 四类；插件 HTTP 限定在清单声明的主机内，项目包与聊天图片经 `WebClient::download`。代码尚未跟上：`WebClient` 没有 `download`、`request`（见 [`connectors-web-egress`](../archive/issues/connectors-web-egress.md)），`app` 没有项目克隆、聊天图片导入和插件 `HostServices` 的 HTTP 适配。
 
 ## 当前缺口
 

@@ -4,7 +4,7 @@
 
 ## 来龙去脉
 
-`runs` 表保存 `panic_observed_at` 与 `gpu_backend`，诊断包导出它们。模块规格规定 `PreviousRun::panic_observed()` 与 `LogHandle::set_gpu_backend(GpuBackend)`，见 [契约](../docs/migration/modules/logging.md#对外提供)。一次运行可能先捕获 panic、后来正常关闭，两条证据同时存在。
+`runs` 表保存 `panic_observed_at` 与 `gpu_backend`，诊断包导出它们。模块规格规定 `PreviousRun::panic_observed()` 与 `LogHandle::set_gpu_backend(GpuBackend)`，见 [契约](../../docs/migration/modules/logging.md#对外提供)。一次运行可能先捕获 panic、后来正常关闭，两条证据同时存在。
 
 ## 当前缺口
 
@@ -24,7 +24,7 @@
 
 ## 相关
 
-- [logging 模块规格 › 契约](../docs/migration/modules/logging.md#对外提供)
-- [logging 施工单](../docs/migration/tasks/logging.md)
-- 修复任务：[LOG-1](../docs/migration/tasks/remediation.md#log-1)、[LOG-3](../docs/migration/tasks/remediation.md#log-3)、[LOG-4](../docs/migration/tasks/remediation.md#log-4)
-- [运行证据实现](../crates/logging/src/contracts.rs)
+- [logging 模块规格 › 契约](../../docs/migration/modules/logging.md#对外提供)
+- [logging 施工单](../../docs/migration/tasks/logging.md)
+- 修复任务：[LOG-1](../../docs/migration/tasks/remediation.md#log-1)、[LOG-3](../../docs/migration/tasks/remediation.md#log-3)、[LOG-4](../../docs/migration/tasks/remediation.md#log-4)
+- [运行证据实现](../../crates/logging/src/contracts.rs)

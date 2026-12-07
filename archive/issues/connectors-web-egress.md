@@ -18,13 +18,13 @@
 
 ## 建议下一步
 
-1. 按[网页读取](../docs/migration/modules/connectors.md#网页读取)与[搜索与读取契约](../docs/migration/modules/connectors.md#搜索与读取契约)实现，由 [remediation `CN-5`](../docs/migration/tasks/remediation.md#cn-5) 施工。
+1. 按[网页读取](../../docs/migration/modules/connectors.md#网页读取)与[搜索与读取契约](../../docs/migration/modules/connectors.md#搜索与读取契约)实现，由 [remediation `CN-5`](../../docs/migration/tasks/remediation.md#cn-5) 施工。
 2. 收口条件：`cargo test -p connectors --locked --test web` 覆盖 `direct` 与 `system_proxy`、`download` 限额与 `https_only`、`request` 的主机列表与重定向出列表。
 
 ## 相关
 
-- [connectors 模块规格](../docs/migration/modules/connectors.md#网页读取)
-- [connectors 施工单](../docs/migration/tasks/connectors.md#t6-联网搜索与网页读取)
-- [remediation CN-5](../docs/migration/tasks/remediation.md#cn-5)
-- [app-connectors-boundary](app-connectors-boundary.md)
+- [connectors 模块规格](../../docs/migration/modules/connectors.md#网页读取)
+- [connectors 施工单](../../docs/migration/tasks/connectors.md#t6-联网搜索与网页读取)
+- [remediation CN-5](../../docs/migration/tasks/remediation.md#cn-5)
+- [app-connectors-boundary](../../issues/app-connectors-boundary.md)
 - `crates/connectors/src/web.rs`

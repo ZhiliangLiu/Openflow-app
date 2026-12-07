@@ -4,7 +4,7 @@
 
 ## 来龙去脉
 
-`master` 不跟踪用户的 `settings.json` 或项目目录。`workspace` 的旧格式测试使用 `crates/workspace/tests/fixtures/legacy-settings.json` 和 `legacy-project.zip`，两份都是按 `master` 的 `conf` 格式与项目布局合成的脱敏样本，[验收](../docs/migration/modules/workspace.md#验收与测试)据此编写。
+`master` 不跟踪用户的 `settings.json` 或项目目录。`workspace` 的旧格式测试使用 `crates/workspace/tests/fixtures/legacy-settings.json` 和 `legacy-project.zip`，两份都是按 `master` 的 `conf` 格式与项目布局合成的脱敏样本，[验收](../../docs/migration/modules/workspace.md#验收与测试)据此编写。
 
 ## 当前缺口
 
@@ -16,14 +16,14 @@
 
 ## 建议下一步
 
-1. 按 [WS-10](../docs/migration/tasks/remediation.md#ws-10) 的步骤，在 `master` 工作树用旧版 `conf` 包写出设置文件，用旧版 `fflate` 打包流程生成项目 ZIP，路径和内容全部为虚构值。
+1. 按 [WS-10](../../docs/migration/tasks/remediation.md#ws-10) 的步骤，在 `master` 工作树用旧版 `conf` 包写出设置文件，用旧版 `fflate` 打包流程生成项目 ZIP，路径和内容全部为虚构值。
 2. 把生成物放入 `crates/workspace/tests/fixtures/` 的新文件，重跑设置往返、项目列表、ZIP 展开和同名冲突测试。
 3. 收口条件：`cargo test -p workspace --locked --test settings --test archive` 使用新夹具通过，PR 说明写明生成命令、脱敏方式和未覆盖的旧字段。
 
 ## 相关
 
-- [workspace 模块规格](../docs/migration/modules/workspace.md#验收与测试)
-- [workspace 施工单](../docs/migration/tasks/workspace.md)
-- [修复施工单 WS-10](../docs/migration/tasks/remediation.md#ws-10)
-- [旧设置夹具](../crates/workspace/tests/fixtures/legacy-settings.json)
-- [旧项目包夹具](../crates/workspace/tests/fixtures/legacy-project.zip)
+- [workspace 模块规格](../../docs/migration/modules/workspace.md#验收与测试)
+- [workspace 施工单](../../docs/migration/tasks/workspace.md)
+- [修复施工单 WS-10](../../docs/migration/tasks/remediation.md#ws-10)
+- [旧设置夹具](../../crates/workspace/tests/fixtures/legacy-settings.json)
+- [旧项目包夹具](../../crates/workspace/tests/fixtures/legacy-project.zip)
