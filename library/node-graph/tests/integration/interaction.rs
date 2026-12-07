@@ -34,6 +34,7 @@ use crate::support_host::node_with_port;
 use crate::support_host::open_host;
 use crate::support_host::screen_world;
 use crate::support_host::selection_of;
+use crate::support_host::viewport as make_viewport;
 
 fn node(id: &str, x: f32, y: f32, width: f32, height: f32) -> GraphNode {
     let mut node = GraphNode::default();
@@ -325,6 +326,74 @@ fn marquee_selects_partially_overlapping_nodes(cx: &mut TestAppContext) {
         })
         .expect("marquee selection");
     assert_eq!(selected_node_ids(&last), vec![NodeId::new("c")]);
+}
+
+fn connection_fixture(distance: f32) -> (Vec<GraphNode>, Vec<GraphEdge>) {
+    let (a, _) = node_with_port(
+        "a",
+        Point::new(0.0, 0.0),
+        Size::new(40.0, 20.0),
+        "out",
+        PortSide::Right,
+        10.0,
+    );
+    let (b, _) = node_with_port(
+        "b",
+        Point::new(40.0, distance),
+        Size::new(40.0, 20.0),
+        "in",
+        PortSide::Left,
+        10.0,
+    );
+    (vec![a, b], vec![])
+}
+
+fn assert_screen_snap_radius(cx: &mut TestAppContext, zoom: f32) {
+    let (nodes, edges) = connection_fixture(200.0 / zoom);
+    let (host, cx) = open_host(cx, nodes, edges);
+    host.update(cx, |host, cx| {
+        host.viewport = make_viewport(Point::new(100.0, 100.0), zoom);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let start = (100.0 + 40.0 * zoom, 100.0 + 10.0 * zoom);
+    let target_y = 100.0 + (200.0 / zoom + 10.0) * zoom;
+    for (gap, expected) in [(10.0, true), (30.0, false)] {
+        clear_events(&host, cx);
+        drag(cx, start, (start.0, target_y - gap), 3);
+        let connected = events(&host, cx)
+            .iter()
+            .any(|event| matches!(event, GraphEvent::Connected { .. }));
+        assert_eq!(connected, expected, "zoom {zoom} gap {gap}");
+    }
+}
+
+#[gpui_kit::test]
+fn connection_snap_radius_is_screen_constant_at_min_zoom(cx: &mut TestAppContext) {
+    assert_screen_snap_radius(cx, 0.2);
+}
+
+#[gpui_kit::test]
+fn connection_snap_radius_is_screen_constant_at_max_zoom(cx: &mut TestAppContext) {
+    assert_screen_snap_radius(cx, 8.0);
+}
+
+#[gpui_kit::test]
+fn huge_connection_radius_is_bounded(cx: &mut TestAppContext) {
+    let (nodes, edges) = connection_fixture(200.0);
+    let (host, cx) = open_host(cx, nodes, edges);
+    host.update(cx, |host, cx| {
+        host.config.connection_radius = 1e30;
+        host.viewport = make_viewport(Point::new(100.0, 100.0), 1.0);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    drag(cx, (140.0, 110.0), (140.0, 280.0), 3);
+    assert!(
+        events(&host, cx)
+            .iter()
+            .any(|event| matches!(event, GraphEvent::Connected { .. }))
+    );
 }
 
 #[gpui_kit::test]
