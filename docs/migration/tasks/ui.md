@@ -46,10 +46,10 @@
 - `UI-12` 需要 `UI-11a`（独立于 `UI-11b` 先行合入）。
 - `UI-11b` 需要 `UI-9`、`UI-11a`、`UI-12` 以及 [node-graph 施工单 T10](node-graph.md#t10-宿主交互与连线表现扩展)。
 - `UI-14`、`UI-15a`、`UI-16`、`UI-17`、`UI-18`、`UI-19`、`UI-20`、`UI-21` 需要波次 3c（`UI-11b`、`UI-12`、`UI-13`、`UI-10`）；其中括号内为对应的 `app` 真实实现任务，合入前可依据 `U1` 契约桩与 `U9` 测试夹具开工。
-- `UI-15b` 需要 `UI-15a` 及 `app` 的 `U2`、`U3`、`U4`。
+- `UI-15b` 需要 `UI-15a` 及 `app` 的 `U2`、`U3`、`U4`、`U11`。
 - `UI-22`、`UI-23`、`UI-24`、`UI-25` 需要波次 4b 及对应业务模块（`media`、`plugins`、`local-models`、`scene`、`trumanmap`）与其 `app` 装配交付。
 - `UI-26` 需要波次 4b（原生菜单与打包不依赖未交付模块；波次 5 接入后无需返工）。
-- `UI-27` 需要全部前置任务。
+- `UI-27` 在波次 0–4b 和 `UI-26` 完成后先执行首轮验收。波次 5 合入后复跑最终验收，并核对波次 5 的真实能力。
 
 | 波次 | 同波可并行任务 | 开工前须已合入 | 跨模块前置（[app 施工单 §9](app.md#9-界面支撑接口) 等） |
 |---|---|---|---|
@@ -62,14 +62,14 @@
 | 4a | `UI-14` 文档面板与全文搜索替换、`UI-15a` 会话转录模型与百万字基准、`UI-16` 素材库与图像查看器、`UI-17` 运行编排与生成节点/费用确认/B3、`UI-18` 设置外壳/外观/通用/个性化/开发者/关于、`UI-19` 文字与媒体模型/余额、`UI-20` 连接器设置、`UI-21` 日志与诊断 | 波次 3c | `UI-14` 需 `U5`/`U10`；`UI-16` 需 `U7`；`UI-17` 需 `U8`；`UI-18` 个性化需 `U11`；`UI-19` 需 `U4`；`UI-20` 完整操作随 [`issues/app-connectors-integration.md`](../../../issues/app-connectors-integration.md) |
 | 4b | `UI-15b` AI 助手完整视图（卡片、输入框、历史、自动化） | `UI-15a` | `U2`、`U3`、`U4`、`U11`（`agentNodeTools`） |
 | 5 | `UI-22` 视频/音频播放与媒体节点、`UI-23` 插件页与 `UiTree`、`UI-24` FFmpeg 与本地模型设置、`UI-25` 3D 预览与白模预演 | 波次 4b | `media`、`plugins`、`local-models`、`scene`、`trumanmap` 及各自 `app` 装配 |
-| 6 | `UI-26` 原生菜单、窗口状态、单实例、协议链接与打包更新、`UI-27` 最终验收 | `UI-26` 需波次 4b；`UI-27` 需全部 | 全部模块验收通过 |
+| 6 | `UI-26` 原生菜单、窗口状态、单实例、协议链接与打包更新 → `UI-27` 验收 | 首轮需波次 0–4b 和 `UI-26`；完整验收另需波次 5 | 首轮所用 `app` 接口及 `node-graph` T10 已验收；`UI-20` 按自身可用性条件验收 |
 
 **文件归属与防冲突规则**：
 
 - 共享清单与入口文件（根 `Cargo.toml`、`Cargo.lock`、`crates/ui/Cargo.toml`、`crates/ui/src/main.rs`、`crates/ui/src/ui.rs` 及各同级父模块文件 `src/{state,shell,home,workspace,canvas,document,agent,settings}.rs`、`src/canvas/nodes.rs`）**只由 `UI-1` 修改**（`main.rs` 仅在 `UI-26` 接入单实例转发时再做一次明确修改）。`UI-1` 一次性创建全部源码桩文件、预声明全部跨波次 `pub(crate)` 分发签名（节点体分发、设置分区分发、菜单与窗口守卫入口、左栏素材与视频查看器入口）及全部 21 个空词条文件 `crates/ui/locales/<area>.yml`；后续任何任务都只填充自己的文件，绝不修改共享清单或跨任务文件。
 - 词条防冲突：每个任务只编辑自己专属的 `crates/ui/locales/<area>.yml`（如 `errors.yml`、`shell.yml`、`home.yml`、`canvas.yml`、`local_models.yml`），使用 `rust-i18n` 的 `_version: 2` 格式在编译期合并，避免并行合并冲突。
 - `Cargo.lock` 串行：`UI-1` 更新锁文件前先同步 `rust` 分支最新的 `Cargo.lock`；与 `tasks/app.md` 的 `U1` 串行更新锁文件。
-- 合并策略：每波结束后由 `ui` 负责人依次合并本波分支并执行本波全部任务的「完成条件」，波次 6 结束后运行 [§7 最终验收](#7-最终验收)。
+- 合并策略：每波结束后由 `ui` 负责人依次合并本波分支并执行本波全部任务的「完成条件」，按 [§7 最终验收](#7-最终验收) 分别记录首轮与波次 5 合入后的证据。
 
 ## 4. 最终文件树
 
@@ -168,8 +168,8 @@ flowchart LR
 
 | 路径 | 动作 | 说明 |
 |---|---|---|
-| `Cargo.toml` | 修改 | 在 `[workspace.dependencies]` 追加 `rust-i18n = "4"`（复用锁文件 `4.2.4`）、`rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "tokio"] }`（2026-12-08 核查 `0.18.0`，MIT）、`tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }`（复用锁文件 `1.54.1`）、`image = "0.25"`（复用锁文件 `0.25.10`） |
-| `Cargo.lock` | 修改 | 由 `cargo update -p rfd` 生成，不手改 |
+| `Cargo.toml` | 修改 | 在 `[workspace.dependencies]` 追加 `rust-i18n = "4"`（复用锁文件 `4.2.4`）、`rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }`（2026-12-08 核查 `0.18.0`，MIT）、`tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }`（复用锁文件 `1.54.1`）、`image = "0.25"`（复用锁文件 `0.25.10`） |
+| `Cargo.lock` | 修改 | 依赖写入清单后运行 `cargo build -p ui`，由 Cargo 更新锁文件；随后以 `--locked` 验证 |
 | `crates/ui/Cargo.toml` | 修改 | 声明 `[lib] name = "ui" path = "src/ui.rs"` 与 `[[bin]] name = "openflow" path = "src/main.rs"`；依赖 `app`、`logging`、`theme`、`node-graph`、`rich-text`、`gpui-kit`（workspace + `features = ["assets", "syntect"]`）、`tokio`、`rust-i18n`、`rfd`、`serde`、`serde_json`、`image`；开发依赖 `gpui-kit`（workspace + `features = ["test-support"]`）、`app`（workspace + `features = ["test-support"]`）、`insta` |
 | `crates/ui/src/main.rs` | 修改 | 解析 `CliArgs` 并调用 `ui::run` |
 | `crates/ui/src/ui.rs` | 创建 | 库根：`rust_i18n::i18n!("locales", fallback = "en")`、全部模块声明、`run(CliArgs)` 启动管线（调用 `shell::menu_and_window` 预声明桩） |
@@ -2205,8 +2205,8 @@ pub struct TrumanMapNodeView { }
 
 ### UI-26 原生菜单、窗口状态、单实例、协议链接与打包更新界面
 
-- **目的**　补齐原生桌面集成：跨平台原生菜单栏（严格先 `cx.bind_keys` 后 `cx.set_menus`）、窗口几何恢复与防越界、关闭未保存询问、单实例与 `openflow://` 冷热启动排队，以及按安装渠道呈现的应用更新界面与打包配置。
-- **前置**　波次 4b；阅读 `master:apps/desktop/src/{index.ts,protocol.ts}` 与 [迁移计划 §3.2](../MIGRATION_PLAN.md#32-发行与旧数据目录)。
+- **目的**　补齐原生桌面集成：跨平台原生菜单栏（严格先 `cx.bind_keys` 后 `cx.set_menus`）、窗口几何恢复与防越界、关闭未保存询问、单实例与 `openflow://` 冷热启动排队，以及按安装渠道呈现的应用更新界面。发布脚本与签名产物由[发行验收](../../../issues/ui-platform-verification.md)跟踪。
+- **前置**　波次 4b；先解决 [UI 规格待定问题](../modules/ui.md#待定问题)中的单实例 IPC 选型。阅读 `master:apps/desktop/src/{index.ts,protocol.ts}` 与 [迁移计划 §3.2](../MIGRATION_PLAN.md#32-发行与旧数据目录)。
 - **文件**
 
 | 路径 | 动作 | 说明 |
@@ -2234,7 +2234,7 @@ pub fn clamp_window_bounds(
   1. 填充 `UI-1` 已在 `crates/ui/src/shell/menu_and_window.rs` 预声明的全部 `pub(crate)` 桩（无需修改 `ui.rs`）：`sync_keymap_and_menus` 在每次启动、用户在设置中修改快捷键或切换 `ui.language` 时，**先**重新调用 `cx.bind_keys(...)`，**再**调用 `cx.set_menus(...)`（Windows/Linux 同步更新 `AppMenuBar`），确保菜单项右侧显示的快捷键与实际按键行为永不漂移；所有菜单项派发与工具栏/右键菜单完全相同的 GPUI `Action`。
   2. 窗口几何：启动时从 `ui.window` 恢复位置、尺寸与全屏标志，经 `clamp_window_bounds` 保证最小 960×600 且标题栏位于当前在线显示器可见区内；窗口移动/缩放防抖写入 `ui.window`。
   3. 窗口关闭守卫：捕获窗口关闭事件；若存在未保存文档或画布保存失败，弹窗三选（「保存」「不保存」「取消」），取消留在窗口，其余执行 `App::shutdown` 有界刷盘日志后退出（无托盘常驻）。
-  4. 单实例与 `openflow://` 链接：启动时检查单实例锁/IPC，第二实例把 `CliArgs` 与 `openflow://` 链接转发给已运行实例（取消最小化并激活窗口）后退出；冷启动链接存入待处理队列，待首页与 `AppState` 就绪后逐条交给 `app` 处理与用户确认。
+  4. 单实例与 `openflow://` 链接：启动时检查单实例锁/IPC，第二实例把 `CliArgs` 与 `openflow://` 链接转发给已运行实例，收到接收确认才退出码 0。未确认时报告错误；已运行实例取消最小化并激活窗口。冷启动链接排队到首页与 `AppState` 就绪后按序派发。插件装配尚不可用时显示提示，真实安装在 `UI-23` 与 `app` 装配就绪后走业务校验与用户确认。
   5. 更新界面：按 [迁移计划 §3.2](../MIGRATION_PLAN.md#32-发行与旧数据目录) 区分 macOS DMG/tar.gz、Windows NSIS、Linux AppImage 与 Linux `.deb`（`.deb` 隐藏应用内下载，仅显示系统包管理器升级指引）；在「关于」中展示当前数据目录并支持旧数据根并存提示。
 - **注意事项与陷阱**
   - `cx.set_menus` 在调用瞬间快照键位映射：如果在 `cx.set_menus` 之后才调用 `cx.bind_keys`，原生菜单将不显示也不响应快捷键。
@@ -2256,15 +2256,15 @@ pub fn clamp_window_bounds(
 | `update.check` | Check for updates | 检查更新 | — |
 | `update.deb_managed` | Updates are managed by your system package manager. | 当前安装由系统包管理器管理，请通过系统更新升级。 | — |
 
-- **测试**　`crates/ui/tests/desktop_integration.rs`：覆盖越界坐标钳制与最小 960×600、切换语言调用 `sync_keymap_and_menus` 更新菜单标签、冷启动 `openflow://` 队列在就绪前不派发且就绪后按序派发、关闭窗口有未保存编辑时点击「取消」不关闭、`.deb` 渠道文案断言。
+- **测试**　`crates/ui/tests/desktop_integration.rs`：覆盖越界坐标钳制与最小 960×600、切换语言调用 `sync_keymap_and_menus` 更新菜单标签、冷启动 `openflow://` 队列在就绪前不派发且就绪后按序派发、插件未装配时禁止执行安装、第二实例转发成功和未收到确认的结果、关闭窗口有未保存编辑时点击「取消」不关闭、`.deb` 渠道文案断言。
 - **完成条件**　`cargo test -p ui --test desktop_integration --locked` 全绿。
 
 ---
 
 ### UI-27 最终验收、静态扫描与全平台核对
 
-- **目的**　执行端到端集成验收（含 [`issues/canvas-app-ui-integration.md`](../../../issues/canvas-app-ui-integration.md) 联调收口）、静态规则扫描（依赖边、GPUI 单版本、硬编码颜色与 `px(`、i18n 完整性）、真实窗口双性能基准核对、58 屏明暗原型逐屏核对与三平台手测清单，确认 `ui` 达到交付标准。
-- **前置**　波次 0–6 全部前置任务完成。
+- **目的**　验证真实业务联调、源码静态规则、双性能预算、原型与平台行为。用同一套回归检查验证首轮与波次 5 接入后的交付。
+- **前置**　首轮为波次 0–4b 与 `UI-26` 已完成，且所用 `app` 接口及 `node-graph` T10 已验收。`UI-20` 尚未装配的操作验证不可用提示。完整验收另需波次 5 已完成，连接器真实操作的补验见 [连接器联调](../../../issues/app-connectors-integration.md)。
 - **文件**
 
 | 路径 | 动作 | 说明 |
@@ -2277,7 +2277,7 @@ pub fn clamp_window_bounds(
   1. 编写 `crates/ui/tests/e2e_acceptance.rs`，完整覆盖 [`issues/canvas-app-ui-integration.md`](../../../issues/canvas-app-ui-integration.md) 列出的真实联调项（剪贴板令牌过期/跨项目/撤销、拖动复制同批撤销、测量完成前布局与取消、磁盘冲突重载、最后画布保护）以及全链路用户旅程（A5 → A4 新建 → B1 画布编辑/运行/B3 核对 → C1/C3 文档编辑/冲突 → C4/C7 素材拖入 → AI 助手流式/审批/提问 → D 设置改主题缩放并持久化）。
   2. 编写 `crates/ui/tests/style_hygiene.rs` 执行源码静态扫描，并在关键视图结构稳定后补齐 `insta` 布局快照。
   3. 运行 [§7 最终验收](#7-最终验收) 的全部自动化命令与双性能基准（`canvas_bench`、`chat_bench`），记录真实机器帧耗时与冷启动时间。
-  4. 按原型帧索引（A1–A8、B1–B3、C1–C11、D1–D37，共 58 屏 × 明暗两版 = 116 帧）逐屏截图核对；在 macOS、Windows、Linux 真机完成真人输入法拼音组合、高 DPI、原生菜单、快捷键、`openflow://` 协议链接、单实例及安装/升级/卸载/旧数据根保留手测，并将手测平台与结果记录在交付说明中。
+  4. 按 [§7 的覆盖范围](#7-最终验收) 核对亮暗截图和平台手测，记录测试环境、帧 ID、结果与缺少证据的项目。
   5. 若所有联调项通过，按 `issues/AGENTS.md` 关闭并归档 [`issues/canvas-app-ui-integration.md`](../../../issues/canvas-app-ui-integration.md)。
 - **注意事项与陷阱**
   - `style_hygiene.rs` 仅对白名单物理几何常量（画布世界坐标、1 px 细线、窗口最小尺寸 960×600、基准字号 `style.font.size_md.as_f32() * scale / 100.0`）放行 `px(...)`，其余一律报错；并断言 `crates/ui/` 下不存在任何 `mod.rs` 文件、视图层不存在 `motion.rs` 之外的自建动画循环定时器。
@@ -2285,11 +2285,21 @@ pub fn clamp_window_bounds(
 - **日志**　无新增业务日志（测试文件按需验证日志不含密钥/路径/用户正文）。
 - **i18n**　无新增词条（`i18n.rs` 测试做最终全量键与错误码扫描）。
 - **测试**　`crates/ui/tests/e2e_acceptance.rs` 与 `crates/ui/tests/style_hygiene.rs`。
-- **完成条件**　§7 全部命令退出码 0；双基准全部满足 [ui 规格 › 性能设计](../modules/ui.md#性能设计) 预算表；116 帧视觉核对与三平台手测记录完整。
+- **完成条件**　按 §7 覆盖范围验证并据实报告。所需证据齐全、检查全部通过时，才可报告相应范围的验收通过。
 
 ## 7. 最终验收
 
-执行以下全部命令并确认退出码均为 0：
+首轮与完整交付共用下方命令和性能预算。首轮以波次 0–4b、`UI-26` 及其依赖为准，逐项运行这些任务的完成条件。波次 5 合入后运行 `UI-22`–`UI-25` 的完成条件，再复跑本节全部命令与人工检查。
+
+| 验收项 | 首轮 | 波次 5 合入后 |
+|---|---|---|
+| 原型 | 核对 A1–A8、B1–B3、C1–C5、C7–C11、D1–D33、D35–D37 的亮暗截图，共 114 帧。D5/D9 未装配的操作验证清楚的不可用提示，记录原型差异。 | 补核 C6 的亮暗截图，确保 116 帧均有对照记录；复核受新能力影响的既有帧。 |
+| 依赖未就绪 | 验证 C6 入口、媒体节点、插件、FFmpeg/本地模型、3D 与白模预演按规格呈现降级，且节点与项目数据保持原样。 | 验证真实媒体、插件、本地模型、3D 与白模预演；按连接器联调 issue 补验已接入的操作。 |
+| 真实环境 | 运行千节点画布和百万字对话双基准，完成首轮功能的三平台手测。 | 复跑双基准与受影响的手测路径。 |
+
+缺少真实窗口、原型访问或目标平台时，分别在 [真实窗口性能](../../../issues/ui-real-window-performance.md)、[原型对照](../../../issues/ui-prototype-verification.md)、[平台和发行验收](../../../issues/ui-platform-verification.md) 的范围内报告待验证项。自动化用例通过可独立记录；人工证据缺失时，对应验收项仍待验证。
+
+执行以下命令并确认退出码均为 0：
 
 ```sh
 cargo fmt --check
@@ -2311,11 +2321,11 @@ git diff --check
 | 格式、Lint 与零警告 | `cargo fmt --check`、`cargo clippy -p ui --all-targets --locked -- --deny warnings` |
 | 静态卫生与设计规范 | `cargo test -p ui --test style_hygiene --locked`（零 `mod.rs`、零硬编码颜色、零非几何 `px(`、零视图散落动画定时器、零 `std::fs`、零注释、无误用 `Link`） |
 | 多语言完整性 | `cargo test -p ui --test i18n --locked`（全量 `t!` 键、全部业务稳定错误码 `error.<code>`、全部阶段码 `task.stage.<code>`、占位符一致、无 `...`、英文无中文） |
-| 全屏幕功能、动效与交互脚本 | `cargo test -p ui --locked`（覆盖 A1–A8、B1–B3、C1–C11、D1–D37、焦点与 Escape、IME `TestInput` 组合、85%–125% `rem` 缩放、主题切换保持缩放、`reduced_motion` 降级与空闲零重绘、取消与删除确认） |
+| 全屏幕功能、动效与交互脚本 | `cargo test -p ui --locked`（覆盖所属交付范围内的屏幕和降级、焦点与 Escape、IME `TestInput` 组合、85%–125% `rem` 缩放、主题切换保持缩放、`reduced_motion` 降级与空闲零重绘、取消与删除确认） |
 | 画布 1000 节点 + 引用性能 | `cargo test -p ui --test canvas_projection --locked` + `canvas_bench --nodes 1000 --edges 3000 --bench --check-budget`（p95 ≤ 16.7 ms、p99 ≤ 33 ms、首帧 ≤ 500 ms、单命令投影 ≤ 2 ms、全选 ≤ 50 ms） |
 | AI 百万字流式性能 | `cargo test -p ui --test agent_transcript --locked` + `chat_bench --chars 1000000 --rate 6000 --bench --check-budget`（流式与滚动与按键 p95 ≤ 16.7 ms、打开末屏 ≤ 300 ms、输入框零流式通知） |
 | 真实 `app`/`canvas` 联调 | `cargo test -p ui --test e2e_acceptance --locked`（覆盖 [`issues/canvas-app-ui-integration.md`](../../../issues/canvas-app-ui-integration.md) 全部缺口） |
-| 视觉与三平台手测（CI 环境外） | 116 帧明暗原型逐屏截图对照；macOS / Windows / Linux 真机 IME 拼音组合、高 DPI、原生菜单、协议链接、单实例与打包安装/升级/卸载记录 |
+| 视觉与三平台手测（CI 环境外） | 按本节范围核对明暗帧；记录 macOS / Windows / Linux 真机 IME 拼音组合、高 DPI、原生菜单、快捷键、协议链接、单实例与打包安装/升级/卸载结果 |
 
 ## 8. 待定问题
 

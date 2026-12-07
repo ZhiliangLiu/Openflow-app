@@ -167,9 +167,9 @@ git diff --check
 
 ### 依赖图与并行波次
 
-- 依赖关系：`U2`、`U3`、`U4`、`U5`、`U6`、`U7`、`U8`、`U9`、`U10`、`U11` 均仅依赖 `U1`；`U12` 依赖 `U2`–`U11`。
-- 共享文件（`Cargo.toml`、`Cargo.lock`、`src/app.rs`、`src/contracts.rs`、`src/runtime.rs`、`src/startup.rs`、`src/project.rs`、`src/project_library.rs`、`src/watcher.rs`、`src/save.rs`、`src/platform_entry.rs`、`src/media_generation.rs`、`src/adapters/{connector_approvals,run_admission,model_stream,media_provider_plugin}.rs`）全部由波次 1 的 `U1` 唯一编辑；此外 `U1` 在波次 1 结束前为 `src/tasks.rs` 预置方法桩签名、为 `src/adapters/tool_provider.rs` 接入 `Weak<Shared>` 构造参数，并为波次 2 每个新模块预置可编译桩和跨模块 `pub(crate)` 钩子。波次 2 仅在波次 1 合入后启动，因此 `U1` 对 `tasks.rs` 和 `tool_provider.rs` 的前置改动与波次 2 的 `U2`/`U11` 零并发冲突。
-- 波次 2 的 10 个任务（`U2`–`U11`）文件集合两两完全不相交，可由 10 个子 agent 并行执行。
+- 依赖关系：`U2`–`U9`、`U11` 依赖 `U1`。在 `U5` 合入后启动 `U10`，复用实际文档锁与编解码器。`U12` 依赖 `U2`–`U11`。
+- 共享文件（`Cargo.toml`、`Cargo.lock`、`crates/workspace/src/settings.rs`、`src/app.rs`、`src/contracts.rs`、`src/runtime.rs`、`src/startup.rs`、`src/project.rs`、`src/project_library.rs`、`src/watcher.rs`、`src/save.rs`、`src/platform_entry.rs`、`src/media_generation.rs`、`src/adapters/{connector_approvals,run_admission,model_stream,media_provider_plugin}.rs`）全部由波次 1 的 `U1` 唯一编辑；此外 `U1` 在波次 1 结束前为 `src/tasks.rs` 预置方法桩签名、为 `src/adapters/tool_provider.rs` 接入 `Weak<Shared>` 构造参数，并为波次 2 每个新模块预置可编译桩和跨模块 `pub(crate)` 钩子。波次 2 仅在波次 1 合入后启动，因此 `U1` 对 `tasks.rs` 和 `tool_provider.rs` 的前置改动与波次 2 的 `U2`/`U11` 零并发冲突。
+- 波次 2 的任务各有独占文件。`U2`–`U9` 与 `U11` 可并行，`U10` 以已合入 `U5` 的分支为基线，可与其余仍在执行的任务并行。
 - 合并策略：波次 1 合入后分发波次 2；每个子 agent 只提交自己清单内的路径；波次 3 的 `U12` 负责合并、执行跨模块联调测试、按 `code-review-skill` 复核并跑通最终验收命令。
 
 | 波次 | 任务 | 前置 | 独占文件所有权 |
@@ -183,7 +183,7 @@ git diff --check
 | 2 | U7 全局素材库与画布素材互转 | U1 | `crates/app/src/asset_library.rs`、`crates/app/tests/asset_library.rs` |
 | 2 | U8 画布运行编排、报价与费用确认 | U1 | `crates/app/src/canvas_run.rs`、`crates/app/tests/canvas_run.rs` |
 | 2 | U9 界面测试支撑 | U1 | `crates/app/src/test_support.rs`、`crates/app/tests/test_support_smoke.rs` |
-| 2 | U10 项目全文搜索与替换 | U1 | `crates/app/src/text_search.rs`、`crates/app/tests/text_search.rs` |
+| 2 | U10 项目全文搜索与替换 | U5 合入 | `crates/app/src/text_search.rs`、`crates/app/tests/text_search.rs` |
 | 2 | U11 个性化文档、本地记忆与节点工具权限 | U1 | `crates/app/src/personalization.rs`、`crates/app/src/adapters/{tool_provider,skill_catalog}.rs`、`crates/app/tests/personalization.rs` |
 | 3 | U12 合并复核与整体验收 | U2–U11 | 跨模块联调验证、根 `Cargo.lock` 终审与整体验收 |
 
@@ -192,9 +192,10 @@ git diff --check
 | 文件 | 职责 |
 |---|---|
 | `crates/app/Cargo.toml`、`Cargo.lock` | 声明 `test-support` 特性与可选 `tempfile` 依赖 |
+| `crates/workspace/src/settings.rs` | `SettingsStore::set_many_if` 与设置批次原子性测试，由 U1 独占 |
 | `crates/app/src/app.rs` | 注册 8 个新业务模块与条件编译 `test_support` 模块 |
 | `crates/app/src/contracts.rs` | 重导出业务类型、扩展 `SettingsPatch::{with_path, paths}`、`CanvasId`/`DocumentId` 的 `as_u64` 与 `Display`、`SaveToAssets::{output_id, with_output_id}`、`AssetSort::Size`、公开全部新结构体/枚举、`project_export_file_name`、`ApprovalRequest::GenerationCost` 与 `AppEvent` 新变体 |
-| `crates/app/src/runtime.rs`、`startup.rs` | 扩展 `Shared`（余额缓存、报价缓存、个性化写锁、测试供应商注入槽）与 `Project`（文档表、节点运行状态表）；`update_settings` 同时应用 `SettingsPatch::values()` 与 `paths()` |
+| `crates/app/src/runtime.rs`、`startup.rs` | 扩展 `Shared`（余额缓存、报价缓存、个性化写锁、测试供应商注入槽）与 `Project`（文档表、节点运行状态表）；`update_settings` 经 `SettingsStore::set_many_if` 原子提交 `SettingsPatch::values()` 与 `paths()` |
 | `crates/app/src/project.rs`、`project_library.rs`、`watcher.rs`、`save.rs`、`platform_entry.rs`、`media_generation.rs` | 挂接 `ProjectsChanged`、文档外部变更与关闭/文件操作协调、画布运行取消与未结束媒体任务恢复、目标挂接与测试替身挂钩 |
 | `crates/app/src/adapters/{connector_approvals,run_admission,model_stream,media_provider_plugin}.rs` | 补齐 `GenerationCost` 分支匹配；提升 `AgentManager`/`for_handle`/`ensure_current_project` 为 `pub(crate)` 并新增 `runtime()`、`close_session_by_file` 与向 `AppToolProvider` 注入 `Weak<Shared>`；`model_stream` 读取 `settings.customProviders` 与测试文本供应商挂钩；`media_provider_plugin` 读取 `settings.mediaProviderConfigs` |
 | `crates/app/src/tasks.rs` | 同步读取待处理提问/审批、`GenerationCost` 审批生命周期、50 ms 进度事件合并 |
@@ -227,13 +228,14 @@ ui ─AppHandle─▶ contracts / runtime
 
 ### U1 脚手架、重导出与公共契约
 
-- **目的**　一次性建立所有共享类型、重导出、生命周期钩子与可编译模块桩，使波次 2 的 10 个子任务可在互不重叠的文件上并行推进并独立通过 `cargo build -p app`。
+- **目的**　一次性建立所有共享类型、重导出、生命周期钩子与可编译模块桩，使波次 2 的任务按依赖顺序进入各自的独占文件，并可独立通过 `cargo build -p app`。
 - **前置**　第 8 节验收通过。对照 [app 模块规格](../modules/app.md#契约contracts) 以及 `crates/{types,workspace,canvas,agent,providers}/src/contracts.rs` 逐项核对重导出符号。
 - **文件**
+  - 修改：`crates/workspace/src/settings.rs`（按 [workspace 设置契约](../modules/workspace.md#设置文件与项目列表) 实现 `SettingsStore::set_many_if` 与原子性单元测试）。
   - 修改：`crates/app/Cargo.toml`、`Cargo.lock`（将 `tempfile = { version = "3", optional = true }` 加入 `[dependencies]`，添加 `[features] test-support = ["dep:tempfile"]`，保持 `[dev-dependencies]` 兼容）。
   - 修改：`crates/app/src/app.rs`（声明新模块 `agent_queries`、`asset_library`、`canvas_run`、`documents`、`personalization`、`project_overview`、`provider_settings`、`text_search` 及 `#[cfg(feature = "test-support")] pub mod test_support;`）。
   - 修改：`crates/app/src/contracts.rs`（添加全部新 `pub use` 重导出、`SettingsPatch` 扩展 `pub fn with_path(mut self, path: Vec<String>, value: Value) -> Self` 与 `pub fn paths(&self) -> &[(Vec<String>, Value)]`、`CanvasId` 与 `DocumentId` 添加 `pub fn as_u64(self) -> u64` 与 `impl std::fmt::Display`、`SaveToAssets` 含 `pub output_id: Option<String>` 与 `pub fn with_output_id(mut self, output_id: String) -> Self`、`AssetSort` 含 `Name`/`ModifiedNewest`/`Size`、`apply_text_provider_settings` 与 `apply_media_provider_settings` 按值接收 `expected: SettingsRevision`、`pub fn project_export_file_name(name: &str) -> String`、`ApprovalRequest::GenerationCost`、`AppEvent` 新增变体 `ProjectsChanged`/`DocumentSaved`/`DocumentSaveFailed`/`DocumentReloaded`/`NodeRunChanged`、`AppSnapshot::documents()`、`GenerationRequest::{with_target, target}`、以及全部新公开结构体与枚举）。
-  - 修改：`crates/app/src/runtime.rs`、`crates/app/src/startup.rs`（在 `Shared` 中新增余额缓存容器、报价缓存容器、个性化文档写锁、以及 `#[cfg(feature = "test-support")]` 脚本化文本/媒体供应商注入槽；在 `Project` 中新增已打开文档索引与画布运行状态索引；`AppHandle::subscribe()` 填充 `AppSnapshot::documents()`；在 `startup.rs` 的 `AppHandle::update_settings` 中先校验 `patch.paths()` 不含空路径段否则返回 `WorkspaceError::InvalidSettingsValue`，在 `patch.values().is_empty() && patch.paths().is_empty()` 时仅核对修订，否则依次将 `patch.values()`（`&[key.as_str()]`）与 `patch.paths()`（`&segments`）经 `store.set_if` 写入并保留全部兄弟键与未知根/嵌套字段）。
+  - 修改：`crates/app/src/runtime.rs`、`crates/app/src/startup.rs`（在 `Shared` 中新增余额缓存容器、报价缓存容器、个性化文档写锁、以及 `#[cfg(feature = "test-support")]` 脚本化文本/媒体供应商注入槽；在 `Project` 中新增已打开文档索引与画布运行状态索引；`AppHandle::subscribe()` 填充 `AppSnapshot::documents()`；在 `startup.rs` 的 `AppHandle::update_settings` 中拒绝空的嵌套路径及空路径段，再将根键按 `patch.values()` 的迭代顺序、嵌套路径按 `patch.paths()` 的添加顺序一次交给 `store.set_many_if`，保留既有错误映射，在成功后发布 `SettingsChanged`）。
   - 修改：`crates/app/src/project.rs`、`crates/app/src/project_library.rs`、`crates/app/src/watcher.rs`、`crates/app/src/save.rs`、`crates/app/src/platform_entry.rs`、`crates/app/src/media_generation.rs`（挂接 `ProjectsChanged`、文档关闭/外部变更/文件操作协调、画布运行取消与未结束 `data.mediaTask` 恢复、`GenerationRequest::target()` 绑定，以及 `#[cfg(feature = "test-support")]` 媒体测试替身挂钩）。
   - 修改：`crates/app/src/adapters/connector_approvals.rs`（在两个 `ApprovalRequest` `match` 中补齐 `ApprovalRequest::GenerationCost { .. }` 分支）。
   - 修改：`crates/app/src/adapters/run_admission.rs`（将 `AgentManager`、`AgentManager::for_handle`、`AgentManager::ensure_current_project` 提升为 `pub(crate)`；新增 `pub(crate) fn runtime(&self) -> &AgentRuntime` 与 `pub(crate) async fn close_session_by_file(&self, project_id: u64, file: &SessionFile) -> Result<(), AppError>`，在 `projects` 锁内按 `SessionFile` 查找并移除活动的 `SessionHandle`、释放锁后调用 `self.runtime.close_session(&handle)` 并忽略 `AgentError::SessionNotFound`，未打开时直接返回 `Ok(())`；在构造 `AppToolProvider` 处传入 `Weak::clone(&weak)`）。
@@ -241,15 +243,15 @@ ui ─AppHandle─▶ contracts / runtime
   - 修改：`crates/app/src/adapters/model_stream.rs`（更新 `provider_values_from_settings`：优先读取 `snapshot["settings"]["customProviders"]` 与顶层 `snapshot["customProviders"]` 回退，再沿用既有 `providers` / `ai.providers` / `stores["openflow.providers"]`；并在 `#[cfg(feature = "test-support")]` 下优先使用 `Shared` 中注入的 `ScriptedTextProvider`）。
   - 修改：`crates/app/src/adapters/media_provider_plugin.rs`（更新 `extract_provider_configs`：在既有来源之后追加顶层 `mediaProviderConfigs` 与 `settings.mediaProviderConfigs`，使后者在 `collect_provider_configs` 合并时拥有最高优先级）。
   - 修改：`crates/app/src/tasks.rs`（仅新增 `pub(crate)` 桩方法签名 `emit_node_run_progress` 与 `register_generation_cost_approval` 以及 `pending_question`/`pending_approval` 空桩，确保波次 2 的 U2 与 U8 互不阻塞）。
-  - 创建（可编译桩）：`crates/app/src/agent_queries.rs`、`crates/app/src/provider_settings.rs`、`crates/app/src/documents.rs`（含纯函数 `decode_text_bytes`、`encode_text_bytes` 供 U5 与 U10 共用）、`crates/app/src/project_overview.rs`、`crates/app/src/asset_library.rs`、`crates/app/src/canvas_run.rs`、`crates/app/src/text_search.rs`、`crates/app/src/personalization.rs`、`crates/app/src/test_support.rs`。
+  - 创建（可编译桩）：`crates/app/src/agent_queries.rs`、`crates/app/src/provider_settings.rs`、`crates/app/src/documents.rs`（为 U1 的生命周期接线提供 `refresh_external_change`、`coordinate_entry_change`、`close_all_for_project` 的 `pub(crate)` 桩，空文档表时保持原有操作行为）、`crates/app/src/project_overview.rs`、`crates/app/src/asset_library.rs`、`crates/app/src/canvas_run.rs`、`crates/app/src/text_search.rs`、`crates/app/src/personalization.rs`、`crates/app/src/test_support.rs`。
 - **接口**　严格按 [app 模块规格](../modules/app.md#对外提供) 完整声明所有公开重导出、`SettingsPatch::{with_path, paths}`、`CanvasId::{as_u64, Display}`、`DocumentId::{as_u64, Display}`、`SaveToAssets::{output_id, with_output_id}`、`AssetSort::Size`、自由函数 `project_export_file_name`、`AppHandle` 新方法签名（其中 `apply_text_provider_settings` 与 `apply_media_provider_settings` 按值接收 `expected: SettingsRevision`）、所有公开结构体/枚举、`AppEvent` 新变体、`ApprovalRequest::GenerationCost` 与 `#[cfg(feature = "test-support")] pub mod test_support`。跨 crate 边界的全部公有字段结构体和公开枚举标记 `#[non_exhaustive]`，并为公有字段结构体提供 `new(...)` 与链式构建器。
 - **步骤**
   1. 更新 `crates/app/Cargo.toml`，添加可选 `tempfile` 依赖与 `test-support` 特性，运行 `cargo metadata --no-deps` 与 `cargo check -p app --features test-support` 同步 `Cargo.lock`（不改动其他 crate 版本）。
   2. 在 `crates/app/src/contracts.rs` 添加全部新重导出、`SettingsPatch::{with_path, paths}`、`CanvasId` 与 `DocumentId` 的 `as_u64` / `Display`、`SaveToAssets::{output_id, with_output_id}`、`AssetSort::Size`、全部类型定义/构建器/访问器、`ApprovalRequest::GenerationCost` 与 `AppEvent` 新变体，并在 `contracts.rs` 的 `contracts_compile` 单测中补充新类型的 `Send + Sync`、构建器、格式化与尺寸检查。
   3. 在 `crates/app/src/adapters/connector_approvals.rs` 两个匹配 `ApprovalRequest` 的分支补齐 `ApprovalRequest::GenerationCost { .. }`。
-  4. 在 `crates/app/src/runtime.rs` 与 `startup.rs` 扩展 `Shared` 和 `Project` 字段，在 `AppHandle::subscribe()` 填充 `documents`，并更新 `AppHandle::update_settings` 同时应用 `patch.values()` 与 `patch.paths()`（先校验非空路径段，避免部分写入）。
+  4. 在 `crates/workspace/src/settings.rs` 实现 `SettingsStore::set_many_if`，复用现有的设置写锁、磁盘修订校验、路径应用、权限与缓存更新。先在候选对象完整应用所有变更，再执行最多一次原子写入。空批次走同样的修订校验且不写盘。在 `crates/app/src/runtime.rs` 与 `startup.rs` 扩展 `Shared` 和 `Project` 字段，在 `AppHandle::subscribe()` 填充 `documents`，将 `AppHandle::update_settings` 接到批量设置接口。
   5. 在 `crates/app/src/project.rs`、`project_library.rs`、`watcher.rs`、`save.rs`、`platform_entry.rs`、`media_generation.rs`、`adapters/run_admission.rs`（提升 `AgentManager`/`for_handle`/`ensure_current_project`，新增 `runtime()` 与 `close_session_by_file`，传入 `Weak::clone(&weak)` 至 `AppToolProvider::new`）、`adapters/tool_provider.rs`（接入 `handle: Weak<Shared>`）、`adapters/model_stream.rs`（`provider_values_from_settings` 支持 `settings.customProviders` 及顶层回退）、`adapters/media_provider_plugin.rs`（`extract_provider_configs` 支持 `settings.mediaProviderConfigs` 及顶层回退）、`tasks.rs` 接入前述 `pub(crate)` 钩子与空桩。
-  6. 在 `crates/app/src/app.rs` 声明全部新模块并创建 9 个新模块桩文件（其中 `documents.rs` 声明 `decode_text_bytes` 与 `encode_text_bytes` 初始实现并在 U5 中补全完整四编码逻辑，其余公开方法返回 `Err(unavailable())` 或空 `Vec`）。
+  6. 在 `crates/app/src/app.rs` 声明全部新模块并创建 9 个新模块桩文件（其公开方法返回 `Err(unavailable())` 或空 `Vec`，文档生命周期钩子在空表时不改变现有保存、监听与项目关闭行为）。
 - **注意事项与陷阱**
   - 不得重导出 `agent::ApprovalRequest` 或 `agent::ApprovalDecision`，避免与 `app` 同名类型冲突。
   - 所有标记 `#[non_exhaustive]` 且带公有字段的结构体（如 `CostReminder`、`SaveToAssets`、`MentionQuery`、`TextSearchRequest`、`TextReplaceExpectedMatch`、`TextReplaceFile`、`TextReplaceRequest`）必须提供 `pub fn new(...)`（或 `Default`），否则外部 crate `ui` 无法构造。
@@ -259,8 +261,9 @@ ui ─AppHandle─▶ contracts / runtime
   - `close_session_by_file` 必须在释放 `self.projects` 锁后再 `.await` `self.runtime.close_session(&handle)`，绝不在持有 `StateMutex` 时跨 `.await` 点。
 - **日志**　无新增业务日志（本任务仅搭建契约与桩；各业务日志由对应波次 2 任务发出）。
 - **i18n**　无新增业务文案；确认 `contracts.rs` 不含任何 UI 显示字符串，所有错误保持 `ErrorCode` 稳定码。
-- **测试**　在 `crates/app/src/contracts.rs` 内扩展 `contracts_compile` 单元测试，覆盖全部新公开类型的 `Send + Sync` 约束、构建器与默认构造（如 `CostReminder::default()` 为 `enabled: true, amount: 30.0`、`PersonalizationRevision::missing().file().is_none()`、`SettingsPatch::with_path`、`SaveToAssets::with_output_id`、`AssetSort::Size`、`CanvasId`/`DocumentId` 的 `as_u64` 与 `Display`）；并在对应模块单元测试中验证 `update_settings` 使用 `SettingsPatch::with_path` 写入 `["settings", "ui", "theme"]` 保留兄弟键与未知根键（空路径返回 `workspace.invalid_settings_value`）、`provider_values_from_settings` 读取 `settings.customProviders` 以及 `extract_provider_configs` 读取 `settings.mediaProviderConfigs`。
-- **完成条件**　`cargo build -p app --locked`、`cargo build -p app --features test-support --locked`、`cargo clippy -p app --all-targets --all-features --locked -- --deny warnings` 与 `cargo test -p app --lib --locked` 全部通过（退出码 0，0 警告），且现有全部集成测试不退化。
+- **测试**　在 `crates/app/src/contracts.rs` 内扩展 `contracts_compile` 单元测试，覆盖全部新公开类型的 `Send + Sync` 约束、构建器与默认构造（如 `CostReminder::default()` 为 `enabled: true, amount: 30.0`、`PersonalizationRevision::missing().file().is_none()`、`SettingsPatch::with_path`、`SaveToAssets::with_output_id`、`AssetSort::Size`、`CanvasId`/`DocumentId` 的 `as_u64` 与 `Display`）；并在对应模块单元测试中验证 `update_settings` 混用根键和 `SettingsPatch::with_path` 写入 `["settings", "ui", "theme"]` 时按顺序生效且保留兄弟键与未知根键（空路径和空路径段返回 `workspace.invalid_settings_value` 且不写入）、`provider_values_from_settings` 读取 `settings.customProviders` 以及 `extract_provider_configs` 读取 `settings.mediaProviderConfigs`。
+  - 在 `crates/workspace/src/settings.rs` 验证：同批根键和嵌套键按顺序生效并保留无关字段；后续路径无效时先前变更也不会写入，磁盘和缓存保持原状；缓存或磁盘修订冲突时不写入；空批次仍检查已被外部修改的磁盘修订，成功的空批次保留修订，文件不存在时也不创建文件。
+- **完成条件**　`cargo build -p app --locked`、`cargo build -p app --features test-support --locked`、`cargo clippy -p app --all-targets --all-features --locked -- --deny warnings`、`cargo test -p app --lib --locked` 与 `cargo test -p workspace --lib --locked settings::tests` 全部通过（退出码 0，0 警告），且现有全部集成测试不退化。
 
 ### U2 同步待处理读取与进度事件合并
 
@@ -550,7 +553,7 @@ ui ─AppHandle─▶ contracts / runtime
 ### U10 项目全文搜索与替换
 
 - **目的**　为文档工作区提供当前项目磁盘文本的字面子串全文搜索（含跳过规则、四项硬上限与部分结果取消）与逐文件修订校验批量替换（含已打开文档会话的串行协调）。
-- **前置**　U1 完成。阅读 `master:apps/web/src/pages/workspace/panels/document/components/workspaceSearch.vue`（`findMatches`、`search`、`replaceSelected`、`isCanvasText`）与 `master:apps/web/src/pages/workspace/panels/document/index.vue`（`replaceSearchFile`）；核对 [app 规格项目全文搜索与替换](../modules/app.md#项目全文搜索与替换)。
+- **前置**　U5 已合入。复用 `documents.rs` 的编解码与文档串行锁接口。阅读 `master:apps/web/src/pages/workspace/panels/document/components/workspaceSearch.vue`（`findMatches`、`search`、`replaceSelected`、`isCanvasText`）与 `master:apps/web/src/pages/workspace/panels/document/index.vue`（`replaceSearchFile`）；核对 [app 规格项目全文搜索与替换](../modules/app.md#项目全文搜索与替换)。
 - **文件**
   - 修改（填充桩）：`crates/app/src/text_search.rs`。
   - 创建：`crates/app/tests/text_search.rs`。
@@ -571,7 +574,7 @@ ui ─AppHandle─▶ contracts / runtime
   - 不区分大小写匹配时，某些 Unicode 字符（如 `İ`、`ß`）小写折叠后的字节长度与原文不同；必须按字符索引映射回原文精确的 UTF-8 字节区间，绝不能把折叠后字符串的字节偏移直接当原文偏移切片。
   - 搜索单文件若在 20 MiB 累计阈值之后超限，停止遍历且不把该文件纳入 `scanned_files` 或结果列表。
   - 替换单文件进入 `Workspace::write_checked` 后不得在写入中途取消半成品；等该次原子写入收尾后再检查取消标记停止后续文件。
-  - 已打开文档的协调路径在 U5 与 U10 合并后的 U12 中同时运行端到端验证。
+  - 使用 U5 的真实文档会话验证已打开文档的协调路径，U12 再与其他业务模块联调复核。
 - **日志**　搜索与替换在 `task_id` span 内记录开始、结束与取消的 `logging::info!`（仅计数、上限类型、耗时与 `stopped`/`cancelled`，绝不记录查询词、替换文本、匹配片段或文件名原文）；单文件读取/替换失败记 `logging::warn!` 仅带 `error.code`。
 - **i18n**　不产生 UI 文案。`StageCode`：`"app.text_search"`、`"app.text_replace"`。`ui` 本地化码：`app.no_project`、`app.invalid_search_query`（`en`: `"Search query cannot be empty."`，`zh-CN`: `"搜索文本不能为空。"`）、`app.replace_mismatch`（`en`: `"File cannot be replaced or match range is invalid."`，`zh-CN`: `"该文件不支持替换或匹配范围无效。"`）、`app.cancelled`。
 - **测试**　在 `crates/app/tests/text_search.rs` 中覆盖：
@@ -648,6 +651,7 @@ cargo build -p app --features test-support --locked
 cargo clippy -p app --all-targets --all-features --locked -- --deny warnings
 cargo test -p app --locked
 cargo test -p app --features test-support --locked
+cargo test -p workspace --lib --locked settings::tests
 cargo metadata --locked --no-deps --format-version 1
 git diff --check
 ```

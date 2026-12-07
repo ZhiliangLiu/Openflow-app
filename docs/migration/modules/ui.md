@@ -86,7 +86,7 @@
 | 异步运行时 | `tokio` | 创建多线程运行时并以 `AppConfig::with_runtime` 交给 `app`；GPUI 线程不进入该运行时 |
 | 多语言 | `rust-i18n` | 2026-12-08 核查：复用工作区锁文件 `4.2.4`；`i18n!("locales", fallback = "en")`，词条文件在 crate 根 `locales/`，`_version: 2` 格式每文件同时含 `en` 与 `zh-CN`，编译期合并多文件 |
 | 缩略图解码 | `image` | 2026-12-08 核查：复用工作区锁文件 `0.25.10`（与 GPUI 位图管线同源）；供后台线程解码并缩放画布/素材缩略图 |
-| 系统对话框 | `rfd` | 2026-12-08 核查：`0.18.0`（~856★，MIT，见 [迁移计划 §3](../MIGRATION_PLAN.md#3-模块迁移与依赖选型)）；选择文件、文件夹与保存位置，实现 `Dialogs` |
+| 系统对话框 | `rfd` | 2026-12-08 核查：`0.18.0`（启用 `xdg-portal`，MIT，见 [迁移计划 §3](../MIGRATION_PLAN.md#3-模块迁移与依赖选型)）；选择文件、文件夹与保存位置，实现 `Dialogs` |
 | 原生菜单 | GPUI `cx.set_menus`、GPUI Kit `menu::AppMenuBar` 与 `native_menu::NativeMenu` | macOS 原生菜单栏、Windows 与 Linux 应用菜单栏回落，以及平台原生右键菜单；绑定快捷键须在 `cx.set_menus` 之前 |
 | 密钥 | `keyring`（可选） | 存放 API Key，需所有者确认，见待定问题 |
 | 打包 | `cargo-packager` 及其 updater | 安装、更新与旧数据根见 [迁移计划 §3.2](../MIGRATION_PLAN.md#32-发行与旧数据目录) |
@@ -688,7 +688,7 @@ AppHandle ──subscribe──▶ EventPump（后台任务）──▶ AppState
 | `ClipboardAccess` | GPUI 剪贴板 |
 
 - 窗口：最小 960×600；记住位置、尺寸、全屏（`ui.window`），恢复时校正到当前显示器范围内。无系统托盘（与 `master:apps/desktop/src/index.ts` 一致），自动化任务仅在应用打开期间运行。
-- 单实例：第二个实例把命令行参数与 `openflow://` 链接交给已运行实例后退出；冷启动时链接排队到首页就绪后处理。
+- 单实例：第二个实例收到已运行实例的接收确认后退出；冷启动链接排队到首页就绪后处理。插件装配就绪前，安装链接显示不可用提示且不执行安装。
 - 关闭窗口：有未保存文档或画布保存失败时先询问（保存、不保存、取消），然后 `App::shutdown`。
 
 ### 安装、更新与旧数据目录
@@ -786,7 +786,7 @@ UI 集成测试运行 `cargo test -p ui`，使用 `#[gpui_kit::test]`、`gpui_ki
 - **订阅恢复**：模拟事件落后、面板重开及项目切换，验证待处理审批、终态、结果待核对和节点运行状态在重新取快照后准确呈现。
 - **插件 UI**：`UiTree` 渲染的组件覆盖、非法树被拒、事件回传。
 - **主题、动效与设计规范**：亮暗令牌覆盖所有组件，无硬编码颜色、圆角与阴影（脚本扫描 `crates/ui/src` 中的颜色字面量、非几何 `px(` 与自建动画定时器）；应用内命令一律用 `Button` 而非 `Link`；旧 `settings.ui.{theme,primaryColor,fontScale}` 嵌套路径映射；验证切换主题/外观不重置 `ui.fontScale`；验证通过 `set_reduce_motion_preference(ReduceMotionPreference::Reduce, cx)` 开启减少动态效果时 `Presence`/`MotionReveal`/`Stagger`/`Keyframes`/`TextViewMotion`/`EdgePresentation::with_animated` 全部瞬时切换且空闲状态下零帧请求；验证 `Precision` 与 `Tactile` 按表面层通过 `AppTheme::shadow(Elevation::...)` 与 `style.material.backdrop_blur` 正确呈现质感差异（不重复叠加 `top_highlight()`）。
-- **视觉**：每个原型帧在明暗两版下截图，与原型并排人工核对，记录差异与处理；关键视图结构稳定后加入 `insta` 布局快照。
+- **视觉**：按 [ui 施工单 §7](../tasks/ui.md#7-最终验收) 的交付范围截取明暗两版并与原型对照；完整验收覆盖 116 帧。记录差异与处理，关键视图结构稳定后加入 `insta` 布局快照。
 - **平台**：分别在 macOS、Windows、Linux 构建并启动，真人输入法验证原文、富文本与 AI 输入框的拼音组合、候选窗、提交与取消；验证高 DPI、原生菜单（`cx.bind_keys` 后 `cx.set_menus`）、快捷键、协议链接与单实例。
 - **发行**：在临时目录或干净机器逐个平台安装、升级与卸载，检查签名验证、损坏更新拒绝、`.deb` 的包管理器渠道、旧根发现、新旧根并存时两份数据均保留。
 
@@ -794,5 +794,6 @@ UI 集成测试运行 `cargo test -p ui`，使用 `#[gpui_kit::test]`、`gpui_ki
 
 - **应用商店**（所有者问题）：如增加 Mac App Store 发行再验证沙盒要求，当前用 DMG。
 - **密钥存放**（所有者问题）：API Key 继续放设置文件，还是用 `keyring`；涉及旧数据兼容。建议继续放设置文件，界面以密码框显示并提供显示切换。
-- **更新产物生成**：按工具实际输出验证 NSIS 与 AppImage 归档、更新清单和失败恢复后确定发布脚本。
+- **单实例 IPC**（所有者问题，影响 UI-26）：可允许一个跨平台本地 IPC 依赖，或只用现有依赖分别装配 Unix 域套接字和 Windows 命名管道。建议前者，前提是能限制为同一系统用户、无需项目编写 `unsafe`，且不引入本地网络监听。实施前核对依赖与权限后锁定方案。
+- **更新产物生成**（所有者问题）：按工具实际输出验证 NSIS 与 AppImage 归档、更新清单和失败恢复后确定发布脚本。
 - **3D 纹理共享**：有界读回是基线。三个平台分别验证满足何种条件才启用零拷贝，见 [scene](scene.md)。

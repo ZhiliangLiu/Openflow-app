@@ -40,7 +40,7 @@
 
 ## 界面
 
-1. `app` 所有者按 [app 施工单 §9](app.md#9-界面支撑接口) 先交付 `U1` 脚手架与重导出，随后 `U2`–`U11` 在独立文件上并行实施，补齐 `ui` 依赖的界面支撑接口、文档会话、全局素材库、画布运行编排、全文搜索替换、个性化与 `test-support`；`node-graph` 同步落地 [T10 宿主交互与连线表现扩展](node-graph.md#t10-宿主交互与连线表现扩展)。
-2. `ui` 波次 0–3（`UI-1`–`UI-13`、`UI-P`）与 `app` 的 `U2`–`U11` 及 `node-graph` `T10` 可并行推进：依赖尚未合入的接口的任务先针对 `U1` 契约桩与假实现开工，波次 3c（`UI-11b`）合并前切回真实 `app` 与 `node-graph` `T10` 实现。
+1. `app` 所有者按 [app 施工单 §9](app.md#9-界面支撑接口) 先交付 `U1` 脚手架与重导出，随后 `U2`–`U9` 和 `U11` 在独立文件上并行实施，`U10` 在 `U5` 合入后开始，补齐 `ui` 依赖的界面支撑接口、文档会话、全局素材库、画布运行编排、全文搜索替换、个性化与 `test-support`；`node-graph` 同步落地 [T10 宿主交互与连线表现扩展](node-graph.md#t10-宿主交互与连线表现扩展)。
+2. `ui` 在 `U1` 合入后开始 `UI-1`，需要测试夹具的任务等待 `U9`。波次 0–3（`UI-1`–`UI-13`、`UI-P`）可与其余 `app` 任务及 `node-graph` `T10` 交错推进；已具备契约桩与测试夹具的任务可先按假实现开工，波次 3c（`UI-11b`）合并前切回真实 `app` 与 `node-graph` `T10` 实现。
 3. 波次 4（`UI-14`–`UI-21`）在对应 `app` 任务验收后接入真实实现；连接器测试与 MCPB/A2A 操作随 [`issues/app-connectors-integration.md`](../../../issues/app-connectors-integration.md) 合入。
-4. 波次 5（`UI-22`–`UI-25`）随 `media`、`plugins`、`local-models`、`scene`、`trumanmap` 及其 `app` 装配各自交付后合入；波次 6（`UI-26`、`UI-27`）完成原生菜单、打包与最终验收。根 `Cargo.lock` 的变更按顺序串行同步。
+4. 波次 4b 后可做 `UI-26`，并按 [ui 施工单 §7](ui.md#7-最终验收) 以 `UI-27` 验收首轮。波次 5（`UI-22`–`UI-25`）随 `media`、`plugins`、`local-models`、`scene`、`trumanmap` 及其 `app` 装配各自交付后合入，再复跑完整验收。根 `Cargo.lock` 的变更按顺序串行同步。

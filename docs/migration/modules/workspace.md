@@ -149,7 +149,7 @@ Windows 上覆盖式重命名遇到共享冲突或拒绝访问（杀毒软件、
 
 更新设置只改目标路径，下层键按给定的路径段处理，键中的点是普通字符。合并最新已提交的对象、写回与更新缓存串行，保留各层无关字段。按文件修订号保存，失败时保留上次已提交的缓存；外部修改后由调用方先 `SettingsStore::reload` 再重试，缓存不会自行覆盖外部内容。
 
-`SettingsStore::revision` 返回缓存对应的 `SettingsRevision`（文件不存在时为空）。`set_if(expected, …)` 先比较 `expected` 与缓存修订：不同返回 `Conflict`，不写盘；相同再按 `set` 的规则校验磁盘修订并写入。`app` 的设置队列用它把“调用方观察到的修订”与磁盘比较合成一次原子检查。
+`SettingsStore::revision` 返回缓存对应的 `SettingsRevision`（文件不存在时为空）。`set_if` 与 `set_many_if` 在同一写锁内比较调用方修订、缓存修订和磁盘修订，任一不同即返回 `Conflict`。`set_many_if` 按给定顺序把路径和值应用到同一候选对象，全部有效后经一次带修订检查的原子写入提交。路径为空或中间段的现有值不是对象时返回 `InvalidSettingsValue`。提交失败保留原文件和上次缓存。空批次仍校验修订，校验通过后直接返回，无磁盘写入。
 
 旧版 `conf` 每次读取都重读磁盘，外部修改立即可见。原生版用 `SettingsStore::watch` 对数据目录中的 `settings.json` 建立监听（目录级、非递归、只关注该名称，忽略自身写入引起的事件）：外部变化后在去抖间隔后自动 `reload`，成功时发出 `SettingsChange::Reloaded`，内容损坏或读取失败时保留上一份缓存并发出 `SettingsChange::ReloadFailed`。监听后端不可用时 `watch` 返回错误，`set` 与 `set_if` 仍按磁盘修订返回 `Conflict`，`app` 可手动 `reload`。
 
@@ -372,6 +372,7 @@ impl SettingsStore {
     pub async fn reload(&self) -> Result<(), WorkspaceError>;
     pub async fn set(&self, path: &[&str], value: serde_json::Value) -> Result<(), WorkspaceError>;
     pub async fn set_if(&self, expected: &SettingsRevision, path: &[&str], value: serde_json::Value) -> Result<(), WorkspaceError>;
+    pub async fn set_many_if(&self, expected: &SettingsRevision, changes: Vec<(Vec<String>, serde_json::Value)>) -> Result<(), WorkspaceError>;
     pub fn snapshot(&self) -> serde_json::Map<String, serde_json::Value>;
     pub async fn watch(&self) -> Result<SettingsWatcher, WorkspaceError>;
 }
