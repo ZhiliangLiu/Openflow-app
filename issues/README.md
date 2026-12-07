@@ -12,13 +12,16 @@
 | [`agent-lock-poison-panics.md`](agent-lock-poison-panics.md) | agent | 会话状态锁 49 处 `expect`，锁中毒后同一会话的每次调用都 panic。 |
 | [`agent-logging-redaction.md`](agent-logging-redaction.md) | agent | 日志字段没有提示词/回复/附件正文/工具参数不泄露的回归测试。 |
 | [`agent-mentions-snapshot.md`](agent-mentions-snapshot.md) | agent | 提及没有校验与快照，视频附件没有请求投影。 |
+| [`agent-patch-grammar.md`](agent-patch-grammar.md) | agent | `apply_patch` 只支持 Codex 补丁语法的核心子集。 |
 | [`agent-prompt-snapshot.md`](agent-prompt-snapshot.md) | agent | 系统提示词条件块、插值和长度上限没有快照验收。 |
 | [`agent-reasoning-replay-coverage.md`](agent-reasoning-replay-coverage.md) | agent | 推理回传的供应商/协议/连接修订范围与排除没有自动化验证。 |
 | [`agent-run-preparation.md`](agent-run-preparation.md) | agent | 运行准备阶段缺少会话命名、思考档语义、技能命令与资源优先级。 |
 | [`agent-run-queue-delivery.md`](agent-run-queue-delivery.md) | agent | 最后一轮的插话和收尾窗口内受理的消息不投递，写入失败时已出队的插话丢失。 |
+| [`agent-spawn-wait.md`](agent-spawn-wait.md) | agent | `spawn_agent` 等待子 Agent 结束才返回，缺少并行生成路径。 |
 | [`agent-session-list-full-loads.md`](agent-session-list-full-loads.md) | agent | 会话列表逐文件读取完整 JSONL，大会话历史面板开销高。 |
 | [`agent-team-definition.md`](agent-team-definition.md) | agent | 团队定义、subAgent 参数与工具中间进度与旧版不一致。 |
 | [`agent-team-peer-messaging.md`](agent-team-peer-messaging.md) | agent | 团队 `listAgents`、`sendAgentMessage`、同伴消息持久化和 `inputRequired` 未接入。 |
+| [`agent-write-stdin.md`](agent-write-stdin.md) | agent | `write_stdin` 无法向 `exec_command` 留下的会话写入。 |
 | [`agent-temporary-session.md`](agent-temporary-session.md) | agent | 缺少供 AI 布景使用的临时会话。 |
 | [`agent-text-attachment-inlining.md`](agent-text-attachment-inlining.md) | agent | 纯文本附件正文没有进入上下文，也没有旧版大小/字符上限。 |
 | [`app-agent-port-integration.md`](app-agent-port-integration.md) | app | `app` 尚未装配 Agent 宿主端口、模型流、画布工具和集成验收。 |

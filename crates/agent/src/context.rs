@@ -3,7 +3,8 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use crate::contracts::{AgentError, ImageReference, ModelSelection, protocol_from_str};
+use crate::contracts::{AgentError, ImageReference, ModelSelection};
+use crate::model_client::reasoning_replay;
 use crate::modes;
 use crate::runtime::{RuntimeInner, SessionState, UserMetadata};
 use crate::session::SessionEntry;
@@ -134,23 +135,41 @@ impl RuntimeInner {
         let compaction = branch
             .iter()
             .rposition(|entry| entry.entry_type == "compaction");
-        let (start, summary) = match compaction {
+        let (summary, entries) = match compaction {
             Some(position) => {
                 let entry = &branch[position];
                 let first_kept = entry
                     .raw
                     .get("firstKeptEntryId")
                     .and_then(Value::as_str)
-                    .and_then(|id| branch.iter().position(|entry| entry.id == id))
-                    .unwrap_or(position + 1);
+                    .and_then(|id| branch.iter().position(|entry| entry.id == id));
                 let summary = entry
                     .raw
                     .get("summary")
                     .and_then(Value::as_str)
                     .map(str::to_owned);
-                (first_kept, summary)
+                match first_kept {
+                    Some(start) => (summary, branch[start..].to_vec()),
+                    None => {
+                        let mut entries = entry
+                            .raw
+                            .get("replacement")
+                            .and_then(Value::as_array)
+                            .map(|values| {
+                                values
+                                    .iter()
+                                    .filter_map(|value| {
+                                        SessionEntry::from_replacement_item(value.clone())
+                                    })
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default();
+                        entries.extend(branch[position + 1..].iter().cloned());
+                        (None, entries)
+                    }
+                }
             }
-            None => (0, None),
+            None => (None, branch.clone()),
         };
         let mut messages = Vec::new();
         if let Some(summary) = summary.filter(|summary| !summary.trim().is_empty()) {
@@ -162,7 +181,7 @@ impl RuntimeInner {
             ));
         }
         let mut last_tool_call_ids = HashSet::new();
-        for entry in &branch[start..] {
+        for entry in &entries {
             if entry.custom_type() == Some("openflowDeletedUser")
                 || entry.custom_type() == Some("openflowDeletedEntry")
             {
@@ -372,30 +391,6 @@ fn apply_mentions(mut text: String, mentions: &[crate::contracts::AgentMention])
         text = text.replace(&token, &format!("@{}", mention.label));
     }
     text
-}
-
-fn reasoning_replay(
-    part: &Value,
-    selection: &ModelSelection,
-) -> Option<providers::ReasoningReplay> {
-    let replay = part.get("openflowReasoningReplay")?;
-    let provider_id = replay.get("providerId")?.as_str()?;
-    let protocol = replay
-        .get("protocol")
-        .and_then(Value::as_str)
-        .and_then(protocol_from_str)?;
-    let revision = replay.get("connectionRevision")?.as_str()?;
-    if provider_id != selection.provider_id
-        || revision != selection.connection_revision
-        || protocol != selection.protocol
-    {
-        return None;
-    }
-    Some(providers::ReasoningReplay::new(
-        provider_id,
-        protocol,
-        replay.get("data")?.clone(),
-    ))
 }
 
 fn content_hash(entry: &SessionEntry) -> String {

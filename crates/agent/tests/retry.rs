@@ -631,7 +631,7 @@ fn assistant_entries(entries: &[Value]) -> Vec<Value> {
         .iter()
         .filter(|entry| {
             entry
-                .get("message")
+                .get("item")
                 .and_then(|message| message.get("role"))
                 .and_then(Value::as_str)
                 == Some("assistant")
@@ -819,7 +819,7 @@ async fn failed_fragment_is_persisted_and_suppressed_after_retry() {
         .into_iter()
         .find(|entry| {
             entry
-                .get("message")
+                .get("item")
                 .and_then(|message| message.get("stopReason"))
                 .and_then(Value::as_str)
                 == Some("error")
@@ -828,7 +828,7 @@ async fn failed_fragment_is_persisted_and_suppressed_after_retry() {
     let failed_id = failed.get("id").and_then(Value::as_str).unwrap();
     assert_eq!(
         failed
-            .get("message")
+            .get("item")
             .and_then(|message| message.get("usage"))
             .and_then(|usage| usage.get("output"))
             .and_then(Value::as_u64),
@@ -922,7 +922,7 @@ async fn cancel_during_backoff_keeps_the_fragment_without_suppression() {
     assert_eq!(failed.len(), 1);
     assert_eq!(
         failed[0]
-            .get("message")
+            .get("item")
             .and_then(|message| message.get("stopReason"))
             .and_then(Value::as_str),
         Some("error")

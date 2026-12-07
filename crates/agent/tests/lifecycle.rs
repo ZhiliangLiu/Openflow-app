@@ -643,11 +643,11 @@ fn custom_entries<'a>(lines: &'a [Value], custom_type: &str) -> Vec<&'a Value> {
 
 fn header(id: &str, parent: Option<&SessionFile>) -> String {
     let mut value = json!({
-        "type": "session",
+        "format": "openflow-session",
+        "version": 1,
         "id": id,
         "timestamp": "2026-01-01T00:00:00.000Z",
-        "cwd": workspace().as_str(),
-        "version": 3
+        "cwd": workspace().as_str()
     });
     if let Some(parent) = parent {
         value["parentSession"] = json!(parent.as_str());
@@ -655,13 +655,11 @@ fn header(id: &str, parent: Option<&SessionFile>) -> String {
     format!("{value}\n")
 }
 
-fn message(id: &str, parent: Option<&str>, role: &str, content: &str) -> String {
+fn message(id: &str, _parent: Option<&str>, role: &str, content: &str) -> String {
     json!({
-        "type": "message",
         "id": id,
-        "parentId": parent,
         "timestamp": "2026-01-01T00:00:01.000Z",
-        "message": {"role": role, "content": content}
+        "item": {"role": role, "content": content}
     })
     .to_string()
         + "\n"
@@ -669,9 +667,7 @@ fn message(id: &str, parent: Option<&str>, role: &str, content: &str) -> String 
 
 fn child_session(file: &SessionFile, parent: &SessionFile) -> Vec<u8> {
     let info = json!({
-        "type": "custom",
         "id": "info",
-        "parentId": null,
         "timestamp": "2026-01-01T00:00:01.000Z",
         "customType": "openflowSubAgentInfo",
         "data": {
@@ -732,13 +728,21 @@ async fn tool_scope_registers_builtins_per_run() {
         "exit_plan_mode",
         "getGoal",
         "updateGoal",
-        "subAgent",
-        "listAgents",
-        "sendAgentMessage",
+        "spawn_agent",
+        "send_message",
+        "followup_task",
+        "wait_agent",
+        "interrupt_agent",
+        "stop_agent",
+        "list_agents",
         "manageAutomation",
+        "tool_search",
+        "update_plan",
     ] {
         assert!(main_names.contains(name), "main missing {name}");
     }
+    assert!(!main_names.contains("exec_command"));
+    assert!(!main_names.contains("apply_patch"));
     assert!(!main_names.contains("report"));
     assert_eq!(tools.scopes().last(), Some(&ToolScope::Main));
 
@@ -760,10 +764,16 @@ async fn tool_scope_registers_builtins_per_run() {
     let child_names = tool_names(&model.last_request());
     for name in [
         "hostProbe",
-        "subAgent",
-        "listAgents",
-        "sendAgentMessage",
+        "spawn_agent",
+        "send_message",
+        "followup_task",
+        "wait_agent",
+        "interrupt_agent",
+        "stop_agent",
+        "list_agents",
         "report",
+        "tool_search",
+        "update_plan",
     ] {
         assert!(child_names.contains(name), "child missing {name}");
     }
@@ -804,7 +814,7 @@ async fn tool_scope_registers_builtins_per_run() {
 async fn duplicate_tool_names_fail_the_run() {
     for duplicate in [
         vec![Arc::new(ProbeTool {
-            name: "subAgent",
+            name: "spawn_agent",
             access: ToolAccess::ReadOnly,
         }) as Arc<dyn Tool>],
         vec![
@@ -1228,7 +1238,7 @@ async fn corrupted_sessions_open_read_only() {
     let file = SessionFile::parse("broken.jsonl").unwrap();
     let mut bytes = header("broken-session", None).into_bytes();
     bytes.extend(message("u", None, "user", "kept").into_bytes());
-    bytes.extend(b"{\"type\":\"message\",\"id\":\"v\",\"parentId\":\"u\",\"timest");
+    bytes.extend(b"{\"id\":\"v\",\"timestamp\":\"2026-01-01T00:00:02.000Z\",\"item\":");
     store.insert(&workspace, file.as_str(), bytes.clone());
     let runtime = AgentRuntime::new(dependencies(
         Arc::new(RecordingModel::new(Vec::new())),
@@ -1325,9 +1335,13 @@ async fn scheduled_runs_request_scheduled_tools() {
         "exit_plan_mode",
         "getGoal",
         "updateGoal",
-        "subAgent",
-        "listAgents",
-        "sendAgentMessage",
+        "spawn_agent",
+        "send_message",
+        "followup_task",
+        "wait_agent",
+        "interrupt_agent",
+        "stop_agent",
+        "list_agents",
     ] {
         assert!(names.contains(name), "scheduled missing {name}");
     }
