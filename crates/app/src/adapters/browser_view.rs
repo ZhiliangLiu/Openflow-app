@@ -201,6 +201,15 @@ impl AppHandle {
         &self,
         session: BrowserSessionId,
     ) -> Result<ConnectorBrowserView, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move { handle.watch_connector_browser_inner(session).await })
+            .await
+    }
+
+    async fn watch_connector_browser_inner(
+        &self,
+        session: BrowserSessionId,
+    ) -> Result<ConnectorBrowserView, AppError> {
         let (client, owner_id) = self.ensure_connector_browser().await?;
         self.revoke_browser_views(&client, &owner_id, &session)
             .await;
@@ -237,6 +246,12 @@ impl AppHandle {
     }
 
     pub async fn close_connector_browser(&self) -> Result<(), AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move { handle.close_connector_browser_inner().await })
+            .await
+    }
+
+    pub(crate) async fn close_connector_browser_inner(&self) -> Result<(), AppError> {
         let owner = Arc::downgrade(&self.0);
         let entries: Vec<BrowserEntry> = {
             let mut registry = browsers().lock().unwrap_or_else(|error| error.into_inner());

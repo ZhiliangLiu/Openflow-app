@@ -1,7 +1,7 @@
-use std::collections::HashSet;
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
@@ -17,6 +17,7 @@ use connectors::{
 use serde_json::{Map, Value, json};
 use types::CancellationToken;
 
+use super::attachment_store::sha256;
 use super::connector_settings::{requires_non_loopback_approval, server_record, servers_from};
 use crate::*;
 
@@ -30,28 +31,9 @@ struct McpRuntime {
 }
 
 static MCP_RUNTIMES: OnceLock<Mutex<Vec<McpRuntime>>> = OnceLock::new();
-static STOPPED_RUNS: OnceLock<Mutex<HashSet<types::RunId>>> = OnceLock::new();
 
 fn mcp_runtimes() -> &'static Mutex<Vec<McpRuntime>> {
     MCP_RUNTIMES.get_or_init(|| Mutex::new(Vec::new()))
-}
-
-fn stopped_runs() -> &'static Mutex<HashSet<types::RunId>> {
-    STOPPED_RUNS.get_or_init(|| Mutex::new(HashSet::new()))
-}
-
-fn run_stopped(run: &types::RunId) -> bool {
-    stopped_runs()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .contains(run)
-}
-
-fn stop_run(run: &types::RunId) {
-    stopped_runs()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .insert(run.clone());
 }
 
 struct RunContext {
@@ -60,6 +42,7 @@ struct RunContext {
     revision: ConnectorSettingsRevision,
     revision_number: u64,
     run_id: types::RunId,
+    stopped: AtomicBool,
 }
 
 pub struct ConnectorToolProvider {
@@ -100,11 +83,15 @@ impl AppHandle {
         request: ToolRequest,
         cancel: CancellationToken,
     ) -> Result<Vec<Arc<dyn Tool>>, AppError> {
-        let tools = self.connector_tool_list(request, cancel).await?;
-        Ok(tools
-            .into_iter()
-            .map(|tool| tool as Arc<dyn Tool>)
-            .collect())
+        let handle = self.clone();
+        self.on_runtime(async move {
+            let tools = handle.connector_tool_list(request, cancel).await?;
+            Ok(tools
+                .into_iter()
+                .map(|tool| tool as Arc<dyn Tool>)
+                .collect())
+        })
+        .await
     }
 
     pub async fn connector_tool_set(
@@ -112,9 +99,13 @@ impl AppHandle {
         request: ToolRequest,
         cancel: CancellationToken,
     ) -> Result<ConnectorToolSet, AppError> {
-        Ok(ConnectorToolSet {
-            tools: self.connector_tool_list(request, cancel).await?,
+        let handle = self.clone();
+        self.on_runtime(async move {
+            Ok(ConnectorToolSet {
+                tools: handle.connector_tool_list(request, cancel).await?,
+            })
         })
+        .await
     }
 
     async fn connector_tool_list(
@@ -134,6 +125,7 @@ impl AppHandle {
             revision,
             revision_number,
             run_id: request.run_id,
+            stopped: AtomicBool::new(false),
         });
         let client = self.connector_mcp_client().await?;
         let context = request_context(&cancel);
@@ -247,6 +239,12 @@ impl AppHandle {
     }
 
     pub async fn close_connector_clients(&self) -> Result<(), AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move { handle.close_connector_clients_inner().await })
+            .await
+    }
+
+    async fn close_connector_clients_inner(&self) -> Result<(), AppError> {
         let owner = Arc::downgrade(&self.0);
         let runtimes: Vec<McpRuntime> = {
             let mut registry = mcp_runtimes()
@@ -276,7 +274,7 @@ impl AppHandle {
                 );
             }
         }
-        self.close_connector_browser().await
+        self.close_connector_browser_inner().await
     }
 
     async fn connector_mcp_client(&self) -> Result<Arc<McpClient>, AppError> {
@@ -395,10 +393,10 @@ impl ConnectorTool {
         cancel: &CancellationToken,
     ) -> Result<ToolOutput, ToolError> {
         let value = current_value(&self.run, run_id, cancel)?;
-        if run_stopped(&self.run.run_id) {
+        if self.run.stopped.load(Ordering::Acquire) {
             return Err(ToolError::Failed("agent.tool_result_unknown".to_owned()));
         }
-        match &self.kind {
+        let output = match &self.kind {
             ConnectorToolKind::Mcp {
                 server,
                 remote,
@@ -419,17 +417,17 @@ impl ConnectorTool {
                     .call_tool(remote, arguments, &request_context(cancel))
                     .await
                 {
-                    Ok(result) => Ok(mcp_output(result)),
+                    Ok(result) => mcp_output(result),
                     Err(error) => {
                         if error.kind() == connectors::ConnectorErrorCode::McpResultUnknown {
-                            stop_run(&self.run.run_id);
-                            Err(ToolError::ResultUnknown(
+                            self.run.stopped.store(true, Ordering::Release);
+                            return Err(ToolError::ResultUnknown(
                                 "connectors.mcp_result_unknown".to_owned(),
-                            ))
+                            ));
                         } else if error.kind() == connectors::ConnectorErrorCode::Cancelled {
-                            Err(ToolError::Cancelled)
+                            return Err(ToolError::Cancelled);
                         } else {
-                            Err(ToolError::Failed(error.code().as_str().to_owned()))
+                            return Err(ToolError::Failed(error.code().as_str().to_owned()));
                         }
                     }
                 }
@@ -456,7 +454,7 @@ impl ConnectorTool {
                     "sources": sources,
                     "truncated": results.truncated(),
                 });
-                Ok(ToolOutput::text(value.to_string()).with_details(value))
+                ToolOutput::text(value.to_string()).with_details(value)
             }
             ConnectorToolKind::WebFetch { client } => {
                 let url = argument_string(&arguments, "url")?;
@@ -470,7 +468,7 @@ impl ConnectorTool {
                     "text": page.text(),
                     "truncated": page.truncated(),
                 });
-                Ok(ToolOutput::text(page.text()).with_details(value))
+                ToolOutput::text(page.text()).with_details(value)
             }
             ConnectorToolKind::Browser => {
                 let (client, owner) = self
@@ -484,9 +482,14 @@ impl ConnectorTool {
                     .execute(&owner, BrowserRequest::new(action), request_context(cancel))
                     .await
                     .map_err(|error| tool_error(AppError::from(error)))?;
-                Ok(browser_output(result.state(), result.output()))
+                browser_output(result.state(), result.output())
             }
+        };
+        current_value(&self.run, run_id, cancel)?;
+        if self.run.stopped.load(Ordering::Acquire) {
+            return Err(ToolError::Failed("agent.tool_result_unknown".to_owned()));
         }
+        Ok(output)
     }
 }
 
@@ -781,83 +784,6 @@ fn tool_name(server: &McpServerId, remote: &str) -> String {
         .map(|byte| format!("{byte:02x}"))
         .collect();
     format!("{MCP_TOOL_PREFIX}{sanitized}_{suffix}")
-}
-
-fn sha256(data: &[u8]) -> [u8; 32] {
-    const INITIAL: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
-        0x5be0cd19,
-    ];
-    const ROUNDS: [u32; 64] = [
-        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
-        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
-        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
-        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
-        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
-        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
-        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
-        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
-        0xc67178f2,
-    ];
-    let mut state = INITIAL;
-    let mut message = data.to_vec();
-    let bit_length = (data.len() as u64).wrapping_mul(8);
-    message.push(0x80);
-    while message.len() % 64 != 56 {
-        message.push(0);
-    }
-    message.extend_from_slice(&bit_length.to_be_bytes());
-    for chunk in message.as_chunks::<64>().0 {
-        let mut schedule = [0_u32; 64];
-        for (index, word) in chunk.as_chunks::<4>().0.iter().enumerate() {
-            schedule[index] = u32::from_be_bytes([word[0], word[1], word[2], word[3]]);
-        }
-        for index in 16..64 {
-            let first = schedule[index - 15];
-            let second = schedule[index - 2];
-            let left = first.rotate_right(7) ^ first.rotate_right(18) ^ (first >> 3);
-            let right = second.rotate_right(17) ^ second.rotate_right(19) ^ (second >> 10);
-            schedule[index] = schedule[index - 16]
-                .wrapping_add(left)
-                .wrapping_add(schedule[index - 7])
-                .wrapping_add(right);
-        }
-        let mut working = state;
-        for index in 0..64 {
-            let sum1 = working[4].rotate_right(6)
-                ^ working[4].rotate_right(11)
-                ^ working[4].rotate_right(25);
-            let choose = (working[4] & working[5]) ^ (!working[4] & working[6]);
-            let temp1 = working[7]
-                .wrapping_add(sum1)
-                .wrapping_add(choose)
-                .wrapping_add(ROUNDS[index])
-                .wrapping_add(schedule[index]);
-            let sum0 = working[0].rotate_right(2)
-                ^ working[0].rotate_right(13)
-                ^ working[0].rotate_right(22);
-            let majority =
-                (working[0] & working[1]) ^ (working[0] & working[2]) ^ (working[1] & working[2]);
-            let temp2 = sum0.wrapping_add(majority);
-            working[7] = working[6];
-            working[6] = working[5];
-            working[5] = working[4];
-            working[4] = working[3].wrapping_add(temp1);
-            working[3] = working[2];
-            working[2] = working[1];
-            working[1] = working[0];
-            working[0] = temp1.wrapping_add(temp2);
-        }
-        for index in 0..8 {
-            state[index] = state[index].wrapping_add(working[index]);
-        }
-    }
-    let mut digest = [0_u8; 32];
-    for (index, word) in state.iter().enumerate() {
-        digest[index * 4..index * 4 + 4].copy_from_slice(&word.to_be_bytes());
-    }
-    digest
 }
 
 pub(crate) fn web_client(value: &Value) -> Result<Arc<WebClient>, AppError> {

@@ -395,10 +395,11 @@ fn group_drop_is_one_edit() {
 fn merge_groups_inserts_before_first_child() {
     let document = document(
         json!([
-            group("first", 0.0, 0.0, 100.0, 100.0),
-            child("a", "first", 10.0, 10.0),
+            node("x", 0.0, 0.0),
             group("second", 200.0, 200.0, 100.0, 100.0),
-            child("b", "second", 10.0, 10.0)
+            child("b", "second", 10.0, 10.0),
+            group("first", 0.0, 0.0, 100.0, 100.0),
+            child("a", "first", 10.0, 10.0)
         ]),
         json!([]),
     );
@@ -418,16 +419,26 @@ fn merge_groups_inserts_before_first_child() {
         .iter()
         .map(|node| node.id().as_str().to_owned())
         .collect::<Vec<_>>();
-    assert_eq!(order, vec!["first", "a", "b"]);
+    assert_eq!(order, vec!["x", "first", "b", "a"]);
+
+    session.undo().unwrap().unwrap();
+    let restored = session
+        .document()
+        .nodes()
+        .iter()
+        .map(|node| node.id().as_str().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(restored, vec!["x", "second", "b", "first", "a"]);
 }
 
 #[test]
 fn merge_groups_without_children_appends() {
     let document = document(
         json!([
-            node("x", 0.0, 0.0),
             group("first", 100.0, 0.0, 100.0, 100.0),
-            group("second", 300.0, 0.0, 100.0, 100.0)
+            node("x", 0.0, 0.0),
+            group("second", 300.0, 0.0, 100.0, 100.0),
+            node("y", 400.0, 0.0)
         ]),
         json!([]),
     );
@@ -447,5 +458,14 @@ fn merge_groups_without_children_appends() {
         .iter()
         .map(|node| node.id().as_str().to_owned())
         .collect::<Vec<_>>();
-    assert_eq!(order, vec!["x", "first"]);
+    assert_eq!(order, vec!["x", "y", "first"]);
+
+    session.undo().unwrap().unwrap();
+    let restored = session
+        .document()
+        .nodes()
+        .iter()
+        .map(|node| node.id().as_str().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(restored, vec!["first", "x", "second", "y"]);
 }

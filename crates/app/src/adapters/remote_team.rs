@@ -49,6 +49,16 @@ impl AppHandle {
         request: RemoteTeamRequest,
         cancel: CancellationToken,
     ) -> Result<RemoteTeamReply, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move { handle.remote_team_send_inner(request, cancel).await })
+            .await
+    }
+
+    async fn remote_team_send_inner(
+        &self,
+        request: RemoteTeamRequest,
+        cancel: CancellationToken,
+    ) -> Result<RemoteTeamReply, AppError> {
         let (value, revision) = self.connector_settings_value()?;
         let record = record_for(&value, &request.team)?;
         if !record.enabled() {

@@ -483,6 +483,9 @@ mod tests {
                 project: Some(Project {
                     id: 1,
                     workspace: workspace.clone(),
+                    case_insensitive_root: super::project_checks::case_insensitive_root(
+                        root.path(),
+                    ),
                     root,
                     _lease: lease,
                     watcher: None,

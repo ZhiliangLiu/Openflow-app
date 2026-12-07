@@ -121,7 +121,7 @@ fn blocked_profile() -> Result<(), Box<dyn Error>> {
 fn emit(count: usize, interval: Option<Duration>, latencies: &mut Vec<Duration>) {
     for index in 0..count {
         let started = Instant::now();
-        logging::info!(target: "logging", count = index as u64, "logging.load");
+        logging::info!(target: "logging", count = index as u64, message = EVENT);
         latencies.push(started.elapsed());
         if let Some(interval) = interval {
             thread::sleep(interval);

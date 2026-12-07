@@ -403,3 +403,40 @@ async fn repeated_import_deduplicates_without_rewriting_settings() {
     app.shutdown().await.expect("shutdown");
     assert_no_secrets_in_logs(root.path());
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skips_remote_team_with_invalid_token_without_aborting_import() {
+    let root = tempfile::tempdir().expect("root");
+    let (port, server) = card_server();
+    let card_url = format!("http://127.0.0.1:{port}/card");
+    let offline_url = format!("http://127.0.0.1:{}/card", closed_port());
+    let mut settings = legacy_fixture(&card_url, &offline_url);
+    settings["remoteConnections"]["badTokenTeam"] = json!({
+        "name": "badTokenTeam",
+        "cardUrl": card_url,
+        "token": "invalid\ntoken",
+        "enabled": true
+    });
+    write_settings(&root.path().join("data"), &settings);
+    let (mut app, handle, _data) = start(root.path()).await;
+
+    let report = handle
+        .import_legacy_connector_settings()
+        .await
+        .expect("import succeeds despite invalid remote team token");
+    server.join().expect("card server");
+
+    assert_eq!(
+        skip_code(&report, "badTokenTeam"),
+        Some("legacy.invalid_config")
+    );
+    assert!(contains_imported(&report, "researchTeam"));
+    let snapshot = handle.connector_settings().await.expect("settings");
+    let teams = snapshot.settings()["a2a"]["remote_teams"]
+        .as_object()
+        .expect("teams");
+    assert!(!teams.contains_key("badTokenTeam"));
+    assert!(teams.contains_key("researchTeam"));
+
+    app.shutdown().await.expect("shutdown");
+}

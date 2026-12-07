@@ -617,3 +617,38 @@ async fn keeps_web_fetch_when_search_credentials_are_missing() {
         .expect("close connectors");
     app.shutdown().await.expect("shutdown");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn plugin_http_restricted_to_manifest_hosts() {
+    let root = tempfile::tempdir().expect("root");
+    let (mut app, handle, _data) = start(root.path()).await;
+
+    let disallowed = handle
+        .plugin_http_request(
+            vec!["allowed.example".to_owned()],
+            connectors::HttpRequest::new(Default::default(), "https://disallowed.example/resource"),
+        )
+        .await
+        .expect_err("disallowed host rejected");
+    assert_eq!(error_code(&disallowed), "connectors.permission_denied");
+
+    let empty_hosts = handle
+        .plugin_http_request(
+            Vec::new(),
+            connectors::HttpRequest::new(Default::default(), "https://allowed.example/resource"),
+        )
+        .await
+        .expect_err("empty manifest hosts rejected");
+    assert_eq!(error_code(&empty_hosts), "connectors.permission_denied");
+
+    let loopback = handle
+        .plugin_http_request(
+            vec!["127.0.0.1".to_owned()],
+            connectors::HttpRequest::new(Default::default(), "http://127.0.0.1:1/local"),
+        )
+        .await
+        .expect_err("loopback rejected");
+    assert_ne!(error_code(&loopback), "app.worker_failed");
+
+    app.shutdown().await.expect("shutdown");
+}

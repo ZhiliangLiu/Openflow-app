@@ -158,8 +158,8 @@ impl CanvasDocument {
     pub fn new() -> Self;
     pub fn parse(bytes: &[u8]) -> Result<Self, CanvasError>;
     pub fn to_bytes(&self) -> Result<Vec<u8>, CanvasError>;
-    pub fn nodes(&self) -> &[Node];
-    pub fn edges(&self) -> &[Edge];
+    pub fn nodes(&self) -> &[std::sync::Arc<Node>];
+    pub fn edges(&self) -> &[std::sync::Arc<Edge>];
     pub fn viewport(&self) -> Viewport;
     pub fn node(&self, id: &NodeId) -> Option<&Node>;
     pub fn validate(&self) -> Result<(), CanvasError>;

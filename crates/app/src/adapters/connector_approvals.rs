@@ -152,24 +152,18 @@ impl AppHandle {
         id: &ApprovalId,
         decision: ApprovalDecision,
     ) -> Result<(), AppError> {
-        let owner = Arc::downgrade(&self.0);
-        let (_, project) = current_project(self);
-        let entry = {
-            let registry = approvals()
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            let Some(entry) = registry.get(id) else {
-                return Err(app_error("app.approval_not_found"));
-            };
-            if !Weak::ptr_eq(&entry.owner, &owner) {
-                return Err(app_error("app.approval_not_found"));
-            }
-            entry.clone()
-        };
-        if entry.superseded || entry.project != project {
-            self.remove_approval(id);
-            return Err(conflict());
-        }
+        let handle = self.clone();
+        let id = id.clone();
+        self.on_runtime(async move { handle.resolve_connector_approval_inner(&id, decision).await })
+            .await
+    }
+
+    pub(crate) async fn resolve_connector_approval_inner(
+        &self,
+        id: &ApprovalId,
+        decision: ApprovalDecision,
+    ) -> Result<(), AppError> {
+        let entry = self.take_valid_approval_entry(id)?;
         match decision {
             ApprovalDecision::Deny => {
                 self.remove_approval(id);
@@ -191,7 +185,69 @@ impl AppHandle {
         }
     }
 
-    async fn persist_grant(&self, entry: &ApprovalEntry) -> Result<(), AppError> {
+    pub(crate) fn answer_connector_approval_sync(
+        &self,
+        id: ApprovalId,
+        decision: ApprovalDecision,
+    ) -> Result<(), AppError> {
+        let entry = self.take_valid_approval_entry(&id)?;
+        if decision == ApprovalDecision::Deny {
+            self.remove_approval(&id);
+            logging::info!(approval = %id, decision = "deny", "connector approval resolved");
+            return Ok(());
+        }
+        let (value, _) = self.connector_settings_value()?;
+        let (_, _, _) = self.validate_grant(&entry, &value)?;
+        if tokio::runtime::Handle::try_current().is_err() {
+            return self
+                .0
+                .runtime
+                .block_on(self.resolve_connector_approval_inner(&id, decision));
+        }
+        if self.0.runtime.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread {
+            let handle = self.clone();
+            return std::thread::scope(|scope| {
+                scope
+                    .spawn(move || {
+                        handle
+                            .0
+                            .runtime
+                            .block_on(handle.resolve_connector_approval_inner(&id, decision))
+                    })
+                    .join()
+                    .map_err(|_| app_error("app.worker_failed"))?
+            });
+        }
+        Err(app_error("app.worker_failed"))
+    }
+
+    fn take_valid_approval_entry(&self, id: &ApprovalId) -> Result<ApprovalEntry, AppError> {
+        let owner = Arc::downgrade(&self.0);
+        let (_, project) = current_project(self);
+        let entry = {
+            let registry = approvals()
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let Some(entry) = registry.get(id) else {
+                return Err(app_error("app.approval_not_found"));
+            };
+            if !Weak::ptr_eq(&entry.owner, &owner) {
+                return Err(app_error("app.approval_not_found"));
+            }
+            entry.clone()
+        };
+        if entry.superseded || entry.project != project {
+            self.remove_approval(id);
+            return Err(conflict());
+        }
+        Ok(entry)
+    }
+
+    fn validate_grant(
+        &self,
+        entry: &ApprovalEntry,
+        value: &Value,
+    ) -> Result<(McpServerId, ConnectorGrantScope, ApprovalDigest), AppError> {
         let (server, scope, expected_digest) = match &entry.approval.request {
             ApprovalRequest::ProcessLaunch { server, digest } => {
                 (*server, ConnectorGrantScope::ProcessLaunch, *digest)
@@ -205,15 +261,8 @@ impl AppHandle {
                 return Err(app_error("app.connector_operation_unavailable"));
             }
         };
-        let store = self
-            .0
-            .settings
-            .as_ref()
-            .ok_or_else(|| app_error("app.settings_unavailable"))?;
-        let file_revision = store.revision();
-        let (mut value, _) = self.connector_settings_value()?;
-        let record = server_record(&value, &server)?.ok_or_else(conflict)?;
-        if !record.enabled() || !server_available(&value, &record)? {
+        let record = server_record(value, &server)?.ok_or_else(conflict)?;
+        if !record.enabled() || !server_available(value, &record)? {
             return Err(conflict());
         }
         let scope_matches = match record.transport() {
@@ -227,10 +276,22 @@ impl AppHandle {
         if !scope_matches {
             return Err(conflict());
         }
-        let digest = server_digest(&value, &record)?;
+        let digest = server_digest(value, &record)?;
         if digest != expected_digest {
             return Err(conflict());
         }
+        Ok((server, scope, digest))
+    }
+
+    async fn persist_grant(&self, entry: &ApprovalEntry) -> Result<(), AppError> {
+        let store = self
+            .0
+            .settings
+            .as_ref()
+            .ok_or_else(|| app_error("app.settings_unavailable"))?;
+        let file_revision = store.revision();
+        let (mut value, _) = self.connector_settings_value()?;
+        let (server, scope, digest) = self.validate_grant(entry, &value)?;
         upsert_grant(
             &mut value,
             ConnectorGrant {

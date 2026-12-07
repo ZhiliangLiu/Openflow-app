@@ -477,6 +477,11 @@ pub(crate) async fn balance(
 }
 
 fn validate_assets(assets: &[GeneratedMedia], media_type: MediaType) -> Result<(), ProviderError> {
+    if assets.is_empty() {
+        return Err(ProviderError::bad_response(
+            "media provider returned no results",
+        ));
+    }
     let mut seen = BTreeSet::new();
     for asset in assets {
         if asset.kind != media_type {
@@ -1019,7 +1024,7 @@ fn validate_download_url(url: &Url, original_loopback: bool) -> Result<(), Provi
             "media download url is missing its host",
         ));
     }
-    if !original_loopback && is_forbidden_host(url) {
+    if is_forbidden_host(url) && !(original_loopback && is_loopback_host(url)) {
         return Err(ProviderError::bad_response(
             "media download url targets a private, link-local or loopback address",
         ));
@@ -1027,11 +1032,19 @@ fn validate_download_url(url: &Url, original_loopback: bool) -> Result<(), Provi
     Ok(())
 }
 
+fn is_localhost_domain(domain: &str) -> bool {
+    let trimmed = domain.trim_end_matches('.');
+    trimmed.eq_ignore_ascii_case("localhost")
+        || trimmed
+            .rsplit_once('.')
+            .is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case("localhost"))
+}
+
 fn is_loopback_host(url: &Url) -> bool {
     match url.host() {
         Some(url::Host::Ipv4(address)) => address.is_loopback(),
         Some(url::Host::Ipv6(address)) => address.is_loopback(),
-        Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Domain(domain)) => is_localhost_domain(domain),
         None => false,
     }
 }
@@ -1049,7 +1062,7 @@ fn is_forbidden_host(url: &Url) -> bool {
                 || (segments[0] & 0xfe00) == 0xfc00
                 || (segments[0] & 0xffc0) == 0xfe80
         }
-        Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Domain(domain)) => is_localhost_domain(domain),
         None => true,
     }
 }
@@ -1423,6 +1436,9 @@ mod tests {
             "https://[fd00::1]/file.png",
             "https://[fe80::1]/file.png",
             "https://localhost/file.png",
+            "https://localhost./file.png",
+            "https://sub.localhost/file.png",
+            "https://sub.localhost./file.png",
         ] {
             assert!(
                 validate_download_url(&parse(value), false).is_err(),
@@ -1432,12 +1448,24 @@ mod tests {
     }
 
     #[test]
-    fn loopback_initial_urls_may_redirect_to_private_targets() {
-        assert!(validate_download_url(&parse("https://10.0.0.1/file.png"), true).is_ok());
+    fn loopback_initial_urls_reject_private_and_metadata_redirects() {
+        assert!(validate_download_url(&parse("https://10.0.0.1/file.png"), true).is_err());
+        assert!(
+            validate_download_url(&parse("https://169.254.169.254/latest/meta-data"), true)
+                .is_err()
+        );
         assert!(validate_download_url(&parse("http://127.0.0.1:8080/file.png"), true).is_ok());
+        assert!(validate_download_url(&parse("https://localhost./file.png"), true).is_ok());
+        assert!(validate_download_url(&parse("http://sub.localhost/file.png"), true).is_ok());
+        assert!(validate_download_url(&parse("https://[::1]/file.png"), true).is_ok());
         assert!(
             validate_download_url(&parse("https://cdn.example.invalid/file.png"), false).is_ok()
         );
+    }
+
+    #[test]
+    fn validate_assets_rejects_empty_results() {
+        assert!(validate_assets(&[], MediaType::Image).is_err());
     }
 
     #[test]

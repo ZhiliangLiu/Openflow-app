@@ -6,6 +6,7 @@ use futures::future::BoxFuture;
 use logging::Secret;
 use providers::*;
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 use types::{CancellationToken, TaskId};
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
@@ -412,4 +413,80 @@ async fn balance_retry_after_beyond_deadline_is_not_awaited() {
         })
     ));
     assert_eq!(sequence.calls(), 1);
+}
+
+#[tokio::test]
+async fn price_deadline_exhaustion_times_out_slow_response() {
+    let server = MockServer::start().await;
+    let arrived = Arc::new(Notify::new());
+    let calls = Arc::new(AtomicUsize::new(0));
+    {
+        let arrived = arrived.clone();
+        let calls = calls.clone();
+        Mock::given(method("POST"))
+            .and(path("/price"))
+            .respond_with(move |_request: &Request| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                arrived.notify_one();
+                price_success().set_delay(Duration::from_secs(60))
+            })
+            .mount(&server)
+            .await;
+    }
+    let client = client(&readonly_document(&server));
+    let task = tokio::spawn(async move {
+        client
+            .price(price_request(), CancellationToken::new())
+            .await
+    });
+    arrived.notified().await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(9)).await;
+    let result = task.await.unwrap();
+    assert!(matches!(result, Err(ProviderError::Network { .. })));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn balance_deadline_exhaustion_times_out_slow_response() {
+    let server = MockServer::start().await;
+    let arrived = Arc::new(Notify::new());
+    let calls = Arc::new(AtomicUsize::new(0));
+    {
+        let arrived = arrived.clone();
+        let calls = calls.clone();
+        Mock::given(method("GET"))
+            .and(path("/balance"))
+            .respond_with(move |_request: &Request| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                arrived.notify_one();
+                balance_success().set_delay(Duration::from_secs(60))
+            })
+            .mount(&server)
+            .await;
+    }
+    let client = client(&readonly_document(&server));
+    let task =
+        tokio::spawn(async move { client.balance("example", CancellationToken::new()).await });
+    arrived.notified().await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(21)).await;
+    let result = task.await.unwrap();
+    assert!(matches!(result, Err(ProviderError::Network { .. })));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn not_found_and_conflict_are_not_retried() {
+    for status in [404, 409] {
+        let server = MockServer::start().await;
+        let sequence = Sequence::new(vec![ResponseTemplate::new(status)]);
+        mount_price(&server, &sequence).await;
+        let client = client(&readonly_document(&server));
+        let result = client
+            .price(price_request(), CancellationToken::new())
+            .await;
+        assert!(matches!(result, Err(ProviderError::BadResponse { .. })));
+        assert_eq!(sequence.calls(), 1);
+    }
 }

@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::collections::HashSet;
 use std::io;
 use std::io::Cursor;
@@ -128,22 +129,25 @@ impl StagedProject {
 
     pub async fn discard(mut self) -> Result<(), WorkspaceError> {
         self.finished = true;
-        let info = self
-            .parent
-            .inspect(&self.staging_name)?
-            .ok_or(WorkspaceError::NotFound)?;
-        if info.identity != self.staging_identity {
-            return Err(WorkspaceError::Protected);
-        }
-        self.parent.remove_dir_all(&self.staging_name)?;
-        self.parent.sync().inspect_err(|_| {
-            logging::warn!(
-                state = "degraded",
-                "error.code" = "workspace.io",
-                "staged project cleanup sync failed"
-            );
-        })?;
-        Ok(())
+        blocking("discard staged project", move || {
+            let info = self
+                .parent
+                .inspect(&self.staging_name)?
+                .ok_or(WorkspaceError::NotFound)?;
+            if info.identity != self.staging_identity {
+                return Err(WorkspaceError::Protected);
+            }
+            self.parent.remove_dir_all(&self.staging_name)?;
+            self.parent.sync().inspect_err(|_| {
+                logging::warn!(
+                    state = "degraded",
+                    "error.code" = "workspace.io",
+                    "staged project cleanup sync failed"
+                );
+            })?;
+            Ok(())
+        })
+        .await
     }
 }
 
@@ -418,7 +422,7 @@ impl<'a> TreeInspection<'a> {
             } else if file_type.is_file() {
                 let file = directory.open_regular_file(name)?;
                 let executable = self.executable_entries.contains(path.as_str());
-                let sha256 = self.hash_file(file, cancel)?;
+                let sha256 = self.hash_file(file, executable, cancel)?;
                 self.entries.push(ArchiveTreeEntry {
                     path,
                     sha256,
@@ -434,13 +438,15 @@ impl<'a> TreeInspection<'a> {
     fn hash_file(
         &mut self,
         mut file: std::fs::File,
+        executable: bool,
         cancel: &CancellationToken,
     ) -> Result<[u8; 32], WorkspaceError> {
         let metadata = file
             .metadata()
             .map_err(|error| WorkspaceError::io("read file metadata", None, error))?;
         let mode = metadata.permissions().mode() & 0o7777;
-        if mode != 0o600 && mode != 0o700 {
+        let expected_mode = if executable { 0o700 } else { 0o600 };
+        if mode != expected_mode {
             return Err(WorkspaceError::UnsupportedEntry);
         }
         if self.bytes.saturating_add(metadata.len()) > self.limits.max_unpacked_bytes {
@@ -540,11 +546,13 @@ fn stage_archive(
     }
     let started = Instant::now();
     let entry_count = zip.len();
-    let extracted = extract_archive(&mut zip, &staging, limits, cancel, executable);
-    if let Err(error) = extracted {
-        cleanup_staging(&parent, &staging_name, staging_identity);
-        return Err(error);
-    }
+    let bytes = match extract_archive(&mut zip, &staging, limits, cancel, executable) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            cleanup_staging(&parent, &staging_name, staging_identity);
+            return Err(error);
+        }
+    };
     if staging.sync().is_err() {
         cleanup_staging(&parent, &staging_name, staging_identity);
         return Err(WorkspaceError::io(
@@ -572,12 +580,22 @@ fn stage_archive(
     };
     let staged_workspace = Workspace::new(staging_root);
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-    logging::debug!(
-        state = "success",
-        count = entry_count,
-        duration_ms,
-        "project archive staged"
-    );
+    if executable.is_some() {
+        logging::info!(
+            state = "success",
+            entries = entry_count,
+            bytes,
+            duration_ms,
+            "executable archive staged"
+        );
+    } else {
+        logging::debug!(
+            state = "success",
+            count = entry_count,
+            duration_ms,
+            "project archive staged"
+        );
+    }
     Ok(StagedProject {
         workspace: staged_workspace,
         destination: workspace.clone(),
@@ -596,11 +614,11 @@ fn extract_archive(
     limits: ArchiveLimits,
     cancel: &CancellationToken,
     executable: Option<&ExecutableEntrySet>,
-) -> Result<(), WorkspaceError> {
+) -> Result<u64, WorkspaceError> {
     let mut files = HashSet::new();
     let mut explicit_dirs = HashSet::new();
     let mut implicit_dirs = HashSet::new();
-    let mut folded_names = HashSet::new();
+    let mut folded_names = HashMap::new();
     let mut unpacked = 0_u64;
     let directory_mode = executable.map(|_| 0o700_u16);
     for index in 0..zip.len() {
@@ -637,10 +655,22 @@ fn extract_archive(
             {
                 return Err(WorkspaceError::InvalidArchive);
             }
-            if executable.is_some() && !folded_names.insert(path.as_str().to_lowercase()) {
-                return Err(WorkspaceError::InvalidArchive);
+            if executable.is_some() {
+                let folded = path.as_str().to_lowercase();
+                if let Some(existing) = folded_names.get(&folded) {
+                    if existing != path.as_str() || !implicit_dirs.contains(path.as_str()) {
+                        return Err(WorkspaceError::InvalidArchive);
+                    }
+                } else {
+                    folded_names.insert(folded, path.as_str().to_owned());
+                }
             }
-            register_parents(&path, &files, &mut implicit_dirs)?;
+            register_parents(
+                &path,
+                &files,
+                &mut implicit_dirs,
+                executable.is_some().then_some(&mut folded_names),
+            )?;
             let directory = ensure_directory(staging, &path, directory_mode)?;
             if let Some(leaf) = path.leaf() {
                 let parent_path = path.parent().ok_or(WorkspaceError::InvalidArchive)?;
@@ -672,10 +702,19 @@ fn extract_archive(
         {
             return Err(WorkspaceError::InvalidArchive);
         }
-        if executable.is_some() && !folded_names.insert(path.as_str().to_lowercase()) {
-            return Err(WorkspaceError::InvalidArchive);
+        if executable.is_some() {
+            let folded = path.as_str().to_lowercase();
+            if folded_names.contains_key(&folded) {
+                return Err(WorkspaceError::InvalidArchive);
+            }
+            folded_names.insert(folded, path.as_str().to_owned());
         }
-        register_parents(&path, &files, &mut implicit_dirs)?;
+        register_parents(
+            &path,
+            &files,
+            &mut implicit_dirs,
+            executable.is_some().then_some(&mut folded_names),
+        )?;
         let leaf = path.leaf().ok_or(WorkspaceError::InvalidArchive)?;
         let parent_path = path.parent().ok_or(WorkspaceError::InvalidArchive)?;
         let directory = ensure_directory(staging, &parent_path, directory_mode)?;
@@ -736,13 +775,14 @@ fn extract_archive(
             return Err(WorkspaceError::InvalidPath);
         }
     }
-    Ok(())
+    Ok(unpacked)
 }
 
 fn register_parents(
     path: &WorkspacePath,
     files: &HashSet<String>,
     implicit_dirs: &mut HashSet<String>,
+    mut folded_names: Option<&mut HashMap<String, String>>,
 ) -> Result<(), WorkspaceError> {
     let Some(parent) = path.parent() else {
         return Ok(());
@@ -758,6 +798,16 @@ fn register_parents(
         prefix.push_str(segment);
         if files.contains(&prefix) {
             return Err(WorkspaceError::InvalidArchive);
+        }
+        if let Some(folded_names) = folded_names.as_deref_mut() {
+            let folded = prefix.to_lowercase();
+            if let Some(existing) = folded_names.get(&folded) {
+                if existing != &prefix || files.contains(existing) {
+                    return Err(WorkspaceError::InvalidArchive);
+                }
+            } else {
+                folded_names.insert(folded, prefix.clone());
+            }
         }
         implicit_dirs.insert(prefix.clone());
     }

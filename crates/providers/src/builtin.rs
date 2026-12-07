@@ -120,7 +120,7 @@ impl VolcengineAdapter {
                 self.secret(),
             ));
         }
-        let bytes = read_limited_body(response, 64 * 1024 * 1024, cancel).await?;
+        let bytes = read_limited_body(response, 64 * 1024 * 1024, cancel, self.secret()).await?;
         if bytes.is_empty() {
             return Ok(Value::Null);
         }
@@ -358,7 +358,7 @@ impl VolcengineAdapter {
                 reqwest::Method::POST,
                 "contents/generations/tasks",
                 Some(Value::Object(body)),
-                Duration::from_secs(120),
+                Duration::from_secs(300),
                 &context.cancel,
             )
             .await?;
@@ -911,7 +911,12 @@ async fn read_body(response: reqwest::Response) -> String {
             bytes.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
         }
     };
-    let _ = tokio::time::timeout(Duration::from_secs(3), read).await;
+    if tokio::time::timeout(Duration::from_secs(3), read)
+        .await
+        .is_err()
+    {
+        logging::debug!(bytes = bytes.len(), "timed out reading provider error body");
+    }
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
@@ -919,6 +924,7 @@ async fn read_limited_body(
     response: reqwest::Response,
     limit: u64,
     cancel: &CancellationToken,
+    secret: &str,
 ) -> Result<Vec<u8>, ProviderError> {
     let mut response = response;
     let mut bytes = Vec::new();
@@ -928,7 +934,7 @@ async fn read_limited_body(
             chunk = response.chunk() => chunk,
         };
         let chunk = chunk.map_err(|error| ProviderError::Network {
-            message: error.to_string(),
+            message: crate::redact::sanitize(&error.to_string(), secret),
         })?;
         let Some(chunk) = chunk else {
             break;

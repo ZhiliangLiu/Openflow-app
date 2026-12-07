@@ -1,12 +1,7 @@
-#![cfg_attr(
-    not(test),
-    allow(dead_code, reason = "read-only request tasks integrate this helper")
-)]
-
 use std::time::Duration;
 
 use futures::future::BoxFuture;
-use tokio::time::{Instant, sleep};
+use tokio::time::{Instant, sleep, timeout_at};
 use types::CancellationToken;
 
 use crate::contracts::ProviderError;
@@ -26,10 +21,20 @@ pub(crate) async fn retry<'a, T>(
     let expires_at = Instant::now() + deadline;
     let mut backoff = INITIAL_BACKOFF;
     let mut retries = 0;
+    let mut last_error: Option<ProviderError> = None;
     loop {
+        if cancel.is_cancelled() {
+            return Err(ProviderError::Cancelled);
+        }
+        if Instant::now() >= expires_at {
+            return Err(last_error.unwrap_or_else(deadline_timeout));
+        }
         let result = tokio::select! {
             _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
-            result = operation() => result,
+            result = timeout_at(expires_at, operation()) => match result {
+                Ok(result) => result,
+                Err(_) => return Err(last_error.unwrap_or_else(deadline_timeout)),
+            },
         };
         let error = match result {
             Ok(value) => return Ok(value),
@@ -50,7 +55,6 @@ pub(crate) async fn retry<'a, T>(
         if wait > remaining {
             return Err(error);
         }
-        let wait = wait.min(remaining);
         retries += 1;
         logging::debug!(
             attempt = retries,
@@ -58,11 +62,18 @@ pub(crate) async fn retry<'a, T>(
             error.code = error.code(),
             "read-only request retry"
         );
+        last_error = Some(error);
         tokio::select! {
             _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
             _ = sleep(wait) => {}
         }
         backoff *= 2;
+    }
+}
+
+fn deadline_timeout() -> ProviderError {
+    ProviderError::Network {
+        message: "read-only request timed out".to_owned(),
     }
 }
 
@@ -174,5 +185,39 @@ mod tests {
             })
         ));
         assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_first_attempt_times_out_at_deadline() {
+        let attempts = AtomicUsize::new(0);
+        let result = retry(Duration::from_secs(2), &CancellationToken::new(), || {
+            attempts.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {
+                sleep(Duration::from_secs(10)).await;
+                Ok::<(), ProviderError>(())
+            })
+        })
+        .await;
+        assert!(matches!(result, Err(ProviderError::Network { .. })));
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn slow_retry_attempt_returns_last_error_at_deadline() {
+        let attempts = AtomicUsize::new(0);
+        let result = retry(Duration::from_secs(2), &CancellationToken::new(), || {
+            let attempt = attempts.fetch_add(1, Ordering::SeqCst) + 1;
+            Box::pin(async move {
+                if attempt == 1 {
+                    Err(ProviderError::Server { status: 503 })
+                } else {
+                    sleep(Duration::from_secs(10)).await;
+                    Ok(())
+                }
+            })
+        })
+        .await;
+        assert!(matches!(result, Err(ProviderError::Server { status: 503 })));
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
     }
 }

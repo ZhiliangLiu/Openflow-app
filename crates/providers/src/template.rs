@@ -387,7 +387,7 @@ impl TemplateAdapter {
                 self.secret(),
             ));
         }
-        let bytes = read_limited_body(response, 8 * 1024 * 1024, cancel).await?;
+        let bytes = read_limited_body(response, 8 * 1024 * 1024, cancel, self.secret()).await?;
         if bytes.is_empty() {
             return Ok(Value::Null);
         }
@@ -1128,7 +1128,12 @@ fn origin_key(value: &str) -> Result<String, ProviderError> {
 }
 
 fn is_loopback(url: &Url) -> bool {
-    matches!(url.host_str(), Some("127.0.0.1" | "localhost" | "::1"))
+    match url.host() {
+        Some(url::Host::Ipv4(address)) => address.is_loopback(),
+        Some(url::Host::Ipv6(address)) => address.is_loopback(),
+        Some(url::Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+        None => false,
+    }
 }
 
 fn validate_asset_url(url: &Url, allowed: &[String], base: &Url) -> Result<(), ProviderError> {
@@ -1587,7 +1592,12 @@ async fn read_body(response: reqwest::Response) -> String {
             bytes.extend_from_slice(&chunk[..chunk.len().min(remaining)]);
         }
     };
-    let _ = tokio::time::timeout(Duration::from_secs(3), read).await;
+    if tokio::time::timeout(Duration::from_secs(3), read)
+        .await
+        .is_err()
+    {
+        logging::debug!(bytes = bytes.len(), "timed out reading template error body");
+    }
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
@@ -1595,6 +1605,7 @@ async fn read_limited_body(
     response: reqwest::Response,
     limit: u64,
     cancel: &CancellationToken,
+    secret: &str,
 ) -> Result<Vec<u8>, ProviderError> {
     let mut response = response;
     let mut bytes = Vec::new();
@@ -1604,7 +1615,7 @@ async fn read_limited_body(
             chunk = response.chunk() => chunk,
         };
         let chunk = chunk.map_err(|error| ProviderError::Network {
-            message: error.to_string(),
+            message: crate::redact::sanitize(&error.to_string(), secret),
         })?;
         let Some(chunk) = chunk else {
             break;
@@ -1627,8 +1638,6 @@ fn map_status(status: u16, retry_after: Option<u64>, body: &str, secret: &str) -
     match status {
         401 | 403 => ProviderError::Unauthorized { status },
         402 => ProviderError::InsufficientBalance { status },
-        404 => ProviderError::Server { status },
-        409 => ProviderError::Server { status },
         413 => ProviderError::RequestTooLarge {
             budget: RequestBudget::Upstream,
             limit: 32 * 1024 * 1024,

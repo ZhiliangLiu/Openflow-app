@@ -38,6 +38,12 @@ impl LegacySettings {
 
 impl AppHandle {
     pub async fn import_legacy_connector_settings(&self) -> Result<LegacyImportReport, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move { handle.import_legacy_connector_settings_inner().await })
+            .await
+    }
+
+    async fn import_legacy_connector_settings_inner(&self) -> Result<LegacyImportReport, AppError> {
         let store = self.0.settings.as_ref().ok_or_else(settings_unavailable)?;
         let (current, revision) = self.connector_settings_value()?;
         let legacy = LegacySettings::read(store);
@@ -52,7 +58,7 @@ impl AppHandle {
         let marked = updated.get(LEGACY_IMPORT_MARKER).is_some();
         if !report.imported().is_empty() || !marked {
             mark_completed(&mut updated)?;
-            self.apply_connector_settings(revision, ConnectorSettingsChange::new(updated))
+            self.apply_connector_settings_inner(revision, ConnectorSettingsChange::new(updated))
                 .await?;
         }
         logging::info!(
@@ -253,14 +259,17 @@ async fn import_remote_teams(
             }
         };
         let endpoint = match token {
-            Some(token) => endpoint.with_token(token).ok(),
-            None => Some(endpoint),
+            Some(token) => match endpoint.with_token(token) {
+                Ok(endpoint) => endpoint,
+                Err(_) => {
+                    skip(report, name.to_owned(), "legacy.invalid_config");
+                    continue;
+                }
+            },
+            None => endpoint,
         };
         let fallback = legacy_card(object.get("card"), name);
-        let fetched = match endpoint {
-            Some(endpoint) => fetch_team_card(client.as_ref(), &endpoint).await,
-            None => None,
-        };
+        let fetched = fetch_team_card(client.as_ref(), &endpoint).await;
         let (card, enabled, skipped_code) = match fetched {
             Some(card) => (card, enabled, None),
             None => (fallback, false, Some("legacy.card_unavailable")),

@@ -468,8 +468,17 @@ impl<'a> Worker<'a> {
             }
             if let Ok(request) = gpu.try_recv() {
                 let result = match &mut self.database {
-                    Some(database) => database
-                        .update_gpu_backend(&self.settings.run.run_id, request.backend.as_str()),
+                    Some(database) => {
+                        let result = database.update_gpu_backend(
+                            &self.settings.run.run_id,
+                            request.backend.as_str(),
+                        );
+                        if result.is_ok() {
+                            self.settings.run.gpu_backend =
+                                Some(request.backend.as_str().to_owned());
+                        }
+                        result
+                    }
                     None => Err(StorageFailure::Database),
                 };
                 if request.reply.send(result).is_err() {

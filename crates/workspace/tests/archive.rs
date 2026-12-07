@@ -785,3 +785,75 @@ async fn stage_cancel_leaves_no_target() {
     assert!(matches!(result, Err(WorkspaceError::Cancelled)));
     assert!(!directory.path().join("package").exists());
 }
+
+#[tokio::test]
+async fn inspect_verifies_exact_mode_against_executable_whitelist() {
+    let (directory, workspace) = temporary_workspace().await;
+    let target = path("package");
+    let bytes = archive(&[("bin/tool", b"tool"), ("data.bin", b"data")]);
+    published_executable(
+        &workspace,
+        directory.path(),
+        &target,
+        &bytes,
+        &[path("bin/tool")],
+    )
+    .await;
+    let installed = directory.path().join("package");
+
+    std::fs::set_permissions(
+        installed.join("data.bin"),
+        std::fs::Permissions::from_mode(0o700),
+    )
+    .expect("chmod non-whitelisted to 0700");
+    assert!(matches!(
+        workspace
+            .inspect_executable_archive(
+                &target,
+                ArchiveLimits::default(),
+                &[path("bin/tool")],
+                &CancellationToken::new(),
+            )
+            .await,
+        Err(WorkspaceError::UnsupportedEntry)
+    ));
+
+    std::fs::set_permissions(
+        installed.join("data.bin"),
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .expect("restore data.bin");
+    std::fs::set_permissions(
+        installed.join("bin/tool"),
+        std::fs::Permissions::from_mode(0o600),
+    )
+    .expect("chmod whitelisted to 0600");
+    assert!(matches!(
+        workspace
+            .inspect_executable_archive(
+                &target,
+                ArchiveLimits::default(),
+                &[path("bin/tool")],
+                &CancellationToken::new(),
+            )
+            .await,
+        Err(WorkspaceError::UnsupportedEntry)
+    ));
+}
+
+#[tokio::test]
+async fn case_collision_in_implicit_parent_directories_is_rejected() {
+    let (directory, workspace) = temporary_workspace().await;
+    let target = path("package");
+    let result = workspace
+        .stage_executable_archive(
+            &archive(&[("Bin/a", b"one"), ("bin/b", b"two")]),
+            &target,
+            ArchiveLimits::default(),
+            &[],
+            &CancellationToken::new(),
+        )
+        .await;
+    assert!(matches!(result, Err(WorkspaceError::InvalidArchive)));
+    assert!(!directory.path().join("package").exists());
+}

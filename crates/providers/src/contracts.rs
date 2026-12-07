@@ -1716,6 +1716,7 @@ pub struct TextClient {
     pub(crate) secret: std::sync::Arc<logging::Secret<String>>,
     pub(crate) http: reqwest::Client,
     pub(crate) cache: Option<std::sync::Arc<dyn FileCache>>,
+    pub(crate) allow_loopback_deepseek: bool,
 }
 
 impl Clone for TextClient {
@@ -1725,6 +1726,7 @@ impl Clone for TextClient {
             secret: self.secret.clone(),
             http: self.http.clone(),
             cache: self.cache.clone(),
+            allow_loopback_deepseek: self.allow_loopback_deepseek,
         }
     }
 }
@@ -1741,11 +1743,18 @@ impl TextClient {
             secret: std::sync::Arc::new(secret),
             http,
             cache: None,
+            allow_loopback_deepseek: false,
         })
     }
 
     pub fn with_file_cache(mut self, cache: std::sync::Arc<dyn FileCache>) -> Self {
         self.cache = Some(cache);
+        self
+    }
+
+    #[doc(hidden)]
+    pub fn with_loopback_deepseek_for_tests(mut self) -> Self {
+        self.allow_loopback_deepseek = true;
         self
     }
 

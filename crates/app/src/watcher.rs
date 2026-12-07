@@ -20,7 +20,7 @@ pub(super) async fn watch_project(
                 return;
             };
             project.watch_revision += 1;
-            let insensitive = super::project_checks::case_insensitive_root(project.root.path());
+            let insensitive = project.case_insensitive_root;
             let paths = project
                 .canvases
                 .iter()
@@ -64,7 +64,7 @@ fn refresh_targets(
             .filter(|(_, path)| path_matches(path.as_str(), changed.as_str(), insensitive))
             .map(|(id, _)| *id)
             .collect(),
-        _ => paths.iter().map(|(id, _)| *id).collect(),
+        workspace::WorkspaceChange::RescanRequired | _ => paths.iter().map(|(id, _)| *id).collect(),
     }
 }
 

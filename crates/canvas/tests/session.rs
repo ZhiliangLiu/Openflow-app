@@ -1698,3 +1698,64 @@ fn shared_document_is_constant_time_shape() {
         &session.document().nodes()[0]
     ));
 }
+
+#[test]
+fn duplicate_with_missing_node_returns_node_not_found() {
+    let document = document(json!([node("a", 0.0, 0.0)]));
+    let mut session = CanvasSession::open(document);
+    let result = session.apply(CanvasCommand::DuplicateNodes {
+        ids: vec![id("a"), id("missing")],
+        copy_ids: copy_ids(&[("a", "x")]),
+        data_patches: std::collections::HashMap::new(),
+        measured: vec![(id("a"), size(10.0, 10.0))],
+        copy_incoming_edges: false,
+        label_suffix: " - copy".to_owned(),
+        fallback_label: "Node".to_owned(),
+        expected_content_revision: 0,
+    });
+    assert!(matches!(result, Err(CanvasError::NodeNotFound)));
+    assert_eq!(session.document().nodes().len(), 1);
+}
+
+#[test]
+fn duplicate_with_position_overflow_returns_invalid_command() {
+    let document = document(json!([node("a", 0.0, 0.0), node("b", 1.0e308, 0.0)]));
+    let mut session = CanvasSession::open(document);
+    let result = session.apply(CanvasCommand::DuplicateNodes {
+        ids: vec![id("a"), id("b")],
+        copy_ids: copy_ids(&[("a", "x"), ("b", "y")]),
+        data_patches: std::collections::HashMap::new(),
+        measured: vec![(id("a"), size(10.0, 10.0)), (id("b"), size(10.0, 10.0))],
+        copy_incoming_edges: false,
+        label_suffix: " - copy".to_owned(),
+        fallback_label: "Node".to_owned(),
+        expected_content_revision: 0,
+    });
+    assert!(matches!(result, Err(CanvasError::InvalidCommand)));
+    assert_eq!(session.document().nodes().len(), 2);
+}
+
+#[test]
+fn patch_node_data_without_data_and_empty_set_is_noop() {
+    let document = document(json!([{
+        "id": "a",
+        "type": "testNode",
+        "position": {"x": 0, "y": 0}
+    }]));
+    let mut session = CanvasSession::open(document);
+    let snapshot = session.shared_document();
+    let change = session
+        .apply(CanvasCommand::PatchNodeData {
+            id: id("a"),
+            set: serde_json::Map::new(),
+            remove: vec!["missing".to_owned()],
+        })
+        .unwrap();
+    assert!(change.is_empty());
+    assert_eq!(session.edit_revision(), 0);
+    assert!(session.document().node(&id("a")).unwrap().data().is_none());
+    assert!(std::sync::Arc::ptr_eq(
+        &snapshot,
+        &session.shared_document()
+    ));
+}

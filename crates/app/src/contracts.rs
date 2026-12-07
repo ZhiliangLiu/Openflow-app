@@ -115,7 +115,7 @@ impl Notification {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 #[non_exhaustive]
 pub struct SaveTarget {
     pub(crate) path: PathBuf,

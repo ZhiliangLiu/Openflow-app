@@ -30,8 +30,10 @@ mod model_resolver;
 mod session_store;
 #[path = "../src/adapters/team_catalog.rs"]
 mod team_catalog;
+#[expect(dead_code, reason = "host ports are wired by the app assembly")]
 #[path = "../src/adapters/temporary_session.rs"]
 mod temporary_session;
+#[expect(dead_code, reason = "host ports are wired by the app assembly")]
 #[path = "../src/adapters/tool_provider.rs"]
 mod tool_provider;
 

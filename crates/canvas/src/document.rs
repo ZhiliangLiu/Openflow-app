@@ -611,9 +611,12 @@ impl CanvasDocument {
         self.edges.get(index).map(Arc::as_ref)
     }
 
-    pub(crate) fn insert_edge(&mut self, index: usize, edge: Edge) {
-        let index = index.min(self.edges.len());
+    pub(crate) fn insert_edge(&mut self, index: usize, edge: Edge) -> Result<(), CanvasError> {
+        if index > self.edges.len() {
+            return Err(CanvasError::HistoryConflict);
+        }
         self.edges.insert(index, Arc::new(edge));
+        Ok(())
     }
 
     pub(crate) fn remove_edge_at(&mut self, index: usize) -> Option<Edge> {

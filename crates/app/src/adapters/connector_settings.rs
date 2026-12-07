@@ -171,6 +171,20 @@ impl AppHandle {
         expected: ConnectorSettingsRevision,
         change: ConnectorSettingsChange,
     ) -> Result<ConnectorSettingsSnapshot, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            handle
+                .apply_connector_settings_inner(expected, change)
+                .await
+        })
+        .await
+    }
+
+    pub(crate) async fn apply_connector_settings_inner(
+        &self,
+        expected: ConnectorSettingsRevision,
+        change: ConnectorSettingsChange,
+    ) -> Result<ConnectorSettingsSnapshot, AppError> {
         let store = self
             .0
             .settings

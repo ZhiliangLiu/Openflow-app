@@ -637,3 +637,132 @@ async fn project_registry_preserves_data_and_deduplicates_by_identity() {
     assert_eq!(snapshot["rootUnknown"]["keep"], "yes");
     std::fs::remove_file(alias).expect("remove alias");
 }
+
+#[tokio::test]
+async fn open_creates_missing_data_directory_with_owner_only_mode() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let target = directory.path().join("missing").join("data");
+    let store = SettingsStore::open(&target).await.expect("store");
+    assert!(target.is_dir());
+    assert_eq!(
+        std::fs::metadata(&target)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    store
+        .set(
+            &["settings", "ui", "theme"],
+            Value::String("dark".to_owned()),
+        )
+        .await
+        .expect("set");
+    assert_eq!(store.snapshot()["settings"]["ui"]["theme"], "dark");
+}
+
+#[tokio::test]
+async fn scene_operations_preserve_unknown_fields() {
+    let directory = tempfile::tempdir().expect("tempdir");
+    let scene_dir = tempfile::tempdir().expect("scene");
+    let alias = scene_dir.path().with_extension("alias");
+    std::os::unix::fs::symlink(scene_dir.path(), &alias).expect("symlink");
+    let canonical_scene = std::fs::canonicalize(scene_dir.path()).expect("canonical");
+    std::fs::write(
+        directory.path().join("settings.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "settings": {
+                "stores": {
+                    "openflow.projectList": {
+                        "project": null,
+                        "sceneList": [
+                            {
+                                "directory": canonical_scene.to_str().expect("utf8"),
+                                "name": "Original",
+                                "lastOpenedAt": 1,
+                                "customSceneField": {"keep": true}
+                            },
+                            {
+                                "directory": alias.to_str().expect("utf8"),
+                                "name": "Duplicate",
+                                "lastOpenedAt": 2
+                            }
+                        ],
+                        "projectList": [],
+                        "unknownRegistryField": {"nested": [1, 2]}
+                    }
+                }
+            },
+            "unknownRoot": {"keep": "yes"}
+        }))
+        .expect("json"),
+    )
+    .expect("write");
+
+    let store = SettingsStore::open(directory.path()).await.expect("store");
+    let registry = ProjectRegistry::new(store.clone());
+    let scene_root = WorkspaceRoot::open(&alias).await.expect("scene root");
+    let registered = registry
+        .register_scene(&scene_root)
+        .await
+        .expect("register scene");
+    assert_eq!(registered.name(), "Original");
+    assert_eq!(registry.scenes().expect("scenes").len(), 1);
+
+    let snapshot = store.snapshot();
+    let registry_object = snapshot["settings"]["stores"]["openflow.projectList"]
+        .as_object()
+        .expect("registry object");
+    assert_eq!(
+        registry_object
+            .keys()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        [
+            "project",
+            "sceneList",
+            "projectList",
+            "unknownRegistryField"
+        ]
+    );
+    assert_eq!(
+        registry_object["sceneList"][0]["customSceneField"]["keep"],
+        true
+    );
+    assert_eq!(registry_object["unknownRegistryField"]["nested"][1], 2);
+    assert_eq!(snapshot["unknownRoot"]["keep"], "yes");
+
+    let renamed = registry
+        .rename_scene(scene_dir.path(), "Renamed Scene")
+        .await
+        .expect("rename scene");
+    assert_eq!(renamed.name(), "Renamed Scene");
+    let after_rename = store.snapshot();
+    assert_eq!(
+        after_rename["settings"]["stores"]["openflow.projectList"]["sceneList"][0]["customSceneField"]
+            ["keep"],
+        true
+    );
+
+    let revision_before_noop = store.revision();
+    registry
+        .forget_scene(std::path::Path::new("/example/nonexistent-scene"))
+        .await
+        .expect("noop forget");
+    assert_eq!(store.revision(), revision_before_noop);
+
+    registry
+        .forget_scene(scene_dir.path())
+        .await
+        .expect("forget scene");
+    assert!(registry.scenes().expect("scenes").is_empty());
+    let after_forget = store.snapshot();
+    assert_eq!(
+        after_forget["settings"]["stores"]["openflow.projectList"]["unknownRegistryField"]["nested"]
+            [1],
+        2
+    );
+    assert_eq!(after_forget["unknownRoot"]["keep"], "yes");
+    std::fs::remove_file(alias).expect("remove alias");
+}

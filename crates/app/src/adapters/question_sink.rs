@@ -11,9 +11,9 @@ impl AppHandle {
 
     pub fn answer_approval(
         &self,
-        _id: ApprovalId,
-        _decision: ApprovalDecision,
+        id: ApprovalId,
+        decision: ApprovalDecision,
     ) -> Result<(), AppError> {
-        Err(unavailable())
+        self.answer_connector_approval_sync(id, decision)
     }
 }

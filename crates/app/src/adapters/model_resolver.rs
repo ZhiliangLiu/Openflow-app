@@ -1,5 +1,3 @@
-#![allow(dead_code, reason = "host ports are wired by the app assembly")]
-
 use agent::{AgentError, ModelResolveRequest, ModelResolver, ModelSelection};
 use providers::{
     ProviderConfig, ProviderError, ThinkingLevel, model_limits, model_reasoning,

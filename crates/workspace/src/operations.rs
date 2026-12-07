@@ -460,30 +460,63 @@ fn remove_stale_in(
         };
         let info = match directory.inspect(&name) {
             Ok(Some(info)) => info,
-            Ok(None) | Err(WorkspaceError::Symlink | WorkspaceError::UnsupportedEntry) => continue,
+            Ok(None)
+            | Err(
+                WorkspaceError::NotFound
+                | WorkspaceError::Symlink
+                | WorkspaceError::UnsupportedEntry,
+            ) => continue,
             Err(error) => return Err(error),
         };
         if is_temporary_name(&name) {
             if info.modified >= cutoff {
                 continue;
             }
-            let result = match info.kind {
+            let current = match directory.inspect(&name) {
+                Ok(Some(current)) if current.identity == info.identity => current,
+                Ok(_)
+                | Err(
+                    WorkspaceError::NotFound
+                    | WorkspaceError::Symlink
+                    | WorkspaceError::UnsupportedEntry,
+                ) => continue,
+                Err(error) => {
+                    logging::warn!(
+                        "error.code" = %error.code(),
+                        "stale temporary cleanup failed"
+                    );
+                    continue;
+                }
+            };
+            let result = match current.kind {
                 EntryKind::File if name.ends_with(".tmp") => directory.remove_file(&name),
                 EntryKind::Directory if name.ends_with(".stage") => directory.remove_dir_all(&name),
                 _ => continue,
             };
             match result {
                 Ok(()) => *removed = removed.saturating_add(1),
+                Err(WorkspaceError::NotFound) => {}
                 Err(error) => logging::warn!(
-                    code = %error.code(),
+                    "error.code" = %error.code(),
                     "stale temporary cleanup failed"
                 ),
             }
             continue;
         }
         if info.kind == EntryKind::Directory {
-            let child = directory.open_dir(&name)?;
-            remove_stale_in(&child, cutoff, cancel, removed)?;
+            let child = match directory.open_dir(&name) {
+                Ok(child) => child,
+                Err(
+                    WorkspaceError::NotFound
+                    | WorkspaceError::Symlink
+                    | WorkspaceError::UnsupportedEntry,
+                ) => continue,
+                Err(error) => return Err(error),
+            };
+            match remove_stale_in(&child, cutoff, cancel, removed) {
+                Ok(()) | Err(WorkspaceError::NotFound) => {}
+                Err(error) => return Err(error),
+            }
         }
     }
     Ok(())

@@ -3,6 +3,7 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use types::CancellationToken;
+use workspace::DirectoryCursor;
 use workspace::DirectoryIdentity;
 use workspace::DirectoryPageRequest;
 use workspace::Workspace;
@@ -328,4 +329,94 @@ async fn prepare_deletion_expecting_rejects_replaced_directory() {
             .await,
         Err(WorkspaceError::Conflict)
     ));
+}
+
+#[tokio::test]
+async fn list_page_rejects_cursor_splitting_multibyte_utf8() {
+    let (_directory, workspace) = temporary_workspace().await;
+    let cursor = DirectoryCursor::parse("313ac3a9").expect("hex cursor");
+    assert!(matches!(
+        workspace
+            .list_page(
+                &path(""),
+                &DirectoryPageRequest::new(20).with_cursor(cursor),
+                &CancellationToken::new(),
+            )
+            .await,
+        Err(WorkspaceError::StaleCursor)
+    ));
+}
+
+#[tokio::test]
+async fn list_page_search_does_not_drop_directory_at_scan_cap_boundary() {
+    let (directory, workspace) = temporary_workspace().await;
+    for index in 0..1999 {
+        std::fs::write(directory.path().join(format!("f{index:04}")), b"x").expect("file");
+    }
+    let boundary_dir = directory.path().join("f1999_dir");
+    std::fs::create_dir(&boundary_dir).expect("boundary dir");
+    std::fs::write(boundary_dir.join("needle.txt"), b"x").expect("nested needle");
+    std::fs::write(directory.path().join("f2000_needle.txt"), b"x").expect("after needle");
+
+    let mut found = Vec::new();
+    let mut cursor = None;
+    let mut pages = 0_usize;
+    loop {
+        pages += 1;
+        assert!(pages <= 10, "search pagination did not terminate");
+        let mut request = DirectoryPageRequest::new(50).with_query("needle");
+        if let Some(next) = cursor.take() {
+            request = request.with_cursor(next);
+        }
+        let page = workspace
+            .list_page(&path(""), &request, &CancellationToken::new())
+            .await
+            .expect("page");
+        found.extend(names(&page));
+        match page.next() {
+            Some(next) => cursor = Some(next.clone()),
+            None => break,
+        }
+    }
+    assert_eq!(
+        found,
+        vec![
+            "f1999_dir/needle.txt".to_owned(),
+            "f2000_needle.txt".to_owned(),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn list_page_search_advances_cursor_past_scan_cap_after_match() {
+    let (directory, workspace) = temporary_workspace().await;
+    std::fs::write(directory.path().join("a_needle.txt"), b"x").expect("first match");
+    for index in 0..2050 {
+        std::fs::write(directory.path().join(format!("f{index:04}")), b"x").expect("file");
+    }
+    std::fs::write(directory.path().join("z_needle.txt"), b"x").expect("last match");
+
+    let first = workspace
+        .list_page(
+            &path(""),
+            &DirectoryPageRequest::new(50).with_query("needle"),
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("first page");
+    assert_eq!(names(&first), vec!["a_needle.txt".to_owned()]);
+    let cursor = first.next().expect("cursor").clone();
+
+    let second = workspace
+        .list_page(
+            &path(""),
+            &DirectoryPageRequest::new(50)
+                .with_query("needle")
+                .with_cursor(cursor),
+            &CancellationToken::new(),
+        )
+        .await
+        .expect("second page");
+    assert_eq!(names(&second), vec!["z_needle.txt".to_owned()]);
+    assert!(second.next().is_none());
 }

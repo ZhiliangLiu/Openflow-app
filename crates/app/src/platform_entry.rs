@@ -33,7 +33,6 @@ impl AppHandle {
             .ok_or_else(port_unavailable)?;
         let client = WebClient::new(SearchOptions::default(), FetchOptions::default())
             .map_err(AppError::from)?;
-        let installation = self.0.installation.clone();
         let cancel = CancellationToken::new();
         let task_cancel = cancel.clone();
         let task_id = TaskId::new();
@@ -51,11 +50,7 @@ impl AppHandle {
                         return Err(app_error("app.cancelled"));
                     };
                     let parent = WorkspaceRoot::open(&parent).await?;
-                    if parent.same_directory(&installation)
-                        || parent.path().starts_with(installation.path())
-                    {
-                        return Err(app_error("app.project_in_installation"));
-                    }
+                    crate::project_checks::check_project_location(&opener.0, &parent)?;
                     if cancel.is_cancelled() {
                         return Err(app_error("app.cancelled"));
                     }
@@ -95,9 +90,13 @@ impl AppHandle {
         &self,
         file_name: String,
     ) -> Result<Option<SaveTarget>, AppError> {
-        self.state().available()?;
-        let port = self.0.ports.dialogs().cloned();
-        dialogs::select_save_file(port.as_ref(), file_name).await
+        let handle = self.clone();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            let port = handle.0.ports.dialogs().cloned();
+            dialogs::select_save_file(port.as_ref(), file_name).await
+        })
+        .await
     }
 
     pub fn export_project(
@@ -147,20 +146,30 @@ impl AppHandle {
         &self,
         path: &WorkspacePath,
     ) -> Result<Vec<ProjectEntry>, AppError> {
-        self.state().available()?;
-        let workspace = self.current_project()?.0;
-        let entries = workspace.list(path).await?;
-        Ok(entries
-            .into_iter()
-            .map(|entry| ProjectEntry { entry })
-            .collect())
+        let handle = self.clone();
+        let path = path.clone();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            let workspace = handle.current_project()?.0;
+            let entries = workspace.list(&path).await?;
+            Ok(entries
+                .into_iter()
+                .map(|entry| ProjectEntry { entry })
+                .collect())
+        })
+        .await
     }
 
     pub async fn read_project_file(&self, path: &WorkspacePath) -> Result<Vec<u8>, AppError> {
-        self.state().available()?;
-        let workspace = self.current_project()?.0;
-        let content = workspace.read(path, &CancellationToken::new()).await?;
-        Ok(content.into_parts().0)
+        let handle = self.clone();
+        let path = path.clone();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            let workspace = handle.current_project()?.0;
+            let content = workspace.read(&path, &CancellationToken::new()).await?;
+            Ok(content.into_parts().0)
+        })
+        .await
     }
 
     pub async fn rename_project_entry(
@@ -168,10 +177,16 @@ impl AppHandle {
         from: &WorkspacePath,
         to: &WorkspacePath,
     ) -> Result<(), AppError> {
-        self.state().available()?;
-        let workspace = self.current_project()?.0;
-        workspace.rename(from, to).await?;
-        Ok(())
+        let handle = self.clone();
+        let from = from.clone();
+        let to = to.clone();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            let workspace = handle.current_project()?.0;
+            workspace.rename(&from, &to).await?;
+            Ok(())
+        })
+        .await
     }
 
     pub async fn copy_project_entry(
@@ -179,68 +194,94 @@ impl AppHandle {
         source: &WorkspacePath,
         target: &WorkspacePath,
     ) -> Result<(), AppError> {
-        self.state().available()?;
-        let workspace = self.current_project()?.0;
-        workspace.copy(source, target).await?;
-        Ok(())
+        let handle = self.clone();
+        let source = source.clone();
+        let target = target.clone();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            let workspace = handle.current_project()?.0;
+            workspace.copy(&source, &target).await?;
+            Ok(())
+        })
+        .await
     }
 
     pub async fn create_project_directory(&self, path: &WorkspacePath) -> Result<(), AppError> {
-        self.state().available()?;
-        let workspace = self.current_project()?.0;
-        workspace.create_directory(path).await?;
-        Ok(())
+        let handle = self.clone();
+        let path = path.clone();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            let workspace = handle.current_project()?.0;
+            workspace.create_directory(&path).await?;
+            Ok(())
+        })
+        .await
     }
 
     pub async fn project_file_source(
         &self,
         path: &WorkspacePath,
     ) -> Result<ProjectFileSource, AppError> {
-        self.state().available()?;
-        let (workspace, root) = self.current_project()?;
-        let info = match workspace.stat(path).await {
-            Ok(Some(info)) => info,
-            Ok(None) => return Err(app_error("app.not_found")),
-            Err(WorkspaceError::NotFound) => return Err(app_error("app.not_found")),
-            Err(error) => return Err(error.into()),
-        };
-        if info.entry_type() != EntryType::File {
-            return Err(WorkspaceError::UnsupportedEntry.into());
-        }
-        Ok(ProjectFileSource {
-            path: path.clone(),
-            absolute_path: absolute_path(root.path(), path),
-            size: info.size(),
-            mime_type: mime_type(path).to_owned(),
+        let handle = self.clone();
+        let path = path.clone();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            let (workspace, root) = handle.current_project()?;
+            let info = match workspace.stat(&path).await {
+                Ok(Some(info)) => info,
+                Ok(None) => return Err(app_error("app.not_found")),
+                Err(WorkspaceError::NotFound) => return Err(app_error("app.not_found")),
+                Err(error) => return Err(error.into()),
+            };
+            if info.entry_type() != EntryType::File {
+                return Err(WorkspaceError::UnsupportedEntry.into());
+            }
+            Ok(ProjectFileSource {
+                absolute_path: absolute_path(root.path(), &path),
+                size: info.size(),
+                mime_type: mime_type(&path).to_owned(),
+                path,
+            })
         })
+        .await
     }
 
     pub async fn reveal_project_entry(&self, path: &WorkspacePath) -> Result<(), AppError> {
-        self.state().available()?;
-        let (workspace, root) = self.current_project()?;
-        match workspace.stat(path).await {
-            Ok(Some(_)) => {}
-            Ok(None) | Err(WorkspaceError::NotFound) => {
-                return Err(app_error("app.not_found"));
+        let handle = self.clone();
+        let path = path.clone();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            let (workspace, root) = handle.current_project()?;
+            match workspace.stat(&path).await {
+                Ok(Some(_)) => {}
+                Ok(None) | Err(WorkspaceError::NotFound) => {
+                    return Err(app_error("app.not_found"));
+                }
+                Err(error) => return Err(error.into()),
             }
-            Err(error) => return Err(error.into()),
-        }
-        let port = self.0.ports.file_manager().cloned();
-        file_manager::reveal(port.as_ref(), absolute_path(root.path(), path)).await
+            let port = handle.0.ports.file_manager().cloned();
+            file_manager::reveal(port.as_ref(), absolute_path(root.path(), &path)).await
+        })
+        .await
     }
 
     pub async fn import_chat_image(&self, url: &str) -> Result<ImportedImage, AppError> {
-        self.state().available()?;
-        let workspace = self.current_project()?.0;
-        let client = WebClient::new(SearchOptions::default(), FetchOptions::default())
-            .map_err(AppError::from)?;
-        let image = chat_image::import(&workspace, &client, url).await?;
-        logging::info!(
-            state = "success",
-            bytes = image.size(),
-            "chat image imported"
-        );
-        Ok(image)
+        let handle = self.clone();
+        let url = url.to_owned();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            let workspace = handle.current_project()?.0;
+            let client = WebClient::new(SearchOptions::default(), FetchOptions::default())
+                .map_err(AppError::from)?;
+            let image = chat_image::import(&workspace, &client, &url).await?;
+            logging::info!(
+                state = "success",
+                bytes = image.size(),
+                "chat image imported"
+            );
+            Ok(image)
+        })
+        .await
     }
 
     pub async fn save_project_file_as(
@@ -248,23 +289,47 @@ impl AppHandle {
         path: &WorkspacePath,
         target: SaveTarget,
     ) -> Result<(), AppError> {
-        self.state().available()?;
-        let workspace = self.current_project()?.0;
-        project_export::save_as(&workspace, path, &target, CancellationToken::new()).await
+        let handle = self.clone();
+        let path = path.clone();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            let workspace = handle.current_project()?.0;
+            project_export::save_as(&workspace, &path, &target, CancellationToken::new()).await
+        })
+        .await
     }
 
     pub async fn open_url(&self, url: &str) -> Result<(), AppError> {
-        self.state().available()?;
-        let port = self.0.ports.url_opener().cloned();
-        url_opener::open(port.as_ref(), url).await
+        let handle = self.clone();
+        let url = url.to_owned();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            let port = handle.0.ports.url_opener().cloned();
+            url_opener::open(port.as_ref(), &url).await
+        })
+        .await
     }
 
     pub async fn delete_project_entry(
         &self,
-        _path: &WorkspacePath,
-        _recursive: bool,
+        path: &WorkspacePath,
+        recursive: bool,
     ) -> Result<(), AppError> {
-        Err(unavailable())
+        let handle = self.clone();
+        let path = path.clone();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            let (workspace, case_insensitive) = {
+                let state = handle.state();
+                let project = state.project()?;
+                (project.workspace.clone(), project.case_insensitive_root)
+            };
+            let target = workspace.prepare_deletion(&path, recursive).await?;
+            ensure_not_last_canvas(&workspace, &path, recursive, case_insensitive).await?;
+            workspace.remove(target.confirmed_by_user()).await?;
+            Ok(())
+        })
+        .await
     }
 
     pub async fn copy_canvas_nodes(
@@ -283,6 +348,99 @@ impl AppHandle {
     ) -> Result<CanvasChange, AppError> {
         Err(unavailable())
     }
+}
+
+const MAX_CANVAS_BYTES: u64 = 20 * 1024 * 1024;
+
+async fn ensure_not_last_canvas(
+    workspace: &Workspace,
+    target: &WorkspacePath,
+    recursive: bool,
+    case_insensitive: bool,
+) -> Result<(), AppError> {
+    let cancel = CancellationToken::new();
+    let mut pending = vec![WorkspacePath::parse("").map_err(AppError::from)?];
+    let mut removes_canvas = false;
+    let mut remaining_canvas = false;
+    while let Some(directory) = pending.pop() {
+        for entry in workspace.list(&directory).await? {
+            let entry_path = entry.path();
+            if has_ignored_canvas_segment(entry_path) {
+                continue;
+            }
+            if entry.entry_type() == EntryType::Directory {
+                pending.push(entry_path.clone());
+                continue;
+            }
+            if !entry_path.as_str().to_ascii_lowercase().ends_with(".json") {
+                continue;
+            }
+            let info = match workspace.stat(entry_path).await {
+                Ok(Some(info)) => info,
+                Ok(None) | Err(WorkspaceError::NotFound) => continue,
+                Err(error) => return Err(error.into()),
+            };
+            if info.entry_type() != EntryType::File || info.size() > MAX_CANVAS_BYTES {
+                continue;
+            }
+            let content = match workspace
+                .read_limited(entry_path, MAX_CANVAS_BYTES, &cancel)
+                .await
+            {
+                Ok(content) => content,
+                Err(WorkspaceError::NotFound) => continue,
+                Err(error) => return Err(error.into()),
+            };
+            let (bytes, _) = content.into_parts();
+            let parsed = tokio::task::spawn_blocking(move || CanvasDocument::parse(&bytes))
+                .await
+                .map_err(join_error)?;
+            if parsed.is_err() {
+                continue;
+            }
+            if deletion_affects(entry_path, target, recursive, case_insensitive) {
+                removes_canvas = true;
+            } else {
+                remaining_canvas = true;
+            }
+            if removes_canvas && remaining_canvas {
+                return Ok(());
+            }
+        }
+    }
+    if removes_canvas && !remaining_canvas {
+        return Err(app_error("app.last_canvas"));
+    }
+    Ok(())
+}
+
+fn has_ignored_canvas_segment(path: &WorkspacePath) -> bool {
+    path.as_str()
+        .split('/')
+        .any(|segment| segment.eq_ignore_ascii_case("assets") || segment == ".agent")
+}
+
+fn deletion_affects(
+    candidate: &WorkspacePath,
+    target: &WorkspacePath,
+    recursive: bool,
+    case_insensitive: bool,
+) -> bool {
+    let (candidate, target) = if case_insensitive {
+        (
+            candidate.as_str().to_lowercase(),
+            target.as_str().to_lowercase(),
+        )
+    } else {
+        (candidate.as_str().to_owned(), target.as_str().to_owned())
+    };
+    if candidate == target {
+        return true;
+    }
+    recursive
+        && candidate
+            .strip_prefix(&target)
+            .is_some_and(|rest| rest.starts_with('/'))
 }
 
 fn absolute_path(root: &Path, path: &WorkspacePath) -> PathBuf {

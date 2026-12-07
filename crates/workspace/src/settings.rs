@@ -46,7 +46,7 @@ pub struct SettingsStore {
 
 impl SettingsStore {
     pub async fn open(data_directory: &Path) -> Result<Self, WorkspaceError> {
-        let root = WorkspaceRoot::open(data_directory).await?;
+        let root = WorkspaceRoot::open_or_create(data_directory).await?;
         let identity = root.identity();
         if let Some(existing) = stores()
             .lock()
@@ -103,6 +103,33 @@ impl SettingsStore {
             .write()
             .unwrap_or_else(|error| error.into_inner()) = revision;
         Ok(())
+    }
+
+    pub(crate) async fn reload_if_changed(
+        &self,
+    ) -> Result<Option<SettingsRevision>, WorkspaceError> {
+        let _guard = self.state.write_lock.lock().await;
+        let cached_revision = self
+            .state
+            .revision
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        let (settings, revision) = read_settings(&self.state.workspace).await?;
+        if revision == cached_revision {
+            return Ok(None);
+        }
+        *self
+            .state
+            .settings
+            .write()
+            .unwrap_or_else(|error| error.into_inner()) = settings;
+        *self
+            .state
+            .revision
+            .write()
+            .unwrap_or_else(|error| error.into_inner()) = revision.clone();
+        Ok(Some(SettingsRevision(revision)))
     }
 
     pub async fn set(&self, path: &[&str], value: Value) -> Result<(), WorkspaceError> {
@@ -285,7 +312,7 @@ struct RegistryData {
 
 impl RegistryData {
     fn parse(value: Option<Value>) -> Result<Self, WorkspaceError> {
-        let mut raw = match value {
+        let raw = match value {
             None => Map::new(),
             Some(Value::Object(object)) => object,
             Some(_) => return Err(WorkspaceError::InvalidSettingsValue),
@@ -306,11 +333,12 @@ impl RegistryData {
                 .collect::<Result<Vec<_>, _>>()?,
             Some(_) => return Err(WorkspaceError::InvalidSettingsValue),
         };
+        let scene_list = raw.get("sceneList").cloned();
         Ok(Self {
-            scene_list: raw.remove("sceneList"),
             raw,
             project,
             project_list,
+            scene_list,
         })
     }
 
@@ -542,17 +570,33 @@ impl ProjectRegistry {
         let _guard = self.settings.state.write_lock.lock().await;
         let mut registry = RegistryData::parse(self.settings.get_path(&PROJECT_REGISTRY)?)?;
         let canonical = canonical_path(root.path());
-        let mut scenes = scene_raw(&registry)?;
-        let position = scenes.iter().position(|raw| {
-            raw.get("directory")
-                .and_then(Value::as_str)
-                .is_some_and(|directory| {
-                    Path::new(directory) == canonical || Path::new(directory) == root.path()
-                })
-        });
-        let mut raw = position
-            .map(|position| scenes.remove(position))
-            .unwrap_or_default();
+        let scenes = scene_raw(&registry)?;
+        let mut matched = None;
+        let mut remaining = Vec::with_capacity(scenes.len());
+        for raw in scenes {
+            let same = match raw.get("directory").and_then(Value::as_str) {
+                Some(entry_directory) => {
+                    let entry_path = Path::new(entry_directory);
+                    if entry_path == canonical || entry_path == root.path() {
+                        true
+                    } else {
+                        match WorkspaceRoot::open(entry_path).await {
+                            Ok(candidate) => candidate.same_directory(root),
+                            Err(_) => false,
+                        }
+                    }
+                }
+                None => false,
+            };
+            if same {
+                if matched.is_none() {
+                    matched = Some(raw);
+                }
+            } else {
+                remaining.push(raw);
+            }
+        }
+        let mut raw = matched.unwrap_or_default();
         let directory = canonical
             .to_str()
             .ok_or(WorkspaceError::InvalidPath)?
@@ -580,10 +624,11 @@ impl ProjectRegistry {
             Value::Number(serde_json::Number::from(now_millis())),
         );
         let entry = ProjectEntry::from_raw(raw.clone())?;
-        scenes.insert(0, raw);
-        registry.scene_list = Some(Value::Array(
-            scenes.into_iter().map(Value::Object).collect(),
-        ));
+        let updated = std::iter::once(raw)
+            .chain(remaining)
+            .map(Value::Object)
+            .collect();
+        registry.scene_list = Some(Value::Array(updated));
         let project = registry.project.as_ref().map(ProjectEntry::to_raw);
         let list = registry
             .project_list
@@ -637,6 +682,7 @@ impl ProjectRegistry {
         let mut registry = RegistryData::parse(self.settings.get_path(&PROJECT_REGISTRY)?)?;
         let canonical = canonical_path(directory);
         let scenes = scene_raw(&registry)?;
+        let original_len = scenes.len();
         let retained = scenes
             .into_iter()
             .filter(|raw| {
@@ -648,6 +694,9 @@ impl ProjectRegistry {
             })
             .map(Value::Object)
             .collect::<Vec<_>>();
+        if retained.len() == original_len {
+            return Ok(());
+        }
         registry.scene_list = Some(Value::Array(retained));
         let project = registry.project.as_ref().map(ProjectEntry::to_raw);
         let list = registry

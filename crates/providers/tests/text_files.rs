@@ -84,7 +84,9 @@ async fn deepseek_client(server: &MockServer, protocol: Protocol) -> TextClient 
     let config = ProviderConfig::new("deepseek", Url::parse(&base).unwrap(), protocol)
         .with_label("DeepSeek")
         .with_models(vec![ModelConfig::new("deepseek-chat", "DeepSeek")]);
-    TextClient::new(config, Secret::new("fixture-key".to_owned())).unwrap()
+    TextClient::new(config, Secret::new("fixture-key".to_owned()))
+        .unwrap()
+        .with_loopback_deepseek_for_tests()
 }
 
 fn image_request(model: &str, bytes: &[u8]) -> TextRequest {
@@ -231,7 +233,9 @@ async fn anthropic_uploads_images_and_merges_the_files_beta_header() {
         "anthropic-beta".to_owned(),
         "custom-beta".to_owned(),
     )]);
-    let client = TextClient::new(config, Secret::new("fixture-key".to_owned())).unwrap();
+    let client = TextClient::new(config, Secret::new("fixture-key".to_owned()))
+        .unwrap()
+        .with_loopback_deepseek_for_tests();
     let stream = client
         .stream(
             image_request("deepseek-chat", b"image-bytes"),
@@ -543,7 +547,9 @@ async fn uploaded_images_no_longer_count_against_the_inline_image_budget() {
     .with_label("DeepSeek")
     .with_models(vec![ModelConfig::new("deepseek-chat", "DeepSeek")])
     .with_request_limits(None, Some(4));
-    let client = TextClient::new(config, Secret::new("fixture-key".to_owned())).unwrap();
+    let client = TextClient::new(config, Secret::new("fixture-key".to_owned()))
+        .unwrap()
+        .with_loopback_deepseek_for_tests();
     let stream = client
         .stream(
             image_request("deepseek-chat", &[1, 2, 3, 4]),
@@ -626,4 +632,70 @@ async fn deepseek_video_inputs_become_a_text_note() {
     assert!(content.contains("DeepSeek"));
     assert!(content.contains("视频"));
     assert!(!content.contains("video_url"));
+}
+
+#[tokio::test]
+async fn loopback_deepseek_does_not_upload_without_test_opt_in() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(stream_response())
+        .mount(&server)
+        .await;
+    let base = format!("{}/v1", server.uri());
+    let config = ProviderConfig::new(
+        "deepseek",
+        Url::parse(&base).unwrap(),
+        Protocol::OpenAiCompletions,
+    )
+    .with_label("DeepSeek")
+    .with_models(vec![ModelConfig::new("deepseek-chat", "DeepSeek")]);
+    let client = TextClient::new(config, Secret::new("fixture-key".to_owned())).unwrap();
+    let stream = client
+        .stream(
+            image_request("deepseek-chat", b"image-bytes"),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    drop(stream);
+    let requests = server.received_requests().await.unwrap();
+    assert!(
+        requests
+            .iter()
+            .all(|request| request.url.path() != "/files")
+    );
+}
+
+#[tokio::test]
+async fn document_url_with_empty_mime_type_is_rejected() {
+    let server = MockServer::start().await;
+    let base = format!("{}/v1", server.uri());
+    let config = ProviderConfig::new(
+        "plain",
+        Url::parse(&base).unwrap(),
+        Protocol::OpenAiResponses,
+    )
+    .with_label("Plain")
+    .with_models(vec![ModelConfig::new("plain-chat", "Plain")]);
+    let client = TextClient::new(config, Secret::new("fixture-key".to_owned())).unwrap();
+    let error = client
+        .stream(
+            TextRequest::new(
+                "plain-chat",
+                vec![Message::new(
+                    MessageRole::User,
+                    vec![MessageBlock::document(MediaInput::url(
+                        "   ",
+                        Url::parse("https://example.invalid/doc.pdf").unwrap(),
+                    ))],
+                )],
+            ),
+            CancellationToken::new(),
+        )
+        .await
+        .err()
+        .unwrap();
+    assert!(matches!(error, ProviderError::InvalidConfig { .. }));
+    assert!(server.received_requests().await.unwrap().is_empty());
 }
