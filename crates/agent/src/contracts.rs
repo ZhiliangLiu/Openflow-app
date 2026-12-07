@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::fmt;
+use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
 use std::time::Duration;
@@ -1153,6 +1154,229 @@ pub trait QuestionSink: Send + Sync {
         request: QuestionRequest,
         cancel: CancellationToken,
     ) -> BoxFuture<'_, Result<QuestionAnswer, AgentError>>;
+
+    fn approve<'a>(
+        &'a self,
+        _request: ApprovalRequest,
+        _cancel: CancellationToken,
+    ) -> BoxFuture<'a, Result<ApprovalDecision, AgentError>> {
+        Box::pin(async { Ok(ApprovalDecision::Denied) })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ApprovalRequest {
+    Command(CommandApproval),
+    Patch(PatchApproval),
+}
+
+impl ApprovalRequest {
+    pub fn call_id(&self) -> &str {
+        match self {
+            Self::Command(request) => &request.call_id,
+            Self::Patch(request) => &request.call_id,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CommandApproval {
+    pub call_id: String,
+    pub command: Vec<String>,
+    pub working_directory: String,
+    pub reason: Option<String>,
+    pub unsandboxed: bool,
+}
+
+impl CommandApproval {
+    pub fn new(
+        call_id: impl Into<String>,
+        command: Vec<String>,
+        working_directory: impl Into<String>,
+    ) -> Self {
+        Self {
+            call_id: call_id.into(),
+            command,
+            working_directory: working_directory.into(),
+            reason: None,
+            unsandboxed: false,
+        }
+    }
+
+    pub fn with_reason(mut self, reason: impl Into<String>) -> Self {
+        self.reason = Some(reason.into());
+        self
+    }
+
+    pub fn with_unsandboxed(mut self, unsandboxed: bool) -> Self {
+        self.unsandboxed = unsandboxed;
+        self
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct PatchApproval {
+    pub call_id: String,
+    pub files: Vec<PatchFileView>,
+    pub reason: Option<String>,
+}
+
+impl PatchApproval {
+    pub fn new(call_id: impl Into<String>, files: Vec<PatchFileView>) -> Self {
+        Self {
+            call_id: call_id.into(),
+            files,
+            reason: None,
+        }
+    }
+
+    pub fn with_reason(mut self, reason: impl Into<String>) -> Self {
+        self.reason = Some(reason.into());
+        self
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PatchFileView {
+    pub path: String,
+    pub additions: usize,
+    pub deletions: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ApprovalDecision {
+    Approved,
+    Denied,
+    Abort,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CommandStream {
+    Stdout,
+    Stderr,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PatchPhase {
+    Before,
+    After,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ChecklistStatus {
+    Pending,
+    InProgress,
+    Completed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChecklistItem {
+    pub step: String,
+    pub status: ChecklistStatus,
+}
+
+impl ChecklistItem {
+    pub fn new(step: impl Into<String>, status: ChecklistStatus) -> Self {
+        Self {
+            step: step.into(),
+            status,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct Checklist {
+    pub explanation: Option<String>,
+    pub items: Vec<ChecklistItem>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceFileMetadata {
+    pub is_directory: bool,
+    pub is_file: bool,
+    pub is_symlink: bool,
+    pub size: u64,
+    pub modified_at_ms: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkspaceDirectoryEntry {
+    pub name: String,
+    pub is_directory: bool,
+    pub is_file: bool,
+}
+
+pub trait WorkspaceFiles: Send + Sync {
+    fn read(&self, path: PathBuf) -> BoxFuture<'_, Result<Vec<u8>, AgentError>>;
+    fn write(&self, path: PathBuf, bytes: Vec<u8>) -> BoxFuture<'_, Result<(), AgentError>>;
+    fn metadata(&self, path: PathBuf) -> BoxFuture<'_, Result<WorkspaceFileMetadata, AgentError>>;
+    fn create_directory(&self, path: PathBuf) -> BoxFuture<'_, Result<(), AgentError>>;
+    fn remove_file(&self, path: PathBuf) -> BoxFuture<'_, Result<(), AgentError>>;
+    fn remove_directory(&self, path: PathBuf) -> BoxFuture<'_, Result<(), AgentError>>;
+    fn copy(&self, from: PathBuf, to: PathBuf) -> BoxFuture<'_, Result<(), AgentError>>;
+    fn list(
+        &self,
+        path: PathBuf,
+    ) -> BoxFuture<'_, Result<Vec<WorkspaceDirectoryEntry>, AgentError>>;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ExecutionRequest {
+    pub workspace: WorkspaceId,
+    pub run_id: RunId,
+    pub scope: ToolScope,
+}
+
+impl ExecutionRequest {
+    pub fn new(workspace: WorkspaceId, run_id: RunId, scope: ToolScope) -> Self {
+        Self {
+            workspace,
+            run_id,
+            scope,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct ExecutionEnvironment {
+    pub root: PathBuf,
+    pub protected_paths: Vec<PathBuf>,
+    pub temporary_directory: PathBuf,
+}
+
+impl ExecutionEnvironment {
+    pub fn new(root: PathBuf, protected_paths: Vec<PathBuf>, temporary_directory: PathBuf) -> Self {
+        Self {
+            root,
+            protected_paths,
+            temporary_directory,
+        }
+    }
+}
+
+pub trait ExecutionHost: Send + Sync {
+    fn environment<'a>(
+        &'a self,
+        request: ExecutionRequest,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'a, Result<ExecutionEnvironment, AgentError>>;
+
+    fn files<'a>(
+        &'a self,
+        workspace: WorkspaceId,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'a, Result<Arc<dyn WorkspaceFiles>, AgentError>>;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1324,6 +1548,28 @@ pub enum AgentEvent {
         call: ToolCallView,
     },
     Question(QuestionRequest),
+    Approval {
+        request_id: String,
+        request: ApprovalRequest,
+    },
+    ApprovalResolved {
+        request_id: String,
+        decision: ApprovalDecision,
+    },
+    CommandOutput {
+        call_id: String,
+        stream: CommandStream,
+        text: String,
+    },
+    Patch {
+        call_id: String,
+        files: Vec<PatchFileView>,
+        phase: PatchPhase,
+        result: Option<String>,
+    },
+    Checklist {
+        checklist: Checklist,
+    },
     Error {
         error: AppError,
     },
@@ -1425,6 +1671,7 @@ pub struct SessionSnapshot {
     pub queue: AgentQueue,
     pub stats: AgentStats,
     pub context_usage: Option<ContextUsage>,
+    pub checklist: Option<Checklist>,
     pub readonly: bool,
     pub terminal: Option<RunOutcome>,
 }
@@ -1945,6 +2192,7 @@ pub struct AgentDependencies {
     pub clock: Arc<dyn Clock>,
     pub tool_provider: Arc<dyn ToolProvider>,
     pub environment: HostEnvironment,
+    execution_host: Option<Arc<dyn ExecutionHost>>,
 }
 
 impl AgentDependencies {
@@ -1980,12 +2228,22 @@ impl AgentDependencies {
             clock,
             tool_provider,
             environment: HostEnvironment::default(),
+            execution_host: None,
         }
     }
 
     pub fn with_environment(mut self, environment: HostEnvironment) -> Self {
         self.environment = environment;
         self
+    }
+
+    pub fn with_execution_host(mut self, execution_host: Arc<dyn ExecutionHost>) -> Self {
+        self.execution_host = Some(execution_host);
+        self
+    }
+
+    pub fn execution_host(&self) -> Option<&Arc<dyn ExecutionHost>> {
+        self.execution_host.as_ref()
     }
 }
 
@@ -2054,6 +2312,10 @@ pub enum AgentError {
     MentionInvalid,
     #[error("nothing to compact")]
     NothingToCompact,
+    #[error("sandbox is unavailable")]
+    SandboxUnavailable,
+    #[error("approval request is invalid")]
+    ApprovalInvalid,
 }
 
 impl AgentError {
@@ -2090,6 +2352,8 @@ impl AgentError {
             Self::UnsupportedReasoningEffort => "agent.unsupported_reasoning_effort",
             Self::MentionInvalid => "agent.mention_invalid",
             Self::NothingToCompact => "agent.nothing_to_compact",
+            Self::SandboxUnavailable => "agent.sandbox_unavailable",
+            Self::ApprovalInvalid => "agent.approval_invalid",
         }
     }
 
@@ -2319,5 +2583,49 @@ mod tests {
         let encoded = serde_json::to_value(&definition).unwrap();
         let decoded: TeamDefinition = serde_json::from_value(encoded).unwrap();
         assert_eq!(decoded, definition);
+    }
+    #[test]
+    fn approval_errors_have_stable_codes() {
+        assert_eq!(
+            AgentError::SandboxUnavailable.code(),
+            "agent.sandbox_unavailable"
+        );
+        assert_eq!(AgentError::ApprovalInvalid.code(), "agent.approval_invalid");
+    }
+
+    #[test]
+    fn question_sink_defaults_to_denied() {
+        struct DeniedSink;
+
+        impl QuestionSink for DeniedSink {
+            fn ask(
+                &self,
+                _request: QuestionRequest,
+                _cancel: CancellationToken,
+            ) -> BoxFuture<'_, Result<QuestionAnswer, AgentError>> {
+                Box::pin(async { Ok(QuestionAnswer::default()) })
+            }
+        }
+
+        let decision = futures::executor::block_on(DeniedSink.approve(
+            ApprovalRequest::Command(CommandApproval::new("call", vec!["cat".to_owned()], "/tmp")),
+            CancellationToken::new(),
+        ))
+        .unwrap();
+        assert_eq!(decision, ApprovalDecision::Denied);
+    }
+
+    #[test]
+    fn checklist_round_trips() {
+        let checklist = Checklist {
+            explanation: Some("working".to_owned()),
+            items: vec![
+                ChecklistItem::new("read", ChecklistStatus::Completed),
+                ChecklistItem::new("write", ChecklistStatus::InProgress),
+            ],
+        };
+        let encoded = serde_json::to_value(&checklist).unwrap();
+        let decoded: Checklist = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, checklist);
     }
 }

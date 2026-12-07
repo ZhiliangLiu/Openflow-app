@@ -1,0 +1,954 @@
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use futures::future::BoxFuture;
+use serde_json::{Value, json};
+
+use crate::codex::apply_patch;
+use crate::codex::sandboxing::{self, SandboxPolicy};
+use crate::contracts::{
+    ApprovalDecision, ApprovalRequest, CommandApproval, ExecutionHost, ExecutionRequest,
+    PatchApproval, Tool, ToolAccess, ToolContext, ToolDefinition, ToolError, ToolInvocation,
+    ToolOutput, ToolScope,
+};
+use crate::execution::SandboxedFiles;
+use crate::runtime::{RuntimeInner, SessionState};
+use crate::session::now_iso;
+
+const DEFAULT_YIELD_MS: u64 = 10_000;
+const MAX_OUTPUT_CHARS: usize = 24_000;
+
+pub(crate) struct ExecCommandTool {
+    host: Arc<dyn ExecutionHost>,
+    questions: Arc<dyn crate::contracts::QuestionSink>,
+    workspace: crate::contracts::WorkspaceId,
+    run_id: types::RunId,
+    scope: ToolScope,
+    sessions: CommandSessions,
+}
+
+pub(crate) struct WriteStdinTool {
+    sessions: CommandSessions,
+}
+
+pub(crate) struct ApplyPatchTool {
+    host: Arc<dyn ExecutionHost>,
+    questions: Arc<dyn crate::contracts::QuestionSink>,
+    workspace: crate::contracts::WorkspaceId,
+    run_id: types::RunId,
+    scope: ToolScope,
+}
+
+pub(crate) struct ViewImageTool {
+    host: Arc<dyn ExecutionHost>,
+    workspace: crate::contracts::WorkspaceId,
+}
+
+pub(crate) struct ToolSearchTool {
+    tools: Vec<(String, String)>,
+}
+
+pub(crate) struct UpdatePlanTool {
+    inner: std::sync::Weak<RuntimeInner>,
+    state: Arc<SessionState>,
+    run_id: types::RunId,
+}
+
+pub(crate) struct CommandSession {
+    child: Child,
+    stdout: Arc<Mutex<Vec<u8>>>,
+    stderr: Arc<Mutex<Vec<u8>>>,
+    started: Instant,
+}
+
+pub(crate) type CommandSessions = Arc<tokio::sync::Mutex<HashMap<String, CommandSession>>>;
+
+pub(crate) fn command_sessions() -> CommandSessions {
+    Arc::new(tokio::sync::Mutex::new(HashMap::new()))
+}
+
+impl ExecCommandTool {
+    pub(crate) fn new(
+        host: Arc<dyn ExecutionHost>,
+        questions: Arc<dyn crate::contracts::QuestionSink>,
+        workspace: crate::contracts::WorkspaceId,
+        run_id: types::RunId,
+        scope: ToolScope,
+        sessions: CommandSessions,
+    ) -> Self {
+        Self {
+            host,
+            questions,
+            workspace,
+            run_id,
+            scope,
+            sessions,
+        }
+    }
+}
+
+impl WriteStdinTool {
+    pub(crate) fn new(sessions: CommandSessions) -> Self {
+        Self { sessions }
+    }
+}
+
+impl ApplyPatchTool {
+    pub(crate) fn new(
+        host: Arc<dyn ExecutionHost>,
+        questions: Arc<dyn crate::contracts::QuestionSink>,
+        workspace: crate::contracts::WorkspaceId,
+        run_id: types::RunId,
+        scope: ToolScope,
+    ) -> Self {
+        Self {
+            host,
+            questions,
+            workspace,
+            run_id,
+            scope,
+        }
+    }
+}
+
+impl ViewImageTool {
+    pub(crate) fn new(
+        host: Arc<dyn ExecutionHost>,
+        workspace: crate::contracts::WorkspaceId,
+    ) -> Self {
+        Self { host, workspace }
+    }
+}
+
+impl ToolSearchTool {
+    pub(crate) fn new(tools: Vec<(String, String)>) -> Self {
+        Self { tools }
+    }
+}
+
+impl UpdatePlanTool {
+    pub(crate) fn new(
+        inner: std::sync::Weak<RuntimeInner>,
+        state: Arc<SessionState>,
+        run_id: types::RunId,
+    ) -> Self {
+        Self {
+            inner,
+            state,
+            run_id,
+        }
+    }
+}
+
+impl Tool for ExecCommandTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition::new(
+            "exec_command",
+            "Run a shell command on macOS inside a sandbox. Use workdir for a directory inside the workspace. Commands that are not known-safe require user approval. Network access is denied.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "cmd": {
+                        "oneOf": [
+                            {"type": "string", "minLength": 1},
+                            {"type": "array", "items": {"type": "string"}, "minItems": 1}
+                        ]
+                    },
+                    "workdir": {"type": "string"},
+                    "yield_time_ms": {"type": "integer", "minimum": 0, "maximum": 600000},
+                    "max_output_chars": {"type": "integer", "minimum": 256, "maximum": 200000},
+                    "sandbox_permissions": {
+                        "type": "string",
+                        "enum": ["use_default", "require_escalated"]
+                    },
+                    "justification": {"type": "string"}
+                },
+                "required": ["cmd"],
+                "additionalProperties": false
+            }),
+        )
+        .with_access(ToolAccess::Mutating)
+        .with_execution_mode(crate::contracts::ExecutionMode::Sequential)
+    }
+
+    fn execute(
+        &self,
+        call: ToolInvocation,
+        context: ToolContext,
+    ) -> BoxFuture<'_, Result<ToolOutput, ToolError>> {
+        Box::pin(async move {
+            let argv = command_argv(&call.arguments)?;
+            let unsandboxed = call
+                .arguments
+                .get("sandbox_permissions")
+                .and_then(Value::as_str)
+                == Some("require_escalated");
+            if unsandboxed && (self.scope == ToolScope::Scheduled || context.plan_active()) {
+                return Ok(ToolOutput::failure("当前运行不允许脱离沙箱"));
+            }
+            if !sandboxing::available() {
+                return Err(ToolError::Failed("agent.sandbox_unavailable".to_owned()));
+            }
+            let environment = self
+                .host
+                .environment(
+                    ExecutionRequest::new(self.workspace.clone(), self.run_id.clone(), self.scope),
+                    context.cancel.clone(),
+                )
+                .await?;
+            let working_directory = workdir(&call.arguments, &environment.root)?;
+            let policy = if context.plan_active() || self.scope == ToolScope::Scheduled {
+                SandboxPolicy::ReadOnly
+            } else {
+                SandboxPolicy::WorkspaceWrite
+            };
+            let needs_approval = self.scope != ToolScope::Scheduled
+                && (unsandboxed || context.plan_active() || !known_safe(&argv));
+            if needs_approval {
+                let approval = ApprovalRequest::Command(
+                    CommandApproval::new(
+                        call.call_id.clone(),
+                        argv.clone(),
+                        working_directory.display().to_string(),
+                    )
+                    .with_unsandboxed(unsandboxed)
+                    .with_optional_reason(
+                        call.arguments
+                            .get("justification")
+                            .and_then(Value::as_str)
+                            .map(str::to_owned),
+                    ),
+                );
+                match self
+                    .questions
+                    .approve(approval, context.cancel.clone())
+                    .await?
+                {
+                    ApprovalDecision::Approved => {}
+                    ApprovalDecision::Denied => {
+                        return Ok(ToolOutput::failure("命令未获批准"));
+                    }
+                    ApprovalDecision::Abort => return Err(ToolError::Cancelled),
+                }
+            }
+            let timeout = call
+                .arguments
+                .get("yield_time_ms")
+                .and_then(Value::as_u64)
+                .map(Duration::from_millis);
+            let mut command = Command::new("/usr/bin/sandbox-exec");
+            if unsandboxed {
+                command = Command::new(
+                    argv.first()
+                        .ok_or_else(|| ToolError::InvalidArguments("cmd".to_owned()))?,
+                );
+            }
+            if !unsandboxed {
+                command.arg("-p");
+                command.arg(sandboxing::build_profile(policy, &environment));
+                command.arg("--");
+                command.arg(
+                    argv.first()
+                        .ok_or_else(|| ToolError::InvalidArguments("cmd".to_owned()))?,
+                );
+            }
+            for argument in argv.iter().skip(1) {
+                command.arg(argument);
+            }
+            command
+                .current_dir(&working_directory)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+            command.env_clear();
+            for (key, value) in sandboxing::environment_from(&environment) {
+                command.env(key, value);
+            }
+            let mut child = command
+                .spawn()
+                .map_err(|_| ToolError::Failed("命令启动失败".to_owned()))?;
+            let stdout = Arc::new(Mutex::new(Vec::new()));
+            let stderr = Arc::new(Mutex::new(Vec::new()));
+            capture(child.stdout.take(), stdout.clone())?;
+            capture(child.stderr.take(), stderr.clone())?;
+            let session_id = call.call_id.clone();
+            let deadline =
+                Instant::now() + timeout.unwrap_or(Duration::from_millis(DEFAULT_YIELD_MS));
+            loop {
+                if context.cancel.is_cancelled() {
+                    terminate(&mut child);
+                    return Err(ToolError::Cancelled);
+                }
+                match child.try_wait() {
+                    Ok(Some(status)) => {
+                        let stdout = take_text(&stdout);
+                        let stderr = take_text(&stderr);
+                        let code = status.code();
+                        return Ok(command_output(code, &stdout, &stderr, false, !unsandboxed));
+                    }
+                    Ok(None) => {}
+                    Err(_) => return Err(ToolError::Failed("命令状态未知".to_owned())),
+                }
+                if Instant::now() >= deadline {
+                    self.sessions.lock().await.insert(
+                        session_id.clone(),
+                        CommandSession {
+                            child,
+                            stdout: stdout.clone(),
+                            stderr: stderr.clone(),
+                            started: Instant::now(),
+                        },
+                    );
+                    return Ok(
+                        ToolOutput::text(format!("命令仍在运行，session_id: {session_id}"))
+                            .with_details(json!({"sessionId": session_id, "running": true})),
+                    );
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+    }
+}
+
+impl Tool for WriteStdinTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition::new(
+            "write_stdin",
+            "Write characters to a running exec_command session and return new output.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "session_id": {"type": "string", "minLength": 1},
+                    "chars": {"type": "string"},
+                    "yield_time_ms": {"type": "integer", "minimum": 0, "maximum": 600000}
+                },
+                "required": ["session_id"],
+                "additionalProperties": false
+            }),
+        )
+        .with_access(ToolAccess::Mutating)
+        .with_execution_mode(crate::contracts::ExecutionMode::Sequential)
+    }
+
+    fn execute(
+        &self,
+        call: ToolInvocation,
+        context: ToolContext,
+    ) -> BoxFuture<'_, Result<ToolOutput, ToolError>> {
+        Box::pin(async move {
+            let session_id = call
+                .arguments
+                .get("session_id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| ToolError::InvalidArguments("session_id".to_owned()))?;
+            let chars = call
+                .arguments
+                .get("chars")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let yield_time = call
+                .arguments
+                .get("yield_time_ms")
+                .and_then(Value::as_u64)
+                .map(Duration::from_millis)
+                .unwrap_or(Duration::from_millis(DEFAULT_YIELD_MS));
+            let deadline = Instant::now() + yield_time;
+            loop {
+                if context.cancel.is_cancelled() {
+                    return Err(ToolError::Cancelled);
+                }
+                let mut sessions = self.sessions.lock().await;
+                let Some(session) = sessions.get_mut(session_id) else {
+                    return Ok(ToolOutput::failure("命令会话不存在"));
+                };
+                if !chars.is_empty()
+                    && let Some(stdin) = session.child.stdin.as_mut()
+                {
+                    stdin
+                        .write_all(chars.as_bytes())
+                        .map_err(|_| ToolError::Failed("命令输入失败".to_owned()))?;
+                }
+                match session.child.try_wait() {
+                    Ok(Some(status)) => {
+                        let stdout = take_text(&session.stdout);
+                        let stderr = take_text(&session.stderr);
+                        let elapsed = session.started.elapsed().as_millis() as u64;
+                        sessions.remove(session_id);
+                        return Ok(command_output(status.code(), &stdout, &stderr, false, true)
+                            .with_details(json!({"elapsedMs": elapsed})));
+                    }
+                    Ok(None) => {}
+                    Err(_) => return Err(ToolError::Failed("命令状态未知".to_owned())),
+                }
+                if Instant::now() >= deadline {
+                    let stdout = take_text(&session.stdout);
+                    let stderr = take_text(&session.stderr);
+                    return Ok(command_output(None, &stdout, &stderr, false, true)
+                        .with_details(json!({"running": true, "sessionId": session_id})));
+                }
+                drop(sessions);
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+    }
+}
+
+impl Tool for ApplyPatchTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition::new(
+            "apply_patch",
+            "Apply a Codex-style patch to files inside the workspace. Use *** Begin Patch, *** Add File:, *** Update File:, *** Delete File: and *** End Patch.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "patch": {"type": "string", "minLength": 1}
+                },
+                "required": ["patch"],
+                "additionalProperties": false
+            }),
+        )
+        .with_access(ToolAccess::Mutating)
+        .with_execution_mode(crate::contracts::ExecutionMode::Sequential)
+    }
+
+    fn execute(
+        &self,
+        call: ToolInvocation,
+        context: ToolContext,
+    ) -> BoxFuture<'_, Result<ToolOutput, ToolError>> {
+        Box::pin(async move {
+            let input = call
+                .arguments
+                .get("patch")
+                .and_then(Value::as_str)
+                .ok_or_else(|| ToolError::InvalidArguments("patch".to_owned()))?;
+            let patch = apply_patch::parse(input)?;
+            let environment = self
+                .host
+                .environment(
+                    ExecutionRequest::new(self.workspace.clone(), self.run_id.clone(), self.scope),
+                    context.cancel.clone(),
+                )
+                .await?;
+            let files = self
+                .host
+                .files(self.workspace.clone(), context.cancel.clone())
+                .await?;
+            let sandboxed = SandboxedFiles::new(files, environment);
+            if self.scope != ToolScope::Scheduled {
+                let approval =
+                    ApprovalRequest::Patch(PatchApproval::new(call.call_id.clone(), patch.views()));
+                match self
+                    .questions
+                    .approve(approval, context.cancel.clone())
+                    .await?
+                {
+                    ApprovalDecision::Approved => {}
+                    ApprovalDecision::Denied => {
+                        return Ok(ToolOutput::failure("补丁未获批准"));
+                    }
+                    ApprovalDecision::Abort => return Err(ToolError::Cancelled),
+                }
+            }
+            patch.apply(&sandboxed).await?;
+            Ok(ToolOutput::text("补丁已应用").with_details(json!({"files": patch.views()})))
+        })
+    }
+}
+
+impl Tool for ViewImageTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition::new(
+            "view_image",
+            "Read an image file from the workspace and return it as an image block.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string", "minLength": 1}
+                },
+                "required": ["path"],
+                "additionalProperties": false
+            }),
+        )
+        .with_access(ToolAccess::ReadOnly)
+        .with_execution_mode(crate::contracts::ExecutionMode::Parallel)
+    }
+
+    fn execute(
+        &self,
+        call: ToolInvocation,
+        context: ToolContext,
+    ) -> BoxFuture<'_, Result<ToolOutput, ToolError>> {
+        Box::pin(async move {
+            let path = call
+                .arguments
+                .get("path")
+                .and_then(Value::as_str)
+                .ok_or_else(|| ToolError::InvalidArguments("path".to_owned()))?;
+            let files = self
+                .host
+                .files(self.workspace.clone(), context.cancel.clone())
+                .await?;
+            let bytes = files
+                .read(PathBuf::from(path))
+                .await
+                .map_err(|_| ToolError::Failed("图片读取失败".to_owned()))?;
+            let mime_type = image_mime(path);
+            Ok(ToolOutput {
+                content: vec![crate::contracts::ToolContent::Image { mime_type, bytes }],
+                failed: false,
+                details: None,
+                usage: None,
+            })
+        })
+    }
+}
+
+impl Tool for ToolSearchTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition::new(
+            "tool_search",
+            "Search the tools available in this run by name or description.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"}
+                },
+                "additionalProperties": false
+            }),
+        )
+        .with_access(ToolAccess::ReadOnly)
+        .with_execution_mode(crate::contracts::ExecutionMode::Parallel)
+    }
+
+    fn execute(
+        &self,
+        call: ToolInvocation,
+        _context: ToolContext,
+    ) -> BoxFuture<'_, Result<ToolOutput, ToolError>> {
+        Box::pin(async move {
+            let query = call
+                .arguments
+                .get("query")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            let matches: Vec<Value> = self
+                .tools
+                .iter()
+                .filter(|(name, description)| {
+                    query.is_empty()
+                        || name.to_ascii_lowercase().contains(&query)
+                        || description.to_ascii_lowercase().contains(&query)
+                })
+                .map(|(name, description)| json!({"name": name, "description": description}))
+                .collect();
+            Ok(ToolOutput::text(
+                serde_json::to_string_pretty(&matches).unwrap_or_else(|_| "[]".to_owned()),
+            ))
+        })
+    }
+}
+
+impl Tool for UpdatePlanTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition::new(
+            "update_plan",
+            "Update the visible task checklist for the current run. This does not change permissions.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "explanation": {"type": "string"},
+                    "plan": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "step": {"type": "string", "minLength": 1},
+                                "status": {
+                                    "type": "string",
+                                    "enum": ["pending", "in_progress", "completed"]
+                                }
+                            },
+                            "required": ["step", "status"],
+                            "additionalProperties": false
+                        }
+                    }
+                },
+                "required": ["plan"],
+                "additionalProperties": false
+            }),
+        )
+        .with_access(ToolAccess::Mutating)
+        .with_execution_mode(crate::contracts::ExecutionMode::Sequential)
+    }
+
+    fn execute(
+        &self,
+        call: ToolInvocation,
+        context: ToolContext,
+    ) -> BoxFuture<'_, Result<ToolOutput, ToolError>> {
+        Box::pin(async move {
+            let checklist = parse_checklist(&call.arguments)?;
+            let inner = self
+                .inner
+                .upgrade()
+                .ok_or_else(|| ToolError::Failed("运行已结束".to_owned()))?;
+            let timestamp = now_iso(inner.dependencies.clock.as_ref());
+            let data = serde_json::to_value(&checklist)
+                .map_err(|_| ToolError::Failed("清单无效".to_owned()))?;
+            inner
+                .commit(&self.state, |document| {
+                    document.append_custom("openflowChecklist", data.clone(), &timestamp)?;
+                    Ok(())
+                })
+                .await?;
+            self.state.publish(crate::contracts::AgentEvent::Checklist {
+                checklist: checklist.clone(),
+            });
+            let _ = self.run_id;
+            let _ = context;
+            Ok(ToolOutput::text("待办清单已更新").with_details(data))
+        })
+    }
+}
+
+fn parse_checklist(arguments: &Value) -> Result<crate::contracts::Checklist, ToolError> {
+    use crate::contracts::{Checklist, ChecklistItem, ChecklistStatus};
+    let plan = arguments
+        .get("plan")
+        .and_then(Value::as_array)
+        .ok_or_else(|| ToolError::InvalidArguments("plan".to_owned()))?;
+    let mut items = Vec::new();
+    for item in plan {
+        let step = item
+            .get("step")
+            .and_then(Value::as_str)
+            .ok_or_else(|| ToolError::InvalidArguments("step".to_owned()))?;
+        let status = match item.get("status").and_then(Value::as_str) {
+            Some("pending") => ChecklistStatus::Pending,
+            Some("in_progress") => ChecklistStatus::InProgress,
+            Some("completed") => ChecklistStatus::Completed,
+            _ => return Err(ToolError::InvalidArguments("status".to_owned())),
+        };
+        items.push(ChecklistItem::new(step, status));
+    }
+    Ok(Checklist {
+        explanation: arguments
+            .get("explanation")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+        items,
+    })
+}
+
+fn command_argv(arguments: &Value) -> Result<Vec<String>, ToolError> {
+    match arguments.get("cmd") {
+        Some(Value::String(command)) if !command.trim().is_empty() => {
+            Ok(vec!["/bin/sh".to_owned(), "-c".to_owned(), command.clone()])
+        }
+        Some(Value::Array(values)) => {
+            let argv: Vec<String> = values
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect();
+            if argv.is_empty() {
+                return Err(ToolError::InvalidArguments("cmd".to_owned()));
+            }
+            Ok(argv)
+        }
+        _ => Err(ToolError::InvalidArguments("cmd".to_owned())),
+    }
+}
+
+fn workdir(arguments: &Value, root: &Path) -> Result<PathBuf, ToolError> {
+    let path = arguments
+        .get("workdir")
+        .and_then(Value::as_str)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.to_path_buf());
+    let path = if path.is_absolute() {
+        path
+    } else {
+        root.join(path)
+    };
+    let path = crate::execution::normalize(&path)
+        .map_err(|_| ToolError::InvalidArguments("workdir".to_owned()))?;
+    if !path.starts_with(root) {
+        return Err(ToolError::InvalidArguments("workdir".to_owned()));
+    }
+    Ok(path)
+}
+
+fn known_safe(argv: &[String]) -> bool {
+    let argv = if argv.len() == 3 && argv[0] == "/bin/sh" && argv[1] == "-c" {
+        let command = &argv[2];
+        if command.chars().any(|character| {
+            matches!(
+                character,
+                '|' | '&' | ';' | '<' | '>' | '(' | ')' | '$' | '`'
+            )
+        }) {
+            return false;
+        }
+        command
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    } else {
+        argv.to_vec()
+    };
+    let Some(program) = argv.first().and_then(|value| Path::new(value).file_name()) else {
+        return false;
+    };
+    let program = program.to_string_lossy();
+    matches!(
+        program.as_ref(),
+        "ls" | "cat"
+            | "head"
+            | "tail"
+            | "wc"
+            | "pwd"
+            | "echo"
+            | "which"
+            | "stat"
+            | "file"
+            | "grep"
+            | "rg"
+            | "diff"
+    ) || (program == "git"
+        && argv
+            .get(1)
+            .is_some_and(|value| matches!(value.as_str(), "status" | "diff" | "log" | "show")))
+}
+
+fn capture<T: std::io::Read + Send + 'static>(
+    stream: Option<T>,
+    buffer: Arc<Mutex<Vec<u8>>>,
+) -> Result<(), ToolError> {
+    let Some(mut stream) = stream else {
+        return Ok(());
+    };
+    std::thread::spawn(move || {
+        let mut chunk = [0u8; 8192];
+        loop {
+            match stream.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(size) => {
+                    if let Ok(mut output) = buffer.lock() {
+                        output.extend_from_slice(&chunk[..size]);
+                    }
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    Ok(())
+}
+
+fn take_text(buffer: &Arc<Mutex<Vec<u8>>>) -> String {
+    let bytes = buffer
+        .lock()
+        .map(|mut output| std::mem::take(&mut *output))
+        .unwrap_or_default();
+    truncate(&String::from_utf8_lossy(&bytes))
+}
+
+fn truncate(text: &str) -> String {
+    if text.chars().count() <= MAX_OUTPUT_CHARS {
+        return text.to_owned();
+    }
+    let head: String = text.chars().take(MAX_OUTPUT_CHARS / 2).collect();
+    let tail: String = text
+        .chars()
+        .rev()
+        .take(MAX_OUTPUT_CHARS / 2)
+        .collect::<String>()
+        .chars()
+        .rev()
+        .collect();
+    format!("{head}\n\n[输出已截断]\n\n{tail}")
+}
+
+fn command_output(
+    exit_code: Option<i32>,
+    stdout: &str,
+    stderr: &str,
+    timed_out: bool,
+    sandboxed: bool,
+) -> ToolOutput {
+    let mut text = String::new();
+    if let Some(code) = exit_code {
+        text.push_str(&format!("exit_code: {code}\n"));
+    } else if timed_out {
+        text.push_str("exit_code: timeout\n");
+    } else {
+        text.push_str("exit_code: running\n");
+    }
+    text.push_str(&format!("sandboxed: {sandboxed}\n"));
+    if !stdout.is_empty() {
+        text.push_str("stdout:\n");
+        text.push_str(stdout);
+    }
+    if !stderr.is_empty() {
+        text.push_str("stderr:\n");
+        text.push_str(stderr);
+    }
+    ToolOutput {
+        content: vec![crate::contracts::ToolContent::Text(text)],
+        failed: exit_code.is_some_and(|code| code != 0) || timed_out,
+        details: Some(json!({
+            "exitCode": exit_code,
+            "timedOut": timed_out,
+            "sandboxed": sandboxed,
+            "stdoutBytes": stdout.len(),
+            "stderrBytes": stderr.len(),
+        })),
+        usage: None,
+    }
+}
+
+fn terminate(child: &mut Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+fn image_mime(path: &str) -> String {
+    match Path::new(path)
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        _ => "application/octet-stream",
+    }
+    .to_owned()
+}
+
+impl CommandApproval {
+    fn with_optional_reason(mut self, reason: Option<String>) -> Self {
+        self.reason = reason;
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::contracts::{AgentError, ChecklistStatus, ExecutionMode, ToolAccess};
+
+    #[test]
+    fn command_strings_run_through_the_shell() {
+        let argv = command_argv(&json!({"cmd": "printf hi"})).expect("argv");
+        assert_eq!(argv, vec!["/bin/sh", "-c", "printf hi"]);
+    }
+
+    #[test]
+    fn workdir_cannot_escape_the_root() {
+        let root = Path::new("/tmp/openflow-root");
+        assert!(workdir(&json!({"workdir": "../outside"}), root).is_err());
+        assert!(workdir(&json!({"workdir": "inside"}), root).is_ok());
+    }
+
+    #[test]
+    fn known_safe_commands_skip_approval() {
+        assert!(known_safe(&["ls".to_owned(), "-la".to_owned()]));
+        assert!(known_safe(&[
+            "git".to_owned(),
+            "status".to_owned(),
+            "--short".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "/bin/sh".to_owned(),
+            "-c".to_owned(),
+            "ls | wc -l".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "sed".to_owned(),
+            "-i".to_owned(),
+            "s/a/b/".to_owned(),
+            "file".to_owned()
+        ]));
+        assert!(!known_safe(&[
+            "find".to_owned(),
+            ".".to_owned(),
+            "-delete".to_owned()
+        ]));
+    }
+
+    #[test]
+    fn checklist_statuses_are_parsed() {
+        let checklist = parse_checklist(&json!({
+            "explanation": "working",
+            "plan": [
+                {"step": "read", "status": "completed"},
+                {"step": "write", "status": "in_progress"},
+                {"step": "verify", "status": "pending"}
+            ]
+        }))
+        .expect("checklist");
+        assert_eq!(checklist.explanation.as_deref(), Some("working"));
+        assert_eq!(checklist.items.len(), 3);
+        assert_eq!(checklist.items[0].status, ChecklistStatus::Completed);
+        assert_eq!(checklist.items[1].status, ChecklistStatus::InProgress);
+        assert_eq!(checklist.items[2].status, ChecklistStatus::Pending);
+    }
+
+    #[test]
+    fn exec_and_patch_are_sequential_and_mutating() {
+        let host = Arc::new(UnusedHost);
+        let patch = ApplyPatchTool::new(
+            host.clone(),
+            Arc::new(DeniedQuestions),
+            crate::contracts::WorkspaceId::new(),
+            types::RunId::new(),
+            ToolScope::Main,
+        );
+        let definition = patch.definition();
+        assert_eq!(definition.name, "apply_patch");
+        assert_eq!(definition.access, ToolAccess::Mutating);
+        assert_eq!(definition.execution_mode, ExecutionMode::Sequential);
+    }
+
+    struct UnusedHost;
+
+    impl ExecutionHost for UnusedHost {
+        fn environment<'a>(
+            &'a self,
+            _request: ExecutionRequest,
+            _cancel: types::CancellationToken,
+        ) -> BoxFuture<'a, Result<crate::contracts::ExecutionEnvironment, AgentError>> {
+            Box::pin(async { Err(AgentError::SandboxUnavailable) })
+        }
+
+        fn files<'a>(
+            &'a self,
+            _workspace: crate::contracts::WorkspaceId,
+            _cancel: types::CancellationToken,
+        ) -> BoxFuture<'a, Result<Arc<dyn crate::contracts::WorkspaceFiles>, AgentError>> {
+            Box::pin(async { Err(AgentError::SessionNotFound) })
+        }
+    }
+
+    struct DeniedQuestions;
+
+    impl crate::contracts::QuestionSink for DeniedQuestions {
+        fn ask(
+            &self,
+            _request: crate::contracts::QuestionRequest,
+            _cancel: types::CancellationToken,
+        ) -> BoxFuture<'_, Result<crate::contracts::QuestionAnswer, AgentError>> {
+            Box::pin(async { Ok(crate::contracts::QuestionAnswer::default()) })
+        }
+    }
+}
