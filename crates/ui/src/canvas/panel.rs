@@ -19,7 +19,7 @@ use node_graph::{
 };
 use rust_i18n::t;
 
-use crate::canvas::node_card::{NodeCardRenderer, ThumbnailCache};
+use crate::canvas::node_card::{NodeCardAction, NodeCardRenderer, ThumbnailCache};
 use crate::canvas::projection::{CanvasProjection, ReferenceIndex};
 use crate::shell::root::control_size;
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
@@ -66,7 +66,23 @@ impl CanvasPanel {
         let doc = view.as_ref().map(|view| view.shared_document());
         let graph = cx.new(|_| GraphData::new(Vec::new(), Vec::new()));
         let thumbnails = cx.new(|_| ThumbnailCache::new(256 * 1024 * 1024));
-        let node_card = NodeCardRenderer::new(thumbnails.clone());
+        let project_root = app_state
+            .read(cx)
+            .project()
+            .map(|project| project.directory().to_path_buf());
+        let panel_handle = cx.weak_entity();
+        let mut node_card = NodeCardRenderer::new(thumbnails.clone()).with_actions(Rc::new(
+            move |action, node_id, window, cx| {
+                if let Some(panel) = panel_handle.upgrade() {
+                    panel.update(cx, |panel, cx| {
+                        panel.handle_node_action(action, node_id, window, cx);
+                    });
+                }
+            },
+        ));
+        if let Some(project_root) = project_root {
+            node_card = node_card.with_project_root(project_root);
+        }
         let mut projection = CanvasProjection::new(counters.clone());
         if let Some(doc) = doc.as_deref() {
             projection.sync_full(doc, &graph, cx);
@@ -162,6 +178,12 @@ impl CanvasPanel {
                 }
             }
             AppStateEvent::SnapshotReplaced | AppStateEvent::ProjectChanged => {
+                let project_root = self
+                    .app_state
+                    .read(cx)
+                    .project()
+                    .map(|project| project.directory().to_path_buf());
+                self.node_card.set_project_root(project_root);
                 if let Ok(view) = self
                     .app_state
                     .read(cx)
@@ -207,6 +229,10 @@ impl CanvasPanel {
 
     pub fn zoom_percent(&self) -> u32 {
         percent_of(self.viewport.zoom)
+    }
+
+    pub fn zoom_entity(&self) -> Entity<ZoomPercent> {
+        self.zoom.clone()
     }
 
     fn viewport_center(&self) -> Option<app::Point> {
@@ -485,6 +511,48 @@ impl CanvasPanel {
             }
         })
         .detach();
+        cx.notify();
+    }
+
+    fn handle_node_action(
+        &mut self,
+        action: NodeCardAction,
+        node: &app::NodeId,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match action {
+            NodeCardAction::Refresh => self.run_node(node, cx),
+            NodeCardAction::Remove => self.delete_nodes(vec![node.clone()], cx),
+            NodeCardAction::More => self.open_node_context_menu(node, cx),
+        }
+    }
+
+    fn run_node(&mut self, node: &app::NodeId, cx: &mut Context<Self>) {
+        let handle = self.app_state.read(cx).handle().clone();
+        match handle.run_canvas(&self.canvas_id, app::RunScope::Node(node.clone())) {
+            Ok(task) => {
+                logging::info!(task_id = %task.id(), "canvas node run started");
+            }
+            Err(error) => ErrorCenter::report("canvas.run", error, cx),
+        }
+        cx.notify();
+    }
+
+    fn open_node_context_menu(&mut self, node: &app::NodeId, cx: &mut Context<Self>) {
+        let position = self
+            .app_state
+            .read(cx)
+            .handle()
+            .canvas_view(&self.canvas_id)
+            .ok()
+            .and_then(|view| view.document().node(node).and_then(|node| node.position()))
+            .map(|point| node_graph::Point::new(point.x() as f32, point.y() as f32))
+            .unwrap_or_else(|| node_graph::Point::new(0.0, 0.0));
+        self.context_menu = Some(CanvasContextMenu {
+            target: GraphTarget::Node(node_graph::NodeId::new(node.as_str())),
+            position,
+        });
         cx.notify();
     }
 
@@ -1080,7 +1148,7 @@ impl Render for CanvasPanel {
     }
 }
 
-struct ZoomPercent {
+pub struct ZoomPercent {
     percent: u32,
 }
 

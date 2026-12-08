@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -193,10 +194,20 @@ impl ThumbnailCache {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NodeCardAction {
+    Refresh,
+    Remove,
+    More,
+}
+
+pub type NodeCardActionHandler = Rc<dyn Fn(NodeCardAction, &app::NodeId, &mut Window, &mut App)>;
+
 #[derive(Clone)]
 pub struct NodeCardRenderer {
     pub thumbnails: Entity<ThumbnailCache>,
     project_root: Option<PathBuf>,
+    actions: Option<NodeCardActionHandler>,
 }
 
 impl NodeCardRenderer {
@@ -204,11 +215,21 @@ impl NodeCardRenderer {
         Self {
             thumbnails,
             project_root: None,
+            actions: None,
         }
     }
 
     pub fn with_project_root(mut self, project_root: PathBuf) -> Self {
         self.project_root = Some(project_root);
+        self
+    }
+
+    pub fn set_project_root(&mut self, project_root: Option<PathBuf>) {
+        self.project_root = project_root;
+    }
+
+    pub fn with_actions(mut self, actions: NodeCardActionHandler) -> Self {
+        self.actions = Some(actions);
         self
     }
 
@@ -347,6 +368,12 @@ impl NodeCardRenderer {
         let remove = t!("node.action.remove").to_string();
         let more = t!("node.action.more").to_string();
         let id = view.id.as_str().to_owned();
+        let node_id = view.id.clone();
+        let refresh_actions = self.actions.clone();
+        let remove_node_id = node_id.clone();
+        let remove_actions = self.actions.clone();
+        let more_node_id = node_id.clone();
+        let more_actions = self.actions.clone();
         h_flex()
             .flex_none()
             .gap_0p5()
@@ -357,7 +384,12 @@ impl NodeCardRenderer {
                     .with_size(size)
                     .icon(Icon::new(IconName::RefreshCw))
                     .accessibility_label(refresh.clone())
-                    .tooltip(refresh),
+                    .tooltip(refresh)
+                    .on_click(move |_, window, cx| {
+                        if let Some(actions) = &refresh_actions {
+                            actions(NodeCardAction::Refresh, &node_id, window, cx);
+                        }
+                    }),
             )
             .child(
                 Button::new(SharedString::from(format!("node-remove-{id}")))
@@ -365,7 +397,12 @@ impl NodeCardRenderer {
                     .with_size(size)
                     .icon(Icon::new(IconName::Delete))
                     .accessibility_label(remove.clone())
-                    .tooltip(remove),
+                    .tooltip(remove)
+                    .on_click(move |_, window, cx| {
+                        if let Some(actions) = &remove_actions {
+                            actions(NodeCardAction::Remove, &remove_node_id, window, cx);
+                        }
+                    }),
             )
             .child(
                 Button::new(SharedString::from(format!("node-more-{id}")))
@@ -373,7 +410,12 @@ impl NodeCardRenderer {
                     .with_size(size)
                     .icon(Icon::new(IconName::Ellipsis))
                     .accessibility_label(more.clone())
-                    .tooltip(more),
+                    .tooltip(more)
+                    .on_click(move |_, window, cx| {
+                        if let Some(actions) = &more_actions {
+                            actions(NodeCardAction::More, &more_node_id, window, cx);
+                        }
+                    }),
             )
             .into_any_element()
     }

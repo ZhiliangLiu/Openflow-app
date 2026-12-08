@@ -14,11 +14,11 @@ use rust_i18n::t;
 use crate::agent::panel::AgentPanel;
 use crate::canvas::panel::CanvasPanel;
 use crate::canvas::save_status::{
-    CanvasSaveBadgeState, canvas_save_badge as canvas_save_badge_state,
+    CanvasSaveBadgeState, canvas_save_badge as canvas_save_badge_state, open_canvas_conflict_dialog,
 };
-use crate::document::panel::DocumentPanel;
+use crate::document::panel::{DocumentDirtyChanged, DocumentPanel};
 use crate::shell::root::{Navigate, Route, control_size};
-use crate::state::{AppState, AppStateEvent, UiPreferences, WorkspaceLayoutState};
+use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences, WorkspaceLayoutState};
 use crate::workspace::file_tree::{FileTreeEvent, LeftSidebarPanel};
 use crate::workspace::search::{OpenSearchDocument, ProjectSearchPanel};
 use crate::workspace::tabs::{
@@ -76,7 +76,7 @@ impl WorkspaceShell {
                 cx,
             )
         });
-        let left = cx.new(|cx| LeftSidebarPanel::new(app_state.clone(), prefs.clone(), window, cx));
+        let left = cx.new(|cx| LeftSidebarPanel::new(app_state.clone(), window, cx));
         let search = cx.new(|cx| ProjectSearchPanel::new(app_state.clone(), window, cx));
         let search_for_subscription = search.clone();
         let mut shell = Self {
@@ -120,6 +120,9 @@ impl WorkspaceShell {
                     window,
                     cx,
                 ),
+                FileTreeEvent::InsertSkill(skill) => this.agent.update(cx, |agent, cx| {
+                    agent.insert_skill_command(skill, window, cx);
+                }),
             },
         );
         shell._subscriptions.push(tree_subscription);
@@ -150,6 +153,27 @@ impl WorkspaceShell {
             self.document = None;
             self.tabs = TabStripModel::new();
             return;
+        }
+        if let Some(path) = self.canvas_path.clone() {
+            let current = self
+                .canvas
+                .as_ref()
+                .map(|canvas| canvas.read(cx).canvas_id());
+            if let Some(canvas_id) = self.canvas_for_path(&path, cx)
+                && Some(canvas_id) != current
+            {
+                let counters = crate::perf::counters();
+                self.canvas = Some(cx.new(|cx| {
+                    CanvasPanel::new(
+                        canvas_id,
+                        self.app_state.clone(),
+                        self.prefs.clone(),
+                        counters,
+                        cx,
+                    )
+                }));
+                cx.notify();
+            }
         }
         if self.canvas.is_none() {
             let canvas_id = self
@@ -199,6 +223,21 @@ impl WorkspaceShell {
             .read(cx)
             .project()
             .map(|project| project.directory().to_string_lossy().into_owned())
+    }
+
+    fn canvas_for_path(&self, path: &app::WorkspacePath, cx: &App) -> Option<app::CanvasId> {
+        let state = self.app_state.read(cx);
+        let handle = state.handle();
+        state
+            .snapshot()
+            .canvases()
+            .iter()
+            .map(|save| *save.canvas())
+            .find(|canvas| {
+                handle
+                    .canvas_view(canvas)
+                    .is_ok_and(|view| view.path() == path)
+            })
     }
 
     fn persist_layout(&mut self, cx: &mut Context<Self>) {
@@ -319,7 +358,12 @@ impl WorkspaceShell {
         }
         let app_state = self.app_state.clone();
         let prefs = self.prefs.clone();
-        self.document = Some(cx.new(|cx| DocumentPanel::open(path, app_state, prefs, window, cx)));
+        let document = cx.new(|cx| DocumentPanel::open(path, app_state, prefs, window, cx));
+        let subscription = cx.subscribe(&document, |_, _, _: &DocumentDirtyChanged, cx| {
+            cx.notify();
+        });
+        self._subscriptions.push(subscription);
+        self.document = Some(document);
         cx.notify();
     }
 
@@ -443,17 +487,78 @@ impl WorkspaceShell {
         }
     }
 
-    fn save_badge(&self, cx: &App) -> Option<(TagVariant, String)> {
+    fn save_badge(&self, cx: &App) -> Option<(TagVariant, String, String)> {
         let canvas = self.canvas.as_ref()?.read(cx).canvas_id();
         let state = self.app_state.read(cx).canvas_save_state(&canvas)?;
-        let (variant, label) = match canvas_save_badge_state(state) {
+        let badge = canvas_save_badge_state(state);
+        let (variant, label) = match badge {
             CanvasSaveBadgeState::Saved => (TagVariant::Success, t!("workspace.status.saved")),
             CanvasSaveBadgeState::Unsaved => (TagVariant::Warning, t!("workspace.status.unsaved")),
             CanvasSaveBadgeState::Saving => (TagVariant::Info, t!("workspace.status.saving")),
             CanvasSaveBadgeState::Conflict => (TagVariant::Danger, t!("workspace.status.conflict")),
             CanvasSaveBadgeState::Failed => (TagVariant::Danger, t!("workspace.status.failed")),
         };
-        Some((variant, label.into_owned()))
+        let label = label.into_owned();
+        let tooltip = match badge {
+            CanvasSaveBadgeState::Failed => state
+                .save_error()
+                .map(|error| crate::i18n::localize_error(error).message)
+                .unwrap_or_else(|| t!("workspace.status.retry_save").into_owned()),
+            CanvasSaveBadgeState::Saved
+            | CanvasSaveBadgeState::Unsaved
+            | CanvasSaveBadgeState::Saving
+            | CanvasSaveBadgeState::Conflict => label.clone(),
+        };
+        Some((variant, label, tooltip))
+    }
+
+    fn open_save_badge_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(canvas) = self
+            .canvas
+            .as_ref()
+            .map(|canvas| canvas.read(cx).canvas_id())
+        else {
+            return;
+        };
+        let Some(state) = self.app_state.read(cx).canvas_save_state(&canvas).cloned() else {
+            return;
+        };
+        let file_name = self
+            .canvas_path
+            .as_ref()
+            .and_then(|path| path.as_str().rsplit('/').next())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_default()
+            .to_owned();
+        match canvas_save_badge_state(&state) {
+            CanvasSaveBadgeState::Conflict => {
+                let external_removed = match state.external_change() {
+                    Some(app::ExternalFileChange::Removed) => true,
+                    Some(app::ExternalFileChange::Modified { .. }) | None => false,
+                    _ => false,
+                };
+                open_canvas_conflict_dialog(
+                    canvas,
+                    file_name,
+                    external_removed,
+                    self.app_state.clone(),
+                    window,
+                    cx,
+                );
+            }
+            CanvasSaveBadgeState::Failed => {
+                let handle = self.app_state.read(cx).handle().clone();
+                cx.spawn(async move |_this, cx| {
+                    if let Err(error) = handle.save_canvas(&canvas, None).await {
+                        cx.update(|cx| ErrorCenter::report("canvas.save", error, cx));
+                    }
+                })
+                .detach();
+            }
+            CanvasSaveBadgeState::Saved
+            | CanvasSaveBadgeState::Unsaved
+            | CanvasSaveBadgeState::Saving => {}
+        }
     }
 
     fn share(&mut self, cx: &mut Context<Self>) {
@@ -864,14 +969,7 @@ impl Render for WorkspaceShell {
         let zoom = self
             .canvas
             .as_ref()
-            .map(|canvas| {
-                t!(
-                    "workspace.status.zoom",
-                    percent = canvas.read(cx).zoom_percent()
-                )
-                .into_owned()
-            })
-            .unwrap_or_default();
+            .map(|canvas| canvas.read(cx).zoom_entity());
         let show_canvas = self.canvas.is_some() && self.mode != CenterMode::Document;
         let show_document = self.document.is_some() && self.mode != CenterMode::Canvas;
         let document_type = if show_document {
@@ -923,8 +1021,18 @@ impl Render for WorkspaceShell {
                             .text_color(cx.theme().muted_foreground),
                     )
                     .child(Label::new(file_label).text_sm())
-                    .when_some(save_badge.clone(), |row, (variant, label)| {
-                        row.child(Tag::new().with_variant(variant).child(Label::new(label)))
+                    .when_some(save_badge.clone(), |row, (variant, label, tooltip)| {
+                        row.child(
+                            Button::new("workspace-save-badge")
+                                .ghost()
+                                .with_size(size)
+                                .tooltip(tooltip.clone())
+                                .accessibility_label(tooltip)
+                                .child(Tag::new().with_variant(variant).child(Label::new(label)))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_save_badge_dialog(window, cx);
+                                })),
+                        )
                     }),
             )
             .child(
@@ -973,7 +1081,7 @@ impl Render for WorkspaceShell {
                 h_flex()
                     .gap_2()
                     .items_center()
-                    .when_some(save_badge, |row, (_, label)| {
+                    .when_some(save_badge, |row, (_, label, _)| {
                         row.child(Label::new(label).text_xs())
                     })
                     .when(running > 0, |row| {
@@ -1002,11 +1110,8 @@ impl Render for WorkspaceShell {
                     .gap_2()
                     .items_center()
                     .when(show_canvas && !nodes_edges.is_empty(), |row| {
-                        row.child(Label::new(nodes_edges).text_xs()).child(
-                            Label::new(zoom)
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground),
-                        )
+                        row.child(Label::new(nodes_edges).text_xs())
+                            .when_some(zoom, |row, zoom| row.child(zoom))
                     })
                     .when_some(document_type, |row, kind| {
                         row.child(Label::new(kind).text_xs())

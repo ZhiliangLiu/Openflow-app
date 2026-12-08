@@ -17,12 +17,13 @@ use gpui_kit::*;
 use rust_i18n::t;
 
 use crate::shell::root::control_size;
-use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
+use crate::state::{AppState, AppStateEvent, ErrorCenter};
 
 #[derive(Clone, Debug)]
 pub enum FileTreeEvent {
     OpenCanvas(app::WorkspacePath),
     OpenDocument(app::WorkspacePath),
+    InsertSkill(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -72,7 +73,6 @@ struct TreeRow {
 
 pub struct LeftSidebarPanel {
     app_state: Entity<AppState>,
-    prefs: Entity<UiPreferences>,
     filter: Entity<InputState>,
     children: HashMap<String, Vec<TreeEntry>>,
     loading: HashSet<String>,
@@ -89,12 +89,7 @@ pub struct LeftSidebarPanel {
 }
 
 impl LeftSidebarPanel {
-    pub fn new(
-        app_state: Entity<AppState>,
-        prefs: Entity<UiPreferences>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(app_state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let filter = cx.new(|cx| {
             InputState::new(window, cx).placeholder(t!("file_tree.filter.placeholder").into_owned())
         });
@@ -105,7 +100,6 @@ impl LeftSidebarPanel {
         });
         let mut panel = Self {
             app_state: app_state.clone(),
-            prefs,
             filter,
             children: HashMap::new(),
             loading: HashSet::new(),
@@ -596,11 +590,6 @@ impl LeftSidebarPanel {
         .detach();
     }
 
-    fn insert_skill(&mut self, skill: &app::SkillEntry, cx: &mut Context<Self>) {
-        let _ = skill;
-        let _ = cx;
-    }
-
     fn files_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let rows = Rc::new(self.visible_rows());
         let row_count = rows.len();
@@ -696,7 +685,6 @@ impl gpui_kit::EventEmitter<FileTreeEvent> for LeftSidebarPanel {}
 
 impl Render for LeftSidebarPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let _ = &self.prefs;
         let tabs = [
             (LeftTab::Files, "file_tree.tab.files"),
             (LeftTab::Outline, "file_tree.tab.outline"),
@@ -723,12 +711,8 @@ impl Render for LeftSidebarPanel {
                             .with_size(control_size(cx))
                             .w_full()
                             .label(name.clone())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let skill =
-                                    this.skills.iter().find(|skill| skill.name == name).cloned();
-                                if let Some(skill) = skill {
-                                    this.insert_skill(&skill, cx);
-                                }
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(FileTreeEvent::InsertSkill(name.clone()));
                             })),
                     );
                 }

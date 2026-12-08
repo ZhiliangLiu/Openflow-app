@@ -24,6 +24,9 @@ pub enum DocumentViewMode {
     Preview,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DocumentDirtyChanged;
+
 pub struct DocumentPanel {
     path: app::WorkspacePath,
     app_state: Entity<AppState>,
@@ -111,7 +114,7 @@ impl DocumentPanel {
         self.path = document.path().clone();
         self.document = Some(document);
         self.conflict = false;
-        self.dirty = false;
+        self.refresh_dirty(cx);
         self.sync_preview(cx);
     }
 
@@ -119,21 +122,22 @@ impl DocumentPanel {
         if !changes_text(event) {
             return;
         }
-        let was_dirty = self.dirty;
         self.refresh_dirty(cx);
         self.sync_preview(cx);
-        if self.dirty != was_dirty {
-            cx.notify();
-        }
         if self.dirty {
             self.schedule_autosave(cx);
         }
     }
 
-    fn refresh_dirty(&mut self, cx: &Context<Self>) {
+    fn refresh_dirty(&mut self, cx: &mut Context<Self>) {
         let text = self.editor.read(cx).text();
-        self.dirty =
+        let dirty =
             text.len() != self.saved_text.len() || !text.chars().eq(self.saved_text.chars());
+        if self.dirty != dirty {
+            self.dirty = dirty;
+            cx.emit(DocumentDirtyChanged);
+            cx.notify();
+        }
     }
 
     fn sync_preview(&mut self, cx: &mut Context<Self>) {
@@ -658,7 +662,7 @@ impl Render for DocumentPanel {
     }
 }
 
-impl gpui_kit::EventEmitter<()> for DocumentPanel {}
+impl gpui_kit::EventEmitter<DocumentDirtyChanged> for DocumentPanel {}
 
 #[cfg(test)]
 mod tests {

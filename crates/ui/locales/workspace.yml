@@ -101,3 +101,6 @@ workspace.status.conflict:
 workspace.status.failed:
   en: 'Save failed'
   zh-CN: '保存失败'
+workspace.status.retry_save:
+  en: 'Retry saving'
+  zh-CN: '重试保存'
