@@ -266,7 +266,7 @@ impl AgentPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let text = format!("/skill:{skill_name}");
+        let text = skill_command_text(skill_name);
         self.composer.update(cx, |composer, cx| {
             composer.insert_text(&text, window, cx);
         });
@@ -696,5 +696,19 @@ impl Render for AgentPanel {
                     ),
                 )
             })
+    }
+}
+
+fn skill_command_text(skill_name: &str) -> String {
+    format!("/skill:{skill_name} ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::skill_command_text;
+
+    #[test]
+    fn skill_command_ends_with_a_space() {
+        assert_eq!(skill_command_text("outline"), "/skill:outline ");
     }
 }
