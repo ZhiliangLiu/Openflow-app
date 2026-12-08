@@ -1,17 +1,25 @@
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
-use app::{AgentEvent, SessionMessage, SessionMessageRole, SessionSnapshot, UserMessageView};
+use app::{
+    AgentEvent, MessagePart, SessionMessage, SessionMessageRole, SessionSnapshot, UserMessageView,
+};
 use gpui_kit::base::text::TextViewState;
 use gpui_kit::component::message_scroller::MessageScrollerState;
 use gpui_kit::*;
 
 use crate::perf::WorkloadCounters;
-use crate::state::UiPreferences;
 
 pub const MARKDOWN_CHUNK_BYTES: usize = 8 * 1024;
 pub const TAIL_FOLLOW_THRESHOLD_PX: f32 = 48.0;
 pub const IMAGE_SIZE_CACHE_CAPACITY: usize = 512;
 
+const STREAM_FLUSH_INTERVAL: Duration = Duration::from_millis(16);
+const INITIAL_SCREEN_ROWS: usize = 24;
+const LIVE_ENTRY_ID: &str = "live";
+const THINKING_PREVIEW_LINES: usize = 3;
+
+#[derive(Clone)]
 pub enum TranscriptRow {
     Welcome,
     UserMessage {
@@ -28,16 +36,12 @@ pub enum TranscriptRow {
     },
     ThinkingCard {
         entry_id: SharedString,
-        elapsed_tenths: u32,
+        elapsed_seconds: u32,
         streaming: bool,
         expanded: bool,
         tail_preview: SharedString,
         full_text: Arc<str>,
-    },
-    ThinkingExpandedChunk {
-        entry_id: SharedString,
-        chunk_ix: usize,
-        text_view: Entity<TextViewState>,
+        detail: Option<Entity<TextViewState>>,
     },
     ToolCall {
         entry_id: SharedString,
@@ -73,6 +77,71 @@ pub enum TranscriptRow {
         code: SharedString,
         retryable: bool,
     },
+}
+
+enum PreparedContent {
+    User {
+        view: UserMessageView,
+        from_automation: bool,
+    },
+    Text(String),
+    Thinking(String),
+    Tool(app::ToolCallView),
+}
+
+struct PreparedRow {
+    entry_id: SharedString,
+    chunk_ix: usize,
+    content: PreparedContent,
+}
+
+#[derive(Default)]
+struct FlushGate {
+    pending: bool,
+}
+
+impl FlushGate {
+    fn request(&mut self) -> bool {
+        if self.pending {
+            return false;
+        }
+        self.pending = true;
+        true
+    }
+
+    fn take(&mut self) -> bool {
+        std::mem::replace(&mut self.pending, false)
+    }
+}
+
+#[derive(Default)]
+struct TextStream {
+    block_id: Option<String>,
+    received_delta: bool,
+}
+
+impl TextStream {
+    fn starts_block(&mut self, block_id: &str) -> bool {
+        if self.block_id.as_deref() == Some(block_id) {
+            return false;
+        }
+        self.block_id = Some(block_id.to_owned());
+        self.received_delta = false;
+        true
+    }
+
+    fn record_delta(&mut self) {
+        self.received_delta = true;
+    }
+
+    fn accepts_full_content(&self) -> bool {
+        !self.received_delta
+    }
+
+    fn reset(&mut self) {
+        self.block_id = None;
+        self.received_delta = false;
+    }
 }
 
 pub fn split_markdown_chunks(source: &str, max_bytes: usize) -> Vec<String> {
@@ -122,31 +191,193 @@ pub fn split_markdown_chunks(source: &str, max_bytes: usize) -> Vec<String> {
     chunks
 }
 
+pub fn markdown_seal_offset(source: &str, max_bytes: usize) -> Option<usize> {
+    if source.len() <= max_bytes {
+        return None;
+    }
+    let mut fence: Option<&str> = None;
+    let mut offset = 0;
+    for line in source.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        let marker = if trimmed.starts_with("```") {
+            Some("```")
+        } else if trimmed.starts_with("~~~") {
+            Some("~~~")
+        } else {
+            None
+        };
+        if let Some(marker) = marker {
+            fence = match fence {
+                Some(active) if active == marker => None,
+                None => Some(marker),
+                other => other,
+            };
+        }
+        offset += line.len();
+        if fence.is_none() && offset >= max_bytes && line.trim().is_empty() {
+            return Some(offset);
+        }
+    }
+    None
+}
+
+fn last_lines(text: &str, count: usize) -> String {
+    let mut lines = text.lines().rev().take(count).collect::<Vec<_>>();
+    lines.reverse();
+    lines.join("\n")
+}
+
+fn prepare_rows(messages: Vec<SessionMessage>) -> Vec<PreparedRow> {
+    let mut prepared = Vec::new();
+    for message in messages {
+        let entry_id = SharedString::from(message.entry_id.clone());
+        match message.role {
+            SessionMessageRole::User => {
+                prepared.push(PreparedRow {
+                    entry_id,
+                    chunk_ix: 0,
+                    content: PreparedContent::User {
+                        view: UserMessageView {
+                            id: message.id.clone(),
+                            queue_id: message.queue_id.clone(),
+                            content: message.content.clone(),
+                            attachments: message.attachments.clone(),
+                            mentions: message.mentions.clone(),
+                            delivery: message.delivery,
+                            automation: message.automation.clone(),
+                        },
+                        from_automation: message.automation.is_some(),
+                    },
+                });
+            }
+            SessionMessageRole::Assistant => {
+                let mut chunk_ix = 0;
+                for part in message.parts {
+                    match part {
+                        MessagePart::Text { content, .. } => {
+                            for chunk in split_markdown_chunks(&content, MARKDOWN_CHUNK_BYTES) {
+                                prepared.push(PreparedRow {
+                                    entry_id: entry_id.clone(),
+                                    chunk_ix,
+                                    content: PreparedContent::Text(chunk),
+                                });
+                                chunk_ix += 1;
+                            }
+                        }
+                        MessagePart::Thinking { content, .. } => {
+                            prepared.push(PreparedRow {
+                                entry_id: SharedString::from(format!(
+                                    "{entry_id}#thinking-{chunk_ix}"
+                                )),
+                                chunk_ix,
+                                content: PreparedContent::Thinking(content),
+                            });
+                            chunk_ix += 1;
+                        }
+                        MessagePart::Tool { call, .. } => {
+                            prepared.push(PreparedRow {
+                                entry_id: entry_id.clone(),
+                                chunk_ix,
+                                content: PreparedContent::Tool(call),
+                            });
+                            chunk_ix += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    prepared
+}
+
+fn build_prepared_row(row: PreparedRow, cx: &mut Context<TranscriptModel>) -> TranscriptRow {
+    match row.content {
+        PreparedContent::User {
+            view,
+            from_automation,
+        } => TranscriptRow::UserMessage {
+            entry_id: row.entry_id,
+            view,
+            steered: false,
+            from_automation,
+        },
+        PreparedContent::Text(text) => {
+            let text_view = cx.new(|cx| TextViewState::markdown(&text, cx));
+            TranscriptRow::AssistantChunk {
+                entry_id: row.entry_id,
+                chunk_ix: row.chunk_ix,
+                text_view,
+                sealed: true,
+            }
+        }
+        PreparedContent::Thinking(content) => TranscriptRow::ThinkingCard {
+            entry_id: row.entry_id,
+            elapsed_seconds: 0,
+            streaming: false,
+            expanded: false,
+            tail_preview: SharedString::from(last_lines(&content, THINKING_PREVIEW_LINES)),
+            full_text: Arc::from(content),
+            detail: None,
+        },
+        PreparedContent::Tool(call) => TranscriptRow::ToolCall {
+            entry_id: row.entry_id,
+            tool: call,
+            expanded: false,
+        },
+    }
+}
+
 pub struct TranscriptModel {
     counters: Arc<WorkloadCounters>,
     rows: Vec<TranscriptRow>,
     scroller: Entity<MessageScrollerState>,
+    session_name: Option<SharedString>,
     unread: usize,
+    load_generation: u64,
+    stream_chunk_ix: usize,
+    active_text_row: Option<usize>,
+    active_text: String,
+    text_stream: TextStream,
     pending_text: String,
+    flush_gate: FlushGate,
+    active_thinking_row: Option<usize>,
+    thinking_started: Option<Instant>,
+    thinking_text: String,
+    thinking_stream: TextStream,
     pending_thinking: String,
-    last_entry: Option<String>,
+    deferred_rows: Vec<PreparedRow>,
+    _scroller_subscription: Subscription,
 }
 
 impl TranscriptModel {
-    pub fn new(
-        counters: Arc<WorkloadCounters>,
-        _prefs: Entity<UiPreferences>,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(counters: Arc<WorkloadCounters>, cx: &mut Context<Self>) -> Self {
         let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
+        let subscription = cx.observe(&scroller, |this, scroller, cx| {
+            if this.unread > 0 && !scroller.read(cx).is_scrolled_up() {
+                this.unread = 0;
+                cx.notify();
+            }
+        });
         Self {
             counters,
             rows: vec![TranscriptRow::Welcome],
             scroller,
+            session_name: None,
             unread: 0,
+            load_generation: 0,
+            stream_chunk_ix: 0,
+            active_text_row: None,
+            active_text: String::new(),
+            text_stream: TextStream::default(),
             pending_text: String::new(),
+            flush_gate: FlushGate::default(),
+            active_thinking_row: None,
+            thinking_started: None,
+            thinking_text: String::new(),
+            thinking_stream: TextStream::default(),
             pending_thinking: String::new(),
-            last_entry: None,
+            deferred_rows: Vec::new(),
+            _scroller_subscription: subscription,
         }
     }
 
@@ -154,186 +385,8 @@ impl TranscriptModel {
         &self.rows
     }
 
-    pub fn load_snapshot_background(&mut self, snapshot: SessionSnapshot, cx: &mut Context<Self>) {
-        self.rows.clear();
-        for message in snapshot.messages {
-            self.push_message(message, cx);
-        }
-        if self.rows.is_empty() {
-            self.rows.push(TranscriptRow::Welcome);
-        }
-        let count = self.rows.len();
-        self.scroller.update(cx, |scroller, cx| {
-            scroller.reset(count, cx);
-        });
-        logging::debug!(
-            total_chars = snapshot.stats.total,
-            rows = count,
-            "session transcript loaded"
-        );
-        cx.notify();
-    }
-
-    fn push_message(&mut self, message: SessionMessage, cx: &mut Context<Self>) {
-        let entry_id = SharedString::from(message.entry_id.clone());
-        match message.role {
-            SessionMessageRole::User => {
-                self.rows.push(TranscriptRow::UserMessage {
-                    entry_id: entry_id.clone(),
-                    view: UserMessageView {
-                        id: message.id.clone(),
-                        queue_id: message.queue_id.clone(),
-                        content: message.content.clone(),
-                        attachments: message.attachments.clone(),
-                        mentions: message.mentions.clone(),
-                        delivery: message.delivery,
-                        automation: message.automation.clone(),
-                    },
-                    steered: false,
-                    from_automation: message.automation.is_some(),
-                });
-            }
-            SessionMessageRole::Assistant => {
-                for part in message.parts {
-                    match part {
-                        app::MessagePart::Text { content, .. } => {
-                            for (chunk_ix, chunk) in
-                                split_markdown_chunks(&content, MARKDOWN_CHUNK_BYTES)
-                                    .into_iter()
-                                    .enumerate()
-                            {
-                                let text_view =
-                                    cx.new(move |cx| TextViewState::markdown(&chunk, cx));
-                                self.rows.push(TranscriptRow::AssistantChunk {
-                                    entry_id: entry_id.clone(),
-                                    chunk_ix,
-                                    text_view,
-                                    sealed: true,
-                                });
-                            }
-                        }
-                        app::MessagePart::Thinking { content, .. } => {
-                            self.rows.push(TranscriptRow::ThinkingCard {
-                                entry_id: entry_id.clone(),
-                                elapsed_tenths: 0,
-                                streaming: false,
-                                expanded: false,
-                                tail_preview: SharedString::from(
-                                    content.lines().rev().take(3).collect::<Vec<_>>().join("\n"),
-                                ),
-                                full_text: Arc::from(content),
-                            });
-                        }
-                        app::MessagePart::Tool { call, .. } => {
-                            self.rows.push(TranscriptRow::ToolCall {
-                                entry_id: entry_id.clone(),
-                                tool: call,
-                                expanded: false,
-                            });
-                        }
-                    }
-                }
-            }
-        }
-        self.last_entry = Some(message.entry_id);
-    }
-
-    pub fn push_stream_event(&mut self, event: AgentEvent, cx: &mut Context<Self>) {
-        match event {
-            AgentEvent::Text {
-                delta,
-                content,
-                done,
-                ..
-            } => {
-                if let Some(text) = content.or(delta) {
-                    self.pending_text.push_str(&text);
-                }
-                if done {
-                    self.flush_frame(cx);
-                }
-            }
-            AgentEvent::Thinking {
-                delta,
-                content,
-                done,
-                ..
-            } => {
-                if let Some(text) = content.or(delta) {
-                    self.pending_thinking.push_str(&text);
-                }
-                if done {
-                    self.flush_frame(cx);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    pub fn flush_frame(&mut self, cx: &mut Context<Self>) {
-        self.counters.transcript_flushed();
-        if !self.pending_text.is_empty() {
-            let text = std::mem::take(&mut self.pending_text);
-            if let Some(TranscriptRow::AssistantChunk {
-                text_view, sealed, ..
-            }) = self.rows.last_mut()
-                && !*sealed
-            {
-                text_view.update(cx, |state, cx| state.push_str(&text, cx));
-                self.counters.transcript_row_remeasured();
-                let count = self.rows.len();
-                self.scroller.update(cx, |scroller, cx| {
-                    scroller.remeasure_items(count.saturating_sub(1)..count, cx);
-                });
-            } else {
-                let text_view = cx.new(move |cx| TextViewState::markdown(&text, cx));
-                self.rows.push(TranscriptRow::AssistantChunk {
-                    entry_id: self
-                        .last_entry
-                        .clone()
-                        .map(SharedString::from)
-                        .unwrap_or_else(|| SharedString::from("stream")),
-                    chunk_ix: 0,
-                    text_view,
-                    sealed: false,
-                });
-                self.counters.transcript_row_remeasured();
-                self.scroller.update(cx, |scroller, cx| {
-                    scroller.append(1, cx);
-                });
-            }
-        }
-        if !self.pending_thinking.is_empty() {
-            let text = std::mem::take(&mut self.pending_thinking);
-            if let Some(TranscriptRow::ThinkingCard {
-                tail_preview,
-                streaming,
-                ..
-            }) = self.rows.last_mut()
-            {
-                *streaming = true;
-                *tail_preview =
-                    SharedString::from(text.lines().rev().take(3).collect::<Vec<_>>().join("\n"));
-                self.counters.transcript_row_remeasured();
-            }
-        }
-        cx.notify();
-    }
-
-    pub fn toggle_thinking(&mut self, entry_id: &str, cx: &mut Context<Self>) {
-        for row in &mut self.rows {
-            if let TranscriptRow::ThinkingCard {
-                entry_id: row_entry,
-                expanded,
-                ..
-            } = row
-                && row_entry.as_ref() == entry_id
-            {
-                *expanded = !*expanded;
-                cx.notify();
-                return;
-            }
-        }
+    pub fn session_name(&self) -> Option<&SharedString> {
+        self.session_name.as_ref()
     }
 
     pub fn scroller(&self) -> &Entity<MessageScrollerState> {
@@ -344,11 +397,410 @@ impl TranscriptModel {
         self.unread
     }
 
+    pub fn load_snapshot(&mut self, snapshot: SessionSnapshot, cx: &mut Context<Self>) -> Task<()> {
+        self.load_generation = self.load_generation.saturating_add(1);
+        let generation = self.load_generation;
+        self.deferred_rows.clear();
+        self.reset_streaming_state();
+        self.session_name = snapshot.name.map(SharedString::from);
+        let messages = snapshot.messages;
+        logging::debug!(
+            total_chars = snapshot.stats.total,
+            messages = messages.len(),
+            "session transcript requested"
+        );
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let prepared = cx
+                .background_spawn(async move { prepare_rows(messages) })
+                .await;
+            if let Err(error) = this.update(cx, |model, cx| {
+                model.install_prepared(prepared, generation, cx)
+            }) {
+                logging::warn!(reason = ?error, "transcript released before snapshot install");
+            }
+        })
+    }
+
+    fn reset_streaming_state(&mut self) {
+        self.active_text_row = None;
+        self.active_text.clear();
+        self.text_stream.reset();
+        self.pending_text.clear();
+        self.flush_gate.take();
+        self.active_thinking_row = None;
+        self.thinking_started = None;
+        self.thinking_text.clear();
+        self.thinking_stream.reset();
+        self.pending_thinking.clear();
+        self.stream_chunk_ix = 0;
+    }
+
+    fn install_prepared(
+        &mut self,
+        prepared: Vec<PreparedRow>,
+        generation: u64,
+        cx: &mut Context<Self>,
+    ) {
+        if generation != self.load_generation {
+            return;
+        }
+        self.rows.clear();
+        let mut prepared = prepared;
+        let start = prepared.len().saturating_sub(INITIAL_SCREEN_ROWS);
+        let tail = prepared.split_off(start);
+        let tail_rows = tail
+            .into_iter()
+            .map(|row| build_prepared_row(row, cx))
+            .collect::<Vec<_>>();
+        self.rows.extend(tail_rows);
+        if self.rows.is_empty() {
+            self.rows.push(TranscriptRow::Welcome);
+        }
+        let count = self.rows.len();
+        self.unread = 0;
+        self.scroller.update(cx, |scroller, cx| {
+            scroller.reset(count, cx);
+            scroller.scroll_to_end(cx);
+        });
+        self.deferred_rows = prepared;
+        if self.deferred_rows.is_empty() {
+            cx.notify();
+        } else {
+            let this = cx.weak_entity();
+            cx.defer(move |cx| {
+                if let Err(error) = this.update(cx, |model, cx| model.splice_deferred_rows(cx)) {
+                    logging::warn!(reason = ?error, "transcript released before deferred rows");
+                }
+            });
+        }
+    }
+
+    fn splice_deferred_rows(&mut self, cx: &mut Context<Self>) {
+        let deferred = std::mem::take(&mut self.deferred_rows);
+        if deferred.is_empty() {
+            return;
+        }
+        let count = deferred.len();
+        let built = deferred
+            .into_iter()
+            .map(|row| build_prepared_row(row, cx))
+            .collect::<Vec<_>>();
+        self.rows.splice(0..0, built);
+        self.active_text_row = self.active_text_row.map(|index| index + count);
+        self.active_thinking_row = self.active_thinking_row.map(|index| index + count);
+        self.scroller.update(cx, |scroller, cx| {
+            scroller.splice(0..0, count, cx);
+        });
+        cx.notify();
+    }
+
+    pub fn push_stream_event(&mut self, event: AgentEvent, cx: &mut Context<Self>) {
+        match event {
+            AgentEvent::Text {
+                block_id,
+                delta,
+                content,
+                done,
+            } => self.apply_text(block_id, delta, content, done, cx),
+            AgentEvent::Thinking {
+                block_id,
+                delta,
+                content,
+                done,
+            } => self.apply_thinking(block_id, delta, content, done, cx),
+            _ => return,
+        }
+        self.schedule_flush(cx);
+    }
+
+    fn apply_text(
+        &mut self,
+        block_id: String,
+        delta: Option<String>,
+        content: Option<String>,
+        done: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.text_stream.starts_block(&block_id) {
+            self.flush_frame(cx);
+            self.seal_active_text(cx);
+        }
+        if let Some(delta) = delta
+            && !delta.is_empty()
+        {
+            self.text_stream.record_delta();
+            self.pending_text.push_str(&delta);
+        }
+        if done {
+            if let Some(content) = content
+                && self.text_stream.accepts_full_content()
+                && !content.is_empty()
+            {
+                self.pending_text.push_str(&content);
+            }
+            self.flush_frame(cx);
+            self.seal_active_text(cx);
+            self.text_stream.reset();
+        }
+    }
+
+    fn apply_thinking(
+        &mut self,
+        block_id: String,
+        delta: Option<String>,
+        content: Option<String>,
+        done: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.thinking_stream.starts_block(&block_id) {
+            self.flush_frame(cx);
+            self.finish_thinking(cx);
+        }
+        if let Some(delta) = delta
+            && !delta.is_empty()
+        {
+            self.thinking_stream.record_delta();
+            self.pending_thinking.push_str(&delta);
+        }
+        if done {
+            if let Some(content) = content
+                && self.thinking_stream.accepts_full_content()
+                && !content.is_empty()
+            {
+                self.pending_thinking.push_str(&content);
+            }
+            self.flush_frame(cx);
+            self.finish_thinking(cx);
+            self.thinking_stream.reset();
+        }
+    }
+
+    pub fn flush_frame(&mut self, cx: &mut Context<Self>) {
+        self.flush_gate.take();
+        if self.pending_text.is_empty() && self.pending_thinking.is_empty() {
+            return;
+        }
+        self.counters.transcript_flushed();
+        self.write_pending_text(cx);
+        self.write_pending_thinking(cx);
+        cx.notify();
+    }
+
+    fn schedule_flush(&mut self, cx: &mut Context<Self>) {
+        if self.pending_text.is_empty() && self.pending_thinking.is_empty() {
+            return;
+        }
+        if !self.flush_gate.request() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(STREAM_FLUSH_INTERVAL).await;
+            if let Err(error) = this.update(cx, |model, cx| model.flush_frame(cx)) {
+                logging::warn!(reason = ?error, "transcript released before stream flush");
+            }
+        })
+        .detach();
+    }
+
+    fn write_pending_text(&mut self, cx: &mut Context<Self>) {
+        let pending = std::mem::take(&mut self.pending_text);
+        let mut rest = pending.as_str();
+        while !rest.is_empty() {
+            if self.active_text.len().saturating_add(rest.len()) <= MARKDOWN_CHUNK_BYTES {
+                self.append_active_text(rest, cx);
+                break;
+            }
+            let mut combined = String::with_capacity(self.active_text.len() + rest.len());
+            combined.push_str(&self.active_text);
+            combined.push_str(rest);
+            let Some(offset) = markdown_seal_offset(&combined, MARKDOWN_CHUNK_BYTES) else {
+                self.append_active_text(rest, cx);
+                break;
+            };
+            let Some(cut) = offset.checked_sub(self.active_text.len()) else {
+                self.append_active_text(rest, cx);
+                break;
+            };
+            if cut == 0 {
+                self.append_active_text(rest, cx);
+                break;
+            }
+            let Some((head, tail)) = rest.split_at_checked(cut) else {
+                self.append_active_text(rest, cx);
+                break;
+            };
+            self.append_active_text(head, cx);
+            self.seal_active_text(cx);
+            rest = tail;
+        }
+    }
+
+    fn append_active_text(&mut self, text: &str, cx: &mut Context<Self>) {
+        if text.is_empty() {
+            return;
+        }
+        if self.active_text_row.is_none() {
+            let text_view = cx.new(|cx| TextViewState::markdown("", cx));
+            let chunk_ix = self.stream_chunk_ix;
+            self.stream_chunk_ix = self.stream_chunk_ix.saturating_add(1);
+            self.note_new_row(cx);
+            self.rows.push(TranscriptRow::AssistantChunk {
+                entry_id: SharedString::from(LIVE_ENTRY_ID),
+                chunk_ix,
+                text_view,
+                sealed: false,
+            });
+            self.active_text_row = Some(self.rows.len().saturating_sub(1));
+            self.scroller.update(cx, |scroller, cx| {
+                scroller.append(1, cx);
+            });
+        }
+        let Some(index) = self.active_text_row else {
+            return;
+        };
+        self.active_text.push_str(text);
+        if let Some(TranscriptRow::AssistantChunk { text_view, .. }) = self.rows.get(index) {
+            text_view.update(cx, |state, cx| state.push_str(text, cx));
+        }
+        self.counters.transcript_row_remeasured();
+        self.scroller.update(cx, |scroller, cx| {
+            scroller.remeasure_items(index..index + 1, cx);
+        });
+    }
+
+    fn seal_active_text(&mut self, cx: &mut Context<Self>) {
+        let Some(index) = self.active_text_row.take() else {
+            return;
+        };
+        if let Some(TranscriptRow::AssistantChunk { sealed, .. }) = self.rows.get_mut(index) {
+            *sealed = true;
+        }
+        self.active_text.clear();
+        self.scroller.update(cx, |scroller, cx| {
+            scroller.remeasure_items(index..index + 1, cx);
+        });
+    }
+
+    fn write_pending_thinking(&mut self, cx: &mut Context<Self>) {
+        let text = std::mem::take(&mut self.pending_thinking);
+        if text.is_empty() {
+            return;
+        }
+        self.thinking_text.push_str(&text);
+        if self.active_thinking_row.is_none() {
+            let entry_id =
+                SharedString::from(format!("{LIVE_ENTRY_ID}-thinking-{}", self.stream_chunk_ix));
+            self.stream_chunk_ix = self.stream_chunk_ix.saturating_add(1);
+            self.note_new_row(cx);
+            self.rows.push(TranscriptRow::ThinkingCard {
+                entry_id,
+                elapsed_seconds: 0,
+                streaming: true,
+                expanded: false,
+                tail_preview: SharedString::default(),
+                full_text: Arc::from(""),
+                detail: None,
+            });
+            self.active_thinking_row = Some(self.rows.len().saturating_sub(1));
+            self.thinking_started = Some(Instant::now());
+            self.scroller.update(cx, |scroller, cx| {
+                scroller.append(1, cx);
+            });
+        }
+        let Some(index) = self.active_thinking_row else {
+            return;
+        };
+        let elapsed_seconds = self
+            .thinking_started
+            .map(|started| started.elapsed().as_secs().min(u64::from(u32::MAX)) as u32)
+            .unwrap_or(0);
+        let preview = SharedString::from(last_lines(&self.thinking_text, THINKING_PREVIEW_LINES));
+        if let Some(TranscriptRow::ThinkingCard {
+            elapsed_seconds: row_elapsed,
+            streaming,
+            tail_preview,
+            detail,
+            ..
+        }) = self.rows.get_mut(index)
+        {
+            *row_elapsed = elapsed_seconds;
+            *streaming = true;
+            *tail_preview = preview;
+            if let Some(detail) = detail {
+                detail.update(cx, |state, cx| state.push_str(&text, cx));
+            }
+        }
+        self.counters.transcript_row_remeasured();
+        self.scroller.update(cx, |scroller, cx| {
+            scroller.remeasure_items(index..index + 1, cx);
+        });
+    }
+
+    fn finish_thinking(&mut self, cx: &mut Context<Self>) {
+        let Some(index) = self.active_thinking_row.take() else {
+            return;
+        };
+        let elapsed_seconds = self
+            .thinking_started
+            .take()
+            .map(|started| started.elapsed().as_secs().min(u64::from(u32::MAX)) as u32)
+            .unwrap_or(0);
+        let text = std::mem::take(&mut self.thinking_text);
+        let full_text = Arc::<str>::from(text.as_str());
+        if let Some(TranscriptRow::ThinkingCard {
+            streaming,
+            expanded,
+            elapsed_seconds: row_elapsed,
+            full_text: row_text,
+            ..
+        }) = self.rows.get_mut(index)
+        {
+            *streaming = false;
+            *expanded = false;
+            *row_elapsed = elapsed_seconds;
+            *row_text = full_text;
+        }
+        self.scroller.update(cx, |scroller, cx| {
+            scroller.remeasure_items(index..index + 1, cx);
+        });
+    }
+
+    fn note_new_row(&mut self, cx: &Context<Self>) {
+        if self.scroller.read(cx).is_scrolled_up() {
+            self.unread = self.unread.saturating_add(1);
+        }
+    }
+
+    pub fn toggle_thinking(&mut self, entry_id: &str, cx: &mut Context<Self>) {
+        for (index, row) in self.rows.iter_mut().enumerate() {
+            if let TranscriptRow::ThinkingCard {
+                entry_id: row_entry,
+                expanded,
+                full_text,
+                detail,
+                ..
+            } = row
+                && row_entry.as_ref() == entry_id
+            {
+                *expanded = !*expanded;
+                if *expanded && detail.is_none() {
+                    let source = if self.active_thinking_row == Some(index) {
+                        self.thinking_text.as_str()
+                    } else {
+                        full_text.as_ref()
+                    };
+                    *detail = Some(cx.new(|cx| TextViewState::markdown(source, cx)));
+                }
+                cx.notify();
+                return;
+            }
+        }
+    }
+
     pub fn jump_to_latest(&mut self, cx: &mut Context<Self>) {
         self.unread = 0;
-        let count = self.rows.len();
         self.scroller.update(cx, |scroller, cx| {
-            let _ = count;
             scroller.scroll_to_end(cx);
         });
         cx.notify();
@@ -357,7 +809,86 @@ impl TranscriptModel {
 
 #[cfg(test)]
 mod tests {
-    use super::split_markdown_chunks;
+    use std::sync::Arc;
+
+    use app::AgentEvent;
+    use gpui_kit::{AppContext, TestAppContext};
+
+    use super::{
+        FlushGate, TextStream, TranscriptModel, markdown_seal_offset, split_markdown_chunks,
+    };
+    use crate::perf::WorkloadCounters;
+
+    #[gpui_kit::test]
+    fn streamed_deltas_coalesce_into_one_flush(cx: &mut TestAppContext) {
+        let counters = Arc::new(WorkloadCounters::new());
+        let model = cx.update(|cx| {
+            let counters = counters.clone();
+            cx.new(|cx| TranscriptModel::new(counters, cx))
+        });
+        cx.update(|cx| {
+            model.update(cx, |model, cx| {
+                for index in 0..64 {
+                    model.push_stream_event(
+                        AgentEvent::Text {
+                            block_id: "text-0".to_owned(),
+                            delta: Some(format!("word {index} ")),
+                            content: None,
+                            done: false,
+                        },
+                        cx,
+                    );
+                }
+            });
+        });
+        cx.executor()
+            .advance_clock(super::STREAM_FLUSH_INTERVAL * 2);
+        cx.run_until_parked();
+        assert_eq!(counters.snapshot().transcript_flushes, 1);
+    }
+
+    #[test]
+    fn done_after_deltas_does_not_repeat_the_full_text() {
+        let mut stream = TextStream::default();
+        assert!(stream.starts_block("text-0"));
+        assert!(stream.accepts_full_content());
+        stream.record_delta();
+        assert!(!stream.accepts_full_content());
+        assert!(!stream.starts_block("text-0"));
+        assert!(stream.starts_block("text-1"));
+        assert!(stream.accepts_full_content());
+    }
+
+    #[test]
+    fn a_frame_flush_is_scheduled_once_per_burst() {
+        let mut gate = FlushGate::default();
+        assert!(gate.request());
+        assert!(!gate.request());
+        assert!(!gate.request());
+        assert!(gate.take());
+        assert!(!gate.take());
+        assert!(gate.request());
+    }
+
+    #[test]
+    fn seals_at_a_markdown_boundary_outside_code_fences() {
+        let mut source = String::from("intro paragraph\n\n```rust\n");
+        source.push_str(&"let value = 1;\n".repeat(700));
+        source.push_str("```\n\nfollowing paragraph\n\n");
+        let offset = markdown_seal_offset(&source, 8 * 1024);
+        assert!(offset.is_some(), "a boundary after the fence");
+        let offset = offset.unwrap_or(0);
+        assert!(offset >= 8 * 1024);
+        assert_eq!(source[..offset].matches("```").count() % 2, 0);
+        assert!(source[offset..].starts_with("following paragraph"));
+    }
+
+    #[test]
+    fn keeps_a_growing_fence_in_one_chunk() {
+        let mut source = String::from("```text\n");
+        source.push_str(&"line\n".repeat(4000));
+        assert_eq!(markdown_seal_offset(&source, 8 * 1024), None);
+    }
 
     #[test]
     fn chunks_do_not_split_code_fences() {

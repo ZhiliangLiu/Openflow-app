@@ -45,7 +45,7 @@ agent.approval.approve:
   en: 'Approve'
   zh-CN: '批准'
 agent.approval.deny:
-  en: 'Deny'
+  en: 'Reject'
   zh-CN: '拒绝'
 agent.approval.abort:
   en: 'Abort'
@@ -149,3 +149,63 @@ agent.approval.cost:
 agent.approval.generic:
   en: 'Approve this operation?'
   zh-CN: '批准此操作？'
+agent.approval.directory:
+  en: 'Working directory'
+  zh-CN: '工作目录'
+agent.approval.reason:
+  en: 'Reason'
+  zh-CN: '原因'
+agent.message.copy:
+  en: 'Copy'
+  zh-CN: '复制'
+agent.tool.running:
+  en: 'Running'
+  zh-CN: '运行中'
+agent.tool.success:
+  en: 'Done'
+  zh-CN: '已完成'
+agent.tool.error:
+  en: 'Failed'
+  zh-CN: '失败'
+agent.tool.interrupted:
+  en: 'Interrupted'
+  zh-CN: '已中断'
+agent.tool.result:
+  en: 'Result'
+  zh-CN: '结果'
+agent.tool.truncated:
+  en: 'Output truncated'
+  zh-CN: '输出已截断'
+agent.command.more:
+  en: 'Showing the last %{shown} of %{total} lines'
+  zh-CN: '显示最后 %{shown} 行，共 %{total} 行'
+agent.context.percent:
+  en: '%{percent}%'
+  zh-CN: '%{percent}%'
+agent.model.default:
+  en: 'Default model'
+  zh-CN: '默认模型'
+agent.reasoning.off:
+  en: 'Reasoning off'
+  zh-CN: '关闭推理'
+agent.reasoning.minimal:
+  en: 'Minimal reasoning'
+  zh-CN: '最小推理'
+agent.reasoning.low:
+  en: 'Low reasoning'
+  zh-CN: '低推理'
+agent.reasoning.medium:
+  en: 'Medium reasoning'
+  zh-CN: '中推理'
+agent.reasoning.high:
+  en: 'High reasoning'
+  zh-CN: '高推理'
+agent.reasoning.xhigh:
+  en: 'Extra high reasoning'
+  zh-CN: '超高推理'
+agent.reasoning.max:
+  en: 'Maximum reasoning'
+  zh-CN: '最高推理'
+agent.reasoning.other:
+  en: 'Other'
+  zh-CN: '其他'

@@ -1,25 +1,36 @@
+use std::time::Duration;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::base::text::{TextView as StreamingTextView, TextViewMotion};
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::Sizable;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::Input;
 use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::message_scroller::MessageScroller;
 use gpui_kit::component::text::TextView;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
 
-use crate::agent::composer::Composer;
+use crate::agent::cards;
+use crate::agent::composer::{Composer, ComposerEvent};
 use crate::agent::transcript::{TranscriptModel, TranscriptRow};
 use crate::perf::WorkloadCounters;
+use crate::shell::root::control_size;
 use crate::state::{AppState, AppStateEvent, UiPreferences};
+
+const STREAM_FADE: Duration = Duration::from_millis(280);
+const STREAM_FADE_STAGGER: Duration = Duration::from_millis(10);
 
 pub struct AgentPanel {
     app_state: Entity<AppState>,
-    prefs: Entity<UiPreferences>,
     transcript: Entity<TranscriptModel>,
     composer: Entity<Composer>,
+    approvals: Vec<app::PendingApproval>,
     session: Option<app::SessionHandle>,
+    run: Option<app::TaskHandle<app::AgentOutput>>,
     generation: u64,
     error: Option<app::AppError>,
     _subscriptions: Vec<Subscription>,
@@ -28,53 +39,80 @@ pub struct AgentPanel {
 impl AgentPanel {
     pub fn new(
         app_state: Entity<AppState>,
-        prefs: Entity<UiPreferences>,
+        _prefs: Entity<UiPreferences>,
         counters: std::sync::Arc<WorkloadCounters>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let transcript = cx.new(|cx| TranscriptModel::new(counters, prefs.clone(), cx));
+        let transcript = cx.new(|cx| TranscriptModel::new(counters, cx));
         let composer = cx.new(|cx| Composer::new(window, cx));
+        let approvals = app_state.read(cx).approvals().to_vec();
         let mut panel = Self {
             app_state: app_state.clone(),
-            prefs,
             transcript,
-            composer,
+            composer: composer.clone(),
+            approvals,
             session: None,
+            run: None,
             generation: 0,
             error: None,
             _subscriptions: Vec::new(),
         };
-        let subscription = cx.subscribe(&app_state, |this, _, event: &AppStateEvent, cx| {
-            if matches!(
-                event,
-                AppStateEvent::ProjectChanged | AppStateEvent::SnapshotReplaced
-            ) {
-                this.open_session(cx);
-            }
-        });
-        panel._subscriptions.push(subscription);
+        let state_subscription =
+            cx.subscribe(
+                &app_state,
+                |this, _, event: &AppStateEvent, cx| match event {
+                    AppStateEvent::ProjectChanged | AppStateEvent::SnapshotReplaced => {
+                        this.open_session(cx);
+                    }
+                    AppStateEvent::PendingInteractionsUpdated => {
+                        this.approvals = this.app_state.read(cx).approvals().to_vec();
+                        cx.notify();
+                    }
+                    _ => {}
+                },
+            );
+        panel._subscriptions.push(state_subscription);
+        let composer_subscription = cx.subscribe(
+            &composer,
+            |this, _, event: &ComposerEvent, cx| match event {
+                ComposerEvent::Send { text, selection } => {
+                    this.send(text.to_string(), selection.clone(), cx);
+                }
+                ComposerEvent::Stop => this.stop(cx),
+            },
+        );
+        panel._subscriptions.push(composer_subscription);
         panel.open_session(cx);
         panel
     }
 
     fn open_session(&mut self, cx: &mut Context<Self>) {
+        self.open_session_file(None, cx);
+    }
+
+    fn open_new_session(&mut self, cx: &mut Context<Self>) {
+        self.open_session_file(Some(app::SessionFile::new()), cx);
+    }
+
+    fn open_session_file(&mut self, file: Option<app::SessionFile>, cx: &mut Context<Self>) {
         if self.app_state.read(cx).project().is_none() {
             return;
         }
         let handle = self.app_state.read(cx).handle().clone();
         self.generation = self.generation.saturating_add(1);
+        self.run = None;
         let generation = self.generation;
         let transcript = self.transcript.clone();
         cx.spawn(async move |this, cx| {
-            let session = match handle.open_agent_session(None).await {
+            let session = match handle.open_agent_session(file).await {
                 Ok(session) => session,
                 Err(error) => {
-                    if let Some(this) = this.upgrade() {
-                        this.update(cx, |panel, cx| {
-                            panel.error = Some(error);
-                            cx.notify();
-                        });
+                    if let Err(update_error) = this.update(cx, |panel, cx| {
+                        panel.error = Some(error);
+                        cx.notify();
+                    }) {
+                        logging::warn!(reason = ?update_error, "agent panel released");
                     }
                     return;
                 }
@@ -82,44 +120,69 @@ impl AgentPanel {
             let (snapshot, mut events) = match handle.subscribe_agent_session(&session).await {
                 Ok(value) => value,
                 Err(error) => {
-                    if let Some(this) = this.upgrade() {
-                        this.update(cx, |panel, cx| {
-                            panel.error = Some(error);
-                            cx.notify();
-                        });
+                    if let Err(update_error) = this.update(cx, |panel, cx| {
+                        panel.error = Some(error);
+                        cx.notify();
+                    }) {
+                        logging::warn!(reason = ?update_error, "agent panel released");
                     }
                     return;
                 }
             };
-            if let Some(this) = this.upgrade() {
-                this.update(cx, |panel, cx| {
-                    panel.session = Some(session.clone());
-                    transcript.update(cx, |model, cx| {
-                        model.load_snapshot_background(snapshot, cx);
-                    });
-                    cx.notify();
+            let accepted = this.update(cx, |panel, cx| {
+                if panel.generation != generation {
+                    return None;
+                }
+                panel.session = Some(session.clone());
+                panel.composer.update(cx, |composer, cx| {
+                    composer.set_running(snapshot.running, cx);
                 });
+                let load = transcript.update(cx, |model, cx| model.load_snapshot(snapshot, cx));
+                cx.notify();
+                Some(load)
+            });
+            match accepted {
+                Ok(Some(load)) => load.await,
+                Ok(None) => return,
+                Err(error) => {
+                    logging::warn!(reason = ?error, "agent panel released before transcript load");
+                    return;
+                }
             }
             while let Some(delivery) = events.next().await {
                 match delivery {
                     app::SessionDelivery::Event { event, .. } => {
-                        if let Some(this) = this.upgrade() {
-                            this.update(cx, |panel, cx| {
-                                if panel.generation != generation {
-                                    return;
-                                }
-                                transcript.update(cx, |model, cx| {
-                                    model.push_stream_event(event, cx);
-                                });
-                                cx.notify();
+                        let outcome = match &event {
+                            app::AgentEvent::Done { outcome, .. } => Some(outcome.clone()),
+                            _ => None,
+                        };
+                        let current = this.update(cx, |panel, cx| {
+                            if panel.generation != generation {
+                                return false;
+                            }
+                            panel.transcript.update(cx, |model, cx| {
+                                model.push_stream_event(event, cx);
                             });
+                            if let Some(outcome) = outcome {
+                                panel.finish_run(outcome, cx);
+                            }
+                            true
+                        });
+                        match current {
+                            Ok(true) => {}
+                            Ok(false) => break,
+                            Err(error) => {
+                                logging::warn!(
+                                    reason = ?error,
+                                    "agent panel released before event"
+                                );
+                                return;
+                            }
                         }
                     }
                     app::SessionDelivery::ResyncRequired => {
-                        if let Some(this) = this.upgrade() {
-                            this.update(cx, |panel, cx| {
-                                panel.open_session(cx);
-                            });
+                        if let Err(error) = this.update(cx, |panel, cx| panel.open_session(cx)) {
+                            logging::warn!(reason = ?error, "agent panel released before resync");
                         }
                         break;
                     }
@@ -128,6 +191,16 @@ impl AgentPanel {
             }
         })
         .detach();
+    }
+
+    fn finish_run(&mut self, outcome: app::RunOutcome, cx: &mut Context<Self>) {
+        self.run = None;
+        self.composer
+            .update(cx, |composer, cx| composer.set_running(false, cx));
+        if let app::RunOutcome::Failed(error) = outcome {
+            self.error = Some(error.into());
+        }
+        cx.notify();
     }
 
     pub fn open_history_sheet(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
@@ -140,9 +213,7 @@ impl AgentPanel {
     ) {
         let text = format!("/skill:{skill_name}");
         self.composer.update(cx, |composer, cx| {
-            composer.input().update(cx, |input, cx| {
-                input.set_value(text, window, cx);
-            });
+            composer.insert_text(&text, window, cx);
         });
     }
 
@@ -168,230 +239,405 @@ impl AgentPanel {
         .detach();
     }
 
-    fn send(&mut self, cx: &mut Context<Self>) {
+    fn send(
+        &mut self,
+        text: String,
+        selection: Option<app::ModelSelection>,
+        cx: &mut Context<Self>,
+    ) {
+        if text.trim().is_empty() {
+            return;
+        }
         let Some(session) = self.session.clone() else {
             self.open_session(cx);
             return;
         };
-        let text = self.composer.read(cx).input().read(cx).value().to_string();
-        if text.trim().is_empty() {
-            return;
-        }
         let handle = self.app_state.read(cx).handle().clone();
-        let message = app::UserMessage::new(text);
+        self.composer
+            .update(cx, |composer, cx| composer.set_running(true, cx));
         cx.spawn(async move |this, cx| {
             let request = app::AgentMessage::new(
                 session,
-                message,
+                app::UserMessage::new(text),
                 app::RunOptions {
                     delivery: None,
-                    selection: None,
+                    selection,
                 },
             );
-            if let Err(error) = handle.send_agent_message(request).await
-                && let Some(this) = this.upgrade()
-            {
-                this.update(cx, |panel, cx| {
-                    panel.error = Some(error);
-                    cx.notify();
-                });
+            match handle.send_agent_message(request).await {
+                Ok(run) => {
+                    if let Err(error) = this.update(cx, |panel, _cx| {
+                        panel.run = Some(run);
+                    }) {
+                        logging::warn!(reason = ?error, "agent panel released after send");
+                    }
+                }
+                Err(error) => {
+                    if let Err(update_error) = this.update(cx, |panel, cx| {
+                        panel.error = Some(error);
+                        panel
+                            .composer
+                            .update(cx, |composer, cx| composer.set_running(false, cx));
+                        cx.notify();
+                    }) {
+                        logging::warn!(reason = ?update_error, "agent panel released after send");
+                    }
+                }
             }
         })
         .detach();
+    }
+
+    fn stop(&mut self, cx: &mut Context<Self>) {
+        if let Some(run) = self.run.take() {
+            run.cancel();
+        }
+        self.composer
+            .update(cx, |composer, cx| composer.set_running(false, cx));
+        cx.notify();
+    }
+
+    fn render_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let name = self
+            .transcript
+            .read(cx)
+            .session_name()
+            .cloned()
+            .unwrap_or_else(|| SharedString::from(t!("agent.title")));
+        let panel = cx.weak_entity();
+        let new_chat_label = SharedString::from(t!("agent.new_chat"));
+        h_flex()
+            .items_center()
+            .justify_between()
+            .px_3()
+            .py_2()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(Label::new(name).text_sm().font_weight(FontWeight::SEMIBOLD))
+            .child(
+                Button::new("agent-session-menu")
+                    .ghost()
+                    .with_size(control_size(cx))
+                    .icon(IconName::Ellipsis)
+                    .tooltip(t!("agent.transcript.menu"))
+                    .accessibility_label(t!("agent.transcript.menu"))
+                    .dropdown_menu(move |menu, _window, _cx| {
+                        let panel = panel.clone();
+                        menu.item(
+                            PopupMenuItem::new(new_chat_label.clone())
+                                .icon(IconName::Plus)
+                                .on_click(move |_, _, cx| {
+                                    if let Err(error) =
+                                        panel.update(cx, |panel, cx| panel.open_new_session(cx))
+                                    {
+                                        logging::warn!(
+                                            reason = ?error,
+                                            "agent panel released before new session"
+                                        );
+                                    }
+                                }),
+                        )
+                    }),
+            )
+    }
+
+    fn render_approvals(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .gap_2()
+            .p_2()
+            .children(self.approvals.iter().map(|approval| {
+                let panel = cx.weak_entity();
+                let current = approval.clone();
+                cards::render_approval(approval, false, cx, move |decision, _, cx| {
+                    if let Err(error) = panel.update(cx, |panel, cx| {
+                        panel.answer(current.clone(), decision, cx);
+                    }) {
+                        logging::warn!(reason = ?error, "agent panel released before decision");
+                    }
+                })
+            }))
+    }
+}
+
+fn row_element_id(row: &TranscriptRow) -> ElementId {
+    match row {
+        TranscriptRow::Welcome => ElementId::Name(SharedString::from("agent-welcome")),
+        TranscriptRow::UserMessage { entry_id, .. } => ElementId::Name(entry_id.clone()),
+        TranscriptRow::AssistantChunk {
+            entry_id, chunk_ix, ..
+        } => ElementId::named_usize(entry_id.clone(), *chunk_ix),
+        TranscriptRow::ThinkingCard { entry_id, .. } => ElementId::Name(entry_id.clone()),
+        TranscriptRow::ToolCall { entry_id, tool, .. } => {
+            ElementId::Name(SharedString::from(format!("{entry_id}-tool-{}", tool.id)))
+        }
+        TranscriptRow::BrowserTurn { turn_id, .. } => {
+            ElementId::Name(SharedString::from(format!("agent-browser-{turn_id}")))
+        }
+        TranscriptRow::CommandCall { entry_id, .. } => {
+            ElementId::Name(SharedString::from(format!("{entry_id}-command")))
+        }
+        TranscriptRow::Approval { id, .. } => {
+            ElementId::Name(SharedString::from(format!("agent-approval-{id}")))
+        }
+        TranscriptRow::Question { id } => {
+            ElementId::Name(SharedString::from(format!("agent-question-{id}")))
+        }
+        TranscriptRow::PlanChecklist { checklist } => ElementId::Name(SharedString::from(format!(
+            "agent-plan-{}-{}",
+            checklist.items.len(),
+            checklist.explanation.as_deref().unwrap_or_default()
+        ))),
+        TranscriptRow::SubAgent { view } => {
+            ElementId::Name(SharedString::from(format!("agent-sub-{}", view.name)))
+        }
+        TranscriptRow::StatusNotice { code, .. } => {
+            ElementId::Name(SharedString::from(format!("agent-status-{code}")))
+        }
+    }
+}
+
+fn render_row(
+    row: &TranscriptRow,
+    transcript: &Entity<TranscriptModel>,
+    cx: &mut App,
+) -> AnyElement {
+    match row {
+        TranscriptRow::Welcome => v_flex()
+            .p_4()
+            .items_center()
+            .child(
+                Label::new(t!("agent.welcome"))
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground),
+            )
+            .into_any_element(),
+        TranscriptRow::UserMessage {
+            view,
+            steered,
+            from_automation,
+            ..
+        } => v_flex()
+            .gap_1()
+            .child(cards::render_user_message(view, cx))
+            .when(*steered, |card| {
+                card.child(
+                    Label::new(t!("agent.composer.steer"))
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground),
+                )
+            })
+            .when(*from_automation, |card| {
+                card.child(
+                    Label::new(t!("agent.automations"))
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground),
+                )
+            })
+            .into_any_element(),
+        TranscriptRow::AssistantChunk {
+            text_view, sealed, ..
+        } => {
+            if *sealed {
+                TextView::new(text_view).into_any_element()
+            } else {
+                StreamingTextView::new(text_view)
+                    .code_block_highlighter(|_| Vec::new())
+                    .motion(
+                        TextViewMotion::default()
+                            .with_stream_fade(STREAM_FADE)
+                            .with_stream_fade_stagger(STREAM_FADE_STAGGER),
+                    )
+                    .into_any_element()
+            }
+        }
+        TranscriptRow::ThinkingCard {
+            entry_id,
+            elapsed_seconds,
+            streaming,
+            expanded,
+            tail_preview,
+            detail,
+            ..
+        } => {
+            let label = if *streaming {
+                t!("agent.thinking.active", seconds = *elapsed_seconds).into_owned()
+            } else {
+                t!("agent.thinking.done", seconds = *elapsed_seconds).into_owned()
+            };
+            let toggle_transcript = transcript.clone();
+            let toggle_entry = entry_id.clone();
+            v_flex()
+                .gap_1()
+                .p_2()
+                .rounded(cx.theme().radius)
+                .bg(cx.theme().muted)
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(IconName::Brain)
+                        .child(
+                            Label::new(SharedString::from(label))
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground),
+                        ),
+                )
+                .when(*streaming, |card| {
+                    card.child(
+                        Label::new(tail_preview.clone())
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground),
+                    )
+                })
+                .when(*expanded, |card| {
+                    card.when_some(detail.clone(), |card, detail| {
+                        card.child(TextView::new(&detail))
+                    })
+                })
+                .id(ElementId::Name(SharedString::from(format!(
+                    "agent-thinking-toggle-{entry_id}"
+                ))))
+                .on_click(move |_, _, cx| {
+                    toggle_transcript.update(cx, |model, cx| {
+                        model.toggle_thinking(toggle_entry.as_ref(), cx);
+                    });
+                })
+                .into_any_element()
+        }
+        TranscriptRow::ToolCall { tool, expanded, .. } => {
+            cards::render_tool_call(tool, *expanded, cx)
+        }
+        TranscriptRow::BrowserTurn { calls, .. } => h_flex()
+            .gap_2()
+            .items_center()
+            .child(IconName::Globe)
+            .child(
+                Label::new(t!("agent.browser"))
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground),
+            )
+            .child(Label::new(calls.len().to_string()).text_xs())
+            .into_any_element(),
+        TranscriptRow::CommandCall {
+            command,
+            cwd,
+            unsandboxed,
+            tail_lines,
+            total_lines,
+            ..
+        } => cards::render_command_output(command, cwd, *unsandboxed, tail_lines, *total_lines, cx),
+        TranscriptRow::Approval { expired, .. } => h_flex()
+            .gap_2()
+            .items_center()
+            .child(IconName::CircleAlert)
+            .child(Label::new(t!("agent.approval.patch")).text_xs())
+            .when(*expired, |card| {
+                card.child(
+                    Label::new(t!("agent.approval.expired"))
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground),
+                )
+            })
+            .into_any_element(),
+        TranscriptRow::Question { .. } => h_flex()
+            .gap_2()
+            .items_center()
+            .child(IconName::CircleAlert)
+            .child(Label::new(t!("agent.question.title")).text_xs())
+            .into_any_element(),
+        TranscriptRow::PlanChecklist { checklist } => {
+            let completed = checklist
+                .items
+                .iter()
+                .filter(|item| item.status == app::ChecklistStatus::Completed)
+                .count();
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(IconName::CircleCheck)
+                .child(
+                    Label::new(SharedString::from(format!(
+                        "{} {completed}/{}",
+                        t!("agent.plan"),
+                        checklist.items.len()
+                    )))
+                    .text_xs(),
+                )
+                .into_any_element()
+        }
+        TranscriptRow::SubAgent { view } => h_flex()
+            .gap_2()
+            .items_center()
+            .child(IconName::Bot)
+            .child(Label::new(SharedString::from(view.name.clone())).text_xs())
+            .into_any_element(),
+        TranscriptRow::StatusNotice { code, retryable } => {
+            let message = crate::i18n::localize_code(code.as_ref(), &serde_json::Map::new());
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(if *retryable {
+                    IconName::TriangleAlert
+                } else {
+                    IconName::CircleAlert
+                })
+                .child(Label::new(SharedString::from(message)).text_xs())
+                .into_any_element()
+        }
     }
 }
 
 impl Render for AgentPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let _ = &self.prefs;
-        let rows = self.transcript.read(cx).rows().len();
-        let mut body = v_flex().gap_2();
-        let rows_snapshot = self
-            .transcript
-            .read(cx)
-            .rows()
-            .iter()
-            .enumerate()
-            .map(|(index, row)| match row {
-                TranscriptRow::Welcome => (
-                    index,
-                    Label::new(t!("agent.welcome")).text_sm().into_any_element(),
-                ),
-                TranscriptRow::UserMessage { view, .. } => (
-                    index,
-                    v_flex()
-                        .gap_1()
-                        .child(Label::new(view.content.clone()).text_sm())
-                        .into_any_element(),
-                ),
-                TranscriptRow::AssistantChunk { text_view, .. } => {
-                    (index, TextView::new(text_view).into_any_element())
-                }
-                TranscriptRow::ThinkingCard {
-                    tail_preview,
-                    streaming,
-                    ..
-                } => (
-                    index,
-                    Label::new(format!(
-                        "{} {}",
-                        if *streaming {
-                            t!("agent.thinking.active", seconds = "…")
-                        } else {
-                            t!("agent.thinking.done", seconds = "0")
-                        },
-                        tail_preview
-                    ))
-                    .text_xs()
-                    .into_any_element(),
-                ),
-                TranscriptRow::ToolCall { tool, .. } => (
-                    index,
-                    Label::new(tool.name.clone()).text_xs().into_any_element(),
-                ),
-                TranscriptRow::Approval { .. } => (
-                    index,
-                    Label::new(t!("agent.approval.patch_title", count = 1))
-                        .text_xs()
-                        .into_any_element(),
-                ),
-                TranscriptRow::Question { .. } => (
-                    index,
-                    Label::new(t!("agent.question.title"))
-                        .text_xs()
-                        .into_any_element(),
-                ),
-                TranscriptRow::PlanChecklist { checklist } => (
-                    index,
-                    Label::new(format!(
-                        "{} {}/{}",
-                        t!("agent.plan"),
-                        checklist
-                            .items
-                            .iter()
-                            .filter(|item| item.status == app::ChecklistStatus::Completed)
-                            .count(),
-                        checklist.items.len()
-                    ))
-                    .text_xs()
-                    .into_any_element(),
-                ),
-                TranscriptRow::SubAgent { view } => (
-                    index,
-                    Label::new(view.name.clone()).text_xs().into_any_element(),
-                ),
-                TranscriptRow::StatusNotice { code, .. } => (
-                    index,
-                    Label::new(code.to_string()).text_xs().into_any_element(),
-                ),
-                TranscriptRow::CommandCall { command, .. } => (
-                    index,
-                    Label::new(command.clone()).text_xs().into_any_element(),
-                ),
-                TranscriptRow::BrowserTurn { .. } => (
-                    index,
-                    Label::new(t!("agent.browser")).text_xs().into_any_element(),
-                ),
-                TranscriptRow::ThinkingExpandedChunk { text_view, .. } => {
-                    (index, TextView::new(text_view).into_any_element())
-                }
-            })
-            .collect::<Vec<_>>();
-        for (index, element) in rows_snapshot {
-            body = body.child(div().id(("agent-row", index as u64)).child(element));
-        }
+        let transcript = self.transcript.clone();
+        let unread = self.transcript.read(cx).unread_while_scrolled_up();
+        let fade = cx
+            .try_global::<theme::AppTheme>()
+            .map(|app_theme| app_theme.colors.surface.panel)
+            .unwrap_or_else(|| cx.theme().background);
+        let jump_label = if unread > 0 {
+            SharedString::from(t!("agent.transcript.new_content", count = unread))
+        } else {
+            SharedString::from(t!("agent.composer.jump_latest"))
+        };
+        let rows = MessageScroller::new(
+            "agent-transcript",
+            self.transcript.read(cx).scroller().clone(),
+            move |index, _window, cx| {
+                let row = transcript.read(cx).rows().get(index).cloned();
+                let Some(row) = row else {
+                    return div().into_any_element();
+                };
+                div()
+                    .id(row_element_id(&row))
+                    .child(render_row(&row, &transcript, cx))
+                    .into_any_element()
+            },
+        )
+        .scrollbar(true)
+        .jump_button(true)
+        .with_jump_button_label(SharedString::from(t!("agent.composer.jump_latest")))
+        .with_jump_button_renderer(move |button| button.label(jump_label))
+        .with_bottom_fade(fade)
+        .flex_1()
+        .min_h_0();
+
         v_flex()
             .size_full()
             .min_h_0()
-            .gap_2()
-            .p_2()
-            .child(
-                h_flex()
-                    .justify_between()
-                    .items_center()
-                    .child(Label::new(t!("agent.title")).text_sm())
-                    .child(Label::new(format!("{rows} rows")).text_xs()),
-            )
-            .child(v_flex().flex_1().min_h_0().gap_1().child(body))
-            .when(!self.app_state.read(cx).approvals().is_empty(), |view| {
-                view.child(v_flex().gap_1().children(
-                    self.app_state.read(cx).approvals().iter().map(|approval| {
-                        let summary = match approval.request() {
-                            app::ApprovalRequest::ProcessLaunch { .. } => {
-                                t!("agent.approval.process_launch")
-                            }
-                            app::ApprovalRequest::NonLoopbackHttp { .. } => {
-                                t!("agent.approval.non_loopback")
-                            }
-                            app::ApprovalRequest::BundleInstall { .. } => {
-                                t!("agent.approval.bundle_install")
-                            }
-                            app::ApprovalRequest::BundleRemoval { .. } => {
-                                t!("agent.approval.bundle_removal")
-                            }
-                            app::ApprovalRequest::RuntimeProbe { .. } => {
-                                t!("agent.approval.runtime_probe")
-                            }
-                            app::ApprovalRequest::AgentCommand { .. } => {
-                                t!("agent.approval.command")
-                            }
-                            app::ApprovalRequest::AgentPatch { .. } => {
-                                t!("agent.approval.patch")
-                            }
-                            app::ApprovalRequest::GenerationCost { .. } => {
-                                t!("agent.approval.cost")
-                            }
-                            _ => t!("agent.approval.generic"),
-                        };
-                        let approve = approval.clone();
-                        let deny = approval.clone();
-                        h_flex()
-                            .gap_2()
-                            .child(Label::new(summary.into_owned()).text_xs())
-                            .child(
-                                Button::new(format!("agent-approve-{}", approval.id()))
-                                    .ghost()
-                                    .small()
-                                    .label(t!("connectors.approval.approve"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.answer(
-                                            approve.clone(),
-                                            app::ApprovalDecision::Approve,
-                                            cx,
-                                        );
-                                    })),
-                            )
-                            .child(
-                                Button::new(format!("agent-deny-{}", approval.id()))
-                                    .ghost()
-                                    .small()
-                                    .label(t!("connectors.approval.deny"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.answer(deny.clone(), app::ApprovalDecision::Deny, cx);
-                                    })),
-                            )
-                    }),
-                ))
+            .child(self.render_header(cx))
+            .child(rows)
+            .when(!self.approvals.is_empty(), |view| {
+                view.child(self.render_approvals(cx))
             })
-            .child(
-                v_flex()
-                    .gap_1()
-                    .child(Input::new(self.composer.read(cx).input()))
-                    .child(
-                        h_flex().justify_end().gap_1().child(
-                            Button::new("agent-send")
-                                .primary()
-                                .small()
-                                .label(t!("agent.composer.send"))
-                                .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
-                        ),
-                    ),
-            )
+            .child(self.composer.clone())
             .when_some(self.error.as_ref(), |view, error| {
                 view.child(
-                    Label::new(crate::i18n::localize_error(error).message)
-                        .text_xs()
-                        .text_color(cx.theme().danger),
+                    div().px_3().pb_2().child(
+                        Label::new(crate::i18n::localize_error(error).message)
+                            .text_xs()
+                            .text_color(cx.theme().danger),
+                    ),
                 )
             })
     }
