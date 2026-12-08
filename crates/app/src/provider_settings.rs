@@ -5,7 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use logging::Secret;
 use providers::{
     MediaCheckpoint, MediaClient, ProviderConfig, ProviderError, TaskCheckpointSink, TextClient,
-    provider_config_from_value,
+    model_limits, model_reasoning, provider_config_from_value,
 };
 use serde_json::{Map, Value};
 use types::{CancellationToken, ErrorCode, TaskId};
@@ -14,6 +14,7 @@ use workspace::{Workspace, WorkspaceRoot};
 use crate::adapters::media_provider_plugin::{
     assemble_media_registry, load_or_create_connection_key,
 };
+use crate::adapters::model_resolver::connection_digest;
 use crate::*;
 
 #[derive(Default)]
@@ -45,6 +46,11 @@ impl AppHandle {
     pub async fn text_provider_settings(&self) -> Result<TextProviderSettings, AppError> {
         let store = self.settings_store()?;
         text_provider_settings_from(self, &store)
+    }
+
+    pub async fn text_model_choices(&self) -> Result<Vec<TextModelChoice>, AppError> {
+        self.state().available()?;
+        text_model_choices(self)
     }
 
     pub async fn apply_text_provider_settings(
@@ -520,6 +526,56 @@ fn text_provider_settings_from(
         revision: store.revision(),
         providers,
     })
+}
+
+fn text_model_choices(handle: &AppHandle) -> Result<Vec<TextModelChoice>, AppError> {
+    let values = crate::adapters::model_stream::provider_values_from_settings(handle);
+    let mut choices = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
+    for value in &values {
+        let (config, secret) = match provider_config_from_value(value) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                logging::warn!(
+                    provider = value
+                        .get("id")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or_default(),
+                    error.code = %error.code(),
+                    "text model choices skipped an invalid provider"
+                );
+                continue;
+            }
+        };
+        if seen.contains(&config.id) {
+            logging::warn!(
+                provider = %config.id,
+                error.code = "providers.invalid_config",
+                "text model choices skipped a duplicate provider"
+            );
+            continue;
+        }
+        seen.push(config.id.clone());
+        let connection_revision = connection_digest(&config, secret.expose());
+        for model in &config.models {
+            let limits = model_limits(&config.id, model);
+            let reasoning = model_reasoning(&config.id, model, config.protocol);
+            let selection = ModelSelection::new(
+                config.id.clone(),
+                config.protocol,
+                model.id.clone(),
+                limits.context_window,
+                limits.max_output_tokens,
+            )
+            .with_connection_revision(connection_revision.clone());
+            choices.push(TextModelChoice::new(
+                format!("{} · {}", config.label, model.label),
+                selection,
+                reasoning.levels,
+            ));
+        }
+    }
+    Ok(choices)
 }
 
 async fn media_provider_settings_from(
