@@ -74,6 +74,7 @@ impl AppHandle {
             state.project()?.root.clone()
         };
         self.register_relocated(&root, previous).await?;
+        self.state().emit(AppEvent::ProjectsChanged);
         logging::info!("project relocated");
         Ok(summary)
     }
@@ -134,6 +135,7 @@ impl AppHandle {
             }
             Err(error) => return Err(error.into()),
         }
+        self.state().emit(AppEvent::ProjectsChanged);
         logging::info!("project forgotten");
         Ok(())
     }

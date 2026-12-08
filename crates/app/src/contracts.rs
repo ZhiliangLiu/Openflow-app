@@ -12,16 +12,40 @@ pub use agent::{
     QuestionAnswer, QuestionRequest, RunOptions, RunOutcome, SessionDelivery, SessionFile,
     SessionHandle, SessionSnapshot, UserMessage,
 };
-pub use canvas::{CanvasChange, CanvasCommand, CanvasDocument, NodeId, Point, Viewport};
+pub use agent::{
+    AgentMention, AgentQueue, AgentStats, Automation, AutomationCommand, AutomationInput,
+    AutomationRun, AutomationRunStatus, AutomationSchedule, AutomationSource, Checklist,
+    ChecklistItem, ChecklistStatus, CommandStream, ContextUsage, DeliveryMode, GoalCommand,
+    GoalState, GoalStatus, MentionSource, MessagePart, ModelSelection, PatchFileView, PatchPhase,
+    PeerMessageView, PlanState, QuestionField, QueueCommand, QueuedMessage, ReportView,
+    SessionMessage, SessionMessageRole, SessionRevision, SessionSummary, SkillEntry,
+    SubAgentStatus, SubAgentView, ToolCallView, ToolStatus, UserMessageView,
+};
+pub use canvas::{
+    ArrangeScope, CanvasChange, CanvasCommand, CanvasDocument, Edge, EdgeId, NewConnection, Node,
+    NodeId, NodeStyle, Point, Size, Viewport,
+};
 pub use connectors::{
     A2aCardSummary, ApprovalDigest, BrowserEvent as ConnectorBrowserViewEvent, BrowserInput,
     BrowserInputTarget, BrowserSessionId, BrowserState, McpBundleDigest, McpBundlePreview,
     McpBundleRuntime, McpBundleRuntimeKind, McpServerId, McpTestReport, McpTool,
 };
 pub use logging::{FlushOutcome, LogConfig, LogHandle};
-pub use providers::{GeneratedMedia, MediaRequest};
-pub use types::{AppError, RunId, SessionId, TaskId, TaskProgress};
+pub use providers::{
+    AudioReference, AudioRequest, DiscoveredModel, GeneratedMedia, ImageRequest, KeyBalance,
+    MediaInput, MediaInputSource, MediaProviderConfig, MediaRequest, MediaSelection, MediaSource,
+    MediaTimeouts, MediaType, ModelConfig, Protocol, ProviderBalance, ProviderConfig,
+    ProviderDescriptor, ProviderModel, ProviderModelType, ProviderPrice, ReasoningEfforts,
+    ReferenceMode, ReferenceSlot, ThinkingLevel, VideoMode, VideoRequest,
+};
+pub use types::{
+    AppError, ErrorCode, ErrorId, ExternalMessage, ParamValue, RunId, SessionId, StageCode, TaskId,
+    TaskProgress,
+};
 pub use workspace::{EntryType, ExportSummary, FileRevision, SettingsRevision, WorkspacePath};
+
+pub use crate::asset_library::AssetPath;
+pub use crate::project_overview::project_export_file_name;
 
 use workspace::DirectoryEntry;
 
@@ -240,6 +264,18 @@ impl ProjectSummary {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct CanvasId(pub(crate) u64);
 
+impl CanvasId {
+    pub fn as_u64(self) -> u64 {
+        self.0
+    }
+}
+
+impl fmt::Display for CanvasId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}", self.0)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct CanvasView {
     pub(crate) id: CanvasId,
@@ -333,6 +369,7 @@ pub struct AppSnapshot {
     pub(crate) tasks: Vec<TaskSnapshot>,
     pub(crate) pending_questions: Vec<PendingQuestion>,
     pub(crate) pending_approvals: Vec<PendingApproval>,
+    pub(crate) documents: Vec<DocumentSaveState>,
 }
 
 impl AppSnapshot {
@@ -362,6 +399,10 @@ impl AppSnapshot {
 
     pub fn pending_approvals(&self) -> &[PendingApproval] {
         &self.pending_approvals
+    }
+
+    pub fn documents(&self) -> &[DocumentSaveState] {
+        &self.documents
     }
 }
 
@@ -436,6 +477,24 @@ pub enum AppEvent {
     },
     SettingsChanged {
         settings: Settings,
+    },
+    ProjectsChanged,
+    DocumentSaved {
+        document: DocumentId,
+        revision: FileRevision,
+    },
+    DocumentSaveFailed {
+        document: DocumentId,
+        error: AppError,
+    },
+    DocumentReloaded {
+        previous: DocumentId,
+        document: DocumentId,
+    },
+    NodeRunChanged {
+        canvas: CanvasId,
+        node: NodeId,
+        state: NodeRunState,
     },
 }
 
@@ -557,6 +616,14 @@ pub enum ApprovalRequest {
     },
     AgentPatch {
         approval: PatchApproval,
+    },
+    GenerationCost {
+        canvas: CanvasId,
+        node: NodeId,
+        provider: String,
+        total: f64,
+        price: String,
+        reminder: CostReminder,
     },
 }
 
@@ -694,11 +761,15 @@ impl Settings {
 #[non_exhaustive]
 pub struct SettingsPatch {
     pub(crate) values: Map<String, Value>,
+    pub(crate) paths: Vec<(Vec<String>, Value)>,
 }
 
 impl SettingsPatch {
     pub fn new(values: Map<String, Value>) -> Self {
-        Self { values }
+        Self {
+            values,
+            paths: Vec::new(),
+        }
     }
 
     pub fn with_value(mut self, key: impl Into<String>, value: Value) -> Self {
@@ -706,8 +777,17 @@ impl SettingsPatch {
         self
     }
 
+    pub fn with_path(mut self, path: Vec<String>, value: Value) -> Self {
+        self.paths.push((path, value));
+        self
+    }
+
     pub fn values(&self) -> &Map<String, Value> {
         &self.values
+    }
+
+    pub fn paths(&self) -> &[(Vec<String>, Value)] {
+        &self.paths
     }
 }
 
@@ -907,11 +987,24 @@ impl ImportedImage {
 #[derive(Clone, Debug)]
 pub struct GenerationRequest {
     pub(crate) request: MediaRequest,
+    pub(crate) target: Option<(CanvasId, NodeId)>,
 }
 
 impl GenerationRequest {
     pub fn new(request: MediaRequest) -> Self {
-        Self { request }
+        Self {
+            request,
+            target: None,
+        }
+    }
+
+    pub fn with_target(mut self, canvas: CanvasId, node: NodeId) -> Self {
+        self.target = Some((canvas, node));
+        self
+    }
+
+    pub fn target(&self) -> Option<(&CanvasId, &NodeId)> {
+        self.target.as_ref().map(|(canvas, node)| (canvas, node))
     }
 
     pub fn request(&self) -> &MediaRequest {
@@ -1168,6 +1261,1098 @@ impl LogsHandle {
     }
 }
 
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct CostReminder {
+    pub enabled: bool,
+    pub amount: f64,
+}
+
+impl CostReminder {
+    pub fn new(enabled: bool, amount: f64) -> Self {
+        Self { enabled, amount }
+    }
+}
+
+impl Default for CostReminder {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            amount: 30.0,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct LegacyMediaProvider {
+    pub(crate) file_name: String,
+    pub(crate) provider: Option<String>,
+    pub(crate) sha256: String,
+    pub(crate) config_keys: Vec<String>,
+}
+
+impl LegacyMediaProvider {
+    pub fn file_name(&self) -> &str {
+        &self.file_name
+    }
+
+    pub fn provider(&self) -> Option<&str> {
+        self.provider.as_deref()
+    }
+
+    pub fn sha256(&self) -> &str {
+        &self.sha256
+    }
+
+    pub fn config_keys(&self) -> &[String] {
+        &self.config_keys
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub enum MediaProviderChange {
+    Configure {
+        provider: String,
+        settings: Map<String, Value>,
+        api_key: Option<String>,
+    },
+    Clear {
+        provider: String,
+    },
+    SetCostReminder {
+        provider: String,
+        reminder: CostReminder,
+    },
+    RemoveLegacy {
+        file_name: String,
+        confirmation: String,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct TextProviderSettings {
+    pub(crate) revision: SettingsRevision,
+    pub(crate) providers: Vec<TextProviderEntry>,
+}
+
+impl TextProviderSettings {
+    pub fn revision(&self) -> &SettingsRevision {
+        &self.revision
+    }
+
+    pub fn providers(&self) -> &[TextProviderEntry] {
+        &self.providers
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct TextProviderEntry {
+    pub(crate) config: ProviderConfig,
+    pub(crate) has_api_key: bool,
+}
+
+impl TextProviderEntry {
+    pub fn config(&self) -> &ProviderConfig {
+        &self.config
+    }
+
+    pub fn has_api_key(&self) -> bool {
+        self.has_api_key
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub enum TextProviderChange {
+    Upsert {
+        config: ProviderConfig,
+        api_key: Option<String>,
+    },
+    Remove {
+        provider: String,
+    },
+    UpdateModel {
+        provider: String,
+        model: ModelConfig,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub struct TextProviderDraft {
+    pub(crate) config: ProviderConfig,
+    pub(crate) api_key: Option<String>,
+}
+
+impl TextProviderDraft {
+    pub fn new(config: ProviderConfig) -> Self {
+        Self {
+            config,
+            api_key: None,
+        }
+    }
+
+    pub fn with_api_key(mut self, api_key: String) -> Self {
+        self.api_key = Some(api_key);
+        self
+    }
+
+    pub fn config(&self) -> &ProviderConfig {
+        &self.config
+    }
+
+    pub fn api_key(&self) -> Option<&str> {
+        self.api_key.as_deref()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct MediaProviderSettings {
+    pub(crate) revision: SettingsRevision,
+    pub(crate) providers: Vec<MediaProviderEntry>,
+    pub(crate) legacy_providers: Vec<LegacyMediaProvider>,
+}
+
+impl MediaProviderSettings {
+    pub fn revision(&self) -> &SettingsRevision {
+        &self.revision
+    }
+
+    pub fn providers(&self) -> &[MediaProviderEntry] {
+        &self.providers
+    }
+
+    pub fn legacy_providers(&self) -> &[LegacyMediaProvider] {
+        &self.legacy_providers
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct MediaProviderEntry {
+    pub(crate) descriptor: ProviderDescriptor,
+    pub(crate) settings: Map<String, Value>,
+    pub(crate) has_api_key: bool,
+    pub(crate) available_models: Vec<String>,
+    pub(crate) cost_reminder: CostReminder,
+}
+
+impl MediaProviderEntry {
+    pub fn descriptor(&self) -> &ProviderDescriptor {
+        &self.descriptor
+    }
+
+    pub fn settings(&self) -> &Map<String, Value> {
+        &self.settings
+    }
+
+    pub fn has_api_key(&self) -> bool {
+        self.has_api_key
+    }
+
+    pub fn available_models(&self) -> &[String] {
+        &self.available_models
+    }
+
+    pub fn cost_reminder(&self) -> CostReminder {
+        self.cost_reminder.clone()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct DocumentId(pub(crate) u64);
+
+impl DocumentId {
+    pub fn as_u64(self) -> u64 {
+        self.0
+    }
+}
+
+impl fmt::Display for DocumentId {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "{}", self.0)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DocumentView {
+    pub(crate) id: DocumentId,
+    pub(crate) path: WorkspacePath,
+    pub(crate) text: Arc<str>,
+    pub(crate) encoding: TextEncoding,
+    pub(crate) revision: FileRevision,
+}
+
+impl DocumentView {
+    pub fn id(&self) -> &DocumentId {
+        &self.id
+    }
+
+    pub fn path(&self) -> &WorkspacePath {
+        &self.path
+    }
+
+    pub fn text(&self) -> &Arc<str> {
+        &self.text
+    }
+
+    pub fn encoding(&self) -> TextEncoding {
+        self.encoding
+    }
+
+    pub fn revision(&self) -> &FileRevision {
+        &self.revision
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TextEncoding {
+    Utf8,
+    Utf8Bom,
+    Utf16Le,
+    Utf16Be,
+}
+
+#[derive(Clone, Debug)]
+pub struct DocumentSaveState {
+    pub(crate) document: DocumentId,
+    pub(crate) path: WorkspacePath,
+    pub(crate) save_error: Option<AppError>,
+    pub(crate) external_change: Option<ExternalFileChange>,
+}
+
+impl DocumentSaveState {
+    pub fn document(&self) -> &DocumentId {
+        &self.document
+    }
+
+    pub fn path(&self) -> &WorkspacePath {
+        &self.path
+    }
+
+    pub fn save_error(&self) -> Option<&AppError> {
+        self.save_error.as_ref()
+    }
+
+    pub fn external_change(&self) -> Option<&ExternalFileChange> {
+        self.external_change.as_ref()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ProjectOverview {
+    pub(crate) cover: Option<PathBuf>,
+    pub(crate) canvas_count: usize,
+    pub(crate) last_opened_ms: Option<u64>,
+    pub(crate) truncated: bool,
+}
+
+impl ProjectOverview {
+    pub fn cover(&self) -> Option<&Path> {
+        self.cover.as_deref()
+    }
+
+    pub fn canvas_count(&self) -> usize {
+        self.canvas_count
+    }
+
+    pub fn last_opened_ms(&self) -> Option<u64> {
+        self.last_opened_ms
+    }
+
+    pub fn truncated(&self) -> bool {
+        self.truncated
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct AssetQuery {
+    pub text: Option<String>,
+    pub types: AssetTypeFilter,
+    pub sort: AssetSort,
+    pub cursor: Option<AssetCursor>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AssetTypeFilter {
+    #[default]
+    All,
+    Only(AssetType),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AssetType {
+    Directory,
+    Image,
+    Video,
+    Audio,
+    Document,
+    Model3d,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AssetSort {
+    #[default]
+    Name,
+    ModifiedNewest,
+    Size,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssetCursor(pub(crate) String);
+
+impl AssetCursor {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct AssetPage {
+    pub(crate) entries: Vec<AssetEntry>,
+    pub(crate) next: Option<AssetCursor>,
+    pub(crate) truncated: bool,
+}
+
+impl AssetPage {
+    pub fn entries(&self) -> &[AssetEntry] {
+        &self.entries
+    }
+
+    pub fn next(&self) -> Option<&AssetCursor> {
+        self.next.as_ref()
+    }
+
+    pub fn truncated(&self) -> bool {
+        self.truncated
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct AssetEntry {
+    pub(crate) path: AssetPath,
+    pub(crate) name: String,
+    pub(crate) asset_type: AssetType,
+    pub(crate) size: Option<u64>,
+    pub(crate) modified_ms: Option<u64>,
+    pub(crate) mime_type: Option<String>,
+}
+
+impl AssetEntry {
+    pub fn path(&self) -> &AssetPath {
+        &self.path
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn asset_type(&self) -> AssetType {
+        self.asset_type
+    }
+
+    pub fn size(&self) -> Option<u64> {
+        self.size
+    }
+
+    pub fn modified_ms(&self) -> Option<u64> {
+        self.modified_ms
+    }
+
+    pub fn mime_type(&self) -> Option<&str> {
+        self.mime_type.as_deref()
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct AssetFileSource {
+    pub(crate) path: AssetPath,
+    pub(crate) absolute_path: PathBuf,
+    pub(crate) size: u64,
+    pub(crate) mime_type: String,
+    pub(crate) modified_ms: u64,
+}
+
+impl AssetFileSource {
+    pub fn path(&self) -> &AssetPath {
+        &self.path
+    }
+
+    pub fn absolute_path(&self) -> &Path {
+        &self.absolute_path
+    }
+
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    pub fn mime_type(&self) -> &str {
+        &self.mime_type
+    }
+
+    pub fn modified_ms(&self) -> u64 {
+        self.modified_ms
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct AssetImportReport {
+    pub(crate) imported: Vec<AssetPath>,
+    pub(crate) failed: Vec<(PathBuf, AppError)>,
+}
+
+impl AssetImportReport {
+    pub fn imported(&self) -> &[AssetPath] {
+        &self.imported
+    }
+
+    pub fn failed(&self) -> &[(PathBuf, AppError)] {
+        &self.failed
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct CanvasImportReport {
+    pub(crate) change: Option<CanvasChange>,
+    pub(crate) nodes: Vec<NodeId>,
+    pub(crate) failed: Vec<(String, AppError)>,
+}
+
+impl CanvasImportReport {
+    pub fn change(&self) -> Option<&CanvasChange> {
+        self.change.as_ref()
+    }
+
+    pub fn nodes(&self) -> &[NodeId] {
+        &self.nodes
+    }
+
+    pub fn failed(&self) -> &[(String, AppError)] {
+        &self.failed
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct SaveToAssets {
+    pub nodes: Vec<NodeId>,
+    pub directory: AssetPath,
+    pub file_name: Option<String>,
+    pub output_id: Option<String>,
+}
+
+impl SaveToAssets {
+    pub fn new(nodes: Vec<NodeId>, directory: AssetPath) -> Self {
+        Self {
+            nodes,
+            directory,
+            file_name: None,
+            output_id: None,
+        }
+    }
+
+    pub fn with_file_name(mut self, file_name: String) -> Self {
+        self.file_name = Some(file_name);
+        self
+    }
+
+    pub fn with_output_id(mut self, output_id: String) -> Self {
+        self.output_id = Some(output_id);
+        self
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct AssetSaveReport {
+    pub(crate) saved: Vec<AssetPath>,
+    pub(crate) failed: Vec<(String, AppError)>,
+}
+
+impl AssetSaveReport {
+    pub fn saved(&self) -> &[AssetPath] {
+        &self.saved
+    }
+
+    pub fn failed(&self) -> &[(String, AppError)] {
+        &self.failed
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RunScope {
+    Node(NodeId),
+    Downstream(NodeId),
+    All,
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub enum NodeRunState {
+    Waiting,
+    Running {
+        task: Option<TaskId>,
+        progress: Option<TaskProgress>,
+    },
+    Succeeded,
+    Failed(AppError),
+    ResultUnknown {
+        task: TaskId,
+        error: AppError,
+    },
+    Cancelled,
+    Blocked,
+    Skipped,
+}
+
+#[derive(Clone, Debug)]
+pub struct CanvasRunOutput {
+    pub(crate) nodes: Vec<(NodeId, NodeRunState)>,
+}
+
+impl CanvasRunOutput {
+    pub fn nodes(&self) -> &[(NodeId, NodeRunState)] {
+        &self.nodes
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MentionScope {
+    CurrentCanvas { canvas: CanvasId },
+    ProjectCanvases,
+    CanvasFile { path: WorkspacePath },
+    Assets { directory: AssetPath },
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct MentionQuery {
+    pub scope: MentionScope,
+    pub text: Option<String>,
+    pub limit: Option<usize>,
+    pub cursor: Option<MentionCursor>,
+}
+
+impl MentionQuery {
+    pub fn new(scope: MentionScope) -> Self {
+        Self {
+            scope,
+            text: None,
+            limit: None,
+            cursor: None,
+        }
+    }
+
+    pub fn with_text(mut self, text: impl Into<String>) -> Self {
+        self.text = Some(text.into());
+        self
+    }
+
+    pub fn with_limit(mut self, limit: usize) -> Self {
+        self.limit = Some(limit);
+        self
+    }
+
+    pub fn with_cursor(mut self, cursor: MentionCursor) -> Self {
+        self.cursor = Some(cursor);
+        self
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MentionCursor(pub(crate) String);
+
+impl MentionCursor {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MentionCandidateRef {
+    CanvasOutput {
+        canvas: WorkspacePath,
+        node: NodeId,
+        output_id: Option<String>,
+    },
+    CanvasFile {
+        path: WorkspacePath,
+    },
+    AssetFile {
+        path: AssetPath,
+    },
+    AssetDirectory {
+        path: AssetPath,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MentionThumbnail {
+    pub(crate) path: String,
+    pub(crate) mime_type: String,
+}
+
+impl MentionThumbnail {
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    pub fn mime_type(&self) -> &str {
+        &self.mime_type
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MentionCandidate {
+    pub(crate) reference: MentionCandidateRef,
+    pub(crate) label: String,
+    pub(crate) detail: Option<String>,
+    pub(crate) data_type: Option<String>,
+    pub(crate) available: bool,
+    pub(crate) thumbnail: Option<MentionThumbnail>,
+}
+
+impl MentionCandidate {
+    pub fn reference(&self) -> &MentionCandidateRef {
+        &self.reference
+    }
+
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    pub fn detail(&self) -> Option<&str> {
+        self.detail.as_deref()
+    }
+
+    pub fn data_type(&self) -> Option<&str> {
+        self.data_type.as_deref()
+    }
+
+    pub fn available(&self) -> bool {
+        self.available
+    }
+
+    pub fn thumbnail(&self) -> Option<&MentionThumbnail> {
+        self.thumbnail.as_ref()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MentionPage {
+    pub(crate) items: Vec<MentionCandidate>,
+    pub(crate) next: Option<MentionCursor>,
+}
+
+impl MentionPage {
+    pub fn items(&self) -> &[MentionCandidate] {
+        &self.items
+    }
+
+    pub fn next(&self) -> Option<&MentionCursor> {
+        self.next.as_ref()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProviderBalanceSnapshot {
+    pub(crate) provider: String,
+    pub(crate) balance: ProviderBalance,
+    pub(crate) fetched_at_ms: u64,
+    pub(crate) from_cache: bool,
+}
+
+impl ProviderBalanceSnapshot {
+    pub fn provider(&self) -> &str {
+        &self.provider
+    }
+
+    pub fn balance(&self) -> &ProviderBalance {
+        &self.balance
+    }
+
+    pub fn fetched_at_ms(&self) -> u64 {
+        self.fetched_at_ms
+    }
+
+    pub fn from_cache(&self) -> bool {
+        self.from_cache
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TextSearchRequest {
+    pub query: String,
+    pub case_sensitive: bool,
+}
+
+impl TextSearchRequest {
+    pub fn new(query: impl Into<String>) -> Self {
+        Self {
+            query: query.into(),
+            case_sensitive: false,
+        }
+    }
+
+    pub fn with_case_sensitive(mut self, case_sensitive: bool) -> Self {
+        self.case_sensitive = case_sensitive;
+        self
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TextSearchLimit {
+    DirectoryCap,
+    FileCap,
+    BytesCap,
+    MatchCap,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextMatchSnippet {
+    pub(crate) before: String,
+    pub(crate) matched: String,
+    pub(crate) after: String,
+}
+
+impl TextMatchSnippet {
+    pub fn before(&self) -> &str {
+        &self.before
+    }
+
+    pub fn matched(&self) -> &str {
+        &self.matched
+    }
+
+    pub fn after(&self) -> &str {
+        &self.after
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TextSearchMatch {
+    pub(crate) line: usize,
+    pub(crate) column: usize,
+    pub(crate) match_range: std::ops::Range<usize>,
+    pub(crate) snippet: TextMatchSnippet,
+}
+
+impl TextSearchMatch {
+    pub fn line(&self) -> usize {
+        self.line
+    }
+
+    pub fn column(&self) -> usize {
+        self.column
+    }
+
+    pub fn match_range(&self) -> std::ops::Range<usize> {
+        self.match_range.clone()
+    }
+
+    pub fn snippet(&self) -> &TextMatchSnippet {
+        &self.snippet
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct TextSearchFileResult {
+    pub(crate) path: WorkspacePath,
+    pub(crate) revision: FileRevision,
+    pub(crate) encoding: TextEncoding,
+    pub(crate) matches: Vec<TextSearchMatch>,
+    pub(crate) exceeded_cap: bool,
+}
+
+impl TextSearchFileResult {
+    pub fn path(&self) -> &WorkspacePath {
+        &self.path
+    }
+
+    pub fn revision(&self) -> &FileRevision {
+        &self.revision
+    }
+
+    pub fn encoding(&self) -> TextEncoding {
+        self.encoding
+    }
+
+    pub fn matches(&self) -> &[TextSearchMatch] {
+        &self.matches
+    }
+
+    pub fn exceeded_cap(&self) -> bool {
+        self.exceeded_cap
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct TextSearchReadError {
+    pub(crate) path: WorkspacePath,
+    pub(crate) error: AppError,
+}
+
+impl TextSearchReadError {
+    pub fn path(&self) -> &WorkspacePath {
+        &self.path
+    }
+
+    pub fn error(&self) -> &AppError {
+        &self.error
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct TextSearchReport {
+    pub(crate) files: Vec<TextSearchFileResult>,
+    pub(crate) scanned_files: usize,
+    pub(crate) total_matches: usize,
+    pub(crate) skipped_binary: usize,
+    pub(crate) skipped_large: usize,
+    pub(crate) skipped_canvas: usize,
+    pub(crate) read_failures: usize,
+    pub(crate) read_errors: Vec<TextSearchReadError>,
+    pub(crate) truncated: bool,
+    pub(crate) limit_reached: Option<TextSearchLimit>,
+    pub(crate) cancelled: bool,
+    pub(crate) listed_directories: usize,
+    pub(crate) inspected_files: usize,
+}
+
+impl TextSearchReport {
+    pub fn files(&self) -> &[TextSearchFileResult] {
+        &self.files
+    }
+
+    pub fn scanned_files(&self) -> usize {
+        self.scanned_files
+    }
+
+    pub fn total_matches(&self) -> usize {
+        self.total_matches
+    }
+
+    pub fn skipped_binary(&self) -> usize {
+        self.skipped_binary
+    }
+
+    pub fn skipped_large(&self) -> usize {
+        self.skipped_large
+    }
+
+    pub fn skipped_canvas(&self) -> usize {
+        self.skipped_canvas
+    }
+
+    pub fn read_failures(&self) -> usize {
+        self.read_failures
+    }
+
+    pub fn read_errors(&self) -> &[TextSearchReadError] {
+        &self.read_errors
+    }
+
+    pub fn truncated(&self) -> bool {
+        self.truncated
+    }
+
+    pub fn limit_reached(&self) -> Option<TextSearchLimit> {
+        self.limit_reached
+    }
+
+    pub fn cancelled(&self) -> bool {
+        self.cancelled
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TextReplaceExpectedMatch {
+    pub match_range: std::ops::Range<usize>,
+    pub expected_text: String,
+}
+
+impl TextReplaceExpectedMatch {
+    pub fn new(match_range: std::ops::Range<usize>, expected_text: impl Into<String>) -> Self {
+        Self {
+            match_range,
+            expected_text: expected_text.into(),
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct TextReplaceFile {
+    pub path: WorkspacePath,
+    pub expected_revision: FileRevision,
+    pub expected_matches: Vec<TextReplaceExpectedMatch>,
+    pub exceeded_cap: bool,
+}
+
+impl TextReplaceFile {
+    pub fn new(
+        path: WorkspacePath,
+        expected_revision: FileRevision,
+        expected_matches: Vec<TextReplaceExpectedMatch>,
+    ) -> Self {
+        Self {
+            path,
+            expected_revision,
+            expected_matches,
+            exceeded_cap: false,
+        }
+    }
+
+    pub fn with_exceeded_cap(mut self, exceeded_cap: bool) -> Self {
+        self.exceeded_cap = exceeded_cap;
+        self
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct TextReplaceRequest {
+    pub query: String,
+    pub case_sensitive: bool,
+    pub replacement: String,
+    pub files: Vec<TextReplaceFile>,
+}
+
+impl TextReplaceRequest {
+    pub fn new(
+        query: impl Into<String>,
+        replacement: impl Into<String>,
+        files: Vec<TextReplaceFile>,
+    ) -> Self {
+        Self {
+            query: query.into(),
+            case_sensitive: false,
+            replacement: replacement.into(),
+            files,
+        }
+    }
+
+    pub fn with_case_sensitive(mut self, case_sensitive: bool) -> Self {
+        self.case_sensitive = case_sensitive;
+        self
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub enum ReplaceFileOutcome {
+    Replaced {
+        count: usize,
+        revision: FileRevision,
+    },
+    SkippedMismatch,
+    SkippedConflict {
+        current_revision: Option<FileRevision>,
+    },
+    Failed(AppError),
+    NotProcessed,
+}
+
+#[derive(Clone, Debug)]
+pub struct TextReplaceFileReport {
+    pub(crate) path: WorkspacePath,
+    pub(crate) outcome: ReplaceFileOutcome,
+}
+
+impl TextReplaceFileReport {
+    pub fn path(&self) -> &WorkspacePath {
+        &self.path
+    }
+
+    pub fn outcome(&self) -> &ReplaceFileOutcome {
+        &self.outcome
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct TextReplaceReport {
+    pub(crate) files: Vec<TextReplaceFileReport>,
+    pub(crate) replaced_files: usize,
+    pub(crate) replaced_matches: usize,
+    pub(crate) stopped: bool,
+}
+
+impl TextReplaceReport {
+    pub fn files(&self) -> &[TextReplaceFileReport] {
+        &self.files
+    }
+
+    pub fn replaced_files(&self) -> usize {
+        self.replaced_files
+    }
+
+    pub fn replaced_matches(&self) -> usize {
+        self.replaced_matches
+    }
+
+    pub fn stopped(&self) -> bool {
+        self.stopped
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum PersonalizationDocument {
+    Agents,
+    Memory,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PersonalizationRevision {
+    pub(crate) file: Option<FileRevision>,
+}
+
+impl PersonalizationRevision {
+    pub fn missing() -> Self {
+        Self { file: None }
+    }
+
+    pub fn file(&self) -> Option<&FileRevision> {
+        self.file.as_ref()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PersonalizationSnapshot {
+    pub(crate) target: PersonalizationDocument,
+    pub(crate) content: String,
+    pub(crate) revision: PersonalizationRevision,
+    pub(crate) exists: bool,
+}
+
+impl PersonalizationSnapshot {
+    pub fn target(&self) -> PersonalizationDocument {
+        self.target
+    }
+
+    pub fn content(&self) -> &str {
+        &self.content
+    }
+
+    pub fn revision(&self) -> &PersonalizationRevision {
+        &self.revision
+    }
+
+    pub fn exists(&self) -> bool {
+        self.exists
+    }
+}
+
 pub(crate) fn unavailable() -> AppError {
     AppError::new(types::ErrorCode::from_static("app.unavailable"))
 }
@@ -1234,6 +2419,88 @@ mod tests {
         let _ = contract_size::<LegacyImportSkip>();
         let _ = contract_size::<ConnectorBrowserView>();
         let _ = contract_size::<LogsHandle>();
+        let _ = contract_size::<CostReminder>();
+        let _ = contract_size::<LegacyMediaProvider>();
+        let _ = contract_size::<MediaProviderChange>();
+        let _ = contract_size::<TextProviderSettings>();
+        let _ = contract_size::<TextProviderEntry>();
+        let _ = contract_size::<TextProviderChange>();
+        let _ = contract_size::<TextProviderDraft>();
+        let _ = contract_size::<MediaProviderSettings>();
+        let _ = contract_size::<MediaProviderEntry>();
+        let _ = contract_size::<DocumentId>();
+        let _ = contract_size::<DocumentView>();
+        let _ = contract_size::<TextEncoding>();
+        let _ = contract_size::<DocumentSaveState>();
+        let _ = contract_size::<ProjectOverview>();
+        let _ = contract_size::<AssetQuery>();
+        let _ = contract_size::<AssetTypeFilter>();
+        let _ = contract_size::<AssetType>();
+        let _ = contract_size::<AssetSort>();
+        let _ = contract_size::<AssetCursor>();
+        let _ = contract_size::<AssetPage>();
+        let _ = contract_size::<AssetEntry>();
+        let _ = contract_size::<AssetFileSource>();
+        let _ = contract_size::<AssetImportReport>();
+        let _ = contract_size::<CanvasImportReport>();
+        let _ = contract_size::<SaveToAssets>();
+        let _ = contract_size::<AssetSaveReport>();
+        let _ = contract_size::<RunScope>();
+        let _ = contract_size::<NodeRunState>();
+        let _ = contract_size::<CanvasRunOutput>();
+        let _ = contract_size::<MentionScope>();
+        let _ = contract_size::<MentionQuery>();
+        let _ = contract_size::<MentionCursor>();
+        let _ = contract_size::<MentionCandidateRef>();
+        let _ = contract_size::<MentionThumbnail>();
+        let _ = contract_size::<MentionCandidate>();
+        let _ = contract_size::<MentionPage>();
+        let _ = contract_size::<ProviderBalanceSnapshot>();
+        let _ = contract_size::<TextSearchRequest>();
+        let _ = contract_size::<TextSearchLimit>();
+        let _ = contract_size::<TextMatchSnippet>();
+        let _ = contract_size::<TextSearchMatch>();
+        let _ = contract_size::<TextSearchFileResult>();
+        let _ = contract_size::<TextSearchReadError>();
+        let _ = contract_size::<TextSearchReport>();
+        let _ = contract_size::<TextReplaceExpectedMatch>();
+        let _ = contract_size::<TextReplaceFile>();
+        let _ = contract_size::<TextReplaceRequest>();
+        let _ = contract_size::<ReplaceFileOutcome>();
+        let _ = contract_size::<TextReplaceFileReport>();
+        let _ = contract_size::<TextReplaceReport>();
+        let _ = contract_size::<PersonalizationDocument>();
+        let _ = contract_size::<PersonalizationRevision>();
+        let _ = contract_size::<PersonalizationSnapshot>();
+        assert_send_sync::<CostReminder>();
+        assert_send_sync::<TextProviderSettings>();
+        assert_send_sync::<MediaProviderSettings>();
+        assert_send_sync::<DocumentView>();
+        assert_send_sync::<AssetPage>();
+        assert_send_sync::<CanvasRunOutput>();
+        assert_send_sync::<MentionPage>();
+        assert_send_sync::<TextSearchReport>();
+        assert_send_sync::<TextReplaceReport>();
+        assert_send_sync::<PersonalizationSnapshot>();
+        assert_eq!(CostReminder::default().amount, 30.0);
+        assert!(CostReminder::default().enabled);
+        assert!(PersonalizationRevision::missing().file().is_none());
+        let patch = SettingsPatch::default().with_path(
+            vec!["settings".into(), "ui".into(), "theme".into()],
+            Value::String("dark".into()),
+        );
+        assert_eq!(patch.paths().len(), 1);
+        let save = SaveToAssets::new(Vec::new(), AssetPath::root()).with_output_id("image".into());
+        assert_eq!(save.output_id.as_deref(), Some("image"));
+        assert_eq!(AssetSort::Size, AssetSort::Size);
+        let canvas = CanvasId(42);
+        assert_eq!(canvas.as_u64(), 42);
+        assert_eq!(canvas.to_string(), "42");
+        let document = DocumentId(7);
+        assert_eq!(document.as_u64(), 7);
+        assert_eq!(document.to_string(), "7");
+        let name = project_export_file_name("CON.txt");
+        assert_eq!(name, "Openflow.zip");
         let _ = TaskState::Queued;
         let _ = ApprovalDecision::Approve;
         let _ = ConnectorGrantScope::ProcessLaunch;

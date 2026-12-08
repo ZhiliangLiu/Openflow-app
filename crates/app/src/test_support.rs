@@ -1,0 +1,541 @@
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use futures::future::BoxFuture;
+use providers::{
+    DiscoveredModel, GeneratedMedia, MediaCancel, MediaPoll, MediaProviderPlugin, MediaRequest,
+    MediaSubmission, PluginContext, PriceRequest, ProviderBalance, ProviderDescriptor,
+    ProviderPrice,
+};
+
+use crate::*;
+
+pub use providers::{ProviderError, TextEvent, TextRequest};
+
+#[derive(Default)]
+struct Recorder {
+    directory: Option<PathBuf>,
+    file: Option<PathBuf>,
+    save: Option<SaveTarget>,
+    confirmation: bool,
+    clipboard: Option<String>,
+    revealed: Vec<PathBuf>,
+    urls: Vec<String>,
+    notifications: Vec<Notification>,
+    confirmations: Vec<ConfirmationRequest>,
+    clipboard_writes: Vec<String>,
+}
+
+#[derive(Clone)]
+pub struct RecordingPlatformPorts {
+    inner: Arc<Mutex<Recorder>>,
+}
+
+impl Default for RecordingPlatformPorts {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl RecordingPlatformPorts {
+    pub fn new() -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(Recorder::default())),
+        }
+    }
+
+    pub fn with_directory_selection(self, path: Option<PathBuf>) -> Self {
+        self.inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .directory = path;
+        self
+    }
+
+    pub fn with_file_selection(self, path: Option<PathBuf>) -> Self {
+        self.inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .file = path;
+        self
+    }
+
+    pub fn with_save_target(self, target: Option<SaveTarget>) -> Self {
+        self.inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .save = target;
+        self
+    }
+
+    pub fn with_confirmation(self, answer: bool) -> Self {
+        self.inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .confirmation = answer;
+        self
+    }
+
+    pub fn with_clipboard_text(self, text: Option<String>) -> Self {
+        self.inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clipboard = text;
+        self
+    }
+
+    pub fn ports(&self) -> PlatformPorts {
+        PlatformPorts::default()
+            .with_dialogs(Arc::new(self.clone()))
+            .with_file_manager(Arc::new(self.clone()))
+            .with_url_opener(Arc::new(self.clone()))
+            .with_notifications(Arc::new(self.clone()))
+            .with_clipboard(Arc::new(self.clone()))
+    }
+
+    pub fn revealed_paths(&self) -> Vec<PathBuf> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .revealed
+            .clone()
+    }
+
+    pub fn opened_urls(&self) -> Vec<String> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .urls
+            .clone()
+    }
+
+    pub fn notifications(&self) -> Vec<Notification> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .notifications
+            .clone()
+    }
+
+    pub fn confirmations(&self) -> Vec<ConfirmationRequest> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .confirmations
+            .clone()
+    }
+
+    pub fn clipboard_writes(&self) -> Vec<String> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clipboard_writes
+            .clone()
+    }
+}
+
+impl Dialogs for RecordingPlatformPorts {
+    fn select_directory(&self) -> PortFuture<'_, Option<PathBuf>> {
+        let value = self
+            .inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .directory
+            .clone();
+        Box::pin(async move { value })
+    }
+
+    fn select_file(&self) -> PortFuture<'_, Option<PathBuf>> {
+        let value = self
+            .inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .file
+            .clone();
+        Box::pin(async move { value })
+    }
+
+    fn select_save_file(&self, _file_name: String) -> PortFuture<'_, Option<SaveTarget>> {
+        let value = self
+            .inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .save
+            .as_ref()
+            .map(|target| SaveTarget::new(target.path().to_path_buf()));
+        Box::pin(async move { value })
+    }
+
+    fn confirm(&self, request: ConfirmationRequest) -> PortFuture<'_, bool> {
+        let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        inner.confirmations.push(request);
+        let answer = inner.confirmation;
+        drop(inner);
+        Box::pin(async move { answer })
+    }
+}
+
+impl FileManager for RecordingPlatformPorts {
+    fn reveal(&self, path: PathBuf) -> PortFuture<'_, Result<(), AppError>> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .revealed
+            .push(path);
+        Box::pin(async { Ok(()) })
+    }
+}
+
+impl UrlOpener for RecordingPlatformPorts {
+    fn open(&self, url: String) -> PortFuture<'_, Result<(), AppError>> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .urls
+            .push(url);
+        Box::pin(async { Ok(()) })
+    }
+}
+
+impl Notifications for RecordingPlatformPorts {
+    fn notify(&self, notification: Notification) -> PortFuture<'_, Result<(), AppError>> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .notifications
+            .push(notification);
+        Box::pin(async { Ok(()) })
+    }
+}
+
+impl ClipboardAccess for RecordingPlatformPorts {
+    fn read_text(&self) -> PortFuture<'_, Result<Option<String>, AppError>> {
+        let value = self
+            .inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clipboard
+            .clone();
+        Box::pin(async move { Ok(value) })
+    }
+
+    fn write_text(&self, text: String) -> PortFuture<'_, Result<(), AppError>> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clipboard_writes
+            .push(text);
+        Box::pin(async { Ok(()) })
+    }
+}
+
+pub struct ScriptedTextStep {
+    outcome: Result<Vec<TextEvent>, ProviderError>,
+}
+
+impl ScriptedTextStep {
+    pub fn events(events: Vec<TextEvent>) -> Self {
+        Self {
+            outcome: Ok(events),
+        }
+    }
+
+    pub fn error(error: ProviderError) -> Self {
+        Self {
+            outcome: Err(error),
+        }
+    }
+}
+
+pub struct ScriptedTextProvider {
+    steps: Mutex<VecDeque<ScriptedTextStep>>,
+    models: Mutex<Vec<DiscoveredModel>>,
+    requests: Mutex<Vec<TextRequest>>,
+}
+
+impl Default for ScriptedTextProvider {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ScriptedTextProvider {
+    pub fn new() -> Self {
+        Self {
+            steps: Mutex::new(VecDeque::new()),
+            models: Mutex::new(Vec::new()),
+            requests: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub fn push_step(&self, step: ScriptedTextStep) {
+        self.steps
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push_back(step);
+    }
+
+    pub fn set_discovered_models(&self, models: Vec<DiscoveredModel>) {
+        *self
+            .models
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = models;
+    }
+
+    pub fn recorded_requests(&self) -> Vec<TextRequest> {
+        self.requests
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
+    pub(crate) fn record_request(&self, request: TextRequest) {
+        self.requests
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push(request);
+    }
+
+    pub(crate) fn discovered_models(&self) -> Vec<DiscoveredModel> {
+        self.models
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
+    pub(crate) fn next_step(&self) -> Option<ScriptedTextStep> {
+        self.steps
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .pop_front()
+    }
+}
+
+impl ScriptedTextStep {
+    pub(crate) fn into_outcome(self) -> Result<Vec<TextEvent>, ProviderError> {
+        self.outcome
+    }
+}
+
+pub struct ScriptedMediaProvider {
+    descriptor: ProviderDescriptor,
+    generations: Mutex<VecDeque<Result<Vec<GeneratedMedia>, ProviderError>>>,
+    price: Mutex<Result<Option<ProviderPrice>, ProviderError>>,
+    balance: Mutex<Result<ProviderBalance, ProviderError>>,
+    requests: Mutex<Vec<MediaRequest>>,
+}
+
+impl ScriptedMediaProvider {
+    pub fn new(descriptor: ProviderDescriptor) -> Self {
+        Self {
+            descriptor,
+            generations: Mutex::new(VecDeque::new()),
+            price: Mutex::new(Ok(None)),
+            balance: Mutex::new(Ok(ProviderBalance::new(
+                0.0,
+                "credits",
+                providers::KeyBalance::Unlimited,
+            ))),
+            requests: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub fn push_generation(&self, outcome: Result<Vec<GeneratedMedia>, ProviderError>) {
+        self.generations
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push_back(outcome);
+    }
+
+    pub fn set_price(&self, price: Result<Option<ProviderPrice>, ProviderError>) {
+        *self.price.lock().unwrap_or_else(|error| error.into_inner()) = price;
+    }
+
+    pub fn set_balance(&self, balance: Result<ProviderBalance, ProviderError>) {
+        *self
+            .balance
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = balance;
+    }
+
+    pub fn recorded_requests(&self) -> Vec<MediaRequest> {
+        self.requests
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+}
+
+impl MediaProviderPlugin for ScriptedMediaProvider {
+    fn descriptor(&self) -> ProviderDescriptor {
+        self.descriptor.clone()
+    }
+
+    fn adapter_identity(&self) -> &str {
+        "scripted"
+    }
+
+    fn generate(
+        &self,
+        request: MediaRequest,
+        _context: PluginContext,
+    ) -> BoxFuture<'_, Result<MediaSubmission, ProviderError>> {
+        self.requests
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .push(request);
+        let outcome = self
+            .generations
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .pop_front()
+            .unwrap_or_else(|| Err(ProviderError::unsupported("no scripted generation")));
+        Box::pin(async move { outcome.map(MediaSubmission::Complete) })
+    }
+
+    fn resume(
+        &self,
+        _data: providers::ProviderTaskData,
+        _context: PluginContext,
+    ) -> BoxFuture<'_, Result<MediaPoll, ProviderError>> {
+        Box::pin(async { Ok(MediaPoll::Failed(ProviderError::unsupported("no resume"))) })
+    }
+
+    fn cancel(
+        &self,
+        _data: providers::ProviderTaskData,
+        _context: PluginContext,
+    ) -> BoxFuture<'_, Result<MediaCancel, ProviderError>> {
+        Box::pin(async { Ok(MediaCancel::NotCancellable) })
+    }
+
+    fn price(
+        &self,
+        _request: PriceRequest,
+        _context: PluginContext,
+    ) -> BoxFuture<'_, Result<Option<ProviderPrice>, ProviderError>> {
+        let value = self
+            .price
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        Box::pin(async move { value })
+    }
+
+    fn balance(
+        &self,
+        _context: PluginContext,
+    ) -> BoxFuture<'_, Result<ProviderBalance, ProviderError>> {
+        let value = self
+            .balance
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        Box::pin(async move { value })
+    }
+}
+
+pub struct TestAppHarness {
+    app: Option<App>,
+    handle: AppHandle,
+    data_directory: tempfile::TempDir,
+    installation_directory: tempfile::TempDir,
+    ports: RecordingPlatformPorts,
+    runtime: Option<tokio::runtime::Runtime>,
+}
+
+impl TestAppHarness {
+    pub async fn start() -> Result<Self, AppError> {
+        Self::start_with_ports(RecordingPlatformPorts::new()).await
+    }
+
+    pub async fn start_with_ports(ports: RecordingPlatformPorts) -> Result<Self, AppError> {
+        let data_directory = tempfile::tempdir().map_err(io_error)?;
+        let installation_directory = tempfile::tempdir().map_err(io_error)?;
+        let log_directory = data_directory.path().join("logs");
+        std::fs::create_dir_all(&log_directory).map_err(io_error)?;
+        let config = AppConfig::new(
+            data_directory.path().to_path_buf(),
+            installation_directory.path().to_path_buf(),
+            LogConfig::new(log_directory, "test").with_stderr(false),
+        );
+        let runtime = match tokio::runtime::Handle::try_current() {
+            Ok(handle) => {
+                let app = App::start(config.with_runtime(handle), ports.ports()).await?;
+                return Ok(Self {
+                    handle: app.handle(),
+                    app: Some(app),
+                    data_directory,
+                    installation_directory,
+                    ports,
+                    runtime: None,
+                });
+            }
+            Err(_) => tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+                .map_err(io_error)?,
+        };
+        let app = runtime.block_on(App::start(
+            config.with_runtime(runtime.handle().clone()),
+            ports.ports(),
+        ))?;
+        Ok(Self {
+            handle: app.handle(),
+            app: Some(app),
+            data_directory,
+            installation_directory,
+            ports,
+            runtime: Some(runtime),
+        })
+    }
+
+    pub fn handle(&self) -> AppHandle {
+        self.handle.clone()
+    }
+
+    pub fn data_directory(&self) -> &Path {
+        self.data_directory.path()
+    }
+
+    pub fn installation_directory(&self) -> &Path {
+        self.installation_directory.path()
+    }
+
+    pub fn ports(&self) -> &RecordingPlatformPorts {
+        &self.ports
+    }
+
+    pub fn install_text_provider(&self, provider: Arc<ScriptedTextProvider>) {
+        install_text_provider(&self.handle.0, provider);
+    }
+
+    pub fn install_media_provider(&self, provider: Arc<ScriptedMediaProvider>) {
+        self.handle.0.media.install_plugin(provider);
+    }
+
+    pub async fn shutdown(mut self) -> Result<FlushOutcome, AppError> {
+        let mut app = self
+            .app
+            .take()
+            .ok_or_else(|| app_error("app.shutdown_in_progress"))?;
+        match self.runtime.take() {
+            Some(runtime) => runtime.block_on(app.shutdown()),
+            None => app.shutdown().await,
+        }
+    }
+}
+
+pub(crate) fn install_text_provider(shared: &crate::Shared, provider: Arc<ScriptedTextProvider>) {
+    *shared
+        .scripted_text
+        .lock()
+        .unwrap_or_else(|error| error.into_inner()) = Some(provider);
+}
+
+fn io_error(error: std::io::Error) -> AppError {
+    AppError::builder(ErrorCode::from_static("app.io"))
+        .source(error)
+        .build()
+}

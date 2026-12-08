@@ -1,0 +1,771 @@
+use std::collections::{BTreeMap, HashMap};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use logging::Secret;
+use providers::{
+    MediaCheckpoint, MediaClient, ProviderConfig, ProviderError, TaskCheckpointSink, TextClient,
+    provider_config_from_value,
+};
+use serde_json::{Map, Value};
+use types::{CancellationToken, ErrorCode, TaskId};
+use workspace::{Workspace, WorkspaceRoot};
+
+use crate::adapters::media_provider_plugin::{
+    assemble_media_registry, load_or_create_connection_key,
+};
+use crate::*;
+
+#[derive(Default)]
+pub(crate) struct BalanceCache {
+    entries: HashMap<(String, String), ProviderBalanceSnapshot>,
+}
+
+impl BalanceCache {
+    fn get(&self, provider: &str, revision: &str) -> Option<ProviderBalanceSnapshot> {
+        self.entries
+            .get(&(provider.to_owned(), revision.to_owned()))
+            .cloned()
+    }
+
+    fn insert(&mut self, provider: &str, revision: &str, snapshot: ProviderBalanceSnapshot) {
+        if self.entries.len() >= 500
+            && !self
+                .entries
+                .contains_key(&(provider.to_owned(), revision.to_owned()))
+        {
+            self.entries.clear();
+        }
+        self.entries
+            .insert((provider.to_owned(), revision.to_owned()), snapshot);
+    }
+}
+
+impl AppHandle {
+    pub async fn text_provider_settings(&self) -> Result<TextProviderSettings, AppError> {
+        let store = self.settings_store()?;
+        Ok(text_provider_settings_from(&store))
+    }
+
+    pub async fn apply_text_provider_settings(
+        &self,
+        expected: SettingsRevision,
+        change: TextProviderChange,
+    ) -> Result<TextProviderSettings, AppError> {
+        let store = self.settings_store()?;
+        let mut values = configured_text_providers(&store.snapshot());
+        match change {
+            TextProviderChange::Upsert { config, api_key } => {
+                validate_text_provider(&config, &values, Some(&config.id))?;
+                let existing = values
+                    .iter()
+                    .position(|value| value.get("id").and_then(Value::as_str) == Some(&config.id));
+                let key = match api_key {
+                    Some(key) => Some(key),
+                    None => existing
+                        .and_then(|index| values[index].get("apiKey"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                };
+                let value = provider_value(&config, key.as_deref());
+                if let Some(index) = existing {
+                    values[index] = value;
+                } else {
+                    values.push(value);
+                }
+            }
+            TextProviderChange::Remove { provider } => {
+                let Some(index) = values
+                    .iter()
+                    .position(|value| value.get("id").and_then(Value::as_str) == Some(&provider))
+                else {
+                    return Err(provider_error("providers.invalid_config"));
+                };
+                values.remove(index);
+            }
+            TextProviderChange::UpdateModel { provider, model } => {
+                let Some(index) = values
+                    .iter()
+                    .position(|value| value.get("id").and_then(Value::as_str) == Some(&provider))
+                else {
+                    return Err(provider_error("providers.invalid_config"));
+                };
+                let (mut config, secret) = provider_config_from_value(&values[index])?;
+                if !config.models.iter().any(|existing| existing.id == model.id) {
+                    return Err(provider_error("providers.invalid_config"));
+                }
+                let position = config
+                    .models
+                    .iter()
+                    .position(|existing| existing.id == model.id)
+                    .ok_or_else(|| provider_error("providers.invalid_config"))?;
+                config.models[position] = model;
+                let key = secret.expose().to_owned();
+                values[index] = provider_value(&config, Some(&key));
+            }
+        }
+        store
+            .set_if(
+                &expected,
+                &["settings", "customProviders"],
+                Value::Array(values),
+            )
+            .await
+            .map_err(map_settings_error)?;
+        publish_settings(self);
+        Ok(text_provider_settings_from(&store))
+    }
+
+    pub fn discover_text_models(
+        &self,
+        draft: TextProviderDraft,
+    ) -> Result<TaskHandle<Vec<DiscoveredModel>>, AppError> {
+        self.state().available()?;
+        validate_text_provider(&draft.config, &[], None)?;
+        let key = match draft.api_key {
+            Some(key) => key,
+            None => self.existing_provider_key(&draft.config.id),
+        };
+        let registration = self.register_task(TaskId::new(), None, TaskState::Queued, None);
+        let (result_tx, result_rx) = tokio::sync::oneshot::channel();
+        let handle = self.make_task_handle(&registration, result_rx);
+        let task_id = registration.task_id.clone();
+        let execution_id = registration.execution_id;
+        let cancel = registration.cancel.clone();
+        let app = self.clone();
+        self.0.runtime.spawn(async move {
+            let started = std::time::Instant::now();
+            if cancel.is_cancelled()
+                || !app.update_task_state(&task_id, execution_id, TaskState::Running, None)
+            {
+                app.finish_task_execution(&task_id, execution_id, TaskState::Cancelled);
+                drop(result_tx.send(Err(app_error("app.cancelled"))));
+                return;
+            }
+            #[cfg(feature = "test-support")]
+            if let Some(scripted) = app.scripted_text() {
+                let models = scripted.discovered_models();
+                app.finish_task_execution(&task_id, execution_id, TaskState::Succeeded);
+                logging::info!(
+                    task_id = %task_id,
+                    provider = %draft.config.id,
+                    duration_ms = started.elapsed().as_millis() as u64,
+                    "model discovery finished"
+                );
+                drop(result_tx.send(Ok(models)));
+                return;
+            }
+            let outcome = match TextClient::new(draft.config.clone(), Secret::new(key)) {
+                Ok(client) => client.list_models(cancel.clone()).await.map_err(|error| {
+                    if matches!(error, ProviderError::Cancelled) {
+                        app_error("app.cancelled")
+                    } else {
+                        AppError::from(error)
+                    }
+                }),
+                Err(error) => Err(AppError::from(error)),
+            };
+            let terminal = match &outcome {
+                Ok(_) => TaskState::Succeeded,
+                Err(error) if error.code().as_str() == "app.cancelled" => TaskState::Cancelled,
+                Err(error) => TaskState::Failed(error.clone()),
+            };
+            app.finish_task_execution(&task_id, execution_id, terminal);
+            match &outcome {
+                Ok(_) => logging::info!(
+                    task_id = %task_id,
+                    provider = %draft.config.id,
+                    duration_ms = started.elapsed().as_millis() as u64,
+                    "model discovery finished"
+                ),
+                Err(error) => logging::warn!(
+                    task_id = %task_id,
+                    provider = %draft.config.id,
+                    error.code = %error.code(),
+                    "model discovery failed"
+                ),
+            }
+            drop(result_tx.send(outcome));
+        });
+        Ok(handle)
+    }
+
+    pub async fn media_provider_settings(&self) -> Result<MediaProviderSettings, AppError> {
+        let store = self.settings_store()?;
+        media_provider_settings_from(self, &store).await
+    }
+
+    pub async fn apply_media_provider_settings(
+        &self,
+        expected: SettingsRevision,
+        change: MediaProviderChange,
+    ) -> Result<MediaProviderSettings, AppError> {
+        let store = self.settings_store()?;
+        match change {
+            MediaProviderChange::Configure {
+                provider,
+                settings,
+                api_key,
+            } => {
+                if provider.trim().is_empty() {
+                    return Err(provider_error("providers.invalid_config"));
+                }
+                let snapshot = store.snapshot();
+                let mut existing = media_provider_map(&snapshot)
+                    .get(&provider)
+                    .cloned()
+                    .unwrap_or_default();
+                for (key, value) in settings {
+                    if !is_secret_key(&key) {
+                        existing.insert(key, value);
+                    }
+                }
+                match api_key {
+                    Some(key) if key.is_empty() => {
+                        existing.remove("apiKey");
+                        existing.remove("api_key");
+                    }
+                    Some(key) => {
+                        existing.insert("apiKey".to_owned(), Value::String(key));
+                    }
+                    None => {}
+                }
+                store
+                    .set_if(
+                        &expected,
+                        &["settings", "mediaProviderConfigs", &provider],
+                        Value::Object(existing),
+                    )
+                    .await
+                    .map_err(map_settings_error)?;
+                logging::info!(provider = %provider, "provider settings updated");
+            }
+            MediaProviderChange::Clear { provider } => {
+                let snapshot = store.snapshot();
+                let mut configs = media_provider_map(&snapshot);
+                configs.remove(&provider);
+                let object = configs
+                    .into_iter()
+                    .map(|(key, value)| (key, Value::Object(value)))
+                    .collect::<Map<String, Value>>();
+                store
+                    .set_if(
+                        &expected,
+                        &["settings", "mediaProviderConfigs"],
+                        Value::Object(object),
+                    )
+                    .await
+                    .map_err(map_settings_error)?;
+                logging::info!(provider = %provider, "provider settings cleared");
+            }
+            MediaProviderChange::SetCostReminder { provider, reminder } => {
+                let value = serde_json::json!({
+                    "remindersEnabled": reminder.enabled,
+                    "reminderAmount": reminder.amount,
+                });
+                store
+                    .set_if(
+                        &expected,
+                        &["settings", "mediaCostReminders", &provider],
+                        value,
+                    )
+                    .await
+                    .map_err(map_settings_error)?;
+            }
+            MediaProviderChange::RemoveLegacy {
+                file_name,
+                confirmation,
+            } => {
+                let data_root = data_root(self).await?;
+                let snapshot = store.snapshot();
+                let configs = media_provider_map(&snapshot);
+                let entries = crate::adapters::legacy_providers::scan_providers(
+                    &data_root,
+                    &configs
+                        .into_iter()
+                        .map(|(id, map)| (id, Value::Object(map)))
+                        .collect(),
+                )
+                .await?;
+                let Some(entry) = entries.iter().find(|entry| entry.file_name == file_name) else {
+                    return Err(app_error("app.legacy_provider_invalid"));
+                };
+                crate::adapters::legacy_providers::delete_provider(
+                    &data_root,
+                    entry,
+                    &confirmation,
+                )
+                .await?;
+            }
+        }
+        publish_settings(self);
+        media_provider_settings_from(self, &store).await
+    }
+
+    pub fn media_balance(
+        &self,
+        provider: &str,
+        fresh: bool,
+    ) -> Result<TaskHandle<ProviderBalanceSnapshot>, AppError> {
+        self.state().available()?;
+        if provider.trim().is_empty() {
+            return Err(provider_error("providers.invalid_config"));
+        }
+        let provider = provider.to_owned();
+        let registration = self.register_task(TaskId::new(), None, TaskState::Queued, None);
+        let (result_tx, result_rx) = tokio::sync::oneshot::channel();
+        let handle = self.make_task_handle(&registration, result_rx);
+        let task_id = registration.task_id.clone();
+        let execution_id = registration.execution_id;
+        let cancel = registration.cancel.clone();
+        let app = self.clone();
+        self.0.runtime.spawn(async move {
+            let started = std::time::Instant::now();
+            if cancel.is_cancelled()
+                || !app.update_task_state(&task_id, execution_id, TaskState::Running, None)
+            {
+                app.finish_task_execution(&task_id, execution_id, TaskState::Cancelled);
+                drop(result_tx.send(Err(app_error("app.cancelled"))));
+                return;
+            }
+            let outcome = balance_inner(&app, &provider, fresh, cancel.clone()).await;
+            let terminal = match &outcome {
+                Ok(_) => TaskState::Succeeded,
+                Err(error) if error.code().as_str() == "app.cancelled" => TaskState::Cancelled,
+                Err(error) => TaskState::Failed(error.clone()),
+            };
+            app.finish_task_execution(&task_id, execution_id, terminal);
+            logging::info!(
+                task_id = %task_id,
+                provider = %provider,
+                from_cache = outcome.as_ref().map(ProviderBalanceSnapshot::from_cache).unwrap_or(false),
+                duration_ms = started.elapsed().as_millis() as u64,
+                "media balance query finished"
+            );
+            drop(result_tx.send(outcome));
+        });
+        Ok(handle)
+    }
+
+    fn settings_store(&self) -> Result<workspace::SettingsStore, AppError> {
+        self.0.settings.clone().ok_or_else(|| {
+            self.0
+                .settings_error
+                .clone()
+                .unwrap_or_else(|| app_error("app.settings_unavailable"))
+        })
+    }
+
+    fn existing_provider_key(&self, provider: &str) -> String {
+        let Some(store) = &self.0.settings else {
+            return String::new();
+        };
+        configured_text_providers(&store.snapshot())
+            .into_iter()
+            .find(|value| value.get("id").and_then(Value::as_str) == Some(provider))
+            .and_then(|value| {
+                value
+                    .get("apiKey")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+            })
+            .unwrap_or_default()
+    }
+}
+
+async fn balance_inner(
+    app: &AppHandle,
+    provider: &str,
+    fresh: bool,
+    cancel: CancellationToken,
+) -> Result<ProviderBalanceSnapshot, AppError> {
+    let root = data_root(app).await?;
+    let data_workspace = Workspace::new(root.clone());
+    let key = load_or_create_connection_key(&data_workspace).await?;
+    let settings = app.0.settings.as_ref().map(|store| store.snapshot());
+    let plugins = app.0.media.plugins_snapshot();
+    let assembled = assemble_media_registry(&root, settings.as_ref(), &key, &plugins).await?;
+    let identity = assembled
+        .identities
+        .get(provider)
+        .ok_or_else(|| provider_error("providers.unsupported"))?;
+    if !fresh
+        && let Some(snapshot) = app
+            .0
+            .balance_cache
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(provider, &identity.connection_revision)
+    {
+        return Ok(ProviderBalanceSnapshot {
+            from_cache: true,
+            ..snapshot
+        });
+    }
+    let client = MediaClient::new(
+        assembled.registry,
+        Arc::new(NoopCheckpointSink) as Arc<dyn TaskCheckpointSink>,
+    )
+    .map_err(AppError::from)?;
+    let balance = tokio::time::timeout(Duration::from_secs(20), client.balance(provider, cancel))
+        .await
+        .map_err(|_| provider_error("providers.network"))?
+        .map_err(AppError::from)?;
+    let snapshot = ProviderBalanceSnapshot {
+        provider: provider.to_owned(),
+        balance,
+        fetched_at_ms: now_ms(),
+        from_cache: false,
+    };
+    app.0
+        .balance_cache
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .insert(provider, &identity.connection_revision, snapshot.clone());
+    Ok(snapshot)
+}
+
+struct NoopCheckpointSink;
+
+impl TaskCheckpointSink for NoopCheckpointSink {
+    fn save<'a>(
+        &'a self,
+        _task_id: &'a TaskId,
+        _checkpoint: &'a MediaCheckpoint,
+    ) -> crate::PortFuture<'a, Result<(), ProviderError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+fn text_provider_settings_from(store: &workspace::SettingsStore) -> TextProviderSettings {
+    let providers = configured_text_providers(&store.snapshot())
+        .into_iter()
+        .filter_map(|value| {
+            let (config, secret) = provider_config_from_value(&value).ok()?;
+            Some(TextProviderEntry {
+                config,
+                has_api_key: !secret.expose().is_empty(),
+            })
+        })
+        .collect();
+    TextProviderSettings {
+        revision: store.revision(),
+        providers,
+    }
+}
+
+async fn media_provider_settings_from(
+    app: &AppHandle,
+    store: &workspace::SettingsStore,
+) -> Result<MediaProviderSettings, AppError> {
+    let root = data_root(app).await?;
+    let data_workspace = Workspace::new(root.clone());
+    let key = load_or_create_connection_key(&data_workspace).await?;
+    let snapshot = store.snapshot();
+    let plugins = app.0.media.plugins_snapshot();
+    let assembled = assemble_media_registry(&root, Some(&snapshot), &key, &plugins).await?;
+    let configs = media_provider_map(&snapshot);
+    let reminders = media_reminder_map(&snapshot);
+    let providers = assembled
+        .registry
+        .list_providers()
+        .into_iter()
+        .map(|descriptor| {
+            let settings = configs.get(&descriptor.id).cloned().unwrap_or_default();
+            let has_api_key = has_secret(&settings);
+            let filtered = settings
+                .iter()
+                .filter(|(key, _)| !is_secret_key(key))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect::<Map<String, Value>>();
+            let reminder = reminder_from(reminders.get(&descriptor.id));
+            MediaProviderEntry {
+                available_models: descriptor
+                    .models
+                    .iter()
+                    .map(|model| model.id.clone())
+                    .collect(),
+                descriptor,
+                settings: filtered,
+                has_api_key,
+                cost_reminder: reminder,
+            }
+        })
+        .collect();
+    let legacy_providers = crate::adapters::legacy_providers::scan_providers(
+        &root,
+        &configs
+            .into_iter()
+            .map(|(id, map)| (id, Value::Object(map)))
+            .collect(),
+    )
+    .await?
+    .into_iter()
+    .map(|entry| LegacyMediaProvider {
+        provider: Some(entry.provider_id),
+        file_name: entry.file_name,
+        sha256: entry.sha256,
+        config_keys: entry.config_keys,
+    })
+    .collect();
+    Ok(MediaProviderSettings {
+        revision: store.revision(),
+        providers,
+        legacy_providers,
+    })
+}
+
+fn configured_text_providers(settings: &Map<String, Value>) -> Vec<Value> {
+    if let Some(values) = settings
+        .get("settings")
+        .and_then(|settings| settings.get("customProviders"))
+        .and_then(Value::as_array)
+    {
+        return values.clone();
+    }
+    settings
+        .get("customProviders")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn media_provider_map(settings: &Map<String, Value>) -> BTreeMap<String, Map<String, Value>> {
+    let nested = settings
+        .get("settings")
+        .and_then(|settings| settings.get("mediaProviderConfigs"))
+        .and_then(Value::as_object);
+    let source = nested.or_else(|| {
+        settings
+            .get("mediaProviderConfigs")
+            .and_then(Value::as_object)
+    });
+    source
+        .map(|object| {
+            object
+                .iter()
+                .filter_map(|(key, value)| {
+                    value
+                        .as_object()
+                        .map(|object| (key.clone(), object.clone()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn media_reminder_map(settings: &Map<String, Value>) -> BTreeMap<String, Map<String, Value>> {
+    let source = settings
+        .get("settings")
+        .and_then(|settings| settings.get("mediaCostReminders"))
+        .and_then(Value::as_object)
+        .or_else(|| {
+            settings
+                .get("mediaCostReminders")
+                .and_then(Value::as_object)
+        });
+    source
+        .map(|object| {
+            object
+                .iter()
+                .filter_map(|(key, value)| {
+                    value
+                        .as_object()
+                        .map(|object| (key.clone(), object.clone()))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn reminder_from(value: Option<&Map<String, Value>>) -> CostReminder {
+    let Some(value) = value else {
+        return CostReminder::default();
+    };
+    let enabled = value
+        .get("remindersEnabled")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let amount = value
+        .get("reminderAmount")
+        .and_then(Value::as_f64)
+        .filter(|amount| amount.is_finite() && *amount >= 0.0)
+        .unwrap_or(30.0);
+    CostReminder::new(enabled, amount)
+}
+
+fn provider_value(config: &ProviderConfig, api_key: Option<&str>) -> Value {
+    let mut object = config.extra.clone();
+    object.insert("id".to_owned(), Value::String(config.id.clone()));
+    object.insert("label".to_owned(), Value::String(config.label.clone()));
+    object.insert(
+        "apiUrl".to_owned(),
+        Value::String(config.api_url.to_string()),
+    );
+    object.insert(
+        "protocol".to_owned(),
+        Value::String(config.protocol.as_str().to_owned()),
+    );
+    let headers = config
+        .headers
+        .iter()
+        .map(|(name, value)| (name.clone(), Value::String(value.clone())))
+        .collect::<Map<String, Value>>();
+    if !headers.is_empty() {
+        object.insert("headers".to_owned(), Value::Object(headers));
+    }
+    if let Some(bytes) = config.max_request_bytes {
+        object.insert("maxRequestBytes".to_owned(), Value::from(bytes));
+    }
+    if let Some(bytes) = config.max_request_image_bytes {
+        object.insert("maxRequestImageBytes".to_owned(), Value::from(bytes));
+    }
+    object.insert(
+        "models".to_owned(),
+        Value::Array(config.models.iter().map(model_value).collect()),
+    );
+    match api_key {
+        Some("") | None => {
+            object.remove("apiKey");
+        }
+        Some(key) => {
+            object.insert("apiKey".to_owned(), Value::String(key.to_owned()));
+        }
+    }
+    Value::Object(object)
+}
+
+fn model_value(model: &ModelConfig) -> Value {
+    let mut object = model.extra.clone();
+    object.insert("id".to_owned(), Value::String(model.id.clone()));
+    object.insert("label".to_owned(), Value::String(model.label.clone()));
+    if let Some(value) = model.context_window {
+        object.insert("contextWindow".to_owned(), Value::from(value));
+    }
+    if let Some(value) = model.max_output_tokens {
+        object.insert("maxOutputTokens".to_owned(), Value::from(value));
+    }
+    match &model.reasoning_efforts {
+        providers::ReasoningEfforts::Inherit => {}
+        providers::ReasoningEfforts::Disabled => {
+            object.insert("reasoningEfforts".to_owned(), Value::Bool(false));
+        }
+        providers::ReasoningEfforts::Explicit(levels) => {
+            let mut efforts = Map::new();
+            for (level, value) in levels {
+                efforts.insert(
+                    level.as_str().to_owned(),
+                    value
+                        .as_ref()
+                        .map(|value| Value::String(value.clone()))
+                        .unwrap_or(Value::Null),
+                );
+            }
+            object.insert("reasoningEfforts".to_owned(), Value::Object(efforts));
+        }
+        _ => {}
+    }
+    Value::Object(object)
+}
+
+fn validate_text_provider(
+    config: &ProviderConfig,
+    existing: &[Value],
+    skip: Option<&str>,
+) -> Result<(), AppError> {
+    config.validate().map_err(AppError::from)?;
+    if config.api_url.query().is_some() {
+        return Err(provider_error("providers.invalid_config"));
+    }
+    if !valid_provider_id(&config.id) {
+        return Err(provider_error("providers.invalid_config"));
+    }
+    for value in existing {
+        let Some(id) = value.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        if Some(id) == skip {
+            continue;
+        }
+        if id.eq_ignore_ascii_case(&config.id) {
+            return Err(provider_error("providers.invalid_config"));
+        }
+    }
+    let mut seen = std::collections::HashSet::new();
+    for model in &config.models {
+        if !seen.insert(model.id.clone()) {
+            return Err(provider_error("providers.invalid_config"));
+        }
+    }
+    Ok(())
+}
+
+fn valid_provider_id(id: &str) -> bool {
+    let mut characters = id.chars();
+    let Some(first) = characters.next() else {
+        return false;
+    };
+    first.is_ascii_alphanumeric()
+        && characters.all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-')
+        })
+}
+
+fn has_secret(settings: &Map<String, Value>) -> bool {
+    settings.iter().any(|(key, value)| {
+        is_secret_key(key) && value.as_str().is_some_and(|value| !value.trim().is_empty())
+    })
+}
+
+fn is_secret_key(key: &str) -> bool {
+    matches!(
+        key,
+        "apiKey" | "api_key" | "secret" | "token" | "accessToken" | "access_token"
+    )
+}
+
+fn map_settings_error(error: workspace::WorkspaceError) -> AppError {
+    match error {
+        workspace::WorkspaceError::Conflict => app_error("app.conflict"),
+        other => other.into(),
+    }
+}
+
+fn publish_settings(handle: &AppHandle) {
+    if let Some(store) = &handle.0.settings {
+        let settings = Settings {
+            revision: store.revision(),
+            values: store.snapshot(),
+        };
+        handle.state().emit(AppEvent::SettingsChanged { settings });
+    }
+}
+
+fn provider_error(code: &'static str) -> AppError {
+    AppError::new(ErrorCode::from_static(code))
+}
+
+async fn data_root(handle: &AppHandle) -> Result<WorkspaceRoot, AppError> {
+    Ok(WorkspaceRoot::open(&handle.0.data_directory).await?)
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn provider_ids_are_strict() {
+        assert!(valid_provider_id("OpenAI"));
+        assert!(valid_provider_id("local-1"));
+        assert!(!valid_provider_id("-openai"));
+        assert!(!valid_provider_id("open ai"));
+        assert!(!valid_provider_id("open/ai"));
+    }
+}

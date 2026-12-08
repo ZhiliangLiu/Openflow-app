@@ -347,13 +347,15 @@ async fn load_template_bytes(
 fn extract_provider_configs(settings: &Map<String, Value>) -> BTreeMap<String, Map<String, Value>> {
     let mut configs = BTreeMap::new();
     let nested_settings = settings.get("settings").and_then(Value::as_object);
-    let sources: [Option<&Value>; 6] = [
+    let sources: [Option<&Value>; 8] = [
         nested_settings.and_then(|map| map.get("providerConfigs")),
         settings.get("providerConfigs"),
         nested_settings.and_then(|map| map.get("providers")),
         settings.get("providers"),
         nested_settings.and_then(|map| map.get("mediaProviders")),
         settings.get("mediaProviders"),
+        settings.get("mediaProviderConfigs"),
+        nested_settings.and_then(|map| map.get("mediaProviderConfigs")),
     ];
     for source in sources.into_iter().flatten() {
         collect_provider_configs(source, &mut configs);

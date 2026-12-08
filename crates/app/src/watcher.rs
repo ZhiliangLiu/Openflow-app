@@ -10,7 +10,7 @@ pub(super) async fn watch_project(
             return;
         };
         let handle = AppHandle(shared);
-        let canvases = {
+        let (canvases, documents) = {
             let mut state = handle.state();
             let Some(project) = state
                 .project
@@ -26,10 +26,21 @@ pub(super) async fn watch_project(
                 .iter()
                 .map(|(id, canvas)| (*id, &canvas.path))
                 .collect::<Vec<_>>();
-            refresh_targets(&change, &paths, insensitive)
+            let document_paths = project
+                .documents
+                .values()
+                .map(|document| document.path())
+                .collect::<Vec<_>>();
+            (
+                refresh_targets(&change, &paths, insensitive),
+                refresh_document_targets(&change, &document_paths, insensitive),
+            )
         };
         for id in canvases {
             handle.refresh_external_change(id).await;
+        }
+        for path in documents {
+            handle.refresh_document_external_change(&path).await;
         }
     }
     if let Some(shared) = shared.upgrade() {
@@ -65,6 +76,21 @@ fn refresh_targets(
             .map(|(id, _)| *id)
             .collect(),
         workspace::WorkspaceChange::RescanRequired | _ => paths.iter().map(|(id, _)| *id).collect(),
+    }
+}
+
+fn refresh_document_targets(
+    change: &workspace::WorkspaceChange,
+    paths: &[WorkspacePath],
+    insensitive: bool,
+) -> Vec<WorkspacePath> {
+    match change {
+        workspace::WorkspaceChange::PathChanged(changed) => paths
+            .iter()
+            .filter(|path| path_matches(path.as_str(), changed.as_str(), insensitive))
+            .cloned()
+            .collect(),
+        workspace::WorkspaceChange::RescanRequired | _ => paths.to_vec(),
     }
 }
 

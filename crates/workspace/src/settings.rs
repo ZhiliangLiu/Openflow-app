@@ -164,15 +164,16 @@ impl SettingsStore {
         self.set_locked(path, value).await
     }
 
-    pub async fn watch(&self) -> Result<SettingsWatcher, WorkspaceError> {
-        crate::settings_watch::watch(self).await
-    }
-
-    async fn set_locked(&self, path: &[&str], value: Value) -> Result<(), WorkspaceError> {
-        if path.is_empty() {
-            return Err(WorkspaceError::InvalidSettingsValue);
+    pub async fn set_many_if(
+        &self,
+        expected: &SettingsRevision,
+        changes: Vec<(Vec<String>, Value)>,
+    ) -> Result<(), WorkspaceError> {
+        let _guard = self.state.write_lock.lock().await;
+        if &self.revision() != expected {
+            return Err(WorkspaceError::Conflict);
         }
-        let (current, current_revision) = read_settings(&self.state.workspace).await?;
+        let (mut updated, current_revision) = read_settings(&self.state.workspace).await?;
         let cached_revision = self
             .state
             .revision
@@ -182,8 +183,46 @@ impl SettingsStore {
         if cached_revision != current_revision {
             return Err(WorkspaceError::Conflict);
         }
-        let mut updated = current;
+        if changes.is_empty() {
+            return Ok(());
+        }
+        for (path, value) in changes {
+            if path.is_empty() || path.iter().any(String::is_empty) {
+                return Err(WorkspaceError::InvalidSettingsValue);
+            }
+            let segments: Vec<&str> = path.iter().map(String::as_str).collect();
+            apply_set(&mut updated, &segments, value)?;
+        }
+        self.write_settings_locked(updated, current_revision).await
+    }
+
+    pub async fn watch(&self) -> Result<SettingsWatcher, WorkspaceError> {
+        crate::settings_watch::watch(self).await
+    }
+
+    async fn set_locked(&self, path: &[&str], value: Value) -> Result<(), WorkspaceError> {
+        if path.is_empty() {
+            return Err(WorkspaceError::InvalidSettingsValue);
+        }
+        let (mut updated, current_revision) = read_settings(&self.state.workspace).await?;
+        let cached_revision = self
+            .state
+            .revision
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone();
+        if cached_revision != current_revision {
+            return Err(WorkspaceError::Conflict);
+        }
         apply_set(&mut updated, path, value)?;
+        self.write_settings_locked(updated, current_revision).await
+    }
+
+    async fn write_settings_locked(
+        &self,
+        updated: Map<String, Value>,
+        current_revision: Option<FileRevision>,
+    ) -> Result<(), WorkspaceError> {
         let mut bytes = serde_json::to_vec_pretty(&Value::Object(updated.clone()))
             .map_err(|_| WorkspaceError::InvalidSettingsValue)?;
         bytes.push(b'\n');
@@ -886,5 +925,112 @@ mod tests {
             value["settings"]["stores"]["openflow.projectList"]["sceneList"],
             serde_json::json!([])
         );
+    }
+
+    #[tokio::test]
+    async fn batch_settings_apply_in_order_and_preserve_siblings() {
+        let (directory, store) = temporary_store().await;
+        store
+            .set(
+                &["settings", "ui"],
+                serde_json::json!({"theme": "light", "language": "system"}),
+            )
+            .await
+            .expect("initial ui");
+        store
+            .set_many_if(
+                &store.revision(),
+                vec![
+                    (
+                        vec!["settings".into(), "ui".into(), "theme".into()],
+                        serde_json::json!("dark"),
+                    ),
+                    (vec!["unknownRoot".into()], serde_json::json!(true)),
+                    (
+                        vec!["settings".into(), "general".into(), "canvas".into()],
+                        serde_json::json!({"grid": 8}),
+                    ),
+                ],
+            )
+            .await
+            .expect("batch");
+        let value: Value = serde_json::from_slice(
+            &std::fs::read(directory.path().join("settings.json")).expect("read"),
+        )
+        .expect("json");
+        assert_eq!(value["settings"]["ui"]["theme"], "dark");
+        assert_eq!(value["settings"]["ui"]["language"], "system");
+        assert_eq!(value["unknownRoot"], true);
+        assert_eq!(value["settings"]["general"]["canvas"]["grid"], 8);
+    }
+
+    #[tokio::test]
+    async fn invalid_batch_does_not_write_earlier_changes() {
+        let (directory, store) = temporary_store().await;
+        let before = store.snapshot();
+        let result = store
+            .set_many_if(
+                &store.revision(),
+                vec![
+                    (vec!["settings".into(), "a".into()], serde_json::json!(1)),
+                    (
+                        vec!["settings".into(), "a".into(), "b".into()],
+                        serde_json::json!(2),
+                    ),
+                ],
+            )
+            .await;
+        assert!(matches!(result, Err(WorkspaceError::InvalidSettingsValue)));
+        assert_eq!(store.snapshot(), before);
+        assert!(!directory.path().join("settings.json").exists());
+    }
+
+    #[tokio::test]
+    async fn batch_settings_compare_disk_revision() {
+        let (directory, store) = temporary_store().await;
+        store
+            .set(&["ui"], serde_json::json!({"theme": "light"}))
+            .await
+            .expect("set");
+        let expected = store.revision();
+        std::fs::write(
+            directory.path().join("settings.json"),
+            br#"{"ui":{"theme":"external"}}"#,
+        )
+        .expect("external write");
+        let result = store
+            .set_many_if(
+                &expected,
+                vec![(vec!["ui".into(), "theme".into()], serde_json::json!("dark"))],
+            )
+            .await;
+        assert!(matches!(result, Err(WorkspaceError::Conflict)));
+        let value: Value = serde_json::from_slice(
+            &std::fs::read(directory.path().join("settings.json")).expect("read"),
+        )
+        .expect("json");
+        assert_eq!(value["ui"]["theme"], "external");
+    }
+
+    #[tokio::test]
+    async fn empty_batch_checks_revision_without_writing() {
+        let (directory, store) = temporary_store().await;
+        store
+            .set_many_if(&store.revision(), Vec::new())
+            .await
+            .expect("empty batch");
+        assert!(!directory.path().join("settings.json").exists());
+        store
+            .set(&["ui"], serde_json::json!({"theme": "light"}))
+            .await
+            .expect("set");
+        let expected = store.revision();
+        std::fs::write(
+            directory.path().join("settings.json"),
+            br#"{"ui":{"theme":"external"}}"#,
+        )
+        .expect("external write");
+        let result = store.set_many_if(&expected, Vec::new()).await;
+        assert!(matches!(result, Err(WorkspaceError::Conflict)));
     }
 }

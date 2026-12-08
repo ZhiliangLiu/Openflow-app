@@ -1,5 +1,8 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
+use std::time::Duration;
+
+use tokio::time::Instant;
 
 use agent::AgentError;
 use tokio::sync::oneshot;
@@ -9,6 +12,7 @@ use uuid::Uuid;
 use crate::*;
 
 const MAX_EXPIRED_AGENT_APPROVALS: usize = 256;
+const PROGRESS_WINDOW: Duration = Duration::from_millis(50);
 
 pub(crate) type QuestionValidator =
     Arc<dyn Fn(&QuestionAnswer) -> Result<(), AppError> + Send + Sync>;
@@ -21,6 +25,34 @@ struct TaskRecord {
     cancel_token: CancellationToken,
     on_cancel: Option<Arc<dyn Fn() + Send + Sync>>,
     project_id: Option<u64>,
+    last_published: Instant,
+    flush: Option<tokio::task::AbortHandle>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ApprovalKind {
+    Agent,
+    GenerationCost,
+}
+
+fn approval_kind(request: &ApprovalRequest) -> ApprovalKind {
+    match request {
+        ApprovalRequest::GenerationCost { .. } => ApprovalKind::GenerationCost,
+        ApprovalRequest::ProcessLaunch { .. }
+        | ApprovalRequest::NonLoopbackHttp { .. }
+        | ApprovalRequest::BundleInstall { .. }
+        | ApprovalRequest::BundleRemoval { .. }
+        | ApprovalRequest::RuntimeProbe { .. }
+        | ApprovalRequest::AgentCommand { .. }
+        | ApprovalRequest::AgentPatch { .. } => ApprovalKind::Agent,
+    }
+}
+
+fn approval_expired_error(kind: ApprovalKind) -> AppError {
+    match kind {
+        ApprovalKind::Agent => AgentError::ApprovalInvalid.into(),
+        ApprovalKind::GenerationCost => app_error("app.request_expired"),
+    }
 }
 
 struct PendingQuestionRecord {
@@ -35,6 +67,7 @@ struct PendingApprovalRecord {
     project_id: Option<u64>,
     execution_id: Option<u64>,
     approval: PendingApproval,
+    kind: ApprovalKind,
     responder: oneshot::Sender<Result<ApprovalDecision, AppError>>,
 }
 
@@ -46,6 +79,10 @@ pub(crate) struct TaskRegistry {
     pending_approvals: HashMap<ApprovalId, PendingApprovalRecord>,
     expired_agent_approvals: HashSet<ApprovalId>,
     expired_agent_approval_order: VecDeque<ApprovalId>,
+    expired_generation_approvals: HashSet<ApprovalId>,
+    expired_generation_approval_order: VecDeque<ApprovalId>,
+    node_last_published: HashMap<(CanvasId, NodeId), Instant>,
+    node_flush: HashMap<(CanvasId, NodeId), tokio::task::AbortHandle>,
 }
 
 impl TaskRegistry {
@@ -57,6 +94,24 @@ impl TaskRegistry {
                     self.expired_agent_approvals.remove(&oldest);
                 }
             }
+        }
+    }
+
+    fn record_expired_generation_approval(&mut self, id: ApprovalId) {
+        if self.expired_generation_approvals.insert(id.clone()) {
+            self.expired_generation_approval_order.push_back(id);
+            while self.expired_generation_approval_order.len() > MAX_EXPIRED_AGENT_APPROVALS {
+                if let Some(oldest) = self.expired_generation_approval_order.pop_front() {
+                    self.expired_generation_approvals.remove(&oldest);
+                }
+            }
+        }
+    }
+
+    fn record_expired_approval(&mut self, id: ApprovalId, kind: ApprovalKind) {
+        match kind {
+            ApprovalKind::Agent => self.record_expired_agent_approval(id),
+            ApprovalKind::GenerationCost => self.record_expired_generation_approval(id),
         }
     }
 }
@@ -151,6 +206,8 @@ impl AppHandle {
                 cancel_token: cancel.clone(),
                 on_cancel,
                 project_id,
+                last_published: Instant::now(),
+                flush: None,
             },
         );
         state.emit(AppEvent::TaskChanged { task: snapshot });
@@ -183,6 +240,10 @@ impl AppHandle {
         if let Some(progress) = progress {
             record.snapshot.progress = Some(progress);
         }
+        record.last_published = Instant::now();
+        if let Some(flush) = record.flush.take() {
+            flush.abort();
+        }
         let snapshot = record.snapshot.clone();
         state.emit(AppEvent::TaskChanged { task: snapshot });
         true
@@ -194,6 +255,9 @@ impl AppHandle {
         execution_id: u64,
         progress: TaskProgress,
     ) -> bool {
+        let now = Instant::now();
+        let weak = Arc::downgrade(&self.0);
+        let runtime = self.0.runtime.clone();
         let mut state = self.state();
         let Some(record) = state.tasks.tasks.get_mut(task_id) else {
             return false;
@@ -201,19 +265,58 @@ impl AppHandle {
         if record.execution_id != execution_id || is_terminal_state(&record.snapshot.state) {
             return false;
         }
-        match record.snapshot.state {
-            TaskState::Queued => record.snapshot.state = TaskState::Running,
-            TaskState::Running
-            | TaskState::Succeeded
-            | TaskState::Failed(_)
-            | TaskState::Cancelled
-            | TaskState::Interrupted
-            | TaskState::ResultUnknown(_) => {}
+        let was_queued = matches!(record.snapshot.state, TaskState::Queued);
+        if was_queued {
+            record.snapshot.state = TaskState::Running;
+        }
+        if !was_queued
+            && matches!(record.snapshot.state, TaskState::Running)
+            && now.duration_since(record.last_published) < PROGRESS_WINDOW
+        {
+            record.snapshot.progress = Some(progress);
+            if record.flush.is_none() {
+                let deadline = record.last_published + PROGRESS_WINDOW;
+                let task_id = task_id.clone();
+                let flush = runtime.spawn(async move {
+                    if let Some(delay) = deadline.checked_duration_since(Instant::now()) {
+                        tokio::time::sleep(delay).await;
+                    }
+                    let Some(shared) = weak.upgrade() else {
+                        return;
+                    };
+                    AppHandle(shared).flush_task_progress(&task_id, execution_id);
+                });
+                record.flush = Some(flush.abort_handle());
+            }
+            return true;
         }
         record.snapshot.progress = Some(progress);
+        record.last_published = now;
+        if let Some(flush) = record.flush.take() {
+            flush.abort();
+        }
         let snapshot = record.snapshot.clone();
         state.emit(AppEvent::TaskChanged { task: snapshot });
         true
+    }
+
+    fn flush_task_progress(&self, task_id: &TaskId, execution_id: u64) {
+        let mut state = self.state();
+        let Some(record) = state.tasks.tasks.get_mut(task_id) else {
+            return;
+        };
+        if record.execution_id != execution_id {
+            return;
+        }
+        record.flush = None;
+        if is_terminal_state(&record.snapshot.state)
+            || !matches!(record.snapshot.state, TaskState::Running)
+        {
+            return;
+        }
+        record.last_published = Instant::now();
+        let snapshot = record.snapshot.clone();
+        state.emit(AppEvent::TaskChanged { task: snapshot });
     }
 
     pub(crate) fn finish_task_execution(
@@ -232,6 +335,9 @@ impl AppHandle {
             }
             let label = task_state_label(&terminal_state);
             record.snapshot.state = terminal_state;
+            if let Some(flush) = record.flush.take() {
+                flush.abort();
+            }
             let snapshot = record.snapshot.clone();
             state.emit(AppEvent::TaskChanged { task: snapshot });
             let (questions, approvals) = clear_execution_interactions(&mut state, execution_id);
@@ -241,8 +347,8 @@ impl AppHandle {
         for responder in cleared_questions {
             drop(responder.send(Err(app_error("app.request_expired"))));
         }
-        for responder in cleared_approvals {
-            drop(responder.send(Err(agent::AgentError::ApprovalInvalid.into())));
+        for (responder, kind) in cleared_approvals {
+            drop(responder.send(Err(approval_expired_error(kind))));
         }
         committed
     }
@@ -274,6 +380,11 @@ impl AppHandle {
             if was_queued {
                 record.snapshot.state = TaskState::Cancelled;
             }
+            if is_terminal_state(&record.snapshot.state)
+                && let Some(flush) = record.flush.take()
+            {
+                flush.abort();
+            }
             let snapshot = record.snapshot.clone();
             state.emit(AppEvent::TaskChanged { task: snapshot });
             let (questions, approvals) = if was_queued {
@@ -292,8 +403,8 @@ impl AppHandle {
         for responder in cleared_questions {
             drop(responder.send(Err(app_error("app.request_expired"))));
         }
-        for responder in cleared_approvals {
-            drop(responder.send(Err(agent::AgentError::ApprovalInvalid.into())));
+        for (responder, kind) in cleared_approvals {
+            drop(responder.send(Err(approval_expired_error(kind))));
         }
         true
     }
@@ -384,6 +495,7 @@ impl AppHandle {
     ) {
         let id = ApprovalId::from_host(Uuid::new_v4().to_string());
         let (responder, receiver) = oneshot::channel();
+        let kind = approval_kind(&request);
         let approval = PendingApproval {
             id: id.clone(),
             project: project_summary,
@@ -397,6 +509,7 @@ impl AppHandle {
             PendingApprovalRecord {
                 project_id,
                 execution_id,
+                kind,
                 approval,
                 responder,
             },
@@ -451,9 +564,9 @@ impl AppHandle {
             let mut approvals = Vec::new();
             for id in approval_ids {
                 if let Some(record) = state.tasks.pending_approvals.remove(&id) {
-                    state.tasks.record_expired_agent_approval(id.clone());
+                    state.tasks.record_expired_approval(id.clone(), record.kind);
                     state.emit(AppEvent::ApprovalChanged { id });
-                    approvals.push(record.responder);
+                    approvals.push((record.responder, record.kind));
                 }
             }
             let cancel_tasks: Vec<(TaskId, u64)> = state
@@ -468,14 +581,14 @@ impl AppHandle {
                 .collect();
             (questions, approvals, cancel_tasks)
         };
+        for (task_id, execution_id) in cancel_tasks {
+            let _ = self.cancel_task_execution(&task_id, execution_id);
+        }
         for responder in questions {
             drop(responder.send(Err(app_error("app.request_expired"))));
         }
-        for responder in approvals {
-            drop(responder.send(Err(agent::AgentError::ApprovalInvalid.into())));
-        }
-        for (task_id, execution_id) in cancel_tasks {
-            let _ = self.cancel_task_execution(&task_id, execution_id);
+        for (responder, kind) in approvals {
+            drop(responder.send(Err(approval_expired_error(kind))));
         }
         self.refresh_connector_approvals();
     }
@@ -497,9 +610,9 @@ impl AppHandle {
             let mut approvals = Vec::new();
             for id in approval_ids {
                 if let Some(record) = state.tasks.pending_approvals.remove(&id) {
-                    state.tasks.record_expired_agent_approval(id.clone());
+                    state.tasks.record_expired_approval(id.clone(), record.kind);
                     state.emit(AppEvent::ApprovalChanged { id });
-                    approvals.push(record.responder);
+                    approvals.push((record.responder, record.kind));
                 }
             }
             let cancel_tasks: Vec<(TaskId, u64)> = state
@@ -514,13 +627,165 @@ impl AppHandle {
         for responder in questions {
             drop(responder.send(Err(app_error("app.request_expired"))));
         }
-        for responder in approvals {
-            drop(responder.send(Err(agent::AgentError::ApprovalInvalid.into())));
+        for (responder, kind) in approvals {
+            drop(responder.send(Err(approval_expired_error(kind))));
         }
         for (task_id, execution_id) in cancel_tasks {
             let _ = self.cancel_task_execution(&task_id, execution_id);
         }
         self.clear_all_connector_approvals();
+    }
+
+    pub fn pending_question(&self, id: &QuestionId) -> Option<PendingQuestion> {
+        self.state()
+            .tasks
+            .pending_questions
+            .get(id)
+            .map(|record| record.question.clone())
+    }
+
+    pub fn pending_approval(&self, id: &ApprovalId) -> Option<PendingApproval> {
+        {
+            let state = self.state();
+            if let Some(record) = state.tasks.pending_approvals.get(id) {
+                return Some(record.approval.clone());
+            }
+        }
+        self.connector_pending_approvals()
+            .into_iter()
+            .find(|approval| approval.id() == id)
+    }
+
+    pub(crate) fn emit_node_run_progress(
+        &self,
+        canvas: CanvasId,
+        node: NodeId,
+        run_state: NodeRunState,
+        progress_only: bool,
+    ) {
+        let now = Instant::now();
+        let key = (canvas, node.clone());
+        let weak = Arc::downgrade(&self.0);
+        let runtime = self.0.runtime.clone();
+        let mut state = self.state();
+        {
+            let Some(project) = state.project.as_mut() else {
+                return;
+            };
+            if !project.canvases.contains_key(&canvas) {
+                return;
+            }
+            project.node_runs.insert(key.clone(), run_state.clone());
+        }
+        let last = state.tasks.node_last_published.get(&key).copied();
+        let running = matches!(run_state, NodeRunState::Running { .. });
+        if progress_only
+            && running
+            && last.is_some_and(|published| now.duration_since(published) < PROGRESS_WINDOW)
+        {
+            if let std::collections::hash_map::Entry::Vacant(entry) =
+                state.tasks.node_flush.entry(key.clone())
+            {
+                let published = last.unwrap_or(now);
+                let deadline = published + PROGRESS_WINDOW;
+                let flush_key = key;
+                let flush = runtime.spawn(async move {
+                    if let Some(delay) = deadline.checked_duration_since(Instant::now()) {
+                        tokio::time::sleep(delay).await;
+                    }
+                    let Some(shared) = weak.upgrade() else {
+                        return;
+                    };
+                    AppHandle(shared).flush_node_run(flush_key);
+                });
+                entry.insert(flush.abort_handle());
+            }
+            return;
+        }
+        if !running {
+            if let Some(flush) = state.tasks.node_flush.remove(&key) {
+                flush.abort();
+            }
+            state.tasks.node_last_published.remove(&key);
+        } else {
+            state.tasks.node_last_published.insert(key.clone(), now);
+            if let Some(flush) = state.tasks.node_flush.remove(&key) {
+                flush.abort();
+            }
+        }
+        state.emit(AppEvent::NodeRunChanged {
+            canvas,
+            node,
+            state: run_state,
+        });
+    }
+
+    fn flush_node_run(&self, key: (CanvasId, NodeId)) {
+        let mut state = self.state();
+        state.tasks.node_flush.remove(&key);
+        let Some(project) = state.project.as_ref() else {
+            return;
+        };
+        if !project.canvases.contains_key(&key.0) {
+            return;
+        }
+        let Some(run_state) = project.node_runs.get(&key).cloned() else {
+            return;
+        };
+        if !matches!(run_state, NodeRunState::Running { .. }) {
+            return;
+        }
+        state
+            .tasks
+            .node_last_published
+            .insert(key.clone(), Instant::now());
+        state.emit(AppEvent::NodeRunChanged {
+            canvas: key.0,
+            node: key.1,
+            state: run_state,
+        });
+    }
+
+    pub(crate) fn register_generation_cost_approval(
+        &self,
+        project_id: u64,
+        summary: ProjectSummary,
+        task_id: TaskId,
+        execution_id: u64,
+        request: ApprovalRequest,
+    ) -> (
+        ApprovalId,
+        oneshot::Receiver<Result<ApprovalDecision, AppError>>,
+    ) {
+        let id = ApprovalId::from_host(Uuid::new_v4().to_string());
+        let (responder, receiver) = oneshot::channel();
+        let kind = approval_kind(&request);
+        let approval = PendingApproval {
+            id: id.clone(),
+            project: Some(summary),
+            task: Some(task_id.clone()),
+            session: None,
+            request,
+        };
+        let mut state = self.state();
+        state.tasks.pending_approvals.insert(
+            id.clone(),
+            PendingApprovalRecord {
+                project_id: Some(project_id),
+                execution_id: Some(execution_id),
+                approval,
+                kind,
+                responder,
+            },
+        );
+        state.emit(AppEvent::ApprovalChanged { id: id.clone() });
+        drop(state);
+        logging::info!(
+            approval_id = %id,
+            task_id = %task_id,
+            "generation cost approval registered"
+        );
+        (id, receiver)
     }
 
     pub fn task(&self, task: &TaskId) -> Option<TaskSnapshot> {
@@ -600,42 +865,45 @@ impl AppHandle {
         decision: ApprovalDecision,
     ) -> Result<(), AppError> {
         enum Lookup {
-            Agent(oneshot::Sender<Result<ApprovalDecision, AppError>>),
-            ExpiredAgent,
+            Pending(ApprovalResponder, ApprovalKind),
+            Expired(ApprovalKind),
             Connector,
         }
         let lookup = {
             let mut state = self.state();
             let current_project_id = state.project.as_ref().map(|project| project.id);
             if let Some(record) = state.tasks.pending_approvals.get(&id) {
+                let kind = record.kind;
                 if record.project_id.is_some() && record.project_id != current_project_id {
                     if let Some(removed) = state.tasks.pending_approvals.remove(&id) {
-                        state.tasks.record_expired_agent_approval(id.clone());
+                        state.tasks.record_expired_approval(id.clone(), kind);
                         state.emit(AppEvent::ApprovalChanged { id: id.clone() });
-                        drop(removed.responder);
+                        drop(removed.responder.send(Err(approval_expired_error(kind))));
                     }
-                    Lookup::ExpiredAgent
+                    Lookup::Expired(kind)
                 } else if let Some(removed) = state.tasks.pending_approvals.remove(&id) {
-                    state.tasks.record_expired_agent_approval(id.clone());
+                    state.tasks.record_expired_approval(id.clone(), kind);
                     state.emit(AppEvent::ApprovalChanged { id: id.clone() });
-                    Lookup::Agent(removed.responder)
+                    Lookup::Pending(removed.responder, kind)
                 } else {
-                    Lookup::ExpiredAgent
+                    Lookup::Expired(kind)
                 }
             } else if state.tasks.expired_agent_approvals.contains(&id) {
-                Lookup::ExpiredAgent
+                Lookup::Expired(ApprovalKind::Agent)
+            } else if state.tasks.expired_generation_approvals.contains(&id) {
+                Lookup::Expired(ApprovalKind::GenerationCost)
             } else {
                 Lookup::Connector
             }
         };
         match lookup {
-            Lookup::Agent(responder) => {
-                if responder.send(Ok(decision)).is_err() {
-                    return Err(AgentError::ApprovalInvalid.into());
-                }
+            Lookup::Pending(responder, kind) => {
+                responder
+                    .send(Ok(decision))
+                    .map_err(|_| approval_expired_error(kind))?;
                 Ok(())
             }
-            Lookup::ExpiredAgent => Err(AgentError::ApprovalInvalid.into()),
+            Lookup::Expired(kind) => Err(approval_expired_error(kind)),
             Lookup::Connector => self.answer_connector_approval_sync(id, decision),
         }
     }
@@ -644,7 +912,10 @@ impl AppHandle {
 fn clear_execution_interactions(
     state: &mut State,
     execution_id: u64,
-) -> (Vec<QuestionResponder>, Vec<ApprovalResponder>) {
+) -> (
+    Vec<QuestionResponder>,
+    Vec<(ApprovalResponder, ApprovalKind)>,
+) {
     let question_ids: Vec<QuestionId> = state
         .tasks
         .pending_questions
@@ -669,9 +940,9 @@ fn clear_execution_interactions(
     let mut approvals = Vec::new();
     for id in approval_ids {
         if let Some(record) = state.tasks.pending_approvals.remove(&id) {
-            state.tasks.record_expired_agent_approval(id.clone());
+            state.tasks.record_expired_approval(id.clone(), record.kind);
             state.emit(AppEvent::ApprovalChanged { id });
-            approvals.push(record.responder);
+            approvals.push((record.responder, record.kind));
         }
     }
     (questions, approvals)
@@ -812,16 +1083,8 @@ mod tests {
 
         let task_id = TaskId::new();
         let reg = handle.register_task(task_id.clone(), None, TaskState::Running, None);
-        for step in 0..300u64 {
-            assert!(
-                handle.update_task_progress(
-                    &task_id,
-                    reg.execution_id,
-                    TaskProgress::new(task_id.clone())
-                        .with_completed(step)
-                        .with_total(300),
-                )
-            );
+        for _ in 0..300u64 {
+            handle.register_task(TaskId::new(), None, TaskState::Running, None);
         }
 
         let approval_req = ApprovalRequest::AgentCommand {

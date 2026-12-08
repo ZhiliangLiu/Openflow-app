@@ -1578,6 +1578,18 @@ pub struct ProviderBalance {
     pub total_recharge: Option<f64>,
 }
 
+impl ProviderBalance {
+    pub fn new(balance: f64, unit: impl Into<String>, key_balance: KeyBalance) -> Self {
+        Self {
+            balance,
+            unit: unit.into(),
+            key_balance,
+            total_consumption: None,
+            total_recharge: None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 #[non_exhaustive]
 pub struct PriceReference {

@@ -394,6 +394,9 @@ pub struct ProviderBalance {
     pub total_consumption: Option<f64>,
     pub total_recharge: Option<f64>,
 }
+impl ProviderBalance {
+    pub fn new(balance: f64, unit: impl Into<String>, key_balance: KeyBalance) -> Self;
+}
 
 pub struct MediaProviderConfig {
     pub id: String,
