@@ -156,6 +156,30 @@ fn unmeasured_node_reports_measured_size_once(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn provisional_size_does_not_constrain_initial_layout(cx: &mut TestAppContext) {
+    let mut provisional = node("provisional", 10.0, 10.0, 120.0, 60.0);
+    provisional.size_is_provisional = true;
+    let mut unmeasured = GraphNode::default();
+    unmeasured.id = NodeId::new("unmeasured");
+    unmeasured.position = Point::new(200.0, 10.0);
+    let (host, cx) = open_host(cx, vec![provisional, unmeasured], vec![]);
+
+    host.read_with(cx, |host, _| {
+        let events = host.events.borrow();
+        let measured = |node: &str| {
+            events.iter().find_map(|event| match event {
+                node_graph::GraphEvent::NodeMeasured(id, size) if id.as_str() == node => {
+                    Some(*size)
+                }
+                _ => None,
+            })
+        };
+        assert!(measured("unmeasured").is_some());
+        assert_eq!(measured("provisional"), measured("unmeasured"));
+    });
+}
+
+#[gpui_kit::test]
 fn missing_theme_warns_once_and_renders(cx: &mut TestAppContext) {
     let (rendered, events) = capture(|| {
         let (host, cx) =

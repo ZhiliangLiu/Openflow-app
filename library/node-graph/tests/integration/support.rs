@@ -1,5 +1,6 @@
 use std::fmt;
 use std::sync::Arc;
+use std::sync::LazyLock;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
@@ -16,6 +17,7 @@ use node_graph::PortId;
 use node_graph::PortRef;
 use node_graph::PortSide;
 use node_graph::Size;
+use tracing::Dispatch;
 use tracing::Event;
 use tracing::Level;
 use tracing::Metadata;
@@ -25,6 +27,7 @@ use tracing::level_filters::LevelFilter;
 use tracing::span::Attributes;
 use tracing::span::Id;
 use tracing::span::Record;
+use tracing::subscriber::NoSubscriber;
 use tracing::subscriber::Subscriber;
 
 #[derive(Clone, Debug)]
@@ -35,6 +38,9 @@ pub struct RecordedEvent {
 }
 
 pub fn capture<R>(run: impl FnOnce() -> R) -> (R, Vec<RecordedEvent>) {
+    static UNCAPTURED_DISPATCH: LazyLock<Dispatch> =
+        LazyLock::new(|| Dispatch::new(NoSubscriber::default()));
+    LazyLock::force(&UNCAPTURED_DISPATCH);
     let subscriber = RecordingSubscriber::default();
     let events = subscriber.events.clone();
     let result = tracing::subscriber::with_default(subscriber, run);

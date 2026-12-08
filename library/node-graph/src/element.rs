@@ -80,6 +80,7 @@ pub(crate) type ConnectionValidator = Rc<dyn Fn(&PortRef, &PortRef) -> bool>;
 pub(crate) type DetailResolver = Rc<dyn Fn(f32) -> DetailLevel>;
 pub(crate) type NodeRenderer =
     Rc<dyn Fn(&NodeId, DetailLevel, &mut Window, &mut App) -> AnyElement>;
+type NodeColorResolver = Rc<dyn Fn(&NodeId, &App) -> Hsla>;
 
 const PADDING_TOLERANCE: f32 = 0.5;
 pub(crate) const VIEWPORT_SETTLE_DURATION: Duration = Duration::from_millis(120);
@@ -98,6 +99,7 @@ pub struct NodeGraph {
     validator: Option<ConnectionValidator>,
     detail_level: Option<DetailResolver>,
     node_renderer: Option<NodeRenderer>,
+    far_zoom_blocks: Option<(f32, NodeColorResolver)>,
     controller: Option<GraphController>,
     edge_presentation: EdgePresentation,
 }
@@ -114,6 +116,7 @@ impl NodeGraph {
             validator: None,
             detail_level: None,
             node_renderer: None,
+            far_zoom_blocks: None,
             controller: None,
             edge_presentation: EdgePresentation::default(),
         }
@@ -160,6 +163,15 @@ impl NodeGraph {
         renderer: impl Fn(&NodeId, DetailLevel, &mut Window, &mut App) -> AnyElement + 'static,
     ) -> Self {
         self.node_renderer = Some(Rc::new(renderer));
+        self
+    }
+
+    pub fn far_zoom_blocks(
+        mut self,
+        max_zoom: f32,
+        color_of: impl Fn(&NodeId, &App) -> Hsla + 'static,
+    ) -> Self {
+        self.far_zoom_blocks = Some((max_zoom, Rc::new(color_of)));
         self
     }
 
@@ -215,6 +227,7 @@ impl IntoElement for NodeGraph {
                 validator: self.validator,
                 detail_level: self.detail_level,
                 node_renderer: self.node_renderer,
+                far_zoom_blocks: self.far_zoom_blocks,
                 controller: self.controller,
                 edge_presentation: self.edge_presentation,
             })
@@ -231,6 +244,7 @@ pub(crate) struct GraphCanvas {
     validator: Option<ConnectionValidator>,
     detail_level: Option<DetailResolver>,
     node_renderer: Option<NodeRenderer>,
+    far_zoom_blocks: Option<(f32, NodeColorResolver)>,
     controller: Option<GraphController>,
     edge_presentation: EdgePresentation,
 }
@@ -243,9 +257,13 @@ pub(crate) struct CanvasFrame {
     theme: AppTheme,
     preview: Preview,
     nodes: Vec<PaintedNode>,
+    batched_frames: render::FrameBatches,
+    batched_ports: Vec<PixelPoint>,
     edges: Vec<PaintedEdge>,
     rem_size: Pixels,
     edge_skip_warned: Rc<Cell<bool>>,
+    edge_batch_warned: Rc<Cell<bool>>,
+    node_batch_warned: Rc<Cell<bool>>,
     edge_visible: bool,
     animate_edges: bool,
     edge_flow_phase_px: f32,
@@ -274,6 +292,8 @@ struct CanvasState {
     theme_missing_warned: bool,
     created_logged: bool,
     edge_skip_warned: Rc<Cell<bool>>,
+    edge_batch_warned: Rc<Cell<bool>>,
+    node_batch_warned: Rc<Cell<bool>>,
     key_inputs: KeyInputs,
     key_subscription: Option<Subscription>,
     last_viewport: Option<Viewport>,
@@ -293,6 +313,8 @@ impl Default for CanvasState {
             theme_missing_warned: false,
             created_logged: false,
             edge_skip_warned: Rc::new(Cell::new(false)),
+            edge_batch_warned: Rc::new(Cell::new(false)),
+            node_batch_warned: Rc::new(Cell::new(false)),
             key_inputs: Rc::new(RefCell::new(None)),
             key_subscription: None,
             last_viewport: None,
@@ -385,7 +407,21 @@ impl Element for GraphCanvas {
                 {
                     warn!(count = 1, "grid path skipped, painted dots individually");
                 }
-                if frame.edge_visible {
+                if frame.edge_visible
+                    && !render::paint_edge_batch(
+                        frame
+                            .edges
+                            .iter()
+                            .filter(|edge| !edge.active)
+                            .map(|edge| &edge.geometry),
+                        inputs.viewport,
+                        frame.bounds.origin,
+                        edge_width,
+                        frame.inactive_edge_color,
+                        window,
+                    )
+                {
+                    let mut skipped = 0;
                     for edge in frame.edges.iter().filter(|edge| !edge.active) {
                         if !render::paint_edge(
                             &edge.geometry,
@@ -394,10 +430,15 @@ impl Element for GraphCanvas {
                             edge_width,
                             frame.inactive_edge_color,
                             window,
-                        ) && !frame.edge_skip_warned.replace(true)
-                        {
-                            warn!(count = 1, "edge path skipped");
+                        ) {
+                            skipped += 1;
                         }
+                    }
+                    if !frame.edge_batch_warned.replace(true) {
+                        warn!(
+                            skipped,
+                            "edge batch path failed, painted inactive edges individually"
+                        );
                     }
                 }
                 for edge in frame.edges.iter().filter(|edge| edge.active) {
@@ -424,6 +465,15 @@ impl Element for GraphCanvas {
                     if !painted && !frame.edge_skip_warned.replace(true) {
                         warn!(count = 1, "edge path skipped");
                     }
+                }
+                if !render::paint_node_batches(
+                    &frame.batched_frames,
+                    &frame.batched_ports,
+                    &frame.theme,
+                    window,
+                ) && !frame.node_batch_warned.replace(true)
+                {
+                    warn!("node path skipped, painted the affected batch individually");
                 }
                 for node in &mut frame.nodes {
                     render::paint_node_frame(node.frame, zoom, node.selected, &frame.theme, window);
@@ -551,9 +601,30 @@ impl GraphCanvas {
         let preview = state.interaction.borrow().preview().clone();
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
 
-        let (node_data, painted_edges) = {
+        let far_zoom_color = self
+            .far_zoom_blocks
+            .as_ref()
+            .filter(|(max_zoom, _)| viewport.zoom < *max_zoom)
+            .map(|(_, color_of)| color_of);
+        let mut batched_ports = Vec::new();
+        let mut batched_frames = render::FrameBatches::new();
+        let (node_data, painted_edges, visible_node_count) = {
             let data = self.graph.read(cx);
             let mut node_ids = data.nodes_in(visible);
+            let visible_node_count = node_ids.len();
+            if let Some(color_of) = far_zoom_color {
+                let (per_node, batched) =
+                    partition_visible_nodes(node_ids, &self.selection, &preview);
+                node_ids = per_node;
+                batched_frames = render::group_frames_by_color(batched.iter().filter_map(|id| {
+                    let node = data.node(id)?;
+                    let frame = node_bounds(bounds.origin, viewport, node.position, node.size);
+                    batched_ports.extend(node.ports.iter().map(|port| {
+                        port_screen(node.position, node.size, port, bounds.origin, viewport)
+                    }));
+                    Some((color_of(id, cx), frame))
+                }));
+            }
             data.draw_order(&mut node_ids, &self.selection);
             let nodes: Vec<GraphNode> = node_ids
                 .iter()
@@ -593,7 +664,7 @@ impl GraphCanvas {
                     Some(PaintedEdge { geometry, active })
                 })
                 .collect();
-            (nodes, edges)
+            (nodes, edges, visible_node_count)
         };
 
         let now = cx.background_executor().now();
@@ -665,6 +736,10 @@ impl GraphCanvas {
         let mut painted_nodes = Vec::with_capacity(node_data.len());
         for node in &node_data {
             let (position, size) = preview_geometry(node, &preview);
+            let preview_resized = preview
+                .resized
+                .as_ref()
+                .is_some_and(|(id, _)| id == &node.id);
             let selected = self.selection.contains_node(&node.id);
             let frame = node_bounds(bounds.origin, viewport, position, size);
             let content_origin = point(
@@ -680,7 +755,8 @@ impl GraphCanvas {
                 Some(renderer) => renderer(&node.id, level, window, cx),
                 None => div().size_full().into_any_element(),
             };
-            let available = match size {
+            let layout_size = size.filter(|_| preview_resized || !node.size_is_provisional);
+            let available = match layout_size {
                 Some(size) => PixelSize::new(
                     AvailableSpace::Definite(px(
                         (size.width - padding * 2.0).max(0.0) * viewport.zoom
@@ -704,13 +780,12 @@ impl GraphCanvas {
             let resolved_size = size.unwrap_or_default();
             let size_differs = (measured.width - resolved_size.width).abs() > PADDING_TOLERANCE
                 || (measured.height - resolved_size.height).abs() > PADDING_TOLERANCE;
-            let preview_resized = matches!(&preview.resized, Some((id, _)) if id == &node.id);
             let last_reported = state.measured.get(&node.id);
             let report_differs = last_reported.is_none_or(|last| {
                 (last.width - measured.width).abs() > PADDING_TOLERANCE
                     || (last.height - measured.height).abs() > PADDING_TOLERANCE
             });
-            if !preview_resized && node.size.is_none_or(|_| size_differs) && report_differs {
+            if !preview_resized && (layout_size.is_none() || size_differs) && report_differs {
                 state.measured.insert(node.id.clone(), measured);
                 let handler = self.on_event.clone();
                 let id = node.id.clone();
@@ -760,7 +835,7 @@ impl GraphCanvas {
             state.key_subscription = Some(subscription);
         }
         trace!(
-            visible_nodes = painted_nodes.len(),
+            visible_nodes = visible_node_count,
             visible_edges = painted_edges.len(),
             zoom = viewport.zoom,
             "node graph frame"
@@ -773,9 +848,13 @@ impl GraphCanvas {
             theme,
             preview,
             nodes: painted_nodes,
+            batched_frames,
+            batched_ports,
             edges: painted_edges,
             rem_size,
             edge_skip_warned: state.edge_skip_warned.clone(),
+            edge_batch_warned: state.edge_batch_warned.clone(),
+            node_batch_warned: state.node_batch_warned.clone(),
             edge_visible: self.edge_presentation.visible(),
             animate_edges,
             edge_flow_phase_px: state.edge_flow_phase_px,
@@ -830,6 +909,18 @@ fn issue_reason(issue: ConfigIssue) -> &'static str {
         ConfigIssue::ConnectionRadius => "connection_radius",
         ConfigIssue::Viewport => "viewport",
     }
+}
+
+fn partition_visible_nodes(
+    nodes: Vec<NodeId>,
+    selection: &Selection,
+    preview: &Preview,
+) -> (Vec<NodeId>, Vec<NodeId>) {
+    nodes.into_iter().partition(|id| {
+        selection.contains_node(id)
+            || preview.moved.contains_key(id)
+            || preview.resized.as_ref().is_some_and(|(node, _)| node == id)
+    })
 }
 
 fn node_bounds(
@@ -968,6 +1059,32 @@ mod tests {
             ],
             ..GraphNode::default()
         }
+    }
+
+    #[test]
+    fn keeps_selected_moved_and_resized_nodes_out_of_batches() {
+        let selected = NodeId::new("selected");
+        let moved = NodeId::new("moved");
+        let resized = NodeId::new("resized");
+        let first = NodeId::new("first");
+        let second = NodeId::new("second");
+        let selection = Selection::new([selected.clone()], []);
+        let preview = Preview {
+            moved: HashMap::from([(moved.clone(), Point::new(10.0, 20.0))]),
+            resized: Some((resized.clone(), Size::new(100.0, 50.0))),
+            ..Preview::default()
+        };
+        let visible = vec![
+            first.clone(),
+            selected.clone(),
+            moved.clone(),
+            second.clone(),
+            resized.clone(),
+        ];
+        assert_eq!(
+            partition_visible_nodes(visible, &selection, &preview),
+            (vec![selected, moved, resized], vec![first, second])
+        );
     }
 
     #[test]

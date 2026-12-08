@@ -19,8 +19,8 @@ use node_graph::{
 };
 use rust_i18n::t;
 
-use crate::canvas::node_card::{NodeCardAction, NodeCardRenderer, ThumbnailCache};
-use crate::canvas::projection::{CanvasProjection, ReferenceIndex};
+use crate::canvas::node_card::{NodeCardAction, NodeCardRenderer, ThumbnailCache, run_state_color};
+use crate::canvas::projection::{COLOR_BLOCK_MAX_ZOOM, CanvasProjection, ReferenceIndex};
 use crate::shell::root::control_size;
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 
@@ -397,8 +397,13 @@ impl CanvasPanel {
                 cx.notify();
             }
             GraphEvent::NodeMeasured(id, size) => {
-                if let Ok(id) = app::NodeId::parse(id.as_str()) {
-                    self.projection.borrow_mut().apply_node_measured(&id, size);
+                if let Ok(id) = app::NodeId::parse(id.as_str())
+                    && self
+                        .projection
+                        .borrow_mut()
+                        .apply_node_measured(&id, size, &self.graph, cx)
+                {
+                    cx.notify();
                 }
             }
             GraphEvent::NodeHovered(node) => {
@@ -709,6 +714,7 @@ impl CanvasPanel {
 
     fn graph_element(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let projection = Rc::clone(&self.projection);
+        let color_projection = Rc::clone(&self.projection);
         let zoom = self.viewport.zoom;
         let node_card = self.node_card.clone();
         let mut config = GraphConfig::default();
@@ -729,6 +735,14 @@ impl CanvasPanel {
         .controller(&self.controller)
         .detail_level(CanvasProjection::detail_level)
         .edge_presentation(presentation)
+        .far_zoom_blocks(COLOR_BLOCK_MAX_ZOOM, move |id, cx| {
+            let projection = color_projection.borrow();
+            let run_state = app::NodeId::parse(id.as_str())
+                .ok()
+                .and_then(|id| projection.view_model(&id))
+                .and_then(|view| view.run_state.as_ref());
+            run_state_color(cx.global::<theme::AppTheme>(), run_state)
+        })
         .node_renderer(move |id, _detail, window, cx| {
             let Ok(app_id) = app::NodeId::parse(id.as_str()) else {
                 return div().into_any_element();

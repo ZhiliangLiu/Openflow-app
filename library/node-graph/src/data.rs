@@ -82,7 +82,7 @@ impl GraphData {
             let sequence = sequence as u32;
             let rect = node_rect(&node);
             data.node_index.insert(node.id.clone(), rect, sequence);
-            data.set_ports(&node, sequence);
+            Self::set_ports(&mut data.port_grid, &node, sequence);
             data.node_indices.insert(node.id.clone(), data.nodes.len());
             data.nodes.push(NodeRecord {
                 node,
@@ -162,7 +162,7 @@ impl GraphData {
                         }
                         if geometry_changed || old.sequence != sequence {
                             self.node_index.update(&node.id, rect, sequence);
-                            self.set_ports(&node, sequence);
+                            Self::set_ports(&mut self.port_grid, &node, sequence);
                         }
                         old.node = node;
                         old.sequence = sequence;
@@ -173,7 +173,7 @@ impl GraphData {
                 }
                 None => {
                     self.node_index.insert(node.id.clone(), rect, sequence);
-                    self.set_ports(&node, sequence);
+                    Self::set_ports(&mut self.port_grid, &node, sequence);
                     dirty_nodes.insert(node.id.clone());
                     changed_nodes += 1;
                     NodeRecord {
@@ -277,6 +277,48 @@ impl GraphData {
             changed_nodes,
             removed_nodes, changed_edges, removed_edges, "graph projection updated"
         );
+    }
+
+    pub fn set_node_measured_size(&mut self, id: &NodeId, size: Size) -> bool {
+        if !valid_size(size) {
+            return false;
+        }
+        let Some(record) = self
+            .node_indices
+            .get(id)
+            .and_then(|index| self.nodes.get_mut(*index))
+        else {
+            return false;
+        };
+        let geometry_changed = record.node.size != Some(size);
+        if !geometry_changed && !record.node.size_is_provisional {
+            return false;
+        }
+        record.node.size = Some(size);
+        record.node.size_is_provisional = false;
+        if geometry_changed {
+            record.rect = node_rect(&record.node);
+            self.node_index.update(id, record.rect, record.sequence);
+            Self::set_ports(&mut self.port_grid, &record.node, record.sequence);
+            for edge_id in self.edges_of_node.get(id).into_iter().flatten() {
+                let Some(&index) = self.edge_indices.get(edge_id) else {
+                    continue;
+                };
+                let Some(geometry) = self
+                    .edges
+                    .get(index)
+                    .and_then(|record| self.compute_geometry(&record.edge))
+                else {
+                    continue;
+                };
+                if let Some(record) = self.edges.get_mut(index) {
+                    self.edge_index
+                        .update(edge_id, geometry.bounds, record.sequence);
+                    record.geometry = Some(geometry);
+                }
+            }
+        }
+        true
     }
 
     pub(crate) fn node(&self, id: &NodeId) -> Option<&GraphNode> {
@@ -472,9 +514,9 @@ impl GraphData {
         }
     }
 
-    fn set_ports(&mut self, node: &GraphNode, sequence: u32) {
+    fn set_ports(port_grid: &mut PortGrid, node: &GraphNode, sequence: u32) {
         let Some(size) = node.size else {
-            self.port_grid.remove_node(&node.id);
+            port_grid.remove_node(&node.id);
             return;
         };
         let ports = node
@@ -493,7 +535,7 @@ impl GraphData {
                 )
             })
             .collect();
-        self.port_grid.set_node_ports(&node.id, ports);
+        port_grid.set_node_ports(&node.id, ports);
     }
 
     fn compute_geometry(&self, edge: &GraphEdge) -> Option<EdgeGeometry> {
@@ -624,15 +666,11 @@ fn valid_geometry(node: &GraphNode) -> bool {
     if !node.position.x.is_finite() || !node.position.y.is_finite() {
         return false;
     }
-    if let Some(size) = node.size
-        && (!size.width.is_finite()
-            || !size.height.is_finite()
-            || size.width < 0.0
-            || size.height < 0.0)
-    {
-        return false;
-    }
-    node.ports.iter().all(|port| port.offset.is_finite())
+    node.size.is_none_or(valid_size) && node.ports.iter().all(|port| port.offset.is_finite())
+}
+
+fn valid_size(size: Size) -> bool {
+    size.width.is_finite() && size.height.is_finite() && size.width >= 0.0 && size.height >= 0.0
 }
 
 fn node_rect(node: &GraphNode) -> Rect {
@@ -649,6 +687,7 @@ mod tests {
             id: NodeId::new(id),
             position: Point::new(x, y),
             size: Some(Size::new(width, height)),
+            size_is_provisional: false,
             layer: 0,
             ports: Vec::new(),
             resizable: false,
@@ -758,6 +797,46 @@ mod tests {
             data.edge_at(Point::new(200.0, 125.0), 2.0),
             Some(EdgeId::new("e"))
         );
+    }
+
+    #[test]
+    fn measured_node_size_updates_bounds_ports_and_connected_edges() {
+        let mut source = node("a", 0.0, 0.0, 120.0, 60.0);
+        source.size_is_provisional = true;
+        source.ports = vec![port("out", PortSide::Right)];
+        let mut target = node("b", 300.0, 0.0, 120.0, 60.0);
+        target.ports = vec![port("in", PortSide::Left)];
+        let edge = edge("e", ("a", "out"), ("b", "in"));
+        let edge_id = edge.id.clone();
+        let source_id = source.id.clone();
+        let source_port = edge.from.clone();
+        let mut data = GraphData::new(vec![source, target], vec![edge]);
+
+        let measured = Size::new(220.0, 100.0);
+        assert!(data.set_node_measured_size(&source_id, measured));
+        assert_eq!(
+            data.node(&source_id).and_then(|node| node.size),
+            Some(measured)
+        );
+        assert_eq!(
+            data.node(&source_id).map(|node| node.size_is_provisional),
+            Some(false)
+        );
+        assert_eq!(
+            data.node_rect(&source_id),
+            Some(Rect::new(Point::default(), measured))
+        );
+        assert_eq!(data.nearest_port(Point::new(120.0, 25.0), 1.0, None), None);
+        let new_anchor = Point::new(220.0, 25.0);
+        assert_eq!(
+            data.nearest_port(new_anchor, 1.0, None).map(|hit| hit.port),
+            Some(source_port)
+        );
+        assert_eq!(
+            data.edge_geometry(&edge_id).map(|geometry| geometry.from),
+            Some(new_anchor)
+        );
+        assert!(!data.set_node_measured_size(&source_id, measured));
     }
 
     #[test]

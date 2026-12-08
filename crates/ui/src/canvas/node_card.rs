@@ -15,7 +15,7 @@ use gpui_kit::*;
 use rust_i18n::t;
 
 use crate::canvas::nodes::{self, NodeKind};
-use crate::canvas::projection::{NodeViewModel, ZoomTier};
+use crate::canvas::projection::{COLOR_BLOCK_SIZE, NodeViewModel, ZoomTier};
 use crate::shell::root::control_size;
 
 const THUMBNAIL_CACHE_CAPACITY: usize = 64;
@@ -23,8 +23,6 @@ const THUMBNAIL_BUCKET_PX: u16 = 160;
 const THUMBNAIL_HEIGHT_PX: f32 = 120.0;
 const CARD_WIDTH_PX: f32 = 220.0;
 const SIMPLIFIED_CARD_WIDTH_PX: f32 = 160.0;
-const COLOR_BLOCK_WIDTH_PX: f32 = 120.0;
-const COLOR_BLOCK_HEIGHT_PX: f32 = 60.0;
 const STATUS_DOT_PX: f32 = 8.0;
 const PORT_DOT_PX: f32 = 6.0;
 const STATUS_PULSE_MILLIS: u64 = 1400;
@@ -247,8 +245,8 @@ impl NodeCardRenderer {
         let status_color = run_state_color(app_theme, view.run_state.as_ref());
         match tier {
             ZoomTier::ColorBlock => div()
-                .w(px(COLOR_BLOCK_WIDTH_PX))
-                .h(px(COLOR_BLOCK_HEIGHT_PX))
+                .w(px(COLOR_BLOCK_SIZE.width))
+                .h(px(COLOR_BLOCK_SIZE.height))
                 .rounded(radius)
                 .bg(status_color)
                 .into_any_element(),
@@ -529,7 +527,7 @@ fn run_state_pulses(state: Option<&app::NodeRunState>) -> f32 {
     }
 }
 
-fn run_state_color(theme: &theme::AppTheme, state: Option<&app::NodeRunState>) -> Hsla {
+pub(crate) fn run_state_color(theme: &theme::AppTheme, state: Option<&app::NodeRunState>) -> Hsla {
     let colors = &theme.colors;
     match state {
         Some(app::NodeRunState::Running { .. }) => colors.accent.default,
