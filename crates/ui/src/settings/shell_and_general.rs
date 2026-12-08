@@ -1,16 +1,20 @@
+use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{Selectable, WindowExt};
+use gpui_kit::component::sidebar::{Sidebar, SidebarMenu, SidebarMenuItem};
+use gpui_kit::component::{Icon, Selectable, Sizable, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
 
 use crate::i18n::LocalePreference;
-use crate::shell::root::{Navigate, Route, SettingsSection};
+use crate::shell::root::{
+    Navigate, NavigateBack, Route, SettingsSection, brand_header, control_size,
+};
 use crate::state::{AppState, UiPreferences};
 
 pub struct SettingsShell {
@@ -234,7 +238,7 @@ impl SettingsShell {
                         let mut preference = this.prefs.read(cx).theme_preference().clone();
                         preference.appearance = mode;
                         this.prefs.update(cx, |prefs, cx| {
-                            prefs.set_theme_preference(preference, None, cx);
+                            prefs.set_theme_preference(preference, cx);
                         });
                     })),
             );
@@ -306,7 +310,7 @@ impl SettingsShell {
                         this.prefs.update(cx, |prefs, cx| {
                             let mut preference = theme::ThemePreference::default();
                             preference.style = theme::StyleTheme::Precision;
-                            prefs.set_theme_preference(preference, None, cx);
+                            prefs.set_theme_preference(preference, cx);
                             prefs.set_font_scale(100, cx);
                             prefs.set_primary_color(None, cx);
                         });
@@ -715,48 +719,61 @@ impl SettingsShell {
 }
 
 impl gpui_kit::EventEmitter<Navigate> for SettingsShell {}
+impl gpui_kit::EventEmitter<NavigateBack> for SettingsShell {}
 
 impl Render for SettingsShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let section = self.current_section;
-        let mut nav = v_flex().w(px(220.0)).p_3().gap_1();
-        nav = nav.child(
-            Button::new("settings-back")
-                .ghost()
-                .label(t!("settings.back"))
-                .on_click(cx.listener(|_, _, _, cx| {
-                    cx.emit(Navigate(Route::Home));
-                })),
-        );
-        for item in [
-            SettingsSection::General,
-            SettingsSection::TextModels,
-            SettingsSection::MediaModels,
-            SettingsSection::Appearance,
-            SettingsSection::Personalization,
-            SettingsSection::Connectors,
-            SettingsSection::Plugins,
-            SettingsSection::Developer,
-            SettingsSection::Logs,
-            SettingsSection::About,
-        ] {
-            nav = nav.child(
-                Button::new(format!("settings-section-{}", item.title()))
-                    .ghost()
+        let back_label = t!("settings.back");
+        let header = v_flex()
+            .w_full()
+            .gap_2()
+            .child(brand_header(false, window, cx))
+            .child(
+                h_flex()
                     .w_full()
-                    .label(t!(item.title()))
-                    .when(item == section, |button| button.selected(true))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_section(item, cx);
-                    })),
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        Button::new("settings-back")
+                            .ghost()
+                            .with_size(control_size(cx))
+                            .icon(Icon::new(IconName::ArrowLeft))
+                            .label(back_label)
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(NavigateBack))),
+                    )
+                    .child(
+                        Label::new(t!("settings.title"))
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD),
+                    ),
             );
-        }
-        h_flex().items_stretch().size_full().child(nav).child(
-            v_flex()
-                .flex_1()
-                .min_w_0()
-                .min_h_0()
-                .child(self.render_page(window, cx)),
-        )
+        let menu = SidebarMenu::new().children(SettingsSection::ALL.into_iter().map(|item| {
+            SidebarMenuItem::new(t!(item.title()).into_owned())
+                .icon(Icon::new(item.icon()))
+                .active(item == section)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.select_section(item, cx);
+                }))
+        }));
+        h_flex()
+            .items_stretch()
+            .size_full()
+            .child(
+                Sidebar::new("settings-sidebar")
+                    .w(px(240.0))
+                    .collapsible(false)
+                    .header(header)
+                    .child(menu),
+            )
+            .child(
+                v_flex()
+                    .id("settings-page")
+                    .flex_1()
+                    .min_w_0()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(self.render_page(window, cx)),
+            )
     }
 }

@@ -59,3 +59,9 @@ shell.action.undo:
 shell.degraded.title:
   en: 'Limited capabilities'
   zh-CN: '部分能力不可用'
+shell.error.id:
+  en: 'Error ID %{id}'
+  zh-CN: '错误编号 %{id}'
+shell.error.repeated:
+  en: '%{message} (×%{count})'
+  zh-CN: '%{message}（×%{count}）'

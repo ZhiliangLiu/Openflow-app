@@ -20,7 +20,9 @@ impl gpui_kit::EventEmitter<Navigate> for PluginsView {}
 impl Render for PluginsView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
+            .id("plugins-page")
             .size_full()
+            .overflow_y_scroll()
             .p_6()
             .gap_3()
             .child(Label::new(t!("plugins.title")).text_2xl())

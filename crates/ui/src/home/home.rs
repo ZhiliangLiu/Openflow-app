@@ -343,7 +343,9 @@ impl Render for HomeView {
             );
         }
         v_flex()
+            .id("home-page")
             .size_full()
+            .overflow_y_scroll()
             .min_h_0()
             .p_6()
             .gap_4()
@@ -518,7 +520,9 @@ impl Render for TrumanMapHomeView {
         let ratios = ["16:9", "9:16", "2.39:1", "1.85:1", "4:3"];
         let durations = ["auto", "5s", "10s", "15s"];
         v_flex()
+            .id("truman-page")
             .size_full()
+            .overflow_y_scroll()
             .p_6()
             .gap_3()
             .child(Label::new(t!("home.truman.title")).text_2xl())

@@ -356,7 +356,9 @@ impl Render for ProjectsView {
                 )
         });
         v_flex()
+            .id("projects-page")
             .size_full()
+            .overflow_y_scroll()
             .p_6()
             .gap_4()
             .when(projects.is_empty(), |view| {

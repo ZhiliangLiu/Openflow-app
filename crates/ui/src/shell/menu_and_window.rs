@@ -1,16 +1,27 @@
+use std::cell::Cell;
+use std::rc::Rc;
 use std::sync::{Mutex, OnceLock};
 
+use gpui_kit::base::h_flex;
+use gpui_kit::component::WindowExt;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::*;
+use rust_i18n::t;
 
-use crate::state::{AppState, WindowGeometryState};
+use crate::state::{AppState, ErrorCenter, WindowGeometryState};
 
 actions!(
     openflow_shell,
     [
         NewProject,
+        OpenProject,
         OpenSettings,
         OpenCommandPalette,
+        QuickOpen,
         OpenGithub,
+        MinimizeWindow,
+        ZoomWindow,
         QuitApplication
     ]
 );
@@ -22,26 +33,63 @@ fn protocol_queue() -> &'static Mutex<Vec<String>> {
 }
 
 pub fn sync_keymap_and_menus(cx: &mut App) {
-    cx.bind_keys([
-        KeyBinding::new("secondary-k", OpenCommandPalette, None),
-        KeyBinding::new("secondary-,", OpenSettings, None),
-        KeyBinding::new("secondary-n", NewProject, None),
-    ]);
+    let bindings: [(&str, Box<dyn Action>); 7] = [
+        ("secondary-k", Box::new(OpenCommandPalette)),
+        ("secondary-p", Box::new(QuickOpen)),
+        ("secondary-,", Box::new(OpenSettings)),
+        ("secondary-n", Box::new(NewProject)),
+        ("secondary-o", Box::new(OpenProject)),
+        ("secondary-q", Box::new(QuitApplication)),
+        ("cmd-m", Box::new(MinimizeWindow)),
+    ];
+    let bindings = bindings
+        .into_iter()
+        .filter_map(|(keystrokes, action)| {
+            match KeyBinding::load(keystrokes, action, None, false, None, cx) {
+                Ok(binding) => Some(binding),
+                Err(error) => {
+                    logging::warn!(keystrokes, reason = ?error, "key binding rejected");
+                    None
+                }
+            }
+        })
+        .collect::<Vec<_>>();
+    cx.bind_keys(bindings);
     cx.set_menus([
-        Menu::new(rust_i18n::t!("menu.file").into_owned()).items([
-            MenuItem::action(rust_i18n::t!("menu.new_project").into_owned(), NewProject),
-            MenuItem::action(rust_i18n::t!("menu.settings").into_owned(), OpenSettings),
+        Menu::new("Openflow").items([
+            MenuItem::action(t!("menu.settings").into_owned(), OpenSettings),
             MenuItem::separator(),
-            MenuItem::action(rust_i18n::t!("menu.quit").into_owned(), QuitApplication),
+            MenuItem::action(t!("menu.quit").into_owned(), QuitApplication),
         ]),
-        Menu::new(rust_i18n::t!("menu.view").into_owned()).items([MenuItem::action(
-            rust_i18n::t!("command.placeholder").into_owned(),
+        Menu::new(t!("menu.file").into_owned()).items([
+            MenuItem::action(t!("menu.new_project").into_owned(), NewProject),
+            MenuItem::action(t!("menu.open_project").into_owned(), OpenProject),
+            MenuItem::separator(),
+            MenuItem::action(t!("menu.quick_open").into_owned(), QuickOpen),
+        ]),
+        Menu::new(t!("menu.edit").into_owned()).items([
+            MenuItem::action(t!("menu.undo").into_owned(), Undo),
+            MenuItem::action(t!("menu.redo").into_owned(), Redo),
+            MenuItem::separator(),
+            MenuItem::os_action(t!("menu.cut").into_owned(), Cut, OsAction::Cut),
+            MenuItem::os_action(t!("menu.copy").into_owned(), Copy, OsAction::Copy),
+            MenuItem::os_action(t!("menu.paste").into_owned(), Paste, OsAction::Paste),
+            MenuItem::os_action(
+                t!("menu.select_all").into_owned(),
+                SelectAll,
+                OsAction::SelectAll,
+            ),
+        ]),
+        Menu::new(t!("menu.view").into_owned()).items([MenuItem::action(
+            t!("menu.command_palette").into_owned(),
             OpenCommandPalette,
         )]),
-        Menu::new(rust_i18n::t!("menu.help").into_owned()).items([MenuItem::action(
-            rust_i18n::t!("menu.github").into_owned(),
-            OpenGithub,
-        )]),
+        Menu::new(t!("menu.window").into_owned()).items([
+            MenuItem::action(t!("menu.minimize").into_owned(), MinimizeWindow),
+            MenuItem::action(t!("menu.zoom").into_owned(), ZoomWindow),
+        ]),
+        Menu::new(t!("menu.help").into_owned())
+            .items([MenuItem::action(t!("menu.github").into_owned(), OpenGithub)]),
     ]);
     logging::debug!("keymap and menus synchronized");
 }
@@ -72,8 +120,18 @@ pub fn clamp_window_bounds(
     Bounds::new(point(x, y), size(width, height))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CloseChoice {
+    Save,
+    Discard,
+}
+
 pub fn install_close_guard(window: &mut Window, app_state: WeakEntity<AppState>, cx: &mut App) {
-    window.on_window_should_close(cx, move |_, cx| {
+    let confirmed = Rc::new(Cell::new(false));
+    window.on_window_should_close(cx, move |window, cx| {
+        if confirmed.get() {
+            return true;
+        }
         let Some(state) = app_state.upgrade() else {
             return true;
         };
@@ -83,11 +141,88 @@ pub fn install_close_guard(window: &mut Window, app_state: WeakEntity<AppState>,
             .canvases()
             .iter()
             .any(|canvas| canvas.is_modified());
-        if modified {
-            logging::warn!(reason = "unsaved_canvas", "window close blocked");
+        if !modified {
+            return true;
         }
-        !modified
+        logging::info!(reason = "unsaved_canvas", "window close needs confirmation");
+        let handle = state.read(cx).handle().clone();
+        let confirmed = confirmed.clone();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let choice_button = |id: &'static str, label: String, choice: CloseChoice| {
+                let handle = handle.clone();
+                let confirmed = confirmed.clone();
+                Button::new(id).label(label).on_click(move |_, window, cx| {
+                    window.close_dialog(cx);
+                    close_project_then_window(
+                        handle.clone(),
+                        choice,
+                        confirmed.clone(),
+                        window,
+                        cx,
+                    );
+                })
+            };
+            alert
+                .title(t!("window.close.unsaved_title"))
+                .description(t!("window.close.unsaved_body"))
+                .footer(
+                    h_flex()
+                        .w_full()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            Button::new("close-cancel")
+                                .outline()
+                                .label(t!("shell.action.cancel"))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            choice_button(
+                                "close-discard",
+                                t!("window.close.dont_save").into_owned(),
+                                CloseChoice::Discard,
+                            )
+                            .outline(),
+                        )
+                        .child(
+                            choice_button(
+                                "close-save",
+                                t!("window.close.save").into_owned(),
+                                CloseChoice::Save,
+                            )
+                            .primary(),
+                        ),
+                )
+        });
+        false
     });
+}
+
+fn close_project_then_window(
+    handle: app::AppHandle,
+    choice: CloseChoice,
+    confirmed: Rc<Cell<bool>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let window_handle = window.window_handle();
+    cx.spawn(async move |cx| {
+        let result = match choice {
+            CloseChoice::Save => handle.close_project().await,
+            CloseChoice::Discard => handle.close_project_discarding_unsaved().await,
+        };
+        match result {
+            Ok(()) => {
+                confirmed.set(true);
+                if let Err(error) = window_handle.update(cx, |_, window, _| window.remove_window())
+                {
+                    logging::warn!(reason = ?error, "window already closed");
+                }
+            }
+            Err(error) => cx.update(|cx| ErrorCenter::report("window.close", error, cx)),
+        }
+    })
+    .detach();
 }
 
 pub fn enqueue_protocol_urls(urls: Vec<String>) {
