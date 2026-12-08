@@ -29,6 +29,11 @@ pub(crate) struct Shared {
     pub(crate) clipboard_lock: Mutex<()>,
     pub(crate) settings_error: Option<AppError>,
     pub(crate) lifecycle: Mutex<()>,
+    pub(crate) personalization_lock: Mutex<()>,
+    pub(crate) balance_cache: StateMutex<crate::provider_settings::BalanceCache>,
+    pub(crate) quote_cache: StateMutex<crate::canvas_run::QuoteCache>,
+    #[cfg(feature = "test-support")]
+    pub(crate) scripted_text: StateMutex<Option<Arc<crate::test_support::ScriptedTextProvider>>>,
     pub(crate) state: StateMutex<State>,
 }
 
@@ -50,6 +55,8 @@ pub(crate) struct Project {
     pub(crate) workspace: Workspace,
     pub(crate) summary: ProjectSummary,
     pub(crate) canvases: HashMap<CanvasId, Arc<CanvasSlot>>,
+    pub(crate) documents: HashMap<DocumentId, Arc<crate::documents::DocumentSlot>>,
+    pub(crate) node_runs: crate::canvas_run::NodeRunStates,
     pub(crate) watcher: Option<tokio::task::AbortHandle>,
     pub(crate) watch_revision: u64,
     pub(crate) file_ops: Arc<Mutex<()>>,
@@ -129,6 +136,12 @@ impl AppHandle {
             .flat_map(|project| &project.canvases)
             .map(|(_, canvas)| canvas.save_state())
             .collect();
+        let documents = state
+            .project
+            .iter()
+            .flat_map(|project| &project.documents)
+            .map(|(_, document)| document.save_state())
+            .collect();
         pending_approvals.extend(state.tasks.pending_approvals());
         pending_approvals.sort_by(|left, right| left.id().as_str().cmp(right.id().as_str()));
         let snapshot = AppSnapshot {
@@ -142,6 +155,7 @@ impl AppHandle {
             tasks: state.tasks.snapshots(),
             pending_questions: state.tasks.pending_questions(),
             pending_approvals,
+            documents,
         };
         (
             snapshot,
@@ -160,6 +174,15 @@ impl AppHandle {
     pub(crate) fn canvas_slot(&self, id: &CanvasId) -> Result<Arc<CanvasSlot>, AppError> {
         let state = self.state();
         Ok(Arc::clone(state.canvas(id)?))
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) fn scripted_text(&self) -> Option<Arc<crate::test_support::ScriptedTextProvider>> {
+        self.0
+            .scripted_text
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
     }
 
     pub(crate) async fn on_runtime<T: Send + 'static>(

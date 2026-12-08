@@ -69,6 +69,24 @@ impl ModelStream for AppModelStream {
             let Some(handle) = self.handle.upgrade().map(AppHandle) else {
                 return Err(ProviderError::Cancelled);
             };
+            #[cfg(feature = "test-support")]
+            if let Some(scripted) = handle.scripted_text() {
+                scripted.record_request(request);
+                let outcome = scripted
+                    .next_step()
+                    .map(|step| step.into_outcome())
+                    .unwrap_or_else(|| Ok(Vec::new()));
+                return match outcome {
+                    Ok(events) => {
+                        let stream: futures::stream::BoxStream<
+                            'static,
+                            Result<providers::TextEvent, ProviderError>,
+                        > = Box::pin(futures::stream::iter(events.into_iter().map(Ok)));
+                        Ok(stream)
+                    }
+                    Err(error) => Err(error),
+                };
+            }
             let values = provider_values_from_settings(&handle);
             let (mut config, secret, revision) = resolve_provider(&values, &selection.provider_id)?;
             let has_replay = request_has_reasoning_replay(&request);
@@ -111,6 +129,16 @@ pub(crate) fn provider_values_from_settings(handle: &AppHandle) -> Vec<Value> {
         return Vec::new();
     };
     let snapshot = store.snapshot();
+    if let Some(items) = snapshot
+        .get("settings")
+        .and_then(|settings| settings.get("customProviders"))
+        .and_then(Value::as_array)
+    {
+        return items.clone();
+    }
+    if let Some(items) = snapshot.get("customProviders").and_then(Value::as_array) {
+        return items.clone();
+    }
     if let Some(items) = snapshot.get("providers").and_then(Value::as_array) {
         return items.clone();
     }

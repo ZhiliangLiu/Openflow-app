@@ -70,6 +70,11 @@ impl App {
             clipboard_lock: Mutex::new(()),
             settings_error: settings_error.clone(),
             lifecycle: Mutex::new(()),
+            personalization_lock: Mutex::new(()),
+            balance_cache: StateMutex::new(Default::default()),
+            quote_cache: StateMutex::new(Default::default()),
+            #[cfg(feature = "test-support")]
+            scripted_text: StateMutex::new(None),
             state: StateMutex::new(State {
                 project: None,
                 closing: false,
@@ -212,23 +217,23 @@ impl AppHandle {
                         .unwrap_or_else(|| app_error("app.settings_unavailable")));
                 }
             };
-            let mut revision = expected;
-            if patch.values().is_empty() {
-                if store.revision() != revision {
-                    return Err(app_error("app.conflict"));
-                }
-            } else {
-                for (key, value) in patch.values() {
-                    store
-                        .set_if(&revision, &[key.as_str()], value.clone())
-                        .await
-                        .map_err(|error| match error {
-                            WorkspaceError::Conflict => app_error("app.conflict"),
-                            other => other.into(),
-                        })?;
-                    revision = store.revision();
-                }
+            let mut changes = Vec::with_capacity(patch.values().len() + patch.paths().len());
+            for (key, value) in patch.values() {
+                changes.push((vec![key.clone()], value.clone()));
             }
+            for (path, value) in patch.paths() {
+                if path.is_empty() || path.iter().any(String::is_empty) {
+                    return Err(WorkspaceError::InvalidSettingsValue.into());
+                }
+                changes.push((path.clone(), value.clone()));
+            }
+            store
+                .set_many_if(&expected, changes)
+                .await
+                .map_err(|error| match error {
+                    WorkspaceError::Conflict => app_error("app.conflict"),
+                    other => other.into(),
+                })?;
             let updated = Settings {
                 revision: store.revision(),
                 values: store.snapshot(),
@@ -245,5 +250,84 @@ impl AppHandle {
         LogsHandle {
             handle: self.0.logs.clone(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Map, Value};
+
+    async fn test_app() -> (tempfile::TempDir, App, AppHandle) {
+        let temp = tempfile::tempdir().expect("temp");
+        let data = temp.path().join("data");
+        let install = temp.path().join("install");
+        std::fs::create_dir_all(&data).expect("data");
+        std::fs::create_dir_all(&install).expect("install");
+        let config = AppConfig::new(
+            data,
+            install,
+            LogConfig::new(temp.path().join("logs"), "0.1.0").with_stderr(false),
+        )
+        .with_runtime(tokio::runtime::Handle::current());
+        let app = App::start(config, PlatformPorts::default())
+            .await
+            .expect("start");
+        let handle = app.handle();
+        (temp, app, handle)
+    }
+
+    #[tokio::test]
+    async fn update_settings_applies_root_and_nested_paths_atomically() {
+        let (_temp, mut app, handle) = test_app().await;
+        let settings = handle.settings().await.expect("settings");
+        let stale = settings.revision().clone();
+        let patch = SettingsPatch::new(Map::from_iter([(
+            "unknownRoot".to_owned(),
+            Value::Bool(true),
+        )]))
+        .with_path(
+            vec!["settings".into(), "ui".into(), "theme".into()],
+            Value::String("dark".into()),
+        );
+        let updated = handle
+            .update_settings(settings.revision().clone(), patch)
+            .await
+            .expect("update");
+        let settings = updated
+            .value("settings")
+            .and_then(Value::as_object)
+            .expect("settings");
+        assert_eq!(settings["ui"]["theme"], "dark");
+        assert_eq!(updated.value("unknownRoot"), Some(&Value::Bool(true)));
+
+        let empty = handle
+            .update_settings(
+                updated.revision().clone(),
+                SettingsPatch::default().with_path(Vec::new(), Value::Null),
+            )
+            .await
+            .expect_err("empty path");
+        assert_eq!(empty.code().as_str(), "workspace.invalid_settings_value");
+        let empty_segment = handle
+            .update_settings(
+                updated.revision().clone(),
+                SettingsPatch::default().with_path(
+                    vec!["settings".into(), "".into(), "theme".into()],
+                    Value::Null,
+                ),
+            )
+            .await
+            .expect_err("empty segment");
+        assert_eq!(
+            empty_segment.code().as_str(),
+            "workspace.invalid_settings_value"
+        );
+        let conflict = handle
+            .update_settings(stale, SettingsPatch::default())
+            .await
+            .expect_err("empty patch revision");
+        assert_eq!(conflict.code().as_str(), "app.conflict");
+        app.shutdown().await.expect("shutdown");
     }
 }

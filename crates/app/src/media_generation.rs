@@ -25,7 +25,10 @@ use crate::adapters::media_provider_plugin::{
     assemble_media_registry, load_or_create_connection_key,
 };
 use crate::adapters::task_checkpoint_sink::MediaTaskCheckpointSink;
-use crate::{AppHandle, GenerationOutput, GenerationRequest, TaskHandle, TaskState, app_error};
+use crate::{
+    AppHandle, CanvasId, GenerationOutput, GenerationRequest, NodeId, TaskHandle, TaskState,
+    app_error,
+};
 
 const MEDIA_TASKS_V2_DIR: &str = "mediaTasks/v2";
 const GENERATED_ASSETS_DIR: &str = "assets/generated";
@@ -340,8 +343,12 @@ impl MediaCoordinator {
         self.lock_state().is_accepting(project_id)
     }
 
-    fn plugins_snapshot(&self) -> Vec<Arc<dyn MediaProviderPlugin>> {
+    pub(crate) fn plugins_snapshot(&self) -> Vec<Arc<dyn MediaProviderPlugin>> {
         self.lock_state().plugins.clone()
+    }
+    #[cfg(feature = "test-support")]
+    pub(crate) fn install_plugin(&self, plugin: Arc<dyn MediaProviderPlugin>) {
+        self.lock_state().plugins.push(plugin);
     }
 
     fn try_register_active_task(
@@ -987,6 +994,21 @@ impl AppHandle {
         }
     }
 
+    fn media_attachment_intent(
+        &self,
+        target: Option<&(CanvasId, NodeId)>,
+    ) -> Option<CanvasAttachmentIntent> {
+        let (canvas, node) = target?;
+        let state = self.state();
+        let slot = state.project.as_ref()?.canvases.get(canvas)?;
+        Some(CanvasAttachmentIntent {
+            canvas_path: slot.path.as_str().to_owned(),
+            node_id: node.as_str().to_owned(),
+            original_reference: String::new(),
+            target_reference: String::new(),
+        })
+    }
+
     async fn read_latest_settings(&self) -> Option<Map<String, Value>> {
         let settings = self.0.settings.as_ref()?;
         if let Err(error) = settings.reload().await {
@@ -1056,6 +1078,7 @@ impl AppHandle {
                 }
             };
 
+        let attachment_intent = self.media_attachment_intent(request.target.as_ref());
         let media_request = request.request;
         let provider_id = media_request.selection().provider_id.clone();
         let model_id = media_request.selection().model.clone();
@@ -1084,7 +1107,7 @@ impl AppHandle {
             version: MEDIA_RECORD_VERSION,
             task_id: task_id.as_str().to_ascii_lowercase(),
             project_directory: project_directory.to_string_lossy().into_owned(),
-            attachment_intent: None,
+            attachment_intent,
             provider_id: provider_id.clone(),
             model_id,
             media_type,

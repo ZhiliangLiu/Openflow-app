@@ -229,6 +229,7 @@ impl AppHandle {
             handle.state().available()?;
             let workspace = handle.current_project()?.0;
             workspace.rename(&from, &to).await?;
+            handle.coordinate_entry_change(&from, Some(&to)).await;
             Ok(())
         })
         .await
@@ -397,7 +398,11 @@ impl AppHandle {
             let target = workspace.prepare_deletion(&path, recursive).await?;
             ensure_not_last_canvas(&workspace, &path, recursive, case_insensitive).await?;
             workspace.remove(target.confirmed_by_user()).await?;
+            handle.coordinate_entry_change(&path, None).await;
             if !affected.is_empty() {
+                for (id, _) in &affected {
+                    handle.cancel_for_canvas(*id);
+                }
                 let mut state = handle.state();
                 if let Some(project) = &mut state.project
                     && project.id == project_id

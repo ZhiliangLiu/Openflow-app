@@ -521,7 +521,8 @@ impl RunAdmission for AppRunAdmission {
             let execution_id = registration.execution_id;
             let runtime_handle = handle.0.runtime.clone();
             runtime_handle.spawn(async move {
-                let outcome = completion.await;
+                let outcome =
+                    normalize_cancelled_outcome(&handle, &task_id, project_id, completion.await);
                 if let Some(task) = watcher {
                     let abort_handle = task.abort_handle();
                     if tokio::time::timeout(std::time::Duration::from_secs(2), task)
@@ -536,7 +537,7 @@ impl RunAdmission for AppRunAdmission {
                 handle.finish_task_execution(
                     &task_id,
                     execution_id,
-                    run_outcome_to_task_state(&outcome),
+                    task_state_for_run(&handle, &task_id, &outcome),
                 );
             });
             Ok(())
@@ -544,7 +545,7 @@ impl RunAdmission for AppRunAdmission {
     }
 }
 
-struct AgentManager {
+pub(crate) struct AgentManager {
     handle: Weak<Shared>,
     runtime: AgentRuntime,
     projects: Arc<StateMutex<HashMap<u64, ProjectAgentContext>>>,
@@ -553,7 +554,7 @@ struct AgentManager {
 }
 
 impl AgentManager {
-    fn for_handle(handle: &AppHandle) -> Result<Arc<Self>, AppError> {
+    pub(crate) fn for_handle(handle: &AppHandle) -> Result<Arc<Self>, AppError> {
         let weak = Arc::downgrade(&handle.0);
         handle.0.agent.get_or_init(|| {
             let projects = Arc::new(StateMutex::new(HashMap::new()));
@@ -562,15 +563,23 @@ impl AgentManager {
             let dynamic = Arc::new(DynamicWorkspaceStores {
                 projects: Arc::clone(&projects),
             });
-            let tool_provider = Arc::new(AppToolProvider::new(vec![
-                Arc::new(AppCanvasAndWorkspaceToolProvider::new(
-                    Weak::clone(&weak),
-                    Arc::clone(&runs),
-                )),
-                Arc::new(GracefulConnectorToolProvider {
-                    handle: Weak::clone(&weak),
+            let settings_handle = Weak::clone(&weak);
+            let tool_provider = Arc::new(AppToolProvider::new(
+                Arc::new(move || {
+                    settings_handle
+                        .upgrade()
+                        .and_then(|shared| shared.settings.as_ref().map(|store| store.snapshot()))
                 }),
-            ]));
+                vec![
+                    Arc::new(AppCanvasAndWorkspaceToolProvider::new(
+                        Weak::clone(&weak),
+                        Arc::clone(&runs),
+                    )),
+                    Arc::new(GracefulConnectorToolProvider {
+                        handle: Weak::clone(&weak),
+                    }),
+                ],
+            ));
             let mut dependencies = AgentDependencies::new(
                 Arc::new(AppModelStream::new(Weak::clone(&weak))),
                 Arc::new(AppModelResolver::new(Weak::clone(&weak))),
@@ -621,7 +630,7 @@ impl AgentManager {
             .ok_or_else(|| app_error("app.shutdown_in_progress"))
     }
 
-    fn ensure_current_project(
+    pub(crate) fn ensure_current_project(
         &self,
     ) -> Result<(u64, ProjectSummary, WorkspaceId, Workspace), AppError> {
         let handle = self.app_handle()?;
@@ -650,6 +659,37 @@ impl AgentManager {
                 sessions: Vec::new(),
             });
         Ok((project_id, summary, workspace_id, workspace))
+    }
+
+    pub(crate) fn runtime(&self) -> &AgentRuntime {
+        &self.runtime
+    }
+
+    pub(crate) async fn close_session_by_file(
+        &self,
+        project_id: u64,
+        file: &SessionFile,
+    ) -> Result<(), AppError> {
+        let handle = {
+            let mut projects = self
+                .projects
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            projects.get_mut(&project_id).and_then(|context| {
+                context
+                    .sessions
+                    .iter()
+                    .position(|session| session.file() == file)
+                    .map(|position| context.sessions.remove(position))
+            })
+        };
+        let Some(handle) = handle else {
+            return Ok(());
+        };
+        match self.runtime.close_session(&handle).await {
+            Ok(()) | Err(AgentError::SessionNotFound) => Ok(()),
+            Err(error) => Err(error.into()),
+        }
     }
 
     fn verify_session_project(
@@ -787,7 +827,8 @@ impl AgentManager {
         let execution_id = registration.execution_id;
         let runtime_handle = handle.0.runtime.clone();
         runtime_handle.spawn(async move {
-            let outcome = completion.await;
+            let outcome =
+                normalize_cancelled_outcome(&handle, &task_id, project_id, completion.await);
             if let Some(task) = watcher {
                 let abort_handle = task.abort_handle();
                 if tokio::time::timeout(std::time::Duration::from_secs(2), task)
@@ -802,7 +843,7 @@ impl AgentManager {
             handle.finish_task_execution(
                 &task_id,
                 execution_id,
-                run_outcome_to_task_state(&outcome),
+                task_state_for_run(&handle, &task_id, &outcome),
             );
             drop(result_tx.send(Ok(AgentOutput {
                 run_id,
@@ -918,6 +959,35 @@ async fn watch_command_tool_completions(
             _ => {}
         }
     }
+}
+
+fn normalize_cancelled_outcome(
+    handle: &AppHandle,
+    task_id: &TaskId,
+    project_id: u64,
+    outcome: RunOutcome,
+) -> RunOutcome {
+    let project_changed =
+        handle.state().project.as_ref().map(|project| project.id) != Some(project_id);
+    let cancelled = handle
+        .task(task_id)
+        .is_some_and(|snapshot| snapshot.cancellation_requested());
+    let session_missing = match &outcome {
+        RunOutcome::ResultUnknown(AgentError::SessionNotFound) => true,
+        RunOutcome::ResultUnknown(AgentError::ToolResultUnknown(message)) => {
+            message == "agent.session_not_found"
+        }
+        _ => false,
+    };
+    if (project_changed || cancelled) && session_missing {
+        RunOutcome::Cancelled
+    } else {
+        outcome
+    }
+}
+
+fn task_state_for_run(_handle: &AppHandle, _task_id: &TaskId, outcome: &RunOutcome) -> TaskState {
+    run_outcome_to_task_state(outcome)
 }
 
 fn run_outcome_to_task_state(outcome: &RunOutcome) -> TaskState {

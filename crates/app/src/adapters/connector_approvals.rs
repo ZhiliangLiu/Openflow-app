@@ -360,7 +360,8 @@ impl AppHandle {
             | ApprovalRequest::BundleRemoval { .. }
             | ApprovalRequest::RuntimeProbe { .. }
             | ApprovalRequest::AgentCommand { .. }
-            | ApprovalRequest::AgentPatch { .. } => {
+            | ApprovalRequest::AgentPatch { .. }
+            | ApprovalRequest::GenerationCost { .. } => {
                 return Err(app_error("app.connector_operation_unavailable"));
             }
         };
@@ -477,7 +478,8 @@ fn approval_matches(approval: &PendingApproval, value: &Value) -> bool {
         | ApprovalRequest::BundleRemoval { .. }
         | ApprovalRequest::RuntimeProbe { .. }
         | ApprovalRequest::AgentCommand { .. }
-        | ApprovalRequest::AgentPatch { .. } => return true,
+        | ApprovalRequest::AgentPatch { .. }
+        | ApprovalRequest::GenerationCost { .. } => return true,
     };
     let Ok(Some(record)) = server_record(value, server) else {
         return false;

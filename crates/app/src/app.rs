@@ -1,18 +1,29 @@
 mod adapters;
+mod agent_queries;
+mod asset_library;
+mod canvas_run;
 mod canvas_slot;
 pub mod contracts;
 mod directories;
+mod documents;
 mod media_generation;
 mod operations;
+mod personalization;
 mod platform_entry;
 mod project;
 mod project_checks;
 mod project_library;
+mod project_overview;
+mod provider_settings;
 mod runtime;
 mod save;
 mod startup;
 mod tasks;
+mod text_search;
 mod watcher;
+
+#[cfg(feature = "test-support")]
+pub mod test_support;
 
 pub use contracts::*;
 pub use runtime::AppHandle;
@@ -26,7 +37,6 @@ pub(crate) use std::collections::HashMap;
 pub(crate) use std::sync::{Arc, Mutex as StateMutex, Weak};
 pub(crate) use std::time::Duration;
 pub(crate) use tokio::sync::{Mutex, broadcast};
-pub(crate) use types::ErrorCode;
 pub(crate) use workspace::{
     ProjectEditLease, ProjectRegistry, Workspace, WorkspaceEntryKey, WorkspaceError, WorkspaceRoot,
 };

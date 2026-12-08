@@ -8,8 +8,6 @@ use workspace::{EntryType, Workspace, WorkspaceError, WorkspacePath, WorkspaceRo
 use crate::{AppHandle, PortFuture, Shared};
 
 const PROJECT_INSTRUCTIONS_PATHS: [&str; 2] = [".agent/AGENTS.md", "AGENTS.md"];
-const GLOBAL_INSTRUCTIONS_PATHS: [&str; 2] = ["agent/AGENTS.md", "AGENTS.md"];
-const MEMORY_PATHS: [&str; 2] = [".agent/memory.md", ".agent/MEMORY.md"];
 const PROJECT_SKILLS_ROOT: &str = ".agent/skills";
 const GLOBAL_SKILLS_ROOT: &str = "skills";
 
@@ -59,7 +57,6 @@ impl SkillCatalog for AppSkillCatalog {
                 {
                     resources.instructions = text;
                 }
-                resources.memory = read_first_text(&project_ws, &MEMORY_PATHS, &cancel).await?;
                 collect_skills(
                     &project_ws,
                     PROJECT_SKILLS_ROOT,
@@ -71,10 +68,35 @@ impl SkillCatalog for AppSkillCatalog {
             }
             if let Ok(data_root) = WorkspaceRoot::open(&handle.0.data_directory).await {
                 let data_ws = Workspace::new(data_root);
-                if let Some(text) =
-                    read_first_text(&data_ws, &GLOBAL_INSTRUCTIONS_PATHS, &cancel).await?
+                match crate::personalization::read_personalization_for_prompt(
+                    &handle,
+                    crate::PersonalizationDocument::Agents,
+                )
+                .await
                 {
-                    resources.global_instructions = text;
+                    Ok(Some(text)) => resources.global_instructions = text,
+                    Ok(None) => {}
+                    Err(error) => logging::warn!(
+                        error.code = %error.code(),
+                        target = "agents",
+                        "personalization document unavailable"
+                    ),
+                }
+                if memory_enabled(&handle) {
+                    match crate::personalization::read_personalization_for_prompt(
+                        &handle,
+                        crate::PersonalizationDocument::Memory,
+                    )
+                    .await
+                    {
+                        Ok(Some(text)) => resources.memory = Some(text),
+                        Ok(None) => {}
+                        Err(error) => logging::warn!(
+                            error.code = %error.code(),
+                            target = "memory",
+                            "personalization document unavailable"
+                        ),
+                    }
                 }
                 collect_skills(
                     &data_ws,
@@ -88,6 +110,23 @@ impl SkillCatalog for AppSkillCatalog {
             Ok(resources)
         })
     }
+}
+
+fn memory_enabled(handle: &AppHandle) -> bool {
+    let Some(store) = &handle.0.settings else {
+        return true;
+    };
+    let snapshot = store.snapshot();
+    let value = snapshot
+        .get("settings")
+        .and_then(|settings| settings.get("personalization"))
+        .and_then(|personalization| personalization.get("memoryEnabled"))
+        .or_else(|| {
+            snapshot
+                .get("personalization")
+                .and_then(|personalization| personalization.get("memoryEnabled"))
+        });
+    !matches!(value.and_then(serde_json::Value::as_bool), Some(false))
 }
 
 async fn read_first_text(

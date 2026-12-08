@@ -402,6 +402,7 @@ impl AppHandle {
         {
             return Err(app_error("app.canvas_already_open"));
         }
+        self.cancel_for_canvas(old_id);
         let new_id = CanvasId(state.id());
         let new_slot = CanvasSlot::new(new_id, path, entry, revision, document);
         if let Some(project) = &mut state.project {
@@ -519,6 +520,11 @@ mod tests {
             clipboard_lock: Mutex::new(()),
             settings_error: None,
             lifecycle: Mutex::new(()),
+            personalization_lock: Mutex::new(()),
+            balance_cache: StateMutex::new(Default::default()),
+            quote_cache: StateMutex::new(Default::default()),
+            #[cfg(feature = "test-support")]
+            scripted_text: StateMutex::new(None),
             state: StateMutex::new(State {
                 project: Some(Project {
                     id: 1,
@@ -536,6 +542,8 @@ mod tests {
                         name: "test".into(),
                     },
                     canvases: HashMap::from([(id, slot)]),
+                    documents: HashMap::new(),
+                    node_runs: HashMap::new(),
                 }),
                 closing: false,
                 closed: false,

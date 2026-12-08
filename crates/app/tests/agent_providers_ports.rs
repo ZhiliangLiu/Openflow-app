@@ -6,8 +6,7 @@ use agent::{
     ToolProvider, ToolRequest, ToolScope, WorkspaceId,
 };
 use providers::{
-    CachedFile, CheckpointFile, FileCache, FileCacheKey, MediaCheckpoint, Protocol,
-    ProviderTaskData, ThinkingLevel,
+    CachedFile, CheckpointFile, FileCache, FileCacheKey, MediaCheckpoint, ProviderTaskData,
 };
 use serde_json::{Map, Value, json};
 use tempfile::TempDir;

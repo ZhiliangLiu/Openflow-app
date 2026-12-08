@@ -27,9 +27,14 @@ impl AppHandle {
         }
         let lease = root.try_lock_editing(&self.0.lock_directory).await?;
         let ids = self.freeze_project();
+        let previous_id = self.state().project.as_ref().map(|project| project.id);
         let result = async {
             self.settle_project_operations().await?;
             self.flush_canvases(ids).await?;
+            if let Some(previous_id) = previous_id {
+                self.close_all_for_project(previous_id).await;
+                self.cancel_all_for_project(previous_id);
+            }
             self.register_project(&root).await
         }
         .await;
@@ -40,6 +45,11 @@ impl AppHandle {
                 return Err(error);
             }
         };
+        if let Some(previous_id) = previous_id {
+            self.invalidate_project_interactions(previous_id);
+            self.0.agent.on_project_closed(previous_id).await;
+            self.0.media.on_project_closed(previous_id).await;
+        }
         let workspace = Workspace::new(root.clone());
         let case_insensitive_root = super::project_checks::case_insensitive_root(root.path());
         let watcher = workspace.watch().await;
@@ -65,6 +75,8 @@ impl AppHandle {
                 workspace,
                 summary: summary.clone(),
                 canvases: HashMap::new(),
+                documents: HashMap::new(),
+                node_runs: HashMap::new(),
                 watcher,
                 watch_revision: 0,
                 file_ops: Arc::new(Mutex::new(())),
@@ -72,6 +84,7 @@ impl AppHandle {
             });
             state.closing = false;
             state.emit(AppEvent::ProjectChanged(Some(summary.clone())));
+            state.emit(AppEvent::ProjectsChanged);
             if let Some(error) = watcher_failure {
                 state.capability_unavailable(error);
             }
@@ -81,10 +94,7 @@ impl AppHandle {
             if let Some(watcher) = previous.watcher.take() {
                 watcher.abort();
             }
-            let previous_id = previous.id;
-            self.invalidate_project_interactions(previous_id);
-            self.0.agent.on_project_closed(previous_id).await;
-            self.0.media.on_project_closed(previous_id).await;
+            let _previous_id = previous.id;
             if let Err(error) = self.close_connector_browser_inner().await {
                 logging::warn!(
                     error.code = %error.code(),
@@ -182,6 +192,11 @@ impl AppHandle {
                 .project
                 .as_ref()
                 .map(|project| project.root.path().to_path_buf());
+            let open_project_id = self.state().project.as_ref().map(|project| project.id);
+            if let Some(project_id) = open_project_id {
+                self.close_all_for_project(project_id).await;
+                self.cancel_all_for_project(project_id);
+            }
             if !shutdown && let (Some(registry), Some(path)) = (&self.0.registry, directory) {
                 let result = registry.clear_current(&path).await;
                 if matches!(result, Err(WorkspaceError::Conflict))
@@ -208,6 +223,7 @@ impl AppHandle {
             state.closed = shutdown;
             if project.is_some() {
                 state.emit(AppEvent::ProjectChanged(None));
+                state.emit(AppEvent::ProjectsChanged);
                 if discard_unsaved {
                     logging::info!("project closed discarding unsaved edits");
                 } else {
@@ -351,6 +367,10 @@ impl AppHandle {
         }
         state.emit(AppEvent::CanvasOpened { canvas: id });
         drop(state);
+        let handle = self.clone();
+        self.0
+            .runtime
+            .spawn(async move { handle.resume_pending_node_tasks(id).await });
         if needs_check {
             let handle = self.clone();
             self.0
