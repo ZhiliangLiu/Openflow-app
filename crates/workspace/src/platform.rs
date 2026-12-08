@@ -299,7 +299,14 @@ impl DirectoryHandle {
     }
 
     pub(crate) fn sync(&self) -> Result<(), WorkspaceError> {
-        rustix::fs::fsync(&self.dir)
+        let directory = rustix::fs::openat(
+            &self.dir,
+            ".",
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|error| WorkspaceError::io("open directory for sync", None, error.into()))?;
+        rustix::fs::fsync(&directory)
             .map_err(|error| WorkspaceError::io("sync directory", None, error.into()))
     }
 
