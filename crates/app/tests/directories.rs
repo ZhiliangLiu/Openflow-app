@@ -1,4 +1,8 @@
 #[path = "../src/directories.rs"]
+#[expect(
+    dead_code,
+    reason = "this test crate asserts on a subset of the platform directory helpers"
+)]
 mod directories;
 
 use std::path::{Path, PathBuf};

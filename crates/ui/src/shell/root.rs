@@ -18,11 +18,12 @@ use crate::home::assets::AssetLibraryView;
 use crate::home::home::{HomeView, TrumanMapHomeView};
 use crate::home::plugins::PluginsView;
 use crate::home::projects::ProjectsView;
+use crate::home::welcome::WelcomeView;
 use crate::settings::shell_and_general::SettingsShell;
-use crate::shell::command_palette::{CommandPalette, PaletteMode};
+use crate::shell::command_palette::{CommandPalette, PaletteAction, PaletteMode};
 use crate::shell::menu_and_window::{
     MinimizeWindow, NewProject, OpenCommandPalette, OpenGithub, OpenProject, OpenSettings,
-    QuickOpen, QuitApplication, ZoomWindow,
+    QuickOpen, ZoomWindow,
 };
 use crate::state::{
     AppState, AppStateEvent, ErrorCenter, ErrorRecoveryAction, ErrorSurfaced, UiPreferences,
@@ -96,6 +97,7 @@ pub enum Route {
     Assets,
     Plugins,
     TrumanMap,
+    Welcome,
     Workspace,
     Settings(SettingsSection),
 }
@@ -106,7 +108,7 @@ impl Route {
             Route::Home | Route::Projects | Route::Assets | Route::Plugins | Route::TrumanMap => {
                 true
             }
-            Route::Workspace | Route::Settings(_) => false,
+            Route::Welcome | Route::Workspace | Route::Settings(_) => false,
         }
     }
 }
@@ -134,6 +136,7 @@ pub fn previous_route_after(current: Route, previous: Route) -> Route {
         | Route::Assets
         | Route::Plugins
         | Route::TrumanMap
+        | Route::Welcome
         | Route::Workspace => current,
     }
 }
@@ -224,6 +227,8 @@ pub struct AppShell {
     assets: Option<Entity<AssetLibraryView>>,
     plugins: Option<Entity<PluginsView>>,
     truman: Option<Entity<TrumanMapHomeView>>,
+    welcome: Option<Entity<WelcomeView>>,
+    projects_loaded: bool,
     workspace: Option<Entity<WorkspaceShell>>,
     settings: Option<Entity<SettingsShell>>,
     geometry_save: Option<Task<()>>,
@@ -244,8 +249,6 @@ impl AppShell {
             cx.new(|cx| CommandPalette::new(app_state.clone(), prefs.clone(), window, cx));
         let route = if app_state.read(cx).project().is_some() {
             Route::Workspace
-        } else if app_state.read(cx).projects().is_empty() {
-            Route::Projects
         } else {
             Route::Home
         };
@@ -254,9 +257,15 @@ impl AppShell {
             prefs.set_system_mode(resolved_mode(window.appearance()), cx);
         });
         let mut subscriptions = vec![
-            cx.subscribe(&palette, |this, _, event: &Navigate, cx| {
-                this.navigate(event.0, cx);
-            }),
+            cx.subscribe(
+                &palette,
+                |this, _, action: &PaletteAction, cx| match action {
+                    PaletteAction::Navigate(route) => this.navigate(*route, cx),
+                    PaletteAction::OpenProject(directory) => {
+                        this.open_project_directory(directory.clone(), cx);
+                    }
+                },
+            ),
             cx.subscribe_in(
                 &errors,
                 window,
@@ -282,8 +291,17 @@ impl AppShell {
                         this.navigate(Route::Home, cx);
                     }
                 }
+                AppStateEvent::ProjectsListChanged => {
+                    if !this.projects_loaded {
+                        this.projects_loaded = true;
+                        if this.route == Route::Home
+                            && this.app_state.read(cx).projects().is_empty()
+                        {
+                            this.navigate(Route::Welcome, cx);
+                        }
+                    }
+                }
                 AppStateEvent::SnapshotReplaced
-                | AppStateEvent::ProjectsListChanged
                 | AppStateEvent::CanvasChanged { .. }
                 | AppStateEvent::CanvasSaveStateChanged { .. }
                 | AppStateEvent::DocumentChanged
@@ -313,6 +331,8 @@ impl AppShell {
             assets: None,
             plugins: None,
             truman: None,
+            welcome: None,
+            projects_loaded: false,
             workspace: None,
             settings: None,
             geometry_save: None,
@@ -328,6 +348,7 @@ impl AppShell {
         let close_state = shell.app_state.downgrade();
         crate::shell::menu_and_window::install_close_guard(window, close_state, cx);
         shell.subscribe_single_instance(cx);
+        install_shell_actions(cx.weak_entity(), window.window_handle(), cx);
         if let Some(workspace) = workspace_argument {
             shell.open_project_directory(workspace, cx);
         }
@@ -596,6 +617,14 @@ impl AppShell {
                 })
                 .into()
             }
+            Route::Welcome => ensure_view(
+                &mut self.welcome,
+                subscriptions,
+                window,
+                cx,
+                |window, cx| cx.new(|cx| WelcomeView::new(app_state, prefs, window, cx)),
+            )
+            .into(),
             Route::Workspace => ensure_view(
                 &mut self.workspace,
                 subscriptions,
@@ -797,6 +826,72 @@ impl AppShell {
     }
 }
 
+fn on_shell_action<A: Action>(
+    shell: WeakEntity<AppShell>,
+    window: AnyWindowHandle,
+    cx: &mut App,
+    handler: impl Fn(&mut AppShell, &mut Window, &mut Context<AppShell>) + 'static,
+) {
+    let handler = std::rc::Rc::new(handler);
+    cx.on_action(move |_: &A, cx| {
+        let shell = shell.clone();
+        let handler = handler.clone();
+        cx.defer(move |cx| {
+            let Some(shell) = shell.upgrade() else {
+                return;
+            };
+            if let Err(error) = window.update(cx, |_, window, cx| {
+                shell.update(cx, |shell, cx| handler(shell, window, cx));
+            }) {
+                logging::warn!(reason = ?error, "shell action window unavailable");
+            }
+        });
+    });
+}
+
+fn install_shell_actions(shell: WeakEntity<AppShell>, window: AnyWindowHandle, cx: &mut App) {
+    on_shell_action::<OpenCommandPalette>(shell.clone(), window, cx, |shell, window, cx| {
+        shell.open_palette(PaletteMode::All, window, cx);
+    });
+    on_shell_action::<QuickOpen>(shell.clone(), window, cx, |shell, window, cx| {
+        shell.open_palette(PaletteMode::Files, window, cx);
+    });
+    on_shell_action::<OpenSettings>(shell.clone(), window, cx, |shell, _, cx| {
+        shell.open_settings(cx);
+    });
+    on_shell_action::<OpenProject>(shell.clone(), window, cx, |shell, _, cx| {
+        shell.pick_project_directory(cx);
+    });
+    on_shell_action::<NewProject>(shell.clone(), window, cx, |shell, window, cx| {
+        let dialog = crate::home::new_project::show_new_project_dialog(
+            None,
+            shell.app_state.clone(),
+            window,
+            cx,
+        );
+        cx.subscribe(&dialog, |shell, _, event: &Navigate, cx| {
+            shell.navigate(event.0, cx);
+        })
+        .detach();
+    });
+    on_shell_action::<OpenGithub>(shell.clone(), window, cx, |shell, _, cx| {
+        let handle = shell.app_state.read(cx).handle().clone();
+        cx.spawn(async move |_, cx| {
+            if let Err(error) = handle
+                .open_url("https://github.com/OpenflowAI/Openflow")
+                .await
+            {
+                cx.update(|cx| ErrorCenter::report("shell.open_github", error, cx));
+            }
+        })
+        .detach();
+    });
+    on_shell_action::<MinimizeWindow>(shell.clone(), window, cx, |_, window, _| {
+        window.minimize_window();
+    });
+    on_shell_action::<ZoomWindow>(shell, window, cx, |_, window, _| window.zoom_window());
+}
+
 fn ensure_view<T: EventEmitter<Navigate> + Render>(
     slot: &mut Option<Entity<T>>,
     subscriptions: &mut Vec<Subscription>,
@@ -834,39 +929,6 @@ impl Render for AppShell {
                 root.child(self.sidebar(window, cx))
             })
             .child(content)
-            .on_action(cx.listener(|this, _: &OpenCommandPalette, window, cx| {
-                this.open_palette(PaletteMode::All, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &QuickOpen, window, cx| {
-                this.open_palette(PaletteMode::Files, window, cx);
-            }))
-            .on_action(cx.listener(|this, _: &OpenSettings, _, cx| this.open_settings(cx)))
-            .on_action(cx.listener(|this, _: &OpenProject, _, cx| {
-                this.pick_project_directory(cx);
-            }))
-            .on_action(cx.listener(|this, _: &NewProject, window, cx| {
-                crate::home::new_project::open_new_project_dialog(
-                    None,
-                    this.app_state.clone(),
-                    window,
-                    cx,
-                );
-            }))
-            .on_action(cx.listener(|this, _: &OpenGithub, _, cx| {
-                let handle = this.app_state.read(cx).handle().clone();
-                cx.spawn(async move |_this, cx| {
-                    if let Err(error) = handle
-                        .open_url("https://github.com/OpenflowAI/Openflow")
-                        .await
-                    {
-                        cx.update(|cx| ErrorCenter::report("shell.open_github", error, cx));
-                    }
-                })
-                .detach();
-            }))
-            .on_action(|_: &MinimizeWindow, window, _| window.minimize_window())
-            .on_action(|_: &ZoomWindow, window, _| window.zoom_window())
-            .on_action(|_: &QuitApplication, _, cx| cx.quit())
     }
 }
 

@@ -5165,7 +5165,6 @@ checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 name = "local-models"
 version = "0.1.0"
 dependencies = [
- "logging",
  "types",
 ]
 
@@ -9638,6 +9637,7 @@ name = "ui"
 version = "0.1.0"
 dependencies = [
  "app",
+ "chrono",
  "gpui-kit",
  "image",
  "insta",

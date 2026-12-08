@@ -1,7 +1,7 @@
 _version: 2
 command.placeholder:
-  en: 'Search projects, files, assets, or type > for commands…'
-  zh-CN: '搜索项目、文件、素材，或输入 > 执行命令…'
+  en: 'Search projects and commands. Type > for commands only…'
+  zh-CN: '搜索项目和命令。输入 > 只搜命令…'
 command.group.recent:
   en: 'Recent'
   zh-CN: '最近使用'
@@ -35,3 +35,15 @@ command.footer.hints:
 command.empty:
   en: 'No matching results'
   zh-CN: '没有匹配的结果'
+command.item.new_project:
+  en: 'New project…'
+  zh-CN: '新建项目…'
+command.item.open_project:
+  en: 'Open project…'
+  zh-CN: '打开项目…'
+command.item.go_to:
+  en: 'Go to %{page}'
+  zh-CN: '前往%{page}'
+command.item.settings:
+  en: 'Settings: %{section}'
+  zh-CN: '设置：%{section}'

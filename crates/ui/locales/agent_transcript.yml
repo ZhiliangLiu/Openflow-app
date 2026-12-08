@@ -1,0 +1,7 @@
+_version: 2
+agent.transcript.menu:
+  en: 'Session menu'
+  zh-CN: '会话菜单'
+agent.transcript.new_content:
+  en: '%{count} new'
+  zh-CN: '%{count} 条新消息'
