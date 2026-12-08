@@ -396,7 +396,9 @@ impl Render for AssetLibraryView {
             );
         }
         v_flex()
+            .id("assets-page")
             .size_full()
+            .overflow_y_scroll()
             .p_6()
             .gap_3()
             .when(!self.sidebar, |view| {

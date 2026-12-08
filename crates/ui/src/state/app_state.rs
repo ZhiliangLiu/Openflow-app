@@ -60,6 +60,7 @@ pub struct AppState {
     flush_scheduled: bool,
     generation: u64,
     last_error: Option<AppError>,
+    notifications: u64,
 }
 
 impl AppState {
@@ -86,6 +87,7 @@ impl AppState {
             flush_scheduled: false,
             generation: 0,
             last_error: None,
+            notifications: 0,
         };
         state.start_pump(events, cx);
         state.refresh_projects(cx);
@@ -146,6 +148,7 @@ impl AppState {
 
     fn flush(&mut self, cx: &mut gpui_kit::Context<Self>) {
         let queued = std::mem::take(&mut self.queue);
+        let mut changed = false;
         let mut node_runs: HashMap<CanvasId, Vec<app::NodeId>> = HashMap::new();
         for delivery in queued {
             match delivery {
@@ -162,24 +165,31 @@ impl AppState {
                         nodes.push(node);
                     }
                 }
-                AppEventDelivery::Event { event, .. } => self.apply_event(event, cx),
+                AppEventDelivery::Event { event, .. } => {
+                    changed |= self.apply_event(event, cx);
+                }
                 _ => {}
             }
         }
         for (canvas, nodes) in node_runs {
             cx.emit(AppStateEvent::NodeRunBatchUpdated { canvas, nodes });
         }
-        cx.notify();
+        if changed {
+            self.notifications = self.notifications.saturating_add(1);
+            cx.notify();
+        }
     }
 
-    fn apply_event(&mut self, event: AppEvent, cx: &mut gpui_kit::Context<Self>) {
+    fn apply_event(&mut self, event: AppEvent, cx: &mut gpui_kit::Context<Self>) -> bool {
         match event {
             AppEvent::ProjectChanged(project) => {
                 self.project = project;
                 cx.emit(AppStateEvent::ProjectChanged);
+                true
             }
             AppEvent::ProjectsChanged => {
                 self.refresh_projects(cx);
+                false
             }
             AppEvent::TaskChanged { task } => {
                 if let Some(existing) = self.tasks.iter_mut().find(|item| item.id() == task.id()) {
@@ -187,73 +197,93 @@ impl AppState {
                 } else {
                     self.tasks.push(task);
                 }
+                prune_finished_tasks(&mut self.tasks);
                 cx.emit(AppStateEvent::TasksUpdated);
+                true
             }
             AppEvent::ApprovalChanged { id } => {
                 self.refresh_approval(id);
                 cx.emit(AppStateEvent::PendingInteractionsUpdated);
+                true
             }
             AppEvent::QuestionChanged { id } => {
                 self.refresh_question(id);
                 cx.emit(AppStateEvent::PendingInteractionsUpdated);
+                true
             }
             AppEvent::CanvasChanged { canvas, change } => {
                 cx.emit(AppStateEvent::CanvasChanged { canvas, change });
+                false
             }
-            AppEvent::CanvasOpened { canvas } => {
-                if let Ok(save) = self.handle.canvas_save_state(&canvas) {
-                    self.canvas_saves.insert(canvas, save);
-                }
+            AppEvent::CanvasOpened { canvas }
+            | AppEvent::CanvasDirty { canvas, .. }
+            | AppEvent::SaveSucceeded { canvas }
+            | AppEvent::CanvasReloaded { canvas, .. } => {
+                let changed = self.refresh_canvas_save(canvas);
                 cx.emit(AppStateEvent::CanvasSaveStateChanged { canvas });
-            }
-            AppEvent::CanvasDirty { canvas, .. } | AppEvent::SaveSucceeded { canvas } => {
-                if let Ok(save) = self.handle.canvas_save_state(&canvas) {
-                    self.canvas_saves.insert(canvas, save);
-                }
-                cx.emit(AppStateEvent::CanvasSaveStateChanged { canvas });
+                changed
             }
             AppEvent::SaveFailed { canvas, error }
             | AppEvent::CanvasCheckFailed { canvas, error } => {
-                if let Ok(save) = self.handle.canvas_save_state(&canvas) {
-                    self.canvas_saves.insert(canvas, save);
-                }
+                self.refresh_canvas_save(canvas);
                 self.last_error = Some(error);
                 cx.emit(AppStateEvent::CanvasSaveStateChanged { canvas });
                 cx.emit(AppStateEvent::CapabilitiesChanged);
-            }
-            AppEvent::CanvasReloaded { canvas, .. } => {
-                if let Ok(save) = self.handle.canvas_save_state(&canvas) {
-                    self.canvas_saves.insert(canvas, save);
-                }
-                cx.emit(AppStateEvent::CanvasSaveStateChanged { canvas });
+                true
             }
             AppEvent::ExternalChange { path, change } => {
                 cx.emit(AppStateEvent::ExternalChange { path, change });
+                false
             }
             AppEvent::CapabilityUnavailable(error) => {
                 self.last_error = Some(error);
                 cx.emit(AppStateEvent::CapabilitiesChanged);
+                true
             }
             AppEvent::UpdateChanged { status } => {
                 self.update_status = status;
                 cx.emit(AppStateEvent::UpdateChanged);
+                true
             }
             AppEvent::DocumentSaved { .. }
             | AppEvent::DocumentSaveFailed { .. }
             | AppEvent::DocumentReloaded { .. } => {
                 cx.emit(AppStateEvent::DocumentChanged);
+                false
             }
             AppEvent::NodeRunChanged { canvas, node, .. } => {
                 cx.emit(AppStateEvent::NodeRunBatchUpdated {
                     canvas,
                     nodes: vec![node],
                 });
+                false
             }
             AppEvent::SettingsChanged { .. } => {
                 cx.emit(AppStateEvent::SettingsChanged);
+                false
             }
-            _ => {}
+            _ => false,
         }
+    }
+
+    fn refresh_canvas_save(&mut self, canvas: CanvasId) -> bool {
+        match self.handle.canvas_save_state(&canvas) {
+            Ok(save) => {
+                self.canvas_saves.insert(canvas, save);
+                true
+            }
+            Err(error) => {
+                logging::debug!(
+                    error.code = %error.code(),
+                    "canvas save state unavailable"
+                );
+                false
+            }
+        }
+    }
+
+    pub fn notification_count(&self) -> u64 {
+        self.notifications
     }
 
     pub fn handle(&self) -> &AppHandle {
@@ -373,4 +403,47 @@ impl AppState {
     }
 }
 
+const FINISHED_TASKS_KEPT: usize = 20;
+
+fn prune_finished_tasks(tasks: &mut Vec<TaskSnapshot>) {
+    prune_oldest_finished(tasks, |task| is_finished(task.state()), FINISHED_TASKS_KEPT);
+}
+
+fn prune_oldest_finished<T>(items: &mut Vec<T>, finished: impl Fn(&T) -> bool, keep: usize) {
+    let finished_count = items.iter().filter(|item| finished(item)).count();
+    let mut to_drop = finished_count.saturating_sub(keep);
+    items.retain(|item| {
+        if to_drop > 0 && finished(item) {
+            to_drop -= 1;
+            return false;
+        }
+        true
+    });
+}
+
+fn is_finished(state: &app::TaskState) -> bool {
+    match state {
+        app::TaskState::Succeeded
+        | app::TaskState::Cancelled
+        | app::TaskState::Interrupted
+        | app::TaskState::Failed(_) => true,
+        app::TaskState::Queued | app::TaskState::Running | app::TaskState::ResultUnknown(_) => {
+            false
+        }
+        _ => false,
+    }
+}
+
 impl gpui_kit::EventEmitter<AppStateEvent> for AppState {}
+
+#[cfg(test)]
+mod tests {
+    use super::prune_oldest_finished;
+
+    #[test]
+    fn pruning_drops_only_the_oldest_finished_items() {
+        let mut items = vec![1, 2, 3, 4, 5, 6];
+        prune_oldest_finished(&mut items, |item| item % 2 == 0, 1);
+        assert_eq!(items, vec![1, 3, 5, 6]);
+    }
+}

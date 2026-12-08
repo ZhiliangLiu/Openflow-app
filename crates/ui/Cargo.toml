@@ -29,6 +29,10 @@ image.workspace = true
 url.workspace = true
 interprocess.workspace = true
 rustix = { workspace = true }
+sys-locale.workspace = true
+
+[build-dependencies]
+winresource.workspace = true
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }

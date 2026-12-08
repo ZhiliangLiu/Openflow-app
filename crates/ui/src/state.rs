@@ -3,5 +3,7 @@ pub mod errors;
 pub mod preferences;
 
 pub use app_state::{AppState, AppStateEvent, LocalModelSummary};
-pub use errors::{ErrorBannerItem, ErrorCenter, ErrorRecoveryAction};
+pub use errors::{
+    ErrorBannerItem, ErrorCenter, ErrorRecoveryAction, ErrorSurfaced, RecoveryHandler,
+};
 pub use preferences::{UiPreferences, WindowGeometryState, WorkspaceLayoutState};

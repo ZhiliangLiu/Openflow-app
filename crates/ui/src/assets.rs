@@ -1,0 +1,187 @@
+use std::borrow::Cow;
+use std::sync::Arc;
+
+use gpui_kit::assets::Assets;
+use gpui_kit::{AssetSource, IntoElement, ParentElement, SharedString, Styled, Window, img, px};
+use theme::ResolvedMode;
+
+gpui_kit::assets::icon_assets!(
+    pub ExtraIcons,
+    [
+        Box,
+        FilePlus,
+        FolderPlus,
+        Hand,
+        House,
+        Image,
+        Images,
+        Keyboard,
+        Languages,
+        LayoutGrid,
+        List,
+        Logs,
+        MousePointer2,
+        Paperclip,
+        Plug,
+        Puzzle,
+        RotateCcw,
+        Send,
+        Share2,
+        SquarePen,
+        UserPen,
+        Workflow,
+    ]
+);
+
+const LOGO_PIXEL_SIZES: [u32; 5] = [24, 32, 48, 64, 128];
+
+const LOGOS: &[(&str, &[u8])] = &[
+    (
+        "logos/mark/logo-24.png",
+        include_bytes!("../../../resources/logos/mark/logo-24.png"),
+    ),
+    (
+        "logos/mark/logo-32.png",
+        include_bytes!("../../../resources/logos/mark/logo-32.png"),
+    ),
+    (
+        "logos/mark/logo-48.png",
+        include_bytes!("../../../resources/logos/mark/logo-48.png"),
+    ),
+    (
+        "logos/mark/logo-64.png",
+        include_bytes!("../../../resources/logos/mark/logo-64.png"),
+    ),
+    (
+        "logos/mark/logo-128.png",
+        include_bytes!("../../../resources/logos/mark/logo-128.png"),
+    ),
+    (
+        "logos/mark/logo-dark-24.png",
+        include_bytes!("../../../resources/logos/mark/logo-dark-24.png"),
+    ),
+    (
+        "logos/mark/logo-dark-32.png",
+        include_bytes!("../../../resources/logos/mark/logo-dark-32.png"),
+    ),
+    (
+        "logos/mark/logo-dark-48.png",
+        include_bytes!("../../../resources/logos/mark/logo-dark-48.png"),
+    ),
+    (
+        "logos/mark/logo-dark-64.png",
+        include_bytes!("../../../resources/logos/mark/logo-dark-64.png"),
+    ),
+    (
+        "logos/mark/logo-dark-128.png",
+        include_bytes!("../../../resources/logos/mark/logo-dark-128.png"),
+    ),
+];
+
+pub struct AppAssets;
+
+impl AssetSource for AppAssets {
+    fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
+        if let Some((_, bytes)) = LOGOS.iter().find(|(logo_path, _)| *logo_path == path) {
+            return Ok(Some(Cow::Borrowed(*bytes)));
+        }
+        if let Some(bytes) = ExtraIcons.load(path)? {
+            return Ok(Some(bytes));
+        }
+        Assets.load(path)
+    }
+
+    fn list(&self, path: &str) -> gpui_kit::Result<Vec<SharedString>> {
+        let mut paths = LOGOS
+            .iter()
+            .filter(|(logo_path, _)| logo_path.starts_with(path))
+            .map(|(logo_path, _)| SharedString::from(*logo_path))
+            .collect::<Vec<_>>();
+        paths.extend(ExtraIcons.list(path)?);
+        paths.extend(Assets.list(path)?);
+        Ok(paths)
+    }
+}
+
+pub fn logo_mark_path(points: f32, scale_factor: f32, mode: ResolvedMode) -> &'static str {
+    let wanted = (points * scale_factor).ceil().max(1.0) as u32;
+    let size = LOGO_PIXEL_SIZES
+        .iter()
+        .copied()
+        .find(|size| *size >= wanted)
+        .unwrap_or(128);
+    let variant = match mode {
+        ResolvedMode::Light => "",
+        ResolvedMode::Dark => "dark-",
+    };
+    LOGOS
+        .iter()
+        .map(|(logo_path, _)| *logo_path)
+        .find(|logo_path| *logo_path == format!("logos/mark/logo-{variant}{size}.png"))
+        .unwrap_or("logos/mark/logo-128.png")
+}
+
+pub fn logo_mark(points: f32, window: &Window, cx: &gpui_kit::App) -> impl IntoElement {
+    let mode = cx.global::<theme::AppTheme>().mode;
+    let path = logo_mark_path(points, window.scale_factor(), mode);
+    gpui_kit::div()
+        .size(px(points))
+        .flex_shrink_0()
+        .child(img(path).size(px(points)))
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+pub fn window_icon() -> Option<Arc<image::RgbaImage>> {
+    let bytes = include_bytes!("../../../resources/logos/linux/hicolor/256x256/apps/openflow.png");
+    match image::load_from_memory(bytes) {
+        Ok(image) => Some(Arc::new(image.to_rgba8())),
+        Err(error) => {
+            logging::warn!(reason = %error, "window icon could not be decoded");
+            None
+        }
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+pub fn window_icon() -> Option<Arc<image::RgbaImage>> {
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AppAssets, logo_mark_path};
+    use gpui_kit::AssetSource;
+    use theme::ResolvedMode;
+
+    #[test]
+    fn logo_mark_picks_the_drawn_size_for_the_device_pixels() {
+        assert_eq!(
+            logo_mark_path(24.0, 2.0, ResolvedMode::Light),
+            "logos/mark/logo-48.png"
+        );
+        assert_eq!(
+            logo_mark_path(24.0, 1.0, ResolvedMode::Dark),
+            "logos/mark/logo-dark-24.png"
+        );
+        assert_eq!(
+            logo_mark_path(64.0, 2.0, ResolvedMode::Light),
+            "logos/mark/logo-128.png"
+        );
+    }
+
+    #[test]
+    fn app_assets_serve_logos_kit_icons_and_extra_icons() {
+        let assets = AppAssets;
+        for path in [
+            "logos/mark/logo-dark-48.png",
+            "icons/search.svg",
+            "icons/house.svg",
+            "icons/folder-plus.svg",
+        ] {
+            assert!(
+                matches!(assets.load(path), Ok(Some(bytes)) if !bytes.is_empty()),
+                "{path} should be served"
+            );
+        }
+    }
+}

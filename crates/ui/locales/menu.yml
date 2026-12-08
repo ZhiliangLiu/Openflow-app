@@ -71,3 +71,39 @@ update.download:
 update.install:
   en: 'Install update'
   zh-CN: '安装更新'
+menu.open_project:
+  en: 'Open Project…'
+  zh-CN: '打开项目…'
+menu.quick_open:
+  en: 'Quick Open…'
+  zh-CN: '快速打开…'
+menu.command_palette:
+  en: 'Command Palette…'
+  zh-CN: '命令面板…'
+menu.undo:
+  en: 'Undo'
+  zh-CN: '撤销'
+menu.redo:
+  en: 'Redo'
+  zh-CN: '重做'
+menu.cut:
+  en: 'Cut'
+  zh-CN: '剪切'
+menu.copy:
+  en: 'Copy'
+  zh-CN: '复制'
+menu.paste:
+  en: 'Paste'
+  zh-CN: '粘贴'
+menu.select_all:
+  en: 'Select All'
+  zh-CN: '全选'
+menu.minimize:
+  en: 'Minimize'
+  zh-CN: '最小化'
+menu.zoom:
+  en: 'Zoom'
+  zh-CN: '缩放'
+window.close.unsaved_body:
+  en: 'The open project has unsaved canvases. If you don''t save, those changes are lost.'
+  zh-CN: '当前项目有未保存的画布。不保存会丢失这些更改。'

@@ -1,4 +1,5 @@
 pub mod agent;
+pub mod assets;
 pub mod bench_fixtures;
 pub mod canvas;
 pub mod cli;
@@ -20,10 +21,7 @@ use std::sync::Arc;
 
 use app::{App, AppConfig, LogConfig, StoragePaths};
 use cli::CliArgs;
-use gpui_kit::component::Theme;
-use gpui_kit::px;
-use gpui_kit::{AppContext, WindowOptions};
-use theme::{AppearanceMode, StyleTheme, ThemePreference};
+use gpui_kit::{AppContext, SharedString, TitlebarOptions, WindowOptions, px, size};
 
 rust_i18n::i18n!("locales", fallback = "en");
 
@@ -76,43 +74,36 @@ pub fn run(args: CliArgs) -> ExitCode {
         }
     };
     let handle = app.handle();
-    if let Some(workspace) = args.workspace.clone()
-        && runtime
-            .block_on(handle.open_project(app::ProjectLocation::new(workspace)))
-            .is_err()
-    {
-        logging::error!("workspace argument could not be opened");
-    }
     shell::menu_and_window::enqueue_protocol_urls(args.protocol_urls.clone());
-    let locale = std::env::var("LANG").ok();
-    let preference = {
-        let mut preference = ThemePreference::default();
-        preference.style = StyleTheme::Precision;
-        preference.appearance = AppearanceMode::System;
-        preference
+    let initial_settings = match runtime.block_on(handle.settings()) {
+        Ok(settings) => Some(settings),
+        Err(error) => {
+            logging::warn!(
+                error.code = %error.code(),
+                error.id = %error.id(),
+                "settings unavailable before first frame"
+            );
+            None
+        }
     };
+    let workspace_argument = args.workspace.clone();
     logging::info!(
         has_workspace_arg = args.workspace.is_some(),
         protocol_url_count = args.protocol_urls.len(),
         "ui startup"
     );
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(assets::AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
             cx.on_action(|_: &shell::menu_and_window::QuitApplication, cx| cx.quit());
-            crate::i18n::apply_locale(i18n::LocalePreference::System, locale.as_deref());
-            let registry = theme::ThemeRegistry::with_builtins();
-            let resolved = registry.resolve(&preference, None);
-            theme::install(resolved, cx);
-            Theme::update(cx, |theme| {
-                theme.font_size = px(14.0);
-            });
             let handle_for_state = handle.clone();
             let app_state = cx.new(move |cx| state::AppState::new(handle_for_state, cx));
             let handle_for_prefs = handle.clone();
-            let prefs = cx.new(move |cx| state::UiPreferences::new(handle_for_prefs, cx));
+            let prefs =
+                cx.new(move |cx| state::UiPreferences::new(handle_for_prefs, initial_settings, cx));
             let errors = cx.new(state::ErrorCenter::new);
+            state::ErrorCenter::install_global(errors.clone(), cx);
             shell::menu_and_window::sync_keymap_and_menus(cx);
             let app_state_for_shell = app_state.clone();
             let prefs_for_shell = prefs.clone();
@@ -128,6 +119,13 @@ pub fn run(args: CliArgs) -> ExitCode {
             );
             let options = WindowOptions {
                 window_bounds: Some(gpui_kit::WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some(SharedString::new_static("Openflow")),
+                    ..TitlebarOptions::default()
+                }),
+                window_min_size: Some(size(px(960.0), px(600.0))),
+                app_id: Some("openflow".to_owned()),
+                icon: assets::window_icon(),
                 ..WindowOptions::default()
             };
             if gpui_kit::open_window(options, cx, move |window, cx| {
@@ -137,6 +135,7 @@ pub fn run(args: CliArgs) -> ExitCode {
                         prefs_for_shell,
                         errors_for_shell,
                         single,
+                        workspace_argument,
                         window,
                         cx,
                     )

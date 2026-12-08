@@ -4,7 +4,7 @@ use gpui_kit::px;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
-use theme::{AppearanceMode, PaletteId, StyleTheme, ThemePreference};
+use theme::{AppearanceMode, PaletteId, ResolvedMode, StyleTheme, ThemePreference};
 
 use crate::i18n::LocalePreference;
 
@@ -36,6 +36,7 @@ pub struct UiPreferences {
     font_scale: u16,
     locale: LocalePreference,
     theme: ThemePreference,
+    system_mode: Option<ResolvedMode>,
     primary_color: Option<String>,
     startup_animation: bool,
     notifications_enabled: bool,
@@ -56,7 +57,11 @@ pub struct UiPreferences {
 }
 
 impl UiPreferences {
-    pub fn new(handle: AppHandle, cx: &mut gpui_kit::Context<Self>) -> Self {
+    pub fn new(
+        handle: AppHandle,
+        initial_settings: Option<Settings>,
+        cx: &mut gpui_kit::Context<Self>,
+    ) -> Self {
         let mut preferences = Self {
             handle,
             revision: None,
@@ -68,6 +73,7 @@ impl UiPreferences {
                 theme.appearance = AppearanceMode::System;
                 theme
             },
+            system_mode: None,
             primary_color: None,
             startup_animation: true,
             notifications_enabled: true,
@@ -92,7 +98,12 @@ impl UiPreferences {
             scheduled: false,
             flush_generation: 0,
         };
-        preferences.refresh(cx);
+        match initial_settings {
+            Some(settings) => preferences.apply_settings(settings),
+            None => preferences.refresh(cx),
+        }
+        preferences.apply_theme(cx);
+        preferences.apply_locale();
         preferences
     }
 
@@ -112,8 +123,13 @@ impl UiPreferences {
             };
             if let Some(this) = this.upgrade() {
                 this.update(cx, |preferences, cx| {
+                    let previous_locale = preferences.locale;
                     preferences.apply_settings(settings);
                     preferences.apply_theme(cx);
+                    if preferences.locale != previous_locale {
+                        preferences.apply_locale();
+                        cx.refresh_windows();
+                    }
                     cx.notify();
                 });
             }
@@ -162,6 +178,7 @@ impl UiPreferences {
         self.primary_color = ui
             .and_then(|value| value.get("primaryColor"))
             .and_then(Value::as_str)
+            .filter(|color| !color.eq_ignore_ascii_case(LEGACY_DEFAULT_PRIMARY_COLOR))
             .map(str::to_owned);
         self.theme.accent_override = self.primary_color.as_deref().and_then(parse_hex);
         self.startup_animation = ui
@@ -267,7 +284,6 @@ impl UiPreferences {
     pub fn set_theme_preference(
         &mut self,
         preference: ThemePreference,
-        system: Option<theme::ResolvedMode>,
         cx: &mut gpui_kit::Context<Self>,
     ) {
         self.theme = preference;
@@ -322,15 +338,34 @@ impl UiPreferences {
                 .unwrap_or(Value::Null),
             cx,
         );
-        let _ = system;
+        cx.notify();
+    }
+
+    pub fn system_mode(&self) -> Option<ResolvedMode> {
+        self.system_mode
+    }
+
+    pub fn set_system_mode(&mut self, mode: ResolvedMode, cx: &mut gpui_kit::Context<Self>) {
+        if self.system_mode == Some(mode) {
+            return;
+        }
+        self.system_mode = Some(mode);
+        if self.theme.appearance == AppearanceMode::System {
+            self.apply_theme(cx);
+            cx.refresh_windows();
+        }
         cx.notify();
     }
 
     pub fn apply_theme(&self, cx: &mut gpui_kit::Context<Self>) {
         let registry = theme::ThemeRegistry::with_builtins();
-        let resolved = registry.resolve(&self.theme, None);
+        let resolved = registry.resolve(&self.theme, self.system_mode);
         theme::install(resolved, cx);
         self.apply_font_scale(cx);
+    }
+
+    fn apply_locale(&self) {
+        crate::i18n::apply_locale(self.locale, None);
     }
 
     pub fn locale(&self) -> LocalePreference {
@@ -339,7 +374,9 @@ impl UiPreferences {
 
     pub fn set_locale(&mut self, locale: LocalePreference, cx: &mut gpui_kit::Context<Self>) {
         self.locale = locale;
-        crate::i18n::apply_locale(locale, None);
+        self.apply_locale();
+        crate::shell::menu_and_window::sync_keymap_and_menus(cx);
+        cx.refresh_windows();
         self.queue(
             vec![
                 "settings".to_owned(),
@@ -650,6 +687,7 @@ impl UiPreferences {
 
     fn queue(&mut self, path: Vec<String>, value: Value, cx: &mut gpui_kit::Context<Self>) {
         self.pending.insert(path, value);
+        cx.notify();
         if self.scheduled {
             return;
         }
@@ -740,6 +778,8 @@ impl UiPreferences {
         .detach();
     }
 }
+
+const LEGACY_DEFAULT_PRIMARY_COLOR: &str = "#409eff";
 
 fn parse_hex(value: &str) -> Option<gpui_kit::Rgba> {
     let value = value.trim().strip_prefix('#').unwrap_or(value.trim());

@@ -367,13 +367,13 @@ impl Render for WorkspaceShell {
             );
         }
         let center = if self.show_search {
-            self.search.clone().into_any_element()
+            self.search.clone().cached(full_size()).into_any_element()
         } else {
             match mode {
                 CenterMode::Canvas => self
                     .canvas
                     .as_ref()
-                    .map(|canvas| canvas.clone().into_any_element())
+                    .map(|canvas| canvas.clone().cached(full_size()).into_any_element())
                     .unwrap_or_else(|| {
                         v_flex()
                             .size_full()
@@ -385,7 +385,7 @@ impl Render for WorkspaceShell {
                 CenterMode::Document => self
                     .document
                     .as_ref()
-                    .map(|document| document.clone().into_any_element())
+                    .map(|document| document.clone().cached(full_size()).into_any_element())
                     .unwrap_or_else(|| {
                         v_flex()
                             .size_full()
@@ -401,7 +401,9 @@ impl Render for WorkspaceShell {
                         v_flex().flex_1().min_w_0().min_h_0().child(
                             self.document
                                 .as_ref()
-                                .map(|document| document.clone().into_any_element())
+                                .map(|document| {
+                                    document.clone().cached(full_size()).into_any_element()
+                                })
                                 .unwrap_or_else(|| div().into_any_element()),
                         ),
                     )
@@ -409,7 +411,7 @@ impl Render for WorkspaceShell {
                         v_flex().flex_1().min_w_0().min_h_0().child(
                             self.canvas
                                 .as_ref()
-                                .map(|canvas| canvas.clone().into_any_element())
+                                .map(|canvas| canvas.clone().cached(full_size()).into_any_element())
                                 .unwrap_or_else(|| div().into_any_element()),
                         ),
                     )
@@ -502,7 +504,11 @@ impl Render for WorkspaceShell {
                     .flex_1()
                     .min_h_0()
                     .items_stretch()
-                    .child(self.left.clone())
+                    .child(
+                        self.left
+                            .clone()
+                            .cached(StyleRefinement::default().w(px(240.0)).h_full()),
+                    )
                     .child(v_flex().flex_1().min_w_0().min_h_0().child(center))
                     .child(
                         v_flex()
@@ -511,7 +517,7 @@ impl Render for WorkspaceShell {
                             .h_full()
                             .border_l_1()
                             .border_color(cx.theme().border)
-                            .child(self.agent.clone()),
+                            .child(self.agent.clone().cached(full_size())),
                     ),
             )
             .child(
@@ -544,4 +550,8 @@ impl Render for WorkspaceShell {
                 )
             })
     }
+}
+
+fn full_size() -> StyleRefinement {
+    StyleRefinement::default().size_full()
 }

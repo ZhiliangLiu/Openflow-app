@@ -26,7 +26,10 @@ pub fn apply_locale(preference: LocalePreference, system_locale: Option<&str>) -
     let locale = match preference {
         LocalePreference::En => "en",
         LocalePreference::ZhCn => "zh-CN",
-        LocalePreference::System => match system_locale {
+        LocalePreference::System => match system_locale
+            .map(str::to_owned)
+            .or_else(sys_locale::get_locale)
+        {
             Some(value) if value.to_ascii_lowercase().starts_with("zh") => "zh-CN",
             _ => "en",
         },
