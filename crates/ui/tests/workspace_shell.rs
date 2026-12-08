@@ -17,6 +17,20 @@ fn preview_tab_replacement_and_pin() {
 }
 
 #[test]
+fn closing_active_tab_activates_neighbour() {
+    let mut tabs = TabStripModel::new();
+    tabs.open_pinned(target("a.md"));
+    tabs.open_pinned(target("b.md"));
+    tabs.open_pinned(target("c.md"));
+    tabs.close(&target("b.md"));
+    assert_eq!(tabs.active_target(), Some(&target("c.md")));
+    tabs.close(&target("c.md"));
+    assert_eq!(tabs.active_target(), Some(&target("a.md")));
+    tabs.close_all();
+    assert_eq!(tabs.active_target(), None);
+}
+
+#[test]
 fn close_stack_is_bounded() {
     let mut tabs = TabStripModel::new();
     for index in 0..25 {

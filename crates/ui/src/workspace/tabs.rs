@@ -25,6 +25,45 @@ impl WorkspaceTabTarget {
     }
 }
 
+pub fn tab_file_name(target: &WorkspaceTabTarget) -> &str {
+    let path = target.path().as_str();
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+pub fn tab_labels(targets: &[WorkspaceTabTarget], root_label: &str) -> Vec<String> {
+    targets
+        .iter()
+        .enumerate()
+        .map(|(index, target)| {
+            let name = tab_file_name(target);
+            let duplicate = targets
+                .iter()
+                .enumerate()
+                .any(|(other, candidate)| other != index && tab_file_name(candidate) == name);
+            tab_label(target, duplicate, root_label)
+        })
+        .collect()
+}
+
+pub fn tab_label(target: &WorkspaceTabTarget, show_parent: bool, root_label: &str) -> String {
+    let name = tab_file_name(target);
+    if !show_parent {
+        return name.to_owned();
+    }
+    let parent = target
+        .path()
+        .as_str()
+        .rsplit_once('/')
+        .map_or("", |(parent, _)| parent);
+    let parent = parent.rsplit('/').next().unwrap_or(parent);
+    let parent = if parent.is_empty() {
+        root_label
+    } else {
+        parent
+    };
+    format!("{parent}/{name}")
+}
+
 #[derive(Clone, Debug)]
 pub struct WorkspaceTab {
     pub target: WorkspaceTabTarget,
@@ -103,21 +142,35 @@ impl TabStripModel {
     }
 
     pub fn close(&mut self, target: &WorkspaceTabTarget) {
-        if let Some(index) = self.tabs.iter().position(|tab| &tab.target == target) {
-            let removed = self.tabs.remove(index);
-            self.push_closed(removed.target);
-            if self.preview == Some(index) {
-                self.preview = None;
+        let Some(index) = self.tabs.iter().position(|tab| &tab.target == target) else {
+            return;
+        };
+        let removed = self.tabs.remove(index);
+        self.push_closed(removed.target);
+        match self.active {
+            Some(active) if active == index => {
+                self.active = if self.tabs.is_empty() {
+                    None
+                } else {
+                    Some(index.min(self.tabs.len().saturating_sub(1)))
+                };
             }
-            self.active = if self.tabs.is_empty() {
-                None
-            } else {
-                Some(index.min(self.tabs.len().saturating_sub(1)))
-            };
+            Some(active) if active > index => self.active = Some(active.saturating_sub(1)),
+            _ => {}
+        }
+        match self.preview {
+            Some(preview) if preview == index => self.preview = None,
+            Some(preview) if preview > index => {
+                self.preview = Some(preview.saturating_sub(1));
+            }
+            _ => {}
         }
     }
 
     pub fn close_others(&mut self, keep: &WorkspaceTabTarget) {
+        if !self.tabs.iter().any(|tab| &tab.target == keep) {
+            return;
+        }
         let removed = self
             .tabs
             .iter()
@@ -128,7 +181,7 @@ impl TabStripModel {
         for target in removed {
             self.push_closed(target);
         }
-        self.active = if self.tabs.is_empty() { None } else { Some(0) };
+        self.active = Some(0);
         self.preview = None;
     }
 
@@ -140,8 +193,12 @@ impl TabStripModel {
         for tab in removed {
             self.push_closed(tab.target);
         }
-        self.active = Some(index);
-        self.preview = None;
+        if self.active.is_some_and(|active| active > index) {
+            self.active = Some(index);
+        }
+        if self.preview.is_some_and(|preview| preview > index) {
+            self.preview = None;
+        }
     }
 
     pub fn close_all(&mut self) {
@@ -221,6 +278,45 @@ mod tests {
         tabs.pin_active();
         tabs.open_preview(target("c.md"));
         assert_eq!(tabs.len(), 2);
+    }
+
+    #[test]
+    fn closing_active_tab_activates_neighbour() {
+        let mut tabs = TabStripModel::new();
+        tabs.open_pinned(target("a.md"));
+        tabs.open_pinned(target("b.md"));
+        tabs.open_pinned(target("c.md"));
+        tabs.close(&target("b.md"));
+        assert_eq!(tabs.active_target(), Some(&target("c.md")));
+        tabs.close(&target("c.md"));
+        assert_eq!(tabs.active_target(), Some(&target("a.md")));
+    }
+
+    #[test]
+    fn closing_inactive_tab_keeps_active_target() {
+        let mut tabs = TabStripModel::new();
+        tabs.open_pinned(target("a.md"));
+        tabs.open_pinned(target("b.md"));
+        tabs.open_pinned(target("c.md"));
+        tabs.close(&target("a.md"));
+        assert_eq!(tabs.active_target(), Some(&target("c.md")));
+    }
+
+    #[test]
+    fn duplicate_names_show_parent_directory() {
+        let tabs = [
+            target("docs/readme.md"),
+            target("notes/readme.md"),
+            target("guide.md"),
+        ];
+        assert_eq!(
+            super::tab_labels(&tabs, "Workspace"),
+            vec![
+                "docs/readme.md".to_owned(),
+                "notes/readme.md".to_owned(),
+                "guide.md".to_owned()
+            ]
+        );
     }
 
     #[test]
