@@ -298,14 +298,24 @@ impl DirectoryHandle {
             .map_err(|error| WorkspaceError::io("remove directory tree", None, error))
     }
 
-    pub(crate) fn sync(&self) -> Result<(), WorkspaceError> {
-        let directory = rustix::fs::openat(
+    fn readable(&self) -> Result<std::os::fd::OwnedFd, WorkspaceError> {
+        rustix::fs::openat(
             &self.dir,
             ".",
             OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
             Mode::empty(),
         )
-        .map_err(|error| WorkspaceError::io("open directory for sync", None, error.into()))?;
+        .map_err(|error| WorkspaceError::io("open directory", None, error.into()))
+    }
+
+    pub(crate) fn set_mode(&self, mode: u16) -> Result<(), WorkspaceError> {
+        let directory = self.readable()?;
+        rustix::fs::fchmod(&directory, Mode::from_bits_truncate(mode as _))
+            .map_err(|error| WorkspaceError::io("set directory permissions", None, error.into()))
+    }
+
+    pub(crate) fn sync(&self) -> Result<(), WorkspaceError> {
+        let directory = self.readable()?;
         rustix::fs::fsync(&directory)
             .map_err(|error| WorkspaceError::io("sync directory", None, error.into()))
     }
