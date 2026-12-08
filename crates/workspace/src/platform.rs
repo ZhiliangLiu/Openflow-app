@@ -191,7 +191,7 @@ impl DirectoryHandle {
     }
 
     pub(crate) fn create_dir_mode(&self, name: &str, mode: u16) -> Result<(), WorkspaceError> {
-        rustix::fs::mkdirat(self, name, Mode::from_bits_truncate(mode))
+        rustix::fs::mkdirat(self, name, Mode::from_bits_truncate(mode as _))
             .map_err(|error| WorkspaceError::io("create directory", None, error.into()))
     }
 

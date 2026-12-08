@@ -348,13 +348,13 @@ impl ExecutableEntrySet {
 }
 
 fn set_directory_mode(handle: &DirectoryHandle, mode: u16) -> Result<(), WorkspaceError> {
-    rustix::fs::fchmod(handle, Mode::from_bits_truncate(mode)).map_err(|error| {
+    rustix::fs::fchmod(handle, Mode::from_bits_truncate(mode as _)).map_err(|error| {
         WorkspaceError::io("set archive directory permissions", None, error.into())
     })
 }
 
 fn set_file_mode(file: &std::fs::File, mode: u16) -> Result<(), WorkspaceError> {
-    rustix::fs::fchmod(file, Mode::from_bits_truncate(mode))
+    rustix::fs::fchmod(file, Mode::from_bits_truncate(mode as _))
         .map_err(|error| WorkspaceError::io("set archive file permissions", None, error.into()))
 }
 
