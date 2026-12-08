@@ -177,6 +177,12 @@ fn startup_failure_rejects_links() -> Result<(), Box<dyn Error>> {
 }
 
 #[test]
+fn init_creates_missing_parent_directories() -> Result<(), Box<dyn Error>> {
+    let directory = TestDirectory::new()?;
+    await_child(child("nested-directory", &directory.0)?)
+}
+
+#[test]
 fn gpu_backend_reaches_diagnostics() -> Result<(), Box<dyn Error>> {
     let directory = TestDirectory::new()?;
     await_child(child("gpu", &directory.0)?)
@@ -284,6 +290,9 @@ fn subprocess() -> Result<(), Box<dyn Error>> {
             logging::init(config.clone().with_events(LogEvents::new(&["Bad.name"]))).err(),
             Some(LogError::InvalidEvents)
         );
+    }
+    if mode == "nested-directory" {
+        config = LogConfig::new(directory.join("missing-parent").join("logs"), "1.2.3");
     }
     if mode == "bridge-conflict" {
         log::set_logger(&OtherLogger)?;
@@ -454,6 +463,15 @@ fn subprocess() -> Result<(), Box<dyn Error>> {
                 .find(|path| path.ends_with("runs.json"))
                 .ok_or("missing runs.json")?;
             assert!(fs::read_to_string(runs)?.contains("\"gpu_backend\":\"dx12\""));
+        }
+        "nested-directory" => {
+            let nested = directory
+                .join("missing-parent")
+                .join("logs")
+                .canonicalize()?;
+            assert_eq!(logging.database_path().parent(), Some(nested.as_path()));
+            #[cfg(unix)]
+            assert_eq!(fs::metadata(&nested)?.permissions().mode() & 0o777, 0o700);
         }
         "seed" => {}
         "write" => {
