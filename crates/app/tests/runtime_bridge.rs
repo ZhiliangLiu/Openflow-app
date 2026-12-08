@@ -116,6 +116,21 @@ fn async_methods_work_outside_tokio() {
     let bytes =
         futures::executor::block_on(handle.read_project_file(&path("画布1.json"))).expect("read");
     assert!(!bytes.is_empty());
+    assert!(
+        futures::executor::block_on(handle.list_skills())
+            .expect("skills")
+            .is_empty()
+    );
+    assert!(
+        futures::executor::block_on(handle.list_agent_sessions())
+            .expect("sessions")
+            .is_empty()
+    );
+    assert!(
+        futures::executor::block_on(handle.automations())
+            .expect("automations")
+            .is_empty()
+    );
     let settings = futures::executor::block_on(handle.connector_settings()).expect("settings");
     let updated = futures::executor::block_on(handle.apply_connector_settings(
         settings.revision().clone(),
