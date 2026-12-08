@@ -134,8 +134,11 @@ impl AgentPanel {
                     return None;
                 }
                 panel.session = Some(session.clone());
+                let running = snapshot.running;
+                let context_usage = snapshot.context_usage.clone();
                 panel.composer.update(cx, |composer, cx| {
-                    composer.set_running(snapshot.running, cx);
+                    composer.set_running(running, cx);
+                    composer.set_context_usage(context_usage, cx);
                 });
                 let load = transcript.update(cx, |model, cx| model.load_snapshot(snapshot, cx));
                 cx.notify();
@@ -156,6 +159,10 @@ impl AgentPanel {
                             app::AgentEvent::Done { outcome, .. } => Some(outcome.clone()),
                             _ => None,
                         };
+                        let context_usage = match &event {
+                            app::AgentEvent::Stats { context, .. } => Some(context.clone()),
+                            _ => None,
+                        };
                         let current = this.update(cx, |panel, cx| {
                             if panel.generation != generation {
                                 return false;
@@ -163,6 +170,11 @@ impl AgentPanel {
                             panel.transcript.update(cx, |model, cx| {
                                 model.push_stream_event(event, cx);
                             });
+                            if let Some(usage) = context_usage {
+                                panel.composer.update(cx, |composer, cx| {
+                                    composer.set_context_usage(usage, cx);
+                                });
+                            }
                             if let Some(outcome) = outcome {
                                 panel.finish_run(outcome, cx);
                             }
