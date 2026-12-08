@@ -242,6 +242,7 @@ impl AppHandle {
         };
         Ok(ConnectorBrowserView {
             session: Some(Box::new(view)),
+            runtime: self.0.runtime.clone(),
         })
     }
 

@@ -9,8 +9,8 @@ use app::{
     WorkspacePath,
 };
 use gpui_kit::{
-    AnyWindowHandle, AppContext, AsyncApp, Bounds, Entity, SharedString, TitlebarOptions,
-    WindowBounds, WindowOptions, point, px, size,
+    AnyWindowHandle, AppContext, AsyncApp, Bounds, Entity, Modifiers, MouseMoveEvent,
+    PlatformInput, SharedString, TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
 };
 use serde_json::json;
 use theme::{AppearanceMode, ResolvedMode};
@@ -482,6 +482,14 @@ async fn pump_frames(
     for _ in 0..frame_count {
         window_handle
             .update(cx, |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position: point(px(-1.0), px(-1.0)),
+                        pressed_button: None,
+                        modifiers: Modifiers::default(),
+                    }),
+                    cx,
+                );
                 window.simulate_next_frame(cx);
                 let arena = window.draw(cx);
                 arena.clear(cx);

@@ -542,8 +542,7 @@ impl AppHandle {
         if !path.starts_with(paths.data()) && !path.starts_with(paths.logs()) {
             return Err(app_error("app.invalid_path"));
         }
-        let port = self.0.ports.file_manager().cloned();
-        file_manager::reveal(port.as_ref(), path).await
+        self.reveal_path(path).await
     }
 
     pub async fn reveal_registered_project(&self, directory: &Path) -> Result<(), AppError> {
@@ -555,8 +554,13 @@ impl AppHandle {
         if !registered {
             return Err(app_error("app.project_not_registered"));
         }
+        self.reveal_path(directory.to_path_buf()).await
+    }
+
+    async fn reveal_path(&self, path: PathBuf) -> Result<(), AppError> {
         let port = self.0.ports.file_manager().cloned();
-        file_manager::reveal(port.as_ref(), directory.to_path_buf()).await
+        self.on_runtime(async move { file_manager::reveal(port.as_ref(), path).await })
+            .await
     }
 
     pub async fn import_chat_image(&self, url: &str) -> Result<ImportedImage, AppError> {

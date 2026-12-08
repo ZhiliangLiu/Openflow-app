@@ -44,16 +44,38 @@ impl BalanceCache {
 
 impl AppHandle {
     pub async fn text_provider_settings(&self) -> Result<TextProviderSettings, AppError> {
-        let store = self.settings_store()?;
-        text_provider_settings_from(self, &store)
+        let handle = self.clone();
+        self.on_runtime(async move {
+            let store = handle.settings_store()?;
+            text_provider_settings_from(&handle, &store)
+        })
+        .await
     }
 
     pub async fn text_model_choices(&self) -> Result<Vec<TextModelChoice>, AppError> {
-        self.state().available()?;
-        text_model_choices(self)
+        let handle = self.clone();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            text_model_choices(&handle)
+        })
+        .await
     }
 
     pub async fn apply_text_provider_settings(
+        &self,
+        expected: SettingsRevision,
+        change: TextProviderChange,
+    ) -> Result<TextProviderSettings, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            handle
+                .apply_text_provider_settings_in_runtime(expected, change)
+                .await
+        })
+        .await
+    }
+
+    async fn apply_text_provider_settings_in_runtime(
         &self,
         expected: SettingsRevision,
         change: TextProviderChange,
@@ -226,11 +248,29 @@ impl AppHandle {
     }
 
     pub async fn media_provider_settings(&self) -> Result<MediaProviderSettings, AppError> {
-        let store = self.settings_store()?;
-        media_provider_settings_from(self, &store).await
+        let handle = self.clone();
+        self.on_runtime(async move {
+            let store = handle.settings_store()?;
+            media_provider_settings_from(&handle, &store).await
+        })
+        .await
     }
 
     pub async fn apply_media_provider_settings(
+        &self,
+        expected: SettingsRevision,
+        change: MediaProviderChange,
+    ) -> Result<MediaProviderSettings, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            handle
+                .apply_media_provider_settings_in_runtime(expected, change)
+                .await
+        })
+        .await
+    }
+
+    async fn apply_media_provider_settings_in_runtime(
         &self,
         expected: SettingsRevision,
         change: MediaProviderChange,
