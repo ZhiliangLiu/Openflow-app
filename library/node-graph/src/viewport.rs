@@ -95,6 +95,16 @@ impl ZoomRange {
             zoom.clamp(self.min, self.max)
         }
     }
+
+    pub(crate) fn with_max_zoom(self, max_zoom: f32) -> ZoomRange {
+        if !max_zoom.is_finite() || max_zoom <= 0.0 {
+            return self;
+        }
+        ZoomRange {
+            min: self.min,
+            max: max_zoom.min(self.max).max(self.min),
+        }
+    }
 }
 
 pub(crate) fn world_to_screen(viewport: Viewport, world: Point) -> Point {
@@ -374,5 +384,29 @@ mod tests {
         let screen = world_to_screen(viewport, center);
         assert_close(screen.x, 400.0, 1e-4);
         assert_close(screen.y, 300.0, 1e-4);
+    }
+
+    #[test]
+    fn zoom_range_with_max_zoom_clamps_to_bounds() {
+        let range = ZoomRange::from_config(&GraphConfig::default());
+        let capped = range.with_max_zoom(1.4);
+        assert_eq!(capped, ZoomRange { min: 0.2, max: 1.4 });
+        assert_eq!(range.with_max_zoom(20.0), range);
+        assert_eq!(range.with_max_zoom(0.1), ZoomRange { min: 0.2, max: 0.2 });
+        for invalid in [f32::NAN, 0.0, -1.0, f32::INFINITY] {
+            assert_eq!(range.with_max_zoom(invalid), range);
+        }
+        assert_eq!(capped.clamp(10.0), 1.4);
+    }
+
+    #[test]
+    fn fit_viewport_respects_capped_max_zoom() {
+        let range = ZoomRange::from_config(&GraphConfig::default()).with_max_zoom(1.4);
+        let bounds = Rect::new(Point::default(), Size::new(100.0, 50.0));
+        let viewport = fit_viewport(bounds, Size::new(800.0, 600.0), 0.4, range);
+        assert_eq!(viewport.zoom, 1.4);
+        let screen = world_to_screen(viewport, bounds.center());
+        assert_close(screen.x, 400.0, 1e-3);
+        assert_close(screen.y, 300.0, 1e-3);
     }
 }

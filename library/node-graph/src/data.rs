@@ -343,6 +343,15 @@ impl GraphData {
     }
 
     pub(crate) fn edge_at(&self, point: Point, tolerance: f32) -> Option<EdgeId> {
+        self.edge_at_if(point, tolerance, |_| true)
+    }
+
+    pub(crate) fn edge_at_if(
+        &self,
+        point: Point,
+        tolerance: f32,
+        predicate: impl Fn(&GraphEdge) -> bool,
+    ) -> Option<EdgeId> {
         if !tolerance.is_finite() || tolerance < 0.0 {
             return None;
         }
@@ -355,6 +364,9 @@ impl GraphData {
             let Some(record) = self.edge_record(&id) else {
                 continue;
             };
+            if !predicate(&record.edge) {
+                continue;
+            }
             let Some(geometry) = &record.geometry else {
                 continue;
             };

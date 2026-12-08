@@ -1,4 +1,6 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use gpui_kit::Entity;
 use gpui_kit::ExternalPaths;
@@ -6,6 +8,7 @@ use gpui_kit::FileDropEvent;
 use gpui_kit::Modifiers;
 use gpui_kit::MouseButton;
 use gpui_kit::MouseDownEvent;
+use gpui_kit::MouseExitEvent;
 use gpui_kit::PinchEvent;
 use gpui_kit::ScrollDelta;
 use gpui_kit::ScrollEvent;
@@ -14,6 +17,7 @@ use gpui_kit::VisualTestContext;
 use gpui_kit::point;
 use gpui_kit::px;
 use node_graph::EdgeId;
+use node_graph::EdgePresentation;
 use node_graph::EdgeStyle;
 use node_graph::GraphEdge;
 use node_graph::GraphEvent;
@@ -138,6 +142,39 @@ fn drag(cx: &mut VisualTestContext, from: (f32, f32), to: (f32, f32), steps: usi
 
 fn selected_node_ids(selection: &Selection) -> Vec<NodeId> {
     selection.nodes().to_vec()
+}
+
+fn double_click_at(cx: &mut VisualTestContext, x: f32, y: f32) {
+    cx.simulate_event(MouseDownEvent {
+        button: MouseButton::Left,
+        position: host_point(x, y),
+        modifiers: Modifiers::default(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.simulate_mouse_up(host_point(x, y), MouseButton::Left, Modifiers::default());
+}
+
+fn hover_events(host: &Entity<Host>, cx: &mut VisualTestContext) -> Vec<Option<NodeId>> {
+    events(host, cx)
+        .into_iter()
+        .filter_map(|event| match event {
+            GraphEvent::NodeHovered(node) => Some(node),
+            _ => None,
+        })
+        .collect()
+}
+
+fn move_mouse(cx: &mut VisualTestContext, x: f32, y: f32) {
+    cx.simulate_mouse_move(host_point(x, y), None, Modifiers::default());
+}
+
+fn reset_viewport(host: &Entity<Host>, cx: &mut VisualTestContext) {
+    host.update(cx, |host, cx| {
+        host.viewport = make_viewport(Point::default(), 1.0);
+        cx.notify();
+    });
+    cx.run_until_parked();
 }
 
 #[gpui_kit::test]
@@ -680,4 +717,197 @@ fn lost_button_cancels_drag(cx: &mut TestAppContext) {
     let padding = crate::support_host::default_padding();
     let bounds = cx.debug_bounds("node-a").expect("node-a bounds");
     assert!((f32::from(bounds.origin.x) - padding).abs() < 1.0);
+}
+
+#[gpui_kit::test]
+fn double_click_blank_emits_canvas_double_clicked_in_world_coords(cx: &mut TestAppContext) {
+    let (nodes, edges) = fixture();
+    let (host, cx) = open_host(cx, nodes, edges);
+    let viewport = make_viewport(Point::new(100.0, 50.0), 2.0);
+    host.update(cx, |host, cx| {
+        host.viewport = viewport;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    clear_events(&host, cx);
+    double_click_at(cx, 900.0, 700.0);
+    let position = events(&host, cx)
+        .into_iter()
+        .find_map(|event| match event {
+            GraphEvent::CanvasDoubleClicked { position } => Some(position),
+            _ => None,
+        })
+        .expect("canvas double clicked");
+    assert!((position.x - (900.0 - viewport.offset.x) / viewport.zoom).abs() < 1e-3);
+    assert!((position.y - (700.0 - viewport.offset.y) / viewport.zoom).abs() < 1e-3);
+    clear_events(&host, cx);
+    double_click_at(cx, 300.0, 150.0);
+    double_click_at(cx, 600.0, 150.0);
+    let activated: Vec<GraphEvent> = events(&host, cx)
+        .into_iter()
+        .filter(|event| {
+            matches!(
+                event,
+                GraphEvent::NodeActivated(_) | GraphEvent::EdgeActivated(_)
+            )
+        })
+        .collect();
+    assert_eq!(
+        activated,
+        vec![
+            GraphEvent::NodeActivated(NodeId::new("a")),
+            GraphEvent::EdgeActivated(EdgeId::new("e")),
+        ]
+    );
+}
+
+#[gpui_kit::test]
+fn node_hover_emits_only_on_change_and_clears_on_leave_or_drag(cx: &mut TestAppContext) {
+    let (nodes, edges) = fixture();
+    let (host, cx) = open_host(cx, nodes, edges);
+    let a = NodeId::new("a");
+    let b = NodeId::new("b");
+
+    move_mouse(cx, 100.0, 50.0);
+    move_mouse(cx, 120.0, 60.0);
+    move_mouse(cx, 140.0, 70.0);
+    move_mouse(cx, 400.0, 50.0);
+    move_mouse(cx, 900.0, 700.0);
+    move_mouse(cx, 100.0, 50.0);
+    assert_eq!(
+        hover_events(&host, cx),
+        vec![Some(a.clone()), Some(b.clone()), None, Some(a.clone())]
+    );
+
+    cx.simulate_event(MouseExitEvent {
+        position: host_point(1200.0, 900.0),
+        pressed_button: None,
+        modifiers: Modifiers::default(),
+    });
+    assert_eq!(hover_events(&host, cx).last(), Some(&None));
+
+    clear_events(&host, cx);
+    move_mouse(cx, 100.0, 50.0);
+    cx.simulate_mouse_down(
+        host_point(100.0, 50.0),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    cx.simulate_mouse_move(
+        host_point(140.0, 90.0),
+        Some(MouseButton::Left),
+        Modifiers::default(),
+    );
+    cx.simulate_mouse_up(
+        host_point(140.0, 90.0),
+        MouseButton::Left,
+        Modifiers::default(),
+    );
+    assert_eq!(hover_events(&host, cx), vec![Some(a.clone()), None]);
+
+    reset_viewport(&host, cx);
+    clear_events(&host, cx);
+    move_mouse(cx, 140.0, 90.0);
+    cx.simulate_event(ScrollEvent {
+        position: host_point(500.0, 400.0),
+        delta: ScrollDelta::Pixels(point(px(10.0), px(20.0))),
+        modifiers: Modifiers::default(),
+        ..Default::default()
+    });
+    assert_eq!(hover_events(&host, cx), vec![Some(a.clone()), None]);
+    clear_events(&host, cx);
+    cx.simulate_event(ScrollEvent {
+        position: host_point(500.0, 400.0),
+        delta: ScrollDelta::Pixels(point(px(10.0), px(20.0))),
+        modifiers: Modifiers::default(),
+        ..Default::default()
+    });
+    assert!(hover_events(&host, cx).is_empty());
+
+    reset_viewport(&host, cx);
+    clear_events(&host, cx);
+    move_mouse(cx, 140.0, 90.0);
+    cx.simulate_event(ScrollEvent {
+        position: host_point(500.0, 400.0),
+        delta: ScrollDelta::Pixels(point(px(0.0), px(100.0))),
+        modifiers: control(),
+        ..Default::default()
+    });
+    assert_eq!(hover_events(&host, cx), vec![Some(a.clone()), None]);
+
+    reset_viewport(&host, cx);
+    clear_events(&host, cx);
+    move_mouse(cx, 140.0, 90.0);
+    cx.simulate_event(PinchEvent {
+        position: host_point(500.0, 400.0),
+        delta: 0.1,
+        modifiers: Modifiers::default(),
+        ..Default::default()
+    });
+    assert_eq!(hover_events(&host, cx), vec![Some(a), None]);
+}
+
+#[gpui_kit::test]
+fn hidden_inactive_edges_are_not_hit_while_highlighted_edges_remain_hittable(
+    cx: &mut TestAppContext,
+) {
+    let (nodes, edges) = fixture();
+    let (host, cx) = open_host(cx, nodes, edges);
+    host.update(cx, |host, cx| {
+        host.apply_events = false;
+        host.edge_presentation = EdgePresentation::new().with_visible(false);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    double_click_at(cx, 250.0, 50.0);
+    let recorded = events(&host, cx);
+    assert!(
+        recorded
+            .iter()
+            .any(|event| matches!(event, GraphEvent::CanvasDoubleClicked { .. }))
+    );
+    assert!(
+        !recorded
+            .iter()
+            .any(|event| matches!(event, GraphEvent::EdgeActivated(_)))
+    );
+
+    clear_events(&host, cx);
+    host.update(cx, |host, cx| {
+        host.edge_presentation = EdgePresentation::new()
+            .with_visible(false)
+            .with_highlighted_edges(Arc::new(HashSet::from([EdgeId::new("e")])));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    click(cx, 250.0, 50.0);
+    let recorded = events(&host, cx);
+    let selection = selection_of(&recorded).expect("edge selected");
+    assert_eq!(selection.edges(), &[EdgeId::new("e")]);
+    clear_events(&host, cx);
+    double_click_at(cx, 250.0, 50.0);
+    assert!(
+        events(&host, cx)
+            .iter()
+            .any(|event| *event == GraphEvent::EdgeActivated(EdgeId::new("e")))
+    );
+}
+
+#[gpui_kit::test]
+fn removing_hovered_node_clears_hover_to_none(cx: &mut TestAppContext) {
+    let (nodes, edges) = fixture();
+    let (host, cx) = open_host(cx, nodes, edges);
+    move_mouse(cx, 100.0, 50.0);
+    assert_eq!(hover_events(&host, cx), vec![Some(NodeId::new("a"))]);
+    clear_events(&host, cx);
+    host.update(cx, |host, cx| {
+        host.nodes.retain(|node| node.id != NodeId::new("a"));
+        let nodes = host.nodes.clone();
+        let edges = host.edges.clone();
+        host.graph
+            .update(cx, |graph, _| graph.replace(nodes, edges));
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(hover_events(&host, cx), vec![None]);
 }

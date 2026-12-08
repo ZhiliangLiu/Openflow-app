@@ -32,6 +32,11 @@ type PixelPoint = gpui_kit::Point<Pixels>;
 pub(crate) const OVERSCAN_PX: f32 = 200.0;
 pub(crate) const PORT_DIAMETER_PX: f32 = 8.0;
 pub(crate) const MIN_GRID_SPACING_PX: f32 = 12.0;
+pub(crate) const DIMMED_EDGE_OPACITY: f32 = 0.35;
+pub(crate) const EDGE_FLOW_DASH_PX: f32 = 8.0;
+pub(crate) const EDGE_FLOW_GAP_PX: f32 = 6.0;
+pub(crate) const EDGE_FLOW_PERIOD_PX: f32 = EDGE_FLOW_DASH_PX + EDGE_FLOW_GAP_PX;
+pub(crate) const EDGE_FLOW_SPEED_PX_PER_SEC: f32 = 28.0;
 
 pub(crate) fn grid_spacing(grid_size: f32, zoom: f32) -> f32 {
     if !grid_size.is_finite() || grid_size <= 0.0 {
@@ -139,6 +144,127 @@ pub(crate) fn paint_edge(
         }
         Err(_) => false,
     }
+}
+
+pub(crate) fn dash_segments(
+    samples: &[Point],
+    viewport: Viewport,
+    dash_px: f32,
+    gap_px: f32,
+    phase_px: f32,
+) -> Vec<Vec<Point>> {
+    let period = dash_px + gap_px;
+    if !dash_px.is_finite()
+        || !gap_px.is_finite()
+        || !phase_px.is_finite()
+        || dash_px <= 0.0
+        || gap_px < 0.0
+        || period <= 0.0
+    {
+        return Vec::new();
+    }
+    if samples.len() < 2 {
+        return Vec::new();
+    }
+    let points: Vec<Point> = samples
+        .iter()
+        .map(|sample| world_to_screen(viewport, *sample))
+        .collect();
+    if points
+        .iter()
+        .any(|point| !point.x.is_finite() || !point.y.is_finite())
+    {
+        return Vec::new();
+    }
+    let mut segments = Vec::new();
+    let mut current = Vec::new();
+    let mut travelled = 0.0;
+    for pair in points.windows(2) {
+        let start = pair[0];
+        let end = pair[1];
+        let length = ((end.x - start.x).powi(2) + (end.y - start.y).powi(2)).sqrt();
+        if !length.is_finite() {
+            return Vec::new();
+        }
+        if length <= 0.0 {
+            continue;
+        }
+        let segment_end = travelled + length;
+        let mut cursor = travelled;
+        while cursor < segment_end {
+            let phase = (cursor - phase_px).rem_euclid(period);
+            let solid = phase < dash_px;
+            let step = if solid {
+                (dash_px - phase).max(0.0)
+            } else {
+                period - phase
+            };
+            let next = (cursor + step).min(segment_end);
+            if next <= cursor {
+                break;
+            }
+            if solid {
+                if current.is_empty() {
+                    current.push(interpolate(start, end, (cursor - travelled) / length));
+                }
+                current.push(interpolate(start, end, (next - travelled) / length));
+            } else if !current.is_empty() {
+                segments.push(std::mem::take(&mut current));
+            }
+            cursor = next;
+        }
+        travelled = segment_end;
+    }
+    if !current.is_empty() {
+        segments.push(current);
+    }
+    segments
+}
+
+pub(crate) fn paint_edge_dashed(
+    geometry: &EdgeGeometry,
+    viewport: Viewport,
+    origin: PixelPoint,
+    width: Pixels,
+    color: Hsla,
+    phase_px: f32,
+    window: &mut Window,
+) -> bool {
+    let phase_px = phase_px.rem_euclid(EDGE_FLOW_PERIOD_PX);
+    let segments = dash_segments(
+        &geometry.samples,
+        viewport,
+        EDGE_FLOW_DASH_PX,
+        EDGE_FLOW_GAP_PX,
+        phase_px,
+    );
+    if segments.is_empty() {
+        return paint_edge(geometry, viewport, origin, width, color, window);
+    }
+    let mut builder = PathBuilder::stroke(width);
+    for segment in &segments {
+        let Some(first) = segment.first() else {
+            continue;
+        };
+        builder.move_to(point(origin.x + px(first.x), origin.y + px(first.y)));
+        for sample in segment.iter().skip(1) {
+            builder.line_to(point(origin.x + px(sample.x), origin.y + px(sample.y)));
+        }
+    }
+    match builder.build() {
+        Ok(path) => {
+            window.paint_path(path, color);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+fn interpolate(start: Point, end: Point, t: f32) -> Point {
+    Point::new(
+        start.x + (end.x - start.x) * t,
+        start.y + (end.y - start.y) * t,
+    )
 }
 
 pub(crate) fn paint_node_frame(
@@ -251,6 +377,20 @@ fn screen_point(world: Point, viewport: Viewport, origin: PixelPoint) -> PixelPo
 mod tests {
     use super::*;
 
+    fn assert_close(actual: f32, expected: f32, epsilon: f32) {
+        assert!(
+            (actual - expected).abs() <= epsilon,
+            "expected {expected}, got {actual}"
+        );
+    }
+
+    fn segment_length(points: &[Point]) -> f32 {
+        points
+            .windows(2)
+            .map(|pair| ((pair[1].x - pair[0].x).powi(2) + (pair[1].y - pair[0].y).powi(2)).sqrt())
+            .sum()
+    }
+
     #[test]
     fn grid_spacing_doubles_below_minimum() {
         assert_eq!(grid_spacing(16.0, 0.2), 64.0);
@@ -269,5 +409,61 @@ mod tests {
             assert_eq!(dot.x % 16.0, 0.0);
             assert_eq!(dot.y % 16.0, 0.0);
         }
+    }
+
+    #[test]
+    fn dash_segments_split_polyline_and_advance_with_phase() {
+        let viewport = Viewport::default();
+        let samples = [Point::new(0.0, 0.0), Point::new(100.0, 0.0)];
+        let segments = dash_segments(&samples, viewport, 10.0, 10.0, 0.0);
+        assert_eq!(segments.len(), 5);
+        for segment in &segments {
+            assert_eq!(segment.len(), 2);
+            assert_close(segment_length(segment), 10.0, 1e-3);
+        }
+        assert_eq!(
+            dash_segments(&samples, viewport, 10.0, 10.0, 20.0),
+            segments
+        );
+        let advanced = dash_segments(&samples, viewport, 10.0, 10.0, 5.0);
+        let first = advanced.first().and_then(|segment| segment.first());
+        assert!(first.is_some_and(|point| (point.x - 5.0).abs() < 1e-3));
+        let corner = [
+            Point::new(0.0, 0.0),
+            Point::new(50.0, 0.0),
+            Point::new(50.0, 50.0),
+        ];
+        let corner_segments = dash_segments(&corner, viewport, 60.0, 10.0, 0.0);
+        assert_eq!(corner_segments.len(), 2);
+        assert_eq!(corner_segments[0].len(), 3);
+        assert_close(corner_segments[0][1].x, 50.0, 1e-3);
+        assert_close(corner_segments[0][1].y, 0.0, 1e-3);
+        assert_close(corner_segments[0][2].x, 50.0, 1e-3);
+        assert_close(corner_segments[0][2].y, 10.0, 1e-3);
+        let second_start = corner_segments[1].first().copied().unwrap_or_default();
+        assert_close(second_start.x, 50.0, 1e-3);
+        assert_close(second_start.y, 20.0, 1e-3);
+    }
+
+    #[test]
+    fn dash_segments_handle_degenerate_and_invalid_inputs() {
+        let viewport = Viewport::default();
+        assert!(dash_segments(&[], viewport, 10.0, 10.0, 0.0).is_empty());
+        assert!(dash_segments(&[Point::default()], viewport, 10.0, 10.0, 0.0).is_empty());
+        assert!(
+            dash_segments(
+                &[Point::new(5.0, 5.0), Point::new(5.0, 5.0)],
+                viewport,
+                10.0,
+                10.0,
+                0.0
+            )
+            .is_empty()
+        );
+        let samples = [Point::new(0.0, 0.0), Point::new(10.0, 0.0)];
+        for (dash, gap) in [(0.0, 10.0), (-1.0, 10.0), (10.0, -1.0), (5.0, -5.0)] {
+            assert!(dash_segments(&samples, viewport, dash, gap, 0.0).is_empty());
+        }
+        assert!(dash_segments(&samples, viewport, f32::NAN, 10.0, 0.0).is_empty());
     }
 }

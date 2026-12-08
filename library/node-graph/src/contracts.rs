@@ -3,6 +3,8 @@ use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use gpui_kit::Hsla;
+
 macro_rules! id_type {
     ($name:ident) => {
         #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -358,6 +360,79 @@ impl Selection {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct EdgePresentation {
+    visible: bool,
+    active_color: Option<Hsla>,
+    highlighted_edges: Arc<HashSet<EdgeId>>,
+    animated: bool,
+    reduced_motion: bool,
+}
+
+impl Default for EdgePresentation {
+    fn default() -> Self {
+        Self {
+            visible: true,
+            active_color: None,
+            highlighted_edges: Arc::new(HashSet::new()),
+            animated: false,
+            reduced_motion: false,
+        }
+    }
+}
+
+impl EdgePresentation {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_visible(mut self, visible: bool) -> Self {
+        self.visible = visible;
+        self
+    }
+
+    pub fn with_active_color(mut self, color: Option<Hsla>) -> Self {
+        self.active_color = color;
+        self
+    }
+
+    pub fn with_highlighted_edges(mut self, edges: Arc<HashSet<EdgeId>>) -> Self {
+        self.highlighted_edges = edges;
+        self
+    }
+
+    pub fn with_animated(mut self, animated: bool) -> Self {
+        self.animated = animated;
+        self
+    }
+
+    pub fn with_reduced_motion(mut self, reduced_motion: bool) -> Self {
+        self.reduced_motion = reduced_motion;
+        self
+    }
+
+    pub fn visible(&self) -> bool {
+        self.visible
+    }
+
+    pub fn active_color(&self) -> Option<Hsla> {
+        self.active_color
+    }
+
+    pub fn highlighted_edges(&self) -> &Arc<HashSet<EdgeId>> {
+        &self.highlighted_edges
+    }
+
+    pub fn animated(&self) -> bool {
+        self.animated
+    }
+
+    pub fn reduced_motion(&self) -> bool {
+        self.reduced_motion
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum GraphTarget {
@@ -391,6 +466,10 @@ pub enum GraphEvent {
     ViewportChanged(Viewport),
     NodeActivated(NodeId),
     EdgeActivated(EdgeId),
+    NodeHovered(Option<NodeId>),
+    CanvasDoubleClicked {
+        position: Point,
+    },
     ContextMenu {
         target: GraphTarget,
         position: Point,

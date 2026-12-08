@@ -8,6 +8,7 @@ use gpui_kit::KeystrokeEvent;
 use gpui_kit::Modifiers;
 use gpui_kit::MouseButton;
 use gpui_kit::MouseDownEvent;
+use gpui_kit::MouseExitEvent;
 use gpui_kit::MouseMoveEvent;
 use gpui_kit::MouseUpEvent;
 use gpui_kit::PinchEvent;
@@ -20,6 +21,7 @@ use gpui_kit::px;
 use tracing::trace;
 
 use crate::contracts::EdgeId;
+use crate::contracts::EdgePresentation;
 use crate::contracts::GraphConfig;
 use crate::contracts::GraphEvent;
 use crate::contracts::GraphTarget;
@@ -55,6 +57,7 @@ type PixelPoint = gpui_kit::Point<Pixels>;
 pub(crate) struct Interaction {
     preview: Preview,
     state: GestureState,
+    hovered_node: Option<NodeId>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -81,6 +84,7 @@ pub(crate) struct FrameInputs {
     pub(crate) bounds: gpui_kit::Bounds<Pixels>,
     pub(crate) on_event: Option<EventHandler>,
     pub(crate) validator: Option<ConnectionValidator>,
+    pub(crate) edge_presentation: EdgePresentation,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -149,6 +153,19 @@ impl Interaction {
     pub(crate) fn preview(&self) -> &Preview {
         &self.preview
     }
+
+    pub(crate) fn is_gesture_active(&self) -> bool {
+        !matches!(self.state, GestureState::Idle | GestureState::Pressed(_))
+    }
+
+    pub(crate) fn clear_hovered_if_missing(&mut self, exists: impl Fn(&NodeId) -> bool) -> bool {
+        if self.hovered_node.as_ref().is_some_and(|id| !exists(id)) {
+            self.hovered_node = None;
+            true
+        } else {
+            false
+        }
+    }
 }
 
 pub(crate) fn register_listeners(
@@ -169,11 +186,25 @@ pub(crate) fn register_listeners(
 
     let move_interaction = interaction.clone();
     let move_inputs = inputs.clone();
+    let move_hitbox = hitbox.clone();
     window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
         if !phase.bubble() {
             return;
         }
-        handle_mouse_move(&move_interaction, &move_inputs, event, window, cx);
+        let inside = move_hitbox.is_hovered(window);
+        handle_mouse_move(&move_interaction, &move_inputs, event, inside, window, cx);
+    });
+
+    let exit_interaction = interaction.clone();
+    let exit_inputs = inputs.clone();
+    window.on_mouse_event(move |_event: &MouseExitEvent, phase, window, cx| {
+        if !phase.bubble() {
+            return;
+        }
+        let had_hover = exit_interaction.borrow_mut().hovered_node.take().is_some();
+        if had_hover {
+            emit(&exit_inputs, GraphEvent::NodeHovered(None), window, cx);
+        }
     });
 
     let up_interaction = interaction.clone();
@@ -185,22 +216,24 @@ pub(crate) fn register_listeners(
         handle_mouse_up(&up_interaction, &up_inputs, event, window, cx);
     });
 
+    let scroll_interaction = interaction.clone();
     let scroll_inputs = inputs.clone();
     let scroll_hitbox = hitbox.clone();
     window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
         if !phase.bubble() || !scroll_hitbox.is_hovered(window) {
             return;
         }
-        handle_scroll(&scroll_inputs, event, window, cx);
+        handle_scroll(&scroll_interaction, &scroll_inputs, event, window, cx);
     });
 
+    let pinch_interaction = interaction;
     let pinch_inputs = inputs;
     let pinch_hitbox = hitbox;
     window.on_mouse_event(move |event: &PinchEvent, phase, window, cx| {
         if !phase.bubble() || !pinch_hitbox.is_hovered(window) {
             return;
         }
-        handle_pinch(&pinch_inputs, event, window, cx);
+        handle_pinch(&pinch_interaction, &pinch_inputs, event, window, cx);
     });
 }
 
@@ -270,7 +303,9 @@ fn handle_mouse_down(
                         Some(GraphEvent::NodeActivated(node))
                     }
                     PressTarget::Edge(edge) => Some(GraphEvent::EdgeActivated(edge)),
-                    PressTarget::Canvas => None,
+                    PressTarget::Canvas => {
+                        Some(GraphEvent::CanvasDoubleClicked { position: world })
+                    }
                 };
                 {
                     let mut state = interaction.borrow_mut();
@@ -294,12 +329,18 @@ fn handle_mouse_down(
             state.preview = Preview::default();
         }
         MouseButton::Middle => {
-            let mut state = interaction.borrow_mut();
-            state.state = GestureState::Panning(Panning {
-                start_screen: event.position,
-                start_viewport: inputs.viewport,
-            });
-            state.preview = Preview::default();
+            let had_hover = {
+                let mut state = interaction.borrow_mut();
+                state.state = GestureState::Panning(Panning {
+                    start_screen: event.position,
+                    start_viewport: inputs.viewport,
+                });
+                state.preview = Preview::default();
+                state.hovered_node.take().is_some()
+            };
+            if had_hover {
+                emit(inputs, GraphEvent::NodeHovered(None), window, cx);
+            }
         }
         _ => {}
     }
@@ -309,17 +350,41 @@ fn handle_mouse_move(
     interaction: &Rc<RefCell<Interaction>>,
     inputs: &FrameInputs,
     event: &MouseMoveEvent,
+    inside: bool,
     window: &mut Window,
     cx: &mut App,
 ) {
     let world = pointer_world(inputs, event.position);
     if event.pressed_button.is_none() {
-        let mut state = interaction.borrow_mut();
-        if !matches!(state.state, GestureState::Idle) {
-            state.state = GestureState::Idle;
-            state.preview = Preview::default();
+        let cancelled = {
+            let mut state = interaction.borrow_mut();
+            let cancelled = !matches!(state.state, GestureState::Idle);
+            if cancelled {
+                state.state = GestureState::Idle;
+                state.preview = Preview::default();
+            }
+            cancelled
+        };
+        if cancelled {
             trace!("graph interaction cancelled");
             window.refresh();
+        }
+        let next = if inside {
+            inputs.graph.read(cx).node_at(world, &inputs.selection)
+        } else {
+            None
+        };
+        let changed = {
+            let mut state = interaction.borrow_mut();
+            if state.hovered_node == next {
+                false
+            } else {
+                state.hovered_node = next.clone();
+                true
+            }
+        };
+        if changed {
+            emit(inputs, GraphEvent::NodeHovered(next), window, cx);
         }
         return;
     }
@@ -527,6 +592,7 @@ fn begin_gesture(
             if dragged.is_empty() {
                 return;
             }
+            clear_hovered(interaction, inputs, window, cx);
             {
                 let mut state = interaction.borrow_mut();
                 state.state = GestureState::DraggingNodes(DraggingNodes {
@@ -546,6 +612,7 @@ fn begin_gesture(
             );
         }
         PressTarget::Port(from) => {
+            clear_hovered(interaction, inputs, window, cx);
             {
                 let mut state = interaction.borrow_mut();
                 state.state = GestureState::Connecting(Connecting {
@@ -570,6 +637,7 @@ fn begin_gesture(
             let Some(start_size) = start_size else {
                 return;
             };
+            clear_hovered(interaction, inputs, window, cx);
             let resizing = ResizingNode {
                 node,
                 start_size,
@@ -584,6 +652,7 @@ fn begin_gesture(
         PressTarget::Edge(_) => {}
         PressTarget::Canvas => match inputs.config.tool {
             GraphTool::Marquee => {
+                clear_hovered(interaction, inputs, window, cx);
                 let marquee = Marquee {
                     start_world: pressed.start_world,
                     last_selection: inputs.selection.clone(),
@@ -608,6 +677,7 @@ fn begin_gesture(
                 }
             }
             GraphTool::Pan => {
+                clear_hovered(interaction, inputs, window, cx);
                 {
                     let mut state = interaction.borrow_mut();
                     state.state = GestureState::Panning(Panning {
@@ -735,40 +805,51 @@ fn marquee_selection(
     (rectangle, selection)
 }
 
-fn handle_scroll(inputs: &FrameInputs, event: &ScrollEvent, window: &mut Window, cx: &mut App) {
+fn handle_scroll(
+    interaction: &Rc<RefCell<Interaction>>,
+    inputs: &FrameInputs,
+    event: &ScrollEvent,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let local = pointer_local(inputs, event.position);
-    if event.modifiers.control {
+    let viewport = if event.modifiers.control {
         let (pixel, line) = match event.delta {
             ScrollDelta::Pixels(delta) => (Some(f32::from(delta.y)), None),
             ScrollDelta::Lines(delta) => (None, Some(delta.y)),
         };
         let factor = wheel_zoom_factor(pixel, line);
         let range = ZoomRange::from_config(&inputs.config);
-        let viewport = zoom_at(
+        zoom_at(
             inputs.viewport,
             Point::new(f32::from(local.x), f32::from(local.y)),
             factor,
             range,
-        );
-        if viewport != inputs.viewport {
-            emit(inputs, GraphEvent::ViewportChanged(viewport), window, cx);
+        )
+    } else {
+        let delta = event.delta.pixel_delta(window.line_height());
+        if delta.x == px(0.0) && delta.y == px(0.0) {
+            return;
         }
+        pan_by(
+            inputs.viewport,
+            Point::new(f32::from(delta.x), f32::from(delta.y)),
+        )
+    };
+    if viewport == inputs.viewport {
         return;
     }
-    let delta = event.delta.pixel_delta(window.line_height());
-    if delta.x == px(0.0) && delta.y == px(0.0) {
-        return;
-    }
-    let viewport = pan_by(
-        inputs.viewport,
-        Point::new(f32::from(delta.x), f32::from(delta.y)),
-    );
-    if viewport != inputs.viewport {
-        emit(inputs, GraphEvent::ViewportChanged(viewport), window, cx);
-    }
+    clear_hovered(interaction, inputs, window, cx);
+    emit(inputs, GraphEvent::ViewportChanged(viewport), window, cx);
 }
 
-fn handle_pinch(inputs: &FrameInputs, event: &PinchEvent, window: &mut Window, cx: &mut App) {
+fn handle_pinch(
+    interaction: &Rc<RefCell<Interaction>>,
+    inputs: &FrameInputs,
+    event: &PinchEvent,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let Some(factor) = pinch_zoom_factor(event.delta) else {
         return;
     };
@@ -780,8 +861,22 @@ fn handle_pinch(inputs: &FrameInputs, event: &PinchEvent, window: &mut Window, c
         factor,
         range,
     );
-    if viewport != inputs.viewport {
-        emit(inputs, GraphEvent::ViewportChanged(viewport), window, cx);
+    if viewport == inputs.viewport {
+        return;
+    }
+    clear_hovered(interaction, inputs, window, cx);
+    emit(inputs, GraphEvent::ViewportChanged(viewport), window, cx);
+}
+
+fn clear_hovered(
+    interaction: &Rc<RefCell<Interaction>>,
+    inputs: &FrameInputs,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let had_hover = interaction.borrow_mut().hovered_node.take().is_some();
+    if had_hover {
+        emit(inputs, GraphEvent::NodeHovered(None), window, cx);
     }
 }
 
@@ -821,7 +916,19 @@ fn hit_target(
     if let Some(id) = graph.node_at(world, selection) {
         return PressTarget::Node(id);
     }
-    if let Some(id) = graph.edge_at(world, EDGE_HIT_TOLERANCE_PX / zoom) {
+    let tolerance = EDGE_HIT_TOLERANCE_PX / zoom;
+    let edge = if inputs.edge_presentation.visible() {
+        graph.edge_at(world, tolerance)
+    } else {
+        let presentation = &inputs.edge_presentation;
+        graph.edge_at_if(world, tolerance, |edge| {
+            selection.contains_edge(&edge.id)
+                || selection.contains_node(&edge.from.node)
+                || selection.contains_node(&edge.to.node)
+                || presentation.highlighted_edges().contains(&edge.id)
+        })
+    };
+    if let Some(id) = edge {
         return PressTarget::Edge(id);
     }
     PressTarget::Canvas
@@ -916,6 +1023,8 @@ pub(crate) fn event_name(event: &GraphEvent) -> &'static str {
         GraphEvent::ViewportChanged(_) => "viewport_changed",
         GraphEvent::NodeActivated(_) => "node_activated",
         GraphEvent::EdgeActivated(_) => "edge_activated",
+        GraphEvent::NodeHovered(_) => "node_hovered",
+        GraphEvent::CanvasDoubleClicked { .. } => "canvas_double_clicked",
         GraphEvent::ContextMenu { .. } => "context_menu",
         GraphEvent::Drop { .. } => "drop",
         GraphEvent::MiniMapNodeClicked(_) => "mini_map_node_clicked",
@@ -938,6 +1047,8 @@ pub(crate) fn event_count(event: &GraphEvent) -> usize {
         GraphEvent::ViewportChanged(_) => 0,
         GraphEvent::NodeActivated(_) => 1,
         GraphEvent::EdgeActivated(_) => 1,
+        GraphEvent::NodeHovered(node) => usize::from(node.is_some()),
+        GraphEvent::CanvasDoubleClicked { .. } => 0,
         GraphEvent::ContextMenu { .. } => 0,
         GraphEvent::Drop { .. } => 0,
         GraphEvent::MiniMapNodeClicked(_) => 1,
