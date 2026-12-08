@@ -80,31 +80,69 @@ pub(crate) fn paint_background(
     grid: GridStyle,
     theme: &AppTheme,
     window: &mut Window,
-) {
+) -> bool {
     window.paint_quad(fill(bounds, theme.colors.surface.canvas));
     if grid == GridStyle::Hidden {
-        return;
+        return true;
     }
     let grid_size = f32::from(theme.style.canvas.grid_size);
     if !grid_size.is_finite() || grid_size <= 0.0 {
-        return;
+        return true;
     }
     let spacing = grid_spacing(grid_size, viewport.zoom);
     let view = Size::new(f32::from(bounds.size.width), f32::from(bounds.size.height));
     let diameter = f32::from(theme.style.canvas.grid_dot);
     let radius = diameter / 2.0;
-    for dot in grid_dots(view, viewport, spacing) {
-        let screen = world_to_screen(viewport, dot);
-        let center = point(
-            bounds.origin.x + px(screen.x),
-            bounds.origin.y + px(screen.y),
-        );
-        let dot_bounds = Bounds::new(
-            point(center.x - px(radius), center.y - px(radius)),
-            PixelSize::new(px(diameter), px(diameter)),
-        );
-        window.paint_quad(fill(dot_bounds, theme.colors.canvas.grid).corner_radii(px(radius)));
+    let centers: Vec<PixelPoint> = grid_dots(view, viewport, spacing)
+        .into_iter()
+        .map(|dot| {
+            let screen = world_to_screen(viewport, dot);
+            point(
+                bounds.origin.x + px(screen.x),
+                bounds.origin.y + px(screen.y),
+            )
+        })
+        .collect();
+    if centers.is_empty() {
+        return true;
     }
+    let mut builder = PathBuilder::fill();
+    for center in &centers {
+        for (index, (dx, dy)) in dot_outline(radius).into_iter().enumerate() {
+            let vertex = point(center.x + px(dx), center.y + px(dy));
+            if index == 0 {
+                builder.move_to(vertex);
+            } else {
+                builder.line_to(vertex);
+            }
+        }
+        builder.close();
+    }
+    match builder.build() {
+        Ok(path) => {
+            window.paint_path(path, theme.colors.canvas.grid);
+            true
+        }
+        Err(_) => {
+            for center in centers {
+                let dot_bounds = Bounds::new(
+                    point(center.x - px(radius), center.y - px(radius)),
+                    PixelSize::new(px(diameter), px(diameter)),
+                );
+                window.paint_quad(
+                    fill(dot_bounds, theme.colors.canvas.grid).corner_radii(px(radius)),
+                );
+            }
+            false
+        }
+    }
+}
+
+fn dot_outline(radius: f32) -> [(f32, f32); 8] {
+    std::array::from_fn(|index| {
+        let angle = std::f32::consts::FRAC_PI_8 + index as f32 * std::f32::consts::FRAC_PI_4;
+        (radius * angle.cos(), radius * angle.sin())
+    })
 }
 
 pub(crate) fn paint_edge(
@@ -409,6 +447,18 @@ mod tests {
             assert_eq!(dot.x % 16.0, 0.0);
             assert_eq!(dot.y % 16.0, 0.0);
         }
+    }
+
+    #[test]
+    fn dot_outline_is_a_closed_octagon_on_the_radius() {
+        let outline = dot_outline(1.0);
+        for (x, y) in outline {
+            assert!(((x * x + y * y).sqrt() - 1.0).abs() < 1e-5);
+        }
+        let xs = outline.map(|(x, _)| x);
+        let ys = outline.map(|(_, y)| y);
+        assert!(xs.iter().any(|x| *x > 0.9) && xs.iter().any(|x| *x < -0.9));
+        assert!(ys.iter().any(|y| *y > 0.9) && ys.iter().any(|y| *y < -0.9));
     }
 
     #[test]
