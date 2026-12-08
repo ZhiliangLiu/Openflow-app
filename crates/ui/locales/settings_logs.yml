@@ -1,4 +1,16 @@
 _version: 2
+logs.column.time:
+  en: 'Time'
+  zh-CN: '时间'
+logs.column.level:
+  en: 'Level'
+  zh-CN: '级别'
+logs.column.source:
+  en: 'Source'
+  zh-CN: '来源'
+logs.column.event:
+  en: 'Event'
+  zh-CN: '事件'
 logs.range.15m:
   en: 'Last 15 minutes'
   zh-CN: '最近 15 分钟'
@@ -17,39 +29,6 @@ logs.range.7d:
 logs.level.all:
   en: 'All levels'
   zh-CN: '全部级别'
-logs.search.placeholder:
-  en: 'Search logs'
-  zh-CN: '搜索日志'
-logs.export.button:
-  en: 'Export diagnostics…'
-  zh-CN: '导出诊断包…'
-logs.export.title:
-  en: 'Export diagnostics'
-  zh-CN: '导出诊断包'
-logs.export.hint:
-  en: 'The bundle will be saved in the exports folder inside the Openflow log directory.'
-  zh-CN: '诊断包将保存在 Openflow 日志目录的 exports 文件夹。'
-logs.export.done_title:
-  en: 'Diagnostics exported'
-  zh-CN: '诊断包已导出'
-logs.export.done:
-  en: 'Done'
-  zh-CN: '完成'
-logs.unavailable.title:
-  en: 'Logging is unavailable'
-  zh-CN: '日志暂不可用'
-logs.export.reveal:
-  en: 'Show in Finder'
-  zh-CN: '在访达中显示'
-logs.row.detail:
-  en: 'Details'
-  zh-CN: '详情'
-logs.export.running:
-  en: 'Exporting…'
-  zh-CN: '导出中…'
-logs.range.all:
-  en: 'All time'
-  zh-CN: '全部时间'
 logs.level.error:
   en: 'Error'
   zh-CN: '错误'
@@ -62,3 +41,54 @@ logs.level.info:
 logs.level.debug:
   en: 'Debug'
   zh-CN: '调试'
+logs.level.trace:
+  en: 'Trace'
+  zh-CN: '跟踪'
+logs.search.placeholder:
+  en: 'Search logs'
+  zh-CN: '搜索日志'
+logs.empty:
+  en: 'No log records match these filters'
+  zh-CN: '没有符合筛选条件的日志'
+logs.unavailable.title:
+  en: 'Logging is unavailable'
+  zh-CN: '日志暂不可用'
+logs.export.button:
+  en: 'Export diagnostics…'
+  zh-CN: '导出诊断包…'
+logs.export.title:
+  en: 'Export diagnostics'
+  zh-CN: '导出诊断包'
+logs.export.scope:
+  en: 'Scope'
+  zh-CN: '范围'
+logs.export.scope_all:
+  en: 'All records'
+  zh-CN: '全部记录'
+logs.export.scope_current:
+  en: 'Current run'
+  zh-CN: '本次运行'
+logs.export.range:
+  en: 'Time range'
+  zh-CN: '时间范围'
+logs.export.start:
+  en: 'Export'
+  zh-CN: '导出'
+logs.export.hint:
+  en: 'The bundle will be saved in the exports folder inside the Openflow log directory.'
+  zh-CN: '诊断包将保存在 Openflow 日志目录的 exports 文件夹。'
+logs.export.done_title:
+  en: 'Diagnostics exported'
+  zh-CN: '诊断包已导出'
+logs.export.saved:
+  en: 'Saved %{name}'
+  zh-CN: '已保存 %{name}'
+logs.export.records:
+  en: '%{count} log records included'
+  zh-CN: '包含 %{count} 条日志'
+logs.export.done:
+  en: 'Done'
+  zh-CN: '完成'
+logs.export.reveal:
+  en: 'Show in Finder'
+  zh-CN: '在访达中显示'
