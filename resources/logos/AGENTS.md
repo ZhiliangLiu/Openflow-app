@@ -35,8 +35,8 @@ Openflow 标识（logo）的全部导出文件。本文说明每个场景该用�
 | `macos/logo.iconset/` | macOS 图标源 PNG，`iconutil` 规定的 10 个文件名 |
 | `macos/logo.icns` | 由 `macos/logo.iconset` 生成的 macOS 应用图标 |
 | `macos/AppIcon-dark-1024.png` | 深色 App 图标，供 macOS 26 Icon Composer 使用；macOS 15 及更早版本不使用 |
-| `logo.ico` | Windows 应用图标，内含 16、20、24、32、40、48、64、256 八个 PNG 条目 |
-| `windows/logo-<N>.png` | `logo.ico` 的各尺寸来源 |
+| `windows/logo.ico` | Windows 应用图标，内含 16、20、24、32、40、48、64、256 八个 PNG 条目 |
+| `windows/logo-<N>.png` | `windows/logo.ico` 的各尺寸来源 |
 | `linux/hicolor/` | freedesktop 图标主题目录结构：`<N>x<N>/apps/openflow.png` 与 `scalable/apps/openflow.svg` |
 | `web/` | `favicon.ico`（16、32、48）、`favicon.svg`、`favicon-<N>.png`、`apple-touch-icon.png`（180）、`icon-192.png`、`icon-512.png`、`icon-512-maskable.png` |
 
@@ -80,7 +80,7 @@ App 图标按 Apple 图标栅格绘制：1024 画布，居中 824 × 824 的主�
 
 ### Windows
 
-可执行文件的图标资源使用 `logo.ico`。替换某个尺寸时，先更新 `windows/` 里对应的 PNG，再重新打包 `logo.ico`：八个条目都以 PNG 格式存储，按尺寸从小到大排列。
+可执行文件的图标资源使用 `windows/logo.ico`。替换某个尺寸时，先更新 `windows/` 里对应的 PNG，再重新打包 `windows/logo.ico`：八个条目都以 PNG 格式存储，按尺寸从小到大排列。
 
 ### Linux
 
