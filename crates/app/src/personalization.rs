@@ -11,10 +11,30 @@ impl AppHandle {
         &self,
         target: PersonalizationDocument,
     ) -> Result<PersonalizationSnapshot, AppError> {
-        read_personalization(self, target, &CancellationToken::new()).await
+        let handle = self.clone();
+        self.on_runtime(async move {
+            read_personalization(&handle, target, &CancellationToken::new()).await
+        })
+        .await
     }
 
     pub async fn save_personalization_document(
+        &self,
+        target: PersonalizationDocument,
+        expected: &PersonalizationRevision,
+        text: String,
+    ) -> Result<PersonalizationSnapshot, AppError> {
+        let handle = self.clone();
+        let expected = expected.clone();
+        self.on_runtime(async move {
+            handle
+                .save_personalization_document_in_runtime(target, &expected, text)
+                .await
+        })
+        .await
+    }
+
+    async fn save_personalization_document_in_runtime(
         &self,
         target: PersonalizationDocument,
         expected: &PersonalizationRevision,
@@ -61,6 +81,12 @@ impl AppHandle {
     }
 
     pub async fn delete_local_memory(&self) -> Result<(), AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move { handle.delete_local_memory_in_runtime().await })
+            .await
+    }
+
+    async fn delete_local_memory_in_runtime(&self) -> Result<(), AppError> {
         let _guard = self.0.personalization_lock.lock().await;
         let (workspace, path) =
             personalization_workspace(self, PersonalizationDocument::Memory).await?;

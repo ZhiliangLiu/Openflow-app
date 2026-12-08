@@ -42,6 +42,17 @@ impl AppHandle {
         directory: &AssetPath,
         query: AssetQuery,
     ) -> Result<AssetPage, AppError> {
+        let handle = self.clone();
+        let directory = directory.clone();
+        self.on_runtime(async move { handle.list_assets_in_runtime(&directory, query).await })
+            .await
+    }
+
+    async fn list_assets_in_runtime(
+        &self,
+        directory: &AssetPath,
+        query: AssetQuery,
+    ) -> Result<AssetPage, AppError> {
         let (_, workspace) = self.asset_workspace().await?;
         let path = directory.workspace_path()?;
         if let Some(text) = query.text.as_deref().filter(|text| !text.trim().is_empty()) {
@@ -97,6 +108,16 @@ impl AppHandle {
     }
 
     pub async fn asset_file_source(&self, path: &AssetPath) -> Result<AssetFileSource, AppError> {
+        let handle = self.clone();
+        let path = path.clone();
+        self.on_runtime(async move { handle.asset_file_source_in_runtime(&path).await })
+            .await
+    }
+
+    async fn asset_file_source_in_runtime(
+        &self,
+        path: &AssetPath,
+    ) -> Result<AssetFileSource, AppError> {
         let (root, workspace) = self.asset_workspace().await?;
         let target = path.workspace_path()?;
         let info = match workspace.stat(&target).await {
@@ -239,6 +260,13 @@ impl AppHandle {
     }
 
     pub async fn create_asset_directory(&self, path: &AssetPath) -> Result<(), AppError> {
+        let handle = self.clone();
+        let path = path.clone();
+        self.on_runtime(async move { handle.create_asset_directory_in_runtime(&path).await })
+            .await
+    }
+
+    async fn create_asset_directory_in_runtime(&self, path: &AssetPath) -> Result<(), AppError> {
         let (_, workspace) = self.asset_workspace().await?;
         let target = path.workspace_path()?;
         if target.as_str().is_empty() {
@@ -249,6 +277,18 @@ impl AppHandle {
     }
 
     pub async fn rename_asset(&self, from: &AssetPath, to: &AssetPath) -> Result<(), AppError> {
+        let handle = self.clone();
+        let from = from.clone();
+        let to = to.clone();
+        self.on_runtime(async move { handle.rename_asset_in_runtime(&from, &to).await })
+            .await
+    }
+
+    async fn rename_asset_in_runtime(
+        &self,
+        from: &AssetPath,
+        to: &AssetPath,
+    ) -> Result<(), AppError> {
         let (_, workspace) = self.asset_workspace().await?;
         let from = from.workspace_path()?;
         let to_path = to.workspace_path()?;
@@ -265,6 +305,17 @@ impl AppHandle {
     }
 
     pub async fn delete_asset(&self, path: &AssetPath, recursive: bool) -> Result<(), AppError> {
+        let handle = self.clone();
+        let path = path.clone();
+        self.on_runtime(async move { handle.delete_asset_in_runtime(&path, recursive).await })
+            .await
+    }
+
+    async fn delete_asset_in_runtime(
+        &self,
+        path: &AssetPath,
+        recursive: bool,
+    ) -> Result<(), AppError> {
         let (_, workspace) = self.asset_workspace().await?;
         let target = path.workspace_path()?;
         if target.as_str().is_empty() {
@@ -276,6 +327,22 @@ impl AppHandle {
     }
 
     pub async fn add_asset_to_canvas(
+        &self,
+        canvas: &CanvasId,
+        assets: Vec<AssetPath>,
+        position: Point,
+    ) -> Result<CanvasImportReport, AppError> {
+        let handle = self.clone();
+        let canvas = *canvas;
+        self.on_runtime(async move {
+            handle
+                .add_asset_to_canvas_in_runtime(&canvas, assets, position)
+                .await
+        })
+        .await
+    }
+
+    async fn add_asset_to_canvas_in_runtime(
         &self,
         canvas: &CanvasId,
         assets: Vec<AssetPath>,
@@ -304,6 +371,22 @@ impl AppHandle {
     }
 
     pub async fn import_files_to_canvas(
+        &self,
+        canvas: &CanvasId,
+        sources: Vec<PathBuf>,
+        position: Point,
+    ) -> Result<CanvasImportReport, AppError> {
+        let handle = self.clone();
+        let canvas = *canvas;
+        self.on_runtime(async move {
+            handle
+                .import_files_to_canvas_in_runtime(&canvas, sources, position)
+                .await
+        })
+        .await
+    }
+
+    async fn import_files_to_canvas_in_runtime(
         &self,
         canvas: &CanvasId,
         sources: Vec<PathBuf>,
@@ -462,6 +545,21 @@ impl AppHandle {
     }
 
     pub async fn save_selection_to_assets(
+        &self,
+        canvas: &CanvasId,
+        request: SaveToAssets,
+    ) -> Result<AssetSaveReport, AppError> {
+        let handle = self.clone();
+        let canvas = *canvas;
+        self.on_runtime(async move {
+            handle
+                .save_selection_to_assets_in_runtime(&canvas, request)
+                .await
+        })
+        .await
+    }
+
+    async fn save_selection_to_assets_in_runtime(
         &self,
         canvas: &CanvasId,
         request: SaveToAssets,

@@ -11,12 +11,61 @@ use crate::*;
 
 impl AppHandle {
     pub async fn list_agent_sessions(&self) -> Result<Vec<SessionSummary>, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move { handle.list_agent_sessions_in_runtime().await })
+            .await
+    }
+
+    pub async fn delete_agent_session(&self, file: &SessionFile) -> Result<(), AppError> {
+        let handle = self.clone();
+        let file = file.clone();
+        self.on_runtime(async move { handle.delete_agent_session_in_runtime(&file).await })
+            .await
+    }
+
+    pub async fn list_skills(&self) -> Result<Vec<SkillEntry>, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move { handle.list_skills_in_runtime().await })
+            .await
+    }
+
+    pub async fn automations(&self) -> Result<Vec<Automation>, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move { handle.automations_in_runtime().await })
+            .await
+    }
+
+    pub async fn update_automation(
+        &self,
+        command: AutomationCommand,
+    ) -> Result<Vec<Automation>, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move { handle.update_automation_in_runtime(command).await })
+            .await
+    }
+
+    pub async fn mention_candidates(&self, query: MentionQuery) -> Result<MentionPage, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move { handle.mention_candidates_in_runtime(query).await })
+            .await
+    }
+
+    pub async fn resolve_mention(
+        &self,
+        candidate: MentionCandidateRef,
+    ) -> Result<AgentMention, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move { handle.resolve_mention_in_runtime(candidate).await })
+            .await
+    }
+
+    async fn list_agent_sessions_in_runtime(&self) -> Result<Vec<SessionSummary>, AppError> {
         let manager = AgentManager::for_handle(self)?;
         let (_, _, workspace_id, _) = manager.ensure_current_project()?;
         Ok(manager.runtime().list_sessions(&workspace_id).await?)
     }
 
-    pub async fn delete_agent_session(&self, file: &SessionFile) -> Result<(), AppError> {
+    async fn delete_agent_session_in_runtime(&self, file: &SessionFile) -> Result<(), AppError> {
         let manager = AgentManager::for_handle(self)?;
         let (project_id, _, workspace_id, workspace) = manager.ensure_current_project()?;
         let sessions = manager.runtime().list_sessions(&workspace_id).await?;
@@ -54,7 +103,7 @@ impl AppHandle {
         Ok(())
     }
 
-    pub async fn list_skills(&self) -> Result<Vec<SkillEntry>, AppError> {
+    async fn list_skills_in_runtime(&self) -> Result<Vec<SkillEntry>, AppError> {
         let manager = AgentManager::for_handle(self)?;
         let (_, _, workspace_id, _) = manager.ensure_current_project()?;
         let catalog = crate::adapters::skill_catalog::AppSkillCatalog::new(Arc::downgrade(&self.0));
@@ -65,13 +114,13 @@ impl AppHandle {
         Ok(resources.skills)
     }
 
-    pub async fn automations(&self) -> Result<Vec<Automation>, AppError> {
+    async fn automations_in_runtime(&self) -> Result<Vec<Automation>, AppError> {
         let manager = AgentManager::for_handle(self)?;
         let (_, _, workspace_id, _) = manager.ensure_current_project()?;
         Ok(manager.runtime().automations(workspace_id).await?)
     }
 
-    pub async fn update_automation(
+    async fn update_automation_in_runtime(
         &self,
         command: AutomationCommand,
     ) -> Result<Vec<Automation>, AppError> {
@@ -83,7 +132,10 @@ impl AppHandle {
             .await?)
     }
 
-    pub async fn mention_candidates(&self, query: MentionQuery) -> Result<MentionPage, AppError> {
+    async fn mention_candidates_in_runtime(
+        &self,
+        query: MentionQuery,
+    ) -> Result<MentionPage, AppError> {
         self.state().available()?;
         let limit = query.limit.unwrap_or(20).clamp(1, 50);
         let text = query
@@ -366,7 +418,7 @@ impl AppHandle {
         self.mention_canvas_nodes(&view, text, limit, cursor)
     }
 
-    pub async fn resolve_mention(
+    async fn resolve_mention_in_runtime(
         &self,
         candidate: MentionCandidateRef,
     ) -> Result<AgentMention, AppError> {

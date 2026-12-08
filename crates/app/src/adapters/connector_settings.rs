@@ -159,14 +159,18 @@ impl AppHandle {
     }
 
     pub async fn connector_settings(&self) -> Result<ConnectorSettingsSnapshot, AppError> {
-        let (value, revision) = self.connector_settings_value()?;
-        let settings = project_settings(&value);
-        let view = connector_settings_view(&settings);
-        Ok(ConnectorSettingsSnapshot {
-            revision,
-            settings,
-            view,
+        let handle = self.clone();
+        self.on_runtime(async move {
+            let (value, revision) = handle.connector_settings_value()?;
+            let settings = project_settings(&value);
+            let view = connector_settings_view(&settings);
+            Ok(ConnectorSettingsSnapshot {
+                revision,
+                settings,
+                view,
+            })
         })
+        .await
     }
 
     pub async fn apply_connector_command(

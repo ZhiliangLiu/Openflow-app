@@ -54,6 +54,16 @@ fn numbered_reserved(stem: &str, prefix: &str) -> bool {
 
 impl AppHandle {
     pub async fn project_overview(&self, directory: &Path) -> Result<ProjectOverview, AppError> {
+        let handle = self.clone();
+        let directory = directory.to_path_buf();
+        self.on_runtime(async move { handle.project_overview_in_runtime(&directory).await })
+            .await
+    }
+
+    async fn project_overview_in_runtime(
+        &self,
+        directory: &Path,
+    ) -> Result<ProjectOverview, AppError> {
         let root = match WorkspaceRoot::open(directory).await {
             Ok(root) => root,
             Err(WorkspaceError::NotFound) => return Err(app_error("app.not_found")),
@@ -82,6 +92,18 @@ impl AppHandle {
     }
 
     pub async fn rename_project(
+        &self,
+        directory: &Path,
+        name: &str,
+    ) -> Result<ProjectSummary, AppError> {
+        let handle = self.clone();
+        let directory = directory.to_path_buf();
+        let name = name.to_owned();
+        self.on_runtime(async move { handle.rename_project_in_runtime(&directory, &name).await })
+            .await
+    }
+
+    async fn rename_project_in_runtime(
         &self,
         directory: &Path,
         name: &str,
@@ -255,6 +277,23 @@ impl AppHandle {
     }
 
     pub async fn arrange_canvas(
+        &self,
+        canvas: &CanvasId,
+        scope: ArrangeScope,
+        measured: Vec<(NodeId, Size)>,
+        available: Option<Size>,
+    ) -> Result<CanvasChange, AppError> {
+        let handle = self.clone();
+        let canvas = *canvas;
+        self.on_runtime(async move {
+            handle
+                .arrange_canvas_in_runtime(&canvas, scope, measured, available)
+                .await
+        })
+        .await
+    }
+
+    async fn arrange_canvas_in_runtime(
         &self,
         canvas: &CanvasId,
         scope: ArrangeScope,

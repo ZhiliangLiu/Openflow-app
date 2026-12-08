@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fmt;
-use std::future::Future;
+use std::future::{Future, poll_fn};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
@@ -1624,14 +1624,13 @@ pub(crate) trait ConnectorBrowserSession: Send + Sync {
 
 pub struct ConnectorBrowserView {
     pub(crate) session: Option<Box<dyn ConnectorBrowserSession>>,
+    pub(crate) runtime: tokio::runtime::Handle,
 }
 
 impl ConnectorBrowserView {
     pub async fn next(&mut self) -> Option<ConnectorBrowserViewEvent> {
-        match self.session.as_mut() {
-            Some(session) => session.next().await,
-            None => None,
-        }
+        let session = self.session.as_mut()?;
+        poll_in_runtime(&self.runtime, session.next()).await
     }
 
     pub async fn input(
@@ -1640,10 +1639,18 @@ impl ConnectorBrowserView {
         input: BrowserInput,
     ) -> Result<BrowserState, AppError> {
         match &self.session {
-            Some(session) => session.input(target, input).await,
+            Some(session) => poll_in_runtime(&self.runtime, session.input(target, input)).await,
             None => Err(unavailable()),
         }
     }
+}
+
+async fn poll_in_runtime<T>(runtime: &tokio::runtime::Handle, mut future: PortFuture<'_, T>) -> T {
+    poll_fn(|context| {
+        let _guard = runtime.enter();
+        future.as_mut().poll(context)
+    })
+    .await
 }
 
 #[derive(Clone, Default)]
@@ -2789,6 +2796,47 @@ pub(crate) fn unavailable() -> AppError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct TimerBrowserSession;
+
+    impl ConnectorBrowserSession for TimerBrowserSession {
+        fn next(&mut self) -> PortFuture<'_, Option<ConnectorBrowserViewEvent>> {
+            Box::pin(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                Some(ConnectorBrowserViewEvent::Closed(BrowserSessionId::new()))
+            })
+        }
+
+        fn input(
+            &self,
+            _target: BrowserInputTarget,
+            _input: BrowserInput,
+        ) -> PortFuture<'_, Result<BrowserState, AppError>> {
+            Box::pin(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                Err(unavailable())
+            })
+        }
+    }
+
+    #[test]
+    fn browser_view_methods_work_outside_tokio() -> Result<(), std::io::Error> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()?;
+        let mut view = ConnectorBrowserView {
+            session: Some(Box::new(TimerBrowserSession)),
+            runtime: runtime.handle().clone(),
+        };
+        let event = futures::executor::block_on(view.next());
+        assert!(matches!(event, Some(ConnectorBrowserViewEvent::Closed(_))));
+        let target =
+            BrowserInputTarget::new(BrowserSessionId::new(), connectors::BrowserTabId::new(), 0);
+        let result = futures::executor::block_on(view.input(target, BrowserInput::Release));
+        assert!(result.is_err_and(|error| error.code() == unavailable().code()));
+        assert!(tokio::runtime::Handle::try_current().is_err());
+        Ok(())
+    }
 
     #[test]
     fn contracts_compile() {
