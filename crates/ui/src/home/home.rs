@@ -86,6 +86,41 @@ impl Render for HomeView {
                 )
             })
             .count();
+        let mut task_rows = v_flex().gap_1();
+        for task in tasks.iter().take(6) {
+            let id = task.id().clone();
+            let stage = task
+                .progress()
+                .and_then(|progress| progress.stage())
+                .map(crate::i18n::localize_stage)
+                .unwrap_or_default();
+            task_rows = task_rows.child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(Label::new(stage).text_xs())
+                    .child(
+                        Button::new(format!("home-task-cancel-{id}"))
+                            .ghost()
+                            .label(t!("shell.action.cancel"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let handle = this.app_state.read(cx).handle().clone();
+                                let id = id.clone();
+                                cx.spawn(async move |_this, _cx| {
+                                    if let Err(error) = handle.cancel(&id) {
+                                        logging::warn!(
+                                            error.code = %error.code(),
+                                            error.id = %error.id(),
+                                            "task cancel rejected"
+                                        );
+                                    }
+                                })
+                                .detach();
+                            })),
+                    ),
+            );
+        }
         v_flex()
             .size_full()
             .min_h_0()
@@ -165,6 +200,7 @@ impl Render for HomeView {
                                 Label::new(format!("{} · {running}", t!("home.tasks.title")))
                                     .text_sm(),
                             )
+                            .child(task_rows)
                             .child(
                                 Label::new(t!("home.activity.title"))
                                     .text_sm()

@@ -27,6 +27,8 @@ pub struct CanvasPanel {
     node_card: NodeCardRenderer,
     focus_handle: FocusHandle,
     has_canvas: bool,
+    viewport_generation: u64,
+    viewport_moving: bool,
 }
 
 impl CanvasPanel {
@@ -75,6 +77,8 @@ impl CanvasPanel {
             node_card,
             focus_handle,
             has_canvas,
+            viewport_generation: 0,
+            viewport_moving: false,
         }
     }
 
@@ -195,6 +199,25 @@ impl CanvasPanel {
             }
             GraphEvent::ViewportChanged(viewport) => {
                 self.viewport = viewport;
+                self.viewport_moving = true;
+                self.viewport_generation = self.viewport_generation.saturating_add(1);
+                let generation = self.viewport_generation;
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(std::time::Duration::from_millis(300))
+                        .await;
+                    if let Some(this) = this.upgrade() {
+                        this.update(cx, |panel, cx| {
+                            if panel.viewport_generation != generation {
+                                return;
+                            }
+                            panel.viewport_moving = false;
+                            panel.commit_viewport(cx);
+                            cx.notify();
+                        });
+                    }
+                })
+                .detach();
                 cx.notify();
             }
             GraphEvent::NodeMeasured(id, size) => {
@@ -216,8 +239,34 @@ impl CanvasPanel {
         }
     }
 
+    fn commit_viewport(&self, cx: &mut Context<Self>) {
+        let Ok(viewport) = app::Viewport::new(
+            f64::from(self.viewport.offset.x),
+            f64::from(self.viewport.offset.y),
+            f64::from(self.viewport.zoom),
+        ) else {
+            return;
+        };
+        let handle = self.app_state.read(cx).handle().clone();
+        let canvas = self.canvas_id;
+        cx.spawn(async move |_this, _cx| {
+            if let Err(error) = handle
+                .apply_canvas(&canvas, app::CanvasCommand::SetViewport { viewport })
+                .await
+            {
+                logging::warn!(
+                    error.code = %error.code(),
+                    error.id = %error.id(),
+                    "canvas viewport commit rejected"
+                );
+            }
+        })
+        .detach();
+    }
+
     fn graph_element(&self, cx: &mut Context<Self>) -> AnyElement {
         let projection = Rc::clone(&self.projection);
+        let zoom = self.viewport.zoom;
         let node_card = self.node_card.clone();
         let viewport = self.viewport;
         let mut config = GraphConfig::default();
@@ -242,7 +291,7 @@ impl CanvasPanel {
             let Some(view) = view else {
                 return div().into_any_element();
             };
-            let tier = CanvasProjection::zoom_tier(1.0);
+            let tier = CanvasProjection::zoom_tier(zoom);
             node_card.render_card(&view, tier, window, cx)
         })
         .on_event(move |event, window, cx| {

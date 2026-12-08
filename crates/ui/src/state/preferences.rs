@@ -105,6 +105,7 @@ impl UiPreferences {
             if let Some(this) = this.upgrade() {
                 this.update(cx, |preferences, cx| {
                     preferences.apply_settings(settings);
+                    preferences.apply_theme(cx);
                     cx.notify();
                 });
             }
@@ -256,10 +257,7 @@ impl UiPreferences {
         cx: &mut gpui_kit::Context<Self>,
     ) {
         self.theme = preference;
-        let registry = theme::ThemeRegistry::with_builtins();
-        let resolved = registry.resolve(&self.theme, None);
-        theme::install(resolved, cx);
-        self.apply_font_scale(cx);
+        self.apply_theme(cx);
         self.rem_revision = self.rem_revision.saturating_add(1);
         self.persist(
             vec!["settings".to_owned(), "ui".to_owned(), "theme".to_owned()],
@@ -274,6 +272,13 @@ impl UiPreferences {
             cx,
         );
         cx.notify();
+    }
+
+    fn apply_theme(&self, cx: &mut gpui_kit::Context<Self>) {
+        let registry = theme::ThemeRegistry::with_builtins();
+        let resolved = registry.resolve(&self.theme, None);
+        theme::install(resolved, cx);
+        self.apply_font_scale(cx);
     }
 
     pub fn locale(&self) -> LocalePreference {

@@ -127,6 +127,13 @@ impl AppShell {
             settings,
         };
         shell.subscribe_navigation(window, cx);
+        cx.subscribe(
+            &shell.app_state,
+            |_this, _, _: &crate::state::AppStateEvent, cx| {
+                cx.notify();
+            },
+        )
+        .detach();
         shell
     }
 

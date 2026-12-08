@@ -11,6 +11,7 @@ use crate::agent::panel::AgentPanel;
 use crate::canvas::panel::CanvasPanel;
 use crate::shell::root::{Navigate, Route};
 use crate::state::{AppState, UiPreferences};
+use crate::workspace::file_tree::LeftSidebarPanel;
 use crate::workspace::tabs::{CenterMode, TabStripModel, WorkspaceTabTarget};
 
 pub struct WorkspaceShell {
@@ -20,6 +21,7 @@ pub struct WorkspaceShell {
     mode: CenterMode,
     canvas: Option<Entity<CanvasPanel>>,
     agent: Entity<AgentPanel>,
+    left: Entity<LeftSidebarPanel>,
 }
 
 impl WorkspaceShell {
@@ -56,6 +58,7 @@ impl WorkspaceShell {
                 cx,
             )
         });
+        let left = cx.new(|cx| LeftSidebarPanel::new(app_state.clone(), prefs.clone(), window, cx));
         let shell = Self {
             app_state: app_state.clone(),
             prefs,
@@ -63,6 +66,7 @@ impl WorkspaceShell {
             mode: CenterMode::Canvas,
             canvas,
             agent,
+            left,
         };
         cx.subscribe(
             &app_state,
@@ -239,6 +243,7 @@ impl Render for WorkspaceShell {
                     .flex_1()
                     .min_h_0()
                     .items_stretch()
+                    .child(self.left.clone())
                     .child(
                         v_flex()
                             .flex_1()

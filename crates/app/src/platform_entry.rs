@@ -326,6 +326,7 @@ impl AppHandle {
                 .and_then(|node| node.node_type())
                 .unwrap_or_default()
                 .to_owned();
+            let (workspace, _) = handle.current_project()?;
             if node_type.contains("text") {
                 let bytes = tokio::fs::read(&source).await.map_err(|error| {
                     AppError::builder(ErrorCode::from_static("agent.attachment_read_failed"))
@@ -335,20 +336,39 @@ impl AppHandle {
                 let text = String::from_utf8(bytes).map_err(|_| {
                     AppError::new(ErrorCode::from_static("agent.attachment_invalid"))
                 })?;
+                let directory = WorkspacePath::parse(&format!("assets/{}", node.as_str()))?;
+                workspace.create_directory(&directory).await?;
+                let target = WorkspacePath::parse(&format!(
+                    "assets/{}/content-{}.md",
+                    node.as_str(),
+                    uuid::Uuid::new_v4()
+                ))?;
+                workspace
+                    .write(&target, text.as_bytes(), WriteMode::CreateNew)
+                    .await?;
                 let mut set = Map::new();
-                set.insert("textSnapshot".to_owned(), Value::String(text));
-                return handle
+                set.insert(
+                    "textPath".to_owned(),
+                    Value::String(target.as_str().to_owned()),
+                );
+                return match handle
                     .apply_canvas(
                         &canvas,
                         CanvasCommand::PatchNodeData {
                             id: node,
                             set,
-                            remove: Vec::new(),
+                            remove: vec!["textSnapshot".to_owned()],
                         },
                     )
-                    .await;
+                    .await
+                {
+                    Ok(change) => Ok(change),
+                    Err(error) => {
+                        remove_imported_file(&workspace, &target).await;
+                        Err(error)
+                    }
+                };
             }
-            let (workspace, _) = handle.current_project()?;
             let kind = if node_type.contains("video") {
                 "video"
             } else if node_type.contains("audio") {

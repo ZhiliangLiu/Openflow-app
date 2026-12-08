@@ -77,7 +77,11 @@ pub fn resolve_storage_paths(
     let environment = DirectoryEnvironment::current();
     let data = match data_directory {
         Some(directory) if directory.is_absolute() => directory,
-        Some(_) => return Err(unavailable()),
+        Some(_) => {
+            return Err(AppError::new(ErrorCode::from_static(
+                "workspace.invalid_path",
+            )));
+        }
         None => default_data_directory(&environment)?,
     };
     let installation = std::env::current_exe()

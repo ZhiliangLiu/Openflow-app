@@ -68,3 +68,6 @@ doc.search.stop_replace:
 doc.search.over_cap_excluded:
   en: 'Matches in this file exceed the display limit and are excluded from replace.'
   zh-CN: '此文件的匹配超过本次展示限制，暂不参与替换。'
+doc.rich_unavailable:
+  en: 'Rich text editing is unavailable for this document; use the source view.'
+  zh-CN: '此文档暂不支持富文本编辑，请使用原文视图。'

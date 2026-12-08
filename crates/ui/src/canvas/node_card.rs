@@ -22,6 +22,7 @@ pub struct ThumbnailCache {
     entries: HashMap<ThumbnailKey, (Arc<Image>, usize)>,
     order: Vec<ThumbnailKey>,
     visible: HashSet<ThumbnailKey>,
+    pending: HashSet<ThumbnailKey>,
 }
 
 impl ThumbnailCache {
@@ -32,15 +33,16 @@ impl ThumbnailCache {
             entries: HashMap::new(),
             order: Vec::new(),
             visible: HashSet::new(),
+            pending: HashSet::new(),
         }
     }
 
     pub fn request(
         &mut self,
         key: ThumbnailKey,
-        _source_path: std::path::PathBuf,
+        source_path: std::path::PathBuf,
         in_viewport: bool,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Option<Arc<Image>> {
         if in_viewport {
             self.visible.insert(key.clone());
@@ -48,16 +50,34 @@ impl ThumbnailCache {
         if let Some((image, _)) = self.entries.get(&key) {
             return Some(Arc::clone(image));
         }
-        let image = Arc::new(Image::from_bytes(
-            ImageFormat::Png,
-            PLACEHOLDER_PNG.to_vec(),
-        ));
-        let cost = cost_for(&key);
-        self.entries.insert(key.clone(), (Arc::clone(&image), cost));
-        self.order.push(key);
-        self.bytes_used = self.bytes_used.saturating_add(cost);
-        self.evict();
-        Some(image)
+        if self.pending.contains(&key) {
+            return None;
+        }
+        self.pending.insert(key.clone());
+        let source = source_path;
+        let bucket = key.bucket_px;
+        let decode_key = key.clone();
+        cx.spawn(async move |this, cx| {
+            let decoded = cx
+                .background_spawn(async move { decode_thumbnail(&source, bucket) })
+                .await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |cache, cx| {
+                    cache.pending.remove(&decode_key);
+                    if let Some(bytes) = decoded {
+                        let cost = bytes.len();
+                        let image = Arc::new(Image::from_bytes(ImageFormat::Png, bytes));
+                        cache.entries.insert(decode_key.clone(), (image, cost));
+                        cache.order.push(decode_key);
+                        cache.bytes_used = cache.bytes_used.saturating_add(cost);
+                        cache.evict();
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        None
     }
 
     pub fn mark_visible(&mut self, visible_keys: &HashSet<ThumbnailKey>) {
@@ -94,19 +114,6 @@ impl ThumbnailCache {
         }
     }
 }
-
-fn cost_for(key: &ThumbnailKey) -> usize {
-    let bucket = usize::from(key.bucket_px.max(1));
-    bucket * bucket * 4
-}
-
-const PLACEHOLDER_PNG: &[u8] = &[
-    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
-    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
-    0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
-    0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
-    0x42, 0x60, 0x82,
-];
 
 #[derive(Clone)]
 pub struct NodeCardRenderer {
@@ -163,4 +170,23 @@ impl NodeCardRenderer {
                 .into_any_element(),
         }
     }
+}
+
+fn decode_thumbnail(path: &std::path::Path, bucket: u16) -> Option<Vec<u8>> {
+    let image = image::open(path).ok()?;
+    let target = u32::from(bucket.max(1));
+    let width = image.width();
+    let height = image.height();
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let scale = (target as f32 / width.max(height) as f32).min(1.0);
+    let resized = image.resize(
+        (width as f32 * scale).max(1.0) as u32,
+        (height as f32 * scale).max(1.0) as u32,
+        image::imageops::FilterType::Triangle,
+    );
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    resized.write_to(&mut bytes, image::ImageFormat::Png).ok()?;
+    Some(bytes.into_inner())
 }

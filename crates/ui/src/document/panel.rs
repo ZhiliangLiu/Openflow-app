@@ -1,9 +1,11 @@
 use gpui_kit::base::Selectable;
+use gpui_kit::base::text::TextViewState;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::text::TextView;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
@@ -25,6 +27,8 @@ pub struct DocumentPanel {
     document: Option<app::DocumentView>,
     mode: DocumentViewMode,
     error: Option<app::AppError>,
+    preview: Entity<TextViewState>,
+    autosave_generation: u64,
 }
 
 impl DocumentPanel {
@@ -36,6 +40,7 @@ impl DocumentPanel {
         cx: &mut Context<Self>,
     ) -> Self {
         let editor = cx.new(|cx| TextareaState::new(window, cx));
+        let preview = cx.new(|cx| TextViewState::markdown("", cx));
         let handle = app_state.read(cx).handle().clone();
         let open_path = path.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -59,7 +64,7 @@ impl DocumentPanel {
             }
         })
         .detach();
-        Self {
+        let panel = Self {
             path,
             app_state,
             prefs,
@@ -67,7 +72,39 @@ impl DocumentPanel {
             document: None,
             mode: DocumentViewMode::Source,
             error: None,
+            preview,
+            autosave_generation: 0,
+        };
+        cx.observe(&panel.editor, |this, _, cx| {
+            let text = this.editor.read(cx).value().to_string();
+            this.preview
+                .update(cx, |preview, cx| preview.set_text(&text, cx));
+            this.schedule_autosave(cx);
+            cx.notify();
+        })
+        .detach();
+        panel
+    }
+
+    fn schedule_autosave(&mut self, cx: &mut Context<Self>) {
+        if !self.prefs.read(cx).autosave() || self.document.is_none() {
+            return;
         }
+        self.autosave_generation = self.autosave_generation.saturating_add(1);
+        let generation = self.autosave_generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(400))
+                .await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |panel, cx| {
+                    if panel.autosave_generation == generation && panel.document.is_some() {
+                        panel.flush_save(cx).detach();
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     pub fn flush_save(
@@ -170,7 +207,21 @@ impl Render for DocumentPanel {
                             })),
                     ),
             )
-            .child(Textarea::new(&self.editor).h(px(480.0)))
+            .child(match self.mode {
+                DocumentViewMode::RichText => v_flex()
+                    .gap_2()
+                    .child(
+                        Label::new(t!("doc.rich_unavailable"))
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground),
+                    )
+                    .child(Textarea::new(&self.editor).h(px(420.0)))
+                    .into_any_element(),
+                DocumentViewMode::Source => {
+                    Textarea::new(&self.editor).h(px(480.0)).into_any_element()
+                }
+                DocumentViewMode::Preview => TextView::new(&self.preview).into_any_element(),
+            })
             .when_some(self.error.as_ref(), |view, error| {
                 view.child(
                     Label::new(crate::i18n::localize_error(error).message)

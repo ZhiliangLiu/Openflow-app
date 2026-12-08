@@ -1,4 +1,6 @@
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use app::{CanvasChange, CanvasDocument, EdgeId, Node, NodeId, NodeRunState};
@@ -36,6 +38,7 @@ pub struct ReferenceIndex {
     outgoing: HashMap<NodeId, Vec<EdgeId>>,
     neighbors: HashMap<NodeId, Vec<NodeId>>,
     ordered_refs: HashMap<NodeId, Vec<NodeId>>,
+    fingerprint: u64,
 }
 
 impl ReferenceIndex {
@@ -117,6 +120,20 @@ impl ReferenceIndex {
             .map(Vec::as_slice)
             .unwrap_or(&[])
     }
+
+    pub fn fingerprint(&self) -> u64 {
+        self.fingerprint
+    }
+}
+
+fn fingerprint(doc: &CanvasDocument) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    for edge in doc.edges() {
+        edge.id().hash(&mut hasher);
+        edge.source().hash(&mut hasher);
+        edge.target().hash(&mut hasher);
+    }
+    hasher.finish()
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -139,6 +156,7 @@ pub struct CanvasProjection {
     references: ReferenceIndex,
     measured: HashMap<NodeId, Size>,
     edges: usize,
+    edge_fingerprint: u64,
 }
 
 impl CanvasProjection {
@@ -150,6 +168,7 @@ impl CanvasProjection {
             references: ReferenceIndex::default(),
             measured: HashMap::new(),
             edges: 0,
+            edge_fingerprint: 0,
         }
     }
 
@@ -206,10 +225,15 @@ impl CanvasProjection {
         self.order = order;
         self.edges = doc.edges().len();
         let mut reference_rebuilt = false;
-        if geometry_changed || self.references.incoming.is_empty() && !doc.edges().is_empty() {
+        let current_fingerprint = fingerprint(doc);
+        if geometry_changed
+            || current_fingerprint != self.edge_fingerprint
+            || self.references.incoming.is_empty() && !doc.edges().is_empty()
+        {
             self.replace_graph(doc, graph, cx);
             reference_rebuilt = true;
             self.references = ReferenceIndex::rebuild(doc);
+            self.edge_fingerprint = current_fingerprint;
             self.counters.reference_index_rebuilt();
         }
         logging::trace!(
@@ -281,6 +305,7 @@ impl CanvasProjection {
         self.edges = doc.edges().len();
         if change.edges_changed() {
             self.references = ReferenceIndex::rebuild(doc);
+            self.edge_fingerprint = fingerprint(doc);
             self.counters.reference_index_rebuilt();
         }
         if geometry_changed {
