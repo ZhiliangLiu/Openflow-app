@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use connectors::{FetchOptions, SearchOptions, WebClient};
 use serde_json::{Map, Value};
 use types::CancellationToken;
+use workspace::{Workspace, WriteMode};
 
 use crate::adapters::{
     chat_image, dialogs, file_manager, project_clone, project_export, url_opener,
@@ -213,6 +214,211 @@ impl AppHandle {
             let workspace = handle.current_project()?.0;
             let content = workspace.read(&path, &CancellationToken::new()).await?;
             Ok(content.into_parts().0)
+        })
+        .await
+    }
+
+    pub async fn create_project_file(&self, path: &WorkspacePath) -> Result<(), AppError> {
+        let handle = self.clone();
+        let path = path.clone();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            let workspace = handle.current_project()?.0;
+            workspace.write(&path, b"", WriteMode::CreateNew).await?;
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn write_project_file(
+        &self,
+        path: &WorkspacePath,
+        text: &str,
+        expected: Option<FileRevision>,
+    ) -> Result<FileRevision, AppError> {
+        let handle = self.clone();
+        let path = path.clone();
+        let text = text.to_owned();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            let workspace = handle.current_project()?.0;
+            let mode = match expected {
+                Some(revision) => WriteMode::Overwrite {
+                    expected: Some(revision),
+                },
+                None => WriteMode::CreateNew,
+            };
+            Ok(workspace.write(&path, text.as_bytes(), mode).await?)
+        })
+        .await
+    }
+
+    pub async fn import_attachment(&self, source: PathBuf) -> Result<Attachment, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            let (workspace, _) = handle.current_project()?;
+            let metadata = tokio::fs::metadata(&source).await.map_err(|error| {
+                AppError::builder(ErrorCode::from_static("agent.attachment_read_failed"))
+                    .source(error)
+                    .build()
+            })?;
+            if !metadata.is_file() || metadata.len() == 0 {
+                return Err(AppError::new(ErrorCode::from_static(
+                    "agent.attachment_invalid",
+                )));
+            }
+            if metadata.len() > 100 * 1024 * 1024 {
+                return Err(AppError::new(ErrorCode::from_static(
+                    "agent.attachment_invalid",
+                )));
+            }
+            workspace
+                .create_directory(&WorkspacePath::parse(".agent/attachments")?)
+                .await?;
+            let name = source
+                .file_name()
+                .and_then(|name| name.to_str())
+                .filter(|name| !name.is_empty())
+                .unwrap_or("attachment")
+                .to_owned();
+            let extension = source
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .unwrap_or("bin")
+                .to_owned();
+            let target = WorkspacePath::parse(&format!(
+                ".agent/attachments/{}.{}",
+                uuid::Uuid::new_v4(),
+                extension
+            ))?;
+            workspace
+                .import_external(&source, &target, &CancellationToken::new())
+                .await?;
+            Ok(Attachment {
+                name,
+                path: target.as_str().to_owned(),
+                mime_type: mime_type(&target).to_owned(),
+            })
+        })
+        .await
+    }
+
+    pub async fn import_node_file(
+        &self,
+        canvas: &CanvasId,
+        node: &NodeId,
+        source: PathBuf,
+        expected_content_revision: u64,
+    ) -> Result<CanvasChange, AppError> {
+        let handle = self.clone();
+        let canvas = *canvas;
+        let node = node.clone();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            let view = handle.canvas_view(&canvas)?;
+            if view.content_revision() != expected_content_revision {
+                return Err(app_error("app.stale_edit"));
+            }
+            let node_type = view
+                .document()
+                .node(&node)
+                .and_then(|node| node.node_type())
+                .unwrap_or_default()
+                .to_owned();
+            if node_type.contains("text") {
+                let bytes = tokio::fs::read(&source).await.map_err(|error| {
+                    AppError::builder(ErrorCode::from_static("agent.attachment_read_failed"))
+                        .source(error)
+                        .build()
+                })?;
+                let text = String::from_utf8(bytes).map_err(|_| {
+                    AppError::new(ErrorCode::from_static("agent.attachment_invalid"))
+                })?;
+                let mut set = Map::new();
+                set.insert("textSnapshot".to_owned(), Value::String(text));
+                return handle
+                    .apply_canvas(
+                        &canvas,
+                        CanvasCommand::PatchNodeData {
+                            id: node,
+                            set,
+                            remove: Vec::new(),
+                        },
+                    )
+                    .await;
+            }
+            let (workspace, _) = handle.current_project()?;
+            let kind = if node_type.contains("video") {
+                "video"
+            } else if node_type.contains("audio") {
+                "audio"
+            } else {
+                "image"
+            };
+            let data_type = match kind {
+                "video" => "VIDEO",
+                "audio" => "AUDIO",
+                _ => "IMAGE",
+            };
+            let directory = WorkspacePath::parse(&format!("assets/{}", node.as_str()))?;
+            workspace.create_directory(&directory).await?;
+            let extension = source
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .unwrap_or("bin")
+                .to_owned();
+            let target = WorkspacePath::parse(&format!(
+                "assets/{}/{}.{}",
+                node.as_str(),
+                uuid::Uuid::new_v4(),
+                extension
+            ))?;
+            workspace
+                .import_external(&source, &target, &CancellationToken::new())
+                .await?;
+            let current = handle.canvas_view(&canvas)?;
+            if current.content_revision() != expected_content_revision {
+                remove_imported_file(&workspace, &target).await;
+                return Err(app_error("app.stale_edit"));
+            }
+            let mut outputs = current
+                .document()
+                .node(&node)
+                .and_then(|node| node.data())
+                .and_then(|data| data.get("outputs"))
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            outputs.insert(
+                kind.to_owned(),
+                serde_json::json!({
+                    "dataType": data_type,
+                    "value": {
+                        "url": target.as_str(),
+                        "mimeType": mime_type(&target),
+                    }
+                }),
+            );
+            let mut set = Map::new();
+            set.insert("outputs".to_owned(), Value::Object(outputs));
+            match handle
+                .apply_canvas(
+                    &canvas,
+                    CanvasCommand::PatchNodeData {
+                        id: node,
+                        set,
+                        remove: Vec::new(),
+                    },
+                )
+                .await
+            {
+                Ok(change) => Ok(change),
+                Err(error) => {
+                    remove_imported_file(&workspace, &target).await;
+                    Err(error)
+                }
+            }
         })
         .await
     }
@@ -690,6 +896,23 @@ fn absolute_path(root: &Path, path: &WorkspacePath) -> PathBuf {
         .split('/')
         .filter(|segment| !segment.is_empty())
         .fold(root.to_path_buf(), |joined, segment| joined.join(segment))
+}
+
+async fn remove_imported_file(workspace: &Workspace, path: &WorkspacePath) {
+    match workspace.prepare_deletion(path, false).await {
+        Ok(deletion) => {
+            if let Err(error) = workspace.remove(deletion.confirmed_by_user()).await {
+                logging::warn!(
+                    error.code = %AppError::from(error).code(),
+                    "failed to remove imported node file"
+                );
+            }
+        }
+        Err(error) => logging::warn!(
+            error.code = %AppError::from(error).code(),
+            "failed to prepare imported node file removal"
+        ),
+    }
 }
 
 fn mime_type(path: &WorkspacePath) -> &'static str {

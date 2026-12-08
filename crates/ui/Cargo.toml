@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[lib]
+name = "ui"
+path = "src/ui.rs"
+
 [[bin]]
 name = "openflow"
 path = "src/main.rs"
@@ -12,3 +16,18 @@ path = "src/main.rs"
 [dependencies]
 logging.workspace = true
 app.workspace = true
+theme.workspace = true
+node-graph.workspace = true
+rich-text.workspace = true
+gpui-kit = { workspace = true, features = ["assets", "syntect"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "sync", "time", "fs"] }
+rust-i18n.workspace = true
+rfd.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+image.workspace = true
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+app = { workspace = true, features = ["test-support"] }
+insta.workspace = true

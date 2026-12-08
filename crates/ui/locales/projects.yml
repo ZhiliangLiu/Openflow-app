@@ -1,0 +1,64 @@
+_version: 2
+projects.action.open:
+  en: 'Open project…'
+  zh-CN: '打开项目…'
+projects.action.new:
+  en: 'New project…'
+  zh-CN: '新建项目…'
+projects.action.rename:
+  en: 'Rename…'
+  zh-CN: '重命名…'
+projects.action.export:
+  en: 'Export archive…'
+  zh-CN: '导出项目包…'
+projects.action.reveal:
+  en: 'Show in Finder'
+  zh-CN: '在访达中显示'
+projects.action.relocate:
+  en: 'Relocate…'
+  zh-CN: '重新定位…'
+projects.action.remove:
+  en: 'Remove from recent'
+  zh-CN: '从最近列表移除'
+projects.search.placeholder:
+  en: 'Search projects'
+  zh-CN: '搜索项目'
+projects.filter.all:
+  en: 'All'
+  zh-CN: '全部'
+projects.filter.current:
+  en: 'Open project'
+  zh-CN: '当前项目'
+projects.sort.recent:
+  en: 'Last opened'
+  zh-CN: '最近打开'
+projects.sort.name:
+  en: 'Name'
+  zh-CN: '名称'
+projects.missing_dir.title:
+  en: 'Folder not found'
+  zh-CN: '工作目录不存在'
+projects.missing_dir.body:
+  en: 'The folder for "%{name}" no longer exists. Choose its new location?'
+  zh-CN: '项目“%{name}”的文件夹不存在，是否重新选择文件夹？'
+projects.new.title:
+  en: 'New project'
+  zh-CN: '新建项目'
+projects.new.folder_hint:
+  en: 'Project files and assets will be saved in this folder.'
+  zh-CN: '项目文件和素材将保存在这个文件夹。'
+projects.new.non_empty_warn:
+  en: 'This folder already contains files. Remove the initial prompt to open it as an existing project.'
+  zh-CN: '此文件夹已有内容。移除初始指令后可按已有项目打开。'
+projects.new.remove_prompt_open:
+  en: 'Remove prompt and open'
+  zh-CN: '移除指令并打开'
+projects.new.create:
+  en: 'Create project'
+  zh-CN: '创建项目'
+projects.welcome.title:
+  en: 'Welcome to Openflow'
+  zh-CN: '欢迎使用 Openflow'
+projects.empty.title:
+  en: 'No projects yet'
+  zh-CN: '暂无项目'

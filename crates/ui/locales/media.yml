@@ -1,0 +1,37 @@
+_version: 2
+media.player.play:
+  en: 'Play'
+  zh-CN: '播放'
+media.player.pause:
+  en: 'Pause'
+  zh-CN: '暂停'
+media.player.speed:
+  en: 'Playback speed'
+  zh-CN: '播放速度'
+media.player.fullscreen:
+  en: 'Fullscreen'
+  zh-CN: '全屏'
+media.player.transcoding:
+  en: 'Preparing compatible preview…'
+  zh-CN: '正在生成兼容预览…'
+media.ffmpeg.required_title:
+  en: 'FFmpeg required'
+  zh-CN: '需要 FFmpeg'
+media.ffmpeg.required_body:
+  en: 'This audio or video action requires FFmpeg. Download and install it now?'
+  zh-CN: '这项音视频处理需要 FFmpeg，现在下载并安装吗？'
+media.ffmpeg.missing_body:
+  en: 'This audio or video action requires an available FFmpeg installation.'
+  zh-CN: '此操作需要可用的 FFmpeg。'
+media.video.capture_frame:
+  en: 'Capture frame'
+  zh-CN: '截取视频帧'
+media.audio.transcribe:
+  en: 'Transcribe to text'
+  zh-CN: '语音转文字'
+media.frame_analysis.start:
+  en: 'Start analysis'
+  zh-CN: '开始分析'
+media.tool.apply_new_node:
+  en: 'Apply to new node'
+  zh-CN: '应用到新节点'

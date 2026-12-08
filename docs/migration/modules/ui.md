@@ -698,12 +698,12 @@ AppHandle ──subscribe──▶ EventPump（后台任务）──▶ AppState
 | `ClipboardAccess` | GPUI 剪贴板 |
 
 - 窗口：最小 960×600；记住位置、尺寸、全屏（`ui.window`），恢复时校正到当前显示器范围内。无系统托盘（与 `master:apps/desktop/src/index.ts` 一致），自动化任务仅在应用打开期间运行。
-- 单实例：第二个实例收到已运行实例的接收确认后退出；冷启动链接排队到首页就绪后处理。插件装配就绪前，安装链接显示不可用提示且不执行安装。
+- 单实例：允许一个经过验证的跨平台本地 IPC 依赖（候选 `interprocess`），只传有界的类型化启动请求；第二个实例收到已运行实例的接收确认后退出，冷启动链接排队到首页就绪后处理。验收覆盖同一 OS 用户、禁止远程连接、同时启动选举、转发确认、超时与崩溃重启。插件装配就绪前，安装链接显示不可用提示且不执行安装。
 - 关闭窗口：有未保存文档或画布保存失败时先询问（保存、不保存、取消），然后 `App::shutdown`。
 
 ### 安装、更新与旧数据目录
 
-界面按 [迁移计划 §3.2](../MIGRATION_PLAN.md#32-发行与旧数据目录) 的安装渠道呈现更新，`.deb` 显示系统包管理器提示。启动交给 `app` 和 [workspace](workspace.md) 发现旧目录并选择可写数据根。新旧目录都存在时保留两份，「关于」显示当前使用的根并允许显式选择。
+界面按 [迁移计划 §3.2](../MIGRATION_PLAN.md#32-发行与旧数据目录) 的安装渠道呈现更新，`.deb` 显示系统包管理器提示。渠道由打包配置注入；支持应用内更新的渠道由 `app` 后台检查、下载并校验签名，UI 只展示状态。开发构建明确显示无更新源。`app` 解析系统默认数据目录与显式 `--data-dir`，启动后向 UI 暴露实际生效的数据、安装和日志路径；「关于」直接显示该结果。取消 Toonflow 旧根自动探测与自动复制，保留显式打开 Openflow 项目的能力。
 
 ### 日志
 
@@ -758,6 +758,8 @@ AppHandle ──subscribe──▶ EventPump（后台任务）──▶ AppState
 | `general.agentNotificationsEnabled`、`general.assetFoldersExpanded`、`general.canvasEdgeAnimationEnabled`、`general.canvasEdgeColorMode`、`general.canvasEdgeColor`、`general.canvasShortcuts`、`general.nodeMenu` | 通用与画布设置 | 旧键 |
 | `documentExtensions`、`personalization.memoryEnabled`、`agentNodeTools`、`agentSystemPrompt`、`mediaCostReminders`、`ffmpeg.mode`、`ffmpeg.source` | 文档关联、个性化、Agent 工具权限、费用提醒与 FFmpeg | 旧键 |
 
+API Key 由 `app` 保存到系统凭据库，`settings.json` 只保留供应商配置与凭据引用；读取在后台按需进行，凭据库不可用时返回稳定错误。无需迁移 Toonflow 密钥。
+
 ### 并发与线程
 
 所有视图与状态在前台线程。异步工作通过 `cx.spawn` 调用 `AppHandle`；事件泵在后台等待事件、在前台按帧分发。Markdown 解析、代码高亮、图像解码、会话切段、命令面板索引在后台线程执行，结果回前台时只做替换。前台单帧工作不超过 4 ms（基准中统计）。
@@ -804,7 +806,7 @@ UI 集成测试运行 `cargo test -p ui`，使用 `#[gpui_kit::test]`、`gpui_ki
 ## 待定问题
 
 - **应用商店**（所有者问题）：如增加 Mac App Store 发行再验证沙盒要求，当前用 DMG。
-- **密钥存放**（所有者问题）：API Key 继续放设置文件，还是用 `keyring`；涉及旧数据兼容。建议继续放设置文件，界面以密码框显示并提供显示切换。
-- **单实例 IPC**（所有者问题，影响 UI-26）：可允许一个跨平台本地 IPC 依赖，或只用现有依赖分别装配 Unix 域套接字和 Windows 命名管道。建议前者，前提是能限制为同一系统用户、无需项目编写 `unsafe`，且不引入本地网络监听。实施前核对依赖与权限后锁定方案。
-- **更新产物生成**（所有者问题）：按工具实际输出验证 NSIS 与 AppImage 归档、更新清单和失败恢复后确定发布脚本。
+
+
+
 - **原生纹理共享**：列入独立优化，按 [scene](scene.md) 的平台验证决定是否引入。视频和离屏场景验收使用 CPU 帧路径。

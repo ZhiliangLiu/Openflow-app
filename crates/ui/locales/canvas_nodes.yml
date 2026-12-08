@@ -1,0 +1,109 @@
+_version: 2
+node.port.input:
+  en: 'Input'
+  zh-CN: '输入'
+node.port.output:
+  en: 'Output'
+  zh-CN: '输出'
+node.action.refresh:
+  en: 'Refresh node'
+  zh-CN: '刷新节点'
+node.action.remove:
+  en: 'Remove node'
+  zh-CN: '移除节点'
+node.action.more:
+  en: 'More actions'
+  zh-CN: '更多操作'
+node.action.save_asset:
+  en: 'Save to assets…'
+  zh-CN: '保存到素材库…'
+node.empty.upload:
+  en: 'Upload'
+  zh-CN: '上传'
+node.empty.pick_asset:
+  en: 'Choose from assets…'
+  zh-CN: '从素材库选择…'
+node.text.edit:
+  en: 'Edit text'
+  zh-CN: '编辑文本'
+node.text.reload_disk:
+  en: 'Reload from disk'
+  zh-CN: '重新读取磁盘'
+node.text.copy_body:
+  en: 'Copy text'
+  zh-CN: '复制正文'
+node.image.compare:
+  en: 'Compare original'
+  zh-CN: '对比原图'
+node.image.inpaint:
+  en: 'Inpaint'
+  zh-CN: '涂抹重画'
+node.image.relight:
+  en: 'Adjust lighting'
+  zh-CN: '调整光线'
+node.image.angle:
+  en: 'Change angle'
+  zh-CN: '更换视角'
+node.image.split_grid:
+  en: 'Split grid'
+  zh-CN: '分格切图'
+node.image.annotate:
+  en: 'Annotate'
+  zh-CN: '标记'
+node.unavailable:
+  en: 'This node requires %{module}.'
+  zh-CN: '此节点需要 %{module}。'
+node.run.waiting:
+  en: 'Waiting'
+  zh-CN: '等待'
+node.run.running:
+  en: 'Running'
+  zh-CN: '运行中'
+node.run.generating_progress:
+  en: 'Generating %{done}/%{total}'
+  zh-CN: '生成中 %{done}/%{total}'
+node.run.result_unknown:
+  en: 'Needs check'
+  zh-CN: '结果待核对'
+node.run.result_unknown_body:
+  en: 'It is not confirmed whether the provider received the request.'
+  zh-CN: '供应商是否收到请求尚未确认。'
+node.run.check_status:
+  en: 'Check task status'
+  zh-CN: '核对任务状态'
+node.run.stop:
+  en: 'Stop'
+  zh-CN: '停止生成'
+node.quote.loading:
+  en: 'Estimating…'
+  zh-CN: '正在估价…'
+node.quote.unavailable:
+  en: 'Price unavailable'
+  zh-CN: '无法计算价格'
+node.cost.title:
+  en: '%{provider} cost reminder'
+  zh-CN: '%{provider} 费用提醒'
+node.cost.estimated:
+  en: 'Estimated cost for this generation'
+  zh-CN: '本次生成预计费用'
+node.cost.threshold:
+  en: 'Remind when estimate exceeds %{amount}'
+  zh-CN: '单次报价超过 %{amount} 时提醒'
+node.cost.disable_provider:
+  en: "Don't remind for this provider"
+  zh-CN: '不再提醒此供应商'
+node.cost.continue:
+  en: 'Continue'
+  zh-CN: '继续生成'
+node.history.title:
+  en: 'Generation history'
+  zh-CN: '历史记录'
+node.history.current:
+  en: 'Current'
+  zh-CN: '当前结果'
+node.history.set_current:
+  en: 'Set as current'
+  zh-CN: '设为当前结果'
+node.error.ai_explain:
+  en: 'Explain with AI'
+  zh-CN: 'AI 解释'

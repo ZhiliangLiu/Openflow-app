@@ -53,10 +53,12 @@ impl App {
                 Err(error) => (None, None, Some(error.into())),
             };
         let (events, _) = broadcast::channel(256);
+        let storage = StoragePaths::from_app_config(&config);
         let handle = AppHandle(Arc::new(Shared {
             runtime,
             installation,
             data_directory: config.data_directory.clone(),
+            storage,
             startup_directory: startup_directory.as_ref().ok().cloned(),
             lock_directory,
             lock_error,

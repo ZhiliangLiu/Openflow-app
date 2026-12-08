@@ -1,0 +1,141 @@
+use std::collections::BTreeMap;
+
+use app::{AppError, ParamValue, StageCode};
+use serde_json::Value;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LocalePreference {
+    #[default]
+    System,
+    En,
+    ZhCn,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LocalizedError {
+    pub message: String,
+    pub error_id: String,
+    pub code: String,
+    pub external_quote: Option<String>,
+    pub retryable: bool,
+}
+
+pub fn apply_locale(preference: LocalePreference, system_locale: Option<&str>) -> &'static str {
+    let locale = match preference {
+        LocalePreference::En => "en",
+        LocalePreference::ZhCn => "zh-CN",
+        LocalePreference::System => match system_locale {
+            Some(value) if value.to_ascii_lowercase().starts_with("zh") => "zh-CN",
+            _ => "en",
+        },
+    };
+    rust_i18n::set_locale(locale);
+    locale
+}
+
+pub fn locale_from_setting(value: Option<&str>) -> LocalePreference {
+    match value.unwrap_or("system").to_ascii_lowercase().as_str() {
+        "en" => LocalePreference::En,
+        "zh-cn" | "zhcn" | "zh" => LocalePreference::ZhCn,
+        _ => LocalePreference::System,
+    }
+}
+
+pub fn setting_from_locale(locale: LocalePreference) -> &'static str {
+    match locale {
+        LocalePreference::System => "system",
+        LocalePreference::En => "en",
+        LocalePreference::ZhCn => "zh-CN",
+    }
+}
+
+pub fn localize_key(key: &str) -> String {
+    rust_i18n::t!(key).into_owned()
+}
+
+pub fn localize_code(code: &str, params: &serde_json::Map<String, Value>) -> String {
+    let key = if code.starts_with("error.") || code.starts_with("task.stage.") {
+        code.to_owned()
+    } else {
+        format!("error.{code}")
+    };
+    let template = rust_i18n::t!(&key).into_owned();
+    let template = if template.contains("translation missing") {
+        rust_i18n::t!("error.unknown", code = code).into_owned()
+    } else {
+        template
+    };
+    fill_params(&template, params)
+}
+
+pub fn localize_error(error: &AppError) -> LocalizedError {
+    let params = error
+        .params()
+        .iter()
+        .map(|(key, value)| (key.clone(), param_to_value(value)))
+        .collect::<serde_json::Map<String, Value>>();
+    LocalizedError {
+        message: localize_code(error.code().as_str(), &params),
+        error_id: error.id().as_str().to_owned(),
+        code: error.code().as_str().to_owned(),
+        external_quote: error
+            .external_message()
+            .map(|message| message.as_str().to_owned()),
+        retryable: error.retryable(),
+    }
+}
+
+pub fn localize_stage(stage: &StageCode) -> String {
+    let key = format!("task.stage.{}", stage.as_str());
+    let message = rust_i18n::t!(&key).into_owned();
+    if message.contains("translation missing") {
+        String::new()
+    } else {
+        message
+    }
+}
+
+pub fn localize_palette_error(error: &theme::PaletteError) -> String {
+    let key = match error {
+        theme::PaletteError::Parse => "theme.palette_error.parse",
+        theme::PaletteError::TooLarge => "theme.palette_error.too_large",
+        theme::PaletteError::ReservedId => "theme.palette_error.reserved_id",
+        theme::PaletteError::MissingToken { .. } => "theme.palette_error.missing_token",
+        theme::PaletteError::InvalidColor { .. } => "theme.palette_error.invalid_color",
+        theme::PaletteError::Contrast { .. } => "theme.palette_error.contrast",
+        _ => "theme.palette_error.parse",
+    };
+    rust_i18n::t!(key).into_owned()
+}
+
+fn fill_params(template: &str, params: &serde_json::Map<String, Value>) -> String {
+    let mut output = template.to_owned();
+    for (key, value) in params {
+        let text = match value {
+            Value::String(text) => text.clone(),
+            Value::Number(number) => number.to_string(),
+            Value::Bool(value) => value.to_string(),
+            Value::Null => String::new(),
+            other => other.to_string(),
+        };
+        output = output.replace(&format!("%{{{key}}}"), &text);
+    }
+    output
+}
+
+fn param_to_value(value: &ParamValue) -> Value {
+    match value {
+        ParamValue::Text(text) => Value::String(text.clone()),
+        ParamValue::Integer(integer) => Value::Number((*integer).into()),
+        ParamValue::Bool(boolean) => Value::Bool(*boolean),
+        _ => Value::Null,
+    }
+}
+
+pub fn locale_map() -> BTreeMap<&'static str, LocalePreference> {
+    BTreeMap::from([
+        ("system", LocalePreference::System),
+        ("en", LocalePreference::En),
+        ("zh-CN", LocalePreference::ZhCn),
+    ])
+}

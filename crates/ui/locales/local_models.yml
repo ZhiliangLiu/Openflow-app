@@ -1,0 +1,34 @@
+_version: 2
+local_models.ffmpeg.title:
+  en: 'FFmpeg'
+  zh-CN: 'FFmpeg'
+local_models.ffmpeg.recheck:
+  en: 'Recheck'
+  zh-CN: '重新检测'
+local_models.ffmpeg.install:
+  en: 'Download & install'
+  zh-CN: '下载并安装'
+local_models.ffmpeg.mode:
+  en: 'Runtime mode'
+  zh-CN: '运行方式'
+local_models.ffmpeg.custom_path:
+  en: 'Custom path'
+  zh-CN: '自定义路径'
+local_models.title:
+  en: 'Local models'
+  zh-CN: '本地模型'
+local_models.download:
+  en: 'Download'
+  zh-CN: '下载'
+local_models.import:
+  en: 'Import file…'
+  zh-CN: '导入文件…'
+local_models.missing_dep:
+  en: 'Missing dependency: %{dep}'
+  zh-CN: '缺少依赖：%{dep}'
+local_models.delete.title:
+  en: 'Delete local model "%{name}"?'
+  zh-CN: '确定删除本地模型“%{name}”？'
+local_models.delete.confirm:
+  en: 'Delete'
+  zh-CN: '删除'

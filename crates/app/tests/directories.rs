@@ -12,6 +12,7 @@ fn empty(platform: Platform) -> DirectoryEnvironment {
         platform: Some(platform),
         home: None,
         local_app_data: None,
+        xdg_data_home: None,
         xdg_state_home: None,
     }
 }
@@ -21,6 +22,7 @@ fn complete(platform: Platform, root: &Path) -> DirectoryEnvironment {
         platform: Some(platform),
         home: Some(root.join("home")),
         local_app_data: Some(root.join("local")),
+        xdg_data_home: None,
         xdg_state_home: Some(root.join("state")),
     }
 }
@@ -124,6 +126,7 @@ fn lock_directory_reports_unavailable_environment() {
         platform: None,
         home: None,
         local_app_data: None,
+        xdg_data_home: None,
         xdg_state_home: None,
     })));
 }
@@ -193,6 +196,7 @@ fn startup_directory_reports_unavailable_environment() {
         platform: None,
         home: None,
         local_app_data: None,
+        xdg_data_home: None,
         xdg_state_home: None,
     })));
 }

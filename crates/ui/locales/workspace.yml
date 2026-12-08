@@ -1,0 +1,79 @@
+_version: 2
+workspace.titlebar.history:
+  en: 'History'
+  zh-CN: '历史'
+workspace.titlebar.share:
+  en: 'Export…'
+  zh-CN: '分享'
+workspace.titlebar.run:
+  en: 'Run'
+  zh-CN: '运行'
+workspace.titlebar.stop:
+  en: 'Stop'
+  zh-CN: '停止'
+workspace.mode.canvas:
+  en: 'Canvas'
+  zh-CN: '画布'
+workspace.mode.document:
+  en: 'Document'
+  zh-CN: '文档'
+workspace.mode.split:
+  en: 'Split'
+  zh-CN: '分栏'
+workspace.tab.projects:
+  en: 'Projects'
+  zh-CN: '项目'
+workspace.tab.root_dir:
+  en: 'Workspace'
+  zh-CN: '工作区'
+workspace.tab.keep_open:
+  en: 'Keep open'
+  zh-CN: '保留打开'
+workspace.tab.close:
+  en: 'Close'
+  zh-CN: '关闭'
+workspace.tab.close_others:
+  en: 'Close others'
+  zh-CN: '关闭其他标签'
+workspace.tab.close_right:
+  en: 'Close to the right'
+  zh-CN: '关闭右侧标签'
+workspace.tab.close_all:
+  en: 'Close all'
+  zh-CN: '关闭全部标签'
+workspace.tab.reopen:
+  en: 'Reopen closed tab'
+  zh-CN: '重新打开已关闭标签'
+workspace.tab.new_canvas:
+  en: 'New canvas…'
+  zh-CN: '新建画布…'
+workspace.tab.new_doc:
+  en: 'New document…'
+  zh-CN: '新建文档…'
+workspace.leave.saving:
+  en: 'Canvas save is still in progress. Try leaving again shortly.'
+  zh-CN: '画布操作尚未完成，请稍后退出。'
+workspace.leave.unsaved_title:
+  en: 'Unsaved project changes'
+  zh-CN: '项目未保存'
+workspace.leave.discard:
+  en: 'Leave anyway'
+  zh-CN: '仍然退出'
+workspace.leave.stay:
+  en: 'Stay in project'
+  zh-CN: '留在项目'
+workspace.exit.confirm_title:
+  en: 'Leave current project?'
+  zh-CN: '退出当前项目并返回首页？'
+workspace.status.saved:
+  en: 'Saved'
+  zh-CN: '已保存'
+workspace.status.unsaved:
+  en: 'Unsaved'
+  zh-CN: '有未保存修改'
+workspace.status.saving:
+  en: 'Saving…'
+  zh-CN: '保存中…'
+workspace.status.nodes_edges:
+  en: '%{nodes} nodes · %{edges} edges'
+  zh-CN: '节点 %{nodes} · 连线 %{edges}'
