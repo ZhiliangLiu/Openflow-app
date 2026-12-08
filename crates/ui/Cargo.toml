@@ -30,6 +30,7 @@ url.workspace = true
 interprocess.workspace = true
 rustix = { workspace = true }
 sys-locale.workspace = true
+chrono.workspace = true
 
 [build-dependencies]
 winresource.workspace = true

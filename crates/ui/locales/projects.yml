@@ -80,3 +80,81 @@ projects.view.grid:
 projects.view.list:
   en: 'List view'
   zh-CN: '列表视图'
+projects.rename.empty:
+  en: 'Enter a project name.'
+  zh-CN: '请输入项目名称。'
+projects.rename.save:
+  en: 'Save'
+  zh-CN: '保存'
+projects.rename.cancel:
+  en: 'Cancel'
+  zh-CN: '取消'
+projects.card.more:
+  en: 'More actions'
+  zh-CN: '更多操作'
+projects.card.open:
+  en: 'Open'
+  zh-CN: '打开'
+projects.card.canvases:
+  en: '%{count} canvases'
+  zh-CN: '%{count} 个画布'
+projects.status.current:
+  en: 'Open'
+  zh-CN: '已打开'
+projects.status.missing:
+  en: 'Folder not found'
+  zh-CN: '找不到文件夹'
+projects.time.just_now:
+  en: 'just now'
+  zh-CN: '刚刚'
+projects.time.minutes:
+  en: '%{count} min ago'
+  zh-CN: '%{count} 分钟前'
+projects.time.hours:
+  en: '%{count} h ago'
+  zh-CN: '%{count} 小时前'
+projects.time.days:
+  en: '%{count} d ago'
+  zh-CN: '%{count} 天前'
+projects.empty.body:
+  en: 'Create a project or open an existing folder to start.'
+  zh-CN: '新建项目或打开已有文件夹即可开始。'
+projects.search.no_results:
+  en: 'No matching projects'
+  zh-CN: '没有匹配的项目'
+projects.pagination.showing:
+  en: 'Showing %{count} projects'
+  zh-CN: '显示 %{count} 个项目'
+projects.pagination.previous:
+  en: 'Previous page'
+  zh-CN: '上一页'
+projects.pagination.next:
+  en: 'Next page'
+  zh-CN: '下一页'
+projects.new.folder_missing:
+  en: 'This folder does not exist.'
+  zh-CN: '此文件夹不存在。'
+projects.new.folder_read_only:
+  en: 'This folder is not writable.'
+  zh-CN: '此文件夹不可写入。'
+projects.new.open_existing:
+  en: 'Open project'
+  zh-CN: '打开项目'
+projects.welcome.body:
+  en: 'Turn ideas into scripts, storyboards and videos on one canvas.'
+  zh-CN: '在一张画布上把创意变成剧本、分镜和视频。'
+projects.welcome.language:
+  en: 'Language'
+  zh-CN: '语言'
+projects.welcome.configure_model:
+  en: 'Configure text model'
+  zh-CN: '配置文字模型'
+projects.language.system:
+  en: 'System'
+  zh-CN: '跟随系统'
+projects.language.en:
+  en: 'English'
+  zh-CN: 'English'
+projects.language.zh_cn:
+  en: '简体中文'
+  zh-CN: '简体中文'

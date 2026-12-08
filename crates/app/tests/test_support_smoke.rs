@@ -33,3 +33,32 @@ async fn harness_starts_records_ports_and_shuts_down() {
     assert_eq!(selected.path(), save.path().join("project.zip"));
     harness.shutdown().await.expect("shutdown");
 }
+
+#[tokio::test]
+async fn reveal_registered_project_rejects_unregistered_directory() {
+    let harness = TestAppHarness::start().await.expect("start harness");
+    let handle = harness.handle();
+    let project = tempfile::tempdir().expect("project");
+    handle
+        .create_project(NewProject::new(project.path().to_path_buf()))
+        .await
+        .expect("create project");
+    let registered = handle.list_projects().await.expect("projects")[0]
+        .directory()
+        .to_path_buf();
+    let unregistered = tempfile::tempdir().expect("unregistered");
+
+    let error = handle
+        .reveal_registered_project(unregistered.path())
+        .await
+        .expect_err("unregistered directory is rejected");
+    assert_eq!(error.code().as_str(), "app.project_not_registered");
+    assert!(harness.ports().revealed_paths().is_empty());
+
+    handle
+        .reveal_registered_project(&registered)
+        .await
+        .expect("reveal registered project");
+    assert_eq!(harness.ports().revealed_paths(), vec![registered]);
+    harness.shutdown().await.expect("shutdown");
+}

@@ -1,37 +1,95 @@
+use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{Disableable, WindowExt};
+use gpui_kit::component::{Disableable, Icon, Sizable, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
 
-use crate::state::AppState;
+use crate::shell::root::{Navigate, Route, control_size};
+use crate::state::{AppState, ErrorCenter};
 
-pub fn open_new_project_dialog(
+pub fn show_new_project_dialog(
     initial_prompt: Option<String>,
     app_state: Entity<AppState>,
     window: &mut Window,
     cx: &mut App,
-) {
+) -> Entity<NewProjectDialog> {
     let dialog = cx.new(|cx| NewProjectDialog::new(initial_prompt, app_state, window, cx));
+    let content = dialog.clone();
     window.open_dialog(cx, move |dialog_view, _, _| {
         dialog_view
             .title(t!("projects.new.title"))
-            .child(dialog.clone())
+            .child(content.clone())
     });
+    dialog
 }
 
-struct NewProjectDialog {
+pub fn pick_and_open_project<T: EventEmitter<Navigate>>(
+    app_state: &Entity<AppState>,
+    cx: &mut Context<T>,
+) {
+    let handle = app_state.read(cx).handle().clone();
+    cx.spawn(async move |this, cx| {
+        let Some(folder) = rfd::AsyncFileDialog::new().pick_folder().await else {
+            return;
+        };
+        let location = app::ProjectLocation::new(folder.path().to_path_buf());
+        match handle.open_project(location).await {
+            Ok(_) => {
+                if let Some(this) = this.upgrade() {
+                    this.update(cx, |_, cx| cx.emit(Navigate(Route::Workspace)));
+                }
+            }
+            Err(error) => cx.update(|cx| ErrorCenter::report("projects.open", error, cx)),
+        }
+    })
+    .detach();
+}
+
+async fn send_pending_message(
+    handle: &app::AppHandle,
+    message: app::PendingAgentMessage,
+) -> Result<(), app::AppError> {
+    let session = handle.open_agent_session(None).await?;
+    let user_message = app::UserMessage::new(message.content().to_owned())
+        .with_attachments(message.attachments().to_vec());
+    let request = app::AgentMessage::new(
+        session,
+        user_message,
+        app::RunOptions {
+            delivery: None,
+            selection: None,
+        },
+    );
+    handle.send_agent_message(request).await?;
+    Ok(())
+}
+
+fn directory_problem(status: &app::ProjectDirectoryStatus) -> Option<SharedString> {
+    if !status.exists() {
+        Some(t!("projects.new.folder_missing").into())
+    } else if !status.is_writable() {
+        Some(t!("projects.new.folder_read_only").into())
+    } else {
+        None
+    }
+}
+
+pub struct NewProjectDialog {
     app_state: Entity<AppState>,
     path: Entity<InputState>,
-    prompt: Entity<InputState>,
+    prompt: Entity<TextareaState>,
     directory: Option<std::path::PathBuf>,
     status: Option<app::ProjectDirectoryStatus>,
+    submitting: bool,
     error: Option<app::AppError>,
 }
+
+impl EventEmitter<Navigate> for NewProjectDialog {}
 
 impl NewProjectDialog {
     fn new(
@@ -45,7 +103,7 @@ impl NewProjectDialog {
                 .placeholder(t!("projects.new.folder_placeholder").into_owned())
         });
         let prompt = cx.new(|cx| {
-            InputState::new(window, cx)
+            TextareaState::new(window, cx)
                 .placeholder(t!("projects.new.prompt_placeholder").into_owned())
         });
         if let Some(prompt_text) = initial_prompt.filter(|text| !text.trim().is_empty()) {
@@ -57,6 +115,7 @@ impl NewProjectDialog {
             prompt,
             directory: None,
             status: None,
+            submitting: false,
             error: None,
         }
     }
@@ -73,11 +132,11 @@ impl NewProjectDialog {
                 && let Err(error) = this.update_in(cx, |dialog, window, cx| {
                     match status {
                         Ok(status) => {
-                            dialog.directory = Some(directory.clone());
-                            dialog.status = Some(status);
                             dialog.path.update(cx, |input, cx| {
                                 input.set_value(directory.display().to_string(), window, cx);
                             });
+                            dialog.directory = Some(directory);
+                            dialog.status = Some(status);
                             dialog.error = None;
                         }
                         Err(error) => dialog.error = Some(error),
@@ -92,6 +151,9 @@ impl NewProjectDialog {
     }
 
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.submitting {
+            return;
+        }
         let Some(directory) = self.directory.clone() else {
             self.error = Some(app::AppError::new(app::ErrorCode::from_static(
                 "app.invalid_path",
@@ -99,33 +161,51 @@ impl NewProjectDialog {
             cx.notify();
             return;
         };
-        let prompt = self.prompt.read(cx).value().trim().to_owned();
         let status = self.status.unwrap_or_default();
+        let prompt = if status.is_empty() {
+            self.prompt.read(cx).value().trim().to_owned()
+        } else {
+            String::new()
+        };
         let handle = self.app_state.read(cx).handle().clone();
+        self.submitting = true;
+        self.error = None;
+        cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let result = if status.is_empty() {
-                let mut request = app::NewProject::new(directory.clone());
+                let mut request = app::NewProject::new(directory);
                 if !prompt.is_empty() {
-                    request = request.with_message(app::PendingAgentMessage::new(prompt.clone()));
+                    request = request.with_message(app::PendingAgentMessage::new(prompt));
                 }
                 handle.create_project(request).await
             } else {
                 handle
-                    .open_project(app::ProjectLocation::new(directory.clone()))
+                    .open_project(app::ProjectLocation::new(directory))
                     .await
             };
+            let created = result.is_ok();
             if let Some(this) = this.upgrade()
                 && let Err(error) = this.update_in(cx, |dialog, window, cx| match result {
                     Ok(_) => {
+                        cx.emit(Navigate(Route::Workspace));
                         window.close_dialog(cx);
                     }
                     Err(error) => {
+                        dialog.submitting = false;
                         dialog.error = Some(error);
                         cx.notify();
                     }
                 })
             {
                 logging::warn!(reason = ?error, "new project dialog update failed");
+            }
+            if created
+                && let Some(message) = handle.take_pending_agent_message()
+                && let Err(error) = send_pending_message(&handle, message).await
+                && let Err(window_error) =
+                    cx.update(|_, cx| ErrorCenter::report("projects.new", error, cx))
+            {
+                logging::warn!(reason = ?window_error, "pending message error report failed");
             }
         })
         .detach();
@@ -135,14 +215,16 @@ impl NewProjectDialog {
 impl Render for NewProjectDialog {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let status = self.status;
+        let problem = status.as_ref().and_then(directory_problem);
         let prompt_empty = self.prompt.read(cx).value().trim().is_empty();
-        let can_submit = status.as_ref().is_some_and(|status| status.exists());
-        let submit_label = match &status {
-            Some(status) if !status.is_empty() && !prompt_empty => {
-                t!("projects.new.remove_prompt_open")
-            }
-            Some(status) if !status.is_empty() => t!("projects.action.open"),
-            _ => t!("projects.new.create"),
+        let can_submit = status.is_some() && problem.is_none() && !self.submitting;
+        let non_empty = status.as_ref().is_some_and(|status| !status.is_empty());
+        let submit_label = if non_empty && !prompt_empty {
+            t!("projects.new.remove_prompt_open")
+        } else if non_empty {
+            t!("projects.new.open_existing")
+        } else {
+            t!("projects.new.create")
         };
         v_flex()
             .gap_3()
@@ -153,28 +235,45 @@ impl Render for NewProjectDialog {
                     .text_color(cx.theme().muted_foreground),
             )
             .child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(Input::new(&self.path).disabled(true).w_full())
+                v_flex()
+                    .gap_1()
                     .child(
-                        Button::new("new-project-folder")
-                            .outline()
-                            .label(t!("projects.new.choose_folder"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.select_folder(window, cx);
-                            })),
-                    ),
-            )
-            .child(Input::new(&self.prompt))
-            .when_some(status.as_ref(), |view, status| {
-                view.when(!status.is_empty() && !prompt_empty, |view| {
-                    view.child(
-                        Label::new(t!("projects.new.non_empty_warn"))
-                            .text_xs()
-                            .text_color(cx.theme().warning),
+                        h_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(
+                                Input::new(&self.path)
+                                    .with_size(control_size(cx))
+                                    .disabled(true)
+                                    .w_full(),
+                            )
+                            .child(
+                                Button::new("new-project-folder")
+                                    .outline()
+                                    .with_size(control_size(cx))
+                                    .icon(Icon::new(IconName::FolderOpen))
+                                    .label(t!("projects.new.choose_folder"))
+                                    .disabled(self.submitting)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.select_folder(window, cx);
+                                    })),
+                            ),
                     )
-                })
+                    .when_some(problem, |field, problem| {
+                        field.child(Label::new(problem).text_xs().text_color(cx.theme().danger))
+                    }),
+            )
+            .child(
+                Textarea::new(&self.prompt)
+                    .h(px(96.0))
+                    .disabled(self.submitting),
+            )
+            .when(non_empty && !prompt_empty, |view| {
+                view.child(
+                    Label::new(t!("projects.new.non_empty_warn"))
+                        .text_xs()
+                        .text_color(cx.theme().warning),
+                )
             })
             .when_some(self.error.as_ref(), |view, error| {
                 view.child(
@@ -190,25 +289,19 @@ impl Render for NewProjectDialog {
                     .child(
                         Button::new("new-project-cancel")
                             .outline()
+                            .with_size(control_size(cx))
                             .label(t!("shell.action.cancel"))
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
                     .child(
                         Button::new("new-project-submit")
                             .primary()
+                            .with_size(control_size(cx))
+                            .when(!non_empty, |button| button.icon(Icon::new(IconName::Plus)))
+                            .loading(self.submitting)
                             .disabled(!can_submit)
                             .label(submit_label)
                             .on_click(cx.listener(|this, _, window, cx| {
-                                if !this.prompt.read(cx).value().trim().is_empty()
-                                    && this
-                                        .status
-                                        .as_ref()
-                                        .is_some_and(|status| !status.is_empty())
-                                {
-                                    this.prompt.update(cx, |input, cx| {
-                                        input.set_value("", window, cx);
-                                    });
-                                }
                                 this.submit(window, cx);
                             })),
                     ),
