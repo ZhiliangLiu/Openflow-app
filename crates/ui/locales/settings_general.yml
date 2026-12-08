@@ -102,8 +102,8 @@ settings.about.github:
   en: 'GitHub repository'
   zh-CN: 'GitHub 仓库'
 settings.about.data_dir:
-  en: 'Data directory: %{path}'
-  zh-CN: '数据目录：%{path}'
+  en: 'Data directory'
+  zh-CN: '数据目录'
 settings.about.reveal:
   en: 'Show data directory'
   zh-CN: '在访达中显示数据目录'
@@ -143,3 +143,111 @@ settings.general.edge_theme:
 settings.general.edge_custom:
   en: 'Custom'
   zh-CN: '自定义'
+settings.cancel:
+  en: 'Cancel'
+  zh-CN: '取消'
+settings.appearance.palette_graphite:
+  en: 'Graphite'
+  zh-CN: '石墨'
+settings.appearance.palette_paper:
+  en: 'Paper'
+  zh-CN: '纸张'
+settings.appearance.palette_tide:
+  en: 'Tide'
+  zh-CN: '潮汐'
+settings.appearance.accent:
+  en: 'Accent color'
+  zh-CN: '强调色'
+settings.appearance.accent_custom:
+  en: 'Custom color'
+  zh-CN: '自定义颜色'
+settings.appearance.accent_invalid:
+  en: 'Enter a color as #rrggbb.'
+  zh-CN: '请输入 #rrggbb 格式的颜色。'
+settings.appearance.accent_sky:
+  en: 'Sky blue'
+  zh-CN: '天空蓝'
+settings.appearance.accent_indigo:
+  en: 'Indigo'
+  zh-CN: '鸢尾紫'
+settings.appearance.accent_violet:
+  en: 'Violet'
+  zh-CN: '薰衣紫'
+settings.appearance.accent_rose:
+  en: 'Rose'
+  zh-CN: '蔷薇粉'
+settings.appearance.accent_amber:
+  en: 'Amber'
+  zh-CN: '琥珀橙'
+settings.appearance.accent_teal:
+  en: 'Teal'
+  zh-CN: '松石绿'
+settings.general.language_system:
+  en: 'Follow system'
+  zh-CN: '跟随系统'
+settings.general.language_en:
+  en: 'English'
+  zh-CN: 'English'
+settings.general.language_zh_cn:
+  en: '简体中文'
+  zh-CN: '简体中文'
+settings.personalization.agents_description:
+  en: 'Extra instructions and context for every chat. Saved changes apply to the next message.'
+  zh-CN: '为所有对话提供额外说明与上下文，保存后在下一次发送时生效。'
+settings.personalization.agents_placeholder:
+  en: 'Describe how Openflow should work for you…'
+  zh-CN: '描述你希望 Openflow 如何工作…'
+settings.personalization.memory_title:
+  en: 'Local memory'
+  zh-CN: '本地记忆'
+settings.personalization.memory_description:
+  en: 'Preferences Openflow remembers across chats. Turning memory off keeps the saved text.'
+  zh-CN: '记住你的偏好，在后续对话中使用。关闭后仍保留已保存的内容。'
+settings.personalization.character_count:
+  en: '%{count} / %{max}'
+  zh-CN: '%{count} / %{max}'
+settings.personalization.unsaved:
+  en: 'Unsaved changes'
+  zh-CN: '有未保存的修改'
+settings.personalization.save_memory:
+  en: 'Save memory'
+  zh-CN: '保存本地记忆'
+settings.personalization.delete_memory_action:
+  en: 'Delete memory'
+  zh-CN: '删除本地记忆'
+settings.personalization.delete_memory_confirm:
+  en: 'Delete'
+  zh-CN: '删除'
+settings.developer.gate_body:
+  en: 'Developer options change how agents behave and can break the app. Continue only if you know what you are doing.'
+  zh-CN: '开发者选项会改变 Agent 的行为，也可能导致应用异常。请在明确后果后再继续。'
+settings.developer.restore_default:
+  en: 'Restore default'
+  zh-CN: '恢复默认'
+settings.developer.prompt_hint:
+  en: 'Leave empty to use the built-in prompt.'
+  zh-CN: '留空则使用内置提示词。'
+settings.about.desktop:
+  en: 'Desktop'
+  zh-CN: '桌面端'
+settings.about.version:
+  en: 'Version %{version}'
+  zh-CN: '版本 %{version}'
+settings.about.license:
+  en: 'MIT License'
+  zh-CN: 'MIT 许可证'
+settings.about.updates:
+  en: 'App updates'
+  zh-CN: '应用更新'
+settings.personalization.reload_title:
+  en: 'Discard unsaved changes?'
+  zh-CN: '放弃未保存的修改？'
+settings.personalization.reload_body:
+  en: 'Reloading replaces the editor with the saved Openflow instructions. Unsaved changes are lost.'
+  zh-CN: '重新加载会用已保存的 Openflow 说明覆盖编辑器，未保存的修改将丢失。'
+settings.personalization.reload_confirm:
+  en: 'Discard and reload'
+  zh-CN: '放弃并重新加载'
+settings.appearance.accent_placeholder:
+  en: '#rrggbb'
+  zh-CN: '#rrggbb'

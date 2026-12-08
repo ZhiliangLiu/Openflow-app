@@ -3,8 +3,8 @@ assets.title:
   en: 'Asset library'
   zh-CN: '素材库'
 assets.action.new_folder:
-  en: 'New folder…'
-  zh-CN: '新建文件夹…'
+  en: 'New folder'
+  zh-CN: '新建文件夹'
 assets.action.import:
   en: 'Import assets…'
   zh-CN: '导入素材…'
@@ -14,9 +14,21 @@ assets.action.preview:
 assets.action.add_to_canvas:
   en: 'Add to canvas'
   zh-CN: '添加到画布'
-assets.action.move_to:
-  en: 'Move to…'
-  zh-CN: '移动到…'
+assets.action.open:
+  en: 'Open'
+  zh-CN: '打开'
+assets.action.reveal:
+  en: 'Reveal in Finder'
+  zh-CN: '在访达中显示'
+assets.action.delete:
+  en: 'Delete'
+  zh-CN: '删除'
+assets.action.undo:
+  en: 'Undo'
+  zh-CN: '撤销'
+assets.action.load_more:
+  en: 'Load more'
+  zh-CN: '加载更多'
 assets.filter.all:
   en: 'All'
   zh-CN: '全部'
@@ -38,51 +50,108 @@ assets.filter.model3d:
 assets.filter.other:
   en: 'Other'
   zh-CN: '其他'
+assets.filter.folder:
+  en: 'Folder'
+  zh-CN: '文件夹'
+assets.filter.with_count:
+  en: '%{label} (%{count})'
+  zh-CN: '%{label}（%{count}）'
+assets.sort.label:
+  en: 'Sort'
+  zh-CN: '排序'
+assets.sort.name:
+  en: 'Name'
+  zh-CN: '名称'
+assets.sort.modified:
+  en: 'Last modified'
+  zh-CN: '最近修改'
+assets.sort.size:
+  en: 'Size'
+  zh-CN: '大小'
+assets.count.items:
+  en: '%{count} items'
+  zh-CN: '%{count} 项'
+assets.empty:
+  en: 'Nothing here yet'
+  zh-CN: '这里还没有内容'
+assets.detail.empty:
+  en: 'Select an asset to see its details'
+  zh-CN: '选择一项素材查看详情'
+assets.detail.type:
+  en: 'Type'
+  zh-CN: '类型'
+assets.detail.size:
+  en: 'Size'
+  zh-CN: '大小'
+assets.detail.modified:
+  en: 'Last modified'
+  zh-CN: '最近修改'
+assets.detail.location:
+  en: 'Location'
+  zh-CN: '位置'
+assets.size.bytes:
+  en: '%{value} B'
+  zh-CN: '%{value} B'
+assets.size.kb:
+  en: '%{value} KB'
+  zh-CN: '%{value} KB'
+assets.size.mb:
+  en: '%{value} MB'
+  zh-CN: '%{value} MB'
+assets.size.gb:
+  en: '%{value} GB'
+  zh-CN: '%{value} GB'
 assets.detail.drag_hint:
   en: 'Drag assets onto an open canvas'
   zh-CN: '可将素材拖入已打开的画布'
+assets.notice.added:
+  en: 'Added to canvas'
+  zh-CN: '已添加到画布'
 assets.save_dialog.title:
   en: 'Save to asset library'
   zh-CN: '保存到素材库'
-assets.viewer.prev:
-  en: 'Previous'
-  zh-CN: '上一项'
-assets.viewer.next:
-  en: 'Next'
-  zh-CN: '下一项'
-assets.viewer.video_unavailable:
-  en: 'Video preview is unavailable.'
-  zh-CN: '无法预览此视频。'
 assets.delete.title:
   en: 'Permanently delete "%{name}"?'
   zh-CN: '永久删除“%{name}”？'
 assets.delete.folder_body:
   en: 'This permanently deletes the folder and everything in it.'
   zh-CN: '这将永久删除该文件夹及其中的全部内容。'
-assets.action.open:
-  en: 'Open'
-  zh-CN: '打开'
+assets.delete.body:
+  en: 'This removes the selected asset.'
+  zh-CN: '将删除所选素材。'
+assets.search.placeholder:
+  en: 'Search assets'
+  zh-CN: '搜索素材'
+assets.folder.new_name:
+  en: 'Folder'
+  zh-CN: '文件夹'
 assets.viewer.title:
   en: 'Asset preview'
   zh-CN: '素材预览'
 assets.viewer.previous:
   en: 'Previous'
-  zh-CN: '上一张'
+  zh-CN: '上一项'
+assets.viewer.next:
+  en: 'Next'
+  zh-CN: '下一项'
 assets.viewer.position:
-  en: '%{index} of %{total}'
+  en: '%{index} / %{total}'
   zh-CN: '%{index} / %{total}'
-assets.delete.body:
-  en: 'This removes the selected asset.'
-  zh-CN: '将删除所选素材。'
-assets.filter.folder:
-  en: 'Folder'
-  zh-CN: '文件夹'
-assets.search.placeholder:
-  en: 'Search assets'
-  zh-CN: '搜索素材'
-assets.folder.new_name:
-  en: 'New folder'
-  zh-CN: '新建文件夹'
-assets.action.load_more:
-  en: 'Load more'
-  zh-CN: '加载更多'
+assets.viewer.zoom_in:
+  en: 'Zoom in'
+  zh-CN: '放大'
+assets.viewer.zoom_out:
+  en: 'Zoom out'
+  zh-CN: '缩小'
+assets.viewer.fit:
+  en: 'Fit'
+  zh-CN: '适配'
+assets.viewer.close:
+  en: 'Close'
+  zh-CN: '关闭'
+assets.viewer.reveal:
+  en: 'Reveal in Finder'
+  zh-CN: '在访达中显示'
+assets.viewer.video_unavailable:
+  en: 'Video preview is unavailable.'
+  zh-CN: '无法预览此视频。'

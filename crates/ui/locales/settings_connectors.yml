@@ -1,13 +1,85 @@
 _version: 2
+connectors.loading:
+  en: 'No connector settings loaded yet'
+  zh-CN: '尚未读取连接器设置'
 connectors.mcp.title:
   en: 'MCP servers'
   zh-CN: 'MCP 服务器'
 connectors.mcp.add:
   en: 'Add connector…'
   zh-CN: '添加连接器…'
-connectors.mcp.detail:
-  en: 'View details…'
-  zh-CN: '查看连接详情…'
+connectors.mcp.add_title:
+  en: 'Add connector'
+  zh-CN: '添加连接器'
+connectors.mcp.add_confirm:
+  en: 'Add'
+  zh-CN: '添加'
+connectors.mcp.name:
+  en: 'Name'
+  zh-CN: '名称'
+connectors.mcp.transport:
+  en: 'Transport'
+  zh-CN: '传输方式'
+connectors.mcp.transport_stdio:
+  en: 'stdio'
+  zh-CN: 'stdio'
+connectors.mcp.transport_http:
+  en: 'Streamable HTTP'
+  zh-CN: 'Streamable HTTP'
+connectors.mcp.command:
+  en: 'Launch command'
+  zh-CN: '启动命令'
+connectors.mcp.arguments:
+  en: 'Arguments, one per line'
+  zh-CN: '参数，每行一个'
+connectors.mcp.arguments_hint:
+  en: '--flag value'
+  zh-CN: '--flag value'
+connectors.mcp.working_directory:
+  en: 'Working directory'
+  zh-CN: '工作目录'
+connectors.mcp.environment:
+  en: 'Environment variables'
+  zh-CN: '环境变量'
+connectors.mcp.environment_hint:
+  en: 'KEY=value, one per line'
+  zh-CN: 'KEY=值，每行一个'
+connectors.mcp.service_url:
+  en: 'Service URL'
+  zh-CN: '服务 URL'
+connectors.mcp.request_headers:
+  en: 'Request headers'
+  zh-CN: '请求头'
+connectors.mcp.headers_hint:
+  en: 'Header=value, one per line'
+  zh-CN: 'Header=值，每行一个'
+connectors.mcp.target:
+  en: 'Target'
+  zh-CN: '连接目标'
+connectors.mcp.kind:
+  en: 'Type'
+  zh-CN: '类型'
+connectors.mcp.bundle:
+  en: 'Bundle'
+  zh-CN: '安装包'
+connectors.mcp.authorization:
+  en: 'Authorization'
+  zh-CN: '授权状态'
+connectors.mcp.authorized_process:
+  en: 'Process launch approved'
+  zh-CN: '已批准启动进程'
+connectors.mcp.authorized_http:
+  en: 'Non-loopback HTTP approved'
+  zh-CN: '已批准连接非回环端点'
+connectors.mcp.unauthorized:
+  en: 'Not approved yet'
+  zh-CN: '尚未授权'
+connectors.mcp.empty:
+  en: 'No MCP servers configured yet'
+  zh-CN: '尚未配置 MCP 服务器'
+connectors.mcp.delete:
+  en: 'Delete'
+  zh-CN: '删除'
 connectors.mcp.test:
   en: 'Test connection'
   zh-CN: '测试连接'
@@ -17,21 +89,6 @@ connectors.mcp.next_turn_hint:
 connectors.mcp.delete_title:
   en: 'Delete MCP server "%{name}"?'
   zh-CN: '确定删除“%{name}”？'
-connectors.a2a.title:
-  en: 'A2A teams'
-  zh-CN: 'A2A 团队'
-connectors.a2a.connect:
-  en: 'Connect team…'
-  zh-CN: '连接团队…'
-connectors.a2a.disconnect:
-  en: 'Disconnect'
-  zh-CN: '断开连接'
-connectors.approval.binary_caveat:
-  en: 'Approval covers this configuration digest only and does not cover later changes to external executables.'
-  zh-CN: '此授权仅覆盖当前配置摘要，不覆盖外部可执行文件后续内容变化。'
-connectors.browser.title:
-  en: 'Browser'
-  zh-CN: '浏览器'
 connectors.mcp.delete_body:
   en: 'This removes the connector and its stored configuration.'
   zh-CN: '将删除该连接器及其保存的配置。'
@@ -50,12 +107,51 @@ connectors.mcp.import:
 connectors.mcp.import_json:
   en: 'Import MCP JSON'
   zh-CN: '导入 MCP JSON'
+connectors.a2a.title:
+  en: 'A2A teams'
+  zh-CN: 'A2A 团队'
+connectors.a2a.connect:
+  en: 'Connect team…'
+  zh-CN: '连接团队…'
+connectors.a2a.disconnect:
+  en: 'Disconnect'
+  zh-CN: '断开连接'
+connectors.a2a.online:
+  en: 'Online'
+  zh-CN: '在线'
+connectors.a2a.offline:
+  en: 'Offline'
+  zh-CN: '离线'
+connectors.approval.binary_caveat:
+  en: 'Approval covers this configuration digest only and does not cover later changes to external executables.'
+  zh-CN: '此授权仅覆盖当前配置摘要，不覆盖外部可执行文件后续内容变化。'
+connectors.browser.title:
+  en: 'Browser'
+  zh-CN: '浏览器'
+connectors.browser.path:
+  en: 'Executable path'
+  zh-CN: '可执行文件路径'
 connectors.saved:
   en: 'Connector settings saved'
   zh-CN: '连接器设置已保存'
 connectors.web_search.title:
   en: 'Web search'
   zh-CN: '网页搜索'
+connectors.web_search.provider:
+  en: 'Provider'
+  zh-CN: '提供商'
+connectors.web_search.max_results:
+  en: 'Max results'
+  zh-CN: '最大结果数'
+connectors.web_search.timeout:
+  en: 'Timeout (ms)'
+  zh-CN: '超时（毫秒）'
+connectors.web_search.deepseek_key:
+  en: 'DeepSeek key'
+  zh-CN: 'DeepSeek 密钥'
+connectors.web_search.tavily_key:
+  en: 'Tavily key'
+  zh-CN: 'Tavily 密钥'
 connectors.web_search.deepseek_ready:
   en: 'DeepSeek key configured'
   zh-CN: 'DeepSeek 密钥已配置'
@@ -65,6 +161,15 @@ connectors.web_search.deepseek_missing:
 connectors.web_fetch.title:
   en: 'Web fetch'
   zh-CN: '网页抓取'
+connectors.web_fetch.max_chars:
+  en: 'Max characters'
+  zh-CN: '最大字符数'
+connectors.web_fetch.timeout:
+  en: 'Timeout (ms)'
+  zh-CN: '超时（毫秒）'
+connectors.web_fetch.network:
+  en: 'Network'
+  zh-CN: '网络'
 connectors.approval.title:
   en: 'Connector authorization'
   zh-CN: '连接器授权'

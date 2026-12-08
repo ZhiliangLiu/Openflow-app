@@ -11,6 +11,12 @@ models.text.edit_provider:
 models.text.edit_model:
   en: 'Edit model…'
   zh-CN: '编辑模型…'
+models.text.edit_model_title:
+  en: 'Edit model'
+  zh-CN: '编辑模型'
+models.text.add_model_title:
+  en: 'Add model'
+  zh-CN: '添加模型'
 models.text.fetch_models:
   en: 'Fetch models'
   zh-CN: '获取模型列表'
@@ -72,8 +78,8 @@ models.text.add_model:
   en: 'Add model'
   zh-CN: '添加模型'
 models.text.add_selected:
-  en: 'Add selected models'
-  zh-CN: '添加选中模型'
+  en: 'Add selected models (%{count})'
+  zh-CN: '添加选中模型（%{count}）'
 models.text.api_key:
   en: 'API key'
   zh-CN: 'API 密钥'
@@ -107,3 +113,111 @@ models.media.type.all:
 models.media.api_key:
   en: 'API key'
   zh-CN: 'API 密钥'
+models.text.provider_id:
+  en: 'Provider ID'
+  zh-CN: '供应商 ID'
+models.text.headers:
+  en: 'Custom request headers'
+  zh-CN: '自定义请求头'
+models.text.headers_hint:
+  en: 'One per line as Name: value'
+  zh-CN: '每行一个，格式为 名称: 值'
+models.text.err_header_name:
+  en: 'Every header needs a name.'
+  zh-CN: '每个请求头都必须有名称。'
+models.text.err_header_duplicate:
+  en: 'Header names must be unique.'
+  zh-CN: '请求头名称不能重复。'
+models.text.err_header_invalid:
+  en: 'Header names and values contain characters that are not allowed.'
+  zh-CN: '请求头名称或值包含不允许的字符。'
+models.text.table.model:
+  en: 'Model'
+  zh-CN: '模型'
+models.text.table.provider:
+  en: 'Provider'
+  zh-CN: '供应商'
+models.text.table.context:
+  en: 'Context'
+  zh-CN: '上下文'
+models.text.table.max_output:
+  en: 'Max output'
+  zh-CN: '最大输出'
+models.text.table.reasoning:
+  en: 'Reasoning'
+  zh-CN: '推理'
+models.text.detail:
+  en: 'Model details'
+  zh-CN: '模型详情'
+models.text.empty:
+  en: 'No providers yet. Add a provider to list its models.'
+  zh-CN: '还没有供应商。添加供应商后即可列出模型。'
+models.text.no_models:
+  en: 'This provider has no models yet.'
+  zh-CN: '该供应商还没有模型。'
+models.text.stop_fetch:
+  en: 'Stop'
+  zh-CN: '停止'
+models.text.reasoning_inherit:
+  en: 'From model catalog'
+  zh-CN: '继承模型目录'
+models.text.reasoning_disabled:
+  en: 'Disabled'
+  zh-CN: '已禁用'
+models.text.reasoning_custom:
+  en: 'Custom levels'
+  zh-CN: '自定义档位'
+models.text.reasoning_wire:
+  en: 'Wire value'
+  zh-CN: '接口值'
+models.text.err_reasoning:
+  en: 'Custom reasoning needs a wire value for every enabled level except off.'
+  zh-CN: '自定义推理档位需要为除 off 以外的每个启用档位填写接口值。'
+models.text.err_id_empty:
+  en: 'Provider ID and display name are required.'
+  zh-CN: '供应商 ID 与显示名称不能为空。'
+models.text.api_key_keep:
+  en: 'Leave empty to keep the stored key.'
+  zh-CN: '留空则保留已保存的密钥。'
+models.media.detail:
+  en: 'Model details'
+  zh-CN: '模型详情'
+models.media.inputs:
+  en: 'Supported inputs'
+  zh-CN: '支持的输入'
+models.media.status:
+  en: 'Status'
+  zh-CN: '状态'
+models.media.type:
+  en: 'Media type'
+  zh-CN: '媒体类型'
+models.media.type.image:
+  en: 'Image'
+  zh-CN: '图像'
+models.media.type.video:
+  en: 'Video'
+  zh-CN: '视频'
+models.media.type.audio:
+  en: 'Audio'
+  zh-CN: '音频'
+models.media.configure_title:
+  en: 'Configure provider'
+  zh-CN: '配置供应商'
+models.media.api_key_hint:
+  en: 'The app uses this key to connect to %{provider}.'
+  zh-CN: '应用将使用此密钥连接 %{provider}。'
+models.media.settings_title:
+  en: 'Provider settings'
+  zh-CN: '供应商设置'
+models.media.cost_reminder_title:
+  en: 'Cost reminder'
+  zh-CN: '费用提醒'
+models.media.reminder_enabled:
+  en: 'Show a reminder above this amount'
+  zh-CN: '超过此金额时显示提醒'
+models.media.reminder_amount:
+  en: 'Amount'
+  zh-CN: '金额'
+models.media.select_model:
+  en: 'Select a model to see its details.'
+  zh-CN: '选择模型以查看详情。'
