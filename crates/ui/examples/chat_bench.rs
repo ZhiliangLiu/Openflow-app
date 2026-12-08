@@ -1,34 +1,117 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
+use app::AgentEvent;
+use gpui_kit::base::text::{TextView as StreamingTextView, TextViewMotion};
 use gpui_kit::base::v_flex;
-use gpui_kit::component::label::Label;
-use gpui_kit::component::text::{TextView, TextViewState};
+use gpui_kit::component::message_scroller::MessageScroller;
+use gpui_kit::component::text::TextView;
 use gpui_kit::*;
-use ui::perf::{BudgetResult, FrameTimer};
+use ui::agent::{TranscriptModel, TranscriptRow};
+use ui::perf::{BudgetResult, FrameTimer, WorkloadCounters};
+
+const WINDOW_WIDTH: f32 = 1280.0;
+const WINDOW_HEIGHT: f32 = 800.0;
+const STREAM_BLOCK_ID: &str = "bench-stream";
+const FIRST_FRAME_BUDGET_MS: f64 = 300.0;
+const FRAME_P95_BUDGET_MS: f64 = 16.7;
+const FRAME_P99_BUDGET_MS: f64 = 33.0;
+const STREAM_FADE: Duration = Duration::from_millis(280);
+const STREAM_FADE_STAGGER: Duration = Duration::from_millis(10);
 
 struct BenchView {
-    text: Entity<TextViewState>,
-    pending: Rc<RefCell<String>>,
-    work: Rc<RefCell<Vec<f64>>>,
+    transcript: Entity<TranscriptModel>,
+    chunks: Arc<Vec<String>>,
+    next_chunk: usize,
+    completed: bool,
+}
+
+impl BenchView {
+    fn stream_frame(&mut self, cx: &mut Context<Self>) {
+        if let Some(delta) = self.chunks.get(self.next_chunk).cloned() {
+            self.next_chunk += 1;
+            self.transcript.update(cx, |model, cx| {
+                model.push_stream_event(
+                    AgentEvent::Text {
+                        block_id: STREAM_BLOCK_ID.to_owned(),
+                        delta: Some(delta),
+                        content: None,
+                        done: false,
+                    },
+                    cx,
+                );
+            });
+        }
+        if self.next_chunk >= self.chunks.len() && !self.completed {
+            self.completed = true;
+            self.transcript.update(cx, |model, cx| {
+                model.push_stream_event(
+                    AgentEvent::Text {
+                        block_id: STREAM_BLOCK_ID.to_owned(),
+                        delta: None,
+                        content: None,
+                        done: true,
+                    },
+                    cx,
+                );
+            });
+        }
+        cx.notify();
+    }
 }
 
 impl Render for BenchView {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        let started = Instant::now();
-        let element = v_flex()
-            .size_full()
-            .p_4()
-            .child(Label::new("chat benchmark").text_xs())
-            .child(TextView::new(&self.text).flex_1().min_h_0())
-            .into_any_element();
-        self.work
-            .borrow_mut()
-            .push(started.elapsed().as_secs_f64() * 1000.0);
-        element
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let transcript = self.transcript.clone();
+        let rows = MessageScroller::new(
+            "chat-bench-transcript",
+            self.transcript.read(cx).scroller().clone(),
+            move |index, _window, cx| {
+                let row = transcript.read(cx).rows().get(index).cloned();
+                let Some(row) = row else {
+                    return div().into_any_element();
+                };
+                div().child(transcript_row(&row)).into_any_element()
+            },
+        )
+        .scrollbar(true)
+        .flex_1()
+        .min_h_0();
+        v_flex().size_full().min_h_0().child(rows)
+    }
+}
+
+fn transcript_row(row: &TranscriptRow) -> AnyElement {
+    match row {
+        TranscriptRow::AssistantChunk {
+            text_view, sealed, ..
+        } => {
+            if *sealed {
+                TextView::new(text_view).into_any_element()
+            } else {
+                StreamingTextView::new(text_view)
+                    .code_block_highlighter(|_| Vec::new())
+                    .motion(
+                        TextViewMotion::default()
+                            .with_stream_fade(STREAM_FADE)
+                            .with_stream_fade_stagger(STREAM_FADE_STAGGER),
+                    )
+                    .into_any_element()
+            }
+        }
+        TranscriptRow::Welcome
+        | TranscriptRow::UserMessage { .. }
+        | TranscriptRow::ThinkingCard { .. }
+        | TranscriptRow::ToolCall { .. }
+        | TranscriptRow::BrowserTurn { .. }
+        | TranscriptRow::CommandCall { .. }
+        | TranscriptRow::Approval { .. }
+        | TranscriptRow::Question { .. }
+        | TranscriptRow::PlanChecklist { .. }
+        | TranscriptRow::SubAgent { .. }
+        | TranscriptRow::StatusNotice { .. } => div().into_any_element(),
     }
 }
 
@@ -40,8 +123,7 @@ struct BenchState {
     last: Instant,
     first_frame_ms: Option<f64>,
     timer: FrameTimer,
-    work: Rc<RefCell<Vec<f64>>>,
-    passed: Arc<AtomicBool>,
+    check: bool,
 }
 
 fn schedule_frame(
@@ -49,78 +131,72 @@ fn schedule_frame(
     _cx: &mut App,
     state: Rc<RefCell<BenchState>>,
     view: WeakEntity<BenchView>,
-    rate: usize,
+    counters: Arc<WorkloadCounters>,
 ) {
     window.on_next_frame(move |window, cx| {
-        if let Some(view) = view.upgrade() {
-            view.update(cx, |view, cx| {
-                let mut pending = view.pending.borrow_mut();
-                if !pending.is_empty() {
-                    let end = pending
-                        .char_indices()
-                        .nth(rate)
-                        .map(|(index, _)| index)
-                        .unwrap_or(pending.len());
-                    let chunk = pending[..end].to_owned();
-                    pending.drain(..end);
-                    let keep = chunk
-                        .char_indices()
-                        .rev()
-                        .nth(1_000)
-                        .map(|(index, _)| index)
-                        .unwrap_or(0);
-                    view.text.update(cx, |text, cx| {
-                        text.set_text(&chunk[keep..], cx);
-                    });
-                }
-                cx.notify();
-            });
-        }
-        let (done, passed) = {
+        let now = Instant::now();
+        let finished = {
             let mut state = state.borrow_mut();
-            let now = Instant::now();
             let delta = now.duration_since(state.last).as_secs_f64() * 1000.0;
             state.last = now;
             if state.first_frame_ms.is_none() {
                 state.first_frame_ms = Some(state.started.elapsed().as_secs_f64() * 1000.0);
-                state.last = now;
-                (false, state.passed.clone())
+                None
             } else if state.warmup > 0 {
                 state.warmup -= 1;
-                (false, state.passed.clone())
+                None
             } else {
                 state.timer.record(delta);
                 state.recorded += 1;
-                (state.recorded >= state.frames, state.passed.clone())
+                (state.recorded >= state.frames).then(|| {
+                    (
+                        state.recorded,
+                        state.first_frame_ms.unwrap_or_default(),
+                        state.timer.percentiles(),
+                        state.check,
+                    )
+                })
             }
         };
-        if done {
-            let state = state.borrow();
-            let percentiles = state.timer.percentiles();
-            let work = state.work.borrow().clone();
-            let mut work_timer = FrameTimer::new(work.len().max(1));
-            for value in &work {
-                work_timer.record(*value);
-            }
-            let work_percentiles = work_timer.percentiles();
-            let budget = BudgetResult::check(work_percentiles, 16.7, 33.0);
-            let first = state.first_frame_ms.unwrap_or_default();
-            let success = budget.passed && first <= 300.0;
-            passed.store(success, Ordering::Relaxed);
+        if let Some((recorded, first_frame_ms, percentiles, check)) = finished {
+            let budget =
+                BudgetResult::check(percentiles, FRAME_P95_BUDGET_MS, FRAME_P99_BUDGET_MS);
+            let success = budget.passed && first_frame_ms <= FIRST_FRAME_BUDGET_MS;
+            let rows = view
+                .upgrade()
+                .map(|view| view.read(cx).transcript.read(cx).rows().len())
+                .unwrap_or_default();
             println!(
-                "chat-real-window frames={} first={:.3}ms render_p95={:.3}ms render_p99={:.3}ms frame_p95={:.3}ms frame_p99={:.3}ms",
-                state.recorded,
-                first,
-                work_percentiles.p95_ms,
-                work_percentiles.p99_ms,
+                "chat-real-window frames={recorded} rows={rows} flushes={} first={first_frame_ms:.3}ms frame_p50={:.3}ms frame_p95={:.3}ms frame_p99={:.3}ms frame_max={:.3}ms budget={}",
+                counters.snapshot().transcript_flushes,
+                percentiles.p50_ms,
                 percentiles.p95_ms,
-                percentiles.p99_ms
+                percentiles.p99_ms,
+                percentiles.max_ms,
+                if success { "pass" } else { "fail" }
             );
-            cx.quit();
-            return;
+            std::process::exit(if check && !success { 1 } else { 0 });
         }
-        schedule_frame(window, cx, state, view, rate);
+        let Some(upgraded) = view.upgrade() else {
+            std::process::exit(1);
+        };
+        upgraded.update(cx, |view, cx| view.stream_frame(cx));
+        schedule_frame(window, cx, state, view, counters);
     });
+}
+
+fn stream_chunks(chars: usize, rate: usize) -> Vec<String> {
+    let paragraph = "长文本流式渲染基准，用于测量转录追加与 Markdown 分块开销。\n\n";
+    let length = paragraph.chars().count().max(1);
+    let repeats = chars.div_ceil(length).max(1);
+    paragraph
+        .repeat(repeats)
+        .chars()
+        .take(chars)
+        .collect::<Vec<_>>()
+        .chunks(rate.max(1))
+        .map(|chunk| chunk.iter().collect::<String>())
+        .collect()
 }
 
 fn main() {
@@ -136,19 +212,19 @@ fn main() {
                 chars = arguments
                     .next()
                     .and_then(|value| value.parse().ok())
-                    .unwrap_or(chars)
+                    .unwrap_or(chars);
             }
             "--rate" => {
                 rate = arguments
                     .next()
                     .and_then(|value| value.parse().ok())
-                    .unwrap_or(rate)
+                    .unwrap_or(rate);
             }
             "--frames" => {
                 frames = arguments
                     .next()
                     .and_then(|value| value.parse().ok())
-                    .unwrap_or(frames)
+                    .unwrap_or(frames);
             }
             "--bench" => bench = true,
             "--check-budget" => {
@@ -161,59 +237,80 @@ fn main() {
     if frames == 0 {
         frames = chars.div_ceil(rate.max(1)) + 30;
     }
-    let content = "长".repeat(chars);
-    let passed = Arc::new(AtomicBool::new(false));
-    let passed_for_window = Arc::clone(&passed);
-    gpui_kit::application().run(move |cx| {
-        gpui_kit::init(cx);
-        cx.activate(true);
-        let pending = Rc::new(RefCell::new(content));
-        let pending_for_view = Rc::clone(&pending);
-        let passed = Arc::clone(&passed_for_window);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                point(px(0.0), px(0.0)),
-                size(px(1280.0), px(800.0)),
-            ))),
-            ..WindowOptions::default()
-        };
-        let opened = gpui_kit::open_window(options, cx, move |window, cx| {
-            let text = cx.new(|cx| TextViewState::markdown("", cx));
-            let _ = window;
-            cx.new(|_| BenchView {
-                text,
-                pending: pending_for_view,
-                work: Rc::new(RefCell::new(Vec::new())),
-            })
+    let chunks = Arc::new(stream_chunks(chars, rate));
+    let counters = Arc::new(WorkloadCounters::new());
+    let counters_for_window = Arc::clone(&counters);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+            point(px(0.0), px(0.0)),
+            size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)),
+        ))),
+        ..WindowOptions::default()
+    };
+    gpui_kit::application()
+        .with_assets(ui::assets::AppAssets)
+        .run(move |cx| {
+            gpui_kit::init(cx);
+            cx.activate(true);
+            let counters = counters_for_window.clone();
+            let started = Instant::now();
+            let opened = gpui_kit::open_window(options, cx, move |_, cx| {
+                let transcript = cx.new(|cx| TranscriptModel::new(counters.clone(), cx));
+                cx.new(|_| BenchView {
+                    transcript,
+                    chunks: chunks.clone(),
+                    next_chunk: 0,
+                    completed: false,
+                })
+            });
+            let Ok((handle, view)) = opened else {
+                logging::error!("failed to open benchmark window");
+                std::process::exit(1);
+            };
+            if bench {
+                println!("chat-bench chars={chars} rate={rate} frames={frames}");
+            }
+            let state = Rc::new(RefCell::new(BenchState {
+                frames,
+                recorded: 0,
+                warmup: 5,
+                started,
+                last: started,
+                first_frame_ms: None,
+                timer: FrameTimer::new(frames),
+                check,
+            }));
+            let weak = view.downgrade();
+            if let Err(error) = handle.update(cx, |_, window, cx| {
+                schedule_frame(window, cx, state, weak, counters_for_window);
+            }) {
+                logging::error!(reason = ?error, "benchmark window unavailable");
+                std::process::exit(1);
+            }
         });
-        let started = Instant::now();
-        let Ok((handle, view)) = opened else {
-            logging::error!("failed to open benchmark window");
-            cx.quit();
-            return;
-        };
-        let work = view.read(cx).work.clone();
-        let state = Rc::new(RefCell::new(BenchState {
-            frames,
-            recorded: 0,
-            warmup: 5,
-            started,
-            last: started,
-            first_frame_ms: None,
-            timer: FrameTimer::new(frames),
-            work,
-            passed,
-        }));
-        let weak = view.downgrade();
-        if let Err(error) = handle.update(cx, |_, window, cx| {
-            schedule_frame(window, cx, state, weak, rate);
-        }) {
-            logging::error!(reason = ?error, "benchmark window unavailable");
-            cx.quit();
-        }
-    });
-    if bench {
-        println!("chat-real-window chars={chars} rate={rate}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::stream_chunks;
+
+    #[test]
+    fn splits_the_stream_into_one_chunk_per_frame() {
+        let chunks = stream_chunks(1_000, 100);
+        assert_eq!(chunks.len(), 10);
+        assert!(chunks.iter().all(|chunk| chunk.chars().count() == 100));
     }
-    let _ = (&passed, check);
+
+    #[test]
+    fn stops_at_the_requested_character_count() {
+        let chunks = stream_chunks(150, 100);
+        assert_eq!(chunks.len(), 2);
+        assert_eq!(
+            chunks
+                .iter()
+                .map(|chunk| chunk.chars().count())
+                .sum::<usize>(),
+            150
+        );
+    }
 }
