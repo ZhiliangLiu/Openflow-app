@@ -480,13 +480,14 @@ impl AssetLibraryView {
     fn thumbnail(
         &self,
         entry: &app::AssetEntry,
-        in_viewport: bool,
         cx: &mut Context<Self>,
-    ) -> Option<Arc<Image>> {
+    ) -> Option<Arc<RenderImage>> {
         let key = thumbnail_key(entry);
         let source = self.assets_root.join(entry.path().as_str());
-        self.thumbnails
-            .update(cx, |cache, cx| cache.request(key, source, in_viewport, cx))
+        self.thumbnails.update(cx, |cache, cx| {
+            cache.mark_visible(key.clone());
+            cache.request(key, source, cx)
+        })
     }
 
     fn import(&mut self, cx: &mut Context<Self>) {
@@ -884,7 +885,6 @@ impl AssetLibraryView {
         let row_count = self.row_count();
         let columns = self.columns();
         for row in thumbnail_rows(range.clone(), row_count) {
-            let in_viewport = range.contains(&row);
             let start = row * columns;
             for slot in start..start + columns {
                 let Some(index) = self.visible.get(slot).copied() else {
@@ -894,13 +894,16 @@ impl AssetLibraryView {
                     continue;
                 };
                 if matches!(entry.asset_type(), app::AssetType::Image) {
-                    self.thumbnail(entry, in_viewport, cx);
+                    self.thumbnail(entry, cx);
                 }
             }
         }
-        range
+        let rows = range
             .filter_map(|row| self.render_grid_row(row, cx))
-            .collect()
+            .collect();
+        self.thumbnails
+            .update(cx, |cache, _| cache.flush_visibility());
+        rows
     }
 
     fn render_grid_row(&self, row: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -942,7 +945,7 @@ impl AssetLibraryView {
         let selected = self.selected.as_ref() == Some(entry.path());
         let directory = matches!(asset_type, app::AssetType::Directory);
         let thumbnail = if matches!(asset_type, app::AssetType::Image) {
-            self.thumbnail(entry, true, cx)
+            self.thumbnail(entry, cx)
         } else {
             None
         };
@@ -1044,7 +1047,7 @@ impl AssetLibraryView {
     fn render_detail_body(&self, entry: &app::AssetEntry, cx: &mut Context<Self>) -> AnyElement {
         let asset_type = entry.asset_type();
         let thumbnail = if matches!(asset_type, app::AssetType::Image) {
-            self.thumbnail(entry, true, cx)
+            self.thumbnail(entry, cx)
         } else {
             None
         };
