@@ -64,12 +64,11 @@ fn filter(directives: &str) -> Result<EnvFilter, LogError> {
 
 fn private_directory(path: &Path) -> Result<PathBuf, LogError> {
     let mut builder = DirBuilder::new();
+    builder.recursive(true);
     #[cfg(unix)]
     builder.mode(0o700);
-    match builder.create(path) {
-        Ok(()) => {}
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(_) => return Err(LogError::Directory),
+    if builder.create(path).is_err() {
+        return Err(LogError::Directory);
     }
     let metadata = fs::symlink_metadata(path).map_err(|_| LogError::Directory)?;
     if !metadata.is_dir() {

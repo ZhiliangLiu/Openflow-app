@@ -9,11 +9,14 @@ use std::sync::mpsc;
 
 use interprocess::local_socket::prelude::*;
 use interprocess::local_socket::traits::{RecvHalf as _, SendHalf as _};
-use interprocess::local_socket::{GenericNamespaced, ListenerOptions, Name, Stream as IpcStream};
+use interprocess::local_socket::{
+    GenericNamespaced, Listener, ListenerOptions, Name, Stream as IpcStream,
+};
 use serde::{Deserialize, Serialize};
 
 const MAX_MESSAGE_BYTES: usize = 16 * 1024;
 const ACK: &[u8] = b"ok\n";
+const RECLAIM_SPIN_TIME: std::time::Duration = std::time::Duration::from_millis(250);
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LaunchRequest {
@@ -48,11 +51,7 @@ pub fn acquire(args: &crate::cli::CliArgs) -> Result<Option<SingleInstance>, Str
             if forward(&name, &payload)? {
                 return Ok(None);
             }
-            ListenerOptions::new()
-                .name(name)
-                .reclaim_name(true)
-                .create_sync()
-                .map_err(|_| "another Openflow instance is starting")?
+            overwrite_stale_listener(name)?
         }
     };
     let (sender, receiver) = tokio::sync::mpsc::channel(8);
@@ -102,6 +101,16 @@ pub fn acquire(args: &crate::cli::CliArgs) -> Result<Option<SingleInstance>, Str
         logging::warn!("single instance listener did not become ready");
     }
     Ok(Some(SingleInstance { receiver }))
+}
+
+fn overwrite_stale_listener(name: Name<'static>) -> Result<Listener, String> {
+    ListenerOptions::new()
+        .name(name)
+        .reclaim_name(true)
+        .try_overwrite(true)
+        .max_spin_time(RECLAIM_SPIN_TIME)
+        .create_sync()
+        .map_err(|_| "another Openflow instance is starting".to_owned())
 }
 
 fn forward(name: &Name<'static>, payload: &[u8]) -> Result<bool, String> {
@@ -188,4 +197,37 @@ fn same_user(stream: &IpcStream) -> bool {
 #[cfg(not(unix))]
 fn same_user(_stream: &IpcStream) -> bool {
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stale_socket_from_a_dead_listener_is_overwritten() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let elapsed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+        let name = format!(
+            "openflow-ui-stale-{}-{}",
+            std::process::id(),
+            elapsed.as_nanos()
+        )
+        .to_ns_name::<GenericNamespaced>()?;
+        drop(
+            ListenerOptions::new()
+                .name(name.clone())
+                .reclaim_name(false)
+                .create_sync()?,
+        );
+        assert!(
+            ListenerOptions::new()
+                .name(name.clone())
+                .reclaim_name(false)
+                .create_sync()
+                .is_err()
+        );
+        let listener = overwrite_stale_listener(name).map_err(std::io::Error::other)?;
+        drop(listener);
+        Ok(())
+    }
 }
