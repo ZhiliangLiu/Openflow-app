@@ -13,6 +13,9 @@ use node_graph::{
 
 use crate::perf::WorkloadCounters;
 
+pub(crate) const COLOR_BLOCK_MAX_ZOOM: f32 = 0.25;
+pub(crate) const COLOR_BLOCK_SIZE: Size = Size::new(120.0, 60.0);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ZoomTier {
     Full,
@@ -360,11 +363,29 @@ impl CanvasProjection {
         changed
     }
 
-    pub fn apply_node_measured(&mut self, node: &NodeId, size: Size) {
-        self.measured.insert(node.clone(), size);
-        if let Some(cached) = self.nodes.get_mut(node) {
+    pub fn apply_node_measured(
+        &mut self,
+        node: &NodeId,
+        size: Size,
+        graph: &gpui_kit::Entity<GraphData>,
+        cx: &mut gpui_kit::App,
+    ) -> bool {
+        let Some(cached) = self.nodes.get_mut(node) else {
+            return false;
+        };
+        let changed = graph.update(cx, |data, cx| {
+            let changed = data.set_node_measured_size(&cached.graph.id, size);
+            if changed {
+                cx.notify();
+            }
+            changed
+        });
+        if changed {
+            self.measured.insert(node.clone(), size);
             cached.graph.size = Some(size);
+            cached.graph.size_is_provisional = false;
         }
+        changed
     }
 
     pub fn view_model(&self, node: &NodeId) -> Option<&NodeViewModel> {
@@ -398,7 +419,7 @@ impl CanvasProjection {
     pub fn zoom_tier(zoom: f32) -> ZoomTier {
         if zoom >= 0.5 {
             ZoomTier::Full
-        } else if zoom >= 0.25 {
+        } else if zoom >= COLOR_BLOCK_MAX_ZOOM {
             ZoomTier::SimplifiedCard
         } else {
             ZoomTier::ColorBlock
@@ -492,11 +513,11 @@ fn graph_node(node: &Node, measured: Option<Size>) -> GraphNode {
         .position()
         .map(|position| Point::new(position.x() as f32, position.y() as f32))
         .unwrap_or_default();
-    let size = measured;
     let mut graph = GraphNode::default();
     graph.id = node_graph::NodeId::new(node.id().as_str());
     graph.position = position;
-    graph.size = size;
+    graph.size = Some(measured.unwrap_or(COLOR_BLOCK_SIZE));
+    graph.size_is_provisional = measured.is_none();
     graph.layer = node
         .fields()
         .get("zIndex")
@@ -537,7 +558,7 @@ mod tests {
     use app::CanvasDocument;
     use serde_json::json;
 
-    use super::{CachedNode, CanvasProjection, graph_node, view_model};
+    use super::{COLOR_BLOCK_SIZE, CachedNode, CanvasProjection, Size, graph_node, view_model};
     use crate::perf::WorkloadCounters;
 
     fn canvas(labels: &[&str]) -> CanvasDocument {
@@ -577,6 +598,20 @@ mod tests {
             projection.order.push(id);
         }
         projection
+    }
+
+    #[test]
+    fn graph_node_has_hit_geometry_before_measurement() -> Result<(), &'static str> {
+        let document = canvas(&["a"]);
+        let node = document.nodes().first().ok_or("missing fixture node")?;
+        let provisional = graph_node(node, None);
+        assert_eq!(provisional.size, Some(COLOR_BLOCK_SIZE));
+        assert!(provisional.size_is_provisional);
+        let measured = Size::new(250.0, 180.0);
+        let measured_node = graph_node(node, Some(measured));
+        assert_eq!(measured_node.size, Some(measured));
+        assert!(!measured_node.size_is_provisional);
+        Ok(())
     }
 
     #[test]

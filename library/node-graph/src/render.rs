@@ -1,8 +1,13 @@
+use std::collections::BTreeMap;
+
 use gpui_kit::BorderStyle;
 use gpui_kit::Bounds;
 use gpui_kit::Corners;
+use gpui_kit::FillOptions;
+use gpui_kit::FillRule;
 use gpui_kit::Hsla;
 use gpui_kit::PathBuilder;
+use gpui_kit::PathStyle;
 use gpui_kit::Pixels;
 use gpui_kit::Size as PixelSize;
 use gpui_kit::Window;
@@ -28,6 +33,7 @@ use crate::viewport::screen_to_world;
 use crate::viewport::world_to_screen;
 
 type PixelPoint = gpui_kit::Point<Pixels>;
+pub(crate) type FrameBatches = BTreeMap<Hsla, Vec<Bounds<Pixels>>>;
 
 pub(crate) const OVERSCAN_PX: f32 = 200.0;
 pub(crate) const PORT_DIAMETER_PX: f32 = 8.0;
@@ -107,16 +113,9 @@ pub(crate) fn paint_background(
         return true;
     }
     let mut builder = PathBuilder::fill();
+    let outline = dot_outline(radius);
     for center in &centers {
-        for (index, (dx, dy)) in dot_outline(radius).into_iter().enumerate() {
-            let vertex = point(center.x + px(dx), center.y + px(dy));
-            if index == 0 {
-                builder.move_to(vertex);
-            } else {
-                builder.line_to(vertex);
-            }
-        }
-        builder.close();
+        add_dot(&mut builder, *center, &outline);
     }
     match builder.build() {
         Ok(path) => {
@@ -145,6 +144,15 @@ fn dot_outline(radius: f32) -> [(f32, f32); 8] {
     })
 }
 
+fn add_dot(builder: &mut PathBuilder, center: PixelPoint, outline: &[(f32, f32); 8]) {
+    let [(first_x, first_y), rest @ ..] = *outline;
+    builder.move_to(point(center.x + px(first_x), center.y + px(first_y)));
+    for (x, y) in rest {
+        builder.line_to(point(center.x + px(x), center.y + px(y)));
+    }
+    builder.close();
+}
+
 pub(crate) fn paint_edge(
     geometry: &EdgeGeometry,
     viewport: Viewport,
@@ -153,10 +161,50 @@ pub(crate) fn paint_edge(
     color: Hsla,
     window: &mut Window,
 ) -> bool {
+    paint_edge_batch(
+        std::iter::once(geometry),
+        viewport,
+        origin,
+        width,
+        color,
+        window,
+    )
+}
+
+pub(crate) fn paint_edge_batch<'a>(
+    geometries: impl IntoIterator<Item = &'a EdgeGeometry>,
+    viewport: Viewport,
+    origin: PixelPoint,
+    width: Pixels,
+    color: Hsla,
+    window: &mut Window,
+) -> bool {
+    let mut geometries = geometries.into_iter().peekable();
+    if geometries.peek().is_none() {
+        return true;
+    }
+    let mut builder = PathBuilder::stroke(width);
+    if !geometries.all(|geometry| append_edge(&mut builder, geometry, viewport, origin)) {
+        return false;
+    }
+    match builder.build() {
+        Ok(path) => {
+            window.paint_path(path, color);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+fn append_edge(
+    builder: &mut PathBuilder,
+    geometry: &EdgeGeometry,
+    viewport: Viewport,
+    origin: PixelPoint,
+) -> bool {
     let Some(first) = geometry.samples.first() else {
         return false;
     };
-    let mut builder = PathBuilder::stroke(width);
     builder.move_to(screen_point(*first, viewport, origin));
     match geometry.style {
         EdgeStyle::Bezier => {
@@ -175,13 +223,7 @@ pub(crate) fn paint_edge(
             }
         }
     }
-    match builder.build() {
-        Ok(path) => {
-            window.paint_path(path, color);
-            true
-        }
-        Err(_) => false,
-    }
+    true
 }
 
 pub(crate) fn dash_segments(
@@ -345,6 +387,65 @@ pub(crate) fn paint_ports(ports: &[PixelPoint], theme: &AppTheme, window: &mut W
     }
 }
 
+pub(crate) fn group_frames_by_color(
+    frames: impl IntoIterator<Item = (Hsla, Bounds<Pixels>)>,
+) -> FrameBatches {
+    let mut batches = FrameBatches::new();
+    for (color, frame) in frames {
+        batches.entry(color).or_default().push(frame);
+    }
+    batches
+}
+
+pub(crate) fn paint_node_batches(
+    frames: &FrameBatches,
+    ports: &[PixelPoint],
+    theme: &AppTheme,
+    window: &mut Window,
+) -> bool {
+    let mut all_paths_built = true;
+    for (&color, bounds) in frames {
+        let mut builder = batch_fill();
+        for frame in bounds {
+            builder.move_to(frame.origin);
+            builder.line_to(frame.top_right());
+            builder.line_to(frame.bottom_right());
+            builder.line_to(frame.bottom_left());
+            builder.close();
+        }
+        match builder.build() {
+            Ok(path) => window.paint_path(path, color),
+            Err(_) => {
+                all_paths_built = false;
+                for frame in bounds {
+                    window.paint_quad(fill(*frame, color));
+                }
+            }
+        }
+    }
+    if !ports.is_empty() {
+        let mut builder = batch_fill();
+        let outline = dot_outline(PORT_DIAMETER_PX / 2.0);
+        for port in ports {
+            add_dot(&mut builder, *port, &outline);
+        }
+        match builder.build() {
+            Ok(path) => window.paint_path(path, theme.colors.canvas.port),
+            Err(_) => {
+                all_paths_built = false;
+                paint_ports(ports, theme, window);
+            }
+        }
+    }
+    all_paths_built
+}
+
+fn batch_fill() -> PathBuilder {
+    PathBuilder::fill().with_style(PathStyle::Fill(FillOptions {
+        fill_rule: FillRule::NonZero,
+    }))
+}
+
 pub(crate) fn paint_connection_preview(
     from: &PortHit,
     preview: &ConnectionPreview,
@@ -459,6 +560,52 @@ mod tests {
         let ys = outline.map(|(_, y)| y);
         assert!(xs.iter().any(|x| *x > 0.9) && xs.iter().any(|x| *x < -0.9));
         assert!(ys.iter().any(|y| *y > 0.9) && ys.iter().any(|y| *y < -0.9));
+    }
+
+    #[test]
+    fn frame_batches_group_nonadjacent_frames_of_the_same_color() {
+        let theme =
+            theme::ThemeRegistry::with_builtins().resolve(&theme::ThemePreference::default(), None);
+        let muted = theme.colors.text.muted;
+        let success = theme.colors.status.success;
+        let size = PixelSize::new(px(10.0), px(15.0));
+        let first = Bounds::new(point(px(0.0), px(0.0)), size);
+        let second = Bounds::new(point(px(15.0), px(0.0)), size);
+        let third = Bounds::new(point(px(30.0), px(0.0)), size);
+
+        let batches = group_frames_by_color([(muted, first), (success, second), (muted, third)]);
+
+        assert_eq!(
+            batches,
+            FrameBatches::from([(muted, vec![first, third]), (success, vec![second])])
+        );
+    }
+
+    #[test]
+    fn edge_path_appends_bezier_and_polyline_contours() {
+        let bezier = EdgeGeometry::compute(
+            EdgeStyle::Bezier,
+            Point::default(),
+            PortSide::Right,
+            Point::new(100.0, 50.0),
+            PortSide::Left,
+        );
+        let mut polyline = EdgeGeometry::compute(
+            EdgeStyle::Polyline,
+            Point::new(20.0, 70.0),
+            PortSide::Right,
+            Point::new(110.0, 120.0),
+            PortSide::Left,
+        );
+        let mut builder = PathBuilder::stroke(px(1.0));
+        let viewport = Viewport::default();
+        let origin = PixelPoint::default();
+        assert!(append_edge(&mut builder, &bezier, viewport, origin));
+        assert!(append_edge(&mut builder, &polyline, viewport, origin));
+        assert!(builder.build().is_ok());
+        polyline.samples.clear();
+        let mut builder = PathBuilder::stroke(px(1.0));
+        assert!(!append_edge(&mut builder, &polyline, viewport, origin));
     }
 
     #[test]
