@@ -546,6 +546,19 @@ impl AppHandle {
         file_manager::reveal(port.as_ref(), path).await
     }
 
+    pub async fn reveal_registered_project(&self, directory: &Path) -> Result<(), AppError> {
+        let registered = self
+            .list_projects()
+            .await?
+            .iter()
+            .any(|project| project.directory() == directory);
+        if !registered {
+            return Err(app_error("app.project_not_registered"));
+        }
+        let port = self.0.ports.file_manager().cloned();
+        file_manager::reveal(port.as_ref(), directory.to_path_buf()).await
+    }
+
     pub async fn import_chat_image(&self, url: &str) -> Result<ImportedImage, AppError> {
         let handle = self.clone();
         let url = url.to_owned();
