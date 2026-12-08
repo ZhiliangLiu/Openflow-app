@@ -8,6 +8,7 @@ pub mod home;
 pub mod new_project;
 pub mod plugins;
 pub mod projects;
+pub mod welcome;
 
 pub use home::{HomeView, TrumanMapHomeView};
 pub use projects::ProjectsView;

@@ -23,13 +23,13 @@ home.composer.restore_text:
 home.composer.no_model:
   en: 'Configure a text model to start creating.'
   zh-CN: '配置文字模型后即可开始创作。'
-home.composer.err_too_large:
+error.home.attachment_too_large:
   en: 'Attachments cannot be empty or exceed 100 MB.'
   zh-CN: '附件不能为空且不能超过 100 MB。'
 home.composer.err_text_limit:
   en: 'Text attachments cannot exceed 400 KB.'
   zh-CN: '文本附件不能超过 400 KB。'
-home.composer.err_max_count:
+error.home.attachment_limit:
   en: 'Up to 20 attachments per message.'
   zh-CN: '每条消息最多添加 20 个附件。'
 home.quickstart.blank:
@@ -83,12 +83,99 @@ home.composer.attach:
 home.composer.loading_model:
   en: 'Loading model…'
   zh-CN: '正在加载模型…'
-home.composer.placeholder:
-  en: 'Describe what you want to build…'
-  zh-CN: '描述你想创作的内容…'
 home.quickstart.title:
   en: 'Quick start'
   zh-CN: '快速开始'
 home.truman.description:
   en: 'Describe the scene for the 3D preview.'
   zh-CN: '描述 3D 预演场景。'
+home.composer.placeholder_1:
+  en: 'Describe what you want to create and let the inspiration begin…'
+  zh-CN: '描述你想创作的内容，让灵感从这里开始…'
+home.composer.placeholder_2:
+  en: 'Turn a story idea into a wonderful short film…'
+  zh-CN: '把一个故事灵感，变成一段精彩的短片…'
+home.composer.placeholder_3:
+  en: 'Design a unique appearance and personality for your protagonist…'
+  zh-CN: '为你的主角设计独特的外形和性格…'
+home.composer.placeholder_4:
+  en: 'Create a cinematic shot of a rainy night street…'
+  zh-CN: '创作一段雨夜街头的电影感镜头…'
+home.composer.placeholder_5:
+  en: 'Break this text into coherent storyboard frames…'
+  zh-CN: '把这段文字拆解成连贯的分镜画面…'
+home.composer.placeholder_6:
+  en: 'Generate settings and characters for a fantasy adventure…'
+  zh-CN: '为一场奇幻冒险生成场景和角色…'
+home.composer.placeholder_7:
+  en: 'Match a suitable piece of music to your picture…'
+  zh-CN: '为你的画面配上一段合适的音乐…'
+home.composer.placeholder_8:
+  en: 'Write a warm narration to tell this story…'
+  zh-CN: '写一段温暖的旁白，讲述这个故事…'
+home.composer.placeholder_9:
+  en: 'Design an imaginative product promo video…'
+  zh-CN: '设计一支富有想象力的产品宣传片…'
+home.composer.placeholder_10:
+  en: 'Start with one sentence to build your creative workflow…'
+  zh-CN: '从一句话开始，搭建你的创作工作流…'
+home.command_palette:
+  en: 'Command palette'
+  zh-CN: '命令面板'
+home.composer.project:
+  en: 'Project'
+  zh-CN: '项目'
+home.composer.new_project:
+  en: 'New project'
+  zh-CN: '新建项目'
+home.composer.model:
+  en: 'Text model'
+  zh-CN: '文字模型'
+home.composer.remove_attachment:
+  en: 'Remove attachment'
+  zh-CN: '移除附件'
+home.quickstart.storyboard_prompt:
+  en: 'Break the following novel excerpt into a storyboard: one shot per frame, with framing, action and dialogue for each shot.'
+  zh-CN: '把下面的小说片段拆成分镜：每个镜头一格，写明景别、动作和对白。'
+home.quickstart.character_prompt:
+  en: 'Create a character sheet for the following character: appearance, outfit, personality and a front, side and back turnaround.'
+  zh-CN: '为下面的角色制作角色设定集：外形、服装、性格，以及正面、侧面、背面三视图。'
+home.quickstart.img2vid_prompt:
+  en: 'Turn the attached image into a short video. Describe the camera movement and the motion in the scene:'
+  zh-CN: '把附件中的图片生成一段短视频。描述镜头运动和画面中的动作：'
+home.tasks.empty:
+  en: 'No running tasks'
+  zh-CN: '暂无进行中的任务'
+home.activity.empty:
+  en: 'No recent activity'
+  zh-CN: '暂无动态'
+home.activity.approval:
+  en: 'Waiting for approval'
+  zh-CN: '等待批准'
+home.activity.task:
+  en: 'Task'
+  zh-CN: '任务'
+home.activity.succeeded:
+  en: 'Completed'
+  zh-CN: '已完成'
+home.activity.cancelled:
+  en: 'Cancelled'
+  zh-CN: '已取消'
+home.activity.interrupted:
+  en: 'Interrupted'
+  zh-CN: '已中断'
+home.activity.result_unknown:
+  en: 'Result needs review'
+  zh-CN: '结果待核对'
+home.truman.ratio:
+  en: 'Aspect ratio'
+  zh-CN: '画面比例'
+home.truman.duration:
+  en: 'Duration'
+  zh-CN: '时长'
+home.truman.duration_auto:
+  en: 'Auto'
+  zh-CN: '自动'
+home.truman.duration_seconds:
+  en: '%{count} s'
+  zh-CN: '%{count} 秒'

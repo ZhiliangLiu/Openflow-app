@@ -41,6 +41,9 @@ error.app.document_too_large:
 error.app.project_is_open:
   en: 'Close the current project before removing it.'
   zh-CN: '请先关闭当前项目再移除。'
+error.app.project_not_registered:
+  en: 'This folder is not in your project list.'
+  zh-CN: '此文件夹不在项目列表中。'
 error.app.asset_move_into_self:
   en: 'Cannot move a folder into itself or its subfolder.'
   zh-CN: '不能将文件夹移动到自身或其子目录。'
