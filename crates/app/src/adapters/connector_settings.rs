@@ -160,10 +160,24 @@ impl AppHandle {
 
     pub async fn connector_settings(&self) -> Result<ConnectorSettingsSnapshot, AppError> {
         let (value, revision) = self.connector_settings_value()?;
+        let settings = project_settings(&value);
+        let view = connector_settings_view(&settings);
         Ok(ConnectorSettingsSnapshot {
             revision,
-            settings: project_settings(&value),
+            settings,
+            view,
         })
+    }
+
+    pub async fn apply_connector_command(
+        &self,
+        expected: ConnectorSettingsRevision,
+        command: ConnectorSettingsCommand,
+    ) -> Result<ConnectorSettingsSnapshot, AppError> {
+        let (current, _) = self.connector_settings_value()?;
+        let change = connector_command_value(command, &current)?;
+        self.apply_connector_settings(expected, ConnectorSettingsChange::new(change))
+            .await
     }
 
     pub async fn apply_connector_settings(
@@ -214,9 +228,12 @@ impl AppHandle {
             duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
             "connector settings applied"
         );
+        let settings = project_settings(&updated);
+        let view = connector_settings_view(&settings);
         Ok(ConnectorSettingsSnapshot {
             revision,
-            settings: project_settings(&updated),
+            settings,
+            view,
         })
     }
 
@@ -958,6 +975,245 @@ fn remove_grants_for_missing_servers(
         }
     }
     Ok(())
+}
+
+fn connector_settings_view(value: &Value) -> ConnectorSettingsView {
+    let mcp_servers = value
+        .pointer("/mcp/servers")
+        .and_then(Value::as_array)
+        .map(|servers| {
+            servers
+                .iter()
+                .filter_map(|server| serde_json::from_value(server.clone()).ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    let mcp_bundles = value
+        .pointer("/mcp/bundles")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let remote_teams = value
+        .pointer("/a2a/remote_teams")
+        .and_then(Value::as_object)
+        .map(|teams| {
+            teams
+                .iter()
+                .filter_map(|(name, team)| {
+                    serde_json::from_value(team.clone())
+                        .ok()
+                        .map(|team| (name.clone(), team))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    ConnectorSettingsView {
+        mcp_servers,
+        mcp_bundles,
+        remote_teams,
+        browser: value
+            .get("browser")
+            .cloned()
+            .and_then(|value| serde_json::from_value(value).ok())
+            .unwrap_or_default(),
+        web_search: value
+            .get("web_search")
+            .cloned()
+            .and_then(|value| serde_json::from_value(value).ok())
+            .unwrap_or_default(),
+        web_fetch: value
+            .get("web_fetch")
+            .cloned()
+            .and_then(|value| serde_json::from_value(value).ok())
+            .unwrap_or_default(),
+    }
+}
+
+fn connector_command_value(
+    command: ConnectorSettingsCommand,
+    current: &Value,
+) -> Result<Value, AppError> {
+    match command {
+        ConnectorSettingsCommand::UpsertMcpServer { server } => {
+            let mut object = Map::new();
+            if let Some(id) = server.id {
+                object.insert("id".to_owned(), Value::String(id.as_uuid().to_string()));
+            }
+            object.insert("name".to_owned(), Value::String(server.name));
+            object.insert("enabled".to_owned(), Value::Bool(server.enabled));
+            let existing = server
+                .id
+                .and_then(|id| server_record(current, &id).ok().flatten());
+            match server.transport {
+                McpTransportInput::Stdio {
+                    command,
+                    args,
+                    env,
+                    cwd,
+                } => {
+                    object.insert("transport".to_owned(), Value::String("stdio".to_owned()));
+                    object.insert("command".to_owned(), Value::String(command));
+                    if !args.is_empty() {
+                        object.insert(
+                            "args".to_owned(),
+                            Value::Array(args.into_iter().map(Value::String).collect()),
+                        );
+                    }
+                    let mut values = existing
+                        .as_ref()
+                        .and_then(|server| match server.transport() {
+                            McpTransport::Stdio { env, .. } => Some(env.clone()),
+                            McpTransport::StreamableHttp { .. } => None,
+                            _ => None,
+                        })
+                        .unwrap_or_default();
+                    for (name, value) in env {
+                        match value {
+                            Some(value) if value.is_empty() => {
+                                values.remove(&name);
+                            }
+                            Some(value) => {
+                                values.insert(name, value);
+                            }
+                            None => {}
+                        }
+                    }
+                    if !values.is_empty() {
+                        object.insert(
+                            "env".to_owned(),
+                            Value::Object(
+                                values
+                                    .into_iter()
+                                    .map(|(name, value)| (name, Value::String(value)))
+                                    .collect(),
+                            ),
+                        );
+                    }
+                    if let Some(cwd) = cwd {
+                        object.insert(
+                            "cwd".to_owned(),
+                            Value::String(cwd.to_string_lossy().into_owned()),
+                        );
+                    }
+                }
+                McpTransportInput::StreamableHttp { url, headers } => {
+                    object.insert(
+                        "transport".to_owned(),
+                        Value::String("streamable_http".to_owned()),
+                    );
+                    object.insert("url".to_owned(), Value::String(url));
+                    let mut values = existing
+                        .as_ref()
+                        .and_then(|server| match server.transport() {
+                            McpTransport::StreamableHttp { headers, .. } => Some(headers.clone()),
+                            McpTransport::Stdio { .. } => None,
+                            _ => None,
+                        })
+                        .unwrap_or_default();
+                    for (name, value) in headers {
+                        match value {
+                            Some(value) if value.is_empty() => {
+                                values.remove(&name);
+                            }
+                            Some(value) => {
+                                values.insert(name, value);
+                            }
+                            None => {}
+                        }
+                    }
+                    if !values.is_empty() {
+                        object.insert(
+                            "headers".to_owned(),
+                            Value::Object(
+                                values
+                                    .into_iter()
+                                    .map(|(name, value)| (name, Value::String(value)))
+                                    .collect(),
+                            ),
+                        );
+                    }
+                }
+            }
+            Ok(serde_json::json!({
+                "action": "upsert_mcp_server",
+                "server": Value::Object(object),
+            }))
+        }
+        ConnectorSettingsCommand::RemoveMcpServer { server } => Ok(serde_json::json!({
+            "action": "remove_mcp_server",
+            "server": server.as_uuid().to_string(),
+        })),
+        ConnectorSettingsCommand::SetMcpServerEnabled { server, enabled } => {
+            Ok(serde_json::json!({
+                "action": "set_mcp_server_enabled",
+                "server": server.as_uuid().to_string(),
+                "enabled": enabled,
+            }))
+        }
+        ConnectorSettingsCommand::ImportMcpServers { source } => Ok(serde_json::json!({
+            "action": "import_mcp_servers",
+            "source": source,
+        })),
+        ConnectorSettingsCommand::RemoveRemoteTeam { name } => Ok(serde_json::json!({
+            "action": "remove_remote_team",
+            "name": name,
+        })),
+        ConnectorSettingsCommand::SetRemoteTeamEnabled { name, enabled } => Ok(serde_json::json!({
+            "action": "set_remote_team_enabled",
+            "name": name,
+            "enabled": enabled,
+        })),
+        ConnectorSettingsCommand::ReplaceBrowser { executable_path } => {
+            let mut browser = Map::new();
+            browser.insert(
+                "executable_path".to_owned(),
+                executable_path
+                    .map(|path| Value::String(path.to_string_lossy().into_owned()))
+                    .unwrap_or(Value::Null),
+            );
+            Ok(serde_json::json!({
+                "action": "replace_browser",
+                "browser": Value::Object(browser),
+            }))
+        }
+        ConnectorSettingsCommand::ReplaceWebSearch {
+            provider,
+            max_results,
+            timeout_ms,
+            deepseek_api_key,
+            tavily_api_key,
+        } => {
+            let mut search = Map::from_iter([
+                ("provider".to_owned(), Value::String(provider)),
+                ("max_results".to_owned(), Value::from(max_results)),
+                ("timeout_ms".to_owned(), Value::from(timeout_ms)),
+            ]);
+            for (key, value) in [
+                ("deepseek_api_key", deepseek_api_key),
+                ("tavily_api_key", tavily_api_key),
+            ] {
+                if let Some(value) = value {
+                    search.insert(key.to_owned(), Value::String(value));
+                }
+            }
+            Ok(serde_json::json!({
+                "action": "replace_web_search",
+                "web_search": Value::Object(search),
+            }))
+        }
+        ConnectorSettingsCommand::ReplaceWebFetch {
+            max_chars,
+            timeout_ms,
+            network,
+        } => Ok(serde_json::json!({
+            "action": "replace_web_fetch",
+            "web_fetch": {
+                "max_chars": max_chars,
+                "timeout_ms": timeout_ms,
+                "network": network,
+            },
+        })),
+    }
 }
 
 fn project_settings(value: &Value) -> Value {

@@ -88,8 +88,9 @@
 | 缩略图解码 | `image` | 2026-12-08 核查：复用工作区锁文件 `0.25.10`（与 GPUI 位图管线同源）；供后台线程解码并缩放画布/素材缩略图 |
 | 系统对话框 | `rfd` | 2026-12-08 核查：`0.18.0`（启用 `xdg-portal`，MIT，见 [迁移计划 §3](../MIGRATION_PLAN.md#3-模块迁移与依赖选型)）；选择文件、文件夹与保存位置，实现 `Dialogs` |
 | 原生菜单 | GPUI `cx.set_menus`、GPUI Kit `menu::AppMenuBar` 与 `native_menu::NativeMenu` | macOS 原生菜单栏、Windows 与 Linux 应用菜单栏回落，以及平台原生右键菜单；绑定快捷键须在 `cx.set_menus` 之前 |
-| 密钥 | `keyring`（可选） | 存放 API Key，需所有者确认，见待定问题 |
-| 打包 | `cargo-packager` 及其 updater | 安装、更新与旧数据根见 [迁移计划 §3.2](../MIGRATION_PLAN.md#32-发行与旧数据目录) |
+| 单实例 | `interprocess`、`rustix` | `interprocess = 2.4.11`（0BSD OR Apache-2.0）；`rustix` 只用于 Unix 对端有效用户核对。端点只接受每用户本地连接、有界类型化启动转发和接收确认；不开放 TCP 监听 |
+| 密钥 | `keyring`（由 `app` 使用） | 2026-12-08 核查：`4.2.0`（MIT OR Apache-2.0）。API Key 由 `app` 写入系统凭据库，`ui` 不直接访问 |
+| 打包 | `cargo-packager` 及其 updater | 安装、更新与旧数据根见 [迁移计划 §3.2](../MIGRATION_PLAN.md#32-发行与旧数据目录)；更新检查与签名校验在 `app` |
 
 用 `cargo tree -d` 与 `cargo metadata --locked` 确认交换 `Entity`、`App`、`Window` 或 `AnyElement` 的包解析到同一个 GPUI 来源与版本。不引入 `gpui-shell` 或其他 JS 运行时。
 
@@ -698,12 +699,12 @@ AppHandle ──subscribe──▶ EventPump（后台任务）──▶ AppState
 | `ClipboardAccess` | GPUI 剪贴板 |
 
 - 窗口：最小 960×600；记住位置、尺寸、全屏（`ui.window`），恢复时校正到当前显示器范围内。无系统托盘（与 `master:apps/desktop/src/index.ts` 一致），自动化任务仅在应用打开期间运行。
-- 单实例：允许一个经过验证的跨平台本地 IPC 依赖（候选 `interprocess`），只传有界的类型化启动请求；第二个实例收到已运行实例的接收确认后退出，冷启动链接排队到首页就绪后处理。验收覆盖同一 OS 用户、禁止远程连接、同时启动选举、转发确认、超时与崩溃重启。插件装配就绪前，安装链接显示不可用提示且不执行安装。
+- 单实例：使用 `interprocess` 的每用户本地端点（Unix 域套接字 / Windows 命名管道），只传有界的类型化启动请求（工作目录与最多 20 条已校验的 `openflow://` 链接）。端点不接受远程连接；Unix 上核对对端有效用户，Windows 依赖命名管道的本地命名空间。两个实例同时启动时由绑定竞争决定首实例，失败方重试连接；第二个实例收到已运行实例的接收确认后才退出码 0，超时或授权失败报告错误并退出非零。崩溃后的陈旧端点由 `reclaim_name` 或重试重建。冷启动链接排队到首页与 `AppState` 就绪后按序派发；热启动链接经同一队列派发。插件装配就绪前，安装链接显示不可用提示且不执行安装。验收覆盖同一 OS 用户、同时启动、转发确认、超时与崩溃重启。
 - 关闭窗口：有未保存文档或画布保存失败时先询问（保存、不保存、取消），然后 `App::shutdown`。
 
 ### 安装、更新与旧数据目录
 
-界面按 [迁移计划 §3.2](../MIGRATION_PLAN.md#32-发行与旧数据目录) 的安装渠道呈现更新，`.deb` 显示系统包管理器提示。渠道由打包配置注入；支持应用内更新的渠道由 `app` 后台检查、下载并校验签名，UI 只展示状态。开发构建明确显示无更新源。`app` 解析系统默认数据目录与显式 `--data-dir`，启动后向 UI 暴露实际生效的数据、安装和日志路径；「关于」直接显示该结果。取消 Toonflow 旧根自动探测与自动复制，保留显式打开 Openflow 项目的能力。
+界面按 [迁移计划 §3.2](../MIGRATION_PLAN.md#32-发行与旧数据目录) 的安装渠道呈现更新，`.deb` 显示系统包管理器提示。渠道、端点和签名公钥由构建期元数据注入；支持应用内更新的渠道由 `app` 后台检查、下载并校验签名，UI 通过 `update_status`、`check_update`、`download_update`、`install_update` 和 `AppEvent::UpdateChanged` 展示状态。开发构建或无更新源时显示真实不可用状态，不伪造「已是最新」。`app` 解析平台标准数据目录与显式 `--data-dir`，启动后向 UI 暴露实际生效的数据、安装和日志路径；「关于」直接显示 `StoragePaths` 的结果。不探测、复制或迁移 Toonflow 或旧安装旁 `data/`；既有文件保持原状，用户可显式指定数据根并打开项目。
 
 ### 日志
 
@@ -720,7 +721,7 @@ AppHandle ──subscribe──▶ EventPump（后台任务）──▶ AppState
 ### 对外提供
 
 - 可执行文件 `openflow`（入口 `crates/ui/src/main.rs`）；同时在 `crates/ui/Cargo.toml` 声明内部 `[lib]`（`src/ui.rs`）仅供 `crates/ui/tests/` 集成测试与 `crates/ui/examples/` 基准导入生产视图，不向其他工作区 crate 暴露公共 API。
-- 命令行：`openflow [--data-dir <路径>] [--workspace <路径>] [--log-level <级别>] [<openflow://...>]`（开发模式默认使用仓库根 `data/`，延续旧版规则）。
+- 命令行：`openflow [--data-dir <路径>] [--workspace <路径>] [--log-level <级别>] [<openflow://...>]`。默认使用平台标准用户数据目录；开发需要使用仓库根 `data/` 时显式传 `--data-dir`，不隐式读取仓库或安装目录。
 - 协议：`openflow://` 链接（安装插件、技能等），冷启动与已运行实例均能接收。
 - 实现 `PlatformPorts` 的五个端口：`Dialogs`、`FileManager`、`UrlOpener`、`Notifications`、`ClipboardAccess`。
 

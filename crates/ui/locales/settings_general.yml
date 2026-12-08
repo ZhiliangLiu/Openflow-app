@@ -101,3 +101,45 @@ settings.developer.prompt_placeholder_err:
 settings.about.github:
   en: 'GitHub repository'
   zh-CN: 'GitHub 仓库'
+settings.about.data_dir:
+  en: 'Data directory: %{path}'
+  zh-CN: '数据目录：%{path}'
+settings.about.reveal:
+  en: 'Show data directory'
+  zh-CN: '在访达中显示数据目录'
+settings.developer.gate_confirm:
+  en: 'I understand'
+  zh-CN: '我已了解'
+settings.developer.system_prompt:
+  en: 'Agent system prompt'
+  zh-CN: 'Agent 系统提示词'
+settings.general.asset_folders:
+  en: 'Expand asset folders'
+  zh-CN: '素材库文件夹默认展开'
+settings.general.edge_animation:
+  en: 'Connection animation'
+  zh-CN: '连线动画'
+settings.appearance.system:
+  en: 'System'
+  zh-CN: '系统'
+settings.appearance.light:
+  en: 'Light'
+  zh-CN: '亮色'
+settings.appearance.dark:
+  en: 'Dark'
+  zh-CN: '暗色'
+settings.appearance.precision:
+  en: 'Precision'
+  zh-CN: '精准'
+settings.appearance.tactile:
+  en: 'Tactile'
+  zh-CN: '触感'
+settings.general.edge_none:
+  en: 'None'
+  zh-CN: '无'
+settings.general.edge_theme:
+  en: 'Theme'
+  zh-CN: '主题'
+settings.general.edge_custom:
+  en: 'Custom'
+  zh-CN: '自定义'

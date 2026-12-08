@@ -38,3 +38,27 @@ logs.export.done:
 logs.unavailable.title:
   en: 'Logging is unavailable'
   zh-CN: '日志暂不可用'
+logs.export.reveal:
+  en: 'Show in Finder'
+  zh-CN: '在访达中显示'
+logs.row.detail:
+  en: 'Details'
+  zh-CN: '详情'
+logs.export.running:
+  en: 'Exporting…'
+  zh-CN: '导出中…'
+logs.range.all:
+  en: 'All time'
+  zh-CN: '全部时间'
+logs.level.error:
+  en: 'Error'
+  zh-CN: '错误'
+logs.level.warn:
+  en: 'Warn'
+  zh-CN: '警告'
+logs.level.info:
+  en: 'Info'
+  zh-CN: '信息'
+logs.level.debug:
+  en: 'Debug'
+  zh-CN: '调试'

@@ -26,8 +26,12 @@ rfd.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 image.workspace = true
+url.workspace = true
+interprocess.workspace = true
+rustix = { workspace = true }
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
 app = { workspace = true, features = ["test-support"] }
 insta.workspace = true
+tempfile = "3"

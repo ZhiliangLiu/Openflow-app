@@ -107,3 +107,18 @@ node.history.set_current:
 node.error.ai_explain:
   en: 'Explain with AI'
   zh-CN: 'AI 解释'
+canvas.node.audio_generation:
+  en: 'Audio generation'
+  zh-CN: '音频生成'
+canvas.node.image:
+  en: 'Image'
+  zh-CN: '图像'
+canvas.node.image_generation:
+  en: 'Image generation'
+  zh-CN: '图像生成'
+canvas.node.text:
+  en: 'Text'
+  zh-CN: '文本'
+canvas.node.video_generation:
+  en: 'Video generation'
+  zh-CN: '视频生成'

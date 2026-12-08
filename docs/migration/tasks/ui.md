@@ -1822,7 +1822,7 @@ pub struct MediaModelsPage { }
 ### UI-20 连接器设置（D5、D9）与授权审批卡
 
 - **目的**　实现设置「连接器」分区（D5 MCP 服务器表、连接详情、A2A 团队连接/断开；D9 添加 MCP 服务器含快速创建、JSON 导入、`.dxt`/`.mcpb` 导入与测试连接）以及连接器 5 类 `ApprovalRequest` 的明确授权弹窗。
-- **前置**　波次 3c；MCP 测试/MCPB/A2A 运行操作随 [`issues/app-connectors-integration.md`](../../../issues/app-connectors-integration.md) 合入，合入前已实现的 `connector_settings` / `apply_connector_settings` / `ImportLegacySettings` / 审批走真实实现，其余操作遇到 `app.connector_operation_unavailable` 呈现清晰不可用说明。阅读 `master:apps/web/src/components/settings/panels/pluginMarket/mcpServers.vue`、`master:apps/web/src/components/settings/panels/pluginMarket/mcpImportForm.vue` 与 `docs/migration/modules/connectors.md`。对照原型帧：D5 `39:18626`/`39:23959`、D9 `39:19864`/`39:24446`。
+- **前置**　波次 3c；MCP 测试/MCPB/A2A 运行操作随 [`issues/app-connectors-integration.md`](../../../issues/app-connectors-integration.md) 合入，合入前已实现的 `connector_settings()` / `apply_connector_command` / `ImportMcpServers` / 审批走真实实现；页面只读取 `ConnectorSettingsSnapshot::view()` 并通过类型化 `ConnectorSettingsCommand` 修改，不组装私有 JSON，其余操作遇到 `app.connector_operation_unavailable` 呈现清晰不可用说明。阅读 `master:apps/web/src/components/settings/panels/pluginMarket/mcpServers.vue`、`master:apps/web/src/components/settings/panels/pluginMarket/mcpImportForm.vue` 与 `docs/migration/modules/connectors.md`。对照原型帧：D5 `39:18626`/`39:23959`、D9 `39:19864`/`39:24446`。
 - **文件**
 
 | 路径 | 动作 | 说明 |
@@ -1851,7 +1851,7 @@ pub fn open_connector_approval_dialog(
   4. `open_connector_approval_dialog` 处理 `ApprovalRequest::{ProcessLaunch, NonLoopbackHttp, BundleInstall, BundleRemoval, RuntimeProbe}`，展示 `ApprovalDigest` 摘要并明确提示「授权绑定当前配置摘要，不覆盖外部可执行文件内容的变化」；按批准范围提交 `answer_approval`。
 - **注意事项与陷阱**
   - 不实现“Openflow 作为 MCP 服务器”或入站 A2A 设置面板。
-  - 删除 MCP 服务器必须经 `AlertDialog` 点名服务器名称，取消不调 `apply_connector_settings`。
+  - 删除 MCP 服务器必须经 `AlertDialog` 点名服务器名称，取消不调 `apply_connector_command`。
 - **日志**　记录 `logging::debug!(action = "connectors.save" | "connectors.test" | "connectors.approval")`，不记录请求头、环境变量、URL 或访问令牌。
 - **i18n**　填充 `crates/ui/locales/settings_connectors.yml`：
 

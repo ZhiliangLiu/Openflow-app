@@ -1064,9 +1064,15 @@ impl AppHandle {
             }
         };
         let settings = self.read_latest_settings().await;
+        let hydrated = match settings.as_ref() {
+            Some(settings) => Some(crate::provider_settings::hydrate_media_settings(
+                self, settings,
+            )?),
+            None => None,
+        };
         let plugins = self.0.media.plugins_snapshot();
         let assembled =
-            match assemble_media_registry(&data_root, settings.as_ref(), &key, &plugins).await {
+            match assemble_media_registry(&data_root, hydrated.as_ref(), &key, &plugins).await {
                 Ok(assembled) => assembled,
                 Err(error) => {
                     self.finish_task_execution(
@@ -1327,9 +1333,15 @@ impl AppHandle {
             }
         };
         let settings = self.read_latest_settings().await;
+        let hydrated = match settings.as_ref() {
+            Some(settings) => Some(crate::provider_settings::hydrate_media_settings(
+                self, settings,
+            )?),
+            None => None,
+        };
         let plugins = self.0.media.plugins_snapshot();
         let assembled =
-            match assemble_media_registry(&data_root, settings.as_ref(), &key, &plugins).await {
+            match assemble_media_registry(&data_root, hydrated.as_ref(), &key, &plugins).await {
                 Ok(assembled) => assembled,
                 Err(error) => {
                     self.finish_task_execution(

@@ -21,6 +21,8 @@ pub(crate) struct Shared {
     pub(crate) lock_directory: PathBuf,
     pub(crate) lock_error: Option<AppError>,
     pub(crate) ports: PlatformPorts,
+    pub(crate) credentials: Arc<dyn CredentialStore>,
+    pub(crate) updates: Arc<crate::updates::UpdateCoordinator>,
     pub(crate) registry: Option<ProjectRegistry>,
     pub(crate) settings: Option<workspace::SettingsStore>,
     pub(crate) logs: Option<LogHandle>,
@@ -174,6 +176,11 @@ impl AppHandle {
             Arc::clone(state.canvas(id)?)
         };
         Ok((*slot.shared_view()).clone())
+    }
+
+    pub fn canvas_save_state(&self, id: &CanvasId) -> Result<CanvasSaveState, AppError> {
+        let slot = self.canvas_slot(id)?;
+        Ok(slot.save_state())
     }
 
     pub(crate) fn canvas_slot(&self, id: &CanvasId) -> Result<Arc<CanvasSlot>, AppError> {

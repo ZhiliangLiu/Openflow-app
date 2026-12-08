@@ -110,3 +110,42 @@ agent.question.submit:
 agent.question.skip:
   en: 'Skip'
   zh-CN: '跳过'
+agent.browser:
+  en: 'Open browser'
+  zh-CN: '打开浏览器'
+agent.plan:
+  en: 'Plan'
+  zh-CN: '计划'
+agent.question.title:
+  en: 'The Agent needs your input'
+  zh-CN: 'Agent 需要你的确认'
+agent.welcome:
+  en: 'How can I help?'
+  zh-CN: '我能帮你做什么？'
+agent.approval.process_launch:
+  en: 'Allow launching the configured MCP process?'
+  zh-CN: '允许启动已配置的 MCP 进程？'
+agent.approval.non_loopback:
+  en: 'Allow a non-loopback HTTP connection?'
+  zh-CN: '允许非回环 HTTP 连接？'
+agent.approval.bundle_install:
+  en: 'Install this MCP bundle?'
+  zh-CN: '安装此 MCP 包？'
+agent.approval.bundle_removal:
+  en: 'Remove this MCP bundle?'
+  zh-CN: '移除此 MCP 包？'
+agent.approval.runtime_probe:
+  en: 'Probe the configured runtime?'
+  zh-CN: '探测已配置的运行时？'
+agent.approval.command:
+  en: 'Run the requested command?'
+  zh-CN: '运行请求的命令？'
+agent.approval.patch:
+  en: 'Apply the requested patch?'
+  zh-CN: '应用请求的补丁？'
+agent.approval.cost:
+  en: 'Approve this generation cost?'
+  zh-CN: '批准此生成费用？'
+agent.approval.generic:
+  en: 'Approve this operation?'
+  zh-CN: '批准此操作？'

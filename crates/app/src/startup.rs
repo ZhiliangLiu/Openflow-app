@@ -54,6 +54,13 @@ impl App {
             };
         let (events, _) = broadcast::channel(256);
         let storage = StoragePaths::from_app_config(&config);
+        let credentials = config
+            .credential_store
+            .clone()
+            .unwrap_or_else(|| Arc::new(crate::credentials::SystemCredentialStore::new()));
+        let updates = Arc::new(crate::updates::UpdateCoordinator::new(
+            config.update_config.clone(),
+        ));
         let handle = AppHandle(Arc::new(Shared {
             runtime,
             installation,
@@ -63,6 +70,8 @@ impl App {
             lock_directory,
             lock_error,
             ports,
+            credentials,
+            updates,
             registry,
             settings,
             logs: logs.clone(),

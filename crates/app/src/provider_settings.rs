@@ -44,7 +44,7 @@ impl BalanceCache {
 impl AppHandle {
     pub async fn text_provider_settings(&self) -> Result<TextProviderSettings, AppError> {
         let store = self.settings_store()?;
-        Ok(text_provider_settings_from(&store))
+        text_provider_settings_from(self, &store)
     }
 
     pub async fn apply_text_provider_settings(
@@ -60,14 +60,32 @@ impl AppHandle {
                 let existing = values
                     .iter()
                     .position(|value| value.get("id").and_then(Value::as_str) == Some(&config.id));
-                let key = match api_key {
-                    Some(key) => Some(key),
-                    None => existing
-                        .and_then(|index| values[index].get("apiKey"))
-                        .and_then(Value::as_str)
-                        .map(str::to_owned),
+                let credential = CredentialKey::text_provider(&config.id)?;
+                let existing_value = existing.and_then(|index| values.get(index));
+                let reference = match api_key {
+                    Some(key) if key.trim().is_empty() => {
+                        self.delete_credential(&credential)?;
+                        None
+                    }
+                    Some(key) => {
+                        self.set_credential(&credential, &Secret::new(key))?;
+                        Some(credential.reference())
+                    }
+                    None => match existing_value {
+                        Some(value) => {
+                            if let Some(reference) = api_key_reference(value) {
+                                Some(reference)
+                            } else if let Some(legacy) = legacy_api_key(value) {
+                                self.set_credential(&credential, &Secret::new(legacy.to_owned()))?;
+                                Some(credential.reference())
+                            } else {
+                                None
+                            }
+                        }
+                        None => None,
+                    },
                 };
-                let value = provider_value(&config, key.as_deref());
+                let value = provider_value(&config, reference.as_deref());
                 if let Some(index) = existing {
                     values[index] = value;
                 } else {
@@ -81,6 +99,9 @@ impl AppHandle {
                 else {
                     return Err(provider_error("providers.invalid_config"));
                 };
+                if let Ok(credential) = CredentialKey::text_provider(&provider) {
+                    self.delete_credential(&credential)?;
+                }
                 values.remove(index);
             }
             TextProviderChange::UpdateModel { provider, model } => {
@@ -94,14 +115,22 @@ impl AppHandle {
                 if !config.models.iter().any(|existing| existing.id == model.id) {
                     return Err(provider_error("providers.invalid_config"));
                 }
+                let credential = CredentialKey::text_provider(&provider)?;
+                let reference = if let Some(reference) = api_key_reference(&values[index]) {
+                    Some(reference)
+                } else if !secret.expose().is_empty() {
+                    self.set_credential(&credential, &Secret::new(secret.expose().clone()))?;
+                    Some(credential.reference())
+                } else {
+                    None
+                };
                 let position = config
                     .models
                     .iter()
                     .position(|existing| existing.id == model.id)
                     .ok_or_else(|| provider_error("providers.invalid_config"))?;
                 config.models[position] = model;
-                let key = secret.expose().to_owned();
-                values[index] = provider_value(&config, Some(&key));
+                values[index] = provider_value(&config, reference.as_deref());
             }
         }
         store
@@ -113,7 +142,7 @@ impl AppHandle {
             .await
             .map_err(map_settings_error)?;
         publish_settings(self);
-        Ok(text_provider_settings_from(&store))
+        text_provider_settings_from(self, &store)
     }
 
     pub fn discover_text_models(
@@ -124,7 +153,7 @@ impl AppHandle {
         validate_text_provider(&draft.config, &[], None)?;
         let key = match draft.api_key {
             Some(key) => key,
-            None => self.existing_provider_key(&draft.config.id),
+            None => self.existing_provider_key(&draft.config.id)?,
         };
         let registration = self.register_task(TaskId::new(), None, TaskState::Queued, None);
         let (result_tx, result_rx) = tokio::sync::oneshot::channel();
@@ -215,20 +244,46 @@ impl AppHandle {
                     .get(&provider)
                     .cloned()
                     .unwrap_or_default();
-                for (key, value) in settings {
-                    if !is_secret_key(&key) {
-                        existing.insert(key, value);
-                    }
-                }
+                let credential = CredentialKey::media_provider(&provider)?;
                 match api_key {
-                    Some(key) if key.is_empty() => {
+                    Some(key) if key.trim().is_empty() => {
+                        self.delete_credential(&credential)?;
+                        existing.remove("apiKey");
+                        existing.remove("api_key");
+                        existing.remove("apiKeyRef");
+                    }
+                    Some(key) => {
+                        self.set_credential(&credential, &Secret::new(key))?;
+                        existing.insert(
+                            "apiKeyRef".to_owned(),
+                            Value::String(credential.reference()),
+                        );
                         existing.remove("apiKey");
                         existing.remove("api_key");
                     }
-                    Some(key) => {
-                        existing.insert("apiKey".to_owned(), Value::String(key));
+                    None => {
+                        if existing.get("apiKeyRef").is_none()
+                            && let Some(legacy) = existing
+                                .get("apiKey")
+                                .or_else(|| existing.get("api_key"))
+                                .and_then(Value::as_str)
+                                .filter(|key| !key.trim().is_empty())
+                                .map(str::to_owned)
+                        {
+                            self.set_credential(&credential, &Secret::new(legacy))?;
+                            existing.insert(
+                                "apiKeyRef".to_owned(),
+                                Value::String(credential.reference()),
+                            );
+                            existing.remove("apiKey");
+                            existing.remove("api_key");
+                        }
                     }
-                    None => {}
+                }
+                for (key, value) in settings {
+                    if !is_secret_key(&key) && key != "apiKeyRef" {
+                        existing.insert(key, value);
+                    }
                 }
                 store
                     .set_if(
@@ -241,6 +296,9 @@ impl AppHandle {
                 logging::info!(provider = %provider, "provider settings updated");
             }
             MediaProviderChange::Clear { provider } => {
+                if let Ok(credential) = CredentialKey::media_provider(&provider) {
+                    self.delete_credential(&credential)?;
+                }
                 let snapshot = store.snapshot();
                 let mut configs = media_provider_map(&snapshot);
                 configs.remove(&provider);
@@ -356,20 +414,19 @@ impl AppHandle {
         })
     }
 
-    fn existing_provider_key(&self, provider: &str) -> String {
+    fn existing_provider_key(&self, provider: &str) -> Result<String, AppError> {
         let Some(store) = &self.0.settings else {
-            return String::new();
+            return Ok(String::new());
         };
-        configured_text_providers(&store.snapshot())
+        let value = configured_text_providers(&store.snapshot())
             .into_iter()
-            .find(|value| value.get("id").and_then(Value::as_str) == Some(provider))
-            .and_then(|value| {
-                value
-                    .get("apiKey")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-            })
-            .unwrap_or_default()
+            .find(|value| value.get("id").and_then(Value::as_str) == Some(provider));
+        match value {
+            Some(value) => Ok(resolve_api_key(self, &value)?
+                .map(Secret::into_inner)
+                .unwrap_or_default()),
+            None => Ok(String::new()),
+        }
     }
 }
 
@@ -383,8 +440,12 @@ async fn balance_inner(
     let data_workspace = Workspace::new(root.clone());
     let key = load_or_create_connection_key(&data_workspace).await?;
     let settings = app.0.settings.as_ref().map(|store| store.snapshot());
+    let hydrated = settings
+        .as_ref()
+        .map(|settings| hydrate_media_settings(app, settings))
+        .transpose()?;
     let plugins = app.0.media.plugins_snapshot();
-    let assembled = assemble_media_registry(&root, settings.as_ref(), &key, &plugins).await?;
+    let assembled = assemble_media_registry(&root, hydrated.as_ref(), &key, &plugins).await?;
     let identity = assembled
         .identities
         .get(provider)
@@ -437,21 +498,28 @@ impl TaskCheckpointSink for NoopCheckpointSink {
     }
 }
 
-fn text_provider_settings_from(store: &workspace::SettingsStore) -> TextProviderSettings {
+fn text_provider_settings_from(
+    handle: &AppHandle,
+    store: &workspace::SettingsStore,
+) -> Result<TextProviderSettings, AppError> {
     let providers = configured_text_providers(&store.snapshot())
         .into_iter()
         .filter_map(|value| {
-            let (config, secret) = provider_config_from_value(&value).ok()?;
+            let (config, _) = provider_config_from_value(&value).ok()?;
+            let has_api_key = resolve_api_key(handle, &value)
+                .ok()
+                .flatten()
+                .is_some_and(|secret| !secret.expose().is_empty());
             Some(TextProviderEntry {
                 config,
-                has_api_key: !secret.expose().is_empty(),
+                has_api_key,
             })
         })
         .collect();
-    TextProviderSettings {
+    Ok(TextProviderSettings {
         revision: store.revision(),
         providers,
-    }
+    })
 }
 
 async fn media_provider_settings_from(
@@ -462,8 +530,9 @@ async fn media_provider_settings_from(
     let data_workspace = Workspace::new(root.clone());
     let key = load_or_create_connection_key(&data_workspace).await?;
     let snapshot = store.snapshot();
+    let hydrated = hydrate_media_settings(app, &snapshot)?;
     let plugins = app.0.media.plugins_snapshot();
-    let assembled = assemble_media_registry(&root, Some(&snapshot), &key, &plugins).await?;
+    let assembled = assemble_media_registry(&root, Some(&hydrated), &key, &plugins).await?;
     let configs = media_provider_map(&snapshot);
     let reminders = media_reminder_map(&snapshot);
     let providers = assembled
@@ -472,7 +541,10 @@ async fn media_provider_settings_from(
         .into_iter()
         .map(|descriptor| {
             let settings = configs.get(&descriptor.id).cloned().unwrap_or_default();
-            let has_api_key = has_secret(&settings);
+            let has_api_key = resolve_api_key(app, &Value::Object(settings.clone()))
+                .ok()
+                .flatten()
+                .is_some_and(|secret| !secret.expose().is_empty());
             let filtered = settings
                 .iter()
                 .filter(|(key, _)| !is_secret_key(key))
@@ -594,8 +666,9 @@ fn reminder_from(value: Option<&Map<String, Value>>) -> CostReminder {
     CostReminder::new(enabled, amount)
 }
 
-fn provider_value(config: &ProviderConfig, api_key: Option<&str>) -> Value {
+fn provider_value(config: &ProviderConfig, api_key_ref: Option<&str>) -> Value {
     let mut object = config.extra.clone();
+    object.remove("apiKey");
     object.insert("id".to_owned(), Value::String(config.id.clone()));
     object.insert("label".to_owned(), Value::String(config.label.clone()));
     object.insert(
@@ -624,15 +697,120 @@ fn provider_value(config: &ProviderConfig, api_key: Option<&str>) -> Value {
         "models".to_owned(),
         Value::Array(config.models.iter().map(model_value).collect()),
     );
-    match api_key {
-        Some("") | None => {
-            object.remove("apiKey");
+    match api_key_ref {
+        Some(reference) => {
+            object.insert("apiKeyRef".to_owned(), Value::String(reference.to_owned()));
         }
-        Some(key) => {
-            object.insert("apiKey".to_owned(), Value::String(key.to_owned()));
+        None => {
+            object.remove("apiKeyRef");
         }
     }
     Value::Object(object)
+}
+
+fn api_key_reference(value: &Value) -> Option<String> {
+    value
+        .get("apiKeyRef")
+        .and_then(Value::as_str)
+        .filter(|reference| CredentialKey::parse_reference(reference).is_some())
+        .map(str::to_owned)
+}
+
+fn legacy_api_key(value: &Value) -> Option<&str> {
+    value
+        .get("apiKey")
+        .and_then(Value::as_str)
+        .filter(|key| !key.trim().is_empty())
+}
+
+fn resolve_api_key(handle: &AppHandle, value: &Value) -> Result<Option<Secret<String>>, AppError> {
+    if let Some(key) = legacy_api_key(value) {
+        return Ok(Some(Secret::new(key.to_owned())));
+    }
+    let Some(reference) = value.get("apiKeyRef").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let Some(credential) = CredentialKey::parse_reference(reference) else {
+        return Err(app_error("app.invalid_credential_reference"));
+    };
+    handle.credential(&credential)
+}
+
+pub(crate) fn hydrate_text_provider_values(
+    handle: &AppHandle,
+    mut values: Vec<Value>,
+) -> Vec<Value> {
+    for value in &mut values {
+        if value.get("apiKey").is_some() {
+            continue;
+        }
+        let Some(reference) = value.get("apiKeyRef").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(credential) = CredentialKey::parse_reference(reference) else {
+            continue;
+        };
+        match handle.credential(&credential) {
+            Ok(Some(secret)) => {
+                let Some(object) = value.as_object_mut() else {
+                    continue;
+                };
+                object.insert("apiKey".to_owned(), Value::String(secret.into_inner()));
+            }
+            Ok(None) => {}
+            Err(error) => logging::warn!(
+                error.code = %error.code(),
+                error.id = %error.id(),
+                "provider credential unavailable"
+            ),
+        }
+    }
+    values
+}
+
+pub(crate) fn hydrate_media_settings(
+    handle: &AppHandle,
+    settings: &Map<String, Value>,
+) -> Result<Map<String, Value>, AppError> {
+    let mut hydrated = settings.clone();
+    if let Some(configs) = hydrated
+        .get_mut("settings")
+        .and_then(|settings| settings.get_mut("mediaProviderConfigs"))
+        .and_then(Value::as_object_mut)
+    {
+        hydrate_media_configs(handle, configs)?;
+    }
+    if let Some(configs) = hydrated
+        .get_mut("mediaProviderConfigs")
+        .and_then(Value::as_object_mut)
+    {
+        hydrate_media_configs(handle, configs)?;
+    }
+    Ok(hydrated)
+}
+
+fn hydrate_media_configs(
+    handle: &AppHandle,
+    configs: &mut Map<String, Value>,
+) -> Result<(), AppError> {
+    for config in configs.values_mut() {
+        let Some(object) = config.as_object_mut() else {
+            continue;
+        };
+        if object.contains_key("apiKey") {
+            continue;
+        }
+        let Some(reference) = object.get("apiKeyRef").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(credential) = CredentialKey::parse_reference(reference) else {
+            continue;
+        };
+        if let Some(secret) = handle.credential(&credential)? {
+            object.insert("apiKey".to_owned(), Value::String(secret.into_inner()));
+        }
+    }
+    Ok(())
 }
 
 fn model_value(model: &ModelConfig) -> Value {
@@ -709,12 +887,6 @@ fn valid_provider_id(id: &str) -> bool {
         && characters.all(|character| {
             character.is_ascii_alphanumeric() || matches!(character, '.' | '_' | '-')
         })
-}
-
-fn has_secret(settings: &Map<String, Value>) -> bool {
-    settings.iter().any(|(key, value)| {
-        is_secret_key(key) && value.as_str().is_some_and(|value| !value.trim().is_empty())
-    })
 }
 
 fn is_secret_key(key: &str) -> bool {

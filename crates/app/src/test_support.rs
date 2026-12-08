@@ -436,12 +436,93 @@ impl MediaProviderPlugin for ScriptedMediaProvider {
     }
 }
 
+#[derive(Default)]
+struct CredentialRecorder {
+    values: std::collections::HashMap<String, String>,
+    fail: bool,
+}
+
+#[derive(Clone, Default)]
+pub struct RecordingCredentialStore {
+    inner: Arc<Mutex<CredentialRecorder>>,
+}
+
+impl RecordingCredentialStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn with_failure(self, fail: bool) -> Self {
+        self.inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .fail = fail;
+        self
+    }
+
+    pub fn value(&self, key: &str) -> Option<String> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .values
+            .get(key)
+            .cloned()
+    }
+
+    pub fn contains(&self, key: &str) -> bool {
+        self.value(key).is_some()
+    }
+}
+
+impl crate::CredentialStore for RecordingCredentialStore {
+    fn get(&self, key: &crate::CredentialKey) -> Result<Option<logging::Secret<String>>, AppError> {
+        let inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        if inner.fail {
+            return Err(credential_error());
+        }
+        Ok(inner
+            .values
+            .get(key.as_str())
+            .cloned()
+            .map(logging::Secret::new))
+    }
+
+    fn set(
+        &self,
+        key: &crate::CredentialKey,
+        secret: &logging::Secret<String>,
+    ) -> Result<(), AppError> {
+        let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        if inner.fail {
+            return Err(credential_error());
+        }
+        inner
+            .values
+            .insert(key.as_str().to_owned(), secret.expose().clone());
+        Ok(())
+    }
+
+    fn delete(&self, key: &crate::CredentialKey) -> Result<(), AppError> {
+        let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        if inner.fail {
+            return Err(credential_error());
+        }
+        inner.values.remove(key.as_str());
+        Ok(())
+    }
+}
+
+fn credential_error() -> AppError {
+    AppError::new(ErrorCode::from_static("app.credential_store_unavailable"))
+}
+
 pub struct TestAppHarness {
     app: Option<App>,
     handle: AppHandle,
     data_directory: tempfile::TempDir,
     installation_directory: tempfile::TempDir,
     ports: RecordingPlatformPorts,
+    credentials: RecordingCredentialStore,
     runtime: Option<tokio::runtime::Runtime>,
 }
 
@@ -455,11 +536,14 @@ impl TestAppHarness {
         let installation_directory = tempfile::tempdir().map_err(io_error)?;
         let log_directory = data_directory.path().join("logs");
         std::fs::create_dir_all(&log_directory).map_err(io_error)?;
+        let credentials = RecordingCredentialStore::new();
         let config = AppConfig::new(
             data_directory.path().to_path_buf(),
             installation_directory.path().to_path_buf(),
             LogConfig::new(log_directory, "test").with_stderr(false),
-        );
+        )
+        .with_credential_store(Arc::new(credentials.clone()))
+        .with_update_config(UpdateConfig::development());
         let runtime = match tokio::runtime::Handle::try_current() {
             Ok(handle) => {
                 let app = App::start(config.with_runtime(handle), ports.ports()).await?;
@@ -469,6 +553,7 @@ impl TestAppHarness {
                     data_directory,
                     installation_directory,
                     ports,
+                    credentials,
                     runtime: None,
                 });
             }
@@ -487,6 +572,7 @@ impl TestAppHarness {
             data_directory,
             installation_directory,
             ports,
+            credentials,
             runtime: Some(runtime),
         })
     }
@@ -505,6 +591,10 @@ impl TestAppHarness {
 
     pub fn ports(&self) -> &RecordingPlatformPorts {
         &self.ports
+    }
+
+    pub fn credentials(&self) -> &RecordingCredentialStore {
+        &self.credentials
     }
 
     pub fn install_text_provider(&self, provider: Arc<ScriptedTextProvider>) {

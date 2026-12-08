@@ -516,6 +516,10 @@ mod tests {
             lock_directory: directory.join("locks"),
             lock_error: None,
             ports: PlatformPorts::default(),
+            credentials: Arc::new(crate::credentials::SystemCredentialStore::new()),
+            updates: Arc::new(crate::updates::UpdateCoordinator::new(
+                UpdateConfig::development(),
+            )),
             registry: None,
             settings: None,
             logs: None,

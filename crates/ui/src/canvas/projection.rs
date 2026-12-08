@@ -44,60 +44,47 @@ pub struct ReferenceIndex {
 impl ReferenceIndex {
     pub fn rebuild(doc: &CanvasDocument) -> Self {
         let mut index = Self::default();
+        let mut sources = HashMap::new();
         for edge in doc.edges() {
             let Some(id) = edge.id().cloned() else {
                 continue;
             };
+            let source = edge.source().clone();
+            let target = edge.target().clone();
+            sources.insert(id.clone(), source.clone());
             index
                 .incoming
-                .entry(edge.target().clone())
+                .entry(target.clone())
                 .or_default()
                 .push(id.clone());
-            index
-                .outgoing
-                .entry(edge.source().clone())
-                .or_default()
-                .push(id);
-            let neighbors = index.neighbors.entry(edge.target().clone()).or_default();
-            if !neighbors.contains(edge.source()) {
-                neighbors.push(edge.source().clone());
+            index.outgoing.entry(source.clone()).or_default().push(id);
+            let neighbors = index.neighbors.entry(target.clone()).or_default();
+            if !neighbors.contains(&source) {
+                neighbors.push(source.clone());
             }
-            let neighbors = index.neighbors.entry(edge.source().clone()).or_default();
-            if !neighbors.contains(edge.target()) {
-                neighbors.push(edge.target().clone());
+            let neighbors = index.neighbors.entry(source.clone()).or_default();
+            if !neighbors.contains(&target) {
+                neighbors.push(target);
             }
         }
         for node in doc.nodes() {
-            let mut sources = index
+            let order = reference_order(node.data());
+            let mut ordered = index
                 .incoming
                 .get(node.id())
                 .into_iter()
                 .flatten()
-                .filter_map(|edge| {
-                    doc.edges()
-                        .iter()
-                        .find(|candidate| candidate.id() == Some(edge))
-                        .map(|edge| edge.source().clone())
-                })
+                .filter_map(|edge| sources.get(edge).cloned())
                 .collect::<Vec<_>>();
-            if let Some(order) = node
-                .data()
-                .and_then(|data| data.get("referenceOrder"))
-                .and_then(serde_json::Value::as_array)
-            {
-                let order = order
-                    .iter()
-                    .filter_map(serde_json::Value::as_str)
-                    .filter_map(|value| NodeId::parse(value).ok())
-                    .collect::<Vec<_>>();
-                sources.sort_by_key(|source| {
+            if !order.is_empty() {
+                ordered.sort_by_key(|source| {
                     order
                         .iter()
                         .position(|candidate| candidate == source)
                         .unwrap_or(usize::MAX)
                 });
             }
-            index.ordered_refs.insert(node.id().clone(), sources);
+            index.ordered_refs.insert(node.id().clone(), ordered);
         }
         index
     }
@@ -124,6 +111,26 @@ impl ReferenceIndex {
     pub fn fingerprint(&self) -> u64 {
         self.fingerprint
     }
+}
+
+fn reference_order(data: Option<&serde_json::Value>) -> Vec<NodeId> {
+    let Some(data) = data else {
+        return Vec::new();
+    };
+    let value = data
+        .get("referenceOrder")
+        .and_then(|value| value.get("in"))
+        .or_else(|| data.get("referenceOrder"));
+    value
+        .and_then(serde_json::Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .filter_map(|value| NodeId::parse(value).ok())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn fingerprint(doc: &CanvasDocument) -> u64 {

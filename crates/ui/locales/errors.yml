@@ -164,3 +164,36 @@ task.stage.app.media_balance:
 task.stage.app.media_quote:
   en: 'Estimating cost…'
   zh-CN: '正在估价…'
+error.app.credential_store_unavailable:
+  en: 'The system credential store is unavailable.'
+  zh-CN: '系统凭据库不可用。'
+error.app.update_source_unavailable:
+  en: 'No update source is configured for this build.'
+  zh-CN: '此构建未配置更新源。'
+error.app.update_source_invalid:
+  en: 'The update source configuration is invalid.'
+  zh-CN: '更新源配置无效。'
+error.app.update_not_available:
+  en: 'No downloaded update is available.'
+  zh-CN: '没有可安装的更新。'
+error.app.update_failed:
+  en: 'The update failed. Your current version is unchanged.'
+  zh-CN: '更新失败，当前版本保持不变。'
+error.app.invalid_path:
+  en: 'The path is outside the allowed storage area.'
+  zh-CN: '路径不在允许的存储范围内。'
+error.app.legacy_provider_invalid:
+  en: 'The legacy provider file was not found or the confirmation did not match.'
+  zh-CN: '未找到旧版供应商文件，或确认内容不匹配。'
+error.providers.invalid_config:
+  en: 'The provider configuration is invalid.'
+  zh-CN: '供应商配置无效。'
+error.connectors.invalid_config:
+  en: 'The connector configuration is invalid.'
+  zh-CN: '连接器配置无效。'
+error.connectors.invalid:
+  en: 'The connector configuration is invalid.'
+  zh-CN: '连接器配置无效。'
+error.connectors.saved:
+  en: 'Connector settings saved.'
+  zh-CN: '连接器设置已保存。'

@@ -62,3 +62,21 @@ projects.welcome.title:
 projects.empty.title:
   en: 'No projects yet'
   zh-CN: '暂无项目'
+projects.new.choose_folder:
+  en: 'Choose folder…'
+  zh-CN: '选择文件夹…'
+projects.new.folder_placeholder:
+  en: 'Project folder'
+  zh-CN: '项目文件夹'
+projects.new.prompt_placeholder:
+  en: 'What are you making?'
+  zh-CN: '你想创作什么？'
+projects.rename.title:
+  en: 'Rename project'
+  zh-CN: '重命名项目'
+projects.view.grid:
+  en: 'Grid view'
+  zh-CN: '网格视图'
+projects.view.list:
+  en: 'List view'
+  zh-CN: '列表视图'

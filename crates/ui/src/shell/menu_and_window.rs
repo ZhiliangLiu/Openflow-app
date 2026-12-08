@@ -2,7 +2,18 @@ use std::sync::{Mutex, OnceLock};
 
 use gpui_kit::*;
 
-use crate::state::{UiPreferences, WindowGeometryState};
+use crate::state::{AppState, WindowGeometryState};
+
+actions!(
+    openflow_shell,
+    [
+        NewProject,
+        OpenSettings,
+        OpenCommandPalette,
+        OpenGithub,
+        QuitApplication
+    ]
+);
 
 static PROTOCOL_URLS: OnceLock<Mutex<Vec<String>>> = OnceLock::new();
 
@@ -10,7 +21,28 @@ fn protocol_queue() -> &'static Mutex<Vec<String>> {
     PROTOCOL_URLS.get_or_init(|| Mutex::new(Vec::new()))
 }
 
-pub fn sync_keymap_and_menus(_prefs: &UiPreferences, _cx: &mut App) {
+pub fn sync_keymap_and_menus(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("secondary-k", OpenCommandPalette, None),
+        KeyBinding::new("secondary-,", OpenSettings, None),
+        KeyBinding::new("secondary-n", NewProject, None),
+    ]);
+    cx.set_menus([
+        Menu::new(rust_i18n::t!("menu.file").into_owned()).items([
+            MenuItem::action(rust_i18n::t!("menu.new_project").into_owned(), NewProject),
+            MenuItem::action(rust_i18n::t!("menu.settings").into_owned(), OpenSettings),
+            MenuItem::separator(),
+            MenuItem::action(rust_i18n::t!("menu.quit").into_owned(), QuitApplication),
+        ]),
+        Menu::new(rust_i18n::t!("menu.view").into_owned()).items([MenuItem::action(
+            rust_i18n::t!("command.placeholder").into_owned(),
+            OpenCommandPalette,
+        )]),
+        Menu::new(rust_i18n::t!("menu.help").into_owned()).items([MenuItem::action(
+            rust_i18n::t!("menu.github").into_owned(),
+            OpenGithub,
+        )]),
+    ]);
     logging::debug!("keymap and menus synchronized");
 }
 
@@ -40,7 +72,23 @@ pub fn clamp_window_bounds(
     Bounds::new(point(x, y), size(width, height))
 }
 
-pub fn install_close_guard(_window: &mut Window, _cx: &mut App) {}
+pub fn install_close_guard(window: &mut Window, app_state: WeakEntity<AppState>, cx: &mut App) {
+    window.on_window_should_close(cx, move |_, cx| {
+        let Some(state) = app_state.upgrade() else {
+            return true;
+        };
+        let modified = state
+            .read(cx)
+            .snapshot()
+            .canvases()
+            .iter()
+            .any(|canvas| canvas.is_modified());
+        if modified {
+            logging::warn!(reason = "unsaved_canvas", "window close blocked");
+        }
+        !modified
+    });
+}
 
 pub fn enqueue_protocol_urls(urls: Vec<String>) {
     if urls.is_empty() {
