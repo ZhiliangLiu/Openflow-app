@@ -77,3 +77,18 @@ home.truman.generate:
 home.truman.unavailable:
   en: 'The scene editor is unavailable.'
   zh-CN: '场景编辑器暂不可用。'
+home.composer.attach:
+  en: 'Attach files'
+  zh-CN: '添加附件'
+home.composer.loading_model:
+  en: 'Loading model…'
+  zh-CN: '正在加载模型…'
+home.composer.placeholder:
+  en: 'Describe what you want to build…'
+  zh-CN: '描述你想创作的内容…'
+home.quickstart.title:
+  en: 'Quick start'
+  zh-CN: '快速开始'
+home.truman.description:
+  en: 'Describe the scene for the 3D preview.'
+  zh-CN: '描述 3D 预演场景。'

@@ -38,6 +38,16 @@ pub fn run(args: CliArgs) -> ExitCode {
             return ExitCode::from(1);
         }
     };
+    let single = match shell::single_instance::acquire(&args) {
+        Ok(single) => single.map(|single| single.receiver),
+        Err(message) => {
+            logging::error!(reason = %message, "single instance startup failed");
+            return ExitCode::from(1);
+        }
+    };
+    if single.is_none() {
+        return ExitCode::SUCCESS;
+    }
     let paths = match StoragePaths::resolve(args.data_dir.clone()) {
         Ok(paths) => paths,
         Err(error) => {
@@ -90,6 +100,7 @@ pub fn run(args: CliArgs) -> ExitCode {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
+            cx.on_action(|_: &shell::menu_and_window::QuitApplication, cx| cx.quit());
             crate::i18n::apply_locale(i18n::LocalePreference::System, locale.as_deref());
             let registry = theme::ThemeRegistry::with_builtins();
             let resolved = registry.resolve(&preference, None);
@@ -102,15 +113,30 @@ pub fn run(args: CliArgs) -> ExitCode {
             let handle_for_prefs = handle.clone();
             let prefs = cx.new(move |cx| state::UiPreferences::new(handle_for_prefs, cx));
             let errors = cx.new(state::ErrorCenter::new);
+            shell::menu_and_window::sync_keymap_and_menus(cx);
             let app_state_for_shell = app_state.clone();
             let prefs_for_shell = prefs.clone();
             let errors_for_shell = errors.clone();
-            if gpui_kit::open_window(WindowOptions::default(), cx, move |window, cx| {
+            let displays = cx
+                .displays()
+                .iter()
+                .map(|display| display.bounds())
+                .collect::<Vec<_>>();
+            let bounds = shell::menu_and_window::clamp_window_bounds(
+                prefs_for_shell.read(cx).window().clone(),
+                &displays,
+            );
+            let options = WindowOptions {
+                window_bounds: Some(gpui_kit::WindowBounds::Windowed(bounds)),
+                ..WindowOptions::default()
+            };
+            if gpui_kit::open_window(options, cx, move |window, cx| {
                 cx.new(|cx| {
                     shell::root::AppShell::new(
                         app_state_for_shell,
                         prefs_for_shell,
                         errors_for_shell,
+                        single,
                         window,
                         cx,
                     )

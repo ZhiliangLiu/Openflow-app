@@ -1,10 +1,10 @@
-# app 尚未装配连接器设置、授权与 Agent 工具
+# app 连接器设置与授权已接入，运行操作和 Agent 工具尚待装配
 
 模块：app
 
 ## 来龙去脉
 
-`connectors` crate 已实现 MCP、MCPB、A2A、浏览器和网页能力，但应用装配尚未开始：没有 `crates/app/src/adapters/` 下的连接器适配器，没有版本化设置投影、设置修订检查、凭据注入、持久授权、任务中心操作、浏览器视图和 Agent 工具注册。
+`connectors` crate 已实现 MCP、MCPB、A2A、浏览器和网页能力。`app` 现已提供 `connector_settings()`、类型化 `ConnectorSettingsCommand`/`McpServerInput`、修订冲突检查和持久授权审批；MCP 测试、MCPB 安装、A2A 远程团队运行、浏览器视图和 Agent `ToolProvider` 注册仍未装配，UI 对这些操作显示真实不可用。
 
 ## 当前缺口
 

@@ -59,3 +59,30 @@ assets.delete.title:
 assets.delete.folder_body:
   en: 'This permanently deletes the folder and everything in it.'
   zh-CN: '这将永久删除该文件夹及其中的全部内容。'
+assets.action.open:
+  en: 'Open'
+  zh-CN: '打开'
+assets.viewer.title:
+  en: 'Asset preview'
+  zh-CN: '素材预览'
+assets.viewer.previous:
+  en: 'Previous'
+  zh-CN: '上一张'
+assets.viewer.position:
+  en: '%{index} of %{total}'
+  zh-CN: '%{index} / %{total}'
+assets.delete.body:
+  en: 'This removes the selected asset.'
+  zh-CN: '将删除所选素材。'
+assets.filter.folder:
+  en: 'Folder'
+  zh-CN: '文件夹'
+assets.search.placeholder:
+  en: 'Search assets'
+  zh-CN: '搜索素材'
+assets.folder.new_name:
+  en: 'New folder'
+  zh-CN: '新建文件夹'
+assets.action.load_more:
+  en: 'Load more'
+  zh-CN: '加载更多'

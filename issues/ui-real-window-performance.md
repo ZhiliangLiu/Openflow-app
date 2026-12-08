@@ -6,9 +6,18 @@
 
 旧画布在 `master:apps/web/src/pages/workspace/panels/canvas/index.vue` 处理视口交互，桌面 UI 的帧预算由模块规格定义。确定性的工作量计数可以在 CI 验证，帧耗时与冷启动数据需要真实窗口和 GPU。
 
+## 已取得的数据
+
+2026-12-08 在 macOS（Apple Silicon，release 构建）用真实 GPUI 窗口运行施工单 §7 的两个基准：
+
+- `canvas_bench --nodes 1000 --edges 3000 --bench --check-budget`：首帧 10.8 ms，元素构建 p95 0.70 ms、p99 1.16 ms；窗口帧间隔 p95 16.7 ms（60 Hz 显示）。
+- `chat_bench --chars 1000000 --rate 6000 --bench --check-budget`：首帧 15.2 ms，流式 197 帧，元素构建 p95 0.02 ms、p99 0.04 ms；窗口帧间隔 p95 16.7 ms。
+
+两者均退出 0。基准只覆盖首轮画布与转录渲染；Windows/Linux、真实 GPU 变体和长时间运行仍未测量。
+
 ## 当前缺口
 
-缺少 1000 节点、3000 连线和 100 万字会话的真实窗口基准结果。动态帧路径也缺少 1080p 连续播放、离屏预览与窗口图集资源回收的实测。
+动态帧路径缺少 1080p 连续播放、离屏预览与窗口图集资源回收的实测。
 
 ## 影响
 

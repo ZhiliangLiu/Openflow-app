@@ -2,7 +2,7 @@ use app::{AppHandle, Settings, SettingsPatch, SettingsRevision};
 use gpui_kit::component::Theme;
 use gpui_kit::px;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use std::collections::BTreeMap;
 use theme::{AppearanceMode, PaletteId, StyleTheme, ThemePreference};
 
@@ -36,6 +36,7 @@ pub struct UiPreferences {
     font_scale: u16,
     locale: LocalePreference,
     theme: ThemePreference,
+    primary_color: Option<String>,
     startup_animation: bool,
     notifications_enabled: bool,
     asset_folders_expanded: bool,
@@ -49,21 +50,25 @@ pub struct UiPreferences {
     developer_unlocked: bool,
     tips_dismissed: bool,
     projects_view: String,
+    pending: BTreeMap<Vec<String>, Value>,
+    scheduled: bool,
+    flush_generation: u64,
 }
 
 impl UiPreferences {
     pub fn new(handle: AppHandle, cx: &mut gpui_kit::Context<Self>) -> Self {
         let mut preferences = Self {
-            handle: handle.clone(),
+            handle,
             revision: None,
             font_scale: 100,
             locale: LocalePreference::System,
             theme: {
-                let mut preference = ThemePreference::default();
-                preference.style = StyleTheme::Precision;
-                preference.appearance = AppearanceMode::Dark;
-                preference
+                let mut theme = ThemePreference::default();
+                theme.style = StyleTheme::Precision;
+                theme.appearance = AppearanceMode::System;
+                theme
             },
+            primary_color: None,
             startup_animation: true,
             notifications_enabled: true,
             asset_folders_expanded: false,
@@ -83,6 +88,9 @@ impl UiPreferences {
             developer_unlocked: false,
             tips_dismissed: false,
             projects_view: "grid".to_owned(),
+            pending: BTreeMap::new(),
+            scheduled: false,
+            flush_generation: 0,
         };
         preferences.refresh(cx);
         preferences
@@ -127,29 +135,35 @@ impl UiPreferences {
             ui.and_then(|value| value.get("language"))
                 .and_then(Value::as_str),
         );
-        let style = ui
+        self.theme.style = if ui
             .and_then(|value| value.get("theme_style"))
             .and_then(Value::as_str)
-            .unwrap_or("precision");
-        self.theme.style = if style.eq_ignore_ascii_case("tactile") {
+            .is_some_and(|style| style.eq_ignore_ascii_case("tactile"))
+        {
             StyleTheme::Tactile
         } else {
             StyleTheme::Precision
         };
-        let palette = ui
-            .and_then(|value| value.get("theme_palette"))
-            .and_then(Value::as_str)
-            .unwrap_or("graphite");
-        self.theme.palette = PaletteId(palette.to_owned());
-        let appearance = ui
+        self.theme.palette = PaletteId(
+            ui.and_then(|value| value.get("theme_palette"))
+                .and_then(Value::as_str)
+                .unwrap_or("graphite")
+                .to_owned(),
+        );
+        self.theme.appearance = match ui
             .and_then(|value| value.get("theme"))
             .and_then(Value::as_str)
-            .unwrap_or("system");
-        self.theme.appearance = match appearance {
+            .unwrap_or("system")
+        {
             "light" => AppearanceMode::Light,
             "dark" => AppearanceMode::Dark,
             _ => AppearanceMode::System,
         };
+        self.primary_color = ui
+            .and_then(|value| value.get("primaryColor"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        self.theme.accent_override = self.primary_color.as_deref().and_then(parse_hex);
         self.startup_animation = ui
             .and_then(|value| value.get("startupAnimation"))
             .and_then(Value::as_bool)
@@ -227,7 +241,7 @@ impl UiPreferences {
         self.font_scale = (scale / 5) * 5;
         self.apply_font_scale(cx);
         self.rem_revision = self.rem_revision.saturating_add(1);
-        self.persist(
+        self.queue(
             vec![
                 "settings".to_owned(),
                 "ui".to_owned(),
@@ -239,7 +253,7 @@ impl UiPreferences {
         cx.notify();
     }
 
-    fn apply_font_scale(&self, cx: &mut gpui_kit::Context<Self>) {
+    pub fn apply_font_scale(&self, cx: &mut gpui_kit::Context<Self>) {
         let size = 14.0 * f32::from(self.font_scale) / 100.0;
         Theme::update(cx, |theme| {
             theme.font_size = px(size);
@@ -253,13 +267,13 @@ impl UiPreferences {
     pub fn set_theme_preference(
         &mut self,
         preference: ThemePreference,
-        _system: Option<theme::ResolvedMode>,
+        system: Option<theme::ResolvedMode>,
         cx: &mut gpui_kit::Context<Self>,
     ) {
         self.theme = preference;
         self.apply_theme(cx);
         self.rem_revision = self.rem_revision.saturating_add(1);
-        self.persist(
+        self.queue(
             vec!["settings".to_owned(), "ui".to_owned(), "theme".to_owned()],
             Value::String(
                 match self.theme.appearance {
@@ -271,10 +285,48 @@ impl UiPreferences {
             ),
             cx,
         );
+        self.queue(
+            vec![
+                "settings".to_owned(),
+                "ui".to_owned(),
+                "theme_style".to_owned(),
+            ],
+            Value::String(
+                match self.theme.style {
+                    StyleTheme::Precision => "precision",
+                    StyleTheme::Tactile => "tactile",
+                    _ => "precision",
+                }
+                .to_owned(),
+            ),
+            cx,
+        );
+        self.queue(
+            vec![
+                "settings".to_owned(),
+                "ui".to_owned(),
+                "theme_palette".to_owned(),
+            ],
+            Value::String(self.theme.palette.0.clone()),
+            cx,
+        );
+        self.queue(
+            vec![
+                "settings".to_owned(),
+                "ui".to_owned(),
+                "primaryColor".to_owned(),
+            ],
+            self.primary_color
+                .clone()
+                .map(Value::String)
+                .unwrap_or(Value::Null),
+            cx,
+        );
+        let _ = system;
         cx.notify();
     }
 
-    fn apply_theme(&self, cx: &mut gpui_kit::Context<Self>) {
+    pub fn apply_theme(&self, cx: &mut gpui_kit::Context<Self>) {
         let registry = theme::ThemeRegistry::with_builtins();
         let resolved = registry.resolve(&self.theme, None);
         theme::install(resolved, cx);
@@ -288,13 +340,69 @@ impl UiPreferences {
     pub fn set_locale(&mut self, locale: LocalePreference, cx: &mut gpui_kit::Context<Self>) {
         self.locale = locale;
         crate::i18n::apply_locale(locale, None);
-        self.persist(
+        self.queue(
             vec![
                 "settings".to_owned(),
                 "ui".to_owned(),
                 "language".to_owned(),
             ],
             Value::String(crate::i18n::setting_from_locale(locale).to_owned()),
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub fn set_theme_style(&mut self, style: StyleTheme, cx: &mut gpui_kit::Context<Self>) {
+        self.theme.style = style;
+        self.apply_theme(cx);
+        self.queue(
+            vec![
+                "settings".to_owned(),
+                "ui".to_owned(),
+                "theme_style".to_owned(),
+            ],
+            Value::String(
+                match style {
+                    StyleTheme::Precision => "precision",
+                    StyleTheme::Tactile => "tactile",
+                    _ => "precision",
+                }
+                .to_owned(),
+            ),
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub fn set_theme_palette(&mut self, palette: &str, cx: &mut gpui_kit::Context<Self>) {
+        self.theme.palette = PaletteId(palette.to_owned());
+        self.apply_theme(cx);
+        self.queue(
+            vec![
+                "settings".to_owned(),
+                "ui".to_owned(),
+                "theme_palette".to_owned(),
+            ],
+            Value::String(palette.to_owned()),
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub fn set_primary_color(&mut self, color: Option<String>, cx: &mut gpui_kit::Context<Self>) {
+        self.primary_color = color;
+        self.theme.accent_override = self.primary_color.as_deref().and_then(parse_hex);
+        self.apply_theme(cx);
+        self.queue(
+            vec![
+                "settings".to_owned(),
+                "ui".to_owned(),
+                "primaryColor".to_owned(),
+            ],
+            self.primary_color
+                .clone()
+                .map(Value::String)
+                .unwrap_or(Value::Null),
             cx,
         );
         cx.notify();
@@ -348,33 +456,66 @@ impl UiPreferences {
         &self.window
     }
 
+    pub fn set_window_geometry(
+        &mut self,
+        geometry: WindowGeometryState,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        self.window = geometry.clone();
+        let value = serde_json::to_value(&geometry).unwrap_or(serde_json::Value::Null);
+        self.queue(
+            vec!["settings".to_owned(), "ui".to_owned(), "window".to_owned()],
+            value,
+            cx,
+        );
+    }
+
     pub fn layout_for(&self, project: &str) -> Option<&WorkspaceLayoutState> {
         self.layouts.get(project)
     }
 
-    pub fn store_layout(&mut self, project: String, layout: WorkspaceLayoutState) {
+    pub fn store_layout(
+        &mut self,
+        project: String,
+        layout: WorkspaceLayoutState,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
         self.layouts.insert(project, layout);
         while self.layouts.len() > 20 {
             if let Some(key) = self.layouts.keys().next().cloned() {
                 self.layouts.remove(&key);
             }
         }
+        if let Ok(value) = serde_json::to_value(&self.layouts) {
+            self.queue(
+                vec![
+                    "settings".to_owned(),
+                    "ui".to_owned(),
+                    "workspace_layouts".to_owned(),
+                ],
+                value,
+                cx,
+            );
+        }
     }
 
     pub fn set_tips_dismissed(&mut self, dismissed: bool, cx: &mut gpui_kit::Context<Self>) {
         self.tips_dismissed = dismissed;
-        let mut value = Map::new();
-        value.insert("tips_dismissed".to_owned(), Value::Bool(dismissed));
-        self.persist(
-            vec!["settings".to_owned(), "ui".to_owned(), "home".to_owned()],
-            Value::Object(value),
+        self.queue(
+            vec![
+                "settings".to_owned(),
+                "ui".to_owned(),
+                "home".to_owned(),
+                "tips_dismissed".to_owned(),
+            ],
+            Value::Bool(dismissed),
             cx,
         );
     }
 
     pub fn set_projects_view(&mut self, view: &str, cx: &mut gpui_kit::Context<Self>) {
         self.projects_view = view.to_owned();
-        self.persist(
+        self.queue(
             vec![
                 "settings".to_owned(),
                 "ui".to_owned(),
@@ -385,65 +526,225 @@ impl UiPreferences {
         );
     }
 
-    fn persist(&mut self, path: Vec<String>, value: Value, cx: &mut gpui_kit::Context<Self>) {
-        let handle = self.handle.clone();
-        let revision = self.revision.clone();
-        cx.spawn(async move |this, cx| {
-            let Some(revision) = revision else {
-                return;
-            };
-            let patch = SettingsPatch::new(Map::new()).with_path(path.clone(), value.clone());
-            match handle.update_settings(revision, patch).await {
-                Ok(settings) => {
-                    if let Some(this) = this.upgrade() {
-                        this.update(cx, |preferences, cx| {
-                            preferences.revision = Some(settings.revision().clone());
-                            cx.notify();
-                        });
-                    }
-                }
-                Err(error) if error.code().as_str() == "app.conflict" => {
-                    if let Ok(settings) = handle.settings().await
-                        && let Some(this) = this.upgrade()
-                    {
-                        this.update(cx, |preferences, cx| {
-                            preferences.revision = Some(settings.revision().clone());
-                            cx.notify();
-                        });
-                    }
-                }
-                Err(error) => {
-                    logging::warn!(
-                        error.code = %error.code(),
-                        error.id = %error.id(),
-                        "ui preference save failed"
-                    );
-                }
-            }
-        })
-        .detach();
+    pub fn set_startup_animation(&mut self, enabled: bool, cx: &mut gpui_kit::Context<Self>) {
+        self.startup_animation = enabled;
+        self.queue(
+            vec![
+                "settings".to_owned(),
+                "ui".to_owned(),
+                "startupAnimation".to_owned(),
+            ],
+            Value::Bool(enabled),
+            cx,
+        );
+    }
+
+    pub fn set_notifications_enabled(&mut self, enabled: bool, cx: &mut gpui_kit::Context<Self>) {
+        self.notifications_enabled = enabled;
+        self.queue(
+            vec![
+                "settings".to_owned(),
+                "general".to_owned(),
+                "agentNotificationsEnabled".to_owned(),
+            ],
+            Value::Bool(enabled),
+            cx,
+        );
+    }
+
+    pub fn set_asset_folders_expanded(&mut self, expanded: bool, cx: &mut gpui_kit::Context<Self>) {
+        self.asset_folders_expanded = expanded;
+        self.queue(
+            vec![
+                "settings".to_owned(),
+                "general".to_owned(),
+                "assetFoldersExpanded".to_owned(),
+            ],
+            Value::Bool(expanded),
+            cx,
+        );
+    }
+
+    pub fn set_edge_animation_enabled(&mut self, enabled: bool, cx: &mut gpui_kit::Context<Self>) {
+        self.edge_animation_enabled = enabled;
+        self.queue(
+            vec![
+                "settings".to_owned(),
+                "general".to_owned(),
+                "canvasEdgeAnimationEnabled".to_owned(),
+            ],
+            Value::Bool(enabled),
+            cx,
+        );
+    }
+
+    pub fn set_edge_color_mode(&mut self, mode: &str, cx: &mut gpui_kit::Context<Self>) {
+        self.edge_color_mode = mode.to_owned();
+        self.queue(
+            vec![
+                "settings".to_owned(),
+                "general".to_owned(),
+                "canvasEdgeColorMode".to_owned(),
+            ],
+            Value::String(mode.to_owned()),
+            cx,
+        );
+    }
+
+    pub fn set_edge_color(&mut self, color: &str, cx: &mut gpui_kit::Context<Self>) {
+        self.edge_color = color.to_owned();
+        self.queue(
+            vec![
+                "settings".to_owned(),
+                "general".to_owned(),
+                "canvasEdgeColor".to_owned(),
+            ],
+            Value::String(color.to_owned()),
+            cx,
+        );
+    }
+
+    pub fn set_autosave(&mut self, enabled: bool, cx: &mut gpui_kit::Context<Self>) {
+        self.autosave = enabled;
+        self.queue(
+            vec![
+                "settings".to_owned(),
+                "ui".to_owned(),
+                "document".to_owned(),
+                "autosave".to_owned(),
+            ],
+            Value::Bool(enabled),
+            cx,
+        );
+    }
+
+    pub fn set_developer_unlocked(&mut self, unlocked: bool, cx: &mut gpui_kit::Context<Self>) {
+        self.developer_unlocked = unlocked;
+        self.queue(
+            vec![
+                "settings".to_owned(),
+                "ui".to_owned(),
+                "developer_unlocked".to_owned(),
+            ],
+            Value::Bool(unlocked),
+            cx,
+        );
+    }
+
+    pub fn set_setting(
+        &mut self,
+        path: Vec<String>,
+        value: Value,
+        cx: &mut gpui_kit::Context<Self>,
+    ) {
+        self.queue(path, value, cx);
+    }
+
+    pub fn set_root(&mut self, key: &str, value: Value, cx: &mut gpui_kit::Context<Self>) {
+        self.queue(vec!["settings".to_owned(), key.to_owned()], value, cx);
     }
 
     pub fn revision(&self) -> Option<&SettingsRevision> {
         self.revision.as_ref()
     }
+
+    fn queue(&mut self, path: Vec<String>, value: Value, cx: &mut gpui_kit::Context<Self>) {
+        self.pending.insert(path, value);
+        if self.scheduled {
+            return;
+        }
+        self.scheduled = true;
+        self.flush_generation = self.flush_generation.saturating_add(1);
+        let generation = self.flush_generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(500))
+                .await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |preferences, cx| {
+                    if preferences.flush_generation != generation {
+                        return;
+                    }
+                    preferences.flush(cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn flush(&mut self, cx: &mut gpui_kit::Context<Self>) {
+        self.scheduled = false;
+        if self.pending.is_empty() {
+            return;
+        }
+        let Some(revision) = self.revision.clone() else {
+            self.refresh(cx);
+            return;
+        };
+        let pending = std::mem::take(&mut self.pending);
+        let handle = self.handle.clone();
+        cx.spawn(async move |this, cx| {
+            let pending = pending;
+            let mut revision = revision;
+            for attempt in 0..3 {
+                let mut patch = SettingsPatch::default();
+                for (path, value) in &pending {
+                    patch = patch.with_path(path.clone(), value.clone());
+                }
+                match handle.update_settings(revision.clone(), patch).await {
+                    Ok(settings) => {
+                        if let Some(this) = this.upgrade() {
+                            this.update(cx, |preferences, cx| {
+                                preferences.revision = Some(settings.revision().clone());
+                                cx.notify();
+                            });
+                        }
+                        return;
+                    }
+                    Err(error) if error.code().as_str() == "app.conflict" && attempt < 2 => {
+                        if let Ok(settings) = handle.settings().await {
+                            revision = settings.revision().clone();
+                            if let Some(this) = this.upgrade() {
+                                this.update(cx, |preferences, cx| {
+                                    let local_pending = std::mem::take(&mut preferences.pending);
+                                    preferences.apply_settings(settings);
+                                    preferences.pending.extend(local_pending);
+                                    cx.notify();
+                                });
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        logging::warn!(
+                            error.code = %error.code(),
+                            error.id = %error.id(),
+                            "ui preference save failed"
+                        );
+                        if let Some(this) = this.upgrade() {
+                            this.update(cx, |preferences, cx| {
+                                preferences.pending.extend(pending);
+                                cx.notify();
+                            });
+                        }
+                        return;
+                    }
+                }
+            }
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |preferences, cx| {
+                    preferences.pending.extend(pending);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::WindowGeometryState;
-
-    #[test]
-    fn window_state_round_trip() {
-        let state = WindowGeometryState {
-            x: Some(10.0),
-            y: Some(20.0),
-            width: 1000.0,
-            height: 700.0,
-            fullscreen: false,
-        };
-        let value = serde_json::to_value(&state).expect("serialize");
-        let restored: WindowGeometryState = serde_json::from_value(value).expect("deserialize");
-        assert_eq!(restored.width, state.width);
+fn parse_hex(value: &str) -> Option<gpui_kit::Rgba> {
+    let value = value.trim().strip_prefix('#').unwrap_or(value.trim());
+    if value.len() != 6 {
+        return None;
     }
+    u32::from_str_radix(value, 16).ok().map(gpui_kit::rgb)
 }

@@ -92,7 +92,9 @@
 | [FFmpeg / ffprobe](https://ffmpeg.org/legal.html)、[ffmpeg-next](https://github.com/zmwangx/rust-ffmpeg)、[rsmpeg](https://github.com/larksuite/rsmpeg) | 68,880★ / 12-04 / LGPL 或 GPL 视构建。2,033★ / 11-30 / WTFPL。878★ / 2025-08-24 / MIT。绑定另核对应原生库许可证 | 三平台的具体构建、编解码器和加速能力分别核对 | 首阶段用可执行文件探测、预览和导出。只有定位、同步或多节点预览达不到基线目标时才实测绑定的收益与发布成本。 |
 | [wgpu](https://github.com/gfx-rs/wgpu) | 18,706★，12-04 推送，MIT 或 Apache-2.0 | macOS Metal、Windows DX12、Linux Vulkan 等，本项目需验证选定的实际后端 | `scene` 先通过有界异步读回建立多节点性能基线。针对各自窗口后端验证纹理交接、同步及资源生命周期，再按平台评估零拷贝。 |
 | [Bevy](https://github.com/bevyengine/bevy)、[rerecast](https://github.com/janhohenheim/rerecast)、[polyanya](https://github.com/vleue/polyanya)、[vleue_navigator](https://github.com/vleue/vleue_navigator)、[dodgy_2d](https://github.com/andriyDev/dodgy) | 50,199★ / 12-04。188★ / 11-15。532★ / 11-09。507★ / 10-27。39★ / 03-09。均 MIT 或 Apache-2.0 | Bevy 桌面三平台与生态版本并行验证，导航和避让为 Rust 实现 | 在独立轨道对照真实场景，验证 glTF、寻路、避让、三平台独立窗口、场景与画布保存顺序。 |
-| [cargo-packager / updater](https://github.com/crabnebula-dev/cargo-packager) | 516★，12-03 推送，MIT 或 Apache-2.0 | NSIS、DMG、deb、AppImage；按 §3.2 验证安装和更新产物 | 以平台包和签名更新的安装、升级及数据保留测试为准。 |
+| [cargo-packager / updater](https://github.com/crabnebula-dev/cargo-packager) | 516★，12-03 推送，MIT 或 Apache-2.0 | NSIS、DMG、deb、AppImage；按 §3.2 验证安装和更新产物 | 以平台包和签名更新的安装、升级及数据保留测试为准。2026-12-08 锁定 `cargo-packager-updater 0.2.3`，仅 `app` 使用；本地签名夹具验证清单、下载、签名拒绝和失败保留旧版本。 |
+| [interprocess](https://crates.io/crates/interprocess) | 2026-12-08 核查：`2.4.11`，0BSD OR Apache-2.0，rust-version 1.75 | Unix 本地套接字、Windows 命名管道；同一 OS 用户 | 仅 `ui` 用于单实例：每用户端点、有界类型化启动请求、首实例竞争、接收确认与超时；不使用 TCP 监听。 |
+| [keyring](https://crates.io/crates/keyring) | 2026-12-08 核查：`4.2.0`，MIT OR Apache-2.0，rust-version 1.88 | macOS Keychain、Windows Credential Manager、Linux Secret Service | 仅 `app` 用于供应商 API Key；设置只存 `apiKeyRef`，凭据库失败返回稳定错误，不回退明文。测试使用内存替身。 |
 | [rfd](https://github.com/PolyMeilex/rfd) | 2026-12-08 核查：`0.18.0`，~856★，MIT | macOS（AppKit）、Windows（COM）、Linux（XDG Portal / GTK3）原生异步文件对话框 | 供 `ui` 实现 `Dialogs`（目录、文件、保存位置）；在三平台验证异步对话框不阻塞 GPUI 事件循环。 |
 
 各模块规格列出其基础候选和用法。例如 `tokio`、`reqwest`、`serde`、`thiserror` 用于通用运行时和数据，`cpal`、`symphonia`、`rubato` 用于音频，`rust-i18n`（锁文件 `4.2.4`）用于文案，`image`（锁文件 `0.25.10`）用于位图解码与缩略图缩放，`chromiumoxide`、`scraper`、`htmd` 用于连接器。这些依赖随对应模块原型一起复核和锁定。`agent` 的日历调度使用 `chrono` 0.4 与 `chrono-tz` 0.10 读取 IANA 时区，夏令时跳过与回拨按 [agent](modules/agent.md#自动化调度认领与恢复) 的固定样本验收。
@@ -118,15 +120,15 @@
 
 首装、更新支持范围分别以构建产物和端到端测试为准。按发布版本与架构生成清单，校验签名后更新。上述更新形状对应 updater 0.2.3 的实际安装入口。Windows 和 Linux 入口直接写入已校验的载荷，macOS 入口解包 gzip/tar。更换 updater 版本时重新核对产物和签名格式。 [cargo-packager](https://docs.rs/crate/cargo-packager/latest/source/README.md) · [cargo-packager-updater 0.2.3](https://docs.rs/crate/cargo-packager-updater/0.2.3)
 
-`workspace` 经打开的数据根处理发现与写入。`OPENFLOW_DATA_DIR` 的显式选择优先，无法打开时保留错误信息。自动发现检查下面的旧路径，发现的目录仍须通过身份、普通目录和权限检查。
+`workspace` 经打开的数据根处理写入。默认目录是下表的目标默认路径，显式 `--data-dir` 只接受绝对路径并优先；开发构建需要仓库 `data/` 时显式传入。不自动探测、复制或迁移旧安装旁 `data/`：既有文件保持原状，用户可显式指定数据根并打开项目，「关于」显示 `StoragePaths` 的实际结果。
 
-| 平台 | 目标默认路径 | 旧路径发现（`master`） |
+| 平台 | 目标默认路径 | 旧路径（仅兼容参考，不自动探测） |
 |---|---|---|
 | Windows | `%LOCALAPPDATA%/Openflow/data` | 安装根的 `data/`。`apps/desktop/installer/installer.nsi` 记录 `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\local.openflow.desktop.stable` 的 `openflowInstallDirectory`，以及 `openflow.ini` 的 `[application]` 节，默认安装根是 `%LOCALAPPDATA%/local.openflow.desktop/stable`。 |
 | macOS | `~/Library/Application Support/Openflow` | 旧 `.app` 同级的 `data/`。依据 `apps/desktop/src/index.ts` 的 `installDirectory` / `dataDirectory` 与 `apps/desktop/scripts/packageMacPkg.ts` 的 `/Applications` 安装位置。 |
 | Linux | `${XDG_DATA_HOME:-$HOME/.local/share}/openflow/data` | 与上方目标路径一致。`apps/desktop/src/linuxLauncher.ts` 接受绝对且非根目录的 `XDG_DATA_HOME`。 |
 
-只发现旧目录时，若可写可按用户选择原地使用。如果旧路径不可写，可由用户选择复制，经 `workspace` 校验后发布并保留源。新旧目录不同且同时存在时各自完整保留，用户显式选择使用哪一份。更新、卸载、签名失败与更新中止均须验证数据保留。项目列表中的项目目录独立于应用数据根，继续按各自路径打开。
+更新、卸载、签名失败与更新中止均须验证数据保留。项目列表中的项目目录独立于应用数据根，继续按各自路径打开。
 
 ### 3.3 自研控件的参考项目
 

@@ -48,7 +48,11 @@ async fn text_provider_settings_preserve_fields_and_reject_invalid_config() {
         .expect("settings");
     assert_eq!(settings_value["ui"]["theme"], "dark");
     assert_eq!(settings_value["customProviders"][0]["id"], "openai");
-    assert!(settings_value["customProviders"][0].get("apiKey").is_some());
+    assert!(settings_value["customProviders"][0].get("apiKey").is_none());
+    assert_eq!(
+        settings_value["customProviders"][0]["apiKeyRef"],
+        "keyring:v1:text-provider:openai"
+    );
 
     let settings = handle.settings().await.expect("settings");
     let replaced = handle

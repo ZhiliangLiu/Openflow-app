@@ -29,3 +29,72 @@ connectors.a2a.disconnect:
 connectors.approval.binary_caveat:
   en: 'Approval covers this configuration digest only and does not cover later changes to external executables.'
   zh-CN: '此授权仅覆盖当前配置摘要，不覆盖外部可执行文件后续内容变化。'
+connectors.browser.title:
+  en: 'Browser'
+  zh-CN: '浏览器'
+connectors.mcp.delete_body:
+  en: 'This removes the connector and its stored configuration.'
+  zh-CN: '将删除该连接器及其保存的配置。'
+connectors.mcp.enabled:
+  en: 'Enabled'
+  zh-CN: '已启用'
+connectors.mcp.running:
+  en: 'Running'
+  zh-CN: '运行中'
+connectors.mcp.stopped:
+  en: 'Stopped'
+  zh-CN: '已停止'
+connectors.mcp.import:
+  en: 'Import JSON'
+  zh-CN: '导入 JSON'
+connectors.mcp.import_json:
+  en: 'Import MCP JSON'
+  zh-CN: '导入 MCP JSON'
+connectors.saved:
+  en: 'Connector settings saved'
+  zh-CN: '连接器设置已保存'
+connectors.web_search.title:
+  en: 'Web search'
+  zh-CN: '网页搜索'
+connectors.web_search.deepseek_ready:
+  en: 'DeepSeek key configured'
+  zh-CN: 'DeepSeek 密钥已配置'
+connectors.web_search.deepseek_missing:
+  en: 'DeepSeek key not configured'
+  zh-CN: 'DeepSeek 密钥未配置'
+connectors.web_fetch.title:
+  en: 'Web fetch'
+  zh-CN: '网页抓取'
+connectors.approval.title:
+  en: 'Connector authorization'
+  zh-CN: '连接器授权'
+connectors.approval.process_launch:
+  en: 'Allow launching the configured MCP process.'
+  zh-CN: '允许启动已配置的 MCP 进程。'
+connectors.approval.non_loopback:
+  en: 'Allow connecting to a non-loopback HTTP endpoint.'
+  zh-CN: '允许连接非回环 HTTP 端点。'
+connectors.approval.bundle_install:
+  en: 'Install this MCP bundle.'
+  zh-CN: '安装此 MCP 包。'
+connectors.approval.bundle_removal:
+  en: 'Remove this MCP bundle.'
+  zh-CN: '移除此 MCP 包。'
+connectors.approval.runtime_probe:
+  en: 'Allow probing the configured runtime.'
+  zh-CN: '允许探测已配置的运行时。'
+connectors.approval.agent_command:
+  en: 'Allow the Agent to run this command.'
+  zh-CN: '允许 Agent 运行此命令。'
+connectors.approval.agent_patch:
+  en: 'Apply this patch.'
+  zh-CN: '应用此补丁。'
+connectors.approval.generation_cost:
+  en: 'Approve this generation cost.'
+  zh-CN: '批准此生成费用。'
+connectors.approval.approve:
+  en: 'Approve'
+  zh-CN: '批准'
+connectors.approval.deny:
+  en: 'Deny'
+  zh-CN: '拒绝'

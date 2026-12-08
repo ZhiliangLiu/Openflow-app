@@ -59,3 +59,9 @@ file_tree.delete.title:
 file_tree.delete.confirm:
   en: 'Delete'
   zh-CN: '删除'
+file_tree.assets.empty:
+  en: 'No assets in this project'
+  zh-CN: '此项目暂无素材'
+file_tree.outline.empty:
+  en: 'No headings in this document'
+  zh-CN: '此文档没有标题'

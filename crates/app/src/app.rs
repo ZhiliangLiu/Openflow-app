@@ -4,6 +4,7 @@ mod asset_library;
 mod canvas_run;
 mod canvas_slot;
 pub mod contracts;
+mod credentials;
 mod directories;
 mod documents;
 mod media_generation;
@@ -20,6 +21,7 @@ mod save;
 mod startup;
 mod tasks;
 mod text_search;
+mod updates;
 mod watcher;
 
 #[cfg(feature = "test-support")]

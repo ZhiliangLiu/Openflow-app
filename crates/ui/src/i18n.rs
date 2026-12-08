@@ -3,6 +3,8 @@ use std::collections::BTreeMap;
 use app::{AppError, ParamValue, StageCode};
 use serde_json::Value;
 
+use gpui_kit::component::WindowExt;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LocalePreference {
     #[default]
@@ -31,6 +33,20 @@ pub fn apply_locale(preference: LocalePreference, system_locale: Option<&str>) -
     };
     rust_i18n::set_locale(locale);
     locale
+}
+
+pub fn notify_async_error(cx: &mut gpui_kit::AsyncApp, error: &AppError) {
+    let message = localize_error(error).message;
+    cx.update(|cx| {
+        let Some(window) = cx.active_window() else {
+            return;
+        };
+        if let Err(window_error) = window.update(cx, |_, window, cx| {
+            window.push_notification(message, cx);
+        }) {
+            logging::warn!(reason = ?window_error, "error notification window unavailable");
+        }
+    });
 }
 
 pub fn locale_from_setting(value: Option<&str>) -> LocalePreference {

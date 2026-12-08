@@ -129,34 +129,32 @@ pub(crate) fn provider_values_from_settings(handle: &AppHandle) -> Vec<Value> {
         return Vec::new();
     };
     let snapshot = store.snapshot();
-    if let Some(items) = snapshot
+    let values = if let Some(items) = snapshot
         .get("settings")
         .and_then(|settings| settings.get("customProviders"))
         .and_then(Value::as_array)
     {
-        return items.clone();
-    }
-    if let Some(items) = snapshot.get("customProviders").and_then(Value::as_array) {
-        return items.clone();
-    }
-    if let Some(items) = snapshot.get("providers").and_then(Value::as_array) {
-        return items.clone();
-    }
-    if let Some(items) = snapshot
+        items.clone()
+    } else if let Some(items) = snapshot.get("customProviders").and_then(Value::as_array) {
+        items.clone()
+    } else if let Some(items) = snapshot.get("providers").and_then(Value::as_array) {
+        items.clone()
+    } else if let Some(items) = snapshot
         .get("ai")
         .and_then(|ai| ai.get("providers"))
         .and_then(Value::as_array)
     {
-        return items.clone();
-    }
-    if let Some(items) = snapshot
+        items.clone()
+    } else if let Some(items) = snapshot
         .get("stores")
         .and_then(|stores| stores.get("openflow.providers"))
         .and_then(Value::as_array)
     {
-        return items.clone();
-    }
-    Vec::new()
+        items.clone()
+    } else {
+        Vec::new()
+    };
+    crate::provider_settings::hydrate_text_provider_values(handle, values)
 }
 
 fn resolve_provider(

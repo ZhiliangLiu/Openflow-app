@@ -377,6 +377,14 @@ GPUI 的执行器不在 Tokio 运行时内。`tokio::spawn`、`spawn_blocking`�
 
 关闭时先停止接收新工作，停止调度并取消可取消的活动任务。限时等待终态和检查点，尚待确认的付费结果保留检查点。下次启动重建可恢复状态，供应商网络恢复通过 `resume_generation` 显式发起。遇到保存失败时返回错误并保留会话，调用方可处置后重试。关闭时先关闭连接器：停止新派发，经 `McpClient::close` 与 `BrowserClient::shutdown` 在期限内回收子进程。项目切换同样对旧项目作用域的浏览器所有者调用 `close_owner`，并使其浏览器视图句柄失效。关闭业务模块之后在后台有界 `flush` 日志，按 [logging](logging.md) 的结果区分完整写入、降级和超时，再释放日志 guard。
 
+### 数据目录、凭据与更新
+
+默认数据目录是平台标准用户目录：macOS `$HOME/Library/Application Support/Openflow`，Windows `%LOCALAPPDATA%\Openflow\data`，Linux `${XDG_DATA_HOME:-$HOME/.local/share}/openflow/data`。显式 `--data-dir` 只接受绝对路径并优先于默认值；开发构建需要仓库 `data/` 时由启动方显式传入。不探测、复制或迁移 Toonflow 或旧安装旁 `data/`；既有文件保持原状，用户可显式指定数据根并打开项目。`StoragePaths` 返回实际数据、安装与日志目录，启动方和「关于」直接显示该结果。
+
+供应商 API Key 由 `app` 写入系统凭据库。`settings.json` 的文本与媒体供应商条目只保存 `apiKeyRef`（`keyring:v1:text-provider:<id>` / `keyring:v1:media-provider:<id>`）；读取时经 `CredentialStore` 取回，运行路径使用内存中的 `Secret`。凭据库不可用返回 `app.credential_store_unavailable`，绝不把密钥回退写入设置。旧数据中的明文 `apiKey` 在读取时继续可用，在该供应商首次成功保存时迁入凭据库并改写为引用。
+
+更新渠道、当前版本、更新端点和签名公钥由构建期元数据注入。`app` 启动后由 UI 触发检查；支持的渠道使用 `cargo-packager-updater` 的清单、下载和 minisign 签名校验，`.deb` 不提供应用内更新，开发构建显示无更新源。更新检查、下载和安装都是后台任务，可通过 `TaskHandle` 取消；失败保留当前安装与版本，状态经 `AppEvent::UpdateChanged` 发布。生产签名密钥、发布清单与安装产物不属于本轮验收。
+
 ### 降级与失败
 
 项目监听、启动时恢复上次项目或读取设置失败，通过 `CapabilityUnavailable` 降级，并保留在当前能力快照中。日志初始化失败不阻止启动：应用在没有日志的情况下继续，能力快照登记 `app.logging_unavailable`，并调用 `logging::record_startup_failure` 向启动记录目录写入启动失败文件（文件名、内容与覆盖规则见 [logging](logging.md#启动失败文件)）。启动记录目录在日志初始化前由 `startup_directory(environment)` 解析（macOS `$HOME/Library/Application Support/Openflow Startup`，Windows `%LOCALAPPDATA%\Openflow\startup`，Linux `$XDG_STATE_HOME/openflow/startup` 或 `$HOME/.local/state/openflow/startup`）。写入失败只记入能力快照。`workspace` 无法打开项目时保留无项目状态并提示原因。设置缺失以初始值正常启动。设置损坏显示 `workspace.settings_corrupt`，原件留在原路径，应用可用临时默认设置运行并暂停持久化。权限和其他读取失败分别显示其 IO 错误，等恢复后重开。全局设置和项目登记的更新经 [workspace](workspace.md#设置文件与项目列表) 合并保存。
@@ -506,6 +514,9 @@ pub enum AppEvent {
     CanvasCheckFailed { canvas: CanvasId, error: AppError },
     ExternalChange { path: WorkspacePath, change: Option<ExternalFileChange> },
     CapabilityUnavailable(AppError),
+    UpdateChanged {
+        status: UpdateStatus,
+    },
 }
 
 #[non_exhaustive]
@@ -563,10 +574,14 @@ impl AppHandle {
     pub async fn update_settings(&self, expected: SettingsRevision, patch: SettingsPatch) -> Result<Settings, AppError>;
 
     pub async fn connector_settings(&self) -> Result<ConnectorSettingsSnapshot, AppError>;
-    pub async fn apply_connector_settings(&self, expected: ConnectorSettingsRevision, change: ConnectorSettingsChange) -> Result<ConnectorSettingsSnapshot, AppError>;
+    pub async fn apply_connector_command(&self, expected: ConnectorSettingsRevision, command: ConnectorSettingsCommand) -> Result<ConnectorSettingsSnapshot, AppError>;
     pub fn start_connector_operation(&self, operation: ConnectorOperation) -> Result<TaskHandle<ConnectorOperationResult>, AppError>;
     pub fn connector_operation_result(&self, task: &TaskId) -> Result<Option<ConnectorOperationResult>, AppError>;
     pub async fn watch_connector_browser(&self, session: BrowserSessionId) -> Result<ConnectorBrowserView, AppError>;
+    pub fn update_status(&self) -> UpdateStatus;
+    pub fn check_update(&self) -> Result<TaskHandle<UpdateStatus>, AppError>;
+    pub fn download_update(&self) -> Result<TaskHandle<UpdateStatus>, AppError>;
+    pub fn install_update(&self) -> Result<TaskHandle<UpdateStatus>, AppError>;
     pub fn logs(&self) -> LogsHandle;
 }
 
@@ -647,10 +662,32 @@ pub enum TaskState {
     Interrupted,
     ResultUnknown(AppError),
 }
+
+pub trait CredentialStore: Send + Sync {
+    fn get(&self, key: &CredentialKey) -> Result<Option<Secret<String>>, AppError>;
+    fn set(&self, key: &CredentialKey, secret: &Secret<String>) -> Result<(), AppError>;
+    fn delete(&self, key: &CredentialKey) -> Result<(), AppError>;
+}
+
+#[non_exhaustive]
+pub enum UpdateStatus {
+    Unavailable { channel: String, reason: String },
+    PackageManager { channel: String },
+    Idle { channel: String, checked_at_ms: Option<u64> },
+    Checking { channel: String },
+    UpToDate { channel: String, version: String, checked_at_ms: u64 },
+    Available { channel: String, version: String, notes: Option<String> },
+    Downloading { channel: String, version: String, received: u64, total: Option<u64> },
+    Downloaded { channel: String, version: String },
+    Installing { channel: String, version: String },
+    Failed { channel: String, error: AppError },
+}
 ```
 
 - `TaskSnapshot` 提供最新进度、取消状态和终态摘要。`Failed` 与 `ResultUnknown` 携带 `AppError`。`PendingQuestion` 和 `PendingApproval` 提供请求 ID、所属对象及表单或审批内容。`CanvasSaveState` 提供画布 ID、当前编辑是否未保存、最近保存错误及已核实的外部变更。变更事件中 `None` 表示此前的变更提示已清除，重订阅可从快照读取最新状态。
-- 五个连接器方法的参数、失败边界和 `ConnectorOperationResult` 由 [connectors](connectors.md#宿主装配契约) 定义，`app` 在此列出并实现；其中 `ConnectorOperation` 另含 `ImportLegacySettings`，结果另含 `LegacyImport(LegacyImportReport)`。
+- 五个连接器方法的参数、失败边界和 `ConnectorOperationResult` 由 [connectors](connectors.md#宿主装配契约) 定义，`app` 在此列出并实现；其中 `ConnectorOperation` 另含 `ImportLegacySettings`，结果另含 `LegacyImport(LegacyImportReport)`。`ConnectorSettingsSnapshot::view()` 返回不含凭据的类型化投影；UI 通过 `ConnectorSettingsCommand` 修改 MCP 服务、A2A 登记、浏览器、搜索与抓取设置，不组装 `connectors` 私有 JSON。`ConnectorSettingsChange` 保留给内部迁移与契约测试。
+- `CredentialStore` 是 `app` 持有的系统凭据后端端口；默认实现使用 `keyring`，`TestAppHarness` 注入内存替身。供应商密钥只以 `apiKeyRef` 出现在设置中。
+- `UpdateStatus`、`UpdateConfig` 与三个更新任务入口见[数据目录、凭据与更新](#数据目录凭据与更新)；`Cargo.toml` 的构建期变量提供渠道、端点与公钥。
 - `TaskHandle<T>` 是所有长任务入口的统一返回；`send_agent_message`、`generate`、`clone_project`、`export_project` 与连接器操作都返回它，其中 `T` 为各自的输出类型。
 - `update_settings` 与 `apply_connector_settings` 使用调用方观察到的修订。修订发生变化时返回 `app.conflict`，此次更新不写入。`SettingsPatch` 支持经 `with_value` 写入单段根键（保持向后兼容），以及经 `with_path` 写入多段嵌套路径（如 `["settings", "ui", "theme"]`）。先按 `values()` 的迭代顺序应用根键，再按 `paths()` 的添加顺序应用嵌套路径。经 [`SettingsStore::set_many_if`](workspace.md#设置文件与项目列表) 一次提交，保留无关字段。`with_path` 的空路径或空路径段，以及路径中的非对象中间段，均返回 `workspace.invalid_settings_value`，整个补丁不写入。空补丁仍核对磁盘修订。
 - `resume_generation` 按既有任务 ID 查询、校验产物或恢复附加。并发请求共享已运行的恢复任务。无恢复证据时返回 `app.task_not_resumable`，保留结果未知状态。
@@ -1525,6 +1562,10 @@ impl AppHandle {
 | `app.invalid_chat_image` | 聊天图片不是受支持的位图格式或超过大小限制 |
 | `app.approval_not_found`、`app.invalid_approval_decision` | 审批 ID 不存在或已结束；答复不属于该审批允许的选项 |
 | `app.connector_operation_unavailable`、`app.connectors_invalid_settings` | 连接器操作在当前装配下不可用；连接器设置内容无法解析 |
+| `app.credential_store_unavailable`、`app.invalid_credential_reference` | 系统凭据库不可用或凭据引用无效 |
+| `app.update_source_unavailable`、`app.update_source_invalid`、`app.update_not_available`、`app.update_failed` | 更新源未配置或不合法、没有待安装更新、检查/下载/安装失败 |
+| `app.credential_store_unavailable`、`app.invalid_credential_reference` | 系统凭据库不可用或密钥引用格式无效；设置不写入明文 |
+| `app.update_source_unavailable`、`app.update_source_invalid`、`app.update_not_available`、`app.update_failed` | 构建未提供更新源、更新源或公钥无效、没有可安装的已检查更新，或检查、下载、签名校验、安装失败 |
 | `app.legacy_provider_invalid`、`app.legacy_provider_confirmation_required` | 旧 `.ts` 媒体供应商文件名或目录无效；删除旧供应商文件的确认与文件名不一致 |
 | `app.project_changed`、`app.edit_target_not_found`、`app.file_too_large`、`app.invalid_utf8` | 项目在操作期间已切换；要替换的原文不在文件中；读取的文件或引用文本超过上限；文件或个性化文档不是合法 UTF-8 文本 |
 | `app.unsupported_text_encoding` | 文档不是可解码的文本，原文件未改动 |
@@ -1616,6 +1657,5 @@ impl AppHandle {
 ## 待定问题
 
 - **未保存内容的恢复副本**位置与格式：属于用户数据，写入须经 `workspace`；建议放项目的 `.openflow/recovery/`（待所有者确认目录约定）。恢复副本尚未纳入本规格的数据格式与任何保存语义。
-- **数据目录的默认位置**（所有者问题）：旧版在 macOS 与 Windows 使用安装目录旁的 `data`，Linux 使用 `<appData>/openflow/data`，`OPENFLOW_DATA_DIR` 优先。选项：保留旧位置，旧用户原地打开（建议，符合“能打开旧数据”）；或改用各平台标准用户数据目录并提供一次性复制。依赖 `ui` 启动方构造 `AppConfig`。
 - **协议链接 `openflow://`**：平台注册、启动参数转发与首页就绪前的入口队列由 `ui` 负责。插件安装链接的业务校验与确认随插件装配由 `app` 提供。
 - **TrumanMap 与主应用的装配方式**见 [TrumanMap 窗口方案](trumanmap.md#进程与窗口)。

@@ -537,6 +537,15 @@ impl AppHandle {
         .await
     }
 
+    pub async fn reveal_storage_path(&self, path: PathBuf) -> Result<(), AppError> {
+        let paths = self.storage_paths();
+        if !path.starts_with(paths.data()) && !path.starts_with(paths.logs()) {
+            return Err(app_error("app.invalid_path"));
+        }
+        let port = self.0.ports.file_manager().cloned();
+        file_manager::reveal(port.as_ref(), path).await
+    }
+
     pub async fn import_chat_image(&self, url: &str) -> Result<ImportedImage, AppError> {
         let handle = self.clone();
         let url = url.to_owned();

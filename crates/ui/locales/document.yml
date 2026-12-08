@@ -71,3 +71,24 @@ doc.search.over_cap_excluded:
 doc.rich_unavailable:
   en: 'Rich text editing is unavailable for this document; use the source view.'
   zh-CN: '此文档暂不支持富文本编辑，请使用原文视图。'
+doc.search.run:
+  en: 'Search'
+  zh-CN: '搜索'
+doc.search.running:
+  en: 'Searching…'
+  zh-CN: '搜索中…'
+doc.search.replacing:
+  en: 'Replacing…'
+  zh-CN: '替换中…'
+doc.search.matches:
+  en: '%{count} matches'
+  zh-CN: '%{count} 处匹配'
+doc.search.replaced:
+  en: 'Replaced %{matches} matches in %{files} files'
+  zh-CN: '已在 %{files} 个文件中替换 %{matches} 处'
+doc.empty.no_document:
+  en: 'No document open'
+  zh-CN: '未打开文档'
+doc.search.open:
+  en: 'Open'
+  zh-CN: '打开'

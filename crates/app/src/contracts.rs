@@ -1,9 +1,11 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 
+use serde::Deserialize;
 use serde_json::{Map, Value};
 use tokio::sync::broadcast;
 
@@ -30,7 +32,7 @@ pub use connectors::{
     BrowserInputTarget, BrowserSessionId, BrowserState, McpBundleDigest, McpBundlePreview,
     McpBundleRuntime, McpBundleRuntimeKind, McpServerId, McpTestReport, McpTool,
 };
-pub use logging::{FlushOutcome, LogConfig, LogHandle};
+pub use logging::{FlushOutcome, LogConfig, LogHandle, Secret};
 pub use providers::{
     AudioReference, AudioRequest, DiscoveredModel, GeneratedMedia, ImageRequest, KeyBalance,
     MediaInput, MediaInputSource, MediaProviderConfig, MediaRequest, MediaSelection, MediaSource,
@@ -92,6 +94,8 @@ pub struct AppConfig {
     pub(crate) installation_directory: PathBuf,
     pub(crate) log_config: LogConfig,
     pub(crate) runtime: Option<tokio::runtime::Handle>,
+    pub(crate) credential_store: Option<Arc<dyn CredentialStore>>,
+    pub(crate) update_config: UpdateConfig,
 }
 
 impl AppConfig {
@@ -105,6 +109,8 @@ impl AppConfig {
             installation_directory,
             log_config,
             runtime: None,
+            credential_store: None,
+            update_config: UpdateConfig::from_build(),
         }
     }
 
@@ -113,9 +119,170 @@ impl AppConfig {
         self
     }
 
+    pub fn with_credential_store(mut self, store: Arc<dyn CredentialStore>) -> Self {
+        self.credential_store = Some(store);
+        self
+    }
+
+    pub fn with_update_config(mut self, config: UpdateConfig) -> Self {
+        self.update_config = config;
+        self
+    }
+
     pub(crate) fn runtime(&self) -> Option<&tokio::runtime::Handle> {
         self.runtime.as_ref()
     }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct UpdateConfig {
+    channel: String,
+    endpoint: Option<String>,
+    public_key: Option<String>,
+}
+
+impl UpdateConfig {
+    pub fn new(
+        channel: impl Into<String>,
+        endpoint: Option<String>,
+        public_key: Option<String>,
+    ) -> Self {
+        Self {
+            channel: channel.into(),
+            endpoint: endpoint.filter(|value| !value.trim().is_empty()),
+            public_key: public_key.filter(|value| !value.trim().is_empty()),
+        }
+    }
+
+    pub fn from_build() -> Self {
+        Self::new(
+            option_env!("OPENFLOW_UPDATE_CHANNEL").unwrap_or("dev"),
+            option_env!("OPENFLOW_UPDATE_ENDPOINT").map(str::to_owned),
+            option_env!("OPENFLOW_UPDATE_PUBKEY").map(str::to_owned),
+        )
+    }
+
+    pub fn development() -> Self {
+        Self::new("dev", None, None)
+    }
+
+    pub fn channel(&self) -> &str {
+        &self.channel
+    }
+
+    pub fn endpoint(&self) -> Option<&str> {
+        self.endpoint.as_deref()
+    }
+
+    pub fn public_key(&self) -> Option<&str> {
+        self.public_key.as_deref()
+    }
+
+    pub fn is_configured(&self) -> bool {
+        self.endpoint.is_some() && self.public_key.is_some()
+    }
+
+    pub fn uses_package_manager(&self) -> bool {
+        self.channel.eq_ignore_ascii_case("deb")
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub enum UpdateStatus {
+    Unavailable {
+        channel: String,
+        reason: String,
+    },
+    PackageManager {
+        channel: String,
+    },
+    Idle {
+        channel: String,
+        checked_at_ms: Option<u64>,
+    },
+    Checking {
+        channel: String,
+    },
+    UpToDate {
+        channel: String,
+        version: String,
+        checked_at_ms: u64,
+    },
+    Available {
+        channel: String,
+        version: String,
+        notes: Option<String>,
+    },
+    Downloading {
+        channel: String,
+        version: String,
+        received: u64,
+        total: Option<u64>,
+    },
+    Downloaded {
+        channel: String,
+        version: String,
+    },
+    Installing {
+        channel: String,
+        version: String,
+    },
+    Failed {
+        channel: String,
+        error: AppError,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct CredentialKey(String);
+
+impl CredentialKey {
+    pub fn text_provider(provider: &str) -> Result<Self, AppError> {
+        Self::provider("text-provider", provider)
+    }
+
+    pub fn media_provider(provider: &str) -> Result<Self, AppError> {
+        Self::provider("media-provider", provider)
+    }
+
+    fn provider(prefix: &str, provider: &str) -> Result<Self, AppError> {
+        let valid = !provider.is_empty()
+            && provider.len() <= 160
+            && provider
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'));
+        if !valid {
+            return Err(AppError::new(ErrorCode::from_static(
+                "app.invalid_credential_reference",
+            )));
+        }
+        Ok(Self(format!("{prefix}:{provider}")))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub(crate) fn reference(&self) -> String {
+        format!("keyring:v1:{}", self.0)
+    }
+
+    pub(crate) fn parse_reference(value: &str) -> Option<Self> {
+        let raw = value.strip_prefix("keyring:v1:")?;
+        let (prefix, provider) = raw.split_once(':')?;
+        match prefix {
+            "text-provider" => Self::text_provider(provider).ok(),
+            "media-provider" => Self::media_provider(provider).ok(),
+            _ => None,
+        }
+    }
+}
+
+pub trait CredentialStore: Send + Sync {
+    fn get(&self, key: &CredentialKey) -> Result<Option<Secret<String>>, AppError>;
+    fn set(&self, key: &CredentialKey, secret: &Secret<String>) -> Result<(), AppError>;
+    fn delete(&self, key: &CredentialKey) -> Result<(), AppError>;
 }
 
 pub type PortFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -509,6 +676,9 @@ pub enum AppEvent {
         change: Option<ExternalFileChange>,
     },
     CapabilityUnavailable(AppError),
+    UpdateChanged {
+        status: UpdateStatus,
+    },
     TaskChanged {
         task: TaskSnapshot,
     },
@@ -1157,10 +1327,17 @@ impl fmt::Display for ConnectorSettingsRevision {
     }
 }
 
+pub fn mcp_server_id_from_host(value: &str) -> Option<McpServerId> {
+    uuid::Uuid::parse_str(value)
+        .ok()
+        .map(McpServerId::from_uuid)
+}
+
 #[derive(Clone, Debug)]
 pub struct ConnectorSettingsSnapshot {
     pub(crate) revision: ConnectorSettingsRevision,
     pub(crate) settings: Value,
+    pub(crate) view: ConnectorSettingsView,
 }
 
 impl ConnectorSettingsSnapshot {
@@ -1171,6 +1348,186 @@ impl ConnectorSettingsSnapshot {
     pub fn settings(&self) -> &Value {
         &self.settings
     }
+
+    pub fn view(&self) -> &ConnectorSettingsView {
+        &self.view
+    }
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct ConnectorSettingsView {
+    pub mcp_servers: Vec<McpServerView>,
+    pub mcp_bundles: Vec<Value>,
+    pub remote_teams: BTreeMap<String, RemoteTeamView>,
+    pub browser: BrowserSettingsView,
+    pub web_search: WebSearchSettingsView,
+    pub web_fetch: WebFetchSettingsView,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct McpServerView {
+    pub id: String,
+    pub name: String,
+    pub enabled: bool,
+    pub transport: String,
+    pub bundle_id: Option<String>,
+    pub command: Option<String>,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, Value>,
+    pub cwd: Option<PathBuf>,
+    pub url: Option<String>,
+    pub headers: BTreeMap<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct RemoteTeamView {
+    pub card_url: String,
+    pub approved_service_origin: Option<String>,
+    pub enabled: bool,
+    pub token_configured: bool,
+    pub installed_at_ms: i64,
+    pub card: Value,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct BrowserSettingsView {
+    pub executable_path: Option<PathBuf>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct WebSearchSettingsView {
+    pub provider: String,
+    pub max_results: u8,
+    pub timeout_ms: u64,
+    pub deepseek_configured: bool,
+    pub tavily_configured: bool,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct WebFetchSettingsView {
+    pub max_chars: usize,
+    pub timeout_ms: u64,
+    pub network: String,
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub enum ConnectorSettingsCommand {
+    UpsertMcpServer {
+        server: McpServerInput,
+    },
+    RemoveMcpServer {
+        server: McpServerId,
+    },
+    SetMcpServerEnabled {
+        server: McpServerId,
+        enabled: bool,
+    },
+    ImportMcpServers {
+        source: String,
+    },
+    RemoveRemoteTeam {
+        name: String,
+    },
+    SetRemoteTeamEnabled {
+        name: String,
+        enabled: bool,
+    },
+    ReplaceBrowser {
+        executable_path: Option<PathBuf>,
+    },
+    ReplaceWebSearch {
+        provider: String,
+        max_results: u8,
+        timeout_ms: u64,
+        deepseek_api_key: Option<String>,
+        tavily_api_key: Option<String>,
+    },
+    ReplaceWebFetch {
+        max_chars: usize,
+        timeout_ms: u64,
+        network: String,
+    },
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct McpServerInput {
+    pub id: Option<McpServerId>,
+    pub name: String,
+    pub enabled: bool,
+    pub transport: McpTransportInput,
+}
+
+impl McpServerInput {
+    pub fn new(name: impl Into<String>, transport: McpTransportInput) -> Self {
+        Self {
+            id: None,
+            name: name.into(),
+            enabled: true,
+            transport,
+        }
+    }
+
+    pub fn with_id(mut self, id: McpServerId) -> Self {
+        self.id = Some(id);
+        self
+    }
+
+    pub fn with_enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
+    }
+}
+
+impl McpTransportInput {
+    pub fn stdio(
+        command: impl Into<String>,
+        args: Vec<String>,
+        env: Vec<(String, Option<String>)>,
+        cwd: Option<PathBuf>,
+    ) -> Self {
+        Self::Stdio {
+            command: command.into(),
+            args,
+            env,
+            cwd,
+        }
+    }
+
+    pub fn streamable_http(url: impl Into<String>, headers: Vec<(String, Option<String>)>) -> Self {
+        Self::StreamableHttp {
+            url: url.into(),
+            headers,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub enum McpTransportInput {
+    Stdio {
+        command: String,
+        args: Vec<String>,
+        env: Vec<(String, Option<String>)>,
+        cwd: Option<PathBuf>,
+    },
+    StreamableHttp {
+        url: String,
+        headers: Vec<(String, Option<String>)>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -1214,10 +1571,6 @@ pub enum ConnectorOperation {
     ImportLegacySettings,
 }
 
-#[expect(
-    clippy::large_enum_variant,
-    reason = "the public operation result keeps connector reports unboxed"
-)]
 #[non_exhaustive]
 pub enum ConnectorOperationResult {
     McpTest(McpTestReport),

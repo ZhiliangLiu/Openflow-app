@@ -32,3 +32,42 @@ update.check:
 update.deb_managed:
   en: 'Updates are managed by your system package manager.'
   zh-CN: '当前安装由系统包管理器管理，请通过系统更新升级。'
+menu.settings:
+  en: 'Settings'
+  zh-CN: '设置'
+menu.new_project:
+  en: 'New project…'
+  zh-CN: '新建项目…'
+menu.github:
+  en: 'GitHub repository'
+  zh-CN: 'GitHub 仓库'
+menu.protocol_unavailable:
+  en: 'Protocol links become available after plugin assembly.'
+  zh-CN: '协议链接将在插件装配完成后可用。'
+update.idle:
+  en: 'Not checked yet'
+  zh-CN: '尚未检查'
+update.checking:
+  en: 'Checking for updates…'
+  zh-CN: '正在检查更新…'
+update.up_to_date:
+  en: 'Up to date (%{version})'
+  zh-CN: '已是最新版本（%{version}）'
+update.available:
+  en: 'Version %{version} is available'
+  zh-CN: '有新版本 %{version}'
+update.downloading:
+  en: 'Downloading %{version}: %{received}/%{total}'
+  zh-CN: '正在下载 %{version}：%{received}/%{total}'
+update.downloaded:
+  en: 'Version %{version} is ready to install'
+  zh-CN: '版本 %{version} 已可安装'
+update.installing:
+  en: 'Installing %{version}…'
+  zh-CN: '正在安装 %{version}…'
+update.download:
+  en: 'Download update'
+  zh-CN: '下载更新'
+update.install:
+  en: 'Install update'
+  zh-CN: '安装更新'

@@ -1,0 +1,327 @@
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use cargo_packager_updater::{Config, Update, UpdaterBuilder};
+
+use crate::*;
+
+pub(crate) struct UpdateCoordinator {
+    config: UpdateConfig,
+    status: StateMutex<UpdateStatus>,
+    update: StateMutex<Option<Update>>,
+    downloaded: StateMutex<Option<Vec<u8>>>,
+}
+
+impl UpdateCoordinator {
+    pub(crate) fn new(config: UpdateConfig) -> Self {
+        let status = if config.uses_package_manager() {
+            UpdateStatus::PackageManager {
+                channel: config.channel().to_owned(),
+            }
+        } else if !config.is_configured() {
+            UpdateStatus::Unavailable {
+                channel: config.channel().to_owned(),
+                reason: "app.update_source_unavailable".to_owned(),
+            }
+        } else {
+            UpdateStatus::Idle {
+                channel: config.channel().to_owned(),
+                checked_at_ms: None,
+            }
+        };
+        Self {
+            config,
+            status: StateMutex::new(status),
+            update: StateMutex::new(None),
+            downloaded: StateMutex::new(None),
+        }
+    }
+
+    pub(crate) fn status(&self) -> UpdateStatus {
+        self.status
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+    }
+
+    pub(crate) fn set_status(&self, status: UpdateStatus) {
+        *self
+            .status
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = status;
+    }
+
+    pub(crate) fn check(&self) -> Result<UpdateStatus, AppError> {
+        let channel = self.config.channel().to_owned();
+        self.set_status(UpdateStatus::Checking {
+            channel: channel.clone(),
+        });
+        if !self.config.is_configured() {
+            return Ok(UpdateStatus::Unavailable {
+                channel,
+                reason: "app.update_source_unavailable".to_owned(),
+            });
+        }
+        let endpoint = self
+            .config
+            .endpoint()
+            .ok_or_else(|| app_error("app.update_source_unavailable"))?
+            .parse()
+            .map_err(|error| {
+                AppError::builder(app_error("app.update_source_invalid").code().clone())
+                    .source(error)
+                    .build()
+            })?;
+        let config = Config {
+            endpoints: vec![endpoint],
+            pubkey: self
+                .config
+                .public_key()
+                .ok_or_else(|| app_error("app.update_source_unavailable"))?
+                .to_owned(),
+            windows: None,
+        };
+        let version = env!("CARGO_PKG_VERSION").parse().map_err(|error| {
+            AppError::builder(app_error("app.update_source_invalid").code().clone())
+                .source(error)
+                .build()
+        })?;
+        let updater = UpdaterBuilder::new(version, config)
+            .timeout(Duration::from_secs(20))
+            .build()
+            .map_err(update_error)?;
+        let update = updater.check().map_err(update_error)?;
+        let checked_at_ms = now_ms();
+        match update {
+            Some(update) => {
+                let status = UpdateStatus::Available {
+                    channel,
+                    version: update.version.clone(),
+                    notes: update.body.clone(),
+                };
+                *self
+                    .update
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = Some(update);
+                *self
+                    .downloaded
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner()) = None;
+                self.set_status(status.clone());
+                Ok(status)
+            }
+            None => {
+                let status = UpdateStatus::UpToDate {
+                    channel,
+                    version: env!("CARGO_PKG_VERSION").to_owned(),
+                    checked_at_ms,
+                };
+                self.set_status(status.clone());
+                Ok(status)
+            }
+        }
+    }
+
+    pub(crate) fn download(
+        &self,
+        on_progress: impl Fn(u64, Option<u64>) + Send + Sync,
+    ) -> Result<UpdateStatus, AppError> {
+        let channel = self.config.channel().to_owned();
+        let update = self
+            .update
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+            .ok_or_else(|| app_error("app.update_not_available"))?;
+        let version = update.version.clone();
+        self.set_status(UpdateStatus::Downloading {
+            channel: channel.clone(),
+            version: version.clone(),
+            received: 0,
+            total: None,
+        });
+        let bytes = update
+            .download_extended(|received, total| on_progress(received as u64, total), || {})
+            .map_err(update_error)?;
+        *self
+            .downloaded
+            .lock()
+            .unwrap_or_else(|error| error.into_inner()) = Some(bytes);
+        let status = UpdateStatus::Downloaded { channel, version };
+        self.set_status(status.clone());
+        Ok(status)
+    }
+
+    pub(crate) fn install(&self) -> Result<UpdateStatus, AppError> {
+        let channel = self.config.channel().to_owned();
+        let update = self
+            .update
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clone()
+            .ok_or_else(|| app_error("app.update_not_available"))?;
+        let bytes = self
+            .downloaded
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take()
+            .ok_or_else(|| app_error("app.update_not_available"))?;
+        let version = update.version.clone();
+        self.set_status(UpdateStatus::Installing {
+            channel: channel.clone(),
+            version: version.clone(),
+        });
+        update.install(bytes).map_err(update_error)?;
+        let status = UpdateStatus::Installing { channel, version };
+        self.set_status(status.clone());
+        Ok(status)
+    }
+}
+
+impl AppHandle {
+    pub fn update_status(&self) -> UpdateStatus {
+        self.0.updates.status()
+    }
+
+    pub fn check_update(&self) -> Result<TaskHandle<UpdateStatus>, AppError> {
+        self.spawn_update_task(false)
+    }
+
+    pub fn download_update(&self) -> Result<TaskHandle<UpdateStatus>, AppError> {
+        self.spawn_update_task(true)
+    }
+
+    pub fn install_update(&self) -> Result<TaskHandle<UpdateStatus>, AppError> {
+        let registration = self.register_task(TaskId::new(), None, TaskState::Queued, None);
+        let (result_tx, result_rx) = tokio::sync::oneshot::channel();
+        let task_handle = self.make_task_handle(&registration, result_rx);
+        let task_id = registration.task_id.clone();
+        let execution_id = registration.execution_id;
+        let cancel = registration.cancel.clone();
+        let app = self.clone();
+        self.0.runtime.spawn(async move {
+            if cancel.is_cancelled()
+                || !app.update_task_state(&task_id, execution_id, TaskState::Running, None)
+            {
+                app.finish_task_execution(&task_id, execution_id, TaskState::Cancelled);
+                drop(result_tx.send(Err(app_error("app.cancelled"))));
+                return;
+            }
+            let coordinator = Arc::clone(&app.0.updates);
+            let outcome = tokio::task::spawn_blocking(move || coordinator.install())
+                .await
+                .map_err(join_error)
+                .and_then(|result| result);
+            let terminal = match &outcome {
+                Ok(_) => TaskState::Succeeded,
+                Err(error) if error.code().as_str() == "app.cancelled" => TaskState::Cancelled,
+                Err(error) => TaskState::Failed(error.clone()),
+            };
+            app.finish_task_execution(&task_id, execution_id, terminal);
+            match &outcome {
+                Ok(status) => app.emit_update(status.clone()),
+                Err(error) if error.code().as_str() == "app.cancelled" => {}
+                Err(error) => app.emit_update(UpdateStatus::Failed {
+                    channel: app.0.updates.config.channel().to_owned(),
+                    error: error.clone(),
+                }),
+            }
+            drop(result_tx.send(outcome));
+        });
+        Ok(task_handle)
+    }
+
+    fn spawn_update_task(&self, download: bool) -> Result<TaskHandle<UpdateStatus>, AppError> {
+        let registration = self.register_task(TaskId::new(), None, TaskState::Queued, None);
+        let (result_tx, result_rx) = tokio::sync::oneshot::channel();
+        let task_handle = self.make_task_handle(&registration, result_rx);
+        let task_id = registration.task_id.clone();
+        let execution_id = registration.execution_id;
+        let cancel = registration.cancel.clone();
+        let app = self.clone();
+        self.0.runtime.spawn(async move {
+            if cancel.is_cancelled()
+                || !app.update_task_state(&task_id, execution_id, TaskState::Running, None)
+            {
+                app.finish_task_execution(&task_id, execution_id, TaskState::Cancelled);
+                drop(result_tx.send(Err(app_error("app.cancelled"))));
+                return;
+            }
+            let coordinator = Arc::clone(&app.0.updates);
+            let progress_app = app.clone();
+            let outcome = tokio::task::spawn_blocking(move || {
+                if download {
+                    coordinator.download(move |received, total| {
+                        progress_app.emit_update(UpdateStatus::Downloading {
+                            channel: progress_app.0.updates.config.channel().to_owned(),
+                            version: progress_app
+                                .0
+                                .updates
+                                .status()
+                                .version()
+                                .unwrap_or_default(),
+                            received,
+                            total,
+                        });
+                    })
+                } else {
+                    coordinator.check()
+                }
+            })
+            .await
+            .map_err(join_error)
+            .and_then(|result| result);
+            let terminal = match &outcome {
+                Ok(_) => TaskState::Succeeded,
+                Err(error) if error.code().as_str() == "app.cancelled" => TaskState::Cancelled,
+                Err(error) => TaskState::Failed(error.clone()),
+            };
+            app.finish_task_execution(&task_id, execution_id, terminal);
+            match &outcome {
+                Ok(status) => app.emit_update(status.clone()),
+                Err(error) if error.code().as_str() == "app.cancelled" => {}
+                Err(error) => app.emit_update(UpdateStatus::Failed {
+                    channel: app.0.updates.config.channel().to_owned(),
+                    error: error.clone(),
+                }),
+            }
+            drop(result_tx.send(outcome));
+        });
+        Ok(task_handle)
+    }
+
+    fn emit_update(&self, status: UpdateStatus) {
+        self.0.updates.set_status(status.clone());
+        self.state().emit(AppEvent::UpdateChanged { status });
+    }
+}
+
+impl UpdateStatus {
+    fn version(&self) -> Option<String> {
+        match self {
+            UpdateStatus::Available { version, .. }
+            | UpdateStatus::Downloading { version, .. }
+            | UpdateStatus::Downloaded { version, .. }
+            | UpdateStatus::Installing { version, .. } => Some(version.clone()),
+            UpdateStatus::Unavailable { .. }
+            | UpdateStatus::PackageManager { .. }
+            | UpdateStatus::Idle { .. }
+            | UpdateStatus::Checking { .. }
+            | UpdateStatus::UpToDate { .. }
+            | UpdateStatus::Failed { .. } => None,
+        }
+    }
+}
+
+fn update_error(error: cargo_packager_updater::Error) -> AppError {
+    AppError::builder(app_error("app.update_failed").code().clone())
+        .source(error)
+        .build()
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}

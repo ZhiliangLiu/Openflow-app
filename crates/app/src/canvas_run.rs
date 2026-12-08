@@ -1401,8 +1401,14 @@ async fn quote_inner(
     let data_workspace = Workspace::new(root.clone());
     let key = load_or_create_connection_key(&data_workspace).await?;
     let settings = app.0.settings.as_ref().map(|store| store.snapshot());
+    let hydrated = match settings.as_ref() {
+        Some(settings) => Some(crate::provider_settings::hydrate_media_settings(
+            app, settings,
+        )?),
+        None => None,
+    };
     let plugins = app.0.media.plugins_snapshot();
-    let assembled = assemble_media_registry(&root, settings.as_ref(), &key, &plugins).await?;
+    let assembled = assemble_media_registry(&root, hydrated.as_ref(), &key, &plugins).await?;
     let provider = request.request.selection().provider_id.clone();
     let identity = assembled
         .identities

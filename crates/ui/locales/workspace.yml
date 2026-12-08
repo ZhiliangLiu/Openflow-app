@@ -77,3 +77,9 @@ workspace.status.saving:
 workspace.status.nodes_edges:
   en: '%{nodes} nodes · %{edges} edges'
   zh-CN: '节点 %{nodes} · 连线 %{edges}'
+workspace.status.conflict:
+  en: 'Save conflict'
+  zh-CN: '保存冲突'
+workspace.status.failed:
+  en: 'Save failed'
+  zh-CN: '保存失败'

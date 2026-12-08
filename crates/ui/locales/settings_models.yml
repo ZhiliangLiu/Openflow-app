@@ -59,3 +59,51 @@ models.media.legacy_delete_hint:
 models.delete_provider.title:
   en: 'Delete provider "%{name}" and its models?'
   zh-CN: '确定删除供应商“%{name}”及其全部模型？'
+models.delete_provider.action:
+  en: 'Delete provider'
+  zh-CN: '删除供应商'
+models.delete_provider.body:
+  en: 'This removes the provider and all its models.'
+  zh-CN: '将删除该供应商及其全部模型。'
+models.media.refresh_balance:
+  en: 'Refresh balance'
+  zh-CN: '刷新余额'
+models.text.add_model:
+  en: 'Add model'
+  zh-CN: '添加模型'
+models.text.add_selected:
+  en: 'Add selected models'
+  zh-CN: '添加选中模型'
+models.text.api_key:
+  en: 'API key'
+  zh-CN: 'API 密钥'
+models.text.base_url:
+  en: 'Base URL'
+  zh-CN: 'Base URL'
+models.text.fetching:
+  en: 'Fetching…'
+  zh-CN: '获取中…'
+models.text.label:
+  en: 'Display name'
+  zh-CN: '显示名称'
+models.text.provider_editor:
+  en: 'Provider'
+  zh-CN: '供应商'
+models.text.model_id:
+  en: 'Model ID'
+  zh-CN: '模型 ID'
+models.text.model_label:
+  en: 'Model name'
+  zh-CN: '模型名称'
+models.text.protocol:
+  en: 'Protocol'
+  zh-CN: '协议'
+models.media.filter.all:
+  en: 'All media'
+  zh-CN: '全部媒体'
+models.media.type.all:
+  en: 'All'
+  zh-CN: '全部'
+models.media.api_key:
+  en: 'API key'
+  zh-CN: 'API 密钥'
