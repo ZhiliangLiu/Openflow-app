@@ -7,7 +7,6 @@ use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::time::Instant;
 
-use rustix::fs::Mode;
 use sha2::Digest;
 use sha2::Sha256;
 use types::CancellationToken;
@@ -21,6 +20,7 @@ use crate::platform::DirectoryHandle;
 use crate::platform::EntryIdentity;
 use crate::platform::EntryKind;
 use crate::platform::WorkspaceRoot;
+use crate::platform::raw_mode;
 
 const DEFAULT_MAX_BYTES: u64 = 512 * 1024 * 1024;
 const DEFAULT_MAX_ENTRIES: usize = 20_000;
@@ -352,7 +352,7 @@ fn set_directory_mode(handle: &DirectoryHandle, mode: u16) -> Result<(), Workspa
 }
 
 fn set_file_mode(file: &std::fs::File, mode: u16) -> Result<(), WorkspaceError> {
-    rustix::fs::fchmod(file, Mode::from_bits_truncate(mode as _))
+    rustix::fs::fchmod(file, raw_mode(mode))
         .map_err(|error| WorkspaceError::io("set archive file permissions", None, error.into()))
 }
 
