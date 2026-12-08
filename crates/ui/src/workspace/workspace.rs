@@ -1,33 +1,60 @@
+use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{Disableable, Selectable, Sizable};
+use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::resizable::{h_resizable, resizable_panel};
+use gpui_kit::component::tab::{Tab, TabBar};
+use gpui_kit::component::tag::{Tag, TagVariant};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, Selectable, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
 
 use crate::agent::panel::AgentPanel;
 use crate::canvas::panel::CanvasPanel;
-use crate::canvas::save_status::{CanvasSaveBadgeState, canvas_save_badge};
-use crate::document::panel::DocumentPanel;
-use crate::shell::root::{Navigate, Route};
-use crate::state::{AppState, AppStateEvent, UiPreferences};
+use crate::canvas::save_status::{
+    CanvasSaveBadgeState, canvas_save_badge as canvas_save_badge_state, open_canvas_conflict_dialog,
+};
+use crate::document::panel::{DocumentDirtyChanged, DocumentPanel};
+use crate::shell::root::{Navigate, Route, control_size};
+use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences, WorkspaceLayoutState};
 use crate::workspace::file_tree::{FileTreeEvent, LeftSidebarPanel};
 use crate::workspace::search::{OpenSearchDocument, ProjectSearchPanel};
-use crate::workspace::tabs::{CenterMode, TabStripModel, WorkspaceTabTarget};
+use crate::workspace::tabs::{
+    CenterMode, TabStripModel, WorkspaceTabTarget, tab_file_name, tab_labels,
+};
+
+actions!(openflow_workspace, [ToggleLeftPanel, ToggleRightPanel]);
+
+pub fn workspace_key_bindings() -> Vec<(&'static str, Box<dyn Action>)> {
+    vec![
+        ("secondary-b", Box::new(ToggleLeftPanel)),
+        ("secondary-j", Box::new(ToggleRightPanel)),
+    ]
+}
+
+const LEFT_WIDTH_DEFAULT: f32 = 240.0;
+const LEFT_WIDTH_MIN: f32 = 180.0;
+const LEFT_WIDTH_MAX: f32 = 420.0;
+const RIGHT_WIDTH_DEFAULT: f32 = 380.0;
+const RIGHT_WIDTH_MIN: f32 = 320.0;
+const RIGHT_WIDTH_MAX: f32 = 640.0;
 
 pub struct WorkspaceShell {
     app_state: Entity<AppState>,
     prefs: Entity<UiPreferences>,
     tabs: TabStripModel,
     mode: CenterMode,
+    layout: WorkspaceLayoutState,
     canvas: Option<Entity<CanvasPanel>>,
+    canvas_path: Option<app::WorkspacePath>,
     document: Option<Entity<DocumentPanel>>,
     agent: Entity<AgentPanel>,
     left: Entity<LeftSidebarPanel>,
     search: Entity<ProjectSearchPanel>,
     show_search: bool,
+    run_task: Option<app::TaskHandle<app::CanvasRunOutput>>,
     error: Option<app::AppError>,
     _subscriptions: Vec<Subscription>,
 }
@@ -49,7 +76,7 @@ impl WorkspaceShell {
                 cx,
             )
         });
-        let left = cx.new(|cx| LeftSidebarPanel::new(app_state.clone(), prefs.clone(), window, cx));
+        let left = cx.new(|cx| LeftSidebarPanel::new(app_state.clone(), window, cx));
         let search = cx.new(|cx| ProjectSearchPanel::new(app_state.clone(), window, cx));
         let search_for_subscription = search.clone();
         let mut shell = Self {
@@ -57,12 +84,15 @@ impl WorkspaceShell {
             prefs,
             tabs: TabStripModel::new(),
             mode: CenterMode::Canvas,
+            layout: WorkspaceLayoutState::default(),
             canvas: None,
+            canvas_path: None,
             document: None,
             agent,
             left,
             search,
             show_search: false,
+            run_task: None,
             error: None,
             _subscriptions: Vec::new(),
         };
@@ -90,6 +120,9 @@ impl WorkspaceShell {
                     window,
                     cx,
                 ),
+                FileTreeEvent::InsertSkill(skill) => this.agent.update(cx, |agent, cx| {
+                    agent.insert_skill_command(skill, window, cx);
+                }),
             },
         );
         shell._subscriptions.push(tree_subscription);
@@ -113,11 +146,34 @@ impl WorkspaceShell {
     }
 
     fn refresh_project(&mut self, cx: &mut Context<Self>) {
+        self.load_layout(cx);
         if self.app_state.read(cx).project().is_none() {
             self.canvas = None;
+            self.canvas_path = None;
             self.document = None;
             self.tabs = TabStripModel::new();
             return;
+        }
+        if let Some(path) = self.canvas_path.clone() {
+            let current = self
+                .canvas
+                .as_ref()
+                .map(|canvas| canvas.read(cx).canvas_id());
+            if let Some(canvas_id) = self.canvas_for_path(&path, cx)
+                && Some(canvas_id) != current
+            {
+                let counters = crate::perf::counters();
+                self.canvas = Some(cx.new(|cx| {
+                    CanvasPanel::new(
+                        canvas_id,
+                        self.app_state.clone(),
+                        self.prefs.clone(),
+                        counters,
+                        cx,
+                    )
+                }));
+                cx.notify();
+            }
         }
         if self.canvas.is_none() {
             let canvas_id = self
@@ -141,10 +197,75 @@ impl WorkspaceShell {
                         cx,
                     )
                 }));
+                self.canvas_path = Some(path.clone());
                 self.tabs.open_pinned(WorkspaceTabTarget::Canvas(path));
             }
         }
         cx.notify();
+    }
+
+    fn load_layout(&mut self, cx: &mut Context<Self>) {
+        let Some(project) = self.app_state.read(cx).project() else {
+            self.layout = WorkspaceLayoutState::default();
+            return;
+        };
+        let key = project.directory().to_string_lossy().into_owned();
+        self.layout = self
+            .prefs
+            .read(cx)
+            .layout_for(&key)
+            .cloned()
+            .unwrap_or_default();
+    }
+
+    fn project_key(&self, cx: &App) -> Option<String> {
+        self.app_state
+            .read(cx)
+            .project()
+            .map(|project| project.directory().to_string_lossy().into_owned())
+    }
+
+    fn canvas_for_path(&self, path: &app::WorkspacePath, cx: &App) -> Option<app::CanvasId> {
+        let state = self.app_state.read(cx);
+        let handle = state.handle();
+        state
+            .snapshot()
+            .canvases()
+            .iter()
+            .map(|save| *save.canvas())
+            .find(|canvas| {
+                handle
+                    .canvas_view(canvas)
+                    .is_ok_and(|view| view.path() == path)
+            })
+    }
+
+    fn persist_layout(&mut self, cx: &mut Context<Self>) {
+        let Some(key) = self.project_key(cx) else {
+            return;
+        };
+        let layout = self.layout.clone();
+        self.prefs.update(cx, |prefs, cx| {
+            prefs.store_layout(key, layout, cx);
+        });
+    }
+
+    fn left_width(&self) -> f32 {
+        if self.layout.left_width > 0.0 {
+            self.layout.left_width.clamp(LEFT_WIDTH_MIN, LEFT_WIDTH_MAX)
+        } else {
+            LEFT_WIDTH_DEFAULT
+        }
+    }
+
+    fn right_width(&self) -> f32 {
+        if self.layout.right_width > 0.0 {
+            self.layout
+                .right_width
+                .clamp(RIGHT_WIDTH_MIN, RIGHT_WIDTH_MAX)
+        } else {
+            RIGHT_WIDTH_DEFAULT
+        }
     }
 
     pub fn activate(&mut self, cx: &mut Context<Self>) {
@@ -153,6 +274,18 @@ impl WorkspaceShell {
 
     pub fn tabs(&self) -> &TabStripModel {
         &self.tabs
+    }
+
+    pub fn toggle_left_panel(&mut self, cx: &mut Context<Self>) {
+        self.layout.left_collapsed = !self.layout.left_collapsed;
+        self.persist_layout(cx);
+        cx.notify();
+    }
+
+    pub fn toggle_right_panel(&mut self, cx: &mut Context<Self>) {
+        self.layout.right_collapsed = !self.layout.right_collapsed;
+        self.persist_layout(cx);
+        cx.notify();
     }
 
     pub fn open_target(
@@ -202,6 +335,7 @@ impl WorkspaceShell {
                 this.update(cx, |workspace, cx| {
                     workspace.canvas =
                         Some(cx.new(|cx| CanvasPanel::new(id, app_state, prefs, counters, cx)));
+                    workspace.canvas_path = Some(path.clone());
                     cx.notify();
                 });
             }
@@ -224,7 +358,12 @@ impl WorkspaceShell {
         }
         let app_state = self.app_state.clone();
         let prefs = self.prefs.clone();
-        self.document = Some(cx.new(|cx| DocumentPanel::open(path, app_state, prefs, window, cx)));
+        let document = cx.new(|cx| DocumentPanel::open(path, app_state, prefs, window, cx));
+        let subscription = cx.subscribe(&document, |_, _, _: &DocumentDirtyChanged, cx| {
+            cx.notify();
+        });
+        self._subscriptions.push(subscription);
+        self.document = Some(document);
         cx.notify();
     }
 
@@ -233,11 +372,59 @@ impl WorkspaceShell {
         cx.notify();
     }
 
-    fn close_tab(&mut self, target: WorkspaceTabTarget, cx: &mut Context<Self>) {
-        self.tabs.close(&target);
-        if self.tabs.is_empty() {
+    fn show_active_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.tabs.active_target().cloned() else {
             self.mode = CenterMode::Canvas;
+            cx.notify();
+            return;
+        };
+        match &target {
+            WorkspaceTabTarget::Canvas(path) => {
+                self.mode = CenterMode::Canvas;
+                self.open_canvas(path.clone(), cx);
+            }
+            WorkspaceTabTarget::Document(path) => {
+                self.mode = CenterMode::Document;
+                self.open_document(path.clone(), window, cx);
+            }
         }
+        cx.notify();
+    }
+
+    fn close_tab(
+        &mut self,
+        target: WorkspaceTabTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.tabs.close(&target);
+        self.show_active_target(window, cx);
+    }
+
+    fn close_others(
+        &mut self,
+        keep: WorkspaceTabTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.tabs.close_others(&keep);
+        self.show_active_target(window, cx);
+    }
+
+    fn close_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tabs.close_all();
+        self.show_active_target(window, cx);
+    }
+
+    fn reopen_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.reopen_closed().is_some() {
+            self.show_active_target(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn toggle_search(&mut self, cx: &mut Context<Self>) {
+        self.show_search = !self.show_search;
         cx.notify();
     }
 
@@ -250,9 +437,127 @@ impl WorkspaceShell {
             return;
         };
         let handle = self.app_state.read(cx).handle().clone();
-        if let Err(error) = handle.run_canvas(&canvas, app::RunScope::All) {
-            self.error = Some(error);
-            cx.notify();
+        match handle.run_canvas(&canvas, app::RunScope::All) {
+            Ok(task) => self.run_task = Some(task),
+            Err(error) => self.error = Some(error),
+        }
+        cx.notify();
+    }
+
+    fn stop_run(&mut self, cx: &mut Context<Self>) {
+        if let Some(task) = self.run_task.take() {
+            task.cancel();
+        }
+        cx.notify();
+    }
+
+    fn run_active(&self, cx: &App) -> bool {
+        self.run_task.as_ref().is_some_and(|run| {
+            self.app_state
+                .read(cx)
+                .snapshot()
+                .tasks()
+                .iter()
+                .any(|task| {
+                    task.id() == run.id()
+                        && matches!(
+                            task.state(),
+                            app::TaskState::Queued | app::TaskState::Running
+                        )
+                })
+        })
+    }
+
+    fn target_modified(&self, target: &WorkspaceTabTarget, cx: &App) -> bool {
+        match target {
+            WorkspaceTabTarget::Canvas(path) => {
+                if self.canvas_path.as_ref() != Some(path) {
+                    return false;
+                }
+                self.canvas
+                    .as_ref()
+                    .map(|canvas| canvas.read(cx).canvas_id())
+                    .and_then(|canvas| self.app_state.read(cx).canvas_save_state(&canvas))
+                    .is_some_and(|state| state.is_modified())
+            }
+            WorkspaceTabTarget::Document(path) => self.document.as_ref().is_some_and(|document| {
+                let document = document.read(cx);
+                document.path() == path && document.is_dirty()
+            }),
+        }
+    }
+
+    fn save_badge(&self, cx: &App) -> Option<(TagVariant, String, String)> {
+        let canvas = self.canvas.as_ref()?.read(cx).canvas_id();
+        let state = self.app_state.read(cx).canvas_save_state(&canvas)?;
+        let badge = canvas_save_badge_state(state);
+        let (variant, label) = match badge {
+            CanvasSaveBadgeState::Saved => (TagVariant::Success, t!("workspace.status.saved")),
+            CanvasSaveBadgeState::Unsaved => (TagVariant::Warning, t!("workspace.status.unsaved")),
+            CanvasSaveBadgeState::Saving => (TagVariant::Info, t!("workspace.status.saving")),
+            CanvasSaveBadgeState::Conflict => (TagVariant::Danger, t!("workspace.status.conflict")),
+            CanvasSaveBadgeState::Failed => (TagVariant::Danger, t!("workspace.status.failed")),
+        };
+        let label = label.into_owned();
+        let tooltip = match badge {
+            CanvasSaveBadgeState::Failed => state
+                .save_error()
+                .map(|error| crate::i18n::localize_error(error).message)
+                .unwrap_or_else(|| t!("workspace.status.retry_save").into_owned()),
+            CanvasSaveBadgeState::Saved
+            | CanvasSaveBadgeState::Unsaved
+            | CanvasSaveBadgeState::Saving
+            | CanvasSaveBadgeState::Conflict => label.clone(),
+        };
+        Some((variant, label, tooltip))
+    }
+
+    fn open_save_badge_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(canvas) = self
+            .canvas
+            .as_ref()
+            .map(|canvas| canvas.read(cx).canvas_id())
+        else {
+            return;
+        };
+        let Some(state) = self.app_state.read(cx).canvas_save_state(&canvas).cloned() else {
+            return;
+        };
+        let file_name = self
+            .canvas_path
+            .as_ref()
+            .and_then(|path| path.as_str().rsplit('/').next())
+            .filter(|name| !name.is_empty())
+            .unwrap_or_default()
+            .to_owned();
+        match canvas_save_badge_state(&state) {
+            CanvasSaveBadgeState::Conflict => {
+                let external_removed = match state.external_change() {
+                    Some(app::ExternalFileChange::Removed) => true,
+                    Some(app::ExternalFileChange::Modified { .. }) | None => false,
+                    _ => false,
+                };
+                open_canvas_conflict_dialog(
+                    canvas,
+                    file_name,
+                    external_removed,
+                    self.app_state.clone(),
+                    window,
+                    cx,
+                );
+            }
+            CanvasSaveBadgeState::Failed => {
+                let handle = self.app_state.read(cx).handle().clone();
+                cx.spawn(async move |_this, cx| {
+                    if let Err(error) = handle.save_canvas(&canvas, None).await {
+                        cx.update(|cx| ErrorCenter::report("canvas.save", error, cx));
+                    }
+                })
+                .detach();
+            }
+            CanvasSaveBadgeState::Saved
+            | CanvasSaveBadgeState::Unsaved
+            | CanvasSaveBadgeState::Saving => {}
         }
     }
 
@@ -289,6 +594,300 @@ impl WorkspaceShell {
         })
         .detach();
     }
+
+    fn history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.agent
+            .update(cx, |agent, cx| agent.open_history_sheet(window, cx));
+    }
+
+    fn tab_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let targets = self
+            .tabs
+            .tabs()
+            .iter()
+            .map(|tab| tab.target.clone())
+            .collect::<Vec<_>>();
+        let root_label = t!("workspace.tab.root_dir").into_owned();
+        let labels = tab_labels(&targets, &root_label);
+        let workspace = cx.entity().downgrade();
+        let closed_count = self.tabs.closed_count();
+        let size = control_size(cx);
+
+        let mut tab_bar = TabBar::new("workspace-tabs").underline();
+        tab_bar = tab_bar.prefix(
+            Button::new("workspace-projects")
+                .ghost()
+                .with_size(size)
+                .icon(Icon::new(IconName::Folder))
+                .label(t!("workspace.tab.projects"))
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(Navigate(Route::Projects)))),
+        );
+        tab_bar = tab_bar.suffix(self.mode_control(size, cx));
+        if let Some(active) = self.tabs.active_index() {
+            tab_bar = tab_bar.selected_index(active);
+        }
+
+        let tabs = targets
+            .iter()
+            .zip(labels)
+            .map(|(target, label)| {
+                let active = self
+                    .tabs
+                    .active_target()
+                    .is_some_and(|active| active == target);
+                let icon = match target {
+                    WorkspaceTabTarget::Canvas(_) => IconName::Workflow,
+                    WorkspaceTabTarget::Document(_) => IconName::FileText,
+                };
+                let modified = self.target_modified(target, cx);
+                let close_target = target.clone();
+                let middle_target = target.clone();
+                let open_target = target.clone();
+                let close = Button::new(format!("workspace-tab-close-{}", target.path().as_str()))
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(IconName::X))
+                    .tooltip(t!("workspace.tab.close"))
+                    .accessibility_label(t!("workspace.tab.close"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.close_tab(close_target.clone(), window, cx);
+                    }));
+                Tab::new()
+                    .icon(Icon::new(icon))
+                    .label(label)
+                    .selected(active)
+                    .suffix(
+                        h_flex()
+                            .items_center()
+                            .gap_1()
+                            .when(modified, |row| {
+                                row.child(div().size(px(5.0)).rounded_full().bg(cx.theme().warning))
+                            })
+                            .child(close),
+                    )
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        if event.is_middle_click() {
+                            cx.stop_propagation();
+                            this.close_tab(middle_target.clone(), window, cx);
+                        } else {
+                            this.open_target(open_target.clone(), true, window, cx);
+                        }
+                    }))
+            })
+            .collect::<Vec<_>>();
+        tab_bar = tab_bar.children(tabs);
+
+        let context_targets = targets.clone();
+        let context_workspace = workspace;
+        tab_bar
+            .context_menu(move |index, menu, _window, _cx| {
+                let Some(target) = context_targets.get(index).cloned() else {
+                    return menu;
+                };
+                let close = context_workspace.clone();
+                let close_target = target.clone();
+                let close_others = context_workspace.clone();
+                let close_others_target = target.clone();
+                let close_all = context_workspace.clone();
+                let reopen = context_workspace.clone();
+                menu.item(
+                    PopupMenuItem::new(t!("workspace.tab.close").into_owned())
+                        .icon(Icon::new(IconName::X))
+                        .on_click(move |_, _, cx| {
+                            run_workspace_action(&close, cx, |this, window, cx| {
+                                this.close_tab(close_target.clone(), window, cx)
+                            });
+                        }),
+                )
+                .item(
+                    PopupMenuItem::new(t!("workspace.tab.close_others").into_owned()).on_click(
+                        move |_, _, cx| {
+                            run_workspace_action(&close_others, cx, |this, window, cx| {
+                                this.close_others(close_others_target.clone(), window, cx)
+                            });
+                        },
+                    ),
+                )
+                .item(
+                    PopupMenuItem::new(t!("workspace.tab.close_all").into_owned()).on_click(
+                        move |_, _, cx| {
+                            run_workspace_action(&close_all, cx, |this, window, cx| {
+                                this.close_all(window, cx)
+                            });
+                        },
+                    ),
+                )
+                .separator()
+                .item(
+                    PopupMenuItem::new(t!("workspace.tab.reopen").into_owned())
+                        .disabled(closed_count == 0)
+                        .on_click(move |_, _, cx| {
+                            run_workspace_action(&reopen, cx, |this, window, cx| {
+                                this.reopen_closed(window, cx)
+                            });
+                        }),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn mode_control(&self, size: Size, cx: &mut Context<Self>) -> impl IntoElement {
+        let mode = self.mode;
+        h_flex()
+            .items_center()
+            .gap_1()
+            .child(
+                Button::new("workspace-mode-canvas")
+                    .ghost()
+                    .with_size(size)
+                    .label(t!("workspace.mode.canvas"))
+                    .selected(mode == CenterMode::Canvas)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.set_mode(CenterMode::Canvas, cx);
+                    })),
+            )
+            .child(
+                Button::new("workspace-mode-document")
+                    .ghost()
+                    .with_size(size)
+                    .label(t!("workspace.mode.document"))
+                    .selected(mode == CenterMode::Document)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.set_mode(CenterMode::Document, cx);
+                    })),
+            )
+            .child(
+                Button::new("workspace-mode-split")
+                    .ghost()
+                    .with_size(size)
+                    .label(t!("workspace.mode.split"))
+                    .selected(mode == CenterMode::Split)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.set_mode(CenterMode::Split, cx);
+                    })),
+            )
+    }
+
+    fn center(&self) -> AnyElement {
+        if self.show_search {
+            return self.search.clone().cached(full_size()).into_any_element();
+        }
+        match self.mode {
+            CenterMode::Canvas => self
+                .canvas
+                .as_ref()
+                .map(|canvas| canvas.clone().cached(full_size()).into_any_element())
+                .unwrap_or_else(|| {
+                    v_flex()
+                        .size_full()
+                        .items_center()
+                        .justify_center()
+                        .child(Label::new(t!("canvas.empty.no_canvas")))
+                        .into_any_element()
+                }),
+            CenterMode::Document => self
+                .document
+                .as_ref()
+                .map(|document| document.clone().cached(full_size()).into_any_element())
+                .unwrap_or_else(|| {
+                    v_flex()
+                        .size_full()
+                        .items_center()
+                        .justify_center()
+                        .child(Label::new(t!("doc.empty.no_document")))
+                        .into_any_element()
+                }),
+            CenterMode::Split => h_flex()
+                .size_full()
+                .items_stretch()
+                .child(
+                    v_flex().flex_1().min_w_0().min_h_0().child(
+                        self.document
+                            .as_ref()
+                            .map(|document| document.clone().cached(full_size()).into_any_element())
+                            .unwrap_or_else(|| div().into_any_element()),
+                    ),
+                )
+                .child(
+                    v_flex().flex_1().min_w_0().min_h_0().child(
+                        self.canvas
+                            .as_ref()
+                            .map(|canvas| canvas.clone().cached(full_size()).into_any_element())
+                            .unwrap_or_else(|| div().into_any_element()),
+                    ),
+                )
+                .into_any_element(),
+        }
+    }
+
+    fn columns(&self, cx: &mut Context<Self>) -> AnyElement {
+        let group_id = self
+            .project_key(cx)
+            .map(|key| format!("workspace-columns-{key}"))
+            .unwrap_or_else(|| "workspace-columns".to_owned());
+        let workspace = cx.entity().downgrade();
+        h_resizable(group_id)
+            .child(
+                resizable_panel()
+                    .size(px(self.left_width()))
+                    .size_range(px(LEFT_WIDTH_MIN)..px(LEFT_WIDTH_MAX))
+                    .visible(!self.layout.left_collapsed)
+                    .child(self.left.clone().cached(full_size())),
+            )
+            .child(
+                resizable_panel().child(
+                    v_flex()
+                        .size_full()
+                        .min_w_0()
+                        .min_h_0()
+                        .child(self.center()),
+                ),
+            )
+            .child(
+                resizable_panel()
+                    .size(px(self.right_width()))
+                    .size_range(px(RIGHT_WIDTH_MIN)..px(RIGHT_WIDTH_MAX))
+                    .visible(!self.layout.right_collapsed)
+                    .child(self.agent.clone().cached(full_size())),
+            )
+            .on_resize(move |state, _window, cx| {
+                let sizes = state.read(cx).sizes().clone();
+                let left = sizes.first().map(|size| size.as_f32());
+                let right = sizes.get(2).map(|size| size.as_f32());
+                if let Some(workspace) = workspace.upgrade() {
+                    workspace.update(cx, |workspace, cx| {
+                        if let Some(width) = left.filter(|width| *width > 0.0) {
+                            workspace.layout.left_width = width;
+                        }
+                        if let Some(width) = right.filter(|width| *width > 0.0) {
+                            workspace.layout.right_width = width;
+                        }
+                        workspace.persist_layout(cx);
+                    });
+                }
+            })
+            .into_any_element()
+    }
+}
+
+fn run_workspace_action(
+    workspace: &WeakEntity<WorkspaceShell>,
+    cx: &mut App,
+    action: impl FnOnce(&mut WorkspaceShell, &mut Window, &mut Context<WorkspaceShell>),
+) {
+    if let Err(error) =
+        workspace.update_in(cx, |workspace, window, cx| action(workspace, window, cx))
+    {
+        logging::warn!(reason = ?error, "workspace action failed");
+    }
+}
+
+fn document_type_key(path: &str) -> &'static str {
+    match path.rsplit('.').next() {
+        Some("md") | Some("markdown") => "workspace.status.type_markdown",
+        _ => "workspace.status.type_text",
+    }
 }
 
 impl gpui_kit::EventEmitter<Navigate> for WorkspaceShell {}
@@ -301,247 +900,250 @@ impl Render for WorkspaceShell {
             .project()
             .map(|project| project.name().to_owned())
             .unwrap_or_else(|| t!("workspace.tab.root_dir").into_owned());
-        let save_badge = self
+        let file_label = self
+            .tabs
+            .active_target()
+            .map(|target| tab_file_name(target).to_owned())
+            .unwrap_or_default();
+        let save_badge = self.save_badge(cx);
+        let size = control_size(cx);
+        let running = self
+            .app_state
+            .read(cx)
+            .snapshot()
+            .tasks()
+            .iter()
+            .filter(|task| {
+                matches!(
+                    task.state(),
+                    app::TaskState::Queued | app::TaskState::Running
+                )
+            })
+            .count();
+        let awaiting_review = self
+            .app_state
+            .read(cx)
+            .snapshot()
+            .tasks()
+            .iter()
+            .filter(|task| matches!(task.state(), app::TaskState::ResultUnknown(_)))
+            .count();
+        let degraded_count = self
+            .app_state
+            .read(cx)
+            .snapshot()
+            .unavailable_capabilities()
+            .len();
+        let degraded_tooltip = self
+            .app_state
+            .read(cx)
+            .snapshot()
+            .unavailable_capabilities()
+            .first()
+            .map(|error| crate::i18n::localize_error(error).message)
+            .unwrap_or_else(|| {
+                t!(
+                    "workspace.status.capabilities_degraded",
+                    count = degraded_count
+                )
+                .into_owned()
+            });
+        let degraded_label = t!(
+            "workspace.status.capabilities_degraded",
+            count = degraded_count
+        )
+        .into_owned();
+        let nodes_edges = self
             .canvas
             .as_ref()
-            .map(|canvas| canvas.read(cx).canvas_id())
-            .and_then(|canvas| self.app_state.read(cx).canvas_save_state(&canvas))
-            .map(canvas_save_badge);
-        let badge = match save_badge {
-            Some(CanvasSaveBadgeState::Saved) => t!("workspace.status.saved").into_owned(),
-            Some(CanvasSaveBadgeState::Unsaved) => t!("workspace.status.unsaved").into_owned(),
-            Some(CanvasSaveBadgeState::Saving) => t!("workspace.status.saving").into_owned(),
-            Some(CanvasSaveBadgeState::Conflict) => t!("workspace.status.conflict").into_owned(),
-            Some(CanvasSaveBadgeState::Failed) => t!("workspace.status.failed").into_owned(),
-            None => String::new(),
-        };
-        let mode = self.mode;
-        let mut tab_bar = h_flex().items_center().gap_1().p_2();
-        tab_bar = tab_bar.child(
-            Button::new("workspace-projects")
-                .ghost()
-                .label(t!("workspace.tab.projects"))
-                .on_click(cx.listener(|_, _, _, cx| cx.emit(Navigate(Route::Projects)))),
-        );
-        for tab in self.tabs.tabs().to_vec() {
-            let target = tab.target.clone();
-            let label = target
-                .path()
-                .as_str()
-                .rsplit('/')
-                .next()
-                .filter(|name| !name.is_empty())
-                .unwrap_or(t!("workspace.tab.root_dir").as_ref())
-                .to_owned();
-            let close_target = target.clone();
-            let open_target = target.clone();
-            let active = self
-                .tabs
-                .active_target()
-                .is_some_and(|active| active == &target);
-            tab_bar = tab_bar.child(
-                h_flex()
-                    .items_center()
-                    .gap_1()
-                    .when(active, |row| row.bg(cx.theme().secondary))
-                    .rounded(cx.theme().radius)
-                    .px_2()
-                    .py_1()
-                    .child(
-                        Button::new(format!("workspace-tab-{}", target.path().as_str()))
-                            .ghost()
-                            .label(label)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.open_target(open_target.clone(), true, window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new(format!("workspace-tab-close-{}", target.path().as_str()))
-                            .ghost()
-                            .xsmall()
-                            .label("×")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.close_tab(close_target.clone(), cx);
-                            })),
-                    ),
-            );
-        }
-        let center = if self.show_search {
-            self.search.clone().cached(full_size()).into_any_element()
+            .map(|canvas| {
+                let canvas = canvas.read(cx);
+                t!(
+                    "workspace.status.nodes_edges",
+                    nodes = canvas.node_count(),
+                    edges = canvas.edge_count()
+                )
+                .into_owned()
+            })
+            .unwrap_or_default();
+        let zoom = self
+            .canvas
+            .as_ref()
+            .map(|canvas| canvas.read(cx).zoom_entity());
+        let show_canvas = self.canvas.is_some() && self.mode != CenterMode::Document;
+        let show_document = self.document.is_some() && self.mode != CenterMode::Canvas;
+        let document_type = if show_document {
+            self.document.as_ref().and_then(|document| {
+                let path = document.read(cx).path().as_str();
+                if path.is_empty() {
+                    None
+                } else {
+                    Some(t!(document_type_key(path)).into_owned())
+                }
+            })
         } else {
-            match mode {
-                CenterMode::Canvas => self
-                    .canvas
-                    .as_ref()
-                    .map(|canvas| canvas.clone().cached(full_size()).into_any_element())
-                    .unwrap_or_else(|| {
-                        v_flex()
-                            .size_full()
-                            .items_center()
-                            .justify_center()
-                            .child(Label::new(t!("canvas.empty.no_canvas")))
-                            .into_any_element()
-                    }),
-                CenterMode::Document => self
-                    .document
-                    .as_ref()
-                    .map(|document| document.clone().cached(full_size()).into_any_element())
-                    .unwrap_or_else(|| {
-                        v_flex()
-                            .size_full()
-                            .items_center()
-                            .justify_center()
-                            .child(Label::new(t!("doc.empty.no_document")))
-                            .into_any_element()
-                    }),
-                CenterMode::Split => h_flex()
-                    .size_full()
-                    .items_stretch()
-                    .child(
-                        v_flex().flex_1().min_w_0().min_h_0().child(
-                            self.document
-                                .as_ref()
-                                .map(|document| {
-                                    document.clone().cached(full_size()).into_any_element()
-                                })
-                                .unwrap_or_else(|| div().into_any_element()),
-                        ),
-                    )
-                    .child(
-                        v_flex().flex_1().min_w_0().min_h_0().child(
-                            self.canvas
-                                .as_ref()
-                                .map(|canvas| canvas.clone().cached(full_size()).into_any_element())
-                                .unwrap_or_else(|| div().into_any_element()),
-                        ),
-                    )
-                    .into_any_element(),
-            }
+            None
         };
+        let run_active = self.run_active(cx);
+        let run_button = if run_active {
+            Button::new("workspace-run")
+                .ghost()
+                .with_size(size)
+                .icon(Icon::new(IconName::Square))
+                .tooltip(t!("workspace.titlebar.stop"))
+                .accessibility_label(t!("workspace.titlebar.stop"))
+                .on_click(cx.listener(|this, _, _, cx| this.stop_run(cx)))
+        } else {
+            Button::new("workspace-run")
+                .ghost()
+                .with_size(size)
+                .icon(Icon::new(IconName::Play))
+                .disabled(self.mode != CenterMode::Canvas || self.canvas.is_none())
+                .tooltip(t!("workspace.titlebar.run"))
+                .accessibility_label(t!("workspace.titlebar.run"))
+                .on_click(cx.listener(|this, _, _, cx| this.run_canvas(cx)))
+        };
+        let title_bar = h_flex()
+            .items_center()
+            .justify_between()
+            .px_3()
+            .py_2()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(Label::new(project_name).text_sm())
+                    .child(
+                        Label::new("/")
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground),
+                    )
+                    .child(Label::new(file_label).text_sm())
+                    .when_some(save_badge.clone(), |row, (variant, label, tooltip)| {
+                        row.child(
+                            Button::new("workspace-save-badge")
+                                .ghost()
+                                .with_size(size)
+                                .tooltip(tooltip.clone())
+                                .accessibility_label(tooltip)
+                                .child(Tag::new().with_variant(variant).child(Label::new(label)))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_save_badge_dialog(window, cx);
+                                })),
+                        )
+                    }),
+            )
+            .child(
+                h_flex()
+                    .gap_1()
+                    .items_center()
+                    .child(
+                        Button::new("workspace-history")
+                            .ghost()
+                            .with_size(size)
+                            .icon(Icon::new(IconName::RotateCcw))
+                            .tooltip(t!("workspace.titlebar.history"))
+                            .accessibility_label(t!("workspace.titlebar.history"))
+                            .on_click(cx.listener(|this, _, window, cx| this.history(window, cx))),
+                    )
+                    .child(
+                        Button::new("workspace-share")
+                            .ghost()
+                            .with_size(size)
+                            .icon(Icon::new(IconName::Share2))
+                            .tooltip(t!("workspace.titlebar.share"))
+                            .accessibility_label(t!("workspace.titlebar.share"))
+                            .on_click(cx.listener(|this, _, _, cx| this.share(cx))),
+                    )
+                    .child(
+                        Button::new("workspace-search")
+                            .ghost()
+                            .with_size(size)
+                            .icon(Icon::new(IconName::Search))
+                            .tooltip(t!("doc.search.title"))
+                            .accessibility_label(t!("doc.search.title"))
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_search(cx))),
+                    )
+                    .child(run_button),
+            );
+        let tab_bar = self.tab_bar(cx);
+        let columns = self.columns(cx);
+        let status_bar = h_flex()
+            .items_center()
+            .justify_between()
+            .px_3()
+            .py_1()
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .when_some(save_badge, |row, (_, label, _)| {
+                        row.child(Label::new(label).text_xs())
+                    })
+                    .when(running > 0, |row| {
+                        row.child(
+                            Label::new(
+                                t!("workspace.status.tasks_running", count = running).into_owned(),
+                            )
+                            .text_xs(),
+                        )
+                    })
+                    .when(awaiting_review > 0, |row| {
+                        row.child(
+                            Label::new(
+                                t!(
+                                    "workspace.status.tasks_awaiting_review",
+                                    count = awaiting_review
+                                )
+                                .into_owned(),
+                            )
+                            .text_xs(),
+                        )
+                    }),
+            )
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .when(show_canvas && !nodes_edges.is_empty(), |row| {
+                        row.child(Label::new(nodes_edges).text_xs())
+                            .when_some(zoom, |row, zoom| row.child(zoom))
+                    })
+                    .when_some(document_type, |row, kind| {
+                        row.child(Label::new(kind).text_xs())
+                    })
+                    .when(degraded_count > 0, |row| {
+                        row.child(
+                            Button::new("workspace-capabilities")
+                                .ghost()
+                                .xsmall()
+                                .icon(
+                                    Icon::new(IconName::TriangleAlert)
+                                        .text_color(cx.theme().warning),
+                                )
+                                .tooltip(degraded_tooltip.clone())
+                                .accessibility_label(degraded_label.clone())
+                                .disabled(true),
+                        )
+                    }),
+            );
         v_flex()
             .size_full()
             .min_h_0()
-            .child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .child(
-                        h_flex()
-                            .gap_2()
-                            .items_center()
-                            .child(Label::new(project_name).text_sm())
-                            .child(
-                                Label::new(badge.clone())
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .child(
-                                Button::new("workspace-run")
-                                    .ghost()
-                                    .label(t!("workspace.titlebar.run"))
-                                    .disabled(mode != CenterMode::Canvas)
-                                    .on_click(cx.listener(|this, _, _, cx| this.run_canvas(cx))),
-                            )
-                            .child(
-                                Button::new("workspace-share")
-                                    .ghost()
-                                    .label(t!("workspace.titlebar.share"))
-                                    .on_click(cx.listener(|this, _, _, cx| this.share(cx))),
-                            )
-                            .child(
-                                Button::new("workspace-search")
-                                    .ghost()
-                                    .label(t!("doc.search.title"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.show_search = !this.show_search;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                Button::new("workspace-mode-canvas")
-                                    .ghost()
-                                    .label(t!("workspace.mode.canvas"))
-                                    .when(mode == CenterMode::Canvas, |button| {
-                                        button.selected(true)
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.set_mode(CenterMode::Canvas, cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("workspace-mode-document")
-                                    .ghost()
-                                    .label(t!("workspace.mode.document"))
-                                    .when(mode == CenterMode::Document, |button| {
-                                        button.selected(true)
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.set_mode(CenterMode::Document, cx);
-                                    })),
-                            )
-                            .child(
-                                Button::new("workspace-mode-split")
-                                    .ghost()
-                                    .label(t!("workspace.mode.split"))
-                                    .when(mode == CenterMode::Split, |button| button.selected(true))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.set_mode(CenterMode::Split, cx);
-                                    })),
-                            ),
-                    ),
-            )
+            .on_action(cx.listener(|this, _: &ToggleLeftPanel, _, cx| {
+                this.toggle_left_panel(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleRightPanel, _, cx| {
+                this.toggle_right_panel(cx);
+            }))
+            .child(title_bar)
             .child(tab_bar)
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .items_stretch()
-                    .child(
-                        self.left
-                            .clone()
-                            .cached(StyleRefinement::default().w(px(240.0)).h_full()),
-                    )
-                    .child(v_flex().flex_1().min_w_0().min_h_0().child(center))
-                    .child(
-                        v_flex()
-                            .w(px(380.0))
-                            .min_w(px(320.0))
-                            .h_full()
-                            .border_l_1()
-                            .border_color(cx.theme().border)
-                            .child(self.agent.clone().cached(full_size())),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .px_3()
-                    .py_1()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .child(Label::new(badge.clone()).text_xs())
-                    .child(
-                        Label::new(
-                            self.canvas
-                                .as_ref()
-                                .map(|canvas| {
-                                    let canvas = canvas.read(cx);
-                                    format!("{} · {}", canvas.node_count(), canvas.edge_count())
-                                })
-                                .unwrap_or_default(),
-                        )
-                        .text_xs(),
-                    ),
-            )
+            .child(v_flex().flex_1().min_h_0().child(columns))
+            .child(status_bar)
             .when_some(self.error.as_ref(), |view, error| {
                 view.child(
                     Label::new(crate::i18n::localize_error(error).message)

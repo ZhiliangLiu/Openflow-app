@@ -10,6 +10,7 @@ use gpui_kit::*;
 use rust_i18n::t;
 
 use crate::state::{AppState, ErrorCenter, WindowGeometryState};
+use crate::workspace::workspace::{ToggleLeftPanel, ToggleRightPanel};
 
 actions!(
     openflow_shell,
@@ -33,7 +34,7 @@ fn protocol_queue() -> &'static Mutex<Vec<String>> {
 }
 
 pub fn sync_keymap_and_menus(cx: &mut App) {
-    let bindings: [(&str, Box<dyn Action>); 7] = [
+    let mut bindings: Vec<(&'static str, Box<dyn Action>)> = vec![
         ("secondary-k", Box::new(OpenCommandPalette)),
         ("secondary-p", Box::new(QuickOpen)),
         ("secondary-,", Box::new(OpenSettings)),
@@ -42,6 +43,7 @@ pub fn sync_keymap_and_menus(cx: &mut App) {
         ("secondary-q", Box::new(QuitApplication)),
         ("cmd-m", Box::new(MinimizeWindow)),
     ];
+    bindings.extend(crate::workspace::workspace::workspace_key_bindings());
     let bindings = bindings
         .into_iter()
         .filter_map(|(keystrokes, action)| {
@@ -80,10 +82,12 @@ pub fn sync_keymap_and_menus(cx: &mut App) {
                 OsAction::SelectAll,
             ),
         ]),
-        Menu::new(t!("menu.view").into_owned()).items([MenuItem::action(
-            t!("menu.command_palette").into_owned(),
-            OpenCommandPalette,
-        )]),
+        Menu::new(t!("menu.view").into_owned()).items([
+            MenuItem::action(t!("menu.command_palette").into_owned(), OpenCommandPalette),
+            MenuItem::separator(),
+            MenuItem::action(t!("menu.toggle_left_panel").into_owned(), ToggleLeftPanel),
+            MenuItem::action(t!("menu.toggle_right_panel").into_owned(), ToggleRightPanel),
+        ]),
         Menu::new(t!("menu.window").into_owned()).items([
             MenuItem::action(t!("menu.minimize").into_owned(), MinimizeWindow),
             MenuItem::action(t!("menu.zoom").into_owned(), ZoomWindow),

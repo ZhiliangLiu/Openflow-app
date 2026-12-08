@@ -1759,6 +1759,39 @@ impl TextProviderEntry {
 }
 
 #[derive(Clone, Debug)]
+pub struct TextModelChoice {
+    pub(crate) label: String,
+    pub(crate) selection: ModelSelection,
+    pub(crate) thinking_levels: Vec<ThinkingLevel>,
+}
+
+impl TextModelChoice {
+    pub(crate) fn new(
+        label: String,
+        selection: ModelSelection,
+        thinking_levels: Vec<ThinkingLevel>,
+    ) -> Self {
+        Self {
+            label,
+            selection,
+            thinking_levels,
+        }
+    }
+
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    pub fn selection(&self) -> &ModelSelection {
+        &self.selection
+    }
+
+    pub fn thinking_levels(&self) -> &[ThinkingLevel] {
+        &self.thinking_levels
+    }
+}
+
+#[derive(Clone, Debug)]
 #[non_exhaustive]
 pub enum TextProviderChange {
     Upsert {

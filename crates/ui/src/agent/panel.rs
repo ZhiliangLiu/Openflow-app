@@ -15,11 +15,11 @@ use gpui_kit::*;
 use rust_i18n::t;
 
 use crate::agent::cards;
-use crate::agent::composer::{Composer, ComposerEvent};
+use crate::agent::composer::{Composer, ComposerEvent, ComposerModel};
 use crate::agent::transcript::{TranscriptModel, TranscriptRow};
 use crate::perf::WorkloadCounters;
 use crate::shell::root::control_size;
-use crate::state::{AppState, AppStateEvent, UiPreferences};
+use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 
 const STREAM_FADE: Duration = Duration::from_millis(280);
 const STREAM_FADE_STAGGER: Duration = Duration::from_millis(10);
@@ -29,6 +29,7 @@ pub struct AgentPanel {
     transcript: Entity<TranscriptModel>,
     composer: Entity<Composer>,
     approvals: Vec<app::PendingApproval>,
+    default_selection: Option<app::ModelSelection>,
     session: Option<app::SessionHandle>,
     run: Option<app::TaskHandle<app::AgentOutput>>,
     generation: u64,
@@ -52,6 +53,7 @@ impl AgentPanel {
             transcript,
             composer: composer.clone(),
             approvals,
+            default_selection: None,
             session: None,
             run: None,
             generation: 0,
@@ -69,7 +71,17 @@ impl AgentPanel {
                         this.approvals = this.app_state.read(cx).approvals().to_vec();
                         cx.notify();
                     }
-                    _ => {}
+                    AppStateEvent::SettingsChanged => this.load_models(cx),
+                    AppStateEvent::ProjectsListChanged
+                    | AppStateEvent::CanvasChanged { .. }
+                    | AppStateEvent::CanvasSaveStateChanged { .. }
+                    | AppStateEvent::DocumentChanged
+                    | AppStateEvent::NodeRunBatchUpdated { .. }
+                    | AppStateEvent::TasksUpdated
+                    | AppStateEvent::ExternalChange { .. }
+                    | AppStateEvent::CapabilitiesChanged
+                    | AppStateEvent::LocalModelsChanged
+                    | AppStateEvent::UpdateChanged => {}
                 },
             );
         panel._subscriptions.push(state_subscription);
@@ -84,7 +96,38 @@ impl AgentPanel {
         );
         panel._subscriptions.push(composer_subscription);
         panel.open_session(cx);
+        panel.load_models(cx);
         panel
+    }
+
+    fn load_models(&mut self, cx: &mut Context<Self>) {
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.spawn(async move |this, cx| {
+            let choices = handle.text_model_choices().await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |panel, cx| match choices {
+                    Ok(choices) => {
+                        panel.default_selection =
+                            choices.first().map(|choice| choice.selection().clone());
+                        let models = choices
+                            .into_iter()
+                            .map(|choice| {
+                                ComposerModel::new(
+                                    choice.label().to_owned(),
+                                    choice.selection().clone(),
+                                    choice.thinking_levels().to_vec(),
+                                )
+                            })
+                            .collect::<Vec<_>>();
+                        panel
+                            .composer
+                            .update(cx, |composer, cx| composer.set_models(models, cx));
+                    }
+                    Err(error) => ErrorCenter::report("agent.models", error, cx),
+                });
+            }
+        })
+        .detach();
     }
 
     fn open_session(&mut self, cx: &mut Context<Self>) {
@@ -223,7 +266,7 @@ impl AgentPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let text = format!("/skill:{skill_name}");
+        let text = skill_command_text(skill_name);
         self.composer.update(cx, |composer, cx| {
             composer.insert_text(&text, window, cx);
         });
@@ -265,6 +308,7 @@ impl AgentPanel {
             return;
         };
         let handle = self.app_state.read(cx).handle().clone();
+        let selection = selection.or_else(|| self.default_selection.clone());
         self.composer
             .update(cx, |composer, cx| composer.set_running(true, cx));
         cx.spawn(async move |this, cx| {
@@ -652,5 +696,19 @@ impl Render for AgentPanel {
                     ),
                 )
             })
+    }
+}
+
+fn skill_command_text(skill_name: &str) -> String {
+    format!("/skill:{skill_name} ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::skill_command_text;
+
+    #[test]
+    fn skill_command_ends_with_a_space() {
+        assert_eq!(skill_command_text("outline"), "/skill:outline ");
     }
 }

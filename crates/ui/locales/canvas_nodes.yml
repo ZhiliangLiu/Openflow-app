@@ -5,6 +5,27 @@ node.port.input:
 node.port.output:
   en: 'Output'
   zh-CN: '输出'
+node.type.text:
+  en: 'Text'
+  zh-CN: '文本'
+node.type.llm:
+  en: 'LLM'
+  zh-CN: 'LLM'
+node.type.image:
+  en: 'Image'
+  zh-CN: '图像'
+node.type.video:
+  en: 'Video'
+  zh-CN: '视频'
+node.type.audio:
+  en: 'Audio'
+  zh-CN: '音频'
+node.type.scene:
+  en: 'Scene'
+  zh-CN: '场景'
+node.type.group:
+  en: 'Group'
+  zh-CN: '分组'
 node.action.refresh:
   en: 'Refresh node'
   zh-CN: '刷新节点'
@@ -65,6 +86,12 @@ node.run.generating_progress:
 node.run.result_unknown:
   en: 'Needs check'
   zh-CN: '结果待核对'
+node.run.failed:
+  en: 'Failed'
+  zh-CN: '失败'
+node.run.blocked:
+  en: 'Blocked'
+  zh-CN: '受阻'
 node.run.result_unknown_body:
   en: 'It is not confirmed whether the provider received the request.'
   zh-CN: '供应商是否收到请求尚未确认。'

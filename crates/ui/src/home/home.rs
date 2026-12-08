@@ -60,9 +60,9 @@ pub struct HomeView {
     prefs: Entity<UiPreferences>,
     composer: Entity<TextareaState>,
     attachments: Vec<app::Attachment>,
-    text_models: Vec<String>,
+    text_models: Vec<app::TextModelChoice>,
     text_models_loaded: bool,
-    selected_model: Option<String>,
+    selected_model: Option<usize>,
     create_new_project: bool,
     starting: bool,
     activity_filter: ActivityFilter,
@@ -155,29 +155,27 @@ impl HomeView {
     fn load_text_models(&mut self, cx: &mut Context<Self>) {
         let handle = self.app_state.read(cx).handle().clone();
         cx.spawn(async move |this, cx| {
-            let models = handle.text_provider_settings().await.map(|settings| {
-                settings
-                    .providers()
-                    .iter()
-                    .flat_map(|provider| {
-                        provider
-                            .config()
-                            .models
-                            .iter()
-                            .map(|model| model.id.clone())
-                            .collect::<Vec<_>>()
-                    })
-                    .collect::<Vec<_>>()
-            });
+            let models = handle.text_model_choices().await;
             if let Some(this) = this.upgrade() {
                 this.update(cx, |view, cx| {
                     view.text_models_loaded = true;
                     match models {
                         Ok(models) => {
-                            view.selected_model = view
+                            let selected = view
                                 .selected_model
-                                .take()
-                                .filter(|selected| models.contains(selected));
+                                .and_then(|index| view.text_models.get(index))
+                                .map(|choice| {
+                                    (
+                                        choice.selection().provider_id.clone(),
+                                        choice.selection().model_id.clone(),
+                                    )
+                                });
+                            view.selected_model = selected.and_then(|(provider, model)| {
+                                models.iter().position(|choice| {
+                                    choice.selection().provider_id == provider
+                                        && choice.selection().model_id == model
+                                })
+                            });
                             view.text_models = models;
                         }
                         Err(error) => ErrorCenter::report("home.text_models", error, cx),
@@ -187,6 +185,17 @@ impl HomeView {
             }
         })
         .detach();
+    }
+
+    fn selected_selection(&self) -> Option<app::ModelSelection> {
+        let index = self.selected_model.or(if self.text_models.is_empty() {
+            None
+        } else {
+            Some(0)
+        })?;
+        self.text_models
+            .get(index)
+            .map(|choice| choice.selection().clone())
     }
 
     fn start_creation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -202,6 +211,7 @@ impl HomeView {
             return;
         }
         let handle = self.app_state.read(cx).handle().clone();
+        let selection = self.selected_selection();
         let message = app::UserMessage::new(text).with_attachments(self.attachments.clone());
         self.starting = true;
         cx.notify();
@@ -236,7 +246,7 @@ impl HomeView {
                 message,
                 app::RunOptions {
                     delivery: None,
-                    selection: None,
+                    selection,
                 },
             );
             if let Err(error) = handle.send_agent_message(request).await
@@ -507,32 +517,42 @@ impl HomeView {
             });
         let selected_model = self
             .selected_model
-            .clone()
-            .or_else(|| self.text_models.first().cloned());
-        let models = self.text_models.clone();
+            .or(if has_model { Some(0) } else { None });
+        let models = self
+            .text_models
+            .iter()
+            .map(|choice| choice.label().to_owned())
+            .collect::<Vec<_>>();
         let model_control = if has_model {
             Button::new("home-model-picker")
                 .ghost()
                 .with_size(size)
                 .icon(Icon::new(IconName::Cpu))
-                .label(selected_model.clone().unwrap_or_default())
+                .label(
+                    selected_model
+                        .and_then(|index| models.get(index))
+                        .cloned()
+                        .unwrap_or_default(),
+                )
                 .dropdown_caret(true)
                 .tooltip(t!("home.composer.model"))
                 .dropdown_menu(move |menu, _, _| {
-                    models.iter().fold(menu, |menu, model| {
-                        let view = view.clone();
-                        let choice = model.clone();
-                        menu.item(
-                            PopupMenuItem::new(model.clone())
-                                .checked(selected_model.as_ref() == Some(model))
-                                .on_click(move |_, _, cx| {
-                                    update_view(&view, cx, |view, cx| {
-                                        view.selected_model = Some(choice.clone());
-                                        cx.notify();
-                                    });
-                                }),
-                        )
-                    })
+                    models
+                        .iter()
+                        .enumerate()
+                        .fold(menu, |menu, (index, model)| {
+                            let view = view.clone();
+                            menu.item(
+                                PopupMenuItem::new(model.clone())
+                                    .checked(selected_model == Some(index))
+                                    .on_click(move |_, _, cx| {
+                                        update_view(&view, cx, |view, cx| {
+                                            view.selected_model = Some(index);
+                                            cx.notify();
+                                        });
+                                    }),
+                            )
+                        })
                 })
                 .into_any_element()
         } else if self.text_models_loaded {
