@@ -375,13 +375,16 @@ impl Element for GraphCanvas {
                 bounds: frame.bounds,
             }),
             |window| {
-                render::paint_background(
+                if !render::paint_background(
                     frame.bounds,
                     inputs.viewport,
                     inputs.config.grid,
                     &frame.theme,
                     window,
-                );
+                ) && !frame.edge_skip_warned.replace(true)
+                {
+                    warn!(count = 1, "grid path skipped, painted dots individually");
+                }
                 if frame.edge_visible {
                     for edge in frame.edges.iter().filter(|edge| !edge.active) {
                         if !render::paint_edge(
