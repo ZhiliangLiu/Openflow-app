@@ -1,0 +1,103 @@
+_version: 2
+settings.title:
+  en: 'Settings'
+  zh-CN: '设置'
+settings.back:
+  en: 'Back'
+  zh-CN: '返回'
+settings.section.general:
+  en: 'General'
+  zh-CN: '通用'
+settings.section.text_models:
+  en: 'Text models'
+  zh-CN: '文字模型'
+settings.section.media_models:
+  en: 'Media models'
+  zh-CN: '媒体模型'
+settings.section.appearance:
+  en: 'Appearance'
+  zh-CN: '外观'
+settings.section.personalization:
+  en: 'Personalization'
+  zh-CN: '个性化'
+settings.section.connectors:
+  en: 'Connectors'
+  zh-CN: '连接器'
+settings.section.plugins:
+  en: 'Plugins'
+  zh-CN: '插件'
+settings.section.developer:
+  en: 'Developer'
+  zh-CN: '开发者'
+settings.section.logs:
+  en: 'Logs & diagnostics'
+  zh-CN: '日志与诊断'
+settings.section.about:
+  en: 'About'
+  zh-CN: '关于'
+settings.appearance.mode:
+  en: 'Mode'
+  zh-CN: '外观模式'
+settings.appearance.style:
+  en: 'Style'
+  zh-CN: '视觉风格'
+settings.appearance.palette:
+  en: 'Palette'
+  zh-CN: '配色'
+settings.appearance.scale:
+  en: 'Interface scale'
+  zh-CN: '界面缩放'
+settings.appearance.startup_anim:
+  en: 'Startup animation'
+  zh-CN: '启动动画'
+settings.appearance.preview:
+  en: 'Live preview'
+  zh-CN: '实时预览'
+settings.appearance.reset:
+  en: 'Reset appearance'
+  zh-CN: '恢复界面默认设置'
+settings.general.language:
+  en: 'Language'
+  zh-CN: '语言'
+settings.general.notifications:
+  en: 'Agent notifications'
+  zh-CN: 'Agent 通知'
+settings.general.edge_color:
+  en: 'Connection highlight'
+  zh-CN: '节点连线高亮颜色'
+settings.general.shortcuts:
+  en: 'Canvas shortcuts'
+  zh-CN: '画布快捷键'
+settings.general.shortcut_conflict:
+  en: 'Conflicts with "%{other}". Choose another shortcut.'
+  zh-CN: '与“%{other}”重复，请换一个快捷键。'
+settings.general.node_menu:
+  en: 'Node menu'
+  zh-CN: '节点菜单管理'
+settings.general.open_with:
+  en: 'Default handlers…'
+  zh-CN: '默认打开方式…'
+settings.personalization.agents_title:
+  en: 'Openflow instructions'
+  zh-CN: 'Openflow 说明'
+settings.personalization.memory_enabled:
+  en: 'Enable local memory'
+  zh-CN: '启用本地记忆'
+settings.personalization.memory_empty:
+  en: 'No local memory yet'
+  zh-CN: '暂无本地记忆'
+settings.personalization.delete_memory_title:
+  en: 'Delete local memory?'
+  zh-CN: '删除本地记忆？'
+settings.personalization.delete_memory_body:
+  en: 'This permanently deletes local memory shared across all workspaces. Openflow instructions will be kept.'
+  zh-CN: '将删除所有工作区共用的本地记忆，此操作无法撤销。Openflow 说明会保留。'
+settings.developer.gate_title:
+  en: 'Enter developer options'
+  zh-CN: '确认进入开发者选项'
+settings.developer.prompt_placeholder_err:
+  en: 'Must keep {{tools}}, {{guidelines}}, and {{environment}} placeholders.'
+  zh-CN: '必须保留 {{tools}}、{{guidelines}} 与 {{environment}} 占位符。'
+settings.about.github:
+  en: 'GitHub repository'
+  zh-CN: 'GitHub 仓库'

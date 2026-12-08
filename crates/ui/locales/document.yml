@@ -1,0 +1,73 @@
+_version: 2
+doc.mode.rich:
+  en: 'Rich text'
+  zh-CN: '富文本'
+doc.mode.source:
+  en: 'Source'
+  zh-CN: '原文'
+doc.mode.preview:
+  en: 'Preview'
+  zh-CN: '预览'
+doc.action.save:
+  en: 'Save'
+  zh-CN: '保存'
+doc.action.insert_asset:
+  en: 'Insert asset…'
+  zh-CN: '插入素材…'
+doc.status.saved:
+  en: 'Saved'
+  zh-CN: '已保存'
+doc.status.disk_loaded:
+  en: 'Loaded version from disk'
+  zh-CN: '磁盘版本已载入'
+doc.conflict.title:
+  en: '"%{name}" changed elsewhere'
+  zh-CN: '“%{name}”已在其他地方修改'
+doc.conflict.reload:
+  en: 'Reload'
+  zh-CN: '重新加载'
+doc.conflict.save_copy:
+  en: 'Save copy…'
+  zh-CN: '保存副本…'
+doc.conflict.overwrite:
+  en: 'Overwrite…'
+  zh-CN: '覆盖…'
+doc.overwrite.title:
+  en: 'Overwrite "%{name}" on disk?'
+  zh-CN: '覆盖“%{name}”的磁盘版本？'
+doc.overwrite.confirm:
+  en: 'Overwrite'
+  zh-CN: '覆盖'
+doc.open_with.title:
+  en: 'Choose how to open'
+  zh-CN: '选择打开方式'
+doc.open_with.set_default:
+  en: 'Always use for this file type'
+  zh-CN: '对此类文件设为默认'
+doc.search.title:
+  en: 'Workspace search'
+  zh-CN: '工作区全文搜索'
+doc.search.query_placeholder:
+  en: 'Search text (literal match)'
+  zh-CN: '查找文本（字面匹配）'
+doc.search.case_sensitive:
+  en: 'Match case'
+  zh-CN: '区分大小写'
+doc.search.replace_placeholder:
+  en: 'Replace with (empty to delete)'
+  zh-CN: '替换为（留空表示删除）'
+doc.search.preview_replace:
+  en: 'Preview replace'
+  zh-CN: '预览替换'
+doc.search.confirm_replace:
+  en: 'Replace selected files'
+  zh-CN: '确认替换勾选文件'
+doc.search.stop_replace:
+  en: 'Stop remaining'
+  zh-CN: '停止后续替换'
+doc.search.over_cap_excluded:
+  en: 'Matches in this file exceed the display limit and are excluded from replace.'
+  zh-CN: '此文件的匹配超过本次展示限制，暂不参与替换。'
+doc.rich_unavailable:
+  en: 'Rich text editing is unavailable for this document; use the source view.'
+  zh-CN: '此文档暂不支持富文本编辑，请使用原文视图。'

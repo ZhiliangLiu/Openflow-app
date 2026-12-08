@@ -387,9 +387,17 @@ GPUI 的执行器不在 Tokio 运行时内。`tokio::spawn`、`spawn_blocking`�
 
 ### 对外提供
 
-项目与画布接口如下。数据目录和安装目录由启动方提供，锁目录由应用在日志启动后解析。每个进程初始化一次日志和应用。
+项目与画布接口如下。数据目录、安装目录与日志目录由 `app` 解析并交给启动方，锁目录由应用在日志启动后解析。每个进程初始化一次日志和应用。
 
 ```rust
+pub struct StoragePaths { }
+impl StoragePaths {
+    pub fn resolve(data_directory: Option<PathBuf>) -> Result<Self, AppError>;
+    pub fn data(&self) -> &Path;
+    pub fn installation(&self) -> &Path;
+    pub fn logs(&self) -> &Path;
+}
+
 pub struct AppConfig { }
 impl AppConfig {
     pub fn new(data_directory: PathBuf, installation_directory: PathBuf, log_config: LogConfig) -> Self;
@@ -447,6 +455,7 @@ impl CanvasView {
     pub fn path(&self) -> &WorkspacePath;
     pub fn document(&self) -> &CanvasDocument;
     pub fn edit_revision(&self) -> u64;
+    pub fn content_revision(&self) -> u64;
     pub fn can_undo(&self) -> bool;
     pub fn can_redo(&self) -> bool;
 }
@@ -512,6 +521,7 @@ pub enum ExternalFileChange {
 
 ```rust
 impl AppHandle {
+    pub fn storage_paths(&self) -> StoragePaths;
     pub async fn create_project(&self, request: NewProject) -> Result<ProjectSummary, AppError>;
     pub async fn relocate_project(&self, previous: &Path, location: ProjectLocation) -> Result<ProjectSummary, AppError>;
     pub async fn forget_project(&self, directory: &Path) -> Result<(), AppError>;
@@ -522,6 +532,10 @@ impl AppHandle {
     pub fn export_project(&self, target: SaveTarget) -> Result<TaskHandle<ProjectExport>, AppError>;
     pub async fn list_project_entries(&self, path: &WorkspacePath) -> Result<Vec<ProjectEntry>, AppError>;
     pub async fn read_project_file(&self, path: &WorkspacePath) -> Result<Vec<u8>, AppError>;
+    pub async fn create_project_file(&self, path: &WorkspacePath) -> Result<(), AppError>;
+    pub async fn write_project_file(&self, path: &WorkspacePath, text: &str, expected: Option<FileRevision>) -> Result<FileRevision, AppError>;
+    pub async fn import_attachment(&self, source: PathBuf) -> Result<Attachment, AppError>;
+    pub async fn import_node_file(&self, canvas: &CanvasId, node: &NodeId, source: PathBuf, expected_content_revision: u64) -> Result<CanvasChange, AppError>;
     pub async fn rename_project_entry(&self, from: &WorkspacePath, to: &WorkspacePath) -> Result<(), AppError>;
     pub async fn copy_project_entry(&self, source: &WorkspacePath, target: &WorkspacePath) -> Result<(), AppError>;
     pub async fn create_project_directory(&self, path: &WorkspacePath) -> Result<(), AppError>;

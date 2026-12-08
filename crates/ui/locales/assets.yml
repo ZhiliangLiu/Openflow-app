@@ -1,0 +1,61 @@
+_version: 2
+assets.title:
+  en: 'Asset library'
+  zh-CN: '素材库'
+assets.action.new_folder:
+  en: 'New folder…'
+  zh-CN: '新建文件夹…'
+assets.action.import:
+  en: 'Import assets…'
+  zh-CN: '导入素材…'
+assets.action.preview:
+  en: 'Preview…'
+  zh-CN: '预览…'
+assets.action.add_to_canvas:
+  en: 'Add to canvas'
+  zh-CN: '添加到画布'
+assets.action.move_to:
+  en: 'Move to…'
+  zh-CN: '移动到…'
+assets.filter.all:
+  en: 'All'
+  zh-CN: '全部'
+assets.filter.image:
+  en: 'Images'
+  zh-CN: '图像'
+assets.filter.video:
+  en: 'Videos'
+  zh-CN: '视频'
+assets.filter.audio:
+  en: 'Audio'
+  zh-CN: '音频'
+assets.filter.document:
+  en: 'Documents'
+  zh-CN: '文档'
+assets.filter.model3d:
+  en: '3D'
+  zh-CN: '3D'
+assets.filter.other:
+  en: 'Other'
+  zh-CN: '其他'
+assets.detail.drag_hint:
+  en: 'Drag assets onto an open canvas'
+  zh-CN: '可将素材拖入已打开的画布'
+assets.save_dialog.title:
+  en: 'Save to asset library'
+  zh-CN: '保存到素材库'
+assets.viewer.prev:
+  en: 'Previous'
+  zh-CN: '上一项'
+assets.viewer.next:
+  en: 'Next'
+  zh-CN: '下一项'
+assets.viewer.video_unavailable:
+  en: 'Video preview is unavailable.'
+  zh-CN: '无法预览此视频。'
+assets.delete.title:
+  en: 'Permanently delete "%{name}"?'
+  zh-CN: '永久删除“%{name}”？'
+assets.delete.folder_body:
+  en: 'This permanently deletes the folder and everything in it.'
+  zh-CN: '这将永久删除该文件夹及其中的全部内容。'

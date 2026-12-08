@@ -1,0 +1,61 @@
+_version: 2
+models.count:
+  en: '%{count} models'
+  zh-CN: '%{count} 个模型'
+models.text.add_provider:
+  en: 'Add provider…'
+  zh-CN: '添加供应商…'
+models.text.edit_provider:
+  en: 'Edit provider…'
+  zh-CN: '编辑供应商…'
+models.text.edit_model:
+  en: 'Edit model…'
+  zh-CN: '编辑模型…'
+models.text.fetch_models:
+  en: 'Fetch models'
+  zh-CN: '获取模型列表'
+models.text.retry_fetch:
+  en: 'Retry fetch'
+  zh-CN: '重试获取'
+models.text.found_models:
+  en: 'Found %{count} available models'
+  zh-CN: '找到 %{count} 个可用模型'
+models.text.saved:
+  en: 'Model settings saved'
+  zh-CN: '已保存模型设置'
+models.text.err_id_exists:
+  en: 'Provider ID already exists.'
+  zh-CN: 'Provider ID 已存在。'
+models.text.err_model_dup:
+  en: 'Model ID cannot be empty or duplicated.'
+  zh-CN: '模型 ID 不能为空或重复。'
+models.text.err_tokens:
+  en: 'Token limits must be positive integers or empty.'
+  zh-CN: 'token 限制必须为正整数或留空。'
+models.media.configure:
+  en: 'Configure provider…'
+  zh-CN: '配置供应商…'
+models.media.saved:
+  en: 'Provider settings saved'
+  zh-CN: '已保存供应商设置'
+models.media.status_ready:
+  en: 'Ready'
+  zh-CN: '可用'
+models.media.status_unconfigured:
+  en: 'Setup needed'
+  zh-CN: '待配置'
+models.media.balance:
+  en: 'Balance'
+  zh-CN: '余额'
+models.media.cost_reminder:
+  en: 'Cost reminder…'
+  zh-CN: '费用提醒…'
+models.media.legacy_title:
+  en: 'Legacy .ts providers'
+  zh-CN: '旧版 .ts 供应商'
+models.media.legacy_delete_hint:
+  en: 'Type "%{file}" to confirm deletion.'
+  zh-CN: '输入“%{file}”以确认删除。'
+models.delete_provider.title:
+  en: 'Delete provider "%{name}" and its models?'
+  zh-CN: '确定删除供应商“%{name}”及其全部模型？'

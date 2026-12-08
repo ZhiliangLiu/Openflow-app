@@ -49,6 +49,44 @@ pub use crate::project_overview::project_export_file_name;
 
 use workspace::DirectoryEntry;
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoragePaths {
+    data: PathBuf,
+    installation: PathBuf,
+    logs: PathBuf,
+}
+
+impl StoragePaths {
+    pub fn resolve(data_directory: Option<PathBuf>) -> Result<Self, AppError> {
+        let (data, installation, logs) = crate::directories::resolve_storage_paths(data_directory)?;
+        Ok(Self {
+            data,
+            installation,
+            logs,
+        })
+    }
+
+    pub fn data(&self) -> &Path {
+        &self.data
+    }
+
+    pub fn installation(&self) -> &Path {
+        &self.installation
+    }
+
+    pub fn logs(&self) -> &Path {
+        &self.logs
+    }
+
+    pub(crate) fn from_app_config(config: &AppConfig) -> Self {
+        Self {
+            data: config.data_directory.clone(),
+            installation: config.installation_directory.clone(),
+            logs: config.log_config.directory().to_path_buf(),
+        }
+    }
+}
+
 pub struct AppConfig {
     pub(crate) data_directory: PathBuf,
     pub(crate) installation_directory: PathBuf,
@@ -282,6 +320,7 @@ pub struct CanvasView {
     pub(crate) path: WorkspacePath,
     pub(crate) document: Arc<CanvasDocument>,
     pub(crate) edit_revision: u64,
+    pub(crate) content_revision: u64,
     pub(crate) can_undo: bool,
     pub(crate) can_redo: bool,
 }
@@ -305,6 +344,10 @@ impl CanvasView {
 
     pub fn edit_revision(&self) -> u64 {
         self.edit_revision
+    }
+
+    pub fn content_revision(&self) -> u64 {
+        self.content_revision
     }
 
     pub fn can_undo(&self) -> bool {

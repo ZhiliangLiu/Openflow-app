@@ -1,0 +1,281 @@
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use app::{
+    AppError, ClipboardAccess, ConfirmationRequest, Dialogs, FileManager, Notification,
+    Notifications, PlatformPorts, PortFuture, SaveTarget, UrlOpener,
+};
+use gpui_kit::SharedString;
+use rfd::{AsyncFileDialog, AsyncMessageDialog, MessageButtons, MessageDialogResult};
+
+pub struct UiPortBridge {
+    focused: AtomicBool,
+    notifications_enabled: AtomicBool,
+}
+
+impl UiPortBridge {
+    pub fn new() -> (Self, PlatformPortReceiver) {
+        (
+            Self {
+                focused: AtomicBool::new(true),
+                notifications_enabled: AtomicBool::new(true),
+            },
+            PlatformPortReceiver,
+        )
+    }
+
+    pub fn set_window_focused(&self, focused: bool) {
+        self.focused.store(focused, Ordering::Relaxed);
+    }
+
+    pub fn set_notifications_enabled(&self, enabled: bool) {
+        self.notifications_enabled.store(enabled, Ordering::Relaxed);
+    }
+}
+
+pub struct PlatformPortReceiver;
+
+pub fn build_platform_ports(bridge: Arc<UiPortBridge>) -> PlatformPorts {
+    PlatformPorts::default()
+        .with_dialogs(Arc::new(DesktopDialogs {
+            bridge: Arc::clone(&bridge),
+        }))
+        .with_file_manager(Arc::new(DesktopFileManager))
+        .with_url_opener(Arc::new(DesktopUrlOpener))
+        .with_notifications(Arc::new(DesktopNotifications {
+            bridge: Arc::clone(&bridge),
+        }))
+        .with_clipboard(Arc::new(DesktopClipboard))
+}
+
+pub struct DesktopDialogs {
+    bridge: Arc<UiPortBridge>,
+}
+
+impl Dialogs for DesktopDialogs {
+    fn select_directory(&self) -> PortFuture<'_, Option<PathBuf>> {
+        Box::pin(async {
+            AsyncFileDialog::new()
+                .pick_folder()
+                .await
+                .map(|handle| handle.path().to_path_buf())
+        })
+    }
+
+    fn select_file(&self) -> PortFuture<'_, Option<PathBuf>> {
+        Box::pin(async {
+            AsyncFileDialog::new()
+                .pick_file()
+                .await
+                .map(|handle| handle.path().to_path_buf())
+        })
+    }
+
+    fn select_save_file(&self, file_name: String) -> PortFuture<'_, Option<SaveTarget>> {
+        Box::pin(async move {
+            let dialog = AsyncFileDialog::new().set_file_name(&file_name);
+            dialog
+                .save_file()
+                .await
+                .map(|handle| SaveTarget::new(handle.path().to_path_buf()))
+        })
+    }
+
+    fn confirm(&self, request: ConfirmationRequest) -> PortFuture<'_, bool> {
+        let _ = &self.bridge;
+        Box::pin(async move {
+            let title = crate::i18n::localize_code(request.code(), request.params());
+            let result = AsyncMessageDialog::new()
+                .set_title(title)
+                .set_buttons(MessageButtons::OkCancel)
+                .show()
+                .await;
+            matches!(result, MessageDialogResult::Ok)
+        })
+    }
+}
+
+impl DesktopDialogs {
+    pub async fn select_files(&self) -> Option<Vec<PathBuf>> {
+        AsyncFileDialog::new().pick_files().await.map(|handles| {
+            handles
+                .into_iter()
+                .map(|handle| handle.path().to_path_buf())
+                .collect()
+        })
+    }
+}
+
+pub struct DesktopFileManager;
+
+impl FileManager for DesktopFileManager {
+    fn reveal(&self, path: PathBuf) -> PortFuture<'_, Result<(), AppError>> {
+        Box::pin(async move {
+            if !path.exists() {
+                return Err(AppError::new(app::ErrorCode::from_static(
+                    "workspace.not_found",
+                )));
+            }
+            let result = if cfg!(target_os = "macos") {
+                Command::new("open").arg("-R").arg(&path).status()
+            } else if cfg!(target_os = "windows") {
+                Command::new("explorer")
+                    .arg(format!("/select,{}", path.display()))
+                    .status()
+            } else {
+                let parent = path.parent().unwrap_or(path.as_path());
+                Command::new("xdg-open").arg(parent).status()
+            };
+            match result {
+                Ok(status) if status.success() => Ok(()),
+                Ok(_) => Err(AppError::new(app::ErrorCode::from_static(
+                    "app.port_unavailable",
+                ))),
+                Err(error) => Err(AppError::builder(app::ErrorCode::from_static(
+                    "app.port_unavailable",
+                ))
+                .source(error)
+                .build()),
+            }
+        })
+    }
+}
+
+pub struct DesktopUrlOpener;
+
+impl UrlOpener for DesktopUrlOpener {
+    fn open(&self, url: String) -> PortFuture<'_, Result<(), AppError>> {
+        Box::pin(async move {
+            if !(url.starts_with("https://") || url.starts_with("http://")) {
+                return Err(AppError::new(app::ErrorCode::from_static(
+                    "app.invalid_url",
+                )));
+            }
+            let result = if cfg!(target_os = "macos") {
+                Command::new("open").arg(&url).status()
+            } else if cfg!(target_os = "windows") {
+                Command::new("cmd").args(["/C", "start", "", &url]).status()
+            } else {
+                Command::new("xdg-open").arg(&url).status()
+            };
+            match result {
+                Ok(status) if status.success() => Ok(()),
+                Ok(_) => Err(AppError::new(app::ErrorCode::from_static(
+                    "app.port_unavailable",
+                ))),
+                Err(error) => Err(AppError::builder(app::ErrorCode::from_static(
+                    "app.port_unavailable",
+                ))
+                .source(error)
+                .build()),
+            }
+        })
+    }
+}
+
+pub struct DesktopNotifications {
+    bridge: Arc<UiPortBridge>,
+}
+
+impl Notifications for DesktopNotifications {
+    fn notify(&self, notification: Notification) -> PortFuture<'_, Result<(), AppError>> {
+        let enabled = self.bridge.notifications_enabled.load(Ordering::Relaxed);
+        let focused = self.bridge.focused.load(Ordering::Relaxed);
+        Box::pin(async move {
+            if !enabled || focused {
+                return Ok(());
+            }
+            logging::debug!(
+                error.code = %notification.code(),
+                "system notification requested"
+            );
+            Ok(())
+        })
+    }
+}
+
+pub struct DesktopClipboard;
+
+impl ClipboardAccess for DesktopClipboard {
+    fn read_text(&self) -> PortFuture<'_, Result<Option<String>, AppError>> {
+        Box::pin(async {
+            let output = if cfg!(target_os = "macos") {
+                Command::new("pbpaste").output()
+            } else if cfg!(target_os = "windows") {
+                Command::new("powershell")
+                    .args(["-NoProfile", "-Command", "Get-Clipboard"])
+                    .output()
+            } else {
+                Command::new("xclip")
+                    .args(["-selection", "clipboard", "-o"])
+                    .output()
+            };
+            match output {
+                Ok(output) if output.status.success() => Ok(String::from_utf8(output.stdout).ok()),
+                Ok(_) => Ok(None),
+                Err(_) => Ok(None),
+            }
+        })
+    }
+
+    fn write_text(&self, text: String) -> PortFuture<'_, Result<(), AppError>> {
+        Box::pin(async move {
+            let mut command = if cfg!(target_os = "macos") {
+                Command::new("pbcopy")
+            } else if cfg!(target_os = "windows") {
+                let mut command = Command::new("powershell");
+                command.args([
+                    "-NoProfile",
+                    "-Command",
+                    "Set-Clipboard -Value ([Console]::In.ReadToEnd())",
+                ]);
+                command
+            } else {
+                let mut command = Command::new("xclip");
+                command.args(["-selection", "clipboard"]);
+                command
+            };
+            use std::io::Write;
+            let mut child = command
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .map_err(|error| {
+                    AppError::builder(app::ErrorCode::from_static("app.port_unavailable"))
+                        .source(error)
+                        .build()
+                })?;
+            if let Some(stdin) = child.stdin.as_mut() {
+                stdin.write_all(text.as_bytes()).map_err(|error| {
+                    AppError::builder(app::ErrorCode::from_static("app.port_unavailable"))
+                        .source(error)
+                        .build()
+                })?;
+            }
+            child.wait().map_err(|error| {
+                AppError::builder(app::ErrorCode::from_static("app.port_unavailable"))
+                    .source(error)
+                    .build()
+            })?;
+            Ok(())
+        })
+    }
+}
+
+pub fn reveal_path(path: &Path) {
+    let command = if cfg!(target_os = "macos") {
+        "open"
+    } else if cfg!(target_os = "windows") {
+        "explorer"
+    } else {
+        "xdg-open"
+    };
+    if let Err(error) = std::process::Command::new(command).arg(path).status() {
+        logging::warn!(kind = "reveal", reason = ?error.kind(), "failed to open file manager");
+    }
+}
+
+pub fn notification_title(notification: &Notification) -> SharedString {
+    SharedString::from(notification.code().to_owned())
+}

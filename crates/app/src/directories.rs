@@ -27,6 +27,7 @@ pub struct DirectoryEnvironment {
     pub(crate) platform: Option<Platform>,
     pub(crate) home: Option<PathBuf>,
     pub(crate) local_app_data: Option<PathBuf>,
+    pub(crate) xdg_data_home: Option<PathBuf>,
     pub(crate) xdg_state_home: Option<PathBuf>,
 }
 
@@ -36,6 +37,7 @@ impl DirectoryEnvironment {
             platform: Platform::current(),
             home: std::env::var_os("HOME").map(PathBuf::from),
             local_app_data: std::env::var_os("LOCALAPPDATA").map(PathBuf::from),
+            xdg_data_home: std::env::var_os("XDG_DATA_HOME").map(PathBuf::from),
             xdg_state_home: std::env::var_os("XDG_STATE_HOME").map(PathBuf::from),
         }
     }
@@ -66,6 +68,46 @@ pub fn startup_directory(environment: &DirectoryEnvironment) -> Result<PathBuf, 
             .join("startup")),
         Some(Platform::Linux) => Ok(state_root(environment)?.join("openflow").join("startup")),
         None => Err(unavailable()),
+    }
+}
+
+pub fn resolve_storage_paths(
+    data_directory: Option<PathBuf>,
+) -> Result<(PathBuf, PathBuf, PathBuf), AppError> {
+    let environment = DirectoryEnvironment::current();
+    let data = match data_directory {
+        Some(directory) if directory.is_absolute() => directory,
+        Some(_) => {
+            return Err(AppError::new(ErrorCode::from_static(
+                "workspace.invalid_path",
+            )));
+        }
+        None => default_data_directory(&environment)?,
+    };
+    let installation = std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_path_buf))
+        .or_else(|| data.parent().map(Path::to_path_buf))
+        .ok_or_else(unavailable)?;
+    let logs = data.join("logs");
+    Ok((data, installation, logs))
+}
+
+fn default_data_directory(environment: &DirectoryEnvironment) -> Result<PathBuf, AppError> {
+    match environment.platform {
+        Some(Platform::Macos) => Ok(application_support(environment)?.join("Openflow")),
+        Some(Platform::Windows) => Ok(absolute(&environment.local_app_data)?
+            .join("Openflow")
+            .join("data")),
+        Some(Platform::Linux) => Ok(data_root(environment)?.join("openflow").join("data")),
+        None => Err(unavailable()),
+    }
+}
+
+fn data_root(environment: &DirectoryEnvironment) -> Result<PathBuf, AppError> {
+    match environment.xdg_data_home.as_deref() {
+        Some(path) if path.is_absolute() => Ok(path.to_path_buf()),
+        Some(_) | None => Ok(absolute(&environment.home)?.join(".local").join("share")),
     }
 }
 

@@ -1,0 +1,112 @@
+_version: 2
+agent.title:
+  en: 'AI assistant'
+  zh-CN: 'AI 助手'
+agent.long_thinking:
+  en: 'Long thinking'
+  zh-CN: '长思考'
+agent.new_chat:
+  en: 'New chat'
+  zh-CN: '新对话'
+agent.branch:
+  en: 'Branch conversation'
+  zh-CN: '分支当前会话'
+agent.compact:
+  en: 'Compact context'
+  zh-CN: '压缩上下文'
+agent.history:
+  en: 'Conversation history'
+  zh-CN: '历史对话'
+agent.automations:
+  en: 'Automations'
+  zh-CN: '自动化'
+agent.node_tools:
+  en: 'Node tool permissions…'
+  zh-CN: '节点工具控制…'
+agent.subagent.back:
+  en: 'Back to parent Agent'
+  zh-CN: '返回父 Agent'
+agent.thinking.active:
+  en: 'Thinking · %{seconds}s'
+  zh-CN: '思考中 · %{seconds} 秒'
+agent.thinking.done:
+  en: 'Thought for %{seconds}s'
+  zh-CN: '已思考 %{seconds} 秒'
+agent.thinking.expand:
+  en: 'Expand'
+  zh-CN: '展开'
+agent.approval.patch_title:
+  en: 'Approval needed · Modify %{count} files'
+  zh-CN: '需要批准 · 修改 %{count} 个文件'
+agent.approval.unsandboxed:
+  en: 'Runs without sandbox'
+  zh-CN: '不带沙箱运行'
+agent.approval.approve:
+  en: 'Approve'
+  zh-CN: '批准'
+agent.approval.deny:
+  en: 'Deny'
+  zh-CN: '拒绝'
+agent.approval.abort:
+  en: 'Abort'
+  zh-CN: '中止'
+agent.approval.expired:
+  en: 'Expired'
+  zh-CN: '已失效'
+agent.plan_review.title:
+  en: 'Plan review'
+  zh-CN: '计划评审'
+agent.plan_review.discuss:
+  en: 'Discuss'
+  zh-CN: '讨论'
+agent.plan_review.revise:
+  en: 'Keep planning'
+  zh-CN: '继续规划'
+agent.plan_review.approve:
+  en: 'Approve & run'
+  zh-CN: '批准执行'
+agent.composer.placeholder:
+  en: 'Continue… @ to mention nodes or files, / for skills'
+  zh-CN: '继续说… @ 引用节点或文件，/ 调用技能'
+agent.composer.send:
+  en: 'Send'
+  zh-CN: '发送'
+agent.composer.queue:
+  en: 'Queue'
+  zh-CN: '排队发送'
+agent.composer.steer:
+  en: 'Steer'
+  zh-CN: '引导'
+agent.composer.stop:
+  en: 'Stop'
+  zh-CN: '停止'
+agent.composer.jump_latest:
+  en: 'Jump to latest'
+  zh-CN: '回到最新消息'
+agent.context.label:
+  en: 'Context %{percent}% · %{used}/%{limit}'
+  zh-CN: '上下文 %{percent}% · %{used}/%{limit}'
+agent.mention.current_canvas:
+  en: 'Current canvas'
+  zh-CN: '当前画布'
+agent.mention.other_canvases:
+  en: 'Other canvases'
+  zh-CN: '其他画布'
+agent.mention.global_assets:
+  en: 'Global assets'
+  zh-CN: '全局素材'
+agent.mention.insert:
+  en: 'Insert mention'
+  zh-CN: '插入引用'
+agent.history.readonly:
+  en: 'Readonly'
+  zh-CN: '只读'
+agent.history.delete_title:
+  en: 'Delete conversation "%{name}"?'
+  zh-CN: '删除对话“%{name}”？'
+agent.question.submit:
+  en: 'Submit answer'
+  zh-CN: '提交回答'
+agent.question.skip:
+  en: 'Skip'
+  zh-CN: '跳过'

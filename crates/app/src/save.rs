@@ -507,6 +507,11 @@ mod tests {
             runtime: tokio::runtime::Handle::current(),
             installation: root.clone(),
             data_directory: directory.to_path_buf(),
+            storage: StoragePaths::from_app_config(&AppConfig::new(
+                directory.to_path_buf(),
+                root.path().to_path_buf(),
+                LogConfig::new(directory.join("logs"), "test").with_stderr(false),
+            )),
             startup_directory: None,
             lock_directory: directory.join("locks"),
             lock_error: None,

@@ -117,6 +117,10 @@ impl LogConfig {
         self.events.push(events);
         self
     }
+
+    pub fn directory(&self) -> &std::path::Path {
+        &self.directory
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

@@ -643,7 +643,7 @@ impl TrumanMapHomeView {
 
 - **步骤**
   1. 实现本地时间分档问候（早上 / 下午 / 晚上）、副标题与「⌘K 命令面板」`Button`。首次呈现首页且 `ui.startupAnimation == true`、`MotionPolicy::reduced_motion == false` 时，通过 `motion.rs` 的 `Stagger`（30 ms 间隔）+ `Presence` 对问候、创作输入、快速开始与继续创作做总时长 ≤ 260 ms 的非阻塞错峰入场，**不延迟首次可交互或输入框聚焦**；关闭设置或开启减少动态效果时跳过。
-  2. 实现创作输入框（采用 `AppTheme::shadow(Elevation::Control)`，Tactile 已自动包含 `top_highlight()`，3–8 行多行 `Input`，10 条轮换占位语；遵守减少动态效果时固定第 1 条）：支持按钮选择、粘贴与拖入附件（拖入以 `Presence` 淡入「松开添加附件」覆盖层），前端即时校验类型、非空、单文件 ≤ 100 MB、文本 ≤ 400 KB、最多 20 个，文本附件支持「还原到输入框」；项目下拉（默认当前项目 + 最近项目 +「新建项目」）；文字模型与推理档位弹层（来自 `text_provider_settings`，无可用文字模型时显示提示与「前往文字模型设置」`Button`）；「开始创作」（`primary`，决策区默认 Enter 提交）：已有项目打开后发送首条消息，新建项目进入 A4 并预填指令。
+  2. 实现创作输入框（采用 `AppTheme::shadow(Elevation::Control)`，Tactile 已自动包含 `top_highlight()`，3–8 行多行 `Input`，10 条轮换占位语；遵守减少动态效果时固定第 1 条）：支持按钮选择、粘贴与拖入附件（拖入以 `Presence` 淡入「松开添加附件」覆盖层），经 `AppHandle::import_attachment` 异步导入并做类型、非空、单文件 ≤ 100 MB、文本 ≤ 400 KB、最多 20 个校验，文本附件支持「还原到输入框」；项目下拉（默认当前项目 + 最近项目 +「新建项目」）；文字模型与推理档位弹层（来自 `text_provider_settings`，无可用文字模型时显示提示与「前往文字模型设置」`Button`）；「开始创作」（`primary`，决策区默认 Enter 提交）：已有项目打开后发送首条消息，新建项目进入 A4 并预填指令。
   3. 实现「试试」提示词块与快速开始 4 卡（「空白画布」直接打开 A4；「小说 → 分镜」「角色设定集」「图生视频」填入对应模板并聚焦输入框）。
   4. 实现「继续创作」最近 3 个项目卡（`Project/Card`：封面经 `project_overview` 按目录缓存并懒加载，缺失显示项目名首字占位块；副标题「n 个画布 · 最近打开时间」；仅当前项目附运行中/待核对状态标签；「全部项目」切到 `Route::Projects`）。
   5. 实现右栏「任务队列」（`AppSnapshot::tasks()` 未终结任务，显示 `localize_stage` 阶段文案、等宽数字进度条、取消按钮，标题旁计数「n 运行中」）、「Agent 动态」（最近 20 条终态/待批准/失败/结果待核对，筛选「全部 / 需处理」，点击待批准跳到对应会话审批卡、失败带「重试」）与可关闭的「提示」卡（存 `ui.home.tips_dismissed`）。
@@ -954,7 +954,7 @@ impl LeftSidebarPanel {
 
 - **步骤**
   1. 文件树数据模型按目录懒加载 `list_project_entries`，排序规则：文件夹优先，再按扩展名与名称自然排序；画布文件可展开为节点及分组层级；`assets/<node_id>` 子目录自动解析对应节点名并显示「节点名 · 前 8 位 ID」；展开路径集合按项目持久化到 `ui.workspace_layouts`。
-  2. 头部按钮：新建文件（默认名 `文档.md`）、新建文件夹、刷新；工具条：筛选框（200 ms 防抖，匹配文件名、相对路径与画布节点名）、快速打开、全文搜索（⌘⇧F）、定位当前标签、多选开关（多选时展示「已选 n 项」批量条：复制、剪切、删除，批量操作展示「已完成 n / m 项」进度）。
+  2. 头部按钮：新建文件（默认名 `文档.md`，经 `AppHandle::create_project_file` 独占创建后打开）、新建文件夹、刷新；工具条：筛选框（200 ms 防抖，匹配文件名、相对路径与画布节点名）、快速打开、全文搜索（⌘⇧F）、定位当前标签、多选开关（多选时展示「已选 n 项」批量条：复制、剪切、删除，批量操作展示「已完成 n / m 项」进度）。
   3. 列表通过 `v_virtual_list` 渲染，每行稳定 `ElementId` 为规范相对路径（或 `canvas_path + node_id`）。单击选中并预览（目录切换展开），双击或 Enter 固定打开。拖动移动到目录时，指针悬停在折叠目录上 650 ms 自动展开，拖入自身或其子树拒绝并提示。
   4. 完整键盘支持：↑/↓/←/→、Home/End、Space、⇧F10（打开右键菜单）、⌘C/⌘X/⌘V（副本命名「名 副本」「名 副本 2」）、F2 重命名、Delete 删除。右键菜单覆盖：在画布上聚焦、打开方式…、新建文件…、新建文件夹…、在访达中显示、复制、剪切、粘贴、复制相对路径、复制绝对路径、重命名、删除（始终经 `AlertDialog` 确认，点名文件或「文件夹及其全部内容」，禁止点击遮罩关闭，取消不调 `app`；尝试删除最后一个画布时清晰提示 `error.app.last_canvas`）。
   5. 大纲标签页与文件树下部可折叠大纲共用虚拟化大纲视图：画布显示「节点 · 画布名」带分组层级与状态点，点击调用画布定位；文档显示后台提取的标题层级，点击滚动定位。
@@ -1140,7 +1140,7 @@ pub fn open_canvas_conflict_dialog(
 - **步骤**
   1. 将 `CanvasSaveState`（`is_modified()`、`save_error()`、`external_change()`）映射为标题栏与状态栏的 `CanvasSaveBadgeState`；点击 `Conflict` 或 `Failed` 标签直接打开对应处置对话框或重试保存。
   2. 收到 `AppEvent::ExternalChange` 指向当前画布：文件被修改时在画布顶部呈现非阻断横幅（`workspace.file.external_modified` +「从磁盘重新载入」`Button`）；文件移走时呈现 `workspace.file.external_removed` +「另存副本…」/「原位置重建…」；重订阅或收到 `change: None` 时清除横幅。
-  3. 冲突对话框（沿用 C3 版式）：「取消」「重新加载」（有未保存修改时二次确认丢弃 → `save_canvas(id, Some(SaveResolution::Reload))`，处理 `CanvasReloaded { previous, canvas }` 替换槽位 ID）、「保存副本…」（输入项目内新路径 → `SaveResolution::SaveCopy`）、「覆盖…」（进入二次确认 `AlertDialog` 沿用 C8 版式 → `SaveResolution::Overwrite`）。
+  3. 冲突对话框（沿用 C3 版式）：「取消」「重新加载」（有未保存修改时二次确认丢弃 → `save_canvas(id, Some(SaveResolution::Reload { edit_revision }))`，处理 `CanvasReloaded { previous, canvas }` 替换槽位 ID）、「保存副本…」（输入项目内新路径 → `SaveResolution::SaveCopy`）、「覆盖…」（进入二次确认 `AlertDialog` 沿用 C8 版式 → `SaveResolution::Overwrite`）。
   4. 若 `SaveResolution::Reload` 返回 `app.stale_edit`（确认期间出现新编辑），保留对话框并提示重新确认；监听降级（`app.workspace_watcher_unavailable`）时在横幅/标题栏保留「从磁盘重新载入」入口。
 - **注意事项与陷阱**
   - 覆盖磁盘版本必须经过两次明确动作（冲突框「覆盖…」→ 二次 `AlertDialog`「覆盖」），绝不可一键覆盖。
@@ -1545,7 +1545,7 @@ pub fn open_save_to_assets_dialog(
 
 - **步骤**
   1. C4 三列布局（`h_flex().items_stretch().size_full()`）：左列文件夹树（默认展开遵循 `general.assetFoldersExpanded`）；中列工具条（「新建文件夹…」「导入素材…」多选 ≤ 100 MB 走 `import_assets`）、搜索、类型筛选 chips（全部 / 图像 / 视频 / 音频 / 文档 / 3D / 其他，附计数）、排序（`AssetSort::{ModifiedNewest, Name, Size}`）、面包屑与「n 项」、虚拟化网格（`Asset/GridItem` 复用 `ThumbnailCache` 仅请求可见 + 前后一屏）；右列详情栏（预览、「预览…」「添加到画布」、类型、尺寸、大小、来源、位置，底部提示「可将素材拖入已打开的画布」）。
-  2. 分页与游标：滚动到底自动续页 `list_assets`，遇到 `workspace.stale_cursor` 自动回到首页重查；多选模式下网格项角标显示选择序号，底部显示「已选 n 项 / 取消 / 确定」。
+  2. 分页与游标：有查询词时滚动到底自动续页 `list_assets`，遇到 `workspace.stale_cursor` 自动回到首页重查；无查询词时单目录最多返回 5000 项并显示截断提示。多选模式下网格项角标显示选择序号，底部显示「已选 n 项 / 取消 / 确定」。
   3. 右键菜单：预览、添加到画布（`add_asset_to_canvas(canvas, vec![asset], position)` → C9 通知带「撤销」）、移动到…、在访达中显示（`FileManager::reveal`）、重命名（`rename_asset`）、删除（`AlertDialog` 点名名称与「永久删除」/ 文件夹「含全部内容」，确认后 `delete_asset`，取消不调用 `app`）。
   4. C5 图像查看器：基于全屏 `Dialog`（经 `motion.rs` `Presence` 进退场、叠加 `colors.surface.scrim` 与 `Elevation::Popover` 控制条）呈现「1 / n」、关闭、← / → 切换、− / 百分比 / ＋ / 适配缩放、拖动平移、滚轮缩放、Escape 关闭并还焦点；C6 视频查看器在 `UI-22` 接入前展示「无法预览此视频」与「在访达中显示」。
   5. 实现 `open_save_to_assets_dialog`：文件名输入、多输出节点选择（经 `SaveToAssets::with_output_id` 传递）与目标文件夹树，提交调用 `save_selection_to_assets`。

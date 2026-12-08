@@ -1,0 +1,7 @@
+_version: 2
+scene.gpu_unavailable:
+  en: '3D preview is unavailable on this GPU.'
+  zh-CN: '当前 GPU 无法提供 3D 预览。'
+scene.capture:
+  en: 'Capture views'
+  zh-CN: '截取视角'

@@ -1,0 +1,79 @@
+_version: 2
+home.greeting.morning:
+  en: 'Good morning'
+  zh-CN: '早上好'
+home.greeting.afternoon:
+  en: 'Good afternoon'
+  zh-CN: '下午好'
+home.greeting.evening:
+  en: 'Good evening'
+  zh-CN: '晚上好'
+home.subtitle:
+  en: 'What would you like to create today?'
+  zh-CN: '今天要做点什么？'
+home.composer.start:
+  en: 'Start creating'
+  zh-CN: '开始创作'
+home.composer.drop_hint:
+  en: 'Release to add attachments'
+  zh-CN: '松开添加附件'
+home.composer.restore_text:
+  en: 'Restore to input'
+  zh-CN: '还原到输入框'
+home.composer.no_model:
+  en: 'Configure a text model to start creating.'
+  zh-CN: '配置文字模型后即可开始创作。'
+home.composer.err_too_large:
+  en: 'Attachments cannot be empty or exceed 100 MB.'
+  zh-CN: '附件不能为空且不能超过 100 MB。'
+home.composer.err_text_limit:
+  en: 'Text attachments cannot exceed 400 KB.'
+  zh-CN: '文本附件不能超过 400 KB。'
+home.composer.err_max_count:
+  en: 'Up to 20 attachments per message.'
+  zh-CN: '每条消息最多添加 20 个附件。'
+home.quickstart.blank:
+  en: 'Blank canvas'
+  zh-CN: '空白画布'
+home.quickstart.storyboard:
+  en: 'Novel to storyboard'
+  zh-CN: '小说 → 分镜'
+home.quickstart.character:
+  en: 'Character sheet'
+  zh-CN: '角色设定集'
+home.quickstart.img2vid:
+  en: 'Image to video'
+  zh-CN: '图生视频'
+home.recent.title:
+  en: 'Continue creating'
+  zh-CN: '继续创作'
+home.recent.all:
+  en: 'All projects'
+  zh-CN: '全部项目'
+home.tasks.title:
+  en: 'Task queue'
+  zh-CN: '任务队列'
+home.tasks.running:
+  en: '%{count} running'
+  zh-CN: '%{count} 运行中'
+home.activity.title:
+  en: 'Agent activity'
+  zh-CN: 'Agent 动态'
+home.activity.all:
+  en: 'All'
+  zh-CN: '全部'
+home.activity.needs_attention:
+  en: 'Needs attention'
+  zh-CN: '需处理'
+home.tips.title:
+  en: 'Tip'
+  zh-CN: '提示'
+home.truman.title:
+  en: 'Previs'
+  zh-CN: '白模预演'
+home.truman.generate:
+  en: 'Generate previs'
+  zh-CN: '生成预演'
+home.truman.unavailable:
+  en: 'The scene editor is unavailable.'
+  zh-CN: '场景编辑器暂不可用。'

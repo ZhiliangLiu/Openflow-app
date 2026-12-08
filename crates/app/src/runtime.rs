@@ -16,6 +16,7 @@ pub(crate) struct Shared {
     pub(crate) runtime: tokio::runtime::Handle,
     pub(crate) installation: WorkspaceRoot,
     pub(crate) data_directory: PathBuf,
+    pub(crate) storage: StoragePaths,
     pub(crate) startup_directory: Option<PathBuf>,
     pub(crate) lock_directory: PathBuf,
     pub(crate) lock_error: Option<AppError>,
@@ -125,6 +126,10 @@ impl AppHandle {
             .state
             .lock()
             .unwrap_or_else(|error| error.into_inner())
+    }
+
+    pub fn storage_paths(&self) -> StoragePaths {
+        self.0.storage.clone()
     }
 
     pub fn subscribe(&self) -> (AppSnapshot, AppEvents) {

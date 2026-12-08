@@ -1,0 +1,25 @@
+_version: 2
+plugins.title:
+  en: 'Plugins'
+  zh-CN: '插件'
+plugins.unavailable:
+  en: 'Plugin management is not available in this build.'
+  zh-CN: '此版本暂不可用插件管理。'
+plugins.install:
+  en: 'Install plugin…'
+  zh-CN: '安装插件…'
+plugins.hide_builtin:
+  en: 'Hide built-in plugins'
+  zh-CN: '隐藏内置插件'
+plugins.install_warning:
+  en: 'Plugins may execute code and access local files. Install only from sources you trust.'
+  zh-CN: '插件可能执行代码并访问本地文件，请仅安装来自可信来源的插件。'
+plugins.uninstall.title:
+  en: 'Uninstall "%{name}" and its files?'
+  zh-CN: '确定卸载“%{name}”及其附属文件？'
+plugins.uninstall.confirm:
+  en: 'Uninstall'
+  zh-CN: '卸载'
+plugins.ui_tree.invalid:
+  en: 'Plugin interface could not be rendered.'
+  zh-CN: '插件界面描述无效，无法渲染。'

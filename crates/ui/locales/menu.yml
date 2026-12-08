@@ -1,0 +1,34 @@
+_version: 2
+menu.file:
+  en: 'File'
+  zh-CN: '文件'
+menu.edit:
+  en: 'Edit'
+  zh-CN: '编辑'
+menu.view:
+  en: 'View'
+  zh-CN: '视图'
+menu.window:
+  en: 'Window'
+  zh-CN: '窗口'
+menu.help:
+  en: 'Help'
+  zh-CN: '帮助'
+menu.quit:
+  en: 'Quit Openflow'
+  zh-CN: '退出 Openflow'
+window.close.unsaved_title:
+  en: 'Save changes before closing?'
+  zh-CN: '关闭前是否保存更改？'
+window.close.save:
+  en: 'Save'
+  zh-CN: '保存'
+window.close.dont_save:
+  en: "Don't save"
+  zh-CN: '不保存'
+update.check:
+  en: 'Check for updates'
+  zh-CN: '检查更新'
+update.deb_managed:
+  en: 'Updates are managed by your system package manager.'
+  zh-CN: '当前安装由系统包管理器管理，请通过系统更新升级。'

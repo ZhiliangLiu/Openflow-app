@@ -357,6 +357,7 @@ impl AppHandle {
                     path: path.clone(),
                     document: Arc::new(document),
                     edit_revision: 0,
+                    content_revision: 0,
                     can_undo: false,
                     can_redo: false,
                 }

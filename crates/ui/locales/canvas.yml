@@ -1,0 +1,97 @@
+_version: 2
+canvas.empty.no_canvas:
+  en: 'Open or create a canvas to start creating.'
+  zh-CN: '从左侧打开或新建画布开始创作。'
+canvas.empty.no_nodes:
+  en: 'Double-click the canvas to add a node'
+  zh-CN: '双击画布添加节点'
+canvas.empty.out_of_view:
+  en: 'No nodes in the current view'
+  zh-CN: '当前视窗没有节点'
+canvas.empty.return_to_nodes:
+  en: 'Return to nodes'
+  zh-CN: '返回节点'
+canvas.toolbar.add_node:
+  en: 'Add node'
+  zh-CN: '添加节点'
+canvas.toolbar.select:
+  en: 'Select'
+  zh-CN: '移动'
+canvas.toolbar.pan:
+  en: 'Hand tool'
+  zh-CN: '抓手工具'
+canvas.toolbar.marquee:
+  en: 'Marquee select'
+  zh-CN: '框选与多选'
+canvas.toolbar.arrange:
+  en: 'Auto arrange'
+  zh-CN: '自动排列'
+canvas.toolbar.undo_arrange:
+  en: 'Undo arrange'
+  zh-CN: '撤销整理'
+canvas.toolbar.snap:
+  en: 'Snap to grid'
+  zh-CN: '网格吸附'
+canvas.toolbar.edges:
+  en: 'Toggle connections'
+  zh-CN: '显示 / 隐藏连线'
+canvas.toolbar.minimap:
+  en: 'Toggle minimap'
+  zh-CN: '显示 / 隐藏地图'
+canvas.zoom.fit:
+  en: 'Fit'
+  zh-CN: '适配'
+canvas.add_node.placeholder:
+  en: 'Search nodes…'
+  zh-CN: '搜索节点…'
+canvas.add_node.no_compatible:
+  en: 'No compatible nodes'
+  zh-CN: '没有可连接的节点'
+canvas.add_node.created_unconnected:
+  en: 'Node created, but no compatible port could connect.'
+  zh-CN: '节点已创建，但没有兼容的端口可连接。'
+canvas.selection.count:
+  en: '%{count} selected'
+  zh-CN: '选中 %{count} 个节点'
+canvas.selection.run_node:
+  en: 'This node only'
+  zh-CN: '仅此节点'
+canvas.selection.run_downstream:
+  en: 'Run from here'
+  zh-CN: '从此运行'
+canvas.selection.group:
+  en: 'Group'
+  zh-CN: '打组'
+canvas.selection.merge_groups:
+  en: 'Merge groups'
+  zh-CN: '合并分组'
+canvas.selection.ungroup:
+  en: 'Ungroup'
+  zh-CN: '解组'
+canvas.selection.duplicate:
+  en: 'Duplicate'
+  zh-CN: '创建副本'
+canvas.selection.align_h:
+  en: 'Align horizontally'
+  zh-CN: '水平排列'
+canvas.selection.align_v:
+  en: 'Align vertically'
+  zh-CN: '垂直排列'
+canvas.selection.align_grid:
+  en: 'Arrange in grid'
+  zh-CN: '宫格排列'
+canvas.edge.disconnect:
+  en: 'Disconnect'
+  zh-CN: '断开连接'
+canvas.clipboard.image_copied:
+  en: 'Image copied'
+  zh-CN: '已复制图片'
+canvas.drop.create_image:
+  en: 'Release to create image node'
+  zh-CN: '松开以创建图像节点'
+canvas.drop.added:
+  en: 'Added to canvas'
+  zh-CN: '已添加到画布'
+canvas.drop.unsupported:
+  en: 'This file type cannot be added to the canvas.'
+  zh-CN: '该文件类型暂不支持导入画布。'

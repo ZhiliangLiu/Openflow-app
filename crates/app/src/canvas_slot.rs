@@ -41,6 +41,7 @@ impl CanvasSlot {
             path: path.clone(),
             document: session.shared_document(),
             edit_revision: session.edit_revision(),
+            content_revision: session.content_revision(),
             can_undo: session.can_undo(),
             can_redo: session.can_redo(),
         };
@@ -71,6 +72,7 @@ impl CanvasSlot {
             path: self.path.clone(),
             document: session.shared_document(),
             edit_revision: session.edit_revision(),
+            content_revision: session.content_revision(),
             can_undo: session.can_undo(),
             can_redo: session.can_redo(),
         };

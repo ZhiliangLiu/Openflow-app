@@ -1,0 +1,166 @@
+_version: 2
+error.unknown:
+  en: 'An unexpected error occurred (%{code}).'
+  zh-CN: '发生了未知错误（%{code}）。'
+error.app.not_found:
+  en: 'The requested item no longer exists.'
+  zh-CN: '请求的项目已不存在。'
+error.app.conflict:
+  en: 'The data changed. Reload and try again.'
+  zh-CN: '数据已变化，请重新读取后重试。'
+error.app.stale_edit:
+  en: 'The item changed while you were editing. Reload and try again.'
+  zh-CN: '编辑期间内容已变化，请重新读取后重试。'
+error.app.settings_unavailable:
+  en: 'Settings are unavailable.'
+  zh-CN: '设置暂不可用。'
+error.app.logging_unavailable:
+  en: 'Logging is unavailable.'
+  zh-CN: '日志暂不可用。'
+error.app.no_project:
+  en: 'Open a project first.'
+  zh-CN: '请先打开一个项目。'
+error.app.last_canvas:
+  en: 'The project must keep at least one canvas.'
+  zh-CN: '项目至少需要保留一个画布。'
+error.app.last_session:
+  en: 'Cannot delete the only session in this project.'
+  zh-CN: '无法删除项目中唯一的会话。'
+error.app.stale_cursor:
+  en: 'Results changed. Please search again.'
+  zh-CN: '列表已变化，请重新搜索。'
+error.app.invalid_search_query:
+  en: 'Search query cannot be empty.'
+  zh-CN: '搜索文本不能为空。'
+error.app.replace_mismatch:
+  en: 'This file changed or cannot be replaced. Search again.'
+  zh-CN: '文件内容已变化或不支持替换，请重新搜索。'
+error.app.document_too_large:
+  en: 'Personalization document cannot exceed 20,000 characters.'
+  zh-CN: '个性化文档不能超过 20,000 个字符。'
+error.app.project_is_open:
+  en: 'Close the current project before removing it.'
+  zh-CN: '请先关闭当前项目再移除。'
+error.app.asset_move_into_self:
+  en: 'Cannot move a folder into itself or its subfolder.'
+  zh-CN: '不能将文件夹移动到自身或其子目录。'
+error.app.asset_unsupported_type:
+  en: 'This file type cannot be added to the canvas.'
+  zh-CN: '该文件类型暂不支持导入画布。'
+error.app.node_type_unavailable:
+  en: 'The required node type is unavailable.'
+  zh-CN: '所需的节点类型暂不可用。'
+error.app.port_unavailable:
+  en: 'A platform service is unavailable.'
+  zh-CN: '平台服务暂不可用。'
+error.app.invalid_url:
+  en: 'This URL is not supported.'
+  zh-CN: '此链接不受支持。'
+error.agent.attachment_invalid:
+  en: 'This attachment is not supported.'
+  zh-CN: '此附件不受支持。'
+error.agent.attachment_read_failed:
+  en: 'The attachment could not be read.'
+  zh-CN: '无法读取附件。'
+error.workspace.not_found:
+  en: 'The file or directory no longer exists.'
+  zh-CN: '文件或目录已不存在。'
+error.workspace.invalid_path:
+  en: 'This path uses an unsupported name or format.'
+  zh-CN: '路径中含有不支持的名称或格式。'
+error.workspace.file_too_large:
+  en: 'This file exceeds the import size limit.'
+  zh-CN: '文件超过导入大小限制。'
+error.workspace.protected:
+  en: 'This operation is blocked. Check the target and confirm again if needed.'
+  zh-CN: '此操作已阻止。请核对目标，必要时重新确认。'
+error.workspace.cancelled:
+  en: 'The operation was cancelled.'
+  zh-CN: '操作已取消。'
+error.canvas.not_canvas:
+  en: 'This file is not an Openflow canvas.'
+  zh-CN: '此文件不是 Openflow 画布。'
+error.canvas.invalid_document:
+  en: 'The canvas file has an invalid structure.'
+  zh-CN: '画布文件结构无效。'
+error.canvas.node_not_found:
+  en: 'This node no longer exists.'
+  zh-CN: '该节点已不存在。'
+error.canvas.dangling_edge:
+  en: 'A connection points to a missing node.'
+  zh-CN: '有连线指向不存在的节点。'
+error.canvas.stale_arrangement:
+  en: 'The canvas changed during layout. Run layout again.'
+  zh-CN: '排版期间画布已变化，请重新排版。'
+error.providers.unauthorized:
+  en: 'The provider rejected the credentials.'
+  zh-CN: '供应商拒绝了凭据。'
+error.providers.unsupported:
+  en: 'This provider does not support the operation.'
+  zh-CN: '此供应商不支持该操作。'
+error.connectors.connection_failed:
+  en: 'The connector could not connect.'
+  zh-CN: '连接器无法连接。'
+error.connectors.timeout:
+  en: 'The connector timed out.'
+  zh-CN: '连接器超时。'
+error.connectors.cancelled:
+  en: 'The connector operation was cancelled.'
+  zh-CN: '连接器操作已取消。'
+error.theme.palette_error.parse:
+  en: 'The palette could not be parsed.'
+  zh-CN: '无法解析配色。'
+error.theme.palette_error.too_large:
+  en: 'The palette is too large.'
+  zh-CN: '配色文件过大。'
+error.theme.palette_error.reserved_id:
+  en: 'This palette ID is reserved.'
+  zh-CN: '此配色 ID 已保留。'
+error.theme.palette_error.missing_token:
+  en: 'The palette is missing a token.'
+  zh-CN: '配色缺少令牌。'
+error.theme.palette_error.invalid_color:
+  en: 'The palette contains an invalid color.'
+  zh-CN: '配色包含无效颜色。'
+error.theme.palette_error.contrast:
+  en: 'The palette fails contrast checks.'
+  zh-CN: '配色未通过对比度检查。'
+task.stage.providers.submitting:
+  en: 'Submitting request…'
+  zh-CN: '正在提交请求…'
+task.stage.providers.polling:
+  en: 'Generating…'
+  zh-CN: '正在生成…'
+task.stage.providers.downloading:
+  en: 'Downloading result…'
+  zh-CN: '正在下载结果…'
+task.stage.providers.checkpoint_unsaved:
+  en: 'Saving recovery checkpoint…'
+  zh-CN: '正在保存恢复检查点…'
+task.stage.local_models.downloading:
+  en: 'Downloading local model…'
+  zh-CN: '正在下载本地模型…'
+task.stage.app.text_search:
+  en: 'Searching workspace…'
+  zh-CN: '正在搜索磁盘文件…'
+task.stage.app.text_replace:
+  en: 'Replacing text…'
+  zh-CN: '正在替换文件…'
+task.stage.app.canvas_run:
+  en: 'Running canvas…'
+  zh-CN: '正在运行画布…'
+task.stage.app.asset_import:
+  en: 'Importing assets…'
+  zh-CN: '正在导入素材…'
+task.stage.app.project_export:
+  en: 'Exporting project…'
+  zh-CN: '正在导出项目包…'
+task.stage.app.model_discovery:
+  en: 'Fetching model list…'
+  zh-CN: '正在获取模型列表…'
+task.stage.app.media_balance:
+  en: 'Refreshing balance…'
+  zh-CN: '正在查询余额…'
+task.stage.app.media_quote:
+  en: 'Estimating cost…'
+  zh-CN: '正在估价…'

@@ -1,0 +1,31 @@
+_version: 2
+connectors.mcp.title:
+  en: 'MCP servers'
+  zh-CN: 'MCP 服务器'
+connectors.mcp.add:
+  en: 'Add connector…'
+  zh-CN: '添加连接器…'
+connectors.mcp.detail:
+  en: 'View details…'
+  zh-CN: '查看连接详情…'
+connectors.mcp.test:
+  en: 'Test connection'
+  zh-CN: '测试连接'
+connectors.mcp.next_turn_hint:
+  en: 'Takes effect on the next Agent turn.'
+  zh-CN: '保存后在下一轮 Agent 对话生效。'
+connectors.mcp.delete_title:
+  en: 'Delete MCP server "%{name}"?'
+  zh-CN: '确定删除“%{name}”？'
+connectors.a2a.title:
+  en: 'A2A teams'
+  zh-CN: 'A2A 团队'
+connectors.a2a.connect:
+  en: 'Connect team…'
+  zh-CN: '连接团队…'
+connectors.a2a.disconnect:
+  en: 'Disconnect'
+  zh-CN: '断开连接'
+connectors.approval.binary_caveat:
+  en: 'Approval covers this configuration digest only and does not cover later changes to external executables.'
+  zh-CN: '此授权仅覆盖当前配置摘要，不覆盖外部可执行文件后续内容变化。'

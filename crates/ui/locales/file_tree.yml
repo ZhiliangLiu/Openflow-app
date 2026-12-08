@@ -1,0 +1,61 @@
+_version: 2
+file_tree.tab.files:
+  en: 'Files'
+  zh-CN: '文件'
+file_tree.tab.outline:
+  en: 'Outline'
+  zh-CN: '大纲'
+file_tree.tab.assets:
+  en: 'Assets'
+  zh-CN: '素材'
+file_tree.tab.skills:
+  en: 'Skills'
+  zh-CN: '技能'
+file_tree.action.new_file:
+  en: 'New file…'
+  zh-CN: '新建文件…'
+file_tree.action.new_folder:
+  en: 'New folder…'
+  zh-CN: '新建文件夹…'
+file_tree.action.refresh:
+  en: 'Refresh'
+  zh-CN: '刷新文件树'
+file_tree.action.locate:
+  en: 'Locate active tab'
+  zh-CN: '定位当前标签'
+file_tree.action.focus_node:
+  en: 'Focus on canvas'
+  zh-CN: '在画布上聚焦'
+file_tree.action.open_with:
+  en: 'Open with…'
+  zh-CN: '打开方式…'
+file_tree.action.copy_rel_path:
+  en: 'Copy relative path'
+  zh-CN: '复制路径（相对）'
+file_tree.action.copy_abs_path:
+  en: 'Copy absolute path'
+  zh-CN: '复制绝对路径'
+file_tree.filter.placeholder:
+  en: 'Filter files and nodes'
+  zh-CN: '筛选文件与节点'
+file_tree.batch.selected:
+  en: '%{count} selected'
+  zh-CN: '已选 %{count} 项'
+file_tree.batch.progress:
+  en: 'Completed %{done} / %{total}'
+  zh-CN: '已完成 %{done} / %{total} 项'
+file_tree.default_file_name:
+  en: 'Document.md'
+  zh-CN: '文档.md'
+file_tree.copy_suffix:
+  en: '%{name} copy'
+  zh-CN: '%{name} 副本'
+file_tree.err.paste_into_self:
+  en: 'Cannot move a folder into itself or its subfolder.'
+  zh-CN: '不能将文件夹粘贴到自身或其子目录。'
+file_tree.delete.title:
+  en: 'Delete "%{name}"?'
+  zh-CN: '删除“%{name}”？'
+file_tree.delete.confirm:
+  en: 'Delete'
+  zh-CN: '删除'
