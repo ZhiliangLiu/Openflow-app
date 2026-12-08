@@ -20,12 +20,30 @@ doc.status.saved:
 doc.status.disk_loaded:
   en: 'Loaded version from disk'
   zh-CN: '磁盘版本已载入'
+doc.status.unsaved:
+  en: 'Unsaved changes'
+  zh-CN: '有未保存修改'
+doc.status.copy_saved:
+  en: 'Saved a copy'
+  zh-CN: '已另存副本'
 doc.conflict.title:
   en: '"%{name}" changed elsewhere'
   zh-CN: '“%{name}”已在其他地方修改'
+doc.conflict.body:
+  en: 'Saving stopped because the file changed on disk. Choose how to continue.'
+  zh-CN: '文件已在磁盘上被修改，保存已停止。请选择如何处理。'
+doc.conflict.cancel:
+  en: 'Cancel'
+  zh-CN: '取消'
 doc.conflict.reload:
   en: 'Reload'
   zh-CN: '重新加载'
+doc.conflict.reload_title:
+  en: 'Reload from disk?'
+  zh-CN: '重新从磁盘加载？'
+doc.conflict.reload_body:
+  en: 'Your unsaved changes in the editor are discarded.'
+  zh-CN: '编辑器中的未保存修改将被丢弃。'
 doc.conflict.save_copy:
   en: 'Save copy…'
   zh-CN: '保存副本…'
@@ -35,6 +53,9 @@ doc.conflict.overwrite:
 doc.overwrite.title:
   en: 'Overwrite "%{name}" on disk?'
   zh-CN: '覆盖“%{name}”的磁盘版本？'
+doc.overwrite.body:
+  en: 'The version in the editor replaces the file on disk.'
+  zh-CN: '编辑器中的版本将替换磁盘上的文件。'
 doc.overwrite.confirm:
   en: 'Overwrite'
   zh-CN: '覆盖'
@@ -92,3 +113,15 @@ doc.empty.no_document:
 doc.search.open:
   en: 'Open'
   zh-CN: '打开'
+doc.search.stop:
+  en: 'Stop'
+  zh-CN: '停止'
+doc.search.empty:
+  en: 'Search this project''s text to see matches here.'
+  zh-CN: '搜索本项目文本，匹配结果会显示在这里。'
+doc.search.no_results:
+  en: 'No matches'
+  zh-CN: '没有匹配结果'
+doc.search.summary:
+  en: '%{matches} results in %{files} files'
+  zh-CN: '共 %{matches} 处结果，分布于 %{files} 个文件'

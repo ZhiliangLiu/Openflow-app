@@ -80,6 +80,12 @@ menu.quick_open:
 menu.command_palette:
   en: 'Command Palette…'
   zh-CN: '命令面板…'
+menu.toggle_left_panel:
+  en: 'Toggle left panel'
+  zh-CN: '切换左侧面板'
+menu.toggle_right_panel:
+  en: 'Toggle right panel'
+  zh-CN: '切换右侧面板'
 menu.undo:
   en: 'Undo'
   zh-CN: '撤销'

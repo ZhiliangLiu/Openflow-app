@@ -41,12 +41,57 @@ canvas.toolbar.minimap:
 canvas.zoom.fit:
   en: 'Fit'
   zh-CN: '适配'
+canvas.zoom.in:
+  en: 'Zoom in'
+  zh-CN: '放大'
+canvas.zoom.out:
+  en: 'Zoom out'
+  zh-CN: '缩小'
+canvas.toolbar.search:
+  en: 'Search nodes'
+  zh-CN: '搜索节点'
 canvas.add_node.placeholder:
   en: 'Search nodes…'
   zh-CN: '搜索节点…'
 canvas.add_node.no_compatible:
   en: 'No compatible nodes'
   zh-CN: '没有可连接的节点'
+canvas.add_node.group.basic:
+  en: 'Basic'
+  zh-CN: '基础'
+canvas.add_node.group.generate:
+  en: 'Generate'
+  zh-CN: '生成'
+canvas.add_node.type.text:
+  en: 'Text'
+  zh-CN: '文本'
+canvas.add_node.type.image:
+  en: 'Image'
+  zh-CN: '图像'
+canvas.add_node.type.video:
+  en: 'Video'
+  zh-CN: '视频'
+canvas.add_node.type.audio:
+  en: 'Audio'
+  zh-CN: '音频'
+canvas.menu.add_node:
+  en: 'Add node'
+  zh-CN: '添加节点'
+canvas.menu.undo:
+  en: 'Undo'
+  zh-CN: '撤销'
+canvas.menu.redo:
+  en: 'Redo'
+  zh-CN: '重做'
+canvas.menu.delete:
+  en: 'Delete'
+  zh-CN: '删除'
+canvas.duplicate.suffix:
+  en: 'Copy'
+  zh-CN: '副本'
+canvas.node.label_fallback:
+  en: 'Node'
+  zh-CN: '节点'
 canvas.add_node.created_unconnected:
   en: 'Node created, but no compatible port could connect.'
   zh-CN: '节点已创建，但没有兼容的端口可连接。'
@@ -95,3 +140,36 @@ canvas.drop.added:
 canvas.drop.unsupported:
   en: 'This file type cannot be added to the canvas.'
   zh-CN: '该文件类型暂不支持导入画布。'
+canvas.save.conflict_title:
+  en: '"%{name}" changed elsewhere'
+  zh-CN: '“%{name}”已在其他地方修改'
+canvas.save.conflict_body:
+  en: 'Reload the file from disk, save a copy, or overwrite the disk version.'
+  zh-CN: '可以重新载入磁盘上的文件、另存副本，或覆盖磁盘版本。'
+canvas.save.reload:
+  en: 'Reload'
+  zh-CN: '重新加载'
+canvas.save.reload_title:
+  en: 'Reload "%{name}"?'
+  zh-CN: '重新载入“%{name}”？'
+canvas.save.reload_body:
+  en: 'Unsaved changes in this canvas will be discarded.'
+  zh-CN: '画布中未保存的修改将被丢弃。'
+canvas.save.save_copy:
+  en: 'Save copy…'
+  zh-CN: '保存副本…'
+canvas.save.copy_title:
+  en: 'Save canvas copy'
+  zh-CN: '保存画布副本'
+canvas.save.copy_path:
+  en: 'New file path'
+  zh-CN: '新文件路径'
+canvas.save.overwrite:
+  en: 'Overwrite'
+  zh-CN: '覆盖'
+canvas.save.overwrite_title:
+  en: 'Overwrite "%{name}" on disk?'
+  zh-CN: '覆盖“%{name}”的磁盘版本？'
+canvas.save.overwrite_body:
+  en: 'The version on disk will be replaced with this canvas.'
+  zh-CN: '磁盘上的版本将被当前画布替换。'

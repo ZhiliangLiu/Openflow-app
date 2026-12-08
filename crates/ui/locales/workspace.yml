@@ -77,9 +77,30 @@ workspace.status.saving:
 workspace.status.nodes_edges:
   en: '%{nodes} nodes · %{edges} edges'
   zh-CN: '节点 %{nodes} · 连线 %{edges}'
+workspace.status.zoom:
+  en: '%{percent}%'
+  zh-CN: '%{percent}%'
+workspace.status.type_markdown:
+  en: 'Markdown'
+  zh-CN: 'Markdown'
+workspace.status.type_text:
+  en: 'Text'
+  zh-CN: '文本'
+workspace.status.tasks_running:
+  en: '%{count} tasks running'
+  zh-CN: '%{count} 个任务运行中'
+workspace.status.tasks_awaiting_review:
+  en: '%{count} tasks need review'
+  zh-CN: '%{count} 个任务待核对'
+workspace.status.capabilities_degraded:
+  en: '%{count} capabilities unavailable'
+  zh-CN: '%{count} 项能力不可用'
 workspace.status.conflict:
   en: 'Save conflict'
   zh-CN: '保存冲突'
 workspace.status.failed:
   en: 'Save failed'
   zh-CN: '保存失败'
+workspace.status.retry_save:
+  en: 'Retry saving'
+  zh-CN: '重试保存'

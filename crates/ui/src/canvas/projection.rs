@@ -2,6 +2,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
+use std::sync::LazyLock;
 
 use app::{CanvasChange, CanvasDocument, EdgeId, Node, NodeId, NodeRunState};
 use gpui_kit::SharedString;
@@ -36,10 +37,12 @@ pub struct NodeViewModel {
 pub struct ReferenceIndex {
     incoming: HashMap<NodeId, Vec<EdgeId>>,
     outgoing: HashMap<NodeId, Vec<EdgeId>>,
-    neighbors: HashMap<NodeId, Vec<NodeId>>,
+    neighbors: HashMap<NodeId, HashSet<NodeId>>,
     ordered_refs: HashMap<NodeId, Vec<NodeId>>,
     fingerprint: u64,
 }
+
+static EMPTY_NEIGHBORS: LazyLock<HashSet<NodeId>> = LazyLock::new(HashSet::new);
 
 impl ReferenceIndex {
     pub fn rebuild(doc: &CanvasDocument) -> Self {
@@ -58,14 +61,16 @@ impl ReferenceIndex {
                 .or_default()
                 .push(id.clone());
             index.outgoing.entry(source.clone()).or_default().push(id);
-            let neighbors = index.neighbors.entry(target.clone()).or_default();
-            if !neighbors.contains(&source) {
-                neighbors.push(source.clone());
-            }
-            let neighbors = index.neighbors.entry(source.clone()).or_default();
-            if !neighbors.contains(&target) {
-                neighbors.push(target);
-            }
+            index
+                .neighbors
+                .entry(target.clone())
+                .or_default()
+                .insert(source.clone());
+            index
+                .neighbors
+                .entry(source.clone())
+                .or_default()
+                .insert(target);
         }
         for node in doc.nodes() {
             let order = reference_order(node.data());
@@ -97,8 +102,8 @@ impl ReferenceIndex {
             .chain(self.outgoing.get(node).into_iter().flatten())
     }
 
-    pub fn related_nodes(&self, node: &NodeId) -> &[NodeId] {
-        self.neighbors.get(node).map(Vec::as_slice).unwrap_or(&[])
+    pub fn related_nodes(&self, node: &NodeId) -> &HashSet<NodeId> {
+        self.neighbors.get(node).unwrap_or(&EMPTY_NEIGHBORS)
     }
 
     pub fn ordered_references(&self, node: &NodeId) -> &[NodeId] {
@@ -190,29 +195,40 @@ impl CanvasProjection {
         cx: &mut gpui_kit::App,
     ) -> ProjectionOutcome {
         self.counters.projection_run();
-        let mut rebuilt = 0usize;
+        let previous_len = self.nodes.len();
+        let mut previous = std::mem::take(&mut self.nodes);
+        let mut order = std::mem::take(&mut self.order);
+        order.clear();
         let mut next = HashMap::with_capacity(doc.nodes().len());
-        let mut order = Vec::with_capacity(doc.nodes().len());
+        let mut rebuilt = 0usize;
+        let mut geometry_changed = false;
         for node in doc.nodes() {
             let id = node.id().clone();
             order.push(id.clone());
-            if let Some(cached) = self.nodes.get(&id)
-                && Arc::ptr_eq(&cached.node, node)
+            let measured = self.measured.get(&id).copied();
+            let existing = previous.remove(&id);
+            if existing
+                .as_ref()
+                .is_some_and(|existing| Arc::ptr_eq(&existing.node, node))
             {
-                next.insert(
-                    id,
-                    CachedNode {
-                        node: Arc::clone(node),
-                        view: cached.view.clone(),
-                        graph: cached.graph.clone(),
-                    },
-                );
+                if let Some(existing) = existing {
+                    next.insert(id, existing);
+                }
                 continue;
             }
-            let view = view_model(node, self.measured.get(&id).copied());
-            let graph_node = graph_node(node, self.measured.get(&id).copied());
+            let mut view = view_model(node, measured);
+            let graph_node = graph_node(node, measured);
+            if existing
+                .as_ref()
+                .is_none_or(|existing| existing.graph != graph_node)
+            {
+                geometry_changed = true;
+            }
             rebuilt += 1;
             self.counters.node_view_model_rebuilt();
+            if let Some(existing) = &existing {
+                view.run_state = existing.view.run_state.clone();
+            }
             next.insert(
                 id,
                 CachedNode {
@@ -222,12 +238,7 @@ impl CanvasProjection {
                 },
             );
         }
-        let geometry_changed = next.len() != self.nodes.len()
-            || next.iter().any(|(id, cached)| {
-                self.nodes
-                    .get(id)
-                    .is_none_or(|previous| previous.graph != cached.graph)
-            });
+        geometry_changed |= next.len() != previous_len;
         self.nodes = next;
         self.order = order;
         self.edges = doc.edges().len();
@@ -264,40 +275,67 @@ impl CanvasProjection {
         cx: &mut gpui_kit::App,
     ) -> ProjectionOutcome {
         self.counters.projection_run();
-        let mut rebuilt = 0usize;
-        let mut touched = HashSet::new();
-        for id in change
-            .added()
-            .iter()
-            .chain(change.changed().iter())
-            .chain(change.removed().iter())
-        {
-            touched.insert(id.clone());
-        }
-        let mut removed = false;
+        let mut removed_any = false;
         for id in change.removed() {
-            removed |= self.nodes.remove(id).is_some();
+            removed_any |= self.nodes.remove(id).is_some();
             self.references.incoming.remove(id);
             self.references.outgoing.remove(id);
             self.references.neighbors.remove(id);
         }
-        let mut geometry_changed = removed || change.edges_changed();
-        let mut next_order = Vec::with_capacity(doc.nodes().len());
-        for node in doc.nodes() {
-            let id = node.id().clone();
-            next_order.push(id.clone());
-            if !touched.contains(&id) {
+        let structural = !change.added().is_empty() || !change.removed().is_empty();
+        if structural || self.order.len() != doc.nodes().len() {
+            let mut order = std::mem::take(&mut self.order);
+            order.clear();
+            order.extend(doc.nodes().iter().map(|node| node.id().clone()));
+            self.order = order;
+        }
+        let touched = change
+            .added()
+            .iter()
+            .chain(change.changed().iter())
+            .cloned()
+            .collect::<HashSet<_>>();
+        let (rebuilt, geometry) = self.refresh_nodes(doc.nodes(), &touched);
+        let mut geometry_changed = removed_any || change.edges_changed() || geometry;
+        self.edges = doc.edges().len();
+        if change.edges_changed() {
+            self.references = ReferenceIndex::rebuild(doc);
+            self.edge_fingerprint = fingerprint(doc);
+            self.counters.reference_index_rebuilt();
+            geometry_changed = true;
+        }
+        if geometry_changed {
+            self.replace_graph(doc, graph, cx);
+        }
+        ProjectionOutcome {
+            graph_replaced: geometry_changed,
+            rebuilt_nodes: rebuilt,
+            reference_index_rebuilt: change.edges_changed(),
+        }
+    }
+
+    fn refresh_nodes(&mut self, nodes: &[Arc<Node>], touched: &HashSet<NodeId>) -> (usize, bool) {
+        let mut rebuilt = 0usize;
+        let mut geometry_changed = false;
+        for node in nodes {
+            let id = node.id();
+            if !touched.contains(id) {
                 continue;
             }
-            let previous = self.nodes.get(&id);
-            let view = view_model(node, self.measured.get(&id).copied());
-            let graph_node = graph_node(node, self.measured.get(&id).copied());
+            let previous = self.nodes.get(id);
+            if previous.is_some_and(|previous| previous.node.fields() == node.fields()) {
+                continue;
+            }
+            let measured = self.measured.get(id).copied();
+            let graph_node = graph_node(node, measured);
             if previous.is_none_or(|previous| previous.graph != graph_node) {
                 geometry_changed = true;
             }
-            if previous.is_none_or(|previous| !Arc::ptr_eq(&previous.node, node)) {
-                rebuilt += 1;
-                self.counters.node_view_model_rebuilt();
+            rebuilt += 1;
+            self.counters.node_view_model_rebuilt();
+            let mut view = view_model(node, measured);
+            if let Some(previous) = previous {
+                view.run_state = previous.view.run_state.clone();
             }
             self.nodes.insert(
                 id.clone(),
@@ -308,21 +346,7 @@ impl CanvasProjection {
                 },
             );
         }
-        self.order = next_order;
-        self.edges = doc.edges().len();
-        if change.edges_changed() {
-            self.references = ReferenceIndex::rebuild(doc);
-            self.edge_fingerprint = fingerprint(doc);
-            self.counters.reference_index_rebuilt();
-        }
-        if geometry_changed {
-            self.replace_graph(doc, graph, cx);
-        }
-        ProjectionOutcome {
-            graph_replaced: geometry_changed,
-            rebuilt_nodes: rebuilt,
-            reference_index_rebuilt: change.edges_changed(),
-        }
+        (rebuilt, geometry_changed)
     }
 
     pub fn apply_run_states(&mut self, updates: &[(NodeId, NodeRunState)]) -> bool {
@@ -504,4 +528,88 @@ pub fn edge_ref(node: &NodeId, port: &str) -> PortRef {
 
 pub fn edge_style() -> EdgeStyle {
     EdgeStyle::Bezier
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use app::CanvasDocument;
+    use serde_json::json;
+
+    use super::{CachedNode, CanvasProjection, graph_node, view_model};
+    use crate::perf::WorkloadCounters;
+
+    fn canvas(labels: &[&str]) -> CanvasDocument {
+        let nodes = labels
+            .iter()
+            .enumerate()
+            .map(|(index, label)| {
+                json!({
+                    "id": format!("node-{index}"),
+                    "type": "remote-textNode",
+                    "position": { "x": 0.0, "y": 0.0 },
+                    "data": { "label": label }
+                })
+            })
+            .collect::<Vec<_>>();
+        let document = json!({
+            "openflowCanvas": true,
+            "nodes": nodes,
+            "edges": [],
+            "viewport": { "x": 0.0, "y": 0.0, "zoom": 1.0 }
+        });
+        CanvasDocument::parse(document.to_string().as_bytes()).expect("canvas fixture")
+    }
+
+    fn projection_for(document: &CanvasDocument) -> CanvasProjection {
+        let mut projection = CanvasProjection::new(Arc::new(WorkloadCounters::new()));
+        for node in document.nodes() {
+            let id = node.id().clone();
+            projection.nodes.insert(
+                id.clone(),
+                CachedNode {
+                    node: Arc::clone(node),
+                    view: view_model(node, None),
+                    graph: graph_node(node, None),
+                },
+            );
+            projection.order.push(id);
+        }
+        projection
+    }
+
+    #[test]
+    fn refresh_rebuilds_only_changed_nodes() {
+        let before = canvas(&["a", "b", "c"]);
+        let after = canvas(&["a", "changed", "c"]);
+        let mut projection = projection_for(&before);
+        let untouched = after.nodes()[0].id().clone();
+        let changed = after.nodes()[1].id().clone();
+        let touched = [changed.clone(), untouched.clone()]
+            .into_iter()
+            .collect::<std::collections::HashSet<_>>();
+        let base = projection.counters().snapshot();
+        let (rebuilt, geometry_changed) = projection.refresh_nodes(after.nodes(), &touched);
+        assert_eq!(rebuilt, 1);
+        assert!(!geometry_changed);
+        assert_eq!(projection.counters().diff(base).node_view_models_rebuilt, 1);
+        assert_eq!(
+            projection
+                .view_model(&changed)
+                .expect("changed view")
+                .title
+                .as_ref(),
+            "changed"
+        );
+        assert_eq!(
+            projection
+                .view_model(&untouched)
+                .expect("untouched view")
+                .title
+                .as_ref(),
+            "a"
+        );
+        assert_eq!(projection.node_count(), 3);
+    }
 }
