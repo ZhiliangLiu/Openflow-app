@@ -56,7 +56,7 @@
 | [`rich-text-platform-verification.md`](rich-text-platform-verification.md) | rich-text | Windows 与 Linux 真实窗口、输入法和高 DPI 未验收。 |
 | [`rich-text-screen-reader-verification.md`](rich-text-screen-reader-verification.md) | rich-text | 表格导航与选区没有用真实屏幕阅读器验证。 |
 | [`theme-platform-verification.md`](theme-platform-verification.md) | theme | Windows 与 Linux 的窗口和系统外观未验收。 |
-| [`ui-real-window-performance.md`](ui-real-window-performance.md) | ui | 缺少 1000 节点、3000 连线和 100 万字会话的真实窗口基准结果。 |
+| [`ui-real-window-performance.md`](ui-real-window-performance.md) | ui | 缺少大画布、百万字会话、连续视频和离屏预览的真实窗口性能与资源回收记录。 |
 | [`ui-prototype-verification.md`](ui-prototype-verification.md) | ui | 缺少首轮 114 帧的亮暗截图记录，C6 的两帧需要接入真实视频播放后核对。 |
 | [`ui-platform-verification.md`](ui-platform-verification.md) | ui | 缺少 macOS、Windows、Linux 的真机输入法、DPI、菜单、协议转发、单实例和安装生命周期记录。 |
 | [`workspace-performance.md`](workspace-performance.md) | workspace | 10 万条枚举、1 GB 读取和别名线性扫描成本未测。 |

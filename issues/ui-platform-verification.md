@@ -8,7 +8,7 @@
 
 ## 当前缺口
 
-缺少 macOS、Windows、Linux 的真机输入法、DPI、菜单、协议转发、单实例和安装生命周期记录；需要按迁移计划准备各渠道的安装包与签名更新产物。
+缺少 macOS、Windows、Linux 的真机输入法、DPI、菜单、协议转发、单实例和安装生命周期记录；需要按迁移计划准备各渠道的安装包与签名更新产物。白模预演还需验证发行包能启动 Bevy 附属程序，并在保存、导出、独立关闭及进程异常时正确保持会话和数据。
 
 ## 影响
 
@@ -22,3 +22,4 @@
 
 - [UI 模块规格](../docs/migration/modules/ui.md#验收与测试)
 - [UI 施工单](../docs/migration/tasks/ui.md#7-最终验收)
+- [TrumanMap 的进程与窗口](../docs/migration/modules/trumanmap.md#进程与窗口)

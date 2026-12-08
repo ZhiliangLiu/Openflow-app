@@ -343,6 +343,34 @@ GPUI 的执行器不在 Tokio 运行时内。`tokio::spawn`、`spawn_blocking`�
 - **删除本地记忆**：`delete_local_memory` 在 `ui` 取得用户明确确认后调用，经 `workspace` 的 `prepare_deletion` 与 `remove` 删除 `<数据目录>/memories/memory.md`，原样保留 `AGENTS.md`；目标文件原本不存在时幂等返回 `Ok(())`。若路径为符号链接或非普通文件，拒绝操作并返回对应 `workspace.*` 错误。
 - **开关与 Agent 装配**：本地记忆开关存储在设置路径 `["settings", "personalization", "memoryEnabled"]`（读取时兼容顶层 `personalization.memoryEnabled` 回退；布尔值，缺省 `true`）。开关设为 `false` 时不删除 `memories/memory.md`，仅使 `SkillCatalog::load` 将 `PromptResources::memory` 置为 `None`。当 `AGENTS.md` 或 `memories/memory.md` 因损坏、超长或非法编码无法读取时，`SkillCatalog::load` 记录结构化 `warn`（仅记 `error.code`，不记正文与路径）并省略对应内容，避免阻塞对话。
 
+### 播放器与媒体工具装配
+
+`MediaInput` 只接受项目相对路径、全局素材相对路径或指定画布和节点的输出 ID。项目和节点来源在调用受理时绑定项目身份、画布会话、节点与输出；使用 `workspace` 解析相对路径、检查普通文件、取得目录项键与内容修订。素材库路径使用自己的授权根。历史输出仍用相同的节点输出规则解析，不把外部 URL、绝对路径或 UI 的 `ProjectFileSource::absolute_path` 交给解码器。
+
+跨进程解码使用 `PrivateTemporaryRoot` 打开的私有会话目录，`workspace` 把经授权读出的文件快照独占写入该目录；`media` 只接收此暂存路径或受上限限制的字节。媒体文件按 100 MiB 输入上限拒绝超额，字幕输入至多 8 MiB，拒绝空文件。暂存文件名由应用通过受支持扩展名生成，复制前先取得并发名额，始终只允许一份媒体源快照在内存复制，写入完成后释放读缓冲。取消或超时先关闭子进程再清理本次文件。路径越界、符号链接、非普通文件和修订失配返回稳定错误；播放中的文件替换不会改变已打开的快照。
+
+`open_media_player` 在 Tokio 上准备快照并调用 [media 播放器契约](media.md#播放)。播放器句柄持有临时目录和取消令牌，关停后才移除暂存，句柄释放、项目退出或画布关闭都会终止所属会话。全局素材库播放器独立于项目退出，在查看器关闭或应用退出时释放。控制方法和单订阅者最新快照读取可以在 GPUI 执行器调用。 `seek` 返回立即申请的定位代次；播放器和 UI 都拒绝早于当前定位代次的快照，帧归属随快照携带。高频帧与波形走独立返回值，禁止把像素或音频样本写入 `AppEvent`。现有 `auto/system` 模式可使用已检测的 FFmpeg，不要求先打开 FFmpeg 设置或下载安装功能。无法直接解码且具备安全转码条件时，由同一播放会话准备经 [media](media.md) 约束的兼容预览，进度随播放器状态发布，取消则停止转换。
+
+**处理与发布。** `start_media_operation` 将类型化工具交给 `media`、文本模型、生成供应商或本地模型；`AlignSubtitles` 的第二源独立经过 `MediaInput` 验证。长操作用 [任务中心](#任务中心) 管理。开始时捕获源文件修订、目标画布会话、关联源节点与输出；结果只落在本次任务的私有输出目录。发布前重新核对类型、尺寸与大小、文件数量、相对路径、项目租约、画布会话及绑定源；旧会话、目标删除、源输出或磁盘修订已变化返回 `app.stale_edit`。用当前会话队列串行完成素材发布和 `CanvasCommand::Batch`，复用 [放入画布的数据字段](#全局素材库)，每批仅一个撤销项。开始发布前接受取消；发布已开始时收尾本批，防止挂空引用。失败只清理本次独占创建且未被画布引用的产物，始终保留源文件和编辑；清理失败单独记录结构化错误。
+
+**帧分析。** 任务开始前选择关键帧、视频片段与原音轨输出，基于同一授权源快照完成检测和所选产物。按旧版规则把场景编号分成每组 12 项，生成 `S01`、`M01`、`A01` 系列输出，在同一批命令中发布。AI 辅助由已选文本模型执行，参考提示最多 2000 个 Unicode 标量，先完成本地检测再执行辅助；无模型或失败时保留本地报告和错误状态。转写接入已装配的 Whisper，只在该操作使用本地模型；未装配或未就绪时返回该模块的稳定错误。片段重拍使用现有生成、询价、费用确认与结果未知链路；只有真实供应商支持重拍时允许提交，不能由本地裁剪替代。
+
+### 离屏场景预览与取景
+
+`render_scene_preview` 根据已打开的画布与节点核对预览类型。全景源从该节点当前已授权的图片输出取得；按文件修订读取受限图像字节，不接受外部或相对上级路径。打光与多角度使用对应 `scene` 类型。后台惰性创建共享设备，按画布、节点、输入修订串行处理同一预览的请求。取消、节点变更、画布被替换或关闭后放弃结果；预算、字节格式与 GPU 错误采用 [scene](scene.md#设备与预览读回) 的契约。交给 UI 的是一次请求的 `PreviewFrame`，无平台纹理、队列或窗口句柄。设备失败使场景预览能力降级，其余 UI 和媒体播放可以照常工作。
+
+`start_scene_capture` 使用 `scene` 计算固定 1280×720 的 1、4 或 12 格取景和所选拼图布局。后台产出 PNG 后核对原画布和源节点、源修订，按旧版避让规则在原节点附近为整组结果找位置。经 `workspace` 独占发布并以一条 `CanvasCommand::Batch` 创建图片节点，应用播放器装配相同的取消与清理边界。结果只返回节点 ID，不把渲染字节放进任务中心。仅预览无需打开白模预演，也无需媒体或 Bevy 运行时。
+
+### 白模预演会话与画布装配
+
+首页列表直接经 `ProjectRegistry::{scenes,register_scene,rename_scene,forget_scene}` 管理。重命名只改列表显示名；移除只取消登记。显式新建或生成使用已选择的空文件夹；经 `WorkspaceRoot::open` 绑定目录身份与会话专用编辑租约，同一目录不可同时变成两个编辑会话。已有场景只读取并解析 `白模预演.json`；损坏文件返回 `trumanmap.invalid_scene` 并保留原件。生成路径把已验证的描述、比例、时长和参考图交给已有 Agent 装配，先独占发布空场景再登记，避免空壳登记。任一步失败报告已独占写入的文件；重试先校验现有文件，拒绝覆盖外来修改。附图校验 4 张、10 MiB/张、20 MiB/轮，实际格式仅 PNG/JPEG/WebP/GIF，建议文本与旧版模型/推理档位走既有供应商配置。
+
+`open_truman_studio` 通过 [TrumanMap 进程协议](trumanmap.md#进程与窗口) 启动随应用一起发行的伴随程序。只允许经安装根验证的固定可执行文件。同一个会话重复打开时激活既有窗口。对于画布来源，绑定原项目编辑租约、`CanvasId`、节点 ID 与场景目录项；保存先经 `SceneStorage` 发布经验证的素材，再按场景修订原子保存，最后在同一原画布会话提交旧字段引用更新。保存失败保留未保存编辑和原引用；画布提交失败允许针对同一已保存场景安全重试。首页来源仅更新场景目录，无权向当前任意打开的画布导出。取封面只读取已提交场景目录中的固定 `truman-cover.png`；节点内场景使用 `assets/<节点 ID>/truman-cover.png`。`app` 经 `workspace` 校验读取既有 320×180 PNG，缺少封面返回 `None`，不启动编辑器，也不依赖 scene。
+
+关闭、切换项目或退出时应用请求伴随程序关闭，并等待正常保存或用户取消；取消或保存失败则保留原会话。伴随进程崩溃时只恢复最后已提交的场景，记录失效并清理本会话暂存，不自动重放保存或启动。关停有界，子进程与管道回收后才释放场景专用租约。未发行伴随程序或 GPU 不可用时仅降级白模预演。
+
+导出分为兼容用户选择的 `SaveTarget` 保存和从画布节点来源显式导出到原画布。格式分别验证 PNG、MP4、UTF-8 Markdown 或 HTML；导出到画布只使用受支持的图片、视频和文本节点，不把 HTML 作为可执行界面。临时输出由 `app` 核对并经 `workspace` 发布。批量到画布时按场景总览列与每镜一行布局，在目标原节点旁避让已有节点，沿用 [播放器与媒体工具装配](#播放器与媒体工具装配) 的一次提交与失败清理。已验证的独立场景文件只能导出到用户选择的保存目标。
+
 ### 生命周期
 
 启动顺序为：解析启动记录目录，打开安装目录，初始化进程级日志，解析锁目录，读取全局设置并恢复上次活动项目，装配插件与业务模块。自动化调度仅由持有数据目录租约的实例启动，按 [agent](agent.md) 的契约持久化认领后才能派发，重启复查未完成的认领，不重新执行结果未知的操作。
@@ -1268,6 +1296,7 @@ pub enum AppEvent {
     DocumentSaveFailed { document: DocumentId, error: AppError },
     DocumentReloaded { previous: DocumentId, document: DocumentId },
     NodeRunChanged { canvas: CanvasId, node: NodeId, state: NodeRunState },
+    TrumanStudioChanged { studio: TrumanStudioId, state: TrumanStudioState },
 }
 ```
 
@@ -1291,6 +1320,163 @@ pub enum AppEvent {
 - `personalization_document`、`save_personalization_document`、`delete_local_memory` 不要求已打开项目，均经数据目录根的 `workspace` 执行。超 20 000 字符返回 `app.document_too_large`，非法 UTF-8 返回 `app.invalid_utf8`，保存修订不一致返回 `app.conflict`，符号链接或非普通文件返回 `workspace.*` 错误；`delete_local_memory` 对缺失文件幂等返回 `Ok(())`。
 - `test_support` 模块仅在启用 `test-support` 特性时编译，不向生产构建暴露任何测试替身或临时目录依赖。
 
+`AppHandle` 在 crate 根；对应数据类型分别从 `app::media_view`、`app::scene_view`、`app::truman_studio` 取得。仅下列无路径权限的值直接重导出：来自 `media` 的 `PlayerOptions`、`PlayerState`、`PlayerSnapshot`、`PlayerEvents`、`VideoFrame`、`MediaInfo`、`FramePosition`、`FrameAnalysisOptions`、`FrameAnalysisReport`、`SubtitleAnchor`；来自 `scene` 的 `PreviewSize`、`PreviewFrame`、`PanoramaMode`、`PanoramaView`、`PanoramaCount`、`PanoramaLayout`、`LightingSettings`、`MultiAngleSettings`、`OrbitCamera`。TrumanMap 的 `ExportRequest` 重导出为 `TrumanExportRequest`。
+
+```rust
+#[non_exhaustive]
+pub enum MediaInput {
+    ProjectFile(WorkspacePath),
+    Asset(AssetPath),
+    NodeOutput { canvas: CanvasId, node: NodeId, output_id: String },
+}
+
+pub struct MediaPlayback { }
+impl MediaPlayback {
+    pub fn snapshot(&self) -> PlayerSnapshot;
+    pub fn subscribe(&self) -> PlayerEvents;
+    pub fn play(&self);
+    pub fn pause(&self);
+    pub fn seek(&self, position: Duration) -> Option<u64>;
+    pub fn set_volume(&self, volume: f32);
+    pub fn set_muted(&self, muted: bool);
+    pub fn set_rate(&self, rate: f32);
+    pub fn set_looping(&self, looping: bool);
+    pub fn close(&self);
+}
+
+#[non_exhaustive]
+pub enum MediaOperation {
+    CaptureFrame { position: FramePosition },
+    ExtractAudio,
+    SplitAudioVideo,
+    Trim { start: Duration, end: Duration },
+    ChangeSpeed { rate: f32 },
+    AdjustColor { brightness: f32, contrast: f32, saturation: f32, temperature: f32, sharpness: f32 },
+    AlignSubtitles { subtitle: MediaInput, first: SubtitleAnchor, second: Option<SubtitleAnchor> },
+    AnalyzeFrames { options: FrameAnalysisOptions, assistant: Option<FrameAnalysisAssistant> },
+    Transcribe { language: Option<String> },
+    Retake { request: MediaRequest },
+}
+
+pub struct FrameAnalysisAssistant { }
+impl FrameAnalysisAssistant {
+    pub fn new(model: String, focus: String) -> Self;
+}
+
+pub struct MediaAnalysis { }
+impl MediaAnalysis {
+    pub fn report(&self) -> &FrameAnalysisReport;
+    pub fn assistant_error(&self) -> Option<&AppError>;
+}
+
+pub struct MediaOperationRequest { }
+impl MediaOperationRequest {
+    pub fn new(input: MediaInput, operation: MediaOperation) -> Self;
+    pub fn with_canvas_target(self, canvas: CanvasId, node: NodeId) -> Self;
+}
+
+pub struct MediaOperationOutput { }
+impl MediaOperationOutput {
+    pub fn nodes(&self) -> &[NodeId];
+    pub fn analysis(&self) -> Option<&MediaAnalysis>;
+}
+
+#[non_exhaustive]
+pub enum ScenePreview {
+    Panorama { mode: PanoramaMode, view: PanoramaView },
+    Lighting { settings: LightingSettings, camera: OrbitCamera },
+    MultiAngle { settings: MultiAngleSettings, camera: OrbitCamera },
+}
+
+pub struct ScenePreviewRequest { }
+impl ScenePreviewRequest {
+    pub fn new(canvas: CanvasId, node: NodeId, size: PreviewSize, view: ScenePreview) -> Self;
+}
+
+pub struct SceneCaptureRequest { }
+impl SceneCaptureRequest {
+    pub fn new(canvas: CanvasId, node: NodeId, mode: PanoramaMode, view: PanoramaView, count: PanoramaCount, layout: PanoramaLayout) -> Self;
+}
+
+pub struct SceneCaptureOutput { }
+impl SceneCaptureOutput {
+    pub fn nodes(&self) -> &[NodeId];
+}
+
+pub struct RegisteredScene { }
+impl RegisteredScene {
+    pub fn name(&self) -> &str;
+    pub fn directory(&self) -> &Path;
+    pub fn last_opened_at(&self) -> u64;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct TrumanStudioId { }
+
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub enum TrumanStudioState {
+    Ready,
+    Closing,
+    Closed,
+    Failed(AppError),
+}
+
+#[non_exhaustive]
+pub enum TrumanSource {
+    Registered(RegisteredScene),
+    CanvasNode { canvas: CanvasId, node: NodeId },
+}
+
+pub struct TrumanPrompt { }
+impl TrumanPrompt {
+    pub fn new(description: String, aspect_ratio: String) -> Self;
+    pub fn with_duration(self, seconds: u16) -> Self;
+    pub fn with_model(self, model: String, reasoning_effort: Option<String>) -> Self;
+    pub fn with_reference_images(self, images: Vec<TrumanReferenceImage>) -> Self;
+}
+
+pub struct TrumanReferenceImage { }
+impl TrumanReferenceImage {
+    pub fn new(bytes: Vec<u8>, mime_type: String) -> Self;
+}
+
+#[non_exhaustive]
+pub enum TrumanExportTarget {
+    Save(SaveTarget),
+    SourceCanvas,
+}
+
+pub struct TrumanExportOutput { }
+impl TrumanExportOutput {
+    pub fn nodes(&self) -> &[NodeId];
+}
+
+impl AppHandle {
+    pub async fn open_media_player(&self, input: MediaInput, options: PlayerOptions, cancel: CancellationToken) -> Result<MediaPlayback, AppError>;
+    pub async fn media_probe(&self, input: MediaInput, cancel: CancellationToken) -> Result<MediaInfo, AppError>;
+    pub async fn media_waveform(&self, input: MediaInput, bars: u16, cancel: CancellationToken) -> Result<Vec<f32>, AppError>;
+    pub fn start_media_operation(&self, request: MediaOperationRequest) -> Result<TaskHandle<MediaOperationOutput>, AppError>;
+
+    pub async fn render_scene_preview(&self, request: ScenePreviewRequest, cancel: CancellationToken) -> Result<PreviewFrame, AppError>;
+    pub fn start_scene_capture(&self, request: SceneCaptureRequest) -> Result<TaskHandle<SceneCaptureOutput>, AppError>;
+
+    pub async fn truman_scenes(&self) -> Result<Vec<RegisteredScene>, AppError>;
+    pub async fn truman_cover(&self, source: TrumanSource, cancel: CancellationToken) -> Result<Option<Vec<u8>>, AppError>;
+    pub async fn create_truman_scene(&self, directory: PathBuf, prompt: Option<TrumanPrompt>) -> Result<TrumanStudioId, AppError>;
+    pub async fn rename_truman_scene(&self, scene: RegisteredScene, name: String) -> Result<RegisteredScene, AppError>;
+    pub async fn forget_truman_scene(&self, scene: RegisteredScene) -> Result<(), AppError>;
+    pub async fn open_truman_studio(&self, source: TrumanSource) -> Result<TrumanStudioId, AppError>;
+    pub async fn close_truman_studio(&self, studio: TrumanStudioId) -> Result<(), AppError>;
+    pub fn truman_studio_state(&self, studio: &TrumanStudioId) -> Option<TrumanStudioState>;
+    pub fn start_truman_export(&self, studio: TrumanStudioId, request: TrumanExportRequest, target: TrumanExportTarget) -> Result<TaskHandle<TrumanExportOutput>, AppError>;
+}
+```
+
+`MediaAnalysis`、`RegisteredScene` 与 `TrumanStudioId` 只能从有效结果取得。即使持有句柄，后续操作仍核对当前根、会话身份、资产修订及已获权限。要创建输出节点的媒体操作必须指定 `with_canvas_target`，重拍还须验证请求与该节点一致。取消仍使用已有任务或会话令牌；实时预览不登记长任务。TrumanMap 导出 `Save` 使用一次性文件授权，`SourceCanvas` 只能绑定于来自画布节点的会话。
+
+打开成功后先登记 `Ready`，再发出 `TrumanStudioChanged`。用户直接关闭伴随窗口也走 `Closing` → `Closed`；取消或保存失败保留会话并恢复 `Ready`。异常退出提交 `Failed` 后发事件，每个会话只发布一次终态，最近 32 条终态保留在进程内。订阅落后时，`truman_studio_state` 同步读取给定会话最新状态，未知或已淘汰的会话返回 `None`，不做 I/O。
+
 ### 需要的端口
 
 `PlatformPorts` 含 `Dialogs`（`select_directory`、`select_file`、`select_save_file(file_name) -> Option<SaveTarget>`、操作确认）、`FileManager::reveal(path)`、`UrlOpener::open(url)`、`Notifications` 与 `ClipboardAccess`，由 `ui` 实现。`SaveTarget` 是一次性的保存授权，只对一次写入有效。其余端口由 `app` 自己适配，见上表。
@@ -1300,7 +1486,7 @@ pub enum AppEvent {
 | 稳定码 | 含义 |
 |---|---|
 | `app.no_project`、`app.not_found` | 操作需要已打开的项目或对象已不存在 |
-| `app.stale_edit`、`app.canvas_already_open` | 已确认重载后发生了新编辑，或重载将重复打开同一目录项 |
+| `app.stale_edit`、`app.canvas_already_open` | 已确认重载后发生了新编辑、媒体或场景的工作结果不再属于原来源及画布，或重载将重复打开同一目录项 |
 | `app.conflict` | 修订冲突（画布保存、文档保存、设置写入、个性化文档保存）；画布与文档的 `external_change` 提供已核实的磁盘修订或缺失状态 |
 | `app.lock_directory_unavailable`、`app.project_in_installation`、`app.project_contains_application_directory` | 无法确定当前用户的固定锁目录；候选项目位于应用安装目录内；候选项目是安装、数据或锁目录的祖先或同一目录 |
 | `app.runtime_unavailable` | 没有提供也取不到 Tokio 运行时 |
@@ -1309,6 +1495,7 @@ pub enum AppEvent {
 | `app.logging_unavailable`、`app.worker_failed` | 日志初始化失败（应用降级继续，登记于能力快照），或受应用所有的异步任务未能完成 |
 | `app.workspace_watcher_unavailable` | 项目文件变更监听不可用，保留手动重载和保存冲突检查 |
 | `app.invalid_project_archive` | 项目包没有可打开的画布 |
+| `media.*`、`scene.*`、`trumanmap.*`、`local_models.*` | 经 `app` 传播对应模块的稳定码，详见[媒体](media.md#事件与错误)、[离屏场景](scene.md#事件与错误)、[白模预演](trumanmap.md#事件与错误)、[本地模型](local-models.md#事件与错误) |
 | `workspace.project_in_use` | 另一 Openflow 进程正在编辑同一项目 |
 | `app.last_canvas` | 删除将移除项目最后一个可打开的画布 |
 | `app.clipboard_expired`、`app.clipboard_project_mismatch` | 令牌已经失效，或快照仍引用另一项目的文件 |
@@ -1409,6 +1596,8 @@ pub enum AppEvent {
 对话框、通知和 `openflow://` 协议注册在 [ui](ui.md) 与平台层验收。
 
 供应商与 Agent 的无界面整体验收须使用真实 `providers`、`agent`、`canvas`、`workspace`，用本地假供应商控制协议响应及提交次数。可选外部能力经对应端口注入测试替身。执行项见 [装配施工单](../tasks/app.md#8-供应商与-agent-装配) 与 [界面支撑接口施工单](../tasks/app.md#9-界面支撑接口)。
+
+媒体与场景装配另运行 [app 施工单 §10](../tasks/app.md#10-媒体与场景装配) 的真实适配器与脚本化宿主验收。必须覆盖授权坏路径、过期源文件修订、关闭/换项目后迟到结果、任务取消、批次原子边界、白模预演进程或保存失败、以及降级能力互不阻断。
 
 ## 待定问题
 

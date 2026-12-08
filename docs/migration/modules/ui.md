@@ -672,9 +672,19 @@ AppHandle ──subscribe──▶ EventPump（后台任务）──▶ AppState
 
 各组件在两套风格、明暗模式和四个尺寸档下的视觉稿见 Figma 文件的 `Components` 页。
 
+### 视频与离屏预览的帧合成
+
+视频与离屏场景从 `app` 取得不可变、紧密排列的 CPU RGBA8 帧。帧合成属于窗口内的视图实体。业务模块管理解码时钟、渲染设备和输入授权。跨平台合成走 GPUI 已有的位图路径。
+
+1. 先验证尺寸、受检字节数 `width × height × 4` 和像素上限。视频显示边长最多 1920、像素最多 1920×1080，保留方向和宽高比；场景交互预览每边最多 1024。取景、截图与导出沿用各自的业务尺寸。
+2. 每个动态视图只保留当前显示图像、一个最新待转换帧和至多一个转换任务或完成结果。后台将合法 RGBA8 帧交换红蓝通道一次，构造 GPUI 所需的 BGRA `RenderImage`。每个图像 ID 只绑定不可变像素。窗口下次绘制最多采用一个新结果，沿用 `gpui_kit::img` 合成。
+3. 新结果采用前按视图代次、来源和帧序号核对。换项目、来源、关闭视图或切换播放器定位代次时拒绝迟到结果；场景同一来源的相机更新合并，按递增序号采用已完成帧。暂未收到新帧时可保留上一有效帧。
+4. 换帧、视图隐藏或关闭时，在拥有图集的窗口更新中调用 `Window::drop_image`，移除不再显示的旧 `RenderImage`。丢弃 Rust 的 `Arc` 不会逐出图集。动态帧由一个窗口独占，静态缩略图由原有缓存管理。
+5. 播放由后端最新帧通知唤醒，离屏渲染由输入和可见状态变化唤醒。媒体暂停仅在定位后采用一次更新，视图隐藏时暂停并撤掉订阅。场景只在真实视口内且为 `ZoomTier::Full` 时提交预览，离开时取消并释放动态帧。闲置时零定时重绘。GPU、设备或解码失败时展示相应可恢复状态，不写入项目。
+
 ### 3D 与插件视图
 
-- [scene](scene.md) 自持设备并提供有界异步读回的 CPU RGBA `PreviewFrame`，`ui` 合成。帧未就绪可继续显示上一张有效帧，GPU 不可用时显示降级提示。TrumanMap 的主应用入口和画布节点视图由 `ui` 实现，Bevy 编辑器及装配验证见 [TrumanMap 规格](trumanmap.md#进程与窗口)。
+- [scene](scene.md) 自持设备并提供有界读回的 `PreviewFrame`，按[帧合成规格](#视频与离屏预览的帧合成)显示。全景、打光、多角度的离屏预览与取景独立交付。TrumanMap 的首页和画布入口经 `app` 启动独立 Bevy 编辑窗口，进程和发布验证见 [TrumanMap 规格](trumanmap.md#进程与窗口)。两条链路各自验收。
 - 插件 `UiTree`：映射到固定的组件集合与主题令牌，不允许插件指定任意样式或脚本；树节点与深度有上限；事件回传 `UiEvent`。
 
 ### 平台端口与窗口
@@ -759,7 +769,8 @@ AppHandle ──subscribe──▶ EventPump（后台任务）──▶ AppState
 ## 对其他模块的要求
 
 - **`app`**：提供 [文档会话](app.md#文档会话)、[全局素材库](app.md#全局素材库)、[画布运行编排](app.md#画布运行编排)、[界面支撑接口](app.md#界面支撑接口)（重导出、待处理交互同步读取、进度合并、会话/技能/自动化、`mention_candidates`/`resolve_mention`、项目概览/改名/未打开项目导出/`project_export_file_name`、新建画布与排版、供应商与模型设置、媒体余额与报价、`test-support` 测试装配）、[项目全文搜索与替换](app.md#项目全文搜索与替换) 与 [个性化文档与本地记忆](app.md#个性化文档与本地记忆)；施工见 [app 施工单 §9](../tasks/app.md#9-界面支撑接口)。连接器操作见 [`issues/app-connectors-integration.md`](../../../issues/app-connectors-integration.md)。
-- **`media`、`plugins`、`local-models`、`scene`、`trumanmap`**：对应界面在模块与其 `app` 装配交付后接入；接入前界面显示不可用说明，数据原样保留。
+- **`media`、`scene`、`trumanmap`**：依次核对 [app 媒体与场景装配](../tasks/app.md#10-媒体与场景装配)中各自的交付条件，UI 只调用 `app`。
+- **`plugins`、`local-models`**：对应界面在模块与其 `app` 装配交付后接入；接入前界面显示不可用说明，数据原样保留。
 - **`node-graph`**：提供宿主交互与连线表现扩展（`GraphEvent::CanvasDoubleClicked`、`GraphEvent::NodeHovered`、`EdgePresentation` 含显隐/自定义高亮色/外部高亮集合/低频虚线流动动画且平移缩放暂停、`GraphController::fit_with_max_zoom`，见 [node-graph 规格](node-graph.md#对外提供) 与 [node-graph 施工单 T10](../tasks/node-graph.md#t10-宿主交互与连线表现扩展)）；基准不达预算时在 `node-graph` 中优化，见[性能设计](#性能设计)。
 - 业务模块的「事件与错误」必须列全稳定码，`ui` 据此生成键表；新增码需同步 `ui`。
 
@@ -796,4 +807,4 @@ UI 集成测试运行 `cargo test -p ui`，使用 `#[gpui_kit::test]`、`gpui_ki
 - **密钥存放**（所有者问题）：API Key 继续放设置文件，还是用 `keyring`；涉及旧数据兼容。建议继续放设置文件，界面以密码框显示并提供显示切换。
 - **单实例 IPC**（所有者问题，影响 UI-26）：可允许一个跨平台本地 IPC 依赖，或只用现有依赖分别装配 Unix 域套接字和 Windows 命名管道。建议前者，前提是能限制为同一系统用户、无需项目编写 `unsafe`，且不引入本地网络监听。实施前核对依赖与权限后锁定方案。
 - **更新产物生成**（所有者问题）：按工具实际输出验证 NSIS 与 AppImage 归档、更新清单和失败恢复后确定发布脚本。
-- **3D 纹理共享**：有界读回是基线。三个平台分别验证满足何种条件才启用零拷贝，见 [scene](scene.md)。
+- **原生纹理共享**：列入独立优化，按 [scene](scene.md) 的平台验证决定是否引入。视频和离屏场景验收使用 CPU 帧路径。

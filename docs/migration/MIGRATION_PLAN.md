@@ -34,7 +34,7 @@
 
 ## 2. Rust 应用结构
 
-一个 Cargo workspace，每个业务模块一个 crate。应用通过 `app` 在进程内组合模块，`ui` 负责窗口与交互。模块文档记录契约和验收条件，并保持与实现一致。下表记录目标依赖方向，工作区清单用 `cargo metadata --locked --no-deps --format-version 1` 检查。
+一个 Cargo workspace，每个业务模块一个 crate。`app` 组合模块，`ui` 负责主窗口与交互。[TrumanMap 编辑器](modules/trumanmap.md#进程与窗口)使用受 `app` 监督的附属进程，随桌面应用发行。模块文档记录契约和验收条件，并保持与实现一致。下表记录目标依赖方向，工作区清单用 `cargo metadata --locked --no-deps --format-version 1` 检查。
 
 - 依赖规则、端口注入、契约流程与独立交付见 [迁移规则](AGENTS.md)。
 - 各模块的职责、接口、`master` 对照位置与验收见下表。
@@ -55,7 +55,7 @@
 | `connectors` | 出站 MCP、A2A、浏览器 CDP、网页搜索与抓取。 | types、logging | [connectors](modules/connectors.md) |
 | `plugins` | Wasmtime 宿主、WIT、权限、插件数据和声明式 UI。 | types、logging | [plugins](modules/plugins.md) |
 | `scene` | 全景、打光、多角度预览。独立 wgpu 设备，初始输出 CPU 预览帧。 | types、logging | [scene](modules/scene.md) |
-| `trumanmap` | 轨道 E。场景、导航和镜头编辑，先独立验证 Bevy 窗口与构建。 | types、logging | [trumanmap](modules/trumanmap.md) |
+| `trumanmap` | 轨道 E。场景、导航和镜头编辑，附属进程拥有独立 Bevy 窗口。 | types、logging | [trumanmap](modules/trumanmap.md) |
 | `app` | 组合根。装配业务模块、维护任务快照和审批、协调保存、恢复和跨模块流程。 | types、logging、业务 crate | [app](modules/app.md) |
 | `ui` | 可执行入口、GPUI 视图和输入、系统集成与声明式插件渲染。业务操作经 `app`。 | app、logging、通用 UI 包 | [ui](modules/ui.md) |
 

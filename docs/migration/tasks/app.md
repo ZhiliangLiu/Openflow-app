@@ -657,3 +657,108 @@ git diff --check
 ```
 
 全部命令退出码为 0。`app` 的直接工作区依赖仍仅限于业务 crate（`logging`、`types`、`canvas`、`workspace`、`agent`、`providers`、`connectors`），不含 `gpui`、`ui` 或 `library/*`，且默认特性下不引入 `tempfile`。本节验收通过后即可交付 `ui` 实施。
+
+## 10. 媒体与场景装配
+
+`ui` 只经 `AppHandle` 操作授权媒体、离屏场景与白模预演。 [app 模块规格](../modules/app.md) 的「播放器与媒体工具装配」「离屏场景预览与取景」「白模预演会话与画布装配」定义安全、任务与提交边界；类型签名见同一规格的「对外提供」。
+
+| 顺序 | 任务 | 前置 |
+|---|---|---|
+| 1 | U13 媒体与场景装配脚手架 | U12 |
+| 2 | U14 播放器与媒体工具装配 | U13、[media 施工单](media.md) M1–M3 |
+| 2 | U15 离屏场景预览与取景 | U13、[scene 施工单](scene.md) S3 |
+| 3 | U16 白模预演会话与画布装配 | U13、U14 的媒体引擎配置、[media M4](media.md#m4-白模预演视频编码)、[trumanmap 施工单](trumanmap.md) T1–T4 |
+
+U14 与 U15 各修改自己的文件，可独立合入。U16 无需等待 U15。U13 独占清单、锁文件和共享生命周期接线，按 [联动顺序](README.md#界面) 串行同步根 `Cargo.lock`。本节仅增媒体和场景业务依赖；代码无注释，禁用未列出的新依赖、生产 `unwrap`、`panic!` 与 `unsafe`，不绕过 `workspace` 持久化。UI 消费真实功能以前可通过本节测试装配验证取消和降级。
+
+### U13 媒体与场景装配脚手架
+
+- **目的**　固定已有模块与新的 AppHandle 方法各自的文件归属；集中处理项目、画布、应用关闭时的后台资源释放。
+- **前置**　U12 通过。阅读 `crates/app/src/{runtime,startup,project,canvas_slot}.rs` 和 `crates/workspace/src/{private_temporary,files}.rs`。
+- **文件**
+  - 修改：`crates/app/Cargo.toml`、`Cargo.lock`，声明 `media`、`scene`、`trumanmap` 的 workspace 依赖，以及文件转写装配所需的 `local-models` workspace 依赖。 `trumanmap` 使用不拉取 Bevy 编辑器的库目标。
+  - 修改：`crates/app/src/{app,contracts}.rs`，在 `app.rs` 声明装配文件，在 `contracts.rs` 声明白模会话标识、状态及 `AppEvent::TrumanStudioChanged`。其余公开类型由各装配模块提供。
+  - 修改：`crates/app/src/{runtime,startup,project,canvas_slot}.rs`，加入三个装配的惰性状态与统一关停接线；不在启动时创建 GPU、打开音频设备或启动编辑器。
+  - 创建：`crates/app/src/{media_view,scene_view,truman_studio}.rs`、`crates/app/src/media_scene_files.rs`。前三个文件由对应任务填充，最后一个只由 U13 编辑，复用已授权文件快照、暂存和批次发布，并在该文件内验证私有接口。
+- **接口**　U13 声明白模会话标识、状态和事件，U14–U16 负责实际功能与各装配模块的公开类型。U13 的共享函数只在 crate 内暴露。发布目标记录原项目、画布、节点及源文件修订；预览快照无需画布输出目标。
+- **步骤**
+  1. 声明三个装配为 `pub` 子模块，通过 AppHandle 现有入口调用。脚手架合入时三个模块无需对外导出业务类型；各执行者在自己文件中声明和重导出规格列出的公开类型，保持 `AppHandle` 在 crate 根。子模块最初只声明已存在的 `pub(crate)` 生命周期入口和最小惰性状态，不引用仍在实施的模块类型；不预定义空壳公开帧类型。
+  2. 在 `media_scene_files.rs` 通过 `workspace` 读取带目录项键和修订的授权快照。用 `PrivateTemporaryRoot::create_directory` 分配源和输出目录；单次最多一份输入快照在复制中，完成写入后释放读缓冲。分配输出前检查大小和并发预算。分组发布复用 U7 的媒体节点数据映射，驱动同一原画布会话队列；通过独占路径写入媒体后，以一条 `CanvasCommand::Batch` 提交节点。发布前检查权属和源修订，同一会话队列内复核目标身份。失败只回收本任务尚未引用的独占临时文件和产物。
+  3. 在画布关闭、重载、项目切换和应用关闭前通知受影响的装配状态，按模块释放会话。凡可能持有磁盘写入的会话，必须等待完成、取消或报告保存失败后再释放租约。取消后在租约与状态表中留下可核对的终态。
+- **注意事项与陷阱**　从启动作用域退出并不等于后台 IO 已确认结束。不要全局同步关闭依赖另一个未装配模块的任务。 `file_ops`、会话串行队列、全局状态锁沿用 §9 的顺序。
+- **日志**　调试记录授权、暂存和清理的状态与计数；清理失败记录错误码与阶段。禁止记录绝对路径、媒体内容和场景内容。
+- **i18n**　无新增文案。返回 `workspace.*`、`app.stale_edit`、`app.cancelled`。
+- **测试**　原始文件链接替换、无授权路径、私有暂存、关闭后迟到结果以及批次创建失败清理均在临时目录验证；项目源与全局素材源的关闭范围互不干扰。
+- **完成条件**　`cargo build -p app --locked`、`cargo test -p app --lib --locked media_scene_files` 与 `git diff --check` 退出码为 0。
+
+### U14 播放器与媒体工具装配
+
+- **目的**　给 C6 和媒体节点接入真实播放、探测、波形、处理、分析与导出；所有文件按原工作区授权，长任务经现有任务中心。
+- **前置**　U13、[media](media.md) M1–M3；复用 U7 的素材/画布映射、U8 的询价及生成、U9 的测试支架。阅读 `master:packages/nodes/frameAnalysisNode/src/resultNodes.ts` 的分组结果和 `master:packages/nodes/videoNode/src/index.vue` 的片段重拍、字幕和导出工具。核对 [播放器与媒体工具装配](../modules/app.md#播放器与媒体工具装配)。
+- **文件**
+  - 修改：`crates/app/src/media_view.rs`，实现本任务方法、播放器租约、领域类型重导出与仅 `test-support` 下的测试替身装配。
+  - 创建：`crates/app/tests/media_view.rs`，使用同一 AppHandle 真正走授权与提交。
+- **接口**　`open_media_player`、`media_probe`、`media_waveform`、`start_media_operation` 和对应 app 契约。测试替身由 `TestAppHarness::install_media_view_fake(&self, fake: Arc<MediaViewFake>)` 注入本实例；`MediaViewFake::new()` 创建独立假设备，`push_playback(&self, snapshot: PlayerSnapshot)` 和 `push_operation(&self, output: Result<MediaOperationOutput, AppError>)` 提供脚本样本，`take_calls(&self) -> Vec<MediaViewCall>` 核对实际控制、取消和释放。
+- **步骤**
+  1. 解析输入并调用 U13 暂存路径或经验证的 bytes；`MediaInput::NodeOutput` 用绑定的输出 ID 和同版本节点数据，禁止从 UI 接受原始 URL。按 [media 播放契约](../modules/media.md#播放) 校验播放器参数、状态与 FFmpeg 兼容路径。句柄持有暂存，关闭后撤销订阅与播放器控制，再释放暂存占用。
+  2. 复用 U13 当前会话检查，转发探测、波形和类型化操作。媒体工具结果文件名只接受相对单段，由 `workspace` 验证普通文件和格式；来源必须经 U13 授权，字幕是多源操作。长操作用分配的 `TaskId` 映射进度、取消与终态，将已经授权的输出批量发布到 `with_canvas_target` 的原画布。
+  3. 帧分析基于开始时选定的输出类型生成报告及所需产物，再按旧版每 12 场景分组发布。AI 辅助沿用已选文本供应商，失败时保留本地报告与错误状态。上限错误、来源失效与用户取消不触发模型调用。
+  4. 转写调用已装配的本地模型，保留语言参数与原节点，在目标画布生成文本节点。无模型的环境验证可恢复的不可用响应，有安装的环境须验收真实文件转写。重拍复用 `GenerationRequest::with_target`、询价、费用确认与结果未知链路；绑定用户确认的源和输出，不重放提交。
+  5. 让配置完成的 `MediaEngine` 由 `app` 持有，供 U16 复用 FFmpeg 发现与模式设置；预演视频编码接线归 U16。
+- **注意事项与陷阱**　切关注的播放器无需结束用户独立启动的媒体工具任务；项目或画布失效后不能再提交任何结果。系统 FFmpeg 已可用时，能力无需依赖 UI-24 的设置界面。
+- **日志**　用 `task_id`、操作种类、帧/产物计数、稳定码和阶段追踪；不记录源文件路径、字幕、文本提示或模型密钥。
+- **i18n**　稳定码与阶段由 [media](../modules/media.md#事件与错误)、[本地模型](../modules/local-models.md#事件与错误) 与既有生成状态定义；新增 app 语境走 `app.stale_edit`、`app.cancelled` 或 `app.capability_unavailable`。
+- **测试**　覆盖播放状态、慢消费者与迟到帧、快照临时文件释放、兼容预览后取消、字幕路径越界、源修订改变拒绝导出、按原节点一次提交、FFmpeg 缺失与可用、转写未就绪、重拍未经批准无提交。
+- **完成条件**　`cargo test -p app --features test-support --test media_view --locked` 和 `cargo build -p app --locked` 退出码为 0；真实模块入口另按 media 施工单跑受控 FFmpeg 和音频设备样本。
+
+### U15 离屏场景预览与取景
+
+- **目的**　桥接 `scene` 的 CPU RGBA 预览，并把真正取景结果写入原画布；不依赖白模预演窗口。
+- **前置**　U13、[scene](scene.md) S3；阅读 `master:packages/nodes/imageNode/src/usePanoramaCapture.ts` 的取景布局和 [app 槽位约定](../modules/app.md#运行时与画布槽位)。
+- **文件**
+  - 修改：`crates/app/src/scene_view.rs`，实现离屏设备惰性装配、带范围的请求、取景发布和测试替身。
+  - 创建：`crates/app/tests/scene_view.rs`，验证 GPU 可用性与真实提交边界。
+- **接口**　`render_scene_preview`、`start_scene_capture` 和对应 app 契约。测试替身由 `TestAppHarness::install_scene_view_fake(&self, fake: Arc<SceneViewFake>)` 注入；`SceneViewFake::new()`、`push_preview(&self, result: Result<PreviewFrame, AppError>)`、`push_capture(&self, result: Result<Vec<Vec<u8>>, AppError>)`、`take_calls(&self) -> Vec<SceneViewCall>`。
+- **步骤**
+  1. 在 `Shared` 的惰性场景状态中创建一次 `scene::SceneContext`。在 Tokio 上解析原画布、节点以及输入；全景图从该节点经白名单图像路径读取，再调用 `PanoramaRenderer::set_image`。使用 app 暂存边界限制文件读入，按 scene 模块限制解码尺寸。打光与多角度使用场景模块规范化参数。
+  2. 将真实渲染器输出的 `PreviewFrame` 直接返回给仍处于原画布的请求。提前取消和并发预算拒绝只产生稳定错误和相应事件；不把过期渲染放进下一项目。
+  3. 让取景任务调用 `scene` 的 `capture`，遵守布局、视角顺序和返回 PNG 数量。重新验证帧输出、原路径和修订，沿用 U13 的批量发布，将图片放在原节点附近并向下避让。返回创建的节点 ID。
+- **注意事项与陷阱**　像素数据不转进全局事件，避免广播占满。项目切换不能等待 GPU 读回完成才释放调用方；设备端恢复资源由 scene 管理。
+- **日志**　用请求尺寸、耗时、后台结果和稳定码；不记录文件名、图像内容、场景内容。
+- **i18n**　来自 [scene](../modules/scene.md#事件与错误) 及 `app.stale_edit`，由 UI 本地化。
+- **测试**　使用假帧验证有效结果、队列满、取消和切项目后迟到结果；验证真实 U13 发布不写错画布、输出 PNG 失败后只清理本任务文件。
+- **完成条件**　`cargo test -p app --features test-support --test scene_view --locked` 和 `cargo build -p app --locked` 退出码为 0。
+
+### U16 白模预演会话与画布装配
+
+- **目的**　围绕伴随 Bevy 编辑器交付首页入口、场景跟踪、保存、生成、关闭与导出。
+- **前置**　U13、U14 的媒体引擎配置、[media M4](media.md#m4-白模预演视频编码)、[trumanmap](trumanmap.md) T1–T4；阅读 `master:apps/web/src/pages/home/pages/trumanMap/index.vue` 的 `createScene`、`renameScene`、`generate` 及 `master:packages/nodes/trumanMap/src/index.vue` 的 `sceneFilePath`、`writeSceneText` 和 `exportCanvas`。
+- **文件**
+  - 修改：`crates/app/src/truman_studio.rs`，实现受限伴随进程配置、会话登记、保存/Agent/媒体编码端口、既有列表适配和测试替身。
+  - 创建：`crates/app/tests/truman_studio.rs`，用脚本化伴随进程与临时目录验收。
+- **接口**　`truman_scenes`、`truman_cover`、`create_truman_scene`、`rename_truman_scene`、`forget_truman_scene`、`open_truman_studio`、`close_truman_studio`、`truman_studio_state`、`start_truman_export` 及对应 app 契约。测试装配 `TestAppHarness::install_truman_studio_fake(&self, fake: Arc<TrumanStudioFake>)` 提供受控伴随进程；`TrumanStudioFake::new()`、`push_event(&self, event: TrumanStudioFakeEvent)`、`take_calls(&self) -> Vec<TrumanStudioCall>`。
+- **步骤**
+  1. 复用 `ProjectRegistry::scenes`、`register_scene`、`rename_scene`、`forget_scene` 管理登记。新建时获取已授权空目录的编辑租约，写入旧名 `白模预演.json` 并登记；打开既有则验证目录与文件，不建立伪新场景。重命名和移除不会改动源目录。经现有授权读取固定 320×180 PNG 封面；缺封面时返回 `None`。
+  2. 使用先验校验的安装根固定路径，调用 `trumanmap::Studio::run`。按编辑会话绑定 scope，提供 `SceneStorage`、`AssistantPort` 和 `VideoExporter`。输入文件、Agent 消息、临时媒体都先经 app 授权；管道消息不能选择工作区路径或程序。
+  3. 采用 `master` 场景路径、复制快照和恢复字段。先按修订写素材与场景，再通过原画布会话写入引用；处理退出和重试时重新校验目标修订。若关闭需要保存，等待同一会话保存结果；明确取消退出时不释放任何仍活动的编辑状态。
+  4. 接入生成的文案、比例、时长和附件校验，使用真实 Agent 端口；无供应商或失败时保留已创建的场景以供继续编辑。复用 U14 的媒体引擎配置，适配 `trumanmap::VideoExporter` 到 M4 的 `MediaEngine::encode_rgba_video`，按序转发共享帧。只有生产者明确成功时才向编码器结束输入，通过校验后保存到一次性 `SaveTarget` 或绑定原画布中，开启时筛除不存在的节点类型。导出画布时不使用当前焦点或当前活跃画布推断目标。
+  5. 提交会话状态后发出 `TrumanStudioChanged`，暴露按 ID 同步读取。伴随程序主动关闭、取消关闭和崩溃均进入相应终态或返回 `Ready`。缺失、GPU 不可用或崩溃按稳定能力码降级。由 app 关闭 stdin 和进程句柄并有界等待；相关项目退出前回收工作和暂存。
+- **注意事项与陷阱**　关闭/崩溃不同于删除；保存和导出都不得改动旧引用或跨项目写入。保证伴随程序生命周期与 workspace 原租约相交，拒绝“重新启动后重放之前写入”。
+- **日志**　记录会话 ID、任务 ID、生命周期阶段、结果数量和错误码；不记录对白、剧本、提示词、参考图片内容或绝对路径。
+- **i18n**　由 [trumanmap 稳定错误码](../modules/trumanmap.md#事件与错误) 及现有 app/Agent 码映射。
+- **测试**　覆盖空/非空/失效目录、打开旧场景与引用、移除登记保留文件、重复打开复用会话、取消关闭保留编辑、跨项目迟到事件拒绝、保存故障、进程崩溃回收、先提交状态再发事件、订阅恢复后读取会话终态、文件导出、预演编码进度与取消、批量原画布发布。
+- **完成条件**　`cargo test -p app --features test-support --test truman_studio --locked` 和 `cargo build -p app --locked` 退出码为 0；与 [TrumanMap T1](trumanmap.md) 的真实三平台记录核对窗口和回收。
+
+### 媒体与场景装配验收
+
+```sh
+cargo build -p app --locked
+cargo clippy -p app --all-targets --all-features --locked -- --deny warnings
+cargo test -p app --locked
+cargo test -p app --features test-support --locked
+cargo metadata --locked --no-deps --format-version 1
+cargo fmt --check
+git diff --check
+```
+
+命令返回 0。默认和测试特性保持独立，`app` 只引入列出的业务依赖。没有白模预演伴随程序的安装仍可播放媒体与显示离屏场景；没有 GPU 的环境可以继续播放或处理媒体。真实环境验收分别见对应模块的施工单。

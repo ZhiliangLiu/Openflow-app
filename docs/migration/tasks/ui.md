@@ -47,7 +47,10 @@
 - `UI-11b` 需要 `UI-9`、`UI-11a`、`UI-12` 以及 [node-graph 施工单 T10](node-graph.md#t10-宿主交互与连线表现扩展)。
 - `UI-14`、`UI-15a`、`UI-16`、`UI-17`、`UI-18`、`UI-19`、`UI-20`、`UI-21` 需要波次 3c（`UI-11b`、`UI-12`、`UI-13`、`UI-10`）；其中括号内为对应的 `app` 真实实现任务，合入前可依据 `U1` 契约桩与 `U9` 测试夹具开工。
 - `UI-15b` 需要 `UI-15a` 及 `app` 的 `U2`、`U3`、`U4`、`U11`。
-- `UI-22`、`UI-23`、`UI-24`、`UI-25` 需要波次 4b 及对应业务模块（`media`、`plugins`、`local-models`、`scene`、`trumanmap`）与其 `app` 装配交付。
+- `UI-F` 需要 `UI-1`，以合成帧夹具验收，可在媒体和场景业务实现前交付。
+- `UI-22` 需要波次 4b、`UI-F` 与 [app U14](app.md#u14-播放器与媒体工具装配)。`UI-24` 先后均可，采用已配置的系统 FFmpeg 完成 `UI-22` 的播放与本地处理验收。
+- `UI-23`、`UI-24` 需要波次 4b 及各自的业务装配。
+- `UI-25a` 需要波次 4b、`UI-F` 与 [app U15](app.md#u15-离屏场景预览与取景)。`UI-25b` 需要波次 4b 与 [app U16](app.md#u16-白模预演会话与画布装配)。两项各自验收。
 - `UI-26` 需要波次 4b（原生菜单与打包不依赖未交付模块；波次 5 接入后无需返工）。
 - `UI-27` 在波次 0–4b 和 `UI-26` 完成后先执行首轮验收。波次 5 合入后复跑最终验收，并核对波次 5 的真实能力。
 
@@ -61,7 +64,8 @@
 | 3c | `UI-11b` 画布面板交互、连线表现与 1000 节点基准 | `UI-9`、`UI-11a`、`UI-12` | `U6`、`U7`、[node-graph T10](node-graph.md#t10-宿主交互与连线表现扩展) |
 | 4a | `UI-14` 文档面板与全文搜索替换、`UI-15a` 会话转录模型与百万字基准、`UI-16` 素材库与图像查看器、`UI-17` 运行编排与生成节点/费用确认/B3、`UI-18` 设置外壳/外观/通用/个性化/开发者/关于、`UI-19` 文字与媒体模型/余额、`UI-20` 连接器设置、`UI-21` 日志与诊断 | 波次 3c | `UI-14` 需 `U5`/`U10`；`UI-16` 需 `U7`；`UI-17` 需 `U8`；`UI-18` 个性化需 `U11`；`UI-19` 需 `U4`；`UI-20` 完整操作随 [`issues/app-connectors-integration.md`](../../../issues/app-connectors-integration.md) |
 | 4b | `UI-15b` AI 助手完整视图（卡片、输入框、历史、自动化） | `UI-15a` | `U2`、`U3`、`U4`、`U11`（`agentNodeTools`） |
-| 5 | `UI-22` 视频/音频播放与媒体节点、`UI-23` 插件页与 `UiTree`、`UI-24` FFmpeg 与本地模型设置、`UI-25` 3D 预览与白模预演 | 波次 4b | `media`、`plugins`、`local-models`、`scene`、`trumanmap` 及各自 `app` 装配 |
+| 独立前置 | `UI-F` 视频与离屏预览共用帧合成 | `UI-1` | 无 |
+| 5 | `UI-22` 视频/音频播放与媒体节点、`UI-23` 插件页与 `UiTree`、`UI-24` FFmpeg 与本地模型设置、`UI-25a` 离屏预览、`UI-25b` 白模预演 | 波次 4b；`UI-22`、`UI-25a` 另需 `UI-F` | `UI-22` 需 `U14`；`UI-25a` 需 `U15`；`UI-25b` 需 `U16`；其余按各任务前置 |
 | 6 | `UI-26` 原生菜单、窗口状态、单实例、协议链接与打包更新 → `UI-27` 验收 | 首轮需波次 0–4b 和 `UI-26`；完整验收另需波次 5 | 首轮所用 `app` 接口及 `node-graph` T10 已验收；`UI-20` 按自身可用性条件验收 |
 
 **文件归属与防冲突规则**：
@@ -94,7 +98,7 @@
 | `crates/ui/src/shell/command_palette.rs` | 全局命令面板（A7，⌘K / ⌘P，前缀 `>`/`@`/`#`，10000 项扫描上限、后台索引与 ≤ 16 ms 过滤） | `UI-8` |
 | `crates/ui/src/shell/menu_and_window.rs` | 原生菜单（`cx.bind_keys` 后 `cx.set_menus`）、`AppMenuBar` 回落、窗口几何恢复、单实例与 `openflow://` 队列、更新界面 | `UI-26` |
 | `crates/ui/src/home.rs` | 主页父模块声明与导出 | `UI-1` |
-| `crates/ui/src/home/home.rs` | 首页（A1：问候、创作输入、10 占位语、附件规则、快速开始 4 卡、继续创作 3 卡、任务队列、Agent 动态、提示卡、`ui.startupAnimation` 错峰入场）与白模预演主页入口 | `UI-6` |
+| `crates/ui/src/home/home.rs` | 首页（A1：问候、创作输入、10 占位语、附件规则、快速开始 4 卡、继续创作 3 卡、任务队列、Agent 动态、提示卡、`ui.startupAnimation` 错峰入场）与白模预演主页入口 | `UI-6`、`UI-25b`（接入真实场景操作） |
 | `crates/ui/src/home/projects.rs` | 项目页（A2/A3 网格与列表、搜索、排序、分页、重命名、导出、重定位、移除）、A5 欢迎与 A6 空态 | `UI-7` |
 | `crates/ui/src/home/new_project.rs` | 新建项目对话框（A4/A8 目录检查、非空带指令「移除指令并打开」） | `UI-7` |
 | `crates/ui/src/home/assets.rs` | 全局素材库（C4 文件夹树、筛选计数、虚拟网格、多选序号、详情栏、「保存到素材库」对话框） | `UI-16` |
@@ -110,11 +114,13 @@
 | `crates/ui/src/canvas/panel.rs` | `CanvasPanel`（`node-graph` 宿主、`EdgePresentation` 显隐/着色/流动动画、三种空态、工具条、缩放、小地图、选区工具条、选区连接柄、添加节点 B2、右键菜单、快捷键、剪贴板与拖放 C7/C9） | `UI-11b` |
 | `crates/ui/src/canvas/save_status.rs` | 画布保存状态、冲突对话框（重新载入/另存副本/二次确认覆盖）、外部变更横幅与监听降级手动重载 | `UI-13` |
 | `crates/ui/src/canvas/node_card.rs` | 通用节点卡骨架（三档细节、`AppTheme::shadow(Elevation::Node)`、标题重命名、端口、引用高亮、状态点 `Keyframes` 呼吸）与 256 MiB 视口优先 LRU 缩略图解码缓存 | `UI-12` |
-| `crates/ui/src/canvas/nodes.rs` | 内置与插件节点分发（按节点类型路由到 `basic`/`generation`/`media_nodes`/`scene_nodes`/`plugin_ui`） | `UI-1` |
-| `crates/ui/src/canvas/nodes/basic.rs` | 文本节点、图像节点、分组节点视图与工具操作 | `UI-12` |
+| `crates/ui/src/canvas/nodes.rs` | 内置与插件节点分发（按节点类型路由到 `basic`/`generation`/`media_nodes`/`scene_nodes`/`truman_map`/`plugin_ui`） | `UI-1` |
+| `crates/ui/src/canvas/nodes/basic.rs` | 文本节点、图像节点、分组节点视图与工具操作 | `UI-12`、`UI-25a`（接入三个图像工具） |
 | `crates/ui/src/canvas/nodes/generation.rs` | 图像生成、视频生成（含 6 模式与 `retake`）、音频生成、文本生成视图，引用序 `{{ref N}}`、价格标签、历史记录（20/页）与运行编排/费用确认/B3 | `UI-17` |
 | `crates/ui/src/canvas/nodes/media_nodes.rs` | 视频节点、音频节点、帧分析节点与播放器控件 | `UI-22` |
-| `crates/ui/src/canvas/nodes/scene_nodes.rs` | 3D 预览合成（`PreviewFrame`）与 TrumanMap 白模预演节点及主页场景联动 | `UI-25` |
+| `crates/ui/src/live_frame.rs` | 有界 RGBA8 帧转换、窗口图集逐出和视图生命周期 | `UI-F` |
+| `crates/ui/src/canvas/nodes/scene_nodes.rs` | 全景、打光、多角度离屏预览及取景 | `UI-25a` |
+| `crates/ui/src/canvas/nodes/truman_map.rs` | TrumanMap 节点封面、编辑和导出入口 | `UI-25b` |
 | `crates/ui/src/document.rs` | 文档父模块声明与导出 | `UI-1` |
 | `crates/ui/src/document/panel.rs` | `DocumentPanel`（C1 富文本 / C2 原文 / 预览三态、4 种编码、400 ms 自动保存、C3/C8/C10/C11 冲突与外部变更、`openWithDialog`） | `UI-14` |
 | `crates/ui/src/agent.rs` | AI 助手父模块声明与导出 | `UI-1` |
@@ -174,7 +180,7 @@ flowchart LR
 | `crates/ui/src/main.rs` | 修改 | 解析 `CliArgs` 并调用 `ui::run` |
 | `crates/ui/src/ui.rs` | 创建 | 库根：`rust_i18n::i18n!("locales", fallback = "en")`、全部模块声明、`run(CliArgs)` 启动管线（调用 `shell::menu_and_window` 预声明桩） |
 | `crates/ui/src/cli.rs` | 创建 | `CliArgs` 解析 `--data-dir`、`--workspace`、`--log-level` 与位置 `openflow://` 链接 |
-| `crates/ui/src/{i18n,platform,perf,bench_fixtures,motion,plugin_ui,state,shell,home,workspace,canvas,document,agent,settings}.rs`、`crates/ui/src/canvas/nodes.rs` 及各子模块桩文件 | 创建 | 按 §4 最终文件树建全全部同级父模块与子模块可编译桩（禁止任何 `mod.rs`），预声明跨波次 `pub(crate)` 分发函数 |
+| `crates/ui/src/{i18n,platform,perf,bench_fixtures,motion,plugin_ui,live_frame,state,shell,home,workspace,canvas,document,agent,settings}.rs`、`crates/ui/src/canvas/nodes.rs` 及各子模块桩文件 | 创建 | 按 §4 最终文件树建全全部同级父模块与子模块可编译桩（禁止任何 `mod.rs`），预声明跨波次 `pub(crate)` 分发函数 |
 | `crates/ui/locales/*.yml`（21 个文件） | 创建 | 均只写 `_version: 2`，含 `local_models.yml`，供各任务独立填充 |
 
 - **接口**
@@ -199,7 +205,7 @@ pub fn run(args: CliArgs) -> std::process::ExitCode;
 ```
 
 在对应父模块文件中预先声明以下跨波次 `pub(crate)` 桩（默认返回降级占位或空操作，由各自负责任务填实现，从而后续任务绝不修改其他任务文件）：
-- `canvas::nodes::render_node_body(node_type: &str, vm: &NodeViewModel, zoom_tier: ZoomTier, ...)`（按类型路由到 `basic`、`generation`、`media_nodes`、`scene_nodes`、`plugin_ui`）；
+- `canvas::nodes::render_node_body(node_type: &str, vm: &NodeViewModel, zoom_tier: ZoomTier, ...)`（按类型路由到 `basic`、`generation`、`media_nodes`、`scene_nodes`、`truman_map`、`plugin_ui`）；
 - `settings::render_settings_section(section: SettingsSection, ...)`（按分区路由到 `shell_and_general`、`models`、`connectors`、`logs`、`media_and_local_models` 与 `home::plugins`）；
 - `shell::menu_and_window::{sync_keymap_and_menus, clamp_window_bounds, install_close_guard, enqueue_protocol_urls, drain_protocol_urls}`；
 - `home::assets::render_sidebar_browser(...)` 与 `home::asset_viewer::open_video_viewer(...)`。
@@ -1273,7 +1279,8 @@ impl CanvasPanel {
   4. 实现选区工具条（选中计数、单选运行入口、分组 11 色卡 + 自定义透明度默认 25%、水平/垂直/宫格 80 px 排列、创建副本保留入边、打组/合并分组/解组、保存到素材库、删除）与**选区连接柄**（多选或分组右侧虚线圆柄，拖至目标节点回溯匹配源端口、画合法/非法预览线、靠边 40 px 自动平移、落空弹仅列接收全部源类型的 B2 弹层）。
   5. 实现 B2 `AddNodePopover`（经 `motion.rs` `Presence` 150 ms 进退场、`Elevation::Popover`）：顶部搜索框 + 按 `general.nodeMenu` 至多 3 级树形分组与别名/隐藏规则展示节点，支持双击画布、右键、Tab、工具条与端口拖空五种入口及 ↑↓/→/←/Enter/Esc 完整键盘导航。
   6. 持有 `.tab_stop(true)` 的 `FocusHandle`，按 `general.canvasShortcuts` 处理 Delete/Backspace、⌘A/C/X/V/D/Z/⇧⌘Z/G/⌥⌘G/⇧⌘G/F/0/=/−、Tab、V/H、Alt+Shift+F、空格临时抓手、方向键微移（松开提交一次）、F2 重命名、Escape 取消拖动或清选。单选图像输出节点按 ⌘C 复制位图并提示「已复制图片」；其余走 `copy_canvas_nodes` / `paste_canvas_nodes`；系统剪贴板含文件或纯文本时创建对应节点。`focus_node` 调用 `GraphController::fit_with_max_zoom(Some(&[node_id]), 0.4, 1.4, window)`。
-  7. 更新 `crates/ui/examples/canvas_bench.rs` 驱动真实 `CanvasPanel` 跑完 1000 节点 + 3000 连线（10% 图像）的平移、缩放、拖动、全图适配、单命令提交与全选基准并核对预算。
+  7. 在画布宿主跟踪已打开的交互预览。复用视口、缩放、活跃标签与节点几何，在这些状态变化后更新当前预览的可见性，节点删除或画布离开时撤销。只检查有预览的节点，使用真实可见区，排除过扫描区，禁止从 `node_renderer` 中直接启动或停止后台任务。
+  8. 更新 `crates/ui/examples/canvas_bench.rs` 驱动真实 `CanvasPanel` 跑完 1000 节点 + 3000 连线（10% 图像）的平移、缩放、拖动、全图适配、单命令提交与全选基准并核对预算。
 - **注意事项与陷阱**
   - `node-graph` 不持有 `FocusHandle`，切勿依赖 `node-graph` 的默认 Delete 行为；所有画布快捷键统一由 `CanvasPanel` 监听并在节点内文本编辑聚焦时让渡编辑快捷键。
   - 相关连线高亮与流动经 `EdgePresentation` 在隐藏连线状态下仍保持高亮边与端口可见；视口移动期间或 `reduced_motion == true` 时自动停机（空闲无选中/悬停时零定时重绘）。
@@ -2018,10 +2025,44 @@ impl AgentPanel {
 
 ---
 
+### UI-F 视频与离屏预览共用帧合成
+
+- **目的**　让 C6 和三个离屏预览工具在同一套跨平台 GPUI 路径中显示最新帧，确保换帧和关闭后图集可回收。
+- **前置**　`UI-1` 已声明 `live_frame` 模块并锁定 GPUI Kit。阅读 [帧合成规格](../modules/ui.md#视频与离屏预览的帧合成) 和锁定版本的 `RenderImage::new`、`Window::{on_next_frame, drop_image, has_image_atlas_entry}`。
+- **文件**
+
+| 路径 | 动作 | 说明 |
+|---|---|---|
+| `crates/ui/src/live_frame.rs` | 修改 | 只负责帧边界验证、转换、窗口合成与释放 |
+
+- **接口**
+
+```rust
+pub(crate) struct LiveFrameSurface { }
+
+impl LiveFrameSurface {
+    pub(crate) fn new(window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Self>) -> Self;
+    pub(crate) fn reset(&mut self, keep_current: bool, window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Self>) -> u64;
+    pub(crate) fn submit(&mut self, generation: u64, sequence: u64, width: u32, height: u32, rgba8: std::sync::Arc<[u8]>, window: &mut gpui_kit::Window, cx: &mut gpui_kit::Context<Self>) -> bool;
+}
+```
+
+- **步骤**
+  1. `reset` 撤销当前代次的待处理帧并返回新代次；只有同源定位或相机刷新可保留当前图像。换来源、隐藏、关闭一律释放。令 `submit` 对无效尺寸、字节数、代次或非递增序号返回 `false`，其余帧替换唯一待处理槽。
+  2. 仅允许一项后台转换或一份待交付结果。使用弱实体接收结果，重新校验代次。准备好新图像后用 `Window::on_next_frame` 合并窗口更新，替换成功才通知视图并逐出旧图集条目。无提交和完成回调时不唤醒窗口。
+  3. `render` 只读取当前 `Arc<RenderImage>` 并用 `img` 按原比例呈现。用持有的释放订阅及调用方隐藏/关闭事件移除最后图像。窗口已关闭时由窗口销毁释放其图集；后台任务不得延长窗口生命周期。
+- **注意事项与陷阱**　`RenderImage` 以 BGRA 上传；使用现有 `image::Frame` 和 `RenderImage::new([frame])`，不增加依赖。不得用重复 ImageId 伪装纹理更新，也不得只释放 CPU 引用。
+- **日志**　拒绝非法尺寸记一次 `warn`（宽、高、错误类别），逐出失败记录 `warn`，帧计数用 `trace`。无像素或路径日志。
+- **i18n**　无用户文案，由 C6 和场景调用方显示各自的错误状态。
+- **测试**　在 `live_frame.rs` 的 `tests` 模块内用红蓝像素夹具核对通道；在 GPUI 测试窗口顺序渲染、换帧、隐藏与重开，通过 `has_image_atlas_entry` 先断言首帧已上传，再验证换帧后的旧图像和关闭后的末帧已逐出。用慢消费者、旧代次、过大尺寸和暂停验证容量上限及无额外帧。
+- **完成条件**　`cargo test -p ui --lib --locked live_frame::tests` 全绿。真实 GPU 的连续播放/拖动和资源峰值按 [真实窗口性能](../../../issues/ui-real-window-performance.md) 验收。
+
+---
+
 ### UI-22 视频/音频播放（C6）与媒体内置节点（视频 / 音频 / 帧分析）
 
 - **目的**　在 `media` 模块及其 `app` 装配交付后，接入真实音视频帧播放、C6 视频查看器及视频、音频、帧分析三类内置节点视图与处理工具。
-- **前置**　波次 4b；[media 模块规格](../modules/media.md) 及其 `app` 装配验收通过。阅读 `master:apps/web/src/components/videoPlayer.vue` 与 `master:packages/nodes/{videoNode,audioNode,frameAnalysisNode}/src/index.vue`。对照原型帧：C6 `39:17532`/`39:23062`。
+- **前置**　波次 4b、`UI-F` 和 [app U14](app.md#u14-播放器与媒体工具装配) 已合入。阅读 `master:apps/web/src/components/videoPlayer.vue` 与 `master:packages/nodes/{videoNode,audioNode,frameAnalysisNode}/src/index.vue`。对照原型帧：C6 `39:17532`/`39:23062`。
 - **文件**
 
 | 路径 | 动作 | 说明 |
@@ -2039,13 +2080,14 @@ pub struct AudioWaveformPlayer { }
 ```
 
 - **步骤**
-  1. 在 `asset_viewer.rs` 实现 `VideoPlayerView`（C6）：消费 `app` 转发的 `media` 解码帧渲染画面，提供播放/暂停（空格）、等宽时间「00:00 / 00:08」、进度滑块、←/→ ±5 秒、↑/↓ 音量与静音、倍速、全屏、截图与「正在生成兼容预览…」状态条。
+  1. 在 `asset_viewer.rs` 实现 `VideoPlayerView`（C6）：经 `AppHandle::open_media_player` 取得会话，订阅状态并用 `app::media_view::VideoFrame::shared_rgba` 将最新帧交给 `LiveFrameSurface`。定位时根据 `MediaPlayback::seek` 返回的最小播放代次拒绝旧快照，并重置合成代次。关闭、换源和画布悬停退出停止订阅和解码。提供播放/暂停（空格）、等宽时间「00:00 / 00:08」、进度滑块、←/→ ±5 秒、↑/↓ 音量与静音、倍速、全屏、截图与「正在生成兼容预览…」状态条。
   2. 在 `media_nodes.rs` 替换 `UI-12` 的降级卡片为 `VideoNodeView`、`AudioNodeView`、`FrameAnalysisNodeView`，实现完整参数面板、工具对话框（预设、微调参数、输入源选择、「应用到新节点」）与处理遮罩「取消处理」。
-  3. 遇到 `media.ffmpeg_missing` 时弹出「这项音视频处理需要 FFmpeg…现在下载并安装吗？」对话框，提供跳转 `UI-24` FFmpeg 设置或取消。
+  3. 波形走 `AppHandle::media_waveform`，本地工具与帧分析经 `AppHandle::start_media_operation`，从 `TaskHandle` 读取进度与取消，成功后刷新原项目和画布。语音转写、AI 辅助和片段重拍走 U14 公共契约的相应装配，以能力状态控制入口。功能不可用时展示原因。帧分析在同一请求传入媒体种类复选框；响应后显示报告与已提交分组。
+  4. 遇到 `media.ffmpeg_missing` 时提供恢复方式。若 `UI-24` 已接入，确认后跳转 FFmpeg 设置；否则保留缺失提示，使用设置中已识别的系统 FFmpeg 即可验收本地播放与处理。
 - **注意事项与陷阱**
-  - 视频帧渲染仅在播放中请求下一帧；暂停、隐藏或切走标签时立刻停止帧请求（零空闲重绘）。
+  - 播放中按最新帧通知刷新；暂停时仅采用定位产生的单帧。隐藏、切走标签或结束悬停时暂停或关闭会话，并释放动态图像。素材预览与节点播放器复用同一合成实现。
 - **日志**　记录 `logging::debug!(action = "media.play" | "media.extract_frame" | "media.frame_analysis")`，不记录媒体文件路径。
-- **i18n**　填充 `crates/ui/locales/media.yml`：
+- **i18n**　填充 `crates/ui/locales/media.yml`。添加 [media 事件与错误](../modules/media.md#事件与错误)和对应 U14 能力的 `error.<code>`、`task.stage.<code>` 键，测试两个语言键集合和参数一致。
 
 | 键 | en | zh-CN | 复用的旧键 |
 |---|---|---|---|
@@ -2056,13 +2098,14 @@ pub struct AudioWaveformPlayer { }
 | `media.player.transcoding` | Preparing compatible preview… | 正在生成兼容预览… | 正在生成兼容预览… |
 | `media.ffmpeg.required_title` | FFmpeg required | 需要 FFmpeg | — |
 | `media.ffmpeg.required_body` | This audio or video action requires FFmpeg. Download and install it now? | 这项音视频处理需要 FFmpeg，现在下载并安装吗？ | 这项音视频处理需要 FFmpeg…现在下载并安装吗？ |
+| `media.ffmpeg.missing_body` | This audio or video action requires an available FFmpeg installation. | 此操作需要可用的 FFmpeg。 | — |
 | `media.video.capture_frame` | Capture frame | 截取视频帧 | — |
 | `media.audio.transcribe` | Transcribe to text | 语音转文字 | — |
 | `media.frame_analysis.start` | Start analysis | 开始分析 | — |
 | `media.tool.apply_new_node` | Apply to new node | 应用到新节点 | 应用到新节点 |
 
-- **测试**　`crates/ui/tests/media_nodes.rs`：用假帧流验证 C6 键盘控制（空格、←/→、↑/↓、Escape 释放播放句柄）、视频节点取消处理、帧分析勾选导出、以及 `media.ffmpeg_missing` 触发安装确认框。
-- **完成条件**　`cargo test -p ui --test media_nodes --locked` 全绿；对照 C6 `39:17532`/`39:23062` 核对明暗视觉。
+- **测试**　`crates/ui/tests/media_nodes.rs`：用假帧流验证 C6 键盘控制（空格、←/→、↑/↓、Escape 释放播放句柄）、视频节点取消处理、帧分析勾选导出、以及 `media.ffmpeg_missing` 在有无设置入口时给出对应的恢复动作。
+- **完成条件**　`cargo test -p ui --test media_nodes --locked` 全绿；在真实窗口经系统 FFmpeg 播放、定位和取消，核对 C6 `39:17532`/`39:23062`。语音转写、AI 辅助及重拍接入后，逐项补验；假端口结果单独报告。
 
 ---
 
@@ -2165,41 +2208,55 @@ pub struct LocalModelsSettingsTab { }
 
 ---
 
-### UI-25 3D 预览合成与白模预演（TrumanMap）
+### UI-25a 全景、打光与多角度离屏预览
 
-- **目的**　在 `scene` 与 `trumanmap` 及其 `app` 装配交付后，接入 `scene` 的有界异步读回 CPU RGBA `PreviewFrame` 合成显示以及 TrumanMap 节点与主页「白模预演」的完整交互闭环。
-- **前置**　波次 4b；[scene](../modules/scene.md) 与 [trumanmap](../modules/trumanmap.md#进程与窗口) 及其 `app` 装配验收通过。
+- **目的**　在图像节点工具入口接入可交互的离屏预览和全景取景，保证无 GPU 时仍可查看原图。
+- **前置**　波次 4b、`UI-F` 和 [app U15](app.md#u15-离屏场景预览与取景)。阅读 `master:packages/nodes/imageNode/src/{imagePanorama.ts,imageLighting.ts,imageMultiAngle.ts,usePanoramaCapture.ts}` 与 [scene](../modules/scene.md#设备与预览读回)。
 - **文件**
 
 | 路径 | 动作 | 说明 |
 |---|---|---|
-| `crates/ui/src/canvas/nodes/scene_nodes.rs` | 修改 | `ScenePreviewWidget`（接收 `PreviewFrame` 合成、帧未就绪保持上一有效帧、`scene.gpu_unavailable` 降级提示）与 `TrumanMapNodeView`（封面、打开场景编辑器、导出图像/视频/文本节点回画布） |
-| `crates/ui/locales/scene.yml` | 修改 | 3D 预览、GPU 不可用降级、TrumanMap 场景编辑器与导出词条 |
-| `crates/ui/tests/scene_and_truman.rs` | 创建 | `PreviewFrame` 连续更新不闪屏、未就绪保持上一帧、`scene.gpu_unavailable` 降级、TrumanMap 打开编辑器与导出节点回画布 |
+| `crates/ui/src/canvas/nodes/basic.rs` | 修改 | 使图像节点既有全景、打光和多角度按钮打开对应工具 |
+| `crates/ui/src/canvas/nodes/scene_nodes.rs` | 修改 | 三类预览输入、可见性与 `LiveFrameSurface` 绑定；全景取景调用 |
+| `crates/ui/locales/scene.yml` | 修改 | 三种离屏预览、取景和降级词条 |
+| `crates/ui/tests/scene_preview.rs` | 创建 | 可见性、错误与取景交互 |
 
-- **接口**
-
-```rust
-pub struct ScenePreviewWidget { }
-pub struct TrumanMapNodeView { }
-```
-
+- **接口**　经 `AppHandle::render_scene_preview` / `start_scene_capture`，构造 `app::scene_view::ScenePreviewRequest` / `SceneCaptureRequest`。预览实体用 `PreviewFrame::shared_rgba8` 提供共享像素。
 - **步骤**
-  1. `ScenePreviewWidget` 将 `scene` 提供的最新 RGBA `PreviewFrame` 转换为 `Arc<gpui_kit::RenderImage>` 渲染；帧未就绪时保留上一有效帧避免闪烁；遇到 `scene.gpu_unavailable` 时显示清晰降级卡片。
-  2. `TrumanMapNodeView` 替换降级卡片：展示场景缩略帧与「打开场景编辑器」按钮，接收场景导出结果自动在当前画布创建图像/视频/文本节点；联动 `UI-6` 的 `TrumanMapHomeView` 列表与空文件夹 `白模预演.json` 创建。
-- **注意事项与陷阱**
-  - 3D 预览仅在节点可见且处于 `ZoomTier::Full` 时请求刷新帧，离开视口或缩小时暂停请求，不占用后台 GPU 带宽。
-- **日志**　记录 `logging::warn!(error.code = "scene.gpu_unavailable", "3d preview degraded")`；帧合成记 `trace`。
-- **i18n**　填充 `crates/ui/locales/scene.yml`：
+  1. 在图像节点的三个工具入口装配对应面板。工具保留旧设置的鼠标与键盘操作。经 `app` 请求当前节点与预览参数的帧，使用真实可见区、缩放档和编辑器状态确定是否发起。
+  2. 同一视图最多一个在途渲染请求和一个最新待请求参数；相机或灯光变化时覆盖待请求参数。换源、节点移除、工具关闭或退出有效视口时取消在途请求并移除动态图像。继续可见的场景保持上一有效帧，按请求序号呈现新帧；`scene.preview_busy` 时保留画面，在下一次参数变化或用户触发「重试」时再请求。如果尚无有效帧，显示可重试状态，不持续轮询。
+  3. 取景调用 `start_scene_capture`，显示进度和取消。只有 `app` 完成文件发布和画布批次后刷新节点；尺寸与数量由取景契约决定。GPU 不可用时保留原图、当前参数和场景数据。
+- **注意事项与陷阱**　预览只读。控件变更的保存与取景分别走已有画布编辑和新任务接口。采用 CPU 帧路径，TrumanMap 窗口状态与此任务无关。
+- **日志**　记录预览降级的稳定码和取景耗时。帧计数用 `trace`，不记录像素、路径和提示词。
+- **i18n**　`scene.gpu_unavailable`（en: 3D preview is unavailable on this GPU.，zh-CN: 当前 GPU 无法提供 3D 预览。）；`scene.capture`（en: Capture views，zh-CN: 截取视角）；复用原有全景、灯光、相机词条。用 `scene.yml` 覆盖 [scene 稳定码](../modules/scene.md#事件与错误)，测试两种语言一致。
+- **测试**　验证三种工具的请求形状，快速调整只保留最新待请求参数，迟到帧不会覆盖新来源，缩小或隐藏立即取消，忙与缺帧保持上一帧，GPU 不可用保留原图，成功取景刷新目标画布且取消无新增节点。
+- **完成条件**　`cargo test -p ui --test scene_preview --locked` 全绿。真实窗口验证三类预览、连续调整及取景，按 [真实窗口性能](../../../issues/ui-real-window-performance.md) 记录资源占用。
 
-| 键 | en | zh-CN | 复用的旧键 |
-|---|---|---|---|
-| `scene.gpu_unavailable` | 3D preview is unavailable on this GPU. | 当前 GPU 无法提供 3D 预览。 | — |
-| `scene.truman.open_editor` | Open scene editor | 打开场景编辑器 | 打开场景编辑器 |
-| `scene.truman.invalid_file` | "白模预演.json" in this folder is not a valid previs scene. | 该文件夹里的“白模预演.json”不是白模预演场景。 | 该文件夹里的“白模预演.json”不是白模预演场景，请换一个文件夹 |
+---
 
-- **测试**　`crates/ui/tests/scene_and_truman.rs`：模拟连续帧更新与中间缺帧保持上一帧、模拟 `scene.gpu_unavailable` 显示降级提示、验证缩小至 `Simplified` 时停止请求新帧。
-- **完成条件**　`cargo test -p ui --test scene_and_truman --locked` 全绿。
+### UI-25b TrumanMap 白模预演入口
+
+- **目的**　完成首页与画布对真实 TrumanMap 编辑器的启动、场景管理及导出联动，保留旧场景及引用。
+- **前置**　波次 4b 与 [app U16](app.md#u16-白模预演会话与画布装配)。Bevy 附属程序按 [TrumanMap 规格](../modules/trumanmap.md#进程与窗口) 验收。阅读 `master:apps/web/src/pages/home/pages/trumanMap/index.vue` 的 `createScene`、`renameScene`、`generate` 和 `master:packages/nodes/trumanMap/src/index.vue` 的 `sceneFilePath`、`openEditor`、`writeSceneText`。
+- **文件**
+
+| 路径 | 动作 | 说明 |
+|---|---|---|
+| `crates/ui/src/home/home.rs` | 修改 | 接通 `UI-6` 主页表单和「我的白模场景」列表 |
+| `crates/ui/src/canvas/nodes/truman_map.rs` | 修改 | 节点封面、编辑入口与导出反馈 |
+| `crates/ui/locales/home.yml` | 修改 | 白模预演操作、编辑器不可用与失败信息 |
+| `crates/ui/tests/truman_map.rs` | 创建 | 首页、节点、启动与导出的交互门控 |
+
+- **接口**　使用 U16 的场景列表、创建、改名、移除登记、`open_truman_studio` 及 `start_truman_export`。用 `AppEvent::TrumanStudioChanged` 更新活动编辑器状态，订阅恢复时读取 `AppHandle::truman_studio_state`。列表更新和原画布输出分别跟随相应提交结果。
+- **步骤**
+  1. 将描述、比例、时长及参考图按 `UI-6` 表单传给创建请求。选择文件夹后由 `app` 校验空目录并提交 `白模预演.json`。列表的打开、改名与移除登记调用同一服务；移除登记保留项目文件。
+  2. 主页和画布调用同一个编辑启动入口。封面经 `AppHandle::truman_cover` 读取可用的静态 PNG，无封面时使用场景图标，封面查询不启动编辑器。显示启动和关闭反馈；未启用、进程启动失败或 GPU 不可用时保留当前场景入口和旧引用。只处理当前会话 ID 的状态事件；伴随窗口主动关闭或异常退出时收起当前运行状态，显示可恢复错误，不轮询进程。
+  3. 订阅导出任务状态。按 U16 区分预演 MP4、镜头表与分镜结果，只有真实任务成功时刷新原画布。切换项目时不把旧导出结果写入新画布，取消和异常保留草稿。
+- **注意事项与陷阱**　`ui` 不启动 Bevy、不直接操作场景文件和资源。没有可用附属程序时只显示能力提示，不把降级状态计为交付。
+- **日志**　记录入口、稳定错误码、任务标识与耗时。无场景路径、对白和提示词。
+- **i18n**　`home.truman.open_editor`（en: Open scene editor，zh-CN: 打开场景编辑器）；`home.truman.unavailable`（en: The scene editor is unavailable.，zh-CN: 场景编辑器暂不可用。）；场景校验、保存和导出失败按 [trumanmap 稳定码](../modules/trumanmap.md#事件与错误)映射，在 `home.yml` 同步两种语言和参数。
+- **测试**　验证创建参数、非空目录错误、移除登记保留文件、已有会话聚焦、进程失败与重试、导出取消与原画布归属。
+- **完成条件**　`cargo test -p ui --test truman_map --locked` 全绿；真实附属程序在三平台完成打开旧场景、保存、导出到指定画布及进程回收。缺少目标平台证据时按 [平台和发行验收](../../../issues/ui-platform-verification.md) 记录。
 
 ---
 
@@ -2289,7 +2346,7 @@ pub fn clamp_window_bounds(
 
 ## 7. 最终验收
 
-首轮与完整交付共用下方命令和性能预算。首轮以波次 0–4b、`UI-26` 及其依赖为准，逐项运行这些任务的完成条件。波次 5 合入后运行 `UI-22`–`UI-25` 的完成条件，再复跑本节全部命令与人工检查。
+首轮与完整交付共用下方命令和性能预算。首轮以波次 0–4b、`UI-26` 及其依赖为准，逐项运行这些任务的完成条件。波次 5 合入后运行 `UI-F`、`UI-22`–`UI-24`、`UI-25a` 与 `UI-25b` 的完成条件，再复跑本节全部命令与人工检查。
 
 | 验收项 | 首轮 | 波次 5 合入后 |
 |---|---|---|
