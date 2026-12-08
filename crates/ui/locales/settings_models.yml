@@ -104,9 +104,12 @@ models.text.model_label:
 models.text.protocol:
   en: 'Protocol'
   zh-CN: '协议'
-models.media.filter.all:
-  en: 'All media'
-  zh-CN: '全部媒体'
+models.media.filter.all_providers:
+  en: 'All providers'
+  zh-CN: '全部供应商'
+models.media.empty:
+  en: 'No media models available'
+  zh-CN: '暂无可用媒体模型'
 models.media.type.all:
   en: 'All'
   zh-CN: '全部'

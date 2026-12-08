@@ -110,6 +110,9 @@ connectors.mcp.import_json:
 connectors.a2a.title:
   en: 'A2A teams'
   zh-CN: 'A2A 团队'
+connectors.a2a.empty:
+  en: 'No A2A teams connected yet'
+  zh-CN: '尚未连接 A2A 团队'
 connectors.a2a.connect:
   en: 'Connect team…'
   zh-CN: '连接团队…'

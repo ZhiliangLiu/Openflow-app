@@ -318,10 +318,16 @@ impl Composer {
         )
         .into_owned();
         Some(
-            ProgressCircle::new("agent-composer-context")
-                .small()
-                .value(usage.percent as f32)
-                .accessibility_label(accessibility_label)
+            h_flex()
+                .items_center()
+                .gap_1()
+                .flex_shrink_0()
+                .child(
+                    ProgressCircle::new("agent-composer-context")
+                        .small()
+                        .value(usage.percent as f32)
+                        .accessibility_label(accessibility_label),
+                )
                 .child(
                     Label::new(t!("agent.context.percent", percent = percent).into_owned())
                         .text_xs()
@@ -337,15 +343,15 @@ impl Composer {
         h_flex()
             .gap_2()
             .items_center()
-            .child(div().flex_1())
+            .flex_shrink_0()
             .when_some(self.render_context_usage(cx), |row, ring| row.child(ring))
             .child(if self.running {
                 Button::new("agent-composer-stop")
-                    .ghost()
+                    .danger()
+                    .outline()
                     .with_size(control_size(cx))
                     .icon(Icon::new(IconName::Square))
-                    .tooltip(stop_label.clone())
-                    .accessibility_label(stop_label)
+                    .label(stop_label)
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::Stop)))
                     .into_any_element()
             } else {
@@ -353,8 +359,7 @@ impl Composer {
                     .primary()
                     .with_size(control_size(cx))
                     .icon(Icon::new(IconName::Send))
-                    .tooltip(send_label.clone())
-                    .accessibility_label(send_label)
+                    .label(send_label)
                     .on_click(cx.listener(|composer, _, window, cx| composer.submit(window, cx)))
                     .into_any_element()
             })
@@ -365,6 +370,7 @@ impl Composer {
 impl Render for Composer {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
+            .w_full()
             .gap_2()
             .p_3()
             .border_t_1()
@@ -386,14 +392,23 @@ impl Render for Composer {
             .child(Textarea::new(&self.input).w_full())
             .child(
                 h_flex()
+                    .w_full()
                     .gap_2()
                     .items_center()
-                    .when(!self.models.is_empty(), |row| {
-                        row.child(self.render_model_selector(cx))
-                    })
-                    .when_some(self.render_reasoning_selector(cx), |row, selector| {
-                        row.child(selector)
-                    })
+                    .justify_between()
+                    .child(
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .items_center()
+                            .when(!self.models.is_empty(), |row| {
+                                row.child(self.render_model_selector(cx))
+                            })
+                            .when_some(self.render_reasoning_selector(cx), |row, selector| {
+                                row.child(selector)
+                            }),
+                    )
                     .child(self.render_actions(cx)),
             )
     }

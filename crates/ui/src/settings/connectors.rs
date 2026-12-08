@@ -46,6 +46,18 @@ fn transport_label(transport: &str) -> String {
     }
 }
 
+fn set_input_text(input: &Entity<InputState>, text: String, cx: &mut Context<ConnectorsPage>) {
+    let Some(window) = cx.active_window() else {
+        return;
+    };
+    let input = input.clone();
+    if let Err(error) = window.update(cx, |_, window, cx| {
+        input.update(cx, |input, cx| input.set_value(text, window, cx));
+    }) {
+        logging::warn!(reason = ?error, "connectors input window unavailable");
+    }
+}
+
 struct AddConnectorDialog {
     page: WeakEntity<ConnectorsPage>,
     name: Entity<InputState>,
@@ -319,6 +331,9 @@ impl ConnectorsPage {
                             if !selected_valid {
                                 page.selected = None;
                             }
+                            if page.snapshot.is_none() {
+                                page.fill_inputs(&snapshot, cx);
+                            }
                             page.snapshot = Some(snapshot);
                         }
                         Err(error) => ErrorCenter::report("settings.connectors", error, cx),
@@ -332,6 +347,35 @@ impl ConnectorsPage {
             }
         })
         .detach();
+    }
+
+    fn fill_inputs(&self, snapshot: &app::ConnectorSettingsSnapshot, cx: &mut Context<Self>) {
+        let view = snapshot.view();
+        let browser_path = view
+            .browser
+            .executable_path
+            .as_ref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_default();
+        set_input_text(&self.browser_path, browser_path, cx);
+        set_input_text(&self.search_provider, view.web_search.provider.clone(), cx);
+        set_input_text(
+            &self.search_max,
+            view.web_search.max_results.to_string(),
+            cx,
+        );
+        set_input_text(
+            &self.search_timeout,
+            view.web_search.timeout_ms.to_string(),
+            cx,
+        );
+        set_input_text(&self.fetch_chars, view.web_fetch.max_chars.to_string(), cx);
+        set_input_text(
+            &self.fetch_timeout,
+            view.web_fetch.timeout_ms.to_string(),
+            cx,
+        );
+        set_input_text(&self.fetch_network, view.web_fetch.network.clone(), cx);
     }
 
     fn apply(&mut self, command: app::ConnectorSettingsCommand, cx: &mut Context<Self>) {
@@ -708,6 +752,13 @@ impl ConnectorsPage {
     ) -> AnyElement {
         v_flex()
             .gap_1()
+            .when(teams.is_empty(), |view| {
+                view.child(
+                    Label::new(t!("connectors.a2a.empty"))
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground),
+                )
+            })
             .children(teams.iter().map(|(name, team)| {
                 let name = name.clone();
                 let enabled = team.enabled;

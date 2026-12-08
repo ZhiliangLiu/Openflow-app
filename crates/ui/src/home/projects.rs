@@ -39,7 +39,7 @@ enum ProjectAction {
     Remove,
 }
 
-enum ProjectDetails {
+pub(crate) enum ProjectDetails {
     Loading,
     Ready(app::ProjectOverview),
     Missing,
@@ -184,16 +184,7 @@ impl ProjectsView {
                 .insert(directory.clone(), ProjectDetails::Loading);
             let handle = handle.clone();
             cx.spawn(async move |this, cx| {
-                let details = match handle.project_overview(&directory).await {
-                    Ok(overview) => ProjectDetails::Ready(overview),
-                    Err(error) if error.code().as_str() == "app.not_found" => {
-                        ProjectDetails::Missing
-                    }
-                    Err(error) => {
-                        logging::warn!(error.code = %error.code(), "project overview failed");
-                        ProjectDetails::Unavailable
-                    }
-                };
+                let details = load_project_details(&handle, &directory).await;
                 if let Some(this) = this.upgrade() {
                     this.update(cx, |view, cx| {
                         view.details.insert(directory, details);
@@ -492,114 +483,22 @@ impl ProjectsView {
     ) -> AnyElement {
         let details = self.details.get(project.directory());
         let missing = matches_missing(details);
-        let overview = match details {
-            Some(ProjectDetails::Ready(overview)) => Some(overview),
+        let card = project_card(
+            project,
+            details,
+            is_current,
+            grid,
             Some(
-                ProjectDetails::Loading | ProjectDetails::Missing | ProjectDetails::Unavailable,
-            )
-            | None => None,
-        };
-        let summary = if missing {
-            t!("projects.status.missing").into_owned()
-        } else {
-            overview.map(project_summary_line).unwrap_or_default()
-        };
-        let initial = project
-            .name()
-            .chars()
-            .next()
-            .map(|character| character.to_uppercase().collect::<String>())
-            .unwrap_or_default();
-        let cover = overview.and_then(|overview| overview.cover().map(Path::to_path_buf));
-        let thumbnail = div()
-            .flex()
-            .flex_shrink_0()
-            .items_center()
-            .justify_center()
-            .overflow_hidden()
-            .rounded(cx.theme().radius)
-            .bg(cx.theme().muted)
-            .text_color(cx.theme().muted_foreground)
-            .map(|thumbnail| match cover {
-                Some(cover) => thumbnail.child(img(cover).size_full().object_fit(ObjectFit::Cover)),
-                None => thumbnail.child(
-                    v_flex()
-                        .items_center()
-                        .gap_1()
-                        .child(Icon::new(IconName::Folder))
-                        .when(grid, |placeholder| {
-                            placeholder.child(Label::new(initial).text_lg())
-                        }),
-                ),
-            });
-        let status = h_flex()
-            .gap_1()
-            .when(is_current, |tags| {
-                tags.child(Tag::primary().small().child(t!("projects.status.current")))
-            })
-            .when(missing, |tags| {
-                tags.child(Tag::danger().small().child(t!("projects.status.missing")))
-            });
-        let name = Label::new(project.name().to_owned())
-            .text_sm()
-            .font_weight(FontWeight::SEMIBOLD)
-            .truncate();
-        let summary = Label::new(summary)
-            .text_xs()
-            .text_color(if missing {
-                cx.theme().danger
-            } else {
-                cx.theme().muted_foreground
-            })
-            .truncate();
+                self.project_menu(project, is_current, cx)
+                    .into_any_element(),
+            ),
+            Some(self.primary_action(project, missing, cx).into_any_element()),
+            cx,
+        );
         if grid {
-            v_flex()
-                .w(px(240.0))
-                .gap_2()
-                .p_3()
-                .border_1()
-                .border_color(cx.theme().border)
-                .rounded(cx.theme().radius)
-                .child(thumbnail.w_full().h(px(120.0)))
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .items_start()
-                        .justify_between()
-                        .child(v_flex().min_w_0().gap_1().child(name).child(summary))
-                        .child(self.project_menu(project, is_current, cx)),
-                )
-                .child(
-                    h_flex()
-                        .items_center()
-                        .justify_between()
-                        .child(status)
-                        .child(self.primary_action(project, missing, cx)),
-                )
-                .into_any_element()
+            div().w(px(240.0)).child(card).into_any_element()
         } else {
-            h_flex()
-                .w_full()
-                .gap_3()
-                .px_3()
-                .py_2()
-                .items_center()
-                .border_b_1()
-                .border_color(cx.theme().border)
-                .child(thumbnail.size(px(40.0)))
-                .child(
-                    v_flex().flex_1().min_w_0().gap_1().child(name).child(
-                        Label::new(project.directory().display().to_string())
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .truncate(),
-                    ),
-                )
-                .child(status)
-                .child(div().w(px(180.0)).child(summary))
-                .child(self.primary_action(project, missing, cx))
-                .child(self.project_menu(project, is_current, cx))
-                .into_any_element()
+            card
         }
     }
 
@@ -671,6 +570,143 @@ impl ProjectsView {
                     .update(cx, |prefs, cx| prefs.set_projects_view(mode, cx));
                 cx.notify();
             }))
+    }
+}
+
+pub(crate) async fn load_project_details(
+    handle: &app::AppHandle,
+    directory: &Path,
+) -> ProjectDetails {
+    match handle.project_overview(directory).await {
+        Ok(overview) => ProjectDetails::Ready(overview),
+        Err(error) if error.code().as_str() == "app.not_found" => ProjectDetails::Missing,
+        Err(error) => {
+            logging::warn!(error.code = %error.code(), "project overview failed");
+            ProjectDetails::Unavailable
+        }
+    }
+}
+
+pub(crate) fn project_card(
+    project: &app::ProjectSummary,
+    details: Option<&ProjectDetails>,
+    is_current: bool,
+    grid: bool,
+    menu: Option<AnyElement>,
+    action: Option<AnyElement>,
+    cx: &App,
+) -> AnyElement {
+    let missing = matches_missing(details);
+    let overview = match details {
+        Some(ProjectDetails::Ready(overview)) => Some(overview),
+        Some(ProjectDetails::Loading | ProjectDetails::Missing | ProjectDetails::Unavailable)
+        | None => None,
+    };
+    let summary = if missing {
+        t!("projects.status.missing").into_owned()
+    } else {
+        overview.map(project_summary_line).unwrap_or_default()
+    };
+    let initial = project
+        .name()
+        .chars()
+        .next()
+        .map(|character| character.to_uppercase().collect::<String>())
+        .unwrap_or_default();
+    let cover = overview.and_then(|overview| overview.cover().map(Path::to_path_buf));
+    let thumbnail = div()
+        .flex()
+        .flex_shrink_0()
+        .items_center()
+        .justify_center()
+        .overflow_hidden()
+        .rounded(cx.theme().radius)
+        .bg(cx.theme().muted)
+        .text_color(cx.theme().muted_foreground)
+        .map(|thumbnail| match cover {
+            Some(cover) => thumbnail.child(img(cover).size_full().object_fit(ObjectFit::Cover)),
+            None => thumbnail.child(
+                v_flex()
+                    .items_center()
+                    .gap_1()
+                    .child(Icon::new(IconName::Folder))
+                    .when(grid, |placeholder| {
+                        placeholder.child(Label::new(initial).text_lg())
+                    }),
+            ),
+        });
+    let status = h_flex()
+        .gap_1()
+        .when(is_current, |tags| {
+            tags.child(Tag::primary().small().child(t!("projects.status.current")))
+        })
+        .when(missing, |tags| {
+            tags.child(Tag::danger().small().child(t!("projects.status.missing")))
+        });
+    let name = Label::new(project.name().to_owned())
+        .text_sm()
+        .font_weight(FontWeight::SEMIBOLD)
+        .truncate();
+    let summary = Label::new(summary)
+        .text_xs()
+        .text_color(if missing {
+            cx.theme().danger
+        } else {
+            cx.theme().muted_foreground
+        })
+        .truncate();
+    let has_status = is_current || missing;
+    let has_action = action.is_some();
+    if grid {
+        v_flex()
+            .w_full()
+            .gap_2()
+            .p_3()
+            .border_1()
+            .border_color(cx.theme().border)
+            .rounded(cx.theme().radius)
+            .child(thumbnail.w_full().h(px(120.0)))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_start()
+                    .justify_between()
+                    .child(v_flex().min_w_0().gap_1().child(name).child(summary))
+                    .when_some(menu, |row, menu| row.child(menu)),
+            )
+            .when(has_status || has_action, |card| {
+                card.child(
+                    h_flex()
+                        .items_center()
+                        .justify_between()
+                        .child(status)
+                        .when_some(action, |row, action| row.child(action)),
+                )
+            })
+            .into_any_element()
+    } else {
+        h_flex()
+            .w_full()
+            .gap_3()
+            .px_3()
+            .py_2()
+            .items_center()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(thumbnail.size(px(40.0)))
+            .child(
+                v_flex().flex_1().min_w_0().gap_1().child(name).child(
+                    Label::new(project.directory().display().to_string())
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .truncate(),
+                ),
+            )
+            .child(status)
+            .child(div().w(px(180.0)).child(summary))
+            .when_some(action, |row, action| row.child(action))
+            .when_some(menu, |row, menu| row.child(menu))
+            .into_any_element()
     }
 }
 

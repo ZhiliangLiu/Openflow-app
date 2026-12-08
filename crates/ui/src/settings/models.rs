@@ -1950,6 +1950,7 @@ impl MediaModelsPage {
         let provider_filter = self.selected_provider.clone();
         let type_filter = self.media_type;
         let mut rows = v_flex();
+        let mut visible_rows = 0usize;
         for entry in settings.providers() {
             if let Some(filter) = provider_filter.as_deref()
                 && entry.descriptor().id != filter
@@ -2018,6 +2019,7 @@ impl MediaModelsPage {
                                 .child(Label::new(status).text_xs()),
                         ),
                 );
+                visible_rows += 1;
             }
         }
         v_flex()
@@ -2048,6 +2050,15 @@ impl MediaModelsPage {
                             .child(Label::new(t!("models.media.status")).text_xs()),
                     ),
             )
+            .when(visible_rows == 0, |table| {
+                table.child(
+                    v_flex().px_3().py_6().child(
+                        Label::new(t!("models.media.empty"))
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground),
+                    ),
+                )
+            })
             .child(rows)
             .into_any_element()
     }
@@ -2195,10 +2206,11 @@ impl MediaModelsPage {
                     .count()
             })
             .unwrap_or(0);
+        let has_providers = settings.is_some_and(|settings| !settings.providers().is_empty());
         let mut chips = h_flex().gap_1().flex_wrap().child(
             Button::new("media-provider-all")
                 .ghost()
-                .label(t!("models.media.filter.all"))
+                .label(t!("models.media.filter.all_providers"))
                 .selected(selected_provider.is_none())
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.selected_provider = None;
@@ -2221,6 +2233,15 @@ impl MediaModelsPage {
                 );
             }
         }
+        let provider_row = h_flex()
+            .gap_2()
+            .items_center()
+            .child(
+                Label::new(t!("models.text.table.provider"))
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground),
+            )
+            .child(chips);
         let mut types = h_flex().gap_1();
         for (media_type, key) in [
             (None, "models.media.type.all"),
@@ -2253,7 +2274,7 @@ impl MediaModelsPage {
                     Label::new(t!("models.count", count = model_count).into_owned()).text_sm(),
                 ),
             )
-            .child(chips)
+            .when(has_providers, |page| page.child(provider_row))
             .child(types)
             .child(body)
             .when_some(

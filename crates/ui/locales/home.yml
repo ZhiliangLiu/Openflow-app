@@ -35,15 +35,27 @@ error.home.attachment_limit:
 home.quickstart.blank:
   en: 'Blank canvas'
   zh-CN: '空白画布'
+home.quickstart.blank_description:
+  en: 'Start from an empty canvas'
+  zh-CN: '从零开始排节点'
 home.quickstart.storyboard:
   en: 'Novel to storyboard'
   zh-CN: '小说 → 分镜'
+home.quickstart.storyboard_description:
+  en: 'Import chapters and let the Agent split shots'
+  zh-CN: '导入章节，Agent 拆分镜头'
 home.quickstart.character:
   en: 'Character sheet'
   zh-CN: '角色设定集'
+home.quickstart.character_description:
+  en: 'Keep looks and anchor images consistent'
+  zh-CN: '统一角色形象与锚点图'
 home.quickstart.img2vid:
   en: 'Image to video'
   zh-CN: '图生视频'
+home.quickstart.img2vid_description:
+  en: 'Turn first frames into video in batches'
+  zh-CN: '批量把首帧生成视频'
 home.recent.title:
   en: 'Continue creating'
   zh-CN: '继续创作'
@@ -68,6 +80,21 @@ home.activity.needs_attention:
 home.tips.title:
   en: 'Tip'
   zh-CN: '提示'
+home.tips.command_palette:
+  en: 'Press ⌘K anywhere to open the command palette.'
+  zh-CN: '在任意页面按 ⌘K 打开命令面板。'
+home.tips.quick_open:
+  en: 'Press ⌘P to jump to a file in the current project.'
+  zh-CN: '按 ⌘P 快速跳转到当前项目的文件。'
+home.tips.toggle_files:
+  en: 'Press ⌘B to collapse the file tree and widen the canvas.'
+  zh-CN: '按 ⌘B 收起文件树，让画布更宽。'
+home.tips.toggle_agent:
+  en: 'Press ⌘J to collapse the AI assistant and focus on the canvas.'
+  zh-CN: '按 ⌘J 收起 AI 助手，专注画布。'
+home.tips.dismiss:
+  en: 'Dismiss tip'
+  zh-CN: '关闭提示'
 home.truman.title:
   en: 'Previs'
   zh-CN: '白模预演'

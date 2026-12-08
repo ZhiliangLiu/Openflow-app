@@ -973,7 +973,7 @@ fn port_screen(
     origin: PixelPoint,
     viewport: Viewport,
 ) -> PixelPoint {
-    let anchor = port_anchor(position, size.unwrap_or_default(), port.side, port.offset);
+    let anchor = port_anchor(position, size.unwrap_or_default(), port);
     let screen = world_to_screen(viewport, anchor);
     point(origin.x + px(screen.x), origin.y + px(screen.y))
 }
@@ -1010,9 +1010,9 @@ fn preview_edge_geometry(
     let to_port = to_node.ports.iter().find(|port| port.id == edge.to.port)?;
     Some(EdgeGeometry::compute(
         edge.style,
-        port_anchor(from_position, from_size, from_port.side, from_port.offset),
+        port_anchor(from_position, from_size, from_port),
         from_port.side,
-        port_anchor(to_position, to_size, to_port.side, to_port.offset),
+        port_anchor(to_position, to_size, to_port),
         to_port.side,
     ))
 }

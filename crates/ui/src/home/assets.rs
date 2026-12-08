@@ -9,6 +9,9 @@ use gpui_kit::base::{h_flex, v_flex, v_virtual_list};
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::breadcrumb::{Breadcrumb, BreadcrumbItem};
 use gpui_kit::component::button::{Button, ButtonVariants, DropdownButton};
+use gpui_kit::component::empty::{
+    Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant,
+};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::PopupMenuItem;
@@ -19,7 +22,7 @@ use gpui_kit::*;
 use rust_i18n::t;
 
 use crate::canvas::node_card::{ThumbnailCache, ThumbnailKey};
-use crate::shell::root::{Navigate, Route, control_size};
+use crate::shell::root::{Navigate, control_size};
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 
 const QUERY_DEBOUNCE: Duration = Duration::from_millis(180);
@@ -1178,13 +1181,16 @@ impl gpui_kit::EventEmitter<Navigate> for AssetLibraryView {}
 impl Render for AssetLibraryView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = if self.visible.is_empty() {
-            v_flex()
-                .flex_1()
-                .h_full()
-                .gap_2()
-                .items_center()
-                .justify_center()
-                .child(Label::new(t!("assets.empty")).text_sm())
+            Empty::new()
+                .header(
+                    EmptyHeader::new()
+                        .media(
+                            EmptyMedia::new()
+                                .with_variant(EmptyMediaVariant::Icon)
+                                .child(Icon::new(IconName::Images)),
+                        )
+                        .description(EmptyDescription::new().child(Label::new(t!("assets.empty")))),
+                )
                 .into_any_element()
         } else {
             v_virtual_list(
@@ -1248,17 +1254,6 @@ impl Render for AssetLibraryView {
                     Label::new(t!("assets.detail.drag_hint"))
                         .text_xs()
                         .text_color(cx.theme().muted_foreground),
-                )
-            })
-            .when(!self.sidebar, |page| {
-                page.child(
-                    Button::new("assets-back")
-                        .ghost()
-                        .with_size(control_size(cx))
-                        .label(t!("shell.sidebar.home"))
-                        .on_click(cx.listener(|_, _, _, cx| {
-                            cx.emit(Navigate(Route::Home));
-                        })),
                 )
             })
     }

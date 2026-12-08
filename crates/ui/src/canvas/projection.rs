@@ -15,6 +15,7 @@ use crate::perf::WorkloadCounters;
 
 pub(crate) const COLOR_BLOCK_MAX_ZOOM: f32 = 0.25;
 pub(crate) const COLOR_BLOCK_SIZE: Size = Size::new(120.0, 60.0);
+const PORT_ROW_INSET: f32 = 18.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ZoomTier {
@@ -172,12 +173,14 @@ pub struct CanvasProjection {
     measured: HashMap<NodeId, Size>,
     edges: usize,
     edge_fingerprint: u64,
+    port_inset: f32,
 }
 
 impl CanvasProjection {
-    pub fn new(counters: Arc<WorkloadCounters>) -> Self {
+    pub fn new(counters: Arc<WorkloadCounters>, node_padding: f32) -> Self {
         Self {
             counters,
+            port_inset: node_padding + PORT_ROW_INSET,
             nodes: HashMap::new(),
             order: Vec::new(),
             references: ReferenceIndex::default(),
@@ -220,7 +223,7 @@ impl CanvasProjection {
                 continue;
             }
             let mut view = view_model(node, measured);
-            let graph_node = graph_node(node, measured);
+            let graph_node = graph_node(node, measured, self.port_inset);
             if existing
                 .as_ref()
                 .is_none_or(|existing| existing.graph != graph_node)
@@ -330,7 +333,7 @@ impl CanvasProjection {
                 continue;
             }
             let measured = self.measured.get(id).copied();
-            let graph_node = graph_node(node, measured);
+            let graph_node = graph_node(node, measured, self.port_inset);
             if previous.is_none_or(|previous| previous.graph != graph_node) {
                 geometry_changed = true;
             }
@@ -508,7 +511,7 @@ fn view_model(node: &Node, _size: Option<Size>) -> NodeViewModel {
     }
 }
 
-fn graph_node(node: &Node, measured: Option<Size>) -> GraphNode {
+fn graph_node(node: &Node, measured: Option<Size>, port_inset: f32) -> GraphNode {
     let position = node
         .position()
         .map(|position| Point::new(position.x() as f32, position.y() as f32))
@@ -528,12 +531,14 @@ fn graph_node(node: &Node, measured: Option<Size>) -> GraphNode {
     input.id = PortId::new("input");
     input.side = PortSide::Left;
     input.direction = PortDirection::Input;
-    input.offset = 0.5;
+    input.offset = port_inset;
+    input.offset_from_end = true;
     let mut output = GraphPort::default();
     output.id = PortId::new("output");
     output.side = PortSide::Right;
     output.direction = PortDirection::Output;
-    output.offset = 0.5;
+    output.offset = port_inset;
+    output.offset_from_end = true;
     graph.ports = vec![input, output];
     graph.resizable = node.node_type() != Some("canvasGroup");
     graph.draggable = true;
@@ -558,7 +563,10 @@ mod tests {
     use app::CanvasDocument;
     use serde_json::json;
 
-    use super::{COLOR_BLOCK_SIZE, CachedNode, CanvasProjection, Size, graph_node, view_model};
+    use super::{
+        COLOR_BLOCK_SIZE, CachedNode, CanvasProjection, PORT_ROW_INSET, Size, graph_node,
+        view_model,
+    };
     use crate::perf::WorkloadCounters;
 
     fn canvas(labels: &[&str]) -> CanvasDocument {
@@ -584,7 +592,7 @@ mod tests {
     }
 
     fn projection_for(document: &CanvasDocument) -> CanvasProjection {
-        let mut projection = CanvasProjection::new(Arc::new(WorkloadCounters::new()));
+        let mut projection = CanvasProjection::new(Arc::new(WorkloadCounters::new()), 0.0);
         for node in document.nodes() {
             let id = node.id().clone();
             projection.nodes.insert(
@@ -592,7 +600,7 @@ mod tests {
                 CachedNode {
                     node: Arc::clone(node),
                     view: view_model(node, None),
-                    graph: graph_node(node, None),
+                    graph: graph_node(node, None, PORT_ROW_INSET),
                 },
             );
             projection.order.push(id);
@@ -604,11 +612,11 @@ mod tests {
     fn graph_node_has_hit_geometry_before_measurement() -> Result<(), &'static str> {
         let document = canvas(&["a"]);
         let node = document.nodes().first().ok_or("missing fixture node")?;
-        let provisional = graph_node(node, None);
+        let provisional = graph_node(node, None, PORT_ROW_INSET);
         assert_eq!(provisional.size, Some(COLOR_BLOCK_SIZE));
         assert!(provisional.size_is_provisional);
         let measured = Size::new(250.0, 180.0);
-        let measured_node = graph_node(node, Some(measured));
+        let measured_node = graph_node(node, Some(measured), PORT_ROW_INSET);
         assert_eq!(measured_node.size, Some(measured));
         assert!(!measured_node.size_is_provisional);
         Ok(())

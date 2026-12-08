@@ -212,6 +212,7 @@ pub struct GraphPort {
     pub side: PortSide,
     pub direction: PortDirection,
     pub offset: f32,
+    pub offset_from_end: bool,
 }
 
 impl Default for GraphPort {
@@ -221,6 +222,7 @@ impl Default for GraphPort {
             side: PortSide::default(),
             direction: PortDirection::Output,
             offset: 0.0,
+            offset_from_end: false,
         }
     }
 }

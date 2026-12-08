@@ -1274,7 +1274,11 @@ impl SettingsShell {
         let paths = handle.storage_paths();
         let status = self.app_state.read(cx).update_status().clone();
         let (summary, available, downloaded) = match &status {
-            app::UpdateStatus::Unavailable { reason, .. } => (reason.clone(), false, false),
+            app::UpdateStatus::Unavailable { reason, .. } => (
+                crate::i18n::localize_code(reason, &serde_json::Map::new()),
+                false,
+                false,
+            ),
             app::UpdateStatus::PackageManager { .. } => {
                 (t!("update.deb_managed").into_owned(), false, false)
             }

@@ -20,11 +20,11 @@ use crate::shell::root::control_size;
 
 const THUMBNAIL_CACHE_CAPACITY: usize = 64;
 const THUMBNAIL_BUCKET_PX: u16 = 160;
-const THUMBNAIL_HEIGHT_PX: f32 = 120.0;
-const CARD_WIDTH_PX: f32 = 220.0;
-const SIMPLIFIED_CARD_WIDTH_PX: f32 = 160.0;
-const STATUS_DOT_PX: f32 = 8.0;
-const PORT_DOT_PX: f32 = 6.0;
+const WORLD_UNITS_PER_REM: f32 = 16.0;
+const THUMBNAIL_HEIGHT_REMS: f32 = 7.5;
+const CARD_WIDTH_REMS: f32 = 13.75;
+const SIMPLIFIED_CARD_WIDTH_REMS: f32 = 10.0;
+const STATUS_DOT_REMS: f32 = 0.5;
 const STATUS_PULSE_MILLIS: u64 = 1400;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -245,13 +245,13 @@ impl NodeCardRenderer {
         let status_color = run_state_color(app_theme, view.run_state.as_ref());
         match tier {
             ZoomTier::ColorBlock => div()
-                .w(px(COLOR_BLOCK_SIZE.width))
-                .h(px(COLOR_BLOCK_SIZE.height))
+                .w(rems(COLOR_BLOCK_SIZE.width / WORLD_UNITS_PER_REM))
+                .h(rems(COLOR_BLOCK_SIZE.height / WORLD_UNITS_PER_REM))
                 .rounded(radius)
                 .bg(status_color)
                 .into_any_element(),
             ZoomTier::SimplifiedCard => h_flex()
-                .w(px(SIMPLIFIED_CARD_WIDTH_PX))
+                .w(rems(SIMPLIFIED_CARD_WIDTH_REMS))
                 .min_w_0()
                 .overflow_hidden()
                 .gap_1()
@@ -276,7 +276,6 @@ impl NodeCardRenderer {
         let radius = px(f32::from(theme.style.radius.md));
         let muted = theme.colors.text.muted;
         let foreground = theme.colors.text.primary;
-        let port = theme.colors.canvas.port;
         let status_color = run_state_color(theme, view.run_state.as_ref());
         let status_opacity = run_state_pulses(view.run_state.as_ref());
         let type_label = kind.label_key().map(|key| t!(key).into_owned());
@@ -302,7 +301,7 @@ impl NodeCardRenderer {
             None
         };
         let card = v_flex()
-            .w(px(CARD_WIDTH_PX))
+            .w(rems(CARD_WIDTH_REMS))
             .min_w_0()
             .gap_2()
             .p_2()
@@ -318,7 +317,7 @@ impl NodeCardRenderer {
                             view,
                             status_color,
                             status_opacity,
-                            STATUS_DOT_PX,
+                            STATUS_DOT_REMS,
                         ))
                     })
                     .child(Icon::new(kind.icon()).small().text_color(muted))
@@ -356,7 +355,7 @@ impl NodeCardRenderer {
                         .text_color(muted),
                 )
             })
-            .when(!is_group, |card| card.child(port_row(port, muted)));
+            .when(!is_group, |card| card.child(port_row(muted)));
         card.into_any_element()
     }
 
@@ -447,7 +446,7 @@ impl NodeCardRenderer {
         Some(
             img(ImageSource::Render(image))
                 .w_full()
-                .h(px(THUMBNAIL_HEIGHT_PX))
+                .h(rems(THUMBNAIL_HEIGHT_REMS))
                 .rounded(radius)
                 .object_fit(ObjectFit::Cover)
                 .into_any_element(),
@@ -460,14 +459,14 @@ fn status_dot(view: &NodeViewModel, color: Hsla) -> AnyElement {
         view,
         color,
         run_state_pulses(view.run_state.as_ref()),
-        STATUS_DOT_PX,
+        STATUS_DOT_REMS,
     )
 }
 
 fn status_dot_with(view: &NodeViewModel, color: Hsla, opacity: f32, size: f32) -> AnyElement {
     let dot = div()
         .flex_none()
-        .size(px(size))
+        .size(rems(size))
         .rounded_full()
         .bg(color)
         .opacity(opacity);
@@ -485,38 +484,21 @@ fn status_dot_with(view: &NodeViewModel, color: Hsla, opacity: f32, size: f32) -
     }
 }
 
-fn port_row(port: Hsla, muted: Hsla) -> AnyElement {
+fn port_row(muted: Hsla) -> AnyElement {
     h_flex()
         .w_full()
         .items_center()
         .justify_between()
         .child(
-            h_flex().gap_1().items_center().child(port_dot(port)).child(
-                Label::new(t!("node.port.input"))
-                    .text_xs()
-                    .text_color(muted),
-            ),
+            Label::new(t!("node.port.input"))
+                .text_xs()
+                .text_color(muted),
         )
         .child(
-            h_flex()
-                .gap_1()
-                .items_center()
-                .child(
-                    Label::new(t!("node.port.output"))
-                        .text_xs()
-                        .text_color(muted),
-                )
-                .child(port_dot(port)),
+            Label::new(t!("node.port.output"))
+                .text_xs()
+                .text_color(muted),
         )
-        .into_any_element()
-}
-
-fn port_dot(color: Hsla) -> AnyElement {
-    div()
-        .flex_none()
-        .size(px(PORT_DOT_PX))
-        .rounded_full()
-        .bg(color)
         .into_any_element()
 }
 

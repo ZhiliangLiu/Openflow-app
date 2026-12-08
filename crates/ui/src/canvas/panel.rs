@@ -83,7 +83,8 @@ impl CanvasPanel {
         if let Some(project_root) = project_root {
             node_card = node_card.with_project_root(project_root);
         }
-        let mut projection = CanvasProjection::new(counters.clone());
+        let node_padding = f32::from(cx.global::<theme::AppTheme>().style.space.node_padding);
+        let mut projection = CanvasProjection::new(counters.clone(), node_padding);
         if let Some(doc) = doc.as_deref() {
             projection.sync_full(doc, &graph, cx);
         }
