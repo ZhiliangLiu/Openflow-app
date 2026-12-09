@@ -2,6 +2,9 @@ _version: 2
 models.count:
   en: '%{count} models'
   zh-CN: '%{count} 个模型'
+models.count_one:
+  en: '%{count} model'
+  zh-CN: '%{count} 个模型'
 models.text.add_provider:
   en: 'Add provider…'
   zh-CN: '添加供应商…'
@@ -25,6 +28,9 @@ models.text.retry_fetch:
   zh-CN: '重试获取'
 models.text.found_models:
   en: 'Found %{count} available models'
+  zh-CN: '找到 %{count} 个可用模型'
+models.text.found_models_one:
+  en: 'Found %{count} available model'
   zh-CN: '找到 %{count} 个可用模型'
 models.text.saved:
   en: 'Model settings saved'

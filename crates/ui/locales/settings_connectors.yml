@@ -173,6 +173,12 @@ connectors.web_fetch.timeout:
 connectors.web_fetch.network:
   en: 'Network'
   zh-CN: '网络'
+connectors.web_fetch.network_direct:
+  en: 'Direct connection'
+  zh-CN: '直连'
+connectors.web_fetch.network_system_proxy:
+  en: 'System proxy'
+  zh-CN: '系统代理'
 connectors.approval.title:
   en: 'Connector authorization'
   zh-CN: '连接器授权'

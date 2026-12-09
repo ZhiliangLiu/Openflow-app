@@ -23,10 +23,12 @@ use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
 use crate::canvas::node_card::{ThumbnailCache, ThumbnailKey};
+use crate::design::check_menu_item;
 use crate::design::{
     action_button, alert_dialog_style, clickable, danger_menu_item, dialog_width, icon_button,
     input_style, menu_item, notification_style, typography,
 };
+use crate::i18n::localize_count;
 use crate::shell::root::Navigate;
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 
@@ -995,13 +997,13 @@ impl AssetLibraryView {
                         .into_owned(),
                     );
                     menu.item(
-                        menu_item(label, true, cx)
-                            .checked(current_filter == filter)
-                            .on_click(move |_, _, cx| {
+                        check_menu_item(label, current_filter == filter, None, cx).on_click(
+                            move |_, _, cx| {
                                 if let Some(view) = view.upgrade() {
                                     view.update(cx, |view, cx| view.set_filter(filter, cx));
                                 }
-                            }),
+                            },
+                        ),
                     )
                 })
             }
@@ -1021,15 +1023,13 @@ impl AssetLibraryView {
                 .fold(menu, |menu, sort| {
                     let view = view.clone();
                     let label = SharedString::from(sort_label(sort));
-                    menu.item(
-                        menu_item(label, true, cx)
-                            .checked(selected == sort)
-                            .on_click(move |_, _, cx| {
-                                if let Some(view) = view.upgrade() {
-                                    view.update(cx, |view, cx| view.set_sort(sort, cx));
-                                }
-                            }),
-                    )
+                    menu.item(check_menu_item(label, selected == sort, None, cx).on_click(
+                        move |_, _, cx| {
+                            if let Some(view) = view.upgrade() {
+                                view.update(cx, |view, cx| view.set_sort(sort, cx));
+                            }
+                        },
+                    ))
                 })
             }
         };
@@ -1567,7 +1567,7 @@ impl Render for AssetLibraryView {
                     .child(self.render_breadcrumb(cx))
                     .child(
                         typography(
-                            Label::new(t!("assets.count.items", count = self.visible.len())),
+                            Label::new(localize_count("assets.count.items", self.visible.len())),
                             TypographyRole::Caption,
                             size,
                             cx,

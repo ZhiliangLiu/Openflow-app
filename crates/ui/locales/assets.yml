@@ -71,6 +71,9 @@ assets.sort.size:
 assets.count.items:
   en: '%{count} items'
   zh-CN: '%{count} 项'
+assets.count.items_one:
+  en: '%{count} item'
+  zh-CN: '%{count} 项'
 assets.empty:
   en: 'Nothing here yet'
   zh-CN: '这里还没有内容'

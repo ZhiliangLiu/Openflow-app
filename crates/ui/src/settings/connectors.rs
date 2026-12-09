@@ -13,9 +13,10 @@ use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
+use crate::design::closable_title;
 use crate::design::{
-    action_button, dialog_footer, select_style, selection_switch, settings_card, settings_field,
-    settings_row, typography,
+    action_button, confirm_footer, dialog_footer, select_style, selection_switch, settings_card,
+    settings_field, settings_row, typography,
 };
 use crate::settings::{
     SettingsChoice, caption, card_header, card_row, card_rows, choice_select, detail_row,
@@ -334,8 +335,8 @@ impl ConnectorsPage {
         let fetch_timeout = cx.new(|cx| InputState::new(window, cx));
         let fetch_network = choice_select(
             vec![
-                SettingsChoice::new("direct", "direct".to_owned()),
-                SettingsChoice::new("system_proxy", "system_proxy".to_owned()),
+                SettingsChoice::new(network_label("direct"), "direct".to_owned()),
+                SettingsChoice::new(network_label("system_proxy"), "system_proxy".to_owned()),
             ],
             Some(0),
             window,
@@ -477,7 +478,10 @@ impl ConnectorsPage {
             let add_form = form.clone();
             styled_dialog(
                 dialog
-                    .title(modal_title(t!("connectors.mcp.add_title"), cx))
+                    .title(closable_title(
+                        modal_title(t!("connectors.mcp.add_title"), cx),
+                        cx,
+                    ))
                     .child(form.clone())
                     .footer(dialog_footer(
                         DialogFooter::new()
@@ -572,7 +576,12 @@ impl ConnectorsPage {
                     .title(modal_title(title.clone(), cx))
                     .description(t!("connectors.mcp.delete_body").into_owned())
                     .confirm()
-                    .ok_text(t!("local_models.delete.confirm"))
+                    .footer(confirm_footer(
+                        t!("settings.cancel"),
+                        t!("local_models.delete.confirm"),
+                        true,
+                        cx,
+                    ))
                     .on_ok(move |_, _, cx| {
                         let page = page.clone();
                         let handle = handle.clone();
@@ -1158,7 +1167,9 @@ impl Render for ConnectorsPage {
             .child(caption(
                 format!(
                     "{} · {} ms · {}",
-                    fetch.max_chars, fetch.timeout_ms, fetch.network
+                    fetch.max_chars,
+                    fetch.timeout_ms,
+                    network_label(&fetch.network)
                 ),
                 cx,
             ))
@@ -1221,5 +1232,13 @@ impl Render for ConnectorsPage {
                 )
             })
             .into_any_element()
+    }
+}
+
+fn network_label(network: &str) -> String {
+    match network {
+        "direct" => t!("connectors.web_fetch.network_direct").into_owned(),
+        "system_proxy" => t!("connectors.web_fetch.network_system_proxy").into_owned(),
+        other => other.to_owned(),
     }
 }

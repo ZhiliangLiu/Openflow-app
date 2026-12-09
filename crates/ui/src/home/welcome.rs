@@ -9,7 +9,8 @@ use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
-use crate::design::{action_button, link_button, menu_item, typography};
+use crate::design::check_menu_item;
+use crate::design::{action_button, link_button, typography};
 use crate::home::new_project::{pick_and_open_project, show_new_project_dialog};
 use crate::i18n::LocalePreference;
 use crate::shell::root::{Navigate, Route, SettingsSection};
@@ -128,8 +129,7 @@ impl WelcomeView {
                     let prefs = prefs.clone();
                     let view = view.clone();
                     menu.item(
-                        menu_item(locale_label(locale), true, cx)
-                            .checked(locale == current)
+                        check_menu_item(locale_label(locale), locale == current, None, cx)
                             .on_click(move |_, _, cx| {
                                 prefs.update(cx, |prefs, cx| prefs.set_locale(locale, cx));
                                 if let Some(view) = view.upgrade() {

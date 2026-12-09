@@ -104,9 +104,12 @@ doc.search.replacing:
 doc.search.matches:
   en: '%{count} matches'
   zh-CN: '%{count} 处匹配'
+doc.search.matches_one:
+  en: '%{count} match'
+  zh-CN: '%{count} 处匹配'
 doc.search.replaced:
-  en: 'Replaced %{matches} matches in %{files} files'
-  zh-CN: '已在 %{files} 个文件中替换 %{matches} 处'
+  en: 'Replaced %{matches} in %{files}'
+  zh-CN: '已在 %{files} 中替换 %{matches}'
 doc.empty.no_document:
   en: 'No document open'
   zh-CN: '未打开文档'
@@ -123,5 +126,23 @@ doc.search.no_results:
   en: 'No matches'
   zh-CN: '没有匹配结果'
 doc.search.summary:
-  en: '%{matches} results in %{files} files'
-  zh-CN: '共 %{matches} 处结果，分布于 %{files} 个文件'
+  en: '%{matches} in %{files}'
+  zh-CN: '共 %{matches}，分布于 %{files}'
+doc.search.match_count:
+  en: '%{count} matches'
+  zh-CN: '%{count} 处'
+doc.search.match_count_one:
+  en: '%{count} match'
+  zh-CN: '%{count} 处'
+doc.search.result_count:
+  en: '%{count} results'
+  zh-CN: '%{count} 处结果'
+doc.search.result_count_one:
+  en: '%{count} result'
+  zh-CN: '%{count} 处结果'
+doc.search.file_count:
+  en: '%{count} files'
+  zh-CN: '%{count} 个文件'
+doc.search.file_count_one:
+  en: '%{count} file'
+  zh-CN: '%{count} 个文件'

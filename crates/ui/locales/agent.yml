@@ -38,6 +38,9 @@ agent.thinking.expand:
 agent.approval.patch_title:
   en: 'Approval needed · Modify %{count} files'
   zh-CN: '需要批准 · 修改 %{count} 个文件'
+agent.approval.patch_title_one:
+  en: 'Approval needed · Modify %{count} file'
+  zh-CN: '需要批准 · 修改 %{count} 个文件'
 agent.approval.unsandboxed:
   en: 'Runs without sandbox'
   zh-CN: '不带沙箱运行'

@@ -75,8 +75,8 @@ workspace.status.saving:
   en: 'Saving…'
   zh-CN: '保存中…'
 workspace.status.nodes_edges:
-  en: '%{nodes} nodes · %{edges} edges'
-  zh-CN: '节点 %{nodes} · 连线 %{edges}'
+  en: '%{nodes} · %{edges}'
+  zh-CN: '%{nodes} · %{edges}'
 workspace.status.zoom:
   en: '%{percent}%'
   zh-CN: '%{percent}%'
@@ -89,11 +89,20 @@ workspace.status.type_text:
 workspace.status.tasks_running:
   en: '%{count} tasks running'
   zh-CN: '%{count} 个任务运行中'
+workspace.status.tasks_running_one:
+  en: '%{count} task running'
+  zh-CN: '%{count} 个任务运行中'
 workspace.status.tasks_awaiting_review:
   en: '%{count} tasks need review'
   zh-CN: '%{count} 个任务待核对'
+workspace.status.tasks_awaiting_review_one:
+  en: '%{count} task needs review'
+  zh-CN: '%{count} 个任务待核对'
 workspace.status.capabilities_degraded:
   en: '%{count} capabilities unavailable'
+  zh-CN: '%{count} 项能力不可用'
+workspace.status.capabilities_degraded_one:
+  en: '%{count} capability unavailable'
   zh-CN: '%{count} 项能力不可用'
 workspace.status.conflict:
   en: 'Save conflict'
@@ -104,3 +113,15 @@ workspace.status.failed:
 workspace.status.retry_save:
   en: 'Retry saving'
   zh-CN: '重试保存'
+workspace.status.nodes:
+  en: '%{count} nodes'
+  zh-CN: '节点 %{count}'
+workspace.status.nodes_one:
+  en: '%{count} node'
+  zh-CN: '节点 %{count}'
+workspace.status.edges:
+  en: '%{count} edges'
+  zh-CN: '连线 %{count}'
+workspace.status.edges_one:
+  en: '%{count} edge'
+  zh-CN: '连线 %{count}'

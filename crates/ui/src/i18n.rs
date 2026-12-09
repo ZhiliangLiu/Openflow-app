@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fmt::Display;
 
 use app::{AppError, ParamValue, StageCode};
 use serde_json::Value;
@@ -72,6 +73,18 @@ pub fn setting_from_locale(locale: LocalePreference) -> &'static str {
 
 pub fn localize_key(key: &str) -> String {
     rust_i18n::t!(key).into_owned()
+}
+
+pub fn localize_count<T: PartialEq + From<u8> + Display>(key: &str, count: T) -> String {
+    rust_i18n::t!(&count_key(key, &count), count = count).into_owned()
+}
+
+fn count_key<T: PartialEq + From<u8>>(key: &str, count: &T) -> String {
+    if *count == T::from(1) {
+        format!("{key}_one")
+    } else {
+        key.to_owned()
+    }
 }
 
 pub fn localize_code(code: &str, params: &serde_json::Map<String, Value>) -> String {
@@ -159,4 +172,28 @@ pub fn locale_map() -> BTreeMap<&'static str, LocalePreference> {
         ("en", LocalePreference::En),
         ("zh-CN", LocalePreference::ZhCn),
     ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn english_counts_pick_the_singular_key_only_for_one() {
+        let translate = |locale: &str, count: usize| {
+            rust_i18n::t!(
+                &count_key("models.count", &count),
+                locale = locale,
+                count = count
+            )
+            .into_owned()
+        };
+        assert_eq!(translate("en", 0), "0 models");
+        assert_eq!(translate("en", 1), "1 model");
+        assert_eq!(translate("en", 2), "2 models");
+        assert_eq!(
+            translate("zh-CN", 1),
+            translate("zh-CN", 2).replace('2', "1")
+        );
+    }
 }

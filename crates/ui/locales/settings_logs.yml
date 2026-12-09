@@ -86,6 +86,9 @@ logs.export.saved:
 logs.export.records:
   en: '%{count} log records included'
   zh-CN: '包含 %{count} 条日志'
+logs.export.records_one:
+  en: '%{count} log record included'
+  zh-CN: '包含 %{count} 条日志'
 logs.export.done:
   en: 'Done'
   zh-CN: '完成'

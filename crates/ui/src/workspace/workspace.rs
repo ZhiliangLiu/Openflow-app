@@ -18,6 +18,7 @@ use crate::canvas::save_status::{
 };
 use crate::design::{action_button, icon_button, menu_item, tab_style, typography};
 use crate::document::panel::{DocumentDirtyChanged, DocumentPanel};
+use crate::i18n::localize_count;
 use crate::shell::root::{Navigate, Route, control_size};
 use crate::snapshot::SnapshotOverlay;
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences, WorkspaceLayoutState};
@@ -42,6 +43,7 @@ const LEFT_WIDTH_MAX: f32 = 420.0;
 const RIGHT_WIDTH_DEFAULT: f32 = 400.0;
 const RIGHT_WIDTH_MIN: f32 = 320.0;
 const RIGHT_WIDTH_MAX: f32 = 640.0;
+const CENTER_WIDTH_MIN: f32 = 420.0;
 
 struct SaveBadge {
     state: CanvasSaveBadgeState,
@@ -976,7 +978,7 @@ impl WorkspaceShell {
         }
     }
 
-    fn columns(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn columns(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let group_id = self
             .project_key(cx)
             .map(|key| format!("workspace-columns-{key}"))
@@ -985,14 +987,19 @@ impl WorkspaceShell {
         let theme = cx.global::<AppTheme>();
         let canvas_surface = theme.colors.surface.canvas;
         let panel_gap = theme.style.space.panel_gap;
+        let (left_width, right_width) = fit_side_panels(
+            window.viewport_size().width.as_f32(),
+            (!self.layout.left_collapsed).then(|| self.left_width()),
+            (!self.layout.right_collapsed).then(|| self.right_width()),
+        );
         h_resizable(group_id)
             .child(
                 resizable_panel()
-                    .size(px(self.left_width()))
+                    .size(px(left_width.unwrap_or(LEFT_WIDTH_DEFAULT)))
                     .flex_grow_0()
                     .flex_shrink_1()
                     .size_range(px(LEFT_WIDTH_MIN)..px(LEFT_WIDTH_MAX))
-                    .visible(!self.layout.left_collapsed)
+                    .visible(left_width.is_some())
                     .pr(panel_gap)
                     .child(self.left.clone().cached(full_size())),
             )
@@ -1012,11 +1019,11 @@ impl WorkspaceShell {
             )
             .child(
                 resizable_panel()
-                    .size(px(self.right_width()))
+                    .size(px(right_width.unwrap_or(RIGHT_WIDTH_DEFAULT)))
                     .flex_grow_0()
                     .flex_shrink_1()
                     .size_range(px(RIGHT_WIDTH_MIN)..px(RIGHT_WIDTH_MAX))
-                    .visible(!self.layout.right_collapsed)
+                    .visible(right_width.is_some())
                     .pl(panel_gap)
                     .child(self.agent.clone().cached(full_size())),
             )
@@ -1038,6 +1045,28 @@ impl WorkspaceShell {
             })
             .into_any_element()
     }
+}
+
+fn fit_side_panels(
+    window_width: f32,
+    left: Option<f32>,
+    right: Option<f32>,
+) -> (Option<f32>, Option<f32>) {
+    let side_budget = window_width - CENTER_WIDTH_MIN;
+    let left_floor = left.map_or(0.0, |_| LEFT_WIDTH_MIN);
+    let right = right
+        .filter(|_| left_floor + RIGHT_WIDTH_MIN <= side_budget)
+        .map(|width| {
+            width
+                .min(side_budget - left.unwrap_or(0.0))
+                .max(RIGHT_WIDTH_MIN)
+        });
+    let left = left.map(|width| {
+        width
+            .min(side_budget - right.unwrap_or(0.0))
+            .max(LEFT_WIDTH_MIN)
+    });
+    (left, right)
 }
 
 fn run_workspace_action(
@@ -1073,7 +1102,7 @@ fn document_type_key(path: &str) -> &'static str {
 impl gpui_kit::EventEmitter<Navigate> for WorkspaceShell {}
 
 impl Render for WorkspaceShell {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let project_name = self
             .app_state
             .read(cx)
@@ -1122,17 +1151,10 @@ impl Render for WorkspaceShell {
             .first()
             .map(|error| crate::i18n::localize_error(error).message)
             .unwrap_or_else(|| {
-                t!(
-                    "workspace.status.capabilities_degraded",
-                    count = degraded_count
-                )
-                .into_owned()
+                localize_count("workspace.status.capabilities_degraded", degraded_count)
             });
-        let degraded_label = t!(
-            "workspace.status.capabilities_degraded",
-            count = degraded_count
-        )
-        .into_owned();
+        let degraded_label =
+            localize_count("workspace.status.capabilities_degraded", degraded_count);
         let nodes_edges = self
             .canvas
             .as_ref()
@@ -1140,8 +1162,8 @@ impl Render for WorkspaceShell {
                 let canvas = canvas.read(cx);
                 t!(
                     "workspace.status.nodes_edges",
-                    nodes = canvas.node_count(),
-                    edges = canvas.edge_count()
+                    nodes = localize_count("workspace.status.nodes", canvas.node_count()),
+                    edges = localize_count("workspace.status.edges", canvas.edge_count())
                 )
                 .into_owned()
             })
@@ -1246,7 +1268,7 @@ impl Render for WorkspaceShell {
                     .child(run_button),
             );
         let tab_bar = self.tab_bar(cx);
-        let columns = self.columns(cx);
+        let columns = self.columns(window, cx);
         let muted = cx.theme().muted_foreground;
         let status_bar = h_flex()
             .min_h_6()
@@ -1274,22 +1296,17 @@ impl Render for WorkspaceShell {
                     })
                     .when(running > 0, |row| {
                         row.child(
-                            Label::new(
-                                t!("workspace.status.tasks_running", count = running).into_owned(),
-                            )
-                            .text_xs()
-                            .text_color(muted),
+                            Label::new(localize_count("workspace.status.tasks_running", running))
+                                .text_xs()
+                                .text_color(muted),
                         )
                     })
                     .when(awaiting_review > 0, |row| {
                         row.child(
-                            Label::new(
-                                t!(
-                                    "workspace.status.tasks_awaiting_review",
-                                    count = awaiting_review
-                                )
-                                .into_owned(),
-                            )
+                            Label::new(localize_count(
+                                "workspace.status.tasks_awaiting_review",
+                                awaiting_review,
+                            ))
                             .text_xs()
                             .text_color(muted),
                         )
@@ -1353,4 +1370,37 @@ impl Render for WorkspaceShell {
 
 fn full_size() -> StyleRefinement {
     StyleRefinement::default().size_full()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CENTER_WIDTH_MIN, RIGHT_WIDTH_MIN, fit_side_panels};
+
+    #[test]
+    fn side_panels_keep_their_widths_when_the_window_has_room() {
+        assert_eq!(
+            fit_side_panels(1280.0, Some(232.0), Some(400.0)),
+            (Some(232.0), Some(400.0))
+        );
+    }
+
+    #[test]
+    fn side_panels_shrink_the_agent_first_to_keep_the_canvas_usable() {
+        assert_eq!(
+            fit_side_panels(960.0, Some(232.0), Some(400.0)),
+            (Some(220.0), Some(RIGHT_WIDTH_MIN))
+        );
+        assert_eq!(
+            fit_side_panels(960.0, None, Some(600.0)),
+            (None, Some(960.0 - CENTER_WIDTH_MIN))
+        );
+    }
+
+    #[test]
+    fn agent_panel_collapses_when_its_minimum_does_not_fit() {
+        assert_eq!(
+            fit_side_panels(900.0, Some(232.0), Some(400.0)),
+            (Some(232.0), None)
+        );
+    }
 }
