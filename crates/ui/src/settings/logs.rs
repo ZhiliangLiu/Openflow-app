@@ -4,18 +4,23 @@ use std::time::{Duration, SystemTime};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::empty::{Empty, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle};
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::label::Label;
+use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
-use gpui_kit::component::{Disableable, Icon, Selectable, Sizable, WindowExt};
+use gpui_kit::component::{Icon, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
+use theme::{AppTheme, TypographyRole};
 
+use crate::design::{action_button, clickable, dialog_footer, select_style, typography};
+use crate::settings::{
+    SettingsChoice, caption, choice_select, input_field, is_select_confirm, modal_title,
+    page_header, styled_dialog, two_column_field,
+};
 use crate::shell::root::control_size;
 use crate::state::{AppState, ErrorCenter};
 
@@ -220,15 +225,15 @@ impl TableDelegate for LogsDelegate {
     fn column(&self, col_ix: usize, _cx: &App) -> Column {
         match col_ix {
             0 => Column::new("time", t!("logs.column.time"))
-                .width(px(158.0))
+                .width(px(140.0))
                 .resizable(false),
             1 => Column::new("level", t!("logs.column.level"))
-                .width(px(76.0))
+                .width(px(72.0))
                 .resizable(false),
             2 => Column::new("source", t!("logs.column.source"))
-                .width(px(220.0))
+                .width(px(180.0))
                 .resizable(false),
-            _ => Column::new("event", t!("logs.column.event")).width(px(900.0)),
+            _ => Column::new("event", t!("logs.column.event")).width(px(560.0)),
         }
     }
 
@@ -266,8 +271,16 @@ impl TableDelegate for LogsDelegate {
         _window: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> Stateful<Div> {
-        div()
-            .id(("log-row", row_ix))
+        let theme = cx.global::<AppTheme>();
+        clickable(div().id(("log-row", row_ix)), true)
+            .hover(|style| style.bg(theme.colors.surface.canvas.blend(theme.colors.state.hover)))
+            .active(|style| {
+                style.bg(theme
+                    .colors
+                    .surface
+                    .canvas
+                    .blend(theme.colors.state.pressed))
+            })
             .on_click(cx.listener(move |state, _, _, cx| {
                 state.delegate_mut().toggle_row(row_ix);
                 state.refresh(cx);
@@ -342,14 +355,18 @@ impl TableDelegate for LogsDelegate {
         _window: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
+        let theme = cx.global::<AppTheme>();
         v_flex()
             .size_full()
             .items_center()
             .justify_center()
             .gap_1()
-            .text_color(cx.theme().muted_foreground)
+            .text_color(theme.colors.text.muted)
             .child(Icon::new(IconName::Logs))
-            .child(Label::new(t!("logs.empty")).text_sm())
+            .child(
+                typography(div(), TypographyRole::Control, theme.style.default_size, cx)
+                    .child(t!("logs.empty")),
+            )
     }
 }
 
@@ -359,18 +376,16 @@ fn render_record_cell(
     expanded: bool,
     cx: &Context<TableState<LogsDelegate>>,
 ) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
     match col_ix {
-        0 => Label::new(format_log_time(record.time()))
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
+        0 => caption(format_log_time(record.time()), cx)
+            .text_color(theme.colors.text.muted)
             .into_any_element(),
-        1 => Label::new(localize_level(record.level()))
-            .text_xs()
+        1 => caption(localize_level(record.level()), cx)
             .text_color(level_color(record.level(), cx))
             .into_any_element(),
-        2 => Label::new(record.target().to_owned())
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
+        2 => caption(record.target().to_owned(), cx)
+            .text_color(theme.colors.text.muted)
             .truncate()
             .into_any_element(),
         _ => h_flex()
@@ -381,7 +396,15 @@ fn render_record_cell(
             } else {
                 IconName::ChevronRight
             }))
-            .child(Label::new(record.message().to_owned()).text_xs().truncate())
+            .child(
+                typography(
+                    div().truncate(),
+                    TypographyRole::Control,
+                    theme.style.default_size,
+                    cx,
+                )
+                .child(record.message().to_owned()),
+            )
             .into_any_element(),
     }
 }
@@ -392,28 +415,34 @@ fn render_field_cell(
     col_ix: usize,
     cx: &Context<TableState<LogsDelegate>>,
 ) -> AnyElement {
+    let theme = cx.global::<AppTheme>();
     match col_ix {
-        2 => Label::new(key.to_owned())
-            .text_xs()
-            .text_color(cx.theme().muted_foreground)
+        2 => caption(key.to_owned(), cx)
+            .text_color(theme.colors.text.muted)
             .into_any_element(),
-        3 => Label::new(value.to_owned())
-            .text_xs()
-            .truncate()
-            .into_any_element(),
+        3 => typography(
+            div().truncate(),
+            TypographyRole::Caption,
+            theme.style.default_size,
+            cx,
+        )
+        .text_color(theme.colors.text.primary)
+        .child(value.to_owned())
+        .into_any_element(),
         _ => div().into_any_element(),
     }
 }
 
 fn level_color(level: logging::Level, cx: &Context<TableState<LogsDelegate>>) -> Hsla {
+    let theme = cx.global::<AppTheme>();
     if level == logging::Level::ERROR {
-        cx.theme().danger
+        theme.colors.status.danger
     } else if level == logging::Level::WARN {
-        cx.theme().warning
+        theme.colors.status.warning
     } else if level == logging::Level::INFO {
-        cx.theme().foreground
+        theme.colors.text.primary
     } else {
-        cx.theme().muted_foreground
+        theme.colors.text.muted
     }
 }
 
@@ -434,55 +463,86 @@ fn logging_unavailable() -> app::AppError {
 struct ExportForm {
     scope: ExportScope,
     range: TimeRange,
+    scope_select: Entity<SelectState<Vec<SettingsChoice<ExportScope>>>>,
+    range_select: Entity<SelectState<Vec<SettingsChoice<TimeRange>>>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl ExportForm {
+    fn new(range: TimeRange, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let scope_select = choice_select(
+            vec![
+                SettingsChoice::new(t!("logs.export.scope_all"), ExportScope::AllRecords),
+                SettingsChoice::new(t!("logs.export.scope_current"), ExportScope::CurrentRun),
+            ],
+            Some(0),
+            window,
+            cx,
+        );
+        let ranges = TimeRange::ALL
+            .into_iter()
+            .map(|range| SettingsChoice::new(t!(range.key()), range))
+            .collect::<Vec<_>>();
+        let selected = TimeRange::ALL
+            .iter()
+            .position(|candidate| *candidate == range)
+            .unwrap_or(2);
+        let range_select = choice_select(ranges, Some(selected), window, cx);
+        let scope_subscription = cx.subscribe(
+            &scope_select,
+            |this, _, event: &SelectEvent<Vec<SettingsChoice<ExportScope>>>, cx| {
+                if let Some(scope) = is_select_confirm(event) {
+                    this.scope = *scope;
+                    cx.notify();
+                }
+            },
+        );
+        let range_subscription = cx.subscribe(
+            &range_select,
+            |this, _, event: &SelectEvent<Vec<SettingsChoice<TimeRange>>>, cx| {
+                if let Some(range) = is_select_confirm(event) {
+                    this.range = *range;
+                    cx.notify();
+                }
+            },
+        );
+        Self {
+            scope: ExportScope::AllRecords,
+            range,
+            scope_select,
+            range_select,
+            _subscriptions: vec![scope_subscription, range_subscription],
+        }
+    }
 }
 
 impl Render for ExportForm {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
+            .w_full()
+            .min_w_0()
             .gap_3()
-            .child(Label::new(t!("logs.export.scope")).text_sm())
-            .child(
-                h_flex().gap_2().children(
-                    [
-                        (ExportScope::AllRecords, "logs.export.scope_all"),
-                        (ExportScope::CurrentRun, "logs.export.scope_current"),
-                    ]
-                    .into_iter()
-                    .map(|(scope, key)| {
-                        Button::new(format!("logs-export-scope-{key}"))
-                            .ghost()
-                            .with_size(control_size(cx))
-                            .label(t!(key))
-                            .when(self.scope == scope, |button| button.selected(true))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.scope = scope;
-                                cx.notify();
-                            }))
-                    }),
+            .child(two_column_field(
+                t!("logs.export.scope"),
+                select_style(
+                    Select::new(&self.scope_select).w_full(),
+                    control_size(cx),
+                    true,
+                    cx,
                 ),
-            )
-            .child(Label::new(t!("logs.export.range")).text_sm())
-            .child(
-                h_flex()
-                    .gap_1()
-                    .flex_wrap()
-                    .children(TimeRange::ALL.into_iter().map(|range| {
-                        Button::new(format!("logs-export-range-{}", range.key()))
-                            .ghost()
-                            .with_size(control_size(cx))
-                            .label(t!(range.key()))
-                            .when(self.range == range, |button| button.selected(true))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.range = range;
-                                cx.notify();
-                            }))
-                    })),
-            )
-            .child(
-                Label::new(t!("logs.export.hint"))
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground),
-            )
+                cx,
+            ))
+            .child(two_column_field(
+                t!("logs.export.range"),
+                select_style(
+                    Select::new(&self.range_select).w_full(),
+                    control_size(cx),
+                    true,
+                    cx,
+                ),
+                cx,
+            ))
+            .child(caption(t!("logs.export.hint"), cx))
     }
 }
 
@@ -491,13 +551,15 @@ pub struct LogsDiagnosticsPage {
     search: Entity<InputState>,
     range: TimeRange,
     level: LevelFilter,
+    range_select: Entity<SelectState<Vec<SettingsChoice<TimeRange>>>>,
+    level_select: Entity<SelectState<Vec<SettingsChoice<LevelFilter>>>>,
     table: Entity<TableState<LogsDelegate>>,
     query_generation: u64,
     debounce: Option<Task<()>>,
     unavailable: bool,
     exporting: bool,
     cancel: Arc<AtomicBool>,
-    _subscription: Subscription,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl LogsDiagnosticsPage {
@@ -508,7 +570,19 @@ impl LogsDiagnosticsPage {
         let log_handle = app_state.read(cx).handle().logs().handle().cloned();
         let unavailable = log_handle.is_none();
         let table = cx.new(|cx| TableState::new(LogsDelegate::new(log_handle), window, cx));
-        let subscription = cx.subscribe_in(
+        let range = TimeRange::OneHour;
+        let level = LevelFilter::All;
+        let ranges = TimeRange::ALL
+            .into_iter()
+            .map(|range| SettingsChoice::new(t!(range.key()), range))
+            .collect::<Vec<_>>();
+        let range_select = choice_select(ranges, Some(2), window, cx);
+        let levels = LevelFilter::ALL
+            .into_iter()
+            .map(|level| SettingsChoice::new(t!(level.key()), level))
+            .collect::<Vec<_>>();
+        let level_select = choice_select(levels, Some(0), window, cx);
+        let mut subscriptions = vec![cx.subscribe_in(
             &search,
             window,
             |this, _, event: &InputEvent, window, cx| {
@@ -516,19 +590,37 @@ impl LogsDiagnosticsPage {
                     this.queue_query(window, cx);
                 }
             },
-        );
+        )];
+        subscriptions.push(cx.subscribe(
+            &range_select,
+            |this, _, event: &SelectEvent<Vec<SettingsChoice<TimeRange>>>, cx| {
+                if let Some(range) = is_select_confirm(event) {
+                    this.select_range(*range, cx);
+                }
+            },
+        ));
+        subscriptions.push(cx.subscribe(
+            &level_select,
+            |this, _, event: &SelectEvent<Vec<SettingsChoice<LevelFilter>>>, cx| {
+                if let Some(level) = is_select_confirm(event) {
+                    this.select_level(*level, cx);
+                }
+            },
+        ));
         let mut page = Self {
             app_state,
             search,
-            range: TimeRange::OneHour,
-            level: LevelFilter::All,
+            range,
+            level,
+            range_select,
+            level_select,
             table: table.clone(),
             query_generation: 0,
             debounce: None,
             unavailable,
             exporting: false,
             cancel: Arc::new(AtomicBool::new(false)),
-            _subscription: subscription,
+            _subscriptions: subscriptions,
         };
         page.query(cx);
         page
@@ -679,92 +771,75 @@ impl LogsDiagnosticsPage {
     }
 
     fn open_export_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let form = cx.new(|_| ExportForm {
-            scope: ExportScope::AllRecords,
-            range: self.range,
-        });
+        let form = cx.new(|cx| ExportForm::new(self.range, window, cx));
         let page = cx.entity();
-        window.open_dialog(cx, move |dialog, _, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let form = form.clone();
             let page = page.clone();
-            dialog
-                .title(t!("logs.export.title"))
-                .child(form.clone())
-                .footer(
-                    DialogFooter::new()
-                        .gap_2()
-                        .child(
-                            Button::new("logs-export-cancel")
-                                .outline()
-                                .with_size(control_size(cx))
-                                .label(t!("shell.action.cancel"))
-                                .on_click(|_, window, cx| window.close_dialog(cx)),
-                        )
-                        .child(
-                            Button::new("logs-export-start")
-                                .primary()
-                                .with_size(control_size(cx))
-                                .label(t!("logs.export.start"))
-                                .on_click(move |_, window, cx| {
-                                    let choice = form.read(cx);
-                                    let scope = choice.scope;
-                                    let range = choice.range;
-                                    window.close_dialog(cx);
-                                    page.update(cx, |page, cx| page.export(range, scope, cx));
-                                }),
-                        ),
-                )
+            styled_dialog(
+                dialog
+                    .title(modal_title(t!("logs.export.title"), cx))
+                    .child(form.clone())
+                    .footer(dialog_footer(
+                        DialogFooter::new()
+                            .child(
+                                action_button("logs-export-cancel", true, cx)
+                                    .outline()
+                                    .label(t!("shell.action.cancel"))
+                                    .on_click(|_, window, cx| window.close_dialog(cx)),
+                            )
+                            .child(
+                                action_button("logs-export-start", true, cx)
+                                    .primary()
+                                    .label(t!("logs.export.start"))
+                                    .on_click(move |_, window, cx| {
+                                        let choice = form.read(cx);
+                                        let scope = choice.scope;
+                                        let range = choice.range;
+                                        window.close_dialog(cx);
+                                        page.update(cx, |page, cx| {
+                                            page.export(range, scope, cx);
+                                        });
+                                    }),
+                            ),
+                        cx,
+                    )),
+                480.,
+                window,
+                cx,
+            )
         });
     }
 
-    fn render_header(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_header(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         h_flex()
+            .w_full()
             .flex_wrap()
-            .gap_2()
+            .gap_3()
             .items_center()
-            .children(TimeRange::ALL.into_iter().map(|range| {
-                Button::new(format!("logs-range-{}", range.key()))
-                    .ghost()
-                    .with_size(control_size(cx))
-                    .label(t!(range.key()))
-                    .when(self.range == range, |button| button.selected(true))
-                    .on_click(cx.listener(move |this, _, _, cx| this.select_range(range, cx)))
-            }))
-            .child(div().flex_1())
-            .children(LevelFilter::ALL.into_iter().map(|level| {
-                Button::new(format!("logs-level-{}", level.key()))
-                    .ghost()
-                    .with_size(control_size(cx))
-                    .label(t!(level.key()))
-                    .when(self.level == level, |button| button.selected(true))
-                    .on_click(cx.listener(move |this, _, _, cx| this.select_level(level, cx)))
-            }))
-            .child(Input::new(&self.search).w(px(220.0)))
+            .child(div().w(px(160.)).flex_shrink_0().child(select_style(
+                Select::new(&self.range_select).w_full(),
+                control_size(cx),
+                true,
+                cx,
+            )))
+            .child(div().w(px(140.)).flex_shrink_0().child(select_style(
+                Select::new(&self.level_select).w_full(),
+                control_size(cx),
+                true,
+                cx,
+            )))
             .child(
-                Button::new("logs-export")
-                    .with_size(control_size(cx))
-                    .label(t!("logs.export.button"))
-                    .disabled(self.exporting)
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.open_export_dialog(window, cx)),
-                    ),
+                div().w(px(240.)).flex_shrink_0().child(
+                    input_field(&self.search, true, false, window, cx)
+                        .w_full()
+                        .prefix(Icon::new(IconName::Search)),
+                ),
             )
-            .when(self.exporting, |row| {
-                row.child(
-                    Button::new("logs-export-cancel-task")
-                        .ghost()
-                        .with_size(control_size(cx))
-                        .label(t!("shell.action.cancel"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.cancel.store(true, Ordering::Relaxed);
-                            cx.notify();
-                        })),
-                )
-            })
             .into_any_element()
     }
 
-    fn render_unavailable(&self) -> AnyElement {
+    fn render_unavailable(&self, cx: &App) -> AnyElement {
         Empty::new()
             .header(
                 EmptyHeader::new()
@@ -773,26 +848,65 @@ impl LogsDiagnosticsPage {
                             .with_variant(EmptyMediaVariant::Icon)
                             .child(Icon::new(IconName::Logs)),
                     )
-                    .title(EmptyTitle::new().child(Label::new(t!("logs.unavailable.title")))),
+                    .title(
+                        EmptyTitle::new().child(
+                            typography(
+                                div(),
+                                TypographyRole::Control,
+                                cx.global::<AppTheme>().style.default_size,
+                                cx,
+                            )
+                            .child(t!("logs.unavailable.title")),
+                        ),
+                    ),
             )
             .into_any_element()
     }
 }
 
 impl Render for LogsDiagnosticsPage {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let export_action = h_flex()
+            .gap_2()
+            .child(
+                action_button("logs-export", !self.exporting, cx)
+                    .primary()
+                    .label(t!("logs.export.button"))
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.open_export_dialog(window, cx)),
+                    ),
+            )
+            .when(self.exporting, |row| {
+                row.child(
+                    action_button("logs-export-cancel-task", true, cx)
+                        .ghost()
+                        .label(t!("shell.action.cancel"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.cancel.store(true, Ordering::Relaxed);
+                            cx.notify();
+                        })),
+                )
+            });
         v_flex()
-            .gap_3()
-            .child(self.render_header(cx))
+            .w_full()
+            .min_w_0()
+            .gap_5()
+            .child(page_header(
+                t!("settings.section.logs"),
+                Some(export_action.into_any_element()),
+                cx,
+            ))
+            .child(self.render_header(window, cx))
             .when(self.unavailable, |view| {
-                view.child(self.render_unavailable())
+                view.child(self.render_unavailable(cx))
             })
             .when(!self.unavailable, |view| {
                 view.child(
                     div()
                         .h(rems(26.0))
                         .w_full()
-                        .child(DataTable::new(&self.table).stripe(true)),
+                        .min_w_0()
+                        .child(DataTable::new(&self.table)),
                 )
             })
     }
@@ -817,55 +931,62 @@ fn open_export_done_dialog(
     let record_count = report.record_count();
     let handle = handle.clone();
     let result = window.update(cx, |_, window, cx| {
-        window.open_dialog(cx, move |dialog, _, cx| {
+        window.open_dialog(cx, move |dialog, window, cx| {
             let handle = handle.clone();
             let directory = directory.clone();
-            dialog
-                .title(t!("logs.export.done_title"))
-                .child(
-                    v_flex()
-                        .gap_1()
-                        .child(Label::new(
-                            t!("logs.export.saved", name = file_name.clone()).into_owned(),
-                        ))
-                        .child(
-                            Label::new(t!("logs.export.records", count = record_count))
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground),
-                        ),
-                )
-                .footer(
-                    DialogFooter::new()
-                        .gap_2()
-                        .child(
-                            Button::new("logs-export-reveal")
-                                .outline()
-                                .with_size(control_size(cx))
-                                .label(t!("logs.export.reveal"))
-                                .on_click(move |_, window, cx| {
-                                    let handle = handle.clone();
-                                    let directory = directory.clone();
-                                    cx.spawn(async move |cx| {
-                                        if let Err(error) =
-                                            handle.reveal_storage_path(directory).await
-                                        {
-                                            cx.update(|cx| {
-                                                ErrorCenter::report("settings.logs", error, cx);
-                                            });
-                                        }
-                                    })
-                                    .detach();
-                                    window.close_dialog(cx);
-                                }),
-                        )
-                        .child(
-                            Button::new("logs-export-done")
-                                .primary()
-                                .with_size(control_size(cx))
-                                .label(t!("logs.export.done"))
-                                .on_click(|_, window, cx| window.close_dialog(cx)),
-                        ),
-                )
+            styled_dialog(
+                dialog
+                    .title(modal_title(t!("logs.export.done_title"), cx))
+                    .child(
+                        v_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap_1()
+                            .child(
+                                typography(
+                                    div(),
+                                    TypographyRole::Control,
+                                    cx.global::<AppTheme>().style.default_size,
+                                    cx,
+                                )
+                                .child(t!("logs.export.saved", name = file_name.clone())),
+                            )
+                            .child(caption(t!("logs.export.records", count = record_count), cx)),
+                    )
+                    .footer(dialog_footer(
+                        DialogFooter::new()
+                            .child(
+                                action_button("logs-export-reveal", true, cx)
+                                    .outline()
+                                    .label(t!("logs.export.reveal"))
+                                    .on_click(move |_, window, cx| {
+                                        let handle = handle.clone();
+                                        let directory = directory.clone();
+                                        cx.spawn(async move |cx| {
+                                            if let Err(error) =
+                                                handle.reveal_storage_path(directory).await
+                                            {
+                                                cx.update(|cx| {
+                                                    ErrorCenter::report("settings.logs", error, cx);
+                                                });
+                                            }
+                                        })
+                                        .detach();
+                                        window.close_dialog(cx);
+                                    }),
+                            )
+                            .child(
+                                action_button("logs-export-done", true, cx)
+                                    .primary()
+                                    .label(t!("logs.export.done"))
+                                    .on_click(|_, window, cx| window.close_dialog(cx)),
+                            ),
+                        cx,
+                    )),
+                460.,
+                window,
+                cx,
+            )
         });
     });
     if let Err(error) = result {
