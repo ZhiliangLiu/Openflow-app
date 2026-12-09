@@ -2,6 +2,7 @@ use gpui_kit::assets::IconName;
 use std::collections::BTreeMap;
 
 use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::component::IndexPath;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{InputState, TextareaState};
@@ -65,6 +66,25 @@ fn set_input_text(input: &Entity<InputState>, text: String, cx: &mut Context<Con
         input.update(cx, |input, cx| input.set_value(text, window, cx));
     }) {
         logging::warn!(reason = ?error, "connectors input window unavailable");
+    }
+}
+
+fn set_select_choice<T: Clone + PartialEq + 'static>(
+    state: &Entity<SelectState<Vec<SettingsChoice<T>>>>,
+    index: usize,
+    cx: &mut Context<ConnectorsPage>,
+) {
+    let Some(window) = cx.active_window() else {
+        return;
+    };
+    let state = state.clone();
+    let selected = Some(IndexPath::default().row(index));
+    if let Err(error) = window.update(cx, |_, window, cx| {
+        state.update(cx, |state, cx| {
+            state.set_selected_index(selected, window, cx);
+        });
+    }) {
+        logging::warn!(reason = ?error, "connectors select window unavailable");
     }
 }
 
@@ -282,28 +302,45 @@ pub struct ConnectorsPage {
     grants: Vec<app::ConnectorGrant>,
     selected: Option<String>,
     browser_path: Entity<InputState>,
-    search_provider: Entity<InputState>,
+    search_provider: Entity<SelectState<Vec<SettingsChoice<String>>>>,
     search_max: Entity<InputState>,
     search_timeout: Entity<InputState>,
     search_deepseek_key: Entity<InputState>,
     search_tavily_key: Entity<InputState>,
     fetch_chars: Entity<InputState>,
     fetch_timeout: Entity<InputState>,
-    fetch_network: Entity<InputState>,
+    fetch_network: Entity<SelectState<Vec<SettingsChoice<String>>>>,
     notice: Option<String>,
 }
 
 impl ConnectorsPage {
     pub fn new(app_state: Entity<AppState>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let browser_path = cx.new(|cx| InputState::new(window, cx));
-        let search_provider = cx.new(|cx| InputState::new(window, cx));
+        let search_provider = choice_select(
+            vec![
+                SettingsChoice::new("DuckDuckGo", "duckduckgo".to_owned()),
+                SettingsChoice::new("DeepSeek", "deepseek".to_owned()),
+                SettingsChoice::new("Tavily", "tavily".to_owned()),
+            ],
+            Some(0),
+            window,
+            cx,
+        );
         let search_max = cx.new(|cx| InputState::new(window, cx));
         let search_timeout = cx.new(|cx| InputState::new(window, cx));
         let search_deepseek_key = cx.new(|cx| InputState::new(window, cx).masked(true));
         let search_tavily_key = cx.new(|cx| InputState::new(window, cx).masked(true));
         let fetch_chars = cx.new(|cx| InputState::new(window, cx));
         let fetch_timeout = cx.new(|cx| InputState::new(window, cx));
-        let fetch_network = cx.new(|cx| InputState::new(window, cx));
+        let fetch_network = choice_select(
+            vec![
+                SettingsChoice::new("direct", "direct".to_owned()),
+                SettingsChoice::new("system_proxy", "system_proxy".to_owned()),
+            ],
+            Some(0),
+            window,
+            cx,
+        );
         let mut page = Self {
             app_state,
             snapshot: None,
@@ -370,7 +407,12 @@ impl ConnectorsPage {
             .map(|path| path.display().to_string())
             .unwrap_or_default();
         set_input_text(&self.browser_path, browser_path, cx);
-        set_input_text(&self.search_provider, view.web_search.provider.clone(), cx);
+        let provider_index = match view.web_search.provider.as_str() {
+            "deepseek" => 1,
+            "tavily" => 2,
+            _ => 0,
+        };
+        set_select_choice(&self.search_provider, provider_index, cx);
         set_input_text(
             &self.search_max,
             view.web_search.max_results.to_string(),
@@ -387,7 +429,12 @@ impl ConnectorsPage {
             view.web_fetch.timeout_ms.to_string(),
             cx,
         );
-        set_input_text(&self.fetch_network, view.web_fetch.network.clone(), cx);
+        let network_index = if view.web_fetch.network == "system_proxy" {
+            1
+        } else {
+            0
+        };
+        set_select_choice(&self.fetch_network, network_index, cx);
     }
 
     fn apply(&mut self, command: app::ConnectorSettingsCommand, cx: &mut Context<Self>) {
@@ -463,7 +510,7 @@ impl ConnectorsPage {
                             ),
                         cx,
                     )),
-                520.,
+                460.,
                 window,
                 cx,
             )
@@ -976,8 +1023,14 @@ impl Render for ConnectorsPage {
             ))
             .child(field(
                 t!("connectors.web_search.provider"),
-                input_field(&self.search_provider, true, false, window, cx)
-                    .aria_label(t!("connectors.web_search.provider").into_owned()),
+                select_style(
+                    Select::new(&self.search_provider)
+                        .w_full()
+                        .accessibility_label(t!("connectors.web_search.provider").into_owned()),
+                    control_size(cx),
+                    true,
+                    cx,
+                ),
                 cx,
             ))
             .child(
@@ -1051,7 +1104,12 @@ impl Render for ConnectorsPage {
                             let tavily = this.search_tavily_key.read(cx).value().to_string();
                             this.apply(
                                 app::ConnectorSettingsCommand::ReplaceWebSearch {
-                                    provider: this.search_provider.read(cx).value().to_string(),
+                                    provider: this
+                                        .search_provider
+                                        .read(cx)
+                                        .selected_value()
+                                        .cloned()
+                                        .unwrap_or_else(|| "duckduckgo".to_owned()),
                                     max_results,
                                     timeout_ms,
                                     deepseek_api_key: (!deepseek.is_empty()).then_some(deepseek),
@@ -1093,8 +1151,14 @@ impl Render for ConnectorsPage {
             )
             .child(field(
                 t!("connectors.web_fetch.network"),
-                input_field(&self.fetch_network, true, false, window, cx)
-                    .aria_label(t!("connectors.web_fetch.network").into_owned()),
+                select_style(
+                    Select::new(&self.fetch_network)
+                        .w_full()
+                        .accessibility_label(t!("connectors.web_fetch.network").into_owned()),
+                    control_size(cx),
+                    true,
+                    cx,
+                ),
                 cx,
             ))
             .child(caption(
@@ -1124,7 +1188,12 @@ impl Render for ConnectorsPage {
                                 app::ConnectorSettingsCommand::ReplaceWebFetch {
                                     max_chars,
                                     timeout_ms,
-                                    network: this.fetch_network.read(cx).value().to_string(),
+                                    network: this
+                                        .fetch_network
+                                        .read(cx)
+                                        .selected_value()
+                                        .cloned()
+                                        .unwrap_or_else(|| "direct".to_owned()),
                                 },
                                 cx,
                             );

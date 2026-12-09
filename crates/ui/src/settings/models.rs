@@ -13,11 +13,29 @@ use theme::{AppTheme, TypographyRole};
 
 use crate::design::{action_button, clickable, dialog_footer, typography};
 use crate::settings::{
-    caption, card_header, card_row, card_rows, detail_pane, detail_row, field_label, input_field,
-    modal_title, narrow_card, page_header, settings_card, styled_alert, styled_dialog, table_head,
-    table_head_cell, table_row, table_surface, textarea_field, two_column_field,
+    caption, card_header, card_row, card_rows, detail_pane, detail_pane_stacked, detail_row,
+    field_label, input_field, modal_title, narrow_card, page_header, settings_card, styled_alert,
+    styled_dialog, table_head, table_head_cell, table_row, table_surface, textarea_field,
+    two_column_field,
 };
 use crate::state::{AppState, ErrorCenter};
+
+const TEXT_PROVIDER_COLUMN: Pixels = px(120.);
+const TEXT_CONTEXT_COLUMN: Pixels = px(80.);
+const TEXT_MAX_OUTPUT_COLUMN: Pixels = px(80.);
+const TEXT_REASONING_COLUMN: Pixels = px(130.);
+const MEDIA_PROVIDER_COLUMN: Pixels = px(120.);
+const MEDIA_TYPE_COLUMN: Pixels = px(100.);
+const MEDIA_STATUS_COLUMN: Pixels = px(100.);
+const TABLE_DETAIL_MIN_WINDOW: Pixels = px(1240.);
+
+fn detail_container(cx: &App, stacked: bool) -> Div {
+    if stacked {
+        detail_pane_stacked(cx)
+    } else {
+        detail_pane(cx)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HeaderProblem {
@@ -1324,25 +1342,25 @@ impl TextModelsPage {
                     )
                     .child(
                         div()
-                            .w(px(140.))
+                            .w(TEXT_PROVIDER_COLUMN)
                             .flex_shrink_0()
                             .child(caption(config.label.clone(), cx)),
                     )
                     .child(
                         div()
-                            .w(px(96.))
+                            .w(TEXT_CONTEXT_COLUMN)
                             .flex_shrink_0()
                             .child(caption(optional_tokens_label(model.context_window), cx)),
                     )
                     .child(
                         div()
-                            .w(px(96.))
+                            .w(TEXT_MAX_OUTPUT_COLUMN)
                             .flex_shrink_0()
                             .child(caption(optional_tokens_label(model.max_output_tokens), cx)),
                     )
                     .child(
                         div()
-                            .w(px(150.))
+                            .w(TEXT_REASONING_COLUMN)
                             .flex_shrink_0()
                             .child(caption(reasoning_summary(&model.reasoning_efforts), cx)),
                     ),
@@ -1353,19 +1371,19 @@ impl TextModelsPage {
                 table_head(cx)
                     .child(table_head_cell(None, true, cx).child(t!("models.text.table.model")))
                     .child(
-                        table_head_cell(Some(px(120.)), false, cx)
+                        table_head_cell(Some(TEXT_PROVIDER_COLUMN), false, cx)
                             .child(t!("models.text.table.provider")),
                     )
                     .child(
-                        table_head_cell(Some(px(80.)), false, cx)
+                        table_head_cell(Some(TEXT_CONTEXT_COLUMN), false, cx)
                             .child(t!("models.text.table.context")),
                     )
                     .child(
-                        table_head_cell(Some(px(80.)), false, cx)
+                        table_head_cell(Some(TEXT_MAX_OUTPUT_COLUMN), false, cx)
                             .child(t!("models.text.table.max_output")),
                     )
                     .child(
-                        table_head_cell(Some(px(130.)), false, cx)
+                        table_head_cell(Some(TEXT_REASONING_COLUMN), false, cx)
                             .child(t!("models.text.table.reasoning")),
                     ),
             )
@@ -1373,13 +1391,13 @@ impl TextModelsPage {
             .into_any_element()
     }
 
-    fn render_detail(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_detail(&self, stacked: bool, cx: &mut Context<Self>) -> AnyElement {
         let Some((entry, model)) = self.selected_model_config() else {
-            return detail_pane(cx)
+            return detail_container(cx, stacked)
                 .child(caption(t!("models.text.detail"), cx))
                 .into_any_element();
         };
-        detail_pane(cx)
+        detail_container(cx, stacked)
             .child(
                 typography(
                     div(),
@@ -1411,18 +1429,22 @@ impl TextModelsPage {
                 cx,
             ))
             .child(
-                action_button("text-model-edit", true, cx)
-                    .outline()
-                    .label(t!("models.text.edit_model"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        let model = this.selected_model_config().map(|(_, model)| model.clone());
-                        this.open_model_editor(model, window, cx);
-                    })),
+                h_flex().child(
+                    action_button("text-model-edit", true, cx)
+                        .outline()
+                        .label(t!("models.text.edit_model"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let model =
+                                this.selected_model_config().map(|(_, model)| model.clone());
+                            this.open_model_editor(model, window, cx);
+                        })),
+                ),
             )
             .into_any_element()
     }
 
-    fn render_page(&mut self, _window: &Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_page(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let stacked = window.viewport_size().width < TABLE_DETAIL_MIN_WINDOW;
         let model_count = self
             .settings
             .as_ref()
@@ -1496,6 +1518,13 @@ impl TextModelsPage {
                 )
             });
         let body = match self.selected_entry() {
+            Some(entry) if stacked => v_flex()
+                .w_full()
+                .min_w_0()
+                .gap_5()
+                .child(self.render_table(entry, cx))
+                .child(self.render_detail(true, cx))
+                .into_any_element(),
             Some(entry) => h_flex()
                 .w_full()
                 .min_w_0()
@@ -1507,7 +1536,7 @@ impl TextModelsPage {
                         .min_w_0()
                         .child(self.render_table(entry, cx)),
                 )
-                .child(self.render_detail(cx))
+                .child(self.render_detail(false, cx))
                 .into_any_element(),
             None => narrow_card(cx)
                 .items_start()
@@ -2060,18 +2089,18 @@ impl MediaModelsPage {
                     )
                     .child(
                         div()
-                            .w(px(140.))
+                            .w(MEDIA_PROVIDER_COLUMN)
                             .flex_shrink_0()
                             .child(caption(entry.descriptor().label.clone(), cx)),
                     )
                     .child(
                         div()
-                            .w(px(100.))
+                            .w(MEDIA_TYPE_COLUMN)
                             .flex_shrink_0()
                             .child(caption(media_type_label(media_type), cx)),
                     )
                     .child(
-                        div().w(px(100.)).flex_shrink_0().child(
+                        div().w(MEDIA_STATUS_COLUMN).flex_shrink_0().child(
                             caption(
                                 if ready {
                                     t!("models.media.status_ready")
@@ -2096,14 +2125,16 @@ impl MediaModelsPage {
                 table_head(cx)
                     .child(table_head_cell(None, true, cx).child(t!("models.text.table.model")))
                     .child(
-                        table_head_cell(Some(px(120.)), false, cx)
+                        table_head_cell(Some(MEDIA_PROVIDER_COLUMN), false, cx)
                             .child(t!("models.text.table.provider")),
                     )
                     .child(
-                        table_head_cell(Some(px(100.)), false, cx).child(t!("models.media.type")),
+                        table_head_cell(Some(MEDIA_TYPE_COLUMN), false, cx)
+                            .child(t!("models.media.type")),
                     )
                     .child(
-                        table_head_cell(Some(px(100.)), false, cx).child(t!("models.media.status")),
+                        table_head_cell(Some(MEDIA_STATUS_COLUMN), false, cx)
+                            .child(t!("models.media.status")),
                     ),
             )
             .when(visible_rows == 0, |table| {
@@ -2118,12 +2149,12 @@ impl MediaModelsPage {
             .into_any_element()
     }
 
-    fn render_detail(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_detail(&self, stacked: bool, cx: &mut Context<Self>) -> AnyElement {
         let Some(settings) = self.settings.as_ref() else {
             return v_flex().into_any_element();
         };
         let Some((provider, model_id)) = self.selected_model.as_ref() else {
-            return detail_pane(cx)
+            return detail_container(cx, stacked)
                 .child(caption(t!("models.media.select_model"), cx))
                 .into_any_element();
         };
@@ -2149,7 +2180,7 @@ impl MediaModelsPage {
             .as_ref()
             .filter(|(balance_provider, _)| balance_provider == provider)
             .map(|(_, balance)| format!("{} {}", balance.balance, balance.unit));
-        detail_pane(cx)
+        detail_container(cx, stacked)
             .child(
                 typography(
                     div(),
@@ -2315,13 +2346,23 @@ impl MediaModelsPage {
                     }))
             });
         }
-        let body = h_flex()
-            .w_full()
-            .min_w_0()
-            .gap_5()
-            .items_start()
-            .child(v_flex().flex_1().min_w_0().child(self.render_table(cx)))
-            .child(self.render_detail(cx));
+        let stacked = window.viewport_size().width < TABLE_DETAIL_MIN_WINDOW;
+        let body = if stacked {
+            v_flex()
+                .w_full()
+                .min_w_0()
+                .gap_5()
+                .child(self.render_table(cx))
+                .child(self.render_detail(true, cx))
+        } else {
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .gap_5()
+                .items_start()
+                .child(v_flex().flex_1().min_w_0().child(self.render_table(cx)))
+                .child(self.render_detail(false, cx))
+        };
         let legacy_card = self
             .settings
             .as_ref()

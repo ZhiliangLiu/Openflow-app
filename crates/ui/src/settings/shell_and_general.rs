@@ -752,12 +752,9 @@ impl SettingsShell {
                     })),
             );
         }
-        let accent_control = v_flex()
-            .w_full()
-            .min_w_0()
+        let accent_input = v_flex()
             .gap_1()
             .items_start()
-            .child(accent_presets)
             .child(
                 crate::settings::input_field(
                     &self.accent_hex,
@@ -775,9 +772,6 @@ impl SettingsShell {
                         .text_color(cx.global::<AppTheme>().colors.status.danger),
                 )
             });
-        let accent_control =
-            crate::settings::field_label(t!("settings.appearance.accent_custom"), cx)
-                .child(accent_control);
         let startup = switch_change(
             switch_option(
                 "appearance-startup",
@@ -816,7 +810,21 @@ impl SettingsShell {
                         false,
                         cx,
                     ))
-                    .child(card_row(settings_row(cx).child(accent_control), false, cx))
+                    .child(card_row(
+                        setting_row(t!("settings.appearance.accent"), None, accent_presets, cx),
+                        false,
+                        cx,
+                    ))
+                    .child(card_row(
+                        setting_row(
+                            t!("settings.appearance.accent_custom"),
+                            None,
+                            accent_input,
+                            cx,
+                        ),
+                        false,
+                        cx,
+                    ))
                     .child(card_row(
                         setting_row(t!("settings.appearance.startup_anim"), None, startup, cx),
                         true,
@@ -1271,9 +1279,6 @@ impl SettingsShell {
         if !self.prefs.read(cx).developer_unlocked() {
             return v_flex()
                 .w_full()
-                .py_12()
-                .items_center()
-                .justify_center()
                 .child(
                     narrow_card(cx)
                         .items_start()

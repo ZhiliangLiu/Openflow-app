@@ -202,6 +202,7 @@ pub fn table_head(cx: &App) -> Div {
         .w_full()
         .px_3()
         .py_2()
+        .gap_3()
         .bg(theme.colors.surface.raised)
         .border_b(theme.style.border.width)
         .border_color(theme.colors.border.subtle)
@@ -244,6 +245,17 @@ pub fn detail_pane(cx: &App) -> Div {
         .gap(theme.style.space.section_gap)
         .pl_6()
         .border_l(theme.style.border.width)
+        .border_color(theme.colors.border.subtle)
+}
+
+pub fn detail_pane_stacked(cx: &App) -> Div {
+    let theme = cx.global::<AppTheme>();
+    v_flex()
+        .w_full()
+        .min_w_0()
+        .gap(theme.style.space.section_gap)
+        .pt_5()
+        .border_t(theme.style.border.width)
         .border_color(theme.colors.border.subtle)
 }
 
