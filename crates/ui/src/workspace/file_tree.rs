@@ -457,14 +457,11 @@ impl LeftSidebarPanel {
         let title = t!("file_tree.rename.title", name = name).into_owned();
         let panel = cx.entity();
         let source = source.to_owned();
-        window.open_app_dialog(cx, move |window, cx| {
+        let focus_input = input.clone();
+        window.open_app_dialog(cx, move |_, cx| {
             let input = input.clone();
             let panel = panel.clone();
             let source = source.clone();
-            input.update(cx, |state, cx| {
-                state.focus_handle(cx).focus(window, cx);
-            });
-            let focused = input.read(cx).focus_handle(cx).is_focused(window);
             let size = cx.global::<AppTheme>().style.default_size;
             AppDialog::new("file-tree-rename")
                 .size(DialogSize::Small)
@@ -474,14 +471,7 @@ impl LeftSidebarPanel {
                         .cancel(t!("shell.action.cancel"))
                         .primary(t!("doc.action.save")),
                 )
-                .child(input_style(
-                    Input::new(&input),
-                    size,
-                    true,
-                    focused,
-                    false,
-                    cx,
-                ))
+                .child(input_style(Input::new(&input), size, true, true, false, cx))
                 .on_confirm(move |_, _, cx| {
                     let name = input.read(cx).value().trim().to_owned();
                     if name.is_empty() {
@@ -490,6 +480,9 @@ impl LeftSidebarPanel {
                     panel.update(cx, |this, cx| this.rename_entry(&source, &name, cx));
                     true
                 })
+        });
+        window.on_next_frame(move |window, cx| {
+            focus_input.read(cx).focus_handle(cx).focus(window, cx);
         });
     }
 
@@ -950,7 +943,7 @@ fn file_row_menu(
         let panel = panel.clone();
         let path = path.clone();
         AppMenuItem::new(t!("file_tree.action.rename"))
-            .icon(IconName::Pencil)
+            .icon(IconName::SquarePen)
             .action(Box::new(RenameEntry))
             .on_select(move |_, window, cx| {
                 panel.update(cx, |this, cx| this.start_rename(&path, window, cx));

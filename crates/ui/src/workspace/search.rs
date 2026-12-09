@@ -7,7 +7,7 @@ use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{Icon, Sizable};
+use gpui_kit::component::{Icon, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
@@ -335,12 +335,7 @@ impl ProjectSearchPanel {
     }
 }
 
-fn result_row(
-    _index: usize,
-    row: &SearchRow,
-    panel: Entity<ProjectSearchPanel>,
-    cx: &mut App,
-) -> AnyElement {
+fn result_row(row: &SearchRow, panel: Entity<ProjectSearchPanel>, cx: &mut App) -> AnyElement {
     let theme = cx.global::<AppTheme>().clone();
     let muted = theme.colors.text.muted;
     match row {
@@ -356,46 +351,29 @@ fn result_row(
             } else {
                 concept(Concept::Document)
             };
-            h_flex()
-                .id(SharedString::from(format!("search-file-row-{path}")))
-                .w_full()
-                .gap_2()
-                .px_2()
-                .py_1()
-                .items_center()
-                .bg(theme.colors.surface.sunken)
-                .when(*selected, |row| {
-                    row.bg(theme
-                        .colors
-                        .surface
-                        .sunken
-                        .blend(theme.colors.state.selected))
-                })
-                .child(
-                    Checkbox::new(SharedString::from(format!("search-file-check-{path}")))
-                        .checked(*selected)
-                        .accessibility_label(path.clone())
-                        .on_click({
-                            let panel = panel.clone();
-                            move |checked, _, cx| {
-                                panel.update(cx, |panel, cx| {
-                                    panel.toggle_file(file_index, *checked, cx);
-                                });
-                            }
-                        }),
+            Row::new(SharedString::from(format!("search-file-row-{path}")))
+                .with_size(Size::Small)
+                .leading(
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Checkbox::new(SharedString::from(format!("search-file-check-{path}")))
+                                .checked(*selected)
+                                .accessibility_label(path.clone())
+                                .on_click({
+                                    let panel = panel.clone();
+                                    move |checked, _, cx| {
+                                        panel.update(cx, |panel, cx| {
+                                            panel.toggle_file(file_index, *checked, cx);
+                                        });
+                                    }
+                                }),
+                        )
+                        .child(Icon::new(icon).small().text_color(muted)),
                 )
-                .child(Icon::new(icon).small().text_color(muted))
-                .child(
-                    typography(
-                        Label::new(path.clone()),
-                        TypographyRole::Control,
-                        theme.style.default_size,
-                        cx,
-                    )
-                    .truncate()
-                    .flex_1(),
-                )
-                .child(
+                .label(path.clone())
+                .trailing(
                     typography(
                         Label::new(localize_count("doc.search.matches", *match_count)),
                         TypographyRole::Caption,
@@ -404,6 +382,7 @@ fn result_row(
                     )
                     .text_color(muted),
                 )
+                .selected(*selected)
                 .into_any_element()
         }
         SearchRow::Match {
@@ -627,9 +606,8 @@ impl Render for ProjectSearchPanel {
                                 move |range, _, cx| {
                                     range
                                         .filter_map(|index| {
-                                            rows.get(index).map(|row| {
-                                                result_row(index, row, panel.clone(), cx)
-                                            })
+                                            rows.get(index)
+                                                .map(|row| result_row(row, panel.clone(), cx))
                                         })
                                         .collect::<Vec<AnyElement>>()
                                 },

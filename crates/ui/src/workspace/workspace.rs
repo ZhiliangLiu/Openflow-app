@@ -7,7 +7,7 @@ use gpui_kit::component::label::Label;
 use gpui_kit::component::resizable::ResizableState;
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tag::{Tag, TagVariant};
-use gpui_kit::component::{Disableable, Icon, Selectable, Sizable, Size};
+use gpui_kit::component::{Disableable, Icon, Selectable, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
@@ -86,6 +86,7 @@ pub struct WorkspaceShell {
     left: Entity<LeftSidebarPanel>,
     search: Entity<ProjectSearchPanel>,
     task_center: Entity<TaskCenterPopover>,
+    compact_open: Option<Side>,
     show_search: bool,
     run_task: Option<app::TaskHandle<app::CanvasRunOutput>>,
     error: Option<app::AppError>,
@@ -128,6 +129,7 @@ impl WorkspaceShell {
             left,
             search,
             task_center,
+            compact_open: None,
             show_search: false,
             run_task: None,
             error: None,
@@ -183,7 +185,11 @@ impl WorkspaceShell {
             .push(cx.observe_window_bounds(window, |this, window, cx| {
                 let width = window.viewport_size().width;
                 if width != this.viewport_width {
+                    let was_compact = this.is_compact();
                     this.viewport_width = width;
+                    if was_compact != this.is_compact() {
+                        this.compact_open = None;
+                    }
                     this.reset_columns(cx);
                 }
             }));
@@ -340,19 +346,29 @@ impl WorkspaceShell {
     }
 
     pub fn toggle_left_panel(&mut self, cx: &mut Context<Self>) {
-        self.layout.left_collapsed = !self.layout.left_collapsed;
-        if !self.layout.left_collapsed && self.is_compact() {
-            self.layout.right_collapsed = true;
+        if self.is_compact() {
+            self.compact_open = match self.compact_open {
+                Some(Side::Left) => None,
+                Some(Side::Right) | None => Some(Side::Left),
+            };
+            self.reset_columns(cx);
+            return;
         }
+        self.layout.left_collapsed = !self.layout.left_collapsed;
         self.persist_layout(cx);
         self.reset_columns(cx);
     }
 
     pub fn toggle_right_panel(&mut self, cx: &mut Context<Self>) {
-        self.layout.right_collapsed = !self.layout.right_collapsed;
-        if !self.layout.right_collapsed && self.is_compact() {
-            self.layout.left_collapsed = true;
+        if self.is_compact() {
+            self.compact_open = match self.compact_open {
+                Some(Side::Right) => None,
+                Some(Side::Left) | None => Some(Side::Right),
+            };
+            self.reset_columns(cx);
+            return;
         }
+        self.layout.right_collapsed = !self.layout.right_collapsed;
         self.persist_layout(cx);
         self.reset_columns(cx);
     }
@@ -362,12 +378,10 @@ impl WorkspaceShell {
     }
 
     fn dismiss_side_panel(&mut self, side: Side, cx: &mut Context<Self>) {
-        match side {
-            Side::Left => self.layout.left_collapsed = true,
-            Side::Right => self.layout.right_collapsed = true,
+        if self.compact_open == Some(side) {
+            self.compact_open = None;
+            self.reset_columns(cx);
         }
-        self.persist_layout(cx);
-        self.reset_columns(cx);
     }
 
     pub fn open_target(
@@ -1102,12 +1116,10 @@ impl WorkspaceShell {
             }
         });
         let mut container = div().relative().size_full().child(split);
-        if self.is_compact() {
-            if !self.layout.left_collapsed {
-                container = container.child(self.compact_panel(Side::Left, cx));
-            } else if !self.layout.right_collapsed {
-                container = container.child(self.compact_panel(Side::Right, cx));
-            }
+        if self.is_compact()
+            && let Some(side) = self.compact_open
+        {
+            container = container.child(self.compact_panel(side, cx));
         }
         container.into_any_element()
     }
@@ -1399,14 +1411,7 @@ impl Render for WorkspaceShell {
                 if event.keystroke.key != "escape" || !this.is_compact() {
                     return;
                 }
-                let side = if !this.layout.left_collapsed {
-                    Some(Side::Left)
-                } else if !this.layout.right_collapsed {
-                    Some(Side::Right)
-                } else {
-                    None
-                };
-                if let Some(side) = side {
+                if let Some(side) = this.compact_open {
                     this.dismiss_side_panel(side, cx);
                     cx.stop_propagation();
                 }
@@ -1491,6 +1496,46 @@ mod tests {
                 assert_eq!(shell.layout.right_width, 530.);
             });
         }
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn compact_side_panel_opens_only_when_the_user_toggles_it(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let handle = harness.handle();
+        let (shell, window) = cx.add_window_view(|window, cx| {
+            let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
+            let prefs = cx.new(|cx| UiPreferences::new(handle, None, cx));
+            WorkspaceShell::new(app_state, prefs, window, cx)
+        });
+
+        window.update(|window, cx| {
+            window.resize(size(px(960.), px(800.)));
+            window.bounds_changed(cx);
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+            assert!(window.try_find("workspace-left-overlay").is_none());
+            shell.update(cx, |shell, cx| shell.toggle_left_panel(cx));
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+            assert!(window.try_find("workspace-left-overlay").is_some());
+            shell.update(cx, |shell, cx| shell.toggle_left_panel(cx));
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+            assert!(window.try_find("workspace-left-overlay").is_none());
+        });
+
         runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 
