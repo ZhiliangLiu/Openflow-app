@@ -1175,11 +1175,11 @@ fn extension_of(path: &str) -> String {
     }
 }
 
-fn is_canvas_path(path: &str) -> bool {
+pub(crate) fn is_canvas_path(path: &str) -> bool {
     path.to_lowercase().ends_with(".json")
 }
 
-fn is_document_path(path: &str) -> bool {
+pub(crate) fn is_document_path(path: &str) -> bool {
     matches!(extension_of(path).as_str(), "md" | "markdown" | "txt")
 }
 

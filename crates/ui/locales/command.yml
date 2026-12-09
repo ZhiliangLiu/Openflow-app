@@ -32,6 +32,12 @@ command.truncated_10000:
 command.footer.hints:
   en: '↑↓ Select · ↵ Open · Esc Close'
   zh-CN: '↑↓ 选择 · ↵ 打开 · Esc 关闭'
+command.files.no_project:
+  en: 'Open a project to search its files'
+  zh-CN: '打开项目后即可搜索文件'
+command.files.loading:
+  en: 'Reading project files…'
+  zh-CN: '正在读取项目文件…'
 command.empty:
   en: 'No matching results'
   zh-CN: '没有匹配的结果'

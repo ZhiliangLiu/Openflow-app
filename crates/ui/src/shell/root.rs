@@ -550,12 +550,22 @@ impl AppShell {
             prefs.set_system_mode(resolved_mode(window.appearance()), cx);
         });
         let mut subscriptions = vec![
-            cx.subscribe(
+            cx.subscribe_in(
                 &palette,
-                |this, _, action: &PaletteAction, cx| match action {
+                window,
+                |this, _, action: &PaletteAction, window, cx| match action {
                     PaletteAction::Navigate(route) => this.navigate(*route, cx),
                     PaletteAction::OpenProject(directory) => {
                         this.open_project_directory(directory.clone(), cx);
+                    }
+                    PaletteAction::OpenFile(target) => {
+                        this.navigate(Route::Workspace, cx);
+                        this.route_view(window, cx);
+                        if let Some(workspace) = &this.workspace {
+                            workspace.update(cx, |workspace, cx| {
+                                workspace.open_target(target.clone(), false, window, cx);
+                            });
+                        }
                     }
                 },
             ),
