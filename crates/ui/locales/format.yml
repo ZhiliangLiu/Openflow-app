@@ -1,0 +1,112 @@
+_version: 2
+format.percentage:
+  en: '%{value}%'
+  zh-CN: '%{value}%'
+format.size.bytes:
+  en: '%{value} B'
+  zh-CN: '%{value} B'
+format.size.kb:
+  en: '%{value} KB'
+  zh-CN: '%{value} KB'
+format.size.mb:
+  en: '%{value} MB'
+  zh-CN: '%{value} MB'
+format.size.gb:
+  en: '%{value} GB'
+  zh-CN: '%{value} GB'
+format.dimensions:
+  en: '%{width} × %{height}'
+  zh-CN: '%{width} × %{height}'
+format.aspect_ratio:
+  en: '%{width}:%{height}'
+  zh-CN: '%{width}:%{height}'
+format.media_duration.minutes_seconds:
+  en: '%{minutes}:%{seconds}'
+  zh-CN: '%{minutes}:%{seconds}'
+format.media_duration.hours:
+  en: '%{hours}:%{minutes}:%{seconds}'
+  zh-CN: '%{hours}:%{minutes}:%{seconds}'
+format.elapsed.seconds:
+  en: '%{count} s'
+  zh-CN: '%{count} 秒'
+format.elapsed.minutes_seconds:
+  en: '%{minutes} min %{seconds} s'
+  zh-CN: '%{minutes} 分 %{seconds} 秒'
+format.relative.just_now:
+  en: 'just now'
+  zh-CN: '刚刚'
+format.relative.minutes:
+  en: '%{count} min ago'
+  zh-CN: '%{count} 分钟前'
+format.relative.hours:
+  en: '%{count} h ago'
+  zh-CN: '%{count} 小时前'
+format.relative.days:
+  en: '%{count} d ago'
+  zh-CN: '%{count} 天前'
+format.date.month_day:
+  en: '%{month} %{day}'
+  zh-CN: '%{month}月%{day}日'
+format.date.year_month_day:
+  en: '%{month} %{day}, %{year}'
+  zh-CN: '%{year}年%{month}月%{day}日'
+format.date.time:
+  en: '%{date}, %{time}'
+  zh-CN: '%{date} %{time}'
+format.month.1:
+  en: 'Jan'
+  zh-CN: '1'
+format.month.2:
+  en: 'Feb'
+  zh-CN: '2'
+format.month.3:
+  en: 'Mar'
+  zh-CN: '3'
+format.month.4:
+  en: 'Apr'
+  zh-CN: '4'
+format.month.5:
+  en: 'May'
+  zh-CN: '5'
+format.month.6:
+  en: 'Jun'
+  zh-CN: '6'
+format.month.7:
+  en: 'Jul'
+  zh-CN: '7'
+format.month.8:
+  en: 'Aug'
+  zh-CN: '8'
+format.month.9:
+  en: 'Sep'
+  zh-CN: '9'
+format.month.10:
+  en: 'Oct'
+  zh-CN: '10'
+format.month.11:
+  en: 'Nov'
+  zh-CN: '11'
+format.month.12:
+  en: 'Dec'
+  zh-CN: '12'
+format.cost.amount:
+  en: '%{currency}%{amount}'
+  zh-CN: '%{currency}%{amount}'
+format.cost.estimate:
+  en: '~%{amount}'
+  zh-CN: '约 %{amount}'
+format.tokens.count:
+  en: '%{value}'
+  zh-CN: '%{value}'
+format.tokens.magnitude:
+  en: '%{value}k'
+  zh-CN: '%{value}k'
+format.frame_rate:
+  en: '%{value} fps'
+  zh-CN: '%{value} fps'
+format.sample_rate.hz:
+  en: '%{value} Hz'
+  zh-CN: '%{value} Hz'
+format.sample_rate.khz:
+  en: '%{value} kHz'
+  zh-CN: '%{value} kHz'
