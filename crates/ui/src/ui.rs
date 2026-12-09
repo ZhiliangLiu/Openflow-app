@@ -3,6 +3,7 @@ pub mod assets;
 pub mod bench_fixtures;
 pub mod canvas;
 pub mod cli;
+pub mod design;
 pub mod document;
 pub mod home;
 pub mod i18n;

@@ -1,6 +1,23 @@
 use gpui_kit::Hsla;
 use gpui_kit::Rgba;
 
+pub(crate) fn composite_over(background: Hsla, foreground: Hsla) -> Hsla {
+    let background: Rgba = background.into();
+    let foreground: Rgba = foreground.into();
+    let background_alpha = background.a * (1. - foreground.a);
+    let alpha = foreground.a + background_alpha;
+    if alpha == 0. {
+        return foreground.into();
+    }
+    Rgba {
+        r: (foreground.r * foreground.a + background.r * background_alpha) / alpha,
+        g: (foreground.g * foreground.a + background.g * background_alpha) / alpha,
+        b: (foreground.b * foreground.a + background.b * background_alpha) / alpha,
+        a: alpha,
+    }
+    .into()
+}
+
 pub(crate) fn parse_hex_color(text: &str) -> Option<Rgba> {
     let digits = text.strip_prefix('#')?;
     if !matches!(digits.len(), 6 | 8) || !digits.chars().all(|digit| digit.is_ascii_hexdigit()) {
