@@ -98,6 +98,12 @@ canvas.add_node.created_unconnected:
 canvas.selection.count:
   en: '%{count} selected'
   zh-CN: '选中 %{count} 个节点'
+canvas.selection.hold_delete_node:
+  en: 'Hold to delete %{count} node'
+  zh-CN: '按住删除 %{count} 个节点'
+canvas.selection.hold_delete_nodes:
+  en: 'Hold to delete %{count} nodes'
+  zh-CN: '按住删除 %{count} 个节点'
 canvas.selection.run_node:
   en: 'This node only'
   zh-CN: '仅此节点'
