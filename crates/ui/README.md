@@ -6,7 +6,7 @@ Desktop UI crate for Openflow built with GPUI and GPUI Kit.
 
 `ui_snapshot` renders every Openflow route inside a fixed 1280×800 GPUI window using an isolated temporary data directory and saves deterministic PNG screenshots for visual review and regression checks. It never reads or modifies real user data.
 
-Running the tool requires a GPU-capable desktop session because GPUI opens a real window and renders through the platform GPU backend, but it does not require macOS screen-recording permission because frames are read directly from GPUI's in-process renderer (`Window::render_to_image`).
+The tool runs the real app state inside GPUI's `HeadlessAppContext`: text is shaped by the platform text system and frames are rendered off screen (Metal on macOS, wgpu on Linux), so it needs neither a display server nor screen-recording permission. It works on macOS and Linux; on Linux without a GPU, Mesa's lavapipe software Vulkan driver is enough. Windows is not supported yet because GPUI has no headless renderer there. Install CJK fonts (for example `fonts-noto-cjk`) on Linux, or `zh-CN` captures show missing glyphs.
 
 ### Usage
 
