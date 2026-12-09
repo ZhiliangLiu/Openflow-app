@@ -1,4 +1,56 @@
+use std::path::Path;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::SystemTime;
+
+use chrono::{DateTime, Local, TimeZone};
+
 use crate::shell::root::{Route, SettingsSection};
+
+static SNAPSHOT_NOW: AtomicI64 = AtomicI64::new(i64::MIN);
+static SNAPSHOT_STORAGE_PATH: OnceLock<String> = OnceLock::new();
+
+pub fn snapshot_pin_clock() {
+    if let Some(datetime) = Local.with_ymd_and_hms(2026, 1, 15, 10, 0, 0).single() {
+        SNAPSHOT_NOW.store(datetime.timestamp(), Ordering::Relaxed);
+    }
+}
+
+pub fn snapshot_pin_storage_path(path: impl Into<String>) {
+    if SNAPSHOT_STORAGE_PATH.set(path.into()).is_err() {
+        logging::warn!("snapshot storage path already pinned");
+    }
+}
+
+pub fn snapshot_now_millis() -> u64 {
+    u64::try_from(snapshot_local_now().timestamp_millis()).unwrap_or_default()
+}
+
+pub(crate) fn snapshot_local_now() -> DateTime<Local> {
+    let pinned = SNAPSHOT_NOW.load(Ordering::Relaxed);
+    if pinned != i64::MIN
+        && let Some(datetime) = DateTime::from_timestamp(pinned, 0)
+    {
+        return datetime.with_timezone(&Local);
+    }
+    Local::now()
+}
+
+pub(crate) fn snapshot_storage_display(path: &Path) -> String {
+    SNAPSHOT_STORAGE_PATH
+        .get()
+        .cloned()
+        .unwrap_or_else(|| path.display().to_string())
+}
+
+pub(crate) fn snapshot_log_time(time: SystemTime) -> String {
+    if SNAPSHOT_NOW.load(Ordering::Relaxed) != i64::MIN {
+        return snapshot_local_now().format("%Y-%m-%d %H:%M:%S").to_string();
+    }
+    DateTime::<Local>::from(time)
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SnapshotOverlay {

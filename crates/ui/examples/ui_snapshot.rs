@@ -3,10 +3,11 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use app::test_support::TestAppHarness;
+use app::test_support::{ScriptedMediaProvider, TestAppHarness};
 use app::{
     AppError, AppHandle, CanvasCommand, ModelConfig, NewConnection, NewProject, NodeId, Point,
-    Protocol, ProviderConfig, Settings, TextProviderChange, Viewport, WorkspacePath,
+    Protocol, ProviderConfig, ProviderDescriptor, ProviderModel, ProviderModelType, Settings,
+    SettingsPatch, TextProviderChange, Viewport, WorkspacePath,
 };
 use gpui_kit::component::WindowExt;
 use gpui_kit::{
@@ -14,7 +15,7 @@ use gpui_kit::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, SharedString, TitlebarOptions,
     WindowBounds, WindowOptions, point, px, size,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use theme::{AppearanceMode, ResolvedMode};
 use ui::assets::{AppAssets, window_icon};
 use ui::i18n::LocalePreference;
@@ -61,10 +62,18 @@ const NODE_VIDEO_ID: &str = "node-video";
 const NODE_AUDIO_ID: &str = "node-audio";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FixtureState {
+    Plain,
+    DeveloperUnlocked,
+    LogsSeeded,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct RouteSpec {
     route: Route,
     slug: &'static str,
     aliases: &'static [&'static str],
+    fixture: FixtureState,
 }
 
 const ROUTE_SPECS: &[RouteSpec] = &[
@@ -72,86 +81,115 @@ const ROUTE_SPECS: &[RouteSpec] = &[
         route: Route::Welcome,
         slug: "welcome",
         aliases: &[],
+        fixture: FixtureState::Plain,
     },
     RouteSpec {
         route: Route::Home,
         slug: "home",
         aliases: &[],
+        fixture: FixtureState::Plain,
     },
     RouteSpec {
         route: Route::Projects,
         slug: "projects",
         aliases: &[],
+        fixture: FixtureState::Plain,
     },
     RouteSpec {
         route: Route::Assets,
         slug: "assets",
         aliases: &[],
+        fixture: FixtureState::Plain,
     },
     RouteSpec {
         route: Route::Plugins,
         slug: "plugins",
         aliases: &[],
+        fixture: FixtureState::Plain,
     },
     RouteSpec {
         route: Route::TrumanMap,
         slug: "truman-map",
         aliases: &["trumanmap"],
+        fixture: FixtureState::Plain,
     },
     RouteSpec {
         route: Route::Workspace,
         slug: "workspace",
         aliases: &[],
+        fixture: FixtureState::Plain,
     },
     RouteSpec {
         route: Route::Settings(SettingsSection::General),
         slug: "settings-general",
         aliases: &[],
+        fixture: FixtureState::Plain,
     },
     RouteSpec {
         route: Route::Settings(SettingsSection::TextModels),
         slug: "settings-text-models",
         aliases: &["settings-textmodels"],
+        fixture: FixtureState::Plain,
     },
     RouteSpec {
         route: Route::Settings(SettingsSection::MediaModels),
         slug: "settings-media-models",
         aliases: &["settings-mediamodels"],
+        fixture: FixtureState::Plain,
     },
     RouteSpec {
         route: Route::Settings(SettingsSection::Appearance),
         slug: "settings-appearance",
         aliases: &[],
+        fixture: FixtureState::Plain,
     },
     RouteSpec {
         route: Route::Settings(SettingsSection::Personalization),
         slug: "settings-personalization",
         aliases: &[],
+        fixture: FixtureState::Plain,
     },
     RouteSpec {
         route: Route::Settings(SettingsSection::Connectors),
         slug: "settings-connectors",
         aliases: &[],
+        fixture: FixtureState::Plain,
     },
     RouteSpec {
         route: Route::Settings(SettingsSection::Plugins),
         slug: "settings-plugins",
         aliases: &[],
+        fixture: FixtureState::Plain,
     },
     RouteSpec {
         route: Route::Settings(SettingsSection::Developer),
         slug: "settings-developer",
         aliases: &[],
+        fixture: FixtureState::Plain,
     },
     RouteSpec {
         route: Route::Settings(SettingsSection::Logs),
         slug: "settings-logs",
         aliases: &[],
+        fixture: FixtureState::Plain,
     },
     RouteSpec {
         route: Route::Settings(SettingsSection::About),
         slug: "settings-about",
         aliases: &[],
+        fixture: FixtureState::Plain,
+    },
+    RouteSpec {
+        route: Route::Settings(SettingsSection::Developer),
+        slug: "settings-developer-unlocked",
+        aliases: &[],
+        fixture: FixtureState::DeveloperUnlocked,
+    },
+    RouteSpec {
+        route: Route::Settings(SettingsSection::Logs),
+        slug: "settings-logs-seeded",
+        aliases: &["settings-logsfixture"],
+        fixture: FixtureState::LogsSeeded,
     },
 ];
 
@@ -164,15 +202,15 @@ struct WindowSize {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct SnapshotOptions {
     output_directory: PathBuf,
-    routes: Vec<Route>,
+    routes: Vec<RouteSpec>,
     overlays: Vec<SnapshotOverlay>,
     modes: Vec<ResolvedMode>,
     locale: LocalePreference,
     window_size: WindowSize,
 }
 
-fn default_routes() -> Vec<Route> {
-    ROUTE_SPECS.iter().map(|spec| spec.route).collect()
+fn default_routes() -> Vec<RouteSpec> {
+    ROUTE_SPECS.to_vec()
 }
 
 fn default_overlays() -> Vec<SnapshotOverlay> {
@@ -204,6 +242,7 @@ fn appearance_for_mode(mode: ResolvedMode) -> AppearanceMode {
     }
 }
 
+#[cfg(test)]
 fn settings_section_slug(section: SettingsSection) -> &'static str {
     match section {
         SettingsSection::General => "general",
@@ -219,6 +258,7 @@ fn settings_section_slug(section: SettingsSection) -> &'static str {
     }
 }
 
+#[cfg(test)]
 fn route_slug(route: Route) -> String {
     match route {
         Route::Welcome => "welcome".to_owned(),
@@ -236,12 +276,12 @@ fn snapshot_output_path(
     output_directory: &Path,
     locale: LocalePreference,
     mode: ResolvedMode,
-    route: Route,
+    slug: &str,
 ) -> PathBuf {
     output_directory
         .join(locale_slug(locale))
         .join(mode_slug(mode))
-        .join(format!("{}.png", route_slug(route)))
+        .join(format!("{slug}.png"))
 }
 
 fn overlay_output_path(
@@ -262,24 +302,28 @@ fn normalize_token(raw: &str) -> String {
         .replace(['_', '/', ':'], "-")
 }
 
-fn parse_route_token(token: &str) -> Result<Vec<Route>, String> {
+fn parse_route_token(token: &str) -> Result<Vec<RouteSpec>, String> {
     let normalized = normalize_token(token);
     if normalized == "settings" {
         return Ok(SettingsSection::ALL
             .into_iter()
-            .map(Route::Settings)
+            .filter_map(|section| {
+                ROUTE_SPECS.iter().copied().find(|spec| {
+                    spec.route == Route::Settings(section) && spec.fixture == FixtureState::Plain
+                })
+            })
             .collect());
     }
     if let Some(spec) = ROUTE_SPECS
         .iter()
         .find(|spec| spec.slug == normalized || spec.aliases.contains(&normalized.as_str()))
     {
-        return Ok(vec![spec.route]);
+        return Ok(vec![*spec]);
     }
     Err(format!("unknown route: {token}"))
 }
 
-fn parse_routes(value: &str) -> Result<Vec<Route>, String> {
+fn parse_routes(value: &str) -> Result<Vec<RouteSpec>, String> {
     let mut routes = Vec::new();
     for item in value.split(',') {
         let trimmed = item.trim();
@@ -402,7 +446,7 @@ where
     I: IntoIterator<Item = String>,
 {
     let mut output_directory: Option<PathBuf> = None;
-    let mut routes: Option<Vec<Route>> = None;
+    let mut routes: Option<Vec<RouteSpec>> = None;
     let mut overlays: Option<Vec<SnapshotOverlay>> = None;
     let mut modes: Option<Vec<ResolvedMode>> = None;
     let mut locale = LocalePreference::ZhCn;
@@ -577,6 +621,66 @@ async fn prepare_sample_project(handle: &AppHandle, directory: &Path) -> Result<
         .await?;
     populate_sample_canvas(handle).await?;
     write_sample_document(handle).await?;
+    std::fs::create_dir_all(directory.join(".agent")).map_err(|error| {
+        AppError::builder(app::ErrorCode::from_static("app.io"))
+            .source(error)
+            .build()
+    })?;
+    Ok(())
+}
+
+fn sample_media_descriptor() -> ProviderDescriptor {
+    let mut descriptor = ProviderDescriptor::new("snapshot-media", "Snapshot Media", "1.0.0");
+    descriptor.models = vec![
+        ProviderModel::new("snapshot-image", "Snapshot Image", ProviderModelType::Image),
+        ProviderModel::new("snapshot-video", "Snapshot Video", ProviderModelType::Video),
+    ];
+    descriptor.rules = vec![json!({
+        "field": "baseUrl",
+        "titleKey": "models.text.base_url",
+        "type": "input",
+        "value": "https://media.example.invalid/v1"
+    })];
+    descriptor.supports_price = true;
+    descriptor.supports_balance = true;
+    descriptor
+}
+
+async fn pin_sample_project_timestamps(handle: &AppHandle) -> Result<(), AppError> {
+    let settings = handle.settings().await?;
+    let Some(list) = settings
+        .value("settings")
+        .and_then(|root| root.pointer("/stores/openflow.projectList/projectList"))
+        .and_then(Value::as_array)
+    else {
+        return Ok(());
+    };
+    let last_opened = ui::snapshot::snapshot_now_millis().saturating_sub(60_000);
+    let list = list
+        .iter()
+        .map(|entry| match entry {
+            Value::Object(object) => {
+                let mut object = object.clone();
+                object.insert("lastOpenedAt".to_owned(), Value::from(last_opened));
+                Value::Object(object)
+            }
+            other => other.clone(),
+        })
+        .collect();
+    handle
+        .update_settings(
+            settings.revision().clone(),
+            SettingsPatch::default().with_path(
+                vec![
+                    "settings".to_owned(),
+                    "stores".to_owned(),
+                    "openflow.projectList".to_owned(),
+                    "projectList".to_owned(),
+                ],
+                Value::Array(list),
+            ),
+        )
+        .await?;
     Ok(())
 }
 
@@ -797,23 +901,52 @@ fn hovered_cursor_style(
 fn capture_route(
     window_handle: AnyWindowHandle,
     shell: &Entity<AppShell>,
+    preferences: &Entity<UiPreferences>,
     options: &SnapshotOptions,
     mode: ResolvedMode,
-    route: Route,
+    spec: RouteSpec,
     cx: &mut HeadlessAppContext,
 ) -> Result<(), String> {
-    let slug = route_slug(route);
-    let output_path = snapshot_output_path(&options.output_directory, options.locale, mode, route);
+    let slug = spec.slug;
+    let output_path = snapshot_output_path(&options.output_directory, options.locale, mode, slug);
     reset_overlays(window_handle, cx)?;
+    if spec.fixture == FixtureState::DeveloperUnlocked {
+        cx.update(|cx| {
+            preferences.update(cx, |preferences, cx| {
+                preferences.set_developer_unlocked(true, cx);
+            });
+        });
+    }
     cx.update(|cx| {
-        shell.update(cx, |shell, cx| shell.navigate(route, cx));
+        shell.update(cx, |shell, cx| {
+            if shell.current_route() == spec.route {
+                shell.navigate(Route::Welcome, cx);
+            }
+            shell.navigate(spec.route, cx);
+        });
         cx.refresh_windows();
     });
     pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
     settle(cx, ROUTE_SETTLE_DELAY);
+    if spec.route == Route::Settings(SettingsSection::Logs) {
+        cx.update(|cx| {
+            shell.update(cx, |shell, cx| {
+                shell.snapshot_set_log_row_expanded(spec.fixture == FixtureState::LogsSeeded, cx);
+            });
+        });
+        settle(cx, FRAME_STEP_DELAY);
+    }
     cx.update(|cx| cx.refresh_windows());
     pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
-    save_capture(window_handle, &output_path, &slug, cx)
+    let result = save_capture(window_handle, &output_path, slug, cx);
+    if spec.fixture == FixtureState::DeveloperUnlocked {
+        cx.update(|cx| {
+            preferences.update(cx, |preferences, cx| {
+                preferences.set_developer_unlocked(false, cx);
+            });
+        });
+    }
+    result
 }
 
 fn capture_overlay(
@@ -895,8 +1028,16 @@ fn capture_all_snapshots(
             });
             current_mode = Some(*mode);
         }
-        for route in &options.routes {
-            capture_route(window_handle, &shell, &options, *mode, *route, cx)?;
+        for spec in &options.routes {
+            capture_route(
+                window_handle,
+                &shell,
+                &preferences,
+                &options,
+                *mode,
+                *spec,
+                cx,
+            )?;
         }
         for overlay in &options.overlays {
             capture_overlay(window_handle, &shell, &options, *mode, *overlay, cx)?;
@@ -962,13 +1103,23 @@ fn open_snapshot_window(
 }
 
 fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
+    ui::snapshot::snapshot_pin_clock();
+    ui::snapshot::snapshot_pin_storage_path("/home/openflow/.local/share/openflow");
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .map_err(|error| format!("failed to build tokio runtime: {error}"))?;
     let harness = runtime
-        .block_on(TestAppHarness::start())
+        .block_on(TestAppHarness::start_for_snapshot(
+            "off,app::snapshot_fixture=debug",
+        ))
         .map_err(|error| format!("failed to start test harness: {error:?}"))?;
+    harness.install_media_provider(Arc::new(ScriptedMediaProvider::new(
+        sample_media_descriptor(),
+    )));
+    harness
+        .seed_snapshot_logs()
+        .map_err(|error| format!("failed to seed snapshot logs: {error:?}"))?;
     let handle = harness.handle();
     let project_directory = harness.data_directory().join(SAMPLE_PROJECT_DIRECTORY);
     std::fs::create_dir_all(&project_directory).map_err(|error| {
@@ -980,6 +1131,9 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
     runtime
         .block_on(prepare_sample_project(&handle, &project_directory))
         .map_err(|error| format!("failed to prepare sample project: {error:?}"))?;
+    runtime
+        .block_on(pin_sample_project_timestamps(&handle))
+        .map_err(|error| format!("failed to pin sample project timestamps: {error:?}"))?;
     if let Err(error) = runtime.block_on(seed_sample_text_provider(&handle)) {
         eprintln!("sample text provider unavailable: {error}");
     }
@@ -1037,10 +1191,10 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::{
-        DEFAULT_WINDOW_SIZE, LocalePreference, ROUTE_SPECS, ResolvedMode, Route, SettingsSection,
-        SnapshotOverlay, WindowSize, default_modes, default_overlays, default_routes,
-        overlay_output_path, parse_arguments, parse_overlays, parse_window_size, route_slug,
-        snapshot_output_path,
+        DEFAULT_WINDOW_SIZE, FixtureState, LocalePreference, ROUTE_SPECS, ResolvedMode, Route,
+        SettingsSection, SnapshotOverlay, WindowSize, default_modes, default_overlays,
+        default_routes, overlay_output_path, parse_arguments, parse_overlays, parse_window_size,
+        route_slug, snapshot_output_path,
     };
     use std::path::{Path, PathBuf};
 
@@ -1097,7 +1251,11 @@ mod tests {
         if let Ok(options) = parsed {
             assert_eq!(options.output_directory, PathBuf::from("/tmp/snap"));
             assert_eq!(
-                options.routes,
+                options
+                    .routes
+                    .iter()
+                    .map(|spec| spec.route)
+                    .collect::<Vec<_>>(),
                 vec![
                     Route::Home,
                     Route::Projects,
@@ -1182,8 +1340,13 @@ mod tests {
             );
         }
         let mut slugs = Vec::with_capacity(ROUTE_SPECS.len());
+        let mut fixtures = 0;
         for spec in ROUTE_SPECS {
-            assert_eq!(spec.slug, route_slug(spec.route));
+            if spec.fixture == FixtureState::Plain {
+                assert_eq!(spec.slug, route_slug(spec.route));
+            } else {
+                fixtures += 1;
+            }
             assert!(
                 spec.slug
                     .chars()
@@ -1194,7 +1357,7 @@ mod tests {
         let count = slugs.len();
         slugs.sort();
         slugs.dedup();
-        assert_eq!(count, 7 + SettingsSection::ALL.len());
+        assert_eq!(count, 7 + SettingsSection::ALL.len() + fixtures);
         assert_eq!(slugs.len(), count);
     }
 
@@ -1204,7 +1367,7 @@ mod tests {
             Path::new("/tmp/snapshots"),
             LocalePreference::ZhCn,
             ResolvedMode::Dark,
-            Route::Settings(SettingsSection::TextModels),
+            "settings-text-models",
         );
         assert_eq!(
             path,

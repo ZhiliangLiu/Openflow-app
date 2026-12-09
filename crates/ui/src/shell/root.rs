@@ -785,6 +785,14 @@ impl AppShell {
         self.navigate(Route::Settings(self.last_settings_section), cx);
     }
 
+    pub fn snapshot_set_log_row_expanded(&mut self, expanded: bool, cx: &mut Context<Self>) {
+        if let Some(settings) = self.settings.as_ref() {
+            settings.update(cx, |settings, cx| {
+                settings.snapshot_set_log_row_expanded(expanded, cx);
+            });
+        }
+    }
+
     pub fn snapshot_open_overlay(
         &mut self,
         overlay: SnapshotOverlay,

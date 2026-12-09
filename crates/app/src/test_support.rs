@@ -532,15 +532,33 @@ impl TestAppHarness {
     }
 
     pub async fn start_with_ports(ports: RecordingPlatformPorts) -> Result<Self, AppError> {
+        Self::start_with_ports_and_filter(ports, None).await
+    }
+
+    pub async fn start_for_snapshot(log_filter: impl Into<String>) -> Result<Self, AppError> {
+        Self::start_with_ports_and_filter(RecordingPlatformPorts::new(), Some(log_filter.into()))
+            .await
+    }
+
+    async fn start_with_ports_and_filter(
+        ports: RecordingPlatformPorts,
+        log_filter: Option<String>,
+    ) -> Result<Self, AppError> {
         let data_directory = tempfile::tempdir().map_err(io_error)?;
         let installation_directory = tempfile::tempdir().map_err(io_error)?;
         let log_directory = data_directory.path().join("logs");
-        std::fs::create_dir_all(&log_directory).map_err(io_error)?;
+        if log_filter.is_none() {
+            std::fs::create_dir_all(&log_directory).map_err(io_error)?;
+        }
+        let mut log_config = LogConfig::new(log_directory, "test").with_stderr(false);
+        if let Some(filter) = log_filter {
+            log_config = log_config.with_filter(filter);
+        }
         let credentials = RecordingCredentialStore::new();
         let config = AppConfig::new(
             data_directory.path().to_path_buf(),
             installation_directory.path().to_path_buf(),
-            LogConfig::new(log_directory, "test").with_stderr(false),
+            log_config,
         )
         .with_credential_store(Arc::new(credentials.clone()))
         .with_update_config(UpdateConfig::development());
@@ -603,6 +621,48 @@ impl TestAppHarness {
 
     pub fn install_media_provider(&self, provider: Arc<ScriptedMediaProvider>) {
         self.handle.0.media.install_plugin(provider);
+    }
+
+    pub fn seed_snapshot_logs(&self) -> Result<(), AppError> {
+        let handle = self
+            .handle
+            .logs()
+            .handle()
+            .cloned()
+            .ok_or_else(|| app_error("app.logging_unavailable"))?;
+        let emit = |record: &dyn Fn()| {
+            record();
+            handle.flush(Duration::from_secs(2));
+        };
+        emit(
+            &|| logging::debug!(target: "app::snapshot_fixture", count = 6, "app.workspace_indexed"),
+        );
+        emit(
+            &|| logging::info!(target: "app::snapshot_fixture", count = 1, "app.project_registered"),
+        );
+        emit(&|| logging::info!(target: "app::snapshot_fixture", count = 4, "app.settings_loaded"));
+        emit(
+            &|| logging::info!(target: "app::snapshot_fixture", count = 2, "app.media_providers_ready"),
+        );
+        emit(&|| logging::warn!(target: "app::snapshot_fixture", count = 1, "app.plugin_skipped"));
+        let query = logging::LogQuery::new()
+            .with_min_level(logging::Level::TRACE)
+            .with_newest_first(true)
+            .with_limit(32);
+        for _ in 0..40 {
+            if let Ok(page) = handle.query(query.clone())
+                && page
+                    .records()
+                    .iter()
+                    .filter(|record| record.fields().iter().any(|(name, _)| name == "count"))
+                    .count()
+                    == 5
+            {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Err(app_error("app.logging_unavailable"))
     }
 
     pub async fn shutdown(mut self) -> Result<FlushOutcome, AppError> {

@@ -361,6 +361,12 @@ impl SettingsShell {
         self.current_section
     }
 
+    pub(crate) fn snapshot_set_log_row_expanded(&mut self, expanded: bool, cx: &mut Context<Self>) {
+        self.logs.update(cx, |logs, cx| {
+            logs.snapshot_set_first_row_expanded(expanded, cx)
+        });
+    }
+
     pub(crate) fn snapshot_open_overlay(
         &mut self,
         overlay: SnapshotOverlay,
@@ -1635,7 +1641,7 @@ impl SettingsShell {
                         .child(card_row(
                             setting_row(
                                 t!("settings.about.data_dir"),
-                                Some(paths.data().display().to_string()),
+                                Some(crate::snapshot::snapshot_storage_display(paths.data())),
                                 reveal,
                                 cx,
                             ),

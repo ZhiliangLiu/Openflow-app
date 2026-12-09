@@ -17,7 +17,7 @@ cargo run -p ui --example ui_snapshot -- --out /path/to/snapshots
 ### Flags
 
 - `--out <dir>` (required): destination root directory for captured PNGs.
-- `--routes <list|all|none>` (optional): comma-separated route slugs to capture (for example `home,projects,workspace,settings-text-models`, or `settings` for all settings sections). Defaults to all routes: `welcome`, `home`, `projects`, `assets`, `plugins`, `truman-map`, `workspace`, and every `settings-<section>` route.
+- `--routes <list|all|none>` (optional): comma-separated route slugs to capture (for example `home,projects,workspace,settings-text-models`, or `settings` for all settings sections). Defaults to all routes: `welcome`, `home`, `projects`, `assets`, `plugins`, `truman-map`, `workspace`, every `settings-<section>` route, `settings-developer-unlocked` and `settings-logs-seeded`.
 - `--overlays <list|all|none>` (optional): comma-separated overlay slugs to capture (see [Overlays](#overlays)). Defaults to all overlays.
 - `--modes <list>` (optional): comma-separated appearance modes (`light`, `dark`). Defaults to `light,dark`.
 - `--locale <en|zh-CN>` (optional): interface locale. Defaults to `zh-CN`.
@@ -33,7 +33,7 @@ cargo run -p ui --example ui_snapshot -- \
 
 ### Output Layout
 
-Files are written with stable kebab-case names under `<out>/<locale>/<mode>/`. Captures are deterministic except for the time-of-day greeting on Home, relative times such as "just now", and the temporary data directory shown on the About page:
+Files are written with stable kebab-case names under `<out>/<locale>/<mode>/`. Captures are deterministic: the fixture pins the local clock used by the Home greeting and project relative times, the About data directory display path, and log record timestamps. Two runs of the same arguments produce byte-identical PNGs.
 
 ```text
 <out>/
@@ -48,6 +48,8 @@ Files are written with stable kebab-case names under `<out>/<locale>/<mode>/`. C
       workspace.png
       settings-general.png
       settings-text-models.png
+      settings-developer-unlocked.png
+      settings-logs-seeded.png
       ...
       overlay-new-project.png
       overlay-command-palette.png
@@ -86,7 +88,7 @@ Overlay captures open the same dialogs, popovers and menus the app opens for a u
 
 The pointer captures use window coordinates that stay inside the sample-project layout at every supported size: the menu captures click the canvas, a node, a file tree row and a tab, and `hover-primary-button` targets the Welcome primary button, which is centered in the main area, in both `en` and `zh-CN`. `hover-primary-button` also prints the window cursor style reported by GPUI next to the written path, for example `hover-primary-button cursor_style=PointingHand`.
 
-The snapshot window is activated like a focused desktop window, so settings forms that fill their inputs through the active window show their stored values. The sample project seeds one text provider named `Snapshot Provider` with a single `Snapshot Model` entry so that the text model dialog has something to edit. Media provider dialogs are attempted but skipped in the isolated installation directory because no media provider plugins are installed there; add the plugins and rerun to capture them.
+The snapshot window is activated like a focused desktop window, so settings forms that fill their inputs through the active window show their stored values. The sample project seeds one text provider named `Snapshot Provider` with a single `Snapshot Model` entry so that the text model dialog has something to edit. It also installs a fixture media provider named `Snapshot Media` with image and video models, so both media provider dialogs can be captured. `settings-developer-unlocked` opens the Developer section with the developer preference unlocked, and `settings-logs-seeded` shows the seeded log records with the newest record expanded. Log record timestamps are pinned; the Logs page still uses the app's message redaction rules, so unregistered fixture records render as `log event`.
 
 Overlays that need injected failures or user data are not captured: canvas save-conflict, overwrite and save-copy dialogs, document conflict and reload dialogs, the asset image and video viewers, error alerts and notifications, the window close confirmation, and the personalization reload and delete-memory confirmations. The agent history sheet is listed on the toolbar but `AgentPanel::open_history_sheet` is still an empty stub, so there is no overlay to capture.
 
