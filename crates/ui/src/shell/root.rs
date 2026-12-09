@@ -172,9 +172,130 @@ pub fn brand_header(collapsed: bool, window: &Window, cx: &App) -> impl IntoElem
 }
 
 #[derive(Clone)]
+struct RecentProjectItem {
+    name: SharedString,
+    directory: PathBuf,
+    color: Hsla,
+    shell: WeakEntity<AppShell>,
+    collapsed: bool,
+}
+
+impl Collapsible for RecentProjectItem {
+    fn is_collapsed(&self) -> bool {
+        self.collapsed
+    }
+
+    fn collapsed(mut self, collapsed: bool) -> Self {
+        self.collapsed = collapsed;
+        self
+    }
+}
+
+impl SidebarItem for RecentProjectItem {
+    fn render(
+        self,
+        id: impl Into<ElementId>,
+        _window: &mut Window,
+        cx: &mut App,
+    ) -> impl IntoElement {
+        let label = self.name.clone();
+        let shell = self.shell.clone();
+        let directory = self.directory.clone();
+        h_flex()
+            .id(id)
+            .w_full()
+            .flex_shrink_0()
+            .items_center()
+            .overflow_x_hidden()
+            .gap_x_2()
+            .p_2()
+            .rounded(cx.theme().radius)
+            .text_sm()
+            .role(Role::TreeItem)
+            .aria_label(self.name.clone())
+            .hover(|this| {
+                this.bg(cx.theme().sidebar_accent.opacity(0.8))
+                    .text_color(cx.theme().sidebar_accent_foreground)
+            })
+            .when(self.collapsed, |row| row.justify_center())
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .size(px(6.0))
+                    .rounded_full()
+                    .bg(self.color),
+            )
+            .when(!self.collapsed, |row| {
+                row.h_7().child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(label),
+                )
+            })
+            .on_click(move |_, _, cx| {
+                let Some(shell) = shell.upgrade() else {
+                    logging::warn!("recent project item clicked after shell released");
+                    return;
+                };
+                shell.update(cx, |shell, cx| {
+                    shell.open_project_directory(directory.clone(), cx);
+                });
+            })
+    }
+}
+
+#[derive(Clone)]
+struct RecentProjectMenu {
+    items: Vec<RecentProjectItem>,
+    collapsed: bool,
+}
+
+impl RecentProjectMenu {
+    fn new(items: Vec<RecentProjectItem>) -> Self {
+        Self {
+            items,
+            collapsed: false,
+        }
+    }
+}
+
+impl Collapsible for RecentProjectMenu {
+    fn is_collapsed(&self) -> bool {
+        self.collapsed
+    }
+
+    fn collapsed(mut self, collapsed: bool) -> Self {
+        self.collapsed = collapsed;
+        self
+    }
+}
+
+impl SidebarItem for RecentProjectMenu {
+    fn render(
+        self,
+        id: impl Into<ElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> impl IntoElement {
+        let id = id.into();
+        v_flex().id(id.clone()).role(Role::Tree).gap_2().children(
+            self.items.into_iter().enumerate().map(|(index, item)| {
+                item.collapsed(self.collapsed)
+                    .render(format!("{}-{}", id, index), window, cx)
+                    .into_any_element()
+            }),
+        )
+    }
+}
+
+#[derive(Clone)]
 enum HomeSidebarSection {
     Navigation(Box<SidebarMenu>),
-    Recent(SidebarGroup<SidebarMenu>),
+    Recent(SidebarGroup<RecentProjectMenu>),
 }
 
 impl Collapsible for HomeSidebarSection {
@@ -734,20 +855,23 @@ impl AppShell {
         ));
         let mut sections = vec![HomeSidebarSection::Navigation(Box::new(navigation))];
         if !recent.is_empty() {
+            let shell = cx.weak_entity();
             let items = recent
                 .into_iter()
                 .map(|(name, directory)| {
                     let color = self.recent_status_color(&directory, cx);
-                    SidebarMenuItem::new(name)
-                        .icon(Icon::new(IconName::Dot).text_color(color))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_project_directory(directory.clone(), cx);
-                        }))
+                    RecentProjectItem {
+                        name: name.into(),
+                        directory,
+                        color,
+                        shell: shell.clone(),
+                        collapsed: false,
+                    }
                 })
                 .collect::<Vec<_>>();
             sections.push(HomeSidebarSection::Recent(
                 SidebarGroup::new(t!("shell.sidebar.recent").into_owned())
-                    .child(SidebarMenu::new().children(items)),
+                    .child(RecentProjectMenu::new(items)),
             ));
         }
         let collapse_label = if collapsed {

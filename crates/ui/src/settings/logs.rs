@@ -7,9 +7,7 @@ use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::empty::{
-    Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle,
-};
+use gpui_kit::component::empty::{Empty, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
@@ -767,7 +765,6 @@ impl LogsDiagnosticsPage {
     }
 
     fn render_unavailable(&self) -> AnyElement {
-        let reason = crate::i18n::localize_error(&logging_unavailable()).message;
         Empty::new()
             .header(
                 EmptyHeader::new()
@@ -776,8 +773,7 @@ impl LogsDiagnosticsPage {
                             .with_variant(EmptyMediaVariant::Icon)
                             .child(Icon::new(IconName::Logs)),
                     )
-                    .title(EmptyTitle::new().child(Label::new(t!("logs.unavailable.title"))))
-                    .description(EmptyDescription::new().child(Label::new(reason))),
+                    .title(EmptyTitle::new().child(Label::new(t!("logs.unavailable.title")))),
             )
             .into_any_element()
     }

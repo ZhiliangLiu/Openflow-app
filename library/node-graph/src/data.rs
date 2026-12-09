@@ -440,7 +440,7 @@ impl GraphData {
         let size = record.node.size?;
         Some(PortHit {
             port: port_ref.clone(),
-            position: port_anchor(record.node.position, size, port.side, port.offset),
+            position: port_anchor(record.node.position, size, port),
             side: port.side,
         })
     }
@@ -529,7 +529,7 @@ impl GraphData {
                         node: node.id.clone(),
                         port: port.id.clone(),
                     },
-                    port_anchor(node.position, size, port.side, port.offset),
+                    port_anchor(node.position, size, port),
                     port.side,
                     (sequence, index as u32),
                 )
@@ -555,19 +555,9 @@ impl GraphData {
         let to_size = to_record.node.size?;
         Some(EdgeGeometry::compute(
             edge.style,
-            port_anchor(
-                from_record.node.position,
-                from_size,
-                from_port.side,
-                from_port.offset,
-            ),
+            port_anchor(from_record.node.position, from_size, from_port),
             from_port.side,
-            port_anchor(
-                to_record.node.position,
-                to_size,
-                to_port.side,
-                to_port.offset,
-            ),
+            port_anchor(to_record.node.position, to_size, to_port),
             to_port.side,
         ))
     }
@@ -701,6 +691,7 @@ mod tests {
             side,
             direction: PortDirection::Output,
             offset: 25.0,
+            offset_from_end: false,
         }
     }
 

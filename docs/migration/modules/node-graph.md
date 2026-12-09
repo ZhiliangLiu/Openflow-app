@@ -124,7 +124,7 @@ impl GraphData {
 }
 
 pub struct GraphNode { pub id: NodeId, pub position: Point, pub size: Option<Size>, pub layer: i32, pub ports: Vec<GraphPort>, pub resizable: bool, pub draggable: bool }
-pub struct GraphPort { pub id: PortId, pub side: PortSide, pub direction: PortDirection, pub offset: f32 }
+pub struct GraphPort { pub id: PortId, pub side: PortSide, pub direction: PortDirection, pub offset: f32, pub offset_from_end: bool }
 pub struct GraphEdge { pub id: EdgeId, pub from: PortRef, pub to: PortRef, pub style: EdgeStyle }
 pub struct PortRef { pub node: NodeId, pub port: PortId }
 pub struct Viewport { pub offset: Point, pub zoom: f32 }

@@ -1,12 +1,16 @@
-use crate::contracts::{EdgeStyle, Point, PortSide, Rect, Size};
+use crate::contracts::{EdgeStyle, GraphPort, Point, PortSide, Rect, Size};
 
-pub(crate) fn port_anchor(
-    node_position: Point,
-    node_size: Size,
-    side: PortSide,
-    offset: f32,
-) -> Point {
-    match side {
+pub(crate) fn port_anchor(node_position: Point, node_size: Size, port: &GraphPort) -> Point {
+    let along = match port.side {
+        PortSide::Left | PortSide::Right => node_size.height,
+        PortSide::Top | PortSide::Bottom => node_size.width,
+    };
+    let offset = if port.offset_from_end {
+        along - port.offset
+    } else {
+        port.offset
+    };
+    match port.side {
         PortSide::Left => Point::new(node_position.x, node_position.y + offset),
         PortSide::Right => Point::new(node_position.x + node_size.width, node_position.y + offset),
         PortSide::Top => Point::new(node_position.x + offset, node_position.y),
@@ -239,22 +243,25 @@ mod tests {
     fn port_anchor_per_side() {
         let position = Point::new(10.0, 20.0);
         let size = Size::new(100.0, 50.0);
-        assert_eq!(
-            port_anchor(position, size, PortSide::Left, 15.0),
-            Point::new(10.0, 35.0)
-        );
-        assert_eq!(
-            port_anchor(position, size, PortSide::Right, 15.0),
-            Point::new(110.0, 35.0)
-        );
-        assert_eq!(
-            port_anchor(position, size, PortSide::Top, 15.0),
-            Point::new(25.0, 20.0)
-        );
-        assert_eq!(
-            port_anchor(position, size, PortSide::Bottom, 15.0),
-            Point::new(25.0, 70.0)
-        );
+        let port = |side, offset_from_end| GraphPort {
+            side,
+            offset: 15.0,
+            offset_from_end,
+            ..GraphPort::default()
+        };
+        let cases = [
+            (PortSide::Left, false, Point::new(10.0, 35.0)),
+            (PortSide::Right, false, Point::new(110.0, 35.0)),
+            (PortSide::Top, false, Point::new(25.0, 20.0)),
+            (PortSide::Bottom, false, Point::new(25.0, 70.0)),
+            (PortSide::Left, true, Point::new(10.0, 55.0)),
+            (PortSide::Right, true, Point::new(110.0, 55.0)),
+            (PortSide::Top, true, Point::new(95.0, 20.0)),
+            (PortSide::Bottom, true, Point::new(95.0, 70.0)),
+        ];
+        for (side, from_end, expected) in cases {
+            assert_eq!(port_anchor(position, size, &port(side, from_end)), expected);
+        }
     }
 
     #[test]

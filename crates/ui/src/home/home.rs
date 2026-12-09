@@ -1,8 +1,9 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use app::{AppError, ErrorCode, TaskProgress, TaskSnapshot, TaskState};
-use chrono::Timelike;
+use chrono::{Datelike, Timelike};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -15,8 +16,10 @@ use gpui_kit::component::{ActiveTheme, Disableable, Icon, Selectable, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
+use theme::AppTheme;
 
 use crate::home::new_project::show_new_project_dialog;
+use crate::home::projects::{ProjectDetails, load_project_details, project_card};
 use crate::i18n::{localize_error, localize_stage};
 use crate::motion::MotionPolicy;
 use crate::shell::menu_and_window::OpenCommandPalette;
@@ -29,6 +32,12 @@ const ATTACHMENT_LIMIT_CODE: &str = "home.attachment_limit";
 const ATTACHMENT_TOO_LARGE_CODE: &str = "home.attachment_too_large";
 const ACTIVITY_LIMIT: usize = 20;
 const PLACEHOLDER_INTERVAL: Duration = Duration::from_secs(4);
+const TIP_KEYS: [&str; 4] = [
+    "home.tips.command_palette",
+    "home.tips.quick_open",
+    "home.tips.toggle_files",
+    "home.tips.toggle_agent",
+];
 const PLACEHOLDER_KEYS: [&str; 10] = [
     "home.composer.placeholder_1",
     "home.composer.placeholder_2",
@@ -66,6 +75,7 @@ pub struct HomeView {
     create_new_project: bool,
     starting: bool,
     activity_filter: ActivityFilter,
+    recent_details: HashMap<PathBuf, ProjectDetails>,
     _placeholder_rotation: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -118,9 +128,11 @@ impl HomeView {
         let subscription = cx.subscribe(
             &app_state,
             |this, _, event: &AppStateEvent, cx| match event {
-                AppStateEvent::SnapshotReplaced
-                | AppStateEvent::ProjectChanged
-                | AppStateEvent::ProjectsListChanged
+                AppStateEvent::SnapshotReplaced | AppStateEvent::ProjectsListChanged => {
+                    this.load_recent_details(cx);
+                    cx.notify();
+                }
+                AppStateEvent::ProjectChanged
                 | AppStateEvent::TasksUpdated
                 | AppStateEvent::PendingInteractionsUpdated => cx.notify(),
                 AppStateEvent::SettingsChanged => this.load_text_models(cx),
@@ -145,11 +157,41 @@ impl HomeView {
             create_new_project: false,
             starting: false,
             activity_filter: ActivityFilter::All,
+            recent_details: HashMap::new(),
             _placeholder_rotation: placeholder_rotation,
             _subscriptions: vec![subscription],
         };
         view.load_text_models(cx);
+        view.load_recent_details(cx);
         view
+    }
+
+    fn load_recent_details(&mut self, cx: &mut Context<Self>) {
+        self.recent_details.clear();
+        let handle = self.app_state.read(cx).handle().clone();
+        let directories = self
+            .app_state
+            .read(cx)
+            .projects()
+            .iter()
+            .take(3)
+            .map(|project| project.directory().to_path_buf())
+            .collect::<Vec<_>>();
+        for directory in directories {
+            self.recent_details
+                .insert(directory.clone(), ProjectDetails::Loading);
+            let handle = handle.clone();
+            cx.spawn(async move |this, cx| {
+                let details = load_project_details(&handle, &directory).await;
+                if let Some(this) = this.upgrade() {
+                    this.update(cx, |view, cx| {
+                        view.recent_details.insert(directory, details);
+                        cx.notify();
+                    });
+                }
+            })
+            .detach();
+        }
     }
 
     fn load_text_models(&mut self, cx: &mut Context<Self>) {
@@ -676,29 +718,47 @@ impl HomeView {
     }
 
     fn render_quick_start(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let size = control_size(cx);
-        let templates: [(&'static str, &'static str, IconName, Option<&'static str>); 4] = [
+        let app_theme = cx.global::<AppTheme>();
+        let surface = app_theme.colors.surface.panel;
+        let border = app_theme.colors.border.default;
+        let hover = app_theme.colors.state.hover;
+        let accent = app_theme.colors.accent.default;
+        let accent_subtle = app_theme.colors.accent.subtle;
+        let muted = app_theme.colors.text.muted;
+        let tile_radius = app_theme.style.radius.sm;
+        let card_radius = app_theme.style.radius.md;
+        let templates: [(
+            &'static str,
+            &'static str,
+            &'static str,
+            IconName,
+            Option<&'static str>,
+        ); 4] = [
             (
                 "home-quick-blank",
                 "home.quickstart.blank",
+                "home.quickstart.blank_description",
                 IconName::SquarePen,
                 None,
             ),
             (
                 "home-quick-storyboard",
                 "home.quickstart.storyboard",
+                "home.quickstart.storyboard_description",
                 IconName::List,
                 Some("home.quickstart.storyboard_prompt"),
             ),
             (
                 "home-quick-character",
                 "home.quickstart.character",
+                "home.quickstart.character_description",
                 IconName::BookOpen,
                 Some("home.quickstart.character_prompt"),
             ),
             (
                 "home-quick-img2vid",
                 "home.quickstart.img2vid",
+                "home.quickstart.img2vid_description",
                 IconName::Play,
                 Some("home.quickstart.img2vid_prompt"),
             ),
@@ -712,76 +772,196 @@ impl HomeView {
             )
             .child(
                 h_flex()
-                    .gap_2()
+                    .gap_3()
                     .flex_wrap()
-                    .children(
-                        templates
-                            .into_iter()
-                            .map(|(id, title_key, icon, prompt_key)| {
-                                Button::new(id)
-                                    .outline()
-                                    .with_size(size)
-                                    .icon(Icon::new(icon))
-                                    .label(t!(title_key))
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        match prompt_key {
-                                            Some(prompt_key) => {
-                                                this.fill_template(prompt_key, window, cx);
-                                            }
-                                            None => {
-                                                this.open_new_project(None, window, cx);
-                                            }
+                    .children(templates.into_iter().map(
+                        |(id, title_key, description_key, icon, prompt_key)| {
+                            let title = t!(title_key).into_owned();
+                            h_flex()
+                                .id(id)
+                                .flex_1()
+                                .min_w(px(150.0))
+                                .items_start()
+                                .gap_3()
+                                .p_3()
+                                .border_1()
+                                .border_color(border)
+                                .rounded(card_radius)
+                                .bg(surface)
+                                .hover(move |style| style.bg(hover))
+                                .role(Role::Button)
+                                .aria_label(title.clone())
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| match prompt_key {
+                                        Some(prompt_key) => {
+                                            this.fill_template(prompt_key, window, cx);
                                         }
-                                    }))
-                            }),
-                    ),
+                                        None => {
+                                            this.open_new_project(None, window, cx);
+                                        }
+                                    },
+                                ))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_shrink_0()
+                                        .items_center()
+                                        .justify_center()
+                                        .size(px(32.0))
+                                        .rounded(tile_radius)
+                                        .bg(accent_subtle)
+                                        .child(Icon::new(icon).small().text_color(accent)),
+                                )
+                                .child(
+                                    v_flex()
+                                        .min_w_0()
+                                        .gap_0p5()
+                                        .child(
+                                            Label::new(title)
+                                                .text_sm()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .truncate(),
+                                        )
+                                        .child(
+                                            Label::new(t!(description_key))
+                                                .text_xs()
+                                                .text_color(muted)
+                                                .truncate(),
+                                        ),
+                                )
+                        },
+                    )),
             )
     }
 
     fn render_recent(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let size = control_size(cx);
+        let current = self
+            .app_state
+            .read(cx)
+            .project()
+            .map(|project| project.directory().to_path_buf());
         let projects = self
             .app_state
             .read(cx)
             .projects()
             .iter()
             .take(3)
-            .map(|project| (project.directory().to_path_buf(), project.name().to_owned()))
+            .cloned()
+            .collect::<Vec<_>>();
+        let hover = cx.global::<AppTheme>().colors.state.hover;
+        let cards = projects
+            .iter()
+            .map(|project| {
+                let directory = project.directory().to_path_buf();
+                let is_current = current.as_deref() == Some(project.directory());
+                let card = project_card(
+                    project,
+                    self.recent_details.get(project.directory()),
+                    is_current,
+                    true,
+                    None,
+                    None,
+                    cx,
+                );
+                div()
+                    .id(ElementId::Name(
+                        format!("home-recent-{}", project.directory().display()).into(),
+                    ))
+                    .flex_1()
+                    .min_w(px(220.0))
+                    .rounded(cx.theme().radius)
+                    .hover(move |style| style.bg(hover))
+                    .role(Role::Button)
+                    .aria_label(project.name().to_owned())
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_recent_project(directory.clone(), cx);
+                    }))
+                    .child(card)
+            })
             .collect::<Vec<_>>();
         v_flex()
-            .gap_2()
+            .gap_3()
             .child(
-                Label::new(t!("home.recent.title"))
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD),
-            )
-            .children(
-                projects
-                    .into_iter()
-                    .enumerate()
-                    .map(|(index, (directory, name))| {
-                        Button::new(("home-project", index))
-                            .ghost()
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        Label::new(t!("home.recent.title"))
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD),
+                    )
+                    .child(
+                        Button::new("home-all-projects")
+                            .link()
                             .with_size(size)
-                            .w_full()
-                            .justify_start()
-                            .icon(Icon::new(IconName::Folder))
-                            .label(name)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.open_recent_project(directory.clone(), cx);
-                            }))
-                    }),
+                            .label(t!("home.recent.all"))
+                            .child(Icon::new(IconName::ArrowRight).xsmall())
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.emit(Navigate(Route::Projects));
+                            })),
+                    ),
             )
             .child(
-                Button::new("home-all-projects")
-                    .ghost()
-                    .with_size(size)
-                    .icon(Icon::new(IconName::ArrowRight))
-                    .label(t!("home.recent.all"))
-                    .on_click(cx.listener(|_, _, _, cx| {
-                        cx.emit(Navigate(Route::Projects));
-                    })),
+                h_flex()
+                    .gap_4()
+                    .flex_wrap()
+                    .children(cards)
+                    .children((projects.len()..3).map(|_| div().flex_1().min_w(px(220.0)))),
             )
+    }
+
+    fn render_tip(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let app_theme = cx.global::<AppTheme>();
+        let accent = app_theme.colors.accent.default;
+        let muted = app_theme.colors.text.muted;
+        let radius = app_theme.style.radius.md;
+        let tip = t!(tip_key(chrono::Local::now().ordinal())).into_owned();
+        let dismiss = t!("home.tips.dismiss");
+        v_flex()
+            .gap_2()
+            .p_3()
+            .border_1()
+            .border_color(accent.opacity(0.35))
+            .rounded(radius)
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .size(px(6.0))
+                                    .rounded_full()
+                                    .bg(accent),
+                            )
+                            .child(
+                                Label::new(t!("home.tips.title"))
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD),
+                            ),
+                    )
+                    .child(
+                        Button::new("home-tip-dismiss")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::Close))
+                            .accessibility_label(dismiss.clone())
+                            .tooltip(dismiss)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.prefs.update(cx, |prefs, cx| {
+                                    prefs.set_tips_dismissed(true, cx);
+                                });
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(Label::new(tip).text_xs().text_color(muted))
     }
 
     fn render_tasks(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -971,7 +1151,7 @@ impl Render for HomeView {
             .p_6()
             .child(
                 h_flex()
-                    .items_start()
+                    .items_stretch()
                     .gap_6()
                     .child(
                         v_flex()
@@ -981,38 +1161,23 @@ impl Render for HomeView {
                             .child(self.render_header(window, cx))
                             .child(self.render_composer(cx))
                             .child(self.render_quick_start(cx))
-                            .child(self.render_recent(cx))
-                            .when(!tips_dismissed, |main| {
-                                main.child(
-                                    h_flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .p_3()
-                                        .bg(cx.theme().secondary)
-                                        .rounded(cx.theme().radius)
-                                        .child(Label::new(t!("home.tips.title")).text_sm())
-                                        .child(
-                                            Button::new("home-tip-dismiss")
-                                                .ghost()
-                                                .with_size(control_size(cx))
-                                                .label(t!("shell.action.close"))
-                                                .on_click(cx.listener(|this, _, _, cx| {
-                                                    this.prefs.update(cx, |prefs, cx| {
-                                                        prefs.set_tips_dismissed(true, cx);
-                                                    });
-                                                    cx.notify();
-                                                })),
-                                        ),
-                                )
+                            .when(!self.app_state.read(cx).projects().is_empty(), |main| {
+                                main.child(self.render_recent(cx))
                             }),
                     )
                     .child(
                         v_flex()
                             .w(px(280.0))
                             .flex_none()
+                            .justify_between()
                             .gap_6()
-                            .child(self.render_tasks(cx))
-                            .child(self.render_activity(cx)),
+                            .child(
+                                v_flex()
+                                    .gap_6()
+                                    .child(self.render_tasks(cx))
+                                    .child(self.render_activity(cx)),
+                            )
+                            .when(!tips_dismissed, |column| column.child(self.render_tip(cx))),
                     ),
             )
     }
@@ -1138,6 +1303,10 @@ fn placeholder_key(index: usize, ambient: bool) -> &'static str {
     PLACEHOLDER_KEYS[index]
 }
 
+fn tip_key(day: u32) -> &'static str {
+    TIP_KEYS[day as usize % TIP_KEYS.len()]
+}
+
 fn attachment_rejection(existing: usize, size: Option<u64>) -> Option<&'static str> {
     if existing >= MAX_ATTACHMENTS {
         return Some(ATTACHMENT_LIMIT_CODE);
@@ -1232,7 +1401,7 @@ fn task_activity(task: &TaskSnapshot) -> Option<ActivityEntry> {
 mod tests {
     use super::{
         ATTACHMENT_LIMIT_CODE, ATTACHMENT_TOO_LARGE_CODE, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS,
-        PLACEHOLDER_KEYS, attachment_rejection, greeting_key, placeholder_key,
+        PLACEHOLDER_KEYS, TIP_KEYS, attachment_rejection, greeting_key, placeholder_key, tip_key,
     };
 
     #[test]
@@ -1272,5 +1441,13 @@ mod tests {
             placeholder_key(PLACEHOLDER_KEYS.len(), true),
             PLACEHOLDER_KEYS[0]
         );
+    }
+
+    #[test]
+    fn tip_rotates_by_day_and_wraps() {
+        assert_eq!(tip_key(0), TIP_KEYS[0]);
+        assert_eq!(tip_key(3), TIP_KEYS[3]);
+        assert_eq!(tip_key(TIP_KEYS.len() as u32), TIP_KEYS[0]);
+        assert_eq!(tip_key(367), TIP_KEYS[3]);
     }
 }
