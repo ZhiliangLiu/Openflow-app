@@ -1,128 +1,128 @@
-# 信息流广告
+# Feed ads
 
-只有一个目标：**在手指划走之前让他停住，并且停住之后不觉得被骗。** 它是一条被投出去的测试单元，所以写法是模块化的：开头做 3–5 个变体去测，主体与行动号召不动。判据：这条素材能不能一天内裂变出 5 个开头版本？
+Only one goal: **stop the finger before it swipes away, and do not make them feel cheated after they stop.** It is a test unit that gets placed, so it is written modularly: make 3–5 variants of the opening to test, while the body and call to action stay fixed. Criterion: can this piece of material produce five opening versions within a day?
 
-## 一、适用 / 不适用
+## 1. Applicable / not applicable
 
-- 适用：以点击、下单、留资为目标的短视频转化素材；需要批量测款、快速迭代的多开头版本。
-- 不适用：自然流量内容 → `salesPitch.md`；商详页常驻视频 → `productVideo.md`；不考核转化的品牌曝光 → `brandAds.md`。
-- **前提：承接页（落地页、商详、直播间）与素材必须是同一件事。** 素材承诺 A、落地页卖 B，是最常见的浪费预算方式。
+- Applicable: short-video conversion material aimed at clicks, orders, or lead capture; batch creative testing and rapid iteration with multiple openings.
+- Not applicable: organic-traffic content → `salesPitch.md`; always-on video for a product detail page → `productVideo.md`; brand exposure that does not measure conversion → `brandAds.md`.
+- **Premise: the landing page (landing page, product detail, livestream room) and the material must be about the same thing.** Material promises A while the landing page sells B is the most common way to waste budget.
 
-## 二、开工必问
+## 2. Questions to ask before starting
 
-一次一个，每个给两个具体选项。
+One at a time, each with two concrete options.
 
-1. **考核什么动作？** "带货看下单，还是留资看表单？"——决定结尾是"下单"还是"点咨询"。
-2. **这条打谁？** "刚被甲醛检测坑过的新业主，还是想给娃换学习桌的家长？"——一个素材只打一个人群。
-3. **能给出什么即时利益？** "价格直降、赠品、免费测、暗号立减——哪个是真的？"——没有利益就写证据，不要编。
-4. **有什么一秒看懂的视觉冲突？** "脏和净、前和后、慢和快——能拍到哪一组？"——前 0.5 秒靠它，不靠文案。
-5. **一次出几版开头？**——默认要多版，问的是 3 版还是 5 版。
+1. **Which action is being measured?** "Orders for sales, or form submissions for lead capture?" — decides whether the ending says "order" or "tap to consult".
+2. **Who is this aimed at?** "New homeowners who just got burned by formaldehyde testing, or parents who want to change their child's study desk?" — one piece of material targets one audience.
+3. **What immediate benefit can you offer?** "Price cut, gift, free test, code for an instant discount — which one is real?" — if there is no benefit, write evidence; do not make things up.
+4. **What visual conflict can be understood in one second?** "Dirty and clean, before and after, slow and fast — which pair can you shoot?" — the first 0.5 seconds relies on it, not on copy.
+5. **How many opening versions at once?** — multiple versions by default; ask whether 3 or 5.
 
-"你看着办"就落：带货看下单、单一人群、真实降价或赠品、一组前后对比、出 3 版开头，说明可推翻。
+If the user says "use your judgment", apply: sales measured by orders, single audience, real discount or gift, one before/after comparison, 3 opening versions, and state that it can be overridden.
 
-## 三、规格
+## 3. Specifications
 
-| 项 | 出发值 | 备注 |
+| Item | Starting value | Notes |
 |---|---|---|
-| 时长 | 常用 15–30 秒；快转化 10–30 秒；单一爆点 4–10 秒 | 按卖点与对比复杂度选档 |
-| 开头变体 | 3–5 个 | 每个开头换切入类型，不只换措辞 |
-| 首帧 | 必须有主体、有对比、可读 | 首帧就是封面 |
-| 字幕 | 全程硬字幕，关键词高亮；第 1 秒就要有字 | 静音场景占比高 |
+| Duration | Commonly 15–30 seconds; fast conversion 10–30 seconds; single highlight 4–10 seconds | Choose a tier by selling point and comparison complexity |
+| Opening variants | 3–5 | Each opening changes the type of entry, not just the wording |
+| First frame | Must have a subject, contrast, and readability | The first frame is the cover |
+| Subtitles | Hard subtitles throughout, keywords highlighted; text must appear in the first second | A high share of muted viewing |
 
-## 四、结构
+## 4. Structure
 
-20 秒基准；其他时长按同一结构重排，不等比拉伸：
+20-second base; other durations are rearranged on the same structure, not stretched proportionally:
 
-| 段落 | 时长 | 占比 | 这一段要完成什么 |
+| Segment | Duration | Percentage | What this segment must accomplish |
 |---|---|---|---|
-| 动作爆点 | 0–0.5 秒 | 0–2.5% | 必须有位移或变化（砸入、快推、猛然抬头、液体飞溅）；静止起幅等于没开头 |
-| 大字提问 | 0.5–1.5 秒 | 2.5–7.5% | 屏幕中央一行大字抛出核心疑问，关键词换色 |
-| 痛点 + 解法 | 1.5–3 秒 | 7.5–15% | 一句点痛，一句引出"这个东西"；必须和卖点闭环 |
-| 卖点展开 | 3–8 秒 | 15–40% | 只讲 1–2 个卖点，每个给一个可见证据 |
-| 信任 / 对比 | 8–15 秒 | 40–75% | 前后对比、实测读数、场景复用；解决"是不是智商税" |
-| 价格 / 促销 | 15–17.5 秒 | 75–87.5% | 具体数字 + 时限 + 条件，一句说完 |
-| 行动号召 | 17.5–20 秒 | 87.5–100% | 一个动作 + 一个可见利益，画面同时有指向元素 |
+| Action hook | 0–0.5 s | 0–2.5% | Must have displacement or change (slam in, fast push, sudden head raise, liquid splash); a static opening equals no opening |
+| Large-text question | 0.5–1.5 s | 2.5–7.5% | One line of large text in the center of the screen poses the core question, keywords in a different color |
+| Pain point + solution | 1.5–3 s | 7.5–15% | One line names the pain, one line introduces "this thing"; must close the loop with the selling point |
+| Selling point expansion | 3–8 s | 15–40% | Cover only 1–2 selling points, each with visible evidence |
+| Trust / comparison | 8–15 s | 40–75% | Before/after comparison, measured readings, reused scenes; answers "is this a tax on stupidity" |
+| Price / promotion | 15–17.5 s | 75–87.5% | Specific numbers + deadline + conditions, in one sentence |
+| Call to action | 17.5–20 s | 87.5–100% | One action + one visible benefit, with a pointing element in the frame at the same time |
 
-**模块化**：前三段是可替换的开头模块，后四段是固定主体。一条主体 + 5 个开头 = 5 条素材。
+**Modularity**: the first three segments are a replaceable opening module; the last four are the fixed body. One body + 5 openings = 5 pieces of material.
 
-## 五、资产清单
+## 5. Asset list
 
-| 资产 | 要不要 | 必须做板 | 说明 |
+| Asset | Needed? | Make a sheet? | Notes |
 |---|---|---|---|
-| 产品 | 必须 | 是（2×2 道具板） | 前后对比是同一件东西的两个状态，状态另立变体 |
-| 使用前后状态 | 有对比段就要 | 各一版 | 必须可辨，且不能造假 |
-| 出镜人 | 有口播段就要 | 建议 | 质感靠运镜与光，不靠换脸 |
-| 场景 | 至少 1 个 | 建议 | 真实光，避免影棚感 |
-| 证据道具 | 有实测段就要 | 否 | 读数镜头实拍，不生成 |
-| 促销贴纸 / 角标 | 有促销段就要 | 图形资产 | 尺寸、位置、颜色固定，多版本复用；后期叠加 |
+| Product | Required | Yes (2×2 prop sheet) | The before/after comparison is the same object in two states; create a separate variant for the state |
+| Before/after states | Needed if there is a comparison segment | One version each | Must be distinguishable and must not be faked |
+| On-camera person | Needed if there is a talking segment | Recommended | Texture comes from camera movement and light, not face swapping |
+| Scene | At least 1 | Recommended | Real light; avoid a studio feel |
+| Evidence props | Needed if there is a measurement segment | No | Reading shots are shot live, not generated |
+| Promo stickers / corner badges | Needed if there is a promo segment | Graphic assets | Fixed size, position, and color, reused across versions; composited in post |
 
-## 六、方法论调用
+## 6. Methodology references
 
-以下文件都在 `references/methods/`。
+Files below are in `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How this category uses it |
 |---|---|---|
-| S1 | [脚本与口播](../../methods/scriptsAndNarration.md) 一、二、三、七、八 | 产出开头矩阵：3–5 个开头 × 同一主体，每个开头写清"什么人群 + 什么冲突 + 第一帧画面"；A/B 一组只换一个变量 |
-| S2–S3 | [资产设计](../../methods/assetDesign.md) 一、四、七；[光与色](../../methods/lightingAndColor.md) 一 | "脏"是资产状态，不是调色；不要靠压暗画面假装脏 |
-| S4 | [分段与装配](../../methods/segmentationAndAssembly.md) 七；[镜头设计](../../methods/shotDesign.md) 二；[提示词写法](../../methods/promptWriting.md) 二 | 前 3 秒按 0.5 秒切片写切点；爆点镜用近景特写；多个开头变体共用同一组参考图与同一组常量，只换内容，否则测不出开头的差异 |
-| S5 | [生成与返修](../../methods/generationAndRevision.md) 一 | 先出 3 个开头的 4 秒版本横向比，选一个再补主体 |
-| S6 | [脚本与口播](../../methods/scriptsAndNarration.md) 六；[声音](../../methods/sound.md) 九 | 字幕字号按小屏可读；配音每秒不超过 5 字 |
+| S1 | [Script and narration](../../methods/scriptsAndNarration.md) 1, 2, 3, 7, 8 | Produce the opening matrix: 3–5 openings × the same body, each opening stating "which audience + what conflict + first frame"; an A/B pair changes only one variable |
+| S2–S3 | [Asset design](../../methods/assetDesign.md) 1, 4, 7; [Light and color](../../methods/lightingAndColor.md) 1 | "Dirty" is an asset state, not a grade; do not fake dirt by darkening the image |
+| S4 | [Segmentation and assembly](../../methods/segmentationAndAssembly.md) 7; [Shot design](../../methods/shotDesign.md) 2; [Prompt writing](../../methods/promptWriting.md) 2 | Write the first 3 seconds in 0.5-second slices for cut points; use close shots for the hook shot; multiple opening variants share the same reference images and constants, changing only content, otherwise the difference in openings cannot be measured |
+| S5 | [Generation and rework](../../methods/generationAndRevision.md) 1 | First produce 4-second versions of the 3 openings and compare side by side; choose one, then add the body |
+| S6 | [Script and narration](../../methods/scriptsAndNarration.md) 6; [Sound](../../methods/sound.md) 9 | Subtitle size must be readable on a small screen; voiceover no more than 5 Chinese characters per second |
 
-本类目用不上：故事与剧作、表演与动作的主档与群戏。
+This category does not use: story and dramaturgy, or the main track and group scenes of performance and action.
 
-## 七、制作流程
+## 7. Production workflow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 问考核指标、要来承接页；按第三节定时长与开头版本数 | 开工单（时长、开头版本数、字幕字号占比） |
-| S1 | 开头矩阵 + 主体脚本 | 开头矩阵 + 脚本 |
-| S2 | 产品与前后状态、出镜人、场景按开头需要盘点 | 资产表 |
-| S3 | 产品板必做，其余按需 | 已采用资产 |
-| S4 | 前 3 秒 0.5 秒粒度；主体一镜一信息 | 分镜提示词 |
-| S5 | 开头 4 秒版横比 → 补主体 → 拼出各版 | 各版本粗剪 |
-| S6 | 字幕、关键词换色、配音 | 混音版 |
-| S7 | 静音测试 + 一臂距离小屏测试 + 第八节清单 | 各开头版本成片 |
+| S0 | Ask about the metric, request the landing page; set duration and opening count per section 3 | Work order (duration, opening count, subtitle size ratio) |
+| S1 | Opening matrix + body script | Opening matrix + script |
+| S2 | Inventory product and before/after states, on-camera person, and scenes per opening needs | Asset table |
+| S3 | Product sheet is mandatory; the rest as needed | Adopted assets |
+| S4 | First 3 seconds at 0.5-second granularity; one piece of information per shot in the body | Storyboard prompts |
+| S5 | Compare 4-second versions of openings → add body → assemble versions | Rough cuts of each version |
+| S6 | Subtitles, keyword recoloring, voiceover | Mixed version |
+| S7 | Mute test + small-screen at arm's length test + section 8 checklist | Final cuts of each opening version |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 0–0.5 秒有位移或变化
-- [ ] 1.5 秒前屏幕上有可读的大字
-- [ ] 前 3 秒的承诺和产品真实卖点闭环
-- [ ] 全片只有 1–2 个卖点
-- [ ] 有一个能看见读数的实拍证据镜头
-- [ ] 价格优惠是真数字 + 真时限 + 真条件
-- [ ] 结尾只有一个动作，且与承接页一致
-- [ ] 静音能看懂；手机拿远一臂，字还认得出
-- [ ] 关键信息不压画面底部与右侧边缘
+- [ ] 0–0.5 seconds has displacement or change
+- [ ] Readable large text is on screen before 1.5 seconds
+- [ ] The promise in the first 3 seconds closes the loop with the product's real selling point
+- [ ] Only 1–2 selling points in the whole film
+- [ ] There is one live-action evidence shot where readings can be seen
+- [ ] Price and discount are real numbers + real deadline + real conditions
+- [ ] The ending has only one action, consistent with the landing page
+- [ ] Understandable when muted; at arm's length on a phone, the text is still legible
+- [ ] Key information is not pressed against the bottom or right edge of the frame
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 留存高、转化低 | 开头与卖点脱节，观众觉得被骗 | 第三段必须承接第二段，3 秒内说清"这个东西"是什么 |
-| 前 3 秒就掉 | 开头是 logo、空镜、自我介绍 | 换动作爆点起幅 |
-| 5 个版本都跑不动 | 5 个开头其实是同一个意思 | 换切入类型，不换措辞 |
-| 素材一天就衰退 | 单版本硬投 | 按周补 3–5 个新开头，主体不动 |
-| 承接页跳出高 | 素材与落地页不是一件事 | 素材与落地页同稿同图 |
-| 对比镜两只鞋不是同一双 | 图省事 | 同一双鞋左右脚对比，同机位、同光 |
-| 价格段观众不信 | 原价、时限写得虚 | 写"活动价 + 截止时间 + 条件"，有实据才写 |
+| High retention, low conversion | Opening disconnected from the selling point; audience feels cheated | The third segment must connect to the second and state within 3 seconds what "this thing" is |
+| Drop-off in the first 3 seconds | Opening is a logo, empty shot, or self-introduction | Switch to an action hook opening |
+| None of the 5 versions work | The 5 openings mean the same thing | Change the type of entry, not the wording |
+| Material decays within a day | Single version pushed hard | Add 3–5 new openings weekly, keep the body unchanged |
+| High landing-page bounce | Material and landing page are not the same thing | Same draft and images for material and landing page |
+| The two shoes in the comparison are not the same pair | Cutting corners | Compare left and right of the same pair, same camera position, same light |
+| The price segment is not believable | Original price and deadline are vague | Write "sale price + end time + conditions", and write only with evidence |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写。
+The example only demonstrates usage; it is not a template, and project content is written according to reality.
 
-- 需求："鞋子清洁泡沫，要投信息流，看下单。"
-- 落值：带货看下单；20 秒主体；即时利益是"活动价 + 今晚 24 点截止"（真实）；视觉冲突是"一只脏鞋擦过、一只没擦"；出 3 版开头。
-- 一句话：前 3 秒承诺"小白鞋发黄 30 秒能救"，后面的对比镜必须兑现它。
+- Requirement: "鞋子清洁泡沫，要投信息流，看下单。" ("Shoe cleaning foam, for feed ads, measured by orders.")
+- Values: sales measured by orders; 20-second body; immediate benefit "sale price + ends tonight at 24:00" (real); visual conflict "one dirty shoe wiped, one not"; 3 opening versions.
+- One sentence: the first 3 seconds promise "yellowed white shoes can be saved in 30 seconds", and the comparison shot later must deliver it.
 
-开头矩阵（主体 3–20 秒三版共用）：
+Opening matrix (body 3–20 seconds shared by all three versions):
 
-| 版本 | 人群 | 冲突 | 第一帧 | 大字提问 |
+| Version | Audience | Conflict | First frame | Large-text question |
 |---|---|---|---|---|
-| A | 学生 | 体育课前发现鞋发黄 | 泡沫"啪"地喷满一只脏鞋 | "小白鞋发黄，30 秒能救吗？" |
-| B | 通勤族 | 周一早上鞋被踩脏 | 一只鞋擦过地铁台阶的泥水 | "早上 7 点鞋脏了怎么办？" |
-| C | 家长 | 孩子的鞋一天一脏 | 小孩一脚踩进泥坑 | "孩子的鞋还要天天刷？" |
+| A | 学生 (students) | 体育课前发现鞋发黄 (shoes yellowed before PE class) | 泡沫"啪"地喷满一只脏鞋 (foam sprays over a dirty shoe) | "小白鞋发黄，30 秒能救吗？" ("White shoes yellowed — can they be saved in 30 seconds?") |
+| B | 通勤族 (commuters) | 周一早上鞋被踩脏 (shoes stepped on Monday morning) | 一只鞋擦过地铁台阶的泥水 (a shoe wipes through muddy water on subway steps) | "早上 7 点鞋脏了怎么办？" ("What do you do when your shoes get dirty at 7 a.m.?") |
+| C | 家长 (parents) | 孩子的鞋一天一脏 (children's shoes get dirty every day) | 小孩一脚踩进泥坑 (a child steps into a mud puddle) | "孩子的鞋还要天天刷？" ("Still scrubbing your child's shoes every day?") |
 
-主体：3–8 秒免水洗、擦一下；8–15 秒同一双鞋左右脚对比（同机位）；15–17.5 秒"活动价 × 元，今晚 24 点截止"；17.5–20 秒"点下方链接"并出现箭头贴纸。
+Body: 3–8 seconds water-free wash, one wipe; 8–15 seconds comparison of left and right shoes of the same pair (same camera position); 15–17.5 seconds "sale price × yuan, ends tonight at 24:00"; 17.5–20 seconds "tap the link below" with an arrow sticker.
 
-最容易错的一处：三个开头只换了措辞没换人群和第一帧，测出来没有差别。
+The easiest mistake: the three openings only change wording, not audience or first frame, so the test shows no difference.

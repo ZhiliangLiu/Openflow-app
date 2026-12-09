@@ -1,123 +1,123 @@
-# 生成与返修
+# Generation and rework
 
-S5 用：开抽之前定预算和过线标准；一镜不对时归到哪一层、先动哪一处、什么时候止损。具体修法在各对应方法里，本文负责分诊和纪律。
+For S5: set the budget and pass criteria before rolling; when a shot is wrong, decide which layer it belongs to, what to change first, and when to stop. Specific fixes live in the corresponding methods; this file handles triage and discipline.
 
-每一次生成都要先问用户：生成什么、几张或几条、用来确认什么。
+Before every generation, ask the user: what to generate, how many images or clips, and what it is meant to confirm.
 
-## 一、开抽之前：预算与过线标准
+## 1. Before rolling: budget and pass criteria
 
-开抽之前就写下"抽几次、什么算过"，别抽到一半凭心情决定。问用户要授权时，把这两样一起说清。
+Write down "how many rolls, what counts as a pass" before rolling, instead of deciding halfway by mood. When asking the user for authorization, state both together.
 
-| 镜头 | 预算 |
+| Shot | Budget |
 |---|---|
-| 主镜 | 4–8 次，超过就改词 |
-| 过场、交代 | 2–3 次 |
-| 群像、多人对话、复杂手部、镜面与水面 | 6–12 次，先拆镜降难度 |
-| 低分辨率试抽 | 2–4 次 |
+| Hero shot | 4–8 rolls; if exceeded, change the wording |
+| Transition, establishing | 2–3 rolls |
+| Group scenes, multi-person dialogue, complex hands, mirrors and water | 6–12 rolls; split the shot first to reduce difficulty |
+| Low-resolution test rolls | 2–4 rolls |
 
-写下用途分配再动手："本镜预算 6 次：3 次同词、2 次换光向、1 次换机位"。主镜只抽 2 次、过场却抽 8 次，是最常见的预算错位。
+Write the allocation of uses before starting: "this shot has a budget of 6 rolls: 3 with the same wording, 2 changing the light direction, 1 changing the camera position". Rolling a hero shot only twice while rolling a transition 8 times is the most common budget misallocation.
 
-**五项各打 1–5 分**：
+**Score each of five items from 1 to 5**:
 
-| 项 | 1 分（直接弃） | 5 分（主镜想要的） |
+| Item | 1 point (reject immediately) | 5 points (what a hero shot wants) |
 |---|---|---|
-| 脸 | 换了人、五官漂移、死眼 | 极端表情下仍是同一个人，眼神有微行为 |
-| 光 | 平光、脸被补亮、没有真正的黑、光向反了 | 单一动机光源、明暗比可数、高光只在允许处 |
-| 空间 | 越轴、瞬移、家具漂移、纵深塌平 | 机位与轴线全对，地标距离与参考一致 |
-| 动作 | 漂浮、穿模、不成形 | 重量转移、接触点、布料延迟都在 |
-| 表演 | 挤表情、等提示、死脸 | 连续行为、反应先于台词、一个意外但真实的选择 |
+| Face | Different person, drifting features, dead eyes | Still the same person under extreme expression, with micro-behavior in the eyes |
+| Light | Flat light, face brightened by fill, no true black, reversed light direction | Single motivated source, countable contrast ratio, highlights only where allowed |
+| Space | Crossing the axis, teleporting, drifting furniture, collapsed depth | Camera position and axis all correct, landmark distances match the reference |
+| Action | Floating, clipping, formless | Weight transfer, contact points, cloth delay all present |
+| Performance | Pushed expressions, waiting for cues, dead face | Continuous behavior, reaction before dialogue, one unexpected but real choice |
 
-弃与过：任一项 1 分立即弃；脸、光、空间任一低于 3 分弃；主镜总分 ≥ 17 且表演 ≥ 4 才过；过场总分 ≥ 12 且脸 ≥ 3 就过。抽完只打勾排序，不再商量。
+Reject and pass: any item at 1 means immediate rejection; if face, light, or space is below 3, reject; a hero shot passes only with a total ≥ 17 and performance ≥ 4; a transition passes with a total ≥ 12 and face ≥ 3. After rolling, just tick and rank; no more discussion.
 
-**抽 20 条选不出一条，是标准没写，不是数量不够。** 评价一条提示词写得好不好，看"5 次里中几次"，不看"这一次中没中"。
+Rolling 20 clips and not finding one means the criteria were not written down, not that the quantity is insufficient. To judge whether a prompt is well written, look at "how many hits out of 5", not "whether this one hit".
 
-## 二、分诊：先钉到层，再上阶梯
+## 2. Triage: pin it to a layer first, then climb the ladder
 
-改之前先把症状钉到一层：
+Before changing anything, pin the symptom to one layer:
 
-| 看到的 | 层 | 先查什么 |
+| What you see | Layer | Check first |
 |---|---|---|
-| 下一镜换了人、换了脸 | 身份 | 是否只挂了一张身份参考；外貌描写是否和参考图竞争；身份锁写没写 |
-| 镜头滑向中景、该压缩的没压缩、脸变形 | 光学 | 一镜是否锁死一个视角；是否写了视角 + 距离 + 结果；有没有写"超广角拍脸" |
-| 画面平、脸被补亮、没有真正的黑 | 光 | 曝光优先、允许的高光、明暗比、光向是否写明 |
-| 动作飘、道具没重量、像游戏引擎 | 运动与物理 | 接触点、重量转移、在途状态写没写；动作总量是否超时长 |
-| 机位一动空间就散、越轴、瞬移、道具变两个 | 空间与尺度 | 每场是否有一份不变的空间地图；轴线、地标距离、物件数量写没写 |
-| 脸在演、身体在休息、死眼、群演同步 | 表演 | 有没有目标与战术；反应是否早于话尾；每 1–2 秒有没有可见微事件 |
-| 台词、嘴型、音色跨镜漂 | 台词与声音 | 音色块是否逐字一致；不说话的人是否写了嘴唇静止 |
-| 上一镜的人或物混进本镜、多出一个人 | 上下文 | 正文里有没有"之前、同上、接上一镜"；参考是否只挂本镜出场的 |
-| 越禁越出现 | 负向 | 描述性正文里有没有"不要 X"；改成正面状态 |
-| 板上的轮廓光、影棚光进了每个镜头 | 板与镜头的分界 | 板上是否有边缘光或影棚光；板只交身份、结构、本色 |
+| The next shot has a different person or a different face | Identity | Is only one identity reference attached? Does the appearance description compete with the reference image? Is an identity lock written? |
+| The shot slides toward a medium shot, what should be compressed is not compressed, the face deforms | Optics | Does one shot lock one viewpoint? Are viewpoint, distance, and result written? Did you write "shoot the face with an ultra-wide angle"? |
+| The image is flat, the face is brightened, there is no true black | Light | Exposure priority, allowed highlights, contrast ratio, light direction written? |
+| Action floats, props have no weight, it looks like a game engine | Motion and physics | Contact points, weight transfer, in-transit states written? Is the total amount of action beyond the duration? |
+| Space falls apart when the camera moves, axis crossed, teleporting, prop duplicated | Space and scale | Does each scene have one unchanging spatial map? Are the axis, landmark distances, and object counts written? |
+| The face acts while the body rests, dead eyes, extras synchronized | Performance | Are there goals and tactics? Is the reaction earlier than the end of the line? Is there a visible micro-event every 1–2 seconds? |
+| Dialogue, lip sync, timbre drift across shots | Dialogue and sound | Is the timbre block identical word for word? Do non-speaking characters have still lips written? |
+| A person or object from the previous shot bleeds into this shot, an extra person appears | Context | Does the body contain "before, same as above, continue from the previous shot"? Are only references appearing in this shot attached? |
+| The more you ban, the more it appears | Negative | Does the descriptive body contain "do not X"? Change it to a positive state. |
+| Rim light and studio light from the sheet enter every shot | Boundary between sheet and shot | Does the sheet have rim light or studio light? The sheet only delivers identity, structure, and true color. |
 
-然后按五档**一次只上一档**：
+Then climb the five steps, **one step per round**:
 
-1. **改词**：描述、单位、视角、锁。最便宜，第一次失败只许动这一档。
-2. **改参考或资产**：同一处第二次坏，才允许动资产。只坏过一次就重做板，会把好板重做三遍而问题还在提示词里。
-3. **改参数**：换条数、换时长、换视角、唱歌镜临时关生成音频。
-4. **改内容**：动作在时长内做不完、复杂动作放在中段，回分镜改：过渡动作改成已到达的状态，一镜两个大动作拆开。
-5. **只能绕**：模型先验，见四。
+1. **Change wording**: description, units, viewpoint, locks. Cheapest; after the first failure, only this step is allowed.
+2. **Change reference or asset**: only when the same place fails a second time may you touch the asset. Rebuilding the sheet after a single failure will rebuild a good sheet three times while the problem is still in the prompt.
+3. **Change parameters**: number of clips, duration, viewpoint, temporarily turn off generated audio for singing shots.
+4. **Change content**: action cannot finish within the duration, or a complex action is placed in the middle; go back to the storyboard: change transitional action into an already-arrived state, split two big actions in one shot.
+5. **Only work around**: model priors, see section 4.
 
-三条纪律：**只补失败的那一段**，不整条重写——会把对的部分一起丢掉，下一版也没法比较。**回读参考素材，不回读上一版提示词**——连续几版都打在错的那一端，通常是描述已经和素材脱钩。**说得出错在哪一层再改**；文本自检通过但结果仍偏，记为生成偏差，不倒推改剧情，也不承诺改几句就一定成。
+Three rules: **patch only the failed part**, do not rewrite the whole thing — that throws away what was right and makes the next version incomparable. **Read back the reference material, not the previous prompt** — when several versions in a row hit the wrong end, usually the description has come loose from the material. **Be able to say which layer is wrong before changing it**; if the text self-check passes but the result is still off, record it as generation bias, do not back-propagate into story changes, and do not promise that changing a few lines will definitely work.
 
-## 三、同词重抽，还是改
+## 3. Reroll with the same wording, or change
 
-| 类别 | 例子 | 处置 |
+| Category | Examples | Handling |
 |---|---|---|
-| 抽得出来 | 构图轻微偏、光比略偏、手位高低、动作快慢、表演的随机细节 | 同词重抽 |
-| 抽不出来 | 身份漂移、越轴瞬移、漂浮穿模、镜头性格错、参考构图被继承、冒出文字水印、群像同步 | 改词 / 改参考 |
-| 灰区 | 复杂手部、多人对话、镜面水面、拥挤人群 | 先拆镜降难度，再给小预算 |
+| Can be rolled | Slight composition offset, slightly off contrast ratio, hand height, action speed, random performance details | Reroll with the same wording |
+| Cannot be rolled | Identity drift, axis crossing or teleporting, floating or clipping, wrong lens character, reference composition inherited, text or watermark appearing, synchronized extras | Change wording or change reference |
+| Gray zone | Complex hands, multi-person dialogue, mirrors and water, crowded groups | Split the shot first to reduce difficulty, then give it a small budget |
 
-四条纪律：
+Four rules:
 
-1. **一轮只变一个量**：种子、一句措辞、一张参考、换模型，一次只动一样。
-2. **前 2–3 次用原词重抽**，先排除随机性，再谈改词。
-3. **同词三次不中就停**，改词、改参考或拆镜，然后重新数三次。不许在同一条词上抽到第九次。
-4. **命中就归档**，写清它锚住的是什么：脸、光、几何还是构图。
+1. **Change one variable per round**: seed, one phrase, one reference, model switch; change only one at a time.
+2. **For the first 2–3 attempts, reroll with the original wording**; rule out randomness first, then talk about changing wording.
+3. **Stop after three misses with the same wording**; change wording, change reference, or split the shot, then recount three. Do not roll the same line up to the ninth time.
+4. **Archive hits**, and state what it anchors: face, light, geometry, or composition.
 
-低分辨率里选中不等于成片：记下参数 → 同词升档重跑 → 重新打一次脸分。升档后脸崩、皮肤发蜡，说明这条只在低分辨率成立。
+A selection at low resolution is not a final shot: record the parameters → rerun at a higher setting with the same wording → score the face again. If the face collapses or the skin turns waxy after upscaling, this line only holds at low resolution.
 
-## 四、修不了的：模型先验
+## 4. What cannot be fixed: model priors
 
-连改两版仍同一症状，先在这张表里裁定。命中就换结构，不再加描述。
+If two versions in a row have the same symptom, rule on it in this table first. If it hits, change the structure; do not add more description.
 
-| 看到的 | 病因 | 怎么办 |
+| What you see | Cause | What to do |
 |---|---|---|
-| 平光、脸被补亮 | 补光先验 | 半可修：写死逆光曝光、允许脸进深阴影；仍平就改侧逆光构图或夜景 |
-| 越禁越出现 | 否定把概念注入画面 | 可修：改正面句，两侧夹住 |
-| 15 人以上塌成 3–5 人 | 人群被当成可数个体 | 绕：人群当资产 + 前景配角，写边缘身体不写人数 |
-| 写"超广角"一拍脸就变形 | 取最广的刻板印象 | 绕：写度数加距离 |
-| 复合运镜被平均 | 一镜两种运镜 | 绕：只留一条主轴 |
-| 嘴对空、拒绝唱歌 | 能力缺失 | 绕：先录轨、关生成音频、锁嘴型、后期铺轨 |
-| 形容词没有约束力 | 装饰词扩大采样空间 | 可修：换成可检查的事实 |
-| 尾条只剩一两秒 | 时长机制 | 绕：重排条数，改成均分 |
-| 器材词几乎无效 | 视频模型不认器材 | 绕：视频写结果，器材词只给图片 |
+| Flat light, brightened face | Fill-light prior | Semi-fixable: hard-code backlit exposure and allow the face to fall into deep shadow; if still flat, switch to a side-backlight composition or a night scene |
+| The more you ban, the more it appears | Negation injects the concept into the image | Fixable: change to positive sentences and bracket them on both sides |
+| More than 15 people collapse to 3–5 | Crowds are treated as countable individuals | Work around: treat the crowd as an asset plus a few foreground extras; write bodies at the edges, not a headcount |
+| Writing "ultra-wide" deforms the face as soon as you shoot it | Takes the widest stereotype | Work around: write degrees plus distance |
+| Compound camera moves get averaged | Two camera moves in one shot | Work around: keep only one main axis |
+| Mouth off sync, refuses to sing | Capability gap | Work around: record the track first, turn off generated audio, lock lip sync, lay the track in post |
+| Adjectives have no binding force | Decorative words expand the sampling space | Fixable: replace with checkable facts |
+| The final clip is only one or two seconds | Duration mechanism | Work around: rearrange the clip count into an even split |
+| Equipment words are almost ineffective | Video models do not understand equipment | Work around: write results for video; keep equipment words for images only |
 
-裁定成"绕"的，把绕法写进项目状态文件，下一版直接用。
+For anything ruled "work around", write the workaround into the project status file and use it directly in the next version.
 
-## 五、止损：看失败同不同形
+## 5. Stop-loss: see whether failures share a shape
 
-- **每次坏在同一处（同形）** → 只改那一行词，别动结构。
-- **每次坏法都不一样（不同形）** → 简化镜头，不简化句子：拆两半、删一个动作、换角度。
-- 同一镜换到十几版还没过，就换镜头，不换句子。到这一步说明它已在模型能力边界外，继续打是沉没成本。
-- 过了止损线不再提交原措辞。只删形容词没有用——镜头本身装不下，删词救不了。
+- **Every time it fails in the same place (same shape)** → change only that line of wording, not the structure.
+- **Every time it fails differently (different shapes)** → simplify the shot, not the sentence: split it in two, remove one action, change the angle.
+- If one shot has gone through a dozen versions without passing, change the shot, not the sentence. At that point it is beyond the model's capability boundary, and continuing is sunk cost.
+- After crossing the stop-loss line, do not submit the original wording again. Deleting adjectives alone is useless — the shot itself cannot contain it, and deleting words will not save it.
 
-> 例：门怎么都撞不开，演员在门口磨蹭后冻住。解法是把"已在破门中"写到这一条开头，接近的过程另起一镜。
+> Example: the door simply will not break open, and the actor dawdles at the door and freezes. The fix is to put "already in the middle of breaking down the door" at the start of the clip, and cover the approach in a separate shot.
 
-## 六、失败先归到一个词
+## 6. Attribute a failure to one word first
 
-返工时先问：这次失败能不能归到**一个词**？能，就记进项目的触发词台账，按词族清，不按单词清：
+When reworking, ask first: can this failure be attributed to **one word**? If yes, record it in the project's trigger-word ledger, and clean by word family, not by individual word:
 
-| 触发词（词族） | 模型实际做了什么 | 改成什么 |
+| Trigger word (word family) | What the model actually did | Change to |
 |---|---|---|
-| 柔、柔和、轻轻地 | 柔光、柔焦、软影 | 低、轻、小、微弱 |
+| 柔、柔和、轻轻地 (soft, gentle, softly) | 柔光、柔焦、软影 (soft light, soft focus, soft shadows) | 低、轻、小、微弱 (low, light, small, faint) |
 
-只记"眼睛看起来很假"这种现象，下次无法检索，照犯；只记单词不记词族，"轻柔"就会漏掉。
+Recording only a phenomenon such as "the eyes look fake" cannot be searched next time, and the mistake repeats; recording only a single word and not the word family will miss "轻柔".
 
-## 七、把判断固化成规则
+## 7. Solidify judgment into rules
 
-规则库是伤疤录，不是美学宣言：只有"因为没写它而废过一个镜头"的判断才值得固化。写之前过三问：
+The rule library is a scar log, not an aesthetic manifesto: only judgments of the form "a shot was wasted because this was not written" deserve to be codified. Before writing, pass three questions:
 
-1. 跨镜会复现吗？偶发的只记日志。
-2. 能绑到具体的块或槽吗？答不出"改哪里"的不写。
-3. 只在这部片成立吗？是就写进项目状态文件或画布上的规则节点；跨片都成立，才提议改进本 skill 的方法论。
+1. Will it recur across shots? Record one-off cases only in the log.
+2. Can it be tied to a specific block or slot? If you cannot answer "where to change it", do not write it.
+3. Does it hold only for this film? If yes, write it into the project status file or a rules node on the canvas; only if it holds across films may you propose improving this skill's methodology.
 
-条目一律三段式：**症状 → 修法 → 放进哪一块**。新坑追加新条目，旧条目不重排不删除。规则写了不等于被遵守：定期拿几条已通过的提示词回查，规则没被执行就补，不把"写进文档"当成"生效"。
+Entries are always three-part: **symptom → fix → which block to put it in**. Append new entries for new pitfalls; do not reorder or delete old entries. Writing a rule does not mean it is followed: periodically review a few passed prompts, patch rules that were not executed, and do not treat "written into the document" as "in effect".

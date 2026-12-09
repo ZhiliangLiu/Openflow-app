@@ -1,133 +1,133 @@
-# 镜头设计
+# Shot design
 
-S4 每一镜的画面决定：这一镜让观众看懂什么、用什么景别和焦段、构图先写什么、要不要动、人在空间里怎么站。和模型无关。
+The visual decisions for every shot in S4: what the audience should understand from this shot, which shot size and focal length to use, what to write in the composition first, whether to move, and how people stand in space. Independent of the model.
 
-## 一、先给这一镜一个观看任务
+## 1. Give the shot a viewing task first
 
-镜头的第一个决定不是景别或运镜，而是**观众这一刻必须看懂什么**：先于还是晚于人物知道、该靠近还是保持观察距离。写出这一句，再去找承担它的动作、脸、物件或空间关系。
+The first decision for a shot is not shot size or camera movement, but **what the audience must understand at this moment**: do they learn before or after the character, should they come close or keep an observational distance. Write that sentence, then find the action, face, object, or spatial relationship that carries it.
 
-每镜要能归到三种变化之一：剧情发生了新事件；人物改变理解或策略；观众获得新信息。没有增加信息的镜头必须说清在等什么——等一个结果落地、等一次迟疑出现；说不出就是白拍。
+Every shot must fall into one of three changes: a new event happens in the story; a character changes understanding or strategy; the audience gains new information. A shot that adds no information must state what it is waiting for — a result landing, a hesitation appearing; if you cannot say it, it is a wasted shot.
 
-从画面构想倒着来也可以，但要回查六步：观看对象 → 必须同时看见的内容 → 景别与机位 → 构图 → 要不要动 → 从哪个可见状态结束。写满景别与运镜却说不出观众该看懂什么，等于没决定。
+You can also work backward from the visual idea, but recheck six steps: viewing subject → content that must be seen at the same time → shot size and camera position → composition → whether to move → which visible state to end on. Writing full shot size and camera movement while being unable to say what the audience should understand means no decision has been made.
 
-## 二、按信息范围选景别
+## 2. Choose shot size by information range
 
-景别是信息范围的开关，依据是本镜要容纳的任务，不是情绪强度。
+Shot size is the switch for information range; the basis is the task this shot must contain, not emotional intensity.
 
-| 景别 | 优先解决 | 使用时核对 |
+| Shot size | What it primarily solves | Check when using |
 |---|---|---|
-| 大远景 | 地理、规模、人与环境的比例 | 小人物仍可定位；不同时要求读表情或文字 |
-| 远景 | 行动路线、处境、接近或离开 | 环境信息真的影响本段 |
-| 全景 | 完整身体动作、站位、空间限制 | 手脚、目标、动作结果都在画内 |
-| 中景 | 对话、双人关系、身体与物件互动 | 要看的手与道具没被裁掉 |
-| 近景 | 反应、视线、呼吸、言语变化 | 空间已建立，不用近景掩盖人物换位 |
-| 特写 | 脸、手或关键物件的决定性细节 | 明确部位与要读出的信息，留够辨认时间 |
-| 大特写 | 极少信息的集中观看，或有意隐藏整体 | 局部不承担全场空间说明 |
+| Extreme long shot | Geography, scale, ratio of people to environment | Small figures are still locatable; do not simultaneously require reading expressions or text |
+| Long shot | Action route, situation, approach or departure | Environmental information genuinely affects this segment |
+| Full shot | Complete body action, blocking, spatial limits | Hands, feet, target, and action results are all in frame |
+| Medium shot | Dialogue, two-person relationship, body-object interaction | Hands and props that must be seen are not cropped |
+| Close shot | Reaction, gaze, breathing, speech changes | Space is established; do not use a close shot to hide character repositioning |
+| Close-up | Decisive detail of a face, hand, or key object | Specify the part and the information to read, and allow enough time for recognition |
+| Extreme close-up | Concentrated viewing of very little information, or intentionally hiding the whole | The detail does not carry the spatial explanation of the whole scene |
 
-两个动作必须同时证明因果时，不要为"情绪强烈"切成孤立特写——把"谁把东西交给谁"的手裁出画面，就是选错了。也不强制所有场景先远后近。
+When two actions must prove causality at the same time, do not cut into an isolated close-up for "strong emotion" — cropping out the hands in "who hands the thing to whom" is the wrong choice. Do not force every scene to go from far to near.
 
-竖屏片子默认中近景与特写，用前后景关系代替横向铺陈，慎用大远景。
+Vertical-screen films default to medium close shots and close-ups, use foreground-background relationships instead of horizontal staging, and use extreme long shots sparingly.
 
-## 三、构图：先写一份不带术语的草案
+## 3. Composition: write a draft without jargon first
 
-先写：哪些人和物必须同时出现，各在哪个锚点，观众要从它们之间看懂什么。然后改三遍：
+First write: which people and objects must appear at the same time, which anchor each occupies, and what the audience should understand from their relationships. Then revise three times:
 
-1. **检验相互关系**：要看两人争同一物件，就不能把关键的手裁掉；一人挡住另一人的去路，前后层次与通道必须可辨。用间距、朝向、大小、遮挡说明关系。
-2. **模拟观众视线**：缩小画面时哪个对象最突出，下一眼能否找到动作目标，线索会不会过早暴露。
-3. **让动作在画框里走一遍**：空处容不容得下下一步路线，移动后主体会不会出画，停下时关系是否已经改变。
+1. **Test mutual relationships**: to show two people fighting over the same object, do not crop out the key hands; if one person blocks another's path, the foreground-background layers and passage must be legible. Explain relationships with spacing, orientation, size, and occlusion.
+2. **Simulate the audience's gaze**: when the image is reduced, which object stands out most, can the eye find the action target next, and will clues be exposed too early.
+3. **Walk the action through the frame**: does the empty space accommodate the next route, will the subject leave the frame after moving, and has the relationship changed when it stops.
 
-三遍走完才选居中、对称、三分或别的布局。位置本身没有固定寓意：画面左侧不天然代表过去，倾斜不天然代表悬疑。为凑构图让人物无故搬家，或把重要东西摆成一排指望观众依次读，都是把构图当摆拍。
+Only after these three passes choose centered, symmetrical, rule-of-thirds, or another layout. Position itself has no fixed meaning: the left side of the frame does not inherently mean the past, and a tilt does not inherently mean suspense. Moving characters without reason to fill a composition, or lining up important objects in a row hoping the audience reads them in order, treats composition as posing.
 
-## 四、运动：先判断要不要动
+## 4. Movement: decide whether to move first
 
-固定镜头能完整呈现这次变化时，固定就是正确答案。要动，必须说清三件事：运动新增了什么信息、怎样改变观看关系、开始与结束画面。
+When a fixed camera can fully present this change, fixed is the correct answer. To move, three things must be clear: what new information the movement adds, how it changes the viewing relationship, and the start and end frames.
 
-**一镜一个运动主轴**（只从 X 到 Y）。确需组合要写清先后阶段与转折依据，不同时要求互斥的推拉与摇移。运动质感（手持、稳定跟随）写"轻微自然晃动""平稳侧向跟随"就够，不堆设备名。
+**One movement axis per shot** (only from X to Y). If a combination is truly needed, state the stages and the reason for the turn, and do not require mutually exclusive push-pull and pan-tilt at the same time. For movement texture (handheld, stabilized follow), "slight natural shake" and "steady lateral follow" are enough; do not pile up equipment names.
 
-十种运动各自最容易写错的地方：
+Where each of the ten movements is easiest to get wrong:
 
-- **摇（水平 / 上 / 下）**：观察位置不平移，不能借摇镜穿过遮挡。
-- **横移**：观察位置真的改变，和原地摇不是一回事。
-- **推近 / 拉远**：说明起止景别与新露出的内容，不只写"情绪慢推"。
-- **跟随 / 在人物前方后退**：跟谁、从哪一侧、走到哪里；路径不能穿墙。
-- **升降**：说明高度变化与可见结果；不为每场加宏大航拍。
-- **环绕**：需要已建立的空间支撑；结束时银幕方向不能丢。
-- **变焦**：观察位置不变；不能当机位移动，也不能借此看到被挡住的物件。
-- **移动并反向变焦**：主体大小稳定、背景关系明显变化；只在确需时用。
-- **快摇**：模糊过程不能吞掉必须看清的动作或线索。
-- **轴向旋转**：不是环绕，也不是固定倾斜构图。
+- **Pan (horizontal / up / down)**: the observation position does not translate, and a pan cannot be used to pass through occlusion.
+- **Lateral move**: the observation position really changes; it is not the same as panning in place.
+- **Push in / pull out**: state the start and end shot sizes and what is newly revealed, not just "slow emotional push".
+- **Follow / retreat in front of a character**: whom it follows, from which side, and where it goes; the path cannot pass through walls.
+- **Rise / fall**: state the height change and the visible result; do not add grand aerials to every scene.
+- **Orbit**: needs established space to support it; screen direction must not be lost at the end.
+- **Zoom**: the observation position does not change; it cannot substitute for camera movement, nor reveal an occluded object.
+- **Dolly zoom**: subject size stays stable while background relationships change markedly; use only when truly needed.
+- **Whip pan**: the blur must not swallow action or clues that must be seen clearly.
+- **Axial rotation**: not an orbit, and not a fixed tilted composition.
 
-镜内推拉、变焦在不同模型里能力不同：Seedance 正文里改成硬切加机位前后移，或拆成两次生成；MiniMax H3 可直接用词表里的运镜词。
+Push-pull and zoom within a shot differ in capability across models: in Seedance body text, change them to hard cuts plus moving the camera forward or back, or split into two generations; MiniMax H3 can use the camera-movement words in its vocabulary directly.
 
-## 五、空间地图先于分镜
+## 5. Spatial map before storyboard
 
-**顺序不能反：先有平面图，才有走位；先有走位，才有分镜。** 地图是镜间契约：每场写一次，本场每一镜逐字粘贴；改写一次，等于给模型换了一张地图。
+**The order cannot be reversed: floor plan first, then blocking; blocking first, then storyboard.** The map is a contract between shots: write it once per scene and paste it verbatim into every shot in that scene; rewriting it once is equivalent to giving the model a different map.
 
-**地图九项**：机位、朝向、前景、中景、背景、地标位置、人物位置、移动路径、光向。缺一项不算写完。地图的字数靠点名堆，不靠形容词——每件家具、每段距离、每条影子方向都是可检查的事实。
+**Nine items of the map**: camera position, orientation, foreground, midground, background, landmark positions, character positions, movement paths, light direction. Missing one item means it is not finished. The map's length comes from naming things, not adjectives — every piece of furniture, every distance, and every shadow direction is a checkable fact.
 
-**真实落位先于画面左右**：先从地标建立人物、道具、光源、路线的实际关系，再定本镜从哪看，最后才换算成画面左右、前后。反打或移动后重新核对视线、进入方向与遮挡：画面位置可以因观看方向改变，真实落位不能无故重排。区分人物自身的左手与画面左侧；物件换手要有动作，伤处和服装不能随反打镜像。
+**Real placement before frame left and right**: first establish the actual relationships among characters, props, light sources, and routes from landmarks, then decide where this shot views from, and only then convert to frame left and right, front and back. After a reverse angle or a move, recheck sightlines, entry directions, and occlusion: frame positions may change with viewing direction, but real placement must not be rearranged without reason. Distinguish the character's own left hand from frame left; when an object changes hands there must be an action, and injuries and clothing must not mirror with the reverse angle.
 
-## 六、方位、轴线、距离
+## 6. Orientation, axis, distance
 
-- **机位用世界锚点 + 人物自身的侧来写**："在吧台远离入口的那一端""从他的右前方"。不写"左下角"——模型分不清人物的左和观众的左，会镜像。
-- **轴线一句话定死**：机位始终在哪一侧、甲永远画面左、乙永远画面右、绝不越轴。需要越轴时，用可见移动或重新建立空间让观众理解。
-- **躯干和视线分两条写**："躯干朝窗；眼睛锁在她身上；台词落完，头才转"。合成一句，模型会把两件事缠成一件。
-- **距离写约束，不写分布**："1 米以内""背靠墙"能被检查；"附近""旁边"不能。
+- **Write camera position with world anchors plus the character's own side**: "at the end of the bar away from the entrance", "from his front right". Do not write "lower left corner" — the model cannot tell the character's left from the audience's left and will mirror it.
+- **Fix the axis in one sentence**: which side the camera is always on, A always frame left, B always frame right, never cross the axis. When a crossing is needed, use visible movement or re-establish space so the audience understands.
+- **Write torso and gaze as two separate lines**: "torso toward the window; eyes locked on her; only after the line ends does the head turn". Combined into one sentence, the model tangles the two.
+- **Write distance as a constraint, not a distribution**: "within 1 meter" and "back against the wall" are checkable; "nearby" and "beside" are not.
 
-人与人的距离按四区取值，**距离一变＝节拍一变**：
+Take inter-person distance from four zones; **a change in distance equals a change in beat**:
 
-| 区 | 距离 | 用在 |
+| Zone | Distance | Used for |
 |---|---|---|
-| 亲密 | < 0.5 米 | 爱或暴力 |
-| 个人 | 0.5–1.2 米 | 信任 |
-| 社交 | 1.2–3.5 米 | 公事、戒备 |
-| 公共 | > 3.5 米 | 疏离、等级 |
+| Intimate | < 0.5 m | Love or violence |
+| Personal | 0.5–1.2 m | Trust |
+| Social | 1.2–3.5 m | Business, guardedness |
+| Public | > 3.5 m | Detachment, hierarchy |
 
-**一人七事实**：屏幕位置、世界位置、与地标或他人的距离、躯干朝向、视线方向、移动方向、所在层（前 / 中 / 后景）。缺一项，模型就补一个默认值。群像、口播、产品特写这类没人走位的镜，写到位置、朝向、视线三项就够。
+**Seven facts per person**: screen position, world position, distance to landmarks or others, torso orientation, gaze direction, movement direction, and layer (foreground / midground / background). Missing one item makes the model fill in a default. For shots without blocking, such as group scenes, direct-to-camera speech, and product close-ups, position, orientation, and gaze are enough.
 
-## 七、焦段：先选用途，再写结果
+## 7. Focal length: choose the purpose first, then write the result
 
-焦段六档是用途菜单，不是可以随意取中间值的刻度。先定用途，再选档；落进提示词写**看得见的结果**，不写镜头型号或光圈参数（视频模型对器材词几乎不响应）。
+The six focal-length bands are a menu of purposes, not a scale from which to take arbitrary intermediate values. Set the purpose first, then choose the band; in the prompt, write the **visible result**, not the lens model or aperture values (video models barely respond to equipment words).
 
-| 档（对角视角） | 用途 | 机位距离 | 可写的结果 |
+| Band (diagonal angle of view) | Purpose | Camera distance | Result you can write |
 |---|---|---|---|
-| 约 107° | 大尺度地理、沉浸 | 0.5–0.8 米 | 极大景深、全程清晰；前景物体巨大逼近；直线保持笔直、无鱼眼 |
-| 约 84° | 环境里的动作、贴身人物 | 1–1.5 米 | 相机贴近，环境始终围着主体可见；画面边缘直线笔直 |
-| 约 47° | 纪实、中性 | 3–5 米 | 自然人眼透视；景别差异只靠机位远近 |
-| 约 29° | 中景肖像 | 4–6 米 | 浅景深，主体锐利，背景化开 |
-| 约 18° | 情绪特写、窥视 | 6–8 米 | 只剩一层薄焦平面，其余化进浓重虚化；背景被压缩 |
-| 约 8° | 远观、偷看 | 20–25 米 | 纵深被压扁；虚化的前景遮挡占画面下方三到四成，把主体框在远处 |
+| About 107° | Large-scale geography, immersion | 0.5–0.8 m | Extremely deep depth of field, sharp throughout; foreground objects loom huge; straight lines stay straight with no fisheye |
+| About 84° | Action in the environment, close-up people | 1–1.5 m | The camera sits close, the environment remains visible around the subject; straight lines at the frame edges stay straight |
+| About 47° | Documentary, neutral | 3–5 m | Natural human-eye perspective; differences in shot size come only from camera distance |
+| About 29° | Medium-shot portraits | 4–6 m | Shallow depth of field, sharp subject, background opened up |
+| About 18° | Emotional close-ups, voyeurism | 6–8 m | Only a thin focal plane remains, the rest dissolves into heavy blur; the background is compressed |
+| About 8° | Distant viewing, peeping | 20–25 m | Depth is flattened; a blurred foreground occlusion covers the lower 30–40% of the frame, framing the subject in the distance |
 
-- **内容决定视角**：细节塞进超广角、人群塞进长焦，不是不够好看，是整镜立不住。
-- **一镜一个内容类型**：一镜里同时要人脸、地理、微距，镜头必然漂；拆成插入镜。
-- **47° 是"无风格"，不是默认**：全片默认 47°，出来就是全片没有镜头性格。只在确实要中性纪实感时用。
-- **8° 必带前景遮挡**；不写遮挡，只得到一个模糊的长镜头，不是远观。
-- **广角必配相机距离**；不写距离，相机不会走近，空间不扩张。
-- 一稿只用一种角度口径（统一写对角视角），或者删掉度数只留结果。
+- **Content decides the viewpoint**: details crammed into an ultra-wide angle or crowds crammed into a telephoto are not just less attractive; the whole shot cannot stand.
+- **One content type per shot**: if a single shot needs faces, geography, and macro detail at the same time, the lens will inevitably drift; split it into insert shots.
+- **47° is "no style", not the default**: making 47° the whole-film default produces a film with no lens personality. Use it only when a neutral documentary feel is truly wanted.
+- **8° must come with foreground occlusion**; without it, you get only a blurry long lens, not distant viewing.
+- **Wide angle must come with camera distance**; without distance, the camera will not move closer and the space will not expand.
+- Use only one angle convention per draft (write diagonal angle of view consistently), or delete the degrees and keep only the result.
 
-自相矛盾或空洞的镜头词一律改成"视角 + 距离 + 结果"：`广角特写`（脸被拉弯）、`长焦全景`（模型二选一）、`超广角拍脸`、`一颗镜头从全景推到特写`（镜内变焦）、裸写"大全景""建立镜头"（画面变空、人被推远）。只写"不要广角"不算指令，必须同时给出想要的视角。
+Always rewrite self-contradictory or empty lens words as "viewpoint + distance + result": `广角特写` (wide-angle close-up, the face is bent), `长焦全景` (telephoto full shot, the model picks one), `超广角拍脸` (ultra-wide on a face), `一颗镜头从全景推到特写` (one lens pushes from full shot to close-up, an in-shot zoom), bare `大全景` and `建立镜头` (extreme long shot, establishing shot — the frame becomes empty and people are pushed away). Writing only "no wide angle" is not an instruction; you must also give the viewpoint you want.
 
-## 八、尺度
+## 8. Scale
 
-尺度只有一个来源时，模型会自己发明一个，而且每镜不一样。**尺度三件套同写**：真实尺寸、占画面比例、对照物。
+When scale has only one source, the model invents one, and it differs from shot to shot. **Write the scale trio together**: real size, proportion of the frame, and a comparison object.
 
-- 身高两端夹住："不比他高一厘米；拿不准时宁可画矮一点"。
-- 非人尺度四件套：绝对尺寸（"三十米高"）、部件类比（"张开的手掌有一辆家用车宽"）、相对剪影（"每帧至少是旁边那人的五倍高"）、取景测试（"画框装不下他的头和脚"）。只写"巨大"没有用。
-- 室内用厘米加身体部位："栏杆 110 厘米，对 185 厘米的人，上沿落在腰带稍上"。
-- **同框超过 15 人**换写法：人群做成一个资产，加前景几个配角，写"画面边缘都是身体"，不写人数——写"上百人"会生成五个人。
-- 动作里的道具逐帧写数量；多余元素点名排除并写精确数量（"只有两条铁轨，没有站台和雨棚"）。
+- Clamp height from both ends: "not one centimeter taller than him; when unsure, draw him shorter rather than taller".
+- Four items for non-human scale: absolute size ("thirty meters tall"), part analogy ("the open palm is as wide as a family car"), relative silhouette ("at least five times the height of the person beside him in every frame"), framing test ("the frame cannot fit his head and feet"). Writing only "huge" is useless.
+- Indoors, use centimeters plus body parts: "the railing is 110 cm; for a 185 cm person, its top edge falls just above the belt".
+- **More than 15 people in frame**: change the approach; make the crowd an asset, add a few foreground extras, write "bodies at the edges of the frame", and do not write a headcount — "hundreds of people" generates five people.
+- Write prop counts frame by frame in action; name and exclude extra elements with precise counts ("only two rails, no platform or canopy").
 
-## 九、常见失败
+## 9. Common failures
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 镜头自己滑回中景 | 视角没锁 | 一镜一视角，只在硬切时换 |
-| 脸被拉弯变形 | 写了"超广角 / 极广角"去拍脸 | 按用途选档，写度数加距离 |
-| 画面变空，人被推远 | 裸写"大全景""建立镜头" | 视角、距离、结果三样齐写 |
-| 运镜被平均，不成立 | 一镜复合运镜 | 只留一条主轴 |
-| 机位一动空间就散 | 单张正面参考撑不起体积 | 补另一侧机位的角度；地点板用 3/4 视角 |
-| 人物瞬移、换位、越轴 | 每场没有一份不变的空间地图 | 同一份地图，本场每镜原样粘 |
-| 反打后沙发跑到同一边、门消失 | 反打没重写机位关系 | 重写该镜观察关系，不搬整个场景 |
-| 只写"他在左边"，前后景乱跳 | 七事实缺项 | 补齐位置、朝向、视线、所在层 |
-| 同一物件各镜大小不同 | 尺度只有一个来源 | 尺度三件套 |
-| 人群塌成三五个人 | 人群被当成可数个体 | 人群当资产，写边缘身体不写人数 |
+| The shot slides back to a medium shot on its own | Viewpoint not locked | One viewpoint per shot; change only on a hard cut |
+| Face bent and deformed | Wrote "ultra-wide / extremely wide" to shoot a face | Choose a band by purpose; write degrees plus distance |
+| Frame becomes empty, people pushed away | Bare "extreme long shot" or "establishing shot" | Write viewpoint, distance, and result together |
+| Camera movement averaged and not working | Compound camera move in one shot | Keep only one main axis |
+| Space falls apart as soon as the camera moves | A single front reference cannot support volume | Add an angle from the other side; use a 3/4 view for location sheets |
+| Characters teleport, switch positions, cross the axis | No unchanging spatial map per scene | Use the same map, pasted verbatim into every shot in the scene |
+| After a reverse angle the sofa moves to the same side and the door disappears | Reverse angle did not rewrite camera relationships | Rewrite the viewing relationship for that shot, not the whole set |
+| Only "he is on the left" written, foreground and background jump around | Missing items among the seven facts | Complete position, orientation, gaze, and layer |
+| The same object is a different size in each shot | Scale has only one source | Use the scale trio |
+| A crowd collapses into three or five people | Crowds are treated as countable individuals | Treat the crowd as an asset; write bodies at the edges, not a headcount |

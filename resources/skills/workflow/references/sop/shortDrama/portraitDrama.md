@@ -1,135 +1,135 @@
-# 竖屏短剧
+# Vertical short drama
 
-一集 60–90 秒、一连几十集的竖屏连续剧，靠集集有钩让人想看下一集。判据只有一条：每一集结尾都留下一个人物自己闯出来、必须回答的问题。
+A vertical serial with 60–90 seconds per episode and dozens of episodes in a row, relying on hooks in every episode to make people want the next. There is only one criterion: every episode ends with a question that a character has brought upon themselves and must answer.
 
-## 一、适用 / 不适用
+## 1. Applicable / not applicable
 
-- 适用：竖屏、单集 60–90 秒、成系列（40–80 集）的真人或 AI 仿真人短剧；手上是小说、剧本或一个"爽点设定"，要拆成一集接一集的连续剧。
-- 不适用：单集 5 分钟以上的横屏连续剧 → `landscapeDrama.md`；二次元、国漫、日漫这类非写实画风 → `aiComicDrama.md`（看画风，不看是不是 AI 生成）；静帧加位移 → `motionComic.md`；只有一条、目的是让人知道或买 → `promotionalVideos/`、`ecommerceAds/`。
-- **一句话判据：相邻两集能不能对调？** 能对调，你写的是单元剧，去 `episodicSitcom.md`；不能对调，才按本文件做连续钩。
+- Applicable: live-action or AI-simulated live-action short dramas that are vertical, 60–90 seconds per episode, and serialized (40–80 episodes); you have a novel, script, or a "satisfying setup" in hand and need to split it into an episode-by-episode serial.
+- Not applicable: horizontal serials over 5 minutes per episode → `landscapeDrama.md`; non-realistic styles such as anime, Chinese animation, or Japanese anime → `aiComicDrama.md` (look at the style, not whether it is AI-generated); still frames plus displacement → `motionComic.md`; only one piece whose purpose is awareness or sales → `promotionalVideos/`, `ecommerceAds/`.
+- **One-sentence criterion: can two adjacent episodes be swapped?** If they can, you are writing a unit drama; go to `episodicSitcom.md`; if not, make a continuous hook per this file.
 
-## 二、开工必问
+## 2. Questions to ask before starting
 
-一次一个，答完再问下一个，已知的跳过。
+One at a time; answer one before asking the next; skip what is already known.
 
-1. 一集多长、总共多少集？——决定条数与制作量。
-2. 主角现在什么处境、最怕失去什么？——决定开场钩子立不立得住。
-3. 对手拿什么压着他、第一集结束想让人爽还是悬着？——决定首集冲突走向。
-4. 配音怎么出：模型原生音频，还是外部 TTS 或真人？——决定口型镜的写法。
+1. How long is one episode, and how many episodes in total? — decides clip count and production volume.
+2. What is the protagonist's current situation, and what are they most afraid of losing? — decides whether the opening hook holds.
+3. What is the opponent using to pressure them, and should the end of episode one feel satisfying or suspended? — decides the first episode's conflict direction.
+4. How is the voice produced: native model audio, or external TTS or a real person? — decides how to write lip-sync shots.
 
-问两次还是"都行"，落保守值：90 秒、60 集、原生音频，说明可推翻；主角处境与冲突方向问不出来，给两版具体的让他挑。
+If after two asks it is still "whatever", apply conservative values: 90 seconds, 60 episodes, native audio, and state that it can be overridden; if the protagonist's situation and conflict direction cannot be elicited, give two concrete versions to choose from.
 
-## 三、规格
+## 3. Specifications
 
-| 项 | 出发值 | 备注 |
+| Item | Starting value | Notes |
 |---|---|---|
-| 单集时长 | 60–90 秒 | 90 秒是常用档 |
-| 集数 | 40–80 集 | 前 3 集定留存；先做前 3 集再决定铺满 |
-| 单集场次 | ≤ 3 场、出场 ≤ 3 人 | 观众不用记第四个人 |
-| 条数 | 单集时长 ÷ 所选模型单次上限，向上取整 | 算法见方法论 [分段与装配](../../methods/segmentationAndAssembly.md) 二；先定条数再写剧本 |
+| Episode duration | 60–90 seconds | 90 seconds is the common tier |
+| Episode count | 40–80 episodes | The first 3 episodes decide retention; make the first 3 before committing to the full run |
+| Scenes per episode | ≤ 3 scenes, ≤ 3 characters | Viewers should not have to remember a fourth person |
+| Clip count | Episode duration ÷ selected model's per-generation limit, rounded up | Algorithm in methodology [Segmentation and assembly](../../methods/segmentationAndAssembly.md) 2; set clip count before writing the script |
 
-## 四、结构
+## 4. Structure
 
-90 秒单集：
+90-second episode:
 
-| 段落 | 时长 | 占比 | 这一段要完成什么 |
+| Segment | Duration | Percentage | What this segment must accomplish |
 |---|---|---|---|
-| 开门 | 0–3 秒 | 0–3.3% | 一句台词或一个动作把人物推进冲突；不交代背景、不打字幕卡 |
-| 三连钩 | 3–12 秒 | 3.3–13.3% | 三次信息递进：身份翻一次、动机翻一次、关系翻一次 |
-| 升级 | 12–45 秒 | 13.3–50% | 对手加码；主角第一次用错办法，付出可见代价 |
-| 峰值 | 45–75 秒 | 50–83.3% | 被逼到边缘，做出一个会改局面的选择 |
-| 切断 | 75–90 秒 | 83.3–100% | 在冲击点切，不在余韵点切；留一个必须回答的问题 |
+| Opening | 0–3 s | 0–3.3% | One line or one action pushes the character into conflict; no background exposition, no title card |
+| Triple hook | 3–12 s | 3.3–13.3% | Three layers of information: identity flips once, motive flips once, relationship flips once |
+| Escalation | 12–45 s | 13.3–50% | The opponent raises the stakes; the protagonist uses the wrong approach the first time and pays a visible cost |
+| Peak | 45–75 s | 50–83.3% | Pushed to the edge, makes a choice that will change the situation |
+| Cut-off | 75–90 s | 83.3–100% | Cut at the impact point, not the afterglow; leave a question that must be answered |
 
-60 秒版按同一占比：0–2 / 2–8 / 8–30 / 30–50 / 50–60 秒，段落任务不变。
+The 60-second version uses the same percentages: 0–2 / 2–8 / 8–30 / 30–50 / 50–60 seconds, with the same segment tasks.
 
-系列层：第 1 集前 30 秒交代处境、规则、代价；每 5–10 集一次中结算（赢一局或失去一样东西）；最后一集回答主问题，不新开谜。集尾钩型轮换：身份逆转、绝境、隐藏身份、倒计时、揭露。
+Series layer: the first 30 seconds of episode 1 establish the situation, rules, and cost; a mid-settlement every 5–10 episodes (win a round or lose something); the final episode answers the main question and opens no new mystery. Rotate episode-end hook types: identity reversal, dead end, hidden identity, countdown, exposure.
 
-三条硬约束：单集出场 ≤ 3 人；每 15 秒至少一次信息变化（身份、动机、关系、筹码）；集末问题由人物自己闯出来，不靠来电、昏迷、巧合。
+Three hard constraints: ≤ 3 characters per episode; at least one information change every 15 seconds (identity, motive, relationship, leverage); the end-of-episode question is brought about by the character, not by a phone call, coma, or coincidence.
 
-## 五、资产清单
+## 5. Asset list
 
-| 类型 | 数量 | 必须做板 | 说明 |
+| Type | Quantity | Make a sheet? | Notes |
 |---|---|---|---|
-| 主角 | 1 | 是 | 四视图 + 无表情特写 + 微笑特写 |
-| 对手 | 1 | 是 | 与主角并排看轮廓、体量、明度能否分开 |
-| 常驻配角 | ≤ 2 | 否，有旧图就复用 | 只在对白里出现的不做 |
-| 主场景 | 3–5 | 是（母版） | 家、公司或店、街、医院或餐厅；不同时段记状态，不重做 |
-| 关键道具 | 2–3 | 视剧情 | 证据、信物、手机；靠它传信息或触发事件才做 |
-| 服装与伤势变体 | 按集 | 否 | 从上一状态改，新状态独立命名 |
+| Protagonist | 1 | Yes | Four views + blank-expression close-up + smiling close-up |
+| Opponent | 1 | Yes | Check side by side with the protagonist that silhouette, volume, and value can be separated |
+| Recurring supporting characters | ≤ 2 | No; reuse old images | Those appearing only in dialogue do not get one |
+| Main scenes | 3–5 | Yes (masters) | Home, company or shop, street, hospital or restaurant; record states for different times, do not rebuild |
+| Key props | 2–3 | Depends on story | Evidence, tokens, phone; make only when they convey information or trigger events |
+| Costume and injury variants | Per episode | No | Modify from the previous state, name new states independently |
 
-全部画面由生成完成；事实类画面（证件、通报、检测读数）出现时按真实样式做，不编造可被当真的信息。
+All images are generated; when factual images (certificates, notices, test readings) appear, make them in a realistic style and do not fabricate information that could be taken as true.
 
-## 六、方法论调用
+## 6. Methodology references
 
-以下文件都在 `references/methods/`。
+Files below are in `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How this category uses it |
 |---|---|---|
-| S1 | [故事与剧作](../../methods/storyDevelopment.md) 一、二或三（想法读二，小说读三）、四、五、六、八、十一、十二；[结构规则/剧本](../../methods/formatRules/script.md) | 按变化单元与付费卡点切集，一集只解决一件事；集尾按 六 的追问与六种钩型轮换；单集 ≤ 3 场 |
-| S2–S3 | [资产设计](../../methods/assetDesign.md) 一至六 | 立资产三条件严格执行，单集新出场的人不进资产；主角、对手、主场景三张板先过十次测试 |
-| S4 | [分段与装配](../../methods/segmentationAndAssembly.md) 二、四、七、八；[镜头设计](../../methods/shotDesign.md) 二、六；[表演与动作](../../methods/actingAndMovement.md)；[声音](../../methods/sound.md) 五 | 一条装 3–5 镜、每镜 4–8 秒；一句台词一镜方便改口型；默认中近景与特写，主体在画面中间六成宽度内 |
-| S5 | [分段与装配](../../methods/segmentationAndAssembly.md) 九；[生成与返修](../../methods/generationAndRevision.md) | 先跑通第 1 集全流程再批量；集末镜单独一条，方便重跑 |
-| S6 | [声音](../../methods/sound.md) 九；[脚本与口播](../../methods/scriptsAndNarration.md) 六 | 配音先于口型；冲击点给音效；字幕避开画面底部与右侧边缘 |
+| S1 | [Story and dramaturgy](../../methods/storyDevelopment.md) 1, 2 or 3 (read 2 for an idea, 3 for a novel), 4, 5, 6, 8, 11, 12; [Format rules/script](../../methods/formatRules/script.md) | Split episodes by change units and paid beats; one episode resolves one thing; rotate the end-of-episode question and six hook types per section 6; ≤ 3 scenes per episode |
+| S2–S3 | [Asset design](../../methods/assetDesign.md) 1–6 | Enforce the three conditions for an asset; characters newly appearing in one episode do not enter assets; the three sheets for protagonist, opponent, and main scene pass ten tests first |
+| S4 | [Segmentation and assembly](../../methods/segmentationAndAssembly.md) 2, 4, 7, 8; [Shot design](../../methods/shotDesign.md) 2, 6; [Performance and action](../../methods/actingAndMovement.md); [Sound](../../methods/sound.md) 5 | One clip holds 3–5 shots, each 4–8 seconds; one line per shot to make lip-sync changes easy; default medium close-ups and close-ups, subject within the middle 60% of the frame width |
+| S5 | [Segmentation and assembly](../../methods/segmentationAndAssembly.md) 9; [Generation and rework](../../methods/generationAndRevision.md) | Run the full episode 1 process before batching; the end-of-episode shot is a separate clip, easy to rerun |
+| S6 | [Sound](../../methods/sound.md) 9; [Script and narration](../../methods/scriptsAndNarration.md) 6 | Voice before lip sync; impact points get sound effects; subtitles avoid the bottom and right edges of the frame |
 
-本类目用不上：脚本与口播的证据链、版本矩阵。
+This category does not use: the evidence chain and version matrix of script and narration.
 
-## 七、制作流程
+## 7. Production workflow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 定单集时长、集数；按第三节算条数 | 一页规格表 |
-| S1 | 先写分集表，再写前 3 集剧本；不按章号切 | 分集表 + 前 3 集剧本 |
-| S2 | 只列会复用的；单集新出场的人不进素材库，跨两条以上出镜的做一张单集参考图 | 资产表（含状态与出处） |
-| S3 | 主角、对手、主场景三张板先做，测试通过再开工 | 已采用资产 |
-| S4 | 一集按条数切，集末镜单独一条 | 每集提示词 |
-| S5 | 第 1 集全流程跑通再批量；跨条按方法论重写光向、服装、伤势 | 已采用片段 |
-| S6 | 配音、音效、字幕 | 混音版 |
-| S7 | 按第八节逐集验收 | 成片 |
+| S0 | Set episode duration and count; calculate clip count per section 3 | One-page spec sheet |
+| S1 | Write the episode breakdown first, then the first 3 episode scripts; do not split by chapter number | Episode breakdown + first 3 scripts |
+| S2 | List only what will be reused; characters appearing only in one episode do not enter the library; those appearing in more than two segments get one episode reference image | Asset table (with states and provenance) |
+| S3 | Make the three sheets for protagonist, opponent, and main scene first; start only after tests pass | Adopted assets |
+| S4 | Split an episode by clip count; the end-of-episode shot is a separate clip | Prompts for each episode |
+| S5 | Run the full episode 1 process before batching; rewrite light direction, clothing, and injuries across clips per methodology | Adopted segments |
+| S6 | Voice, sound effects, subtitles | Mixed version |
+| S7 | Accept episode by episode per section 8 | Final cut |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 单集 60–90 秒；条数与第三节算法一致
-- [ ] 前 3 秒有冲突或一句强台词，没有风景、没有字幕卡
-- [ ] 每 15 秒至少一次信息变化
-- [ ] 单集 ≤ 3 场、出场 ≤ 3 人
-- [ ] 集末切在冲击点，问题由人物自己闯出来
-- [ ] 单句台词 ≤ 38 字，配音有换气空间
-- [ ] 每条 3–5 镜、每镜 4–8 秒，切点写绝对秒数
-- [ ] 字幕不遮脸、不压底部与右侧边缘
-- [ ] 跨集连续：服装、伤势、道具状态、光向至少三项核对过
+- [ ] Each episode 60–90 seconds; clip count matches the section 3 algorithm
+- [ ] The first 3 seconds have conflict or one strong line; no scenery, no title card
+- [ ] At least one information change every 15 seconds
+- [ ] ≤ 3 scenes and ≤ 3 characters per episode
+- [ ] The episode cuts at the impact point; the question is brought about by the character
+- [ ] A single line ≤ 38 Chinese characters, with room to breathe for voice
+- [ ] 3–5 shots per clip, 4–8 seconds per shot, cuts written as absolute seconds
+- [ ] Subtitles do not cover faces or press against the bottom and right edges
+- [ ] Cross-episode continuity: clothing, injuries, prop states, and light direction checked in at least three items
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 前 3 秒是城市空镜 | 按宣传片思维开场 | 换成人物正在做的动作，第一句台词就是冲突 |
-| 90 秒里塞了 3 分钟信息 | 把一集写成一场完整戏 | 砍到一件事：一个目标、一个阻力、一次反转 |
-| 反转靠巧合或来电 | 没提前埋筹码 | 补对手的筹码和主角的办法（故事与剧作 三） |
-| 每集钩子长得一样 | 只用一种钩型 | 五种钩型轮换 |
-| 竖屏里全是大远景 | 沿用横屏景别 | 改中近景，用前后景关系代替横向信息 |
-| 集末"满意收尾" | 切晚了 | 在冲击点切断，宁可少 5 秒 |
-| 人物超过 3 个记不住 | 群像没分级 | 合并功能相同的角色，或把一人降成"只被提到" |
-| 开门那句 3 秒说不完 | 台词太长 | 开门台词压到 12 字以内，动作先于台词 |
-| 第 8 集前后大量流失 | 一直加压不结算 | 每 5–10 集让主角赢一局或失去一样东西 |
-| 主角一直被欺负没有反击 | 只写压制不写办法 | 每集给主角一个有限资源下的办法，哪怕这次失败 |
+| First 3 seconds are city empty shots | Promo-film thinking | Switch to an action the character is doing; the first line is the conflict |
+| 90 seconds stuffed with 3 minutes of information | Wrote one episode as a complete scene | Cut to one thing: one goal, one obstacle, one twist |
+| Twist relies on coincidence or a phone call | Did not plant leverage earlier | Add the opponent's leverage and the protagonist's approach (Story and dramaturgy 3) |
+| Every episode's hook looks the same | Only one hook type | Rotate five hook types |
+| Vertical frame full of extreme long shots | Reusing horizontal shot sizes | Switch to medium close-ups, use foreground-background relationships instead of horizontal information |
+| Episode ends on a "satisfying close" | Cut too late | Cut at the impact point; rather lose 5 seconds |
+| More than 3 characters and viewers cannot remember | Ensemble not tiered | Merge characters with the same function, or demote one to "mentioned only" |
+| The opening line cannot finish in 3 seconds | Dialogue too long | Keep the opening line under 12 Chinese characters; action before dialogue |
+| Massive drop-off around episode 8 | Constant pressure with no settlement | Every 5–10 episodes let the protagonist win a round or lose something |
+| Protagonist is bullied throughout with no counterattack | Only wrote suppression, no approach | Give the protagonist one approach under limited resources each episode, even if it fails this time |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写。
+The example only demonstrates usage; it is not a template, and project content is written according to reality.
 
-- 需求："想做个复仇爽剧，女主被赶出家门，后来回来打脸。"
-- 落值：90 秒、60 集；所选模型单次上限按 15 秒算 → 一集 6 条，集末镜单独一条。
-- 一句话：第 1 集的集尾问题是"遗嘱上那个签名是谁签的？"
+- Requirement: "想做个复仇爽剧，女主被赶出家门，后来回来打脸。" ("Want to make a revenge power-fantasy drama: the heroine is kicked out of the family home and later comes back to slap them in the face.")
+- Values: 90 seconds, 60 episodes; selected model's per-generation limit counted as 15 seconds → 6 clips per episode, with the end-of-episode shot as a separate clip.
+- One sentence: the end-of-episode question in episode 1 is "遗嘱上那个签名是谁签的？" ("Who signed that signature on the will?")
 
-| 时间 | 段落 | 画面与声音 |
+| Time | Segment | Image and sound |
 |---|---|---|
-| 0–3 秒 | 开门 | 灵堂门口，继母把女主的行李箱踢出门槛："这个家没你的位置。" |
-| 3–12 秒 | 三连钩 | 身份翻：她亮出律所工牌，她是这桩遗产案的代理律师；动机翻：她不是来闹，是来查父亲的死因；关系翻：继母身边站着的是她前未婚夫 |
-| 12–45 秒 | 升级 | 继母当众宣读遗嘱，全部财产归继子；她当场质疑笔迹（第一次用错办法），被众人推出灵堂，手腕被门框划破 |
-| 45–75 秒 | 峰值 | 她回到灵堂，在父亲遗像前拿出一支旧录音笔——公开，还是私下拿去要挟继母？她按下播放键 |
-| 75–90 秒 | 切断 | 录音里父亲说"遗嘱我还没签"，切在继母脸色变的那一下 |
+| 0–3 s | Opening | 灵堂门口，继母把女主的行李箱踢出门槛："这个家没你的位置。" (At the funeral hall entrance, the stepmother kicks the heroine's suitcase over the threshold: "There is no place for you in this family.") |
+| 3–12 s | Triple hook | 身份翻：她亮出律所工牌，她是这桩遗产案的代理律师；动机翻：她不是来闹，是来查父亲的死因；关系翻：继母身边站着的是她前未婚夫 (identity flip: she shows her law firm badge — she is the lawyer on this inheritance case; motive flip: she is not here to make a scene but to investigate her father's death; relationship flip: standing beside the stepmother is her ex-fiancé) |
+| 12–45 s | Escalation | 继母当众宣读遗嘱，全部财产归继子；她当场质疑笔迹（第一次用错办法），被众人推出灵堂，手腕被门框划破 (the stepmother reads the will aloud, leaving all property to the stepson; she questions the handwriting on the spot (first wrong approach), is pushed out of the hall, and cuts her wrist on the door frame) |
+| 45–75 s | Peak | 她回到灵堂，在父亲遗像前拿出一支旧录音笔——公开，还是私下拿去要挟继母？她按下播放键 (she returns to the hall, takes an old voice recorder from in front of her father's portrait — make it public, or use it privately to blackmail the stepmother? She presses play) |
+| 75–90 s | Cut-off | 录音里父亲说"遗嘱我还没签"，切在继母脸色变的那一下 (on the recording her father says "I haven't signed the will yet"; cut on the moment the stepmother's expression changes) |
 
-第 1 条提示词的开头（Seedance，节选）：
+The opening of the first prompt (Seedance, excerpt):
 
 ```text
 【场景背景】傍晚灵堂门口，继母把女主的行李箱踢出门槛。这一条要交付：她被赶出门，却亮出律所工牌。
@@ -138,4 +138,4 @@
 【动作时间轴】镜头 1 —（0.0–4.0 秒）机位与构图锁定。0.5 秒 继母右脚一蹬，箱子滑出门槛；0.8 秒 继母："这个家没你的位置。"；2.6 秒 箱子撞上女主小腿停住，她低头看了一眼，没有后退。4.0 秒硬切，切在她抬眼的那一帧。
 ```
 
-最容易错的一处：开头写成灵堂全景或葬礼铺垫。第一秒就要是踢箱子这个动作。
+The easiest mistake: writing the opening as a wide shot of the funeral hall or funeral setup. The first second must be the action of kicking the suitcase.

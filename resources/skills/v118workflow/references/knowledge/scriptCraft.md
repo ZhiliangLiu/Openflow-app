@@ -1,143 +1,143 @@
-# 编剧与改编方法
+# Screenwriting and adaptation methods
 
-本文件把故事骨架、改编策略、单集编剧及监督方法合并为可直接执行的知识。使用时先读本节，再读当前阶段对应章节；类型专属方法见 [叙事类型](narrativeGenres.md)。无需访问旧版目录或调用旧版技能。
+This file merges story skeleton, adaptation strategy, single-episode screenwriting, and review methods into directly executable knowledge. Before use, read this section, then the chapters corresponding to the current stage; for genre-specific methods see [Narrative genres](narrativeGenres.md). There is no need to access legacy directories or invoke legacy skills.
 
-## 适用顺序
+## Order of application
 
-1. 用户已确认的故事事实、改编边界、类型、结局、画幅、时长和发行要求优先。
-2. 按叙事类型选择方法：家庭的日常、青春的碎片、史诗的群像、仙侠的留白都有叙事价值，不能被商业短剧的快节奏模板统一删除。
-3. 本文件的短剧节奏、字数、卡点比例是制定方案的参考；采用哪些、为何采用，写入项目决策，不能冒充平台规则或效果保证。
-4. 文本创作不改变已确认剧情来迁就假定模型弱点。进入生成前读取真实模型能力，再决定是否拆镜、替代呈现或请用户调整。
-5. 方法必须变成具体人物、集数、场景和动作的决定；只写“加强冲突、提升密度”不算执行。
+1. Story facts, adaptation boundaries, genre, ending, aspect ratio, duration, and release requirements confirmed by the user take priority.
+2. Choose methods by narrative genre: the everyday of family, the fragments of youth, the ensemble of epic, and the negative space of xianxia all have narrative value, and must not be uniformly deleted by the fast-paced template of commercial short drama.
+3. The short-drama pacing, word counts, and beat ratios in this file are references for planning; which ones are adopted and why go into project decisions, and must not be passed off as platform rules or guarantees of effect.
+4. Text creation does not change confirmed story to accommodate assumed model weaknesses. Before generation, read the real model capabilities, then decide whether to split shots, substitute presentation, or ask the user to adjust.
+5. Methods must become decisions about specific characters, episodes, scenes, and actions; writing only "strengthen conflict, increase density" does not count as execution.
 
-## 事件判断与三种密度
+## Judging events and three kinds of density
 
-先区分事件与情节：事件是发生了什么，情节还要说明为什么发生、怎样改变冲突、给人物造成什么不可逆的变化。
+First distinguish event from plot: an event is what happened; plot also explains why it happened, how it changed the conflict, and what irreversible change it caused for the character.
 
-| 判断维度 | 执行问题 | 应写入的证据 |
+| Dimension | Execution question | Evidence to record |
 |---|---|---|
-| 情绪密度 | 观众此刻感受什么？由什么可见行为触发？是否一直同一种强度？ | 情绪目标、触发动作、前后强度变化 |
-| 信息密度 | 新知道什么？为何现在必须知道？一句话能否同时塑造人物、传递冲突？ | 新信息、知情者、释放位置 |
-| 情节密度 | 上一事件的结果怎样成为本事件原因？冲突升级/反转了吗？处境改变了吗？ | 因果承接、行动、结果、下一步压力 |
+| Emotional density | What does the audience feel right now? What visible behavior triggers it? Is the intensity always the same? | Emotional goal, triggering action, intensity change before and after |
+| Information density | What is newly known? Why must it be known now? Can one line simultaneously shape character and convey conflict? | New information, who knows it, release position |
+| Plot density | How does the result of the previous event become the cause of this event? Has the conflict escalated or reversed? Has the situation changed? | Causal handoff, action, result, next pressure |
 
-- 事件表只记录来源实际有的内容，不为了满足密度而编造；需要强化的地方另列改编提案。
-- 主线关系：强＝直接推动主角目标或人物弧；中＝补充关系、规则或必要伏笔；弱＝过渡、气氛。弱不等于自动删除，须结合类型功能判断。
-- 信息取舍用“快、准、新、无”：及时给必要信息、表达准确、每段有增量、删去无叙事作用的重复。悬疑的延迟揭示和温情的沉默也可以承载增量。
-- 单集因果骨架：承接上集结果 → 新阻碍/冲突变化 → 做出选择并付出代价或得到收获 → 引出下一步或兑现终局。日常、过渡和留白段落可由关系/信息/情绪增量承接，不强造选择与冲突。终集按已确认结局闭合，只有用户要求开放结局或续季时才留后续悬念；不要以堆事件、堆反转替代推进。
+- The event table records only what the source actually contains; do not invent to satisfy density; list places that need strengthening separately as adaptation proposals.
+- Mainline relationships: strong = directly drives the protagonist's goal or character arc; medium = supplements relationships, rules, or necessary foreshadowing; weak = transition or atmosphere. Weak does not mean automatic deletion; judge by genre function.
+- Information selection uses "fast, accurate, new, none": give necessary information in time, express it accurately, every segment has an increment, delete repetition with no narrative function. Delayed revelation in mystery and silence in warmth can also carry increments.
+- Single-episode causal skeleton: carry over the previous episode's result → new obstacle or conflict change → make a choice and pay a cost or gain something → lead to the next step or fulfill the ending. Daily, transitional, and breathing segments can be carried by relationship, information, or emotional increments, without forcing choices and conflict. The final episode closes according to the confirmed ending; leave future suspense only when the user asks for an open ending or another season; do not replace progression with piles of events and twists.
 
-## 故事核、矛盾与结构
+## Story core, contradiction, and structure
 
-故事核先写成一句话：`谁为了什么，在什么阻碍下必须如何选择，观众为何在意`。再写人物内在问题，如复仇与原谅、自由与责任；外部冲突应不断迫使他面对这个问题。
+Write the story core as one sentence first: `who must choose how, for what, under what obstacle, and why the audience cares`. Then write the character's inner question, such as revenge versus forgiveness, freedom versus responsibility; external conflict should constantly force them to face this question.
 
-矛盾是持续存在的欲望与阻碍，冲突是人物为解决矛盾采取的行动。用四级阶梯检查升级，而非只加吵架和打斗：
+Contradiction is a persistent desire and obstacle; conflict is the action a character takes to resolve the contradiction. Use a four-level ladder to check escalation rather than just adding arguments and fights:
 
-1. 欲望与阻碍成立：想得到某物，但另一方控制它。
-2. 强化：欲望紧迫、阻碍有力，形成不能两全的选择。
-3. 深化：双方欲望都有可理解的理由，选择变难，而非把对手写成纯工具。
-4. 升级：主角行动引出更严重且不能轻易撤回的后果，新冲突来自前因。
+1. Desire and obstacle hold: someone wants something, but another party controls it.
+2. Strengthening: desire is urgent and the obstacle is forceful, forming a choice where both cannot be satisfied.
+3. Deepening: both sides' desires have understandable reasons, the choice becomes harder, and the opponent is not written as a pure tool.
+4. Escalation: the protagonist's action causes a more serious consequence that cannot easily be withdrawn, and new conflict comes from the prior cause.
 
-- 集中的商业短剧可用“大三角”：主角、主要对手、关键关系/势力构成主矛盾；次矛盾逐个解决，再进入下一个。约 3–4 位核心角色便于聚焦，但群像项目按已确认人物线组织。
-- 三幕按功能编排：建立规则、欲望与危机；发展计划、对抗与代价；兑现选择、高潮和结局/新问题。每幕记录核心问题、来源范围、集数、幕末转折。
-- 情绪曲线避免无变化地拉满：积累 → 小释放 → 更强压力 → 关键兑现 → 消化余韵。核心情绪贯穿，辅助情绪服务它，不能因一个刺激桥段突然换成另一种剧。
-- 人物弧模板：`初始信念/状态 → 触发事件 → 以旧方式行动 → 代价迫使反思 → 新选择 → 最终状态`。各阶段需有行动证据，不能只在结尾宣称长大。
+- A focused commercial short drama can use the "big triangle": protagonist, main opponent, and key relationship or force form the main contradiction; secondary contradictions are resolved one by one, then the next begins. About 3–4 core characters help focus, but ensemble projects are organized by confirmed character lines.
+- Arrange three acts by function: establish rules, desire, and crisis; develop the plan, opposition, and cost; fulfill the choice, climax, and ending or new problem. Record each act's core question, source range, episodes, and act-ending turn.
+- The emotional curve avoids maxing out without change: accumulation → small release → stronger pressure → key payoff → digesting the aftermath. The core emotion runs through, auxiliary emotions serve it, and a single stimulus scene must not suddenly switch to another kind of drama.
+- Character arc template: `initial belief/state → triggering event → acting the old way → cost forces reflection → new choice → final state`. Each stage needs action evidence; do not merely declare growth at the end.
 
-## 人物小传、代入与关系
+## Character biographies, identification, and relationships
 
-每个核心人物先写五要素：身份（姓名、职业、关系、故事作用）；特征（能力、习惯、记忆点）；境遇（处境、目标、动机）；行动（动机驱动的做法）；结局方向（该行动通向哪里）。只写主线会用到的信息。
+For each core character, first write five elements: identity (name, occupation, relationships, story function); traits (abilities, habits, memorable points); situation (circumstances, goal, motive); action (the approach driven by motive); ending direction (where that action leads). Write only information the mainline will use.
 
-主角补充：
+Add for the protagonist:
 
-- 代入入口：普通处境、外部压力、尊严、值得保护的情感及反差。人物有责任或灰度时保留真实复杂性，不套用“必须完全无责”的模板。
-- 反差两面：表面与内里是什么，各由何种事件触发；不能没有过渡地换性格。
-- 能力边界：能做什么、不能做什么、启动条件、次数/资源限制、使用代价；不存在特殊能力的故事不硬加“金手指”。
-- 说话方式：句长、用词、句式、回避方式、常用语，以及压力下口吻怎样变化。遮掉名字仍应能分辨主要人物。
-- 出场七种入口：局部细节、关键动作、配角反应、先闻声音、环境反差、标志道具、氛围铺垫。选最能暴露人物欲望和性格的一种，写出具体登场动作。
+- Entry point for identification: ordinary circumstances, external pressure, dignity, emotions worth protecting, and contrast. When a character has responsibility or moral grayness, keep real complexity and do not apply a "must be completely blameless" template.
+- Two sides of contrast: what is on the surface and what is inside, and which events trigger each; personality cannot change without transition.
+- Capability boundaries: what they can do, what they cannot, activation conditions, count and resource limits, and cost of use; stories without special abilities do not get a forced "cheat".
+- Way of speaking: sentence length, word choice, syntax, avoidance style, common phrases, and how tone changes under pressure. Main characters should still be distinguishable with names removed.
+- Seven entrances for a first appearance: partial detail, key action, side-character reaction, sound first, environmental contrast, signature prop, atmosphere setup. Choose the one that best exposes the character's desire and personality, and write the specific entrance action.
 
-对手需有合理动机、资源、底线和自己的损失；配角需说明其选择怎样推动主线。关系张力来自相互需要又互相阻碍，不能靠随意误会反复拖延。
+The opponent needs a plausible motive, resources, a bottom line, and losses of their own; side characters need to explain how their choices drive the mainline. Relational tension comes from mutual need and mutual obstruction, and must not be stretched by arbitrary misunderstandings repeated endlessly.
 
-情感搭档先选互补或冲突维度，再写互动：一人谨慎、一人冲动会怎样共同做决定；同一人物在公开场合和亲密关系里如何表现不同侧面。不要只贴流行人设标签。
+For a romantic partner, first choose complementary or conflicting dimensions, then write the interaction: how a cautious person and an impulsive person make decisions together; how the same character behaves differently in public and in an intimate relationship. Do not just attach popular archetype labels.
 
-旧版市场人物模型可作为角色选项：主动蛰伏、能力、义气、专属软肋；主动觉醒、自爱、敢争取、对外坚定对内柔软。按角色实际需求取用，不由性别强制分配。
+The legacy market character models can serve as character options: proactive dormancy, competence, loyalty, an exclusive soft spot; proactive awakening, self-love, willingness to strive, firm outward and soft inward. Use them according to the character's actual needs, and do not assign them by gender.
 
-## 信息差、钩子与反转
+## Information gaps, hooks, and twists
 
-每个关键段落填写：`真实事实｜主角知道什么｜对手知道什么｜观众知道/误以为什么｜本段揭示什么｜下段还欠什么`。
+For each key segment, fill in: `actual fact | what the protagonist knows | what the opponent knows | what the audience knows or mistakenly believes | what this segment reveals | what is still owed to the next segment`.
 
-| 知情关系 | 主要作用 | 落地方式 |
+| Knowledge relationship | Main function | How to land it |
 |---|---|---|
-| 主角与观众知道，对手不知道 | 等待行动兑现、身份或能力被承认 | 先给真实底牌，再看对手误判及后果 |
-| 对手与观众知道，主角不知道 | 担忧角色接近危险 | 让观众看到主角视线之外的陷阱 |
-| 观众知道，双方角色不知道 | 等待相认、解开关系 | 同一事实分散在双方行动中，观众先连起来 |
-| 观众跟随一方，只知局部 | 共同调查、共同受骗 | 每次增加可核对线索，不凭空补答案 |
+| Protagonist and audience know, opponent does not | Waiting for action to pay off, identity or ability to be acknowledged | Give the real hidden card first, then show the opponent's misjudgment and its consequences |
+| Opponent and audience know, protagonist does not | Worry that a character is approaching danger | Let the audience see the trap outside the protagonist's sight |
+| Audience knows, neither character does | Waiting for recognition and resolution of the relationship | Scatter the same fact across both sides' actions, and let the audience connect it first |
+| Audience follows one side and knows only part | Investigating together, being deceived together | Add verifiable clues each time, and do not conjure answers from nothing |
 
-钩子可来自下一步行动、对手反击、第三方态度；功能上选择智识疑问、悬念、关系情感、世界观新规则。商业短剧也可用身份颠覆、胜负逆转、关系裂变或真相揭示。解决一个阶段问题后再提出主线新问题，不以永不兑现吊胃口。
+Hooks can come from the next action, an opponent's counterattack, or a third party's attitude; functionally choose an intellectual question, suspense, relationship emotion, or a new world rule. Commercial short drama can also use identity subversion, reversal of victory and defeat, relationship rupture, or truth revelation. After resolving one stage's problem, raise a new mainline question, and do not tease with something that is never paid off.
 
-全局反转的三种方法：
+Three methods for a global twist:
 
-1. 预期误导：展示真实线索 → 利用常见理解建立错误结论 → 由另一真实细节推翻结论；回看时仍成立。
-2. 人设重释：建立角色标签 → 埋入不完全符合标签的行为 → 揭示另一面。改变主角已确认的核心价值必须获用户同意。
-3. 动机置换：行为同时符合表层和深层动机 → 提供双轨证据 → 揭示深层动机，使旧行动获得新解释。
+1. Expectation misdirection: show real clues → use common understanding to build a wrong conclusion → overturn it with another real detail; it still holds on rewatch.
+2. Character reinterpretation: establish a character label → plant behavior that does not fully fit the label → reveal another side. Changing the protagonist's confirmed core values requires user consent.
+3. Motive substitution: behavior fits both surface and deep motives → provide dual-track evidence → reveal the deep motive, giving old actions a new explanation.
 
-单集反转的三种方法：常用道具的真实功能被重新理解；情绪预期落空后由人物行动完成回弹；真实局部画面产生误判、再以全貌揭示。别连续重复同一招，也别为反转改变已展示的客观事实。
+Three methods for a single-episode twist: the real function of a common prop is understood anew; an emotional expectation falls through and then rebounds through character action; a real partial image causes misjudgment, then the full picture reveals it. Do not repeat the same trick in succession, and do not change objectively shown facts for a twist.
 
-伏笔登记模板：
+Foreshadowing register template:
 
-| 反转/兑现 | 来源事实 | 观众初始理解 | 预埋集/场及细节 | 揭晓集/场 | 揭晓后如何解释旧细节 |
+| Twist/payoff | Source fact | Audience's initial understanding | Episode/scene and detail where planted | Episode/scene of reveal | How old details are explained after the reveal |
 |---|---|---|---|---|---|
-| 具体转变 | 可读来源 | 合理但不完整的判断 | 先于揭晓 | 实际位置 | 因果、道具及行为均相容 |
+| Specific turn | Readable source | Plausible but incomplete judgment | Before the reveal | Actual position | Causality, props, and behavior all compatible |
 
-重大反转先登记再写剧本；数量按篇幅与类型取舍。旧版约三个大反转、单集聚焦一个反转可用作减法参考，不强制无反转的温情戏制造骗局。
+Register a major twist before writing the script; choose the number according to length and genre. The legacy figure of about three major twists and one twist per episode can serve as a subtraction reference; do not force a scam into a warm story that has no twists.
 
-## 改编取舍与世界观
+## Adaptation trade-offs and worldbuilding
 
-把旧版八项原则落实为可审查的决定：可视化表达、精简台词、有变化的节奏、主线贡献、可理解的信息、明确情绪、开篇期待、动作优先。情绪和节奏不能成为破坏已确认因果的借口。
+Turn the legacy eight principles into reviewable decisions: visual expression, concise dialogue, varied pacing, contribution to the mainline, understandable information, clear emotion, opening expectation, action first. Emotion and pacing must not become excuses for breaking confirmed causality.
 
-- 优先压缩：重复交代、相同手段重复冲突、无人物或关系增量的闲聊、无法直接呈现的大段说明。
-- 优先保留：人物关键选择、关系变化、高潮的因果铺垫、信息差线索、角色记忆点、兑现前的情绪积累，以及类型不可替代的日常/静默。
-- 替代方法：连续过程缩成蒙太奇；一次已知背景用一句自然对白补足；心理活动换成行为、视线、环境反馈；完全无功能的内容删除。
-- 原创改编可从元素、视角、有关联的类型融合、具体冲突机制寻找变化。忠实原著项目不为了“创新”私改设定。不能声称未核查的桥段在市场出现过多少次。
-- 世界观分段回答：本段需要哪个规则？怎样从行动后果看出？由谁引出？解释到暗示还是明确？观众跟随谁？下一次补充在哪一集？
-- 对话使用符合人物时代、职业和项目风格的语言。旧版泛化替换现实官职、夸张货币与禁用诗化语言的偏好，不当作事实或合规要求。
-- AI 制作约束记录具体困难和候选表达，如多人接触、频繁换装、复杂空间连续性；先保留剧情目标，再按当前模型选择制作方法。
+- Prioritize compression: repeated exposition, repeated conflict by the same means, chit-chat with no character or relationship increment, long explanations that cannot be shown directly.
+- Prioritize keeping: key character choices, relationship changes, causal setup for the climax, information-gap clues, character memory points, emotional accumulation before payoff, and daily or silent passages that the genre cannot replace.
+- Substitution methods: compress a continuous process into a montage; fill in a piece of known background with one natural line of dialogue; replace inner thought with behavior, gaze, or environmental feedback; delete content with no function at all.
+- Original adaptation can seek variation in elements, viewpoint, related genre fusion, and concrete conflict mechanisms. Faithful adaptations do not privately change the setting for "innovation". Do not claim how many times an unverified trope has appeared in the market.
+- Worldbuilding answered segment by segment: which rule does this segment need? How is it seen from the consequences of action? Who introduces it? Explain to hint or to clarity? Whom does the audience follow? Where is the next addition?
+- Dialogue uses language that matches the characters' era, occupation, and the project's style. The legacy preference for generically replacing real official titles, exaggerated currency, and banning poetic language is not treated as fact or a compliance requirement.
+- AI production constraints record concrete difficulties and candidate expressions, such as multi-person contact, frequent costume changes, and complex spatial continuity; preserve the narrative goal first, then choose a production method for the current model.
 
-策略模板：
+Strategy template:
 
 ```text
-原则：名称 / 优先级 / 正面做法 / 负面边界 / 对应集场
-取舍：来源章场 / 保留或压缩或合并或删除 / 理由 / 替代方式 / 对人物弧与伏笔的影响
-世界观：设定 / 首次出现 / 行动证据 / 解释程度 / 锚点角色 / 观众视点 / 后续补充
-连续性：人物口吻与行为 / 外观与道具状态 / 情绪基调 / 需要保留的类型方法
+Principle: name / priority / positive practice / negative boundary / corresponding episodes and scenes
+Trade-off: source chapter and scene / keep, compress, merge, or delete / reason / substitution / impact on character arc and foreshadowing
+Worldbuilding: setting / first appearance / action evidence / degree of explanation / anchor character / audience viewpoint / later addition
+Continuity: character tone and behavior / appearance and prop state / emotional tone / genre methods that must be preserved
 ```
 
-## 单集情绪、动作与台词
+## Single-episode emotion, action, and dialogue
 
-- 情绪先定一个核心和一个辅助，再定结尾感受。爆点是意外改变认知，虐点是重要关系或目标遭受损失，爽点是积累后的能力/秩序/归属兑现；类型需要甜、温暖、惆怅时照样成立。
-- 情绪有四条表现通道：行动（握紧又松开的手）、语言（改口、停顿、节奏变化）、环境（声音或空间改变）、必要独白。优先写可见动作，不每句加情绪括号。
-- 商业爽感可用“受压/误判 → 主动反击 → 他人态度变化 → 实际收获”；感情戏可用“误会 → 关系疏离 → 真相与行动 → 修复”；家庭可用“困境 → 求助受阻 → 主动援手 → 关系靠近”。这些是因果模板，不是替代人物选择的套路。
-- 拉扯要有新依据：建立期待 → 暂时接近 → 新代价或误判打断 → 人物调整行动 → 更深兑现。反复原地误会不增加张力。
-- 开篇尽快让观众理解主角处境、目标、动机与类型承诺。商业快节奏项目可直接进入极端困境、身份反差或关系冲击；其他类型用一个有意义的异常、动作或日常变化建立期待。
+- Set one core emotion and one auxiliary emotion first, then the feeling at the end. A peak is an unexpected change in understanding, a painful point is the loss of an important relationship or goal, and a satisfying point is the payoff of ability, order, or belonging after accumulation; sweetness, warmth, and melancholy also hold when the genre needs them.
+- Emotion has four channels: action (a hand that clenches and releases), language (a change of wording, a pause, a change of rhythm), environment (a change in sound or space), and necessary monologue. Write visible action first, and do not add an emotion parenthetical to every line.
+- Commercial satisfaction can use "pressure/misjudgment → active counterattack → change in others' attitude → actual gain"; romance can use "misunderstanding → estrangement → truth and action → repair"; family can use "difficulty → help blocked → voluntary help → closeness". These are causal templates, not formulas that replace character choice.
+- Push and pull needs new basis: build expectation → temporary closeness → a new cost or misjudgment interrupts → the character adjusts action → deeper payoff. Repeated misunderstanding in place does not increase tension.
+- Let the audience understand the protagonist's situation, goal, motive, and genre promise as early as possible. Fast commercial projects can enter an extreme predicament, identity contrast, or relationship shock directly; other genres establish expectation with a meaningful anomaly, action, or daily change.
 
-画面化五法：
+Five ways to visualize:
 
-1. 写场景：时间、内外景、与人物剧情有关的光线和空间，而非家具清单。
-2. 写细节：不用“坚强”，写“听见孩子哭，抹掉泪挤出笑”。
-3. 写动作：动作触发台词，台词改变下一步行动，避免站桩交代设定。
-4. 写关键视觉：开场、兑现、情绪转折、真相揭示处说明观众必须看见什么；技术景别和运镜留给导演。
-5. 写必要视听：逆光轮廓、声音先到、画面叠化等用可实现的画面语言表达，不把制作参数夹进剧本文字。
+1. Write the scene: time, interior or exterior, light and space related to the character and story, not a furniture list.
+2. Write details: instead of "strong", write "hears the child cry, wipes away a tear and forces a smile".
+3. Write action: action triggers dialogue, dialogue changes the next action; avoid standing still to explain the setting.
+4. Write key visuals: state what the audience must see at the opening, payoff, emotional turn, and truth reveal; leave technical shot size and camera movement to the director.
+5. Write necessary audiovisual elements: backlit silhouettes, sound arriving first, dissolves, etc., expressed in achievable visual language, without inserting production parameters into script text.
 
-台词检查：
+Dialogue check:
 
-- 每句至少推动行动、塑造人物、形成信息差或改变情绪；删掉重复问答和自报身份式说明。
-- 表面话与真实意图可以不同，但观众需能从语境或反应读懂；心理博弈的多义性按类型方法控制。
-- 针对角色真正的软肋与欲望说话，不靠所有角色大喊同一种台词。
-- 重要沉默写清是谁不说、为什么不说、可见反应是什么；独白只补画面不能合理传达的信息。
-- 少写无法表演的小说修辞、长篇心理解释、每句括注和无后果的琐碎动作。
+- Every line should at least advance action, shape character, form an information gap, or change emotion; delete repeated questions and answers and self-introductions.
+- Surface words and real intent can differ, but the audience must understand from context or reaction; the ambiguity of psychological maneuvering is controlled by genre methods.
+- Speak to the character's real soft spot and desire; do not have all characters shout the same kind of line.
+- For important silence, state who does not speak, why, and what visible reaction occurs; monologue only fills in information the image cannot reasonably convey.
+- Write less of the novelistic rhetoric that cannot be performed, long psychological explanation, parentheticals on every line, and trivial actions with no consequence.
 
-## 可直接填写的成果模板
+## Ready-to-fill deliverable templates
 
-骨架节点：`故事核 → 内在人物弧 → 核心人物小传 → 三幕结构 → 分集大纲 → 取舍记录 → 信息差与反转登记 → 适用的发行卡点`。
+Skeleton nodes: `story core → inner character arc → core character biographies → three-act structure → episode outline → trade-off record → information-gap and twist register → applicable release beats`.
 
-分集大纲每集一行：`集号｜标题｜来源章段及片段｜戏剧功能｜目标/阻碍/选择/结果｜核心与辅助情绪｜新信息/知情差｜章节处理｜结尾期待`。一章可分多集，但片段不得混淆；长项目总览仍须恰好 N 行，另展开首集、幕末、高潮和用户指定集。
+One line per episode in the episode outline: `episode number | title | source chapter/segment and excerpt | dramatic function | goal/obstacle/choice/result | core and auxiliary emotion | new information or knowledge gap | chapter handling | ending expectation`. One chapter can split into several episodes, but excerpts must not be confused; a long-project overview must still have exactly N lines, with the first episode, act ends, climax, and user-specified episodes expanded separately.
 
 ```text
 作品名 EP001：集标题
@@ -158,38 +158,38 @@ VO：确有必要的画外说明。
 本集结束点
 ```
 
-正式剧本只放正文与必要头部，不夹密度评分、节拍分析、模型参数、字数统计或审核报告。这些存入独立创作决策/审核文本节点；标题不因修改附加“v2/定稿”而变成新集。
+An official script contains only the body and the necessary header, without density scores, beat analysis, model parameters, word counts, or review reports. These go into separate creative decision and review text nodes; a title does not become a new episode because "v2/final" is appended after edits.
 
-## 商业短剧的可选量化参考
+## Optional quantitative references for commercial short drama
 
-以下保留旧版经验供已确认采用商业短剧节奏的项目选择，不覆盖 [类型方法](narrativeGenres.md) 或用户配置：
+The following preserves legacy experience for projects that have confirmed adoption of commercial short-drama pacing; it does not override [genre methods](narrativeGenres.md) or user configuration:
 
-| 参考 | 原方法与执行方式 |
+| Reference | Legacy method and how to execute it |
 |---|---|
-| 台词和篇幅 | 约 150 字/分钟估算台词；短句约 20 字、单次发言约 50 字、紧凑正文约 1000 字以内可作删繁目标。动作与停顿独立估时，不为限字破坏目标时长或必要剧情。 |
-| 秒级节拍 | 3 秒情绪入口、15 秒出现变化、45 秒形成强期待；可以用“前置入口—中段变化—尾部选择”比例迁移。不是所有类型必须每隔固定秒数出冲突。 |
-| 早期结构 | 开篇段先有冲突与人物目标，再加多方压力，最后兑现一轮并提出更大主线问题；旧“前十集”对应长项目约前 10%–15%，短项目不得机械塞十集。 |
-| 付费卡点 | 旧版在约 10%/30%/50%/70%/90%给候选位置；具体位置按已确认发行策略。先给真实兑现，再拉高主线预期，最后留下关键未决选择。 |
-| 卡点手段 | 身份差、感情错位、命运巨变、环境剧变；检查关键瞬间、人物改变、好奇心、高潮强度，爱情项目再看关系阶段。宏大场面不是必需。 |
-| 投放片段 | 确有投放需求时标记可独立理解的约 30 秒片段及其冲突与兑现，不要求每集机械产出一个“爆点”。 |
-| 情绪占比 | 甜宠可参考甜60/微虐30/惊喜10，复仇压抑40/爽50/解气10，重生爽50/期待30/温暖20，家庭共情40/委屈30/和解30；只辅助判断基调，不能拿百分比替代实际剧情。 |
-| 压缩 | 旧版有“压缩比≤40%”但未定义口径；先确认按字数、时长还是事件计量，再登记取舍，不能据未定义比例宣布通过。 |
+| Dialogue and length | Estimate dialogue at about 150 Chinese characters per minute; short sentences of about 20 characters, a single speech of about 50 characters, and compact body text of about 1,000 characters can serve as pruning targets. Time action and pauses separately; do not break the target duration or necessary story to meet a character limit. |
+| Second-level beats | An emotional entry at 3 seconds, a change at 15 seconds, and strong expectation at 45 seconds; the "front entry — mid change — end choice" ratio can be transferred. Not every genre must produce conflict at fixed second intervals. |
+| Early structure | The opening segment first has conflict and character goals, then multi-party pressure, finally pays off one round and raises a larger mainline question; the legacy "first ten episodes" corresponds to roughly the first 10%–15% of a long project, and a short project must not mechanically stuff in ten episodes. |
+| Paid beats | The legacy version gives candidate positions at about 10%/30%/50%/70%/90%; specific positions follow the confirmed release strategy. Give a real payoff first, then raise mainline expectation, and finally leave a key undecided choice. |
+| Beat devices | Identity gap, romantic misalignment, drastic change of fate, drastic environmental change; check the key moment, character change, curiosity, and climax intensity; for romance projects also check the relationship stage. Grand spectacle is not required. |
+| Promotional clips | When there is a real need for placement, mark a roughly 30-second clip that can be understood independently, with its conflict and payoff; do not require every episode to mechanically produce a "highlight". |
+| Emotion ratio | Sweet romance can reference 60% sweet / 30% mild angst / 10% surprise, revenge 40% oppression / 50% satisfaction / 10% catharsis, rebirth 50% satisfaction / 30% anticipation / 20% warmth, family 40% empathy / 30% grievance / 30% reconciliation; these only aid tone judgment and percentages cannot replace actual story. |
+| Compression | The legacy version has "compression ratio ≤ 40%" but does not define the metric; first confirm whether it is measured by words, duration, or events, then register the trade-off; do not declare a pass based on an undefined ratio. |
 
-旧版题材节拍选项：甜宠“绑定—拉扯—秘密—破冰—危机—关系确认”；虐恋“伤害—悔悟—修复受阻—有行动的和解”；萌宝“回归—发现关系—解开心结—联手应对—家庭重建”；战神“隐藏/受压—能力或身份兑现—解决核心危机”；重生“前次失败—带着信息重选—承担新后果—完成目标”。原故事不属于这些结构时不套用。
+Legacy genre beat options: sweet romance "bonding — push and pull — secret — breaking the ice — crisis — relationship confirmed"; angsty romance "hurt — remorse — repair blocked — reconciliation through action"; cute child "return — discovering the relationship — resolving the knot — joining forces — rebuilding the family"; war god "hidden/oppressed — ability or identity fulfilled — core crisis resolved"; rebirth "previous failure — choosing again with information — bearing new consequences — completing the goal". If the original story does not belong to these structures, do not apply them.
 
-## 审核方法与问题分级
+## Review methods and issue grading
 
-审核前回读本次真实成果及其前置节点，不能仅凭创作摘要自评。审核提出问题与方案，不替用户决定剧情方向；明确的漏字、错号等可按当前授权修正，故事变更遵守确认记录。
+Before review, read back the actual deliverables of this pass and their upstream nodes; do not self-assess from a creative summary alone. Review raises questions and options and does not decide the story direction for the user; clear typos and wrong numbers can be corrected under the current authorization, and story changes follow the confirmation record.
 
-- 骨架：故事核与人物弧贯穿；实际集数等于配置；来源完整有去向；人物动机、幕末转折、信息差与结尾期待成立；反转能对照原文和预埋记录。
-- 策略：每条原则有正向做法与边界；删减与骨架一致；保留人物弧与关键记忆点；世界观渐进；没有暗改用户不许改的设定。
-- 单集：当前集范围准确；上一集状态衔接；动作、台词、时间地点、道具状态可执行；时长合理；类型方法实际落入场景；知识分析未混进正文。
-- 跨阶段：事件事实 → 骨架分配 → 策略取舍 → 剧本实现逐项相容；冲突定位到具体章、集、场、节点，不能用“整体不够好”代替证据。
+- Skeleton: story core and character arc run through; actual episode count equals configuration; sources are complete and have destinations; character motives, act-ending turns, information gaps, and ending expectations hold; twists can be checked against the original text and planting records.
+- Strategy: each principle has positive practice and boundaries; cuts are consistent with the skeleton; character arcs and key memory points are preserved; worldbuilding is gradual; no secretly altered settings the user forbade.
+- Single episode: the current episode's scope is accurate; it connects to the previous episode's state; action, dialogue, time and place, and prop states are executable; duration is reasonable; genre methods actually land in scenes; knowledge analysis is not mixed into the body.
+- Cross-stage: event facts → skeleton allocation → strategy trade-offs → script implementation are compatible item by item; locate conflicts in specific chapters, episodes, scenes, and nodes; do not replace evidence with "the whole is not good enough".
 
-| 等级 | 问题性质 | 处理 |
+| Level | Nature of the issue | Handling |
 |---|---|---|
-| 严重 | 违背已确认意图、缺失来源范围、因果断裂、无依据改设定、反转推翻已展示事实 | 列出位置、影响与可选修法，等待用户决定 |
-| 中等 | 人物变化铺垫不足、信息释放不清、类型节奏失衡、时长不合配置 | 给可执行的局部调整方案 |
-| 轻微 | 冗余、口吻不一致、少量格式和表达问题 | 同类合并，按授权范围处理 |
+| Severe | Violates confirmed intent, missing source scope, broken causality, unfounded setting change, twist overturns shown facts | List location, impact, and optional fixes, and wait for the user's decision |
+| Moderate | Insufficient setup for character change, unclear information release, imbalanced genre pacing, duration not matching configuration | Give an executable local adjustment plan |
+| Minor | Redundancy, inconsistent tone, a few formatting and expression issues | Merge similar issues and handle within the authorized scope |
 
-报告模板：`对象与节点｜一句话总评｜严重度｜具体位置与证据｜问题｜方案｜需用户决定`。只列实际问题，已通过项不用逐条复述。可沿用 A/B/C/D：无严重且中等≤2为A、无严重且中等≤5为B、1–2严重为C、≥3严重为D；零严重但中等更多时按影响说明是否需较大修改，不机械遗漏。评级不是用户确认。
+Report template: `object and node | one-sentence overall assessment | severity | specific location and evidence | problem | plan | needs user decision`. List only actual problems; do not repeat passed items one by one. The legacy A/B/C/D can be used: A for no severe and ≤ 2 moderate, B for no severe and ≤ 5 moderate, C for 1–2 severe, D for ≥ 3 severe; when there are zero severe but more moderate issues, explain by impact whether major revision is needed, without mechanically omitting them. A rating is not user confirmation.

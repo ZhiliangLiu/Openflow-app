@@ -1,139 +1,139 @@
-# 科普讲解
+# Science explainer
 
-交付**一条能被人转述的解释链**：现象 → 为什么 → 怎么个为什么 → 什么情况下不成立。判据：观众能不能用一句自己的话，把这条视频的因果讲给第三个人听？讲不出，只是把百科念了一遍。科普回答"为什么会这样"，教程回答"我该怎么操作"。
+Deliver **an explanatory chain that can be retold**: phenomenon → why → why that why → when it does not hold. Criterion: can the audience, in their own words, explain this video's causality to a third person? If not, it is just reciting an encyclopedia. Science explains "why this happens"; a tutorial explains "how I should operate".
 
-## 一、适用 / 不适用
+## 1. Applicable / not applicable
 
-- 适用：解释一个现象、原理、机制、误区；辟谣；概念科普；"为什么 X 会 Y"类选题。
-- 不适用：教人完成一件具体的事 → `skillTutorial.md`；有课时、章节、考核的系统课 → `courseVideo.md`；讲一部影视作品 → `filmCommentary.md`；商品卖点展示 → `ecommerceAds/productVideo.md`。
-- **一句话判据：删掉画面只剩口播，观众还能复述因果吗？** 能，是科普；必须看着操作才能跟上，是教程。
-- 前提：要拆掉的那个错误认知必须先说清——观众不知道自己错在哪，解释就没有落点。
+- Applicable: explaining a phenomenon, principle, mechanism, or misconception; debunking; conceptual science; "why does X do Y" topics.
+- Not applicable: teaching someone to complete a specific task → `skillTutorial.md`; systematic courses with lessons, chapters, and assessment → `courseVideo.md`; discussing a film or television work → `filmCommentary.md`; product selling point display → `ecommerceAds/productVideo.md`.
+- **One-sentence criterion: with the images removed and only the spoken track left, can the audience still retell the causality?** If yes, it is a science explainer; if they must watch the operation to follow, it is a tutorial.
+- Premise: the wrong belief being dismantled must be stated clearly first — if the audience does not know what they are wrong about, the explanation has no landing point.
 
-## 二、开工必问
+## 2. Questions to ask before starting
 
-一次一个，每个给两个具体选项。
+One at a time, each with two concrete options.
 
-1. **要纠正的是哪个具体误解？** "'骨头汤能补钙'，还是'隔夜水会致癌'？"——一个误解一条视频。
-2. **讲给谁？** "完全没基础的人，还是有点常识但记错了的人？"——决定第一句从常识切入还是从反例切入。
-3. **有没有能亲眼看见的证据？** "实验、显微、剖面、慢放、对比——哪个能做出来？"——一个都没有，改做访谈。
-4. **结论要落到哪一句？**——写不出这句，不进 S1。
-5. **做多长？** "60–180 秒短版，还是 5–10 分钟中长版？"——决定拆几环，不决定讲多深。
+1. **Which specific misconception is being corrected?** "'Bone broth can supplement calcium', or 'overnight water causes cancer'?" — one misconception per video.
+2. **Who is it for?** "People with no background at all, or people with some common sense who remember it wrong?" — decides whether the first line enters from common sense or from a counterexample.
+3. **Is there evidence that can be seen with one's own eyes?** "Experiment, microscopy, cross-section, slow motion, comparison — which can be produced?" — if none, switch to an interview.
+4. **Which sentence should the conclusion land on?** — if you cannot write it, do not enter S1.
+5. **How long?** "A 60–180 second short version, or a 5–10 minute medium-long version?" — decides how many links to unpack, not how deep to go.
 
-"你看着办"就落：拆一个误解、讲给零基础、一组对比实验、90 秒，说明可推翻。
+If the user says "use your judgment", apply: dismantle one misconception, explain to zero-background viewers, one set of comparison experiments, 90 seconds, and state that it can be overridden.
 
-## 三、规格
+## 3. Specifications
 
-| 项 | 出发值 | 备注 |
+| Item | Starting value | Notes |
 |---|---|---|
-| 短视频时长 | 60–180 秒 | 超 180 秒走中长版或拆条 |
-| 中长版时长 | 5–10 分钟 | 超 8 分钟每 3–4 分钟一个小标题 |
-| 换画面 | 每 7–10 秒一次 | 换镜、换图表、换实验画面都算 |
-| 知识点配比 | 1 个核心 + 2–3 个支撑点 | 每点 ≤ 30 秒 |
-| 口播 | 每秒 4–5 字 | 术语首次出现加白话注解 |
-| 严谨边界 | 不把相关说成因果；不引用无法溯源的"研究表明"；结论带成立条件 | 素材与数据标来源 |
+| Short video duration | 60–180 seconds | Over 180 seconds, use the medium-long version or split |
+| Medium-long duration | 5–10 minutes | Over 8 minutes, add a subheading every 3–4 minutes |
+| Image change | Every 7–10 seconds | Changing shots, charts, or experiment footage all count |
+| Knowledge point ratio | 1 core + 2–3 supporting points | Each point ≤ 30 seconds |
+| Speech | 4–5 Chinese characters per second | Add a plain-language note when a term first appears |
+| Rigor boundary | Do not present correlation as causation; do not cite untraceable "studies show"; conclusions carry conditions | Mark sources for material and data |
 
-## 四、结构
+## 4. Structure
 
-90 秒基准；中长版按"一个机制环 45–90 秒"扩环，不增支撑点：
+90-second base; the medium-long version expands links at "one mechanism link 45–90 seconds", without adding supporting points:
 
-| 段落 | 时长 | 占比 | 这一段要完成什么 |
+| Segment | Duration | Percentage | What this segment must accomplish |
 |---|---|---|---|
-| 反常识结论 | 0–9 秒 | 0–10% | 一句与常识相反的结论或一个反常画面；不说"大家好、今天聊聊" |
-| 现象锚定 | 9–18 秒 | 10–20% | 一个具体场景，让观众确认"这说的是我" |
-| 机制第一环 | 18–45 秒 | 20–50% | 直接原因；一句因果一句话 |
-| 机制第二环 | 45–63 秒 | 50–70% | 再追问一层"那又为什么"——这是讲透和念百科的分界 |
-| 类比锚点 | 63–72 秒 | 70–80% | 一个日常物对照，并说明它不同构的地方 |
-| 边界与反例 | 72–81 秒 | 80–90% | 什么情况下不成立；没有这段，结论就是新的迷信 |
-| 可复述结论 | 81–90 秒 | 90–100% | 一句能被转述的话，不重复全片 |
+| Anti-common-sense conclusion | 0–9 s | 0–10% | A conclusion opposite to common sense or an abnormal image; do not say "hello everyone, today let's talk about" |
+| Phenomenon anchoring | 9–18 s | 10–20% | A concrete scene that lets the audience confirm "this is about me" |
+| Mechanism link one | 18–45 s | 20–50% | The direct cause; one cause and one effect per sentence |
+| Mechanism link two | 45–63 s | 50–70% | Ask one layer further, "then why" — this is the line between explaining thoroughly and reciting an encyclopedia |
+| Analogy anchor | 63–72 s | 70–80% | A daily object for comparison, and explain where the analogy does not map |
+| Boundaries and counterexamples | 72–81 s | 80–90% | When it does not hold; without this segment, the conclusion is a new superstition |
+| Retellable conclusion | 81–90 s | 90–100% | One sentence that can be retold, not a repetition of the whole film |
 
-中长版：七段保留，两个机制环各扩成 2–3 环，其余段不扩。
+Medium-long version: keep the seven segments, expand each of the two mechanism links into 2–3 links, and do not expand the other segments.
 
-三条硬约束：机制段之间的连接词必须是因果（因为、所以、于是），不能是"另外、还有"；全片至少三次因果落在画面上；有边界段。
+Three hard constraints: connectives between mechanism segments must be causal (because, so, therefore), not "also, besides"; at least three causal statements land on the image in the whole film; there is a boundary segment.
 
-## 五、资产清单
+## 5. Asset list
 
-| 资产 | 要不要 | 必须做板 | 说明 |
+| Asset | Needed? | Make a sheet? | Notes |
 |---|---|---|---|
-| 示意图 / 原理图 | 必须（≥ 2 张） | 图形规范 | 同一张图跨镜复用，配色不随场景光变 |
-| 讲解者 | 出镜才要 | 建议（角色板） | 同一账号保持同一形象 |
-| 实验 / 演示道具 | 有证据段就要 | 关键道具做板 | 必须真能做出可见变化 |
-| 数据图表 | 有数据就要 | 图形规范 | 单位、标度、来源写在图上 |
-| 字幕卡 | 必须 | 图形规范 | 术语卡、数字卡、结论卡各一套模板 |
+| Diagram / principle diagram | Required (≥ 2) | Graphic spec | Reuse the same image across shots; colors do not change with scene light |
+| Explainer | Needed only if on camera | Recommended (character sheet) | Keep the same image for the same account |
+| Experiment / demo props | Needed if there is evidence | Sheet for key props | Must actually produce a visible change |
+| Data charts | Needed if there is data | Graphic spec | Units, scale, and source written on the image |
+| Subtitle cards | Required | Graphic spec | One template each for term cards, number cards, and conclusion cards |
 
-图形资产不进生成通道，后期做。生成用于原理动画、微观示意、类比场景；真实实验的结果镜优先实拍，生成的示意镜要能被看出是示意。
+Graphic assets do not enter the generation pipeline; make them in post. Generation is used for principle animation, microscopic illustration, and analogy scenes; result shots of real experiments are preferably shot live, and generated illustrative shots must be recognizable as illustrations.
 
-## 六、方法论调用
+## 6. Methodology references
 
-以下文件都在 `references/methods/`。
+Files below are in `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How this category uses it |
 |---|---|---|
-| S1 | [脚本与口播](../../methods/scriptsAndNarration.md) 一、二、三、四、八 | 产出解释链表：结论 / 现象 / 第一环 / 第二环 / 类比 / 边界 / 结论句，七格填不满就是还没想通 |
-| S2–S3 | [资产设计](../../methods/assetDesign.md) 一、三（道具）；[光与色](../../methods/lightingAndColor.md) 六 | 示意图的配色属于提案，一次定死；图表样式、箭头语言、字体冻结 |
-| S4 | [镜头设计](../../methods/shotDesign.md) 一、七、八；[表演与动作](../../methods/actingAndMovement.md) 十一；[提示词写法](../../methods/promptWriting.md) 一 | 演示镜写"变化前 → 变化中 → 变化后"三拍；微观、剖面镜给死视角与距离（"距表面 5 厘米，垂直俯视"）；气泡、溶解、膨胀写材质的真实响应 |
-| S5 | [生成与返修](../../methods/generationAndRevision.md) 一 | 演示镜先出，确认看得见变化再补讲解镜 |
-| S6 | [声音](../../methods/sound.md) 九；[脚本与口播](../../methods/scriptsAndNarration.md) 四、六 | 口播每秒 4–5 字；结论句单独一屏，停 ≥ 2 秒；全程字幕 |
+| S1 | [Script and narration](../../methods/scriptsAndNarration.md) 1, 2, 3, 4, 8 | Produce the explanatory chain table: conclusion / phenomenon / first link / second link / analogy / boundary / conclusion sentence; if the seven cells cannot be filled, the idea is not yet clear |
+| S2–S3 | [Asset design](../../methods/assetDesign.md) 1, 3 (props); [Light and color](../../methods/lightingAndColor.md) 6 | The diagram's color scheme is a proposal, fixed once; chart style, arrow language, and fonts frozen |
+| S4 | [Shot design](../../methods/shotDesign.md) 1, 7, 8; [Performance and action](../../methods/actingAndMovement.md) 11; [Prompt writing](../../methods/promptWriting.md) 1 | Demo shots write three beats "before change → during change → after change"; microscopic and cross-section shots give a fixed viewpoint and distance ("5 cm from the surface, looking straight down"); bubbles, dissolution, and expansion write the material's real response |
+| S5 | [Generation and rework](../../methods/generationAndRevision.md) 1 | Produce demo shots first; confirm the change is visible, then add the explanation shots |
+| S6 | [Sound](../../methods/sound.md) 9; [Script and narration](../../methods/scriptsAndNarration.md) 4, 6 | Speech 4–5 Chinese characters per second; the conclusion sentence gets its own screen and holds ≥ 2 seconds; subtitles throughout |
 
-本类目用不上：故事与剧作、表演与动作的主档与群戏。
+This category does not use: story and dramaturgy, or the main track and group scenes of performance and action.
 
-## 七、制作流程
+## 7. Production workflow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 拿到"要拆的误解"和"要落的结论"两句话，定时长版本 | 规格 |
-| S1 | 解释链表 → 口播稿 | 解释链表 + 口播稿 |
-| S2 | 图形资产、演示道具、讲解者盘点 | 资产表 |
-| S3 | 图形资产先做（示意图 ≥ 2、图表、字幕卡模板） | 已采用资产 |
-| S4 | 一镜一信息；示意镜与实拍镜交替，同一画面不超过 10 秒 | 分镜提示词 |
-| S5 | 演示镜 → 讲解镜 → 拼接 | 粗剪 |
-| S6 | 口播、字幕、结论卡 | 混音版 |
-| S7 | 第八节清单 + 转述测试（找一个人看完，让他用自己的话讲一遍，记下漏掉的环） | 成片 |
+| S0 | Get the two sentences "misconception to dismantle" and "conclusion to land", and set the duration version | Specs |
+| S1 | Explanatory chain table → spoken script | Explanatory chain table + spoken script |
+| S2 | Inventory graphic assets, demo props, explainer | Asset table |
+| S3 | Make graphic assets first (≥ 2 diagrams, charts, subtitle card templates) | Adopted assets |
+| S4 | One piece of information per shot; alternate illustrative and live-action shots, no single image longer than 10 seconds | Storyboard prompts |
+| S5 | Demo shots → explanation shots → assembly | Rough cut |
+| S6 | Speech, subtitles, conclusion card | Mixed version |
+| S7 | Section 8 checklist + retelling test (find someone to watch it, ask them to retell it in their own words, note the missing links) | Final cut |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 前 3 秒给出反常识结论或反常画面，没有自我介绍
-- [ ] 只讲一个误解；支撑点 ≤ 3 个，每点 ≤ 30 秒
-- [ ] 机制至少追了两层"为什么"
-- [ ] 有一个日常物类比，并说明它不同构的地方
-- [ ] 有边界或反例段
-- [ ] 转述测试通过
-- [ ] 每 7–10 秒换一次画面；机制段的连接词全是因果
-- [ ] 数据与研究有可见来源；术语首次出现有白话注解
-- [ ] 没有把相关当因果，结论带有成立条件
+- [ ] The first 3 seconds give a counterintuitive conclusion or abnormal image, with no self-introduction
+- [ ] Only one misconception; supporting points ≤ 3, each ≤ 30 seconds
+- [ ] The mechanism follows at least two layers of "why"
+- [ ] One everyday-object analogy, with a note on where it does not map
+- [ ] A boundary or counterexample segment
+- [ ] Retelling test passed
+- [ ] The image changes every 7–10 seconds; connectives in mechanism segments are all causal
+- [ ] Data and research have visible sources; terms have plain-language notes on first appearance
+- [ ] Correlation is not presented as causation; conclusions include conditions
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 看完说不出讲了啥 | 只有知识点没有因果链 | 重写解释链，每段用"因为…所以…"接 |
-| 前 3 秒掉人 | 开头在铺垫背景 | 把结论提到第 0 秒 |
-| 中段弃看 | 画面 10 秒没变 | 插图表、剖面、慢放、类比动画 |
-| 观众学会一个更错的版本 | 没有边界段 | 补边界：在什么条件下不成立 |
-| 类比反而误导 | 类比物与机制不同构 | 换同构的日常物，补一句"它不一样的地方是…" |
-| 论证站不住脚 | 空引研究、把相关当因果 | 补来源；"导致"改成"相关"；删掉无出处数字 |
-| 示意动画被当成真实显微画面 | 没标示意 | 生成的微观、剖面画面角落标"示意" |
-| 第二环只是第一环换个说法 | 没真正追问 | 第二环必须回答"那又为什么"，换一个更深的原因 |
+| Cannot say what it was about after watching | Only knowledge points, no causal chain | Rewrite the explanatory chain, connecting each segment with "because... so..." |
+| Drop-off in the first 3 seconds | Opening is background setup | Move the conclusion to second 0 |
+| Abandonment in the middle | The image has not changed for 10 seconds | Insert charts, cross-sections, slow motion, analogy animation |
+| The audience learns a more wrong version | No boundary segment | Add boundaries: under what conditions it does not hold |
+| The analogy misleads | The analogy object and the mechanism do not map | Switch to a mapped everyday object, add "where it is different is..." |
+| The argument does not stand | Empty citations of research, correlation treated as causation | Add sources; change "causes" to "correlates"; delete numbers with no source |
+| Illustrative animation mistaken for real microscopy | Not labeled as illustration | Mark "illustration" in the corner of generated microscopic and cross-section images |
+| The second link is just the first link reworded | Did not really ask further | The second link must answer "then why", with a deeper cause |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写；数字按用户提供或实测的数据填，并标出处。
+The example only demonstrates usage; it is not a template, and project content is written according to reality; numbers are filled from user-provided or measured data, with sources noted.
 
-- 需求："想做个视频辟谣'喝骨头汤补钙'。"
-- 落值：拆一个误解、讲给零基础、一组对比实验（同一锅汤与一杯牛奶的钙含量对照，用公开测定数据）、90 秒。
-- 一句话：观众能转述"汤熬白了不等于钙多，钙锁在骨头里出不来"。
+- Requirement: "想做个视频辟谣'喝骨头汤补钙'。" ("Want to make a video debunking 'drinking bone broth supplements calcium'.")
+- Values: dismantle one misconception, explain to zero-background viewers, one set of comparison experiments (calcium content of the same pot of broth vs. a glass of milk, using public measurement data), 90 seconds.
+- One sentence: the audience can retell "white broth does not mean more calcium; the calcium is locked in the bone and cannot get out".
 
-解释链表（S1 的产物）：
+Explanatory chain table (S1 output):
 
-| 格 | 内容 |
+| Cell | Content |
 |---|---|
-| 结论 | 一碗熬了三小时的骨头汤，钙远不如一杯牛奶 |
-| 现象 | 家里老人炖汤给孩子"补钙"，汤越白越觉得有营养 |
-| 第一环 | 因为骨头里的钙是一种不溶于水的晶体，所以熬再久也溶出很少 |
-| 第二环 | 那为什么不溶？因为它要在酸性条件下才会分解，汤是中性的 |
-| 类比 | 像用热水泡一块石灰石想泡出石灰——但不一样的地方是，骨头里的胶原和脂肪会溶出来 |
-| 边界 | 加醋久炖会多溶一点，但仍远低于一杯牛奶；汤里的蛋白和脂肪也不是零 |
-| 结论句 | 汤白是脂肪，不是钙 |
+| Conclusion | A bowl of bone broth simmered for three hours has far less calcium than a glass of milk |
+| Phenomenon | Elderly family members simmer broth for children to "supplement calcium"; the whiter the broth, the more nutritious they think it is |
+| First link | Because the calcium in bone is a crystal that does not dissolve in water, even long simmering dissolves very little |
+| Second link | Then why does it not dissolve? Because it only breaks down under acidic conditions, and the broth is neutral |
+| Analogy | Like soaking a piece of limestone in hot water hoping to get lime out — but the difference is that collagen and fat in the bone do dissolve |
+| Boundary | Adding vinegar and simmering longer dissolves a bit more, but still far less than a glass of milk; the protein and fat in the broth are not zero either |
+| Conclusion sentence | White broth is fat, not calcium |
 
-0–9 秒画面：一锅奶白的骨头汤旁边放一杯牛奶，字幕"哪个钙多？"；45–63 秒的晶体示意由生成完成，角落标"示意"。
+0–9 second image: a pot of milky white bone broth next to a glass of milk, subtitle "哪个钙多？" ("Which has more calcium?"); the crystal illustration at 45–63 seconds is generated, with "示意" ("illustration") marked in the corner.
 
-最容易错的一处：写"研究表明骨头汤几乎没钙"却不给来源。每个数字要能指到一份可查的测定数据。
+The easiest mistake: writing "studies show bone broth has almost no calcium" without a source. Every number must point to a checkable measurement.

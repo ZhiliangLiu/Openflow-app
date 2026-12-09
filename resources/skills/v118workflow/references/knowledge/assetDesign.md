@@ -1,160 +1,160 @@
-# 资产设计、变体与提示词方法
+# Asset design, variants, and prompt methods
 
-本文件融合 v1.1.8 各画风的角色、场景、道具、三类衍生与图像/视频视觉约束。执行资产提取前读取“设计依据与画布记录”；制作哪一类资产，再读取对应章节、模板和验收项。画风选择与差异见 [visualStyles.md](visualStyles.md)，真实画布工具操作见 [canvasOperations.md](../canvasOperations.md)。
+This file combines character, scene, and prop guidance for each v1.1.8 art style with the three derivative types and image/video visual constraints. Before extracting assets, read "Design basis and canvas records"; then read the section, templates, and acceptance items for the type of asset you are producing. For art style selection and differences, see [visualStyles.md](visualStyles.md); for actual canvas tool operations, see [canvasOperations.md](../canvasOperations.md).
 
-## 设计依据与画布记录
+## Design basis and canvas records
 
-所有资产的唯一主记录放在 `画布/资产.json`；`画布/剧本.json` 提供事实来源，分集制作画布只引用确认版本。知识文件提供设计方法，不替剧本新增人物、道具或剧情。
+The single master record for all assets lives in `画布/资产.json`; `画布/剧本.json` provides the source of facts, and episode production canvases only reference confirmed versions. Knowledge files provide design methods and do not add characters, props, or plot to the script.
 
-先分清三种信息：剧本明确事实、用户给定参考、待确认的美术选择。未知发型、服装或结构可以提出具体方案，但要标为提案。画风不能替代角色个性，更不能把旧模板的性别、身高、肤色和五官默认值套给所有人物。
+First distinguish three kinds of information: facts the script states explicitly, references the user has given, and unconfirmed art choices. For unknown hairstyles, clothing, or structures you may propose concrete options, but mark them as proposals. Art style cannot substitute for character personality, and still less may the gender, height, skin tone, and facial feature defaults of an old template be applied to every character.
 
-每个资产说明节点至少保存以下设计卡；这些是内容要求，不是编造的节点字段。
+Each asset description node stores at least the following design card; these are content requirements, not invented node fields.
 
-| 项目 | 记录内容 |
+| Item | Content to record |
 |---|---|
-| 身份与来源 | 唯一名称/别名、类别、出场集场、剧本依据或用户参考 |
-| 核心辨识 | 角色面部/发型/轮廓，场景布局地标，道具形状与功能 |
-| 视觉约定 | 所用风格、具体色盘、材质表达、背景和展示方式 |
-| 光源与构图 | 基础光位、软硬、明暗关系、视图/机位和需要看清的细节 |
-| 事实与提案 | 哪些已确认、哪些是补足视觉信息的待确认选择 |
-| 变体 | 父资产与父图真实引用、不变项、仅允许改变的部分、适用集场 |
-| 执行与选用 | 最终提示词、实际参考输入、已确认参数范围、候选图与选用图引用、状态 |
+| Identity and source | Unique name/aliases, category, episodes/scenes, script basis or user reference |
+| Core recognition | Character face/hair/silhouette, scene layout landmarks, prop shape and function |
+| Visual conventions | Style used, specific palette, material expression, background, and presentation method |
+| Light source and composition | Base light position, hardness, light-dark relationships, views/camera positions, and details that must be clearly visible |
+| Facts and proposals | Which items are confirmed and which are pending choices that fill in visual information |
+| Variants | Real references to the parent asset and parent image, invariants, what alone may change, applicable episodes/scenes |
+| Execution and adoption | Final prompt, actual reference inputs, confirmed parameter ranges, candidate images and adopted image references, status |
 
-先确认可复用的设计，后写生成提示词。基础角色、空间布局或风格改变会影响下游：记录受影响的变体与分镜，回到对应确认点处理，不能覆写主记录后假装下游仍有效。
+Confirm reusable designs before writing generation prompts. Changes to base characters, spatial layout, or style affect downstream work: record the affected variants and storyboards and return to the corresponding confirmation point; do not overwrite the master record and pretend downstream work is still valid.
 
-## 角色：先辨识，再造型
+## Characters: recognition first, then styling
 
-### 建立有差异的基础人物
+### Building differentiated base characters
 
-用身份、年龄阶段、生活环境、性格和剧情职能推导外观，不用“美丽/英俊/高质量”代替设计。至少确定两三个跨角度可辨的特征，避免不同角色共享同一张模板脸。
+Derive appearance from identity, age stage, living environment, personality, and narrative function; do not replace design with "beautiful/handsome/high quality". Determine at least two or three features that stay distinguishable across angles, and avoid different characters sharing the same template face.
 
-| 维度 | 可观察的选择 |
+| Dimension | Observable choices |
 |---|---|
-| 头脸轮廓 | 长/圆/方、颧骨与下颌关系、额头宽度、下巴形状；不只替换名字 |
-| 五官结构 | 眉形、眼裂与眼距、鼻梁转折、唇形、耳廓；保持组合而不是堆“精致” |
-| 肤发特征 | 由设定确定的肤色、发际线、发色、长度、分缝、卷直、胡须、小痣或疤痕 |
-| 体态 | 身高关系、体型、肩颈、重心和自然站姿；儿童、老人等服从实际年龄 |
-| 基础服装 | 时代、身份、职业与日常状态匹配的完整衣服和鞋，便于后续换装 |
-| 气质 | 从视线、眉眼放松程度、嘴角和站姿体现，基础图以中性微表情为主 |
+| Head and face outline | Long/round/square, cheekbone-to-jaw relationship, forehead width, chin shape; do not merely change the name |
+| Facial structure | Brow shape, eye aperture and spacing, bridge of the nose, lip shape, ear shape; keep the combination instead of piling on "refinement" |
+| Skin and hair features | Skin tone established by the setting, hairline, hair color, length, part, curly/straight, facial hair, small moles or scars |
+| Physique | Height relationships, build, shoulders and neck, center of gravity, natural stance; children and the elderly follow their actual age |
+| Base clothing | Complete clothes and shoes that match era, identity, occupation, and daily state, ready for later costume changes |
+| Temperament | Expressed through gaze, relaxed or tense brows and eyes, mouth corners, and stance; the base image favors neutral micro-expressions |
 
-真人都市电影可用清冷克制、温柔倾听、干练利落、青春直接、市井阅历等作为观察方向：分别改变骨相、眼神、表情与生活痕迹；不要把这些方向固定绑定某种性别、肤色或身高。保留自然皮肤纹理、碎发和适度不对称，避免所有角色都变成精修广告模特。
+For live-action urban films, observation directions such as cool restraint, gentle listening, brisk competence, youthful directness, and streetwise experience each change bone structure, gaze, expression, and signs of life; do not bind these directions to a particular gender, skin tone, or height. Keep natural skin texture, flyaway hair, and moderate asymmetry, and avoid turning every character into a retouched advertising model.
 
-### 面部特写加完整三视图
+### Facial close-up plus complete three-view
 
-同一画面从左至右展示面部近景、正面全身、侧面全身、背面全身。近景从完整头顶至锁骨附近，脸部足够大；三个全身从头顶到脚底完整，不裁掉发饰、衣摆和鞋。侧面约 90°，背面约 180°，前后左右特征相互对应。
+In one image, show from left to right a facial close-up, front full body, side full body, and back full body. The close-up runs from the complete top of the head to around the collarbone, with the face large enough; the three full-body views run from the top of the head to the soles of the feet without cropping hair ornaments, hems, or shoes. The side view is about 90° and the back view about 180°, with front, back, and side features corresponding to one another.
 
-- 同一人、同一发型、同一体型、同一套衣服；钮扣、衣襟、纹样、口袋、腰带、鞋和配饰位置一致。
-- 简洁背景与主体有明度区别，灯光均匀而保留结构。常用浅灰；日式动画可用象牙白，国风二维可用月白，黏土可用暖奶油，真人都市电影可用中灰背景纸。
-- 真人分支理解为同一次人物棚拍的四角度记录，保留自然重心，不使用假人式立正；三维/二维用对应媒介表达，不能混入照片术语。
-- 宽画幅便于并排，但只选当前模型实际支持的比例。若一次输出无法清楚容纳，先说明并确认分图方案，仍保持面部与完整正侧背资料齐全。
-- 国风赛博旧基础模板只有面部超特写；本流程保留其“差异化面孔”方法，再统一补全全身资料，不能把一张脸当作完成的角色设定。
+- Same person, same hairstyle, same physique, same set of clothes; buttons, plackets, patterns, pockets, belt, shoes, and accessories in the same positions.
+- The simple background differs in value from the subject; lighting is even and preserves structure. Light gray is common; Japanese animation can use ivory white, Chinese-style 2D can use moon white, clay can use warm cream, and live-action urban film can use medium-gray seamless paper.
+- The live-action branch is understood as a four-angle record of the same person in one studio session, retaining natural weight and avoiding a mannequin-like stance; 3D/2D uses the corresponding medium's expression and must not mix in photography terms.
+- A wide frame makes side-by-side placement easier, but choose only a ratio the current model actually supports. If one output cannot hold everything clearly, explain and confirm a split-image plan first, while still keeping the face and the complete front/side/back reference set.
+- The old Chinese-style cyber base template has only an extreme facial close-up; this process retains its "differentiated faces" method and then completes the full-body reference uniformly; one face must not be treated as a finished character design.
 
-### 角色造型分层与变体
+### Character styling layers and variants
 
-| 层 | 设计决定 | 保持边界 |
+| Layer | Design decision | Boundary to preserve |
 |---|---|---|
-| 基础身份 | 已确认的脸、体型、肤发识别点和基准站姿 | 换装不能变成另一个人；明确变身需求另记允许改变的结构 |
-| 妆容 | 素肌、日常、场合、盛典或剧情状态；眉眼、面颊、唇部具体变化 | 道具、天气、动作词不自动触发浓妆；妆后仍能认出角色 |
-| 发型/头饰 | 梳理、扎束、盘发、编发与必要发饰 | 发际线、发色和未授权长度不变；侧背结构可对应 |
-| 内搭 | 贴身层的领口、袖长、面料与颜色 | 层间关系合理，不穿插悬浮 |
-| 主服/外套 | 时代、场合、温度、身份决定的廓形与剪裁 | 正侧背为同件服装，重量与褶皱符合材质 |
-| 鞋与配饰 | 完整鞋款、腰带、首饰、眼镜、帽子、包袋 | 不漏鞋；配饰贴合身体，不凭空漂浮或嵌入皮肤 |
+| Base identity | Confirmed face, physique, skin/hair identification points, and base stance | A costume change must not turn them into another person; an explicit transformation requirement separately records the structures allowed to change |
+| Makeup | Bare skin, everyday, occasion, ceremony, or story state; specific changes to brows and eyes, cheeks, lips | Props, weather, and action words do not automatically trigger heavy makeup; the character remains recognizable after makeup |
+| Hair/hairstyle | Combing, tying, updos, braids, and necessary hair ornaments | Hairline, hair color, and unauthorized length stay unchanged; side and back structures correspond |
+| Inner layer | Neckline, sleeve length, fabric, and color of the layer against the body | Layer relationships are plausible, with no intersections or floating |
+| Main garment/coat | Silhouette and cut determined by era, occasion, temperature, and identity | Front, side, and back are the same garment; weight and folds match the material |
+| Shoes and accessories | Complete footwear, belt, jewelry, glasses, hat, bag | No missing shoes; accessories sit on the body and do not float or embed in skin |
 
-居家晨起可用素肌与松散发型；通勤用适度整理、合体衣物；正式会面加强剪裁和局部妆容；婚礼/盛典可以完整妆造。以上是提案方法，不自动给每个角色加妆或饰品。现代穿搭的叠穿应有天气/场合理由；传统穿搭重视领型、衣襟、腰带、裙袍与鞋的形制；赛博变体要说明传统载体与功能部件如何连接。
+A morning at home can use bare skin and loose hair; commuting uses moderate grooming and well-fitted clothes; a formal meeting reinforces tailoring and localized makeup; a wedding or ceremony can use full makeup and styling. The above are proposal methods; do not automatically add makeup or accessories to every character. Layering in modern outfits needs a weather or occasion reason; traditional outfits value the forms of collar, placket, belt, skirt or robe, and shoes; cyber variants must explain how traditional carriers connect to functional components.
 
-角色变体以已确认父图为真实输入，写清保留项与变化项。服装设定图不加入手持手机、咖啡杯、武器或背景剧情动作；这些通过独立道具和分镜整合。显著变身可以改变经确认的身体结构，但必须记录识别连续性与新边界。
+A character variant uses the confirmed parent image as a real input and states the preserved items and changed items. A costume reference sheet does not add a handheld phone, coffee cup, weapon, or background story action; these are integrated through separate props and storyboards. A significant transformation may change confirmed body structure, but must record recognition continuity and new boundaries.
 
-## 场景：建立可复用的空间
+## Scenes: building reusable spaces
 
-### 基础场景设计
+### Base scene design
 
-先确定这个地点的功能、时代地域、室内外、主要使用者和剧情路线，再设计结构。多数画风使用单张代表性主视图，看清入口、出口、主要活动区域与固定地标；国风赛博使用下述四方向设定，不能用漂亮局部代替完整空间。
+First determine the location's function, era and region, interior/exterior, primary users, and story routes, then design the structure. Most styles use a single representative main view that clearly shows entrances, exits, main activity areas, and fixed landmarks; Chinese-style cyber uses the four-direction setup below and must not substitute a pretty partial view for a complete space.
 
-| 层次 | 设计内容 |
+| Layer | Design content |
 |---|---|
-| 固定骨架 | 墙、门窗、楼梯、柱、道路、水岸等的位置与关系；能支持人物实际行走 |
-| 主要陈设 | 桌、柜、床、屏风、吧台、工位等的用途、材质和朝向 |
-| 前中后景 | 门框/树枝/家具边作前景，活动区域在中景，走廊/窗外/远山作后景延伸 |
-| 光源 | 哪个方向的窗、哪盏灯、太阳位置与时段，哪里产生投影和反射 |
-| 环境 | 季节、天气、植被、地表状态；树种与地域、季节匹配 |
-| 生活/历史痕迹 | 与地点经历有关的磨损、修补、摆放、灰尘；不是默认全场破旧 |
+| Fixed skeleton | Positions and relationships of walls, doors and windows, stairs, columns, roads, waterfronts, etc.; must support characters actually walking |
+| Main furnishings | Purpose, material, and orientation of tables, cabinets, beds, screens, bars, workstations, etc. |
+| Foreground, midground, background | Door frames, branches, or furniture edges as foreground; activity area in the midground; corridors, windows, or distant mountains as background extension |
+| Light sources | Which direction the windows face, which lamps, sun position and time of day, where shadows and reflections fall |
+| Environment | Season, weather, vegetation, ground condition; tree species match region and season |
+| Signs of life/history | Wear, repairs, arrangement, dust related to the location's history; not a default of universal dilapidation |
 
-资产场景不出现人物、人影、人体轮廓或剪影。空场仍可叙事：一把未推回的椅子、半杯水表示刚离开；整齐的椅子与打开的投影表示即将开始；墙上挂钩与地面旧轮廓表示搬离。细节必须符合剧本，不额外暗示未发生的事件。
+Asset scenes contain no people, human shadows, body outlines, or silhouettes. An empty scene can still tell a story: a chair not pushed back and a half-full glass of water mean someone just left; neat chairs and a switched-on projector mean an event is about to begin; hooks on the wall and an old outline on the floor mean someone moved out. Details must match the script and must not imply events that did not happen.
 
-现代室内可从公寓、办公室、会议室、咖啡厅、便利店、医院、教室选功能结构；室外从街道、老巷、小区、天台、地铁口、河岸等选空间骨架。传统空间关注院落、回廊、殿堂、窗棂、飞檐及木石构造。赛博空间先有可辨的中式结构再加入技术系统，不用霓虹代替建筑。
+For modern interiors, choose functional structures from apartments, offices, meeting rooms, cafés, convenience stores, hospitals, and classrooms; for exteriors, choose spatial skeletons from streets, old alleys, residential compounds, rooftops, subway entrances, and riverbanks. Traditional spaces focus on courtyards, corridors, halls, window lattices, flying eaves, and wooden or stone construction. Cyber spaces start with recognizable Chinese structures and then add technology systems; do not replace architecture with neon.
 
-构图以平视或能清楚交代布局的视角为起点。真人都市电影可用 24–35mm 式广角/标准视角与较大清晰范围；扁平风用色块遮挡和尺度关系；黏土用微缩布景与适量景深。镜头数值是美术表达，实际参数以当前工具为准。
+Start composition from eye level or an angle that clearly explains the layout. Live-action urban film can use a 24–35mm wide-angle or standard view with a larger clear range; flat styles use color-block occlusion and scale relationships; clay uses miniature sets and moderate depth of field. Lens numbers are artistic expression; actual parameters follow the current tools.
 
-### 国风赛博场景四方向设定
+### Chinese-style cyber scene four-direction setup
 
-`3D_guofeng_cyber` 是旧版 11 种画风中场景展示方式的特例，基础与衍生场景均保留四方向资料。其他 10 种仍默认单画面，不将这个布局推广给所有风格。
+`3D_guofeng_cyber` is the exception among the 11 legacy art styles in how scenes are presented; both base and derivative scenes keep four-direction reference. The other 10 still default to a single image, and this layout is not extended to all styles.
 
-- 同一中心点、同一视点高度，只改变朝向：左上前方 0°、右上右方 90°、左下后方 180°、右下左方 270°，排成 2×2。不是从场景外绕着建筑拍四张外立面。
-- 小空间可采用人眼平视，大尺度都市可采用已确认的高空中心视点；父图一旦确认，变体沿用该中心点和高度，不把高空父图突然降到旧衍生模板的 1.6 米默认值。
-- 建筑、入口、通道、赛博装置与固定陈设在同一世界中有唯一位置；相邻方向的边界、材质、季节和天气能对上。自然光及霓虹等人工光源保持世界位置，受光与阴影随观察方向合理变化，不要求每格都在画面同一侧亮。
-- 旧版 1:1 适合 2×2 排布，实际比例与分辨率须受模型支持并得到确认。若四格无法清楚展示，说明缺口并确认拆为四张同一场景资料图；四图共同属于资产画布中的同一个场景及版本，不能宣称一张单向图已补齐资料。
-- 分镜引用时注明采用哪一方向及其空间关系，输出仍为该镜的单画面，不把资产资料的四格布局带进分镜或视频。
+- Same center point, same eye height, changing only orientation: upper left facing forward 0°, upper right facing right 90°, lower left facing backward 180°, lower right facing left 270°, arranged 2×2. This is not photographing four facades while walking around the building from outside the scene.
+- Small spaces can use human eye level, and large urban scales can use a confirmed high-altitude center viewpoint; once the parent image is confirmed, variants keep that center point and height, and a high-altitude parent image is not suddenly lowered to the 1.6 m default of the old derivative template.
+- Buildings, entrances, passages, cyber installations, and fixed furnishings have unique positions in the same world; boundaries, materials, season, and weather match across adjacent directions. Natural light and artificial light such as neon keep their world positions, and illumination and shadows change plausibly with viewing direction; do not require every cell to be lit from the same side of the frame.
+- The legacy 1:1 ratio suits a 2×2 arrangement; the actual ratio and resolution must be supported by the model and confirmed. If four cells cannot show the scene clearly, state the gap and confirm splitting into four reference images of the same scene; the four images jointly belong to the same scene and version in the asset canvas, and you cannot claim that a single one-direction image has completed the reference set.
+- When a storyboard references it, state which direction is used and its spatial relationship; the output remains a single image for that shot, and the four-cell asset reference layout is not carried into storyboards or video.
 
-### 场景变体
+### Scene variants
 
-| 变体 | 必须保留 | 可以改变及其连带影响 |
+| Variant | Must preserve | What may change and its knock-on effects |
 |---|---|---|
-| 时段 | 地点结构、陈设位置、镜头视角和已存在磨损 | 太阳高度/方向、冷暖、影长、窗外亮度、人工灯开关与光源层级 |
-| 天气 | 同一地点、主要布局、未受影响物件 | 雨丝、玻璃雨痕、湿地反射、积雪位置、雾的远近层次；表面变化合乎材质 |
-| 机位/焦段 | 世界结构、实际物件位置、时段天气、世界光源 | 取景范围、透视与遮挡关系、景深；不能把换角度变成换地方 |
-| 明确的剧情状态 | 仍可辨识的空间骨架与连续性线索 | 仅已确认的修复、破损、装饰、布置等，说明原因和适用场次 |
+| Time of day | Location structure, furnishing positions, camera viewpoint, existing wear | Sun height/direction, warm-cool balance, shadow length, brightness outside windows, artificial lights on/off and light hierarchy |
+| Weather | Same location, main layout, unaffected objects | Rain streaks, rain traces on glass, wet-ground reflections, snow accumulation positions, near-far fog layers; surface changes match materials |
+| Camera position/focal length | World structure, actual object positions, time of day and weather, world light sources | Framing range, perspective and occlusion relationships, depth of field; changing angle must not become changing location |
+| Explicit story state | Still-recognizable spatial skeleton and continuity cues | Only confirmed repairs, damage, decoration, arrangement, etc., with the reason and applicable scenes stated |
 
-v1.1.8 SOP 默认自动提取同地点时段变化；天气、机位、破损等在用户明确需要后才加入独立设计范围。知识中有这些方法，不等于流程自动扩张。变体沿用父场景展示方式：普通场景单幅，国风赛博四方向设定；四个方向同步改变已确认状态，不能一格白天、另一格夜晚。
+The v1.1.8 SOP automatically extracts time-of-day changes at the same location by default; weather, camera position, damage, etc. are added to an independent design scope only after the user explicitly needs them. Having these methods in the knowledge file does not mean the process expands automatically. Variants follow the parent scene's presentation: a single image for ordinary scenes, the four-direction setup for Chinese-style cyber; all four directions change the confirmed state together, and one cell cannot be day while another is night.
 
-白昼转夜不能只换天空：自然光减弱，路灯/室内灯重新成为主光，反射与投影同步改变。晴转雨不能只加雨线：地面变湿、玻璃挂水、空气与窗光改变。变换视角时保持光源在世界中的位置，重新计算画面中的受光方向。
+Day to night cannot just swap the sky: natural light weakens, street or indoor lights become the key light again, and reflections and shadows change accordingly. Clear to rain cannot just add rain streaks: the ground becomes wet, water clings to glass, and the air and window light change. When changing viewpoint, keep light sources in their world positions and recalculate the direction of illumination in the frame.
 
-## 道具：结构、材料与剧情状态
+## Props: structure, material, and story state
 
-### 判断是否单列及如何展示
+### Deciding whether to list separately and how to present
 
-道具有独立剧情或视觉作用才建立资产；通用背景陈设可留在场景。写清用途、形状、尺寸关系、结构连接、主辅材质和状态，不用“精致道具”代替可检查信息。
+Create a prop asset only when it has an independent narrative or visual role; generic background furnishings can stay with the scene. State purpose, shape, size relationships, structural connections, primary and secondary materials, and state; do not replace checkable information with "exquisite prop".
 
-| 类别 | 重点识别信息 |
+| Category | Key identifying information |
 |---|---|
-| 通讯/电子设备 | 机身轮廓、屏幕与按键、接口、保护壳、开关状态与必要界面 |
-| 餐饮器物 | 杯口、杯柄、器皿容量、材质、内容物及剧情要求的水汽/残留 |
-| 办公/学习用品 | 封面、装订、页边、笔夹、工牌等；文字仅按剧情需要设计 |
-| 出行/随身用品 | 钥匙齿形、伞骨与伞面、包袋结构、肩带、卡片边缘 |
-| 饰品/信物 | 纹样、镶嵌、扣合、刻痕、独特缺口，以及为何可被认出 |
-| 家居/健康用品 | 容器、开口、材质、使用方式所需结构；不凭空补真实个人信息 |
-| 传统/幻想器物 | 时代工艺、木金玉陶等材料、形制和明确的特殊机制/效果 |
+| Communication/electronic devices | Body outline, screen and buttons, ports, case, power state, and necessary interface |
+| Food and drink vessels | Rim, handle, capacity, material, contents, and any steam or residue required by the story |
+| Office/study items | Cover, binding, page edges, pen clip, ID badge, etc.; text is designed only as the story requires |
+| Travel/everyday carry items | Key tooth profile, umbrella ribs and canopy, bag structure, shoulder strap, card edges |
+| Accessories/tokens | Patterns, inlays, clasps, engravings, unique chips, and why they are recognizable |
+| Home/health items | Container, opening, material, structure required by the way it is used; do not invent real personal information |
+| Traditional/fantasy objects | Period craft, materials such as wood, metal, jade, and ceramic, form, and explicit special mechanisms or effects |
 
-多数风格可用正面、侧面、背面加细节的 2×2 展示，主体完整、比例一致，各角度结构对得上。若单张足以识别或用户已确认其他方式，按需求选择。**真人都市电影 `realpeople_modern_city` 默认单张实物静物摄影**：灰背景纸、浅木纹或米白台面，有真实承载面、柔和接触阴影，不套四宫格建模布局。
+Most styles can use a 2×2 presentation with front, side, back, and detail; the subject is complete, proportions consistent, and structures match across angles. If a single image is enough for recognition or the user has confirmed another method, choose as required. **Live-action urban film `realpeople_modern_city` defaults to a single still-life photograph**: gray seamless paper, light wood grain or an off-white surface, a real supporting surface and soft contact shadow, and no four-panel modeling layout.
 
-独立道具图不出现人物、手、佩戴者或使用动作；饰品可以平放，武器或工具可以安全静置。背景简洁，道具完整入画，表面细节不被景深虚化掉。资产名称与用途写在画布说明中，不要求生成器把标签画进图里。
+A standalone prop image contains no people, hands, wearers, or usage actions; accessories can lie flat, and weapons or tools can rest safely. The background is simple, the prop is fully in frame, and surface details are not blurred away by depth of field. Write the asset name and purpose in the canvas description; the generator is not required to draw labels into the image.
 
-### 材质如何表达状态
+### How materials express state
 
-先确定物件是否新、日常使用、长期使用、受损或封存，再选择具体痕迹。同一材质的老化和损伤有因果顺序；不要给陶瓷生锈、给纸张写金属凹痕。
+First determine whether the object is new, in daily use, long used, damaged, or sealed away, then choose specific marks. Aging and damage to the same material follow a causal order; do not give ceramic rust or paper metallic dents.
 
-| 材质 | 正常质感 | 时间或使用痕迹 | 可读损伤/环境变化 |
+| Material | Normal texture | Signs of time or use | Readable damage or environmental change |
 |---|---|---|---|
-| 金属 | 拉丝、锻造或抛光反射，边缘高光 | 接触区磨亮、微划痕、适当氧化 | 凹陷、弯折、断口、锈蚀；雨水成珠或水膜 |
-| 玉/石 | 温润透色或石纹，磨光差异 | 摩挲包浆、边角磨损 | 裂纹、缺口、崩片，保持原纹理身份 |
-| 玻璃 | 通透、边缘折射、真实反射 | 手印、水渍、浅划痕 | 裂线、碎裂、缺片；湿度形成凝结 |
-| 陶瓷 | 釉面柔光、胎釉区别 | 杯口/底磨损、细微开片 | 缺口、裂缝、碎片、露胎 |
-| 木材 | 木纹、漆面与裸木差异 | 包浆、漆面磨损、色泽变深 | 劈裂、断口、虫蛀或烧痕，按剧情选择 |
-| 纸 | 纤维、折痕、吸光表面 | 页边起毛、泛黄、反复翻阅痕迹 | 撕裂、缺角、浸湿起皱、墨迹洇开 |
-| 织物 | 编织、绒感、垂坠与受力褶皱 | 褪色、起毛、受力部位磨薄 | 撕裂、脱线、破洞、湿重贴附或局部污渍 |
-| 皮革 | 皮纹、柔硬、缝线与边油 | 弯折纹、包浆、边缘磨损 | 开裂、破口、表层剥落，五金单独变化 |
-| 塑料/电子面板 | 注塑合模线、哑光/亮面、屏幕反光 | 微划痕、褪色、按键区磨亮 | 崩边、裂口、变形、碎屏、漏液或显示故障 |
+| Metal | Brushed, forged, or polished reflections, edge highlights | Polished contact areas, fine scratches, appropriate oxidation | Dents, bends, fractures, rust; rainwater beading or a water film |
+| Jade/stone | Warm translucency or stone veining, differences in polish | Hand-polished patina, worn corners | Cracks, chips, flaking, retaining the original veining identity |
+| Glass | Transparency, edge refraction, true reflections | Fingerprints, water stains, shallow scratches | Crack lines, shattering, missing pieces; condensation from humidity |
+| Ceramic | Soft glaze sheen, distinction between body and glaze | Wear at rim and base, subtle crazing | Chips, cracks, shards, exposed body |
+| Wood | Grain, difference between lacquered and bare wood | Patina, worn finish, darker color | Splits, fractures, insect damage, or burn marks, chosen per the story |
+| Paper | Fibers, creases, light-absorbing surface | Frayed page edges, yellowing, signs of repeated reading | Tears, missing corners, water wrinkles, ink bleeding |
+| Fabric | Weave, nap, drape, and strain folds | Fading, pilling, thinning at stress points | Tears, loose threads, holes, wet cling, or local stains |
+| Leather | Grain, suppleness or hardness, stitching, edge paint | Crease lines, patina, worn edges | Cracking, punctures, surface peeling, with hardware changing separately |
+| Plastic/electronic panels | Injection mold lines, matte or gloss finish, screen reflections | Fine scratches, fading, polished key areas | Chipped edges, cracks, deformation, cracked screens, leaks, or display faults |
 
-上述物理痕迹须译成所选媒介：赛璐璐用线与色面，扁平设计用简洁符号，三维表现表面与反光，黏土保留手工痕迹，真人写实描述摄影机可见的材料行为。不能为扁平道具加写实纤维贴图。
+These physical marks must be translated into the chosen medium: cel animation uses lines and color areas, flat design uses simple symbols, 3D shows surfaces and reflections, clay retains handmade marks, and live-action realism describes material behavior visible to the camera. Do not add realistic fiber textures to flat props.
 
-道具变体保持原来的轮廓、核心纹样和结构锚点，以及展示机位、背景、光源。状态变化要一眼可辨、原因可追溯。关键残片保留可辨识部分；“被珍藏”可通过包裹与反复开合痕迹表达，“贴身心爱”可通过特定摩挲位置表达，不需要加入持有者的手。崭新状态与重度磨损互斥；电灯/屏幕正常发光与无依据魔法能量也要区分。
+Prop variants preserve the original outline, core patterns, and structural anchors, as well as the presentation camera position, background, and light source. State changes must be recognizable at a glance and traceable to a cause. Key fragments retain recognizable parts; "treasured" can be expressed through wrapping and repeated opening and closing marks, and "beloved and carried close" through a specific polished spot, without adding the owner's hands. A brand-new state and heavy wear are mutually exclusive; a lamp or screen glowing normally must also be distinguished from baseless magical energy.
 
-SOP 不自动提取道具衍生；仅对用户明确的额外状态需求使用这些方法，并单独确认范围。
+The SOP does not automatically extract prop derivatives; use these methods only for additional state requirements the user explicitly asks for, and confirm the scope separately.
 
-## 可直接填充的提示词模板
+## Prompt templates ready to fill in
 
-方括号内填已确认内容，删除不适用项；以下是语义模板，不要求当前工具具有同名字段。参考必须绑定实际图片输入，单写“参考某路径”不构成参考图。专用引用标记仅在所选模型和当前工具确实支持时使用。
+Fill confirmed content inside the square brackets and delete inapplicable items; the following are semantic templates and do not require the current tool to have fields with the same names. References must be bound to actual image inputs; merely writing "reference path X" does not constitute a reference image. Dedicated reference markers are used only when the chosen model and current tools actually support them.
 
-### 基础角色
+### Base character
 
 ```text
 [所选画风与媒介]的角色设定资料，[角色名/身份/年龄阶段]。
@@ -165,11 +165,11 @@ SOP 不自动提取道具衍生；仅对用户明确的额外状态需求使用�
 [简洁背景]，[符合媒介的展示光照]；不加入剧情环境或手持道具，不加标签叠字。
 ```
 
-角色衍生把开头换成“以已绑定的父图作为身份参考”，逐项写“不变：[脸/体型/发色/站姿]；仅改变：[妆容/发型/内搭/主服/鞋/配饰]”，再复用视图规范。不要把所有层都改一遍。
+A character derivative replaces the opening with "以已绑定的父图作为身份参考" ("use the bound parent image as the identity reference"), writes each item as "不变：[脸/体型/发色/站姿]；仅改变：[妆容/发型/内搭/主服/鞋/配饰]" ("unchanged: [face/physique/hair color/stance]; only change: [makeup/hairstyle/inner layer/main garment/shoes/accessories]"), then reuses the view specification. Do not change every layer at once.
 
-### 基础场景与场景变体
+### Base scenes and scene variants
 
-下面是单画面场景模板；国风赛博改用其后的四方向模板，不能把“单幅/不拼多视图”与四格要求混写。
+Below is the single-image scene template; Chinese-style cyber uses the four-direction template that follows, and "single image / no multi-view montage" must not be mixed with the four-cell requirement.
 
 ```text
 [所选画风与媒介]，[地点名称与功能]，单幅空间主视图，[时代地域]，[时段/季节/天气]。
@@ -179,7 +179,7 @@ SOP 不自动提取道具衍生；仅对用户明确的额外状态需求使用�
 [材料与必要的使用痕迹]；无人、无人影或人体轮廓，不拼成多视图，不加画外叠字。
 ```
 
-国风赛博模板：
+Chinese-style cyber template:
 
 ```text
 国风赛博三维场景四方向设定，[地点功能、时代地域、中式结构与技术系统]，[统一时段/季节/天气]。
@@ -189,11 +189,11 @@ SOP 不自动提取道具衍生；仅对用户明确的额外状态需求使用�
 [PBR材质、中式形制、具体科技部件与必要使用痕迹]；四向季节天气一致，无人物、人影、人体或动物轮廓，不加画外标签水印。
 ```
 
-四方向变体以已绑定父图为参考，锁定四向布局、中心点、高度、建筑与装置位置，再写各方向同步发生的时段/天气等已确认变化；状态改变不等于新建另一个地点。
+A four-direction variant uses the bound parent image as reference, locks the four-direction layout, center point, height, and positions of buildings and installations, then states the confirmed changes such as time of day or weather that occur across all directions together; a state change is not a new location.
 
-场景变体示例：以已绑定的“庭院·日景”父图为参考，保持院门、廊柱、石桌、植被位置与同一机位，仅改为夜景；天光减弱成冷蓝环境，门侧两盏已设灯笼亮起，石桌与地面的暖色投影服从灯笼位置；仍为同一个无人庭院。未确认下雨就不增加湿地反射。
+Example scene variant: using the bound "庭院·日景" (courtyard, day) parent image as reference, keep the courtyard gate, corridor columns, stone table, and vegetation positions and the same camera position, and change only to night; skylight dims into cool blue ambient light, the two established lanterns beside the gate light up, and warm shadows from the stone table and ground follow the lantern positions; it is still the same empty courtyard. If rain has not been confirmed, do not add wet-ground reflections.
 
-### 基础道具与道具变体
+### Base props and prop variants
 
 ```text
 [所选画风与媒介]，[道具名/类型]独立静物，[用途对应的结构]，[形状与尺寸关系]。
@@ -202,29 +202,29 @@ SOP 不自动提取道具衍生；仅对用户明确的额外状态需求使用�
 [背景与承载方式]，[符合媒介的光照及投影]，关键细节清楚，不加标签水印。
 ```
 
-道具变体示例：以已绑定的“旧信封”父图为参考，保留纸色、封口、折痕位置和同一静物机位，仅改为淋雨后；纸面局部吸水变深、边缘微卷、既有墨迹轻微洇开，保持可辨字形与封口结构；不擅自添加撕裂、烧焦或新文字。
+Example prop variant: using the bound "旧信封" (old envelope) parent image as reference, keep the paper color, seal, crease positions, and the same still-life camera position, and change only to after being caught in the rain; parts of the paper darken from absorbed water, the edges curl slightly, existing ink marks bleed faintly, and legible letterforms and the seal structure remain; do not add tears, burns, or new text.
 
-### 负向约束的选择
+### Choosing negative constraints
 
-先排除与当前任务直接冲突的内容，再加少量确有风险的缺陷词。不要把所有旧负词整段粘贴。
+First exclude content that directly conflicts with the current task, then add a small number of defect terms that carry real risk. Do not paste an entire block of old negative terms.
 
-| 任务 | 适用的约束方向 | 不应机械加入 |
+| Task | Applicable direction of constraints | Do not add mechanically |
 |---|---|---|
-| 角色设定 | 不同人拼图、脸漂移、漏视图、裁头脚、错误肢体、服装跨视图改变 | 一律禁止居中/棚拍，或规定所有人物同身高肤色 |
-| 场景资产 | 人物、人影、结构变形、无来源光影、覆盖空间的大字；单画面分支再排除拼贴多视图 | 禁止国风赛博已确认的四方向资料，或禁止剧情需要的路牌、书信、室内设备 |
-| 独立道具 | 手/人物、悬浮结构、视图不一致、无依据改变材质 | 禁止本身确会发光的屏幕/灯，或同时要求崭新与磨损 |
-| 画风 | 与所选媒介矛盾的照片/三维/二维词，具体到该分支 | 给赛璐璐加“禁止赛璐璐”，给真人电影一律禁止颗粒 |
+| Character design | Different people collaged, face drift, missing views, cropped head or feet, wrong limbs, clothing changing across views | Blanket bans on centering/studio shots, or requiring all characters to share height and skin tone |
+| Scene assets | People, human shadows, structural deformation, light without a source, large text covering the space; the single-image branch additionally excludes multi-view collage | Banning the confirmed four-direction reference for Chinese-style cyber, or banning street signs, letters, and indoor equipment the story needs |
+| Standalone props | Hands/people, floating structures, inconsistent views, unfounded material changes | Banning screens or lamps that genuinely glow, or requiring a brand-new and worn state at the same time |
+| Art style | Photo/3D/2D terms that contradict the chosen medium, specific to that branch | Adding "no cel animation" to cel animation, or blanket-banning grain from live-action film |
 
-模型不支持独立负向提示词时，将必要要求写成正向可见条件，例如“同一人物的四角度、头脚完整、背景简洁、服装一致”。分辨率与比例使用已确认且受支持的实际参数，“4K/8K”文字不等于实际输出尺寸。
+When the model does not support separate negative prompts, write necessary requirements as positive visible conditions, for example "four angles of the same person, head and feet complete, simple background, consistent clothing". For resolution and ratio, use confirmed and supported actual parameters; the text "4K/8K" is not the actual output size.
 
-## 生成前与回读验收
+## Pre-generation and read-back acceptance
 
-生成前核对设计卡、提示词、参考图和参数是否同一版本；沿用已确认范围，不新增未授权批次。设计稿、排队、生成中、候选、已选用须分清，不能跳过主流程的确认点。
+Before generation, verify that the design card, prompt, reference images, and parameters are the same version; reuse the confirmed scope and do not add unauthorized batches. Distinguish design drafts, queued, generating, candidates, and adopted; do not skip confirmation points in the main process.
 
-- 角色：与其他角色区分明显，面部与正侧背是同一人，衣服和鞋齐全，未擅改年龄、体型、肤发识别点；真人、黏土、扁平等材质各自成立。
-- 场景：地点布局可读且连续，没有偷偷加入人影；光源可解释，空间与材质符合风格，时段/天气变化产生了正确连带影响。国风赛博还须核对前/右/后/左排布、同中心点同高度、四向地标衔接和统一状态，不能只验收其中一格。
-- 道具：轮廓、结构和关键纹样可辨，材质/状态合理，没有手或持有者；真人都市电影的单张静物有可信承载与投影。
-- 变体：实际用了确认父图；只改变允许项；不变项、状态差异和适用集场均可回读。
-- 通用：提示词无互斥指令，真实图片可访问；看实际结果后记录问题和选用结论，不以“工具返回成功”代替视觉验收。
+- Characters: clearly distinct from other characters, the face and front/side/back are the same person, clothes and shoes are complete, and age, physique, and skin/hair identification points have not been altered without authorization; live-action, clay, flat, and other materials each hold up.
+- Scenes: the location layout is readable and continuous, with no human shadows quietly added; light sources can be explained, space and materials match the style, and time-of-day/weather changes produce the correct knock-on effects. For Chinese-style cyber, also check the front/right/back/left arrangement, the same center point and height, landmark continuity across directions, and uniform state; do not accept only one cell.
+- Props: outline, structure, and key patterns are recognizable, material and state are plausible, and there are no hands or holders; the single still life of live-action urban film has credible support and shadow.
+- Variants: the confirmed parent image was actually used; only permitted items changed; invariants, state differences, and applicable episodes/scenes can all be read back.
+- General: the prompt has no contradictory instructions, and real images are accessible; after looking at actual results, record problems and adoption conclusions, and do not substitute "the tool returned success" for visual acceptance.
 
-通过验收并获用户选用确认后，才将真实图片引用写入资产主记录及受影响分集。修订只针对失败项，保留已确认图与候选，不默认覆盖全部资产。
+Only after acceptance and the user's confirmation of adoption may the real image references be written into the asset master record and the affected episodes. Revisions target only failed items, keep confirmed images and candidates, and do not overwrite all assets by default.

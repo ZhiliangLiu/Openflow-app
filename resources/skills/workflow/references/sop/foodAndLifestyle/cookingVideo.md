@@ -1,127 +1,127 @@
-# 美食制作
+# Cooking video
 
-只回答一件事：**这道菜现在能不能做出来，看起来有多好吃。** 步骤是骨架，食欲是证据。每一步都要看见"状态变了"，每一个"好吃"都要给得出可拍证据——拉丝、流心、爆汁、热汽、夹起来会抖。
+Answer only one thing: **can this dish be made right now, and how appetizing does it look.** Steps are the skeleton; appetite is the evidence. Every step must show "the state changed", and every "delicious" must offer shootable evidence — cheese pull, molten center, bursting juice, steam, wobble when lifted.
 
-## 一、适用 / 不适用
+## 1. Applicable / not applicable
 
-- 适用：一道菜、一杯饮品、一份主食从生到熟，中间有看得见的步骤；快版 15–60 秒，教程版 60–180 秒。
-- 不适用：讲一家店 → `venueVisit.md`；讲一件厨具 → `productUnboxing.md`；只讲原理 → `educationalVideos/scienceExplainer.md`；成品已做好只拍好看 → `ecommerceAds/productVideo.md`。
-- **一句话判据：拍到从原料到成菜之间至少两步可见变化了吗？** 只有成品和摆盘，属于商品视频。
+- Applicable: one dish, one drink, or one staple food from raw to done, with visible steps in between; quick version 15–60 seconds, tutorial version 60–180 seconds.
+- Not applicable: telling the story of a restaurant → `venueVisit.md`; a piece of cookware → `productUnboxing.md`; principle only → `educationalVideos/scienceExplainer.md`; finished product already made and only shot prettily → `ecommerceAds/productVideo.md`.
+- **One-sentence criterion: do you capture at least two visible changes between raw ingredients and the finished dish?** Only the finished dish and plating belongs to product video.
 
-## 二、开工必问
+## 2. Questions to ask before starting
 
-一次一个。第 3 题决定形态，第 5 题决定观众会不会照着做。
+One at a time. Question 3 decides the format; question 5 decides whether the audience will follow along.
 
-1. **这道菜最勾人的一下是什么？** "切开流心、下锅那声爆响，还是出锅拉丝？"——决定开场。
-2. 一共几步，哪一步最容易翻车？——决定难点段给多少时间。
-3. **能拍到"手 + 锅 + 火"吗，还是只有成品和生食材？**——只有成品就只能做食欲片，做不了教程。
-4. 有没有明火、大量油烟、高温油、刀具？场地有没有抽油烟与灭火条件？——安全先于好看。
-5. 配方给到什么程度：只给决定成败的比例，还是克数、火候、时间全给？
+1. **What is the most tempting moment in this dish?** "Cutting open the molten center, the sizzle when it hits the pan, or the cheese pull when it comes out?" — decides the opening.
+2. How many steps in total, and which step is easiest to fail? — decides how much time the difficult section gets.
+3. **Can you shoot "hands + pan + fire", or only the finished dish and raw ingredients?** — with only the finished dish, you can only make a food-appeal video, not a tutorial.
+4. Is there open flame, heavy smoke, high-temperature oil, or knives? Does the location have ventilation and fire-extinguishing conditions? — safety before looks.
+5. How much of the recipe to give: only the ratios that decide success, or grams, heat, and time in full?
 
-答不上来落保守值：60 秒快版、关键配比给克数、明火高温加一句安全提示，说明可推翻。
+If unanswered, apply conservative values: 60-second quick version, grams for key ratios, one safety note for open flame and high heat, and state that it can be overridden.
 
-## 三、规格
+## 3. Specifications
 
-| 项 | 出发值 | 备注 |
+| Item | Starting value | Notes |
 |---|---|---|
-| 快版 | 15–60 秒 | 一条只讲一道菜 |
-| 教程版 | 60–180 秒 | 步骤与判断标准都要留 |
-| 声音 | 现场声为主：油、水、刀、锅铲；解说克制，配乐压低 | 静音看一遍也要看得懂 |
-| 安全 | 生熟分开、隔夜与保存条件上屏；明火与高温油给一句提示 | |
+| Quick version | 15–60 seconds | One clip covers only one dish |
+| Tutorial version | 60–180 seconds | Both steps and judgment criteria must stay |
+| Sound | Location sound first: oil, water, knife, spatula; restrained narration, music kept low | Must be understandable with the sound off |
+| Safety | Separate raw and cooked, put overnight and storage conditions on screen; give one note for open flame and high-temperature oil | |
 
-## 四、结构
+## 4. Structure
 
-快版 60 秒与教程版 180 秒共用同一套比例：
+Quick 60 seconds and tutorial 180 seconds share the same proportions:
 
-| 段落 | 快版 | 教程版 | 占比 | 这一段要完成什么 |
+| Segment | Quick version | Tutorial version | Percentage | What this segment must accomplish |
 |---|---|---|---|---|
-| 出锅那一下 | 0–3 秒 | 0–9 秒 | 0–5% | 最强的食欲证据：拉丝、爆汁、脆壳裂开、热汽；不从洗菜开始 |
-| 这是什么、要什么 | 3–9 秒 | 9–27 秒 | 5–15% | 菜名 + 分量 + 一次关键选择（用哪种酱油、要不要焯水） |
-| 步骤 | 9–42 秒 | 27–126 秒 | 15–70% | 2–4 步，每步一个"状态变了"的证据，配一条字幕写火候或时间 |
-| 判断标准 | 42–51 秒 | 126–153 秒 | 70–85% | 怎么知道好了：声音变闷、边缘起泡、汤汁挂勺、筷子能穿透 |
-| 入口与收尾 | 51–60 秒 | 153–180 秒 | 85–100% | 咬开、夹起、浇汁；最后一句给失败点或替代食材 |
+| The moment it comes out of the pan | 0–3 s | 0–9 s | 0–5% | The strongest appetite evidence: cheese pull, bursting juice, crisp shell cracking, steam; do not start with washing vegetables |
+| What it is, what it needs | 3–9 s | 9–27 s | 5–15% | Dish name + portion + one key choice (which soy sauce, whether to blanch) |
+| Steps | 9–42 s | 27–126 s | 15–70% | 2–4 steps, each with one "state changed" piece of evidence and one subtitle for heat or time |
+| Judgment criteria | 42–51 s | 126–153 s | 70–85% | How to know it is done: sound turns dull, edges bubble, sauce coats the spoon, chopsticks pierce through |
+| Entry and finish | 51–60 s | 153–180 s | 85–100% | Bite open, lift, pour sauce; the last line gives a failure point or substitute ingredient |
 
-三条硬约束：步骤颗粒度按"能不能看见变化"定（腌两小时没画面就压成一次，下锅三秒油花四溅就给足）；难点必须留；成品与过程是同一道菜。
+Three hard constraints: step granularity is set by "can the change be seen" (two hours of marinating with no image is compressed into one shot; three seconds of oil splattering when it hits the pan gets full time); difficult points must stay; the finished dish and the process are the same dish.
 
-## 五、资产清单
+## 5. Asset list
 
-| 资产 | 要不要 | 必须做板 | 说明 |
+| Asset | Needed? | Make a sheet? | Notes |
 |---|---|---|---|
-| 食材（生） | 必须 | 补拍时做 | 切法、大小、颜色，决定观众能不能照做 |
-| 成品（熟） | 必须 | 补拍时做 | 与过程同一道菜，颜色与分量不许变 |
-| 锅具与台面 | 必须 | 补拍时做地点板 | 固定机位在哪、火在哪侧、手从哪进画 |
-| 手 | 必须 | 固定 | 同一个人、同一副袖口 |
-| 调料与量具 | 教程版必须 | 否 | 有刻度的量勺比"适量"可信 |
+| Ingredients (raw) | Required | Make for pickups | Cut, size, and color decide whether the audience can follow |
+| Finished dish (cooked) | Required | Make for pickups | Same dish as the process; color and portion must not change |
+| Pans and countertop | Required | Make a location sheet for pickups | Where the fixed camera is, which side the fire is on, where hands enter frame |
+| Hands | Required | Fixed | Same person, same cuffs |
+| Seasonings and measuring tools | Required for tutorial | No | A marked measuring spoon is more credible than "to taste" |
 
-**真实烹饪过程一律实拍**；生成只补拍不到的角度：剖面、微观变化、没法复现的瞬间。温度、时间、重量读数必须实拍，仪器屏幕或秤面入画。
+**Real cooking processes are always shot live**; generation only fills angles that cannot be captured: cross-sections, microscopic changes, moments that cannot be reproduced. Temperature, time, and weight readings must be shot live, with the instrument screen or scale in frame.
 
-## 六、方法论调用
+## 6. Methodology references
 
-以下文件都在 `references/methods/`。
+Files below are in `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How this category uses it |
 |---|---|---|
-| S1 | [脚本与口播](../../methods/scriptsAndNarration.md) 一、二、五、八 | 不按菜谱排，按"状态变化"排：每步一行，写变了什么、配什么镜头 |
-| S2–S3 | [资产设计](../../methods/assetDesign.md) 一、七；[结构规则/资产](../../methods/formatRules/assets.md) 五、六 | 生熟两态用变体写法，不新建两件 |
-| S4 | [镜头设计](../../methods/shotDesign.md) 二、七；[表演与动作](../../methods/actingAndMovement.md) 十一；[光与色](../../methods/lightingAndColor.md) 一、六 | 只写补拍镜；液体、热汽、油花写逐材质行为；食物单独定白平衡，冷调环境不当食物本色 |
-| S5 | [画布与交付](../../methods/canvasAndDelivery.md) 三 | 双轨：固定机位拍全过程 + 手持补特写，每步至少一个特写 |
-| S6 | [声音](../../methods/sound.md) 二、三 | 下锅、翻炒、收汁、装盘的声音逐段贴；配乐只做底 |
+| S1 | [Script and narration](../../methods/scriptsAndNarration.md) 1, 2, 5, 8 | Do not arrange by recipe; arrange by "state change": one line per step, stating what changed and what shot accompanies it |
+| S2–S3 | [Asset design](../../methods/assetDesign.md) 1, 7; [Format rules/assets](../../methods/formatRules/assets.md) 5, 6 | Use a variant approach for raw and cooked states; do not create two separate items |
+| S4 | [Shot design](../../methods/shotDesign.md) 2, 7; [Performance and action](../../methods/actingAndMovement.md) 11; [Light and color](../../methods/lightingAndColor.md) 1, 6 | Write only pickup shots; write material-specific behavior for liquids, steam, and oil; set white balance separately for food; do not let cool ambient light become the food's true color |
+| S5 | [Canvas and delivery](../../methods/canvasAndDelivery.md) 3 | Two tracks: fixed camera for the whole process + handheld pickups, at least one close-up per step |
+| S6 | [Sound](../../methods/sound.md) 2, 3 | Attach sounds of ingredients hitting the pan, stir-frying, reducing sauce, and plating segment by segment; music only as a bed |
 
-本类目用不上：故事与剧作、表演与动作的表演部分。
+This category does not use: story and dramaturgy, or the performance part of performance and action.
 
-## 七、制作流程
+## 7. Production workflow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 问清下锅那一下能不能拍到；查场地安全条件 | 规格表 |
-| S1 | 状态变化表 + 节拍表 | 两张表 |
-| S2 | 食材生熟两态、锅具台面、手、量具 | 资产表 |
-| S3 | 补拍时做成品板与台面主视图 | 已采用资产 |
-| S4 | 补拍镜提示词（可空） | 补镜清单 |
-| S5 | 实拍为主线，补拍叠入 | 粗剪 |
-| S6 | 现场声、配比与火候字幕、配乐 | 混音版 |
-| S7 | 第八节清单 | 成片 |
+| S0 | Ask whether the moment it hits the pan can be shot; check location safety | Spec sheet |
+| S1 | State change table + beat table | Two tables |
+| S2 | Raw and cooked ingredients, pans and countertop, hands, measuring tools | Asset table |
+| S3 | Make the finished-dish sheet and countertop main view for pickups | Adopted assets |
+| S4 | Pickup shot prompts (can be empty) | Pickup list |
+| S5 | Live action as the main line; composite pickups | Rough cut |
+| S6 | Location sound, ratio and heat subtitles, music | Mixed version |
+| S7 | Section 8 checklist | Final cut |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 时长对版
-- [ ] 前 3 秒看见成品最勾人的一下
-- [ ] 每一步都有可见状态变化
-- [ ] 关键配比、火候、时间上屏且与实物一致；不确定的写成范围
-- [ ] 成品与过程是同一道菜
-- [ ] 现场声在，静音也看得懂
-- [ ] 生熟分开、保存条件、明火高温有提示
-- [ ] 读数全部实拍
+- [ ] Duration matches the version
+- [ ] The first 3 seconds show the most tempting moment of the finished dish
+- [ ] Every step has a visible state change
+- [ ] Key ratios, heat, and time are on screen and match the real thing; write uncertain ones as ranges
+- [ ] The finished dish and the process are the same dish
+- [ ] Location sound is present; understandable when muted
+- [ ] Raw and cooked are separated; storage conditions and open flame/high heat have notes
+- [ ] All readings are shot live
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 像菜谱 PPT，不像吃的 | 只有步骤，没有食欲证据 | 补咬开、拉丝、浇汁三个入口镜；开头换成下锅那一下 |
-| 菜发灰发白 | 白平衡按环境走 | 食物单独定白平衡 |
-| 照做失败 | 只写"适量" | 关键项给克数与时间 |
-| 手换人了 | 中途换人拍 | 固定一双手 |
-| 没有锅气声 | 全靠配乐 | 单独补录关键声音 |
-| 关键一步在锅里看不见 | 机位太高、热汽挡住 | 关键步骤加一个低角度侧机位，热汽大时稍后再拍 |
-| 字幕写"小火"，画面里火很大 | 字幕和实拍对不上 | 字幕按实拍的火候写，或者重拍 |
+| Looks like a recipe PPT, not food | Only steps, no appetite evidence | Add three entry shots: bite open, cheese pull, sauce pour; change the opening to the moment it hits the pan |
+| The food looks gray and pale | White balance follows the environment | Set white balance separately for food |
+| Following it fails | Wrote only "to taste" | Give grams and time for key items |
+| Hands change person | Changed person midway | Fix one pair of hands |
+| No wok sound | All music | Record key sounds separately |
+| A key step is invisible in the pan | Camera too high, steam blocks | Add a low side angle for key steps; when steam is heavy, shoot later |
+| Subtitle says "low heat" while the flame is high | Subtitle and footage do not match | Write subtitles according to the actual heat shown, or reshoot |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写。
+The example only demonstrates usage; it is not a template, and project content is written according to reality.
 
-- 需求："教一个一人份的番茄炒蛋，要蛋嫩的那种。"
-- 落值：60 秒快版；能拍到手、锅、火；家用燃气灶，有抽油烟机；关键配比给到克数。
-- 一句话：看完能做出来，而且知道"蛋嫩"是什么样。
+- Requirement: "教一个一人份的番茄炒蛋，要蛋嫩的那种。" ("Teach a one-person portion of tomato and egg stir-fry, the kind with tender eggs.")
+- Values: 60-second quick version; can shoot hands, pan, and fire; home gas stove with a range hood; key ratios in grams.
+- One sentence: after watching, they can make it, and know what "tender eggs" looks like.
 
-状态变化表（S1 的产物）：
+State change table (S1 output):
 
-| 步 | 这一步变了什么 | 字幕 | 镜头 |
+| Step | What changed in this step | Subtitle | Shot |
 |---|---|---|---|
-| 1 | 番茄划十字烫 10 秒，皮卷起来 | "先去皮，汤汁才融得进蛋" | 手剥皮特写 |
-| 2 | 两个蛋加 10 克水打匀，蛋液起细泡 | "2 个蛋 + 10 克水" | 碗里打蛋，秤入画 |
-| 3 | 热油下蛋，凝到七成就盛出 | "七成熟就出锅" | 锅里蛋液边缘起褶的特写 |
-| 4 | 番茄炒到塌下去、汤变红，蛋回锅翻两下 | "番茄出汁再放蛋" | 低角度侧机位 |
+| 1 | Score tomatoes with a cross and blanch for 10 seconds until the skin curls | "先去皮，汤汁才融得进蛋" ("Peel first, so the juices blend into the egg") | Close-up of hands peeling |
+| 2 | Beat two eggs with 10 g of water until fine bubbles form | "2 个蛋 + 10 克水" ("2 eggs + 10 g water") | Beating eggs in a bowl, scale in frame |
+| 3 | Add eggs to hot oil and remove when 70% set | "七成熟就出锅" ("Take it out at 70% done") | Close-up of the egg edges folding in the pan |
+| 4 | Stir tomatoes until collapsed and the sauce turns red; return the eggs and toss twice | "番茄出汁再放蛋" ("Add the egg after the tomatoes release their juice") | Low side angle |
 
-结构落地：0–3 秒筷子夹起一块蛋，裹着红汁抖一下；3–9 秒"一人份番茄炒蛋，关键是先去皮"；9–42 秒四步；42–51 秒判断：汤汁能挂在勺背上、蛋块按下去还会回弹；51–60 秒浇在米饭上咬一口，最后一句"番茄不熟就先别放蛋"。
+Structural execution: 0–3 seconds chopsticks lift a piece of egg that wobbles with red sauce; 3–9 seconds "one-person tomato and egg stir-fry, the key is peeling first"; 9–42 seconds four steps; 42–51 seconds judgment: the sauce coats the back of a spoon and the egg springs back when pressed; 51–60 seconds pour over rice and take a bite, last line "if the tomatoes are not ripe, do not add the eggs yet".
 
-最容易错的一处：灶台冷白灯把蛋拍得发灰。食物单独定白平衡，让黄是黄、红是红。
+The easiest mistake: the cold white light above the stove makes the eggs look gray. Set white balance separately for food, so yellow looks yellow and red looks red.

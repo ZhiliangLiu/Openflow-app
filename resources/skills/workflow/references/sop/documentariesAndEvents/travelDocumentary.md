@@ -1,129 +1,129 @@
-# 旅行纪录
+# Travel documentary
 
-交付**一段行程里，一个人被改变的那一点**。不是风景集，也不是攻略：行程提供结构，人提供意义。判据：关掉音乐，还看得懂这是一趟什么旅行吗？只剩好看的空镜在动，那是素材拼贴。
+Deliver **the one point at which a person is changed during a journey**. It is not a scenery collection, and not a guide: the itinerary provides structure, and the person provides meaning. Criterion: with the music off, can you still understand what kind of trip this was? If only pretty empty shots are moving, it is a footage collage.
 
-## 一、适用 / 不适用
+## 1. Applicable / not applicable
 
-- 适用：一次出行（周末到长途）的个人或小团体纪录；城市漫游、徒步、自驾、探亲；发社媒的 20–60 秒版，与给家里人看的 3–10 分钟长版。
-- 不适用：城市与景区宣传 → `promotionalVideos/cityTourism.md`；日常流水账 → `foodAndLifestyle/lifestyleVlog.md`；一件事怎么做 → `processDocumentary.md`；纯空镜混剪；商业带货式旅拍 → `ecommerceAds/`。
-- **骨架是地点顺序，落点是人。**
+- Applicable: a personal or small-group record of one trip (from a weekend to a long journey); city wandering, hiking, road trips, visiting relatives; a 20–60 second version for social media and a 3–10 minute long version for family.
+- Not applicable: city and scenic-area promotion → `promotionalVideos/cityTourism.md`; a daily-running diary → `foodAndLifestyle/lifestyleVlog.md`; how to do one thing → `processDocumentary.md`; a pure montage of empty shots; commercial sales-style travel footage → `ecommerceAds/`.
+- **The skeleton is the order of places; the landing point is the person.**
 
-## 二、开工必问
+## 2. Questions to ask before starting
 
-一次一个。
+One at a time.
 
-1. **这趟旅行里，你记住了哪一秒？** 要一件具体的事，不要"风景很美"。
-2. **有没有一个变化？** "出发前你在烦什么，回来时还想它吗？"——变化是全片的落点。
-3. **做多长？** "20–60 秒短版，还是 3–10 分钟长版？"——决定镜头密度与解说。
-4. **素材够吗？** 每个地点有没有人、有没有空镜、有没有一个意外。
+1. **In this trip, which second do you remember?** Ask for a concrete event, not "the scenery was beautiful".
+2. **Was there a change?** "What were you worried about before leaving, and do you still think about it when you come back?" — the change is the landing point of the whole film.
+3. **How long?** "A 20–60 second short version, or a 3–10 minute long version?" — decides shot density and narration.
+4. **Is there enough footage?** Does each location have people, empty shots, and one surprise?
 
-"你看着办"就落：45 秒竖版、按天排、一句开头一句结尾，说明可推翻。
+If the user says "use your judgment", apply: 45 seconds vertical, arranged by day, one opening line and one closing line, and state that it can be overridden.
 
-## 三、规格
+## 3. Specifications
 
-| 项 | 出发值 | 备注 |
+| Item | Starting value | Notes |
 |---|---|---|
-| 短版 | 20–60 秒，基准 60 秒 | 20 秒版砍段，不缩时长 |
-| 长版 | 3–10 分钟 | 超过 10 分钟按章节分 |
-| 地点数 | 20 秒版 2–3 处；60 秒版 3–6 处；长版每天 1–2 处 | 一处只留一个停留镜 |
-| 单镜时长 | 1–2 秒；最好的景停 2–3 秒 | 停留镜不超 3 秒 |
-| 人的出现频率 | 每 3–4 个镜头出现一次人 | 全是风景是最常见的失败 |
-| 声音 | 保留现场声（风、水、脚步、交谈），音乐垫底 | 纯音乐铺满会像广告 |
-| 字幕 | 地点标签 + 时间标签；口播全字幕 | 地名路线名不许写错 |
+| Short version | 20–60 seconds, base 60 seconds | The 20-second version cuts segments, not duration |
+| Long version | 3–10 minutes | Over 10 minutes is divided into chapters |
+| Number of locations | 2–3 for 20 seconds; 3–6 for 60 seconds; 1–2 per day for the long version | Keep only one lingering shot per place |
+| Shot duration | 1–2 seconds; the best view holds 2–3 seconds | Lingering shots do not exceed 3 seconds |
+| Frequency of people | A person appears every 3–4 shots | All scenery is the most common failure |
+| Sound | Keep location sound (wind, water, footsteps, conversation), music underneath | Wall-to-wall music looks like an ad |
+| Subtitles | Location labels + time labels; full subtitles for narration | Place names and route names must not be misspelled |
 
-## 四、结构
+## 4. Structure
 
-短版 60 秒：
+Short version, 60 seconds:
 
-| 段落 | 时长 | 占比 | 这一段要完成什么 |
+| Segment | Duration | Percentage | What this segment must accomplish |
 |---|---|---|---|
-| 标志镜头 + 标题 | 0–3 秒 | 0–5% | 这个地点最容易被认出的一个画面，标题压在上面 |
-| 到达 | 3–15 秒 | 5–25% | 怎么来的：车窗、门、第一条街；给观众一个"进入" |
-| 地点按序 | 15–39 秒 | 25–65% | 3–6 处，每处广、中、细节各一个 |
-| 最好的时刻 | 39–50 秒 | 65–83.3% | 全片最想让人记住的那一个，放慢，不加花字 |
-| 最后一夜 / 离开 | 50–58 秒 | 83.3–96.7% | 收行李、回程的路、关灯 |
-| 落点 | 58–60 秒 | 96.7–100% | 标题再出现，或一句一行字 |
+| Signature shot + title | 0–3 s | 0–5% | The most recognizable image of this place, with the title over it |
+| Arrival | 3–15 s | 5–25% | How you got there: car window, door, first street; give the audience an "entry" |
+| Locations in order | 15–39 s | 25–65% | 3–6 places, one wide, one medium, and one detail each |
+| The best moment | 39–50 s | 65–83.3% | The one thing the whole film wants remembered; slow it down, no fancy text |
+| Last night / departure | 50–58 s | 83.3–96.7% | Packing, the road back, turning off the light |
+| Landing point | 58–60 s | 96.7–100% | The title appears again, or one line of text |
 
-20 秒版删段：标志镜头 0–2、地点 2–12、最好的时刻 12–17、落点 17–20 秒。长版 6 分钟三幕：为什么去 0–54 秒 → 路上发生了什么 54–306 秒（每处一个"人"的事件，至少一个不顺）→ 回来之后 306–360 秒（回答出发前那件事，回到一个具体的东西）。
+The 20-second version cuts segments: signature shot 0–2, locations 2–12, best moment 12–17, landing 17–20 seconds. The long version, 6 minutes, three acts: why go 0–54 seconds → what happened on the way 54–306 seconds (one "person" event per place, at least one thing going wrong) → after returning 306–360 seconds (answer the thing from before leaving, return to one concrete object).
 
-四条硬约束：每 3–4 个镜头出现一个人；一个地点只留一组镜头；先快后慢；至少一个"不顺利"（走错路、下雨、错过车）。
+Four hard constraints: a person appears every 3–4 shots; keep only one group of shots per location; fast first, then slow; at least one thing that "does not go smoothly" (wrong road, rain, missed train).
 
-## 五、资产清单
+## 5. Asset list
 
-| 资产 | 要不要 | 做板 | 说明 |
+| Asset | Needed? | Make a sheet? | Notes |
 |---|---|---|---|
-| 行程表与素材日志 | 必须 | — | 每条素材记地点、日期、谁在画面里 |
-| 地点标签与地图 | 必须 | 图形规范 | 地图只画真实路线 |
-| 人物 | 必须（同行者） | **不做板** | 真人只实拍 |
-| 音乐 | 必须 | — | 一首，在中段与结尾起 |
+| Itinerary and footage log | Required | — | For each piece of footage, record the location, date, and who is in frame |
+| Location labels and map | Required | Graphic spec | The map draws only the real route |
+| People | Required (travel companions) | **No sheet** | Real people are shot live only |
+| Music | Required | — | One track, entering in the middle and at the end |
 
-**不做假目击**：没拍到的现场（事故、演出、他人生活）不生成，也不做成"当时我看见了"。生成只用于去不了的角度、地图动画、转场、空镜。
+**Do not fake eyewitness footage**: scenes not captured (accidents, performances, other people's lives) are not generated and not presented as "I saw it at the time". Generation is only for angles you cannot reach, map animation, transitions, and empty shots.
 
-## 六、方法论调用
+## 6. Methodology references
 
-以下文件都在 `references/methods/`。
+Files below are in `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How this category uses it |
 |---|---|---|
-| S1 | [脚本与口播](../../methods/scriptsAndNarration.md) 一、五；[故事与剧作](../../methods/storyDevelopment.md) 二（命题句） | 不写剧本，写"行程表 + 素材日志 + 一句开头一句结尾"；落点先定，再剪 |
-| S2–S3 | [资产设计](../../methods/assetDesign.md) 二 | 按地点归类素材，标出"有人""有空镜""有意外"；缺人的段落单独标；不做人物板 |
-| S4 | [镜头设计](../../methods/shotDesign.md) 二、七；[光与色](../../methods/lightingAndColor.md) 七 | 补空镜只写场景、空间、视角、光、声音；一条一个镜头；一趟旅行一种调色，不每城一个滤镜 |
-| S5 | [画布与交付](../../methods/canvasAndDelivery.md) 三 | 主体是剪辑：先按天粗排，再压到目标时长；音乐先定，切点跟着音乐走 |
-| S6 | [声音](../../methods/sound.md) 二 | 现场声留一条底；音乐只在中段与结尾起来 |
+| S1 | [Script and narration](../../methods/scriptsAndNarration.md) 1, 5; [Story and dramaturgy](../../methods/storyDevelopment.md) 2 (proposition sentence) | Do not write a script; write "itinerary + footage log + one opening line and one closing line"; decide the landing point first, then edit |
+| S2–S3 | [Asset design](../../methods/assetDesign.md) 2 | Group footage by location and mark "has people", "has empty shots", "has surprise"; mark segments missing people separately; do not make character sheets |
+| S4 | [Shot design](../../methods/shotDesign.md) 2, 7; [Light and color](../../methods/lightingAndColor.md) 7 | For added empty shots, write only scene, space, viewpoint, light, and sound; one shot per clip; one grade for the whole trip, not one filter per city |
+| S5 | [Canvas and delivery](../../methods/canvasAndDelivery.md) 3 | The main work is editing: rough-cut by day first, then compress to the target duration; set the music first, and let cuts follow the music |
+| S6 | [Sound](../../methods/sound.md) 2 | Keep one bed of location sound; music enters only in the middle and at the end |
 
-本类目用不上：表演与动作、分段与装配的多条拆分。
+This category does not use: performance and action, or multiple splits in segmentation and assembly.
 
-## 七、制作流程
+## 7. Production workflow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 定形态（短版还是长版）与时长 | 规格 |
-| S1 | 行程表 + 素材日志 + 开头结尾两句 | 三张表 |
-| S2 | 按地点归类素材 | 素材表 |
-| S3 | 地点标签模板与地图动画 | 图形资产 |
-| S4 | 补空镜、地图、转场提示词，注明替代哪一段 | 补镜清单 |
-| S5 | 粗排 → 压时长 → 补镜叠入 | 粗剪 |
-| S6 | 现场声、音乐、地名字幕 | 混音 |
-| S7 | 两种比例分别验收；封面选标志镜头 | 成片 |
+| S0 | Decide the format (short or long) and duration | Specs |
+| S1 | Itinerary + footage log + opening and closing lines | Three tables |
+| S2 | Group footage by location | Footage table |
+| S3 | Location label template and map animation | Graphic assets |
+| S4 | Prompts for added empty shots, maps, and transitions, noting which segment they replace | Added-shot list |
+| S5 | Rough cut → compress duration → insert added shots | Rough cut |
+| S6 | Location sound, music, place-name subtitles | Mix |
+| S7 | Accept in both ratios separately; choose the signature shot for the cover | Final cut |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 关掉音乐仍看得懂这是一趟什么旅行
-- [ ] 前 3 秒是当地最容易被认出的镜头
-- [ ] 每 3–4 个镜头出现一次人
-- [ ] 地点数与时长按版本
-- [ ] 至少有一处不顺利
-- [ ] 结尾回到一个具体的东西，不是空镜淡出
-- [ ] 地名、路线名、日期与实际一致
+- [ ] With the music off, it is still clear what kind of trip this was
+- [ ] The first 3 seconds are the most recognizable shot of the place
+- [ ] A person appears every 3–4 shots
+- [ ] Location count and duration match the version
+- [ ] There is at least one thing that does not go smoothly
+- [ ] The ending returns to one concrete object, not an empty shot fading out
+- [ ] Place names, route names, and dates match reality
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 像风景集 | 全是空镜 | 每 3–4 镜补一个人，剪进同行者的反应 |
-| 没人看完 | 开头是缓慢空镜或片名 | 标志镜头开场，3 秒内进入 |
-| 地点分不清 | 没有地点标签 | 每处第一镜加地名；长版加地图 |
-| 音乐像广告 | 纯音乐铺满 | 留现场声 |
-| 字幕地名和地图对不上 | 用了民宿老板说的俗称 | 以地图正式名称为准，俗称放括号 |
-| 同行的人不想出镜 | 出发前没问 | 出发前问清，不出镜的只拍背影和手 |
+| Looks like a scenery collection | All empty shots | Add a person every 3–4 shots; cut in the companion's reaction |
+| Nobody watches to the end | Opens with a slow empty shot or title card | Open with the signature shot and get in within 3 seconds |
+| Places are indistinguishable | No location labels | Add the place name to the first shot of each place; add a map in the long version |
+| Music sounds like an ad | Wall-to-wall music | Keep location sound |
+| Subtitle place names do not match the map | Used the nickname the homestay owner said | Use the official map name; put the nickname in parentheses |
+| Travel companions do not want to be on camera | Did not ask before leaving | Ask before leaving; shoot only backs and hands for those who do not want to appear |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写；地名用"某海边小城"代替。
+The example only demonstrates usage; it is not a template, and project content is written according to reality; the place name is replaced with "a small seaside town".
 
-- 需求："和我妈去海边玩了三天，想剪一条 1 分钟的。"
-- 落值：60 秒竖版；按天排；变化是"出发前怕和妈妈吵一路，最后是她叫我起来看日出"；不顺利的一处：第二天下雨没看成日出。
-- 一句话：关掉音乐，也看得懂这是一趟"和妈妈和好"的旅行。
+- Requirement: "和我妈去海边玩了三天，想剪一条 1 分钟的。" ("I went to the seaside with my mom for three days and want to cut a one-minute video.")
+- Values: 60-second vertical; arranged by day; the change is "出发前怕和妈妈吵一路，最后是她叫我起来看日出" ("before leaving I was afraid we would argue the whole way; in the end she woke me up to watch the sunrise"); the thing that does not go smoothly: it rained on the second day and they missed the sunrise.
+- One sentence: with the music off, it is still clear that this is a trip of "和妈妈和好" ("making up with mom").
 
-素材日志（S1 的产物，节选）：
+Footage log (S1 output, excerpt):
 
-| 素材 | 地点 | 日期 | 画面里有谁 | 标签 |
+| Footage | Location | Date | Who is in frame | Tag |
 |---|---|---|---|---|
-| 012 | 小城火车站出口 | 第 1 天 | 妈妈背影 | 到达 |
-| 047 | 渔港码头 | 第 2 天 | 没有人 | 空镜、下雨 |
-| 063 | 民宿房间 | 第 2 天 | 妈妈看窗外的雨 | 有人、不顺 |
-| 091 | 东边礁石 | 第 3 天 5:20 | 妈妈指着天边 | 最好的时刻 |
+| 012 | 小城火车站出口 (small-town train station exit) | Day 1 | 妈妈背影 (mother's back) | 到达 (arrival) |
+| 047 | 渔港码头 (fishing port pier) | Day 2 | 没有人 (no one) | 空镜、下雨 (empty shot, rain) |
+| 063 | 民宿房间 (guesthouse room) | Day 2 | 妈妈看窗外的雨 (mother watching the rain outside the window) | 有人、不顺 (has people, something goes wrong) |
+| 091 | 东边礁石 (rocks to the east) | Day 3 5:20 | 妈妈指着天边 (mother pointing at the horizon) | 最好的时刻 (best moment) |
 
-结构落地：0–3 秒礁石上的日出 + 标题；3–15 秒火车站出口、第一条街；15–39 秒渔港、海鲜市场、雨中的民宿，每处广、中、细节各一个；39–50 秒妈妈叫醒她、两人走到礁石，放慢；50–58 秒收行李、回程车窗；58–60 秒字幕"她早就醒了，在等我"。
+Structural execution: 0–3 seconds sunrise on the rocks + title; 3–15 seconds the train station exit, the first street; 15–39 seconds the fishing port, seafood market, guesthouse in the rain, one wide, one medium, one detail each; 39–50 seconds mom wakes her, the two walk to the rocks, slowed down; 50–58 seconds packing, the car window on the way back; 58–60 seconds subtitle "她早就醒了，在等我" ("she had been awake long ago, waiting for me").
 
-最容易错的一处：只剪了海景和日出。每 3–4 个镜头要有一次妈妈，这条片讲的是她。
+The easiest mistake: cutting only the sea view and the sunrise. Every 3–4 shots should include mom; this film is about her.

@@ -1,159 +1,159 @@
-# 偏好
+# Preferences
 
-这份文件给**建议值与字段说明**，不是已经生效的偏好；具体项目的习惯由用户逐项确认后，才写进项目目录的 `AGENTS.md`。通用规则在 `SKILL.md` 和 `references/sop/`。
+This file provides **recommended values and field descriptions**, not preferences already in effect; a specific project's habits are written into the project directory's `AGENTS.md` only after the user confirms them item by item. General rules are in `SKILL.md` and `references/sop/`.
 
-## 存在哪
+## Where they live
 
-这份文件是**建议值与字段说明**。具体项目的偏好写在**项目目录的 `AGENTS.md`**（和画布同级），不写回本文件。
+This file contains **recommended values and field descriptions**. A specific project's preferences are written into the **project directory's `AGENTS.md`** (at the same level as the canvas), not back into this file.
 
-AGENTS.md 里固定四节：画风、模型、画幅、生产偏好。
+AGENTS.md has four fixed sections: Art style, Model, Aspect ratio, Production preferences.
 
 ```markdown
 # AGENTS
 
-## 画风
-（定稿后的画风文字，用中文，原样粘贴；不放确认图）
+## Art style
+(finalized art-style text, in Chinese, pasted verbatim; do not include confirmation images)
 
-## 模型
-- 图片：（待确认）
-- 视频：（待确认）
+## Model
+- Image: (TBD)
+- Video: (TBD)
 
-## 画幅
-- 主画幅：（待确认）
-- 比例：（待确认）
-- 变体：（待确认）
+## Aspect ratio
+- Main format: (TBD)
+- Ratio: (TBD)
+- Variants: (TBD)
 
-## 生产偏好
-- 画布组织：（待确认）
-- 素材库：（待确认）
-- 命名：（待确认）
-- 审片：（待确认）
-- 视频音频：生成音频默认打开（模型支持时同遍生成）
+## Production preferences
+- Canvas organization: (TBD)
+- Asset library: (TBD)
+- Naming: (TBD)
+- Review: (TBD)
+- Video audio: generated audio on by default (generated in the same pass when the model supports it)
 ```
 
-保留用户原来写在 AGENTS.md 里的其他内容，只改这几节。**你自己不新增别的节**：项目说明、剧情、类目、一次性决定（比如“这次先不生成”）写进项目目录的工作稿或状态文件，不写进 AGENTS.md。
+Keep other content the user originally wrote in AGENTS.md, and change only these sections. **Do not add other sections yourself**: project description, story, category, and one-off decisions (such as "skip generation this time") go into the project directory's working draft or status file, not AGENTS.md.
 
-## 模型与提示词规则
+## Model and prompt rules
 
-建议模型（先问用户，确认后才写）：
+Recommended models (ask the user first, write only after confirmation):
 
-| 项 | 建议 |
+| Item | Recommendation |
 |---|---|
-| 图片模型 | OpenFlow 供应商最新「全能图片」，分辨率取最低档 |
-| 视频模型 | OpenFlow 供应商最新 Seedance，分辨率取最低档 |
+| Image model | The latest "all-purpose image" model from the OpenFlow provider, at the lowest resolution |
+| Video model | The latest Seedance from the OpenFlow provider, at the lowest resolution |
 
-最低档是起点：成片需要更高画质时再升，不默认升。
+The lowest setting is the starting point: raise it when the final cut needs higher quality; do not raise by default.
 
-## 画幅与形态
+## Aspect ratio and format
 
-画幅是项目工程偏好，不写在 SOP 里。开工前定：
+Aspect ratio is a project engineering preference, not written in the SOP. Decide before starting:
 
-| 项 | 记什么 |
+| Item | What to record |
 |---|---|
-| 横竖 | 竖屏、横屏，还是两个都要 |
-| 主比例 | 9:16、16:9、6:7、1:1，项目只定一个主比例 |
-| 变体 | 要不要另出切片/投放比例 |
-| 分辨率档 | 建议最低档，需要再升 |
+| Orientation | Vertical, horizontal, or both |
+| Main ratio | 9:16, 16:9, 6:7, 1:1; a project sets only one main ratio |
+| Variants | Whether separate cutdown or placement ratios are needed |
+| Resolution tier | Lowest recommended; raise when needed |
 
-常见形态（出发值，不是规定）：竖屏 9:16、6:7，横屏 16:9，方版 1:1。选哪个由项目偏好定。
+Common formats (starting values, not rules): vertical 9:16 and 6:7, horizontal 16:9, square 1:1. The project preference decides which one.
 
-**提示词格式跟着所选模型走。** 视频用 Seedance 就读 `references/methods/formatRules/seedance.md`，用 MiniMax H3 就读 `references/methods/formatRules/minimaxH3.md`；资产图读 `references/methods/formatRules/assets.md`。一条片只用一套视频格式，不并排执行两种。换了别的模型、没有对应文件时，参照最接近的一份写，并告诉用户这个模型没有现成的格式规则，生成前先试 1 条。
+**Prompt format follows the selected model.** For video with Seedance, read `references/methods/formatRules/seedance.md`; with MiniMax H3, read `references/methods/formatRules/minimaxH3.md`; for asset images, read `references/methods/formatRules/assets.md`. Use only one video format per film, and do not run two in parallel. When switching to another model with no corresponding file, follow the closest one and tell the user that this model has no ready-made format rules, then try one clip before generating.
 
-## 怎么用
+## How to use
 
-- 开工前读项目 AGENTS.md；没有就建一份**待确认**模板，不预填默认值。
-- **不许静默默认。** 模型、画幅、资产与画布三件逐项问，一次一个；用户已经说清的，复述一遍请他确认就算问过；确认一项写一项，没确认的写“待确认”。只有他说“你看着办”，才落建议值，并说明选了什么、可推翻；这句话只管正在问的这一项，下一项照常问。
-- 缺的、拿不准的，一次问一个，不一次抛五个。
-- 优先级：用户当场明确说的 > 这份偏好 > 方法论默认。
-- 用户换了做法：先按新的做，做完把这条改掉，记日期。
-- 不把项目内容、剧情、一次性决定写进来。这里只记会重复用的习惯。
+- Before starting, read the project AGENTS.md; if there is none, create a **TBD** template and do not prefill defaults.
+- **No silent defaults.** Ask about model, aspect ratio, and assets and canvas one item at a time, one per turn; if the user has already made something clear, repeat it for confirmation and count that as asked; write each item as soon as it is confirmed, and write "TBD" for unconfirmed items. Only when the user says "use your judgment" do you apply the recommended value, and state what you chose and that it can be overridden; that sentence applies only to the item being asked, and the next item is still asked normally.
+- Ask one missing or uncertain item at a time, not five at once.
+- Priority: what the user explicitly says on the spot > this preference file > methodology defaults.
+- When the user changes practice: follow the new practice first, then change this entry after finishing, and record the date.
+- Do not write project content, story, or one-off decisions here. Record only habits that will be reused.
 
-## 一、资产与画布
+## 1. Assets and canvases
 
-**默认：全部放一个画布。** 资产、画风节点、每一集（或每一条）的镜头卡和视频节点都在同一个画布里，按区域分开。问画布组织时先提这个；用户说“都行”“你看着办”，就落这个。
+**Default: put everything in one canvas.** Assets, the art-style node, and each episode's (or each clip's) shot cards and video nodes all live in the same canvas, separated by area. Propose this first when asking about canvas organization; if the user says "whatever" or "use your judgment", apply it.
 
-| 做法 | 怎么放 | 什么时候用 |
+| Approach | How to place | When to use |
 |---|---|---|
-| 全部一个画布（默认） | 资产区、画风节点、各集区域同在一个画布 | 大多数项目；单条视频、系列片也一样 |
-| 资产一个画布 + 每集一个画布 | 资产集中在一个画布，每集单独一个画布，集画布引用资产 | 只在用户选了它时用，比如集数多、他想分开管 |
+| All in one canvas (default) | Asset area, art-style node, and each episode's area in the same canvas | Most projects; single videos and series too |
+| One asset canvas + one canvas per episode | Assets in one canvas, each episode in its own canvas, episode canvases reference assets | Only when the user chooses it, for example with many episodes and a wish to manage them separately |
 
-素材库：资产先入素材库，存一份；画布里保留引用，不复制多份。
+Asset library: put assets into the library first and keep one copy; the canvas keeps references, not multiple copies.
 
-## 二、画布布局
+## 2. Canvas layout
 
-- 画风文本节点在最上方，资产区在它下面；每集一块区域，按集号从左到右排，区域里镜头卡在左、视频节点在右。拆成多个画布时，集画布里同样镜头卡在左、视频节点在右。
-- 连线：镜头卡按顺序连到视频节点；画风节点单独放，不连线。
-- 内容多了按区域分开、缩放着看，不自己拆画布；用户说要拆，才拆。
-- 什么时候上画布：画风定稿就建画风文本节点；剧本、资产表定稿就建对应文本节点；每条提示词定稿就建一张镜头卡文本节点。画布写不进（工具报错、没有画布工具）才只写工作稿，并在回复里说一句；“还没到那一步”“先存文字”不算写不进。能用了再搬上去。
+- The art-style text node at the top, the asset area below it; one area per episode, arranged from left to right by episode number, with shot cards on the left and video nodes on the right inside the area. When split across multiple canvases, the episode canvas likewise has shot cards on the left and video nodes on the right.
+- Connections: connect shot cards to video nodes in order; keep the style node separate and unconnected.
+- When content grows, separate it by area and zoom out to view; do not split the canvas yourself; split only when the user says so.
+- When to put things on the canvas: create the art-style text node when the style is finalized; create the corresponding text nodes when the script and asset table are finalized; create one shot-card text node for each finalized prompt. Only when the canvas cannot be written (tool error, no canvas tools) write only the working draft and say so in the reply; "not at that step yet" and "save the text first" do not count as unable to write. Move it up when possible.
 
-## 三、命名
+## 3. Naming
 
-- 画布：默认一个，用项目名；区域叫 `资产`、`第N集`。用户选了拆分时，画布才叫 `项目名-资产`、`项目名-第N集`。
-- 节点：角色用角色名，场景用场景名，镜头卡用镜号。
-- 资产：`角色-状态-版本`；新状态给新名，不覆盖旧文件。
-- 版本：v1、v2；不写 final、最新、改好的。
+- Canvas: one by default, named after the project; areas are called `资产` (Assets) and `第N集` (Episode N). When the user chooses splitting, the canvases are called `项目名-资产` (project name-assets) and `项目名-第N集` (project name-episode N).
+- Nodes: use the character name for characters, the scene name for scenes, and the shot number for shot cards.
+- Assets: `角色-状态-版本` (character-state-version); give a new state a new name and do not overwrite old files.
+- Versions: v1, v2; do not write final, latest, or fixed.
 
-## 四、素材库与引用
+## 4. Asset library and references
 
-- 资产过十次测试再入库；没过的不进库。
-- 画布里用引用，不复制节点；同一资产只维护一份。
-- 提示词里用库里的编号或名称，和库保持一致。
-- 库里资产改版，按影响范围重做对应分集，不全片重跑。
+- Assets enter the library after ten tests; those that fail do not.
+- Use references in the canvas, do not copy nodes; maintain only one copy of each asset.
+- In prompts, use the library's number or name, consistent with the library.
+- When a library asset is revised, redo the affected episodes by impact scope, not the whole film.
 
-## 五、提示词与生成
+## 5. Prompts and generation
 
-- 画风：以 `AGENTS.md` 的 `## 画风` 为唯一来源，原样取，不重写、不凭记忆。画布上的画风文本节点是它的原样副本；两处不一致时以 `AGENTS.md` 为准，并把节点同步过来。资产图提示词开头原样贴这段；视频提示词不贴画风，画面风格由已经固定的参考图带进来；只有一条视频完全没有参考图时，才在开头贴画风文字。
-- 资产：按引用取，不重新描述长相。
-- 生成模型：按「模型与提示词规则」；TTS 音色、音乐来源：待定，定了再写。
-- **视频生成音频：默认打开**（模型支持时同遍生成声音）。提示词里照常写底噪、带秒声事件与「音乐不写」，不要因为默认打开就省略声音块。只有唱歌镜临时关掉，且属失败处置不是默认：先录轨再锁嘴——做法见 `references/methods/sound.md` 一。
+- Art style: `## Art style` in `AGENTS.md` is the single source, taken verbatim, not rewritten and not from memory. The art-style text node on the canvas is a verbatim copy of it; when the two disagree, `AGENTS.md` wins, and the node is synchronized to it. Paste this passage verbatim at the start of asset image prompts; video prompts do not paste the style, because the visual style is brought in by the already-fixed reference images; only when a single video has no reference images at all paste the art-style text at the start.
+- Assets: take them by reference; do not re-describe appearance.
+- Generation model: per "Model and prompt rules"; TTS voice and music source: TBD, write them when decided.
+- **Generate audio for video: on by default** (generate sound in the same pass when the model supports it). In prompts, still write background noise, timed sound events, and "do not write music"; do not omit the sound block just because it is on by default. Turn it off only temporarily for singing shots, and that is failure handling, not the default: record the track first, then lock lip sync — see `references/methods/sound.md` section 1.
 
-## 六、审片与交付
+## 6. Review and delivery
 
-- 建议先样片、后成片；客户要求直接成片时按客户。
-- 审片人、最多改几轮：待定。
-- 回填到哪个节点、导出到哪、归档在哪：待定。
+- Recommended: sample first, then final cut; when the client asks for a direct final cut, follow the client.
+- Reviewer and maximum revision rounds: TBD.
+- Which node to write back to, where to export, where to archive: TBD.
 
-## 七、建议偏好：短剧漫剧（确认后生效）
+## 7. Suggested preferences: short drama and motion comic (effective after confirmation)
 
-下面只是建议，不是已生效；逐条问过、用户点头，再写进 AGENTS.md：
+The following are only suggestions, not yet in effect; ask about them one by one, and write them into AGENTS.md only after the user agrees:
 
-1. 全部放一个画布：画风节点在上，资产区按角色、场景、道具分区，每集一块区域。
-2. 资产做完先入素材库，画布里留引用。
-3. 每集区域只放：本集镜头卡、视频节点。
-4. 集与集之间不复制资产节点，只引用；避免同一角色出现两版。
-5. 用户想把资产和各集分开管，才改成“资产一个画布 + 每集一个画布”。
+1. Put everything in one canvas: the art-style node on top, the asset area grouped by character, scene, and prop, and one area per episode.
+2. After assets are finished, put them into the asset library first, and keep references in the canvas.
+3. Each episode area contains only the episode's shot cards and video nodes.
+4. Do not copy asset nodes between episodes; reference them, to avoid two versions of the same character.
+5. Only when the user wants to manage assets and episodes separately, switch to "one asset canvas + one canvas per episode".
 
-## 八、待确认
+## 8. Pending confirmation
 
-拿不准就先问，不擅自替用户定：
+When unsure, ask first; do not decide for the user without permission:
 
-- 素材库是否允许同一资产被多集同时引用
-- 每集区域用集号还是标题命名
-- TTS 音色、音乐来源
-- 审片轮次上限、交付归档位置
+- Whether the asset library allows the same asset to be referenced by multiple episodes at once
+- Whether episode areas are named by episode number or title
+- TTS voice and music source
+- Maximum review rounds and delivery archive location
 
-## 九、记录格式
+## 9. Record format
 
-AGENTS.md 里用短句列，不写长表。变更时在条目后补日期：
+In AGENTS.md, use short lines, not long tables. When something changes, append the date after the entry:
 
 ```markdown
-## 模型
-- 图片：OpenFlow 最新全能图片，最低分辨率
-- 视频：OpenFlow 最新 Seedance，最低分辨率
+## Model
+- Image: OpenFlow latest all-purpose image, lowest resolution
+- Video: OpenFlow latest Seedance, lowest resolution
 
-## 画幅
-- 主画幅：竖屏 / 横屏
-- 比例：9:16 / 16:9 / 6:7 / 1:1（项目定一个主比例）
-- 变体：要不要另出切片比例
+## Aspect ratio
+- Main format: vertical / horizontal
+- Ratio: 9:16 / 16:9 / 6:7 / 1:1 (the project sets one main ratio)
+- Variants: whether separate cutdown ratios are needed
 
-## 生产偏好
-- 画布组织：全部一个画布，资产区按角色/场景/道具分，每集一块区域（2026-11-26 确认）
-- 视频生成音频：默认打开（2026-11-26 确认）
+## Production preferences
+- Canvas organization: all in one canvas, asset area grouped by character/scene/prop, one area per episode (confirmed 2026-11-26)
+- Generated video audio: on by default (confirmed 2026-11-26)
 ```
 
-## 十、不写进来
+## 10. What not to include
 
-- 具体剧情、台词、客户名
-- 一次性决定（这次先做 30 秒）
-- 尚未确认的猜测
-- 通用规则（那些在 SKILL 与 SOP）
+- Specific story, dialogue, client names
+- One-off decisions (do 30 seconds first this time)
+- Unconfirmed guesses
+- General rules (those are in SKILL and SOP)

@@ -1,61 +1,61 @@
-# 基础资产清单
+# Base asset inventory
 
-本阶段从已确认剧本提取角色、场景和道具，建立全项目唯一资产清单；不自动生成图片。
+This stage extracts characters, scenes, and props from the confirmed script and builds a single asset inventory for the whole project; it does not generate images automatically.
 
-## 输入
+## Inputs
 
-- 本次纳入的已确认剧本节点，以及对应集号与场号。
-- 资产总画布已有资产、规范名称、别名、视觉设定及确认状态。
-- 已确认的画风、时代、画幅和用户提供的角色或场景参考。
+- The confirmed script nodes included in this pass, with their episode and scene numbers.
+- Existing assets in the asset master canvas, with canonical names, aliases, visual definitions, and confirmation status.
+- The confirmed art style, era, aspect ratio, and any character or scene references provided by the user.
 
-## 执行前加载知识
+## Knowledge to load before execution
 
-- 读取 [资产设计方法](knowledge/assetDesign.md) 的“设计依据与画布记录”，按待提取类别读取角色、场景或道具章节。
-- 读取 [画风与视觉规则](knowledge/visualStyles.md) 的共通规则和当前已确认画风小节；未选定画风时先提出有区别的方案，不默认为某种审美。
-- 将具体的媒介、色盘、角色造型边界、场景光源、材质表达写为资产画布的“项目视觉约定”；不能只登记一个画风名称。
+- Read "Design basis and canvas records" in [Asset design methods](knowledge/assetDesign.md), then the character, scene, or prop sections for the categories to extract.
+- Read the common rules and the currently confirmed art style section in [Art style and visual rules](knowledge/visualStyles.md); when no style is selected, first propose distinct options and do not default to a particular aesthetic.
+- Record the specific medium, color palette, character silhouette boundaries, scene light sources, and material expression as the "project visual conventions" of the asset canvas; do not register only the name of a style.
 
-## 执行方法
+## Execution method
 
-1. 按 [画布操作](canvasOperations.md) 回读剧本与资产总画布，先识别现有资产，后补新项。
-2. 逐场识别实际出现的角色、地点与有独立剧情或视觉功能的道具。
-3. 对同一角色的多个称呼统一名称、登记别名；同名不同实体须明确区分，不能仅凭字符串合并。
-4. 新角色描述包含已知外貌、服装和气质；已明确的性别等信息忠于剧本，未知信息标为待定。
-5. 场景描述包含空间、光照、固定陈设和色调；同一地点的日夜等状态先登记为变化需求，不重复建基础资产。
-6. 道具描述包含形状、颜色、材质、尺寸或特殊效果；固定陈设和通用品仅在独立影响剧情时单列。
-7. 每项记录出场集、场号与剧本来源；同一资产跨集复用，新增剧本只补充关联和必要变体需求。
-8. 未有依据的外观选择列为设计提案，等待确认；不能把猜测当作剧本既定事实。
-9. 为各项补齐知识中的设计卡：核心辨识、展示方式、事实与提案、适用范围；角色避免同脸，场景可读布局，道具可读结构与功能。此处只写设计，不发起图片生成。
+1. Per [Canvas operations](canvasOperations.md), read back the script and the asset master canvas, identify existing assets first, then add new items.
+2. Scene by scene, identify the characters, locations, and props that actually appear and have their own narrative or visual function.
+3. For multiple names used for the same character, unify the name and register aliases; different entities with the same name must be clearly distinguished and must not be merged on the basis of string equality alone.
+4. New character descriptions include known appearance, clothing, and temperament; confirmed information such as gender follows the script, and unknown information is marked TBD.
+5. Scene descriptions include space, lighting, fixed furnishings, and color tone; states of the same location such as day and night are first registered as variation requirements, and no duplicate base asset is created.
+6. Prop descriptions include shape, color, material, size, or special effects; fixed furnishings and generic items are listed separately only when they independently affect the story.
+7. Each record notes the episodes and scene numbers where it appears and the script source; one asset is reused across episodes, and a new script only adds associations and necessary variant requirements.
+8. Appearance choices without basis are listed as design proposals pending confirmation; guesses must not be treated as established facts of the script.
+9. Complete the design card from the knowledge file for each item: core recognition, presentation method, facts and proposals, scope of application; characters avoid sharing a face, scenes have a readable layout, props have readable structure and function. Write only the design here; do not start image generation.
 
-## 写入资产总画布
+## Writing to the asset master canvas
 
-默认位置为工作区 `画布/资产.json`，全项目只维护这一资产总画布。
+The default location is `画布/资产.json` in the workspace; the whole project maintains only this one asset master canvas.
 
-- “基础资产索引”节点记录分类、名称、出场范围及实际资产节点定位。
-- 按角色、场景、道具分组保存资产说明节点；每项基础资产有唯一、可持续引用的记录。
-- 项目视觉约定与每项设计决定都保存在资产总画布，资产引用同一约定版本；把剧本事实、用户参考和待确认提案分开记录。
-- 已有资产原位更新出场关系，保留已确认视觉设定；不得因新集进入而重建同一资产。
-- 剧本画布保存资产清单的来源定位；每集制作画布只登记本集引用，不复制独立主版本。
-- 所有节点定位使用实际工具返回值，并按 [画布操作](canvasOperations.md) 回读核对。
+- The "base asset index" node records category, name, appearance scope, and the actual asset node locations.
+- Save asset description nodes grouped by character, scene, and prop; each base asset has a unique record that can be referenced persistently.
+- Project visual conventions and every design decision are stored in the asset master canvas; asset references use the same convention version; script facts, user references, and pending proposals are recorded separately.
+- For existing assets, update appearance relationships in place and keep confirmed visual definitions; never rebuild the same asset because a new episode arrives.
+- The script canvas stores the source location of the asset inventory; each episode production canvas registers only the references for that episode and does not copy the standalone master version.
+- All node locations use actual tool return values and are verified by reading back per [Canvas operations](canvasOperations.md).
 
-清单最少包含：
+The inventory contains at least:
 
-| 规范名称/别名 | 类别 | 视觉描述与依据 | 出场集/场 | 变化需求 | 确认状态 |
+| Canonical name/alias | Category | Visual description and basis | Episodes/scenes | Variation requirements | Confirmation status |
 |---|---|---|---|---|---|
-| 唯一实体名称 | 角色/场景/道具 | 已知特征与待定项 | 真实剧本定位 | 日夜、换装等 | 待确认/已确认 |
+| Unique entity name | Character/scene/prop | Known features and TBD items | Actual script location | Day/night, costume changes, etc. | Pending/confirmed |
 
-## 质量门与确认
+## Quality gate and confirmation
 
-- 清单全部来自本次已确认剧本；不把剧情文本本身列为资产，也不臆造未出场资产。
-- 关键角色、场景、剧情道具无遗漏；别名已归并，同名不同实体未误合并。
-- 基础资产与变化需求区分清楚；描述能服务后续视觉设计，已知事实与提案分开。
-- 已应用相应画风知识；角色、场景、道具的材质与展示方式不混用互斥媒介，视觉决定有具体内容可供确认。
-- 出场集、场号与剧本节点可追溯；已有资产被复用且未丢失已确认设定。
-- 写入后回读索引及资产节点，检查数量、分类、重复项和出场关联。
-- 展示新增资产、复用资产、变化需求和待定设计，等待用户明确确认。
-- 用户局部修改时只更新相关资产并检查受影响的集，不重建全部资产库。
+- The entire inventory comes from the confirmed scripts in this pass; do not list story text itself as an asset, and do not invent assets that never appear.
+- No key characters, scenes, or story props are missing; aliases are merged, and different entities sharing a name are not merged by mistake.
+- Base assets and variation requirements are clearly separated; descriptions serve subsequent visual design, and known facts are separated from proposals.
+- The relevant art style knowledge has been applied; materials and presentation methods for characters, scenes, and props do not mix mutually exclusive media, and visual decisions have concrete content for confirmation.
+- Episode and scene numbers and script nodes are traceable; existing assets are reused without losing confirmed definitions.
+- After writing, read back the index and asset nodes, and check counts, categories, duplicates, and appearance associations.
+- Show new assets, reused assets, variation requirements, and pending designs, and wait for explicit user confirmation.
+- When the user makes local changes, update only the affected assets and check the affected episodes; do not rebuild the entire asset library.
 
-确认后进入 [资产图片制作](generateAssets.md)；清单确认不等同于图片生成授权或图片验收通过。
+After confirmation, proceed to [Asset image production](generateAssets.md); inventory confirmation is not the same as authorization to generate images or acceptance of images.
 
-## 旧版依据
+## Legacy basis
 
-`src/routes/script/extractAssets.ts`、`src/lib/initDB.ts` 与 `src/lib/fixDB.ts` 中的 `scriptAssetExtraction`。
+`src/routes/script/extractAssets.ts`, `src/lib/initDB.ts`, and `scriptAssetExtraction` in `src/lib/fixDB.ts`.
