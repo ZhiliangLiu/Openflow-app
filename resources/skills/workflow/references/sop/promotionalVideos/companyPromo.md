@@ -1,134 +1,134 @@
-# 企业宣传片
+# Corporate promo
 
-让看的人**相信这家公司做得到**：有真实场景、真人、数据与客户可拍。主片 2–5 分钟，另出切片与竖版。
+Make viewers **believe this company can deliver**: there are real scenes, real people, data, and customers to film. The main film runs 2–5 minutes, with cutdowns and a vertical version as well.
 
-## 一、适用 / 不适用
+## 1. Applicable / not applicable
 
-- 适用：公司形象片、实力片、招商片、展会循环片、官网首屏片、政府或投资人汇报片。
-- 不适用：要证明某个产品的具体性能 → `productPromo.md`；要让人投简历 → `recruitmentPromo.md`；要让人来旅游 → `cityTourism.md`；纯活动纪录、年会回顾 → `documentariesAndEvents/`。
-- **一句话判据：看完能不能说出"这家公司干成过哪件事"？** 说不出，拍的是自我介绍，不是实力片。
+- Applicable: company image films, capability films, investment promotion films, trade-show loop films, website hero films, and government or investor briefing films.
+- Not applicable: proving a specific product's concrete performance → `productPromo.md`; getting people to submit résumés → `recruitmentPromo.md`; getting people to visit → `cityTourism.md`; pure event records or annual party recaps → `documentariesAndEvents/`.
+- **One-sentence test: after watching, can they say "what this company has actually accomplished"?** If not, it is a self-introduction, not a capability film.
 
-## 二、开工必问
+## 2. Must-ask before starting
 
-一次一个。这类是交付型任务，给谁看、多长、谁点头三件可以一次问清。
+One at a time. This is a delivery-oriented task; who will watch it, how long it should be, and who signs off can be asked together.
 
-1. 给谁看：客户、政府、投资人、展会路人，还是新员工？——决定先讲结果还是先讲"我们是谁"。
-2. 多长：60 秒、3 分钟，还是 5 分钟以上？——决定能放几条证据。
-3. 最想让对方记住哪一件事？——只准一件，说不出就先做这个决定。
-4. 有哪些真实场景和真人可以拍（车间、实验室、门店、工地、客户）？——决定实拍与补镜的范围。
-5. 谁拍板看片：老板、市场部，还是甲方？——决定要不要先出脚本再拍。
+1. Who will watch it: customers, government, investors, trade-show passersby, or new employees?—this determines whether to lead with results or with "who we are".
+2. How long: 60 seconds, 3 minutes, or more than 5 minutes?—this determines how much evidence fits.
+3. What one thing do you most want them to remember?—only one; if you cannot name it, make that decision first.
+4. What real scenes and real people can be filmed (workshop, lab, store, construction site, customers)?—this determines the scope of live action and pick-up shots.
+5. Who signs off on the film: the boss, marketing, or the client?—this determines whether to produce a script before shooting.
 
-答不上来落保守值：3 分钟主片 + 3 条 60 秒切片 + 展会无声版，先出脚本再拍，说明可推翻。
+If they cannot answer, settle on conservative values: a 3-minute main film + 3 cutdowns of 60 seconds + a silent trade-show version, script before shooting, and explain that it can be overridden.
 
-## 三、规格
+## 3. Specifications
 
-| 项 | 出发值 | 备注 |
+| Item | Starting value | Notes |
 |---|---|---|
-| 主片时长 | 2–5 分钟，3 分钟常用 | 超过 5 分钟先问用途，通常该走专题片 |
-| 版本矩阵 | 1 条主片 + 3–5 条切片（30–90 秒，主推 60 秒）+ 展会无声循环版 | 一版通吃所有场合，必然每处都不合适 |
-| 证据 | 3 条能力，每条一个现场或一个人 | |
+| Main film duration | 2–5 minutes, 3 minutes commonly | If over 5 minutes, ask about the purpose first; it usually should be a feature film |
+| Version matrix | 1 main film + 3–5 cutdowns (30–90 seconds, preferably 60 seconds) + a silent looping trade-show version | One version for every occasion will inevitably fit none of them |
+| Evidence | 3 capabilities, each with one site or one person | |
 
-## 四、结构
+## 4. Structure
 
-3 分钟主片：
+3-minute main film:
 
-| 段落 | 时长 | 占比 | 这一段要完成什么 |
+| Section | Duration | Proportion | What this section must accomplish |
 |---|---|---|---|
-| 结果先行 | 0:00–0:20 | 0–11.1% | 一个具体结果或一个真实问题；不要大楼航拍、不要 logo 开场 |
-| 我们是谁 | 0:20–0:50 | 11.1–27.8% | 一句话定位 + 一个可核的数字（年限、产能、覆盖、客户数） |
-| 能力证据 | 0:50–2:10 | 27.8–72.2% | 三条能力，每条约 26 秒，各配一个现场或一个人 |
-| 人 | 2:10–2:40 | 72.2–88.9% | 一线员工或客户说一句只有这里才有的话 |
-| 收束 | 2:40–3:00 | 88.9–100% | 回到开头那个结果，给一个行动（联系、参观、合作） |
+| Result first | 0:00–0:20 | 0–11.1% | One concrete result or one real problem; no aerial shot of the building, no logo opening |
+| Who we are | 0:20–0:50 | 11.1–27.8% | One-sentence positioning + one verifiable number (years in business, capacity, coverage, customer count) |
+| Capability evidence | 0:50–2:10 | 27.8–72.2% | Three capabilities, about 26 seconds each, each with one site or one person |
+| People | 2:10–2:40 | 72.2–88.9% | A frontline employee or customer says one line that could only come from here |
+| Close | 2:40–3:00 | 88.9–100% | Return to the opening result and give an action (contact, visit, cooperate) |
 
-60 秒切片：结果 0–5 秒、我们是谁 5–15 秒、一条能力证据 15–50 秒、行动 50–60 秒。90 秒切片：0–6 / 6–20 / 20–62 / 62–90 秒。
+60-second cutdown: result 0–5 seconds, who we are 5–15 seconds, one capability evidence 15–50 seconds, action 50–60 seconds. 90-second cutdown: 0–6 / 6–20 / 20–62 / 62–90 seconds.
 
-三条硬约束：每个形容词后面跟一个可拍载体；数据带出处与年份；前 20 秒不出现"成立于 ×× 年"这类只有自己关心的信息。
+Three hard constraints: every adjective is followed by a filmable carrier; data carries a source and year; do not put information only the company cares about, such as "founded in ××", in the first 20 seconds.
 
-## 五、资产清单
+## 5. Asset list
 
-| 类型 | 数量 | 必须做板 | 说明 |
+| Type | Quantity | Board required? | Notes |
 |---|---|---|---|
-| 真实场景 | 6–10 | 核心 3–4 个 | 车间、实验室、门店、仓库、工地；一张板一个地点 |
-| 出镜人物 | 4–6 | 统一形象 | 负责人、工程师、一线员工、客户；服装与工牌统一 |
-| 产品与设备 | 按需 | 是 | 型号、涂装、界面文字与实际一致 |
-| 数据与资质 | 3–5 | 否 | 证书、专利、检测报告、客户名单；要拍到原件 |
-| 历史素材 | 按需 | 否 | 老照片、旧影像 |
+| Real scenes | 6–10 | 3–4 core ones | Workshop, lab, store, warehouse, construction site; one board per location |
+| On-camera people | 4–6 | Unified image | Executives, engineers, frontline employees, customers; unified clothing and badges |
+| Products and equipment | As needed | Yes | Model, paint, and interface text match reality |
+| Data and qualifications | 3–5 | No | Certificates, patents, test reports, customer lists; film the originals |
+| Historical material | As needed | No | Old photos, old footage |
 
-真实场景优先：能实拍就不生成。生成只做空镜、氛围、示意、转场，不用生成人脸替代员工或客户。
+Real scenes first: film it if you can; do not generate. Generation only makes B-roll, atmosphere, illustration, and transitions; do not use generated faces to replace employees or customers.
 
-## 六、方法论调用
+## 6. Methodology calls
 
-以下文件都在 `references/methods/`。
+The following files are all under `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How this category uses it |
 |---|---|---|
-| S1 | [脚本与口播](../../methods/scriptsAndNarration.md) 一至五、七、八 | 那一句话是"我们干成过哪件事"；先列三条能力的证据表再写稿；采访给问题不给稿 |
-| S2–S3 | [资产设计](../../methods/assetDesign.md) 一、二、四；[光与色](../../methods/lightingAndColor.md) 七 | 只给需要生成的空镜场景做板；同一栋楼不同时段分开记状态 |
-| S4 | [镜头设计](../../methods/shotDesign.md) 一、二、七；[分段与装配](../../methods/segmentationAndAssembly.md) 二；[光与色](../../methods/lightingAndColor.md) 四 | 只为空镜、转场、氛围写提示词；证据镜头优先于美感镜头 |
-| S5 | [画布与交付](../../methods/canvasAndDelivery.md) 三；[生成与返修](../../methods/generationAndRevision.md) | 实拍为主线，生成只补缺口 |
-| S6 | [声音](../../methods/sound.md) 六、九；[脚本与口播](../../methods/scriptsAndNarration.md) 六 | 解说、音乐、音效三层分开；展会版做无解说版 |
+| S1 | [Script and narration](../../methods/scriptsAndNarration.md) 1–5, 7, 8 | That one line is "what we have accomplished"; list the evidence table for three capabilities before writing the script; give interview questions, not a script |
+| S2–S3 | [Asset design](../../methods/assetDesign.md) 1, 2, 4; [Light and color](../../methods/lightingAndColor.md) 7 | Make boards only for B-roll scenes that need generation; record different time states of the same building separately |
+| S4 | [Shot design](../../methods/shotDesign.md) 1, 2, 7; [Segmentation and assembly](../../methods/segmentationAndAssembly.md) 2; [Light and color](../../methods/lightingAndColor.md) 4 | Write prompts only for B-roll, transitions, and atmosphere; evidence shots take precedence over beautiful shots |
+| S5 | [Canvas and delivery](../../methods/canvasAndDelivery.md) 3; [Generation and revision](../../methods/generationAndRevision.md) | Live action is the main line; generation only fills gaps |
+| S6 | [Sound](../../methods/sound.md) 6, 9; [Script and narration](../../methods/scriptsAndNarration.md) 6 | Keep narration, music, and sound effects on three separate layers; make a no-narration version for the trade show |
 
-本类目用不上：故事与剧作、表演与动作的主档与群戏。
+Not used in this category: story and screenwriting, and the profile and group-scene parts of performance and action.
 
-## 七、制作流程
+## 7. Production flow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 先定用途与版本矩阵，再定时长 | 一页规格 + 版本表 |
-| S1 | 3–5 条能力的证据表 → 脚本；采访提纲 | 证据表 + 脚本 + 采访提纲 |
-| S2 | 盘点真实场景与真人，缺的列补拍清单；不虚构场景 | 资产表 + 补拍清单 |
-| S3 | 需要生成的空镜场景做板 | 已采用资产 |
-| S4 | 空镜、氛围镜写提示词 | 分镜 + 空镜提示词 |
-| S5 | 实拍素材为主线拼接；生成补空镜与转场 | 素材库 + 粗剪 |
-| S6 | 解说、音乐、音效、字幕 | 混音母版 |
-| S7 | 各版本按第八节分别验收 | 主片 + 切片 + 无声版 |
+| S0 | Define the purpose and version matrix first, then duration | One-page specifications + version table |
+| S1 | Evidence table for 3–5 capabilities → script; interview outline | Evidence table + script + interview outline |
+| S2 | Inventory real scenes and real people; list missing items for pick-up shooting; do not invent scenes | Asset table + pick-up shooting list |
+| S3 | Make boards for B-roll scenes that need generation | Adopted assets |
+| S4 | Write prompts for B-roll and atmosphere shots | Storyboard + B-roll prompts |
+| S5 | Live-action material as the main line; generation fills B-roll and transitions | Media library + rough cut |
+| S6 | Narration, music, sound effects, subtitles | Mixed master |
+| S7 | Accept each version per section 8 | Main film + cutdowns + silent version |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 1 条主片（2–5 分钟）+ 3–5 条切片，各版本单独成片
-- [ ] 20 秒内说清"这家公司做什么"，没有 logo 开场与大楼航拍
-- [ ] 每个形容词后面有可拍载体，删掉形容词画面仍成立
-- [ ] 三条能力各有一条证据，证据拍到原件或现场
-- [ ] 所有数字有出处与年份，口径全片一致
-- [ ] 展会循环版无声也能看懂
-- [ ] 竖版切片重新构过图，不是裁一刀
-- [ ] 员工与客户没有被生成人脸替代
+- [ ] 1 main film (2–5 minutes) + 3–5 cutdowns, each version a standalone film
+- [ ] States clearly what this company does within 20 seconds, with no logo opening or building aerial
+- [ ] Every adjective has a filmable carrier; the image still holds after removing the adjective
+- [ ] Each of the three capabilities has one piece of evidence, filmed at the original object or site
+- [ ] All numbers have a source and year, and the basis is consistent throughout
+- [ ] The trade-show loop version is understandable on mute
+- [ ] Vertical cutdowns are reframed, not cropped in one cut
+- [ ] Employees and customers are not replaced by generated faces
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 开场 20 秒航拍 + 大楼 + logo | 按"气势"套路写 | 换成结果或问题：一条下线产品、一个交付现场、一句客户的话 |
-| 老板讲话占 2 分钟 | 把汇报当宣传 | 老板只留一句判断，其余给一线与客户 |
-| 员工像演员 | 给了稿子让他背 | 给三个问题，用自己的话说，留停顿与口音 |
-| 数据和实际对不上 | 沿用旧资料 | 每个数字回到最新报表或证书核对 |
-| 证据全是图表，没有人 | 怕现场乱、人难约 | 每条证据配一个现场或一个人，图表只作补充 |
-| 空镜比证据还多 | 生成方便就多放 | 先排证据镜，空镜只放在段落之间当标点 |
+| Opening 20 seconds of aerial + building + logo | Written to the "grandeur" formula | Replace with a result or problem: a product coming off the line, a delivery site, a customer's line |
+| The boss speaks for 2 minutes | Treating a briefing as promotion | Keep one judgment from the boss; give the rest to frontline staff and customers |
+| Employees look like actors | Gave them a script to memorize | Give three questions, let them use their own words, keep pauses and accents |
+| Data does not match reality | Using old material | Verify every number against the latest report or certificate |
+| Evidence is all charts, no people | Afraid the site is messy or people are hard to schedule | Give each piece of evidence a site or a person; charts are supplementary only |
+| More B-roll than evidence | Adding more because generation is easy | Arrange evidence shots first; use B-roll only as punctuation between sections |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写；表里的数字是示意。
+The example only demonstrates usage; it is not a template, and project content is written according to the actual case; the numbers in the table are illustrative.
 
-- 需求："给我们冷链物流公司做个宣传片，展会和官网都要用。"
-- 落值：3 分钟主片 + 3 条 60 秒切片 + 展会无声版；给客户看；最想让人记住"生鲜 24 小时到店"。
-- 一句话：看完能说出"这家公司能把草莓 24 小时从产地送上货架"。
+- Request: "Make a promo for our cold-chain logistics company; it will be used at trade shows and on our website."
+- Settled values: 3-minute main film + 3 cutdowns of 60 seconds + silent trade-show version; for customers; the one thing to remember is "fresh produce reaches the store in 24 hours".
+- One sentence: after watching, they can say "this company can get strawberries from the farm to the shelf in 24 hours".
 
-| 时间 | 段落 | 放什么 |
+| Time | Section | What goes here |
 |---|---|---|
-| 0:00–0:20 | 结果先行 | 凌晨 4 点，超市店员打开冷柜门，草莓上还挂着冷凝水 |
-| 0:20–0:50 | 我们是谁 | 一句话定位 + "每天 300 家门店"（出处：年度运营报表） |
-| 0:50–2:10 | 能力证据 | 三条，见下表 |
-| 2:10–2:40 | 人 | 夜班司机："这条线我跑了六年，草莓比我先到。" |
-| 2:40–3:00 | 收束 | 回到那个冷柜，给联系方式 |
+| 0:00–0:20 | Result first | At 4 a.m., a supermarket clerk opens the cooler door; condensation still clings to the strawberries |
+| 0:20–0:50 | Who we are | One-sentence positioning + "300 stores every day" (source: annual operations report) |
+| 0:50–2:10 | Capability evidence | Three items, see the table below |
+| 2:10–2:40 | People | Night-shift driver: "I've driven this route for six years, and the strawberries arrive before I do." |
+| 2:40–3:00 | Close | Return to that cooler and give contact information |
 
-证据表：
+Evidence table:
 
-| 说法 | 载体（拍什么） | 来源 | 放在第几秒 |
+| Claim | Carrier (what to film) | Source | Which second |
 |---|---|---|---|
-| 生鲜 24 小时到店 | 一箱草莓从产地装车到上架的完整过程 | 实拍；时效取运营报表 | 0:50–1:16 |
-| 全程温控 | 车厢温度记录仪屏幕特写 + 一段温度曲线 | 实拍 + 报表 | 1:16–1:43 |
-| 覆盖 300 家门店 | 调度大屏 + 一位司机一天跑的路线 | 实拍 + 图形 | 1:43–2:10 |
+| Fresh produce reaches the store in 24 hours | The complete process of a box of strawberries from loading at the farm to the shelf | Live footage; timing from the operations report | 0:50–1:16 |
+| Temperature controlled throughout | Close-up of the truck's temperature logger screen + a temperature curve | Live footage + report | 1:16–1:43 |
+| Covers 300 stores | Dispatch wall screen + one driver's route in a day | Live footage + graphics | 1:43–2:10 |
 
-需要生成的只有一条转场空镜：凌晨城市高架上冷链车队的远景，按 Seedance 结构写，不出现公司标识与车牌。
+Only one transition B-roll needs generation: a distant view of the cold-chain fleet on a city elevated road at dawn, written to the Seedance structure, with no company logo or license plate.
 
-最容易错的一处：把"24 小时到店"用生成画面演出来。这是全片的核心证据，必须实拍。
+The most common mistake: acting out "24 hours to store" with generated images. This is the core evidence of the film and must be filmed.

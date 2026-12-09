@@ -1,111 +1,111 @@
-# 二创混剪
+# Derivative mashup
 
-用别人的画面说自己的话。论点只有一个，片子里必须有"你加的东西"——评论、重构、对位或节奏；只有原片段拼接，不算二创。
+Use someone else's images to say your own thing. There is only one thesis, and the film must contain "what you added"—commentary, reconstruction, counterpoint, or rhythm; stitching original clips together alone does not count as derivative work.
 
-## 一、适用 / 不适用
+## 1. Applicable / not applicable
 
-- 适用：拿已有作品（游戏 PV、CG、实况、动画、影视、官方物料）重剪：节奏踩点、主题向与角色向混剪、剧情重构、整活、AMV；竖屏 15–90 秒，横屏 1–3 分钟。
-- 不适用：官方物料 → `gamePromo.md`；自己玩的过程 → `gameplayEdit.md`；原创角色为主 → `characterShort.md`；要把一部作品讲清楚 → `educationalVideos/filmCommentary.md`；纯搬运、整段切片 → 不做。
-- 主线是剪辑；生成只补转场、示意与个人表达部分。
+- Applicable: re-editing existing works (game PVs, CG, gameplay, animation, film and TV, official material): beat-synced edits, thematic and character-focused mashups, plot reconstruction, stunts, AMVs; vertical 15–90 seconds, horizontal 1–3 minutes.
+- Not applicable: official material → `gamePromo.md`; your own gameplay → `gameplayEdit.md`; original characters as the main subject → `characterShort.md`; explaining a work clearly → `educationalVideos/filmCommentary.md`; pure re-uploads or full-length clips → do not make.
+- The main line is editing; generation only fills transitions, illustrative parts, and personal expression.
 
-## 二、开工必问
+## 2. Must-ask before starting
 
-一次一个，已知的跳过。
+One at a time; skip what is already known.
 
-1. 这条片的"论点"是什么：一个角色、一段关系，还是一种情绪？——一条只允许一个。
-2. 手上有哪些原片或官方物料片段？——决定能切多密。
-3. 用哪首曲、速度大概多快？——音乐决定结构与切点。
-4. 做多长：竖屏 15–90 秒，还是横屏 1–3 分钟？
+1. What is this film's "thesis": a character, a relationship, or an emotion?—only one per film.
+2. What original or official footage do you have?—this determines how densely you can cut.
+3. Which song, and roughly how fast?—music determines structure and cut points.
+4. How long: vertical 15–90 seconds, or horizontal 1–3 minutes?
 
-两次都"都行"，落保守值：竖屏 60 秒，说明可推翻；论点问不出来，给两个具体方向让他挑。
+If both answers are "whatever", settle on conservative values: vertical 60 seconds, and explain that it can be overridden; if the thesis cannot be elicited, give two concrete directions to choose from.
 
-## 三、规格
+## 3. Specifications
 
-| 项 | 出发值 | 备注 |
+| Item | Starting value | Notes |
 |---|---|---|
-| 时长 | 竖屏 15–90 秒；横屏 1–3 分钟 | 一条只讲一个论点 |
-| 单素材段 | 1–3 秒为主，情绪段 4–6 秒，任何一段不超 6 秒 | |
-| 引用总量 | ≤ 全片 2/3；关键剧情、结局、反转不整段放完 | 保留悬念让人想看原作 |
-| 音乐 | 先定曲，速度决定段落与切点 | |
+| Duration | Vertical 15–90 seconds; horizontal 1–3 minutes | One thesis per film |
+| Single source segment | Mostly 1–3 seconds; 4–6 seconds for emotional passages; no segment over 6 seconds | |
+| Quoted material total | ≤ 2/3 of the film; do not play key plot, endings, or reversals in full | Preserve suspense so people want to watch the original |
+| Music | Choose the song first; tempo determines sections and cut points | |
 
-## 四、结构
+## 4. Structure
 
-60 秒竖屏踩点混剪：
+60-second vertical beat-synced mashup:
 
-| 段落 | 时长 | 占比 | 这一段要完成什么 |
+| Section | Duration | Proportion | What this section must accomplish |
 |---|---|---|---|
-| 钩子 | 0–6 秒 | 0–10% | 最狠的一帧 + 一句 3–7 字主题句，先给情绪再给信息 |
-| 立规则 | 6–15 秒 | 10–25% | 一句字幕告诉观众"这是关于什么的"，从此不跑题 |
-| 堆叠 | 15–42 秒 | 25–70% | 强拍切、弱拍推；素材轮转，情绪一层层加 |
-| 爆发 | 42–54 秒 | 70–90% | 副歌或爆点；最长的一段留给情绪 |
-| 收束 | 54–60 秒 | 90–100% | 回到开头形成循环，或一句反问 |
+| Hook | 0–6 s | 0–10% | The most intense frame + a 3–7 character theme line; give emotion before information |
+| Establish the rule | 6–15 s | 10–25% | One subtitle tells the audience "this is about what"; from then on, do not drift |
+| Build | 15–42 s | 25–70% | Cut on strong beats, push on weak beats; rotate material and layer the emotion |
+| Burst | 42–54 s | 70–90% | Chorus or climax; give the longest passage to emotion |
+| Resolution | 54–60 s | 90–100% | Return to the opening to form a loop, or end on a rhetorical question |
 
-横屏按同一占比折算。
+Horizontal versions convert at the same proportions.
 
-三条硬约束：一个片子只有一个论点；音乐决定结构，不反过来；关键剧情、结局、最高光不完整放完——目标是看完"想去看原作"。
+Three hard constraints: one film has only one thesis; music determines structure, not the reverse; do not play key plot, endings, or the biggest highlight in full—the goal is for viewers to "want to watch the original" after finishing.
 
-## 五、资产清单
+## 5. Asset list
 
-| 类型 | 说明 |
+| Type | Notes |
 |---|---|
-| 素材库 | 按来源、角色、情绪命名；每段记出处与时长 |
-| 音乐 | 记下速度与段落拍点 |
-| 音效 | 重音、转场声 |
-| 字幕模板 | 一次 4–7 个词 |
+| Material library | Named by source, character, and emotion; record source and duration for each segment |
+| Music | Note the tempo and section beats |
+| Sound effects | Accents, transition sounds |
+| Subtitle template | 4–7 words at a time |
 
-生成的补镜用于转场或示意时，与原片色调和节奏对齐。
+When generated pick-up shots are used for transitions or illustration, align them with the original's color tone and rhythm.
 
-## 六、方法论调用
+## 6. Methodology calls
 
-以下文件都在 `references/methods/`。
+The following files are all under `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How this category uses it |
 |---|---|---|
-| S1 | [脚本与口播](../../methods/scriptsAndNarration.md) 一 | 先选曲，再写一句论点，再列素材；三者对不上就换曲 |
-| S2–S3 | — | 素材按角色与情绪分桶；不做资产板 |
-| S4 | [镜头设计](../../methods/shotDesign.md) 四；[提示词写法](../../methods/promptWriting.md) 二 | 只给补的转场与示意镜写提示词；按速度打点写卡点表，同时标每段时长 |
-| S5 | [画布与交付](../../methods/canvasAndDelivery.md) 三 | 粗排 → 卡点 → 变速 → 转场；弱镜直接换，不硬凑 |
-| S6 | [声音](../../methods/sound.md) 三 | 音乐为主，音效点题 |
+| S1 | [Script and narration](../../methods/scriptsAndNarration.md) 1 | Choose the song first, then write one thesis sentence, then list material; if the three do not match, change the song |
+| S2–S3 | — | Sort material into buckets by character and emotion; do not make asset boards |
+| S4 | [Shot design](../../methods/shotDesign.md) 4; [Prompt writing](../../methods/promptWriting.md) 2 | Write prompts only for added transitions and illustrative shots; write a beat map against the tempo and mark each segment's duration |
+| S5 | [Canvas and delivery](../../methods/canvasAndDelivery.md) 3 | Rough arrangement → beat sync → speed changes → transitions; replace weak shots directly instead of forcing them in |
+| S6 | [Sound](../../methods/sound.md) 3 | Music leads; sound effects punctuate the theme |
 
-本类目用不上：故事与剧作、资产设计、表演与动作、分段与装配。
+Not used in this category: story and screenwriting, asset design, performance and action, segmentation and assembly.
 
-## 七、制作流程
+## 7. Production flow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 定论点与时长 | 规格表 |
-| S1 | 曲目 + 论点句 + 素材清单 | 三样 |
-| S2 | 素材盘点与分桶 | 素材表 |
-| S3 | 不做 | — |
-| S4 | 卡点表（含每段时长）；补镜提示词（可空） | 卡点表 |
-| S5 | 粗排 → 卡点 → 变速 → 转场 | 粗剪 |
-| S6 | 音乐、音效、字幕 | 成片 |
-| S7 | 第八节清单 | 成片 |
+| S0 | Define the thesis and duration | Specification table |
+| S1 | Song + thesis sentence + material list | Three items |
+| S2 | Inventory and bucket the material | Material table |
+| S3 | Do not do | — |
+| S4 | Beat map (with each segment's duration); pick-up shot prompts (may be empty) | Beat map |
+| S5 | Rough arrangement → beat sync → speed changes → transitions | Rough cut |
+| S6 | Music, sound effects, subtitles | Final film |
+| S7 | Section 8 checklist | Final film |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 时长与第三节一致
-- [ ] 引用总量 ≤ 全片 2/3；单段 ≤ 6 秒；关键剧情与最高光没有完整放完
-- [ ] 论点能用一句话说清，全片没有第二个
-- [ ] 切点落在重拍；中段有递进
+- [ ] Duration matches section 3
+- [ ] Quoted material total ≤ 2/3 of the film; single segment ≤ 6 seconds; key plot and the biggest highlight are not played in full
+- [ ] The thesis can be stated in one sentence, and there is no second one in the film
+- [ ] Cut points land on strong beats; the middle builds progressively
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 素材堆砌没主题 | 先挑画面再想说什么 | 先写论点，再按论点选素材 |
-| 全程一个节奏 | 只会每拍一切 | 中段加密、副歌留长镜、结尾留白 |
-| 像官方预告 | 照搬官方语气与包装 | 加个人表达视角，换掉官方字卡 |
-| 观众看完不去看原作 | 把高光全放完了 | 剪到"想看"为止 |
+| Pile of material with no theme | Picking images before deciding what to say | Write the thesis first, then select material by the thesis |
+| One rhythm throughout | Only cutting on every beat | Densify the middle, hold a long shot in the chorus, leave space at the end |
+| Looks like an official trailer | Copying the official tone and packaging | Add a personal expressive viewpoint and replace the official text cards |
+| Viewers do not go watch the original | All the highlights were shown | Cut until they "want to watch" |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写；游戏是示意。
+The example only demonstrates usage; it is not a template, and project content is written according to the actual case; the game is illustrative.
 
-- 需求："想用某款游戏的剧情动画剪个配角向的混剪。"
-- 落值：竖屏 60 秒。
-- 论点："这个配角每次出场都在替主角挡刀。"
+- Request: "I want to make a supporting-character mashup using a certain game's story cutscenes."
+- Settled values: vertical 60 seconds.
+- Thesis: "Every time this supporting character appears, he takes a blow for the protagonist."
 
-卡点表：0–6 秒他第一次挡刀，2 秒；6–15 秒字幕"他每次都站在前面"；15–42 秒五次挡刀轮转，每段 1–3 秒；42–54 秒副歌留给他回头看主角的那一眼，4 秒；54–60 秒回到第一次挡刀。
+Beat map: 0–6 seconds his first interception, 2 seconds; 6–15 seconds subtitle "he always stands in front"; 15–42 seconds five interceptions rotate, each 1–3 seconds; 42–54 seconds the chorus holds his backward glance at the protagonist, 4 seconds; 54–60 seconds return to the first interception.
 
-最容易错的一处：爆发段把官方动画最高光那一整段放完。剪到"想去看原作"为止。
+The most common mistake: playing the entire highest-highlight section of the official animation in the burst. Cut until "you want to watch the original".

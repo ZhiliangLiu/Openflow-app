@@ -1,26 +1,26 @@
 ---
 name: v118workflow
-description: 融合 Openflow v1.1.8 的编剧方法、12 类叙事技法、11 种美术风格及资产、分镜、图像和视频提示词知识，将小说或剧本逐阶段制作并确认。统一维护剧本画布、资产画布和每集制作画布；用于旧版流程复现、分集制作或续作，讨论或编辑技能本身时不启动制作。
+description: Combines Openflow v1.1.8 screenwriting methods, 12 narrative techniques, 11 art styles, and asset, storyboard, image, and video prompt knowledge to produce a novel or script stage by stage with confirmation. Maintains one script canvas, one asset canvas, and one production canvas per episode; used to reproduce the legacy workflow, produce episodes, or continue an existing production, and does not start production when discussing or editing the skill itself.
 metadata:
   version: "1.1.0"
-  displayName: v1.1.8 分集制作流程
+  displayName: v1.1.8 episode production workflow
   author: Openflow
   github: https://github.com/ZhiliangLiu/Openflow-app
 ---
 
-# v1.1.8 分集制作流程
+# v1.1.8 episode production workflow
 
-把旧版的「编剧流水线 + 制作流水线 + 视频工作台」转换为当前 Openflow 的画布操作。每步执行顺序是：**读已确认输入 → 完成本阶段 → 保存到指定画布 → 回读并检查 → 展示结果 → 等待用户确认**。聊天摘要不能代替画布成果，任务启动不能代替媒体成功。
+Convert the legacy "screenwriting pipeline + production pipeline + video workbench" into current Openflow canvas operations. The execution order for every step is: **read confirmed inputs → complete this stage → save to the designated canvas → read back and check → show results → wait for user confirmation**. A chat summary cannot replace canvas output, and a started task cannot replace successful media.
 
-本技能同时包含子流程和完成它们所需的专业知识。先读当前阶段的 reference，再按其中要求读取 `references/knowledge/` 的通用方法与所选类型/风格；不能仅按流程表填几个摘要就宣布完成，也不一次套用全部类型与画风。旧版依据与迁移取舍见 [来源映射](references/sourceMap.md)；不调用旧版数据库、XML 写入或子 Agent 专用接口，不自动套用其他 workflow 的模型路由。
+This skill contains both sub-workflows and the professional knowledge needed to complete them. Read the reference for the current stage first, then read the general methods and the chosen genre/style in `references/knowledge/` as required by that reference; do not declare completion after filling in a few summaries from the process table, and do not apply every genre and art style at once. See [source mapping](references/sourceMap.md) for legacy sources and migration trade-offs; do not call the legacy database, XML writing, or sub-agent-specific interfaces, and do not automatically apply another workflow's model routing.
 
-阶段验收按 [产出契约对照](references/sourceMap.md#阶段产出契约对照) 核对内容、数量、来源映射与状态。这里保持旧版的核心产物及两条制作路线，画布存储、逐步确认和生成验收为迁移要求；不能把阶段名称相同或文件已创建当作产出一致，也不承诺两次 AI 生成逐字或逐帧相同。
+Check stage acceptance against the [output contract comparison](references/sourceMap.md#阶段产出契约对照) for content, count, source mapping, and status. Keep the legacy core outputs and the two production routes here; canvas storage, step-by-step confirmation, and generation acceptance are migration requirements. Do not treat identical stage names or created files as identical output, and do not promise that two AI generations will be word-for-word or frame-for-frame identical.
 
-## 先定位进度与画布
+## Locate progress and canvases first
 
-1. 确认当前项目、用户本次目标、已有输入与已确认结果。已有完整定稿剧本时，先按初始化步骤原样存入剧本总画布的正式节点，再进入基础资产或目标集制作，不倒推虚构小说、事件表或骨架；续作从首个未确认阶段继续。
-2. 先读 [项目初始化与归档](references/projectSetup.md) 和 [画布执行](references/canvasOperations.md)，核实工具、文件位置和当前节点。沿用已确认配置，只补影响当前步骤的缺项。
-3. 所有画布位于**用户选择的项目工作区**，不是技能安装目录。默认结构如下；已有项目可沿用用户确认的文件夹与名称，但仍保持一个剧本总画布、一个资产总画布、每集一个制作画布。
+1. Confirm the current project, the user's goal for this session, existing inputs, and confirmed results. When a complete final script already exists, first store it verbatim in the formal nodes of the main script canvas according to the initialization steps, then proceed to base assets or the target episode production; do not reverse-engineer a fictional novel, event table, or skeleton. For a continuation, resume from the first unconfirmed stage.
+2. Read [project initialization and archiving](references/projectSetup.md) and [canvas execution](references/canvasOperations.md) first, and verify tools, file locations, and current nodes. Reuse confirmed configuration and add only the gaps that affect the current step.
+3. All canvases live in the **project workspace chosen by the user**, not in the skill installation directory. The default structure is below; an existing project may reuse folders and names the user has confirmed, but still keeps one main script canvas, one main asset canvas, and one production canvas per episode.
 
 ```text
 项目工作区/
@@ -33,70 +33,70 @@ metadata:
       └─ …
 ```
 
-| 画布 | 唯一正式内容 |
+| Canvas | Sole formal content |
 | --- | --- |
-| 剧本 | 项目配置、来源索引、章节事件、故事骨架与分集大纲、改编策略、各集正式剧本、画布路径索引 |
-| 资产 | 全剧基础与衍生资产、父子关系、视觉设定、提示词、已选图片、使用集数 |
-| 第 N 集 | 本集剧本来源/工作快照、导演规划、分镜表、参考素材节点、分镜图、视频、选用与交付记录 |
+| Script | Project configuration, source index, chapter events, story skeleton and per-episode outline, adaptation strategy, formal scripts for each episode, canvas path index |
+| Assets | Series-wide base and derived assets, parent-child relationships, visual settings, prompts, selected images, episodes used |
+| Episode N | Script source/working snapshot for this episode, director plan, storyboard table, reference media nodes, storyboard images, video, selection and delivery records |
 
-分集画布里的图片是同一资产文件的本地引用，不是另一套正式资产库。跨画布不能直接连边；先切换读取真实资产输出，再在本集建立引用节点。素材文件保留宿主返回的位置，不能为了整理画布文件夹而搬动 `assets/` 中的生成结果。
+Images in an episode canvas are local references to the same asset files, not a second formal asset library. Cross-canvas edges are not allowed; switch to read the real asset output first, then create reference nodes in this episode. Media files keep their host-returned locations; do not move generation results under `assets/` just to tidy the canvas folder.
 
-当前 `addCanvas` 没有目录参数。必须按 [画布归档办法](references/canvasOperations.md#画布创建与归档) 完成文件树归位、重新发现真实路径/ID后再填入成果，不能把所有画布留在根目录便宣布归档完成。
+The current `addCanvas` has no directory parameter. You must complete file-tree placement and rediscover real paths/IDs through the [canvas archiving method](references/canvasOperations.md#画布创建与归档) before filling in outputs; do not leave all canvases in the root directory and declare archiving complete.
 
-## 主流程与确认关口
+## Main flow and confirmation gates
 
-每行是独立阶段，执行前读取该行 reference 及其指定的知识。已有明确确认的产出可复用并记录来源；“跳过”必须有适用理由和用户明确选择。项目不涉及原著改编时，章节事件、骨架或策略可按已有输入缩短或跳过，不能凭空补造经历。
+Each row is an independent stage; read that row's reference and its specified knowledge before executing. Outputs that already have explicit confirmation may be reused with their source recorded; "skip" requires an applicable reason and an explicit user choice. When the project does not involve adapting a source work, chapter events, the skeleton, or the strategy may be shortened or skipped according to existing inputs, but do not invent experiences.
 
-| 步骤 | 子流程 | 成果落点与本次需要确认的结果 |
+| Step | Sub-workflow | Where the output lands and what must be confirmed this time |
 | --- | --- | --- |
-| 0 | [项目初始化](references/projectSetup.md) | 剧本画布：项目配置、范围、文件夹与画布索引 |
-| 1 | [来源与章节事件](references/sourceEvents.md) | 剧本画布：实际章节与事件表；确认来源覆盖与事实 |
-| 2 | [故事骨架](references/storySkeleton.md) | 剧本画布：故事核、人物弧、分集大纲、删减记录；确认分集方案 |
-| 3 | [改编策略](references/adaptationStrategy.md) | 剧本画布：改编原则与边界；确认取舍 |
-| 4 | [逐集剧本](references/episodeScript.md) | 剧本画布：本集完整剧本；默认一集一确认，再决定续写哪集 |
-| 5 | [基础资产提取](references/baseAssets.md) | 资产画布：角色/场景/道具及出场集；确认复用、新建与视觉设定 |
-| 6 | [资产图片制作](references/generateAssets.md) | 资产画布：基础资产提示词与图片；先确认生成方案，再确认采用图片 |
-| 7 | [导演规划](references/directorPlan.md) | 当前集画布：分场、台词统计、情绪、过渡与注意事项 |
-| 8 | [衍生资产分析](references/deriveAssets.md) | 资产画布：本集衍生清单与父资产；确认全部、部分、调整或跳过 |
-| 9 | [资产图片制作](references/generateAssets.md) | 资产画布：已选衍生图片；无衍生需求时明确记录跳过 |
-| 10 | [分镜表](references/storyboardTable.md) | 当前集画布：场→片段→镜头、真实资产映射及检查结果 |
-| 11 | [分镜面板落点](references/storyboardPanel.md) | 当前集画布：按实际模式建立文本、参考、图像/视频节点；确认数量、时长与连线 |
-| 12 | [分镜图片](references/storyboardImages.md) | 当前集画布：首帧模式的分镜图；纯文本多参模式可跳过，须记录原因 |
-| 13 | [视频与交付](references/videoProduction.md) | 当前集画布：视频提示词/配置 → 生成结果 → 选用与交付，三个独立确认关口 |
+| 0 | [Project initialization](references/projectSetup.md) | Script canvas: project configuration, scope, folders, and canvas index |
+| 1 | [Source and chapter events](references/sourceEvents.md) | Script canvas: actual chapters and event table; confirm source coverage and facts |
+| 2 | [Story skeleton](references/storySkeleton.md) | Script canvas: story core, character arcs, per-episode outline, cut records; confirm the episode plan |
+| 3 | [Adaptation strategy](references/adaptationStrategy.md) | Script canvas: adaptation principles and boundaries; confirm trade-offs |
+| 4 | [Episode scripts](references/episodeScript.md) | Script canvas: the complete script for this episode; by default confirm one episode at a time, then decide which episode to write next |
+| 5 | [Base asset extraction](references/baseAssets.md) | Asset canvas: characters/scenes/props and the episodes they appear in; confirm reuse, new assets, and visual settings |
+| 6 | [Asset image production](references/generateAssets.md) | Asset canvas: base asset prompts and images; confirm the generation plan first, then confirm the adopted images |
+| 7 | [Director plan](references/directorPlan.md) | Current episode canvas: scene breakdown, dialogue counts, emotion, transitions, and notes |
+| 8 | [Derived asset analysis](references/deriveAssets.md) | Asset canvas: this episode's derived list and parent assets; confirm all, some, adjust, or skip |
+| 9 | [Asset image production](references/generateAssets.md) | Asset canvas: selected derived images; if no derived assets are needed, record the skip explicitly |
+| 10 | [Storyboard table](references/storyboardTable.md) | Current episode canvas: scene→segment→shot, real asset mapping, and check results |
+| 11 | [Storyboard panel placement](references/storyboardPanel.md) | Current episode canvas: create text, reference, image/video nodes according to the actual mode; confirm count, duration, and connections |
+| 12 | [Storyboard images](references/storyboardImages.md) | Current episode canvas: storyboard images for the first-frame mode; pure-text multi-reference mode may skip, with the reason recorded |
+| 13 | [Video and delivery](references/videoProduction.md) | Current episode canvas: video prompts/configuration → generation results → selection and delivery, three independent confirmation gates |
 
-第 7–13 步每集循环。完成本集后让用户选择继续哪集；不要把“一集完成”理解为全剧已完成。基础资产可按已确认的剧本分批补齐，跨集仍在同一资产画布维护。
+Steps 7–13 repeat for each episode. After finishing this episode, let the user choose which episode to continue with; do not interpret "one episode finished" as the whole series being finished. Base assets may be completed in batches as the confirmed script requires, and are still maintained in the same asset canvas across episodes.
 
-## 知识如何随流程使用
+## How knowledge is used along the flow
 
-| 工作内容 | 必须读取的知识 | 必须落实的成果 |
+| Work | Knowledge that must be read | Output that must be implemented |
 | --- | --- | --- |
-| 故事骨架、改编、逐集剧本 | [编剧方法](references/knowledge/scriptCraft.md) + [叙事类型](references/knowledge/narrativeGenres.md) 中本项目类型 | 剧本画布：人物欲望与阻碍、人物弧、情绪推进、信息释放、反转/伏笔及具体改编取舍 |
-| 基础/衍生资产设计与提示词 | [资产设计](references/knowledge/assetDesign.md) + [美术风格](references/knowledge/visualStyles.md) 中所选风格 | 资产画布：角色识别锚点、场景空间与色光、道具结构、变体差异、可执行提示词和采用版本 |
-| 导演规划与分镜 | [镜头设计](references/knowledge/shotCraft.md) + 本项目叙事类型；涉及视觉表达时读取所选美术风格 | 本集画布：镜头意图、信息可见范围、站位视轴、节奏和连续性，落入导演规划及具体镜头 |
-| 分镜图提示词与验收 | [图像提示词](references/knowledge/imagePromptCraft.md) + 所选美术风格 | 本集画布：首帧状态、景别/朝向、实际参考映射、适配模型的提示词与检查结果 |
-| 视频提示词与验收 | [视频提示词](references/knowledge/videoPromptCraft.md) + 所选美术风格的视频表现方法 | 本集画布：按所选模式编写的时序/动作/声音、真实参考绑定、动态连续性与逐段验收 |
+| Story skeleton, adaptation, episode scripts | [Screenwriting methods](references/knowledge/scriptCraft.md) + this project's genre in [narrative genres](references/knowledge/narrativeGenres.md) | Script canvas: character desire and obstacles, character arcs, emotional progression, information release, reversals/setups, and specific adaptation trade-offs |
+| Base/derived asset design and prompts | [Asset design](references/knowledge/assetDesign.md) + the chosen style in [art styles](references/knowledge/visualStyles.md) | Asset canvas: character recognition anchors, scene space and color/light, prop structure, variant differences, executable prompts, and adopted versions |
+| Director plan and storyboard | [Shot design](references/knowledge/shotCraft.md) + this project's narrative genre; when visual expression is involved, read the chosen art style | Episode canvas: shot intent, visible information range, blocking and axis, rhythm, and continuity, carried into the director plan and specific shots |
+| Storyboard image prompts and acceptance | [Image prompts](references/knowledge/imagePromptCraft.md) + the chosen art style | Episode canvas: first-frame state, shot size/orientation, real reference mapping, model-adapted prompts, and check results |
+| Video prompts and acceptance | [Video prompts](references/knowledge/videoPromptCraft.md) + the chosen art style's video expression methods | Episode canvas: timing/action/sound written for the chosen mode, real reference binding, dynamic continuity, and segment-by-segment acceptance |
 
-叙事类型决定如何组织信息、情绪和镜头，美术风格决定形态、材质、色光和表现方式，两者独立选择，不把“悬疑”当画风或把“黏土”当剧情类型。用户已有明确选择就沿用；未选择时依据内容提出有理由的方案，确认后写入项目配置。
+Narrative genre determines how information, emotion, and shots are organized; art style determines form, material, color/light, and expression. The two are chosen independently; do not treat "suspense" as an art style or "clay" as a plot genre. If the user has already made an explicit choice, use it; if not, propose a reasoned plan based on the content, and write it into the project configuration after confirmation.
 
-知识不是额外的剧情授权。编剧阶段可在用户允许的改编范围内使用结构与反转方法；剧本定稿后，类型技法只指导已确认事件的表现，不得新增红鲱鱼、改结局、交换事件顺序或自行加戏。风格示例也不能覆盖已确认角色身份、世界观和参考图。
+Knowledge is not additional plot authority. During the screenwriting stage, structural and reversal methods may be used within the adaptation scope the user permits; once the script is final, genre techniques only guide the presentation of confirmed events, and must not add red herrings, change the ending, swap event order, or add scenes on their own. Style examples also cannot override confirmed character identity, world setting, and reference images.
 
-通用方法、类型特例和历史模型模板冲突时，先满足用户已确认内容及当前工具真实能力，再采用匹配本项目的方法。旧版单线快节奏、固定镜长、肤色/身高模板等不强套所有项目；商业短剧、群像、留白和特殊变体的适用条件见各知识文件。
+When general methods, genre exceptions, and legacy model templates conflict, satisfy the user's confirmed content and the current tools' real capabilities first, then adopt the method that matches this project. Legacy single-line fast pacing, fixed shot lengths, skin-tone/height templates, and similar items are not forced onto every project; see each knowledge file for the applicable conditions of commercial short drama, ensemble casts, negative space, and special variants.
 
-每次只把**本项目实际采用的方法及结果**写入对应画布：例如本场隐藏哪条线索、角色为何保持侧身、场景主光从哪来、父图哪些特征不变。不要把整本知识文档复制成节点，也不要仅记录“已参考某技能”而没有可审阅的制作决策。
+Each time, write only the **methods and results actually used by this project** into the corresponding canvas: for example, which clue is hidden in this scene, why a character stays turned sideways, where the key light in a scene comes from, which features of the parent image remain unchanged. Do not copy an entire knowledge document into nodes, and do not record only "referenced a certain skill" without a reviewable production decision.
 
-## 每一步如何确认
+## How to confirm each step
 
-- 先把本阶段完整可审阅结果写入画布，通过工具回读确认已保存；文本较长可按章节、集、场拆节点，不截断正式内容。用 `fitCanvas` 展示本次结果。
-- 在当前画布的「阶段记录」文本节点写明阶段/集号、输入版本、产出节点 ID、检查结果、状态与待决策项。状态区分 `草稿`、`待确认`、`已确认`、`生成中`、`失败`、`待复核`、`已跳过`。
-- 展示画布名称及相对路径、成果摘要、具体问题、下一步内容。用可用的 `askUser` 让用户选择“确认进入下一步 / 修改指定项 / 重做当前步”；没有提问工具时在对话中提问并等待。用户回复之前结束本阶段，不提前创建下阶段制作节点或触发媒体生成。
-- 用户答复后记录其决定。只修改用户指定项，回读修订结果再确认；不要把检查通过、提问取消、跳过问答、超时或沉默视为批准。“继续”只推进当前待确认的下一阶段。
-- 用户已经明确确认的配置、资产或具体生成批次继续有效，不重复索取同一授权。若用户明确授权多集同阶段批次，可以按该范围执行并集中展示；没有这种授权时仍逐集确认，不把整项目目标当作全流程放行。
-- 生成方案应包含实际模型/模式、对象与数量、提示词、参考、时长/画幅/分辨率及已知费用；未知费用标明未知。仅在当前批次范围得到确认后调用生成。失败后先核对真实状态，额外候选、改模型或收费重试不得超出已确认范围。
+- First write this stage's complete, reviewable result into the canvas, and read it back through tools to confirm it was saved; long text may be split into nodes by chapter, episode, or scene, but formal content must not be truncated. Use `fitCanvas` to show this result.
+- In the current canvas's "Stage record" text node, write the stage/episode number, input version, output node IDs, check results, status, and pending decisions. Status distinguishes `draft`, `pending confirmation`, `confirmed`, `generating`, `failed`, `pending review`, and `skipped`.
+- Show the canvas name and relative path, output summary, specific issues, and next-step content. Use the available `askUser` to let the user choose "confirm and move to the next step / modify specified items / redo the current step"; when there is no question tool, ask in the conversation and wait. End this stage before the user replies; do not create next-stage production nodes or trigger media generation early.
+- After the user answers, record their decision. Modify only the items the user specified, read back the revised result, and confirm again; do not treat a passed check, a cancelled question, a skipped Q&A, a timeout, or silence as approval. "Continue" advances only the next stage currently awaiting confirmation.
+- Configuration, assets, or specific generation batches the user has explicitly confirmed remain valid; do not ask for the same authorization again. If the user explicitly authorizes batching the same stage across multiple episodes, execute within that scope and present the results together; without such authorization, still confirm episode by episode, and do not treat the whole-project goal as approval for the entire flow.
+- A generation plan should include the actual model/mode, objects and counts, prompts, references, duration/aspect ratio/resolution, and known costs; mark unknown costs as unknown. Call generation only after the current batch scope is confirmed. After a failure, verify the real status first; extra candidates, model changes, or billable retries must not exceed the confirmed scope.
 
-## 续作、修改与失败
+## Continuations, revisions, and failures
 
-每次续作以画布内容及用户确认记录为准，不只依赖聊天记忆。已有结果缺少确认时，先展示已有结果补确认，不重新生成。
+For every continuation, rely on canvas content and the user's confirmation records, not chat memory alone. When existing results lack confirmation, show the existing results and obtain confirmation first; do not regenerate.
 
-改动上游后标出实际受影响的下游：剧本变化检查本集导演/分镜/视频，资产版本变化检查引用该资产的分镜/视频。将它们标为待复核，保留原成果与选用记录，不自动全剧重做。未受影响的确认继续有效。
+After changing upstream content, mark the actually affected downstream work: script changes call for checking this episode's director plan/storyboard/video, and asset version changes call for checking storyboards/videos that reference that asset. Mark them as pending review, keep the original output and selection records, and do not automatically redo the whole series. Confirmations that are unaffected remain valid.
 
-来源缺失、目录未归位、工具缺失或写入失败时，说明具体未完成项和恢复步骤。不得将聊天文本、空节点、假文件路径、旧输出或任务已启动包装成阶段完成。只处理用户本次要求的范围；仅咨询或编辑技能时不创建制作项目。
+When sources are missing, directories are not placed, tools are missing, or writes fail, state the specific unfinished items and recovery steps. Do not package chat text, empty nodes, fake file paths, old outputs, or started tasks as a completed stage. Handle only the scope the user requested this time; when only consulting or editing the skill, do not create a production project.

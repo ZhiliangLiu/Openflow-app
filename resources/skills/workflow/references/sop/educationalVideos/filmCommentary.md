@@ -1,128 +1,128 @@
-# 影视解说
+# Film and TV commentary
 
-**用别人的作品讲自己的判断。** 成立的前提是增量：观众看完得到的是你的分析，不是一个更省时间的剧情梗概。判据：把原片画面全部换成剧照和示意，这条解说还成立吗？
+**Use someone else's work to make your own argument.** The premise is added value: what the audience gets after watching is your analysis, not a more time-efficient plot summary. Test: if every frame of the original were replaced with stills and diagrams, would this commentary still hold up?
 
-## 一、适用 / 不适用
+## 1. Applicable / not applicable
 
-- 适用：电影、剧集、纪录片、综艺的评论、主题分析、人物分析、手法拆解、对照解读；有明确观点、需要论证。
-- 不适用：纯剪辑混剪、名场面合集 → `gamingAndAnime/fanEdit.md`；讲一个知识原理 → `scienceExplainer.md`；原创故事 → `shortDrama/`。
-- **前提**：必须有独立观点（能写出"我认为这部片子在讲 X"），不把整条做成流水账式的剧情速看。
+- Applicable: reviews, thematic analysis, character analysis, technique breakdowns, and comparative readings of films, series, documentaries, and variety shows; requires a clear viewpoint and argumentation.
+- Not applicable: pure editing mashups or famous-scene compilations → `gamingAndAnime/fanEdit.md`; explaining a knowledge principle → `scienceExplainer.md`; original stories → `shortDrama/`.
+- **Precondition**: there must be an independent viewpoint (you can write "I think this film is about X"); do not turn the whole piece into a chronological plot recap.
 
-## 二、开工必问
+## 2. Must-ask before starting
 
-一次一个，每个给两个具体选项。
+One at a time, each with two concrete options.
 
-1. **你要说的那句判断是什么？** "'这是一部关于体面的失败的电影'，还是'它的剪辑在骗观众'？"——没有判断就只是梗概。
-2. **讲全片还是拆一个段落？**——拆一场戏的深度与说服力往往更好。
-3. **画面用什么？** "只用剧照、关系图和自制示意画面（A 级），还是穿插原片片段举例（B 级）？"
-4. **做多长？** "3 分钟短版，还是 8–10 分钟中长版？"
-5. **要不要出镜？**——决定做不做解说人板。
+1. **What is the judgment you want to make?** "'This is a film about the failure of dignity', or 'its editing is deceiving the audience'?"—without a judgment, it is only a summary.
+2. **Cover the whole film or break down one passage?**—breaking down one scene is often deeper and more persuasive.
+3. **What visuals will you use?** "Only stills, relationship diagrams, and original diagrams (A-tier), or intercut clips from the original as examples (B-tier)?"
+4. **How long?** "A 3-minute short version, or an 8–10 minute medium-long version?"
+5. **Will you appear on camera?**—this determines whether to make a commentator board.
 
-"你看着办"就落：拆一场戏、A 级素材（剧照 + 示意图 + 自制重演）、3 分钟、出镜讲，说明可推翻；判断句问不出来，给两个角度让他挑。
+If they say "你看着办" ("you decide"), settle on: break down one scene, A-tier material (stills + diagrams + original reenactments), 3 minutes, on-camera commentary, and explain that it can be overridden; if the judgment sentence cannot be elicited, give two angles to choose from.
 
-## 三、规格
+## 3. Specifications
 
-| 项 | 出发值 | 备注 |
+| Item | Starting value | Notes |
 |---|---|---|
-| 时长 | 1–10 分钟 | 短版 1–3 分钟、中长版 5–10 分钟，选一个 |
-| 分析占比 | ≥ 55% | 分析时长必须超过复述时长 |
-| 剧情复述占比 | ≤ 20% | 只留因果节点（谁要什么、被什么挡住、结果如何） |
-| 原片画面 | 只用于举例论证 | 不作连续剧情复述，看完仍想看原片 |
-| 署名 | 片名、年份、导演或主创 | 开头 3 秒内或结尾 |
+| Duration | 1–10 minutes | Short 1–3 minutes, medium-long 5–10 minutes; choose one |
+| Analysis proportion | ≥ 55% | Analysis time must exceed recap time |
+| Plot recap proportion | ≤ 20% | Keep only causal nodes (who wants what, what blocks them, what results) |
+| Original footage | Only for examples and argumentation | Not for continuous plot recap; the audience should still want to watch the original |
+| Attribution | Title, year, director or key creator | Within the first 3 seconds or at the end |
 
-## 四、结构
+## 4. Structure
 
-3 分钟基准；长版加分析层，不加剧情层：
+3-minute baseline; longer versions add analysis layers, not plot layers:
 
-| 段落 | 时长 | 占比 | 这一段要完成什么 |
+| Section | Duration | Proportion | What this section must accomplish |
 |---|---|---|---|
-| 判断钩子 | 0–9 秒 | 0–5% | 一句可争论的判断或一个反问；先给观点 |
-| 定位 | 9–18 秒 | 5–10% | 片名、年份、谁拍的，加一句"为什么现在讲它" |
-| 剧情骨架 | 18–54 秒 | 10–30% | 只留因果节点，不逐场讲 |
-| 分析一 | 54–108 秒 | 30–60% | 论点 + 证据（一场戏、一个镜头、一句台词）+ 你的解释 |
-| 分析二 | 108–153 秒 | 60–85% | 第二个角度，与分析一递进不并列 |
-| 反方与边界 | 153–171 秒 | 85–95% | 承认另一种看法，说明你为什么不同意 |
-| 结论 | 171–180 秒 | 95–100% | 回到开头的判断，给"值得看 / 不值得看"和一个理由 |
+| Judgment hook | 0–9 s | 0–5% | One arguable judgment or one rhetorical question; give the viewpoint first |
+| Positioning | 9–18 s | 5–10% | Title, year, who made it, plus one line on "why talk about it now" |
+| Plot skeleton | 18–54 s | 10–30% | Keep only causal nodes; do not go scene by scene |
+| Analysis one | 54–108 s | 30–60% | Argument + evidence (one scene, one shot, one line) + your explanation |
+| Analysis two | 108–153 s | 60–85% | A second angle that builds on analysis one rather than sitting beside it |
+| Counterargument and limits | 153–171 s | 85–95% | Acknowledge another view and explain why you disagree |
+| Conclusion | 171–180 s | 95–100% | Return to the opening judgment; give "worth watching / not worth watching" and one reason |
 
-比例铁律：剧情骨架 ≤ 36 秒；两段分析合计 ≥ 99 秒。做不到，就砍剧情或改成拆一场戏。
+Iron rules for proportions: plot skeleton ≤ 36 seconds; the two analysis sections together ≥ 99 seconds. If you cannot do that, cut plot or switch to breaking down one scene.
 
-## 五、资产清单
+## 5. Asset list
 
-| 资产 | 要不要 | 必须做板 | 说明 |
+| Asset | Needed? | Board required? | Notes |
 |---|---|---|---|
-| 解说人 | 出镜就要 | 是（角色板） | 真人实拍；数字解说人做原创形象板 |
-| 原片素材 | B 级才用 | 否 | 只用于举例论证 |
-| 剧照 / 海报 | A 级主力 | 否 | 关键剧照 |
-| 示意图 / 关系图 | 必须 | 图形规范 | 用图讲结构，替代大段原片 |
-| 重演 / 空镜 | 建议 | 视情况 | 自制的关键场面，是 A 级的核心替代物；不复刻原片的角色、服装、标志画面 |
-| 引用文字卡 | 必须 | 图形规范 | 原片台词、影评引文与自己的话样式能区分 |
+| Commentator | Required if on camera | Yes (character board) | Live-action real person; for a digital commentator, make an original character board |
+| Original footage | Only for B-tier | No | Only for examples and argumentation |
+| Stills / posters | A-tier main material | No | Key stills |
+| Diagrams / relationship charts | Required | Graphic standards | Use graphics to explain structure and replace long stretches of original footage |
+| Reenactment / B-roll | Recommended | Depends | Self-made key scenes are A-tier's core substitute; do not replicate the original's characters, costumes, or iconic shots |
+| Quoted text cards | Required | Graphic standards | Original dialogue, review quotations, and your own words must be visually distinguishable |
 
-## 六、方法论调用
+## 6. Methodology calls
 
-以下文件都在 `references/methods/`。
+The following files are all under `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How this category uses it |
 |---|---|---|
-| S1 | [脚本与口播](../../methods/scriptsAndNarration.md) 一、二、三、四、八 | 产出论点—证据表：每个论点配一个具体场面 + 一句台词或一个镜头；写不出证据的论点删掉 |
-| S2–S3 | [资产设计](../../methods/assetDesign.md) 一、三、四 | 先做示意图与关系图，再定出镜与重演；重演角色用原创设计 |
-| S4 | [分段与装配](../../methods/segmentationAndAssembly.md) 四；[表演与动作](../../methods/actingAndMovement.md) 五、六；[镜头设计](../../methods/shotDesign.md) 一 | 出镜段一个论点一镜，每镜 2–5 个微动作（抬眼、倾身、手势），避免一张脸念稿；锁脸、锁衣着、锁背景 |
-| S5 | [画布与交付](../../methods/canvasAndDelivery.md) 三 | 出镜段与重演段先出；原片段落最后剪，方便逐段替换或删 |
-| S6 | [声音](../../methods/sound.md) 九；[脚本与口播](../../methods/scriptsAndNarration.md) 四、六 | 解说每秒 4–5 字；引用台词与自己的话字幕样式不同 |
+| S1 | [Script and narration](../../methods/scriptsAndNarration.md) 1, 2, 3, 4, 8 | Produce an argument-evidence table: each argument gets one concrete scene + one line of dialogue or one shot; delete arguments without evidence |
+| S2–S3 | [Asset design](../../methods/assetDesign.md) 1, 3, 4 | Make diagrams and relationship charts first, then decide on-camera and reenactment; use original designs for reenactment characters |
+| S4 | [Segmentation and assembly](../../methods/segmentationAndAssembly.md) 4; [Performance and action](../../methods/actingAndMovement.md) 5, 6; [Shot design](../../methods/shotDesign.md) 1 | One argument per on-camera shot, each with 2–5 micro-actions (looking up, leaning in, gestures), avoiding a face reading a script; lock face, clothing, and background |
+| S5 | [Canvas and delivery](../../methods/canvasAndDelivery.md) 3 | Produce on-camera and reenactment sections first; edit original-footage passages last so they can be replaced or cut segment by segment |
+| S6 | [Sound](../../methods/sound.md) 9; [Script and narration](../../methods/scriptsAndNarration.md) 4, 6 | Commentary at 4–5 characters per second; quoted dialogue and your own words use different subtitle styles |
 
-本类目用不上：故事与剧作。
+Not used in this category: story and screenwriting.
 
-## 七、制作流程
+## 7. Production flow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 定判断句、时长与素材等级（A 级或 B 级） | 规格 + 素材等级 |
-| S1 | 论点—证据表 → 解说稿 | 证据表 + 解说稿 |
-| S2 | 剧照、原片引用段、示意图、重演需求盘点 | 素材表 |
-| S3 | 示意图、关系图、解说人板 | 已采用资产 |
-| S4 | 出镜段与重演段提示词；原片只挑能证明那一句的几秒 | 分镜提示词 |
-| S5 | 出镜、重演、图形、原片引用拼接 | 粗剪 |
-| S6 | 解说、字幕、混音 | 混音版 |
-| S7 | 第八节清单 + 替代性自测（问一个没看过原片的人：看完还想看原片吗？） | 成片 |
+| S0 | Decide the judgment sentence, duration, and material tier (A or B) | Specifications + material tier |
+| S1 | Argument-evidence table → commentary script | Evidence table + commentary script |
+| S2 | Inventory stills, original-footage passages, diagrams, and reenactment needs | Material table |
+| S3 | Diagrams, relationship charts, commentator board | Adopted assets |
+| S4 | Prompts for on-camera and reenactment sections; pick only the few seconds of original footage that prove that line | Storyboard prompts |
+| S5 | Assemble on-camera, reenactment, graphics, and original-footage quotations | Rough cut |
+| S6 | Commentary, subtitles, mixing | Mixed version |
+| S7 | Section 8 checklist + substitutability self-test (ask someone who has not seen the original: do they want to watch it after this?) | Final film |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 前 9 秒给出可争论的判断
-- [ ] 剧情骨架 ≤ 20%，分析 ≥ 55%
-- [ ] 每个论点都有具体证据
-- [ ] 原片只用于举例，不作连续复述
-- [ ] 去掉全部原片画面后仍成立；看完仍想看原片
-- [ ] 片名、年份已标注
-- [ ] 有反方与边界段
-- [ ] 引用台词与自己的话在字幕上能区分
+- [ ] The first 9 seconds give an arguable judgment
+- [ ] Plot skeleton ≤ 20%, analysis ≥ 55%
+- [ ] Every argument has concrete evidence
+- [ ] Original footage is used only as examples, not for continuous recap
+- [ ] The piece still holds with all original footage removed, and the audience still wants to watch the original
+- [ ] Title and year are stated
+- [ ] There is a counterargument and limits section
+- [ ] Quoted dialogue and your own words are distinguishable in the subtitles
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 做成了流水账速看 | 连续剪辑 + 剧情复述，没有观点增量 | 砍原片到只为例证；砍剧情到 20% 以下；补分析与重演 |
-| 像念百科 | 只有梗概与评价词 | 先写判断句再倒推证据；删掉"很精彩""很震撼" |
-| 中段弃看 | 剧情段太长 | 压到因果节点，分析提前 |
-| 被指带节奏 | 没有反方段 | 补反方：写清另一种合理解释与你的反驳 |
-| A 级方案撑不起来 | 没有重演，示意图太薄 | 补关系图与时间线，加自制关键场面；仍不够就缩成拆一场戏 |
-| 重演镜复刻了原片的角色和布景 | 想做得像 | 重演只取动作与情境，角色与布景原创 |
-| 结论只有"推荐"两个字 | 没给理由 | 结论段给一个理由，并说给谁看 |
+| Becomes a chronological recap | Continuous editing + plot retelling, with no added viewpoint | Cut original footage down to examples only; cut plot below 20%; add analysis and reenactment |
+| Sounds like reading an encyclopedia | Only summary and evaluative adjectives | Write the judgment sentence first, then work backward to evidence; delete "brilliant" and "stunning" |
+| Viewers drop off in the middle | The plot section is too long | Compress to causal nodes; move analysis earlier |
+| Accused of manipulating opinion | No counterargument section | Add the counterargument: state another reasonable interpretation and your rebuttal |
+| The A-tier plan cannot hold up | No reenactment; diagrams too thin | Add relationship charts and timelines, and self-made key scenes; if still insufficient, shrink to breaking down one scene |
+| Reenactment shots replicate the original's characters and sets | Wanting it to look the same | Take only the action and situation for reenactment; make characters and sets original |
+| The conclusion is only the word "recommended" | No reason given | Give one reason in the conclusion and say who should watch it |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写；片名用《某片》代替。
+The example only demonstrates usage; it is not a template, and project content is written according to the actual case; the film title is replaced with "a certain film".
 
-- 需求："想讲一部家庭片，我觉得它拍得特别狠，但不是那种吵架戏。"
-- 落值：拆全片的一个主题；A 级素材（不引用原片，只用官方剧照、自绘关系图、原创重演）；3 分钟；出镜讲。
-- 判断句："这部片最狠的不是吵架，是每次吵完都有人默默去洗碗。"
+- Request: "I want to talk about a family film. I think it is brutally made, but not through argument scenes."
+- Settled values: break down one theme across the whole film; A-tier material (no original footage, only official stills, self-drawn relationship charts, original reenactments); 3 minutes; on-camera commentary.
+- Judgment sentence: "The cruelest thing about this film is not the arguments; it is that after every argument, someone quietly goes to wash the dishes."
 
-论点—证据表（S1 的产物）：
+Argument-evidence table (S1 output):
 
-| 论点 | 证据 | 素材怎么做 |
+| Argument | Evidence | How to make the material |
 |---|---|---|
-| 洗碗是这家人唯一的和解方式 | 三场吵架后，都是不同的人去洗碗 | 官方剧照三张 + 自绘"谁在什么时候洗碗"时间线 |
-| 最后一次没人洗碗，才是真正的崩塌 | 结尾那场饭后，碗一直摆在桌上 | 原创重演：一张原创厨房里，一叠没洗的碗在灯下放了一夜（生成，不复刻原片角色与布景） |
-| 反方：有人认为这是在美化忍耐 | 片中母亲的一句台词 | 引用文字卡，标明出处 |
+| Washing dishes is this family's only way of reconciling | After three arguments, a different person goes to wash the dishes each time | Three official stills + a self-drawn "who washes dishes when" timeline |
+| The real collapse is that no one washes the dishes the last time | After the final meal, the dishes stay on the table | Original reenactment: in an original kitchen, a stack of unwashed dishes sits under the light all night (generated, without replicating the original's characters or sets) |
+| Counterargument: some see this as glorifying endurance | One line from the mother in the film | Quoted text card with the source stated |
 
-时长控制：剧情骨架 18–54 秒只讲"一家四口、三次吵架、一次没人洗碗"；分析段从 54 秒到 153 秒。
+Duration control: the plot skeleton from 18–54 seconds covers only "a family of four, three arguments, one time no one washes the dishes"; the analysis runs from 54 to 153 seconds.
 
-最容易错的一处：剧情骨架讲成逐场复述，超过 36 秒。只留因果节点，细节放进分析里当证据。
+The most common mistake: the plot skeleton becomes a scene-by-scene recap and exceeds 36 seconds. Keep only causal nodes; put details into the analysis as evidence.

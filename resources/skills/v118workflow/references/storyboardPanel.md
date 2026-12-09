@@ -1,54 +1,54 @@
-# 将分镜表落实为画布节点
+# Turning the storyboard table into canvas nodes
 
-输入是已确认分镜表，输出是当前集画布中的可核查制作单元；本阶段不启动图片或视频任务。
-具体节点工具和字段见 [canvasOperations.md](canvasOperations.md)，不能复制旧分镜面板 XML。
+The input is the confirmed storyboard table; the output is checkable production units in the current episode canvas. This stage does not start image or video tasks.
+For specific node tools and fields, see [canvasOperations.md](canvasOperations.md); do not copy legacy storyboard panel XML.
 
-## 前置条件
+## Prerequisites
 
-- 从当前集画布回读确认后的导演规划、分镜表及确认记录，例如 `画布/分集/第001集.json`。
-- 从 `画布/资产.json` 核对选用资产与真实图片，正式台词需要复核时回到 `画布/剧本.json`。
-- 读取实时模型与节点能力，确认当前采用文本多参或首帧路线；不按固定品牌强制选择。
-- 已确认的模型、参数与范围保持有效；路线变化须先说明对节点数量和输入的影响并确认。
-- 分镜含“待素材/待方案确认”项时，仅对用户已确认且依赖齐全的子集建立可执行单元，逐项保留原镜号/片段号；未解决项保留完整文字与缺口记录，不计为已完成面板。多参片段内任一必要镜头受阻时，整片段待处理，不能删掉该镜后生成其余镜头。
+- Read back the confirmed director plan, storyboard table, and confirmation records from the current episode canvas, for example `画布/分集/第001集.json`.
+- Verify selected assets and real images from `画布/资产.json`; when formal dialogue needs rechecking, return to `画布/剧本.json`.
+- Read the live model and node capabilities to confirm whether the text multi-reference route or the first-frame route is in use; do not force a choice based on a fixed brand.
+- Confirmed models, parameters, and scope remain valid; when the route changes, first explain its impact on node count and inputs and obtain confirmation.
+- When the storyboard contains "media pending/plan pending confirmation" items, create executable units only for the subset the user has confirmed and whose dependencies are complete, preserving the original shot/segment numbers item by item; keep unresolved items as complete text plus gap records, and do not count them as completed panels. When any necessary shot within a multi-reference segment is blocked, the whole segment is pending; do not delete that shot and generate the remaining shots.
 
-按路线读取知识再转节点：路线 A 读 [视频模式与模板](knowledge/videoPromptCraft.md) 的模式选择与共用约束，核实已确认片段能被当前模式承载；路线 B 完整读 [分镜图提示词与首帧知识](knowledge/imagePromptCraft.md)，据实际图像模型选中文段落或英文 JSON 正文模板。两条路线都用 [镜头知识](knowledge/shotCraft.md) 的空间与连续性核对承接；风格只取 [视觉风格](knowledge/visualStyles.md) 的已确认条目。本阶段只准备节点与说明，不因读到生成模板就启动任务。
+Read knowledge for the chosen route before converting to nodes: Route A reads the mode selection and shared constraints in [video modes and templates](knowledge/videoPromptCraft.md), and verifies that the confirmed segment can be carried by the current mode; Route B reads [storyboard image prompts and first-frame knowledge](knowledge/imagePromptCraft.md) in full, and selects the Chinese prose paragraph or English JSON body template according to the actual image model. Both routes use [shot knowledge](knowledge/shotCraft.md) to check continuity of space and action; for style, take only confirmed entries from [visual styles](knowledge/visualStyles.md). This stage only prepares nodes and notes; do not start tasks just because you read a generation template.
 
-## 路线 A：文本多参
+## Route A: text multi-reference
 
-1. 每个已确认片段建立一个视频制作单元，保持片段顺序和原定时长，不重新合并或拆分；模型/模式无法承载原多镜片段时返回分镜/模式确认，不能强制改成 Seedance 或删镜。
-2. 把该片段全部镜头文字、台词、音效和时序保存在可读说明中；不能用概述替换原分镜。
-3. 引用该片段的确认资产图，并按模型支持情况准备其他参考输入；不是每个资产都必须上传。
-4. 同场片段衔接采用确认分镜表的结束/开始状态；换场时不凭空附加连续动作。
-5. 不强制生成分镜图；只有用户明确选择且模型支持相应参考方式时才额外准备。
+1. Create one video production unit for each confirmed segment, keep segment order and the original duration, and do not merge or split them again; when the model/mode cannot carry the original multi-shot segment, return to storyboard/mode confirmation and do not force a switch to Seedance or delete shots.
+2. Keep all shot text, dialogue, sound effects, and timing of the segment in a readable note; do not replace the original storyboard with a summary.
+3. Reference the confirmed asset images for this segment and prepare other reference inputs according to model support; not every asset has to be uploaded.
+4. Use the confirmed storyboard table's ending/starting states for continuity between segments in the same scene; when the scene changes, do not attach continuous action out of nowhere.
+5. Do not force storyboard image generation; prepare them additionally only when the user explicitly chooses to and the model supports the corresponding reference method.
 
-## 路线 B：首帧
+## Route B: first frame
 
-1. 每个已确认镜头建立一个独立视频制作单元，镜号顺序和单镜时长与分镜表一致。
-2. 为该镜准备首帧图像节点：静态瞬间照原描述保留，连续动作取真实起始瞬间，不能把站立、凝视、冷笑等既有状态一律改成“即将发生”；视频说明保留完整动作过程。
-3. 复合景别如「远景→近景」取起始景别出首帧，不能直接把结果态画成首帧。
-4. 用图像知识中适用模型的完整模板写入提示词，逐项保留视觉主体、关键物件、空间关系、朝向、情绪及场景，绑定确认资产的实际图片输入。Nanobanana JSON 是 prompt 正文，不能把其中 role/shot/negative 等当节点工具参数。
-5. 只有当前模型支持首尾帧且用户选定该模式时才准备末帧；不默认每镜增加尾帧任务。
+1. Create one independent video production unit for each confirmed shot, with shot order and single-shot duration matching the storyboard table.
+2. Prepare a first-frame image node for that shot: keep static moments as originally described, take the real starting instant for continuous action, and do not turn existing states such as standing, staring, or sneering into "about to happen" across the board; the video note keeps the complete action process.
+3. For compound shot sizes such as "wide shot → close shot", take the starting shot size for the first frame; do not paint the result state as the first frame.
+4. Write the prompt with the complete template for the applicable model in the image knowledge, preserving visual subject, key objects, spatial relations, orientation, emotion, and scene item by item, and bind the actual image inputs of confirmed assets. Nanobanana JSON is the prompt body; do not treat its role/shot/negative fields as node tool parameters.
+5. Prepare a last frame only when the current model supports first and last frames and the user has chosen that mode; do not add a last-frame task for every shot by default.
 
-## 引用与提示词规则
+## Reference and prompt rules
 
-- 每个参考标记对应一个实际媒体输入，图片、视频或音频的编号以当前节点真实输入顺序为准；`@图N` 不是所有模型的通用语法。
-- 缺图时先修复输入或重新确认引用范围，不能删除某项图片后仍保留错位编号。
-- 同场人物站位和朝向沿确认分镜描述连续；必要变化必须有叙事或动作依据。
-- 分镜图提示词不承载台词和音效，但本单元的视频说明必须完整保留它们。
-- 场景图已承担的风格和光照保持一致，不额外引入冲突设定。
-- 输入节点与生成节点保持明确关系，避免把说明卡片误当成已配置生成任务。
+- Each reference marker corresponds to one actual media input; numbering of images, video, or audio follows the real input order of the current node; `@图N` is not universal syntax for all models.
+- When an image is missing, fix the input or reconfirm the reference scope first; do not delete an image and keep misaligned numbering.
+- Blocking and orientation of people in the same scene continue from the confirmed storyboard description; necessary changes must have a narrative or action basis.
+- Storyboard image prompts do not carry dialogue and sound effects, but the video note for this unit must preserve them completely.
+- Keep the style and lighting already carried by the scene image consistent; do not introduce conflicting settings.
+- Keep a clear relationship between input nodes and generation nodes, and avoid mistaking a note card for a configured generation task.
 
-## 可验产出
+## Verifiable output
 
-本集画布可见每个单元的镜号/片段号、原分镜文字、时长、路线、真实资产引用和待生成节点。
-文本多参的视频单元数量等于本次确认且依赖齐全的片段数；首帧路线的视频单元数量等于本次确认且依赖齐全的镜头行数。另列原计划总数和待处理数量；只有全部覆盖后，才与整集片段数/镜头行数相等。
-需要图片的单元具有可编辑提示词及真实参考输入；不需要图片的单元明确标识该选择。
-各单元的本集说明同时保存：模板/模式选择理由、首帧或末帧的语义判断、起始景别和状态、同场空间基准/变化、真实参考顺序及用途映射。完整原分镜与声音保留在可读说明；后续视频准备再写该模式的完整视频执行提示词。
-布局按阅读和制作顺序排列，资产仍保存在统一资产画布，不能建立第二份正式资产库。
+The episode canvas shows each unit's shot/segment number, original storyboard text, duration, route, real asset references, and nodes to be generated.
+For text multi-reference, the number of video units equals the number of segments confirmed this time with complete dependencies; for the first-frame route, the number of video units equals the number of confirmed shot rows with complete dependencies. Separately list the original planned total and the number pending; only when all are covered do they equal the whole episode's segment count/shot row count.
+Units that need images have editable prompts and real reference inputs; units that do not need images clearly mark that choice.
+Each unit's episode note also stores: template/mode selection rationale, semantic judgment of the first or last frame, starting shot size and state, spatial baseline/change within the scene, and real reference order and purpose mapping. Keep the complete original storyboard and sound in a readable note; video preparation later writes the complete executable video prompt for that mode.
+Arrange the layout in reading and production order; assets remain in the unified asset canvas, and do not create a second formal asset library.
 
-## 回读与确认
+## Read-back and confirmation
 
-回读实际节点，逐项核对数量、镜号/片段号、时长、参考顺序及工具字段是否已正确保存。
-展示当前集画布、采用路线和预计生成范围，等待用户确认制作单元与提示词。
-确认后记录状态并停止；需要分镜图时进入 [storyboardImages.md](storyboardImages.md)，否则进入视频准备。
-旧版面板残留字段和模式差异见 [sourceMap.md](sourceMap.md)。
+Read back the actual nodes and verify item by item whether counts, shot/segment numbers, durations, reference order, and tool fields were saved correctly.
+Show the current episode canvas, the route in use, and the estimated generation scope, and wait for the user to confirm production units and prompts.
+After confirmation, record the status and stop; if storyboard images are needed, proceed to [storyboardImages.md](storyboardImages.md); otherwise proceed to video preparation.
+See [sourceMap.md](sourceMap.md) for residual fields and mode differences of the legacy panel.

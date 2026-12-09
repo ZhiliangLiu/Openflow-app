@@ -1,277 +1,277 @@
-# 十一种画风与视觉规则
+# Eleven art styles and visual rules
 
-本文件把 v1.1.8 的风格前缀、美术提示词和导演视觉规则合为可执行知识。先读共通规则，再按已确认画风读取对应小节；资产具体设计与提示词模板见 [assetDesign.md](assetDesign.md)。不需要访问旧仓库、旧提示词服务或旧模型。
+This file combines v1.1.8's style prefixes, art prompts, and director visual rules into executable knowledge. Read the shared rules first, then read the corresponding section for the confirmed art style; for specific asset design and prompt templates, see [assetDesign.md](assetDesign.md). No access to the legacy repository, legacy prompt service, or legacy models is needed.
 
-## 先建立项目视觉约定
+## Establish project visual conventions first
 
-在 `画布/资产.json` 保存一份“项目视觉约定”，记录所选风格及以下决定，后续资产与各集引用同一版本。
+Save a "Project visual conventions" entry in `画布/资产.json` recording the chosen style and the decisions below; later assets and every episode reference the same version.
 
-| 维度 | 必须作出的决定 |
+| Dimension | Decisions that must be made |
 |---|---|
-| 叙事世界 | 年代、地域、现实或架空、科技水平；这些决定人物与物件能否出现 |
-| 表现媒介 | 手绘赛璐璐、平面色块、风格化三维、黏土定格或真人摄影，不混写互斥的渲染方式 |
-| 造型 | 人物比例与脸部辨识、线条粗细、轮廓语言、服装形制；不能给所有人套同一肤色、身高、脸型 |
-| 色彩 | 基底色、主要辅助色、少量强调色，以及关键段落的冷暖变化 |
-| 光影 | 主要光源类型、方向、软硬、明暗层次；角色设定照与剧情场景允许各有用途明确的打光 |
-| 材质 | 皮肤、头发、服装、建筑和道具如何体现该媒介，使用痕迹是否有故事依据 |
-| 构图与运动 | 空间层次、常用视角、镜头运动与人物动作的气质；具体镜头仍服从剧情 |
-| 清晰度与禁项 | 主体识别要求、是否采用细颗粒、避免的媒介混入、叠字或多余装饰 |
+| Narrative world | Era, region, realistic or fictional, technology level; these determine whether characters and objects can appear |
+| Medium | Hand-drawn cel, flat color blocks, stylized 3D, clay stop-motion, or live-action photography; do not mix mutually exclusive rendering methods |
+| Character design | Character proportions and facial recognizability, line weight, contour language, clothing forms; do not give everyone the same skin tone, height, or face shape |
+| Color | Base colors, main secondary colors, a small amount of accent color, and warm/cool shifts in key passages |
+| Light and shadow | Main light source type, direction, hardness, tonal layers; character reference sheets and plot scenes may each use lighting with a clear purpose |
+| Materials | How skin, hair, clothing, architecture, and props express the medium, and whether wear marks have a story basis |
+| Composition and movement | Spatial layers, common viewpoints, the character of camera movement and character action; specific shots still serve the plot |
+| Clarity and prohibitions | Subject recognition requirements, whether fine grain is used, media that must be avoided, overlaid text or unnecessary decoration |
 
-色值是配色参考，不是所有画面的固定像素；色温、焦段、光比是摄影或美术意图的表达，不是假定模型一定支持的精确参数。先写“左侧窗光照亮右侧墙面”等可见效果，再按需要补数字。肤色、发色、体型由角色设定和确认设计决定，不从风格色盘机械取值。
+Color values are palette references, not fixed pixels for every image; color temperature, focal length, and lighting ratio express photographic or artistic intent, not precise parameters the model is assumed to support. Write visible effects first, such as "window light on the left illuminates the wall on the right", then add numbers as needed. Skin tone, hair color, and body type are determined by character settings and confirmed designs; do not mechanically sample them from the style palette.
 
-同一地点保持主光源的世界位置、固定陈设和材质。反打时光源在画面中的左右关系可能变化，不能把“画面左侧亮”当作所有机位的恒定规律。时段、天气、开灯或转入另一空间导致的变化须有依据。
+Keep the world position of the main light source, fixed furnishings, and materials at the same location. In reverse shots, the left/right relationship of light within the frame may change; do not treat "the left side of the frame is bright" as a constant rule for all camera positions. Changes caused by time of day, weather, turning on lights, or moving into another space must have a basis.
 
-场景通常用前景框架、中景主体、后景延伸交代空间；扁平风用遮挡、大小和色块层次表达，不强加镜头虚化。资产图要清楚展示身份和结构，电影镜头才按叙事选择遮挡、景深与留白。
+Scenes usually establish space with a foreground frame, midground subject, and background extension; flat styles express it through occlusion, size, and color-block layers, without forcing lens blur. Asset images must show identity and structure clearly; cinematic shots then choose occlusion, depth of field, and negative space according to the narrative.
 
-正向提示词优先写可见对象和媒介特征；负向提示词只在当前模型支持时单独设置，否则改写为正向约束。禁止把“赛璐璐”同时放进正向与负向，或把真人摄影写成 PBR 引擎渲染。清晰主体不等于禁止所有颗粒和运动模糊：有意的胶片结构、镜头景深、视频动作拖影与失控噪点、失焦、全画面涂抹要区分。
+Positive prompts should prioritize visible objects and medium features; set negative prompts separately only when the current model supports them, otherwise rewrite them as positive constraints. Do not put "cel" in both positive and negative prompts, or describe live-action photography as PBR engine rendering. A clear subject does not mean banning all grain and motion blur: intentional film structure, lens depth of field, video motion trails, and uncontrolled noise, defocus, or full-frame smearing must be distinguished.
 
-旧模板中的禁现代元素、固定人物肤色身高、固定光位、必用某模型等条目不作为跨项目规则。以用户确认的世界设定、画风和当前模型能力为准。画面内有剧情作用的招牌、书信、屏幕文字可以保留；字幕、水印、标题卡等画外叠字仅在明确要求时出现。
+Items in the legacy templates such as banning modern elements, fixing character skin tone and height, fixing light positions, or requiring a certain model are not cross-project rules. Follow the user-confirmed world setting, art style, and current model capabilities. Signs, letters, and screen text that serve the plot may remain in frame; off-screen overlays such as subtitles, watermarks, and title cards appear only when explicitly requested.
 
-## 1. 90 年代日式动画 · `2D_90s_japanese_anime`
+## 1. 1990s Japanese anime · `2D_90s_japanese_anime`
 
-**媒介与造型**：手绘赛璐璐平涂，纤细流畅的轮廓线，均匀色面配少量清楚的阴影层。怀旧、日常、温柔的叙事感来自配色与观察，不靠全画面模糊或粗噪点。人物表情自然，避免无依据的大眼、幼化与夸张比例。
+**Medium and design**: Hand-drawn cel flat coloring, thin flowing contour lines, even color fields with a few clear shadow layers. The nostalgic, everyday, gentle narrative feel comes from the palette and observation, not from full-frame blur or coarse noise. Character expressions are natural; avoid unjustified large eyes, infantilization, and exaggerated proportions.
 
-**色盘**：暖黄 `#F5E6D0`、象牙白 `#F5F0E8` 作生活基底；粉 `#F4D5D5`、天空蓝 `#87AEC9`、淡紫 `#D0C4D6`、琥珀 `#C9A96E` 用于情绪层次。整体中低饱和，强调色只占局部。
+**Palette**: Warm yellow `#F5E6D0` and ivory white `#F5F0E8` as the everyday base; pink `#F4D5D5`, sky blue `#87AEC9`, light purple `#D0C4D6`, and amber `#C9A96E` for emotional layers. Overall medium-low saturation, with accent colors only in small areas.
 
-| 情境 | 光色处理 |
+| Situation | Light and color treatment |
 |---|---|
-| 日常、校园 | 柔和自然光，暖黄/象牙白与灰蓝平衡；清楚保留窗框和人物阴影 |
-| 心动、黄昏 | 粉色或淡橙点缀，夕照暖轮廓，背景可留一点冷蓝 |
-| 夜晚、独处 | 淡蓝/淡紫环境与窗户或路灯暖点形成距离 |
-| 回忆 | 色彩略淡、暖度略升，仍保持脸部和线条可读 |
+| Everyday, school | Soft natural light, a balance of warm yellow/ivory white and gray-blue; keep window frames and character shadows clearly visible |
+| Heartflutter, dusk | Pink or pale orange accents, warm rim light from the setting sun, a little cool blue may remain in the background |
+| Night, solitude | Pale blue/pale purple environment with warm points from windows or streetlights creating distance |
+| Memory | Slightly desaturated colors and slightly raised warmth, while faces and lines remain readable |
 
-**材质与资产**：服装用褶皱线和色面表现棉、针织、制服；木纹、金属反光适度简化为手绘纹理与高光线。基础图可用暖象牙背景。按确认年代选择校服、衬衫、针织衫、通勤衣物，不能凭“怀旧”擅自删掉剧本必需设备。
+**Materials and assets**: Clothing uses fold lines and color fields to express cotton, knit, and uniforms; wood grain and metal reflections are simplified appropriately into hand-drawn textures and highlight lines. Base images may use a warm ivory background. Choose school uniforms, shirts, knitwear, and commuter clothing according to the confirmed era; do not delete equipment required by the script on the grounds of "nostalgia".
 
-**空间与动态**：窗、走廊、屋顶、街道、列车等形成日常空间；风吹窗帘、树叶、雨滴可以承接情绪。常用稳定观察、缓推、自然转头和视线变化，强动作按剧情增加，不强制所有镜头都慢。
+**Space and motion**: Windows, corridors, rooftops, streets, and trains form everyday spaces; wind in curtains, leaves, and raindrops can carry emotion. Commonly use steady observation, slow push-ins, natural head turns, and gaze changes; add strong action according to the plot, and do not force every shot to be slow.
 
-**正向锚词**：`90年代日式动画，手绘赛璐璐平涂，精细流畅线条，柔和暖色，清晰主体，怀旧日常质感`。视频可用 `hand-drawn cel animation, soft warm tones, clean line art, nostalgic aesthetic`。
+**Positive anchor words**: `1990s Japanese anime, hand-drawn cel shading, fine flowing lines, soft warm colors, clear subject, nostalgic everyday texture`. For video, use `hand-drawn cel animation, soft warm tones, clean line art, nostalgic aesthetic`.
 
-**规避**：写实照片、塑料三维、泛滥霓虹、粗断线、大面积复杂渐变、黑块吞没面部。不要误用 `no cel-shading` 抵消本风格。
+**Avoid**: Photorealistic photos, plastic 3D, excessive neon, rough broken lines, large complex gradients, black masses swallowing faces. Do not mistakenly use `no cel-shading` to cancel this style.
 
-## 2. 国风二次元 · `2D_chinese_guofeng`
+## 2. Chinese guofeng anime · `2D_chinese_guofeng`
 
-**媒介与造型**：东方形制与新国潮审美，结合日式动画的赛璐璐渲染；细腻笔触、干净线条与清晰色面并存。古典神韵主要由建筑、服装轮廓、色彩与姿态体现，不靠随意堆砌云纹和金饰。
+**Medium and design**: Eastern forms and new Chinese-chic aesthetics combined with Japanese anime cel rendering; delicate brushwork, clean lines, and clear color fields coexist. Classical spirit is expressed mainly through architecture, clothing silhouettes, color, and posture, not by piling up cloud patterns and gold ornaments at random.
 
-**色盘**：月白 `#E8EAF5`、青绿 `#4A9B8A`、靛蓝 `#2B4C7E` 构成主要层次；朱红 `#C93752`、金 `#D4AF37`、胭脂 `#A94A5F`、赭石 `#965E3E` 作段落强调。中等饱和，墨色线条保留细节。
+**Palette**: Moon white `#E8EAF5`, teal green `#4A9B8A`, and indigo `#2B4C7E` form the main layers; vermilion `#C93752`, gold `#D4AF37`, rouge `#A94A5F`, and ochre `#965E3E` provide passage accents. Medium saturation, with ink-colored lines preserving detail.
 
-| 情境 | 光色处理 |
+| Situation | Light and color treatment |
 |---|---|
-| 庭院日常、温情 | 月白底、胭脂小面积点缀，柔和侧光或窗光 |
-| 山林、仙意 | 青绿/月白、少量金色轮廓，远景轻雾而近景清楚 |
-| 殿堂、庆典 | 朱红与金色主导，明确门窗/灯烛来源，避免全画面金光 |
-| 月夜、对峙 | 靛蓝、墨色与冷月白，人物边缘或面部有可读亮面 |
+| Courtyard everyday, warmth | Moon white base, small rouge accents, soft side light or window light |
+| Mountain forest, ethereal | Teal green/moon white, a few gold contours, light mist in the distance while the foreground stays clear |
+| Hall, celebration | Vermilion and gold dominate, with clear door/window or candle sources; avoid gold light across the whole frame |
+| Moonlit night, confrontation | Indigo, ink, and cool moon white; characters' edges or faces have a readable bright side |
 
-**材质与资产**：丝绸通过平涂亮面与流动褶皱表达，金属以短而准确的亮线表现，玉石用透色和柔和色面表现；不混入写实毛孔和三维引擎参数。浅月白背景有利于深发与衣摆辨识。
+**Materials and assets**: Silk is expressed through flat glossy surfaces and flowing folds, metal through short precise highlight lines, and jade through translucent color and soft color fields; do not mix in photorealistic pores or 3D engine parameters. A pale moon-white background helps dark hair and hems stand out.
 
-**空间与动态**：屏风、纱帘、雕花窗、飞檐、回廊构成遮挡与层次；袖摆、衣带、花雨、竹叶增加流动。镜头可缓推或轻移，动作讲究姿态与关键轮廓，不能让装饰淹没人物行为。
+**Space and motion**: Screens, gauze curtains, carved windows, flying eaves, and corridors create occlusion and layers; sleeves, ribbons, falling flowers, and bamboo leaves add flow. The camera may push in slowly or move lightly; action emphasizes posture and key silhouettes, and decoration must not drown out character behavior.
 
-**正向锚词**：`国风二次元，新国潮美学，东方形制，赛璐璐平涂，细腻笔触，清晰线条，同色系层次阴影`。
+**Positive anchor words**: `Chinese guofeng anime, new Chinese-chic aesthetics, Eastern forms, cel shading, delicate brushwork, clean lines, tonal layered shadows`.
 
-**规避**：真人照片、厚重塑料三维、粗黑描边、脏黑阴影、无依据的西式奇幻或赛博元素；衣物不能仅靠换色假装换装。
+**Avoid**: Live-action photos, heavy plastic 3D, thick black outlines, dirty black shadows, unjustified Western fantasy or cyber elements; clothing must not pretend to be a new outfit merely by changing color.
 
-## 3. 二维扁平设计 · `2D_flat_design`
+## 3. 2D flat design · `2D_flat_design`
 
-**媒介与造型**：纯色块、几何形与均匀清楚的轮廓，简化五官和结构。没有真实阴影、渐变、材质贴图与三维体积；“光影方案”在此转译为色块组合和明度区域，不能写实打光。
+**Medium and design**: Solid color blocks, geometric shapes, and even clear contours; simplified facial features and structure. There are no real shadows, gradients, material textures, or 3D volume; a "lighting plan" is translated here into color-block combinations and value areas, and must not be written as realistic lighting.
 
-**色盘**：蓝 `#3B82F6`、橙 `#F59E0B`、白、灰作基础；紫 `#C084FC`、粉 `#FB7185`、浅黄 `#FDE047`、薄荷 `#5EEAD4` 用作重点。可以较高饱和，但控制颜色数量和大色块面积。
+**Palette**: Blue `#3B82F6`, orange `#F59E0B`, white, and gray as the base; purple `#C084FC`, pink `#FB7185`, light yellow `#FDE047`, and mint `#5EEAD4` as accents. Higher saturation is allowed, but control the number of colors and the area of large color blocks.
 
-| 情境 | 色块方案 |
+| Situation | Color-block plan |
 |---|---|
-| 日常、温情 | 橙与象牙白为大面积，蓝作辅助 |
-| 心动、轻快 | 粉与橙或浅黄，少量几何装饰 |
-| 职场、理性 | 蓝、冷灰、白，矩形构成秩序 |
-| 夜景、回忆 | 深蓝/紫配黄色小点；回忆可降低整体饱和 |
+| Everyday, warmth | Orange and ivory white as large areas, blue as support |
+| Heartflutter, lighthearted | Pink with orange or light yellow, a few geometric decorations |
+| Workplace, rational | Blue, cool gray, and white; rectangles create order |
+| Night scene, memory | Deep blue/purple with small yellow dots; memory may reduce overall saturation |
 
-**材质与资产**：金属、木、布的差异通过轮廓、固有色和极少标志线表达，不出现高光渐变、纤维微纹理、毛孔或透明折射。变体保持原几何语言，裂损用少量清晰裂线，湿润状态不自动增加体积光。
+**Materials and assets**: Differences between metal, wood, and cloth are expressed through contours, local color, and a few marker lines; no highlight gradients, fiber micro-textures, pores, or transparency/refraction. Variants keep the original geometric language; cracks use a few clear crack lines, and wet states do not automatically add volumetric light.
 
-**构图**：靠重叠、大小、色域分区和留白区分前后；圆形可显亲和，三角形可示方向，矩形可示稳定。关系来自具体布局，不必给每种形状固定情绪含义。
+**Composition**: Distinguish foreground and background through overlap, size, color-area zoning, and negative space; circles can suggest friendliness, triangles direction, and rectangles stability. Relationships come from the specific layout; there is no need to assign a fixed emotional meaning to each shape.
 
-**动态**：清楚的位移、轮廓变化和简洁关键动作；固定构图或平移较稳妥。避免无依据的写实镜头景深、环绕穿越和重力材质模拟。
+**Motion**: Clear displacement, contour changes, and concise key actions; static compositions or translations are more reliable. Avoid unjustified realistic lens depth of field, orbiting through space, and gravity/material simulation.
 
-**正向锚词**：`2D扁平设计，vector art，几何造型，纯色填充，清晰均匀线条，色块分区，留白，无阴影无渐变`。
+**Positive anchor words**: `2D flat design, vector art, geometric shapes, solid color fills, clean uniform lines, color-block zoning, negative space, no shadows, no gradients`.
 
-**规避**：`3D rendering, photorealism, shadows, gradients, textures, realistic lighting`。时代与物件由项目决定，不能因为旧模板偶有“古风”字样就改写现代世界。
+**Avoid**: `3D rendering, photorealism, shadows, gradients, textures, realistic lighting`. Era and objects are determined by the project; do not rewrite a modern world just because the legacy template occasionally contained the word "ancient style".
 
-## 4. 成熟都市言情动画 · `2D_mature_urban_romance`
+## 4. Mature urban romance animation · `2D_mature_urban_romance`
 
-**媒介与造型**：成熟人物比例、赛璐璐上色、清晰细线和戏剧化低调光影。精致面容与衣料层次服务都市关系戏，表情以眼神、嘴角、眉线的小变化表达，不默认 Q 版或喜剧夸张。
+**Medium and design**: Mature character proportions, cel coloring, clean thin lines, and dramatic low-key lighting. Refined faces and layered clothing serve urban relationship drama; expressions are conveyed through small changes in the eyes, mouth corners, and brow line, without defaulting to chibi or comedic exaggeration.
 
-**色盘**：淡蓝 `#B8D4E3`、蓝灰 `#7A8B99`、墨色 `#1A1A2E`、银 `#C0C7CE` 作冷基底；奶粉 `#F2D7D5`、琥珀 `#C9A96E`、象牙白作情绪暖点。中低饱和、较强明暗反差，暗部仍有层次。
+**Palette**: Pale blue `#B8D4E3`, blue-gray `#7A8B99`, ink `#1A1A2E`, and silver `#C0C7CE` as the cool base; milk pink `#F2D7D5`, amber `#C9A96E`, and ivory white as emotional warm points. Medium-low saturation with stronger light/dark contrast; shadows still retain layers.
 
-| 情境 | 光色处理 |
+| Situation | Light and color treatment |
 |---|---|
-| 心动、亲密 | 冷背景中的柔和暖侧光/轮廓光，关注视线与面部反应 |
-| 职场、克制 | 窗光与灰蓝/银色材质，清楚分割人物和玻璃空间 |
-| 对峙、隐忍 | 硬侧光、较深阴影、唇线或眼神的紧张变化 |
-| 和解、回忆 | 逐步增加琥珀与粉色，保留原有色彩连续性 |
+| Heartflutter, intimacy | Soft warm side light/rim light against a cool background, focusing on gaze and facial reactions |
+| Workplace, restraint | Window light with gray-blue/silver materials, clearly separating characters from glass spaces |
+| Confrontation, endurance | Hard side light, deeper shadows, tension in the lip line or gaze |
+| Reconciliation, memory | Gradually increase amber and pink while preserving the original color continuity |
 
-**材质与资产**：西装、衬衫、大衣、裙装显示合乎剪裁的褶皱和材质差别；玻璃、木质家具、金属通过二维绘制表达，避免为“极致细节”加入摄影/PBR 媒介词。
+**Materials and assets**: Suits, shirts, coats, and dresses show tailoring-appropriate folds and material differences; glass, wooden furniture, and metal are expressed through 2D drawing; avoid adding photographic/PBR medium terms for "ultimate detail".
 
-**空间与动态**：公寓窗前、办公室隔断、咖啡厅、雨夜街道；门框和反射制造关系距离。缓推、静止反应、视线错位适合细腻对话，衣摆和窗帘的轻动辅助情绪。
+**Space and motion**: Apartment windows, office partitions, cafés, rainy night streets; door frames and reflections create relational distance. Slow push-ins, static reactions, and misaligned gazes suit nuanced dialogue; slight movement of hems and curtains supports emotion.
 
-**正向锚词**：`成熟都市言情动画，赛璐璐上色，清晰线条，电影式构图，戏剧化低调光影，冷底暖点，克制微表情`。
+**Positive anchor words**: `mature urban romance animation, cel shading, clean lines, cinematic composition, dramatic low-key lighting, cool base with warm accents, restrained micro-expressions`.
 
-**规避**：写实照片、三维塑料质感、失控荧光、脸部过度幼化、假造古代背景。现代电脑、手机等按剧本存在，不沿用旧模板与现代场景自相矛盾的禁项。
+**Avoid**: Photorealistic photos, 3D plastic texture, uncontrolled fluorescence, overly infantilized faces, fabricated ancient settings. Modern computers, phones, and so on exist according to the script; do not carry over the legacy template's prohibitions that contradict modern settings.
 
-## 5. 三维动画渲染 · `3D_anime_render`
+## 5. 3D animation rendering · `3D_anime_render`
 
-**媒介与造型**：有真实空间体积的风格化三维，保留赛璐珞式清楚轮廓、高细节但经设计的材质。温暖都市生活感与立体卡通造型并存；角色比例以确认设计为准，不能同时要求“风格化比例”和“绝对禁止卡通比例”。
+**Medium and design**: Stylized 3D with real spatial volume, retaining cel-style clear contours and high-detail but designed materials. A warm urban sense of life coexists with three-dimensional cartoon forms; character proportions follow the confirmed design, and "stylized proportions" and "absolutely no cartoon proportions" must not be required at the same time.
 
-**色盘**：暖橙 `#F5A673`、天空蓝 `#87AEC9`、粉 `#F4D5D5`、薄荷 `#9DC2A5`、琥珀与象牙白。较明快而非荧光，亮暗过渡柔和，轮廓仍清楚。
+**Palette**: Warm orange `#F5A673`, sky blue `#87AEC9`, pink `#F4D5D5`, mint `#9DC2A5`, amber, and ivory white. Brighter rather than fluorescent, with soft light/dark transitions while contours remain clear.
 
-| 情境 | 光色处理 |
+| Situation | Light and color treatment |
 |---|---|
-| 清晨、日常 | 柔和自然光，暖黄/象牙白配冷天空光 |
-| 咖啡厅、居家 | 暖侧光，布料和木面保留立体层次 |
-| 工作、校园 | 中性顶光与环境补光，避免全场过暖 |
-| 黄昏、夜景 | 琥珀边光、粉橙局部；夜晚暖灯与蓝色空间对照 |
+| Early morning, everyday | Soft natural light, warm yellow/ivory white with cool sky light |
+| Café, home | Warm side light, with fabric and wood surfaces retaining dimensional layers |
+| Work, school | Neutral top light and ambient fill, avoiding an overly warm whole frame |
+| Dusk, night | Amber rim light, pink-orange accents; warm lamps contrast with blue space at night |
 
-**材质与资产**：服装有可信褶皱，金属有风格化高光，食物有温润表面；皮肤不做照片级毛孔或蜡像高亮。模型精度重点用于脸、手、服装边缘和道具轮廓。
+**Materials and assets**: Clothing has believable folds, metal has stylized highlights, and food has a warm moist surface; skin does not have photo-level pores or wax-figure shine. Model precision focuses on faces, hands, clothing edges, and prop contours.
 
-**空间与动态**：门窗、走廊、楼梯构成立体纵深；云、车灯、窗帘可轻动。动作自然顺滑、重心合理，镜头移动有空间路径，不套用黏土的停格节奏。
+**Space and motion**: Doors, windows, corridors, and stairs create three-dimensional depth; clouds, car lights, and curtains may move lightly. Action is natural and smooth with reasonable weight; camera movement has a spatial path, and clay's stop-motion rhythm is not applied.
 
-**正向锚词**：`3D动画渲染，赛璐珞质感，清晰轮廓，高细节风格化材质，柔和暖调电影打光，立体空间`。
+**Positive anchor words**: `3D animation rendering, cel-shaded texture, clean contours, high-detail stylized materials, soft warm cinematic lighting, three-dimensional space`.
 
-**规避**：照片写实、廉价塑料、低多边形、死黑阴影、完全平面化；不要用材质术语覆盖人物识别描述。
+**Avoid**: Photorealism, cheap plastic, low-poly, dead black shadows, complete flatness; do not use material terminology to overwrite character recognition descriptions.
 
-## 6. 国风三维 · `3D_chinese_traditional`
+## 6. Chinese traditional 3D · `3D_chinese_traditional`
 
-**媒介与造型**：高精度三维建模、可信 PBR 材质、接触阴影与空间纵深；东方传统形制是骨架。古典气质来自结构、工艺和灯光，不是把二维插画加上景深。
+**Medium and design**: High-precision 3D modeling, believable PBR materials, contact shadows, and spatial depth; traditional Eastern forms are the skeleton. Classical spirit comes from structure, craft, and lighting, not from adding depth of field to a 2D illustration.
 
-**色盘**：月白 `#E0E8F0`、青绿 `#4A8C7E`、朱红 `#B22222`、靛蓝 `#3B4B7C`、金 `#D4AF37`、墨色。整体中等饱和，红金可以华丽但不能压过角色与场景结构。
+**Palette**: Moon white `#E0E8F0`, teal green `#4A8C7E`, vermilion `#B22222`, indigo `#3B4B7C`, gold `#D4AF37`, and ink. Overall medium saturation; red and gold may be lavish but must not overpower characters and scene structure.
 
-| 情境 | 光色处理 |
+| Situation | Light and color treatment |
 |---|---|
-| 宫殿、庆典 | 红金与月白，门窗光和灯火分层，金属高光不过曝 |
-| 山林、静谧 | 青绿/月白、薄层体积光，近景材质与远景空气区分 |
-| 室内温情 | 局部胭脂/金暖光，木、丝、玉各有不同反光 |
-| 月夜、威胁 | 靛蓝/墨色冷基底，少量暖点或清楚轮廓光 |
+| Palace, celebration | Red and gold with moon white, layered door/window light and lantern light, metal highlights not blown out |
+| Mountain forest, quiet | Teal green/moon white, thin volumetric light, separating foreground materials from distant air |
+| Indoor warmth | Local rouge/gold warm light; wood, silk, and jade each have different reflections |
+| Moonlit night, threat | Indigo/ink cool base, a few warm points or clear rim light |
 
-**材质与资产**：丝绸有织物光泽和下垂；木材有纹理与合理包浆；金属反射与粗糙度有别；玉石温润透光；陶瓷有釉面。材质各异，不能统一成塑料。角色设定背景可用中灰，避免白衣轮廓消失。
+**Materials and assets**: Silk has fabric sheen and drape; wood has grain and reasonable patina; metal reflection and roughness differ; jade is warm and translucent; ceramics have glaze. Materials are distinct and must not be unified into plastic. Character reference sheets may use mid-gray backgrounds to keep white clothing contours visible.
 
-**空间与动态**：飞檐、斗拱、瓦片、窗棂有正确构造；屏风、纱幕参与透光和遮挡。衣袖、飘带、植物随风有明确来源，稳健推拉或轻环绕展示空间，剧情动作不受“全部慢镜”限制。
+**Space and motion**: Flying eaves, brackets, tiles, and window lattices have correct construction; screens and gauze curtains participate in transmitting light and occluding. Sleeves, ribbons, and plants move with the wind from a clear source; steady push/pull or light orbiting shows space, and plot action is not limited by "everything in slow motion".
 
-**正向锚词**：`国风3D，高精度建模，PBR物理材质，中国传统色，东方建筑与服饰形制，体积光，接触阴影，空间纵深`。
+**Positive anchor words**: `Chinese-style 3D, high-precision modeling, PBR physical materials, traditional Chinese colors, Eastern architecture and costume forms, volumetric light, contact shadows, spatial depth`.
 
-**规避**：低模、粗糙贴图、均匀塑料反光、平面插画、无依据的赛博或西式奇幻；真人照片也不是本分支默认媒介。
+**Avoid**: Low-poly, rough textures, uniform plastic reflections, flat illustration, unjustified cyber or Western fantasy; live-action photography is not this branch's default medium either.
 
-## 7. 黏土定格 · `3D_clay_stopmotion`
+## 7. Clay stop-motion · `3D_clay_stopmotion`
 
-**媒介与造型**：手工塑形的黏土角色、微缩布景与定格拍摄感。圆润轮廓、细小指压痕、工具刻痕和材质不完美属于风格，不应作为缺陷全部磨平。
+**Medium and design**: Hand-sculpted clay characters, miniature sets, and a stop-motion shooting feel. Rounded contours, small finger-press marks, tool scratches, and material imperfections belong to the style and should not all be sanded away as defects.
 
-**色盘**：奶油 `#F5E6D0`、陶土红 `#C96E5A`、天空蓝 `#87AEC9`、淡紫 `#D0C4D6`、琥珀、薄荷、象牙白。温暖柔和，颜色有手工颜料的质地。
+**Palette**: Cream `#F5E6D0`, terracotta red `#C96E5A`, sky blue `#87AEC9`, light purple `#D0C4D6`, amber, mint, and ivory white. Warm and soft, with the texture of hand-mixed paint.
 
-| 情境 | 光色处理 |
+| Situation | Light and color treatment |
 |---|---|
-| 日常、室内 | 柔和剧场侧光，奶油与陶土色，阴影轻而可见 |
-| 自然、奇想 | 微缩植物与暖点光，局部点缀而非全场发光 |
-| 夜景、回忆 | 淡蓝环境与小暖灯，回忆可降饱和但不抹去黏土纹理 |
+| Everyday, indoor | Soft theatrical side light, cream and terracotta colors, light but visible shadows |
+| Nature, fantasy | Miniature plants and warm point light, local accents rather than whole-frame glow |
+| Night, memory | Pale blue environment with small warm lamps; memory may reduce saturation but must not erase clay texture |
 
-**材质与资产**：头发由有刻痕的黏土束塑成，不生成照片级单根发丝。脸、衣料可保留塑形指纹；真实小块织物、木、金属可以作为微缩道具，只要尺度和手工世界一致。基础背景可用暖奶油色。
+**Materials and assets**: Hair is modeled from scored strands of clay; do not generate photo-level individual hairs. Faces and clothing may retain sculpting fingerprints; real small pieces of fabric, wood, and metal may be used as miniature props as long as the scale and handmade world stay consistent. Base backgrounds may use warm cream.
 
-**空间与动态**：桌面、花盆、书本、砖墙呈微缩布景尺度；浅景深可强化小景模型，但主角眼睛、轮廓与关键道具必须清楚。动作有停格的轻微顿挫和手工调整感，不能全部变成丝滑数码三维。
+**Space and motion**: Tabletops, flower pots, books, and brick walls appear at miniature-set scale; shallow depth of field can strengthen the diorama feel, but the main character's eyes, contours, and key props must remain clear. Action has slight stop-motion stutter and a hand-adjusted feel, and must not all become silky digital 3D.
 
-**正向锚词**：`定格黏土动画，手工塑形，清晰黏土肌理，细小指压痕，微缩布景，柔和暖光，主体清晰的浅景深`。
+**Positive anchor words**: `stop-motion clay animation, hand-sculpted, clear clay texture, fine fingerprint marks, miniature sets, soft warm light, shallow depth of field with a clear subject`.
 
-**规避**：光滑塑料玩具、过分完美的数码表面、扁平矢量、赛璐璐描线、强霓虹、整幅模糊；无叙事依据的高速甩镜与连续旋转会破坏手工拍摄气质。
+**Avoid**: Smooth plastic toys, overly perfect digital surfaces, flat vector, cel outlines, strong neon, whole-frame blur; high-speed whip pans and continuous rotation without narrative basis break the handmade shooting feel.
 
-## 8. 国风赛博三维 · `3D_guofeng_cyber`
+## 8. Guofeng cyber 3D · `3D_guofeng_cyber`
 
-**媒介与边界**：高精度三维与 PBR 材质，中式形制是主体，机能结构与科技光效有具体用途。旧知识同时包含偏传统和明确赛博两种语境：没有科技线索时不要自行给角色装义体、给建筑挂霓虹。
+**Medium and boundaries**: High-precision 3D and PBR materials, with Chinese forms as the main body; mechanical structures and technological light effects have specific purposes. The legacy knowledge contains both traditional-leaning and explicitly cyber contexts: when there are no technological clues, do not outfit characters with cybernetics or hang neon on buildings on your own.
 
-**色盘**：月白、青绿、靛蓝等传统基底，朱红/金作典仪层，青蓝或粉紫发光作受控点缀。先确定传统物件的主色，再确定技术部件的颜色和亮度；避免整张图只剩青紫泛光。
+**Palette**: Traditional bases such as moon white, teal green, and indigo; vermilion/gold as ceremonial layers; cyan-blue or pink-purple glow as controlled accents. Determine the main color of traditional objects first, then the color and brightness of technological components; avoid leaving the whole image as nothing but cyan-purple glow.
 
-| 情境 | 传统结构与科技层如何结合 |
+| Situation | How traditional structure and the technological layer combine |
 |---|---|
-| 殿堂、仪式 | 朱红梁柱与金属/全息局部，结构本身仍可辨 |
-| 园林、居所 | 窗棂、屏风、木/玉材质承载细小感应或投影装置 |
-| 都市商务、交通 | 新中式玻璃幕墙、榫卯感金属结构、带中式几何的站台与导视 |
-| 雨夜夜市、悬疑 | 中式街巷和招牌轮廓，受控灯带反射在湿地面，暗部保留真实材质 |
+| Hall, ritual | Vermilion beams and columns with metal/holographic details, while the structure itself remains recognizable |
+| Garden, residence | Window lattices, screens, and wood/jade materials carry small sensors or projection devices |
+| Urban business, transport | New Chinese glass curtain walls, mortise-and-tenon-like metal structures, platforms and wayfinding with Chinese geometry |
+| Rainy night market, suspense | Chinese alley and sign silhouettes, controlled light strips reflected on wet ground, shadows retaining real materials |
 
-**材质与资产**：丝绸可织入细密线路，玉与钛、青铜与机械关节、传统冠饰与小型功能部件结合。每个设计必须说明载体、连接方式和用途；不能浮贴不相干的发光符号。不同角度保持接口、发光位置、服装层次连续。
+**Materials and assets**: Silk may weave in fine circuitry; jade combines with titanium, bronze with mechanical joints, and traditional crowns with small functional components. Every design must state its carrier, connection method, and purpose; do not paste unrelated glowing symbols on top. Keep interfaces, glow positions, and clothing layers continuous across angles.
 
-**人物辨识模板**：`[年龄/身份]，[两三个互相区分的面部与发际线特征]，[角色气质]，[体态与服装形制]，高精度三维，表情中性，面部清晰`。旧基础人物文件只提供面部超特写种子；本流程进一步补齐面部与正侧背全身的识别资料，不把超特写误当完整人物资产。
+**Character recognition template**: `[age/identity], [two or three distinguishing facial and hairline features], [character temperament], [posture and clothing form], high-precision 3D, neutral expression, clear face`. The legacy base character file provided only facial extreme close-up seeds; this workflow further completes facial and front/side/back full-body recognition material, and does not mistake an extreme close-up for a complete character asset.
 
-**场景资料特例**：基础和衍生场景采用同一中心点的四方向 2×2 设定：左上前、右上右、左下后、右下左。四向共用视点高度、建筑与装置的世界位置、时段天气和光源，变体继承父图布局；具体方法和模板见 [场景四方向设定](assetDesign.md#国风赛博场景四方向设定)。分镜输出为单画面，不能把设定图的四格布局继承进成片。
+**Scene reference special case**: Base and derived scenes use a four-direction 2×2 layout around the same center point: upper left front, upper right right, lower left back, lower right left. All four directions share viewpoint height, world positions of buildings and installations, time of day/weather, and light sources; variants inherit the parent image's layout; see [four-direction scene setup](assetDesign.md#国风赛博场景四方向设定) for the specific method and template. Storyboard output is a single image, and the four-panel layout of the setup sheet must not be inherited into the final film.
 
-**空间与动态**：飞檐、花窗、山水形制与功能性投影共处；先有操作，再有设备反馈。衣袖与机械部件各有重量，稳健运镜与科技变化服务动作，不随机抖动、故障闪屏或喷光。
+**Space and motion**: Flying eaves, lattice windows, and landscape forms coexist with functional projections; operation comes first, device feedback second. Sleeves and mechanical parts each have weight; steady camera movement and technological changes serve the action, without random shaking, glitch flashing, or light spraying.
 
-**正向锚词**：`国风赛博3D，高精度建模，PBR材质，中式形制为核心，传统材质与机能结构结合，可控自发光，传统基底色与科技点缀统一`。纯传统语境去掉赛博与发光描述。
+**Positive anchor words**: `guofeng cyber 3D, high-precision modeling, PBR materials, Chinese forms as the core, traditional materials combined with functional structures, controlled self-illumination, traditional base colors unified with technological accents`. For a purely traditional context, remove the cyber and glow descriptions.
 
-**规避**：无中式结构的通用赛博城市、满屏霓虹、曝光溢出遮蔽材质、漂浮配件、无因果的能量特效。旧 `prefix.md` 只有“不需要任何前缀”，因此这里的可执行约定来自同目录美术与导演规则，并非凭空补出一个旧前缀。
+**Avoid**: Generic cyber cities without Chinese structure, screens full of neon, exposure overflow hiding materials, floating accessories, energy effects without cause and effect. The legacy `prefix.md` only said "no prefix needed", so the executable conventions here come from the art and director rules in the same directory, rather than inventing a legacy prefix.
 
-## 9. 古风真人 · `realpeople_ancient_chinese`
+## 9. Ancient Chinese live action · `realpeople_ancient_chinese`
 
-**媒介与造型**：古典中国世界的真人电影摄影。自然皮肤纹理、真实发丝和布料重力，服饰与建筑遵守确认时代或架空设定；以可拍摄的材质与光源描述，避免三维引擎术语。
+**Medium and design**: Live-action cinematography set in a classical Chinese world. Natural skin texture, real hair strands, and fabric weight; costumes and architecture follow the confirmed era or fictional setting; describe shootable materials and light sources, and avoid 3D engine terminology.
 
-**色盘与光影**：月白、靛蓝、墨色、银灰形成古典基底，琥珀/金/胭脂少量升温。旧前缀和导演文件给出的色温范围并不完全一致，不固定一个数值覆盖所有场景；具体以天光、月光、窗光、烛火的来源和效果为准。
+**Palette and lighting**: Moon white, indigo, ink, and silver-gray form the classical base, with small amounts of amber/gold/rouge for warmth. The color-temperature ranges given by the legacy prefix and director files are not fully consistent; do not fix one value to cover every scene; follow the sources and effects of daylight, moonlight, window light, and candlelight.
 
-| 情境 | 光色处理 |
+| Situation | Light and color treatment |
 |---|---|
-| 庭院、日间 | 自然漫射天光，人物与木石建筑层次清楚 |
-| 私室、温情 | 暖烛/窗光的侧面照明，丝绸与皮肤不过分发亮 |
-| 月夜、独处 | 靛蓝环境与银白边缘，暖灯局部，暗处仍有轮廓 |
-| 仪式、对峙 | 屏风或窗棂的光影分割，较强反差与明确视线 |
+| Courtyard, daytime | Natural diffused daylight, with clear layers between people and wooden/stone architecture |
+| Private room, warmth | Warm candle/window light from the side, with silk and skin not overly bright |
+| Moonlit night, solitude | Indigo environment with silver-white edges, local warm lamps, contours still visible in shadows |
+| Ritual, confrontation | Light and shadow divided by screens or window lattices, stronger contrast and clear sightlines |
 
-**材质与资产**：丝、麻、棉的垂坠与织纹不同，金属、玉、陶瓷反光各异；化妆后仍保留皮肤质感，不能美颜成硅胶脸。年岁和使用痕迹由角色与物件经历决定，不统一做旧。
+**Materials and assets**: Silk, hemp, and cotton differ in drape and weave; metal, jade, and ceramic reflect differently; skin texture remains after makeup and must not be beautified into a silicone face. Age and wear are determined by the character's and object's history; do not apply uniform aging.
 
-**空间与动态**：帷幔、门洞、回廊、院落植物形成框架与纵深。袖摆、发丝、雨滴有物理来源；文戏动作含蓄，武戏速度按剧情，镜头选择帮助观众看清动作与关系。
+**Space and motion**: Curtains, doorways, corridors, and courtyard plants create framing and depth. Sleeves, hair, and raindrops have physical sources; dramatic scenes use restrained movement, action scenes set speed according to the plot, and camera choices help the audience see action and relationships clearly.
 
-**正向锚词**：`古风真人电影摄影，自然皮肤细节，真实织物与材质，光源方向明确，东方古典空间，清晰主体，电影构图`。
+**Positive anchor words**: `ancient Chinese live-action cinematography, natural skin detail, real fabric and materials, clear light-source direction, Eastern classical space, clear subject, cinematic composition`.
 
-**规避**：塑料皮肤、过度磨皮、三维游戏人物、二次元、与设定不符的现代物件、失控过曝和重滤镜。资产设定照可以居中、用棚拍柔光，不沿用分镜模板中的“一律禁止居中或棚拍”。
+**Avoid**: Plastic skin, excessive skin smoothing, 3D game characters, anime, modern objects inconsistent with the setting, uncontrolled overexposure, and heavy filters. Asset reference sheets may be centered and use soft studio lighting; do not carry over the storyboard template's "always ban centered or studio shots".
 
-## 10. 真人都市电影 · `realpeople_modern_city`
+## 10. Modern urban live action · `realpeople_modern_city`
 
-**媒介与人物**：克制、观察式的当代中国都市电影。素人感、自然不对称站姿、微表情和身体重心比完美模特姿态重要。保留毛孔、细纹、小痣、碎发、衣物穿着痕迹；这些是辨识线索，不能为“高清”全部修掉。
+**Medium and characters**: Restrained, observational contemporary Chinese urban cinema. An ordinary-person feel, natural asymmetrical stance, micro-expressions, and body weight matter more than perfect model poses. Keep pores, fine lines, small moles, flyaway hair, and clothing wear marks; these are recognition clues and must not all be retouched away for "high definition".
 
-**光源先行**：颜色来自真实日光和实际灯具。雾灰、都市白、藏青是常见基底；晨光、夕照、台灯、街灯可以暖，天光、荧光灯、屏幕可以冷。先说明主光从哪来，再写反射与补光，不套全场青橙或茶色滤镜。
+**Light source first**: Color comes from real daylight and actual fixtures. Mist gray, urban white, and navy are common bases; morning light, sunset, desk lamps, and streetlights may be warm, while daylight, fluorescent lights, and screens may be cool. State where the main light comes from first, then write reflections and fill light; do not apply a teal-orange or brown filter across the whole film.
 
-| 情境 | 可执行光源配方 |
+| Situation | Executable light recipe |
 |---|---|
-| 日间办公室、松弛生活 | 大面积窗光经窗帘柔化，屏幕或室内灯只作局部补光 |
-| 温情居家、市井烟火 | 台灯/吊灯/街灯的暖光主导，店铺冷白可局部对冲 |
-| 雨夜独处 | 冷天光环境、暖街灯在湿路面形成倒影、玻璃雨痕散射亮点 |
-| 悬疑、深夜脆弱 | 明确的单侧硬光或一盏小灯，暗部保留微弱形状与细节 |
-| 黄昏转夜 | 夕照退去、蓝紫天空与初亮暖灯共存，灯的开关有时间逻辑 |
+| Daytime office, relaxed life | Large window light softened by curtains; screens or interior lights only as local fill |
+| Warm home, street life | Warm light from desk lamps/pendant lamps/streetlights dominates; cool white shop light may provide local contrast |
+| Rainy night alone | Cool daylight environment, warm streetlights reflecting on wet pavement, highlights scattered by rain traces on glass |
+| Suspense, late-night vulnerability | Explicit single-side hard light or one small lamp, with faint shapes and detail retained in shadows |
+| Dusk turning to night | Sunset fades, blue-purple sky coexists with newly lit warm lamps, and turning lights on has a time logic |
 
-**摄影语法**：24–28mm 可强调空间包围，35mm 适合人与环境共处，50mm 适合客观凝视，85mm 可压缩背景并聚焦情绪，长焦可表现远观距离；这些是视角建议，不是当前模型必有的参数。允许轻微手持呼吸、稳定器跟随、固定观察和焦点转移。
+**Cinematography grammar**: 24–28mm can emphasize spatial envelopment, 35mm suits people within their environment, 50mm suits objective observation, 85mm can compress the background and focus emotion, and telephoto can express distance from afar; these are viewpoint suggestions, not parameters current models necessarily have. Slight handheld breathing, gimbal following, static observation, and focus shifts are allowed.
 
-**资产区别**：人物是同次棚拍的面部与正侧背全身记录，站姿自然且一致。场景是单张无人空间摄影，保留地面磨损、窗玻璃指印、半杯水或歪椅子等生活线索。道具是单张静物摄影，有真实桌面/灰背景纸、方向明确的自然投影；不默认四宫格建模展示。
+**Asset distinctions**: Characters are facial and front/side/back full-body records from the same studio session, with natural and consistent posture. Scenes are single unpeopled spatial photographs, retaining life traces such as worn floors, fingerprints on window glass, a half-full glass of water, or a crooked chair. Props are single still-life photographs with a real tabletop/gray backdrop paper and natural shadows in a clear direction; do not default to four-panel modeling displays.
 
-**材质与环境**：棉的微皱、牛仔的落色、皮革折痕、金属微划痕、混凝土水渍、玻璃反射体现实际使用。地方辨识通过建筑、街道、绿化、物件形制与有需要的中文标识体现；不能要求每件道具都凭空出现品牌或准确长文字。剧情要求新购物时允许崭新状态。
+**Materials and environment**: Cotton's slight wrinkles, denim's fading, leather creases, fine metal scratches, concrete water stains, and glass reflections show actual use. Local identity is conveyed through architecture, streets, greenery, object forms, and Chinese signage where needed; do not require every prop to have a brand or long accurate text out of nowhere. When the plot requires a new purchase, a brand-new state is allowed.
 
-**动态与颗粒**：从重心前移到起身，从握杯到触桌再松指，写清动作因果；窗帘的风、车灯的扫光都有来源。可保留适量电影细颗粒和视频自然运动模糊，主体仍可辨，不能被通用“无噪点/无颗粒”模板消除。
+**Motion and grain**: From shifting weight forward to standing up, from gripping a cup to touching the table and then releasing the fingers, write the causal chain of action clearly; wind in curtains and sweeping car lights have sources. A moderate amount of cinematic fine grain and natural video motion blur may remain, with the subject still recognizable; they must not be eliminated by a generic "no noise/no grain" template.
 
-**正向锚词**：`真人都市电影摄影，当代中国都市，自然光与实景灯光，真实皮肤纹理，衣物使用褶皱，生活痕迹，克制微表情`。按镜头补 `handheld camera breathing`、`film grain texture` 或 `smooth camera movement`，不全量叠加。
+**Positive anchor words**: `modern urban live-action cinematography, contemporary Chinese city, natural light and practical lighting, real skin texture, worn clothing creases, traces of daily life, restrained micro-expressions`. Add `handheld camera breathing`, `film grain texture`, or `smooth camera movement` per shot; do not stack all of them.
 
-**规避**：CG/PBR/游戏引擎、塑料假面、无毛孔磨皮、无依据的全新样板间、模特走秀姿态、泛滥霓虹和廉价滤镜。不可把这一分支合并成下面的精致甜宠写实。
+**Avoid**: CG/PBR/game engines, plastic masks, poreless skin smoothing, unjustified brand-new showrooms, runway model poses, excessive neon, and cheap filters. Do not merge this branch into the polished sweet-romance realism below.
 
-## 11. 都市甜宠写实 · `realpeople_urban_modern`
+## 11. Urban sweet romance live action · `realpeople_urban_modern`
 
-**媒介与造型**：真人写实摄影，生活温暖、直观的关系表达，较精致的现代造型与强明暗反差。保留皮肤和材质细节，追求“真实但好看”；与上一分支的观察式、偶发与粗粝生活感分开。
+**Medium and design**: Live-action realistic photography, warm everyday life, direct relationship expression, more polished modern styling, and strong light/dark contrast. Keep skin and material detail and pursue "real but attractive"; keep this separate from the previous branch's observational, incidental, and rough everyday feel.
 
-**色盘**：米白 `#F5F0E8`、高级灰 `#8A8A8A`、冷蓝 `#5E7485` 作都市基底；奶油粉 `#F4D7D5`、琥珀 `#C9A96E` 用于亲密焦点；银 `#C0C7CE` 与米灰用于现代材质。中低饱和、强对比、冷底暖点，而非全程低反差小清新。
+**Palette**: Off-white `#F5F0E8`, premium gray `#8A8A8A`, and cool blue `#5E7485` as the urban base; cream pink `#F4D7D5` and amber `#C9A96E` for intimate focus; silver `#C0C7CE` and beige gray for modern materials. Medium-low saturation, strong contrast, cool base with warm accents, rather than uniformly low-contrast and airy throughout.
 
-| 情境 | 光色处理 |
+| Situation | Light and color treatment |
 |---|---|
-| 初遇、日常 | 米白/灰基底，局部暖光，主体与背景有明暗区分 |
-| 工作、冲突 | 灰/冷蓝，冷白环境光与更深阴影，保持脸部细节 |
-| 心动、约会 | 暖侧光落在人物关系焦点，奶油粉/琥珀点缀 |
-| 和解、夜游 | 先冷后暖；夜晚窗光或街灯暖点与冷背景共存 |
+| First meeting, everyday | Off-white/gray base, local warm light, clear light/dark separation between subject and background |
+| Work, conflict | Gray/cool blue, cool white ambient light and deeper shadows, keeping facial detail |
+| Heartflutter, date | Warm side light falls on the focus of the relationship, cream pink/amber accents |
+| Reconciliation, night walk | Cool first, then warm; night window light or streetlight warm points coexist with a cool background |
 
-**材质与资产**：西装剪裁、衬衫面料、玻璃反射、金属设备、木质家具都要清楚可信。发丝层次清晰但不假发化；角色肤色和比例仍由具体人物决定。配饰能加强识别，但不随镜头任意增减。
+**Materials and assets**: Suit tailoring, shirt fabric, glass reflections, metal devices, and wooden furniture must be clear and believable. Hair layers are clear but not wig-like; character skin tone and proportions are still determined by the specific person. Accessories can strengthen recognition but must not be added or removed arbitrarily between shots.
 
-**空间与动态**：公寓、办公室、咖啡厅、地铁、电梯、走廊体现通勤与停顿；窗框、玻璃和门洞表现人物距离。温柔缓推、跟随与反应镜头可强化关系，关键动作和视线方向具体化。
+**Space and motion**: Apartments, offices, cafés, subways, elevators, and corridors express commuting and pauses; window frames, glass, and doorways express distance between people. Gentle slow push-ins, following, and reaction shots can strengthen relationships; key actions and gaze directions are made specific.
 
-**正向锚词**：`现代都市真人写实摄影，强对比度，清晰皮肤与面料细节，现代剪裁，真实材质，冷底暖点，温暖的关系表达`。
+**Positive anchor words**: `modern urban live-action photography, strong contrast, clear skin and fabric detail, modern tailoring, real materials, cool base with warm accents, warm relationship expression`.
 
-**规避**：动画/CG 媒介、过度磨皮、低反差重柔焦覆盖一切、强霓虹污染、无依据的古代服装建筑。允许剧情需要的城市灯牌；不能照抄旧文中一边给霓虹夜景方案、一边禁止所有现代色彩的矛盾语句。
+**Avoid**: Animation/CG media, excessive skin smoothing, low-contrast heavy soft focus covering everything, strong neon pollution, unjustified ancient costumes and architecture. City light boxes required by the plot are allowed; do not copy the legacy text's contradictory statements that propose neon night scenes while banning all modern color.
 
-## 把风格落实到资产与分镜
+## Applying style to assets and storyboards
 
-1. 从上述分支选定媒介和主要视觉规则；混合风格须明确哪个是主体、混合哪些维度，并作为待确认提案，不能默默混搭。
-2. 在资产画布记录具体色盘、人物造型边界、场景光源和材质表达；写出“采用哪些规则、哪些因本剧设定调整”，不能只写风格名称。
-3. 每项资产提示词只取与该类资产有关的规则。人物设定图不塞入整套城市空间词；场景资产不混入人物；道具不混入演员的手。
-4. 分镜继承确认资产的脸、服装、空间和基础光色，只按镜头调整景别、机位、动作和表情。导演所需情绪色变化要说明触发场次和连续性。
-5. 检查正负词是否冲突、素材是否跨媒介、细节是否覆盖辨识特征；实际回读图片后再判断风格成立，提示词写了不等于生成结果已经做到。
+1. Choose the medium and main visual rules from the branches above; for a mixed style, state explicitly which is the main body and which dimensions are mixed, and treat it as a proposal pending confirmation; do not mix silently.
+2. Record the specific palette, character design boundaries, scene light sources, and material expression in the asset canvas; write "which rules are adopted and which are adjusted for this series' setting", not just the style name.
+3. Take only the rules relevant to that asset type in each asset prompt. Do not stuff a full set of urban space terms into a character reference sheet; do not mix characters into scene assets; do not mix an actor's hands into props.
+4. Storyboards inherit the confirmed assets' faces, clothing, space, and base light/color, and adjust only shot size, camera position, action, and expression per shot. Emotional color changes the director needs must state the triggering scene and continuity.
+5. Check whether positive and negative terms conflict, whether materials cross media, and whether detail covers recognition features; judge whether the style holds only after actually reading back the image; writing it in the prompt does not mean the generated result achieved it.

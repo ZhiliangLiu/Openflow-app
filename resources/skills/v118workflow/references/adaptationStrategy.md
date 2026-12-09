@@ -1,61 +1,61 @@
-# 改编策略
+# Adaptation strategy
 
-本阶段把已确认的故事骨架转为编剧可直接遵循的取舍和表达原则。
+This stage turns the confirmed story skeleton into trade-offs and expression principles that the screenwriter can follow directly.
 
-## 输入
+## Inputs
 
-- 已确认的项目配置、章节事件、故事骨架及完整分集大纲。
-- 用户对忠实原著、可改范围、风格、角色、结局和目标观众的要求。
-- 已有改编策略和确认记录；保留仍然有效的决策。
+- The confirmed project configuration, chapter events, story skeleton, and complete per-episode outline.
+- The user's requirements for fidelity to the source, changeable scope, style, characters, ending, and target audience.
+- Existing adaptation strategy and confirmation records; keep decisions that remain valid.
 
-## 执行前必读
+## Required reading before execution
 
-- 必须读取 [编剧方法](knowledge/scriptCraft.md) 的“改编取舍与世界观”“信息差、钩子与反转”“审核方法与问题分级”，需要时回看人物与密度方法。
-- 必须读取 [叙事类型](knowledge/narrativeGenres.md) 的通用规则及已确认主/辅助类型，用其信息释放、表演、声音和留白方法制定具体载体转换；不能仅压缩台词了事。
+- You must read "Adaptation trade-offs and world setting", "Information gaps, hooks, and reversals", and "Review methods and issue grading" in the [screenwriting methods](knowledge/scriptCraft.md); review the character and density methods when needed.
+- You must read the general rules in [narrative genres](knowledge/narrativeGenres.md) and the confirmed primary/secondary genres, and use their methods for information release, performance, sound, and negative space to design specific medium conversions; do not merely compress dialogue.
 
-## 执行方法
+## Execution method
 
-1. 按 [画布操作](canvasOperations.md) 回读骨架、事件和现有策略，先检查前置确认是否完成。
-2. 提炼 3–5 条核心改编原则，每条写优先级、正面指导、不能越过的边界。
-3. 原则必须服务故事核、人物动机及已确认的人物弧，不用泛泛的“加强节奏”代替具体做法。
-4. 将原著叙述、心理描写和背景信息转成可见动作、情境、必要对白或简洁的 OS/VO。
-5. 列出拟删除、压缩或合并的内容、理由及对主线的影响，并与骨架决策逐项对齐。
-6. 设计世界观的逐步呈现：每个关键设定何时出现、由谁引出、观众当时需要知道多少。
-7. 保持角色语言、行为与外观识别的一致性，并考虑画幅、时长和 AI 生成的可实现程度。
-8. 用户要求忠实原著时仅做已允许的载体转换；涉及新设定、角色合并或结局改变时，单独列为待确认事项。
+1. Read back the skeleton, events, and existing strategy per [canvas operations](canvasOperations.md), and first check whether prerequisite confirmations are complete.
+2. Distill 3–5 core adaptation principles; for each, write its priority, positive guidance, and boundaries that must not be crossed.
+3. Principles must serve the story core, character motivation, and confirmed character arcs; do not replace specific practices with generic "tighten the pacing".
+4. Convert source narration, psychological description, and background information into visible action, situation, necessary dialogue, or concise OS/VO.
+5. List content to delete, compress, or merge, with reasons and impact on the main line, and align each item with the skeleton decisions.
+6. Design the gradual presentation of the world setting: when each key setting appears, who introduces it, and how much the audience needs to know at that moment.
+7. Keep character language, behavior, and appearance recognition consistent, and consider aspect ratio, duration, and what AI generation can realistically achieve.
+8. When the user asks for fidelity to the source, perform only permitted medium conversion; when new settings, merged characters, or ending changes are involved, list them separately as items pending confirmation.
 
-## 写入剧本画布
+## Writing into the script canvas
 
-默认位置为工作区 `画布/剧本.json`；策略与全部剧本共用此画布。
+The default location is the workspace's `画布/剧本.json`; the strategy and all scripts share this canvas.
 
-- 更新“改编策略”节点，包含核心原则、删减决策、世界观呈现和视觉表达约束。
-- 取舍按知识模板落到来源章/场、三种密度或类型功能、替代方式与受影响人物/伏笔；世界观写首次出现、行动证据、解释程度、锚点角色、观众视点及后续补充。
-- 更新“叙事方法决策”节点，记录具体采用的情绪节拍、知情差、关键动作/潜台词、留白与声音意图；复杂互动保留剧情目标，生成方案按当前能力另行确认。
-- 修改影响已确认骨架时先标记具体冲突，说明需调整的节点；不能悄悄覆盖骨架。
-- 新增待确认的决定与已确认原则分开标注，避免后续编剧误用。
-- 节点读写与定位按 [画布操作](canvasOperations.md) 执行。
+- Update the "Adaptation strategy" node with core principles, cut decisions, world-setting presentation, and visual expression constraints.
+- Write trade-offs per the knowledge templates: source chapter/scene, one of the three densities or genre functions, replacement method, and affected characters/setups; for the world setting, write first appearance, action evidence, degree of explanation, anchor character, audience viewpoint, and later reinforcement.
+- Update the "Narrative method decisions" node with the specific emotional beats, information gaps, key actions/subtext, negative space, and sound intent adopted; for complex interactions, keep the plot goal and confirm the generation plan separately according to current capabilities.
+- When a change affects the confirmed skeleton, mark the specific conflict first and explain which nodes need adjustment; do not quietly overwrite the skeleton.
+- Mark new decisions pending confirmation separately from confirmed principles so later screenwriting does not misuse them.
+- Read, write, and locate nodes per [canvas operations](canvasOperations.md).
 
-核心原则模板：
+Core principle template:
 
-| 优先级 | 原则 | 具体执行方式 | 负面边界 |
+| Priority | Principle | Specific execution | Negative boundary |
 |---|---|---|---|
-| 高/中/低 | 解决的改编问题 | 对应人物、场景或表现方式 | 不得删除或改变的内容 |
+| High/Medium/Low | Adaptation problem being solved | Corresponding character, scene, or expression method | Content that must not be deleted or changed |
 
-取舍模板：`来源 → 保留/压缩/合并/删除 → 理由 → 对主线及人物弧的影响 → 对应集数`。
+Trade-off template: `source → keep/compress/merge/delete → reason → impact on the main line and character arcs → corresponding episode number`.
 
-## 质量门与确认
+## Quality gates and confirmation
 
-- 每条原则有具体执行方式和边界，且不违背用户要求。
-- 骨架标记保留的内容没有被策略擅自删除；新增取舍明确列出冲突和影响范围。
-- 世界观说明能由剧情自然带出，没有依赖大段解释才能理解的必要设定。
-- 人物行为、情绪基调、伏笔和反转与骨架一致；不是为追求刺激而破坏因果。
-- 对照所读类型的方法和禁忌，检查删减是否误删必要铺垫、生活重复、沉默、关键反应或人性代价；每个替代方案仍须兑现原场景功能。
-- 画面与对白安排符合已确认画幅和单集时长，不默认只准竖屏或固定短剧形式。
-- 写入后回读策略，检查其与骨架的具体对应关系，再展示摘要和待定决策。
-- 等待用户明确确认后再编剧；要求修改时只处理指定原则及其影响内容。
+- Each principle has a specific execution method and boundaries, and does not violate user requirements.
+- Content marked for retention in the skeleton has not been deleted by the strategy without authorization; new trade-offs explicitly list conflicts and impact scope.
+- The world-setting explanation can emerge naturally from the plot; no necessary setting depends on a long exposition block to be understood.
+- Character behavior, emotional tone, setups, and reversals are consistent with the skeleton; causality is not broken just for excitement.
+- Check cuts against the methods and taboos of the genres you read: whether necessary setup, everyday repetition, silence, key reactions, or human cost were mistakenly removed; every replacement must still fulfill the original scene's function.
+- Visual and dialogue arrangements fit the confirmed aspect ratio and per-episode duration; do not assume that only vertical or a fixed short-drama form is allowed.
+- After writing, read back the strategy, check its specific correspondence with the skeleton, then show the summary and pending decisions.
+- Wait for explicit user confirmation before writing the script; when revisions are requested, handle only the specified principles and their affected content.
 
-确认后进入 [逐集剧本](episodeScript.md)。
+After confirmation, proceed to [episode scripts](episodeScript.md).
 
-## 旧版依据
+## Legacy basis
 
-`data/skills/script_execution_adaptation.md`、`data/skills/script_agent_supervision.md`、`data/skills/script_agent_decision.md`。
+`data/skills/script_execution_adaptation.md`, `data/skills/script_agent_supervision.md`, `data/skills/script_agent_decision.md`.

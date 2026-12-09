@@ -1,125 +1,125 @@
-# 生活Vlog
+# Lifestyle vlog
 
-不拍"一天"，拍**这一天里的一处变化**。观众不是为了看你吃了什么，是为了在你身上认出自己那点事。判据：看完能说出一句"他今天怎么了"，不是"他今天干了这些事"。
+Do not film "a day"; film **one change within that day**. The audience is not there to see what you ate; they are there to recognize something of their own in you. Test: after watching, they can say one sentence about "what happened to this person today", not "these are the things this person did today".
 
-## 一、适用 / 不适用
+## 1. Applicable / not applicable
 
-- 适用：一天或一段时间的生活记录，一个人或一家人的日常，且有一处明确转折（心情、关系、决定、认知）；竖版 60–180 秒，长版 3–8 分钟。
-- 不适用：交付明确信息 → `educationalVideos/skillTutorial.md`；卖一件东西 → `productUnboxing.md`；目的地是主体 → `documentariesAndEvents/travelDocumentary.md`；摆拍剧情 → `shortDrama/`。
-- **一句话判据：有没有一个"本来没计划、发生了、改变了他"的事件？** 没有，就只是记录素材，先别剪。
+- Applicable: a record of one day or a period of life, the daily life of one person or a family, with one clear turn (mood, relationship, decision, realization); vertical 60–180 seconds, long version 3–8 minutes.
+- Not applicable: delivering clear information → `educationalVideos/skillTutorial.md`; selling an item → `productUnboxing.md`; the destination is the main subject → `documentariesAndEvents/travelDocumentary.md`; staged plot → `shortDrama/`.
+- **One-sentence test: is there an event that "was not planned, happened, and changed them"?** If not, it is only recorded material; do not edit it yet.
 
-## 二、开工必问
+## 2. Must-ask before starting
 
-一次一个。第 3、4 题是删素材的依据，不是可选项。
+One at a time. Questions 3 and 4 are the basis for cutting material, not optional.
 
-1. 这段时间里，哪一件事让你情绪变了？——这就是转折。找不到就不拍。
-2. 这件事能不能拍到你本人？——只能拍环境，就做氛围短片，别叫 Vlog。
-3. 做 60–180 秒竖版快剪，还是 3–8 分钟长版？——决定要不要第二个转折。
+1. During this period, which event changed your mood?—that is the turn. If you cannot find one, do not film.
+2. Can this event be filmed with you in it?—if only the environment can be filmed, make a mood piece, do not call it a vlog.
+3. A 60–180 second vertical fast cut, or a 3–8 minute long version?—this determines whether a second turn is needed.
 
-答不上来落保守值：竖版 60 秒、只讲一个转折，说明可推翻。
+If they cannot answer, settle on conservative values: vertical 60 seconds, only one turn, and explain that it can be overridden.
 
-## 三、规格
+## 3. Specifications
 
-| 项 | 出发值 | 备注 |
+| Item | Starting value | Notes |
 |---|---|---|
-| 竖版快剪 | 60–180 秒 | |
-| 长版 | 3–8 分钟 | 要有第二个转折才撑得住 |
-| 声音 | 同期声优先：走路、开门、水声、说话；口播少而具体 | |
-| 字幕 | 时间、地点、花销这类硬信息上屏；情绪不靠字幕解释 | |
+| Vertical fast cut | 60–180 seconds | |
+| Long version | 3–8 minutes | Needs a second turn to hold up |
+| Sound | Sync sound preferred: walking, doors, water, talking; voiceover sparse and specific | |
+| Subtitles | Put hard information such as time, place, and cost on screen; do not explain emotion through subtitles | |
 
-## 四、结构
+## 4. Structure
 
-60 秒竖版；90 秒、3 分钟、8 分钟按同一占比，长版把事件段拆多一轮：
+60-second vertical version; 90 seconds, 3 minutes, and 8 minutes use the same proportions, with the long version splitting the event section into one more round:
 
-| 段落 | 时长 | 占比 | 这一段要完成什么 |
+| Section | Duration | Proportion | What this section must accomplish |
 |---|---|---|---|
-| 一个正在发生的动作 | 0–3 秒 | 0–5% | 不打招呼、不自我介绍：系鞋带、关灯、把药盒放进口袋 |
-| 今天要干什么 | 3–9 秒 | 5–15% | 一个当天能完成的具体目标：交材料、清阳台、见一个人 |
-| 两三个事件 | 9–42 秒 | 15–70% | 至少一件事偏离计划；顺到底就是流水账 |
-| 转折 | 42–54 秒 | 70–90% | 情绪或决定在这里变；给一个能看见的动作，不给抒情 |
-| 落点 | 54–60 秒 | 90–100% | 一句"所以我……"，只收一件事，不总结人生 |
+| An action already in progress | 0–3 s | 0–5% | No greeting, no self-introduction: tying shoelaces, turning off a light, putting a pill case in a pocket |
+| What to do today | 3–9 s | 5–15% | One concrete goal achievable today: submit documents, clear the balcony, meet someone |
+| Two or three events | 9–42 s | 15–70% | At least one event departs from the plan; smooth all the way through is a laundry list |
+| Turn | 42–54 s | 70–90% | Emotion or decision changes here; give a visible action, not lyricism |
+| Landing | 54–60 s | 90–100% | One line "So I…", closing only one thing, not summarizing life |
 
-四条硬约束：一条只回答一个问题；流水账的病因是没取舍——拍 80 段用 12 段；允许不完美（没洗的碗、走错的路）；**可以补空镜，不能补事件**。
+Four hard constraints: one piece answers only one question; the disease of a laundry list is lack of selection—shoot 80 segments and use 12; imperfection is allowed (unwashed dishes, a wrong turn); **you may add B-roll, but you may not add events**.
 
-## 五、资产清单
+## 5. Asset list
 
-| 资产 | 要不要 | 说明 |
+| Asset | Needed? | Notes |
 |---|---|---|
-| 本人 | 必须 | 实拍；同一发型、同一副眼镜 |
-| 住处或常去地点 | 必须 | 玄关、厨房、阳台、通勤路线；观众靠它认地方 |
-| 日常道具 | 有戏才要 | 只收反复出现的：杯子、包、钥匙 |
-| 空镜清单 | 必须 | 8–12 个：窗、鞋、水壶、路灯、手部动作 |
-| 音乐 | 必须 | 两段够用：日常段轻、转折段留白 |
+| The person | Required | Live action; same hairstyle, same pair of glasses |
+| Home or frequently visited places | Required | Entryway, kitchen, balcony, commute route; the audience recognizes the place through them |
+| Everyday props | Only if they serve the scene | Keep only recurring ones: cup, bag, keys |
+| B-roll list | Required | 8–12: window, shoes, kettle, streetlight, hand actions |
+| Music | Required | Two sections are enough: light for everyday, space for the turn |
 
-真实事件一律实拍；生成只补空镜与转场，补的镜头单独记一份。
+Real events are always filmed; generation only fills B-roll and transitions, and generated shots are recorded separately.
 
-## 六、方法论调用
+## 6. Methodology calls
 
-以下文件都在 `references/methods/`。
+The following files are all under `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How this category uses it |
 |---|---|---|
-| S1 | [故事与剧作](../../methods/storyDevelopment.md) 二（命题句）、八（篇幅四症状）；[脚本与口播](../../methods/scriptsAndNarration.md) 五 | 产出"一个目标 + 三个事件 + 一句落点"，不是时间表；转折没定不进下一步 |
-| S2–S3 | [资产设计](../../methods/assetDesign.md) 一、二 | 反复出镜的人与地点才建档；空镜按清单补 |
-| S4 | [镜头设计](../../methods/shotDesign.md) 一、七；[光与色](../../methods/lightingAndColor.md) 七 | 只写空镜与转场；与当天实拍同一调色 |
-| S5 | [画布与交付](../../methods/canvasAndDelivery.md) 三 | 先粗剪事件顺序，再补空镜 |
-| S6 | [声音](../../methods/sound.md) 二 | 同期声优先，配乐只垫底；转折段留白 |
+| S1 | [Story and screenwriting](../../methods/storyDevelopment.md) 2 (premise sentence), 8 (four symptoms of length); [Script and narration](../../methods/scriptsAndNarration.md) 5 | Produce "one goal + three events + one landing line", not a timetable; do not proceed until the turn is defined |
+| S2–S3 | [Asset design](../../methods/assetDesign.md) 1, 2 | Create records only for recurring people and places; add B-roll per the list |
+| S4 | [Shot design](../../methods/shotDesign.md) 1, 7; [Light and color](../../methods/lightingAndColor.md) 7 | Write only B-roll and transitions; match the same grade as the day's live footage |
+| S5 | [Canvas and delivery](../../methods/canvasAndDelivery.md) 3 | Rough-cut the event order first, then add B-roll |
+| S6 | [Sound](../../methods/sound.md) 2 | Sync sound preferred; score only as a bed; leave space in the turn |
 
-本类目用不上：表演与动作、分段与装配的多条拆分。
+Not used in this category: performance and action, and the multiple splitting rules of segmentation and assembly.
 
-## 七、制作流程
+## 7. Production flow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 先定"这一处在哪一分钟变"，再定时长 | 规格表 |
-| S1 | 目标 + 事件表 + 落点句 | 事件表 |
-| S2 | 本人、地点、空镜盘点；路人不进盘点 | 资产表 |
-| S3 | 不做剧情场景图 | — |
-| S4 | 空镜与转场提示词（可空） | 补镜清单 |
-| S5 | 粗剪事件顺序 → 补空镜 | 粗剪 |
-| S6 | 同期声、硬信息字幕、配乐 | 混音版 |
-| S7 | 第八节清单 | 成片 |
+| S0 | Define "at which minute this change happens", then set the duration | Specification table |
+| S1 | Goal + event table + landing line | Event table |
+| S2 | Inventory the person, locations, B-roll; passersby are not inventoried | Asset table |
+| S3 | Do not make plot scene images | — |
+| S4 | B-roll and transition prompts (may be empty) | Pick-up shot list |
+| S5 | Rough-cut the event order → add B-roll | Rough cut |
+| S6 | Sync sound, hard-information subtitles, score | Mixed version |
+| S7 | Section 8 checklist | Final film |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 时长与第三节一致
-- [ ] 能一句话说出"他今天怎么了"
-- [ ] 有一个明确转折，且转折是动作不是旁白
-- [ ] 前 3 秒是一个正在发生的动作
-- [ ] 同期声在，没被配乐盖住
-- [ ] 时间、地点、花销与画面一致
-- [ ] 补的空镜有记录
+- [ ] Duration matches section 3
+- [ ] Can say in one sentence "what happened to them today"
+- [ ] There is one clear turn, and the turn is an action, not narration
+- [ ] The first 3 seconds show an action already in progress
+- [ ] Sync sound is present and not buried by the score
+- [ ] Time, place, and cost match the image
+- [ ] Added B-roll is recorded
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 流水账 | 没取舍 | 先定转折，再按"推进 / 不推进"删段 |
-| 全程旁白解释情绪 | 拍不到情绪 | 换成动作：把手机扣在桌上、反复看门口 |
-| 假 | 补拍了"应该发生的样子" | 只补空镜，不补事件 |
-| 前 3 秒劝退 | 从起床、打招呼开始 | 从已经在做的那件事切入 |
-| 像广告 | 中途开始推产品 | 要推就走 `productUnboxing.md` |
-| 转折段配了一大段抒情旁白 | 不放心观众看不懂 | 删旁白，留一个动作和环境声 |
+| Laundry list | No selection | Define the turn first, then cut segments by "advances / does not advance" |
+| Narration explains emotion throughout | Emotion cannot be filmed | Replace it with action: putting the phone face down on the table, repeatedly looking at the door |
+| Fake | Re-shooting "how it should have happened" | Add only B-roll, never events |
+| Viewers leave in the first 3 seconds | Starting with waking up or greeting | Cut into the thing already being done |
+| Feels like an ad | Starting to pitch a product midway | If you must pitch, go to `productUnboxing.md` |
+| A long lyrical narration over the turn | Not trusting the audience to understand | Delete the narration; keep one action and ambient sound |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写。
+The example only demonstrates usage; it is not a template, and project content is written according to the actual case.
 
-- 需求："周末搬家，想拍条 Vlog。"
-- 落值：竖版 60 秒；出镜的只有自己，搬家师傅拍背影。
-- 一句话：看完知道"她今天差点没舍得走"。
+- Request: "I'm moving this weekend and want to make a vlog."
+- Settled values: vertical 60 seconds; only the person appears on camera; the movers are filmed from behind.
+- One sentence: after watching, you know "she almost could not bear to leave today".
 
-事件表（S1 的产物）：
+Event table (S1 output):
 
-| 项 | 内容 |
+| Item | Content |
 |---|---|
-| 目标 | 一天搬完，晚上睡在新房子里 |
-| 事件 1 | 搬家师傅迟到两个小时（偏离计划） |
-| 事件 2 | 拆衣柜时翻出一盒三年前的电影票根 |
-| 事件 3 | 楼下奶奶送来一袋橘子 |
-| 转折 | 最后一趟回去关灯，她在空房间的地板上坐了很久 |
-| 落点 | "所以我把钥匙交了，橘子带走了。" |
+| Goal | Finish moving in one day and sleep in the new place that night |
+| Event 1 | The movers are two hours late (departs from the plan) |
+| Event 2 | While taking apart the wardrobe, she finds a box of movie ticket stubs from three years ago |
+| Event 3 | The grandmother downstairs brings a bag of oranges |
+| Turn | On the last trip back to turn off the lights, she sits on the floor of the empty room for a long time |
+| Landing | "So I handed over the keys and took the oranges with me." |
 
-结构落地：0–3 秒她把最后一个纸箱封上胶带；3–9 秒字幕"今天要搬完"；9–42 秒三个事件；42–54 秒空房间、关灯前她坐下，只有楼道里的声音；54–60 秒新房子里，橘子摆在窗台上。
+Structure in practice: 0–3 seconds she tapes up the last cardboard box; 3–9 seconds subtitle "Today I have to finish moving"; 9–42 seconds the three events; 42–54 seconds the empty room, she sits down before turning off the light, with only the sound from the hallway; 54–60 seconds in the new place, the oranges on the windowsill.
 
-最容易错的一处：转折段配音乐和"告别青春"的旁白。只留她坐在地板上和楼道的声音，观众自己会懂。
+The most common mistake: adding music and a "farewell to youth" narration over the turn. Keep only her sitting on the floor and the sound of the hallway; the audience will understand.

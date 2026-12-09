@@ -1,14 +1,14 @@
 {
   "name": "storyboardTeam",
-  "displayName": "分镜创作团队",
-  "description": "由导演统筹编写与审阅成员，根据已有故事和约束整理可审阅的文字分镜方案。",
+  "displayName": "Storyboard Team",
+  "description": "A director coordinates writers and reviewers to turn an existing story and its constraints into a reviewable written storyboard plan.",
   "version": "2.0.0",
   "author": "Openflow",
   "github": "https://github.com/ZhiliangLiu/Openflow-app",
   "entry": "director",
   "members": {
     "director": {
-      "description": "明确创作边界、分配编写与审阅任务，交付统一方案。",
+      "description": "Defines the creative boundaries, assigns writing and review tasks, and delivers a unified plan.",
       "instructions": "members/director.md",
       "delegates": ["writer", "reviewer"],
       "tools": ["read", "ls"],
@@ -16,14 +16,14 @@
       "knowledge": ["continuity.md"]
     },
     "writer": {
-      "description": "根据明确的剧情、角色与时长约束编写文字分镜。",
+      "description": "Writes a written storyboard from a defined plot, characters, and duration constraints.",
       "instructions": "members/writer.md",
       "tools": ["read", "ls"],
       "skills": ["storyboard"],
       "knowledge": ["continuity.md"]
     },
     "reviewer": {
-      "description": "核查剧情覆盖、镜头可执行性和角色场景连续性。",
+      "description": "Checks plot coverage, shot feasibility, and continuity of characters and scenes.",
       "instructions": "members/reviewer.md",
       "tools": ["read", "ls"],
       "knowledge": ["continuity.md"]

@@ -1,124 +1,124 @@
-# 探店
+# Venue visit
 
-替观众做一个决定：**这家店值不值得来、什么时候来、点什么、别点什么。** 先给判断，再给证据。判据：看完能说出人均多少、值不值得来、什么时候别来——缺一件就是空镜合集。
+Make one decision for the audience: **is this place worth visiting, when should you go, what should you order, and what should you avoid.** Give the judgment first, then the evidence. Test: after watching, they can say the per-person spend, whether it is worth visiting, and when not to go—missing any one of these makes it an empty B-roll collection.
 
-## 一、适用 / 不适用
+## 1. Applicable / not applicable
 
-- 适用：到店实拍，餐饮、咖啡馆、面包店、小吃摊、新店首探与复访对比；45–90 秒。
-- 不适用：一道菜怎么做 → `cookingVideo.md`；厨具好不好用 → `productUnboxing.md`；城市与目的地为主体 → `promotionalVideos/cityTourism.md`；门店官方形象片 → `promotionalVideos/companyPromo.md`。
-- **一句话判据：有没有一个"只有到店才能拍到"的判断依据？** 分量、上菜速度、等位、真实价格。没有到店证据就是素材拼接。
+- Applicable: on-site filming at a venue—restaurants, cafés, bakeries, snack stalls, first visits to new places, and return-visit comparisons; 45–90 seconds.
+- Not applicable: how to cook a dish → `cookingVideo.md`; whether kitchenware is useful → `productUnboxing.md`; a city or destination as the main subject → `promotionalVideos/cityTourism.md`; an official store image film → `promotionalVideos/companyPromo.md`.
+- **One-sentence test: is there a judgment basis that "can only be filmed by visiting the venue"?** Portion size, serving speed, waiting time, real prices. Without on-site evidence, it is just assembled footage.
 
-## 二、开工必问
+## 2. Must-ask before starting
 
-一次一个。
+One at a time.
 
-1. 一句话结论是什么？"人均 40，分量吓人"——第一句就要它。
-2. 人均、地址、营业时间、要不要等位？——四个数必须给。
-3. 最值得拍的 2–3 个点，分别对应什么画面？——想不出画面，这个点就不成立。
-4. 一个真实缺点是什么？——说不出缺点，先别拍。
+1. What is the one-sentence conclusion? "40 per person, frightening portions"—the first sentence must be this.
+2. Per-person spend, address, opening hours, and whether there is a wait?—these four numbers must be provided.
+3. What are the 2–3 most filmable points, and what image does each correspond to?—if you cannot think of an image, that point does not stand.
+4. What is one real shortcoming?—if you cannot name a shortcoming, do not film yet.
 
-答不上来落保守值：60 秒、必须有一个真实缺点，说明可推翻。
+If they cannot answer, settle on conservative values: 60 seconds, one real shortcoming required, and explain that it can be overridden.
 
-## 三、规格
+## 3. Specifications
 
-| 项 | 出发值 | 备注 |
+| Item | Starting value | Notes |
 |---|---|---|
-| 时长 | 45–90 秒，60 秒基准 | |
-| 声音 | 现场声（环境、出锅、上菜）+ 口播 | 纯配乐空镜完播最差 |
-| 字幕 | 人均、地址、营业时间、招牌菜名；价目给全 | |
-| 真实性 | 菜品、分量、环境、价格与到店一致：不换盘、不补摆、不用别桌的菜 | |
+| Duration | 45–90 seconds, 60 seconds baseline | |
+| Sound | Location sound (ambience, cooking, serving) + voiceover | Pure score over B-roll has the worst completion rate |
+| Subtitles | Per-person spend, address, opening hours, signature dish names; show full prices | |
+| Authenticity | Dishes, portions, environment, and prices match the visit: do not swap plates, restage, or use another table's food | |
 
-## 四、结构
+## 4. Structure
 
-60 秒基准；45 与 90 秒按同一占比：
+60-second baseline; 45 and 90 seconds use the same proportions:
 
-| 段落 | 时长 | 占比 | 这一段要完成什么 |
+| Section | Duration | Proportion | What this section must accomplish |
 |---|---|---|---|
-| 结论钩子 | 0–3 秒 | 0–5% | 直接抛判断或反差；不说"大家好""今天带大家来" |
-| 身份与场景 | 3–9 秒 | 5–15% | 品类 + 人均 + 场合；门头与环境 1–2 镜带过 |
-| 核心亮点 | 9–36 秒 | 15–60% | 2–3 个点，每点配一个可拍画面 |
-| 劝退 | 36–48 秒 | 60–80% | 一个真实缺点，说清"什么人别来" |
-| 行动 | 48–60 秒 | 80–100% | 几点去、点什么、怎么停车；不喊"快来打卡" |
+| Conclusion hook | 0–3 s | 0–5% | Throw out the judgment or contrast directly; do not say "hello everyone" or "today I'm taking you to" |
+| Identity and scene | 3–9 s | 5–15% | Category + per-person spend + occasion; cover the storefront and environment in 1–2 shots |
+| Core highlights | 9–36 s | 15–60% | 2–3 points, each with one filmable image |
+| Reasons not to go | 36–48 s | 60–80% | One real shortcoming, clearly stating "who should not come" |
+| Action | 48–60 s | 80–100% | What time to go, what to order, how to park; do not shout "come check in" |
 
-三条硬约束：前 8 秒不出现门头空镜和自我介绍；每个亮点配一个画面（"鱼是现捞的，端上来锅还在响"才是信息）；缺点要影响某类人。
+Three hard constraints: do not show a storefront B-roll or self-introduction in the first 8 seconds; every highlight needs an image ("the fish is caught live; the pot is still sizzling when it reaches the table" is information); the shortcoming must affect a certain type of person.
 
-## 五、资产清单
+## 5. Asset list
 
-| 资产 | 要不要 | 说明 |
+| Asset | Needed? | Notes |
 |---|---|---|
-| 门店外观 | 必须 | 门头、招牌、入口；不用别的时段冒充 |
-| 店内空间 | 必须 | 座位、吧台、动线；观众要判断"坐得下吗、吵不吵" |
-| 菜品 | 必须 | 上桌即拍 |
-| 价目表 | 必须 | 人均与招牌价的依据 |
-| 出镜人 | 必须 | 同一人、同一套衣服，跨集不换 |
-| 信息卡 | 必须 | 人均、地址、营业时间卡 |
+| Store exterior | Required | Storefront, sign, entrance; do not use another time of day as a stand-in |
+| Interior space | Required | Seating, counter, circulation; the audience needs to judge "can I get a seat, is it noisy" |
+| Dishes | Required | Film as soon as they reach the table |
+| Price list | Required | Basis for per-person spend and signature prices |
+| On-camera person | Required | Same person, same outfit; do not change between episodes |
+| Information card | Required | Per-person spend, address, opening hours card |
 
-**实拍就是证据**：门店、菜品、环境一律实拍，不生成。生成只做封面、信息卡底图与示意转场。
+**Live footage is the evidence**: the venue, dishes, and environment are always filmed, never generated. Generation is used only for covers, information-card backgrounds, and illustrative transitions.
 
-## 六、方法论调用
+## 6. Methodology calls
 
-以下文件都在 `references/methods/`。
+The following files are all under `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How this category uses it |
 |---|---|---|
-| S1 | [脚本与口播](../../methods/scriptsAndNarration.md) 一、二、三、四、八 | 产出"结论 + 2–3 个画面 + 一个缺点"；不写完整分镜 |
-| S2–S3 | — | 只做封面与信息卡；实拍就是参考，不做菜品板 |
-| S4 | — | 只写字卡、包装与示意镜；实拍段不写提示词 |
-| S5 | [画布与交付](../../methods/canvasAndDelivery.md) 三 | 现场一次拍完：进门—上菜—试吃—结账，每点补一个特写 |
-| S6 | [声音](../../methods/sound.md) 二、九；[脚本与口播](../../methods/scriptsAndNarration.md) 六 | 店内太吵就补录口播，保留环境声底；人均、地址、营业时间同屏 |
+| S1 | [Script and narration](../../methods/scriptsAndNarration.md) 1, 2, 3, 4, 8 | Produce "conclusion + 2–3 images + one shortcoming"; do not write a full storyboard |
+| S2–S3 | — | Make only the cover and information card; live footage is the reference, so no dish board |
+| S4 | — | Write only text cards, packaging, and illustrative shots; do not write prompts for live-action sections |
+| S5 | [Canvas and delivery](../../methods/canvasAndDelivery.md) 3 | Shoot everything on site in one pass: entering—serving—tasting—paying, adding one close-up per point |
+| S6 | [Sound](../../methods/sound.md) 2, 9; [Script and narration](../../methods/scriptsAndNarration.md) 6 | If the venue is too noisy, re-record the voiceover and keep the ambient bed; per-person spend, address, and opening hours on screen together |
 
-本类目用不上：故事与剧作、资产设计、表演与动作、分段与装配。
+Not used in this category: story and screenwriting, asset design, performance and action, segmentation and assembly.
 
-## 七、制作流程
+## 7. Production flow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 定一句话结论与时长 | 规格 |
-| S1 | 结论句 + 画面清单 + 缺点 | 画面清单 |
-| S2 | 门店、菜品、价目、出镜人、信息卡 | 资产表 |
-| S3 | 封面与信息卡 | 图形资产 |
-| S4 | 字卡与示意镜提示词（可空） | — |
-| S5 | 到店实拍 + 剪辑 | 粗剪 |
-| S6 | 口播、环境声、信息字幕 | 混音版 |
-| S7 | 第八节清单；信息与菜单核对 | 成片 |
+| S0 | Define the one-sentence conclusion and duration | Specifications |
+| S1 | Conclusion sentence + image list + shortcoming | Image list |
+| S2 | Venue, dishes, prices, on-camera person, information card | Asset table |
+| S3 | Cover and information card | Graphic assets |
+| S4 | Text card and illustrative shot prompts (may be empty) | — |
+| S5 | On-site filming + editing | Rough cut |
+| S6 | Voiceover, ambient sound, information subtitles | Mixed version |
+| S7 | Section 8 checklist; verify information against the menu | Final film |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 时长 45–90 秒
-- [ ] 前 3 秒是判断或反差
-- [ ] 人均、地址、营业时间、招牌菜名上屏，与菜单核对过
-- [ ] 2–3 个亮点各有一个画面
-- [ ] 有一个具体缺点，说清什么人别来
-- [ ] 菜品、分量、环境、价格与到店一致
+- [ ] Duration 45–90 seconds
+- [ ] The first 3 seconds are a judgment or contrast
+- [ ] Per-person spend, address, opening hours, and signature dish names are on screen and verified against the menu
+- [ ] Each of the 2–3 highlights has an image
+- [ ] There is one concrete shortcoming, stating who should not come
+- [ ] Dishes, portions, environment, and prices match the visit
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 前 8 秒就划走 | 门头空镜 + 自我介绍 | 第一句换成判断，门头压到 1 秒以内 |
-| 像软文 | 只夸不贬 | 补一个真实缺点和什么人别来 |
-| 亮点记不住 | 说了四个以上 | 砍到 2–3 个 |
-| 分量对不上 | 用了别桌的菜 | 上桌即拍，对不上就重拍 |
-| 信息错 | 人均、时间是估的 | 核对后再上屏 |
-| 人均算的是双人套餐 | 没说清口径 | 人均按一个人一顿正常点单算，并写清口径 |
-| 店里太暗拍得发黑 | 没补光又不敢提高感光 | 带一盏小补光灯，靠窗座位拍菜 |
+| Viewers swipe away in the first 8 seconds | Storefront B-roll + self-introduction | Replace the first sentence with the judgment; keep the storefront under 1 second |
+| Feels like an advertorial | Only praise, no criticism | Add one real shortcoming and who should not come |
+| Highlights are forgettable | More than four points mentioned | Cut to 2–3 |
+| Portions do not match | Used another table's food | Film as soon as it reaches the table; re-shoot if it does not match |
+| Information is wrong | Per-person spend and hours are estimates | Verify before putting them on screen |
+| Per-person spend is calculated from a two-person set meal | The basis is not explained | Calculate per person for one normal order and state the basis |
+| The venue is too dark and footage comes out black | No fill light and afraid to raise ISO | Bring a small fill light and film dishes at a window seat |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写；店名和地址用"某"代替。
+The example only demonstrates usage; it is not a template, and project content is written according to the actual case; the shop name and address are replaced with "a certain".
 
-- 需求："我常去的一家社区面馆，想做个探店。"
-- 落值：60 秒；人均 22 元、某路 × 号、6:00–14:00、中午排队约 30 分钟。
-- 结论句："人均 22，一碗牛肉面能吃到撑，但中午 12 点别去。"
+- Request: "There is a neighborhood noodle shop I go to often; I want to make a venue visit."
+- Settled values: 60 seconds; 22 yuan per person, No. × on a certain road, 6:00–14:00, about 30 minutes in line at noon.
+- Conclusion sentence: "22 per person, a bowl of beef noodles fills you up, but don't go at 12 noon."
 
-| 时间 | 段落 | 放什么 |
+| Time | Section | What goes here |
 |---|---|---|
-| 0–3 秒 | 结论钩子 | 一碗面端上桌，牛肉盖满碗面；口播结论句 |
-| 3–9 秒 | 身份与场景 | 社区面馆、人均 22、适合一个人吃早午饭；门头 1 秒 |
-| 9–36 秒 | 核心亮点 | 后厨现切牛肉；汤锅里的骨头；加面免费，第二份端上来 |
-| 36–48 秒 | 劝退 | 12 点门口排队的人，店里只有风扇："怕热、赶时间的别中午来" |
-| 48–60 秒 | 行动 | "11 点前到，点大碗牛肉面，加面跟老板说一声" |
+| 0–3 s | Conclusion hook | A bowl of noodles arrives, beef covering the noodles; voiceover says the conclusion sentence |
+| 3–9 s | Identity and scene | Neighborhood noodle shop, 22 per person, good for a solo breakfast or lunch; storefront for 1 second |
+| 9–36 s | Core highlights | Beef sliced to order in the kitchen; bones in the soup pot; free noodle refills, a second portion arrives |
+| 36–48 s | Reasons not to go | People queuing at the door at 12 noon, only fans inside: "if you hate heat or are in a hurry, don't come at noon" |
+| 48–60 s | Action | "Arrive before 11, order the large beef noodles, tell the owner if you want extra noodles" |
 
-拍摄前问过老板和店员，排队的顾客拍背影。
+The owner and staff were asked before filming; queuing customers are filmed from behind.
 
-最容易错的一处：只拍了牛肉面好看，没给"什么时候别来"。那个缺点才让人相信你说的人均和分量。
+The most common mistake: only filming how good the beef noodles look, without saying "when not to come". That shortcoming is what makes people trust your per-person spend and portion size.
