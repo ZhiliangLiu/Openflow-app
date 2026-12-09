@@ -885,7 +885,7 @@ impl SettingsShell {
             .child(
                 form_actions(cx).child(
                     action_button("appearance-reset", true, cx)
-                        .ghost()
+                        .outline()
                         .label(t!("settings.appearance.reset"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.prefs.update(cx, |prefs, cx| {
@@ -1112,7 +1112,7 @@ impl SettingsShell {
                                     .gap_2()
                                     .child(
                                         action_button("personalization-reload", true, cx)
-                                            .ghost()
+                                            .outline()
                                             .label(t!("shell.action.reload"))
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 if agents_dirty {
@@ -1217,7 +1217,8 @@ impl SettingsShell {
                                     },
                                 ),
                                 cx,
-                            ),
+                            )
+                            .px_0(),
                             true,
                             cx,
                         )),
@@ -1389,7 +1390,7 @@ impl SettingsShell {
                             .gap_2()
                             .child(
                                 action_button("developer-restore-default", true, cx)
-                                    .ghost()
+                                    .outline()
                                     .label(t!("settings.developer.restore_default"))
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.developer_prompt.update(cx, |input, cx| {
@@ -1578,40 +1579,42 @@ impl SettingsShell {
             .w_full()
             .gap_5()
             .child(
-                h_flex()
-                    .gap_4()
-                    .items_center()
-                    .child(crate::assets::logo_mark(64.0, window, cx))
-                    .child(
-                        v_flex()
-                            .gap_1()
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .items_center()
-                                    .child(
-                                        typography(
-                                            div(),
-                                            TypographyRole::PageTitle,
-                                            cx.global::<AppTheme>().style.default_size,
-                                            cx,
+                settings_card(cx).child(
+                    h_flex()
+                        .gap_4()
+                        .items_center()
+                        .child(crate::assets::logo_mark(64.0, window, cx))
+                        .child(
+                            v_flex()
+                                .gap_1()
+                                .child(
+                                    h_flex()
+                                        .gap_2()
+                                        .items_center()
+                                        .child(
+                                            typography(
+                                                div(),
+                                                TypographyRole::PageTitle,
+                                                cx.global::<AppTheme>().style.default_size,
+                                                cx,
+                                            )
+                                            .child("Openflow"),
                                         )
-                                        .child("Openflow"),
-                                    )
-                                    .child(
-                                        Tag::secondary()
-                                            .child(t!("settings.about.desktop").into_owned()),
+                                        .child(
+                                            Tag::secondary()
+                                                .child(t!("settings.about.desktop").into_owned()),
+                                        ),
+                                )
+                                .child(caption(
+                                    t!(
+                                        "settings.about.version",
+                                        version = env!("CARGO_PKG_VERSION")
                                     ),
-                            )
-                            .child(caption(
-                                t!(
-                                    "settings.about.version",
-                                    version = env!("CARGO_PKG_VERSION")
-                                ),
-                                cx,
-                            ))
-                            .child(caption(t!("settings.about.license"), cx)),
-                    ),
+                                    cx,
+                                ))
+                                .child(caption(t!("settings.about.license"), cx)),
+                        ),
+                ),
             )
             .child(
                 settings_card(cx).child(
@@ -1627,24 +1630,7 @@ impl SettingsShell {
                             cx,
                         ))
                         .child(card_row(
-                            h_flex()
-                                .w_full()
-                                .flex_wrap()
-                                .items_center()
-                                .justify_between()
-                                .gap_3()
-                                .px_3()
-                                .py_2p5()
-                                .child(
-                                    typography(
-                                        div(),
-                                        TypographyRole::Control,
-                                        cx.global::<AppTheme>().style.default_size,
-                                        cx,
-                                    )
-                                    .child(t!("settings.about.github")),
-                                )
-                                .child(github),
+                            setting_row(t!("settings.about.github"), None, github, cx),
                             false,
                             cx,
                         ))
@@ -1688,12 +1674,14 @@ impl SettingsShell {
                 .items_start()
                 .child(caption(t!("plugins.unavailable"), cx))
                 .child(
-                    action_button("settings-plugins-open", true, cx)
-                        .outline()
-                        .label(t!("plugins.title"))
-                        .on_click(cx.listener(|_, _, _, cx| {
-                            cx.emit(Navigate(Route::Plugins));
-                        })),
+                    form_actions(cx).child(
+                        action_button("settings-plugins-open", true, cx)
+                            .outline()
+                            .label(t!("plugins.title"))
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.emit(Navigate(Route::Plugins));
+                            })),
+                    ),
                 )
                 .into_any_element(),
             SettingsSection::Logs => {

@@ -5,17 +5,18 @@ pub mod models;
 pub mod shell_and_general;
 
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::IndexPath;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{AlertDialog, Dialog};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::select::{SelectEvent, SelectItem, SelectState};
+use gpui_kit::component::{IndexPath, Selectable as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use theme::{AppTheme, TypographyRole};
 
 use crate::design::{
-    alert_dialog_style, clickable, dialog_style, dialog_width, input_style, settings_field,
-    textarea_style, typography,
+    action_button, alert_dialog_style, clickable, dialog_style, dialog_width, input_style,
+    settings_field, textarea_style, typography,
 };
 
 pub const SETTINGS_COLUMN_MAX_WIDTH: Pixels = px(720.);
@@ -181,6 +182,25 @@ pub fn form_actions(cx: &App) -> Div {
         .gap(cx.global::<AppTheme>().style.space.control_gap)
 }
 
+pub fn filter_chip(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    selected: bool,
+    cx: &App,
+) -> Button {
+    let colors = &cx.global::<AppTheme>().colors;
+    action_button(id, true, cx)
+        .ghost()
+        .compact()
+        .label(label)
+        .selected(selected)
+        .when(selected, |button| {
+            button
+                .bg(colors.state.selected)
+                .text_color(colors.accent.text)
+        })
+}
+
 pub fn table_surface(cx: &App) -> Div {
     let theme = cx.global::<AppTheme>();
     v_flex()
@@ -225,20 +245,13 @@ pub fn table_row(id: impl Into<ElementId>, selected: bool, cx: &App) -> gpui_kit
     )
     .when(selected, |row| row.bg(colors.state.selected))
     .when(!selected, |row| {
-        row.hover(|style| style.bg(colors.surface.canvas.blend(colors.state.hover)))
-            .active(|style| style.bg(colors.surface.canvas.blend(colors.state.pressed)))
+        row.hover(|style| style.bg(colors.surface.panel.blend(colors.state.hover)))
+            .active(|style| style.bg(colors.surface.panel.blend(colors.state.pressed)))
     })
 }
 
-pub fn detail_pane_stacked(cx: &App) -> Div {
-    let theme = cx.global::<AppTheme>();
-    v_flex()
-        .w_full()
-        .min_w_0()
-        .gap(theme.style.space.section_gap)
-        .pt_5()
-        .border_t(theme.style.border.width)
-        .border_color(theme.colors.border.subtle)
+pub fn detail_rows() -> Div {
+    v_flex().w_full().min_w_0().gap_2()
 }
 
 pub fn detail_row(label: impl Into<SharedString>, value: impl Into<SharedString>, cx: &App) -> Div {

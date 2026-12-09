@@ -18,10 +18,10 @@ use crate::design::{
     settings_row, typography,
 };
 use crate::settings::{
-    SettingsChoice, caption, card_header, card_row, card_rows, choice_select, detail_row, field,
-    field_label, form_actions, input_field, is_select_confirm, modal_title, page_header,
-    styled_alert, styled_dialog, table_head, table_head_cell, table_row, textarea_field,
-    two_column_field,
+    SettingsChoice, caption, card_header, card_row, card_rows, choice_select, detail_row,
+    detail_rows, field, field_label, form_actions, input_field, is_select_confirm, modal_title,
+    page_header, styled_alert, styled_dialog, table_head, table_head_cell, table_row,
+    table_surface, textarea_field, two_column_field,
 };
 use crate::shell::root::control_size;
 use crate::state::{AppState, ErrorCenter};
@@ -483,7 +483,7 @@ impl ConnectorsPage {
                         DialogFooter::new()
                             .child(
                                 action_button("connector-import", true, cx)
-                                    .ghost()
+                                    .outline()
                                     .label(t!("connectors.mcp.import"))
                                     .on_click(move |_, window, cx| {
                                         import_form.update(cx, |form, cx| {
@@ -739,9 +739,7 @@ impl ConnectorsPage {
                     ),
             )
             .child(
-                v_flex()
-                    .w_full()
-                    .gap_2()
+                detail_rows()
                     .child(detail_row(
                         t!("connectors.mcp.kind"),
                         transport_label(&server.transport),
@@ -839,11 +837,7 @@ impl ConnectorsPage {
             })
             .when(!servers.is_empty(), |view| {
                 view.child(
-                    v_flex()
-                        .w_full()
-                        .min_w_0()
-                        .rounded(cx.global::<AppTheme>().style.radius.md)
-                        .overflow_hidden()
+                    table_surface(cx)
                         .child(
                             table_head(cx)
                                 .child(
@@ -904,7 +898,7 @@ impl ConnectorsPage {
                             .child(server_status(enabled, cx))
                             .child(
                                 action_button(format!("team-toggle-{name}"), true, cx)
-                                    .ghost()
+                                    .outline()
                                     .label(if enabled {
                                         t!("connectors.a2a.disconnect")
                                     } else {

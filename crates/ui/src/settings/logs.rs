@@ -16,7 +16,9 @@ use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
-use crate::design::{action_button, clickable, dialog_footer, select_style, typography};
+use crate::design::{
+    action_button, clickable, dialog_footer, select_style, settings_card, typography,
+};
 use crate::settings::{
     SettingsChoice, caption, choice_select, input_field, is_select_confirm, modal_title,
     page_header, styled_dialog, two_column_field,
@@ -830,7 +832,7 @@ impl LogsDiagnosticsPage {
                 cx,
             )))
             .child(
-                div().w(px(240.)).flex_shrink_0().child(
+                div().flex_1().min_w(px(200.)).child(
                     input_field(&self.search, true, false, window, cx)
                         .w_full()
                         .prefix(Icon::new(IconName::Search)),
@@ -879,7 +881,7 @@ impl Render for LogsDiagnosticsPage {
             .when(self.exporting, |row| {
                 row.child(
                     action_button("logs-export-cancel-task", true, cx)
-                        .ghost()
+                        .outline()
                         .label(t!("shell.action.cancel"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.cancel.store(true, Ordering::Relaxed);
@@ -896,19 +898,22 @@ impl Render for LogsDiagnosticsPage {
                 Some(export_action.into_any_element()),
                 cx,
             ))
-            .child(self.render_header(window, cx))
-            .when(self.unavailable, |view| {
-                view.child(self.render_unavailable(cx))
-            })
-            .when(!self.unavailable, |view| {
-                view.child(
-                    div()
-                        .h(rems(26.0))
-                        .w_full()
-                        .min_w_0()
-                        .child(DataTable::new(&self.table)),
-                )
-            })
+            .child(
+                settings_card(cx)
+                    .child(self.render_header(window, cx))
+                    .when(self.unavailable, |card| {
+                        card.child(self.render_unavailable(cx))
+                    })
+                    .when(!self.unavailable, |card| {
+                        card.child(
+                            div()
+                                .h(rems(26.0))
+                                .w_full()
+                                .min_w_0()
+                                .child(DataTable::new(&self.table)),
+                        )
+                    }),
+            )
     }
 }
 

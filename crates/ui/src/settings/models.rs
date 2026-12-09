@@ -13,9 +13,9 @@ use theme::{AppTheme, TypographyRole};
 
 use crate::design::{action_button, clickable, dialog_footer, settings_card, typography};
 use crate::settings::{
-    caption, card_header, card_row, card_rows, detail_pane_stacked, detail_row, field_label,
-    input_field, modal_title, page_header, styled_alert, styled_dialog, table_head,
-    table_head_cell, table_row, table_surface, textarea_field, two_column_field,
+    caption, card_header, card_row, card_rows, detail_row, detail_rows, field_label, filter_chip,
+    form_actions, input_field, modal_title, page_header, segmented, styled_alert, styled_dialog,
+    table_head, table_head_cell, table_row, table_surface, textarea_field, two_column_field,
 };
 use crate::state::{AppState, ErrorCenter};
 
@@ -292,7 +292,7 @@ impl Render for DiscoveredModels {
                         .child(caption(t!("models.text.fetching"), cx))
                         .child(
                             action_button("text-discovery-stop", true, cx)
-                                .ghost()
+                                .outline()
                                 .label(t!("models.text.stop_fetch"))
                                 .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
                         ),
@@ -618,25 +618,27 @@ impl Render for ProviderEditor {
             ))
             .child(two_column_field(
                 t!("models.text.protocol"),
-                h_flex().gap_1().children(
-                    [
-                        app::Protocol::OpenAiCompletions,
-                        app::Protocol::OpenAiResponses,
-                        app::Protocol::AnthropicMessages,
-                    ]
-                    .into_iter()
-                    .map(|protocol| {
-                        let label = protocol.as_str();
-                        action_button(format!("text-protocol-{label}"), true, cx)
-                            .ghost()
-                            .compact()
-                            .label(label)
-                            .selected(self.protocol == protocol)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.protocol = protocol;
-                                cx.notify();
-                            }))
-                    }),
+                h_flex().child(
+                    segmented(cx).children(
+                        [
+                            app::Protocol::OpenAiCompletions,
+                            app::Protocol::OpenAiResponses,
+                            app::Protocol::AnthropicMessages,
+                        ]
+                        .into_iter()
+                        .map(|protocol| {
+                            let label = protocol.as_str();
+                            action_button(format!("text-protocol-{label}"), true, cx)
+                                .ghost()
+                                .compact()
+                                .label(label)
+                                .selected(self.protocol == protocol)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.protocol = protocol;
+                                    cx.notify();
+                                }))
+                        }),
+                    ),
                 ),
                 cx,
             ))
@@ -909,32 +911,34 @@ impl Render for ModelEditor {
                     .w_full()
                     .gap_2()
                     .child(
-                        h_flex().gap_1().children(
-                            [
-                                (ReasoningMode::Inherit, t!("models.text.reasoning_inherit")),
-                                (
-                                    ReasoningMode::Disabled,
-                                    t!("models.text.reasoning_disabled"),
-                                ),
-                                (ReasoningMode::Custom, t!("models.text.reasoning_custom")),
-                            ]
-                            .into_iter()
-                            .map(|(mode, label)| {
-                                let id = match mode {
-                                    ReasoningMode::Inherit => "text-reasoning-inherit",
-                                    ReasoningMode::Disabled => "text-reasoning-disabled",
-                                    ReasoningMode::Custom => "text-reasoning-custom",
-                                };
-                                action_button(id, true, cx)
-                                    .ghost()
-                                    .compact()
-                                    .label(label)
-                                    .selected(self.mode == mode)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.mode = mode;
-                                        cx.notify();
-                                    }))
-                            }),
+                        h_flex().child(
+                            segmented(cx).children(
+                                [
+                                    (ReasoningMode::Inherit, t!("models.text.reasoning_inherit")),
+                                    (
+                                        ReasoningMode::Disabled,
+                                        t!("models.text.reasoning_disabled"),
+                                    ),
+                                    (ReasoningMode::Custom, t!("models.text.reasoning_custom")),
+                                ]
+                                .into_iter()
+                                .map(|(mode, label)| {
+                                    let id = match mode {
+                                        ReasoningMode::Inherit => "text-reasoning-inherit",
+                                        ReasoningMode::Disabled => "text-reasoning-disabled",
+                                        ReasoningMode::Custom => "text-reasoning-custom",
+                                    };
+                                    action_button(id, true, cx)
+                                        .ghost()
+                                        .compact()
+                                        .label(label)
+                                        .selected(self.mode == mode)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.mode = mode;
+                                            cx.notify();
+                                        }))
+                                }),
+                            ),
                         ),
                     )
                     .when(self.mode == ReasoningMode::Custom, |view| {
@@ -1409,43 +1413,38 @@ impl TextModelsPage {
 
     fn render_detail(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some((entry, model)) = self.selected_model_config() else {
-            return detail_pane_stacked(cx)
+            return settings_card(cx)
                 .child(caption(t!("models.text.detail"), cx))
                 .into_any_element();
         };
-        detail_pane_stacked(cx)
+        settings_card(cx)
+            .child(card_header(model.label.clone(), None, None, cx))
             .child(
-                typography(
-                    div(),
-                    TypographyRole::SectionTitle,
-                    cx.global::<AppTheme>().style.default_size,
-                    cx,
-                )
-                .child(model.label.clone()),
+                detail_rows()
+                    .child(detail_row(t!("models.text.model_id"), model.id.clone(), cx))
+                    .child(detail_row(
+                        t!("models.text.table.provider"),
+                        entry.config().label.clone(),
+                        cx,
+                    ))
+                    .child(detail_row(
+                        t!("models.text.table.context"),
+                        optional_tokens_label(model.context_window),
+                        cx,
+                    ))
+                    .child(detail_row(
+                        t!("models.text.table.max_output"),
+                        optional_tokens_label(model.max_output_tokens),
+                        cx,
+                    ))
+                    .child(detail_row(
+                        t!("models.text.table.reasoning"),
+                        reasoning_summary(&model.reasoning_efforts),
+                        cx,
+                    )),
             )
-            .child(detail_row(t!("models.text.model_id"), model.id.clone(), cx))
-            .child(detail_row(
-                t!("models.text.table.provider"),
-                entry.config().label.clone(),
-                cx,
-            ))
-            .child(detail_row(
-                t!("models.text.table.context"),
-                optional_tokens_label(model.context_window),
-                cx,
-            ))
-            .child(detail_row(
-                t!("models.text.table.max_output"),
-                optional_tokens_label(model.max_output_tokens),
-                cx,
-            ))
-            .child(detail_row(
-                t!("models.text.table.reasoning"),
-                reasoning_summary(&model.reasoning_efforts),
-                cx,
-            ))
             .child(
-                h_flex().child(
+                form_actions(cx).child(
                     action_button("text-model-edit", true, cx)
                         .outline()
                         .label(t!("models.text.edit_model"))
@@ -1483,22 +1482,14 @@ impl TextModelsPage {
             let label = entry.config().label.clone();
             chips = chips.child({
                 let selected = selected_provider.as_deref() == Some(id.as_str());
-                action_button(format!("text-provider-{id}"), true, cx)
-                    .ghost()
-                    .compact()
-                    .label(label)
-                    .selected(selected)
-                    .when(selected, |button| {
-                        button
-                            .bg(cx.global::<AppTheme>().colors.state.selected)
-                            .text_color(cx.global::<AppTheme>().colors.accent.text)
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                filter_chip(format!("text-provider-{id}"), label, selected, cx).on_click(
+                    cx.listener(move |this, _, _, cx| {
                         this.selected_provider = Some(id.clone());
                         this.selected_model = None;
                         this.sync_selection();
                         cx.notify();
-                    }))
+                    }),
+                )
             });
         }
         let actions = h_flex()
@@ -1515,7 +1506,7 @@ impl TextModelsPage {
             .when_some(selected_provider.clone(), |row, _| {
                 row.child(
                     action_button("text-provider-edit", true, cx)
-                        .ghost()
+                        .outline()
                         .label(t!("models.text.edit_provider"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             let provider =
@@ -1525,26 +1516,17 @@ impl TextModelsPage {
                 )
                 .child(
                     action_button("text-model-add", true, cx)
-                        .ghost()
+                        .outline()
                         .label(t!("models.text.add_model"))
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.open_model_editor(None, window, cx);
                         })),
                 )
             });
-        let body = match self.selected_entry() {
-            Some(entry) => v_flex()
-                .w_full()
-                .min_w_0()
-                .gap_5()
-                .child(self.render_table(entry, cx))
-                .child(self.render_detail(cx))
-                .into_any_element(),
-            None => settings_card(cx)
-                .items_start()
-                .child(caption(t!("models.text.empty"), cx))
-                .into_any_element(),
-        };
+        let table = self
+            .selected_entry()
+            .map(|entry| self.render_table(entry, cx));
+        let detail = table.as_ref().map(|_| self.render_detail(cx));
         v_flex()
             .w_full()
             .min_w_0()
@@ -1555,25 +1537,32 @@ impl TextModelsPage {
                 cx,
             ))
             .child(
-                h_flex()
-                    .w_full()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
+                settings_card(cx)
                     .child(
                         h_flex()
-                            .flex_1()
-                            .min_w_0()
+                            .w_full()
                             .flex_wrap()
                             .items_center()
-                            .gap_2()
-                            .child(caption(t!("models.text.table.provider"), cx))
-                            .child(chips),
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                h_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(caption(t!("models.text.table.provider"), cx))
+                                    .child(chips),
+                            )
+                            .child(actions),
                     )
-                    .child(actions),
+                    .map(|card| match table {
+                        Some(table) => card.child(table),
+                        None => card.child(caption(t!("models.text.empty"), cx)),
+                    }),
             )
-            .child(body)
+            .when_some(detail, |view, detail| view.child(detail))
             .when_some(self.notice.as_ref(), |view, notice| {
                 view.child(
                     caption(notice.clone(), cx)
@@ -2190,7 +2179,7 @@ impl MediaModelsPage {
             return v_flex().into_any_element();
         };
         let Some((provider, model_id)) = self.selected_model.as_ref() else {
-            return detail_pane_stacked(cx)
+            return settings_card(cx)
                 .child(caption(t!("models.media.select_model"), cx))
                 .into_any_element();
         };
@@ -2216,43 +2205,36 @@ impl MediaModelsPage {
             .as_ref()
             .filter(|(balance_provider, _)| balance_provider == provider)
             .map(|(_, balance)| format!("{} {}", balance.balance, balance.unit));
-        detail_pane_stacked(cx)
+        settings_card(cx)
+            .child(card_header(model.label.clone(), None, None, cx))
             .child(
-                typography(
-                    div(),
-                    TypographyRole::SectionTitle,
-                    cx.global::<AppTheme>().style.default_size,
-                    cx,
-                )
-                .child(model.label.clone()),
+                detail_rows()
+                    .child(detail_row(t!("models.text.model_id"), model.id.clone(), cx))
+                    .child(detail_row(
+                        t!("models.text.table.provider"),
+                        entry.descriptor().label.clone(),
+                        cx,
+                    ))
+                    .child(detail_row(
+                        t!("models.media.type"),
+                        media_type.map(media_type_label).unwrap_or_default(),
+                        cx,
+                    ))
+                    .child(detail_row(
+                        t!("models.media.status"),
+                        if ready {
+                            t!("models.media.status_ready")
+                        } else {
+                            t!("models.media.status_unconfigured")
+                        },
+                        cx,
+                    ))
+                    .when_some(balance, |view, balance| {
+                        view.child(detail_row(t!("models.media.balance"), balance, cx))
+                    }),
             )
-            .child(detail_row(t!("models.text.model_id"), model.id.clone(), cx))
-            .child(detail_row(
-                t!("models.text.table.provider"),
-                entry.descriptor().label.clone(),
-                cx,
-            ))
-            .child(detail_row(
-                t!("models.media.type"),
-                media_type.map(media_type_label).unwrap_or_default(),
-                cx,
-            ))
-            .child(detail_row(
-                t!("models.media.status"),
-                if ready {
-                    t!("models.media.status_ready")
-                } else {
-                    t!("models.media.status_unconfigured")
-                },
-                cx,
-            ))
-            .when_some(balance, |view, balance| {
-                view.child(detail_row(t!("models.media.balance"), balance, cx))
-            })
             .child(
-                h_flex()
-                    .flex_wrap()
-                    .gap_2()
+                form_actions(cx)
                     .child(
                         action_button("media-configure", true, cx)
                             .outline()
@@ -2266,7 +2248,7 @@ impl MediaModelsPage {
                     )
                     .child(
                         action_button("media-balance-refresh", true, cx)
-                            .ghost()
+                            .outline()
                             .label(t!("models.media.refresh_balance"))
                             .on_click(cx.listener({
                                 let provider = provider.clone();
@@ -2275,7 +2257,7 @@ impl MediaModelsPage {
                     )
                     .child(
                         action_button("media-reminder", true, cx)
-                            .ghost()
+                            .outline()
                             .label(t!("models.media.cost_reminder"))
                             .on_click(cx.listener({
                                 let provider = provider.clone();
@@ -2312,20 +2294,16 @@ impl MediaModelsPage {
             })
             .unwrap_or(0);
         let mut chips = h_flex().gap_1().flex_wrap().child(
-            action_button("media-provider-all", true, cx)
-                .ghost()
-                .compact()
-                .label(t!("models.media.filter.all_providers"))
-                .selected(selected_provider.is_none())
-                .when(selected_provider.is_none(), |button| {
-                    button
-                        .bg(cx.global::<AppTheme>().colors.state.selected)
-                        .text_color(cx.global::<AppTheme>().colors.accent.text)
-                })
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.selected_provider = None;
-                    cx.notify();
-                })),
+            filter_chip(
+                "media-provider-all",
+                t!("models.media.filter.all_providers"),
+                selected_provider.is_none(),
+                cx,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.selected_provider = None;
+                cx.notify();
+            })),
         );
         if let Some(settings) = settings {
             for entry in settings.providers() {
@@ -2333,20 +2311,12 @@ impl MediaModelsPage {
                 let label = entry.descriptor().label.clone();
                 chips = chips.child({
                     let selected = selected_provider.as_deref() == Some(id.as_str());
-                    action_button(format!("media-provider-{id}"), true, cx)
-                        .ghost()
-                        .compact()
-                        .label(label)
-                        .selected(selected)
-                        .when(selected, |button| {
-                            button
-                                .bg(cx.global::<AppTheme>().colors.state.selected)
-                                .text_color(cx.global::<AppTheme>().colors.accent.text)
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| {
+                    filter_chip(format!("media-provider-{id}"), label, selected, cx).on_click(
+                        cx.listener(move |this, _, _, cx| {
                             this.selected_provider = Some(id.clone());
                             cx.notify();
-                        }))
+                        }),
+                    )
                 });
             }
         }
@@ -2366,28 +2336,18 @@ impl MediaModelsPage {
         ] {
             types = types.child({
                 let selected = self.media_type == media_type;
-                action_button(format!("media-filter-{key}"), true, cx)
-                    .ghost()
-                    .compact()
-                    .label(t!(key))
-                    .selected(selected)
-                    .when(selected, |button| {
-                        button
-                            .bg(cx.global::<AppTheme>().colors.state.selected)
-                            .text_color(cx.global::<AppTheme>().colors.accent.text)
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                filter_chip(format!("media-filter-{key}"), t!(key), selected, cx).on_click(
+                    cx.listener(move |this, _, _, cx| {
                         this.media_type = media_type;
                         cx.notify();
-                    }))
+                    }),
+                )
             });
         }
-        let body = v_flex()
-            .w_full()
-            .min_w_0()
-            .gap_5()
-            .child(self.render_table(cx))
-            .child(self.render_detail(cx));
+        let filters = settings_card(cx)
+            .child(provider_row)
+            .child(types)
+            .child(self.render_table(cx));
         let legacy_card = self
             .settings
             .as_ref()
@@ -2407,18 +2367,19 @@ impl MediaModelsPage {
                         .px_3()
                         .py_2p5()
                         .child(
-                            action_button(format!("legacy-provider-{file_name}"), true, cx)
-                                .ghost()
-                                .compact()
-                                .label(file_name.clone())
-                                .selected(selected)
-                                .on_click(cx.listener({
-                                    let file_name = file_name.clone();
-                                    move |this, _, _, cx| {
-                                        this.legacy_target = Some(file_name.clone());
-                                        cx.notify();
-                                    }
-                                })),
+                            filter_chip(
+                                format!("legacy-provider-{file_name}"),
+                                file_name.clone(),
+                                selected,
+                                cx,
+                            )
+                            .on_click(cx.listener({
+                                let file_name = file_name.clone();
+                                move |this, _, _, cx| {
+                                    this.legacy_target = Some(file_name.clone());
+                                    cx.notify();
+                                }
+                            })),
                         );
                     if selected {
                         row = row.child(
@@ -2460,9 +2421,8 @@ impl MediaModelsPage {
                 Some(caption(t!("models.count", count = model_count), cx).into_any_element()),
                 cx,
             ))
-            .child(provider_row)
-            .child(types)
-            .child(body)
+            .child(filters)
+            .child(self.render_detail(cx))
             .when_some(legacy_card, |view, card| view.child(card))
             .when_some(self.notice.as_ref(), |view, notice| {
                 view.child(
