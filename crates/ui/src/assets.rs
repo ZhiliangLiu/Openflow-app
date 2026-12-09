@@ -130,6 +130,11 @@ pub fn logo_mark(points: f32, window: &Window, cx: &gpui_kit::App) -> impl IntoE
         .child(img(path).size(px(points)))
 }
 
+#[cfg(target_os = "macos")]
+pub fn application_icon_png() -> &'static [u8] {
+    include_bytes!("../../../resources/icons/openflow-1024.png")
+}
+
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 pub fn window_icon() -> Option<Arc<image::RgbaImage>> {
     let bytes = include_bytes!("../../../resources/logos/linux/hicolor/256x256/apps/openflow.png");
@@ -142,7 +147,13 @@ pub fn window_icon() -> Option<Arc<image::RgbaImage>> {
     }
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+#[cfg(target_os = "macos")]
+pub fn window_icon() -> Option<Arc<image::RgbaImage>> {
+    crate::platform::set_application_icon();
+    None
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "freebsd", target_os = "macos")))]
 pub fn window_icon() -> Option<Arc<image::RgbaImage>> {
     None
 }

@@ -8,6 +8,12 @@ use app::{
     Notifications, PlatformPorts, PortFuture, SaveTarget, UrlOpener,
 };
 use gpui_kit::SharedString;
+#[cfg(target_os = "macos")]
+use objc2::{AnyThread, MainThreadMarker};
+#[cfg(target_os = "macos")]
+use objc2_app_kit::{NSApplication, NSImage};
+#[cfg(target_os = "macos")]
+use objc2_foundation::NSData;
 use rfd::{AsyncFileDialog, AsyncMessageDialog, MessageButtons, MessageDialogResult};
 
 pub struct UiPortBridge {
@@ -36,6 +42,21 @@ impl UiPortBridge {
 }
 
 pub struct PlatformPortReceiver;
+
+#[cfg(target_os = "macos")]
+pub(crate) fn set_application_icon() {
+    let Some(marker) = MainThreadMarker::new() else {
+        logging::warn!("application icon must be set on the main thread");
+        return;
+    };
+    let data = NSData::with_bytes(crate::assets::application_icon_png());
+    let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) else {
+        logging::warn!("application icon could not be decoded");
+        return;
+    };
+    let application = NSApplication::sharedApplication(marker);
+    unsafe { application.setApplicationIconImage(Some(&image)) };
+}
 
 pub fn build_platform_ports(bridge: Arc<UiPortBridge>) -> PlatformPorts {
     PlatformPorts::default()
