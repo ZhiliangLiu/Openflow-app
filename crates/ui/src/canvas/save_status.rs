@@ -1,14 +1,19 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::Icon;
-use gpui_kit::component::WindowExt;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
+use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::{Icon, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
+use theme::{AppTheme, TypographyRole};
 
+use crate::design::{
+    action_button, alert_dialog_style, dialog_footer, dialog_style, dialog_width, input_style,
+    typography,
+};
 use crate::state::{AppState, ErrorCenter};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,30 +49,32 @@ pub fn open_canvas_conflict_dialog(
     let title = t!("canvas.save.conflict_title", name = file_name.as_str()).into_owned();
     let reload_name = file_name.clone();
     let overwrite_name = file_name.clone();
-    window.open_alert_dialog(cx, move |alert, _, _| {
+    window.open_alert_dialog(cx, move |alert, window, cx| {
         let state_for_reload = state.clone();
         let state_for_overwrite = state.clone();
         let state_for_copy = state.clone();
         let reload_name = reload_name.clone();
         let overwrite_name = overwrite_name.clone();
-        alert
+        alert_dialog_style(alert, dialog_width(px(456.0), window), cx)
             .icon(Icon::new(IconName::TriangleAlert))
             .title(title.clone())
             .description(t!("canvas.save.conflict_body"))
             .footer(
                 h_flex()
                     .w_full()
+                    .min_w_0()
+                    .flex_wrap()
                     .justify_end()
                     .gap_2()
                     .child(
-                        Button::new("canvas-conflict-cancel")
+                        action_button("canvas-conflict-cancel", true, cx)
                             .outline()
                             .label(t!("shell.action.cancel"))
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
                     .when(!external_removed, |row| {
                         row.child(
-                            Button::new("canvas-conflict-reload")
+                            action_button("canvas-conflict-reload", true, cx)
                                 .outline()
                                 .label(t!("canvas.save.reload"))
                                 .on_click(move |_, window, cx| {
@@ -82,7 +89,7 @@ pub fn open_canvas_conflict_dialog(
                         )
                     })
                     .child(
-                        Button::new("canvas-conflict-save-copy")
+                        action_button("canvas-conflict-save-copy", true, cx)
                             .outline()
                             .label(t!("canvas.save.save_copy"))
                             .on_click(move |_, window, cx| {
@@ -90,7 +97,7 @@ pub fn open_canvas_conflict_dialog(
                             }),
                     )
                     .child(
-                        Button::new("canvas-conflict-overwrite")
+                        action_button("canvas-conflict-overwrite", true, cx)
                             .danger()
                             .label(t!("canvas.save.overwrite"))
                             .on_click(move |_, window, cx| {
@@ -115,25 +122,27 @@ pub fn open_canvas_overwrite_confirm(
     cx: &mut App,
 ) {
     let state = app_state.clone();
-    window.open_alert_dialog(cx, move |alert, _, _| {
+    window.open_alert_dialog(cx, move |alert, window, cx| {
         let state = state.clone();
-        alert
+        alert_dialog_style(alert, dialog_width(px(440.0), window), cx)
             .icon(Icon::new(IconName::TriangleAlert))
             .title(t!("canvas.save.overwrite_title", name = file_name.clone()))
             .description(t!("canvas.save.overwrite_body"))
             .footer(
                 h_flex()
                     .w_full()
+                    .min_w_0()
+                    .flex_wrap()
                     .justify_end()
                     .gap_2()
                     .child(
-                        Button::new("canvas-overwrite-cancel")
+                        action_button("canvas-overwrite-cancel", true, cx)
                             .outline()
                             .label(t!("shell.action.cancel"))
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
                     .child(
-                        Button::new("canvas-overwrite-confirm")
+                        action_button("canvas-overwrite-confirm", true, cx)
                             .danger()
                             .label(t!("canvas.save.overwrite"))
                             .on_click(move |_, window, cx| {
@@ -159,25 +168,27 @@ fn confirm_reload(
     cx: &mut App,
 ) {
     let state = app_state.clone();
-    window.open_alert_dialog(cx, move |alert, _, _| {
+    window.open_alert_dialog(cx, move |alert, window, cx| {
         let state = state.clone();
-        alert
+        alert_dialog_style(alert, dialog_width(px(440.0), window), cx)
             .icon(Icon::new(IconName::TriangleAlert))
             .title(t!("canvas.save.reload_title", name = file_name.clone()))
             .description(t!("canvas.save.reload_body"))
             .footer(
                 h_flex()
                     .w_full()
+                    .min_w_0()
+                    .flex_wrap()
                     .justify_end()
                     .gap_2()
                     .child(
-                        Button::new("canvas-reload-cancel")
+                        action_button("canvas-reload-cancel", true, cx)
                             .outline()
                             .label(t!("shell.action.cancel"))
                             .on_click(|_, window, cx| window.close_dialog(cx)),
                     )
                     .child(
-                        Button::new("canvas-reload-confirm")
+                        action_button("canvas-reload-confirm", true, cx)
                             .danger()
                             .label(t!("canvas.save.reload"))
                             .on_click(move |_, window, cx| {
@@ -218,54 +229,78 @@ fn open_save_copy_dialog(
         .unwrap_or_default();
     let input = cx.new(|cx| InputState::new(window, cx).default_value(suggestion));
     let state = app_state.clone();
-    window.open_dialog(cx, move |dialog, _, _| {
+    window.open_dialog(cx, move |dialog, window, cx| {
         let state = state.clone();
         let input = input.clone();
-        dialog
+        let theme = cx.global::<AppTheme>();
+        let size = theme.style.default_size;
+        let width = dialog_width(px(392.0), window);
+        let padding = theme.style.space.panel_padding;
+        let input_focused = input.read(cx).focus_handle(cx).is_focused(window);
+        dialog_style(dialog, width, cx)
+            .pb_0()
             .title(t!("canvas.save.copy_title"))
             .child(
                 v_flex()
-                    .gap_2()
-                    .child(Label::new(t!("canvas.save.copy_path")).text_sm())
-                    .child(Input::new(&input)),
+                    .w_full()
+                    .min_w_0()
+                    .gap(theme.style.space.control_gap)
+                    .child(typography(
+                        Label::new(t!("canvas.save.copy_path")),
+                        TypographyRole::FieldLabel,
+                        size,
+                        cx,
+                    ))
+                    .child(input_style(
+                        Input::new(&input).w_full().min_w_0(),
+                        size,
+                        true,
+                        input_focused,
+                        false,
+                        cx,
+                    )),
             )
             .footer(
-                gpui_kit::component::dialog::DialogFooter::new()
-                    .gap_2()
-                    .child(
-                        Button::new("canvas-save-copy-cancel")
-                            .outline()
-                            .label(t!("shell.action.cancel"))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
-                    .child(
-                        Button::new("canvas-save-copy-confirm")
-                            .primary()
-                            .label(t!("doc.action.save"))
-                            .on_click(move |_, window, cx| {
-                                let path = input.read(cx).value().trim().to_owned();
-                                let parsed = app::WorkspacePath::parse(&path)
-                                    .ok()
-                                    .filter(|path| !path.as_str().is_empty());
-                                let Some(path) = parsed else {
-                                    ErrorCenter::report(
-                                        "canvas.save",
-                                        app::AppError::new(app::ErrorCode::from_static(
-                                            "app.invalid_path",
-                                        )),
+                dialog_footer(
+                    DialogFooter::new()
+                        .child(
+                            action_button("canvas-save-copy-cancel", true, cx)
+                                .outline()
+                                .label(t!("shell.action.cancel"))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            action_button("canvas-save-copy-confirm", true, cx)
+                                .primary()
+                                .label(t!("doc.action.save"))
+                                .on_click(move |_, window, cx| {
+                                    let path = input.read(cx).value().trim().to_owned();
+                                    let parsed = app::WorkspacePath::parse(&path)
+                                        .ok()
+                                        .filter(|path| !path.as_str().is_empty());
+                                    let Some(path) = parsed else {
+                                        ErrorCenter::report(
+                                            "canvas.save",
+                                            app::AppError::new(app::ErrorCode::from_static(
+                                                "app.invalid_path",
+                                            )),
+                                            cx,
+                                        );
+                                        return;
+                                    };
+                                    window.close_all_dialogs(cx);
+                                    run_save(
+                                        state.clone(),
+                                        canvas,
+                                        app::SaveResolution::SaveCopy(path),
                                         cx,
                                     );
-                                    return;
-                                };
-                                window.close_all_dialogs(cx);
-                                run_save(
-                                    state.clone(),
-                                    canvas,
-                                    app::SaveResolution::SaveCopy(path),
-                                    cx,
-                                );
-                            }),
-                    ),
+                                }),
+                        ),
+                    cx,
+                )
+                .w(width - px(2.0))
+                .mx(-padding),
             )
     });
 }
