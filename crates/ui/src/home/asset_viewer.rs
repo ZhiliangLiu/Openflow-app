@@ -49,6 +49,18 @@ fn asset_name(path: &app::AssetPath) -> SharedString {
         .into()
 }
 
+fn reveal_asset(handle: app::AppHandle, path: std::path::PathBuf, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        if let Err(error) = handle.reveal_storage_path(path).await {
+            logging::warn!(error.code = %error.code(), "asset reveal failed");
+            cx.update(|cx| {
+                ErrorCenter::report("assets.reveal", error, cx);
+            });
+        }
+    })
+    .detach();
+}
+
 impl ImageViewer {
     fn previous(&mut self, cx: &mut Context<Self>) {
         if self.paths.is_empty() {
@@ -221,12 +233,13 @@ impl Render for ImageViewer {
         let border_width = theme.style.border.width;
         let radius_md = theme.style.radius.md;
         let viewport = window.viewport_size();
-        let base_width = self
-            .base_width
-            .min((f32::from(viewport.width) - 96.0).max(240.0));
-        let base_height = self
-            .base_height
-            .min((f32::from(viewport.height) - 240.0).max(180.0));
+        let viewport_width = f32::from(viewport.width);
+        let viewport_height = f32::from(viewport.height);
+        let margin = (viewport_width / 8.0).min(24.0);
+        let available_width = (viewport_width - margin * 2.0 - 42.0).max(1.0);
+        let available_height = (viewport_height - margin * 2.0 - 152.0).max(1.0);
+        let base_width = self.base_width.min(available_width);
+        let base_height = self.base_height.min(available_height);
         let total = self.paths.len();
         let filename = self
             .paths
@@ -256,6 +269,7 @@ impl Render for ImageViewer {
             .id("asset-image-viewer")
             .track_focus(&self.focus_handle)
             .tab_stop(true)
+            .aria_label(filename.clone())
             .w(px(base_width))
             .gap_2()
             .on_key_down(cx.listener(|viewer, event: &KeyDownEvent, window, cx| {
@@ -381,25 +395,37 @@ impl Render for ImageViewer {
                         |viewer, cx| viewer.next(cx),
                     ))
                     .child(div().flex_1())
-                    .child(icon_button(
-                        "asset-viewer-zoom-out",
-                        Icon::new(IconName::Minus),
-                        zoom_out_label,
-                        true,
-                        cx,
-                    ))
+                    .child(
+                        icon_button(
+                            "asset-viewer-zoom-out",
+                            Icon::new(IconName::Minus),
+                            zoom_out_label,
+                            true,
+                            cx,
+                        )
+                        .on_click(cx.listener(|viewer, _, _, cx| {
+                            viewer.zoom_by(1.0 / ZOOM_STEP);
+                            cx.notify();
+                        })),
+                    )
                     .child(
                         typography(Label::new(zoom_text), TypographyRole::Caption, size, cx)
                             .text_color(text_muted)
                             .flex_shrink_0(),
                     )
-                    .child(icon_button(
-                        "asset-viewer-zoom-in",
-                        Icon::new(IconName::Plus),
-                        zoom_in_label,
-                        true,
-                        cx,
-                    ))
+                    .child(
+                        icon_button(
+                            "asset-viewer-zoom-in",
+                            Icon::new(IconName::Plus),
+                            zoom_in_label,
+                            true,
+                            cx,
+                        )
+                        .on_click(cx.listener(|viewer, _, _, cx| {
+                            viewer.zoom_by(ZOOM_STEP);
+                            cx.notify();
+                        })),
+                    )
                     .child(
                         action_button("asset-viewer-fit", true, cx)
                             .ghost()
@@ -450,7 +476,7 @@ pub fn open_image_viewer(
         viewer
     });
     let focus = viewer.read(cx).focus_handle.clone();
-    let preferred_width = base_width + 40.0;
+    let preferred_width = base_width + 42.0;
     window.open_dialog(cx, move |dialog, window, cx| {
         dialog_style(
             dialog.close_button(false),
@@ -459,7 +485,6 @@ pub fn open_image_viewer(
         )
         .p(px(20.0))
         .gap_2()
-        .title(t!("assets.viewer.title"))
         .child(viewer.clone())
     });
     window.on_next_frame(move |window, cx| focus.focus(window, cx));
@@ -476,9 +501,15 @@ pub fn open_video_viewer(
     window.open_alert_dialog(cx, move |alert, window, cx| {
         let reveal_handle = handle.clone();
         let reveal_path = path.clone();
+        let ok_handle = handle.clone();
+        let ok_path = path.clone();
         alert_dialog_style(alert, dialog_width(px(440.0), window), cx)
             .title(title.clone())
             .description(t!("assets.viewer.video_unavailable"))
+            .on_ok(move |_, _, cx| {
+                reveal_asset(ok_handle.clone(), ok_path.clone(), cx);
+                true
+            })
             .footer(
                 h_flex()
                     .w_full()
@@ -498,20 +529,7 @@ pub fn open_video_viewer(
                             .label(t!("assets.viewer.reveal"))
                             .on_click(move |_, window, cx| {
                                 window.close_dialog(cx);
-                                let handle = reveal_handle.clone();
-                                let path = reveal_path.clone();
-                                cx.spawn(async move |cx| {
-                                    if let Err(error) = handle.reveal_storage_path(path).await {
-                                        logging::warn!(
-                                            error.code = %error.code(),
-                                            "asset reveal failed"
-                                        );
-                                        cx.update(|cx| {
-                                            ErrorCenter::report("assets.reveal", error, cx);
-                                        });
-                                    }
-                                })
-                                .detach();
+                                reveal_asset(reveal_handle.clone(), reveal_path.clone(), cx);
                             }),
                     ),
             )

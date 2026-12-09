@@ -1,7 +1,7 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::dialog::DialogFooter;
+use gpui_kit::component::dialog::{DialogFooter, DialogTitle};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{Icon, WindowExt};
@@ -11,8 +11,8 @@ use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
 use crate::design::{
-    action_button, dialog_footer, dialog_style, dialog_width, input_style, textarea_style,
-    typography,
+    action_button, dialog_footer, dialog_style, dialog_title, dialog_width, input_style,
+    textarea_style, typography,
 };
 use crate::shell::root::{Navigate, Route};
 use crate::state::{AppState, ErrorCenter};
@@ -25,16 +25,25 @@ pub fn show_new_project_dialog(
 ) -> Entity<NewProjectDialog> {
     let dialog = cx.new(|cx| NewProjectDialog::new(initial_prompt, app_state, window, cx));
     let content = dialog.clone();
+    let footer_dialog = dialog.clone();
+    let footer = cx.new(move |cx| {
+        let subscription = cx.observe(&footer_dialog, |_, _, cx| cx.notify());
+        NewProjectFooter {
+            dialog: footer_dialog.clone(),
+            _subscription: subscription,
+        }
+    });
     window.open_dialog(cx, move |dialog_view, window, cx| {
-        dialog_style(
-            dialog_view.close_button(false),
-            dialog_width(px(440.0), window),
-            cx,
-        )
-        .p(px(20.0))
-        .gap(px(14.0))
-        .title(t!("projects.new.title"))
-        .child(content.clone())
+        dialog_style(dialog_view, dialog_width(px(440.0), window), cx)
+            .p(px(20.0))
+            .gap(px(14.0))
+            .title(dialog_title(
+                DialogTitle::new().child(t!("projects.new.title")),
+                TypographyRole::ModalTitle,
+                cx,
+            ))
+            .child(content.clone())
+            .footer(footer.clone())
     });
     dialog
 }
@@ -113,6 +122,12 @@ pub struct NewProjectDialog {
     status: Option<app::ProjectDirectoryStatus>,
     submitting: bool,
     error: Option<app::AppError>,
+    _prompt_subscription: Subscription,
+}
+
+struct NewProjectFooter {
+    dialog: Entity<NewProjectDialog>,
+    _subscription: Subscription,
 }
 
 impl EventEmitter<Navigate> for NewProjectDialog {}
@@ -135,6 +150,7 @@ impl NewProjectDialog {
         if let Some(prompt_text) = initial_prompt.filter(|text| !text.trim().is_empty()) {
             prompt.update(cx, |input, cx| input.set_value(prompt_text, window, cx));
         }
+        let prompt_subscription = cx.observe(&prompt, |_, _, cx| cx.notify());
         Self {
             app_state,
             path,
@@ -143,6 +159,7 @@ impl NewProjectDialog {
             status: None,
             submitting: false,
             error: None,
+            _prompt_subscription: prompt_subscription,
         }
     }
 
@@ -244,24 +261,21 @@ impl Render for NewProjectDialog {
         let status = self.status;
         let problem = status.as_ref().and_then(directory_problem);
         let prompt_empty = self.prompt.read(cx).value().trim().is_empty();
-        let can_submit = status.is_some() && problem.is_none() && !self.submitting;
         let non_empty = status.as_ref().is_some_and(|status| !status.is_empty());
+        let prompts_existing = non_empty && !prompt_empty;
         let folder_message = problem.or_else(|| {
-            non_empty.then(|| SharedString::from(t!("projects.new.non_empty_warn").into_owned()))
+            prompts_existing
+                .then(|| SharedString::from(t!("projects.new.non_empty_warn").into_owned()))
         });
         let invalid_folder = folder_message.is_some();
         let path_focused = self.path.read(cx).focus_handle(cx).is_focused(window);
         let prompt_focused = self.prompt.read(cx).focus_handle(cx).is_focused(window);
-        let submit_label = if non_empty && !prompt_empty {
-            t!("projects.new.remove_prompt_open")
-        } else if non_empty {
-            t!("projects.new.open_existing")
-        } else {
-            t!("projects.new.create")
-        };
         v_flex()
+            .id("new-project-dialog")
+            .role(Role::Group)
             .w_full()
             .min_w_0()
+            .aria_label(t!("projects.new.title"))
             .gap(px(14.0))
             .child(
                 v_flex()
@@ -273,10 +287,14 @@ impl Render for NewProjectDialog {
                         h_flex()
                             .w_full()
                             .min_w_0()
+                            .flex_wrap()
                             .items_center()
                             .gap_2()
                             .child(input_style(
-                                Input::new(&self.path).readonly(true).flex_1().min_w_0(),
+                                Input::new(&self.path)
+                                    .readonly(true)
+                                    .flex_1()
+                                    .min_w(px(180.0)),
                                 cx.global::<AppTheme>().style.default_size,
                                 true,
                                 path_focused,
@@ -331,29 +349,51 @@ impl Render for NewProjectDialog {
                         .text_color(theme.colors.status.danger),
                 )
             })
-            .child(
-                dialog_footer(
-                    DialogFooter::new()
-                        .child(
-                            action_button("new-project-cancel", true, cx)
-                                .ghost()
-                                .label(t!("shell.action.cancel"))
-                                .on_click(|_, window, cx| window.close_dialog(cx)),
-                        )
-                        .child(
-                            action_button("new-project-submit", can_submit, cx)
-                                .primary()
-                                .loading(self.submitting)
-                                .label(submit_label)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.submit(window, cx);
-                                })),
-                        ),
-                    cx,
+    }
+}
+
+impl Render for NewProjectFooter {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<AppTheme>();
+        let (can_submit, submitting, submit_label) = {
+            let dialog = self.dialog.read(cx);
+            let status = dialog.status;
+            let problem = status.as_ref().and_then(directory_problem);
+            let prompt_empty = dialog.prompt.read(cx).value().trim().is_empty();
+            let non_empty = status.as_ref().is_some_and(|status| !status.is_empty());
+            let can_submit = status.is_some() && problem.is_none() && !dialog.submitting;
+            let submit_label = if non_empty && !prompt_empty {
+                t!("projects.new.remove_prompt_open")
+            } else if non_empty {
+                t!("projects.new.open_existing")
+            } else {
+                t!("projects.new.create")
+            };
+            (can_submit, dialog.submitting, submit_label)
+        };
+        let dialog = self.dialog.clone();
+        dialog_footer(
+            DialogFooter::new()
+                .child(
+                    action_button("new-project-cancel", true, cx)
+                        .ghost()
+                        .label(t!("shell.action.cancel"))
+                        .on_click(|_, window, cx| window.close_dialog(cx)),
                 )
-                .bg(theme.colors.surface.raised)
-                .py_2()
-                .px_0(),
-            )
+                .child(
+                    action_button("new-project-submit", can_submit, cx)
+                        .primary()
+                        .loading(submitting)
+                        .label(submit_label)
+                        .on_click(move |_, window, cx| {
+                            dialog.update(cx, |dialog, cx| dialog.submit(window, cx));
+                        }),
+                ),
+            cx,
+        )
+        .bg(theme.colors.surface.raised)
+        .pt_2()
+        .pb_0()
+        .px_0()
     }
 }

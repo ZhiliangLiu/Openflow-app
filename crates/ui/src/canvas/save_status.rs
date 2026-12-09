@@ -234,7 +234,10 @@ fn open_save_copy_dialog(
         let input = input.clone();
         let theme = cx.global::<AppTheme>();
         let size = theme.style.default_size;
-        dialog_style(dialog, dialog_width(px(392.0), window), cx)
+        let width = dialog_width(px(392.0), window);
+        let padding = theme.style.space.panel_padding;
+        let input_focused = input.read(cx).focus_handle(cx).is_focused(window);
+        dialog_style(dialog, width, cx)
             .pb_0()
             .title(t!("canvas.save.copy_title"))
             .child(
@@ -252,49 +255,53 @@ fn open_save_copy_dialog(
                         Input::new(&input).w_full().min_w_0(),
                         size,
                         true,
-                        false,
+                        input_focused,
                         false,
                         cx,
                     )),
             )
-            .footer(dialog_footer(
-                DialogFooter::new()
-                    .child(
-                        action_button("canvas-save-copy-cancel", true, cx)
-                            .outline()
-                            .label(t!("shell.action.cancel"))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
-                    .child(
-                        action_button("canvas-save-copy-confirm", true, cx)
-                            .primary()
-                            .label(t!("doc.action.save"))
-                            .on_click(move |_, window, cx| {
-                                let path = input.read(cx).value().trim().to_owned();
-                                let parsed = app::WorkspacePath::parse(&path)
-                                    .ok()
-                                    .filter(|path| !path.as_str().is_empty());
-                                let Some(path) = parsed else {
-                                    ErrorCenter::report(
-                                        "canvas.save",
-                                        app::AppError::new(app::ErrorCode::from_static(
-                                            "app.invalid_path",
-                                        )),
+            .footer(
+                dialog_footer(
+                    DialogFooter::new()
+                        .child(
+                            action_button("canvas-save-copy-cancel", true, cx)
+                                .outline()
+                                .label(t!("shell.action.cancel"))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            action_button("canvas-save-copy-confirm", true, cx)
+                                .primary()
+                                .label(t!("doc.action.save"))
+                                .on_click(move |_, window, cx| {
+                                    let path = input.read(cx).value().trim().to_owned();
+                                    let parsed = app::WorkspacePath::parse(&path)
+                                        .ok()
+                                        .filter(|path| !path.as_str().is_empty());
+                                    let Some(path) = parsed else {
+                                        ErrorCenter::report(
+                                            "canvas.save",
+                                            app::AppError::new(app::ErrorCode::from_static(
+                                                "app.invalid_path",
+                                            )),
+                                            cx,
+                                        );
+                                        return;
+                                    };
+                                    window.close_all_dialogs(cx);
+                                    run_save(
+                                        state.clone(),
+                                        canvas,
+                                        app::SaveResolution::SaveCopy(path),
                                         cx,
                                     );
-                                    return;
-                                };
-                                window.close_all_dialogs(cx);
-                                run_save(
-                                    state.clone(),
-                                    canvas,
-                                    app::SaveResolution::SaveCopy(path),
-                                    cx,
-                                );
-                            }),
-                    ),
-                cx,
-            ))
+                                }),
+                        ),
+                    cx,
+                )
+                .w(width - px(2.0))
+                .mx(-padding),
+            )
     });
 }
 
