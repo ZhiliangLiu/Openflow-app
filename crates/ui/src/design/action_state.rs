@@ -402,8 +402,11 @@ impl RenderOnce for MultiStateButton {
                         {
                             return None;
                         }
+                        let deadline = state.completion.deadline?;
+                        let delay =
+                            deadline.saturating_duration_since(cx.background_executor().now());
                         Some(cx.spawn_in(window, async move |weak, cx| {
-                            cx.background_executor().timer(hold).await;
+                            cx.background_executor().timer(delay).await;
                             if weak
                                 .update_in(cx, |state, _window, cx| {
                                     if state.completion.generation == generation {
