@@ -1,7 +1,7 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::dialog::{DialogFooter, DialogTitle};
+use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{Icon, WindowExt};
@@ -10,10 +10,9 @@ use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
-use crate::design::closable_title;
 use crate::design::{
-    action_button, dialog_footer, dialog_style, dialog_title, dialog_width, input_style,
-    textarea_style, typography,
+    action_button, dialog_footer, dialog_style, dialog_width, input_style, textarea_style,
+    typography,
 };
 use crate::shell::root::{Navigate, Route};
 use crate::state::{AppState, ErrorCenter};
@@ -40,14 +39,8 @@ pub fn show_new_project_dialog(
         dialog_style(dialog_view, dialog_width(px(440.0), window), cx)
             .p(px(20.0))
             .gap(px(14.0))
-            .title(closable_title(
-                dialog_title(
-                    DialogTitle::new().child(t!("projects.new.title")),
-                    TypographyRole::ModalTitle,
-                    cx,
-                ),
-                cx,
-            ))
+            .title(t!("projects.new.title").into_owned())
+            .close_button(true)
             .on_ok(move |_, window, cx| {
                 ok_dialog.update(cx, |dialog, cx| {
                     if dialog.can_submit() {

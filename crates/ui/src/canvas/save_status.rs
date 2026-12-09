@@ -10,7 +10,6 @@ use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
-use crate::design::closable_title;
 use crate::design::{
     action_button, alert_dialog_style, dialog_footer, dialog_style, dialog_width, input_style,
     typography,
@@ -127,7 +126,7 @@ pub fn open_canvas_overwrite_confirm(
         let state = state.clone();
         alert_dialog_style(alert, dialog_width(px(440.0), window), cx)
             .icon(Icon::new(IconName::TriangleAlert))
-            .title(t!("canvas.save.overwrite_title", name = file_name.clone()))
+            .title(t!("canvas.save.overwrite_title", name = file_name.clone()).into_owned())
             .description(t!("canvas.save.overwrite_body"))
             .footer(
                 h_flex()
@@ -173,7 +172,7 @@ fn confirm_reload(
         let state = state.clone();
         alert_dialog_style(alert, dialog_width(px(440.0), window), cx)
             .icon(Icon::new(IconName::TriangleAlert))
-            .title(t!("canvas.save.reload_title", name = file_name.clone()))
+            .title(t!("canvas.save.reload_title", name = file_name.clone()).into_owned())
             .description(t!("canvas.save.reload_body"))
             .footer(
                 h_flex()
@@ -238,7 +237,8 @@ fn open_save_copy_dialog(
         let width = dialog_width(px(392.0), window);
         let input_focused = input.read(cx).focus_handle(cx).is_focused(window);
         dialog_style(dialog, width, cx)
-            .title(closable_title(t!("canvas.save.copy_title"), cx))
+            .title(t!("canvas.save.copy_title").into_owned())
+            .close_button(true)
             .child(
                 v_flex()
                     .w_full()
