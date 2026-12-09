@@ -6,13 +6,12 @@ use rust_i18n::t;
 
 use crate::canvas::projection::{NodeViewModel, ZoomTier};
 
-pub fn render(view: &NodeViewModel, tier: ZoomTier, cx: &mut App) -> AnyElement {
+pub fn render(_view: &NodeViewModel, tier: ZoomTier, cx: &mut App) -> AnyElement {
     if tier != ZoomTier::Full {
         return div().into_any_element();
     }
     v_flex()
         .gap_1()
-        .child(Label::new(view.title.clone()).text_sm())
         .child(
             Label::new(t!("node.unavailable", module = "media"))
                 .text_xs()

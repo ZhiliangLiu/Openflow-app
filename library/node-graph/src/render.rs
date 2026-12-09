@@ -36,7 +36,8 @@ type PixelPoint = gpui_kit::Point<Pixels>;
 pub(crate) type FrameBatches = BTreeMap<Hsla, Vec<Bounds<Pixels>>>;
 
 pub(crate) const OVERSCAN_PX: f32 = 200.0;
-pub(crate) const PORT_DIAMETER_PX: f32 = 8.0;
+const PORT_DIAMETER_PX: f32 = 9.0;
+const PORT_BORDER_PX: f32 = 1.5;
 pub(crate) const MIN_GRID_SPACING_PX: f32 = 12.0;
 pub(crate) const DIMMED_EDGE_OPACITY: f32 = 0.35;
 pub(crate) const EDGE_FLOW_DASH_PX: f32 = 8.0;
@@ -359,19 +360,16 @@ pub(crate) fn paint_node_frame(
     let shadows = theme.shadow(Elevation::Node);
     window.paint_drop_shadows(bounds, corners, &shadows);
     window.paint_quad(fill(bounds, theme.colors.surface.node).corner_radii(corners));
-    if selected {
-        window.paint_quad(fill(bounds, theme.colors.state.selected).corner_radii(corners));
-    }
     window.paint_inset_shadows(bounds, corners, &shadows);
-    let border_color = if selected {
-        theme.colors.canvas.edge_active
+    let (border_width, border_color) = if selected {
+        (theme.style.focus_ring_width(), theme.colors.border.focus)
     } else {
-        theme.colors.border.default
+        (theme.style.border.width, theme.colors.border.default)
     };
     window.paint_quad(
         fill(bounds, transparent_black())
             .corner_radii(corners)
-            .border_widths(px(f32::from(theme.style.border.width)))
+            .border_widths(border_width)
             .border_color(border_color),
     );
 }
@@ -383,7 +381,12 @@ pub(crate) fn paint_ports(ports: &[PixelPoint], theme: &AppTheme, window: &mut W
             point(port.x - radius, port.y - radius),
             PixelSize::new(px(PORT_DIAMETER_PX), px(PORT_DIAMETER_PX)),
         );
-        window.paint_quad(fill(bounds, theme.colors.canvas.port).corner_radii(radius));
+        window.paint_quad(
+            fill(bounds, theme.colors.surface.node)
+                .corner_radii(radius)
+                .border_widths(px(PORT_BORDER_PX))
+                .border_color(theme.colors.canvas.port),
+        );
     }
 }
 
@@ -424,17 +427,21 @@ pub(crate) fn paint_node_batches(
         }
     }
     if !ports.is_empty() {
-        let mut builder = batch_fill();
-        let outline = dot_outline(PORT_DIAMETER_PX / 2.0);
+        let mut border_builder = batch_fill();
+        let mut fill_builder = batch_fill();
+        let radius = PORT_DIAMETER_PX / 2.0;
+        let outline = dot_outline(radius);
+        let inset = dot_outline(radius - PORT_BORDER_PX);
         for port in ports {
-            add_dot(&mut builder, *port, &outline);
+            add_dot(&mut border_builder, *port, &outline);
+            add_dot(&mut fill_builder, *port, &inset);
         }
-        match builder.build() {
-            Ok(path) => window.paint_path(path, theme.colors.canvas.port),
-            Err(_) => {
-                all_paths_built = false;
-                paint_ports(ports, theme, window);
-            }
+        if let (Ok(border), Ok(fill)) = (border_builder.build(), fill_builder.build()) {
+            window.paint_path(border, theme.colors.canvas.port);
+            window.paint_path(fill, theme.colors.surface.node);
+        } else {
+            all_paths_built = false;
+            paint_ports(ports, theme, window);
         }
     }
     all_paths_built

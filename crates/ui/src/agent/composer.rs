@@ -1,16 +1,18 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::button::{Button, ButtonVariants, DropdownButton};
-use gpui_kit::component::input::{Textarea, TextareaState};
+use gpui_kit::component::button::ButtonVariants;
+use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::progress::ProgressCircle;
-use gpui_kit::component::{ActiveTheme, Icon, Sizable};
+use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
 
-use crate::shell::root::control_size;
+use theme::AppTheme;
+
+use crate::design::{action_button, menu_item, textarea_style};
 
 pub const COMPOSER_MIN_ROWS: usize = 1;
 pub const COMPOSER_MAX_ROWS: usize = 8;
@@ -72,6 +74,7 @@ pub struct Composer {
     models: Vec<ComposerModel>,
     selected_model: Option<usize>,
     context_usage: Option<app::ContextUsage>,
+    _input_subscription: Subscription,
 }
 
 impl Composer {
@@ -82,12 +85,21 @@ impl Composer {
                 .submit_on_enter(true)
                 .auto_grow(COMPOSER_MIN_ROWS, COMPOSER_MAX_ROWS)
         });
+        let input_subscription = cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
+            if matches!(
+                event,
+                InputEvent::Focus | InputEvent::Blur | InputEvent::Change
+            ) {
+                cx.notify();
+            }
+        });
         Self {
             input,
             running: false,
             models: Vec::new(),
             selected_model: None,
             context_usage: None,
+            _input_subscription: input_subscription,
         }
     }
 
@@ -206,14 +218,17 @@ impl Composer {
             .enumerate()
             .map(|(index, model)| (index, model.label.clone()))
             .collect::<Vec<_>>();
-        DropdownButton::new("agent-composer-model")
-            .button(
-                Button::new("agent-composer-model-label")
-                    .ghost()
-                    .label(label),
-            )
-            .with_size(control_size(cx))
-            .dropdown_menu(move |menu, _, _| {
+        action_button("agent-composer-model", true, cx)
+            .outline()
+            .xsmall()
+            .flex_auto()
+            .min_w_0()
+            .justify_start()
+            .dropdown_caret(true)
+            .tooltip(label.clone())
+            .accessibility_label(label.clone())
+            .child(div().truncate().min_w_0().child(label))
+            .dropdown_menu(move |menu, _, cx| {
                 let default_label = SharedString::from(t!("agent.model.default").into_owned());
                 let default_handler = {
                     let composer = composer.clone();
@@ -229,7 +244,7 @@ impl Composer {
                     }
                 };
                 let menu = menu.item(
-                    PopupMenuItem::new(default_label)
+                    menu_item(default_label, true, cx)
                         .checked(selected.is_none())
                         .on_click(default_handler),
                 );
@@ -249,7 +264,7 @@ impl Composer {
                         }
                     };
                     menu.item(
-                        PopupMenuItem::new(entry_label.clone())
+                        menu_item(entry_label.clone(), true, cx)
                             .checked(selected == Some(*index))
                             .on_click(on_select),
                     )
@@ -273,14 +288,13 @@ impl Composer {
             .map(|level| (*level, reasoning_label(*level)))
             .collect::<Vec<_>>();
         Some(
-            DropdownButton::new("agent-composer-reasoning")
-                .button(
-                    Button::new("agent-composer-reasoning-label")
-                        .ghost()
-                        .label(label),
-                )
-                .with_size(control_size(cx))
-                .dropdown_menu(move |menu, _, _| {
+            action_button("agent-composer-reasoning", true, cx)
+                .outline()
+                .xsmall()
+                .flex_shrink_0()
+                .dropdown_caret(true)
+                .label(label)
+                .dropdown_menu(move |menu, _, cx| {
                     entries.iter().fold(menu, |menu, (level, entry_label)| {
                         let on_select = {
                             let composer = composer.clone();
@@ -297,7 +311,7 @@ impl Composer {
                             }
                         };
                         menu.item(
-                            PopupMenuItem::new(entry_label.clone())
+                            menu_item(entry_label.clone(), true, cx)
                                 .checked(current == *level)
                                 .on_click(on_select),
                         )
@@ -331,50 +345,52 @@ impl Composer {
                 .child(
                     Label::new(t!("agent.context.percent", percent = percent).into_owned())
                         .text_xs()
-                        .text_color(cx.theme().muted_foreground),
+                        .text_color(cx.global::<AppTheme>().colors.text.muted),
                 )
                 .into_any_element(),
         )
     }
 
-    fn render_actions(&self, cx: &mut Context<Self>) -> AnyElement {
-        let send_label = SharedString::from(t!("agent.composer.send").into_owned());
-        let stop_label = SharedString::from(t!("agent.composer.stop").into_owned());
-        h_flex()
-            .gap_2()
-            .items_center()
-            .flex_shrink_0()
-            .when_some(self.render_context_usage(cx), |row, ring| row.child(ring))
-            .child(if self.running {
-                Button::new("agent-composer-stop")
-                    .danger()
-                    .outline()
-                    .with_size(control_size(cx))
-                    .icon(Icon::new(IconName::Square))
-                    .label(stop_label)
-                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::Stop)))
-                    .into_any_element()
-            } else {
-                Button::new("agent-composer-send")
-                    .primary()
-                    .with_size(control_size(cx))
-                    .icon(Icon::new(IconName::Send))
-                    .label(send_label)
-                    .on_click(cx.listener(|composer, _, window, cx| composer.submit(window, cx)))
-                    .into_any_element()
-            })
+    fn render_action(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.running {
+            action_button("agent-composer-stop", true, cx)
+                .danger()
+                .outline()
+                .icon(Icon::new(IconName::Square))
+                .label(t!("agent.composer.stop"))
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::Stop)))
+                .into_any_element()
+        } else {
+            action_button(
+                "agent-composer-send",
+                !self.input.read(cx).value().trim().is_empty(),
+                cx,
+            )
+            .primary()
+            .label(t!("agent.composer.send"))
+            .on_click(cx.listener(|composer, _, window, cx| composer.submit(window, cx)))
             .into_any_element()
+        }
     }
 }
 
 impl Render for Composer {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let focused = self.input.read(cx).focus_handle(cx).is_focused(window);
+        let theme = cx.global::<AppTheme>();
+        let colors = &theme.colors;
+        let composer_border = if focused {
+            colors.border.focus
+        } else {
+            colors.border.default
+        };
         v_flex()
             .w_full()
             .gap_2()
-            .p_3()
-            .border_t_1()
-            .border_color(cx.theme().border)
+            .p(theme.style.space.panel_padding)
+            .bg(colors.surface.panel)
+            .border_t(theme.style.border.width)
+            .border_color(colors.border.subtle)
             .on_key_down(cx.listener(|composer, event: &KeyDownEvent, window, cx| {
                 if event.keystroke.key != "enter" {
                     return;
@@ -389,27 +405,64 @@ impl Render for Composer {
                     EnterAction::InsertNewline | EnterAction::Ignore => {}
                 }
             }))
-            .child(Textarea::new(&self.input).w_full())
             .child(
-                h_flex()
+                v_flex()
                     .w_full()
-                    .gap_2()
-                    .items_center()
-                    .justify_between()
+                    .rounded(theme.style.radius.md)
+                    .bg(colors.surface.sunken)
+                    .border(theme.style.border.width)
+                    .border_color(composer_border)
+                    .when(focused, |composer| {
+                        composer.shadow(vec![BoxShadow {
+                            color: composer_border,
+                            offset: point(px(0.), px(0.)),
+                            blur_radius: px(0.),
+                            spread_radius: theme.style.focus_ring_width()
+                                - theme.style.border.width,
+                            inset: true,
+                        }])
+                    })
+                    .child(
+                        textarea_style(Textarea::new(&self.input), true, false, false, cx)
+                            .w_full()
+                            .border_0()
+                            .bg(colors.surface.sunken.alpha(0.)),
+                    )
                     .child(
                         h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_1()
+                            .justify_end()
+                            .px_2()
+                            .pb_2()
+                            .child(self.render_action(cx)),
+                    ),
+            )
+            .when(
+                !self.models.is_empty() || self.context_usage.is_some(),
+                |composer| {
+                    composer.child(
+                        h_flex()
+                            .w_full()
+                            .gap_2()
                             .items_center()
-                            .when(!self.models.is_empty(), |row| {
-                                row.child(self.render_model_selector(cx))
-                            })
-                            .when_some(self.render_reasoning_selector(cx), |row, selector| {
-                                row.child(selector)
+                            .child(
+                                h_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_1()
+                                    .items_center()
+                                    .when(!self.models.is_empty(), |row| {
+                                        row.child(self.render_model_selector(cx))
+                                    })
+                                    .when_some(
+                                        self.render_reasoning_selector(cx),
+                                        |row, selector| row.child(selector),
+                                    ),
+                            )
+                            .when_some(self.render_context_usage(cx), |row, usage| {
+                                row.child(usage)
                             }),
                     )
-                    .child(self.render_actions(cx)),
+                },
             )
     }
 }
@@ -439,6 +492,8 @@ mod tests {
         AppContext, Context, Entity, IntoElement, Render, Subscription, TestAppContext, Window,
     };
 
+    use theme::{ThemePreference, ThemeRegistry};
+
     use super::{Composer, ComposerEvent, EnterAction, enter_action};
 
     #[test]
@@ -467,7 +522,13 @@ mod tests {
 
     #[gpui_kit::test]
     fn sending_clears_the_input(cx: &mut TestAppContext) {
-        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
         let sent = Rc::new(RefCell::new(Vec::new()));
         let (host, cx) = cx.add_window_view({
             let sent = sent.clone();

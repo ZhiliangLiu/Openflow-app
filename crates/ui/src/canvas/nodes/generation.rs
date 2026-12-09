@@ -12,7 +12,6 @@ pub fn render(view: &NodeViewModel, tier: ZoomTier, cx: &mut App) -> AnyElement 
     }
     v_flex()
         .gap_1()
-        .child(Label::new(view.title.clone()).text_sm())
         .child(Label::new(view.summary.clone()).text_xs())
         .child(
             Label::new(

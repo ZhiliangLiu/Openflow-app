@@ -3,14 +3,16 @@ use std::rc::Rc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable, Theme};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable, Theme};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
 
-use crate::shell::root::control_size;
+use theme::AppTheme;
+
+use crate::design::{action_button, icon_button};
 
 pub const TOOL_JSON_LIMIT_BYTES: usize = 4 * 1024;
 pub const COMMAND_OUTPUT_MAX_LINES: usize = 200;
@@ -131,9 +133,21 @@ fn highlighted_text(
         .child(StyledText::new(text).with_default_highlights(style, highlights))
 }
 
+pub(super) fn status_card(theme: &AppTheme) -> Div {
+    v_flex()
+        .min_w_0()
+        .gap_1p5()
+        .p_2p5()
+        .rounded(theme.style.radius.md)
+        .bg(theme.colors.surface.sunken)
+        .border(theme.style.border.width)
+        .border_color(theme.colors.border.default)
+}
+
 pub fn render_user_message(view: &app::UserMessageView, cx: &mut App) -> AnyElement {
     let content = view.content.clone();
     let copy_label = SharedString::from(t!("agent.message.copy").into_owned());
+    let theme = cx.global::<AppTheme>();
     h_flex()
         .w_full()
         .justify_end()
@@ -142,20 +156,22 @@ pub fn render_user_message(view: &app::UserMessageView, cx: &mut App) -> AnyElem
                 .max_w(relative(0.85))
                 .gap_1()
                 .p_2()
-                .rounded(cx.theme().radius)
-                .bg(cx.theme().secondary)
+                .rounded(theme.style.radius.md)
+                .bg(theme.colors.surface.panel.blend(theme.colors.accent.subtle))
                 .child(Label::new(SharedString::from(view.content.clone())).text_sm())
                 .child(
                     h_flex().justify_end().child(
-                        Button::new(SharedString::from(format!("agent-copy-{}", view.id)))
-                            .ghost()
-                            .with_size(control_size(cx))
-                            .icon(Icon::new(IconName::Copy))
-                            .tooltip(copy_label.clone())
-                            .accessibility_label(copy_label)
-                            .on_click(move |_, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(content.clone()));
-                            }),
+                        icon_button(
+                            format!("agent-copy-{}", view.id),
+                            IconName::Copy,
+                            copy_label,
+                            true,
+                            cx,
+                        )
+                        .xsmall()
+                        .on_click(move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(content.clone()));
+                        }),
                     ),
                 ),
         )
@@ -193,11 +209,7 @@ pub fn render_tool_call(tool: &app::ToolCallView, expanded: bool, cx: &mut App) 
             )
         })
         .collect::<Vec<_>>();
-    v_flex()
-        .gap_1()
-        .p_2()
-        .rounded(theme.radius)
-        .bg(theme.secondary)
+    status_card(cx.global::<AppTheme>())
         .child(
             h_flex()
                 .gap_2()
@@ -251,11 +263,7 @@ pub fn render_command_output(
         .join("\n");
     let style = mono_text_style(cx);
     let theme = cx.theme();
-    v_flex()
-        .gap_1()
-        .p_2()
-        .rounded(theme.radius)
-        .bg(theme.secondary)
+    status_card(cx.global::<AppTheme>())
         .child(
             h_flex()
                 .gap_2()
@@ -403,12 +411,9 @@ pub fn render_approval(
         }
     };
     let id = approval.id();
-    v_flex()
+    status_card(cx.global::<AppTheme>())
+        .when(!expired, |card| card.border_color(theme.warning))
         .gap_2()
-        .p_3()
-        .border_1()
-        .border_color(theme.border)
-        .rounded(theme.radius_lg)
         .child(
             h_flex()
                 .gap_2()
@@ -431,29 +436,24 @@ pub fn render_approval(
         .child(
             h_flex()
                 .gap_2()
+                .flex_wrap()
                 .justify_end()
                 .child(
-                    Button::new(SharedString::from(format!("agent-approval-reject-{id}")))
+                    action_button(format!("agent-approval-reject-{id}"), !expired, cx)
                         .ghost()
-                        .with_size(control_size(cx))
                         .label(t!("agent.approval.deny").into_owned())
-                        .disabled(expired)
                         .on_click(reject),
                 )
                 .child(
-                    Button::new(SharedString::from(format!("agent-approval-abort-{id}")))
+                    action_button(format!("agent-approval-abort-{id}"), !expired, cx)
                         .ghost()
-                        .with_size(control_size(cx))
                         .label(t!("agent.approval.abort").into_owned())
-                        .disabled(expired)
                         .on_click(abort),
                 )
                 .child(
-                    Button::new(SharedString::from(format!("agent-approval-approve-{id}")))
+                    action_button(format!("agent-approval-approve-{id}"), !expired, cx)
                         .primary()
-                        .with_size(control_size(cx))
                         .label(t!("agent.approval.approve").into_owned())
-                        .disabled(expired)
                         .on_click(approve),
                 ),
         )

@@ -8,7 +8,6 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::Icon;
 use gpui_kit::component::Sizable;
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::label::Label;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -16,7 +15,7 @@ use rust_i18n::t;
 
 use crate::canvas::nodes::{self, NodeKind};
 use crate::canvas::projection::{COLOR_BLOCK_SIZE, NodeViewModel, ZoomTier};
-use crate::shell::root::control_size;
+use crate::design::icon_button;
 
 const THUMBNAIL_CACHE_CAPACITY: usize = 64;
 const THUMBNAIL_BUCKET_PX: u16 = 160;
@@ -273,7 +272,10 @@ impl NodeCardRenderer {
         cx: &mut App,
     ) -> AnyElement {
         let theme = cx.global::<theme::AppTheme>();
-        let radius = px(f32::from(theme.style.radius.md));
+        let radius = theme.style.radius.md;
+        let padding = theme.style.space.node_padding;
+        let tag_radius = theme.style.radius.xs;
+        let tag_surface = theme.colors.state.hover;
         let muted = theme.colors.text.muted;
         let foreground = theme.colors.text.primary;
         let status_color = run_state_color(theme, view.run_state.as_ref());
@@ -303,8 +305,8 @@ impl NodeCardRenderer {
         let card = v_flex()
             .w(rems(CARD_WIDTH_REMS))
             .min_w_0()
-            .gap_2()
-            .p_2()
+            .gap_1p5()
+            .p(padding)
             .rounded(radius)
             .child(
                 h_flex()
@@ -320,28 +322,31 @@ impl NodeCardRenderer {
                             STATUS_DOT_REMS,
                         ))
                     })
-                    .child(Icon::new(kind.icon()).small().text_color(muted))
                     .child(
-                        v_flex()
+                        Icon::new(kind.icon())
+                            .xsmall()
+                            .text_color(muted)
+                            .flex_shrink_0(),
+                    )
+                    .child(
+                        Label::new(view.title.clone())
                             .flex_1()
                             .min_w_0()
-                            .overflow_hidden()
-                            .child(
-                                Label::new(view.title.clone())
-                                    .text_sm()
-                                    .text_color(foreground)
-                                    .whitespace_nowrap(),
-                            )
-                            .when_some(type_label, |title, label| {
-                                title.child(
-                                    Label::new(label)
-                                        .text_xs()
-                                        .text_color(muted)
-                                        .whitespace_nowrap(),
-                                )
-                            }),
+                            .truncate()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(foreground),
                     )
-                    .when(!is_group, |row| row.child(self.actions(view, cx))),
+                    .when_some(type_label, |row, label| {
+                        row.child(
+                            div()
+                                .flex_shrink_0()
+                                .rounded(tag_radius)
+                                .px_1()
+                                .bg(tag_surface)
+                                .child(Label::new(label).text_xs().text_color(muted)),
+                        )
+                    }),
             )
             .when_some(thumbnail, |card, thumbnail| card.child(thumbnail))
             .when_some(body, |card, body| card.child(body))
@@ -355,12 +360,14 @@ impl NodeCardRenderer {
                         .text_color(muted),
                 )
             })
-            .when(!is_group, |card| card.child(port_row(muted)));
+            .when(!is_group, |card| {
+                card.child(port_row(muted, self.actions(view, cx)))
+            });
         card.into_any_element()
     }
 
     fn actions(&self, view: &NodeViewModel, cx: &mut App) -> AnyElement {
-        let size = control_size(cx);
+        let enabled = self.actions.is_some();
         let refresh = t!("node.action.refresh").to_string();
         let remove = t!("node.action.remove").to_string();
         let more = t!("node.action.more").to_string();
@@ -376,43 +383,49 @@ impl NodeCardRenderer {
             .gap_0p5()
             .items_center()
             .child(
-                Button::new(SharedString::from(format!("node-refresh-{id}")))
-                    .ghost()
-                    .with_size(size)
-                    .icon(Icon::new(IconName::RefreshCw))
-                    .accessibility_label(refresh.clone())
-                    .tooltip(refresh)
-                    .on_click(move |_, window, cx| {
-                        if let Some(actions) = &refresh_actions {
-                            actions(NodeCardAction::Refresh, &node_id, window, cx);
-                        }
-                    }),
+                icon_button(
+                    format!("node-refresh-{id}"),
+                    IconName::RefreshCw,
+                    refresh,
+                    enabled,
+                    cx,
+                )
+                .xsmall()
+                .on_click(move |_, window, cx| {
+                    if let Some(actions) = &refresh_actions {
+                        actions(NodeCardAction::Refresh, &node_id, window, cx);
+                    }
+                }),
             )
             .child(
-                Button::new(SharedString::from(format!("node-remove-{id}")))
-                    .ghost()
-                    .with_size(size)
-                    .icon(Icon::new(IconName::Delete))
-                    .accessibility_label(remove.clone())
-                    .tooltip(remove)
-                    .on_click(move |_, window, cx| {
-                        if let Some(actions) = &remove_actions {
-                            actions(NodeCardAction::Remove, &remove_node_id, window, cx);
-                        }
-                    }),
+                icon_button(
+                    format!("node-remove-{id}"),
+                    IconName::Delete,
+                    remove,
+                    enabled,
+                    cx,
+                )
+                .xsmall()
+                .on_click(move |_, window, cx| {
+                    if let Some(actions) = &remove_actions {
+                        actions(NodeCardAction::Remove, &remove_node_id, window, cx);
+                    }
+                }),
             )
             .child(
-                Button::new(SharedString::from(format!("node-more-{id}")))
-                    .ghost()
-                    .with_size(size)
-                    .icon(Icon::new(IconName::Ellipsis))
-                    .accessibility_label(more.clone())
-                    .tooltip(more)
-                    .on_click(move |_, window, cx| {
-                        if let Some(actions) = &more_actions {
-                            actions(NodeCardAction::More, &more_node_id, window, cx);
-                        }
-                    }),
+                icon_button(
+                    format!("node-more-{id}"),
+                    IconName::Ellipsis,
+                    more,
+                    enabled,
+                    cx,
+                )
+                .xsmall()
+                .on_click(move |_, window, cx| {
+                    if let Some(actions) = &more_actions {
+                        actions(NodeCardAction::More, &more_node_id, window, cx);
+                    }
+                }),
             )
             .into_any_element()
     }
@@ -484,7 +497,7 @@ fn status_dot_with(view: &NodeViewModel, color: Hsla, opacity: f32, size: f32) -
     }
 }
 
-fn port_row(muted: Hsla) -> AnyElement {
+fn port_row(muted: Hsla, actions: AnyElement) -> AnyElement {
     h_flex()
         .w_full()
         .items_center()
@@ -494,6 +507,7 @@ fn port_row(muted: Hsla) -> AnyElement {
                 .text_xs()
                 .text_color(muted),
         )
+        .child(actions)
         .child(
             Label::new(t!("node.port.output"))
                 .text_xs()

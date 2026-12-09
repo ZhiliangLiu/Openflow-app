@@ -4,19 +4,19 @@ use gpui_kit::assets::IconName;
 use gpui_kit::base::text::{TextView as StreamingTextView, TextViewMotion};
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::Sizable;
-use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::message_scroller::MessageScroller;
 use gpui_kit::component::text::TextView;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
+use theme::{AppTheme, Elevation, TypographyRole};
 
 use crate::agent::cards;
 use crate::agent::composer::{Composer, ComposerEvent, ComposerModel};
 use crate::agent::transcript::{TranscriptModel, TranscriptRow};
+use crate::design::{clickable, icon_button, menu_item, typography};
 use crate::perf::WorkloadCounters;
 use crate::shell::root::control_size;
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
@@ -362,45 +362,56 @@ impl AgentPanel {
             .unwrap_or_else(|| SharedString::from(t!("agent.title")));
         let panel = cx.weak_entity();
         let new_chat_label = SharedString::from(t!("agent.new_chat"));
+        let theme = cx.global::<AppTheme>();
         h_flex()
+            .min_h(rems(2.75))
+            .flex_shrink_0()
             .items_center()
             .justify_between()
+            .gap_2()
             .px_3()
-            .py_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
-            .child(Label::new(name).text_sm().font_weight(FontWeight::SEMIBOLD))
+            .border_b(theme.style.border.width)
+            .border_color(theme.colors.border.subtle)
             .child(
-                Button::new("agent-session-menu")
-                    .ghost()
-                    .with_size(control_size(cx))
-                    .icon(IconName::Ellipsis)
-                    .tooltip(t!("agent.transcript.menu"))
-                    .accessibility_label(t!("agent.transcript.menu"))
-                    .dropdown_menu(move |menu, _window, _cx| {
-                        let panel = panel.clone();
-                        menu.item(
-                            PopupMenuItem::new(new_chat_label.clone())
-                                .icon(IconName::Plus)
-                                .on_click(move |_, _, cx| {
-                                    if let Err(error) =
-                                        panel.update(cx, |panel, cx| panel.open_new_session(cx))
-                                    {
-                                        logging::warn!(
-                                            reason = ?error,
-                                            "agent panel released before new session"
-                                        );
-                                    }
-                                }),
-                        )
-                    }),
+                typography(div(), TypographyRole::PanelTitle, control_size(cx), cx)
+                    .min_w_0()
+                    .truncate()
+                    .child(name),
+            )
+            .child(
+                icon_button(
+                    "agent-session-menu",
+                    IconName::Ellipsis,
+                    t!("agent.transcript.menu"),
+                    true,
+                    cx,
+                )
+                .flex_shrink_0()
+                .dropdown_menu(move |menu, _window, cx| {
+                    let panel = panel.clone();
+                    menu.item(
+                        menu_item(new_chat_label.clone(), true, cx)
+                            .icon(IconName::Plus)
+                            .on_click(move |_, _, cx| {
+                                if let Err(error) =
+                                    panel.update(cx, |panel, cx| panel.open_new_session(cx))
+                                {
+                                    logging::warn!(
+                                        reason = ?error,
+                                        "agent panel released before new session"
+                                    );
+                                }
+                            }),
+                    )
+                }),
             )
     }
 
     fn render_approvals(&self, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
             .gap_2()
-            .p_2()
+            .px(cx.global::<AppTheme>().style.space.panel_padding)
+            .pb_2()
             .children(self.approvals.iter().map(|approval| {
                 let panel = cx.weak_entity();
                 let current = approval.clone();
@@ -522,43 +533,45 @@ fn render_row(
             };
             let toggle_transcript = transcript.clone();
             let toggle_entry = entry_id.clone();
-            v_flex()
-                .gap_1()
-                .p_2()
-                .rounded(cx.theme().radius)
-                .bg(cx.theme().muted)
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .items_center()
-                        .child(IconName::Brain)
-                        .child(
-                            Label::new(SharedString::from(label))
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground),
-                        ),
-                )
-                .when(*streaming, |card| {
-                    card.child(
-                        Label::new(tail_preview.clone())
+            let theme = cx.global::<AppTheme>();
+            let surface = theme.colors.surface.sunken;
+            clickable(
+                cards::status_card(theme).id(ElementId::Name(SharedString::from(format!(
+                    "agent-thinking-toggle-{entry_id}"
+                )))),
+                true,
+            )
+            .hover(|style| style.bg(surface.blend(theme.colors.state.hover)))
+            .active(|style| style.bg(surface.blend(theme.colors.state.pressed)))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(IconName::Brain)
+                    .child(
+                        Label::new(SharedString::from(label))
                             .text_xs()
                             .text_color(cx.theme().muted_foreground),
-                    )
+                    ),
+            )
+            .when(*streaming, |card| {
+                card.child(
+                    Label::new(tail_preview.clone())
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground),
+                )
+            })
+            .when(*expanded, |card| {
+                card.when_some(detail.clone(), |card, detail| {
+                    card.child(TextView::new(&detail))
                 })
-                .when(*expanded, |card| {
-                    card.when_some(detail.clone(), |card, detail| {
-                        card.child(TextView::new(&detail))
-                    })
-                })
-                .id(ElementId::Name(SharedString::from(format!(
-                    "agent-thinking-toggle-{entry_id}"
-                ))))
-                .on_click(move |_, _, cx| {
-                    toggle_transcript.update(cx, |model, cx| {
-                        model.toggle_thinking(toggle_entry.as_ref(), cx);
-                    });
-                })
-                .into_any_element()
+            })
+            .on_click(move |_, _, cx| {
+                toggle_transcript.update(cx, |model, cx| {
+                    model.toggle_thinking(toggle_entry.as_ref(), cx);
+                });
+            })
+            .into_any_element()
         }
         TranscriptRow::ToolCall { tool, expanded, .. } => {
             cards::render_tool_call(tool, *expanded, cx)
@@ -607,17 +620,20 @@ fn render_row(
                 .iter()
                 .filter(|item| item.status == app::ChecklistStatus::Completed)
                 .count();
-            h_flex()
-                .gap_2()
-                .items_center()
-                .child(IconName::CircleCheck)
+            cards::status_card(cx.global::<AppTheme>())
                 .child(
-                    Label::new(SharedString::from(format!(
-                        "{} {completed}/{}",
-                        t!("agent.plan"),
-                        checklist.items.len()
-                    )))
-                    .text_xs(),
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(IconName::CircleCheck)
+                        .child(
+                            Label::new(SharedString::from(format!(
+                                "{} {completed}/{}",
+                                t!("agent.plan"),
+                                checklist.items.len()
+                            )))
+                            .text_xs(),
+                        ),
                 )
                 .into_any_element()
         }
@@ -647,10 +663,9 @@ impl Render for AgentPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let transcript = self.transcript.clone();
         let unread = self.transcript.read(cx).unread_while_scrolled_up();
-        let fade = cx
-            .try_global::<theme::AppTheme>()
-            .map(|app_theme| app_theme.colors.surface.panel)
-            .unwrap_or_else(|| cx.theme().background);
+        let theme = cx.global::<AppTheme>();
+        let surface = theme.colors.surface.panel;
+        let padding = theme.style.space.panel_padding;
         let jump_label = if unread > 0 {
             SharedString::from(t!("agent.transcript.new_content", count = unread))
         } else {
@@ -666,6 +681,9 @@ impl Render for AgentPanel {
                 };
                 div()
                     .id(row_element_id(&row))
+                    .px(padding)
+                    .pt(padding)
+                    .min_w_0()
                     .child(render_row(&row, &transcript, cx))
                     .into_any_element()
             },
@@ -673,14 +691,20 @@ impl Render for AgentPanel {
         .scrollbar(true)
         .jump_button(true)
         .with_jump_button_label(SharedString::from(t!("agent.composer.jump_latest")))
-        .with_jump_button_renderer(move |button| button.label(jump_label))
-        .with_bottom_fade(fade)
+        .with_jump_button_renderer(move |button| clickable(button, true).label(jump_label))
+        .with_bottom_fade(surface)
         .flex_1()
         .min_h_0();
 
         v_flex()
             .size_full()
             .min_h_0()
+            .min_w_0()
+            .bg(surface)
+            .rounded(theme.style.radius.panel)
+            .border(theme.style.border.panel_outline)
+            .border_color(theme.colors.border.subtle)
+            .shadow(theme.shadow(Elevation::Panel))
             .child(self.render_header(cx))
             .child(rows)
             .when(!self.approvals.is_empty(), |view| {

@@ -1,21 +1,22 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants};
+use gpui_kit::component::button::{ButtonVariant, ButtonVariants};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::resizable::{h_resizable, resizable_panel};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tag::{Tag, TagVariant};
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, Selectable, Sizable, Size};
+use gpui_kit::component::{ActiveTheme, Icon, Selectable, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
+use theme::{AppTheme, TypographyRole};
 
 use crate::agent::panel::AgentPanel;
 use crate::canvas::panel::CanvasPanel;
 use crate::canvas::save_status::{
     CanvasSaveBadgeState, canvas_save_badge as canvas_save_badge_state, open_canvas_conflict_dialog,
 };
+use crate::design::{action_button, icon_button, menu_item, tab_style, typography};
 use crate::document::panel::{DocumentDirtyChanged, DocumentPanel};
 use crate::shell::root::{Navigate, Route, control_size};
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences, WorkspaceLayoutState};
@@ -34,10 +35,10 @@ pub fn workspace_key_bindings() -> Vec<(&'static str, Box<dyn Action>)> {
     ]
 }
 
-const LEFT_WIDTH_DEFAULT: f32 = 240.0;
+const LEFT_WIDTH_DEFAULT: f32 = 232.0;
 const LEFT_WIDTH_MIN: f32 = 180.0;
 const LEFT_WIDTH_MAX: f32 = 420.0;
-const RIGHT_WIDTH_DEFAULT: f32 = 380.0;
+const RIGHT_WIDTH_DEFAULT: f32 = 400.0;
 const RIGHT_WIDTH_MIN: f32 = 320.0;
 const RIGHT_WIDTH_MAX: f32 = 640.0;
 
@@ -158,6 +159,7 @@ impl WorkspaceShell {
             self.canvas_path = None;
             self.document = None;
             self.tabs = TabStripModel::new();
+            self.sync_file_tree_tab(cx);
             return;
         }
         if let Some(path) = self.canvas_path.clone() {
@@ -205,9 +207,19 @@ impl WorkspaceShell {
                 }));
                 self.canvas_path = Some(path.clone());
                 self.tabs.open_pinned(WorkspaceTabTarget::Canvas(path));
+                self.sync_file_tree_tab(cx);
             }
         }
         cx.notify();
+    }
+
+    fn sync_file_tree_tab(&self, cx: &mut Context<Self>) {
+        let path = self
+            .tabs
+            .active_target()
+            .map(|target| target.path().as_str().to_owned());
+        self.left
+            .update(cx, |sidebar, cx| sidebar.set_active_tab(path, cx));
     }
 
     fn load_layout(&mut self, cx: &mut Context<Self>) {
@@ -306,6 +318,7 @@ impl WorkspaceShell {
         } else {
             self.tabs.open_preview(target.clone());
         }
+        self.sync_file_tree_tab(cx);
         match &target {
             WorkspaceTabTarget::Canvas(path) => {
                 self.mode = CenterMode::Canvas;
@@ -379,6 +392,7 @@ impl WorkspaceShell {
     }
 
     fn show_active_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_file_tree_tab(cx);
         let Some(target) = self.tabs.active_target().cloned() else {
             self.mode = CenterMode::Canvas;
             cx.notify();
@@ -523,18 +537,14 @@ impl WorkspaceShell {
     }
 
     fn render_save_badge(&self, badge: &SaveBadge, cx: &mut Context<Self>) -> AnyElement {
-        let dot_color = match badge.state {
-            CanvasSaveBadgeState::Saved => cx.theme().success,
-            CanvasSaveBadgeState::Unsaved | CanvasSaveBadgeState::Conflict => cx.theme().warning,
-            CanvasSaveBadgeState::Saving => cx.theme().info,
-            CanvasSaveBadgeState::Failed => cx.theme().danger,
-        };
-        let (interactive_variant, text_color) = match badge.state {
+        let theme = cx.global::<AppTheme>();
+        let dot_color = save_status_color(badge.state, theme);
+        let interactive_variant = match badge.state {
+            CanvasSaveBadgeState::Conflict => Some(ButtonVariant::Warning),
+            CanvasSaveBadgeState::Failed => Some(ButtonVariant::Danger),
             CanvasSaveBadgeState::Saved
             | CanvasSaveBadgeState::Unsaved
-            | CanvasSaveBadgeState::Saving => (None, cx.theme().muted_foreground),
-            CanvasSaveBadgeState::Conflict => (Some(ButtonVariant::Warning), cx.theme().warning),
-            CanvasSaveBadgeState::Failed => (Some(ButtonVariant::Danger), cx.theme().danger),
+            | CanvasSaveBadgeState::Saving => None,
         };
         let dot = div()
             .size_1p5()
@@ -543,14 +553,14 @@ impl WorkspaceShell {
             .bg(dot_color);
         let label = Label::new(badge.label.clone())
             .text_xs()
-            .text_color(text_color);
+            .text_color(dot_color);
         match interactive_variant {
-            Some(variant) => Button::new("workspace-save-badge")
+            Some(variant) => action_button("workspace-save-badge", true, cx)
                 .with_variant(variant)
                 .outline()
                 .xsmall()
                 .px_2()
-                .rounded(cx.theme().radius_full())
+                .rounded(cx.global::<AppTheme>().style.radius.sm)
                 .tooltip(badge.tooltip.clone())
                 .accessibility_label(badge.tooltip.clone())
                 .child(h_flex().items_center().gap_1p5().child(dot).child(label))
@@ -559,10 +569,14 @@ impl WorkspaceShell {
                 }))
                 .into_any_element(),
             None => Tag::new()
-                .with_variant(TagVariant::Secondary)
+                .with_variant(TagVariant::Custom {
+                    color: theme.colors.surface.panel,
+                    foreground: dot_color,
+                    border: dot_color.opacity(0.5),
+                })
                 .outline()
                 .small()
-                .rounded_full()
+                .rounded(theme.style.radius.xs)
                 .gap_1p5()
                 .px_2()
                 .py_0p5()
@@ -697,20 +711,22 @@ impl WorkspaceShell {
                     "workspace-tab-{target_kind}-{}",
                     target.path().as_str()
                 ));
-                let close = Button::new(format!(
-                    "workspace-tab-close-{target_kind}-{}",
-                    target.path().as_str()
-                ))
-                .ghost()
+                let close = icon_button(
+                    format!(
+                        "workspace-tab-close-{target_kind}-{}",
+                        target.path().as_str()
+                    ),
+                    IconName::X,
+                    t!("workspace.tab.close"),
+                    true,
+                    cx,
+                )
                 .xsmall()
-                .icon(Icon::new(IconName::X))
-                .tooltip(t!("workspace.tab.close"))
-                .accessibility_label(t!("workspace.tab.close"))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
                     this.close_tab(close_target.clone(), window, cx);
                 }));
-                Tab::new()
+                tab_style(Tab::new(), size, true, cx)
                     .group(tab_group.clone())
                     .prefix(
                         h_flex()
@@ -748,9 +764,15 @@ impl WorkspaceShell {
 
         let context_targets = targets.clone();
         let context_workspace = workspace;
+        let theme = cx.global::<AppTheme>();
         TabBar::new("workspace-tabs")
-            .underline()
             .with_size(size)
+            .max_width(px(232.))
+            .min_h(rems(2.125))
+            .flex_shrink_0()
+            .bg(theme.colors.surface.panel)
+            .border_b(theme.style.border.width)
+            .border_color(theme.colors.border.subtle)
             .prefix(
                 h_flex()
                     .items_center()
@@ -758,7 +780,7 @@ impl WorkspaceShell {
                     .pl_2()
                     .pr_3()
                     .child(
-                        Button::new("workspace-projects")
+                        action_button("workspace-projects", true, cx)
                             .ghost()
                             .with_size(size)
                             .text_color(cx.theme().muted_foreground)
@@ -780,7 +802,7 @@ impl WorkspaceShell {
                 bar.selected_index(active)
             })
             .children(tabs)
-            .context_menu(move |index, menu, _window, _cx| {
+            .context_menu(move |index, menu, _window, cx| {
                 let Some(target) = context_targets.get(index).cloned() else {
                     return menu;
                 };
@@ -791,7 +813,7 @@ impl WorkspaceShell {
                 let close_all = context_workspace.clone();
                 let reopen = context_workspace.clone();
                 menu.item(
-                    PopupMenuItem::new(t!("workspace.tab.close").into_owned())
+                    menu_item(t!("workspace.tab.close"), true, cx)
                         .icon(Icon::new(IconName::X))
                         .on_click(move |_, _, cx| {
                             run_workspace_action(&close, cx, |this, window, cx| {
@@ -800,7 +822,7 @@ impl WorkspaceShell {
                         }),
                 )
                 .item(
-                    PopupMenuItem::new(t!("workspace.tab.close_others").into_owned()).on_click(
+                    menu_item(t!("workspace.tab.close_others"), true, cx).on_click(
                         move |_, _, cx| {
                             run_workspace_action(&close_others, cx, |this, window, cx| {
                                 this.close_others(close_others_target.clone(), window, cx)
@@ -808,24 +830,22 @@ impl WorkspaceShell {
                         },
                     ),
                 )
-                .item(
-                    PopupMenuItem::new(t!("workspace.tab.close_all").into_owned()).on_click(
-                        move |_, _, cx| {
-                            run_workspace_action(&close_all, cx, |this, window, cx| {
-                                this.close_all(window, cx)
-                            });
-                        },
-                    ),
-                )
+                .item(menu_item(t!("workspace.tab.close_all"), true, cx).on_click(
+                    move |_, _, cx| {
+                        run_workspace_action(&close_all, cx, |this, window, cx| {
+                            this.close_all(window, cx)
+                        });
+                    },
+                ))
                 .separator()
                 .item(
-                    PopupMenuItem::new(t!("workspace.tab.reopen").into_owned())
-                        .disabled(closed_count == 0)
-                        .on_click(move |_, _, cx| {
+                    menu_item(t!("workspace.tab.reopen"), closed_count > 0, cx).on_click(
+                        move |_, _, cx| {
                             run_workspace_action(&reopen, cx, |this, window, cx| {
                                 this.reopen_closed(window, cx)
                             });
-                        }),
+                        },
+                    ),
                 )
             })
             .into_any_element()
@@ -839,6 +859,7 @@ impl WorkspaceShell {
         };
         TabBar::new("workspace-mode")
             .segmented()
+            .flex_shrink_0()
             .with_size(size)
             .selected_index(selected)
             .on_click(cx.listener(|this, index: &usize, _, cx| {
@@ -849,12 +870,12 @@ impl WorkspaceShell {
                 };
                 this.set_mode(mode, cx);
             }))
-            .child(Tab::new().label(t!("workspace.mode.canvas")))
-            .child(Tab::new().label(t!("workspace.mode.document")))
-            .child(Tab::new().label(t!("workspace.mode.split")))
+            .child(tab_style(Tab::new(), size, true, cx).label(t!("workspace.mode.canvas")))
+            .child(tab_style(Tab::new(), size, true, cx).label(t!("workspace.mode.document")))
+            .child(tab_style(Tab::new(), size, true, cx).label(t!("workspace.mode.split")))
     }
 
-    fn center(&self) -> AnyElement {
+    fn center(&self, cx: &App) -> AnyElement {
         if self.show_search {
             return self.search.clone().cached(full_size()).into_any_element();
         }
@@ -888,19 +909,27 @@ impl WorkspaceShell {
                 .items_stretch()
                 .child(
                     v_flex().flex_1().min_w_0().min_h_0().child(
-                        self.document
-                            .as_ref()
-                            .map(|document| document.clone().cached(full_size()).into_any_element())
-                            .unwrap_or_else(|| div().into_any_element()),
-                    ),
-                )
-                .child(
-                    v_flex().flex_1().min_w_0().min_h_0().child(
                         self.canvas
                             .as_ref()
                             .map(|canvas| canvas.clone().cached(full_size()).into_any_element())
                             .unwrap_or_else(|| div().into_any_element()),
                     ),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .min_h_0()
+                        .border_l(cx.global::<AppTheme>().style.border.width)
+                        .border_color(cx.global::<AppTheme>().colors.border.subtle)
+                        .child(
+                            self.document
+                                .as_ref()
+                                .map(|document| {
+                                    document.clone().cached(full_size()).into_any_element()
+                                })
+                                .unwrap_or_else(|| div().into_any_element()),
+                        ),
                 )
                 .into_any_element(),
         }
@@ -912,28 +941,42 @@ impl WorkspaceShell {
             .map(|key| format!("workspace-columns-{key}"))
             .unwrap_or_else(|| "workspace-columns".to_owned());
         let workspace = cx.entity().downgrade();
+        let theme = cx.global::<AppTheme>();
+        let canvas_surface = theme.colors.surface.canvas;
+        let panel_gap = theme.style.space.panel_gap;
         h_resizable(group_id)
             .child(
                 resizable_panel()
                     .size(px(self.left_width()))
+                    .flex_grow_0()
+                    .flex_shrink_1()
                     .size_range(px(LEFT_WIDTH_MIN)..px(LEFT_WIDTH_MAX))
                     .visible(!self.layout.left_collapsed)
+                    .pr(panel_gap)
                     .child(self.left.clone().cached(full_size())),
             )
             .child(
-                resizable_panel().child(
-                    v_flex()
-                        .size_full()
-                        .min_w_0()
-                        .min_h_0()
-                        .child(self.center()),
-                ),
+                resizable_panel()
+                    .when(self.mode == CenterMode::Split, |panel| {
+                        panel.size_range(px(240.)..Pixels::MAX)
+                    })
+                    .child(
+                        v_flex()
+                            .size_full()
+                            .min_w_0()
+                            .min_h_0()
+                            .bg(canvas_surface)
+                            .child(self.center(cx)),
+                    ),
             )
             .child(
                 resizable_panel()
                     .size(px(self.right_width()))
+                    .flex_grow_0()
+                    .flex_shrink_1()
                     .size_range(px(RIGHT_WIDTH_MIN)..px(RIGHT_WIDTH_MAX))
                     .visible(!self.layout.right_collapsed)
+                    .pl(panel_gap)
                     .child(self.agent.clone().cached(full_size())),
             )
             .on_resize(move |state, _window, cx| {
@@ -965,6 +1008,17 @@ fn run_workspace_action(
         workspace.update_in(cx, |workspace, window, cx| action(workspace, window, cx))
     {
         logging::warn!(reason = ?error, "workspace action failed");
+    }
+}
+
+fn save_status_color(state: CanvasSaveBadgeState, theme: &AppTheme) -> Hsla {
+    match state {
+        CanvasSaveBadgeState::Saved => theme.colors.status.success,
+        CanvasSaveBadgeState::Unsaved | CanvasSaveBadgeState::Conflict => {
+            theme.colors.status.warning
+        }
+        CanvasSaveBadgeState::Saving => theme.colors.status.info,
+        CanvasSaveBadgeState::Failed => theme.colors.status.danger,
     }
 }
 
@@ -1069,9 +1123,10 @@ impl Render for WorkspaceShell {
         } else {
             None
         };
+        let theme = cx.global::<AppTheme>().clone();
         let run_active = self.run_active(cx);
         let run_button = if run_active {
-            Button::new("workspace-run")
+            action_button("workspace-run", true, cx)
                 .danger()
                 .outline()
                 .with_size(size)
@@ -1079,64 +1134,71 @@ impl Render for WorkspaceShell {
                 .label(t!("workspace.titlebar.stop"))
                 .on_click(cx.listener(|this, _, _, cx| this.stop_run(cx)))
         } else {
-            Button::new("workspace-run")
-                .primary()
-                .with_size(size)
-                .icon(Icon::new(IconName::Play))
-                .label(t!("workspace.titlebar.run"))
-                .disabled(self.mode != CenterMode::Canvas || self.canvas.is_none())
-                .on_click(cx.listener(|this, _, _, cx| this.run_canvas(cx)))
+            action_button(
+                "workspace-run",
+                self.mode == CenterMode::Canvas && self.canvas.is_some(),
+                cx,
+            )
+            .primary()
+            .with_size(size)
+            .icon(Icon::new(IconName::Play))
+            .label(t!("workspace.titlebar.run"))
+            .on_click(cx.listener(|this, _, _, cx| this.run_canvas(cx)))
         };
         let title_bar = h_flex()
+            .min_h(rems(2.75))
+            .flex_shrink_0()
             .items_center()
             .justify_between()
-            .px_3()
-            .py_2()
-            .border_b_1()
-            .border_color(cx.theme().border)
+            .gap_3()
+            .px_3p5()
+            .bg(theme.colors.surface.panel)
+            .border_b(theme.style.border.width)
+            .border_color(theme.colors.border.subtle)
             .child(
-                h_flex()
+                typography(h_flex(), TypographyRole::PanelTitle, size, cx)
+                    .flex_1()
+                    .min_w_0()
                     .gap_2()
                     .items_center()
-                    .child(Label::new(project_name).text_sm())
+                    .child(div().truncate().child(project_name))
                     .when(!file_label.is_empty(), |row| {
-                        row.child(
-                            Label::new("/")
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground),
-                        )
-                        .child(Label::new(file_label).text_sm())
-                    })
-                    .when_some(save_badge.as_ref(), |row, badge| {
-                        row.child(self.render_save_badge(badge, cx))
+                        row.child(div().text_color(theme.colors.text.muted).child("/"))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_color(theme.colors.text.secondary)
+                                    .child(file_label),
+                            )
                     }),
             )
             .child(
                 h_flex()
+                    .flex_shrink_0()
                     .gap_1p5()
                     .items_center()
+                    .when_some(save_badge.as_ref(), |row, badge| {
+                        row.child(self.render_save_badge(badge, cx))
+                    })
                     .child(
-                        Button::new("workspace-search")
-                            .ghost()
-                            .with_size(size)
-                            .icon(Icon::new(IconName::Search))
-                            .tooltip(t!("doc.search.title"))
-                            .accessibility_label(t!("doc.search.title"))
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_search(cx))),
+                        icon_button(
+                            "workspace-search",
+                            IconName::Search,
+                            t!("doc.search.title"),
+                            true,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_search(cx))),
                     )
                     .child(
-                        Button::new("workspace-history")
+                        action_button("workspace-history", true, cx)
                             .ghost()
-                            .with_size(size)
-                            .icon(Icon::new(IconName::RotateCcw))
                             .label(t!("workspace.titlebar.history"))
                             .on_click(cx.listener(|this, _, window, cx| this.history(window, cx))),
                     )
                     .child(
-                        Button::new("workspace-share")
+                        action_button("workspace-share", true, cx)
                             .ghost()
-                            .with_size(size)
-                            .icon(Icon::new(IconName::Share2))
                             .label(t!("workspace.titlebar.share"))
                             .on_click(cx.listener(|this, _, _, cx| this.share(cx))),
                     )
@@ -1147,17 +1209,28 @@ impl Render for WorkspaceShell {
         let muted = cx.theme().muted_foreground;
         let status_bar = h_flex()
             .min_h_6()
+            .flex_shrink_0()
             .items_center()
-            .justify_between()
-            .px_3()
-            .py_1()
-            .border_t_1()
-            .border_color(cx.theme().border)
+            .gap_4()
+            .px_2p5()
+            .bg(theme.colors.surface.panel)
+            .border_t(theme.style.border.width)
+            .border_color(theme.colors.border.subtle)
             .text_color(muted)
             .child(
                 h_flex()
-                    .gap_2()
+                    .gap_4()
                     .items_center()
+                    .when_some(save_badge.as_ref(), |row, badge| {
+                        let color = save_status_color(badge.state, &theme);
+                        row.child(
+                            h_flex()
+                                .gap_1()
+                                .items_center()
+                                .child(div().size_1p5().rounded_full().bg(color))
+                                .child(Label::new(badge.label.clone()).text_xs()),
+                        )
+                    })
                     .when(running > 0, |row| {
                         row.child(
                             Label::new(
@@ -1194,22 +1267,23 @@ impl Render for WorkspaceShell {
                     })
                     .when(degraded_count > 0, |row| {
                         row.child(
-                            Button::new("workspace-capabilities")
-                                .ghost()
-                                .xsmall()
-                                .icon(
-                                    Icon::new(IconName::TriangleAlert)
-                                        .text_color(cx.theme().warning),
-                                )
-                                .tooltip(degraded_tooltip.clone())
-                                .accessibility_label(degraded_label.clone())
-                                .disabled(true),
+                            icon_button(
+                                "workspace-capabilities",
+                                Icon::new(IconName::TriangleAlert)
+                                    .text_color(theme.colors.status.warning),
+                                degraded_label,
+                                false,
+                                cx,
+                            )
+                            .xsmall()
+                            .tooltip(degraded_tooltip),
                         )
                     }),
             );
         v_flex()
             .size_full()
             .min_h_0()
+            .bg(theme.colors.surface.canvas)
             .on_action(cx.listener(|this, _: &ToggleLeftPanel, _, cx| {
                 this.toggle_left_panel(cx);
             }))
@@ -1218,7 +1292,13 @@ impl Render for WorkspaceShell {
             }))
             .child(title_bar)
             .child(tab_bar)
-            .child(v_flex().flex_1().min_h_0().child(columns))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .p(theme.style.space.panel_inset)
+                    .child(columns),
+            )
             .child(status_bar)
             .when_some(self.error.as_ref(), |view, error| {
                 view.child(

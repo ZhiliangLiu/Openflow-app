@@ -3,14 +3,17 @@ use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
+use theme::{AppTheme, TypographyRole};
+
+use crate::design::{action_button, clickable, icon_button, input_style, list_row, typography};
 
 use crate::shell::root::control_size;
 use crate::state::{AppState, ErrorCenter};
@@ -115,6 +118,7 @@ pub struct ProjectSearchPanel {
     task: Option<Task<()>>,
     app_task: Option<app::TaskId>,
     notice: Option<String>,
+    _subscriptions: [Subscription; 2],
 }
 
 impl ProjectSearchPanel {
@@ -125,6 +129,13 @@ impl ProjectSearchPanel {
         let replacement = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder(t!("doc.search.replace_placeholder").into_owned())
+        });
+        let subscriptions = [&query, &replacement].map(|input| {
+            cx.subscribe(input, |_, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Focus | InputEvent::Blur) {
+                    cx.notify();
+                }
+            })
         });
         Self {
             app_state,
@@ -139,6 +150,7 @@ impl ProjectSearchPanel {
             task: None,
             app_task: None,
             notice: None,
+            _subscriptions: subscriptions,
         }
     }
 
@@ -330,7 +342,6 @@ fn result_row(
     cx: &mut App,
 ) -> AnyElement {
     let muted = cx.theme().muted_foreground;
-    let hover = cx.theme().accent;
     match row {
         SearchRow::File {
             file_index,
@@ -339,26 +350,33 @@ fn result_row(
             selected,
         } => {
             let file_index = *file_index;
+            let colors = &cx.global::<AppTheme>().colors;
             h_flex()
-                .id(ElementId::named_usize("search-file-row", index))
+                .id(SharedString::from(format!("search-file-row-{path}")))
                 .w_full()
                 .gap_2()
                 .px_2()
                 .py_1()
                 .items_center()
-                .hover(move |style| style.bg(hover))
+                .bg(colors.surface.sunken)
+                .when(*selected, |row| {
+                    row.bg(colors.surface.sunken.blend(colors.state.selected))
+                })
                 .child(
-                    Checkbox::new(ElementId::named_usize("search-file-check", index))
-                        .checked(*selected)
-                        .accessibility_label(path.clone())
-                        .on_click({
-                            let panel = panel.clone();
-                            move |checked, _, cx| {
-                                panel.update(cx, |panel, cx| {
-                                    panel.toggle_file(file_index, *checked, cx);
-                                });
-                            }
-                        }),
+                    clickable(
+                        Checkbox::new(SharedString::from(format!("search-file-check-{path}"))),
+                        true,
+                    )
+                    .checked(*selected)
+                    .accessibility_label(path.clone())
+                    .on_click({
+                        let panel = panel.clone();
+                        move |checked, _, cx| {
+                            panel.update(cx, |panel, cx| {
+                                panel.toggle_file(file_index, *checked, cx);
+                            });
+                        }
+                    }),
                 )
                 .child(Icon::new(file_icon(path)).small().text_color(muted))
                 .child(Label::new(path.clone()).text_sm().truncate().flex_1())
@@ -378,33 +396,44 @@ fn result_row(
             after,
         } => {
             let file_index = *file_index;
-            h_flex()
-                .id(ElementId::named_usize("search-match-row", index))
-                .w_full()
-                .gap_2()
-                .px_2()
-                .py_1()
-                .items_center()
-                .hover(move |style| style.bg(hover))
-                .child(
-                    Label::new(format!("{line}:{column}"))
-                        .text_xs()
-                        .text_color(muted),
-                )
-                .child(
-                    Label::new(format!("{before}{matched}{after}"))
-                        .text_sm()
-                        .truncate()
-                        .flex_1()
-                        .highlights(matched.clone()),
-                )
-                .on_click({
-                    let panel = panel.clone();
-                    move |_, _, cx| {
-                        panel.update(cx, |panel, cx| panel.open_result(file_index, cx));
-                    }
-                })
-                .into_any_element()
+            list_row(
+                ElementId::named_usize("search-match-row", index),
+                true,
+                false,
+                cx,
+            )
+            .accessibility_label(format!("{line}:{column} {before}{matched}{after}"))
+            .w_full()
+            .gap_2()
+            .px_2()
+            .py_1()
+            .items_center()
+            .child(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Label::new(format!("{line}:{column}"))
+                            .text_xs()
+                            .text_color(muted),
+                    )
+                    .child(
+                        Label::new(format!("{before}{matched}{after}"))
+                            .text_sm()
+                            .truncate()
+                            .flex_1()
+                            .highlights(matched.clone()),
+                    ),
+            )
+            .on_click({
+                let panel = panel.clone();
+                move |_, _, cx| {
+                    panel.update(cx, |panel, cx| panel.open_result(file_index, cx));
+                }
+            })
+            .into_any_element()
         }
     }
 }
@@ -415,7 +444,7 @@ pub struct OpenSearchDocument(pub app::WorkspacePath);
 impl gpui_kit::EventEmitter<OpenSearchDocument> for ProjectSearchPanel {}
 
 impl Render for ProjectSearchPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = self.rows.clone();
         let panel = cx.entity();
         let muted = cx.theme().muted_foreground;
@@ -426,23 +455,36 @@ impl Render for ProjectSearchPanel {
         } else {
             t!("doc.search.empty")
         };
-        let stop_label = t!("doc.search.stop");
+        let size = control_size(cx);
+        let theme = cx.global::<AppTheme>();
         v_flex()
             .size_full()
             .gap_2()
             .p_4()
-            .child(Label::new(t!("doc.search.title")).text_2xl())
+            .bg(theme.colors.surface.panel)
+            .child(
+                typography(div(), TypographyRole::PanelTitle, size, cx)
+                    .child(t!("doc.search.title").into_owned()),
+            )
             .child(
                 h_flex()
                     .gap_2()
                     .items_center()
+                    .flex_wrap()
                     .child(
-                        Input::new(&self.query)
-                            .flex_1()
-                            .prefix(Icon::new(IconName::Search).small()),
+                        input_style(
+                            Input::new(&self.query).prefix(Icon::new(IconName::Search).small()),
+                            size,
+                            true,
+                            self.query.read(cx).focus_handle(cx).is_focused(window),
+                            false,
+                            cx,
+                        )
+                        .flex_1()
+                        .min_w_32(),
                     )
                     .child(
-                        Checkbox::new("search-case-sensitive")
+                        clickable(Checkbox::new("search-case-sensitive"), true)
                             .label(t!("doc.search.case_sensitive").into_owned())
                             .checked(self.case_sensitive)
                             .on_click(cx.listener(|this, checked, _, cx| {
@@ -451,7 +493,7 @@ impl Render for ProjectSearchPanel {
                             })),
                     )
                     .child(
-                        Button::new("search-run")
+                        action_button("search-run", true, cx)
                             .primary()
                             .with_size(control_size(cx))
                             .label(t!("doc.search.run"))
@@ -459,13 +501,14 @@ impl Render for ProjectSearchPanel {
                     )
                     .when(self.running, |row| {
                         row.child(
-                            Button::new("search-stop")
-                                .ghost()
-                                .with_size(control_size(cx))
-                                .icon(Icon::new(IconName::Square))
-                                .tooltip(stop_label.clone())
-                                .accessibility_label(stop_label)
-                                .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
+                            icon_button(
+                                "search-stop",
+                                IconName::Square,
+                                t!("doc.search.stop"),
+                                true,
+                                cx,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.stop(cx))),
                         )
                         .child(Icon::new(IconName::LoaderCircle).small().text_color(muted))
                         .child(
@@ -479,18 +522,36 @@ impl Render for ProjectSearchPanel {
                 h_flex()
                     .gap_2()
                     .items_center()
-                    .child(Input::new(&self.replacement).flex_1())
+                    .flex_wrap()
                     .child(
-                        Button::new("search-replace")
-                            .ghost()
-                            .with_size(control_size(cx))
-                            .label(if self.replacing {
-                                t!("doc.search.replacing")
-                            } else {
-                                t!("doc.search.confirm_replace")
-                            })
-                            .disabled(self.replacing || self.selected.is_empty())
-                            .on_click(cx.listener(|this, _, _, cx| this.replace(cx))),
+                        input_style(
+                            Input::new(&self.replacement),
+                            size,
+                            true,
+                            self.replacement
+                                .read(cx)
+                                .focus_handle(cx)
+                                .is_focused(window),
+                            false,
+                            cx,
+                        )
+                        .flex_1()
+                        .min_w_32(),
+                    )
+                    .child(
+                        action_button(
+                            "search-replace",
+                            !self.replacing && !self.selected.is_empty(),
+                            cx,
+                        )
+                        .ghost()
+                        .with_size(control_size(cx))
+                        .label(if self.replacing {
+                            t!("doc.search.replacing")
+                        } else {
+                            t!("doc.search.confirm_replace")
+                        })
+                        .on_click(cx.listener(|this, _, _, cx| this.replace(cx))),
                     ),
             )
             .when_some(self.notice.as_ref(), |view, notice| {

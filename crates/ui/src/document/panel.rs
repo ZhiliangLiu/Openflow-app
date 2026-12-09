@@ -2,20 +2,25 @@ use std::path::{Component, Path};
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::base::Selectable;
 use gpui_kit::base::text::TextViewState;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
+use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::{Disableable, WindowExt};
+use gpui_kit::component::{Selectable, Sizable, Size, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
+use theme::{AppTheme, TypographyRole};
 
+use crate::design::{
+    action_button, alert_dialog_style, dialog_footer, dialog_width, textarea_style, typography,
+};
 use crate::state::{AppState, ErrorCenter, UiPreferences};
+use crate::workspace::confirm_workspace_action;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DocumentViewMode {
@@ -96,6 +101,9 @@ impl DocumentPanel {
         };
         let subscription = cx.subscribe(&panel.editor, |this, _, event: &InputEvent, cx| {
             this.on_editor_event(event, cx);
+            if matches!(event, InputEvent::Focus | InputEvent::Blur) {
+                cx.notify();
+            }
         });
         panel._subscriptions.push(subscription);
         panel
@@ -237,17 +245,21 @@ impl DocumentPanel {
 
     fn confirm_reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let panel = cx.entity();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        window.open_alert_dialog(cx, move |alert, window, cx| {
             let panel = panel.clone();
-            alert
-                .title(t!("doc.conflict.reload_title").into_owned())
-                .description(t!("doc.conflict.reload_body").into_owned())
-                .confirm()
-                .ok_text(t!("doc.conflict.reload"))
-                .on_ok(move |_, window, cx| {
-                    panel.update(cx, |panel, cx| panel.reload_from_disk(window, cx));
-                    true
-                })
+            confirm_workspace_action(
+                alert,
+                t!("doc.conflict.reload_title").into(),
+                t!("doc.conflict.reload").into(),
+                false,
+                window,
+                cx,
+            )
+            .description(t!("doc.conflict.reload_body").into_owned())
+            .on_ok(move |_, window, cx| {
+                panel.update(cx, |panel, cx| panel.reload_from_disk(window, cx));
+                true
+            })
         });
     }
 
@@ -290,17 +302,21 @@ impl DocumentPanel {
     fn confirm_overwrite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.file_name();
         let panel = cx.entity();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        window.open_alert_dialog(cx, move |alert, window, cx| {
             let panel = panel.clone();
-            alert
-                .title(t!("doc.overwrite.title", name = name.clone()).into_owned())
-                .description(t!("doc.overwrite.body").into_owned())
-                .confirm()
-                .ok_text(t!("doc.overwrite.confirm"))
-                .on_ok(move |_, _, cx| {
-                    panel.update(cx, |panel, cx| panel.overwrite(cx));
-                    true
-                })
+            confirm_workspace_action(
+                alert,
+                t!("doc.overwrite.title", name = name.clone()).into(),
+                t!("doc.overwrite.confirm").into(),
+                true,
+                window,
+                cx,
+            )
+            .description(t!("doc.overwrite.body").into_owned())
+            .on_ok(move |_, _, cx| {
+                panel.update(cx, |panel, cx| panel.overwrite(cx));
+                true
+            })
         });
     }
 
@@ -423,26 +439,28 @@ fn open_conflict_dialog(
     cx: &mut AsyncApp,
 ) {
     let opened = window_handle.update(cx, move |_, window, cx| {
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        window.open_alert_dialog(cx, move |alert, window, cx| {
             let reload_panel = panel.clone();
             let copy_panel = panel.clone();
             let overwrite_panel = panel.clone();
-            alert
-                .title(t!("doc.conflict.title", name = name.clone()).into_owned())
+            let size = cx.global::<AppTheme>().style.default_size;
+            alert_dialog_style(alert, dialog_width(px(456.), window), cx)
+                .centered()
+                .title(
+                    typography(div(), TypographyRole::ModalTitle, size, cx)
+                        .child(t!("doc.conflict.title", name = name.clone()).into_owned()),
+                )
                 .description(t!("doc.conflict.body").into_owned())
                 .footer(
-                    h_flex()
-                        .w_full()
-                        .justify_end()
-                        .gap_2()
+                    dialog_footer(DialogFooter::new(), cx)
                         .child(
-                            Button::new("doc-conflict-cancel")
+                            action_button("doc-conflict-cancel", true, cx)
                                 .outline()
                                 .label(t!("doc.conflict.cancel"))
                                 .on_click(|_, window, cx| window.close_dialog(cx)),
                         )
                         .child(
-                            Button::new("doc-conflict-reload")
+                            action_button("doc-conflict-reload", true, cx)
                                 .outline()
                                 .label(t!("doc.conflict.reload"))
                                 .on_click(move |_, window, cx| {
@@ -453,7 +471,7 @@ fn open_conflict_dialog(
                                 }),
                         )
                         .child(
-                            Button::new("doc-conflict-save-copy")
+                            action_button("doc-conflict-save-copy", true, cx)
                                 .outline()
                                 .label(t!("doc.conflict.save_copy"))
                                 .on_click(move |_, window, cx| {
@@ -462,8 +480,8 @@ fn open_conflict_dialog(
                                 }),
                         )
                         .child(
-                            Button::new("doc-conflict-overwrite")
-                                .primary()
+                            action_button("doc-conflict-overwrite", true, cx)
+                                .danger()
                                 .label(t!("doc.conflict.overwrite"))
                                 .on_click(move |_, window, cx| {
                                     window.close_dialog(cx);
@@ -528,7 +546,7 @@ fn copy_file_name(path: &str) -> String {
 }
 
 impl Render for DocumentPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let encoding = self
             .document
             .as_ref()
@@ -542,109 +560,138 @@ impl Render for DocumentPanel {
             .unwrap_or("UTF-8");
         let loaded = self.document.is_some();
         let handle = self.app_state.read(cx).handle().clone();
+        let theme = cx.global::<AppTheme>();
+        let size = Size::XSmall;
+        let modes = [
+            (DocumentViewMode::RichText, "doc-rich", "doc.mode.rich"),
+            (DocumentViewMode::Source, "doc-source", "doc.mode.source"),
+            (DocumentViewMode::Preview, "doc-preview", "doc.mode.preview"),
+        ];
+        let editor = || {
+            textarea_style(
+                Textarea::new(&self.editor),
+                loaded,
+                self.editor.read(cx).focus_handle(cx).is_focused(window),
+                false,
+                cx,
+            )
+            .flex_1()
+            .min_h_0()
+            .when(self.mode == DocumentViewMode::Source, |editor| {
+                typography(editor, TypographyRole::Code, theme.style.default_size, cx)
+            })
+        };
         v_flex()
             .size_full()
             .min_h_0()
-            .p_3()
-            .gap_2()
+            .bg(theme.colors.surface.canvas)
             .child(
                 h_flex()
-                    .gap_2()
+                    .min_h_9()
+                    .flex_shrink_0()
+                    .flex_wrap()
                     .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py_1()
+                    .bg(theme.colors.surface.panel)
+                    .border_b(theme.style.border.width)
+                    .border_color(theme.colors.border.subtle)
                     .child(
-                        Button::new("doc-rich")
-                            .ghost()
-                            .label(t!("doc.mode.rich"))
-                            .when(self.mode == DocumentViewMode::RichText, |button| {
-                                button.selected(true)
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.set_mode(DocumentViewMode::RichText, cx);
+                        typography(div(), TypographyRole::PanelTitle, size, cx)
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(self.file_name()),
+                    )
+                    .child(
+                        h_flex()
+                            .min_w_0()
+                            .gap_0p5()
+                            .p_0p5()
+                            .flex_wrap()
+                            .items_center()
+                            .rounded(theme.style.radius.md)
+                            .bg(theme.colors.state.hover)
+                            .children(modes.into_iter().map(|(mode, id, key)| {
+                                action_button(id, true, cx)
+                                    .ghost()
+                                    .with_size(size)
+                                    .selected(self.mode == mode)
+                                    .label(t!(key))
+                                    .on_click(
+                                        cx.listener(move |this, _, _, cx| this.set_mode(mode, cx)),
+                                    )
                             })),
                     )
                     .child(
-                        Button::new("doc-source")
+                        action_button("doc-save", self.dirty && loaded, cx)
                             .ghost()
-                            .label(t!("doc.mode.source"))
-                            .when(self.mode == DocumentViewMode::Source, |button| {
-                                button.selected(true)
+                            .with_size(size)
+                            .label(t!("doc.action.save"))
+                            .on_click(cx.listener(|this, _, _, cx| this.flush_save(cx).detach())),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .p(theme.style.space.panel_padding)
+                    .child(match self.mode {
+                        DocumentViewMode::RichText => v_flex()
+                            .flex_1()
+                            .min_h_0()
+                            .gap_2()
+                            .child(
+                                Label::new(t!("doc.rich_unavailable"))
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground),
+                            )
+                            .child(editor())
+                            .into_any_element(),
+                        DocumentViewMode::Source => editor().into_any_element(),
+                        DocumentViewMode::Preview => TextView::new(&self.preview)
+                            .flex_1()
+                            .min_h_0()
+                            .image_source(markdown_image_source)
+                            .on_link_click(move |url, _, _, cx| {
+                                if !is_external_link(url.as_ref()) {
+                                    return;
+                                }
+                                let handle = handle.clone();
+                                let url = url.to_string();
+                                cx.spawn(async move |cx| {
+                                    if let Err(error) = handle.open_url(&url).await {
+                                        cx.update(|cx| {
+                                            ErrorCenter::report("document.preview_link", error, cx);
+                                        });
+                                    }
+                                })
+                                .detach();
                             })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.set_mode(DocumentViewMode::Source, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("doc-preview")
-                            .ghost()
-                            .label(t!("doc.mode.preview"))
-                            .when(self.mode == DocumentViewMode::Preview, |button| {
-                                button.selected(true)
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.set_mode(DocumentViewMode::Preview, cx);
-                            })),
-                    )
+                            .into_any_element(),
+                    }),
+            )
+            .child(
+                h_flex()
+                    .min_h_6()
+                    .px_2()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .border_t(theme.style.border.width)
+                    .border_color(theme.colors.border.subtle)
+                    .bg(theme.colors.surface.panel)
+                    .text_color(theme.colors.text.muted)
                     .child(Label::new(encoding).text_xs())
                     .when(self.dirty, |row| {
                         row.child(
                             Label::new(t!("doc.status.unsaved"))
                                 .text_xs()
-                                .text_color(cx.theme().warning),
+                                .text_color(theme.colors.status.warning),
                         )
-                    })
-                    .child(
-                        Button::new("doc-save")
-                            .ghost()
-                            .label(t!("doc.action.save"))
-                            .disabled(!self.dirty || !loaded)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.flush_save(cx).detach();
-                            })),
-                    ),
+                    }),
             )
-            .child(match self.mode {
-                DocumentViewMode::RichText => v_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .gap_2()
-                    .child(
-                        Label::new(t!("doc.rich_unavailable"))
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground),
-                    )
-                    .child(
-                        Textarea::new(&self.editor)
-                            .flex_1()
-                            .min_h_0()
-                            .disabled(!loaded),
-                    )
-                    .into_any_element(),
-                DocumentViewMode::Source => Textarea::new(&self.editor)
-                    .flex_1()
-                    .min_h_0()
-                    .disabled(!loaded)
-                    .into_any_element(),
-                DocumentViewMode::Preview => TextView::new(&self.preview)
-                    .flex_1()
-                    .min_h_0()
-                    .image_source(markdown_image_source)
-                    .on_link_click(move |url, _, _, cx| {
-                        if !is_external_link(url.as_ref()) {
-                            return;
-                        }
-                        let handle = handle.clone();
-                        let url = url.to_string();
-                        cx.spawn(async move |cx| {
-                            if let Err(error) = handle.open_url(&url).await {
-                                cx.update(|cx| {
-                                    ErrorCenter::report("document.preview_link", error, cx);
-                                });
-                            }
-                        })
-                        .detach();
-                    })
-                    .into_any_element(),
-            })
             .when_some(self.status.as_ref(), |view, status| {
                 view.child(
                     Label::new(status.clone())
