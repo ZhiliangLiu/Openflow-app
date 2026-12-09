@@ -1,31 +1,31 @@
-# logging 初始化失败后没有任何可见记录
+# Nothing is visible after a logging initialization failure
 
-模块：logging
+Module: logging
 
-## 来龙去脉
+## Background
 
-`init` 在安装订阅器之前失败时没有日志可查，Windows 图形程序也没有可见的 stderr。旧版的 Windows 启动器在失败时写 `app.log` 并弹出消息框（`master:apps/desktop/native/startupLauncher.cs`）。模块规格决定日志初始化失败时应用降级继续启动，并写入固定用户目录里的启动失败文件，见 [启动失败文件](../../docs/migration/modules/logging.md#startup-failure-file)。
+When `init` fails before installing the subscriber, there are no logs to inspect, and Windows GUI programs have no visible stderr. The old Windows launcher wrote `app.log` on failure and showed a message box (`master:apps/desktop/native/startupLauncher.cs`). The module specification decides that when logging initialization fails, the app degrades and continues starting, and writes a startup failure file in a fixed user directory; see [startup failure file](../../docs/migration/modules/logging.md#startup-failure-file).
 
-## 当前缺口
+## Current gap
 
-- 没有 `record_startup_failure`，`init` 返回的 `LogError` 只能被调用方丢弃或转成界面错误。
-- `crates/app/src/app.rs` 在 `logging::init` 失败时返回 `app.logging_unavailable` 并中止启动，与降级继续启动的设计不一致；该改动归 `app`。
-- 回退文件失败时的 stderr 提示在 Windows 图形程序里不可见，没有其他落点。
+- There is no `record_startup_failure`; the `LogError` returned by `init` can only be dropped by the caller or turned into an interface error.
+- `crates/app/src/app.rs` returns `app.logging_unavailable` and aborts startup when `logging::init` fails, inconsistent with the design of degrading and continuing; that change belongs to `app`.
+- The stderr hint when the fallback file fails is invisible in Windows GUI programs, with no other destination.
 
-## 影响
+## Impact
 
-用户目录权限异常、日志目录被占用等情况下，应用要么无法启动且无记录，要么启动后没有任何日志也没有原因。支持人员无从判断。
+When user directory permissions are abnormal or the log directory is occupied, the app either fails to start with no record, or starts with no logs and no reason. Support staff have no way to tell.
 
-## 建议下一步
+## Suggested next steps
 
-1. LOG-1 增加 `record_startup_failure` 签名，LOG-3 在 `crates/logging/src/handle.rs` 实现固定五行、0600、拒绝链接与重命名替换。
-2. `app` 在 `init` 失败时调用它并继续启动（由 [APP-3](../../docs/migration/tasks/remediation.md#app-3) 承担）。
-3. 收口条件：`cargo test -p logging --locked --test logging` 覆盖不可用日志目录后的启动失败文件内容、符号链接拒绝和重复写入；`app` 的集成测试覆盖日志不可用时仍能启动。
+1. LOG-1 adds the `record_startup_failure` signature, and LOG-3 implements fixed five-line content, 0600 permissions, rejection of links and rename-based replacement in `crates/logging/src/handle.rs`.
+2. `app` calls it when `init` fails and continues starting (owned by [APP-3](../../docs/migration/tasks/remediation.md#app-3)).
+3. Closing condition: `cargo test -p logging --locked --test logging` covers the startup failure file content after an unavailable log directory, symlink rejection and repeated writes; the `app` integration test covers startup when logging is unavailable.
 
-## 相关
+## Related
 
-- [logging 模块规格 › 启动失败文件](../../docs/migration/modules/logging.md#startup-failure-file)
-- [logging 施工单](../../docs/migration/tasks/logging.md)
-- 修复任务：[LOG-1](../../docs/migration/tasks/remediation.md#log-1)、[LOG-3](../../docs/migration/tasks/remediation.md#log-3)
-- [初始化实现](../../crates/logging/src/handle.rs)
-- [Windows 与 Linux 平台未实测](../../issues/logging-platform-coverage.md)
+- [logging module specification › startup failure file](../../docs/migration/modules/logging.md#startup-failure-file)
+- [logging work order](../../docs/migration/tasks/logging.md)
+- Fix tasks: [LOG-1](../../docs/migration/tasks/remediation.md#log-1), [LOG-3](../../docs/migration/tasks/remediation.md#log-3)
+- [Initialization implementation](../../crates/logging/src/handle.rs)
+- [Windows and Linux platforms not tested](../../issues/logging-platform-coverage.md)

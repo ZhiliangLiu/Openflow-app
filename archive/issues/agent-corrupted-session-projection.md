@@ -1,36 +1,36 @@
-# 损坏会话只返回只读摘要，没有可确认条目的部分历史
+# A corrupted session returns only a read-only summary, with no partial history of confirmable entries
 
-模块：agent
+Module: agent
 
-## 来龙去脉
+## Background
 
-旧版 `master:apps/server/src/agent/runtime/sessions.ts` 在删除和分支时使用严格 JSONL 校验，拒绝损坏行；`SessionManager` 的容错读取会跳过破损行。模块规格要求“展示损坏文件时只用可确认的条目”，同时不能据容错解析证明可以重写。
+The old `master:apps/server/src/agent/runtime/sessions.ts` used strict JSONL validation when deleting and branching and rejected corrupted lines; `SessionManager`'s tolerant read skips broken lines. The module specification requires "show only confirmable entries when displaying a corrupted file", and at the same time tolerating parsing must not be taken as proof that the file can be rewritten.
 
-当前 `crates/agent/src/session.rs` 的 `SessionDocument::parse` 遇到无效 JSON、重复 ID、父节点缺失或非字符串时间戳时直接返回 `agent.session_invalid`。`crates/agent/src/runtime.rs` 的 `list_sessions` 只在 `SessionStore::load` 本身失败时生成只读摘要；`load` 成功但内容无法解析时，对 `SessionDocument::parse` 的 `?` 会让整个列表返回错误，一个损坏文件就使整个工作区的历史面板失败。
+The current `crates/agent/src/session.rs` `SessionDocument::parse` returns `agent.session_invalid` directly on invalid JSON, duplicate IDs, a missing parent or a non-string timestamp. `crates/agent/src/runtime.rs` `list_sessions` generates a read-only summary only when `SessionStore::load` itself fails; when `load` succeeds but the content cannot be parsed, the `?` on `SessionDocument::parse` makes the whole list return an error, so one corrupted file breaks the history panel for the entire workspace.
 
-## 当前缺口
+## Current gap
 
-- 一个内容损坏的文件使 `list_sessions` 整体失败，而不是只让该文件显示为只读。
-- 解析失败时没有构建只读的部分历史，用户无法查看损坏前的对话；`open_session` 失败，UI 没有可投影的 `SessionSnapshot`。
-- 读失败时只读摘要的会话 ID 取自文件名，文件名不是合法 ID 时同样使整个列表失败。
-- 重写保护已具备：解析失败时不会写回；但缺少“确认条目”模型。
+- One file with corrupted content makes `list_sessions` fail as a whole instead of showing only that file as read-only.
+- When parsing fails, no read-only partial history is built, so the user cannot view the conversation from before the corruption; `open_session` fails, and the UI has no `SessionSnapshot` to project.
+- On a read failure, the read-only summary takes the session ID from the file name; when the file name is not a valid ID, the whole list fails in the same way.
+- Rewrite protection already exists: nothing is written back when parsing fails; but the "confirmable entry" model is missing.
 
-## 影响
+## Impact
 
-会话文件一行损坏时，用户无法从应用内查看已有对话内容；只能从磁盘复制或手工修复。损坏文件不会丢失，但可用性下降。
+When one line of a session file is corrupted, the user cannot view the existing conversation from within the app; they can only copy it from disk or repair it by hand. The corrupted file is not lost, but usability degrades.
 
-## 建议下一步
+## Suggested next steps
 
-1. 在 [AG-4](../../docs/migration/tasks/remediation.md#ag-4) 给 `SessionDocument` 增加只读的部分解析：按行收集结构可确认的前缀条目，遇到首个无法确认的行即停止，保留原始字节与错误位置。
-2. `list_sessions` 对单个坏文件不再失败，给出带可确认 header 信息的只读条目；[AG-7](../../docs/migration/tasks/remediation.md#ag-7) 让 `open_session` 对只读文档返回句柄，快照只投影确认条目，所有写命令返回 `agent.session_invalid`，原文件字节不变。
-3. 用截断行、坏 JSON、重复 ID、未来版本和重复父节点夹具覆盖，同时包含一个坏文件和多个好文件的目录。
-4. 收口条件：`cargo test -p agent --locked --test session_files` 通过，断言列表仍返回全部好文件、坏文件为只读条目、原文件字节不变。
+1. In [AG-4](../../docs/migration/tasks/remediation.md#ag-4), add read-only partial parsing to `SessionDocument`: collect the structurally confirmable prefix entries line by line, stop at the first line that cannot be confirmed, and keep the original bytes and error position.
+2. `list_sessions` no longer fails for a single bad file and returns a read-only entry with the confirmable header information; [AG-7](../../docs/migration/tasks/remediation.md#ag-7) makes `open_session` return a handle for read-only documents, projects only confirmed entries into the snapshot, returns `agent.session_invalid` for all write commands, and leaves the original file bytes unchanged.
+3. Cover with truncated-line, bad-JSON, duplicate-ID, future-version and duplicate-parent fixtures, together with a directory containing one bad file and several good files.
+4. Closing condition: `cargo test -p agent --locked --test session_files` passes, asserting that the list still returns all good files, the bad file is a read-only entry, and the original file bytes are unchanged.
 
-## 相关
+## Related
 
-- [agent 模块规格](../../docs/migration/modules/agent.md)
-- [agent 施工单](../../docs/migration/tasks/agent.md)
-- [修复施工单 AG-4](../../docs/migration/tasks/remediation.md#ag-4)
-- [修复施工单 AG-7](../../docs/migration/tasks/remediation.md#ag-7)
+- [agent module specification](../../docs/migration/modules/agent.md)
+- [agent work order](../../docs/migration/tasks/agent.md)
+- [remediation work order AG-4](../../docs/migration/tasks/remediation.md#ag-4)
+- [remediation work order AG-7](../../docs/migration/tasks/remediation.md#ag-7)
 - `master:apps/server/src/agent/runtime/sessions.ts`
 - `crates/agent/src/session.rs`

@@ -1,28 +1,28 @@
-# 文件监听对所有变更刷新全部已打开画布，且不区分大小写规则
+# File watching refreshes all open canvases for every change and ignores case rules
 
-模块：app
+Module: app
 
-## 来龙去脉
+## Background
 
-规格规定路径通知只作用于路径相等或位于其下的已打开画布，`.agent` 与 `assets` 下的变更被忽略（除非有已打开画布在其中），没有匹配的通知不触发读取，只有重扫才检查全部画布，路径比较遵循文件系统大小写规则。当前 `crates/app/src/project.rs` 的 `watch_project` 在 `PathChanged` 没有匹配画布时刷新所有已打开画布，且用区分大小写的 `Path::starts_with` 比较。
+The specification requires a path notification to affect only open canvases at an equal or descendant path; changes under `.agent` and `assets` are ignored (unless an open canvas is inside them); an unmatched notification does not trigger a read; only a rescan checks all canvases; and path comparison follows the filesystem's case rules. Today `watch_project` in `crates/app/src/project.rs` refreshes all open canvases when `PathChanged` matches no canvas, and compares with the case-sensitive `Path::starts_with`.
 
-## 当前缺口
+## Current gap
 
-- Agent 运行写 `.agent` 会话文件时，每个事件都重读所有已打开画布。
-- 大小写不同的路径在 macOS/Windows 上被当作不匹配并触发全量刷新。
+- When an agent run writes `.agent` session files, every event re-reads all open canvases.
+- Paths that differ only in case are treated as non-matching on macOS/Windows and trigger a full refresh.
 
-## 影响
+## Impact
 
-Agent 活跃时产生大量无意义读取和修订比较，增加磁盘与 CPU 负担，也可能产生误报的外部变更提示。
+While an agent is active, this produces many pointless reads and revision comparisons, increasing disk and CPU load, and may also produce false external-change prompts.
 
-## 建议下一步
+## Suggested next steps
 
-1. 按[项目打开与锁](../../docs/migration/modules/app.md#project-opening-and-locks)的监听范围规则，由 [remediation `APP-4`](../../docs/migration/tasks/remediation.md#app-4) 施工。
-2. 收口条件：`cargo test -p app --locked --test project_scope` 断言 `.agent` 变更不触发画布读取、大小写不同的路径等同、重扫才全量刷新。
+1. Per the watch scope rules in [project opening and locks](../../docs/migration/modules/app.md#project-opening-and-locks), implemented by [remediation `APP-4`](../../docs/migration/tasks/remediation.md#app-4).
+2. Closing condition: `cargo test -p app --locked --test project_scope` asserts that `.agent` changes do not trigger canvas reads, paths differing in case are equivalent, and only a rescan refreshes everything.
 
-## 相关
+## Related
 
-- [app 模块规格](../../docs/migration/modules/app.md#saving-and-conflicts)
-- [app 施工单](../../docs/migration/tasks/app.md)
+- [app module specification](../../docs/migration/modules/app.md#saving-and-conflicts)
+- [app work order](../../docs/migration/tasks/app.md)
 - [remediation APP-4](../../docs/migration/tasks/remediation.md#app-4)
 - `crates/app/src/project.rs`

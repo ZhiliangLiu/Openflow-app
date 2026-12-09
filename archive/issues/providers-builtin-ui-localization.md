@@ -1,27 +1,27 @@
-# 内置供应商 UI 元数据的本地化
+# Localization of built-in provider UI metadata
 
-模块：providers
+Module: providers
 
-## 来龙去脉
+## Background
 
-`ProviderDescriptor` 通过 `label`、`icon`、`readme` 和 `rules` 把供应商元数据交给界面。模块规格规定内置适配器的 `rules` 只含本地化键（`titleKey`、`messageKey`），由 `ui` 按键解析；模板与插件的 `rules` 保持不透明。
+`ProviderDescriptor` hands provider metadata to the interface through `label`, `icon`, `readme` and `rules`. The module specification requires built-in adapters' `rules` to contain only localization keys (`titleKey`, `messageKey`), resolved by `ui`; template and plugin `rules` remain opaque.
 
-## 当前缺口
+## Current gap
 
-`crates/providers/src/builtin.rs` 的火山描述符仍直接带着中文的规则标题、校验消息和说明文字，没有 `titleKey` / `messageKey`；`ui` 施工单里也没有对应键。业务 crate 因此含有用户可见文案，切换语言时不会翻译。
+The Volcengine descriptor in `crates/providers/src/builtin.rs` still carries Chinese rule titles, validation messages and help text directly, with no `titleKey` / `messageKey`; the `ui` work order has no corresponding keys either. Business crates therefore contain user-visible copy that is not translated when the language changes.
 
-## 影响
+## Impact
 
-内置供应商的表单文案没有走 `ui` 的本地化键，切换语言时不会翻译；违反"业务 crate 不产生 UI 字符串"的规则。
+The form copy for built-in providers does not go through `ui`'s localization keys and is not translated when the language changes; this violates the rule that "business crates do not produce UI strings".
 
-## 建议下一步
+## Suggested next steps
 
-1. 在 `builtin.rs` 把火山规则的标题与校验消息改为带供应商 ID 前缀的键，descriptor 里不再出现自然语言。
-2. 把键、`en` 与 `zh-CN` 文本交给 `ui` 施工单；旧版文案对应的旧键从 `resources/i18n/` 查出并在新键旁列出。
-3. 收口条件：`cargo test -p providers --locked --test builtin_adapter` 中的断言"描述符所有 `rules` 字符串值都是键、不含 CJK 字符"通过；`ui` 的键齐全性检查通过。
+1. In `builtin.rs`, change the Volcengine rule titles and validation messages to keys prefixed with the provider ID, so natural language no longer appears in the descriptor.
+2. Hand the keys and their `en` and `zh-CN` text to the `ui` work order; look up the legacy keys corresponding to the old copy in `resources/i18n/` and list them next to the new keys.
+3. Closing condition: the assertion in `cargo test -p providers --locked --test builtin_adapter` that "all `rules` string values in the descriptor are keys and contain no CJK characters" passes; `ui`'s key completeness check passes.
 
-## 相关
+## Related
 
-- [providers 模块规格](../../docs/migration/modules/providers.md)
-- [providers 施工单](../../docs/migration/tasks/providers.md)
-- [修复施工单 PRV-5](../../docs/migration/tasks/remediation.md#prv-5)
+- [providers module specification](../../docs/migration/modules/providers.md)
+- [providers work order](../../docs/migration/tasks/providers.md)
+- [remediation work order PRV-5](../../docs/migration/tasks/remediation.md#prv-5)

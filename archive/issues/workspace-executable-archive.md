@@ -1,33 +1,33 @@
-# workspace 缺少可执行包暂存与目录树检查
+# workspace lacks executable bundle staging and directory tree inspection
 
-模块：workspace
+Module: workspace
 
-## 来龙去脉
+## Background
 
-`connectors` 的 MCPB 安装计划和 `McpBundleTreeDigest` 依赖 `workspace` 的可执行包发布证据：[workspace 模块规格](../../docs/migration/modules/workspace.md#executable-bundles)定义了 `Workspace::stage_executable_archive`、`Workspace::inspect_executable_archive`、`DirectoryIdentity` 与 `prepare_deletion_expecting`，权限策略为目录 0700、普通文件 0600、白名单文件 0700。`crates/workspace/src/archive.rs` 目前只有项目归档暂存。
+The `connectors` MCPB install plan and `McpBundleTreeDigest` depend on `workspace`'s executable bundle publication evidence: the [workspace module specification](../../docs/migration/modules/workspace.md#executable-bundles) defines `Workspace::stage_executable_archive`, `Workspace::inspect_executable_archive`, `DirectoryIdentity` and `prepare_deletion_expecting`, with a permission policy of 0700 for directories, 0600 for regular files and 0700 for whitelisted files. `crates/workspace/src/archive.rs` currently only stages project archives.
 
-## 当前缺口
+## Current gap
 
-- 没有 `stage_executable_archive`：不能校验、写入并独占发布可执行包目录，也没有 0700/0600/可执行位策略。
-- 没有 `inspect_executable_archive`：不能返回目录身份和排序后的 `(相对路径, 文件 SHA-256, 可执行位)`。
-- 没有 `prepare_deletion_expecting`：删除时无法用更早记录的目录身份比对并在替换时返回 `Conflict`。
-- 没有对应的权限、树内容替换、路径复用、取消和原项目解包回归测试。
+- No `stage_executable_archive`: it cannot validate, write and exclusively publish an executable bundle directory, and has no 0700/0600/executable-bit policy.
+- No `inspect_executable_archive`: it cannot return the directory identity and sorted `(relative path, file SHA-256, executable bit)`.
+- No `prepare_deletion_expecting`: deletion cannot compare against a previously recorded directory identity and return `Conflict` when it was replaced.
+- No corresponding regression tests for permissions, tree content replacement, path reuse, cancellation and unpacking the original project.
 
-## 影响
+## Impact
 
-MCPB 安装无法发布或验证完整文件树，卸载无法安全确认目录身份；影响 MCPB 功能，不影响普通项目归档。
+MCPB installation cannot publish or verify the complete file tree, and uninstallation cannot safely confirm the directory identity; the impact is limited to the MCPB feature, not ordinary project archives.
 
-## 建议下一步
+## Suggested next steps
 
-1. 按 [可执行包](../../docs/migration/modules/workspace.md#executable-bundles) 在 `crates/workspace/src/archive.rs` 实现两个异步方法，在 `crates/workspace/src/operations.rs` 实现 `prepare_deletion_expecting`，类型由 [WS-1](../../docs/migration/tasks/remediation.md#ws-1) 先行声明，实施见 [WS-5](../../docs/migration/tasks/remediation.md#ws-5) 与 [WS-4](../../docs/migration/tasks/remediation.md#ws-4)。
-2. 覆盖拒绝归档外、目录、链接、重解析点、大小写重复执行条目，以及发布后树替换和删除身份冲突。
-3. 收口条件：`cargo test -p workspace --locked --test archive` 与 `cargo test -p workspace --locked --test operations` 通过，`connectors` 的 MCPB 发布与删除集成测试通过。
+1. Per [executable bundles](../../docs/migration/modules/workspace.md#executable-bundles), implement the two async methods in `crates/workspace/src/archive.rs` and `prepare_deletion_expecting` in `crates/workspace/src/operations.rs`; the types are declared first by [WS-1](../../docs/migration/tasks/remediation.md#ws-1), and the implementation is per [WS-5](../../docs/migration/tasks/remediation.md#ws-5) and [WS-4](../../docs/migration/tasks/remediation.md#ws-4).
+2. Cover rejection of entries outside the archive, directories, links, reparse points and case-duplicate entry names, as well as post-publication tree replacement and deletion identity conflicts.
+3. Closing condition: `cargo test -p workspace --locked --test archive` and `cargo test -p workspace --locked --test operations` pass, and the `connectors` MCPB publication and deletion integration tests pass.
 
-## 相关
+## Related
 
-- [workspace 模块规格](../../docs/migration/modules/workspace.md#executable-bundles)
-- [workspace 施工单](../../docs/migration/tasks/workspace.md)
-- [修复施工单 WS-5](../../docs/migration/tasks/remediation.md#ws-5)
-- [connectors 模块规格](../../docs/migration/modules/connectors.md#mcpb-local-server-bundles)
-- [connectors 施工单](../../docs/migration/tasks/connectors.md#t7-application-assembly-and-headless-acceptance)
+- [workspace module specification](../../docs/migration/modules/workspace.md#executable-bundles)
+- [workspace work order](../../docs/migration/tasks/workspace.md)
+- [remediation work order WS-5](../../docs/migration/tasks/remediation.md#ws-5)
+- [connectors module specification](../../docs/migration/modules/connectors.md#mcpb-local-server-bundles)
+- [connectors work order](../../docs/migration/tasks/connectors.md#t7-application-assembly-and-headless-acceptance)
 - `crates/workspace/src/archive.rs`

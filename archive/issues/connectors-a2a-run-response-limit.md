@@ -1,29 +1,29 @@
-# A2A 运行响应和 SSE 事件没有解析前 8 MiB 上限
+# A2A run responses and SSE events have no 8 MiB limit before parsing
 
-模块：connectors
+Module: connectors
 
-## 来龙去脉
+## Background
 
-模块规格要求单次响应和单个 SSE 事件解压后不超过 8 MiB，与 MCP 同一规则。`a2a-client-lf 0.3.0` 的 `Transport` trait 与 `ServiceParams` 是公开的，但它的 `wire` 模块私有，`JsonRpcTransport` 与 `RestTransport` 整段读取响应，SSE 解析器把字节累积到事件边界，没有大小钩子，包装它们也无法限制读取。当前 `crates/connectors/src/a2a.rs` 的 `build_transport` 直接使用这两个传输，只限制 Card 2 MiB、产物 128 项和投影文本 16000 个 UTF-16 单元。
+The module specification requires a single response and a single SSE event to be no larger than 8 MiB after decompression, the same rule as MCP. `a2a-client-lf 0.3.0`'s `Transport` trait and `ServiceParams` are public, but its `wire` module is private, `JsonRpcTransport` and `RestTransport` read responses in full, and the SSE parser accumulates bytes up to the event boundary with no size hook, so wrapping them cannot limit reads. Today `build_transport` in `crates/connectors/src/a2a.rs` uses these two transports directly, limiting only the Card to 2 MiB, artifacts to 128 items and projected text to 16000 UTF-16 units.
 
-## 当前缺口
+## Current gap
 
-- 没有自建的 `BoundedA2aTransport`：响应体不是按流读取，超过 8 MiB 的单次响应或 SSE 事件会先被 SDK 分配和解析。
-- 没有“超限后停止读取，已知任务 ID 时 `GetTask` 一次，否则 `ResultUnknown`，且不重发用户消息”的路径。
-- `crates/connectors/tests/a2a.rs` 没有超大响应和超大事件的用例。
+- There is no custom `BoundedA2aTransport`: response bodies are not read as a stream, so a single response or SSE event over 8 MiB is allocated and parsed by the SDK first.
+- There is no path for "stop reading after exceeding the limit, call `GetTask` once when the task ID is known, otherwise `ResultUnknown`, and do not resend the user message".
+- `crates/connectors/tests/a2a.rs` has no cases for oversized responses and oversized events.
 
-## 影响
+## Impact
 
-恶意或异常远端可以让应用进程为一条响应分配超大内存，最坏情况是内存耗尽；影响限于 A2A 远端团队功能，没有本地数据丢失风险。
+A malicious or misbehaving remote can make the app process allocate huge memory for one response, at worst exhausting memory; the impact is limited to the A2A remote team feature, with no risk of local data loss.
 
-## 建议下一步
+## Suggested next steps
 
-1. 按[有界传输](../../docs/migration/modules/connectors.md#bounded-transport)在 `crates/connectors/src/a2a.rs` 实现 `BoundedA2aTransport`，由 [remediation `CN-4`](../../docs/migration/tasks/remediation.md#cn-4) 施工。
-2. 收口条件：`cargo test -p connectors --locked --test a2a` 通过 `rejects_oversized_response_and_event`，断言超限后只发起一次 `GetTask`、用户消息只发送一次。
+1. Per [bounded transport](../../docs/migration/modules/connectors.md#bounded-transport), implement `BoundedA2aTransport` in `crates/connectors/src/a2a.rs`, implemented by [remediation `CN-4`](../../docs/migration/tasks/remediation.md#cn-4).
+2. Closing condition: `cargo test -p connectors --locked --test a2a` passes `rejects_oversized_response_and_event`, asserting that after exceeding the limit `GetTask` is issued only once and the user message is sent only once.
 
-## 相关
+## Related
 
-- [connectors 模块规格](../../docs/migration/modules/connectors.md#a2a-remote-teams)
-- [connectors 施工单](../../docs/migration/tasks/connectors.md#t4-implement-the-a2a-remote-team-client)
+- [connectors module specification](../../docs/migration/modules/connectors.md#a2a-remote-teams)
+- [connectors work order](../../docs/migration/tasks/connectors.md#t4-implement-the-a2a-remote-team-client)
 - [remediation CN-4](../../docs/migration/tasks/remediation.md#cn-4)
 - `crates/connectors/src/a2a.rs`

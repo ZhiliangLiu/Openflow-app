@@ -1,30 +1,30 @@
-# 文本请求缺少 DeepSeek 文件上传与缓存
+# Text requests lack DeepSeek file upload and caching
 
-模块：providers
+Module: providers
 
-## 来龙去脉
+## Background
 
-旧版对 DeepSeek 的三种协议端点把图片先上传为文件再以文件 ID 引用，缓存 7 天，文件失效时替换后重试一次（`master:apps/server/src/utils/ai/files.ts`）。没有 Anthropic Files 适配器。模块规格的 master 参考与契约说明列出了范围、限额（64 MiB、200 MiB、600 张）和重试规则，缓存由 `app` 经 `FileCache` 实现。
+In the old version, for DeepSeek's three protocol endpoints, images were first uploaded as files and then referenced by file ID, cached for 7 days, and replaced and retried once when a file became invalid (`master:apps/server/src/utils/ai/files.ts`). There is no Anthropic Files adapter. The module specification's master reference and contract description list the scope, limits (64 MiB, 200 MiB, 600 images) and retry rules, and the cache is implemented by `app` through `FileCache`.
 
-## 当前缺口
+## Current gap
 
-`crates/providers/src/text.rs` 只会把图片内联到请求体，没有 DeepSeek 的上传、缓存、`FileCache` 端口、失效 ID 重试，也没有对视频输入给出 DeepSeek 的说明文本；`ProviderConfig` 没有按来源识别 DeepSeek 端点。
+`crates/providers/src/text.rs` only inlines images into the request body; it has no DeepSeek upload, cache, `FileCache` port, invalid-ID retry, or DeepSeek explanatory text for video input; `ProviderConfig` does not recognize DeepSeek endpoints by origin.
 
-## 影响
+## Impact
 
-使用 DeepSeek 且附带较多或较大图片的对话会触碰请求体预算而失败，旧版可以正常发送。
+Conversations using DeepSeek with many or large images hit the request body budget and fail, where the old version could send them normally.
 
-## 建议下一步
+## Suggested next steps
 
-1. [PRV-1](../../docs/migration/tasks/remediation.md#prv-1) 定义 `FileCache`、`FileCacheKey`、`CachedFile` 与 `TextClient::with_file_cache`。
-2. [PRV-3](../../docs/migration/tasks/remediation.md#prv-3) 实现来源识别、上传（`Connection: close`、7 天过期、过期时间校验）、替换引用、失效重试一次和限额；`app` 提供落盘缓存。
-3. 用 `wiremock` 覆盖三种协议的上传、缓存命中、过期、失效 ID 重试、超限。
-4. 收口条件：`cargo test -p providers --locked --test text_files` 通过。
+1. [PRV-1](../../docs/migration/tasks/remediation.md#prv-1) defines `FileCache`, `FileCacheKey`, `CachedFile` and `TextClient::with_file_cache`.
+2. [PRV-3](../../docs/migration/tasks/remediation.md#prv-3) implements origin recognition, upload (`Connection: close`, 7-day expiry, expiry time validation), reference replacement, one invalid-ID retry and limits; `app` provides the on-disk cache.
+3. Use `wiremock` to cover uploads for the three protocols, cache hits, expiry, invalid-ID retry and exceeding limits.
+4. Closing condition: `cargo test -p providers --locked --test text_files` passes.
 
-## 相关
+## Related
 
-- [providers 模块规格](../../docs/migration/modules/providers.md)
-- [providers 施工单](../../docs/migration/tasks/providers.md)
-- [修复施工单 PRV-1](../../docs/migration/tasks/remediation.md#prv-1)
-- [修复施工单 PRV-3](../../docs/migration/tasks/remediation.md#prv-3)
+- [providers module specification](../../docs/migration/modules/providers.md)
+- [providers work order](../../docs/migration/tasks/providers.md)
+- [remediation work order PRV-1](../../docs/migration/tasks/remediation.md#prv-1)
+- [remediation work order PRV-3](../../docs/migration/tasks/remediation.md#prv-3)
 - [remediation APP-11](../../docs/migration/tasks/remediation.md#app-11)

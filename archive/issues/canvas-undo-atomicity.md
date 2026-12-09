@@ -1,32 +1,32 @@
-# 撤销与重做不是原子的，且内容修订号不对外公开
+# Undo and redo are not atomic, and the content revision is not public
 
-模块：canvas
+Module: canvas
 
-## 来龙去脉
+## Background
 
-[canvas 模块规格](../../docs/migration/modules/canvas.md#commands-and-undo)规定 `undo`、`redo` 先预检栈顶记录的全部操作，预检通过才应用，失败返回 `HistoryConflict` 并保持文档、两个栈和修订号不变；`CanvasSession::content_revision()` 公开，供 `app` 的视图缓存和复制命令的 `expected_content_revision` 使用。`crates/canvas/src/session.rs` 的 `undo`、`redo` 返回 `Option<CanvasChange>`，`content_revision` 是 `pub(crate)`。
+The [canvas module specification](../../docs/migration/modules/canvas.md#commands-and-undo) requires `undo` and `redo` to pre-check all operations in the top history record first, and to apply only if the pre-check passes; on failure they return `HistoryConflict` and keep the document, both stacks and the revision unchanged. `CanvasSession::content_revision()` is public, for `app`'s view cache and the `expected_content_revision` of copy commands. `undo` and `redo` in `crates/canvas/src/session.rs` return `Option<CanvasChange>`, and `content_revision` is `pub(crate)`.
 
-## 当前缺口
+## Current gap
 
-- `undo`、`redo` 没有预检，记录与文档不一致时可能部分应用后失败或静默跳过。
-- 没有 `HistoryConflict` 错误码和 `Result` 返回类型。
-- `content_revision` 对 `app` 不可见。
-- `crates/app/src/save.rs` 的 `undo`、`redo` 调用点（`session.undo()` 等）依赖旧签名。
+- `undo` and `redo` do not pre-check; when a record and the document are inconsistent, they may apply partially and then fail, or silently skip.
+- There is no `HistoryConflict` error code and no `Result` return type.
+- `content_revision` is not visible to `app`.
+- The `undo` and `redo` call sites in `crates/app/src/save.rs` (`session.undo()` etc.) rely on the old signature.
 
-## 影响
+## Impact
 
-历史与文档不同步时（例如外部重载后的残留记录）撤销可能损坏画布；`app` 无法按内容修订号缓存视图。
+When history and the document are out of sync (for example, leftover records after an external reload), undo may corrupt the canvas; `app` cannot cache views by content revision.
 
-## 建议下一步
+## Suggested next steps
 
-1. 实现预检与新签名，`HistoryConflict` 文案键登记，同步修改 `crates/app/src/save.rs` 的调用点，实施见 [CV-1](../../docs/migration/tasks/remediation.md#cv-1)。
-2. 增加构造不一致记录的测试，断言返回 `HistoryConflict` 且文档、栈、修订号不变。
-3. 收口条件：`cargo test -p canvas --locked` 与 `cargo test -p app --locked` 通过。
+1. Implement the pre-check and the new signatures, register the `HistoryConflict` message key, and update the call sites in `crates/app/src/save.rs`; implementation per [CV-1](../../docs/migration/tasks/remediation.md#cv-1).
+2. Add tests that construct inconsistent records and assert that `HistoryConflict` is returned and the document, stacks and revision are unchanged.
+3. Closing condition: `cargo test -p canvas --locked` and `cargo test -p app --locked` pass.
 
-## 相关
+## Related
 
-- [canvas 模块规格](../../docs/migration/modules/canvas.md#commands-and-undo)
-- [canvas 施工单](../../docs/migration/tasks/canvas.md)
-- [修复施工单 CV-1](../../docs/migration/tasks/remediation.md#cv-1)
+- [canvas module specification](../../docs/migration/modules/canvas.md#commands-and-undo)
+- [canvas work order](../../docs/migration/tasks/canvas.md)
+- [remediation work order CV-1](../../docs/migration/tasks/remediation.md#cv-1)
 - [session.rs](../../crates/canvas/src/session.rs)
-- [app 保存链路](../../crates/app/src/save.rs)
+- [app save chain](../../crates/app/src/save.rs)

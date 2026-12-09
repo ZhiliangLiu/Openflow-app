@@ -1,30 +1,30 @@
-# 缺少 DuplicateNodes、PatchNodeData 和 SetNodeStyle 命令
+# The `DuplicateNodes`, `PatchNodeData` and `SetNodeStyle` commands are missing
 
-模块：canvas
+Module: canvas
 
-## 来龙去脉
+## Background
 
-旧版 `duplicateNodes`、`startDragCopy`、节点数据局部更新和 `changeGroupColor` 都经画布历史。[canvas 模块规格](../../docs/migration/modules/canvas.md#commands-and-undo)定义了三条新命令：`DuplicateNodes`（副本 ID 由调用方给出，数据补丁浅合并，偏移为“选区树包围盒宽度 + 64”，入边选项，`expected_content_revision`）、`PatchNodeData`（只改 `data` 顶层键）和 `SetNodeStyle`（组的 `--groupColor`、`--groupOpacity`）。`crates/canvas/src/session.rs` 的 `CanvasCommand` 没有这些变体。
+The old `duplicateNodes`, `startDragCopy`, partial node data updates and `changeGroupColor` all went through canvas history. The [canvas module specification](../../docs/migration/modules/canvas.md#commands-and-undo) defines three new commands: `DuplicateNodes` (duplicate IDs supplied by the caller, data patches shallow-merged, offset is "selection tree bounding box width + 64", an incoming-edge option, `expected_content_revision`), `PatchNodeData` (changes only top-level keys of `data`) and `SetNodeStyle` (a group's `--groupColor`, `--groupOpacity`). `CanvasCommand` in `crates/canvas/src/session.rs` has none of these variants.
 
-## 当前缺口
+## Current gap
 
-- 缺三条命令及 `NodeStyle` 类型、`SourceChanged` 错误码。
-- `app`/`ui` 只能用 `UpdateNodeData` 整体替换 `data`，复制副本与组颜色无法作为一步历史提交。
+- The three commands, the `NodeStyle` type and the `SourceChanged` error code are missing.
+- `app`/`ui` can only replace `data` wholesale with `UpdateNodeData`; duplicates and group colors cannot be committed as a single history step.
 
-## 影响
+## Impact
 
-副本、局部更新和组样式无法进入撤销栈，也无法与 `FinishGroupDrag` 同批提交拖动复制。
+Duplicates, partial updates and group styles cannot enter the undo stack, and cannot be committed in the same batch as `FinishGroupDrag` for drag-copy.
 
-## 建议下一步
+## Suggested next steps
 
-1. 增加变体、`NodeStyle` 与 `SourceChanged`，并实现规划与历史记录，实施见 [CV-5](../../docs/migration/tasks/remediation.md#cv-5)。
-2. 增加测试：偏移、ID、标签后缀、入边选项、补丁删除、源已变、同批一步撤销、仅改所列键、仅改组样式键。
-3. 收口条件：`cargo test -p canvas --locked --test session` 通过。
+1. Add the variants, `NodeStyle` and `SourceChanged`, and implement planning and history records; implementation per [CV-5](../../docs/migration/tasks/remediation.md#cv-5).
+2. Add tests: offset, ID, label suffix, incoming-edge option, patch deletion, source changed, single-step undo for the same batch, changing only the listed keys, and changing only group style keys.
+3. Closing condition: `cargo test -p canvas --locked --test session` passes.
 
-## 相关
+## Related
 
-- [canvas 模块规格](../../docs/migration/modules/canvas.md#commands-and-undo)
-- [canvas 施工单](../../docs/migration/tasks/canvas.md)
-- [修复施工单 CV-5](../../docs/migration/tasks/remediation.md#cv-5)
+- [canvas module specification](../../docs/migration/modules/canvas.md#commands-and-undo)
+- [canvas work order](../../docs/migration/tasks/canvas.md)
+- [remediation work order CV-5](../../docs/migration/tasks/remediation.md#cv-5)
 - [session.rs](../../crates/canvas/src/session.rs)
-- 旧实现参考：`master:apps/web/src/pages/workspace/panels/canvas/useCanvasTools.ts`
+- Old implementation reference: `master:apps/web/src/pages/workspace/panels/canvas/useCanvasTools.ts`
