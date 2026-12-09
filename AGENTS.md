@@ -6,6 +6,8 @@ and data formats. See [docs/migration/MIGRATION_PLAN.md](docs/migration/MIGRATIO
 
 Conventions for Rust code under `crates/` and `library/`, including GPUI usage, testing and build commands, live in [crates/AGENTS.md](crates/AGENTS.md).
 
+UI work (anything that changes what the app looks like or how it is operated) reads [crates/ui/AGENTS.md](crates/ui/AGENTS.md) first and loads the `openflow-ui` skill (`.agents/skills/openflow-ui/SKILL.md`).
+
 # Workflow
 
 * Do all code changes in a git worktree, never in the primary checkout.

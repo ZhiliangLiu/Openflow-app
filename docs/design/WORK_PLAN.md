@@ -20,7 +20,7 @@
 
 **验收**　六组内置色逐项等于表格，现有自定义配色导入格式与主题偏好可读。普通层、下陷层、弹出层、状态栏和焦点的角色正确。Palette、Style 或 Appearance 切换后，普通 Kit 控件和自绘控件同时刷新。Tactile 推进边框、阴影和内高光时使用既有 elevation 路径。
 
-## 2. 共享控件、状态与手形光标
+## 2. 共享控件与状态
 
 **目标**　在共享 Kit 样式入口处理状态、尺寸、可访问名称和可点击区域，向其余包提供可直接采用的控件样式。
 
@@ -28,11 +28,11 @@
 
 **契约与前置**　依赖 P1。供 P3–P7 使用的 `crate::design` 入口集中提供按钮和交互行样式、输入、菜单行和 Dialog / AlertDialog 样式。保留 Kit 控件类型与 FluentBuilder 调用链。约定 `action_button(id, enabled, cx) -> Button`、`menu_item(label, enabled, cx) -> PopupMenuItem`、`dialog_style(dialog, preferred_width, cx) -> Dialog`、`alert_dialog_style(dialog, preferred_width, cx) -> AlertDialog` 为首批调用面。菜单行继续挂接现有 action 或回调、a11y 标签、勾选等，适配器支持图标和快捷键。标签和列表项在已有 Kit 样式扩展点应用同一可操作样式。
 
-Kit 0.12.0 的 `Button::render` 默认强制箭头，并只给 link/text 变体默认手形，但最后会重放实例 `StyleRefinement`。共享按钮构造器以实例 cursor 样式覆盖，依据 enabled/loading 设置互斥的指针和禁用行为。Tab/ListItem 使用实例样式。PopupMenu 的普通 Item 无实例样式挂接点，优先用 `PopupMenuItem::element` 复用 Kit 的焦点、选择及动作模型，并检查行首、行末和外留白命中区。若原生菜单项余量或自带触发器超出扩展点，汇总到本包的共享菜单适配，一次解决调用方。现有系统原生菜单沿用平台规则。
+光标遵循 [设计语言 · 光标](DESIGN_LANGUAGE.md#光标)：Kit 0.12.0 的 `Button::render` 默认箭头、只给 link/text 变体手形，共享层不覆盖实例 cursor。PopupMenu 的普通 Item 无实例样式挂接点，优先用 `PopupMenuItem::element` 复用 Kit 的焦点、选择及动作模型，并检查行首、行末和外留白命中区。若原生菜单项余量或自带触发器超出扩展点，汇总到本包的共享菜单适配，一次解决调用方。现有系统原生菜单沿用平台规则。
 
 **匹配**　[按钮](figma/familyButtonStates.png)、[输入](figma/familyInputStates.png)、[切换](figma/familyChoices.png)、[菜单](figma/familyMenus.png)、[弹窗](figma/familyDialogs.png)、[标签](figma/familyTags.png)、[反馈](figma/familyFeedback.png)。
 
-**验收**　按钮、链接、可用 Tab、菜单项和可选列表行的实际命中区出现手形，鼠标移过会关闭或禁用的控件时回到规定状态。文本编辑、拖动和静态状态保留对应光标。禁用状态无点击，焦点、悬停、按下、持久选中可区分。渐进采用主题已有控件能力，不新增依赖。通知的关闭按钮及轮廓符合参考，键盘导航和读屏名称可用。
+**验收**　按钮、可用 Tab、菜单项和可选列表行保持箭头，链接出现手形。文本编辑、拖动和静态状态保留对应光标。禁用状态无点击，焦点、悬停、按下、持久选中可区分。渐进采用主题已有控件能力，不新增依赖。通知的关闭按钮及轮廓符合参考，键盘导航和读屏名称可用。
 
 ## 3. 新建项目和通用模态实例
 
