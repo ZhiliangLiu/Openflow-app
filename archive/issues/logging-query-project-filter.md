@@ -1,28 +1,28 @@
-# logging 查询不能按项目筛选
+# logging queries cannot filter by project
 
-模块：logging
+Module: logging
 
-## 来龙去脉
+## Background
 
-`logs.project_id` 列和 `LogRecord::project_id()` 已存在，事件与 span 里的 `project_id` 会写入该列。模块规格规定 `LogQuery::with_project_id`，见 [契约](../../docs/migration/modules/logging.md#public-interface)。
+The `logs.project_id` column and `LogRecord::project_id()` already exist, and `project_id` in events and spans is written to that column. The module specification defines `LogQuery::with_project_id`; see [contract](../../docs/migration/modules/logging.md#public-interface).
 
-## 当前缺口
+## Current gap
 
-`LogQuery`（`crates/logging/src/contracts.rs`）没有 `project_id` 字段与 builder，`database.rs` 的 `query` 只筛 `task_id`、`session_id`、`run_id`。`logs` 表没有 `task_id`、`session_id`、`project_id` 索引，按它们筛选的查询耗时没有测量。
+`LogQuery` (`crates/logging/src/contracts.rs`) has no `project_id` field or builder, and `query` in `database.rs` filters only `task_id`, `session_id` and `run_id`. The `logs` table has no indexes on `task_id`, `session_id` or `project_id`, and query times filtering by them are not measured.
 
-## 影响
+## Impact
 
-日志面板无法只看当前项目的日志；多项目并行时只能用关键词搜索替代。
+The log panel cannot show only the current project's logs; when multiple projects run in parallel, keyword search is the only substitute.
 
-## 建议下一步
+## Suggested next steps
 
-1. LOG-1 增加 `with_project_id`，LOG-4 在 `query` 的筛选列表里加入 `project_id = ?`。
-2. 查询耗时随 [logging-performance](../../issues/logging-performance.md) 的 LOG-7 一并测量，超出预算时再评估索引。
-3. 收口条件：`cargo test -p logging --locked` 中两个项目的记录按 `with_project_id` 分别查出，且与其他筛选同时使用时仍分页正确。
+1. LOG-1 adds `with_project_id`, and LOG-4 adds `project_id = ?` to the `query` filter list.
+2. Measure query time together with LOG-7 in [logging-performance](../../issues/logging-performance.md), and evaluate indexes only if the budget is exceeded.
+3. Closing condition: in `cargo test -p logging --locked`, records from two projects are queried separately by `with_project_id`, and pagination remains correct when combined with other filters.
 
-## 相关
+## Related
 
-- [logging 模块规格 › 契约](../../docs/migration/modules/logging.md#public-interface)
-- [logging 施工单](../../docs/migration/tasks/logging.md)
-- 修复任务：[LOG-1](../../docs/migration/tasks/remediation.md#log-1)、[LOG-4](../../docs/migration/tasks/remediation.md#log-4)
-- [查询实现](../../crates/logging/src/database.rs)
+- [logging module specification › contract](../../docs/migration/modules/logging.md#public-interface)
+- [logging work order](../../docs/migration/tasks/logging.md)
+- Fix tasks: [LOG-1](../../docs/migration/tasks/remediation.md#log-1), [LOG-4](../../docs/migration/tasks/remediation.md#log-4)
+- [Query implementation](../../crates/logging/src/database.rs)

@@ -1,36 +1,36 @@
-# 自动化调度器串行等待运行收尾
+# The automation scheduler waits serially for each run to finish
 
-模块：agent
+Module: agent
 
-## 来龙去脉
+## Background
 
-旧版 `master:apps/server/src/agent/runtime/automations.ts` 的 `tick` 对每个到期记录调用 `launch`，把运行放到 `activeRuns` 并立即继续处理其他记录；不同自动化可以并行运行，同一条记录通过 `runs[0].status === "running"` 防止重复认领。
+The old `master:apps/server/src/agent/runtime/automations.ts` `tick` called `launch` for each due record, put the run into `activeRuns` and immediately continued with other records; different automations could run in parallel, and a single record was protected against duplicate claiming by `runs[0].status === "running"`.
 
-当前 `crates/agent/src/automation.rs` 的 `scheduler_loop` 调用 `dispatch_due` 后直接等待 `run_handle.completion()`，期间不会处理其他到期记录。目录映射、认领和结果合并已实现，但调度器一次只运行一个自动化。
+The current `crates/agent/src/automation.rs` `scheduler_loop` calls `dispatch_due` and then waits directly for `run_handle.completion()`, without processing other due records in the meantime. Directory mapping, claiming and result merging are implemented, but the scheduler runs only one automation at a time.
 
-## 当前缺口
+## Current gap
 
-- 调度循环在一个运行结束前不认领其他任务，且在整个运行期间占着文档与租约，期间的更新与取消没有出路。
-- 一个长运行会阻塞同一调度器中的所有其他任务，直到该运行完成、取消或超时。
-- `active` 只保存单个 `RunId`，不能同时跟踪多个自动化运行。
-- 停止时只能取消当前活动运行；同一数据根上的多个并行运行无法整体收尾。
+- The scheduling loop does not claim other tasks before a run finishes, and holds the document and lease for the whole run, so updates and cancellation during that period have no path.
+- A long run blocks all other tasks in the same scheduler until it completes, is cancelled or times out.
+- `active` holds only a single `RunId` and cannot track multiple automation runs at once.
+- On stop, only the currently active run can be cancelled; multiple parallel runs on the same data root cannot be wound down together.
 
-## 影响
+## Impact
 
-多个定时任务同时到期时，后续任务会延迟到前一个运行结束；对时间敏感的任务可能错过执行窗口。长模型请求会显著降低自动化吞吐。
+When several scheduled tasks become due at the same time, later tasks are delayed until the previous run finishes; time-sensitive tasks may miss their execution window. Long model requests significantly reduce automation throughput.
 
-## 建议下一步
+## Suggested next steps
 
-1. 在 [AG-3](../../docs/migration/tasks/remediation.md#ag-3) 按规格的[自动化调度](../../docs/migration/modules/agent.md#automation-scheduling-claiming-and-recovery)重构 `AutomationManager`：管理器始终持有文档与租约；认领是短读改写，冲突时重读；每个 `RunId` 一个收尾任务，把结果合并进重新加载的快照；运行期间允许更新与取消。
-2. 认领前检查会话是否忙，忙则约 3 秒后重试；存储读写错误时按递增间隔退避；目录统一经 `AutomationStore::workspace_for_directory` 匹配；认领时 `runs` 只保留最近 30 条。
-3. `stop_automations` 向全部在途运行传播取消并在总期限内等待，超时返回 `agent.shutdown_timeout`。
-4. 用可推进时钟和脚本模型同时触发两个任务，断言两个模型请求都在第一个运行结束前开始；覆盖运行期间更新、取消、忙会话重试、存储错误退避和全部取消。
-5. 收口条件：`cargo test -p agent --locked --test automation` 通过。
+1. In [AG-3](../../docs/migration/tasks/remediation.md#ag-3), restructure `AutomationManager` per the specification's [automation scheduling](../../docs/migration/modules/agent.md#automation-scheduling-claiming-and-recovery): the manager always holds the document and lease; claiming is a short read-modify-write that re-reads on conflict; each `RunId` gets a completion task that merges its result into a freshly reloaded snapshot; updates and cancellation are allowed during a run.
+2. Before claiming, check whether the session is busy, and retry after about 3 seconds if it is; on storage read/write errors, back off with increasing intervals; match directories uniformly through `AutomationStore::workspace_for_directory`; when claiming, keep only the most recent 30 entries in `runs`.
+3. `stop_automations` propagates cancellation to all in-flight runs and waits within the overall deadline, returning `agent.shutdown_timeout` on timeout.
+4. With an advanceable clock and scripted models, trigger two tasks at the same time and assert that both model requests start before the first run finishes; cover updates during a run, cancellation, busy-session retry, storage error backoff and cancellation of all runs.
+5. Closing condition: `cargo test -p agent --locked --test automation` passes.
 
-## 相关
+## Related
 
-- [agent 模块规格](../../docs/migration/modules/agent.md)
-- [agent 施工单](../../docs/migration/tasks/agent.md)
-- [修复施工单 AG-3](../../docs/migration/tasks/remediation.md#ag-3)
+- [agent module specification](../../docs/migration/modules/agent.md)
+- [agent work order](../../docs/migration/tasks/agent.md)
+- [remediation work order AG-3](../../docs/migration/tasks/remediation.md#ag-3)
 - `master:apps/server/src/agent/runtime/automations.ts`
 - `crates/agent/src/automation.rs`

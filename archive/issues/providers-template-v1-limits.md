@@ -1,27 +1,27 @@
-# 声明式模板 v1 的能力边界
+# Capability boundaries of declarative template v1
 
-模块：providers
+Module: providers
 
-## 来龙去脉
+## Background
 
-模板 v1 只支持固定 HTTP 方法、JSON Pointer 映射、GET 轮询、无凭据/Bearer/固定请求头认证，以及同源或显式 `assetOrigins` 的产物来源；不支持脚本、动态目的地、取消请求、模型列表拉取或幂等重放。模块规格已把版本 1 冻结，并列出能力边界表；复杂供应商走内置 Rust 或 Wasm。
+Template v1 supports only fixed HTTP methods, JSON Pointer mapping, GET polling, no-credential/Bearer/fixed-request-header authentication, and artifact sources that are same-origin or explicitly listed in `assetOrigins`; it does not support scripts, dynamic destinations, cancellation requests, model list fetching or idempotent replay. The module specification has frozen version 1 and lists the capability boundary table; complex providers use built-in Rust or Wasm.
 
-## 当前缺口
+## Current gap
 
-没有测试证明边界被执行：超出边界的模板字段（multipart、表达式、POST 轮询、远程模型清单）是否被拒绝而不是被静默忽略，没有用例断言。旧版 `modelsUrl` 的媒体模型手动拉取在模板里没有对应能力，是否增加远程模型清单是模块规格中的待定问题，需要所有者结合实际供应商盘点决定。
+No test proves the boundaries are enforced: there is no case asserting whether out-of-boundary template fields (multipart, expressions, POST polling, remote model lists) are rejected rather than silently ignored. The old version's manual media model fetching from `modelsUrl` has no counterpart in templates; whether to add a remote model list is an open question in the module specification and needs the owner to decide after inventorying actual providers.
 
-## 影响
+## Impact
 
-需要 POST 轮询、签名算法、查询参数认证、动态模型列表或远端取消的供应商无法只靠模板迁移；若边界不被执行，用户写出的模板会被悄悄降级而不是明确报错。
+Providers that need POST polling, signing algorithms, query-parameter authentication, dynamic model lists or remote cancellation cannot migrate on templates alone; if the boundaries are not enforced, user-authored templates are silently degraded instead of clearly rejected.
 
-## 建议下一步
+## Suggested next steps
 
-1. 在 [PRV-4](../../docs/migration/tasks/remediation.md#prv-4) 为边界表的每一行增加拒绝用例，错误为 `InvalidConfig`。
-2. 所有者按实际供应商盘点决定是否需要模板新版本；需要时再追加设计，不在版本 1 内扩展。
-3. 收口条件：`cargo test -p providers --locked --test template_adapter` 通过，每个边界项都有一个对应的拒绝用例。
+1. In [PRV-4](../../docs/migration/tasks/remediation.md#prv-4), add a rejection case for every row of the boundary table, with the error `InvalidConfig`.
+2. The owner decides whether a new template version is needed based on an inventory of actual providers; if so, add a design then, without extending within version 1.
+3. Closing condition: `cargo test -p providers --locked --test template_adapter` passes, with one corresponding rejection case for each boundary item.
 
-## 相关
+## Related
 
-- [providers 模块规格](../../docs/migration/modules/providers.md)
-- [providers 施工单](../../docs/migration/tasks/providers.md)
-- [修复施工单 PRV-4](../../docs/migration/tasks/remediation.md#prv-4)
+- [providers module specification](../../docs/migration/modules/providers.md)
+- [providers work order](../../docs/migration/tasks/providers.md)
+- [remediation work order PRV-4](../../docs/migration/tasks/remediation.md#prv-4)

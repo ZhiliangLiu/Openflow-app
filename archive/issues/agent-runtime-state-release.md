@@ -1,35 +1,35 @@
-# 会话与运行状态没有释放路径
+# Session and run state have no release path
 
-模块：agent
+Module: agent
 
-## 来龙去脉
+## Background
 
-`AgentRuntime` 在 `RuntimeInner::open_session` 中把 `SessionState` 放入 `sessions: Mutex<HashMap<SessionKey, Arc<SessionState>>>`，在 `prepare` 中把 `RunControl` 放入 `runs: Mutex<HashMap<RunId, Arc<RunControl>>>`。两个映射当前都没有删除路径，也没有 `close_session` 或 `release_run` API。
+`AgentRuntime` puts `SessionState` into `sessions: Mutex<HashMap<SessionKey, Arc<SessionState>>>` in `RuntimeInner::open_session`, and `RunControl` into `runs: Mutex<HashMap<RunId, Arc<RunControl>>>` in `prepare`. Neither map has a removal path today, and there is no `close_session` or `release_run` API.
 
-旧版 `master:apps/server/src/agent/runtime/sessions.ts` 在项目关闭时注销活动会话、释放文件锁并停止访问；Automation 的终态运行记录也会被后续认领替换。模块规格要求工作区关闭时由宿主撤销访问，运行结束后保留可查询终态，但没有说明状态驻留期限。
+The old `master:apps/server/src/agent/runtime/sessions.ts` deregistered active sessions when the project closed, released file locks and stopped access; automation's terminal run records were also replaced by later claims. The module specification requires the host to revoke access when a workspace closes, and terminal states to remain queryable after a run ends, but does not state how long state is retained.
 
-## 当前缺口
+## Current gap
 
-- 关闭项目后，`SessionState` 和已加载的会话文档仍被 runtime 持有。
-- 所有已完成运行的 `RunControl` 永久留在 `runs`，包含取消令牌和完成观察者。
-- `stop` 对已知终态运行仍返回 `Ok`，但没有区分“保留供重取”和“释放”的边界。
+- After a project is closed, `SessionState` and loaded session documents are still held by the runtime.
+- `RunControl` for every completed run stays in `runs` forever, including the cancellation token and completion observers.
+- `stop` still returns `Ok` for runs known to be terminal, without distinguishing "retained for re-fetch" from "released".
 
-## 影响
+## Impact
 
-长时间运行的应用会随项目切换和自动化次数持续增长内存；关闭工作区后仍保留旧会话句柄和事件发送器。大量自动化和重跑会使运行映射无界增长。
+A long-running app keeps growing memory as projects are switched and automations run; after a workspace closes, old session handles and event senders remain. Many automations and reruns make the run map grow without bound.
 
-## 建议下一步
+## Suggested next steps
 
-1. [AG-1](../../docs/migration/tasks/remediation.md#ag-1) 在契约中增加 `AgentRuntime::close_session(&SessionHandle)`；[AG-7](../../docs/migration/tasks/remediation.md#ag-7) 实现：停止接受新运行、等待在途运行收尾、释放 `SessionState`、文档与事件发送器。
-2. `RunControl` 登记在终态后以弱引用保留到 `Done` 被观察者取走，之后释放；`stop` 对已释放运行返回 `agent.run_not_found`，已启动运行句柄、订阅与 `RunCompletion` 在会话关闭后仍能观察到终态。
-3. `app` 在项目关闭时调用 `close_session`。
-4. 用打开/关闭/重开、终态重取、关闭后发送、运行中关闭和大量运行清理覆盖。
-5. 收口条件：`cargo test -p agent --locked --test lifecycle` 通过，断言关闭后可重新打开同一会话且两个映射的条目数回到零。
+1. [AG-1](../../docs/migration/tasks/remediation.md#ag-1) adds `AgentRuntime::close_session(&SessionHandle)` to the contract; [AG-7](../../docs/migration/tasks/remediation.md#ag-7) implements it: stop accepting new runs, wait for in-flight runs to finish, and release `SessionState`, the documents and the event sender.
+2. After reaching a terminal state, `RunControl` is retained by weak reference until `Done` is taken by an observer, then released; `stop` returns `agent.run_not_found` for a released run, and started run handles, subscriptions and `RunCompletion` can still observe the terminal state after the session closes.
+3. `app` calls `close_session` when a project closes.
+4. Cover open/close/reopen, re-fetching a terminal state, sending after close, closing during a run and cleanup of many runs.
+5. Closing condition: `cargo test -p agent --locked --test lifecycle` passes, asserting that the same session can be reopened after close and that entries in both maps return to zero.
 
-## 相关
+## Related
 
-- [agent 模块规格](../../docs/migration/modules/agent.md)
-- [agent 施工单](../../docs/migration/tasks/agent.md)
-- [修复施工单 AG-1](../../docs/migration/tasks/remediation.md#ag-1)
-- [修复施工单 AG-7](../../docs/migration/tasks/remediation.md#ag-7)
+- [agent module specification](../../docs/migration/modules/agent.md)
+- [agent work order](../../docs/migration/tasks/agent.md)
+- [remediation work order AG-1](../../docs/migration/tasks/remediation.md#ag-1)
+- [remediation work order AG-7](../../docs/migration/tasks/remediation.md#ag-7)
 - `crates/agent/src/runtime.rs`

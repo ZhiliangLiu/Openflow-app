@@ -1,34 +1,34 @@
-# 重试失败片段没有持久化与抑制记录
+# Failed retry fragments have no persistence or suppression record
 
-模块：agent
+Module: agent
 
-## 来龙去脉
+## Background
 
-旧版 `master:apps/server/src/agent/runtime/requests.ts` 在 `auto_retry_start` 时找到失败的 assistant 消息，真正开始下一次生成时写入 `openflowRetriedMessage { messageId }`，历史投影据此隐藏失败片段，原始记录与用量仍保留。
+In the old `master:apps/server/src/agent/runtime/requests.ts`, `auto_retry_start` finds the failed assistant message, and when the next generation actually starts it writes `openflowRetriedMessage { messageId }`; the history projection uses that to hide the failed fragment, while the original record and usage are kept.
 
-当前 `crates/agent` 的 `RuntimeInner::model_turn` 会发出 `AgentEvent::Retry` 并清空未提交的流式增量，但没有把失败片段持久化为 assistant 消息，也不会在重试成功时写入 `openflowRetriedMessage`。
+The current `crates/agent`'s `RuntimeInner::model_turn` emits `AgentEvent::Retry` and clears uncommitted streaming deltas, but does not persist the failed fragment as an assistant message, and does not write `openflowRetriedMessage` when the retry succeeds.
 
-## 当前缺口
+## Current gap
 
-- 流中断或重试前产生的部分文本、思考、工具调用和用量不会落盘。
-- `project_messages` 已读取 `openflowRetriedMessage`，但运行时没有写入路径。
-- 重试后的会话无法区分“失败片段被替换”和“从未产生内容”。
+- Partial text, thinking, tool calls and usage produced before a stream interruption or retry are not written to disk.
+- `project_messages` already reads `openflowRetriedMessage`, but the runtime has no write path.
+- After a retry, the session cannot distinguish "the failed fragment was replaced" from "no content was ever produced".
 
-## 影响
+## Impact
 
-用户取消或网络失败后重试，界面可能丢失失败前的可见内容或统计；重开会话时无法还原旧版的重试历史。若后续实现失败片段归档而没有抑制记录，历史投影可能重复显示失败内容。
+When the user cancels or a network failure is retried, the interface may lose content or statistics that were visible before the failure; reopening the session cannot restore the old version's retry history. If failed-fragment archiving is implemented later without a suppression record, the history projection may show the failed content twice.
 
-## 建议下一步
+## Suggested next steps
 
-1. 在 [AG-5](../../docs/migration/tasks/remediation.md#ag-5) 的 `consume_turn` 返回可恢复的流错误时保留已收集的 `Turn`，用 `append_message_map` 持久化带 `stopReason: "error"` 的 assistant 消息和用量。
-2. 在下一次尝试的首个事件到来时追加 `openflowRetriedMessage { messageId }`，只抑制该失败片段；退避中收到插话时的行为见 [agent-retry-deadline](agent-retry-deadline.md)。
-3. 用脚本模型覆盖首事件失败、中途失败、退避中取消、重试成功；取消时保留已提交记录。
-4. 收口条件：`cargo test -p agent --locked --test retry` 通过，并断言重开快照不显示被抑制片段。
+1. In [AG-5](../../docs/migration/tasks/remediation.md#ag-5), when `consume_turn` returns a recoverable stream error, keep the collected `Turn` and use `append_message_map` to persist the assistant message with `stopReason: "error"` and the usage.
+2. When the first event of the next attempt arrives, append `openflowRetriedMessage { messageId }` to suppress only that failed fragment; for behavior when a steering message arrives during backoff, see [agent-retry-deadline](agent-retry-deadline.md).
+3. With a scripted model, cover failure on the first event, failure mid-stream, cancellation during backoff and a successful retry; keep committed records on cancellation.
+4. Closing condition: `cargo test -p agent --locked --test retry` passes, and it asserts that a reopened snapshot does not show the suppressed fragment.
 
-## 相关
+## Related
 
-- [agent 模块规格](../../docs/migration/modules/agent.md)
-- [agent 施工单](../../docs/migration/tasks/agent.md)
-- [修复施工单 AG-5](../../docs/migration/tasks/remediation.md#ag-5)
+- [agent module specification](../../docs/migration/modules/agent.md)
+- [agent work order](../../docs/migration/tasks/agent.md)
+- [remediation work order AG-5](../../docs/migration/tasks/remediation.md#ag-5)
 - `master:apps/server/src/agent/runtime/requests.ts`
 - `crates/agent/src/runtime.rs`

@@ -1,30 +1,30 @@
-# 连接器授权没有按配置摘要持久化
+# Connector authorization is not persisted by configuration digest
 
-模块：connectors
+Module: connectors
 
-## 来龙去脉
+## Background
 
-规格规定进程启动和非回环明文 HTTP 的授权保存在 `connectors.grants`，键为 `SHA-256(规范化传输配置 ‖ bundle 树摘要)`，配置变化自动失效；连接器提供 `McpServerRecord::approval_digest`，授权记录和审批请求由 `app` 定义。当前 `connectors` 没有摘要函数，授权只由每次连接传入的 `with_executable`、`with_non_loopback_http_authorized` 表达，绑定进程内修订，重启后失效。
+The specification requires authorization for process startup and non-loopback plaintext HTTP to be stored in `connectors.grants`, keyed by `SHA-256(normalized transport configuration ‖ bundle tree digest)`, and automatically invalidated when the configuration changes; connectors provide `McpServerRecord::approval_digest`, and grant records and approval requests are defined by `app`. Today `connectors` has no digest function, and authorization is expressed only by `with_executable` and `with_non_loopback_http_authorized` passed on each connection, bound to an in-process revision and lost after restart.
 
-## 当前缺口
+## Current gap
 
-- 没有 `ApprovalDigest` 与 `McpServerRecord::approval_digest`。
-- `app` 没有 `connectors.grants` 的读写和派发前比较（见 [`app-connectors-integration`](../../issues/app-connectors-integration.md)）。
-- 没有“配置变更使授权失效、改名与启停不影响、头值变化不影响”的测试。
+- There is no `ApprovalDigest` or `McpServerRecord::approval_digest`.
+- `app` has no read/write of `connectors.grants` and no comparison before dispatch (see [`app-connectors-integration`](../../issues/app-connectors-integration.md)).
+- There is no test that "a configuration change invalidates authorization, renaming and enable/disable do not, and header value changes do not".
 
-## 影响
+## Impact
 
-每次启动都要重新审批全部 stdio 服务，或者实现者自行发明键而与规格不一致；授权可能在配置被外部改写后误用。
+Every startup requires re-approving all stdio servers, or the implementer invents a key inconsistent with the specification; a grant may be misused after the configuration is rewritten externally.
 
-## 建议下一步
+## Suggested next steps
 
-1. 在 `mcp.rs` 实现摘要函数，由 [remediation `CN-2`](../../docs/migration/tasks/remediation.md#cn-2) 施工；`app` 侧记录与比较由 [`APP-7`](../../docs/migration/tasks/remediation.md#app-7) 施工。
-2. 收口条件：`cargo test -p connectors --locked --test mcp approval_digest_tracks_configuration` 与 `cargo test -p app --locked --test connectors_integration persists_grant_by_digest_and_invalidates_on_change` 通过。
+1. Implement the digest function in `mcp.rs`, implemented by [remediation `CN-2`](../../docs/migration/tasks/remediation.md#cn-2); recording and comparison on the `app` side are implemented by [`APP-7`](../../docs/migration/tasks/remediation.md#app-7).
+2. Closing condition: `cargo test -p connectors --locked --test mcp approval_digest_tracks_configuration` and `cargo test -p app --locked --test connectors_integration persists_grant_by_digest_and_invalidates_on_change` pass.
 
-## 相关
+## Related
 
-- [connectors 模块规格](../../docs/migration/modules/connectors.md#durable-approval)
-- [app 模块规格](../../docs/migration/modules/app.md#connector-grants-and-approvals)
-- [connectors 施工单](../../docs/migration/tasks/connectors.md#t2-implement-mcp-connections-catalogs-and-calls)
+- [connectors module specification](../../docs/migration/modules/connectors.md#durable-approval)
+- [app module specification](../../docs/migration/modules/app.md#connector-grants-and-approvals)
+- [connectors work order](../../docs/migration/tasks/connectors.md#t2-implement-mcp-connections-catalogs-and-calls)
 - [remediation CN-2](../../docs/migration/tasks/remediation.md#cn-2)
 - [remediation APP-7](../../docs/migration/tasks/remediation.md#app-7)

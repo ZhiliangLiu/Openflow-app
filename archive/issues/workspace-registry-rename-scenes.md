@@ -1,30 +1,30 @@
-# ProjectRegistry 缺改名和场景登记操作
+# ProjectRegistry lacks rename and scene registration operations
 
-模块：workspace
+Module: workspace
 
-## 来龙去脉
+## Background
 
-旧版 `useWorkspaceStore` 提供 `renameProject`、`addScene`、`renameScene`、`removeScene`。[workspace 模块规格](../../docs/migration/modules/workspace.md#settings-file-and-project-list)定义 `ProjectRegistry::rename`、`scenes`、`register_scene`、`rename_scene`、`forget_scene` 与 `InvalidName`。`crates/workspace/src/settings.rs` 的 `ProjectRegistry` 只有登记、移除、移动和最近使用。
+The old `useWorkspaceStore` provided `renameProject`, `addScene`, `renameScene` and `removeScene`. The [workspace module specification](../../docs/migration/modules/workspace.md#settings-file-and-project-list) defines `ProjectRegistry::rename`, `scenes`, `register_scene`, `rename_scene`, `forget_scene` and `InvalidName`. `ProjectRegistry` in `crates/workspace/src/settings.rs` only has registration, removal, movement and recent use.
 
-## 当前缺口
+## Current gap
 
-- 无改名（去首尾空白、空名称 `InvalidName`、未登记 `NotFound`、同步当前项目）。
-- 无 `sceneList` 的读取、登记、改名与移除，且需保证各操作保留另一份列表与未知字段。
+- No rename (trim whitespace, `InvalidName` for an empty name, `NotFound` for an unregistered project, synchronize the current project).
+- No reading, registration, renaming or removal of `sceneList`, and each operation must preserve the other list and unknown fields.
 
-## 影响
+## Impact
 
-`app` 无法实现项目改名和最近场景列表，只能绕过 `ProjectRegistry` 直接改设置，破坏统一的保序与修订校验。
+`app` cannot implement project renaming and the recent scene list, and can only bypass `ProjectRegistry` to modify settings directly, breaking the unified order preservation and revision validation.
 
-## 建议下一步
+## Suggested next steps
 
-1. [WS-7](../../docs/migration/tasks/remediation.md#ws-7) 实现，依赖 [WS-1](../../docs/migration/tasks/remediation.md#ws-1)。
-2. 覆盖验收行“项目与场景登记”。
-3. 收口条件：`cargo test -p workspace --locked --test settings` 通过。
+1. [WS-7](../../docs/migration/tasks/remediation.md#ws-7) implements it, depending on [WS-1](../../docs/migration/tasks/remediation.md#ws-1).
+2. Cover the acceptance row "project and scene registration".
+3. Closing condition: `cargo test -p workspace --locked --test settings` passes.
 
-## 相关
+## Related
 
-- [workspace 模块规格](../../docs/migration/modules/workspace.md#settings-file-and-project-list)
-- [workspace 施工单](../../docs/migration/tasks/workspace.md)
-- [修复施工单 WS-7](../../docs/migration/tasks/remediation.md#ws-7)
+- [workspace module specification](../../docs/migration/modules/workspace.md#settings-file-and-project-list)
+- [workspace work order](../../docs/migration/tasks/workspace.md)
+- [remediation work order WS-7](../../docs/migration/tasks/remediation.md#ws-7)
 - [settings.rs](../../crates/workspace/src/settings.rs)
-- 旧实现参考：`master:apps/web/src/stores/workspace.ts`
+- Old implementation reference: `master:apps/web/src/stores/workspace.ts`

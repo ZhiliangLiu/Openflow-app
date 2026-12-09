@@ -1,35 +1,35 @@
-# 文本与媒体请求缺少旧版的字段、上限与错误细节
+# Text and media requests lack the old version's fields, limits and error details
 
-模块：providers
+Module: providers
 
-## 来龙去脉
+## Background
 
-旧版媒体请求支持 `mode` 数组、`referenceOrder` 与提示词里的 `{{ref N}}` 标记，并限定提示词 100 000 字符、每类引用 64 个、时长不超过 3600 秒（`master:apps/server/src/utils/media/schemas.ts`）；文本路径会剥离工具 schema 中的 `$defs`，单次文本生成路径有消息、工具与请求体上限（`utils/ai/index.ts`、`routes/ai/generate.ts`）。模块规格的契约部分已写入这些字段、上限和 `RequestTooLarge` 的细节。
+Old media requests supported a `mode` array, `referenceOrder` and `{{ref N}}` markers in prompts, and limited prompts to 100 000 characters, each reference type to 64, and duration to no more than 3600 seconds (`master:apps/server/src/utils/media/schemas.ts`); the text path stripped `$defs` from tool schemas, and a single text generation path had message, tool and request body limits (`utils/ai/index.ts`, `routes/ai/generate.ts`). The contract section of the module specification already writes these fields, limits and `RequestTooLarge` details.
 
-## 当前缺口
+## Current gap
 
-`crates/providers/src/contracts.rs` 与文本、媒体实现缺少：
+`crates/providers/src/contracts.rs` and the text and media implementations lack:
 
-- `VideoRequest.mode` 仍是 `Option<String>`，不能表达 `imageReference:N` 数组；没有 `reference_order` 与 `{{ref N}}` 校验；
-- 提示词、引用个数、时长与 ID 格式的上限没有统一校验；
-- `MessageBlock` 没有视频块与文档块，`agent` 无法把视频附件和文档交给协议层；
-- `ProviderError::RequestTooLarge` 只有 `size` 与 `limit` 两个字段，不说明超出的是请求体还是图片总量，也没有图片索引，上游 413 没有映射到它；
-- 文本请求没有剥离 `$defs`/`definitions`；没有 `TextRequestLimits::node_generation()` 与 `validate_limits`。
+- `VideoRequest.mode` is still `Option<String>` and cannot express an `imageReference:N` array; there is no `reference_order` or `{{ref N}}` validation;
+- Limits on prompt, reference count, duration and ID format are not validated uniformly;
+- `MessageBlock` has no video block or document block, so `agent` cannot hand video attachments and documents to the protocol layer;
+- `ProviderError::RequestTooLarge` has only `size` and `limit`, does not say whether the request body or the total image size was exceeded, has no image index, and upstream 413 is not mapped to it;
+- Text requests do not strip `$defs`/`definitions`; there is no `TextRequestLimits::node_generation()` or `validate_limits`.
 
-## 影响
+## Impact
 
-旧项目里使用多参考视频的节点无法提交；用户看到"请求过大"却不知道该减哪一部分；带 `$defs` 的工具 schema 会被部分供应商拒绝；非 agent 文本路径缺少旧版的输入保护。
+Nodes in legacy projects that use multi-reference video cannot submit; users see "request too large" without knowing which part to reduce; tool schemas containing `$defs` are rejected by some providers; non-agent text paths lack the old version's input protection.
 
-## 建议下一步
+## Suggested next steps
 
-1. [PRV-1](../../docs/migration/tasks/remediation.md#prv-1) 增加 `VideoMode`、`ReferenceSlot`、`MessageBlock::Video` 与 `MessageBlock::Document`、`RequestTooLarge` 新字段、`TextRequestLimits`。
-2. [PRV-3](../../docs/migration/tasks/remediation.md#prv-3) 实现文本侧的 schema 剥离、上限校验、413 映射和视频/文档块序列化；[PRV-5](../../docs/migration/tasks/remediation.md#prv-5) 让内置适配器处理新的 `mode` 与 `reference_order`。
-3. 收口条件：`cargo test -p providers --locked --test text_protocols --test text_config --test builtin_adapter` 通过，其中包含每项字段与上限的用例。
+1. [PRV-1](../../docs/migration/tasks/remediation.md#prv-1) adds `VideoMode`, `ReferenceSlot`, `MessageBlock::Video` and `MessageBlock::Document`, the new `RequestTooLarge` fields, and `TextRequestLimits`.
+2. [PRV-3](../../docs/migration/tasks/remediation.md#prv-3) implements schema stripping, limit validation, 413 mapping and video/document block serialization on the text side; [PRV-5](../../docs/migration/tasks/remediation.md#prv-5) makes built-in adapters handle the new `mode` and `reference_order`.
+3. Closing condition: `cargo test -p providers --locked --test text_protocols --test text_config --test builtin_adapter` passes, including cases for each field and limit.
 
-## 相关
+## Related
 
-- [providers 模块规格](../../docs/migration/modules/providers.md)
-- [providers 施工单](../../docs/migration/tasks/providers.md)
-- [修复施工单 PRV-1](../../docs/migration/tasks/remediation.md#prv-1)
-- [修复施工单 PRV-3](../../docs/migration/tasks/remediation.md#prv-3)
-- [修复施工单 PRV-5](../../docs/migration/tasks/remediation.md#prv-5)
+- [providers module specification](../../docs/migration/modules/providers.md)
+- [providers work order](../../docs/migration/tasks/providers.md)
+- [remediation work order PRV-1](../../docs/migration/tasks/remediation.md#prv-1)
+- [remediation work order PRV-3](../../docs/migration/tasks/remediation.md#prv-3)
+- [remediation work order PRV-5](../../docs/migration/tasks/remediation.md#prv-5)

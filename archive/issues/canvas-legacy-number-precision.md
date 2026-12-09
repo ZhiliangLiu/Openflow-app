@@ -1,31 +1,31 @@
-# 编辑旧画布后数字字面量与旧版 JavaScript 读到的值可能不同
+# After editing a legacy canvas, number literals may differ from the values read by old JavaScript
 
-模块：canvas
+Module: canvas
 
-## 来龙去脉
+## Background
 
-`canvas` 原地往返旧画布文件。为不改变全工作区 `serde_json` 的 `to_value` 数字形状，`crates/canvas/Cargo.toml` 只启用 `preserve_order`，没有启用 `arbitrary_precision`。[canvas 模块规格](../../docs/migration/modules/canvas.md#number-representation)规定兼容基线是 JavaScript 读到的值：启用 `float_roundtrip` 使小数按 IEEE 754 正确舍入，超出 `u64` 的整数舍入为 `f64`，`-0` 写为 `-0.0`，`1e400` 这类溢出字面量使整份文件返回 `Json` 错误，`1e-400` 为 `0.0`。
+`canvas` round-trips legacy canvas files in place. To avoid changing the number shape of `serde_json`'s `to_value` across the whole workspace, `crates/canvas/Cargo.toml` enables only `preserve_order`, not `arbitrary_precision`. The [canvas module specification](../../docs/migration/modules/canvas.md#number-representation) defines the compatibility baseline as the values JavaScript reads: enable `float_roundtrip` so decimals round correctly per IEEE 754, integers beyond `u64` round to `f64`, `-0` is written as `-0.0`, overflow literals such as `1e400` make the whole file return a `Json` error, and `1e-400` becomes `0.0`.
 
-## 当前缺口
+## Current gap
 
-- `Cargo.toml` 未启用 `float_roundtrip`，长小数在编辑后可能与 JavaScript 读到的值差一位。
-- 没有覆盖大整数、`u64` 边界、超出 `u64` 的整数、17 位小数、指数形式、`-0`、`1e-400` 与 `1e400` 的夹具和“编辑无关字段后数字字段符合规格表”的测试。
-- 未验证未编辑时 `to_bytes` 对这些字面量返回原字节。
+- `Cargo.toml` does not enable `float_roundtrip`, so long decimals may differ by one bit from the values JavaScript reads after an edit.
+- There are no fixtures and tests covering large integers, the `u64` boundary, integers beyond `u64`, 17-digit decimals, exponent forms, `-0`, `1e-400` and `1e400`, nor a test that "after editing an unrelated field, number fields match the specification table".
+- It is not verified that `to_bytes` returns the original bytes for these literals when unedited.
 
-## 影响
+## Impact
 
-旧画布中的坐标、尺寸或自定义节点数据在一次编辑后改变精度或表示，导致布局漂移；溢出字面量未按规格拒绝时可能被静默改写。
+Coordinates, sizes or custom node data in a legacy canvas change precision or representation after a single edit, causing layout drift; overflow literals that are not rejected per the specification may be silently rewritten.
 
-## 建议下一步
+## Suggested next steps
 
-1. 在 `crates/canvas/Cargo.toml` 为 `serde_json` 增加 `float_roundtrip`，并回归全工作区 `cargo test --workspace --locked`（特性在同一构建中统一生效），实施见 [CV-2](../../docs/migration/tasks/remediation.md#cv-2)。
-2. 增加数字夹具与测试，断言规格表的每一行，包括 `1e400` 返回 `Json`。
-3. 收口条件：`cargo test -p canvas --locked --test number_forms` 通过；`cargo test --workspace --locked` 无回归；断言值用 Node 对同一字面量的 `JSON.parse` 结果交叉核对并记入测试注释之外的 PR 说明。
+1. In `crates/canvas/Cargo.toml`, add `float_roundtrip` for `serde_json`, and regress the whole workspace with `cargo test --workspace --locked` (features take effect uniformly in the same build); implementation per [CV-2](../../docs/migration/tasks/remediation.md#cv-2).
+2. Add number fixtures and tests asserting every row of the specification table, including `1e400` returning `Json`.
+3. Closing condition: `cargo test -p canvas --locked --test number_forms` passes; `cargo test --workspace --locked` has no regressions; assert values by cross-checking against Node's `JSON.parse` result for the same literal and record it in the PR description outside test comments.
 
-## 相关
+## Related
 
-- [canvas 模块规格](../../docs/migration/modules/canvas.md#number-representation)
-- [canvas 施工单](../../docs/migration/tasks/canvas.md)
-- [修复施工单 CV-2](../../docs/migration/tasks/remediation.md#cv-2)
-- [canvas 清单](../../crates/canvas/Cargo.toml)
+- [canvas module specification](../../docs/migration/modules/canvas.md#number-representation)
+- [canvas work order](../../docs/migration/tasks/canvas.md)
+- [remediation work order CV-2](../../docs/migration/tasks/remediation.md#cv-2)
+- [canvas manifest](../../crates/canvas/Cargo.toml)
 - [document.rs](../../crates/canvas/src/document.rs)

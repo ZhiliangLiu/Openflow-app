@@ -1,30 +1,30 @@
-# MCP stdio 集成测试使用 Unix shell 假服务
+# MCP stdio integration tests use a Unix shell fake server
 
-模块：connectors
+Module: connectors
 
-## 来龙去脉
+## Background
 
-施工单要求 stdio 测试用测试二进制的子进程模式，覆盖 argv、最小环境、工作目录、stderr 限额和进程树清理。当前 `crates/connectors/tests/mcp.rs` 在 Unix 上用 POSIX shell 假服务，Windows 的 `JobObject` 路径没有执行。
+The work order requires stdio tests to use a subprocess mode of the test binary, covering argv, the minimal environment, the working directory, the stderr limit and process tree cleanup. Today `crates/connectors/tests/mcp.rs` uses a POSIX shell fake server on Unix, and the Windows `JobObject` path is never exercised.
 
-## 当前缺口
+## Current gap
 
-- 没有可移植的测试二进制模式，也没有 Windows 的 stdio 生命周期测试。
-- 没有在真实测试二进制上验证特殊字符 argv、显式环境和非法工作目录。
-- 没有在 Windows 验证进程树在取消和正常退出后的清理。
+- There is no portable test binary mode, and no Windows stdio lifecycle test.
+- Special-character argv, an explicit environment and an invalid working directory are not verified against a real test binary.
+- Process tree cleanup after cancellation and normal exit is not verified on Windows.
 
-## 影响
+## Impact
 
-stdio 测试与真实 MCP 子进程的启动方式存在差异，Windows 行为没有证据；影响限于 MCP stdio 功能。
+stdio tests differ from how real MCP subprocesses are started, and there is no evidence of Windows behavior; the impact is limited to the MCP stdio feature.
 
-## 建议下一步
+## Suggested next steps
 
-1. 与 [`connectors-cross-platform-verification`](../../issues/connectors-cross-platform-verification.md) 共用 [remediation `CN-8`](../../docs/migration/tasks/remediation.md#cn-8)：增加 `stdio_server_mode` 并替换 shell 假服务。
-2. 收口条件：`cargo test -p connectors --locked --test mcp` 在三平台通过，且 `crates/connectors/tests/mcp.rs` 不再引用 `/bin/sh`。
+1. Share [remediation `CN-8`](../../docs/migration/tasks/remediation.md#cn-8) with [`connectors-cross-platform-verification`](../../issues/connectors-cross-platform-verification.md): add `stdio_server_mode` and replace the shell fake server.
+2. Closing condition: `cargo test -p connectors --locked --test mcp` passes on all three platforms, and `crates/connectors/tests/mcp.rs` no longer references `/bin/sh`.
 
-## 相关
+## Related
 
-- [connectors 模块规格](../../docs/migration/modules/connectors.md#mcp-client)
-- [connectors 施工单](../../docs/migration/tasks/connectors.md#t2-implement-mcp-connections-catalogs-and-calls)
+- [connectors module specification](../../docs/migration/modules/connectors.md#mcp-client)
+- [connectors work order](../../docs/migration/tasks/connectors.md#t2-implement-mcp-connections-catalogs-and-calls)
 - [remediation CN-8](../../docs/migration/tasks/remediation.md#cn-8)
 - `crates/connectors/tests/mcp.rs`
 - `crates/connectors/src/mcp.rs`

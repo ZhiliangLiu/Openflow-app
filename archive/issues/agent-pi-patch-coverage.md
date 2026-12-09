@@ -1,33 +1,33 @@
-# Pi 补丁行为没有逐条回归用例
+# Pi patch behavior has no per-item regression cases
 
-模块：agent
+Module: agent
 
-## 来龙去脉
+## Background
 
-模块规格要求复现 `patches/piAgentCore.patch` 和 `patches/piCodingAgent.patch` 的队列身份、取消、重试、压缩和 CJK 估算行为。当前实现自行实现运行循环，测试覆盖了基础队列、取消、工具调用和会话迁移，但没有按补丁逐条对照。
+The module specification requires reproducing the queue identity, cancellation, retry, compaction and CJK estimation behavior of `patches/piAgentCore.patch` and `patches/piCodingAgent.patch`. The current implementation has its own run loop, and tests cover the basic queue, cancellation, tool calls and session migration, but do not compare against the patches item by item.
 
-## 当前缺口
+## Current gap
 
-- 没有验证同文异 ID 的消息互不影响、出队后不可编辑、取消保留已取出的自定义消息。
-- 没有验证重试替换失败片段、压缩后继续运行、取消结束压缩和保留应归档自定义消息。
-- 没有用旧版补丁夹具对照 CJK 区段按四个估算字符计入除以四的行为。
-- 没有覆盖队列提升、`followUp` 一次消费和取消后队列取回的组合。
+- Nothing verifies that messages with the same text but different IDs do not affect each other, that a dequeued message cannot be edited, or that cancellation preserves a custom message already taken from the queue.
+- Nothing verifies that a retry replaces the failed fragment, that a run continues after compaction, that cancellation ends compaction, or that custom messages that should be archived are preserved.
+- Nothing uses old-patch fixtures to compare the behavior of counting CJK segments as four estimated characters and dividing by four.
+- Nothing covers the combination of queue promotion, one-time `followUp` consumption and retrieving the queue after cancellation.
 
-## 影响
+## Impact
 
-旧版补丁修正的边界行为可能在 Rust 实现中回归，表现为消息编辑错对象、取消后重复消费、重试重复计费或压缩切点偏移。
+Edge behavior fixed by the old patches may regress in the Rust implementation, showing up as edits applied to the wrong message, duplicate consumption after cancellation, duplicate billing on retry, or a shifted compaction cut point.
 
-## 建议下一步
+## Suggested next steps
 
-1. 从两个补丁提取行为清单，在 `crates/agent/tests/patches.rs` 增加对应脚本模型/假工具用例，测试名带补丁条目标识。
-2. 用固定文本样本比较 CJK 与普通字符的估算结果，记录与旧版压缩切点的差异。
-3. 覆盖取消、重试、压缩三者的交叉顺序，保留已提交工具结果和队列修订。
-4. 收口条件：`cargo test -p agent --locked --test patches` 通过，且每条补丁行为在测试名中可对照。
+1. Extract a behavior list from both patches and add corresponding scripted-model/fake-tool cases in `crates/agent/tests/patches.rs`, with the patch item identifier in each test name.
+2. Compare CJK and ordinary-character estimation results on fixed text samples, recording differences from the old version's compaction cut points.
+3. Cover the interleaved order of cancellation, retry and compaction, preserving committed tool results and queue revisions.
+4. Closing condition: `cargo test -p agent --locked --test patches` passes, and every patch behavior can be matched by test name.
 
-## 相关
+## Related
 
-- [agent 模块规格](../../docs/migration/modules/agent.md)
-- [agent 施工单](../../docs/migration/tasks/agent.md)
+- [agent module specification](../../docs/migration/modules/agent.md)
+- [agent work order](../../docs/migration/tasks/agent.md)
 - `patches/piAgentCore.patch`
 - `patches/piCodingAgent.patch`
 - `crates/agent/tests/runtime.rs`

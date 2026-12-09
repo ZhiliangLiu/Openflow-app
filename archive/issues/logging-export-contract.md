@@ -1,35 +1,35 @@
-# logging 诊断导出写入调用方指定目录，缺少上界、记录上限和取消
+# logging diagnostics export writes to a caller-specified directory, with no upper bound, record limit or cancellation
 
-模块：logging
+Module: logging
 
-## 来龙去脉
+## Background
 
-[迁移规范](../../docs/migration/AGENTS.md#hard-constraints)规定 `logging` 只在给定的日志目录中写入日志文件和诊断包。模块规格把导出固定到 `<日志目录>/exports/`，范围为 `from`、`to`、`run`，带记录上限和取消回调，由 `app` 与 `ui` 在文件管理器中显示结果，见 [诊断导出](../../docs/migration/modules/logging.md#diagnostics-export)。旧版没有诊断导出。
+The [migration specification](../../docs/migration/AGENTS.md#hard-constraints) requires `logging` to write log files and diagnostic bundles only inside the given log directory. The module specification fixes export to `<log directory>/exports/`, with a range of `from`, `to` and `run`, a record limit and a cancellation callback, and has `app` and `ui` reveal the result in the file manager; see [diagnostics export](../../docs/migration/modules/logging.md#diagnostics-export). The old version had no diagnostics export.
 
-## 当前缺口
+## Current gap
 
-- `LogHandle::export_diagnostics(range, destination: &Path)`（`crates/logging/src/handle.rs`）把 `openflow-diagnostics-<id>` 建在调用方给出的任意目录下，`crates/logging/src/diagnostics.rs` 的 `Export::new` 只要求该目录存在。
-- `ExportRange` 是 `Since(SystemTime)` 与 `Run(String)` 两个变体的枚举，没有上界 `to`，也不能组合。
-- 没有记录上限：`write_bundle` 按 256 行分页一直写到快照上界。
-- 没有取消入口，也没有 `LogError::ExportCancelled`。
-- `DiagnosticsReport` 没有 `truncated()`。
-- 空范围没有被拒绝。
+- `LogHandle::export_diagnostics(range, destination: &Path)` (`crates/logging/src/handle.rs`) creates `openflow-diagnostics-<id>` under any directory the caller gives, and `Export::new` in `crates/logging/src/diagnostics.rs` only requires that directory to exist.
+- `ExportRange` is an enum of two variants, `Since(SystemTime)` and `Run(String)`, with no upper bound `to` and no way to combine them.
+- There is no record limit: `write_bundle` pages in batches of 256 lines until the snapshot's upper bound.
+- There is no cancellation entry point and no `LogError::ExportCancelled`.
+- `DiagnosticsReport` has no `truncated()`.
+- Empty ranges are not rejected.
 
-## 影响
+## Impact
 
-调用方可以让日志模块写入日志目录之外的位置，违反数据写入边界；对接近 500 MB 的日志库，导出无法取消，输出大小无上限。
+A caller can make the logging module write outside the log directory, violating the data-write boundary; on a log database approaching 500 MB, export cannot be cancelled and the output size is unbounded.
 
-## 建议下一步
+## Suggested next steps
 
-1. LOG-1 引入 `ExportRange` 构建器、`DiagnosticsReport::truncated`、`LogError::ExportCancelled`、新的 `export_diagnostics` 签名。
-2. LOG-5 在 `diagnostics.rs` 实现 `exports/` 目录、范围交集、保留最新 `max_records` 条、批间取消与清理。
-3. LOG-3 在 `handle.rs` 接线，并更新 `crates/logging/tests/logging.rs`。
-4. 收口条件：`cargo test -p logging --locked` 通过导出位置、空范围、同名冲突、上限截断和取消清理的测试；`export_diagnostics` 不再接受目的地参数。
+1. LOG-1 introduces the `ExportRange` builder, `DiagnosticsReport::truncated`, `LogError::ExportCancelled` and the new `export_diagnostics` signature.
+2. LOG-5 implements the `exports/` directory, range intersection, keeping the latest `max_records` entries, inter-batch cancellation and cleanup in `diagnostics.rs`.
+3. LOG-3 wires it in `handle.rs` and updates `crates/logging/tests/logging.rs`.
+4. Closing condition: `cargo test -p logging --locked` passes tests for export location, empty ranges, name collisions, limit truncation and cancellation cleanup; `export_diagnostics` no longer accepts a destination parameter.
 
-## 相关
+## Related
 
-- [logging 模块规格 › 诊断导出](../../docs/migration/modules/logging.md#diagnostics-export)
-- [logging 施工单](../../docs/migration/tasks/logging.md)
-- 修复任务：[LOG-1](../../docs/migration/tasks/remediation.md#log-1)、[LOG-3](../../docs/migration/tasks/remediation.md#log-3)、[LOG-5](../../docs/migration/tasks/remediation.md#log-5)
-- [诊断导出实现](../../crates/logging/src/diagnostics.rs)
-- [诊断导出耗时与内存未验证](../../issues/logging-diagnostics-export.md)
+- [logging module specification › diagnostics export](../../docs/migration/modules/logging.md#diagnostics-export)
+- [logging work order](../../docs/migration/tasks/logging.md)
+- Fix tasks: [LOG-1](../../docs/migration/tasks/remediation.md#log-1), [LOG-3](../../docs/migration/tasks/remediation.md#log-3), [LOG-5](../../docs/migration/tasks/remediation.md#log-5)
+- [Diagnostics export implementation](../../crates/logging/src/diagnostics.rs)
+- [Diagnostics export time and memory not verified](../../issues/logging-diagnostics-export.md)

@@ -1,30 +1,30 @@
-# SettingsStore 缺修订号查询、条件写入和外部修改监听
+# SettingsStore lacks revision query, conditional writes and external-change watching
 
-模块：workspace
+Module: workspace
 
-## 来龙去脉
+## Background
 
-旧版 `conf` 每次读取都重读磁盘并监听外部修改。[workspace 模块规格](../../docs/migration/modules/workspace.md#settings-file-and-project-list)要求 `SettingsStore::revision`、`set_if(expected, …)`、`watch`（`SettingsWatcher`、`SettingsChange::{Reloaded, ReloadFailed}`）。`connectors` 的审批摘要与 `app` 的设置队列用 `set_if` 把观察到的修订和磁盘比较合成一次检查。当前 `settings.rs` 只有 `reload` 和 `set`，外部修改只在下一次写入时以 `Conflict` 暴露。
+The old `conf` re-read the disk on every read and watched for external changes. The [workspace module specification](../../docs/migration/modules/workspace.md#settings-file-and-project-list) requires `SettingsStore::revision`, `set_if(expected, …)` and `watch` (`SettingsWatcher`, `SettingsChange::{Reloaded, ReloadFailed}`). The `connectors` approval digest and the `app` settings queue use `set_if` to combine the observed revision with a disk comparison into a single check. Today `settings.rs` has only `reload` and `set`, and external changes surface only as `Conflict` on the next write.
 
-## 当前缺口
+## Current gap
 
-- 无 `revision`、`SettingsRevision`、`set_if`。
-- 无设置文件监听与自动重载，损坏内容无 `ReloadFailed` 事件。
-- `serde_json` 的 `preserve_order` 只靠其他 crate 的特性合并，单独构建 `workspace` 时键序可能不保。
+- No `revision`, `SettingsRevision` or `set_if`.
+- No settings file watching or automatic reload; corrupted content has no `ReloadFailed` event.
+- `serde_json`'s `preserve_order` relies only on feature unification from other crates, so key order may not be preserved when `workspace` is built alone.
 
-## 影响
+## Impact
 
-用户在外部编辑 `settings.json` 后界面看到旧值，直到写入冲突才发现；调用方无法做乐观并发检查。
+After the user edits `settings.json` externally, the interface shows old values until a write conflict reveals it; callers cannot perform optimistic concurrency checks.
 
-## 建议下一步
+## Suggested next steps
 
-1. [WS-1](../../docs/migration/tasks/remediation.md#ws-1) 在 `workspace` 清单为 `serde_json` 声明 `preserve_order`（`notify` 已在清单中），[WS-7](../../docs/migration/tasks/remediation.md#ws-7) 实现方法与监听。
-2. 覆盖验收行“设置修订与外部修改”，包括单独构建下的键序。
-3. 收口条件：`cargo test -p workspace --locked --test settings` 通过，`cargo tree -p workspace -e features -i serde_json` 显示 `preserve_order`。
+1. [WS-1](../../docs/migration/tasks/remediation.md#ws-1) declares `preserve_order` for `serde_json` in the `workspace` manifest (`notify` is already in the manifest), and [WS-7](../../docs/migration/tasks/remediation.md#ws-7) implements the methods and watching.
+2. Cover the acceptance row "settings revision and external changes", including key order when built alone.
+3. Closing condition: `cargo test -p workspace --locked --test settings` passes, and `cargo tree -p workspace -e features -i serde_json` shows `preserve_order`.
 
-## 相关
+## Related
 
-- [workspace 模块规格](../../docs/migration/modules/workspace.md#settings-file-and-project-list)
-- [workspace 施工单](../../docs/migration/tasks/workspace.md)
-- [修复施工单 WS-7](../../docs/migration/tasks/remediation.md#ws-7)
+- [workspace module specification](../../docs/migration/modules/workspace.md#settings-file-and-project-list)
+- [workspace work order](../../docs/migration/tasks/workspace.md)
+- [remediation work order WS-7](../../docs/migration/tasks/remediation.md#ws-7)
 - [settings.rs](../../crates/workspace/src/settings.rs)

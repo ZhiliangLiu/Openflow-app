@@ -1,28 +1,28 @@
-# 浏览器默认忽略 HTTPS 证书错误
+# The browser ignores HTTPS certificate errors by default
 
-模块：connectors
+Module: connectors
 
-## 来龙去脉
+## Background
 
-`chromiumoxide 0.9.1` 的 `HandlerConfig::default()` 设置 `ignore_https_errors: true`，`Browser::connect` 使用该默认值，目标的 `NetworkManager` 随之发送 `Security.setIgnoreCertificateErrors(true)`。`HandlerConfig` 与 `Browser::connect_with_config` 是公开的。规格要求浏览器验证 HTTPS 证书。`crates/connectors/src/browser.rs` 的启动路径调用 `Browser::connect(&websocket)`。
+`chromiumoxide 0.9.1`'s `HandlerConfig::default()` sets `ignore_https_errors: true`, `Browser::connect` uses that default, and the target's `NetworkManager` consequently sends `Security.setIgnoreCertificateErrors(true)`. `HandlerConfig` and `Browser::connect_with_config` are public. The specification requires the browser to verify HTTPS certificates. The startup path in `crates/connectors/src/browser.rs` calls `Browser::connect(&websocket)`.
 
-## 当前缺口
+## Current gap
 
-- 浏览器对所有证书错误（过期、主机名不符、自签名）静默放行。
-- 没有用自签名证书站点验证导航被拒绝的测试。
+- The browser silently accepts every certificate error (expired, hostname mismatch, self-signed).
+- There is no test that navigation is rejected on a site with a self-signed certificate.
 
-## 影响
+## Impact
 
-Agent 或用户通过浏览器访问的 HTTPS 站点遭中间人攻击时不会有任何提示，会话中输入的凭据可被窃取；这是安全缺陷。影响限于浏览器功能。
+HTTPS sites visited by the agent or user through the browser give no warning under a man-in-the-middle attack, and credentials entered in the session can be stolen; this is a security defect. The impact is limited to the browser feature.
 
-## 建议下一步
+## Suggested next steps
 
-1. 按 [remediation `CN-1`](../../docs/migration/tasks/remediation.md#cn-1) 改用 `Browser::connect_with_config` 并设 `ignore_https_errors: false`，证书错误映射为 `connectors.browser_navigation_failed`。
-2. 收口条件：`cargo test -p connectors --locked --test browser tls_errors_fail_navigation` 通过；`cargo test -p connectors --locked --test browser -- --ignored` 在 macOS 通过。
+1. Per [remediation `CN-1`](../../docs/migration/tasks/remediation.md#cn-1), switch to `Browser::connect_with_config` and set `ignore_https_errors: false`, mapping certificate errors to `connectors.browser_navigation_failed`.
+2. Closing condition: `cargo test -p connectors --locked --test browser tls_errors_fail_navigation` passes; `cargo test -p connectors --locked --test browser -- --ignored` passes on macOS.
 
-## 相关
+## Related
 
-- [connectors 模块规格](../../docs/migration/modules/connectors.md#browser-and-live-view)
-- [connectors 施工单](../../docs/migration/tasks/connectors.md#t5-browser-tools-and-live-view)
+- [connectors module specification](../../docs/migration/modules/connectors.md#browser-and-live-view)
+- [connectors work order](../../docs/migration/tasks/connectors.md#t5-browser-tools-and-live-view)
 - [remediation CN-1](../../docs/migration/tasks/remediation.md#cn-1)
 - `crates/connectors/src/browser.rs`
