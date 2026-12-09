@@ -28,6 +28,7 @@ const PAGE_SIZE: usize = 12;
 const GRID_VIEW: &str = "grid";
 const LIST_VIEW: &str = "list";
 const PAGE_SIDE_INSET: f32 = 328.0;
+const PAGE_MAX_WIDTH: f32 = 1000.0;
 const GRID_CARD_MIN_WIDTH: f32 = 262.0;
 const GRID_GAP: f32 = 12.0;
 const CANVAS_COLUMN_MIN_WIDTH: f32 = 520.0;
@@ -154,7 +155,8 @@ impl ProjectsView {
     }
 
     fn update_layout(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let content_width = (window.viewport_size().width - px(PAGE_SIDE_INSET)).max(px(0.));
+        let content_width =
+            (window.viewport_size().width - px(PAGE_SIDE_INSET)).clamp(px(0.), px(PAGE_MAX_WIDTH));
         if self.content_width != content_width {
             self.content_width = content_width;
             cx.notify();
@@ -1207,7 +1209,7 @@ impl Render for ProjectsView {
             .child(
                 v_flex()
                     .w_full()
-                    .max_w(px(1000.))
+                    .max_w(px(PAGE_MAX_WIDTH))
                     .gap(px(20.))
                     .child(header)
                     .child(toolbar)

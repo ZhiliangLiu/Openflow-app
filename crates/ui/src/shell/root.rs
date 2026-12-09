@@ -8,6 +8,7 @@ use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarItem};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Collapsible, Icon, Sizable, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -314,6 +315,7 @@ impl SidebarItem for HomeNavItem {
                     .rounded(theme.style.radius.md)
                     .role(Role::TreeItem)
                     .aria_label(label.clone())
+                    .aria_selected(active)
                     .when(active, |row| {
                         row.bg(colors.state.selected).text_color(colors.accent.text)
                     })
@@ -328,7 +330,11 @@ impl SidebarItem for HomeNavItem {
             row.hover(|row| row.bg(colors.state.hover).text_color(colors.text.primary))
                 .active(|row| row.bg(colors.state.pressed).text_color(colors.text.primary))
         })
-        .when(collapsed, |row| row.justify_center())
+        .when(collapsed, |row| {
+            let tooltip = label.clone();
+            row.justify_center()
+                .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+        })
         .child(Icon::new(self.icon).small())
         .when(!collapsed, |row| {
             row.child(
