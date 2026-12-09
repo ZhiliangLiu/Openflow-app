@@ -910,6 +910,7 @@ impl CommandApproval {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "macos")]
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use crate::contracts::{AgentError, ChecklistStatus, ExecutionMode, ToolAccess};
@@ -1027,10 +1028,12 @@ mod tests {
         assert_eq!(definition.execution_mode, ExecutionMode::Sequential);
     }
 
+    #[cfg(target_os = "macos")]
     struct TestHost {
         environment: crate::contracts::ExecutionEnvironment,
     }
 
+    #[cfg(target_os = "macos")]
     impl ExecutionHost for TestHost {
         fn environment<'a>(
             &'a self,
@@ -1050,11 +1053,13 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
     struct TestQuestions {
         decision: crate::contracts::ApprovalDecision,
         requests: AtomicUsize,
     }
 
+    #[cfg(target_os = "macos")]
     impl crate::contracts::QuestionSink for TestQuestions {
         fn ask(
             &self,
@@ -1075,6 +1080,7 @@ mod tests {
         }
     }
 
+    #[cfg(target_os = "macos")]
     fn test_context(questions: Arc<dyn crate::contracts::QuestionSink>) -> ToolContext {
         ToolContext::new(
             types::RunId::new(),
@@ -1088,6 +1094,7 @@ mod tests {
         )
     }
 
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn exec_command_runs_inside_the_sandbox() {
         let root = tempfile::tempdir().expect("tempdir");
@@ -1126,6 +1133,7 @@ mod tests {
         assert_eq!(questions.requests.load(Ordering::SeqCst), 1);
     }
 
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn denied_command_returns_a_failed_tool_result() {
         let root = tempfile::tempdir().expect("tempdir");
@@ -1163,6 +1171,7 @@ mod tests {
         assert_eq!(questions.requests.load(Ordering::SeqCst), 1);
     }
 
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn scheduled_command_never_asks_for_approval() {
         let root = tempfile::tempdir().expect("tempdir");

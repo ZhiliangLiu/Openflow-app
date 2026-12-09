@@ -1,21 +1,26 @@
 use std::collections::{HashMap, HashSet};
+#[cfg(target_os = "macos")]
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Weak};
+#[cfg(target_os = "macos")]
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use agent::{AgentError, ExecutionHost};
+#[cfg(target_os = "macos")]
 use agent::{
-    AgentError, ExecutionEnvironment, ExecutionHost, ExecutionRequest, WorkspaceDirectoryEntry,
-    WorkspaceFileMetadata, WorkspaceFiles, WorkspaceId,
+    ExecutionEnvironment, ExecutionRequest, WorkspaceDirectoryEntry, WorkspaceFileMetadata,
+    WorkspaceFiles, WorkspaceId,
 };
 use canvas::CanvasDocument;
 use types::{CancellationToken, RunId};
-use workspace::{
-    EntryType, PrivateTemporaryDirectory, PrivateTemporaryRoot, Workspace, WorkspaceError,
-    WorkspacePath, WorkspaceRoot, WriteMode, WriteOptions,
-};
+use workspace::{EntryType, PrivateTemporaryDirectory, Workspace, WorkspaceError, WorkspacePath};
+#[cfg(target_os = "macos")]
+use workspace::{PrivateTemporaryRoot, WorkspaceRoot, WriteMode, WriteOptions};
 
+#[cfg(target_os = "macos")]
+use crate::PortFuture;
 use crate::adapters::run_admission::RunRegistry;
-use crate::{AppHandle, CanvasId, PortFuture, Shared, StateMutex};
+use crate::{AppHandle, CanvasId, Shared, StateMutex};
 
 const MAX_CANVAS_SCAN_BYTES: u64 = 20 * 1024 * 1024;
 
@@ -305,6 +310,7 @@ pub(crate) fn is_protected_write_path(
     protected_canvases.contains(&lower)
 }
 
+#[cfg(target_os = "macos")]
 fn is_protected_delete_target(relative: &str, protected_canvases: &HashSet<String>) -> bool {
     if relative.is_empty() {
         return true;
@@ -322,6 +328,7 @@ fn is_protected_delete_target(relative: &str, protected_canvases: &HashSet<Strin
         .any(|canvas| canvas == &lower || canvas.starts_with(&prefix))
 }
 
+#[cfg(target_os = "macos")]
 struct AppWorkspaceFiles {
     root: WorkspaceRoot,
     case_insensitive_root: bool,
@@ -329,6 +336,7 @@ struct AppWorkspaceFiles {
     protected_canvases: HashSet<String>,
 }
 
+#[cfg(target_os = "macos")]
 impl AppWorkspaceFiles {
     fn resolve_path(&self, path: &Path, for_write: bool) -> Result<WorkspacePath, AgentError> {
         let owned_relative;
@@ -442,6 +450,7 @@ impl AppWorkspaceFiles {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn strip_prefix_matching(path: &Path, prefix: &Path, case_insensitive: bool) -> Option<PathBuf> {
     if let Ok(rest) = path.strip_prefix(prefix) {
         return Some(rest.to_path_buf());
@@ -470,6 +479,7 @@ fn strip_prefix_matching(path: &Path, prefix: &Path, case_insensitive: bool) -> 
     Some(path_components.as_path().to_path_buf())
 }
 
+#[cfg(target_os = "macos")]
 fn strip_root_prefix(path: &Path, root: &Path, case_insensitive: bool) -> Option<PathBuf> {
     if let Some(rest) = strip_prefix_matching(path, root, case_insensitive) {
         return Some(rest);
@@ -491,6 +501,7 @@ fn strip_root_prefix(path: &Path, root: &Path, case_insensitive: bool) -> Option
     None
 }
 
+#[cfg(target_os = "macos")]
 impl WorkspaceFiles for AppWorkspaceFiles {
     fn read(&self, path: PathBuf) -> PortFuture<'_, Result<Vec<u8>, AgentError>> {
         Box::pin(async move {
@@ -635,6 +646,7 @@ impl WorkspaceFiles for AppWorkspaceFiles {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn files_error(error: WorkspaceError) -> AgentError {
     match error {
         WorkspaceError::Cancelled => AgentError::Cancelled,
@@ -648,6 +660,7 @@ fn files_error(error: WorkspaceError) -> AgentError {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn system_time_ms(time: SystemTime) -> i64 {
     time.duration_since(UNIX_EPOCH)
         .map(|duration| i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))

@@ -1,3 +1,10 @@
+#[path = "../src/directories.rs"]
+#[expect(
+    dead_code,
+    reason = "this test crate asserts on a subset of the platform directory helpers"
+)]
+mod directories;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -23,9 +30,12 @@ fn legacy_project_save_chain() {
     let mut child = Command::new(std::env::current_exe().expect("test binary"))
         .args(["--exact", "save_chain_child", "--nocapture"])
         .env("HOME", home.path())
+        .env("LOCALAPPDATA", home.path().join("local-app-data"))
         .env(CHILD_HOME, home.path())
         .env_remove("OPENFLOW_DATA_DIR")
         .env_remove("OPENFLOW_LOG")
+        .env_remove("XDG_DATA_HOME")
+        .env_remove("XDG_STATE_HOME")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
@@ -98,14 +108,19 @@ async fn save_chain_child() {
         original.document().to_bytes().expect("unchanged bytes"),
         CANVAS
     );
-    assert_eq!(
-        handle
-            .open_canvas(&WorkspacePath::parse("canvas.json").expect("aliased path"))
-            .await
-            .expect("same entry via APFS alias")
-            .id(),
-        &canvas
-    );
+    let alias = WorkspacePath::parse("canvas.json").expect("aliased path");
+    if case_insensitive_alias(&canvas_path) {
+        assert_eq!(
+            handle
+                .open_canvas(&alias)
+                .await
+                .expect("same entry via a case-insensitive alias")
+                .id(),
+            &canvas
+        );
+    } else {
+        assert!(handle.open_canvas(&alias).await.is_err());
+    }
 
     exercise_autosave(&handle, &canvas, &canvas_path).await;
     handle.close_project().await.expect("close saved project");
@@ -163,13 +178,15 @@ async fn save_chain_child() {
     assert_eq!(text.fields()["data"]["textPath"], "assets/text./content.md");
     assert_eq!(text.fields()["data"]["nestedUnknown"]["a"]["b"][2], 1.5);
 
+    let lock_directory = directories::lock_directory(&directories::DirectoryEnvironment::current())
+        .expect("lock directory");
     let active = exercise_conflicts(
         &mut app,
         &handle,
         reopened.id(),
         &path,
         &canvas_path,
-        &home.join("Library/Application Support/Openflow Locks/projects"),
+        &lock_directory,
     )
     .await;
     handle
@@ -499,6 +516,23 @@ fn directory(home: &Path, name: &str) -> PathBuf {
     let path = home.join(name);
     fs::create_dir(&path).expect("fixture directory");
     path
+}
+
+fn case_insensitive_alias(path: &Path) -> bool {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    let toggled: String = name
+        .chars()
+        .map(|character| {
+            if character.is_ascii_lowercase() {
+                character.to_ascii_uppercase()
+            } else {
+                character.to_ascii_lowercase()
+            }
+        })
+        .collect();
+    toggled != name && path.with_file_name(toggled).exists()
 }
 
 fn node_id() -> NodeId {
