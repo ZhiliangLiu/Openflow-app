@@ -3,16 +3,19 @@ use gpui_kit::component::tag::Tag;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, IntoElement, ParentElement as _, RenderOnce, SharedString,
+    AnyElement, App, ClickEvent, IntoElement, ParentElement as _, Pixels, RenderOnce, SharedString,
     StyleRefinement, Styled, Window, div, px,
 };
-use theme::{AppTheme, TypographyRole};
+use rust_i18n::t;
+use theme::{AppTheme, StyleTokens, TypographyRole};
 
 use super::{link_button, scaled, typography};
 
-const BAR_HEIGHT: f32 = 40.;
-
 type ClearHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+fn bar_height(style: &StyleTokens) -> Pixels {
+    style.space.control_height + style.font.size_lg
+}
 
 #[derive(IntoElement)]
 pub struct FilterBar {
@@ -22,7 +25,7 @@ pub struct FilterBar {
     sort: Option<AnyElement>,
     view: Option<AnyElement>,
     tags: Vec<Tag>,
-    clear: Option<(SharedString, ClearHandler)>,
+    clear: Option<ClearHandler>,
     style: StyleRefinement,
 }
 
@@ -63,11 +66,10 @@ impl FilterBar {
     pub fn active_tags(
         mut self,
         tags: Vec<Tag>,
-        clear_label: impl Into<SharedString>,
         on_clear: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.tags = tags;
-        self.clear = Some((clear_label.into(), Box::new(on_clear)));
+        self.clear = Some(Box::new(on_clear));
         self
     }
 }
@@ -87,7 +89,7 @@ impl RenderOnce for FilterBar {
         let row = h_flex()
             .w_full()
             .min_w_0()
-            .h(px(BAR_HEIGHT))
+            .h(scaled(bar_height(style), cx))
             .items_center()
             .justify_between()
             .gap(scaled(style.space.section_gap, cx))
@@ -125,10 +127,10 @@ impl RenderOnce for FilterBar {
                         .items_center()
                         .gap_2()
                         .children(self.tags)
-                        .when_some(self.clear, |tags, (label, handler)| {
+                        .when_some(self.clear, |tags, handler| {
                             tags.child(
                                 link_button(clear_id, true, cx)
-                                    .label(label)
+                                    .label(t!("design.filter.clear_all"))
                                     .on_click(handler),
                             )
                         }),
@@ -141,8 +143,8 @@ impl RenderOnce for FilterBar {
 #[derive(IntoElement)]
 pub struct SelectionBar {
     id: SharedString,
-    count_label: SharedString,
-    clear: Option<(SharedString, ClearHandler)>,
+    count: usize,
+    clear: Option<ClearHandler>,
     actions: Option<AnyElement>,
     danger: Option<AnyElement>,
     style: StyleRefinement,
@@ -152,7 +154,7 @@ impl SelectionBar {
     pub fn new(id: impl Into<SharedString>, count: usize) -> Self {
         Self {
             id: id.into(),
-            count_label: SharedString::from(count.to_string()),
+            count,
             clear: None,
             actions: None,
             danger: None,
@@ -160,17 +162,11 @@ impl SelectionBar {
         }
     }
 
-    pub fn count_label(mut self, label: impl Into<SharedString>) -> Self {
-        self.count_label = label.into();
-        self
-    }
-
     pub fn on_clear(
         mut self,
-        clear_label: impl Into<SharedString>,
         on_clear: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.clear = Some((clear_label.into(), Box::new(on_clear)));
+        self.clear = Some(Box::new(on_clear));
         self
     }
 
@@ -198,11 +194,10 @@ impl RenderOnce for SelectionBar {
         let size = style.default_size;
         let gap = scaled(style.space.control_gap, cx);
         let clear_id = format!("{}-deselect", self.id);
-        let count_label = self.count_label;
         h_flex()
             .w_full()
             .min_w_0()
-            .h(px(BAR_HEIGHT))
+            .h(scaled(bar_height(style), cx))
             .items_center()
             .justify_between()
             .gap(scaled(style.space.section_gap, cx))
@@ -215,12 +210,12 @@ impl RenderOnce for SelectionBar {
                     .child(
                         typography(div(), TypographyRole::Control, size, cx)
                             .text_color(theme.colors.text.primary)
-                            .child(count_label),
+                            .child(t!("design.selection.count", count = self.count).into_owned()),
                     )
-                    .when_some(self.clear, |left, (label, handler)| {
+                    .when_some(self.clear, |left, handler| {
                         left.child(
                             link_button(clear_id, true, cx)
-                                .label(label)
+                                .label(t!("design.selection.deselect"))
                                 .on_click(handler),
                         )
                     }),
@@ -234,5 +229,24 @@ impl RenderOnce for SelectionBar {
                     .when_some(self.danger, |right, danger| right.child(danger)),
             )
             .refine_style(&self.style)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use theme::{StyleTheme, StyleTokens};
+
+    use super::bar_height;
+
+    #[test]
+    fn the_bar_height_follows_the_control_height_and_type_size() {
+        assert_eq!(
+            f32::from(bar_height(StyleTokens::for_style(StyleTheme::Precision))),
+            40.
+        );
+        assert_eq!(
+            f32::from(bar_height(StyleTokens::for_style(StyleTheme::Tactile))),
+            48.
+        );
     }
 }

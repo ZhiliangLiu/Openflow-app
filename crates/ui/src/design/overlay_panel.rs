@@ -1,18 +1,30 @@
+use std::rc::Rc;
+
+use gpui_kit::base::motion::Presence;
 use gpui_kit::base::{FocusTrapElement as _, Side, StyledExt as _};
+use gpui_kit::component::h_flex;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
-    ParentElement as _, Pixels, RenderOnce, SharedString, StyleRefinement, Styled, Window, px,
-    v_flex,
+    AnyElement, App, Bounds, Element, ElementId, FocusHandle, GlobalElementId, InspectorElementId,
+    InteractiveElement as _, IntoElement, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent,
+    ParentElement as _, Pixels, Position, RenderOnce, SharedString, Style, StyleRefinement, Styled,
+    Window, div, px, relative, v_flex,
 };
+use rust_i18n::t;
 use theme::{AppTheme, Elevation};
 
-type DismissHandler = Box<dyn Fn(&mut Window, &mut App)>;
+use super::icon_button;
+use super::icons::{Concept, concept};
+use crate::motion::{MotionChannel, MotionDuration, MotionEasing, transition_policy};
+
+type DismissHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
 #[derive(IntoElement)]
 pub struct OverlayPanel {
     id: SharedString,
     side: Side,
     width: Pixels,
+    present: bool,
     focus: Option<FocusHandle>,
     restore: Option<FocusHandle>,
     on_dismiss: Option<DismissHandler>,
@@ -26,6 +38,7 @@ impl OverlayPanel {
             id: id.into(),
             side,
             width: px(300.),
+            present: true,
             focus: None,
             restore: None,
             on_dismiss: None,
@@ -36,6 +49,11 @@ impl OverlayPanel {
 
     pub fn width(mut self, width: impl Into<Pixels>) -> Self {
         self.width = width.into();
+        self
+    }
+
+    pub fn present(mut self, present: bool) -> Self {
+        self.present = present;
         self
     }
 
@@ -50,7 +68,7 @@ impl OverlayPanel {
     }
 
     pub fn on_dismiss(mut self, handler: impl Fn(&mut Window, &mut App) + 'static) -> Self {
-        self.on_dismiss = Some(Box::new(handler));
+        self.on_dismiss = Some(Rc::new(handler));
         self
     }
 }
@@ -61,14 +79,47 @@ impl Styled for OverlayPanel {
     }
 }
 
+fn dismiss(
+    handler: Option<&DismissHandler>,
+    restore: Option<&FocusHandle>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if let Some(handler) = handler {
+        handler(window, cx);
+    }
+    if let Some(restore) = restore {
+        restore.focus(window, cx);
+    }
+}
+
 impl RenderOnce for OverlayPanel {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.global::<AppTheme>();
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = self.id;
         let side = self.side;
         let focus = self.focus;
         let restore = self.restore;
         let on_dismiss = self.on_dismiss;
+        let sample = Presence::new(("overlay-panel", id.clone()), self.present)
+            .transition(transition_policy(
+                MotionDuration::Normal,
+                MotionEasing::Enter,
+                MotionChannel::Spatial,
+                cx,
+            ))
+            .sample(window, cx);
+        if !sample.should_render() {
+            return div().id(id).into_any_element();
+        }
+        let theme = cx.global::<AppTheme>();
+        let progress = sample.progress.clamp(0., 1.);
+        let offset = theme.style.motion.distance_medium * (1. - progress);
+        let key_dismiss = on_dismiss.clone();
+        let key_restore = restore.clone();
+        let click_dismiss = on_dismiss.clone();
+        let click_restore = restore.clone();
+        let close_dismiss = on_dismiss.clone();
+        let close_restore = restore.clone();
         let mut panel = v_flex()
             .id(id.clone())
             .absolute()
@@ -81,24 +132,44 @@ impl RenderOnce for OverlayPanel {
             .shadow(theme.floating_shadow(Elevation::Popover))
             .p(theme.style.space.panel_padding)
             .gap(theme.style.space.section_gap)
+            .opacity(progress)
+            .when_some(on_dismiss.as_ref(), |panel, _| {
+                panel.child(
+                    h_flex().w_full().justify_end().child(
+                        icon_button(
+                            format!("{id}-close"),
+                            concept(Concept::Close),
+                            t!("design.overlay.close"),
+                            true,
+                            cx,
+                        )
+                        .on_click(move |_, window, cx| {
+                            dismiss(close_dismiss.as_ref(), close_restore.as_ref(), window, cx);
+                        }),
+                    ),
+                )
+            })
             .on_key_down(
                 move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
                     if event.keystroke.key != "escape" {
                         return;
                     }
                     cx.stop_propagation();
-                    if let Some(handler) = &on_dismiss {
-                        handler(window, cx);
-                    }
-                    if let Some(restore) = &restore {
-                        restore.focus(window, cx);
-                    }
+                    dismiss(key_dismiss.as_ref(), key_restore.as_ref(), window, cx);
                 },
             )
-            .children(self.children);
+            .children(self.children)
+            .child(PanelDismissArea {
+                handler: click_dismiss,
+                restore: click_restore,
+            });
         panel = match side {
-            Side::Left => panel.left_0().border_r(theme.style.border.width),
-            Side::Right => panel.right_0().border_l(theme.style.border.width),
+            Side::Left => panel
+                .left(px(-f32::from(offset)))
+                .border_r(theme.style.border.width),
+            Side::Right => panel
+                .right(px(-f32::from(offset)))
+                .border_l(theme.style.border.width),
         };
         let panel = panel.refine_style(&self.style);
         match focus {
@@ -108,6 +179,77 @@ impl RenderOnce for OverlayPanel {
                 .into_any_element(),
             None => panel.into_any_element(),
         }
+    }
+}
+
+struct PanelDismissArea {
+    handler: Option<DismissHandler>,
+    restore: Option<FocusHandle>,
+}
+
+impl Element for PanelDismissArea {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let mut style = Style::default();
+        style.position = Position::Absolute;
+        style.inset.top = px(0.).into();
+        style.inset.left = px(0.).into();
+        style.size.width = relative(1.).into();
+        style.size.height = relative(1.).into();
+        (window.request_layout(style, None, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        _: &mut Window,
+        _: &mut App,
+    ) -> Self::PrepaintState {
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut Self::RequestLayoutState,
+        _: &mut Self::PrepaintState,
+        window: &mut Window,
+        _: &mut App,
+    ) {
+        let handler = self.handler.clone();
+        let restore = self.restore.clone();
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx: &mut App| {
+            if !phase.bubble()
+                || event.button != MouseButton::Left
+                || bounds.contains(&event.position)
+            {
+                return;
+            }
+            if handler.is_none() && restore.is_none() {
+                return;
+            }
+            dismiss(handler.as_ref(), restore.as_ref(), window, cx);
+        });
     }
 }
 
@@ -123,7 +265,7 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         AppContext as _, Context, FocusHandle, IntoElement, ParentElement as _, Render,
-        Styled as _, TestAppContext, Window, div, px,
+        Styled as _, TestAppContext, VisualTestContext, Window, div, px,
     };
     use theme::{ThemePreference, ThemeRegistry};
 
@@ -169,8 +311,14 @@ mod tests {
         );
     }
 
-    #[gpui_kit::test]
-    fn overlay_panel_traps_focus_and_restores_it_on_escape(cx: &mut TestAppContext) {
+    fn open_panel<'a>(
+        cx: &'a mut TestAppContext,
+    ) -> (
+        &'a mut VisualTestContext,
+        Rc<Cell<usize>>,
+        FocusHandle,
+        FocusHandle,
+    ) {
         cx.update(install_theme);
         let dismissed = Rc::new(Cell::new(0));
         let trigger = cx.update(|cx| cx.focus_handle());
@@ -188,6 +336,12 @@ mod tests {
                 Root::new(view, window, cx)
             }
         });
+        (window, dismissed, trigger, panel)
+    }
+
+    #[gpui_kit::test]
+    fn overlay_panel_traps_focus_and_restores_it_on_escape(cx: &mut TestAppContext) {
+        let (window, dismissed, trigger, panel) = open_panel(cx);
         window.update(|window, cx| {
             window.render_frame(cx);
             trigger.focus(window, cx);
@@ -196,6 +350,23 @@ mod tests {
             window.press("tab", cx);
             assert!(panel.contains_focused(window, cx));
             window.press("escape", cx);
+            assert!(trigger.is_focused(window));
+        });
+        assert_eq!(dismissed.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn overlay_panel_dismisses_on_an_outside_click(cx: &mut TestAppContext) {
+        let (window, dismissed, trigger, _) = open_panel(cx);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            trigger.focus(window, cx);
+            window.click("details", cx);
+        });
+        assert_eq!(dismissed.get(), 0);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.click("overlay-trigger", cx);
             assert!(trigger.is_focused(window));
         });
         assert_eq!(dismissed.get(), 1);

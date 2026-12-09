@@ -4,9 +4,9 @@ use std::collections::HashMap;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, Bounds, Element, ElementId, GlobalElementId, Hsla, InspectorElementId,
-    InteractiveElement as _, IntoElement, LayoutId, ParentElement as _, Pixels, RenderOnce,
-    ScrollHandle, SharedString, StatefulInteractiveElement as _, Style, Styled, Window, div, fill,
-    px, relative, v_flex,
+    InteractiveElement as _, IntoElement, LayoutId, ParentElement as _, Pixels, Position,
+    RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _, Style, Styled, Window,
+    div, fill, px, relative, v_flex,
 };
 use theme::AppTheme;
 
@@ -26,6 +26,9 @@ fn scroll_handle(key: &SharedString) -> ScrollHandle {
     })
 }
 
+fn is_scrolled(handle: &ScrollHandle) -> bool {
+    f32::from(handle.offset().y) < 0.
+}
 #[derive(IntoElement)]
 pub struct ScrollRegion {
     id: SharedString,
@@ -85,17 +88,11 @@ impl RenderOnce for ScrollRegion {
         let edge_id = self
             .header_edge
             .then(|| ElementId::from(format!("{id}-header-edge")));
+        let hairline = theme.style.border.width;
         v_flex()
             .relative()
             .size_full()
             .min_h_0()
-            .when_some(edge_id, |region, edge_id| {
-                region.child(ScrollEdge {
-                    id: edge_id,
-                    handle: handle.clone(),
-                    color: theme.border_hairline(),
-                })
-            })
             .child(
                 div()
                     .id(id)
@@ -114,12 +111,21 @@ impl RenderOnce for ScrollRegion {
                         .bg(theme.colors.border.subtle),
                 )
             })
+            .when_some(edge_id, |region, edge_id| {
+                region.child(ScrollEdge {
+                    id: edge_id,
+                    handle: handle.clone(),
+                    height: hairline,
+                    color: theme.border_hairline(),
+                })
+            })
     }
 }
 
 struct ScrollEdge {
     id: ElementId,
     handle: ScrollHandle,
+    height: Pixels,
     color: Hsla,
 }
 
@@ -143,8 +149,11 @@ impl Element for ScrollEdge {
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let mut style = Style::default();
+        style.position = Position::Absolute;
+        style.inset.top = px(0.).into();
+        style.inset.left = px(0.).into();
         style.size.width = relative(1.).into();
-        style.size.height = px(1.).into();
+        style.size.height = self.height.into();
         (window.request_layout(style, None, cx), ())
     }
 
@@ -169,7 +178,7 @@ impl Element for ScrollEdge {
         window: &mut Window,
         _: &mut App,
     ) {
-        if f32::from(self.handle.offset().y) < 0. {
+        if is_scrolled(&self.handle) {
             window.paint_quad(fill(bounds, self.color));
         }
     }
@@ -179,7 +188,7 @@ impl Element for ScrollEdge {
 mod tests {
     use gpui_kit::{SharedString, point, px};
 
-    use super::scroll_handle;
+    use super::{is_scrolled, scroll_handle};
 
     #[test]
     fn scroll_handle_is_shared_per_restore_key() {
@@ -196,5 +205,15 @@ mod tests {
         scroll_handle(&scrolled).set_offset(point(px(0.), px(-80.)));
         let fresh = SharedString::from("scroll-region-fresh-key");
         assert_eq!(scroll_handle(&fresh).offset(), point(px(0.), px(0.)));
+    }
+
+    #[test]
+    fn a_region_reports_a_hairline_only_after_it_scrolls() {
+        let key = SharedString::from("scroll-region-edge-key");
+        let handle = scroll_handle(&key);
+        handle.set_offset(point(px(0.), px(0.)));
+        assert!(!is_scrolled(&handle));
+        handle.set_offset(point(px(0.), px(-8.)));
+        assert!(is_scrolled(&handle));
     }
 }

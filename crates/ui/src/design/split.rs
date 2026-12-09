@@ -16,6 +16,8 @@ use theme::AppTheme;
 
 type PersistHandler = dyn Fn(&[Pixels], &mut App);
 
+const PERSIST_DEBOUNCE: Duration = Duration::from_millis(500);
+
 pub struct SplitPanel {
     key: SharedString,
     side: Side,
@@ -166,7 +168,6 @@ impl RenderOnce for AppSplit {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<AppTheme>();
         let panel_gap = theme.style.space.panel_gap;
-        let delay = theme.style.motion.fast * 5;
         let available = self.available.unwrap_or(match self.axis {
             Axis::Horizontal => window.viewport_size().width,
             Axis::Vertical => window.viewport_size().height,
@@ -174,11 +175,6 @@ impl RenderOnce for AppSplit {
         let center_min = self.main.as_ref().map_or(Pixels::ZERO, |main| main.0);
         let fits: Vec<PanelFit> = self.panels.iter().map(SplitPanel::fit).collect();
         let widths = fit_panels(f32::from(available), f32::from(center_min), &fits);
-        let defaults: Vec<Option<f32>> = self
-            .panels
-            .iter()
-            .map(|panel| panel.default.map(f32::from))
-            .collect();
         let axis = self.axis;
         let mut panels = self.panels;
         let main = self.main;
@@ -194,8 +190,10 @@ impl RenderOnce for AppSplit {
             .filter(|(_, panel)| panel.side.is_right())
             .map(|(index, _)| index)
             .collect();
+        let mut defaults: Vec<Option<f32>> = Vec::with_capacity(panels.len() + 1);
         let mut kit_panels: Vec<ResizablePanel> = Vec::with_capacity(panels.len() + 1);
         for index in leading {
+            defaults.push(panels[index].default.map(f32::from));
             let width = widths.get(index).copied().flatten().map(px);
             let mut kit = kit_panel(&mut panels[index], width);
             kit = match axis {
@@ -204,12 +202,14 @@ impl RenderOnce for AppSplit {
             };
             kit_panels.push(kit);
         }
+        defaults.push(None);
         kit_panels.push(
             resizable_panel()
                 .size_range(center_min..Pixels::MAX)
                 .child(main.map_or_else(|| div().into_any_element(), |main| main.1)),
         );
         for index in trailing {
+            defaults.push(panels[index].default.map(f32::from));
             let width = widths.get(index).copied().flatten().map(px);
             let mut kit = kit_panel(&mut panels[index], width);
             kit = match axis {
@@ -228,7 +228,7 @@ impl RenderOnce for AppSplit {
         .children(kit_panels)
         .on_resize(move |state: &Entity<ResizableState>, _window, cx| {
             if let Some(persist) = persist.clone() {
-                schedule_persist(state.clone(), persist, delay, cx);
+                schedule_persist(state.clone(), persist, PERSIST_DEBOUNCE, cx);
             }
         });
 
@@ -237,7 +237,7 @@ impl RenderOnce for AppSplit {
             state: self.state.clone(),
             defaults,
             persist: self.persist,
-            delay,
+            delay: PERSIST_DEBOUNCE,
         };
 
         div()
@@ -286,6 +286,9 @@ fn divider_index(
     sizes: &[Pixels],
     position: Point<Pixels>,
 ) -> Option<usize> {
+    if !bounds.contains(&position) {
+        return None;
+    }
     let visible: Vec<usize> = sizes
         .iter()
         .enumerate()
@@ -307,6 +310,17 @@ fn divider_index(
         }
     }
     None
+}
+
+fn reset_target(defaults: &[Option<f32>], divider: usize) -> Option<(usize, f32)> {
+    if let Some(width) = defaults.get(divider).copied().flatten() {
+        return Some((divider, width));
+    }
+    defaults
+        .get(divider + 1)
+        .copied()
+        .flatten()
+        .map(|width| (divider + 1, width))
 }
 
 fn fit_panels(available: f32, center_min: f32, panels: &[PanelFit]) -> Vec<Option<f32>> {
@@ -406,15 +420,10 @@ impl Element for SplitObserver {
                 return;
             }
             let sizes = state.read(cx).sizes().clone();
-            let Some(index) = divider_index(axis, bounds, &sizes, event.position) else {
+            let Some(divider) = divider_index(axis, bounds, &sizes, event.position) else {
                 return;
             };
-            let default = defaults
-                .get(index)
-                .copied()
-                .flatten()
-                .or_else(|| defaults.get(index + 1).copied().flatten());
-            let Some(default) = default else {
+            let Some((index, default)) = reset_target(&defaults, divider) else {
                 return;
             };
             state.update(cx, |state, cx| {
@@ -439,7 +448,7 @@ mod tests {
     use gpui_kit::{App, AppContext as _, Axis, Bounds, Pixels, TestAppContext, point, px, size};
     use theme::{ThemePreference, ThemeRegistry};
 
-    use super::{PanelFit, divider_index, fit_panels, schedule_persist};
+    use super::{PanelFit, divider_index, fit_panels, reset_target, schedule_persist};
 
     fn side(default: f32, min: f32, max: f32, priority: u8, collapsed: bool) -> PanelFit {
         PanelFit {
@@ -531,6 +540,28 @@ mod tests {
             ),
             Some(0)
         );
+        assert_eq!(
+            divider_index(Axis::Horizontal, bounds, &sizes, point(px(232.), px(-40.))),
+            None
+        );
+        assert_eq!(
+            divider_index(Axis::Horizontal, bounds, &sizes, point(px(1232.), px(300.))),
+            None
+        );
+    }
+
+    #[test]
+    fn a_double_click_restores_the_panel_that_owns_the_divider() {
+        let defaults = [Some(232.), None, Some(400.)];
+        assert_eq!(reset_target(&defaults, 0), Some((0, 232.)));
+        assert_eq!(reset_target(&defaults, 1), Some((2, 400.)));
+        assert_eq!(reset_target(&defaults, 2), Some((2, 400.)));
+    }
+
+    #[test]
+    fn a_divider_without_a_default_has_nothing_to_restore() {
+        assert_eq!(reset_target(&[None, None], 0), None);
+        assert_eq!(reset_target(&[], 0), None);
     }
 
     #[gpui_kit::test]

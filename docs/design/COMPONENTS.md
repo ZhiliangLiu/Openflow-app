@@ -209,7 +209,7 @@ Each component lists the tokens it reads, its states and motion, and the existin
 | Item | Content |
 | --- | --- |
 | Purpose | Side panels manually opened under Compact after being collapsed to yield, and the asset details column |
-| API | `OverlayPanel::new(id, side: Side).width(px).on_dismiss(…).child(…)` |
+| API | `OverlayPanel::new(id, side: Side).width(px).present(bool).on_dismiss(…).child(…)` |
 | Tokens | `surface.panel`, `Elevation::Popover`, `floating_shadow()`; enter/exit `motion.normal` with `distance_medium` displacement along the side |
 | Rules | Does not push the main area; Esc or clicking the main area dismisses; focus enters the panel and returns to the trigger after dismissal |
 
