@@ -1,10 +1,8 @@
-use std::rc::Rc;
-
 use gpui_kit::base::{Disableable, Selectable, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, BoxShadow, ClickEvent, ElementId, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, RenderOnce, StatefulInteractiveElement as _, StyleRefinement,
+    ParentElement as _, Pixels, RenderOnce, Role, StatefulInteractiveElement as _, StyleRefinement,
     Styled, Window, div,
 };
 use theme::{AppTheme, Elevation, FocusRingPlacement, Interaction};
@@ -92,13 +90,13 @@ impl RenderOnce for Surface {
             .rounded(surface.radius)
             .border(surface.border)
             .border_color(surface.border_color)
-            .when(!surface.shadow.is_empty(), |element| {
-                element.shadow(surface.shadow)
-            })
+            .shadow(surface.shadow)
             .children(self.children)
-            .refine_style(&self.style)
+            .refine_style(&layout_style(self.style))
     }
 }
+
+type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
 pub struct InteractiveSurface {
@@ -107,7 +105,7 @@ pub struct InteractiveSurface {
     padding: Option<Pixels>,
     selected: bool,
     disabled: bool,
-    on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+    on_click: Option<ClickHandler>,
     style: StyleRefinement,
     children: Vec<AnyElement>,
 }
@@ -117,7 +115,7 @@ impl InteractiveSurface {
         mut self,
         handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.on_click = Some(Rc::new(handler));
+        self.on_click = Some(Box::new(handler));
         self
     }
 }
@@ -153,7 +151,7 @@ impl ParentElement for InteractiveSurface {
 }
 
 impl RenderOnce for InteractiveSurface {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<AppTheme>();
         let surface = surface_styles(theme, self.variant);
         let selected = self.selected;
@@ -176,8 +174,10 @@ impl RenderOnce for InteractiveSurface {
             surface.border_color
         };
         let enabled = !self.disabled;
+        let clickable = self.on_click.is_some();
         div()
             .id(self.id)
+            .cursor_default()
             .flex()
             .flex_col()
             .p(self.padding.unwrap_or(theme.style.space.panel_padding))
@@ -185,28 +185,48 @@ impl RenderOnce for InteractiveSurface {
             .rounded(surface.radius)
             .border(border_width)
             .border_color(border_color)
-            .when(!surface.shadow.is_empty(), |element| {
-                element.shadow(surface.shadow)
-            })
-            .when(enabled, |element| {
+            .shadow(surface.shadow)
+            .when(enabled && clickable, |element| {
                 element
+                    .role(Role::Button)
                     .tab_index(0)
-                    .focus_visible(move |style| style.shadow(focus_ring.clone()))
-                    .hover(move |style| {
-                        style
-                            .border_color(hover_border)
-                            .shadow(hover_shadow.clone())
+                    .focus_visible(move |style| style.shadow(focus_ring))
+                    .when(!window.last_input_was_keyboard(), |element| {
+                        element.hover(move |style| {
+                            style.border_color(hover_border).shadow(hover_shadow)
+                        })
                     })
                     .active(move |style| style.bg(pressed))
             })
             .when_some(self.on_click.filter(|_| enabled), |element, handler| {
-                element.on_click(move |event, window, cx| handler(event, window, cx))
+                element.on_click(handler)
             })
             .when(!enabled, |element| {
                 element.opacity(theme.style.disabled_opacity())
             })
             .children(self.children)
-            .refine_style(&self.style)
+            .refine_style(&layout_style(self.style))
+    }
+}
+
+pub(super) fn layout_style(style: StyleRefinement) -> StyleRefinement {
+    StyleRefinement {
+        size: style.size,
+        min_size: style.min_size,
+        max_size: style.max_size,
+        aspect_ratio: style.aspect_ratio,
+        margin: style.margin,
+        align_items: style.align_items,
+        align_self: style.align_self,
+        align_content: style.align_content,
+        justify_content: style.justify_content,
+        gap: style.gap,
+        flex_direction: style.flex_direction,
+        flex_wrap: style.flex_wrap,
+        flex_basis: style.flex_basis,
+        flex_grow: style.flex_grow,
+        flex_shrink: style.flex_shrink,
+        ..StyleRefinement::default()
     }
 }
 

@@ -4,20 +4,24 @@ use std::time::Duration;
 
 use gpui_kit::base::{
     Root, RootPlugin, Toast as BaseToast, ToastManager, ToastMotion, ToastOptions, ToastStack,
-    ToastStackState, ToastTransitionStatus, active_focus_trap, h_flex, v_flex,
+    ToastStackState, ToastTransitionStatus, active_focus_trap, h_flex, motion::TransitionState,
+    v_flex,
 };
-use gpui_kit::component::{Icon, IconName, Sizable as _, Size, WindowExt as _};
+use gpui_kit::component::{Icon, Sizable as _, Size, WindowExt as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, Context, ElementId, FocusHandle,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Window, deferred, div,
+    Anchor, AnyElement, App, ClickEvent, Context, ElementId, FocusHandle, InteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, Render, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, deferred, div,
 };
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
+use super::icons::{Concept, concept, status};
+use super::status::StatusTone;
 use super::surface::{Surface, SurfaceVariant};
 use super::{action_button, icon_button, typography};
+use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
 
 const INFO_TIMEOUT: Duration = Duration::from_secs(5);
 const ERROR_TIMEOUT: Duration = Duration::from_secs(8);
@@ -143,6 +147,7 @@ struct ToastEntry {
     element_id: ElementId,
     focus: FocusHandle,
     trigger: Option<FocusHandle>,
+    fade: TransitionState<f32>,
 }
 
 pub(crate) struct ToastLayer {
@@ -162,9 +167,7 @@ impl ToastLayer {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let handle = window.window_handle();
         let layer = cx.weak_entity();
-        let motion = cx
-            .try_global::<AppTheme>()
-            .map_or_else(ToastMotion::sonner, toast_motion);
+        let motion = toast_motion(cx.global::<AppTheme>());
         let escape = App::observe_keystrokes(cx, move |event, window, cx| {
             if window.window_handle() == handle
                 && event.action.is_none()
@@ -211,6 +214,21 @@ impl ToastLayer {
             },
         );
         let timeout = toast.timeout();
+        if self.entries.is_empty() {
+            self.entries = ToastManager::new(toast_motion(cx.global::<AppTheme>()));
+        }
+        let fade = TransitionState::default();
+        fade.sample(
+            0.,
+            motion::transition_policy(
+                MotionDuration::Instant,
+                MotionEasing::Linear,
+                MotionChannel::Opacity,
+                cx,
+            ),
+            window,
+            cx,
+        );
         self.entries.push(
             id,
             ToastEntry {
@@ -218,6 +236,7 @@ impl ToastLayer {
                 element_id,
                 focus,
                 trigger,
+                fade,
             },
             ToastOptions { timeout },
             cx.background_executor().now(),
@@ -303,15 +322,18 @@ impl ToastLayer {
         id: &ToastId,
         entry: &ToastEntry,
         phase: ToastTransitionStatus,
-        cx: &Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.global::<AppTheme>();
-        let status = &theme.colors.status;
-        let (icon, color) = match entry.toast.status {
-            ToastStatus::Info => (IconName::Info, status.info),
-            ToastStatus::Success => (IconName::CircleCheck, status.success),
-            ToastStatus::Error => (IconName::CircleX, status.danger),
+        let tone = match entry.toast.status {
+            ToastStatus::Info => StatusTone::Info,
+            ToastStatus::Success => StatusTone::Success,
+            ToastStatus::Error => StatusTone::Danger,
         };
+        let color = tone.color(theme);
+        let icon = status(tone);
+        let metrics = theme.style.size_metrics(Size::Small);
         let closing = phase == ToastTransitionStatus::Ending;
         let close = {
             let id = id.clone();
@@ -329,21 +351,20 @@ impl ToastLayer {
             .items_start()
             .flex_1()
             .min_w_0()
-            .w_full()
-            .gap_2()
+            .gap(theme.style.space.control_gap)
             .px(theme.style.space.panel_padding)
             .py(theme.style.space.panel_padding)
             .child(
                 h_flex()
-                    .h_5()
+                    .h(metrics.button_height)
                     .flex_shrink_0()
-                    .child(Icon::new(icon).small().text_color(color)),
+                    .child(Icon::new(icon).with_size(metrics.icon).text_color(color)),
             )
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .gap_1()
+                    .gap(theme.style.space.control_gap)
                     .child(
                         typography(div(), TypographyRole::Control, Size::Small, cx)
                             .child(entry.toast.message.clone()),
@@ -354,6 +375,7 @@ impl ToastLayer {
                         body.child(
                             action_button("toast-action", !closing, cx)
                                 .outline()
+                                .cursor_default()
                                 .small()
                                 .self_start()
                                 .label(action.label.clone())
@@ -364,18 +386,19 @@ impl ToastLayer {
             .child(
                 icon_button(
                     "toast-close",
-                    IconName::Close,
+                    concept(Concept::Close),
                     t!("shell.action.close"),
                     !closing,
                     cx,
                 )
                 .xsmall()
+                .cursor_default()
                 .flex_shrink_0()
                 .on_click(close),
             )
             .on_aux_click(cx.listener({
                 let id = id.clone();
-                move |layer, event: &gpui_kit::ClickEvent, window, cx| {
+                move |layer, event: &ClickEvent, window, cx| {
                     if event.is_middle_click() {
                         layer.dismiss(&id, window, cx);
                     }
@@ -399,29 +422,20 @@ impl ToastLayer {
                     .child(card),
             );
 
-        if cx.reduce_motion() {
-            return card.into_any_element();
-        }
-
-        let motion = toast_motion(theme);
-        let duration = if closing {
-            motion.exit_duration
+        let (duration, easing) = if !window.is_window_active() {
+            (MotionDuration::Instant, MotionEasing::Linear)
+        } else if closing {
+            (MotionDuration::Fast, MotionEasing::Exit)
         } else {
-            motion.duration
+            (MotionDuration::Normal, MotionEasing::Enter)
         };
-        card.with_animation(
-            ("toast-fade", usize::from(closing)),
-            Animation::new(duration),
-            move |card, progress| {
-                let opacity = match phase {
-                    ToastTransitionStatus::Starting => progress,
-                    ToastTransitionStatus::Present => 1.,
-                    ToastTransitionStatus::Ending => 1. - progress,
-                };
-                card.opacity(opacity)
-            },
-        )
-        .into_any_element()
+        let opacity = entry.fade.sample(
+            if closing { 0. } else { 1. },
+            motion::transition_policy(duration, easing, MotionChannel::Opacity, cx),
+            window,
+            cx,
+        );
+        div().opacity(opacity.value).child(card).into_any_element()
     }
 }
 
@@ -449,17 +463,23 @@ impl Render for ToastLayer {
         let layout = theme.style.layout;
         let margin = layout.overlay_edge_margin;
         let visible = window.fully_visible_bounds();
-        let right_inset = window.viewport_size().width - visible.right();
+        let viewport = window.viewport_size();
+        let right_inset = viewport.width - visible.right();
+        let bottom_inset = viewport.height - visible.bottom();
         let width = layout
             .dialog_sm
             .min((visible.size.width - margin * 2.).max(Pixels::ZERO));
         let stack = self.entries.visible(TOAST_LIMIT).fold(
             ToastStack::new("toast-stack", self.stack.clone())
                 .focus_handle(self.focus.clone())
+                .placement(Anchor::BottomRight)
                 .motion(toast_motion(theme))
                 .w(width),
             |stack, (id, entry, phase)| {
-                stack.item(entry.element_id.clone(), Self::card(id, entry, phase, cx))
+                stack.item(
+                    entry.element_id.clone(),
+                    Self::card(id, entry, phase, window, cx),
+                )
             },
         );
 
@@ -468,7 +488,7 @@ impl Render for ToastLayer {
                 deferred(
                     div()
                         .absolute()
-                        .top(visible.origin.y + margin)
+                        .bottom(bottom_inset + margin)
                         .right(right_inset + margin)
                         .child(stack),
                 )
@@ -494,7 +514,6 @@ mod tests {
     };
     use theme::{ThemePreference, ThemeRegistry};
 
-    use super::{ERROR_TIMEOUT, INFO_TIMEOUT, UNDO_TIMEOUT};
     use super::{Toast, ToastLayer};
 
     struct Trigger(FocusHandle);
@@ -573,7 +592,7 @@ mod tests {
             cx.update(|cx| {
                 assert_eq!(
                     cx.debug_state()["windows"][0]["cursor_style"],
-                    "PointingHand",
+                    "Arrow",
                     "{control}"
                 );
             });
@@ -621,11 +640,11 @@ mod tests {
                 window.render_frame(cx);
                 let cards = window.find_all("toast-card");
                 assert_eq!(cards.len(), 2);
-                assert_eq!(cards.first().and_then(|card| card.label()), Some("Updated"));
                 assert_eq!(
-                    cards.last().and_then(|card| card.label()),
+                    cards.first().and_then(|card| card.label()),
                     Some("Temporary")
                 );
+                assert_eq!(cards.last().and_then(|card| card.label()), Some("Updated"));
             })
             .expect("verify stack order and replacement");
 
@@ -649,14 +668,20 @@ mod tests {
 
     #[test]
     fn toast_timeouts_follow_tone_and_action() {
-        assert_eq!(Toast::info("saved").timeout(), Some(INFO_TIMEOUT));
-        assert_eq!(Toast::success("saved").timeout(), Some(INFO_TIMEOUT));
-        assert_eq!(Toast::error("failed").timeout(), Some(ERROR_TIMEOUT));
+        assert_eq!(Toast::info("saved").timeout(), Some(Duration::from_secs(5)));
+        assert_eq!(
+            Toast::success("saved").timeout(),
+            Some(Duration::from_secs(5))
+        );
+        assert_eq!(
+            Toast::error("failed").timeout(),
+            Some(Duration::from_secs(8))
+        );
         assert_eq!(
             Toast::success("deleted")
                 .action("Undo", |_, _| {})
                 .timeout(),
-            Some(UNDO_TIMEOUT)
+            Some(Duration::from_secs(8))
         );
         assert_eq!(
             Toast::error("failed").action("Retry", |_, _| {}).timeout(),
@@ -693,7 +718,7 @@ mod tests {
             .expect("verify the paused timer");
 
         window
-            .update(cx, |window, cx| {
+            .update(cx, |_, window, cx| {
                 window.simulate_mouse_move(point(px(1.), px(1.)), cx);
                 window.render_frame(cx);
             })

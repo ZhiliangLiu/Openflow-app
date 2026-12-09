@@ -1,19 +1,17 @@
-use std::rc::Rc;
-use std::sync::Arc;
-
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::{Icon, IconName, Sizable as _};
+use gpui_kit::component::{Icon, Sizable as _, alert::Alert, button::Button};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, ElementId, IntoElement, ParentElement as _, RenderOnce, Role,
-    SharedString, StatefulInteractiveElement as _, Styled, Window, div, px,
+    App, ClickEvent, ElementId, InteractiveElement as _, IntoElement, ParentElement as _, Pixels,
+    RenderOnce, SharedString, Styled, Window, div, px,
 };
 use theme::{AppTheme, TypographyRole};
 
+use super::icons::{Concept, concept, status};
 use super::status::StatusTone;
 use super::{icon_button, typography};
 
-type CloseHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+type CloseHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
 pub struct InlineAlert {
@@ -22,7 +20,7 @@ pub struct InlineAlert {
     message: SharedString,
     title: Option<SharedString>,
     detail: Option<SharedString>,
-    action: Option<AnyElement>,
+    action: Option<Button>,
     dismissible: bool,
     on_close: Option<CloseHandler>,
 }
@@ -56,8 +54,8 @@ impl InlineAlert {
         self
     }
 
-    pub fn action(mut self, action: impl IntoElement) -> Self {
-        self.action = Some(action.into_any_element());
+    pub fn action(mut self, action: Button) -> Self {
+        self.action = Some(action);
         self
     }
 
@@ -70,7 +68,7 @@ impl InlineAlert {
         mut self,
         on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.on_close = Some(Rc::new(on_close));
+        self.on_close = Some(Box::new(on_close));
         self
     }
 }
@@ -81,32 +79,43 @@ impl RenderOnce for InlineAlert {
         let size = theme.style.default_size;
         let metrics = theme.style.size_metrics(size);
         let color = self.tone.color(theme);
-        let icon = match self.tone {
-            StatusTone::Neutral | StatusTone::Info => IconName::Info,
-            StatusTone::Success => IconName::CircleCheck,
-            StatusTone::Warning => IconName::TriangleAlert,
-            StatusTone::Danger => IconName::CircleX,
-            StatusTone::Running => IconName::LoaderCircle,
-        };
+        let alert = typography(
+            Alert::new("message", self.message)
+                .icon(
+                    Icon::new(status(self.tone))
+                        .with_size(metrics.icon)
+                        .text_color(color),
+                )
+                .when_some(self.title, |alert, title| alert.title(title)),
+            TypographyRole::Body,
+            size,
+            cx,
+        )
+        .min_w_0()
+        .p(Pixels::ZERO)
+        .border(Pixels::ZERO)
+        .rounded(Pixels::ZERO)
+        .bg(theme.colors.surface.panel)
+        .text_color(theme.colors.text.primary);
         let close = self
             .dismissible
             .then_some(self.on_close)
             .flatten()
             .map(|on_close| {
                 icon_button(
-                    ElementId::NamedChild(Arc::new(self.id.clone()), "close".into()),
-                    IconName::Close,
+                    "close",
+                    concept(Concept::Close),
                     rust_i18n::t!("shell.action.close"),
                     true,
                     cx,
                 )
                 .xsmall()
+                .cursor_default()
                 .flex_shrink_0()
-                .on_click(move |event, window, cx| on_close(event, window, cx))
+                .on_click(on_close)
             });
         h_flex()
             .id(self.id)
-            .role(Role::Alert)
             .w_full()
             .min_w_0()
             .items_start()
@@ -118,37 +127,20 @@ impl RenderOnce for InlineAlert {
             .border_l(px(3.))
             .border_color(color)
             .child(
-                div()
-                    .flex_shrink_0()
-                    .pt(theme.style.space.control_gap)
-                    .child(Icon::new(icon).with_size(metrics.icon).text_color(color)),
-            )
-            .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
                     .gap(theme.style.space.control_gap)
-                    .when_some(self.title, |body, title| {
-                        body.child(
-                            typography(div(), TypographyRole::FieldLabel, size, cx)
-                                .text_color(theme.colors.text.primary)
-                                .child(title),
-                        )
-                    })
-                    .child(
-                        typography(div(), TypographyRole::Body, size, cx)
-                            .text_color(theme.colors.text.primary)
-                            .child(self.message),
-                    )
+                    .child(alert)
                     .when_some(self.detail, |body, detail| {
                         body.child(
                             typography(div(), TypographyRole::Body, size, cx)
                                 .text_color(theme.colors.text.secondary)
-                                .child(SharedString::from(format!("\u{201c}{detail}\u{201d}"))),
+                                .child(format!("“{detail}”")),
                         )
                     }),
             )
-            .children(self.action)
+            .children(self.action.map(|action| action.cursor_default()))
             .children(close)
     }
 }

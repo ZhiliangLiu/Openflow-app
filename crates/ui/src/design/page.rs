@@ -1,6 +1,3 @@
-use std::rc::Rc;
-use std::sync::Arc;
-
 use gpui_kit::base::{StyledExt as _, h_flex, v_flex};
 use gpui_kit::component::{IconName, button::ButtonVariants as _};
 use gpui_kit::prelude::FluentBuilder;
@@ -11,8 +8,10 @@ use gpui_kit::{
 use theme::{AppTheme, TypographyRole};
 
 use super::action_button;
-use super::surface::{Surface, SurfaceVariant};
+use super::hero::HeroHeader;
+use super::surface::{Surface, SurfaceVariant, layout_style};
 use super::typography;
+use crate::layout::{HeightClass, WindowClass};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PageWidth {
@@ -34,7 +33,7 @@ impl PageWidth {
     }
 }
 
-type BackHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+type BackHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 #[derive(IntoElement)]
 pub struct PageScaffold {
@@ -46,7 +45,7 @@ pub struct PageScaffold {
     actions: Option<AnyElement>,
     toolbar: Option<AnyElement>,
     footer: Option<AnyElement>,
-    hero: Option<AnyElement>,
+    hero: Option<HeroHeader>,
     width: PageWidth,
     style: StyleRefinement,
     children: Vec<AnyElement>,
@@ -90,7 +89,7 @@ impl PageScaffold {
         label: impl Into<SharedString>,
         on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     ) -> Self {
-        self.back = Some((label.into(), Rc::new(on_click)));
+        self.back = Some((label.into(), Box::new(on_click)));
         self
     }
 
@@ -109,8 +108,8 @@ impl PageScaffold {
         self
     }
 
-    pub fn hero(mut self, hero: impl IntoElement) -> Self {
-        self.hero = Some(hero.into_any_element());
+    pub fn hero(mut self, hero: HeroHeader) -> Self {
+        self.hero = Some(hero);
         self
     }
 
@@ -119,63 +118,75 @@ impl PageScaffold {
         self
     }
 
-    fn header(&self, theme: &AppTheme, cx: &App) -> Option<AnyElement> {
-        if self.hero.is_some() || self.title.is_none() {
+    fn header(&mut self, theme: &AppTheme, cx: &App) -> Option<AnyElement> {
+        if self.hero.is_some() {
             return None;
         }
         let size = theme.style.default_size;
         let title = self
             .title
-            .clone()
+            .take()
             .map(|title| typography(div(), TypographyRole::PageTitle, size, cx).child(title));
-        let count = self.count.clone().map(|count| {
+        let count = self.count.take().map(|count| {
             typography(div(), TypographyRole::Metadata, size, cx)
                 .text_color(theme.colors.text.muted)
                 .child(count)
         });
-        let back = self.back.as_ref().map(|(label, handler)| {
-            let handler = handler.clone();
-            let id = ElementId::NamedChild(Arc::new(self.id.clone()), "back".into());
-            action_button(id, true, cx)
+        let back = self.back.take().map(|(label, handler)| {
+            action_button((self.id.clone(), "back"), true, cx)
                 .ghost()
+                .cursor_default()
                 .icon(IconName::ChevronLeft)
-                .label(label.clone())
-                .on_click(move |event, window, cx| handler(event, window, cx))
+                .label(label)
+                .on_click(handler)
         });
-        let description = self.description.clone().map(|description| {
+        let description = self.description.take().map(|description| {
             typography(div(), TypographyRole::Body, size, cx)
                 .max_w(theme.style.layout.reading_width)
                 .text_color(theme.colors.text.secondary)
                 .child(description)
         });
+        let actions = self.actions.take();
+        if title.is_none()
+            && count.is_none()
+            && back.is_none()
+            && description.is_none()
+            && actions.is_none()
+        {
+            return None;
+        }
         Some(
             v_flex()
                 .w_full()
                 .min_w_0()
                 .gap(theme.style.space.control_gap)
                 .children(back)
-                .child(
-                    h_flex()
-                        .items_center()
-                        .justify_between()
-                        .gap(theme.style.space.section_gap)
-                        .child(
+                .when(
+                    title.is_some() || count.is_some() || actions.is_some(),
+                    |header| {
+                        header.child(
                             h_flex()
                                 .items_center()
+                                .justify_between()
                                 .min_w_0()
-                                .gap(theme.style.space.control_gap)
-                                .children(title)
-                                .children(count),
+                                .gap(theme.style.space.section_gap)
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .min_w_0()
+                                        .gap(theme.style.space.control_gap)
+                                        .children(title.map(|title| title.min_w_0()))
+                                        .children(count.map(|count| count.flex_shrink_0())),
+                                )
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .flex_shrink_0()
+                                        .gap(theme.style.space.control_gap)
+                                        .children(actions),
+                                ),
                         )
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .flex_shrink_0()
-                                .gap(theme.style.space.control_gap)
-                                .when_some(self.actions.as_ref(), |row, actions| {
-                                    row.child(actions.clone())
-                                }),
-                        ),
+                    },
                 )
                 .children(description)
                 .into_any_element(),
@@ -196,20 +207,31 @@ impl ParentElement for PageScaffold {
 }
 
 impl RenderOnce for PageScaffold {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<AppTheme>();
         let layout = theme.style.layout;
+        let viewport = window.viewport_size();
+        let padding_top = match HeightClass::from_height(viewport.height) {
+            HeightClass::Short => layout.page_padding_top_compact,
+            HeightClass::Regular if self.hero.is_some() => layout.page_padding_top_hero,
+            HeightClass::Regular => layout.page_padding_top,
+        };
+        let padding_x = match WindowClass::from_width(viewport.width) {
+            WindowClass::Compact => layout.page_padding_x_compact,
+            WindowClass::Regular | WindowClass::Wide | WindowClass::Ultra => layout.page_padding_x,
+        };
         let max_width = self.width.max_width(theme);
         let header = self.header(theme, cx);
-        let hero = self.hero;
+        let hero = self.hero.map(IntoElement::into_any_element);
         let toolbar = self.toolbar;
         let footer = self.footer;
         let style = self.style;
         v_flex()
             .size_full()
-            .pt(layout.page_padding_top)
+            .pt(padding_top)
             .pb(layout.page_padding_bottom)
-            .px(layout.page_padding_x)
+            .px(padding_x)
+            .gap(layout.section_gap)
             .when_some(hero.or(header), |page, header| {
                 page.child(page_column(max_width, header))
             })
@@ -224,9 +246,10 @@ impl RenderOnce for PageScaffold {
                     .overflow_y_scroll()
                     .child(page_column(
                         max_width,
-                        div()
+                        v_flex()
                             .w_full()
                             .min_w_0()
+                            .gap(layout.section_gap)
                             .children(self.children)
                             .into_any_element(),
                     )),
@@ -234,7 +257,7 @@ impl RenderOnce for PageScaffold {
             .when_some(footer, |page, footer| {
                 page.child(page_column(max_width, footer))
             })
-            .refine_style(&style)
+            .refine_style(&layout_style(style))
     }
 }
 

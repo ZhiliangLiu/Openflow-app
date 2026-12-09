@@ -134,11 +134,6 @@ const ALLOW: &[Exception] = &[
         path: "src/design.rs",
         reason: "Hover and pressed styling for shared controls lives in the design module.",
     },
-    Exception {
-        check: CHECK_ICON_CONCEPT,
-        path: "src/design/inline_alert.rs",
-        reason: "The inline alert close button uses the Kit close icon until design::icons owns the shared concept map.",
-    },
 ];
 
 #[derive(Debug)]

@@ -1,7 +1,9 @@
+use std::time::Duration;
+
 use gpui_kit::base::h_flex;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Animation, AnimationExt as _, AnyElement, App, ElementId, Hsla, IntoElement,
+    Animation, AnimationExt as _, App, ElementId, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled,
     Window, div, px,
 };
@@ -32,6 +34,10 @@ impl StatusTone {
             Self::Running => theme.colors.accent.default,
         }
     }
+
+    fn pulse_duration(self, ambient_allowed: bool, slow: Duration) -> Option<Duration> {
+        (self == Self::Running && ambient_allowed).then_some(slow * 4)
+    }
 }
 
 #[derive(IntoElement)]
@@ -46,7 +52,7 @@ impl StatusDot {
 }
 
 impl RenderOnce for StatusDot {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<AppTheme>();
         let color = self.tone.color(theme);
         let dot = div()
@@ -54,13 +60,15 @@ impl RenderOnce for StatusDot {
             .flex_shrink_0()
             .rounded(theme.style.radius.full)
             .bg(color);
-        if self.tone != StatusTone::Running || !motion::allows_ambient(cx) {
+        let Some(duration) = self.tone.pulse_duration(
+            window.is_window_active() && motion::allows_ambient(cx),
+            theme.style.motion.slow,
+        ) else {
             return dot.into_any_element();
-        }
-        let motion = theme.style.motion;
+        };
         dot.with_animation(
-            ElementId::Name("status-running-dot".into()),
-            Animation::new(motion.slow * 4),
+            "status-running-dot",
+            Animation::new(duration),
             |dot, progress| {
                 let phase = (progress * 4.).fract();
                 let dip = (phase * std::f32::consts::PI).sin();
@@ -105,7 +113,7 @@ impl RenderOnce for StatusBadge {
         let theme = cx.global::<AppTheme>();
         let size = theme.style.default_size;
         let color = self.tone.color(theme);
-        let label: AnyElement = typography(
+        let label = typography(
             div(),
             match self.variant {
                 StatusBadgeVariant::Dot => TypographyRole::Caption,
@@ -116,11 +124,11 @@ impl RenderOnce for StatusBadge {
         )
         .text_color(match self.variant {
             StatusBadgeVariant::Dot => theme.colors.text.secondary,
-            StatusBadgeVariant::Soft => color,
+            StatusBadgeVariant::Soft => theme.colors.text.primary,
         })
-        .child(self.label.clone())
-        .into_any_element();
+        .child(self.label.clone());
         h_flex()
+            .id((ElementId::from("status-badge"), self.label.clone()))
             .role(Role::Status)
             .aria_label(self.label)
             .items_center()
@@ -141,6 +149,17 @@ impl RenderOnce for StatusBadge {
 mod tests {
     use super::StatusTone;
     use theme::{ThemePreference, ThemeRegistry};
+
+    #[test]
+    fn only_running_status_pulses_when_ambient_motion_is_allowed() {
+        let slow = theme::MotionTokens::default().slow;
+        assert_eq!(
+            StatusTone::Running.pulse_duration(true, slow),
+            Some(slow * 4)
+        );
+        assert_eq!(StatusTone::Running.pulse_duration(false, slow), None);
+        assert_eq!(StatusTone::Info.pulse_duration(true, slow), None);
+    }
 
     #[test]
     fn running_uses_the_accent_and_neutral_uses_muted_text() {
