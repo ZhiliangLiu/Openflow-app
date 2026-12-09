@@ -1,321 +1,321 @@
-# Openflow 媒体呈现
+# Openflow Media Presentation
 
-本文规定图片、视频、音频在 Openflow 中的呈现：缩略图与比例、各场景尺寸、视图与密度、加载、异常与 AI 生成状态、预览与查看器、视频与音频播放、元数据、选择、拖放、背景与色彩、性能。视觉令牌见 [设计语言](DESIGN_LANGUAGE.md)，查看器的页面构图见 [页面布局 · 全屏媒体查看](LAYOUT.md#g-全屏媒体查看)，按场景查找见 [设计文档索引](README.md)。
+This document specifies how images, video, and audio are presented in Openflow: thumbnails and aspect ratios, sizes for each scenario, views and density, loading, error and AI generation states, preview and viewer, video and audio playback, metadata, selection, drag and drop, background and color, and performance. Visual tokens are in [Design Language](DESIGN_LANGUAGE.md), the viewer's page composition in [Page Layout · Full-Screen Media Viewer](LAYOUT.md#g-全屏媒体查看), and scenario-based lookup in [the design documentation index](README.md).
 
-标记 **NEW** 的组件或令牌尚不存在，接口见 [组件接口 · 媒体](COMPONENTS.md#媒体)。
+Components or tokens marked **NEW** do not exist yet; interfaces are in [Component Interfaces · Media](COMPONENTS.md#媒体).
 
-## 现状与能力边界
+## Current State and Capability Boundaries
 
-### 代码已有
+### Existing in Code
 
-| 能力 | 位置 | 现状 |
+| Capability | Location | Current state |
 | --- | --- | --- |
-| 缩略图缓存 | `crates/ui/src/canvas/node_card.rs:41` `ThumbnailCache` | 后台解码（`:95`），LRU 64 项（`:20`），字节预算画布 256 MB（`canvas/panel.rs:71`）、素材 128 MB（`home/assets.rs:274`）；不可见的待解码任务在下一帧丢弃（`:126-131`）；失败键记录在 `failed` 中不重试 |
-| 缩略图解码 | `node_card.rs:595-619` | 最长边缩到 160 px（`THUMBNAIL_BUCKET_PX`，`:21`；素材页同值，`home/assets.rs:43`），直接生成 `RenderImage` |
-| 画布图像节点 | `node_card.rs:433-466` | 卡宽 220（13.75 rem）、图高 120（7.5 rem），`ObjectFit::Cover` |
-| 素材网格 | `home/assets.rs:36-38`、`:1102-1188` | 行高 174、最小卡宽 190、间距 8、图区 110 高 Cover；1–6 列；只有图片有缩略图，其他类型显示图标；预取上下各一屏（`:119-124`） |
-| 图片查看器 | `home/asset_viewer.rs` | Dialog 内，视口 50% × 55%（`:20-21`）；缩放 25%–800%，步长 1.25（`:22-24`）；←/→、Esc、+/−、0 键（`:94-125`）；拖拽平移；滚轮直接缩放（`:303-310`）；预解码前后各一张（`:127`）；首尾循环（`:65-83`） |
-| 视频 | `home/asset_viewer.rs:505-549` | 无播放，弹出 AlertDialog 提示不可预览并提供"在访达中显示" |
-| 音频 | — | 无播放、无波形 |
-| AI 附件 | `home/home.rs:37-38`、`:718-760` | 最多 20 个、单个 100 MB；以回形针 + 文件名的标签显示，没有缩略图 |
-| 生成状态 | `crates/app/src/media_generation.rs:40-48` | `Queued`、`Running`、`Succeeded`、`Failed`、`Cancelled`、`Interrupted`、`ResultUnknown` |
-| 素材类型 | `crates/app/src/contracts.rs:2023-2030` | `Directory`、`Image`、`Video`、`Audio`、`Document`、`Model3d`、`Other` |
+| Thumbnail cache | `crates/ui/src/canvas/node_card.rs:41` `ThumbnailCache` | Background decoding (`:95`), LRU 64 entries (`:20`), byte budget 256 MB for the canvas (`canvas/panel.rs:71`) and 128 MB for assets (`home/assets.rs:274`); invisible pending decode tasks are dropped on the next frame (`:126-131`); failed keys are recorded in `failed` and not retried |
+| Thumbnail decoding | `node_card.rs:595-619` | Longest side scaled to 160 px (`THUMBNAIL_BUCKET_PX`, `:21`; same value on the assets page, `home/assets.rs:43`), generating a `RenderImage` directly |
+| Canvas image node | `node_card.rs:433-466` | Card width 220 (13.75 rem), image height 120 (7.5 rem), `ObjectFit::Cover` |
+| Asset grid | `home/assets.rs:36-38`, `:1102-1188` | Row height 174, minimum card width 190, gap 8, image area 110 high Cover; 1–6 columns; only images have thumbnails, other types show icons; prefetch one screen above and below (`:119-124`) |
+| Image viewer | `home/asset_viewer.rs` | Inside a Dialog, viewport 50% × 55% (`:20-21`); zoom 25%–800%, step 1.25 (`:22-24`); ←/→, Esc, +/−, 0 keys (`:94-125`); drag to pan; wheel zooms directly (`:303-310`); predecodes one image before and after (`:127`); wraps at the ends (`:65-83`) |
+| Video | `home/asset_viewer.rs:505-549` | No playback; shows an AlertDialog saying it cannot be previewed and offers "Show in Finder" |
+| Audio | — | No playback, no waveform |
+| AI attachments | `home/home.rs:37-38`, `:718-760` | At most 20, 100 MB each; shown as a paperclip + file name chip, no thumbnail |
+| Generation states | `crates/app/src/media_generation.rs:40-48` | `Queued`, `Running`, `Succeeded`, `Failed`, `Cancelled`, `Interrupted`, `ResultUnknown` |
+| Asset types | `crates/app/src/contracts.rs:2023-2030` | `Directory`, `Image`, `Video`, `Audio`, `Document`, `Model3d`, `Other` |
 
-### GPUI 能力
+### GPUI Capabilities
 
-| 能力 | 依据 | 对设计的约束 |
+| Capability | Basis | Constraint on the design |
 | --- | --- | --- |
-| `img` 支持 avif、jpg、png、gif、webp、tiff、bmp、ico、hdr、exr、qoi、svg 等 | `gpui-pre-0.3.15/src/elements/img.rs:208-213` | 不支持的格式（PSD、HEIC、RAW）走"不支持"状态 |
-| `ObjectFit::{Fill, Contain, Cover, ScaleDown, None}`，全部居中对齐 | `style.rs:29-40`、`:42-110` | 没有焦点位置参数；需要按焦点裁切时，在解码阶段裁好再交给 `img` |
-| 加载与失败占位：`with_loading`（超过 200 ms 才显示）、`with_fallback` | `img.rs:28`、`:162`、`:169` | 自管缓存的缩略图不走这条路径，占位由 MediaFrame 自己画 |
-| GIF / 动图逐帧播放，减弱动效时停在首帧 | `img.rs:312-325` | 网格中的动图要显示首帧，须自行解码首帧 |
-| 解码时应用 EXIF 方向 | `platform.rs:3472-3478` | Openflow 自己的解码（`node_card.rs:596`、`asset_viewer.rs:201` 用 `image::open`）不应用方向，手机照片会横躺，须补上 |
-| 无颜色管理：解码为 RGBA，不读 ICC | `platform.rs:3462-3480` | 一律按 sRGB 显示；带其他配置文件的图片在信息中标注 |
-| 透明棋盘格背景 `checkerboard(color, size)` | `color.rs:841` | 透明区域直接用背景绘制，不需要位图 |
-| `surface()` 显示 `CVPixelBuffer`，仅 macOS / iOS | `elements/surface.rs:13-17`、`:36` | macOS 视频可零拷贝显示；其他平台需逐帧转 `RenderImage` |
-| 外部文件拖入 `drag_over::<ExternalPaths>` / `on_drop` | `home/home.rs:688-691`、`library/node-graph/src/element.rs:204` | 已用于首页与画布 |
-| 拖出到系统 `external_drag_payload` | `elements/div.rs:665`；macOS `gpui-pre-macos-0.3.15/src/window.rs:2416`、Wayland `gpui-pre-linux-0.3.15/src/linux/wayland/window.rs:2132` | Windows 与 X11 不支持拖出，需提供替代 |
-| 剪贴板图片 `ClipboardEntry::Image` | `platform.rs:3246` | 可复制、粘贴图片 |
-| 可变行高虚拟列表 `list` + `ListState` | `elements/list.rs:24`、`:313` | 等高行布局可以虚拟化 |
-| 虚线边框 `border_dashed` | `styled.rs:500` | 拖放目标、缺失文件 |
+| `img` supports avif, jpg, png, gif, webp, tiff, bmp, ico, hdr, exr, qoi, svg, etc. | `gpui-pre-0.3.15/src/elements/img.rs:208-213` | Unsupported formats (PSD, HEIC, RAW) go to the "unsupported" state |
+| `ObjectFit::{Fill, Contain, Cover, ScaleDown, None}`, all center-aligned | `style.rs:29-40`, `:42-110` | No focal point parameter; when focal cropping is needed, crop during decoding before handing the image to `img` |
+| Loading and failure placeholders: `with_loading` (shown only after 200 ms), `with_fallback` | `img.rs:28`, `:162`, `:169` | Thumbnails with self-managed caches do not go through this path; MediaFrame draws its own placeholder |
+| GIF / animated image frame-by-frame playback, stops on the first frame under reduced motion | `img.rs:312-325` | Animated images in the grid must show the first frame, so decode the first frame yourself |
+| EXIF orientation applied during decoding | `platform.rs:3472-3478` | Openflow's own decoding (`node_card.rs:596`, `asset_viewer.rs:201` use `image::open`) does not apply orientation, so phone photos lie sideways and this must be added |
+| No color management: decoded to RGBA, ICC not read | `platform.rs:3462-3480` | Always display as sRGB; images with other profiles are noted in the info |
+| Transparent checkerboard background `checkerboard(color, size)` | `color.rs:841` | Transparent areas are drawn directly with the background, no bitmap needed |
+| `surface()` shows `CVPixelBuffer`, macOS / iOS only | `elements/surface.rs:13-17`, `:36` | macOS video can display with zero copy; other platforms need per-frame conversion to `RenderImage` |
+| External file drag-in `drag_over::<ExternalPaths>` / `on_drop` | `home/home.rs:688-691`, `library/node-graph/src/element.rs:204` | Already used on home and canvas |
+| Drag-out to the system `external_drag_payload` | `elements/div.rs:665`; macOS `gpui-pre-macos-0.3.15/src/window.rs:2416`, Wayland `gpui-pre-linux-0.3.15/src/linux/wayland/window.rs:2132` | Windows and X11 do not support drag-out; provide an alternative |
+| Clipboard images `ClipboardEntry::Image` | `platform.rs:3246` | Images can be copied and pasted |
+| Variable row height virtual list `list` + `ListState` | `elements/list.rs:24`, `:313` | Equal-height row layouts can be virtualized |
+| Dashed borders `border_dashed` | `styled.rs:500` | Drop targets, missing files |
 
-视频与音频在应用内播放，各平台使用系统媒体栈，见 [播放后端](#播放后端)。
+Video and audio play in the app, with each platform using the system media stack; see [Playback Backends](#playback-backends).
 
-Kit 默认图标集只有 106 个（`gpui-kit-assets-0.12.0/default-icons.txt`），包含 `play`、`pause`、`circle-alert`、`triangle-alert`；媒体需要的 `image-off`、`film`、`music`、`audio-lines`、`volume-2`、`volume-x`、`repeat`、`sparkles` 在完整 Lucide 集里，按现有方式加入 `ExtraIcons`（`crates/ui/src/assets.rs:8`）。
+Kit's default icon set has only 106 icons (`gpui-kit-assets-0.12.0/default-icons.txt`), including `play`, `pause`, `circle-alert`, `triangle-alert`; the media icons needed here — `image-off`, `film`, `music`, `audio-lines`, `volume-2`, `volume-x`, `repeat`, `sparkles` — are in the full Lucide set and are added to `ExtraIcons` in the existing way (`crates/ui/src/assets.rs:8`).
 
-## 缩略图与比例
+## Thumbnails and Aspect Ratios
 
-规则一句话：**浏览用 Cover，判断用 Contain。**
+In one sentence: **Cover for browsing, Contain for judging.**
 
-| 场景 | 填充方式 | 理由 |
+| Scenario | Fill | Reason |
 | --- | --- | --- |
-| 网格浏览（素材、项目封面、选择器、附件） | Cover，统一框比例 | 规整的网格便于扫读；完整图在预览中看 |
-| 画布节点、检查器、详情栏、查看器、对比、生成结果 | Contain，保留原比例 | 创作者要判断构图，不能被裁掉 |
-| 列表行缩略图 | Cover 1:1 | 只做识别 |
+| Grid browsing (assets, project covers, pickers, attachments) | Cover, uniform frame ratio | A tidy grid is easy to scan; the full image is seen in preview |
+| Canvas nodes, inspector, details column, viewer, compare, generation results | Contain, keep original ratio | Creators need to judge composition, and it must not be cropped |
+| List row thumbnails | Cover 1:1 | Identification only |
 
-- **焦点位置**：默认居中裁切。生成结果若供应商返回主体框，或用户在详情中设置了焦点，解码时按焦点裁切后再交给 `img`（`ObjectFit` 只能居中，见上表）。焦点存为 0–1 的归一化坐标，随素材元数据保存。
-- **信箱区域**：Contain 留下的空白用中性媒体底色（[背景、透明与色彩](#背景透明与色彩)），不用 `surface.sunken`，避免带色相的配色染色。
-- **画布节点比例**：宽固定 220，图高 = clamp(220 ÷ 宽高比, 124, 293)，即 16:9 到 3:4 之间按原比例显示，超出范围的极端比例在该框内 Contain。节点高度随图片变化，端口位置随之计算。
-- **极端比例**（宽高比 > 3 或 < 1/3，例如长图、横幅）：网格中 Cover 后在右下角显示 `↔` 或 `↕` 小角标，提示图片被大幅裁切。
-- **方向**：所有自有解码路径先应用 EXIF 方向，再计算比例与裁切。
+- **Focal position**: center crop by default. If a generation result comes back with a subject box from the provider, or the user sets a focal point in the details, crop by the focal point during decoding before handing the image to `img` (`ObjectFit` can only center, see the table above). The focal point is stored as normalized 0–1 coordinates with the asset metadata.
+- **Letterbox area**: blank space left by Contain uses the neutral media background ([Background, Transparency, and Color](#background-transparency-and-color)), not `surface.sunken`, to avoid tinting from a chromatic palette.
+- **Canvas node ratio**: fixed width 220, image height = clamp(220 ÷ aspect ratio, 124, 293), so 16:9 to 3:4 display at their original ratio, and extreme ratios outside that range are contained within the frame. Node height changes with the image, and port positions are computed accordingly.
+- **Extreme ratios** (aspect ratio > 3 or < 1/3, for example tall images and banners): after Cover in the grid, show a small `↔` or `↕` badge in the bottom-right corner indicating heavy cropping.
+- **Orientation**: all in-house decoding paths apply EXIF orientation first, then compute ratio and crop.
 
-## 尺寸
+## Sizes
 
-| 场景 | 框（逻辑 px） | 比例 | 圆角 | 角标 |
+| Scenario | Frame (logical px) | Ratio | Corner radius | Badges |
 | --- | --- | --- | --- | --- |
-| 画布图像 / 视频节点 | 宽 220，高 124–293 | 原比例 | `radius.sm` | 视频右下时长；生成节点左上状态点 |
-| 素材网格 | 按密度，见下 | 1:1 或 4:3 | `radius.sm`，卡片 `radius.card` | 类型角标（非图片）、时长、极端比例 |
-| 项目封面（项目页） | 卡宽 ≥ 240 | 16:10 | 上两角 `radius.card` | 状态 |
-| 首页"继续创作"大卡 | 跨 2 列 | 16:10 | `radius.card` | — |
-| AI 输入框附件 | 56 × 56 | 1:1 | `radius.sm` | 移除按钮（悬停） |
-| AI 消息中的图片 | 单图最大 320 × 240；多图两列，每格 156 × 156 | 单图原比例，多图 1:1 | `radius.md` | — |
-| 素材选择器（Popover / Dialog） | 96 × 96 | 1:1 | `radius.sm` | 选中勾 |
-| 详情栏 / 检查器 | 栏宽 − 32，最高 240 | 原比例 | `radius.sm` | — |
-| 查看器胶片条 | 高 56，宽 40–100 | 原比例 | `radius.xs` | 当前项 2 px `accent.default` 外框 |
-| 列表行 | 40 × 40 | 1:1 | `radius.xs` | — |
+| Canvas image / video node | Width 220, height 124–293 | Original ratio | `radius.sm` | Video duration bottom right; generation node status dot top left |
+| Asset grid | By density, see below | 1:1 or 4:3 | `radius.sm`, card `radius.card` | Type badge (non-image), duration, extreme ratio |
+| Project cover (projects page) | Card width ≥ 240 | 16:10 | Top two corners `radius.card` | Status |
+| Home "Continue creating" large card | Spans 2 columns | 16:10 | `radius.card` | — |
+| AI input attachment | 56 × 56 | 1:1 | `radius.sm` | Remove button (hover) |
+| Images in AI messages | Single image max 320 × 240; multiple images in two columns, each cell 156 × 156 | Single original ratio, multiple 1:1 | `radius.md` | — |
+| Asset picker (Popover / Dialog) | 96 × 96 | 1:1 | `radius.sm` | Selection check |
+| Details column / inspector | Column width − 32, max height 240 | Original ratio | `radius.sm` | — |
+| Viewer filmstrip | Height 56, width 40–100 | Original ratio | `radius.xs` | Current item 2 px `accent.default` outer frame |
+| List row | 40 × 40 | 1:1 | `radius.xs` | — |
 
-**解码尺寸**：目标像素 = 框尺寸 × `window.scale_factor()`；Cover 时以"能盖满框"为准（短边达到框的对应边），Contain 时以长边为准。取阶梯 128 / 256 / 512 / 1024 / 2048 中不小于目标的一档，缩略图上限 1024，查看器上限 4096（现有查看器已按视口与缩放因子取值，`asset_viewer.rs:420-422`）。现在的 160 档在 2× 屏上低于 220 宽画布节点所需的 440，缩略图被放大发虚。
+**Decoded size**: target pixels = frame size × `window.scale_factor()`; for Cover, "enough to cover the frame" (the short side reaches the corresponding frame edge), for Contain, the long side. Take the smallest step from 128 / 256 / 512 / 1024 / 2048 that is not smaller than the target; thumbnails cap at 1024, the viewer caps at 4096 (the existing viewer already picks by viewport and scale factor, `asset_viewer.rs:420-422`). The current 160 step is below the 440 needed by a 220-wide canvas node on a 2× screen, so thumbnails are upscaled and look blurry.
 
-## 视图与密度
+## Views and Density
 
-| 视图 | 何时 | 规则 |
+| View | When | Rule |
 | --- | --- | --- |
-| 网格 | 素材、项目、选择器的默认视图 | 统一框比例，Cover；列数按最小卡宽自动计算（[页面布局 · 栅格](LAYOUT.md#内容宽度与栅格)） |
-| 等高行 | 生成结果画廊、素材页"保留比例"选项 | 每行目标高 200，图片保持原比例，按行填满宽度，最后一行不拉伸；用可变行高的 `list` 虚拟化 |
-| 列表 | 文件多、需要比较属性时 | 行高 48：缩略图 40、名称、类型、尺寸或时长、大小、修改时间；列可排序 |
+| Grid | Default view for assets, projects, pickers | Uniform frame ratio, Cover; columns computed automatically by minimum card width ([Page Layout · Grid](LAYOUT.md#内容宽度与栅格)) |
+| Equal-height rows | Generation result gallery, assets page "Keep ratio" option | Target height 200 per row, images keep their original ratio, fill the row width, the last row is not stretched; virtualized with variable-height `list` |
+| List | Many files, when attributes need comparing | Row height 48: thumbnail 40, name, type, dimensions or duration, size, modified time; columns sortable |
 
-不使用瀑布流：GPUI 没有瀑布流布局，按列分配后难以虚拟化、键盘导航顺序也不直观；等高行提供同样的"保留比例"效果。
+No masonry: GPUI has no masonry layout, and after distributing into columns it is hard to virtualize and keyboard navigation order is unintuitive; equal-height rows provide the same "keep ratio" effect.
 
-网格密度（素材页的密度切换，持久化到界面偏好）：
+Grid density (the assets page density switch, persisted to the UI preference):
 
-| 密度 | 最小卡宽 | 图区比例 | 文字 | 间距 |
+| Density | Minimum card width | Image area ratio | Text | Gap |
 | --- | ---: | --- | --- | ---: |
-| 紧凑 | 120 | 1:1 | 仅文件名一行；元信息进 Tooltip | 8 |
-| 标准（默认） | 180 | 4:3 | 文件名 + "类型 · 大小" | 12 |
-| 宽松 | 260 | 4:3 | 文件名 + "类型 · 大小" + 尺寸或时长 | 16 |
+| Compact | 120 | 1:1 | File name only, one line; metadata in a Tooltip | 8 |
+| Standard (default) | 180 | 4:3 | File name + "type · size" | 12 |
+| Comfortable | 260 | 4:3 | File name + "type · size" + dimensions or duration | 16 |
 
-文字在图片下方，不覆盖在素材图片上（[背景、透明与色彩](#背景透明与色彩)）。
+Text sits below the image, not over the asset image ([Background, Transparency, and Color](#background-transparency-and-color)).
 
-## 加载
+## Loading
 
-| 阶段 | 显示 |
+| Stage | Display |
 | --- | --- |
-| 尚未解码 | 框内中性底 + 16 px 类型图标 `text.muted`；不显示 Spinner，不显示 Shimmer |
-| 解码完成，框已可见超过 100 ms | 图片 `motion.fast` 淡入 |
-| 解码完成，框刚出现（缓存命中或 100 ms 内） | 直接显示，不淡入，避免滚动时闪烁 |
-| 查看器打开 | 先显示已缓存的缩略图（Contain 放大），全尺寸解码完成后 `motion.fast` 交叉淡入 |
-| 查看器切到下一张 | 已预解码则立即显示；否则同上 |
+| Not yet decoded | Neutral background in the frame + 16 px type icon `text.muted`; no Spinner, no Shimmer |
+| Decoded, frame has been visible for more than 100 ms | Image fades in with `motion.fast` |
+| Decoded, frame just appeared (cache hit or within 100 ms) | Shown directly, no fade, to avoid flicker while scrolling |
+| Viewer opens | First show the cached thumbnail (Contain, scaled up), then cross-fade with `motion.fast` when full-size decoding finishes |
+| Viewer switches to the next image | Show immediately if predecoded; otherwise as above |
 
-- Shimmer 只表示"AI 正在生成"，不用于文件加载，两种等待在视觉上区分。
-- 解码失败不重试，直到文件的修改时间（`ThumbnailKey::revision_tag`）变化。
+- Shimmer only means "AI is generating", not file loading; the two kinds of waiting are visually distinct.
+- Decoding failures are not retried until the file's modified time (`ThumbnailKey::revision_tag`) changes.
 
-## 异常状态
+## Error States
 
-| 情况 | 框内显示 | 可用操作 |
+| Case | Display in frame | Available actions |
 | --- | --- | --- |
-| 损坏或无法解码 | `image-off` 图标 16 + `Caption` "无法预览" | 在访达中显示、删除 |
-| 项目引用的文件不存在 | 1 px `border_dashed` `border.default` 框 + `image-off` + "找不到文件" + 原文件名 `Metadata` | 重新定位…、从项目中移除 |
-| 格式不支持（PSD、HEIC、RAW 等） | 类型图标 + 扩展名徽标（`Metadata` 大写，如"PSD"） | 用默认应用打开、在访达中显示 |
-| 尺寸过大（像素数 > 100 MP 或解码超时 5 s） | 同"无法预览"，文字为"图片过大，无法预览" | 用默认应用打开 |
-| 没有读取权限 | `circle-alert` + "没有读取权限" | 在访达中显示 |
-| 远程图片未获授权（Markdown、AI 回复中） | `image-off` + "未加载远程图片" + 域名 `Metadata` | 在浏览器中打开 |
-| 视频 / 音频编码不受平台媒体栈支持 | 有封面帧时显示封面帧（见 [播放后端](#播放后端) 的 FFmpeg 条件），否则类型图标；查看器中显示 InlineAlert Info "此编码无法在应用内播放"，不弹 AlertDialog | 用默认应用播放、在访达中显示 |
-| 播放中出错 | 停在最后一帧，控制条上方 InlineAlert Warning "播放中断" | 重试、用默认应用播放 |
+| Corrupt or undecodable | `image-off` icon 16 + `Caption` "无法预览" (Can't preview) | Show in Finder, delete |
+| File referenced by the project does not exist | 1 px `border_dashed` `border.default` frame + `image-off` + "找不到文件" (File not found) + original file name `Metadata` | Relocate…, remove from project |
+| Unsupported format (PSD, HEIC, RAW, etc.) | Type icon + extension badge (`Metadata` uppercase, e.g. "PSD") | Open with default app, show in Finder |
+| Too large (pixel count > 100 MP or decoding times out after 5 s) | Same as "Can't preview", text "图片过大，无法预览" (Image too large to preview) | Open with default app |
+| No read permission | `circle-alert` + "没有读取权限" (No read permission) | Show in Finder |
+| Remote image not authorized (in Markdown, AI replies) | `image-off` + "未加载远程图片" (Remote image not loaded) + domain `Metadata` | Open in browser |
+| Video / audio codec unsupported by the platform media stack | If a cover frame exists, show the cover frame (see the FFmpeg condition in [Playback Backends](#playback-backends)), otherwise the type icon; in the viewer show InlineAlert Info "此编码无法在应用内播放" (This codec can't play in the app), not an AlertDialog | Play with default app, show in Finder |
+| Playback error | Stop on the last frame, InlineAlert Warning above the control bar "播放中断" (Playback interrupted) | Retry, play with default app |
 
-异常状态的文字一律 `text.secondary`，不用 `status.danger`：文件问题不是用户的错误操作。
+Error-state text is always `text.secondary`, never `status.danger`: a file problem is not a user error.
 
-## AI 生成状态
+## AI Generation States
 
-生成结果的占位框**一开始就按请求的比例**绘制，完成时布局不跳动。
+Generation result placeholders are drawn **at the requested ratio from the start**, so the layout does not jump when they finish.
 
-| 状态（`media_generation.rs:40-48`） | 框内 | 文字 | 操作 |
+| State (`media_generation.rs:40-48`) | In frame | Text | Actions |
 | --- | --- | --- | --- |
-| `Queued` | 中性底 + 低不透明度的 GenerativeArt（以任务 ID 为种子） | "排队中"，有位次时"排队中 · 第 3 位" | 取消 |
-| `Running` | Kit Shimmer 覆盖整个框；底部 4 高进度条（供应商报告百分比时为确定进度，填充 `accent_gradient()`；否则不显示进度条） | "生成中 · 0:12"（已用时 `Metadata`） | 取消 |
-| `Succeeded` | [生成揭示](DESIGN_LANGUAGE.md#动效模式)；用户正在看时追加辉光级庆祝 | — | 打开、重新生成、变体 |
-| `Failed` | `status.danger_surface` 底 + `circle-alert` 16 `status.danger` | 一行原因（来自错误码的本地化文案，[文案与格式 · 错误](WRITING.md#错误信息)） | 重试、查看详情 |
-| `Cancelled` | 中性底 | "已取消" | 重新生成 |
-| `Interrupted` | 中性底 + `triangle-alert` `status.warning` | "已中断：应用在生成时关闭" | 重试 |
-| `ResultUnknown` | 中性底 + `triangle-alert` `status.warning` | "未收到结果，供应商可能仍在生成" | 检查结果、重试 |
+| `Queued` | Neutral background + low-opacity GenerativeArt (seeded by task ID) | "排队中" (Queued), "排队中 · 第 3 位" (Queued · position 3) when there is a position | Cancel |
+| `Running` | Kit Shimmer covering the whole frame; a 4-high progress bar at the bottom (determinate when the provider reports a percentage, filled with `accent_gradient()`; otherwise no progress bar) | "生成中 · 0:12" (Generating · 0:12), elapsed `Metadata` | Cancel |
+| `Succeeded` | [Generation reveal](DESIGN_LANGUAGE.md#动效模式); add a glow-tier celebration when the user is viewing it | — | Open, regenerate, variants |
+| `Failed` | `status.danger_surface` background + `circle-alert` 16 `status.danger` | One-line reason (localized copy from the error code, [Copy and Formatting · Errors](WRITING.md#错误信息)) | Retry, view details |
+| `Cancelled` | Neutral background | "已取消" (Cancelled) | Regenerate |
+| `Interrupted` | Neutral background + `triangle-alert` `status.warning` | "已中断：应用在生成时关闭" (Interrupted: the app quit while generating) | Retry |
+| `ResultUnknown` | Neutral background + `triangle-alert` `status.warning` | "未收到结果，供应商可能仍在生成" (No result received; the provider may still be generating) | Check result, retry |
 
-- 多个变体同时生成时，每个变体一个占位框，各自独立完成，完成顺序不影响位置。
-- 运行中的生成在状态栏任务入口计数（[通用模式 · 长任务与队列](PATTERNS.md#长任务与队列)）。
-- 失败、中断、结果未知三种状态保留原始提示词与参数，"重试"不需要重新输入。
+- When several variants generate at the same time, each variant gets its own placeholder frame and completes independently; completion order does not affect position.
+- Running generations count in the status bar task entry ([Common Patterns · Long Tasks and Queues](PATTERNS.md#长任务与队列)).
+- Failed, interrupted, and result-unknown states keep the original prompt and parameters, so "Retry" does not require re-entering them.
 
-## 预览与查看器
+## Preview and Viewer
 
-查看器是 **NEW** MediaViewer，取代 `home/asset_viewer.rs` 的 Dialog 版本，构图见 [页面布局 · 全屏媒体查看](LAYOUT.md#g-全屏媒体查看)。
+The viewer is a **NEW** MediaViewer replacing the Dialog version in `home/asset_viewer.rs`; composition in [Page Layout · Full-Screen Media Viewer](LAYOUT.md#g-全屏媒体查看).
 
-### 打开与关闭
+### Opening and Closing
 
-- 从网格、画布节点、消息图片打开时传入源框位置。查看器自己绘制一张移动中的图像：用已缓存的缩略图，从源框过渡到 Contain 目标框，`motion.slow` + `easing_move`；背景同时 `motion.normal` 淡入；顶栏与胶片条在过渡结束后 `motion.fast` 淡入。这是查看器内部的绝对定位与尺寸过渡，不需要元素变换。
-- 关闭时，若源项仍在可见区域，反向回到源框；否则 `motion.fast` 淡出。
-- 减弱动效：`motion.fast` 交叉淡入淡出，不移动。
-- 打开后焦点在查看器；关闭后焦点回到源项，源项滚入可见区。
+- Opening from the grid, a canvas node, or a message image passes the source frame position. The viewer draws a moving image itself: using the cached thumbnail, it transitions from the source frame to the Contain target frame with `motion.slow` + `easing_move`; the background fades in with `motion.normal`; the top bar and filmstrip fade in with `motion.fast` after the transition ends. This is absolute positioning and size transition inside the viewer, requiring no element transforms.
+- On closing, if the source item is still in the visible area, reverse back to the source frame; otherwise fade out with `motion.fast`.
+- Reduced motion: `motion.fast` cross-fade, no movement.
+- After opening, focus is in the viewer; after closing, focus returns to the source item, which scrolls into view.
 
-### 缩放与平移
+### Zoom and Pan
 
-| 操作 | 行为 |
+| Operation | Behavior |
 | --- | --- |
-| 默认 | 适应窗口（Contain），小图不放大（`ScaleDown` 语义） |
-| 双击 | 在"适应"与 100%（1 图像像素 = 1 物理像素）之间切换，以指针位置为中心 |
-| 捏合、`Cmd/Ctrl` + 滚轮 | 以指针为中心缩放，25%–800% |
-| 无修饰滚轮 / 双指滑动 | 放大时平移；适应状态下不做任何事。现在的"滚轮直接缩放"（`asset_viewer.rs:303-310`）改为此规则 |
-| 拖拽 | 放大时平移；图像边缘最多拖到视口中线，不能拖出视野 |
-| `+` / `-` / `0` / `1` | 放大、缩小、适应、100% |
+| Default | Fit the window (Contain); small images are not scaled up (`ScaleDown` semantics) |
+| Double-click | Toggle between "fit" and 100% (1 image pixel = 1 physical pixel), centered on the pointer position |
+| Pinch, `Cmd/Ctrl` + wheel | Zoom centered on the pointer, 25%–800% |
+| Unmodified wheel / two-finger scroll | Pan when zoomed in; does nothing in fit state. The current "wheel zooms directly" (`asset_viewer.rs:303-310`) changes to this rule |
+| Drag | Pan when zoomed in; image edges can be dragged at most to the viewport center and cannot be dragged out of view |
+| `+` / `-` / `0` / `1` | Zoom in, zoom out, fit, 100% |
 
-缩放比例显示在顶栏，`Metadata`；缩放数值变化不做动画，平移跟手。
+Zoom percentage is shown in the top bar as `Metadata`; zoom value changes are not animated, and panning follows the pointer.
 
-### 上一张、下一张
+### Previous and Next
 
-- `←` / `→`，或悬停时出现在左右边缘的 40 圆形按钮（距边 16）。
-- 到首尾时停止，对应按钮禁用；不循环（现在首尾循环，`asset_viewer.rs:65-83`，用户容易失去位置感）。
-- 顶栏显示"3 / 24"。胶片条（Wide 以上）当前项居中，点击跳转。
-- 切换时保持缩放模式：适应状态下切换仍为适应；放大状态下切换回到适应。
+- `←` / `→`, or 40 circular buttons appearing at the left and right edges on hover (16 from the edge).
+- Stops at the first and last items, with the corresponding button disabled; no wrap (it currently wraps, `asset_viewer.rs:65-83`, which makes users lose their place).
+- The top bar shows "3 / 24". The filmstrip (Wide and above) centers the current item; clicking jumps to it.
+- Zoom mode is preserved when switching: switching in fit state stays fit; switching while zoomed returns to fit.
 
-### 对比
+### Compare
 
-用于生成变体之间、编辑前后。入口：查看器顶栏"对比"（`C`），或在网格中多选两项后选"对比"。
+For comparing generation variants or before/after edits. Entries: "Compare" in the viewer top bar (`C`), or select two items in the grid and choose "Compare".
 
-| 模式 | 规则 |
+| Mode | Rule |
 | --- | --- |
-| 并排 | 两图等宽并列，缩放与平移同步；各自顶部 `Caption` 标签（"原图 / 结果"或变体名） |
-| 滑块 | 两图重叠，竖向分隔线可拖动，左侧显示前图、右侧显示后图；分隔线 2 px `surface.raised` + 24 圆形把手；用宽度裁切实现（外层 `overflow_hidden`，宽度 = 分隔线 x） |
+| Side by side | Two images side by side at equal width, zoom and pan synchronized; each has a `Caption` label at the top ("原图 / 结果" (Original / Result) or the variant name) |
+| Slider | Two images overlap, a vertical divider can be dragged, the left side shows the before image and the right side the after image; divider 2 px `surface.raised` + 24 circular handle; implemented by width clipping (outer `overflow_hidden`, width = divider x) |
 
-分隔线把手可以获得焦点，`←` / `→` 每次移动 5%。两图尺寸不同时都按 Contain 对齐到同一框。
+The divider handle can receive focus, and `←` / `→` move it 5% each time. When the two images differ in size, both are contained and aligned to the same frame.
 
-### 键盘
+### Keyboard
 
-`←` `→` 上一张 / 下一张；`Esc` 关闭；`+` `-` `0` `1` 缩放；`Space` 播放 / 暂停（视频、音频）；`I` 信息栏；`C` 对比；`Delete` 进入删除（可撤销素材用按住确认的工具条按钮，键盘长按同样生效）。
+`←` `→` previous / next; `Esc` close; `+` `-` `0` `1` zoom; `Space` play / pause (video, audio); `I` info column; `C` compare; `Delete` enter delete (undoable assets use the hold-to-confirm toolbar button; holding the key down also works).
 
-## 播放后端
+## Playback Backends
 
-视频与音频在应用内播放（[设计语言 · 已决定](DESIGN_LANGUAGE.md#已决定) #13、#14、#19）。仓库目前没有任何播放依赖（`crates/media/Cargo.toml` 只依赖 `logging`、`types`）。各平台使用系统自带的媒体栈，置于一个统一的 Openflow 播放接口之后；界面组件只依赖这个接口，不直接调用平台 API。TypeScript 版通过系统 WebView 的 `<video>` / `<audio>` 播放（master 分支 `apps/web/src/components/agent/mentionContent.vue:8-9`），底层也是同样三套平台栈，因此支持的格式与旧版一致。
+Video and audio play in the app ([Design Language · Decided](DESIGN_LANGUAGE.md#已决定) #13, #14, #19). The repository currently has no playback dependency (`crates/media/Cargo.toml` depends only on `logging` and `types`). Each platform uses its built-in media stack behind a unified Openflow playback interface; UI components depend only on that interface and never call platform APIs directly. The TypeScript version plays through the system WebView's `<video>` / `<audio>` (master branch `apps/web/src/components/agent/mentionContent.vue:8-9`), which bottoms out in the same three platform stacks, so supported formats match the old version.
 
-| 平台 | 媒体栈 | 视频帧进入 GPUI | 封面帧、悬停预览帧、波形 |
+| Platform | Media stack | Video frames into GPUI | Cover frames, hover preview frames, waveform |
 | --- | --- | --- | --- |
-| macOS | AVFoundation | 解码输出 `CVPixelBuffer`，由 `surface()` 零拷贝显示（`gpui-pre-0.3.15/src/elements/surface.rs:13-17`、`:36`；`window.rs:5677` `paint_surface`）。`surface()` 只在 macOS / iOS 编译 | AVFoundation 自身的抽帧与读取能力 |
-| Linux | GStreamer | 帧拷到 CPU 端 BGRA，生成 `RenderImage`，经 `paint_image`（`window.rs:5575`）显示；换帧后用 `window.drop_image`（`window.rs:5697`）从图集释放上一帧 | GStreamer 管线抽帧与解码 PCM |
-| Windows | Media Foundation | 同 Linux | Media Foundation 的读取接口 |
+| macOS | AVFoundation | Decoded output `CVPixelBuffer`, displayed zero-copy via `surface()` (`gpui-pre-0.3.15/src/elements/surface.rs:13-17`, `:36`; `window.rs:5677` `paint_surface`). `surface()` compiles only on macOS / iOS | AVFoundation's own frame extraction and reading |
+| Linux | GStreamer | Frames copied to CPU-side BGRA, generating a `RenderImage` displayed via `paint_image` (`window.rs:5575`); after switching frames, release the previous frame from the atlas with `window.drop_image` (`window.rs:5697`) | GStreamer pipeline frame extraction and PCM decoding |
+| Windows | Media Foundation | Same as Linux | Media Foundation read interfaces |
 
-接口的约束（具体 trait、线程模型与归属 crate 由第三阶段的播放接口设计任务确定）：
+Interface constraints (the concrete traits, threading model, and owning crate are decided by the phase-three playback interface design task):
 
-- 解码、音频输出与音画同步在媒体栈内完成，以音频为主时钟；界面线程只接收"当前帧 + 当前时间 + 状态"，不做解码。
-- 非 macOS 平台的帧分辨率不超过显示尺寸 × `window.scale_factor()`；不播放时不产生新帧，不请求动画帧。
-- 全应用同一时刻只有一路播放；悬停预览抽帧与波形计算在后台串行执行，离开可见范围即取消。
-- 播放状态（`PlaybackState`）是全局单例，路由切换不销毁它，这是迷你播放器和跨页播放的前提。
-- FFmpeg 只用于处理（转码、裁剪、拼接），不用于播放。TypeScript 版在首次需要时按需下载（master 分支 `apps/web/src/components/settings/ffmpegRequired.vue`）；Rust 版已有对应文案（`crates/ui/locales/media.yml:17-25`），设置页 `FfmpegSettingsTab` 仍为空（`crates/ui/src/settings/media_and_local_models.rs:1`）。封面帧、悬停预览帧和波形峰值默认由平台栈提供；只有平台栈报告"编码不支持"（常见于 Linux 缺少对应 GStreamer 插件、Windows 缺少 HEVC 等系统扩展）且 FFmpeg 已安装时，才用 FFmpeg 提取这三类数据。这种情况下仍不能在应用内播放，按 [异常状态](#异常状态) 处理。
+- Decoding, audio output, and A/V sync happen inside the media stack with audio as the master clock; the UI thread only receives "current frame + current time + state" and never decodes.
+- On non-macOS platforms, frame resolution does not exceed display size × `window.scale_factor()`; no new frames are produced when not playing, and no animation frames are requested.
+- At most one playback stream exists app-wide at any moment; hover preview frame extraction and waveform computation run serially in the background and are cancelled when leaving the visible range.
+- Playback state (`PlaybackState`) is a global singleton that is not destroyed on route changes; this is the prerequisite for the mini player and cross-page playback.
+- FFmpeg is used only for processing (transcoding, trimming, concatenation), not playback. The TypeScript version downloads it on first need (master branch `apps/web/src/components/settings/ffmpegRequired.vue`); the Rust version already has the corresponding copy (`crates/ui/locales/media.yml:17-25`), and the settings page `FfmpegSettingsTab` is still empty (`crates/ui/src/settings/media_and_local_models.rs:1`). Cover frames, hover preview frames, and waveform peaks are provided by the platform stack by default; only when the platform stack reports "codec unsupported" (common when Linux lacks the corresponding GStreamer plugin or Windows lacks a system extension such as HEVC) and FFmpeg is installed does FFmpeg extract these three kinds of data. Even then in-app playback is not possible, handled per [Error States](#error-states).
 
-## 视频
+## Video
 
-| 项 | 规则 |
+| Item | Rule |
 | --- | --- |
-| 封面帧 | 取 1 s 处或 10% 时长处中较早的非黑帧；按缩略图规则解码与缓存；网格、画布节点、附件、查看器打开前都先显示封面帧 |
-| 时长角标 | 封面帧右下，`Metadata` "0:10"，`surface.scrim` 底、白色文字，圆角 `radius.sm`；时长未知时不显示 |
-| 悬停预览 | 网格卡片与画布节点上，指针横向位置映射到时间，显示预先抽取的 10 帧中最接近的一帧；底部 2 px 进度线 `accent.default`；无声音；移出后回到封面帧。预览帧在首次悬停时后台抽取，缓存到项目缓存目录，按文件修改时间失效 |
-| 查看器内播放 | MediaViewer 中视频以 Contain 显示在 `media_backdrop` 上，控制条见下；打开时先显示封面帧，首帧就绪后直接替换（不淡入，避免闪烁） |
-| 自动播放 | 网格与画布从不自动播放。查看器中 ≤ 15 s 的片段静音自动播放并循环（生成片段常见时长 5 / 10 / 15 s，`home/home.rs:1407`）；> 15 s 的视频停在封面帧等待播放。减弱动效时不自动播放 |
-| 声音 | 自动播放一律静音；用户手动开声后，本次会话内记住音量与静音状态 |
-| 循环 | ≤ 15 s 默认循环，其余默认不循环；控制条上可切换 |
-| 控制条 | 查看器底部的 FloatingToolbar，距底 16，不覆盖在画面上加渐变遮罩。内容：播放 / 暂停、"0:03 / 0:10"（`Metadata`）、时间轴（Kit Slider，悬停时 Tooltip 显示时间与 160 宽预览帧）、循环、静音 / 音量、倍速（0.5 / 1 / 1.5 / 2）。播放中指针静止 2 s 后淡出 |
-| 拖动时间轴 | 拖动中显示最近的关键帧（快速定位），松开后精确定位到该时间；拖动中不出声 |
-| 缓冲与加载 | 超过 `LOADING_DELAY`（200 ms，`img.rs:28`）仍无首帧时，画面中央显示 16 px Spinner；不显示进度百分比 |
-| 画布内 | 节点只显示封面帧与悬停预览；选中节点后按 `Space` 在节点内播放（静音开始，控制条简化为播放 / 暂停 + 进度线），其他节点不播放 |
-| 同时播放 | 全应用同一时刻只播放一个视频或音频；开始播放新的会暂停其他的 |
-| 生命周期 | 关闭查看器、离开画布视口或关闭项目时停止并释放解码资源；窗口失去焦点时继续播放，最小化时暂停视频（音频继续） |
+| Cover frame | The earlier non-black frame at 1 s or at 10% of the duration; decoded and cached per the thumbnail rules; the grid, canvas nodes, attachments, and the viewer all show the cover frame before opening |
+| Duration badge | Bottom right of the cover frame, `Metadata` "0:10", `surface.scrim` background, white text, `radius.sm`; hidden when the duration is unknown |
+| Hover preview | On grid cards and canvas nodes, the pointer's horizontal position maps to time, showing the closest of 10 pre-extracted frames; a 2 px progress line at the bottom in `accent.default`; no sound; returns to the cover frame on exit. Preview frames are extracted in the background on first hover, cached in the project cache directory, and invalidated by file modified time |
+| Playback in the viewer | In MediaViewer, video is shown with Contain on `media_backdrop`, control bar below; the cover frame is shown first on open and replaced directly when the first frame is ready (no fade, to avoid flicker) |
+| Autoplay | The grid and canvas never autoplay. In the viewer, clips ≤ 15 s autoplay muted and loop (generated clips are commonly 5 / 10 / 15 s, `home/home.rs:1407`); videos > 15 s stay on the cover frame awaiting play. No autoplay under reduced motion |
+| Sound | Autoplay is always muted; after the user enables sound manually, volume and mute state are remembered for this session |
+| Loop | ≤ 15 s loops by default, others do not loop by default; toggled on the control bar |
+| Control bar | FloatingToolbar at the bottom of the viewer, 16 from the bottom, not overlaid on the image with a gradient mask. Contents: play / pause, "0:03 / 0:10" (`Metadata`), timeline (Kit Slider; hovering shows a Tooltip with time and a 160-wide preview frame), loop, mute / volume, speed (0.5 / 1 / 1.5 / 2). Fades out after the pointer is still for 2 s during playback |
+| Dragging the timeline | While dragging, show the nearest keyframe (fast seeking); on release, seek precisely to that time; no sound while dragging |
+| Buffering and loading | When there is still no first frame after `LOADING_DELAY` (200 ms, `img.rs:28`), show a 16 px Spinner in the center of the image; no percentage |
+| In canvas | Nodes show only the cover frame and hover preview; after selecting a node, `Space` plays inside the node (starts muted, control bar simplified to play / pause + progress line), other nodes do not play |
+| Simultaneous playback | Only one video or audio plays at a time app-wide; starting a new one pauses the others |
+| Lifecycle | Stop and release decoding resources when closing the viewer, leaving the canvas viewport, or closing the project; continue playing when the window loses focus, pause video when minimized (audio continues) |
 
-视频键盘（查看器中，视频获得焦点时）：`Space` 播放 / 暂停；`Shift+←` / `Shift+→` 后退 / 前进 5 s；`,` / `.` 逐帧；`M` 静音；`L` 循环。`←` / `→` 保留给上一个 / 下一个素材。
+Video keyboard (in the viewer, when the video has focus): `Space` play / pause; `Shift+←` / `Shift+→` back / forward 5 s; `,` / `.` frame by frame; `M` mute; `L` loop. `←` / `→` are reserved for previous / next asset.
 
-## 音频
+## Audio
 
-| 项 | 规则 |
+| Item | Rule |
 | --- | --- |
-| 波形 | 后台一次性计算峰值（每逻辑 px 一对最小 / 最大值），按文件修改时间缓存；绘制为 2 px 宽、1 px 间距的竖条，`canvas()` 内 `paint_quad`；未播放部分 `text.muted`，已播放部分 `accent.default`；卡片中高 32，查看器中高 64；峰值未就绪时画一条 1 px `border.default` 中线 |
-| 卡片 | 中性底上居中波形，左侧 28 圆形播放按钮，右下时长角标；类型图标 `audio-lines` 用 `category(Audio)` 色 |
-| 画布音频节点 | 波形 + 播放按钮 + 时长，宽 220、高 72 |
-| 播放 | 点击波形跳转到该位置；`Space` 播放 / 暂停（卡片或节点有焦点时）；查看器中控制条与视频相同（无倍速以外的画面项） |
-| 迷你播放器 | 音频在播放、而用户离开了它所在的页面时出现：工作区在状态栏左侧，其他页面在全局侧栏底部工作区行上方；24 高，含播放 / 暂停、名称（截断）、"0:42 / 2:10"、关闭；点击名称回到来源 |
-| 跨页播放 | 切换路由、切换标签、打开设置时继续播放；关闭项目、删除该文件或开始播放另一个视频 / 音频时停止 |
+| Waveform | Compute peaks once in the background (one min / max pair per logical px), cached by file modified time; drawn as 2 px wide vertical bars with 1 px gaps via `paint_quad` inside `canvas()`; unplayed portion `text.muted`, played portion `accent.default`; height 32 in cards, 64 in the viewer; when peaks are not ready, draw a 1 px `border.default` center line |
+| Card | Waveform centered on a neutral background, 28 circular play button on the left, duration badge bottom right; type icon `audio-lines` in `category(Audio)` color |
+| Canvas audio node | Waveform + play button + duration, width 220, height 72 |
+| Playback | Clicking the waveform seeks to that position; `Space` play / pause (when the card or node has focus); in the viewer the control bar is the same as video (no picture-related items other than speed) |
+| Mini player | Appears when audio is playing and the user has left its page: in the workspace at the left of the status bar, on other pages above the workspace row at the bottom of the global sidebar; 24 high, with play / pause, name (truncated), "0:42 / 2:10", close; clicking the name returns to the source |
+| Cross-page playback | Continues when switching routes, switching tabs, or opening settings; stops when closing the project, deleting the file, or starting another video / audio |
 
-## 元数据
+## Metadata
 
-| 类型 | 字段（顺序固定） |
+| Type | Fields (fixed order) |
 | --- | --- |
-| 图片 | 尺寸 `1920 × 1080` · 格式 · 大小 · 色彩（"sRGB"；含透明时追加"含透明"；带其他配置文件时显示"Display P3，按 sRGB 显示"） · 修改时间 |
-| 视频 | 时长 · 尺寸 · 帧率 `24 fps` · 编码 · 大小 · 修改时间 |
-| 音频 | 时长 · 采样率 `48 kHz` · 声道 · 格式 · 大小 · 修改时间 |
-| 生成来源 | 模型 · 提示词 · 参数（比例、时长、种子） · 生成时间 · 来源节点（链接，点击在画布中定位） · 费用（供应商返回时） |
+| Image | Dimensions `1920 × 1080` · format · size · color ("sRGB"; append "含透明" (with transparency) when it has transparency; show "Display P3，按 sRGB 显示" (Display P3, shown as sRGB) when another profile is present) · modified time |
+| Video | Duration · dimensions · frame rate `24 fps` · codec · size · modified time |
+| Audio | Duration · sample rate `48 kHz` · channels · format · size · modified time |
+| Generation provenance | Model · prompt · parameters (ratio, duration, seed) · generation time · source node (link, click to locate on the canvas) · cost (when the provider returns it) |
 
-- 在详情栏、查看器信息栏中用 Kit `DescriptionList`：标签列 88 宽 `Caption` `text.secondary`，值为 `Body`，数字与尺寸用 `Metadata`。
-- 提示词默认显示 4 行，超出时"展开"；旁边"复制"按钮使用图标确认。
-- 卡片上只显示名称与一行元信息；生成画廊中模型名以小徽标在悬停时出现在左下。
-- 格式规则（数字、时长、大小、时间）见 [文案与格式 · 数据格式](WRITING.md#数据格式)。
+- Use Kit `DescriptionList` in the details column and viewer info column: label column 88 wide `Caption` `text.secondary`, value `Body`, numbers and dimensions `Metadata`.
+- The prompt shows 4 lines by default with "expand" when longer; the adjacent "copy" button uses icon confirmation.
+- Cards show only the name and one line of metadata; in the generation gallery the model name appears as a small badge in the bottom-left on hover.
+- Format rules (numbers, durations, sizes, times) are in [Copy and Formatting · Data Formats](WRITING.md#数据格式).
 
-## 选择与多选
+## Selection and Multi-Selection
 
-通用规则见 [通用模式 · 多选与批量操作](PATTERNS.md#多选与批量操作)。媒体网格的特有规则：
+General rules are in [Common Patterns · Multi-Selection and Bulk Actions](PATTERNS.md#多选与批量操作). Media grid specifics:
 
-- 选中框画在图片外侧：2 px `accent.default` 外扩描边，与图片之间留 2 px 表面色间隙；左上角 18 圆形勾选徽标（`accent.default` 底、白色勾）。**不在图片上叠加选中色覆层。**
-- 多选模式中，未选中卡片在悬停时左上角显示空心圆，点击圆可切换选中而不打开。
-- `Space` 在选中项上打开查看器（快速预览）；`Enter` 或双击打开到对应的编辑位置（图片在查看器，项目在工作区）。
-- 网格空白处拖拽框选（与画布框选同一视觉：`accent.default` 1 px 边 + `accent.subtle` 底）。
+- The selection frame is drawn outside the image: 2 px `accent.default` outset stroke with a 2 px surface-color gap to the image; an 18 circular check badge in the top-left (`accent.default` background, white check). **Do not overlay a selection tint on the image.**
+- In multi-select mode, unselected cards show an empty circle in the top-left on hover; clicking the circle toggles selection without opening.
+- `Space` opens the viewer on the selected item (quick preview); `Enter` or double-click opens the corresponding editing location (an image in the viewer, a project in the workspace).
+- Drag on empty grid space to marquee-select (same visuals as the canvas marquee: `accent.default` 1 px edge + `accent.subtle` background).
 
-## 拖放
+## Drag and Drop
 
-| 方向 | 来源 → 目标 | 结果 | 依据 |
+| Direction | Source → Target | Result | Basis |
 | --- | --- | --- | --- |
-| 拖入 | 系统文件 → 素材网格 | 导入到当前文件夹 | `ExternalPaths` |
-| 拖入 | 系统文件 → 画布 | 在放下处创建对应媒体节点 | `node-graph/src/element.rs:204` |
-| 拖入 | 系统文件 → AI 输入框 | 作为附件，受 20 个 / 100 MB 限制（`home/home.rs:37-38`） | `home/home.rs:688-691` |
-| 拖入 | 系统文件 → 文档 | 插入图片 | — |
-| 应用内 | 素材卡 → 画布 / 输入框 / 文档 | 创建节点 / 附加 / 插入 | `on_drag` + `on_drop`（`div.rs:592`、`:639`） |
-| 拖出 | 素材卡 / 查看器图片 → 系统 | 复制文件到目标位置 | `external_drag_payload`，仅 macOS 与 Wayland |
+| Drag in | System files → asset grid | Import into the current folder | `ExternalPaths` |
+| Drag in | System files → canvas | Create the corresponding media node at the drop position | `node-graph/src/element.rs:204` |
+| Drag in | System files → AI input | As an attachment, subject to the 20 / 100 MB limits (`home/home.rs:37-38`) | `home/home.rs:688-691` |
+| Drag in | System files → document | Insert an image | — |
+| In-app | Asset card → canvas / input / document | Create node / attach / insert | `on_drag` + `on_drop` (`div.rs:592`, `:639`) |
+| Drag out | Asset card / viewer image → system | Copy the file to the target location | `external_drag_payload`, macOS and Wayland only |
 
-- 拖拽预览：64 × 64 缩略图，80% 不透明度；多项时右上角计数徽标。
-- 放置目标高亮：2 px `border_dashed` `accent.default` + `accent.subtle` 底，中央 `Caption` 写明结果，例："松开以导入到 角色"。
-- 不支持的类型：目标不高亮，光标为禁止（`CursorStyle::OperationNotAllowed`，`platform.rs:3184`），松开后 Toast 写明哪些文件被跳过、原因。
-- Windows 与 X11 不能拖出：卡片菜单与查看器提供"复制"（图片写入剪贴板）和"在资源管理器中显示"。
+- Drag preview: 64 × 64 thumbnail at 80% opacity; a count badge in the top-right when there are multiple items.
+- Drop target highlight: 2 px `border_dashed` `accent.default` + `accent.subtle` background, with a centered `Caption` stating the result, for example "松开以导入到 角色" (Release to import into Characters).
+- Unsupported types: the target is not highlighted, the cursor is not-allowed (`CursorStyle::OperationNotAllowed`, `platform.rs:3184`), and on release a Toast states which files were skipped and why.
+- Windows and X11 cannot drag out: card menus and the viewer offer "Copy" (write the image to the clipboard) and "Show in File Explorer".
 
-## 背景、透明与色彩
+## Background, Transparency, and Color
 
-- **中性媒体底**：**NEW** `AppTheme::media_backdrop(MediaBackdrop)`，取值固定、饱和度为 0，不随配色变化：`Dark` L 8%、`Light` L 96%、`Gray` L 46%、`Checker` 棋盘格。查看器默认随明暗取 `Dark` / `Light`，顶栏可切换，选择在会话内保持。网格与节点的信箱区和加载底也用中性底（随明暗取 L 14% / L 92%）。
-- **透明**：含透明通道的图片下方绘制棋盘格，`checkerboard`（`color.rs:841`），格边网格中 8、查看器中 12；两色为中性灰 L 86% / 96%（Light）与 L 20% / 26%（Dark）。
-- **不染色**：作品像素上不叠加任何颜色覆层、渐变遮罩、不透明度变化或灰度。例外只有两个：不可用项整体 50% 不透明度；项目封面大卡（E1 特色行）底部 48 px 的文字遮罩，遮罩只用于项目封面，不用于需要判断画面的素材。
-- **选中与悬停**：画在图片外（外扩描边、阴影），不画在图片上。
-- **色彩空间**：一律按 sRGB 显示（GPUI 不做颜色管理，见上）；带其他 ICC 配置文件的图片在元数据中标注，不做转换。
-- **明暗模式**：媒体本身在明暗模式下完全一致；只有周围的中性底随模式变化。
+- **Neutral media background**: **NEW** `AppTheme::media_backdrop(MediaBackdrop)`, fixed values with zero saturation, independent of palette: `Dark` L 8%, `Light` L 96%, `Gray` L 46%, `Checker` checkerboard. The viewer defaults to `Dark` / `Light` by appearance, switchable in the top bar, with the choice kept for the session. Letterbox areas and loading backgrounds in grids and nodes also use the neutral background (L 14% / L 92% by appearance).
+- **Transparency**: draw a checkerboard under images with an alpha channel, `checkerboard` (`color.rs:841`), cell edge 8 in the grid and 12 in the viewer; the two colors are neutral grays L 86% / 96% (Light) and L 20% / 26% (Dark).
+- **No tinting**: never overlay any color layer, gradient mask, opacity change, or grayscale on the artwork's pixels. The only exceptions are: unavailable items at 50% overall opacity; the 48 px text mask at the bottom of the large project cover card (E1 feature row), used only for project covers and never for assets whose picture needs judging.
+- **Selection and hover**: drawn outside the image (outset stroke, shadow), never on the image.
+- **Color space**: always display as sRGB (GPUI does no color management, see above); images with other ICC profiles are noted in metadata and not converted.
+- **Appearance**: the media itself is identical in light and dark modes; only the surrounding neutral background changes with the mode.
 
-## 性能
+## Performance
 
-| 规则 | 数值 |
+| Rule | Value |
 | --- | --- |
-| 解码在后台线程（`background_spawn`），主线程只接收 `RenderImage` | 现状已满足（`node_card.rs:95`） |
-| 按显示尺寸解码，阶梯见 [尺寸](#尺寸) | 缩略图 ≤ 1024，查看器 ≤ 4096 |
-| 不做"解码 → 重新编码 PNG → 再解码"的往返 | `asset_viewer.rs:200-224` 改为直接生成 `RenderImage` |
-| 缓存按字节预算淘汰，条目数上限 ≥ 2 ×（可见 + 预取） | 现在固定 64 项（`node_card.rs:20`），6 列素材网格加上下预取约 180 项，会反复淘汰 |
-| 网格虚拟化，预取上下各一屏 | 现状已满足（`home/assets.rs:119-124`） |
-| 离开可见与预取范围的解码任务丢弃 | 现状已满足（`node_card.rs:126-131`） |
-| 画布按缩放级别取缩略图 | `ColorBlock`（< 0.25）不加载；`SimplifiedCard`（0.25–0.5）用 128 档；`Full` 按显示尺寸（`canvas/projection.rs:16`、`:422-429`） |
-| 网格中的动图只显示首帧；悬停或在查看器中才播放 | — |
-| 视频悬停预览帧只抽取一次并落盘缓存 | 每个视频 10 帧，缩略图尺寸 |
-| 波形峰值只计算一次并缓存 | — |
-| 滚动与缩放期间不发起新的全尺寸解码 | 停止 150 ms 后再请求 |
+| Decoding runs on a background thread (`background_spawn`); the main thread only receives `RenderImage` | Already satisfied (`node_card.rs:95`) |
+| Decode at display size, steps in [Sizes](#sizes) | Thumbnails ≤ 1024, viewer ≤ 4096 |
+| No "decode → re-encode PNG → decode again" round trip | `asset_viewer.rs:200-224` changes to generate `RenderImage` directly |
+| Cache eviction by byte budget, entry cap ≥ 2 × (visible + prefetch) | Currently a fixed 64 entries (`node_card.rs:20`); a 6-column asset grid with prefetch above and below is about 180 items and would evict repeatedly |
+| Virtualize the grid, prefetch one screen above and below | Already satisfied (`home/assets.rs:119-124`) |
+| Drop decode tasks that leave the visible and prefetch range | Already satisfied (`node_card.rs:126-131`) |
+| Canvas picks thumbnails by zoom level | `ColorBlock` (< 0.25) does not load; `SimplifiedCard` (0.25–0.5) uses the 128 step; `Full` uses display size (`canvas/projection.rs:16`, `:422-429`) |
+| Animated images in the grid show only the first frame; they play on hover or in the viewer | — |
+| Video hover preview frames are extracted once and cached to disk | 10 frames per video at thumbnail size |
+| Waveform peaks are computed once and cached | — |
+| No new full-size decodes during scrolling and zooming | Request again 150 ms after stopping |
 
-动画与渲染的整体预算见 [通用模式 · 性能预算](PATTERNS.md#性能预算)。
+Overall budgets for animation and rendering are in [Common Patterns · Performance Budgets](PATTERNS.md#性能预算).
 
-## 需要新建的组件
+## Components To Be Built
 
-| 组件 | 用途 | 依赖 |
+| Component | Usage | Depends on |
 | --- | --- | --- |
-| MediaFrame | 单个媒体框：比例、填充方式、中性底、棋盘格、加载 / 异常 / 生成状态、角标 | `ThumbnailCache` |
-| MediaCard | 网格卡片：MediaFrame + 名称 + 元信息 + 选中 | MediaFrame |
-| MediaGrid | 虚拟化网格 / 等高行 / 列表三种视图与三档密度 | `uniform_list`、`list` |
-| MediaViewer | 全屏查看器：打开过渡、缩放平移、胶片条、信息栏、对比 | MediaFrame |
-| CompareView | 并排与滑块对比 | — |
-| GenerationFrame | 生成占位与七种状态 | MediaFrame、Shimmer、GenerativeArt |
-| VideoPlayer | 视频显示、控制条、悬停预览 | 播放接口（[播放后端](#播放后端)） |
-| Waveform、AudioPlayer、MiniPlayer | 波形、播放控制、跨页迷你播放器 | 播放接口 |
-| AttachmentChip | 输入框与消息中的附件：图片 56 缩略图，其他文件类型图标 | MediaFrame |
-| MediaInfo | 元数据与生成来源 | Kit `DescriptionList` |
+| MediaFrame | A single media frame: ratio, fit, neutral background, checkerboard, loading / error / generation states, badges | `ThumbnailCache` |
+| MediaCard | Grid card: MediaFrame + name + metadata + selection | MediaFrame |
+| MediaGrid | Virtualized grid / equal-height rows / list views and three density steps | `uniform_list`, `list` |
+| MediaViewer | Full-screen viewer: opening transition, zoom and pan, filmstrip, info column, compare | MediaFrame |
+| CompareView | Side-by-side and slider comparison | — |
+| GenerationFrame | Generation placeholder and seven states | MediaFrame, Shimmer, GenerativeArt |
+| VideoPlayer | Video display, control bar, hover preview | Playback interface ([Playback Backends](#playback-backends)) |
+| Waveform, AudioPlayer, MiniPlayer | Waveform, playback controls, cross-page mini player | Playback interface |
+| AttachmentChip | Attachments in inputs and messages: 56 thumbnail for images, type icon for other files | MediaFrame |
+| MediaInfo | Metadata and generation provenance | Kit `DescriptionList` |
 
-接口见 [组件接口 · 媒体](COMPONENTS.md#媒体)。
+Interfaces are in [Component Interfaces · Media](COMPONENTS.md#媒体).

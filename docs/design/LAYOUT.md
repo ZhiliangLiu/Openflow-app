@@ -1,308 +1,312 @@
-# Openflow 页面布局
+# Openflow Page Layout
 
-本文规定窗口尺寸分级、应用外壳的区域划分、八种页面原型的模板、内容宽度与栅格、各区域的间距、页头结构、工具栏、分栏、滚动与吸顶、打破默认网格的条件，以及多面板之间的焦点规则。视觉令牌见 [设计语言](DESIGN_LANGUAGE.md)，组件接口见 [组件接口](COMPONENTS.md)，按场景查找见 [设计文档索引](README.md)。
+This document specifies window size classes, the region breakdown of the app shell, the templates for the eight page archetypes, content width and grid, spacing in each region, header structure, toolbars, splits, scrolling and sticky elements, the conditions for breaking the default grid, and the focus rules between multiple panels. Visual tokens are in [Design Language](DESIGN_LANGUAGE.md), component interfaces in [Component Interfaces](COMPONENTS.md), and scenario-based lookup in [the design documentation index](README.md).
 
-尺寸为 GPUI 逻辑 px。Precision / Tactile 两套取值写作 `a / b`。标记 **NEW** 的令牌位于 `style.layout`，落位见 [组件接口 · 新增主题令牌](COMPONENTS.md#新增主题令牌)。
+Sizes are GPUI logical px. Precision / Tactile value pairs are written `a / b`. Tokens marked **NEW** live in `style.layout`; placement is in [Component Interfaces · New Theme Tokens](COMPONENTS.md#新增主题令牌).
 
-## 窗口尺寸
+## Window Sizes
 
-### 宽度分级
+### Width Classes
 
-分级按窗口内容区宽度判断（`window.viewport_size()`），在窗口尺寸变化时重新计算。
+The class is determined by the window content area width (`window.viewport_size()`) and recomputed when the window size changes.
 
-| 分级 | 窗口宽 | 全局侧栏 | 页面左右内距 | 工作区侧面板 | 首页活动栏 |
+| Class | Window width | Global sidebar | Page left/right padding | Workspace side panels | Home activity column |
 | --- | --- | --- | --- | --- | --- |
-| Compact | < 1100 | 默认折叠为 52 图标栏；展开时覆盖在内容上方 | **NEW** `layout.page_padding_x_compact` 32 | 两侧面板不同时显示：打开一侧时自动收起另一侧 | 移到主列下方，作为横向区块 |
-| Regular | 1100–1599 | 展开 232 | `layout.page_padding_x` 48 | 可同时显示 | 右侧 300 |
-| Wide | 1600–2399 | 展开 232 | 48 | 可同时显示，默认宽度 | 右侧 300 |
-| Ultra | ≥ 2400 | 展开 232 | 48，内容列居中 | 可同时显示，默认宽度 | 右侧 300，与主列一起居中 |
+| Compact | < 1100 | Collapses to a 52 icon rail by default; when expanded it overlays the content | **NEW** `layout.page_padding_x_compact` 32 | Both side panels are not shown at once: opening one collapses the other | Moves below the main column as a horizontal block |
+| Regular | 1100–1599 | Expanded 232 | `layout.page_padding_x` 48 | Can show both | Right side 300 |
+| Wide | 1600–2399 | Expanded 232 | 48 | Can show both, default width | Right side 300 |
+| Ultra | ≥ 2400 | Expanded 232 | 48, content column centered | Can show both, default width | Right side 300, centered together with the main column |
 
-- 现有代码的窄窗阈值是 900（`crates/ui/src/shell/root.rs:130`），小于最小窗口宽 960（`crates/ui/src/ui.rs:128`），自动折叠实际上永远不会触发（`root.rs:669-672`）。阈值改为 1100，与 [交互规范 · 折叠与展开](UX_GUIDELINES.md#折叠与展开) 一致。
-- 窗口在 Compact 时自动折叠的侧栏，回到 Regular 后自动展开；用户手动折叠的侧栏不随窗口变宽自动展开。
+- The narrow-window threshold in the current code is 900 (`crates/ui/src/shell/root.rs:130`), smaller than the 960 minimum window width (`crates/ui/src/ui.rs:128`), so automatic collapse never actually triggers (`root.rs:669-672`). Change the threshold to 1100, consistent with [Interaction Guidelines · Collapsing and Expanding](UX_GUIDELINES.md#折叠与展开).
+- A sidebar collapsed automatically while the window is Compact expands automatically when the window returns to Regular; a sidebar the user collapsed manually does not expand automatically as the window grows wider.
 
-### 高度分级
+### Height Classes
 
-| 分级 | 窗口高 | 规则 |
+| Class | Window height | Rule |
 | --- | --- | --- |
-| Short | < 760 | 页面顶部内距降为 **NEW** `layout.page_padding_top_compact` 24（首页 32）；首页问候由 `Display` 降为 `PageTitle`；Dialog 最大高度 = 视口高 − 2 × 32，主体滚动，页头与页脚固定；媒体查看器隐藏底部胶片条 |
-| Regular | ≥ 760 | 默认值 |
+| Short | < 760 | Page top padding drops to **NEW** `layout.page_padding_top_compact` 24 (home 32); the home greeting drops from `Display` to `PageTitle`; Dialog max height = viewport height − 2 × 32, body scrolls, header and footer fixed; media viewer hides the bottom filmstrip |
+| Regular | ≥ 760 | Defaults |
 
-### 最小尺寸
+### Minimum Size
 
-最小窗口为 960 × 700（[已决定 #12](DESIGN_LANGUAGE.md#已决定)；代码现值 960 × 600，`ui.rs:128`、`shell/menu_and_window.rs:106-107`，第三阶段修改）。在 960 × 700 下必须同时成立：
+The minimum window is 960 × 700 ([Decided #12](DESIGN_LANGUAGE.md#已决定); the current code value is 960 × 600, `ui.rs:128`, `shell/menu_and_window.rs:106-107`, changed in phase three). At 960 × 700 all of the following must hold at the same time:
 
-- 工作区主区宽 ≥ 420（`crates/ui/src/workspace/workspace.rs:47`），左面板 232 可见，AI 侧栏自动收起。
-- 设置页阅读列 720 在 52 图标栏 + 32 内距下完整显示（52 + 32 + 720 + 32 = 836 < 960）。
-- 素材页网格至少 3 列，文件夹栏隐藏，详情栏以覆盖层出现。
-- 任何 Dialog 不超出视口；`dialog_lg` 560 + 2 × 24 边距 < 960。
+- Workspace main area width ≥ 420 (`crates/ui/src/workspace/workspace.rs:47`), left panel 232 visible, AI sidebar collapsed automatically.
+- The 720 settings reading column displays fully with the 52 icon rail + 32 padding (52 + 32 + 720 + 32 = 836 < 960).
+- Asset page grid at least 3 columns, folder column hidden, details column appears as an overlay.
+- No Dialog exceeds the viewport; `dialog_lg` 560 + 2 × 24 margin < 960.
 
-### 响应方式
+### Responsive Approach
 
-- 窗口级分级（侧栏、内距、活动栏位置）读窗口尺寸。
-- 区域级布局（网格列数、面板内的表单是否换行）用 `container_query`（`gpui-pre-0.3.15/src/elements/container_query.rs:33`）按区域实际尺寸决定，不在视图里用"窗口宽减去估计的侧栏宽"推算。现有反例：素材页用 `PAGE_SIDE_INSET` 328 估算内容宽（`crates/ui/src/home/assets.rs:39`、`:428-437`），侧栏宽度一变即失准。
+- Window-level classes (sidebar, padding, activity column position) read the window size.
+- Region-level layout (grid column count, whether a form inside a panel wraps) uses `container_query` (`gpui-pre-0.3.15/src/elements/container_query.rs:33`) based on the region's actual size, not "window width minus an estimated sidebar width" computed in the view. Existing counterexample: the assets page estimates content width with `PAGE_SIDE_INSET` 328 (`crates/ui/src/home/assets.rs:39`, `:428-437`), which becomes wrong as soon as the sidebar width changes.
 
-## 外壳区域
+## Shell Regions
 
 ```
-┌─────────────────────────────── 系统标题栏（原生） ───────────────────────────────┐
-│ 全局侧栏  │ 页头（首页、浏览、详情、设置） / 工作区顶栏 44                          │
-│ 232 / 52  ├─────────────────────────────────────────────────────────────────────┤
-│           │ 文档标签条 34（仅工作区）                                              │
-│           ├──────────────┬───────────────────────────────────┬────────────────┤
-│           │ 左面板 232    │ 主区（≥ 420）                      │ 右面板 400      │
-│           │ 180–420      │                                   │ 320–640         │
-│           ├──────────────┴───────────────────────────────────┴────────────────┤
-│           │ 状态栏 24（仅工作区）                                                  │
-└───────────┴─────────────────────────────────────────────────────────────────────┘
+┌────────────────────────────── System title bar (native) ───────────────────────────────┐
+│ Global sidebar │ Header (home, browse, detail, settings) / workspace top bar 44        │
+│ 232 / 52       ├───────────────────────────────────────────────────────────────────────┤
+│                │ Document tab strip 34 (workspace only)                                │
+│                ├────────────────┬────────────────────────────────────┬─────────────────┤
+│                │ Left panel 232 │ Main area (≥ 420)                  │ Right panel 400 │
+│                │ 180–420        │                                    │ 320–640         │
+│                ├────────────────┴────────────────────────────────────┴─────────────────┤
+│                │ Status bar 24 (workspace only)                                        │
+└────────────────┴───────────────────────────────────────────────────────────────────────┘
 ```
 
-| 区域 | 出现在 | 尺寸 | 表面 | 规则 |
+| Region | Appears in | Size | Surface | Rule |
 | --- | --- | --- | --- | --- |
-| 系统标题栏 | 全部 | 平台原生 | 平台原生 | 标题固定为"Openflow"（`ui.rs:124-126`）；不自绘标题栏，不在标题栏放控件 |
-| 全局侧栏 | 首页、项目、素材、插件、白模预演（`Route::shows_home_sidebar`，`root.rs` 测试 `home_sidebar_is_hidden_in_workspace_and_settings`） | 232，折叠 52，拖拽 180–320 | L1 `surface.panel` | 结构见 [交互规范 · 全局侧栏](UX_GUIDELINES.md#全局侧栏) |
-| 设置侧栏 | 设置 | 232，Compact 下折叠 52 | L1 | 与全局侧栏同一组件 AppSidebar，顶部为"返回"行 |
-| 页头 | 非工作区路由 | 高度随内容 | 与页面同底 | 结构见 [页头结构](#页头结构) |
-| 工作区顶栏 | 工作区 | 44（`workspace.rs:1241`） | L1 | 左：面包屑；中：保存状态；右：历史、分享、运行（唯一 Primary） |
-| 文档标签条 | 工作区 | 34（`workspace.rs:834`） | L1 | 标签超出时横向滚动，最右固定"更多标签"菜单；活动标签始终滚入可见区 |
-| 左面板 | 工作区 | 232，180–420（`workspace.rs:41-43`） | L1 | 文件、大纲、素材、技能四个 Underline Tab |
-| 主区 | 工作区 | 填充，≥ 420 | 画布 `surface.canvas`；文档 `surface.canvas` 上的阅读列 | 承载画布或文档；分屏时两者等分 |
-| 右面板 | 工作区 | 400，320–640（`workspace.rs:44-46`） | L1 | AI 助手 |
-| 状态栏 | 工作区 | 24（`workspace.rs:1303`） | L1，上边 `border.subtle` | 只放全局状态：运行中的任务数、后台任务入口、连接状态；不放可编辑控件；分隔符 ` · ` |
+| System title bar | All | Platform native | Platform native | Title is fixed to "Openflow" (`ui.rs:124-126`); do not draw a custom title bar or put controls in the title bar |
+| Global sidebar | Home, projects, assets, plugins, Previs (`Route::shows_home_sidebar`, `root.rs` test `home_sidebar_is_hidden_in_workspace_and_settings`) | 232, collapsed 52, drag 180–320 | L1 `surface.panel` | Structure in [Interaction Guidelines · Global Sidebar](UX_GUIDELINES.md#全局侧栏) |
+| Settings sidebar | Settings | 232, collapsed 52 under Compact | L1 | Same AppSidebar component as the global sidebar, with a Back row at the top |
+| Header | Non-workspace routes | Height follows content | Same background as the page | Structure in [Header Structure](#header-structure) |
+| Workspace top bar | Workspace | 44 (`workspace.rs:1241`) | L1 | Left: breadcrumbs; center: save status; right: history, share, run (the only Primary) |
+| Document tab strip | Workspace | 34 (`workspace.rs:834`) | L1 | Tabs scroll horizontally when they overflow, with a fixed More tabs menu at the far right; the active tab always scrolls into view |
+| Left panel | Workspace | 232, 180–420 (`workspace.rs:41-43`) | L1 | Four Underline Tabs: Files, Outline, Assets, Skills |
+| Main area | Workspace | Fills, ≥ 420 | Canvas `surface.canvas`; document reading column on `surface.canvas` | Hosts the canvas or the document; split evenly when split |
+| Right panel | Workspace | 400, 320–640 (`workspace.rs:44-46`) | L1 | AI assistant |
+| Status bar | Workspace | 24 (`workspace.rs:1303`) | L1, top edge `border.subtle` | Only global status: running task count, background task entry, connection status; no editable controls; separator ` · ` |
 
-面板之间：Precision 用 1 px `border.subtle` 分隔、`panel_gap` 0；Tactile 用 `panel_gap` 8 与 `panel_inset` 8 让面板成为浮起的块（`library/theme/src/style.rs:43-45`、`:99-101`）。
+Between panels: Precision separates with 1 px `border.subtle` and `panel_gap` 0; Tactile uses `panel_gap` 8 and `panel_inset` 8 to make panels floating blocks (`library/theme/src/style.rs:43-45`, `:99-101`).
 
-## 页面原型
+## Page Archetypes
 
-每个路由属于一种原型。原型决定构图、宽度和主角；表现力级别见 [设计语言 · 表现力分级](DESIGN_LANGUAGE.md#表现力分级)。
+Each route belongs to one archetype. The archetype decides composition, width, and protagonist; expressiveness tiers are in [Design Language · Expressiveness Tiers](DESIGN_LANGUAGE.md#表现力分级).
 
-| 原型 | 路由 / 界面 | 主角 | 表现力 |
+| Archetype | Route / screen | Protagonist | Expressiveness |
 | --- | --- | --- | --- |
-| A 首页 | `home` | 问候 + 输入框 | E3 问候区，E2 输入区，E1 其余 |
-| B 浏览页 | `projects`、`assets`、`plugins` | 作品图像 | E1 |
-| C 详情页 | 设置中的模型详情、供应商详情、插件详情 | 对象本身 | E0 |
-| D 设置页 | `settings/*` | 表单 | E0 |
-| E 编辑页 | 工作区文档区 | 正文 | E1 |
-| F 画布页 | 工作区画布区、白模预演 | 作品图 | E2 |
-| G 全屏媒体查看 | 素材预览、生成结果查看 | 媒体 | E2 |
-| H 向导 / 引导 | `welcome`、新建项目、首次运行 | 当前一步 | E3 首步，E0 后续步骤 |
+| A Home | `home` | Greeting + input | E3 greeting area, E2 input area, E1 the rest |
+| B Browse | `projects`, `assets`, `plugins` | Work images | E1 |
+| C Detail | Model details, provider details, plugin details in settings | The object itself | E0 |
+| D Settings | `settings/*` | Form | E0 |
+| E Editor | Workspace document area | Body text | E1 |
+| F Canvas | Workspace canvas area, Previs | Artwork | E2 |
+| G Full-screen media viewer | Asset preview, generation result viewing | Media | E2 |
+| H Wizard / onboarding | `welcome`, new project, first run | Current step | E3 first step, E0 subsequent steps |
 
-### A 首页
-
-```
-│ page_padding_top_hero 56                                                    │
-│ ┌──────────── 主列 ≤ 1080 ───────────────┐  gap 32  ┌─ 活动栏 300 ─┐        │
-│ │ 问候区（Display，hero_wash）             │          │ 最近活动      │        │
-│ │ 输入框 Composer（≥ 120 高）              │          │ 运行中任务    │        │
-│ │ 快速开始：首卡跨两列 + 3 张小卡           │          │              │        │
-│ │ 继续创作：最近项目大封面 + 3 张小卡       │          │              │        │
-│ └─────────────────────────────────────────┘          └──────────────┘        │
-```
-
-- 区块间距 `layout.section_gap` 28；问候区与输入框之间 16。
-- 快速开始与继续创作各占一行，二者构图不同：快速开始是图标卡片行，继续创作是封面主导的行（[防止千篇一律](DESIGN_LANGUAGE.md#防止千篇一律) 第 3 条）。
-- Compact：活动栏移到主列之后，快速开始为 2 列。
-
-### B 浏览页
+### A Home
 
 ```
-│ 页头：标题 + 计数                                  [次要] [主操作]          │
-│ 说明（可选）                                                               │
-│ 筛选栏（固定）：[搜索] [类型分段] [排序]                    [视图] [密度]   │
-│ ┌ 文件夹栏 216 ┐ ┌──────── 网格 / 列表（虚拟化）────────┐ ┌ 详情栏 300 ┐   │
-│ │（仅素材）     │ │ 特色行（首屏、未筛选、按最近排序）     │ │（有选中时）  │   │
-│ │              │ │ 规则网格                               │ │             │   │
+│ page_padding_top_hero 56                                                                          │
+│ ┌ main column ≤ 1080 ─────────────────────────────────────┐ gap 32 ┌ activity column 300 ────┐    │
+│ │ Greeting area (Display, hero_wash)                      │        │ Recent activity         │    │
+│ │ Composer input (≥ 120 high)                             │        │ Running tasks           │    │
+│ │ Quick start: first card spans 2 cols + 3 small cards    │        │                         │    │
+│ │ Continue creating: recent project large cover + 3       │        │                         │    │
+│ │ small cards                                             │        │                         │    │
+│ └─────────────────────────────────────────────────────────┘        └─────────────────────────┘    │
 ```
 
-- 内容最大宽 **NEW** `layout.browse_max_width` 1440，Wide 以上居中。
-- 文件夹栏在内容区宽 ≥ 900 时显示（`home/assets.rs:442-444`）；详情栏在有选中且内容区宽 ≥ 1100 时显示为分栏，更窄时以右侧覆盖层出现（`Elevation::Popover`，Esc 或点击网格空白处收回）。
-- 网格与列表规则见 [交互规范 · 列表、表格与卡片](UX_GUIDELINES.md#列表表格与卡片) 与 [媒体呈现 · 视图与密度](MEDIA.md#视图与密度)。
+- Section spacing `layout.section_gap` 28; 16 between the greeting area and the input.
+- Quick start and Continue creating each occupy one row and use different compositions: Quick start is a row of icon cards, Continue creating is a cover-led row ([Preventing Sameness](DESIGN_LANGUAGE.md#防止千篇一律) rule 3).
+- Compact: the activity column moves after the main column, and Quick start becomes 2 columns.
 
-### C 详情页
-
-```
-│ ← 返回 模型列表                                                           │
-│ [图标 40] 名称（PageTitle）  StatusBadge              [次要] [主操作]       │
-│ 一行说明                                                                   │
-│ ┌──────── 正文 720 ────────┐  gap 32  ┌── 元信息栏 280（Wide 以上）──┐      │
-│ │ FormSection …             │          │ DescriptionList               │      │
-```
-
-- 返回行 `Control` 13，`text.secondary`，图标 `ChevronLeft` 14；与标题之间 12。
-- Regular 及以下元信息栏并入正文末尾的一个 FormSection。
-- 切换"列表 → 详情"用 [内容换位](DESIGN_LANGUAGE.md#动效模式)。
-
-### D 设置页
-
-- 设置侧栏 + 阅读列 `layout.reading_width` 720，阅读列左对齐到内容区左内距，不居中（与侧栏形成稳定的左缘）。
-- 每个分区一个 FormSection；分区间距 `section_gap` 28。
-- 显式保存的表单页底部固定 FormActions（高 56，上边 `border.subtle`，背景 `surface.canvas`）；即时生效的设置不放保存按钮（[交互规范 · 保存与应用](UX_GUIDELINES.md#保存与应用)）。
-
-### E 编辑页
-
-- 文档工具栏 40 高，固定在文档区顶部；正文列 `reading_width` 720 居中，顶部内距 40，底部留 50% 视口高的空白，最后一行可以滚到视口中部。
-- 宽内容（表格、图片、代码块）可以突破到 960，仍居中；超过 960 的表格在块内横向滚动。
-- 大纲在左面板的"大纲"标签，不在正文旁另开栏。
-
-### F 画布页
-
-- 画布铺满主区，无内距。浮动工具条距主区边缘 **NEW** `layout.canvas_edge_margin` 12 / 16。
-- 位置固定：工具条左上（`crates/ui/src/canvas/panel.rs:879-880`），缩放条左下（`:936-937`），小地图右下（168 × 104），选区操作条在选区上方 8 处浮现，空画布提示居中。
-- 浮动元素互不遮挡：左下缩放条与"断开连接"按钮（`panel.rs:1264-1265`，底边 72）垂直排布，间距 12。
-- 白模预演：预览画面优先，按所选画幅比例（16:9、9:16、2.39:1、1.85:1、4:3，`home/home.rs:1406`）在可用区域内 Contain 居中，控件放在画面下方的一行。
-
-### G 全屏媒体查看
+### B Browse
 
 ```
-│ 顶栏 48：文件名 · 3 / 24              [对比] [信息] [在访达中显示] [关闭]   │
-│                                                                             │
-│                     媒体（Contain，居中，背景中性）                           │
-│  ‹                                                                       ›  │
-│                                                                             │
-│ 胶片条 72（Wide 以上，Short 下隐藏）                         信息栏 300（I）│
+│ Header: title + count                                                    [secondary] [primary action]     │
+│ Description (optional)                                                                                    │
+│ Filter bar (fixed): [search] [type segmented] [sort]                             [view] [density]         │
+│ ┌───────────────────────┐   ┌ grid / list (virtualized) ──────────────────────┐   ┌─────────────────────┐ │
+│ │ Folder column 216     │   │ Feature row (first screen, unfiltered,          │   │ Details column 300  │ │
+│ │ (assets only)         │   │ sorted by recent)                               │   │ (when selected)     │ │
+│ │                       │   │ Regular grid                                    │   │                     │ │
+│ └───────────────────────┘   └─────────────────────────────────────────────────┘   └─────────────────────┘ │
 ```
 
-- 覆盖整个窗口内容区（在全局侧栏之上），背景为中性媒体底（[媒体呈现 · 背景与色彩](MEDIA.md#背景透明与色彩)）。
-- 顶栏与胶片条在指针静止 2 s 后淡出（`motion.normal`），指针移动或键盘操作时淡入；减弱动效时立即显隐。
-- 交互细节见 [媒体呈现 · 预览与查看器](MEDIA.md#预览与查看器)。
+- Content max width **NEW** `layout.browse_max_width` 1440, centered at Wide and above.
+- The folder column shows when the content area width ≥ 900 (`home/assets.rs:442-444`); the details column shows as a split when there is a selection and the content area width ≥ 1100, and at narrower widths appears as a right-side overlay (`Elevation::Popover`, dismissed with Esc or by clicking empty grid space).
+- Grid and list rules are in [Interaction Guidelines · Lists, Tables, and Cards](UX_GUIDELINES.md#列表表格与卡片) and [Media Presentation · Views and Density](MEDIA.md#视图与密度).
 
-### H 向导与引导
+### C Detail
 
 ```
-│                     [步骤指示 1 — 2 — 3]                         跳过 →     │
-│               ┌──────────── 内容列 560 ────────────┐                        │
-│               │ 标题（首步 Hero，其后 PageTitle）    │                        │
-│               │ 说明                                │                        │
-│               │ 本步内容                            │                        │
-│               └─────────────────────────────────────┘                        │
-│ 页脚（固定）：[上一步]                                       [下一步 / 完成] │
+│ ← Back  Model list                                                                         │
+│ [icon 40] Name (PageTitle)  StatusBadge                    [secondary] [primary]           │
+│ One-line description                                                                       │
+│ ┌ body 720 ───────────────────────────┐           ┌ metadata column 280 (Wide+) ────────┐  │
+│ │ FormSection …                       │           │ DescriptionList                     │  │
+│ └─────────────────────────────────────┘           └─────────────────────────────────────┘  │
 ```
 
-- 内容列 `layout.dialog_lg` 560，水平居中；垂直方向从视口高 20% 处开始，Short 下从 32 开始。
-- 首步可用生成图形作为背景（E3）；后续步骤为 E0。
-- 每步只有一个主操作；"跳过"是文字链接，位于右上。步骤数 ≤ 4。
-- 新建项目以 Dialog `dialog_md` 呈现时同样遵守"每步一个主操作"。
+- Back row `Control` 13, `text.secondary`, icon `ChevronLeft` 14; 12 from the title.
+- At Regular and below, the metadata column folds into a FormSection at the end of the body.
+- Switching from "list → detail" uses [content swap](DESIGN_LANGUAGE.md#动效模式).
 
-## 内容宽度与栅格
+### D Settings
 
-| 令牌 | 值 | 用于 |
+- Settings sidebar + reading column `layout.reading_width` 720; the reading column is left-aligned to the content area's left padding, not centered (forming a stable left edge with the sidebar).
+- One FormSection per section; section spacing `section_gap` 28.
+- Form pages with explicit saving fix FormActions at the bottom (height 56, top edge `border.subtle`, background `surface.canvas`); settings that apply immediately have no save button ([Interaction Guidelines · Saving and Applying](UX_GUIDELINES.md#保存与应用)).
+
+### E Editor
+
+- Document toolbar 40 high, fixed at the top of the document area; body column `reading_width` 720 centered, top padding 40, with blank space of 50% viewport height at the bottom so the last line can scroll to the middle of the viewport.
+- Wide content (tables, images, code blocks) may break out to 960 while staying centered; tables wider than 960 scroll horizontally inside their block.
+- The outline lives in the Outline tab of the left panel, not in a separate column beside the body.
+
+### F Canvas
+
+- The canvas fills the main area with no padding. Floating toolbars sit **NEW** `layout.canvas_edge_margin` 12 / 16 from the main area edges.
+- Fixed positions: toolbar top left (`crates/ui/src/canvas/panel.rs:879-880`), zoom bar bottom left (`:936-937`), minimap bottom right (168 × 104), selection action bar appears 8 above the selection, empty-canvas hint centered.
+- Floating elements do not overlap: the bottom-left zoom bar and the "Disconnect" button (`panel.rs:1264-1265`, bottom edge 72) are arranged vertically 12 apart.
+- Previs: the preview image takes priority, contained and centered in the available area at the selected aspect ratio (16:9, 9:16, 2.39:1, 1.85:1, 4:3, `home/home.rs:1406`), with controls on one row below the image.
+
+### G Full-Screen Media Viewer
+
+```
+│ Top bar 48: file name · 3 / 24              [compare] [info] [show in Finder] [close]  │
+│                                                                                        │
+│                     Media (Contain, centered, neutral background)                      │
+│  ‹                                                                                  ›  │
+│                                                                                        │
+│ Filmstrip 72 (Wide and above, hidden under Short)                  Info column 300 (I) │
+```
+
+- Covers the entire window content area (above the global sidebar), with a neutral media background ([Media Presentation · Background and Color](MEDIA.md#背景透明与色彩)).
+- The top bar and filmstrip fade out after the pointer is still for 2 s (`motion.normal`) and fade in when the pointer moves or a keyboard action occurs; under reduced motion they show and hide immediately.
+- Interaction details are in [Media Presentation · Preview and Viewer](MEDIA.md#预览与查看器).
+
+### H Wizard and Onboarding
+
+```
+│                     [step indicator 1 — 2 — 3]                      Skip →             │
+│             ┌ content column 560 ───────────────────────────────────┐                  │
+│             │  Title (Hero on the first step, then PageTitle)       │                  │
+│             │  Description                                          │                  │
+│             │  This step's content                                  │                  │
+│             └───────────────────────────────────────────────────────┘                  │
+│ Footer (fixed): [Back]                                          [Next / Finish]        │
+```
+
+- Content column `layout.dialog_lg` 560, horizontally centered; vertically it starts at 20% of viewport height, or 32 under Short.
+- The first step may use generated art as its background (E3); subsequent steps are E0.
+- Each step has exactly one primary action; "Skip" is a text link at the top right. Step count ≤ 4.
+- When the new project is presented as a Dialog `dialog_md`, it also follows "one primary action per step".
+
+## Content Width and Grid
+
+| Token | Value | Used for |
 | --- | ---: | --- |
-| `layout.reading_width` | 720 | 设置、表单、文档正文、详情正文、白模预演控件区 |
-| `layout.wide_width` | 1080 | 首页主列、插件页 |
-| **NEW** `layout.browse_max_width` | 1440 | 项目、素材浏览页的网格 |
-| `layout.dialog_sm` / `md` / `lg` | 360 / 440 / 560 | 弹窗与向导 |
-| **NEW** `layout.grid_columns` | 12 | 宽列内的不对称分栏 |
-| **NEW** `layout.grid_gutter` | 24（Compact 16） | 12 栏栅格的栏间距 |
+| `layout.reading_width` | 720 | Settings, forms, document body, detail body, Previs control area |
+| `layout.wide_width` | 1080 | Home main column, plugins page |
+| **NEW** `layout.browse_max_width` | 1440 | Grid of the projects and assets browse pages |
+| `layout.dialog_sm` / `md` / `lg` | 360 / 440 / 560 | Dialogs and wizards |
+| **NEW** `layout.grid_columns` | 12 | Asymmetric splits inside wide columns |
+| **NEW** `layout.grid_gutter` | 24 (Compact 16) | Gutter of the 12-column grid |
 
-- 12 栏栅格只用于页面级不对称构图：详情页 8 + 4、首页特色区 7 + 5、生成结果 8 + 4。用 `grid_cols(12)` 与 `col_span`（`gpui-pre-0.3.15/src/styled.rs:752`、`:836`）实现。
-- 卡片网格不跟 12 栏走，按最小卡宽自动填充：列数 = floor((可用宽 + 间距) / (最小卡宽 + 间距))，列宽等分，项目少于列数时保持列宽不拉伸。最小卡宽：项目 240、插件 280、快速开始 200、素材按密度（[媒体呈现 · 视图与密度](MEDIA.md#视图与密度)）。
-- 文字行宽不超过 720；任何分级下正文都不随窗口变宽而拉长。
+- The 12-column grid is used only for page-level asymmetric composition: detail page 8 + 4, home feature area 7 + 5, generation result 8 + 4. Implemented with `grid_cols(12)` and `col_span` (`gpui-pre-0.3.15/src/styled.rs:752`, `:836`).
+- Card grids do not follow the 12 columns; they fill automatically by minimum card width: columns = floor((available width + gap) / (minimum card width + gap)), column widths equal, and when there are fewer projects than columns keep the column width without stretching. Minimum card widths: projects 240, plugins 280, quick start 200, assets by density ([Media Presentation · Views and Density](MEDIA.md#视图与密度)).
+- Text line width does not exceed 720; at any class, body text does not get longer as the window widens.
 
-## 区域间距
+## Region Spacing
 
-| 区域 | 横向内距 | 纵向内距 | 项间距 |
+| Region | Horizontal padding | Vertical padding | Item gap |
 | --- | --- | --- | --- |
-| 全局 / 设置侧栏 | 外 8，导航项内 10 | 上 12，下 12 | 项 2，分组 16 |
-| 页面 | `page_padding_x` 48（Compact 32） | 上 48（首页 56；Short 24 / 32），下 40 | 区块 28 |
-| 页头内部 | — | 标题与说明 6；说明与筛选栏 20；筛选栏与内容 16 | 页头按钮 8 |
-| 工作区顶栏 | 14 | 高 44 | 12 |
-| 文档标签条 | 8 | 高 34 | 4 |
-| 工作区侧面板 | `panel_padding` 12 / 16 | 12 / 16 | 行 2 |
-| 详情栏、检查器、信息栏 | 16 | 16 | 字段 12，字段组 20 |
-| 状态栏 | 10 | 高 24 | 16 |
-| 画布浮动层 | 距边 12 / 16 | — | 浮动层之间 12 |
-| 卡片 | `panel_padding` | `panel_padding` | 卡片之间 16 |
+| Global / settings sidebar | outer 8, nav item inner 10 | top 12, bottom 12 | item 2, group 16 |
+| Page | `page_padding_x` 48 (Compact 32) | top 48 (home 56; Short 24 / 32), bottom 40 | block 28 |
+| Header interior | — | title and description 6; description and filter bar 20; filter bar and content 16 | header buttons 8 |
+| Workspace top bar | 14 | height 44 | 12 |
+| Document tab strip | 8 | height 34 | 4 |
+| Workspace side panels | `panel_padding` 12 / 16 | 12 / 16 | row 2 |
+| Details column, inspector, info column | 16 | 16 | field 12, field group 20 |
+| Status bar | 10 | height 24 | 16 |
+| Canvas floating layer | 12 / 16 from edges | — | 12 between floating layers |
+| Cards | `panel_padding` | `panel_padding` | 16 between cards |
 
-## 页头结构
+## Header Structure
 
 ```
-[返回行 / 面包屑]（详情页）
-标题 PageTitle 26/36 600  计数 Metadata text.muted          [次要 ≤ 2] [主操作 ≤ 1]
-说明 Body 13/20 text.secondary（≤ 2 行，最大宽 640）
-[筛选栏]
+[Back row / breadcrumbs] (detail pages)
+Title PageTitle 26/36 600  Count Metadata text.muted          [secondary ≤ 2] [primary action ≤ 1]
+Description Body 13/20 text.secondary (≤ 2 lines, max width 640)
+[Filter bar]
 ```
 
-- 主操作在最右，右缘与内容列右缘对齐；按钮与标题第一行垂直居中。
-- 次要操作 Outline 或 Ghost，最多两个可见，其余收进"…"菜单。Compact 下次要操作全部收进"…"。
-- 计数紧跟标题，间距 8，例："项目 24"。筛选生效时计数显示"12 / 24"。
-- 说明可选；同一路由每次都显示的说明写一次就够，不写"在这里你可以…"（[文案与格式](WRITING.md)）。
-- 筛选、排序、视图切换属于筛选栏，不放在页头按钮区。
-- E3 页面（首页、欢迎）不用标准页头，用各自的英雄区；E1 浏览页使用标准页头，个性来自页头下方的特色行或类型计数条。
+- The primary action is at the far right, with its right edge aligned to the content column's right edge; buttons are vertically centered with the first line of the title.
+- Secondary actions are Outline or Ghost, at most two visible, the rest collected into a "…" menu. Under Compact, all secondary actions go into "…".
+- The count follows the title 8 apart, for example "项目 24" (Projects 24). When filters are active, the count shows "12 / 24".
+- The description is optional; a description shown every time on the same route only needs to be written once, and does not say "Here you can…" ([Copy and Formatting](WRITING.md)).
+- Filters, sorting, and view switching belong to the filter bar, not the header button area.
+- E3 pages (home, welcome) do not use the standard header but their own hero areas; E1 browse pages use the standard header, with personality coming from the feature row or type count strip below it.
 
-## 工具栏
+## Toolbars
 
-| 工具栏 | 高 | 位置 | 内容规则 |
+| Toolbar | Height | Position | Content rules |
 | --- | --- | --- | --- |
-| 筛选栏 FilterBar | 40 / 48 | 页头下，固定在滚动区外 | 左：SearchField（240–320，可伸缩）→ 类型 SegmentedControl → 其他筛选（Select）；右：排序 Select → 视图切换（图标分段）→ 密度。激活的筛选以 Tag 列在第二行，带"清除全部"。 |
-| 选择操作条 SelectionBar | 同筛选栏 | 替换筛选栏内容 | 多选时出现：左"已选 N 项"+ 取消选择；右批量操作，危险操作最右（[通用模式 · 多选与批量操作](PATTERNS.md#多选与批量操作)） |
-| 文档工具栏 | 40 | 文档区顶部固定 | 按组排列，组间 ToolbarSeparator；宽度不足时从右侧起把低优先级组收进"更多"菜单，顺序在组件里声明 |
-| 浮动工具条 FloatingToolbar | 34 | 画布、媒体查看器 | 见 [组件接口 · FloatingToolbar](COMPONENTS.md#floatingtoolbar) |
-| 工作区顶栏 | 44 | 工作区顶部 | 见上文外壳区域 |
+| Filter bar FilterBar | 40 / 48 | Below the header, fixed outside the scroll area | Left: SearchField (240–320, stretchable) → type SegmentedControl → other filters (Select); right: sort Select → view switch (icon segmented) → density. Active filters are listed on the second row as Tags with "Clear all". |
+| Selection bar SelectionBar | Same as the filter bar | Replaces the filter bar content | Appears with multi-select: left "N selected" + deselect; right bulk actions, with dangerous actions farthest right ([Common Patterns · Multi-Selection and Bulk Actions](PATTERNS.md#多选与批量操作)) |
+| Document toolbar | 40 | Fixed at the top of the document area | Arranged in groups with ToolbarSeparator between groups; when width is insufficient, low-priority groups are collected into a More menu starting from the right, and the order is declared in the component |
+| Floating toolbar FloatingToolbar | 34 | Canvas, media viewer | See [Component Interfaces · FloatingToolbar](COMPONENTS.md#floatingtoolbar) |
+| Workspace top bar | 44 | Top of the workspace | See Shell Regions above |
 
-工具栏中同一组的控件同高（Size 表 `button_height`），文字按钮与图标按钮混排时图标按钮为正方形。
+Controls in the same toolbar group share a height (the `button_height` row of the Size table); when text buttons and icon buttons are mixed, icon buttons are square.
 
-## 分栏
+## Splits
 
-| 面板 | 默认 | 范围 | 折叠形态 | 切换 | 持久化 |
+| Panel | Default | Range | Collapsed form | Toggle | Persistence |
 | --- | --- | --- | --- | --- | --- |
-| 全局侧栏 | 232 | 180–320 | 52 图标栏 | `Cmd/Ctrl+\`、命令面板 | 宽度、折叠状态 |
-| 工作区左面板 | 232 | 180–420 | 隐藏 | `Cmd/Ctrl+B`（`workspace.rs:36`）、命令面板 | 宽度、折叠、当前标签，按项目 |
-| 工作区右面板（AI） | 400 | 320–640 | 隐藏 | `Cmd/Ctrl+J`（`workspace.rs:37`）、命令面板 | 宽度、折叠，按项目 |
-| 工作区主区 | 填充 | ≥ 420 | — | — | — |
-| 画布 / 文档分屏 | 各 50% | 每侧 ≥ 320 | 关闭一侧 | 视图菜单 | 比例，按项目 |
-| 素材文件夹栏 | 216（`home/assets.rs:40`） | 固定 | 隐藏 | 自动 | — |
-| 素材详情栏 | 300 | 260–420 | 隐藏 | 选中时自动 | 宽度 |
-| 媒体信息栏 | 300 | 固定 | 隐藏 | `I` | 显隐 |
+| Global sidebar | 232 | 180–320 | 52 icon rail | `Cmd/Ctrl+\`, command palette | Width, collapsed state |
+| Workspace left panel | 232 | 180–420 | Hidden | `Cmd/Ctrl+B` (`workspace.rs:36`), command palette | Width, collapsed state, current tab, per project |
+| Workspace right panel (AI) | 400 | 320–640 | Hidden | `Cmd/Ctrl+J` (`workspace.rs:37`), command palette | Width, collapsed state, per project |
+| Workspace main area | Fills | ≥ 420 | — | — | — |
+| Canvas / document split | 50% each | ≥ 320 per side | Close one side | View menu | Ratio, per project |
+| Asset folder column | 216 (`home/assets.rs:40`) | Fixed | Hidden | Automatic | — |
+| Asset details column | 300 | 260–420 | Hidden | Automatic on selection | Width |
+| Media info column | 300 | Fixed | Hidden | `I` | Visibility |
 
-- 实现用 Kit `h_resizable` + `resizable_panel().size().size_range().visible()`（`gpui-base-0.12.0/src/resizable/panel.rs:277-303`），工作区已按此实现（`workspace.rs:1019-1050`，分组 ID 按项目区分）。
-- 分隔线：静止为 1 px 发丝线，指针进入后显示 3 px 胶囊指示（Kit 外观，`gpui-component-0.12.0/src/resizable.rs:26`、`:47-60`）；命中区 8 px 以分隔线居中；光标为左右调整。
-- 双击分隔线恢复默认宽度。
-- 拖拽期间连续更新，松手后写一次持久化（与窗口几何相同的 500 ms 去抖，`root.rs:683-688`）。
-- 空间不足时的让位顺序：先收起右面板，再把左面板压到最小宽，主区始终 ≥ 420（`workspace.rs:1079-1099` `fit_side_panels`）。因空间不足被收起的面板在空间恢复后自动回来；用户手动收起的不会。
-- Compact 下手动打开被让位收起的面板：面板以覆盖层出现在主区之上（`Elevation::Popover`，不推挤主区），点击主区或 Esc 收回。
-- 分隔线不进入 Tab 顺序；键盘用户通过命令面板"重置面板宽度"恢复默认。
+- Implemented with Kit `h_resizable` + `resizable_panel().size().size_range().visible()` (`gpui-base-0.12.0/src/resizable/panel.rs:277-303`); the workspace already follows this (`workspace.rs:1019-1050`, with group IDs distinguished per project).
+- Divider: a 1 px hairline at rest; when the pointer enters, a 3 px pill indicator appears (Kit appearance, `gpui-component-0.12.0/src/resizable.rs:26`, `:47-60`); the hit area is 8 px centered on the divider; the cursor is horizontal resize.
+- Double-clicking the divider restores the default width.
+- Continuous updates during dragging; one write to persistence on release (the same 500 ms debounce as window geometry, `root.rs:683-688`).
+- When space is insufficient, the yield order is: collapse the right panel first, then squeeze the left panel to its minimum width, with the main area always ≥ 420 (`workspace.rs:1079-1099` `fit_side_panels`). Panels collapsed because of insufficient space come back automatically when space returns; panels the user collapsed manually do not.
+- Under Compact, manually opening a panel that was collapsed to yield: the panel appears as an overlay above the main area (`Elevation::Popover`, without pushing the main area), and is dismissed by clicking the main area or pressing Esc.
+- Dividers are not in the Tab order; keyboard users restore the default through the command palette command "Reset panel widths".
 
-## 滚动与吸顶
+## Scrolling and Sticky Elements
 
-- 每个区域只有一个纵向主滚动容器。页头与筛选栏在滚动容器之外，不随内容滚动。
-- 内容滚到固定页头下方时，页头底边出现 1 px `border.hairline`；未滚动时不画线。
-- 滚动容器内允许吸顶的只有：表格表头、按日期分组的列表组头（"今天""本周"）、日志的日期分隔。吸顶元素背景与其容器同色，下边 `border.hairline`。
-- 固定在区域底部的：Dialog 页脚、AI 输入框、设置页 FormActions、向导页脚。它们上方内容滚动时，底部元素上边出现 `border.subtle`。
-- 同一方向不嵌套滚动；例外是代码块和宽表格的横向滚动。
-- 滚动条用 Kit 滚动条（悬停与滚动时出现）。不劫持滚轮，不做平滑滚动动画。
-- 返回某页时恢复其滚动位置、选中项与筛选条件；新打开的页面从顶部开始。
-- 长列表的虚拟化与加载见 [通用模式 · 长列表](PATTERNS.md#长列表与分页)。
+- Each region has only one vertical main scroll container. The header and filter bar sit outside the scroll container and do not scroll with content.
+- When content scrolls under a fixed header, the header's bottom edge shows a 1 px `border.hairline`; no line is drawn when not scrolled.
+- The only elements allowed to stick inside a scroll container are: table headers, list group headers grouped by date ("Today", "This week"), and log date separators. Sticky elements use the same background as their container and a `border.hairline` bottom edge.
+- Fixed at the bottom of a region: Dialog footer, AI input, settings FormActions, wizard footer. When content above them scrolls, the bottom element's top edge shows `border.subtle`.
+- Do not nest scrolling in the same direction; the exceptions are horizontal scrolling in code blocks and wide tables.
+- Scrollbars use the Kit scrollbar (appearing on hover and while scrolling). Do not hijack the wheel or animate smooth scrolling.
+- Returning to a page restores its scroll position, selection, and filter conditions; newly opened pages start at the top.
+- Virtualization and loading of long lists are in [Common Patterns · Long Lists](PATTERNS.md#长列表与分页).
 
-## 打破默认网格
+## Breaking the Default Grid
 
-浏览页、首页与生成结果可以打破规则网格，条件全部满足时才可以：
+Browse pages, home, and generation results may break the regular grid, and only when all conditions hold:
 
-1. 当前是第一页 / 首屏，未输入搜索、未加筛选，排序为默认的"最近"。
-2. 被突出的对象有真实的主次：最近打开的项目、最新生成的结果、推荐的起始模板。不为装饰而放大。
-3. 内容区宽度 ≥ Regular；Compact 下全部回到规则网格。
+1. It is the first page / first screen, no search is entered, no filter is applied, and sorting is the default Recent.
+2. The highlighted object has genuine primary/secondary weight: recently opened projects, the latest generation result, recommended starter templates. Do not enlarge for decoration.
+3. The content area width is ≥ Regular; under Compact everything returns to the regular grid.
 
-| 构图 | 何时 | 规则 |
+| Composition | When | Rule |
 | --- | --- | --- |
-| 特色行 | 项目页首屏、素材页"最近生成" | 一张跨 2 列 2 行的大卡 + 右侧 2 × 2 小卡；大卡用大封面与项目名 `SectionTitle` |
-| 跨列卡片 | 快速开始首卡、推荐模板 | `col_span(2)`；同一行最多一张 |
-| 不对称分栏 | 首页主列 + 活动栏、详情页 8 + 4、生成结果 8 + 4（大图 + 变体列） | 主次比例固定，不做 6 + 6 |
-| 横向滚动行 | 首页"继续创作"在 Compact 下、模板集合 | 行高固定，左右渐隐遮罩提示可滚动；键盘 ←/→ 在行内移动 |
+| Feature row | Projects page first screen, assets page "Recent generations" | One large card spanning 2 columns and 2 rows + 2 × 2 small cards on the right; the large card uses a large cover and the project name in `SectionTitle` |
+| Cross-column card | Quick start first card, recommended templates | `col_span(2)`; at most one per row |
+| Asymmetric split | Home main column + activity column, detail page 8 + 4, generation result 8 + 4 (large image + variant column) | Primary/secondary ratio is fixed; never 6 + 6 |
+| Horizontally scrolling row | Home "Continue creating" under Compact, template collections | Row height fixed, left and right fade masks hint that it scrolls; keyboard ←/→ moves within the row |
 
-一页最多一处打破网格（同屏表现元素预算见 [设计语言 · 表现力分级](DESIGN_LANGUAGE.md#表现力分级)）。
+A page breaks the grid at most once (expressive element budget per screen in [Design Language · Expressiveness Tiers](DESIGN_LANGUAGE.md#表现力分级)).
 
-## 大屏与超宽
+## Large Screens and Ultra-Wide
 
-- 文字、表单、Dialog 不随屏幕变宽：阅读列 720、Dialog 三档宽度不变。
-- 浏览网格在 1440 停止增长并居中；首页主列 1080 + 活动栏 300 作为整体居中，间距 32。
-- 画布与媒体查看器使用全部可用空间。
-- 工作区在 Wide 以上默认同时显示左右面板；面板最大宽不变，多余空间给主区。
-- 全屏模式（macOS 原生全屏）不改变布局规则，只是窗口变大。
+- Text, forms, and Dialogs do not get wider with the screen: the reading column stays 720 and the three Dialog widths stay fixed.
+- The browse grid stops growing at 1440 and centers; the home main column 1080 + activity column 300 are centered as a whole, 32 apart.
+- The canvas and media viewer use all available space.
+- At Wide and above, the workspace shows both side panels by default; panel maximum widths stay the same, and extra space goes to the main area.
+- Fullscreen mode (native macOS fullscreen) does not change layout rules; it only makes the window larger.
 
-## 多面板焦点
+## Multi-Panel Focus
 
-- 同一时刻只有一个区域拥有键盘焦点。区域本身不画高亮边框，焦点由区域内焦点元素的焦点环表达。
-- 非焦点区域中的选中项显示为"非活动选中"：`state.selected` 底色、`text.primary` 文字，不用 `accent.text`；获得焦点时恢复强调色。画布中失焦的选中节点描边用 `border.focus` 50% 不透明度。
-- `F6` / `Shift+F6` 按"侧栏 → 左面板 → 主区 → 右面板 → 状态栏"循环区域焦点，焦点落到该区域上次的焦点元素，没有时落到第一个可聚焦元素。当前未注册任何 `F6` 绑定。
-- 用快捷键打开面板时焦点移入面板（AI 面板落到输入框）；用快捷键关闭时焦点回到打开前的元素。
-- 区域内 Esc 先关闭该区域的临时界面（菜单、Popover、行内编辑），没有临时界面时把焦点交回主区。
-- 点击区域内任意位置使该区域获得焦点；滚动不改变焦点；拖拽期间焦点不动，放下后焦点到目标区域。
-- 区域快捷键只在区域有焦点时生效（画布的 Delete、文档的格式快捷键）；全局命令（`Cmd/Ctrl+K`、`Cmd/Ctrl+P`、`Cmd/Ctrl+,`）始终生效。文本输入有焦点时，文本编辑快捷键优先于面板快捷键：文档编辑器中 `Cmd/Ctrl+B` 是加粗（`library/rich-text/src/editor.rs:509`），不得同时切换左面板。
+- Only one region has keyboard focus at a time. The region itself does not draw a highlight border; focus is expressed by the focus ring of the focused element inside it.
+- A selected item in a non-focused region shows as "inactive selection": `state.selected` background, `text.primary` text, not `accent.text`; it returns to the accent color when the region gains focus. A selected node in the canvas that loses focus uses a `border.focus` stroke at 50% opacity.
+- `F6` / `Shift+F6` cycle region focus in the order "sidebar → left panel → main area → right panel → status bar"; focus lands on the last focused element in that region, or the first focusable element when there is none. No `F6` binding is currently registered.
+- When a panel is opened with a shortcut, focus moves into the panel (the AI panel lands in the input); when closed with a shortcut, focus returns to the element that was focused before opening.
+- `Esc` inside a region first closes that region's temporary interface (menu, Popover, inline edit); when there is none, focus returns to the main area.
+- Clicking anywhere inside a region gives that region focus; scrolling does not change focus; focus does not move during a drag and moves to the target region on drop.
+- Region shortcuts work only while the region has focus (Delete on the canvas, formatting shortcuts in a document); global commands (`Cmd/Ctrl+K`, `Cmd/Ctrl+P`, `Cmd/Ctrl+,`) always work. While a text input has focus, text editing shortcuts take precedence over panel shortcuts: in the document editor `Cmd/Ctrl+B` is bold (`library/rich-text/src/editor.rs:509`) and must not also toggle the left panel.

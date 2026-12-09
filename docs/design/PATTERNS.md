@@ -1,302 +1,302 @@
-# Openflow 通用模式
+# Openflow Common Patterns
 
-本文规定跨界面反复出现的交互模式：搜索筛选排序、长列表、多选与批量操作、拖放、撤销重做、快捷键与命令面板、右键菜单、长任务与队列、AI 对话、文本渲染、首次运行、错误类别、文件选择、徽标与标签、身份标识、插画、图表、画布交互、多窗口、性能预算。组件选择与状态规则见 [交互规范](UX_GUIDELINES.md)，媒体相关见 [媒体呈现](MEDIA.md)，文案与数据格式见 [文案与格式](WRITING.md)，按场景查找见 [设计文档索引](README.md)。
+This document specifies interaction patterns that recur across screens: search, filtering, and sorting; long lists; multi-selection and bulk actions; drag and drop; undo and redo; shortcuts and the command palette; context menus; long tasks and queues; AI conversations; text rendering; first run; error categories; file selection; badges and tags; identity marks; illustrations; charts; canvas interaction; multiple windows; and performance budgets. Component selection and state rules are in [Interaction Guidelines](UX_GUIDELINES.md), media-specific rules in [Media Presentation](MEDIA.md), copy and data formats in [Copy and Formatting](WRITING.md), and scenario lookup in [the design documentation index](README.md).
 
-## 搜索、筛选与排序
+## Search, Filtering, and Sorting
 
-| 项 | 规则 |
+| Item | Rule |
 | --- | --- |
-| 位置 | 页面级在筛选栏最左（[页面布局 · 工具栏](LAYOUT.md#工具栏)）；面板级在面板顶部，宽度占满；全局搜索走命令面板 `Cmd/Ctrl+K` 与快速打开 `Cmd/Ctrl+P`（`shell/menu_and_window.rs:39-40`） |
-| 聚焦 | `Cmd/Ctrl+F` 聚焦当前区域的搜索框；文档区为文档内查找 |
-| 时机 | 本地数据边输入边筛选，去抖 180 ms（`home/assets.rs:35`）；远程查询去抖 300 ms，输入框尾部显示 Spinner |
-| 匹配高亮 | 结果中的匹配片段用 500 字重 + `text.primary`，其余 `text.secondary`；不用底色高亮（底色留给选中） |
-| 清除 | 有内容时尾部出现清除按钮；`Esc` 先清空，再次 `Esc` 失焦 |
-| 筛选 | 互斥的类型筛选用 SegmentedControl（≤ 5 项）或 Select；可叠加的条件用 Tag 列在筛选栏第二行，每个可移除，末尾"清除全部" |
-| 排序 | Select，显示当前排序名；方向放在同一选项里（"最近修改""名称 A–Z""大小"），不单独做方向按钮；素材的排序选项见 `crates/app/src/contracts.rs:2035-2039` |
-| 计数 | 页头计数显示"12 / 24"；无结果时见 [交互规范 · 空状态](UX_GUIDELINES.md#空加载错误与成功) |
-| 记忆 | 筛选、排序、视图、密度按页面持久化；搜索词不持久化 |
-| URL 式状态 | 返回页面时恢复筛选、排序与滚动位置（[页面布局 · 滚动](LAYOUT.md#滚动与吸顶)） |
+| Position | Page-level at the far left of the filter bar ([Page Layout · Toolbars](LAYOUT.md#工具栏)); panel-level at the top of the panel, full width; global search goes through the command palette `Cmd/Ctrl+K` and quick open `Cmd/Ctrl+P` (`shell/menu_and_window.rs:39-40`) |
+| Focus | `Cmd/Ctrl+F` focuses the search field of the current region; in the document area it is in-document find |
+| Timing | Local data filters as you type with a 180 ms debounce (`home/assets.rs:35`); remote queries debounce 300 ms and show a Spinner at the end of the field |
+| Match highlight | Matching fragments in results use weight 500 + `text.primary`, the rest `text.secondary`; no background highlight (the background is reserved for selection) |
+| Clear | A clear button appears at the end when there is content; `Esc` clears first, a second `Esc` blurs |
+| Filters | Mutually exclusive type filters use SegmentedControl (≤ 5 items) or Select; stackable conditions are listed on the second row of the filter bar as Tags, each removable, with "清除全部" (Clear all) at the end |
+| Sort | Select showing the current sort name; direction is included in the option ("最近修改" (Recently modified), "名称 A–Z" (Name A–Z), "大小" (Size)), with no separate direction button; asset sort options in `crates/app/src/contracts.rs:2035-2039` |
+| Count | The header count shows "12 / 24"; when there are no results see [Interaction Guidelines · Empty States](UX_GUIDELINES.md#空加载错误与成功) |
+| Memory | Filters, sorting, view, and density persist per page; the search term does not persist |
+| URL-like state | Returning to a page restores filters, sorting, and scroll position ([Page Layout · Scrolling](LAYOUT.md#滚动与吸顶)) |
 
-## 长列表与分页
+## Long Lists and Pagination
 
-| 规模 | 规则 |
+| Scale | Rule |
 | --- | --- |
-| ≤ 200 项 | 普通渲染 |
-| > 200 项或行高不定的长内容 | 虚拟化：等高行 `uniform_list`，可变高 `list` + `ListState`（`gpui-pre-0.3.15/src/elements/list.rs:24`、`:313`），表格用 Kit `DataTable` |
-| 本地集合（项目、素材、文件、日志） | 一律滚动加载，不分页；数据源分批时在接近底部一屏处取下一批（素材页 `load_more`，`home/assets.rs:373`），加载中在列表末尾显示一行 Spinner |
-| 远程分页接口 | 同样做成滚动加载；Kit `Pagination` 只用于用户需要跳到第 N 页的远程结果（当前没有这类界面） |
+| ≤ 200 items | Normal rendering |
+| > 200 items or long content with variable row heights | Virtualization: equal-height rows `uniform_list`, variable heights `list` + `ListState` (`gpui-pre-0.3.15/src/elements/list.rs:24`, `:313`), tables use Kit `DataTable` |
+| Local collections (projects, assets, files, logs) | Always load on scroll, never paginate; when the data source is batched, fetch the next batch one screen from the bottom (assets page `load_more`, `home/assets.rs:373`), showing a one-line Spinner at the end of the list while loading |
+| Remote paginated APIs | Also implement as load-on-scroll; Kit `Pagination` is only for remote results where users need to jump to page N (no such screens currently) |
 
-- 项目页现在按每页 12 项分页（`home/projects.rs:27`），改为虚拟化滚动。
-- 选择、焦点、展开状态按领域 ID 保存，不按行号；数据刷新后保持。
-- 新数据插入列表顶部时，若用户已向下滚动，不移动可见内容，在顶部显示"N 个新项目"按钮。
+- The projects page currently paginates at 12 per page (`home/projects.rs:27`); change it to virtualized scrolling.
+- Selection, focus, and expansion state are saved by domain ID, not row number, and survive data refreshes.
+- When new data is inserted at the top of the list and the user has scrolled down, do not move the visible content; show an "N 个新项目" (N new projects) button at the top.
 
-## 多选与批量操作
+## Multi-Selection and Bulk Actions
 
-| 项 | 规则 |
+| Item | Rule |
 | --- | --- |
-| 进入 | `Cmd/Ctrl` + 点击切换单项；`Shift` + 点击选择连续范围；`Cmd/Ctrl+A` 全选当前筛选结果；网格空白处框选 |
-| 退出 | `Esc`、点击空白处、操作完成后 |
-| 显示 | 筛选栏替换为 SelectionBar："已选 12 项"+"取消选择"，右侧批量操作；选中项的视觉见 [交互规范 · 交互状态](UX_GUIDELINES.md#交互状态) 与 [媒体呈现 · 选择](MEDIA.md#选择与多选) |
-| 批量操作 | 只出现对全部选中项都可用的操作；危险操作在最右，与其他操作之间用分隔符 |
-| 确认 | 可撤销的批量删除用 HoldToConfirmButton，标签写明数量："按住删除 12 个素材"；不可撤销的用 AlertDialog，标题写明数量与范围 |
-| 结果 | 部分失败时 Toast："已删除 10 个，2 个失败"+"查看"，"查看"打开失败列表与原因 |
-| 跨页 | 筛选条件改变时保留仍可见的选中项，移除不可见的，并在 SelectionBar 更新计数 |
+| Enter | `Cmd/Ctrl` + click toggles a single item; `Shift` + click selects a contiguous range; `Cmd/Ctrl+A` selects all current filter results; marquee on empty grid space |
+| Exit | `Esc`, clicking empty space, or after the action completes |
+| Display | The filter bar is replaced by a SelectionBar: "已选 12 项" (12 selected) + "取消选择" (Deselect), bulk actions on the right; selected item visuals in [Interaction Guidelines · Interaction States](UX_GUIDELINES.md#交互状态) and [Media Presentation · Selection](MEDIA.md#选择与多选) |
+| Bulk actions | Only actions available for all selected items appear; dangerous actions farthest right, separated from the others by a divider |
+| Confirmation | Undoable bulk deletes use HoldToConfirmButton with the count in the label: "按住删除 12 个素材" (Hold to delete 12 assets); non-undoable ones use AlertDialog with the count and scope in the title |
+| Result | On partial failure, Toast: "已删除 10 个，2 个失败" (Deleted 10, 2 failed) + "查看" (View); "View" opens the failure list with reasons |
+| Across pages | When filter conditions change, keep still-visible selected items, remove invisible ones, and update the count in the SelectionBar |
 
-## 拖放
+## Drag and Drop
 
-| 项 | 规则 |
+| Item | Rule |
 | --- | --- |
-| 起拖阈值 | 按下后移动 4 px 才开始拖拽，以免误触点击 |
-| 预览 | 被拖对象的缩小副本（媒体 64 × 64，行 = 行本身的 80% 不透明度副本）；多项时右上角计数徽标 |
-| 原位置 | 被拖对象原位降到 40% 不透明度，直到放下 |
-| 排序插入线 | 2 px `accent.default` 线，两端 4 px 圆点；树中插入线缩进到目标层级 |
-| 放入容器 | 目标容器 `accent.subtle` 底 + 1 px `accent.default` 描边；悬停在折叠的文件夹上 600 ms 自动展开 |
-| 自动滚动 | 指针进入滚动容器边缘 32 px 时自动滚动，越靠边越快（gpui-base `auto_scroll.rs`） |
-| 取消 | `Esc` 或放到无效区域：预览 `motion.normal` 回到原位（减弱动效时立即消失），不产生任何改动 |
-| 结果 | 放下即生效，可撤销；跨容器移动后 Toast 带"撤销" |
-| 键盘替代 | 每个拖放操作都有菜单或快捷键替代："移动到…"、`Alt+↑/↓` 调整顺序、标签条右键"向左移动 / 向右移动" |
+| Drag threshold | Dragging starts after 4 px of movement after pressing, to avoid accidental clicks |
+| Preview | A scaled-down copy of the dragged object (media 64 × 64, rows = an 80% opacity copy of the row itself); a count badge in the top-right when multiple items |
+| Original position | The dragged object drops to 40% opacity in place until dropped |
+| Sort insertion line | 2 px `accent.default` line with 4 px dots at both ends; in trees the insertion line is indented to the target level |
+| Drop into container | The target container gets an `accent.subtle` background + 1 px `accent.default` stroke; hovering over a collapsed folder for 600 ms expands it automatically |
+| Auto-scroll | Auto-scroll when the pointer enters within 32 px of the scroll container edge, faster the closer to the edge (gpui-base `auto_scroll.rs`) |
+| Cancel | `Esc` or dropping on an invalid area: the preview returns to its original position with `motion.normal` (disappears immediately under reduced motion), with no changes made |
+| Result | Dropping takes effect immediately and is undoable; after moving across containers, the Toast includes "撤销" (Undo) |
+| Keyboard alternative | Every drag and drop operation has a menu or shortcut alternative: "移动到…" (Move to…), `Alt+↑/↓` to reorder, the tab strip context menu "向左移动 / 向右移动" (Move left / Move right) |
 
-外部文件拖入、拖出与媒体相关的目标见 [媒体呈现 · 拖放](MEDIA.md#拖放)。标签条拖拽排序复用 `WorkspaceTabs::move_tab`（`workspace/tabs.rs:245`）。
+External file drag-in, drag-out, and media-related targets are in [Media Presentation · Drag and Drop](MEDIA.md#拖放). Tab strip drag reordering reuses `WorkspaceTabs::move_tab` (`workspace/tabs.rs:245`).
 
-## 撤销与重做
+## Undo and Redo
 
-| 项 | 规则 |
+| Item | Rule |
 | --- | --- |
-| 作用域 | 每个编辑区域有自己的历史：画布（`canvas/panel.rs:824-825`）、文档编辑器（`library/rich-text/src/editor.rs:476`、`:507-508`）、文本输入框。菜单"编辑 > 撤销 / 重做"（`shell/menu_and_window.rs:74-75`）作用于当前有焦点的区域 |
-| 快捷键 | `Cmd/Ctrl+Z` 撤销；`Cmd/Ctrl+Shift+Z` 重做；Windows / Linux 另加 `Ctrl+Y` |
-| 菜单标签 | 写明将撤销的动作："撤销 删除 3 个节点"；不可撤销时显示"无法撤销"并禁用 |
-| 分组 | 一次用户意图为一步：拖动节点一次、批量删除一次、一次 AI 修改画布为一步（gpui-base `undo_history.rs` 支持分组事务） |
-| 破坏性操作 | 直接执行并显示 8 s 的撤销 Toast（悬停时暂停计时，比普通 Toast 的 5 s 长，`design/toast.rs:21`）；Toast 消失后仍可用 `Cmd/Ctrl+Z` 撤销 |
-| 不可撤销 | 删除磁盘文件到系统废纸篓以外的位置、清空日志、移除供应商密钥：用 AlertDialog，写明"此操作无法撤销" |
-| 历史入口 | 工作区顶栏"历史"列出项目的保存版本，与撤销栈是两回事：撤销栈只在本次会话内，版本历史跨会话 |
+| Scope | Each editing area has its own history: the canvas (`canvas/panel.rs:824-825`), the document editor (`library/rich-text/src/editor.rs:476`, `:507-508`), and text inputs. The Edit > Undo / Redo menu (`shell/menu_and_window.rs:74-75`) applies to the focused region |
+| Shortcuts | `Cmd/Ctrl+Z` undo; `Cmd/Ctrl+Shift+Z` redo; Windows / Linux additionally `Ctrl+Y` |
+| Menu label | States the action to be undone: "撤销 删除 3 个节点" (Undo delete 3 nodes); when not undoable, shows "无法撤销" (Can't undo) and is disabled |
+| Grouping | One user intent is one step: one node drag, one bulk delete, one AI canvas modification (gpui-base `undo_history.rs` supports grouped transactions) |
+| Destructive actions | Execute directly and show an 8 s undo Toast (timing pauses on hover, longer than the ordinary 5 s Toast, `design/toast.rs:21`); after the Toast disappears, `Cmd/Ctrl+Z` still undoes |
+| Not undoable | Deleting disk files outside the system trash, clearing logs, removing provider keys: use AlertDialog stating "此操作无法撤销" (This can't be undone) |
+| History entry | The workspace top bar "History" lists saved project versions, which is different from the undo stack: the undo stack lasts only the current session, while version history spans sessions |
 
-## 快捷键与命令面板
+## Keyboard Shortcuts and Command Palette
 
-### 快捷键显示
+### Shortcut Display
 
-- 用 Kit `Kbd`（`gpui-component-0.12.0/src/kbd.rs:75`、`:107` 从已注册的动作取绑定），不手写按键文字。
-- 菜单项尾部右对齐显示；Tooltip 中写作"名称 ⌘K"，名称与按键之间一个空格。
-- macOS 用符号（⌘ ⇧ ⌥ ⌃），其他平台用"Ctrl+Shift+K"；同一屏不混用。
-- 快捷键冲突规则见 [页面布局 · 多面板焦点](LAYOUT.md#多面板焦点)：文本输入有焦点时，文本编辑快捷键优先。
+- Use Kit `Kbd` (`gpui-component-0.12.0/src/kbd.rs:75`, `:107` reads bindings from registered actions); do not hand-write key text.
+- Menu items show it right-aligned at the end; in Tooltips write "name ⌘K" with one space between name and keys.
+- macOS uses symbols (⌘ ⇧ ⌥ ⌃), other platforms use "Ctrl+Shift+K"; do not mix them on the same screen.
+- Shortcut conflict rules are in [Page Layout · Multi-Panel Focus](LAYOUT.md#多面板焦点): while a text input has focus, text editing shortcuts take precedence.
 
-### 命令面板条目
+### Command Palette Entries
 
-| 项 | 规则 |
+| Item | Rule |
 | --- | --- |
-| 覆盖 | 每个菜单命令、每个带快捷键的命令、每个设置分区都有面板条目 |
-| 命名 | 动词开头 + 对象："切换侧栏""新建项目""打开外观设置"；不写"点击""按钮" |
-| 分组 | 最近使用（最多 5）→ 当前上下文（画布、文档）→ 导航 → 项目 → 设置 → 帮助 |
-| 右侧 | 快捷键（Kbd）；跳转类条目显示目标路径 `Caption` |
-| 不可用 | 当前上下文不适用的命令不出现；适用但暂不可用的显示为禁用并在副标题写原因 |
-| 搜索 | 匹配名称、别名（如"主题"匹配"外观"）与英文名，不区分中英文输入 |
+| Coverage | Every menu command, every command with a shortcut, and every settings section has a palette entry |
+| Naming | Verb + object: "切换侧栏" (Toggle sidebar), "新建项目" (New project), "打开外观设置" (Open appearance settings); never "点击" (Click) or "按钮" (Button) |
+| Grouping | Recently used (max 5) → current context (canvas, document) → navigation → projects → settings → help |
+| Right side | Shortcut (Kbd); navigation entries show the target path as `Caption` |
+| Unavailable | Commands that do not apply to the current context do not appear; applicable but temporarily unavailable commands show as disabled with the reason in the subtitle |
+| Search | Matches name, aliases (e.g. "主题" (Theme) matches "外观" (Appearance)), and English names, regardless of Chinese or English input |
 
-## 右键菜单
+## Context Menus
 
-内容顺序固定，组间用分隔符：
+Content order is fixed, with dividers between groups:
 
-1. 主操作：打开、编辑、运行
-2. 剪贴板：剪切、复制、粘贴、复制一份
-3. 对象专属：对节点是"断开连接""转为…"；对素材是"添加到画布""设为封面"
-4. 组织：重命名、移动到…、加入分组
-5. 显示：在访达中显示、复制路径
-6. 危险：删除（`status.danger` 文字），始终最后
+1. Primary actions: open, edit, run
+2. Clipboard: cut, copy, paste, duplicate
+3. Object-specific: for nodes "断开连接" (Disconnect), "转为…" (Convert to…); for assets "添加到画布" (Add to canvas), "设为封面" (Set as cover)
+4. Organize: rename, move to…, add to group
+5. Show: show in Finder, copy path
+6. Dangerous: delete (`status.danger` text), always last
 
-规则：
+Rules:
 
-- 不超过 12 项；子菜单只允许一级，子菜单项 ≤ 8。
-- 右键菜单是快捷入口，每项必须能从别处找到（[交互规范 · 组件选择](UX_GUIDELINES.md#反馈与浮层选最轻够用的表面)）。
-- 不适用于该对象的项隐藏；适用但暂不可用的项禁用。
-- 多选时的右键菜单只列出可批量执行的操作，标签带数量："删除 3 个节点"。
-- 图标规则同 [设计语言 · 图标](DESIGN_LANGUAGE.md#图标)：整组要么都有图标，要么都没有。
+- No more than 12 items; submenus are only one level, with ≤ 8 items.
+- The context menu is a shortcut entry; every item must be findable elsewhere ([Interaction Guidelines · Component Selection](UX_GUIDELINES.md#反馈与浮层选最轻够用的表面)).
+- Items that do not apply to the object are hidden; applicable but temporarily unavailable items are disabled.
+- With multi-select, the context menu lists only actions that can run in bulk, with counts in labels: "删除 3 个节点" (Delete 3 nodes).
+- Icon rules match [Design Language · Icons](DESIGN_LANGUAGE.md#图标): a group either all has icons or none.
 
-## 长任务与队列
+## Long Tasks and Queues
 
-| 时长 | 反馈 |
+| Duration | Feedback |
 | --- | --- |
-| < 300 ms | 无 |
-| 300 ms – 2 s | 触发控件内 Spinner（MultiStateButton 进行中） |
-| 2 – 10 s | 触发处显示进度或阶段名 + 取消 |
-| > 10 s | 可转后台：触发处显示进度，同时进入状态栏任务入口；用户可以离开页面 |
+| < 300 ms | None |
+| 300 ms – 2 s | Spinner inside the triggering control (MultiStateButton running state) |
+| 2 – 10 s | Progress or stage name + cancel at the trigger |
+| > 10 s | May go to the background: progress at the trigger, plus an entry in the status bar task entry; the user may leave the page |
 
-| 项 | 规则 |
+| Item | Rule |
 | --- | --- |
-| 任务入口 | 工作区状态栏左侧"2 个任务运行中"（现有计数，`workspace/workspace.rs:1328`），点击打开任务 Popover；非工作区页面在全局侧栏底部显示同一入口；不做通知中心（[已决定 #18](DESIGN_LANGUAGE.md#已决定)） |
-| 任务 Popover | 宽 360，每行：类型图标、名称、来源（项目 / 节点）、进度或阶段、已用时、取消；已完成的任务保留 10 分钟，带"打开结果" |
-| 进度 | 能计算比例时用确定进度；不能时只显示阶段名与已用时，不显示假的百分比；剩余时间只在可靠时显示 |
-| 排队 | 显示"排队中 · 第 N 位"；队列顺序可在 Popover 中拖动调整（同一供应商内） |
-| 取消 | 立即把状态改为"正在取消…"并禁用取消按钮；供应商确认后变为"已取消"；取消不弹确认 |
-| 重试 | 失败、中断、结果未知的任务提供"重试"，使用原参数；自动重试只用于幂等的读取（获取模型列表），最多 3 次，间隔 1 s、4 s、10 s |
-| 完成通知 | 任务来源可见：只在来源处更新（生成揭示）；来源不可见：Toast"视频已生成"+"查看"；应用不在前台：系统通知（[交互规范 · 通知](UX_GUIDELINES.md#通知横幅与状态)） |
-| 关闭项目 | 有运行中任务时询问"继续在后台运行 / 取消任务"；生成类任务继续时，重新打开项目后状态恢复（`Interrupted` 与 `ResultUnknown` 的处理见 [媒体呈现 · AI 生成状态](MEDIA.md#ai-生成状态)） |
+| Task entry | The workspace status bar's left "2 个任务运行中" (2 tasks running) (existing count, `workspace/workspace.rs:1328`); clicking opens the task Popover; non-workspace pages show the same entry at the bottom of the global sidebar; no notification center ([Decided #18](DESIGN_LANGUAGE.md#已决定)) |
+| Task Popover | Width 360; each row: type icon, name, source (project / node), progress or stage, elapsed, cancel; completed tasks stay for 10 minutes with "打开结果" (Open result) |
+| Progress | Use determinate progress when a ratio can be computed; otherwise show only the stage name and elapsed time, never a fake percentage; show remaining time only when reliable |
+| Queue | Shows "排队中 · 第 N 位" (Queued · position N); queue order can be reordered by dragging in the Popover (within the same provider) |
+| Cancel | Immediately change the state to "正在取消…" (Cancelling…) and disable the cancel button; becomes "已取消" (Cancelled) once the provider confirms; cancelling does not ask for confirmation |
+| Retry | Failed, interrupted, and result-unknown tasks offer "重试" (Retry) with the original parameters; automatic retry is only for idempotent reads (fetching model lists), at most 3 times, after 1 s, 4 s, 10 s |
+| Completion notice | Source visible: update only at the source (generation reveal); source invisible: Toast "视频已生成" (Video generated) + "查看" (View); app not in foreground: system notification ([Interaction Guidelines · Notifications](UX_GUIDELINES.md#通知横幅与状态)) |
+| Closing the project | When tasks are running, ask "继续在后台运行 / 取消任务" (Keep running in background / Cancel tasks); if generation tasks continue, state is restored when the project is reopened (handling of `Interrupted` and `ResultUnknown` in [Media Presentation · AI Generation States](MEDIA.md#ai-生成状态)) |
 
-## AI 对话
+## AI Conversations
 
-| 项 | 规则 |
+| Item | Rule |
 | --- | --- |
-| 流式文字 | 按块渲染 Markdown，已封闭的块不再重排（`agent/transcript.rs:147`、`:194`）；正在输出的末尾不放闪烁光标，消息头显示"生成中"三点脉冲 |
-| 自动滚动 | 用户停在底部时跟随新内容；用户向上滚动后停止跟随，右下出现"跳到最新"按钮（24 圆形，`ArrowDown`） |
-| 思考 | ThinkingCard 默认折叠为一行"思考了 12 s"，`text.muted`，可展开；流式中显示"正在思考 · 5 s"（`transcript.rs:37-44`） |
-| 工具调用 | 每次调用一张紧凑卡：工具名 + 目标对象 + 状态点；展开显示参数与结果（JSON 用 `Code`，超过 12 行折叠）；连续的同类调用合并为"读取了 5 个文件" |
-| 对项目对象的引用 | 回复中提到的文件、节点、素材以链接 Chip 呈现，点击在工作区中定位；当前没有联网检索，不设计网页引用格式 |
-| 模型与用量 | 输入框底部：模型选择（名称 + 供应商图标）、思考强度；上下文用量环（`agent/composer.rs:360`）超过 80% 变 `status.warning` |
-| 费用 | 供应商给出估价时在运行前显示"约 ¥0.12"（生成节点已有估价标签，`canvas/nodes/generation.rs:17-23`）；完成后显示实际值；无法估价时不显示 |
-| 停止 | 发送按钮在生成中变为"停止"（MultiStateButton）；停止后保留已输出部分并标注"已停止" |
-| 重新生成与编辑 | 最后一条回复可"重新生成"；用户消息可"编辑并重新发送"，其后的对话折叠为"已替换的 N 条消息" |
-| 错误 | 在原本应出现回复的位置显示 InlineAlert：发生了什么 + 下一步；鉴权错误给"打开供应商设置"；限流给倒计时"32 s 后可重试"，到时自动变为"重试"按钮；网络错误给"重试" |
-| 复制 | 每条回复与每个代码块有"复制"，使用图标确认 |
+| Streaming text | Render Markdown block by block; closed blocks are not reflowed (`agent/transcript.rs:147`, `:194`); no blinking cursor at the end of the output; the message header shows a "生成中" (Generating) three-dot pulse |
+| Auto-scroll | Follows new content while the user is at the bottom; stops following after the user scrolls up, with a "跳到最新" (Jump to latest) button appearing bottom right (24 circle, `ArrowDown`) |
+| Thinking | ThinkingCard collapses to one line "思考了 12 s" (Thought for 12 s), `text.muted`, expandable; while streaming it shows "正在思考 · 5 s" (Thinking · 5 s) (`transcript.rs:37-44`) |
+| Tool calls | One compact card per call: tool name + target object + status dot; expanding shows parameters and results (JSON in `Code`, collapsed over 12 lines); consecutive same-kind calls merge into "读取了 5 个文件" (Read 5 files) |
+| References to project objects | Files, nodes, and assets mentioned in replies appear as link Chips; clicking locates them in the workspace; there is no web search currently, so no web citation format is designed |
+| Model and usage | At the bottom of the input: model selection (name + provider icon), reasoning effort; the context usage ring (`agent/composer.rs:360`) turns `status.warning` above 80% |
+| Cost | When the provider gives an estimate, show "约 ¥0.12" (About ¥0.12) before running (generation nodes already have an estimate label, `canvas/nodes/generation.rs:17-23`); show the actual value after completion; hide when no estimate is possible |
+| Stop | The send button becomes "停止" (Stop) while generating (MultiStateButton); after stopping, the output so far is kept and marked "已停止" (Stopped) |
+| Regenerate and edit | The last reply can be regenerated; user messages can be edited and resent, with the later conversation collapsed into "已替换的 N 条消息" (N replaced messages) |
+| Errors | Show an InlineAlert where the reply should appear: what happened + next step; auth errors offer "打开供应商设置" (Open provider settings); rate limits show a countdown "32 s 后可重试" (Retry in 32 s), turning into a "重试" (Retry) button when it reaches zero; network errors offer "重试" (Retry) |
+| Copy | Every reply and every code block has "复制" (Copy), using icon confirmation |
 
-## 文本渲染
+## Text Rendering
 
-| 内容 | 规则 |
+| Content | Rule |
 | --- | --- |
-| Markdown | Kit `TextView` 的 Markdown 渲染（`agent/transcript.rs:305`）；标题最大到 `SectionTitle`，不出现比页面标题更大的字；链接与图片经宿主策略放行，被拒绝的路径与未授权的远程地址显示占位（`crates/ui/AGENTS.md` "Host-gated Markdown and media"） |
-| 代码块 | `surface.sunken` 底、`radius.md`、`Code` 字体；右上语言标签 + 复制按钮；横向滚动不换行；超过 24 行折叠，"展开全部" |
-| 行内代码 | `Code` 字体 + `surface.sunken` 底，左右 4 内距 |
-| 长文本 | 卡片与列表中的描述最多 2 行；详情中超过 8 行时折叠并给"展开" |
-| 截断 | 名称在末尾截断（`truncate()`）；路径保留文件名、省略中间目录："…/角色/主角.png"，在格式化时计算；可能被截断的名称一律提供 Tooltip 显示全文 |
-| 可选中 | 对话内容、日志、错误详情、元数据值可选中复制；按钮与标签文字不可选中 |
-| 数字与时间 | 见 [文案与格式 · 数据格式](WRITING.md#数据格式) |
+| Markdown | Kit `TextView` Markdown rendering (`agent/transcript.rs:305`); headings max out at `SectionTitle`, never larger than the page title; links and images are gated by host policy, with rejected paths and unauthorized remote addresses showing placeholders (`crates/ui/AGENTS.md` "Host-gated Markdown and media") |
+| Code blocks | `surface.sunken` background, `radius.md`, `Code` font; language label + copy button at the top right; horizontal scroll without wrapping; collapsed beyond 24 lines with "展开全部" (Expand all) |
+| Inline code | `Code` font + `surface.sunken` background, 4 left/right padding |
+| Long text | Descriptions in cards and lists max 2 lines; in details, collapsed beyond 8 lines with "展开" (Expand) |
+| Truncation | Names truncate at the end (`truncate()`); paths keep the file name and elide middle directories: "…/角色/主角.png", computed during formatting; every name that may be truncated offers a Tooltip with the full text |
+| Selectable | Conversation content, logs, error details, and metadata values can be selected and copied; button and label text cannot |
+| Numbers and times | See [Copy and Formatting · Data Formats](WRITING.md#数据格式) |
 
-## 首次运行与空项目
+## First Run and Empty Projects
 
-| 阶段 | 规则 |
+| Stage | Rule |
 | --- | --- |
-| 欢迎（`welcome`） | 向导原型（[页面布局 · H](LAYOUT.md#h-向导与引导)），E3 首步：Hero 标题、一句价值说明、生成图形背景；后续步骤：连接一个模型供应商（可跳过）→ 创建第一个项目或打开示例项目 |
-| 跳过 | 每一步都可跳过；跳过模型配置后，首次发起生成时以 InlineAlert 引导到供应商设置 |
-| 开始清单 | 首页活动栏顶部显示三项："连接模型""创建项目""完成第一次生成"，完成项打勾；全部完成或用户关闭后不再出现 |
-| 空项目 | 画布中央 E3 空状态：GenerativeArt、"从一句话开始"输入框、三个起始模板卡；添加第一个节点后空状态消失 |
-| 空素材库 | 整个网格区为拖放目标，中央空状态："把图片、视频、音频拖到这里"+"导入…" |
-| 庆祝 | 首个项目创建、首次生成成功各一次（[设计语言 · 庆祝](DESIGN_LANGUAGE.md#庆祝)） |
+| Welcome (`welcome`) | Wizard archetype ([Page Layout · H](LAYOUT.md#h-向导与引导)), E3 first step: Hero title, one sentence of value, generated graphic background; subsequent steps: connect a model provider (skippable) → create the first project or open a sample project |
+| Skip | Every step can be skipped; after skipping model setup, the first generation attempt is guided to provider settings with an InlineAlert |
+| Getting-started checklist | The top of the home activity column shows three items: "连接模型" (Connect model), "创建项目" (Create project), "完成第一次生成" (Complete the first generation), with completed items checked; disappears when all are done or the user closes it |
+| Empty project | E3 empty state in the center of the canvas: GenerativeArt, a "从一句话开始" (Start with a sentence) input, and three starter template cards; disappears after the first node is added |
+| Empty asset library | The whole grid area is a drop target, with a centered empty state: "把图片、视频、音频拖到这里" (Drag images, videos, and audio here) + "导入…" (Import…) |
+| Celebration | First project creation and first successful generation, once each ([Design Language · Celebration](DESIGN_LANGUAGE.md#庆祝)) |
 
-## 错误类别
+## Error Categories
 
-错误先分类，再决定通道（[交互规范 · 通知](UX_GUIDELINES.md#通知横幅与状态)）。全局阻塞性错误由 ErrorCenter 管理（`crates/ui/src/state/errors.rs:53`、`:175` `blocking`）。
+Errors are classified first, then the channel is decided ([Interaction Guidelines · Notifications](UX_GUIDELINES.md#通知横幅与状态)). Global blocking errors are managed by ErrorCenter (`crates/ui/src/state/errors.rs:53`, `:175` `blocking`).
 
-| 类别 | 例子 | 通道 | 恢复 |
+| Category | Example | Channel | Recovery |
 | --- | --- | --- | --- |
-| 离线 | 无网络 | 受影响区域顶部 InlineAlert Warning（AI 面板、模型列表）；本地功能照常 | 网络恢复时自动消失；幂等读取自动重试 |
-| 供应商鉴权 | 401、密钥失效 | 发生处 InlineAlert Danger | "打开供应商设置" |
-| 限流与额度 | 429、余额不足 | 发生处 InlineAlert Warning，带倒计时 | 到时"重试"；额度问题给"打开供应商控制台"链接 |
-| 服务端 | 5xx、超时 | 发生处 InlineAlert Danger | "重试"；连续失败 3 次后建议检查供应商状态 |
-| 文件权限 | macOS 未授权访问文件夹 | 发生处 InlineAlert Danger | "重新选择文件夹"（系统对话框会请求授权） |
-| 文件缺失 | 项目文件夹被移动 | 项目卡"找不到文件夹"状态（`locales/projects.yml` `projects.status.missing`） | "重新定位…""从列表移除" |
-| 磁盘空间 | 保存失败 | ErrorCenter 阻塞横幅，常驻直到解决；未保存的修改保留在内存中 | "重试保存""另存到…" |
-| 外部修改 | 文档在磁盘上被修改 | 文档顶部 InlineAlert Warning | "重新载入""保留我的版本" |
-| 程序错误 | 未预期的内部错误 | Toast Error + "复制详情" | 日志页可导出诊断包 |
+| Offline | No network | InlineAlert Warning at the top of the affected area (AI panel, model list); local features work as usual | Disappears automatically when the network returns; idempotent reads retry automatically |
+| Provider auth | 401, invalid key | InlineAlert Danger where it happens | "打开供应商设置" (Open provider settings) |
+| Rate limits and quota | 429, insufficient balance | InlineAlert Warning where it happens, with a countdown | "重试" (Retry) when the time comes; quota issues offer an "打开供应商控制台" (Open provider console) link |
+| Server | 5xx, timeout | InlineAlert Danger where it happens | "重试" (Retry); after 3 consecutive failures, suggest checking the provider status |
+| File permissions | macOS unauthorized folder access | InlineAlert Danger where it happens | "重新选择文件夹" (Choose folder again) (the system dialog requests authorization) |
+| Missing files | Project folder was moved | Project card "找不到文件夹" (Folder not found) state (`locales/projects.yml` `projects.status.missing`) | "重新定位…" (Relocate…), "从列表移除" (Remove from list) |
+| Disk space | Save failed | ErrorCenter blocking banner, persistent until resolved; unsaved changes stay in memory | "重试保存" (Retry save), "另存到…" (Save to…) |
+| External modification | Document changed on disk | InlineAlert Warning at the top of the document | "重新载入" (Reload), "保留我的版本" (Keep my version) |
+| Program error | Unexpected internal error | Toast Error + "复制详情" (Copy details) | The logs page can export a diagnostics bundle |
 
-规则：保存失败永远不丢数据；错误文字不责备用户；技术细节（错误码、`external_message`）作为次级文字，可复制（[文案与格式 · 错误信息](WRITING.md#错误信息)）。
+Rules: a failed save never loses data; error text never blames the user; technical details (error codes, `external_message`) are secondary text and copyable ([Copy and Formatting · Error Messages](WRITING.md#错误信息)).
 
-## 文件与文件夹选择
+## File and Folder Selection
 
-| 项 | 规则 |
+| Item | Rule |
 | --- | --- |
-| 系统文件 | 一律使用系统对话框（现用 `rfd::AsyncFileDialog`，`home/assets.rs:567`；GPUI 另有 `prompt_for_paths`，`gpui-pre-0.3.15/src/app.rs:2189`）；不自绘系统文件浏览器 |
-| 默认位置 | 按用途记住上次目录（导入素材、打开项目、导出分别记忆） |
-| 类型过滤 | 按用途设置扩展名过滤；对话框标题写明用途："选择要导入的素材" |
-| 项目内素材 | 用应用内素材选择器：Dialog `dialog_lg` 或锚定 Popover，内容为 MediaGrid 96 × 96（[媒体呈现 · 尺寸](MEDIA.md#尺寸)），顶部搜索与类型筛选，支持多选时底部"添加 3 项" |
-| 路径字段 | 只读路径文字（中间省略）+"选择…"按钮 + "在访达中显示"图标按钮；路径无效时字段下方错误文字 |
+| System files | Always use system dialogs (`rfd::AsyncFileDialog` currently, `home/assets.rs:567`; GPUI also has `prompt_for_paths`, `gpui-pre-0.3.15/src/app.rs:2189`); never draw a custom system file browser |
+| Default location | Remember the last directory per purpose (import assets, open project, export are remembered separately) |
+| Type filters | Set extension filters by purpose; the dialog title states the purpose: "选择要导入的素材" (Choose assets to import) |
+| Project assets | Use the in-app asset picker: Dialog `dialog_lg` or an anchored Popover, content MediaGrid 96 × 96 ([Media Presentation · Sizes](MEDIA.md#尺寸)), search and type filter at the top, "添加 3 项" (Add 3 items) at the bottom when multi-select is supported |
+| Path field | Read-only path text (middle-elided) + "选择…" (Choose…) button + "在访达中显示" (Show in Finder) icon button; error text below the field when the path is invalid |
 
-## 徽标、计数与状态点
+## Badges, Counts, and Status Dots
 
-| 元素 | 用于 | 规则 |
+| Element | Used for | Rule |
 | --- | --- | --- |
-| 状态点 | 对象的持续状态（运行中、失败、已连接） | 6 px（列表、表格）/ 8 px（节点头，`node_card.rs:26`）；颜色取 `status.*`；旁边必须有文字或 Tooltip |
-| 计数徽标 | 需要处理的数量（待核对 3、失败 2） | 高 16、最小宽 16、左右 4、`Metadata` 10/14；中性底 `state.pressed`；只有"需要用户处理"时用 `accent.default` 底；超过 99 显示"99+" |
-| 内联计数 | 集合大小（项目 24） | 不加底色，`Metadata` `text.muted`，紧跟标签 |
-| StatusBadge | 表格、详情中的状态 | 见 [组件接口 · StatusBadge](COMPONENTS.md#statusbadge-与-statusdot) |
+| Status dot | Persistent state of an object (running, failed, connected) | 6 px (lists, tables) / 8 px (node header, `node_card.rs:26`); color from `status.*`; must have text or a Tooltip beside it |
+| Count badge | Quantity needing attention (3 to review, 2 failed) | Height 16, min width 16, horizontal padding 4, `Metadata` 10/14; neutral background `state.pressed`; use an `accent.default` background only when "the user must act"; over 99 shows "99+" |
+| Inline count | Collection size (24 projects) | No background, `Metadata` `text.muted`, right after the label |
+| StatusBadge | Status in tables and details | See [Component Interfaces · StatusBadge](COMPONENTS.md#statusbadge-与-statusdot) |
 
-同一对象上状态点与计数徽标不同时出现；"未读"概念不存在于 Openflow，不设计未读红点。
+A status dot and a count badge never appear on the same object at once; the concept of "unread" does not exist in Openflow, so no unread red dots are designed.
 
-## 标签与 Chip
+## Tags and Chips
 
-| 种类 | 外观 | 规则 |
+| Kind | Appearance | Rule |
 | --- | --- | --- |
-| 筛选 Tag | Kit `Tag`，高 22，`surface.sunken` 底，`Caption`，尾部移除按钮 | 筛选栏第二行；超过 6 个时折叠为"+N" |
-| 输入中的提及 Chip | 高 20，`accent.subtle` 底，`accent.text` 文字，前缀图标 | `@` 提及的文件、节点、素材；整体删除，不可逐字编辑 |
-| 分类标记 | 6 px `category()` 色点 + 文字 | 素材类型、节点类型；不用整块分类色底 |
-| 链接 Chip | 同提及 Chip，悬停 `state.hover` | AI 回复中对项目对象的引用 |
+| Filter Tag | Kit `Tag`, height 22, `surface.sunken` background, `Caption`, remove button at the end | Second row of the filter bar; collapses to "+N" beyond 6 |
+| Mention Chip in input | Height 20, `accent.subtle` background, `accent.text` text, prefix icon | Files, nodes, and assets mentioned with `@`; deleted as a whole, not edited character by character |
+| Category mark | 6 px `category()` color dot + text | Asset types, node types; never a full block of category-color background |
+| Link Chip | Same as mention Chip, hover `state.hover` | References to project objects in AI replies |
 
-单行最多显示 3 个，其余"+N"并在 Tooltip 中列出。
+Show at most 3 per line; the rest collapse to "+N" and are listed in a Tooltip.
 
-## 身份标识
+## Identity Marks
 
-Openflow 是本地单用户应用，没有账户头像。
+Openflow is a local single-user app with no account avatars.
 
-| 对象 | 标识 |
+| Object | Mark |
 | --- | --- |
-| 工作区 | 圆形字母标记：名称首字，`cover_gradient(工作区 ID)` 底，24（侧栏行）/ 32 |
-| 项目 | 项目封面或 CoverArt |
-| 模型供应商 | 供应商标志 16（`resources/logos`），没有标志时用首字母方块 |
-| AI 助手 | Openflow 标记 `logo_mark`，不用人脸或拟人头像 |
-| 连接器、插件 | 插件提供的图标；没有时用类型图标 `Tool` 分类色 |
+| Workspace | Circular letter mark: first character of the name, `cover_gradient(workspace ID)` background, 24 (sidebar row) / 32 |
+| Project | Project cover or CoverArt |
+| Model provider | Provider logo 16 (`resources/logos`), or an initial-letter square when there is no logo |
+| AI assistant | Openflow mark `logo_mark`, never a face or humanlike avatar |
+| Connectors, plugins | Icon provided by the plugin; otherwise the type icon in `Tool` category color |
 
-## 插画与空状态图像
+## Illustrations and Empty-State Art
 
-- 不使用位图插画；空状态与占位图形一律由 GenerativeArt 按主题令牌生成（[设计语言 · 生成图形](DESIGN_LANGUAGE.md#生成图形)）。
-- 页面级空状态（E1 以上）：GenerativeArt 160 × 120 + 标题 + 说明 + 一个动作。
-- 区域内空状态与 E0 页面：只用 32 图标，不用生成图形。
-- 同一屏只有一个空状态带图形。
+- No bitmap illustrations; empty states and placeholder graphics are always generated by GenerativeArt from theme tokens ([Design Language · Generative Art](DESIGN_LANGUAGE.md#生成图形)).
+- Page-level empty state (E1 and above): GenerativeArt 160 × 120 + title + description + one action.
+- In-region empty states and E0 pages: only a 32 icon, no generated graphics.
+- Only one empty state per screen has art.
 
-## 图表
+## Charts
 
-当前没有图表界面。将来出现用量、费用、运行统计时：
+There are no chart screens currently. When usage, cost, or run statistics appear in the future:
 
-- 使用 Kit `chart`（`gpui-component-0.12.0/src/chart/`）。
-- 单系列用 `accent.default`；多系列按供应商或类型时用分类色，不超过 6 系列；坐标轴与刻度 `Metadata` `text.muted`；网格线 `border.hairline`。
-- 数值格式与单位见 [文案与格式 · 数据格式](WRITING.md#数据格式)；图表旁必须有可读的数值摘要，不只靠图形传达。
-- 表现力为 E0：不加渐变填充、不做入场动画。
+- Use Kit `chart` (`gpui-component-0.12.0/src/chart/`).
+- A single series uses `accent.default`; multiple series by provider or type use category colors, no more than 6 series; axes and ticks `Metadata` `text.muted`; grid lines `border.hairline`.
+- Value formats and units in [Copy and Formatting · Data Formats](WRITING.md#数据格式); a readable numeric summary must accompany the chart, not just the graphic.
+- Expressiveness is E0: no gradient fills, no entrance animation.
 
-## 画布交互
+## Canvas Interaction
 
-| 项 | 规则 | 依据 |
+| Item | Rule | Basis |
 | --- | --- | --- |
-| 选择 | 点击选中；`Shift` + 点击加入或移出选区；空白处拖拽框选 | 框选已实现（`library/node-graph/src/interaction.rs:419`） |
-| 框选外观 | 1 px `accent.default` 边 + `accent.subtle` 底；与框相交即选中 | — |
-| 移动 | 拖动节点；方向键移动 1 单位，`Shift` + 方向键 10 单位 | — |
-| 吸附 | 默认关闭（`GraphConfig::snap: None`，`library/node-graph/src/contracts.rs:308-311`）；画布工具条提供"吸附到网格"开关，网格 8 单位；拖动时按住 `Alt` 临时反转 | — |
-| 对齐参考线 | 拖动时与相邻节点的左、中、右、上、中、下对齐 4 单位内出现 1 px `accent.default` 参考线并吸附 | 新增，用 `paint_quad` 绘制 |
-| 缩放范围 | 20%–800%（`contracts.rs:309-310`）；缩放条显示百分比，菜单提供 25 / 50 / 100 / 200%、"适应全部"、"适应选区" | — |
-| 缩放级别的细节 | ≥ 50% 完整卡片；25%–50% 简化卡片；< 25% 色块（`canvas/projection.rs:16`、`:422-429`） | — |
-| 平移 | 空格 + 拖动、鼠标中键拖动、双指滑动；平移光标为抓取 | — |
-| 小地图 | 右下 168 × 104（[设计规范](DESIGN_SPEC.md#切换导航与工具栏)），使用 `node_graph::MiniMap`（`library/node-graph/src/minimap.rs:57`）；整张图都在视口内时自动隐藏；点击跳转 | 组件已有，画布面板尚未显示 |
-| 连线 | 三次贝塞尔；默认 `canvas.edge`，悬停与相关选中时 `canvas.edge_active`；运行中活动连线辉光（[设计语言 · 动效模式](DESIGN_LANGUAGE.md#动效模式)） | — |
-| 端口 | 按数据类型取分类色；拖线时可连接端口高亮、不可连接端口 35% 不透明度；吸附半径 20（`connection_radius`，`contracts.rs:313`） | — |
-| 节点状态 | 空闲、排队、运行中（状态点脉冲 1400 ms，`node_card.rs:27`）、成功、失败、已过期（上游已变化，标题后显示 `triangle-alert` 12 + Tooltip"输入已变化，需要重新运行"）、已停用（整体 50% 不透明度）、选中、悬停、连线目标 | — |
-| 添加节点 | 双击空白处或 `Tab`… 等快捷键按 [交互规范 · 键盘](UX_GUIDELINES.md#键盘与无障碍) 的冲突检查后补全；菜单带搜索，按分类分组，分类用分类色点 | — |
-| 复制粘贴 | `Cmd/Ctrl+C/V`；粘贴到指针位置，指针不在画布时偏移 24 单位；`Cmd/Ctrl+D` 复制一份 | 剪贴板载荷 `ClipboardPayload`（`crates/canvas`） |
-| 删除 | `Delete` / `Backspace`（`canvas/panel.rs:1626`），直接执行 + 撤销 Toast | — |
-| 空画布 | E3 空状态，见 [首次运行与空项目](#首次运行与空项目) | — |
+| Selection | Click to select; `Shift` + click adds to or removes from the selection; drag on empty space to marquee | Marquee already implemented (`library/node-graph/src/interaction.rs:419`) |
+| Marquee appearance | 1 px `accent.default` edge + `accent.subtle` background; intersects the marquee to be selected | — |
+| Move | Drag nodes; arrow keys move 1 unit, `Shift` + arrow 10 units | — |
+| Snap | Off by default (`GraphConfig::snap: None`, `library/node-graph/src/contracts.rs:308-311`); the canvas toolbar offers a "吸附到网格" (Snap to grid) toggle, grid 8 units; holding `Alt` while dragging temporarily inverts | — |
+| Alignment guides | While dragging, a 1 px `accent.default` guide appears and snaps within 4 units of an adjacent node's left, center, right, top, middle, or bottom | New; drawn with `paint_quad` |
+| Zoom range | 20%–800% (`contracts.rs:309-310`); the zoom bar shows the percentage, and the menu offers 25 / 50 / 100 / 200%, "适应全部" (Fit all), "适应选区" (Fit selection) | — |
+| Detail by zoom level | ≥ 50% full card; 25%–50% simplified card; < 25% color block (`canvas/projection.rs:16`, `:422-429`) | — |
+| Pan | Space + drag, middle-mouse drag, two-finger scroll; the pan cursor is grab | — |
+| Minimap | Bottom right 168 × 104 ([Design Spec](DESIGN_SPEC.md#切换导航与工具栏)), using `node_graph::MiniMap` (`library/node-graph/src/minimap.rs:57`); hides automatically when the whole graph is in the viewport; click to jump | Component exists, canvas panel does not show it yet |
+| Connections | Cubic Bézier; `canvas.edge` by default, `canvas.edge_active` on hover and related selection; active connections glow during a run ([Design Language · Motion Patterns](DESIGN_LANGUAGE.md#动效模式)) | — |
+| Ports | Category color by data type; connectable ports highlight while dragging a connection, non-connectable ports at 35% opacity; snap radius 20 (`connection_radius`, `contracts.rs:313`) | — |
+| Node states | Idle, queued, running (status dot pulse 1400 ms, `node_card.rs:27`), success, failed, expired (upstream changed; show `triangle-alert` 12 + Tooltip "输入已变化，需要重新运行" (Input changed; needs to run again) after the title), disabled (50% overall opacity), selected, hovered, connection target | — |
+| Add node | Double-click empty space or `Tab`… and other shortcuts, added after the conflict check in [Interaction Guidelines · Keyboard](UX_GUIDELINES.md#键盘与无障碍); the menu has search, grouped by category with category-colored dots | — |
+| Copy and paste | `Cmd/Ctrl+C/V`; paste at the pointer position, offset 24 units when the pointer is not over the canvas; `Cmd/Ctrl+D` duplicates | Clipboard payload `ClipboardPayload` (`crates/canvas`) |
+| Delete | `Delete` / `Backspace` (`canvas/panel.rs:1626`), executes directly + undo Toast | — |
+| Empty canvas | E3 empty state, see [First Run and Empty Projects](#first-run-and-empty-projects) | — |
 
-## 多窗口
+## Multiple Windows
 
-Openflow 只有一个主窗口（[已决定 #17](DESIGN_LANGUAGE.md#已决定)）：第二次启动由 `shell/single_instance.rs` 交给已运行的实例。Dialog、Sheet、查看器都是窗口内浮层，不打开新的系统窗口；只有系统文件对话框和系统通知是独立的系统界面。窗口位置、尺寸、全屏状态持久化（`shell/root.rs:667-690`），恢复时若原显示器不存在则居中到主显示器（`shell/menu_and_window.rs:102-117`）。
+Openflow has only one main window ([Decided #17](DESIGN_LANGUAGE.md#已决定)): a second launch is handed to the running instance by `shell/single_instance.rs`. Dialog, Sheet, and the viewer are all in-window overlays and do not open new system windows; only system file dialogs and system notifications are separate system UI. Window position, size, and fullscreen state persist (`shell/root.rs:667-690`), and on restore, if the original display no longer exists, the window centers on the primary display (`shell/menu_and_window.rs:102-117`).
 
-## 性能预算
+## Performance Budgets
 
-| 项 | 预算 |
+| Item | Budget |
 | --- | --- |
-| 帧 | 60 Hz 下每帧 ≤ 16.7 ms；120 Hz 显示器上动画期间 ≤ 8.3 ms |
-| 输入响应 | 点击、按键到可见反馈 ≤ 100 ms；输入框打字到字符出现 ≤ 16 ms |
-| 空闲 | 无任务、无动画时不请求新帧；Spinner、状态点脉冲只在任务进行中存在；窗口失焦时停止装饰性循环动画 |
-| 同时动画 | 同屏同时进行的动画 ≤ 12 个元素；网格首次揭示的错峰最多 8 项（`stagger_max_items`） |
-| 动画属性 | 只动不透明度、颜色、小元素的位置与尺寸；不对大面积区域逐帧重新布局（侧栏折叠用 Kit 的裁切宽度过渡） |
-| 列表 | 超过 200 项虚拟化；滚动时每帧新建行 ≤ 一屏 |
-| 画布 | 1000 个节点时平移与缩放保持 60 fps；缩放 < 25% 不加载缩略图 |
-| 图片 | 见 [媒体呈现 · 性能](MEDIA.md#性能) |
-| AI 对话 | 流式输出时只重排最后一个未封闭的块 |
+| Frame | ≤ 16.7 ms per frame at 60 Hz; ≤ 8.3 ms during animation on 120 Hz displays |
+| Input response | Click or key to visible feedback ≤ 100 ms; typing to character appearing ≤ 16 ms |
+| Idle | No new frames are requested when there are no tasks and no animations; Spinner and status dot pulses exist only while tasks run; decorative looping animations stop when the window loses focus |
+| Concurrent animation | ≤ 12 elements animating at once on the same screen; grid first reveal staggers at most 8 items (`stagger_max_items`) |
+| Animated properties | Only opacity, color, and position/size of small elements; no per-frame relayout of large areas (sidebar collapse uses Kit's clip-width transition) |
+| Lists | Virtualize beyond 200 items; at most one screen of new rows per frame while scrolling |
+| Canvas | Pan and zoom keep 60 fps with 1000 nodes; thumbnails are not loaded below 25% zoom |
+| Images | See [Media Presentation · Performance](MEDIA.md#性能) |
+| AI conversations | While streaming, only the last unclosed block is reflowed |
 
-工作量计数器 `crates/ui/src/perf.rs`（节点视图模型重建、投影运行、对话行重测等）用于在基准中确认这些预算；大图基准见 `library/node-graph/examples/large_graph.rs`。
+The work counters in `crates/ui/src/perf.rs` (node view model rebuilds, projection runs, conversation row re-measurement, etc.) are used to confirm these budgets in benchmarks; the large-graph benchmark is `library/node-graph/examples/large_graph.rs`.
 
-## 不适用的模式
+## Patterns That Do Not Apply
 
-| 模式 | 不适用的原因 |
+| Pattern | Why it does not apply |
 | --- | --- |
-| 用户头像、个人资料 | 本地单用户应用，没有账户 |
-| 实时协作光标、在线状态 | 没有多人同时编辑 |
-| 应用内支付、订阅 | 模型费用由用户与供应商直接结算 |
-| 触摸与移动端布局 | 只发布桌面端 |
-| 网页链接预览卡片 | 不浏览网页内容 |
-| 地图 | 没有地理数据；"白模预演"是场景预览，不是地图 |
-| 打印 | 没有打印需求 |
-| 未读红点、消息收件箱 | 没有消息流 |
-| 评分、点赞 | 没有社交功能 |
+| User avatars, profiles | Local single-user app with no accounts |
+| Live collaboration cursors, presence | No simultaneous multi-user editing |
+| In-app payments, subscriptions | Model costs are settled directly between the user and the provider |
+| Touch and mobile layouts | Desktop only |
+| Web link preview cards | Does not browse web content |
+| Maps | No geographic data; "白模预演" (Previs) is a scene preview, not a map |
+| Printing | No printing need |
+| Unread red dots, message inbox | No message stream |
+| Ratings, likes | No social features |

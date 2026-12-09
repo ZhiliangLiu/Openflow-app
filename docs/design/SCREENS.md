@@ -1,209 +1,209 @@
-# Openflow 界面目标
+# Openflow Screen Goals
 
-本文按界面列出每个路由和浮层需要达到的目标与表现力定位，每条都指向实现它的共享组件（[组件接口](COMPONENTS.md)）或令牌（[设计语言](DESIGN_LANGUAGE.md)）。规则本身由 [交互规范](UX_GUIDELINES.md) 拥有，这里只写落到具体界面上的结果。界面名与 `ui_snapshot` 的路由和浮层 slug 一致（`crates/ui/README.md`），验收时按 slug 重新截图对照。
+This document lists, per screen, the goals each route and overlay must reach and its expressiveness placement; every item points to the shared component ([Component Interfaces](COMPONENTS.md)) or token ([Design Language](DESIGN_LANGUAGE.md)) that implements it. The rules themselves are owned by [Interaction Guidelines](UX_GUIDELINES.md); this document only states the result on each concrete screen. Screen names match the route and overlay slugs of `ui_snapshot` (`crates/ui/README.md`); acceptance re-screenshots by slug for comparison.
 
-## 页面原型与表现力
+## Page Archetypes and Expressiveness
 
-每个界面的构图原型见 [页面布局 · 页面原型](LAYOUT.md#页面原型)，表现力级别见 [设计语言 · 表现力分级](DESIGN_LANGUAGE.md#表现力分级)。"个性来源"一列是该界面区别于其他界面的元素，验收时按 [防止千篇一律](DESIGN_LANGUAGE.md#防止千篇一律) 的剪影测试检查。
+Each screen's composition archetype is in [Page Layout · Page Archetypes](LAYOUT.md#页面原型), and its expressiveness tier in [Design Language · Expressiveness Tiers](DESIGN_LANGUAGE.md#表现力分级). The "Personality source" column is what makes the screen different from other screens; acceptance checks it with the silhouette test in [Preventing Sameness](DESIGN_LANGUAGE.md#防止千篇一律).
 
-| 界面 | 原型 | 级别 | 个性来源 | 表现元素（≤ 上限） |
+| Screen | Archetype | Tier | Personality source | Expressive elements (≤ cap) |
 | --- | --- | --- | --- | --- |
-| `home` | A 首页 | E3 / E2 / E1 | 问候英雄区 + 输入框；"继续创作"封面特色行 | HeroHeader（`hero_wash` + `Display`）、FeatureRow、输入框聚焦辉光 |
-| `welcome` | H 向导 | E3 | Vivid 生成图形占右半屏 + `Hero` 标题 | GenerativeArt、`Hero`、首次揭示 |
-| `projects` | B 浏览 | E1 | 首屏"最近打开"特色行，封面主导的卡片 | FeatureRow |
-| `assets` | B 浏览 | E1 | 类型计数条（分类色点）+ 媒体优先网格，可切换等高行 | 类型计数条 |
-| `plugins` | B 浏览 | E1 | 标准页头，有意保持朴素 | 0 |
-| `truman-map` | F 画布（预览优先） | E2 | 按画幅比例显示的预览画面占据主体 | 预览画面（作品，不计数）、生成按钮 `accent_gradient()` |
-| 工作区画布 | F 画布 | E2 | 分类色节点、活动辉光；空画布为 E3 空状态 | 活动辉光、生成按钮；空画布时 GenerativeArt |
-| 工作区文档 | E 编辑 | E1 | 居中阅读列 | 0 |
-| AI 助手 | 侧面板 | E1；空会话 E3 | 空会话品牌氛围 | BrandBackdrop（仅空会话） |
-| 媒体查看器 | G 全屏媒体 | E2 | 中性底上的作品 | 生成揭示 |
-| 设置各页 | D 设置 / C 详情 | E0 | 无，作为对比 | 0 |
+| `home` | A Home | E3 / E2 / E1 | Greeting hero area + input; "继续创作" (Continue creating) cover feature row | HeroHeader (`hero_wash` + `Display`), FeatureRow, input focus glow |
+| `welcome` | H Wizard | E3 | Vivid generated graphic filling the right half + `Hero` title | GenerativeArt, `Hero`, first reveal |
+| `projects` | B Browse | E1 | First-screen "最近打开" (Recently opened) feature row, cover-led cards | FeatureRow |
+| `assets` | B Browse | E1 | Type count strip (category dots) + media-first grid, switchable equal-height rows | Type count strip |
+| `plugins` | B Browse | E1 | Standard header, deliberately plain | 0 |
+| `truman-map` | F Canvas (preview-first) | E2 | Preview image at the selected aspect ratio dominates | Preview image (artwork, not counted), generate button `accent_gradient()` |
+| Workspace canvas | F Canvas | E2 | Category-colored nodes, active glow; empty canvas is an E3 empty state | Active glow, generate button; GenerativeArt when empty |
+| Workspace documents | E Editor | E1 | Centered reading column | 0 |
+| AI assistant | Side panel | E1; empty conversation E3 | Empty conversation brand atmosphere | BrandBackdrop (empty conversation only) |
+| Media viewer | G Full-screen media | E2 | Artwork on a neutral background | Generation reveal |
+| Settings pages | D Settings / C Detail | E0 | None, as contrast | 0 |
 
-## 全局外壳
+## Global Shell
 
-| 目标 | 组件 / 令牌 |
+| Goal | Component / token |
 | --- | --- |
-| 侧栏选中项改为 `state.selected` 底 + `accent.text`，不再是大块饱和色；导航项、最近打开项的图标列与文字起点对齐到同一左缘 | NavItem、AppSidebar |
-| 侧栏可折叠为 52 宽图标栏，快捷键与命令面板命令可达，状态持久化 | AppSidebar、`layout.rail_width` |
-| 底部工作区行补圆形头像标记，与导航项同内距 | NavItem |
-| 设置页与主界面使用同一侧栏组件，设置分区带图标，顶部为"返回"行 | AppSidebar |
-| 按钮与菜单项不再显示手形光标 | 删除 `design.rs:296` `clickable` |
-| 修饰键符号按平台统一（macOS `⌘`，其他 `Ctrl`），同屏不混用 | Kit `Kbd` |
-| 窄窗阈值由 900 改为 1100（现值小于最小窗口宽，自动折叠从不触发）；Compact 下侧栏为图标栏，展开时覆盖内容 | `crate::layout` WindowClass、[页面布局 · 窗口尺寸](LAYOUT.md#窗口尺寸) |
-| 侧栏底部在有后台任务时显示任务入口，有音频在播放时显示迷你播放器 | TaskCenterButton、MiniPlayer |
-| 概念图标统一：素材库 `Images`、插件 `Puzzle`、白模预演 `Box`；设置分区"文本模型"改 `Cpu`、"媒体模型"改 `Clapperboard` | ConceptIcon、[图标与插画 · 概念与图标](ICONOGRAPHY.md#概念与图标) |
-| `F6` / `Shift+F6` 在区域间循环焦点；非焦点区域的选中项显示为非活动选中 | [页面布局 · 多面板焦点](LAYOUT.md#多面板焦点) |
+| Sidebar selection changes to `state.selected` background + `accent.text`, no longer a large saturated block; nav items and recently opened items align their icon column and text start to the same left edge | NavItem, AppSidebar |
+| The sidebar can collapse to a 52-wide icon rail, reachable by shortcut and command palette command, with persisted state | AppSidebar, `layout.rail_width` |
+| Add a circular avatar mark to the bottom workspace row, with the same padding as nav items | NavItem |
+| Settings pages and the main interface use the same sidebar component, settings sections have icons, and the top is a "返回" (Back) row | AppSidebar |
+| Buttons and menu items no longer show the pointing-hand cursor | Remove `design.rs:296` `clickable` |
+| Modifier symbols are unified per platform (macOS `⌘`, others `Ctrl`), never mixed on one screen | Kit `Kbd` |
+| The narrow-window threshold changes from 900 to 1100 (the current value is below the minimum window width, so automatic collapse never triggers); under Compact the sidebar is an icon rail that overlays the content when expanded | `crate::layout` WindowClass, [Page Layout · Window Sizes](LAYOUT.md#窗口尺寸) |
+| The bottom of the sidebar shows a task entry when background tasks exist, and a mini player when audio is playing | TaskCenterButton, MiniPlayer |
+| Concept icons unified: asset library `Images`, plugins `Puzzle`, Previs `Box`; settings sections "文本模型" (Text models) changes to `Cpu`, "媒体模型" (Media models) to `Clapperboard` | ConceptIcon, [Icons and Illustrations · Concepts and Icons](ICONOGRAPHY.md#概念与图标) |
+| `F6` / `Shift+F6` cycle focus between regions; selected items in non-focused regions show as inactive selection | [Page Layout · Multi-Panel Focus](LAYOUT.md#多面板焦点) |
 
-## 路由
+## Routes
 
-### `home` 首页
+### `home` Home
 
-| 目标 | 组件 / 令牌 |
+| Goal | Component / token |
 | --- | --- |
-| 问候区为 E3 英雄区：问候用 `Display`，副句 `Body` `text.secondary`，背后 `hero_wash()`；命令面板按钮与标题行垂直居中；Short 高度下问候降为 `PageTitle` | HeroHeader |
-| Composer 下增加"试试："建议芯片（3–4 条，点击填入）；底部工具条附件、项目、模型三个控件同高，"开始创作"与它们同高 | Kit `Tag` 作为芯片、`size_metrics` |
-| Composer 聚焦时为全屏唯一的英雄元素：描边换 `border.focus` 之外加 `accent.glow` 外光 | `accent_glow()` |
-| 快速开始四张卡改为图标在上、标题与单行描述在下，描述单行省略，四卡等高 | Surface Interactive、`category()` 着色图标 |
-| 快速开始首卡跨两列，其余为小卡；与"继续创作"构图不同 | `col_span(2)`、[页面布局 · 打破默认网格](LAYOUT.md#打破默认网格) |
-| 继续创作为特色行：最近项目大封面跨 2 × 2，右侧 3 张小卡；一个项目时只显示大卡；Compact 下改为横向滚动行 | FeatureRow、CoverArt、HorizontalScroller |
-| 活动栏顶部为"开始使用"清单（连接模型、创建项目、第一次生成），全部完成或关闭后消失；Compact 下活动栏移到主列下方 | [通用模式 · 首次运行](PATTERNS.md#首次运行与空项目) |
-| 附件显示为 AttachmentChip，图片带 56 缩略图 | AttachmentChip |
-| 右侧活动栏：任务与动态为空时使用 Inline 空状态并给出动作（"新建项目""打开示例"），不留大片空白；提示卡改为普通卡面 + 左侧 3 px 色条 | EmptyState Inline、Surface |
-| "全部 / 需处理"使用 SegmentedControl，选中项清晰可辨 | SegmentedControl |
-| 首次绘制时区块错峰揭示 | 首次揭示模式 |
+| Greeting area is an E3 hero area: greeting in `Display`, subline `Body` `text.secondary`, `hero_wash()` behind; the command palette button is vertically centered with the title line; under Short height the greeting drops to `PageTitle` | HeroHeader |
+| Under the Composer add "试试：" (Try:) suggestion chips (3–4, click to fill); the bottom toolbar's attachment, project, and model controls share a height, and "开始创作" (Start creating) matches their height | Kit `Tag` as chips, `size_metrics` |
+| When the Composer is focused it is the only hero element on the screen: the stroke changes to `border.focus` plus an `accent.glow` outer glow | `accent_glow()` |
+| The four quick-start cards change to icon on top, title and one-line description below, description elided to one line, all four equal height | Surface Interactive, `category()` colored icons |
+| The first quick-start card spans two columns, the rest are small; the composition differs from "Continue creating" | `col_span(2)`, [Page Layout · Breaking the Default Grid](LAYOUT.md#打破默认网格) |
+| Continue creating is a feature row: recent project large cover spanning 2 × 2, three small cards on the right; with one project only the large card shows; under Compact it becomes a horizontally scrolling row | FeatureRow, CoverArt, HorizontalScroller |
+| The top of the activity column is a "开始使用" (Get started) checklist (connect model, create project, first generation), disappearing when all are done or dismissed; under Compact the activity column moves below the main column | [Common Patterns · First Run](PATTERNS.md#首次运行与空项目) |
+| Attachments show as AttachmentChip, images with a 56 thumbnail | AttachmentChip |
+| Right activity column: when tasks and activity are empty, use an Inline empty state with actions ("新建项目" (New project), "打开示例" (Open sample)), not a large blank; hint cards become ordinary card faces + a 3 px color bar on the left | EmptyState Inline, Surface |
+| "全部 / 需处理" (All / Needs attention) uses SegmentedControl with a clearly distinguishable selection | SegmentedControl |
+| Blocks stagger in on first paint | First reveal pattern |
 
-### `projects` 项目
+### `projects` Projects
 
-| 目标 | 组件 / 令牌 |
+| Goal | Component / token |
 | --- | --- |
-| 页面骨架、标题 + 计数（"项目 24"，筛选后"12 / 24"）、页头动作与内容列右缘对齐；内容最大宽 1440 | PageScaffold `Browse`、`.count()` |
-| 首屏、未筛选、按最近排序时第一行为特色行（最近打开的项目大封面） | FeatureRow |
-| 取消每页 12 项的分页（`home/projects.rs:27`），改为虚拟化滚动；返回时恢复滚动位置 | MediaGrid 的网格实现、ScrollRegion |
-| 搜索框带放大镜并与排序选择器同高；状态筛选放在同一工具行左侧分组 | SearchField、`size_metrics` |
-| 网格 / 列表切换为带 Tooltip 的图标 SegmentedControl | SegmentedControl |
-| 项目卡：生成封面、深色下有清晰边框、悬停描边加强并投影、"…"按钮仅悬停或焦点时出现且与标题垂直居中 | CoverArt、Surface Interactive |
-| 列表视图行使用 SimpleTable，44 高，状态列 StatusBadge | SimpleTable、StatusBadge |
-| 总数显示在页头计数中，不再放页脚 | PageScaffold `.count()` |
-| 无项目时 Page 空状态；有筛选无结果时 Inline 空状态 + 清除筛选 | EmptyState |
+| Page skeleton, title + count ("项目 24" (Projects 24), "12 / 24" when filtered), header actions aligned to the content column's right edge; content max width 1440 | PageScaffold `Browse`, `.count()` |
+| On the first screen, unfiltered, sorted by recent, the first row is a feature row (large cover of the most recently opened project) | FeatureRow |
+| Remove the 12-per-page pagination (`home/projects.rs:27`), change to virtualized scrolling; restore scroll position on return | MediaGrid's grid implementation, ScrollRegion |
+| The search field has a magnifier and matches the height of the sort selector; status filters sit in the left group of the same tool row | SearchField, `size_metrics` |
+| Grid / list switching is an icon SegmentedControl with Tooltips | SegmentedControl |
+| Project card: generated cover, clear border in dark mode, stronger stroke and shadow on hover, "…" button appearing only on hover or focus and vertically centered with the title | CoverArt, Surface Interactive |
+| List view rows use SimpleTable, 44 high, status column StatusBadge | SimpleTable, StatusBadge |
+| The total count shows in the header count, no longer a footer | PageScaffold `.count()` |
+| Page empty state when there are no projects; Inline empty state + clear filters when filters yield nothing | EmptyState |
 
-### `welcome` 欢迎
+### `welcome` Welcome
 
-| 目标 | 组件 / 令牌 |
+| Goal | Component / token |
 | --- | --- |
-| 向导原型首步：左侧内容列（Logo 48、`Hero` 标题、一句价值说明、新建项目 Primary、打开文件夹 Outline），右半屏 Vivid 生成图形；Compact 下生成图形退到内容后方作背景 | HeroHeader、GenerativeArt、`TypographyRole::Hero` |
-| 后续步骤：连接模型供应商（可跳过）→ 创建第一个项目或打开示例；每步一个主操作，"跳过"在右上 | [页面布局 · 向导与引导](LAYOUT.md#h-向导与引导) |
-| 侧栏已有最近项目时，欢迎卡第三个动作为"继续上次的项目" | NavItem 数据 |
-| 语言切换与侧栏品牌行同一基线，字号 `Control` | Kit `DropdownMenu` |
+| Wizard archetype first step: content column on the left (Logo 48, `Hero` title, one sentence of value, New project Primary, Open folder Outline), Vivid generated graphic on the right half; under Compact the generated graphic recedes behind the content as a background | HeroHeader, GenerativeArt, `TypographyRole::Hero` |
+| Subsequent steps: connect a model provider (skippable) → create the first project or open a sample; one primary action per step, "跳过" (Skip) at the top right | [Page Layout · Wizard and Onboarding](LAYOUT.md#h-向导与引导) |
+| When the sidebar already has recent projects, the welcome card's third action is "继续上次的项目" (Continue the last project) | NavItem data |
+| The language switch shares the baseline with the sidebar brand row, `Control` size | Kit `DropdownMenu` |
 
-### `workspace` 工作区外壳
+### `workspace` Workspace Shell
 
-| 目标 | 组件 / 令牌 |
+| Goal | Component / token |
 | --- | --- |
-| 顶栏面包屑 13 号（项目名 500、文件名 400）；"历史""分享"为 Ghost 图标 + 文字按钮；"运行"为唯一 Primary | Kit `Breadcrumb`、Kit `Button` |
-| 保存状态只在顶栏显示一处（状态点 + 文字），状态栏不重复；保存中 → 已保存时状态点颜色过渡，2 s 后回到中性 | StatusDot、状态色过渡 |
-| 文档标签为实底圆角变体，带关闭按钮，未保存时显示圆点 | `tab_style` 迁移到 Kit Tab 投影 |
-| 左侧文件面板去掉外框，过滤框带图标，Files / Outline / Assets / Skills 为 Underline Tabs，补"大纲"分组 | Row、SearchField |
-| 状态栏分隔符统一为 ` · `，缩放比例只在缩放条显示；"N 个任务运行中"改为任务入口，点击打开任务 Popover | 状态栏、TaskCenter |
-| 三栏改用 AppSplit：双击分隔线恢复默认，空间不足先收起右面板；Compact 下两侧面板不同时显示，手动打开的面板以覆盖层出现 | AppSplit、OverlayPanel |
-| 文档编辑器有焦点时 `Cmd/Ctrl+B` 只做加粗，不切换左面板（`workspace/workspace.rs:36` 与 `library/rich-text/src/editor.rs:509` 冲突） | [页面布局 · 多面板焦点](LAYOUT.md#多面板焦点) |
+| Top bar breadcrumbs at 13 (project name 500, file name 400); "历史" (History) and "分享" (Share) are Ghost icon + text buttons; "运行" (Run) is the only Primary | Kit `Breadcrumb`, Kit `Button` |
+| Save status shows in only one place, the top bar (status dot + text), and the status bar does not repeat it; when saving → saved the status dot color transitions and returns to neutral after 2 s | StatusDot, status color transition |
+| Document tabs are the solid rounded variant with close buttons, showing a dot when unsaved | `tab_style` migrated to the Kit Tab projection |
+| The left file panel loses its outer frame, the filter box gains an icon, Files / Outline / Assets / Skills become Underline Tabs, and an "大纲" (Outline) group is added | Row, SearchField |
+| Status bar separators unify to ` · `, zoom percentage shows only in the zoom bar; "N 个任务运行中" (N tasks running) becomes the task entry, opening the task Popover on click | Status bar, TaskCenter |
+| The three columns switch to AppSplit: double-clicking the divider restores the default; when space is insufficient collapse the right panel first; under Compact both side panels are not shown at once, and a manually opened panel appears as an overlay | AppSplit, OverlayPanel |
+| When the document editor has focus, `Cmd/Ctrl+B` only bolds and does not toggle the left panel (`workspace/workspace.rs:36` conflicts with `library/rich-text/src/editor.rs:509`) | [Page Layout · Multi-Panel Focus](LAYOUT.md#多面板焦点) |
 
-### 画布（`workspace` 中的画布区）
+### Canvas (the canvas area in `workspace`)
 
-| 目标 | 组件 / 令牌 |
+| Goal | Component / token |
 | --- | --- |
-| 端口直径随缩放变化：`6 × zoom` 夹到 4–8，默认实心 `canvas.port` 40%；节点悬停或拖线时变为 9 px 空心高亮 | `library/node-graph/src/render.rs:39-40` `PORT_DIAMETER_PX` 改为由缩放计算 |
-| 连线从输出端口水平引出、水平进入输入端口，控制点水平偏移不小于两端距离的 40%，不穿过卡片主体 | `render.rs` `paint_edge` |
-| 节点卡：Node 投影、`radius.md`、2 px 分类色顶部色条、头部只保留分类图标 + 标题；状态点并入图标右下角；"输入 / 输出"标签与操作图标只在悬停时出现；估价中显示 12 px Spinner | `category()`、StatusDot、`canvas/node_card.rs` |
-| 选中节点 2 px `accent.default` 描边 + `accent.glow` 外光 | `accent_glow()` |
-| 活动连线辉光，运行开始时一次亮点 | 活动连线模式 |
-| 深色非活动连线降到 `canvas.edge` 70% 不透明度 | [设计语言 · 待定问题](DESIGN_LANGUAGE.md#待定问题) #4 |
-| 缩放条"适配"改为图标按钮；右下显示小地图（`node_graph::MiniMap`），整图可见时自动隐藏 | FloatingToolbar、IconButton、[通用模式 · 画布交互](PATTERNS.md#画布交互) |
-| 工具条增加"吸附到网格"开关；拖动节点时显示对齐参考线 | [通用模式 · 画布交互](PATTERNS.md#画布交互) |
-| 图像节点按原比例显示（高 124–293，Contain），视频节点显示封面帧、时长与悬停预览，音频节点显示波形；节点删除按钮图标改为 `Trash` | MediaFrame、Waveform、ConceptIcon |
-| 生成节点结果区为 GenerationFrame，七种状态完整；用户正在看的结果完成时辉光级庆祝；首个项目、首次生成为粒子级 | GenerationFrame、Celebration |
-| 空画布为 E3 空状态：生成图形、"从一句话开始"输入框、三个起始模板 | EmptyState `.art()`、GenerativeArt |
-| 缩略图解码按显示尺寸 × 缩放因子取阶梯档，替代固定 160 档 | MediaFrame、[媒体呈现 · 尺寸](MEDIA.md#尺寸) |
-| RunBar 运行按钮为多状态按钮 | MultiStateButton |
+| Port diameter changes with zoom: `6 × zoom` clamped to 4–8, default solid `canvas.port` 40%; on node hover or while dragging a connection it becomes a 9 px hollow highlight | `library/node-graph/src/render.rs:39-40` `PORT_DIAMETER_PX` changed to compute from zoom |
+| Connections leave output ports horizontally and enter input ports horizontally, with the control point horizontal offset at least 40% of the distance between endpoints, not crossing the card body | `render.rs` `paint_edge` |
+| Node card: Node shadow, `radius.md`, 2 px category color top strip, header keeps only the category icon + title; status dot merged into the icon's bottom right; "输入 / 输出" (Input / Output) labels and action icons appear only on hover; 12 px Spinner while estimating | `category()`, StatusDot, `canvas/node_card.rs` |
+| Selected node 2 px `accent.default` stroke + `accent.glow` outer glow | `accent_glow()` |
+| Active connections glow, with one bright dot when a run starts | Active connection pattern |
+| Dark inactive connections drop to `canvas.edge` 70% opacity | [Design Language · Open Questions](DESIGN_LANGUAGE.md#待定问题) #4 |
+| The zoom bar "适配" (Fit) becomes an icon button; the minimap shows at the bottom right (`node_graph::MiniMap`), hiding automatically when the whole graph is visible | FloatingToolbar, IconButton, [Common Patterns · Canvas Interaction](PATTERNS.md#画布交互) |
+| The toolbar adds a "吸附到网格" (Snap to grid) toggle; alignment guides show while dragging nodes | [Common Patterns · Canvas Interaction](PATTERNS.md#画布交互) |
+| Image nodes display at their original ratio (height 124–293, Contain), video nodes show the cover frame, duration, and hover preview, audio nodes show the waveform; the node delete button icon changes to `Trash` | MediaFrame, Waveform, ConceptIcon |
+| The generation node result area is a GenerationFrame with all seven states; a glow-tier celebration when a result the user is viewing completes; particle tier for the first project and first generation | GenerationFrame, Celebration |
+| Empty canvas is an E3 empty state: generated graphic, "从一句话开始" (Start with a sentence) input, three starter templates | EmptyState `.art()`, GenerativeArt |
+| Thumbnail decoding takes the size step from display size × scale factor, replacing the fixed 160 step | MediaFrame, [Media Presentation · Sizes](MEDIA.md#尺寸) |
+| The RunBar run button is a multi-state button | MultiStateButton |
 
-### 文档（`workspace` 中的文档区）
+### Documents (the document area in `workspace`)
 
-| 目标 | 组件 / 令牌 |
+| Goal | Component / token |
 | --- | --- |
-| 头部与底栏使用 SectionHeader 与状态栏规则 | SectionHeader |
-| 正文为居中 720 阅读列，宽内容可到 960；文档工具栏 40 高固定在顶部 | [页面布局 · 编辑页](LAYOUT.md#e-编辑页) |
-| 外部修改提示改为文档区顶部的 InlineAlert（Warning），带"重新载入" | InlineAlert |
-| 保存冲突、覆盖磁盘版本为 Destructive AppDialog，写明后果 | AppDialog |
-| 画布 ↔ 文档分栏切换使用内容换位 | 内容换位模式 |
+| Header and bottom bar use SectionHeader and status bar rules | SectionHeader |
+| The body is a centered 720 reading column, wide content may reach 960; the document toolbar is 40 high, fixed at the top | [Page Layout · Editor](LAYOUT.md#e-编辑页) |
+| The external modification notice becomes an InlineAlert (Warning) at the top of the document area with "重新载入" (Reload) | InlineAlert |
+| Save conflicts and overwriting the disk version use a Destructive AppDialog stating the consequence | AppDialog |
+| Canvas ↔ document split switching uses content swap | Content swap pattern |
 
-### `assets` 素材库
+### `assets` Asset Library
 
-| 目标 | 组件 / 令牌 |
+| Goal | Component / token |
 | --- | --- |
-| 文件夹面板与内容区底边对齐；面板 216 宽（`home/assets.rs:40`）、标题 `Eyebrow`、行用 Row；内容区宽 < 900 时隐藏 | Row、PageScaffold `Browse` |
-| 筛选栏：搜索、类型筛选、排序为左侧一组，视图（网格 / 等高行 / 列表）与密度在右，导入按钮在页头；控件同高 | FilterBar |
-| 页头下为类型计数条：每种类型一个分类色点 + 数量，点击即筛选；这是素材页区别于项目页的个性来源 | `category()`、FilterBar |
-| 网格三档密度（120 / 180 / 260）；文字在图片下方，不覆盖素材；非图片类型显示类型图标（视频 `Film`、音频 `AudioLines`） | MediaGrid、MediaCard、ConceptIcon |
-| 详情栏 300 宽、可调 260–420，内容区 < 1100 时以覆盖层出现；元数据用 MediaInfo，生成素材显示来源 | AppSplit、OverlayPanel、MediaInfo |
-| 整个网格区是拖放目标；多选时筛选栏换为 SelectionBar，批量删除用按住确认 | DropZone、SelectionBar、HoldToConfirmButton |
-| 缓存条目上限按字节预算计算，不再固定 64 项 | `ThumbnailCache`、[媒体呈现 · 性能](MEDIA.md#性能) |
-| 面包屑与计数分两种灰度，间距 12 / 16 | `text.secondary` / `text.muted` |
-| 空素材库使用 Page 空状态，按钮为"打开示例素材"或 Outline 的导入（页头已有 Primary 导入）；拖放提示收进空状态描述 | EmptyState Page |
-| 素材卡悬停描边加强，类型角标用分类色；选中框画在图片外侧，不叠选中色覆层 | MediaCard、`category()` |
-| 预览改为 MediaViewer：从卡片位置过渡打开、中性媒体底、首尾不循环、`Cmd/Ctrl` + 滚轮缩放、无修饰滚轮平移、胶片条与信息栏、对比模式 | MediaViewer、CompareView、[媒体呈现 · 预览与查看器](MEDIA.md#预览与查看器) |
-| 视频在查看器内播放，替换只弹 AlertDialog 的现有实现（`home/asset_viewer.rs:505-549`）；网格卡片显示封面帧、时长与悬停预览，音频卡片显示波形与播放按钮；编码不受支持时在查看器内显示 InlineAlert 与"用默认应用播放" | MediaViewer、VideoPlayer、Waveform、[媒体呈现 · 视频](MEDIA.md#视频) |
-| 缩略图与查看器解码应用 EXIF 方向；查看器不再经 PNG 重新编码 | MediaFrame |
+| The folder panel aligns its bottom edge with the content area; the panel is 216 wide (`home/assets.rs:40`), title `Eyebrow`, rows use Row; hidden when the content area width < 900 | Row, PageScaffold `Browse` |
+| Filter bar: search, type filter, and sort form a group on the left; view (grid / equal-height rows / list) and density on the right; the import button is in the header; controls share a height | FilterBar |
+| Below the header is the type count strip: one category color dot + count per type, clicking filters; this is the assets page's source of personality, distinguishing it from the projects page | `category()`, FilterBar |
+| Three grid densities (120 / 180 / 260); text below the image, not over the asset; non-image types show type icons (video `Film`, audio `AudioLines`) | MediaGrid, MediaCard, ConceptIcon |
+| The details column is 300 wide, resizable 260–420, appearing as an overlay when the content area < 1100; metadata uses MediaInfo, and generated assets show provenance | AppSplit, OverlayPanel, MediaInfo |
+| The whole grid area is a drop target; in multi-select the filter bar becomes a SelectionBar, and bulk delete uses hold to confirm | DropZone, SelectionBar, HoldToConfirmButton |
+| The cache entry cap is computed from the byte budget, no longer fixed at 64 | `ThumbnailCache`, [Media Presentation · Performance](MEDIA.md#性能) |
+| Breadcrumbs and counts use two gray levels, 12 / 16 apart | `text.secondary` / `text.muted` |
+| The empty asset library uses a Page empty state, with the button "打开示例素材" (Open sample assets) or an Outline import (the header already has a Primary import); the drop hint goes into the empty-state description | EmptyState Page |
+| Asset card hover strengthens the stroke, the type badge uses category colors; the selection frame is drawn outside the image, with no selection tint overlay | MediaCard, `category()` |
+| Preview becomes MediaViewer: transition from the card position, neutral media background, no wrap at the ends, `Cmd/Ctrl` + wheel zoom, unmodified wheel pans, filmstrip and info column, compare mode | MediaViewer, CompareView, [Media Presentation · Preview and Viewer](MEDIA.md#预览与查看器) |
+| Video plays inside the viewer, replacing the current implementation that only shows an AlertDialog (`home/asset_viewer.rs:505-549`); grid cards show the cover frame, duration, and hover preview, audio cards show the waveform and play button; when the codec is unsupported, show an InlineAlert in the viewer with "用默认应用播放" (Play with default app) | MediaViewer, VideoPlayer, Waveform, [Media Presentation · Video](MEDIA.md#视频) |
+| Thumbnail and viewer decoding apply EXIF orientation; the viewer no longer re-encodes through PNG | MediaFrame |
 
-### `plugins` 插件
+### `plugins` Plugins
 
-| 目标 | 组件 / 令牌 |
+| Goal | Component / token |
 | --- | --- |
-| 去掉写死 402 高的空盒；此构建不可用时显示 InlineAlert Info，说明原因与可用的替代（连接器页） | InlineAlert、PageScaffold |
-| 保持标准页头与规则网格（最小卡宽 280），不加特色行：插件页是 E1 中的朴素页，与项目、素材形成对比 | PageScaffold `Wide` |
+| Remove the hard-coded 402-high empty box; when unavailable in this build, show an InlineAlert Info explaining the reason and the available alternative (the connectors page) | InlineAlert, PageScaffold |
+| Keep the standard header and regular grid (minimum card width 280), with no feature row: the plugins page is the plain page among E1, contrasting with projects and assets | PageScaffold `Wide` |
 
-### `truman-map` 白模预演
+### `truman-map` Previs
 
-| 目标 | 组件 / 令牌 |
+| Goal | Component / token |
 | --- | --- |
-| 预览优先：所选画幅的预览画面 Contain 居中占据主体，表单在预览下方的 720 列内；生成按钮用 `accent_gradient()` | [页面布局 · 画布页](LAYOUT.md#f-画布页)、MediaFrame |
-| 字段标签与占位符分开：标签"场景描述"，占位符给示例 | Field |
-| 比例、时长使用 SegmentedControl，选中清晰 | SegmentedControl |
-| 页面有明确主操作；编辑器不可用时主操作禁用并在 Tooltip 与 InlineAlert 中说明 | InlineAlert、Kit `Button` |
+| Preview-first: the preview image of the selected aspect ratio is contained and centered, dominating the page, with the form in a 720 column below the preview; the generate button uses `accent_gradient()` | [Page Layout · Canvas](LAYOUT.md#f-画布页), MediaFrame |
+| Field labels and placeholders are separate: label "场景描述" (Scene description), placeholder gives an example | Field |
+| Ratio and duration use SegmentedControl with a clear selection | SegmentedControl |
+| The page has a clear primary action; when the editor is unavailable the primary action is disabled and explained in a Tooltip and InlineAlert | InlineAlert, Kit `Button` |
 
-### AI 助手（`workspace` 中的 AI 侧栏）
+### Assistant (the AI sidebar in `workspace`)
 
-| 目标 | 组件 / 令牌 |
+| Goal | Component / token |
 | --- | --- |
-| 空会话使用品牌氛围 + 标题 + 3 张建议卡（可点击填入 Composer） | BrandBackdrop、Surface Interactive |
-| Composer 底栏：左侧模型选择器，右侧上下文用量读数（`Metadata`）与发送按钮；发送为多状态按钮，生成中可停止 | MultiStateButton、`TypographyRole::Metadata` |
-| 发送按钮由禁用变为可用时颜色过渡 | 状态色过渡 |
-| 运行阶段用分段进度；工具调用卡可展开；复制消息与代码块用图标确认 | StageProgress、Disclosure、IconButton `.confirming()` |
-| 卡片统一为 Surface Inset，不再各自设置边框 | Surface |
-| 思考中为三点脉冲，窗口失焦停止；完成后思考卡折叠为"思考了 12 s" | 加载与思考模式、[通用模式 · AI 对话](PATTERNS.md#ai-对话) |
-| 用户向上滚动后停止自动跟随，出现"跳到最新"；限流错误显示倒计时，到时变为"重试" | [通用模式 · AI 对话](PATTERNS.md#ai-对话) |
-| 消息中的图片按 320 × 240 内原比例显示，点击打开 MediaViewer；对项目对象的引用显示为链接 Chip | MediaFrame、MediaViewer |
+| Empty conversation uses brand atmosphere + title + 3 suggestion cards (click to fill the Composer) | BrandBackdrop, Surface Interactive |
+| Composer bottom bar: model selector on the left, context usage readout (`Metadata`) and send button on the right; send is a multi-state button, stoppable while generating | MultiStateButton, `TypographyRole::Metadata` |
+| The send button's color transitions when it changes from disabled to enabled | Status color transition |
+| Run stages use segmented progress; tool call cards expand; copying messages and code blocks uses icon confirmation | StageProgress, Disclosure, IconButton `.confirming()` |
+| Cards unify as Surface Inset, no longer each setting its own border | Surface |
+| Thinking is a three-dot pulse, stopping when the window loses focus; after completion the thinking card collapses to "思考了 12 s" (Thought for 12 s) | Loading and thinking pattern, [Common Patterns · AI Conversations](PATTERNS.md#ai-对话) |
+| Auto-follow stops after the user scrolls up and a "跳到最新" (Jump to latest) appears; rate-limit errors show a countdown that becomes "重试" (Retry) when it reaches zero | [Common Patterns · AI Conversations](PATTERNS.md#ai-对话) |
+| Images in messages display at their original ratio within 320 × 240, clicking opens MediaViewer; references to project objects show as link Chips | MediaFrame, MediaViewer |
 
-### 设置
+### Settings
 
-所有设置页：PageScaffold `Reading`；卡片为 Surface Card + SectionHeader；即时设置为 SettingRow；文本字段组为 Field + FormActions；一屏最多一个 Primary；破坏性操作在"危险区"。设置是 E0 表面：不使用渐变、生成图形、`Display` 字号与庆祝，空状态只用图标。
+All settings pages: PageScaffold `Reading`; cards are Surface Card + SectionHeader; immediate settings are SettingRow; text field groups are Field + FormActions; at most one Primary per screen; destructive actions in the "危险区" (Danger zone). Settings are E0 surfaces: no gradients, generated graphics, `Display` sizes, or celebration; empty states use icons only.
 
 
-| 路由 | 目标 | 组件 / 令牌 |
+| Route | Goal | Component / token |
 | --- | --- | --- |
-| `settings-general` | 每行补一句说明；行高一致；语言、明暗为 SegmentedControl；开关关态轨道有 `border.strong` 描边 | SettingRow、SegmentedControl |
-| `settings-text-models` | 卡头只有一个 Primary（添加供应商），编辑供应商进入行菜单；表格同字号、第一列 500；空值 `—`；选中行后详情在表格下方以内容换位出现 | SimpleTable、AppMenuItem、内容换位 |
-| `settings-media-models` | 供应商筛选与类型筛选合并为一行：类型为 SegmentedControl，供应商为 Select；状态列 StatusBadge；表格有行线与悬停 | SegmentedControl、StatusBadge、SimpleTable |
-| `settings-appearance` | 风格、配色、明暗改为带 ThemePreview 的 ChoiceCard；强调色为 ColorSwatch；界面缩放滑杆轨道可见；自定义颜色输入前有色块；"恢复默认"在卡片底部分隔线之后；增加"减弱动态效果"三态设置 | ChoiceCard、ThemePreview、ColorSwatch、[待定问题](DESIGN_LANGUAGE.md#待定问题) #7 |
-| `settings-personalization` | 记忆为空时用 Inline 空状态而不是占位文字；"删除本地记忆"为 DangerOutline 放在危险区，无记忆时禁用；两张卡按钮位置与语义一致 | EmptyState、FormActions |
-| `settings-connectors` | 只有页头"添加连接器"为 Primary；MCP、A2A 空卡用 Inline 空状态并带添加入口；网页搜索摘要改为带标签的 Field 只读值（供应商显示名、单位）；浏览器路径带"选择…"按钮 | EmptyState、Field、FormActions |
-| `settings-plugins` | 按钮文案写动作（"打开插件页"）；插件页不可用时不链接过去，改为 InlineAlert | InlineAlert |
-| `settings-developer` | 只保留页面卡片中的一次确认，不再弹出内容相同的弹窗；确认卡带 Warning 图标 | InlineAlert Warning |
-| `settings-developer-unlocked` | 提示词文本域显示内置提示词作为只读参考或占位；"保存"只在有修改时可用 | Field、FormActions |
-| `settings-logs` / `settings-logs-seeded` | 表格直接铺在卡面上，不再套带边框容器，高度随内容；时间戳 `Metadata`；级别列 StatusBadge；展开 chevron 在行首，详情区缩进 + `surface.sunken` + 左竖线 | Kit `DataTable` 投影、StatusBadge、Disclosure |
-| `settings-about` | 品牌卡使用品牌氛围；未配置更新源时"检查更新"禁用并在 Tooltip 说明；仓库行右侧显示地址；数据目录路径 `Code` 字体；"在访达中显示"按平台切换文案 | BrandBackdrop、Kit `Button`、`TypographyRole::Code` |
+| `settings-general` | Add one line of description per row; consistent row heights; language and appearance are SegmentedControl; the switch off-state track has a `border.strong` stroke | SettingRow, SegmentedControl |
+| `settings-text-models` | The card header has only one Primary (add provider); editing a provider goes through the row menu; the table shares one font size, first column 500; empty values `—`; after selecting a row, details appear below the table with content swap | SimpleTable, AppMenuItem, content swap |
+| `settings-media-models` | Provider filter and type filter merge into one row: type is SegmentedControl, provider is Select; status column StatusBadge; the table has row lines and hover | SegmentedControl, StatusBadge, SimpleTable |
+| `settings-appearance` | Style, palette, and appearance become ChoiceCards with ThemePreview; accent color is ColorSwatch; the UI scale slider track is visible; custom color input has a swatch before it; "恢复默认" (Reset to default) sits after a divider at the bottom of the card; add a three-state "减弱动态效果" (Reduce motion) setting | ChoiceCard, ThemePreview, ColorSwatch, [Open Questions](DESIGN_LANGUAGE.md#待定问题) #7 |
+| `settings-personalization` | Use an Inline empty state instead of placeholder text when memory is empty; "删除本地记忆" (Delete local memory) is DangerOutline in the danger zone, disabled when there is no memory; the two cards' button positions and semantics match | EmptyState, FormActions |
+| `settings-connectors` | Only the header "添加连接器" (Add connector) is Primary; MCP and A2A empty cards use Inline empty states with add entries; the web search summary becomes a labeled Field read-only value (provider display name, unit); the browser path has a "选择…" (Choose…) button | EmptyState, Field, FormActions |
+| `settings-plugins` | Button copy states the action ("打开插件页" (Open plugins page)); when the plugins page is unavailable, do not link there, show an InlineAlert instead | InlineAlert |
+| `settings-developer` | Keep only the single confirmation in the page card, no longer popping a dialog with the same content; the confirmation card has a Warning icon | InlineAlert Warning |
+| `settings-developer-unlocked` | The prompt text area shows the built-in prompt as a read-only reference or placeholder; "保存" (Save) is enabled only when modified | Field, FormActions |
+| `settings-logs` / `settings-logs-seeded` | The table sits directly on the card face, no bordered container, height follows content; timestamps `Metadata`; level column StatusBadge; the expand chevron is at the row start, and the detail area is indented + `surface.sunken` + left vertical line | Kit `DataTable` projection, StatusBadge, Disclosure |
+| `settings-about` | The brand card uses the brand atmosphere; when no update source is configured, "检查更新" (Check for updates) is disabled and explained in a Tooltip; the repository row shows the address on the right; the data directory path uses `Code` font; "在访达中显示" (Show in Finder) switches copy by platform | BrandBackdrop, Kit `Button`, `TypographyRole::Code` |
 
-## 浮层
+## Overlays
 
-| slug | 目标 | 组件 / 令牌 |
+| slug | Goal | Component / token |
 | --- | --- | --- |
-| `command-palette` | 挂在窗口根层，`scrim_soft` 遮罩，按窗口居中、顶边 12%；去掉每行重复的分组名，右列只放快捷键 | Surface Overlay、`scrim_soft()`、Kit `Kbd` |
-| `quick-open` | 同上；文件行右侧显示相对路径（`text.muted` 单行省略）；结果少时面板高度随内容 | 同上 |
-| `canvas-add-node-menu` | 右列为分类色小图标而不是重复的类型名；与工具条间距 4；搜索框焦点环内嵌 | Surface Floating、`category()`、SearchField |
-| `canvas-context-menu` | 深色下边缘清晰（内高光）；整组图标列对齐；"添加节点"显示快捷键 | AppMenu、`floating_shadow()` |
-| `canvas-node-context-menu` | 复制、删除都有图标与快捷键；菜单不盖住节点标题 | AppMenu |
-| `workspace-file-tree-context-menu` | 全部条目有图标，重命名、删除显示快捷键 | AppMenu |
-| `workspace-tab-context-menu` | 无图标时不预留图标列；补关闭与重新打开的快捷键；禁用项对比符合 `text.muted` | AppMenu |
-| `hover-primary-button` | 悬停为 `accent.hover`，光标为箭头 | Kit `Button` 投影 |
-| `new-project` | Form AppDialog Medium；页脚统一 DialogActions；禁用"创建"为 Kit 禁用样式并带原因 Tooltip；路径行同高；占位符给示例 | AppDialog、Field |
-| `projects-rename` | Form AppDialog Small；统一顶边定位；名称主干预选 | AppDialog |
-| `workspace-file-rename` | 同上，标题 `ModalTitle` 16；输入框有焦点环；预选文件名主干 | AppDialog |
-| `workspace-file-delete-confirm` | Destructive AppDialog：危险图标、标题 `删除"画布1.json"？`、一句后果说明（是否删除磁盘文件、能否恢复）、按钮"删除文件" | AppDialog Destructive |
-| `settings-add-connector` | Form AppDialog Large；全部上置标签；参数与环境变量为 Textarea；"导入 MCP JSON"放进默认收起的分组；测试连接失败用输入拒绝反馈 | Field、FormSection、输入拒绝模式 |
-| `settings-text-provider-editor` | 页脚左侧"删除供应商"为 DangerOutline，右侧"取消 / 保存"；"获取模型"为多状态按钮放在模型字段旁；API 密钥说明放字段下方 | DialogActions、MultiStateButton、Field |
-| `settings-text-model-editor` | 推理、协议用 SegmentedControl 或 Select，选中清晰；空数值字段占位"继承"并带 tokens 单位 | SegmentedControl、Field |
-| `settings-media-configure` | 标题"配置 Snapshot Media"一行，供应商名不再作为第二个更大的标题 | AppDialog `subtitle` |
-| `settings-media-cost-reminder` | 统一字段间距与上置标签；复选框焦点环不溢出弹窗内距；金额带货币前缀 | Field、焦点环 Inset 规则 |
-| `settings-logs-export` | 标签与控件基线对齐（上置标签）；深色下弹窗边缘清晰；导出为多状态按钮 + 分段进度 | Field、`floating_shadow()`、MultiStateButton、StageProgress |
-| **NEW** `media-viewer` | 需要在 `ui_snapshot` 中新增带固定素材的浮层；中性底、文件名与"3 / 24"、胶片条、信息栏；另截 `media-viewer-compare` 滑块对比 | MediaViewer、CompareView |
-| **NEW** `task-center` | 新增浮层：两条运行中、一条排队、一条失败的任务，展示进度、取消与重试 | TaskCenter |
-| Toast（全部） | Surface Floating + 左侧语气色条；动效来自令牌；按语气区分自动消失 | Toast |
+| `command-palette` | Attaches to the window root layer, `scrim_soft` scrim, centered on the window with the top edge at 12%; remove repeated group names per row, the right column holds only shortcuts | Surface Overlay, `scrim_soft()`, Kit `Kbd` |
+| `quick-open` | Same as above; file rows show the relative path on the right (`text.muted`, single-line elided); the panel height follows content when there are few results | Same as above |
+| `canvas-add-node-menu` | The right column shows small category color icons instead of repeating type names; 4 from the toolbar; the search field focus ring is inset | Surface Floating, `category()`, SearchField |
+| `canvas-context-menu` | Clear edges in dark mode (inner highlight); the whole icon column aligned; "添加节点" (Add node) shows its shortcut | AppMenu, `floating_shadow()` |
+| `canvas-node-context-menu` | Copy and delete both have icons and shortcuts; the menu does not cover the node title | AppMenu |
+| `workspace-file-tree-context-menu` | All items have icons; rename and delete show shortcuts | AppMenu |
+| `workspace-tab-context-menu` | No icon column reserved when there are no icons; add close and reopen shortcuts; disabled contrast matches `text.muted` | AppMenu |
+| `hover-primary-button` | Hover is `accent.hover`, cursor is the arrow | Kit `Button` projection |
+| `new-project` | Form AppDialog Medium; footer unified DialogActions; disabled "创建" (Create) uses the Kit disabled style with a reason Tooltip; path row same height; placeholder gives an example | AppDialog, Field |
+| `projects-rename` | Form AppDialog Small; unified top-edge position; name stem preselected | AppDialog |
+| `workspace-file-rename` | Same as above, title `ModalTitle` 16; input has a focus ring; file name stem preselected | AppDialog |
+| `workspace-file-delete-confirm` | Destructive AppDialog: danger icon, title `删除"画布1.json"？` (Delete "canvas1.json"?), one sentence on consequences (whether the disk file is deleted, whether recoverable), button "删除文件" (Delete file) | AppDialog Destructive |
+| `settings-add-connector` | Form AppDialog Large; all top labels; parameters and environment variables are Textarea; "导入 MCP JSON" (Import MCP JSON) goes into a collapsed-by-default group; test connection failure uses input rejection feedback | Field, FormSection, input rejection pattern |
+| `settings-text-provider-editor` | Footer left "删除供应商" (Delete provider) is DangerOutline, right "取消 / 保存" (Cancel / Save); "获取模型" (Fetch models) is a multi-state button next to the model field; API key description goes below the field | DialogActions, MultiStateButton, Field |
+| `settings-text-model-editor` | Reasoning and protocol use SegmentedControl or Select with a clear selection; empty numeric fields show "继承" (Inherit) with a tokens unit | SegmentedControl, Field |
+| `settings-media-configure` | Title "配置 Snapshot Media" (Configure Snapshot Media) on one line; the provider name is no longer a second, larger title | AppDialog `subtitle` |
+| `settings-media-cost-reminder` | Unified field spacing and top labels; checkbox focus ring does not overflow the dialog padding; amounts have a currency prefix | Field, inset focus ring rule |
+| `settings-logs-export` | Labels baseline-aligned with controls (top labels); dialog edges clear in dark mode; export is a multi-state button + segmented progress | Field, `floating_shadow()`, MultiStateButton, StageProgress |
+| **NEW** `media-viewer` | New overlay in `ui_snapshot` with fixed assets; neutral background, file name and "3 / 24", filmstrip, info column; also capture `media-viewer-compare` slider comparison | MediaViewer, CompareView |
+| **NEW** `task-center` | New overlay: two running, one queued, one failed task, showing progress, cancel, and retry | TaskCenter |
+| Toast (all) | Surface Floating + tone color bar on the left; motion from tokens; auto-dismiss varies by tone | Toast |
