@@ -1,54 +1,54 @@
-# 分镜图提示词与首帧知识
+# Storyboard image prompts and first-frame knowledge
 
-用于首帧路线或用户确认需要分镜图的制作单元。输入是确认分镜及已采用资产图；这是把同一画面转成模型可执行描述，不是第二次创作剧情。先读本文件，涉及风格时只读 [视觉风格](visualStyles.md) 中已确认条目；角色/场景资产设计缺项回 [资产设计](assetDesign.md) 及资产阶段。
+For production units on the first-frame route, or where the user has confirmed that storyboard images are needed. The inputs are the confirmed storyboard and the already adopted asset images; this turns the same picture into a description a model can execute, not a second round of plot creation. Read this file first; where style is involved, read only the confirmed entries in [Visual style](visualStyles.md); for missing character/scene asset design, go back to [Asset design](assetDesign.md) and the asset stage.
 
-## 输入与模型边界
+## Inputs and model boundaries
 
-v1.1.8 通用提示词技巧提供 Seedream 中文段落与 Nanobanana/Gemini 英文 JSON 两套参考图模板，前提是已经有真实参考图。它们是旧版写作模板，不保证今天同名模型支持同样的输入、负向提示词字段或参数。
+v1.1.8 general prompt techniques provide two reference-image templates, Seedream Chinese paragraphs and Nanobanana/Gemini English JSON, on the premise that real reference images already exist. They are older writing templates and do not guarantee that a model of the same name today supports the same inputs, negative-prompt fields or parameters.
 
-按当前节点模型和完整 schema 选择：Seedream 可采用下面的中文模板；Nanobanana/Gemini 可采用结构化模板；其他已确认图像模型保留相同画面与一致性约束，调整为其支持的提示词表达。未指定模型时先核对可用选择，不沿用旧文“默认 Seedream”；不能因为缺图把参考一致性制作悄悄改成文生图。
+Choose according to the current node model and full schema: Seedream can use the Chinese template below; Nanobanana/Gemini can use the structured template; other confirmed image models keep the same picture and consistency constraints, adapted to the prompt expression they support. When no model is specified, check the available choices first; do not carry over the old text's "Seedream by default"; do not silently turn reference-consistency production into text-to-image just because images are missing.
 
-参考图须通过 [画布执行](../canvasOperations.md) 的素材节点与连线实际传入。旧 @图N、reference_images、ControlNet 只是旧文适配说明，不在当前画布请求中手工添加这些参数。下面示例采用宿主常见的 {{ref N}}；正式编号必须来自当前真实连接与排序，实际适配采用其他语法时先核实映射。
+Reference images must actually be passed in through asset nodes and edges as described in [Canvas execution](../canvasOperations.md). The old @图N (image N), reference_images and ControlNet are only adaptation notes from the old text; do not manually add these parameters to a current canvas request. The examples below use the host's common {{ref N}}; formal numbering must come from the current real connections and ordering, and when the actual adaptation uses other syntax, verify the mapping first.
 
-## 从分镜到单帧
+## From storyboard to single frame
 
-完整保留画面中的主体、关键物件、空间层次、关系与情绪；时序只取这一帧能表达的状态，后续动作仍留在视频说明中。词数紧张时先减修饰词，不能删掉信件、指示物、接触关系等叙事信息。
+Keep in full the subject, key objects, spatial layers, relationships and emotion in the picture; take from the timeline only the state this one frame can express, and leave later action in the video description. When the word budget is tight, cut modifiers first; never delete narrative information such as a letter, a pointing object or a contact relationship.
 
-| 输入性质 | 单帧处理 | 视频说明保留什么 |
+| Input type | Single-frame treatment | What the video description keeps |
 |---|---|---|
-| 静态瞬间：停步仰望、站立凝视、冷笑、伏案书写 | 直接保留该状态，不改成“即将” | 后续有变化时才写动作演进 |
-| 连续过程：走过长廊、挥剑斩下、转身离去 | 取已确认动作的真实起始凝固态，不画结果态或抽象预备姿势 | 完整路径、速度、结束状态与时序 |
-| 景别变化：远景→中景、近景→特写 | 精确取左侧起始景别；远景不能擅自升级成大远景 | 全部运镜路径与落幅 |
-| 黑场淡入、叠化 | 区分转场与首张可用内容图；模型需要可辨识参考时不把全黑图当稳定身份参考 | 已确认转场的发生位置；能力冲突时询问处理方案 |
-| 已确定末帧 | 使用该单元确认结束状态，与首帧保持身份/空间一致 | 首尾之间真正发生的变化 |
+| Static moment: stopping to look up, standing and staring, a cold laugh, writing at a desk | Keep that state directly; do not change it to "about to" | Write the action progression only when something changes afterwards |
+| Continuous process: walking down a corridor, a sword swinging down, turning to leave | Take the real starting frozen state of the confirmed action; do not draw the result state or an abstract preparatory pose | The full path, speed, end state and timing |
+| Shot-size change: wide → medium, close → extreme close-up | Take exactly the starting shot size on the left; a wide shot must not be upgraded to an extreme wide on your own | The entire camera path and final framing |
+| Fade from black, dissolve | Distinguish a transition from the first usable content image; when the model needs an identifiable reference, do not use an all-black image as a stable identity reference | Where the confirmed transition occurs; ask how to handle it when capabilities conflict |
+| Fixed end frame | Use the confirmed end state of that unit and keep identity/space consistent with the first frame | What actually changes between first and last frame |
 
-只有分镜确实描述“剑已举至头顶随后劈下”，首帧才选举剑状态；不能凭“挥剑”自行发明错误握法、剑尖朝向或攻击目标。转换不是把所有动词都退回尚未开始。
+Only when the storyboard really describes "the sword is already raised above the head and then comes down" may the first frame take the raised-sword state; do not invent a wrong grip, blade direction or attack target from the phrase "swings the sword". Conversion is not about pushing every verb back to before it starts.
 
-### 字段映射
+### Field mapping
 
-| 分镜信息 | 图像提示词落点 |
+| Storyboard information | Where it lands in the image prompt |
 |---|---|
-| 场景、主体、物件与画面描述 | 画面主段 / scene_and_framing + subject_and_action，逐项保留 |
-| 景别、角度 | 明确构图、裁切范围、观察方向；词汇见 [镜头知识](shotCraft.md) |
-| 动作、姿态、朝向、空间 | 依首帧判断保留该瞬间状态，并写谁在左/右、看谁、持有什么 |
-| 情绪 | 已确认的表情、眼线、肌肉或姿态，不换成另一情绪 |
-| 已采用场景光照与风格 | 从真实参考继承，不另造相冲突的文字方案 |
-| 运镜、台词、音效 | 留在本集视频说明，不写成图上字幕、运动拼贴或声音文字 |
-| 资产来源 | 真实媒体输入与用途对应，画布文本记录源节点/版本/本集引用节点 |
+| Scene, subject, objects and picture description | Main picture paragraph / scene_and_framing + subject_and_action, kept item by item |
+| Shot size, angle | State composition, crop range and viewing direction explicitly; for vocabulary see [Shot craft](shotCraft.md) |
+| Action, pose, facing, space | Keep the state of that moment according to the first frame, and write who is on the left/right, who they look at and what they hold |
+| Emotion | The confirmed expression, eye line, muscles or posture; do not substitute another emotion |
+| Adopted scene lighting and style | Inherit from the real references; do not invent a conflicting text description |
+| Camera movement, dialogue, sound effects | Stay in this episode's video description; do not write them as on-image subtitles, motion collage or sound words |
+| Asset sources | Real media inputs correspond to their uses; canvas text records the source node/version and the node referencing it in this episode |
 
-旧通用技巧要求“画面→光影→风格”三段，最终面板文档却排除独立光影设计。这里保留画面优先与短风格约束，默认光影由已采用场景图承担；仅当用户/确认分镜明确需要文字约束且与参考一致时补充，不凭空补旧模板的光影字段。
+The old general techniques demanded three sections, "picture → light and shadow → style", while the final panel document excludes separate light-and-shadow design. Here the picture-first approach and short style constraints are kept, and light and shadow are by default carried by the adopted scene image; add them only when the user or the confirmed storyboard explicitly needs text constraints that agree with the references, and never fill in the old template's light-and-shadow field from nothing.
 
-## 位置与身份
+## Position and identity
 
-从确认分镜读取本场基准与变化点，继承左右、前后、朝向和道具归属。缺乏明确方向时可参照互动对象提出方案，不能在每张图独立随机决定；影响连续性的缺项先回分镜确认。
+Read this scene's baseline and change points from the confirmed storyboard, and inherit left/right, front/back, facing and prop ownership. When direction is unclear, you may propose a plan relative to the interaction partner, but never decide independently and randomly in each image; first confirm with the storyboard any missing item that affects continuity.
 
-两个角色对话可以写“{{ref 1}} 位于左前，3/4 正面朝右看向 {{ref 2}}；{{ref 2}} 位于右后，面朝左”；不能只写“双人对话”让模型自行交换身份。过肩镜须说明哪位是前景肩背，哪位在焦点位置。人物转向只能发生在分镜已有变化点，之后沿用新状态。
+For a dialogue between two characters you can write "{{ref 1}} is front left, three-quarter front facing right toward {{ref 2}}; {{ref 2}} is back right, facing left"; you cannot write only "two people talking" and let the model swap identities. An over-the-shoulder shot must state whose shoulder and back are in the foreground and who is at the focus point. A character may turn only at a change point the storyboard already has, and the new state carries on afterwards.
 
-为不同角色保留各自来源和稳定辨识特征；避免同款分身，但不得删除剧情明确需要的相似角色。镜面或水面中的形象仍属于原角色，遵守 [空间与连续性](shotCraft.md#空间与连续性)，不凭“镜像”增加一个真人，也不机械翻转所有反射。
+Keep a separate source and stable identifying features for each character; avoid identical clones, but do not delete similar characters the plot clearly needs. A figure in a mirror or on water still belongs to the original character; follow [Space and continuity](shotCraft.md#空间与连续性), do not add a real person because of "mirror image", and do not mechanically flip every reflection.
 
-## Seedream 中文参考模板
+## Seedream Chinese reference template
 
-只为当前一镜填写一个版本，所有编号、主体和内容须替换为已验证输入。下面为提示词正文模板，不是 API 参数：
+Fill in one version for the current shot only; every number, subject and content item must be replaced with verified input. What follows is the prompt body template, not API parameters:
 
 ~~~text
 {{ref 1}} 为角色A参考，{{ref 2}} 为角色B参考，{{ref 3}} 为本场景参考。
@@ -63,11 +63,11 @@ v1.1.8 通用提示词技巧提供 Seedream 中文段落与 Nanobanana/Gemini �
 主体清晰，[符合当前画风的线条/材质质量要求]；无额外画外字幕、水印或界面覆盖文字。
 ~~~
 
-正文中的主体通过相应真实引用标记与名称明确对应，不能只在开头列参考，正文却写含糊“他/她”。不再追加一份英文复述造成不同画面。旧模板没有独立负向词段；当前若只暴露一个 prompt 字符串，就把必要排除项写进正文，不发明 negativePrompt 参数。
+Subjects in the body correspond explicitly to the real reference markers and names; you cannot list the references at the start and then write a vague "he/she" in the body. Do not append an English paraphrase that would produce a different picture. The old template has no separate negative section; if the current node exposes only a single prompt string, put the necessary exclusions in the body and do not invent a negativePrompt parameter.
 
-## Nanobanana/Gemini 结构化参考模板
+## Nanobanana/Gemini structured reference template
 
-这是传给 prompt 的结构化文本；JSON 字段是写作组织方式，不代表当前模型 API 实际存在这些参数。参考图片仍需真实连接，不能仅把 URL 写进 JSON。
+This is structured text passed to the prompt; the JSON fields are a way to organise the writing and do not mean the current model API actually has these parameters. Reference images still need real connections; you cannot just write a URL into the JSON.
 
 ~~~json
 {
@@ -94,13 +94,13 @@ v1.1.8 通用提示词技巧提供 Seedream 中文段落与 Nanobanana/Gemini �
 }
 ~~~
 
-角色参考可以有多项，编号保持真实全体输入序列，不能把全局第 3 个输入重编号为“角色1”。场景/道具引用在 shot 中明确指向实际编号，不冒充角色。确需已确认的光照文字约束时可加 lighting 字段；没有该需求便不为填满旧模板额外设计。negative 仅为提示词文字中的排除项，是否支持独立负向参数仍以节点 schema 为准。
+There can be several character references, and the numbering keeps the real full input sequence; you cannot renumber the third global input as "character 1". Scene/prop references point explicitly to the real number in shot and do not pose as characters. When a confirmed text constraint on lighting is genuinely needed you may add a lighting field; without that need, do not design one just to fill the old template. negative is only an exclusion item within the prompt text; whether the node supports a separate negative parameter still follows the node schema.
 
-## 单帧转换示例
+## Single-frame conversion example
 
-确认分镜为：“站厅出口，右侧指示牌；角色A 背着包停步仰望，手攥车票，左前位、3/4 正面朝右；全景固定；紧张但已作决定。”真实输入为人物、背包、车票、站厅四张参考。
+The confirmed storyboard reads: "Station hall exit, sign on the right; character A, carrying a bag, stops and looks up, clutching a ticket, front left, three-quarter front facing right; fixed wide shot; nervous but already decided." The real inputs are four references: the character, the bag, the ticket and the station hall.
 
-可写：
+You may write:
 
 ~~~text
 {{ref 1}} 为角色A，{{ref 2}} 为背包，{{ref 3}} 为车票，{{ref 4}} 为站厅。
@@ -108,20 +108,20 @@ v1.1.8 通用提示词技巧提供 Seedream 中文段落与 Nanobanana/Gemini �
 【风格与一致性】沿用已确认风格及参考形象、场景状态；主体清晰，无额外字幕、水印和界面覆盖。
 ~~~
 
-不能把“停步仰望”改为“正要抬头”，不能漏车票，不能为了画面好看添花瓣，也不能把未确认的人群、灯色写成事实。视频里的台词和车站环境音另留在视频说明，不出现在单帧提示词中。
+Do not change "stops and looks up" into "is about to raise his head", do not omit the ticket, do not add flower petals to make the picture prettier, and do not state unconfirmed crowds or lamp colours as fact. Dialogue and station ambience belong in the video description and do not appear in the single-frame prompt.
 
-## 质量与忠实性检查
+## Quality and fidelity checks
 
-- 逐项回溯分镜：主体/关键物件是否齐全，场景是否同一地点，起始景别/角度是否正确，动作语义与情绪是否一致，朝向是否沿基准。
-- 风格与画质词是辅助；避免堆词覆盖画面主体。旧技巧将 film grain、柔焦、失焦等列为降质风险；用户确认胶片颗粒、空气透视或风格性柔化时保留意图，并明确主体/关键细节应清楚，不能把风格本身判成错误。
-- 景深可写 background bokeh, subject in sharp focus，不把背景虚化扩散成全图失焦；雾、烟和反射扭曲只在分镜确有需要时出现。
-- 默认排除画外字幕、水印、UI；故事世界中的牌匾、信件、短信屏幕和道具文字若是确认信息，原文和存在方式必须保留，不能用“no text”一并删除。文字生成不可靠时记录需用户核对的内容。
-- 同场批量逐镜处理，不跳行、不合并；身份/场景锚点保持一致，表情、动作、构图依各镜变化；模型/模式变更需检查原确认是否仍覆盖。
+- Trace back to the storyboard item by item: are the subject/key objects complete, is the scene the same location, is the starting shot size/angle correct, do the action semantics and emotion match, does facing follow the baseline.
+- Style and image-quality words are auxiliary; avoid piling up words that cover the subject. The old techniques list film grain, soft focus and out-of-focus as quality risks; when the user has confirmed film grain, aerial perspective or stylistic softening, keep the intent and state that the subject/key details must stay clear; do not judge the style itself as an error.
+- Depth of field can be written as background bokeh, subject in sharp focus; do not let background blur spread into whole-image defocus; fog, smoke and distorted reflections appear only when the storyboard genuinely needs them.
+- By default exclude off-frame subtitles, watermarks and UI; if a plaque, letter, message screen or prop text inside the story world is confirmed information, keep its original text and the way it exists, and do not remove it together with "no text". When text generation is unreliable, record what the user must check.
+- Process shots one by one in batches within the same scene, without skipping or merging; keep identity/scene anchors consistent while expression, action and composition vary per shot; when the model/mode changes, check whether the original confirmation still covers it.
 
-## 写入本集画布
+## Writing to this episode's canvas
 
-每个实际需图单元保留：分镜来源与版本、首帧/末帧选择理由、起始景别与状态、当前模板/模型、完整执行提示词、真实参考映射。提示词通过节点函数写入，结构化说明写本集已有文本节点；节点字段以 schema 为准。
+For every unit that actually needs an image, keep: storyboard source and version, the reason for the first/last frame choice, starting shot size and state, current template/model, the complete execution prompt, and the real reference mapping. Write prompts through node functions and structured notes into existing text nodes of this episode; node fields follow the schema.
 
-在“图像转换检查”记录逐项结果和未解决项，回读生成节点 prompt 与引用。生成成功后还要实际看图，确认身份、手部、接触关系、位置朝向及关键文字，不能以提示词检查替代图片验收。没有图像查看能力时保留待用户预览状态。
+Record item-by-item results and unresolved items in the "image conversion check" (图像转换检查), and read back the generation node's prompt and references. After successful generation, actually look at the image and confirm identity, hands, contact relationships, position and facing, and key text; prompt checks cannot replace image acceptance. Without image-viewing capability, keep the state as pending the user's preview.
 
-依据 v1.1.8（cd3e7c4）的 production_skills/storyboard_prompt_techniques.md 与 production_execution_storyboard_panel.md。景别术语和反射关系按实际构图校正；旧模型模板、旧引用字样及光影字段冲突按上述边界迁移。
+Based on production_skills/storyboard_prompt_techniques.md and production_execution_storyboard_panel.md from v1.1.8 (cd3e7c4). Correct shot-size terms and reflection relationships against the actual composition; migrate old model templates, old reference tokens and light-and-shadow field conflicts within the boundaries above.

@@ -1,48 +1,48 @@
-# 单集导演规划
+# Single-episode director's plan
 
-只处理当前已确认的一集。完整顺序与阶段授权见 [SKILL.md](../SKILL.md)，画布操作见 [canvasOperations.md](canvasOperations.md)。
+Handle only the one episode that is currently confirmed. For the complete order and stage authorization see [SKILL.md](../SKILL.md); for canvas operations see [canvasOperations.md](canvasOperations.md).
 
-开始前读取 [镜头知识](knowledge/shotCraft.md) 的“分场与表演依据”和 [叙事类型](knowledge/narrativeGenres.md) 中已确认的类型，回读剧本画布中的叙事方法决策与本集创作决策，用其方法完成下面的分场、情绪和表演规划。视觉风格只复用资产阶段已确认的 [风格条目](knowledge/visualStyles.md)，不在导演阶段重新选类型、画风或提前拆镜。已有定稿但没有方法记录时，只分析原文已有的线索、关系和情绪，不补造创作意图或剧情。
+Before starting, read "Scene breakdown and performance evidence" in [Shot craft](knowledge/shotCraft.md) and the confirmed type in [Narrative genres](knowledge/narrativeGenres.md), re-read the narrative-method decisions on the script canvas and this episode's creative decisions, and use those methods to complete the scene breakdown, emotion and performance planning below. For visual style, reuse only the [style entries](knowledge/visualStyles.md) confirmed in the asset stage; do not choose the type or art style again in the director stage, or split shots ahead of time. When a final draft exists but no method record does, analyse only the clues, relationships and emotions already present in the source text; do not invent creative intent or plot.
 
-## 输入与落点
+## Inputs and destinations
 
-- 正式剧本来自 `画布/剧本.json` 中该集已确认节点，记录其实际节点标识和版本。
-- 从 `画布/资产.json` 读取该集可用资产及已确认状态；只核对真实名称和引用，不在此创建资产。
-- 导演规划、审阅意见和确认记录写入该集画布，例如 `画布/分集/第001集.json`。
-- 已有规划先读取再修改；保留未受本次修订影响的内容，不能凭聊天摘要覆盖画布。
+- The official script comes from the confirmed node for this episode in `画布/剧本.json` (the workspace canvas folder's `剧本.json`); record its actual node identifier and version.
+- Read the assets available for this episode and their confirmed status from `画布/资产.json`; check only real names and references and do not create assets here.
+- Write the director's plan, review comments and confirmation record into the episode canvas, for example `画布/分集/第001集.json`.
+- If a plan already exists, read it before changing it; keep content this revision does not affect, and never overwrite the canvas with a chat summary.
 
-## 方法
+## Method
 
-1. 按剧本已有场标拆场；没有场标时，以地点改变、时间跳变或连续戏结束为界。
-2. 按叙事顺序编号 `Sc1、Sc2……`，覆盖全部场次，不新增场内情节。
-3. 逐场统计台词条数与字数，包含对白、独白、OS、VO 和需要传达的文字信息；无台词记零。
-4. 逐场记录 0～10 的情绪浓度与一句话情绪基调，有推进时写明起点和终点。
-5. 将关键情感瞬间转成剧本有依据的视线、呼吸、姿态与动作幅度；把一致性锚点、空间距离、具体环境声源和易错处写成下游可落实的注意事项，不以情绪词库增加摔物、哭泣或新对白。
-6. 只在时空跨度或情绪落差需要衔接时提出场间过渡；可直接相接的场次无需硬加过场。
-7. 新增的连接动作或空镜必须明确标为「拟增补过渡」，说明连接哪两场，等待用户确认。
+1. Split scenes along the script's existing scene headings; without scene headings, use a change of location, a time jump or the end of a continuous scene as the boundary.
+2. Number scenes `Sc1, Sc2...` in narrative order, covering every scene, and do not add plot inside a scene.
+3. For each scene, count dialogue lines and characters, including dialogue, monologue, OS, VO and any text information that must be conveyed; record zero when there is no dialogue.
+4. For each scene, record emotional intensity from 0 to 10 and a one-sentence emotional tone; where there is progression, state the starting point and the end point.
+5. Turn key emotional moments into eye line, breathing, posture and movement amplitude that the script supports; write consistency anchors, spatial distance, concrete environmental sound sources and error-prone points as notes downstream stages can act on, and do not use an emotion word list to add thrown objects, crying or new dialogue.
+6. Propose a transition between scenes only when a jump in time or space, or a drop in emotion, needs bridging; scenes that can cut together directly need no forced transition.
+7. Any newly added connective action or insert shot must be explicitly marked "proposed added transition" (拟增补过渡), state which two scenes it connects, and wait for the user's confirmation.
 
-导演规划负责分场、台词统计、情绪和注意事项，不提前写分镜表或启动媒体生成。
-光照与视觉风格沿用已确认资产；本阶段不另造冲突光影，不安排未经要求的配乐。
-台词原文仍以正式剧本为准，统计结果不能成为删改台词或压缩剧情的依据。
+The director's plan covers scene breakdown, dialogue counts, emotion and cautions; it does not write the storyboard table ahead of time or start media generation.
+Lighting and visual style reuse the confirmed assets; this stage invents no conflicting light and shadow and arranges no music that was not requested.
+The dialogue text still follows the official script; the counts cannot justify deleting or changing dialogue or compressing the plot.
 
-## 写入的成果
+## Results written to the canvas
 
-在本集画布建立或更新可阅读的导演规划，至少包含以下三部分：
+Create or update a readable director's plan on this episode's canvas, containing at least the following three parts:
 
-| 场次 | 场景名 | 台词条数 | 台词字数 | 情绪浓度 | 情绪基调 |
+| Scene | Scene name | Dialogue lines | Dialogue characters | Emotional intensity | Emotional tone |
 |---|---|---|---|---|---|
-| Sc1 | 剧本中的地点与当前戏 | 实际计数 | 实际计数 | 0～10 | 起点→终点 |
+| Sc1 | Location in the script and the current scene | Actual count | Actual count | 0–10 | start → end |
 
-- 逐场注意事项：场次编号、情感瞬间及其可见表演依据、一致性锚点、空间距离、环境声源、易错提示；按本集实际内容写清类型方法如何落实，例如观众此时能知道哪条已有线索、喜剧反应需要何种停顿、家庭关系由哪个日常动作表达，没有的项可省略。
-- 场间过渡表：前后场次、过渡方式、具体衔接内容、是否属于拟增补；无需过渡时写「无」。
-- 来源记录：正式剧本节点及版本、涉及资产的真实引用、本次修订范围。
+- Per-scene cautions: scene number, emotional moment and its visible performance evidence, consistency anchors, spatial distance, environmental sound sources, error-prone notes; describe how the type's method is carried out according to this episode's actual content, for example which existing clue the audience can know at this point, what kind of pause a comic reaction needs, which everyday action expresses a family relationship; omit items that do not apply.
+- Scene transition table: preceding and following scenes, transition method, specific connective content, whether it is a proposed addition; write "none" (无) when no transition is needed.
+- Source record: the official script node and version, real references to the assets involved, the scope of this revision.
 
-## 回读与确认
+## Read-back and confirmation
 
-1. 写入后回读本集画布，检查场次不漏不重、编号连续、每场情绪与注意事项完整。
-2. 核对台词统计来源、表演依据及拟增补过渡，没有把情绪词库示例或创作建议混成已确认剧情。
-3. 向用户展示画布位置、分场摘要和需要决定的过渡，明确当前为「待确认」。
-4. 等待用户确认或提出修订；用户只确认部分时，仅标记该部分通过。
-5. 确认记录落在本集画布后停止，由主流程决定下一阶段，不自动分析或生成衍生资产。
+1. After writing, read this episode's canvas back and check that no scene is missing or duplicated, numbering is continuous, and every scene's emotion and cautions are complete.
+2. Check the sources of the dialogue counts, the performance evidence and the proposed additions, and make sure emotion word list examples or creative suggestions have not been mixed in as confirmed plot.
+3. Show the user the canvas location, the scene breakdown summary and the transitions that need a decision, and state clearly that it is currently "pending confirmation" (待确认).
+4. Wait for the user to confirm or request revisions; when the user confirms only part, mark only that part as approved.
+5. Once the confirmation record is written to this episode's canvas, stop; the main flow decides the next stage, and do not automatically analyse or generate derived assets.
 
-来源与旧协议差异见 [sourceMap.md](sourceMap.md) 中的导演规划映射。
+For source and old-protocol differences see the director's plan mapping in [sourceMap.md](sourceMap.md).

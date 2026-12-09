@@ -1,131 +1,131 @@
-# AI漫剧
+# AI comic drama
 
-用视频模型生成**连续画面**的连载漫剧：人物真的在动、有表演，跨镜是同一张脸。骨架是一条能反复逼人物做选择的规则。
+A serialised comic drama that generates **continuous pictures** with a video model: the characters really move and perform, and it is the same face across shots. Its skeleton is a rule that can repeatedly force characters to make choices.
 
-## 一、适用 / 不适用
+## 1. When it applies / when it does not
 
-- 适用：二次元、国漫、日漫这类非写实画风，用视频模型连续生成画面；单集 60–120 秒、60 集以上的连载；也做预告与切片。故事里有一条反复逼人物做选择的规则（世界规则、身份错位、职业机制、关系机制）。
-- 不适用：写实的真人或 AI 仿真人短剧 → `portraitDrama.md`（单集 5 分钟以上 → `landscapeDrama.md`）；真人实拍或真人换脸 → 不按本文件；静帧加推拉、局部动效 → `motionComic.md`；单条品牌片、宣传片 → `promotionalVideos/`。
-- **一句话判据：画风是不是非写实的二次元、国漫、日漫？** 是，按本文件；写实的真人或仿真人，回 `portraitDrama.md`。
-- 故事再自查一句：把那条规则删掉，故事还剩几成？删掉就散，骨架才立住；删得掉，先补一条能反复逼人物做选择的规则，不换类目。
+- Applies: non-realistic art styles such as anime, Chinese animation (guoman) and Japanese anime, generated continuously with a video model; serials of 60–120 seconds per episode and more than 60 episodes; also trailers and clips. The story contains a rule that repeatedly forces characters to make choices (world rules, identity dislocation, professional mechanisms, relationship mechanisms).
+- Does not apply: realistic live-action or AI-simulated short dramas → `portraitDrama.md` (over 5 minutes per episode → `landscapeDrama.md`); real live action or face replacement → not per this file; still frames with push-ins and local animation → `motionComic.md`; single brand films and promos → `promotionalVideos/`.
+- **One-sentence test: is the art style non-realistic anime, Chinese animation or Japanese anime?** If yes, use this file; for realistic live action or simulated people, go back to `portraitDrama.md`.
+- Check the story with one more question: delete that rule and how much of the story is left? If it falls apart when deleted, the skeleton is holding; if the rule can be deleted, add one that repeatedly forces characters to make choices rather than changing category.
 
-## 二、开工必问
+## 2. Must-ask questions before starting
 
-一次一个。
+One at a time.
 
-1. 画风走哪条：日漫、国漫，还是三渲二？——决定资产路线（画风本身在流程第二步用一段文字锁定；要写实仿真人，换 `portraitDrama.md`）。
-2. 单集多长、多少集？——决定条数与制作量。
-3. 故事里的那条核心规则是什么、用一次要付什么代价？——决定首集立不立得住。
-4. 配音怎么出：模型原生音频，还是外部 TTS 或真人？——决定口型镜的写法。
+1. Which style: Japanese anime, Chinese animation, or cel-shaded 3D (3D rendered to look 2D)? — Decides the asset route (the style itself is locked with one block of text in step two of the flow; for realistic simulated people, switch to `portraitDrama.md`).
+2. How long is an episode, and how many episodes? — Decides clip count and production volume.
+3. What is the core rule in the story, and what does using it once cost? — Decides whether the first episode holds up.
+4. How is the voice produced: the model's native audio, or external TTS or real people? — Decides how lip-sync shots are written.
 
-答不上来落保守值：90 秒、先做 12 集试水、原生音频（画风在流程第二步定，不在这里落），说明可推翻；核心规则问不出来，给两条不同机制让他挑。
+If you cannot get answers, fall back to conservative values: 90 seconds, a 12-episode trial run first, native audio (the style is fixed in step two of the flow, not here), and state that these can be overruled; if the core rule cannot be drawn out, give two different mechanisms to choose from.
 
-## 三、规格
+## 3. Specifications
 
-| 项 | 出发值 | 备注 |
+| Item | Starting value | Note |
 |---|---|---|
-| 单集时长 | 60–120 秒 | AI 短剧单集已基本固定在 1–2 分钟 |
-| 集数 | 60–100 集 | 首季先做 12–20 集试水，再决定是否铺满 |
-| 条数 | 单集时长 ÷ 所选模型单次上限，向上取整 | 条数决定跨条漂移的次数，不只是预算 |
+| Episode duration | 60–120 s | AI short-drama episodes are now basically fixed at 1–2 minutes |
+| Episode count | 60–100 | Do 12–20 episodes as a first-season trial, then decide whether to go to full length |
+| Clip count | Episode duration ÷ the chosen model's per-generation cap, rounded up | Clip count sets how many times drift happens across clips, not just the budget |
 
-## 四、结构
+## 4. Structure
 
-90 秒单集：
+90-second episode:
 
-| 段落 | 时长 | 占比 | 这一段要完成什么 |
+| Section | Duration | Share | What this section must accomplish |
 |---|---|---|---|
-| 规则露头 | 0–3 秒 | 0–3.3% | 一个异常：规则第一次起作用，不解释名词 |
-| 处境与代价 | 3–15 秒 | 3.3–16.7% | 主角为什么不能按普通方式活；不用规则要付什么 |
-| 赢第一小局 | 15–45 秒 | 16.7–50% | 规则一手给机会、一手添麻烦；主角用它拿到一样东西 |
-| 规则反咬 | 45–70 秒 | 50–77.8% | 代价落地：赢了这一局，失去另一样 |
-| 对手还手 | 70–90 秒 | 77.8–100% | 对手合理反制，留一个必须回答的问题 |
+| The rule peeks out | 0–3 s | 0–3.3% | One anomaly: the rule works for the first time, without explaining nouns |
+| Situation and cost | 3–15 s | 3.3–16.7% | Why the protagonist cannot live an ordinary life; what not using the rule costs |
+| Win the first small round | 15–45 s | 16.7–50% | The rule offers an opportunity in one hand and trouble in the other; the protagonist uses it to get one thing |
+| The rule bites back | 45–70 s | 50–77.8% | The cost lands: winning this round means losing something else |
+| The opponent strikes back | 70–90 s | 77.8–100% | The opponent counters reasonably, leaving one question that must be answered |
 
-60 秒版：0–2 / 2–10 / 10–30 / 30–47 / 47–60 秒；120 秒版：0–4 / 4–20 / 20–60 / 60–93 / 93–120 秒。
+60-second version: 0–2 / 2–10 / 10–30 / 30–47 / 47–60 s; 120-second version: 0–4 / 4–20 / 20–60 / 60–93 / 93–120 s.
 
-规则曲线：1–3 集新奇（给机会）→ 4–10 集验证（可重复）→ 11–20 集误判（以为是好处）→ 21–40 集代价（开始要债）→ 40 集后边界（被改写或付出终极代价）。同一条规则第二次回来，要让人重新理解第一次。
+Rule curve: episodes 1–3 novelty (an opportunity) → 4–10 verification (repeatable) → 11–20 misjudgement (thought to be a benefit) → 21–40 cost (starts collecting debts) → after 40 limits (rewritten or paying the ultimate price). When the same rule comes back the second time, it must make people re-understand the first time.
 
-三条硬约束：每集至少一处规则的新变化（新用法、新代价、新边界），靠画面被看见，不靠字幕解释名词；每镜 4–8 秒且镜内有动作起止，不是"图片呼吸"；打斗与特效必须有物理反应。
+Three hard constraints: at least one new change of the rule in every episode (new use, new cost, new limit), seen through the picture and not explained by subtitles; every shot 4–8 seconds with an action start and end inside the shot, not "a picture breathing"; fights and effects must have physical reactions.
 
-## 五、资产清单
+## 5. Asset list
 
-| 类型 | 数量 | 必须做板 | 说明 |
+| Type | Quantity | Must make a board | Note |
 |---|---|---|---|
-| 主角 | 1 | 是 | 四视图 + 无表情 / 微笑两张特写 |
-| 对手 | 1 | 是 | 与主角并排看轮廓、配色、体量 |
-| 常驻配角 | 2–3 | 是 | 漫剧观众靠色块认人，配色不能撞 |
-| 场景母版 | 4–6 | 是 | 一个地点一张 |
-| 规则道具 | 2–4 | 是 | 徽记、器皿、界面、凭证；规则要靠它被看见 |
-| 服装 / 伤势变体 | 按集 | 否 | 从上一状态改，新状态独立命名 |
+| Protagonist | 1 | Yes | Four-view sheet + two close-ups, neutral and smiling |
+| Opponent | 1 | Yes | Compare outline, palette and mass side by side with the protagonist |
+| Regular supporting cast | 2–3 | Yes | Comic-drama viewers recognise people by colour blocks, so palettes must not clash |
+| Scene masters | 4–6 | Yes | One per location |
+| Rule props | 2–4 | Yes | Emblem, vessel, interface, credential; the rule must be seen through it |
+| Clothing / injury variants | Per episode | No | Change from the previous state and name each new state separately |
 
-全部画面由生成完成；一张脸只留一个身份来源。
+All pictures are generated; one face keeps only one identity source.
 
-## 六、方法论调用
+## 6. Method references
 
-以下文件都在 `references/methods/`。
+The following files are all in `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How it is used for this category |
 |---|---|---|
-| S1 | [故事与剧作](../../methods/storyDevelopment.md) 一、二或三（想法读二，小说读三）、四、八、十、十一、十二；[结构规则/剧本](../../methods/formatRules/script.md) | 先把规则写成一句可执行的话，再按一卡/二卡排集纲；首集按 十 的"四件事"写；每集只改规则的一处 |
-| S2–S3 | [资产设计](../../methods/assetDesign.md) 一至七 | 角色按配色可分性筛，场景按复用次数筛；四张板（主角、对手、主场景、规则道具）先过测试 |
-| S4 | [分段与装配](../../methods/segmentationAndAssembly.md) 二至十；[镜头设计](../../methods/shotDesign.md)；[表演与动作](../../methods/actingAndMovement.md) 十、十一；[光与色](../../methods/lightingAndColor.md) 四；[声音](../../methods/sound.md) 五 | 一条装 3–5 镜；对白镜、打斗镜、空镜分开写；打斗写接触五段与打击感 |
-| S5 | [分段与装配](../../methods/segmentationAndAssembly.md) 九；[生成与返修](../../methods/generationAndRevision.md) | 先做第 1 集整集；失败先改词 |
-| S6 | [声音](../../methods/sound.md) 九 | 外部配音时配音先于口型；规则触发点给音效 |
+| S1 | [Story and screenwriting](../../methods/storyDevelopment.md) 1, 2 or 3 (2 for an idea, 3 for a novel), 4, 8, 10, 11, 12; [Structure rules/script](../../methods/formatRules/script.md) | Write the rule as one executable sentence first, then arrange the episode outlines by card 1 / card 2; write the first episode per the "four things" in 10; change only one aspect of the rule per episode |
+| S2–S3 | [Asset design](../../methods/assetDesign.md) 1 to 7 | Filter characters by palette distinguishability and scenes by reuse count; test the four core boards first (protagonist, opponent, main scene, rule prop) |
+| S4 | [Segmentation and assembly](../../methods/segmentationAndAssembly.md) 2 to 10; [Shot design](../../methods/shotDesign.md); [Performance and movement](../../methods/actingAndMovement.md) 10, 11; [Light and colour](../../methods/lightingAndColor.md) 4; [Sound](../../methods/sound.md) 5 | Fit 3–5 shots in a clip; write dialogue shots, fight shots and insert shots separately; write the five stages of contact and the sense of impact for fights |
+| S5 | [Segmentation and assembly](../../methods/segmentationAndAssembly.md) 9; [Generation and revision](../../methods/generationAndRevision.md) | Run episode 1 in full first; on failure, change the words first |
+| S6 | [Sound](../../methods/sound.md) 9 | With external dubbing, voice comes before lips; give sound effects to rule trigger points |
 
-本类目用不上：脚本与口播。
+Not used for this category: script and narration.
 
-## 七、制作流程
+## 7. Production flow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 定单集时长、集数与条数 | 规格表 |
-| S1 | 规则卡 → 12 集集纲 → 首集剧本 | 规则卡 + 集纲 + 首集剧本 |
-| S2 | 角色、场景、规则道具盘点 | 资产表 |
-| S3 | 四张核心板先做并测试 | 已采用资产 |
-| S4 | 先出整集分镜（逐镜秒数，每镜 4–8 秒），核总长，再归条写逐条提示词；对白镜单独成条，不先定条数再平均切；归条后回资产表，把单集人物的“待分条后定”按实际条数改掉 | 整集分镜 + 每集提示词 |
-| S5 | 第 1 集整集跑通再批量 | 已采用片段 |
-| S6 | 配音、音效、字幕 | 混音版 |
-| S7 | 按第八节验收 | 成片 + 资产列表、剧集列表、提示词与片段 |
+| S0 | Fix episode duration, episode count and clip count | Specification sheet |
+| S1 | Rule card → 12-episode outline → first-episode script | Rule card + outline + first-episode script |
+| S2 | Inventory characters, scenes and rule props | Asset table |
+| S3 | Make and test the four core boards first | Adopted assets |
+| S4 | Storyboard the whole episode first (per-shot seconds, 4–8 s per shot), check total length, then group into clips and write per-clip prompts; dialogue shots get their own clips and are not cut evenly after a fixed clip count; after grouping, go back to the asset table and resolve the "to decide after clip grouping" items of this episode's characters by the actual clip count | Full-episode storyboard + per-episode prompts |
+| S5 | Run episode 1 in full before batching | Adopted segments |
+| S6 | Dubbing, sound effects, subtitles | Mixed version |
+| S7 | Accept per section 8 | Finished video + asset list, episode list, prompts and segments |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 单集 60–120 秒；条数与第三节一致；每条 3–5 镜、每镜 4–8 秒
-- [ ] 主角在不同动作、景别、地点下都认得出是同一人（测试记录在）
-- [ ] 每集至少一处规则新变化，靠画面被看见
-- [ ] 打斗与特效有物理反应，不是慢动作糊过去
-- [ ] 对白镜口型对得上
-- [ ] 跨集连续：服装、伤势、道具状态、规则代价至少三项对上
+- [ ] Episode 60–120 seconds; clip count matches section 3; 3–5 shots per clip, 4–8 seconds per shot
+- [ ] The protagonist is recognisable as the same person across different actions, shot sizes and locations (test records kept)
+- [ ] At least one new change of the rule per episode, seen through the picture
+- [ ] Fights and effects have physical reactions, not covered by slow motion
+- [ ] Lip sync matches in dialogue shots
+- [ ] Cross-episode continuity: at least three of clothing, injuries, prop states and rule costs match
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 图片微微呼吸冒充漫剧 | 用动态漫做法做漫剧 | 镜内要有动作起止与结果，或转 `motionComic.md` |
-| 设定靠字幕 | 规则没做成可见事件 | 让规则让人进不去、藏不住、站错边、失去资源 |
-| 每集重复同一爽点 | 规则没有升级 | 按规则曲线换阶段 |
-| 30 秒塞 12 个镜头 | 按剪辑思维写提示词 | 砍到 3–5 镜，切点写绝对秒数 |
-| 声音与画不同步 | 先出画后配音 | 先定配音时长，再按语音节拍写动作时间轴 |
-| 爆款预期过高 | 供给大、爆款率低 | 先做 12–20 集试水，用数据决定是否铺满 |
-| 规则的代价只说不演 | 代价没有画面 | 让代价落到一个可见行为：她叫不出熟人的名字、认错人 |
-| 同一角色两集之间发色变了 | 变体从母版重造 | 从上一集的已采用状态改 |
-| 打斗像在放慢动作 | 没写接触与反作用 | 写接触五段与打击感，全程实时，只在冲击瞬间放慢 |
+| A picture breathing slightly passed off as a comic drama | Using the motion-comic approach for a comic drama | The shot needs an action start, an end and a result, or move to `motionComic.md` |
+| The setup relies on subtitles | The rule was not made into a visible event | Let the rule stop people entering, stop them hiding, put them on the wrong side or take resources away |
+| The same payoff repeats every episode | The rule does not escalate | Change stage along the rule curve |
+| 12 shots crammed into 30 seconds | Prompts written with an editing mindset | Cut to 3–5 shots and write cut points as absolute seconds |
+| Sound and picture out of sync | Picture first, dubbing after | Fix the dubbing duration first, then write the action timeline to the speech rhythm |
+| Expectations of a hit are too high | Supply is large, hit rate is low | Run 12–20 episodes first and use data to decide whether to go to full length |
+| The rule's cost is stated but not performed | The cost has no picture | Land the cost on a visible behaviour: she cannot name a familiar person, she mistakes someone for another |
+| The same character's hair colour changes between episodes | The variant was rebuilt from the master | Change from the adopted state of the previous episode |
+| The fight looks like slow motion | Contact and reaction were not written | Write the five stages of contact and the sense of impact, in real time throughout, slowing only at the instant of impact |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写。
+The example demonstrates usage only and is not a template; project content is written as it actually is.
 
-- 需求："想做个国风漫剧，女主有个特殊能力，但用了要付代价。"
-- 落值：国漫、90 秒、先做 12 集试水、原生音频；单次上限按 15 秒算 → 一集 6 条。
-- 规则卡：摸到一件物件，能听见它上一个主人最后说的一句话；代价是每听一次，忘掉自己的一段记忆；边界留到 40 集以后再揭。
+- Request: "I want to make a Chinese-style comic drama where the heroine has a special ability, but using it costs her."
+- Settled values: Chinese animation style, 90 seconds, a 12-episode trial run first, native audio; with a per-generation cap of 15 seconds → 6 clips per episode.
+- Rule card: touching an object lets her hear the last sentence its previous owner said; the cost is that each listen makes her forget one of her own memories; the limit is not revealed until after episode 40.
 
-| 时间 | 段落 | 画面与声音 |
+| Time | Section | Picture and sound |
 |---|---|---|
-| 0–3 秒 | 规则露头 | 当铺学徒小禾摸到一把铜锁，耳边响起一个女人的声音"别开门"，她的手指僵住 |
-| 3–15 秒 | 处境与代价 | 掌柜要她三天内估出一批来路不明的古董，不然当铺抵给钱庄；不用能力看不出真假，用一次就忘一段——她已经想不起母亲的脸 |
-| 15–45 秒 | 赢第一小局 | 她摸出一件假货，当众揭穿钱庄的人，拿回当铺地契 |
-| 45–70 秒 | 规则反咬 | 她忘了掌柜长什么样，把地契交给了冒充掌柜的钱庄打手 |
-| 70–90 秒 | 对手还手 | 钱庄少东家拿着地契走进来，手里也有一把一样的铜锁——他是不是也听得见？ |
+| 0–3 s | The rule peeks out | Xiao He, a pawnshop apprentice, touches a brass lock; a woman's voice sounds at her ear, "don't open the door"; her fingers freeze |
+| 3–15 s | Situation and cost | The manager wants her to appraise a batch of antiques of unknown origin within three days, or the pawnshop goes to the moneylender; without the ability she cannot tell real from fake, and each use makes her forget a piece of her memory — she can no longer remember her mother's face |
+| 15–45 s | Win the first small round | She identifies a fake and exposes the moneylender's man in public, taking back the pawnshop deed |
+| 45–70 s | The rule bites back | She has forgotten what the manager looks like and hands the deed to a moneylender thug posing as the manager |
+| 70–90 s | The opponent strikes back | The moneylender's young master walks in with the deed, and he also holds an identical brass lock — can he hear it too? |
 
-规则露头镜的动作时间轴与物理（节选）：
+Action timeline and physics of the shot where the rule peeks out (excerpt):
 
 ```text
 【动作时间轴】镜头 1 —（0.0–4.0 秒）机位与构图锁定，特写小禾的右手与铜锁。0.5 秒 她的指尖碰到锁面；1.0 秒 画外一个女人低声说："别开门。"；1.6 秒 她的手指停住，指节发白；2.8 秒 她把手缓缓收回半寸，铜锁仍在原位。4.0 秒硬切。
@@ -133,4 +133,4 @@
 【台词】画外女声（1.0–1.6 秒）："别开门。"画面里没有人说话，小禾嘴唇闭合。
 ```
 
-最容易错的一处：用字幕解释"读物术"之类的名词。让观众看见她摸锁、听见声音、手停住，比任何字幕都清楚。
+The most common mistake: using subtitles to explain nouns such as "object-reading technique". Letting the audience see her touch the lock, hear the voice and stop her hand is clearer than any subtitle.

@@ -1,127 +1,127 @@
-# 游戏PV
+# Game promo
 
-只干一件事：**让人想玩**。素材是实机还是 CG 决定可信度，卖点只留一个决定记忆点。
+Do one thing only: **make people want to play**. Whether the material is real gameplay or CG decides credibility, and a single selling point is enough to leave a memory.
 
-## 一、适用 / 不适用
+## 1. When it applies / when it does not
 
-- 适用：概念预告、玩法预告、上市预告、版本更新预告、实机演示片；目的是让人预约、加愿望单、下载、回坑；15–180 秒。
-- 不适用：玩的过程与高光 → `gameplayEdit.md`；只讲一个角色 → `characterShort.md`；拿现成作品重剪 → `fanEdit.md`；卖货、留资、投信息流 → `ecommerceAds/`。
-- **一句话判据：看完知道"这游戏怎么玩"和"下一步做什么"吗？** 只有氛围、没有动作，先补核心玩法与行动号召。游戏连一段能录的画面都没有，先出概念案并标"非实机"。
+- Applies: concept trailers, gameplay trailers, launch trailers, update trailers, in-engine demos; the goal is to make people pre-register, add to a wishlist, download or come back; 15–180 seconds.
+- Does not apply: the process of playing and highlights → `gameplayEdit.md`; only one character → `characterShort.md`; re-cutting existing footage → `fanEdit.md`; selling, lead capture, ad feeds → `ecommerceAds/`.
+- **One-sentence test: after watching, do they know "how this game plays" and "what to do next"?** If there is only atmosphere and no action, add the core gameplay and a call to action first. If the game has not a single segment that can be recorded, produce a concept piece first and mark it "not real gameplay".
 
-## 二、开工必问
+## 2. Must-ask questions before starting
 
-一次一个，已知的跳过。
+One at a time, skip what you already know.
 
-1. 做哪种预告：概念预告、玩法演示、上市预告、版本更新，还是 30 秒短版？——决定比例、时长、节奏。
-2. 看完做什么：预约、加愿望单、下载、更新，还是只是记住？——决定最后 5 秒。
-3. 素材是实机、CG，还是两者都有？——决定画面分工。
-4. 最想突出的那一个核心玩法或卖点是什么？——一条片子只卖一个。
+1. Which kind of trailer: concept, gameplay demo, launch, update, or a 30-second short? — Decides ratios, duration and pacing.
+2. What should they do after watching: pre-register, add to wishlist, download, update, or just remember? — Decides the last 5 seconds.
+3. Is the material real gameplay, CG, or both? — Decides the division of shots.
+4. What is the single core gameplay or selling point to highlight? — One film sells one.
 
-两次都"都行"，落保守值：横版 60 秒上市预告，说明可推翻；卖点问不出来，给两个方向让他挑。
+If two answers in a row are "either is fine", fall back to conservative values: a 60-second horizontal launch trailer, and state that these can be overruled; if the selling point cannot be drawn out, give two directions to choose from.
 
-## 三、规格
+## 3. Specifications
 
-| 项 | 出发值 | 备注 |
+| Item | Starting value | Note |
 |---|---|---|
-| 时长 | 概念 60–120 秒；玩法 60–180 秒；上市 60 秒；版本更新 45 秒；短版 30 秒；短片式 20–45 秒 | 按预告用途选档 |
-| 版本 | 横版与竖版各出一条母版 | 竖版重新构图，关键信息进中间六成 |
-| 单镜 | 主镜 1–3 秒，高光镜 0.5–1 秒 | 第 1 帧就在动，2 秒内给出一句看得懂的话 |
+| Duration | Concept 60–120 s; gameplay 60–180 s; launch 60 s; update 45 s; short 30 s; short-film style 20–45 s | Choose the tier by trailer purpose |
+| Versions | One master each in horizontal and vertical | Re-compose the vertical version; key information inside the middle 60% |
+| Per shot | Main shots 1–3 s, highlight shots 0.5–1 s | Movement from frame 1, and one understandable line within 2 seconds |
 
-## 四、结构
+## 4. Structure
 
-60 秒上市预告：
+60-second launch trailer:
 
-| 段落 | 时长 | 占比 | 这一段要完成什么 |
+| Section | Duration | Share | What this section must accomplish |
 |---|---|---|---|
-| 钩子 | 0–3 秒 | 0–5% | 全片最猛的一帧，配一句 3–7 字的话；不解释，不放 logo |
-| 世界与身份 | 3–9 秒 | 5–15% | 这是哪、你是谁、要干什么，一句话说清 |
-| 核心循环 | 9–27 秒 | 15–45% | 玩家实际会做什么：打、跑、解、建、抽；一段一个动作 |
-| 升级 | 27–45 秒 | 45–75% | 敌人更大、地图更深、代价更高；让"还有更多"看得见 |
-| 峰值 | 45–54 秒 | 75–90% | 全片最贵的一镜；音乐落最重的一拍 |
-| 收口 | 54–60 秒 | 90–100% | 标题卡 + 日期 + 一个动作指令 |
+| Hook | 0–3 s | 0–5% | The most intense frame in the film with a 3–7 character line; no explanation, no logo |
+| World and identity | 3–9 s | 5–15% | Where this is, who you are, what you have to do, in one sentence |
+| Core loop | 9–27 s | 15–45% | What the player actually does: fight, run, solve, build, draw; one action per section |
+| Escalation | 27–45 s | 45–75% | Bigger enemies, deeper maps, higher stakes; make "there is more" visible |
+| Peak | 45–54 s | 75–90% | The most expensive shot in the film; music lands on its heaviest beat |
+| Close | 54–60 s | 90–100% | Title card + date + one action instruction |
 
-30 秒投放版：钩子 0–3、核心循环 3–9、峰值 9–24（最贵的一镜连给两下）、收口 24–30 秒。
+30-second placement version: hook 0–3, core loop 3–9, peak 9–24 (the most expensive shot hits twice in a row), close 24–30 s.
 
-变体：概念、玩法预告把核心循环拉长、升级压短，没实机就明说"非实机画面"；版本更新从老玩家视角写"新增什么、什么时候、为什么回来"；短片式只保钩子、核心循环、收口。
+Variants: for concept and gameplay trailers, lengthen the core loop and compress the escalation, and say plainly "not real gameplay" if there is none; for an update trailer, write from the veteran player's view — "what is new, when, and why come back"; for short-film style, keep only hook, core loop and close.
 
-三条硬约束：一条片子只卖一个卖点；实机与 CG 让观众分得清；最后 5 秒给"下一步做什么"。
+Three hard constraints: one film sells one selling point; let viewers tell real gameplay from CG; give "what to do next" in the last 5 seconds.
 
-## 五、资产清单
+## 5. Asset list
 
-| 类型 | 数量 | 必须做板 | 说明 |
+| Type | Quantity | Must make a board | Note |
 |---|---|---|---|
-| 主角 / 关键角色 | 1–3 | 补 CG 时做 | 与实机模型同一设计，不另造第二版 |
-| 主场景 | 2–4 | 补 CG 时做（母版） | 一段一个地点 |
-| 标志武器 / 道具 | 1–2 | 视镜头 | 特写要看清结构时才做 |
-| logo 与标题卡 | 1 套 | 否 | 矢量源文件；后期合成，不交给模型画 |
-| 音乐、音效、字体 | 1 首 + 6–10 个 + 1–2 款 | 否 | 节拍与打击点清晰 |
+| Protagonist / key characters | 1–3 | When filling in CG | Same design as the in-game model; do not create a second version |
+| Main scenes | 2–4 | When filling in CG (master) | One location per section |
+| Signature weapon / prop | 1–2 | Depending on the shot | Make it only when a close-up must show its structure |
+| Logo and title card | 1 set | No | Vector source files; composited in post, never drawn by the model |
+| Music, sound effects, fonts | 1 track + 6–10 + 1–2 | No | Clear beats and hit points |
 
-实机为主时不做新板；生成只补实机拍不到的 CG 段与氛围镜。
+When real gameplay dominates, make no new boards; generation only fills CG sections and atmosphere shots that gameplay cannot capture.
 
-## 六、方法论调用
+## 6. Method references
 
-以下文件都在 `references/methods/`。
+The following files are all in `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How it is used for this category |
 |---|---|---|
-| S1 | [脚本与口播](../../methods/scriptsAndNarration.md) 一、二、三 | 不写故事，写卖点清单：只留一个主卖点，其余降为支撑；60 秒节拍表 |
-| S2–S3 | [资产设计](../../methods/assetDesign.md) 三至七 | 补 CG 时角色板与实机模型对齐；板的身份优先于风格 |
-| S4 | [分段与装配](../../methods/segmentationAndAssembly.md) 二、三、六、七；[镜头设计](../../methods/shotDesign.md) 二、七；[表演与动作](../../methods/actingAndMovement.md) 十、十一 | 按所选模型单次上限算条数，高光镜单独一条方便重跑；打斗写接触五段与打击感 |
-| S5 | [生成与返修](../../methods/generationAndRevision.md) 一 | 先拼一版无声粗剪确认节奏，再生成；CG 与实机分开跑 |
-| S6 | [声音](../../methods/sound.md) 六、九 | 音乐先定，剪辑点贴拍；音效只补画面里没有的 |
+| S1 | [Script and narration](../../methods/scriptsAndNarration.md) 1, 2, 3 | No story; write a selling-point list: keep one main selling point and demote the rest to support; a 60-second beat sheet |
+| S2–S3 | [Asset design](../../methods/assetDesign.md) 3 to 7 | When filling in CG, align character boards with the in-game model; the board's identity takes priority over style |
+| S4 | [Segmentation and assembly](../../methods/segmentationAndAssembly.md) 2, 3, 6, 7; [Shot design](../../methods/shotDesign.md) 2, 7; [Performance and movement](../../methods/actingAndMovement.md) 10, 11 | Calculate clip count from the chosen model's per-generation cap; give highlight shots their own clip so they can be rerun; write the five stages of contact and the sense of impact for fights |
+| S5 | [Generation and revision](../../methods/generationAndRevision.md) 1 | Splice a silent rough cut first to confirm pacing, then generate; run CG and gameplay separately |
+| S6 | [Sound](../../methods/sound.md) 6, 9 | Fix the music first and cut to the beat; sound effects only fill what the picture lacks |
 
-本类目用不上：故事与剧作（除非是剧情向概念片）。
+Not used for this category: story and screenwriting (unless it is a narrative concept piece).
 
-## 七、制作流程
+## 7. Production flow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 定时长与条数；问清实机还是 CG | 规格表 |
-| S1 | 卖点清单 + 节拍表 | 卖点表 + 节拍表 |
-| S2 | 只盘会入画的：录屏、角色、场景、logo、字体 | 资产表 |
-| S3 | 补 CG 时做角色与场景板 | 已采用资产 |
-| S4 | 补 CG 段提示词 | 逐条提示词 |
-| S5 | 无声粗剪 → 生成 → 拼接 | 已采用片段 |
-| S6 | 音乐、音效、标题卡 | 混音版 |
-| S7 | 横竖版与各时长分别验收 | 各版本成片 |
+| S0 | Fix duration and clip count; establish real gameplay or CG | Specification sheet |
+| S1 | Selling-point list + beat sheet | Selling-point table + beat sheet |
+| S2 | Inventory only what appears: screen recordings, characters, scenes, logo, fonts | Asset table |
+| S3 | Make character and scene boards when filling in CG | Adopted assets |
+| S4 | Prompts for CG sections | Prompt list |
+| S5 | Silent rough cut → generation → splicing | Adopted segments |
+| S6 | Music, sound effects, title card | Mixed version |
+| S7 | Accept horizontal, vertical and each duration separately | Finished versions |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 时长与第三节一致
-- [ ] 前 2 秒就在动，且有一句看得懂的话；没有 logo 开场、没有黑场
-- [ ] 全片只卖一个卖点，观众能一句话复述
-- [ ] 实机段与非实机段分得清
-- [ ] 最后 5 秒给了明确动作
-- [ ] 竖版没切掉准星、血条、字幕
+- [ ] Duration matches section 3
+- [ ] Movement within the first 2 seconds, with one understandable line; no logo opening, no black screen
+- [ ] The film sells one selling point and the viewer can repeat it in one sentence
+- [ ] Real-gameplay sections and non-gameplay sections are distinguishable
+- [ ] The last 5 seconds give a clear action
+- [ ] The vertical version does not cut off the crosshair, health bar or subtitles
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 看完不知道怎么玩 | 只堆氛围 | 补一段 12–18 秒的"你实际会做什么" |
-| CG 被当成实机 | 没做区分 | 加"非实机画面"角标，或把实机段提前 |
-| 竖版把血条切了 | 居中裁切 | 按竖版重新构图 |
-| 音乐很响但没劲 | 剪辑点没贴拍 | 先定曲打拍点，再摆镜头 |
-| 结尾停在氛围上 | 没有行动号召 | 收口固定三件：标题卡、日期、动作指令 |
-| 实机录屏里 UI 挡住主体 | 录屏没关调试与多余界面 | 录专用的干净画面版本，或后期遮挡 |
-| 上市日期写错 | 用了旧版物料 | 发行方书面确认最终日期 |
+| After watching, you do not know how to play | Only atmosphere | Add a 12–18 second section of "what you actually do" |
+| CG is taken for real gameplay | No distinction made | Add a "not real gameplay" corner tag, or bring the gameplay section earlier |
+| The vertical version cuts the health bar | Centre crop | Re-compose for vertical |
+| The music is loud but has no punch | Cut points are not on the beat | Fix the track and beat points first, then place shots |
+| The ending stops on atmosphere | No call to action | Fix three things in the close: title card, date, action instruction |
+| UI covers the subject in the gameplay recording | Debug and extra UI were left on | Record a clean dedicated version, or mask them in post |
+| The launch date is wrong | Used old material | Get written confirmation of the final date from the publisher |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写；游戏是示意。
+The example demonstrates usage only and is not a template; project content is written as it actually is; the game is illustrative.
 
-- 需求："我们的独立游戏《守灯人》要上市了，做个 60 秒预告。"
-- 落值：实机为主，开头一段 CG 风暴；看完要"加愿望单"；卖点只留一个："夜里修灯，白天捡漂流物，灯灭了船就回不来"。
+- Request: "Our indie game Lampkeeper is launching and we want a 60-second trailer."
+- Settled values: mainly real gameplay, with a CG storm at the start; after watching, add to wishlist; only one selling point: "repair lamps at night, collect driftwood by day, and if the lamp goes out the boats never come back".
 
-| 时间 | 段落 | 放什么 |
+| Time | Section | What plays |
 |---|---|---|
-| 0–3 秒 | 钩子 | 一道巨浪砸向灯塔，灯闪了一下没灭；字幕"灯不能灭" |
-| 3–9 秒 | 世界与身份 | 你是孤岛上最后一个守灯人 |
-| 9–27 秒 | 核心循环 | 实机：夜里爬塔修灯，白天在沙滩捡零件 |
-| 27–45 秒 | 升级 | 风暴更大、零件更少、远处出现第一艘船 |
-| 45–54 秒 | 峰值 | 实机：灯重新亮起，光扫过海面，船调头靠岸 |
-| 54–60 秒 | 收口 | 标题卡 + 上市日期 + "加入愿望单" |
+| 0–3 s | Hook | A huge wave slams the lighthouse; the lamp flickers but does not go out; subtitle "the lamp must not go out" |
+| 3–9 s | World and identity | You are the last lampkeeper on a solitary island |
+| 9–27 s | Core loop | Gameplay: climb the tower to repair the lamp at night, pick up parts on the beach by day |
+| 27–45 s | Escalation | Bigger storms, fewer parts, the first ship appears in the distance |
+| 45–54 s | Peak | Gameplay: the lamp comes back on, the beam sweeps the sea, the ship turns and comes to shore |
+| 54–60 s | Close | Title card + launch date + "add to wishlist" |
 
-开头 0–3 秒的巨浪是 CG 生成，角落标"非实机画面"；9 秒以后全部实机，并标"实机画面"。
+The wave in the first 0–3 seconds is CG, with "not real gameplay" tagged in the corner; from 9 seconds on everything is gameplay, tagged "real gameplay".
 
-最容易错的一处：开头的 CG 太好看，被当成实机。标清楚，并把实机段尽早放出来。
+The most common mistake: the opening CG looks so good it is taken for gameplay. Tag it clearly and release the gameplay section as early as possible.

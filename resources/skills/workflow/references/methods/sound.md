@@ -1,34 +1,34 @@
-# 声音
+# Sound
 
-S4 写进视频提示词的声音，和 S6 的配音、音效、配乐、字幕。表演上"话怎么说"不在本文。
+The sound written into video prompts at S4, and the dubbing, sound effects, score and subtitles at S6. How a line is performed is not covered here.
 
-## 一、生成音频默认打开
+## 1. Generated audio is on by default
 
-项目 `AGENTS.md` 的生产偏好默认打开视频的同遍音频。打开不等于不用写：提示词里照常写底噪、带秒数的声事件和"不要配乐"，不因为默认打开就省掉声音块。
+The project `AGENTS.md` production preferences turn on same-pass audio for video by default. On does not mean unwritten: still write room tone, sound events with seconds and "no score" in the prompt, and do not drop the audio block because it is on by default.
 
-只有唱歌镜临时关掉，且属失败处置，不是默认：模型唱不好，嘴对不上或拒演。先录好歌轨 → 这一镜关掉生成音频 → 嘴型按歌轨写 → 后期把歌轨铺上。
+Turn it off temporarily only for a singing shot, and that is failure handling, not the default: the model cannot sing well, the lips do not match or it refuses. Record the vocal track first → turn off generated audio for this shot → write lip movement to the recorded track → lay the track in post.
 
-关之前说清哪几镜关、为什么、关掉后这一段靠什么出声。
+Before turning it off, state which shots are affected, why, and what will make sound in that segment afterwards.
 
-## 二、四层：底噪、事件、远近、收尾
+## 2. Four layers: room tone, events, distance, ending
 
-一段声音要写得能逐项勾：
+A sound paragraph must be written so it can be ticked off item by item:
 
-- **底噪是声源清单**：日光灯电流、房间低频、屋顶雨声。写得出源，模型才填得满；写"安静"两个字，得到一层空。
-- **至少三个带秒数的声事件**，每个落到具体时刻，一条一个可听事件，分号隔开，顺序即时间序。
-- **远近三层**：远处走廊的脚步、中景椅子的轻响、贴身的呼吸。只写一层，声音就贴在脸上。
-- **全片只有一次"最响的一下"**，落在有动作的那一秒。
-- **收尾写声音怎么退**："所有声音退到只剩雨和呼吸"。
+- **Room tone is a list of sources**: fluorescent tube hum, room low frequency, rain on the roof. Only with sources named can the model fill it; write "quiet" and you get emptiness.
+- **At least three sound events with seconds**, each at a specific moment, one audible event per item, separated by semicolons, with the order being the time order.
+- **Three distance layers**: footsteps down the corridor far away, the creak of a chair at mid distance, breathing close to the body. Write only one layer and the sound sits on the viewer's face.
+- **The whole film has only one "loudest moment"**, landing on the second where the action is.
+- **The ending states how the sound recedes**: "all sound recedes to nothing but rain and breathing".
 
-## 三、声画共用一根时钟
+## 3. Sound and picture share one clock
 
-声音的秒数和动作时间轴同源：滴水声写在 15.7 秒，画面就在 15.7 秒落水。两边对不上，观众听到的和看到的不是一件事。
+Sound seconds come from the same source as the action timeline: if a drip is written at 15.7 seconds, the drop falls at 15.7 seconds on screen. When the two do not match, what the audience hears and what it sees are two different things.
 
-每段静默都要装进三种功能之一：**评估、决定、拒绝回答**（"这段静默是一次评估：他把回答咽回去，然后开口"）。装不上功能的静默直接剪掉，否则看起来就是掉帧。
+Every silence must fit one of three functions: **evaluating, deciding, refusing to answer** ("this silence is an evaluation: he swallows the answer and then speaks"). Cut any silence that does not fit a function, otherwise it looks like a dropped frame.
 
-## 四、声音身份：一条音色块，逐镜不改
+## 4. Voice identity: one voice block, unchanged across shots
 
-每个有台词的角色**有且只有一条音色块**，一两句，每一镜逐字相同。音高、口音、语速不许逐镜改——同一角色三场戏变声，观众立刻听出换了人。四项齐全：
+Every character with dialogue has **one and only one voice block**, one or two sentences, identical word for word in every shot. Pitch, accent and pace must not change from shot to shot — if the same character's voice changes across three scenes, the audience immediately hears a different person. Four items are present:
 
 ```text
 ［年龄］岁的［出身 / 口音］。［音高与音色］；［语速与说话方式］；［情绪特点，以及压力下怎么变］。
@@ -36,42 +36,42 @@ S4 写进视频提示词的声音，和 S6 的配音、音效、配乐、字幕�
 
 > 三十多岁的本地口音男声。声音偏低、略沙；说话慢，句尾常常收住不说完；平时压着情绪，被逼急了反而更轻、更慢。
 
-分工：表演段写"说话在戏里怎么表现"（节奏变化、低语、说一半停住）；音色块锁"声音本身"，两者不打架。给台词加"愤怒地说"会和音色块冲突——情绪写进表演段，不改音色块。出场但不说话的角色不写音色块。
+Division of labour: the performance section writes "how speaking plays in the scene" (rhythm changes, whispering, stopping halfway); the voice block locks "the voice itself", and the two do not fight. Adding "says angrily" to a line conflicts with the voice block — write emotion into the performance section, not the voice block. A character who appears but does not speak gets no voice block.
 
-## 五、对白纪律
+## 5. Dialogue discipline
 
-台词块写四个事实：**谁说、什么时间窗、谁闭嘴、混音怎么让路**。
+The dialogue block states four facts: **who speaks, in what time window, who stays silent, and how the mix makes room**.
 
-- 说话人与时间窗："甲（0.5–2.0 秒，画面左半）"。
-- **只念引号里那句**：逐字照剧本；台词之外只有呼吸与空间声。不写会多出剧本没有的"嘿""等等"。
-- **不说话的人嘴唇静止**，只有呼吸与眨眼，台词之间闭合。
-- 镜头一开始就说话的，在动作开始后 0.3 秒内起句（片段首尾各 0.5 秒的剪辑余量不算在内，所以一条片段的第一句台词最早落在 0.5–0.8 秒）；需要余韵的，台词前后各留 1 秒以上。前两秒全是动作，台词会被挤到后段截断。
-- **一镜一句**，一个说话人一个切分点，回答放进下一镜。抢话可以，关键词保持干净。
-- 混音写一句可执行的："环境声在台词下面让路；人声近、干净"，再从声场三选一：隔着门传来 / 贴着麦几乎没有房间感 / 带大空间的短回响。
-- 台词保留原语言和原文，不翻译、不显示成字幕、口型对齐。
-- 要带上一镜的台词做衔接，只作声音上下文，不点人名物名——点了就会被画出来。
+- Speaker and time window: "A (0.5–2.0 s, left half of frame)".
+- **Say only the line in quotation marks**: verbatim from the script; outside the dialogue there is only breathing and room sound. Do not write "hey" or "wait" that would add words the script does not have.
+- **People who are not speaking keep their lips still**, with only breathing and blinking, closed between lines.
+- If a shot starts speaking immediately, the first syllable comes within 0.3 seconds after the action begins (the 0.5-second editing margin at each end of the clip does not count, so the first line of a clip falls at 0.5–0.8 seconds at the earliest); when resonance is needed, leave more than 1 second before and after the line. If the first two seconds are all action, the line gets squeezed into the later part and truncated.
+- **One line per shot**, one split point per speaker, with the answer in the next shot. Overlapping speech is allowed; keep the keywords clean.
+- Write one actionable mixing sentence: "ambience makes way under the dialogue; the voice is close and clean", then choose one of three acoustic spaces: coming through a door / close to the mic with almost no room / a short reverb with a large space.
+- Dialogue keeps its original language and text: no translation, no on-screen subtitles, lip-synced.
+- To carry the previous shot's dialogue for continuity, use it only as sound context and do not name people or objects — named things get drawn.
 
-## 六、配乐
+## 6. Score
 
-- **镜头提示词里默认不写配乐**，只写现场声与画内人声；配乐在 S6 统一铺，写"音乐后期添加"。
-- 画内有声源（收音机、街头乐手）时，把"有源声"和"配乐"分开写：有源声进声事件，配乐仍不写。
-- 配乐算本镜叙事（卡点、MV、歌词版）时，进项目层定曲目与节拍点，镜头里只写动作与节拍的对位，不让模型自己编曲。
-- 音乐来源、TTS 音色在项目 `AGENTS.md` 的生产偏好里定，没定就问。
+- **Do not write score in shot prompts by default**; write only on-location sound and in-frame voices. The score is laid uniformly at S6; write "music added in post".
+- When there is an in-frame sound source (a radio, a street musician), write the "sourced sound" and the "score" separately: sourced sound goes into the sound events, and the score is still not written.
+- When the score counts as this shot's storytelling (beat cuts, MV, lyric version), set the track and beat points at project level; in the shot, write only how action aligns to the beat and do not let the model compose.
+- Music sources and TTS voices are set in the project `AGENTS.md` production preferences; ask when they are not set.
 
-## 七、剧本声源标记怎么落成声音
+## 7. How script sound markers become sound
 
-| 剧本标记 | 提示词里怎么写 |
+| Script marker | How to write it in the prompt |
 |---|---|
-| 角色台词 | 台词块：说话人、时间窗、原文；其他人嘴唇静止 |
-| `画外音` | 声明说话人不在画面里；画内可见角色嘴唇闭合 |
-| `旁白` / `心声` | 默认不进视频生成，S6 后期配；画面里人物嘴唇闭合 |
-| `书声` | 画面给文件或书信，声音后期配；不让模型自己念 |
-| `系统音` | 作为声事件写进时间轴（"3.2 秒广播提示音响起"） |
-| `画面字` | 进画面描述，引号内保留原文 |
+| Character dialogue | Dialogue block: speaker, time window, original text; others keep their lips still |
+| `画外音` (voice-over, off-screen voice) | State that the speaker is not in frame; visible characters keep their lips closed |
+| `旁白` (narration) / `心声` (inner voice) | Not generated with the video by default; added in post at S6; characters in frame keep their lips closed |
+| `书声` (letter reading) | The picture shows the document or letter and the voice is added in post; do not let the model read it |
+| `系统音` (system audio) | Write it into the timeline as a sound event ("at 3.2 s a broadcast chime sounds") |
+| `画面字` (on-screen text) | Goes into the picture description, keeping the original text in quotation marks |
 
-## 八、可直接用的写法
+## 8. Ready-to-use wording
 
-**音频块**（按材质逐条铺开，时间点按本镜实际写）：
+**Audio block** (laid out item by item by material, with time points written as they actually are in this shot):
 
 ```text
 底噪：屋顶的雨，木屋结构的低频，日光灯电流，远处狗叫两声又停。
@@ -82,28 +82,28 @@ S4 写进视频提示词的声音，和 S6 的配音、音效、配乐、字幕�
 收尾：所有声音退到只剩雨和呼吸。只有现场声与画内人声，音乐后期添加。
 ```
 
-**收尾常量**（按本镜选一句，逐字粘贴）：
+**Ending constants** (choose one per shot and paste verbatim):
 
-- 无对白、无音乐、仅现场环境声。
-- 除写好的台词外全部为现场同期声，音乐后期添加。
-- 台词之外没有人声。
+- `无对白、无音乐、仅现场环境声。` (No dialogue, no music, on-location ambience only.)
+- `除写好的台词外全部为现场同期声，音乐后期添加。` (Everything except the written dialogue is on-location sync sound; music added in post.)
+- `台词之外没有人声。` (No voices except the dialogue.)
 
-## 九、S6：配音、音效、字幕
+## 9. S6: dubbing, sound effects, subtitles
 
-- **配音先于口型**：用外部配音或 TTS 时，先定配音时长，再按语音节拍写动作时间轴；口型对不上就只重跑这一条，不整段重来。
-- 用原生音频时，S6 只补生成里没有的：旁白、心声、书声、配乐、补强的音效。
-- 音效给冲击点和规则触发点；全片响度统一，台词始终压在音乐和环境声之上。写实短剧以现场同期声和台词交锋为主，音效与配乐克制点在反转、冲突峰值或集尾切断处；漫剧更仰赖配音张力、情绪转折处的配乐切入与高频动作反应音效（心跳骤停、器物出鞘、定格重音）托住画面冲击，`心声` 与 `旁白` 混音时可拉开一点近麦或空间感以便一耳朵分清画内开口与内心独白。
-- 字幕避开画面底部与右侧边缘区域，不遮脸；剧情片的字幕只放台词，不放设定解释。
+- **Voice before lips**: when using external dubbing or TTS, fix the voice duration first, then write the action timeline to the speech rhythm; if the lips do not match, rerun only this clip, not the whole segment.
+- With native audio, S6 adds only what generation does not have: narration, inner voice, letter reading, score, reinforced sound effects.
+- Sound effects mark impact points and rule triggers; loudness is uniform across the film, and dialogue always sits above music and ambience. Realistic short dramas rely mainly on on-location sync sound and dialogue duels, with sound effects and score held back to land at reversals, conflict peaks or the episode-end cut; comic dramas rely more on voice tension, score entries at emotional turns and high-frequency action reaction sounds (a heartbeat stopping, a weapon leaving its sheath, a frozen-frame accent) to hold up the picture's impact, and when mixing `心声` (inner voice) and `旁白` (narration), give one a little more close-mic or spatial feel so the ear can tell in-frame speech from inner monologue.
+- Keep subtitles away from the bottom and right edges of the frame and never cover faces; in narrative films subtitles carry dialogue only, not world-building explanations.
 
-## 十、常见失败
+## 10. Common failures
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 跨镜音色漂移 | 音色块被同义改写 | 音色块逐字冻结，换一个词就算失败 |
-| 跨镜环境声不匹配 | 每镜各写一套气氛 | 一条共享气氛，压在连续底噪上 |
-| 全片一层底噪、该响的地方一片安静 | 四层没写全 | 补声事件与远近三层 |
-| 不该说话的人嘴在动 | 没写其他人嘴唇静止 | 每个台词块写谁闭嘴 |
-| 多出一句没人写的话 | 让模型自由发挥 | "只念引号里那句" |
-| 台词被截断 | 开头堆了动作 | 0.3 秒内起句，或拆镜 |
-| 想要收音机却得到配乐 | 有源声与配乐没分开 | 有源声写进声事件，配乐写"后期添加" |
-| 嘴对空、拒演唱歌 | 模型不会唱 | 先录轨、关生成音频、锁嘴型、后期铺轨 |
+| Voice drift across shots | The voice block was rewritten with synonyms | Freeze the voice block word for word; changing one word counts as a failure |
+| Ambience does not match across shots | Each shot writes its own atmosphere | One shared atmosphere laid over a continuous room tone |
+| One flat room tone for the whole film, and silence where something should sound | The four layers are incomplete | Add sound events and the three distance layers |
+| Someone who should not speak moves their lips | Did not write that the others keep their lips still | State who stays silent in every dialogue block |
+| An extra line appears that nobody wrote | Letting the model improvise | "Say only the line in quotation marks" |
+| Dialogue truncated | Too much action at the start | Start speaking within 0.3 s, or split the shot |
+| Wanted a radio and got score | Sourced sound and score were not separated | Put sourced sound into sound events and write the score as "added in post" |
+| Mouths out of sync, refuses to sing | The model cannot sing | Record the track first, turn off generated audio, lock lip movement, lay the track in post |

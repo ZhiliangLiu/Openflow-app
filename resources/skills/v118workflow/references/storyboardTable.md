@@ -1,35 +1,35 @@
-# 单集分镜表与审阅
+# Single-episode storyboard table and review
 
-只把已确认剧本与导演规划转成可执行分镜。操作见 [canvasOperations.md](canvasOperations.md)。
+Turn only the confirmed script and director's plan into an executable storyboard. For operations see [canvasOperations.md](canvasOperations.md).
 
-开始前完整读取 [镜头设计、表演与审阅知识](knowledge/shotCraft.md) 和 [叙事类型](knowledge/narrativeGenres.md) 中已确认的类型，回读导演规划采用的类型方法，实际用其中景别/角度/运镜、空间连续、对白计时、信息释放与问题分级方法处理本集。涉及风格表现时只查 [视觉风格](knowledge/visualStyles.md) 中已确认条目；不能把知识中的示例新增为剧情。
+Before starting, read [Shot design, performance and review knowledge](knowledge/shotCraft.md) in full and the confirmed type in [Narrative genres](knowledge/narrativeGenres.md), re-read the type method the director's plan adopted, and actually use its shot size/angle/camera movement, spatial continuity, dialogue timing, information release and problem grading methods on this episode. Where style expression is involved, consult only the confirmed entries in [Visual style](knowledge/visualStyles.md); never add examples from the knowledge files to the plot.
 
-## 输入与落点
+## Inputs and destinations
 
-- 正式剧本来自 `画布/剧本.json`；导演规划来自当前集画布，例如 `画布/分集/第001集.json`。
-- 可用资产及确认图片来自 `画布/资产.json`，核对真实节点引用、基础态和衍生态。
-- 完整分镜表、审核问题及确认记录保存在当前集画布；不在此修改正式剧本或生成媒体。
-- 缺少会影响后续执行的输入时，记录缺口并返回对应阶段；不得编造资产 ID 或把缺图当作已有图片。
+- The official script comes from `画布/剧本.json`; the director's plan comes from the current episode canvas, for example `画布/分集/第001集.json`.
+- Available assets and confirmed images come from `画布/资产.json`; check the real node references, base states and derived states.
+- The complete storyboard table, review problems and confirmation record are saved on the current episode canvas; do not modify the official script or generate media here.
+- When an input that affects later execution is missing, record the gap and return to the corresponding stage; never fabricate asset IDs or treat a missing image as an existing one.
 
-用户已选择部分生成或跳过衍生时，按 [衍生交接规则](deriveAssets.md#部分生成或跳过后的交接) 区分可用图片与未生成状态。可以保留完整分镜草稿及所需状态，但引用只填写真实可用版本；受影响镜头标为待素材，不把草稿整体判为制作就绪，也不擅自重启已跳过的生成。
+When the user has chosen partial generation or skipping derived assets, follow [Derived handover rules](deriveAssets.md#部分生成或跳过后的交接) to distinguish usable images from not-yet-generated states. You may keep the complete storyboard draft and the required states, but references list only really available versions; mark affected shots as waiting for assets, do not judge the whole draft production-ready, and do not restart generation the user has skipped.
 
-模型能力可通过已有视频节点的 `node:getConfig` 查询。尚无可查询能力时，按 15 秒口径写规划草稿并标明“待模型校验”，不为查参数提前创建整批媒体节点；转制作节点前必须补齐模型/模式确认，发现时长或参考限制冲突则修订受影响分镜并重新确认。
+Model capabilities can be queried through an existing video node's `node:getConfig`. When no capability can be queried yet, write the planning draft to the 15-second specification and mark it "pending model verification"; do not create a whole batch of media nodes early just to check parameters; before converting to production nodes you must complete the model/mode confirmation, and if duration or reference limits conflict, revise the affected shots and reconfirm.
 
-## 拆分方法
+## Splitting method
 
-1. 按确认剧本顺序覆盖场次与关键事件，把导演规划中的情感瞬间、一致性锚点和已确认过渡落实到镜头。
-2. 以情绪转折、动作段落或说话人切换划分片段；每片段上限取 v1.1.8 的 15 秒与当前模型上限中较小者。
-3. 复现 v1.1.8 SOP 时默认按执行层的 4 字/秒粗估，再按旧审核口径加入必要停顿与合计约 1 秒的首尾余量。镜头知识中的 3/2 字/秒是慢速表演的可选方法；用户已有语速/表演要求时沿用，否则先展示其对镜长和片段数的影响并确认，不静默更换默认口径。实际念不完仍须报出并调整方案，不能删词或忽略停顿硬塞进时长。
-4. 同片段长台词或 VO 超过 20 字时，优先按语义停顿拆连续镜头并改变景别/视角，可用听者反应镜承接声音。
-5. 不可切断的语义保留完整，通过动作演进或运镜承载；超过片段容量则重划片段，不静态拖时长。
-6. 按本镜要交代的信息选择景别、观察角度和运镜，明确裁切范围、起幅、路径及落幅；画面描述写可见动作、姿态、表情和状态变化，人物固有外观由确认资产承担。
-7. 每场建立人物左右前后、朝向、视线和持物基准，走位/跨轴写清变化依据。保留在场人物在相邻镜或片段中的可理解落点，特写不硬塞全员；相邻片段写清动作、情绪、视线或声音的承接。
-8. 台词、OS、VO、系统播报和需要传达的屏幕文字逐字保留，标明来源；不新增台词或剧本外情节。
-9. 音效按需写具体环境音和动作音，不擅自添加配乐；沿用场景图，不另写与其冲突的光影。
+1. Cover scenes and key events in the order of the confirmed script, and turn the emotional moments, consistency anchors and confirmed transitions in the director's plan into shots.
+2. Divide segments at emotional turns, action passages or speaker changes; the per-segment cap is the smaller of v1.1.8's 15 seconds and the current model's cap.
+3. When reproducing the v1.1.8 SOP, estimate by default at the execution layer's coarse 4 characters per second, then add the necessary pauses and about 1 second of head-and-tail margin in total according to the old review convention. The 3/2 characters per second in the shot knowledge is an optional method for slow performance; when the user already has speaking-rate/performance requirements, keep them, otherwise first show their effect on shot length and segment count and confirm, and do not silently change the default convention. If the lines really cannot be read in time, still report it and adjust the plan; do not delete words or ignore pauses to force them into the duration.
+4. When a long dialogue line or VO in a segment exceeds 20 characters, prefer splitting it into consecutive shots at semantic pauses and changing shot size/angle, and use a listener reaction shot to carry the voice.
+5. Keep semantics that cannot be cut intact and carry them with action progression or camera movement; if it exceeds the segment capacity, re-divide the segments, and do not stretch the duration statically.
+6. Choose shot size, viewing angle and camera movement according to the information this shot must convey, and state the crop range, opening framing, path and ending framing; write visible action, posture, expression and state changes in the picture description, and let confirmed assets carry a character's inherent appearance.
+7. Establish each scene's baseline for left/right and front/back positions, facing, eye lines and held objects, and state the reason for any blocking change or crossing the line. Keep on-screen characters at an understandable position in adjacent shots or segments, and do not force the whole cast into a close-up; state how action, emotion, eye line or sound carries over between adjacent segments.
+8. Keep dialogue, OS, VO, system announcements and on-screen text that must be conveyed word for word, and mark their source; do not add dialogue or plot beyond the script.
+9. Write concrete ambience and action sounds as needed, and do not add music on your own; reuse the scene image and do not write conflicting light and shadow.
 
-## 输出格式
+## Output format
 
-按「场 → 片段 → 镜」组织，资产引用放在片段级，使用当前宿主实际的画布/节点标识。
+Organise by "scene → segment → shot", put asset references at segment level, and use the current host's actual canvas/node identifiers.
 
 ```markdown
 ## 场1：场景名 ｜ 参演角色：角色A、角色B
@@ -40,23 +40,24 @@
 |---|---|---|---|---|---|---|
 ```
 
-朝向、空间关系、动作写入画面描述，不要求旧版已经移除的独立列。
-每镜时长为明确数值，片段时长等于其中镜头时长之和，保持连续镜号和明确场次边界。
-同一角色在一个片段内采用与剧情匹配的基础态或衍生态，不能把父子状态误当成两个人。
+The seven columns of that table are, in order: index, picture description, duration, shot size, camera movement, dialogue and sound effect.
+Facing, spatial relationships and action go into the picture description; the separate columns removed in the old version are not required.
+Each shot's duration is an explicit number, a segment's duration equals the sum of its shots' durations, and shot numbers stay continuous with clear scene boundaries.
+Within one segment, a character uses the base state or derived state that matches the plot; do not mistake a parent version and its child variant for two different people.
 
-在本集已有分镜说明中补充必要的设计依据：关键镜头为何选择该景别/运镜、该镜让观众知道或暂不知道的既有信息、类型节拍如何体现、长台词的字数与语速/停顿估时、每场空间基准和变化点、片段结束状态到下一段开始状态。未生成的末态标为规划；这些是可读说明，不新增工具 schema 字段，也不改变七列表结构。
+Add the necessary design rationale to the existing storyboard notes of this episode: why a key shot uses that shot size/camera movement, which existing information the shot lets the audience know or not yet know, how the genre beat is expressed, the character count of a long line and the estimated speaking rate/pauses, each scene's spatial baseline and change points, and the state at a segment's end moving into the next segment's start. Mark ungenerated end states as planned; these are readable notes and do not add tool schema fields or change the seven-column table structure.
 
-## 写入后审阅
+## Review after writing
 
-1. 回读画布中的实际分镜表，并对照正式剧本、导演规划和资产来源，不能只审聊天摘要。
-2. 检查台词零删改、场次事件全覆盖、顺序正确、每镜必填字段齐全。
-3. 检查资产引用真实、可辨识人物与场景关联正确、衍生态使用符合剧情、没有虚构可用图片。
-4. 按镜头知识检查镜头合计、片段上限、台词容量、表演节奏和空间/动作连续性；违反执行能力的项必须明确指出，不能把旧单镜 8 秒/长镜 12 秒启发式当当前模型保证。
-5. 报告只列问题，按严重/中等/轻微逐项定位场次/片段/镜号，附实际原文或引用、影响与修订建议；将报告写回本集，不自行改动已确认剧本。旧 A/B/C/D 概览可选，不能代替证据或用户确认。
+1. Read the actual storyboard table back from the canvas and compare it with the official script, the director's plan and the asset sources; do not review only a chat summary.
+2. Check that dialogue is unchanged, all scene events are covered, the order is correct and every required field of every shot is present.
+3. Check that asset references are real, that identifiable characters are correctly associated with scenes, that derived states are used in line with the plot, and that no usable image is invented.
+4. Following the shot knowledge, check total shot length, segment caps, dialogue capacity, performance rhythm and spatial/action continuity; items that violate execution capability must be pointed out explicitly, and the old single-shot 8-second / long-take 12-second heuristic must not be treated as a guarantee of the current model.
+5. The report lists problems only, locating scene/segment/shot number for each item by severity (major/medium/minor) and attaching the actual text or reference, the impact and a suggested fix; write the report back to this episode and do not change the confirmed script yourself. The old A/B/C/D overview is optional and cannot replace evidence or user confirmation.
 
-## 确认点
+## Confirmation points
 
-把分镜表及问题报告展示给用户，记录「通过 / 指定修复 / 重做」的具体范围。
-修复后回读并核查受影响部分；用户确认后保存记录，再停止本阶段。
-未经分镜表确认，不创建可执行媒体批次，不启动分镜图或视频生成。
-来源及旧表结构差异见 [sourceMap.md](sourceMap.md)。
+Show the storyboard table and the problem report to the user and record the specific scope of "pass / fix specified items / redo" (通过 / 指定修复 / 重做).
+After fixes, read back and check the affected parts; after the user confirms, save the record and then stop this stage.
+Without storyboard-table confirmation, do not create an executable media batch or start storyboard image or video generation.
+For sources and differences from the old table structure see [sourceMap.md](sourceMap.md).

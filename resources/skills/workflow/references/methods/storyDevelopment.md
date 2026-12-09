@@ -1,249 +1,249 @@
-# 故事与剧作
+# Story and screenwriting
 
-S1 叙事类内容的方法：从一个想法或一部小说，写出能一集接一集看的剧本。核心只有一件事——**保住"人物被逼着做选择"的因果**，其余都可以换。
+The S1 method for narrative content: from one idea or one novel, write a script that can be watched episode after episode. There is only one core requirement — **preserve the causality of "characters forced to make choices"**; everything else can change.
 
-本文只管写什么、怎么改，不管剧本格式；不适用于没有剧情冲突的非叙事片（宣传、广告、知识）。
+This document covers only what to write and how to revise it, not script format; it does not apply to non-narrative films without dramatic conflict (promos, ads, knowledge).
 
-| 手上是什么 | 读哪几节 |
+| What you have | Which sections to read |
 |---|---|
-| 只改一场，信息够 | 五、六、十二 |
-| 一个想法，要写一集 | 一 → 二 → 四 → 五 → 六 → 八 → 十二 |
-| 小说，写一集或几集 | 一 → 三 → 四 → 五 → 六 → 八 → 十二 |
-| 长篇、慢热、想大改、要连载 | 全读 |
-| 要交立项提报或投稿材料包 | 二、四、八、十一、十二 |
+| Revising a single scene, with enough information | 5, 6, 12 |
+| One idea, writing one episode | 1 → 2 → 4 → 5 → 6 → 8 → 12 |
+| A novel, writing one or several episodes | 1 → 3 → 4 → 5 → 6 → 8 → 12 |
+| Long-form, slow-burn, planning big changes, serialised | Read all |
+| Delivering a project pitch or submission package | 2, 4, 8, 11, 12 |
 
-## 一、先分清事实、提案、未知
+## 1. Separate fact, proposal and unknown first
 
-收到材料或准备补一个动机、规则、答案之前，先分三栏：
+Before taking in material, or before filling in a motive, a rule or an answer, sort everything into three columns:
 
-| 栏 | 是什么 | 怎么用 |
+| Column | What it is | How to use it |
 |---|---|---|
-| 事实 | 材料里实际发生的事件、说过的话、已建立的关系与规则 | 直接继承，记出处 |
-| 提案 | 为了串起剧情新补的动机、对白、桥段 | 标明是提案，让用户能推翻 |
-| 未知 | 作者没揭开的身份、信件内文、机制答案 | 保持未知，不替作者补答案 |
+| Fact | Events that actually happen in the material, things actually said, relationships and rules already established | Inherit directly and record the source |
+| Proposal | Motives, dialogue and set pieces newly added to connect the plot | Mark it as a proposal so the user can overrule it |
+| Unknown | Identities the author has not revealed, the contents of a letter, the answer to a mechanism | Keep it unknown; do not answer on the author's behalf |
 
-"人物认为如此"不等于"故事证实如此"：传闻、谎言、不可靠叙述不能登记成真相。只读到摘要或记忆模糊的地方标成推断，别装作读完。
+"A character believes it" does not equal "the story confirms it": rumours, lies and unreliable narration cannot be recorded as truth. Where you have read only a summary, or memory is vague, mark it as an inference and do not pretend to have read it.
 
-缺口只在影响本次选择时处理；不让用户填问卷。开工前只挑一两个会改开头的问题问，一次一个：这次给谁看、偏什么气质；第一集结束想让人爽、笑、疼、紧张还是追一段关系；哪些人、关系、结局绝不能动。单场改写不用问。用户自带半截存量素材（已有大纲、人设或前几集初稿）时，先核对缺口，缺哪环补哪环，从对应节点切入，不推倒重来，也不跳过缺口直接写正文。
+Handle gaps only when they affect this decision; do not make the user fill in a questionnaire. Before starting, pick only one or two questions that would change the opening and ask them one at a time: who this is for and what temperament it leans towards; whether the end of episode 1 should make people feel satisfied, laugh, hurt, tense, or chase a relationship; which people, relationships and endings must never be touched. A single-scene rewrite needs none of this. When the user brings partial existing material (an outline, character designs or early drafts of the first episodes), check the gaps first, fill in whichever link is missing, start from the corresponding node, and neither start over nor skip the gap and write the body directly.
 
-**上下游咬合，不在正文层打补丁**：创意命题 → 人物欲望与缺陷 → 阶段节点 → 分集信息增量与卡点 → 单集场次与台词，下游受上游约束。写单集或拆场时一旦发现集纲不成立、人物动机圆不上，退回上游改人物设定或分集表，不靠临时加巧合、塞解释台词硬圆。
+**Upstream and downstream mesh; do not patch at the body level**: creative premise → character desire and flaw → stage beats → per-episode information gain and cliffhangers → episode scenes and dialogue, with each downstream level constrained by the one above. If, while writing an episode or breaking scenes, the episode outline does not hold or a character's motive cannot be justified, go back upstream and change the character design or the episode table; do not force it with an improvised coincidence or explanatory dialogue.
 
-## 二、从想法立故事
+## 2. Build a story from an idea
 
-用户只有情绪、题材或一句设定时，先收成一个**命题句**：什么样的人，必须完成什么，受什么阻碍，失败会失去什么。
+When the user has only a mood, a subject or one line of premise, first condense it into a **premise sentence**: what kind of person must accomplish what, against what obstacle, and what they lose if they fail.
 
-- 抽象目标落到一次可识别的行动："追求自由"→"在家人回来前搬走自己的工作台"。
-- 命题还有另一半：他因何选择、从什么状态走到什么状态。主题由结果证明，不靠结尾一段道理。
-- **先避套路再发散**：动笔前排查同类题材已被写烂的套路与观众疲劳点，找出差异化切口。
-- 给用户三条彼此有差异的一句话故事，让他挑一条，再往下推；不要一条一条另造竞争故事。构思每条时心里先核齐五样——反差看点（30 字内）、主角开局困境、冲突或规则机制、情绪爽点、跟常见套路不一样在哪；端给用户时融成几句人话（谁被逼到什么绝路、靠什么翻盘、爽在哪），别列成五栏参数表。
-- 没有事件时，从一件日常事务里找"不能照常完成"的环节：谁处理、他为什么迟疑、一次处理会怎样影响别人。删掉设定里的新奇名词后仍有具体冲突，这个方向才站得住。
-- **挑定后先落定调四件套**：收敛出一句话卖点、全剧主线目标、最大阻力来源、贯穿全剧的核心悬念，对齐后再往下立人物和排集。
+- Take an abstract goal down to one recognisable action: "pursues freedom" → "moves his own workbench out before the family comes back".
+- The premise has another half: why he chooses, and from what state to what state he moves. The theme is proved by the outcome, not by a paragraph of moralising at the end.
+- **Avoid clichés before diverging**: before writing, check which tropes of the same genre are worn out and where audiences are tired, and find a differentiating angle.
+- Give the user three one-sentence stories that differ from each other, let them pick one, and only then develop it; do not build competing stories one at a time. While conceiving each one, check five things internally — the contrast hook (within 30 characters), the protagonist's opening predicament, the conflict or rule mechanism, the emotional payoff, and where it differs from common tropes; when presenting it to the user, blend them into a few plain sentences (who is driven to what dead end, what turns it around, where the payoff is) and do not list them as a five-column parameter table.
+- When there is no event, find the step in an everyday task that "cannot be completed as usual": who handles it, why he hesitates, how one attempt affects other people. Only a direction that still has concrete conflict after the novel terms in the premise are deleted will hold up.
+- **Once chosen, settle the four-part tone set first**: condense a one-sentence selling point, the series' main-line goal, the largest source of resistance and the core suspense running through the series; align them before building characters and arranging episodes.
 
-用户给了参考作品，先说清要借的是哪种**效果**（观众何时看懂任务、注意力怎样被安排），再为本项目设计自己的做法。不搬参考的角色组合、标志设定、对白和段落。
+When the user gives a reference work, first state which **effect** is being borrowed (when the audience understands the task, how attention is arranged), then design this project's own approach. Do not copy the reference's character combination, signature setup, dialogue or sequences.
 
-**入口不清时，先写一版探卡点，再定提纲。** 连载要先排分集表的，分集表每集只写一句：目标、阻力、集尾钩；拿第 1 集探卡点，写通了再展开后面的集，不先写满几十集的细纲。入口不清、两种开头都成立时，选一个最能代表这部戏的入口直接写一版：人物眼下的目标、最早的阻力、这部戏独有的局面放在一起。一次只改一个关键判断，才知道该修入口、人物、关系还是信息。写完自读五问：主角想要什么看得懂吗；阻力真实吗；有没有看得见的小结算；结尾的问题是人物自己闯出来的吗；最特别的局面有没有被写成通用套路。
+**When the entry point is unclear, write one version to test the cliffhanger first, then set the outline.** For a serial that needs an episode table first, write only one sentence per episode in that table: goal, resistance, episode-end hook; use episode 1 to test the cliffhanger, and expand later episodes only once it works, rather than writing detailed outlines for dozens of episodes up front. When the entry point is unclear and two openings both work, pick the one that best represents this drama and write one version directly: the character's immediate goal, the earliest resistance and this drama's unique situation together. Change only one key judgement at a time, so you know whether to fix the entry, the character, the relationship or the information. After writing, ask yourself five questions: is it clear what the protagonist wants; is the resistance real; is there a visible small settlement; is the question at the end something the character himself created; has the most distinctive situation been written as a generic trope.
 
-## 三、从小说起步
+## 3. Starting from a novel
 
-**先看五段**：开端、第一次真正转折、关系翻面、危机、最近章节。
+**Read five passages first**: the opening, the first real turn, the relationship reversal, the crisis, and the most recent chapter.
 
-**按变化单元切，不按章号平均切。** 变化单元＝改变了人物的欲望、知情、关系、风险或行动路径的那一段。一章可能没有变化，几章也可能只是一件事。
+**Cut by unit of change, not evenly by chapter number.** A unit of change is the passage that changes a character's desire, knowledge, relationship, risk or path of action. A chapter may contain no change, and several chapters may be a single event.
 
-材料分三种，修法不同：
+There are three kinds of material, fixed differently:
 
-| 材料状态 | 怎么处理 |
+| State of the material | How to handle it |
 |---|---|
-| 已经能拍：有目标、有人拦、他试过、结果变了 | 直接改写成场 |
-| 有效但不能直接拍：内心、说明、设定 | 换成动作、物件、空间、对话或关系压力 |
-| 人物被动、冲突原地、结果靠巧合 | 补目标、补对手筹码、补办法、补代价 |
+| Already shootable: there is a goal, someone blocks it, he tries, the result changes | Rewrite it directly as a scene |
+| Valid but not directly shootable: interiority, exposition, world-building | Convert it into action, objects, space, dialogue or relationship pressure |
+| Characters passive, conflict static, results by coincidence | Add a goal, add the opponent's leverage, add a method, add a cost |
 
-常见薄处：主角总被推着走 → 给他有限资源下的办法，不是无端加能力；对手只会羞辱 → 补他的利益、责任、恐惧和反制；关系太平 → 让两个人为同一目标付不起同一种代价；设定空转 → 让规则具体地奖励、限制或反咬一个人。
+Common weak spots: the protagonist is always pushed along → give him a method under limited resources, not an unearned new ability; the opponent only humiliates → add his interests, responsibilities, fears and countermeasures; the relationship is too even → make the two unable to afford the same cost for the same goal; the setup idles → let the rule concretely reward, constrain or bite back at one person.
 
-副线只有挤压主线选择、改变人物关系、或让旧代价回来时才进首批；群像里每个人接力的是对同一问题的不同办法，不是分戏份。
+A subplot enters the first batch only when it squeezes the main line's choices, changes a character relationship, or brings an old cost back; in an ensemble, each person hands on a different method for the same problem, not a share of screen time.
 
-**定改法**，三档不分高低：
+**Fix the revision approach**, three tiers with no ranking:
 
-| 改法 | 用在 | 保住 |
+| Approach | Used when | What it preserves |
 |---|---|---|
-| 照着改 | 主线、关系、关键事件本身就好卖 | 人物为什么这么选；删重复、压解释、心里话换成可见行动 |
-| 加强 | 卖点清楚，但开头慢、冲突松、对手太好赢 | 人物抓手、世界规则、情感核心；入口、反制、余波写利落 |
-| 重搭 | 情感核值得留，原主线撑不起连续剧 | 人物底线、欲望、主题、不能改坏的关系；事件顺序与冲突机制重排 |
+| Follow it | The main line, relationships and key events are already compelling | Why the character chooses this way; cut repetition, compress exposition, turn inner thoughts into visible action |
+| Strengthen | The selling point is clear, but the opening is slow, the conflict loose, the opponent too easy to beat | The characters' grip, the world's rules, the emotional core; sharpen the entry, the countermeasures and the aftermath |
+| Rebuild | The emotional core is worth keeping, but the original main line cannot carry a series | Character bottom lines, desires, theme, relationships that must not be damaged; re-sequence events and rework the conflict mechanism |
 
-**场景目标可以改，人物欲望和因果不换。** 三条反作弊：胜利和转机不能来自巧合、旁人作证、对手突然变笨；加强是补目标、筹码、办法、代价，不是加吼叫、加恶人、加巧合；合并角色先看各自功能（施压、给资源、制造误会、见证变化、逼底线），合并后功能不能消失。
+**Scene goals can change; character desire and causality cannot.** Three anti-cheating rules: victories and turning points cannot come from coincidence, someone else's testimony or the opponent suddenly becoming stupid; strengthening means adding a goal, leverage, a method and a cost, not adding shouting, villains or coincidence; before merging characters, look at each one's function (applying pressure, providing resources, creating misunderstanding, witnessing change, forcing a bottom line), and no function may disappear after the merge.
 
-动之前想清副作用：前置事件会改信息差；换可视载体会改人物"怎么知道"；重排关系戏会改亲疏与信任的来路。
+Think through side effects before changing anything: an added earlier event changes the information gap; changing the visual carrier changes how a character "comes to know"; re-ordering relationship scenes changes where closeness and trust come from.
 
-定下改法后，落出**四项改编清单**再动笔：必保的原著名场面与情绪爽点；删减或合并的冗余支线与过场人物；**前 3 集节奏前置方案**（慢热原著怎样把首次强冲突、身份反差或核心钩子提炼前置到开篇抓人，并补齐前置改掉的信息来路）；主要角色的功能强化与对手压迫感补齐。
+Once the approach is set, produce a **four-item adaptation list** before writing: the original's must-keep famous scenes and emotional payoffs; redundant subplots and transitional characters to cut or merge; **the front-loading plan for the first 3 episodes** (how a slow-burn source pulls the first strong conflict, identity contrast or core hook forward into the opening to grab attention, and fills in the sources of the information that front-loading changed); strengthening of the main characters' functions and of the opponent's pressure.
 
-分析必须收口成三种结论之一：原文能直接写；保住情感核心后强化；先和用户聊明白大改方向。一句话说清，然后开写第一场，不要停在分析里。
+Analysis must close on one of three conclusions: the source can be written as is; strengthen it while keeping the emotional core; first talk the direction of major changes through with the user. State it in one sentence, then start writing the first scene; do not stall in analysis.
 
-## 四、骨头：承重线、人物、关系
+## 4. Bones: load-bearing lines, characters, relationships
 
-**承重线**至少这五条：主角想要什么、最怕失去什么；关键对手图什么、底线在哪；哪段关系一出事就牵动全局；哪条信息一旦知道就回不去；哪件事一旦发生就收不回来。卖点是这几条线撞在一起时人物必须做的那个选择，不是题材标签。
+**Load-bearing lines** are at least these five: what the protagonist wants and most fears losing; what the key opponent is after and where their bottom line is; which relationship, once it goes wrong, moves everything; which piece of information, once known, cannot be unknown; which event, once it happens, cannot be undone. The selling point is the choice a character must make when these lines collide, not a genre label.
 
-**人物三层**：外在目标（要什么）、内在缺口（总在哪绊住）、防御方式（先算账、先讨好、先攻击、先说笑、还是消失）。给主角和关键对手各写一句动作线：想拿什么、靠什么办法、最怕失去什么、哪种代价永远不肯付。防御方式不靠口头禅区分，把人放进同一个目标，他们会自己分开。
+**Three layers of character**: external goal (what they want), inner gap (where they always get stuck), defence mechanism (calculate first, placate first, attack first, joke first, or disappear). Write one action line for the protagonist and one for the key opponent: what they want to take, by what method, what they most fear losing, and what cost they will never pay. Defence mechanisms are not distinguished by catchphrases; put the characters in front of the same goal and they separate on their own.
 
-**主角深、配角浅**：
+**Protagonist deep, supporting characters shallow**:
 
-- **主角立反差、底牌与软肋**：开局处境越受压、退路越窄，反击起势越有力；给外在公开身份与内在性格手段（或隐藏底牌）拉出强反差；特殊能力或筹码必须绑定致命弱点或使用代价，杜绝无代价平推，也不写为了推进剧情而突然降智的选择。
-- **配角按功能立人，一人一职**：常见七类功能定位——① 头号对手（终极阻力） ② 阶梯式前哨反派（承接前期交锋与阶段结算） ③ 情感搭档 ④ 关键盟友或补盲军师 ⑤ 信息源与递信人 ⑥ 喜剧或情绪缓冲阀 ⑦ 软肋或道德锚点（牵动主角底线）。两人功能重叠就合并；每个配角出场即亮标签，与主角有利益或情感死扣，并写明**退场或立场反转的节点**，不留任务结束还在场边干站的人。
+- **Give the protagonist contrast, a hidden card and a soft spot**: the more pressed the opening situation and the narrower the retreat, the more powerful the counterattack's rise; create strong contrast between an external public identity and internal character methods (or a hidden card); special abilities or leverage must be bound to a fatal weakness or a use cost, never a cost-free sweep, and never write a choice that suddenly drops in intelligence just to advance the plot.
+- **Build supporting characters by function, one job each**: seven common function slots — ① the number-one opponent (ultimate resistance) ② the tiered outpost villain (carrying the early confrontations and stage settlements) ③ the emotional partner ④ the key ally or blind-spot-covering strategist ⑤ the information source and message bearer ⑥ the comic or emotional relief valve ⑦ the soft spot or moral anchor (moving the protagonist's bottom line). Merge two characters whose functions overlap; every supporting character shows their label on entrance, has a deadlock of interest or feeling with the protagonist, and has a stated **point of exit or allegiance reversal**, leaving no one standing at the edge after their task is done.
 
-**弧光**是旧办法一次次失效、代价越付越大，最后不得不换办法；不是忽然想通。人物不变也可以，但要看见他为什么守、守住付了什么。
+**Arc** is the old method failing again and again with rising cost until the character has to change methods; it is not a sudden realisation. A character may stay unchanged, but you must see why he holds on and what holding on costs him.
 
-**关系**同时有信任、权力、依赖、欲望和债。关系拐点＝原来能做的事突然不能做，原来不敢开口的突然能开口。翻面别只让人说"我信你"：让他把资源交出去、把门打开、替人撒谎、在关键处不再替人说话。
+**A relationship** carries trust, power, dependence, desire and debt at once. A relationship turning point = something that could be done suddenly cannot be, and something that could not be said suddenly can. Do not turn it with someone merely saying "I trust you": have them hand over resources, open a door, lie for someone, or stop speaking for someone at a critical moment.
 
-**信息差是关系戏的燃料**：观众先知道，看人物撞向危险；角色先知道，看他遮掩布局；双方各缺一块，看误读怎样推动行动。
+**The information gap is the fuel of relationship drama**: when the audience knows first, we watch the character walk into danger; when the character knows first, we watch him cover and scheme; when each side is missing a piece, we watch how misreading drives action.
 
-两个测法：一句台词换给路人说也不别扭，是关系没写出来；删掉主角事情照样发生，是主角没进场。开写前再过**立人五核**：开局困境够不够痛；第 1 集能否一眼看懂主角要什么；头号对手的压迫感能否撑满全剧；有无功能撞车的配角；遮住名字能否靠说话习惯分清是谁。
+Two tests: if a line can be given to a passer-by without sounding odd, the relationship has not been written; if the story happens just the same with the protagonist deleted, the protagonist has not entered. Before writing, run the **five character checks**: is the opening predicament painful enough; can episode 1 make the protagonist's want clear at a glance; can the number-one opponent's pressure carry the whole series; is any supporting character's function colliding with another's; with the names covered, can you tell who is speaking from speech habits alone.
 
-## 五、一场戏
+## 5. One scene
 
-写单集正文前，先在草稿里排好**单集施工图**：本集在全剧或当前付费卡里的位置、第几秒怎样接住上集钩子、本集唯一主导目标（一集只打透一个核心冲突，不贪多）、最大阻碍、新放出的关键信息、集尾抛给下集的钩子。拆完场次先问一句**能不能合场**——没有空间价值变化的换场直接并进相邻场次（竖屏短剧单集尽量压在 1–3 场内，少建无谓的新景、少冒跨场漂移风险）。
+Before writing an episode's body, lay out the **single-episode construction plan** in the draft: where this episode sits in the series or the current paid card, at which second it catches the previous episode's hook, the one dominant goal of this episode (one episode drives home one core conflict; do not be greedy), the biggest obstacle, the key new information released, and the hook thrown to the next episode at the end. After breaking the scenes, first ask **whether scenes can be combined** — a scene change with no change in spatial value goes straight into the adjacent scene (keep a vertical short drama episode within 1–3 scenes where possible, building fewer unnecessary new sets and taking fewer cross-scene drift risks).
 
-动笔写每一场之前答五问：谁想拿到什么；谁拦着、凭什么；他准备怎么拿；这一下改掉了什么（关系、信息、位置、筹码至少一样）；赢了之后麻烦落在哪。答不出，别用反转、狠话、特效遮过去。每场戏必须有**进场目的 + 冲突升级 + 退场变化**，禁止纯交代信息的过场戏。
+Before writing each scene, answer five questions: who wants to get what; who blocks it, and on what grounds; how he plans to get it; what this changes (at least one of relationship, information, position, leverage); and where the trouble lands after he wins. If you cannot answer, do not cover it with a twist, tough talk or effects. Every scene must have **an entry purpose + conflict escalation + an exit change**, and pure information-delivery scenes are forbidden.
 
-- **场景目标**：有人来拿、来躲、来试、来换、来逼，另一个人不让。结束时至少一样东西的价值变了。
-- **进场**带着上一场没结的事，**离场**留一个看得见的后果（余波）。几场围着同一目标展开，直到一次转折改掉目标、办法或对手优势，形成一个段落。
-- **空间**先看谁占位置：谁坐谁站、谁靠门谁被堵、谁握着决定事情的东西。挪一下位置，优势就可能翻。
-- **物件**只有在被抢、被藏、被交出、被弄坏、被重新解释时才算参与冲突；不是给手找事做。
-- **台词是行动**：试探、躲、换、逼、拖、让、护、遮、求救。潜台词来自他不能说、不敢说、说了就丢位置的东西。熟人不讲彼此早知道的事；动作拍明白的事，台词不再解释。狠话必须有下文，否则不写。
-- **语气**靠称呼、句长、打断方式、绕开什么、拿谁开玩笑、对谁从不解释——这六样听得出是谁在说，不靠金句。下笔前筛三遍台词：哪一两句承担情绪爆破或翻面；哪些信息能删掉台词、改用眼神或动作交出来；各角色口气有没有写成同一种书面腔。
-- **心理写成可拍的选择**：怕＝不肯碰某件东西；怀疑＝先试探；后悔＝把说出去的话往回找补。
-- **群戏克制**：一两个人主争，其余人的站队、回避、交换眼神构成压力；开口的人要改局面，不必每人轮流一句。
+- **Scene goal**: someone comes to take, to hide, to test, to trade, to press, and someone else will not allow it. By the end, the value of at least one thing has changed.
+- **Entry** carries something unresolved from the previous scene, and **exit** leaves a visible consequence (aftermath). Several scenes develop around the same goal until one turn changes the goal, the method or the opponent's advantage, forming a sequence.
+- **Space**: first look at who holds position — who sits and who stands, who is near the door and who is blocked in, who holds the thing that decides the matter. Move a position and the advantage can flip.
+- **Objects** take part in the conflict only when they are grabbed, hidden, handed over, broken or reinterpreted; they are not something to give the hands busywork.
+- **Dialogue is action**: probing, evading, trading, pressing, stalling, conceding, protecting, covering, crying for help. Subtext comes from what he cannot say, dares not say, or would lose position by saying. Acquaintances do not tell each other what they both already know; what the action makes clear, the dialogue does not explain again. Tough talk must have a follow-through; otherwise do not write it.
+- **Tone** comes from forms of address, sentence length, the way one interrupts, what one steers around, whom one jokes about, and whom one never explains to — these six let you hear who is speaking, with no need for quotable lines. Run dialogue through three sieves before writing: which one or two lines carry the emotional explosion or the reversal; which pieces of information can drop the line and be handed over through a look or an action; and whether every character's voice has been written in the same written-register tone.
+- **Write psychology as a shootable choice**: fear = refusing to touch something; doubt = testing first; regret = trying to walk back something already said.
+- **Restraint in group scenes**: one or two people carry the main conflict, and the others' taking sides, avoidance and exchanged glances create pressure; anyone who speaks must change the situation, and not everyone needs a turn to say a line.
 
-删的标准：删掉后人物的判断和下一步完全不变，就删。
+The standard for cutting: if a character's judgement and next step are completely unchanged after deletion, delete it.
 
-两个盲测：遮住台词，看动作和位置还看不看得出谁占上风；遮住动作读台词，听不听得出谁想要什么。两边都站不住，这场还没立起来。
+Two blind tests: cover the dialogue and see whether the action and positions still show who has the upper hand; cover the action and read only the dialogue and see whether you can hear who wants what. If neither holds, the scene is not standing yet.
 
-## 六、场与场之间
+## 6. Between scenes
 
-时间可以跳，因果不能断。观众接受过夜、换地方、略过赶路，不接受人物忽然知道了什么、忽然爱上谁、忽然改主意。
+Time can jump; causality cannot break. Audiences accept a night passing, a change of place, a skipped journey, but not a character suddenly knowing something, suddenly falling in love, or suddenly changing their mind.
 
-下一场开场要能看懂四件事：谁到了这里、他在这里什么位置、为什么偏偏现在来、上一场哪件事把他推来的。
+The next scene's opening must make four things clear: who has arrived here, what position they hold here, why they came precisely now, and which event in the previous scene pushed them.
 
-**知情、相信、行动是三件事。** 人拿到消息可以先否认、试探、利用、隐瞒、误用，然后才改关系；误会、悬疑、多视角都从这里长出来。
+**Knowing, believing and acting are three different things.** A person who receives news may first deny, test, exploit, conceal or misuse it, and only then change a relationship; misunderstanding, suspense and multiple viewpoints all grow from here.
 
-两场之间带过去一样东西：一个后果、一条新信息、一件物、一笔人情、一件正在发生的事。余波要在下一场兑现：做了选择先付第一笔代价；拿到证据对手先改规则；说了承诺关系来要账。
+Carry one thing across between two scenes: a consequence, a new piece of information, an object, a debt of favour, something in progress. The aftermath must be paid off in the next scene: a choice made means paying the first instalment of its cost; evidence obtained means the opponent changes the rules first; a promise made means the relationship comes to collect.
 
-**集尾**停在人物下一步不得不做的事，并留下他必须回答的问题；不用假昏迷、无关来电、悬空物件糊过去。五个常用追问：谁拿到了定义局面的权力；哪条信息会推翻谁；为了继续走要舍掉什么；一段关系还能不能信；对手会怎样还手。落成具体集尾画面与台词时，可在**六种钩型**里轮换，避免集集同一种收法：身份或秘密即将败露、致命危机当头降临、意外反转当场翻盘、关键真相揭开一半、核心关系骤然翻面、绝境中底牌亮出。下一集前几秒必须正面接住上集集尾（回应、转向或加价），不能用空镜寒暄或拖延代替回答。
+**Episode end** stops on what the character has to do next and leaves the question he must answer; do not paper over it with a fake faint, an unrelated phone call or a dangling object. Five common questions to ask: who has gained the power to define the situation; which piece of information would overturn whom; what must be given up to keep going; can a relationship still be trusted; how will the opponent strike back. When turning it into a concrete final image and line, rotate among **six hook types** so every episode does not end the same way: an identity or secret about to be exposed; a deadly crisis arriving; an unexpected reversal that flips the situation on the spot; a key truth half revealed; a core relationship abruptly turned; a hidden card revealed at the worst moment. The first seconds of the next episode must squarely catch the previous episode's ending (answer, turn or raise the stakes), and an insert shot or small talk cannot stand in for an answer.
 
-## 七、悬念
+## 7. Suspense
 
-先有一个清楚的问题：谁在撒谎、证据会落到谁手里、这个人会不会背叛。问题越具体，观众越知道自己在等什么。
+Start with a clear question: who is lying, whose hands the evidence will fall into, whether this person will betray. The more specific the question, the more the audience knows what they are waiting for.
 
-线索通常走三步：第一次只是异常；第二次被验证，人物改策略；后来被推翻或换义，关系与立场跟着变。
+A clue usually moves in three steps: the first time it is only an anomaly; the second time it is verified and a character changes strategy; later it is overturned or given a new meaning, and relationships and positions change with it.
 
-延迟回答不是拖：旧问题可以不答，但它的价值要变——从"是谁"到"他为什么这么做"，再到"知道以后谁先付代价"。误导可以有，但真相揭开时观众要能回看出自己哪里读错，而不是作者临时换了答案。
+Delaying an answer is not stalling: an old question may go unanswered, but its value must change — from "who is it" to "why did he do it" to "once known, who pays first". Misdirection is allowed, but when the truth is revealed the audience must be able to look back and see where they read wrong, rather than the author switching answers at the last minute.
 
-悬疑最有力的时刻往往不是揭晓，是人物拿到一半真相还得立刻行动：让他赌错、藏错、信错。
+The most powerful moment in suspense is often not the reveal, but the character having half the truth and still having to act at once: let him bet wrong, hide the wrong thing, trust the wrong person.
 
-## 八、节奏、篇幅与情绪
+## 8. Pacing, length and emotion
 
-**开头**先放一件收不回来的事：有人要失去什么、必须抢什么，或一段关系回不到原样。观众要很快看懂谁在难处、想怎么脱身、为什么难；不需要立刻知道全部背景。
+**The opening** puts something irreversible on the table first: someone is about to lose something, must seize something, or a relationship cannot go back to how it was. The audience must quickly understand who is in trouble, how they want to get out, and why it is hard; they do not need the whole backstory at once.
 
-一集靠两条线一起走：**事件推进**（抢、躲、交易、揭露、失败、反制）和**信息推进**（谁知道了、谁误会了、谁发现被利用）。只有揭露没有行动是讲课，只有动作没有新理解是打闹。张力来自不能两全：期限、资源、秘密、立场、体面、人情债。单集内部通常按**三段比例**铺开：承接起势（约两成，接住上集悬念并亮出本集目标）→ 冲突升级与拉扯（约五成半，试错、受阻、加码）→ 爆发反转与集尾留钩（约两成半，在冲突最高点切断）。快节奏连载里，每 15 秒或每 3–5 句台词就得推进一次信息、攻守或动作，不排冷场寒暄。
+An episode runs on two lines at once: **event progression** (seizing, hiding, trading, exposing, failing, countering) and **information progression** (who learned, who misunderstood, who discovered they were used). Exposure without action is a lecture, and action without new understanding is horseplay. Tension comes from being unable to have both: deadlines, resources, secrets, positions, face, debts of favour. Within an episode, pace it in a **three-part ratio**: take over and rise (about 20%, catching the previous episode's suspense and revealing this episode's goal) → conflict escalation and tug-of-war (about 55%, trial and error, obstruction, raising the stakes) → explosive reversal and episode-end hook (about 25%, cutting at the highest point of conflict). In a fast-paced serial, advance information, attack and defence or action once every 15 seconds or every 3–5 lines of dialogue; do not schedule dead air or small talk.
 
-- **高光**是两难里做出符合人物、又改局面的选择，不是众人震惊。
-- **催泪**靠想说不能说、想留必须走、终于拿到却已经晚了；失去要有来路。
-- **爽感**要有看得见的压制、能翻局的筹码、有成本的反击、落地的结算。
-- **笑点**别让故事停：越想端着的人越被自己的办法出卖；精明的人被迫说真话；互相看不顺眼的人不得不联手。笑过以后，信息、关系、筹码、代价至少变一样。不用网络梗，不贬低弱者。
+- **A highlight** is a choice made inside a dilemma that fits the character and changes the situation, not a crowd reacting in shock.
+- **Tear-jerking** comes from wanting to speak but not being able to, wanting to stay but having to leave, finally getting it when it is already too late; a loss must have a history.
+- **Satisfaction** needs visible oppression, leverage that can flip the situation, a counterattack with a cost, and a settlement that lands.
+- **Comedy** must not stop the story: the more someone tries to keep up appearances, the more their own methods betray them; the shrewd person is forced to tell the truth; people who cannot stand each other have to team up. After the laugh, at least one of information, relationship, leverage or cost must change. Do not use internet memes and do not belittle the weak.
 
-**篇幅从"这一版最需要观众经历的那一次改变"推出**：理解它的前提、改变的过程、承受后果的时间。四个症状：
+**Length follows from "the one change this version most needs the audience to experience"**: the prerequisites for understanding it, the process of the change, and the time needed to bear its consequences. Four symptoms:
 
-| 症状 | 处理 |
+| Symptom | Handling |
 |---|---|
-| 行动容易结束，后文只能不断添事 | 写清完成条件，查环境与人物是否真会阻止；危险要改变可用路线；不用陌生援手解决 |
-| 每次尝试看起来都一样 | 追踪一次补救留下的新问题；策略必须改变，不是加大事故规模 |
-| 结果清楚，人物却像没经历过 | 对比他面对相似处境的做法，把内在变化落到一次不同的选择 |
-| 只等一个解释，中段没事可看 | 等待中的人仍有当前任务；每条新信息让某个判断成立或失效 |
+| The action ends easily and the rest can only keep adding events | State the completion conditions clearly and check whether the environment and characters would really stop it; danger must change the available route; do not solve it with a stranger's helping hand |
+| Every attempt looks the same | Track the new problem one remedy leaves behind; the strategy must change, not the scale of the accident |
+| The outcome is clear but the character seems not to have lived it | Compare how he acts in a similar situation, and land the inner change on one different choice |
+| Waiting for one explanation, with nothing to watch in the middle | The person waiting still has a current task; each new piece of information makes some judgement hold or fail |
 
-快慢不是秒表：重复的场景、目标、反应就合并，把选择提前；关系刚翻面、刚付代价、观众刚明白关键信息时，停一下让余波落地。压缩时删重复解释，不删人物做选择的来路。
+Pace is not a stopwatch: merge repeated scenes, goals and reactions and bring the choice forward; when a relationship has just turned, a cost has just been paid, or the audience has just understood key information, pause and let the aftermath land. When compressing, cut repeated explanation, not the history behind a character's choice.
 
-**长篇骨架与六类承重节点**：几十集的连载先按起承转合划清阶段区间（短剧偏单线强推、每 10–15 集一次阶段爆发；漫剧偏等级、地图或规则层级的阶梯升级），把六类关键节点钉到具体集数——① 激励事件（打破原有平衡） ② 首次反击（前 3 集内立稳追看爽感） ③ 中点大反转（身份暴露或规则改写，彻底重洗力量对比） ④ 至暗时刻（主角失去外力或底牌被克，陷入绝境） ⑤ 终极对决（主线总爆发） ⑥ 结局收束（清算与余韵）。排节点时同步答清弧光三问：主角的性格缺陷怎样在前期让他吃亏；哪一个节点逼得旧办法彻底失效、发生蜕变；终局胜利怎样证明他完成了这趟变化。
+**Long-form skeleton and six kinds of load-bearing beat**: for a serial of dozens of episodes, first mark out the stage ranges by setup, development, turn and resolution (short dramas lean towards a single strong line with a stage explosion every 10–15 episodes; comic dramas lean towards ladder-style upgrades of levels, maps or rule tiers), and pin six kinds of key beat to specific episodes — ① inciting incident (breaking the existing balance) ② first counterattack (establishing the binge-watch payoff within the first 3 episodes) ③ midpoint mega-reversal (an identity exposed or rules rewritten, completely reshuffling the balance of power) ④ darkest hour (the protagonist loses outside help or has his hidden card countered, falling into a dead end) ⑤ final confrontation (the main line's total explosion) ⑥ resolution and closure (reckoning and afterglow). While arranging beats, answer the three arc questions at the same time: how the protagonist's character flaw costs him early on; which beat forces the old method to fail completely and brings transformation; and how the final victory proves he has completed this change.
 
-**付费卡点编排（一卡 / 二卡 / 三卡）**：连载按付费或阶段区间排波浪式螺旋曲线：
+**Paywall-card planning (Card 1 / Card 2 / Card 3)**: arrange the serial's wave-like spiral curve by paid or stage range:
 
-| 卡序 | 常见区间 | 编排铁律 |
+| Card | Common range | Iron rules |
 |---|---|---|
-| 一卡 | 第 1–10 / 15 集 | 决定免费引流与首付转化：前 3 集立稳处境、主矛盾与首次小结算；卡内排 1–2 次小高潮蓄力，一卡尾集拉满全剧首个顶级悬念；严禁在一卡掏空底牌、过早和解，或在卡尾把矛盾画上句号 |
-| 二卡 | 一卡后至第 25 / 35 集 | 卡首第 1 集立刻兑现上一卡尾集的悬念（拖延注水必掉留存）；爽点落地紧跟新危机，推入阶梯升级的新对手或更高阻力 |
-| 三卡及后续 | 二卡后至完结 | 每 2–3 集一小钩、卡尾一大钩，推进核心真相与终局清算；全剧绝不连排两集冲突低谷 |
+| Card 1 | Episodes 1–10 / 15 | Determines free traffic and first-payment conversion: the first 3 episodes establish the situation, the main conflict and the first small settlement; fit 1–2 small climaxes inside the card to build power, and fill the card's last episode with the series' first top-tier suspense; never empty the hidden cards, reconcile too early or put a full stop on the conflict at the card's end |
+| Card 2 | After Card 1 up to episodes 25 / 35 | The card's first episode immediately pays off the suspense from the previous card's last episode (padding drops retention); the payoff lands and a new crisis follows at once, pushing in a ladder-upgraded new opponent or higher resistance |
+| Card 3 and beyond | After Card 2 to the end | A small hook every 2–3 episodes and a big hook at the card's end, advancing the core truth and the final reckoning; never schedule two consecutive low points of conflict in the whole series |
 
-## 九、大戏
+## 9. The big scene
 
-大戏不是那一刻才开始：前面埋的本事、承诺、漏洞、误会、人情债，到这一刻被迫兑现。**铺垫 → 兑现 → 余波。**
+A big scene does not begin at that moment: the skills, promises, loopholes, misunderstandings and debts of favour planted earlier are forced to pay off now. **Setup → payoff → aftermath.**
 
-写之前答六问：它从前文哪儿长出来；人物被逼到哪两条路；对手能拿捏什么；两条路各要失去什么；人物最后亲手选了什么；观众看见什么结果、这笔账以后怎么回来。筹码要具体（一份证据、一个名分、一次站队、一笔资源、一条底线），结果也要具体。
+Answer six questions before writing: where it grows from in the earlier text; which two paths the character is forced onto; what the opponent can hold over them; what each path would lose; what the character finally chooses with his own hand; what result the audience sees and how this debt comes back later. Leverage must be concrete (a piece of evidence, a title, taking sides, a resource, a bottom line), and so must the result.
 
-四种常用来路：策略翻盘（把旧规则、旧证据、对手习惯反过来用）；关系站队；底线选择（为守一件事真的失去别的）；真相改写判断。
+Four common sources: a strategic reversal (turning old rules, old evidence or the opponent's habits against them); a relationship taking sides; a bottom-line choice (really losing something else to keep one thing); truth rewriting judgement.
 
-对手不能只负责震惊：高光落地后，他可以改规则、扣证据、撤资源、抢先公开、让人来讨债。胜中有失，下一段才有新问题。结果很大人物却没选择，回去补选择；人物赢了对手却不能还手，回去补反制。
+The opponent cannot be responsible only for being shocked: after the highlight lands, they can change the rules, withhold evidence, pull resources, go public first, or send people to collect debts. A victory must contain a loss, so the next sequence has a new problem. If the outcome is big but the character made no choice, go back and add the choice; if the character wins but the opponent cannot strike back, go back and add the countermeasure.
 
-自测：换一群人物，这场还成立吗？成立说明还没写专属。不是每场都写大，只给前面确实埋过线的那一场。
+Self-test: with a different cast, would this scene still work? If it would, it is not specific yet. Not every scene needs to be big; give it only to the scene where lines were actually planted earlier.
 
-## 十、规则型漫剧
+## 10. Rule-driven comic dramas
 
-**要不要做成漫剧，在定改法时就判**：故事里有没有一条能反复逼人物做选择的规则（世界规则、身份错位、职业机制、关系机制都算）。没有，就别为奇观硬塞系统、升级、特效，按普通短剧写。
+**Decide whether to make it a comic drama when you set the revision approach**: does the story contain a rule that can repeatedly force characters to make choices (world rules, identity dislocation, professional mechanisms and relationship mechanisms all count). If not, do not force in systems, upgrades and effects for spectacle; write it as an ordinary short drama.
 
-首集让人看见四件事：主角为什么不能按普通方式活；这一集非抢、非守、非拦不可的是什么；规则怎样第一次打乱计划；他赢下一小局后，对手怎样合理还手。先让人看见变化，再补解释。
+The first episode shows four things: why the protagonist cannot live an ordinary life; what must be seized, guarded or stopped in this episode; how the rule first disrupts the plan; and how the opponent strikes back reasonably after he wins a small round. Show the change first, then add explanation.
 
-规则第一次出现，最好一手给机会、一手添麻烦。它要有能反复看见、又会变化的画面结果：让他进不去、藏不住、站错边、失去资源，或突然拿到不该有的东西。设定名词不做成字幕；拿掉特效和字幕，人物的办法和代价还得成立。
+When the rule first appears, it is best to offer an opportunity in one hand and trouble in the other. It needs a visual result that can be seen repeatedly and that changes: it stops him entering, stops him hiding, puts him on the wrong side, takes resources away, or suddenly gives him something he should not have. Do not turn world-building nouns into subtitles; with the effects and subtitles removed, the character's method and cost must still hold.
 
-**同一个规则第二次回来，要让人重新理解第一次**：换一个人接住同一条信息；同一证据变硬或被推翻；原来以为是好处的规则开始要债。规则通常从新奇走到验证、误判、代价、发现边界；长线推进要把能力层级、地图或阶段目标做成看得见的升级阶梯，每阶段预埋高燃或高甜的关键画面锚点（一帧能记住的名场面），少排细碎生活过渡，把篇幅让给关键姿态张力、夸张反应反差与规则正面对撞。别把每集写成同一种循环，一集也别同时抛太多新势力、新名词。
+**When the same rule comes back the second time, it must make people re-understand the first time**: a different person catches the same piece of information; the same evidence hardens or is overturned; a rule once thought to be a benefit starts collecting debts. A rule usually moves from novelty to verification, misjudgement, cost and the discovery of limits; for long-form progression, turn ability tiers, maps or stage goals into a visible ladder of upgrades, plant a high-octane or high-sweetness key visual anchor per stage (a scene memorable in a single frame), schedule fewer small domestic transitions, and give the space to key gesture tension, exaggerated reaction contrast and direct collisions with the rule. Do not write every episode as the same loop, and do not throw too many new factions and new nouns into one episode at once.
 
-## 十一、连续写作的记录
+## 11. Records for continuous writing
 
-按需要建，不预建。单场改写一本不建；单集试写只记方向；多集连写三本齐。
+Create as needed, never in advance. A single-scene rewrite creates no book; a single-episode trial records only direction; continuous multi-episode writing has all three books.
 
-**方向笔记**（长篇开工前）：最不能丢的人物、关系、主题、结局；可以放心调的；原文看到哪儿、哪儿只是听说；观众为什么继续看；最适合先写哪个局面。原文与新增戏的对照：
+**Direction notes** (before starting long-form): the characters, relationships, theme and ending that must not be lost; what can be adjusted safely; how far into the source you have read and what is only hearsay; why the audience keeps watching; which situation is best to write first. A comparison of source and added scenes:
 
-| 原文在哪 | 这件事是什么 | 谁知道、谁误会 | 为什么留、调或补 |
+| Where in the source | What this event is | Who knows, who misunderstands | Why keep, adjust or add it |
 |---|---|---|---|
 
-**分批集纲卡**（首集探路跑通、按卡连载展开时）：每次按一卡或 10–15 集一批往前排，保证精度，让阶段高潮与付费卡点重合或紧邻。每集对齐六项——集数与集名、出场人物、主要场景（竖屏短剧控 1–3 场，漫剧按需放宽）、核心事件（起—承—转与信息增量）、集尾钩子、卡位标记（标明【关键节点 / 一卡尾集 / 付费卡点 / 常规推进】）。
+**Batched episode-outline cards** (once the first episode's test run works and the serial expands by card): arrange a card or a batch of 10–15 episodes at a time to keep precision, aligning stage climaxes with or right next to paywall points. Align six items per episode — episode number and title, characters appearing, main scenes (keep a vertical short drama to 1–3 scenes; relax as needed for comic dramas), core event (setup–development–turn and information gain), episode-end hook, and card marker (mark 【关键节点 / 一卡尾集 / 付费卡点 / 常规推进】: key beat / card-end episode / paywall point / regular progression).
 
-**分集笔记**（每集写完、下一集开写前）——只记"每集变了什么"：
+**Episode notes** (after each episode is written and before the next is started) — record only "what changed in each episode":
 
-| 集数 | 这集争什么 | 小结算落在哪 | 情绪从哪翻到哪 | 下一集得接住什么 |
+| Episode | What is fought over | Where the small settlement lands | Where the emotion turns from and to | What the next episode must catch |
 |---|---|---|---|---|
 
-**连续性笔记**（每写完一场）——只记"谁知道、谁误会"：
+**Continuity notes** (after each scene is written) — record only "who knows, who misunderstands":
 
-| 事情 | 谁知道 | 谁误会 | 从哪得来 | 留下什么后果 |
+| Matter | Who knows | Who misunderstands | Where it came from | What consequence it leaves |
 |---|---|---|---|---|
 
-另给每个主要人物记一句：他眼下想要什么、最怕失去什么、把谁当盟友/工具/威胁。关系变了，记清是信任、权力、依赖还是债变了。两本别打架：知情只记连续性，变化只记分集。
+Also record one line for each main character: what he wants right now, what he most fears losing, and whom he treats as an ally, a tool or a threat. When a relationship changes, record whether trust, power, dependence or debt changed. The two books must not contradict each other: knowing goes only into continuity, change only into episode notes.
 
-同一个规则、误会或麻烦回来时，别重播惊愕和逃避；换人看见、证据变硬、被逼行动、代价更重，总得比上次更难。
+When the same rule, misunderstanding or trouble returns, do not replay the shock and the avoidance; a different person sees it, the evidence hardens, he is forced to act, the cost is heavier — it must always be harder than last time.
 
-## 十二、交稿前诊断
+## 12. Diagnosis before submission
 
-格式查完，再查戏。
+Check the format, then check the drama.
 
-**七种症状，三类根病。** 症状：主角被推着走；人物说话不像一个人；对手太好赢；一场戏结束什么也没变；赢完就没事；原著被写成通用台词；情绪很重却不落人。先修三类根病——**主角不行动、对手没力量、因果断掉**——台词、节奏和情绪往往跟着恢复。一次只修一类。
+**Seven symptoms, three root diseases.** Symptoms: the protagonist is pushed along; a character does not sound like one person; the opponent is too easy to beat; a scene ends with nothing changed; the win leaves nothing behind; the source is written as generic dialogue; the emotion is heavy but does not land on a person. First fix the three root diseases — **the protagonist does not act, the opponent has no power, causality is broken** — and dialogue, pacing and emotion usually recover with them. Fix one at a time.
 
-| 症状 | 修法 |
+| Symptom | Fix |
 |---|---|
-| 主角被推着走 | 把转机换成他亲手做的一件事，并让他付代价 |
-| 说话不像一个人 | 回到各自要什么、怕什么、能拿什么、绝不肯做什么 |
-| 对手太好赢 | 给对手资源、程序、信息、立场或感情上的自保 |
-| 一场结束什么也没变 | 合并，或让人作出决定、发现新事、交换条件、误会加深 |
-| 赢完就没事 | 让胜利带来暴露、债、失信、时间压力或更难的问题 |
-| 原著变通用台词 | 回到原著最具体的一件物、一条规矩、一段旧账、一句只有这两人才有的口气 |
-| 情绪重却不落人 | 把情绪落到选择上，而不是加重台词 |
+| The protagonist is pushed along | Replace the turning point with something he does with his own hands, and make him pay for it |
+| A character does not sound like one person | Go back to what each wants, fears, can use and will never do |
+| The opponent is too easy to beat | Give the opponent resources, procedure, information, position or emotional self-protection |
+| A scene ends with nothing changed | Merge it, or have someone make a decision, discover something new, trade conditions or deepen a misunderstanding |
+| The win leaves nothing behind | Let the victory bring exposure, debt, lost credibility, time pressure or a harder problem |
+| The source turns into generic dialogue | Go back to the most concrete object, rule, old debt or turn of phrase that only these two people have |
+| Emotion is heavy but does not land | Land the emotion on a choice instead of intensifying the dialogue |
 
-**四目标测试**：每个调度动作必须改变四样之一——对方的理解、空间距离、手中筹码、下一句策略。说不出的删掉。
+**Four-target test**: every directorial move must change one of four things — the other party's understanding, the spatial distance, the leverage in hand, or the next line's strategy. If you cannot say which, delete it.
 
-**收尾七问**：主角现在要什么；谁真能拦住；他在哪一下改变了局面；对方怎样还手；关系变了什么；这一集最记得住的瞬间为什么只能发生在这部戏里；结尾的人还得回答什么。
+**Seven closing questions**: what does the protagonist want now; who can really stop him; at which moment did he change the situation; how does the other side strike back; what changed in the relationship; why could this episode's most memorable moment only happen in this drama; what does the person at the end still have to answer.
 
-**连载分集六检**（成批交集纲或整卡剧本前通查）：有没有连续两集无信息增量、无实质冲突推进的"水集"；上集尾钩与下集开头是否严丝合缝；付费卡点集尾的情绪与悬念是否推到顶峰且未提前把矛盾解完；主角智商与选择是否全程受人设约束；对手是否有有效反制而非无脑叫嚣；前期埋下的伏笔与代价在后文有没有回收。
+**Six serial checks** (run before delivering a batch of outlines or a whole card of scripts): is there a "water episode" with two consecutive episodes of no information gain and no real conflict progress; do the previous episode's end hook and the next episode's opening fit seamlessly; are the emotion and suspense at the paywall episode's end pushed to the peak without resolving the conflict early; are the protagonist's intelligence and choices constrained by the character design throughout; does the opponent have effective countermeasures rather than mindless shouting; are foreshadowing and costs planted earlier paid off later.
 
-**读者四问**（找真人试读）：哪里看懂了；哪里以为你在解释；哪个动作让他改观；接下来最想知道什么。没看懂先找知情、动机、关系、规则哪一处没落在行动上；听到的是卡点，不是判决。
+**Four reader questions** (have a real person read it): where did they understand; where did they think you were explaining; which action changed their view; what do they most want to know next. If they did not understand, first find which of knowledge, motive, relationship or rule is not landing on action; what you hear is a sticking point, not a verdict.
 
-**立项提报与投稿材料包**（需向制片方或甲方提报立项时，全部从已确认成果一致裁剪，不另编设定）：
+**Project pitch and submission package** (when pitching to a producer or client, cut everything consistently from the confirmed results and invent no new setup):
 
-1. **基础信息与一句话卖点**：剧名（含 2–3 个备选）、剧种与画风形态、题材标签、集数与单集时长；一句话卖点压在 30 字内，点透核心反差与爽点。
-2. **对标参考与故事简介**：列 1–2 部近期同赛道作品写清"同款情绪抓手 + 本剧差异点"；故事简介控在 200–350 字，交代主角开局困境、核心机制或反转、主线目标，**结尾留悬念，绝不剧透终局底牌**。
-3. **人物小传、阶段脉络与样集**：3–5 名主要角色各 80–150 字，突出身份反差、欲望与关系死扣；分阶段大纲（300–500 字）标明起承转合与卡点设计；附一卡范围（前 10–15 集）简明分集表（每集 2–3 句并标卡点）及前 1–3 集（或首卡）成品剧本。
+1. **Basic information and one-sentence selling point**: title (with 2–3 alternatives), drama type and visual style form, subject tags, episode count and per-episode duration; keep the one-sentence selling point within 30 characters and nail the core contrast and payoff.
+2. **Comparable titles and story synopsis**: list 1–2 recent works in the same lane and state clearly "the same emotional grip + this drama's difference"; keep the synopsis to 200–350 characters, covering the protagonist's opening predicament, the core mechanism or reversal, and the main-line goal, **leaving suspense at the end and never spoiling the final hidden card**.
+3. **Character bios, stage arc and sample episodes**: 3–5 main characters at 80–150 characters each, highlighting identity contrast, desire and relationship deadlocks; a stage outline (300–500 characters) marking the four-act structure and the paywall-point design; plus a concise episode table for the first card (the first 10–15 episodes, 2–3 sentences each with paywall points marked) and finished scripts for the first 1–3 episodes (or the first card).
 
-交出前核六件事：剧名、人名、身份、设定在全套材料里完全一致；卖点与简介未漏结局底牌；字数压在提报上限内且易扫读；卡点位置与开篇钩子标注清晰；小传未偏离原定人设；样集剧本的格式与篇幅合乎所选轨道。
+Check six things before submitting: title, character names, identities and setup are fully consistent across the whole package; the selling point and synopsis do not leak the ending's hidden card; the character count stays within the pitch limit and is easy to scan; paywall-point positions and the opening hook are clearly marked; the bios do not deviate from the established character design; the sample scripts' format and length fit the chosen lane.

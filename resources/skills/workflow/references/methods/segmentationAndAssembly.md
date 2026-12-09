@@ -1,119 +1,119 @@
-# 分段与装配
+# Segmentation and assembly
 
-S0 估时长、S4 拆分镜时用：一个故事要生成几条、每条装几镜、在哪秒切、跨条怎么接上。每镜画面怎么决定、块怎么排，不在本文。
+For S0 duration estimation and S4 shot splitting: how many generations a story needs, how many shots each holds, at which second it cuts, and how the pieces join across clips. How each shot's picture is decided, and how blocks are ordered, are not covered here.
 
-## 一、先判形态
+## 1. Decide the form first
 
-用户给了几个动作：一个＝**单镜**；有对话来回＝**场景**；有起承转合＝**段落**。形态判错，后面全是返工。
+How many actions the user gives you: one = **single shot**; a back-and-forth dialogue = **scene**; a full setup, development, turn and resolution = **sequence**. Get the form wrong and everything after it is rework.
 
-## 二、估时长与条数
+## 2. Estimate duration and clip count
 
-**时长＝分项累加 + 并行取大 + 顺序相扣**，不是字数乘系数。分项估五样：说完对白、完成动作、辨认画内信息、反应停顿、转场。能边说边做的重叠段取大，必须看完再反应的依次累加。
+**Duration = sum of components + maximum of parallel parts + sequential chaining**, not character count times a coefficient. Estimate five components: saying the dialogue, completing the action, recognising on-screen information, the reaction pause, and the transition. Overlapping parts that can happen while speaking take the maximum, and parts that must be watched before reacting add up in sequence.
 
-> 算例：对白要 12 秒，全程边说边封箱 8 秒，重叠段计 12 秒；随后读封条 4 秒、反应 2 秒、转场 2 秒，共约 20 秒。若封箱必须等对白说完才开始，就顺序累加。
+> Worked example: the dialogue needs 12 seconds, sealing the box while talking takes 8 seconds throughout, so the overlapping part counts as 12 seconds; then reading the seal takes 4 seconds, the reaction 2 seconds and the transition 2 seconds, about 20 seconds in total. If sealing must wait until the dialogue ends, add them in sequence.
 
-只有梗概没有细节时，按可见节拍估区间（`△`、台词各算一拍）：60 秒约 12–24 拍，90 秒约 18–36 拍，120 秒约 24–48 拍；写明假设。
+When there is only a synopsis and no detail, estimate a range from visible beats (`△` action lines and dialogue lines each count as one beat): about 12–24 beats for 60 seconds, 18–36 for 90 seconds, 24–48 for 120 seconds; state the assumption.
 
-四个时长分开记、不互相推算：剧情所需时间、模型单次上限、生成素材总时长、最终剪辑时长。
+Record four durations separately and do not derive one from another: the time the story needs, the model's per-generation cap, the total duration of generated material, and the final edit duration.
 
-**先出整集分镜，再归条。** 逐场按内容估每一镜的秒数，写成整集分镜，再按单次上限归条；不先定“6 条 × 15 秒”再把内容平均塞进去。
+**Storyboard the whole episode first, then group into clips.** Estimate each shot's seconds scene by scene and write the episode storyboard, then group into clips by the per-generation cap; do not first decide "6 clips × 15 seconds" and then spread the content evenly into them.
 
-**分镜写完，逐镜相加核一次总长。** 和定好的单集时长差出一成以上，当场删镜或并镜，不拖到写提示词时再更正。归条定了，回资产表把按条数待定的项改掉。
+**After the storyboard is written, add up the shots once to check total length.** If it differs from the set episode duration by more than ten percent, delete or merge shots on the spot instead of correcting later while writing prompts. Once clip grouping is fixed, go back to the asset table and resolve the items left pending on clip count.
 
-**条数＝⌈总时长 ÷ 单次上限⌉。** 单次上限按所用模型的能力（以平台界面或模型说明为准），换模型只换上限，公式不变。这是预算公式，不是质量公式：它只回答"要生成几次"，不回答"该切多碎"。
+**Clip count = ⌈total duration ÷ per-generation cap⌉.** The cap follows the chosen model's capability (as shown in the platform UI or model documentation); changing models changes only the cap, not the formula. This is a budget formula, not a quality formula: it answers "how many generations" but not "how finely to cut".
 
-- 前 n−1 条填到上限，最后一条吃余数；余数短于模型的单次下限（常见是 4 秒）就改成均分。
-- 只在上限处拆：70 秒按 30 秒上限是 30 + 30 + 10，不拆成 25 + 25 + 20——多一刀，就多一次世界重建。
-- 不满上限时用真内容补：反打、细节插入、环境覆盖、短暂的节拍停顿；不靠放慢动作。
-- 生成时长开到本条实际需要的长度，镜头切换写在正文里，不靠平台的自动多镜开关。
+- Fill the first n−1 clips to the cap and let the last take the remainder; if the remainder is shorter than the model's per-generation minimum (commonly 4 seconds), switch to even division.
+- Split only at the cap: 70 seconds at a 30-second cap is 30 + 30 + 10, not 25 + 25 + 20 — every extra cut rebuilds the world once more.
+- When a clip is under the cap, fill it with real content: reverse shots, detail inserts, environment coverage, a brief beat of pause; do not slow the action down.
+- Set the generation duration to what the clip actually needs, write shot changes in the body, and do not rely on the platform's automatic multi-shot switch.
 
-| 总时长 | 单次上限 | 条数 | 每条 |
+| Total duration | Per-generation cap | Clips | Each clip |
 |---|---|---|---|
-| 15 秒（4 + 5 + 6 秒三镜） | 15 秒 | 1 | 15 秒，三镜两次硬切 |
-| 70 秒 | 30 秒 | 3 | 30 + 30 + 10 |
-| 90 秒 | 15 秒 | 6 | 6 × 15 |
+| 15 s (three shots of 4 + 5 + 6 s) | 15 s | 1 | 15 s, three shots with two hard cuts |
+| 70 s | 30 s | 3 | 30 + 30 + 10 |
+| 90 s | 15 s | 6 | 6 × 15 |
 
-把同一场的三镜拆成三条独立短片，代价是三次重启、三次调光、三次换脸。
+Splitting three shots of the same scene into three separate clips costs three restarts, three relights and three face changes.
 
-## 三、片段是生成单位，镜头是观看单位
+## 3. A segment is the generation unit, a shot is the viewing unit
 
-场次承载连续戏；片段是一次生成；镜头是片段里的观看单位。一个片段可以含多镜，共用一份提示词、一个视频节点、一次生成，不按分镜表每行建一个节点。
+A scene carries continuous drama; a segment is one generation; a shot is the viewing unit inside a segment. One segment may hold several shots, sharing one prompt, one video node and one generation; do not create one node per row of the storyboard table.
 
-**片段边界选在这四处**：动作结果、话轮反应、信息揭示、阶段目标变化。不机械填满模型上限；完整的交接、接触或决定性反应尽量留在一次生成里。
+**Choose segment boundaries at these four places**: an action result, a turn-taking reaction, an information reveal, a change of stage goal. Do not mechanically fill the model's cap; keep a complete handover, contact or decisive reaction inside one generation where possible.
 
-> 例：甲把信放在桌上、乙读后抬眼——在乙读完并抬眼后收第一段，第二段从这个已到达的状态开始。在"手刚碰到信"时切断，再让下一段凭空变成已读完，就是反面。
+> Example: A puts the letter on the table and B looks up after reading — end the first segment after B finishes reading and looks up, and start the second from that reached state. Cutting at "the hand has just touched the letter" and then having the next segment jump to "already read" is the negative example.
 
-**分镜只落到文字和镜号。** 多参考直接生成的输入是资产图加文字，中间不需要首帧图；不为每个片段先产一张首帧图。
+**The storyboard settles only on text and shot numbers.** Multi-reference direct generation takes asset images plus text, with no first-frame image in between; do not produce a first-frame image for every segment first.
 
-## 四、镜卡：每镜要答得出什么
+## 4. Shot card: what each shot must answer
 
-一镜填四栏：
+A shot fills four columns:
 
-| 栏 | 内容 |
+| Column | Content |
 |---|---|
-| 素材 | 地点、内外、时间、画内所有人及状态、道具、动作 1–3 句、台词原文、秒数 |
-| 调度 | 这一镜的目标（一句话）；任务（角色为得到想要的做了什么，一个动词：审问、揭穿、羞辱）；变化（从开头到结尾变了什么）；走位；表演 |
-| 镜头 | 景别、焦段、机位、运动 |
-| 剪辑 | 切点秒数、和前后镜的关系 |
+| Material | Location, interior/exterior, time, everyone in frame and their state, props, action in 1–3 sentences, original dialogue, seconds |
+| Direction | This shot's goal (one sentence); task (what the character does to get what they want, one verb: interrogate, expose, humiliate); change (what changes from start to end); blocking; performance |
+| Camera | Shot size, focal length, camera position, movement |
+| Editing | Cut-point seconds, relationship to the preceding and following shots |
 
-素材和镜头靠材料就能填；**调度填不满才是真问题**——目标或任务缺一条，这条提示词一定写不出来。
+The material and camera columns can be filled from the material; **an incomplete direction column is the real problem** — if the goal or the task is missing, this prompt cannot be written.
 
-- **每镜要答得出"变了什么"**：开头一句、结尾一句，两句一样就砍掉这镜。
-- **一个说话人一个切分点**：一镜一人一句台词，回答放进下一镜。两人对答走正反打：两个机位写进同一条的切点表，而不是两句台词塞进同一镜。
+- **Every shot must answer "what changed"**: one sentence for the start, one for the end; if the two are the same, cut the shot.
+- **One speaker, one split point**: one person speaks one line per shot, and the answer goes into the next shot. Two-person exchanges use shot–reverse-shot: write both camera positions into the same clip's cut-point table instead of squeezing two lines into one shot.
 
-## 五、有些内容要改内容，不是改提示词
+## 5. Some things need a content change, not a prompt change
 
-模型拍不出来，不是措辞不好。四类在分镜时就改：
+If the model cannot shoot it, the wording is not the problem. Fix these four at the storyboard stage:
 
-- **过渡动作改成状态**："投掷中，手臂已展开，重量已转到前脚"能成；"伸手进包、掏出、抡起"会塌。
-- **一镜两个大动作就拆**：破门单独一镜、放在动作链最前，走近另起一镜；否则人走到门口就开始磨蹭。
-- **动作总量不超过可用时长**：8 秒里塞 20 秒的动作，必然被压成乱码。
-- **同框超过 15 人换写法**：人群做成一个资产，加前景几个配角，写"画面边缘都是身体"，不写人数。
+- **Turn transitional action into a state**: "mid-throw, arm already extended, weight already shifted onto the front foot" works; "reaches into the bag, pulls it out, swings it up" collapses.
+- **Split two big actions in one shot**: the door-break gets its own shot at the front of the action chain, and walking up gets another; otherwise the character starts dawdling as soon as they reach the door.
+- **Total action must not exceed the available duration**: squeezing 20 seconds of action into 8 seconds inevitably produces mush.
+- **Change the approach when more than 15 people share the frame**: make the crowd one asset, add a few supporting characters in the foreground, write "bodies fill the edges of the frame", and do not state a headcount.
 
-## 六、单镜还是多镜
+## 6. Single shot or multiple shots
 
-先问"一个机位拍得完吗"。拍得完，又没有下面的理由，就是单镜。
+First ask "can one camera position shoot it?". If it can, and none of the reasons below apply, it is a single shot.
 
-改多镜的理由：用户要求剪切或蒙太奇；插入镜、正反打；一个机位放不下这个动作；关键细节要特写；两个同时发生的反应要从不同角度看见；一场戏同时要地理、反应和细节；预告式、碎片化、记忆、梦、冲击、卡点剪辑。"想切得好看"不算；"冲击""卡点"也要指得到具体秒数和动作。
+Reasons to go multi-shot: the user asks for cuts or a montage; insert shots or shot–reverse-shot; one camera position cannot hold the action; a key detail needs a close-up; two simultaneous reactions must be seen from different angles; one scene needs geography, reaction and detail at once; trailer-style, fragmented, memory, dream, impact or beat-cut editing. "It would look better cut" does not count; "impact" and "beat" must also point to specific seconds and actions.
 
-多镜写在同一条里，内部硬切，不拆成多次生成——拆开就是每次一个新世界。
+Write multiple shots in one clip with internal hard cuts; do not split them into several generations — splitting creates a new world every time.
 
-## 七、切点纪律
+## 7. Cut-point discipline
 
-- **所有切点逐条列全，写绝对秒数**："0.0 秒 / 3.5 秒 / 6.5 秒处硬切"。表外的每一秒模型都会自己发明。末尾加一句锁："每一次换机位都在这张切点表里，按秒数落地。"
-- **切在动作中、动作未完成的那一帧**；切在静止处，观众看到的是"跳"。连载剧集的集末卡点镜停在悬念峰值态（如手悬在半空未落、真相刚露半截、瞳孔骤缩定住，并在结束前 0.5 秒保持该姿态留出剪辑余量），不往下写泄气的收尾拍；集末关键卡点镜宜与前序过场分开归条，方便单独返修打磨钩子力度。
-- **每条首尾各留 0.5 秒**：动作 0.5 秒后才开始，结束前 0.5 秒已完成，留给剪辑。
-- 正文不用"然后 / 接着 / 随后"描述切点；淡入淡出、叠化、转场特效一个都不写，只用硬切。
+- **List every cut point and write absolute seconds**: "hard cut at 0.0 s / 3.5 s / 6.5 s". Every second outside the table will be invented by the model. Add a lock at the end: "every camera change is in this cut-point table and lands on its second."
+- **Cut in the middle of an action, on the frame where the action is not yet complete**; cutting at a still point looks like a jump. For a serialised drama, the episode-end cliffhanger shot stops at the peak of suspense (for example a hand suspended in mid-air, half a truth just revealed, pupils contracted and held, keeping that pose for 0.5 seconds before the end to leave editing margin) and does not write a deflating closing beat; the key episode-end cliffhanger shot should be grouped separately from the preceding transition so the hook's strength can be revised on its own.
+- **Leave 0.5 seconds at the head and tail of each clip**: the action starts only after 0.5 seconds and is complete 0.5 seconds before the end, leaving room for editing.
+- Do not describe cut points in the body with "then / next / afterwards"; write no fades, dissolves or transition effects at all, only hard cuts.
 
-## 八、起态：第 0 秒要满员
+## 8. Start state: the first second must be full
 
-不写死起态，模型会先花预算拍一个漂亮空镜，再让人物迟到、位置随机。每条都要写一段**开场状态**：所有人已在场在位、谁在哪、朝着什么、手上有什么、什么已经在动，再落一句锁："所有主体已就位，之后不再有人入画。"（剧情要求有人入画时，写清入画秒数与方向。）
+Without a fixed start state, the model spends its budget on a pretty empty shot and then brings characters in late and randomly placed. Every clip must have an **opening state** paragraph: everyone already present and in position, who is where, facing what, what is in their hands, what is already moving, followed by the lock sentence: "all subjects are in position; no one else enters frame afterwards." (When the plot requires someone to enter, state the second and direction of entry.)
 
-- 多镜的第一镜可以做 0.5–1 秒的安置：较宽的景别、全员在位、无台词、无动作。这一秒不放台词。
-- 承接上一场时，把上一场台词的尾巴写进这一段开头，口型和语气就接得上。
-- 单人、无协作时纯文字就够；多人协作、要复现走位时，可以另出一张白底站位示意图（只画人物与图例，不画网格底纹）。它是示意，不是首帧，不当场景参考。
+- The first shot of a multi-shot clip may use 0.5–1 second of settling: a wider shot size, everyone in position, no dialogue, no action. Do not put dialogue in this second.
+- When continuing from the previous scene, write the tail of the previous scene's dialogue into the start of this paragraph so lip sync and tone connect.
+- For a single person with no coordination, text alone is enough; for multi-person coordination where blocking must be reproduced, you may produce a separate blocking diagram on a white background (figures and legend only, no grid or texture). It is a diagram, not a first frame, and is not used as a scene reference.
 
-## 九、跨条连续
+## 9. Continuity across clips
 
-**每条都是密封文件**：模型没有上一条的记忆。拆成多条时，每条重写光向、镜头、服装、伤势、道具、方位，绝不写"接上一条""同上""继续"这类指向上文的词。
+**Every clip is a sealed file**: the model has no memory of the previous clip. When splitting into several clips, rewrite light direction, lens, clothing, injuries, props and orientation in each, and never write words that point back to earlier text such as "continued from the previous clip", "same as above" or "continue".
 
-下一条的起态用**已采用片段的实际结尾**核对七项：位置、朝向、持物、动作进度、状态变化、已知信息、持续声音。还没有实际视频时，可以先按剧本写预期起止状态，标明是计划。
+Check the next clip's start state against **the actual ending of the adopted segment** on seven items: position, facing, held objects, action progress, state changes, known information, continuing sound. Before any real video exists, you may write the expected start and end states from the script and mark them as planned.
 
-**每一刀交一次账**，按受影响的组填：
+**Account for every cut**, filling in by affected group:
 
-| 组 | 核对 |
+| Group | Check |
 |---|---|
-| 人 | 在场人物、视线目标、左右关系、情绪进展 |
-| 地 | 场景地理、屏幕方向、光的方向 |
-| 物与状态 | 服装、伤、道具、手的状态、血雪泥汗水火烟、物体状态 |
-| 不许 | 动作重置、瞬移、无动机改地标距离、切后多人多物 |
+| People | Characters present, eye-line targets, left/right relationships, emotional progress |
+| Place | Scene geography, screen direction, light direction |
+| Objects and states | Clothing, injuries, props, hand states, blood, snow, mud, sweat, water, fire, smoke, object states |
+| Not allowed | Action reset, teleporting, changing landmark distances without motive, extra people or objects after a cut |
 
-每镜再过五句锁：首帧占位（硬切后第一帧已有什么）、谁在哪一侧距谁多远、视线与身体朝向、与固定地标的距离、切完什么必须没变。**地标邻近单独写**：把人和门框、柱子、桌沿绑在一起，能压住整个人连同空间一起漂移。
+Run five lock sentences over each shot: what occupies the first frame (what is already there in the first frame after the hard cut), who is on which side and how far from whom, eye line and body facing, distance to fixed landmarks, and what must not have changed after the cut. **Write landmark adjacency separately**: tying a person to a door frame, a pillar or a table edge holds the person in place and stops the whole space from drifting with them.
 
-用上一条末帧当下一条首帧（尾帧接力）是条件式做法，不是默认：只在拆条后确实接不上、而且接头是近景时才用；宽景接头改为重写光向与几何。
+Using the previous clip's last frame as the next clip's first frame (tail-frame chaining) is a conditional technique, not the default: use it only when the split really does not join and the seam is a close shot; for a wide-shot seam, rewrite light direction and geometry instead.
 
-## 十、常量先行
+## 10. Constants first
 
-两条以上提示词里必须一模一样的东西，开工前在项目层写成逐字常量：外观描述、空间地图、照明合同、音色、常用锁句（画风不进视频提示词，由参考图带进来）。判据只有一个：它在两个以上镜头里必须完全相同。答不出的不进常量。
+Anything that must be identical across two or more prompts is written as a verbatim constant at project level before work starts: appearance descriptions, spatial maps, the lighting contract, voice, commonly used lock sentences (the style section does not go into video prompts; the reference images carry it). There is only one test: it must be exactly the same in more than one shot. What you cannot answer does not go into a constant.
 
-常量写在一个固定位置——画布上的常量文本节点或项目状态文件，不写进 AGENTS.md（那里只放画风与偏好）；逐镜只改动作、时间轴、机位、视角和本镜特有的锁，其余逐字粘贴。换措辞等于让模型重新采样：相邻两镜同一角色的服装、发色、口音微妙不同，观众说不清哪里怪，只觉得"不是同一部片"。
+Write constants in one fixed place — a constants text node on the canvas or the project status file, not AGENTS.md (which holds only the style and preferences); per shot, change only action, timeline, camera position, viewing angle and the locks specific to that shot, and paste the rest verbatim. Changing wording means resampling: the same character's clothing, hair colour and accent differ subtly between two adjacent shots, and the audience cannot say what is odd, only that it "is not the same film".

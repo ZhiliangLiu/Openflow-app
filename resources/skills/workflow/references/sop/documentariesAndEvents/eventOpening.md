@@ -1,149 +1,149 @@
-# 活动开场
+# Event opening film
 
-现场要播的开场片：年会、发布会、论坛、颁奖礼、展会，放在"灯暗下去"到"主持人开口"之间。它是一条**舞台装置**，只在一个晚上、一块屏、一个时间点上生效。判据只有一条：灯暗到主持人开口这段空档，观众有没有抬头看屏。
+An opening film to be played on site: annual meetings, product launches, forums, award ceremonies, trade shows, placed between "the lights go down" and "the host speaks". It is a **stage device** that works for only one evening, one screen, one moment in time. There is only one test: during the gap from the lights going down to the host speaking, does the audience look up at the screen?
 
-## 一、适用 / 不适用
+## 1. When it applies / when it does not
 
-- 适用：主片 3–6 分钟，另出 90–120 秒短版，在现场大屏播放。
-- 不适用：会后传播 → `annualEventRecap.md`；对外品牌叙事 → `promotionalVideos/companyPromo.md`；线上首发 → `promotionalVideos/productPromo.md`。
-- **一句话判据：离开那块屏和那个时间点，这条片还需要成立吗？** 不需要，才是活动开场。
+- Applies: a 3–6 minute main film plus a separate 90–120 second short version, played on the venue's large screen.
+- Does not apply: post-event communication → `annualEventRecap.md`; external brand storytelling → `promotionalVideos/companyPromo.md`; online launch → `promotionalVideos/productPromo.md`.
+- **One-sentence test: if you take away that screen and that moment, does this film still need to exist?** If not, it is an event opening.
 
-## 二、开工必问
+## 2. Must-ask questions before starting
 
-一次一个。第 1 题问错，后面全白做。
+One at a time. Get question 1 wrong and everything after it is wasted.
 
-1. **那块屏的物理比例与像素是多少？** 要具体数字，不要"高清"。——画幅由屏定，覆盖项目默认画幅。
-2. 从灯暗到主持人第一句话，中间有多少秒？——决定片长。
-3. 现场谁在放、用什么设备放、有没有彩排？
-4. 需不需要带角标版？有没有第二块屏或同步直播？
-5. 要不要在片里"念出成绩"（数字、奖项、人名）？出处谁签字？
+1. **What are the physical ratio and pixel dimensions of that screen?** Ask for specific numbers, not "high definition". — The aspect ratio is set by the screen and overrides the project's default ratio.
+2. How many seconds are there from the lights going down to the host's first sentence? — This sets the film's length.
+3. Who plays it on site, on what equipment, and is there a rehearsal?
+4. Is a version with the corner logo needed? Is there a second screen or a simultaneous livestream?
+5. Should the film "announce the results" (numbers, awards, names) in the film? Who signs off on the sources?
 
-屏体参数没有保守值，拿不到就不动手；其余答不上来落保守值：主片 4 分钟 + 105 秒短版、四件套 + 无音乐音轨，说明可推翻。
+Screen parameters have no conservative value; do not start without them. For the rest, fall back to conservative values: a 4-minute main film + a 105-second short version, the four-version set + a music-free audio track, and state that these can be overruled.
 
-## 三、规格
+## 3. Specifications
 
-| 版本 | 角标 | 时长 | 用途 |
+| Version | Corner logo | Duration | Use |
 |---|---|---|---|
-| 长版·带角标 | 有 | 3–6 分钟 | 主屏播出 |
-| 长版·去角标 | 无 | 3–6 分钟 | 转播、回放、二次使用 |
-| 短版·带角标 | 有 | 90–120 秒 | 流程压缩时的替补 |
-| 短版·去角标 | 无 | 90–120 秒 | 会后物料 |
-| 无音乐音轨 | — | 同长版 | 现场调音、换曲 |
+| Long · with corner logo | Yes | 3–6 min | Main screen playback |
+| Long · no corner logo | No | 3–6 min | Rebroadcast, replay, secondary use |
+| Short · with corner logo | Yes | 90–120 s | Stand-in when the schedule is compressed |
+| Short · no corner logo | No | 90–120 s | Post-event material |
+| Music-free audio track | — | Same as long version | Live mixing, swapping tracks |
 
-| 项 | 出发值 | 备注 |
+| Item | Starting value | Note |
 |---|---|---|
-| 画幅 | 按屏定：常见 16:9、32:9、6:1 | 读视频文件的实际显示比例核对，不用播放器窗口量 |
-| 落版 | 末帧定格 2–3 秒 | |
-| 安全区 | 按屏的实际比例单独排 | 不套 16:9 模板 |
+| Aspect ratio | Set by the screen: commonly 16:9, 32:9, 6:1 | Check against the video file's actual display ratio; do not measure the player window |
+| End card | Last frame held for 2–3 seconds | |
+| Safe area | Laid out separately for the screen's actual ratio | Do not apply a 16:9 template |
 
-## 四、结构
+## 4. Structure
 
-主片 4 分钟基准；换 3 或 6 分钟，落版固定最后 2–3 秒，差额从抬升段扣，其余等比：
+Baseline: a 4-minute main film; for 3 or 6 minutes, keep the end card fixed at the last 2–3 seconds, take the difference out of the lift section, and scale the rest proportionally:
 
-| 段落 | 时长 | 占比 | 这一段要完成什么 |
+| Section | Duration | Share | What this section must accomplish |
 |---|---|---|---|
-| 起 | 0–5 秒 | 0–2% | 一记重音 + 一个画面；让人知道"开始了" |
-| 定调 | 5–36 秒 | 2–15% | 主题字或符号出现，交代今晚的调子（不是公司简介） |
-| 讲事一 | 36–108 秒 | 15–45% | 实拍 + 数字：这一年做成了什么，用人和场景说 |
-| 讲事二 | 108–168 秒 | 45–70% | 第二组事实：规模、突破，或一个人的一天 |
-| 抬升 | 168–238 秒 | 70–99% | 集体镜头、快剪，音乐推到最响 |
-| 落版 | 238–240 秒 | 99–100% | 主题字 + 标识，定格；不加"谢谢观看" |
+| Open | 0–5 s | 0–2% | One heavy accent + one image; let people know "it has started" |
+| Set the tone | 5–36 s | 2–15% | The theme lettering or symbol appears and sets tonight's tone (not a company profile) |
+| Story one | 36–108 s | 15–45% | Live action + numbers: what was accomplished this year, told through people and scenes |
+| Story two | 108–168 s | 45–70% | A second set of facts: scale, a breakthrough, or one person's day |
+| Lift | 168–238 s | 70–99% | Group shots, fast cuts, music pushed to its loudest |
+| End card | 238–240 s | 99–100% | Theme lettering + logo, held; do not add "thank you for watching" |
 
-短版 105 秒，内容取自长版，不重拍：起 0–3、定调 3–10、讲事（一个数字 + 一个人）10–45、抬升 45–102、落版 102–105 秒。
+The short version runs 105 seconds and takes its content from the long version without reshooting: open 0–3, set the tone 3–10, story (one number + one person) 10–45, lift 45–102, end card 102–105 s.
 
-两条规则：实拍段讲事，图形段定调，交替推进——全实拍在超宽屏上显平，全图形会空；切点密度按屏宽定——超宽屏上视线横向游走，切得比 16:9 慢（约 20 秒一切）。
+Two rules: live-action sections tell the story and graphic sections set the tone, alternating — all live action looks flat on an ultra-wide screen, and all graphics feel empty; cut density follows screen width — on an ultra-wide screen the eye travels horizontally, so cut more slowly than for 16:9 (about one cut every 20 seconds).
 
-## 五、资产清单
+## 5. Asset list
 
-- 屏体参数表：物理尺寸、像素、显示比例、亮度、播放器型号——一张表，甲方签字
-- 场地与人物实拍：厂房、门店、工位、一线的人
-- 年度数字：每个数字有出处和签字人
-- 品牌角标：带与不带两套，位置按屏的比例单独排
-- 音乐：主音乐轨 + 一条无音乐音轨
-- 生成画面：只做图形段与实拍补不上的氛围镜
+- Screen parameter sheet: physical size, pixels, display ratio, brightness, player model — one sheet, signed by the client
+- Live-action footage of the venue and people: factory floors, stores, workstations, frontline staff
+- Annual numbers: every number has a source and a signatory
+- Brand corner logo: two sets, with and without, positioned separately for the screen's ratio
+- Music: a main music track + one music-free audio track
+- Generated images: only graphic sections and atmosphere shots that live action cannot cover
 
-## 六、方法论调用
+## 6. Method references
 
-以下文件都在 `references/methods/`。
+The following files are all in `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How it is used for this category |
 |---|---|---|
-| S1 | [脚本与口播](../../methods/scriptsAndNarration.md) 二、五、七 | 不写分镜表，写现场时间轴：灯暗 T+0、出字 T+3 秒、进落版、结束、主持人上台 |
-| S2–S3 | [资产设计](../../methods/assetDesign.md) 一 | 只做角标与主题字（矢量，按屏比例排安全区）；不做角色板 |
-| S4 | [镜头设计](../../methods/shotDesign.md) 三；[分段与装配](../../methods/segmentationAndAssembly.md) 二；[提示词写法](../../methods/promptWriting.md) 二 | 生成模型的画幅上限通常到 21:9：32:9、6:1 屏先生成 21:9 再左右补画，或整段走实拍与图形，不按 16:9 中心构图裁后拉伸；标识位置与字号写成常量；数字与标语不交给模型生成 |
-| S5 | [画布与交付](../../methods/canvasAndDelivery.md) 三、五 | 实拍与图形分开做，后期交替；四件套 + 音轨一次交齐 |
-| S6 | [声音](../../methods/sound.md) 九 | 音量按现场扩声校，不按耳机校 |
+| S1 | [Script and narration](../../methods/scriptsAndNarration.md) 2, 5, 7 | No storyboard table; write an on-site timeline: lights down at T+0, lettering out at T+3 s, into the end card, finish, host on stage |
+| S2–S3 | [Asset design](../../methods/assetDesign.md) 1 | Only the corner logo and theme lettering (vector, safe area laid out for the screen ratio); no character boards |
+| S4 | [Shot design](../../methods/shotDesign.md) 3; [Segmentation and assembly](../../methods/segmentationAndAssembly.md) 2; [Prompt writing](../../methods/promptWriting.md) 2 | Generation models usually cap the aspect ratio at 21:9: for 32:9 and 6:1 screens, generate at 21:9 and then extend left and right, or handle the whole segment in live action and graphics; do not compose for 16:9 centre and then crop and stretch; write logo position and type size as constants; do not hand numbers or slogans to the model |
+| S5 | [Canvas and delivery](../../methods/canvasAndDelivery.md) 3, 5 | Make live action and graphics separately and alternate them in post; deliver the four-version set + audio track together |
+| S6 | [Sound](../../methods/sound.md) 9 | Set levels against the venue's PA, not against headphones |
 
-本类目用不上：故事与剧作、表演与动作。
+Not used for this category: story and screenwriting, performance and movement.
 
-## 七、制作流程
+## 7. Production flow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 第一件事要屏体参数与流程表；没有参数不动手 | 屏体参数表 + 规格 |
-| S1 | 现场时间轴 | 时间轴 |
-| S2 | 实拍素材、年度数字、角标、音乐盘点；播放清单 | 素材表 + 播放清单 |
-| S3 | 角标与主题字 | 图形资产 |
-| S4 | 图形段与氛围补镜提示词 | 补镜清单 |
-| S5 | 按屏比例取景，实拍与图形交替拼接 | 长版 + 短版 |
-| S6 | 音乐、音效、按现场扩声校音量 | 混音 + 无音乐音轨 |
-| S7 | 五件齐；现场彩排实播一遍；两个介质各存一份 | 交付包 |
+| S0 | The first thing is the screen parameters and the run-of-show; do not start without parameters | Screen parameter sheet + specifications |
+| S1 | On-site timeline | Timeline |
+| S2 | Inventory live-action footage, annual numbers, corner logo and music; playback list | Asset table + playback list |
+| S3 | Corner logo and theme lettering | Graphic assets |
+| S4 | Prompts for graphic sections and atmosphere pickups | Pickup list |
+| S5 | Frame for the screen ratio and splice live action with graphics alternately | Long version + short version |
+| S6 | Music, sound effects, levels set against the venue PA | Mix + music-free audio track |
+| S7 | All five items present; rehearse one full playback on site; keep a copy on two media | Delivery package |
 
-彩排不是可选项：播不出来、声音只从笔记本出来、播完主持人话筒没切回来——这三种事故每年都在发生。
+Rehearsal is not optional: the file will not play, the sound comes only from the laptop, the host's microphone is not switched back after the film — these three accidents happen every year.
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 文件显示比例与屏体比例一致
-- [ ] 关键文字、标识都在安全区内，超宽画面单独排过版
-- [ ] 灯全暗时前 3 秒能看清主画面
-- [ ] 主片 3–6 分钟、短版 90–120 秒，两版都能独立看懂
-- [ ] 落版定格 2–3 秒，没有提前黑屏
-- [ ] 五件齐：长、短 × 带、去角标 + 无音乐音轨
-- [ ] 超宽画面没有硬拉，补画接缝看不出来
-- [ ] 每个数字有出处与签字人
-- [ ] 彩排实播过：满屏、音量合适、播完干净退出
+- [ ] The file's display ratio matches the screen's ratio
+- [ ] Key text and the logo are inside the safe area, and the ultra-wide frame has its own layout
+- [ ] The main image is legible in the first 3 seconds while the lights are fully down
+- [ ] Main film 3–6 minutes, short version 90–120 seconds, and both are understandable on their own
+- [ ] The end card holds for 2–3 seconds with no early blackout
+- [ ] All five items present: long and short × with and without corner logo + the music-free audio track
+- [ ] The ultra-wide frame is not hard-stretched, and the seams of extended areas are invisible
+- [ ] Every number has a source and a signatory
+- [ ] Rehearsed live once: fills the screen, levels right, clean exit after playback
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 人和字被拉变形 | 拿 16:9 拉伸铺满 | 按屏的真实比例重排 |
-| 文字贴边 | 套了 16:9 安全区 | 按超宽重定安全区，落版单独摆 |
-| 开头 30 秒只有 logo 动画 | 标识放错位置 | 前 15 秒内出现一个"事"，标识放落版 |
-| 片子比流程长 | 没按流程反推片长 | 删段落，不删落版 |
-| 只交一个版本 | 没做版本矩阵 | 四件套一次交齐，加无音乐音轨 |
-| 正式开场时声音比彩排小 | 彩排时场内没人 | 满场会吸音，按满场留出音量余量，开场前再听一次 |
-| 落版后主持人没接上 | 时间轴没给主持人 | 时间轴写清"结束后几秒主持人开口"，交给主持与导播 |
+| People and text stretched out of shape | Stretched 16:9 to fill the screen | Lay it out again at the screen's real ratio |
+| Text hugging the edge | Applied a 16:9 safe area | Redefine the safe area for the ultra-wide frame and place the end card separately |
+| The first 30 seconds are only a logo animation | The logo is in the wrong place | Put a "thing" in the first 15 seconds and the logo on the end card |
+| The film is longer than the run-of-show | The length was not derived backwards from the schedule | Cut sections, not the end card |
+| Only one version delivered | No version matrix | Deliver the four-version set at once, plus the music-free audio track |
+| The sound is quieter at the real opening than in rehearsal | The venue was empty at rehearsal | A full house absorbs sound; allow level headroom for a full house and listen again before the opening |
+| The host does not pick up after the end card | The timeline gave the host nothing | Write "the host speaks N seconds after the end" in the timeline and give it to the host and the director |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写；屏体参数是示意。
+The example demonstrates usage only and is not a template; project content is written as it actually is; screen parameters are illustrative.
 
-- 需求："公司年会开场片，舞台是一块很宽的屏。"
-- 落值：屏体比例 6:1（甲方签字的参数表）；从灯暗到主持人开口 4 分钟；现场有导播，提前一天彩排。
+- Request: "an opening film for the company's annual meeting; the stage is a very wide screen."
+- Settled values: screen ratio 6:1 (client-signed parameter sheet); 4 minutes from lights down to the host speaking; a director on site and a rehearsal the day before.
 
-屏体参数表（S0 的产物）：
+Screen parameter sheet (S0 output):
 
-| 项 | 值 |
+| Item | Value |
 |---|---|
-| 物理尺寸 | 18 米 × 3 米 |
-| 像素 | 5760 × 960 |
-| 显示比例 | 6:1 |
-| 播放器 | 型号按场地方提供，提前一天测试 |
+| Physical size | 18 m × 3 m |
+| Pixels | 5760 × 960 |
+| Display ratio | 6:1 |
+| Player | Model provided by the venue; tested the day before |
 
-现场时间轴（S1 的产物）：
+On-site timeline (S1 output):
 
-| 时刻 | 发生什么 |
+| Time | What happens |
 |---|---|
-| T+0 | 灯全暗 |
-| T+0.3 秒 | 一记鼓声，画面亮起：一线工人推开厂房大门 |
-| T+5 秒 | 主题字出现 |
-| T+36 秒 | 讲事一：今年第一条全自动产线投产 |
-| T+108 秒 | 讲事二：一位质检员的一天 |
-| T+168 秒 | 抬升：全员合影快剪，音乐推到最响 |
-| T+238 秒 | 落版：主题字 + 标识，定格 |
-| T+240 秒 | 黑场，主持人话筒打开 |
+| T+0 | Lights fully down |
+| T+0.3 s | A drum hit, the picture comes up: a frontline worker pushes the factory gate open |
+| T+5 s | Theme lettering appears |
+| T+36 s | Story one: the first fully automated line went into production this year |
+| T+108 s | Story two: a day in the life of a quality inspector |
+| T+168 s | Lift: fast cuts of the whole staff group photo, music to its loudest |
+| T+238 s | End card: theme lettering + logo, held |
+| T+240 s | Black, the host's microphone opens |
 
-定调段的图形背景由生成完成：先按 21:9 生成，再左右补画到 6:1，标识和主题字后期合成。
+The graphic background of the tone-setting section is generated: generate at 21:9 first, then extend left and right to 6:1, and composite the logo and theme lettering in post.
 
-最容易错的一处：拿 16:9 素材直接拉宽铺满 6:1。人会被拉扁，必须按 6:1 重新取景或补画。
+The most common mistake: stretching 16:9 material straight to fill 6:1. People get flattened; you must reframe or extend for 6:1.

@@ -1,130 +1,130 @@
-# 招聘宣传片
+# Recruitment promo
 
-让人投简历：降低申请阻力，回答"我为什么要来这儿"。说服力来自可验证的细节，不来自"朝气蓬勃"。
+Make people send in a CV: lower the barrier to applying and answer "why should I come here". Persuasiveness comes from verifiable detail, not from "full of youthful energy".
 
-## 一、适用 / 不适用
+## 1. When it applies / when it does not
 
-- 适用：校园招聘片、社会招聘片、雇主品牌片、宣讲会开场片、招聘网站与朋友圈投放片。主片 90–180 秒，另出竖版切片与宣讲会版。
-- 不适用：讲公司整体实力 → `companyPromo.md`；讲某个岗位的职责与操作 → `educationalVideos/skillTutorial.md`；年会、活动纪录 → `documentariesAndEvents/`。
-- **一句话判据：看完的人知不知道"来了能得到什么、怎么投"？** 只知道"公司很好"，还不是招聘片。
+- Applies: campus recruitment films, experienced-hire films, employer brand films, career-fair opening films, films placed on job sites and social feeds. A 90–180 second main film, plus a vertical clip and a career-fair version.
+- Does not apply: talking about the company's overall strength → `companyPromo.md`; the duties and operation of a particular role → `educationalVideos/skillTutorial.md`; annual meetings and event records → `documentariesAndEvents/`.
+- **One-sentence test: after watching, does the viewer know "what I get by coming" and "how to apply"?** Knowing only "the company is good" is not yet a recruitment film.
 
-## 二、开工必问
+## 2. Must-ask questions before starting
 
-一次一个。
+One at a time.
 
-1. 招谁：校招、社招、技术、蓝领，还是管培？——决定他们最担心什么。
-2. 他们现在最担心哪一件：成长、项目意义、钱、稳定，还是城市与生活？——决定三条承诺。
-3. 有哪些真实员工可以出镜（不同年限、岗位、性别）？——决定人物覆盖面。
-4. 用在什么场合（宣讲会开场、双选会循环、线上切片）？——决定时长与版本。
+1. Who are you hiring: campus, experienced, technical, blue-collar, or management trainees? — Decides what they worry about most.
+2. What do they worry about most right now: growth, meaning of the project, money, stability, or the city and life? — Decides the three promises.
+3. Which real employees can appear on camera (different tenures, roles, genders)? — Decides the spread of people.
+4. Where will it be used (career-fair opening, job-fair loop, online clips)? — Decides duration and versions.
 
-答不上来落保守值：120 秒主片 + 3 条竖版切片 + 无声循环版，员工原话为主，说明可推翻。
+If you cannot get answers, fall back to conservative values: a 120-second main film + 3 vertical clips + a silent loop version, centred on employees' own words, and state that these can be overruled.
 
-## 三、规格
+## 3. Specifications
 
-| 项 | 出发值 | 备注 |
+| Item | Starting value | Note |
 |---|---|---|
-| 主片时长 | 90–180 秒 | 宣讲会开场版可到 3 分钟 |
-| 版本矩阵 | 1 条主片 + 2–3 条竖版切片（30–60 秒）+ 1 条无声循环版 | 切片一条只讲一件事：成长、项目或生活 |
-| 字幕 | 单行 ≤ 16 字；关键承诺上字幕 | 校招片多在手机上看 |
+| Main film duration | 90–180 s | The career-fair opening version can run to 3 minutes |
+| Version matrix | 1 main film + 2–3 vertical clips (30–60 s) + 1 silent loop version | One clip covers one thing: growth, project or life |
+| Subtitles | Single line ≤ 16 characters; key promises as subtitles | Campus films are mostly watched on phones |
 
-先定三条承诺，再定镜头。三条承诺写不出来，先去做员工访谈，别开工。
+Fix the three promises first, then the shots. If you cannot write the three promises, go and interview employees first; do not start.
 
-## 四、结构
+## 4. Structure
 
-120 秒主片：
+120-second main film:
 
-| 段落 | 时长 | 占比 | 这一段要完成什么 |
+| Section | Duration | Share | What this section must accomplish |
 |---|---|---|---|
-| 真话开场 | 0–5 秒 | 0–4.2% | 一个真实动作或一句员工原话（"我第一年做废了三版"） |
-| 谁在这里工作 | 5–20 秒 | 4.2–16.7% | 三张脸、三个岗位、三个年限，让人对号入座 |
-| 承诺一：成长 | 20–45 秒 | 16.7–37.5% | 一个具体成长路径：谁带的、多久、学会了什么 |
-| 承诺二：项目 | 45–70 秒 | 37.5–58.3% | 一个说得清的项目，以及他负责哪一块 |
-| 承诺三：生活 | 70–90 秒 | 58.3–75% | 通勤、食堂、宿舍、城市；给可核的细节 |
-| 加入路径 | 90–110 秒 | 75–91.7% | 流程几步、多久出结果、在哪投、什么时候截止 |
-| 收束 | 110–120 秒 | 91.7–100% | 一句可验证的承诺 + 投递入口 |
+| Truthful opening | 0–5 s | 0–4.2% | One real action or one employee line ("I wasted three drafts in my first year") |
+| Who works here | 5–20 s | 4.2–16.7% | Three faces, three roles, three tenures, so people can see themselves |
+| Promise one: growth | 20–45 s | 16.7–37.5% | One concrete growth path: who mentored, how long, what was learned |
+| Promise two: projects | 45–70 s | 37.5–58.3% | One project that can be explained clearly, and which part he owned |
+| Promise three: life | 70–90 s | 58.3–75% | Commute, canteen, dormitory, city; give checkable details |
+| How to join | 90–110 s | 75–91.7% | How many steps, how long to a result, where to apply, when the deadline is |
+| Close | 110–120 s | 91.7–100% | One verifiable promise + the application entry |
 
-切片（30–60 秒）：一条只留一条承诺 + 路径；竖版第一帧就要有人脸和一句真话。
+Clips (30–60 s): one promise + the path only; the first frame of the vertical version needs a face and one true line.
 
-三条硬约束：单条片出镜员工 ≤ 6 人；每个承诺后面跟一个可核细节（数字、地点、制度）；不出现"广阔平台""无限可能"这类无法验证的词。
+Three hard constraints: no more than 6 employees on camera in one film; every promise is followed by one checkable detail (a number, a place, a policy); no unverifiable words such as "broad platform" or "infinite possibilities".
 
-## 五、资产清单
+## 5. Asset list
 
-| 类型 | 数量 | 必须做板 | 说明 |
+| Type | Quantity | Must make a board | Note |
 |---|---|---|---|
-| 出镜员工 | 4–6 | 统一形象 | 真实员工；服装与工牌统一，不要全员西装 |
-| 工作场景 | 5–8 | 核心 3 个 | 工位、会议室、实验室、车间、食堂 |
-| 生活场景 | 2–3 | 否 | 通勤、宿舍、城市街景；真实优先 |
-| 物料 | 按需 | 否 | offer、工牌、培训手册；文字核对清楚 |
-| 数据 | 3–5 | 否 | 招聘人数、转正率、平均司龄、晋升周期；有出处 |
+| Employees on camera | 4–6 | Unified look | Real employees; consistent clothing and badges, not everyone in a suit |
+| Work scenes | 5–8 | 3 core ones | Workstations, meeting rooms, labs, workshops, canteen |
+| Life scenes | 2–3 | No | Commute, dormitory, city streets; real first |
+| Materials | As needed | No | Offer letters, badges, training handbooks; check the text carefully |
+| Data | 3–5 | No | Headcount, conversion rate, average tenure, promotion cycle; with sources |
 
-不用演员冒充员工，不用生成人脸替代出镜人。员工不愿出镜就拍手、工位、他做的东西。生成只做空镜、转场、城市氛围。
+Do not use actors posing as employees, and do not use generated faces in place of the people on camera. If employees do not want to appear, shoot hands, their workstations and what they make. Generation only makes insert shots, transitions and city atmosphere.
 
-## 六、方法论调用
+## 6. Method references
 
-以下文件都在 `references/methods/`。
+The following files are all in `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How it is used for this category |
 |---|---|---|
-| S1 | [脚本与口播](../../methods/scriptsAndNarration.md) 一至八 | 那一句话是"来这儿能得到什么"；从访谈原话里提炼三条承诺；采访给三个问题（你第一年最难的是什么、你现在负责什么、你会推荐朋友来吗） |
-| S2–S3 | [资产设计](../../methods/assetDesign.md) 一、二、四；[光与色](../../methods/lightingAndColor.md) 七 | 只给需要生成的空镜场景做板；办公室与车间是两种光，不硬统一调色 |
-| S4 | [镜头设计](../../methods/shotDesign.md) 一、二；[分段与装配](../../methods/segmentationAndAssembly.md) 二 | 只为空镜、转场写提示词；空镜拍工位上的东西（图纸、样品、便签），不拍抽象的手 |
-| S5 | [画布与交付](../../methods/canvasAndDelivery.md) 三 | 实拍为主线 |
-| S6 | [声音](../../methods/sound.md) 九；[脚本与口播](../../methods/scriptsAndNarration.md) 六 | 员工原声优先、保留停顿与口音，音乐压低；字幕承担承诺与路径 |
+| S1 | [Script and narration](../../methods/scriptsAndNarration.md) 1 to 8 | That one sentence is "what I get by coming here"; distil three promises from the interview quotes; give the interview three questions (what was hardest in your first year, what are you responsible for now, would you recommend a friend) |
+| S2–S3 | [Asset design](../../methods/assetDesign.md) 1, 2, 4; [Light and colour](../../methods/lightingAndColor.md) 7 | Make boards only for insert-shot scenes that need generation; the office and the workshop are two kinds of light, and they must not be forced into one grade |
+| S4 | [Shot design](../../methods/shotDesign.md) 1, 2; [Segmentation and assembly](../../methods/segmentationAndAssembly.md) 2 | Write prompts only for insert shots and transitions; insert shots film things on the workstation (drawings, samples, sticky notes), not abstract hands |
+| S5 | [Canvas and delivery](../../methods/canvasAndDelivery.md) 3 | Live action is the main line |
+| S6 | [Sound](../../methods/sound.md) 9; [Script and narration](../../methods/scriptsAndNarration.md) 6 | Employees' original voices first, keeping pauses and accents, with music low; subtitles carry the promises and the path |
 
-本类目用不上：故事与剧作、表演与动作。
+Not used for this category: story and screenwriting, performance and movement.
 
-## 七、制作流程
+## 7. Production flow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 定招聘对象与时长版本 | 规格表 + 版本表 |
-| S1 | 3–5 个员工访谈 → 三条承诺 → 脚本 | 承诺表 + 访谈记录 + 脚本 |
-| S2 | 盘点可出镜员工与场景 | 资产表 |
-| S3 | 需生成的空镜场景做板 | 已采用资产 |
-| S4 | 采访提纲 + 空镜提示词；不写员工台词 | 提纲 + 分镜 |
-| S5 | 实拍为主线，生成补空镜与城市转场 | 素材库 + 粗剪 |
-| S6 | 原声、音乐、字幕 | 混音母版 |
-| S7 | 各版本按第八节验收；HR 核对口径 | 主片 + 切片 + 无声版 |
+| S0 | Fix the hiring audience, duration and versions | Specification sheet + version table |
+| S1 | 3–5 employee interviews → three promises → script | Promise table + interview notes + script |
+| S2 | Inventory employees who can appear and the scenes | Asset table |
+| S3 | Make boards for insert-shot scenes that need generation | Adopted assets |
+| S4 | Interview outline + insert shot prompts; no scripted employee lines | Outline + storyboard |
+| S5 | Live action as the main line, with generation filling insert shots and city transitions | Material library + rough cut |
+| S6 | Original sound, music, subtitles | Mix master |
+| S7 | Accept each version per section 8; HR checks the wording | Main film + clips + silent version |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 5 秒内出现真实员工与一句真话，没有航拍开场
-- [ ] 三条承诺各有一个可核细节
-- [ ] 出镜员工是真实员工，姓名岗位核对无误
-- [ ] 薪资、转正率、晋升周期有出处
-- [ ] 加入路径清楚：几步、多久、在哪投、截止时间
-- [ ] 静音看一遍，承诺与路径都在字幕上
-- [ ] 竖版单独构图，人脸不被裁
-- [ ] 片尾有可扫的投递入口
+- [ ] A real employee and one true line within 5 seconds, with no drone opening
+- [ ] Each of the three promises has one checkable detail
+- [ ] The employees on camera are real employees, with names and roles checked
+- [ ] Salary, conversion rate and promotion cycle have sources
+- [ ] The path to join is clear: how many steps, how long, where to apply, the deadline
+- [ ] Watched muted once, the promises and the path are both in the subtitles
+- [ ] The vertical version is composed separately and faces are not cropped
+- [ ] The end of the film has a scannable application entry
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 全是航拍、笑脸、跑步 | 按企业片套路拍 | 换成员工原话与工位细节，第一帧就有人 |
-| 领导讲话占一半 | 把招聘片当内部汇报 | 领导最多一句 |
-| 只讲情怀不讲路径 | 忘了观众要投简历 | 最后 20 秒补"几步、多久、在哪投" |
-| 承诺过度 | 没和 HR 对口径 | 改成制度能支持的表述 |
-| 片子好看但没人投 | 没有行动入口 | 片尾加二维码、网址、截止日期 |
-| 三条竖版切片讲同一件事 | 切片没分工 | 成长、项目、生活各一条 |
-| 受访者都说"氛围很好" | 问题问的是感想 | 改问"今年哪一件事让你觉得值得" |
+| All drone shots, smiles and running | Shot to the corporate-video formula | Switch to employees' own words and workstation details; a person in the first frame |
+| The leader's speech takes half the film | Treating a recruitment film as an internal report | The leader gets at most one line |
+| Only sentiment, no path | Forgot that the viewer needs to apply | Add "how many steps, how long, where to apply" in the last 20 seconds |
+| Promises are excessive | Wording not checked with HR | Rewrite to what policy can support |
+| The film looks good but nobody applies | No action entry | Add a QR code, URL and deadline at the end |
+| All three vertical clips tell the same thing | Clips were not divided by job | One each for growth, projects and life |
+| Every interviewee says "the atmosphere is great" | The questions asked for impressions | Ask instead "what happened this year that made it worth it" |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写；表里的数字是示意，实际以 HR 书面确认为准。
+The example demonstrates usage only and is not a template; project content is written as it actually is; the numbers in the table are illustrative and the written confirmation from HR is authoritative.
 
-- 需求："我们是做工业机器人的，今年校招想做个片子，宣讲会开场放。"
-- 落值：120 秒主片 + 3 条竖版切片 + 无声循环版；招机械与电气专业应届生；他们最担心"进去只是打杂"。
-- 一句话：看完知道"来了三个月就能自己调一条产线，投递截止 10 月 31 日"。
+- Request: "We make industrial robots and want a film for this year's campus recruitment, to open the career fair."
+- Settled values: a 120-second main film + 3 vertical clips + a silent loop version; hiring fresh graduates in mechanical and electrical engineering; what they worry about most is "going in and only doing odd jobs".
+- One sentence: after watching, they know "three months in, I can commission a production line myself, and applications close on 31 October".
 
-承诺表（从 4 个员工访谈里提炼）：
+Promise table (distilled from 4 employee interviews):
 
-| 承诺 | 员工原话 | 可核细节 | 出处 |
+| Promise | Employee's own words | Checkable detail | Source |
 |---|---|---|---|
-| 成长 | "第一个月师傅就把示教器交给我了。" | 新人配带教师傅，三个月独立调线 | 培训制度文件 |
-| 项目 | "我第一年调的焊接线，现在在电池厂跑。" | 新人参与的真实项目 | 项目部确认 |
-| 生活 | "宿舍到车间骑车十分钟。" | 园区宿舍两人间、通勤班车 | 行政部确认 |
+| Growth | "In my first month my mentor handed me the teach pendant." | New hires get a mentor and commission a line independently in three months | Training policy document |
+| Projects | "The welding line I commissioned in my first year is now running in a battery plant." | Real projects new hires take part in | Confirmed by the project department |
+| Life | "It's a ten-minute bike ride from the dormitory to the workshop." | Two-person rooms in the campus dormitory, commuter shuttle | Confirmed by administration |
 
-开场 0–5 秒用第二句原话配他站在那条焊接线前；加入路径段（90–110 秒）写清：网申 → 笔试 → 两轮面试，约三周出结果，投递入口与截止日期上字幕。
+Use the second quote with him standing in front of that welding line in the opening 0–5 seconds; the how-to-join section (90–110 s) states clearly: online application → written test → two interview rounds, about three weeks to a result, with the application entry and deadline in subtitles.
 
-最容易错的一处：员工不愿出镜就生成几个"员工"。不愿出镜就拍他的手、工位和他调过的那条线。
+The most common mistake: generating a few "employees" when real employees do not want to appear. If they do not want to appear, shoot their hands, their workstations and the line they commissioned.
