@@ -1,43 +1,76 @@
+use std::collections::{HashMap, VecDeque};
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::base::{Scrollbar, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list};
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::label::Label;
-use gpui_kit::component::menu::DropdownMenu;
-use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{Icon, Selectable, Sizable, WindowExt};
+use gpui_kit::component::menu::{DropdownMenu, PopupMenu};
+use gpui_kit::component::{Disableable, Icon, Sizable, Size as ControlSize, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 use theme::{AppTheme, TypographyRole};
 
-use crate::design::check_menu_item;
-use crate::design::{
-    action_button, clickable, closable_dialog, dialog_footer, dialog_style, dialog_width,
-    icon_button, input_style, menu_item, typography,
+use crate::canvas::node_card::{ThumbnailCache, ThumbnailKey};
+use crate::design::dialog::{
+    AppDialog, AppDialogWindowExt, DialogActions, DialogSize, DialogVariant,
 };
-use crate::home::new_project::{pick_and_open_project, show_new_project_dialog};
-use crate::i18n::localize_count;
+use crate::design::icons::{Concept, concept};
+use crate::design::{
+    AppMenu, AppMenuItem, CoverArt, EmptyState, EmptyStateVariant, FeatureRow, Field, FilterBar,
+    InlineAlert, InteractiveSurface, Row, SearchField, SectionHeader, SegmentedControl,
+    SegmentedItem, StatusBadge, StatusTone, Surface, action_button, typography,
+};
+use crate::format::{self, integer};
+use crate::home::new_project::{
+    FolderPick, pick_and_open_project, pick_folder, show_new_project_dialog,
+};
+use crate::layout::{HeightClass, WindowClass};
 use crate::shell::root::{Navigate, Route};
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 
-const PAGE_SIZE: usize = 12;
 const GRID_VIEW: &str = "grid";
-const LIST_VIEW: &str = "list";
-const PAGE_SIDE_INSET: f32 = 328.0;
-const PAGE_MAX_WIDTH: f32 = 1000.0;
-const GRID_CARD_MIN_WIDTH: f32 = 262.0;
-const GRID_GAP: f32 = 12.0;
-const CANVAS_COLUMN_MIN_WIDTH: f32 = 520.0;
-const LAST_OPENED_COLUMN_MIN_WIDTH: f32 = 680.0;
+const MAX_IN_FLIGHT_DETAILS: usize = 4;
+const MAX_FEATURE_RESULTS: usize = 5;
+const THUMBNAIL_BUCKET_PX: f32 = 64.0;
+const THUMBNAIL_CACHE_BYTES: usize = 64 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProjectSort {
     LastOpened,
     Name,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProjectFilter {
+    All,
+    Current,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProjectViewMode {
+    Grid,
+    List,
+}
+
+impl ProjectViewMode {
+    fn from_preference(value: &str) -> Self {
+        if value == GRID_VIEW {
+            Self::Grid
+        } else {
+            Self::List
+        }
+    }
+
+    fn preference(self) -> &'static str {
+        match self {
+            Self::Grid => GRID_VIEW,
+            Self::List => "list",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,6 +90,47 @@ pub(crate) enum ProjectDetails {
     Unavailable,
 }
 
+pub struct ProjectsView {
+    app_state: Entity<AppState>,
+    prefs: Entity<UiPreferences>,
+    search: Entity<InputState>,
+    sort: ProjectSort,
+    filter: ProjectFilter,
+    query: String,
+    arranged: Vec<usize>,
+    total: usize,
+    details: HashMap<PathBuf, ProjectDetails>,
+    thumbnails: Entity<ThumbnailCache>,
+    grid_scroll: VirtualListScrollHandle,
+    list_scroll: VirtualListScrollHandle,
+    focus: FocusHandle,
+    pending_details: VecDeque<PathBuf>,
+    in_flight_details: usize,
+    details_scheduled: bool,
+    registry_generation: u64,
+    open_menu: Option<PathBuf>,
+    initial_registry: InitialRegistry,
+    saw_registry_event: bool,
+    _new_project_dialog: Option<Subscription>,
+    _subscriptions: Vec<Subscription>,
+}
+
+enum InitialRegistry {
+    Pending,
+    Loaded(Vec<app::ProjectSummary>),
+    Failed,
+    Resolved,
+}
+
+impl InitialRegistry {
+    fn projects(&self) -> &[app::ProjectSummary] {
+        match self {
+            Self::Loaded(projects) => projects,
+            Self::Pending | Self::Failed | Self::Resolved => &[],
+        }
+    }
+}
+
 pub fn arranged_project_indices<'a>(
     projects: impl IntoIterator<Item = (&'a str, &'a Path)>,
     query: &str,
@@ -66,11 +140,7 @@ pub fn arranged_project_indices<'a>(
     let mut matches = projects
         .into_iter()
         .enumerate()
-        .filter(|(_, (name, directory))| {
-            query.is_empty()
-                || name.to_lowercase().contains(&query)
-                || directory.to_string_lossy().to_lowercase().contains(&query)
-        })
+        .filter(|(_, (name, directory))| matches_query(name, directory, &query))
         .map(|(index, (name, _))| (index, name.to_lowercase()))
         .collect::<Vec<_>>();
     match sort {
@@ -80,17 +150,133 @@ pub fn arranged_project_indices<'a>(
     matches.into_iter().map(|(index, _)| index).collect()
 }
 
-pub struct ProjectsView {
-    app_state: Entity<AppState>,
-    prefs: Entity<UiPreferences>,
-    search: Entity<InputState>,
+fn matches_query(name: &str, directory: &Path, query: &str) -> bool {
+    query.is_empty()
+        || name.to_lowercase().contains(query)
+        || directory.to_string_lossy().to_lowercase().contains(query)
+}
+
+pub(crate) fn visible_project_indices<'a>(
+    projects: impl IntoIterator<Item = (&'a str, &'a Path)>,
+    query: &str,
+    filter: ProjectFilter,
+    current: Option<&Path>,
+) -> Vec<usize> {
+    let query = query.trim().to_lowercase();
+    projects
+        .into_iter()
+        .enumerate()
+        .filter(|(_, (name, directory))| {
+            matches_query(name, directory, &query)
+                && match filter {
+                    ProjectFilter::All => true,
+                    ProjectFilter::Current => current == Some(*directory),
+                }
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
+fn sort_project_indices(
+    projects: &[app::ProjectSummary],
+    mut indices: Vec<usize>,
     sort: ProjectSort,
-    page: usize,
-    arranged: Vec<usize>,
-    details: HashMap<PathBuf, ProjectDetails>,
-    content_width: Pixels,
-    new_project_dialog: Option<Subscription>,
-    _subscriptions: Vec<Subscription>,
+) -> Vec<usize> {
+    if sort == ProjectSort::Name {
+        indices.sort_by_key(|index| {
+            projects
+                .get(*index)
+                .map(|project| project.name().to_lowercase())
+                .unwrap_or_default()
+        });
+    }
+    indices
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct FeatureConditions {
+    pub grid: bool,
+    pub query_empty: bool,
+    pub all_projects: bool,
+    pub recent_sort: bool,
+    pub regular_window: bool,
+    pub wide_enough: bool,
+}
+
+pub(crate) fn feature_active(conditions: FeatureConditions) -> bool {
+    conditions.grid
+        && conditions.query_empty
+        && conditions.all_projects
+        && conditions.recent_sort
+        && conditions.regular_window
+        && conditions.wide_enough
+}
+
+pub(crate) fn feature_groups(
+    indices: &[usize],
+    enabled: bool,
+) -> (Option<usize>, &[usize], &[usize]) {
+    if enabled && !indices.is_empty() {
+        let consumed = indices.len().min(MAX_FEATURE_RESULTS);
+        (
+            Some(indices[0]),
+            &indices[1..consumed],
+            &indices[consumed..],
+        )
+    } else {
+        (None, &[], indices)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum GridEntry {
+    Feature { feature: usize, peers: Vec<usize> },
+    Row(Vec<usize>),
+}
+
+#[cfg(test)]
+pub(crate) fn virtual_rows(indices: &[usize], enabled: bool, columns: usize) -> Vec<Vec<usize>> {
+    let (feature, peers, remaining) = feature_groups(indices, enabled);
+    let mut rows = Vec::new();
+    if let Some(feature) = feature {
+        let mut row = Vec::with_capacity(peers.len() + 1);
+        row.push(feature);
+        row.extend_from_slice(peers);
+        rows.push(row);
+    }
+    rows.extend(remaining.chunks(columns.max(1)).map(<[usize]>::to_vec));
+    rows
+}
+
+fn grid_entries(indices: &[usize], enabled: bool, columns: usize) -> Vec<GridEntry> {
+    let (feature, peers, _) = feature_groups(indices, enabled);
+    let mut entries = Vec::new();
+    if let Some(feature) = feature {
+        entries.push(GridEntry::Feature {
+            feature,
+            peers: peers.to_vec(),
+        });
+    }
+    let (_, _, remaining) = feature_groups(indices, enabled);
+    entries.extend(
+        remaining
+            .chunks(columns.max(1))
+            .map(|chunk| GridEntry::Row(chunk.to_vec())),
+    );
+    entries
+}
+
+pub(crate) fn rename_stem_selection(name: &str) -> Range<usize> {
+    let path = Path::new(name);
+    match (path.file_stem(), path.extension()) {
+        (Some(stem), Some(_)) => 0..stem.len(),
+        _ => 0..name.len(),
+    }
+}
+
+fn rename_save_enabled(name: &str, original: &str, submitting: bool) -> bool {
+    let trimmed = name.trim();
+    !submitting && !trimmed.is_empty() && trimmed != original.trim()
 }
 
 impl ProjectsView {
@@ -103,27 +289,38 @@ impl ProjectsView {
         let search = cx.new(|cx| {
             InputState::new(window, cx).placeholder(t!("projects.search.placeholder").into_owned())
         });
-        let bounds_subscription =
-            cx.observe_window_bounds(window, |this, window, cx| this.update_layout(window, cx));
+        let thumbnails = cx.new(|_| ThumbnailCache::new(THUMBNAIL_CACHE_BYTES));
+        let initial_registry = if app_state.read(cx).projects().is_empty() {
+            InitialRegistry::Pending
+        } else {
+            InitialRegistry::Resolved
+        };
         let subscriptions = vec![
-            bounds_subscription,
-            cx.subscribe_in(&search, window, |this, _, event, _, cx| match event {
-                InputEvent::Change => {
-                    this.page = 0;
+            cx.subscribe_in(&search, window, |this, _, event, _, cx| {
+                if let InputEvent::Change = event {
+                    this.reset_offsets();
                     this.rearrange(cx);
                 }
-                InputEvent::PressEnter { .. } | InputEvent::Focus | InputEvent::Blur => {}
             }),
             cx.subscribe(
                 &app_state,
                 |this, _, event: &AppStateEvent, cx| match event {
                     AppStateEvent::ProjectsListChanged => {
-                        this.details.clear();
-                        this.rearrange(cx);
+                        this.saw_registry_event = true;
+                        this.invalidate(cx);
                     }
-                    AppStateEvent::ProjectChanged => cx.notify(),
-                    AppStateEvent::SnapshotReplaced
-                    | AppStateEvent::CanvasChanged { .. }
+                    AppStateEvent::SnapshotReplaced => {
+                        this.saw_registry_event = true;
+                        this.invalidate(cx);
+                    }
+                    AppStateEvent::ProjectChanged => {
+                        if this.filter == ProjectFilter::Current {
+                            this.rearrange(cx);
+                        } else {
+                            cx.notify();
+                        }
+                    }
+                    AppStateEvent::CanvasChanged { .. }
                     | AppStateEvent::CanvasSaveStateChanged { .. }
                     | AppStateEvent::DocumentChanged
                     | AppStateEvent::NodeRunBatchUpdated { .. }
@@ -136,103 +333,225 @@ impl ProjectsView {
                     | AppStateEvent::UpdateChanged => {}
                 },
             ),
+            cx.observe(&thumbnails, |_, _, cx| cx.notify()),
         ];
         let mut view = Self {
             app_state,
             prefs,
             search,
             sort: ProjectSort::LastOpened,
-            page: 0,
+            filter: ProjectFilter::All,
+            query: String::new(),
             arranged: Vec::new(),
+            total: 0,
             details: HashMap::new(),
-            content_width: px(0.),
-            new_project_dialog: None,
+            thumbnails,
+            grid_scroll: VirtualListScrollHandle::new(),
+            list_scroll: VirtualListScrollHandle::new(),
+            focus: cx.focus_handle(),
+            pending_details: VecDeque::new(),
+            in_flight_details: 0,
+            details_scheduled: false,
+            registry_generation: 0,
+            open_menu: None,
+            initial_registry,
+            saw_registry_event: false,
+            _new_project_dialog: None,
             _subscriptions: subscriptions,
         };
-        view.update_layout(window, cx);
+        if matches!(&view.initial_registry, InitialRegistry::Pending) {
+            view.start_initial_read(cx);
+        }
         view.rearrange(cx);
         view
     }
 
-    fn update_layout(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let content_width =
-            (window.viewport_size().width - px(PAGE_SIDE_INSET)).clamp(px(0.), px(PAGE_MAX_WIDTH));
-        if self.content_width != content_width {
-            self.content_width = content_width;
-            cx.notify();
+    fn start_initial_read(&mut self, cx: &mut Context<Self>) {
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.spawn(async move |this, cx| {
+            let result = handle.list_projects().await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |view, cx| {
+                    if view.saw_registry_event {
+                        return;
+                    }
+                    view.initial_registry = match result {
+                        Ok(projects) => InitialRegistry::Loaded(projects),
+                        Err(error) => {
+                            logging::warn!(code = %error.code(), "project list read failed");
+                            InitialRegistry::Failed
+                        }
+                    };
+                    view.rearrange(cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn registry_projects<'a>(&'a self, state: &'a AppState) -> &'a [app::ProjectSummary] {
+        if self.saw_registry_event || matches!(&self.initial_registry, InitialRegistry::Resolved) {
+            state.projects()
+        } else {
+            self.initial_registry.projects()
         }
     }
 
-    fn grid_columns(&self) -> usize {
-        let width = f32::from(self.content_width);
-        (((width + GRID_GAP) / (GRID_CARD_MIN_WIDTH + GRID_GAP)).floor() as usize).clamp(1, 4)
-    }
-
-    fn shows_canvases_column(&self) -> bool {
-        self.content_width >= px(CANVAS_COLUMN_MIN_WIDTH)
-    }
-
-    fn shows_last_opened_column(&self) -> bool {
-        self.content_width >= px(LAST_OPENED_COLUMN_MIN_WIDTH)
-    }
-
-    fn page_count(&self) -> usize {
-        self.arranged.len().div_ceil(PAGE_SIZE).max(1)
+    fn has_registry_data(&self, cx: &App) -> bool {
+        if self.saw_registry_event || matches!(&self.initial_registry, InitialRegistry::Resolved) {
+            !self.app_state.read(cx).projects().is_empty()
+        } else {
+            !self.initial_registry.projects().is_empty()
+        }
     }
 
     fn rearrange(&mut self, cx: &mut Context<Self>) {
-        let query = self.search.read(cx).value().to_string();
-        self.arranged = arranged_project_indices(
-            self.app_state
-                .read(cx)
-                .projects()
+        let query = self.search.read(cx).value().trim().to_string();
+        let current = self
+            .app_state
+            .read(cx)
+            .project()
+            .map(|project| project.directory().to_path_buf());
+        let filter = self.filter;
+        let sort = self.sort;
+        let (arranged, total) = {
+            let state = self.app_state.read(cx);
+            let projects = self.registry_projects(&state);
+            let visible = visible_project_indices(
+                projects
+                    .iter()
+                    .map(|project| (project.name(), project.directory())),
+                &query,
+                filter,
+                current.as_deref(),
+            );
+            (
+                sort_project_indices(projects, visible, sort),
+                projects.len(),
+            )
+        };
+        self.query = query.trim().to_lowercase();
+        self.arranged = arranged;
+        self.total = total;
+        cx.notify();
+    }
+
+    fn total_count(&self) -> usize {
+        self.total
+    }
+
+    fn invalidate(&mut self, cx: &mut Context<Self>) {
+        self.details.clear();
+        self.pending_details.clear();
+        self.in_flight_details = 0;
+        self.registry_generation = self.registry_generation.wrapping_add(1);
+        self.rearrange(cx);
+    }
+
+    fn reset_offsets(&mut self) {
+        let origin = point(Pixels::ZERO, Pixels::ZERO);
+        self.grid_scroll.set_offset(origin);
+        self.list_scroll.set_offset(origin);
+    }
+
+    fn set_filter(&mut self, filter: ProjectFilter, cx: &mut Context<Self>) {
+        if self.filter != filter {
+            self.filter = filter;
+            self.reset_offsets();
+            self.rearrange(cx);
+        }
+    }
+
+    fn set_sort(&mut self, sort: ProjectSort, cx: &mut Context<Self>) {
+        if self.sort != sort {
+            self.sort = sort;
+            self.reset_offsets();
+            self.rearrange(cx);
+        }
+    }
+
+    fn clear_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter = ProjectFilter::All;
+        self.search
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.reset_offsets();
+        self.rearrange(cx);
+    }
+
+    fn is_filtering(&self) -> bool {
+        !self.query.is_empty() || self.filter != ProjectFilter::All
+    }
+
+    fn detail_for(&self, directory: &Path) -> Option<&ProjectDetails> {
+        self.details.get(directory)
+    }
+
+    fn ensure_detail(&mut self, directory: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if self.details.contains_key(directory)
+            || self
+                .pending_details
                 .iter()
-                .map(|project| (project.name(), project.directory())),
-            &query,
-            self.sort,
-        );
-        self.page = self.page.min(self.page_count() - 1);
-        self.load_page_details(cx);
-        cx.notify();
+                .any(|pending| pending.as_path() == directory)
+        {
+            return;
+        }
+        self.pending_details.push_back(directory.to_path_buf());
+        if self.details_scheduled {
+            return;
+        }
+        self.details_scheduled = true;
+        let view = cx.weak_entity();
+        window.defer(cx, move |window, cx| {
+            if let Some(view) = view.upgrade() {
+                view.update(cx, |view, cx| view.pump_details(window, cx));
+            }
+        });
     }
 
-    fn set_page(&mut self, page: usize, cx: &mut Context<Self>) {
-        self.page = page.min(self.page_count() - 1);
-        self.load_page_details(cx);
-        cx.notify();
-    }
-
-    fn page_projects(&self, cx: &App) -> Vec<app::ProjectSummary> {
-        let projects = self.app_state.read(cx).projects();
-        self.arranged
-            .iter()
-            .skip(self.page * PAGE_SIZE)
-            .take(PAGE_SIZE)
-            .filter_map(|index| projects.get(*index).cloned())
-            .collect()
-    }
-
-    fn load_page_details(&mut self, cx: &mut Context<Self>) {
+    fn pump_details(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.details_scheduled = false;
         let handle = self.app_state.read(cx).handle().clone();
-        for project in self.page_projects(cx) {
-            let directory = project.directory().to_path_buf();
+        while self.in_flight_details < MAX_IN_FLIGHT_DETAILS {
+            let Some(directory) = self.pending_details.pop_front() else {
+                break;
+            };
             if self.details.contains_key(&directory) {
                 continue;
             }
             self.details
                 .insert(directory.clone(), ProjectDetails::Loading);
-            let handle = handle.clone();
-            cx.spawn(async move |this, cx| {
+            self.in_flight_details += 1;
+            let generation = self.registry_generation;
+            cx.spawn_in(window, async move |this, cx| {
                 let details = load_project_details(&handle, &directory).await;
-                if let Some(this) = this.upgrade() {
-                    this.update(cx, |view, cx| {
-                        view.details.insert(directory, details);
-                        cx.notify();
-                    });
+                if let Some(this) = this.upgrade()
+                    && let Err(error) = this.update_in(cx, |view, window, cx| {
+                        view.in_flight_details = view.in_flight_details.saturating_sub(1);
+                        if view.registry_generation == generation {
+                            view.details.insert(directory, details);
+                            cx.notify();
+                        }
+                        view.pump_details(window, cx);
+                    })
+                {
+                    logging::warn!(reason = %error, "project detail update failed");
                 }
             })
             .detach();
         }
+    }
+
+    fn project_at(&self, index: usize, cx: &App) -> Option<app::ProjectSummary> {
+        let state = self.app_state.read(cx);
+        let projects = self.registry_projects(&state);
+        projects.get(index).cloned()
+    }
+
+    fn is_current(&self, project: &app::ProjectSummary, cx: &App) -> bool {
+        self.app_state
+            .read(cx)
+            .project()
+            .is_some_and(|current| current.directory() == project.directory())
     }
 
     fn run_action(
@@ -248,7 +567,7 @@ impl ProjectsView {
             ProjectAction::Export => self.export_project(project, cx),
             ProjectAction::Reveal => self.reveal_project(project, cx),
             ProjectAction::Relocate => self.relocate_project(project, cx),
-            ProjectAction::Remove => self.forget_project(project, cx),
+            ProjectAction::Remove => self.confirm_remove(project, window, cx),
         }
     }
 
@@ -273,11 +592,12 @@ impl ProjectsView {
     fn relocate_project(&mut self, project: app::ProjectSummary, cx: &mut Context<Self>) {
         let handle = self.app_state.read(cx).handle().clone();
         let previous = project.directory().to_path_buf();
+        let prompt = t!("projects.action.relocate").into_owned();
         cx.spawn(async move |this, cx| {
-            let Some(folder) = rfd::AsyncFileDialog::new().pick_folder().await else {
+            let Some(folder) = pick_directory(prompt, cx).await else {
                 return;
             };
-            let location = app::ProjectLocation::new(folder.path().to_path_buf());
+            let location = app::ProjectLocation::new(folder);
             match handle.relocate_project(&previous, location).await {
                 Ok(_) => {
                     if let Some(this) = this.upgrade() {
@@ -349,96 +669,153 @@ impl ProjectsView {
         .detach();
     }
 
+    fn confirm_remove(
+        &mut self,
+        project: app::ProjectSummary,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let view = cx.weak_entity();
+        let name: SharedString = project.name().to_owned().into();
+        let title = t!("projects.remove.title", name = name.clone()).into_owned();
+        let body = t!("projects.remove.body").into_owned();
+        let confirm = t!("projects.remove.confirm").into_owned();
+        let cancel = t!("shell.action.cancel").into_owned();
+        let captured = project.clone();
+        window.open_app_dialog(cx, move |_, _| {
+            let view = view.clone();
+            let project = captured.clone();
+            AppDialog::new("projects-remove")
+                .variant(DialogVariant::Destructive)
+                .size(DialogSize::Small)
+                .title(title.clone())
+                .subtitle(body.clone())
+                .actions(
+                    DialogActions::new()
+                        .cancel(cancel.clone())
+                        .primary(confirm.clone()),
+                )
+                .on_confirm(move |_, _, cx| {
+                    if let Some(view) = view.upgrade() {
+                        view.update(cx, |view, cx| {
+                            view.forget_project(project.clone(), cx);
+                        });
+                    }
+                    true
+                })
+        });
+    }
+
     fn start_rename(
         &mut self,
         project: app::ProjectSummary,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let input =
-            cx.new(|cx| InputState::new(window, cx).default_value(project.name().to_owned()));
-        let name_missing = cx.new(|_| false);
+        let name = project.name().to_owned();
+        let selection = rename_stem_selection(&name);
+        let input = cx.new(|cx| {
+            let mut input = InputState::new(window, cx).default_value(name.clone());
+            input.set_selected_range(selection.clone(), cx);
+            input
+        });
+        let rename = cx.new(|_| RenameState {
+            input,
+            error: None,
+            submitting: false,
+        });
+        window.defer(cx, {
+            let rename = rename.clone();
+            move |window, cx| {
+                let handle = rename.read(cx).input.read(cx).focus_handle(cx);
+                window.focus(&handle, cx);
+            }
+        });
         let directory = project.directory().to_path_buf();
+        let original = project.name().to_owned();
         let handle = self.app_state.read(cx).handle().clone();
-        let size = cx.global::<AppTheme>().style.default_size;
-        window.open_dialog(cx, move |dialog, window, cx| {
-            let input = input.clone();
-            let name_missing = name_missing.clone();
-            let directory = directory.clone();
-            let handle = handle.clone();
-            let width = dialog_width(px(360.), window);
-            let focused = input.read(cx).focus_handle(cx).is_focused(window);
-            let invalid = *name_missing.read(cx);
-            closable_dialog(
-                dialog_style(dialog, width, cx)
-                    .title(t!("projects.rename.title").into_owned())
-                    .child(
-                        v_flex()
-                            .gap_1()
-                            .child(input_style(
-                                Input::new(&input),
-                                size,
-                                true,
-                                focused,
-                                invalid,
-                                cx,
-                            ))
-                            .when(invalid, |field| {
-                                field.child(
-                                    typography(
-                                        Label::new(t!("projects.rename.empty")),
-                                        TypographyRole::Caption,
-                                        size,
-                                        cx,
-                                    )
-                                    .text_color(cx.global::<AppTheme>().colors.status.danger),
-                                )
-                            }),
-                    )
-                    .footer(dialog_footer(
-                        DialogFooter::new()
-                            .child(
-                                action_button("rename-cancel", true, cx)
-                                    .outline()
-                                    .label(t!("projects.rename.cancel"))
-                                    .on_click(|_, window, cx| window.close_dialog(cx)),
+        let region = self.focus.clone();
+        window.open_app_dialog(cx, move |_, cx| {
+            let can_save = {
+                let state = rename.read(cx);
+                let value = state.input.read(cx).value().to_string();
+                rename_save_enabled(&value, &original, state.submitting)
+            };
+            let state = rename.clone();
+            AppDialog::new("projects-rename")
+                .variant(DialogVariant::Form)
+                .size(DialogSize::Small)
+                .title(t!("projects.rename.title"))
+                .actions(
+                    DialogActions::new()
+                        .cancel(t!("shell.action.cancel"))
+                        .primary(t!("projects.rename.save"))
+                        .primary_disabled(!can_save),
+                )
+                .child(rename.clone())
+                .on_confirm({
+                    let rename = state.clone();
+                    let handle = handle.clone();
+                    let directory = directory.clone();
+                    let original = original.clone();
+                    let region = region.clone();
+                    move |_, window, cx| {
+                        let (name, allowed) = {
+                            let state = rename.read(cx);
+                            let value = state.input.read(cx).value().trim().to_owned();
+                            (
+                                value.clone(),
+                                rename_save_enabled(&value, &original, state.submitting),
                             )
-                            .child(
-                                action_button("rename-save", true, cx)
-                                    .primary()
-                                    .label(t!("projects.rename.save"))
-                                    .on_click(move |_, window, cx| {
-                                        let name = input.read(cx).value().trim().to_owned();
-                                        if name.is_empty() {
-                                            name_missing.update(cx, |missing, cx| {
-                                                *missing = true;
-                                                cx.notify();
+                        };
+                        if !allowed {
+                            return false;
+                        }
+                        rename.update(cx, |state, cx| {
+                            state.submitting = true;
+                            cx.notify();
+                        });
+                        let rename = rename.clone();
+                        let handle = handle.clone();
+                        let directory = directory.clone();
+                        let region = region.clone();
+                        cx.spawn_in(window, async move |this, cx| {
+                            let result = handle.rename_project(&directory, &name).await;
+                            if let Some(this) = this.upgrade()
+                                && let Err(error) = this.update_in(cx, |state, window, cx| {
+                                    state.submitting = false;
+                                    match result {
+                                        Ok(_) => {
+                                            cx.notify();
+                                            window.close_dialog(cx);
+                                            let region = region.clone();
+                                            window.defer(cx, move |window, cx| {
+                                                window.focus(&region, cx);
                                             });
-                                            window.refresh();
-                                            return;
                                         }
-                                        let handle = handle.clone();
-                                        let directory = directory.clone();
-                                        cx.spawn(async move |cx| {
-                                            if let Err(error) =
-                                                handle.rename_project(&directory, &name).await
-                                            {
-                                                cx.update(|cx| {
-                                                    ErrorCenter::report(
-                                                        "projects.rename",
-                                                        error,
-                                                        cx,
-                                                    )
-                                                });
-                                            }
-                                        })
-                                        .detach();
-                                        window.close_dialog(cx);
-                                    }),
-                            ),
-                        cx,
-                    )),
-            )
+                                        Err(error) => {
+                                            state.error = Some(error);
+                                            cx.notify();
+                                        }
+                                    }
+                                })
+                            {
+                                logging::warn!(reason = %error, "rename dialog update failed");
+                            }
+                        })
+                        .detach();
+                        false
+                    }
+                })
+                .on_cancel({
+                    let region = region.clone();
+                    move |_, window, cx| {
+                        let region = region.clone();
+                        window.defer(cx, move |window, cx| {
+                            window.focus(&region, cx);
+                        });
+                    }
+                })
         });
     }
 
@@ -456,7 +833,7 @@ impl ProjectsView {
 
     fn new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let dialog = show_new_project_dialog(None, self.app_state.clone(), window, cx);
-        self.new_project_dialog = Some(cx.subscribe(&dialog, |_, _, event: &Navigate, cx| {
+        self._new_project_dialog = Some(cx.subscribe(&dialog, |_, _, event: &Navigate, cx| {
             cx.emit(event.clone());
         }));
     }
@@ -468,260 +845,546 @@ impl ProjectsView {
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let view = cx.weak_entity();
-        let project = project.clone();
-        let label = t!("projects.card.more");
-        icon_button(
-            SharedString::from(format!("project-menu-{}", project.directory().display())),
-            Icon::new(IconName::Ellipsis),
-            label,
+        let label: SharedString = t!("projects.card.more").into_owned().into();
+        let remove_label: SharedString = t!("projects.action.remove").into_owned().into();
+        let remove_label = if is_current {
+            SharedString::from(format!(
+                "{remove_label} — {}",
+                t!("projects.remove.current_reason")
+            ))
+        } else {
+            remove_label
+        };
+        let missing = matches_missing(self.detail_for(project.directory()));
+        let directory = project.directory().to_path_buf();
+        let set_open = {
+            let view = view.clone();
+            let directory = directory.clone();
+            move |open: &bool, _, cx: &mut App| {
+                if let Some(view) = view.upgrade() {
+                    view.update(cx, |view, cx| {
+                        view.open_menu = open.then(|| directory.clone());
+                        cx.notify();
+                    });
+                }
+            }
+        };
+        let view_for_build = view.clone();
+        let target_for_build = project.clone();
+        action_button(
+            ElementId::Name(SharedString::from(format!(
+                "project-menu-{}",
+                project.directory().display()
+            ))),
             true,
             cx,
         )
-        .xsmall()
-        .dropdown_menu(move |menu, _, cx| {
+        .ghost()
+        .icon(Icon::new(concept(Concept::More)))
+        .accessibility_label(label.clone())
+        .tooltip(label)
+        .dropdown_menu(move |menu, _, _cx| {
             let item = |label: SharedString, action: ProjectAction, enabled: bool| {
-                let view = view.clone();
-                let project = project.clone();
-                menu_item(label, enabled, cx).on_click(move |_, window, cx| {
+                let view = view_for_build.clone();
+                let target = target_for_build.clone();
+                let mut entry = AppMenuItem::new(label);
+                if !enabled {
+                    entry = entry.disabled(true);
+                }
+                entry.on_select(move |_, window, cx| {
                     if let Some(view) = view.upgrade() {
                         view.update(cx, |view, cx| {
-                            view.run_action(action, project.clone(), window, cx);
+                            view.run_action(action, target.clone(), window, cx);
                         });
                     }
                 })
             };
-            menu.item(item(
-                t!("projects.action.open").into(),
-                ProjectAction::Open,
-                true,
-            ))
-            .item(item(
-                t!("projects.action.rename").into(),
-                ProjectAction::Rename,
-                true,
-            ))
-            .item(item(
-                t!("projects.action.export").into(),
-                ProjectAction::Export,
-                true,
-            ))
-            .item(item(
-                t!("projects.action.reveal").into(),
-                ProjectAction::Reveal,
-                true,
-            ))
-            .item(item(
-                t!("projects.action.relocate").into(),
-                ProjectAction::Relocate,
-                true,
-            ))
+            let reveal_label = if cfg!(target_os = "macos") {
+                t!("projects.action.reveal")
+            } else if cfg!(target_os = "windows") {
+                t!("projects.action.reveal_windows")
+            } else {
+                t!("projects.action.reveal_generic")
+            };
+            let mut menu = AppMenu::new();
+            if !missing {
+                menu = menu
+                    .item(
+                        item(
+                            t!("projects.card.open").into_owned().into(),
+                            ProjectAction::Open,
+                            true,
+                        )
+                        .icon(concept(Concept::FolderOpen)),
+                    )
+                    .item(
+                        item(
+                            t!("projects.action.rename").into_owned().into(),
+                            ProjectAction::Rename,
+                            true,
+                        )
+                        .icon(IconName::Pencil),
+                    )
+                    .item(
+                        item(
+                            t!("projects.action.export").into_owned().into(),
+                            ProjectAction::Export,
+                            true,
+                        )
+                        .icon(IconName::Download),
+                    )
+                    .item(
+                        item(
+                            reveal_label.into_owned().into(),
+                            ProjectAction::Reveal,
+                            true,
+                        )
+                        .icon(concept(Concept::Reveal)),
+                    );
+            }
+            menu.item(
+                item(
+                    t!("projects.action.relocate").into_owned().into(),
+                    ProjectAction::Relocate,
+                    true,
+                )
+                .icon(concept(Concept::FolderOpen)),
+            )
             .separator()
-            .item(item(
-                t!("projects.action.remove").into(),
-                ProjectAction::Remove,
-                !is_current,
+            .item(
+                item(remove_label.clone(), ProjectAction::Remove, !is_current)
+                    .icon(concept(Concept::Close))
+                    .danger(),
+            )
+            .build(menu)
+        })
+        .on_open_change(set_open)
+    }
+
+    fn cover_image(
+        &mut self,
+        cover: Option<&Path>,
+        display: Pixels,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<ImageSource> {
+        let cover = cover?;
+        let bucket = thumbnail_bucket(display, window.scale_factor());
+        let key = ThumbnailKey {
+            path: SharedString::from(cover.to_string_lossy().into_owned()),
+            revision_tag: SharedString::from(format!(
+                "{}:{}",
+                self.registry_generation,
+                cover.to_string_lossy()
+            )),
+            bucket_px: bucket,
+        };
+        let cached = self.thumbnails.read(cx).peek(&key);
+        if cached.is_none() {
+            let path = cover.to_path_buf();
+            let cache = self.thumbnails.clone();
+            let request = key.clone();
+            window.defer(cx, move |_, cx| {
+                cache.update(cx, |cache, cx| {
+                    let _image = cache.request(request, path, cx);
+                });
+            });
+        }
+        cached.map(ImageSource::Render)
+    }
+
+    fn card_data(&self, index: usize, cx: &App) -> Option<CardData> {
+        let project = self.project_at(index, cx)?;
+        let directory = project.directory().to_path_buf();
+        let details = self.detail_for(&directory);
+        let missing = matches_missing(details);
+        let is_current = self.is_current(&project, cx);
+        let overview = match details {
+            Some(ProjectDetails::Ready(overview)) => Some(overview),
+            Some(
+                ProjectDetails::Loading | ProjectDetails::Missing | ProjectDetails::Unavailable,
+            )
+            | None => None,
+        };
+        let status = if missing {
+            Some((
+                StatusTone::Danger,
+                t!("projects.status.missing").into_owned(),
             ))
+        } else if is_current {
+            Some((StatusTone::Info, t!("projects.status.current").into_owned()))
+        } else {
+            None
+        };
+        let canvases = overview
+            .map(|overview| {
+                t!(
+                    "projects.card.canvases",
+                    count = integer(overview.canvas_count() as i64)
+                )
+                .into_owned()
+            })
+            .unwrap_or_else(|| "\u{2014}".to_owned());
+        let opened = overview
+            .and_then(|overview| overview.last_opened_ms())
+            .map(|opened| format::relative_time(opened, crate::snapshot::snapshot_now_millis()))
+            .unwrap_or_else(|| "\u{2014}".to_owned());
+        let cover = overview.and_then(|overview| overview.cover().map(Path::to_path_buf));
+        Some(CardData {
+            project,
+            directory,
+            missing,
+            is_current,
+            status,
+            canvases,
+            opened,
+            cover,
         })
     }
 
-    fn render_project(
-        &self,
-        project: &app::ProjectSummary,
-        is_current: bool,
-        grid: bool,
-        cx: &Context<Self>,
+    fn render_grid_card(
+        &mut self,
+        index: usize,
+        metrics: GridMetrics,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> AnyElement {
-        let details = self.details.get(project.directory());
-        let missing = matches_missing(details);
+        let Some(data) = self.card_data(index, cx) else {
+            return div().into_any_element();
+        };
+        self.ensure_detail(&data.directory, window, cx);
+        let image = self.cover_image(data.cover.as_deref(), metrics.cover_display, window, cx);
+        self.render_card(
+            data,
+            image,
+            metrics.card_width,
+            metrics.cover_height,
+            true,
+            window,
+            cx,
+        )
+    }
+
+    fn render_feature_row(
+        &mut self,
+        feature: usize,
+        peers: &[usize],
+        metrics: GridMetrics,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let feature_width = if peers.is_empty() {
+            metrics.single_feature_width
+        } else {
+            metrics.peer_width * 2. + metrics.gutter
+        };
+        let feature_metrics = GridMetrics {
+            card_width: feature_width,
+            cover_height: cover_height(feature_width),
+            cover_display: feature_width,
+            ..metrics
+        };
+        let feature_card = self.render_grid_card(feature, feature_metrics, window, cx);
+        let feature_card = if peers.is_empty() {
+            div()
+                .w(relative(0.5))
+                .child(feature_card)
+                .into_any_element()
+        } else {
+            feature_card
+        };
+        let peer_cards = peers
+            .iter()
+            .map(|index| {
+                let Some(data) = self.card_data(*index, cx) else {
+                    return div().into_any_element();
+                };
+                self.ensure_detail(&data.directory, window, cx);
+                let image = self.cover_image(data.cover.as_deref(), metrics.peer_width, window, cx);
+                self.render_card(
+                    data,
+                    image,
+                    metrics.peer_width,
+                    metrics.peer_cover,
+                    true,
+                    window,
+                    cx,
+                )
+            })
+            .collect::<Vec<_>>();
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(metrics.control_gap)
+            .child(SectionHeader::new(t!("projects.sort.recent")))
+            .child(
+                FeatureRow::new("projects-recent")
+                    .feature(feature_card)
+                    .items(peer_cards),
+            )
+            .into_any_element()
+    }
+
+    fn render_card(
+        &mut self,
+        data: CardData,
+        image: Option<ImageSource>,
+        width: Pixels,
+        cover_height: Pixels,
+        grid: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let size = theme.style.default_size;
+        let padding = theme.style.space.panel_padding;
+        let gap = theme.style.space.control_gap;
+        let is_current = data.is_current;
+        let missing = data.missing;
         let action = if missing {
             ProjectAction::Relocate
         } else {
             ProjectAction::Open
         };
-        let target = project.clone();
-        let card = project_card(
-            project,
-            details,
-            is_current,
-            ProjectCardLayout {
-                grid,
-                show_canvases: self.shows_canvases_column(),
-                show_last_opened: self.shows_last_opened_column(),
-            },
-            Some(
-                self.project_menu(project, is_current, cx)
-                    .into_any_element(),
-            ),
-            cx,
-        );
-        let element = project_card_button(
-            format!("project-card-{}", project.directory().display()),
-            project.name().to_owned(),
-            grid,
-            cx,
-        )
-        .on_click(cx.listener(move |this, _, window, cx| {
-            this.run_action(action, target.clone(), window, cx);
-        }))
-        .child(card);
-        if grid {
-            div()
-                .flex_1()
-                .min_w(px(262.0))
-                .child(element)
-                .into_any_element()
-        } else {
-            element.into_any_element()
-        }
-    }
+        let target = data.project.clone();
+        let status = data
+            .status
+            .as_ref()
+            .map(|(tone, label)| StatusBadge::new(*tone, label.clone()));
+        let directory = data.directory.clone();
+        let group: SharedString =
+            SharedString::from(format!("project-card-group-{}", directory.display()));
+        let focus = window
+            .use_keyed_state(
+                ElementId::Name(SharedString::from(format!(
+                    "project-card-focus-{}",
+                    directory.display()
+                ))),
+                cx,
+                |_, cx| cx.focus_handle(),
+            )
+            .read(cx)
+            .clone();
+        let focused = focus.contains_focused(window, cx);
+        let menu_open = self.open_menu.as_deref() == Some(directory.as_path());
+        let show_actions = focused || menu_open;
+        let menu = self.project_menu(&data.project, is_current, cx);
 
-    fn render_empty(&self, cx: &Context<Self>) -> impl IntoElement {
-        let theme = cx.global::<AppTheme>();
-        let colors = &theme.colors;
-        let size = theme.style.default_size;
-        v_flex()
-            .w_full()
-            .h(px(402.))
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .bg(colors.surface.panel)
-            .border(theme.style.border.width)
-            .border_color(colors.border.default)
-            .rounded(theme.style.radius.lg)
+        if grid {
+            let cover = CoverArt::new(
+                &directory.display().to_string(),
+                data.project.name().to_owned().into(),
+            )
+            .image(image)
+            .status(status);
+            let surface = project_card_surface(
+                ElementId::Name(SharedString::from(format!(
+                    "project-card-{}",
+                    directory.display()
+                ))),
+                cx,
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.run_action(action, target.clone(), window, cx);
+            }))
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(40.))
-                    .rounded(theme.style.radius.md)
-                    .bg(colors.state.hover)
-                    .text_color(colors.text.secondary)
-                    .child(Icon::new(IconName::FolderOpen).small()),
+                    .w_full()
+                    .h(cover_height)
+                    .overflow_hidden()
+                    .child(cover),
             )
-            .child(typography(
-                Label::new(t!("projects.empty.title")),
-                TypographyRole::PanelTitle,
-                size,
-                cx,
-            ))
             .child(
-                typography(
-                    Label::new(t!("projects.empty.body")),
-                    TypographyRole::Caption,
-                    size,
-                    cx,
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(gap)
+                    .p(padding)
+                    .pr(theme.style.size_metrics(size).button_height)
+                    .child(
+                        typography(div(), TypographyRole::Control, size, cx)
+                            .font_weight(FontWeight::MEDIUM)
+                            .truncate()
+                            .child(data.project.name().to_owned()),
+                    )
+                    .child(
+                        typography(div(), TypographyRole::Caption, size, cx)
+                            .text_color(theme.colors.text.secondary)
+                            .truncate()
+                            .child(format!("{} · {}", data.canvases, data.opened)),
+                    ),
+            );
+            div()
+                .id(ElementId::Name(SharedString::from(format!(
+                    "project-card-region-{}",
+                    directory.display()
+                ))))
+                .relative()
+                .w_full()
+                .min_w(px(0.))
+                .group(group.clone())
+                .track_focus(&focus)
+                .child(div().w(width).child(surface))
+                .child(
+                    div()
+                        .id(ElementId::Name(SharedString::from(format!(
+                            "project-card-actions-{}",
+                            directory.display()
+                        ))))
+                        .absolute()
+                        .right(padding)
+                        .top(cover_height + padding)
+                        .when(show_actions, |slot| slot.opacity(1.))
+                        .when(!show_actions, |slot| {
+                            slot.opacity(0.)
+                                .group_hover(group, |style| style.opacity(1.))
+                        })
+                        .child(menu),
                 )
-                .text_color(colors.text.muted),
-            )
-            .child(
-                action_button("projects-empty-new", true, cx)
-                    .primary()
-                    .icon(Icon::new(IconName::Plus))
-                    .label(t!("projects.action.new"))
-                    .on_click(cx.listener(|this, _, window, cx| this.new_project(window, cx))),
-            )
-    }
-
-    fn create_buttons(&self, prefix: &str, cx: &Context<Self>) -> impl IntoElement {
-        h_flex()
-            .gap_2()
-            .child(
-                action_button(SharedString::from(format!("{prefix}-open")), true, cx)
-                    .outline()
-                    .icon(Icon::new(IconName::FolderOpen))
-                    .label(t!("projects.action.open"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        pick_and_open_project(&this.app_state, cx);
-                    })),
-            )
-            .child(
-                action_button(SharedString::from(format!("{prefix}-new")), true, cx)
-                    .primary()
-                    .icon(Icon::new(IconName::Plus))
-                    .label(t!("projects.action.new"))
-                    .on_click(cx.listener(|this, _, window, cx| this.new_project(window, cx))),
-            )
-    }
-
-    fn view_toggle(
-        &self,
-        id: &'static str,
-        mode: &'static str,
-        current: &str,
-        icon: IconName,
-        label: SharedString,
-        cx: &Context<Self>,
-    ) -> impl IntoElement {
-        let colors = &cx.global::<AppTheme>().colors;
-        action_button(id, true, cx)
-            .ghost()
-            .icon(Icon::new(icon))
-            .accessibility_label(label.clone())
-            .tooltip(label)
-            .selected(current == mode)
-            .when(current == mode, |button| {
-                button
-                    .bg(colors.surface.raised)
-                    .text_color(colors.text.primary)
-            })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.prefs
-                    .update(cx, |prefs, cx| prefs.set_projects_view(mode, cx));
-                cx.notify();
-            }))
-    }
-}
-
-pub(crate) async fn load_project_details(
-    handle: &app::AppHandle,
-    directory: &Path,
-) -> ProjectDetails {
-    match handle.project_overview(directory).await {
-        Ok(overview) => ProjectDetails::Ready(overview),
-        Err(error) if error.code().as_str() == "app.not_found" => ProjectDetails::Missing,
-        Err(error) => {
-            logging::warn!(error.code = %error.code(), "project overview failed");
-            ProjectDetails::Unavailable
+                .into_any_element()
+        } else {
+            let row_id = ElementId::Name(SharedString::from(format!(
+                "project-row-{}",
+                directory.display()
+            )));
+            let mut row = Row::new(row_id.clone())
+                .label(data.project.name().to_owned())
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.run_action(action, target.clone(), window, cx);
+                }))
+                .trailing_actions(menu);
+            if let Some(status) = status {
+                row = row.trailing(
+                    h_flex()
+                        .gap(theme.style.size_metrics(size).gap)
+                        .child(status),
+                );
+            }
+            div().w_full().child(row).into_any_element()
         }
     }
-}
 
-fn project_card_button(
-    id: impl Into<ElementId>,
-    name: impl Into<SharedString>,
-    grid: bool,
-    cx: &App,
-) -> Stateful<Div> {
-    let theme = cx.global::<AppTheme>();
-    let colors = &theme.colors;
-    clickable(
+    fn render_list_row(
+        &mut self,
+        index: usize,
+        show_detail_columns: bool,
+        metrics: ListMetrics,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let Some(data) = self.card_data(index, cx) else {
+            return div().into_any_element();
+        };
+        self.ensure_detail(&data.directory, window, cx);
+        let theme = cx.global::<AppTheme>().clone();
+        let size = theme.style.default_size;
+        let missing = data.missing;
+        let action = if missing {
+            ProjectAction::Relocate
+        } else {
+            ProjectAction::Open
+        };
+        let target = data.project.clone();
+        let status = data
+            .status
+            .as_ref()
+            .map(|(tone, label)| StatusBadge::new(*tone, label.clone()));
+        let menu = self.project_menu(&data.project, data.is_current, cx);
+        let id = ElementId::Name(SharedString::from(format!(
+            "project-row-{}",
+            data.directory.display()
+        )));
+        let detail = h_flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(metrics.gap)
+            .when(show_detail_columns, |row| {
+                row.child(
+                    div().w(metrics.canvases_width).flex_shrink_0().child(
+                        typography(div(), TypographyRole::Caption, size, cx)
+                            .text_color(theme.colors.text.secondary)
+                            .truncate()
+                            .child(data.canvases.clone()),
+                    ),
+                )
+                .child(
+                    div().w(metrics.opened_width).flex_shrink_0().child(
+                        typography(div(), TypographyRole::Caption, size, cx)
+                            .text_color(theme.colors.text.muted)
+                            .truncate()
+                            .child(data.opened.clone()),
+                    ),
+                )
+            })
+            .child(
+                div()
+                    .w(metrics.status_width)
+                    .flex_shrink_0()
+                    .when_some(status, |cell, status| cell.child(status)),
+            );
         div()
-            .id(id)
             .w_full()
             .min_w_0()
-            .tab_index(0)
-            .role(Role::Button)
-            .aria_label(name)
-            .when(grid, |card| card.rounded(theme.style.radius.lg)),
-        true,
-    )
-    .when(!grid, |row| {
-        row.hover(move |row| row.bg(colors.state.hover))
-            .active(move |row| row.bg(colors.state.pressed))
-    })
-    .focus_visible(|style| style.shadow(vec![project_focus_ring(colors.border.focus)]))
+            .h(metrics.row_height)
+            .border_b(theme.style.border.divider_width)
+            .border_color(theme.colors.border.subtle)
+            .child(
+                Row::new(id)
+                    .with_size(ControlSize::Size(
+                        metrics.row_height - theme.style.border.divider_width,
+                    ))
+                    .label(data.project.name().to_owned())
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.run_action(action, target.clone(), window, cx);
+                    }))
+                    .trailing(detail)
+                    .trailing_actions(menu),
+            )
+            .into_any_element()
+    }
 }
 
-fn project_focus_ring(color: Hsla) -> BoxShadow {
-    BoxShadow {
-        color,
-        offset: point(px(0.), px(0.)),
-        blur_radius: px(0.),
-        spread_radius: px(2.),
-        inset: false,
+struct CardData {
+    project: app::ProjectSummary,
+    directory: PathBuf,
+    missing: bool,
+    is_current: bool,
+    status: Option<(StatusTone, String)>,
+    canvases: String,
+    opened: String,
+    cover: Option<PathBuf>,
+}
+
+struct RenameState {
+    input: Entity<InputState>,
+    error: Option<app::AppError>,
+    submitting: bool,
+}
+
+impl Render for RenameState {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<AppTheme>();
+        let size = theme.style.default_size;
+        let error = self
+            .error
+            .as_ref()
+            .map(|error| SharedString::from(crate::i18n::localize_error(error).message));
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.space.control_gap)
+            .child(
+                Field::new(t!("projects.rename.name"))
+                    .child(Input::new(&self.input).with_size(size)),
+            )
+            .when_some(error, |body, error| {
+                body.child(InlineAlert::new("rename-error", error).tone(StatusTone::Danger))
+            })
     }
+}
+
+pub(crate) fn project_card_surface(id: impl Into<ElementId>, _cx: &App) -> InteractiveSurface {
+    Surface::new().padding(Pixels::ZERO).interactive(id)
 }
 
 #[derive(Clone, Copy)]
@@ -739,8 +1402,7 @@ pub(crate) fn project_card(
     menu: Option<AnyElement>,
     cx: &App,
 ) -> AnyElement {
-    let theme = cx.global::<AppTheme>();
-    let colors = &theme.colors;
+    let theme = cx.global::<AppTheme>().clone();
     let size = theme.style.default_size;
     let missing = matches_missing(details);
     let overview = match details {
@@ -748,169 +1410,130 @@ pub(crate) fn project_card(
         Some(ProjectDetails::Loading | ProjectDetails::Missing | ProjectDetails::Unavailable)
         | None => None,
     };
-    let summary = if missing {
-        t!("projects.status.missing").into_owned()
-    } else {
-        overview.map(project_summary_line).unwrap_or_default()
-    };
-    let canvases = overview
-        .map(|overview| localize_count("projects.card.canvases", overview.canvas_count()))
-        .unwrap_or_default();
-    let last_opened = overview
-        .and_then(|overview| overview.last_opened_ms())
-        .map(|opened| relative_time(opened, current_time_ms()))
-        .unwrap_or_default();
-    let cover = overview.and_then(|overview| overview.cover().map(Path::to_path_buf));
-    let status_tag = if missing {
-        Some(subtle_tag(
-            t!("projects.status.missing").into_owned(),
-            true,
-            cx,
+    let status = if missing {
+        Some(StatusBadge::new(
+            StatusTone::Danger,
+            t!("projects.status.missing"),
         ))
     } else if is_current {
-        Some(subtle_tag(
-            t!("projects.status.current").into_owned(),
-            false,
-            cx,
+        Some(StatusBadge::new(
+            StatusTone::Info,
+            t!("projects.status.current"),
         ))
     } else {
         None
     };
-    let name = typography(
-        Label::new(project.name().to_owned()),
-        TypographyRole::Navigation,
-        size,
-        cx,
+    let canvases = overview
+        .map(|overview| {
+            t!(
+                "projects.card.canvases",
+                count = integer(overview.canvas_count() as i64)
+            )
+            .into_owned()
+        })
+        .unwrap_or_else(|| "\u{2014}".to_owned());
+    let opened = overview
+        .and_then(|overview| overview.last_opened_ms())
+        .map(|opened| format::relative_time(opened, crate::snapshot::snapshot_now_millis()))
+        .unwrap_or_else(|| "\u{2014}".to_owned());
+    let cover = CoverArt::new(
+        &project.directory().display().to_string(),
+        project.name().to_owned().into(),
     )
-    .font_weight(FontWeight::MEDIUM)
-    .truncate();
+    .status(status);
     if layout.grid {
-        v_flex()
-            .id(ElementId::Name(
-                format!("project-card-body-{}", project.directory().display()).into(),
-            ))
+        Surface::new()
+            .padding(Pixels::ZERO)
             .w_full()
-            .bg(colors.surface.panel)
-            .rounded(theme.style.radius.lg)
+            .min_w_0()
             .overflow_hidden()
-            .hover(move |card| card.bg(colors.surface.panel.blend(colors.state.hover)))
-            .active(move |card| card.bg(colors.surface.panel.blend(colors.state.pressed)))
             .child(
                 div()
                     .w_full()
-                    .h(px(118.0))
-                    .relative()
-                    .flex()
-                    .items_center()
-                    .justify_center()
+                    .h(theme.style.size_metrics(ControlSize::Medium).button_height * 4.)
                     .overflow_hidden()
-                    .bg(colors.surface.sunken)
-                    .text_color(colors.text.muted)
-                    .map(|thumbnail| match cover {
-                        Some(cover) => thumbnail.child(
-                            img(cover)
-                                .absolute()
-                                .inset_0()
-                                .size_full()
-                                .object_fit(ObjectFit::Cover),
-                        ),
-                        None => thumbnail.child(Icon::new(IconName::Folder).small()),
-                    })
-                    .when_some(status_tag, |thumbnail, tag| {
-                        thumbnail.child(div().absolute().top(px(8.)).right(px(8.)).child(tag))
-                    }),
+                    .child(cover),
             )
             .child(
-                v_flex().w_full().gap_1().p_3().child(
-                    h_flex()
-                        .min_w_0()
-                        .items_start()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            v_flex().min_w_0().gap_0p5().child(name).child(
-                                typography(Label::new(summary), TypographyRole::Caption, size, cx)
-                                    .text_color(if missing {
-                                        colors.status.danger
-                                    } else {
-                                        colors.text.muted
-                                    })
-                                    .truncate(),
-                            ),
-                        )
-                        .when_some(menu, |row, menu| row.child(menu)),
-                ),
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap_1()
+                    .p(theme.style.space.panel_padding)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .items_start()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                v_flex()
+                                    .min_w_0()
+                                    .gap_0p5()
+                                    .child(
+                                        typography(div(), TypographyRole::Control, size, cx)
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .truncate()
+                                            .child(project.name().to_owned()),
+                                    )
+                                    .child(
+                                        typography(div(), TypographyRole::Caption, size, cx)
+                                            .text_color(theme.colors.text.secondary)
+                                            .truncate()
+                                            .child(format!("{canvases} · {opened}")),
+                                    ),
+                            )
+                            .children(menu),
+                    ),
             )
             .into_any_element()
     } else {
         h_flex()
             .w_full()
             .min_w_0()
-            .h(px(44.))
             .items_center()
             .gap_4()
-            .px_4()
+            .px(theme.style.space.control_padding_x)
             .child(
-                div().flex_1().min_w(px(160.)).child(
-                    typography(
-                        Label::new(project.name().to_owned()),
-                        TypographyRole::Control,
-                        size,
-                        cx,
-                    )
-                    .font_weight(FontWeight::MEDIUM)
-                    .truncate(),
+                div().flex_1().min_w_0().child(
+                    typography(div(), TypographyRole::Control, size, cx)
+                        .font_weight(FontWeight::MEDIUM)
+                        .truncate()
+                        .child(project.name().to_owned()),
                 ),
             )
             .when(layout.show_canvases, |row| {
                 row.child(
-                    div().w(px(150.)).flex_shrink_0().child(
-                        typography(Label::new(canvases), TypographyRole::Caption, size, cx)
-                            .text_color(colors.text.secondary)
-                            .truncate(),
-                    ),
+                    typography(div(), TypographyRole::Caption, size, cx)
+                        .text_color(theme.colors.text.secondary)
+                        .child(canvases),
                 )
             })
-            .child(
-                h_flex()
-                    .w(px(140.))
-                    .flex_shrink_0()
-                    .when_some(status_tag, |cell, tag| cell.child(tag))
-                    .when(!is_current && !missing, |cell| {
-                        cell.child(
-                            typography(Label::new("\u{2014}"), TypographyRole::Caption, size, cx)
-                                .text_color(colors.text.muted),
-                        )
-                    }),
-            )
             .when(layout.show_last_opened, |row| {
                 row.child(
-                    div().w(px(110.)).flex_shrink_0().child(
-                        typography(Label::new(last_opened), TypographyRole::Caption, size, cx)
-                            .text_color(colors.text.muted)
-                            .truncate(),
-                    ),
+                    typography(div(), TypographyRole::Caption, size, cx)
+                        .text_color(theme.colors.text.muted)
+                        .child(opened),
                 )
             })
-            .when_some(menu, |row, menu| row.child(menu))
+            .children(menu)
             .into_any_element()
     }
 }
 
-fn subtle_tag(label: String, danger: bool, cx: &App) -> Tag {
-    let theme = cx.global::<AppTheme>();
-    let (background, foreground) = if danger {
-        (
-            theme.colors.status.danger.alpha(0.12),
-            theme.colors.status.danger,
-        )
-    } else {
-        (theme.colors.accent.subtle, theme.colors.accent.text)
-    };
-    Tag::custom(background, foreground, background)
-        .small()
-        .rounded(px(2.))
-        .child(label)
+pub(crate) async fn load_project_details(
+    handle: &app::AppHandle,
+    directory: &Path,
+) -> ProjectDetails {
+    match handle.project_overview(directory).await {
+        Ok(overview) => ProjectDetails::Ready(overview),
+        Err(error) if error.code().as_str() == "app.not_found" => ProjectDetails::Missing,
+        Err(error) => {
+            logging::warn!(error.code = %error.code(), "project overview failed");
+            ProjectDetails::Unavailable
+        }
+    }
 }
 
 fn matches_missing(details: Option<&ProjectDetails>) -> bool {
@@ -921,319 +1544,765 @@ fn matches_missing(details: Option<&ProjectDetails>) -> bool {
     }
 }
 
-fn project_summary_line(overview: &app::ProjectOverview) -> String {
-    let canvases = localize_count("projects.card.canvases", overview.canvas_count());
-    match overview.last_opened_ms() {
-        Some(last_opened) => format!(
-            "{canvases} · {}",
-            relative_time(last_opened, current_time_ms())
-        ),
-        None => canvases,
+fn thumbnail_bucket(display: Pixels, scale_factor: f32) -> u16 {
+    let physical = f32::from(display) * scale_factor;
+    let bucket = (physical / THUMBNAIL_BUCKET_PX).ceil() * THUMBNAIL_BUCKET_PX;
+    bucket.clamp(1.0, f32::from(u16::MAX)) as u16
+}
+
+async fn pick_directory(prompt: String, cx: &mut AsyncApp) -> Option<PathBuf> {
+    match pick_folder(SharedString::from(prompt), cx).await {
+        FolderPick::Selected(path) => Some(path),
+        FolderPick::Cancelled => None,
+        FolderPick::Failed => {
+            logging::warn!("project folder picker unavailable");
+            None
+        }
     }
 }
 
-fn current_time_ms() -> u64 {
-    crate::snapshot::snapshot_now_millis()
+#[derive(Clone, Copy)]
+struct GridMetrics {
+    columns: usize,
+    gutter: Pixels,
+    card_width: Pixels,
+    cover_height: Pixels,
+    cover_display: Pixels,
+    peer_width: Pixels,
+    peer_cover: Pixels,
+    control_gap: Pixels,
+    feature_slot_height: Pixels,
+    single_feature_width: Pixels,
+    single_feature_height: Pixels,
+    row_height: Pixels,
 }
 
-fn relative_time(then_ms: u64, now_ms: u64) -> String {
-    let minutes = now_ms.saturating_sub(then_ms) / 60_000;
-    if minutes < 1 {
-        t!("projects.time.just_now").into_owned()
-    } else if minutes < 60 {
-        t!("projects.time.minutes", count = minutes).into_owned()
-    } else if minutes < 60 * 24 {
-        t!("projects.time.hours", count = minutes / 60).into_owned()
+#[derive(Clone, Copy)]
+struct ListMetrics {
+    gap: Pixels,
+    row_height: Pixels,
+    status_width: Pixels,
+    canvases_width: Pixels,
+    opened_width: Pixels,
+}
+
+fn grid_columns(width: Pixels, window_class: WindowClass, theme: &AppTheme) -> usize {
+    if window_class == WindowClass::Compact {
+        return 2;
+    }
+    let layout = &theme.style.layout;
+    let min_card = (layout.dialog_sm - theme.style.space.panel_padding * 2.).max(px(1.));
+    if width >= min_card * 3. + layout.grid_gutter * 2. {
+        3
     } else {
-        t!("projects.time.days", count = minutes / (60 * 24)).into_owned()
+        2
     }
+}
+
+fn cover_height(width: Pixels) -> Pixels {
+    width * 0.75
+}
+
+fn metadata_height(theme: &AppTheme) -> Pixels {
+    let line = theme
+        .style
+        .typography(TypographyRole::Control, theme.style.default_size)
+        .line_height;
+    line * 2. + theme.style.space.panel_padding * 2. + theme.style.space.control_gap
+}
+
+fn feature_slot_height(
+    width: Pixels,
+    gutter: Pixels,
+    control_gap: Pixels,
+    section_gap: Pixels,
+    theme: &AppTheme,
+) -> Pixels {
+    let peer_width = ((width - gutter * 3.) / 4.).max(px(1.));
+    let peer_height = cover_height(peer_width) + metadata_height(theme);
+    let section_line = theme
+        .style
+        .typography(TypographyRole::SectionTitle, theme.style.default_size)
+        .line_height;
+    (peer_height * 2. + gutter) + control_gap + section_line + control_gap + section_gap
 }
 
 impl gpui_kit::EventEmitter<Navigate> for ProjectsView {}
 
 impl Render for ProjectsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let has_projects = !self.app_state.read(cx).projects().is_empty();
-        let total = self.arranged.len();
-        let page_count = self.page_count();
-        let page = self.page;
-        let layout = self.prefs.read(cx).projects_view().to_owned();
-        let grid = layout != LIST_VIEW;
-        let theme = cx.global::<AppTheme>();
-        let colors = &theme.colors;
-        let style = &theme.style;
-        let size = style.default_size;
-        let current = self
-            .app_state
-            .read(cx)
-            .project()
-            .map(|project| project.directory().to_path_buf());
-        let projects = self
-            .page_projects(cx)
-            .iter()
-            .map(|project| {
-                let is_current = current.as_deref() == Some(project.directory());
-                self.render_project(project, is_current, grid, cx)
-            })
-            .collect::<Vec<_>>();
+        let theme = cx.global::<AppTheme>().clone();
+        let colors = theme.colors.clone();
+        let layout = theme.style.layout;
+        let size = theme.style.default_size;
+        let viewport = window.viewport_size();
+        let window_class = WindowClass::from_width(viewport.width);
+        let height_class = HeightClass::from_height(viewport.height);
+        let padding_x = match window_class {
+            WindowClass::Compact => layout.page_padding_x_compact,
+            WindowClass::Regular | WindowClass::Wide | WindowClass::Ultra => layout.page_padding_x,
+        };
+        let padding_top = match height_class {
+            HeightClass::Short => layout.page_padding_top_compact,
+            HeightClass::Regular => layout.page_padding_top,
+        };
+        let measure_state =
+            window.use_keyed_state(ElementId::from("projects-column-width"), cx, |_, _| {
+                MeasuredColumn(None)
+            });
+        let measured = measure_state.read(cx).0;
+        let fallback_width = (viewport.width - padding_x * 2.).min(layout.browse_max_width);
+        let column_width = measured.unwrap_or(fallback_width);
+        let mode = ProjectViewMode::from_preference(self.prefs.read(cx).projects_view());
+        let grid = mode == ProjectViewMode::Grid;
+        let show_detail_columns = column_width >= layout.reading_width;
+        let gutter = match window_class {
+            WindowClass::Compact => layout.grid_gutter_compact,
+            WindowClass::Regular | WindowClass::Wide | WindowClass::Ultra => layout.grid_gutter,
+        };
+        let columns = grid_columns(column_width, window_class, &theme);
+        let card_width = ((column_width - gutter * (columns.saturating_sub(1)) as f32)
+            / columns as f32)
+            .max(px(1.));
+        let peer_width = ((column_width - gutter * 3.) / 4.).max(px(1.));
+        let single_feature_width = column_width / 2.;
+        let section_line = theme
+            .style
+            .typography(TypographyRole::SectionTitle, size)
+            .line_height;
+        let metrics = GridMetrics {
+            columns,
+            gutter,
+            card_width,
+            cover_height: cover_height(card_width),
+            cover_display: card_width,
+            peer_width,
+            peer_cover: cover_height(peer_width),
+            control_gap: theme.style.space.control_gap,
+            feature_slot_height: feature_slot_height(
+                column_width,
+                gutter,
+                theme.style.space.control_gap,
+                layout.section_gap,
+                &theme,
+            ),
+            single_feature_width,
+            single_feature_height: section_line
+                + theme.style.space.control_gap
+                + cover_height(single_feature_width)
+                + metadata_height(&theme)
+                + layout.section_gap,
+            row_height: cover_height(card_width) + metadata_height(&theme) + gutter,
+        };
+        let list_metrics = ListMetrics {
+            gap: theme.style.size_metrics(size).gap,
+            row_height: rems(2.75).to_pixels(window.rem_size()),
+            status_width: layout.dialog_sm * 0.45,
+            canvases_width: layout.reading_width * 0.22,
+            opened_width: layout.reading_width * 0.22,
+        };
+        let feature_conditions = FeatureConditions {
+            grid,
+            query_empty: self.query.is_empty(),
+            all_projects: self.filter == ProjectFilter::All,
+            recent_sort: self.sort == ProjectSort::LastOpened,
+            regular_window: window_class != WindowClass::Compact,
+            wide_enough: column_width >= layout.reading_width + layout.grid_gutter_compact * 3.,
+        };
+        let feature = feature_active(feature_conditions);
+        let entries: Rc<Vec<GridEntry>> = if grid {
+            Rc::new(grid_entries(&self.arranged, feature, columns))
+        } else {
+            Rc::new(
+                self.arranged
+                    .iter()
+                    .map(|index| GridEntry::Row(vec![*index]))
+                    .collect(),
+            )
+        };
+        let sizes: Rc<Vec<Size<Pixels>>> = Rc::new(
+            entries
+                .iter()
+                .map(|entry| {
+                    let height = match entry {
+                        GridEntry::Feature { .. } => {
+                            if self.arranged.len() >= 2 {
+                                metrics.feature_slot_height
+                            } else {
+                                metrics.single_feature_height
+                            }
+                        }
+                        GridEntry::Row(_) => {
+                            if grid {
+                                metrics.row_height
+                            } else {
+                                list_metrics.row_height
+                            }
+                        }
+                    };
+                    Size::new(Pixels::ZERO, height)
+                })
+                .collect(),
+        );
+        let scroll = if grid {
+            self.grid_scroll.clone()
+        } else {
+            self.list_scroll.clone()
+        };
+        let requested = entries.clone();
+        let handle = scroll.clone();
+        let list = if grid {
+            v_virtual_list(
+                cx.entity(),
+                "projects-grid-list",
+                sizes,
+                move |view, range, window, cx| {
+                    view.render_grid_entries(requested.as_slice(), range, window, cx, metrics)
+                },
+            )
+            .track_scroll(&handle)
+            .size_full()
+            .into_any_element()
+        } else {
+            v_virtual_list(
+                cx.entity(),
+                "projects-list-list",
+                sizes,
+                move |view, range, window, cx| {
+                    view.render_list_entries(
+                        &requested,
+                        range,
+                        window,
+                        cx,
+                        list_metrics,
+                        show_detail_columns,
+                    )
+                },
+            )
+            .track_scroll(&handle)
+            .size_full()
+            .into_any_element()
+        };
+
+        let header_count = if self.is_filtering() {
+            t!(
+                "projects.count.filtered",
+                visible = integer(self.arranged.len() as i64),
+                total = integer(self.total_count() as i64)
+            )
+            .into_owned()
+        } else {
+            integer(self.arranged.len() as i64)
+        };
         let header = h_flex()
             .w_full()
+            .min_w_0()
             .items_center()
             .justify_between()
-            .gap_4()
-            .child(typography(
-                Label::new(t!("shell.sidebar.projects")),
-                TypographyRole::PageTitle,
-                size,
-                cx,
-            ))
-            .child(self.create_buttons("projects-toolbar", cx));
-        let search_focused = self.search.read(cx).focus_handle(cx).is_focused(window);
-        let view = cx.weak_entity();
-        let sort_menu = {
-            let view = view.clone();
-            let sort = self.sort;
-            move |menu: gpui_kit::component::menu::PopupMenu,
-                  _: &mut Window,
-                  cx: &mut Context<gpui_kit::component::menu::PopupMenu>| {
-                [
-                    (ProjectSort::LastOpened, "projects.sort.recent"),
-                    (ProjectSort::Name, "projects.sort.name"),
-                ]
-                .into_iter()
-                .fold(menu, |menu, (option, key)| {
-                    let view = view.clone();
-                    menu.item(check_menu_item(t!(key), sort == option, None, cx).on_click(
-                        move |_, _, cx| {
-                            if let Some(view) = view.upgrade() {
-                                view.update(cx, |view, cx| {
-                                    view.sort = option;
-                                    view.rearrange(cx);
-                                });
-                            }
-                        },
-                    ))
-                })
-            }
-        };
-        let show_canvases = self.shows_canvases_column();
-        let show_last_opened = self.shows_last_opened_column();
-        let grid_columns = self.grid_columns();
-        let grid_fillers = if grid && !projects.is_empty() {
-            (grid_columns - projects.len() % grid_columns) % grid_columns
-        } else {
-            0
-        };
-        let toolbar = h_flex()
-            .w_full()
-            .gap_2()
-            .items_center()
-            .child(
-                input_style(
-                    Input::new(&self.search),
-                    size,
-                    true,
-                    search_focused,
-                    false,
-                    cx,
-                )
-                .w(px(240.0)),
-            )
-            .child(
-                action_button("projects-sort", true, cx)
-                    .outline()
-                    .label(match self.sort {
-                        ProjectSort::LastOpened => t!("projects.sort.recent"),
-                        ProjectSort::Name => t!("projects.sort.name"),
-                    })
-                    .dropdown_caret(true)
-                    .dropdown_menu(sort_menu),
-            )
-            .child(div().flex_1())
+            .gap(layout.section_gap)
             .child(
                 h_flex()
-                    .gap_0p5()
-                    .p_0p5()
-                    .rounded(style.radius.md)
-                    .bg(colors.state.hover)
-                    .child(self.view_toggle(
-                        "projects-grid",
-                        GRID_VIEW,
-                        &layout,
-                        IconName::LayoutGrid,
-                        t!("projects.view.grid").into(),
-                        cx,
-                    ))
-                    .child(self.view_toggle(
-                        "projects-list",
-                        LIST_VIEW,
-                        &layout,
-                        IconName::List,
-                        t!("projects.view.list").into(),
-                        cx,
-                    )),
-            );
-        let previous_label = t!("projects.pagination.previous");
-        let next_label = t!("projects.pagination.next");
-        let pagination = h_flex()
-            .w_full()
-            .gap_2()
-            .items_center()
-            .justify_between()
-            .child(
-                typography(
-                    Label::new(localize_count("projects.pagination.showing", total)),
-                    TypographyRole::Caption,
-                    size,
-                    cx,
-                )
-                .text_color(colors.text.muted),
-            )
-            .child(
-                h_flex()
-                    .gap_1()
                     .items_center()
+                    .min_w_0()
+                    .gap(theme.style.space.control_gap)
                     .child(
-                        icon_button(
-                            "projects-previous",
-                            Icon::new(IconName::ChevronLeft),
-                            previous_label.clone(),
-                            page > 0,
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.set_page(this.page.saturating_sub(1), cx);
-                        })),
+                        typography(div(), TypographyRole::PageTitle, size, cx)
+                            .child(t!("shell.sidebar.projects").into_owned()),
                     )
                     .child(
-                        typography(
-                            Label::new(format!("{} / {}", page + 1, page_count)),
-                            TypographyRole::Metadata,
-                            size,
-                            cx,
-                        )
-                        .text_color(colors.text.muted),
+                        typography(div(), TypographyRole::Metadata, size, cx)
+                            .text_color(colors.text.muted)
+                            .child(header_count),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(theme.style.space.control_gap)
+                    .child(
+                        action_button("projects-open", true, cx)
+                            .outline()
+                            .icon(Icon::new(concept(Concept::FolderOpen)))
+                            .label(t!("projects.action.open"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                pick_and_open_project(&this.app_state, cx);
+                            })),
                     )
                     .child(
-                        icon_button(
-                            "projects-next",
-                            Icon::new(IconName::ChevronRight),
-                            next_label.clone(),
-                            page + 1 < page_count,
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.set_page(this.page.saturating_add(1), cx);
-                        })),
+                        action_button("projects-new", true, cx)
+                            .primary()
+                            .icon(Icon::new(concept(Concept::Add)))
+                            .label(t!("projects.action.new"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.new_project(window, cx);
+                            })),
                     ),
             );
-        let table = |rows: Vec<AnyElement>, cx: &App| {
+
+        let status = SegmentedControl::new("projects-status-control", self.filter)
+            .item(
+                SegmentedItem::text(ProjectFilter::All, t!("projects.filter.all"))
+                    .id("projects-filter-all"),
+            )
+            .item(
+                SegmentedItem::text(ProjectFilter::Current, t!("projects.filter.current"))
+                    .id("projects-filter-current"),
+            )
+            .on_change(cx.listener(|this, filter, _, cx| {
+                this.set_filter(*filter, cx);
+            }));
+        let sort = self.sort;
+        let sort_view = cx.weak_entity();
+        let sort_menu = move |menu: PopupMenu, _, _cx: &mut Context<PopupMenu>| {
+            let recent = sort == ProjectSort::LastOpened;
+            let recent_view = sort_view.clone();
+            let name_view = sort_view.clone();
+            AppMenu::new()
+                .item(
+                    AppMenuItem::new(t!("projects.sort.recent").into_owned())
+                        .checked(recent)
+                        .on_select(move |_, _, cx| {
+                            if let Some(view) = recent_view.upgrade() {
+                                view.update(cx, |view, cx| {
+                                    view.set_sort(ProjectSort::LastOpened, cx)
+                                });
+                            }
+                        }),
+                )
+                .item(
+                    AppMenuItem::new(t!("projects.sort.name").into_owned())
+                        .checked(!recent)
+                        .on_select(move |_, _, cx| {
+                            if let Some(view) = name_view.upgrade() {
+                                view.update(cx, |view, cx| view.set_sort(ProjectSort::Name, cx));
+                            }
+                        }),
+                )
+                .build(menu)
+        };
+        let sort_label = match self.sort {
+            ProjectSort::LastOpened => t!("projects.sort.recent"),
+            ProjectSort::Name => t!("projects.sort.name"),
+        };
+        let sort_button = action_button("projects-sort", true, cx)
+            .outline()
+            .label(sort_label)
+            .dropdown_caret(true)
+            .dropdown_menu(sort_menu);
+        let view_control = SegmentedControl::new("projects-view-control", mode)
+            .item(
+                SegmentedItem::icon(
+                    ProjectViewMode::Grid,
+                    Icon::new(IconName::LayoutGrid),
+                    t!("projects.view.grid"),
+                )
+                .id("projects-view-grid"),
+            )
+            .item(
+                SegmentedItem::icon(
+                    ProjectViewMode::List,
+                    Icon::new(IconName::List),
+                    t!("projects.view.list"),
+                )
+                .id("projects-view-list"),
+            )
+            .on_change(cx.listener(|this, mode, _, cx| {
+                this.prefs.update(cx, |prefs, cx| {
+                    prefs.set_projects_view(mode.preference(), cx)
+                });
+                cx.notify();
+            }));
+        let filters = h_flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(theme.style.space.control_gap)
+            .child(status);
+        let filter_bar = FilterBar::new("projects-filters")
+            .search(SearchField::new(&self.search))
+            .filters(filters)
+            .sort(sort_button)
+            .view(view_control);
+        let stacked = window_class == WindowClass::Compact || column_width < layout.reading_width;
+        let filter_element: AnyElement = if stacked {
             v_flex()
                 .w_full()
-                .bg(colors.surface.panel)
-                .border(style.border.width)
-                .border_color(colors.border.default)
-                .rounded(style.radius.lg)
-                .overflow_hidden()
+                .min_w_0()
+                .gap(theme.style.space.control_gap)
                 .child(
-                    h_flex()
-                        .w_full()
-                        .h(px(36.))
-                        .items_center()
-                        .gap_4()
-                        .px_4()
-                        .bg(colors.surface.sunken)
-                        .text_color(colors.text.secondary)
-                        .child(div().flex_1().min_w(px(160.)).child(typography(
-                            Label::new(t!("projects.table.project")),
-                            TypographyRole::Eyebrow,
-                            size,
-                            cx,
-                        )))
-                        .when(show_canvases, |header| {
-                            header.child(div().w(px(150.)).flex_shrink_0().child(typography(
-                                Label::new(t!("projects.table.canvases")),
-                                TypographyRole::Eyebrow,
-                                size,
-                                cx,
-                            )))
-                        })
-                        .child(div().w(px(140.)).flex_shrink_0().child(typography(
-                            Label::new(t!("projects.table.status")),
-                            TypographyRole::Eyebrow,
-                            size,
-                            cx,
-                        )))
-                        .when(show_last_opened, |header| {
-                            header.child(div().w(px(110.)).flex_shrink_0().child(typography(
-                                Label::new(t!("projects.table.last_opened")),
-                                TypographyRole::Eyebrow,
-                                size,
-                                cx,
-                            )))
-                        })
-                        .child(div().w(px(24.)).flex_shrink_0()),
-                )
-                .children(rows.into_iter().enumerate().map(|(index, row)| {
                     div()
                         .w_full()
-                        .when(index > 0, |row| {
-                            row.border_t(style.border.divider_width)
-                                .border_color(colors.border.subtle)
-                        })
-                        .child(row)
-                }))
+                        .h(theme.style.size_metrics(size).input_height)
+                        .child(SearchField::new(&self.search)),
+                )
+                .child(
+                    FilterBar::new("projects-filters-stacked")
+                        .filters(
+                            h_flex()
+                                .flex_shrink_0()
+                                .items_center()
+                                .gap(theme.style.space.control_gap)
+                                .child(
+                                    SegmentedControl::new(
+                                        "projects-status-control-stacked",
+                                        self.filter,
+                                    )
+                                    .item(
+                                        SegmentedItem::text(
+                                            ProjectFilter::All,
+                                            t!("projects.filter.all"),
+                                        )
+                                        .id("projects-filter-all-stacked"),
+                                    )
+                                    .item(
+                                        SegmentedItem::text(
+                                            ProjectFilter::Current,
+                                            t!("projects.filter.current"),
+                                        )
+                                        .id("projects-filter-current-stacked"),
+                                    )
+                                    .on_change(cx.listener(
+                                        |this, filter, _, cx| {
+                                            this.set_filter(*filter, cx);
+                                        },
+                                    )),
+                                ),
+                        )
+                        .sort(
+                            action_button("projects-sort-stacked", true, cx)
+                                .outline()
+                                .label(match self.sort {
+                                    ProjectSort::LastOpened => t!("projects.sort.recent"),
+                                    ProjectSort::Name => t!("projects.sort.name"),
+                                })
+                                .dropdown_caret(true)
+                                .dropdown_menu({
+                                    let view = cx.weak_entity();
+                                    let sort = self.sort;
+                                    move |menu: PopupMenu, _, _cx: &mut Context<PopupMenu>| {
+                                        let recent = sort == ProjectSort::LastOpened;
+                                        let recent_view = view.clone();
+                                        let name_view = view.clone();
+                                        AppMenu::new()
+                                            .item(
+                                                AppMenuItem::new(
+                                                    t!("projects.sort.recent").into_owned(),
+                                                )
+                                                .checked(recent)
+                                                .on_select(move |_, _, cx| {
+                                                    if let Some(view) = recent_view.upgrade() {
+                                                        view.update(cx, |view, cx| {
+                                                            view.set_sort(
+                                                                ProjectSort::LastOpened,
+                                                                cx,
+                                                            )
+                                                        });
+                                                    }
+                                                }),
+                                            )
+                                            .item(
+                                                AppMenuItem::new(
+                                                    t!("projects.sort.name").into_owned(),
+                                                )
+                                                .checked(!recent)
+                                                .on_select(move |_, _, cx| {
+                                                    if let Some(view) = name_view.upgrade() {
+                                                        view.update(cx, |view, cx| {
+                                                            view.set_sort(ProjectSort::Name, cx)
+                                                        });
+                                                    }
+                                                }),
+                                            )
+                                            .build(menu)
+                                    }
+                                }),
+                        )
+                        .view(
+                            SegmentedControl::new("projects-view-control-stacked", mode)
+                                .item(
+                                    SegmentedItem::icon(
+                                        ProjectViewMode::Grid,
+                                        Icon::new(IconName::LayoutGrid),
+                                        t!("projects.view.grid"),
+                                    )
+                                    .id("projects-view-grid-stacked"),
+                                )
+                                .item(
+                                    SegmentedItem::icon(
+                                        ProjectViewMode::List,
+                                        Icon::new(IconName::List),
+                                        t!("projects.view.list"),
+                                    )
+                                    .id("projects-view-list-stacked"),
+                                )
+                                .on_change(cx.listener(|this, mode, _, cx| {
+                                    this.prefs.update(cx, |prefs, cx| {
+                                        prefs.set_projects_view(mode.preference(), cx)
+                                    });
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .into_any_element()
+        } else {
+            filter_bar.into_any_element()
         };
+
+        let table_header = (!grid).then(|| {
+            h_flex()
+                .w_full()
+                .min_w_0()
+                .h(theme.style.size_metrics(size).table_row_height)
+                .items_center()
+                .gap(list_metrics.gap)
+                .px(theme.style.space.control_padding_x)
+                .border_b(theme.style.border.divider_width)
+                .border_color(colors.border.subtle)
+                .child(
+                    div().flex_1().min_w_0().child(
+                        typography(div(), TypographyRole::Eyebrow, size, cx)
+                            .child(t!("projects.table.project")),
+                    ),
+                )
+                .when(show_detail_columns, |header| {
+                    header
+                        .child(
+                            div().w(list_metrics.canvases_width).flex_shrink_0().child(
+                                typography(div(), TypographyRole::Eyebrow, size, cx)
+                                    .child(t!("projects.table.canvases")),
+                            ),
+                        )
+                        .child(
+                            div().w(list_metrics.opened_width).flex_shrink_0().child(
+                                typography(div(), TypographyRole::Eyebrow, size, cx)
+                                    .child(t!("projects.table.last_opened")),
+                            ),
+                        )
+                })
+                .child(
+                    div().w(list_metrics.status_width).flex_shrink_0().child(
+                        typography(div(), TypographyRole::Eyebrow, size, cx)
+                            .child(t!("projects.table.status")),
+                    ),
+                )
+                .child(
+                    div()
+                        .w(theme.style.size_metrics(size).button_height)
+                        .flex_shrink_0(),
+                )
+        });
+
+        let body: AnyElement = if !self.saw_registry_event
+            && matches!(&self.initial_registry, InitialRegistry::Pending)
+        {
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(
+                    typography(div(), TypographyRole::Caption, size, cx)
+                        .text_color(colors.text.muted)
+                        .child(t!("projects.list.loading")),
+                )
+                .into_any_element()
+        } else if !self.saw_registry_event
+            && matches!(&self.initial_registry, InitialRegistry::Failed)
+        {
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(
+                    InlineAlert::new("projects-list-failed", t!("projects.status.unavailable"))
+                        .tone(StatusTone::Danger)
+                        .action(
+                            action_button("projects-retry", true, cx)
+                                .outline()
+                                .label(t!("shell.action.retry"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.initial_registry = InitialRegistry::Pending;
+                                    this.start_initial_read(cx);
+                                })),
+                        ),
+                )
+                .into_any_element()
+        } else if !self.has_registry_data(cx) {
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .child(
+                    EmptyState::new(
+                        "projects-empty",
+                        Icon::new(concept(Concept::Projects)),
+                        t!("projects.empty.title"),
+                    )
+                    .variant(EmptyStateVariant::Page)
+                    .description(t!("projects.empty.body"))
+                    .action(
+                        action_button("projects-empty-open", true, cx)
+                            .outline()
+                            .icon(Icon::new(concept(Concept::FolderOpen)))
+                            .label(t!("projects.action.open"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                pick_and_open_project(&this.app_state, cx);
+                            })),
+                    ),
+                )
+                .into_any_element()
+        } else if self.arranged.is_empty() {
+            div()
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .pt(theme.style.space.section_gap)
+                .child(
+                    EmptyState::new(
+                        "projects-no-results",
+                        Icon::new(concept(Concept::Search)),
+                        t!("projects.search.no_results"),
+                    )
+                    .variant(EmptyStateVariant::Inline)
+                    .action(
+                        action_button("projects-clear-filters", true, cx)
+                            .outline()
+                            .label(t!("projects.filter.clear"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.clear_filters(window, cx);
+                            })),
+                    ),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .id("projects-viewport")
+                .flex_1()
+                .min_h_0()
+                .w_full()
+                .relative()
+                .child(
+                    v_flex().size_full().min_h_0().children(table_header).child(
+                        div()
+                            .flex_1()
+                            .min_h_0()
+                            .w_full()
+                            .relative()
+                            .child(list)
+                            .child(Scrollbar::vertical(&scroll)),
+                    ),
+                )
+                .into_any_element()
+        };
+
+        let probe = container_query(move |size, window, cx| {
+            if measure_state.read(cx).0 != Some(size.width) {
+                let width = size.width;
+                window.defer(cx, move |_, cx| {
+                    measure_state.update(cx, |state, cx| {
+                        if state.0 != Some(width) {
+                            state.0 = Some(width);
+                            cx.notify();
+                        }
+                    });
+                });
+            }
+            div()
+        })
+        .absolute()
+        .top_0()
+        .left_0()
+        .w_full()
+        .h_0();
+
         v_flex()
             .id("projects-page")
+            .track_focus(&self.focus)
             .size_full()
-            .overflow_y_scroll()
-            .pt(px(48.))
-            .px(px(48.))
-            .pb(px(40.))
+            .min_h_0()
+            .pt(padding_top)
+            .pb(layout.page_padding_bottom)
+            .px(padding_x)
             .child(
                 v_flex()
+                    .relative()
                     .w_full()
-                    .max_w(px(PAGE_MAX_WIDTH))
-                    .gap(px(20.))
+                    .min_w_0()
+                    .h_full()
+                    .min_h_0()
+                    .max_w(layout.browse_max_width)
+                    .mx_auto()
+                    .gap(layout.section_gap)
+                    .child(probe)
                     .child(header)
-                    .child(toolbar)
-                    .map(|page_view| {
-                        if !has_projects {
-                            page_view.child(self.render_empty(cx))
-                        } else if projects.is_empty() {
-                            page_view.child(
-                                typography(
-                                    Label::new(t!("projects.search.no_results")),
-                                    TypographyRole::Caption,
-                                    size,
-                                    cx,
-                                )
-                                .text_color(colors.text.muted),
-                            )
-                        } else {
-                            page_view
-                                .child(if grid {
-                                    h_flex()
-                                        .w_full()
-                                        .flex_wrap()
-                                        .items_start()
-                                        .gap_3()
-                                        .children(projects)
-                                        .children(
-                                            (0..grid_fillers).map(|_| {
-                                                div().flex_1().min_w(px(GRID_CARD_MIN_WIDTH))
-                                            }),
-                                        )
-                                } else {
-                                    table(projects, cx)
-                                })
-                                .when(page_count > 1, |page_view| page_view.child(pagination))
-                        }
-                    }),
+                    .child(filter_element)
+                    .child(body),
             )
     }
 }
+
+impl ProjectsView {
+    fn render_grid_entries(
+        &mut self,
+        entries: &[GridEntry],
+        range: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        metrics: GridMetrics,
+    ) -> Vec<AnyElement> {
+        entries
+            .iter()
+            .take(range.end)
+            .skip(range.start)
+            .map(|entry| match entry {
+                GridEntry::Feature { feature, peers } => {
+                    self.render_feature_row(*feature, peers, metrics, window, cx)
+                }
+                GridEntry::Row(indices) => {
+                    let cells = indices
+                        .iter()
+                        .map(|index| self.render_grid_card(*index, metrics, window, cx))
+                        .collect::<Vec<_>>();
+                    div()
+                        .w_full()
+                        .min_w_0()
+                        .grid()
+                        .grid_cols(metrics.columns as u16)
+                        .gap(metrics.gutter)
+                        .children(cells)
+                        .into_any_element()
+                }
+            })
+            .collect()
+    }
+
+    fn render_list_entries(
+        &mut self,
+        entries: &[GridEntry],
+        range: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        metrics: ListMetrics,
+        show_detail_columns: bool,
+    ) -> Vec<AnyElement> {
+        entries
+            .iter()
+            .take(range.end)
+            .skip(range.start)
+            .map(|entry| match entry {
+                GridEntry::Feature { .. } => div().into_any_element(),
+                GridEntry::Row(indices) => indices
+                    .first()
+                    .map(|index| {
+                        self.render_list_row(*index, show_detail_columns, metrics, window, cx)
+                    })
+                    .unwrap_or_else(|| div().into_any_element()),
+            })
+            .collect()
+    }
+}
+
+#[derive(Clone, Copy)]
+struct MeasuredColumn(Option<Pixels>);
 
 #[cfg(test)]
 mod tests {
@@ -1247,14 +2316,16 @@ mod tests {
     use gpui_kit::component::Icon;
     use gpui_kit::component::menu::DropdownMenu;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{
-        Context, IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _,
-        TestAppContext, Window,
-    };
+    use gpui_kit::{Context, IntoElement, ParentElement as _, Render, TestAppContext, Window, div};
     use theme::{ThemePreference, ThemeRegistry};
 
-    use super::{ProjectSort, arranged_project_indices, project_card_button};
-    use crate::design::{icon_button, menu_item};
+    use super::{
+        FeatureConditions, ProjectFilter, ProjectSort, arranged_project_indices, feature_active,
+        feature_groups, project_card_surface, rename_stem_selection, virtual_rows,
+        visible_project_indices,
+    };
+    use crate::design::action_button;
+    use crate::design::menu_item;
 
     #[derive(Default)]
     struct ProjectCardActions {
@@ -1266,20 +2337,23 @@ mod tests {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let card_opens = self.card_opens.clone();
             let menus_opened = self.menus_opened.clone();
-            project_card_button("test-project", "Test project", true, cx)
-                .on_click(move |_, _, _| card_opens.set(card_opens.get() + 1))
+            div()
+                .relative()
                 .child(
-                    icon_button(
-                        "test-project-more",
-                        Icon::new(IconName::Ellipsis),
-                        "More",
-                        true,
-                        cx,
-                    )
-                    .dropdown_menu(move |menu, _, cx| {
-                        menus_opened.set(menus_opened.get() + 1);
-                        menu.item(menu_item("Rename", true, cx))
-                    }),
+                    project_card_surface("test-project", cx)
+                        .on_click(move |_, _, _| card_opens.set(card_opens.get() + 1))
+                        .child(div().child("Test project")),
+                )
+                .child(
+                    action_button("test-project-more", true, cx)
+                        .ghost()
+                        .icon(Icon::new(IconName::Ellipsis))
+                        .accessibility_label("More")
+                        .tooltip("More")
+                        .dropdown_menu(move |menu, _, _cx| {
+                            menus_opened.set(menus_opened.get() + 1);
+                            menu.item(menu_item("Rename", true, cx))
+                        }),
                 )
         }
     }
@@ -1304,7 +2378,6 @@ mod tests {
             window.press("space", cx);
             assert_eq!(card_opens.get(), 2);
             assert_eq!(menus_opened.get(), 0);
-
             window.focus_next(cx);
         });
         for (index, key) in ["enter", "space"].into_iter().enumerate() {
@@ -1334,5 +2407,123 @@ mod tests {
             arranged_project_indices(projects, " WORK ", ProjectSort::Name),
             vec![1, 0]
         );
+    }
+
+    #[test]
+    fn feature_requires_unfiltered_recent_grid_and_regular_content() {
+        let all = FeatureConditions {
+            grid: true,
+            query_empty: true,
+            all_projects: true,
+            recent_sort: true,
+            regular_window: true,
+            wide_enough: true,
+        };
+        assert!(feature_active(all));
+        for exclusion in [
+            FeatureConditions { grid: false, ..all },
+            FeatureConditions {
+                query_empty: false,
+                ..all
+            },
+            FeatureConditions {
+                all_projects: false,
+                ..all
+            },
+            FeatureConditions {
+                recent_sort: false,
+                ..all
+            },
+            FeatureConditions {
+                regular_window: false,
+                ..all
+            },
+            FeatureConditions {
+                wide_enough: false,
+                ..all
+            },
+        ] {
+            assert!(!feature_active(exclusion));
+        }
+        let (feature, peers, remaining) = feature_groups(&[7], true);
+        assert_eq!(feature, Some(7));
+        assert!(peers.is_empty());
+        assert!(remaining.is_empty());
+        let indices = [0, 1, 2, 3, 4, 5, 6];
+        let (feature, peers, remaining) = feature_groups(&indices, true);
+        assert_eq!(feature, Some(0));
+        assert_eq!(peers, &[1, 2, 3, 4]);
+        assert_eq!(remaining, &[5, 6]);
+    }
+
+    #[test]
+    fn virtual_rows_cover_registry_without_duplicates() {
+        let indices = (0..257).collect::<Vec<_>>();
+        let rows = virtual_rows(&indices, true, 3);
+        let flattened = rows.iter().flatten().copied().collect::<Vec<_>>();
+        assert_eq!(flattened, indices);
+        assert_eq!(rows.len(), 1 + (257 - 5usize).div_ceil(3));
+        assert_eq!(rows[1].len(), 3);
+        assert_eq!(rows.last().map(Vec::len), Some(3));
+        let plain = virtual_rows(&indices, false, 3);
+        assert_eq!(plain.iter().flatten().copied().collect::<Vec<_>>(), indices);
+        assert_eq!(plain.last().map(Vec::len), Some(2));
+        let replacement = (0..10).collect::<Vec<_>>();
+        let fresh = virtual_rows(&replacement, false, 2);
+        assert_eq!(
+            fresh.iter().flatten().copied().collect::<Vec<_>>(),
+            replacement
+        );
+        assert_eq!(fresh.len(), 5);
+    }
+
+    #[test]
+    fn filter_counts_are_independent_of_sort_and_view() {
+        let projects = [
+            ("Alpha", Path::new("/work/alpha")),
+            ("Beta", Path::new("/archive/beta")),
+            ("Gamma", Path::new("/work/gamma")),
+        ];
+        assert_eq!(
+            visible_project_indices(projects, "  ALPHA  ", ProjectFilter::All, None),
+            vec![0]
+        );
+        assert_eq!(
+            visible_project_indices(projects, "archive", ProjectFilter::All, None),
+            vec![1]
+        );
+        assert_eq!(
+            visible_project_indices(
+                projects,
+                "",
+                ProjectFilter::Current,
+                Some(Path::new("/work/gamma"))
+            ),
+            vec![2]
+        );
+        assert!(
+            visible_project_indices(
+                projects,
+                "alpha",
+                ProjectFilter::Current,
+                Some(Path::new("/work/gamma"))
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            visible_project_indices(projects, "", ProjectFilter::All, None).len(),
+            projects.len()
+        );
+    }
+
+    #[test]
+    fn rename_stem_selection_uses_utf8_bytes() {
+        assert_eq!(rename_stem_selection("My Project"), 0.."My Project".len());
+        assert_eq!(
+            rename_stem_selection("分镜.v2.openflow"),
+            0.."分镜.v2".len()
+        );
+        assert_eq!(rename_stem_selection(".openflow"), 0..".openflow".len());
+        assert_eq!(rename_stem_selection("storyboard"), 0.."storyboard".len());
     }
 }
