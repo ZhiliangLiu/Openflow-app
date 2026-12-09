@@ -11,6 +11,15 @@ doc.mode.preview:
 doc.action.save:
   en: 'Save'
   zh-CN: '保存'
+doc.action.more:
+  en: 'More actions'
+  zh-CN: '更多操作'
+doc.save.unavailable.clean:
+  en: 'No unsaved changes'
+  zh-CN: '没有未保存的修改'
+doc.save.unavailable.loading:
+  en: 'The document is still loading'
+  zh-CN: '文档仍在载入'
 doc.action.insert_asset:
   en: 'Insert asset…'
   zh-CN: '插入素材…'
@@ -23,24 +32,21 @@ doc.status.disk_loaded:
 doc.status.unsaved:
   en: 'Unsaved changes'
   zh-CN: '有未保存修改'
+doc.status.loading:
+  en: 'Loading document…'
+  zh-CN: '正在载入文档…'
 doc.status.copy_saved:
   en: 'Saved a copy'
   zh-CN: '已另存副本'
-doc.conflict.title:
-  en: '"%{name}" changed elsewhere'
-  zh-CN: '“%{name}”已在其他地方修改'
-doc.conflict.body:
-  en: 'Saving stopped because the file changed on disk. Choose how to continue.'
-  zh-CN: '文件已在磁盘上被修改，保存已停止。请选择如何处理。'
-doc.conflict.cancel:
-  en: 'Cancel'
-  zh-CN: '取消'
+doc.conflict.notice:
+  en: 'This file changed on disk. Saving is paused until you reload or overwrite it.'
+  zh-CN: '此文件已在磁盘上被修改。重新载入或覆盖前，保存已暂停。'
 doc.conflict.reload:
   en: 'Reload'
-  zh-CN: '重新加载'
+  zh-CN: '重新载入'
 doc.conflict.reload_title:
-  en: 'Reload from disk?'
-  zh-CN: '重新从磁盘加载？'
+  en: 'Reload "%{name}" from disk?'
+  zh-CN: '重新从磁盘载入“%{name}”？'
 doc.conflict.reload_body:
   en: 'Your unsaved changes in the editor are discarded.'
   zh-CN: '编辑器中的未保存修改将被丢弃。'
