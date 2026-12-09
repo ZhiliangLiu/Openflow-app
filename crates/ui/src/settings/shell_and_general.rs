@@ -1,22 +1,24 @@
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::group_box::{GroupBox, GroupBoxVariants};
-use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_kit::component::label::Label;
-use gpui_kit::component::link::Link;
-use gpui_kit::component::sidebar::{Sidebar, SidebarMenu, SidebarMenuItem};
+use gpui_kit::base::{Switch, h_flex, v_flex};
+use gpui_kit::component::button::ButtonVariants;
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{Disableable, Icon, Selectable, Sizable, WindowExt};
+use gpui_kit::component::{Icon, Selectable, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
 use serde_json::Value;
+use theme::{AppTheme, TypographyRole};
 
+use crate::design::{
+    action_button, list_row, selection_switch, settings_field, settings_row, typography,
+};
 use crate::i18n::LocalePreference;
+use crate::settings::{
+    caption, card_header, card_row, card_rows, form_actions, narrow_card, page_header, segmented,
+};
+use crate::settings::{modal_title, styled_alert};
 use crate::shell::root::{
     Navigate, NavigateBack, Route, SettingsSection, brand_header, control_size,
 };
@@ -126,26 +128,23 @@ fn setting_row(
     control: impl IntoElement,
     cx: &App,
 ) -> Div {
-    h_flex()
-        .w_full()
-        .gap_4()
-        .items_center()
-        .justify_between()
+    let size = cx.global::<AppTheme>().style.default_size;
+    settings_row(cx)
         .child(
-            v_flex()
+            settings_field(cx)
                 .flex_1()
-                .min_w_0()
-                .gap_1()
-                .child(Label::new(title).text_sm())
-                .when_some(description, |this, description| {
-                    this.child(
-                        Label::new(description)
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground),
-                    )
+                .child(typography(div(), TypographyRole::Control, size, cx).child(title.into()))
+                .when_some(description, |row, description| {
+                    row.child(caption(description, cx))
                 }),
         )
-        .child(control.into_any_element())
+        .child(
+            h_flex()
+                .flex_shrink_0()
+                .items_center()
+                .justify_end()
+                .child(control),
+        )
 }
 
 fn switch_option(
@@ -154,10 +153,20 @@ fn switch_option(
     checked: bool,
     cx: &mut Context<SettingsShell>,
 ) -> Switch {
-    Switch::new(id)
-        .with_size(control_size(cx))
-        .checked(checked)
-        .accessibility_label(label)
+    selection_switch(id, label, control_size(cx), true, checked, cx)
+}
+
+fn switch_change(
+    switch: Switch,
+    cx: &mut Context<SettingsShell>,
+    handler: impl Fn(&mut SettingsShell, bool, &mut Context<SettingsShell>) + 'static,
+) -> Switch {
+    let view = cx.entity().downgrade();
+    switch.on_change(move |checked, _, _, cx| {
+        if let Some(view) = view.upgrade() {
+            view.update(cx, |this, cx| handler(this, checked, cx));
+        }
+    })
 }
 
 impl SettingsShell {
@@ -515,25 +524,30 @@ impl SettingsShell {
         };
         let view = cx.entity().downgrade();
         let outcome = window.update(cx, |_, window, cx| {
-            window.open_alert_dialog(cx, move |alert, _, _| {
+            window.open_alert_dialog(cx, move |alert, window, cx| {
                 let view = view.clone();
-                alert
-                    .title(t!("settings.developer.gate_title"))
-                    .description(t!("settings.developer.gate_body"))
-                    .confirm()
-                    .ok_text(t!("settings.developer.gate_confirm"))
-                    .cancel_text(t!("settings.cancel"))
-                    .on_ok(move |_, _, cx| {
-                        if let Some(view) = view.upgrade() {
-                            view.update(cx, |view, cx| {
-                                view.prefs.update(cx, |prefs, cx| {
-                                    prefs.set_developer_unlocked(true, cx);
+                styled_alert(
+                    alert
+                        .title(modal_title(t!("settings.developer.gate_title"), cx))
+                        .description(t!("settings.developer.gate_body"))
+                        .confirm()
+                        .ok_text(t!("settings.developer.gate_confirm"))
+                        .cancel_text(t!("settings.cancel"))
+                        .on_ok(move |_, _, cx| {
+                            if let Some(view) = view.upgrade() {
+                                view.update(cx, |view, cx| {
+                                    view.prefs.update(cx, |prefs, cx| {
+                                        prefs.set_developer_unlocked(true, cx);
+                                    });
+                                    cx.notify();
                                 });
-                                cx.notify();
-                            });
-                        }
-                        true
-                    })
+                            }
+                            true
+                        }),
+                    440.,
+                    window,
+                    cx,
+                )
             });
         });
         if let Err(error) = outcome {
@@ -564,81 +578,123 @@ impl SettingsShell {
         .detach();
     }
 
-    fn render_appearance(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_appearance(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let preference = self.prefs.read(cx).theme_preference().clone();
         let scale = self.prefs.read(cx).font_scale();
         let accent = preference.accent_override;
-        let mode = h_flex().gap_2().children(
-            [
-                (theme::AppearanceMode::System, "settings.appearance.system"),
-                (theme::AppearanceMode::Light, "settings.appearance.light"),
-                (theme::AppearanceMode::Dark, "settings.appearance.dark"),
-            ]
-            .into_iter()
-            .map(|(mode, key)| {
-                Button::new(format!("appearance-{key}"))
+        let mode = segmented(cx)
+            .child(
+                action_button("appearance-system", true, cx)
                     .ghost()
-                    .with_size(control_size(cx))
-                    .label(t!(key))
-                    .when(preference.appearance == mode, |button| {
-                        button.selected(true)
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .compact()
+                    .label(t!("settings.appearance.system"))
+                    .selected(preference.appearance == theme::AppearanceMode::System)
+                    .on_click(cx.listener(|this, _, _, cx| {
                         let mut preference = this.prefs.read(cx).theme_preference().clone();
-                        preference.appearance = mode;
+                        preference.appearance = theme::AppearanceMode::System;
                         this.prefs.update(cx, |prefs, cx| {
                             prefs.set_theme_preference(preference, cx);
                         });
                         cx.notify();
-                    }))
-            }),
-        );
-        let styles = h_flex().gap_2().children(
-            [
-                (
-                    theme::StyleTheme::Precision,
-                    "settings.appearance.precision",
-                ),
-                (theme::StyleTheme::Tactile, "settings.appearance.tactile"),
-            ]
-            .into_iter()
-            .map(|(style, key)| {
-                Button::new(format!("appearance-style-{key}"))
+                    })),
+            )
+            .child(
+                action_button("appearance-light", true, cx)
                     .ghost()
-                    .with_size(control_size(cx))
-                    .label(t!(key))
-                    .when(preference.style == style, |button| button.selected(true))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .compact()
+                    .label(t!("settings.appearance.light"))
+                    .selected(preference.appearance == theme::AppearanceMode::Light)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let mut preference = this.prefs.read(cx).theme_preference().clone();
+                        preference.appearance = theme::AppearanceMode::Light;
                         this.prefs.update(cx, |prefs, cx| {
-                            prefs.set_theme_style(style, cx);
+                            prefs.set_theme_preference(preference, cx);
                         });
                         cx.notify();
-                    }))
-            }),
-        );
-        let palettes = h_flex().gap_2().children(
-            [
-                ("graphite", "settings.appearance.palette_graphite"),
-                ("paper", "settings.appearance.palette_paper"),
-                ("tide", "settings.appearance.palette_tide"),
-            ]
-            .into_iter()
-            .map(|(palette, key)| {
-                Button::new(format!("appearance-palette-{palette}"))
+                    })),
+            )
+            .child(
+                action_button("appearance-dark", true, cx)
                     .ghost()
-                    .with_size(control_size(cx))
-                    .label(t!(key))
-                    .when(preference.palette.0 == palette, |button| {
-                        button.selected(true)
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .compact()
+                    .label(t!("settings.appearance.dark"))
+                    .selected(preference.appearance == theme::AppearanceMode::Dark)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let mut preference = this.prefs.read(cx).theme_preference().clone();
+                        preference.appearance = theme::AppearanceMode::Dark;
                         this.prefs.update(cx, |prefs, cx| {
-                            prefs.set_theme_palette(palette, cx);
+                            prefs.set_theme_preference(preference, cx);
                         });
                         cx.notify();
-                    }))
-            }),
-        );
+                    })),
+            );
+        let styles = segmented(cx)
+            .child(
+                action_button("appearance-style-precision", true, cx)
+                    .ghost()
+                    .compact()
+                    .label(t!("settings.appearance.precision"))
+                    .selected(preference.style == theme::StyleTheme::Precision)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.prefs.update(cx, |prefs, cx| {
+                            prefs.set_theme_style(theme::StyleTheme::Precision, cx);
+                        });
+                        cx.notify();
+                    })),
+            )
+            .child(
+                action_button("appearance-style-tactile", true, cx)
+                    .ghost()
+                    .compact()
+                    .label(t!("settings.appearance.tactile"))
+                    .selected(preference.style == theme::StyleTheme::Tactile)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.prefs.update(cx, |prefs, cx| {
+                            prefs.set_theme_style(theme::StyleTheme::Tactile, cx);
+                        });
+                        cx.notify();
+                    })),
+            );
+        let palettes = segmented(cx)
+            .child(
+                action_button("appearance-palette-graphite", true, cx)
+                    .ghost()
+                    .compact()
+                    .label(t!("settings.appearance.palette_graphite"))
+                    .selected(preference.palette.0 == "graphite")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.prefs.update(cx, |prefs, cx| {
+                            prefs.set_theme_palette("graphite", cx);
+                        });
+                        cx.notify();
+                    })),
+            )
+            .child(
+                action_button("appearance-palette-paper", true, cx)
+                    .ghost()
+                    .compact()
+                    .label(t!("settings.appearance.palette_paper"))
+                    .selected(preference.palette.0 == "paper")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.prefs.update(cx, |prefs, cx| {
+                            prefs.set_theme_palette("paper", cx);
+                        });
+                        cx.notify();
+                    })),
+            )
+            .child(
+                action_button("appearance-palette-tide", true, cx)
+                    .ghost()
+                    .compact()
+                    .label(t!("settings.appearance.palette_tide"))
+                    .selected(preference.palette.0 == "tide")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.prefs.update(cx, |prefs, cx| {
+                            prefs.set_theme_palette("tide", cx);
+                        });
+                        cx.notify();
+                    })),
+            );
         let scale_control = h_flex()
             .gap_2()
             .items_center()
@@ -647,18 +703,39 @@ impl SettingsShell {
                     .w(rems(12.))
                     .accessibility_label(t!("settings.appearance.scale").into_owned()),
             )
-            .child(Label::new(format!("{scale}%")).text_sm());
-        let mut accent_presets = h_flex().gap_2();
+            .child(
+                div()
+                    .w(rems(4.))
+                    .h(cx.global::<AppTheme>().style.space.control_height)
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .rounded(cx.global::<AppTheme>().style.radius.md)
+                    .border(cx.global::<AppTheme>().style.border.width)
+                    .border_color(cx.global::<AppTheme>().colors.border.default)
+                    .bg(cx.global::<AppTheme>().colors.surface.sunken)
+                    .child(
+                        typography(
+                            div(),
+                            TypographyRole::Control,
+                            cx.global::<AppTheme>().style.default_size,
+                            cx,
+                        )
+                        .child(format!("{scale}%")),
+                    ),
+            );
+        let mut accent_presets = h_flex().gap_1().flex_wrap();
         for (value, key) in ACCENT_PRESETS {
             let preset_hex = accent_value_hex(value);
             let selected = accent.map(accent_hex_of).as_deref() == Some(preset_hex.as_str());
             let click_hex = preset_hex.clone();
             accent_presets = accent_presets.child(
-                Button::new(format!("appearance-accent-{value:06x}"))
+                action_button(format!("appearance-accent-{value:06x}"), true, cx)
                     .ghost()
-                    .with_size(control_size(cx))
+                    .compact()
                     .child(
-                        gpui_kit::div()
+                        div()
                             .size(rems(0.75))
                             .rounded_full()
                             .bg(accent_value_color(value)),
@@ -675,222 +752,275 @@ impl SettingsShell {
                     })),
             );
         }
-        let accent_control = v_flex()
+        let accent_input = v_flex()
             .gap_1()
-            .items_end()
+            .items_start()
             .child(
-                Input::new(&self.accent_hex)
-                    .w(rems(9.))
-                    .aria_label(t!("settings.appearance.accent_custom").into_owned()),
+                crate::settings::input_field(
+                    &self.accent_hex,
+                    true,
+                    self.accent_invalid,
+                    window,
+                    cx,
+                )
+                .w(rems(9.))
+                .aria_label(t!("settings.appearance.accent_custom").into_owned()),
             )
             .when(self.accent_invalid, |this| {
                 this.child(
-                    Label::new(t!("settings.appearance.accent_invalid"))
-                        .text_xs()
-                        .text_color(cx.theme().danger),
+                    caption(t!("settings.appearance.accent_invalid"), cx)
+                        .text_color(cx.global::<AppTheme>().colors.status.danger),
                 )
             });
-        let startup = switch_option(
-            "appearance-startup",
-            t!("settings.appearance.startup_anim").into_owned(),
-            self.prefs.read(cx).startup_animation(),
+        let startup = switch_change(
+            switch_option(
+                "appearance-startup",
+                t!("settings.appearance.startup_anim").into_owned(),
+                self.prefs.read(cx).startup_animation(),
+                cx,
+            ),
             cx,
-        )
-        .on_click(cx.listener(|this, enabled, _, cx| {
-            this.prefs.update(cx, |prefs, cx| {
-                prefs.set_startup_animation(*enabled, cx);
-            });
-            cx.notify();
-        }));
-        v_flex()
-            .gap_4()
-            .w_full()
+            |this, enabled, cx| {
+                this.prefs.update(cx, |prefs, cx| {
+                    prefs.set_startup_animation(enabled, cx);
+                });
+                cx.notify();
+            },
+        );
+        narrow_card(cx)
             .child(
-                GroupBox::new()
-                    .id("appearance-theme")
-                    .outline()
-                    .child(setting_row(t!("settings.appearance.mode"), None, mode, cx))
-                    .child(setting_row(
-                        t!("settings.appearance.style"),
-                        None,
-                        styles,
+                card_rows()
+                    .child(card_row(
+                        setting_row(t!("settings.appearance.mode"), None, mode, cx),
+                        false,
                         cx,
                     ))
-                    .child(setting_row(
-                        t!("settings.appearance.palette"),
-                        None,
-                        palettes,
+                    .child(card_row(
+                        setting_row(t!("settings.appearance.style"), None, styles, cx),
+                        false,
                         cx,
                     ))
-                    .child(setting_row(
-                        t!("settings.appearance.scale"),
-                        None,
-                        scale_control,
+                    .child(card_row(
+                        setting_row(t!("settings.appearance.palette"), None, palettes, cx),
+                        false,
                         cx,
                     ))
-                    .child(setting_row(
-                        t!("settings.appearance.accent"),
-                        None,
-                        accent_presets,
+                    .child(card_row(
+                        setting_row(t!("settings.appearance.scale"), None, scale_control, cx),
+                        false,
                         cx,
                     ))
-                    .child(setting_row(
-                        t!("settings.appearance.accent_custom"),
-                        None,
-                        accent_control,
+                    .child(card_row(
+                        setting_row(t!("settings.appearance.accent"), None, accent_presets, cx),
+                        false,
                         cx,
                     ))
-                    .child(setting_row(
-                        t!("settings.appearance.startup_anim"),
-                        None,
-                        startup,
+                    .child(card_row(
+                        setting_row(
+                            t!("settings.appearance.accent_custom"),
+                            None,
+                            accent_input,
+                            cx,
+                        ),
+                        false,
+                        cx,
+                    ))
+                    .child(card_row(
+                        setting_row(t!("settings.appearance.startup_anim"), None, startup, cx),
+                        true,
                         cx,
                     )),
             )
             .child(
-                Button::new("appearance-reset")
-                    .ghost()
-                    .with_size(control_size(cx))
-                    .label(t!("settings.appearance.reset"))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.prefs.update(cx, |prefs, cx| {
-                            let mut preference = theme::ThemePreference::default();
-                            preference.style = theme::StyleTheme::Precision;
-                            prefs.set_theme_preference(preference, cx);
-                            prefs.set_font_scale(100, cx);
-                            prefs.set_primary_color(None, cx);
-                        });
-                        this.accent_invalid = false;
-                        cx.notify();
-                    })),
+                form_actions(cx).child(
+                    action_button("appearance-reset", true, cx)
+                        .ghost()
+                        .label(t!("settings.appearance.reset"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.prefs.update(cx, |prefs, cx| {
+                                let mut preference = theme::ThemePreference::default();
+                                preference.style = theme::StyleTheme::Precision;
+                                prefs.set_theme_preference(preference, cx);
+                                prefs.set_font_scale(100, cx);
+                                prefs.set_primary_color(None, cx);
+                            });
+                            this.accent_invalid = false;
+                            cx.notify();
+                        })),
+                ),
             )
             .into_any_element()
     }
 
     fn render_general(&self, cx: &mut Context<Self>) -> AnyElement {
-        let languages = h_flex().gap_2().children(
-            [
-                (LocalePreference::System, "settings.general.language_system"),
-                (LocalePreference::En, "settings.general.language_en"),
-                (LocalePreference::ZhCn, "settings.general.language_zh_cn"),
-            ]
-            .into_iter()
-            .map(|(locale, key)| {
-                Button::new(format!("general-language-{key}"))
+        let languages = segmented(cx)
+            .child(
+                action_button("general-language-system", true, cx)
                     .ghost()
-                    .with_size(control_size(cx))
-                    .label(t!(key))
-                    .when(self.prefs.read(cx).locale() == locale, |button| {
-                        button.selected(true)
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.prefs
-                            .update(cx, |prefs, cx| prefs.set_locale(locale, cx));
-                        cx.notify();
-                    }))
-            }),
-        );
-        let notifications = switch_option(
-            "general-notifications",
-            t!("settings.general.notifications").into_owned(),
-            self.prefs.read(cx).notifications_enabled(),
-            cx,
-        )
-        .on_click(cx.listener(|this, checked, _, cx| {
-            this.prefs.update(cx, |prefs, cx| {
-                prefs.set_notifications_enabled(*checked, cx);
-            });
-            cx.notify();
-        }));
-        let asset_folders = switch_option(
-            "general-assets-expanded",
-            t!("settings.general.asset_folders").into_owned(),
-            self.prefs.read(cx).asset_folders_expanded(),
-            cx,
-        )
-        .on_click(cx.listener(|this, checked, _, cx| {
-            this.prefs.update(cx, |prefs, cx| {
-                prefs.set_asset_folders_expanded(*checked, cx);
-            });
-            cx.notify();
-        }));
-        let edge_animation = switch_option(
-            "general-edge-animation",
-            t!("settings.general.edge_animation").into_owned(),
-            self.prefs.read(cx).edge_animation_enabled(),
-            cx,
-        )
-        .on_click(cx.listener(|this, checked, _, cx| {
-            this.prefs.update(cx, |prefs, cx| {
-                prefs.set_edge_animation_enabled(*checked, cx);
-            });
-            cx.notify();
-        }));
-        let edge_modes = h_flex().gap_2().children(
-            [
-                ("none", "settings.general.edge_none"),
-                ("theme", "settings.general.edge_theme"),
-                ("custom", "settings.general.edge_custom"),
-            ]
-            .into_iter()
-            .map(|(mode, key)| {
-                Button::new(format!("general-edge-{mode}"))
-                    .ghost()
-                    .with_size(control_size(cx))
-                    .label(t!(key))
-                    .when(self.prefs.read(cx).edge_color_mode() == mode, |button| {
-                        button.selected(true)
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .compact()
+                    .label(t!("settings.general.language_system"))
+                    .selected(self.prefs.read(cx).locale() == LocalePreference::System)
+                    .on_click(cx.listener(|this, _, _, cx| {
                         this.prefs.update(cx, |prefs, cx| {
-                            prefs.set_edge_color_mode(mode, cx);
+                            prefs.set_locale(LocalePreference::System, cx)
                         });
                         cx.notify();
-                    }))
-            }),
-        );
-        v_flex()
-            .gap_4()
-            .w_full()
+                    })),
+            )
             .child(
-                GroupBox::new()
-                    .id("general-preferences")
-                    .outline()
-                    .child(setting_row(
-                        t!("settings.general.language"),
-                        None,
-                        languages,
+                action_button("general-language-en", true, cx)
+                    .ghost()
+                    .compact()
+                    .label(t!("settings.general.language_en"))
+                    .selected(self.prefs.read(cx).locale() == LocalePreference::En)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.prefs
+                            .update(cx, |prefs, cx| prefs.set_locale(LocalePreference::En, cx));
+                        cx.notify();
+                    })),
+            )
+            .child(
+                action_button("general-language-zh-cn", true, cx)
+                    .ghost()
+                    .compact()
+                    .label(t!("settings.general.language_zh_cn"))
+                    .selected(self.prefs.read(cx).locale() == LocalePreference::ZhCn)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.prefs
+                            .update(cx, |prefs, cx| prefs.set_locale(LocalePreference::ZhCn, cx));
+                        cx.notify();
+                    })),
+            );
+        let notifications = switch_change(
+            switch_option(
+                "general-notifications",
+                t!("settings.general.notifications").into_owned(),
+                self.prefs.read(cx).notifications_enabled(),
+                cx,
+            ),
+            cx,
+            |this, checked, cx| {
+                this.prefs.update(cx, |prefs, cx| {
+                    prefs.set_notifications_enabled(checked, cx);
+                });
+                cx.notify();
+            },
+        );
+        let asset_folders = switch_change(
+            switch_option(
+                "general-assets-expanded",
+                t!("settings.general.asset_folders").into_owned(),
+                self.prefs.read(cx).asset_folders_expanded(),
+                cx,
+            ),
+            cx,
+            |this, checked, cx| {
+                this.prefs.update(cx, |prefs, cx| {
+                    prefs.set_asset_folders_expanded(checked, cx);
+                });
+                cx.notify();
+            },
+        );
+        let edge_animation = switch_change(
+            switch_option(
+                "general-edge-animation",
+                t!("settings.general.edge_animation").into_owned(),
+                self.prefs.read(cx).edge_animation_enabled(),
+                cx,
+            ),
+            cx,
+            |this, checked, cx| {
+                this.prefs.update(cx, |prefs, cx| {
+                    prefs.set_edge_animation_enabled(checked, cx);
+                });
+                cx.notify();
+            },
+        );
+        let edge_modes = segmented(cx)
+            .child(
+                action_button("general-edge-none", true, cx)
+                    .ghost()
+                    .compact()
+                    .label(t!("settings.general.edge_none"))
+                    .selected(self.prefs.read(cx).edge_color_mode() == "none")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.prefs
+                            .update(cx, |prefs, cx| prefs.set_edge_color_mode("none", cx));
+                        cx.notify();
+                    })),
+            )
+            .child(
+                action_button("general-edge-theme", true, cx)
+                    .ghost()
+                    .compact()
+                    .label(t!("settings.general.edge_theme"))
+                    .selected(self.prefs.read(cx).edge_color_mode() == "theme")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.prefs
+                            .update(cx, |prefs, cx| prefs.set_edge_color_mode("theme", cx));
+                        cx.notify();
+                    })),
+            )
+            .child(
+                action_button("general-edge-custom", true, cx)
+                    .ghost()
+                    .compact()
+                    .label(t!("settings.general.edge_custom"))
+                    .selected(self.prefs.read(cx).edge_color_mode() == "custom")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.prefs
+                            .update(cx, |prefs, cx| prefs.set_edge_color_mode("custom", cx));
+                        cx.notify();
+                    })),
+            );
+        narrow_card(cx)
+            .child(
+                card_rows()
+                    .child(card_row(
+                        setting_row(t!("settings.general.language"), None, languages, cx),
+                        false,
                         cx,
                     ))
-                    .child(setting_row(
-                        t!("settings.general.notifications"),
-                        None,
-                        notifications,
+                    .child(card_row(
+                        setting_row(
+                            t!("settings.general.notifications"),
+                            None,
+                            notifications,
+                            cx,
+                        ),
+                        false,
                         cx,
                     ))
-                    .child(setting_row(
-                        t!("settings.general.asset_folders"),
-                        None,
-                        asset_folders,
+                    .child(card_row(
+                        setting_row(
+                            t!("settings.general.asset_folders"),
+                            None,
+                            asset_folders,
+                            cx,
+                        ),
+                        false,
                         cx,
                     ))
-                    .child(setting_row(
-                        t!("settings.general.edge_animation"),
-                        None,
-                        edge_animation,
+                    .child(card_row(
+                        setting_row(
+                            t!("settings.general.edge_animation"),
+                            None,
+                            edge_animation,
+                            cx,
+                        ),
+                        false,
                         cx,
                     ))
-                    .child(setting_row(
-                        t!("settings.general.edge_color"),
-                        None,
-                        edge_modes,
+                    .child(card_row(
+                        setting_row(t!("settings.general.edge_color"), None, edge_modes, cx),
+                        true,
                         cx,
                     )),
             )
             .into_any_element()
     }
 
-    fn render_personalization(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_personalization(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let agents_text = self.personalization.read(cx).value();
         let agents_count = agents_text.chars().count();
         let agents_dirty = &*agents_text != self.personalization_loaded.as_str();
@@ -898,69 +1028,80 @@ impl SettingsShell {
         let memory_count = memory_text.chars().count();
         let memory_dirty = &*memory_text != self.memory_loaded.as_str();
         v_flex()
-            .gap_5()
             .w_full()
+            .gap_5()
             .child(
-                GroupBox::new()
-                    .id("personalization-agents")
-                    .outline()
-                    .title(
-                        Label::new(t!("settings.personalization.agents_title"))
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD),
-                    )
+                narrow_card(cx)
+                    .child(card_header(
+                        t!("settings.personalization.agents_title"),
+                        Some(t!("settings.personalization.agents_description").into_owned()),
+                        None,
+                        cx,
+                    ))
                     .child(
-                        Label::new(t!("settings.personalization.agents_description"))
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground),
+                        crate::settings::textarea_field(
+                            &self.personalization,
+                            true,
+                            false,
+                            window,
+                            cx,
+                        )
+                        .h(rems(10.)),
                     )
-                    .child(Textarea::new(&self.personalization).h(rems(10.)))
                     .child(
                         h_flex()
                             .w_full()
+                            .flex_wrap()
                             .items_center()
                             .justify_between()
-                            .child(editor_status(
-                                agents_count,
-                                agents_dirty,
-                                cx,
-                            ))
+                            .gap_3()
+                            .child(editor_status(agents_count, agents_dirty, cx))
                             .child(
                                 h_flex()
                                     .gap_2()
                                     .child(
-                                        Button::new("personalization-reload")
+                                        action_button("personalization-reload", true, cx)
                                             .ghost()
-                                            .with_size(control_size(cx))
                                             .label(t!("shell.action.reload"))
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 if agents_dirty {
                                                     let view = cx.entity().downgrade();
-                                                    window.open_alert_dialog(cx, move |alert, _, _| {
-                                                        let view = view.clone();
-                                                        alert
-                                                            .title(t!(
-                                                                "settings.personalization.reload_title"
-                                                            ))
-                                                            .description(t!(
-                                                                "settings.personalization.reload_body"
-                                                            ))
-                                                            .confirm()
-                                                            .ok_text(t!(
-                                                                "settings.personalization.reload_confirm"
-                                                            ))
-                                                            .cancel_text(t!("settings.cancel"))
-                                                            .on_ok(move |_, _, cx| {
-                                                                if let Some(view) = view.upgrade() {
-                                                                    view.update(cx, |view, cx| {
-                                                                        view.loaded_section = None;
-                                                                        view.load_section(cx);
-                                                                        cx.notify();
-                                                                    });
-                                                                }
-                                                                true
-                                                            })
-                                                    });
+                                                    window.open_alert_dialog(
+                                                        cx,
+                                                        move |alert, window, cx| {
+                                                            let view = view.clone();
+                                                            styled_alert(
+                                                                alert
+                                                                    .title(modal_title(
+                                                                        t!(
+                                                                            "settings.personalization.reload_title"
+                                                                        ),
+                                                                        cx,
+                                                                    ))
+                                                                    .description(t!(
+                                                                        "settings.personalization.reload_body"
+                                                                    ))
+                                                                    .confirm()
+                                                                    .ok_text(t!(
+                                                                        "settings.personalization.reload_confirm"
+                                                                    ))
+                                                                    .cancel_text(t!("settings.cancel"))
+                                                                    .on_ok(move |_, _, cx| {
+                                                                        if let Some(view) = view.upgrade() {
+                                                                            view.update(cx, |view, cx| {
+                                                                                view.loaded_section = None;
+                                                                                view.load_section(cx);
+                                                                                cx.notify();
+                                                                            });
+                                                                        }
+                                                                        true
+                                                                    }),
+                                                                440.,
+                                                                window,
+                                                                cx,
+                                                            )
+                                                        },
+                                                    );
                                                     return;
                                                 }
                                                 this.loaded_section = None;
@@ -969,79 +1110,85 @@ impl SettingsShell {
                                             })),
                                     )
                                     .child(
-                                        Button::new("personalization-save")
-                                            .primary()
-                                            .with_size(control_size(cx))
-                                            .label(t!("doc.action.save"))
-                                            .disabled(
-                                                !agents_dirty
-                                                    || agents_count
-                                                        > MAX_PERSONALIZATION_CHARACTERS,
-                                            )
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.save_personalization(
-                                                    app::PersonalizationDocument::Agents,
-                                                    cx,
-                                                );
-                                            })),
+                                        action_button(
+                                            "personalization-save",
+                                            agents_dirty
+                                                && agents_count <= MAX_PERSONALIZATION_CHARACTERS,
+                                            cx,
+                                        )
+                                        .primary()
+                                        .label(t!("doc.action.save"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.save_personalization(
+                                                app::PersonalizationDocument::Agents,
+                                                cx,
+                                            );
+                                        })),
                                     ),
                             ),
                     ),
             )
             .child(
-                GroupBox::new()
-                    .id("personalization-memory")
-                    .outline()
-                    .title(
-                        Label::new(t!("settings.personalization.memory_title"))
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD),
-                    )
-                    .child(
-                        Label::new(t!("settings.personalization.memory_description"))
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground),
-                    )
-                    .child(setting_row(
-                        t!("settings.personalization.memory_enabled"),
+                narrow_card(cx)
+                    .child(card_header(
+                        t!("settings.personalization.memory_title"),
+                        Some(t!("settings.personalization.memory_description").into_owned()),
                         None,
-                        switch_option(
-                            "personalization-memory-enabled",
-                            t!("settings.personalization.memory_enabled").into_owned(),
-                            self.memory_enabled,
-                            cx,
-                        )
-                        .on_click(cx.listener(|this, checked, _, cx| {
-                            this.memory_enabled = *checked;
-                            this.prefs.update(cx, |prefs, cx| {
-                                prefs.set_setting(
-                                    vec![
-                                        "settings".to_owned(),
-                                        "personalization".to_owned(),
-                                        "memoryEnabled".to_owned(),
-                                    ],
-                                    Value::Bool(*checked),
-                                    cx,
-                                );
-                            });
-                            cx.notify();
-                        })),
                         cx,
                     ))
-                    .child(Textarea::new(&self.memory).h(rems(8.)))
+                    .child(
+                        card_rows().child(card_row(
+                            setting_row(
+                                t!("settings.personalization.memory_enabled"),
+                                None,
+                                switch_change(
+                                    switch_option(
+                                        "personalization-memory-enabled",
+                                        t!("settings.personalization.memory_enabled").into_owned(),
+                                        self.memory_enabled,
+                                        cx,
+                                    ),
+                                    cx,
+                                    |this, checked, cx| {
+                                        this.memory_enabled = checked;
+                                        this.prefs.update(cx, |prefs, cx| {
+                                            prefs.set_setting(
+                                                vec![
+                                                    "settings".to_owned(),
+                                                    "personalization".to_owned(),
+                                                    "memoryEnabled".to_owned(),
+                                                ],
+                                                Value::Bool(checked),
+                                                cx,
+                                            );
+                                        });
+                                        cx.notify();
+                                    },
+                                ),
+                                cx,
+                            ),
+                            true,
+                            cx,
+                        )),
+                    )
+                    .child(
+                        crate::settings::textarea_field(&self.memory, true, false, window, cx)
+                            .h(rems(8.)),
+                    )
                     .child(
                         h_flex()
                             .w_full()
+                            .flex_wrap()
                             .items_center()
                             .justify_between()
+                            .gap_3()
                             .child(editor_status(memory_count, memory_dirty, cx))
                             .child(
                                 h_flex()
                                     .gap_2()
                                     .child(
-                                        Button::new("personalization-delete-memory")
+                                        action_button("personalization-delete-memory", true, cx)
                                             .danger()
-                                            .with_size(control_size(cx))
                                             .label(t!(
                                                 "settings.personalization.delete_memory_action"
                                             ))
@@ -1049,68 +1196,78 @@ impl SettingsShell {
                                                 let handle =
                                                     this.app_state.read(cx).handle().clone();
                                                 let view = cx.entity().downgrade();
-                                                window.open_alert_dialog(cx, move |alert, _, _| {
-                                                    let handle = handle.clone();
-                                                    let view = view.clone();
-                                                    alert
-                                                        .title(t!(
-                                                            "settings.personalization.delete_memory_title"
-                                                        ))
-                                                        .description(t!(
-                                                            "settings.personalization.delete_memory_body"
-                                                        ))
-                                                        .confirm()
-                                                        .ok_text(t!(
-                                                            "settings.personalization.delete_memory_confirm"
-                                                        ))
-                                                        .cancel_text(t!("settings.cancel"))
-                                                        .on_ok(move |_, _, cx| {
-                                                            let handle = handle.clone();
-                                                            let view = view.clone();
-                                                            cx.spawn(async move |cx| {
-                                                                match handle
-                                                                    .delete_local_memory()
-                                                                    .await
-                                                                {
-                                                                    Ok(()) => {
-                                                                        if let Some(view) = view.upgrade() {
-                                                                            view.update(cx, |view, cx| {
-                                                                                view.clear_memory(cx);
-                                                                                cx.notify();
-                                                                            });
+                                                window.open_alert_dialog(
+                                                    cx,
+                                                    move |alert, window, cx| {
+                                                        let handle = handle.clone();
+                                                        let view = view.clone();
+                                                        styled_alert(
+                                                            alert
+                                                                .title(modal_title(
+                                                                    t!(
+                                                                        "settings.personalization.delete_memory_title"
+                                                                    ),
+                                                                    cx,
+                                                                ))
+                                                                .description(t!(
+                                                                    "settings.personalization.delete_memory_body"
+                                                                ))
+                                                                .confirm()
+                                                                .ok_text(t!(
+                                                                    "settings.personalization.delete_memory_confirm"
+                                                                ))
+                                                                .cancel_text(t!("settings.cancel"))
+                                                                .on_ok(move |_, _, cx| {
+                                                                    let handle = handle.clone();
+                                                                    let view = view.clone();
+                                                                    cx.spawn(async move |cx| {
+                                                                        match handle
+                                                                            .delete_local_memory()
+                                                                            .await
+                                                                        {
+                                                                            Ok(()) => {
+                                                                                if let Some(view) = view.upgrade() {
+                                                                                    view.update(cx, |view, cx| {
+                                                                                        view.clear_memory(cx);
+                                                                                        cx.notify();
+                                                                                    });
+                                                                                }
+                                                                            }
+                                                                            Err(error) => cx.update(|cx| {
+                                                                                crate::state::ErrorCenter::report(
+                                                                                    "settings.personalization",
+                                                                                    error,
+                                                                                    cx,
+                                                                                );
+                                                                            }),
                                                                         }
-                                                                    }
-                                                                    Err(error) => cx.update(|cx| {
-                                                                        crate::state::ErrorCenter::report(
-                                                                            "settings.personalization",
-                                                                            error,
-                                                                            cx,
-                                                                        );
-                                                                    }),
-                                                                }
-                                                            })
-                                                            .detach();
-                                                            true
-                                                        })
-                                                });
+                                                                    })
+                                                                    .detach();
+                                                                    true
+                                                                }),
+                                                            440.,
+                                                            window,
+                                                            cx,
+                                                        )
+                                                    },
+                                                );
                                             })),
                                     )
                                     .child(
-                                        Button::new("personalization-save-memory")
-                                            .primary()
-                                            .with_size(control_size(cx))
-                                            .label(t!("settings.personalization.save_memory"))
-                                            .disabled(
-                                                !memory_dirty
-                                                    || memory_count
-                                                        > MAX_PERSONALIZATION_CHARACTERS,
-                                            )
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.save_personalization(
-                                                    app::PersonalizationDocument::Memory,
-                                                    cx,
-                                                );
-                                            })),
+                                        action_button(
+                                            "personalization-save-memory",
+                                            memory_dirty
+                                                && memory_count <= MAX_PERSONALIZATION_CHARACTERS,
+                                            cx,
+                                        )
+                                        .primary()
+                                        .label(t!("settings.personalization.save_memory"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.save_personalization(
+                                                app::PersonalizationDocument::Memory,
+                                                cx,
+                                            );
+                                        })),
                                     ),
                             ),
                     ),
@@ -1118,37 +1275,23 @@ impl SettingsShell {
             .into_any_element()
     }
 
-    fn render_developer(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_developer(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if !self.prefs.read(cx).developer_unlocked() {
             return v_flex()
                 .w_full()
-                .py_12()
-                .items_center()
-                .justify_center()
                 .child(
-                    v_flex()
-                        .gap_3()
-                        .w(rems(26.))
-                        .p_6()
-                        .rounded(cx.theme().radius)
-                        .bg(cx.theme().popover)
-                        .border_1()
-                        .border_color(cx.theme().border)
+                    narrow_card(cx)
+                        .items_start()
+                        .child(card_header(
+                            t!("settings.developer.gate_title"),
+                            Some(t!("settings.developer.gate_body").into_owned()),
+                            None,
+                            cx,
+                        ))
                         .child(
-                            Label::new(t!("settings.developer.gate_title"))
-                                .text_lg()
-                                .font_weight(FontWeight::SEMIBOLD),
-                        )
-                        .child(
-                            Label::new(t!("settings.developer.gate_body"))
-                                .text_sm()
-                                .text_color(cx.theme().muted_foreground),
-                        )
-                        .child(
-                            h_flex().justify_end().child(
-                                Button::new("developer-unlock")
+                            form_actions(cx).child(
+                                action_button("developer-unlock", true, cx)
                                     .primary()
-                                    .with_size(control_size(cx))
                                     .label(t!("settings.developer.gate_confirm"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.prefs.update(cx, |prefs, cx| {
@@ -1165,83 +1308,70 @@ impl SettingsShell {
         let valid = system_prompt_valid(&prompt);
         let count = prompt.chars().count();
         let dirty = &*prompt != self.developer_loaded.as_str();
-        v_flex()
-            .gap_4()
-            .w_full()
+        narrow_card(cx)
+            .child(card_header(
+                t!("settings.developer.system_prompt"),
+                Some(t!("settings.developer.prompt_hint").into_owned()),
+                None,
+                cx,
+            ))
             .child(
-                GroupBox::new()
-                    .id("developer-prompt")
-                    .outline()
-                    .title(
-                        Label::new(t!("settings.developer.system_prompt"))
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD),
-                    )
-                    .child(
-                        Label::new(t!("settings.developer.prompt_hint"))
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground),
-                    )
-                    .child(Textarea::new(&self.developer_prompt).h(rems(12.)))
-                    .when(!valid, |this| {
-                        this.child(
-                            Label::new(t!("settings.developer.prompt_placeholder_err"))
-                                .text_xs()
-                                .text_color(cx.theme().danger),
-                        )
-                    })
+                crate::settings::textarea_field(&self.developer_prompt, true, !valid, window, cx)
+                    .h(rems(12.)),
+            )
+            .when(!valid, |card| {
+                card.child(
+                    caption(t!("settings.developer.prompt_placeholder_err"), cx)
+                        .text_color(cx.global::<AppTheme>().colors.status.danger),
+                )
+            })
+            .child(
+                h_flex()
+                    .w_full()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(editor_status(count, dirty, cx))
                     .child(
                         h_flex()
-                            .w_full()
-                            .items_center()
-                            .justify_between()
-                            .child(editor_status(count, dirty, cx))
+                            .gap_2()
                             .child(
-                                h_flex()
-                                    .gap_2()
-                                    .child(
-                                        Button::new("developer-restore-default")
-                                            .ghost()
-                                            .with_size(control_size(cx))
-                                            .label(t!("settings.developer.restore_default"))
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.developer_prompt.update(cx, |input, cx| {
-                                                    input.set_value("", window, cx)
-                                                });
-                                                this.developer_loaded.clear();
-                                                this.prefs.update(cx, |prefs, cx| {
-                                                    prefs.set_root(
-                                                        "agentSystemPrompt",
-                                                        Value::String(String::new()),
-                                                        cx,
-                                                    );
-                                                });
-                                                cx.notify();
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("developer-save-prompt")
-                                            .primary()
-                                            .with_size(control_size(cx))
-                                            .label(t!("doc.action.save"))
-                                            .disabled(!valid)
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                let text = this
-                                                    .developer_prompt
-                                                    .read(cx)
-                                                    .value()
-                                                    .to_string();
-                                                this.developer_loaded = text.clone();
-                                                this.prefs.update(cx, |prefs, cx| {
-                                                    prefs.set_root(
-                                                        "agentSystemPrompt",
-                                                        Value::String(text),
-                                                        cx,
-                                                    );
-                                                });
-                                                cx.notify();
-                                            })),
-                                    ),
+                                action_button("developer-restore-default", true, cx)
+                                    .ghost()
+                                    .label(t!("settings.developer.restore_default"))
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.developer_prompt.update(cx, |input, cx| {
+                                            input.set_value("", window, cx)
+                                        });
+                                        this.developer_loaded.clear();
+                                        this.prefs.update(cx, |prefs, cx| {
+                                            prefs.set_root(
+                                                "agentSystemPrompt",
+                                                Value::String(String::new()),
+                                                cx,
+                                            );
+                                        });
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                action_button("developer-save-prompt", valid, cx)
+                                    .primary()
+                                    .label(t!("doc.action.save"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let text =
+                                            this.developer_prompt.read(cx).value().to_string();
+                                        this.developer_loaded = text.clone();
+                                        this.prefs.update(cx, |prefs, cx| {
+                                            prefs.set_root(
+                                                "agentSystemPrompt",
+                                                Value::String(text),
+                                                cx,
+                                            );
+                                        });
+                                        cx.notify();
+                                    })),
                             ),
                     ),
             )
@@ -1334,17 +1464,15 @@ impl SettingsShell {
         let update_buttons = h_flex()
             .gap_2()
             .child(
-                Button::new("about-check-update")
+                action_button("about-check-update", true, cx)
                     .ghost()
-                    .with_size(control_size(cx))
                     .label(t!("update.check"))
                     .on_click(cx.listener(|this, _, _, cx| this.check_update(cx))),
             )
             .when(available, |row| {
                 row.child(
-                    Button::new("about-download-update")
+                    action_button("about-download-update", true, cx)
                         .primary()
-                        .with_size(control_size(cx))
                         .label(t!("update.download"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.run_update(app::AppHandle::download_update, cx)
@@ -1353,9 +1481,8 @@ impl SettingsShell {
             })
             .when(downloaded, |row| {
                 row.child(
-                    Button::new("about-install-update")
+                    action_button("about-install-update", true, cx)
                         .primary()
-                        .with_size(control_size(cx))
                         .label(t!("update.install"))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.run_update(app::AppHandle::install_update, cx)
@@ -1363,9 +1490,8 @@ impl SettingsShell {
                 )
             });
         let data_path = paths.data().to_path_buf();
-        let reveal = Button::new("about-reveal")
+        let reveal = action_button("about-reveal", true, cx)
             .ghost()
-            .with_size(control_size(cx))
             .label(t!("settings.about.reveal"))
             .on_click(cx.listener(move |this, _, _, cx| {
                 let handle = this.app_state.read(cx).handle().clone();
@@ -1380,7 +1506,8 @@ impl SettingsShell {
                 })
                 .detach();
             }));
-        let github = Link::new("about-github")
+        let github = crate::design::link_button("about-github", true, cx)
+            .label(t!("settings.about.github"))
             .on_click(cx.listener(|this, _, _, cx| {
                 let handle = this.app_state.read(cx).handle().clone();
                 cx.spawn(async move |_this, cx| {
@@ -1395,11 +1522,10 @@ impl SettingsShell {
                     }
                 })
                 .detach();
-            }))
-            .child(t!("settings.about.github").into_owned());
+            }));
         v_flex()
-            .gap_5()
             .w_full()
+            .gap_5()
             .child(
                 h_flex()
                     .gap_4()
@@ -1412,108 +1538,151 @@ impl SettingsShell {
                                 h_flex()
                                     .gap_2()
                                     .items_center()
-                                    .child(Label::new("Openflow").text_2xl())
+                                    .child(
+                                        typography(
+                                            div(),
+                                            TypographyRole::PageTitle,
+                                            cx.global::<AppTheme>().style.default_size,
+                                            cx,
+                                        )
+                                        .child("Openflow"),
+                                    )
                                     .child(
                                         Tag::secondary()
                                             .child(t!("settings.about.desktop").into_owned()),
                                     ),
                             )
-                            .child(
-                                Label::new(t!(
+                            .child(caption(
+                                t!(
                                     "settings.about.version",
                                     version = env!("CARGO_PKG_VERSION")
-                                ))
-                                .text_sm(),
-                            )
-                            .child(
-                                Label::new(t!("settings.about.license"))
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground),
-                            ),
+                                ),
+                                cx,
+                            ))
+                            .child(caption(t!("settings.about.license"), cx)),
                     ),
             )
             .child(
-                GroupBox::new()
-                    .id("about-info")
-                    .outline()
-                    .child(setting_row(
-                        t!("settings.about.updates"),
-                        Some(summary),
-                        update_buttons,
-                        cx,
-                    ))
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .gap_4()
-                            .items_center()
-                            .justify_between()
-                            .child(Label::new(t!("settings.about.github")).text_sm())
-                            .child(github),
-                    )
-                    .child(setting_row(
-                        t!("settings.about.data_dir"),
-                        Some(paths.data().display().to_string()),
-                        reveal,
-                        cx,
-                    )),
+                narrow_card(cx).child(
+                    card_rows()
+                        .child(card_row(
+                            setting_row(
+                                t!("settings.about.updates"),
+                                Some(summary),
+                                update_buttons,
+                                cx,
+                            ),
+                            false,
+                            cx,
+                        ))
+                        .child(card_row(
+                            h_flex()
+                                .w_full()
+                                .flex_wrap()
+                                .items_center()
+                                .justify_between()
+                                .gap_3()
+                                .px_3()
+                                .py_2p5()
+                                .child(
+                                    typography(
+                                        div(),
+                                        TypographyRole::Control,
+                                        cx.global::<AppTheme>().style.default_size,
+                                        cx,
+                                    )
+                                    .child(t!("settings.about.github")),
+                                )
+                                .child(github),
+                            false,
+                            cx,
+                        ))
+                        .child(card_row(
+                            setting_row(
+                                t!("settings.about.data_dir"),
+                                Some(paths.data().display().to_string()),
+                                reveal,
+                                cx,
+                            ),
+                            true,
+                            cx,
+                        )),
+                ),
             )
             .into_any_element()
     }
 
     pub fn render_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let section = self.current_section;
+        let mut show_header = true;
         let body = match section {
-            SettingsSection::Appearance => self.render_appearance(cx),
+            SettingsSection::Appearance => self.render_appearance(window, cx),
             SettingsSection::General => self.render_general(cx),
-            SettingsSection::Personalization => self.render_personalization(cx),
-            SettingsSection::Developer => self.render_developer(cx),
+            SettingsSection::Personalization => self.render_personalization(window, cx),
+            SettingsSection::Developer => self.render_developer(window, cx),
             SettingsSection::About => self.render_about(window, cx),
-            SettingsSection::TextModels => self.text_models.clone().into_any_element(),
-            SettingsSection::MediaModels => self.media_models.clone().into_any_element(),
-            SettingsSection::Connectors => self.connectors.clone().into_any_element(),
-            SettingsSection::Plugins => v_flex()
-                .gap_2()
-                .child(Label::new(t!("plugins.unavailable")).text_sm())
+            SettingsSection::TextModels => {
+                show_header = false;
+                self.text_models.clone().into_any_element()
+            }
+            SettingsSection::MediaModels => {
+                show_header = false;
+                self.media_models.clone().into_any_element()
+            }
+            SettingsSection::Connectors => {
+                show_header = false;
+                self.connectors.clone().into_any_element()
+            }
+            SettingsSection::Plugins => narrow_card(cx)
+                .items_start()
+                .child(caption(t!("plugins.unavailable"), cx))
                 .child(
-                    Button::new("settings-plugins-open")
+                    action_button("settings-plugins-open", true, cx)
                         .ghost()
-                        .with_size(control_size(cx))
                         .label(t!("plugins.title"))
                         .on_click(cx.listener(|_, _, _, cx| {
                             cx.emit(Navigate(Route::Plugins));
                         })),
                 )
                 .into_any_element(),
-            SettingsSection::Logs => self.logs.clone().into_any_element(),
+            SettingsSection::Logs => {
+                show_header = false;
+                self.logs.clone().into_any_element()
+            }
         };
         v_flex()
-            .gap_4()
-            .p_6()
-            .child(Label::new(t!(section.title())).text_2xl())
+            .w_full()
+            .min_w_0()
+            .gap_5()
+            .pt(px(48.))
+            .px(px(48.))
+            .pb(px(40.))
+            .when(show_header, |page| {
+                page.child(page_header(t!(section.title()), None, cx))
+            })
             .child(body)
             .into_any_element()
     }
 }
 
 fn editor_status(count: usize, dirty: bool, cx: &App) -> impl IntoElement {
+    let theme = cx.global::<AppTheme>();
     h_flex()
         .gap_2()
         .items_center()
-        .child(
-            Label::new(t!(
+        .child(caption(
+            t!(
                 "settings.personalization.character_count",
                 count = count,
                 max = MAX_PERSONALIZATION_CHARACTERS
-            ))
-            .text_xs()
-            .text_color(cx.theme().muted_foreground),
-        )
+            ),
+            cx,
+        ))
         .when(dirty, |this| {
             this.child(
-                Label::new(t!("settings.personalization.unsaved"))
-                    .text_xs()
-                    .text_color(cx.theme().warning),
+                typography(div(), TypographyRole::Caption, theme.style.default_size, cx)
+                    .text_color(theme.colors.status.warning)
+                    .child(t!("settings.personalization.unsaved")),
             )
         })
 }
@@ -1524,47 +1693,81 @@ impl gpui_kit::EventEmitter<NavigateBack> for SettingsShell {}
 impl Render for SettingsShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let section = self.current_section;
+        let theme = cx.global::<AppTheme>();
         let back_label = t!("settings.back");
         let header = v_flex()
             .w_full()
-            .gap_2()
+            .gap_4()
             .child(brand_header(false, window, cx))
             .child(
                 h_flex()
                     .w_full()
                     .items_center()
                     .justify_between()
+                    .gap_2()
                     .child(
-                        Button::new("settings-back")
+                        action_button("settings-back", true, cx)
                             .ghost()
-                            .with_size(control_size(cx))
+                            .compact()
                             .icon(Icon::new(IconName::ArrowLeft))
                             .label(back_label)
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(NavigateBack))),
                     )
                     .child(
-                        Label::new(t!("settings.title"))
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD),
+                        typography(
+                            div(),
+                            TypographyRole::Navigation,
+                            theme.style.default_size,
+                            cx,
+                        )
+                        .text_color(theme.colors.text.secondary)
+                        .child(t!("settings.title")),
                     ),
             );
-        let menu = SidebarMenu::new().children(SettingsSection::ALL.into_iter().map(|item| {
-            SidebarMenuItem::new(t!(item.title()).into_owned())
-                .icon(Icon::new(item.icon()))
-                .active(item == section)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.select_section(item, cx);
-                }))
-        }));
+        let menu = v_flex()
+            .w_full()
+            .gap_1()
+            .children(SettingsSection::ALL.into_iter().map(|item| {
+                let selected = item == section;
+                list_row(format!("settings-nav-{}", item.title()), true, selected, cx)
+                    .min_h(px(30.))
+                    .child(
+                        typography(
+                            div(),
+                            TypographyRole::Navigation,
+                            theme.style.default_size,
+                            cx,
+                        )
+                        .child(t!(item.title())),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select_section(item, cx);
+                    }))
+            }));
         h_flex()
             .items_stretch()
             .size_full()
             .child(
-                Sidebar::new("settings-sidebar")
-                    .w(px(240.0))
-                    .collapsible(false)
-                    .header(header)
-                    .child(menu),
+                v_flex()
+                    .id("settings-sidebar")
+                    .w(px(232.))
+                    .h_full()
+                    .flex_shrink_0()
+                    .bg(theme.colors.surface.panel)
+                    .border_r(theme.style.border.width)
+                    .border_color(theme.colors.border.subtle)
+                    .child(v_flex().w_full().gap_4().pt_4().px_4().child(header))
+                    .child(
+                        v_flex()
+                            .id("settings-nav")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .px_2p5()
+                            .py_4()
+                            .gap_1()
+                            .child(menu),
+                    ),
             )
             .child(
                 v_flex()
