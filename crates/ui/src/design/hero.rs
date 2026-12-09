@@ -6,9 +6,9 @@ use std::sync::Arc;
 use gpui_kit::component::Size;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    div, relative, Animation, AnimationExt as _, AnyElement, App, ElementId,
-    InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Window,
+    Animation, AnimationExt as _, AnyElement, App, ElementId, InteractiveElement as _, IntoElement,
+    ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Window, div, relative,
 };
 use theme::{AppTheme, TypographyRole};
 
@@ -280,7 +280,7 @@ thread_local! {
 
 #[cfg(test)]
 mod tests {
-    use super::HeroHeaderVariant;
+    use super::{HeroHeaderVariant, reveal_eligible};
     use crate::layout::{HeightClass, WindowClass};
     use gpui_kit::component::Size;
     use gpui_kit::px;
@@ -323,8 +323,6 @@ mod tests {
 
     #[test]
     fn reveal_eligibility_survives_remount_and_skips_reduced_motion() {
-        use super::reveal_eligible;
-
         assert!(reveal_eligible(
             false,
             true,

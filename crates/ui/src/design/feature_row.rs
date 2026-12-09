@@ -3,9 +3,9 @@ use std::sync::Arc;
 
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    canvas, container_query, div, fill, point, px, AnyElement, App, Bounds, Canvas, ElementId,
-    Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Point,
-    RenderOnce, ScrollHandle, Size, StatefulInteractiveElement as _, Styled as _, Window,
+    AnyElement, App, Bounds, Canvas, ElementId, Hsla, InteractiveElement as _, IntoElement,
+    KeyDownEvent, ParentElement as _, Pixels, Point, RenderOnce, ScrollHandle, Size, Styled as _,
+    Window, canvas, container_query, div, fill, point, px,
 };
 use theme::AppTheme;
 
@@ -82,7 +82,6 @@ impl RenderOnce for FeatureRow {
             let width = available;
             container_query(move |size, window, cx| {
                 if width != Some(size.width) && state.read(cx).0 != Some(size.width) {
-                    let state = state.clone();
                     let measured = size.width;
                     window.defer(cx, move |_, cx| {
                         state.update(cx, |state, cx| {
@@ -112,13 +111,13 @@ impl RenderOnce for FeatureRow {
 }
 
 fn render_grid(
-    grid: &GridKind,
+    grid: &GridLayout,
     gutter: Pixels,
     feature: Option<AnyElement>,
     items: Vec<AnyElement>,
 ) -> gpui_kit::Div {
     match grid {
-        GridKind::Featured => div()
+        GridLayout::Featured => div()
             .w_full()
             .min_w_0()
             .grid()
@@ -139,7 +138,7 @@ fn render_grid(
                     .into_iter()
                     .map(|item| div().col_span(1).row_span(1).min_w_0().child(item)),
             ),
-        GridKind::Regular { columns } => div()
+        GridLayout::Regular { columns } => div()
             .w_full()
             .min_w_0()
             .grid()
@@ -157,7 +156,7 @@ fn render_grid(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum GridKind {
+enum GridLayout {
     Featured,
     Regular { columns: u16 },
 }
@@ -168,22 +167,22 @@ fn resolve_grid(
     has_feature: bool,
     item_count: usize,
     threshold: Pixels,
-) -> GridKind {
+) -> GridLayout {
     if window_class == WindowClass::Compact {
-        return GridKind::Regular {
+        return GridLayout::Regular {
             columns: COMPACT_COLUMNS,
         };
     }
     if has_feature && item_count == 0 {
-        return GridKind::Regular { columns: 1 };
+        return GridLayout::Regular { columns: 1 };
     }
     if has_feature
         && item_count <= FEATURE_MAX_ITEMS
         && available.is_some_and(|width| width >= threshold)
     {
-        return GridKind::Featured;
+        return GridLayout::Featured;
     }
-    GridKind::Regular {
+    GridLayout::Regular {
         columns: REGULAR_COLUMNS,
     }
 }
@@ -197,12 +196,12 @@ struct CellSpan {
 }
 
 #[cfg(test)]
-fn cell_spans(grid: &GridKind, has_feature: bool, item_count: usize) -> Vec<CellSpan> {
+fn cell_spans(grid: &GridLayout, has_feature: bool, item_count: usize) -> Vec<CellSpan> {
     let mut spans = Vec::with_capacity(item_count + if has_feature { 1 } else { 0 });
     if has_feature {
         let (columns, rows) = match grid {
-            GridKind::Featured => (FEATURE_SPAN, FEATURE_SPAN),
-            GridKind::Regular { .. } => (1, 1),
+            GridLayout::Featured => (FEATURE_SPAN, FEATURE_SPAN),
+            GridLayout::Regular { .. } => (1, 1),
         };
         spans.push(CellSpan {
             feature: true,
@@ -371,10 +370,7 @@ fn edge_fade(side: FadeSide, width: Pixels, color: Hsla, scroll: ScrollHandle) -
             let strip_width = fade / strips as f32;
             for index in 0..strips {
                 let midpoint = (index as f32 + 0.5) / strips as f32;
-                let alpha = match side {
-                    FadeSide::Start => 1.0 - midpoint,
-                    FadeSide::End => midpoint,
-                };
+                let alpha = 1.0 - midpoint;
                 if alpha <= 0.0 {
                     continue;
                 }
@@ -420,12 +416,12 @@ fn step_offset(current: Pixels, max: Pixels, stride: Pixels, direction: f32) -> 
     if max <= px(0.) {
         return px(0.);
     }
-    (current + stride * direction).clamp(-max, px(0.))
+    (current - stride * direction).clamp(-max, px(0.))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{cell_spans, edge_fades, resolve_grid, step_offset, GridKind};
+    use super::{GridLayout, cell_spans, edge_fades, resolve_grid, step_offset};
     use crate::layout::WindowClass;
     use gpui_kit::point;
     use gpui_kit::px;
@@ -433,7 +429,7 @@ mod tests {
     #[test]
     fn compact_uses_equal_spans_in_order() {
         let grid = resolve_grid(WindowClass::Compact, None, true, 3, px(800.));
-        assert_eq!(grid, GridKind::Regular { columns: 2 });
+        assert_eq!(grid, GridLayout::Regular { columns: 2 });
         let spans = cell_spans(&grid, true, 3);
         assert_eq!(spans.len(), 4);
         assert!(spans[0].feature);
@@ -444,20 +440,20 @@ mod tests {
     #[test]
     fn incomplete_row_keeps_feature_and_available_cards() {
         let grid = resolve_grid(WindowClass::Regular, Some(px(400.)), true, 2, px(800.));
-        assert_eq!(grid, GridKind::Regular { columns: 4 });
+        assert_eq!(grid, GridLayout::Regular { columns: 4 });
         let spans = cell_spans(&grid, true, 2);
         assert_eq!(spans.len(), 3);
         assert!(spans[0].feature);
         assert!(spans[1..].iter().all(|span| !span.feature));
 
         let featured = resolve_grid(WindowClass::Regular, Some(px(900.)), true, 4, px(800.));
-        assert_eq!(featured, GridKind::Featured);
+        assert_eq!(featured, GridLayout::Featured);
         let spans = cell_spans(&featured, true, 4);
         assert_eq!(spans[0].columns, 2);
         assert_eq!(spans[0].rows, 2);
 
         let extras = resolve_grid(WindowClass::Regular, Some(px(900.)), true, 5, px(800.));
-        assert_eq!(extras, GridKind::Regular { columns: 4 });
+        assert_eq!(extras, GridLayout::Regular { columns: 4 });
         assert_eq!(cell_spans(&extras, true, 5).len(), 6);
     }
 

@@ -2,9 +2,9 @@ extern crate gpui_kit as gpui;
 use gpui_kit::component::Size;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    canvas, div, fill, img, point, AnyElement, App, Bounds, Hsla, ImageSource, IntoElement,
-    ObjectFit, ParentElement as _, Pixels, RenderOnce, SharedString, Size as Dimensions,
-    Styled as _, StyledImage as _, Window,
+    AnyElement, App, Bounds, Hsla, ImageSource, IntoElement, ObjectFit, ParentElement as _, Pixels,
+    RenderOnce, SharedString, Size as Dimensions, Styled as _, StyledImage as _, Window, canvas,
+    div, fill, img, point,
 };
 use theme::{AppTheme, TypographyRole};
 
@@ -208,9 +208,9 @@ fn paint_dots(bounds: Bounds<Pixels>, color: Hsla, grid: Pixels, dot: Pixels, wi
             {
                 continue;
             }
-            let dx: f32 = (dot_center.x - center.x).into();
-            let dy: f32 = (dot_center.y - center.y).into();
-            let distance = (dx * dx + dy * dy).sqrt() / half_diagonal;
+            let delta_x: f32 = (dot_center.x - center.x).into();
+            let delta_y: f32 = (dot_center.y - center.y).into();
+            let distance = (delta_x * delta_x + delta_y * delta_y).sqrt() / half_diagonal;
             let opacity = dot_opacity(distance);
             if opacity <= 0.0 {
                 continue;

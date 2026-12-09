@@ -3,8 +3,8 @@ use std::cell::RefCell;
 
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    canvas, div, point, px, App, Background, Bounds, IntoElement, ParentElement as _, Path,
-    PathBuilder, Pixels, Point, RenderOnce, StyleRefinement, Styled as _, Window,
+    App, Background, Bounds, IntoElement, ParentElement as _, Path, PathBuilder, Pixels, Point,
+    RenderOnce, StyleRefinement, Styled as _, Window, canvas, div, point, px,
 };
 use theme::{AppTheme, Category};
 

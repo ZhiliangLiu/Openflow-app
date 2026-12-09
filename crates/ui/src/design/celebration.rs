@@ -3,11 +3,12 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui_kit::base::motion::{transition, Easing, ReducedMotion, Transition};
+use gpui_kit::base::motion::{Easing, ReducedMotion, Transition, transition};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    canvas, div, fill, point, px, AnyElement, App, Bounds, BoxShadow, Corners, ElementId, Global,
-    Hsla, IntoElement, ParentElement as _, Pixels, Point, RenderOnce, Size, Styled as _, Window,
+    AnyElement, App, Bounds, BoxShadow, Corners, ElementId, Global, Hsla, IntoElement,
+    ParentElement as _, Pixels, Point, RenderOnce, Size, Styled as _, Window, canvas, div, fill,
+    point, px,
 };
 use theme::{AppTheme, Category, CubicBezier, MotionTokens};
 
@@ -67,7 +68,7 @@ impl CelebrationGate {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CelebrationKind {
+enum CelebrationTier {
     Glow,
     Burst,
 }
@@ -75,7 +76,7 @@ enum CelebrationKind {
 #[derive(IntoElement)]
 pub struct Celebration {
     id: ElementId,
-    kind: CelebrationKind,
+    tier: CelebrationTier,
     origin: Option<Point<Pixels>>,
     children: Vec<AnyElement>,
 }
@@ -84,7 +85,7 @@ impl Celebration {
     pub fn glow(id: impl Into<ElementId>) -> Self {
         Self {
             id: id.into(),
-            kind: CelebrationKind::Glow,
+            tier: CelebrationTier::Glow,
             origin: None,
             children: Vec::new(),
         }
@@ -93,7 +94,7 @@ impl Celebration {
     pub fn burst(id: impl Into<ElementId>, origin: Point<Pixels>) -> Self {
         Self {
             id: id.into(),
-            kind: CelebrationKind::Burst,
+            tier: CelebrationTier::Burst,
             origin: Some(origin),
             children: Vec::new(),
         }
@@ -135,7 +136,7 @@ impl RenderOnce for Celebration {
             .try_global::<CelebrationGate>()
             .and_then(|gate| gate.active(&self.id, now, total));
         let Some(started) = admitted else {
-            return div().children(self.children).into_any_element();
+            return div().relative().children(self.children).into_any_element();
         };
         let elapsed = now.duration_since(started);
         let opacity = glow_opacity(elapsed, &motion, reduced);
@@ -168,7 +169,7 @@ impl RenderOnce for Celebration {
         .left_0()
         .size_full();
 
-        let burst_canvas = (self.kind == CelebrationKind::Burst && !reduced)
+        let burst_canvas = (self.tier == CelebrationTier::Burst && !reduced)
             .then_some(self.origin)
             .flatten()
             .filter(|_| elapsed < motion.slow)
@@ -185,10 +186,13 @@ impl RenderOnce for Celebration {
                             return;
                         }
                         let center = bounds.origin + origin;
-                        let distance = BURST_NEAR + (BURST_FAR - BURST_NEAR) * progress;
                         let half = burst_size * 0.5;
                         let corners = burst_radius.min(half);
                         for index in 0..BURST_COUNT {
+                            let radius = BURST_NEAR
+                                + (BURST_FAR - BURST_NEAR)
+                                    * (index as f32 / (BURST_COUNT as f32 - 1.0));
+                            let distance = px(radius * progress);
                             let angle = -std::f32::consts::FRAC_PI_2
                                 + index as f32 * std::f32::consts::TAU / BURST_COUNT as f32;
                             let offset = point(distance * angle.cos(), distance * angle.sin());
@@ -214,6 +218,7 @@ impl RenderOnce for Celebration {
             .child(glow_canvas)
             .children(self.children)
             .when_some(burst_canvas, |wrapper, burst| wrapper.child(burst))
+            .into_any_element()
     }
 }
 
@@ -236,7 +241,6 @@ fn drive_frames(
     });
     let state = *driver.read(cx);
     if !state.started {
-        let driver = driver.clone();
         window.on_next_frame(move |_, cx| {
             driver.update(cx, |state, cx| {
                 if !state.started {
@@ -321,7 +325,7 @@ fn burst_palette(theme: &AppTheme) -> [Hsla; 6] {
 
 #[cfg(test)]
 mod tests {
-    use super::{glow_opacity, glow_total, CelebrationGate};
+    use super::{CelebrationGate, glow_opacity, glow_total};
     use gpui_kit::ElementId;
     use std::time::{Duration, Instant};
     use theme::MotionTokens;
