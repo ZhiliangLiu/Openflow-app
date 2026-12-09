@@ -5,6 +5,15 @@ canvas.empty.no_canvas:
 canvas.empty.no_nodes:
   en: 'Double-click the canvas to add a node'
   zh-CN: '双击画布添加节点'
+canvas.empty.title:
+  en: 'Start with a sentence'
+  zh-CN: '从一句话开始'
+canvas.empty.description:
+  en: 'Describe what you want to create, or pick a starting node below.'
+  zh-CN: '描述你想创作的内容，或从下面选择一个起始节点。'
+canvas.empty.prompt:
+  en: 'Describe what you want to create…'
+  zh-CN: '描述你想创作的内容…'
 canvas.empty.out_of_view:
   en: 'No nodes in the current view'
   zh-CN: '当前视窗没有节点'

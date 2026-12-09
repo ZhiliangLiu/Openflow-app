@@ -28,13 +28,7 @@ src/canvas/nodes/scene_nodes.rs theme_read 1
 src/canvas/nodes/scene_nodes.rs type_size 1
 src/canvas/nodes/truman_map.rs theme_read 1
 src/canvas/nodes/truman_map.rs type_size 1
-src/canvas/panel.rs clickable 2
 src/canvas/panel.rs duration 1
-src/canvas/panel.rs format 1
-src/canvas/panel.rs icon_concept 14
-src/canvas/panel.rs state_style 4
-src/canvas/panel.rs theme_read 1
-src/canvas/panel.rs type_size 2
 src/design.rs clickable 6
 src/design.rs cursor 1
 src/design.rs icon_concept 2
