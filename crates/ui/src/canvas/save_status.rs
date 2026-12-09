@@ -10,6 +10,7 @@ use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
+use crate::design::closable_title;
 use crate::design::{
     action_button, alert_dialog_style, dialog_footer, dialog_style, dialog_width, input_style,
     typography,
@@ -237,7 +238,7 @@ fn open_save_copy_dialog(
         let width = dialog_width(px(392.0), window);
         let input_focused = input.read(cx).focus_handle(cx).is_focused(window);
         dialog_style(dialog, width, cx)
-            .title(t!("canvas.save.copy_title"))
+            .title(closable_title(t!("canvas.save.copy_title"), cx))
             .child(
                 v_flex()
                     .w_full()

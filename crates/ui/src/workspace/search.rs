@@ -14,6 +14,7 @@ use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
 use crate::design::{action_button, clickable, icon_button, input_style, list_row, typography};
+use crate::i18n::localize_count;
 
 use crate::shell::root::control_size;
 use crate::state::{AppState, ErrorCenter};
@@ -319,8 +320,14 @@ impl ProjectSearchPanel {
                             panel.notice = Some(
                                 t!(
                                     "doc.search.replaced",
-                                    files = report.replaced_files(),
-                                    matches = report.replaced_matches()
+                                    files = localize_count(
+                                        "doc.search.file_count",
+                                        report.replaced_files()
+                                    ),
+                                    matches = localize_count(
+                                        "doc.search.match_count",
+                                        report.replaced_matches()
+                                    )
                                 )
                                 .into_owned(),
                             );
@@ -381,7 +388,7 @@ fn result_row(
                 .child(Icon::new(file_icon(path)).small().text_color(muted))
                 .child(Label::new(path.clone()).text_sm().truncate().flex_1())
                 .child(
-                    Label::new(t!("doc.search.matches", count = *match_count))
+                    Label::new(localize_count("doc.search.matches", *match_count))
                         .text_xs()
                         .text_color(muted),
                 )
@@ -561,8 +568,8 @@ impl Render for ProjectSearchPanel {
                 view.child(
                     Label::new(t!(
                         "doc.search.summary",
-                        matches = report.total_matches(),
-                        files = report.files().len()
+                        matches = localize_count("doc.search.result_count", report.total_matches()),
+                        files = localize_count("doc.search.file_count", report.files().len())
                     ))
                     .text_xs()
                     .text_color(muted),

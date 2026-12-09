@@ -18,6 +18,7 @@ use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, Elevation, TypographyRole};
 
+use crate::design::closable_title;
 use crate::design::{
     action_button, button_state, danger_menu_item, dialog_footer, dialog_style, dialog_title,
     dialog_width, icon_button, input_style, list_row, menu_item, tab_style,
@@ -455,9 +456,12 @@ impl LeftSidebarPanel {
             let source = source.clone();
             let size = control_size(builder_cx);
             dialog_style(dialog, dialog_width(px(420.), window), builder_cx)
-                .title(dialog_title(
-                    DialogTitle::new().child(title.clone()),
-                    TypographyRole::ModalTitle,
+                .title(closable_title(
+                    dialog_title(
+                        DialogTitle::new().child(title.clone()),
+                        TypographyRole::ModalTitle,
+                        builder_cx,
+                    ),
                     builder_cx,
                 ))
                 .child(
@@ -1175,11 +1179,11 @@ fn extension_of(path: &str) -> String {
     }
 }
 
-fn is_canvas_path(path: &str) -> bool {
+pub(crate) fn is_canvas_path(path: &str) -> bool {
     path.to_lowercase().ends_with(".json")
 }
 
-fn is_document_path(path: &str) -> bool {
+pub(crate) fn is_document_path(path: &str) -> bool {
     matches!(extension_of(path).as_str(), "md" | "markdown" | "txt")
 }
 

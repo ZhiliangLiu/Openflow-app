@@ -6,7 +6,6 @@ use gpui_kit::component::Size as ControlSize;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::label::Label;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarItem};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Collapsible, Icon, Sizable, WindowExt};
@@ -15,9 +14,9 @@ use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, ResolvedMode, TypographyRole};
 
+use crate::design::toast::{Toast, ToastLayer};
 use crate::design::{
-    action_button, alert_dialog_style, clickable, dialog_width, icon_button, notification_style,
-    typography,
+    action_button, alert_dialog_style, clickable, dialog_width, icon_button, typography,
 };
 use crate::home::assets::AssetLibraryView;
 use crate::home::home::{HomeView, TrumanMapHomeView};
@@ -538,6 +537,7 @@ impl AppShell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        ToastLayer::register(cx);
         let palette =
             cx.new(|cx| CommandPalette::new(app_state.clone(), prefs.clone(), window, cx));
         let route = if app_state.read(cx).project().is_some() {
@@ -550,12 +550,26 @@ impl AppShell {
             prefs.set_system_mode(resolved_mode(window.appearance()), cx);
         });
         let mut subscriptions = vec![
-            cx.subscribe(
+            cx.subscribe_in(
                 &palette,
-                |this, _, action: &PaletteAction, cx| match action {
+                window,
+                |this, _, action: &PaletteAction, window, cx| match action {
                     PaletteAction::Navigate(route) => this.navigate(*route, cx),
                     PaletteAction::OpenProject(directory) => {
                         this.open_project_directory(directory.clone(), cx);
+                    }
+                    PaletteAction::OpenFile { target, .. } => {
+                        let (snapshot, _) = this.app_state.read(cx).handle().subscribe();
+                        if !action.applies_to_project(snapshot.project()) {
+                            return;
+                        }
+                        this.navigate(Route::Workspace, cx);
+                        this.route_view(window, cx);
+                        if let Some(workspace) = &this.workspace {
+                            workspace.update(cx, |workspace, cx| {
+                                workspace.open_target(target.clone(), false, window, cx);
+                            });
+                        }
                     }
                 },
             ),
@@ -636,7 +650,9 @@ impl AppShell {
                 protocol = "openflow",
                 "protocol link queued before plugin assembly"
             );
-            window.push_notification(t!("menu.protocol_unavailable"), cx);
+            window.defer(cx, |window, cx| {
+                Toast::info(t!("menu.protocol_unavailable")).push(window, cx);
+            });
         }
         let close_state = shell.app_state.downgrade();
         crate::shell::menu_and_window::install_close_guard(window, close_state, cx);
@@ -687,7 +703,7 @@ impl AppShell {
                     if has_protocol
                         && let Some(window) = cx.active_window()
                         && let Err(error) = window.update(cx, |_, window, cx| {
-                            window.push_notification(t!("menu.protocol_unavailable"), cx);
+                            Toast::info(t!("menu.protocol_unavailable")).push(window, cx);
                         })
                     {
                         logging::warn!(reason = ?error, "protocol notification window unavailable");
@@ -912,39 +928,37 @@ impl AppShell {
         let shell = cx.weak_entity();
         let action = item.action;
         let handler = item.handler.clone();
-        let mut notification = notification_style(
-            Notification::error(title).id1::<ErrorCenter>(ElementId::from(key as usize)),
-            cx,
-        )
-        .autohide(false)
-        .content(move |_, _, cx| {
-            v_flex()
-                .gap_1()
-                .when_some(details.external_quote.clone(), |content, quote| {
-                    content.child(
+        let mut toast = Toast::error(title)
+            .id1::<ErrorCenter>(ElementId::from(key as usize))
+            .autohide(false)
+            .content(move |cx| {
+                v_flex()
+                    .gap_1()
+                    .when_some(details.external_quote.clone(), |content, quote| {
+                        content.child(
+                            typography(
+                                Label::new(quote),
+                                TypographyRole::Caption,
+                                ControlSize::Small,
+                                cx,
+                            )
+                            .text_color(cx.global::<AppTheme>().colors.text.muted),
+                        )
+                    })
+                    .child(
                         typography(
-                            Label::new(quote),
+                            Label::new(t!("shell.error.id", id = details.error_id.clone())),
                             TypographyRole::Caption,
                             ControlSize::Small,
                             cx,
                         )
                         .text_color(cx.global::<AppTheme>().colors.text.muted),
                     )
-                })
-                .child(
-                    typography(
-                        Label::new(t!("shell.error.id", id = details.error_id.clone())),
-                        TypographyRole::Caption,
-                        ControlSize::Small,
-                        cx,
-                    )
-                    .text_color(cx.global::<AppTheme>().colors.text.muted),
-                )
-                .into_any_element()
-        })
-        .on_close(move |_, cx| {
-            errors.update(cx, |errors, cx| errors.dismiss_key(key, cx));
-        });
+                    .into_any_element()
+            })
+            .on_close(move |_, cx| {
+                errors.update(cx, |errors, cx| errors.dismiss_key(key, cx));
+            });
         let action_label = match (action, &handler) {
             (Some(ErrorRecoveryAction::OpenSettings), _) => Some(t!("shell.action.open_settings")),
             (Some(ErrorRecoveryAction::Retry), Some(_)) => Some(t!("shell.action.retry")),
@@ -957,26 +971,17 @@ impl AppShell {
             | (None, _) => None,
         };
         if let Some(label) = action_label {
-            let label = SharedString::from(label.into_owned());
-            notification = notification.action(move |_, _, cx| {
-                let shell = shell.clone();
-                let handler = handler.clone();
-                action_button("error-recovery", true, cx)
-                    .outline()
-                    .small()
-                    .label(label.clone())
-                    .on_click(move |_, _, cx| match (&handler, action) {
-                        (Some(handler), _) => handler.run(cx),
-                        (None, Some(ErrorRecoveryAction::OpenSettings)) => {
-                            if let Some(shell) = shell.upgrade() {
-                                shell.update(cx, |shell, cx| shell.open_settings(cx));
-                            }
-                        }
-                        (None, _) => {}
-                    })
+            toast = toast.action(label, move |_, cx| match (&handler, action) {
+                (Some(handler), _) => handler.run(cx),
+                (None, Some(ErrorRecoveryAction::OpenSettings)) => {
+                    if let Some(shell) = shell.upgrade() {
+                        shell.update(cx, |shell, cx| shell.open_settings(cx));
+                    }
+                }
+                (None, _) => {}
             });
         }
-        window.push_notification(notification, cx);
+        toast.push(window, cx);
     }
 
     fn route_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyView {

@@ -26,12 +26,18 @@ command.group.commands:
 command.truncated_100:
   en: 'Showing top 100 matches. Refine your query.'
   zh-CN: '仅展示前 100 个匹配，请缩小范围。'
-command.truncated_10000:
-  en: 'Workspace exceeds 10,000 entries; searching loaded entries only.'
-  zh-CN: '工作区超过 10,000 个条目，仅搜索已读取部分。'
+command.files.truncated:
+  en: 'Searching the first %{count} files'
+  zh-CN: '仅搜索前 %{count} 个文件'
 command.footer.hints:
   en: '↑↓ Select · ↵ Open · Esc Close'
   zh-CN: '↑↓ 选择 · ↵ 打开 · Esc 关闭'
+command.files.no_project:
+  en: 'Open a project to search its files'
+  zh-CN: '打开项目后即可搜索文件'
+command.files.loading:
+  en: 'Reading project files…'
+  zh-CN: '正在读取项目文件…'
 command.empty:
   en: 'No matching results'
   zh-CN: '没有匹配的结果'

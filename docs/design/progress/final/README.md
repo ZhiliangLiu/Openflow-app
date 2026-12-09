@@ -70,10 +70,8 @@ done
 
 | 差距 | 原因 |
 | --- | --- |
-| `overlay-quick-open` 显示无结果 | 命令面板的文件模式（`@` 前缀）目前不提供任何条目，见 `crates/ui/src/shell/command_palette.rs` 中 `visible_sections`。 |
-| 英文计数文案不分单复数，例如 `1 models`、`1 canvases` | `models.count`、`projects.card.canvases`、`assets.count.items` 只有一个英文形式，调用方不区分数量。 |
-| 960×700 下首页输入框占位文字被截断而非换行 | Kit `Textarea` 的占位文字单行绘制。 |
-| 960×700 下工作区画布只剩约 270 px | AI 侧栏保持固定宽度，窄窗沿用现有折叠和拖拽分栏行为。 |
+| 960×700 下工作区画布只剩约 420 px | AI 侧栏保持固定宽度，窄窗沿用现有折叠和拖拽分栏行为。 |
 | 日志记录的事件文案显示为 `log event` | 日志层按隐私白名单保留事件名，未注册的 `message` 字段不落盘；截图使用工具预置记录，时间和类型稳定。 |
 | 没有 Agent 历史记录的浮层截图 | `AgentPanel::open_history_sheet` 仍是空实现，工具栏按钮没有对应浮层。 |
+| 没有应用内 toast 的截图 | 截图工具的 `SnapshotOverlay` 没有 toast 状态，浮层列表见 `crates/ui/README.md` 的 Overlays 一节。 |
 | 保存冲突、覆盖、文档冲突、素材查看器、错误通知和关闭确认等浮层没有截图 | 需要注入失败或用户数据，截图工具不覆盖；参见 `crates/ui/README.md` 的 Overlays 一节。 |

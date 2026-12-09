@@ -1,7 +1,7 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::dialog::{DialogFooter, DialogTitle};
+use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::DropdownMenu;
@@ -14,11 +14,13 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use theme::{AppTheme, TypographyRole};
 
+use crate::design::check_menu_item;
 use crate::design::{
-    action_button, clickable, dialog_footer, dialog_style, dialog_title, dialog_width, icon_button,
-    input_style, menu_item, typography,
+    action_button, clickable, dialog_footer, dialog_style, dialog_width, icon_button, input_style,
+    menu_item, typography,
 };
 use crate::home::new_project::{pick_and_open_project, show_new_project_dialog};
+use crate::i18n::localize_count;
 use crate::shell::root::{Navigate, Route};
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 
@@ -368,11 +370,8 @@ impl ProjectsView {
             let focused = input.read(cx).focus_handle(cx).is_focused(window);
             let invalid = *name_missing.read(cx);
             dialog_style(dialog, width, cx)
-                .title(dialog_title(
-                    DialogTitle::new().child(t!("projects.rename.title")),
-                    TypographyRole::ModalTitle,
-                    cx,
-                ))
+                .title(t!("projects.rename.title").into_owned())
+                .close_button(true)
                 .child(
                     v_flex()
                         .gap_1()
@@ -535,9 +534,6 @@ impl ProjectsView {
             ProjectAction::Open
         };
         let target = project.clone();
-        let keyboard_target = project.clone();
-        let theme = cx.global::<AppTheme>();
-        let colors = &theme.colors;
         let card = project_card(
             project,
             details,
@@ -553,32 +549,14 @@ impl ProjectsView {
             ),
             cx,
         );
-        let element = clickable(
-            div()
-                .id(ElementId::Name(
-                    format!("project-card-{}", project.directory().display()).into(),
-                ))
-                .w_full()
-                .min_w_0()
-                .tab_index(0)
-                .role(Role::Button)
-                .aria_label(project.name().to_owned())
-                .when(grid, |card| card.rounded(theme.style.radius.lg)),
-            true,
+        let element = project_card_button(
+            format!("project-card-{}", project.directory().display()),
+            project.name().to_owned(),
+            grid,
+            cx,
         )
-        .when(!grid, |row| {
-            row.hover(move |row| row.bg(colors.state.hover))
-                .active(move |row| row.bg(colors.state.pressed))
-        })
-        .focus_visible(|style| style.shadow(vec![project_focus_ring(colors.border.focus)]))
         .on_click(cx.listener(move |this, _, window, cx| {
             this.run_action(action, target.clone(), window, cx);
-        }))
-        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
-            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                cx.stop_propagation();
-                this.run_action(action, keyboard_target.clone(), window, cx);
-            }
         }))
         .child(card);
         if grid {
@@ -705,6 +683,32 @@ pub(crate) async fn load_project_details(
     }
 }
 
+fn project_card_button(
+    id: impl Into<ElementId>,
+    name: impl Into<SharedString>,
+    grid: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let theme = cx.global::<AppTheme>();
+    let colors = &theme.colors;
+    clickable(
+        div()
+            .id(id)
+            .w_full()
+            .min_w_0()
+            .tab_index(0)
+            .role(Role::Button)
+            .aria_label(name)
+            .when(grid, |card| card.rounded(theme.style.radius.lg)),
+        true,
+    )
+    .when(!grid, |row| {
+        row.hover(move |row| row.bg(colors.state.hover))
+            .active(move |row| row.bg(colors.state.pressed))
+    })
+    .focus_visible(|style| style.shadow(vec![project_focus_ring(colors.border.focus)]))
+}
+
 fn project_focus_ring(color: Hsla) -> BoxShadow {
     BoxShadow {
         color,
@@ -745,14 +749,11 @@ pub(crate) fn project_card(
         overview.map(project_summary_line).unwrap_or_default()
     };
     let canvases = overview
-        .map(|overview| t!("projects.card.canvases", count = overview.canvas_count()).into_owned())
+        .map(|overview| localize_count("projects.card.canvases", overview.canvas_count()))
         .unwrap_or_default();
     let last_opened = overview
         .and_then(|overview| overview.last_opened_ms())
         .map(|opened| relative_time(opened, current_time_ms()))
-        .unwrap_or_default();
-    let progress = overview
-        .map(|overview| overview.canvas_count().clamp(0, 10) as f32 / 10.0)
         .unwrap_or_default();
     let cover = overview.and_then(|overview| overview.cover().map(Path::to_path_buf));
     let status_tag = if missing {
@@ -815,51 +816,25 @@ pub(crate) fn project_card(
                     }),
             )
             .child(
-                v_flex()
-                    .w_full()
-                    .gap_1()
-                    .p_3()
-                    .child(
-                        h_flex()
-                            .min_w_0()
-                            .items_start()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                v_flex().min_w_0().gap_0p5().child(name).child(
-                                    typography(
-                                        Label::new(summary),
-                                        TypographyRole::Caption,
-                                        size,
-                                        cx,
-                                    )
+                v_flex().w_full().gap_1().p_3().child(
+                    h_flex()
+                        .min_w_0()
+                        .items_start()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            v_flex().min_w_0().gap_0p5().child(name).child(
+                                typography(Label::new(summary), TypographyRole::Caption, size, cx)
                                     .text_color(if missing {
                                         colors.status.danger
                                     } else {
                                         colors.text.muted
                                     })
                                     .truncate(),
-                                ),
-                            )
-                            .when_some(menu, |row, menu| row.child(menu)),
-                    )
-                    .child(
-                        div()
-                            .mt_1()
-                            .w_full()
-                            .h(px(3.0))
-                            .rounded_full()
-                            .bg(colors.state.pressed)
-                            .when(progress > 0.0, |bar| {
-                                bar.child(
-                                    div()
-                                        .w(relative(progress))
-                                        .h_full()
-                                        .rounded_full()
-                                        .bg(colors.accent.default),
-                                )
-                            }),
-                    ),
+                            ),
+                        )
+                        .when_some(menu, |row, menu| row.child(menu)),
+                ),
             )
             .into_any_element()
     } else {
@@ -942,7 +917,7 @@ fn matches_missing(details: Option<&ProjectDetails>) -> bool {
 }
 
 fn project_summary_line(overview: &app::ProjectOverview) -> String {
-    let canvases = t!("projects.card.canvases", count = overview.canvas_count()).into_owned();
+    let canvases = localize_count("projects.card.canvases", overview.canvas_count());
     match overview.last_opened_ms() {
         Some(last_opened) => format!(
             "{canvases} · {}",
@@ -1023,18 +998,16 @@ impl Render for ProjectsView {
                 .into_iter()
                 .fold(menu, |menu, (option, key)| {
                     let view = view.clone();
-                    menu.item(
-                        menu_item(t!(key), true, cx)
-                            .checked(sort == option)
-                            .on_click(move |_, _, cx| {
-                                if let Some(view) = view.upgrade() {
-                                    view.update(cx, |view, cx| {
-                                        view.sort = option;
-                                        view.rearrange(cx);
-                                    });
-                                }
-                            }),
-                    )
+                    menu.item(check_menu_item(t!(key), sort == option, None, cx).on_click(
+                        move |_, _, cx| {
+                            if let Some(view) = view.upgrade() {
+                                view.update(cx, |view, cx| {
+                                    view.sort = option;
+                                    view.rearrange(cx);
+                                });
+                            }
+                        },
+                    ))
                 })
             }
         };
@@ -1104,7 +1077,7 @@ impl Render for ProjectsView {
             .justify_between()
             .child(
                 typography(
-                    Label::new(t!("projects.pagination.showing", count = total)),
+                    Label::new(localize_count("projects.pagination.showing", total)),
                     TypographyRole::Caption,
                     size,
                     cx,
@@ -1259,9 +1232,83 @@ impl Render for ProjectsView {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    extern crate gpui_kit as gpui;
 
-    use super::{ProjectSort, arranged_project_indices};
+    use std::cell::Cell;
+    use std::path::Path;
+    use std::rc::Rc;
+
+    use gpui_kit::assets::IconName;
+    use gpui_kit::component::Icon;
+    use gpui_kit::component::menu::DropdownMenu;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        Context, IntoElement, ParentElement as _, Render, StatefulInteractiveElement as _,
+        TestAppContext, Window,
+    };
+    use theme::{ThemePreference, ThemeRegistry};
+
+    use super::{ProjectSort, arranged_project_indices, project_card_button};
+    use crate::design::{icon_button, menu_item};
+
+    #[derive(Default)]
+    struct ProjectCardActions {
+        card_opens: Rc<Cell<usize>>,
+        menus_opened: Rc<Cell<usize>>,
+    }
+
+    impl Render for ProjectCardActions {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let card_opens = self.card_opens.clone();
+            let menus_opened = self.menus_opened.clone();
+            project_card_button("test-project", "Test project", true, cx)
+                .on_click(move |_, _, _| card_opens.set(card_opens.get() + 1))
+                .child(
+                    icon_button(
+                        "test-project-more",
+                        Icon::new(IconName::Ellipsis),
+                        "More",
+                        true,
+                        cx,
+                    )
+                    .dropdown_menu(move |menu, _, cx| {
+                        menus_opened.set(menus_opened.get() + 1);
+                        menu.item(menu_item("Rename", true, cx))
+                    }),
+                )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn project_card_and_more_handle_keyboard_activation_independently(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let actions = ProjectCardActions::default();
+        let card_opens = actions.card_opens.clone();
+        let menus_opened = actions.menus_opened.clone();
+        let (_, window) = cx.add_window_view(|_, _| actions);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.focus_next(cx);
+            window.press("enter", cx);
+            window.press("space", cx);
+            assert_eq!(card_opens.get(), 2);
+            assert_eq!(menus_opened.get(), 0);
+
+            window.focus_next(cx);
+        });
+        for (index, key) in ["enter", "space"].into_iter().enumerate() {
+            window.update(|window, cx| window.press(key, cx));
+            assert_eq!(card_opens.get(), 2);
+            assert_eq!(menus_opened.get(), index + 1);
+            window.update(|window, cx| window.press("escape", cx));
+        }
+    }
 
     #[test]
     fn last_opened_keeps_registry_order_and_name_sorts_case_insensitively() {

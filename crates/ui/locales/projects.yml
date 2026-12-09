@@ -68,6 +68,9 @@ projects.new.choose_folder:
 projects.new.folder_placeholder:
   en: 'Project folder'
   zh-CN: '项目文件夹'
+projects.new.prompt_label:
+  en: 'Initial instruction (optional)'
+  zh-CN: '初始指令（可选）'
 projects.new.prompt_placeholder:
   en: 'What are you making?'
   zh-CN: '你想创作什么？'
@@ -98,6 +101,9 @@ projects.card.open:
 projects.card.canvases:
   en: '%{count} canvases'
   zh-CN: '%{count} 个画布'
+projects.card.canvases_one:
+  en: '%{count} canvas'
+  zh-CN: '%{count} 个画布'
 projects.status.current:
   en: 'Open'
   zh-CN: '已打开'
@@ -124,6 +130,9 @@ projects.search.no_results:
   zh-CN: '没有匹配的项目'
 projects.pagination.showing:
   en: 'Showing %{count} projects'
+  zh-CN: '显示 %{count} 个项目'
+projects.pagination.showing_one:
+  en: 'Showing %{count} project'
   zh-CN: '显示 %{count} 个项目'
 projects.pagination.previous:
   en: 'Previous page'

@@ -1,8 +1,9 @@
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::{ButtonVariant, ButtonVariants};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::resizable::{h_resizable, resizable_panel};
+use gpui_kit::component::resizable::{ResizableState, h_resizable, resizable_panel};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::tag::{Tag, TagVariant};
 use gpui_kit::component::{ActiveTheme, Icon, Selectable, Sizable, Size};
@@ -18,6 +19,7 @@ use crate::canvas::save_status::{
 };
 use crate::design::{action_button, icon_button, menu_item, tab_style, typography};
 use crate::document::panel::{DocumentDirtyChanged, DocumentPanel};
+use crate::i18n::localize_count;
 use crate::shell::root::{Navigate, Route, control_size};
 use crate::snapshot::SnapshotOverlay;
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences, WorkspaceLayoutState};
@@ -42,6 +44,7 @@ const LEFT_WIDTH_MAX: f32 = 420.0;
 const RIGHT_WIDTH_DEFAULT: f32 = 400.0;
 const RIGHT_WIDTH_MIN: f32 = 320.0;
 const RIGHT_WIDTH_MAX: f32 = 640.0;
+const CENTER_WIDTH_MIN: f32 = 420.0;
 
 struct SaveBadge {
     state: CanvasSaveBadgeState,
@@ -55,6 +58,8 @@ pub struct WorkspaceShell {
     tabs: TabStripModel,
     mode: CenterMode,
     layout: WorkspaceLayoutState,
+    columns_state: Entity<ResizableState>,
+    viewport_width: Pixels,
     canvas: Option<Entity<CanvasPanel>>,
     canvas_path: Option<app::WorkspacePath>,
     document: Option<Entity<DocumentPanel>>,
@@ -93,6 +98,8 @@ impl WorkspaceShell {
             tabs: TabStripModel::new(),
             mode: CenterMode::Canvas,
             layout: WorkspaceLayoutState::default(),
+            columns_state: cx.new(|_| ResizableState::default()),
+            viewport_width: window.viewport_size().width,
             canvas: None,
             canvas_path: None,
             document: None,
@@ -149,6 +156,15 @@ impl WorkspaceShell {
             },
         );
         shell._subscriptions.push(search_subscription);
+        shell
+            ._subscriptions
+            .push(cx.observe_window_bounds(window, |this, window, cx| {
+                let width = window.viewport_size().width;
+                if width != this.viewport_width {
+                    this.viewport_width = width;
+                    this.reset_columns(cx);
+                }
+            }));
         shell.refresh_project(cx);
         shell
     }
@@ -224,17 +240,23 @@ impl WorkspaceShell {
     }
 
     fn load_layout(&mut self, cx: &mut Context<Self>) {
-        let Some(project) = self.app_state.read(cx).project() else {
-            self.layout = WorkspaceLayoutState::default();
-            return;
-        };
-        let key = project.directory().to_string_lossy().into_owned();
-        self.layout = self
-            .prefs
-            .read(cx)
-            .layout_for(&key)
-            .cloned()
+        let layout = self
+            .project_key(cx)
+            .and_then(|key| self.prefs.read(cx).layout_for(&key).cloned())
             .unwrap_or_default();
+        let widths_changed = self.layout.left_width != layout.left_width
+            || self.layout.right_width != layout.right_width
+            || self.layout.left_collapsed != layout.left_collapsed
+            || self.layout.right_collapsed != layout.right_collapsed;
+        self.layout = layout;
+        if widths_changed {
+            self.reset_columns(cx);
+        }
+    }
+
+    fn reset_columns(&self, cx: &mut Context<Self>) {
+        self.columns_state.update(cx, |state, _| state.clear());
+        cx.notify();
     }
 
     fn project_key(&self, cx: &App) -> Option<String> {
@@ -298,13 +320,13 @@ impl WorkspaceShell {
     pub fn toggle_left_panel(&mut self, cx: &mut Context<Self>) {
         self.layout.left_collapsed = !self.layout.left_collapsed;
         self.persist_layout(cx);
-        cx.notify();
+        self.reset_columns(cx);
     }
 
     pub fn toggle_right_panel(&mut self, cx: &mut Context<Self>) {
         self.layout.right_collapsed = !self.layout.right_collapsed;
         self.persist_layout(cx);
-        cx.notify();
+        self.reset_columns(cx);
     }
 
     pub fn open_target(
@@ -976,6 +998,14 @@ impl WorkspaceShell {
         }
     }
 
+    fn fitted_column_widths(&self) -> (Option<f32>, Option<f32>) {
+        fit_side_panels(
+            self.viewport_width.as_f32(),
+            (!self.layout.left_collapsed).then(|| self.left_width()),
+            (!self.layout.right_collapsed).then(|| self.right_width()),
+        )
+    }
+
     fn columns(&self, cx: &mut Context<Self>) -> AnyElement {
         let group_id = self
             .project_key(cx)
@@ -985,38 +1015,38 @@ impl WorkspaceShell {
         let theme = cx.global::<AppTheme>();
         let canvas_surface = theme.colors.surface.canvas;
         let panel_gap = theme.style.space.panel_gap;
+        let (left_width, right_width) = self.fitted_column_widths();
         h_resizable(group_id)
+            .with_state(&self.columns_state)
             .child(
                 resizable_panel()
-                    .size(px(self.left_width()))
-                    .flex_grow_0()
-                    .flex_shrink_1()
+                    .size(px(left_width.unwrap_or(LEFT_WIDTH_DEFAULT)))
+                    .fixed()
                     .size_range(px(LEFT_WIDTH_MIN)..px(LEFT_WIDTH_MAX))
-                    .visible(!self.layout.left_collapsed)
+                    .visible(left_width.is_some())
                     .pr(panel_gap)
                     .child(self.left.clone().cached(full_size())),
             )
             .child(
                 resizable_panel()
-                    .when(self.mode == CenterMode::Split, |panel| {
-                        panel.size_range(px(240.)..Pixels::MAX)
-                    })
+                    .size_range(px(CENTER_WIDTH_MIN)..Pixels::MAX)
                     .child(
                         v_flex()
                             .size_full()
                             .min_w_0()
                             .min_h_0()
                             .bg(canvas_surface)
-                            .child(self.center(cx)),
+                            .id("workspace-center")
+                            .child(self.center(cx))
+                            .test_support(),
                     ),
             )
             .child(
                 resizable_panel()
-                    .size(px(self.right_width()))
-                    .flex_grow_0()
-                    .flex_shrink_1()
+                    .size(px(right_width.unwrap_or(RIGHT_WIDTH_DEFAULT)))
+                    .fixed()
                     .size_range(px(RIGHT_WIDTH_MIN)..px(RIGHT_WIDTH_MAX))
-                    .visible(!self.layout.right_collapsed)
+                    .visible(right_width.is_some())
                     .pl(panel_gap)
                     .child(self.agent.clone().cached(full_size())),
             )
@@ -1026,18 +1056,46 @@ impl WorkspaceShell {
                 let right = sizes.get(2).map(|size| size.as_f32());
                 if let Some(workspace) = workspace.upgrade() {
                     workspace.update(cx, |workspace, cx| {
-                        if let Some(width) = left.filter(|width| *width > 0.0) {
+                        let (left_width, right_width) = workspace.fitted_column_widths();
+                        let left = left.filter(|width| *width > 0.0 && Some(*width) != left_width);
+                        let right =
+                            right.filter(|width| *width > 0.0 && Some(*width) != right_width);
+                        if let Some(width) = left {
                             workspace.layout.left_width = width;
                         }
-                        if let Some(width) = right.filter(|width| *width > 0.0) {
+                        if let Some(width) = right {
                             workspace.layout.right_width = width;
                         }
-                        workspace.persist_layout(cx);
+                        if left.is_some() || right.is_some() {
+                            workspace.persist_layout(cx);
+                        }
                     });
                 }
             })
             .into_any_element()
     }
+}
+
+fn fit_side_panels(
+    window_width: f32,
+    left: Option<f32>,
+    right: Option<f32>,
+) -> (Option<f32>, Option<f32>) {
+    let side_budget = window_width - CENTER_WIDTH_MIN;
+    let left_floor = left.map_or(0.0, |_| LEFT_WIDTH_MIN);
+    let right = right
+        .filter(|_| left_floor + RIGHT_WIDTH_MIN <= side_budget)
+        .map(|width| {
+            width
+                .min(side_budget - left.unwrap_or(0.0))
+                .max(RIGHT_WIDTH_MIN)
+        });
+    let left = left.map(|width| {
+        width
+            .min(side_budget - right.unwrap_or(0.0))
+            .max(LEFT_WIDTH_MIN)
+    });
+    (left, right)
 }
 
 fn run_workspace_action(
@@ -1122,17 +1180,10 @@ impl Render for WorkspaceShell {
             .first()
             .map(|error| crate::i18n::localize_error(error).message)
             .unwrap_or_else(|| {
-                t!(
-                    "workspace.status.capabilities_degraded",
-                    count = degraded_count
-                )
-                .into_owned()
+                localize_count("workspace.status.capabilities_degraded", degraded_count)
             });
-        let degraded_label = t!(
-            "workspace.status.capabilities_degraded",
-            count = degraded_count
-        )
-        .into_owned();
+        let degraded_label =
+            localize_count("workspace.status.capabilities_degraded", degraded_count);
         let nodes_edges = self
             .canvas
             .as_ref()
@@ -1140,8 +1191,8 @@ impl Render for WorkspaceShell {
                 let canvas = canvas.read(cx);
                 t!(
                     "workspace.status.nodes_edges",
-                    nodes = canvas.node_count(),
-                    edges = canvas.edge_count()
+                    nodes = localize_count("workspace.status.nodes", canvas.node_count()),
+                    edges = localize_count("workspace.status.edges", canvas.edge_count())
                 )
                 .into_owned()
             })
@@ -1274,22 +1325,17 @@ impl Render for WorkspaceShell {
                     })
                     .when(running > 0, |row| {
                         row.child(
-                            Label::new(
-                                t!("workspace.status.tasks_running", count = running).into_owned(),
-                            )
-                            .text_xs()
-                            .text_color(muted),
+                            Label::new(localize_count("workspace.status.tasks_running", running))
+                                .text_xs()
+                                .text_color(muted),
                         )
                     })
                     .when(awaiting_review > 0, |row| {
                         row.child(
-                            Label::new(
-                                t!(
-                                    "workspace.status.tasks_awaiting_review",
-                                    count = awaiting_review
-                                )
-                                .into_owned(),
-                            )
+                            Label::new(localize_count(
+                                "workspace.status.tasks_awaiting_review",
+                                awaiting_review,
+                            ))
                             .text_xs()
                             .text_color(muted),
                         )
@@ -1353,4 +1399,92 @@ impl Render for WorkspaceShell {
 
 fn full_size() -> StyleRefinement {
     StyleRefinement::default().size_full()
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate gpui_kit as gpui;
+
+    use app::test_support::TestAppHarness;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, TestAppContext, px, size};
+    use theme::{ThemePreference, ThemeRegistry};
+
+    use super::{CENTER_WIDTH_MIN, RIGHT_WIDTH_MIN, WorkspaceShell, fit_side_panels};
+    use crate::state::{AppState, UiPreferences};
+
+    #[gpui_kit::test]
+    fn open_workspace_refits_columns_when_the_window_shrinks_and_grows(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let handle = harness.handle();
+        let (shell, window) = cx.add_window_view(|window, cx| {
+            let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
+            let prefs = cx.new(|cx| UiPreferences::new(handle, None, cx));
+            let mut shell = WorkspaceShell::new(app_state, prefs, window, cx);
+            shell.layout.left_width = 330.;
+            shell.layout.right_width = 530.;
+            shell
+        });
+
+        for (width, expected) in [
+            (1400., [330., 540., 530.]),
+            (960., [220., CENTER_WIDTH_MIN, RIGHT_WIDTH_MIN]),
+            (1400., [330., 540., 530.]),
+        ] {
+            window.update(|window, cx| {
+                window.resize(size(px(width), px(800.)));
+                window.bounds_changed(cx);
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+                let center = window.find("workspace-center");
+                let [_, center_width, _] = expected;
+                assert_eq!(center.bounds().size.width, px(center_width));
+                let shell = shell.read(cx);
+                let columns = shell.columns_state.read(cx);
+                assert_eq!(columns.sizes(), &expected.map(px));
+                assert_eq!(shell.layout.left_width, 330.);
+                assert_eq!(shell.layout.right_width, 530.);
+            });
+        }
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
+    }
+
+    #[test]
+    fn side_panels_keep_their_widths_when_the_window_has_room() {
+        assert_eq!(
+            fit_side_panels(1280.0, Some(232.0), Some(400.0)),
+            (Some(232.0), Some(400.0))
+        );
+    }
+
+    #[test]
+    fn side_panels_shrink_the_agent_first_to_keep_the_canvas_usable() {
+        assert_eq!(
+            fit_side_panels(960.0, Some(232.0), Some(400.0)),
+            (Some(220.0), Some(RIGHT_WIDTH_MIN))
+        );
+        assert_eq!(
+            fit_side_panels(960.0, None, Some(600.0)),
+            (None, Some(960.0 - CENTER_WIDTH_MIN))
+        );
+    }
+
+    #[test]
+    fn agent_panel_collapses_when_its_minimum_does_not_fit() {
+        assert_eq!(
+            fit_side_panels(900.0, Some(232.0), Some(400.0)),
+            (Some(232.0), None)
+        );
+    }
 }

@@ -12,8 +12,8 @@ use serde_json::Value;
 use theme::{AppTheme, TypographyRole};
 
 use crate::design::{
-    action_button, list_row, selection_switch, settings_card, settings_field, settings_row,
-    typography,
+    action_button, confirm_footer, list_row, selection_switch, settings_card, settings_field,
+    settings_row, typography,
 };
 use crate::i18n::LocalePreference;
 use crate::settings::{
@@ -588,8 +588,12 @@ impl SettingsShell {
                         .title(modal_title(t!("settings.developer.gate_title"), cx))
                         .description(t!("settings.developer.gate_body"))
                         .confirm()
-                        .ok_text(t!("settings.developer.gate_confirm"))
-                        .cancel_text(t!("settings.cancel"))
+                        .footer(confirm_footer(
+                            t!("settings.cancel"),
+                            t!("settings.developer.gate_confirm"),
+                            false,
+                            cx,
+                        ))
                         .on_ok(move |_, _, cx| {
                             if let Some(view) = view.upgrade() {
                                 view.update(cx, |view, cx| {
@@ -1139,10 +1143,7 @@ impl SettingsShell {
                                                                         "settings.personalization.reload_body"
                                                                     ))
                                                                     .confirm()
-                                                                    .ok_text(t!(
-                                                                        "settings.personalization.reload_confirm"
-                                                                    ))
-                                                                    .cancel_text(t!("settings.cancel"))
+                                                                    .footer(confirm_footer(t!("settings.cancel"), t!("settings.personalization.reload_confirm"), false, cx))
                                                                     .on_ok(move |_, _, cx| {
                                                                         if let Some(view) = view.upgrade() {
                                                                             view.update(cx, |view, cx| {
@@ -1271,10 +1272,7 @@ impl SettingsShell {
                                                                     "settings.personalization.delete_memory_body"
                                                                 ))
                                                                 .confirm()
-                                                                .ok_text(t!(
-                                                                    "settings.personalization.delete_memory_confirm"
-                                                                ))
-                                                                .cancel_text(t!("settings.cancel"))
+                                                                .footer(confirm_footer(t!("settings.cancel"), t!("settings.personalization.delete_memory_confirm"), true, cx))
                                                                 .on_ok(move |_, _, cx| {
                                                                     let handle = handle.clone();
                                                                     let view = view.clone();
