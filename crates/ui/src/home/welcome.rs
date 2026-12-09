@@ -264,6 +264,15 @@ impl WelcomeView {
                     self.schedule_intro_done(window, cx);
                     1.0
                 } else {
+                    let value = crate::motion::transition(
+                        "welcome-intro-opacity",
+                        0.0_f32,
+                        MotionDuration::Normal,
+                        MotionEasing::Enter,
+                        MotionChannel::Opacity,
+                        window,
+                        cx,
+                    );
                     let view = cx.weak_entity();
                     window.defer(cx, move |_, cx| {
                         if let Some(view) = view.upgrade() {
@@ -275,7 +284,7 @@ impl WelcomeView {
                             });
                         }
                     });
-                    0.0
+                    value
                 }
             }
             IntroStage::Running => {

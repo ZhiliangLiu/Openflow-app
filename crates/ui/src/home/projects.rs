@@ -26,7 +26,7 @@ use crate::design::{
 };
 use crate::format::{self, integer};
 use crate::home::new_project::{
-    FolderPick, pick_and_open_project, pick_folder, show_new_project_dialog,
+    FolderPick, pick_and_open_project, pick_folder, show_new_project_dialog, surface_picker_failure,
 };
 use crate::layout::{HeightClass, WindowClass};
 use crate::shell::root::{Navigate, Route};
@@ -433,6 +433,7 @@ impl ProjectsView {
         self.query = query.trim().to_lowercase();
         self.arranged = arranged;
         self.total = total;
+        self.pending_details.clear();
         cx.notify();
     }
 
@@ -558,12 +559,13 @@ impl ProjectsView {
         &mut self,
         action: ProjectAction,
         project: app::ProjectSummary,
+        restore_focus: Option<FocusHandle>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match action {
             ProjectAction::Open => self.open_project(project.directory().to_path_buf(), cx),
-            ProjectAction::Rename => self.start_rename(project, window, cx),
+            ProjectAction::Rename => self.start_rename(project, restore_focus, window, cx),
             ProjectAction::Export => self.export_project(project, cx),
             ProjectAction::Reveal => self.reveal_project(project, cx),
             ProjectAction::Relocate => self.relocate_project(project, cx),
@@ -698,7 +700,9 @@ impl ProjectsView {
                 .on_confirm(move |_, _, cx| {
                     if let Some(view) = view.upgrade() {
                         view.update(cx, |view, cx| {
-                            view.forget_project(project.clone(), cx);
+                            if !view.is_current(&project, cx) {
+                                view.forget_project(project.clone(), cx);
+                            }
                         });
                     }
                     true
@@ -709,6 +713,7 @@ impl ProjectsView {
     fn start_rename(
         &mut self,
         project: app::ProjectSummary,
+        restore_focus: Option<FocusHandle>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -719,10 +724,17 @@ impl ProjectsView {
             input.set_selected_range(selection.clone(), cx);
             input
         });
+        let input_subscription = cx.subscribe_in(&input, window, |_, _, event, window, cx| {
+            if let InputEvent::Change = event {
+                window.refresh();
+                cx.notify();
+            }
+        });
         let rename = cx.new(|_| RenameState {
             input,
             error: None,
             submitting: false,
+            _input_subscription: Some(input_subscription),
         });
         window.defer(cx, {
             let rename = rename.clone();
@@ -734,7 +746,7 @@ impl ProjectsView {
         let directory = project.directory().to_path_buf();
         let original = project.name().to_owned();
         let handle = self.app_state.read(cx).handle().clone();
-        let region = self.focus.clone();
+        let restore = restore_focus.unwrap_or_else(|| self.focus.clone());
         window.open_app_dialog(cx, move |_, cx| {
             let can_save = {
                 let state = rename.read(cx);
@@ -758,7 +770,7 @@ impl ProjectsView {
                     let handle = handle.clone();
                     let directory = directory.clone();
                     let original = original.clone();
-                    let region = region.clone();
+                    let restore = restore.clone();
                     move |_, window, cx| {
                         let (name, allowed) = {
                             let state = rename.read(cx);
@@ -773,12 +785,13 @@ impl ProjectsView {
                         }
                         rename.update(cx, |state, cx| {
                             state.submitting = true;
+                            window.refresh();
                             cx.notify();
                         });
                         let rename = rename.clone();
                         let handle = handle.clone();
                         let directory = directory.clone();
-                        let region = region.clone();
+                        let restore = restore.clone();
                         cx.spawn_in(window, async move |this, cx| {
                             let result = handle.rename_project(&directory, &name).await;
                             if let Some(this) = this.upgrade()
@@ -788,13 +801,14 @@ impl ProjectsView {
                                         Ok(_) => {
                                             cx.notify();
                                             window.close_dialog(cx);
-                                            let region = region.clone();
+                                            let restore = restore.clone();
                                             window.defer(cx, move |window, cx| {
-                                                window.focus(&region, cx);
+                                                window.focus(&restore, cx);
                                             });
                                         }
                                         Err(error) => {
                                             state.error = Some(error);
+                                            window.refresh();
                                             cx.notify();
                                         }
                                     }
@@ -808,11 +822,11 @@ impl ProjectsView {
                     }
                 })
                 .on_cancel({
-                    let region = region.clone();
+                    let restore = restore.clone();
                     move |_, window, cx| {
-                        let region = region.clone();
+                        let restore = restore.clone();
                         window.defer(cx, move |window, cx| {
-                            window.focus(&region, cx);
+                            window.focus(&restore, cx);
                         });
                     }
                 })
@@ -827,7 +841,7 @@ impl ProjectsView {
         let Some(project) = self.app_state.read(cx).projects().first().cloned() else {
             return Err("no project is registered".to_owned());
         };
-        self.start_rename(project, window, cx);
+        self.start_rename(project, None, window, cx);
         Ok(())
     }
 
@@ -842,6 +856,7 @@ impl ProjectsView {
         &self,
         project: &app::ProjectSummary,
         is_current: bool,
+        trigger_focus: FocusHandle,
         cx: &Context<Self>,
     ) -> impl IntoElement {
         let view = cx.weak_entity();
@@ -887,6 +902,7 @@ impl ProjectsView {
             let item = |label: SharedString, action: ProjectAction, enabled: bool| {
                 let view = view_for_build.clone();
                 let target = target_for_build.clone();
+                let trigger_focus = trigger_focus.clone();
                 let mut entry = AppMenuItem::new(label);
                 if !enabled {
                     entry = entry.disabled(true);
@@ -894,7 +910,13 @@ impl ProjectsView {
                 entry.on_select(move |_, window, cx| {
                     if let Some(view) = view.upgrade() {
                         view.update(cx, |view, cx| {
-                            view.run_action(action, target.clone(), window, cx);
+                            view.run_action(
+                                action,
+                                target.clone(),
+                                Some(trigger_focus.clone()),
+                                window,
+                                cx,
+                            );
                         });
                     }
                 })
@@ -1080,7 +1102,7 @@ impl ProjectsView {
         };
         let feature_metrics = GridMetrics {
             card_width: feature_width,
-            cover_height: cover_height(feature_width),
+            cover_height: metrics.feature_cover,
             cover_display: feature_width,
             ..metrics
         };
@@ -1168,7 +1190,7 @@ impl ProjectsView {
         let focused = focus.contains_focused(window, cx);
         let menu_open = self.open_menu.as_deref() == Some(directory.as_path());
         let show_actions = focused || menu_open;
-        let menu = self.project_menu(&data.project, is_current, cx);
+        let menu = self.project_menu(&data.project, is_current, focus.clone(), cx);
 
         if grid {
             let cover = CoverArt::new(
@@ -1185,7 +1207,7 @@ impl ProjectsView {
                 cx,
             )
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.run_action(action, target.clone(), window, cx);
+                this.run_action(action, target.clone(), None, window, cx);
             }))
             .child(
                 div()
@@ -1289,7 +1311,18 @@ impl ProjectsView {
             .status
             .as_ref()
             .map(|(tone, label)| StatusBadge::new(*tone, label.clone()));
-        let menu = self.project_menu(&data.project, data.is_current, cx);
+        let focus = window
+            .use_keyed_state(
+                ElementId::Name(SharedString::from(format!(
+                    "project-row-focus-{}",
+                    data.directory.display()
+                ))),
+                cx,
+                |_, cx| cx.focus_handle(),
+            )
+            .read(cx)
+            .clone();
+        let menu = self.project_menu(&data.project, data.is_current, focus.clone(), cx);
         let id = ElementId::Name(SharedString::from(format!(
             "project-row-{}",
             data.directory.display()
@@ -1333,9 +1366,10 @@ impl ProjectsView {
                     .with_size(ControlSize::Size(
                         metrics.row_height - theme.style.border.divider_width,
                     ))
+                    .focus_handle(&focus)
                     .label(data.project.name().to_owned())
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.run_action(action, target.clone(), window, cx);
+                        this.run_action(action, target.clone(), None, window, cx);
                     }))
                     .trailing(detail)
                     .trailing_actions(menu),
@@ -1359,6 +1393,7 @@ struct RenameState {
     input: Entity<InputState>,
     error: Option<app::AppError>,
     submitting: bool,
+    _input_subscription: Option<Subscription>,
 }
 
 impl Render for RenameState {
@@ -1555,7 +1590,7 @@ async fn pick_directory(prompt: String, cx: &mut AsyncApp) -> Option<PathBuf> {
         FolderPick::Selected(path) => Some(path),
         FolderPick::Cancelled => None,
         FolderPick::Failed => {
-            logging::warn!("project folder picker unavailable");
+            surface_picker_failure(cx);
             None
         }
     }
@@ -1571,6 +1606,7 @@ struct GridMetrics {
     peer_width: Pixels,
     peer_cover: Pixels,
     control_gap: Pixels,
+    feature_cover: Pixels,
     feature_slot_height: Pixels,
     single_feature_width: Pixels,
     single_feature_height: Pixels,
@@ -1666,6 +1702,12 @@ impl Render for ProjectsView {
             .max(px(1.));
         let peer_width = ((column_width - gutter * 3.) / 4.).max(px(1.));
         let single_feature_width = column_width / 2.;
+        let peer_height = cover_height(peer_width) + metadata_height(&theme);
+        let feature_cover = if self.arranged.len() >= 2 {
+            peer_height * 2. + gutter - metadata_height(&theme)
+        } else {
+            cover_height(single_feature_width)
+        };
         let section_line = theme
             .style
             .typography(TypographyRole::SectionTitle, size)
@@ -1679,6 +1721,7 @@ impl Render for ProjectsView {
             peer_width,
             peer_cover: cover_height(peer_width),
             control_gap: theme.style.space.control_gap,
+            feature_cover,
             feature_slot_height: feature_slot_height(
                 column_width,
                 gutter,

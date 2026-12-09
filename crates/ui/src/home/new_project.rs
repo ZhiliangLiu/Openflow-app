@@ -4,7 +4,7 @@ use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{Disableable, Icon, Size, WindowExt};
+use gpui_kit::component::{Icon, Size, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
@@ -13,6 +13,7 @@ use theme::{AppTheme, TypographyRole};
 use crate::design::dialog::{
     AppDialog, AppDialogWindowExt, DialogActions, DialogSize, DialogVariant,
 };
+use crate::design::toast::Toast;
 use crate::design::{
     Field, InlineAlert, StatusTone, action_button, input_style, textarea_style, typography,
 };
@@ -51,6 +52,21 @@ pub(crate) async fn pick_folder(prompt: SharedString, cx: &mut AsyncApp) -> Fold
             FolderPick::Failed
         }
     }
+}
+
+pub(crate) fn surface_picker_failure(cx: &mut AsyncApp) {
+    let message = t!("projects.new.picker_error").into_owned();
+    cx.update(|cx| {
+        let Some(window) = cx.active_window() else {
+            logging::warn!("folder picker error had no active window");
+            return;
+        };
+        if let Err(error) = window.update(cx, |_, window, cx| {
+            Toast::error(message).push(window, cx);
+        }) {
+            logging::warn!(reason = %error, "folder picker error toast failed");
+        }
+    });
 }
 
 pub fn show_new_project_dialog(
@@ -95,7 +111,11 @@ pub fn pick_and_open_project<T: EventEmitter<Navigate>>(
     cx.spawn(async move |this, cx| {
         let folder = match pick_folder(SharedString::from(prompt), cx).await {
             FolderPick::Selected(folder) => folder,
-            FolderPick::Cancelled | FolderPick::Failed => return,
+            FolderPick::Cancelled => return,
+            FolderPick::Failed => {
+                surface_picker_failure(cx);
+                return;
+            }
         };
         let location = app::ProjectLocation::new(folder);
         match handle.open_project(location).await {
@@ -203,7 +223,10 @@ impl NewProjectDialog {
         if let Some(prompt_text) = initial_prompt.filter(|text| !text.trim().is_empty()) {
             prompt.update(cx, |input, cx| input.set_value(prompt_text, window, cx));
         }
-        let prompt_subscription = cx.observe(&prompt, |_, _, cx| cx.notify());
+        let prompt_subscription = cx.observe_in(&prompt, window, |_, _, window, cx| {
+            window.refresh();
+            cx.notify();
+        });
         Self {
             app_state,
             path,
@@ -235,14 +258,21 @@ impl NewProjectDialog {
 
     fn disabled_reason(&self) -> Option<SharedString> {
         if self.submitting {
-            Some(t!("projects.new.submitting").into())
-        } else if self.checking {
-            Some(t!("projects.new.checking").into())
-        } else if self.directory.is_none() || self.status.is_none() {
-            Some(t!("projects.new.select_to_create").into())
-        } else {
-            self.status.as_ref().and_then(directory_problem)
+            return Some(
+                if self.status.as_ref().is_some_and(|status| status.is_empty()) {
+                    t!("projects.new.creating").into()
+                } else {
+                    t!("projects.new.submitting").into()
+                },
+            );
         }
+        if self.checking {
+            return Some(t!("projects.new.checking").into());
+        }
+        if self.directory.is_none() || self.status.is_none() {
+            return Some(t!("projects.new.select_to_create").into());
+        }
+        self.status.as_ref().and_then(directory_problem)
     }
 
     fn submit_label(&self, cx: &App) -> SharedString {
@@ -267,6 +297,7 @@ impl NewProjectDialog {
         self.checking = true;
         self.error = None;
         self.picker_failed = false;
+        window.refresh();
         cx.notify();
         let handle = self.app_state.read(cx).handle().clone();
         let prompt = t!("projects.new.choose_folder").into_owned();
@@ -275,8 +306,9 @@ impl NewProjectDialog {
             match pick {
                 FolderPick::Cancelled => {
                     if let Some(this) = this.upgrade()
-                        && let Err(error) = this.update_in(cx, |dialog, _, cx| {
+                        && let Err(error) = this.update_in(cx, |dialog, window, cx| {
                             dialog.checking = false;
+                            window.refresh();
                             cx.notify();
                         })
                     {
@@ -285,9 +317,10 @@ impl NewProjectDialog {
                 }
                 FolderPick::Failed => {
                     if let Some(this) = this.upgrade()
-                        && let Err(error) = this.update_in(cx, |dialog, _, cx| {
+                        && let Err(error) = this.update_in(cx, |dialog, window, cx| {
                             dialog.checking = false;
                             dialog.picker_failed = true;
+                            window.refresh();
                             cx.notify();
                         })
                     {
@@ -303,6 +336,7 @@ impl NewProjectDialog {
                             dialog.directory = None;
                             dialog.status = None;
                             dialog.error = None;
+                            window.refresh();
                             cx.notify();
                         })
                     {
@@ -327,6 +361,7 @@ impl NewProjectDialog {
                                     dialog.error = Some(error);
                                 }
                             }
+                            window.refresh();
                             cx.notify();
                         })
                     {
@@ -358,6 +393,7 @@ impl NewProjectDialog {
         self.submitting = true;
         self.error = None;
         self.picker_failed = false;
+        window.refresh();
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let result = if creates {
@@ -381,6 +417,7 @@ impl NewProjectDialog {
                     Err(error) => {
                         dialog.submitting = false;
                         dialog.error = Some(error);
+                        window.refresh();
                         cx.notify();
                     }
                 })
