@@ -17,7 +17,8 @@ use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
 use crate::design::{
-    action_button, clickable, dialog_footer, select_style, settings_card, typography,
+    action_button, clickable, closable_dialog, dialog_footer, select_style, settings_card,
+    typography,
 };
 use crate::i18n::localize_count;
 use crate::settings::{
@@ -780,34 +781,35 @@ impl LogsDiagnosticsPage {
             let form = form.clone();
             let page = page.clone();
             styled_dialog(
-                dialog
-                    .title(t!("logs.export.title").into_owned())
-                    .close_button(true)
-                    .child(form.clone())
-                    .footer(dialog_footer(
-                        DialogFooter::new()
-                            .child(
-                                action_button("logs-export-cancel", true, cx)
-                                    .outline()
-                                    .label(t!("shell.action.cancel"))
-                                    .on_click(|_, window, cx| window.close_dialog(cx)),
-                            )
-                            .child(
-                                action_button("logs-export-start", true, cx)
-                                    .primary()
-                                    .label(t!("logs.export.start"))
-                                    .on_click(move |_, window, cx| {
-                                        let choice = form.read(cx);
-                                        let scope = choice.scope;
-                                        let range = choice.range;
-                                        window.close_dialog(cx);
-                                        page.update(cx, |page, cx| {
-                                            page.export(range, scope, cx);
-                                        });
-                                    }),
-                            ),
-                        cx,
-                    )),
+                closable_dialog(
+                    dialog
+                        .title(t!("logs.export.title").into_owned())
+                        .child(form.clone())
+                        .footer(dialog_footer(
+                            DialogFooter::new()
+                                .child(
+                                    action_button("logs-export-cancel", true, cx)
+                                        .outline()
+                                        .label(t!("shell.action.cancel"))
+                                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                                )
+                                .child(
+                                    action_button("logs-export-start", true, cx)
+                                        .primary()
+                                        .label(t!("logs.export.start"))
+                                        .on_click(move |_, window, cx| {
+                                            let choice = form.read(cx);
+                                            let scope = choice.scope;
+                                            let range = choice.range;
+                                            window.close_dialog(cx);
+                                            page.update(cx, |page, cx| {
+                                                page.export(range, scope, cx);
+                                            });
+                                        }),
+                                ),
+                            cx,
+                        )),
+                ),
                 480.,
                 window,
                 cx,
@@ -942,58 +944,63 @@ fn open_export_done_dialog(
             let handle = handle.clone();
             let directory = directory.clone();
             styled_dialog(
-                dialog
-                    .title(t!("logs.export.done_title").into_owned())
-                    .close_button(true)
-                    .child(
-                        v_flex()
-                            .w_full()
-                            .min_w_0()
-                            .gap_1()
-                            .child(
-                                typography(
-                                    div(),
-                                    TypographyRole::Control,
-                                    cx.global::<AppTheme>().style.default_size,
-                                    cx,
+                closable_dialog(
+                    dialog
+                        .title(t!("logs.export.done_title").into_owned())
+                        .child(
+                            v_flex()
+                                .w_full()
+                                .min_w_0()
+                                .gap_1()
+                                .child(
+                                    typography(
+                                        div(),
+                                        TypographyRole::Control,
+                                        cx.global::<AppTheme>().style.default_size,
+                                        cx,
+                                    )
+                                    .child(t!("logs.export.saved", name = file_name.clone())),
                                 )
-                                .child(t!("logs.export.saved", name = file_name.clone())),
-                            )
-                            .child(caption(
-                                localize_count("logs.export.records", record_count),
-                                cx,
-                            )),
-                    )
-                    .footer(dialog_footer(
-                        DialogFooter::new()
-                            .child(
-                                action_button("logs-export-reveal", true, cx)
-                                    .outline()
-                                    .label(t!("logs.export.reveal"))
-                                    .on_click(move |_, window, cx| {
-                                        let handle = handle.clone();
-                                        let directory = directory.clone();
-                                        cx.spawn(async move |cx| {
-                                            if let Err(error) =
-                                                handle.reveal_storage_path(directory).await
-                                            {
-                                                cx.update(|cx| {
-                                                    ErrorCenter::report("settings.logs", error, cx);
-                                                });
-                                            }
-                                        })
-                                        .detach();
-                                        window.close_dialog(cx);
-                                    }),
-                            )
-                            .child(
-                                action_button("logs-export-done", true, cx)
-                                    .primary()
-                                    .label(t!("logs.export.done"))
-                                    .on_click(|_, window, cx| window.close_dialog(cx)),
-                            ),
-                        cx,
-                    )),
+                                .child(caption(
+                                    localize_count("logs.export.records", record_count),
+                                    cx,
+                                )),
+                        )
+                        .footer(dialog_footer(
+                            DialogFooter::new()
+                                .child(
+                                    action_button("logs-export-reveal", true, cx)
+                                        .outline()
+                                        .label(t!("logs.export.reveal"))
+                                        .on_click(move |_, window, cx| {
+                                            let handle = handle.clone();
+                                            let directory = directory.clone();
+                                            cx.spawn(async move |cx| {
+                                                if let Err(error) =
+                                                    handle.reveal_storage_path(directory).await
+                                                {
+                                                    cx.update(|cx| {
+                                                        ErrorCenter::report(
+                                                            "settings.logs",
+                                                            error,
+                                                            cx,
+                                                        );
+                                                    });
+                                                }
+                                            })
+                                            .detach();
+                                            window.close_dialog(cx);
+                                        }),
+                                )
+                                .child(
+                                    action_button("logs-export-done", true, cx)
+                                        .primary()
+                                        .label(t!("logs.export.done"))
+                                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                                ),
+                            cx,
+                        )),
+                ),
                 460.,
                 window,
                 cx,

@@ -19,8 +19,8 @@ use rust_i18n::t;
 use theme::{AppTheme, Elevation};
 
 use crate::design::{
-    action_button, button_state, danger_menu_item, dialog_footer, dialog_style, dialog_width,
-    icon_button, input_style, list_row, menu_item, tab_style,
+    action_button, button_state, closable_dialog, danger_menu_item, dialog_footer, dialog_style,
+    dialog_width, icon_button, input_style, list_row, menu_item, tab_style,
 };
 use crate::workspace::confirm_workspace_action;
 
@@ -454,41 +454,40 @@ impl LeftSidebarPanel {
             let panel = panel.clone();
             let source = source.clone();
             let size = control_size(builder_cx);
-            dialog_style(dialog, dialog_width(px(420.), window), builder_cx)
-                .title(title.clone())
-                .close_button(true)
-                .child(
-                    input_style(Input::new(&input), size, true, false, false, builder_cx)
-                        .bordered(true),
-                )
-                .footer(
-                    dialog_footer(DialogFooter::new(), builder_cx)
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .child(DialogClose::new().trigger(|button| {
+            closable_dialog(
+                dialog_style(dialog, dialog_width(px(420.), window), builder_cx)
+                    .title(title.clone())
+                    .child(
+                        input_style(Input::new(&input), size, true, false, false, builder_cx)
+                            .bordered(true),
+                    )
+                    .footer(
+                        dialog_footer(DialogFooter::new(), builder_cx)
+                            .child(div().flex_shrink_0().child(DialogClose::new().trigger(
+                                |button| {
                                     button_state(button, true, false, builder_cx)
                                         .outline()
                                         .with_size(size)
                                         .label(t!("shell.action.cancel"))
-                                })),
-                        )
-                        .child(
-                            action_button("file-tree-rename-save", true, builder_cx)
-                                .primary()
-                                .label(t!("doc.action.save"))
-                                .on_click(move |_, window, cx| {
-                                    let name = input.read(cx).value().trim().to_owned();
-                                    if name.is_empty() {
-                                        return;
-                                    }
-                                    panel.update(cx, |this, cx| {
-                                        this.rename_entry(&source, &name, cx);
-                                    });
-                                    window.close_dialog(cx);
-                                }),
-                        ),
-                )
+                                },
+                            )))
+                            .child(
+                                action_button("file-tree-rename-save", true, builder_cx)
+                                    .primary()
+                                    .label(t!("doc.action.save"))
+                                    .on_click(move |_, window, cx| {
+                                        let name = input.read(cx).value().trim().to_owned();
+                                        if name.is_empty() {
+                                            return;
+                                        }
+                                        panel.update(cx, |this, cx| {
+                                            this.rename_entry(&source, &name, cx);
+                                        });
+                                        window.close_dialog(cx);
+                                    }),
+                            ),
+                    ),
+            )
         });
     }
 

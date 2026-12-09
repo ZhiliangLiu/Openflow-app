@@ -12,7 +12,8 @@ use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
 use crate::design::{
-    action_button, clickable, confirm_footer, dialog_footer, settings_card, typography,
+    action_button, clickable, closable_dialog, confirm_footer, dialog_footer, settings_card,
+    typography,
 };
 use crate::i18n::localize_count;
 use crate::settings::{
@@ -1128,7 +1129,7 @@ impl TextModelsPage {
             let editor = editor.clone();
             let editing = editing.clone();
             let discover_editor = editor.clone();
-            styled_dialog(
+            closable_dialog(styled_dialog(
                 dialog
                     .title(title.clone())
                     .child(editor.clone())
@@ -1190,8 +1191,7 @@ impl TextModelsPage {
                 520.,
                 window,
                 cx,
-            )
-            .close_button(true)
+            ))
         });
     }
 
@@ -1226,7 +1226,7 @@ impl TextModelsPage {
         };
         window.open_dialog(cx, move |dialog, window, cx| {
             let editor = editor.clone();
-            styled_dialog(
+            closable_dialog(styled_dialog(
                 dialog
                     .title(title.clone())
                     .child(editor.clone())
@@ -1253,8 +1253,7 @@ impl TextModelsPage {
                 480.,
                 window,
                 cx,
-            )
-            .close_button(true)
+            ))
         });
     }
 
@@ -1881,7 +1880,7 @@ impl MediaModelsPage {
             let fields = fields.clone();
             let hint = hint.clone();
             let label = label.clone();
-            styled_dialog(
+            closable_dialog(styled_dialog(
                 dialog
                     .title(title.clone())
                     .child(
@@ -1949,8 +1948,7 @@ impl MediaModelsPage {
                 520.,
                 window,
                 cx,
-            )
-            .close_button(true)
+            ))
         });
     }
 
@@ -1974,7 +1972,7 @@ impl MediaModelsPage {
             let enabled = enabled.clone();
             let provider = provider.clone();
             let enabled_now = *enabled.read(cx);
-            styled_dialog(
+            closable_dialog(styled_dialog(
                 dialog
                     .title(title.clone())
                     .child(
@@ -2030,8 +2028,7 @@ impl MediaModelsPage {
                 480.,
                 window,
                 cx,
-            )
-            .close_button(true)
+            ))
         });
     }
 

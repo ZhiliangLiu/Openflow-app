@@ -485,6 +485,7 @@ pub fn open_image_viewer(
         )
         .p(px(20.0))
         .gap_2()
+        .title(t!("assets.viewer.title").into_owned())
         .child(viewer.clone())
     });
     window.on_next_frame(move |window, cx| focus.focus(window, cx));
