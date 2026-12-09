@@ -17,13 +17,22 @@ cargo run -p ui --example ui_snapshot -- --out /path/to/snapshots
 ### Flags
 
 - `--out <dir>` (required): destination root directory for captured PNGs.
-- `--routes <list>` (optional): comma-separated route slugs to capture (for example `home,projects,workspace,settings-text-models`, or `settings` for all settings sections). Defaults to all routes: `welcome`, `home`, `projects`, `assets`, `plugins`, `truman-map`, `workspace`, and every `settings-<section>` route.
+- `--routes <list|all|none>` (optional): comma-separated route slugs to capture (for example `home,projects,workspace,settings-text-models`, or `settings` for all settings sections). Defaults to all routes: `welcome`, `home`, `projects`, `assets`, `plugins`, `truman-map`, `workspace`, and every `settings-<section>` route.
+- `--overlays <list|all|none>` (optional): comma-separated overlay slugs to capture (see [Overlays](#overlays)). Defaults to all overlays.
 - `--modes <list>` (optional): comma-separated appearance modes (`light`, `dark`). Defaults to `light,dark`.
 - `--locale <en|zh-CN>` (optional): interface locale. Defaults to `zh-CN`.
 
+Capturing one overlay in isolation:
+
+```sh
+cargo run -p ui --example ui_snapshot -- \
+  --routes none --overlays new-project,canvas-context-menu --modes light --locale en \
+  --out /tmp/snapshots
+```
+
 ### Output Layout
 
-Files are written with stable kebab-case names under `<out>/<locale>/<mode>/<route>.png`:
+Files are written with stable kebab-case names under `<out>/<locale>/<mode>/`:
 
 ```text
 <out>/
@@ -39,8 +48,44 @@ Files are written with stable kebab-case names under `<out>/<locale>/<mode>/<rou
       settings-general.png
       settings-text-models.png
       ...
+      overlay-new-project.png
+      overlay-command-palette.png
+      overlay-canvas-context-menu.png
+      ...
     dark/
       ...
 ```
 
-Each written path is printed to stdout. On failure, a short error message is printed to stderr and the process exits with status `1`.
+Each written path is printed to stdout. On failure, a short error message is printed to stderr and the process exits with status `1`. An overlay that cannot be opened on this machine is printed as `skipped overlay <slug>: <reason>` and does not fail the run.
+
+### Overlays
+
+Overlay captures open the same dialogs, popovers and menus the app opens for a user, then keep the frame that follows the interaction:
+
+| Slug | What it captures | Opened by |
+| --- | --- | --- |
+| `canvas-context-menu` | Canvas right-click menu (add node, undo, redo) | Right click on empty canvas |
+| `canvas-node-context-menu` | Node right-click menu (duplicate, delete) | Right click on a node card |
+| `canvas-add-node-menu` | Add-node picker popover | Double click on empty canvas |
+| `workspace-file-tree-context-menu` | File tree row menu (new file, rename, delete, reveal, refresh) | Right click on a file tree row |
+| `workspace-tab-context-menu` | Tab menu (close, close others, close all, reopen) | Right click on a tab |
+| `workspace-file-rename` | File rename dialog | File menu rename action |
+| `workspace-file-delete-confirm` | File delete confirmation | File menu delete action |
+| `hover-primary-button` | Welcome screen with the primary button hovered | Pointer over the button |
+| `new-project` | New project dialog | New project action |
+| `command-palette` | Command palette | Command palette action |
+| `quick-open` | Command palette in file mode | Quick open action |
+| `settings-add-connector` | Add connector dialog | Connectors section |
+| `settings-text-provider-editor` | Add text provider dialog | Text models section |
+| `settings-text-model-editor` | Edit text model dialog | Text models section |
+| `settings-media-configure` | Media provider configuration dialog | Media models section |
+| `settings-media-cost-reminder` | Media cost reminder dialog | Media models section |
+| `settings-logs-export` | Export diagnostics dialog | Logs section |
+| `projects-rename` | Rename project dialog | Projects page |
+
+The menu captures use fixed window coordinates, so they assume the tool's 1280×800 window and the built-in sample project. `hover-primary-button` moves the pointer to the painted centre of the Welcome primary button, so it follows the localized label, and prints the window cursor style reported by GPUI next to the written path, for example `hover-primary-button cursor_style=Arrow`.
+
+The sample project seeds one text provider named `Snapshot Provider` with a single `Snapshot Model` entry so that the text model dialog has something to edit. Media provider dialogs are attempted but skipped in the isolated installation directory because no media provider plugins are installed there; add the plugins and rerun to capture them.
+
+Overlays that need injected failures or user data are not captured: canvas save-conflict, overwrite and save-copy dialogs, document conflict and reload dialogs, the asset image and video viewers, error alerts and notifications, the window close confirmation, and the personalization reload and delete-memory confirmations. The agent history sheet is listed on the toolbar but `AgentPanel::open_history_sheet` is still an empty stub, so there is no overlay to capture.
+

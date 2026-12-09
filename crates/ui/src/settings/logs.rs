@@ -678,7 +678,7 @@ impl LogsDiagnosticsPage {
         .detach();
     }
 
-    fn open_export_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_export_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let form = cx.new(|_| ExportForm {
             scope: ExportScope::AllRecords,
             range: self.range,

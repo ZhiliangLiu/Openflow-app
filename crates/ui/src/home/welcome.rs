@@ -1,3 +1,6 @@
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::ActiveTheme;
@@ -34,6 +37,7 @@ pub struct WelcomeView {
     prefs: Entity<UiPreferences>,
     has_text_model: bool,
     new_project_dialog: Option<Subscription>,
+    primary_button_bounds: Rc<Cell<Option<Bounds<Pixels>>>>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -70,10 +74,19 @@ impl WelcomeView {
             prefs,
             has_text_model: true,
             new_project_dialog: None,
+            primary_button_bounds: Rc::new(Cell::new(None)),
             _subscriptions: vec![subscription],
         };
         view.load_text_models(cx);
         view
+    }
+
+    pub(crate) fn snapshot_primary_button_center(&self) -> Option<Point<Pixels>> {
+        let bounds = self.primary_button_bounds.get()?;
+        Some(point(
+            bounds.origin.x + bounds.size.width / 2.0,
+            bounds.origin.y + bounds.size.height / 2.0,
+        ))
     }
 
     fn load_text_models(&mut self, cx: &mut Context<Self>) {
@@ -177,14 +190,23 @@ impl Render for WelcomeView {
                                     })),
                             )
                             .child(
-                                Button::new("welcome-new")
-                                    .primary()
-                                    .with_size(control_size(cx))
-                                    .icon(Icon::new(IconName::Plus))
-                                    .label(t!("projects.action.new"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.new_project(window, cx);
-                                    })),
+                                div()
+                                    .on_children_prepainted({
+                                        let bounds = self.primary_button_bounds.clone();
+                                        move |children, _, _| {
+                                            bounds.set(children.first().copied());
+                                        }
+                                    })
+                                    .child(
+                                        Button::new("welcome-new")
+                                            .primary()
+                                            .with_size(control_size(cx))
+                                            .icon(Icon::new(IconName::Plus))
+                                            .label(t!("projects.action.new"))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.new_project(window, cx);
+                                            })),
+                                    ),
                             ),
                     )
                     .when(!self.has_text_model, |column| {

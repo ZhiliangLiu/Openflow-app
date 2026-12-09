@@ -422,7 +422,12 @@ impl LeftSidebarPanel {
         .detach();
     }
 
-    fn start_rename(&mut self, source: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn start_rename(
+        &mut self,
+        source: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let input = cx.new(|cx| InputState::new(window, cx).default_value(leaf_name(source)));
         let title = t!("file_tree.rename.title", name = leaf_name(source)).into_owned();
         let panel = cx.entity();
@@ -510,7 +515,7 @@ impl LeftSidebarPanel {
         }
     }
 
-    fn confirm_delete(
+    pub(crate) fn confirm_delete(
         &mut self,
         path: &str,
         is_directory: bool,

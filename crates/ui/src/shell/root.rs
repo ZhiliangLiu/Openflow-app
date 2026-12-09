@@ -25,6 +25,7 @@ use crate::shell::menu_and_window::{
     MinimizeWindow, NewProject, OpenCommandPalette, OpenGithub, OpenProject, OpenSettings,
     QuickOpen, ZoomWindow,
 };
+use crate::snapshot::SnapshotOverlay;
 use crate::state::{
     AppState, AppStateEvent, ErrorCenter, ErrorRecoveryAction, ErrorSurfaced, UiPreferences,
     WindowGeometryState,
@@ -595,6 +596,89 @@ impl AppShell {
 
     fn open_settings(&mut self, cx: &mut Context<Self>) {
         self.navigate(Route::Settings(self.last_settings_section), cx);
+    }
+
+    pub fn snapshot_open_overlay(
+        &mut self,
+        overlay: SnapshotOverlay,
+        file_path: Option<&str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        self.navigate(overlay.route(), cx);
+        self.route_view(window, cx);
+        match overlay {
+            SnapshotOverlay::NewProject => {
+                crate::home::new_project::show_new_project_dialog(
+                    None,
+                    self.app_state.clone(),
+                    window,
+                    cx,
+                );
+                Ok(())
+            }
+            SnapshotOverlay::CommandPalette => {
+                self.open_palette(PaletteMode::All, window, cx);
+                Ok(())
+            }
+            SnapshotOverlay::QuickOpen => {
+                self.open_palette(PaletteMode::Files, window, cx);
+                Ok(())
+            }
+            SnapshotOverlay::ProjectsRename => match self.projects.as_ref() {
+                Some(projects) => {
+                    projects.update(cx, |projects, cx| projects.snapshot_open_rename(window, cx))
+                }
+                None => Err("projects view is unavailable".to_owned()),
+            },
+            SnapshotOverlay::WorkspaceFileRename | SnapshotOverlay::WorkspaceFileDeleteConfirm => {
+                let Some(workspace) = self.workspace.as_ref() else {
+                    return Err("workspace view is unavailable".to_owned());
+                };
+                let Some(path) = file_path else {
+                    return Err("this overlay needs a project file path".to_owned());
+                };
+                workspace.update(cx, |workspace, cx| {
+                    workspace.snapshot_open_file_dialog(overlay, path, window, cx)
+                })
+            }
+            SnapshotOverlay::SettingsAddConnector
+            | SnapshotOverlay::SettingsTextProviderEditor
+            | SnapshotOverlay::SettingsTextModelEditor
+            | SnapshotOverlay::SettingsMediaConfigure
+            | SnapshotOverlay::SettingsMediaCostReminder
+            | SnapshotOverlay::SettingsLogsExport => match self.settings.as_ref() {
+                Some(settings) => settings.update(cx, |settings, cx| {
+                    settings.snapshot_open_overlay(overlay, window, cx)
+                }),
+                None => Err("settings view is unavailable".to_owned()),
+            },
+            SnapshotOverlay::HoverPrimaryButton => {
+                let Some(center) = self
+                    .welcome
+                    .as_ref()
+                    .and_then(|welcome| welcome.read(cx).snapshot_primary_button_center())
+                else {
+                    return Err("welcome primary button is not laid out yet".to_owned());
+                };
+                window.dispatch_event(
+                    PlatformInput::MouseMove(MouseMoveEvent {
+                        position: center,
+                        pressed_button: None,
+                        modifiers: Modifiers::default(),
+                    }),
+                    cx,
+                );
+                Ok(())
+            }
+            SnapshotOverlay::CanvasContextMenu
+            | SnapshotOverlay::CanvasNodeContextMenu
+            | SnapshotOverlay::CanvasAddNodeMenu
+            | SnapshotOverlay::WorkspaceFileTreeContextMenu
+            | SnapshotOverlay::WorkspaceTabContextMenu => {
+                Err(format!("{} opens through window input", overlay.slug()))
+            }
+        }
     }
 
     fn pick_project_directory(&mut self, cx: &mut Context<Self>) {

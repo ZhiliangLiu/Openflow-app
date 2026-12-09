@@ -20,6 +20,7 @@ use crate::i18n::LocalePreference;
 use crate::shell::root::{
     Navigate, NavigateBack, Route, SettingsSection, brand_header, control_size,
 };
+use crate::snapshot::SnapshotOverlay;
 use crate::state::{AppState, UiPreferences};
 
 const MAX_PERSONALIZATION_CHARACTERS: usize = 20_000;
@@ -347,6 +348,54 @@ impl SettingsShell {
 
     pub fn current_section(&self) -> SettingsSection {
         self.current_section
+    }
+
+    pub(crate) fn snapshot_open_overlay(
+        &mut self,
+        overlay: SnapshotOverlay,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        match overlay {
+            SnapshotOverlay::SettingsAddConnector => {
+                self.connectors
+                    .update(cx, |page, cx| page.open_add_connector(window, cx));
+                Ok(())
+            }
+            SnapshotOverlay::SettingsTextProviderEditor => {
+                self.text_models.update(cx, |page, cx| {
+                    page.snapshot_open_provider_editor(window, cx)
+                })
+            }
+            SnapshotOverlay::SettingsTextModelEditor => self
+                .text_models
+                .update(cx, |page, cx| page.snapshot_open_model_editor(window, cx)),
+            SnapshotOverlay::SettingsMediaConfigure => self.media_models.update(cx, |page, cx| {
+                page.snapshot_open_configure_dialog(window, cx)
+            }),
+            SnapshotOverlay::SettingsMediaCostReminder => self
+                .media_models
+                .update(cx, |page, cx| page.snapshot_open_cost_reminder(window, cx)),
+            SnapshotOverlay::SettingsLogsExport => {
+                self.logs
+                    .update(cx, |page, cx| page.open_export_dialog(window, cx));
+                Ok(())
+            }
+            SnapshotOverlay::NewProject
+            | SnapshotOverlay::CommandPalette
+            | SnapshotOverlay::QuickOpen
+            | SnapshotOverlay::CanvasContextMenu
+            | SnapshotOverlay::CanvasNodeContextMenu
+            | SnapshotOverlay::CanvasAddNodeMenu
+            | SnapshotOverlay::HoverPrimaryButton
+            | SnapshotOverlay::WorkspaceFileRename
+            | SnapshotOverlay::WorkspaceFileDeleteConfirm
+            | SnapshotOverlay::WorkspaceFileTreeContextMenu
+            | SnapshotOverlay::WorkspaceTabContextMenu
+            | SnapshotOverlay::ProjectsRename => {
+                Err(format!("{} is not a settings overlay", overlay.slug()))
+            }
+        }
     }
 
     fn load_section(&mut self, cx: &mut Context<Self>) {

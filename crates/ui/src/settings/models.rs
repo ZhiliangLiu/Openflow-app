@@ -1212,6 +1212,31 @@ impl TextModelsPage {
         });
     }
 
+    pub(crate) fn snapshot_open_provider_editor(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if self.settings.is_none() {
+            return Err("text provider settings are not loaded".to_owned());
+        }
+        self.open_provider_editor(None, window, cx);
+        Ok(())
+    }
+
+    pub(crate) fn snapshot_open_model_editor(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let Some((_, model)) = self.selected_model_config() else {
+            return Err("no text provider model is configured".to_owned());
+        };
+        let model = model.clone();
+        self.open_model_editor(Some(model), window, cx);
+        Ok(())
+    }
+
     fn delete_provider(
         &mut self,
         provider: String,
@@ -1941,6 +1966,40 @@ impl MediaModelsPage {
                         ),
                 )
         });
+    }
+
+    pub(crate) fn snapshot_open_configure_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let Some(provider) = self
+            .settings
+            .as_ref()
+            .and_then(|settings| settings.providers().first())
+            .map(|entry| entry.descriptor().id.clone())
+        else {
+            return Err("no media provider is available".to_owned());
+        };
+        self.open_configure_dialog(provider, window, cx);
+        Ok(())
+    }
+
+    pub(crate) fn snapshot_open_cost_reminder(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let Some((provider, reminder)) = self
+            .settings
+            .as_ref()
+            .and_then(|settings| settings.providers().first())
+            .map(|entry| (entry.descriptor().id.clone(), entry.cost_reminder()))
+        else {
+            return Err("no media provider is available".to_owned());
+        };
+        self.open_reminder_dialog(provider, reminder, window, cx);
+        Ok(())
     }
 
     fn render_table(&self, cx: &mut Context<Self>) -> AnyElement {
