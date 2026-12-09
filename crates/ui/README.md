@@ -4,7 +4,7 @@ Desktop UI crate for Openflow built with GPUI and GPUI Kit.
 
 ## UI Snapshot Capture
 
-`ui_snapshot` renders every Openflow route inside a fixed 1280×800 GPUI window using an isolated temporary data directory and saves deterministic PNG screenshots for visual review and regression checks. It never reads or modifies real user data.
+`ui_snapshot` renders every Openflow route inside a GPUI window of a fixed size (1280×800 unless `--size` says otherwise) using an isolated temporary data directory and saves deterministic PNG screenshots for visual review and regression checks. It never reads or modifies real user data.
 
 The tool runs the real app state inside GPUI's `HeadlessAppContext`: text is shaped by the platform text system and frames are rendered off screen (Metal on macOS, wgpu on Linux), so it needs neither a display server nor screen-recording permission. It works on macOS and Linux; on Linux without a GPU, Mesa's lavapipe software Vulkan driver is enough. Windows is not supported yet because GPUI has no headless renderer there. Install CJK fonts (for example `fonts-noto-cjk`) on Linux, or `zh-CN` captures show missing glyphs.
 
@@ -21,6 +21,7 @@ cargo run -p ui --example ui_snapshot -- --out /path/to/snapshots
 - `--overlays <list|all|none>` (optional): comma-separated overlay slugs to capture (see [Overlays](#overlays)). Defaults to all overlays.
 - `--modes <list>` (optional): comma-separated appearance modes (`light`, `dark`). Defaults to `light,dark`.
 - `--locale <en|zh-CN>` (optional): interface locale. Defaults to `zh-CN`.
+- `--size <WIDTHxHEIGHT>` (optional): logical window size, for example `960x700` for the narrow layout. Defaults to `1280x800`; sizes below the app's 960×700 minimum window are rejected. The size is not part of the output path, so give each size its own `--out` directory.
 
 Capturing one overlay in isolation:
 
@@ -32,7 +33,7 @@ cargo run -p ui --example ui_snapshot -- \
 
 ### Output Layout
 
-Files are written with stable kebab-case names under `<out>/<locale>/<mode>/`:
+Files are written with stable kebab-case names under `<out>/<locale>/<mode>/`. Captures are deterministic except for the time-of-day greeting on Home, relative times such as "just now", and the temporary data directory shown on the About page:
 
 ```text
 <out>/
@@ -76,16 +77,16 @@ Overlay captures open the same dialogs, popovers and menus the app opens for a u
 | `command-palette` | Command palette | Command palette action |
 | `quick-open` | Command palette in file mode | Quick open action |
 | `settings-add-connector` | Add connector dialog | Connectors section |
-| `settings-text-provider-editor` | Add text provider dialog | Text models section |
+| `settings-text-provider-editor` | Edit text provider dialog for the sample provider | Text models section |
 | `settings-text-model-editor` | Edit text model dialog | Text models section |
 | `settings-media-configure` | Media provider configuration dialog | Media models section |
 | `settings-media-cost-reminder` | Media cost reminder dialog | Media models section |
 | `settings-logs-export` | Export diagnostics dialog | Logs section |
 | `projects-rename` | Rename project dialog | Projects page |
 
-The pointer captures use fixed window coordinates inside the 1280×800 sample-project layout: the menu captures click the canvas, a node, a file tree row and a tab, and `hover-primary-button` targets the area the Welcome primary button covers in both `en` and `zh-CN`. `hover-primary-button` also prints the window cursor style reported by GPUI next to the written path, for example `hover-primary-button cursor_style=Arrow`.
+The pointer captures use window coordinates that stay inside the sample-project layout at every supported size: the menu captures click the canvas, a node, a file tree row and a tab, and `hover-primary-button` targets the Welcome primary button, which is centered in the main area, in both `en` and `zh-CN`. `hover-primary-button` also prints the window cursor style reported by GPUI next to the written path, for example `hover-primary-button cursor_style=PointingHand`.
 
-The sample project seeds one text provider named `Snapshot Provider` with a single `Snapshot Model` entry so that the text model dialog has something to edit. Media provider dialogs are attempted but skipped in the isolated installation directory because no media provider plugins are installed there; add the plugins and rerun to capture them.
+The snapshot window is activated like a focused desktop window, so settings forms that fill their inputs through the active window show their stored values. The sample project seeds one text provider named `Snapshot Provider` with a single `Snapshot Model` entry so that the text model dialog has something to edit. Media provider dialogs are attempted but skipped in the isolated installation directory because no media provider plugins are installed there; add the plugins and rerun to capture them.
 
 Overlays that need injected failures or user data are not captured: canvas save-conflict, overwrite and save-copy dialogs, document conflict and reload dialogs, the asset image and video viewers, error alerts and notifications, the window close confirmation, and the personalization reload and delete-memory confirmations. The agent history sheet is listed on the toolbar but `AgentPanel::open_history_sheet` is still an empty stub, so there is no overlay to capture.
 

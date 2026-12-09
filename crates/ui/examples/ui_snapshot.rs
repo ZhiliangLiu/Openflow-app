@@ -23,8 +23,14 @@ use ui::shell::root::{AppShell, Route, SettingsSection};
 use ui::snapshot::SnapshotOverlay;
 use ui::state::{AppState, ErrorCenter, UiPreferences};
 
-const WINDOW_WIDTH: f32 = 1280.0;
-const WINDOW_HEIGHT: f32 = 800.0;
+const DEFAULT_WINDOW_SIZE: WindowSize = WindowSize {
+    width: 1280,
+    height: 800,
+};
+const MINIMUM_WINDOW_SIZE: WindowSize = WindowSize {
+    width: 960,
+    height: 700,
+};
 const FRAME_STEP_DELAY: Duration = Duration::from_millis(16);
 const INITIAL_SETTLE_DELAY: Duration = Duration::from_millis(150);
 const ROUTE_SETTLE_DELAY: Duration = Duration::from_millis(120);
@@ -34,12 +40,13 @@ const POST_SETTLE_FRAMES: usize = 3;
 
 const POINTER_AWAY: (f32, f32) = (-1.0, -1.0);
 const DISMISS_POINT: (f32, f32) = (4.0, 4.0);
-const CANVAS_EMPTY_POINT: (f32, f32) = (600.0, 560.0);
+const CANVAS_EMPTY_POINT: (f32, f32) = (300.0, 560.0);
 const CANVAS_NODE_POINT: (f32, f32) = (350.0, 230.0);
-const CANVAS_ADD_NODE_POINT: (f32, f32) = (700.0, 650.0);
+const CANVAS_ADD_NODE_POINT: (f32, f32) = (450.0, 600.0);
 const FILE_TREE_ROW_POINT: (f32, f32) = (100.0, 146.0);
-const TAB_STRIP_POINT: (f32, f32) = (150.0, 63.0);
-const PRIMARY_BUTTON_POINT: (f32, f32) = (690.0, 482.0);
+const TAB_STRIP_POINT: (f32, f32) = (150.0, 53.0);
+const SIDEBAR_WIDTH: f32 = 232.0;
+const PRIMARY_BUTTON_OFFSET_FROM_MAIN_CENTER: (f32, f32) = (-150.0, 58.0);
 
 const SAMPLE_PROJECT_DIRECTORY: &str = "openflow-sample";
 const SAMPLE_PROJECT_NAME: &str = "Night Courier";
@@ -148,6 +155,12 @@ const ROUTE_SPECS: &[RouteSpec] = &[
     },
 ];
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct WindowSize {
+    width: u32,
+    height: u32,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct SnapshotOptions {
     output_directory: PathBuf,
@@ -155,6 +168,7 @@ struct SnapshotOptions {
     overlays: Vec<SnapshotOverlay>,
     modes: Vec<ResolvedMode>,
     locale: LocalePreference,
+    window_size: WindowSize,
 }
 
 fn default_routes() -> Vec<Route> {
@@ -344,6 +358,29 @@ fn parse_locale(value: &str) -> Result<LocalePreference, String> {
     }
 }
 
+fn parse_window_size(value: &str) -> Result<WindowSize, String> {
+    let invalid = || format!("invalid size: {value} (expected WIDTHxHEIGHT, e.g. 1280x800)");
+    let (width, height) = value
+        .trim()
+        .to_ascii_lowercase()
+        .split_once('x')
+        .map(|(width, height)| (width.trim().parse::<u32>(), height.trim().parse::<u32>()))
+        .ok_or_else(invalid)?;
+    let window_size = WindowSize {
+        width: width.map_err(|_| invalid())?,
+        height: height.map_err(|_| invalid())?,
+    };
+    if window_size.width < MINIMUM_WINDOW_SIZE.width
+        || window_size.height < MINIMUM_WINDOW_SIZE.height
+    {
+        return Err(format!(
+            "size {value} is below the {}x{} minimum window",
+            MINIMUM_WINDOW_SIZE.width, MINIMUM_WINDOW_SIZE.height
+        ));
+    }
+    Ok(window_size)
+}
+
 fn next_flag_value<I>(flag: &str, inline: Option<&str>, arguments: &mut I) -> Result<String, String>
 where
     I: Iterator<Item = String>,
@@ -369,6 +406,7 @@ where
     let mut overlays: Option<Vec<SnapshotOverlay>> = None;
     let mut modes: Option<Vec<ResolvedMode>> = None;
     let mut locale = LocalePreference::ZhCn;
+    let mut window_size = DEFAULT_WINDOW_SIZE;
     let mut iterator = arguments.into_iter();
     while let Some(argument) = iterator.next() {
         let (flag, inline) = match argument.split_once('=') {
@@ -396,6 +434,10 @@ where
                 let value = next_flag_value("--locale", inline, &mut iterator)?;
                 locale = parse_locale(&value)?;
             }
+            "--size" => {
+                let value = next_flag_value("--size", inline, &mut iterator)?;
+                window_size = parse_window_size(&value)?;
+            }
             _ => return Err(format!("unknown argument: {argument}")),
         }
     }
@@ -407,6 +449,7 @@ where
         overlays: overlays.unwrap_or_else(default_overlays),
         modes: modes.unwrap_or_else(default_modes),
         locale,
+        window_size,
     })
 }
 
@@ -649,7 +692,16 @@ enum PointerGesture {
     DoubleClick((f32, f32)),
 }
 
-fn overlay_gesture(overlay: SnapshotOverlay) -> PointerGesture {
+fn primary_button_point(window_size: WindowSize) -> (f32, f32) {
+    let main_center_x = SIDEBAR_WIDTH + (window_size.width as f32 - SIDEBAR_WIDTH) / 2.0;
+    let main_center_y = window_size.height as f32 / 2.0;
+    (
+        main_center_x + PRIMARY_BUTTON_OFFSET_FROM_MAIN_CENTER.0,
+        main_center_y + PRIMARY_BUTTON_OFFSET_FROM_MAIN_CENTER.1,
+    )
+}
+
+fn overlay_gesture(overlay: SnapshotOverlay, window_size: WindowSize) -> PointerGesture {
     match overlay {
         SnapshotOverlay::CanvasContextMenu => PointerGesture::RightClick(CANVAS_EMPTY_POINT),
         SnapshotOverlay::CanvasNodeContextMenu => PointerGesture::RightClick(CANVAS_NODE_POINT),
@@ -658,7 +710,9 @@ fn overlay_gesture(overlay: SnapshotOverlay) -> PointerGesture {
             PointerGesture::RightClick(FILE_TREE_ROW_POINT)
         }
         SnapshotOverlay::WorkspaceTabContextMenu => PointerGesture::RightClick(TAB_STRIP_POINT),
-        SnapshotOverlay::HoverPrimaryButton => PointerGesture::Hover(PRIMARY_BUTTON_POINT),
+        SnapshotOverlay::HoverPrimaryButton => {
+            PointerGesture::Hover(primary_button_point(window_size))
+        }
         SnapshotOverlay::NewProject
         | SnapshotOverlay::CommandPalette
         | SnapshotOverlay::QuickOpen
@@ -687,9 +741,10 @@ fn open_overlay(
     window_handle: AnyWindowHandle,
     shell: &Entity<AppShell>,
     overlay: SnapshotOverlay,
+    window_size: WindowSize,
     cx: &mut HeadlessAppContext,
 ) -> Result<(), String> {
-    let gesture = overlay_gesture(overlay);
+    let gesture = overlay_gesture(overlay, window_size);
     let pointer = gesture_position(gesture);
     cx.update(|cx| {
         shell.update(cx, |shell, cx| shell.navigate(overlay.route(), cx));
@@ -772,7 +827,7 @@ fn capture_overlay(
     let slug = overlay.slug();
     let output_path = overlay_output_path(&options.output_directory, options.locale, mode, overlay);
     reset_overlays(window_handle, cx)?;
-    if let Err(error) = open_overlay(window_handle, shell, overlay, cx) {
+    if let Err(error) = open_overlay(window_handle, shell, overlay, options.window_size, cx) {
         eprintln!("skipped overlay {slug}: {error}");
         match std::fs::remove_file(&output_path) {
             Ok(()) => {}
@@ -854,6 +909,7 @@ fn open_snapshot_window(
     handle: AppHandle,
     initial_settings: Option<Settings>,
     locale: LocalePreference,
+    window_size: WindowSize,
     cx: &mut HeadlessAppContext,
 ) -> Result<(AnyWindowHandle, Entity<AppShell>, Entity<UiPreferences>), String> {
     cx.update(|cx| {
@@ -873,7 +929,7 @@ fn open_snapshot_window(
 
         let bounds = Bounds::new(
             point(px(0.0), px(0.0)),
-            size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)),
+            size(px(window_size.width as f32), px(window_size.height as f32)),
         );
         let window_options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -883,7 +939,10 @@ fn open_snapshot_window(
             }),
             focus: false,
             show: false,
-            window_min_size: Some(size(px(960.0), px(600.0))),
+            window_min_size: Some(size(
+                px(MINIMUM_WINDOW_SIZE.width as f32),
+                px(MINIMUM_WINDOW_SIZE.height as f32),
+            )),
             app_id: Some("openflow".to_owned()),
             icon: window_icon(),
             ..WindowOptions::default()
@@ -895,6 +954,9 @@ fn open_snapshot_window(
             }
         })
         .map_err(|error| format!("failed to open snapshot window: {error}"))?;
+        window_handle
+            .update(cx, |_, window, _| window.activate_window())
+            .map_err(|error| format!("failed to activate snapshot window: {error}"))?;
         Ok((window_handle, shell, preferences))
     })
 }
@@ -939,11 +1001,16 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
             Arc::new(AppAssets),
             gpui_kit::platform::current_headless_renderer,
         );
-        open_snapshot_window(handle, initial_settings, options.locale, &mut cx).and_then(
-            |(window_handle, shell, preferences)| {
-                capture_all_snapshots(window_handle, shell, preferences, options, &mut cx)
-            },
+        open_snapshot_window(
+            handle,
+            initial_settings,
+            options.locale,
+            options.window_size,
+            &mut cx,
         )
+        .and_then(|(window_handle, shell, preferences)| {
+            capture_all_snapshots(window_handle, shell, preferences, options, &mut cx)
+        })
     };
 
     let shutdown_result = runtime.block_on(harness.shutdown());
@@ -970,9 +1037,10 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::{
-        LocalePreference, ROUTE_SPECS, ResolvedMode, Route, SettingsSection, SnapshotOverlay,
-        default_modes, default_overlays, default_routes, overlay_output_path, parse_arguments,
-        parse_overlays, route_slug, snapshot_output_path,
+        DEFAULT_WINDOW_SIZE, LocalePreference, ROUTE_SPECS, ResolvedMode, Route, SettingsSection,
+        SnapshotOverlay, WindowSize, default_modes, default_overlays, default_routes,
+        overlay_output_path, parse_arguments, parse_overlays, parse_window_size, route_slug,
+        snapshot_output_path,
     };
     use std::path::{Path, PathBuf};
 
@@ -986,7 +1054,30 @@ mod tests {
             assert_eq!(options.overlays, default_overlays());
             assert_eq!(options.modes, default_modes());
             assert_eq!(options.locale, LocalePreference::ZhCn);
+            assert_eq!(options.window_size, DEFAULT_WINDOW_SIZE);
         }
+    }
+
+    #[test]
+    fn parses_window_size_and_rejects_sizes_below_the_minimum_window() {
+        assert_eq!(
+            parse_window_size("960x700"),
+            Ok(WindowSize {
+                width: 960,
+                height: 700,
+            })
+        );
+        assert_eq!(
+            parse_window_size(" 1440X900 "),
+            Ok(WindowSize {
+                width: 1440,
+                height: 900,
+            })
+        );
+        assert!(parse_window_size("959x700").is_err());
+        assert!(parse_window_size("960x699").is_err());
+        assert!(parse_window_size("1280").is_err());
+        assert!(parse_window_size("widex800").is_err());
     }
 
     #[test]

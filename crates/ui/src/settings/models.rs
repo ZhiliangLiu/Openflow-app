@@ -1267,7 +1267,8 @@ impl TextModelsPage {
         if self.settings.is_none() {
             return Err("text provider settings are not loaded".to_owned());
         }
-        self.open_provider_editor(None, window, cx);
+        let provider = self.selected_entry().map(|entry| entry.config().clone());
+        self.open_provider_editor(provider, window, cx);
         Ok(())
     }
 
