@@ -6,7 +6,7 @@ use app::{TaskId, TaskProgress, TaskSnapshot, TaskState};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::progress::Progress;
-use gpui_kit::component::{Icon, IconName, Selectable as _, Sizable as _};
+use gpui_kit::component::{Icon, IconName, Selectable, Sizable as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Anchor, AnyElement, App, ClickEvent, Context, ElementId, Entity, Hsla, IntoElement,
@@ -142,7 +142,7 @@ impl TaskCenterPopover {
             .tasks()
             .iter()
             .filter(|task| {
-                is_active(task.state())
+                !is_terminal(task.state())
                     || self
                         .finished_at
                         .get(task.id())
@@ -176,6 +176,8 @@ impl TaskCenterPopover {
     fn schedule_prune(&mut self, cx: &mut Context<Self>) {
         self.prune_task = None;
         let now = cx.background_executor().now();
+        self.finished_at
+            .retain(|_, finished| finished_within_retention(*finished, now));
         let deadline = self
             .finished_at
             .values()
@@ -314,8 +316,8 @@ fn render_row(
     let id = task.id().clone();
     let (icon, tone, state_label) = task_status(task.state(), cx);
     let title = task_title(task);
+    let active = is_active(task.state());
     let requesting_cancel = cancelling.contains(&id) || task.cancellation_requested();
-    let can_cancel = is_active(task.state()) && !requesting_cancel;
     let cancel_label = if requesting_cancel {
         t!("tasks.action.cancelling")
     } else {
@@ -326,7 +328,7 @@ fn render_row(
     let cancel_id = id.clone();
     let cancel = action_button(
         SharedString::from(format!("task-center-cancel-{id}")),
-        can_cancel,
+        active && !requesting_cancel,
         cx,
     )
     .ghost()
@@ -340,12 +342,7 @@ fn render_row(
         }
     });
     let percent = task.progress().and_then(progress_percent);
-    let running = matches!(task.state(), TaskState::Running);
-    let progress = Progress::new(SharedString::from(format!("task-center-progress-{id}")))
-        .small()
-        .value(percent.unwrap_or_default())
-        .loading(percent.is_none() && running)
-        .accessibility_label(title.clone());
+    let progress_label = title.clone();
     v_flex()
         .id(SharedString::from(format!("task-center-row-{id}")))
         .w_full()
@@ -374,26 +371,33 @@ fn render_row(
                                 .text_color(colors.text.secondary)
                                 .child(state_label),
                         )
-                        .when(percent.is_some() || running, |body| {
+                        .when_some(percent, |body, percent| {
                             body.child(
                                 h_flex()
                                     .items_center()
                                     .gap(metrics.gap)
-                                    .child(div().flex_1().min_w_0().child(progress))
-                                    .when_some(percent, |row, percent| {
-                                        row.child(
-                                            typography(div(), TypographyRole::Metadata, size, cx)
-                                                .text_color(colors.text.muted)
-                                                .child(t!(
-                                                    "tasks.progress.percent",
-                                                    percent = format!("{percent:.0}")
-                                                )),
-                                        )
-                                    }),
+                                    .child(
+                                        div().flex_1().min_w_0().child(
+                                            Progress::new(SharedString::from(format!(
+                                                "task-center-progress-{id}"
+                                            )))
+                                            .small()
+                                            .value(percent)
+                                            .accessibility_label(progress_label),
+                                        ),
+                                    )
+                                    .child(
+                                        typography(div(), TypographyRole::Metadata, size, cx)
+                                            .text_color(colors.text.muted)
+                                            .child(t!(
+                                                "tasks.progress.percent",
+                                                percent = format!("{percent:.0}")
+                                            )),
+                                    ),
                             )
                         }),
                 )
-                .child(cancel),
+                .when(active, |row| row.child(cancel)),
         )
         .into_any_element()
 }
@@ -459,28 +463,25 @@ fn progress_percent(progress: &TaskProgress) -> Option<f32> {
 }
 
 fn is_active(state: &TaskState) -> bool {
-    match state {
-        TaskState::Queued | TaskState::Running => true,
-        _ => false,
-    }
+    matches!(state, TaskState::Queued | TaskState::Running)
 }
 
 fn is_terminal(state: &TaskState) -> bool {
-    match state {
+    matches!(
+        state,
         TaskState::Succeeded
-        | TaskState::Failed(_)
-        | TaskState::Cancelled
-        | TaskState::Interrupted
-        | TaskState::ResultUnknown(_) => true,
-        _ => false,
-    }
+            | TaskState::Failed(_)
+            | TaskState::Cancelled
+            | TaskState::Interrupted
+            | TaskState::ResultUnknown(_)
+    )
 }
 
 fn needs_attention(state: &TaskState) -> bool {
-    match state {
-        TaskState::Failed(_) | TaskState::Interrupted | TaskState::ResultUnknown(_) => true,
-        _ => false,
-    }
+    matches!(
+        state,
+        TaskState::Failed(_) | TaskState::Interrupted | TaskState::ResultUnknown(_)
+    )
 }
 
 fn finished_within_retention(finished: Instant, now: Instant) -> bool {

@@ -5,7 +5,7 @@ use app::AssetType;
 use gpui_kit::component::Size;
 use gpui_kit::{
     AnyElement, App, Div, ElementId, ExternalPaths, InteractiveElement as _, IntoElement,
-    ParentElement as _, RenderOnce, SharedString, Stateful, StyleRefinement, Styled, Window, div,
+    ParentElement, RenderOnce, SharedString, Stateful, StyleRefinement, Styled, Window, div,
 };
 use theme::{AppTheme, TypographyRole};
 
@@ -95,7 +95,7 @@ impl RenderOnce for DropZone {
         let theme = cx.global::<AppTheme>();
         let colors = &theme.colors;
         let style = &theme.style;
-        let border_width = style.focus_ring_width() + style.focus_ring_width();
+        let border_width = style.focus_ring_width();
         let accepts = self.accepts;
         let drop_accepts = accepts.clone();
         let on_drop_paths = self.on_drop_paths;
