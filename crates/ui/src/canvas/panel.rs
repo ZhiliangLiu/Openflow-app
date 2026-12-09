@@ -432,6 +432,7 @@ impl CanvasPanel {
                 self.open_add_node_menu(point, window, cx);
             }
             GraphEvent::ContextMenu { target, position } => {
+                window.prevent_default();
                 self.open_context_menu(target, position, window, cx);
             }
             GraphEvent::Drop { position, payload } => {
@@ -796,36 +797,32 @@ impl CanvasPanel {
     }
 
     fn handle_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let modifiers = event.keystroke.modifiers;
-        match event.keystroke.key.as_str() {
-            "delete" | "backspace" => {
-                let ids = self.selection_nodes();
-                if !ids.is_empty() {
-                    self.delete_nodes(ids, cx);
+        if let Some(shortcut) = CanvasShortcut::from_event(event, cx) {
+            self.run_shortcut(shortcut, None, cx);
+        } else if event.keystroke.key == "escape" {
+            self.add_node_open = false;
+            self.add_node_at = None;
+            self.context_menu = None;
+            self.selected_edge = None;
+            cx.notify();
+        }
+    }
+
+    fn run_shortcut(
+        &mut self,
+        shortcut: CanvasShortcut,
+        target_nodes: Option<Vec<app::NodeId>>,
+        cx: &mut Context<Self>,
+    ) {
+        match shortcut {
+            CanvasShortcut::Delete => {
+                let nodes = target_nodes.unwrap_or_else(|| self.selection_nodes());
+                if !nodes.is_empty() {
+                    self.delete_nodes(nodes, cx);
                 }
             }
-            "escape" => {
-                self.add_node_open = false;
-                self.add_node_at = None;
-                self.context_menu = None;
-                self.selected_edge = None;
-                cx.notify();
-            }
-            "z" if modifiers.secondary(cx) => {
-                let handle = self.app_state.read(cx).handle().clone();
-                let canvas = self.canvas_id;
-                cx.spawn(async move |_this, _cx| {
-                    if modifiers.shift {
-                        if let Err(error) = handle.redo(&canvas).await {
-                            logging::warn!(reason = ?error, "canvas redo failed");
-                        }
-                    } else if let Err(error) = handle.undo(&canvas).await {
-                        logging::warn!(reason = ?error, "canvas undo failed");
-                    }
-                })
-                .detach();
-            }
-            _ => {}
+            CanvasShortcut::Undo => self.undo_recent(cx),
+            CanvasShortcut::Redo => self.redo_recent(cx),
         }
     }
 
@@ -996,7 +993,15 @@ impl CanvasPanel {
         cx: &mut Context<Self>,
     ) {
         let panel = cx.weak_entity();
-        let items = self.context_menu_items(&target, position, panel, cx);
+        let target_nodes =
+            matches!(target, GraphTarget::Node(_)).then(|| self.context_menu_nodes(&target));
+        let items = Self::context_menu_items(
+            &target,
+            target_nodes.as_deref().unwrap_or_default(),
+            position,
+            panel,
+            cx,
+        );
         let focus = self.focus_handle.clone();
         let menu = PopupMenu::build(window, cx, move |menu, _, _| {
             items
@@ -1010,19 +1015,22 @@ impl CanvasPanel {
             cx.notify();
         });
         menu.read(cx).focus_handle(cx).focus(window, cx);
-        self.context_menu = Some(CanvasContextMenu { position, menu });
+        self.context_menu = Some(CanvasContextMenu {
+            position,
+            menu,
+            target_nodes,
+        });
         self._context_menu_subscription = Some(subscription);
         cx.notify();
     }
 
     fn context_menu_items(
-        &self,
         target: &GraphTarget,
+        nodes: &[app::NodeId],
         world: node_graph::Point,
         panel: WeakEntity<Self>,
         cx: &App,
     ) -> Vec<PopupMenuItem> {
-        let nodes = self.context_menu_nodes(target);
         match target {
             GraphTarget::Canvas => {
                 let add_panel = panel.clone();
@@ -1082,8 +1090,8 @@ impl CanvasPanel {
                 }
                 let duplicate_panel = panel.clone();
                 let delete_panel = panel;
-                let duplicate_ids = nodes.clone();
-                let delete_ids = nodes;
+                let duplicate_ids = nodes.to_vec();
+                let delete_ids = nodes.to_vec();
                 vec![
                     canvas_menu_item(
                         IconName::Copy,
@@ -1145,7 +1153,7 @@ impl CanvasPanel {
         }
     }
 
-    fn context_menu_element(&mut self) -> Option<AnyElement> {
+    fn context_menu_element(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let menu = self.context_menu.as_ref()?;
         let (screen_x, screen_y) = world_to_screen_point(self.viewport, menu.position);
         let (origin_x, origin_y) = self.surface_origin.get().unwrap_or((0.0, 0.0));
@@ -1159,7 +1167,29 @@ impl CanvasPanel {
                     .anchor(Anchor::TopLeft)
                     .position(position)
                     .snap_to_window_with_margin(px(8.0))
-                    .child(menu.menu.clone()),
+                    .child(
+                        div()
+                            .on_key_down(cx.listener(|this, event, window, cx| {
+                                let Some(shortcut) = CanvasShortcut::from_event(event, cx) else {
+                                    return;
+                                };
+                                let Some(menu) = this.context_menu.as_ref() else {
+                                    return;
+                                };
+                                if matches!(shortcut, CanvasShortcut::Delete)
+                                    && menu.target_nodes.is_none()
+                                {
+                                    return;
+                                }
+                                let target_nodes = menu.target_nodes.clone();
+                                this.context_menu = None;
+                                cx.stop_propagation();
+                                this.focus_handle.focus(window, cx);
+                                this.run_shortcut(shortcut, target_nodes, cx);
+                                cx.notify();
+                            }))
+                            .child(menu.menu.clone()),
+                    ),
             )
             .into_any_element(),
         )
@@ -1174,8 +1204,6 @@ impl CanvasPanel {
             }
         })
         .detach();
-        self.context_menu = None;
-        cx.notify();
     }
 
     fn redo_recent(&mut self, cx: &mut Context<Self>) {
@@ -1187,8 +1215,6 @@ impl CanvasPanel {
             }
         })
         .detach();
-        self.context_menu = None;
-        cx.notify();
     }
 }
 
@@ -1205,7 +1231,7 @@ impl Render for CanvasPanel {
         let empty = self.projection.borrow().node_count() == 0;
         let toolbar = self.toolbar(cx);
         let zoom_controls = self.zoom_controls(cx);
-        let context_menu = self.context_menu_element();
+        let context_menu = self.context_menu_element(cx);
         let disconnect = self.selected_edge.clone().map(|edge| {
             action_button("canvas-disconnect", true, cx)
                 .danger()
@@ -1585,9 +1611,28 @@ impl Render for AddNodeMenu {
     }
 }
 
+enum CanvasShortcut {
+    Undo,
+    Redo,
+    Delete,
+}
+
+impl CanvasShortcut {
+    fn from_event(event: &KeyDownEvent, cx: &App) -> Option<Self> {
+        let modifiers = event.keystroke.modifiers;
+        match event.keystroke.key.as_str() {
+            "z" if modifiers.secondary(cx) && modifiers.shift => Some(Self::Redo),
+            "z" if modifiers.secondary(cx) => Some(Self::Undo),
+            "delete" | "backspace" => Some(Self::Delete),
+            _ => None,
+        }
+    }
+}
+
 struct CanvasContextMenu {
     position: node_graph::Point,
     menu: Entity<PopupMenu>,
+    target_nodes: Option<Vec<app::NodeId>>,
 }
 
 #[derive(Clone, PartialEq, Eq)]

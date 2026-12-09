@@ -11,15 +11,14 @@ use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
-use crate::design::closable_title;
 use crate::design::{
     action_button, clickable, confirm_footer, dialog_footer, settings_card, typography,
 };
 use crate::i18n::localize_count;
 use crate::settings::{
     caption, card_header, card_row, card_rows, detail_row, detail_rows, field_label, filter_chip,
-    form_actions, input_field, modal_title, page_header, segmented, styled_alert, styled_dialog,
-    table_head, table_head_cell, table_row, table_surface, textarea_field, two_column_field,
+    form_actions, input_field, page_header, segmented, styled_alert, styled_dialog, table_head,
+    table_head_cell, table_row, table_surface, textarea_field, two_column_field,
 };
 use crate::state::{AppState, ErrorCenter};
 
@@ -1131,7 +1130,7 @@ impl TextModelsPage {
             let discover_editor = editor.clone();
             styled_dialog(
                 dialog
-                    .title(closable_title(modal_title(title.clone(), cx), cx))
+                    .title(title.clone())
                     .child(editor.clone())
                     .footer(dialog_footer(
                         DialogFooter::new()
@@ -1192,6 +1191,7 @@ impl TextModelsPage {
                 window,
                 cx,
             )
+            .close_button(true)
         });
     }
 
@@ -1228,7 +1228,7 @@ impl TextModelsPage {
             let editor = editor.clone();
             styled_dialog(
                 dialog
-                    .title(closable_title(modal_title(title.clone(), cx), cx))
+                    .title(title.clone())
                     .child(editor.clone())
                     .footer(dialog_footer(
                         DialogFooter::new()
@@ -1254,6 +1254,7 @@ impl TextModelsPage {
                 window,
                 cx,
             )
+            .close_button(true)
         });
     }
 
@@ -1301,10 +1302,7 @@ impl TextModelsPage {
             let revision = revision.clone();
             styled_alert(
                 alert
-                    .title(modal_title(
-                        t!("models.delete_provider.title", name = name.clone()),
-                        cx,
-                    ))
+                    .title(t!("models.delete_provider.title", name = name.clone()).into_owned())
                     .description(t!("models.delete_provider.body").into_owned())
                     .confirm()
                     .footer(confirm_footer(
@@ -1885,7 +1883,7 @@ impl MediaModelsPage {
             let label = label.clone();
             styled_dialog(
                 dialog
-                    .title(closable_title(modal_title(title.clone(), cx), cx))
+                    .title(title.clone())
                     .child(
                         v_flex()
                             .w_full()
@@ -1952,6 +1950,7 @@ impl MediaModelsPage {
                 window,
                 cx,
             )
+            .close_button(true)
         });
     }
 
@@ -1977,7 +1976,7 @@ impl MediaModelsPage {
             let enabled_now = *enabled.read(cx);
             styled_dialog(
                 dialog
-                    .title(closable_title(modal_title(title.clone(), cx), cx))
+                    .title(title.clone())
                     .child(
                         v_flex()
                             .w_full()
@@ -2032,6 +2031,7 @@ impl MediaModelsPage {
                 window,
                 cx,
             )
+            .close_button(true)
         });
     }
 
@@ -2069,90 +2069,108 @@ impl MediaModelsPage {
         Ok(())
     }
 
-    fn render_table(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(settings) = self.settings.as_ref() else {
+    fn filtered_models(
+        &self,
+    ) -> Vec<(
+        &app::MediaProviderEntry,
+        &app::ProviderModel,
+        app::MediaType,
+    )> {
+        self.settings
+            .iter()
+            .flat_map(|settings| settings.providers())
+            .filter(|entry| {
+                self.selected_provider
+                    .as_deref()
+                    .is_none_or(|provider| entry.descriptor().id == provider)
+            })
+            .flat_map(|entry| {
+                entry.descriptor().models.iter().filter_map(move |model| {
+                    let media_type = model.model_type.media_type()?;
+                    self.media_type
+                        .is_none_or(|filter| filter == media_type)
+                        .then_some((entry, model, media_type))
+                })
+            })
+            .collect()
+    }
+
+    fn render_table(
+        &self,
+        models: &[(
+            &app::MediaProviderEntry,
+            &app::ProviderModel,
+            app::MediaType,
+        )],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if self.settings.is_none() {
             return v_flex().into_any_element();
-        };
-        let provider_filter = self.selected_provider.clone();
-        let type_filter = self.media_type;
+        }
         let mut rows = v_flex().w_full();
-        let mut visible_rows = 0usize;
-        for entry in settings.providers() {
-            if let Some(filter) = provider_filter.as_deref()
-                && entry.descriptor().id != filter
-            {
-                continue;
-            }
-            for model in &entry.descriptor().models {
-                let Some(media_type) = model.model_type.media_type() else {
-                    continue;
-                };
-                if type_filter.is_some_and(|filter| filter != media_type) {
-                    continue;
-                }
-                let provider = entry.descriptor().id.clone();
-                let model_id = model.id.clone();
-                let selected = self.selected_model.as_ref().is_some_and(
-                    |(selected_provider, selected_model)| {
+        for &(entry, model, media_type) in models {
+            let provider = entry.descriptor().id.clone();
+            let model_id = model.id.clone();
+            let selected =
+                self.selected_model
+                    .as_ref()
+                    .is_some_and(|(selected_provider, selected_model)| {
                         *selected_provider == provider && *selected_model == model_id
-                    },
-                );
-                let ready = entry.has_api_key();
-                rows = rows.child(
-                    table_row(
-                        format!("media-model-row-{provider}-{model_id}"),
-                        selected,
+                    });
+            let ready = entry.has_api_key();
+            rows = rows.child(
+                table_row(
+                    format!("media-model-row-{provider}-{model_id}"),
+                    selected,
+                    cx,
+                )
+                .on_click(cx.listener({
+                    let provider = provider.clone();
+                    let model_id = model_id.clone();
+                    move |this, _, _, cx| {
+                        this.selected_model = Some((provider.clone(), model_id.clone()));
+                        cx.notify();
+                    }
+                }))
+                .child(
+                    typography(
+                        div().flex_1().min_w_0().truncate(),
+                        TypographyRole::Control,
+                        cx.global::<AppTheme>().style.default_size,
                         cx,
                     )
-                    .on_click(cx.listener({
-                        let provider = provider.clone();
-                        let model_id = model_id.clone();
-                        move |this, _, _, cx| {
-                            this.selected_model = Some((provider.clone(), model_id.clone()));
-                            cx.notify();
-                        }
-                    }))
-                    .child(
-                        typography(
-                            div().flex_1().min_w_0().truncate(),
-                            TypographyRole::Control,
-                            cx.global::<AppTheme>().style.default_size,
+                    .child(model.label.clone()),
+                )
+                .child(
+                    div()
+                        .w(MEDIA_PROVIDER_COLUMN)
+                        .flex_shrink_0()
+                        .child(caption(entry.descriptor().label.clone(), cx)),
+                )
+                .child(
+                    div()
+                        .w(MEDIA_TYPE_COLUMN)
+                        .flex_shrink_0()
+                        .child(caption(media_type_label(media_type), cx)),
+                )
+                .child(
+                    div().w(MEDIA_STATUS_COLUMN).flex_shrink_0().child(
+                        caption(
+                            if ready {
+                                t!("models.media.status_ready")
+                            } else {
+                                t!("models.media.status_unconfigured")
+                            },
                             cx,
                         )
-                        .child(model.label.clone()),
-                    )
-                    .child(
-                        div()
-                            .w(MEDIA_PROVIDER_COLUMN)
-                            .flex_shrink_0()
-                            .child(caption(entry.descriptor().label.clone(), cx)),
-                    )
-                    .child(
-                        div()
-                            .w(MEDIA_TYPE_COLUMN)
-                            .flex_shrink_0()
-                            .child(caption(media_type_label(media_type), cx)),
-                    )
-                    .child(
-                        div().w(MEDIA_STATUS_COLUMN).flex_shrink_0().child(
-                            caption(
-                                if ready {
-                                    t!("models.media.status_ready")
-                                } else {
-                                    t!("models.media.status_unconfigured")
-                                },
-                                cx,
-                            )
-                            .text_color(if ready {
-                                cx.global::<AppTheme>().colors.status.success
-                            } else {
-                                cx.global::<AppTheme>().colors.text.muted
-                            }),
-                        ),
+                        .text_color(if ready {
+                            cx.global::<AppTheme>().colors.status.success
+                        } else {
+                            cx.global::<AppTheme>().colors.text.muted
+                        }),
                     ),
-                );
-                visible_rows += 1;
-            }
+                ),
+            );
         }
         table_surface(cx)
             .child(
@@ -2171,7 +2189,7 @@ impl MediaModelsPage {
                             .child(t!("models.media.status")),
                     ),
             )
-            .when(visible_rows == 0, |table| {
+            .when(models.is_empty(), |table| {
                 table.child(
                     v_flex()
                         .px_3()
@@ -2288,20 +2306,8 @@ impl MediaModelsPage {
     fn render_page(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let settings = self.settings.as_ref();
         let selected_provider = self.selected_provider.clone();
-        let model_count = settings
-            .map(|settings| {
-                settings
-                    .providers()
-                    .iter()
-                    .flat_map(|entry| entry.descriptor().models.iter())
-                    .filter(|model| model.model_type.media_type().is_some())
-                    .filter(|model| {
-                        self.media_type
-                            .is_none_or(|filter| model.model_type.media_type() == Some(filter))
-                    })
-                    .count()
-            })
-            .unwrap_or(0);
+        let models = self.filtered_models();
+        let model_count = models.len();
         let mut chips = h_flex().gap_1().flex_wrap().child(
             filter_chip(
                 "media-provider-all",
@@ -2356,7 +2362,7 @@ impl MediaModelsPage {
         let filters = settings_card(cx)
             .child(provider_row)
             .child(types)
-            .child(self.render_table(cx));
+            .child(self.render_table(&models, cx));
         let legacy_card = self
             .settings
             .as_ref()

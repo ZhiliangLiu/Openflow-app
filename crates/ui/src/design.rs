@@ -18,8 +18,9 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Action, App, BoxShadow, Div, ElementId, FocusHandle, Font, IndentAdjustment,
-    InteractiveElement as _, IntoElement, LineFragment, ParentElement as _, Pixels, Rems,
-    SharedString, StatefulInteractiveElement as _, Styled, Window, div, font, point, px, rems,
+    InteractiveElement as _, IntoElement, LineFragment, ParentElement as _, Pixels, Rems, Role,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled, Window, div, font, point, px,
+    rems,
 };
 use theme::{AppTheme, Elevation, StyleTokens, TypographyRole};
 
@@ -281,6 +282,18 @@ pub fn list_row(id: impl Into<ElementId>, enabled: bool, selected: bool, cx: &Ap
             item.opacity(theme.style.disabled_opacity())
         });
     clickable(typography(item, TypographyRole::Control, size, cx), enabled)
+}
+
+pub(crate) fn focusable_row(
+    row: Stateful<Div>,
+    label: impl Into<SharedString>,
+    cx: &App,
+) -> Stateful<Div> {
+    let theme = cx.global::<AppTheme>();
+    row.tab_index(0)
+        .role(Role::Button)
+        .aria_label(label)
+        .focus_visible(|style| style.shadow(vec![focus_ring(theme, true)]))
 }
 
 pub fn clickable<T: Styled>(control: T, enabled: bool) -> T {

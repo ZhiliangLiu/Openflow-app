@@ -1,6 +1,7 @@
 use gpui_kit::assets::IconName;
 use std::collections::BTreeMap;
 
+use gpui_kit::TestSupportExt as _;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::IndexPath;
 use gpui_kit::component::button::ButtonVariants;
@@ -13,16 +14,15 @@ use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
-use crate::design::closable_title;
 use crate::design::{
-    action_button, confirm_footer, dialog_footer, select_style, selection_switch, settings_card,
-    settings_field, settings_row, typography,
+    action_button, confirm_footer, dialog_footer, focusable_row, select_style, selection_switch,
+    settings_card, settings_field, settings_row, typography,
 };
 use crate::settings::{
     SettingsChoice, caption, card_header, card_row, card_rows, choice_select, detail_row,
-    detail_rows, field, field_label, form_actions, input_field, is_select_confirm, modal_title,
-    page_header, styled_alert, styled_dialog, table_head, table_head_cell, table_row,
-    table_surface, textarea_field, two_column_field,
+    detail_rows, field, field_label, form_actions, input_field, is_select_confirm, page_header,
+    styled_alert, styled_dialog, table_head, table_head_cell, table_row, table_surface,
+    textarea_field, two_column_field,
 };
 use crate::shell::root::control_size;
 use crate::state::{AppState, ErrorCenter};
@@ -478,10 +478,7 @@ impl ConnectorsPage {
             let add_form = form.clone();
             styled_dialog(
                 dialog
-                    .title(closable_title(
-                        modal_title(t!("connectors.mcp.add_title"), cx),
-                        cx,
-                    ))
+                    .title(t!("connectors.mcp.add_title").into_owned())
                     .child(form.clone())
                     .footer(dialog_footer(
                         DialogFooter::new()
@@ -518,6 +515,7 @@ impl ConnectorsPage {
                 window,
                 cx,
             )
+            .close_button(true)
         });
     }
 
@@ -573,7 +571,7 @@ impl ConnectorsPage {
             let revision = revision.clone();
             styled_alert(
                 alert
-                    .title(modal_title(title.clone(), cx))
+                    .title(title.clone())
                     .description(t!("connectors.mcp.delete_body").into_owned())
                     .confirm()
                     .footer(confirm_footer(
@@ -806,35 +804,37 @@ impl ConnectorsPage {
             let id = server.id.clone();
             let is_selected = self.selected.as_deref() == Some(id.as_str());
             rows = rows.child(
-                table_row(format!("connector-server-{id}"), is_selected, cx)
-                    .on_click(cx.listener({
-                        let id = id.clone();
-                        move |this, _, _, cx| {
-                            this.selected = Some(id.clone());
-                            cx.notify();
-                        }
-                    }))
-                    .child(
-                        typography(
-                            div().flex_1().min_w_0(),
-                            TypographyRole::Control,
-                            cx.global::<AppTheme>().style.default_size,
-                            cx,
-                        )
-                        .child(server.name.clone()),
+                focusable_row(
+                    table_row(format!("connector-server-{id}"), is_selected, cx),
+                    server.name.clone(),
+                    cx,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.selected = Some(id.clone());
+                    cx.notify();
+                }))
+                .child(
+                    typography(
+                        div().flex_1().min_w_0(),
+                        TypographyRole::Control,
+                        cx.global::<AppTheme>().style.default_size,
+                        cx,
                     )
-                    .child(
-                        div()
-                            .w(px(160.))
-                            .flex_shrink_0()
-                            .child(caption(transport_label(&server.transport), cx)),
-                    )
-                    .child(
-                        div()
-                            .w(px(120.))
-                            .flex_shrink_0()
-                            .child(server_status(server.enabled, cx)),
-                    ),
+                    .child(server.name.clone()),
+                )
+                .child(
+                    div()
+                        .w(px(160.))
+                        .flex_shrink_0()
+                        .child(caption(transport_label(&server.transport), cx)),
+                )
+                .child(
+                    div()
+                        .w(px(120.))
+                        .flex_shrink_0()
+                        .child(server_status(server.enabled, cx)),
+                )
+                .test_support(),
             );
         }
         v_flex()
@@ -1240,5 +1240,84 @@ fn network_label(network: &str) -> String {
         "direct" => t!("connectors.web_fetch.network_direct").into_owned(),
         "system_proxy" => t!("connectors.web_fetch.network_system_proxy").into_owned(),
         other => other.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate gpui_kit as gpui;
+
+    use app::test_support::TestAppHarness;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{AppContext as _, Role, TestAppContext};
+    use theme::{ThemePreference, ThemeRegistry};
+
+    use super::ConnectorsPage;
+    use crate::state::AppState;
+
+    #[gpui_kit::test]
+    fn mcp_server_rows_select_with_the_keyboard_and_pointer(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        let handle = harness.handle();
+        let snapshot = runtime.block_on(async {
+            let mut snapshot = handle.connector_settings().await.expect("read connectors");
+            for name in ["Build Tools", "Project Tools"] {
+                snapshot = handle
+                    .apply_connector_command(
+                        snapshot.revision().clone(),
+                        app::ConnectorSettingsCommand::UpsertMcpServer {
+                            server: app::McpServerInput::new(
+                                name,
+                                app::McpTransportInput::stdio("test-only", vec![], vec![], None),
+                            )
+                            .with_enabled(false),
+                        },
+                    )
+                    .await
+                    .expect("seed test connector");
+            }
+            snapshot
+        });
+        let servers = &snapshot.view().mcp_servers;
+        let first = servers.first().expect("first server");
+        let first_name = first.name.clone();
+        let first = first.id.clone();
+        let second = servers.get(1).expect("second server").id.clone();
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let (page, window) = cx.add_window_view(|window, cx| {
+            let app_state = cx.new(|cx| AppState::new(handle, cx));
+            let mut page = ConnectorsPage::new(app_state, window, cx);
+            page.snapshot = Some(snapshot);
+            page
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.focus_next(cx);
+            window.focus_next(cx);
+            window.press("enter", cx);
+            assert_eq!(page.read(cx).selected.as_deref(), Some(first.as_str()));
+
+            window.focus_next(cx);
+            window.press("space", cx);
+            assert_eq!(page.read(cx).selected.as_deref(), Some(second.as_str()));
+
+            let row_id = format!("connector-server-{first}");
+            let row = window.find(row_id.clone());
+            assert_eq!(row.role(), Some(Role::Button));
+            assert_eq!(row.label(), Some(first_name.as_str()));
+            window.click(row_id, cx);
+            assert_eq!(page.read(cx).selected.as_deref(), Some(first.as_str()));
+        });
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 }
