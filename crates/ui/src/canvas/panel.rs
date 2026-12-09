@@ -6,7 +6,7 @@ use std::sync::{Arc, OnceLock};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::input::{InputEvent, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::popover::Popover;
@@ -15,7 +15,7 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use node_graph::{
     EdgePresentation, GraphConfig, GraphController, GraphData, GraphEvent, GraphTarget, GraphTool,
-    MiniMap, NodeGraph, Selection, Viewport,
+    MiniMap, NodeGraph, Rect, Selection, Viewport,
 };
 use rust_i18n::t;
 use theme::TypographyRole;
@@ -27,7 +27,7 @@ use crate::design::icons::{Concept, concept, node_kind};
 use crate::design::{
     AppMenu, AppMenuItem, ArtTone, Celebration, CelebrationGate, EmptyState, EmptyStateVariant,
     FloatingToolbar, GenerativeArt, IconButton, Row, SearchField, Surface, SurfaceVariant,
-    ToolbarSeparator, action_button, typography,
+    ToolbarSeparator, action_button, input_style, typography,
 };
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 
@@ -62,6 +62,7 @@ pub struct CanvasPanel {
     surface_origin: Rc<Cell<Option<(f32, f32)>>>,
     zoom: Entity<ZoomPercent>,
     add_node_menu: Entity<AddNodeMenu>,
+    composer: Option<Entity<InputState>>,
     add_node_at: Option<app::Point>,
     add_node_open: bool,
     snap_to_grid: bool,
@@ -125,12 +126,29 @@ impl CanvasPanel {
         let focus_handle = cx.focus_handle().tab_stop(true);
         cx.bind_keys([
             KeyBinding::new("tab", CanvasAddNode, Some("Canvas")),
-            KeyBinding::new("secondary-d", CanvasDuplicate, Some("Canvas")),
             KeyBinding::new("delete", CanvasDelete, Some("Canvas")),
             KeyBinding::new("backspace", CanvasDelete, Some("Canvas")),
-            KeyBinding::new("secondary-z", CanvasUndo, Some("Canvas")),
-            KeyBinding::new("secondary-shift-z", CanvasRedo, Some("Canvas")),
         ]);
+        let canvas_context = Rc::new(KeyBindingContextPredicate::Identifier("Canvas".into()));
+        for (keystrokes, action) in [
+            ("secondary-d", Box::new(CanvasDuplicate) as Box<dyn Action>),
+            ("secondary-z", Box::new(CanvasUndo) as Box<dyn Action>),
+            ("secondary-shift-z", Box::new(CanvasRedo) as Box<dyn Action>),
+        ] {
+            match KeyBinding::load(
+                keystrokes,
+                action,
+                Some(canvas_context.clone()),
+                false,
+                None,
+                cx,
+            ) {
+                Ok(binding) => cx.bind_keys([binding]),
+                Err(error) => {
+                    logging::warn!(keystrokes, reason = ?error, "canvas key binding rejected");
+                }
+            }
+        }
         let panel = Self {
             canvas_id,
             app_state: app_state.clone(),
@@ -149,6 +167,7 @@ impl CanvasPanel {
             surface_origin: Rc::new(Cell::new(None)),
             zoom,
             add_node_menu: add_node_menu.clone(),
+            composer: None,
             add_node_at: None,
             add_node_open: false,
             snap_to_grid: false,
@@ -297,6 +316,54 @@ impl CanvasPanel {
         cx.notify();
     }
 
+    fn celebrate_first_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.celebrated || self.projection.borrow().node_count() != 0 {
+            return;
+        }
+        if self.app_state.read(cx).projects().len() != 1 {
+            return;
+        }
+        if CelebrationGate::trigger("canvas-first-project", window, cx) {
+            self.celebrated = true;
+            cx.notify();
+        }
+    }
+
+    fn ensure_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(input) = &self.composer {
+            input.read(cx).focus_handle().focus(window, cx);
+            return;
+        }
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(t!("canvas.empty.prompt").into_owned())
+        });
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            |this, input, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    let value = input.read(cx).value().to_owned();
+                    this.submit_composer(value, window, cx);
+                }
+            },
+        );
+        self._subscriptions.push(subscription);
+        input.read(cx).focus_handle().focus(window, cx);
+        self.composer = Some(input);
+        cx.notify();
+    }
+
+    fn submit_composer(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_add_node_menu(None, window, cx);
+        let query = value.trim().to_owned();
+        if query.is_empty() {
+            return;
+        }
+        self.add_node_menu.update(cx, |menu, cx| {
+            menu.set_query(&query, window, cx);
+        });
+    }
+
     fn set_tool(&mut self, tool: GraphTool, cx: &mut Context<Self>) {
         if self.tool != tool {
             self.tool = tool;
@@ -317,10 +384,7 @@ impl CanvasPanel {
     }
 
     fn handle_event(&mut self, event: GraphEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.celebrated && self.projection.borrow().node_count() == 0 {
-            self.celebrated = true;
-            CelebrationGate::trigger("canvas-first-project", window, cx);
-        }
+        self.celebrate_first_project(window, cx);
         let handle = self.app_state.read(cx).handle().clone();
         let canvas = self.canvas_id;
         match event {
@@ -1039,22 +1103,19 @@ impl CanvasPanel {
         let Some(surface) = self.surface_size.get() else {
             return false;
         };
-        let Ok(view) = self
-            .app_state
-            .read(cx)
-            .handle()
-            .canvas_view(&self.canvas_id)
-        else {
+        let graph = self.graph.read(cx);
+        if !graph.fully_measured() {
             return false;
-        };
-        let Some(bounds) = node_bounds(view.document()) else {
-            return true;
+        }
+        let Some(bounds) = graph.content_bounds(None) else {
+            return false;
         };
         content_fits(self.viewport, surface, bounds)
     }
 
-    fn empty_canvas(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn empty_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = app_theme(cx);
+        let size = theme.style.default_size;
         let seed = self.canvas_id.as_u64();
         let templates = h_flex()
             .flex_wrap()
@@ -1067,11 +1128,11 @@ impl CanvasPanel {
                     cx,
                 )
                 .outline()
-                    .icon(Icon::new(node_kind(item.kind).0))
-                    .label(t!(item.label_key))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.add_node(item.node_type, t!(item.label_key).into_owned(), cx);
-                    }))
+                .icon(Icon::new(node_kind(item.kind).0))
+                .label(t!(item.label_key))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.add_node(item.node_type, t!(item.label_key).into_owned(), cx);
+                }))
             }));
         EmptyState::new(
             "canvas-empty",
@@ -1086,15 +1147,28 @@ impl CanvasPanel {
                 .w_full()
                 .items_center()
                 .gap(theme.style.space.section_gap)
-                .child(
-                    action_button("canvas-empty-prompt", true, cx)
+                .child(match self.composer.clone() {
+                    Some(input) => {
+                        let focused = input.read(cx).focus_handle().is_focused(window);
+                        input_style(
+                            Input::new(&input).w_full().min_w_0(),
+                            size,
+                            true,
+                            focused,
+                            false,
+                            cx,
+                        )
+                        .into_any_element()
+                    }
+                    None => action_button("canvas-empty-prompt", true, cx)
                         .outline()
                         .icon(Icon::new(concept(Concept::Generate)))
                         .label(t!("canvas.empty.prompt"))
                         .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_add_node_menu(None, window, cx);
-                        })),
-                )
+                            this.ensure_composer(window, cx);
+                        }))
+                        .into_any_element(),
+                })
                 .child(templates),
         )
         .into_any_element()
@@ -1184,7 +1258,7 @@ impl CanvasPanel {
 }
 
 impl Render for CanvasPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.has_canvas {
             return v_flex()
                 .size_full()
@@ -1218,10 +1292,15 @@ impl Render for CanvasPanel {
             .child(self.graph_element(cx))
             .when(empty, |view| {
                 view.child(
-                    v_flex().absolute().inset_0().child(
-                        Celebration::burst("canvas-first-project", point(px(120.0), px(80.0)))
-                            .child(self.empty_canvas(cx)),
-                    ),
+                    v_flex()
+                        .absolute()
+                        .inset_0()
+                        .items_center()
+                        .justify_center()
+                        .child(
+                            Celebration::burst("canvas-first-project", point(px(120.0), px(80.0)))
+                                .child(self.empty_canvas(window, cx)),
+                        ),
                 )
             })
             .child(toolbar)
@@ -1363,6 +1442,14 @@ impl AddNodeMenu {
         self.selected = 0;
         if let Some(input) = &self.input {
             input.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        cx.notify();
+    }
+
+    fn set_query(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.selected = 0;
+        if let Some(input) = &self.input {
+            input.update(cx, |input, cx| input.set_value(query, window, cx));
         }
         cx.notify();
     }
@@ -1529,14 +1616,9 @@ impl Render for AddNodeMenu {
                                     .border_color(theme.colors.border.subtle)
                                     .bg(theme.colors.surface.sunken)
                                     .child(
-                                        typography(
-                                            div(),
-                                            TypographyRole::Caption,
-                                            size,
-                                            cx,
-                                        )
-                                        .text_color(theme.colors.text.muted)
-                                        .child(t!("command.footer.hints")),
+                                        typography(div(), TypographyRole::Caption, size, cx)
+                                            .text_color(theme.colors.text.muted)
+                                            .child(t!("command.footer.hints")),
                                     ),
                             ),
                     ),
@@ -1603,41 +1685,51 @@ fn context_menu(
                         }
                     }),
             ),
-        CanvasMenuTarget::Nodes(nodes) => AppMenu::new()
-            .item(
-                AppMenuItem::new(t!("canvas.selection.duplicate"))
-                    .icon(concept(Concept::Copy))
-                    .action(Box::new(CanvasDuplicate))
-                    .shortcut_from(focus.clone())
-                    .on_select({
-                        let panel = panel.clone();
-                        let nodes = nodes.clone();
-                        move |_, _, cx| {
+        CanvasMenuTarget::Nodes(nodes) => {
+            let duplicate = match nodes.len() {
+                1 => t!("canvas.selection.duplicate").into_owned(),
+                count => t!("canvas.menu.duplicate_count", count = count).into_owned(),
+            };
+            let delete = match nodes.len() {
+                1 => t!("canvas.menu.delete").into_owned(),
+                count => t!("canvas.menu.delete_count", count = count).into_owned(),
+            };
+            AppMenu::new()
+                .item(
+                    AppMenuItem::new(duplicate)
+                        .icon(concept(Concept::Copy))
+                        .action(Box::new(CanvasDuplicate))
+                        .shortcut_from(focus.clone())
+                        .on_select({
+                            let panel = panel.clone();
+                            let nodes = nodes.clone();
+                            move |_, _, cx| {
+                                if let Some(panel) = panel.upgrade() {
+                                    panel.update(cx, |panel, cx| {
+                                        panel.context_menu = None;
+                                        panel.duplicate_nodes(nodes.clone(), cx);
+                                    });
+                                }
+                            }
+                        }),
+                )
+                .separator()
+                .item(
+                    AppMenuItem::new(delete)
+                        .icon(concept(Concept::Delete))
+                        .danger()
+                        .action(Box::new(CanvasDelete))
+                        .shortcut_from(focus.clone())
+                        .on_select(move |_, _, cx| {
                             if let Some(panel) = panel.upgrade() {
                                 panel.update(cx, |panel, cx| {
                                     panel.context_menu = None;
-                                    panel.duplicate_nodes(nodes.clone(), cx);
+                                    panel.delete_nodes(nodes.clone(), cx);
                                 });
                             }
-                        }
-                    }),
-            )
-            .separator()
-            .item(
-                AppMenuItem::new(t!("canvas.menu.delete"))
-                    .icon(concept(Concept::Delete))
-                    .danger()
-                    .action(Box::new(CanvasDelete))
-                    .shortcut_from(focus.clone())
-                    .on_select(move |_, _, cx| {
-                        if let Some(panel) = panel.upgrade() {
-                            panel.update(cx, |panel, cx| {
-                                panel.context_menu = None;
-                                panel.delete_nodes(nodes.clone(), cx);
-                            });
-                        }
-                    }),
-            ),
+                        }),
+                )
+        }
         CanvasMenuTarget::Edge(edge) => AppMenu::new().item(
             AppMenuItem::new(t!("canvas.edge.disconnect"))
                 .icon(concept(Concept::Disconnect))
@@ -1711,46 +1803,17 @@ fn world_to_screen_point(viewport: Viewport, world: node_graph::Point) -> (f32, 
     )
 }
 
-fn node_bounds(document: &app::CanvasDocument) -> Option<(app::Point, app::Point)> {
-    let mut min_x = f64::INFINITY;
-    let mut min_y = f64::INFINITY;
-    let mut max_x = f64::NEG_INFINITY;
-    let mut max_y = f64::NEG_INFINITY;
-    let mut found = false;
-    for node in document.nodes() {
-        let Some(position) = node.position() else {
-            continue;
-        };
-        min_x = min_x.min(position.x());
-        min_y = min_y.min(position.y());
-        max_x = max_x.max(position.x());
-        max_y = max_y.max(position.y());
-        found = true;
-    }
-    if !found {
-        return None;
-    }
-    Some((
-        app::Point::new(min_x, min_y).ok()?,
-        app::Point::new(max_x, max_y).ok()?,
-    ))
-}
-
-fn content_fits(
-    viewport: Viewport,
-    surface: (f32, f32),
-    bounds: (app::Point, app::Point),
-) -> bool {
+fn content_fits(viewport: Viewport, surface: (f32, f32), bounds: Rect) -> bool {
     let Some(top_left) = screen_to_world_point(viewport, 0.0, 0.0) else {
         return false;
     };
     let Some(bottom_right) = screen_to_world_point(viewport, surface.0, surface.1) else {
         return false;
     };
-    bounds.0.x() >= top_left.x()
-        && bounds.0.y() >= top_left.y()
-        && bounds.1.x() <= bottom_right.x()
-        && bounds.1.y() <= bottom_right.y()
+    f64::from(bounds.origin.x) >= top_left.x()
+        && f64::from(bounds.origin.y) >= top_left.y()
+        && f64::from(bounds.right()) <= bottom_right.x()
+        && f64::from(bounds.bottom()) <= bottom_right.y()
 }
 
 fn app_theme(cx: &App) -> &theme::AppTheme {
@@ -1781,11 +1844,9 @@ fn parse_color(value: &str) -> Option<Hsla> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        HighlightCache, HighlightKey, content_fits, node_bounds, screen_to_world_point,
-    };
+    use super::{HighlightCache, HighlightKey, content_fits, screen_to_world_point};
     use crate::canvas::projection::ReferenceIndex;
-    use node_graph::{Point, Viewport};
+    use node_graph::{Point, Rect, Size, Viewport};
 
     fn document() -> app::CanvasDocument {
         app::CanvasDocument::parse(
@@ -1809,25 +1870,13 @@ mod tests {
 
     #[test]
     fn content_fits_reports_when_the_whole_graph_is_visible() {
-        let document = document();
         let viewport = Viewport::default();
-        assert!(content_fits(
-            viewport,
-            (400.0, 300.0),
-            node_bounds(&document).expect("bounds")
-        ));
-        assert!(!content_fits(
-            viewport,
-            (50.0, 300.0),
-            node_bounds(&document).expect("bounds")
-        ));
+        let bounds = Rect::new(Point::new(0.0, 0.0), Size::new(100.0, 100.0));
+        assert!(content_fits(viewport, (400.0, 300.0), bounds));
+        assert!(!content_fits(viewport, (50.0, 300.0), bounds));
         let mut panned = viewport;
         panned.offset = Point::new(50.0, 50.0);
-        assert!(content_fits(
-            panned,
-            (400.0, 300.0),
-            node_bounds(&document).expect("bounds")
-        ));
+        assert!(content_fits(panned, (400.0, 300.0), bounds));
     }
 
     #[test]

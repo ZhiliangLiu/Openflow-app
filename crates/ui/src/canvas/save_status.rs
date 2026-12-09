@@ -1,14 +1,14 @@
 use gpui_kit::base::v_flex;
+use gpui_kit::component::WindowExt;
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::WindowExt;
 use gpui_kit::*;
 use rust_i18n::t;
 use theme::AppTheme;
 
 use crate::design::dialog::AppDialogWindowExt;
 use crate::design::{
-    AppDialog, DialogActions, DialogSize, DialogVariant, Field, action_button,
+    AppDialog, DialogActions, DialogSize, DialogVariant, Field, action_button, input_style,
 };
 use crate::state::{AppState, ErrorCenter};
 
@@ -189,26 +189,26 @@ fn open_save_copy_dialog(
         .unwrap_or_default();
     let input = cx.new(|cx| InputState::new(window, cx).default_value(suggestion));
     let state = app_state.clone();
-    window.open_app_dialog(cx, move |_, cx| {
+    window.open_app_dialog(cx, move |window, cx| {
         let state = state.clone();
         let input = input.clone();
-        let path = input.read(cx).value().trim().to_owned();
-        let valid = app::WorkspacePath::parse(&path)
-            .ok()
-            .filter(|path| !path.as_str().is_empty())
-            .is_some();
+        let size = cx.global::<AppTheme>().style.default_size;
+        let focused = input.read(cx).focus_handle().is_focused(window);
         AppDialog::new("canvas-save-copy")
             .size(DialogSize::Small)
             .title(t!("canvas.save.copy_title"))
-            .child(
-                Field::new(t!("canvas.save.copy_path"))
-                    .child(Input::new(&input).w_full().min_w_0()),
-            )
+            .child(Field::new(t!("canvas.save.copy_path")).child(input_style(
+                Input::new(&input).w_full().min_w_0(),
+                size,
+                true,
+                focused,
+                false,
+                cx,
+            )))
             .actions(
                 DialogActions::new()
                     .cancel(t!("shell.action.cancel"))
-                    .primary(t!("doc.action.save"))
-                    .primary_disabled(!valid),
+                    .primary(t!("doc.action.save")),
             )
             .on_confirm(move |_, _, cx| {
                 let path = input.read(cx).value().trim().to_owned();
@@ -292,12 +292,110 @@ fn copy_path_for(path: &app::WorkspacePath, suffix: &str) -> Option<app::Workspa
 
 #[cfg(test)]
 mod tests {
-    use super::copy_path_for;
+    extern crate gpui_kit as gpui;
+
+    use super::{copy_path_for, open_canvas_conflict_dialog, open_canvas_overwrite_confirm};
+    use app::test_support::TestAppHarness;
+    use gpui_kit::component::{Root, WindowExt as _};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        App, AppContext as _, Context, IntoElement, Render, TestAppContext, Window, div,
+    };
+    use theme::{ThemePreference, ThemeRegistry};
+
+    use crate::state::AppState;
+
+    fn install_theme(cx: &mut App) {
+        gpui_kit::init(cx);
+        theme::install(
+            ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+            cx,
+        );
+    }
+
+    struct DialogHost;
+
+    impl Render for DialogHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div()
+        }
+    }
 
     #[test]
     fn copy_path_keeps_the_directory_and_extension() {
         let path = app::WorkspacePath::parse("scenes/Canvas.json").expect("path");
         let copy = copy_path_for(&path, "Copy").expect("copy path");
         assert_eq!(copy.as_str(), "scenes/Canvas Copy.json");
+    }
+
+    #[gpui_kit::test]
+    fn destructive_dialog_cancel_leaves_the_disk_version_untouched(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        let handle = harness.handle();
+        let project_directory = tempfile::tempdir().expect("project directory");
+        let project = runtime
+            .block_on(
+                handle.create_project(app::NewProject::new(project_directory.path().to_path_buf())),
+            )
+            .expect("project");
+        let relative = app::WorkspacePath::parse("画布1.json").expect("canvas path");
+        let view = runtime
+            .block_on(handle.open_canvas(&relative))
+            .expect("canvas view");
+        let canvas = *view.id();
+        let canvas_path = project.directory().join("画布1.json");
+        let before = std::fs::read(&canvas_path).expect("canvas bytes");
+
+        cx.update(install_theme);
+        let (_, window) =
+            cx.add_window_view(|window, cx| Root::new(cx.new(|_| DialogHost), window, cx));
+        window.update(|window, cx| {
+            let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
+            open_canvas_overwrite_confirm(canvas, "画布1.json".to_owned(), app_state, window, cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            assert!(window.has_active_dialog(cx));
+            window.draw(cx).clear(cx);
+            window.press("escape", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+        window.update(|window, cx| assert!(!window.has_active_dialog(cx)));
+        let after = std::fs::read(&canvas_path).expect("canvas bytes");
+        assert_eq!(before, after, "cancel must not write the canvas");
+
+        window.update(|window, cx| {
+            let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
+            open_canvas_conflict_dialog(
+                canvas,
+                "画布1.json".to_owned(),
+                false,
+                app_state,
+                window,
+                cx,
+            );
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            assert!(window.has_active_dialog(cx));
+            window.draw(cx).clear(cx);
+            window.press("escape", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+        window.update(|window, cx| assert!(!window.has_active_dialog(cx)));
+        let conflict_after = std::fs::read(&canvas_path).expect("canvas bytes");
+        assert_eq!(
+            before, conflict_after,
+            "cancel must not write the canvas or open the overwrite path"
+        );
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 }
