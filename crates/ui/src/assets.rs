@@ -27,6 +27,7 @@ gpui_kit::assets::icon_assets!(
         List,
         Logs,
         MousePointer2,
+        Music,
         Paperclip,
         Plug,
         Puzzle,
@@ -200,8 +201,6 @@ mod tests {
             "icons/search.svg",
             "icons/house.svg",
             "icons/folder-plus.svg",
-            "icons/film.svg",
-            "icons/volume-2.svg",
         ] {
             assert!(
                 matches!(assets.load(path), Ok(Some(bytes)) if !bytes.is_empty()),

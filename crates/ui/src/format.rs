@@ -1,40 +1,89 @@
 use std::time::Duration;
 
-use chrono::{DateTime, Datelike, Local, Utc};
+use chrono::{DateTime, Datelike, Local, NaiveDateTime, Utc};
 use rust_i18n::t;
 
 const KIB: u64 = 1024;
 
+pub fn integer(value: i64) -> String {
+    let digits = group_integer(value.unsigned_abs());
+    if value < 0 {
+        format!("-{digits}")
+    } else {
+        digits
+    }
+}
+
+pub fn percentage(value: u32) -> String {
+    percentage_in(value, &rust_i18n::locale())
+}
+
 pub fn size(bytes: u64) -> String {
-    size_in(bytes, &*rust_i18n::locale())
+    size_in(bytes, &rust_i18n::locale())
 }
 
 pub fn dimensions(width: u32, height: u32) -> String {
-    dimensions_in(width, height, &*rust_i18n::locale())
+    dimensions_in(width, height, &rust_i18n::locale())
+}
+
+pub fn aspect_ratio(width: u32, height: u32) -> String {
+    aspect_ratio_in(width, height, &rust_i18n::locale())
 }
 
 pub fn media_duration(duration: Duration) -> String {
-    media_duration_in(duration, &*rust_i18n::locale())
+    media_duration_in(duration, &rust_i18n::locale())
 }
 
 pub fn elapsed(duration: Duration) -> String {
-    elapsed_in(duration, &*rust_i18n::locale())
+    elapsed_in(duration, &rust_i18n::locale())
 }
 
 pub fn relative_time(then: u64, now: u64) -> String {
-    relative_time_in(then, now, &*rust_i18n::locale())
+    relative_time_in(then, now, &rust_i18n::locale())
 }
 
 pub fn date(timestamp: u64, now: u64) -> String {
-    date_in(timestamp, now, &*rust_i18n::locale())
+    date_in(timestamp, now, &rust_i18n::locale())
+}
+
+pub fn date_time(timestamp: u64, now: u64) -> String {
+    date_time_in(timestamp, now, &rust_i18n::locale())
+}
+
+pub fn exact_timestamp(timestamp: u64) -> Option<String> {
+    Some(
+        local_datetime(timestamp)?
+            .format("%Y-%m-%d %H:%M")
+            .to_string(),
+    )
 }
 
 pub fn cost(amount: f64, currency: &str, estimate: bool) -> String {
-    cost_in(amount, currency, estimate, &*rust_i18n::locale())
+    cost_in(amount, currency, estimate, &rust_i18n::locale())
 }
 
 pub fn tokens(count: u64) -> String {
-    tokens_in(count, &*rust_i18n::locale())
+    tokens_in(count, &rust_i18n::locale())
+}
+
+pub fn frame_rate(frames_per_second: f64) -> String {
+    frame_rate_in(frames_per_second, &rust_i18n::locale())
+}
+
+pub fn sample_rate(hertz: u32) -> String {
+    sample_rate_in(hertz, &rust_i18n::locale())
+}
+
+fn group_integer(value: u64) -> String {
+    if value < 1000 {
+        value.to_string()
+    } else {
+        format!("{},{:03}", group_integer(value / 1000), value % 1000)
+    }
+}
+
+fn percentage_in(value: u32, locale: &str) -> String {
+    t!("format.percentage", locale = locale, value = value).into_owned()
 }
 
 fn size_in(bytes: u64, locale: &str) -> String {
@@ -61,6 +110,21 @@ fn dimensions_in(width: u32, height: u32, locale: &str) -> String {
         locale = locale,
         width = width,
         height = height
+    )
+    .into_owned()
+}
+
+fn aspect_ratio_in(width: u32, height: u32, locale: &str) -> String {
+    let (mut divisor, mut remainder) = (width, height);
+    while remainder != 0 {
+        (divisor, remainder) = (remainder, divisor % remainder);
+    }
+    let divisor = divisor.max(1);
+    t!(
+        "format.aspect_ratio",
+        locale = locale,
+        width = width / divisor,
+        height = height / divisor
     )
     .into_owned()
 }
@@ -131,15 +195,28 @@ fn relative_time_in(then: u64, now: u64, locale: &str) -> String {
 }
 
 fn date_in(timestamp: u64, now: u64, locale: &str) -> String {
+    local_datetime(timestamp)
+        .map(|moment| localized_date(moment, now, locale))
+        .unwrap_or_default()
+}
+
+fn date_time_in(timestamp: u64, now: u64, locale: &str) -> String {
     let Some(moment) = local_datetime(timestamp) else {
         return String::new();
     };
-    let current_year = local_datetime(now)
-        .map(|value| value.year())
-        .unwrap_or_else(|| moment.year());
+    t!(
+        "format.date.time",
+        locale = locale,
+        date = localized_date(moment, now, locale),
+        time = moment.format("%H:%M")
+    )
+    .into_owned()
+}
+
+fn localized_date(moment: NaiveDateTime, now: u64, locale: &str) -> String {
     let month_key = format!("format.month.{}", moment.month());
-    let month = t!(&month_key, locale = locale).into_owned();
-    if moment.year() == current_year {
+    let month = t!(&month_key, locale = locale);
+    if local_datetime(now).is_some_and(|current| current.year() == moment.year()) {
         t!(
             "format.date.month_day",
             locale = locale,
@@ -178,25 +255,47 @@ fn tokens_in(count: u64, locale: &str) -> String {
     if count < 1000 {
         return t!("format.tokens.count", locale = locale, value = count).into_owned();
     }
-    let value = format!("{:.1}", count as f64 / 1000.0);
+    let tenths = count / 100 + u64::from(count % 100 >= 50);
+    let whole = group_integer(tenths / 10);
+    let fraction = tenths % 10;
+    let value = if fraction == 0 {
+        whole
+    } else {
+        format!("{whole}.{fraction}")
+    };
+    t!("format.tokens.magnitude", locale = locale, value = value).into_owned()
+}
+
+fn frame_rate_in(frames_per_second: f64, locale: &str) -> String {
     t!(
-        "format.tokens.magnitude",
+        "format.frame_rate",
         locale = locale,
-        value = value.trim_end_matches(".0")
+        value = frames_per_second
     )
     .into_owned()
 }
 
-fn local_datetime(timestamp: u64) -> Option<DateTime<Local>> {
+fn sample_rate_in(hertz: u32, locale: &str) -> String {
+    if hertz < 1000 {
+        t!("format.sample_rate.hz", locale = locale, value = hertz).into_owned()
+    } else {
+        t!(
+            "format.sample_rate.khz",
+            locale = locale,
+            value = f64::from(hertz) / 1000.0
+        )
+        .into_owned()
+    }
+}
+
+fn local_datetime(timestamp: u64) -> Option<NaiveDateTime> {
     let timestamp = i64::try_from(timestamp).ok()?;
-    let moment = DateTime::<Utc>::from_timestamp_millis(timestamp)?;
-    Some(moment.with_timezone(&Local))
+    let moment = DateTime::<Utc>::from_timestamp_millis(timestamp)?.with_timezone(&Local);
+    moment.naive_utc().checked_add_offset(*moment.offset())
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use chrono::TimeZone as _;
 
     use super::*;
@@ -213,46 +312,85 @@ mod tests {
     }
 
     #[test]
+    fn integers_group_every_three_digits() {
+        assert_eq!(integer(0), "0");
+        assert_eq!(integer(999), "999");
+        assert_eq!(integer(1000), "1,000");
+        assert_eq!(integer(i64::MIN), "-9,223,372,036,854,775,808");
+    }
+
+    #[test]
+    fn percentage_has_no_space_before_the_sign() {
+        for locale in [EN, ZH] {
+            assert_eq!(percentage_in(0, locale), "0%");
+            assert_eq!(percentage_in(100, locale), "100%");
+        }
+    }
+
+    #[test]
     fn size_shows_bytes_below_one_kibibyte_and_one_decimal_above() {
-        assert_eq!(size_in(0, EN), "0 B");
-        assert_eq!(size_in(1, EN), "1 B");
-        assert_eq!(size_in(999, EN), "999 B");
-        assert_eq!(size_in(1000, EN), "1000 B");
-        assert_eq!(size_in(1023, EN), "1023 B");
-        assert_eq!(size_in(1024, EN), "1.0 KB");
-        assert_eq!(size_in(1023, ZH), "1023 B");
-        assert_eq!(size_in(1024, ZH), "1.0 KB");
-        assert_eq!(size_in(1536, ZH), "1.5 KB");
-        assert_eq!(size_in(1024 * 1024, EN), "1.0 MB");
-        assert_eq!(size_in(1024 * 1024 * 3 / 2, ZH), "1.5 MB");
-        assert_eq!(size_in(3 * 1024 * 1024 * 1024, EN), "3.0 GB");
+        for locale in [EN, ZH] {
+            for (bytes, expected) in [
+                (0, "0 B"),
+                (1, "1 B"),
+                (999, "999 B"),
+                (1000, "1000 B"),
+                (1023, "1023 B"),
+                (1024, "1.0 KB"),
+                (1536, "1.5 KB"),
+                (1024 * 1024, "1.0 MB"),
+                (3 * 1024 * 1024 * 1024, "3.0 GB"),
+            ] {
+                assert_eq!(size_in(bytes, locale), expected);
+            }
+        }
     }
 
     #[test]
     fn dimensions_separate_width_and_height_with_a_multiplication_sign() {
-        assert_eq!(dimensions_in(1920, 1080, EN), "1920 × 1080");
-        assert_eq!(dimensions_in(1920, 1080, ZH), "1920 × 1080");
+        for locale in [EN, ZH] {
+            assert_eq!(dimensions_in(0, 1, locale), "0 × 1");
+            assert_eq!(dimensions_in(1920, 1080, locale), "1920 × 1080");
+        }
+    }
+
+    #[test]
+    fn aspect_ratio_reduces_dimensions_and_handles_zero() {
+        for locale in [EN, ZH] {
+            assert_eq!(aspect_ratio_in(1920, 1080, locale), "16:9");
+            assert_eq!(aspect_ratio_in(1, 0, locale), "1:0");
+            assert_eq!(aspect_ratio_in(0, 0, locale), "0:0");
+        }
     }
 
     #[test]
     fn media_duration_uses_minutes_and_adds_hours_from_one_hour() {
-        assert_eq!(media_duration_in(Duration::ZERO, EN), "0:00");
-        assert_eq!(media_duration_in(Duration::from_secs(12), EN), "0:12");
-        assert_eq!(media_duration_in(Duration::from_secs(59), ZH), "0:59");
-        assert_eq!(media_duration_in(Duration::from_secs(60), EN), "1:00");
-        assert_eq!(
-            media_duration_in(Duration::from_secs(3600 + 2 * 60 + 5), ZH),
-            "1:02:05"
-        );
+        for locale in [EN, ZH] {
+            for (seconds, expected) in [
+                (0, "0:00"),
+                (1, "0:01"),
+                (59, "0:59"),
+                (60, "1:00"),
+                (3599, "59:59"),
+                (3600, "1:00:00"),
+            ] {
+                assert_eq!(
+                    media_duration_in(Duration::from_secs(seconds), locale),
+                    expected
+                );
+            }
+        }
     }
 
     #[test]
     fn elapsed_switches_from_seconds_to_minutes_at_sixty_seconds() {
         assert_eq!(elapsed_in(Duration::ZERO, EN), "0 s");
+        assert_eq!(elapsed_in(Duration::from_secs(1), EN), "1 s");
         assert_eq!(elapsed_in(Duration::from_secs(59), EN), "59 s");
         assert_eq!(elapsed_in(Duration::from_secs(60), EN), "1 min 0 s");
         assert_eq!(elapsed_in(Duration::from_secs(125), EN), "2 min 5 s");
         assert_eq!(elapsed_in(Duration::ZERO, ZH), "0 秒");
+        assert_eq!(elapsed_in(Duration::from_secs(1), ZH), "1 秒");
         assert_eq!(elapsed_in(Duration::from_secs(59), ZH), "59 秒");
         assert_eq!(elapsed_in(Duration::from_secs(60), ZH), "1 分 0 秒");
         assert_eq!(elapsed_in(Duration::from_secs(125), ZH), "2 分 5 秒");
@@ -260,30 +398,26 @@ mod tests {
 
     #[test]
     fn relative_time_caps_at_seven_days_and_then_shows_the_date() {
-        let now = local_millis(2026, 3, 8, 12);
-        let minute = 60_000;
-        assert_eq!(relative_time_in(now - 30_000, now, EN), "just now");
-        assert_eq!(relative_time_in(now - 59_000, now, ZH), "刚刚");
-        assert_eq!(relative_time_in(now - minute, now, EN), "1 min ago");
-        assert_eq!(relative_time_in(now - 5 * minute, now, ZH), "5 分钟前");
-        assert_eq!(
-            relative_time_in(now - 23 * 60 * minute, now, EN),
-            "23 h ago"
-        );
-        assert_eq!(relative_time_in(now - 24 * 60 * minute, now, ZH), "1 天前");
-        assert_eq!(
-            relative_time_in(now - 6 * 24 * 60 * minute, now, EN),
-            "6 d ago"
-        );
-        assert_eq!(
-            relative_time_in(now - 7 * 24 * 60 * minute, now, EN),
-            "Mar 1"
-        );
-        assert_eq!(
-            relative_time_in(now - 7 * 24 * 60 * minute, now, ZH),
-            "3月1日"
-        );
-        assert_eq!(relative_time_in(now + minute, now, EN), "just now");
+        let now = local_millis(2026, 2, 15, 12);
+        let hour = 3_600;
+        let day = 24 * hour;
+        for (seconds, english, chinese) in [
+            (0, "just now", "刚刚"),
+            (59, "just now", "刚刚"),
+            (60, "1 min ago", "1 分钟前"),
+            (hour - 1, "59 min ago", "59 分钟前"),
+            (hour, "1 h ago", "1 小时前"),
+            (23 * hour, "23 h ago", "23 小时前"),
+            (day, "1 d ago", "1 天前"),
+            (7 * day - 1, "6 d ago", "6 天前"),
+            (7 * day, "Feb 8", "2月8日"),
+        ] {
+            let then = now - seconds * 1000;
+            assert_eq!(relative_time_in(then, now, EN), english);
+            assert_eq!(relative_time_in(then, now, ZH), chinese);
+        }
+        assert_eq!(relative_time_in(now + 60_000, now, EN), "just now");
+        assert_eq!(relative_time_in(now + 60_000, now, ZH), "刚刚");
     }
 
     #[test]
@@ -296,6 +430,23 @@ mod tests {
         let january = local_millis(2026, 1, 2, 9);
         assert_eq!(date_in(last_year, january, EN), "Dec 30, 2025");
         assert_eq!(date_in(last_year, january, ZH), "2025年12月30日");
+        assert_eq!(date_in(last_year, u64::MAX, EN), "Dec 30, 2025");
+        assert_eq!(date_in(u64::MAX, january, ZH), "");
+    }
+
+    #[test]
+    fn date_time_and_exact_timestamp_use_a_24_hour_clock() {
+        let timestamp = local_millis(2026, 3, 8, 14) + 5 * 60_000;
+        let next_year = local_millis(2027, 1, 2, 12);
+        assert_eq!(date_time_in(timestamp, timestamp, EN), "Mar 8, 14:05");
+        assert_eq!(date_time_in(timestamp, timestamp, ZH), "3月8日 14:05");
+        assert_eq!(date_time_in(timestamp, next_year, EN), "Mar 8, 2026, 14:05");
+        assert_eq!(date_time_in(timestamp, next_year, ZH), "2026年3月8日 14:05");
+        assert_eq!(
+            exact_timestamp(timestamp).as_deref(),
+            Some("2026-03-08 14:05")
+        );
+        assert_eq!(exact_timestamp(u64::MAX), None);
     }
 
     #[test]
@@ -303,16 +454,34 @@ mod tests {
         assert_eq!(cost_in(0.12, "¥", true, ZH), "约 ¥0.12");
         assert_eq!(cost_in(0.02, "$", true, EN), "~$0.02");
         assert_eq!(cost_in(0.02, "$", false, EN), "$0.02");
+        assert_eq!(cost_in(0.0, "$", false, EN), "$0.00");
         assert_eq!(cost_in(0.0, "¥", false, ZH), "¥0.00");
     }
 
     #[test]
     fn tokens_switch_to_k_at_one_thousand() {
-        assert_eq!(tokens_in(0, EN), "0");
-        assert_eq!(tokens_in(999, EN), "999");
-        assert_eq!(tokens_in(1000, EN), "1k");
-        assert_eq!(tokens_in(1280, EN), "1.3k");
-        assert_eq!(tokens_in(12400, ZH), "12.4k");
-        assert_eq!(tokens_in(1000, ZH), "1k");
+        for locale in [EN, ZH] {
+            assert_eq!(tokens_in(0, locale), "0");
+            assert_eq!(tokens_in(1, locale), "1");
+            assert_eq!(tokens_in(999, locale), "999");
+            assert_eq!(tokens_in(1000, locale), "1k");
+            assert_eq!(tokens_in(1049, locale), "1k");
+            assert_eq!(tokens_in(1050, locale), "1.1k");
+            assert_eq!(tokens_in(12_400, locale), "12.4k");
+            assert_eq!(tokens_in(1_000_000, locale), "1,000k");
+        }
+    }
+
+    #[test]
+    fn frame_and_sample_rates_show_the_unit() {
+        for locale in [EN, ZH] {
+            assert_eq!(frame_rate_in(0.0, locale), "0 fps");
+            assert_eq!(frame_rate_in(24.0, locale), "24 fps");
+            assert_eq!(frame_rate_in(29.97, locale), "29.97 fps");
+            assert_eq!(sample_rate_in(0, locale), "0 Hz");
+            assert_eq!(sample_rate_in(999, locale), "999 Hz");
+            assert_eq!(sample_rate_in(1000, locale), "1 kHz");
+            assert_eq!(sample_rate_in(44_100, locale), "44.1 kHz");
+        }
     }
 }

@@ -1,4 +1,7 @@
 _version: 2
+format.percentage:
+  en: '%{value}%'
+  zh-CN: '%{value}%'
 format.size.bytes:
   en: '%{value} B'
   zh-CN: '%{value} B'
@@ -14,6 +17,9 @@ format.size.gb:
 format.dimensions:
   en: '%{width} × %{height}'
   zh-CN: '%{width} × %{height}'
+format.aspect_ratio:
+  en: '%{width}:%{height}'
+  zh-CN: '%{width}:%{height}'
 format.media_duration.minutes_seconds:
   en: '%{minutes}:%{seconds}'
   zh-CN: '%{minutes}:%{seconds}'
@@ -44,6 +50,9 @@ format.date.month_day:
 format.date.year_month_day:
   en: '%{month} %{day}, %{year}'
   zh-CN: '%{year}年%{month}月%{day}日'
+format.date.time:
+  en: '%{date}, %{time}'
+  zh-CN: '%{date} %{time}'
 format.month.1:
   en: 'Jan'
   zh-CN: '1'
@@ -92,3 +101,12 @@ format.tokens.count:
 format.tokens.magnitude:
   en: '%{value}k'
   zh-CN: '%{value}k'
+format.frame_rate:
+  en: '%{value} fps'
+  zh-CN: '%{value} fps'
+format.sample_rate.hz:
+  en: '%{value} Hz'
+  zh-CN: '%{value} Hz'
+format.sample_rate.khz:
+  en: '%{value} kHz'
+  zh-CN: '%{value} kHz'

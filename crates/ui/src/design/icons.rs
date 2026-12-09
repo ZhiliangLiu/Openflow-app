@@ -3,6 +3,7 @@ use gpui_kit::assets::IconName;
 use theme::Category;
 
 use crate::canvas::nodes::NodeKind;
+use crate::design::status::StatusTone;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Concept {
@@ -47,17 +48,6 @@ pub enum Concept {
     Terminal,
     Logs,
     Appearance,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StatusTone {
-    Neutral,
-    Info,
-    Success,
-    Warning,
-    Danger,
-    Running,
-    Cancelled,
 }
 
 pub fn concept(concept: Concept) -> IconName {
@@ -108,12 +98,12 @@ pub fn concept(concept: Concept) -> IconName {
 
 pub fn asset_type(asset_type: AssetType) -> (IconName, Option<Category>) {
     match asset_type {
-        AssetType::Directory => (IconName::Folder, None),
-        AssetType::Image => (IconName::Image, Some(Category::Image)),
-        AssetType::Video => (IconName::Film, Some(Category::Video)),
-        AssetType::Audio => (IconName::AudioLines, Some(Category::Audio)),
-        AssetType::Document => (IconName::FileText, Some(Category::Text)),
-        AssetType::Model3d => (IconName::Box, None),
+        AssetType::Directory => (concept(Concept::Folder), None),
+        AssetType::Image => (concept(Concept::Image), Some(Category::Image)),
+        AssetType::Video => (concept(Concept::Video), Some(Category::Video)),
+        AssetType::Audio => (concept(Concept::Audio), Some(Category::Audio)),
+        AssetType::Document => (concept(Concept::Document), Some(Category::Text)),
+        AssetType::Model3d => (concept(Concept::Scene), None),
         AssetType::Other => (IconName::File, None),
         _ => (IconName::File, None),
     }
@@ -121,13 +111,13 @@ pub fn asset_type(asset_type: AssetType) -> (IconName, Option<Category>) {
 
 pub fn node_kind(node_kind: NodeKind) -> (IconName, Category) {
     match node_kind {
-        NodeKind::Text => (IconName::FileText, Category::Text),
-        NodeKind::Llm => (IconName::Cpu, Category::Language),
-        NodeKind::Image => (IconName::Image, Category::Image),
-        NodeKind::Video => (IconName::Film, Category::Video),
-        NodeKind::Audio => (IconName::AudioLines, Category::Audio),
-        NodeKind::Scene => (IconName::Box, Category::Tool),
-        NodeKind::Group => (IconName::Frame, Category::Tool),
+        NodeKind::Text => (concept(Concept::Document), Category::Text),
+        NodeKind::Llm => (concept(Concept::Model), Category::Language),
+        NodeKind::Image => (concept(Concept::Image), Category::Image),
+        NodeKind::Video => (concept(Concept::Video), Category::Video),
+        NodeKind::Audio => (concept(Concept::Audio), Category::Audio),
+        NodeKind::Scene => (concept(Concept::Scene), Category::Tool),
+        NodeKind::Group => (concept(Concept::Group), Category::Tool),
         NodeKind::Other => (IconName::File, Category::Tool),
     }
 }
@@ -140,13 +130,15 @@ pub fn status(tone: StatusTone) -> IconName {
         StatusTone::Warning => IconName::TriangleAlert,
         StatusTone::Danger => IconName::CircleAlert,
         StatusTone::Running => IconName::LoaderCircle,
-        StatusTone::Cancelled => IconName::Ban,
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use gpui_kit::AssetSource as _;
+
     use super::*;
+    use crate::assets::AppAssets;
 
     #[test]
     fn asset_types_map_to_type_icons_and_category_colors() {
@@ -209,7 +201,6 @@ mod tests {
         assert_eq!(status(StatusTone::Warning), IconName::TriangleAlert);
         assert_eq!(status(StatusTone::Danger), IconName::CircleAlert);
         assert_eq!(status(StatusTone::Running), IconName::LoaderCircle);
-        assert_eq!(status(StatusTone::Cancelled), IconName::Ban);
     }
 
     #[test]
@@ -220,5 +211,29 @@ mod tests {
         assert_eq!(concept(Concept::MediaModels), IconName::Clapperboard);
         assert_eq!(concept(Concept::Copied), IconName::Check);
         assert_eq!(concept(Concept::Reveal), IconName::FolderOpen);
+    }
+
+    #[test]
+    fn app_assets_serve_the_media_and_status_icons() {
+        for icon in [
+            concept(Concept::Audio),
+            concept(Concept::MediaModels),
+            concept(Concept::Model),
+            concept(Concept::Generate),
+            concept(Concept::Video),
+            status(StatusTone::Running),
+            IconName::Ban,
+            IconName::ImageOff,
+            IconName::Music,
+            IconName::Repeat,
+            IconName::Volume2,
+            IconName::VolumeX,
+        ] {
+            let path = icon.path();
+            assert!(
+                matches!(AppAssets.load(&path), Ok(Some(bytes)) if !bytes.is_empty()),
+                "{path}"
+            );
+        }
     }
 }
