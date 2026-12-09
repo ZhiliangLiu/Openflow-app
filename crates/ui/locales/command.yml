@@ -47,9 +47,21 @@ command.item.new_project:
 command.item.open_project:
   en: 'Open project…'
   zh-CN: '打开项目…'
+command.item.search_files:
+  en: 'Search project files'
+  zh-CN: '搜索项目文件'
+command.item.toggle_sidebar:
+  en: 'Toggle sidebar'
+  zh-CN: '切换侧栏'
+command.item.open_settings:
+  en: 'Open settings'
+  zh-CN: '打开设置'
 command.item.go_to:
   en: 'Go to %{page}'
   zh-CN: '前往%{page}'
-command.item.settings:
-  en: 'Settings: %{section}'
-  zh-CN: '设置：%{section}'
+command.item.open_settings_section:
+  en: 'Open %{section} settings'
+  zh-CN: '打开%{section}设置'
+command.disabled.no_project:
+  en: 'Open a project first'
+  zh-CN: '请先打开项目'
