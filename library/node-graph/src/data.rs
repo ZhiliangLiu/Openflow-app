@@ -454,7 +454,13 @@ impl GraphData {
         self.port_grid.nearest(point, radius, exclude)
     }
 
-    pub(crate) fn content_bounds(&self, nodes: Option<&[NodeId]>) -> Option<Rect> {
+    pub fn fully_measured(&self) -> bool {
+        self.nodes
+            .iter()
+            .all(|record| !record.node.size_is_provisional)
+    }
+
+    pub fn content_bounds(&self, nodes: Option<&[NodeId]>) -> Option<Rect> {
         match nodes {
             Some(ids) => ids
                 .iter()

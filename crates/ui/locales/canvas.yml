@@ -2,9 +2,15 @@ _version: 2
 canvas.empty.no_canvas:
   en: 'Open or create a canvas to start creating.'
   zh-CN: '从左侧打开或新建画布开始创作。'
-canvas.empty.no_nodes:
-  en: 'Double-click the canvas to add a node'
-  zh-CN: '双击画布添加节点'
+canvas.empty.title:
+  en: 'Start with a sentence'
+  zh-CN: '从一句话开始'
+canvas.empty.description:
+  en: 'Describe what you want to create, or pick a starting node below.'
+  zh-CN: '描述你想创作的内容，或从下面选择一个起始节点。'
+canvas.empty.prompt:
+  en: 'Describe what you want to create…'
+  zh-CN: '描述你想创作的内容…'
 canvas.empty.out_of_view:
   en: 'No nodes in the current view'
   zh-CN: '当前视窗没有节点'
@@ -62,18 +68,6 @@ canvas.add_node.group.basic:
 canvas.add_node.group.generate:
   en: 'Generate'
   zh-CN: '生成'
-canvas.add_node.type.text:
-  en: 'Text'
-  zh-CN: '文本'
-canvas.add_node.type.image:
-  en: 'Image'
-  zh-CN: '图像'
-canvas.add_node.type.video:
-  en: 'Video'
-  zh-CN: '视频'
-canvas.add_node.type.audio:
-  en: 'Audio'
-  zh-CN: '音频'
 canvas.menu.add_node:
   en: 'Add node'
   zh-CN: '添加节点'
@@ -86,6 +80,12 @@ canvas.menu.redo:
 canvas.menu.delete:
   en: 'Delete'
   zh-CN: '删除'
+canvas.menu.delete_count:
+  en: 'Delete %{count} nodes'
+  zh-CN: '删除 %{count} 个节点'
+canvas.menu.duplicate_count:
+  en: 'Duplicate %{count} nodes'
+  zh-CN: '创建 %{count} 个节点的副本'
 canvas.duplicate.suffix:
   en: 'Copy'
   zh-CN: '副本'

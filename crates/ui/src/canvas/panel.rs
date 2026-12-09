@@ -5,25 +5,42 @@ use std::sync::{Arc, OnceLock};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::PopupMenu;
 use gpui_kit::component::popover::Popover;
-use gpui_kit::component::{ActiveTheme as _, Icon, Selectable, Sizable};
+use gpui_kit::component::{Icon, Selectable, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use node_graph::{
     EdgePresentation, GraphConfig, GraphController, GraphData, GraphEvent, GraphTarget, GraphTool,
-    NodeGraph, Selection, Viewport,
+    MiniMap, NodeGraph, Rect, Selection, Viewport,
 };
 use rust_i18n::t;
-use theme::{Elevation, TypographyRole};
+use theme::TypographyRole;
 
 use crate::canvas::node_card::{NodeCardAction, NodeCardRenderer, ThumbnailCache, run_state_color};
+use crate::canvas::nodes::NodeKind;
 use crate::canvas::projection::{COLOR_BLOCK_MAX_ZOOM, CanvasProjection, ReferenceIndex};
-use crate::design::{action_button, clickable, icon_button, input_style, typography};
+use crate::design::icons::{Concept, concept, node_kind};
+use crate::design::{
+    AppMenu, AppMenuItem, ArtTone, Celebration, CelebrationGate, EmptyState, EmptyStateVariant,
+    FloatingToolbar, GenerativeArt, IconButton, Row, SearchField, Surface, SurfaceVariant,
+    ToolbarSeparator, action_button, input_style, typography,
+};
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
+
+actions!(
+    openflow_canvas,
+    [
+        CanvasAddNode,
+        CanvasDuplicate,
+        CanvasDelete,
+        CanvasUndo,
+        CanvasRedo
+    ]
+);
 
 pub struct CanvasPanel {
     canvas_id: app::CanvasId,
@@ -45,8 +62,11 @@ pub struct CanvasPanel {
     surface_origin: Rc<Cell<Option<(f32, f32)>>>,
     zoom: Entity<ZoomPercent>,
     add_node_menu: Entity<AddNodeMenu>,
+    composer: Option<Entity<InputState>>,
     add_node_at: Option<app::Point>,
     add_node_open: bool,
+    snap_to_grid: bool,
+    celebrated: bool,
     tool: GraphTool,
     context_menu: Option<CanvasContextMenu>,
     _context_menu_subscription: Option<Subscription>,
@@ -68,7 +88,7 @@ impl CanvasPanel {
         let has_canvas = view.is_some();
         let doc = view.as_ref().map(|view| view.shared_document());
         let graph = cx.new(|_| GraphData::new(Vec::new(), Vec::new()));
-        let thumbnails = cx.new(|_| ThumbnailCache::new(256 * 1024 * 1024));
+        let thumbnails = cx.new(|_| ThumbnailCache::new(256usize << 20));
         let project_root = app_state
             .read(cx)
             .project()
@@ -104,6 +124,31 @@ impl CanvasPanel {
         let zoom = cx.new(|_| ZoomPercent::new(percent_of(viewport.zoom)));
         let add_node_menu = cx.new(|_| AddNodeMenu::new());
         let focus_handle = cx.focus_handle().tab_stop(true);
+        cx.bind_keys([
+            KeyBinding::new("tab", CanvasAddNode, Some("Canvas")),
+            KeyBinding::new("delete", CanvasDelete, Some("Canvas")),
+            KeyBinding::new("backspace", CanvasDelete, Some("Canvas")),
+        ]);
+        let canvas_context = Rc::new(KeyBindingContextPredicate::Identifier("Canvas".into()));
+        for (keystrokes, action) in [
+            ("secondary-d", Box::new(CanvasDuplicate) as Box<dyn Action>),
+            ("secondary-z", Box::new(CanvasUndo) as Box<dyn Action>),
+            ("secondary-shift-z", Box::new(CanvasRedo) as Box<dyn Action>),
+        ] {
+            match KeyBinding::load(
+                keystrokes,
+                action,
+                Some(canvas_context.clone()),
+                false,
+                None,
+                cx,
+            ) {
+                Ok(binding) => cx.bind_keys([binding]),
+                Err(error) => {
+                    logging::warn!(keystrokes, reason = ?error, "canvas key binding rejected");
+                }
+            }
+        }
         let panel = Self {
             canvas_id,
             app_state: app_state.clone(),
@@ -122,8 +167,11 @@ impl CanvasPanel {
             surface_origin: Rc::new(Cell::new(None)),
             zoom,
             add_node_menu: add_node_menu.clone(),
+            composer: None,
             add_node_at: None,
             add_node_open: false,
+            snap_to_grid: false,
+            celebrated: false,
             tool: GraphTool::Select,
             context_menu: None,
             _context_menu_subscription: None,
@@ -268,6 +316,54 @@ impl CanvasPanel {
         cx.notify();
     }
 
+    fn celebrate_first_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.celebrated || self.projection.borrow().node_count() != 0 {
+            return;
+        }
+        if self.app_state.read(cx).projects().len() != 1 {
+            return;
+        }
+        if CelebrationGate::trigger("canvas-first-project", window, cx) {
+            self.celebrated = true;
+            cx.notify();
+        }
+    }
+
+    fn ensure_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(input) = &self.composer {
+            input.read(cx).focus_handle().focus(window, cx);
+            return;
+        }
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(t!("canvas.empty.prompt").into_owned())
+        });
+        let subscription = cx.subscribe_in(
+            &input,
+            window,
+            |this, input, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    let value = input.read(cx).value().to_owned();
+                    this.submit_composer(value, window, cx);
+                }
+            },
+        );
+        self._subscriptions.push(subscription);
+        input.read(cx).focus_handle().focus(window, cx);
+        self.composer = Some(input);
+        cx.notify();
+    }
+
+    fn submit_composer(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_add_node_menu(None, window, cx);
+        let query = value.trim().to_owned();
+        if query.is_empty() {
+            return;
+        }
+        self.add_node_menu.update(cx, |menu, cx| {
+            menu.set_query(&query, window, cx);
+        });
+    }
+
     fn set_tool(&mut self, tool: GraphTool, cx: &mut Context<Self>) {
         if self.tool != tool {
             self.tool = tool;
@@ -288,6 +384,7 @@ impl CanvasPanel {
     }
 
     fn handle_event(&mut self, event: GraphEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.celebrate_first_project(window, cx);
         let handle = self.app_state.read(cx).handle().clone();
         let canvas = self.canvas_id;
         match event {
@@ -732,7 +829,7 @@ impl CanvasPanel {
         let mut config = GraphConfig::default();
         config.min_zoom = 0.2;
         config.max_zoom = 8.0;
-        config.snap = Some(16.0);
+        config.snap = self.snap_to_grid.then_some(8.0);
         config.tool = self.tool;
         let presentation = self.edge_presentation(cx);
         let this = cx.weak_entity();
@@ -788,7 +885,25 @@ impl CanvasPanel {
                 }
             })
             .id("canvas-focus")
+            .key_context("Canvas")
             .track_focus(&self.focus_handle)
+            .on_action(cx.listener(|this, _: &CanvasAddNode, window, cx| {
+                this.open_add_node_menu(None, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CanvasDuplicate, _, cx| {
+                let nodes = this.selection_nodes();
+                if !nodes.is_empty() {
+                    this.duplicate_nodes(nodes, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CanvasDelete, _, cx| {
+                let nodes = this.selection_nodes();
+                if !nodes.is_empty() {
+                    this.delete_nodes(nodes, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CanvasUndo, _, cx| this.undo_recent(cx)))
+            .on_action(cx.listener(|this, _: &CanvasRedo, _, cx| this.redo_recent(cx)))
             .on_key_down(cx.listener(|this, event, _window, cx| {
                 this.handle_key(event, cx);
             }))
@@ -797,9 +912,7 @@ impl CanvasPanel {
     }
 
     fn handle_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        if let Some(shortcut) = CanvasShortcut::from_event(event, cx) {
-            self.run_shortcut(shortcut, None, cx);
-        } else if event.keystroke.key == "escape" {
+        if event.keystroke.key == "escape" {
             self.add_node_open = false;
             self.add_node_at = None;
             self.context_menu = None;
@@ -808,41 +921,22 @@ impl CanvasPanel {
         }
     }
 
-    fn run_shortcut(
-        &mut self,
-        shortcut: CanvasShortcut,
-        target_nodes: Option<Vec<app::NodeId>>,
-        cx: &mut Context<Self>,
-    ) {
-        match shortcut {
-            CanvasShortcut::Delete => {
-                let nodes = target_nodes.unwrap_or_else(|| self.selection_nodes());
-                if !nodes.is_empty() {
-                    self.delete_nodes(nodes, cx);
-                }
-            }
-            CanvasShortcut::Undo => self.undo_recent(cx),
-            CanvasShortcut::Redo => self.redo_recent(cx),
-        }
+    fn toggle_snap(&mut self, cx: &mut Context<Self>) {
+        self.snap_to_grid = !self.snap_to_grid;
+        cx.notify();
     }
 
     fn toolbar(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = app_theme(cx);
-        let panel_color = theme.colors.surface.raised;
-        let border_color = theme.colors.border.default;
-        let radius = theme.style.radius.md;
-        let shadow = theme.shadow(Elevation::Panel);
         let input_focus = self.add_node_menu.read(cx).focus_handle(cx);
         let add_menu_view = self.add_node_menu.clone();
         let panel = cx.weak_entity();
         let open = self.add_node_open;
         let add_node_label = t!("canvas.toolbar.add_node").into_owned();
-        let add_button = action_button("canvas-add-node", true, cx)
-            .ghost()
-            .icon(Icon::new(IconName::Plus))
-            .label(t!("canvas.node.label_fallback"))
-            .tooltip(add_node_label.clone())
-            .accessibility_label(add_node_label);
+        let add_button = IconButton::new(
+            "canvas-add-node",
+            Icon::new(concept(Concept::Add)),
+            add_node_label.clone(),
+        );
         let popover = Popover::new("canvas-add-node-popover")
             .appearance(false)
             .open(open)
@@ -864,125 +958,220 @@ impl CanvasPanel {
             })
             .content(move |_, _, _| add_menu_view.clone());
         let selected_tool = self.tool;
-        let search_button = tool_button(
-            cx,
-            "canvas-search-nodes",
-            IconName::Search,
-            t!("canvas.toolbar.search").into_owned(),
-            false,
-        )
-        .on_click(cx.listener(|this, _, window, cx| {
-            this.open_add_node_menu(None, window, cx);
-        }));
-        h_flex()
+        let snap = self.snap_to_grid;
+        div()
             .absolute()
             .top(px(12.0))
             .left(px(12.0))
-            .items_center()
-            .gap_0p5()
-            .p_1()
-            .bg(panel_color)
-            .border_1()
-            .border_color(border_color)
-            .rounded(radius)
-            .shadow(shadow)
-            .child(popover)
             .child(
-                tool_button(
-                    cx,
-                    "canvas-tool-select",
-                    IconName::MousePointer2,
-                    t!("canvas.toolbar.select").into_owned(),
-                    selected_tool == GraphTool::Select,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.set_tool(GraphTool::Select, cx);
-                })),
-            )
-            .child(
-                tool_button(
-                    cx,
-                    "canvas-tool-pan",
-                    IconName::Hand,
-                    t!("canvas.toolbar.pan").into_owned(),
-                    selected_tool == GraphTool::Pan,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.set_tool(GraphTool::Pan, cx);
-                })),
-            )
-            .child(search_button)
-            .child(
-                tool_button(
-                    cx,
-                    "canvas-tool-arrange",
-                    IconName::LayoutGrid,
-                    t!("canvas.toolbar.arrange").into_owned(),
-                    false,
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.arrange(cx))),
+                FloatingToolbar::new("canvas-toolbar")
+                    .child(popover)
+                    .child(ToolbarSeparator::new())
+                    .child(
+                        IconButton::new(
+                            "canvas-tool-select",
+                            Icon::new(IconName::MousePointer2),
+                            t!("canvas.toolbar.select"),
+                        )
+                        .selected(selected_tool == GraphTool::Select)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.set_tool(GraphTool::Select, cx);
+                        })),
+                    )
+                    .child(
+                        IconButton::new(
+                            "canvas-tool-pan",
+                            Icon::new(IconName::Hand),
+                            t!("canvas.toolbar.pan"),
+                        )
+                        .selected(selected_tool == GraphTool::Pan)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.set_tool(GraphTool::Pan, cx);
+                        })),
+                    )
+                    .child(
+                        IconButton::new(
+                            "canvas-search-nodes",
+                            Icon::new(concept(Concept::Search)),
+                            t!("canvas.toolbar.search"),
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_add_node_menu(None, window, cx);
+                        })),
+                    )
+                    .child(ToolbarSeparator::new())
+                    .child(
+                        IconButton::new(
+                            "canvas-tool-arrange",
+                            Icon::new(IconName::LayoutGrid),
+                            t!("canvas.toolbar.arrange"),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.arrange(cx))),
+                    )
+                    .child(
+                        IconButton::new(
+                            "canvas-tool-snap",
+                            Icon::new(IconName::LayoutDashboard),
+                            t!("canvas.toolbar.snap"),
+                        )
+                        .selected(snap)
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_snap(cx))),
+                    ),
             )
             .into_any_element()
     }
 
     fn zoom_controls(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = app_theme(cx);
-        let panel_color = theme.colors.surface.raised;
-        let border_color = theme.colors.border.default;
-        let radius = theme.style.radius.md;
-        let shadow = theme.shadow(Elevation::Panel);
-        h_flex()
+        div()
             .absolute()
             .bottom(px(12.0))
             .left(px(12.0))
-            .min_h(px(34.0))
-            .min_w(px(166.0))
-            .items_center()
-            .justify_between()
-            .gap_0p5()
-            .p_1()
-            .bg(panel_color)
-            .border_1()
-            .border_color(border_color)
-            .rounded(radius)
-            .shadow(shadow)
             .child(
-                tool_button(
-                    cx,
-                    "canvas-zoom-out",
-                    IconName::Minus,
-                    t!("canvas.zoom.out").into_owned(),
-                    false,
-                )
-                .on_click(cx.listener(|this, _, window, _cx| this.zoom_by(1.0 / 1.25, window))),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .flex()
-                    .justify_center()
-                    .child(self.zoom.clone()),
-            )
-            .child(
-                tool_button(
-                    cx,
-                    "canvas-zoom-in",
-                    IconName::Plus,
-                    t!("canvas.zoom.in").into_owned(),
-                    false,
-                )
-                .on_click(cx.listener(|this, _, window, _cx| this.zoom_by(1.25, window))),
-            )
-            .child(
-                action_button("canvas-zoom-fit", true, cx)
-                    .ghost()
-                    .label(t!("canvas.zoom.fit"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.controller.fit(None, 0.4, window);
-                        cx.notify();
-                    })),
+                FloatingToolbar::new("canvas-zoom-bar")
+                    .child(
+                        IconButton::new(
+                            "canvas-zoom-out",
+                            Icon::new(IconName::Minus),
+                            t!("canvas.zoom.out"),
+                        )
+                        .on_click(
+                            cx.listener(|this, _, window, _cx| this.zoom_by(1.0 / 1.25, window)),
+                        ),
+                    )
+                    .child(
+                        div()
+                            .min_w(px(48.0))
+                            .flex()
+                            .justify_center()
+                            .child(self.zoom.clone()),
+                    )
+                    .child(
+                        IconButton::new(
+                            "canvas-zoom-in",
+                            Icon::new(concept(Concept::Add)),
+                            t!("canvas.zoom.in"),
+                        )
+                        .on_click(cx.listener(|this, _, window, _cx| this.zoom_by(1.25, window))),
+                    )
+                    .child(ToolbarSeparator::new())
+                    .child(
+                        IconButton::new(
+                            "canvas-zoom-fit",
+                            Icon::new(IconName::Maximize),
+                            t!("canvas.zoom.fit"),
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.controller.fit(None, 0.4, window);
+                            cx.notify();
+                        })),
+                    ),
             )
             .into_any_element()
+    }
+
+    fn minimap(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        if self.projection.borrow().node_count() == 0 {
+            return None;
+        }
+        if self.graph_fits(cx) {
+            return None;
+        }
+        let theme = app_theme(cx);
+        Some(
+            div()
+                .absolute()
+                .bottom(px(12.0))
+                .right(px(12.0))
+                .w(px(168.0))
+                .h(px(104.0))
+                .child(
+                    Surface::new()
+                        .variant(SurfaceVariant::Floating)
+                        .padding(theme.style.space.panel_padding)
+                        .size_full()
+                        .child(MiniMap::new(
+                            ("canvas-minimap", self.canvas_id.as_u64()),
+                            self.graph.clone(),
+                            &self.controller,
+                        )),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn graph_fits(&self, cx: &App) -> bool {
+        let Some(surface) = self.surface_size.get() else {
+            return false;
+        };
+        let graph = self.graph.read(cx);
+        if !graph.fully_measured() {
+            return false;
+        }
+        let Some(bounds) = graph.content_bounds(None) else {
+            return false;
+        };
+        content_fits(self.viewport, surface, bounds)
+    }
+
+    fn empty_canvas(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = app_theme(cx);
+        let size = theme.style.default_size;
+        let seed = self.canvas_id.as_u64();
+        let templates = h_flex()
+            .flex_wrap()
+            .justify_center()
+            .gap(theme.style.space.control_gap)
+            .children(ADD_NODE_ITEMS.iter().take(3).map(|item| {
+                action_button(
+                    ElementId::Name(format!("canvas-empty-template-{}", item.node_type).into()),
+                    true,
+                    cx,
+                )
+                .outline()
+                .icon(Icon::new(node_kind(item.kind).0))
+                .label(t!(item.label_key))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.add_node(item.node_type, t!(item.label_key).into_owned(), cx);
+                }))
+            }));
+        EmptyState::new(
+            "canvas-empty",
+            Icon::new(concept(Concept::Canvas)),
+            t!("canvas.empty.title"),
+        )
+        .variant(EmptyStateVariant::Page)
+        .description(t!("canvas.empty.description"))
+        .art(Some(GenerativeArt::new(seed).tone(ArtTone::Vivid)))
+        .action(
+            v_flex()
+                .w_full()
+                .items_center()
+                .gap(theme.style.space.section_gap)
+                .child(match self.composer.clone() {
+                    Some(input) => {
+                        let focused = input.read(cx).focus_handle().is_focused(window);
+                        input_style(
+                            Input::new(&input).w_full().min_w_0(),
+                            size,
+                            true,
+                            focused,
+                            false,
+                            cx,
+                        )
+                        .into_any_element()
+                    }
+                    None => action_button("canvas-empty-prompt", true, cx)
+                        .outline()
+                        .icon(Icon::new(concept(Concept::Generate)))
+                        .label(t!("canvas.empty.prompt"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.ensure_composer(window, cx);
+                        }))
+                        .into_any_element(),
+                })
+                .child(templates),
+        )
+        .into_any_element()
     }
 
     fn open_context_menu(
@@ -992,168 +1181,40 @@ impl CanvasPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let target = match target {
+            GraphTarget::Canvas => CanvasMenuTarget::Canvas { world: position },
+            GraphTarget::Node(_) => {
+                let nodes = self.context_menu_nodes(&target);
+                if nodes.is_empty() {
+                    return;
+                }
+                CanvasMenuTarget::Nodes(nodes)
+            }
+            GraphTarget::Edge(edge) => {
+                let Ok(edge) = app::EdgeId::parse(edge.as_str()) else {
+                    return;
+                };
+                CanvasMenuTarget::Edge(edge)
+            }
+        };
         let panel = cx.weak_entity();
-        let target_nodes =
-            matches!(target, GraphTarget::Node(_)).then(|| self.context_menu_nodes(&target));
-        let items = Self::context_menu_items(
-            &target,
-            target_nodes.as_deref().unwrap_or_default(),
-            position,
-            panel,
-            cx,
-        );
         let focus = self.focus_handle.clone();
-        let menu = PopupMenu::build(window, cx, move |menu, _, _| {
-            items
-                .into_iter()
-                .fold(menu, |menu, item| menu.item(item))
+        let menu = PopupMenu::build(window, cx, move |menu, window, cx| {
+            context_menu(target.clone(), panel.clone(), &focus)
+                .build_in(menu, window, cx)
                 .min_w(px(220.0))
-                .action_context(focus)
         });
         let subscription = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
             this.context_menu = None;
             cx.notify();
         });
         menu.read(cx).focus_handle(cx).focus(window, cx);
-        self.context_menu = Some(CanvasContextMenu {
-            position,
-            menu,
-            target_nodes,
-        });
+        self.context_menu = Some(CanvasContextMenu { position, menu });
         self._context_menu_subscription = Some(subscription);
         cx.notify();
     }
 
-    fn context_menu_items(
-        target: &GraphTarget,
-        nodes: &[app::NodeId],
-        world: node_graph::Point,
-        panel: WeakEntity<Self>,
-        cx: &App,
-    ) -> Vec<PopupMenuItem> {
-        match target {
-            GraphTarget::Canvas => {
-                let add_panel = panel.clone();
-                let undo_panel = panel.clone();
-                let redo_panel = panel;
-                vec![
-                    canvas_menu_item(
-                        IconName::Plus,
-                        t!("canvas.menu.add_node").into(),
-                        None,
-                        false,
-                        true,
-                        cx,
-                        move |_, window, cx| {
-                            if let Some(panel) = add_panel.upgrade() {
-                                panel.update(cx, |panel, cx| {
-                                    panel.context_menu = None;
-                                    let point =
-                                        app::Point::new(world.x as f64, world.y as f64).ok();
-                                    panel.open_add_node_menu(point, window, cx);
-                                });
-                            }
-                        },
-                    ),
-                    PopupMenuItem::separator(),
-                    canvas_menu_item(
-                        IconName::Undo2,
-                        t!("canvas.menu.undo").into(),
-                        Some(canvas_shortcut("z", false)),
-                        false,
-                        true,
-                        cx,
-                        move |_, _, cx| {
-                            if let Some(panel) = undo_panel.upgrade() {
-                                panel.update(cx, |panel, cx| panel.undo_recent(cx));
-                            }
-                        },
-                    ),
-                    canvas_menu_item(
-                        IconName::Redo2,
-                        t!("canvas.menu.redo").into(),
-                        Some(canvas_shortcut("z", true)),
-                        false,
-                        true,
-                        cx,
-                        move |_, _, cx| {
-                            if let Some(panel) = redo_panel.upgrade() {
-                                panel.update(cx, |panel, cx| panel.redo_recent(cx));
-                            }
-                        },
-                    ),
-                ]
-            }
-            GraphTarget::Node(_) => {
-                if nodes.is_empty() {
-                    return Vec::new();
-                }
-                let duplicate_panel = panel.clone();
-                let delete_panel = panel;
-                let duplicate_ids = nodes.to_vec();
-                let delete_ids = nodes.to_vec();
-                vec![
-                    canvas_menu_item(
-                        IconName::Copy,
-                        t!("canvas.selection.duplicate").into(),
-                        None,
-                        false,
-                        true,
-                        cx,
-                        move |_, _, cx| {
-                            if let Some(panel) = duplicate_panel.upgrade() {
-                                panel.update(cx, |panel, cx| {
-                                    panel.context_menu = None;
-                                    panel.duplicate_nodes(duplicate_ids.clone(), cx);
-                                });
-                            }
-                        },
-                    ),
-                    PopupMenuItem::separator(),
-                    canvas_menu_item(
-                        IconName::Trash,
-                        t!("canvas.menu.delete").into(),
-                        Some(canvas_shortcut("delete", false)),
-                        true,
-                        true,
-                        cx,
-                        move |_, _, cx| {
-                            if let Some(panel) = delete_panel.upgrade() {
-                                panel.update(cx, |panel, cx| {
-                                    panel.context_menu = None;
-                                    panel.delete_nodes(delete_ids.clone(), cx);
-                                });
-                            }
-                        },
-                    ),
-                ]
-            }
-            GraphTarget::Edge(edge) => {
-                let Some(edge) = app::EdgeId::parse(edge.as_str()).ok() else {
-                    return Vec::new();
-                };
-                vec![canvas_menu_item(
-                    IconName::Unplug,
-                    t!("canvas.edge.disconnect").into(),
-                    None,
-                    true,
-                    true,
-                    cx,
-                    move |_, _, cx| {
-                        if let Some(panel) = panel.upgrade() {
-                            panel.update(cx, |panel, cx| {
-                                panel.context_menu = None;
-                                panel.delete_edges(vec![edge.clone()], cx);
-                            });
-                        }
-                    },
-                )]
-            }
-            _ => Vec::new(),
-        }
-    }
-
-    fn context_menu_element(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    fn context_menu_element(&self, _cx: &Context<Self>) -> Option<AnyElement> {
         let menu = self.context_menu.as_ref()?;
         let (screen_x, screen_y) = world_to_screen_point(self.viewport, menu.position);
         let (origin_x, origin_y) = self.surface_origin.get().unwrap_or((0.0, 0.0));
@@ -1167,29 +1228,7 @@ impl CanvasPanel {
                     .anchor(Anchor::TopLeft)
                     .position(position)
                     .snap_to_window_with_margin(px(8.0))
-                    .child(
-                        div()
-                            .on_key_down(cx.listener(|this, event, window, cx| {
-                                let Some(shortcut) = CanvasShortcut::from_event(event, cx) else {
-                                    return;
-                                };
-                                let Some(menu) = this.context_menu.as_ref() else {
-                                    return;
-                                };
-                                if matches!(shortcut, CanvasShortcut::Delete)
-                                    && menu.target_nodes.is_none()
-                                {
-                                    return;
-                                }
-                                let target_nodes = menu.target_nodes.clone();
-                                this.context_menu = None;
-                                cx.stop_propagation();
-                                this.focus_handle.focus(window, cx);
-                                this.run_shortcut(shortcut, target_nodes, cx);
-                                cx.notify();
-                            }))
-                            .child(menu.menu.clone()),
-                    ),
+                    .child(menu.menu.clone()),
             )
             .into_any_element(),
         )
@@ -1219,19 +1258,25 @@ impl CanvasPanel {
 }
 
 impl Render for CanvasPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.has_canvas {
             return v_flex()
                 .size_full()
-                .items_center()
-                .justify_center()
-                .child(Label::new(t!("canvas.empty.no_canvas")).text_sm())
+                .child(
+                    EmptyState::new(
+                        "canvas-no-canvas",
+                        Icon::new(concept(Concept::Canvas)),
+                        t!("canvas.empty.no_canvas"),
+                    )
+                    .variant(EmptyStateVariant::Page),
+                )
                 .into_any_element();
         }
         let empty = self.projection.borrow().node_count() == 0;
         let toolbar = self.toolbar(cx);
         let zoom_controls = self.zoom_controls(cx);
         let context_menu = self.context_menu_element(cx);
+        let minimap = self.minimap(cx);
         let disconnect = self.selected_edge.clone().map(|edge| {
             action_button("canvas-disconnect", true, cx)
                 .danger()
@@ -1252,11 +1297,15 @@ impl Render for CanvasPanel {
                         .inset_0()
                         .items_center()
                         .justify_center()
-                        .child(Label::new(t!("canvas.empty.no_nodes")).text_sm()),
+                        .child(
+                            Celebration::burst("canvas-first-project", point(px(120.0), px(80.0)))
+                                .child(self.empty_canvas(window, cx)),
+                        ),
                 )
             })
             .child(toolbar)
             .child(zoom_controls)
+            .when_some(minimap, |view, minimap| view.child(minimap))
             .when_some(disconnect, |view, button| {
                 view.child(
                     h_flex()
@@ -1305,46 +1354,40 @@ impl Render for ZoomPercent {
 struct AddNodeItem {
     group: &'static str,
     label_key: &'static str,
-    type_key: &'static str,
     node_type: &'static str,
-    icon: IconName,
+    kind: NodeKind,
 }
 
 const ADD_NODE_ITEMS: [AddNodeItem; 5] = [
     AddNodeItem {
         group: "canvas.add_node.group.basic",
         label_key: "canvas.node.text",
-        type_key: "canvas.add_node.type.text",
         node_type: "remote-textNode",
-        icon: IconName::FileText,
+        kind: NodeKind::Text,
     },
     AddNodeItem {
         group: "canvas.add_node.group.basic",
         label_key: "canvas.node.image",
-        type_key: "canvas.add_node.type.image",
         node_type: "remote-imageNode",
-        icon: IconName::Image,
+        kind: NodeKind::Image,
     },
     AddNodeItem {
         group: "canvas.add_node.group.generate",
         label_key: "canvas.node.image_generation",
-        type_key: "canvas.add_node.type.image",
         node_type: "remote-imageGenerationNode",
-        icon: IconName::Image,
+        kind: NodeKind::Image,
     },
     AddNodeItem {
         group: "canvas.add_node.group.generate",
         label_key: "canvas.node.video_generation",
-        type_key: "canvas.add_node.type.video",
         node_type: "remote-videoGenerationNode",
-        icon: IconName::Play,
+        kind: NodeKind::Video,
     },
     AddNodeItem {
         group: "canvas.add_node.group.generate",
         label_key: "canvas.node.audio_generation",
-        type_key: "canvas.add_node.type.audio",
         node_type: "remote-audioGenerationNode",
-        icon: IconName::Mic,
+        kind: NodeKind::Audio,
     },
 ];
 
@@ -1399,6 +1442,14 @@ impl AddNodeMenu {
         self.selected = 0;
         if let Some(input) = &self.input {
             input.update(cx, |input, cx| input.set_value("", window, cx));
+        }
+        cx.notify();
+    }
+
+    fn set_query(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.selected = 0;
+        if let Some(input) = &self.input {
+            input.update(cx, |input, cx| input.set_value(query, window, cx));
         }
         cx.notify();
     }
@@ -1461,17 +1512,13 @@ impl EventEmitter<AddNodeCancelled> for AddNodeMenu {}
 impl Render for AddNodeMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = app_theme(cx);
-        let colors = &theme.colors;
         let size = theme.style.default_size;
-        let metrics = theme.style.size_metrics(size);
         let items = self.filtered(cx);
         let selected = self.selected.min(items.len().saturating_sub(1));
-        let focused = self
-            .focus_handle(cx)
-            .is_some_and(|handle| handle.is_focused(window));
         let mut list = v_flex().w_full().gap_0p5();
         let mut group = "";
         for (index, item) in items.iter().enumerate() {
+            let (icon, category) = node_kind(item.kind);
             if item.group != group {
                 group = item.group;
                 list = list.child(
@@ -1481,65 +1528,30 @@ impl Render for AddNodeMenu {
                         size,
                         cx,
                     )
-                    .text_color(colors.text.muted)
+                    .text_color(theme.colors.text.muted)
                     .child(t!(group)),
                 );
             }
-            let active = index == selected;
             list = list.child(
-                clickable(
-                    h_flex()
-                        .id(ElementId::Name(
-                            format!("canvas-add-node-{}", item.node_type).into(),
-                        ))
-                        .w_full()
-                        .min_w_0()
-                        .min_h(scaled_length(metrics.list_row_height, cx))
-                        .items_center()
-                        .gap_2()
-                        .px_2()
-                        .rounded(theme.style.radius.sm),
-                    true,
-                )
-                .when(active, |row| row.bg(colors.state.selected))
-                .when(!active, |row| {
-                    row.hover(|style| style.bg(colors.state.hover))
-                })
-                .active(|row| row.bg(colors.state.pressed))
-                .role(Role::Button)
-                .aria_label(t!(item.label_key).into_owned())
+                Row::new(ElementId::Name(
+                    format!("canvas-add-node-{}", item.node_type).into(),
+                ))
+                .selected(index == selected)
                 .on_click(cx.listener(move |this, _, _, cx| this.pick(index, cx)))
-                .child(Icon::new(item.icon).small().text_color(if active {
-                    colors.accent.text
-                } else {
-                    colors.text.primary
-                }))
                 .child(
                     typography(div().flex_1().min_w_0(), TypographyRole::Control, size, cx)
-                        .text_color(if active {
-                            colors.accent.text
-                        } else {
-                            colors.text.primary
-                        })
                         .child(t!(item.label_key)),
                 )
-                .child(
-                    typography(div(), TypographyRole::Caption, size, cx)
-                        .text_color(colors.text.muted)
-                        .flex_shrink_0()
-                        .child(t!(item.type_key)),
+                .trailing(
+                    Icon::new(icon)
+                        .xsmall()
+                        .text_color(theme.category(category)),
                 ),
             );
         }
-        v_flex()
+        div()
             .w(px(420.0))
             .max_w((window.viewport_size().width - px(48.0)).max(px(280.0)))
-            .bg(colors.surface.raised)
-            .border_1()
-            .border_color(colors.border.default)
-            .rounded(theme.style.radius.md)
-            .shadow(theme.shadow(Elevation::Popover))
-            .overflow_hidden()
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
                 match event.keystroke.key.as_str() {
                     "up" => {
@@ -1562,77 +1574,176 @@ impl Render for AddNodeMenu {
                 }
             }))
             .child(
-                v_flex()
-                    .p_1p5()
-                    .gap_2()
-                    .when_some(self.input.clone(), |menu, input| {
-                        menu.child(input_style(
-                            Input::new(&input).prefix(
-                                Icon::new(IconName::Search)
-                                    .small()
-                                    .text_color(colors.text.muted),
-                            ),
-                            size,
-                            true,
-                            focused,
-                            false,
-                            cx,
-                        ))
-                    }),
-            )
-            .child(
-                v_flex()
-                    .px_1p5()
-                    .pb_1p5()
-                    .gap_0p5()
-                    .when(items.is_empty(), |menu| {
-                        menu.child(
-                            typography(div().px_2().py_2(), TypographyRole::Caption, size, cx)
-                                .text_color(colors.text.muted)
-                                .child(t!("canvas.add_node.no_compatible")),
-                        )
-                    })
-                    .children((!items.is_empty()).then_some(list)),
-            )
-            .child(
-                h_flex()
-                    .w_full()
-                    .px_3()
-                    .py_2()
-                    .border_t(theme.style.border.width)
-                    .border_color(colors.border.subtle)
-                    .bg(colors.surface.sunken)
+                Surface::new()
+                    .variant(SurfaceVariant::Floating)
+                    .padding(Pixels::ZERO)
                     .child(
-                        typography(div(), TypographyRole::Caption, size, cx)
-                            .text_color(colors.text.muted)
-                            .child(t!("command.footer.hints")),
+                        v_flex()
+                            .w_full()
+                            .child(
+                                v_flex().p_1p5().gap_2().when_some(
+                                    self.input.clone(),
+                                    |menu, input| {
+                                        menu.child(SearchField::new(&input).with_size(size))
+                                    },
+                                ),
+                            )
+                            .child(
+                                v_flex()
+                                    .px_1p5()
+                                    .pb_1p5()
+                                    .gap_0p5()
+                                    .when(items.is_empty(), |menu| {
+                                        menu.child(
+                                            typography(
+                                                div().px_2().py_2(),
+                                                TypographyRole::Caption,
+                                                size,
+                                                cx,
+                                            )
+                                            .text_color(theme.colors.text.muted)
+                                            .child(t!("canvas.add_node.no_compatible")),
+                                        )
+                                    })
+                                    .children((!items.is_empty()).then_some(list)),
+                            )
+                            .child(
+                                h_flex()
+                                    .w_full()
+                                    .px_3()
+                                    .py_2()
+                                    .border_t(theme.style.border.width)
+                                    .border_color(theme.colors.border.subtle)
+                                    .bg(theme.colors.surface.sunken)
+                                    .child(
+                                        typography(div(), TypographyRole::Caption, size, cx)
+                                            .text_color(theme.colors.text.muted)
+                                            .child(t!("command.footer.hints")),
+                                    ),
+                            ),
                     ),
             )
-    }
-}
-
-enum CanvasShortcut {
-    Undo,
-    Redo,
-    Delete,
-}
-
-impl CanvasShortcut {
-    fn from_event(event: &KeyDownEvent, cx: &App) -> Option<Self> {
-        let modifiers = event.keystroke.modifiers;
-        match event.keystroke.key.as_str() {
-            "z" if modifiers.secondary(cx) && modifiers.shift => Some(Self::Redo),
-            "z" if modifiers.secondary(cx) => Some(Self::Undo),
-            "delete" | "backspace" => Some(Self::Delete),
-            _ => None,
-        }
     }
 }
 
 struct CanvasContextMenu {
     position: node_graph::Point,
     menu: Entity<PopupMenu>,
-    target_nodes: Option<Vec<app::NodeId>>,
+}
+
+#[derive(Clone)]
+enum CanvasMenuTarget {
+    Canvas { world: node_graph::Point },
+    Nodes(Vec<app::NodeId>),
+    Edge(app::EdgeId),
+}
+
+fn context_menu(
+    target: CanvasMenuTarget,
+    panel: WeakEntity<CanvasPanel>,
+    focus: &FocusHandle,
+) -> AppMenu {
+    match target {
+        CanvasMenuTarget::Canvas { world } => AppMenu::new()
+            .item({
+                let panel = panel.clone();
+                AppMenuItem::new(t!("canvas.menu.add_node"))
+                    .icon(concept(Concept::Add))
+                    .action(Box::new(CanvasAddNode))
+                    .shortcut_from(focus.clone())
+                    .on_select(move |_, window, cx| {
+                        if let Some(panel) = panel.upgrade() {
+                            panel.update(cx, |panel, cx| {
+                                panel.context_menu = None;
+                                let point = app::Point::new(world.x as f64, world.y as f64).ok();
+                                panel.open_add_node_menu(point, window, cx);
+                            });
+                        }
+                    })
+            })
+            .separator()
+            .item({
+                let panel = panel.clone();
+                AppMenuItem::new(t!("canvas.menu.undo"))
+                    .icon(concept(Concept::Undo))
+                    .action(Box::new(CanvasUndo))
+                    .shortcut_from(focus.clone())
+                    .on_select(move |_, _, cx| {
+                        if let Some(panel) = panel.upgrade() {
+                            panel.update(cx, |panel, cx| panel.undo_recent(cx));
+                        }
+                    })
+            })
+            .item(
+                AppMenuItem::new(t!("canvas.menu.redo"))
+                    .icon(concept(Concept::Redo))
+                    .action(Box::new(CanvasRedo))
+                    .shortcut_from(focus.clone())
+                    .on_select(move |_, _, cx| {
+                        if let Some(panel) = panel.upgrade() {
+                            panel.update(cx, |panel, cx| panel.redo_recent(cx));
+                        }
+                    }),
+            ),
+        CanvasMenuTarget::Nodes(nodes) => {
+            let duplicate = match nodes.len() {
+                1 => t!("canvas.selection.duplicate").into_owned(),
+                count => t!("canvas.menu.duplicate_count", count = count).into_owned(),
+            };
+            let delete = match nodes.len() {
+                1 => t!("canvas.menu.delete").into_owned(),
+                count => t!("canvas.menu.delete_count", count = count).into_owned(),
+            };
+            AppMenu::new()
+                .item(
+                    AppMenuItem::new(duplicate)
+                        .icon(concept(Concept::Copy))
+                        .action(Box::new(CanvasDuplicate))
+                        .shortcut_from(focus.clone())
+                        .on_select({
+                            let panel = panel.clone();
+                            let nodes = nodes.clone();
+                            move |_, _, cx| {
+                                if let Some(panel) = panel.upgrade() {
+                                    panel.update(cx, |panel, cx| {
+                                        panel.context_menu = None;
+                                        panel.duplicate_nodes(nodes.clone(), cx);
+                                    });
+                                }
+                            }
+                        }),
+                )
+                .separator()
+                .item(
+                    AppMenuItem::new(delete)
+                        .icon(concept(Concept::Delete))
+                        .danger()
+                        .action(Box::new(CanvasDelete))
+                        .shortcut_from(focus.clone())
+                        .on_select(move |_, _, cx| {
+                            if let Some(panel) = panel.upgrade() {
+                                panel.update(cx, |panel, cx| {
+                                    panel.context_menu = None;
+                                    panel.delete_nodes(nodes.clone(), cx);
+                                });
+                            }
+                        }),
+                )
+        }
+        CanvasMenuTarget::Edge(edge) => AppMenu::new().item(
+            AppMenuItem::new(t!("canvas.edge.disconnect"))
+                .icon(concept(Concept::Disconnect))
+                .danger()
+                .on_select(move |_, _, cx| {
+                    if let Some(panel) = panel.upgrade() {
+                        panel.update(cx, |panel, cx| {
+                            panel.context_menu = None;
+                            panel.delete_edges(vec![edge.clone()], cx);
+                        });
+                    }
+                }),
+        ),
+    }
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -1692,96 +1803,17 @@ fn world_to_screen_point(viewport: Viewport, world: node_graph::Point) -> (f32, 
     )
 }
 
-fn tool_button(
-    cx: &App,
-    id: &'static str,
-    icon: IconName,
-    label: String,
-    selected: bool,
-) -> Button {
-    icon_button(id, icon, label, true, cx).selected(selected)
-}
-
-fn canvas_menu_item(
-    icon: IconName,
-    label: SharedString,
-    shortcut: Option<SharedString>,
-    danger: bool,
-    enabled: bool,
-    cx: &App,
-    handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> PopupMenuItem {
-    let size = app_theme(cx).style.default_size;
-    let accessibility_label = label.clone();
-    PopupMenuItem::element(move |_window, cx| {
-        let theme = app_theme(cx);
-        let metrics = theme.style.size_metrics(size);
-        let colors = &theme.colors;
-        let foreground = if danger {
-            colors.status.danger
-        } else {
-            colors.text.primary
-        };
-        clickable(h_flex().id("content"), enabled)
-            .flex_1()
-            .min_w_0()
-            .min_h(scaled_length(metrics.list_row_height, cx))
-            .mx_neg_2()
-            .px_2()
-            .items_center()
-            .gap(metrics.gap)
-            .rounded(theme.style.radius.sm)
-            .when(enabled, |row| {
-                row.hover(|style| style.bg(colors.surface.raised.blend(colors.state.hover)))
-                    .active(|style| style.bg(colors.surface.raised.blend(colors.state.pressed)))
-            })
-            .child(Icon::new(icon).xsmall().text_color(foreground))
-            .child(
-                typography(div().flex_1().min_w_0(), TypographyRole::Control, size, cx)
-                    .text_color(foreground)
-                    .child(label.clone()),
-            )
-            .when_some(shortcut.clone(), |row, shortcut| {
-                row.child(
-                    typography(div(), TypographyRole::Shortcut, size, cx)
-                        .text_color(colors.text.muted)
-                        .flex_shrink_0()
-                        .child(shortcut),
-                )
-            })
-            .when(!enabled, |row| row.opacity(theme.style.disabled_opacity()))
-    })
-    .accessibility_label(accessibility_label)
-    .disabled(!enabled)
-    .on_click(handler)
-}
-
-fn canvas_shortcut(key: &str, shift: bool) -> SharedString {
-    if key == "delete" {
-        return if cfg!(target_os = "macos") {
-            "⌫".into()
-        } else {
-            "Del".into()
-        };
-    }
-    let key = key.to_uppercase();
-    if cfg!(target_os = "macos") {
-        if shift {
-            format!("⇧⌘{key}")
-        } else {
-            format!("⌘{key}")
-        }
-    } else if shift {
-        format!("Ctrl+Shift+{key}")
-    } else {
-        format!("Ctrl+{key}")
-    }
-    .into()
-}
-
-fn scaled_length(length: Pixels, cx: &App) -> Pixels {
-    let base_size = app_theme(cx).style.font.size_md;
-    length * (cx.theme().font_size / base_size)
+fn content_fits(viewport: Viewport, surface: (f32, f32), bounds: Rect) -> bool {
+    let Some(top_left) = screen_to_world_point(viewport, 0.0, 0.0) else {
+        return false;
+    };
+    let Some(bottom_right) = screen_to_world_point(viewport, surface.0, surface.1) else {
+        return false;
+    };
+    f64::from(bounds.origin.x) >= top_left.x()
+        && f64::from(bounds.origin.y) >= top_left.y()
+        && f64::from(bounds.right()) <= bottom_right.x()
+        && f64::from(bounds.bottom()) <= bottom_right.y()
 }
 
 fn app_theme(cx: &App) -> &theme::AppTheme {
@@ -1812,19 +1844,9 @@ fn parse_color(value: &str) -> Option<Hsla> {
 
 #[cfg(test)]
 mod tests {
-    use super::{HighlightCache, HighlightKey, canvas_menu_item, screen_to_world_point};
+    use super::{HighlightCache, HighlightKey, content_fits, screen_to_world_point};
     use crate::canvas::projection::ReferenceIndex;
-    use gpui_kit::assets::IconName;
-    use gpui_kit::component::menu::PopupMenu;
-    use gpui_kit::component::v_flex;
-    use gpui_kit::{
-        App, Context, Entity, IntoElement, Modifiers, ParentElement as _, Render, Styled as _,
-        TestAppContext, Window, point, px,
-    };
-    use node_graph::{Point, Viewport};
-    use std::cell::Cell;
-    use std::rc::Rc;
-    use theme::{ThemePreference, ThemeRegistry};
+    use node_graph::{Point, Rect, Size, Viewport};
 
     fn document() -> app::CanvasDocument {
         app::CanvasDocument::parse(
@@ -1844,6 +1866,17 @@ mod tests {
         let mut zero_zoom = Viewport::default();
         zero_zoom.zoom = 0.0;
         assert!(screen_to_world_point(zero_zoom, 0.0, 0.0).is_none());
+    }
+
+    #[test]
+    fn content_fits_reports_when_the_whole_graph_is_visible() {
+        let viewport = Viewport::default();
+        let bounds = Rect::new(Point::new(0.0, 0.0), Size::new(100.0, 100.0));
+        assert!(content_fits(viewport, (400.0, 300.0), bounds));
+        assert!(!content_fits(viewport, (50.0, 300.0), bounds));
+        let mut panned = viewport;
+        panned.offset = Point::new(50.0, 50.0);
+        assert!(content_fits(panned, (400.0, 300.0), bounds));
     }
 
     #[test]
@@ -1868,92 +1901,5 @@ mod tests {
         };
         let third = cache.edges(changed, &references);
         assert!(!std::sync::Arc::ptr_eq(&first, &third));
-    }
-
-    fn install_theme(cx: &mut App) {
-        gpui_kit::init(cx);
-        theme::install(
-            ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
-            cx,
-        );
-    }
-
-    struct MenuProbe(Entity<PopupMenu>);
-
-    impl Render for MenuProbe {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            v_flex()
-                .size_full()
-                .cursor_default()
-                .child(v_flex().w(px(220.)).child(self.0.clone()))
-        }
-    }
-
-    #[gpui_kit::test]
-    fn shortcut_menu_row_uses_pointer_and_activates(cx: &mut TestAppContext) {
-        cx.update(install_theme);
-        let app = cx.clone();
-        let clicks = Rc::new(Cell::new(0));
-        let (_, window) = cx.add_window_view(|window, cx| {
-            let undo_clicks = clicks.clone();
-            let add_clicks = clicks.clone();
-            let disabled_clicks = clicks.clone();
-            MenuProbe(PopupMenu::build(window, cx, move |menu, _, cx| {
-                menu.item(canvas_menu_item(
-                    IconName::Undo2,
-                    "Undo".into(),
-                    Some("Ctrl+Z".into()),
-                    false,
-                    true,
-                    cx,
-                    move |_, _, _| undo_clicks.set(undo_clicks.get() + 1),
-                ))
-                .item(canvas_menu_item(
-                    IconName::Plus,
-                    "Add node".into(),
-                    None,
-                    false,
-                    true,
-                    cx,
-                    move |_, _, _| add_clicks.set(add_clicks.get() + 1),
-                ))
-                .item(canvas_menu_item(
-                    IconName::Trash,
-                    "Delete".into(),
-                    Some("Del".into()),
-                    true,
-                    false,
-                    cx,
-                    move |_, _, _| disabled_clicks.set(disabled_clicks.get() + 1),
-                ))
-            }))
-        });
-
-        for (x, y, expected) in [
-            (1., 14., "Arrow"),
-            (5., 14., "PointingHand"),
-            (100., 14., "PointingHand"),
-            (215., 14., "PointingHand"),
-            (100., 42., "PointingHand"),
-            (100., 68., "Arrow"),
-        ] {
-            let position = point(px(x), px(y));
-            window.update(|window, cx| {
-                window.draw(cx).clear(cx);
-                window.simulate_mouse_move(position, cx);
-                window.draw(cx).clear(cx);
-            });
-            app.update(|cx| {
-                let debug_state = cx.debug_state();
-                let cursor = debug_state["windows"][0]["cursor_style"]
-                    .as_str()
-                    .unwrap_or("Arrow");
-                assert_eq!(cursor, expected, "{x}, {y}");
-            });
-        }
-        window.simulate_click(point(px(5.), px(68.)), Modifiers::default());
-        assert_eq!(clicks.get(), 0);
-        window.simulate_click(point(px(5.), px(14.)), Modifiers::default());
-        assert_eq!(clicks.get(), 1);
     }
 }
