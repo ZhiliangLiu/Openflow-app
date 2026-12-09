@@ -1,122 +1,122 @@
-# 公益宣传片
+# Public service promo
 
-为**一个具体的行为改变**做片子：不酒驾、戴头盔、别信陌生转账、按时体检。
+Make a film for **one concrete behaviour change**: no drink-driving, wear a helmet, don't trust a stranger's transfer request, get a check-up on time.
 
-## 一、适用 / 不适用
+## 1. When it applies / when it does not
 
-- 适用：公益短片、公共屏循环片、安全与健康倡导片。
-- 不适用：介绍某单位工作成绩 → `governmentPromo.md`；卖货或抬品牌 → `ecommerceAds/brandAds.md`；记录真实人物或事件 → `documentariesAndEvents/personalDocumentary.md`；只在内部播放的企业社会责任片 → 按企业宣传片做，别占公益的名义。
-- **一句话判据：看完之后，观众要做的那一个动作是什么？** 说不出，这条片还停在"感慨"。
+- Applies: public service shorts, looped public-screen films, safety and health advocacy films.
+- Does not apply: reporting on an organisation's achievements → `governmentPromo.md`; selling goods or raising a brand → `ecommerceAds/brandAds.md`; recording real people or events → `documentariesAndEvents/personalDocumentary.md`; a corporate social responsibility film shown only internally → make it as a corporate promo and do not use the name of public service.
+- **One-sentence test: after watching, what is the one action the audience should take?** If you cannot say it, the film is still stuck at "feeling moved".
 
-## 二、开工必问
+## 2. Must-ask questions before starting
 
-一次一个，已知的跳过。
+One at a time, skip what you already know.
 
-1. 想让观众看完**做哪一件事**？——只准一件，越具体越好（"骑车戴头盔"，不是"注意安全"）。
-2. 谁最需要被说动：不戴头盔的外卖骑手、图省事的家长，还是嫌麻烦的上班族？——"全体市民"等于没说。
-3. 要不要另出无声循环版（如公共屏播放）？——决定做几个版本与字幕密度。
-4. 时长定多少：15、30、45、60 秒？——先定最需要的那一版，其余从它剪。
+1. What is the **one thing** you want the audience to do after watching? — Only one, and the more specific the better ("wear a helmet when riding", not "pay attention to safety").
+2. Who most needs persuading: the delivery rider without a helmet, the parent cutting corners, or the office worker who finds it a hassle? — "All citizens" means no one.
+3. Do you need a separate silent loop version (for example for public screens)? — Decides how many versions and how dense the subtitles are.
+4. What duration: 15, 30, 45 or 60 seconds? — Fix the version you need most first and cut the others from it.
 
-问两次还是"都行"，落保守值：30 秒、一个行为、主版 + 手机竖版 + 公共屏无解说版，说明可推翻。
+If asking twice still gets "either is fine", fall back to conservative values: 30 seconds, one behaviour, a main version + a vertical phone version + a no-narration public-screen version, and state that these can be overruled.
 
-## 三、规格
+## 3. Specifications
 
-| 项 | 出发值 | 备注 |
+| Item | Starting value | Note |
 |---|---|---|
-| 时长 | 15 / 30 / 45 / 60 秒，最长不超过 120 秒 | 30 秒最常用 |
-| 版本 | 主版 + 手机竖版 + 公共屏无解说版 | 竖版重新构图 |
-| 落版 | ≤ 5 秒 | 机构名称、热线或二维码清晰可读 |
+| Duration | 15 / 30 / 45 / 60 s, no longer than 120 s | 30 s is most common |
+| Versions | Main version + vertical phone version + no-narration public-screen version | Re-compose the vertical version |
+| End card | ≤ 5 s | Organisation name, hotline or QR code clearly readable |
 
-## 四、结构
+## 4. Structure
 
-30 秒版：
+30-second version:
 
-| 段落 | 时长 | 占比 | 这一段要完成什么 |
+| Section | Duration | Share | What this section must accomplish |
 |---|---|---|---|
-| 一个具体的人做一件具体的事 | 0–3 秒 | 0–10% | 不解释、不打字幕、不起音乐；先让人看见"这是真事" |
-| 让人发现不对 | 3–12 秒 | 10–40% | 一个可验证的细节：头盔挂在车把上、屏幕上的转账界面 |
-| 代价或反转 | 12–24 秒 | 40–80% | 不喊口号，让后果自己发生 |
-| 动作 + 落版 | 24–30 秒 | 80–100% | 一句祈使句（"戴上"）+ 落版（机构名、热线、二维码），落版 ≤ 5 秒 |
+| One specific person doing one specific thing | 0–3 s | 0–10% | No explanation, no subtitles, no music cue; let people see "this is real" first |
+| Let them notice something is wrong | 3–12 s | 10–40% | One verifiable detail: the helmet hanging on the handlebar, the transfer screen on the phone |
+| Cost or reversal | 12–24 s | 40–80% | No slogans; let the consequence happen by itself |
+| Action + end card | 24–30 s | 80–100% | One imperative sentence ("put it on") + end card (organisation name, hotline, QR code), end card ≤ 5 s |
 
-15 秒版：细节 0–4、后果 4–9、动作与落版 9–15 秒。60 秒版：在 3–12 秒之后加一段"他本来可以怎么做"，其余按比例伸展。
+15-second version: detail 0–4, consequence 4–9, action and end card 9–15 s. 60-second version: after 3–12 s add a section on "what he could have done", and stretch the rest proportionally.
 
-四条硬约束：一条片只推一个行为；主角是**会被这件事影响的人**，不是宣传者、志愿者、领导；不用悲情音乐代替洞察；数据带出处与年份，没有出处的数字不上屏。
+Four hard constraints: one film pushes one behaviour; the protagonist is **the person this would affect**, not the advocate, a volunteer or a leader; do not replace insight with sad music; data carries a source and a year, and numbers without a source do not go on screen.
 
-## 五、资产清单
+## 5. Asset list
 
-| 类型 | 数量 | 必须做板 | 说明 |
+| Type | Quantity | Must make a board | Note |
 |---|---|---|---|
-| 主角（受影响的人） | 1 | 是 | 要演得出"日常状态"和"出事之后"两个状态 |
-| 配角 / 见证者 | 0–2 | 否 | 只出现在一个镜头里的不做板 |
-| 场景 | 2–4 | 是 | 路口、家里、办事大厅；一张板一个地点 |
-| 关键道具 | 1–2 | 是 | 头盔、手机、药盒、检测单——证据靠它落地 |
-| 数据与证明 | 按需 | 否 | 事故统计、检测报告、热线号码：实拍或官方文件翻拍 |
-| 落版素材 | 1 套 | 否 | 机构 logo、热线、二维码；后期叠加，不进生成 |
+| Protagonist (the affected person) | 1 | Yes | Must be able to play both "everyday state" and "after it happens" |
+| Supporting / witness | 0–2 | No | Anyone appearing in only one shot gets no board |
+| Scenes | 2–4 | Yes | Intersection, home, service hall; one board per location |
+| Key props | 1–2 | Yes | Helmet, phone, pill box, test slip — the evidence lands through it |
+| Data and proof | As needed | No | Accident statistics, test reports, hotline numbers: live action or shots of official documents |
+| End-card material | 1 set | No | Organisation logo, hotline, QR code; overlaid in post, never generated |
 
-演绎部分可以生成；观众会拿去核对的读数、报告、通报、证件、热线、二维码**一律实拍或用官方素材**。
+The dramatised parts can be generated; readings, reports, notices, ID documents, hotlines and QR codes that the audience will check **must always be live action or official material**.
 
-## 六、方法论调用
+## 6. Method references
 
-以下文件都在 `references/methods/`。
+The following files are all in `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How it is used for this category |
 |---|---|---|
-| S1 | [脚本与口播](../../methods/scriptsAndNarration.md) 一、二、三、八；[故事与剧作](../../methods/storyDevelopment.md) 五；[结构规则/剧本](../../methods/formatRules/script.md) | 先写一句主张（"别把头盔挂在车把上"），再写 3 个能证明它的画面，选一个；演绎段按一场戏写，只写看得见的 |
-| S2–S3 | [资产设计](../../methods/assetDesign.md) 一至六 | 主角做两个状态的变体；场景板要有使用痕迹 |
-| S4 | [分段与装配](../../methods/segmentationAndAssembly.md) 二、四；[镜头设计](../../methods/shotDesign.md) 一、二；[表演与动作](../../methods/actingAndMovement.md)；[光与色](../../methods/lightingAndColor.md) 四；[声音](../../methods/sound.md) 二 | 一条装 2–4 镜，一镜只承担一个信息；写清灰尘、雨渍、旧漆、磨损——可信度来自这些；底噪写具体 |
-| S5 | [生成与返修](../../methods/generationAndRevision.md) | 落版单独一条，方便换机构、热线、二维码而不重剪全片 |
-| S6 | [声音](../../methods/sound.md) 六、九；[脚本与口播](../../methods/scriptsAndNarration.md) 六 | 音乐只写"进、出"两个点；公共屏版做无解说版 |
+| S1 | [Script and narration](../../methods/scriptsAndNarration.md) 1, 2, 3, 8; [Story and screenwriting](../../methods/storyDevelopment.md) 5; [Structure rules/script](../../methods/formatRules/script.md) | Write one claim first ("don't hang your helmet on the handlebar"), then write 3 shots that prove it and pick one; write the dramatised section as a scene, and write only what is visible |
+| S2–S3 | [Asset design](../../methods/assetDesign.md) 1 to 6 | Make the protagonist as two state variants; scene boards need signs of use |
+| S4 | [Segmentation and assembly](../../methods/segmentationAndAssembly.md) 2, 4; [Shot design](../../methods/shotDesign.md) 1, 2; [Performance and movement](../../methods/actingAndMovement.md); [Light and colour](../../methods/lightingAndColor.md) 4; [Sound](../../methods/sound.md) 2 | Fit 2–4 shots in a clip, one piece of information per shot; write dust, rain stains, old paint and wear — credibility comes from these; write room tone concretely |
+| S5 | [Generation and revision](../../methods/generationAndRevision.md) | Make the end card a separate clip, so the organisation, hotline and QR code can be swapped without re-editing the whole film |
+| S6 | [Sound](../../methods/sound.md) 6, 9; [Script and narration](../../methods/scriptsAndNarration.md) 6 | Music is written only as "in" and "out" points; the public-screen version is no-narration |
 
-本类目用不上：故事与剧作的连载与漫剧部分。
+Not used for this category: the serial and comic-drama parts of story and screenwriting.
 
-## 七、制作流程
+## 7. Production flow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 定一个行为 + 一个受众，再定时长与版本 | 一页规格 + 版本矩阵 |
-| S1 | 一句主张 → 三个画面 → 选一个 → 脚本 | 主张 + 脚本 |
-| S2 | 场景与人物盘点；证据类素材列实拍清单 | 资产表 + 实拍清单 |
-| S3 | 主角板与 2–3 个地点板、道具板 | 已采用资产 |
-| S4 | 一镜一个信息；同一场景光向一致 | 分镜提示词 |
-| S5 | 生成演绎段，叠入实拍证据与落版 | 粗剪 |
-| S6 | 音乐进出点、无解说版、两套字幕 | 混音母版 |
-| S7 | 按第八节验收 | 各版本成片 |
+| S0 | Fix one behaviour + one audience, then duration and versions | One-page specification + version matrix |
+| S1 | One claim → three shots → pick one → script | Claim + script |
+| S2 | Inventory scenes and people; list evidence material for live action | Asset table + live-action list |
+| S3 | Protagonist board and 2–3 location boards, prop boards | Adopted assets |
+| S4 | One piece of information per shot; consistent light direction within a scene | Storyboard prompts |
+| S5 | Generate the dramatised sections and layer in live-action evidence and the end card | Rough cut |
+| S6 | Music in and out points, no-narration version, two sets of subtitles | Mix master |
+| S7 | Accept per section 8 | Finished versions |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 看完能说出一个具体动作
-- [ ] 前 3 秒是一个人做一件事，没有风景、字幕卡、音乐起势
-- [ ] 主角是会被这件事影响的人
-- [ ] 全片只推一个行为，没有第二个行动号召
-- [ ] 所有数字有出处与年份
-- [ ] 证据类画面全部实拍或官方素材，无生成读数
+- [ ] After watching, you can name one specific action
+- [ ] The first 3 seconds are one person doing one thing, with no scenery, subtitle card or musical build-up
+- [ ] The protagonist is the person this would affect
+- [ ] The film pushes one behaviour only, with no second call to action
+- [ ] Every number has a source and a year
+- [ ] All evidence shots are live action or official material, with no generated readings
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 看完只觉得"挺感人" | 只给了情绪没给动作 | 结尾换成一句祈使句 + 一个可见动作 |
-| 30 秒讲了三件事 | 想一次说全 | 只留一个行为，其余拆成另一条片 |
-| 主角是志愿者或干部 | 把宣传者当主角 | 换成受影响的人 |
-| 画面太干净，像广告 | 素材缺使用痕迹 | 补灰尘、雨渍、旧漆、磨损，换成现场光 |
-| 落版堆了六七个 logo | 各方都要露出 | 一个主体 + 一个支持单位 |
-| 音乐很满、情绪很假 | 用音乐替代洞察 | 先减音乐，看画面还成不成立 |
-| 后果拍得太血腥 | 想要冲击力 | 用物件和声音暗示后果，不拍伤者 |
-| 落版热线号码错了 | 抄了旧材料 | 热线向主体单位书面确认后再上屏 |
+| Watching it only feels "quite moving" | Emotion given, action not | Change the ending to one imperative sentence + one visible action |
+| 30 seconds tell three stories | Wanting to say everything at once | Keep one behaviour and split the rest into another film |
+| The protagonist is a volunteer or an official | The advocate was made the protagonist | Switch to the affected person |
+| The picture is too clean, like an ad | Material lacks signs of use | Add dust, rain stains, old paint and wear, and switch to on-location light |
+| Six or seven logos piled on the end card | Every party wants exposure | One lead organisation + one supporting organisation |
+| Music is full and the emotion feels fake | Music used in place of insight | Cut the music first and see whether the picture still holds |
+| The consequence is shot too bloodily | Wanting impact | Suggest the consequence with objects and sound; do not show the injured person |
+| The hotline number on the end card is wrong | Copied from old material | Get written confirmation of the hotline from the lead organisation before it goes on screen |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写。
+The example demonstrates usage only and is not a template; project content is written as it actually is.
 
-- 需求："交警支队要一条劝骑手戴头盔的公益片。"
-- 落值：30 秒主版 + 15 秒版 + 公共屏无解说版；受众是外卖骑手。
-- 一句主张："头盔挂在车把上，等于没戴。"三个候选画面：头盔在车把上晃 / 头盔扣着却没系带 / 骑手把头盔挂在后视镜上去取餐——选第一个，最常见。
+- Request: "The traffic police detachment wants a public service film persuading delivery riders to wear helmets."
+- Settled values: a 30-second main version + a 15-second version + a no-narration public-screen version; the audience is food delivery riders.
+- One claim: "A helmet hanging on the handlebar is the same as no helmet." Three candidate shots: the helmet swinging on the handlebar / the helmet on but the strap unfastened / the rider hanging the helmet on the mirror while picking up an order — choose the first, the most common.
 
-| 时间 | 段落 | 画面与声音 |
+| Time | Section | Picture and sound |
 |---|---|---|
-| 0–3 秒 | 一个人做一件事 | 骑手拎起头盔，随手挂在车把上，拧动电门 |
-| 3–12 秒 | 让人发现不对 | 头盔随颠簸在车把上来回晃，他低头看手机导航 |
-| 12–24 秒 | 代价 | 一声急刹，画面里只有那个头盔从车把上滚落、在马路上转了两圈停住；不拍人 |
-| 24–30 秒 | 动作 + 落版 | 一只手把头盔捡起来扣在头上，咔哒一声；字幕"戴上"；落版：支队名称与热线，4 秒 |
+| 0–3 s | One person doing one thing | The rider picks up the helmet and casually hangs it on the handlebar, then twists the throttle |
+| 3–12 s | Let them notice something is wrong | The helmet swings back and forth on the handlebar over the bumps while he looks down at the phone navigation |
+| 12–24 s | Cost | A hard brake; the picture shows only the helmet rolling off the handlebar and spinning twice on the road before stopping; no person shown |
+| 24–30 s | Action + end card | A hand picks the helmet up and fastens it on the head with a click; subtitle "put it on"; end card: the detachment's name and hotline, 4 seconds |
 
-最容易错的一处：为了冲击力拍伤者和血。用一个滚落的头盔和一声刹车就够，后果留给观众自己想。
+The most common mistake: shooting the injured person and blood for impact. A rolling helmet and one brake are enough; leave the consequence to the audience's imagination.

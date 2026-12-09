@@ -1,130 +1,130 @@
-# 商品视频
+# Product video
 
-回答一个问题：**这东西长什么样、多大、什么材质、怎么用。** 不负责让人记住品牌，也不靠一个真人说服人买。判据很硬：看完能说出"多大、什么材质、和别家差在哪"。
+Answer one question: **what does this thing look like, how big is it, what is it made of, how is it used.** It is not responsible for making people remember the brand, nor for using a real person to persuade them to buy. The test is hard: after watching, can they say "how big, what material, and how it differs from others".
 
-## 一、适用 / 不适用
+## 1. When it applies / when it does not
 
-- 适用：平台商品主图视频、详情页视频、推荐流商品卡视频；展示外观、结构、材质、尺寸、配件、使用方式；一个 SKU，或主体不变的同款变体（换色、换尺码）。
-- 不适用：靠真人对镜头建立信任 → `salesPitch.md`；以 3 秒拦截和转化为唯一目标的投流素材 → `feedAds.md`；品牌定调 → `brandAds.md`；纯操作演示、商品只是道具 → `educationalVideos/skillTutorial.md`。
-- **一句话判据：静音看完，能不能说出"是什么、多大、什么材质"？**
+- Applies: platform main-image product videos, product-page videos, product-card videos in recommendation feeds; showing appearance, structure, material, dimensions, accessories and usage; one SKU, or variants of the same item with an unchanged body (different colour or size).
+- Does not apply: building trust through a real person talking to camera → `salesPitch.md`; traffic-buying material whose only goal is a 3-second intercept and conversion → `feedAds.md`; brand tone-setting → `brandAds.md`; a pure how-to demonstration where the product is only a prop → `educationalVideos/skillTutorial.md`.
+- **One-sentence test: watched muted, can you still say "what it is, how big, what material"?**
 
-## 二、开工必问
+## 2. Must-ask questions before starting
 
-一次一个，每个给两个具体选项，已知的不问。
+One at a time, each with two concrete options; skip what you already know.
 
-1. **观众看完要能说出哪三件事？** "比如容量 1.2L、内胆 316 不锈钢、能进洗碗机。"——决定段落配比；超过 5 条要砍。
-2. **有实物可拍，还是只有图和参数？**——决定实拍还是生成，也决定参数敢不敢上屏。
-3. **要做多长：15 秒短版、30 秒标准版，还是 60 秒详版？**——决定每个卖点给几镜。
-4. **要不要一套素材出多尺寸（竖版、方版、横版）？**——决定构图留边。
+1. **Which three things should the viewer be able to say afterwards?** "For example 1.2 L capacity, 316 stainless steel liner, dishwasher safe." — This sets the section proportions; more than 5 items must be cut.
+2. **Is there a real object to film, or only images and specs?** — This decides live action versus generation, and whether specs dare go on screen.
+3. **How long: a 15-second short, a 30-second standard, or a 60-second detailed version?** — This decides how many shots each selling point gets.
+4. **Do you need one set of material in several sizes (vertical, square, horizontal)?** — This decides the composition margins.
 
-"你看着办"就落：15–30 秒、三条卖点、有实物、出两种比例，说明可推翻。
+If the answer is "you decide", settle on: 15–30 seconds, three selling points, a real object available, two aspect ratios, and state that these can be overruled.
 
-## 三、规格
+## 3. Specifications
 
-| 项 | 出发值 | 备注 |
+| Item | Starting value | Note |
 |---|---|---|
-| 时长 | 15–90 秒，主体 15–45 秒 | 按卖点复杂程度选档 |
-| 数量 | 单商品通常最多 5 条 | 前几条展示位最重要 |
-| 卖点 | 3 条 | 一个卖点 1–2 镜 |
-| 画质纪律 | 首帧不是全屏纯色；不闪屏；无大面积纯色边框；不拉伸变形；不完全无声 | |
+| Duration | 15–90 s, main body 15–45 s | Choose the tier by how complex the selling points are |
+| Quantity | Usually at most 5 videos per product | The first few placements matter most |
+| Selling points | 3 | 1–2 shots per selling point |
+| Image-quality discipline | The first frame is not a full-screen solid colour; no screen flicker; no large solid-colour borders; no stretching or warping; not completely silent | |
 
-## 四、结构
+## 4. Structure
 
-30 秒基准：
+30-second baseline:
 
-| 段落 | 时长 | 占比 | 这一段要完成什么 |
+| Section | Duration | Share | What this section must accomplish |
 |---|---|---|---|
-| 定场全貌 | 0–2 秒 | 0–6.7% | 一眼看清是什么、多大；最像"实物在眼前"的角度 |
-| 三个卖点 | 2–11 秒 | 6.7–36.7% | 每个卖点一组镜：全景给位置、特写给证据；按用户在乎程度排 |
-| 尺寸规格 | 11–15.5 秒 | 36.7–51.7% | 给可比参照（手掌、A4 纸、常见同类物） |
-| 材质细节 | 15.5–20 秒 | 51.7–66.7% | 表面处理、接缝、纹理、厚薄；近到能看清工艺 |
-| 使用场景 | 20–26 秒 | 66.7–86.7% | 在真实环境里怎么被用；真实场景光 |
-| 收口 | 26–30 秒 | 86.7–100% | 回全貌或定版图；补一句规格或包装内含，不喊口号 |
+| Establishing full view | 0–2 s | 0–6.7% | See at a glance what it is and how big; the angle that most feels like "the object is in front of you" |
+| Three selling points | 2–11 s | 6.7–36.7% | One group of shots per selling point: full view for position, close-up for evidence; ordered by how much users care |
+| Dimensions | 11–15.5 s | 36.7–51.7% | Give a comparable reference (a hand, A4 paper, a common similar object) |
+| Material detail | 15.5–20 s | 51.7–66.7% | Surface finish, seams, texture, thickness; close enough to see the craft |
+| Usage scene | 20–26 s | 66.7–86.7% | How it is used in a real environment; real scene light |
+| Close | 26–30 s | 86.7–100% | Back to the full view or the key visual; add one line of specs or what is in the box; no slogans |
 
-15 秒档先保定场与收口的绝对时长，其余等比压缩。
+The 15-second tier keeps the absolute durations of the establishing shot and the close, and compresses the rest proportionally.
 
-三条硬约束：每 2–3 秒换一次信息，停顿超过 4 秒观众判定"没新东西"；尺寸必须有参照物；产品颜色是本色，不是被场景光染过的颜色。
+Three hard constraints: change information every 2–3 seconds, because a pause longer than 4 seconds makes viewers decide "nothing new here"; dimensions must have a reference object; the product colour is its true colour, not a colour tinted by scene light.
 
-## 五、资产清单
+## 5. Asset list
 
-| 资产 | 要不要 | 必须做板 | 说明 |
+| Asset | Needed | Must make a board | Note |
 |---|---|---|---|
-| 产品 | 必须 | 是（2×2 道具板） | 决定全片"是不是同一个东西" |
-| 产品变体 | 换色换尺码才要 | 每变体一板 | 新状态新名字 |
-| 使用场景 | 有场景段就要 | 建议 | 一个场景一张 |
-| 手模 | 握持、上身效果才要 | 只做手 | |
-| 参照物 | 有尺寸段就要 | 否 | 用真实常见物，不造假比例 |
-| 包装内含 | 有开箱段就要 | 建议 | 与实物清单逐项对齐 |
+| Product | Required | Yes (2×2 prop board) | Decides whether the whole film is "the same thing" |
+| Product variant | Only for colour or size changes | One board per variant | New state, new name |
+| Usage scene | Needed if there is a scene section | Recommended | One per scene |
+| Hand model | Needed for holding and worn effect | Board for the hand only | |
+| Reference object | Needed if there is a dimensions section | No | Use real common objects; do not fake proportions |
+| Box contents | Needed if there is an unboxing section | Recommended | Align item by item with the real list |
 
-有实物时，材质与细节镜优先实拍；生成镜的产品外观必须引用同一张产品板。
+With a real object available, material and detail shots prefer live action; the product's appearance in generated shots must reference the same product board.
 
-## 六、方法论调用
+## 6. Method references
 
-以下文件都在 `references/methods/`。
+The following files are all in `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How it is used for this category |
 |---|---|---|
-| S1 | [脚本与口播](../../methods/scriptsAndNarration.md) 一、二、六、八 | 产出不是剧本，是"卖点 → 证据镜头 → 参照物"对应表；台词可有可无 |
-| S2–S3 | [资产设计](../../methods/assetDesign.md) 三（道具）、四（道具板）、六；[结构规则/资产](../../methods/formatRules/assets.md) 五；[光与色](../../methods/lightingAndColor.md) 一 | 产品板先做先验收，文字给精确文案或写空白；场景参考的暖光不能当产品本色 |
-| S4 | [镜头设计](../../methods/shotDesign.md) 二、七、八；[表演与动作](../../methods/actingAndMovement.md) 十一；[提示词写法](../../methods/promptWriting.md) 一 | 产品镜优先平视 + 中长焦，避免广角拉歪比例；参照物与产品的相对位置写死；材质逐项写可见响应（拉丝有方向、磨砂透光看不清内部），不写"高级质感" |
-| S5 | [生成与返修](../../methods/generationAndRevision.md) 一 | 先出 3–5 秒材质测试镜，确认材质与颜色再批量 |
-| S6 | [声音](../../methods/sound.md) 二；[脚本与口播](../../methods/scriptsAndNarration.md) 六 | 字幕只标规格、卖点关键词、活动信息；补底噪，不完全无声 |
+| S1 | [Script and narration](../../methods/scriptsAndNarration.md) 1, 2, 6, 8 | The output is not a script but a "selling point → evidence shot → reference object" mapping table; dialogue is optional |
+| S2–S3 | [Asset design](../../methods/assetDesign.md) 3 (props), 4 (prop boards), 6; [Structure rules/assets](../../methods/formatRules/assets.md) 5; [Light and colour](../../methods/lightingAndColor.md) 1 | Make and accept the product board first; give exact copy for text or leave it blank; warm light in a scene reference must not become the product's colour |
+| S4 | [Shot design](../../methods/shotDesign.md) 2, 7, 8; [Performance and movement](../../methods/actingAndMovement.md) 11; [Prompt writing](../../methods/promptWriting.md) 1 | Product shots prefer eye level + medium-telephoto to avoid wide-angle distortion of proportions; write the relative positions of reference object and product as fixed; write each material's visible response (brushed metal has a direction, frosted plastic lets light through but hides the inside), not "premium texture" |
+| S5 | [Generation and revision](../../methods/generationAndRevision.md) 1 | Produce a 3–5 second material test shot first, confirm material and colour, then batch |
+| S6 | [Sound](../../methods/sound.md) 2; [Script and narration](../../methods/scriptsAndNarration.md) 6 | Subtitles carry only specs, selling-point keywords and promotion details; add room tone, never complete silence |
 
-本类目用不上：故事与剧作、表演与动作的表演部分。
+Not used for this category: story and screenwriting; the performance part of performance and movement.
 
-## 七、制作流程
+## 7. Production flow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 按第三节锁定时长、比例与数量；三条卖点必答 | 规格单 |
-| S1 | 卖点表 + 镜头对应表 | 卖点镜头表 |
-| S2 | 产品、变体、场景、参照物盘点 | 资产表 |
-| S3 | 产品板先做先验收 | 已采用资产 |
-| S4 | 一卖点一组镜，每组 1–2 镜 | 分镜提示词 |
-| S5 | 材质测试镜 → 批量；实拍与生成拼接 | 粗剪 |
-| S6 | 字幕、底噪、响度统一 | 混音版 |
-| S7 | 按第八节验收，各比例分别导出 | 各版本成片 |
+| S0 | Lock duration, ratios and quantity per section 3; the three selling points are mandatory | Specification sheet |
+| S1 | Selling-point table + shot mapping table | Selling-point shot table |
+| S2 | Inventory product, variants, scenes and reference objects | Asset table |
+| S3 | Make and accept the product board first | Adopted assets |
+| S4 | One group of shots per selling point, 1–2 shots per group | Storyboard prompts |
+| S5 | Material test shot → batch; splice live action with generation | Rough cut |
+| S6 | Subtitles, room tone, uniform loudness | Mixed version |
+| S7 | Accept per section 8, exporting each ratio separately | Finished versions |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 三条卖点都能在画面里指出来，且与实物、参数一致
-- [ ] 尺寸段有可比参照物，比例没被镜头拉歪
-- [ ] 产品颜色与实物一致
-- [ ] 首帧不是全屏纯色，全片无闪屏
-- [ ] 比例与约定一致
-- [ ] 静音看一遍仍能看懂"是什么、多大、什么材质"
-- [ ] 包装内含与实物清单逐项对得上
+- [ ] All three selling points can be pointed out in the picture and match the real object and specs
+- [ ] The dimensions section has a comparable reference object, and proportions are not distorted by the lens
+- [ ] The product colour matches the real object
+- [ ] The first frame is not a full-screen solid colour, and the film never flickers
+- [ ] Ratios match what was agreed
+- [ ] Watched muted once, "what it is, how big, what material" is still clear
+- [ ] The box contents match the real list item by item
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 像渲染图不像实物 | 写了"高级质感""影棚光"，没写材质响应 | 逐材质写表面处理与物理；加有理由的使用痕迹 |
-| 尺寸说不清 | 没参照物，或参照物被放大 | 参照物同框、写死相对距离；必要时字幕标数字 |
-| 几个镜头像不同产品 | 没做产品板，或每镜重写外观 | 做板；每镜只引参考，删掉外观长描写 |
-| 卖点堆成参数表 | 按参数表顺序排 | 按在乎程度重排；参数进字幕不进旁白 |
-| 首帧被拒 | 纯色起幅或 logo 首帧 | 首帧换成产品全貌，定版图放结尾 |
-| 产品镜打了一圈轮廓光 | 按"高级感"拍 | 写真实场景光，轮廓光只在场景有依据时用 |
-| 生成镜里产品比实物大一圈 | 没有参照物，或参照物没写距离 | 参照物与产品同框，写死相对距离与尺寸 |
+| Looks like a render, not a real object | Wrote "premium texture" and "studio light", not material response | Write surface finish and physics per material; add justified signs of use |
+| Dimensions are unclear | No reference object, or the reference object was enlarged | Put the reference in the same frame and fix the relative distance; use subtitles for the number when necessary |
+| The shots look like different products | No product board, or the appearance rewritten per shot | Make the board; reference it per shot and delete long appearance descriptions |
+| Selling points pile into a spec table | Ordered by the spec sheet | Re-order by how much people care; specs go into subtitles, not narration |
+| The first frame is rejected | A solid-colour opening or a logo first frame | Change the first frame to the full product view and put the key visual at the end |
+| The product shot has a rim light all round | Shot for "premium feel" | Write real scene light; use rim light only when the scene justifies it |
+| The product in a generated shot is a size larger than the real one | No reference object, or its distance was not written | Put the reference and product in the same frame and fix the relative distance and size |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写。
+The example demonstrates usage only and is not a template; project content is written as it actually is.
 
-- 需求："给我们 500ml 保温杯做个商品卡视频。"
-- 落值：30 秒、三条卖点、有实物；出竖版与方版。
-- 一句话：静音看完能说出"单手开盖、6 小时后还有 60°C、杯身不留指纹"。
+- Request: "Make a product-card video for our 500 ml insulated bottle."
+- Settled values: 30 seconds, three selling points, a real object available; deliver a vertical and a square version.
+- One sentence: watched muted, you can still say "one-hand lid opening, still 60 °C after 6 hours, no fingerprints on the body".
 
-卖点镜头表（S1 的产物）：
+Selling-point shot table (S1 output):
 
-| 卖点 | 证据镜头 | 参照物 | 时间 |
+| Selling point | Evidence shot | Reference object | Time |
 |---|---|---|---|
-| 单手一键开盖 | 拇指按下，盖子弹开到 90° | 握杯的手 | 2–5 秒 |
-| 6 小时后还有 60°C | 温度计插进杯口，读数停留 2 秒（实拍） | 墙上的钟显示 6 小时后 | 5–8 秒 |
-| 杯身不留指纹 | 手握后松开，磨砂杯身无指印特写 | 旁边一只亮面杯留下指印 | 8–11 秒 |
+| One-hand one-button lid opening | Thumb presses and the lid springs open to 90° | The hand holding the bottle | 2–5 s |
+| Still 60 °C after 6 hours | A thermometer goes into the mouth and the reading holds for 2 s (live action) | A wall clock showing 6 hours later | 5–8 s |
+| No fingerprints on the body | Hand grips and releases; close-up of the matte body with no prints | A glossy bottle next to it showing prints | 8–11 s |
 
-其余段：11–15.5 秒放进通勤包侧袋、手掌并排给尺寸；15.5–20 秒杯口螺纹与磨砂纹理特写；20–26 秒早高峰地铁上单手开盖喝水；26–30 秒回全貌 + "500ml，附杯刷"。
+Remaining sections: 11–15.5 s into the side pocket of a commuter bag, a palm alongside for scale; 15.5–20 s close-ups of the lid thread and matte texture; 20–26 s one-handed opening and drinking on a rush-hour subway; 26–30 s back to the full view + "500 ml, cleaning brush included".
 
-使用场景那条可以生成，杯子外观引用产品板，地铁车厢写真实顶灯与窗外光；温度计读数那条必须实拍。
+The usage-scene clip can be generated: the bottle's appearance references the product board, and the subway carriage is written with real ceiling lights and light from the windows; the thermometer reading clip must be live action.
 
-最容易错的一处：6 小时保温的读数用生成画面糊过去。读数只能实拍，拍不到就不说这条卖点。
+The most common mistake: faking the 6-hour reading with a generated image. Readings can only be live action; if you cannot film it, drop that selling point.

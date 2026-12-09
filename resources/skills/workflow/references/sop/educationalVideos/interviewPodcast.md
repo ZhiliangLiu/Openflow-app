@@ -1,137 +1,137 @@
-# 访谈播客
+# Interview podcast
 
-交付**一段对话里被剪出来的判断链**：他为什么这么想、被什么逼出来的、什么条件下他自己会推翻。判据：没听过原片的人只看这一条，能不能说出嘉宾的一个判断和它的前提？只记住一句狠话，就是切片失败。主体是两个人的关系，信息藏在追问里，不在旁白里。
+Deliver **a chain of judgements cut out of a conversation**: why he thinks this way, what forced it out of him, and under what conditions he would overturn it himself. The test: someone who never heard the original, watching only this clip, can they state one of the guest's judgements and its premise? If all they remember is one tough line, the clip has failed. The subject is the relationship between two people; the information is hidden in the follow-up questions, not in narration.
 
-## 一、适用 / 不适用
+## 1. When it applies / when it does not
 
-- 适用：双人或多人的长对谈、嘉宾访谈、圆桌；从直播或录制里二次剪出的观点切片。
-- 不适用：单人讲授 → `scienceExplainer.md` / `courseVideo.md` / `lectureClips.md`；以被访者为素材的人物片 → `documentariesAndEvents/personalDocumentary.md`；连麦卖货 → `ecommerceAds/`；虚构对话 → `shortDrama/`。
-- **前提**：主线是剪辑，生成只补空镜与图形——如果用户只要纯剪辑、不需要任何生成，按 `sopRouting.md` 一说明边界。
+- Applies: two-person or multi-person long conversations, guest interviews, round tables; opinion clips re-cut from a livestream or recording.
+- Does not apply: one-person teaching → `scienceExplainer.md` / `courseVideo.md` / `lectureClips.md`; a character piece using the interviewee as material → `documentariesAndEvents/personalDocumentary.md`; live-stream selling → `ecommerceAds/`; fictional conversation → `shortDrama/`.
+- **Precondition**: the main work is editing, and generation only fills insert shots and graphics — if the user wants pure editing with no generation at all, state the boundary per section 1 of `sopRouting.md`.
 
-## 二、开工必问
+## 2. Must-ask questions before starting
 
-一次一个，每个给两个具体选项。
+One at a time, each with two concrete options.
 
-1. **给谁听？** "想听这个人怎么想事，还是想听一件具体的事？"——前者剪观点，后者剪情节。
-2. **几轨素材？** "分轨录的，还是只有一路混录？"——混录只能整段用，跳剪会破音。
-3. **一条长的，还是一串短的？** "20–60 分钟完整版，还是 30–60 秒观点切片？"
+1. **Who is it for?** "Do they want to hear how this person thinks, or hear about one specific thing?" — The first cuts opinions, the second cuts events.
+2. **How many tracks of material?** "Recorded on separate tracks, or only one mixed track?" — A mixed track can only be used in whole stretches; jump cuts will crack the audio.
+3. **One long piece, or a series of short ones?** "A 20–60 minute full version, or 30–60 second opinion clips?"
 
-"你看着办"就落：分轨双人、45 秒切片、原话保留，说明可推翻。
+If the answer is "you decide", settle on: two people on separate tracks, 45-second clips, original words kept, and state that these can be overruled.
 
-## 三、规格
+## 3. Specifications
 
-| 项 | 出发值 | 备注 |
+| Item | Starting value | Note |
 |---|---|---|
-| 长版时长 | 20–60 分钟 | 一集装不下，按"问题"拆两集 |
-| 切片时长 | 30–60 秒 | 钩子型取 30 秒；干货型 45–60 秒 |
-| 切片产出 | 每 6–8 分钟原片 1 条 | 60 分钟原片出 7–10 条；少于 7 条回 S2 重切，不硬凑 |
-| 字幕 | 全程硬字幕；切片关键词高亮 | 静音可读 |
-| 机位 | 主机位中景 + 反打 + 手部桌面特写 | 只有一台机器时用不超过 1.15 倍的数字变焦做假反打 |
-| 剪辑纪律 | 不剪掉限定条件只留结论；不把假设说成事实；切片第一句在原片里必须成立 | |
+| Full version duration | 20–60 min | If it does not fit one episode, split into two by "question" |
+| Clip duration | 30–60 s | 30 s for hook type; 45–60 s for substance type |
+| Clip output | 1 clip per 6–8 minutes of source | 7–10 clips from 60 minutes of source; fewer than 7 means going back to S2 to re-cut, not padding |
+| Subtitles | Burned-in throughout; keywords highlighted in clips | Readable when muted |
+| Cameras | Main medium shot + reverse shot + close-up of hands on the table | With only one camera, use digital zoom of no more than 1.15× for a fake reverse shot |
+| Editing discipline | Do not cut the limiting conditions and keep only the conclusion; do not present assumptions as facts; a clip's first sentence must hold in the original | |
 
-## 四、结构
+## 4. Structure
 
-长版按"问题"分章，不按时间分章；每章标题是一句能被搜索的问句：
+The full version is chaptered by "question", not by time; each chapter title is a searchable question:
 
-| 段落 | 占比 | 这一段要完成什么 |
+| Section | Share | What this section must accomplish |
 |---|---|---|
-| 冷开场 | 0–3% | 一句最有信息量的原话或一个反问 |
-| 他是谁 | 3–6% | 只给理解下面这段所必需的那一条身份 |
-| 第一问 | 6–25% | 把他放回具体处境：当时能选什么、不能选什么 |
-| 追问 | 25–55% | 追一层代价、一个反例——访谈和聊天的分界 |
-| 翻面 | 55–75% | 他自己推翻自己一次，或承认一件不利的事 |
-| 回到当下 | 75–92% | 这段经历改变了他现在哪个做法 |
-| 收 | 92–100% | 一句他自己的话，不加主持人总结 |
+| Cold open | 0–3% | The most informative original line, or a counter-question |
+| Who he is | 3–6% | Only the one piece of identity needed to understand what follows |
+| First question | 6–25% | Put him back into a concrete situation: what he could and could not choose then |
+| Follow-up | 25–55% | Press one layer deeper on a cost or a counterexample — this is the line between an interview and a chat |
+| Reversal | 55–75% | He overturns himself once, or admits something unfavourable |
+| Back to now | 75–92% | Which of his current practices this experience changed |
+| Close | 92–100% | One line in his own words, with no host summary |
 
-切片 60 秒：
+60-second clip:
 
-| 段落 | 时长 | 占比 | 这一段要完成什么 |
+| Section | Duration | Share | What this section must accomplish |
 |---|---|---|---|
-| 钩子 | 0–3 秒 | 0–5% | 结论或反常识原话，直接开口 |
-| 身份 | 3–9 秒 | 5–15% | 谁、在什么位置上说；一句字幕解决 |
-| 追问 | 9–51 秒 | 15–85% | 一个追问 + 他给出的理由与代价；没有追问就回原片重切 |
-| 落点 | 51–60 秒 | 85–100% | 一句可复述的话，或"完整版见主页" |
+| Hook | 0–3 s | 0–5% | A conclusion or counter-intuitive original line, speaking straight away |
+| Identity | 3–9 s | 5–15% | Who, and in what position, is saying it; one subtitle line solves it |
+| Follow-up | 9–51 s | 15–85% | One follow-up + the reason and cost he gives; without a follow-up, go back to the source and re-cut |
+| Landing | 51–60 s | 85–100% | One repeatable line, or "full version on the profile page" |
 
-三条硬约束：切片第一秒必须有人正在说话；字幕只能补身份，不能补因果；长版删掉的内容切片不能复活（两版共用一份"已删清单"）。
+Three hard constraints: someone must be speaking in the first second of the clip; subtitles may supply identity only, never causality; content deleted from the full version cannot come back to life in a clip (both versions share one "already cut" list).
 
-## 五、资产清单
+## 5. Asset list
 
-| 资产 | 要不要 | 做板 | 说明 |
+| Asset | Needed | Board | Note |
 |---|---|---|---|
-| 场地主视图 | 必须 | 是（仅当要生成空镜时） | 谁坐哪、灯从哪来、背景有什么；跨期复用 |
-| 出镜人 | 必须 | **不做板** | 真人只走实拍，不生成 |
-| 身份条 / 引用卡 | 必须 | 图形规范 | 全片同版式 |
-| 关键词卡 | 切片要 | 图形规范 | 一屏不超过 6 字 |
-| 空镜与桌面插入 | 转场用 | 否 | 当天拍的优先 |
-| 转写稿 | 必须 | — | 逐句时间码按稿选段 |
+| Location main view | Required | Yes (only when insert shots are to be generated) | Who sits where, where the light comes from, what is in the background; reused across sessions |
+| Person on camera | Required | **no boards** | Real people go through live action only, never generated |
+| Identity bar / quote card | Required | Graphic specification | Same layout throughout |
+| Keyword card | Needed for clips | Graphic specification | No more than 6 characters per screen |
+| Insert shots and table inserts | For transitions | No | Prefer what was shot that day |
+| Transcript | Required | — | Sentence-by-sentence timecodes; select segments from the transcript |
 
-**不做证明性画面**：聊天记录、证件、病历、判决书用真实素材或不做；生成一张"看起来像真的"截图，是这个类目最严重的失败。
+**Do not create evidential images**: chat logs, ID documents, medical records and court judgments use real material or are omitted; generating a screenshot that "looks real" is the most serious failure in this category.
 
-## 六、方法论调用
+## 6. Method references
 
-以下文件都在 `references/methods/`。
+The following files are all in `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How it is used for this category |
 |---|---|---|
-| S1 | [脚本与口播](../../methods/scriptsAndNarration.md) 一、四、五、八 | 不写剧本，写"问题清单 + 章节表"：一章一个问句，按追问链排 |
-| S2–S3 | — | 只做场地主视图（需要补空镜时）与字幕卡模板；人物不做板 |
-| S4 | [光与色](../../methods/lightingAndColor.md) 七；[提示词写法](../../methods/promptWriting.md) 二 | 只给空镜、桌面插入写提示词；与现场同一套光、同一色温；每条注明"补拍"或"插入"，不冒充现场 |
-| S5 | [画布与交付](../../methods/canvasAndDelivery.md) 三 | 主线是剪辑：多机位对齐、跳剪、去口癖与长停顿 |
-| S6 | [声音](../../methods/sound.md) 九；[脚本与口播](../../methods/scriptsAndNarration.md) 六 | 原声不换配音；响度统一；关键词高亮，不做满屏花字 |
+| S1 | [Script and narration](../../methods/scriptsAndNarration.md) 1, 4, 5, 8 | No script; write a "question list + chapter table": one question per chapter, ordered by the follow-up chain |
+| S2–S3 | — | Only the location main view (when insert shots are needed) and subtitle-card templates; no boards for people |
+| S4 | [Light and colour](../../methods/lightingAndColor.md) 7; [Prompt writing](../../methods/promptWriting.md) 2 | Write prompts only for insert shots and table inserts; same light set and colour temperature as the location; mark each as "pickup" or "insert" and never pass it off as on-site footage |
+| S5 | [Canvas and delivery](../../methods/canvasAndDelivery.md) 3 | The main work is editing: align multi-camera, jump cuts, remove verbal tics and long pauses |
+| S6 | [Sound](../../methods/sound.md) 9; [Script and narration](../../methods/scriptsAndNarration.md) 6 | Keep the original voice, do not replace it with dubbing; uniform loudness; highlight keywords, without decorative captions filling the screen |
 
-本类目用不上：故事与剧作、资产设计的角色部分、表演与动作。
+Not used for this category: story and screenwriting, the character part of asset design, performance and movement.
 
-## 七、制作流程
+## 7. Production flow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 定交付形态（长版 + 几条切片） | 规格 |
-| S1 | 问题清单 + 章节表 + 切片候选 | 章节表 + 候选段（带时间码） |
-| S2 | 盘人、场地、旧素材；转写稿切候选段 | 素材表 |
-| S3 | 场地主视图、字幕卡模板 | 模板 |
-| S4 | 空镜与图形动画提示词（可空） | 补镜清单 |
-| S5 | 剪辑长版 → 切片 | 长版 + 切片 |
-| S6 | 字幕、响度、关键词 | 混音 + 字幕 |
-| S7 | 长版与切片分开验收；附已删清单 | 成片 + 附件 |
+| S0 | Fix the delivery form (full version + several clips) | Specifications |
+| S1 | Question list + chapter table + clip candidates | Chapter table + candidate segments (with timecodes) |
+| S2 | Inventory people, location and old material; cut candidate segments from the transcript | Asset table |
+| S3 | Location main view, subtitle-card templates | Templates |
+| S4 | Insert shot and graphic animation prompts (may be empty) | Pickup list |
+| S5 | Edit the full version → clips | Full version + clips |
+| S6 | Subtitles, loudness, keywords | Mix + subtitles |
+| S7 | Accept the full version and clips separately; attach the already-cut list | Finished video + attachments |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 长版 20–60 分钟；每章标题是一句问句
-- [ ] 冷开场第一句在原片里成立
-- [ ] 切片 30–60 秒；60 分钟原片出 7–10 条
-- [ ] 每个切片第一秒有人在说话，6 秒内知道在讲什么
-- [ ] 每段追问后面有一层代价或一个反例
-- [ ] 没有旁白替嘉宾总结
-- [ ] 字幕与转写稿逐字核对
+- [ ] Full version 20–60 minutes; every chapter title is a question
+- [ ] The cold open's first sentence holds in the original
+- [ ] Clips 30–60 seconds; 7–10 clips from 60 minutes of source
+- [ ] Someone is speaking in the first second of every clip, and within 6 seconds you know what it is about
+- [ ] Every follow-up is followed by one layer of cost or one counterexample
+- [ ] No narration summarises the guest for them
+- [ ] Subtitles checked word for word against the transcript
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 长版像录音转写 | 按时间剪 | 一章一个问句，删寒暄与重复 |
-| 切片点开不知道在讲什么 | 从半句话开始 | 前 3 秒给结论，3–9 秒一句字幕补身份 |
-| 意思被剪歪 | 钩子句离开上下文不成立 | 换钩子，或在钩子后立刻补前提 |
-| 竖版裁得只剩半张脸 | 直接中心裁 | 上下分屏或焦点跟随，按人物位置重排 |
-| 混录素材跳剪破音 | 只有一路音轨 | 不跳剪，用插入镜与字幕卡遮断点 |
-| 主持人话比嘉宾多 | 追问变成了发言 | 追问只留一句，其余剪掉 |
+| The full version reads like a transcript | Cut by time | One question per chapter; cut greetings and repetition |
+| You open a clip and cannot tell what it is about | It starts mid-sentence | Give the conclusion in the first 3 seconds and add one identity subtitle line at 3–9 seconds |
+| The meaning is cut crooked | The hook line does not hold outside its context | Change the hook, or add the premise immediately after it |
+| The vertical crop leaves half a face | Straight centre crop | Split screen top and bottom, or follow the focus, re-framing by the person's position |
+| Mixed-track material cracks at jump cuts | Only one audio track | Do not jump cut; hide the break with insert shots and subtitle cards |
+| The host talks more than the guest | Follow-up questions turned into speeches | Keep only one question and cut the rest |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写。
+The example demonstrates usage only and is not a template; project content is written as it actually is.
 
-- 需求："我们录了一期 60 分钟的对谈，嘉宾是做了 20 年的乡村医生。"
-- 落值：分轨双人；长版 45 分钟 + 8 条切片；原话保留。
-- 一句话：看完能说出"他三次拒绝进城，代价是一年只见女儿四次"。
+- Request: "We recorded a 60-minute conversation with a village doctor who has practised for 20 years."
+- Settled values: two people on separate tracks; a 45-minute full version + 8 clips; original words kept.
+- One sentence: after watching, you can say "he refused to move to the city three times, and the cost was seeing his daughter only four times a year".
 
-章节表（每章一个问句）：
+Chapter table (one question per chapter):
 
-| 章 | 问句标题 | 原片时间码 |
+| Chapter | Question title | Source timecode |
 |---|---|---|
-| 1 | 一个村医一天要走多少路？ | 00:03:20–00:11:40 |
-| 2 | 为什么三次拒绝城里的医院？ | 00:11:40–00:24:10 |
-| 3 | 他什么时候想过放弃？ | 00:24:10–00:36:00 |
-| 4 | 现在他每天先做哪件事？ | 00:36:00–00:44:30 |
+| 1 | How far does a village doctor walk in a day? | 00:03:20–00:11:40 |
+| 2 | Why did he refuse the city hospital three times? | 00:11:40–00:24:10 |
+| 3 | When did he think about giving up? | 00:24:10–00:36:00 |
+| 4 | What is the first thing he does every day now? | 00:36:00–00:44:30 |
 
-切片 60 秒（取自第 2 章）：0–3 秒"我拒绝过三次进城。"；3–9 秒字幕"乡村医生，从业 20 年"；9–51 秒主持人追问"第三次为什么也拒绝"，他讲出代价："那年村里只剩我一个医生，我女儿在城里上学，一年见四次。"；51–60 秒落点"完整版见主页"。
+60-second clip (from chapter 2): 0–3 s "I turned down the city three times."; 3–9 s subtitle "village doctor, 20 years in practice"; 9–51 s the host follows up, "why did you refuse the third time too", and he states the cost: "that year I was the only doctor left in the village, my daughter was at school in the city, and I saw her four times a year"; 51–60 s landing "full version on the profile page".
 
-最容易错的一处：钩子只剪"我拒绝过三次进城"，后面的前提没跟上，听起来像在炫耀。钩子之后立刻补"那年村里只剩我一个医生"。
+The most common mistake: cutting the hook to just "I turned down the city three times" without the premise that follows, so it sounds like boasting. Add "that year I was the only doctor left in the village" right after the hook.

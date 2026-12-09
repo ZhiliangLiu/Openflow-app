@@ -1,134 +1,134 @@
-# 歌词版MV
+# Lyric video
 
-画面主体是**文字本身**：没有演员、没有场景，字号、字重、出现方式就是景别和运镜。判据：随便暂停一帧，字看得清、词对得上、没有越界。
+The picture's subject is **the text itself**: no actors, no scenes; type size, weight and the way text appears are the shot size and camera movement. The test: pause on any frame and the text is legible, the words line up, and nothing goes out of bounds.
 
-## 一、适用 / 不适用
+## 1. When it applies / when it does not
 
-- 适用：歌曲官方歌词版；发片前的副歌切片（15–30 秒）；竖版歌词卡；同一支歌的多比例派生。
-- 不适用：有演员表演与叙事 → `musicVideo.md`；需要口型对位 → `musicVideo.md`；素材踩点 → `beatSyncedMontage.md`；品牌片头 → `titleSequence.md`。
-- **底线：整段主歌一次铺满屏，不叫设计。** 字是主角，动是标点。
+- Applies: an official lyric video for a song; a chorus clip before release (15–30 s); vertical lyric cards; multi-ratio derivatives of the same song.
+- Does not apply: actor performance and narrative → `musicVideo.md`; lip-sync needed → `musicVideo.md`; footage cut to the beat → `beatSyncedMontage.md`; brand title sequence → `titleSequence.md`.
+- **Bottom line: filling the whole screen with the verse in one go is not design.** The words are the lead; motion is punctuation.
 
-## 二、开工必问
+## 2. Must-ask questions before starting
 
-一次一个。
+One at a time.
 
-1. 出整首还是一条副歌切片？——决定时长与排版工作量。
-2. 要几种比例？——各自重排，不是缩放。
-3. 要不要双语字幕？
-4. 副歌最想砸出来的那两三个关键词是什么？——决定强调档位。
+1. The whole song or one chorus clip? — Decides duration and the typography workload.
+2. How many ratios? — Each is re-laid out, not scaled.
+3. Do you want bilingual subtitles?
+4. Which two or three keywords should the chorus hit hardest? — Decides the emphasis levels.
 
-"你看着办"就落：一条 27 秒副歌切片、竖版、单语、整首另排，说明可推翻。
+If the answer is "you decide", settle on: one 27-second chorus clip, vertical, single language, with the whole song laid out separately, and state that these can be overruled.
 
-## 三、规格
+## 3. Specifications
 
-| 项 | 出发值 | 备注 |
+| Item | Starting value | Note |
 |---|---|---|
-| 副歌切片 | 15–30 秒；100 BPM 下约 27 秒 | 一条只做一段副歌 |
-| 整首 | 跟随歌曲，通常 3–5 分钟 | |
-| 字高 | 单词模式占画面高 18–28%（竖版）、22–32%（横版）；行模式 6–8% / 7–9% | 同一片内不换档 |
-| 行宽 | 竖版 ≤ 24 字；横版 ≤ 20 字 | |
-| 入场提前量 | 硬切字 1–2 帧；滑入、缩放 3–5 帧 | 晚于演唱出现是业余感头号来源 |
-| 对比度 | 文字与背景 ≥ 4.5:1；压素材时 ≥ 7:1 | 不够就加 20–30% 黑底或投影 |
-| 安全区 | 竖版文字落在横向 8–88%、纵向 15–75%；横版边距 5%；方版 6% | 避免边缘文字被压住 |
-| 歌词与版式 | 歌词一字不改；标点、大小写、重复段完整保留 | |
+| Chorus clip | 15–30 s; about 27 s at 100 BPM | One clip covers only one chorus |
+| Whole song | Follows the song, usually 3–5 min | |
+| Type height | Word mode 18–28% of frame height (vertical), 22–32% (horizontal); line mode 6–8% / 7–9% | Do not change tier within one video |
+| Line width | Vertical ≤ 24 characters; horizontal ≤ 20 characters | |
+| Entry lead | 1–2 frames for hard-cut text; 3–5 frames for slide-in and scale | Appearing later than the vocal is the number one source of amateur feel |
+| Contrast | Text to background ≥ 4.5:1; over footage ≥ 7:1 | If short, add a 20–30% black backing or drop shadow |
+| Safe area | Vertical text within 8–88% horizontally and 15–75% vertically; 5% margin horizontal; 6% square | Keep edge text from being pressed |
+| Lyrics and layout | Do not change a word of the lyrics; keep punctuation, capitalisation and repeated sections intact | |
 
-## 四、结构
+## 4. Structure
 
-副歌切片 27 秒基准（100 BPM、11 小节）：
+27-second chorus clip baseline (100 BPM, 11 bars):
 
-| 段落 | 时长 | 占比 | 文字要做什么 |
+| Section | Duration | Share | What the text must do |
 |---|---|---|---|
-| 歌名按住 | 0–2.4 秒 | 0–9% | 歌名与演唱者，小字，停住 |
-| 主歌逐句 | 2.4–12 秒 | 9–44.4% | 一句一行，逐句出现；字号稳定 |
-| 副歌逐词 | 12–21.6 秒 | 44.4–80% | 关键词放大到 1.6–2 倍，允许换色、反白、砸下 |
-| 尾句停住 | 21.6–27 秒 | 80–100% | 最后一行停满 1.5 秒，在最后一拍收 |
+| Hold the title | 0–2.4 s | 0–9% | Song title and artist, small type, held |
+| Verse line by line | 2.4–12 s | 9–44.4% | One line per row, appearing line by line; stable type size |
+| Chorus word by word | 12–21.6 s | 44.4–80% | Keywords enlarged to 1.6–2×, allowed to change colour, invert or slam down |
+| Hold the last line | 21.6–27 s | 80–100% | The last row holds for a full 1.5 s and ends on the last beat |
 
-整首按歌曲段落：前奏（歌名小字停住）→ 主歌（逐句）→ 副歌（关键词放大）→ 间奏（留白或只留一个词）→ 副歌二（比第一次更强）→ 尾奏（最后一行至少停 1.5 秒）。
+The whole song follows the song's sections: intro (title in small type, held) → verse (line by line) → chorus (keywords enlarged) → interlude (negative space, or a single word) → chorus two (stronger than the first) → outro (the last row holds at least 1.5 s).
 
-三条硬约束：先对词，再设计（逐词时间码核准了才排版）；一屏一到两行；强调只有三档——0.5 倍（低语）、1 倍（正常）、1.6–2 倍（副歌重音）。
+Three hard constraints: lock the words first, then design (lay out only after word-by-word timecodes are verified); one to two rows per screen; only three emphasis levels — 0.5× (whisper), 1× (normal), 1.6–2× (chorus accent).
 
-## 五、资产清单
+## 5. Asset list
 
-| 资产 | 要不要 | 说明 |
+| Asset | Needed | Note |
 |---|---|---|
-| 歌词原文 | 必须 | 一字不改；标点、大小写、重复段都保留 |
-| 逐词时间码表 | 必须 | 词、入点、出点、强调级别；按波形核 |
-| 字体 | 必须 | 跨比例用同一字族 |
-| 色板 | 必须 | 底色、字色、强调色三个值，不加第四个 |
-| 背景素材 | 要就统一 | 纹样、粒子、空镜；同一素材不许两套调色 |
-| 封面首帧 | 必须 | 首帧就是封面 |
+| Original lyrics | Required | Not one word changed; keep punctuation, capitalisation and repeated sections |
+| Word-by-word timecode table | Required | Word, in point, out point, emphasis level; verify against the waveform |
+| Typeface | Required | Same family across ratios |
+| Palette | Required | Three values: background, text colour, accent colour; no fourth |
+| Background material | Unify if used | Patterns, particles, insert shots; one piece of material must not get two grades |
+| Cover first frame | Required | The first frame is the cover |
 
-**字不进模型**：歌名、歌词、角标一律后期上版。生成只做背景质感（颗粒、纸纹、光斑、空镜），一条一个元素，循环段单独做。
+**Text never goes to the model**: song title, lyrics and corner tags are always laid on in post. Generation only makes background texture (grain, paper fibre, light spots, insert shots), one element per clip, with loops made separately.
 
-## 六、方法论调用
+## 6. Method references
 
-以下文件都在 `references/methods/`。
+The following files are all in `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How it is used for this category |
 |---|---|---|
-| S1 | — | 出歌词时间码表 + 段落表 + 强调分级；先对词，后设计 |
-| S2–S3 | [资产设计](../../methods/assetDesign.md) 一；[光与色](../../methods/lightingAndColor.md) 五、六 | 视觉符号只立一个；做主歌版与副歌版两张定版帧，确认字重与对比度 |
-| S4 | [光与色](../../methods/lightingAndColor.md) 四；[提示词写法](../../methods/promptWriting.md) 二、四 | 只给背景素材写提示词；背景只要一层质感，不生成"画面感"；光只做一层，别让高光吃掉字；背景描述做成常量，跨段不漂 |
-| S5 | [画布与交付](../../methods/canvasAndDelivery.md) 三 | 先搭 27 秒切片验证节奏，再铺整首；所有入场挂同一条主时间轴 |
-| S6 | [声音](../../methods/sound.md) 六 | 音频用母带，不再处理；字幕与画面同时间码 |
+| S1 | — | Produce the lyric timecode table + section table + emphasis grading; lock words first, design after |
+| S2–S3 | [Asset design](../../methods/assetDesign.md) 1; [Light and colour](../../methods/lightingAndColor.md) 5, 6 | Establish only one visual symbol; make two key layout frames, one for the verse and one for the chorus, to confirm weight and contrast |
+| S4 | [Light and colour](../../methods/lightingAndColor.md) 4; [Prompt writing](../../methods/promptWriting.md) 2, 4 | Write prompts only for background material; the background needs only one layer of texture, not "a sense of picture"; one layer of light only, and do not let highlights eat the text; write the background description as a constant so it does not drift across sections |
+| S5 | [Canvas and delivery](../../methods/canvasAndDelivery.md) 3 | Build the 27-second clip first to verify the pacing, then lay out the whole song; hang every entry on the same master timeline |
+| S6 | [Sound](../../methods/sound.md) 6 | Use the master audio, do not process it again; subtitles share the picture's timecode |
 
-本类目用不上：故事与剧作、资产设计的角色部分、表演与动作。
+Not used for this category: story and screenwriting, the character part of asset design, performance and movement.
 
-## 七、制作流程
+## 7. Production flow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 定时长、比例与单双语 | 规格 |
-| S1 | 歌词时间码表 + 段落表 + 强调分级 | 三张表 |
-| S2 | 字体、色板、背景素材、封面盘点 | 素材表 |
-| S3 | 定版帧（主歌、副歌各一张） | 定版帧 |
-| S4 | 背景素材提示词 | 背景提示词 |
-| S5 | 切片验证 → 整首；各比例重排 | 成片 |
-| S6 | 字幕对齐；双语分行不超行宽 | 字幕 |
-| S7 | 各比例分别验收；出封面 | 交付包 |
+| S0 | Fix duration, ratios and one or two languages | Specifications |
+| S1 | Lyric timecode table + section table + emphasis grading | Three tables |
+| S2 | Inventory typefaces, palettes, background material and the cover | Asset table |
+| S3 | Key layout frames (one for the verse, one for the chorus) | Key frames |
+| S4 | Background material prompts | Background prompts |
+| S5 | Verify with the clip → whole song; re-lay out each ratio | Finished video |
+| S6 | Subtitle alignment; bilingual lines not exceeding line width | Subtitles |
+| S7 | Accept each ratio separately; export the cover | Delivery package |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 任意暂停一帧，字看得清、词对得上、没越安全区
-- [ ] 切片 15–30 秒，整首 3–5 分钟
-- [ ] 对比度达标，不够已加底衬
-- [ ] 每个文字入场不晚于演唱起音
-- [ ] 一屏不超过两行，行宽合适
-- [ ] 歌词一字未改
-- [ ] 各比例各自重排，没有缩放
+- [ ] Pause on any frame: text legible, words lined up, inside the safe area
+- [ ] Clip 15–30 seconds, whole song 3–5 minutes
+- [ ] Contrast meets the standard, and a backing was added where it did not
+- [ ] Every text entry is no later than the vocal onset
+- [ ] No more than two rows per screen, with an appropriate line width
+- [ ] Not one word of the lyrics changed
+- [ ] Each ratio re-laid out, none scaled
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 字比声音慢半拍 | 时间码没校准 | 按波形逐词校，入场提前 1–5 帧 |
-| 一行读不完 | 整句上屏 | 拆两行，断在标点后、连词前 |
-| 快歌满屏单词 | 语速每秒超 3 词还用单词模式 | 改整行卡拉 OK，行内高亮当前词 |
-| 副歌不炸 | 全片同一字号与动效 | 关键词放大，加一次反色或砸下 |
-| 细字压纹样看不清 | 字太细、背景太花 | 换粗字体，加黑底 |
-| 竖版字贴边被压 | 按横版安全区排 | 竖版重排 |
-| 双语字幕挤成四行 | 中英各两行 | 中文一行、英文一行，超宽就拆屏 |
-| 背景素材比字还抢眼 | 生成的背景太花 | 背景只留一层质感，压暗 20–30% |
+| Text half a beat behind the voice | Timecodes not calibrated | Check word by word against the waveform and lead the entry by 1–5 frames |
+| One line cannot be read in time | A whole sentence on screen | Split into two rows, breaking after punctuation and before conjunctions |
+| Fast song fills the screen with single words | Word mode used at more than 3 words per second | Switch to full-line karaoke with the current word highlighted inside the line |
+| The chorus does not hit | Same type size and animation throughout | Enlarge the keywords and add one colour inversion or slam |
+| Thin type over a pattern is unreadable | Type too thin, background too busy | Use a bolder typeface and add a black backing |
+| Vertical text at the edge gets pressed | Laid out with the horizontal safe area | Re-lay out for vertical |
+| Bilingual subtitles squeeze into four rows | Two rows of Chinese and two of English | One row Chinese, one row English; split the screen when too wide |
+| Background material steals attention from the text | The generated background is too busy | Keep one layer of texture and darken it by 20–30% |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写；歌词是示意。
+The example demonstrates usage only and is not a template; project content is written as it actually is; the lyrics are illustrative.
 
-- 需求："我的新歌要发了，先做一条副歌的歌词版。"
-- 落值：27 秒副歌切片；竖版；单语。
+- Request: "My new song is coming out; first make a lyric video for the chorus."
+- Settled values: a 27-second chorus clip; vertical; single language.
 
-逐词时间码表（S1 的产物，副歌段节选）：
+Word-by-word timecode table (S1 output, chorus excerpt):
 
-| 词 | 入点 | 出点 | 强调 |
+| Word | In point | Out point | Emphasis |
 |---|---|---|---|
-| 我 | 12.00 | 12.40 | 1 倍 |
-| 不 | 12.40 | 12.75 | 1 倍 |
-| 回 | 12.75 | 13.60 | 1.8 倍，反白 |
-| 头 | 13.60 | 14.20 | 1.8 倍，反白 |
-| 了 | 14.20 | 14.90 | 0.5 倍 |
+| 我 | 12.00 | 12.40 | 1× |
+| 不 | 12.40 | 12.75 | 1× |
+| 回 | 12.75 | 13.60 | 1.8×, inverted |
+| 头 | 13.60 | 14.20 | 1.8×, inverted |
+| 了 | 14.20 | 14.90 | 0.5× |
 
-结构落地：0–2.4 秒歌名与演唱者小字停住；2.4–12 秒主歌一句一行；12–21.6 秒副歌逐词，"回头"两字放大砸下；21.6–27 秒最后一行停满 1.5 秒。每个词比演唱起音提前 2 帧出现。
+Structure applied: 0–2.4 s song title and artist in small type, held; 2.4–12 s verse, one line per row; 12–21.6 s chorus word by word, with "回头" (turn back) enlarged and slammed down; 21.6–27 s the last row holds for a full 1.5 s. Each word appears 2 frames before the vocal onset.
 
-背景素材：一层旧纸纹理加缓慢飘动的光斑，生成一条 5 秒循环，压暗 25%。
+Background material: one layer of old paper texture with slowly drifting light spots, generated as a 5-second loop, darkened by 25%.
 
-最容易错的一处：时间码用自动转写直接上。自动转写常晚半拍，要按波形逐词校。
+The most common mistake: using auto-transcription timecodes directly. Auto-transcription is often half a beat late; check word by word against the waveform.

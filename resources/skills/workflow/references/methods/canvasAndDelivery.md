@@ -1,82 +1,82 @@
-# 画布与交付
+# Canvas and delivery
 
-S5–S7 在 Openflow 画布上执行时容易出错的几件事：画布怎么读、截断怎么处理、确认/授权/采用怎么分开、提示词怎么当版本文件、台账与交付怎么记。
+A few things that easily go wrong when S5–S7 run on the Openflow canvas: how to read the canvas, how to handle truncation, how confirmation, authorization and adoption are kept apart, how a prompt is treated as a versioned file, and how the ledger and delivery are recorded.
 
-两条总规矩：**不要轮询**（只在开工、改节点前、报错或怀疑被改、交付前四个时点读；提交生成后默认结束这一轮，不反复查状态，必须等时用一次长等待代替反复读）；**生成前先问**。画布与资产的组织、命名、布局按项目 `AGENTS.md`。
+Two general rules: **do not poll** (read only at four moments — when starting work, before changing a node, on an error or a suspicion of modification, and before delivery; after submitting a generation, by default end the turn and do not repeatedly check status, and when you must wait use one long wait instead of repeated reads); **ask before generating**. Organisation, naming and layout of canvases and assets follow the project `AGENTS.md`.
 
-## 一、画布怎么读
+## 1. How to read the canvas
 
-不读整图快照。四级下钻，读到够用为止：
+Do not read whole-canvas snapshots. Drill down in four levels and stop when you have enough:
 
-1. 只取当前画布的**概览**。
-2. 按名称、类型或选择状态**定位目标节点**。
-3. 已知节点 ID 就**直接读必要字段**；连线只查局部的入边或出边。
-4. 要改节点内容时，再去查节点函数与完整字段结构。
+1. Take only the current canvas's **overview**.
+2. **Locate target nodes** by name, type or selection state.
+3. If the node IDs are known, **read the necessary fields directly**; for edges query only local incoming or outgoing edges.
+4. To change node content, then look up node functions and the full field structure.
 
-- 节点详情默认只给标签、类型、位置；端口、正文、输出要显式选择，字段筛选只在选了对应分组时生效。节点类型可能带运行时前缀，不写死。
-- 全图任务分批处理，上下文只留当前批次、摘要和游标。
-- 默认复用当前项目与当前画布；有台账时核对绑定。含糊的"继续"遇到多个可能的目标，先问清。新建、切换、重命名成功后，用返回的新 ID，不沿用旧 ID。
-- 文本节点正文通过节点函数保存；文件路径从节点实际返回的字段读，不自己拼。
-- 写完读回节点全文，和来源文本逐字比对。长文本转写容易出错字（“腋下”写成“脑下”）；有出入就重写这个节点，不当成显示问题。
+- Node details give only label, type and position by default; ports, body text and outputs must be selected explicitly, and field filtering only takes effect when the corresponding group is selected. Node types may carry a runtime prefix; do not hard-code them.
+- Handle whole-canvas tasks in batches, keeping only the current batch, a summary and the cursor in context.
+- By default reuse the current project and current canvas; when a ledger exists, check the binding. When a vague "continue" meets several possible targets, ask first. After creating, switching or renaming successfully, use the returned new ID, not the old one.
+- Save text-node bodies through node functions; read file paths from fields the node actually returns and do not assemble them yourself.
+- After writing, read the node's full text back and compare it word for word with the source text. Long-text transcription easily produces wrong characters ("armpit" 腋下 written as "brain-under" 脑下); when there is a discrepancy, rewrite the node and do not treat it as a display problem.
 
-工具名与上限会随宿主版本变；能沿用的是这个顺序和边界。
+Tool names and caps change with the host version; what carries over is this order and these boundaries.
 
-## 二、截断不是证据
+## 2. Truncation is not evidence
 
-截断是正常返回，不是失败；但被截断的内容不能当完整证据，回执被截断也不代表只执行了一半。
+Truncation is a normal return, not a failure; but truncated content cannot count as complete evidence, and a truncated receipt does not mean only half the work was done.
 
-- 读取按 `hasMore` / `nextCursor` 继续分页；**空结果但 `hasMore` 为真，仍要继续**。保持原查询参数，只换游标；游标失效就重新查。
-- 总量字段是画布总量，不是命中数；选择状态是现场筛选，不是冻结快照。
-- 节点内字段被截断时，只查这个节点，用该项自己的路径与偏移续读，不带原游标；没有下一偏移就表示到头了。
-- 批量操作先去重，并按宿主当前的每批上限分批（以工具说明为准）。
-- 结构操作的 ID 回执可能被缩略。这只影响返回的列表，不表示只完成了一部分；**不为拿完整回执重复执行写操作**（会执行两次），改用只读工具核对。
+- For reads, continue paging with `hasMore` / `nextCursor`; **an empty result with `hasMore` true still needs to continue**. Keep the original query parameters and change only the cursor; if the cursor expires, query again.
+- Total fields are canvas totals, not hit counts; selection state is a live filter, not a frozen snapshot.
+- When a field inside a node is truncated, query only that node and continue with that item's own path and offsets, without the original cursor; no next offset means the end.
+- Deduplicate bulk operations first, and split into batches by the host's current per-batch cap (as the tool description states).
+- The ID receipt of a structural operation may be shortened. This affects only the returned list and does not mean only part was completed; **do not repeat a write operation to get a complete receipt** (it would run twice); verify with read-only tools instead.
 
-## 三、确认、授权、采用分开记
+## 3. Keep confirmation, authorization and adoption separate
 
-三种决定，任意两种都不能替代第三种：
+Three kinds of decision, and neither of any two may stand in for the third:
 
-**内容确认**：展示实质的阶段成果（剧本、资产方案、分镜），问要不要调整。用户已明确批准的内容和连续制作范围直接沿用，不把每个工具调用变成提问。
+**Content confirmation**: show a substantive stage result (script, asset plan, storyboard) and ask whether it needs adjustment. Content the user has explicitly approved, and a continuous production scope, carry straight over; do not turn every tool call into a question.
 
-**生成授权**：生成前准备好可审阅的方案，六项齐全——**对象与数量、模型、完整提示词、实际参考、规格、执行次数**。对用户用人话说三件：生成什么、几张或几条、用来确认什么，再加一句"会消耗算力"（查得到就说多少，查不到就说"算力消耗未知"）；其余几项写进台账，他要看再给，不逐字念模型名和参数。同一方案或同一批次不逐节点重复问；新增数量、改了方案、额外重试，都要重新核对授权。普通的"继续"、沉默、表单失败，都不算新的授权。
+**Generation authorization**: before generating, prepare a reviewable plan with all six items — **object and count, model, complete prompt, actual references, specifications, number of runs**. Say three things to the user in plain language: what will be generated, how many images or clips, and what it is meant to confirm, plus one sentence that it "will consume compute" (state the amount when you can find it, otherwise say "compute consumption unknown"); put the remaining items in the ledger and give them when asked, without reciting model names and parameters word for word. Do not ask again node by node for the same plan or the same batch; added quantity, a changed plan or an extra retry all require rechecking authorization. An ordinary "continue", silence or a form failure is not new authorization.
 
-**结果采用**：记录"采用决定 + 问题反馈 + 结束状态"。工具返回成功不等于验收通过：读图要核身份、数量、必要视角、服装与物件、可读文字。文件路径、播放器、文件存在或一张静帧，都不证明看过全片、听过音轨；核不了的部分如实说，请用户预览并反馈。
+**Result adoption**: record "adoption decision + problem feedback + end state". A successful tool return does not mean acceptance passed: reading an image must verify identity, count, required views, clothing and objects, and readable text. A file path, a player, the existence of a file or one still frame proves nothing about having watched the whole film or heard the audio track; state honestly what you cannot check and ask the user to preview and give feedback.
 
-**执行前再读一次现场**：用户回复授权之后、真正执行之前，再读一次画布与配置，比对授权的那六项。仍匹配就执行；对不上的重新展示差异、重新确认。不拿"已确认"去执行界面后来被改过的配置。
+**Read the scene once more before executing**: after the user replies with authorization and before actually executing, read the canvas and configuration again and compare the six authorized items. Execute if they still match; if not, show the differences again and reconfirm. Do not use "already confirmed" to execute a configuration that was later changed in the UI.
 
-**确认绑快照，不绑可变正文**：提交审阅时保存这一版的独立快照并展示这一版；等待期间正文被改，原确认仍只对应提交的那一版，列明差异。原稿没有快照的，标"版本依据待核实"，不拿当前文件冒充旧版。
+**Bind confirmation to a snapshot, not to mutable body text**: when submitting for review, save an independent snapshot of that version and show that version; if the body changes while waiting, the original confirmation still applies only to the submitted version, and list the differences. If the original has no snapshot, mark "version basis to be verified" and do not pass the current file off as the old version.
 
-生成失败后不查原因直接重试，是最贵的错误——它会重复消耗算力。先判断错在哪一层（身份、光学、光、动作、空间、表演、声音），再决定改词、改参考还是改参数。
+Retrying after a failed generation without checking the cause is the most expensive mistake — it consumes compute twice. First decide which layer is wrong (identity, optics, light, action, space, performance, sound), then decide whether to change words, references or parameters.
 
-## 四、提示词是版本化文件
+## 4. A prompt is a versioned file
 
-一条提示词是一份文件，不是一次即兴。工作稿分四段，只有最后一段进生成：
+One prompt is one file, not an improvisation. The working draft has four sections, and only the last goes into generation:
 
-| 段 | 写什么 |
+| Section | What goes in it |
 |---|---|
-| 元数据 | 这一镜要什么、模型与参考模式、平台外置项（时长、画幅、参考模式，不进正文）、版本号 |
-| 失败记录 | 一行一条："v2 问题 1：症状。改法：确切改了什么。" |
-| 补丁日志 | 每条以块名开头："激活参考：改成只控脸 + 完整外观"；结尾写"其余各块逐字未改" |
-| 定稿 | 只留能直接粘贴的那一段 |
+| Metadata | What this shot needs, model and reference mode, platform-level items (duration, aspect ratio, reference mode — not in the body), version number |
+| Failure log | One line per item: "v2 issue 1: symptom. Fix: exactly what changed." |
+| Patch log | Each entry starts with the block name: "Active references: changed to control only the face + full appearance"; end with "all other blocks unchanged word for word" |
+| Final | Only the passage that can be pasted directly |
 
-- **一次只改一行**：下一版除了被点名的块，与上一版逐字相同；改完答得出"改前是什么、改后是什么"。
-- 批注和失败记录绝不混进定稿段——模型会把编辑意见当画面描述。
-- 整体重写是另一种失败：会把已经起作用的部分一起丢掉。
+- **Change one line at a time**: the next version is word-for-word identical to the previous one except the named block; afterwards you can answer "what it was before and what it is after".
+- Comments and failure logs never mix into the final section — the model treats editing notes as picture description.
+- A full rewrite is another kind of failure: it throws away the parts that were already working.
 
-**一镜一行的版本日志**：版本号、改了什么、判定（过 / 不过，不写评语）。从上一版定稿加一行改动，能还原任意一个"过"的版本。只存最新版就回不去；日志只写在聊天里，换个人接手就断。日志里标明这一轮是"同词重抽"还是"改写"，两者分开数。
+**A one-line-per-shot version log**: version number, what changed, verdict (pass / fail, without commentary). Adding one line of change to the previous final version can restore any "pass" version. Storing only the latest version means no way back; a log kept only in chat breaks when someone else takes over. Mark in the log whether this round was a "reroll with the same words" or a "rewrite", and count the two separately.
 
-## 五、台账与交付
+## 5. Ledger and delivery
 
-跨轮制作用一个简洁的状态文件加一个画布总览节点，记事实与索引；专业正文仍在各自节点，不复制进台账。优先沿用项目已有的台账。只有存在实际成果时才加记录，不预建空表。
+For production across turns, use a concise status file plus a canvas overview node to record facts and indexes; the substantive content stays in its own nodes and is not copied into the ledger. Prefer an existing project ledger. Add records only when real results exist; do not pre-build empty tables.
 
-| 表 | 字段 | 什么时候记 |
+| Table | Fields | When to record |
 |---|---|---|
-| 成果 | 标识、用途/场次、版本、画布/节点、正文或媒体路径、采用的固定版本、输入依赖、状态与确认依据 | 任何交付物产生后 |
-| 生成尝试 | 尝试标识、资产/片段与节点、提示词快照、模型与完整参数、参考文件及顺序与用途、授权范围与剩余次数、返回与实际文件 | 每次生成前后 |
-| 片段采用 | 片段与剧情范围、所用生成尝试、采用决定与拟用区间、实际结束状态、已检查/未检查项、后续依赖 | 每次决定采用时 |
-| 交付 | 实际交付文件与索引、已生成/已采用/已合成/已归集的范围、缺项与继续所需输入 | 报完成或交付时 |
+| Deliverable | Identifier, use/scene, version, canvas/node, body or media path, adopted fixed version, input dependencies, state and basis for confirmation | After any deliverable is produced |
+| Generation attempt | Attempt identifier, asset/segment and node, prompt snapshot, model and full parameters, reference files with order and purpose, authorized scope and remaining runs, return value and actual file | Before and after every generation |
+| Segment adoption | Segment and plot range, generation attempt used, adoption decision and intended interval, actual end state, checked/unchecked items, downstream dependencies | Every time adoption is decided |
+| Delivery | Actually delivered files and index, scope generated/adopted/composited/collected, missing items and inputs needed to continue | When reporting completion or delivering |
 
-声称存在的路径必须来自真实的读取、写入或节点返回。本地尝试标识只是记录，不能当成宿主没返回的任务 ID。
+A path you claim exists must come from a real read, write or node return. A local attempt identifier is only a record and must not be treated as a task ID the host never returned.
 
-**交付时分清四种状态**：已生成的片段、用户采用的片段、已合成的成片、已归集的副本。没有合成或导出工具时，如实交付现有成果和缺项，不说"已完成成片"。生成状态显示"进行中"只表示已开始，不能宣称完成；这一轮等不完，按"一轮一结"说清现状和接入口。
+**At delivery, distinguish four states**: segments generated, segments the user adopted, the composited film, and collected copies. Without a compositing or export tool, deliver the existing results and gaps honestly and do not say "the film is finished". A generation status showing "in progress" means only that it has started; you cannot claim completion. If it cannot finish within this turn, close out the turn with a clear statement of the current state and the point of continuation.
 
-多版本交付（主片、切片、竖版、无声版）逐版验收，每版单独成片、单独记录。
+Deliver multiple versions (main cut, clips, vertical, silent) one by one, each accepted, completed and recorded separately.

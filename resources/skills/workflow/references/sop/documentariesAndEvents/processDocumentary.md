@@ -1,133 +1,133 @@
-# 过程纪录
+# Process documentary
 
-交付**一件东西从 A 状态变到 B 状态，中间有可见的步骤**：造、修、装、拆、上色、施工、布展、幕后。唯一的标准：观众能在画面里看见"变了"。没有变化的步骤直接合并。它记录过程，不教人复现。
+Deliver **one thing changing from state A to state B, with visible steps in between**: building, repairing, installing, dismantling, painting, construction, exhibition setup, behind the scenes. There is only one standard: the audience can see "it changed" on screen. Merge any step where nothing changes. It records a process; it does not teach people to reproduce it.
 
-## 一、适用 / 不适用
+## 1. When it applies / when it does not
 
-- 适用：有明确 A、B 两个状态，中间步骤能拍到、每一步变化能在画面上验证的过程；30–90 秒快版或 3–8 分钟完整版。
-- 不适用：讲一个人 → `personalDocumentary.md`；只讲卖点 → `ecommerceAds/productVideo.md`；没有可拍过程的纯概念 → `educationalVideos/scienceExplainer.md`；要人照着做 → `educationalVideos/skillTutorial.md`；做菜过程 → `foodAndLifestyle/cookingVideo.md`。
-- **前提：A 状态与 B 状态各要一张实物图。** 没有终点图不开工——终点不清，步骤就没有判据。
+- Applies: a clear state A and state B, with in-between steps that can be filmed and each change verifiable on screen; a 30–90 second fast version or a 3–8 minute full version.
+- Does not apply: telling one person's story → `personalDocumentary.md`; only selling points → `ecommerceAds/productVideo.md`; a pure concept with no filmable process → `educationalVideos/scienceExplainer.md`; people need to follow along → `educationalVideos/skillTutorial.md`; cooking → `foodAndLifestyle/cookingVideo.md`.
+- **Precondition: state A and state B each need a real-object photo.** Do not start without the end-state photo — if the end is unclear, the steps have no criterion.
 
-## 二、开工必问
+## 2. Must-ask questions before starting
 
-一次一个，每个给两个具体选项。
+One at a time, each with two concrete options.
 
-1. **起点是什么样，终点是什么样？** 各给一张照片或一句话。
-2. **中间有几步？哪一步最容易翻车？**——难点决定时间分配。
-3. **能拍到"手"和"工具"吗，还是只能拍到成品？**——只能拍成品，改做商品视频或不拍。
-4. **有没有延时条件？** "固定机位、稳定光、能拍够时长，三样齐吗？"
-5. **品牌和价格露出到什么程度？** "全遮、露 logo，还是必须念出型号？"
+1. **What does the start look like and what does the end look like?** Give one photo or one sentence each.
+2. **How many steps are in between, and which is most likely to go wrong?** — The hard part sets the time allocation.
+3. **Can you film "hands" and "tools", or only the finished product?** — If only the finished product, switch to a product video or do not film it.
+4. **Is there a setup for time-lapse?** "Fixed camera position, stable light, and enough time to shoot: are all three in place?"
+5. **How much brand and price exposure?** "Fully hidden, logo visible, or must the model number be said aloud?"
 
-"你看着办"就落：拍 3–8 分钟完整版再剪 60 秒快版、固定机位延时 + 手持特写、品牌全遮、危险步骤加防护与提示卡，说明可推翻。
+If the answer is "you decide", settle on: shoot a 3–8 minute full version and then cut a 60-second fast version, fixed-camera time-lapse + handheld close-ups, brand fully hidden, protective gear and warning cards on hazardous steps, and state that these can be overruled.
 
-## 三、规格
+## 3. Specifications
 
-| 项 | 出发值 | 备注 |
+| Item | Starting value | Note |
 |---|---|---|
-| 快版 | 30–90 秒 | 前 3 秒必须是终点；只留 3–5 个关键变化 |
-| 完整版 | 3–8 分钟 | 超过 8 分钟按工序拆上下集，不靠加速硬塞 |
-| 声音 | 现场声为主（工具、材料、环境），解说克制 | 工具声与材料声分层 |
-| 字幕 | 每步一行：做什么 + 耗时 | 耗时是实测值 |
-| 安全 | 护具（口罩、护目镜、手套）与危险动作提示卡 | 电、切割、高空、粉尘、化学品各有对应防护；不用生成画面替代真实过程 |
+| Fast version | 30–90 s | The first 3 seconds must be the end point; keep only 3–5 key changes |
+| Full version | 3–8 min | Beyond 8 minutes, split into two parts by process step; do not force it in with speed-ups |
+| Sound | Mainly on-location sound (tools, materials, ambience), narration restrained | Layer tool sounds and material sounds |
+| Subtitles | One line per step: what is done + time taken | Time taken is a measured value |
+| Safety | Protective gear (mask, goggles, gloves) and warning cards for hazardous actions | Electricity, cutting, heights, dust and chemicals each have their own protection; do not replace the real process with generated images |
 
-## 四、结构
+## 4. Structure
 
-3 分钟完整版：
+3-minute full version:
 
-| 段落 | 时长 | 占比 | 画面要交代什么 |
+| Section | Duration | Share | What the picture must establish |
 |---|---|---|---|
-| 结果前置 | 0–9 秒 | 0–5% | 先给终点：成品转一圈或一个关键特写 |
-| 起点 | 9–27 秒 | 5–15% | 原材料、空场地、未拆的箱；防护装备穿戴入画 |
-| 步骤 | 27–108 秒 | 15–60% | 按步分段，每步一个"变化证据"：切开了、装上了、变平了 |
-| 难点 | 108–135 秒 | 60–75% | 最容易翻车的那一步，给足时间，允许失败一次 |
-| 对照 | 135–171 秒 | 75–95% | 同机位、同光、同构图下 A 与 B 并置 |
-| 收尾 | 171–180 秒 | 95–100% | 一句"所以呢"：现在能干什么，或一共花了多久 |
+| Result first | 0–9 s | 0–5% | Give the end point first: the finished piece turned a full circle or one key close-up |
+| Start point | 9–27 s | 5–15% | Raw material, empty site, unopened boxes; protective gear being put on in frame |
+| Steps | 27–108 s | 15–60% | Sectioned by step, one piece of "change evidence" per step: cut open, fitted, flattened |
+| Hard part | 108–135 s | 60–75% | The step most likely to go wrong, given enough time, allowed to fail once |
+| Comparison | 135–171 s | 75–95% | A and B side by side at the same camera position, light and composition |
+| Close | 171–180 s | 95–100% | One "so what": what it can do now, or how long it took in total |
 
-安全提示的三个位置：起点段防护装备与作业许可入画；第一次出现危险动作前 1.5–3 秒插提示卡；难点段若含危险动作，再上一次角标提示，不遮操作区。
+Three places for safety cues: protective gear and the work permit appear on camera in the start section; insert a warning card 1.5–3 seconds before the first hazardous action; if the hard part contains hazardous actions, add a corner-logo warning again without covering the work area.
 
-三条硬约束：颗粒度按"能不能看见变化"定，不按工序表定；难点必须留；对照镜头同机位同光同构图。
+Three hard constraints: granularity follows "can you see the change", not the process sheet; the hard part must stay; comparison shots use the same camera position, light and composition.
 
-## 五、资产清单
+## 5. Asset list
 
-| 资产 | 要不要 | 做板 | 说明 |
+| Asset | Needed | Board | Note |
 |---|---|---|---|
-| 物件本体 | 必须 | 前后状态（变体写法） | 同一件东西的两个状态，不是两件东西 |
-| 工作台与空间 | 必须 | 主视图 | 交代固定机位在哪、光从哪来 |
-| 工具 | 必须 | 只收反复出现的 | |
-| 手部 | 出镜就要 | 同一双手、同一副手套 | 前后不穿帮 |
-| 延时素材 | 有条件就要 | — | 固定机位、固定光 |
-| 防护装备 | 有危险步骤就要 | 道具板 | 与作业许可一起拍进起点段 |
+| The object itself | Required | Before and after states (variant method) | Two states of the same thing, not two things |
+| Workbench and space | Required | Main view | Establishes where the fixed camera is and where the light comes from |
+| Tools | Required | Collect only those that recur | |
+| Hands | Needed if they appear on camera | The same pair of hands, the same pair of gloves | No continuity break between before and after |
+| Time-lapse footage | Needed when conditions allow | — | Fixed camera position, fixed light |
+| Protective gear | Needed when there are hazardous steps | Prop board | Shot in the start section together with the work permit |
 
-真实过程一律实拍。生成只补拍不到的角度：微距、剖面、内部结构、原理动画，并标"示意"。
+The real process is always live action. Generation only fills angles that cannot be filmed: macro, cross-section, internal structure, principle animation, marked as "illustrative" (示意).
 
-## 六、方法论调用
+## 6. Method references
 
-以下文件都在 `references/methods/`。
+The following files are all in `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How it is used for this category |
 |---|---|---|
-| S1 | [脚本与口播](../../methods/scriptsAndNarration.md) 一、二、五 | 按步骤排，不按时间排：每步一行写"这一步变化了什么"，危险步骤单独标出；建事实单（实测耗时、材料型号、参数） |
-| S2–S3 | [资产设计](../../methods/assetDesign.md) 一、七；[结构规则/资产](../../methods/formatRules/assets.md) 五、六 | 前后状态用变体写法，参考指向基础图 |
-| S4 | [分段与装配](../../methods/segmentationAndAssembly.md) 七；[镜头设计](../../methods/shotDesign.md) 七；[表演与动作](../../methods/actingAndMovement.md) 十、十一 | 只写补拍镜；一条一个微事件；物理块写材质怎么响应工具；切法用插入切与匹配切（同位置跨时间） |
-| S5 | [画布与交付](../../methods/canvasAndDelivery.md) 三 | 双轨：固定机位全程延时 + 手持特写抓关键动作 |
-| S6 | [声音](../../methods/sound.md) 二、三 | 工具声、材料声逐段贴；切割、拧紧、贴合、落位单独补录；音乐不盖现场声 |
+| S1 | [Script and narration](../../methods/scriptsAndNarration.md) 1, 2, 5 | Order by step, not by time: one line per step stating "what changed in this step", with hazardous steps marked separately; build a fact sheet (measured time, material model, parameters) |
+| S2–S3 | [Asset design](../../methods/assetDesign.md) 1, 7; [Structure rules/assets](../../methods/formatRules/assets.md) 5, 6 | Write before and after as variants, with references pointing to the base image |
+| S4 | [Segmentation and assembly](../../methods/segmentationAndAssembly.md) 7; [Shot design](../../methods/shotDesign.md) 7; [Performance and movement](../../methods/actingAndMovement.md) 10, 11 | Write only pickup shots; one micro-event per clip; the physics block states how the material responds to the tool; use insert cuts and match cuts (same position across time) |
+| S5 | [Canvas and delivery](../../methods/canvasAndDelivery.md) 3 | Two tracks: fixed-camera time-lapse of the whole process + handheld close-ups catching key actions |
+| S6 | [Sound](../../methods/sound.md) 2, 3 | Attach tool and material sounds section by section; record cutting, tightening, fitting and seating separately; music does not cover on-location sound |
 
-本类目用不上：故事与剧作、表演与动作的表演部分。
+Not used for this category: story and screenwriting; the performance part of performance and movement.
 
-## 七、制作流程
+## 7. Production flow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 要 A、B 两张实物图；事实单落纸 | 规格 + 事实单 |
-| S1 | 步骤表 | 步骤表 |
-| S2 | 盘物件、工具、手部、延时素材、防护装备 | 素材表 |
-| S3 | 物件前后板、工作台主视图（仅当要补拍时） | 已采用资产 |
-| S4 | 补拍镜提示词（可空） | 补镜清单 |
-| S5 | 实拍延时 + 特写为主线，补拍叠入 | 粗剪 |
-| S6 | 现场声、字幕、加速与慢放交替 | 混音版 |
-| S7 | 快版与完整版分别验收；安全提示与防护镜头复核 | 两版成片 |
+| S0 | Ask for real-object photos of A and B; put the fact sheet on paper | Specifications + fact sheet |
+| S1 | Step table | Step table |
+| S2 | Inventory objects, tools, hands, time-lapse footage and protective gear | Asset table |
+| S3 | Object before/after boards, workbench main view (only when pickups are needed) | Adopted assets |
+| S4 | Pickup shot prompts (may be empty) | Pickup list |
+| S5 | Time-lapse and close-ups as the main line, with pickups layered in | Rough cut |
+| S6 | On-location sound, subtitles, alternating speed-ups and slow motion | Mixed version |
+| S7 | Accept the fast and full versions separately; review safety cues and protective-gear shots | Two finished versions |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 前 3 秒看见终点（两版都要）
-- [ ] 每一步都有可见变化
-- [ ] 前后对照同机位、同光、同构图
-- [ ] 手部、工具、服装前后一致
-- [ ] 步骤字幕与画面同步，耗时是实测值
-- [ ] 难点段保留了失败或返工
-- [ ] 防护装备在起点段入画；首次危险动作前有提示卡
-- [ ] 没有用生成画面替代真实过程
+- [ ] The end point is visible in the first 3 seconds (both versions)
+- [ ] Every step has a visible change
+- [ ] The before/after comparison uses the same camera position, light and composition
+- [ ] Hands, tools and clothing are consistent before and after
+- [ ] Step subtitles are in sync with the picture and the times are measured
+- [ ] The hard part keeps a failure or a redo
+- [ ] Protective gear appears in the start section; a warning card appears before the first hazardous action
+- [ ] No generated image replaces the real process
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 步骤平铺，没有重点 | 按工序表剪 | 找出最容易翻车的一步给足时长，其余压缩 |
-| 全程固定机位，像监控 | 只有延时 | 每步补一个手持特写，插入切 |
-| 前后对照机位不一致 | 没提前锁机位 | 重拍对照，或改用"同一位置摇过去" |
-| 只有环境声，没有工具声 | 没单独收声 | 补录关键声音 |
-| 结尾没有"所以呢" | 停在成品转圈 | 加一句用途或总耗时 |
-| 加速掩盖了步骤 | 关键步骤也加速 | 关键步骤常速，只压缩等待与重复 |
-| 延时段画面忽明忽暗 | 窗外自然光在变 | 延时用固定人工光，拉上窗帘 |
-| 成品和起点不像同一件东西 | 换了角度和背景 | 起点、终点同机位、同背景各拍一张 |
+| Steps laid out flat with no focus | Cut to the process sheet | Find the step most likely to go wrong, give it enough time and compress the rest |
+| Fixed camera the whole time, like CCTV | Only time-lapse | Add one handheld close-up per step, as an insert cut |
+| The before/after comparison has mismatched camera positions | The camera position was not locked in advance | Reshoot the comparison, or use "pan across the same position" instead |
+| Only ambience, no tool sound | No separate sound recording | Record the key sounds separately |
+| The ending has no "so what" | It stops on the finished piece turning | Add one line on its use or the total time |
+| The speed-up hides the steps | Key steps were sped up too | Keep key steps at normal speed and compress only waiting and repetition |
+| The time-lapse flickers between bright and dark | Daylight through the window is changing | Use fixed artificial light for time-lapse and close the curtains |
+| The finished piece does not look like the same thing as the start | The angle and background changed | Shoot the start and end at the same camera position and background |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写；耗时是实测示意。
+The example demonstrates usage only and is not a template; project content is written as it actually is; times are illustrative measurements.
 
-- 需求："我在翻新一把奶奶留下的老藤椅，想拍成视频。"
-- 落值：A 状态是藤面破洞、木框脱漆；B 状态是新藤面、上好清漆；3 分钟完整版 + 60 秒快版；固定机位延时 + 手持特写；无品牌露出。
-- 一句话：观众每一段都能看见"变了"——藤拆掉了、框变亮了、藤编回去了。
+- Request: "I'm restoring an old rattan chair my grandmother left me and want to make a video of it."
+- Settled values: state A is a torn rattan seat and peeling varnish on the frame; state B is a new rattan seat with fresh clear varnish; a 3-minute full version + a 60-second fast version; fixed-camera time-lapse + handheld close-ups; no brand exposure.
+- One sentence: in every section the audience can see "it changed" — the rattan came off, the frame brightened, the rattan was woven back.
 
-步骤表（S1 的产物）：
+Step table (S1 output):
 
-| 步 | 这一步变了什么 | 实测耗时 | 镜头 | 危险 |
+| Step | What changed in this step | Measured time | Shots | Hazard |
 |---|---|---|---|---|
-| 1 拆旧藤 | 破藤面变成光秃的木框 | 40 分钟 | 延时压到 6 秒 + 剪刀特写 | 剪刀 |
-| 2 打磨上漆 | 发灰的框变成发亮的木色 | 3 小时 | 打磨一次就剪，上漆给足 | 粉尘：口罩、护目镜；上漆：开窗通风 |
-| 3 编藤 | 一根根藤从框边织满整个座面 | 6 小时 | 延时 + 手部特写 | — |
-| 4 收口 | 最后一圈压边，藤面绷紧 | 30 分钟 | 难点，给足时间，含一次收松重来 | — |
+| 1 Remove the old rattan | The torn seat becomes a bare wooden frame | 40 min | Time-lapse compressed to 6 s + close-up of scissors | Scissors |
+| 2 Sand and varnish | The grey frame becomes a bright wood tone | 3 h | Cut after one sanding pass; give varnishing enough time | Dust: mask, goggles; varnishing: open the windows for ventilation |
+| 3 Weave the rattan | Strand by strand, the rattan fills the whole seat from the frame edge | 6 h | Time-lapse + hand close-ups | — |
+| 4 Close the edge | The final round presses the edge down and the seat tightens | 30 min | Hard part, given enough time, including one loose finish that is redone | — |
 
-结构落地：0–9 秒新藤椅转一圈；9–27 秒破椅 + 戴上口罩护目镜入画，字幕"打磨前戴好防护"；27–108 秒步骤 1–3；108–135 秒收口，第一次收松了重来；135–171 秒同机位旧椅与新椅并置；171–180 秒"一共 10 个小时，奶奶坐了 30 年的椅子"。
+Structure applied: 0–9 s the new chair turns a full circle; 9–27 s the broken chair + putting on mask and goggles on camera, subtitle "put on protection before sanding"; 27–108 s steps 1–3; 108–135 s closing the edge, the first attempt comes loose and is redone; 135–171 s old and new chair side by side at the same camera position; 171–180 s "ten hours in total, for a chair my grandmother sat in for 30 years".
 
-最容易错的一处：打磨三小时全放。打磨没有可见变化就剪成一次，留给上漆那一下变亮。
+The most common mistake: showing all three hours of sanding. If sanding has no visible change, cut it to one pass and leave the time for the moment the varnish brightens.

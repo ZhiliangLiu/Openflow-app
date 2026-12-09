@@ -1,42 +1,42 @@
-# 逐集剧本
+# Per-episode script
 
-本阶段逐集编写可制作的剧本；所有集的正式剧本统一保存在剧本总画布。
+This stage writes a producible script episode by episode; the official scripts of all episodes are kept together in the main script canvas.
 
-## 输入
+## Inputs
 
-- 已确认的项目配置、故事骨架、分集大纲和改编策略。
-- 当前集对应原文与事件，以及上一集已确认剧本和结尾角色状态。
-- 本次明确要处理的集号；已有本集剧本、用户修改意见和确认记录。
+- The confirmed project configuration, story skeleton, episode outline and adaptation strategy.
+- The source text and events corresponding to the current episode, plus the previous episode's confirmed script and the characters' state at its end.
+- The episode number explicitly to be handled this time; any existing script for this episode, the user's revision notes and confirmation records.
 
-## 执行前必读
+## Required reading before starting
 
-- 必须读取 [编剧方法](knowledge/scriptCraft.md) 的“单集情绪、动作与台词”“可直接填写的成果模板”“审核方法与问题分级”，并回读本集已经采用的信息差/反转决定。
-- 必须读取 [叙事类型](knowledge/narrativeGenres.md) 的通用规则和本集使用的主/辅助类型。将其节拍、表演、信息释放、声音与禁忌转为实际场景，不能只写“采用某类型风格”。
+- You must read "Single-episode emotion, action and dialogue", "Result templates you can fill in directly" and "Review method and problem grading" in [Screenwriting method](knowledge/scriptCraft.md), and re-read the information-gap/reversal decisions already adopted for this episode.
+- You must read the general rules in [Narrative genres](knowledge/narrativeGenres.md) and the primary/secondary type used by this episode. Turn its beats, performance, information release, sound and taboos into actual scenes; do not merely write "uses the style of a certain type".
 
-## 执行方法
+## Execution method
 
-1. 按 [画布操作](canvasOperations.md) 回读输入和当前进度，定位尚需编写或修改的指定集。
-2. 每次聚焦一集，提取其来源、戏剧功能、场景核心、删减决定及结束点；终集按已确认结局收束，不硬造下一集钩子。
-3. 衔接上一集的时间、地点、角色关系、外观和关键道具状态；不把所有已完成剧本重新生成。
-4. 组织具体场景，让动作、对白和场景变化推动剧情；心理描写转成可表现的行为或必要 OS/VO。
-5. 写明场号、地点、时间/内外景、本场人物、动作与表情、台词、必要声音和转场。
-6. 按配置估算时长；约 150 字/分钟仅用作对白参考，动作和停顿另行计入，不能把字数换算当实测。
-7. 检查本集新信息、冲突变化及结尾期待；镜头技术设计留给后续导演与分镜阶段。
-8. 修改本集时只更新指定内容，并复核与上一集、下一集大纲的衔接。
-9. 行动场明确目标/阻碍/选择/结果；日常、过渡和留白场记录关系、时间、信息或情绪的实际作用，不强造阻碍与选择。选择情绪表达通道并写出可演动作，检查台词表面话与真实意图、谁知道什么、何时释放信息，保留有类型功能的沉默和日常。
+1. Following [Canvas operations](canvasOperations.md), read back the inputs and current progress and locate the specified episode that still needs writing or revision.
+2. Focus on one episode at a time: extract its source, dramatic function, scene core, cut decisions and ending point; the final episode closes on the confirmed ending and does not force a hook for a next episode.
+3. Connect to the previous episode's time, place, character relationships, appearance and key prop states; do not regenerate every completed script.
+4. Organise concrete scenes so that action, dialogue and scene changes drive the plot; turn psychological description into performable behaviour or necessary OS/VO.
+5. State the scene number, location, time/interior-exterior, characters in the scene, action and expression, dialogue, necessary sound and transitions.
+6. Estimate duration from the configuration; roughly 150 characters per minute is only a reference for dialogue, while action and pauses count separately, and never treat a character-count conversion as a measurement.
+7. Check this episode's new information, changes in conflict and end-of-episode expectation; leave shot-level technical design to the later director and storyboard stages.
+8. When revising this episode, update only the specified content and recheck continuity with the previous episode and the next episode's outline.
+9. For action scenes, state the goal/obstacle/choice/result clearly; for everyday, transitional and silent scenes, record the actual function of the relationship, time, information or emotion, and do not force obstacles and choices. Choose the channel for emotional expression and write performable action, check the literal words of dialogue against the real intent, who knows what, and when information is released, and keep silences and everyday moments that serve the genre.
 
-## 写入剧本画布
+## Writing to the script canvas
 
-默认位置为工作区 `画布/剧本.json`；每集一个清晰可定位的正式剧本节点。
+The default location is `画布/剧本.json` in the workspace; one clearly locatable official script node per episode.
 
-- 节点标题建议为“第001集剧本｜集标题”，正文标题保留作品名、集号和集标题。
-- 同一集已有节点时原位修改；不得把“修订版”“定稿”当作新的一集重复创建。
-- 已确认的剧本节点作为该集制作来源；后续 `画布/分集/第001集.json` 记录其真实来源定位。
-- 本阶段不把正式剧本搬到单集画布，也不为每集创建新的资产库。
-- 在同画布“第001集创作决策”文本节点保存本集类型节拍、逐场情绪/信息变化、伏笔兑现、关系距离/权力变化、关键声音及估时依据；引用既有决策，不把分析和模型参数夹进剧本正文。
-- 正式剧本把上述决定兑现为动作、对白、沉默、必要声音和转场；后续单集导演方案读取创作决策再设计镜头，不能只凭类型标签重编剧情。
+- A node title such as "第001集剧本｜集标题" (EP001 script | episode title) is recommended, and the body heading keeps the work title, episode number and episode title.
+- If a node for the same episode already exists, revise it in place; never create a "revised version" or "final version" as a duplicate new episode.
+- A confirmed script node is the production source for that episode; the later `画布/分集/第001集.json` records its real source location.
+- This stage does not move the official script to a per-episode canvas, nor create a new asset library for each episode.
+- Save this episode's type beats, per-scene emotional/information changes, foreshadowing payoffs, relationship distance/power changes, key sounds and the basis for the time estimate in the "第001集创作决策" (EP001 creative decisions) text node on the same canvas; refer to existing decisions, and do not wedge analysis and model parameters into the script body.
+- The official script pays those decisions off as action, dialogue, silence, necessary sound and transitions; the later single-episode director's plan reads the creative decisions before designing shots and must not re-edit the plot from the genre label alone.
 
-剧本正文最少包含：
+The script body contains at minimum:
 
 ```text
 作品名 EP001：集标题
@@ -50,18 +50,18 @@ OS/VO：必要的内心独白或画外音
 转场与下一场；本集结束点
 ```
 
-## 质量门与确认
+## Quality gate and confirmation
 
-- 当前集与已确认大纲和策略一致；无擅自增加、漏掉或重写其他集。
-- 场号、人物、时间地点明确；动作可表现；台词保持角色口吻；无无依据的剧情跳转。
-- 预计时长符合目标；人物、道具和上下集状态连续；必要转场和声音没有遗漏。
-- 用已读类型的具体检查点核对正文：例如喜剧是否有铺垫/包袱/反应，悬疑线索是否可回溯，温情是否用行动兑现关心；不能只做通用格式检查。
-- 写入后回读完整正文，检查内容未截断、节点归属正确，再展示本集摘要和问题。
-- 每集成果完成后等待用户明确确认，再推进下一集或下游阶段；已有明确批次授权按其范围执行。
-- 不把完成通知、用户沉默或内部自检通过当作确认。
+- The current episode matches the confirmed outline and strategy; no other episode was added, dropped or rewritten without authorization.
+- Scene numbers, characters, time and place are clear; action is performable; dialogue keeps each character's voice; there are no unsupported plot jumps.
+- The estimated duration meets the target; characters, props and the state across consecutive episodes are continuous; necessary transitions and sound are not missing.
+- Check the body against concrete checkpoints from the type you read: for example, whether a comedy has setup/punchline/reaction, whether a mystery clue can be traced back, whether warmth is delivered through action rather than stated; do not run only a generic format check.
+- After writing, read the complete body back and check that content is not truncated and the node is correctly placed, then show the episode summary and any problems.
+- Wait for the user's explicit confirmation after each episode is done before moving to the next episode or a downstream stage; when a clear batch authorization exists, act within its scope.
+- Do not treat a completion notice, user silence or a passing internal self-check as confirmation.
 
-已确认的剧本可进入 [基础资产清单](baseAssets.md)；其余集按已获授权的范围继续本流程。
+A confirmed script can proceed to [Base asset list](baseAssets.md); the remaining episodes continue this flow within the authorized scope.
 
-## 旧版依据
+## Legacy basis
 
-`data/skills/script_execution_script.md`、`data/skills/script_agent_decision.md`、`src/agents/scriptAgent/index.ts`。
+`data/skills/script_execution_script.md`, `data/skills/script_agent_decision.md`, `src/agents/scriptAgent/index.ts`.

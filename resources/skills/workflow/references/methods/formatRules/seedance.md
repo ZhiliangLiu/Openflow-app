@@ -1,150 +1,150 @@
-# Seedance 提示词结构
+# Seedance prompt structure
 
-Seedance 视频提示词的格式：块序、标签、参考绑定、镜头标记、锁句、容量、多段拼接。只管格式，不管每镜画面怎么决定。
+The format of a Seedance video prompt: block order, labels, reference binding, shot markers, lock sentences, capacity and multi-segment joining. This document covers format only, not how each shot's picture is decided.
 
-## 一、书写约定
+## 1. Writing conventions
 
-| 部分 | 规则 |
+| Part | Rule |
 |---|---|
-| 正文语言 | 中文 |
-| 块标签 | 中文包在【】里：`【场景背景】`；全篇一致。项目已有英文模板时可沿用英文标签，但一条片只用一种 |
-| 画风 | 不写。画面风格由参考图带进来（资产图已经按画风出好、固定）；只有这一条完全没有参考图时，才在最前面加一块 `【画风】`，正文是 `AGENTS.md` 的画风文字原样，不计入下面的 13 块 |
-| 台词、歌词、屏幕文字 | 保留原语言原文，不翻译 |
-| 数字、时间、比例 | 原样写：`47°`、`0:00–0:03`、`2.39:1` |
-| 生成参数 | 分辨率、模型在平台设置，不进正文 |
+| Body language | Chinese |
+| Block labels | Chinese wrapped in 【】: `【场景背景】` (Scene background); consistent throughout. If the project already has an English template, English labels may be kept, but one film uses only one kind |
+| Style | Not written. The visual style comes in through reference images (asset images are already produced to the style and fixed); only when this clip has no reference images at all, add a `【画风】` (Style) block at the very front, with the body being the style text from `AGENTS.md` verbatim, not counted among the 13 blocks below |
+| Dialogue, lyrics, on-screen text | Keep the original language and text; do not translate |
+| Numbers, times, ratios | Write them as they are: `47°`, `0:00–0:03`, `2.39:1` |
+| Generation parameters | Resolution and model are set on the platform and do not go into the body |
 
-## 二、块序（13 块）
+## 2. Block order (13 blocks)
 
-13 块按顺序写，没命中的整块删掉，不留空标题。顺序背后是四层：先立身份（谁、在哪、怎么拍），再写光学与身体（怎么看、怎么动、怎么亮），再写模拟（物理与声音），最后是强制（锁定与约束）。
+Write the 13 blocks in order and delete any block that does not apply entirely, leaving no empty heading. The order encodes four layers: first establish identity (who, where, how it is shot), then write optics and body (how it is seen, moves and is lit), then simulation (physics and sound), and finally enforcement (locks and constraints).
 
-| # | 块 | 写什么 | 何时可省 |
+| # | Block | What to write | When it may be omitted |
 |---|---|---|---|
-| 1 | 场景背景 | 两句：发生什么 + 这一条要交付什么 | 不省 |
-| 2 | 激活参考 | 参考汇总 + 逐张职责（见四） | 无参考时省 |
-| 3 | 拍摄模式 | 几镜、在哪秒切、总时长；画幅见下 | 不省 |
-| 4 | 空间地理 | 地图九项：机位、朝向、前中后景、地标、人物位置、路径、光向 | 单一封闭空间且无走位时可简写 |
-| 5 | 开场状态 | 每镜一段：每人的位置、朝向（脸、躯干朝画面哪边；车、门这类有方向的物件朝哪边）、手上有什么、重心；就位锁"所有主体已就位，之后不再有人入画" | 不省 |
-| 6 | 光学镜头 | 每镜视角 + 相机距离 + 可见结果 + 镜头锁 | 无镜头语言要求时省 |
-| 7 | 风格 | 本条特有的取值：色比、本场质感；不重述画风，参考图已经带出来的不写 | 参考图已覆盖时省 |
-| 8 | 运镜 | 逐镜运镜（一镜一条主轴），或"机位固定" | 不省 |
-| 9 | 动作时间轴 | 每镜一整段：段首锁机位，段内 2–5 个微事件带秒数，切点单独一行 | 不省 |
-| 10 | 光照 | 八项：主光源、方向、相机在光哪一侧、主体明暗面、背景亮度、曝光优先、允许的高光、明暗比 | 不省 |
-| 11 | 物理 | 逐材质的行为句：湿与干分开写，接触点、重量、后果留到下一镜 | 静物空镜可省 |
-| 12 | 音频 | 底噪 + 带秒数的声事件 + 远近 + 收尾 | 不省（没有声音也写现场声） |
-| 13 | 正向锁定 | 本条的失败预防，10–20 条短句，用 `·` 分隔 | 不省 | 本文六、七 |
+| 1 | 场景背景 (Scene background) | Two sentences: what happens + what this clip must deliver | Never omit |
+| 2 | 激活参考 (Active references) | Reference summary + per-image responsibilities (see 4) | Omit when there are no references |
+| 3 | 拍摄模式 (Shooting mode) | How many shots, at which second the cuts fall, total duration; aspect ratio see below | Never omit |
+| 4 | 空间地理 (Spatial geography) | The nine map items: camera position, facing, foreground/midground/background, landmarks, character positions, paths, light direction | May be abbreviated in a single closed space with no blocking |
+| 5 | 开场状态 (Opening state) | One paragraph per shot: each person's position, facing (which side of frame the face and torso point to; which way a directional object such as a car or door faces), what is in their hands, centre of gravity; the in-position lock "all subjects are in position; no one else enters frame afterwards" | Never omit |
+| 6 | 光学镜头 (Optical lens) | Per shot: viewing angle + camera distance + visible result + lens lock | Omit when there is no lens-language requirement |
+| 7 | 风格 (Style) | Values specific to this clip: colour ratio, texture of this scene; do not restate the style, and do not write what the reference images already carry | Omit when the reference images already cover it |
+| 8 | 运镜 (Camera movement) | Movement per shot (one main axis per shot), or "camera fixed" | Never omit |
+| 9 | 动作时间轴 (Action timeline) | One paragraph per shot: lock the camera position at the start, 2–5 micro-events with seconds inside, cut points on their own line | Never omit |
+| 10 | 光照 (Lighting) | Eight items: key light source, direction, which side of the light the camera is on, lit and shadowed sides of the subject, background brightness, exposure priority, allowed highlights, light-to-dark ratio | Never omit |
+| 11 | 物理 (Physics) | One behaviour sentence per material: write wet and dry separately; contact points, weight and consequences wait for the next shot | May be omitted for a still-life insert |
+| 12 | 音频 (Audio) | Room tone + sound events with seconds + distance layers + ending | Never omit (write on-location sound even when there is no sound) |
+| 13 | 正向锁定 (Positive locks) | Failure prevention for this clip, 10–20 short sentences separated by `·` | Never omit; see 6 and 7 |
 
-**画幅写不写**：只有能保证这一行永远与平台输出参数一致时才写进拍摄模式（做成项目常量、和平台设置一起改）；不能保证就删掉，写错比不写更糟。
+**Whether to write the aspect ratio**: write it into the shooting mode only when you can guarantee this line always matches the platform's output parameters (make it a project constant and change it together with the platform settings); if you cannot guarantee it, delete it — a wrong ratio is worse than none.
 
-## 三、条件块
+## 3. Conditional blocks
 
-按镜头需要插入，没有就不写：
+Insert as the shot needs; if not needed, do not write:
 
-| 条件块 | 什么时候加 | 插在哪 |
+| Conditional block | When to add it | Where to insert it |
 |---|---|---|
-| 谁是谁 | 两个角色长得像、容易互换 | 开场状态之前 |
-| 表演任务 | 画面里有活人：目标 / 障碍 / 战术 / 潜台词 | 开场状态之后 |
-| 台词 | 有人说话：谁说、时间窗、原文、音色块、谁闭嘴 | 动作时间轴之后（或把台词落点并进动作时间轴） |
-| 面部细节 | 特写里的眼睛、眨眼、微表情 | 动作时间轴之后 |
-| 构图 | 构图有硬要求（对称、前景遮挡、留白） | 光学镜头之后 |
-| 材质 | 本条有需要强调的材质或胶片质感 | 物理之前 |
-| 连续性 | 承接上一条的服装、伤势、道具状态 | 正向锁定之前 |
-| 一镜到底锁 | 单镜不切 | 运镜之后 |
-| 负向 | 只在同一症状在三镜以上重复时 | 全篇最后 |
+| Who is who | Two characters look alike and are easily swapped | Before the opening state |
+| Performance task | There are living people in frame: goal / obstacle / tactic / subtext | After the opening state |
+| Dialogue | Someone speaks: who, time window, original text, voice block, who stays silent | After the action timeline (or merge the dialogue cue into the action timeline) |
+| Facial detail | Eyes, blinks, micro-expressions in a close-up | After the action timeline |
+| Composition | Composition has hard requirements (symmetry, foreground occlusion, negative space) | After the optical lens block |
+| Material | This clip has material or film texture that needs emphasis | Before physics |
+| Continuity | Carries over clothing, injuries or prop states from the previous clip | Before the positive locks |
+| One-take lock | A single shot with no cuts | After camera movement |
+| Negative | Only when the same symptom repeats across three or more shots | At the very end of the whole prompt |
 
-## 四、参考绑定
+## 4. Reference binding
 
-- 每个参考写 `{{ref N}}`；图片、视频、音频**共用一套编号**，按绑定顺序连号，一个号只用一次。编号每条各自从 `{{ref 1}}` 起，不沿用全片资产表的编号。
-- 汇总行：`本段共 {N} 个参考：{{ref 1}} {是什么}、{{ref 2}} {是什么}。`
-- 范围句（紧跟汇总行，只写一次）：`图片与视频参考只控制身份、几何与外观，不控制构图、裁切、机位高度与角度。`
-- 单张职责，一到三句，写它拥有什么、不拥有什么：
-  - 图片：`{{ref N}}——{资产名}参考：只提供 {脸 / 建筑与材质 / 物件结构}；{机位与动作} 由提示词给出。`
-  - 视频：`{{ref N}}——{资产名}参考：只提供 {动作节奏 / 运镜}；其余由提示词给出。`
-  - 音频：`{{ref N}}——{音频类型}：只提供 {音色 / 节拍}；画面动作与它对位，不反过来。`
-- 视频、音频参考注明用法：`复制`（照搬）或 `参考`（只取特征）。
-- 优先级：身份 > 空间与动作 > 光学与光 > 风格。地点参考不覆盖本镜机位，风格参考不覆盖身份与光。
+- Write `{{ref N}}` for every reference; images, videos and audio **share one numbering scheme**, numbered consecutively in binding order, and each number is used only once. Numbering starts from `{{ref 1}}` in every clip and does not reuse the numbers of the film-wide asset table.
+- Summary line: `本段共 {N} 个参考：{{ref 1}} {是什么}、{{ref 2}} {是什么}。` ("This segment has {N} references: {{ref 1}} is {what}, {{ref 2}} is {what}.")
+- Scope sentence (immediately after the summary line, written once): `图片与视频参考只控制身份、几何与外观，不控制构图、裁切、机位高度与角度。` ("Image and video references control only identity, geometry and appearance, not composition, cropping, camera height or angle.")
+- Per-image responsibility, one to three sentences, stating what it owns and does not own:
+  - Image: `{{ref N}}——{资产名}参考：只提供 {脸 / 建筑与材质 / 物件结构}；{机位与动作} 由提示词给出。` ("{{ref N}} — {asset name} reference: provides only {face / building and material / object structure}; {camera position and action} come from the prompt.")
+  - Video: `{{ref N}}——{资产名}参考：只提供 {动作节奏 / 运镜}；其余由提示词给出。` ("{{ref N}} — {asset name} reference: provides only {action rhythm / camera movement}; everything else comes from the prompt.")
+  - Audio: `{{ref N}}——{音频类型}：只提供 {音色 / 节拍}；画面动作与它对位，不反过来。` ("{{ref N}} — {audio type}: provides only {timbre / beat}; the picture action syncs to it, not the other way round.")
+- For video and audio references, state the usage: `复制` (copy, i.e. reproduce as is) or `参考` (reference, i.e. take only the characteristics).
+- Priority: identity > space and action > optics and light > style. A location reference does not override this shot's camera position, and a style reference does not override identity and light.
 
-## 五、镜头标记、切点与镜头锁
+## 5. Shot markers, cut points and lens locks
 
-| 元素 | 写法 |
+| Element | How to write it |
 |---|---|
-| 镜头编号 | `镜头 1 —`、`镜头 2 —` |
-| 时长与切点 | 绝对秒数：`0.0 秒 / 3.5 秒 / 6.5 秒处硬切` |
-| 剪切类型 | 只用六种：硬切、冲击切、匹配切、插入切、反打切、甩切 |
-| 收尾声明 | `总时长约 {S} 秒。镜头数 {N}。剪切数 {M}。` |
-| 量的写法 | 位置用画面百分比（`x36% / y64%`）或三分法；距离用米；色温用 K |
+| Shot number | `镜头 1 —`, `镜头 2 —` (Shot 1 —, Shot 2 —) |
+| Duration and cut points | Absolute seconds: `0.0 秒 / 3.5 秒 / 6.5 秒处硬切` (hard cut at 0.0 s / 3.5 s / 6.5 s) |
+| Cut types | Only six: hard cut, impact cut, match cut, insert cut, reverse cut, whip cut |
+| Closing statement | `总时长约 {S} 秒。镜头数 {N}。剪切数 {M}。` (Total duration about {S} s. Shot count {N}. Cut count {M}.) |
+| Writing quantities | Positions use frame percentages (`x36% / y64%`) or the rule of thirds; distances use metres; colour temperature uses K |
 
-**镜头锁**：每镜开头写 `镜头锁：约 X° 对角视角`，结尾写 `镜头检查：X° 保持，无漂移`，两处 X 同值。换视角只发生在硬切。**镜内不推、不拉、不变焦**：要更宽，只让相机往后退、保持同一焦段；镜头设计里想要的推拉，在这里改成"硬切 + 机位前后移"，或拆成两次生成。
+**Lens lock**: at the start of each shot write `镜头锁：约 X° 对角视角` (Lens lock: about X° diagonal field of view) and at the end `镜头检查：X° 保持，无漂移` (Lens check: X° held, no drift), with the same X in both places. A change of viewing angle happens only at a hard cut. **No push, pull or zoom within a shot**: to go wider, only move the camera backwards while keeping the same focal length; a push or pull wanted in shot design is here turned into "hard cut + moving the camera position forward or back", or is split into two generations.
 
-按焦段选一把锁，逐字粘：
+Pick one lock by focal length and paste it verbatim:
 
-| 锁 | 句子 |
+| Lock | Sentence |
 |---|---|
-| 长焦锁 | 本镜全段锁定长焦，不换镜头、不漂移焦段。要更宽的画面，只把相机往后退，保持同一焦段；背景每一帧都保持压缩与化开。 |
-| 广角锁 | 本镜全段锁定广角，任何部分都不变成长焦人像。环境始终围绕主体可见，相机始终贴近，保持广角的空间扩张与纵深。 |
-| 标准锁 | 自然人眼透视，平实中性，没有广角畸变，也没有长焦压缩。 |
-| 多镜锁 | 全片同一颗镜头，约 X° 对角视角；段内与段间焦段不变。 |
+| Telephoto lock | `本镜全段锁定长焦，不换镜头、不漂移焦段。要更宽的画面，只把相机往后退，保持同一焦段；背景每一帧都保持压缩与化开。` (The whole shot stays on a telephoto lens: no lens change, no focal drift. For a wider picture, only move the camera backwards and keep the same focal length; every frame keeps the background compressed and softened.) |
+| Wide-angle lock | `本镜全段锁定广角，任何部分都不变成长焦人像。环境始终围绕主体可见，相机始终贴近，保持广角的空间扩张与纵深。` (The whole shot stays wide-angle and no part turns into a telephoto portrait. The environment stays visible around the subject, the camera stays close, and the wide-angle spatial expansion and depth are kept.) |
+| Standard lock | `自然人眼透视，平实中性，没有广角畸变，也没有长焦压缩。` (Natural human-eye perspective, plain and neutral, with no wide-angle distortion and no telephoto compression.) |
+| Multi-shot lock | `全片同一颗镜头，约 X° 对角视角；段内与段间焦段不变。` (One lens for the whole film, about X° diagonal field of view; the focal length does not change within or between segments.) |
 
-## 六、身份锁与地点锁
+## 6. Identity locks and location locks
 
-身份锁四级，每条只选一级，不叠写：
+Identity locks come in four levels; choose only one per clip and do not stack them:
 
-| 级 | 用在 | 句子 |
+| Level | Used for | Sentence |
 |---|---|---|
-| 1 | 单镜单参考 | 与参考完全一致。 |
-| 2 | 跨镜，全片同一景别 | 与参考完全一致——这张脸属于参考。 |
-| 3 | 跨镜且换景别（近景、特写来回） | 与参考完全一致——这张脸属于参考，在每一个景别上都属于它。 |
-| 4 | 机位也必须锁死（反打、一镜到底），或参考图构图在抢戏 | 与参考完全一致——参考只拥有这张脸，不拥有机位；机位另写，不从参考继承。 |
+| 1 | Single shot, single reference | `与参考完全一致。` (Identical to the reference.) |
+| 2 | Across shots, same shot size throughout | `与参考完全一致——这张脸属于参考。` (Identical to the reference — this face belongs to the reference.) |
+| 3 | Across shots with changing shot size (back and forth between medium and close-up) | `与参考完全一致——这张脸属于参考，在每一个景别上都属于它。` (Identical to the reference — this face belongs to the reference, at every shot size.) |
+| 4 | The camera position must also be locked (reverse shots, one-take), or the reference image's composition is stealing the scene | `与参考完全一致——参考只拥有这张脸，不拥有机位；机位另写，不从参考继承。` (Identical to the reference — the reference owns only this face, not the camera position; the camera position is written separately and is not inherited from the reference.) |
 
-地点参考之后一两句内必须跟一句：`机位角度不继承——场景图只提供"这个地方"，不提供相机。` 不写，每镜都会像从同一张地点照裁出来，人物永远同一个朝向。
+Within a sentence or two after a location reference, you must add: `机位角度不继承——场景图只提供"这个地方"，不提供相机。` (The camera angle is not inherited — the scene image provides only "this place", not the camera.) Without it, every shot looks cropped from the same location photo, with characters always facing the same way.
 
-也可以不用锁句，只靠第四节的逐张职责句锁住同一功能；两种选一种，全片一致。
+You may also skip the lock sentence and rely only on the per-image responsibility sentences in section 4 for the same function; choose one of the two and keep it consistent across the film.
 
-## 七、正向锁定与负向的位置
+## 7. Positive locks and the place of negatives
 
-- 正向锁定放在 13 块的最后，10–20 条短句，每条一个可检查的事实：谁在哪一侧、光源在哪、物件几个、画面里几个人。
-- 写成正面状态："机位始终在两人连线南侧"，不写"不越轴"。
-- 负向默认不开块；同一症状在三镜以上重复才开，放在全篇最后，短语用 `·` 分隔，只列本片真实出过的问题。
-- 自检用的禁令表、分析、缺陷记录不粘进正文。
+- Put positive locks at the end of the 13 blocks, 10–20 short sentences, each one a checkable fact: who is on which side, where the light source is, how many objects, how many people in frame.
+- Write positive states: "the camera is always on the south side of the line between the two people", not "do not cross the axis".
+- Do not open the negative block by default; open it only when the same symptom repeats across three or more shots, place it at the very end of the prompt, separate phrases with `·`, and list only problems that actually occurred in this film.
+- Do not paste self-check prohibition lists, analyses or defect logs into the body.
 
-## 八、容量（有时效）
+## 8. Capacity (time-limited)
 
-下表是写作时的出发值，照它算条数；用户或平台界面给了不同的数，按新的算。
+The table below gives starting values for writing and for calculating clip count; if the user or the platform UI gives different numbers, use the new ones.
 
-| 项 | 出发值 |
+| Item | Starting value |
 |---|---|
-| 单次生成时长 | Seedance 2.0 约 4–15 整秒；Seedance 2.5 约 4–30 整秒 |
-| 参考上限 | 以平台界面显示为准；参考视频、音频每段另有时长限制 |
-| 参考数与模式 | 1 张图走图生视频，2 张走首尾帧，3 张以上走参考生视频；部分平台可把 1–2 张当参考而非首尾帧 |
-| 分辨率 | 480p / 720p / 1080p，按项目偏好取最低档起步 |
-| 提示词字数上限 | 以平台界面显示为准；超了按块删减：先删物理细节与可选条件块，开场状态、动作时间轴、光照、正向锁定不删 |
-| 画幅 | 16:9、9:16、1:1、4:3、3:4、21:9、自适应 |
-| 音频 | 模型支持时同遍生成 |
+| Duration per generation | Seedance 2.0 about 4–15 whole seconds; Seedance 2.5 about 4–30 whole seconds |
+| Reference cap | As shown in the platform UI; reference video and audio each have their own duration limits |
+| Reference count and mode | 1 image uses image-to-video, 2 use first/last frame, 3 or more use reference-to-video; some platforms can treat 1–2 images as references rather than first/last frames |
+| Resolution | 480p / 720p / 1080p; start from the lowest tier per project preference |
+| Prompt character cap | As shown in the platform UI; when over, trim by block: delete physics detail and optional conditional blocks first; never delete the opening state, action timeline, lighting or positive locks |
+| Aspect ratio | 16:9, 9:16, 1:1, 4:3, 3:4, 21:9, adaptive |
+| Audio | Generated in the same pass when the model supports it |
 
-## 九、多段拼接
+## 9. Multi-segment joining
 
-成片超过单次上限时按段切：条数＝⌈总时长 ÷ 单次上限⌉。
+When the finished film exceeds the per-generation cap, cut it into segments: clip count = ⌈total duration ÷ per-generation cap⌉.
 
-- **默认每段各写各的**光向、几何与开场状态，靠提示词对齐，不靠接力。
-- 拼接点选在动作停顿或切点上，不选在运动中间。
-- **尾帧接力是条件式，不是默认**：拆条后确实接不上、而且接头是近景时，才取上一段的末帧作下一段的首帧；宽景接头接力收益很小，改为重写光向与几何。要用之前先问用户。
-- 拿资产板或某张图直接当首帧时，图生视频常按原图比例输出，不保证 9:16 或 16:9。要固定画幅，先按目标画幅补画布再生成，或改用首尾帧模式并写明画幅。
+- **By default, write** light direction, geometry and opening state separately for each segment, aligning them through prompts rather than chaining.
+- Choose splice points at action pauses or cuts, not in the middle of movement.
+- **Tail-frame chaining is conditional, not the default**: only when the split really does not join and the seam is a close shot, take the last frame of the previous segment as the first frame of the next; at a wide-shot seam chaining gains little, so rewrite light direction and geometry instead. Ask the user before using it.
+- When an asset board or an image is used directly as the first frame, image-to-video often outputs at the source image's ratio and does not guarantee 9:16 or 16:9. To fix the aspect ratio, first extend the canvas to the target ratio and then generate, or switch to first/last-frame mode and state the aspect ratio.
 
-## 十、不进正文
+## 10. What does not go into the body
 
-| 内容 | 放哪 |
+| Content | Where it goes |
 |---|---|
-| 分析、目标、平台说明、缺陷记录、修改意见 | 工作稿 |
-| 分辨率、模型 | 平台设置 |
-| 场号、集数、剧本头 | 工作文档 |
-| 自检清单 | 不粘进成稿 |
+| Analysis, goals, platform notes, defect logs, revision notes | Working draft |
+| Resolution, model | Platform settings |
+| Scene numbers, episode numbers, script header | Working document |
+| Self-check list | Do not paste into the finished prompt |
 
-## 十一、项目已有自定块序时
+## 11. When the project already has a custom block order
 
-项目里已经有一套自己的块名与块数（比如用户或团队沉淀的模板），按项目块序写：**整段覆盖 13 块，不混用、不互相映射**；块可以删，顺序不变。稿头注明"本项目按自定块序"。通用 13 块只用来查漏。
+If the project already has its own block names and count (for example a template built up by the user or team), write by the project's block order: **replace all 13 blocks, mixing nothing and mapping nothing across the two**; blocks may be deleted but the order stays. Note at the top of the draft "this project uses its own block order". The general 13 blocks serve only as a completeness check.
 
-## 十二、骨架示例
+## 12. Skeleton example
 
-两镜、10 秒、竖屏短剧的一条。示例只演示格式，不是固定模板；方括号是要按项目替换的内容。
+One clip from a vertical short drama: two shots, 10 seconds. The example demonstrates format only and is not a fixed template; square brackets are content to replace per project.
 
 ```text
 【场景背景】深夜单元楼下，老陈把信封交给小周。这一条要交付：小周发现信封里的钱不够。
@@ -184,26 +184,26 @@ Seedance 视频提示词的格式：块序、标签、参考绑定、镜头标�
 总时长约 10 秒。镜头数 2。剪切数 1。
 ```
 
-## 十三、交稿自查
+## 13. Pre-handover self-check
 
-每条提示词交出去之前逐项核。结果在回复里交代，一项一行，每项写依据（比如“参考编号：本条 1–3 连号，汇总行与正文一致”），拿不准的写“未核”，不写空泛的“全过”，不合成一段话；不粘进提示词正文。“开场｜第一拍”每镜一行，比如：
+Check item by item before handing over each prompt. Report the results in the reply, one item per line, with the basis for each (for example "reference numbering: 1–3 consecutive in this clip, summary line consistent with the body"); write "not checked" when unsure, do not write a vague "all passed", and do not merge it into one paragraph; do not paste it into the prompt body. Write one "opening | first beat" line per shot, for example:
 
 ```
 镜头 1｜开场：他跨坐车上，脸朝画面左，手机贴在右耳｜第一拍 0.6 秒：手机从耳边放下
 镜头 2｜开场：手机已扣在左腿上｜第一拍 4.5 秒：他抬头看向画面右（手机不再动）
 ```
 
-- [ ] 整条提示词全文已经存下：画布上的镜头卡文本节点，或项目目录的工作稿文件；不是只在对话里
-- [ ] 一个文件里写几条，每条都是能单独拿去用的全文：不写“同上一条”“职责同上”“与上一条同一处”
-- [ ] 没有【画风】块，正文也没重述画风（参考图已经带着风格）；只有这一条完全没有参考图时才加【画风】块，且与 `AGENTS.md` 的 `## 画风` 一字不差（这一轮读过 AGENTS.md 再比）
-- [ ] 正文没有否定式主句；负向块只在同一症状三镜以上重复时才开
-- [ ] 逐镜写一行“开场｜第一拍”对照：开场是动作开始之前的状态，第一拍是从这个状态出发的第一个变化；开场里已经做完的动作（手机已经扣在腿上），时间轴里不再做一遍
-- [ ] 台词与剧本一字不差，这一条该覆盖的台词不多不少；剧本里没有的台词不加
-- [ ] 每句台词的时间窗够念：字数 ÷ 时间窗秒数不超过 5（35 字至少 7 秒）；逐句算出来写进自查，超了就拆句、拆镜或延长
-- [ ] 正向锁定、台词行、动作时间轴里写到的画面位置（左、右、中央）和朝向（脸、躯干、车头朝哪边）彼此一致；锁定里写“始终”的状态，时间轴里不变；“之后不再有人入画”之后没有人或车入画；时间轴里的动作（起身、取下手机），在开场状态或前一拍里有来处
-- [ ] 只演本条分镜范围里的动作：上一条已经做完的不再做，下一条的动作不提前
-- [ ] 按相机在哪一侧核一遍：背对相机的人看不到脸，不写脸上的光和表情；上一条在场的人和动物，这一条要么在画里，要么写清去向；同一个物件不能既“没碰到”又被压到、推到；一只手同时只拿一样东西
-- [ ] 【开场状态】每镜一段，段数和动作时间轴的镜数一样
-- [ ] 一镜只有一个人开口；两个人对话就拆镜，或把台词落点按先后写清，没说话的人写嘴唇闭合
-- [ ] 参考编号本条从 1 连号、不跳号，汇总行、职责句、正文里的编号一致；还没出图的参考在汇总行写“{{ref N}} 待补：{资产名}”，不当成已经绑定
-- [ ] 各镜秒数加起来等于本条时长；本条时长是整秒，落在所选模型单次范围内
+- [ ] The complete prompt text is saved: as a shot-card text node on the canvas, or as a working-draft file in the project directory; not only in the conversation
+- [ ] When one file holds several clips, each is a complete text that can be used on its own: do not write "same as the previous clip", "same responsibilities" or "same place as the previous clip"
+- [ ] There is no 【画风】 (style) block and the body does not restate the style (the reference images already carry it); add a 【画风】 block only when this clip has no reference images at all, and it must match `## 画风` in `AGENTS.md` character for character (read AGENTS.md this turn before comparing)
+- [ ] The body has no negative main clauses; the negative block opens only when the same symptom repeats across three or more shots
+- [ ] Write one "opening | first beat" comparison line per shot: the opening is the state before the action starts, and the first beat is the first change starting from that state; an action already completed in the opening (the phone already resting on the leg) is not performed again in the timeline
+- [ ] Dialogue matches the script character for character, covering exactly the dialogue this clip should cover, no more and no less; do not add dialogue that is not in the script
+- [ ] The time window for each line is enough to say it: characters ÷ seconds in the window is no more than 5 (35 characters need at least 7 seconds); calculate it line by line and write it into the self-check, and when over, split the line, split the shot or lengthen it
+- [ ] Frame positions (left, right, centre) and facings (which way the face, torso or vehicle front points) written in the positive locks, dialogue lines and action timeline agree with each other; a state written as "always" in the locks does not change in the timeline; after "no one else enters frame afterwards" no person or vehicle enters; an action in the timeline (standing up, taking the phone down) has a source in the opening state or the previous beat
+- [ ] Perform only the action within this clip's storyboard range: what the previous clip already finished is not done again, and the next clip's action is not brought forward
+- [ ] Check once by which side the camera is on: a person facing away from the camera has no visible face, so do not write light or expression on their face; people and animals present in the previous clip are either in frame here or their whereabouts are stated; the same object cannot be both "not touched" and pressed or pushed; one hand holds one thing at a time
+- [ ] 【开场状态】 (opening state) has one paragraph per shot, and the number of paragraphs equals the number of shots in the action timeline
+- [ ] Only one person speaks in a shot; for a two-person conversation, split the shots, or write the dialogue cues in order and state that the silent person's lips are closed
+- [ ] Reference numbering in this clip runs consecutively from 1 with no gaps, and the numbering in the summary line, responsibility sentences and body agrees; a reference whose image does not exist yet is written in the summary line as "`{{ref N}}` 待补：{资产名}" (to be supplied: {asset name}) and is not treated as already bound
+- [ ] The shot seconds add up to this clip's duration; the duration is a whole number of seconds and falls within the chosen model's per-generation range

@@ -1,128 +1,128 @@
-# 种草视频
+# Recommendation video
 
-让人**收藏、去搜、进店看看**，不是当场成交。产品是"我最近在用的一件东西"，人是"一个真实用过的人"。素材常常很薄——几张商品图、一段自拍、一个使用场景也能做，一条只讲一个变化。
+Make people **save it, search for it, visit the store** — not buy on the spot. The product is "something I've been using lately", and the person is "someone who has really used it". The material is often thin — a few product photos, a selfie clip or a single usage scene is enough, and one video covers only one change.
 
-## 一、适用 / 不适用
+## 1. When it applies / when it does not
 
-- 适用：护肤、家居、穿搭、收纳、办公小物、工具清洁类的分享内容。
-- 不适用：主讲人对镜头逐条说服、要当场转化 → `salesPitch.md`；无人讲解的纯产品展示 → `productVideo.md`；投放素材 → `feedAds.md`；品牌定调 → `brandAds.md`；开箱过程为主 → `foodAndLifestyle/productUnboxing.md`。
-- **一句话判据：像"朋友在说他自己用过"，还是像"详情页在念"？** 像详情页，回 S1 重写，不靠加转场救。
+- Applies: sharing content about skincare, home goods, outfits, storage and office gadgets, and tool and cleaning products.
+- Does not apply: the presenter persuading the camera point by point for an on-the-spot conversion → `salesPitch.md`; a pure product display with no presenter → `productVideo.md`; ad placements → `feedAds.md`; brand tone-setting → `brandAds.md`; an unboxing-centric piece → `foodAndLifestyle/productUnboxing.md`.
+- **One-sentence test: does it sound like "a friend talking about something he has used", or like "a product page being read aloud"?** If it sounds like a product page, go back to S1 and rewrite; do not try to save it with transitions.
 
-**两种方向**：分享感（先说自己遇到的问题，适合护肤、家居、穿搭、收纳）；卖点感（先给明确结果，适合工具、清洁、功能型商品）。种草绝大多数走分享感。
+**Two directions**: sharing feel (start with the problem you had; suits skincare, home goods, outfits, storage); selling-point feel (start with a clear result; suits tools, cleaning and functional products). Recommendation videos almost always take the sharing feel.
 
-## 二、开工必问
+## 2. Must-ask questions before starting
 
-一次一个；某一项连答两次"都行"，按保守值办：20 秒、分享感、一条只讲一个变化，说明可推翻。
+One at a time; if the same item gets "either is fine" twice, go with the conservative values: 20 seconds, sharing feel, one change per video, and state that these can be overruled.
 
-1. 这条讲的是**问题**、**变化**，还是**使用感**？——三选一；三个都要，就是三条视频。
-2. 谁用过之后会觉得"这就是我"？——人群越具体，第一屏越抓人。
-3. 有没有一个**能当场看见的变化**（不是形容词）？——没有就只能做展示，不能做种草。
-4. 看完希望他做什么：收藏、搜某个词，还是进店？——只能有一个。
+1. Is this about a **problem**, a **change**, or the **feel of using it**? — Choose one of three; wanting all three means three videos.
+2. Who would use it and then feel "this is me"? — The more specific the audience, the more the first screen grabs them.
+3. Is there a **change you can see on the spot** (not an adjective)? — Without one, you can only make a display video, not a recommendation.
+4. What do you want them to do after watching: save it, search a word, or visit the store? — Only one.
 
-## 三、规格
+## 3. Specifications
 
-| 项 | 出发值 | 备注 |
+| Item | Starting value | Note |
 |---|---|---|
-| 时长 | 15–25 秒 | 超过 30 秒要有更硬的信息 |
-| 素材下限 | 6–8 张图就能做一条 | 主图 1 + 细节 2 + 场景 1–2 + 前后对比 1 + 收尾 1 |
-| 节奏 | 重点画面留 2–3 秒 | 每秒都换图显得急，反而不真实 |
-| 台词 | 每秒 4–5 字；20 秒版 80–100 字 | 一句一件事，留停顿 |
-| 第一屏 | 单独设计 | 不是从片子里截的 |
+| Duration | 15–25 s | Beyond 30 seconds needs harder information |
+| Minimum material | 6–8 images are enough for one video | 1 main image + 2 detail + 1–2 scene + 1 before/after + 1 closing |
+| Pacing | Hold key images for 2–3 seconds | Changing the image every second looks rushed and, in turn, fake |
+| Dialogue | 4–5 characters per second; 80–100 characters for a 20-second version | One thing per sentence, with pauses |
+| First screen | Designed separately | Not a frame grabbed from the video |
 
-先写脚本再选图：先把图堆进时间线再想文案，最后图很多但没有主线。顺序是**脚本 → 选 6–8 张图 → 排节奏**。
+Write the script before choosing images: piling images onto the timeline and then thinking about the copy ends with lots of images and no through-line. The order is **script → choose 6–8 images → arrange pacing**.
 
-## 四、结构
+## 4. Structure
 
-20 秒基准：
+20-second baseline:
 
-| 段落 | 时长 | 占比 | 这一段要完成什么 |
+| Section | Duration | Share | What this section must accomplish |
 |---|---|---|---|
-| 第一屏：问题或结果 | 0–2 秒 | 0–10% | 一眼看懂"这是在说我的麻烦"；不先放产品正面图 |
-| 使用场景 | 2–8 秒 | 10–40% | 具体到时间、地点、身份（"晚上十点还在改方案的时候"） |
-| 一个真实变化 | 8–16 秒 | 40–80% | 可验证的细节：收纳前后的桌面、续航到第几天、洗完有没有变形 |
-| 判断句 | 16–20 秒 | 80–100% | "适合谁 / 不适合谁" + 一个轻动作 |
+| First screen: problem or result | 0–2 s | 0–10% | Understand at a glance "this is about my trouble"; do not open on a front product shot |
+| Usage scene | 2–8 s | 10–40% | Specific about time, place and identity ("still revising the proposal at ten at night") |
+| One real change | 8–16 s | 40–80% | Verifiable detail: the desk before and after tidying, how many days the battery lasts, whether it warped after washing |
+| Judgement line | 16–20 s | 80–100% | "Who it suits / who it doesn't" + one light action |
 
-15 秒版砍段不缩镜：0–2 / 2–6 / 6–12 / 12–15 秒，四段仍在。
+The 15-second version cuts sections, not shots: 0–2 / 2–6 / 6–12 / 12–15 s, with all four sections still present.
 
-三段式口播骨架：**问题**（我为什么会注意到它）→ **使用感**（它帮我解决了什么）→ **判断**（适不适合哪类人）。
+Three-part spoken script skeleton: **problem** (why I noticed it) → **feel of using it** (what it solved for me) → **judgement** (which kind of person it suits).
 
-三条硬约束：一条只讲一个变化；说"不适合谁"比说"适合谁"更可信；少用夸张判断，多写具体感受。
+Three hard constraints: one change per video; saying "who it does not suit" is more credible than "who it suits"; use fewer exaggerated judgements and more concrete feelings.
 
-## 五、资产清单
+## 5. Asset list
 
-| 类型 | 数量 | 必须做板 | 说明 |
+| Type | Quantity | Must make a board | Note |
 |---|---|---|---|
-| 产品图 | 6–8 张 | 否（用真实图） | 包装上的字必须是真字 |
-| 出镜人（手、半身、口播） | 0–1 | 建议 | 跨条复用同一张脸；只出手也统一指甲、袖口、肤色 |
-| 生活场景 | 1–2 | 建议 | 书桌、厨房台面、通勤包；真实的乱度，不做样板间 |
-| 对比素材 | 1 组 | 否 | 前后对比真实拍摄，**不生成** |
-| 佐证素材 | 按需 | 否 | 成分表、检测报告、订单截图：实拍 |
+| Product images | 6–8 | No (use real images) | Text on the packaging must be real text |
+| Person on camera (hands, half body, talking head) | 0–1 | Recommended | Reuse the same face across videos; hands alone still need consistent nails, cuffs and skin tone |
+| Life scenes | 1–2 | Recommended | Desk, kitchen counter, commuter bag; real messiness, not a showroom |
+| Comparison material | 1 set | No | Before/after comparison shot for real, **not generated** |
+| Supporting evidence | As needed | No | Ingredient list, test report, order screenshot: live action |
 
-生成的只能是氛围与场景，不能是证据；不生成带读数的画面（温度、重量、时长、百分比）。
+Only atmosphere and scenes can be generated, never evidence; do not generate images with readings (temperature, weight, duration, percentage).
 
-## 六、方法论调用
+## 6. Method references
 
-以下文件都在 `references/methods/`。
+The following files are all in `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How it is used for this category |
 |---|---|---|
-| S1 | [脚本与口播](../../methods/scriptsAndNarration.md) 一、二、四、八 | 三段式口播，念一遍计时，超时砍句子不砍信息；改成"我一开始……后来……"的叙述 |
-| S2–S3 | [资产设计](../../methods/assetDesign.md) 三（道具）、四；[光与色](../../methods/lightingAndColor.md) 一 | 产品本色不动，只调环境光 |
-| S4 | [镜头设计](../../methods/shotDesign.md) 一；[表演与动作](../../methods/actingAndMovement.md) 十一；[提示词写法](../../methods/promptWriting.md) 一 | 一镜一个信息；时间轴 2–3 个微事件（手伸过去、拿起来、放回）就够；材质写具体（布料垂坠、纸盒厚度、液体黏度）；手持感来自运镜 |
-| S5 | [生成与返修](../../methods/generationAndRevision.md) 一 | 先出 10 秒预览看第一屏与节奏 |
-| S6 | [声音](../../methods/sound.md) 九；[脚本与口播](../../methods/scriptsAndNarration.md) 六 | 口播像人话：短句、留停顿；字幕逐字对齐 |
+| S1 | [Script and narration](../../methods/scriptsAndNarration.md) 1, 2, 4, 8 | Three-part spoken script; time one read-through and cut sentences rather than information when over; turn it into an "at first I… then…" narrative |
+| S2–S3 | [Asset design](../../methods/assetDesign.md) 3 (props), 4; [Light and colour](../../methods/lightingAndColor.md) 1 | Do not change the product's true colour; adjust only the ambient light |
+| S4 | [Shot design](../../methods/shotDesign.md) 1; [Performance and movement](../../methods/actingAndMovement.md) 11; [Prompt writing](../../methods/promptWriting.md) 1 | One piece of information per shot; 2–3 micro-events in the timeline (hand reaches over, picks it up, puts it back) are enough; write materials concretely (fabric drape, cardboard thickness, liquid viscosity); the handheld feel comes from camera movement |
+| S5 | [Generation and revision](../../methods/generationAndRevision.md) 1 | Produce a 10-second preview first to check the first screen and the pacing |
+| S6 | [Sound](../../methods/sound.md) 9; [Script and narration](../../methods/scriptsAndNarration.md) 6 | The spoken delivery should sound like a person: short sentences, pauses; subtitles matched word for word |
 
-本类目用不上：故事与剧作、分段与装配的多条拆分。
+Not used for this category: story and screenwriting; the multi-clip splitting of segmentation and assembly.
 
-## 七、制作流程
+## 7. Production flow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 定方向与时长 | 一页规格 |
-| S1 | 三段式口播 + 逐句时间码 | 脚本 |
-| S2 | 数图：够不够 6–8 张、有没有能当第一屏的；缺的列补拍 | 素材表 + 补图清单 |
-| S3 | 产品图与场景图齐；出镜人做一张角色板 | 已采用素材 |
-| S4 | 一镜一信息；第一屏单独一条 | 分镜提示词 |
-| S5 | 10 秒预览 → 完整版；对比镜实拍 | 预览 + 母版 |
-| S6 | 口播、字幕、混音 | 混音 + 字幕 |
-| S7 | 按第八节验收 | 成片 |
+| S0 | Fix direction and duration | One-page specification |
+| S1 | Three-part spoken script + per-sentence timecodes | Script |
+| S2 | Count images: are there enough 6–8, is there one that can serve as the first screen; list missing ones to shoot | Asset table + image pickup list |
+| S3 | Product and scene images complete; one character board for the person on camera | Adopted material |
+| S4 | One piece of information per shot; a separate clip for the first screen | Storyboard prompts |
+| S5 | 10-second preview → full version; comparison shot in live action | Preview + master |
+| S6 | Spoken delivery, subtitles, mix | Mix + subtitles |
+| S7 | Accept per section 8 | Finished video |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 第一屏就能看懂"这是在说我的麻烦"
-- [ ] 一条主线，只讲一个能看见的变化
-- [ ] 时长 15–25 秒；20 秒版台词 80–100 字；重点画面留 2–3 秒
-- [ ] 说了"不适合谁"；台词是口语短句
-- [ ] 商品与包装文字与真实一致
-- [ ] 对比、读数、检测报告全部实拍
+- [ ] The first screen makes it clear "this is about my trouble"
+- [ ] One through-line, only one visible change
+- [ ] Duration 15–25 seconds; 80–100 characters of dialogue for the 20-second version; key images held for 2–3 seconds
+- [ ] It says "who it does not suit"; the dialogue is colloquial and short
+- [ ] The product and packaging text match the real thing
+- [ ] Comparisons, readings and test reports are all live action
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 一眼就像广告，被划走 | 第一屏堆卖点、句子太完整 | 第一屏换成问题或结果；长句拆短 |
-| 有播放没收藏 | 结尾没有能拿走的东西 | 补一句判断 + 一个搜索词 |
-| 图堆到 8 张没有主线 | 先选图后写文案 | 回 S1 先写脚本，再按脚本选图 |
-| 像在读详情页 | 文案照抄卖点 | 删掉"显著提升"这类词 |
-| 产品颜色被改 | 为了好看调了本色 | 本色不动，只调环境光 |
-| 判断句是"适合所有人" | 不敢劝退 | 必须写出一类不适合的人 |
-| 前后对比用了商家图 | 自己没拍"之前" | 动手前先拍"之前"，对比只用自己拍的 |
+| Looks like an ad at a glance and gets swiped away | The first screen piles on selling points and the sentences are too complete | Change the first screen to a problem or result; break long sentences up |
+| Views but no saves | The ending has nothing to take away | Add a judgement line + one search term |
+| Eight images with no through-line | Images were chosen before the copy was written | Go back to S1, write the script first, then choose images from it |
+| Sounds like reading a product page | The copy copies the selling points | Delete words like "significantly improves" |
+| The product colour was changed | The true colour was adjusted to look better | Leave the true colour alone and adjust only the ambient light |
+| The judgement line is "suits everyone" | Afraid to put people off | You must name one kind of person it does not suit |
+| The before/after comparison uses the seller's images | You did not shoot the "before" yourself | Shoot the "before" before starting, and use only your own comparison |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写。
+The example demonstrates usage only and is not a template; project content is written as it actually is.
 
-- 需求："我买了个桌面理线盒，挺好用，想做条种草。"
-- 落值：20 秒；分享感；讲一个变化：桌下乱线收干净了；看完希望他收藏。
-- 一句话：像朋友在说"我那团线终于不拽我电脑了"。
+- Request: "I bought a desktop cable organiser box and it's pretty good; I want to make a recommendation video."
+- Settled values: 20 seconds; sharing feel; one change: the tangle of cables under the desk is tidied away; the viewer should save it.
+- One sentence: it sounds like a friend saying "that mess of cables finally stopped yanking my computer".
 
-三段式口播（约 90 字）：
+Three-part spoken script (about 90 characters):
 
-| 时间 | 段落 | 口播 | 画面 |
+| Time | Section | Spoken line | Picture |
 |---|---|---|---|
-| 0–2 秒 | 第一屏 | "我桌子底下这团线，上周把我电脑拽断电了。" | 桌脚下缠成一团的插线板和充电线 |
-| 2–8 秒 | 使用场景 | "晚上十点改方案，脚一勾，插头就掉。" | 一只脚勾到电线，插头弹出 |
-| 8–16 秒 | 一个变化 | "后来塞进这个盒子，插线板放里面，线从两头出来，桌下就剩一根。" | 同机位前后对比，自己拍的 |
-| 16–20 秒 | 判断 | "插头多的可以试试，就一两个插头的不用买。" | 盒子全貌，手把它推回桌角 |
+| 0–2 s | First screen | "This tangle of cables under my desk yanked my computer's power out last week." | A power strip and charging cables tangled under the desk legs |
+| 2–8 s | Usage scene | "Revising the proposal at ten at night, I hooked it with my foot and the plug fell out." | A foot hooks the cable and the plug pops out |
+| 8–16 s | One change | "Then I put it in this box: the power strip goes inside, the cables come out both ends, and only one is left under the desk." | The same camera position, before and after, shot by me |
+| 16–20 s | Judgement | "If you have lots of plugs, try it; if you have only one or two, don't buy it." | The whole box as the hand pushes it back to the desk corner |
 
-最容易错的一处：第一屏放产品正面图。第一屏是那团线——观众先认出自己的麻烦，才会看下去。
+The most common mistake: putting a front product shot on the first screen. The first screen is that tangle of cables — the audience recognises their own trouble first, and only then keeps watching.
