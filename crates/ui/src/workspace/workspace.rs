@@ -19,6 +19,7 @@ use crate::canvas::save_status::{
 use crate::design::{action_button, icon_button, menu_item, tab_style, typography};
 use crate::document::panel::{DocumentDirtyChanged, DocumentPanel};
 use crate::shell::root::{Navigate, Route, control_size};
+use crate::snapshot::SnapshotOverlay;
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences, WorkspaceLayoutState};
 use crate::workspace::file_tree::{FileTreeEvent, LeftSidebarPanel};
 use crate::workspace::search::{OpenSearchDocument, ProjectSearchPanel};
@@ -330,6 +331,46 @@ impl WorkspaceShell {
             }
         }
         cx.notify();
+    }
+
+    pub(crate) fn snapshot_open_file_dialog(
+        &mut self,
+        overlay: SnapshotOverlay,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        match overlay {
+            SnapshotOverlay::WorkspaceFileRename => {
+                self.left
+                    .update(cx, |left, cx| left.start_rename(path, window, cx));
+                Ok(())
+            }
+            SnapshotOverlay::WorkspaceFileDeleteConfirm => {
+                self.left
+                    .update(cx, |left, cx| left.confirm_delete(path, false, window, cx));
+                Ok(())
+            }
+            SnapshotOverlay::NewProject
+            | SnapshotOverlay::CommandPalette
+            | SnapshotOverlay::QuickOpen
+            | SnapshotOverlay::CanvasContextMenu
+            | SnapshotOverlay::CanvasNodeContextMenu
+            | SnapshotOverlay::CanvasAddNodeMenu
+            | SnapshotOverlay::HoverPrimaryButton
+            | SnapshotOverlay::SettingsAddConnector
+            | SnapshotOverlay::SettingsTextProviderEditor
+            | SnapshotOverlay::SettingsTextModelEditor
+            | SnapshotOverlay::SettingsMediaConfigure
+            | SnapshotOverlay::SettingsMediaCostReminder
+            | SnapshotOverlay::SettingsLogsExport
+            | SnapshotOverlay::WorkspaceFileTreeContextMenu
+            | SnapshotOverlay::WorkspaceTabContextMenu
+            | SnapshotOverlay::ProjectsRename => Err(format!(
+                "{} is not a workspace file overlay",
+                overlay.slug()
+            )),
+        }
     }
 
     fn open_canvas(&mut self, path: app::WorkspacePath, cx: &mut Context<Self>) {

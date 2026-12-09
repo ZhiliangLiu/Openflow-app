@@ -14,6 +14,7 @@ pub mod platform;
 pub mod plugin_ui;
 pub mod settings;
 pub mod shell;
+pub mod snapshot;
 pub mod state;
 pub mod workspace;
 

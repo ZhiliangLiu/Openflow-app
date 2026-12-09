@@ -5,12 +5,14 @@ use std::time::Duration;
 
 use app::test_support::TestAppHarness;
 use app::{
-    AppError, AppHandle, CanvasCommand, NewConnection, NewProject, NodeId, Point, Settings,
-    Viewport, WorkspacePath,
+    AppError, AppHandle, CanvasCommand, ModelConfig, NewConnection, NewProject, NodeId, Point,
+    Protocol, ProviderConfig, Settings, TextProviderChange, Viewport, WorkspacePath,
 };
+use gpui_kit::component::WindowExt;
 use gpui_kit::{
-    AnyWindowHandle, AppContext, Bounds, Entity, HeadlessAppContext, Modifiers, MouseMoveEvent,
-    PlatformInput, SharedString, TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
+    AnyWindowHandle, AppContext, Bounds, Entity, HeadlessAppContext, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, SharedString, TitlebarOptions,
+    WindowBounds, WindowOptions, point, px, size,
 };
 use serde_json::json;
 use theme::{AppearanceMode, ResolvedMode};
@@ -18,6 +20,7 @@ use ui::assets::{AppAssets, window_icon};
 use ui::i18n::LocalePreference;
 use ui::shell::menu_and_window::sync_keymap_and_menus;
 use ui::shell::root::{AppShell, Route, SettingsSection};
+use ui::snapshot::SnapshotOverlay;
 use ui::state::{AppState, ErrorCenter, UiPreferences};
 
 const WINDOW_WIDTH: f32 = 1280.0;
@@ -28,6 +31,15 @@ const ROUTE_SETTLE_DELAY: Duration = Duration::from_millis(120);
 const INITIAL_FRAMES: usize = 3;
 const PRE_SETTLE_FRAMES: usize = 2;
 const POST_SETTLE_FRAMES: usize = 3;
+
+const POINTER_AWAY: (f32, f32) = (-1.0, -1.0);
+const DISMISS_POINT: (f32, f32) = (4.0, 4.0);
+const CANVAS_EMPTY_POINT: (f32, f32) = (600.0, 560.0);
+const CANVAS_NODE_POINT: (f32, f32) = (350.0, 230.0);
+const CANVAS_ADD_NODE_POINT: (f32, f32) = (700.0, 650.0);
+const FILE_TREE_ROW_POINT: (f32, f32) = (100.0, 146.0);
+const TAB_STRIP_POINT: (f32, f32) = (150.0, 63.0);
+const PRIMARY_BUTTON_POINT: (f32, f32) = (690.0, 482.0);
 
 const SAMPLE_PROJECT_DIRECTORY: &str = "openflow-sample";
 const SAMPLE_PROJECT_NAME: &str = "Night Courier";
@@ -140,12 +152,17 @@ const ROUTE_SPECS: &[RouteSpec] = &[
 struct SnapshotOptions {
     output_directory: PathBuf,
     routes: Vec<Route>,
+    overlays: Vec<SnapshotOverlay>,
     modes: Vec<ResolvedMode>,
     locale: LocalePreference,
 }
 
 fn default_routes() -> Vec<Route> {
     ROUTE_SPECS.iter().map(|spec| spec.route).collect()
+}
+
+fn default_overlays() -> Vec<SnapshotOverlay> {
+    SnapshotOverlay::ALL.to_vec()
 }
 
 fn default_modes() -> Vec<ResolvedMode> {
@@ -213,6 +230,18 @@ fn snapshot_output_path(
         .join(format!("{}.png", route_slug(route)))
 }
 
+fn overlay_output_path(
+    output_directory: &Path,
+    locale: LocalePreference,
+    mode: ResolvedMode,
+    overlay: SnapshotOverlay,
+) -> PathBuf {
+    output_directory
+        .join(locale_slug(locale))
+        .join(mode_slug(mode))
+        .join(format!("overlay-{}.png", overlay.slug()))
+}
+
 fn normalize_token(raw: &str) -> String {
     raw.trim()
         .to_ascii_lowercase()
@@ -243,6 +272,11 @@ fn parse_routes(value: &str) -> Result<Vec<Route>, String> {
         if trimmed.is_empty() {
             continue;
         }
+        match trimmed.to_ascii_lowercase().as_str() {
+            "all" => return Ok(default_routes()),
+            "none" => return Ok(Vec::new()),
+            _ => {}
+        }
         for route in parse_route_token(trimmed)? {
             if !routes.contains(&route) {
                 routes.push(route);
@@ -250,9 +284,32 @@ fn parse_routes(value: &str) -> Result<Vec<Route>, String> {
         }
     }
     if routes.is_empty() {
-        return Err("--routes requires at least one route".to_owned());
+        return Err("--routes requires at least one route, 'all' or 'none'".to_owned());
     }
     Ok(routes)
+}
+
+fn parse_overlays(value: &str) -> Result<Vec<SnapshotOverlay>, String> {
+    let mut overlays = Vec::new();
+    for item in value.split(',') {
+        let trimmed = item.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        match trimmed.to_ascii_lowercase().as_str() {
+            "all" => return Ok(default_overlays()),
+            "none" => return Ok(Vec::new()),
+            _ => {}
+        }
+        let overlay = SnapshotOverlay::from_slug(trimmed)?;
+        if !overlays.contains(&overlay) {
+            overlays.push(overlay);
+        }
+    }
+    if overlays.is_empty() {
+        return Err("--overlays requires at least one overlay, 'all' or 'none'".to_owned());
+    }
+    Ok(overlays)
 }
 
 fn parse_modes(value: &str) -> Result<Vec<ResolvedMode>, String> {
@@ -309,6 +366,7 @@ where
 {
     let mut output_directory: Option<PathBuf> = None;
     let mut routes: Option<Vec<Route>> = None;
+    let mut overlays: Option<Vec<SnapshotOverlay>> = None;
     let mut modes: Option<Vec<ResolvedMode>> = None;
     let mut locale = LocalePreference::ZhCn;
     let mut iterator = arguments.into_iter();
@@ -326,6 +384,10 @@ where
                 let value = next_flag_value("--routes", inline, &mut iterator)?;
                 routes = Some(parse_routes(&value)?);
             }
+            "--overlays" => {
+                let value = next_flag_value("--overlays", inline, &mut iterator)?;
+                overlays = Some(parse_overlays(&value)?);
+            }
             "--modes" => {
                 let value = next_flag_value("--modes", inline, &mut iterator)?;
                 modes = Some(parse_modes(&value)?);
@@ -342,6 +404,7 @@ where
     Ok(SnapshotOptions {
         output_directory,
         routes: routes.unwrap_or_else(default_routes),
+        overlays: overlays.unwrap_or_else(default_overlays),
         modes: modes.unwrap_or_else(default_modes),
         locale,
     })
@@ -474,28 +537,56 @@ async fn prepare_sample_project(handle: &AppHandle, directory: &Path) -> Result<
     Ok(())
 }
 
+async fn seed_sample_text_provider(handle: &AppHandle) -> Result<(), String> {
+    let settings = handle
+        .text_provider_settings()
+        .await
+        .map_err(|error| format!("text provider settings unavailable: {error:?}"))?;
+    let api_url = "https://api.example.invalid/v1"
+        .parse()
+        .map_err(|error| format!("invalid sample provider URL: {error}"))?;
+    let config = ProviderConfig::new("snapshot-provider", api_url, Protocol::OpenAiCompletions)
+        .with_label("Snapshot Provider")
+        .with_models(vec![ModelConfig::new("snapshot-model", "Snapshot Model")]);
+    handle
+        .apply_text_provider_settings(
+            settings.revision().clone(),
+            TextProviderChange::Upsert {
+                config,
+                api_key: None,
+            },
+        )
+        .await
+        .map_err(|error| format!("sample text provider rejected: {error:?}"))?;
+    Ok(())
+}
+
 fn settle(cx: &HeadlessAppContext, duration: Duration) {
     std::thread::sleep(duration);
     cx.advance_clock(duration);
     cx.run_until_parked();
 }
 
+fn move_pointer(position: (f32, f32)) -> PlatformInput {
+    PlatformInput::MouseMove(MouseMoveEvent {
+        position: point(px(position.0), px(position.1)),
+        pressed_button: None,
+        modifiers: Modifiers::default(),
+    })
+}
+
 fn pump_frames(
     window_handle: AnyWindowHandle,
     frame_count: usize,
+    pointer: Option<(f32, f32)>,
     cx: &mut HeadlessAppContext,
 ) -> Result<(), String> {
     for _ in 0..frame_count {
         cx.run_until_parked();
         cx.update_window(window_handle, |_, window, cx| {
-            window.dispatch_event(
-                PlatformInput::MouseMove(MouseMoveEvent {
-                    position: point(px(-1.0), px(-1.0)),
-                    pressed_button: None,
-                    modifiers: Modifiers::default(),
-                }),
-                cx,
-            );
+            if let Some(pointer) = pointer {
+                window.dispatch_event(move_pointer(pointer), cx);
+            }
             window.simulate_next_frame(cx);
             let arena = window.draw(cx);
             arena.clear(cx);
@@ -506,6 +597,224 @@ fn pump_frames(
     Ok(())
 }
 
+fn dispatch_pointer_click(
+    window_handle: AnyWindowHandle,
+    position: (f32, f32),
+    button: MouseButton,
+    click_count: usize,
+    cx: &mut HeadlessAppContext,
+) -> Result<(), String> {
+    let position = point(px(position.0), px(position.1));
+    cx.update_window(window_handle, |_, window, cx| {
+        window.dispatch_event(
+            PlatformInput::MouseDown(MouseDownEvent {
+                button,
+                position,
+                click_count,
+                ..MouseDownEvent::default()
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button,
+                position,
+                click_count,
+                ..MouseUpEvent::default()
+            }),
+            cx,
+        );
+        window.simulate_next_frame(cx);
+        let arena = window.draw(cx);
+        arena.clear(cx);
+    })
+    .map_err(|error| format!("window unavailable while dispatching pointer input: {error}"))
+}
+
+fn reset_overlays(
+    window_handle: AnyWindowHandle,
+    cx: &mut HeadlessAppContext,
+) -> Result<(), String> {
+    cx.update_window(window_handle, |_, window, cx| window.close_all_dialogs(cx))
+        .map_err(|error| format!("window unavailable while closing dialogs: {error}"))?;
+    dispatch_pointer_click(window_handle, DISMISS_POINT, MouseButton::Left, 1, cx)?;
+    pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)
+}
+
+#[derive(Clone, Copy, Debug)]
+enum PointerGesture {
+    None,
+    Hover((f32, f32)),
+    RightClick((f32, f32)),
+    DoubleClick((f32, f32)),
+}
+
+fn overlay_gesture(overlay: SnapshotOverlay) -> PointerGesture {
+    match overlay {
+        SnapshotOverlay::CanvasContextMenu => PointerGesture::RightClick(CANVAS_EMPTY_POINT),
+        SnapshotOverlay::CanvasNodeContextMenu => PointerGesture::RightClick(CANVAS_NODE_POINT),
+        SnapshotOverlay::CanvasAddNodeMenu => PointerGesture::DoubleClick(CANVAS_ADD_NODE_POINT),
+        SnapshotOverlay::WorkspaceFileTreeContextMenu => {
+            PointerGesture::RightClick(FILE_TREE_ROW_POINT)
+        }
+        SnapshotOverlay::WorkspaceTabContextMenu => PointerGesture::RightClick(TAB_STRIP_POINT),
+        SnapshotOverlay::HoverPrimaryButton => PointerGesture::Hover(PRIMARY_BUTTON_POINT),
+        SnapshotOverlay::NewProject
+        | SnapshotOverlay::CommandPalette
+        | SnapshotOverlay::QuickOpen
+        | SnapshotOverlay::SettingsAddConnector
+        | SnapshotOverlay::SettingsTextProviderEditor
+        | SnapshotOverlay::SettingsTextModelEditor
+        | SnapshotOverlay::SettingsMediaConfigure
+        | SnapshotOverlay::SettingsMediaCostReminder
+        | SnapshotOverlay::SettingsLogsExport
+        | SnapshotOverlay::WorkspaceFileRename
+        | SnapshotOverlay::WorkspaceFileDeleteConfirm
+        | SnapshotOverlay::ProjectsRename => PointerGesture::None,
+    }
+}
+
+fn gesture_position(gesture: PointerGesture) -> (f32, f32) {
+    match gesture {
+        PointerGesture::None => POINTER_AWAY,
+        PointerGesture::Hover(position)
+        | PointerGesture::RightClick(position)
+        | PointerGesture::DoubleClick(position) => position,
+    }
+}
+
+fn open_overlay(
+    window_handle: AnyWindowHandle,
+    shell: &Entity<AppShell>,
+    overlay: SnapshotOverlay,
+    cx: &mut HeadlessAppContext,
+) -> Result<(), String> {
+    let gesture = overlay_gesture(overlay);
+    let pointer = gesture_position(gesture);
+    cx.update(|cx| {
+        shell.update(cx, |shell, cx| shell.navigate(overlay.route(), cx));
+        cx.refresh_windows();
+    });
+    pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(pointer), cx)?;
+    settle(cx, ROUTE_SETTLE_DELAY);
+    match gesture {
+        PointerGesture::None => {
+            let opened = cx.update_window(window_handle, |_, window, cx| {
+                shell.update(cx, |shell, cx| {
+                    shell.snapshot_open_overlay(overlay, Some(SAMPLE_CANVAS_FILE), window, cx)
+                })
+            });
+            opened
+                .map_err(|error| format!("window unavailable for {}: {error}", overlay.slug()))?
+                .map_err(|error| format!("failed to open {}: {error}", overlay.slug()))?;
+        }
+        PointerGesture::Hover(_) => {}
+        PointerGesture::RightClick(position) => {
+            dispatch_pointer_click(window_handle, position, MouseButton::Right, 1, cx)?;
+        }
+        PointerGesture::DoubleClick(position) => {
+            dispatch_pointer_click(window_handle, position, MouseButton::Left, 2, cx)?;
+        }
+    }
+    settle(cx, ROUTE_SETTLE_DELAY);
+    cx.update(|cx| cx.refresh_windows());
+    pump_frames(window_handle, POST_SETTLE_FRAMES, Some(pointer), cx)?;
+    Ok(())
+}
+
+fn hovered_cursor_style(
+    window_handle: AnyWindowHandle,
+    cx: &mut HeadlessAppContext,
+) -> Option<String> {
+    let window_id = window_handle.window_id().as_u64();
+    cx.update(|cx| {
+        cx.debug_state()
+            .get("windows")?
+            .as_array()?
+            .iter()
+            .find(|window| window.get("id").and_then(serde_json::Value::as_u64) == Some(window_id))?
+            .get("cursor_style")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    })
+}
+
+fn capture_route(
+    window_handle: AnyWindowHandle,
+    shell: &Entity<AppShell>,
+    options: &SnapshotOptions,
+    mode: ResolvedMode,
+    route: Route,
+    cx: &mut HeadlessAppContext,
+) -> Result<(), String> {
+    let slug = route_slug(route);
+    let output_path = snapshot_output_path(&options.output_directory, options.locale, mode, route);
+    reset_overlays(window_handle, cx)?;
+    cx.update(|cx| {
+        shell.update(cx, |shell, cx| shell.navigate(route, cx));
+        cx.refresh_windows();
+    });
+    pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+    settle(cx, ROUTE_SETTLE_DELAY);
+    cx.update(|cx| cx.refresh_windows());
+    pump_frames(window_handle, POST_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
+    save_capture(window_handle, &output_path, &slug, cx)
+}
+
+fn capture_overlay(
+    window_handle: AnyWindowHandle,
+    shell: &Entity<AppShell>,
+    options: &SnapshotOptions,
+    mode: ResolvedMode,
+    overlay: SnapshotOverlay,
+    cx: &mut HeadlessAppContext,
+) -> Result<(), String> {
+    let slug = overlay.slug();
+    let output_path = overlay_output_path(&options.output_directory, options.locale, mode, overlay);
+    reset_overlays(window_handle, cx)?;
+    if let Err(error) = open_overlay(window_handle, shell, overlay, cx) {
+        eprintln!("skipped overlay {slug}: {error}");
+        match std::fs::remove_file(&output_path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => eprintln!("failed to remove stale {slug}: {error}"),
+        }
+        return Ok(());
+    }
+    if overlay == SnapshotOverlay::HoverPrimaryButton {
+        let cursor = hovered_cursor_style(window_handle, cx);
+        match cursor.as_deref() {
+            Some(style) => println!("{slug} cursor_style={style}"),
+            None => println!("{slug} cursor_style=unset"),
+        }
+    }
+    save_capture(window_handle, &output_path, slug, cx)
+}
+
+fn save_capture(
+    window_handle: AnyWindowHandle,
+    output_path: &Path,
+    slug: &str,
+    cx: &mut HeadlessAppContext,
+) -> Result<(), String> {
+    if let Some(parent) = output_path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| {
+            format!(
+                "failed to create output directory {}: {error}",
+                parent.display()
+            )
+        })?;
+    }
+    let rendered = cx
+        .capture_screenshot(window_handle)
+        .map_err(|error| format!("capture failed for {slug}: {error}"))?;
+    rendered
+        .save(output_path)
+        .map_err(|error| format!("failed to write {}: {error}", output_path.display()))?;
+    println!("{}", output_path.display());
+    Ok(())
+}
+
 fn capture_all_snapshots(
     window_handle: AnyWindowHandle,
     shell: Entity<AppShell>,
@@ -513,9 +822,9 @@ fn capture_all_snapshots(
     options: SnapshotOptions,
     cx: &mut HeadlessAppContext,
 ) -> Result<(), String> {
-    pump_frames(window_handle, INITIAL_FRAMES, cx)?;
+    pump_frames(window_handle, INITIAL_FRAMES, Some(POINTER_AWAY), cx)?;
     settle(cx, INITIAL_SETTLE_DELAY);
-    pump_frames(window_handle, PRE_SETTLE_FRAMES, cx)?;
+    pump_frames(window_handle, PRE_SETTLE_FRAMES, Some(POINTER_AWAY), cx)?;
 
     let mut current_mode: Option<ResolvedMode> = None;
     for mode in &options.modes {
@@ -532,36 +841,10 @@ fn capture_all_snapshots(
             current_mode = Some(*mode);
         }
         for route in &options.routes {
-            let route = *route;
-            let slug = route_slug(route);
-            let output_path =
-                snapshot_output_path(&options.output_directory, options.locale, *mode, route);
-            if let Some(parent) = output_path.parent() {
-                std::fs::create_dir_all(parent).map_err(|error| {
-                    format!(
-                        "failed to create output directory {}: {error}",
-                        parent.display()
-                    )
-                })?;
-            }
-            cx.update(|cx| {
-                shell.update(cx, |shell, cx| {
-                    shell.navigate(route, cx);
-                });
-                cx.refresh_windows();
-            });
-            pump_frames(window_handle, PRE_SETTLE_FRAMES, cx)?;
-            settle(cx, ROUTE_SETTLE_DELAY);
-            cx.update(|cx| cx.refresh_windows());
-            pump_frames(window_handle, POST_SETTLE_FRAMES, cx)?;
-
-            let rendered = cx
-                .capture_screenshot(window_handle)
-                .map_err(|error| format!("capture failed for {slug}: {error}"))?;
-            rendered
-                .save(&output_path)
-                .map_err(|error| format!("failed to write {}: {error}", output_path.display()))?;
-            println!("{}", output_path.display());
+            capture_route(window_handle, &shell, &options, *mode, *route, cx)?;
+        }
+        for overlay in &options.overlays {
+            capture_overlay(window_handle, &shell, &options, *mode, *overlay, cx)?;
         }
     }
     Ok(())
@@ -635,6 +918,9 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
     runtime
         .block_on(prepare_sample_project(&handle, &project_directory))
         .map_err(|error| format!("failed to prepare sample project: {error:?}"))?;
+    if let Err(error) = runtime.block_on(seed_sample_text_provider(&handle)) {
+        eprintln!("sample text provider unavailable: {error}");
+    }
     let initial_settings = match runtime.block_on(handle.settings()) {
         Ok(settings) => Some(settings),
         Err(error) => {
@@ -684,8 +970,9 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::{
-        LocalePreference, ROUTE_SPECS, ResolvedMode, Route, SettingsSection, default_modes,
-        default_routes, parse_arguments, route_slug, snapshot_output_path,
+        LocalePreference, ROUTE_SPECS, ResolvedMode, Route, SettingsSection, SnapshotOverlay,
+        default_modes, default_overlays, default_routes, overlay_output_path, parse_arguments,
+        parse_overlays, route_slug, snapshot_output_path,
     };
     use std::path::{Path, PathBuf};
 
@@ -696,17 +983,20 @@ mod tests {
         if let Ok(options) = parsed {
             assert_eq!(options.output_directory, PathBuf::from("/tmp/out"));
             assert_eq!(options.routes, default_routes());
+            assert_eq!(options.overlays, default_overlays());
             assert_eq!(options.modes, default_modes());
             assert_eq!(options.locale, LocalePreference::ZhCn);
         }
     }
 
     #[test]
-    fn parses_filtered_routes_modes_and_locale() {
+    fn parses_filtered_routes_overlays_modes_and_locale() {
         let parsed = parse_arguments([
             "--out=/tmp/snap".to_owned(),
             "--routes".to_owned(),
             "home,projects,truman_map,settings-text-models".to_owned(),
+            "--overlays".to_owned(),
+            "new-project,canvas_context_menu".to_owned(),
             "--modes".to_owned(),
             "dark".to_owned(),
             "--locale".to_owned(),
@@ -724,9 +1014,39 @@ mod tests {
                     Route::Settings(SettingsSection::TextModels),
                 ]
             );
+            assert_eq!(
+                options.overlays,
+                vec![
+                    SnapshotOverlay::NewProject,
+                    SnapshotOverlay::CanvasContextMenu,
+                ]
+            );
             assert_eq!(options.modes, vec![ResolvedMode::Dark]);
             assert_eq!(options.locale, LocalePreference::En);
         }
+    }
+
+    #[test]
+    fn accepts_none_and_all_for_routes_and_overlays() {
+        let parsed = parse_arguments([
+            "--out".to_owned(),
+            "/tmp/out".to_owned(),
+            "--routes".to_owned(),
+            "none".to_owned(),
+            "--overlays".to_owned(),
+            "all".to_owned(),
+        ]);
+        assert!(parsed.is_ok());
+        if let Ok(options) = parsed {
+            assert!(options.routes.is_empty());
+            assert_eq!(options.overlays, default_overlays());
+        }
+        assert_eq!(parse_overlays("none"), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn rejects_unknown_overlay() {
+        assert!(parse_overlays("not-an-overlay").is_err());
     }
 
     #[test]
@@ -798,6 +1118,20 @@ mod tests {
         assert_eq!(
             path,
             PathBuf::from("/tmp/snapshots/zh-CN/dark/settings-text-models.png")
+        );
+    }
+
+    #[test]
+    fn builds_stable_locale_mode_overlay_output_paths() {
+        let path = overlay_output_path(
+            Path::new("/tmp/snapshots"),
+            LocalePreference::En,
+            ResolvedMode::Light,
+            SnapshotOverlay::CanvasContextMenu,
+        );
+        assert_eq!(
+            path,
+            PathBuf::from("/tmp/snapshots/en/light/overlay-canvas-context-menu.png")
         );
     }
 }

@@ -770,7 +770,7 @@ impl LogsDiagnosticsPage {
         .detach();
     }
 
-    fn open_export_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_export_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let form = cx.new(|cx| ExportForm::new(self.range, window, cx));
         let page = cx.entity();
         window.open_dialog(cx, move |dialog, window, cx| {

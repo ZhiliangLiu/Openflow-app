@@ -469,7 +469,7 @@ impl ConnectorsPage {
         .detach();
     }
 
-    fn open_add_connector(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_add_connector(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let page = cx.entity().downgrade();
         let form = cx.new(|cx| AddConnectorDialog::new(page, window, cx));
         window.open_dialog(cx, move |dialog, window, cx| {

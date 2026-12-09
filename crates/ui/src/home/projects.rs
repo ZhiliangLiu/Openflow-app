@@ -440,6 +440,18 @@ impl ProjectsView {
         });
     }
 
+    pub(crate) fn snapshot_open_rename(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let Some(project) = self.app_state.read(cx).projects().first().cloned() else {
+            return Err("no project is registered".to_owned());
+        };
+        self.start_rename(project, window, cx);
+        Ok(())
+    }
+
     fn new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let dialog = show_new_project_dialog(None, self.app_state.clone(), window, cx);
         self.new_project_dialog = Some(cx.subscribe(&dialog, |_, _, event: &Navigate, cx| {
