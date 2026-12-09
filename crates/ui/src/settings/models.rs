@@ -417,6 +417,7 @@ struct ProviderEditor {
     discovered: Entity<DiscoveredModels>,
     error: Option<SharedString>,
     _subscription: Subscription,
+    _discovery_observation: Subscription,
 }
 
 #[derive(Clone, Debug)]
@@ -465,6 +466,7 @@ impl ProviderEditor {
         let subscription = cx.subscribe(&discovered, |editor, _, event, cx| match event {
             DiscoveredModelsEvent::AddSelected(models) => editor.add_discovered(models.clone(), cx),
         });
+        let discovery_observation = cx.observe(&discovered, |_, _, cx| cx.notify());
         Self {
             app_state,
             revision,
@@ -478,6 +480,7 @@ impl ProviderEditor {
             discovered,
             error: None,
             _subscription: subscription,
+            _discovery_observation: discovery_observation,
         }
     }
 
@@ -1339,6 +1342,7 @@ impl TextModelsPage {
     fn render_table(&self, entry: &app::TextProviderEntry, cx: &mut Context<Self>) -> AnyElement {
         let config = entry.config();
         let mut table = SimpleTable::new("text-models-table")
+            .flush(true)
             .column(
                 TableColumn::new("model", t!("models.text.table.model"))
                     .width(ColumnWidth::Flex(2.0)),
@@ -1515,13 +1519,18 @@ impl TextModelsPage {
         let detail = table.as_ref().map(|_| self.render_detail(cx));
         let body = match table {
             Some(table) => table,
-            None => EmptyState::new(
-                "text-providers-empty",
-                Icon::new(concept(Concept::Model)),
-                t!("models.text.empty"),
-            )
-            .variant(EmptyStateVariant::Inline)
-            .into_any_element(),
+            None => div()
+                .px(theme.style.space.panel_padding)
+                .pb(theme.style.space.panel_padding)
+                .child(
+                    EmptyState::new(
+                        "text-providers-empty",
+                        Icon::new(concept(Concept::Model)),
+                        t!("models.text.empty"),
+                    )
+                    .variant(EmptyStateVariant::Inline),
+                )
+                .into_any_element(),
         };
         let mut page = v_flex()
             .w_full()
@@ -2249,6 +2258,7 @@ impl MediaModelsPage {
             return v_flex().into_any_element();
         }
         let mut table = SimpleTable::new("media-models-table")
+            .flush(true)
             .column(
                 TableColumn::new("model", t!("models.text.table.model"))
                     .width(ColumnWidth::Flex(2.0)),
