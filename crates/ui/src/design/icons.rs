@@ -1,1 +1,224 @@
+use app::AssetType;
+use gpui_kit::assets::IconName;
+use theme::Category;
 
+use crate::canvas::nodes::NodeKind;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Concept {
+    Home,
+    Projects,
+    Folder,
+    FolderOpen,
+    Canvas,
+    Document,
+    AssetLibrary,
+    Image,
+    Video,
+    Audio,
+    Scene,
+    Group,
+    Assistant,
+    Model,
+    MediaModels,
+    Generate,
+    Thinking,
+    Plugins,
+    Connector,
+    Disconnect,
+    Settings,
+    GeneralSettings,
+    Run,
+    Stop,
+    Pause,
+    Add,
+    Delete,
+    Close,
+    More,
+    Search,
+    Undo,
+    Redo,
+    Retry,
+    Copy,
+    Copied,
+    Attachment,
+    Share,
+    Reveal,
+    Terminal,
+    Logs,
+    Appearance,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusTone {
+    Neutral,
+    Info,
+    Success,
+    Warning,
+    Danger,
+    Running,
+    Cancelled,
+}
+
+pub fn concept(concept: Concept) -> IconName {
+    match concept {
+        Concept::Home => IconName::House,
+        Concept::Projects => IconName::Folder,
+        Concept::Folder => IconName::Folder,
+        Concept::FolderOpen => IconName::FolderOpen,
+        Concept::Canvas => IconName::Workflow,
+        Concept::Document => IconName::FileText,
+        Concept::AssetLibrary => IconName::Images,
+        Concept::Image => IconName::Image,
+        Concept::Video => IconName::Film,
+        Concept::Audio => IconName::AudioLines,
+        Concept::Scene => IconName::Box,
+        Concept::Group => IconName::Frame,
+        Concept::Assistant => IconName::Bot,
+        Concept::Model => IconName::Cpu,
+        Concept::MediaModels => IconName::Clapperboard,
+        Concept::Generate => IconName::Sparkles,
+        Concept::Thinking => IconName::Brain,
+        Concept::Plugins => IconName::Puzzle,
+        Concept::Connector => IconName::Plug,
+        Concept::Disconnect => IconName::Unplug,
+        Concept::Settings => IconName::Settings,
+        Concept::GeneralSettings => IconName::Settings2,
+        Concept::Run => IconName::Play,
+        Concept::Stop => IconName::Square,
+        Concept::Pause => IconName::Pause,
+        Concept::Add => IconName::Plus,
+        Concept::Delete => IconName::Trash,
+        Concept::Close => IconName::Close,
+        Concept::More => IconName::Ellipsis,
+        Concept::Search => IconName::Search,
+        Concept::Undo => IconName::Undo2,
+        Concept::Redo => IconName::Redo2,
+        Concept::Retry => IconName::RefreshCw,
+        Concept::Copy => IconName::Copy,
+        Concept::Copied => IconName::Check,
+        Concept::Attachment => IconName::Paperclip,
+        Concept::Share => IconName::Share2,
+        Concept::Reveal => IconName::FolderOpen,
+        Concept::Terminal => IconName::SquareTerminal,
+        Concept::Logs => IconName::Logs,
+        Concept::Appearance => IconName::Palette,
+    }
+}
+
+pub fn asset_type(asset_type: AssetType) -> (IconName, Option<Category>) {
+    match asset_type {
+        AssetType::Directory => (IconName::Folder, None),
+        AssetType::Image => (IconName::Image, Some(Category::Image)),
+        AssetType::Video => (IconName::Film, Some(Category::Video)),
+        AssetType::Audio => (IconName::AudioLines, Some(Category::Audio)),
+        AssetType::Document => (IconName::FileText, Some(Category::Text)),
+        AssetType::Model3d => (IconName::Box, None),
+        AssetType::Other => (IconName::File, None),
+        _ => (IconName::File, None),
+    }
+}
+
+pub fn node_kind(node_kind: NodeKind) -> (IconName, Category) {
+    match node_kind {
+        NodeKind::Text => (IconName::FileText, Category::Text),
+        NodeKind::Llm => (IconName::Cpu, Category::Language),
+        NodeKind::Image => (IconName::Image, Category::Image),
+        NodeKind::Video => (IconName::Film, Category::Video),
+        NodeKind::Audio => (IconName::AudioLines, Category::Audio),
+        NodeKind::Scene => (IconName::Box, Category::Tool),
+        NodeKind::Group => (IconName::Frame, Category::Tool),
+        NodeKind::Other => (IconName::File, Category::Tool),
+    }
+}
+
+pub fn status(tone: StatusTone) -> IconName {
+    match tone {
+        StatusTone::Neutral => IconName::Circle,
+        StatusTone::Info => IconName::Info,
+        StatusTone::Success => IconName::CircleCheck,
+        StatusTone::Warning => IconName::TriangleAlert,
+        StatusTone::Danger => IconName::CircleAlert,
+        StatusTone::Running => IconName::LoaderCircle,
+        StatusTone::Cancelled => IconName::Ban,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn asset_types_map_to_type_icons_and_category_colors() {
+        assert_eq!(asset_type(AssetType::Directory), (IconName::Folder, None));
+        assert_eq!(
+            asset_type(AssetType::Image),
+            (IconName::Image, Some(Category::Image))
+        );
+        assert_eq!(
+            asset_type(AssetType::Video),
+            (IconName::Film, Some(Category::Video))
+        );
+        assert_eq!(
+            asset_type(AssetType::Audio),
+            (IconName::AudioLines, Some(Category::Audio))
+        );
+        assert_eq!(
+            asset_type(AssetType::Document),
+            (IconName::FileText, Some(Category::Text))
+        );
+        assert_eq!(asset_type(AssetType::Model3d), (IconName::Box, None));
+        assert_eq!(asset_type(AssetType::Other), (IconName::File, None));
+    }
+
+    #[test]
+    fn node_kinds_map_to_type_icons_and_category_colors() {
+        assert_eq!(
+            node_kind(NodeKind::Text),
+            (IconName::FileText, Category::Text)
+        );
+        assert_eq!(
+            node_kind(NodeKind::Llm),
+            (IconName::Cpu, Category::Language)
+        );
+        assert_eq!(
+            node_kind(NodeKind::Image),
+            (IconName::Image, Category::Image)
+        );
+        assert_eq!(
+            node_kind(NodeKind::Video),
+            (IconName::Film, Category::Video)
+        );
+        assert_eq!(
+            node_kind(NodeKind::Audio),
+            (IconName::AudioLines, Category::Audio)
+        );
+        assert_eq!(node_kind(NodeKind::Scene), (IconName::Box, Category::Tool));
+        assert_eq!(
+            node_kind(NodeKind::Group),
+            (IconName::Frame, Category::Tool)
+        );
+        assert_eq!(node_kind(NodeKind::Other), (IconName::File, Category::Tool));
+    }
+
+    #[test]
+    fn status_tones_map_to_state_icons() {
+        assert_eq!(status(StatusTone::Neutral), IconName::Circle);
+        assert_eq!(status(StatusTone::Info), IconName::Info);
+        assert_eq!(status(StatusTone::Success), IconName::CircleCheck);
+        assert_eq!(status(StatusTone::Warning), IconName::TriangleAlert);
+        assert_eq!(status(StatusTone::Danger), IconName::CircleAlert);
+        assert_eq!(status(StatusTone::Running), IconName::LoaderCircle);
+        assert_eq!(status(StatusTone::Cancelled), IconName::Ban);
+    }
+
+    #[test]
+    fn concepts_use_the_unified_concept_icons() {
+        assert_eq!(concept(Concept::Video), IconName::Film);
+        assert_eq!(concept(Concept::Audio), IconName::AudioLines);
+        assert_eq!(concept(Concept::Model), IconName::Cpu);
+        assert_eq!(concept(Concept::MediaModels), IconName::Clapperboard);
+        assert_eq!(concept(Concept::Copied), IconName::Check);
+        assert_eq!(concept(Concept::Reveal), IconName::FolderOpen);
+    }
+}

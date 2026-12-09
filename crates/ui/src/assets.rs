@@ -8,12 +8,18 @@ use theme::ResolvedMode;
 gpui_kit::assets::icon_assets!(
     pub ExtraIcons,
     [
+        AudioLines,
         Box,
+        Brain,
+        Circle,
+        Clapperboard,
         FilePlus,
+        Film,
         FolderPlus,
         Hand,
         House,
         Image,
+        ImageOff,
         Images,
         Keyboard,
         Languages,
@@ -24,11 +30,17 @@ gpui_kit::assets::icon_assets!(
         Paperclip,
         Plug,
         Puzzle,
+        Repeat,
         RotateCcw,
         Send,
         Share2,
+        Sparkles,
         SquarePen,
+        Trash,
+        Unplug,
         UserPen,
+        Volume2,
+        VolumeX,
         Workflow,
     ]
 );
@@ -188,6 +200,8 @@ mod tests {
             "icons/search.svg",
             "icons/house.svg",
             "icons/folder-plus.svg",
+            "icons/film.svg",
+            "icons/volume-2.svg",
         ] {
             assert!(
                 matches!(assets.load(path), Ok(Some(bytes)) if !bytes.is_empty()),
