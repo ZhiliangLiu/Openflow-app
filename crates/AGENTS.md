@@ -33,7 +33,7 @@ so edit only `crates/AGENTS.md`. The repository root `AGENTS.md` applies as well
   ```
 * Avoid `panic!`, `unreachable!`, `.unwrap()` and clippy rule ignores. Prefer `if let` and let chains to handle fallibility.
 * Prefer exhaustive `match` expressions without wildcard (`_`) arms over `matches!`, so new enum variants require explicit handling.
-* Never add `unsafe` code that Openflow writes. Use a safe standard or third-party API; if a capability appears to require an `unsafe` block or direct FFI, stop and report the gap instead. Copied upstream files keep the `unsafe` they came with (see [Copied upstream code](#copied-upstream-code)). Prefer `#[expect(...)]` over `#[allow(...)]` if clippy must be disabled.
+* Avoid `unsafe` whenever a safe standard or third-party API can do the job; use it only when no safe API exists, for example a platform call that the bindings expose only as `unsafe`, such as setting the macOS application icon. When it is unavoidable, keep the `unsafe` block as small as possible, isolate it behind a safe function, and say in the commit message or PR description why no safe API exists. Copied upstream files keep the `unsafe` they came with (see [Copied upstream code](#copied-upstream-code)). Prefer `#[expect(...)]` over `#[allow(...)]` if clippy must be disabled.
 * Prefer top-level imports over local imports or fully qualified names.
 * Avoid `Kind` as a type-name suffix. Name the type after what its variants are.
 * Spell `Context` out: name a context type `ComboboxTriggerContext`, never `...Ctx`. `cx` is reserved for GPUI's `App`, `Context<T>` and `AsyncApp`.
