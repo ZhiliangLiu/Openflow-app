@@ -23,8 +23,8 @@ stdio 测试与真实 MCP 子进程的启动方式存在差异，Windows 行为�
 
 ## 相关
 
-- [connectors 模块规格](../../docs/migration/modules/connectors.md#mcp-客户端)
-- [connectors 施工单](../../docs/migration/tasks/connectors.md#t2-实现-mcp-连接目录与调用)
+- [connectors 模块规格](../../docs/migration/modules/connectors.md#mcp-client)
+- [connectors 施工单](../../docs/migration/tasks/connectors.md#t2-implement-mcp-connections-catalogs-and-calls)
 - [remediation CN-8](../../docs/migration/tasks/remediation.md#cn-8)
 - `crates/connectors/tests/mcp.rs`
 - `crates/connectors/src/mcp.rs`

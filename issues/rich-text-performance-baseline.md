@@ -18,13 +18,13 @@ A long document may stutter on first open, drop frames while scrolling or show n
 
 ## Suggested next steps
 
-1. Per M5 in [rich-text work order task 12](../docs/migration/tasks/rich-text.md#任务-12示例人工验收与最终验收), run `cargo run -p rich-text --example large_document --release` on macOS, Windows and Linux.
+1. Per M5 in [rich-text work order task 12](../docs/migration/tasks/rich-text.md#task-12-examples-manual-acceptance-and-final-acceptance), run `cargo run -p rich-text --example large_document --release` on macOS, Windows and Linux.
 2. Record device, OS, `open_ms`, `first_frame_ms`, scroll p95, input p95, and the time for one edit inside each long table.
-3. On the same device, measure the old version in the same scenario per [migration plan §1.2](../docs/migration/MIGRATION_PLAN.md#12-指标先测基线再定目标); when the baseline is missing, state that.
+3. On the same device, measure the old version in the same scenario per [migration plan §1.2](../docs/migration/MIGRATION_PLAN.md#12-metrics-measure-the-baseline-first-then-set-targets); when the baseline is missing, state that.
 4. Closing condition: the data from all three platforms is written into the acceptance record; when a target is exceeded, optimize and re-measure in the same change.
 
 ## Related
 
-- [rich-text module specification › acceptance and testing](../docs/migration/modules/rich-text.md#验收与测试)
-- [rich-text work order task 12](../docs/migration/tasks/rich-text.md#任务-12示例人工验收与最终验收)
-- [Migration plan §1.2](../docs/migration/MIGRATION_PLAN.md#12-指标先测基线再定目标)
+- [rich-text module specification › acceptance and testing](../docs/migration/modules/rich-text.md#acceptance-and-tests)
+- [rich-text work order task 12](../docs/migration/tasks/rich-text.md#task-12-examples-manual-acceptance-and-final-acceptance)
+- [Migration plan §1.2](../docs/migration/MIGRATION_PLAN.md#12-metrics-measure-the-baseline-first-then-set-targets)

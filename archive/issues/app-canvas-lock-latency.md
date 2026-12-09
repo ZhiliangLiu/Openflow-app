@@ -18,12 +18,12 @@
 
 ## 建议下一步
 
-1. 依赖 canvas 的 `Arc<CanvasDocument>` 快照契约；按[运行时与画布槽位](../../docs/migration/modules/app.md#运行时与画布槽位)改造，由 [remediation `APP-2`](../../docs/migration/tasks/remediation.md#app-2) 施工。
+1. 依赖 canvas 的 `Arc<CanvasDocument>` 快照契约；按[运行时与画布槽位](../../docs/migration/modules/app.md#runtime-and-canvas-slots)改造，由 [remediation `APP-2`](../../docs/migration/tasks/remediation.md#app-2) 施工。
 2. 收口条件：`cargo test -p app --locked --test runtime_bridge` 中“长命令期间 `subscribe`、`canvas_view` 与其他画布命令不被阻塞”与 `Arc::ptr_eq` 用例通过，并在变更说明里记录 2k/5k 画布的命令与视图耗时。
 
 ## 相关
 
-- [app 模块规格](../../docs/migration/modules/app.md#运行时与画布槽位)
+- [app 模块规格](../../docs/migration/modules/app.md#runtime-and-canvas-slots)
 - [app 施工单](../../docs/migration/tasks/app.md)
 - [remediation APP-2](../../docs/migration/tasks/remediation.md#app-2)
 - [画布命令实现](../../crates/app/src/save.rs)

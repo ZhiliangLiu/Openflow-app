@@ -4,7 +4,7 @@
 
 ## 来龙去脉
 
-[canvas 模块规格](../../docs/migration/modules/canvas.md#共享快照)规定 `CanvasSession` 持有 `Arc<CanvasDocument>`，`shared_document()` 以 O(1) 返回共享快照，节点与连线字段为共享所有权，原始字节为 `Arc<[u8]>`，编辑在快照存活时写时复制。当前 `session.rs` 的 `document()` 返回引用，`app` 为刷新视图和保存而克隆整份 `CanvasDocument`，原始字节为 `Vec<u8>`。
+[canvas 模块规格](../../docs/migration/modules/canvas.md#shared-snapshot)规定 `CanvasSession` 持有 `Arc<CanvasDocument>`，`shared_document()` 以 O(1) 返回共享快照，节点与连线字段为共享所有权，原始字节为 `Arc<[u8]>`，编辑在快照存活时写时复制。当前 `session.rs` 的 `document()` 返回引用，`app` 为刷新视图和保存而克隆整份 `CanvasDocument`，原始字节为 `Vec<u8>`。
 
 ## 当前缺口
 
@@ -24,7 +24,7 @@
 
 ## 相关
 
-- [canvas 模块规格](../../docs/migration/modules/canvas.md#共享快照)
+- [canvas 模块规格](../../docs/migration/modules/canvas.md#shared-snapshot)
 - [canvas 施工单](../../docs/migration/tasks/canvas.md)
 - [修复施工单 CV-6](../../docs/migration/tasks/remediation.md#cv-6)
 - [document.rs](../../crates/canvas/src/document.rs)

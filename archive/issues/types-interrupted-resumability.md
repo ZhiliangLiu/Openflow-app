@@ -4,7 +4,7 @@
 
 ## 来龙去脉
 
-旧版媒体任务的 `snapshot` 与 `status` 对 `interrupted` 同时返回 `resumable` 和带原因的 `result`：任务记录不存在时 `resumable: false`（404），缺少恢复凭据时 409 并说明需先确认供应商任务状态（`master:apps/server/src/utils/media/tasks.ts` 的 `status`、`resumable`）。模块规格要求 `Interrupted { task_id, resumable, error }`，见 [任务协议](../../docs/migration/modules/types.md#任务协议)。
+旧版媒体任务的 `snapshot` 与 `status` 对 `interrupted` 同时返回 `resumable` 和带原因的 `result`：任务记录不存在时 `resumable: false`（404），缺少恢复凭据时 409 并说明需先确认供应商任务状态（`master:apps/server/src/utils/media/tasks.ts` 的 `status`、`resumable`）。模块规格要求 `Interrupted { task_id, resumable, error }`，见 [任务协议](../../docs/migration/modules/types.md#task-protocol)。
 
 ## 当前缺口
 
@@ -22,7 +22,7 @@
 
 ## 相关
 
-- [types 模块规格](../../docs/migration/modules/types.md#任务协议)
+- [types 模块规格](../../docs/migration/modules/types.md#task-protocol)
 - [types 施工单](../../docs/migration/tasks/types.md)
 - 修复任务：[TYP-1](../../docs/migration/tasks/remediation.md#typ-1)
 - [任务协议实现](../../crates/types/src/task.rs)

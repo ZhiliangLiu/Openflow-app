@@ -4,7 +4,7 @@ Module: agent
 
 ## Background
 
-The old version, `master:apps/server/src/agent/runtime/mentions.ts`, validates mention structure, type and value, the `{{mention:<id>}}` markers in the body, and copies media and asset mentions into the workspace `assets/chat/` before writing a snapshot; video attachments and video mentions are loaded as video input at request time (`master:apps/server/src/agent/runtime/index.ts`). The [mentions, attachments and skill commands](../docs/migration/modules/agent.md#提及附件与技能命令) section of the module specification defines the native version.
+The old version, `master:apps/server/src/agent/runtime/mentions.ts`, validates mention structure, type and value, the `{{mention:<id>}}` markers in the body, and copies media and asset mentions into the workspace `assets/chat/` before writing a snapshot; video attachments and video mentions are loaded as video input at request time (`master:apps/server/src/agent/runtime/index.ts`). The [mentions, attachments and skill commands](../docs/migration/modules/agent.md#mentions-attachments-and-skill-commands) section of the module specification defines the native version.
 
 ## Current gap
 

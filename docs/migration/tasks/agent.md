@@ -2,7 +2,7 @@
 
 ## 1. Overview
 
-Implement the [agent module specification](../modules/agent.md): write the turn loop, tool framework, command and patch tools, macOS sandbox and multi-agent v2 in `crates/agent`, copy Codex's Seatbelt policy files, and integrate Openflow's session records, model adaptation, teams, automation and host ports. For copying rules see [crates/AGENTS.md](../../../crates/AGENTS.md#copied-upstream-code); for the source mapping see [the specification's Codex sources](../modules/agent.md#codex-来源). Accept real session storage, canvas undo, approvals and scheduling leases through `app`'s headless integration acceptance.
+Implement the [agent module specification](../modules/agent.md): write the turn loop, tool framework, command and patch tools, macOS sandbox and multi-agent v2 in `crates/agent`, copy Codex's Seatbelt policy files, and integrate Openflow's session records, model adaptation, teams, automation and host ports. For copying rules see [crates/AGENTS.md](../../../crates/AGENTS.md#copied-upstream-code); for the source mapping see [the specification's Codex sources](../modules/agent.md#codex-source). Accept real session storage, canvas undo, approvals and scheduling leases through `app`'s headless integration acceptance.
 
 ## 2. Implementer rules
 
@@ -13,7 +13,7 @@ Implement the [agent module specification](../modules/agent.md): write the turn 
 - Upstream tests are copied with the files under test. Tests that cannot run because dependencies have excluded features are deleted, with the reason stated in `UPSTREAM.md`; do not keep them with `#[ignore]`.
 - Do not copy anything on the specification's "do not copy" list. When a reference to one is encountered, handle it at the truncation point per the truncation table in `UPSTREAM.md`: delete the call, switch to an Openflow trait, or replace it with a constant.
 - To compare against legacy behavior use `git show master:<path>`. Text streams use a scripted `ModelStream`; storage uses in-memory fake ports or temporary directories; no network access.
-- Structured logs record only session and run IDs, byte counts, counts, durations and stable codes; command text and output do not reach `info` or above. i18n handoff follows [UI localization mapping](../modules/ui.md#多语言); this module returns only stable codes and model-visible text.
+- Structured logs record only session and run IDs, byte counts, counts, durations and stable codes; command text and output do not reach `info` or above. i18n handoff follows [UI localization mapping](../modules/ui.md#localization); this module returns only stable codes and model-visible text.
 - Sandbox- and command-related tests run only on macOS, isolated with `#[cfg(target_os = "macos")]`; on other platforms these tests do not compile.
 
 ## 3. Dependency graph and parallel order
@@ -68,7 +68,7 @@ AutomationStore → durable claim → RunAdmission → same run entry point
 ### AGX-1 Scaffolding, closure conclusion and policy copy
 
 - **Purpose**　Fix the copy scope, dependencies and licenses so the remaining tasks only fill in their own directories. Without it, later tasks would each recompute the closure and contend over shared files.
-- **Prerequisites**　None. Read [the specification's Codex sources](../modules/agent.md#codex-来源).
+- **Prerequisites**　None. Read [the specification's Codex sources](../modules/agent.md#codex-source).
 - **Files**　Modify `crates/agent/Cargo.toml`, the root `Cargo.lock`, `crates/agent/src/agent.rs`. Create `crates/agent/{LICENSE,NOTICE,UPSTREAM.md}`, `src/codex.rs`, and the three Seatbelt policy files under `src/codex/sandboxing/`.
 - **Interfaces**　`src/codex.rs` declares the copied subtree. `UPSTREAM.md` contains the pinned revision, the copied file list (path, upstream path, status, change notes), the closure conclusion and the list of deleted tests.
 - **Steps**
@@ -86,7 +86,7 @@ AutomationStore → durable claim → RunAdmission → same run entry point
 ### AGX-2 Contract increments
 
 - **Purpose**　Fix the public boundaries of commands, patches, approvals and the execution environment, so `app` can develop in parallel against fake implementations.
-- **Prerequisites**　None. Read [the specification's contracts](../modules/agent.md#契约contracts).
+- **Prerequisites**　None. Read [the specification's contracts](../modules/agent.md#contracts).
 - **Files**　Modify `crates/agent/src/contracts.rs`.
 - **Interfaces**　Add `ApprovalRequest`, `CommandApproval`, `PatchApproval`, `ApprovalDecision`, `ExecutionHost`, `ExecutionRequest`, `ExecutionEnvironment`, `WorkspaceFiles`, `PatchFileView`; `QuestionSink::approve` (defaulting to `Denied`); `AgentDependencies::with_execution_host`; `AgentEvent::{Approval, CommandOutput, Patch, Checklist}`, `ChecklistItem { step, status }`, `ChecklistStatus` (`Pending`, `InProgress`, `Completed`); `AgentError` variants `SandboxUnavailable` (`agent.sandbox_unavailable`) and `ApprovalInvalid` (`agent.approval_invalid`), both mapping to `AppError`.
 - **Steps**
@@ -102,7 +102,7 @@ AutomationStore → durable claim → RunAdmission → same run entry point
 ### AGX-3 Session records
 
 - **Purpose**　Implement the specification's session file format, so session read/write, listing, branching and history rewriting are all based on it.
-- **Prerequisites**　AGX-1, AGX-2. Read [session files](../modules/agent.md#会话文件).
+- **Prerequisites**　AGX-1, AGX-2. Read [session files](../modules/agent.md#session-files).
 - **Files**　Modify `crates/agent/src/session.rs`, `src/session_list.rs`, `tests/session_files.rs`. Create `tests/fixtures/sessions/` (including `README.md`).
 - **Interfaces**　`SessionDocument::parse(bytes: &[u8]) -> Result<SessionDocument, AgentError>`, `encode(&self) -> Result<Vec<u8>, AgentError>`, `project(&self) -> Projection` (effective records, context `ResponseItem` sequence, interface messages). Appending records, `rewind`, `delete` and `branch(entry_id)` return new document bytes.
 - **Steps**
@@ -120,7 +120,7 @@ AutomationStore → durable claim → RunAdmission → same run entry point
 ### AGX-4 Model adaptation
 
 - **Purpose**　Let the turn loop request models through `ModelStream` and `providers`, with all three protocols usable.
-- **Prerequisites**　AGX-1, AGX-2. Read the [providers text contract](../modules/providers.md#对外提供).
+- **Prerequisites**　AGX-1, AGX-2. Read the [providers text contract](../modules/providers.md#public-interface).
 - **Files**　Implement `crates/agent/src/model_client.rs`, create `crates/agent/tests/model_client.rs`.
 - **Interfaces**　`model_client::reasoning_replay(part, selection) -> Option<providers::ReasoningReplay>` filters returned thinking by provider, protocol and connection revision; `context::build_request` turns history, tool definitions, attachments and system instructions into `providers::TextRequest`; `turn::consume_turn` turns `providers::TextEvent` into turn state and `AgentEvent`.
 - **Steps**
@@ -136,7 +136,7 @@ AutomationStore → durable claim → RunAdmission → same run entry point
 ### AGX-5 Sandbox and command parsing
 
 - **Purpose**　Obtain the macOS Seatbelt sandbox and command safety decisions, supporting Apple silicon and Intel.
-- **Prerequisites**　AGX-1, AGX-2. Read [command execution and sandbox](../modules/agent.md#命令执行与沙箱).
+- **Prerequisites**　AGX-1, AGX-2. Read [command execution and sandbox](../modules/agent.md#command-execution-and-sandbox).
 - **Files**　Create `crates/agent/src/sandbox.rs`, fill `src/codex/sandboxing/` (policy files already copied by AGX-1), create `tests/sandbox.rs`.
 - **Interfaces**　`SandboxPolicy` (`ReadOnly`, `WorkspaceWrite`); `build_profile(policy, environment) -> String`; `run(CommandRequest, environment, cancel) -> Result<CommandResult, SandboxError>`; fixed path `/usr/bin/sandbox-exec`. `tests/sandbox.rs` calls `sandbox-exec` directly to verify policy files.
 - **Steps**
@@ -169,7 +169,7 @@ AutomationStore → durable claim → RunAdmission → same run entry point
 ### AGX-7 Context and compaction
 
 - **Purpose**　Obtain history management and local compaction, and write compaction results as `compaction` records.
-- **Prerequisites**　AGX-1, AGX-2. Read [a conversation turn](../modules/agent.md#一轮对话).
+- **Prerequisites**　AGX-1, AGX-2. Read [a conversation turn](../modules/agent.md#one-conversation-turn).
 - **Files**　Modify the compaction path in `crates/agent/src/context.rs` and `crates/agent/src/runtime.rs`, create `tests/compaction.rs`.
 - **Interfaces**　`build_request` projects history, mentions and attachments; `maybe_compact` and `compact_run` generate summaries and append `compaction` records; token estimates and context windows come from `ModelSelection`.
 - **Steps**
@@ -185,7 +185,7 @@ AutomationStore → durable claim → RunAdmission → same run entry point
 ### AGX-8 Tool framework and built-in tools
 
 - **Purpose**　Obtain the registry, routing, parallel scheduling, approvals, and the command, patch, image, tool search and checklist tools.
-- **Prerequisites**　AGX-5, AGX-6, AGX-7. Read [approvals](../modules/agent.md#审批) and [run assembly](../modules/agent.md#运行装配与工具作用域).
+- **Prerequisites**　AGX-5, AGX-6, AGX-7. Read [approvals](../modules/agent.md#approval) and [run assembly](../modules/agent.md#run-assembly-and-tool-scopes).
 - **Files**　Create `crates/agent/src/codex_tools.rs`, modify tool registration in `crates/agent/src/builtin_tools.rs` and `crates/agent/src/runtime.rs`, create `tests/tools.rs`.
 - **Interfaces**　`exec_command`, `write_stdin`, `apply_patch`, `view_image`, `tool_search` and `update_plan` implement `Tool`. `ToolDefinition::execution_mode` decides parallel versus sequential. Approvals go through `QuestionSink::approve`, whose decision allows only `Approved`, `Denied` and `Abort`, without "approve for this session" or prefix approvals.
 - **Steps**
@@ -203,7 +203,7 @@ AutomationStore → durable claim → RunAdmission → same run entry point
 ### AGX-9 Turn loop and runtime
 
 - **Purpose**　Rewrite `AgentRuntime` on top of Openflow's `turn.rs` turn loop, driving sessions, queues, cancellation and subscriptions.
-- **Prerequisites**　AGX-3, AGX-4, AGX-7, AGX-8. Read [a conversation turn](../modules/agent.md#一轮对话) and [queues and cancellation](../modules/agent.md#队列与取消).
+- **Prerequisites**　AGX-3, AGX-4, AGX-7, AGX-8. Read [a conversation turn](../modules/agent.md#one-conversation-turn) and [queues and cancellation](../modules/agent.md#queues-and-cancellation).
 - **Files**　Rewrite `src/runtime.rs`, `src/turn.rs`, `src/context.rs`; modify `tests/runtime.rs`, `tests/lifecycle.rs`, `tests/retry.rs`.
 - **Interfaces**　The public methods and events of `AgentRuntime` are unchanged. `runtime.rs` projects Thread events into `AgentEvent`, hands the `steering` and `followUp` of Openflow queues to the turn input injection points, and hands records to the session record adaptation of AGX-3.
 - **Steps**
@@ -220,7 +220,7 @@ AutomationStore → durable claim → RunAdmission → same run entry point
 ### AGX-10 Sub-agents and teams
 
 - **Purpose**　Implement the multi-agent v2 tool set and make team members run as Agent roles.
-- **Prerequisites**　AGX-3, AGX-8, AGX-9. Read [teams and sub-agents](../modules/agent.md#团队与子-agent).
+- **Prerequisites**　AGX-3, AGX-8, AGX-9. Read [teams and sub-agents](../modules/agent.md#teams-and-subagents).
 - **Files**　Modify tool registration in `crates/agent/src/builtin_tools.rs` and `crates/agent/src/runtime.rs`, modify `src/team.rs`, `tests/team.rs`.
 - **Interfaces**　`spawn_agent` with `task`, `team`, `taskId` and `contextId`; `send_message`, `followup_task`, `wait_agent`, `interrupt_agent`, `stop_agent` and `list_agents`; child runs are registered through `RunAdmission`; remote teams go through `RemoteTeamPort`; `report` is available in the `Child` scope.
 - **Steps**
@@ -237,7 +237,7 @@ AutomationStore → durable claim → RunAdmission → same run entry point
 ### AGX-11 Openflow tools and mode migration
 
 - **Purpose**　Migrate plans, goals, memory, automation management, temporary sessions, attachments and mentions to the new loop with unchanged behavior.
-- **Prerequisites**　AGX-9, AGX-10. Read [plans, goals and teams](../modules/agent.md#计划目标与团队), [automation scheduling](../modules/agent.md#自动化调度认领与恢复) and [temporary sessions](../modules/agent.md#临时会话).
+- **Prerequisites**　AGX-9, AGX-10. Read [plans, goals and teams](../modules/agent.md#plans-goals-and-teams), [automation scheduling](../modules/agent.md#automation-scheduling-claiming-and-recovery) and [temporary sessions](../modules/agent.md#temporary-sessions).
 - **Files**　Modify `crates/agent/src/{builtin_tools,modes,automation,automation_tool,temporary,attachments,mentions}.rs`, `tests/{automation,temporary}.rs`.
 - **Interfaces**　`exit_plan_mode`, the goal tools, `memory`, `report` and `manageAutomation` are implemented as dynamic tools in the copied framework; plan mode lowers the command sandbox and rejects `apply_patch`.
 - **Steps**
@@ -271,7 +271,7 @@ AutomationStore → durable claim → RunAdmission → same run entry point
 - **Steps**
   1. On Apple silicon, run `cargo test -p agent --locked`, then run `rustup target add x86_64-apple-darwin` and `cargo test -p agent --locked --target x86_64-apple-darwin` (Rosetta required).
   2. Check the specification's acceptance list item by item and record platform evidence that is not yet available.
-  3. `app`'s integration acceptance uses real session storage, registered canvas tools, an `ExecutionHost` and task snapshots, with a local fake provider for the model, and is owned by the [app work order](app.md#8-供应商与-agent-装配).
+  3. `app`'s integration acceptance uses real session storage, registered canvas tools, an `ExecutionHost` and task snapshots, with a local fake provider for the model, and is owned by the [app work order](app.md#8-provider-and-agent-assembly).
 - **Tests**　The specification's acceptance items.
 - **Logging**　None. **i18n**　Record the error code mapping at delivery.
 - **Codex source**　None.
@@ -293,4 +293,4 @@ All commands exit 0. Check `agent`'s public contract, the one-to-one corresponde
 
 ## 8. Open questions
 
-See [the specification's open questions](../modules/agent.md#待定问题).
+See [the specification's open questions](../modules/agent.md#open-questions).

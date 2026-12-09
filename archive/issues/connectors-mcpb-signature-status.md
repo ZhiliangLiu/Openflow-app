@@ -18,12 +18,12 @@
 
 ## 建议下一步
 
-1. 按[MCPB 本地服务器包](../../docs/migration/modules/connectors.md#mcpb-本地服务器包)实现，由 [remediation `CN-3`](../../docs/migration/tasks/remediation.md#cn-3) 施工；ZIP 必须在含签名块的原始字节上解析。
+1. 按[MCPB 本地服务器包](../../docs/migration/modules/connectors.md#mcpb-local-server-bundles)实现，由 [remediation `CN-3`](../../docs/migration/tasks/remediation.md#cn-3) 施工；ZIP 必须在含签名块的原始字节上解析。
 2. 收口条件：`cargo test -p connectors --locked --test mcp_bundle mcpb_signature_block_is_reported_without_trust` 覆盖四种夹具并通过。
 
 ## 相关
 
-- [connectors 模块规格](../../docs/migration/modules/connectors.md#mcpb-本地服务器包)
-- [connectors 施工单](../../docs/migration/tasks/connectors.md#t3-实现-mcpb-包预检配置与发布交接)
+- [connectors 模块规格](../../docs/migration/modules/connectors.md#mcpb-local-server-bundles)
+- [connectors 施工单](../../docs/migration/tasks/connectors.md#t3-implement-mcpb-package-preflight-configuration-and-publication-handoff)
 - [remediation CN-3](../../docs/migration/tasks/remediation.md#cn-3)
 - `crates/connectors/src/mcp_bundle.rs`

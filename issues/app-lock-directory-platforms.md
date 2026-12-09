@@ -23,7 +23,7 @@ On Windows the project lease is unavailable or its behavior undefined, so two in
 
 ## Related
 
-- [app module specification](../docs/migration/modules/app.md#项目打开与锁)
+- [app module specification](../docs/migration/modules/app.md#project-opening-and-locks)
 - [app work order](../docs/migration/tasks/app.md)
 - [remediation APP-10](../docs/migration/tasks/remediation.md#app-10)
 - [lock directory implementation](../crates/app/src/directories.rs)

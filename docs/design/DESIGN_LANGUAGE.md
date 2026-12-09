@@ -8,7 +8,7 @@ This document specifies the visual and motion language of the Openflow desktop a
 - The goals each screen must reach are owned by [Screen Goals](SCREENS.md).
 - Shell regions, page archetypes, splits, and window sizes are owned by [Page Layout](LAYOUT.md); presentation of images, video, and audio by [Media Presentation](MEDIA.md); common interaction patterns such as search, multi-select, drag and drop, long tasks, AI, and the canvas by [Common Patterns](PATTERNS.md); copy tone and data formats by [Copy and Formatting](WRITING.md).
 
-Sizes are GPUI logical px. Tokens or APIs marked **NEW** do not yet exist in `library/theme/src/`; [Component Interfaces · New Theme Tokens](COMPONENTS.md#新增主题令牌) gives their placement.
+Sizes are GPUI logical px. Tokens or APIs marked **NEW** do not yet exist in `library/theme/src/`; [Component Interfaces · New Theme Tokens](COMPONENTS.md#new-theme-tokens) gives their placement.
 
 ## Principles
 
@@ -17,7 +17,7 @@ Openflow is a workbench for inspiration and creation. The interface has two laye
 | Principle | Rule | What it looks like when violated |
 | --- | --- | --- |
 | Calm tools, expressive work | The tool layer uses only neutral colors and one accent color; color, gradients, large type, generated graphics, and celebration motion are reserved for the content layer and creation moments, taken according to the expressiveness tier. | Settings pages covered in gradients; or home, projects, assets, and plugins are all the same gray card grid, so it does not read as a creation tool. |
-| Pages differ by purpose | Each page is composed according to its [page archetype](LAYOUT.md#页面原型): home stars the greeting and input, browse pages star the work images, settings pages star the form, the canvas stars the work. | Screenshots of home, projects, assets, and plugins are indistinguishable when scaled down. |
+| Pages differ by purpose | Each page is composed according to its [page archetype](LAYOUT.md#page-archetypes): home stars the greeting and input, browse pages star the work images, settings pages star the form, the canvas stars the work. | Screenshots of home, projects, assets, and plugins are indistinguishable when scaled down. |
 | One protagonist per screen | At most one solid primary button and at most one hero element per screen (greeting area, feature row, large image, generated graphic, generation result). Other actions drop to Outline / Ghost. | The connectors page has three solid blue buttons on one screen; home has a gradient background, an illustration, and celebration animation at the same time. |
 | Rhythm and contrast | Spacing uses only fixed steps on the 4 px grid; panel bottoms, content left edges, and action right edges align to the same set of lines; the content layer uses size contrast to create weight: one large, a few small. | Left and right columns do not share a bottom edge; all cards are the same size and all headings the same size, so the page has no center of gravity. |
 | Hierarchy through light, not lines | Raised surfaces are expressed with shadows and a top inner highlight; inside a single surface, hairline dividers separate content without a second ring of borders. | Double borders on cards within cards; dark menu edges look muddy. |
@@ -56,8 +56,8 @@ All are driven by theme tokens; they change with palette, style, and appearance,
 | Glow | `accent_glow()` | Active connections, selected nodes, outer frame of a just-finished generation result | Colored `box_shadow` |
 | Category colors | `category(Category)` | Node top strip, asset type badge, generation result source mark, asset page type count dot | — |
 | Type size contrast | `Display` 32/40, **NEW** `Hero` 40/48 | At most one place per E3 screen; the ratio of the largest type size on that screen to body text ≥ 2.4 | Typography roles |
-| Image-led | MediaCard ([Media Presentation](MEDIA.md#缩略图与比例)) | Browse page cards are led by the image, with text below or on a bottom fade mask | `img` + `ObjectFit::Cover` (`style.rs:29-40`) |
-| Layout rhythm | Feature rows, cross-column cards, 8 + 4 asymmetric split ([Page Layout · Breaking the Default Grid](LAYOUT.md#打破默认网格)) | Browse page first screen, home, generation results | `grid_cols` / `col_span` / `row_span` (`styled.rs:752`, `:836`, `:878`) |
+| Image-led | MediaCard ([Media Presentation](MEDIA.md#thumbnails-and-aspect-ratios)) | Browse page cards are led by the image, with text below or on a bottom fade mask | `img` + `ObjectFit::Cover` (`style.rs:29-40`) |
+| Layout rhythm | Feature rows, cross-column cards, 8 + 4 asymmetric split ([Page Layout · Breaking the Default Grid](LAYOUT.md#breaking-the-default-grid)) | Browse page first screen, home, generation results | `grid_cols` / `col_span` / `row_span` (`styled.rs:752`, `:836`, `:878`) |
 | Generated graphics | **NEW** `GenerativeArt` ([Component Interfaces](COMPONENTS.md#generativeart)) | Project cover placeholder, E3 empty state, welcome page | `canvas()` (`elements/canvas.rs:10`) + `PathBuilder::cubic_bezier_to` / `arc_to` (`path_builder.rs:185`, `:196`) + `paint_path` accepting gradients (`window.rs:5252`) |
 | Celebration | **NEW** `Celebration` ([Component Interfaces](COMPONENTS.md#celebration)) | Creation milestones | `with_animation` (`elements/animation.rs:98`); particles are drawn by `paint_quad` inside `canvas()` (`window.rs:5140`) |
 | Warm copy | [Copy and Formatting](WRITING.md) | Greetings, empty states, completion notices | — |
@@ -88,7 +88,7 @@ All are driven by theme tokens; they change with palette, style, and appearance,
 ### Preventing Sameness
 
 1. **Pages that must have a distinctive header**: home (E3 greeting area), welcome page (E3), projects page ("继续创作" Continue Creating feature row), assets page (type count strip + media-first grid), empty project canvas (E3 empty state), Previs (preview-first composition). Settings, plugins, and logs keep the standard header as a deliberate contrast.
-2. **When the default grid may be broken**: see [Page Layout · Breaking the Default Grid](LAYOUT.md#打破默认网格). As soon as search, filtering, or sorting changes, return to the regular grid so results stay predictable.
+2. **When the default grid may be broken**: see [Page Layout · Breaking the Default Grid](LAYOUT.md#breaking-the-default-grid). As soon as search, filtering, or sorting changes, return to the regular grid so results stay predictable.
 3. **No adjacent repetition**: two adjacent blocks on the same page do not use the same composition (for example two consecutive card grids of the same size); the second block becomes a list, a horizontally scrolling row, or cards of a different size.
 4. **Silhouette test**: during acceptance, scale the home, projects, assets, plugins, and welcome routes to 240 wide side by side; any two pages must be distinguishable by outline. When they are not, the lower-tier page adjusts its expressive elements or composition.
 5. **Budget first**: when over the [expressive element cap](#expressiveness-tiers), remove decoration first (backgrounds, illustrations), then motion, and keep the work and the primary action.
@@ -97,7 +97,7 @@ All are driven by theme tokens; they change with palette, style, and appearance,
 
 ### Roles and Budgets
 
-Token values are in [Design Spec · Color Tokens](DESIGN_SPEC.md#颜色令牌与-rust-映射). The table below specifies where each color category may appear.
+Token values are in [Design Spec · Color Tokens](DESIGN_SPEC.md#color-tokens-and-rust-mapping). The table below specifies where each color category may appear.
 
 | Color | Allowed | Forbidden |
 | --- | --- | --- |
@@ -106,7 +106,7 @@ Token values are in [Design Spec · Color Tokens](DESIGN_SPEC.md#颜色令牌与
 | `accent.subtle` | User message bubbles, selected row backgrounds, empty-state icon containers | Large card backgrounds |
 | `border.focus` | Keyboard focus rings | Selection, hover |
 | `status.*` | Status dots, status text, error strokes, dangerous actions | Categories, decoration, brand |
-| Category colors (NEW, see below) | Canvas node type icons and top color strip, type icons in the add-node menu, asset type badges and asset page type count dots, generation result source marks ([Icons and Illustrations · Color and State](ICONOGRAPHY.md#颜色与状态)) | Shell controls, navigation, menu command icons |
+| Category colors (NEW, see below) | Canvas node type icons and top color strip, type icons in the add-node menu, asset type badges and asset page type count dots, generation result source marks ([Icons and Illustrations · Color and State](ICONOGRAPHY.md#color-and-state)) | Shell controls, navigation, menu command icons |
 | Gradients | Project cover placeholders; E2 / E3 generate primary buttons (`accent_gradient()`); E3 hero elements and generated graphics | E0 surfaces, tables, ordinary buttons |
 
 Accent budget: on any screen, `accent.default` may simultaneously mark only "one solid primary action + the current selection + keyboard focus". A second action that needs emphasis uses Outline.
@@ -148,7 +148,7 @@ GPUI provides only linear gradients `linear_gradient(angle, from, to)` (`gpui-pr
 
 ## Typography
 
-Font family, size, and line height are read through `StyleTokens::typography(role, size)` according to the role table in [Design Spec · Typography](DESIGN_SPEC.md#字体). Rules:
+Font family, size, and line height are read through `StyleTokens::typography(role, size)` according to the role table in [Design Spec · Typography](DESIGN_SPEC.md#typography). Rules:
 
 - Weights are only 400 / 500 / 600, never 700. Headings do not use true bold.
 - Adjacent hierarchy steps span at most two levels: when a 26 page title is directly followed by a 13 subtitle, the subtitle uses `Navigation` 13/18 with `text.secondary`, not 12.
@@ -191,7 +191,7 @@ Rules:
 
 ## Corner Radius
 
-Corner radii use `style.radius.*` ([Design Spec · Geometry](DESIGN_SPEC.md#几何间距和光影映射)), with one new step:
+Corner radii use `style.radius.*` ([Design Spec · Geometry](DESIGN_SPEC.md#geometry-spacing-and-shadow-mapping)), with one new step:
 
 | Token | Precision | Tactile | Usage |
 | --- | ---: | ---: | --- |
@@ -241,7 +241,7 @@ Buttons, checkboxes, switches, menu items, tabs, selectable list rows, and cards
 
 ### Motion Tokens
 
-Motion tokens change with style: Precision is faster and more direct, Tactile slightly longer and softer. Tokens live in **NEW** `style.motion` (a new field of `StyleTokens`, see [Component Interfaces](COMPONENTS.md#新增主题令牌)) and project to gpui-component's `Theme::motion`.
+Motion tokens change with style: Precision is faster and more direct, Tactile slightly longer and softer. Tokens live in **NEW** `style.motion` (a new field of `StyleTokens`, see [Component Interfaces](COMPONENTS.md#new-theme-tokens)) and project to gpui-component's `Theme::motion`.
 
 | Token | Precision | Tactile | Usage |
 | --- | ---: | ---: | --- |
@@ -329,7 +329,7 @@ Four replacement rules follow:
 
 ### Motion Patterns
 
-The table below defines reusable motion patterns and their parameters. Which screens use each pattern is specified by [Interaction Guidelines · Motion Placement](UX_GUIDELINES.md#动效落点).
+The table below defines reusable motion patterns and their parameters. Which screens use each pattern is specified by [Interaction Guidelines · Motion Placement](UX_GUIDELINES.md#motion-placement).
 
 | Pattern | Parameters | Reduced motion |
 | --- | --- | --- |
@@ -359,16 +359,16 @@ The reasons are that they violate "motion explains change" or "zero frames when 
 | # | Question | Decision | Landing |
 | --- | --- | --- | --- |
 | 1 | Button cursor | Buttons, menu items, selectable rows, and cards use the arrow; only links and link-like text use the pointing hand (`crates/AGENTS.md`) | Remove the `clickable` pointing-hand cursor in `crates/ui/src/design.rs`; `ui_snapshot`'s `hover-primary-button` report changes from `PointingHand` to `Arrow` |
-| 8 | Delete confirmation | Undoable deletions (nodes, assets, conversations) use hold to confirm + undo Toast; non-undoable deletions use AlertDialog | [HoldToConfirmButton](COMPONENTS.md#holdtoconfirmbutton), [Common Patterns · Undo and Redo](PATTERNS.md#撤销与重做); the hold-to-confirm label states the object and scope like AlertDialog (`crates/ui/AGENTS.md`) |
+| 8 | Delete confirmation | Undoable deletions (nodes, assets, conversations) use hold to confirm + undo Toast; non-undoable deletions use AlertDialog | [HoldToConfirmButton](COMPONENTS.md#holdtoconfirmbutton), [Common Patterns · Undo and Redo](PATTERNS.md#undo-and-redo); the hold-to-confirm label states the object and scope like AlertDialog (`crates/ui/AGENTS.md`) |
 | 11 | Theme reading in app code | The app and shared components read only `AppTheme`; `cx.theme()` is read only inside Kit components | Revise rule 4 of the component design rules in `crates/AGENTS.md` during implementation as a separate phase-three task; new code already follows this decision |
-| 12 | Minimum window size | 960 × 700 | Change the current 960 × 600 in `crates/ui/src/ui.rs:128` and `shell/menu_and_window.rs:106-107`; [Page Layout · Minimum Size](LAYOUT.md#最小尺寸) uses this as the lower bound, and heights 700–759 follow the Short rules |
-| 13 | In-app video playback | Fully implemented in the app: cover frame, hover preview frame, viewer, and in-canvas playback | [Media Presentation · Video](MEDIA.md#视频); backend see #19 |
-| 14 | In-app audio playback | Fully implemented in the app: waveform, mini player, and continued playback after switching pages | [Media Presentation · Audio](MEDIA.md#音频); backend see #19 |
+| 12 | Minimum window size | 960 × 700 | Change the current 960 × 600 in `crates/ui/src/ui.rs:128` and `shell/menu_and_window.rs:106-107`; [Page Layout · Minimum Size](LAYOUT.md#minimum-size) uses this as the lower bound, and heights 700–759 follow the Short rules |
+| 13 | In-app video playback | Fully implemented in the app: cover frame, hover preview frame, viewer, and in-canvas playback | [Media Presentation · Video](MEDIA.md#video); backend see #19 |
+| 14 | In-app audio playback | Fully implemented in the app: waveform, mini player, and continued playback after switching pages | [Media Presentation · Audio](MEDIA.md#audio); backend see #19 |
 | 15 | Particle-tier celebration | Allowed, only for the first project and the first successful generation | [Celebration](#celebration); other milestones use only the glow tier |
 | 16 | `Hero` typography role | Accept 40/48 600 | [Typography](#typography); at most one place per E3 screen, not on the same screen as `Display` |
-| 17 | Multiple windows | Single main window; the media viewer is an in-window overlay | [Common Patterns · Multiple Windows](PATTERNS.md#多窗口) |
-| 18 | Central entry for background tasks | Status bar "任务" (Tasks) entry + task Popover; no notification center | [Common Patterns · Long Tasks and Queues](PATTERNS.md#长任务与队列), [TaskCenter](COMPONENTS.md#taskcenter) |
-| 19 | Audio/video decoding and playback backend | Platform-native media stacks behind a unified Openflow playback interface: AVFoundation on macOS, GStreamer on Linux, Media Foundation on Windows; FFmpeg only for processing, not playback | [Media Presentation · Playback Backends](MEDIA.md#播放后端) |
+| 17 | Multiple windows | Single main window; the media viewer is an in-window overlay | [Common Patterns · Multiple Windows](PATTERNS.md#multiple-windows) |
+| 18 | Central entry for background tasks | Status bar "任务" (Tasks) entry + task Popover; no notification center | [Common Patterns · Long Tasks and Queues](PATTERNS.md#long-tasks-and-queues), [TaskCenter](COMPONENTS.md#taskcenter) |
+| 19 | Audio/video decoding and playback backend | Platform-native media stacks behind a unified Openflow playback interface: AVFoundation on macOS, GStreamer on Linux, Media Foundation on Windows; FFmpeg only for processing, not playback | [Media Presentation · Playback Backends](MEDIA.md#playback-backends) |
 
 ## Open Questions
 

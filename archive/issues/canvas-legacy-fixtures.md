@@ -23,7 +23,7 @@
 
 ## 相关
 
-- [canvas 模块规格](../../docs/migration/modules/canvas.md#验收与测试)
+- [canvas 模块规格](../../docs/migration/modules/canvas.md#acceptance-and-testing)
 - [canvas 施工单](../../docs/migration/tasks/canvas.md)
 - [修复施工单 CV-8](../../docs/migration/tasks/remediation.md#cv-8)
 - [canvas 夹具](../../crates/canvas/tests/fixtures)

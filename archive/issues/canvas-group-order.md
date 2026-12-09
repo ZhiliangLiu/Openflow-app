@@ -4,7 +4,7 @@
 
 ## 来龙去脉
 
-旧画布把节点放在扁平数组里，分组通过 `parentNode` 表达，旧版 `finishGroupDrag` 在有节点换父后按 `getSelectionTree` 把整份数组重排为“父先于子、深度优先”；`mergeGroups` 把合并后的组插在其第一个子节点之前。[canvas 模块规格](../../docs/migration/modules/canvas.md#命令与撤销)已把这两条写成当前要求。`crates/canvas/src/session.rs` 的 `FinishGroupDrag` 只更新分组和子节点坐标与父级，不重排。
+旧画布把节点放在扁平数组里，分组通过 `parentNode` 表达，旧版 `finishGroupDrag` 在有节点换父后按 `getSelectionTree` 把整份数组重排为“父先于子、深度优先”；`mergeGroups` 把合并后的组插在其第一个子节点之前。[canvas 模块规格](../../docs/migration/modules/canvas.md#commands-and-undo)已把这两条写成当前要求。`crates/canvas/src/session.rs` 的 `FinishGroupDrag` 只更新分组和子节点坐标与父级，不重排。
 
 ## 当前缺口
 
@@ -24,7 +24,7 @@
 
 ## 相关
 
-- [canvas 模块规格](../../docs/migration/modules/canvas.md#命令与撤销)
+- [canvas 模块规格](../../docs/migration/modules/canvas.md#commands-and-undo)
 - [canvas 施工单](../../docs/migration/tasks/canvas.md)
 - [修复施工单 CV-3](../../docs/migration/tasks/remediation.md#cv-3)
 - [session.rs](../../crates/canvas/src/session.rs)

@@ -207,7 +207,7 @@ pub trait VideoExporter: Send + Sync {
 }
 ```
 
-`SceneSaveBatch` contains only the current scene document bytes, the session-allocated asset slots whose publication is needed, and an optional cover; the target workspace, node and expected revision are held by the host session. `VideoFrame` is tightly packed RGBA8 with a frame number, and the resolution is specified by `VideoExportRequest`. `shared_rgba8` clones the same pixel allocation. Encoding adaptation is in [media M4](../tasks/media.md#m4-白模预演视频编码). The parent's staging service manages where `ExportOutput` artifacts are stored; the child neither chooses file names and paths nor returns directly usable absolute paths.
+`SceneSaveBatch` contains only the current scene document bytes, the session-allocated asset slots whose publication is needed, and an optional cover; the target workspace, node and expected revision are held by the host session. `VideoFrame` is tightly packed RGBA8 with a frame number, and the resolution is specified by `VideoExportRequest`. `shared_rgba8` clones the same pixel allocation. Encoding adaptation is in [media M4](../tasks/media.md#m4-preview-video-encoding). The parent's staging service manages where `ExportOutput` artifacts are stored; the child neither chooses file names and paths nor returns directly usable absolute paths.
 
 | Port | Implemented by | Purpose |
 |---|---|---|
@@ -235,7 +235,7 @@ Scene file version field upgrades are forward-compatible only; ports are `#[non_
 
 ## Requirements for other modules
 
-- `app` handles port adaptation for launch, save, AI and export, and requests thumbnails when node covers need them. Assembly is in [U16](../tasks/app.md#u16-白模预演会话与画布装配).
+- `app` handles port adaptation for launch, save, AI and export, and requests thumbnails when node covers need them. Assembly is in [U16](../tasks/app.md#u16-white-model-preview-sessions-and-canvas-assembly).
 - `ui` owns the host window entry point and the TrumanMap node view on the main canvas, and calls editor operations through `app`.
 - Logging: scene size, object count, simulation steps, exported frame count, duration; do not log dialogue or script content.
 

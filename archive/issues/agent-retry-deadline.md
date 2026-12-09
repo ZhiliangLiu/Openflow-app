@@ -4,7 +4,7 @@
 
 ## 来龙去脉
 
-旧版重试由 Pi 驱动：单次等待受 `maxRetryDelayMs`（0.85.1 的 `settings-manager.js` 默认 60000）限制，超过就不再等待；只有排队的插话用户消息会唤醒退避（`master:apps/server/src/agent/runtime/requests.ts` 的 `wakeRetryForSteering`），随后 Pi 按含插话的最新上下文发起新请求。模块规格的[一轮对话](../../docs/migration/modules/agent.md#一轮对话)第 6 条写明了原生版规则。
+旧版重试由 Pi 驱动：单次等待受 `maxRetryDelayMs`（0.85.1 的 `settings-manager.js` 默认 60000）限制，超过就不再等待；只有排队的插话用户消息会唤醒退避（`master:apps/server/src/agent/runtime/requests.ts` 的 `wakeRetryForSteering`），随后 Pi 按含插话的最新上下文发起新请求。模块规格的[一轮对话](../../docs/migration/modules/agent.md#one-conversation-turn)第 6 条写明了原生版规则。
 
 ## 当前缺口
 

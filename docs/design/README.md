@@ -27,126 +27,126 @@ Priority between documents: numbers follow the [Design Spec](DESIGN_SPEC.md); ru
 
 | I want to… / I ran into… | Rule | Components |
 | --- | --- | --- |
-| Create a page and don't know how to lay it out | [Page Layout · Page Archetypes](LAYOUT.md#页面原型) | PageScaffold, HeroHeader |
-| Decide the maximum content width of a page | [Page Layout · Content Width and Grid](LAYOUT.md#内容宽度与栅格) | PageScaffold `.width()` |
-| Put a title, count, primary action, and filters in the header | [Page Layout · Header Structure](LAYOUT.md#页头结构) | PageScaffold, FilterBar |
-| The page deforms in a small window or on an ultra-wide screen | [Page Layout · Window Sizes](LAYOUT.md#窗口尺寸), [Large Screens and Ultra-Wide](LAYOUT.md#大屏与超宽) | `crate::layout`, `container_query` |
-| Add a draggable, resizable side panel | [Page Layout · Splits](LAYOUT.md#分栏) | AppSplit, OverlayPanel |
-| Whether the header or table header should stick | [Page Layout · Scrolling and Sticky Elements](LAYOUT.md#滚动与吸顶) | ScrollRegion |
-| Make one row larger than the other cards | [Page Layout · Breaking the Default Grid](LAYOUT.md#打破默认网格) | FeatureRow |
-| How keyboard focus moves between multiple panels | [Page Layout · Multi-Panel Focus](LAYOUT.md#多面板焦点) | — |
-| One shortcut means different things in two regions | [Page Layout · Multi-Panel Focus](LAYOUT.md#多面板焦点) | — |
-| Build a wizard or first-run flow | [Page Layout · Wizard and Onboarding](LAYOUT.md#h-向导与引导), [Common Patterns · First Run](PATTERNS.md#首次运行与空项目) | HeroHeader |
+| Create a page and don't know how to lay it out | [Page Layout · Page Archetypes](LAYOUT.md#page-archetypes) | PageScaffold, HeroHeader |
+| Decide the maximum content width of a page | [Page Layout · Content Width and Grid](LAYOUT.md#content-width-and-grid) | PageScaffold `.width()` |
+| Put a title, count, primary action, and filters in the header | [Page Layout · Header Structure](LAYOUT.md#header-structure) | PageScaffold, FilterBar |
+| The page deforms in a small window or on an ultra-wide screen | [Page Layout · Window Sizes](LAYOUT.md#window-sizes), [Large Screens and Ultra-Wide](LAYOUT.md#large-screens-and-ultra-wide) | `crate::layout`, `container_query` |
+| Add a draggable, resizable side panel | [Page Layout · Splits](LAYOUT.md#splits) | AppSplit, OverlayPanel |
+| Whether the header or table header should stick | [Page Layout · Scrolling and Sticky Elements](LAYOUT.md#scrolling-and-sticky-elements) | ScrollRegion |
+| Make one row larger than the other cards | [Page Layout · Breaking the Default Grid](LAYOUT.md#breaking-the-default-grid) | FeatureRow |
+| How keyboard focus moves between multiple panels | [Page Layout · Multi-Panel Focus](LAYOUT.md#multi-panel-focus) | — |
+| One shortcut means different things in two regions | [Page Layout · Multi-Panel Focus](LAYOUT.md#multi-panel-focus) | — |
+| Build a wizard or first-run flow | [Page Layout · Wizard and Onboarding](LAYOUT.md#h-wizard-and-onboarding), [Common Patterns · First Run](PATTERNS.md#first-run-and-empty-projects) | HeroHeader |
 
 ### Personality and Visuals
 
 | I want to… / I ran into… | Rule | Components |
 | --- | --- | --- |
-| Can this page use gradients, large type, illustrations | [Design Language · Expressiveness Tiers](DESIGN_LANGUAGE.md#表现力分级) | — |
-| The page looks exactly like every other page | [Design Language · Preventing Sameness](DESIGN_LANGUAGE.md#防止千篇一律), [Screen Goals · Page Archetypes and Expressiveness](SCREENS.md#页面原型与表现力) | FeatureRow, HeroHeader |
-| Too many elements on the page, it feels noisy | [Design Language · Expressiveness Tiers](DESIGN_LANGUAGE.md#表现力分级) (expressive element caps) | — |
-| Celebrate a finished generation or the first project | [Design Language · Celebration](DESIGN_LANGUAGE.md#庆祝) | Celebration |
-| The project has no cover | [Design Language · Generative Art](DESIGN_LANGUAGE.md#生成图形) | CoverArt, GenerativeArt |
-| Choose colors: accent, status, category | [Design Language · Color](DESIGN_LANGUAGE.md#颜色) | `AppTheme` |
-| Choose a font size | [Design Language · Typography](DESIGN_LANGUAGE.md#字体), [Design Spec · Typography](DESIGN_SPEC.md#字体) | `TypographyRole` |
-| Should a card have a border or shadow | [Design Language · Material and Elevation](DESIGN_LANGUAGE.md#材质与层级) | Surface |
-| Add animation | [Design Language · Motion Patterns](DESIGN_LANGUAGE.md#动效模式), [Interaction Guidelines · Motion Placement](UX_GUIDELINES.md#动效落点) | `crate::motion` |
-| GPUI cannot do a certain effect | [Design Language · GPUI Feasibility Boundaries](DESIGN_LANGUAGE.md#gpui-可行性边界) | — |
-| Respect reduce motion | [Design Language · Reduced Motion](DESIGN_LANGUAGE.md#减弱动效) | `crate::motion` |
+| Can this page use gradients, large type, illustrations | [Design Language · Expressiveness Tiers](DESIGN_LANGUAGE.md#expressiveness-tiers) | — |
+| The page looks exactly like every other page | [Design Language · Preventing Sameness](DESIGN_LANGUAGE.md#preventing-sameness), [Screen Goals · Page Archetypes and Expressiveness](SCREENS.md#page-archetypes-and-expressiveness) | FeatureRow, HeroHeader |
+| Too many elements on the page, it feels noisy | [Design Language · Expressiveness Tiers](DESIGN_LANGUAGE.md#expressiveness-tiers) (expressive element caps) | — |
+| Celebrate a finished generation or the first project | [Design Language · Celebration](DESIGN_LANGUAGE.md#celebration) | Celebration |
+| The project has no cover | [Design Language · Generative Art](DESIGN_LANGUAGE.md#generative-art) | CoverArt, GenerativeArt |
+| Choose colors: accent, status, category | [Design Language · Color](DESIGN_LANGUAGE.md#color) | `AppTheme` |
+| Choose a font size | [Design Language · Typography](DESIGN_LANGUAGE.md#typography), [Design Spec · Typography](DESIGN_SPEC.md#typography) | `TypographyRole` |
+| Should a card have a border or shadow | [Design Language · Material and Elevation](DESIGN_LANGUAGE.md#material-and-elevation) | Surface |
+| Add animation | [Design Language · Motion Patterns](DESIGN_LANGUAGE.md#motion-patterns), [Interaction Guidelines · Motion Placement](UX_GUIDELINES.md#motion-placement) | `crate::motion` |
+| GPUI cannot do a certain effect | [Design Language · GPUI Feasibility Boundaries](DESIGN_LANGUAGE.md#gpui-feasibility-boundaries) | — |
+| Respect reduce motion | [Design Language · Reduced Motion](DESIGN_LANGUAGE.md#reduced-motion) | `crate::motion` |
 
 ### Icons and Illustrations
 
 | I want to… / I ran into… | Rule | Components |
 | --- | --- | --- |
-| Pick an icon for a concept | [Icons and Illustrations · Concepts and Icons](ICONOGRAPHY.md#概念与图标) | ConceptIcon |
-| How big an icon is and how far it sits from text | [Icons and Illustrations · Sizes and Spacing](ICONOGRAPHY.md#尺寸与间距) | Kit `Icon` |
-| What color an icon is and how it changes when selected | [Icons and Illustrations · Color and State](ICONOGRAPHY.md#颜色与状态) | — |
-| Is an icon-only control acceptable | [Icons and Illustrations · Usage](ICONOGRAPHY.md#使用方式) | IconButton |
-| The icon I need is not in the default Lucide set | [Icons and Illustrations · Adding Icons](ICONOGRAPHY.md#新增图标) | `ExtraIcons` |
-| Which icons to use for file types and status | [Icons and Illustrations · Type, File, and Status Icons](ICONOGRAPHY.md#类型文件与状态图标) | ConceptIcon |
-| Place the Openflow mark or a vendor logo | [Icons and Illustrations · Brand Marks](ICONOGRAPHY.md#品牌标记) | `logo_mark` |
-| Should an empty state have an illustration | [Icons and Illustrations · Illustrations](ICONOGRAPHY.md#插画) | EmptyState `.art()`, GenerativeArt |
+| Pick an icon for a concept | [Icons and Illustrations · Concepts and Icons](ICONOGRAPHY.md#concepts-and-icons) | ConceptIcon |
+| How big an icon is and how far it sits from text | [Icons and Illustrations · Sizes and Spacing](ICONOGRAPHY.md#sizes-and-spacing) | Kit `Icon` |
+| What color an icon is and how it changes when selected | [Icons and Illustrations · Color and State](ICONOGRAPHY.md#color-and-state) | — |
+| Is an icon-only control acceptable | [Icons and Illustrations · Usage](ICONOGRAPHY.md#usage) | IconButton |
+| The icon I need is not in the default Lucide set | [Icons and Illustrations · Adding Icons](ICONOGRAPHY.md#adding-icons) | `ExtraIcons` |
+| Which icons to use for file types and status | [Icons and Illustrations · Type, File, and Status Icons](ICONOGRAPHY.md#type-file-and-status-icons) | ConceptIcon |
+| Place the Openflow mark or a vendor logo | [Icons and Illustrations · Brand Marks](ICONOGRAPHY.md#brand-marks) | `logo_mark` |
+| Should an empty state have an illustration | [Icons and Illustrations · Illustrations](ICONOGRAPHY.md#illustrations) | EmptyState `.art()`, GenerativeArt |
 
 ### Components and States
 
 | I want to… / I ran into… | Rule | Components |
 | --- | --- | --- |
-| Choose between Tooltip, Popover, Dialog, Toast | [Interaction Guidelines · Component Selection](UX_GUIDELINES.md#组件选择) | — |
-| Choose radio, segmented, dropdown, switch | [Interaction Guidelines · Selection Controls](UX_GUIDELINES.md#选择控件) | SegmentedControl |
-| Hover, pressed, selected, disabled states of a control | [Interaction Guidelines · Interaction States](UX_GUIDELINES.md#交互状态) | Surface, Row, IconButton |
-| Build a form: label position, validation timing, saving | [Interaction Guidelines · Forms](UX_GUIDELINES.md#表单) | Field, FormSection, FormActions |
-| Build a modal | [Interaction Guidelines · Dialog Structure](UX_GUIDELINES.md#弹窗结构) | AppDialog |
-| Empty, loading, error, success states | [Interaction Guidelines · Empty, Loading, Error, and Success](UX_GUIDELINES.md#空加载错误与成功) | EmptyState, InlineAlert, Skeleton |
-| List, table, or cards | [Interaction Guidelines · Lists, Tables, and Cards](UX_GUIDELINES.md#列表表格与卡片) | Row, SimpleTable, Surface |
-| Status dots, counts, badges | [Common Patterns · Badges, Counts, and Status Dots](PATTERNS.md#徽标计数与状态点) | StatusDot, StatusBadge, CountBadge |
-| Tags, Chips, @ mentions | [Common Patterns · Tags and Chips](PATTERNS.md#标签与-chip) | Kit `Tag` |
-| Identity marks for workspaces, projects, providers | [Common Patterns · Identity Marks](PATTERNS.md#身份标识) | — |
-| Add a chart | [Common Patterns · Charts](PATTERNS.md#图表) | Kit `chart` |
+| Choose between Tooltip, Popover, Dialog, Toast | [Interaction Guidelines · Component Selection](UX_GUIDELINES.md#component-selection) | — |
+| Choose radio, segmented, dropdown, switch | [Interaction Guidelines · Selection Controls](UX_GUIDELINES.md#selection-controls) | SegmentedControl |
+| Hover, pressed, selected, disabled states of a control | [Interaction Guidelines · Interaction States](UX_GUIDELINES.md#interaction-states) | Surface, Row, IconButton |
+| Build a form: label position, validation timing, saving | [Interaction Guidelines · Forms](UX_GUIDELINES.md#forms) | Field, FormSection, FormActions |
+| Build a modal | [Interaction Guidelines · Dialog Structure](UX_GUIDELINES.md#dialog-structure) | AppDialog |
+| Empty, loading, error, success states | [Interaction Guidelines · Empty, Loading, Error, and Success](UX_GUIDELINES.md#empty-loading-error-and-success) | EmptyState, InlineAlert, Skeleton |
+| List, table, or cards | [Interaction Guidelines · Lists, Tables, and Cards](UX_GUIDELINES.md#lists-tables-and-cards) | Row, SimpleTable, Surface |
+| Status dots, counts, badges | [Common Patterns · Badges, Counts, and Status Dots](PATTERNS.md#badges-counts-and-status-dots) | StatusDot, StatusBadge, CountBadge |
+| Tags, Chips, @ mentions | [Common Patterns · Tags and Chips](PATTERNS.md#tags-and-chips) | Kit `Tag` |
+| Identity marks for workspaces, projects, providers | [Common Patterns · Identity Marks](PATTERNS.md#identity-marks) | — |
+| Add a chart | [Common Patterns · Charts](PATTERNS.md#charts) | Kit `chart` |
 
 ### Collections and Operations
 
 | I want to… / I ran into… | Rule | Components |
 | --- | --- | --- |
-| Add search, filtering, sorting | [Common Patterns · Search, Filtering, and Sorting](PATTERNS.md#搜索筛选与排序) | FilterBar, SearchField |
-| The list has thousands of items | [Common Patterns · Long Lists and Pagination](PATTERNS.md#长列表与分页) | `uniform_list`, `list`, Kit `DataTable` |
-| Support multi-select and bulk delete | [Common Patterns · Multi-Selection and Bulk Actions](PATTERNS.md#多选与批量操作) | SelectionBar, HoldToConfirmButton |
-| Support drag to reorder or drop in | [Common Patterns · Drag and Drop](PATTERNS.md#拖放), [Media Presentation · Drag and Drop](MEDIA.md#拖放) | DropZone |
-| Delete something: confirm or undo | [Interaction Guidelines · Destructive Actions](UX_GUIDELINES.md#破坏性操作), [Common Patterns · Undo and Redo](PATTERNS.md#撤销与重做) | HoldToConfirmButton, Toast, AppDialog |
-| What goes in the context menu, in what order | [Common Patterns · Context Menus](PATTERNS.md#右键菜单) | AppMenuItem |
-| Add shortcuts, show shortcuts | [Interaction Guidelines · Keyboard and Accessibility](UX_GUIDELINES.md#键盘与无障碍), [Common Patterns · Keyboard Shortcuts and Command Palette](PATTERNS.md#快捷键与命令面板) | Kit `Kbd` |
-| Make a new command findable in the command palette | [Common Patterns · Command Palette Entries](PATTERNS.md#命令面板条目) | — |
-| Pick a file or folder | [Common Patterns · File and Folder Selection](PATTERNS.md#文件与文件夹选择) | System dialogs, MediaGrid picker |
+| Add search, filtering, sorting | [Common Patterns · Search, Filtering, and Sorting](PATTERNS.md#search-filtering-and-sorting) | FilterBar, SearchField |
+| The list has thousands of items | [Common Patterns · Long Lists and Pagination](PATTERNS.md#long-lists-and-pagination) | `uniform_list`, `list`, Kit `DataTable` |
+| Support multi-select and bulk delete | [Common Patterns · Multi-Selection and Bulk Actions](PATTERNS.md#multi-selection-and-bulk-actions) | SelectionBar, HoldToConfirmButton |
+| Support drag to reorder or drop in | [Common Patterns · Drag and Drop](PATTERNS.md#drag-and-drop), [Media Presentation · Drag and Drop](MEDIA.md#drag-and-drop) | DropZone |
+| Delete something: confirm or undo | [Interaction Guidelines · Destructive Actions](UX_GUIDELINES.md#destructive-actions), [Common Patterns · Undo and Redo](PATTERNS.md#undo-and-redo) | HoldToConfirmButton, Toast, AppDialog |
+| What goes in the context menu, in what order | [Common Patterns · Context Menus](PATTERNS.md#context-menus) | AppMenuItem |
+| Add shortcuts, show shortcuts | [Interaction Guidelines · Keyboard and Accessibility](UX_GUIDELINES.md#keyboard-and-accessibility), [Common Patterns · Keyboard Shortcuts and Command Palette](PATTERNS.md#keyboard-shortcuts-and-command-palette) | Kit `Kbd` |
+| Make a new command findable in the command palette | [Common Patterns · Command Palette Entries](PATTERNS.md#command-palette-entries) | — |
+| Pick a file or folder | [Common Patterns · File and Folder Selection](PATTERNS.md#file-and-folder-selection) | System dialogs, MediaGrid picker |
 
 ### Media
 
 | I want to… / I ran into… | Rule | Components |
 | --- | --- | --- |
-| Should a thumbnail be cropped or shown whole | [Media Presentation · Thumbnails and Aspect Ratios](MEDIA.md#缩略图与比例) | MediaFrame |
-| How big a thumbnail is in a given scenario | [Media Presentation · Sizes](MEDIA.md#尺寸) | MediaFrame |
-| Thumbnails look blurry | [Media Presentation · Sizes](MEDIA.md#尺寸) (decoded size) | MediaFrame |
-| Phone photos display sideways | [Media Presentation · Capability Boundaries](MEDIA.md#gpui-能力) (EXIF orientation) | MediaFrame |
-| Grid, equal-height rows, or list; density | [Media Presentation · Views and Density](MEDIA.md#视图与密度) | MediaGrid |
-| Image not loaded yet / failed to load / file missing | [Media Presentation · Loading](MEDIA.md#加载), [Error States](MEDIA.md#异常状态) | MediaFrame |
-| AI is generating, queued, failed | [Media Presentation · AI Generation States](MEDIA.md#ai-生成状态) | GenerationFrame |
-| Large preview, zoom, previous/next | [Media Presentation · Preview and Viewer](MEDIA.md#预览与查看器) | MediaViewer |
-| Compare two images | [Media Presentation · Compare](MEDIA.md#对比) | CompareView |
-| Play video, hover preview, autoplay | [Media Presentation · Video](MEDIA.md#视频) | VideoPlayer |
-| Play audio, waveform, keep playing across pages | [Media Presentation · Audio](MEDIA.md#音频) | Waveform, MiniPlayer |
-| Choose a decoder library, integrate the platform media stack, decide when to use FFmpeg | [Media Presentation · Playback Backends](MEDIA.md#播放后端) | VideoPlayer, AudioPlayer |
-| Show dimensions, duration, model, prompt | [Media Presentation · Metadata](MEDIA.md#元数据) | MediaInfo |
-| Transparent images, background color, color accuracy | [Media Presentation · Background, Transparency, and Color](MEDIA.md#背景透明与色彩) | `media_backdrop()` |
-| Many images make the app slow | [Media Presentation · Performance](MEDIA.md#性能) | `ThumbnailCache` |
-| How attachments appear in the input box | [Media Presentation · Sizes](MEDIA.md#尺寸) | AttachmentChip |
+| Should a thumbnail be cropped or shown whole | [Media Presentation · Thumbnails and Aspect Ratios](MEDIA.md#thumbnails-and-aspect-ratios) | MediaFrame |
+| How big a thumbnail is in a given scenario | [Media Presentation · Sizes](MEDIA.md#sizes) | MediaFrame |
+| Thumbnails look blurry | [Media Presentation · Sizes](MEDIA.md#sizes) (decoded size) | MediaFrame |
+| Phone photos display sideways | [Media Presentation · Capability Boundaries](MEDIA.md#gpui-capabilities) (EXIF orientation) | MediaFrame |
+| Grid, equal-height rows, or list; density | [Media Presentation · Views and Density](MEDIA.md#views-and-density) | MediaGrid |
+| Image not loaded yet / failed to load / file missing | [Media Presentation · Loading](MEDIA.md#loading), [Error States](MEDIA.md#error-states) | MediaFrame |
+| AI is generating, queued, failed | [Media Presentation · AI Generation States](MEDIA.md#ai-generation-states) | GenerationFrame |
+| Large preview, zoom, previous/next | [Media Presentation · Preview and Viewer](MEDIA.md#preview-and-viewer) | MediaViewer |
+| Compare two images | [Media Presentation · Compare](MEDIA.md#compare) | CompareView |
+| Play video, hover preview, autoplay | [Media Presentation · Video](MEDIA.md#video) | VideoPlayer |
+| Play audio, waveform, keep playing across pages | [Media Presentation · Audio](MEDIA.md#audio) | Waveform, MiniPlayer |
+| Choose a decoder library, integrate the platform media stack, decide when to use FFmpeg | [Media Presentation · Playback Backends](MEDIA.md#playback-backends) | VideoPlayer, AudioPlayer |
+| Show dimensions, duration, model, prompt | [Media Presentation · Metadata](MEDIA.md#metadata) | MediaInfo |
+| Transparent images, background color, color accuracy | [Media Presentation · Background, Transparency, and Color](MEDIA.md#background-transparency-and-color) | `media_backdrop()` |
+| Many images make the app slow | [Media Presentation · Performance](MEDIA.md#performance) | `ThumbnailCache` |
+| How attachments appear in the input box | [Media Presentation · Sizes](MEDIA.md#sizes) | AttachmentChip |
 
 ### Tasks, AI, and Errors
 
 | I want to… / I ran into… | Rule | Components |
 | --- | --- | --- |
-| An operation takes seconds or minutes | [Common Patterns · Long Tasks and Queues](PATTERNS.md#长任务与队列) | MultiStateButton, StageProgress, TaskCenter |
-| Cancel, retry, queue | [Common Patterns · Long Tasks and Queues](PATTERNS.md#长任务与队列) | TaskCenter |
-| Should a finished task notify | [Common Patterns · Long Tasks and Queues](PATTERNS.md#长任务与队列), [Interaction Guidelines · Notifications](UX_GUIDELINES.md#通知横幅与状态) | Toast |
-| Streaming output, thinking, tool calls | [Common Patterns · AI Conversations](PATTERNS.md#ai-对话) | — |
-| Show model, usage, cost | [Common Patterns · AI Conversations](PATTERNS.md#ai-对话) | — |
-| Provider errors, rate limits, invalid keys | [Common Patterns · Error Categories](PATTERNS.md#错误类别) | InlineAlert |
-| Offline, no permission, disk full | [Common Patterns · Error Categories](PATTERNS.md#错误类别) | InlineAlert, ErrorCenter |
-| Render Markdown, code blocks, long text | [Common Patterns · Text Rendering](PATTERNS.md#文本渲染) | Kit `TextView` |
-| A name is too long and gets truncated | [Common Patterns · Text Rendering](PATTERNS.md#文本渲染) | Tooltip |
-| Select, snap, zoom, minimap on the canvas | [Common Patterns · Canvas Interaction](PATTERNS.md#画布交互) | `node_graph` |
-| Open a second window | [Common Patterns · Multiple Windows](PATTERNS.md#多窗口) | — |
-| Animation or list drops frames | [Common Patterns · Performance Budgets](PATTERNS.md#性能预算) | `crates/ui/src/perf.rs` |
+| An operation takes seconds or minutes | [Common Patterns · Long Tasks and Queues](PATTERNS.md#long-tasks-and-queues) | MultiStateButton, StageProgress, TaskCenter |
+| Cancel, retry, queue | [Common Patterns · Long Tasks and Queues](PATTERNS.md#long-tasks-and-queues) | TaskCenter |
+| Should a finished task notify | [Common Patterns · Long Tasks and Queues](PATTERNS.md#long-tasks-and-queues), [Interaction Guidelines · Notifications](UX_GUIDELINES.md#notifications-banners-and-status) | Toast |
+| Streaming output, thinking, tool calls | [Common Patterns · AI Conversations](PATTERNS.md#ai-conversations) | — |
+| Show model, usage, cost | [Common Patterns · AI Conversations](PATTERNS.md#ai-conversations) | — |
+| Provider errors, rate limits, invalid keys | [Common Patterns · Error Categories](PATTERNS.md#error-categories) | InlineAlert |
+| Offline, no permission, disk full | [Common Patterns · Error Categories](PATTERNS.md#error-categories) | InlineAlert, ErrorCenter |
+| Render Markdown, code blocks, long text | [Common Patterns · Text Rendering](PATTERNS.md#text-rendering) | Kit `TextView` |
+| A name is too long and gets truncated | [Common Patterns · Text Rendering](PATTERNS.md#text-rendering) | Tooltip |
+| Select, snap, zoom, minimap on the canvas | [Common Patterns · Canvas Interaction](PATTERNS.md#canvas-interaction) | `node_graph` |
+| Open a second window | [Common Patterns · Multiple Windows](PATTERNS.md#multiple-windows) | — |
+| Animation or list drops frames | [Common Patterns · Performance Budgets](PATTERNS.md#performance-budgets) | `crates/ui/src/perf.rs` |
 
 ### Copy and Formatting
 
 | I want to… / I ran into… | Rule | Components |
 | --- | --- | --- |
-| Write button text | [Copy and Formatting · Buttons and Actions](WRITING.md#按钮与操作) | — |
-| Write an error message | [Copy and Formatting · Error Messages](WRITING.md#错误信息) | InlineAlert |
-| Write an empty state | [Copy and Formatting · Empty States](WRITING.md#空状态) | EmptyState |
-| Write a delete confirmation | [Copy and Formatting · Confirmation](WRITING.md#确认) | AppDialog, HoldToConfirmButton |
-| Not sure what a concept is called | [Copy and Formatting · Terminology](WRITING.md#术语) | — |
-| Format sizes, durations, dates, relative time, cost | [Copy and Formatting · Data Formats](WRITING.md#数据格式) | `crate::format` |
-| The English button doesn't fit | [Copy and Formatting · Chinese-English Differences and Text Expansion](WRITING.md#中英文差异与文本扩展) | — |
-| Should the tone be formal or warm | [Copy and Formatting · Tone](WRITING.md#语气) | — |
+| Write button text | [Copy and Formatting · Buttons and Actions](WRITING.md#buttons-and-actions) | — |
+| Write an error message | [Copy and Formatting · Error Messages](WRITING.md#error-messages) | InlineAlert |
+| Write an empty state | [Copy and Formatting · Empty States](WRITING.md#empty-states) | EmptyState |
+| Write a delete confirmation | [Copy and Formatting · Confirmation](WRITING.md#confirmation) | AppDialog, HoldToConfirmButton |
+| Not sure what a concept is called | [Copy and Formatting · Terminology](WRITING.md#terminology) | — |
+| Format sizes, durations, dates, relative time, cost | [Copy and Formatting · Data Formats](WRITING.md#data-formats) | `crate::format` |
+| The English button doesn't fit | [Copy and Formatting · Chinese-English Differences and Text Expansion](WRITING.md#chinese-english-differences-and-text-expansion) | — |
+| Should the tone be formal or warm | [Copy and Formatting · Tone](WRITING.md#tone) | — |
 
 ### Review and Constraints
 

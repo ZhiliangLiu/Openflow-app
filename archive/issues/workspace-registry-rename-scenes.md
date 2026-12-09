@@ -4,7 +4,7 @@
 
 ## 来龙去脉
 
-旧版 `useWorkspaceStore` 提供 `renameProject`、`addScene`、`renameScene`、`removeScene`。[workspace 模块规格](../../docs/migration/modules/workspace.md#设置文件与项目列表)定义 `ProjectRegistry::rename`、`scenes`、`register_scene`、`rename_scene`、`forget_scene` 与 `InvalidName`。`crates/workspace/src/settings.rs` 的 `ProjectRegistry` 只有登记、移除、移动和最近使用。
+旧版 `useWorkspaceStore` 提供 `renameProject`、`addScene`、`renameScene`、`removeScene`。[workspace 模块规格](../../docs/migration/modules/workspace.md#settings-file-and-project-list)定义 `ProjectRegistry::rename`、`scenes`、`register_scene`、`rename_scene`、`forget_scene` 与 `InvalidName`。`crates/workspace/src/settings.rs` 的 `ProjectRegistry` 只有登记、移除、移动和最近使用。
 
 ## 当前缺口
 
@@ -23,7 +23,7 @@
 
 ## 相关
 
-- [workspace 模块规格](../../docs/migration/modules/workspace.md#设置文件与项目列表)
+- [workspace 模块规格](../../docs/migration/modules/workspace.md#settings-file-and-project-list)
 - [workspace 施工单](../../docs/migration/tasks/workspace.md)
 - [修复施工单 WS-7](../../docs/migration/tasks/remediation.md#ws-7)
 - [settings.rs](../../crates/workspace/src/settings.rs)

@@ -22,7 +22,7 @@
 
 ## 相关
 
-- [app 模块规格](../../docs/migration/modules/app.md#项目打开与锁)
+- [app 模块规格](../../docs/migration/modules/app.md#project-opening-and-locks)
 - [app 施工单](../../docs/migration/tasks/app.md)
 - [remediation APP-4](../../docs/migration/tasks/remediation.md#app-4)
 - `crates/app/src/project.rs`

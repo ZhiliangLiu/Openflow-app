@@ -17,12 +17,12 @@ Agent 活跃时产生大量无意义读取和修订比较，增加磁盘与 CPU 
 
 ## 建议下一步
 
-1. 按[项目打开与锁](../../docs/migration/modules/app.md#项目打开与锁)的监听范围规则，由 [remediation `APP-4`](../../docs/migration/tasks/remediation.md#app-4) 施工。
+1. 按[项目打开与锁](../../docs/migration/modules/app.md#project-opening-and-locks)的监听范围规则，由 [remediation `APP-4`](../../docs/migration/tasks/remediation.md#app-4) 施工。
 2. 收口条件：`cargo test -p app --locked --test project_scope` 断言 `.agent` 变更不触发画布读取、大小写不同的路径等同、重扫才全量刷新。
 
 ## 相关
 
-- [app 模块规格](../../docs/migration/modules/app.md#保存与冲突)
+- [app 模块规格](../../docs/migration/modules/app.md#saving-and-conflicts)
 - [app 施工单](../../docs/migration/tasks/app.md)
 - [remediation APP-4](../../docs/migration/tasks/remediation.md#app-4)
 - `crates/app/src/project.rs`

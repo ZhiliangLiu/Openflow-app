@@ -2,7 +2,7 @@
 
 ## 1. Overview
 
-`scene` provides panorama, lighting and multi-angle previews, and outputs CPU RGBA8 plus panorama capture PNGs. It is connected through [app U15](app.md#u15-离屏场景预览与取景) to [UI-25a](ui.md#ui-25a-全景打光与多角度离屏预览). Full behavior is in the [scene spec](../modules/scene.md).
+`scene` provides panorama, lighting and multi-angle previews, and outputs CPU RGBA8 plus panorama capture PNGs. It is connected through [app U15](app.md#u15-offscreen-scene-preview-and-framing) to [UI-25a](ui.md#ui-25a-panorama-lighting-and-multi-angle-offscreen-preview). Full behavior is in the [scene spec](../modules/scene.md).
 
 ## 2. Implementer rules
 
@@ -31,7 +31,7 @@ Authorized source image bytes and legacy parameters → renderers → bounded of
 - **Purpose** Pin down cross-module types and legacy parameters so `app` and `ui` do not interpret angles, sizes or settings fields on their own.
 - **Prerequisites** Read `getPanoramaViews`, `readLightingSettings`, `readMultiAngleSettings` and the preset and prompt-building functions in `master:packages/nodes/imageNode/src/{imagePanorama.ts,imageLighting.ts,imageMultiAngle.ts}`.
 - **Files** Modify the manifest, crate root and contracts listed in §4; create `parameters.rs`, `device.rs` and `renderers.rs`. Create the parameter integration tests and the parameter fixture.
-- **Interfaces** Implement the parameter, construction and validation methods of the [scene contracts](../modules/scene.md#对外提供). Device and rendering stubs return `scene.gpu_unavailable`; renderer public types and signatures sit in the files that own them and are re-exported by `contracts.rs`.
+- **Interfaces** Implement the parameter, construction and validation methods of the [scene contracts](../modules/scene.md#public-interface). Device and rendering stubs return `scene.gpu_unavailable`; renderer public types and signatures sit in the files that own them and are re-exported by `contracts.rs`.
 - **Steps**
   1. Declare `wgpu = "=30.0.2"`, `image = "=0.25.10"` and the workspace `serde`, `serde_json` in the lockfile; declare `glam = "=0.34.3"`. Enable only the formats decoding needs plus wgpu's native backends and WGSL. Update the lockfile with a targeted resolution.
   2. Record legacy geometry, normalization, preset and prompt results as sanitized fixtures; test defaults and the fallback for an invalid single field.
@@ -49,7 +49,7 @@ Authorized source image bytes and legacy parameters → renderers → bounded of
 - **Files** Modify `crates/scene/src/device.rs` and test the private readback interface in the same file; the public rendering integration tests are implemented by S3.
 - **Interfaces** Implement `SceneContext::new`. Within `device.rs`, provide `SceneContext::readback(&self, target: &wgpu::Texture, size: PreviewSize, cancel: CancellationToken) -> impl Future<Output = Result<PreviewFrame, SceneError>>`; the target is created by the same device and is a single-sample RGBA8 target.
 - **Steps**
-  1. Create the adapter and device on a background thread. Maintain the two rental slots and the 32 MiB total staging limit from the [readback spec](../modules/scene.md#设备与预览读回).
+  1. Create the adapter and device on a background thread. Maintain the two rental slots and the 32 MiB total staging limit from the [readback spec](../modules/scene.md#device-and-preview-readback).
   2. Manage GPU polling and the map completion callback. Align row strides to 256 bytes and copy into tight frames.
   3. Cancellation ends the wait first, then releases the corresponding rental slot after the callback completes. Both the device-lost and cancellation paths close their pending result channels.
 - **Cautions and pitfalls** BGRA conversion is done by the UI; the GPU returns RGBA. Never reuse a buffer the GPU is writing after cancellation.

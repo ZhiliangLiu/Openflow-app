@@ -842,13 +842,13 @@ impl MiniMap {
   1. Run `cargo run -p node-graph --example large_graph --locked -- --nodes 2000` on macOS, Windows and Linux (X11; with Wayland environments, test once more there) and check each item: dragging single and multiple nodes, marquee selection, single and double click, right click, middle-button pan, wheel pan, `Ctrl` + wheel zoom, trackpad pinch, edge drag snapping, resizing nodes, dragging files into the window, and dot grid and edge sharpness after moving the window between 1× and 2× scaled displays.
   2. On the same machine run `cargo run -p node-graph --example large_graph --release --locked -- --nodes 2000 --bench` and `--nodes 5000 --edges 20000 --bench`, recording each 3 times.
   3. Run `cargo test -p node-graph --lib --release --locked spatial::tests::port_query_timing_report -- --ignored --nocapture` and record the port query durations.
-  4. On the same machine, measure the old version's 2k/5k canvas drag and zoom frame durations per [migration plan §1.2](../MIGRATION_PLAN.md#12-指标先测基线再定目标) and the phase 0 method, and compare them with the values above. When no old-version baseline exists, state that it is missing in the record.
+  4. On the same machine, measure the old version's 2k/5k canvas drag and zoom frame durations per [migration plan §1.2](../MIGRATION_PLAN.md#12-metrics-measure-the-baseline-first-then-set-targets) and the phase 0 method, and compare them with the values above. When no old-version baseline exists, state that it is missing in the record.
 - **Completion criteria**: `cargo build -p node-graph --examples --locked` succeeds; the §7.3 table is filled for all three platforms, or the unverified platforms and reasons are noted.
 
 ### T10 Host interaction and edge presentation extensions
 
 - **Purpose**: Complete the canvas control's generic host interaction and controlled edge presentation capabilities — blank canvas double-click, node hover change events, a per-frame `EdgePresentation` with zero `GraphData::replace` (visibility, active color override, external highlight set, focus dimming, and a dashed flow animation that obeys zero idle repaint and pauses during pan and zoom), plus `GraphController::fit_with_max_zoom` with a maximum zoom cap — while keeping `library/node-graph` 100% generic with no host product concepts or settings keys.
-- **Prerequisites**: T7 and T8 have merged; `library/node-graph/src/{contracts,viewport,data,controller,render,interaction,element}.rs` and `library/node-graph/tests/integration/{support_host,interaction,render,virtualization,controller}.rs` exist and all tests pass; the [node-graph module spec](../modules/node-graph.md#对外提供) already contains all of this task's public signatures.
+- **Prerequisites**: T7 and T8 have merged; `library/node-graph/src/{contracts,viewport,data,controller,render,interaction,element}.rs` and `library/node-graph/tests/integration/{support_host,interaction,render,virtualization,controller}.rs` exist and all tests pass; the [node-graph module spec](../modules/node-graph.md#provided) already contains all of this task's public signatures.
 - **Files**:
   | Path | Action | Purpose |
   |---|---|---|
@@ -865,7 +865,7 @@ impl MiniMap {
   | `library/node-graph/tests/integration/virtualization.rs` | Modify (end of file) | add 1 integration test for updating `EdgePresentation` with zero graph projection / index / path recomputation |
   | `library/node-graph/tests/integration/controller.rs` | Modify (end of file) | add 2 integration tests for `fit_with_max_zoom` upper and lower clamping and invalid `max_zoom` fallback |
 - **Interfaces**:
-  - Public interfaces (verbatim from the [node-graph module spec](../modules/node-graph.md#对外提供)):
+  - Public interfaces (verbatim from the [node-graph module spec](../modules/node-graph.md#provided)):
 
 ```rust
 #[derive(Clone, Debug, PartialEq)]
@@ -1126,7 +1126,7 @@ The counts are the targets at writing time; implementers confirm against the act
 
 ### 7.4 Independent delivery completion criteria
 
-| [Migration rules completion condition](../AGENTS.md#完成条件独立交付) | Proof |
+| [Migration rules completion condition](../AGENTS.md#completion-conditions-delivered-in-isolation) | Proof |
 |---|---|
 | 1. Contracts match the code | compare T1's and T10's types with the spec item by item; `contracts.rs`, `controller.rs`, `element.rs` and `minimap.rs` match the spec |
 | 2. fmt, clippy and tests pass | the first four commands in §7.1 |

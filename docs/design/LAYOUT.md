@@ -2,7 +2,7 @@
 
 This document specifies window size classes, the region breakdown of the app shell, the templates for the eight page archetypes, content width and grid, spacing in each region, header structure, toolbars, splits, scrolling and sticky elements, the conditions for breaking the default grid, and the focus rules between multiple panels. Visual tokens are in [Design Language](DESIGN_LANGUAGE.md), component interfaces in [Component Interfaces](COMPONENTS.md), and scenario-based lookup in [the design documentation index](README.md).
 
-Sizes are GPUI logical px. Precision / Tactile value pairs are written `a / b`. Tokens marked **NEW** live in `style.layout`; placement is in [Component Interfaces · New Theme Tokens](COMPONENTS.md#新增主题令牌).
+Sizes are GPUI logical px. Precision / Tactile value pairs are written `a / b`. Tokens marked **NEW** live in `style.layout`; placement is in [Component Interfaces · New Theme Tokens](COMPONENTS.md#new-theme-tokens).
 
 ## Window Sizes
 
@@ -17,7 +17,7 @@ The class is determined by the window content area width (`window.viewport_size(
 | Wide | 1600–2399 | Expanded 232 | 48 | Can show both, default width | Right side 300 |
 | Ultra | ≥ 2400 | Expanded 232 | 48, content column centered | Can show both, default width | Right side 300, centered together with the main column |
 
-- The narrow-window threshold in the current code is 900 (`crates/ui/src/shell/root.rs:130`), smaller than the 960 minimum window width (`crates/ui/src/ui.rs:128`), so automatic collapse never actually triggers (`root.rs:669-672`). Change the threshold to 1100, consistent with [Interaction Guidelines · Collapsing and Expanding](UX_GUIDELINES.md#折叠与展开).
+- The narrow-window threshold in the current code is 900 (`crates/ui/src/shell/root.rs:130`), smaller than the 960 minimum window width (`crates/ui/src/ui.rs:128`), so automatic collapse never actually triggers (`root.rs:669-672`). Change the threshold to 1100, consistent with [Interaction Guidelines · Collapsing and Expanding](UX_GUIDELINES.md#collapsing-and-expanding).
 - A sidebar collapsed automatically while the window is Compact expands automatically when the window returns to Regular; a sidebar the user collapsed manually does not expand automatically as the window grows wider.
 
 ### Height Classes
@@ -29,7 +29,7 @@ The class is determined by the window content area width (`window.viewport_size(
 
 ### Minimum Size
 
-The minimum window is 960 × 700 ([Decided #12](DESIGN_LANGUAGE.md#已决定); the current code value is 960 × 600, `ui.rs:128`, `shell/menu_and_window.rs:106-107`, changed in phase three). At 960 × 700 all of the following must hold at the same time:
+The minimum window is 960 × 700 ([Decided #12](DESIGN_LANGUAGE.md#decided); the current code value is 960 × 600, `ui.rs:128`, `shell/menu_and_window.rs:106-107`, changed in phase three). At 960 × 700 all of the following must hold at the same time:
 
 - Workspace main area width ≥ 420 (`crates/ui/src/workspace/workspace.rs:47`), left panel 232 visible, AI sidebar collapsed automatically.
 - The 720 settings reading column displays fully with the 52 icon rail + 32 padding (52 + 32 + 720 + 32 = 836 < 960).
@@ -59,7 +59,7 @@ The minimum window is 960 × 700 ([Decided #12](DESIGN_LANGUAGE.md#已决定); t
 | Region | Appears in | Size | Surface | Rule |
 | --- | --- | --- | --- | --- |
 | System title bar | All | Platform native | Platform native | Title is fixed to "Openflow" (`ui.rs:124-126`); do not draw a custom title bar or put controls in the title bar |
-| Global sidebar | Home, projects, assets, plugins, Previs (`Route::shows_home_sidebar`, `root.rs` test `home_sidebar_is_hidden_in_workspace_and_settings`) | 232, collapsed 52, drag 180–320 | L1 `surface.panel` | Structure in [Interaction Guidelines · Global Sidebar](UX_GUIDELINES.md#全局侧栏) |
+| Global sidebar | Home, projects, assets, plugins, Previs (`Route::shows_home_sidebar`, `root.rs` test `home_sidebar_is_hidden_in_workspace_and_settings`) | 232, collapsed 52, drag 180–320 | L1 `surface.panel` | Structure in [Interaction Guidelines · Global Sidebar](UX_GUIDELINES.md#global-sidebar) |
 | Settings sidebar | Settings | 232, collapsed 52 under Compact | L1 | Same AppSidebar component as the global sidebar, with a Back row at the top |
 | Header | Non-workspace routes | Height follows content | Same background as the page | Structure in [Header Structure](#header-structure) |
 | Workspace top bar | Workspace | 44 (`workspace.rs:1241`) | L1 | Left: breadcrumbs; center: save status; right: history, share, run (the only Primary) |
@@ -73,7 +73,7 @@ Between panels: Precision separates with 1 px `border.subtle` and `panel_gap` 0;
 
 ## Page Archetypes
 
-Each route belongs to one archetype. The archetype decides composition, width, and protagonist; expressiveness tiers are in [Design Language · Expressiveness Tiers](DESIGN_LANGUAGE.md#表现力分级).
+Each route belongs to one archetype. The archetype decides composition, width, and protagonist; expressiveness tiers are in [Design Language · Expressiveness Tiers](DESIGN_LANGUAGE.md#expressiveness-tiers).
 
 | Archetype | Route / screen | Protagonist | Expressiveness |
 | --- | --- | --- | --- |
@@ -100,7 +100,7 @@ Each route belongs to one archetype. The archetype decides composition, width, a
 ```
 
 - Section spacing `layout.section_gap` 28; 16 between the greeting area and the input.
-- Quick start and Continue creating each occupy one row and use different compositions: Quick start is a row of icon cards, Continue creating is a cover-led row ([Preventing Sameness](DESIGN_LANGUAGE.md#防止千篇一律) rule 3).
+- Quick start and Continue creating each occupy one row and use different compositions: Quick start is a row of icon cards, Continue creating is a cover-led row ([Preventing Sameness](DESIGN_LANGUAGE.md#preventing-sameness) rule 3).
 - Compact: the activity column moves after the main column, and Quick start becomes 2 columns.
 
 ### B Browse
@@ -118,7 +118,7 @@ Each route belongs to one archetype. The archetype decides composition, width, a
 
 - Content max width **NEW** `layout.browse_max_width` 1440, centered at Wide and above.
 - The folder column shows when the content area width ≥ 900 (`home/assets.rs:442-444`); the details column shows as a split when there is a selection and the content area width ≥ 1100, and at narrower widths appears as a right-side overlay (`Elevation::Popover`, dismissed with Esc or by clicking empty grid space).
-- Grid and list rules are in [Interaction Guidelines · Lists, Tables, and Cards](UX_GUIDELINES.md#列表表格与卡片) and [Media Presentation · Views and Density](MEDIA.md#视图与密度).
+- Grid and list rules are in [Interaction Guidelines · Lists, Tables, and Cards](UX_GUIDELINES.md#lists-tables-and-cards) and [Media Presentation · Views and Density](MEDIA.md#views-and-density).
 
 ### C Detail
 
@@ -133,13 +133,13 @@ Each route belongs to one archetype. The archetype decides composition, width, a
 
 - Back row `Control` 13, `text.secondary`, icon `ChevronLeft` 14; 12 from the title.
 - At Regular and below, the metadata column folds into a FormSection at the end of the body.
-- Switching from "list → detail" uses [content swap](DESIGN_LANGUAGE.md#动效模式).
+- Switching from "list → detail" uses [content swap](DESIGN_LANGUAGE.md#motion-patterns).
 
 ### D Settings
 
 - Settings sidebar + reading column `layout.reading_width` 720; the reading column is left-aligned to the content area's left padding, not centered (forming a stable left edge with the sidebar).
 - One FormSection per section; section spacing `section_gap` 28.
-- Form pages with explicit saving fix FormActions at the bottom (height 56, top edge `border.subtle`, background `surface.canvas`); settings that apply immediately have no save button ([Interaction Guidelines · Saving and Applying](UX_GUIDELINES.md#保存与应用)).
+- Form pages with explicit saving fix FormActions at the bottom (height 56, top edge `border.subtle`, background `surface.canvas`); settings that apply immediately have no save button ([Interaction Guidelines · Saving and Applying](UX_GUIDELINES.md#saving-and-applying)).
 
 ### E Editor
 
@@ -165,9 +165,9 @@ Each route belongs to one archetype. The archetype decides composition, width, a
 │ Filmstrip 72 (Wide and above, hidden under Short)                  Info column 300 (I) │
 ```
 
-- Covers the entire window content area (above the global sidebar), with a neutral media background ([Media Presentation · Background and Color](MEDIA.md#背景透明与色彩)).
+- Covers the entire window content area (above the global sidebar), with a neutral media background ([Media Presentation · Background and Color](MEDIA.md#background-transparency-and-color)).
 - The top bar and filmstrip fade out after the pointer is still for 2 s (`motion.normal`) and fade in when the pointer moves or a keyboard action occurs; under reduced motion they show and hide immediately.
-- Interaction details are in [Media Presentation · Preview and Viewer](MEDIA.md#预览与查看器).
+- Interaction details are in [Media Presentation · Preview and Viewer](MEDIA.md#preview-and-viewer).
 
 ### H Wizard and Onboarding
 
@@ -198,7 +198,7 @@ Each route belongs to one archetype. The archetype decides composition, width, a
 | **NEW** `layout.grid_gutter` | 24 (Compact 16) | Gutter of the 12-column grid |
 
 - The 12-column grid is used only for page-level asymmetric composition: detail page 8 + 4, home feature area 7 + 5, generation result 8 + 4. Implemented with `grid_cols(12)` and `col_span` (`gpui-pre-0.3.15/src/styled.rs:752`, `:836`).
-- Card grids do not follow the 12 columns; they fill automatically by minimum card width: columns = floor((available width + gap) / (minimum card width + gap)), column widths equal, and when there are fewer projects than columns keep the column width without stretching. Minimum card widths: projects 240, plugins 280, quick start 200, assets by density ([Media Presentation · Views and Density](MEDIA.md#视图与密度)).
+- Card grids do not follow the 12 columns; they fill automatically by minimum card width: columns = floor((available width + gap) / (minimum card width + gap)), column widths equal, and when there are fewer projects than columns keep the column width without stretching. Minimum card widths: projects 240, plugins 280, quick start 200, assets by density ([Media Presentation · Views and Density](MEDIA.md#views-and-density)).
 - Text line width does not exceed 720; at any class, body text does not get longer as the window widens.
 
 ## Region Spacing
@@ -237,7 +237,7 @@ Description Body 13/20 text.secondary (≤ 2 lines, max width 640)
 | Toolbar | Height | Position | Content rules |
 | --- | --- | --- | --- |
 | Filter bar FilterBar | 40 / 48 | Below the header, fixed outside the scroll area | Left: SearchField (240–320, stretchable) → type SegmentedControl → other filters (Select); right: sort Select → view switch (icon segmented) → density. Active filters are listed on the second row as Tags with "Clear all". |
-| Selection bar SelectionBar | Same as the filter bar | Replaces the filter bar content | Appears with multi-select: left "N selected" + deselect; right bulk actions, with dangerous actions farthest right ([Common Patterns · Multi-Selection and Bulk Actions](PATTERNS.md#多选与批量操作)) |
+| Selection bar SelectionBar | Same as the filter bar | Replaces the filter bar content | Appears with multi-select: left "N selected" + deselect; right bulk actions, with dangerous actions farthest right ([Common Patterns · Multi-Selection and Bulk Actions](PATTERNS.md#multi-selection-and-bulk-actions)) |
 | Document toolbar | 40 | Fixed at the top of the document area | Arranged in groups with ToolbarSeparator between groups; when width is insufficient, low-priority groups are collected into a More menu starting from the right, and the order is declared in the component |
 | Floating toolbar FloatingToolbar | 34 | Canvas, media viewer | See [Component Interfaces · FloatingToolbar](COMPONENTS.md#floatingtoolbar) |
 | Workspace top bar | 44 | Top of the workspace | See Shell Regions above |
@@ -274,7 +274,7 @@ Controls in the same toolbar group share a height (the `button_height` row of th
 - Do not nest scrolling in the same direction; the exceptions are horizontal scrolling in code blocks and wide tables.
 - Scrollbars use the Kit scrollbar (appearing on hover and while scrolling). Do not hijack the wheel or animate smooth scrolling.
 - Returning to a page restores its scroll position, selection, and filter conditions; newly opened pages start at the top.
-- Virtualization and loading of long lists are in [Common Patterns · Long Lists](PATTERNS.md#长列表与分页).
+- Virtualization and loading of long lists are in [Common Patterns · Long Lists](PATTERNS.md#long-lists-and-pagination).
 
 ## Breaking the Default Grid
 
@@ -291,7 +291,7 @@ Browse pages, home, and generation results may break the regular grid, and only 
 | Asymmetric split | Home main column + activity column, detail page 8 + 4, generation result 8 + 4 (large image + variant column) | Primary/secondary ratio is fixed; never 6 + 6 |
 | Horizontally scrolling row | Home "Continue creating" under Compact, template collections | Row height fixed, left and right fade masks hint that it scrolls; keyboard ←/→ moves within the row |
 
-A page breaks the grid at most once (expressive element budget per screen in [Design Language · Expressiveness Tiers](DESIGN_LANGUAGE.md#表现力分级)).
+A page breaks the grid at most once (expressive element budget per screen in [Design Language · Expressiveness Tiers](DESIGN_LANGUAGE.md#expressiveness-tiers)).
 
 ## Large Screens and Ultra-Wide
 

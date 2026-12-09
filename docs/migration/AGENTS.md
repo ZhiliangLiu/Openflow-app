@@ -27,16 +27,16 @@ A change passes the scope check when it satisfies all of the following:
 * `master` is the previous TypeScript/Vue version. It is the source of truth for **old behavior and data formats**, and it is **read-only**: never modify it from this branch, and never copy TS code into a Rust crate.
 * Read it with `git show master:<path>` or in a separate worktree. Each module document lists the relevant paths under "master reference". Read those files in full before designing the module; that list was built from directory names only, without reading every file.
 * When a migration document's description of old behavior differs from `master`, `master` wins and the document is corrected; for an intentional change to old behavior, state the change and the reason.
-* The compatibility scope and feature coverage rules for module design are in [`modules/AGENTS.md`](modules/AGENTS.md#兼容性与覆盖).
+* The compatibility scope and feature coverage rules for module design are in [`modules/AGENTS.md`](modules/AGENTS.md#compatibility-and-coverage).
 
 ## Hard constraints
 
 * The delivered application has no JavaScript runtime (Bun, Node, WebView). No local HTTP listener. No Express-style routing: every former HTTP route becomes an in-process Rust call.
 * Inbound MCP / A2A servers are not migrated. Outbound clients are.
 * Plugin UI is a **declarative description** rendered by the host with GPUI. Plugins do not draw UI themselves.
-* Existing user data must open in place and round-trip in the new version: preserve unknown fields, node IDs, ports, group coordinates, asset relative paths and settings. Session files written by `master` are not migrated; see the [agent specification](modules/agent.md#会话文件). Details and acceptance are in `MIGRATION_PLAN.md` §4.
+* Existing user data must open in place and round-trip in the new version: preserve unknown fields, node IDs, ports, group coordinates, asset relative paths and settings. Session files written by `master` are not migrated; see the [agent specification](modules/agent.md#session-files). Details and acceptance are in `MIGRATION_PLAN.md` §4.
 * Fields in old data that belong to out-of-scope features are opaque: preserve them only where the owning module's round-trip rules require it, and never act on them, extend them or present them as a product feature.
-* Every disk write of user data goes through the `workspace` module (atomic overwrite, exclusive create, root and symlink checks). Other crates only receive and return bytes or values. There are two exceptions: `logging` writes its own append-only log files and diagnostic bundle in the given log directory; sandbox child processes started by `agent` write the project directory per the [agent specification](modules/agent.md#命令执行与沙箱), while `agent` itself still does not write to disk, and patch-style writes go through the file port implemented by `app`.
+* Every disk write of user data goes through the `workspace` module (atomic overwrite, exclusive create, root and symlink checks). Other crates only receive and return bytes or values. There are two exceptions: `logging` writes its own append-only log files and diagnostic bundle in the given log directory; sandbox child processes started by `agent` write the project directory per the [agent specification](modules/agent.md#command-execution-and-sandbox), while `agent` itself still does not write to disk, and patch-style writes go through the file port implemented by `app`.
 * Never delete user data, online storage objects or database records without explicit, operation-specific confirmation.
 * Dependency choices follow `MIGRATION_PLAN.md` §3. To use a different crate, first check stars, recent activity, license and platform support, then update §3 in the same change.
 

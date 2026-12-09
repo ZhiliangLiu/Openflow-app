@@ -4,7 +4,7 @@
 
 ## 来龙去脉
 
-`ExternalMessage` 和 `AppError::params` 的文本值来自外部系统，显示在本地化句子旁。模块规格要求删除 `Cc`、行段分隔符、双向控制、零宽与不可见格式、标签字符，见 [文本清洗](../../docs/migration/modules/types.md#文本清洗)。旧版没有这层清洗（`master:apps/server/src/lib/responseFormat.ts` 直接把消息交给界面）。
+`ExternalMessage` 和 `AppError::params` 的文本值来自外部系统，显示在本地化句子旁。模块规格要求删除 `Cc`、行段分隔符、双向控制、零宽与不可见格式、标签字符，见 [文本清洗](../../docs/migration/modules/types.md#text-sanitization)。旧版没有这层清洗（`master:apps/server/src/lib/responseFormat.ts` 直接把消息交给界面）。
 
 ## 当前缺口
 
@@ -24,7 +24,7 @@
 
 ## 相关
 
-- [types 模块规格 › 文本清洗](../../docs/migration/modules/types.md#文本清洗)
+- [types 模块规格 › 文本清洗](../../docs/migration/modules/types.md#text-sanitization)
 - [types 施工单](../../docs/migration/tasks/types.md)
 - 修复任务：[TYP-2](../../docs/migration/tasks/remediation.md#typ-2)
 - [错误实现](../../crates/types/src/error.rs)

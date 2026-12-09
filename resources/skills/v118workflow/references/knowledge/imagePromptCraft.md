@@ -44,7 +44,7 @@ Read this scene's baseline and change points from the confirmed storyboard, and 
 
 For a dialogue between two characters you can write "{{ref 1}} is front left, three-quarter front facing right toward {{ref 2}}; {{ref 2}} is back right, facing left"; you cannot write only "two people talking" and let the model swap identities. An over-the-shoulder shot must state whose shoulder and back are in the foreground and who is at the focus point. A character may turn only at a change point the storyboard already has, and the new state carries on afterwards.
 
-Keep a separate source and stable identifying features for each character; avoid identical clones, but do not delete similar characters the plot clearly needs. A figure in a mirror or on water still belongs to the original character; follow [Space and continuity](shotCraft.md#空间与连续性), do not add a real person because of "mirror image", and do not mechanically flip every reflection.
+Keep a separate source and stable identifying features for each character; avoid identical clones, but do not delete similar characters the plot clearly needs. A figure in a mirror or on water still belongs to the original character; follow [Space and continuity](shotCraft.md#space-and-continuity), do not add a real person because of "mirror image", and do not mechanically flip every reflection.
 
 ## Seedream Chinese reference template
 

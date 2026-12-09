@@ -19,11 +19,11 @@ Windows/Linux users may see different spacing, fonts or Kit component colors fro
 ## Suggested next steps
 
 1. On Windows 11 and Linux (X11; once each when a Wayland session is available), run `cargo build -p theme --locked --example gallery` and `cargo run -p theme --example gallery`.
-2. Record each item in the manual checklist of [theme work order T10](../docs/migration/tasks/theme.md#t10-示例窗口), including platform, desktop environment, display scaling and screenshots.
+2. Record each item in the manual checklist of [theme work order T10](../docs/migration/tasks/theme.md#t10-example-window), including platform, desktop environment, display scaling and screenshots.
 3. Closing condition: the record table is complete on all three platforms, and the 12 combinations, Precision/Tactile differences, `System` switching and accent color overrides all pass; after fixing failing items, rerun `cargo test -p theme --locked` and the example.
 
 ## Related
 
 - [theme module specification](../docs/migration/modules/theme.md)
-- [theme work order](../docs/migration/tasks/theme.md#t10-示例窗口)
+- [theme work order](../docs/migration/tasks/theme.md#t10-example-window)
 - [Example](../library/theme/examples/gallery.rs)

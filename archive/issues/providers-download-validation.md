@@ -4,7 +4,7 @@
 
 ## 来龙去脉
 
-旧版下载产物时校验 100 MB 上限、按魔数检测 MIME、只接受白名单扩展名并区分地址过期（`master:apps/server/src/utils/media/generation.ts` 的 `downloadAsset`、`assetBytes`）。模块规格的[下载](../../docs/migration/modules/providers.md#下载)一节把这些规则与 `MediaTimeouts.download`、重定向和进度码一并写成契约。
+旧版下载产物时校验 100 MB 上限、按魔数检测 MIME、只接受白名单扩展名并区分地址过期（`master:apps/server/src/utils/media/generation.ts` 的 `downloadAsset`、`assetBytes`）。模块规格的[下载](../../docs/migration/modules/providers.md#download)一节把这些规则与 `MediaTimeouts.download`、重定向和进度码一并写成契约。
 
 ## 当前缺口
 

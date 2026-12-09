@@ -4,7 +4,7 @@ Module: agent
 
 ## Background
 
-The old version, `master:apps/server/src/utils/singleAgent/index.ts` and `routes/singleAgent/*`, provides an in-memory-only temporary conversation: the caller supplies tool references or client-side tools, a system prompt and an optional directory; each run interacts through streaming events, client tools complete by returning results, and pause, resume, stop, close and question answering are supported. `AssistantPort` in the `trumanmap` module uses it through `app`. The [temporary sessions](../docs/migration/modules/agent.md#临时会话) section of the module specification defines the native API.
+The old version, `master:apps/server/src/utils/singleAgent/index.ts` and `routes/singleAgent/*`, provides an in-memory-only temporary conversation: the caller supplies tool references or client-side tools, a system prompt and an optional directory; each run interacts through streaming events, client tools complete by returning results, and pause, resume, stop, close and question answering are supported. `AssistantPort` in the `trumanmap` module uses it through `app`. The [temporary sessions](../docs/migration/modules/agent.md#temporary-sessions) section of the module specification defines the native API.
 
 ## Current gap
 

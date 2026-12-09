@@ -4,7 +4,7 @@
 
 ## 来龙去脉
 
-旧版 `master:apps/server/src/agent/runtime/index.ts` 按会话种类注册工具：`report` 只在子会话，计划与目标工具只在主会话，`manageAutomation` 只在主会话且不是定时运行，团队通讯与 `subAgent` 在所有非命令运行里；宿主工具每次运行按工作区重新创建。模块规格的[运行装配与工具作用域](../../docs/migration/modules/agent.md#运行装配与工具作用域)把它写成 `ToolProvider` 端口加作用域表。
+旧版 `master:apps/server/src/agent/runtime/index.ts` 按会话种类注册工具：`report` 只在子会话，计划与目标工具只在主会话，`manageAutomation` 只在主会话且不是定时运行，团队通讯与 `subAgent` 在所有非命令运行里；宿主工具每次运行按工作区重新创建。模块规格的[运行装配与工具作用域](../../docs/migration/modules/agent.md#run-assembly-and-tool-scopes)把它写成 `ToolProvider` 端口加作用域表。
 
 ## 当前缺口
 

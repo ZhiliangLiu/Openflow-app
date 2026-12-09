@@ -18,12 +18,12 @@ Windows/Linux users may be unable to type Chinese, see a misplaced candidate win
 
 ## Suggested next steps
 
-1. Per M2, M3 and M4 in [rich-text work order task 12](../docs/migration/tasks/rich-text.md#任务-12示例人工验收与最终验收), run the example on Windows and Linux and record the results.
+1. Per M2, M3 and M4 in [rich-text work order task 12](../docs/migration/tasks/rich-text.md#task-12-examples-manual-acceptance-and-final-acceptance), run the example on Windows and Linux and record the results.
 2. On each platform, record the input method, display scaling, offset between the candidate window and composing text, undo count and title state after cancellation.
 3. Closing condition: M2–M4 records are complete; when a problem is found, fix it in the same change and rerun `cargo test -p rich-text` and `cargo clippy -p rich-text --all-targets -- --deny warnings`.
 
 ## Related
 
 - [rich-text module specification](../docs/migration/modules/rich-text.md)
-- [rich-text work order task 12](../docs/migration/tasks/rich-text.md#任务-12示例人工验收与最终验收)
+- [rich-text work order task 12](../docs/migration/tasks/rich-text.md#task-12-examples-manual-acceptance-and-final-acceptance)
 - [Editor example](../library/rich-text/examples/editor.rs)

@@ -23,7 +23,7 @@ master 的 `readDxt` 接受 `manifest_version` 或 `dxt_version` 为 0.1、0.2�
 
 ## 相关
 
-- [connectors 模块规格](../../docs/migration/modules/connectors.md#mcpb-本地服务器包)
-- [connectors 施工单](../../docs/migration/tasks/connectors.md#t3-实现-mcpb-包预检配置与发布交接)
+- [connectors 模块规格](../../docs/migration/modules/connectors.md#mcpb-local-server-bundles)
+- [connectors 施工单](../../docs/migration/tasks/connectors.md#t3-implement-mcpb-package-preflight-configuration-and-publication-handoff)
 - [remediation CN-3](../../docs/migration/tasks/remediation.md#cn-3)
 - `crates/connectors/src/mcp_bundle.rs`

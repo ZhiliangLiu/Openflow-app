@@ -4,7 +4,7 @@
 
 ## 来龙去脉
 
-旧版 `conf` 每次读取都重读磁盘并监听外部修改。[workspace 模块规格](../../docs/migration/modules/workspace.md#设置文件与项目列表)要求 `SettingsStore::revision`、`set_if(expected, …)`、`watch`（`SettingsWatcher`、`SettingsChange::{Reloaded, ReloadFailed}`）。`connectors` 的审批摘要与 `app` 的设置队列用 `set_if` 把观察到的修订和磁盘比较合成一次检查。当前 `settings.rs` 只有 `reload` 和 `set`，外部修改只在下一次写入时以 `Conflict` 暴露。
+旧版 `conf` 每次读取都重读磁盘并监听外部修改。[workspace 模块规格](../../docs/migration/modules/workspace.md#settings-file-and-project-list)要求 `SettingsStore::revision`、`set_if(expected, …)`、`watch`（`SettingsWatcher`、`SettingsChange::{Reloaded, ReloadFailed}`）。`connectors` 的审批摘要与 `app` 的设置队列用 `set_if` 把观察到的修订和磁盘比较合成一次检查。当前 `settings.rs` 只有 `reload` 和 `set`，外部修改只在下一次写入时以 `Conflict` 暴露。
 
 ## 当前缺口
 
@@ -24,7 +24,7 @@
 
 ## 相关
 
-- [workspace 模块规格](../../docs/migration/modules/workspace.md#设置文件与项目列表)
+- [workspace 模块规格](../../docs/migration/modules/workspace.md#settings-file-and-project-list)
 - [workspace 施工单](../../docs/migration/tasks/workspace.md)
 - [修复施工单 WS-7](../../docs/migration/tasks/remediation.md#ws-7)
 - [settings.rs](../../crates/workspace/src/settings.rs)

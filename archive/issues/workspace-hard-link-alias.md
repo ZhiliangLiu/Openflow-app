@@ -4,7 +4,7 @@
 
 ## 来龙去脉
 
-为避免 `unsafe` 和平台 FFI，`workspace` 通过父目录枚举和 `(device, inode)` 身份匹配取得磁盘真实名称（`crates/workspace/src/platform.rs` 的 `actual_name_for_identity`）。大小写和 Unicode 别名映射到磁盘名称；同一 inode 有多个硬链接且请求名称不是磁盘拼写时，无法确定对应目录项。[并发](../../docs/migration/modules/workspace.md#并发)一节接受这一限制：返回稳定码 `workspace.ambiguous_alias`，`app` 用 `list` 返回的磁盘拼写重试。
+为避免 `unsafe` 和平台 FFI，`workspace` 通过父目录枚举和 `(device, inode)` 身份匹配取得磁盘真实名称（`crates/workspace/src/platform.rs` 的 `actual_name_for_identity`）。大小写和 Unicode 别名映射到磁盘名称；同一 inode 有多个硬链接且请求名称不是磁盘拼写时，无法确定对应目录项。[并发](../../docs/migration/modules/workspace.md#concurrency)一节接受这一限制：返回稳定码 `workspace.ambiguous_alias`，`app` 用 `list` 返回的磁盘拼写重试。
 
 ## 当前缺口
 
@@ -25,7 +25,7 @@
 
 ## 相关
 
-- [workspace 模块规格](../../docs/migration/modules/workspace.md#并发)
+- [workspace 模块规格](../../docs/migration/modules/workspace.md#concurrency)
 - [workspace 施工单](../../docs/migration/tasks/workspace.md)
 - [修复施工单 WS-6](../../docs/migration/tasks/remediation.md#ws-6)
 - [平台名称解析](../../crates/workspace/src/platform.rs)

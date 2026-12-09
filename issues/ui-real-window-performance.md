@@ -66,6 +66,6 @@ Users may observe latency when interacting with a large canvas, opening a long c
 
 ## Related
 
-- [UI module specification](../docs/migration/modules/ui.md#验收与测试)
-- [UI work order](../docs/migration/tasks/ui.md#7-最终验收)
-- [Frame composition specification](../docs/migration/modules/ui.md#视频与离屏预览的帧合成)
+- [UI module specification](../docs/migration/modules/ui.md#acceptance-and-tests)
+- [UI work order](../docs/migration/tasks/ui.md#7-final-acceptance)
+- [Frame composition specification](../docs/migration/modules/ui.md#frame-composition-for-video-and-offscreen-previews)

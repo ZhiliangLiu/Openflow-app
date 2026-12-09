@@ -4,7 +4,7 @@
 
 ## 来龙去脉
 
-`connectors` 的 MCPB 安装计划和 `McpBundleTreeDigest` 依赖 `workspace` 的可执行包发布证据：[workspace 模块规格](../../docs/migration/modules/workspace.md#可执行包)定义了 `Workspace::stage_executable_archive`、`Workspace::inspect_executable_archive`、`DirectoryIdentity` 与 `prepare_deletion_expecting`，权限策略为目录 0700、普通文件 0600、白名单文件 0700。`crates/workspace/src/archive.rs` 目前只有项目归档暂存。
+`connectors` 的 MCPB 安装计划和 `McpBundleTreeDigest` 依赖 `workspace` 的可执行包发布证据：[workspace 模块规格](../../docs/migration/modules/workspace.md#executable-bundles)定义了 `Workspace::stage_executable_archive`、`Workspace::inspect_executable_archive`、`DirectoryIdentity` 与 `prepare_deletion_expecting`，权限策略为目录 0700、普通文件 0600、白名单文件 0700。`crates/workspace/src/archive.rs` 目前只有项目归档暂存。
 
 ## 当前缺口
 
@@ -19,15 +19,15 @@ MCPB 安装无法发布或验证完整文件树，卸载无法安全确认目录
 
 ## 建议下一步
 
-1. 按 [可执行包](../../docs/migration/modules/workspace.md#可执行包) 在 `crates/workspace/src/archive.rs` 实现两个异步方法，在 `crates/workspace/src/operations.rs` 实现 `prepare_deletion_expecting`，类型由 [WS-1](../../docs/migration/tasks/remediation.md#ws-1) 先行声明，实施见 [WS-5](../../docs/migration/tasks/remediation.md#ws-5) 与 [WS-4](../../docs/migration/tasks/remediation.md#ws-4)。
+1. 按 [可执行包](../../docs/migration/modules/workspace.md#executable-bundles) 在 `crates/workspace/src/archive.rs` 实现两个异步方法，在 `crates/workspace/src/operations.rs` 实现 `prepare_deletion_expecting`，类型由 [WS-1](../../docs/migration/tasks/remediation.md#ws-1) 先行声明，实施见 [WS-5](../../docs/migration/tasks/remediation.md#ws-5) 与 [WS-4](../../docs/migration/tasks/remediation.md#ws-4)。
 2. 覆盖拒绝归档外、目录、链接、重解析点、大小写重复执行条目，以及发布后树替换和删除身份冲突。
 3. 收口条件：`cargo test -p workspace --locked --test archive` 与 `cargo test -p workspace --locked --test operations` 通过，`connectors` 的 MCPB 发布与删除集成测试通过。
 
 ## 相关
 
-- [workspace 模块规格](../../docs/migration/modules/workspace.md#可执行包)
+- [workspace 模块规格](../../docs/migration/modules/workspace.md#executable-bundles)
 - [workspace 施工单](../../docs/migration/tasks/workspace.md)
 - [修复施工单 WS-5](../../docs/migration/tasks/remediation.md#ws-5)
-- [connectors 模块规格](../../docs/migration/modules/connectors.md#mcpb-本地服务器包)
-- [connectors 施工单](../../docs/migration/tasks/connectors.md#t7-应用装配与无界面验收)
+- [connectors 模块规格](../../docs/migration/modules/connectors.md#mcpb-local-server-bundles)
+- [connectors 施工单](../../docs/migration/tasks/connectors.md#t7-application-assembly-and-headless-acceptance)
 - `crates/workspace/src/archive.rs`

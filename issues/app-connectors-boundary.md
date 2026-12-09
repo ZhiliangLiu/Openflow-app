@@ -23,12 +23,12 @@ Plugins have no usable capability when they need HTTP or project package downloa
 
 ## Related
 
-- [connectors module specification](../docs/migration/modules/connectors.md#边界不做什么)
-- [connectors module specification](../docs/migration/modules/connectors.md#宿主装配契约)
-- [app module specification](../docs/migration/modules/app.md#旧路由入口)
+- [connectors module specification](../docs/migration/modules/connectors.md#boundaries-what-this-module-does-not-do)
+- [connectors module specification](../docs/migration/modules/connectors.md#host-assembly-contract)
+- [app module specification](../docs/migration/modules/app.md#legacy-route-entries)
 - [plugins module specification](../docs/migration/modules/plugins.md)
 - [workspace module specification](../docs/migration/modules/workspace.md)
 - [remediation CN-5](../docs/migration/tasks/remediation.md#cn-5)
 - [remediation APP-6](../docs/migration/tasks/remediation.md#app-6)
 - [remediation APP-8](../docs/migration/tasks/remediation.md#app-8)
-- [connectors work order](../docs/migration/tasks/connectors.md#t7-应用装配与无界面验收)
+- [connectors work order](../docs/migration/tasks/connectors.md#t7-application-assembly-and-headless-acceptance)
