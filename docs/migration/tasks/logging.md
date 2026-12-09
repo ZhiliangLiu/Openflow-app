@@ -1,71 +1,71 @@
-# logging 可执行施工单
+# Executable work order for logging
 
-## 1. 概述
+## 1. Overview
 
-`logging` 提供 P0 结构化日志采集、脱敏与 SQLite 后台写入。它为调用方提供实时流、历史查询、保留维护、降级状态和诊断导出。接口语义、数据格式及平台验收以 [logging 模块规格](../modules/logging.md) 为准。
+`logging` provides P0 structured log capture, redaction, and background writes to SQLite. It gives callers a live stream, historical queries, retention maintenance, degradation status, and diagnostic export. Interface semantics, data formats, and platform acceptance follow the [logging module specification](../modules/logging.md).
 
-## 2. 实施规则
+## 2. Implementation rules
 
-1. 在独立 git worktree 实施。只改分配到的路径。T1 引入下列清单所列的已批准依赖并生成锁文件，后续任务沿用这些依赖。
-2. 从仓库根复制每个标明路径的完整内容。代码无注释，生产源文件禁止 `unwrap()`、`panic!` 和 `unsafe`。所有测试使用合成数据、临时目录和独立子进程，真实日志全局状态只在子进程中安装。
-3. 每项任务运行 `cargo build -p logging --locked` 和本任务列出的测试。全部任务完成后执行 §7。只用 debug 构建。中间阶段因尚未接入的类型和函数可能有 Rust `dead_code` 警告，完成后要通过 Clippy，途中不要压掉这些警告。
-4. 日志初始化要先于桌面入口加载。用 `git show master:apps/desktop/src/bootstrap.ts` 核对 Windows `console` 包装与其后的 `import("./index")`。旧 `app.log` 原位保留，T10 用合成旧文件检查。用 `git show master:apps/server/src/utils/media/debug.ts` 读 `runProviderSource`，延续有界采集和脱敏原则。原生版日志字段、存储和诊断包采用 [logging 契约](../modules/logging.md)。
-5. 实际注册、受控故障和生命周期由 `logging` 独立验证。它无外部业务端口。`app` 在 GPUI 前调用 `init` 并持有 guard，接入和 UI 文案的测试见 §7。
-6. 事件词表、过滤规则优先级、诊断导出（目的地、范围、记录上限、取消）、启动失败文件、`GpuBackend`、`LogQuery::with_project_id` 与 `PreviousRun::panic_observed` 以 [模块规格](../modules/logging.md) 为准。T1、T2、T4、T6、T7、T8、T10 的代码块按这些规则改写，对应任务见 [修复施工单](remediation.md#logging) 的 LOG-1 至 LOG-5。
+1. Implement in a dedicated git worktree. Change only the assigned paths. T1 adds the approved dependencies listed below and generates the lock file; later tasks reuse these dependencies.
+2. Copy the complete content of every named path from the repository root. Code contains no comments; production source files must not use `unwrap()`, `panic!`, or `unsafe`. All tests use synthetic data, temporary directories, and separate child processes; the real logging global state is installed only in child processes.
+3. For each task, run `cargo build -p logging --locked` and the tests listed for that task. After all tasks are complete, run §7. Use debug builds only. Intermediate stages may emit Rust `dead_code` warnings for types and functions not yet wired up; Clippy must pass when finished, and do not suppress these warnings along the way.
+4. Log initialization must precede loading the desktop entry point. Use `git show master:apps/desktop/src/bootstrap.ts` to check the Windows `console` wrapper and the `import("./index")` that follows it. The old `app.log` stays in place; T10 checks it with a synthetic old file. Use `git show master:apps/server/src/utils/media/debug.ts` to read `runProviderSource` and carry forward the principles of bounded capture and redaction. The native log fields, storage, and diagnostics bundle follow the [logging contract](../modules/logging.md).
+5. `logging` independently verifies actual registration, controlled failures, and lifecycle. It has no external business ports. `app` calls `init` before GPUI starts and holds the guard; see §7 for integration and UI copy tests.
+6. The event vocabulary, filter rule precedence, diagnostic export (destination, range, record limit, cancellation), startup failure file, `GpuBackend`, `LogQuery::with_project_id`, and `PreviousRun::panic_observed` follow the [module specification](../modules/logging.md). The code blocks for T1, T2, T4, T6, T7, T8, and T10 are rewritten according to these rules; the corresponding tasks are LOG-1 through LOG-5 in the [remediation work order](remediation.md#logging).
 
-## 3. 依赖图与并行批次
+## 3. Dependency graph and parallel batches
 
-| 批次 | 同批可并行 | 前置及交接 |
+| Batch | Parallel within batch | Prerequisites and handoff |
 |---|---|---|
-| 0 | T1 脚手架 | 提供公共数据类型、模块声明、占位和锁文件。 |
-| 1 | T2 脱敏、T3 实时环、T4 SQLite、T5 回退、T9 panic | 各依赖 T1。仅替换各自占位。 |
-| 2 | T6 写线程、T7 诊断导出 | T6 依赖 T3 的持锁测试探针及 T4、T5、T9 的生产接口。T7 依赖 T1 的版本白名单和 T4、T9 的生产接口。 |
-| 3 | T8 采集层 | T2、T3、T6。 |
-| 4 | T10 装配与验收 | T1–T9。T10 独占集成测试文件。 |
+| 0 | T1 scaffolding | Provides public data types, module declarations, placeholders, and the lock file. |
+| 1 | T2 redaction, T3 live ring, T4 SQLite, T5 fallback, T9 panic | Each depends on T1. Replace only its own placeholder. |
+| 2 | T6 writer thread, T7 diagnostic export | T6 depends on T3's lock-holding test probe and the production interfaces of T4, T5, and T9. T7 depends on T1's version allowlist and the production interfaces of T4 and T9. |
+| 3 | T8 capture layer | T2, T3, T6. |
+| 4 | T10 assembly and acceptance | T1–T9. T10 exclusively owns the integration test file. |
 
-每项任务的代理提交所负责文件。模块负责人按批合并，在每批末尾运行本批测试和 `cargo build -p logging --locked`。T1 统一更改 crate 根、共享契约、清单和锁文件。其余任务不得并发改动这些文件。
+The agent for each task commits the files it owns. The module owner merges by batch and runs that batch's tests and `cargo build -p logging --locked` at the end of each batch. T1 makes all changes to the crate root, shared contracts, manifest, and lock file. The remaining tasks must not modify these files concurrently.
 
-## 4. 最终文件树
+## 4. Final file tree
 
-| 仓库根路径 | 职责 |
+| Repository-root path | Responsibility |
 |---|---|
-| `Cargo.lock` | 记录已解析的依赖和源校验。 |
-| `crates/logging/Cargo.toml` | 声明依赖与 crate 根。 |
-| `crates/logging/src/logging.rs` | 声明模块，公开契约。 |
-| `crates/logging/src/contracts.rs` | 公共数据类型、结果、配置和读写共用转换。 |
-| `crates/logging/src/redact.rs` | `Secret`、结构化字段及元数据白名单。 |
-| `crates/logging/src/live.rs` | 共享实时环与订阅游标。 |
-| `crates/logging/src/database.rs` | SQLite、运行证据、短读、保留和恢复。 |
-| `crates/logging/src/fallback.rs` | 有界回退文本。 |
-| `crates/logging/src/writer.rs` | 两路队列、flush 屏障、维护调度及后台落盘。 |
-| `crates/logging/src/diagnostics.rs` | 有界导出和失败清理。 |
-| `crates/logging/src/layer.rs` | `tracing` 字段访问与采集。 |
-| `crates/logging/src/crash.rs` | 无锁 panic 标志及白名单报告。 |
-| `crates/logging/src/handle.rs` | 全局装配和 `LogHandle`、`LogGuard`。 |
-| `crates/logging/tests/logging.rs` | 独立进程与公共 API 验收。 |
+| `Cargo.lock` | Records resolved dependencies and source checksums. |
+| `crates/logging/Cargo.toml` | Declares dependencies and the crate root. |
+| `crates/logging/src/logging.rs` | Declares modules and exposes the contract. |
+| `crates/logging/src/contracts.rs` | Public data types, results, configuration, and shared read/write conversions. |
+| `crates/logging/src/redact.rs` | `Secret`, structured fields, and metadata allowlists. |
+| `crates/logging/src/live.rs` | Shared live ring and subscription cursors. |
+| `crates/logging/src/database.rs` | SQLite, run evidence, short reads, retention, and recovery. |
+| `crates/logging/src/fallback.rs` | Bounded fallback text. |
+| `crates/logging/src/writer.rs` | Two-lane queues, flush barriers, maintenance scheduling, and background persistence. |
+| `crates/logging/src/diagnostics.rs` | Bounded export and failure cleanup. |
+| `crates/logging/src/layer.rs` | `tracing` field access and capture. |
+| `crates/logging/src/crash.rs` | Lock-free panic flag and allowlisted report. |
+| `crates/logging/src/handle.rs` | Global assembly and `LogHandle`, `LogGuard`. |
+| `crates/logging/tests/logging.rs` | Separate-process and public API acceptance. |
 
-## 5. 数据流
+## 5. Data flow
 
-`tracing` 和桥接后的 `log` 经 T8 过滤并由 T2 清洗。同一份安全记录进入 T3 的共享环和 T6 的分级队列。T6 经 T4 提交 SQLite，失败时经 T5 尝试回退。T9 的 hook 只设置标志，由 T6 生成固定结构的报告并保存运行证据。T7 通过 T4 分批查询已落库的日志与运行证据，由 T10 暴露公共接口。
+`tracing` and the bridged `log` are filtered by T8 and sanitized by T2. The same safe record enters T3's shared ring and T6's tiered queues. T6 commits to SQLite through T4 and, on failure, attempts fallback through T5. T9's hook only sets a flag; T6 generates the fixed-structure report and saves the run evidence. T7 queries persisted logs and run evidence in batches through T4, and T10 exposes the public interfaces.
 
-## 6. 任务
+## 6. Tasks
 
-每项任务的完整代码块给出该步引入的类型、函数和精确签名。段落中的调用方和结果约定适用于后续任务。命令输出中的测试数按当前平台和测试目标解释。
+The complete code block for each task gives the types, functions, and exact signatures introduced by that step. Caller and result conventions in the prose apply to later tasks. Test counts in command output are interpreted for the current platform and test target.
 
-### T1 脚手架与共享契约
+### T1 Scaffolding and shared contracts
 
-- **目的**　固定后续各任务共享的数据和公共签名，让每批能独立编译。
-- **前置**　从 `rust` 的 logging 占位 crate 开始。
-- **文件与接口**　修改 `crates/logging/Cargo.toml`、`crates/logging/src/logging.rs`、`crates/logging/src/contracts.rs` 和根 `Cargo.lock`。创建本节列出的占位文件。公共接口由 `contracts.rs` 导出。内部 `RunInfo` 保存 UTC Unix 微秒的运行证据，`LogRecord` 的内存行 ID 可空，`LogQuery` 的内部上界用于诊断分页。`safe_version(&str) -> String` 为诊断、panic 报告和初始化保留数字版本核心。
-- **步骤**
-  1. 将 `crates/logging/Cargo.toml`、crate 根和 `contracts.rs` 整体替换为下列内容。
-  2. 创建 `crates/logging/src/redact.rs`、`crates/logging/src/live.rs`、`crates/logging/src/handle.rs` 为下列占位内容。创建 `crates/logging/src/crash.rs`、`crates/logging/src/database.rs`、`crates/logging/src/diagnostics.rs`、`crates/logging/src/fallback.rs`、`crates/logging/src/layer.rs`、`crates/logging/src/writer.rs` 为空文件。后续任务整体替换各自占位。
-  3. 执行 `cargo build -p logging` 为新增依赖更新根 `Cargo.lock`。检查锁文件仅增加 logging 所需的依赖，提交锁文件。再次执行 `cargo build -p logging --locked`。
-- **注意事项**　占位的 `init` 固定返回 `LogError::Worker`。类型化错误只带安全类别。配置在 T10 验证，内部时间转换与旧运行判断由 T4、T6 和 T10 调用。无业务日志，工作线程尚未装配。无新增 UI 文案，错误映射见本节末。
-- **测试**　`contracts::tests::run_exit_uses_persisted_evidence_before_stale_heartbeat` 覆盖四种退出判定、120 秒严格边界和强证据优先级。另用临时下游 crate 只声明 `logging` 路径依赖，检查 `info_span!`、`Span`、`Instrument`、`event!` 和 `info!` 可编译。
-- **完成条件**　`cargo test -p logging --locked --lib contracts::tests` 通过 1 项，`cargo build -p logging --locked` 及下游 `cargo check` 退出 0。
+- **Purpose** Fix the data and public signatures shared by later tasks so each batch can compile independently.
+- **Prerequisites** Start from the logging placeholder crate on `rust`.
+- **Files and interfaces** Modify `crates/logging/Cargo.toml`, `crates/logging/src/logging.rs`, `crates/logging/src/contracts.rs`, and the root `Cargo.lock`. Create the placeholder files listed in this section. The public interface is exported by `contracts.rs`. The internal `RunInfo` stores run evidence in UTC Unix microseconds, `LogRecord`'s in-memory row ID is optional, and `LogQuery`'s internal upper bound is used for diagnostic pagination. `safe_version(&str) -> String` preserves the numeric version core for diagnostics, panic reports, and initialization.
+- **Steps**
+  1. Replace `crates/logging/Cargo.toml`, the crate root, and `contracts.rs` entirely with the following content.
+  2. Create `crates/logging/src/redact.rs`, `crates/logging/src/live.rs`, and `crates/logging/src/handle.rs` with the following placeholder content. Create `crates/logging/src/crash.rs`, `crates/logging/src/database.rs`, `crates/logging/src/diagnostics.rs`, `crates/logging/src/fallback.rs`, `crates/logging/src/layer.rs`, and `crates/logging/src/writer.rs` as empty files. Later tasks replace their respective placeholders entirely.
+  3. Run `cargo build -p logging` to update the root `Cargo.lock` for the new dependencies. Check that the lock file adds only the dependencies required by logging, then commit the lock file. Run `cargo build -p logging --locked` again.
+- **Caveats** The placeholder `init` always returns `LogError::Worker`. Typed errors carry only safe categories. Configuration is validated in T10; internal time conversions and previous-run decisions are called by T4, T6, and T10. There are no business logs and the worker thread is not assembled yet. There is no new UI copy; see the end of this section for the error mapping.
+- **Tests** `contracts::tests::run_exit_uses_persisted_evidence_before_stale_heartbeat` covers the four exit decisions, the strict 120-second boundary, and strong-evidence precedence. Also use a temporary downstream crate that declares only a path dependency on `logging` to check that `info_span!`, `Span`, `Instrument`, `event!`, and `info!` compile.
+- **Completion criteria** `cargo test -p logging --locked --lib contracts::tests` passes 1 test, and `cargo build -p logging --locked` plus the downstream `cargo check` exit with 0.
 
-**代码**
+**Code**
 
 #### `crates/logging/Cargo.toml`
 
@@ -735,7 +735,7 @@ mod tests {
 }
 ```
 
-#### `crates/logging/src/redact.rs`（T1 占位）
+#### `crates/logging/src/redact.rs` (T1 placeholder)
 
 ```rust
 pub struct Secret<T>(T);
@@ -755,7 +755,7 @@ impl<T> Secret<T> {
 }
 ```
 
-#### `crates/logging/src/live.rs`（T1 占位）
+#### `crates/logging/src/live.rs` (T1 placeholder)
 
 ```rust
 use std::time::Duration;
@@ -779,7 +779,7 @@ impl LogStream {
 }
 ```
 
-#### `crates/logging/src/handle.rs`（T1 占位）
+#### `crates/logging/src/handle.rs` (T1 placeholder)
 
 ```rust
 use std::path::Path;
@@ -850,19 +850,19 @@ impl LogHandle {
 ```
 
 
-### T2 有界脱敏
+### T2 Bounded redaction
 
-- **目的**　从入口限制可进入任何落点的内容，防止录下密钥、任意文本和用户路径。
-- **前置**　T1 的契约和 `Secret` 占位。
-- **文件与接口**　修改 `crates/logging/src/redact.rs`。替换 `Secret<T>` 并提供 T8 的有界白名单函数。
-- **步骤**
-  1. 用下列完整内容替换 `crates/logging/src/redact.rs`。
-  2. 执行本项测试与 debug 构建。
-- **注意事项**　来自调用方的自定义 `Debug` 由 T8 丢弃；白名单文本字段的格式化值在 T8 有界格式化后仍按这里的形状校验。安全 ID 使用白名单形状，版本只保留数字版本核心。无日志，无 i18n，纯转换。
-- **测试**　验证 `Secret` 的固定格式、不支持或敏感字段、允许的 ID 与元数据形状。
-- **完成条件**　`cargo test -p logging --locked --lib redact::tests` 通过 3 项，debug 构建退出 0。
+- **Purpose** Restrict at the entry point what may reach any sink, preventing secrets, arbitrary text, and user paths from being recorded.
+- **Prerequisites** T1's contracts and the `Secret` placeholder.
+- **Files and interfaces** Modify `crates/logging/src/redact.rs`. Replace `Secret<T>` and provide the bounded allowlist functions used by T8.
+- **Steps**
+  1. Replace `crates/logging/src/redact.rs` with the following complete content.
+  2. Run this task's tests and the debug build.
+- **Caveats** Custom `Debug` implementations from callers are discarded by T8; formatted values of allowlisted text fields are still validated against the shapes here after T8's bounded formatting. Safe IDs use allowlisted shapes, and versions keep only the numeric version core. No logs, no i18n, pure conversion.
+- **Tests** Verify `Secret`'s fixed format, unsupported or sensitive fields, and allowed ID and metadata shapes.
+- **Completion criteria** `cargo test -p logging --locked --lib redact::tests` passes 3 tests, and the debug build exits with 0.
 
-**代码**
+**Code**
 
 #### `crates/logging/src/redact.rs`
 
@@ -1151,19 +1151,19 @@ mod tests {
 ```
 
 
-### T3 共享实时环
+### T3 Shared live ring
 
-- **目的**　在历史库暂不可用时仍提供实时进度，慢订阅者只承担自身的落后计数。
-- **前置**　T1 的 `LogRecord` 和 `LogStream` 占位。
-- **文件与接口**　修改 `crates/logging/src/live.rs`。 `LiveBuffer::new(usize) -> Self`、`publish(Arc<LogRecord>)` 和 `subscribe(self: &Arc<Self>) -> LogStream` 供 T8/T10 调用。T6 使用仅测试可见的持锁探针。
-- **步骤**
-  1. 用下列完整内容替换 `crates/logging/src/live.rs`。
-  2. 执行本项测试与 debug 构建。
-- **注意事项**　订阅从当前末尾开始。发布和 `try_next` 遇到环锁争用立即返回。活跃订阅者的 `dropped()` 包含发布因争用跳过的记录和游标落后导致的覆盖丢失，与写队列计数分开。读者等待用单调时钟计算剩余时间。无日志，无 i18n，调用方消费计数。
-- **测试**　两个订阅者分别追踪覆盖丢失，争用时跳过实时发布并计数，等待可被发布唤醒，空环会到期。
-- **完成条件**　`cargo test -p logging --locked --lib live::tests` 通过 3 项，debug 构建退出 0。
+- **Purpose** Provide live progress while the historical database is temporarily unavailable; slow subscribers bear only their own lag counts.
+- **Prerequisites** T1's `LogRecord` and `LogStream` placeholders.
+- **Files and interfaces** Modify `crates/logging/src/live.rs`. `LiveBuffer::new(usize) -> Self`, `publish(Arc<LogRecord>)`, and `subscribe(self: &Arc<Self>) -> LogStream` are called by T8/T10. T6 uses the lock-holding probe that is visible only to tests.
+- **Steps**
+  1. Replace `crates/logging/src/live.rs` with the following complete content.
+  2. Run this task's tests and the debug build.
+- **Caveats** Subscriptions start at the current end. Publish and `try_next` return immediately on ring lock contention. An active subscriber's `dropped()` includes records skipped by publication due to contention and overwrites lost because the cursor fell behind, kept separate from write queue counts. Reader waits compute the remaining time with a monotonic clock. No logs, no i18n; callers consume the counters.
+- **Tests** Two subscribers each track overwrite loss; contention skips a live publication and counts it; a wait can be woken by publication; an empty ring expires.
+- **Completion criteria** `cargo test -p logging --locked --lib live::tests` passes 3 tests, and the debug build exits with 0.
 
-**代码**
+**Code**
 
 #### `crates/logging/src/live.rs`
 
@@ -1421,19 +1421,19 @@ mod tests {
 ```
 
 
-### T4 SQLite、保留与恢复
+### T4 SQLite, retention, and recovery
 
-- **目的**　保证并发读写、保留和损坏恢复有明确安全边界，提供可以核对的实际容量与维护结果。
-- **前置**　T1 的数据结构、时间转换和错误。
-- **文件与接口**　修改 `crates/logging/src/database.rs`。 `open_reader/open_writer(&Path) -> Result<Database, StorageFailure>` 取得连接及恢复租约。T6 调用 `insert_run`、`write_batch`、`update_run`、`maintain` 和 `file_sizes`。T7/T10 调用 `query`、`max_record_id`、`runs`、`previous_run`。语句执行、测量、锁争用和隔离分别映射为类型化类别。
-- **步骤**
-  1. 用下列完整内容替换 `crates/logging/src/database.rs`。
-  2. 执行本项测试与 debug 构建。
-- **注意事项**　建库时同时写入应用标识和模式版本，已有库的标识不符时使用降级路径，保留原库。初始化后验证 WAL 和 `synchronous=NORMAL`。恢复租约覆盖连接寿命。只在打开或检查得到明确损坏且重新取得排他租约时隔离。保留 `logs.recovery-pending` 表示中途失败，拒绝启动新库。限制删除与回收预算，报出实际 DB/WAL 字节。勿将 checkpoint 受读者阻塞当作可继续删行的依据。无递归日志，映射 `Database`、`Corrupt`、`Directory` 和维护状态。
-- **测试**　合成数据库覆盖链接 SQLite 版本、参数绑定和分页、保留边界、WAL 越线与长读事务、未来版本、同版本非本模块数据库的原样保留、重复登记、Unix 硬链接及隔离失败。
-- **完成条件**　`cargo test -p logging --locked --lib database::tests` 通过 10 项（Unix，Windows 跳过 Unix 硬链接用例），debug 构建退出 0。
+- **Purpose** Guarantee clear safety boundaries for concurrent reads and writes, retention, and corruption recovery, and provide actual sizes and maintenance results that can be checked.
+- **Prerequisites** T1's data structures, time conversions, and errors.
+- **Files and interfaces** Modify `crates/logging/src/database.rs`. `open_reader/open_writer(&Path) -> Result<Database, StorageFailure>` acquires a connection and a recovery lease. T6 calls `insert_run`, `write_batch`, `update_run`, `maintain`, and `file_sizes`. T7/T10 call `query`, `max_record_id`, `runs`, and `previous_run`. Statement execution, measurement, lock contention, and isolation each map to typed categories.
+- **Steps**
+  1. Replace `crates/logging/src/database.rs` with the following complete content.
+  2. Run this task's tests and the debug build.
+- **Caveats** When creating the database, write both the application ID and the schema version; when an existing database's identity does not match, use the degraded path and preserve the original database. After initialization, verify WAL and `synchronous=NORMAL`. The recovery lease covers the connection's lifetime. Isolate only when an open or check produces clear corruption and an exclusive lease is acquired again. A retained `logs.recovery-pending` means a previous attempt failed midway; refuse to start a new database. Bound the delete and reclaim budgets, and report actual DB/WAL bytes. Do not treat a checkpoint blocked by readers as a reason to keep deleting rows. No recursive logging; map `Database`, `Corrupt`, `Directory`, and maintenance outcomes.
+- **Tests** Synthetic databases cover the linked SQLite version, parameter binding and pagination, retention boundaries, WAL overrun with a long read transaction, future versions, in-place preservation of a same-version database not owned by this module, repeated registration, Unix hard links, and isolation failure.
+- **Completion criteria** `cargo test -p logging --locked --lib database::tests` passes 10 tests (Unix; Windows skips the Unix hard-link case), and the debug build exits with 0.
 
-**代码**
+**Code**
 
 #### `crates/logging/src/database.rs`
 
@@ -2684,19 +2684,19 @@ mod tests {
 ```
 
 
-### T5 回退文件
+### T5 Fallback file
 
-- **目的**　SQLite 暂不可用时提供有界本地落点，并把回退失败交给写线程处理。
-- **前置**　T1 的安全记录和时间转换。
-- **文件与接口**　修改 `crates/logging/src/fallback.rs`。T6 调用 `append(&Path, &[Arc<LogRecord>], u64) -> io::Result<()>`，按字节限制 JSONL 批次。
-- **步骤**
-  1. 用下列完整内容替换 `crates/logging/src/fallback.rs`。
-  2. 执行本项测试与 debug 构建。
-- **注意事项**　只接收安全记录。取得文件锁后再测大小和写入，清理未写完的 JSONL 尾部并保留完整行。追加将超额时重置本模块管理的回退文件。拒绝不安全的文件类型。无递归日志，T6 报告回退失败。无专属 i18n 键。
-- **测试**　覆盖中断尾部修复、换代、过大记录和 Unix 不安全链接，使用合成记录和临时文件。
-- **完成条件**　`cargo test -p logging --locked --lib fallback::tests` 通过 3 项（Unix，Windows 跳过 Unix 链接用例），debug 构建退出 0。
+- **Purpose** Provide a bounded local sink while SQLite is temporarily unavailable, and hand fallback failures to the writer thread.
+- **Prerequisites** T1's safe records and time conversions.
+- **Files and interfaces** Modify `crates/logging/src/fallback.rs`. T6 calls `append(&Path, &[Arc<LogRecord>], u64) -> io::Result<()>`, which limits JSONL batches by bytes.
+- **Steps**
+  1. Replace `crates/logging/src/fallback.rs` with the following complete content.
+  2. Run this task's tests and the debug build.
+- **Caveats** Accept only safe records. Measure the size and write only after acquiring the file lock, trim an unfinished JSONL tail while keeping complete lines, and reset the fallback file managed by this module when an append would exceed the limit. Reject unsafe file types. No recursive logging; T6 reports fallback failures. No dedicated i18n keys.
+- **Tests** Cover interrupted-tail repair, rollover, an oversized record, and unsafe Unix links, using synthetic records and temporary files.
+- **Completion criteria** `cargo test -p logging --locked --lib fallback::tests` passes 3 tests (Unix; Windows skips the Unix link case), and the debug build exits with 0.
 
-**代码**
+**Code**
 
 #### `crates/logging/src/fallback.rs`
 
@@ -2945,19 +2945,19 @@ mod tests {
 ```
 
 
-### T9 panic 标志与安全报告
+### T9 Panic flag and safe report
 
-- **目的**　让发生 panic 的线程只负责通知，避免因持有日志锁而卡死。
-- **前置**　T1 的 `RunInfo` 和 `safe_version`。
-- **文件与接口**　修改 `crates/logging/src/crash.rs`。T10 调用 `install_panic_hook()`，T6 轮询 `take_observation() -> bool` 并调用 `write_report`。T7 和 T10 用 `has_report(&Path, &str) -> bool` 筛选安全路径。
-- **步骤**
-  1. 用下列完整内容替换 `crates/logging/src/crash.rs`。
-  2. 执行本项测试与 debug 构建。
-- **注意事项**　hook 只做原子写入，省略默认 hook。后台独占新建报告，保存安全运行 ID、版本、平台与观察时间。无事件日志，报告写失败由 T6 的后台固定 stderr 提示处理。UI 通过 `RunExit::PanicObserved` 映射。
-- **测试**　报告路径验证、版本脱敏、重复写不覆盖。真实持锁进程测试由 T6 验证。
-- **完成条件**　`cargo test -p logging --locked --lib crash::tests` 通过 2 项，debug 构建退出 0。
+- **Purpose** Let the panicking thread only signal, so it cannot hang while holding a logging lock.
+- **Prerequisites** T1's `RunInfo` and `safe_version`.
+- **Files and interfaces** Modify `crates/logging/src/crash.rs`. T10 calls `install_panic_hook()`; T6 polls `take_observation() -> bool` and calls `write_report`. T7 and T10 use `has_report(&Path, &str) -> bool` to filter safe paths.
+- **Steps**
+  1. Replace `crates/logging/src/crash.rs` with the following complete content.
+  2. Run this task's tests and the debug build.
+- **Caveats** The hook performs only an atomic write and omits the default hook. The background side creates the report exclusively and stores the safe run ID, version, platform, and observation time. There is no event logging; report write failures are handled by T6's fixed stderr notice from the background thread. The UI maps through `RunExit::PanicObserved`.
+- **Tests** Report path validation, version redaction, and repeated writes not overwriting. T6 verifies the real lock-holding process test.
+- **Completion criteria** `cargo test -p logging --locked --lib crash::tests` passes 2 tests, and the debug build exits with 0.
 
-**代码**
+**Code**
 
 #### `crates/logging/src/crash.rs`
 
@@ -3092,19 +3092,19 @@ mod tests {
 ```
 
 
-### T6 写线程、flush 与维护调度
+### T6 Writer thread, flush, and maintenance scheduling
 
-- **目的**　在非阻塞入队后按有界事务处理记录，提供包含在途批次的可观察进度。
-- **前置**　T1、T4、T5、T9 的公开 crate 内接口，及 T3 的持锁测试探针。
-- **文件与接口**　修改 `crates/logging/src/writer.rs`。T8 只调用 `Shared::enqueue(Arc<LogRecord>)`。T10 通过 `spawn`、`flush`、`shutdown`、`maintenance`、`set_retention_days`、`status` 及降级方法装配。维护不能送达 worker 时返回 `LogError::Worker`。
-- **步骤**
-  1. 用下列完整内容替换 `crates/logging/src/writer.rs`。
-  2. 执行本项测试与 debug 构建。
-- **注意事项**　两个 FIFO 的接受序号确定公平批次，队列和提交进度分离。控制路径在同一调用期限内建立屏障和等待确认，后续入队不得延后已捕获的屏障。恢复后直接写固定 WARN `log delivery losses`，记录 run ID、各级别丢弃和写失败。回退或 panic 报告失败用后台固定 stderr。UI 映射降级与超时。
-- **测试**　覆盖独立队列、接受顺序、两段超时与在途继续、已完成屏障在 worker 退出后仍可确认、关闭时的运行证据与丢失汇总、回退失败状态、worker 不可用及持日志锁时子进程 panic。
-- **完成条件**　`cargo test -p logging --locked --lib writer::tests` 通过 8 项，debug 构建退出 0。
+- **Purpose** Process records in bounded transactions after non-blocking enqueueing, and expose observable progress that includes in-flight batches.
+- **Prerequisites** The public crate-internal interfaces of T1, T4, T5, and T9, and T3's lock-holding test probe.
+- **Files and interfaces** Modify `crates/logging/src/writer.rs`. T8 calls only `Shared::enqueue(Arc<LogRecord>)`. T10 assembles through `spawn`, `flush`, `shutdown`, `maintenance`, `set_retention_days`, `status`, and the degradation methods. Return `LogError::Worker` when maintenance cannot reach the worker.
+- **Steps**
+  1. Replace `crates/logging/src/writer.rs` with the following complete content.
+  2. Run this task's tests and the debug build.
+- **Caveats** The accept sequence numbers of the two FIFOs determine fair batches; queue progress and commit progress are separate. The control path establishes the barrier and waits for acknowledgment within the same call deadline; later enqueues must not delay an already captured barrier. After recovery, write the fixed WARN `log delivery losses` directly, recording the run ID, drops per level, and write failures. Fallback or panic report failures use fixed stderr from the background thread. The UI maps degradation and timeouts.
+- **Tests** Cover independent queues, accept order, two-stage timeouts with in-flight continuation, an already completed barrier still acknowledged after the worker exits, run evidence and loss summary on shutdown, fallback failure status, worker unavailability, and a child-process panic while holding the logging lock.
+- **Completion criteria** `cargo test -p logging --locked --lib writer::tests` passes 8 tests, and the debug build exits with 0.
 
-**代码**
+**Code**
 
 #### `crates/logging/src/writer.rs`
 
@@ -4066,19 +4066,19 @@ mod tests {
 ```
 
 
-### T7 诊断包
+### T7 Diagnostics bundle
 
-- **目的**　生成可交给用户的脱敏诊断包，保护现存文件并能在导出错误时收尾。
-- **前置**　T1 的公共类型和版本清洗、T4 的短读和 T9 的安全报告接口。
-- **文件与接口**　修改 `crates/logging/src/diagnostics.rs`。T10 调用 `export(&Database, &Path, &ExportRange, &dyn Fn() -> bool, &str) -> Result<DiagnosticsReport, LogError>`，日志目录由第二个参数给出。打开、序列化、写入和清理失败归为 `LogError::Export`，取消归为 `LogError::ExportCancelled`。
-- **步骤**
-  1. 用下列完整内容替换 `crates/logging/src/diagnostics.rs`。
-  2. 执行本项测试与 debug 构建。
-- **注意事项**　在 `<日志目录>/exports/` 下独占创建诊断目录，不接受调用方指定的目的地，范围、记录上限与取消按 [模块规格 › 诊断导出](../modules/logging.md#诊断导出)。先取最大行 ID，随后用短事务分页，持续写日志时也能结束，不保证导出期间未被维护删除的行仍可见。成功返回与错误清理均核对目录和文件身份，文件在原路径被替换时保留替代项。从白名单运行证据重建符合条件的 panic 报告。无日志，UI 映射导出结果。
-- **测试**　验证独占冲突和失败清理只移除本次文件，Unix 验证原路径被替换时保留替代项。T10 覆盖公共导出、隐私和报告链接。
-- **完成条件**　`cargo test -p logging --locked --lib diagnostics::tests` 通过 2 项（Unix，Windows 跳过原路径替换用例），debug 构建退出 0。
+- **Purpose** Generate a redacted diagnostics bundle that can be handed to users, protect existing files, and finish cleanup when export fails.
+- **Prerequisites** T1's public types and version sanitization, T4's short reads, and T9's safe report interface.
+- **Files and interfaces** Modify `crates/logging/src/diagnostics.rs`. T10 calls `export(&Database, &Path, &ExportRange, &dyn Fn() -> bool, &str) -> Result<DiagnosticsReport, LogError>`, where the second parameter is the log directory. Open, serialize, write, and cleanup failures map to `LogError::Export`; cancellation maps to `LogError::ExportCancelled`.
+- **Steps**
+  1. Replace `crates/logging/src/diagnostics.rs` with the following complete content.
+  2. Run this task's tests and the debug build.
+- **Caveats** Create the diagnostics directory exclusively under `<log directory>/exports/`; a caller-specified destination is not accepted. Range, record limit, and cancellation follow [module specification › Diagnostic export](../modules/logging.md#诊断导出). Take the maximum row ID first, then paginate with short transactions so export can finish while logging continues; rows deleted by maintenance during export are not guaranteed to remain visible. Both successful return and error cleanup verify directory and file identity; when a file at the original path is replaced, preserve the replacement. Rebuild applicable panic reports from allowlisted run evidence. No logs; the UI maps export results.
+- **Tests** Verify exclusive conflict and that failure cleanup removes only this run's files; on Unix, verify that a replacement at the original path is preserved. T10 covers public export, privacy, and report linking.
+- **Completion criteria** `cargo test -p logging --locked --lib diagnostics::tests` passes 2 tests (Unix; Windows skips the original-path-replacement case), and the debug build exits with 0.
 
-**代码**
+**Code**
 
 #### `crates/logging/src/diagnostics.rs`
 
@@ -4421,19 +4421,19 @@ mod tests {
 ```
 
 
-### T8 tracing 采集层
+### T8 tracing capture layer
 
-- **目的**　将事件和 span 变为有界安全记录，实时订阅和后台写入使用同一份数据。
-- **前置**　T2 白名单、T3 环与 T6 入队。
-- **文件与接口**　修改 `crates/logging/src/layer.rs`。T10 以 `StoreLayer::new(Arc<LiveBuffer>, Arc<Shared>, Arc<str>)` 构造采集层。订阅器回调收集白名单字段和跨度。
-- **步骤**
-  1. 用下列完整内容替换 `crates/logging/src/layer.rs`。
-  2. 执行本项测试与 debug 构建。
-- **注意事项**　字段约束先于格式化。用直接结构化字段传递状态和数字或字符串 ID。白名单文本字段的 `Display` 值先做有界格式化，再按字段形状校验；其余 `Debug`、自由格式消息和超长格式化值丢弃。固定事件名用 `message = "task started"` 等允许值。字段容量不足时优先保留关联 ID；span 深度超出上限时仍从完整 scope 提取关联 ID。过滤策略见 T10。前台不进行文件 IO，不等待写队列和实时环锁。此任务只采集调用方事件。无 i18n。
-- **测试**　局部订阅器覆盖字段、span、未知来源和宽深上限。实际 `log` 桥接由 T10 验证。
-- **完成条件**　`cargo test -p logging --locked --lib layer::tests` 通过 3 项，debug 构建退出 0。
+- **Purpose** Turn events and spans into bounded safe records, with live subscriptions and background writes using the same data.
+- **Prerequisites** T2's allowlist, T3's ring, and T6's enqueue.
+- **Files and interfaces** Modify `crates/logging/src/layer.rs`. T10 constructs the capture layer with `StoreLayer::new(Arc<LiveBuffer>, Arc<Shared>, Arc<str>)`. The subscriber callback collects allowlisted fields and spans.
+- **Steps**
+  1. Replace `crates/logging/src/layer.rs` with the following complete content.
+  2. Run this task's tests and the debug build.
+- **Caveats** Field constraints come before formatting. Pass state and numeric or string IDs as direct structured fields. `Display` values of allowlisted text fields are bounded-formatted first, then validated against the field shape; all other `Debug`, free-form messages, and over-long formatted values are dropped. Fixed event names use allowed values such as `message = "task started"`. When field capacity is insufficient, preserve correlation IDs first; when span depth exceeds the limit, still extract correlation IDs from the full scope. Filtering policy is in T10. The foreground performs no file IO and does not wait for the write queue or the live ring lock. This task captures only caller events. No i18n.
+- **Tests** A local subscriber covers fields, spans, unknown sources, and the width and depth limits. T10 verifies the actual `log` bridge.
+- **Completion criteria** `cargo test -p logging --locked --lib layer::tests` passes 3 tests, and the debug build exits with 0.
 
-**代码**
+**Code**
 
 #### `crates/logging/src/layer.rs`
 
@@ -4910,20 +4910,20 @@ mod tests {
 ```
 
 
-### T10 公共装配与集成验收
+### T10 Public assembly and integration acceptance
 
-- **目的**　在日志落点就绪之后安装进程全局采集，并让应用获得可控的关闭和诊断接口。
-- **前置**　T1–T9 合并。
-- **文件与接口**　修改 `crates/logging/src/handle.rs`，创建 `crates/logging/tests/logging.rs`。 `init(LogConfig) -> Result<(LogHandle, LogGuard), LogError>` 验证配置，注册进程级订阅器、桥接和 hook。 `LogHandle` 方法实现 T1 的全部公开签名。
-- **步骤**
-  1. 用下列内容替换 `crates/logging/src/handle.rs`。验证目录，完成落点启动后注册进程订阅器。将桥接冲突记为部分降级。
-  2. 创建 `crates/logging/tests/logging.rs` 为下列内容。通过当前测试二进制的子进程运行涉及全局状态的场景。
-  3. 执行 §7。
-- **注意事项**　调用方按目标和级别指定过滤。非法规则不替换旧过滤配置。初始过滤规则的优先级与 `FilterPinned` 见 [模块规格 › 过滤规则优先级](../modules/logging.md#过滤规则优先级)。`record_startup_failure` 与 `init` 同在 `handle.rs`，见 [启动失败文件](../modules/logging.md#启动失败文件)。对已有日志目录先验证类型和权限，再使用规范路径。guard 在后台释放，最多等待 3 秒。无递归日志。调用方通过下面的稳定键本地化。
-- **测试**　公共 API 子进程覆盖全局状态、桥接干净路径和冲突、旧 app.log 原样保留、安全字段、数据库/WAL/实时/导出/stderr/回退隐私、并发进程和正常退出优先级。Unix 验证报告链接不会被复制。
-- **完成条件**　`cargo test -p logging --locked --test logging` 通过 7 项，随后执行最终验收。
+- **Purpose** Install process-global capture after the log sink is ready, and give the application controllable shutdown and diagnostics interfaces.
+- **Prerequisites** T1–T9 merged.
+- **Files and interfaces** Modify `crates/logging/src/handle.rs` and create `crates/logging/tests/logging.rs`. `init(LogConfig) -> Result<(LogHandle, LogGuard), LogError>` validates the configuration and registers the process-level subscriber, bridge, and hook. `LogHandle` methods implement all public signatures from T1.
+- **Steps**
+  1. Replace `crates/logging/src/handle.rs` with the following content. Validate the directory, complete sink startup, then register the process subscriber. Record a bridge conflict as partial degradation.
+  2. Create `crates/logging/tests/logging.rs` with the following content. Run scenarios that involve global state through child processes of the current test binary.
+  3. Run §7.
+- **Caveats** Callers specify filtering by target and level. Invalid directives do not replace the previous filter configuration. The precedence of initial filter directives and `FilterPinned` are in [module specification › Filter rule precedence](../modules/logging.md#过滤规则优先级). `record_startup_failure` lives in `handle.rs` together with `init`; see [startup failure file](../modules/logging.md#启动失败文件). For an existing log directory, verify its type and permissions first, then use the canonical path. The guard releases in the background and waits at most 3 seconds. No recursive logging. Callers localize through the stable keys below.
+- **Tests** The public API child processes cover global state, the clean bridge path and conflicts, in-place preservation of the old app.log, safe fields, database/WAL/live/export/stderr/fallback privacy, concurrent processes, and normal-exit precedence. On Unix, verify that report links are not copied.
+- **Completion criteria** `cargo test -p logging --locked --test logging` passes 7 tests, then run final acceptance.
 
-**代码**
+**Code**
 
 #### `crates/logging/src/handle.rs`
 
@@ -5510,11 +5510,11 @@ fn subprocess() -> Result<(), Box<dyn Error>> {
 ```
 
 
-### UI 本地化交接
+### UI localization handoff
 
-`logging` 经 `app` 提供类型化结果。编写 `ui` 施工单时登记这些键与文案。旧版 `resources/i18n/` 的 `桌面日志写入失败：` 对应后台写入故障提示，参考实现只输出固定安全文本。
+`logging` provides typed results through `app`. Register these keys and copy when writing the `ui` work order. In the old `resources/i18n/`, `桌面日志写入失败：` (desktop log write failed:) corresponds to the background write failure notice; the reference implementation emits only fixed safe text.
 
-| 来源 | 键 | en | zh-CN |
+| Source | Key | en | zh-CN |
 |---|---|---|---|
 | `LogError::Directory` | `log.error.directory` | Cannot access the log folder. | 无法访问日志目录。 |
 | `LogError::Database` | `log.error.database` | The log database is unavailable. | 日志数据库不可用。 |
@@ -5528,22 +5528,22 @@ fn subprocess() -> Result<(), Box<dyn Error>> {
 | `LogError::InvalidEvents` | `log.error.invalid_events` | The log event list is not valid. | 日志事件列表无效。 |
 | `LogError::FilterPinned` | `log.error.filter_pinned` | The log filter is fixed by the OPENFLOW_LOG environment variable. | 日志过滤规则由环境变量 OPENFLOW_LOG 固定。 |
 | `LogError::ExportCancelled` | `log.error.export_cancelled` | Exporting diagnostics was cancelled. | 已取消导出诊断信息。 |
-| 存储降级 | `log.status.storage_degraded` | The log database is unavailable. New logs use a fallback file when possible. | 日志数据库不可用，新日志会尝试写入回退文件。 |
-| 回退文件失败 | `log.status.fallback_failed` | Logs could not be written to the database or the fallback file. | 日志无法写入数据库或回退文件。 |
+| Storage degraded | `log.status.storage_degraded` | The log database is unavailable. New logs use a fallback file when possible. | 日志数据库不可用，新日志会尝试写入回退文件。 |
+| Fallback file failure | `log.status.fallback_failed` | Logs could not be written to the database or the fallback file. | 日志无法写入数据库或回退文件。 |
 | `FilterSource::EnvironmentRejected` | `log.status.filter_environment_rejected` | The OPENFLOW_LOG value is not valid and was ignored. | OPENFLOW_LOG 的值无效，已忽略。 |
-| 日志初始化失败 | `log.startup.unavailable` | Logging could not start. Details were saved to the startup failure file. | 日志无法启动，详情已写入启动失败文件。 |
-| `log` 桥接注册冲突 | `log.status.bridge_degraded` | Some third-party logs cannot be captured. | 部分第三方日志无法采集。 |
+| Log initialization failure | `log.startup.unavailable` | Logging could not start. Details were saved to the startup failure file. | 日志无法启动，详情已写入启动失败文件。 |
+| `log` bridge registration conflict | `log.status.bridge_degraded` | Some third-party logs cannot be captured. | 部分第三方日志无法采集。 |
 | `FlushOutcome::Degraded` | `log.status.flush_degraded` | The log writer could not confirm that all logs reached the database. | 日志写入线程无法确认所有日志均已写入数据库。 |
 | `FlushOutcome::TimedOut` | `log.status.flush_timed_out` | The log writer did not respond in time. | 日志写入线程未及时响应。 |
 | `RunExit::PanicObserved` | `log.previous_run.panic_observed` | An application error was recorded during the previous run. | 上次运行期间记录到应用异常。 |
 | `RunExit::SuspectedAbnormal` | `log.previous_run.suspected_abnormal` | The previous run may have ended unexpectedly. | 上次运行可能异常退出。 |
-| 导出成功 | `log.export.done` | Diagnostics exported. | 诊断信息已导出。 |
-| 导出被记录上限截断 | `log.export.truncated` | Only the newest records were exported. | 只导出了最新的记录。 |
+| Export succeeded | `log.export.done` | Diagnostics exported. | 诊断信息已导出。 |
+| Export truncated by record limit | `log.export.truncated` | Only the newest records were exported. | 只导出了最新的记录。 |
 | `PreviousRun::panic_observed` | `log.previous_run.panic_recorded` | An application error was recorded during the previous run, although it exited normally. | 上次运行虽然正常退出，期间仍记录到应用异常。 |
 
-## 7. 最终验收
+## 7. Final acceptance
 
-在仓库根执行以下命令。初次解析依赖后提交锁文件。已有缓存时可加 `--offline`。
+Run the following commands from the repository root. Commit the lock file after the initial dependency resolution. Add `--offline` when caches are already available.
 
 ```sh
 cargo build -p logging --locked
@@ -5553,15 +5553,15 @@ cargo test -p logging --locked
 cargo metadata --locked --format-version 1 --no-deps
 ```
 
-检查元数据的 `packages` 中 `logging` 的所有依赖项及 `workspace_members` 对应目录。 `dependencies[].path` 不得指向工作区成员，含构建、测试、重命名和目标平台限定依赖。使用 [模块验收表](../modules/logging.md#验收与测试) 对照以下证据。
+Check all dependencies of `logging` in the metadata's `packages` and the directories corresponding to `workspace_members`. `dependencies[].path` must not point to a workspace member, including build, test, renamed, and target-platform-specific dependencies. Use the [module acceptance table](../modules/logging.md#验收与测试) to compare the following evidence.
 
-| 验收 | 证据 |
+| Acceptance | Evidence |
 |---|---|
-| 公共接口与数据 | T1 下游编译测试、T4 SQLite 配置与分页、T10 公共接口和合成旧 `app.log`。 |
-| 隐私 | T2/T8 白名单与边界、T7 导出清理、T10 逐个检查 SQLite、WAL、实时流、stderr、回退、导出及报告。 |
-| 写入、维护、恢复 | T4 的独立故障用例，T6 的分级队列、全期限 flush、回退后重连与回退失败，T10 的进程并发和手动维护报告。 |
-| panic 与退出 | T1 的运行证据优先级，T6 的真实持锁子进程，T10 的后台持久化和关闭后重开。 |
-| 应用与性能 | `app`/ `ui` 接入后确认日志初始化先于 GPUI，日志初始化失败仍能启动。查询、维护、上次运行读取、导出、等待订阅和关闭等待在后台。测关闭、正常高频、队列饱和和慢盘四档生产端时延、队列峰值与同机 GPUI 输入时延。 |
-| 平台与设备 | macOS、Windows、Linux 各运行上述命令，抽测本地目录和 ACL、文件占用、WAL/回退、关闭期限。分别执行进程强杀和设备断电场景，按 `synchronous=NORMAL` 判断持久性。 |
+| Public interfaces and data | T1 downstream compile test, T4 SQLite configuration and pagination, T10 public interfaces and a synthetic old `app.log`. |
+| Privacy | T2/T8 allowlists and boundaries, T7 export cleanup, T10 checks SQLite, WAL, the live stream, stderr, fallback, export, and reports one by one. |
+| Writes, maintenance, recovery | T4's independent failure cases; T6's tiered queues, full-deadline flush, reconnect after fallback, and fallback failure; T10's process concurrency and manual maintenance report. |
+| Panic and exit | T1's run evidence precedence, T6's real lock-holding child process, T10's background persistence and reopen after shutdown. |
+| Application and performance | After `app`/`ui` integration, confirm that log initialization precedes GPUI and that startup still succeeds when log initialization fails. Queries, maintenance, previous-run reads, export, subscription waits, and shutdown waits run in the background. Measure production-side latency, queue peak, and same-machine GPUI input latency at four levels: shutdown, normal high frequency, queue saturation, and slow disk. |
+| Platforms and devices | Run the above commands on macOS, Windows, and Linux; spot-check local directories and ACLs, file locking, WAL/fallback, and shutdown deadlines. Run process kill and device power loss separately, and judge durability according to `synchronous=NORMAL`. |
 
-验证环境：macOS 15.8.3 x86_64、Rust 1.100.1、SQLite 3.54.1。验证结果：build、fmt、Clippy 与全量 logging 测试报告单元测试 35 项、集成测试 7 项、文档测试 0 项。工作区 Cargo 清单报告未使用的 `ui` workspace 依赖。锁文件 SHA-256 为 `28d9a8a8fe1bce66bb98c5a458c59fdfe82359e17a3e26a4c178ec4a08bafd76`。
+Validation environment: macOS 15.8.3 x86_64, Rust 1.100.1, SQLite 3.54.1. Validation results: build, fmt, Clippy, and the full logging test suite report 35 unit tests, 7 integration tests, and 0 doc tests. The workspace Cargo manifest reports an unused `ui` workspace dependency. The lock file SHA-256 is `28d9a8a8fe1bce66bb98c5a458c59fdfe82359e17a3e26a4c178ec4a08bafd76`.
