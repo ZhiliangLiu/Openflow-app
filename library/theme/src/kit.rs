@@ -1,8 +1,12 @@
 use crate::AppTheme;
 use crate::ResolvedMode;
+use crate::TypographyRole;
+use crate::color::composite_over;
 use gpui_kit::App;
+use gpui_kit::SharedString;
 use gpui_kit::component::Theme;
 use gpui_kit::component::ThemeMode;
+use gpui_kit::px;
 
 pub fn install(theme: AppTheme, cx: &mut App) {
     cx.set_global(theme.clone());
@@ -10,21 +14,67 @@ pub fn install(theme: AppTheme, cx: &mut App) {
         ResolvedMode::Light => ThemeMode::Light,
         ResolvedMode::Dark => ThemeMode::Dark,
     };
-    Theme::change(mode, None, cx);
-    Theme::update(cx, |kit| apply_to_kit(&theme, kit));
+    if !cx.has_global::<Theme>() || Theme::global(cx).mode != mode {
+        Theme::change(mode, None, cx);
+    }
+    let fonts = cx.text_system().all_font_names();
+    Theme::update(cx, |kit| {
+        let fallback_sans = kit.font_family.clone();
+        let fallback_mono = kit.mono_font_family.clone();
+        apply_to_kit(&theme, kit);
+        kit.font_family = installed_font(
+            kit.font_family.clone(),
+            &["Noto Sans CJK SC", "Microsoft YaHei UI", "Microsoft YaHei"],
+            fallback_sans,
+            &fonts,
+        );
+        kit.mono_font_family = installed_font(
+            kit.mono_font_family.clone(),
+            &[
+                "Maple Mono NF CN",
+                "Menlo",
+                "Cascadia Mono",
+                "Consolas",
+                "DejaVu Sans Mono",
+            ],
+            fallback_mono,
+            &fonts,
+        );
+    });
+}
+
+fn installed_font(
+    preferred: SharedString,
+    fallbacks: &[&'static str],
+    platform_default: SharedString,
+    installed: &[String],
+) -> SharedString {
+    let available = |family: &str| installed.iter().any(|name| name == family);
+    if available(preferred.as_ref()) {
+        return preferred;
+    }
+    fallbacks
+        .iter()
+        .copied()
+        .find(|family| available(family))
+        .map_or(platform_default, SharedString::new_static)
 }
 
 pub fn apply_to_kit(theme: &AppTheme, kit: &mut Theme) {
     let colors = &theme.colors;
     let style = &theme.style;
     let on_accent = colors.text.on_accent;
+    let accent_pressed = theme.accent_pressed();
+    let danger_hover = composite_over(colors.status.danger, colors.state.hover);
+    let danger_pressed = composite_over(colors.status.danger, colors.state.pressed);
+    let secondary_pressed = composite_over(colors.state.pressed, colors.state.hover);
 
     kit.mode = match theme.mode {
         ResolvedMode::Light => ThemeMode::Light,
         ResolvedMode::Dark => ThemeMode::Dark,
     };
     kit.background = colors.surface.canvas;
-    kit.popover = colors.surface.panel;
+    kit.popover = colors.surface.raised;
     kit.popover_foreground = colors.text.primary;
     kit.foreground = colors.text.primary;
     kit.muted = colors.surface.sunken;
@@ -34,12 +84,12 @@ pub fn apply_to_kit(theme: &AppTheme, kit: &mut Theme) {
     kit.window_border = colors.border.default;
     kit.primary = colors.accent.default;
     kit.primary_hover = colors.accent.hover;
-    kit.primary_active = colors.accent.hover;
+    kit.primary_active = accent_pressed;
     kit.primary_foreground = on_accent;
     kit.danger = colors.status.danger;
-    kit.danger_hover = colors.status.danger;
-    kit.danger_active = colors.status.danger;
-    kit.danger_foreground = on_accent;
+    kit.danger_hover = danger_hover;
+    kit.danger_active = danger_pressed;
+    kit.danger_foreground = colors.surface.canvas;
     kit.success = colors.status.success;
     kit.success_hover = colors.status.success;
     kit.success_active = colors.status.success;
@@ -53,10 +103,10 @@ pub fn apply_to_kit(theme: &AppTheme, kit: &mut Theme) {
     kit.info_active = colors.status.info;
     kit.info_foreground = on_accent;
     kit.accent = colors.accent.subtle;
-    kit.accent_foreground = colors.text.primary;
-    kit.secondary = colors.surface.raised;
-    kit.secondary_hover = colors.state.hover;
-    kit.secondary_active = colors.state.pressed;
+    kit.accent_foreground = colors.accent.text;
+    kit.secondary = colors.state.hover;
+    kit.secondary_hover = colors.state.pressed;
+    kit.secondary_active = secondary_pressed;
     kit.secondary_foreground = colors.text.primary;
     kit.ring = colors.border.focus;
     kit.drag_border = colors.border.focus;
@@ -67,8 +117,8 @@ pub fn apply_to_kit(theme: &AppTheme, kit: &mut Theme) {
     kit.table_active = colors.state.selected;
     kit.caret = colors.text.primary;
     kit.link = colors.accent.text;
-    kit.link_hover = colors.accent.hover;
-    kit.link_active = colors.accent.default;
+    kit.link_hover = colors.accent.text;
+    kit.link_active = colors.accent.text;
     kit.colors.list = colors.surface.panel;
     kit.list_hover = colors.state.hover;
     kit.list_even = colors.surface.sunken;
@@ -79,42 +129,42 @@ pub fn apply_to_kit(theme: &AppTheme, kit: &mut Theme) {
     kit.table = colors.surface.panel;
     kit.table_hover = colors.state.hover;
     kit.table_even = colors.surface.sunken;
-    kit.table_head = colors.surface.raised;
+    kit.table_head = colors.surface.sunken;
     kit.table_foot = colors.surface.sunken;
     kit.table_head_foreground = colors.text.secondary;
     kit.table_foot_foreground = colors.text.secondary;
     kit.table_row_border = colors.border.subtle;
     kit.tab = colors.surface.panel;
     kit.tab_bar = colors.surface.sunken;
-    kit.tab_bar_segmented = colors.surface.raised;
+    kit.tab_bar_segmented = colors.state.hover;
     kit.tab_foreground = colors.text.secondary;
     kit.tab_active_foreground = colors.text.primary;
     kit.sidebar = colors.surface.panel;
-    kit.sidebar_border = colors.border.default;
+    kit.sidebar_border = colors.border.subtle;
     kit.sidebar_foreground = colors.text.secondary;
     kit.sidebar_accent = colors.state.selected;
-    kit.sidebar_accent_foreground = colors.text.primary;
+    kit.sidebar_accent_foreground = colors.accent.text;
     kit.sidebar_primary = colors.accent.default;
     kit.sidebar_primary_foreground = on_accent;
     kit.scrollbar = colors.surface.sunken;
     kit.scrollbar_thumb = colors.border.default;
     kit.scrollbar_thumb_hover = colors.text.muted;
     kit.button = colors.surface.raised;
-    kit.button_hover = colors.state.hover;
-    kit.button_active = colors.state.pressed;
+    kit.button_hover = composite_over(colors.surface.raised, colors.state.hover);
+    kit.button_active = composite_over(colors.surface.raised, colors.state.pressed);
     kit.button_foreground = colors.text.primary;
     kit.button_primary = colors.accent.default;
     kit.button_primary_hover = colors.accent.hover;
-    kit.button_primary_active = colors.accent.hover;
+    kit.button_primary_active = accent_pressed;
     kit.button_primary_foreground = on_accent;
-    kit.button_secondary = colors.surface.raised;
-    kit.button_secondary_hover = colors.state.hover;
-    kit.button_secondary_active = colors.state.pressed;
+    kit.button_secondary = colors.state.hover;
+    kit.button_secondary_hover = colors.state.pressed;
+    kit.button_secondary_active = secondary_pressed;
     kit.button_secondary_foreground = colors.text.primary;
     kit.button_danger = colors.status.danger;
-    kit.button_danger_hover = colors.status.danger;
-    kit.button_danger_active = colors.status.danger;
-    kit.button_danger_foreground = on_accent;
+    kit.button_danger_hover = danger_hover;
+    kit.button_danger_active = danger_pressed;
+    kit.button_danger_foreground = colors.surface.canvas;
     kit.button_success = colors.status.success;
     kit.button_success_hover = colors.status.success;
     kit.button_success_active = colors.status.success;
@@ -134,17 +184,26 @@ pub fn apply_to_kit(theme: &AppTheme, kit: &mut Theme) {
     kit.progress_bar = colors.accent.default;
     kit.slider_thumb = colors.accent.default;
     kit.slider_bar = colors.border.default;
-    kit.switch = colors.surface.sunken;
-    kit.switch_thumb = colors.surface.panel;
-    kit.skeleton = colors.surface.sunken;
+    kit.switch = colors.state.pressed;
+    kit.switch_thumb = colors.surface.raised;
+    kit.skeleton = colors.state.pressed;
     kit.title_bar = colors.surface.panel;
-    kit.title_bar_border = colors.border.default;
-    kit.status_bar = colors.surface.sunken;
-    kit.status_bar_border = colors.border.default;
+    kit.title_bar_border = colors.border.subtle;
+    kit.status_bar = colors.surface.panel;
+    kit.status_bar_border = colors.border.subtle;
     kit.overlay = colors.surface.scrim;
+    kit.notification.width = px(340.);
     kit.radius = style.radius.md;
     kit.radius_lg = style.radius.lg;
     kit.font_size = style.font.size_md;
+    kit.font_family = style
+        .typography(TypographyRole::Control, style.default_size)
+        .family
+        .into();
+    kit.mono_font_family = style
+        .typography(TypographyRole::Code, style.default_size)
+        .family
+        .into();
     kit.shadow = true;
     kit.focus_ring = true;
 }
@@ -189,35 +248,47 @@ mod tests {
     fn kit_fields_follow_app_theme(cx: &mut TestAppContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
-            for (style, palette_id, mode) in [
-                (StyleTheme::Precision, "graphite", ResolvedMode::Light),
-                (StyleTheme::Tactile, "tide", ResolvedMode::Dark),
-            ] {
-                let app_theme = app_theme(style, palette_id, mode);
-                install(app_theme.clone(), cx);
-                let kit = Theme::global(cx);
-                assert_eq!(kit.mode, kit_mode(mode));
-                assert_eq!(kit.background, app_theme.colors.surface.canvas);
-                assert_eq!(kit.popover, app_theme.colors.surface.panel);
-                assert_eq!(kit.foreground, app_theme.colors.text.primary);
-                assert_eq!(kit.muted, app_theme.colors.surface.sunken);
-                assert_eq!(kit.border, app_theme.colors.border.default);
-                assert_eq!(kit.primary, app_theme.colors.accent.default);
-                assert_eq!(kit.danger, app_theme.colors.status.danger);
-                assert_eq!(kit.primary_foreground, app_theme.colors.text.on_accent);
-                assert_eq!(kit.primary_hover, app_theme.colors.accent.hover);
-                assert_eq!(kit.selection, app_theme.colors.state.selected);
-                assert_eq!(kit.link, app_theme.colors.accent.text);
-                assert_eq!(kit.list_hover, app_theme.colors.state.hover);
-                assert_eq!(kit.table_row_border, app_theme.colors.border.subtle);
-                assert_eq!(kit.radius, app_theme.style.radius.md);
-                assert_eq!(kit.radius_lg, app_theme.style.radius.lg);
-                assert_eq!(kit.font_size, app_theme.style.font.size_md);
+            for palette in builtin_palettes() {
+                for mode in [ResolvedMode::Light, ResolvedMode::Dark] {
+                    for style in [StyleTheme::Precision, StyleTheme::Tactile] {
+                        let app_theme = AppTheme::resolve(style, &palette, mode, None);
+                        install(app_theme.clone(), cx);
+                        let kit = Theme::global(cx);
+                        assert_eq!(kit.mode, kit_mode(mode));
+                        assert_eq!(kit.background, app_theme.colors.surface.canvas);
+                        assert_eq!(kit.sidebar, app_theme.colors.surface.panel);
+                        assert_eq!(kit.status_bar, app_theme.colors.surface.panel);
+                        assert_eq!(kit.popover, app_theme.colors.surface.raised);
+                        assert_eq!(kit.input, app_theme.colors.border.default);
+                        assert_eq!(kit.table_head, app_theme.colors.surface.sunken);
+                        assert_eq!(kit.status_bar_border, app_theme.colors.border.subtle);
+                        assert_eq!(kit.sidebar_border, app_theme.colors.border.subtle);
+                        assert_eq!(kit.title_bar_border, app_theme.colors.border.subtle);
+                        assert_eq!(kit.button_primary_active, app_theme.accent_pressed());
+                        assert_eq!(kit.tokens.popover.color, app_theme.colors.surface.raised);
+                        assert_eq!(kit.foreground, app_theme.colors.text.primary);
+                        assert_eq!(kit.muted, app_theme.colors.surface.sunken);
+                        assert_eq!(kit.border, app_theme.colors.border.default);
+                        assert_eq!(kit.primary, app_theme.colors.accent.default);
+                        assert_eq!(kit.danger, app_theme.colors.status.danger);
+                        assert_eq!(kit.primary_foreground, app_theme.colors.text.on_accent);
+                        assert_eq!(kit.primary_hover, app_theme.colors.accent.hover);
+                        assert_eq!(kit.selection, app_theme.colors.state.selected);
+                        assert_eq!(kit.ring, app_theme.colors.border.focus);
+                        assert_eq!(kit.overlay, app_theme.colors.surface.scrim);
+                        assert_eq!(kit.link, app_theme.colors.accent.text);
+                        assert_eq!(kit.list_hover, app_theme.colors.state.hover);
+                        assert_eq!(kit.table_row_border, app_theme.colors.border.subtle);
+                        assert_eq!(kit.radius, app_theme.style.radius.md);
+                        assert_eq!(kit.radius_lg, app_theme.style.radius.lg);
+                        assert_eq!(kit.font_size, app_theme.style.font.size_md);
 
-                let base = gpui_kit::base::Theme::global(cx);
-                assert_eq!(base.appearance, base_appearance(mode));
-                assert_eq!(base.tokens.colors.primary, app_theme.colors.accent.default);
-                assert_eq!(base.tokens.radius.md, app_theme.style.radius.md);
+                        let base = gpui_kit::base::Theme::global(cx);
+                        assert_eq!(base.appearance, base_appearance(mode));
+                        assert_eq!(base.tokens.colors.primary, app_theme.colors.accent.default);
+                        assert_eq!(base.tokens.radius.md, app_theme.style.radius.md);
+                    }
+                }
             }
         });
     }

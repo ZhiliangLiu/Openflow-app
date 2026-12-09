@@ -3,6 +3,7 @@ use crate::PaletteId;
 use crate::ResolvedMode;
 use crate::StyleTheme;
 use crate::StyleTokens;
+use crate::color::composite_over;
 use crate::color::mix_srgb;
 use crate::color::raise_contrast;
 use crate::palette::ColorPalette;
@@ -61,6 +62,10 @@ impl AppTheme {
             style: StyleTokens::for_style(style).clone(),
             colors,
         }
+    }
+
+    pub fn accent_pressed(&self) -> Hsla {
+        composite_over(self.colors.accent.hover, self.colors.state.pressed)
     }
 
     pub fn shadow(&self, elevation: Elevation) -> Vec<BoxShadow> {
@@ -192,6 +197,35 @@ mod tests {
 
     fn override_colors() -> [gpui_kit::Rgba; 3] {
         ["#409eff", "#ffff00", "#000080"].map(|text| parse_hex_color(text).unwrap())
+    }
+
+    #[test]
+    fn pressed_accents_match_reference_palette_composites() {
+        for (id, light, dark) in [
+            ("graphite", "#1b48c7", "#3b73dd"),
+            ("paper", "#914221", "#e6a57f"),
+            ("tide", "#453cbf", "#5e56df"),
+        ] {
+            let palette = palette_by_id(id);
+            for (mode, expected) in [(ResolvedMode::Light, light), (ResolvedMode::Dark, dark)] {
+                let theme = AppTheme::resolve(StyleTheme::Precision, &palette, mode, None);
+                assert_eq!(hex_string(theme.accent_pressed()), expected, "{id} {mode}");
+                assert_eq!(theme.accent_pressed().a, 1.);
+            }
+        }
+    }
+
+    #[test]
+    fn pressed_accent_respects_translucent_palette_colors() {
+        let palette = palette_by_id("graphite");
+        let mut theme =
+            AppTheme::resolve(StyleTheme::Precision, &palette, ResolvedMode::Light, None);
+        theme.colors.accent.hover = gpui_kit::hsla(0., 1., 0.5, 0.5);
+        theme.colors.state.pressed = gpui_kit::hsla(2. / 3., 1., 0.5, 0.5);
+
+        let pressed = theme.accent_pressed();
+        assert_eq!(pressed.a, 0.75);
+        assert_eq!(hex_string(pressed), "#5500aabf");
     }
 
     #[test]

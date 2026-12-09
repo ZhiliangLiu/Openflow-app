@@ -1,3 +1,4 @@
+use gpui_kit::FontWeight;
 use gpui_kit::Pixels;
 use gpui_kit::component::Size;
 use gpui_kit::px;
@@ -215,4 +216,345 @@ pub struct CanvasStyleTokens {
     pub grid_dot: Pixels,
     pub edge_width: Pixels,
     pub edge_active_width: Pixels,
+}
+
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SizeMetrics {
+    pub button_height: Pixels,
+    pub input_height: Pixels,
+    pub text: Pixels,
+    pub button_text: Pixels,
+    pub button_padding_x: Pixels,
+    pub input_padding_x: Pixels,
+    pub gap: Pixels,
+    pub icon: Pixels,
+    pub switch_width: Pixels,
+    pub switch_height: Pixels,
+    pub checkbox: Pixels,
+    pub tag_text: Pixels,
+    pub tag_padding_x: Pixels,
+    pub list_row_height: Pixels,
+    pub table_row_height: Pixels,
+    pub tab_height: Pixels,
+    pub tab_underline_height: Pixels,
+}
+
+const MEDIUM_METRICS: SizeMetrics = SizeMetrics {
+    button_height: px(32.),
+    input_height: px(32.),
+    text: px(14.),
+    button_text: px(14.),
+    button_padding_x: px(10.),
+    input_padding_x: px(10.),
+    gap: px(8.),
+    icon: px(16.),
+    switch_width: px(36.),
+    switch_height: px(20.),
+    checkbox: px(16.),
+    tag_text: px(12.),
+    tag_padding_x: px(8.),
+    list_row_height: px(28.),
+    table_row_height: px(32.),
+    tab_height: px(32.),
+    tab_underline_height: px(36.),
+};
+
+const SMALL_METRICS: SizeMetrics = SizeMetrics {
+    button_height: px(24.),
+    input_height: px(24.),
+    text: px(14.),
+    button_text: px(14.),
+    button_padding_x: px(8.),
+    input_padding_x: px(8.),
+    gap: px(4.),
+    icon: px(14.),
+    switch_width: px(28.),
+    switch_height: px(16.),
+    checkbox: px(14.),
+    tag_text: px(10.),
+    tag_padding_x: px(6.),
+    list_row_height: px(24.),
+    table_row_height: px(30.),
+    tab_height: px(24.),
+    tab_underline_height: px(30.),
+};
+
+impl Default for SizeMetrics {
+    fn default() -> Self {
+        MEDIUM_METRICS
+    }
+}
+
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TypographyRole {
+    PageTitle,
+    ModalTitle,
+    SectionTitle,
+    PanelTitle,
+    #[default]
+    Control,
+    Button,
+    Multiline,
+    Navigation,
+    Caption,
+    FieldLabel,
+    Eyebrow,
+    Tag,
+    Shortcut,
+    Metadata,
+    Code,
+}
+
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TypographyMetrics {
+    pub family: &'static str,
+    pub size: Pixels,
+    pub line_height: Pixels,
+    pub weight: FontWeight,
+}
+
+impl Default for TypographyMetrics {
+    fn default() -> Self {
+        TACTILE.typography(TypographyRole::Control, Size::Medium)
+    }
+}
+
+impl StyleTokens {
+    pub const fn focus_ring_width(&self) -> Pixels {
+        px(2.)
+    }
+
+    pub const fn disabled_opacity(&self) -> f32 {
+        0.45
+    }
+
+    pub fn size_metrics(&self, size: Size) -> SizeMetrics {
+        match size {
+            Size::XSmall => SizeMetrics {
+                button_height: px(20.),
+                input_height: px(20.),
+                text: px(12.),
+                button_text: px(12.),
+                button_padding_x: px(4.),
+                input_padding_x: px(4.),
+                icon: px(12.),
+                checkbox: px(12.),
+                list_row_height: px(20.),
+                table_row_height: px(26.),
+                tab_height: px(20.),
+                tab_underline_height: px(26.),
+                ..SMALL_METRICS
+            },
+            Size::Small => SMALL_METRICS,
+            Size::Medium => MEDIUM_METRICS,
+            Size::Large => SizeMetrics {
+                button_height: px(32.),
+                input_height: px(44.),
+                text: px(16.),
+                button_text: px(16.),
+                button_padding_x: px(12.),
+                input_padding_x: px(12.),
+                gap: px(8.),
+                icon: px(18.),
+                switch_width: px(44.),
+                switch_height: px(24.),
+                checkbox: px(18.),
+                tag_text: px(14.),
+                tag_padding_x: px(10.),
+                list_row_height: px(40.),
+                table_row_height: px(40.),
+                tab_height: px(36.),
+                tab_underline_height: px(44.),
+            },
+            Size::Size(length) => SizeMetrics {
+                button_height: length,
+                text: length * 0.875,
+                button_text: px(16.),
+                button_padding_x: length * 0.2,
+                input_padding_x: size.input_px(),
+                icon: length * 0.75,
+                list_row_height: length,
+                table_row_height: size.table_row_height(),
+                ..SMALL_METRICS
+            },
+        }
+    }
+
+    pub fn typography(&self, role: TypographyRole, size: Size) -> TypographyMetrics {
+        use TypographyRole::*;
+
+        let metrics = self.size_metrics(size);
+        let control_line_height = match size {
+            Size::XSmall => px(17.),
+            Size::Small | Size::Medium => px(20.),
+            Size::Large => px(22.),
+            Size::Size(_) => metrics.text * 1.4,
+        };
+        let (font_size, line_height, weight) = match role {
+            PageTitle => (px(26.), px(36.), FontWeight::SEMIBOLD),
+            ModalTitle => (px(17.), px(24.), FontWeight::SEMIBOLD),
+            SectionTitle => (self.font.size_lg, px(22.), FontWeight::SEMIBOLD),
+            PanelTitle => (self.font.size_md, px(20.), FontWeight::SEMIBOLD),
+            Control => (metrics.text, control_line_height, FontWeight::NORMAL),
+            Button => (
+                metrics.button_text,
+                match size {
+                    Size::Size(_) => px(22.),
+                    Size::XSmall | Size::Small | Size::Medium | Size::Large => control_line_height,
+                },
+                FontWeight::MEDIUM,
+            ),
+            Multiline => (self.font.size_md, px(21.), FontWeight::NORMAL),
+            Navigation => (px(13.), px(18.), FontWeight::NORMAL),
+            Caption => (self.font.size_sm, px(17.), FontWeight::NORMAL),
+            FieldLabel => (self.font.size_sm, px(17.), FontWeight::MEDIUM),
+            Eyebrow => (px(11.), px(15.), FontWeight::MEDIUM),
+            Tag => (
+                metrics.tag_text,
+                match size {
+                    Size::XSmall | Size::Small | Size::Size(_) => px(14.),
+                    Size::Medium => px(17.),
+                    Size::Large => px(20.),
+                },
+                FontWeight::MEDIUM,
+            ),
+            Shortcut | Metadata | Code => {
+                let (font_size, line_height) = match size {
+                    Size::XSmall => (px(10.), px(13.)),
+                    Size::Small if role == Shortcut => (px(10.), px(13.)),
+                    Size::Small | Size::Size(_) => (px(11.), px(15.)),
+                    Size::Medium => (px(12.), px(16.)),
+                    Size::Large => (px(14.), px(18.)),
+                };
+                (font_size, line_height, FontWeight::NORMAL)
+            }
+        };
+        TypographyMetrics {
+            family: match role {
+                Shortcut | Metadata | Code => "JetBrains Mono",
+                PageTitle | ModalTitle | SectionTitle | PanelTitle | Control | Button
+                | Multiline | Navigation | Caption | FieldLabel | Eyebrow | Tag => "PingFang SC",
+            },
+            size: font_size,
+            line_height,
+            weight,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{StyleTheme, StyleTokens, TypographyRole};
+    use gpui_kit::component::Size;
+    use gpui_kit::{FontWeight, px};
+
+    #[test]
+    fn size_metrics_match_spec_for_both_styles() {
+        for style in [StyleTheme::Precision, StyleTheme::Tactile] {
+            let style = StyleTokens::for_style(style);
+            assert_eq!(style.focus_ring_width(), px(2.));
+            assert_eq!(style.disabled_opacity(), 0.45);
+            for (size, expected) in [
+                (
+                    Size::XSmall,
+                    [
+                        20., 20., 12., 12., 4., 4., 4., 12., 28., 16., 12., 10., 6., 20., 26., 20.,
+                        26.,
+                    ],
+                ),
+                (
+                    Size::Small,
+                    [
+                        24., 24., 14., 14., 8., 8., 4., 14., 28., 16., 14., 10., 6., 24., 30., 24.,
+                        30.,
+                    ],
+                ),
+                (
+                    Size::Medium,
+                    [
+                        32., 32., 14., 14., 10., 10., 8., 16., 36., 20., 16., 12., 8., 28., 32.,
+                        32., 36.,
+                    ],
+                ),
+                (
+                    Size::Large,
+                    [
+                        32., 44., 16., 16., 12., 12., 8., 18., 44., 24., 18., 14., 10., 40., 40.,
+                        36., 44.,
+                    ],
+                ),
+            ] {
+                let metrics = style.size_metrics(size);
+                assert_eq!(
+                    [
+                        metrics.button_height,
+                        metrics.input_height,
+                        metrics.text,
+                        metrics.button_text,
+                        metrics.button_padding_x,
+                        metrics.input_padding_x,
+                        metrics.gap,
+                        metrics.icon,
+                        metrics.switch_width,
+                        metrics.switch_height,
+                        metrics.checkbox,
+                        metrics.tag_text,
+                        metrics.tag_padding_x,
+                        metrics.list_row_height,
+                        metrics.table_row_height,
+                        metrics.tab_height,
+                        metrics.tab_underline_height,
+                    ],
+                    expected.map(px),
+                    "{size:?}",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn typography_roles_match_spec() {
+        use TypographyRole::*;
+
+        let style = StyleTokens::for_style(StyleTheme::Precision);
+        for (role, size, weight) in [
+            (PageTitle, [26., 36.], FontWeight::SEMIBOLD),
+            (ModalTitle, [17., 24.], FontWeight::SEMIBOLD),
+            (SectionTitle, [16., 22.], FontWeight::SEMIBOLD),
+            (PanelTitle, [14., 20.], FontWeight::SEMIBOLD),
+            (Multiline, [14., 21.], FontWeight::NORMAL),
+            (Navigation, [13., 18.], FontWeight::NORMAL),
+            (Caption, [12., 17.], FontWeight::NORMAL),
+            (FieldLabel, [12., 17.], FontWeight::MEDIUM),
+            (Eyebrow, [11., 15.], FontWeight::MEDIUM),
+        ] {
+            let metrics = style.typography(role, style.default_size);
+            assert_eq!(metrics.family, "PingFang SC");
+            assert_eq!([metrics.size, metrics.line_height], size.map(px));
+            assert_eq!(metrics.weight, weight);
+        }
+        for (size, control, tag, mono, shortcut) in [
+            (Size::XSmall, [12., 17.], [10., 14.], [10., 13.], [10., 13.]),
+            (Size::Small, [14., 20.], [10., 14.], [11., 15.], [10., 13.]),
+            (Size::Medium, [14., 20.], [12., 17.], [12., 16.], [12., 16.]),
+            (Size::Large, [16., 22.], [14., 20.], [14., 18.], [14., 18.]),
+        ] {
+            for (role, expected, weight, family) in [
+                (Control, control, FontWeight::NORMAL, "PingFang SC"),
+                (Button, control, FontWeight::MEDIUM, "PingFang SC"),
+                (Tag, tag, FontWeight::MEDIUM, "PingFang SC"),
+                (Metadata, mono, FontWeight::NORMAL, "JetBrains Mono"),
+                (Code, mono, FontWeight::NORMAL, "JetBrains Mono"),
+                (Shortcut, shortcut, FontWeight::NORMAL, "JetBrains Mono"),
+            ] {
+                let metrics = style.typography(role, size);
+                assert_eq!(metrics.family, family);
+                assert_eq!([metrics.size, metrics.line_height], expected.map(px));
+                assert_eq!(metrics.weight, weight);
+            }
+        }
+    }
 }
