@@ -1,22 +1,23 @@
 use std::path::PathBuf;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{h_flex, v_flex};
+use gpui_kit::base::{apply_system_reduce_motion, h_flex, v_flex};
 use gpui_kit::component::Size as ControlSize;
-use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::dialog::DialogFooter;
+use gpui_kit::component::avatar::Avatar;
+use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarItem};
-use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme, Collapsible, Icon, Sizable, WindowExt};
+use gpui_kit::component::{Icon, Selectable, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
-use theme::{AppTheme, ResolvedMode, TypographyRole};
+use theme::{AppTheme, Elevation, ResolvedMode, TypographyRole};
 
+use crate::design::dialog::AppDialogWindowExt;
+use crate::design::icons::{Concept, concept};
 use crate::design::toast::{Toast, ToastLayer};
 use crate::design::{
-    action_button, alert_dialog_style, clickable, dialog_width, icon_button, typography,
+    AppDialog, AppSidebar, DialogActions, DialogVariant, IconButton, NavItem, NavSection,
+    TaskCenterPopover, typography,
 };
 use crate::home::assets::AssetLibraryView;
 use crate::home::home::{HomeView, TrumanMapHomeView};
@@ -26,8 +27,8 @@ use crate::home::welcome::WelcomeView;
 use crate::settings::shell_and_general::SettingsShell;
 use crate::shell::command_palette::{CommandPalette, PaletteAction, PaletteMode};
 use crate::shell::menu_and_window::{
-    MinimizeWindow, NewProject, OpenCommandPalette, OpenGithub, OpenProject, OpenSettings,
-    QuickOpen, ZoomWindow,
+    CycleRegionBackward, CycleRegionForward, MinimizeWindow, NewProject, OpenCommandPalette,
+    OpenGithub, OpenProject, OpenSettings, QuickOpen, ToggleSidebar, ZoomWindow,
 };
 use crate::snapshot::SnapshotOverlay;
 use crate::state::{
@@ -81,15 +82,15 @@ impl SettingsSection {
 
     pub fn icon(self) -> IconName {
         match self {
-            SettingsSection::General => IconName::Settings2,
-            SettingsSection::TextModels => IconName::Bot,
-            SettingsSection::MediaModels => IconName::Images,
-            SettingsSection::Appearance => IconName::Palette,
+            SettingsSection::General => concept(Concept::GeneralSettings),
+            SettingsSection::TextModels => concept(Concept::Model),
+            SettingsSection::MediaModels => concept(Concept::MediaModels),
+            SettingsSection::Appearance => concept(Concept::Appearance),
             SettingsSection::Personalization => IconName::UserPen,
-            SettingsSection::Connectors => IconName::Plug,
-            SettingsSection::Plugins => IconName::Puzzle,
-            SettingsSection::Developer => IconName::SquareTerminal,
-            SettingsSection::Logs => IconName::Logs,
+            SettingsSection::Connectors => concept(Concept::Connector),
+            SettingsSection::Plugins => concept(Concept::Plugins),
+            SettingsSection::Developer => concept(Concept::Terminal),
+            SettingsSection::Logs => concept(Concept::Logs),
             SettingsSection::About => IconName::Info,
         }
     }
@@ -127,7 +128,23 @@ pub struct Navigate(pub Route);
 #[derive(Clone, Copy, Debug)]
 pub struct NavigateBack;
 
-const NARROW_WINDOW_WIDTH: f32 = 900.0;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ShellRegion {
+    Sidebar,
+    Main,
+}
+
+const SIDEBAR_COLLAPSED_SETTING: [&str; 3] = ["settings", "ui", "sidebar_collapsed"];
+
+fn adjacent_region(current: ShellRegion, forward: bool, has_sidebar: bool) -> ShellRegion {
+    if !has_sidebar {
+        return ShellRegion::Main;
+    }
+    match (current, forward) {
+        (ShellRegion::Sidebar, true) | (ShellRegion::Main, false) => ShellRegion::Main,
+        (ShellRegion::Sidebar, false) | (ShellRegion::Main, true) => ShellRegion::Sidebar,
+    }
+}
 
 pub fn resolved_mode(appearance: WindowAppearance) -> ResolvedMode {
     match appearance {
@@ -164,6 +181,7 @@ pub fn control_size(cx: &App) -> gpui_kit::component::Size {
 }
 
 pub fn brand_header(collapsed: bool, window: &Window, cx: &App) -> impl IntoElement {
+    let size = control_size(cx);
     h_flex()
         .flex_1()
         .min_w_0()
@@ -172,336 +190,12 @@ pub fn brand_header(collapsed: bool, window: &Window, cx: &App) -> impl IntoElem
         .child(crate::assets::logo_mark(24.0, window, cx))
         .when(!collapsed, |header| {
             header.child(
-                Label::new("Openflow")
-                    .text_sm()
+                typography(Label::new("Openflow"), TypographyRole::Control, size, cx)
                     .font_weight(FontWeight::SEMIBOLD),
             )
         })
 }
 
-#[derive(Clone)]
-struct RecentProjectItem {
-    name: SharedString,
-    directory: PathBuf,
-    color: Hsla,
-    shell: WeakEntity<AppShell>,
-    collapsed: bool,
-}
-
-impl Collapsible for RecentProjectItem {
-    fn is_collapsed(&self) -> bool {
-        self.collapsed
-    }
-
-    fn collapsed(mut self, collapsed: bool) -> Self {
-        self.collapsed = collapsed;
-        self
-    }
-}
-
-impl SidebarItem for RecentProjectItem {
-    fn render(
-        self,
-        id: impl Into<ElementId>,
-        _window: &mut Window,
-        cx: &mut App,
-    ) -> impl IntoElement {
-        let label = self.name.clone();
-        let shell = self.shell.clone();
-        let directory = self.directory.clone();
-        let theme = cx.global::<AppTheme>();
-        let colors = &theme.colors;
-        clickable(
-            typography(
-                h_flex()
-                    .id(id)
-                    .w_full()
-                    .flex_shrink_0()
-                    .items_center()
-                    .overflow_x_hidden()
-                    .gap_x_2()
-                    .h(px(30.))
-                    .px(px(10.))
-                    .rounded(theme.style.radius.md)
-                    .text_color(colors.text.secondary)
-                    .role(Role::TreeItem)
-                    .aria_label(self.name.clone()),
-                TypographyRole::Navigation,
-                theme.style.default_size,
-                cx,
-            ),
-            true,
-        )
-        .hover(|row| row.bg(colors.state.hover).text_color(colors.text.primary))
-        .active(|row| row.bg(colors.state.pressed).text_color(colors.text.primary))
-        .when(self.collapsed, |row| row.justify_center())
-        .child(
-            div()
-                .flex_shrink_0()
-                .size(px(6.0))
-                .rounded_full()
-                .bg(self.color),
-        )
-        .when(!self.collapsed, |row| {
-            row.child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .child(label),
-            )
-        })
-        .on_click(move |_, _, cx| {
-            let Some(shell) = shell.upgrade() else {
-                logging::warn!("recent project item clicked after shell released");
-                return;
-            };
-            shell.update(cx, |shell, cx| {
-                shell.open_project_directory(directory.clone(), cx);
-            });
-        })
-    }
-}
-
-#[derive(Clone)]
-struct HomeNavItem {
-    route: Route,
-    label: SharedString,
-    icon: IconName,
-    count: Option<usize>,
-    active: bool,
-    collapsed: bool,
-    shell: WeakEntity<AppShell>,
-}
-
-impl Collapsible for HomeNavItem {
-    fn is_collapsed(&self) -> bool {
-        self.collapsed
-    }
-
-    fn collapsed(mut self, collapsed: bool) -> Self {
-        self.collapsed = collapsed;
-        self
-    }
-}
-
-impl SidebarItem for HomeNavItem {
-    fn render(
-        self,
-        id: impl Into<ElementId>,
-        _window: &mut Window,
-        cx: &mut App,
-    ) -> impl IntoElement {
-        let theme = cx.global::<AppTheme>();
-        let colors = &theme.colors;
-        let size = theme.style.default_size;
-        let label = self.label.clone();
-        let shell = self.shell.clone();
-        let route = self.route;
-        let collapsed = self.collapsed;
-        let active = self.active;
-        let count = self.count;
-        clickable(
-            typography(
-                h_flex()
-                    .id(id)
-                    .w_full()
-                    .h(px(30.))
-                    .gap_2()
-                    .items_center()
-                    .px(px(10.))
-                    .rounded(theme.style.radius.md)
-                    .role(Role::TreeItem)
-                    .aria_label(label.clone())
-                    .aria_selected(active)
-                    .when(active, |row| {
-                        row.bg(colors.state.selected).text_color(colors.accent.text)
-                    })
-                    .when(!active, |row| row.text_color(colors.text.secondary)),
-                TypographyRole::Navigation,
-                size,
-                cx,
-            ),
-            true,
-        )
-        .when(!active, |row| {
-            row.hover(|row| row.bg(colors.state.hover).text_color(colors.text.primary))
-                .active(|row| row.bg(colors.state.pressed).text_color(colors.text.primary))
-        })
-        .when(collapsed, |row| {
-            let tooltip = label.clone();
-            row.justify_center()
-                .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
-        })
-        .child(Icon::new(self.icon).small())
-        .when(!collapsed, |row| {
-            row.child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .child(label),
-                    )
-                    .when_some(count, |row, count| {
-                        row.child(
-                            typography(
-                                Label::new(count.to_string()),
-                                TypographyRole::Caption,
-                                size,
-                                cx,
-                            )
-                            .text_color(colors.text.muted),
-                        )
-                    }),
-            )
-        })
-        .on_click(move |_, _, cx| {
-            let Some(shell) = shell.upgrade() else {
-                logging::warn!("navigation item clicked after shell released");
-                return;
-            };
-            shell.update(cx, |shell, cx| shell.navigate(route, cx));
-        })
-    }
-}
-
-#[derive(Clone)]
-struct RecentProjectMenu {
-    items: Vec<RecentProjectItem>,
-    collapsed: bool,
-}
-
-impl RecentProjectMenu {
-    fn new(items: Vec<RecentProjectItem>) -> Self {
-        Self {
-            items,
-            collapsed: false,
-        }
-    }
-}
-
-impl Collapsible for RecentProjectMenu {
-    fn is_collapsed(&self) -> bool {
-        self.collapsed
-    }
-
-    fn collapsed(mut self, collapsed: bool) -> Self {
-        self.collapsed = collapsed;
-        self
-    }
-}
-
-impl SidebarItem for RecentProjectMenu {
-    fn render(
-        self,
-        id: impl Into<ElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> impl IntoElement {
-        let id = id.into();
-        v_flex().id(id.clone()).role(Role::Tree).gap_2().children(
-            self.items.into_iter().enumerate().map(|(index, item)| {
-                item.collapsed(self.collapsed)
-                    .render(format!("{}-{}", id, index), window, cx)
-                    .into_any_element()
-            }),
-        )
-    }
-}
-
-#[derive(Clone)]
-struct HomeNavMenu {
-    items: Vec<HomeNavItem>,
-    collapsed: bool,
-}
-
-impl HomeNavMenu {
-    fn new(items: Vec<HomeNavItem>) -> Self {
-        Self {
-            items,
-            collapsed: false,
-        }
-    }
-}
-
-impl Collapsible for HomeNavMenu {
-    fn is_collapsed(&self) -> bool {
-        self.collapsed
-    }
-
-    fn collapsed(mut self, collapsed: bool) -> Self {
-        self.collapsed = collapsed;
-        self
-    }
-}
-
-impl SidebarItem for HomeNavMenu {
-    fn render(
-        self,
-        id: impl Into<ElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> impl IntoElement {
-        let id = id.into();
-        v_flex().id(id.clone()).role(Role::Tree).gap_1().children(
-            self.items.into_iter().enumerate().map(|(index, item)| {
-                item.collapsed(self.collapsed)
-                    .render(format!("{}-{}", id, index), window, cx)
-                    .into_any_element()
-            }),
-        )
-    }
-}
-
-#[derive(Clone)]
-enum HomeSidebarSection {
-    Navigation(Box<HomeNavMenu>),
-    Recent(SidebarGroup<RecentProjectMenu>),
-}
-
-impl Collapsible for HomeSidebarSection {
-    fn is_collapsed(&self) -> bool {
-        match self {
-            HomeSidebarSection::Navigation(menu) => menu.is_collapsed(),
-            HomeSidebarSection::Recent(group) => group.is_collapsed(),
-        }
-    }
-
-    fn collapsed(self, collapsed: bool) -> Self {
-        match self {
-            HomeSidebarSection::Navigation(menu) => {
-                HomeSidebarSection::Navigation(Box::new(menu.collapsed(collapsed)))
-            }
-            HomeSidebarSection::Recent(group) => {
-                HomeSidebarSection::Recent(group.collapsed(collapsed))
-            }
-        }
-    }
-}
-
-impl SidebarItem for HomeSidebarSection {
-    fn render(
-        self,
-        id: impl Into<ElementId>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> impl IntoElement {
-        match self {
-            HomeSidebarSection::Navigation(menu) => menu.render(id, window, cx).into_any_element(),
-            HomeSidebarSection::Recent(group) => group.render(id, window, cx).into_any_element(),
-        }
-    }
-}
 
 pub struct AppShell {
     app_state: Entity<AppState>,
@@ -511,8 +205,14 @@ pub struct AppShell {
     previous_route: Route,
     last_settings_section: SettingsSection,
     sidebar_collapsed: bool,
+    sidebar_expanded: bool,
+    sidebar_user_set: bool,
     window_narrow: bool,
+    region: ShellRegion,
+    sidebar_focus: FocusHandle,
+    main_focus: FocusHandle,
     palette: Entity<CommandPalette>,
+    tasks: Entity<TaskCenterPopover>,
     single: Option<tokio::sync::mpsc::Receiver<crate::shell::single_instance::LaunchRequest>>,
     home: Option<Entity<HomeView>>,
     projects: Option<Entity<ProjectsView>>,
@@ -545,7 +245,11 @@ impl AppShell {
         } else {
             Route::Home
         };
-        let window_narrow = window.bounds().size.width < px(NARROW_WINDOW_WIDTH);
+        let window_narrow = crate::layout::WindowClass::from_width(window.bounds().size.width)
+            == crate::layout::WindowClass::Compact;
+        let sidebar_focus = cx.focus_handle();
+        let main_focus = cx.focus_handle();
+        let tasks = cx.new(|cx| TaskCenterPopover::new(app_state.clone(), cx));
         prefs.update(cx, |prefs, cx| {
             prefs.set_system_mode(resolved_mode(window.appearance()), cx);
         });
@@ -588,6 +292,11 @@ impl AppShell {
             cx.observe_window_bounds(window, |this, window, cx| {
                 this.window_bounds_changed(window, cx);
             }),
+            cx.observe_window_activation(window, |_, window, cx| {
+                if window.is_window_active() {
+                    apply_system_reduce_motion(cx);
+                }
+            }),
         ];
         subscriptions.push(cx.subscribe(
             &app_state,
@@ -608,12 +317,12 @@ impl AppShell {
                         }
                     }
                 }
+                AppStateEvent::TasksUpdated => cx.notify(),
                 AppStateEvent::SnapshotReplaced
                 | AppStateEvent::CanvasChanged { .. }
                 | AppStateEvent::CanvasSaveStateChanged { .. }
                 | AppStateEvent::DocumentChanged
                 | AppStateEvent::NodeRunBatchUpdated { .. }
-                | AppStateEvent::TasksUpdated
                 | AppStateEvent::PendingInteractionsUpdated
                 | AppStateEvent::ExternalChange { .. }
                 | AppStateEvent::CapabilitiesChanged
@@ -630,8 +339,18 @@ impl AppShell {
             previous_route: Route::Home,
             last_settings_section: SettingsSection::General,
             sidebar_collapsed: window_narrow,
+            sidebar_expanded: !window_narrow,
+            sidebar_user_set: false,
             window_narrow,
+            region: if route.shows_home_sidebar() {
+                ShellRegion::Sidebar
+            } else {
+                ShellRegion::Main
+            },
+            sidebar_focus,
+            main_focus,
             palette,
+            tasks,
             single,
             home: None,
             projects: None,
@@ -657,6 +376,7 @@ impl AppShell {
         let close_state = shell.app_state.downgrade();
         crate::shell::menu_and_window::install_close_guard(window, close_state, cx);
         shell.subscribe_single_instance(cx);
+        shell.load_sidebar_preference(cx);
         install_shell_actions(cx.weak_entity(), window.window_handle(), cx);
         if let Some(workspace) = workspace_argument {
             shell.open_project_directory(workspace, cx);
@@ -666,10 +386,11 @@ impl AppShell {
 
     fn window_bounds_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let bounds = window.window_bounds().get_bounds();
-        let narrow = bounds.size.width < px(NARROW_WINDOW_WIDTH);
+        let narrow = crate::layout::WindowClass::from_width(bounds.size.width)
+            == crate::layout::WindowClass::Compact;
         if narrow != self.window_narrow {
             self.window_narrow = narrow;
-            self.sidebar_collapsed = narrow;
+            self.sidebar_collapsed = narrow || !self.sidebar_expanded;
             cx.notify();
         }
         let geometry = WindowGeometryState {
@@ -772,7 +493,81 @@ impl AppShell {
     }
 
     pub fn set_sidebar_collapsed(&mut self, collapsed: bool, cx: &mut Context<Self>) {
+        if self.sidebar_collapsed == collapsed {
+            return;
+        }
         self.sidebar_collapsed = collapsed;
+        if !self.window_narrow {
+            self.sidebar_expanded = !collapsed;
+            self.sidebar_user_set = true;
+            let path = SIDEBAR_COLLAPSED_SETTING
+                .iter()
+                .map(|key| (*key).to_owned())
+                .collect();
+            self.prefs.update(cx, |prefs, cx| {
+                prefs.set_setting(path, serde_json::Value::Bool(collapsed), cx);
+            });
+        }
+        cx.notify();
+    }
+
+    fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.set_sidebar_collapsed(!self.sidebar_collapsed, cx);
+    }
+
+    fn load_sidebar_preference(&mut self, cx: &mut Context<Self>) {
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.spawn(async move |this, cx| {
+            let settings = match handle.settings().await {
+                Ok(settings) => settings,
+                Err(error) => {
+                    logging::warn!(reason = %error.code(), "sidebar preference unavailable");
+                    return;
+                }
+            };
+            let collapsed = settings
+                .value("settings")
+                .and_then(|value| value.get("ui"))
+                .and_then(|value| value.get("sidebar_collapsed"))
+                .and_then(serde_json::Value::as_bool);
+            let Some(collapsed) = collapsed else {
+                return;
+            };
+            let Some(this) = this.upgrade() else {
+                return;
+            };
+            this.update(cx, |shell, cx| {
+                if shell.sidebar_user_set {
+                    return;
+                }
+                shell.sidebar_expanded = !collapsed;
+                if !shell.window_narrow {
+                    shell.sidebar_collapsed = collapsed;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn cycle_region(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let region = adjacent_region(self.region, forward, self.route.shows_home_sidebar());
+        if region == self.region {
+            return;
+        }
+        self.region = region;
+        match region {
+            ShellRegion::Sidebar => self.sidebar_focus.focus(window, cx),
+            ShellRegion::Main => self.main_focus.focus(window, cx),
+        }
+        cx.notify();
+    }
+
+    fn set_region(&mut self, region: ShellRegion, cx: &mut Context<Self>) {
+        if self.region == region {
+            return;
+        }
+        self.region = region;
         cx.notify();
     }
 
@@ -879,37 +674,20 @@ impl AppShell {
         let localized = crate::i18n::localize_error(&item.error);
         if item.blocking {
             let errors = self.errors.clone();
-            window.open_alert_dialog(cx, move |alert, window, cx| {
-                let errors = errors.clone();
+            window.open_app_dialog(cx, move |_, _| {
                 let dismiss_errors = errors.clone();
-                let confirm_errors = errors.clone();
-                let width = dialog_width(px(440.), window);
-                alert_dialog_style(alert, width, cx)
+                AppDialog::new(SharedString::from(format!("error-{key}")))
+                    .variant(DialogVariant::Confirm)
                     .title(localized.message.clone())
-                    .description(t!("shell.error.id", id = localized.error_id.clone()))
-                    .on_ok(move |_, _, cx| {
-                        confirm_errors.update(cx, |errors, cx| {
+                    .subtitle(t!("shell.error.id", id = localized.error_id.clone()).into_owned())
+                    .actions(
+                        DialogActions::new().cancel(t!("shell.action.close").into_owned()),
+                    )
+                    .on_cancel(move |_, _, cx| {
+                        dismiss_errors.update(cx, |errors, cx| {
                             errors.dismiss_key(key, cx);
                         });
-                        true
                     })
-                    .footer(
-                        DialogFooter::new().child(
-                            action_button(
-                                SharedString::from(format!("error-dismiss-{key}")),
-                                true,
-                                cx,
-                            )
-                            .primary()
-                            .label(t!("shell.action.close"))
-                            .on_click(move |_, window, cx| {
-                                dismiss_errors.update(cx, |errors, cx| {
-                                    errors.dismiss_key(key, cx);
-                                });
-                                window.close_dialog(cx);
-                            }),
-                        ),
-                    )
             });
             return;
         }
@@ -1060,28 +838,99 @@ impl AppShell {
         }
     }
 
-    fn recent_status_color(&self, directory: &std::path::Path, cx: &App) -> Hsla {
-        let state = self.app_state.read(cx);
-        let is_current = state
-            .project()
-            .is_some_and(|project| project.directory() == directory);
-        if !is_current {
-            return cx.theme().muted_foreground;
-        }
-        if !state.approvals().is_empty() {
-            return cx.theme().warning;
-        }
-        let running = state.tasks().iter().any(|task| {
-            matches!(
-                task.state(),
-                app::TaskState::Queued | app::TaskState::Running
-            )
-        });
-        if running {
-            cx.theme().primary
+    fn sidebar_header(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let collapsed = self.sidebar_collapsed;
+        let collapse_label = if collapsed {
+            t!("shell.sidebar.expand").into_owned()
         } else {
-            cx.theme().success
-        }
+            t!("shell.sidebar.collapse").into_owned()
+        };
+        let search_label = t!("shell.sidebar.search").into_owned();
+        v_flex()
+            .w_full()
+            .gap_2()
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .items_center()
+                    .justify_between()
+                    .when(collapsed, |row| row.justify_center())
+                    .when(!collapsed, |row| row.child(brand_header(collapsed, window, cx)))
+                    .child(
+                        IconButton::new(
+                            "sidebar-toggle",
+                            Icon::new(if collapsed {
+                                IconName::PanelLeftOpen
+                            } else {
+                                IconName::PanelLeftClose
+                            }),
+                            collapse_label,
+                        )
+                        .xsmall()
+                        .shortcut(&ToggleSidebar)
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+                    ),
+            )
+            .child(
+                Button::new("sidebar-search")
+                    .ghost()
+                    .w_full()
+                    .when(collapsed, |button| button.justify_center())
+                    .icon(Icon::new(concept(Concept::Search)))
+                    .when(!collapsed, |button| button.label(search_label.clone()))
+                    .accessibility_label(search_label.clone())
+                    .tooltip(search_label)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_palette(PaletteMode::All, window, cx);
+                    })),
+            )
+    }
+
+    fn sidebar_footer(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let collapsed = self.sidebar_collapsed;
+        let settings_label = t!("shell.sidebar.settings").into_owned();
+        let name = t!("shell.sidebar.local_workspace").into_owned();
+        let has_tasks = !self.app_state.read(cx).tasks().is_empty();
+        v_flex()
+            .w_full()
+            .gap_2()
+            .items_start()
+            .when(has_tasks && !collapsed, |footer| footer.child(self.tasks.clone()))
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .items_center()
+                    .justify_between()
+                    .when(collapsed, |row| row.flex_col().justify_center())
+                    .child(
+                        h_flex()
+                            .min_w_0()
+                            .gap_2()
+                            .items_center()
+                            .child(Avatar::new().name(name.clone()).small())
+                            .when(!collapsed, |row| {
+                                row.child(
+                                    typography(
+                                        Label::new(name),
+                                        TypographyRole::Caption,
+                                        ControlSize::Small,
+                                        cx,
+                                    )
+                                    .truncate(),
+                                )
+                            }),
+                    )
+                    .child(
+                        IconButton::new(
+                            "sidebar-settings",
+                            Icon::new(concept(Concept::Settings)),
+                            settings_label,
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))),
+                    ),
+            )
     }
 
     fn sidebar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1095,181 +944,47 @@ impl AppShell {
             .map(|project| (project.name().to_owned(), project.directory().to_path_buf()))
             .collect::<Vec<_>>();
         let nav_items = [
-            (Route::Home, "shell.sidebar.home", IconName::House, None),
-            (
-                Route::Projects,
-                "shell.sidebar.projects",
-                IconName::Folder,
-                Some(project_count),
-            ),
-            (
-                Route::Assets,
-                "shell.sidebar.assets",
-                IconName::Images,
-                None,
-            ),
-            (
-                Route::Plugins,
-                "shell.sidebar.plugins",
-                IconName::Puzzle,
-                None,
-            ),
-            (
-                Route::TrumanMap,
-                "shell.sidebar.truman_map",
-                IconName::Box,
-                None,
-            ),
+            (Route::Home, "shell.sidebar.home", Concept::Home, None),
+            (Route::Projects, "shell.sidebar.projects", Concept::Projects, Some(project_count)),
+            (Route::Assets, "shell.sidebar.assets", Concept::AssetLibrary, None),
+            (Route::Plugins, "shell.sidebar.plugins", Concept::Plugins, None),
+            (Route::TrumanMap, "shell.sidebar.truman_map", Concept::Scene, None),
         ];
-        let shell = cx.weak_entity();
-        let navigation = HomeNavMenu::new(
-            nav_items
-                .into_iter()
-                .map(|(route, label, icon, count)| HomeNavItem {
-                    route,
-                    label: t!(label).into(),
-                    icon,
-                    count,
-                    active: current == route || (route == Route::Home && current == Route::Welcome),
-                    collapsed: false,
-                    shell: shell.clone(),
-                })
-                .collect(),
-        );
-        let mut sections = vec![HomeSidebarSection::Navigation(Box::new(navigation))];
-        if !recent.is_empty() {
-            let shell = cx.weak_entity();
-            let items = recent
-                .into_iter()
-                .map(|(name, directory)| {
-                    let color = self.recent_status_color(&directory, cx);
-                    RecentProjectItem {
-                        name: name.into(),
-                        directory,
-                        color,
-                        shell: shell.clone(),
-                        collapsed: false,
-                    }
-                })
-                .collect::<Vec<_>>();
-            sections.push(HomeSidebarSection::Recent(
-                SidebarGroup::new(t!("shell.sidebar.recent").into_owned())
-                    .child(RecentProjectMenu::new(items)),
-            ));
-        }
-        let collapse_label = if collapsed {
-            t!("shell.sidebar.expand")
-        } else {
-            t!("shell.sidebar.collapse")
-        };
-        let search_label = t!("shell.sidebar.search");
-        let app_theme = cx.global::<AppTheme>();
-        let header = v_flex()
-            .w_full()
-            .gap_2()
-            .child(
-                h_flex()
-                    .w_full()
-                    .gap_2()
-                    .items_center()
-                    .justify_between()
-                    .when(!collapsed, |row| {
-                        row.child(brand_header(collapsed, window, cx))
-                    })
-                    .child(
-                        icon_button(
-                            "sidebar-toggle",
-                            Icon::new(if collapsed {
-                                IconName::PanelLeftOpen
-                            } else {
-                                IconName::PanelLeftClose
-                            }),
-                            collapse_label.clone(),
-                            true,
-                            cx,
-                        )
-                        .xsmall()
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.set_sidebar_collapsed(!this.sidebar_collapsed, cx);
-                        })),
-                    ),
+        let mut navigation = NavSection::new("home-nav");
+        for (route, label, icon, count) in nav_items {
+            let item = NavItem::new(
+                SharedString::from(format!("nav-{label}")),
+                concept(icon),
+                t!(label).into_owned(),
             )
-            .child(
-                action_button("sidebar-search", true, cx)
-                    .w_full()
-                    .bg(app_theme.colors.surface.sunken)
-                    .border_color(app_theme.colors.border.default)
-                    .text_color(app_theme.colors.text.muted)
-                    .accessibility_label(search_label.clone())
-                    .tooltip(search_label.clone())
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .min_w_0()
-                            .gap_2()
-                            .items_center()
-                            .when(collapsed, |row| row.justify_center())
-                            .child(Icon::new(IconName::Search).small())
-                            .when(!collapsed, |row| {
-                                row.child(
-                                    typography(
-                                        Label::new(search_label),
-                                        TypographyRole::Caption,
-                                        ControlSize::Small,
-                                        cx,
-                                    )
-                                    .min_w_0()
-                                    .truncate(),
-                                )
-                            }),
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_palette(PaletteMode::All, window, cx);
-                    })),
-            );
-        let settings_label = t!("shell.sidebar.settings");
-        let footer = h_flex()
-            .w_full()
-            .gap_2()
-            .items_center()
-            .justify_between()
-            .when(!collapsed, |footer| {
-                footer.child(
-                    v_flex()
-                        .min_w_0()
-                        .child(typography(
-                            Label::new(t!("shell.sidebar.local_workspace")),
-                            TypographyRole::Caption,
-                            ControlSize::Small,
-                            cx,
-                        ))
-                        .child(
-                            typography(
-                                Label::new(t!("shell.sidebar.local_model_disabled")),
-                                TypographyRole::Caption,
-                                ControlSize::Small,
-                                cx,
-                            )
-                            .text_color(cx.global::<AppTheme>().colors.text.muted),
-                        ),
-                )
-            })
-            .child(
-                icon_button(
-                    "sidebar-settings",
-                    Icon::new(IconName::Settings),
-                    settings_label,
-                    true,
-                    cx,
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))),
-            );
-        Sidebar::new("home-sidebar")
-            .w(px(232.0))
+            .selected(current == route || (route == Route::Home && current == Route::Welcome))
+            .when_some(count, |item, count| item.count(count))
+            .on_click(cx.listener(move |this, _, _, cx| this.navigate(route, cx)));
+            navigation = navigation.item(item);
+        }
+        let mut sidebar = AppSidebar::new("home-sidebar")
             .collapsed(collapsed)
-            .header(header)
-            .children(sections)
-            .footer(footer)
+            .region_focused(self.region == ShellRegion::Sidebar)
+            .header(self.sidebar_header(window, cx))
+            .section(navigation);
+        if !recent.is_empty() {
+            let mut section = NavSection::new("home-recent")
+                .title(t!("shell.sidebar.recent").into_owned())
+                .hide_when_collapsed(true);
+            for (index, (name, directory)) in recent.into_iter().enumerate() {
+                let item = NavItem::new(
+                    SharedString::from(format!("recent-{index}-{name}")),
+                    concept(Concept::Folder),
+                    name,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_project_directory(directory.clone(), cx);
+                }));
+                section = section.item(item);
+            }
+            sidebar = sidebar.section(section);
+        }
+        sidebar.footer(self.sidebar_footer(cx))
     }
 }
 
@@ -1305,6 +1020,15 @@ fn install_shell_actions(shell: WeakEntity<AppShell>, window: AnyWindowHandle, c
     });
     on_shell_action::<OpenSettings>(shell.clone(), window, cx, |shell, _, cx| {
         shell.open_settings(cx);
+    });
+    on_shell_action::<ToggleSidebar>(shell.clone(), window, cx, |shell, _, cx| {
+        shell.toggle_sidebar(cx);
+    });
+    on_shell_action::<CycleRegionForward>(shell.clone(), window, cx, |shell, window, cx| {
+        shell.cycle_region(true, window, cx);
+    });
+    on_shell_action::<CycleRegionBackward>(shell.clone(), window, cx, |shell, window, cx| {
+        shell.cycle_region(false, window, cx);
     });
     on_shell_action::<OpenProject>(shell.clone(), window, cx, |shell, _, cx| {
         shell.pick_project_directory(cx);
@@ -1359,29 +1083,88 @@ fn ensure_view<T: EventEmitter<Navigate> + Render>(
 
 impl Render for AppShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<AppTheme>().clone();
         let route_view = self.route_view(window, cx);
+        let shows_sidebar = self.route.shows_home_sidebar();
+        let overlay_sidebar = shows_sidebar && self.window_narrow && !self.sidebar_collapsed;
         let content = v_flex()
             .flex_1()
             .min_w_0()
             .min_h_0()
             .relative()
+            .track_focus(&self.main_focus)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, _, cx| {
+                    this.set_region(ShellRegion::Main, cx);
+                    if overlay_sidebar && !this.sidebar_collapsed {
+                        this.sidebar_collapsed = true;
+                        cx.notify();
+                    }
+                }),
+            )
             .child(route_view.cached(StyleRefinement::default().size_full()))
             .child(self.palette.clone());
-        h_flex()
+        let mut shell = h_flex()
             .items_stretch()
             .size_full()
-            .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
-            .when(self.route.shows_home_sidebar(), |root| {
-                root.child(self.sidebar(window, cx))
-            })
-            .child(content)
+            .bg(theme.colors.surface.canvas)
+            .text_color(theme.colors.text.primary);
+        if shows_sidebar && !overlay_sidebar {
+            shell = shell.child(
+                div()
+                    .h_full()
+                    .flex_shrink_0()
+                    .track_focus(&self.sidebar_focus)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.set_region(ShellRegion::Sidebar, cx);
+                        }),
+                    )
+                    .child(self.sidebar(window, cx)),
+            );
+        }
+        shell = shell.child(content);
+        let root = div().relative().size_full().child(shell);
+        if overlay_sidebar {
+            root.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left_0()
+                    .occlude()
+                    .shadow(theme.floating_shadow(Elevation::Popover))
+                    .track_focus(&self.sidebar_focus)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.set_region(ShellRegion::Sidebar, cx);
+                        }),
+                    )
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                        if event.keystroke.key != "escape" {
+                            return;
+                        }
+                        this.sidebar_collapsed = true;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }))
+                    .child(self.sidebar(window, cx)),
+            )
+        } else {
+            root
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Route, SettingsSection, back_target, previous_route_after, resolved_mode};
+    use super::{
+        Route, SettingsSection, ShellRegion, adjacent_region, back_target, previous_route_after,
+        resolved_mode,
+    };
     use gpui_kit::WindowAppearance;
     use theme::ResolvedMode;
 
@@ -1414,5 +1197,33 @@ mod tests {
         assert!(Route::Projects.shows_home_sidebar());
         assert!(!Route::Workspace.shows_home_sidebar());
         assert!(!Route::Settings(SettingsSection::About).shows_home_sidebar());
+    }
+
+    #[test]
+    fn region_cycling_toggles_sidebar_and_main() {
+        assert_eq!(
+            adjacent_region(ShellRegion::Sidebar, true, true),
+            ShellRegion::Main
+        );
+        assert_eq!(
+            adjacent_region(ShellRegion::Main, true, true),
+            ShellRegion::Sidebar
+        );
+        assert_eq!(
+            adjacent_region(ShellRegion::Sidebar, false, true),
+            ShellRegion::Main
+        );
+    }
+
+    #[test]
+    fn region_cycling_stays_in_the_main_area_without_a_sidebar() {
+        assert_eq!(
+            adjacent_region(ShellRegion::Sidebar, true, false),
+            ShellRegion::Main
+        );
+        assert_eq!(
+            adjacent_region(ShellRegion::Main, false, false),
+            ShellRegion::Main
+        );
     }
 }
