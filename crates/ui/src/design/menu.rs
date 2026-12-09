@@ -280,8 +280,8 @@ mod tests {
     use gpui_kit::component::{IconName, v_flex};
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        App, Context, Entity, IntoElement, ParentElement as _, Render, TestAppContext, Window,
-        point, px,
+        App, Context, Entity, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext,
+        Window, point, px,
     };
     use std::cell::Cell;
     use std::rc::Rc;
@@ -362,6 +362,7 @@ mod tests {
         });
         window.update(|window, cx| {
             window.render_frame(cx);
+            eprintln!("viewport {:?}", window.viewport_size());
             window.click_at("popup-menu", point(px(2.), px(2.)), cx);
             window.press("down", cx);
             window.press("enter", cx);
@@ -390,11 +391,12 @@ mod tests {
         });
         window.update(|window, cx| {
             window.render_frame(cx);
+            eprintln!("viewport {:?}", window.viewport_size());
             window.click_at("popup-menu", point(px(2.), px(2.)), cx);
             window.press("down", cx);
             window.press("down", cx);
             window.press("right", cx);
-            window.render_frame(cx);
+            window.press("enter", cx);
             window.press("enter", cx);
         });
         assert_eq!(nested_clicks.get(), 1);

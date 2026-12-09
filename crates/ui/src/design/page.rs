@@ -2,8 +2,9 @@ use gpui_kit::base::{StyledExt as _, h_flex, v_flex};
 use gpui_kit::component::{IconName, button::ButtonVariants as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Div, ElementId, IntoElement, ParentElement as _, Pixels,
-    RenderOnce, SharedString, StyleRefinement, Styled, Window, div,
+    AnyElement, App, ClickEvent, Div, ElementId, InteractiveElement as _, IntoElement,
+    ParentElement, Pixels, RenderOnce, SharedString, StatefulInteractiveElement as _,
+    StyleRefinement, Styled, Window, div,
 };
 use theme::{AppTheme, TypographyRole};
 

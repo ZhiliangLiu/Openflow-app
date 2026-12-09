@@ -7,8 +7,8 @@ use gpui_kit::base::motion::{Easing, ReducedMotion, Transition, transition};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, Bounds, BoxShadow, Corners, ElementId, Global, Hsla, IntoElement,
-    ParentElement as _, Pixels, Point, RenderOnce, Size, Styled as _, Window, canvas, div, fill,
-    point, px,
+    ParentElement, Pixels, Point, RenderOnce, Size, Styled as _, Window, canvas, div, fill, point,
+    px,
 };
 use theme::{AppTheme, Category, CubicBezier, MotionTokens};
 

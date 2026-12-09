@@ -6,8 +6,8 @@ use gpui_kit::component::dialog::{AlertDialog, Cancel, Confirm, Dialog, DialogEn
 use gpui_kit::component::{Icon, IconName, Sizable as _, Size, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, ClickEvent, Div, ElementId, ParentElement as _, Pixels, SharedString,
-    Styled as _, Window, div, px,
+    AnyElement, App, ClickEvent, Div, ElementId, ParentElement, Pixels, SharedString, Styled as _,
+    Window, div, px,
 };
 use rust_i18n::t;
 use theme::{AppTheme, Elevation, TypographyRole};
@@ -508,7 +508,7 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
         App, AppContext as _, Context, IntoElement, Modifiers, ParentElement as _, Render,
-        TestAppContext, Window, div, point, px,
+        Styled as _, TestAppContext, Window, div, point, px,
     };
     use std::cell::Cell;
     use std::rc::Rc;

@@ -3,6 +3,7 @@ use std::rc::Rc;
 
 use app::AssetType;
 use gpui_kit::component::Size;
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, Div, ElementId, ExternalPaths, InteractiveElement as _, IntoElement,
     ParentElement, RenderOnce, SharedString, Stateful, StyleRefinement, Styled, Window, div,

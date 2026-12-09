@@ -2,7 +2,7 @@ use gpui_kit::base::{Disableable, Selectable, StyledExt as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, BoxShadow, ClickEvent, ElementId, Hsla, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, RenderOnce, Role, StatefulInteractiveElement as _, StyleRefinement,
+    ParentElement, Pixels, RenderOnce, Role, StatefulInteractiveElement as _, StyleRefinement,
     Styled, Window, div,
 };
 use theme::{AppTheme, Elevation, FocusRingPlacement, Interaction};

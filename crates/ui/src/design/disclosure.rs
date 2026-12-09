@@ -3,19 +3,22 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_kit::base::motion::transition_with_status;
+use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{
-    Disableable as _, FocusableExt as _, Icon, IconName as KitIcon, Sizable as _, Size,
+    Disableable, FocusableExt as _, Icon, IconName as KitIcon, Sizable, Size,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, ElementId, FocusHandle, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, RenderOnce, Styled as _, Window, div, h_flex, radians, v_flex,
+    AnyElement, App, ElementId, FocusHandle, InteractiveElement as _, IntoElement, ParentElement,
+    Pixels, RenderOnce, Styled as _, Window, div, radians,
 };
 use theme::{AppTheme, FocusRingPlacement};
 
 use super::scaled;
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing, transition_policy};
+
+type ChangeHandler = dyn Fn(&bool, &mut Window, &mut App);
 
 fn expansion_targets(expanded: bool) -> (f32, f32) {
     if expanded { (1., FRAC_PI_2) } else { (0., 0.) }
@@ -42,7 +45,7 @@ pub struct Disclosure {
     id: ElementId,
     expanded: bool,
     summary: Option<AnyElement>,
-    on_change: Option<Rc<dyn Fn(&bool, &mut Window, &mut App)>>,
+    on_change: Option<Rc<ChangeHandler>>,
     size: Option<Size>,
     disabled: bool,
     children: Vec<AnyElement>,

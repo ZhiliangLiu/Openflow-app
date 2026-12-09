@@ -4,8 +4,9 @@ use std::sync::Arc;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, Bounds, Canvas, ElementId, Hsla, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ParentElement as _, Pixels, Point, RenderOnce, ScrollHandle, Size, Styled as _,
-    Window, canvas, container_query, div, fill, point, px,
+    KeyDownEvent, ParentElement, Pixels, Point, RenderOnce, ScrollHandle, Size,
+    StatefulInteractiveElement as _, Styled as _, Window, canvas, container_query, div, fill,
+    point, px,
 };
 use theme::AppTheme;
 

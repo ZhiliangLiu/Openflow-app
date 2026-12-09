@@ -38,6 +38,3 @@ tasks.state.unknown:
 tasks.action.cancelling:
   en: 'Cancelling…'
   zh-CN: '正在取消…'
-tasks.progress.percent:
-  en: '%{percent}%'
-  zh-CN: '%{percent}%'

@@ -426,10 +426,12 @@ mod tests {
     use gpui_kit::component::v_flex;
     use gpui_kit::px;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{App, Context, IntoElement, ParentElement as _, Render, TestAppContext, Window};
+    use gpui_kit::{
+        App, Context, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, Window,
+    };
     use std::cell::Cell;
     use std::rc::Rc;
-    use theme::{AppTheme, ThemePreference, ThemeRegistry};
+    use theme::{ThemePreference, ThemeRegistry};
 
     fn install_theme(cx: &mut App) {
         gpui_kit::init(cx);
@@ -446,6 +448,7 @@ mod tests {
     impl Render for TableHost {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let clicks = self.clicks.clone();
+            let later = clicks.clone();
             v_flex().size_full().child(
                 SimpleTable::new("table")
                     .column(TableColumn::new("name", "Name"))
@@ -461,7 +464,7 @@ mod tests {
                         TableRow::new("beta")
                             .cell("Beta")
                             .cell("two")
-                            .on_click(move |_, _, _| clicks.set(clicks.get() + 1)),
+                            .on_click(move |_, _, _| later.set(later.get() + 1)),
                     ),
             )
         }

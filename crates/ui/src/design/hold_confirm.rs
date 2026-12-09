@@ -3,22 +3,28 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::{
-    Disableable as _, Icon, IconName as KitIcon, Sizable as _, Size, h_flex,
-};
+use gpui_kit::component::{Disableable, Icon, Sizable, Size, h_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Animation, AnimationExt as _, App, Context, ElementId, FocusHandle, InteractiveElement as _,
     IntoElement, MouseButton, ParentElement as _, RenderOnce, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div, relative,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window,
+    div, relative,
 };
 use theme::{AppTheme, FocusRingPlacement, Interaction, TypographyRole};
 
 use super::action_state::role_text;
+use super::icons::{Concept, concept};
 use super::scaled;
 use crate::motion::{self, MotionSpring};
 
 type HoldCallback = Rc<dyn Fn(&mut Window, &mut App)>;
+
+fn ignore_dropped<T, E: std::fmt::Debug>(result: Result<T, E>) {
+    if let Err(error) = result {
+        logging::debug!(reason = ?error, "hold button state dropped");
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HoldSource {
@@ -255,23 +261,18 @@ fn confirm_hold(
     }
     state._reset_task = Some(cx.spawn_in(window, async move |weak, cx| {
         cx.background_executor().timer(dwell).await;
-        if weak
-            .update_in(cx, |state, _window, cx| {
-                let matches = matches!(
-                    state.progress,
-                    HoldProgress::Confirmed {
-                        generation: held,
-                        ..
-                    } if held == generation
-                );
-                if matches && state.progress.reset(cx.background_executor().now()) {
-                    cx.notify();
-                }
-            })
-            .is_err()
-        {
-            return;
-        }
+        ignore_dropped(weak.update_in(cx, |state, _window, cx| {
+            let matches = matches!(
+                state.progress,
+                HoldProgress::Confirmed {
+                    generation: held,
+                    ..
+                } if held == generation
+            );
+            if matches && state.progress.reset(cx.background_executor().now()) {
+                cx.notify();
+            }
+        }));
     }));
     cx.notify();
 }
@@ -293,23 +294,18 @@ fn cancel_hold(state: &mut HoldState, window: &mut Window, cx: &mut Context<Hold
         });
         let weak = cx.weak_entity();
         window.on_next_frame(move |_window, cx| {
-            if weak
-                .update(cx, |state, cx| {
-                    if state
-                        .rollback
-                        .is_some_and(|rollback| rollback.generation == generation)
-                    {
-                        state.rollback = Some(Rollback {
-                            generation,
-                            target: 0.,
-                        });
-                        cx.notify();
-                    }
-                })
-                .is_err()
-            {
-                return;
-            }
+            ignore_dropped(weak.update(cx, |state, cx| {
+                if state
+                    .rollback
+                    .is_some_and(|rollback| rollback.generation == generation)
+                {
+                    state.rollback = Some(Rollback {
+                        generation,
+                        target: 0.,
+                    });
+                    cx.notify();
+                }
+            }));
         });
     }
     if let Some(cancel) = state.cancel.clone() {
@@ -536,7 +532,7 @@ impl RenderOnce for HoldToConfirmButton {
             }
         };
 
-        let check = Icon::new(KitIcon::Check)
+        let check = Icon::new(concept(Concept::Copied))
             .with_size(Size::Size(icon_size))
             .text_color(danger);
         let label_text = role_text(div(), TypographyRole::Button, size, cx).child(label.clone());
@@ -551,24 +547,20 @@ impl RenderOnce for HoldToConfirmButton {
             .when(confirmed, |row| row.child(check))
             .when(!confirmed, |row| row.child(label_text))
             .on_children_prepainted(move |_, window, cx| {
-                if entity
-                    .update(cx, |state, cx| {
-                        state.enabled = enabled;
-                        state.confirm = live_confirm.clone();
-                        state.cancel = live_cancel.clone();
-                        if !enabled && state.progress.is_holding() {
-                            cancel_hold(state, window, cx);
-                            state._hold_task = None;
-                        }
-                    })
-                    .is_err()
-                {
-                    return;
-                }
+                ignore_dropped(entity.update(cx, |state, cx| {
+                    state.enabled = enabled;
+                    state.confirm = live_confirm.clone();
+                    state.cancel = live_cancel.clone();
+                    if !enabled && state.progress.is_holding() {
+                        cancel_hold(state, window, cx);
+                        state._hold_task = None;
+                    }
+                }));
             });
 
-        let control = div()
+        div()
             .id(self.id.clone())
+            .test_support()
             .relative()
             .flex()
             .items_center()
@@ -603,44 +595,24 @@ impl RenderOnce for HoldToConfirmButton {
                 control
                     .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         window.prevent_default();
-                        if down
-                            .update(cx, |state, cx| {
-                                begin_hold(state, HoldSource::LeftMouse, window, cx);
-                            })
-                            .is_err()
-                        {
-                            return;
-                        }
+                        ignore_dropped(down.update(cx, |state, cx| {
+                            begin_hold(state, HoldSource::LeftMouse, window, cx);
+                        }));
                     })
                     .on_mouse_up(MouseButton::Left, move |_, window, cx| {
-                        if up
-                            .update(cx, |state, cx| {
-                                release_source(state, HoldSource::LeftMouse, window, cx);
-                            })
-                            .is_err()
-                        {
-                            return;
-                        }
+                        ignore_dropped(up.update(cx, |state, cx| {
+                            release_source(state, HoldSource::LeftMouse, window, cx);
+                        }));
                     })
                     .on_mouse_up_out(MouseButton::Left, move |_, window, cx| {
-                        if up_out
-                            .update(cx, |state, cx| {
-                                release_source(state, HoldSource::LeftMouse, window, cx);
-                            })
-                            .is_err()
-                        {
-                            return;
-                        }
+                        ignore_dropped(up_out.update(cx, |state, cx| {
+                            release_source(state, HoldSource::LeftMouse, window, cx);
+                        }));
                     })
                     .on_mouse_exit(move |_, window, cx| {
-                        if exit
-                            .update(cx, |state, cx| {
-                                interrupt_hold(state, window, cx);
-                            })
-                            .is_err()
-                        {
-                            return;
-                        }
+                        ignore_dropped(exit.update(cx, |state, cx| {
+                            interrupt_hold(state, window, cx);
+                        }));
                     })
                     .on_key_down(move |event, window, cx| {
                         if event.is_held {
@@ -649,42 +621,26 @@ impl RenderOnce for HoldToConfirmButton {
                         let key = event.keystroke.key.as_str();
                         if key == "escape" {
                             let held = state_is_holding(&key_down, cx);
-                            if key_down
-                                .update(cx, |state, cx| {
-                                    interrupt_hold(state, window, cx);
-                                })
-                                .is_err()
-                            {
-                                return;
-                            }
+                            ignore_dropped(key_down.update(cx, |state, cx| {
+                                interrupt_hold(state, window, cx);
+                            }));
                             if held {
                                 cx.stop_propagation();
                             }
-                            return;
-                        }
-                        if let Some(source) = HoldSource::from_key(key)
-                            && key_down
-                                .update(cx, |state, cx| {
-                                    begin_hold(state, source, window, cx);
-                                })
-                                .is_err()
-                        {
-                            return;
+                        } else if let Some(source) = HoldSource::from_key(key) {
+                            ignore_dropped(key_down.update(cx, |state, cx| {
+                                begin_hold(state, source, window, cx);
+                            }));
                         }
                     })
                     .on_key_up(move |event, window, cx| {
-                        if let Some(source) = HoldSource::from_key(event.keystroke.key.as_str())
-                            && key_up
-                                .update(cx, |state, cx| {
-                                    release_source(state, source, window, cx);
-                                })
-                                .is_err()
-                        {
-                            return;
+                        if let Some(source) = HoldSource::from_key(event.keystroke.key.as_str()) {
+                            ignore_dropped(key_up.update(cx, |state, cx| {
+                                release_source(state, source, window, cx);
+                            }));
                         }
                     })
-            });
-        control
+            })
     }
 }
 
@@ -790,6 +746,7 @@ mod tests {
         });
         let confirms = Rc::new(Cell::new(0));
         let cancels = Rc::new(Cell::new(0));
+        let app = cx.clone();
         let (_, window) = cx.add_window_view(|_, _| HoldFixture {
             confirms: confirms.clone(),
             cancels: cancels.clone(),
@@ -798,40 +755,40 @@ mod tests {
             window.activate_window();
             window.render_frame(cx);
         });
-        cx.run_until_parked();
+        app.run_until_parked();
         window.update(|window, cx| window.render_frame(cx));
         let center = window.update(|window, _| window.find("hold-delete").bounds().center());
 
         window.update(|window, cx| window.pointer_down(center, MouseButton::Left, cx));
-        cx.run_until_parked();
-        cx.background_executor
+        app.run_until_parked();
+        app.background_executor
             .advance_clock(hold.saturating_sub(Duration::from_millis(60)));
-        cx.run_until_parked();
+        app.run_until_parked();
         window.update(|window, cx| window.render_frame(cx));
         assert_eq!(confirms.get(), 0, "a press below the hold must not confirm");
         assert_eq!(cancels.get(), 0);
 
-        cx.background_executor
+        app.background_executor
             .advance_clock(Duration::from_millis(120));
-        cx.run_until_parked();
+        app.run_until_parked();
         window.update(|window, cx| window.render_frame(cx));
         assert_eq!(confirms.get(), 1, "holding to the deadline confirms once");
         assert_eq!(cancels.get(), 0);
 
         window.update(|window, cx| window.pointer_up(center, MouseButton::Left, cx));
-        cx.background_executor
+        app.background_executor
             .advance_clock(dwell + Duration::from_millis(100));
-        cx.run_until_parked();
+        app.run_until_parked();
         window.update(|window, cx| window.render_frame(cx));
 
         window.update(|window, cx| window.pointer_down(center, MouseButton::Left, cx));
-        cx.background_executor
+        app.background_executor
             .advance_clock(Duration::from_millis(200));
-        cx.run_until_parked();
+        app.run_until_parked();
         window.update(|window, cx| window.pointer_up(center, MouseButton::Left, cx));
-        cx.background_executor
+        app.background_executor
             .advance_clock(hold + dwell + Duration::from_millis(100));
-        cx.run_until_parked();
+        app.run_until_parked();
         window.update(|window, cx| window.render_frame(cx));
         assert_eq!(confirms.get(), 1, "an early release never confirms");
         assert_eq!(cancels.get(), 1, "an early release cancels once");

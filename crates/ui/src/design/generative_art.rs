@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     App, Background, Bounds, IntoElement, ParentElement as _, Path, PathBuilder, Pixels, Point,
-    RenderOnce, StyleRefinement, Styled as _, Window, canvas, div, point, px,
+    RenderOnce, StyleRefinement, Styled, Window, canvas, div, point, px,
 };
 use theme::{AppTheme, Category};
 
@@ -337,7 +337,7 @@ struct CachedGeometry {
 }
 
 thread_local! {
-    static GEOMETRY_CACHE: RefCell<Vec<CachedGeometry>> = RefCell::new(Vec::new());
+    static GEOMETRY_CACHE: RefCell<Vec<CachedGeometry>> = const { RefCell::new(Vec::new()) };
 }
 
 fn geometry_for(seed: u64, bounds: Bounds<Pixels>) -> ArtGeometry {

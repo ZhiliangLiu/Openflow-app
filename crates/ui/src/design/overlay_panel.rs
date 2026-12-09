@@ -1,14 +1,14 @@
 use std::rc::Rc;
 
 use gpui_kit::base::motion::Presence;
-use gpui_kit::base::{FocusTrapElement as _, Side, StyledExt as _};
+use gpui_kit::base::{FocusTrapElement as _, Side, StyledExt as _, v_flex};
 use gpui_kit::component::h_flex;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, Bounds, Element, ElementId, FocusHandle, GlobalElementId, InspectorElementId,
     InteractiveElement as _, IntoElement, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent,
-    ParentElement as _, Pixels, Position, RenderOnce, SharedString, Style, StyleRefinement, Styled,
-    Window, div, px, relative, v_flex,
+    ParentElement, Pixels, Position, RenderOnce, SharedString, Style, StyleRefinement, Styled,
+    TestSupportExt as _, Window, div, px, relative,
 };
 use rust_i18n::t;
 use theme::{AppTheme, Elevation};
@@ -79,6 +79,12 @@ impl Styled for OverlayPanel {
     }
 }
 
+impl ParentElement for OverlayPanel {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
 fn dismiss(
     handler: Option<&DismissHandler>,
     restore: Option<&FocusHandle>,
@@ -122,6 +128,7 @@ impl RenderOnce for OverlayPanel {
         let close_restore = restore.clone();
         let mut panel = v_flex()
             .id(id.clone())
+            .test_support()
             .absolute()
             .top_0()
             .bottom_0()
@@ -175,7 +182,7 @@ impl RenderOnce for OverlayPanel {
         match focus {
             Some(focus) => panel
                 .track_focus(&focus)
-                .focus_trap(format!("{id}-focus-trap"), &focus)
+                .focus_trap(id.clone(), &focus)
                 .into_any_element(),
             None => panel.into_any_element(),
         }
@@ -206,8 +213,10 @@ impl Element for PanelDismissArea {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let mut style = Style::default();
-        style.position = Position::Absolute;
+        let mut style = Style {
+            position: Position::Absolute,
+            ..Style::default()
+        };
         style.inset.top = px(0.).into();
         style.inset.left = px(0.).into();
         style.size.width = relative(1.).into();
@@ -264,8 +273,9 @@ mod tests {
     use gpui_kit::component::Root;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{
-        AppContext as _, Context, FocusHandle, IntoElement, ParentElement as _, Render,
-        Styled as _, TestAppContext, VisualTestContext, Window, div, px,
+        AppContext as _, Context, FocusHandle, InteractiveElement as _, IntoElement,
+        ParentElement as _, Render, Styled as _, TestAppContext, TestSupportExt as _,
+        VisualTestContext, Window, div, px,
     };
     use theme::{ThemePreference, ThemeRegistry};
 
@@ -285,6 +295,7 @@ mod tests {
                 .child(
                     div()
                         .id("overlay-trigger")
+                        .test_support()
                         .track_focus(&self.trigger)
                         .h(px(20.))
                         .w(px(20.)),
@@ -311,15 +322,16 @@ mod tests {
         );
     }
 
-    fn open_panel<'a>(
-        cx: &'a mut TestAppContext,
+    fn open_panel(
+        cx: &mut TestAppContext,
     ) -> (
-        &'a mut VisualTestContext,
+        &mut VisualTestContext,
         Rc<Cell<usize>>,
         FocusHandle,
         FocusHandle,
     ) {
         cx.update(install_theme);
+        cx.update(|cx| cx.set_reduce_motion(true));
         let dismissed = Rc::new(Cell::new(0));
         let trigger = cx.update(|cx| cx.focus_handle());
         let panel = cx.update(|cx| cx.focus_handle());

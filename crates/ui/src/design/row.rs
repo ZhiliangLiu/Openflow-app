@@ -3,9 +3,9 @@ use std::rc::Rc;
 use gpui_kit::component::{Disableable, Selectable, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AccessibleAction, AnyElement, App, ClickEvent, ElementId, FocusHandle, FontWeight, Hsla,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, Role,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+    AnyElement, App, ClickEvent, ElementId, FocusHandle, FontWeight, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement, Pixels, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement as _, Styled, TestSupportExt as _, Window, div,
 };
 use theme::{AppTheme, FocusRingPlacement, Interaction, StyleTheme, TypographyRole};
 
@@ -205,6 +205,7 @@ pub(super) fn navigation_profile(theme: &AppTheme, rail: bool) -> RowProfile {
     let height = match theme.style_theme {
         StyleTheme::Precision => metrics.button_height - ring,
         StyleTheme::Tactile => metrics.button_height + ring,
+        _ => metrics.button_height,
     };
     RowProfile {
         height,
@@ -308,6 +309,7 @@ fn render_row(row: Row, profile: RowProfile, window: &mut Window, cx: &mut App) 
 
     let mut element = div()
         .id(row.id.clone())
+        .test_support()
         .group(group.clone())
         .flex()
         .flex_row()
@@ -336,27 +338,7 @@ fn render_row(row: Row, profile: RowProfile, window: &mut Window, cx: &mut App) 
     }
 
     if let Some(click) = row.on_click.clone().filter(|_| !disabled) {
-        let pointer = click.clone();
-        let keyboard = click.clone();
-        let keyboard_handle = handle.clone();
-        let assistive = click;
-        let assistive_handle = handle.clone();
-        element = element
-            .on_click(move |event, window, cx| (pointer.as_ref())(event, window, cx))
-            .on_key_down(move |event, window, cx| {
-                if keyboard_handle.is_focused(window)
-                    && matches!(event.keystroke.key.as_str(), "enter" | "space")
-                {
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    (keyboard.as_ref())(&ClickEvent::default(), window, cx);
-                }
-            })
-            .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
-                if assistive_handle.is_focused(window) {
-                    (assistive.as_ref())(&ClickEvent::default(), window, cx);
-                }
-            });
+        element = element.on_click(move |event, window, cx| (click.as_ref())(event, window, cx));
     }
 
     element = element
@@ -415,7 +397,9 @@ mod tests {
     use gpui_kit::component::button::Button;
     use gpui_kit::component::v_flex;
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{App, Context, IntoElement, ParentElement as _, Render, TestAppContext, Window};
+    use gpui_kit::{
+        App, Context, IntoElement, ParentElement as _, Render, Styled as _, TestAppContext, Window,
+    };
     use std::cell::Cell;
     use std::rc::Rc;
     use theme::{AppTheme, StyleTheme, ThemePreference, ThemeRegistry};

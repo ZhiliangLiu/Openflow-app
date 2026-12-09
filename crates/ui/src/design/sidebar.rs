@@ -1,10 +1,9 @@
 use std::rc::Rc;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::sidebar::{Sidebar, SidebarItem};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{
-    Collapsible, Disableable, Icon, IconName, Selectable, Sizable, Size, v_flex,
-};
+use gpui_kit::component::{Collapsible, Disableable, Icon, Selectable, Sizable, Size, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ClickEvent, ElementId, FocusHandle, InteractiveElement as _, IntoElement,
@@ -423,7 +422,8 @@ mod tests {
     extern crate gpui_kit as gpui;
 
     use super::{AppSidebar, NavItem, NavSection, sidebar_width};
-    use gpui_kit::component::{IconName, Selectable as _};
+    use gpui_kit::assets::IconName;
+    use gpui_kit::component::Selectable as _;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{App, Context, IntoElement, Render, Role, TestAppContext, Window};
     use theme::{AppTheme, ThemePreference, ThemeRegistry};

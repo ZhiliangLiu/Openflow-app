@@ -2,8 +2,8 @@ use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::{Icon, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    App, ElementId, IntoElement, ParentElement as _, RenderOnce, SharedString, Styled, Window, div,
-    relative,
+    AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
+    RenderOnce, SharedString, Styled, Window, div, relative,
 };
 use theme::{AppTheme, TypographyRole};
 

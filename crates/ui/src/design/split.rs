@@ -380,8 +380,10 @@ impl Element for SplitObserver {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let mut style = Style::default();
-        style.position = Position::Absolute;
+        let mut style = Style {
+            position: Position::Absolute,
+            ..Style::default()
+        };
         style.inset.top = px(0.).into();
         style.inset.left = px(0.).into();
         style.size.width = relative(1.).into();
@@ -408,7 +410,7 @@ impl Element for SplitObserver {
         _: &mut Self::RequestLayoutState,
         _: &mut Self::PrepaintState,
         window: &mut Window,
-        cx: &mut App,
+        _cx: &mut App,
     ) {
         let axis = self.axis;
         let state = self.state.clone();
@@ -445,10 +447,12 @@ mod tests {
     use std::time::Duration;
 
     use gpui_kit::base::ResizableState;
-    use gpui_kit::{App, AppContext as _, Axis, Bounds, Pixels, TestAppContext, point, px, size};
+    use gpui_kit::{AppContext as _, Axis, Bounds, TestAppContext, point, px, size};
     use theme::{ThemePreference, ThemeRegistry};
 
-    use super::{PanelFit, divider_index, fit_panels, reset_target, schedule_persist};
+    use super::{
+        PanelFit, PersistHandler, divider_index, fit_panels, reset_target, schedule_persist,
+    };
 
     fn side(default: f32, min: f32, max: f32, priority: u8, collapsed: bool) -> PanelFit {
         PanelFit {
@@ -575,7 +579,7 @@ mod tests {
         });
         let state = cx.update(|cx| cx.new(|_| ResizableState::default()));
         let calls = Rc::new(Cell::new(0));
-        let persist: Rc<dyn Fn(&[Pixels], &mut App)> = {
+        let persist: Rc<PersistHandler> = {
             let calls = calls.clone();
             Rc::new(move |_, _| calls.set(calls.get() + 1))
         };

@@ -2,7 +2,7 @@ extern crate gpui_kit as gpui;
 use gpui_kit::component::Size;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    AnyElement, App, Bounds, Hsla, ImageSource, IntoElement, ObjectFit, ParentElement as _, Pixels,
+    AnyElement, App, Bounds, Hsla, ImageSource, IntoElement, ObjectFit, ParentElement, Pixels,
     RenderOnce, SharedString, Size as Dimensions, Styled as _, StyledImage as _, Window, canvas,
     div, fill, img, point,
 };

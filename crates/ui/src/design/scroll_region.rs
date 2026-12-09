@@ -1,12 +1,13 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+use gpui_kit::base::v_flex;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     AnyElement, App, Bounds, Element, ElementId, GlobalElementId, Hsla, InspectorElementId,
-    InteractiveElement as _, IntoElement, LayoutId, ParentElement as _, Pixels, Position,
-    RenderOnce, ScrollHandle, SharedString, StatefulInteractiveElement as _, Style, Styled, Window,
-    div, fill, px, relative, v_flex,
+    InteractiveElement as _, IntoElement, LayoutId, ParentElement, Pixels, Position, RenderOnce,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Style, Styled, Window, div, fill,
+    px, relative,
 };
 use theme::AppTheme;
 
@@ -148,8 +149,10 @@ impl Element for ScrollEdge {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let mut style = Style::default();
-        style.position = Position::Absolute;
+        let mut style = Style {
+            position: Position::Absolute,
+            ..Style::default()
+        };
         style.inset.top = px(0.).into();
         style.inset.left = px(0.).into();
         style.size.width = relative(1.).into();

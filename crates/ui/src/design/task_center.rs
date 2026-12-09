@@ -3,19 +3,21 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use app::{TaskId, TaskProgress, TaskSnapshot, TaskState};
+use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::popover::Popover;
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::{Icon, IconName, Selectable, Sizable as _};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Anchor, AnyElement, App, ClickEvent, Context, ElementId, Entity, Hsla, IntoElement,
-    ParentElement as _, Render, RenderOnce, SharedString, Styled, Subscription, Task, WeakEntity,
-    Window, div, h_flex, v_flex,
+    Anchor, AnyElement, App, ClickEvent, Context, ElementId, Entity, Hsla, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, RenderOnce, SharedString,
+    StatefulInteractiveElement as _, Styled, Subscription, Task, WeakEntity, Window, div,
 };
 use rust_i18n::t;
 use theme::{AppTheme, Elevation, TypographyRole};
 
+use crate::format;
 use crate::i18n::localize_stage;
 use crate::state::{AppState, AppStateEvent, ErrorCenter};
 
@@ -24,13 +26,15 @@ use super::{action_button, typography};
 
 const FINISHED_TASK_RETENTION: Duration = Duration::from_secs(600);
 
+type ClickHandler = dyn Fn(&ClickEvent, &mut Window, &mut App);
+
 #[derive(IntoElement)]
 pub struct TaskCenterButton {
     id: ElementId,
     count: usize,
     attention: bool,
     open: bool,
-    on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+    on_click: Option<Rc<ClickHandler>>,
 }
 
 impl TaskCenterButton {
@@ -389,10 +393,7 @@ fn render_row(
                                     .child(
                                         typography(div(), TypographyRole::Metadata, size, cx)
                                             .text_color(colors.text.muted)
-                                            .child(t!(
-                                                "tasks.progress.percent",
-                                                percent = format!("{percent:.0}")
-                                            )),
+                                            .child(format::percentage(percent.round() as u32)),
                                     ),
                             )
                         }),

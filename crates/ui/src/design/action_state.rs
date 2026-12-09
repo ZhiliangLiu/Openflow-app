@@ -4,20 +4,26 @@ use std::time::{Duration, Instant};
 
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::progress::ProgressCircle;
-use gpui_kit::component::{
-    Disableable as _, Icon, IconName as KitIcon, Sizable as _, Size, h_flex,
-};
+use gpui_kit::component::{Disableable, Icon, Sizable, Size, h_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Animation, AnimationExt as _, AnyElement, App, ClickEvent, ElementId, Font, IntoElement,
-    ParentElement as _, Pixels, RenderOnce, SharedString, Styled as _, Task, TextRun, Window, div,
-    font,
+    ParentElement as _, Pixels, RenderOnce, SharedString, Styled, Task, TextRun, Window, div, font,
 };
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
+use super::icons::{Concept, concept};
 use super::scaled;
 use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
+
+type ActionHandler = dyn Fn(&ClickEvent, &mut Window, &mut App);
+
+fn ignore_dropped<T, E: std::fmt::Debug>(result: Result<T, E>) {
+    if let Err(error) = result {
+        logging::debug!(reason = ?error, "action state dropped before completion");
+    }
+}
 
 const STATE_SLOTS: usize = 4;
 
@@ -173,7 +179,7 @@ pub struct MultiStateButton {
     state: ActionState,
     labels: [Option<SharedString>; STATE_SLOTS],
     variant: ButtonVariant,
-    handler: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+    handler: Option<Rc<ActionHandler>>,
     size: Option<Size>,
     disabled: bool,
 }
@@ -329,7 +335,7 @@ impl RenderOnce for MultiStateButton {
                 )
             }
             ActionPhase::Done => Some(
-                Icon::new(KitIcon::Check)
+                Icon::new(concept(Concept::Copied))
                     .with_size(Size::Size(icon_size))
                     .text_color(foreground)
                     .into_any_element(),
@@ -395,8 +401,9 @@ impl RenderOnce for MultiStateButton {
                     return;
                 }
                 let generation = state.read(cx).completion.generation;
+                let deferred = state.clone();
                 window.defer(cx, move |window, cx| {
-                    let spawned = state.update(cx, |state, cx| {
+                    let spawned = deferred.update(cx, |state, cx| {
                         if state.completion.generation != generation
                             || state.completion.last_phase != Some(ActionPhase::Done)
                         {
@@ -407,20 +414,15 @@ impl RenderOnce for MultiStateButton {
                             deadline.saturating_duration_since(cx.background_executor().now());
                         Some(cx.spawn_in(window, async move |weak, cx| {
                             cx.background_executor().timer(delay).await;
-                            if weak
-                                .update_in(cx, |state, _window, cx| {
-                                    if state.completion.generation == generation {
-                                        cx.notify();
-                                    }
-                                })
-                                .is_err()
-                            {
-                                return;
-                            }
+                            ignore_dropped(weak.update_in(cx, |state, _window, cx| {
+                                if state.completion.generation == generation {
+                                    cx.notify();
+                                }
+                            }));
                         }))
                     });
                     if let Some(task) = spawned {
-                        state.update(cx, |state, _| state._task = Some(task));
+                        deferred.update(cx, |state, _| state._task = Some(task));
                     }
                 });
             })
@@ -480,7 +482,7 @@ mod tests {
         assert!(!completion.observe(ActionPhase::Failed, start, hold));
         assert_eq!(completion.deadline, None);
         assert!(completion.observe(ActionPhase::Done, start, hold));
-        assert!(completion.observe(ActionPhase::Idle, start + hold, hold));
+        assert!(!completion.observe(ActionPhase::Idle, start + hold, hold));
         assert_eq!(
             completion.visible(ActionPhase::Idle, start + hold),
             ActionPhase::Idle
