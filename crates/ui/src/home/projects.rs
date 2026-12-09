@@ -1,7 +1,3 @@
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants;
@@ -14,6 +10,8 @@ use gpui_kit::component::{Icon, Selectable, Sizable, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use theme::{AppTheme, TypographyRole};
 
 use crate::design::{
@@ -955,10 +953,7 @@ fn project_summary_line(overview: &app::ProjectOverview) -> String {
 }
 
 fn current_time_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
-        .unwrap_or_default()
+    crate::snapshot::snapshot_now_millis()
 }
 
 fn relative_time(then_ms: u64, now_ms: u64) -> String {

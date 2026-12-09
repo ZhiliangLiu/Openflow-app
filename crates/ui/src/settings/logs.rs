@@ -275,13 +275,17 @@ impl TableDelegate for LogsDelegate {
     ) -> Stateful<Div> {
         let theme = cx.global::<AppTheme>();
         clickable(div().id(("log-row", row_ix)), true)
-            .hover(|style| style.bg(theme.colors.surface.canvas.blend(theme.colors.state.hover)))
-            .active(|style| {
-                style.bg(theme
-                    .colors
-                    .surface
-                    .canvas
-                    .blend(theme.colors.state.pressed))
+            .when(!crate::snapshot::snapshot_clock_pinned(), |row| {
+                row.hover(|style| {
+                    style.bg(theme.colors.surface.canvas.blend(theme.colors.state.hover))
+                })
+                .active(|style| {
+                    style.bg(theme
+                        .colors
+                        .surface
+                        .canvas
+                        .blend(theme.colors.state.pressed))
+                })
             })
             .on_click(cx.listener(move |state, _, _, cx| {
                 state.delegate_mut().toggle_row(row_ix);
@@ -449,9 +453,7 @@ fn level_color(level: logging::Level, cx: &Context<TableState<LogsDelegate>>) ->
 }
 
 fn format_log_time(time: SystemTime) -> String {
-    chrono::DateTime::<chrono::Local>::from(time)
-        .format("%Y-%m-%d %H:%M:%S")
-        .to_string()
+    crate::snapshot::snapshot_log_time(time)
 }
 
 fn localize_level(level: logging::Level) -> String {
@@ -770,6 +772,24 @@ impl LogsDiagnosticsPage {
             }
         })
         .detach();
+    }
+
+    pub(crate) fn snapshot_set_first_row_expanded(
+        &mut self,
+        expanded: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.table.update(cx, |table, cx| {
+            let newest = table
+                .delegate()
+                .records
+                .first()
+                .and_then(logging::LogRecord::id);
+            table.delegate_mut().expanded = if expanded { newest } else { None };
+            table.delegate_mut().rebuild_rows();
+            table.refresh(cx);
+        });
+        cx.notify();
     }
 
     pub(crate) fn open_export_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {

@@ -27,8 +27,10 @@ done
 | `settings-appearance` | 1280×800 | zh-CN | dark | [settings-appearance-1280-zh-CN-dark.png](settings-appearance-1280-zh-CN-dark.png) |
 | `settings-connectors` | 1280×800 | zh-CN | light | [settings-connectors-1280-zh-CN-light.png](settings-connectors-1280-zh-CN-light.png) |
 | `settings-developer` | 1280×800 | zh-CN | dark | [settings-developer-1280-zh-CN-dark.png](settings-developer-1280-zh-CN-dark.png) |
+| `settings-developer-unlocked` | 1280×800 | zh-CN | dark | [settings-developer-unlocked-1280-zh-CN-dark.png](settings-developer-unlocked-1280-zh-CN-dark.png) |
 | `settings-general` | 1280×800 | zh-CN | light | [settings-general-1280-zh-CN-light.png](settings-general-1280-zh-CN-light.png) |
 | `settings-logs` | 1280×800 | zh-CN | dark | [settings-logs-1280-zh-CN-dark.png](settings-logs-1280-zh-CN-dark.png) |
+| `settings-logs-seeded` | 1280×800 | zh-CN | dark | [settings-logs-seeded-1280-zh-CN-dark.png](settings-logs-seeded-1280-zh-CN-dark.png) |
 | `settings-media-models` | 1280×800 | zh-CN | light | [settings-media-models-1280-zh-CN-light.png](settings-media-models-1280-zh-CN-light.png) |
 | `settings-personalization` | 1280×800 | zh-CN | dark | [settings-personalization-1280-zh-CN-dark.png](settings-personalization-1280-zh-CN-dark.png) |
 | `settings-plugins` | 1280×800 | zh-CN | light | [settings-plugins-1280-zh-CN-light.png](settings-plugins-1280-zh-CN-light.png) |
@@ -37,7 +39,7 @@ done
 | `welcome` | 1280×800 | zh-CN | dark | [welcome-1280-zh-CN-dark.png](welcome-1280-zh-CN-dark.png) |
 | `workspace` | 1280×800 | zh-CN | light | [workspace-1280-zh-CN-light.png](workspace-1280-zh-CN-light.png) |
 
-`settings-developer` 打开时先弹出进入开发者选项的确认框，截图保留该状态。
+`settings-developer` 打开时先弹出进入开发者选项的确认框，截图保留该状态；`settings-developer-unlocked` 以已解锁偏好打开开发者页。`settings-logs` 展示工具预置的日志记录（全部折叠），`settings-logs-seeded` 展开最新一条。
 
 ## 浮层
 
@@ -53,6 +55,8 @@ done
 | `overlay-quick-open` | 960×700 | en | dark | [overlay-quick-open-960-en-dark.png](overlay-quick-open-960-en-dark.png) |
 | `overlay-settings-add-connector` | 960×700 | en | light | [overlay-settings-add-connector-960-en-light.png](overlay-settings-add-connector-960-en-light.png) |
 | `overlay-settings-logs-export` | 960×700 | en | dark | [overlay-settings-logs-export-960-en-dark.png](overlay-settings-logs-export-960-en-dark.png) |
+| `overlay-settings-media-configure` | 960×700 | en | light | [overlay-settings-media-configure-960-en-light.png](overlay-settings-media-configure-960-en-light.png) |
+| `overlay-settings-media-cost-reminder` | 960×700 | en | light | [overlay-settings-media-cost-reminder-960-en-light.png](overlay-settings-media-cost-reminder-960-en-light.png) |
 | `overlay-settings-text-model-editor` | 960×700 | en | light | [overlay-settings-text-model-editor-960-en-light.png](overlay-settings-text-model-editor-960-en-light.png) |
 | `overlay-settings-text-provider-editor` | 960×700 | en | dark | [overlay-settings-text-provider-editor-960-en-dark.png](overlay-settings-text-provider-editor-960-en-dark.png) |
 | `overlay-workspace-file-delete-confirm` | 960×700 | en | light | [overlay-workspace-file-delete-confirm-960-en-light.png](overlay-workspace-file-delete-confirm-960-en-light.png) |
@@ -60,16 +64,16 @@ done
 | `overlay-workspace-file-tree-context-menu` | 960×700 | en | light | [overlay-workspace-file-tree-context-menu-960-en-light.png](overlay-workspace-file-tree-context-menu-960-en-light.png) |
 | `overlay-workspace-tab-context-menu` | 960×700 | en | dark | [overlay-workspace-tab-context-menu-960-en-dark.png](overlay-workspace-tab-context-menu-960-en-dark.png) |
 
-`overlay-hover-primary-button` 截图时 GPUI 报告的窗口光标为 `PointingHand`。
+`overlay-hover-primary-button` 截图时 GPUI 报告的窗口光标为 `PointingHand`。媒体浮层使用截图工具注册的 `Snapshot Media` 夹具供应商，包含 `Snapshot Image` 与 `Snapshot Video` 两个模型。
 
 ## 已知差距
 
 | 差距 | 原因 |
 | --- | --- |
-| 没有 `settings-media-configure` 与 `settings-media-cost-reminder` 截图 | 隔离安装目录中没有媒体供应商插件，这两个对话框无可打开的供应商。 |
 | `overlay-quick-open` 显示无结果 | 命令面板的文件模式（`@` 前缀）目前不提供任何条目，见 `crates/ui/src/shell/command_palette.rs` 中 `visible_sections`。 |
 | 英文计数文案不分单复数，例如 `1 models`、`1 canvases` | `models.count`、`projects.card.canvases`、`assets.count.items` 只有一个英文形式，调用方不区分数量。 |
 | 960×700 下首页输入框占位文字被截断而非换行 | Kit `Textarea` 的占位文字单行绘制。 |
 | 960×700 下工作区画布只剩约 270 px | AI 侧栏保持固定宽度，窄窗沿用现有折叠和拖拽分栏行为。 |
-| 截图中首页问候语、相对时间和关于页数据目录随运行变化 | 分别取决于本地时间、项目打开时间和测试工具创建的临时目录。 |
+| 日志记录的事件文案显示为 `log event` | 日志层按隐私白名单保留事件名，未注册的 `message` 字段不落盘；截图使用工具预置记录，时间和类型稳定。 |
+| 没有 Agent 历史记录的浮层截图 | `AgentPanel::open_history_sheet` 仍是空实现，工具栏按钮没有对应浮层。 |
 | 保存冲突、覆盖、文档冲突、素材查看器、错误通知和关闭确认等浮层没有截图 | 需要注入失败或用户数据，截图工具不覆盖；参见 `crates/ui/README.md` 的 Overlays 一节。 |

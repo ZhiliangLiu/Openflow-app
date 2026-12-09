@@ -466,7 +466,7 @@ impl HomeView {
 
     fn render_header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette_label = t!("home.command_palette");
-        let greeting = greeting_key(chrono::Local::now().hour());
+        let greeting = greeting_key(crate::snapshot::snapshot_local_now().hour());
         let theme = cx.global::<AppTheme>();
         let size = theme.style.default_size;
         h_flex()
@@ -993,7 +993,7 @@ impl HomeView {
         let muted = app_theme.colors.text.muted;
         let radius = app_theme.style.radius.md;
         let size = app_theme.style.default_size;
-        let tip = t!(tip_key(chrono::Local::now().ordinal())).into_owned();
+        let tip = t!(tip_key(crate::snapshot::snapshot_local_now().ordinal())).into_owned();
         let dismiss = t!("home.tips.dismiss");
         v_flex()
             .gap_2()
