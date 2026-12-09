@@ -1,0 +1,43 @@
+_version: 2
+tasks.entry:
+  en: 'Tasks'
+  zh-CN: '任务'
+tasks.title:
+  en: 'Background tasks'
+  zh-CN: '后台任务'
+tasks.empty:
+  en: 'No background tasks'
+  zh-CN: '暂无后台任务'
+tasks.row.unnamed:
+  en: 'Background task'
+  zh-CN: '后台任务'
+tasks.state.queued:
+  en: 'Queued'
+  zh-CN: '排队中'
+tasks.state.running:
+  en: 'Running'
+  zh-CN: '运行中'
+tasks.state.succeeded:
+  en: 'Completed'
+  zh-CN: '已完成'
+tasks.state.failed:
+  en: 'Failed'
+  zh-CN: '失败'
+tasks.state.cancelled:
+  en: 'Cancelled'
+  zh-CN: '已取消'
+tasks.state.interrupted:
+  en: 'Interrupted'
+  zh-CN: '已中断'
+tasks.state.result_unknown:
+  en: 'Result needs review'
+  zh-CN: '结果待核对'
+tasks.state.unknown:
+  en: 'Unknown'
+  zh-CN: '未知'
+tasks.action.cancelling:
+  en: 'Cancelling…'
+  zh-CN: '正在取消…'
+tasks.progress.percent:
+  en: '%{percent}%'
+  zh-CN: '%{percent}%'
