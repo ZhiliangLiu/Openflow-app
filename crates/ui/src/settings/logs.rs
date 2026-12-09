@@ -275,11 +275,6 @@ impl TableDelegate for LogsDelegate {
     ) -> Stateful<Div> {
         let theme = cx.global::<AppTheme>();
         clickable(div().id(("log-row", row_ix)), true)
-            .when(!crate::snapshot::snapshot_row_hover_suppressed(), |row| {
-                row.hover(|style| {
-                    style.bg(theme.colors.surface.canvas.blend(theme.colors.state.hover))
-                })
-            })
             .active(|style| {
                 style.bg(theme
                     .colors

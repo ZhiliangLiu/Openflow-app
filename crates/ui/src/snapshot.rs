@@ -1,6 +1,6 @@
 use std::path::Path;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::SystemTime;
 
 use chrono::{DateTime, Local, TimeZone};
@@ -9,20 +9,11 @@ use crate::shell::root::{Route, SettingsSection};
 
 static SNAPSHOT_NOW: AtomicI64 = AtomicI64::new(i64::MIN);
 static SNAPSHOT_STORAGE_PATH: OnceLock<String> = OnceLock::new();
-static SNAPSHOT_ROW_HOVER_SUPPRESSED: AtomicBool = AtomicBool::new(false);
 
 pub fn snapshot_pin_clock() {
     if let Some(datetime) = Local.with_ymd_and_hms(2026, 1, 15, 10, 0, 0).single() {
         SNAPSHOT_NOW.store(datetime.timestamp(), Ordering::Relaxed);
     }
-}
-
-pub fn snapshot_suppress_row_hover() {
-    SNAPSHOT_ROW_HOVER_SUPPRESSED.store(true, Ordering::Relaxed);
-}
-
-pub(crate) fn snapshot_row_hover_suppressed() -> bool {
-    SNAPSHOT_ROW_HOVER_SUPPRESSED.load(Ordering::Relaxed)
 }
 
 pub fn snapshot_pin_storage_path(path: impl Into<String>) {

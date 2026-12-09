@@ -1105,7 +1105,6 @@ fn open_snapshot_window(
 fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
     ui::snapshot::snapshot_pin_clock();
     ui::snapshot::snapshot_pin_storage_path("/home/openflow/.local/share/openflow");
-    ui::snapshot::snapshot_suppress_row_hover();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
