@@ -86,6 +86,15 @@ menu.toggle_left_panel:
 menu.toggle_right_panel:
   en: 'Toggle right panel'
   zh-CN: '切换右侧面板'
+menu.toggle_sidebar:
+  en: 'Toggle sidebar'
+  zh-CN: '切换侧栏'
+menu.next_region:
+  en: 'Focus next region'
+  zh-CN: '聚焦下一区域'
+menu.previous_region:
+  en: 'Focus previous region'
+  zh-CN: '聚焦上一区域'
 menu.undo:
   en: 'Undo'
   zh-CN: '撤销'

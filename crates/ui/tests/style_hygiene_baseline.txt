@@ -77,15 +77,8 @@ src/settings/logs.rs icon_concept 3
 src/settings/logs.rs state_style 1
 src/settings/models.rs clickable 3
 src/settings/models.rs state_style 1
-src/shell/command_palette.rs clickable 1
-src/shell/command_palette.rs icon_concept 10
-src/shell/root.rs clickable 2
 src/shell/root.rs duration 1
 src/shell/root.rs file_picker 1
-src/shell/root.rs icon_concept 15
-src/shell/root.rs state_style 4
-src/shell/root.rs theme_read 6
-src/shell/root.rs type_size 1
 src/shell/single_instance.rs duration 5
 src/shell/single_instance.rs format 1
 src/snapshot.rs format 2

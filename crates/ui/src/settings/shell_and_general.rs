@@ -1,31 +1,40 @@
+use app::{SettingsPatch, UpdateStatus};
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{Switch, h_flex, v_flex};
+use gpui_kit::base::{
+    ReduceMotionPreference, Switch, h_flex, set_reduce_motion_preference, v_flex,
+};
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
-use gpui_kit::component::tag::Tag;
-use gpui_kit::component::{Icon, Selectable, WindowExt};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{Disableable, Icon, Selectable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
 use serde_json::Value;
-use theme::{AppTheme, TypographyRole};
+use theme::{
+    AppTheme, AppearanceMode, PaletteId, StyleTheme, ThemePreference, ThemeRegistry, TypographyRole,
+};
 
+use crate::design::dialog::AppDialogWindowExt;
+use crate::design::icons::{Concept, concept};
+use crate::design::status::StatusTone;
 use crate::design::{
-    action_button, confirm_footer, list_row, selection_switch, settings_card, settings_field,
-    settings_row, typography,
+    AppDialog, AppSidebar, ChoiceCard, ColorSwatch, DialogActions, DialogSize, DialogVariant,
+    EmptyState, EmptyStateVariant, Field, FormActions, InlineAlert, NavItem, NavSection,
+    PageScaffold, PageWidth, SectionHeader, SegmentedControl, SegmentedItem, SettingRow, Surface,
+    SurfaceVariant, ThemePreview, action_button, link_button, selection_switch, typography,
 };
-use crate::i18n::LocalePreference;
-use crate::settings::{
-    SETTINGS_COLUMN_MAX_WIDTH, caption, card_header, card_row, card_rows, form_actions,
-    page_header, segmented,
-};
-use crate::settings::{modal_title, styled_alert};
+use crate::format;
+use crate::i18n::{LocalePreference, LocalizedError, localize_error};
+use crate::layout::WindowClass;
+use crate::settings::{input_field, textarea_field};
 use crate::shell::root::{
-    Navigate, NavigateBack, Route, SettingsSection, brand_header, control_size,
+    Navigate, NavigateBack, SettingsSection, brand_header, control_size, reduce_motion_value,
+    stored_reduce_motion,
 };
 use crate::snapshot::SnapshotOverlay;
-use crate::state::{AppState, UiPreferences};
+use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 
 const MAX_PERSONALIZATION_CHARACTERS: usize = 20_000;
 
@@ -39,6 +48,41 @@ const ACCENT_PRESETS: [(u32, &str); 6] = [
 ];
 
 const SYSTEM_PROMPT_PLACEHOLDERS: [&str; 3] = ["{{tools}}", "{{guidelines}}", "{{environment}}"];
+
+const STYLE_CHOICES: [(StyleTheme, &str); 2] = [
+    (StyleTheme::Precision, "settings.appearance.precision"),
+    (StyleTheme::Tactile, "settings.appearance.tactile"),
+];
+
+const PALETTE_CHOICES: [(&str, &str); 3] = [
+    ("graphite", "settings.appearance.palette_graphite"),
+    ("paper", "settings.appearance.palette_paper"),
+    ("tide", "settings.appearance.palette_tide"),
+];
+
+const MODE_CHOICES: [(AppearanceMode, &str); 3] = [
+    (AppearanceMode::System, "settings.appearance.system"),
+    (AppearanceMode::Light, "settings.appearance.light"),
+    (AppearanceMode::Dark, "settings.appearance.dark"),
+];
+
+const REDUCE_MOTION_CHOICES: [(ReduceMotionPreference, &str); 3] = [
+    (
+        ReduceMotionPreference::System,
+        "settings.appearance.motion_system",
+    ),
+    (
+        ReduceMotionPreference::Reduce,
+        "settings.appearance.motion_on",
+    ),
+    (
+        ReduceMotionPreference::Allow,
+        "settings.appearance.motion_off",
+    ),
+];
+
+const REDUCE_MOTION_SETTING: [&str; 3] = ["settings", "ui", "reduce_motion"];
+const REPOSITORY_URL: &str = "https://github.com/OpenflowAI/Openflow";
 
 fn accent_value_hex(value: u32) -> String {
     format!("#{value:06x}")
@@ -88,29 +132,194 @@ fn system_prompt_valid(prompt: &str) -> bool {
             .all(|placeholder| prompt.contains(placeholder))
 }
 
-pub struct SettingsShell {
-    current_section: SettingsSection,
-    app_state: Entity<AppState>,
-    prefs: Entity<UiPreferences>,
-    personalization: Entity<TextareaState>,
-    memory: Entity<TextareaState>,
-    developer_prompt: Entity<TextareaState>,
-    accent_hex: Entity<InputState>,
-    accent_shown: String,
-    accent_invalid: bool,
-    scale_slider: Entity<SliderState>,
-    personalization_loaded: String,
-    memory_loaded: String,
-    developer_loaded: String,
-    memory_enabled: bool,
-    text_models: Entity<crate::settings::models::TextModelsPage>,
-    media_models: Entity<crate::settings::models::MediaModelsPage>,
-    connectors: Entity<crate::settings::connectors::ConnectorsPage>,
-    logs: Entity<crate::settings::logs::LogsDiagnosticsPage>,
-    personalization_revision: Option<app::PersonalizationRevision>,
-    memory_revision: Option<app::PersonalizationRevision>,
-    loaded_section: Option<SettingsSection>,
-    _subscriptions: Vec<Subscription>,
+fn style_slug(style: StyleTheme) -> &'static str {
+    match style {
+        StyleTheme::Tactile => "tactile",
+        _ => "precision",
+    }
+}
+
+fn style_candidate(current: &ThemePreference, style: StyleTheme) -> ThemePreference {
+    let mut candidate = current.clone();
+    candidate.style = style;
+    candidate
+}
+
+fn palette_candidate(current: &ThemePreference, palette: &str) -> ThemePreference {
+    let mut candidate = current.clone();
+    candidate.palette = PaletteId(palette.to_owned());
+    candidate.accent_override = None;
+    candidate
+}
+
+fn mode_candidate(current: &ThemePreference, mode: AppearanceMode) -> ThemePreference {
+    let mut candidate = current.clone();
+    candidate.appearance = mode;
+    candidate
+}
+
+fn motion_slug(preference: ReduceMotionPreference) -> &'static str {
+    match preference {
+        ReduceMotionPreference::Reduce => "on",
+        ReduceMotionPreference::Allow => "off",
+        ReduceMotionPreference::System => "system",
+    }
+}
+
+#[derive(Clone, Debug)]
+struct DocumentState {
+    loading: bool,
+    failed: bool,
+    saving: bool,
+    revision: Option<app::PersonalizationRevision>,
+    saved: String,
+    exists: bool,
+    generation: u64,
+    error: Option<LocalizedError>,
+}
+
+impl DocumentState {
+    fn loading() -> Self {
+        Self {
+            loading: true,
+            failed: false,
+            saving: false,
+            revision: None,
+            saved: String::new(),
+            exists: false,
+            generation: 0,
+            error: None,
+        }
+    }
+
+    fn ready(&self) -> bool {
+        self.revision.is_some() && !self.loading && !self.failed
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EditorTarget {
+    Instructions,
+    Memory,
+}
+
+impl EditorTarget {
+    fn document(self) -> app::PersonalizationDocument {
+        match self {
+            EditorTarget::Instructions => app::PersonalizationDocument::Agents,
+            EditorTarget::Memory => app::PersonalizationDocument::Memory,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UpdateControl {
+    Disabled,
+    Check,
+    Download,
+    Install,
+    Inert,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum UpdateOperation {
+    Check,
+    Download,
+    Install,
+}
+
+fn update_control(status: &UpdateStatus, busy: bool) -> UpdateControl {
+    if busy {
+        return UpdateControl::Inert;
+    }
+    match status {
+        UpdateStatus::Unavailable { .. } | UpdateStatus::PackageManager { .. } => {
+            UpdateControl::Disabled
+        }
+        UpdateStatus::Idle { .. } | UpdateStatus::UpToDate { .. } | UpdateStatus::Failed { .. } => {
+            UpdateControl::Check
+        }
+        UpdateStatus::Available { .. } => UpdateControl::Download,
+        UpdateStatus::Downloaded { .. } => UpdateControl::Install,
+        UpdateStatus::Checking { .. }
+        | UpdateStatus::Downloading { .. }
+        | UpdateStatus::Installing { .. } => UpdateControl::Inert,
+        _ => UpdateControl::Disabled,
+    }
+}
+
+fn downloading_summary_in(
+    version: &str,
+    received: &str,
+    total: Option<&str>,
+    locale: &str,
+) -> String {
+    match total {
+        Some(total) => t!(
+            "settings.about.downloading_known",
+            locale = locale,
+            version = version,
+            received = received,
+            total = total
+        )
+        .into_owned(),
+        None => t!(
+            "settings.about.downloading_unknown",
+            locale = locale,
+            version = version,
+            received = received
+        )
+        .into_owned(),
+    }
+}
+
+fn downloading_summary(version: &str, received: u64, total: Option<u64>) -> String {
+    let received = format::size(received);
+    let total = total.map(format::size);
+    downloading_summary_in(version, &received, total.as_deref(), &rust_i18n::locale())
+}
+
+fn update_summary(status: &UpdateStatus) -> String {
+    match status {
+        UpdateStatus::Unavailable { reason, .. } => {
+            crate::i18n::localize_code(reason, &serde_json::Map::new())
+        }
+        UpdateStatus::PackageManager { .. } => t!("update.deb_managed").into_owned(),
+        UpdateStatus::Idle { .. } => t!("update.idle").into_owned(),
+        UpdateStatus::Checking { .. } => t!("update.checking").into_owned(),
+        UpdateStatus::UpToDate { version, .. } => {
+            t!("update.up_to_date", version = version).into_owned()
+        }
+        UpdateStatus::Available { version, .. } => {
+            t!("update.available", version = version).into_owned()
+        }
+        UpdateStatus::Downloading {
+            version,
+            received,
+            total,
+            ..
+        } => downloading_summary(version, *received, *total),
+        UpdateStatus::Downloaded { version, .. } => {
+            t!("update.downloaded", version = version).into_owned()
+        }
+        UpdateStatus::Installing { version, .. } => {
+            t!("update.installing", version = version).into_owned()
+        }
+        UpdateStatus::Failed { error, .. } => localize_error(error).message,
+        _ => String::new(),
+    }
+}
+
+fn can_save_document(state: &DocumentState, dirty: bool, count: usize) -> bool {
+    state.ready() && !state.saving && dirty && count <= MAX_PERSONALIZATION_CHARACTERS
+}
+
+fn can_delete_memory(state: &DocumentState) -> bool {
+    state.ready() && !state.saving && state.exists
+}
+
+fn can_save_developer(valid: bool, dirty: bool, loaded: bool, busy: bool) -> bool {
+    valid && dirty && loaded && !busy
 }
 
 fn set_textarea_text(input: &Entity<TextareaState>, text: String, cx: &mut Context<SettingsShell>) {
@@ -125,41 +334,33 @@ fn set_textarea_text(input: &Entity<TextareaState>, text: String, cx: &mut Conte
     }
 }
 
-fn setting_row(
-    title: impl Into<SharedString>,
-    description: Option<String>,
-    control: impl IntoElement,
-    cx: &App,
-) -> Div {
-    let size = cx.global::<AppTheme>().style.default_size;
-    settings_row(cx)
-        .child(
-            settings_field(cx)
-                .flex_1()
-                .child(typography(div(), TypographyRole::Control, size, cx).child(title.into()))
-                .when_some(description, |row, description| {
-                    row.child(caption(description, cx))
-                }),
-        )
-        .child(
-            h_flex()
-                .flex_shrink_0()
-                .items_center()
-                .justify_end()
-                .child(control),
-        )
-}
-
-fn switch_option(
-    id: &'static str,
-    label: String,
-    checked: bool,
+fn set_textarea_placeholder(
+    input: &Entity<TextareaState>,
+    text: String,
     cx: &mut Context<SettingsShell>,
-) -> Switch {
-    selection_switch(id, label, control_size(cx), true, checked, cx)
+) {
+    let Some(window) = cx.active_window() else {
+        return;
+    };
+    let input = input.clone();
+    if let Err(error) = window.update(cx, |_, window, cx| {
+        input.update(cx, |input, cx| input.set_placeholder(text, window, cx));
+    }) {
+        logging::warn!(reason = ?error, "settings textarea window unavailable");
+    }
 }
 
-fn switch_change(
+fn switch_stroke(switch: Switch, checked: bool, cx: &App) -> Switch {
+    let theme = cx.global::<AppTheme>();
+    let border = if checked {
+        theme.colors.border.default.alpha(0.)
+    } else {
+        theme.border_strong()
+    };
+    switch.border(theme.style.border.width).border_color(border)
+}
+
+fn on_switch_change(
     switch: Switch,
     cx: &mut Context<SettingsShell>,
     handler: impl Fn(&mut SettingsShell, bool, &mut Context<SettingsShell>) + 'static,
@@ -170,6 +371,136 @@ fn switch_change(
             view.update(cx, |this, cx| handler(this, checked, cx));
         }
     })
+}
+
+fn surface_card(cx: &App) -> Surface {
+    let theme = cx.global::<AppTheme>();
+    Surface::new()
+        .variant(SurfaceVariant::Card)
+        .w_full()
+        .gap(theme.style.space.section_gap)
+}
+
+fn section_caption(text: impl Into<SharedString>, cx: &App) -> Div {
+    let theme = cx.global::<AppTheme>();
+    typography(
+        div().min_w_0().whitespace_normal(),
+        TypographyRole::Caption,
+        theme.style.default_size,
+        cx,
+    )
+    .text_color(theme.colors.text.secondary)
+    .child(text)
+}
+
+fn editor_status(count: usize, note: Option<(String, StatusTone)>, cx: &App) -> Div {
+    let theme = cx.global::<AppTheme>();
+    let size = theme.style.default_size;
+    let mut status = h_flex()
+        .flex_wrap()
+        .items_center()
+        .gap(theme.style.space.control_gap)
+        .child(
+            typography(div(), TypographyRole::Caption, size, cx)
+                .text_color(theme.colors.text.muted)
+                .child(t!(
+                    "settings.personalization.character_count",
+                    count = format::integer(count as i64),
+                    max = format::integer(MAX_PERSONALIZATION_CHARACTERS as i64)
+                )),
+        );
+    match note {
+        Some((text, tone)) => {
+            status = status.child(
+                typography(div(), TypographyRole::Caption, size, cx)
+                    .text_color(tone.color(theme))
+                    .child(text),
+            );
+        }
+        None => {
+            status = status.child(
+                typography(div(), TypographyRole::Caption, size, cx)
+                    .text_color(theme.colors.text.muted)
+                    .child(t!("settings.editor.clean")),
+            );
+        }
+    }
+    status
+}
+
+fn document_note(state: &DocumentState, dirty: bool, count: usize) -> Option<(String, StatusTone)> {
+    if state.loading {
+        Some((t!("settings.editor.loading").into_owned(), StatusTone::Info))
+    } else if state.failed {
+        Some((
+            t!("settings.editor.load_failed").into_owned(),
+            StatusTone::Danger,
+        ))
+    } else if state.saving {
+        Some((t!("settings.editor.saving").into_owned(), StatusTone::Info))
+    } else if count > MAX_PERSONALIZATION_CHARACTERS {
+        Some((
+            t!(
+                "settings.editor.limit",
+                max = format::integer(MAX_PERSONALIZATION_CHARACTERS as i64)
+            )
+            .into_owned(),
+            StatusTone::Danger,
+        ))
+    } else if dirty {
+        Some((
+            t!("settings.personalization.unsaved").into_owned(),
+            StatusTone::Warning,
+        ))
+    } else {
+        None
+    }
+}
+
+fn reveal_label_key() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "settings.about.reveal"
+    } else if cfg!(target_os = "windows") {
+        "settings.about.reveal_windows"
+    } else {
+        "settings.about.reveal_generic"
+    }
+}
+
+pub struct SettingsShell {
+    current_section: SettingsSection,
+    app_state: Entity<AppState>,
+    prefs: Entity<UiPreferences>,
+    personalization: Entity<TextareaState>,
+    memory: Entity<TextareaState>,
+    developer_prompt: Entity<TextareaState>,
+    accent_hex: Entity<InputState>,
+    accent_shown: String,
+    accent_invalid: bool,
+    scale_slider: Entity<SliderState>,
+    memory_enabled: bool,
+    text_models: Entity<crate::settings::models::TextModelsPage>,
+    media_models: Entity<crate::settings::models::MediaModelsPage>,
+    connectors: Entity<crate::settings::connectors::ConnectorsPage>,
+    logs: Entity<crate::settings::logs::LogsDiagnosticsPage>,
+    personalization_state: DocumentState,
+    memory_state: DocumentState,
+    memory_editing: bool,
+    memory_delete_error: Option<LocalizedError>,
+    developer_loaded: String,
+    developer_revision: Option<app::SettingsRevision>,
+    developer_loading: bool,
+    developer_saving: bool,
+    developer_generation: u64,
+    developer_error: Option<LocalizedError>,
+    reduce_motion: ReduceMotionPreference,
+    reduce_motion_touched: bool,
+    registry: ThemeRegistry,
+    update_busy: bool,
+    locale: LocalePreference,
+    sidebar_focus: FocusHandle,
+    page_focus: FocusHandle,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl SettingsShell {
@@ -188,7 +519,10 @@ impl SettingsShell {
             TextareaState::new(window, cx)
                 .placeholder(t!("settings.personalization.memory_empty").into_owned())
         });
-        let developer_prompt = cx.new(|cx| TextareaState::new(window, cx));
+        let developer_prompt = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder(t!("settings.developer.prompt_hint").into_owned())
+        });
         let accent_initial = prefs
             .read(cx)
             .theme_preference()
@@ -218,6 +552,10 @@ impl SettingsShell {
         let logs = cx.new(|cx| {
             crate::settings::logs::LogsDiagnosticsPage::new(app_state.clone(), window, cx)
         });
+        let sidebar_focus = cx.focus_handle();
+        let page_focus = cx.focus_handle();
+        let locale = prefs.read(cx).locale();
+        let registry = ThemeRegistry::with_builtins();
         let mut shell = Self {
             current_section: initial_section,
             app_state,
@@ -229,24 +567,57 @@ impl SettingsShell {
             accent_shown: accent_initial,
             accent_invalid: false,
             scale_slider,
-            personalization_loaded: String::new(),
-            memory_loaded: String::new(),
-            developer_loaded: String::new(),
             memory_enabled: true,
             text_models,
             media_models,
             connectors,
             logs,
-            personalization_revision: None,
-            memory_revision: None,
-            loaded_section: None,
+            personalization_state: DocumentState::loading(),
+            memory_state: DocumentState::loading(),
+            memory_editing: false,
+            memory_delete_error: None,
+            developer_loaded: String::new(),
+            developer_revision: None,
+            developer_loading: false,
+            developer_saving: false,
+            developer_generation: 0,
+            developer_error: None,
+            reduce_motion: ReduceMotionPreference::System,
+            reduce_motion_touched: false,
+            registry,
+            update_busy: false,
+            locale,
+            sidebar_focus,
+            page_focus,
             _subscriptions: Vec::new(),
         };
         let preferences = shell.prefs.clone();
         let accent_input = shell.accent_hex.clone();
         let scale_slider = shell.scale_slider.clone();
+        let personalization_input = shell.personalization.clone();
+        let memory_input = shell.memory.clone();
+        let developer_input = shell.developer_prompt.clone();
         shell._subscriptions = vec![
             cx.observe(&preferences, move |this, prefs, cx| {
+                let locale = prefs.read(cx).locale();
+                if locale != this.locale {
+                    this.locale = locale;
+                    set_textarea_placeholder(
+                        &personalization_input,
+                        t!("settings.personalization.agents_placeholder").into_owned(),
+                        cx,
+                    );
+                    set_textarea_placeholder(
+                        &memory_input,
+                        t!("settings.personalization.memory_empty").into_owned(),
+                        cx,
+                    );
+                    set_textarea_placeholder(
+                        &developer_input,
+                        t!("settings.developer.prompt_hint").into_owned(),
+                        cx,
+                    );
+                }
                 let scale = prefs.read(cx).font_scale();
                 let slider_scale = scale_from_slider(scale_slider.read(cx).value().start());
                 if slider_scale != scale
@@ -287,6 +658,7 @@ impl SettingsShell {
                     }
                     this.accent_shown = accent;
                 }
+                cx.notify();
             }),
             cx.subscribe(&shell.personalization, |_, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
@@ -342,9 +714,62 @@ impl SettingsShell {
                     cx.notify();
                 }
             }),
+            cx.subscribe(&shell.app_state, |_, _, event: &AppStateEvent, cx| {
+                if matches!(event, AppStateEvent::UpdateChanged) {
+                    cx.notify();
+                }
+            }),
         ];
+        shell.hydrate_reduce_motion(cx);
         shell.load_section(cx);
         shell
+    }
+
+    fn hydrate_reduce_motion(&self, cx: &mut Context<Self>) {
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.spawn(async move |this, cx| {
+            let settings = match handle.settings().await {
+                Ok(settings) => settings,
+                Err(error) => {
+                    logging::warn!(
+                        error.code = %error.code(),
+                        "reduce motion preference unavailable"
+                    );
+                    return;
+                }
+            };
+            let stored = settings
+                .value("settings")
+                .and_then(|value| value.get("ui"))
+                .and_then(|value| value.get("reduce_motion"))
+                .and_then(Value::as_str);
+            let stored = stored_reduce_motion(stored);
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |view, cx| {
+                    if view.reduce_motion_touched {
+                        return;
+                    }
+                    view.reduce_motion = stored;
+                    set_reduce_motion_preference(stored, cx);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn persist_reduce_motion(&self, preference: ReduceMotionPreference, cx: &mut Context<Self>) {
+        let path = REDUCE_MOTION_SETTING
+            .iter()
+            .map(|key| (*key).to_owned())
+            .collect();
+        self.prefs.update(cx, |prefs, cx| {
+            prefs.set_setting(
+                path,
+                Value::String(reduce_motion_value(preference).to_owned()),
+                cx,
+            );
+        });
     }
 
     pub fn select_section(&mut self, section: SettingsSection, cx: &mut Context<Self>) {
@@ -416,86 +841,19 @@ impl SettingsShell {
     }
 
     fn load_section(&mut self, cx: &mut Context<Self>) {
-        if self.loaded_section == Some(self.current_section) {
-            return;
-        }
-        self.loaded_section = Some(self.current_section);
-        let handle = self.app_state.read(cx).handle().clone();
         match self.current_section {
             SettingsSection::Personalization => {
-                let personalization = self.personalization.clone();
-                let memory = self.memory.clone();
-                cx.spawn(async move |this, cx| {
-                    let agents = handle
-                        .personalization_document(app::PersonalizationDocument::Agents)
-                        .await;
-                    let memory_document = handle
-                        .personalization_document(app::PersonalizationDocument::Memory)
-                        .await;
-                    let memory_enabled = match handle.settings().await {
-                        Ok(settings) => settings
-                            .value("settings")
-                            .and_then(|settings| settings.get("personalization"))
-                            .and_then(|personalization| personalization.get("memoryEnabled"))
-                            .and_then(Value::as_bool)
-                            .unwrap_or(true),
-                        Err(error) => {
-                            logging::warn!(
-                                reason = ?error,
-                                "settings personalization preferences unavailable"
-                            );
-                            true
-                        }
-                    };
-                    if let Some(this) = this.upgrade() {
-                        this.update(cx, |view, cx| {
-                            view.memory_enabled = memory_enabled;
-                            if let Ok(agents) = agents {
-                                view.personalization_revision = Some(agents.revision().clone());
-                                view.personalization_loaded = agents.content().to_owned();
-                                set_textarea_text(
-                                    &personalization,
-                                    agents.content().to_owned(),
-                                    cx,
-                                );
-                            }
-                            if let Ok(memory_document) = memory_document {
-                                view.memory_revision = Some(memory_document.revision().clone());
-                                view.memory_loaded = memory_document.content().to_owned();
-                                set_textarea_text(
-                                    &memory,
-                                    memory_document.content().to_owned(),
-                                    cx,
-                                );
-                            }
-                            cx.notify();
-                        });
-                    }
-                })
-                .detach();
+                self.load_memory_settings(cx);
+                if !self.document_dirty(EditorTarget::Instructions, cx)
+                    && !self.personalization_state.saving
+                {
+                    self.load_document(EditorTarget::Instructions, cx);
+                }
+                if !self.document_dirty(EditorTarget::Memory, cx) && !self.memory_state.saving {
+                    self.load_document(EditorTarget::Memory, cx);
+                }
             }
-            SettingsSection::Developer => {
-                self.prompt_developer_access(cx);
-                let prompt = self.developer_prompt.clone();
-                cx.spawn(async move |this, cx| {
-                    if let Ok(settings) = handle.settings().await {
-                        let value = settings
-                            .value("settings")
-                            .and_then(|settings| settings.get("agentSystemPrompt"))
-                            .and_then(Value::as_str)
-                            .unwrap_or_default()
-                            .to_owned();
-                        if let Some(this) = this.upgrade() {
-                            this.update(cx, |view, cx| {
-                                view.developer_loaded = value.clone();
-                                set_textarea_text(&prompt, value, cx);
-                                cx.notify();
-                            });
-                        }
-                    }
-                })
-                .detach();
-            }
+            SettingsSection::Developer => self.load_developer(cx),
             SettingsSection::Appearance
             | SettingsSection::General
             | SettingsSection::TextModels
@@ -507,47 +865,162 @@ impl SettingsShell {
         }
     }
 
-    fn save_personalization(
-        &mut self,
-        target: app::PersonalizationDocument,
-        cx: &mut Context<Self>,
-    ) {
-        let revision = match target {
-            app::PersonalizationDocument::Agents => self.personalization_revision.clone(),
-            app::PersonalizationDocument::Memory => self.memory_revision.clone(),
-            _ => None,
+    fn target_state(&mut self, target: EditorTarget) -> &mut DocumentState {
+        match target {
+            EditorTarget::Instructions => &mut self.personalization_state,
+            EditorTarget::Memory => &mut self.memory_state,
+        }
+    }
+
+    fn target_input(&self, target: EditorTarget) -> Entity<TextareaState> {
+        match target {
+            EditorTarget::Instructions => self.personalization.clone(),
+            EditorTarget::Memory => self.memory.clone(),
+        }
+    }
+
+    fn document_text(&self, target: EditorTarget, cx: &App) -> String {
+        match target {
+            EditorTarget::Instructions => self.personalization.read(cx).value().to_string(),
+            EditorTarget::Memory => self.memory.read(cx).value().to_string(),
+        }
+    }
+
+    fn document_dirty(&self, target: EditorTarget, cx: &App) -> bool {
+        let saved = match target {
+            EditorTarget::Instructions => &self.personalization_state.saved,
+            EditorTarget::Memory => &self.memory_state.saved,
         };
-        let Some(revision) = revision else {
+        self.document_text(target, cx) != *saved
+    }
+
+    fn load_document(&mut self, target: EditorTarget, cx: &mut Context<Self>) {
+        let state = self.target_state(target);
+        state.generation = state.generation.saturating_add(1);
+        let generation = state.generation;
+        state.loading = true;
+        state.failed = false;
+        state.error = None;
+        let handle = self.app_state.read(cx).handle().clone();
+        let input = self.target_input(target);
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = handle.personalization_document(target.document()).await;
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |view, cx| {
+                    if view.target_state(target).generation != generation {
+                        return;
+                    }
+                    match result {
+                        Ok(snapshot) => {
+                            let content = snapshot.content().to_owned();
+                            let revision = snapshot.revision().clone();
+                            let exists = snapshot.exists();
+                            {
+                                let state = view.target_state(target);
+                                state.loading = false;
+                                state.failed = false;
+                                state.saving = false;
+                                state.revision = Some(revision);
+                                state.saved = content.clone();
+                                state.exists = exists;
+                                state.error = None;
+                            }
+                            if target == EditorTarget::Memory {
+                                view.memory_editing = false;
+                                view.memory_delete_error = None;
+                            }
+                            set_textarea_text(&input, content, cx);
+                            cx.notify();
+                        }
+                        Err(error) => {
+                            logging::warn!(
+                                error.code = %error.code(),
+                                "settings personalization load failed"
+                            );
+                            let state = view.target_state(target);
+                            state.loading = false;
+                            state.failed = true;
+                            state.error = Some(localize_error(&error));
+                            cx.notify();
+                        }
+                    }
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn load_memory_settings(&self, cx: &mut Context<Self>) {
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.spawn(async move |this, cx| {
+            let memory_enabled = match handle.settings().await {
+                Ok(settings) => settings
+                    .value("settings")
+                    .and_then(|settings| settings.get("personalization"))
+                    .and_then(|personalization| personalization.get("memoryEnabled"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true),
+                Err(error) => {
+                    logging::warn!(
+                        error.code = %error.code(),
+                        "settings personalization preferences unavailable"
+                    );
+                    return;
+                }
+            };
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |view, cx| {
+                    view.memory_enabled = memory_enabled;
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn save_document(&mut self, target: EditorTarget, cx: &mut Context<Self>) {
+        let text = self.document_text(target, cx);
+        let count = text.chars().count();
+        let ready = {
+            let state = match target {
+                EditorTarget::Instructions => &self.personalization_state,
+                EditorTarget::Memory => &self.memory_state,
+            };
+            can_save_document(state, text != state.saved, count)
+        };
+        if !ready {
+            return;
+        }
+        let Some(revision) = (match target {
+            EditorTarget::Instructions => self.personalization_state.revision.clone(),
+            EditorTarget::Memory => self.memory_state.revision.clone(),
+        }) else {
             return;
         };
+        {
+            let state = self.target_state(target);
+            state.saving = true;
+            state.error = None;
+        }
         let handle = self.app_state.read(cx).handle().clone();
-        let text = match target {
-            app::PersonalizationDocument::Agents => {
-                self.personalization.read(cx).value().to_string()
-            }
-            app::PersonalizationDocument::Memory => self.memory.read(cx).value().to_string(),
-            _ => return,
-        };
+        cx.notify();
         cx.spawn(async move |this, cx| {
             match handle
-                .save_personalization_document(target, &revision, text)
+                .save_personalization_document(target.document(), &revision, text)
                 .await
             {
                 Ok(snapshot) => {
                     if let Some(this) = this.upgrade() {
                         this.update(cx, |view, cx| {
-                            match target {
-                                app::PersonalizationDocument::Agents => {
-                                    view.personalization_revision =
-                                        Some(snapshot.revision().clone());
-                                    view.personalization_loaded = snapshot.content().to_owned();
-                                }
-                                app::PersonalizationDocument::Memory => {
-                                    view.memory_revision = Some(snapshot.revision().clone());
-                                    view.memory_loaded = snapshot.content().to_owned();
-                                }
-                                _ => {}
-                            }
+                            let state = view.target_state(target);
+                            state.saving = false;
+                            state.failed = false;
+                            state.loading = false;
+                            state.revision = Some(snapshot.revision().clone());
+                            state.saved = snapshot.content().to_owned();
+                            state.exists = snapshot.exists();
+                            state.error = None;
                             cx.notify();
                         });
                     }
@@ -558,12 +1031,11 @@ impl SettingsShell {
                         "settings personalization save failed"
                     );
                     if let Some(this) = this.upgrade() {
-                        this.update(cx, |_, cx| {
-                            crate::state::ErrorCenter::report(
-                                "settings.personalization",
-                                error,
-                                cx,
-                            );
+                        this.update(cx, |view, cx| {
+                            let state = view.target_state(target);
+                            state.saving = false;
+                            state.error = Some(localize_error(&error));
+                            cx.notify();
                         });
                     }
                 }
@@ -572,391 +1044,372 @@ impl SettingsShell {
         .detach();
     }
 
-    fn prompt_developer_access(&mut self, cx: &mut Context<Self>) {
-        if self.prefs.read(cx).developer_unlocked() {
+    fn request_reload(
+        &mut self,
+        target: EditorTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let saving = match target {
+            EditorTarget::Instructions => self.personalization_state.saving,
+            EditorTarget::Memory => self.memory_state.saving,
+        };
+        if saving {
             return;
         }
-        let Some(window) = cx.active_window() else {
+        if !self.document_dirty(target, cx) {
+            self.load_document(target, cx);
             return;
-        };
+        }
         let view = cx.entity().downgrade();
-        let outcome = window.update(cx, |_, window, cx| {
-            window.open_alert_dialog(cx, move |alert, window, cx| {
-                let view = view.clone();
-                styled_alert(
-                    alert
-                        .title(modal_title(t!("settings.developer.gate_title"), cx))
-                        .description(t!("settings.developer.gate_body"))
-                        .confirm()
-                        .footer(confirm_footer(
-                            t!("settings.cancel"),
-                            t!("settings.developer.gate_confirm"),
-                            false,
-                            cx,
-                        ))
-                        .on_ok(move |_, _, cx| {
+        let body = match target {
+            EditorTarget::Instructions => t!("settings.personalization.reload_body").into_owned(),
+            EditorTarget::Memory => t!("settings.personalization.reload_memory_body").into_owned(),
+        };
+        window.open_app_dialog(cx, move |_, _| {
+            let view = view.clone();
+            AppDialog::new("personalization-reload")
+                .variant(DialogVariant::Confirm)
+                .size(DialogSize::Small)
+                .title(t!("settings.personalization.reload_title").into_owned())
+                .subtitle(body.clone())
+                .actions(
+                    DialogActions::new()
+                        .cancel(t!("settings.cancel").into_owned())
+                        .primary(t!("settings.personalization.reload_confirm").into_owned()),
+                )
+                .on_confirm(move |_, _, cx| {
+                    if let Some(view) = view.upgrade() {
+                        view.update(cx, |view, cx| view.load_document(target, cx));
+                    }
+                    true
+                })
+        });
+    }
+
+    fn confirm_delete_memory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.entity().downgrade();
+        let handle = self.app_state.read(cx).handle().clone();
+        window.open_app_dialog(cx, move |_, _| {
+            let view = view.clone();
+            let handle = handle.clone();
+            AppDialog::new("personalization-delete-memory")
+                .variant(DialogVariant::Destructive)
+                .size(DialogSize::Small)
+                .title(t!("settings.personalization.delete_memory_title").into_owned())
+                .subtitle(t!("settings.personalization.delete_memory_body").into_owned())
+                .actions(
+                    DialogActions::new()
+                        .cancel(t!("settings.cancel").into_owned())
+                        .primary(t!("settings.personalization.delete_memory_confirm").into_owned()),
+                )
+                .on_confirm(move |_, _, cx| {
+                    let Some(view) = view.upgrade() else {
+                        return true;
+                    };
+                    let started = view.update(cx, |view, cx| {
+                        if view.memory_state.saving {
+                            return false;
+                        }
+                        view.memory_state.saving = true;
+                        view.memory_delete_error = None;
+                        cx.notify();
+                        true
+                    });
+                    if !started {
+                        return true;
+                    }
+                    let handle = handle.clone();
+                    let view = view.clone();
+                    cx.spawn(async move |cx| match handle.delete_local_memory().await {
+                        Ok(()) => {
                             if let Some(view) = view.upgrade() {
                                 view.update(cx, |view, cx| {
-                                    view.prefs.update(cx, |prefs, cx| {
-                                        prefs.set_developer_unlocked(true, cx);
-                                    });
+                                    let state = &mut view.memory_state;
+                                    state.saving = false;
+                                    state.loading = false;
+                                    state.failed = false;
+                                    state.saved.clear();
+                                    state.exists = false;
+                                    state.revision = Some(app::PersonalizationRevision::missing());
+                                    state.error = None;
+                                    view.memory_editing = false;
+                                    view.memory_delete_error = None;
+                                    set_textarea_text(&view.memory, String::new(), cx);
                                     cx.notify();
                                 });
                             }
-                            true
-                        }),
-                    440.,
-                    window,
-                    cx,
-                )
-            });
+                        }
+                        Err(error) => {
+                            logging::warn!(
+                                error.code = %error.code(),
+                                "settings local memory delete failed"
+                            );
+                            if let Some(view) = view.upgrade() {
+                                view.update(cx, |view, cx| {
+                                    view.memory_state.saving = false;
+                                    view.memory_delete_error = Some(localize_error(&error));
+                                    cx.notify();
+                                });
+                            }
+                        }
+                    })
+                    .detach();
+                    true
+                })
         });
-        if let Err(error) = outcome {
-            logging::warn!(reason = ?error, "settings developer gate window unavailable");
+    }
+
+    fn load_developer(&mut self, cx: &mut Context<Self>) {
+        if !self.prefs.read(cx).developer_unlocked()
+            || self.developer_loading
+            || self.developer_saving
+        {
+            return;
         }
-    }
-
-    fn clear_memory(&mut self, cx: &mut Context<Self>) {
-        set_textarea_text(&self.memory, String::new(), cx);
-        self.memory_loaded.clear();
-        self.memory_revision = Some(app::PersonalizationRevision::missing());
-    }
-
-    fn check_update(&mut self, cx: &mut Context<Self>) {
+        let dirty = self.developer_dirty(cx);
+        if dirty && self.developer_revision.is_some() {
+            return;
+        }
+        self.developer_generation = self.developer_generation.saturating_add(1);
+        let generation = self.developer_generation;
+        self.developer_loading = true;
+        self.developer_error = None;
         let handle = self.app_state.read(cx).handle().clone();
-        cx.spawn(async move |_this, cx| {
-            let outcome = match handle.check_update() {
-                Ok(task) => task.result().await,
-                Err(error) => Err(error),
+        let input = self.developer_prompt.clone();
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let settings = match handle.settings().await {
+                Ok(settings) => settings,
+                Err(error) => {
+                    logging::warn!(
+                        error.code = %error.code(),
+                        "settings developer prompt unavailable"
+                    );
+                    if let Some(this) = this.upgrade() {
+                        this.update(cx, |view, cx| {
+                            if view.developer_generation != generation {
+                                return;
+                            }
+                            view.developer_loading = false;
+                            view.developer_error = Some(localize_error(&error));
+                            cx.notify();
+                        });
+                    }
+                    return;
+                }
             };
-            if let Err(error) = outcome {
-                logging::warn!(error.code = %error.code(), "settings update check failed");
-                cx.update(|cx| {
-                    crate::state::ErrorCenter::report("settings.about", error, cx);
+            let prompt = settings
+                .value("settings")
+                .and_then(|value| value.get("agentSystemPrompt"))
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned();
+            let revision = settings.revision().clone();
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |view, cx| {
+                    if view.developer_generation != generation {
+                        return;
+                    }
+                    view.developer_loading = false;
+                    view.developer_loaded = prompt.clone();
+                    view.developer_revision = Some(revision);
+                    view.developer_error = None;
+                    set_textarea_text(&input, prompt, cx);
+                    cx.notify();
                 });
             }
         })
         .detach();
     }
 
-    fn render_appearance(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let preference = self.prefs.read(cx).theme_preference().clone();
-        let scale = self.prefs.read(cx).font_scale();
-        let accent = preference.accent_override;
-        let mode = segmented(cx)
-            .child(
-                action_button("appearance-system", true, cx)
-                    .ghost()
-                    .compact()
-                    .label(t!("settings.appearance.system"))
-                    .selected(preference.appearance == theme::AppearanceMode::System)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let mut preference = this.prefs.read(cx).theme_preference().clone();
-                        preference.appearance = theme::AppearanceMode::System;
-                        this.prefs.update(cx, |prefs, cx| {
-                            prefs.set_theme_preference(preference, cx);
-                        });
-                        cx.notify();
-                    })),
-            )
-            .child(
-                action_button("appearance-light", true, cx)
-                    .ghost()
-                    .compact()
-                    .label(t!("settings.appearance.light"))
-                    .selected(preference.appearance == theme::AppearanceMode::Light)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let mut preference = this.prefs.read(cx).theme_preference().clone();
-                        preference.appearance = theme::AppearanceMode::Light;
-                        this.prefs.update(cx, |prefs, cx| {
-                            prefs.set_theme_preference(preference, cx);
-                        });
-                        cx.notify();
-                    })),
-            )
-            .child(
-                action_button("appearance-dark", true, cx)
-                    .ghost()
-                    .compact()
-                    .label(t!("settings.appearance.dark"))
-                    .selected(preference.appearance == theme::AppearanceMode::Dark)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        let mut preference = this.prefs.read(cx).theme_preference().clone();
-                        preference.appearance = theme::AppearanceMode::Dark;
-                        this.prefs.update(cx, |prefs, cx| {
-                            prefs.set_theme_preference(preference, cx);
-                        });
-                        cx.notify();
-                    })),
-            );
-        let styles = segmented(cx)
-            .child(
-                action_button("appearance-style-precision", true, cx)
-                    .ghost()
-                    .compact()
-                    .label(t!("settings.appearance.precision"))
-                    .selected(preference.style == theme::StyleTheme::Precision)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.prefs.update(cx, |prefs, cx| {
-                            prefs.set_theme_style(theme::StyleTheme::Precision, cx);
-                        });
-                        cx.notify();
-                    })),
-            )
-            .child(
-                action_button("appearance-style-tactile", true, cx)
-                    .ghost()
-                    .compact()
-                    .label(t!("settings.appearance.tactile"))
-                    .selected(preference.style == theme::StyleTheme::Tactile)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.prefs.update(cx, |prefs, cx| {
-                            prefs.set_theme_style(theme::StyleTheme::Tactile, cx);
-                        });
-                        cx.notify();
-                    })),
-            );
-        let palettes = segmented(cx)
-            .child(
-                action_button("appearance-palette-graphite", true, cx)
-                    .ghost()
-                    .compact()
-                    .label(t!("settings.appearance.palette_graphite"))
-                    .selected(preference.palette.0 == "graphite")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.prefs.update(cx, |prefs, cx| {
-                            prefs.set_theme_palette("graphite", cx);
-                        });
-                        cx.notify();
-                    })),
-            )
-            .child(
-                action_button("appearance-palette-paper", true, cx)
-                    .ghost()
-                    .compact()
-                    .label(t!("settings.appearance.palette_paper"))
-                    .selected(preference.palette.0 == "paper")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.prefs.update(cx, |prefs, cx| {
-                            prefs.set_theme_palette("paper", cx);
-                        });
-                        cx.notify();
-                    })),
-            )
-            .child(
-                action_button("appearance-palette-tide", true, cx)
-                    .ghost()
-                    .compact()
-                    .label(t!("settings.appearance.palette_tide"))
-                    .selected(preference.palette.0 == "tide")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.prefs.update(cx, |prefs, cx| {
-                            prefs.set_theme_palette("tide", cx);
-                        });
-                        cx.notify();
-                    })),
-            );
-        let scale_control = h_flex()
-            .gap_2()
-            .items_center()
-            .child(
-                Slider::new(&self.scale_slider)
-                    .w(rems(12.))
-                    .accessibility_label(t!("settings.appearance.scale").into_owned()),
-            )
-            .child(
-                div()
-                    .w(rems(4.))
-                    .h(cx.global::<AppTheme>().style.space.control_height)
-                    .px_2()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .rounded(cx.global::<AppTheme>().style.radius.md)
-                    .border(cx.global::<AppTheme>().style.border.width)
-                    .border_color(cx.global::<AppTheme>().colors.border.default)
-                    .bg(cx.global::<AppTheme>().colors.surface.sunken)
-                    .child(
-                        typography(
-                            div(),
-                            TypographyRole::Control,
-                            cx.global::<AppTheme>().style.default_size,
-                            cx,
-                        )
-                        .child(format!("{scale}%")),
-                    ),
-            );
-        let mut accent_presets = h_flex().gap_1().flex_wrap();
-        for (value, key) in ACCENT_PRESETS {
-            let preset_hex = accent_value_hex(value);
-            let selected = accent.map(accent_hex_of).as_deref() == Some(preset_hex.as_str());
-            let click_hex = preset_hex.clone();
-            accent_presets = accent_presets.child(
-                action_button(format!("appearance-accent-{value:06x}"), true, cx)
-                    .ghost()
-                    .compact()
-                    .child(
-                        div()
-                            .size(rems(0.75))
-                            .rounded_full()
-                            .bg(accent_value_color(value)),
-                    )
-                    .label(t!(key))
-                    .accessibility_label(t!(key).into_owned())
-                    .when(selected, |button| button.selected(true))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.accent_invalid = false;
-                        this.prefs.update(cx, |prefs, cx| {
-                            prefs.set_primary_color(Some(click_hex.clone()), cx);
-                        });
-                        cx.notify();
-                    })),
-            );
+    fn developer_dirty(&self, cx: &App) -> bool {
+        self.developer_prompt.read(cx).value().to_string() != self.developer_loaded
+    }
+
+    fn save_developer(&mut self, cx: &mut Context<Self>) {
+        let text = self.developer_prompt.read(cx).value().to_string();
+        let valid = system_prompt_valid(&text);
+        let dirty = text != self.developer_loaded;
+        let loaded = self.developer_revision.is_some();
+        let busy = self.developer_loading || self.developer_saving;
+        if !can_save_developer(valid, dirty, loaded, busy) {
+            return;
         }
-        let accent_input = v_flex()
-            .gap_1()
-            .items_start()
-            .child(
-                crate::settings::input_field(
-                    &self.accent_hex,
-                    true,
-                    self.accent_invalid,
-                    window,
-                    cx,
+        let Some(expected) = self.developer_revision.clone() else {
+            return;
+        };
+        let edited_from = self.developer_loaded.clone();
+        let handle = self.app_state.read(cx).handle().clone();
+        self.developer_saving = true;
+        self.developer_error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let patch = || {
+                SettingsPatch::default().with_path(
+                    vec!["settings".to_owned(), "agentSystemPrompt".to_owned()],
+                    Value::String(text.clone()),
                 )
-                .w(rems(9.))
-                .aria_label(t!("settings.appearance.accent_custom").into_owned()),
-            )
-            .when(self.accent_invalid, |this| {
-                this.child(
-                    caption(t!("settings.appearance.accent_invalid"), cx)
-                        .text_color(cx.global::<AppTheme>().colors.status.danger),
-                )
-            });
-        let startup = switch_change(
-            switch_option(
-                "appearance-startup",
-                t!("settings.appearance.startup_anim").into_owned(),
-                self.prefs.read(cx).startup_animation(),
-                cx,
-            ),
-            cx,
-            |this, enabled, cx| {
-                this.prefs.update(cx, |prefs, cx| {
-                    prefs.set_startup_animation(enabled, cx);
-                });
-                cx.notify();
-            },
-        );
-        settings_card(cx)
-            .child(
-                card_rows()
-                    .child(card_row(
-                        setting_row(t!("settings.appearance.mode"), None, mode, cx),
-                        false,
-                        cx,
-                    ))
-                    .child(card_row(
-                        setting_row(t!("settings.appearance.style"), None, styles, cx),
-                        false,
-                        cx,
-                    ))
-                    .child(card_row(
-                        setting_row(t!("settings.appearance.palette"), None, palettes, cx),
-                        false,
-                        cx,
-                    ))
-                    .child(card_row(
-                        setting_row(t!("settings.appearance.scale"), None, scale_control, cx),
-                        false,
-                        cx,
-                    ))
-                    .child(card_row(
-                        setting_row(t!("settings.appearance.accent"), None, accent_presets, cx),
-                        false,
-                        cx,
-                    ))
-                    .child(card_row(
-                        setting_row(
-                            t!("settings.appearance.accent_custom"),
-                            None,
-                            accent_input,
-                            cx,
-                        ),
-                        false,
-                        cx,
-                    ))
-                    .child(card_row(
-                        setting_row(t!("settings.appearance.startup_anim"), None, startup, cx),
-                        true,
-                        cx,
-                    )),
-            )
-            .child(
-                form_actions(cx).child(
-                    action_button("appearance-reset", true, cx)
-                        .outline()
-                        .label(t!("settings.appearance.reset"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.prefs.update(cx, |prefs, cx| {
-                                let mut preference = theme::ThemePreference::default();
-                                preference.style = theme::StyleTheme::Precision;
-                                prefs.set_theme_preference(preference, cx);
-                                prefs.set_font_scale(100, cx);
-                                prefs.set_primary_color(None, cx);
-                            });
-                            this.accent_invalid = false;
+            };
+            let outcome = match handle.update_settings(expected, patch()).await {
+                Ok(settings) => Ok(settings),
+                Err(error) if error.code().as_str() == "app.conflict" => {
+                    match handle.settings().await {
+                        Ok(fresh) => {
+                            let saved = fresh
+                                .value("settings")
+                                .and_then(|value| value.get("agentSystemPrompt"))
+                                .and_then(Value::as_str)
+                                .unwrap_or_default()
+                                .to_owned();
+                            if saved == edited_from {
+                                handle
+                                    .update_settings(fresh.revision().clone(), patch())
+                                    .await
+                            } else {
+                                Err(error)
+                            }
+                        }
+                        Err(fetch_error) => Err(fetch_error),
+                    }
+                }
+                Err(error) => Err(error),
+            };
+            match outcome {
+                Ok(settings) => {
+                    let revision = settings.revision().clone();
+                    if let Some(this) = this.upgrade() {
+                        this.update(cx, |view, cx| {
+                            view.developer_saving = false;
+                            view.developer_loaded = text;
+                            view.developer_revision = Some(revision);
+                            view.developer_error = None;
                             cx.notify();
-                        })),
-                ),
-            )
-            .into_any_element()
+                        });
+                    }
+                }
+                Err(error) => {
+                    logging::warn!(
+                        error.code = %error.code(),
+                        "settings developer prompt save failed"
+                    );
+                    if let Some(this) = this.upgrade() {
+                        this.update(cx, |view, cx| {
+                            view.developer_saving = false;
+                            view.developer_error = Some(localize_error(&error));
+                            cx.notify();
+                        });
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn start_update(&mut self, operation: UpdateOperation, cx: &mut Context<Self>) {
+        if self.update_busy {
+            return;
+        }
+        self.update_busy = true;
+        cx.notify();
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.spawn(async move |this, cx| {
+            let task = match operation {
+                UpdateOperation::Check => handle.check_update(),
+                UpdateOperation::Download => handle.download_update(),
+                UpdateOperation::Install => handle.install_update(),
+            };
+            let error = match task {
+                Ok(task) => match task.result().await {
+                    Ok(_) => None,
+                    Err(error) => Some(error),
+                },
+                Err(error) => Some(error),
+            };
+            if let Some(this) = this.upgrade() {
+                this.update(cx, |view, cx| {
+                    view.update_busy = false;
+                    if let Some(error) = error {
+                        logging::warn!(
+                            error.code = %error.code(),
+                            "settings update action failed"
+                        );
+                        ErrorCenter::report("settings.about", error, cx);
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    fn set_accent_input(&mut self, value: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.accent_shown = value.clone();
+        self.accent_hex.update(cx, |input, cx| {
+            input.set_value(value, window, cx);
+        });
     }
 
     fn render_general(&self, cx: &mut Context<Self>) -> AnyElement {
-        let languages = segmented(cx)
-            .child(
-                action_button("general-language-system", true, cx)
-                    .ghost()
-                    .compact()
-                    .label(t!("settings.general.language_system"))
-                    .selected(self.prefs.read(cx).locale() == LocalePreference::System)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.prefs.update(cx, |prefs, cx| {
-                            prefs.set_locale(LocalePreference::System, cx)
-                        });
-                        cx.notify();
-                    })),
+        let locale = self.prefs.read(cx).locale();
+        let language = SegmentedControl::new("general-language", locale)
+            .item(
+                SegmentedItem::text(
+                    LocalePreference::System,
+                    t!("settings.general.language_system"),
+                )
+                .id("general-language-system"),
             )
-            .child(
-                action_button("general-language-en", true, cx)
-                    .ghost()
-                    .compact()
-                    .label(t!("settings.general.language_en"))
-                    .selected(self.prefs.read(cx).locale() == LocalePreference::En)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.prefs
-                            .update(cx, |prefs, cx| prefs.set_locale(LocalePreference::En, cx));
-                        cx.notify();
-                    })),
+            .item(
+                SegmentedItem::text(LocalePreference::En, t!("settings.general.language_en"))
+                    .id("general-language-en"),
             )
-            .child(
-                action_button("general-language-zh-cn", true, cx)
-                    .ghost()
-                    .compact()
-                    .label(t!("settings.general.language_zh_cn"))
-                    .selected(self.prefs.read(cx).locale() == LocalePreference::ZhCn)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.prefs
-                            .update(cx, |prefs, cx| prefs.set_locale(LocalePreference::ZhCn, cx));
-                        cx.notify();
-                    })),
-            );
-        let notifications = switch_change(
-            switch_option(
-                "general-notifications",
-                t!("settings.general.notifications").into_owned(),
-                self.prefs.read(cx).notifications_enabled(),
+            .item(
+                SegmentedItem::text(
+                    LocalePreference::ZhCn,
+                    t!("settings.general.language_zh_cn"),
+                )
+                .id("general-language-zh-cn"),
+            )
+            .on_change(cx.listener(|this, value: &LocalePreference, _, cx| {
+                this.prefs
+                    .update(cx, |prefs, cx| prefs.set_locale(*value, cx));
+                cx.notify();
+            }));
+        let appearance = self.prefs.read(cx).theme_preference().appearance;
+        let appearance_control = SegmentedControl::new("general-appearance", appearance)
+            .item(
+                SegmentedItem::text(AppearanceMode::System, t!("settings.appearance.system"))
+                    .id("general-appearance-system"),
+            )
+            .item(
+                SegmentedItem::text(AppearanceMode::Light, t!("settings.appearance.light"))
+                    .id("general-appearance-light"),
+            )
+            .item(
+                SegmentedItem::text(AppearanceMode::Dark, t!("settings.appearance.dark"))
+                    .id("general-appearance-dark"),
+            )
+            .on_change(cx.listener(|this, mode: &AppearanceMode, _, cx| {
+                this.prefs.update(cx, |prefs, cx| {
+                    let mut preference = prefs.theme_preference().clone();
+                    preference.appearance = *mode;
+                    prefs.set_theme_preference(preference, cx);
+                });
+                cx.notify();
+            }));
+        let notifications_enabled = self.prefs.read(cx).notifications_enabled();
+        let notifications = on_switch_change(
+            switch_stroke(
+                selection_switch(
+                    "general-notifications",
+                    t!("settings.general.notifications").into_owned(),
+                    control_size(cx),
+                    true,
+                    notifications_enabled,
+                    cx,
+                ),
+                notifications_enabled,
                 cx,
             ),
             cx,
@@ -967,11 +1420,18 @@ impl SettingsShell {
                 cx.notify();
             },
         );
-        let asset_folders = switch_change(
-            switch_option(
-                "general-assets-expanded",
-                t!("settings.general.asset_folders").into_owned(),
-                self.prefs.read(cx).asset_folders_expanded(),
+        let asset_folders_expanded = self.prefs.read(cx).asset_folders_expanded();
+        let asset_folders = on_switch_change(
+            switch_stroke(
+                selection_switch(
+                    "general-assets-expanded",
+                    t!("settings.general.asset_folders").into_owned(),
+                    control_size(cx),
+                    true,
+                    asset_folders_expanded,
+                    cx,
+                ),
+                asset_folders_expanded,
                 cx,
             ),
             cx,
@@ -982,11 +1442,18 @@ impl SettingsShell {
                 cx.notify();
             },
         );
-        let edge_animation = switch_change(
-            switch_option(
-                "general-edge-animation",
-                t!("settings.general.edge_animation").into_owned(),
-                self.prefs.read(cx).edge_animation_enabled(),
+        let edge_animation_enabled = self.prefs.read(cx).edge_animation_enabled();
+        let edge_animation = on_switch_change(
+            switch_stroke(
+                selection_switch(
+                    "general-edge-animation",
+                    t!("settings.general.edge_animation").into_owned(),
+                    control_size(cx),
+                    true,
+                    edge_animation_enabled,
+                    cx,
+                ),
+                edge_animation_enabled,
                 cx,
             ),
             cx,
@@ -997,670 +1464,844 @@ impl SettingsShell {
                 cx.notify();
             },
         );
-        let edge_modes = segmented(cx)
+        let edge_mode = match self.prefs.read(cx).edge_color_mode() {
+            "none" => "none",
+            "custom" => "custom",
+            _ => "theme",
+        };
+        let edge_control = SegmentedControl::new("general-edge-color", edge_mode)
+            .item(
+                SegmentedItem::text("none", t!("settings.general.edge_none"))
+                    .id("general-edge-none"),
+            )
+            .item(
+                SegmentedItem::text("theme", t!("settings.general.edge_theme"))
+                    .id("general-edge-theme"),
+            )
+            .item(
+                SegmentedItem::text("custom", t!("settings.general.edge_custom"))
+                    .id("general-edge-custom"),
+            )
+            .on_change(cx.listener(|this, mode: &&'static str, _, cx| {
+                this.prefs.update(cx, |prefs, cx| {
+                    prefs.set_edge_color_mode(mode, cx);
+                });
+                cx.notify();
+            }));
+        let rows = v_flex()
+            .w_full()
+            .min_w_0()
             .child(
-                action_button("general-edge-none", true, cx)
-                    .ghost()
-                    .compact()
-                    .label(t!("settings.general.edge_none"))
-                    .selected(self.prefs.read(cx).edge_color_mode() == "none")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.prefs
-                            .update(cx, |prefs, cx| prefs.set_edge_color_mode("none", cx));
-                        cx.notify();
-                    })),
+                SettingRow::new(t!("settings.general.language"))
+                    .description(t!("settings.general.language_description"))
+                    .control(language),
             )
             .child(
-                action_button("general-edge-theme", true, cx)
-                    .ghost()
-                    .compact()
-                    .label(t!("settings.general.edge_theme"))
-                    .selected(self.prefs.read(cx).edge_color_mode() == "theme")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.prefs
-                            .update(cx, |prefs, cx| prefs.set_edge_color_mode("theme", cx));
-                        cx.notify();
-                    })),
+                SettingRow::new(t!("settings.section.appearance"))
+                    .description(t!("settings.general.appearance_description"))
+                    .control(appearance_control),
             )
             .child(
-                action_button("general-edge-custom", true, cx)
-                    .ghost()
-                    .compact()
-                    .label(t!("settings.general.edge_custom"))
-                    .selected(self.prefs.read(cx).edge_color_mode() == "custom")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.prefs
-                            .update(cx, |prefs, cx| prefs.set_edge_color_mode("custom", cx));
+                SettingRow::new(t!("settings.general.notifications"))
+                    .description(t!("settings.general.notifications_description"))
+                    .control(notifications),
+            )
+            .child(
+                SettingRow::new(t!("settings.general.asset_folders"))
+                    .description(t!("settings.general.asset_folders_description"))
+                    .control(asset_folders),
+            )
+            .child(
+                SettingRow::new(t!("settings.general.edge_animation"))
+                    .description(t!("settings.general.edge_animation_description"))
+                    .control(edge_animation),
+            )
+            .child(
+                SettingRow::new(t!("settings.general.edge_color"))
+                    .description(t!("settings.general.edge_color_description"))
+                    .control(edge_control),
+            );
+        surface_card(cx)
+            .child(SectionHeader::new(t!("settings.general.preferences")))
+            .child(rows)
+            .into_any_element()
+    }
+
+    fn render_appearance(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let preference = self.prefs.read(cx).theme_preference().clone();
+        let system_mode = self.prefs.read(cx).system_mode();
+        let scale = self.prefs.read(cx).font_scale();
+        let normalized_accent = preference.accent_override.map(accent_hex_of);
+        let effective_accent = theme.colors.accent.default;
+        let mut styles = h_flex()
+            .flex_wrap()
+            .items_start()
+            .gap(theme.style.space.control_gap);
+        for (style, key) in STYLE_CHOICES {
+            let candidate = style_candidate(&preference, style);
+            let resolved = self.registry.resolve(&candidate, system_mode);
+            styles = styles.child(
+                ChoiceCard::new(format!("appearance-style-{}", style_slug(style)), t!(key))
+                    .preview(ThemePreview::new(&resolved))
+                    .selected(preference.style == style)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.prefs.update(cx, |prefs, cx| {
+                            prefs.set_theme_style(style, cx);
+                        });
                         cx.notify();
                     })),
             );
-        settings_card(cx)
+        }
+        let mut palettes = h_flex()
+            .flex_wrap()
+            .items_start()
+            .gap(theme.style.space.control_gap);
+        for (palette, key) in PALETTE_CHOICES {
+            let candidate = palette_candidate(&preference, palette);
+            let resolved = self.registry.resolve(&candidate, system_mode);
+            palettes = palettes.child(
+                ChoiceCard::new(format!("appearance-palette-{palette}"), t!(key))
+                    .preview(ThemePreview::new(&resolved))
+                    .selected(preference.palette.0 == palette)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.prefs.update(cx, |prefs, cx| {
+                            prefs.set_theme_palette(palette, cx);
+                        });
+                        cx.notify();
+                    })),
+            );
+        }
+        let mut modes = h_flex()
+            .flex_wrap()
+            .items_start()
+            .gap(theme.style.space.control_gap);
+        for (mode, key) in MODE_CHOICES {
+            let candidate = mode_candidate(&preference, mode);
+            let resolved = self.registry.resolve(&candidate, system_mode);
+            modes = modes.child(
+                ChoiceCard::new(
+                    format!(
+                        "appearance-mode-{}",
+                        match mode {
+                            AppearanceMode::System => "system",
+                            AppearanceMode::Light => "light",
+                            AppearanceMode::Dark => "dark",
+                        }
+                    ),
+                    t!(key),
+                )
+                .preview(ThemePreview::new(&resolved))
+                .selected(preference.appearance == mode)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.prefs.update(cx, |prefs, cx| {
+                        let mut next = prefs.theme_preference().clone();
+                        next.appearance = mode;
+                        prefs.set_theme_preference(next, cx);
+                    });
+                    cx.notify();
+                })),
+            );
+        }
+        let scale_control = h_flex()
+            .gap(theme.style.space.control_gap)
+            .items_center()
             .child(
-                card_rows()
-                    .child(card_row(
-                        setting_row(t!("settings.general.language"), None, languages, cx),
-                        false,
-                        cx,
-                    ))
-                    .child(card_row(
-                        setting_row(
-                            t!("settings.general.notifications"),
-                            None,
-                            notifications,
-                            cx,
-                        ),
-                        false,
-                        cx,
-                    ))
-                    .child(card_row(
-                        setting_row(
-                            t!("settings.general.asset_folders"),
-                            None,
-                            asset_folders,
-                            cx,
-                        ),
-                        false,
-                        cx,
-                    ))
-                    .child(card_row(
-                        setting_row(
-                            t!("settings.general.edge_animation"),
-                            None,
-                            edge_animation,
-                            cx,
-                        ),
-                        false,
-                        cx,
-                    ))
-                    .child(card_row(
-                        setting_row(t!("settings.general.edge_color"), None, edge_modes, cx),
-                        true,
-                        cx,
-                    )),
+                Slider::new(&self.scale_slider)
+                    .horizontal()
+                    .w(rems(12.))
+                    .accessibility_label(t!("settings.appearance.scale").into_owned()),
             )
+            .child(
+                div()
+                    .w(rems(4.))
+                    .h(theme.style.space.control_height)
+                    .px(theme.style.space.control_padding_x)
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .rounded(theme.style.radius.md)
+                    .border(theme.style.border.width)
+                    .border_color(theme.colors.border.default)
+                    .bg(theme.colors.surface.sunken)
+                    .child(
+                        typography(div(), TypographyRole::Control, theme.style.default_size, cx)
+                            .child(format::percentage(u32::from(scale))),
+                    ),
+            );
+        let mut accent_group = h_flex()
+            .flex_wrap()
+            .items_center()
+            .gap(theme.style.space.control_gap);
+        for (value, key) in ACCENT_PRESETS {
+            let preset_hex = accent_value_hex(value);
+            let selected = normalized_accent.as_deref() == Some(preset_hex.as_str());
+            let label = t!(key).into_owned();
+            let click_hex = preset_hex.clone();
+            let swatch = ColorSwatch::new(
+                format!("appearance-accent-{value:06x}"),
+                accent_value_color(value),
+                label.clone(),
+            )
+            .selected(selected)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.accent_invalid = false;
+                this.prefs.update(cx, |prefs, cx| {
+                    prefs.set_primary_color(Some(click_hex.clone()), cx);
+                });
+                this.set_accent_input(click_hex.clone(), window, cx);
+                cx.notify();
+            }));
+            accent_group = accent_group.child(
+                div()
+                    .id(format!("appearance-accent-wrap-{value:06x}"))
+                    .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+                    .child(swatch),
+            );
+        }
+        let custom_swatch = ColorSwatch::new(
+            "appearance-custom-swatch",
+            effective_accent,
+            t!("settings.appearance.accent_custom"),
+        )
+        .disabled(true);
+        accent_group = accent_group.child(
+            h_flex()
+                .items_center()
+                .gap(theme.style.space.control_gap)
+                .child(custom_swatch)
+                .child(
+                    input_field(&self.accent_hex, true, self.accent_invalid, window, cx)
+                        .w(rems(9.))
+                        .aria_label(t!("settings.appearance.accent_custom").into_owned()),
+                ),
+        );
+        let accent_error = self
+            .accent_invalid
+            .then(|| SharedString::from(t!("settings.appearance.accent_invalid").into_owned()));
+        let accent_field = Field::new(t!("settings.appearance.accent"))
+            .error(accent_error)
+            .child(accent_group);
+        let reduce_motion = {
+            let mut control = SegmentedControl::new("appearance-reduce-motion", self.reduce_motion);
+            for (value, key) in REDUCE_MOTION_CHOICES {
+                control = control.item(
+                    SegmentedItem::text(value, t!(key))
+                        .id(format!("appearance-motion-{}", motion_slug(value))),
+                );
+            }
+            control.on_change(
+                cx.listener(|this, preference: &ReduceMotionPreference, _, cx| {
+                    this.reduce_motion = *preference;
+                    this.reduce_motion_touched = true;
+                    set_reduce_motion_preference(*preference, cx);
+                    this.persist_reduce_motion(*preference, cx);
+                    cx.notify();
+                }),
+            )
+        };
+        let startup_enabled = self.prefs.read(cx).startup_animation();
+        let startup = on_switch_change(
+            switch_stroke(
+                selection_switch(
+                    "appearance-startup",
+                    t!("settings.appearance.startup_anim").into_owned(),
+                    control_size(cx),
+                    true,
+                    startup_enabled,
+                    cx,
+                ),
+                startup_enabled,
+                cx,
+            ),
+            cx,
+            |this, enabled, cx| {
+                this.prefs.update(cx, |prefs, cx| {
+                    prefs.set_startup_animation(enabled, cx);
+                });
+                cx.notify();
+            },
+        );
+        let divider = div()
+            .w_full()
+            .h(theme.style.border.divider_width)
+            .bg(theme.border_hairline());
+        let reset = action_button("appearance-reset", true, cx)
+            .outline()
+            .label(t!("settings.appearance.reset"))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.prefs.update(cx, |prefs, cx| {
+                    prefs.set_primary_color(None, cx);
+                    let mut preference = ThemePreference::default();
+                    preference.style = StyleTheme::Precision;
+                    preference.palette = PaletteId::default();
+                    preference.appearance = AppearanceMode::System;
+                    prefs.set_theme_preference(preference, cx);
+                    if prefs.font_scale() != 100 {
+                        prefs.set_font_scale(100, cx);
+                    }
+                });
+                this.reduce_motion = ReduceMotionPreference::System;
+                this.reduce_motion_touched = true;
+                set_reduce_motion_preference(ReduceMotionPreference::System, cx);
+                this.persist_reduce_motion(ReduceMotionPreference::System, cx);
+                this.accent_invalid = false;
+                this.set_accent_input(String::new(), window, cx);
+                cx.notify();
+            }));
+        let theme_card = surface_card(cx)
+            .child(SectionHeader::new(t!("settings.appearance.theme_section")))
+            .child(Field::new(t!("settings.appearance.style")).child(styles))
+            .child(Field::new(t!("settings.appearance.palette")).child(palettes))
+            .child(Field::new(t!("settings.appearance.mode")).child(modes));
+        let display_rows = v_flex()
+            .w_full()
+            .min_w_0()
+            .child(SettingRow::new(t!("settings.appearance.scale")).control(scale_control))
+            .child(
+                SettingRow::new(t!("settings.appearance.motion"))
+                    .description(t!("settings.appearance.motion_description"))
+                    .control(reduce_motion),
+            )
+            .child(SettingRow::new(t!("settings.appearance.startup_anim")).control(startup));
+        let display_card = surface_card(cx)
+            .child(SectionHeader::new(t!(
+                "settings.appearance.display_section"
+            )))
+            .child(accent_field)
+            .child(display_rows)
+            .child(divider)
+            .child(FormActions::new().secondary(reset));
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.layout.section_gap)
+            .child(theme_card)
+            .child(display_card)
             .into_any_element()
     }
 
     fn render_personalization(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let agents_text = self.personalization.read(cx).value();
-        let agents_count = agents_text.chars().count();
-        let agents_dirty = &*agents_text != self.personalization_loaded.as_str();
-        let memory_text = self.memory.read(cx).value();
+        let theme = cx.global::<AppTheme>().clone();
+        let instructions_text = self.document_text(EditorTarget::Instructions, cx);
+        let instructions_count = instructions_text.chars().count();
+        let instructions_dirty = instructions_text != self.personalization_state.saved;
+        let instructions_ready =
+            self.personalization_state.ready() && !self.personalization_state.saving;
+        let instructions_save = can_save_document(
+            &self.personalization_state,
+            instructions_dirty,
+            instructions_count,
+        );
+        let instructions_reload = !self.personalization_state.saving;
+        let instructions_note = document_note(
+            &self.personalization_state,
+            instructions_dirty,
+            instructions_count,
+        );
+        let memory_text = self.document_text(EditorTarget::Memory, cx);
         let memory_count = memory_text.chars().count();
-        let memory_dirty = &*memory_text != self.memory_loaded.as_str();
+        let memory_dirty = memory_text != self.memory_state.saved;
+        let memory_ready = self.memory_state.ready() && !self.memory_state.saving;
+        let memory_save = can_save_document(&self.memory_state, memory_dirty, memory_count);
+        let memory_reload = !self.memory_state.saving;
+        let memory_note = document_note(&self.memory_state, memory_dirty, memory_count);
+        let memory_empty = self.memory_state.ready()
+            && !self.memory_state.saving
+            && !self.memory_editing
+            && self.memory_state.saved.is_empty()
+            && memory_text.is_empty();
+        let memory_enabled = self.memory_enabled;
+        let mut instructions_card = surface_card(cx).child(
+            SectionHeader::new(t!("settings.personalization.agents_title"))
+                .description(t!("settings.personalization.agents_description")),
+        );
+        if let Some(error) = self.personalization_state.error.clone() {
+            instructions_card = instructions_card.child(document_error_alert(
+                "instructions",
+                error,
+                cx,
+                |this, window, cx| this.request_reload(EditorTarget::Instructions, window, cx),
+            ));
+        }
+        instructions_card = instructions_card
+            .child(
+                Field::new(t!("settings.editor.content")).child(
+                    textarea_field(&self.personalization, instructions_ready, false, window, cx)
+                        .h(rems(10.)),
+                ),
+            )
+            .child(
+                FormActions::new()
+                    .leading(editor_status(instructions_count, instructions_note, cx))
+                    .secondary(
+                        action_button("personalization-reload", instructions_reload, cx)
+                            .outline()
+                            .label(t!("shell.action.reload"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.request_reload(EditorTarget::Instructions, window, cx);
+                            })),
+                    )
+                    .primary(
+                        action_button("personalization-save", instructions_save, cx)
+                            .primary()
+                            .label(t!("doc.action.save"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.save_document(EditorTarget::Instructions, cx);
+                            })),
+                    ),
+            );
+        let mut memory_card = surface_card(cx)
+            .child(
+                SectionHeader::new(t!("settings.personalization.memory_title"))
+                    .description(t!("settings.personalization.memory_description")),
+            )
+            .child(
+                SettingRow::new(t!("settings.personalization.memory_enabled"))
+                    .description(t!("settings.personalization.memory_enabled_description"))
+                    .control(on_switch_change(
+                        switch_stroke(
+                            selection_switch(
+                                "personalization-memory-enabled",
+                                t!("settings.personalization.memory_enabled").into_owned(),
+                                control_size(cx),
+                                true,
+                                memory_enabled,
+                                cx,
+                            ),
+                            memory_enabled,
+                            cx,
+                        ),
+                        cx,
+                        |this, checked, cx| {
+                            this.memory_enabled = checked;
+                            this.prefs.update(cx, |prefs, cx| {
+                                prefs.set_setting(
+                                    vec![
+                                        "settings".to_owned(),
+                                        "personalization".to_owned(),
+                                        "memoryEnabled".to_owned(),
+                                    ],
+                                    Value::Bool(checked),
+                                    cx,
+                                );
+                            });
+                            cx.notify();
+                        },
+                    )),
+            );
+        if let Some(error) = self.memory_state.error.clone() {
+            memory_card = memory_card.child(document_error_alert(
+                "memory",
+                error,
+                cx,
+                |this, window, cx| this.request_reload(EditorTarget::Memory, window, cx),
+            ));
+        }
+        if memory_empty {
+            memory_card = memory_card.child(
+                EmptyState::new(
+                    "personalization-memory-empty",
+                    Icon::new(concept(Concept::Document)),
+                    t!("settings.personalization.memory_empty"),
+                )
+                .variant(EmptyStateVariant::Inline)
+                .action(
+                    action_button("personalization-edit-memory", true, cx)
+                        .outline()
+                        .label(t!("settings.personalization.edit_memory"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.memory_editing = true;
+                            let focus = this.memory.read(cx).focus_handle(cx);
+                            focus.focus(window, cx);
+                            cx.notify();
+                        })),
+                ),
+            );
+        } else {
+            memory_card =
+                memory_card.child(Field::new(t!("settings.editor.content")).child(
+                    textarea_field(&self.memory, memory_ready, false, window, cx).h(rems(8.)),
+                ));
+        }
+        memory_card = memory_card.child(
+            FormActions::new()
+                .leading(editor_status(memory_count, memory_note, cx))
+                .secondary(
+                    action_button("personalization-reload-memory", memory_reload, cx)
+                        .outline()
+                        .label(t!("shell.action.reload"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.request_reload(EditorTarget::Memory, window, cx);
+                        })),
+                )
+                .primary(
+                    action_button("personalization-save-memory", memory_save, cx)
+                        .outline()
+                        .label(t!("settings.personalization.save_memory"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.save_document(EditorTarget::Memory, cx);
+                        })),
+                ),
+        );
+        let can_delete = can_delete_memory(&self.memory_state);
+        let delete_reason = if self.memory_state.loading {
+            Some(t!("settings.editor.loading").into_owned())
+        } else if self.memory_state.failed {
+            Some(t!("settings.editor.load_failed").into_owned())
+        } else if self.memory_state.saving {
+            Some(t!("settings.editor.saving").into_owned())
+        } else if !self.memory_state.exists {
+            Some(t!("settings.personalization.memory_absent").into_owned())
+        } else {
+            None
+        };
+        let delete_description = match delete_reason {
+            Some(reason) => format!(
+                "{reason} {}",
+                t!("settings.personalization.delete_memory_body")
+            ),
+            None => t!("settings.personalization.delete_memory_body").into_owned(),
+        };
+        let mut danger_card = surface_card(cx)
+            .child(SectionHeader::new(t!(
+                "settings.personalization.danger_zone"
+            )))
+            .child(
+                SettingRow::new(t!("settings.personalization.delete_memory_action"))
+                    .description(delete_description)
+                    .control(
+                        action_button("personalization-delete-memory", can_delete, cx)
+                            .danger()
+                            .outline()
+                            .label(t!("settings.personalization.delete_memory_action"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.confirm_delete_memory(window, cx);
+                            })),
+                    ),
+            );
+        if let Some(error) = self.memory_delete_error.clone() {
+            danger_card = danger_card.child(document_error_alert(
+                "memory-delete",
+                error,
+                cx,
+                |this, window, cx| this.request_reload(EditorTarget::Memory, window, cx),
+            ));
+        }
         v_flex()
             .w_full()
-            .gap_5()
-            .child(
-                settings_card(cx)
-                    .child(card_header(
-                        t!("settings.personalization.agents_title"),
-                        Some(t!("settings.personalization.agents_description").into_owned()),
-                        None,
-                        cx,
-                    ))
-                    .child(
-                        crate::settings::textarea_field(
-                            &self.personalization,
-                            true,
-                            false,
-                            window,
-                            cx,
-                        )
-                        .h(rems(10.)),
-                    )
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .flex_wrap()
-                            .items_center()
-                            .justify_between()
-                            .gap_3()
-                            .child(editor_status(agents_count, agents_dirty, cx))
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .child(
-                                        action_button("personalization-reload", true, cx)
-                                            .outline()
-                                            .label(t!("shell.action.reload"))
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                if agents_dirty {
-                                                    let view = cx.entity().downgrade();
-                                                    window.open_alert_dialog(
-                                                        cx,
-                                                        move |alert, window, cx| {
-                                                            let view = view.clone();
-                                                            styled_alert(
-                                                                alert
-                                                                    .title(modal_title(
-                                                                        t!(
-                                                                            "settings.personalization.reload_title"
-                                                                        ),
-                                                                        cx,
-                                                                    ))
-                                                                    .description(t!(
-                                                                        "settings.personalization.reload_body"
-                                                                    ))
-                                                                    .confirm()
-                                                                    .footer(confirm_footer(t!("settings.cancel"), t!("settings.personalization.reload_confirm"), false, cx))
-                                                                    .on_ok(move |_, _, cx| {
-                                                                        if let Some(view) = view.upgrade() {
-                                                                            view.update(cx, |view, cx| {
-                                                                                view.loaded_section = None;
-                                                                                view.load_section(cx);
-                                                                                cx.notify();
-                                                                            });
-                                                                        }
-                                                                        true
-                                                                    }),
-                                                                440.,
-                                                                window,
-                                                                cx,
-                                                            )
-                                                        },
-                                                    );
-                                                    return;
-                                                }
-                                                this.loaded_section = None;
-                                                this.load_section(cx);
-                                                cx.notify();
-                                            })),
-                                    )
-                                    .child(
-                                        action_button(
-                                            "personalization-save",
-                                            agents_dirty
-                                                && agents_count <= MAX_PERSONALIZATION_CHARACTERS,
-                                            cx,
-                                        )
-                                        .primary()
-                                        .label(t!("doc.action.save"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.save_personalization(
-                                                app::PersonalizationDocument::Agents,
-                                                cx,
-                                            );
-                                        })),
-                                    ),
-                            ),
-                    ),
-            )
-            .child(
-                settings_card(cx)
-                    .child(card_header(
-                        t!("settings.personalization.memory_title"),
-                        Some(t!("settings.personalization.memory_description").into_owned()),
-                        None,
-                        cx,
-                    ))
-                    .child(
-                        card_rows().child(card_row(
-                            setting_row(
-                                t!("settings.personalization.memory_enabled"),
-                                None,
-                                switch_change(
-                                    switch_option(
-                                        "personalization-memory-enabled",
-                                        t!("settings.personalization.memory_enabled").into_owned(),
-                                        self.memory_enabled,
-                                        cx,
-                                    ),
-                                    cx,
-                                    |this, checked, cx| {
-                                        this.memory_enabled = checked;
-                                        this.prefs.update(cx, |prefs, cx| {
-                                            prefs.set_setting(
-                                                vec![
-                                                    "settings".to_owned(),
-                                                    "personalization".to_owned(),
-                                                    "memoryEnabled".to_owned(),
-                                                ],
-                                                Value::Bool(checked),
-                                                cx,
-                                            );
-                                        });
-                                        cx.notify();
-                                    },
-                                ),
-                                cx,
-                            )
-                            .px_0(),
-                            true,
-                            cx,
-                        )),
-                    )
-                    .child(
-                        crate::settings::textarea_field(&self.memory, true, false, window, cx)
-                            .h(rems(8.)),
-                    )
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .flex_wrap()
-                            .items_center()
-                            .justify_between()
-                            .gap_3()
-                            .child(editor_status(memory_count, memory_dirty, cx))
-                            .child(
-                                h_flex()
-                                    .gap_2()
-                                    .child(
-                                        action_button("personalization-delete-memory", true, cx)
-                                            .danger()
-                                            .label(t!(
-                                                "settings.personalization.delete_memory_action"
-                                            ))
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                let handle =
-                                                    this.app_state.read(cx).handle().clone();
-                                                let view = cx.entity().downgrade();
-                                                window.open_alert_dialog(
-                                                    cx,
-                                                    move |alert, window, cx| {
-                                                        let handle = handle.clone();
-                                                        let view = view.clone();
-                                                        styled_alert(
-                                                            alert
-                                                                .title(modal_title(
-                                                                    t!(
-                                                                        "settings.personalization.delete_memory_title"
-                                                                    ),
-                                                                    cx,
-                                                                ))
-                                                                .description(t!(
-                                                                    "settings.personalization.delete_memory_body"
-                                                                ))
-                                                                .confirm()
-                                                                .footer(confirm_footer(t!("settings.cancel"), t!("settings.personalization.delete_memory_confirm"), true, cx))
-                                                                .on_ok(move |_, _, cx| {
-                                                                    let handle = handle.clone();
-                                                                    let view = view.clone();
-                                                                    cx.spawn(async move |cx| {
-                                                                        match handle
-                                                                            .delete_local_memory()
-                                                                            .await
-                                                                        {
-                                                                            Ok(()) => {
-                                                                                if let Some(view) = view.upgrade() {
-                                                                                    view.update(cx, |view, cx| {
-                                                                                        view.clear_memory(cx);
-                                                                                        cx.notify();
-                                                                                    });
-                                                                                }
-                                                                            }
-                                                                            Err(error) => cx.update(|cx| {
-                                                                                crate::state::ErrorCenter::report(
-                                                                                    "settings.personalization",
-                                                                                    error,
-                                                                                    cx,
-                                                                                );
-                                                                            }),
-                                                                        }
-                                                                    })
-                                                                    .detach();
-                                                                    true
-                                                                }),
-                                                            440.,
-                                                            window,
-                                                            cx,
-                                                        )
-                                                    },
-                                                );
-                                            })),
-                                    )
-                                    .child(
-                                        action_button(
-                                            "personalization-save-memory",
-                                            memory_dirty
-                                                && memory_count <= MAX_PERSONALIZATION_CHARACTERS,
-                                            cx,
-                                        )
-                                        .primary()
-                                        .label(t!("settings.personalization.save_memory"))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.save_personalization(
-                                                app::PersonalizationDocument::Memory,
-                                                cx,
-                                            );
-                                        })),
-                                    ),
-                            ),
-                    ),
-            )
+            .min_w_0()
+            .gap(theme.style.layout.section_gap)
+            .child(instructions_card)
+            .child(memory_card)
+            .child(danger_card)
             .into_any_element()
     }
 
     fn render_developer(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if !self.prefs.read(cx).developer_unlocked() {
-            return v_flex()
-                .w_full()
+            return surface_card(cx)
                 .child(
-                    settings_card(cx)
-                        .items_start()
-                        .child(card_header(
-                            t!("settings.developer.gate_title"),
-                            Some(t!("settings.developer.gate_body").into_owned()),
-                            None,
-                            cx,
-                        ))
-                        .child(
-                            form_actions(cx).child(
-                                action_button("developer-unlock", true, cx)
-                                    .primary()
-                                    .label(t!("settings.developer.gate_confirm"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.prefs.update(cx, |prefs, cx| {
-                                            prefs.set_developer_unlocked(true, cx);
-                                        });
-                                        cx.notify();
-                                    })),
-                            ),
-                        ),
+                    InlineAlert::new("developer-gate", t!("settings.developer.gate_body"))
+                        .title(t!("settings.developer.gate_title"))
+                        .tone(StatusTone::Warning),
+                )
+                .child(
+                    FormActions::new().primary(
+                        action_button("developer-unlock", true, cx)
+                            .primary()
+                            .label(t!("settings.developer.gate_confirm"))
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.prefs.update(cx, |prefs, cx| {
+                                    prefs.set_developer_unlocked(true, cx);
+                                });
+                                this.load_developer(cx);
+                                this.page_focus.focus(window, cx);
+                                cx.notify();
+                            })),
+                    ),
                 )
                 .into_any_element();
         }
-        let prompt = self.developer_prompt.read(cx).value();
-        let valid = system_prompt_valid(&prompt);
-        let count = prompt.chars().count();
-        let dirty = &*prompt != self.developer_loaded.as_str();
-        settings_card(cx)
-            .child(card_header(
-                t!("settings.developer.system_prompt"),
-                Some(t!("settings.developer.prompt_hint").into_owned()),
-                None,
-                cx,
-            ))
+        let prompt = self.developer_prompt.read(cx).value().to_string();
+        let invalid = !system_prompt_valid(&prompt);
+        let enabled =
+            self.developer_revision.is_some() && !self.developer_loading && !self.developer_saving;
+        let mut card = surface_card(cx)
+            .child(SectionHeader::new(t!("settings.developer.system_prompt")))
             .child(
-                crate::settings::textarea_field(&self.developer_prompt, true, !valid, window, cx)
-                    .h(rems(12.)),
-            )
-            .when(!valid, |card| {
-                card.child(
-                    caption(t!("settings.developer.prompt_placeholder_err"), cx)
-                        .text_color(cx.global::<AppTheme>().colors.status.danger),
-                )
-            })
-            .child(
-                h_flex()
-                    .w_full()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(editor_status(count, dirty, cx))
+                Field::new(t!("settings.developer.prompt_field"))
+                    .description(format!(
+                        "{} {}",
+                        t!("settings.developer.prompt_description"),
+                        "{{tools}}, {{guidelines}}, {{environment}}"
+                    ))
+                    .error(invalid.then(|| {
+                        SharedString::from(
+                            t!("settings.developer.prompt_placeholder_err").into_owned(),
+                        )
+                    }))
                     .child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                action_button("developer-restore-default", true, cx)
-                                    .outline()
-                                    .label(t!("settings.developer.restore_default"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.developer_prompt.update(cx, |input, cx| {
-                                            input.set_value("", window, cx)
-                                        });
-                                        this.developer_loaded.clear();
-                                        this.prefs.update(cx, |prefs, cx| {
-                                            prefs.set_root(
-                                                "agentSystemPrompt",
-                                                Value::String(String::new()),
-                                                cx,
-                                            );
-                                        });
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                action_button("developer-save-prompt", valid, cx)
-                                    .primary()
-                                    .label(t!("doc.action.save"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let text =
-                                            this.developer_prompt.read(cx).value().to_string();
-                                        this.developer_loaded = text.clone();
-                                        this.prefs.update(cx, |prefs, cx| {
-                                            prefs.set_root(
-                                                "agentSystemPrompt",
-                                                Value::String(text),
-                                                cx,
-                                            );
-                                        });
-                                        cx.notify();
-                                    })),
-                            ),
+                        textarea_field(&self.developer_prompt, enabled, invalid, window, cx)
+                            .h(rems(12.)),
                     ),
+            );
+        if let Some(error) = self.developer_error.clone() {
+            let mut alert =
+                InlineAlert::new("developer-error", error.message).tone(StatusTone::Danger);
+            if let Some(quote) = error.external_quote {
+                alert = alert.detail(quote);
+            }
+            card = card.child(alert);
+        }
+        card.into_any_element()
+    }
+
+    fn developer_footer(&self, cx: &mut Context<Self>) -> AnyElement {
+        let prompt = self.developer_prompt.read(cx).value().to_string();
+        let count = prompt.chars().count();
+        let dirty = prompt != self.developer_loaded;
+        let valid = system_prompt_valid(&prompt);
+        let loaded = self.developer_revision.is_some();
+        let busy = self.developer_loading || self.developer_saving;
+        let note = if self.developer_loading {
+            Some((t!("settings.editor.loading").into_owned(), StatusTone::Info))
+        } else if self.developer_saving {
+            Some((t!("settings.editor.saving").into_owned(), StatusTone::Info))
+        } else if dirty {
+            Some((
+                t!("settings.personalization.unsaved").into_owned(),
+                StatusTone::Warning,
+            ))
+        } else {
+            None
+        };
+        let save_enabled = can_save_developer(valid, dirty, loaded, busy);
+        let reset_enabled = loaded && !busy && !prompt.trim().is_empty();
+        FormActions::new()
+            .leading(editor_status(count, note, cx))
+            .secondary(
+                action_button("developer-restore-default", reset_enabled, cx)
+                    .outline()
+                    .label(t!("settings.developer.restore_default"))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        set_textarea_text(&this.developer_prompt, String::new(), cx);
+                        cx.notify();
+                    })),
+            )
+            .primary(
+                action_button("developer-save-prompt", save_enabled, cx)
+                    .primary()
+                    .label(t!("doc.action.save"))
+                    .on_click(cx.listener(|this, _, _, cx| this.save_developer(cx))),
             )
             .into_any_element()
     }
 
-    fn run_update(
-        &mut self,
-        action: fn(&app::AppHandle) -> Result<app::TaskHandle<app::UpdateStatus>, app::AppError>,
-        cx: &mut Context<Self>,
-    ) {
-        let handle = self.app_state.read(cx).handle().clone();
-        cx.spawn(async move |_this, cx| {
-            let outcome = match action(&handle) {
-                Ok(task) => task.result().await,
-                Err(error) => Err(error),
-            };
-            if let Err(error) = outcome {
-                logging::warn!(error.code = %error.code(), "settings update action failed");
-                cx.update(|cx| {
-                    crate::state::ErrorCenter::report("settings.about", error, cx);
-                });
-            }
-        })
-        .detach();
+    fn render_plugins(&self, cx: &mut Context<Self>) -> AnyElement {
+        surface_card(cx)
+            .child(SectionHeader::new(t!("settings.section.plugins")))
+            .child(InlineAlert::new(
+                "settings-plugins-unavailable",
+                t!("settings.plugins.unavailable"),
+            ))
+            .into_any_element()
     }
 
     fn render_about(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.global::<AppTheme>().clone();
         let handle = self.app_state.read(cx).handle().clone();
         let paths = handle.storage_paths();
         let status = self.app_state.read(cx).update_status().clone();
-        let (summary, available, downloaded) = match &status {
-            app::UpdateStatus::Unavailable { reason, .. } => (
-                crate::i18n::localize_code(reason, &serde_json::Map::new()),
-                false,
-                false,
-            ),
-            app::UpdateStatus::PackageManager { .. } => {
-                (t!("update.deb_managed").into_owned(), false, false)
-            }
-            app::UpdateStatus::Idle { .. } => (t!("update.idle").into_owned(), false, false),
-            app::UpdateStatus::Checking { .. } => {
-                (t!("update.checking").into_owned(), false, false)
-            }
-            app::UpdateStatus::UpToDate { version, .. } => (
-                t!("update.up_to_date", version = version).into_owned(),
-                false,
-                false,
-            ),
-            app::UpdateStatus::Available { version, notes, .. } => (
-                notes
-                    .clone()
-                    .unwrap_or_else(|| t!("update.available", version = version).into_owned()),
-                true,
-                false,
-            ),
-            app::UpdateStatus::Downloading {
-                version,
-                received,
-                total,
-                ..
-            } => (
-                t!(
-                    "update.downloading",
-                    version = version,
-                    received = received,
-                    total = total
-                        .map(|total| total.to_string())
-                        .unwrap_or_else(|| "?".to_owned())
-                )
-                .into_owned(),
-                false,
-                false,
-            ),
-            app::UpdateStatus::Downloaded { version, .. } => (
-                t!("update.downloaded", version = version).into_owned(),
-                false,
-                true,
-            ),
-            app::UpdateStatus::Installing { version, .. } => (
-                t!("update.installing", version = version).into_owned(),
-                false,
-                false,
-            ),
-            app::UpdateStatus::Failed { error, .. } => {
-                (crate::i18n::localize_error(error).message, false, false)
-            }
-            _ => (String::new(), false, false),
-        };
-        let update_buttons = h_flex()
-            .gap_2()
-            .child(
-                action_button("about-check-update", true, cx)
+        let summary = update_summary(&status);
+        let control = update_control(&status, self.update_busy);
+        let reason = summary.clone();
+        let update_action = match control {
+            UpdateControl::Check => action_button("about-check-update", true, cx)
+                .outline()
+                .label(t!("update.check"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.start_update(UpdateOperation::Check, cx);
+                }))
+                .into_any_element(),
+            UpdateControl::Download => action_button("about-download-update", true, cx)
+                .primary()
+                .label(t!("update.download"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.start_update(UpdateOperation::Download, cx);
+                }))
+                .into_any_element(),
+            UpdateControl::Install => action_button("about-install-update", true, cx)
+                .primary()
+                .label(t!("update.install"))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.start_update(UpdateOperation::Install, cx);
+                }))
+                .into_any_element(),
+            UpdateControl::Disabled | UpdateControl::Inert => {
+                let button = action_button("about-check-update", false, cx)
                     .outline()
                     .label(t!("update.check"))
-                    .on_click(cx.listener(|this, _, _, cx| this.check_update(cx))),
-            )
-            .when(available, |row| {
-                row.child(
-                    action_button("about-download-update", true, cx)
-                        .primary()
-                        .label(t!("update.download"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.run_update(app::AppHandle::download_update, cx)
-                        })),
-                )
-            })
-            .when(downloaded, |row| {
-                row.child(
-                    action_button("about-install-update", true, cx)
-                        .primary()
-                        .label(t!("update.install"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.run_update(app::AppHandle::install_update, cx)
-                        })),
-                )
-            });
+                    .tooltip(reason.clone());
+                div()
+                    .id("about-check-update-wrap")
+                    .tooltip(move |window, cx| Tooltip::new(reason.clone()).build(window, cx))
+                    .child(button)
+                    .into_any_element()
+            }
+        };
+        let mut update_rows = v_flex().w_full().min_w_0().child(
+            SettingRow::new(t!("settings.about.updates"))
+                .description(summary)
+                .control(update_action),
+        );
+        if let UpdateStatus::Available { notes, .. } = &status
+            && let Some(notes) = notes
+        {
+            update_rows = update_rows.child(section_caption(notes.clone(), cx));
+        }
+        if let UpdateStatus::Failed { error, .. } = &status {
+            let localized = localize_error(error);
+            let mut alert =
+                InlineAlert::new("about-update-error", localized.message).tone(StatusTone::Danger);
+            if let Some(quote) = localized.external_quote {
+                alert = alert.detail(quote);
+            }
+            update_rows = update_rows.child(alert);
+        }
+        let repository = link_button("about-github", true, cx)
+            .label(REPOSITORY_URL)
+            .on_click(cx.listener(|this, _, _, cx| {
+                let handle = this.app_state.read(cx).handle().clone();
+                cx.spawn(async move |_this, cx| {
+                    if let Err(error) = handle.open_url(REPOSITORY_URL).await {
+                        logging::warn!(
+                            error.code = %error.code(),
+                            "settings open repository failed"
+                        );
+                        cx.update(|cx| {
+                            ErrorCenter::report("settings.about", error, cx);
+                        });
+                    }
+                })
+                .detach();
+            }));
         let data_path = paths.data().to_path_buf();
+        let data_display = crate::snapshot::snapshot_storage_display(paths.data());
+        let reveal_key = reveal_label_key();
         let reveal = action_button("about-reveal", true, cx)
             .outline()
-            .label(t!("settings.about.reveal"))
+            .label(t!(reveal_key))
             .on_click(cx.listener(move |this, _, _, cx| {
                 let handle = this.app_state.read(cx).handle().clone();
                 let path = data_path.clone();
                 cx.spawn(async move |_this, cx| {
                     if let Err(error) = handle.reveal_storage_path(path).await {
-                        logging::warn!(reason = ?error, "settings reveal data directory failed");
+                        logging::warn!(
+                            error.code = %error.code(),
+                            "settings reveal data directory failed"
+                        );
                         cx.update(|cx| {
-                            crate::state::ErrorCenter::report("settings.about", error, cx);
+                            ErrorCenter::report("settings.about", error, cx);
                         });
                     }
                 })
                 .detach();
             }));
-        let github = crate::design::link_button("about-github", true, cx)
-            .label(t!("settings.about.github"))
-            .on_click(cx.listener(|this, _, _, cx| {
-                let handle = this.app_state.read(cx).handle().clone();
-                cx.spawn(async move |_this, cx| {
-                    if let Err(error) = handle
-                        .open_url("https://github.com/OpenflowAI/Openflow")
-                        .await
-                    {
-                        logging::warn!(reason = ?error, "settings open repository failed");
-                        cx.update(|cx| {
-                            crate::state::ErrorCenter::report("settings.about", error, cx);
-                        });
-                    }
-                })
-                .detach();
-            }));
-        v_flex()
-            .w_full()
-            .gap_5()
+        let data_control = h_flex()
+            .flex_wrap()
+            .items_center()
+            .justify_end()
+            .gap(theme.style.space.control_gap)
             .child(
-                settings_card(cx).child(
-                    h_flex()
-                        .gap_4()
-                        .items_center()
-                        .child(crate::assets::logo_mark(64.0, window, cx))
+                typography(
+                    div().max_w(rems(30.)).min_w_0().whitespace_normal(),
+                    TypographyRole::Code,
+                    theme.style.default_size,
+                    cx,
+                )
+                .text_color(theme.colors.text.secondary)
+                .child(data_display),
+            )
+            .child(reveal);
+        let information_rows = v_flex()
+            .w_full()
+            .min_w_0()
+            .child(update_rows)
+            .child(SettingRow::new(t!("settings.about.github")).control(repository))
+            .child(SettingRow::new(t!("settings.about.data_dir")).control(data_control));
+        let brand = surface_card(cx).child(
+            h_flex()
+                .items_center()
+                .gap(theme.style.space.section_gap)
+                .child(
+                    Surface::new()
+                        .variant(SurfaceVariant::Inset)
+                        .child(crate::assets::logo_mark(64.0, window, cx)),
+                )
+                .child(
+                    v_flex()
+                        .gap(theme.style.space.control_gap)
                         .child(
-                            v_flex()
-                                .gap_1()
-                                .child(
-                                    h_flex()
-                                        .gap_2()
-                                        .items_center()
-                                        .child(
-                                            typography(
-                                                div(),
-                                                TypographyRole::PageTitle,
-                                                cx.global::<AppTheme>().style.default_size,
-                                                cx,
-                                            )
-                                            .child("Openflow"),
-                                        )
-                                        .child(
-                                            Tag::secondary()
-                                                .child(t!("settings.about.desktop").into_owned()),
-                                        ),
-                                )
-                                .child(caption(
-                                    t!(
-                                        "settings.about.version",
-                                        version = env!("CARGO_PKG_VERSION")
-                                    ),
-                                    cx,
-                                ))
-                                .child(caption(t!("settings.about.license"), cx)),
+                            typography(
+                                div(),
+                                TypographyRole::PageTitle,
+                                theme.style.default_size,
+                                cx,
+                            )
+                            .child("Openflow"),
+                        )
+                        .child(
+                            typography(
+                                div(),
+                                TypographyRole::Metadata,
+                                theme.style.default_size,
+                                cx,
+                            )
+                            .text_color(theme.colors.text.secondary)
+                            .child(t!(
+                                "settings.about.version",
+                                version = env!("CARGO_PKG_VERSION")
+                            )),
+                        )
+                        .child(
+                            typography(
+                                div(),
+                                TypographyRole::Caption,
+                                theme.style.default_size,
+                                cx,
+                            )
+                            .text_color(theme.colors.text.muted)
+                            .child(t!("settings.about.license")),
                         ),
                 ),
-            )
-            .child(
-                settings_card(cx).child(
-                    card_rows()
-                        .child(card_row(
-                            setting_row(
-                                t!("settings.about.updates"),
-                                Some(summary),
-                                update_buttons,
-                                cx,
-                            ),
-                            false,
-                            cx,
-                        ))
-                        .child(card_row(
-                            setting_row(t!("settings.about.github"), None, github, cx),
-                            false,
-                            cx,
-                        ))
-                        .child(card_row(
-                            setting_row(
-                                t!("settings.about.data_dir"),
-                                Some(crate::snapshot::snapshot_storage_display(paths.data())),
-                                reveal,
-                                cx,
-                            ),
-                            true,
-                            cx,
-                        )),
-                ),
-            )
+        );
+        let information = surface_card(cx)
+            .child(SectionHeader::new(t!("settings.about.information")))
+            .child(information_rows);
+        v_flex()
+            .w_full()
+            .min_w_0()
+            .gap(theme.style.layout.section_gap)
+            .child(brand)
+            .child(information)
             .into_any_element()
     }
 
     pub fn render_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let section = self.current_section;
         let mut show_header = true;
+        let mut footer = None;
         let body = match section {
             SettingsSection::Appearance => self.render_appearance(window, cx),
             SettingsSection::General => self.render_general(cx),
             SettingsSection::Personalization => self.render_personalization(window, cx),
-            SettingsSection::Developer => self.render_developer(window, cx),
+            SettingsSection::Developer => {
+                if self.prefs.read(cx).developer_unlocked() {
+                    footer = Some(self.developer_footer(cx));
+                }
+                self.render_developer(window, cx)
+            }
             SettingsSection::About => self.render_about(window, cx),
             SettingsSection::TextModels => {
                 show_header = false;
@@ -1674,66 +2315,110 @@ impl SettingsShell {
                 show_header = false;
                 self.connectors.clone().into_any_element()
             }
-            SettingsSection::Plugins => settings_card(cx)
-                .items_start()
-                .child(caption(t!("plugins.unavailable"), cx))
-                .child(
-                    form_actions(cx).child(
-                        action_button("settings-plugins-open", true, cx)
-                            .outline()
-                            .label(t!("plugins.title"))
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                cx.emit(Navigate(Route::Plugins));
-                            })),
-                    ),
-                )
-                .into_any_element(),
+            SettingsSection::Plugins => self.render_plugins(cx),
             SettingsSection::Logs => {
                 show_header = false;
                 self.logs.clone().into_any_element()
             }
         };
-        div()
-            .w_full()
+        let theme = cx.global::<AppTheme>();
+        let padding_x = match WindowClass::from_width(window.viewport_size().width) {
+            WindowClass::Compact => theme.style.layout.page_padding_x_compact,
+            WindowClass::Regular | WindowClass::Wide | WindowClass::Ultra => {
+                theme.style.layout.page_padding_x
+            }
+        };
+        let cap = theme.style.layout.reading_width + padding_x * 2.;
+        let mut page = PageScaffold::new(section.title())
+            .width(PageWidth::Reading)
+            .child(body);
+        if show_header {
+            page = page.title(t!(section.title()).into_owned());
+        }
+        if let Some(footer) = footer {
+            page = page.footer(footer);
+        }
+        v_flex()
+            .flex_1()
             .min_w_0()
-            .pt(px(48.))
-            .px(px(48.))
-            .pb(px(40.))
-            .child(
-                v_flex()
-                    .w_full()
-                    .min_w_0()
-                    .max_w(SETTINGS_COLUMN_MAX_WIDTH)
-                    .gap_5()
-                    .when(show_header, |page| {
-                        page.child(page_header(t!(section.title()), None, cx))
-                    })
-                    .child(body),
-            )
+            .min_h_0()
+            .h_full()
+            .items_start()
+            .track_focus(&self.page_focus)
+            .child(v_flex().w_full().max_w(cap).h_full().min_h_0().child(page))
             .into_any_element()
+    }
+
+    fn sidebar_header(&self, compact: bool, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let back_label = t!("settings.back").into_owned();
+        let back = action_button("settings-back", true, cx)
+            .ghost()
+            .icon(Icon::new(IconName::ArrowLeft))
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(NavigateBack)));
+        let back = if compact {
+            back.accessibility_label(back_label.clone())
+                .tooltip(back_label)
+        } else {
+            back.label(back_label)
+        };
+        let theme = cx.global::<AppTheme>();
+        let gap = theme.style.space.control_gap;
+        v_flex()
+            .w_full()
+            .gap(gap)
+            .child(back)
+            .when(!compact, |header| {
+                header.child(brand_header(false, window, cx))
+            })
+    }
+
+    fn settings_sidebar(
+        &self,
+        compact: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AppSidebar {
+        let mut navigation =
+            NavSection::new("settings-nav").title(t!("settings.title").into_owned());
+        for section in SettingsSection::ALL {
+            let item = NavItem::new(
+                SharedString::from(format!("settings-nav-{}", section.title())),
+                section.icon(),
+                t!(section.title()).into_owned(),
+            )
+            .selected(section == self.current_section)
+            .on_click(cx.listener(move |this, _, _, cx| this.select_section(section, cx)));
+            navigation = navigation.item(item);
+        }
+        AppSidebar::new("settings-sidebar")
+            .collapsed(compact)
+            .header(self.sidebar_header(compact, window, cx))
+            .section(navigation)
+            .region_focused(self.sidebar_focus.contains_focused(window, cx))
     }
 }
 
-fn editor_status(count: usize, dirty: bool, cx: &App) -> impl IntoElement {
-    let theme = cx.global::<AppTheme>();
-    h_flex()
-        .gap_2()
-        .items_center()
-        .child(caption(
-            t!(
-                "settings.personalization.character_count",
-                count = count,
-                max = MAX_PERSONALIZATION_CHARACTERS
-            ),
-            cx,
-        ))
-        .when(dirty, |this| {
-            this.child(
-                typography(div(), TypographyRole::Caption, theme.style.default_size, cx)
-                    .text_color(theme.colors.status.warning)
-                    .child(t!("settings.personalization.unsaved")),
-            )
-        })
+fn document_error_alert(
+    id: &'static str,
+    error: LocalizedError,
+    cx: &mut Context<SettingsShell>,
+    reload: impl Fn(&mut SettingsShell, &mut Window, &mut Context<SettingsShell>) + 'static,
+) -> InlineAlert {
+    let view = cx.entity().downgrade();
+    let mut alert = InlineAlert::new(id, error.message).tone(StatusTone::Danger);
+    if let Some(quote) = error.external_quote {
+        alert = alert.detail(quote);
+    }
+    alert.action(
+        action_button(format!("{id}-reload"), true, cx)
+            .outline()
+            .label(t!("shell.action.reload"))
+            .on_click(move |_, window, cx| {
+                if let Some(view) = view.upgrade() {
+                    view.update(cx, |this, cx| reload(this, window, cx));
+                }
+            }),
+    )
 }
 
 impl gpui_kit::EventEmitter<Navigate> for SettingsShell {}
@@ -1741,101 +2426,210 @@ impl gpui_kit::EventEmitter<NavigateBack> for SettingsShell {}
 
 impl Render for SettingsShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let section = self.current_section;
-        let theme = cx.global::<AppTheme>();
-        let back_label = t!("settings.back");
-        let header = v_flex()
-            .w_full()
-            .gap_4()
-            .child(brand_header(false, window, cx))
-            .child(
-                h_flex()
-                    .w_full()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        action_button("settings-back", true, cx)
-                            .ghost()
-                            .compact()
-                            .icon(Icon::new(IconName::ArrowLeft))
-                            .label(back_label)
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(NavigateBack))),
-                    )
-                    .child(
-                        typography(
-                            div(),
-                            TypographyRole::Navigation,
-                            theme.style.default_size,
-                            cx,
-                        )
-                        .text_color(theme.colors.text.secondary)
-                        .child(t!("settings.title")),
-                    ),
-            );
-        let menu = v_flex()
-            .w_full()
-            .gap_1()
-            .children(SettingsSection::ALL.into_iter().map(|item| {
-                let selected = item == section;
-                list_row(format!("settings-nav-{}", item.title()), true, selected, cx)
-                    .min_h(px(30.))
-                    .child(
-                        typography(
-                            div(),
-                            TypographyRole::Navigation,
-                            theme.style.default_size,
-                            cx,
-                        )
-                        .child(t!(item.title())),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select_section(item, cx);
-                    }))
-            }));
+        let compact = WindowClass::from_width(window.viewport_size().width) == WindowClass::Compact;
+        let sidebar = self.settings_sidebar(compact, window, cx);
+        let page = self.render_page(window, cx);
         h_flex()
             .items_stretch()
             .size_full()
             .child(
-                v_flex()
-                    .id("settings-sidebar")
-                    .w(px(232.))
+                div()
                     .h_full()
                     .flex_shrink_0()
-                    .bg(theme.colors.surface.panel)
-                    .border_r(theme.style.border.width)
-                    .border_color(theme.colors.border.subtle)
-                    .child(v_flex().w_full().gap_4().pt_4().px_4().child(header))
-                    .child(
-                        v_flex()
-                            .id("settings-nav")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .px_2p5()
-                            .py_4()
-                            .gap_1()
-                            .child(menu),
-                    ),
+                    .track_focus(&self.sidebar_focus)
+                    .child(sidebar),
             )
-            .child(
-                v_flex()
-                    .id("settings-page")
-                    .flex_1()
-                    .min_w_0()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(self.render_page(window, cx)),
-            )
+            .child(v_flex().flex_1().min_w_0().min_h_0().child(page))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize_accent_hex, scale_from_slider, system_prompt_valid};
+    extern crate gpui_kit as gpui;
+
+    use std::time::Duration;
+
+    use app::test_support::TestAppHarness;
+    use app::{AppHandle, PersonalizationDocument};
+    use gpui_kit::component::{Root, WindowExt as _};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        App, AppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext, px, size,
+    };
+    use serde_json::{Value, json};
+    use theme::{
+        AppTheme, AppearanceMode, PaletteId, ResolvedMode, StyleTheme, ThemePreference,
+        ThemeRegistry,
+    };
+
+    use super::{
+        DocumentState, EditorTarget, REPOSITORY_URL, SettingsShell, UpdateControl, UpdateStatus,
+        can_delete_memory, can_save_developer, can_save_document, downloading_summary_in,
+        normalize_accent_hex, palette_candidate, scale_from_slider, style_candidate,
+        system_prompt_valid, update_control,
+    };
+    use crate::i18n::LocalePreference;
+    use crate::shell::root::{SettingsSection, reduce_motion_value, stored_reduce_motion};
+    use crate::state::{AppState, UiPreferences};
+
+    fn install_theme(cx: &mut App) {
+        gpui_kit::init(cx);
+        theme::install(
+            ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+            cx,
+        );
+    }
+
+    fn start_app() -> (tokio::runtime::Runtime, TestAppHarness) {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        (runtime, harness)
+    }
+
+    fn open_shell(
+        cx: &mut TestAppContext,
+        handle: AppHandle,
+        settings: app::Settings,
+        section: SettingsSection,
+    ) -> (
+        Entity<SettingsShell>,
+        Entity<UiPreferences>,
+        &mut VisualTestContext,
+    ) {
+        let mut shell_slot = None;
+        let mut prefs_slot = None;
+        let (_, window) = cx.add_window_view(|window, cx| {
+            window.resize(size(px(1280.), px(900.)));
+            let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
+            let prefs = cx.new(|cx| UiPreferences::new(handle.clone(), Some(settings.clone()), cx));
+            let shell =
+                cx.new(|cx| SettingsShell::new(section, app_state, prefs.clone(), window, cx));
+            shell_slot = Some(shell.clone());
+            prefs_slot = Some(prefs);
+            Root::new(shell, window, cx)
+        });
+        (
+            shell_slot.expect("settings shell"),
+            prefs_slot.expect("ui preferences"),
+            window,
+        )
+    }
+
+    fn pump(runtime: &tokio::runtime::Runtime, window: &mut VisualTestContext, rounds: usize) {
+        for _ in 0..rounds {
+            window.run_until_parked();
+            runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            });
+        }
+    }
+
+    fn focus_and_activate(window: &mut VisualTestContext, id: &'static str) {
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            for _ in 0..120 {
+                window.focus_next(cx);
+                window.render_frame(cx);
+                if window.try_find(id).and_then(|snapshot| snapshot.focused()) == Some(true) {
+                    window.press("space", cx);
+                    return;
+                }
+            }
+            panic!("could not focus {id}");
+        });
+    }
+
+    fn setting_value(settings: &app::Settings, keys: &[&str]) -> Option<Value> {
+        let (first, rest) = keys.split_first()?;
+        let mut value = settings.value(first)?;
+        for key in rest {
+            value = value.get(*key)?;
+        }
+        Some(value.clone())
+    }
+
+    fn revision_id(settings: &app::Settings) -> Option<String> {
+        settings
+            .revision()
+            .file()
+            .map(|revision| revision.as_str().to_owned())
+    }
+
+    fn wait_for_setting(
+        runtime: &tokio::runtime::Runtime,
+        window: &mut VisualTestContext,
+        handle: &AppHandle,
+        keys: &[&str],
+        expected: Value,
+    ) -> app::Settings {
+        for _ in 0..200 {
+            let settings = runtime.block_on(handle.settings()).expect("read settings");
+            if setting_value(&settings, keys) == Some(expected.clone()) {
+                return settings;
+            }
+            pump(runtime, window, 1);
+        }
+        panic!("setting {keys:?} never became {expected}");
+    }
+
+    fn wait_for_shell(
+        runtime: &tokio::runtime::Runtime,
+        window: &mut VisualTestContext,
+        shell: &Entity<SettingsShell>,
+        ready: impl Fn(&SettingsShell, &App) -> bool,
+    ) {
+        for _ in 0..200 {
+            if window.update(|_, cx| ready(shell.read(cx), cx)) {
+                return;
+            }
+            pump(runtime, window, 1);
+        }
+        panic!("settings shell state never settled");
+    }
+
+    fn set_textarea(
+        window: &mut VisualTestContext,
+        shell: &Entity<SettingsShell>,
+        target: EditorTarget,
+        value: &str,
+    ) {
+        window.update(|window, cx| {
+            let input = shell.read(cx).target_input(target);
+            input.update(cx, |input, cx| {
+                input.set_value(value.to_owned(), window, cx)
+            });
+            shell.update(cx, |_, cx| cx.notify());
+        });
+    }
+
+    fn set_developer_prompt(
+        window: &mut VisualTestContext,
+        shell: &Entity<SettingsShell>,
+        value: &str,
+    ) {
+        window.update(|window, cx| {
+            let input = shell.read(cx).developer_prompt.clone();
+            input.update(cx, |input, cx| {
+                input.set_value(value.to_owned(), window, cx)
+            });
+            shell.update(cx, |_, cx| cx.notify());
+        });
+    }
 
     fn hex(digits: &str) -> String {
         format!("#{digits}")
+    }
+
+    fn loaded_state(saved: &str, exists: bool) -> DocumentState {
+        let mut state = DocumentState::loading();
+        state.loading = false;
+        state.revision = Some(app::PersonalizationRevision::missing());
+        state.saved = saved.to_owned();
+        state.exists = exists;
+        state
     }
 
     #[test]
@@ -1864,9 +2658,790 @@ mod tests {
     #[test]
     fn system_prompt_keeps_required_placeholders() {
         assert!(system_prompt_valid(""));
+        assert!(system_prompt_valid("   \n\t "));
         assert!(system_prompt_valid(
             "{{tools}} {{guidelines}} {{environment}}"
         ));
+        assert!(system_prompt_valid(
+            "Préface · {{tools}} 工具 {{guidelines}} 指南 {{environment}} 环境"
+        ));
         assert!(!system_prompt_valid("{{tools}} {{guidelines}}"));
+        assert!(!system_prompt_valid("{{tools}}"));
+        assert!(!system_prompt_valid("custom prompt"));
+    }
+
+    #[test]
+    fn appearance_candidates_resolve_without_mutating_preferences() {
+        let registry = ThemeRegistry::with_builtins();
+        let mut current = ThemePreference::default();
+        current.style = StyleTheme::Precision;
+        current.palette = PaletteId("graphite".to_owned());
+        current.appearance = AppearanceMode::System;
+        current.accent_override = Some(gpui_kit::Rgba {
+            r: 0.1,
+            g: 0.2,
+            b: 0.3,
+            a: 1.,
+        });
+        let original = current.clone();
+        let system = Some(ResolvedMode::Light);
+        for style in [StyleTheme::Precision, StyleTheme::Tactile] {
+            let candidate = style_candidate(&current, style);
+            let resolved = registry.resolve(&candidate, system);
+            assert_eq!(resolved.style_theme, style);
+            assert_eq!(resolved.palette, current.palette);
+            assert_eq!(resolved.mode, ResolvedMode::Light);
+            assert_eq!(candidate.accent_override, current.accent_override);
+        }
+        for palette in ["graphite", "paper", "tide"] {
+            let candidate = palette_candidate(&current, palette);
+            assert!(candidate.accent_override.is_none());
+            let resolved = registry.resolve(&candidate, system);
+            assert_eq!(resolved.palette, PaletteId(palette.to_owned()));
+            assert_eq!(resolved.style_theme, current.style);
+            assert_eq!(resolved.mode, ResolvedMode::Light);
+        }
+        let dark = registry.resolve(
+            &super::mode_candidate(&current, AppearanceMode::Dark),
+            system,
+        );
+        let light = registry.resolve(
+            &super::mode_candidate(&current, AppearanceMode::Light),
+            system,
+        );
+        let system_light = registry.resolve(
+            &super::mode_candidate(&current, AppearanceMode::System),
+            Some(ResolvedMode::Light),
+        );
+        let system_dark = registry.resolve(
+            &super::mode_candidate(&current, AppearanceMode::System),
+            None,
+        );
+        assert_eq!(dark.mode, ResolvedMode::Dark);
+        assert_eq!(light.mode, ResolvedMode::Light);
+        assert_eq!(system_light.mode, ResolvedMode::Light);
+        assert_eq!(system_dark.mode, ResolvedMode::Dark);
+        assert_eq!(
+            super::mode_candidate(&current, AppearanceMode::System).appearance,
+            AppearanceMode::System
+        );
+        assert_eq!(current, original);
+    }
+
+    #[test]
+    fn personalization_save_and_delete_follow_revision_and_existence() {
+        let unloaded = DocumentState::loading();
+        assert!(!can_save_document(&unloaded, true, 10));
+        assert!(!can_delete_memory(&unloaded));
+        let loaded = loaded_state("", true);
+        assert!(can_save_document(&loaded, true, 10));
+        assert!(can_save_document(&loaded, true, 20_000));
+        assert!(!can_save_document(&loaded, true, 20_001));
+        assert!(!can_save_document(&loaded, false, 10));
+        assert!(can_delete_memory(&loaded));
+        let absent = loaded_state("", false);
+        assert!(!can_delete_memory(&absent));
+        let mut failed = loaded_state("", true);
+        failed.failed = true;
+        assert!(!can_save_document(&failed, true, 10));
+        assert!(!can_delete_memory(&failed));
+        let mut busy = loaded_state("text", true);
+        busy.saving = true;
+        assert!(!can_save_document(&busy, true, 10));
+        assert!(!can_delete_memory(&busy));
+    }
+
+    #[test]
+    fn update_action_follows_status() {
+        assert_eq!(
+            update_control(
+                &UpdateStatus::Unavailable {
+                    channel: "stable".to_owned(),
+                    reason: "update.unavailable".to_owned(),
+                },
+                false
+            ),
+            UpdateControl::Disabled
+        );
+        assert_eq!(
+            update_control(
+                &UpdateStatus::PackageManager {
+                    channel: "deb".to_owned(),
+                },
+                false
+            ),
+            UpdateControl::Disabled
+        );
+        assert_eq!(
+            update_control(
+                &UpdateStatus::Idle {
+                    channel: "stable".to_owned(),
+                    checked_at_ms: None,
+                },
+                true
+            ),
+            UpdateControl::Inert
+        );
+        for status in [
+            UpdateStatus::Idle {
+                channel: "stable".to_owned(),
+                checked_at_ms: None,
+            },
+            UpdateStatus::UpToDate {
+                channel: "stable".to_owned(),
+                version: "1.0.0".to_owned(),
+                checked_at_ms: 1,
+            },
+            UpdateStatus::Failed {
+                channel: "stable".to_owned(),
+                error: app::AppError::new(app::ErrorCode::from_static("app.unavailable")),
+            },
+        ] {
+            assert_eq!(update_control(&status, false), UpdateControl::Check);
+        }
+        assert_eq!(
+            update_control(
+                &UpdateStatus::Available {
+                    channel: "stable".to_owned(),
+                    version: "1.1.0".to_owned(),
+                    notes: None,
+                },
+                false
+            ),
+            UpdateControl::Download
+        );
+        assert_eq!(
+            update_control(
+                &UpdateStatus::Downloaded {
+                    channel: "stable".to_owned(),
+                    version: "1.1.0".to_owned(),
+                },
+                false
+            ),
+            UpdateControl::Install
+        );
+        for status in [
+            UpdateStatus::Checking {
+                channel: "stable".to_owned(),
+            },
+            UpdateStatus::Downloading {
+                channel: "stable".to_owned(),
+                version: "1.1.0".to_owned(),
+                received: 1,
+                total: None,
+            },
+            UpdateStatus::Installing {
+                channel: "stable".to_owned(),
+                version: "1.1.0".to_owned(),
+            },
+        ] {
+            assert_eq!(update_control(&status, false), UpdateControl::Inert);
+        }
+        assert_eq!(
+            downloading_summary_in("1.1.0", "1.0 KB", None, "en"),
+            "Downloading 1.1.0 · 1.0 KB received"
+        );
+        assert_eq!(
+            downloading_summary_in("1.1.0", "1.0 KB", Some("3.0 KB"), "en"),
+            "Downloading 1.1.0 · 1.0 KB / 3.0 KB"
+        );
+    }
+
+    #[test]
+    fn developer_save_requires_valid_dirty_loaded_prompt() {
+        assert!(!can_save_developer(true, false, true, false));
+        assert!(!can_save_developer(false, true, true, false));
+        assert!(!can_save_developer(true, true, false, false));
+        assert!(!can_save_developer(true, true, true, true));
+        assert!(can_save_developer(true, true, true, false));
+    }
+
+    #[test]
+    fn reduce_motion_setting_values_round_trip() {
+        use gpui_kit::base::ReduceMotionPreference;
+
+        for preference in [
+            ReduceMotionPreference::System,
+            ReduceMotionPreference::Reduce,
+            ReduceMotionPreference::Allow,
+        ] {
+            assert_eq!(
+                stored_reduce_motion(Some(reduce_motion_value(preference))),
+                preference
+            );
+        }
+        assert_eq!(stored_reduce_motion(None), ReduceMotionPreference::System);
+        assert_eq!(
+            stored_reduce_motion(Some("unknown")),
+            ReduceMotionPreference::System
+        );
+    }
+
+    #[gpui_kit::test]
+    fn appearance_preview_renders_without_touching_global_theme(cx: &mut TestAppContext) {
+        let (runtime, harness) = start_app();
+        let handle = harness.handle();
+        let settings = runtime.block_on(handle.settings()).expect("read settings");
+        cx.update(install_theme);
+        let (_shell, prefs, window) =
+            open_shell(cx, handle.clone(), settings, SettingsSection::Appearance);
+        let before_theme = window.update(|_, cx| cx.global::<AppTheme>().clone());
+        let before_preference = window.update(|_, cx| prefs.read(cx).theme_preference().clone());
+        for _ in 0..3 {
+            window.update(|window, cx| window.render_frame(cx));
+        }
+        assert_eq!(
+            window.update(|_, cx| cx.global::<AppTheme>().clone()),
+            before_theme
+        );
+        assert_eq!(
+            window.update(|_, cx| prefs.read(cx).theme_preference().clone()),
+            before_preference
+        );
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn keyboard_changes_language_and_appearance_with_one_write_per_action(cx: &mut TestAppContext) {
+        let (runtime, harness) = start_app();
+        let handle = harness.handle();
+        let settings = runtime.block_on(handle.settings()).expect("read settings");
+        let before_revision = revision_id(&settings);
+        cx.update(install_theme);
+        let (shell, prefs, window) =
+            open_shell(cx, handle.clone(), settings, SettingsSection::General);
+        window.update(|window, cx| window.render_frame(cx));
+
+        focus_and_activate(window, "general-language-en");
+        let language_settings = wait_for_setting(
+            &runtime,
+            window,
+            &handle,
+            &["settings", "ui", "language"],
+            json!("en"),
+        );
+        assert_eq!(
+            window.update(|_, cx| prefs.read(cx).locale()),
+            LocalePreference::En
+        );
+        let language_revision = revision_id(&language_settings);
+        assert_ne!(language_revision, before_revision);
+
+        focus_and_activate(window, "general-appearance-dark");
+        let appearance_settings = wait_for_setting(
+            &runtime,
+            window,
+            &handle,
+            &["settings", "ui", "theme"],
+            json!("dark"),
+        );
+        assert_eq!(
+            window.update(|_, cx| prefs.read(cx).theme_preference().appearance),
+            AppearanceMode::Dark
+        );
+        let appearance_revision = revision_id(&appearance_settings);
+        assert_ne!(appearance_revision, language_revision);
+
+        pump(&runtime, window, 3);
+        let settled = runtime.block_on(handle.settings()).expect("read settings");
+        assert_eq!(
+            revision_id(&settled),
+            appearance_revision,
+            "a single action must produce a single preference write"
+        );
+        assert_eq!(
+            window.update(|_, cx| shell.read(cx).current_section()),
+            SettingsSection::General
+        );
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn reduce_motion_hydrates_and_persists_each_state_surviving_activation(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::base::{ReduceMotionPreference, apply_system_reduce_motion};
+
+        let (runtime, harness) = start_app();
+        let handle = harness.handle();
+        let settings = runtime.block_on(handle.settings()).expect("read settings");
+        let seeded = runtime
+            .block_on(handle.update_settings(
+                settings.revision().clone(),
+                app::SettingsPatch::default().with_path(
+                    vec![
+                        "settings".to_owned(),
+                        "ui".to_owned(),
+                        "reduce_motion".to_owned(),
+                    ],
+                    json!("allow"),
+                ),
+            ))
+            .expect("seed reduce motion");
+        cx.update(install_theme);
+        let (shell, _prefs, window) =
+            open_shell(cx, handle.clone(), seeded, SettingsSection::Appearance);
+        wait_for_shell(&runtime, window, &shell, |shell, _| {
+            shell.reduce_motion == ReduceMotionPreference::Allow
+        });
+        assert!(!window.update(|_, cx| cx.reduce_motion()));
+
+        focus_and_activate(window, "appearance-motion-on");
+        wait_for_setting(
+            &runtime,
+            window,
+            &handle,
+            &["settings", "ui", "reduce_motion"],
+            json!("reduce"),
+        );
+        assert_eq!(
+            window.update(|_, cx| shell.read(cx).reduce_motion),
+            ReduceMotionPreference::Reduce
+        );
+        assert!(window.update(|_, cx| cx.reduce_motion()));
+        window.update(|window, cx| {
+            apply_system_reduce_motion(cx);
+            window.render_frame(cx);
+        });
+        assert!(
+            window.update(|_, cx| cx.reduce_motion()),
+            "an explicit On survives the activation refresh"
+        );
+
+        focus_and_activate(window, "appearance-motion-off");
+        wait_for_setting(
+            &runtime,
+            window,
+            &handle,
+            &["settings", "ui", "reduce_motion"],
+            json!("allow"),
+        );
+        assert!(!window.update(|_, cx| cx.reduce_motion()));
+        window.update(|window, cx| {
+            apply_system_reduce_motion(cx);
+            window.render_frame(cx);
+        });
+        assert!(
+            !window.update(|_, cx| cx.reduce_motion()),
+            "an explicit Off survives the activation refresh"
+        );
+
+        focus_and_activate(window, "appearance-motion-system");
+        wait_for_setting(
+            &runtime,
+            window,
+            &handle,
+            &["settings", "ui", "reduce_motion"],
+            json!("system"),
+        );
+        assert_eq!(
+            window.update(|_, cx| shell.read(cx).reduce_motion),
+            ReduceMotionPreference::System
+        );
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn accent_input_keeps_effective_accent_until_preset_or_reset(cx: &mut TestAppContext) {
+        let (runtime, harness) = start_app();
+        let handle = harness.handle();
+        let settings = runtime.block_on(handle.settings()).expect("read settings");
+        cx.update(install_theme);
+        let (shell, prefs, window) =
+            open_shell(cx, handle.clone(), settings, SettingsSection::Appearance);
+        window.update(|window, cx| window.render_frame(cx));
+        let effective = window.update(|_, cx| cx.global::<AppTheme>().colors.accent.default);
+
+        window.update(|window, cx| {
+            let input = shell.read(cx).accent_hex.read(cx).focus_handle(cx);
+            input.focus(window, cx);
+            window.render_frame(cx);
+            window.input("#12", cx);
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(shell.read(cx).accent_invalid);
+        });
+        assert_eq!(
+            window.update(|_, cx| prefs.read(cx).theme_preference().accent_override),
+            None
+        );
+        assert_eq!(
+            window.update(|_, cx| cx.global::<AppTheme>().colors.accent.default),
+            effective,
+            "an invalid draft must keep the last effective accent"
+        );
+
+        focus_and_activate(window, "appearance-accent-0ea5e9");
+        wait_for_setting(
+            &runtime,
+            window,
+            &handle,
+            &["settings", "ui", "primaryColor"],
+            json!("#0ea5e9"),
+        );
+        assert_eq!(
+            window.update(|_, cx| shell.read(cx).accent_hex.read(cx).value().to_string()),
+            "#0ea5e9"
+        );
+        assert_eq!(
+            window.update(|_, cx| shell.read(cx).accent_shown.clone()),
+            "#0ea5e9"
+        );
+        assert!(!window.update(|_, cx| shell.read(cx).accent_invalid));
+        assert!(window.update(|_, cx| prefs.read(cx).theme_preference().accent_override.is_some()));
+
+        focus_and_activate(window, "appearance-reset");
+        wait_for_setting(
+            &runtime,
+            window,
+            &handle,
+            &["settings", "ui", "primaryColor"],
+            Value::Null,
+        );
+        assert_eq!(
+            window.update(|_, cx| shell.read(cx).accent_hex.read(cx).value().to_string()),
+            ""
+        );
+        assert!(!window.update(|_, cx| shell.read(cx).accent_invalid));
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn memory_empty_state_reveals_editor_on_edit(cx: &mut TestAppContext) {
+        let (runtime, harness) = start_app();
+        let handle = harness.handle();
+        let settings = runtime.block_on(handle.settings()).expect("read settings");
+        cx.update(install_theme);
+        let (shell, _prefs, window) = open_shell(
+            cx,
+            handle.clone(),
+            settings,
+            SettingsSection::Personalization,
+        );
+        wait_for_shell(&runtime, window, &shell, |shell, _| {
+            shell.memory_state.ready() && shell.personalization_state.ready()
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("personalization-memory-empty").is_some());
+            assert!(window.try_find("personalization-edit-memory").is_some());
+            assert!(!shell.read(cx).memory_editing);
+        });
+
+        focus_and_activate(window, "personalization-edit-memory");
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("personalization-memory-empty").is_none());
+            assert!(shell.read(cx).memory_editing);
+            assert!(
+                shell
+                    .read(cx)
+                    .memory
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window)
+            );
+        });
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn personalization_cancel_paths_keep_drafts_and_confirmation_deletes_once(
+        cx: &mut TestAppContext,
+    ) {
+        let (runtime, harness) = start_app();
+        let handle = harness.handle();
+        let settings = runtime.block_on(handle.settings()).expect("read settings");
+        let memory = runtime
+            .block_on(handle.personalization_document(PersonalizationDocument::Memory))
+            .expect("read memory");
+        runtime
+            .block_on(handle.save_personalization_document(
+                PersonalizationDocument::Memory,
+                memory.revision(),
+                "remembered".to_owned(),
+            ))
+            .expect("seed memory");
+        let agents = runtime
+            .block_on(handle.personalization_document(PersonalizationDocument::Agents))
+            .expect("read instructions");
+        runtime
+            .block_on(handle.save_personalization_document(
+                PersonalizationDocument::Agents,
+                agents.revision(),
+                "guide".to_owned(),
+            ))
+            .expect("seed instructions");
+        cx.update(install_theme);
+        let (shell, _prefs, window) = open_shell(
+            cx,
+            handle.clone(),
+            settings,
+            SettingsSection::Personalization,
+        );
+        wait_for_shell(&runtime, window, &shell, |shell, _| {
+            shell.memory_state.ready() && shell.personalization_state.ready()
+        });
+        window.update(|window, cx| window.render_frame(cx));
+
+        set_textarea(
+            window,
+            &shell,
+            EditorTarget::Memory,
+            &"a".repeat(super::MAX_PERSONALIZATION_CHARACTERS + 1),
+        );
+        window.update(|window, cx| window.render_frame(cx));
+        assert!(
+            window.update(|window, _| {
+                window.find("personalization-save-memory").disabled() == Some(true)
+            }),
+            "an over-limit draft cannot be saved"
+        );
+
+        set_textarea(window, &shell, EditorTarget::Memory, "draft");
+        set_textarea(window, &shell, EditorTarget::Instructions, "guide edited");
+        window.update(|window, cx| window.render_frame(cx));
+
+        focus_and_activate(window, "personalization-reload-memory");
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.has_active_dialog(cx));
+            window.press("escape", cx);
+        });
+        pump(&runtime, window, 2);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(!window.has_active_dialog(cx));
+        });
+        assert_eq!(
+            window.update(|_, cx| shell.read(cx).document_text(EditorTarget::Memory, cx)),
+            "draft"
+        );
+        assert_eq!(
+            window.update(|_, cx| shell.read(cx).document_text(EditorTarget::Instructions, cx)),
+            "guide edited"
+        );
+        assert_eq!(
+            runtime
+                .block_on(handle.personalization_document(PersonalizationDocument::Memory))
+                .expect("read memory")
+                .content(),
+            "remembered"
+        );
+
+        let memory = runtime
+            .block_on(handle.personalization_document(PersonalizationDocument::Memory))
+            .expect("read memory");
+        runtime
+            .block_on(handle.save_personalization_document(
+                PersonalizationDocument::Memory,
+                memory.revision(),
+                "external".to_owned(),
+            ))
+            .expect("external change");
+        focus_and_activate(window, "personalization-save-memory");
+        wait_for_shell(&runtime, window, &shell, |shell, _| {
+            shell.memory_state.error.is_some() && !shell.memory_state.saving
+        });
+        assert_eq!(
+            window.update(|_, cx| shell.read(cx).document_text(EditorTarget::Memory, cx)),
+            "draft",
+            "a failed save keeps the draft"
+        );
+        assert_eq!(
+            window.update(|_, cx| shell.read(cx).memory_state.saved.clone()),
+            "remembered"
+        );
+        assert_eq!(
+            runtime
+                .block_on(handle.personalization_document(PersonalizationDocument::Agents))
+                .expect("read instructions")
+                .content(),
+            "guide"
+        );
+
+        focus_and_activate(window, "personalization-delete-memory");
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.has_active_dialog(cx));
+            window.press("escape", cx);
+        });
+        pump(&runtime, window, 2);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(!window.has_active_dialog(cx));
+        });
+        let cancelled = runtime
+            .block_on(handle.personalization_document(PersonalizationDocument::Memory))
+            .expect("read memory");
+        assert!(cancelled.exists());
+        assert_eq!(cancelled.content(), "external");
+
+        focus_and_activate(window, "personalization-delete-memory");
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.has_active_dialog(cx));
+            window.click("personalization-delete-memory-primary", cx);
+        });
+        let mut deleted = false;
+        for _ in 0..200 {
+            if !runtime
+                .block_on(handle.personalization_document(PersonalizationDocument::Memory))
+                .expect("read memory")
+                .exists()
+            {
+                deleted = true;
+                break;
+            }
+            pump(&runtime, window, 1);
+        }
+        assert!(deleted, "confirming must delete local memory");
+        wait_for_shell(&runtime, window, &shell, |shell, _| {
+            !shell.memory_state.exists
+        });
+        assert!(window.update(|_, cx| shell.read(cx).memory_state.saved.is_empty()));
+        assert!(!window.update(|_, cx| shell.read(cx).memory_editing));
+        assert!(
+            !runtime
+                .block_on(handle.personalization_document(PersonalizationDocument::Agents))
+                .expect("read instructions")
+                .exists(),
+            "deleting memory must leave Openflow instructions untouched"
+        );
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn developer_unlock_opens_no_dialog_and_save_follows_dirty_valid_prompt(
+        cx: &mut TestAppContext,
+    ) {
+        let (runtime, harness) = start_app();
+        let handle = harness.handle();
+        let settings = runtime.block_on(handle.settings()).expect("read settings");
+        cx.update(install_theme);
+        let (shell, prefs, window) =
+            open_shell(cx, handle.clone(), settings, SettingsSection::Developer);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(!window.has_active_dialog(cx));
+        });
+        assert!(!window.update(|_, cx| prefs.read(cx).developer_unlocked()));
+
+        focus_and_activate(window, "developer-unlock");
+        wait_for_shell(&runtime, window, &shell, |shell, _| {
+            shell.developer_revision.is_some()
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(!window.has_active_dialog(cx));
+        });
+        assert!(window.update(|_, cx| prefs.read(cx).developer_unlocked()));
+        assert!(
+            window.update(|window, _| {
+                window.find("developer-save-prompt").disabled() == Some(true)
+            })
+        );
+
+        set_developer_prompt(window, &shell, "custom prompt");
+        window.update(|window, cx| window.render_frame(cx));
+        assert!(
+            window.update(|window, _| {
+                window.find("developer-save-prompt").disabled() == Some(true)
+            })
+        );
+
+        let valid = "{{tools}} {{guidelines}} {{environment}}";
+        set_developer_prompt(window, &shell, valid);
+        window.update(|window, cx| window.render_frame(cx));
+        assert!(window.update(|window, _| {
+            window.find("developer-save-prompt").disabled() == Some(false)
+        }));
+        focus_and_activate(window, "developer-save-prompt");
+        wait_for_setting(
+            &runtime,
+            window,
+            &handle,
+            &["settings", "agentSystemPrompt"],
+            json!(valid),
+        );
+        wait_for_shell(&runtime, window, &shell, |shell, _| {
+            shell.developer_loaded == valid && !shell.developer_saving
+        });
+        assert_eq!(
+            window.update(|_, cx| shell.read(cx).developer_loaded.clone()),
+            valid
+        );
+
+        let next = "{{tools}} {{guidelines}} {{environment}} updated";
+        set_developer_prompt(window, &shell, next);
+        window.update(|window, cx| window.render_frame(cx));
+        pump(&runtime, window, 3);
+        let current = runtime.block_on(handle.settings()).expect("read settings");
+        runtime
+            .block_on(handle.update_settings(
+                current.revision().clone(),
+                app::SettingsPatch::default().with_path(
+                    vec!["settings".to_owned(), "agentSystemPrompt".to_owned()],
+                    json!("external prompt"),
+                ),
+            ))
+            .expect("external change");
+        focus_and_activate(window, "developer-save-prompt");
+        wait_for_shell(&runtime, window, &shell, |shell, _| {
+            shell.developer_error.is_some() && !shell.developer_saving
+        });
+        assert_eq!(
+            window.update(|_, cx| shell.read(cx).developer_prompt.read(cx).value().to_string()),
+            next
+        );
+        assert_eq!(
+            window.update(|_, cx| shell.read(cx).developer_loaded.clone()),
+            valid
+        );
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn about_disables_update_and_targets_only_validated_actions(cx: &mut TestAppContext) {
+        let (runtime, harness) = start_app();
+        let handle = harness.handle();
+        let settings = runtime.block_on(handle.settings()).expect("read settings");
+        let data_directory = handle.storage_paths().data().to_path_buf();
+        cx.update(install_theme);
+        let (shell, _prefs, window) =
+            open_shell(cx, handle.clone(), settings, SettingsSection::About);
+        window.update(|window, cx| window.render_frame(cx));
+        assert!(window.update(|_, cx| matches!(
+            shell.read(cx).app_state.read(cx).update_status(),
+            UpdateStatus::Unavailable { .. }
+        )));
+        assert!(
+            window
+                .update(|window, _| { window.find("about-check-update").disabled() == Some(true) })
+        );
+        assert!(!window.update(|_, cx| shell.read(cx).update_busy));
+
+        focus_and_activate(window, "about-github");
+        for _ in 0..100 {
+            if !harness.ports().opened_urls().is_empty() {
+                break;
+            }
+            pump(&runtime, window, 1);
+        }
+        assert_eq!(
+            harness.ports().opened_urls(),
+            vec![REPOSITORY_URL.to_owned()]
+        );
+
+        focus_and_activate(window, "about-reveal");
+        for _ in 0..100 {
+            if !harness.ports().revealed_paths().is_empty() {
+                break;
+            }
+            pump(&runtime, window, 1);
+        }
+        assert_eq!(harness.ports().revealed_paths(), vec![data_directory]);
+        runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 }
