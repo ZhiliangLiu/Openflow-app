@@ -4,32 +4,33 @@ use std::time::{Duration, SystemTime};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::dialog::DialogFooter;
-use gpui_kit::component::empty::{Empty, EmptyHeader, EmptyMedia, EmptyMediaVariant, EmptyTitle};
+use gpui_kit::component::button::{ButtonVariant, ButtonVariants};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
-use gpui_kit::component::{Icon, WindowExt};
+use gpui_kit::component::{Icon, Sizable as _, Size, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
+use crate::design::dialog::AppDialogWindowExt;
+use crate::design::icons::{Concept, concept};
 use crate::design::{
-    action_button, clickable, closable_dialog, dialog_footer, select_style, settings_card,
-    typography,
+    ActionState, AppDialog, DialogActions, DialogSize, DialogVariant, EmptyState,
+    EmptyStateVariant, Field, MultiStateButton, StatusBadge, StatusTone, Surface, action_button,
+    select_style, typography,
 };
 use crate::i18n::localize_count;
 use crate::settings::{
     SettingsChoice, caption, choice_select, input_field, is_select_confirm, page_header,
-    styled_dialog, two_column_field,
 };
 use crate::shell::root::control_size;
 use crate::state::{AppState, ErrorCenter};
 
 const PAGE_SIZE: u32 = 200;
 const QUERY_DEBOUNCE: Duration = Duration::from_millis(200);
+const VISIBLE_LOG_ROWS: usize = 12;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum TimeRange {
@@ -200,6 +201,23 @@ impl LogsDelegate {
         }
     }
 
+    fn row_element_id(&self, row_ix: usize) -> ElementId {
+        let key = match self.rows.get(row_ix) {
+            Some(LogRow::Record(index)) => self
+                .records
+                .get(*index)
+                .and_then(logging::LogRecord::id)
+                .map(|id| format!("log-row-{id}")),
+            Some(LogRow::Field { record, field }) => self
+                .records
+                .get(*record)
+                .and_then(logging::LogRecord::id)
+                .map(|id| format!("log-field-row-{id}-{field}")),
+            None => None,
+        };
+        ElementId::Name(key.unwrap_or_else(|| format!("log-row-{row_ix}")).into())
+    }
+
     fn toggle_row(&mut self, row_ix: usize) {
         match self.rows.get(row_ix).copied() {
             Some(LogRow::Record(index)) => {
@@ -229,10 +247,10 @@ impl TableDelegate for LogsDelegate {
     fn column(&self, col_ix: usize, _cx: &App) -> Column {
         match col_ix {
             0 => Column::new("time", t!("logs.column.time"))
-                .width(px(140.0))
+                .width(px(168.0))
                 .resizable(false),
             1 => Column::new("level", t!("logs.column.level"))
-                .width(px(72.0))
+                .width(px(96.0))
                 .resizable(false),
             2 => Column::new("source", t!("logs.column.source"))
                 .width(px(180.0))
@@ -275,14 +293,15 @@ impl TableDelegate for LogsDelegate {
         _window: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> Stateful<Div> {
-        let theme = cx.global::<AppTheme>();
-        clickable(div().id(("log-row", row_ix)), true)
-            .active(|style| {
-                style.bg(theme
-                    .colors
-                    .surface
-                    .canvas
-                    .blend(theme.colors.state.pressed))
+        let theme = cx.global::<AppTheme>().clone();
+        let is_field = matches!(self.rows.get(row_ix), Some(LogRow::Field { .. }));
+        div()
+            .id(self.row_element_id(row_ix))
+            .when(is_field, |row| {
+                row.bg(theme.colors.surface.sunken)
+                    .border_l(theme.style.border.width)
+                    .border_color(theme.colors.border.default)
+                    .pl(theme.style.space.panel_padding)
             })
             .on_click(cx.listener(move |state, _, _, cx| {
                 state.delegate_mut().toggle_row(row_ix);
@@ -356,20 +375,14 @@ impl TableDelegate for LogsDelegate {
     fn render_empty(
         &mut self,
         _window: &mut Window,
-        cx: &mut Context<TableState<Self>>,
+        _cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
-        let theme = cx.global::<AppTheme>();
-        v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .gap_1()
-            .text_color(theme.colors.text.muted)
-            .child(Icon::new(IconName::Logs))
-            .child(
-                typography(div(), TypographyRole::Control, theme.style.default_size, cx)
-                    .child(t!("logs.empty")),
-            )
+        EmptyState::new(
+            "logs-table-empty",
+            Icon::new(concept(Concept::Logs)),
+            t!("logs.empty"),
+        )
+        .variant(EmptyStateVariant::Compact)
     }
 }
 
@@ -380,35 +393,51 @@ fn render_record_cell(
     cx: &Context<TableState<LogsDelegate>>,
 ) -> AnyElement {
     let theme = cx.global::<AppTheme>();
+    let size = theme.style.default_size;
     match col_ix {
-        0 => caption(format_log_time(record.time()), cx)
-            .text_color(theme.colors.text.muted)
-            .into_any_element(),
-        1 => caption(localize_level(record.level()), cx)
-            .text_color(level_color(record.level(), cx))
-            .into_any_element(),
+        0 => {
+            let metrics = theme.style.size_metrics(size);
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .w(metrics.icon)
+                        .flex_shrink_0()
+                        .when_some(record.id(), |slot, _| {
+                            slot.child(
+                                Icon::new(if expanded {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                })
+                                .with_size(Size::Small),
+                            )
+                        }),
+                )
+                .child(
+                    typography(div(), TypographyRole::Metadata, size, cx)
+                        .text_color(theme.colors.text.muted)
+                        .child(format_log_time(record.time())),
+                )
+                .into_any_element()
+        }
+        1 => level_badge(record.level()).into_any_element(),
         2 => caption(record.target().to_owned(), cx)
             .text_color(theme.colors.text.muted)
             .truncate()
             .into_any_element(),
-        _ => h_flex()
-            .gap_2()
-            .items_center()
-            .child(Icon::new(if expanded {
-                IconName::ChevronDown
-            } else {
-                IconName::ChevronRight
-            }))
-            .child(
-                typography(
-                    div().truncate(),
-                    TypographyRole::Control,
-                    theme.style.default_size,
-                    cx,
-                )
-                .child(record.message().to_owned()),
-            )
-            .into_any_element(),
+        _ => typography(
+            div().truncate(),
+            TypographyRole::Control,
+            theme.style.default_size,
+            cx,
+        )
+        .child(record.message().to_owned())
+        .into_any_element(),
     }
 }
 
@@ -436,17 +465,20 @@ fn render_field_cell(
     }
 }
 
-fn level_color(level: logging::Level, cx: &Context<TableState<LogsDelegate>>) -> Hsla {
-    let theme = cx.global::<AppTheme>();
+fn level_tone(level: logging::Level) -> StatusTone {
     if level == logging::Level::ERROR {
-        theme.colors.status.danger
+        StatusTone::Danger
     } else if level == logging::Level::WARN {
-        theme.colors.status.warning
+        StatusTone::Warning
     } else if level == logging::Level::INFO {
-        theme.colors.text.primary
+        StatusTone::Info
     } else {
-        theme.colors.text.muted
+        StatusTone::Neutral
     }
+}
+
+fn level_badge(level: logging::Level) -> StatusBadge {
+    StatusBadge::new(level_tone(level), localize_level(level))
 }
 
 fn format_log_time(time: SystemTime) -> String {
@@ -522,27 +554,19 @@ impl Render for ExportForm {
         v_flex()
             .w_full()
             .min_w_0()
-            .gap_3()
-            .child(two_column_field(
-                t!("logs.export.scope"),
-                select_style(
-                    Select::new(&self.scope_select).w_full(),
-                    control_size(cx),
-                    true,
-                    cx,
-                ),
+            .gap(cx.global::<AppTheme>().style.space.section_gap)
+            .child(Field::new(t!("logs.export.scope")).child(select_style(
+                Select::new(&self.scope_select).w_full(),
+                control_size(cx),
+                true,
                 cx,
-            ))
-            .child(two_column_field(
-                t!("logs.export.range"),
-                select_style(
-                    Select::new(&self.range_select).w_full(),
-                    control_size(cx),
-                    true,
-                    cx,
-                ),
+            )))
+            .child(Field::new(t!("logs.export.range")).child(select_style(
+                Select::new(&self.range_select).w_full(),
+                control_size(cx),
+                true,
                 cx,
-            ))
+            )))
             .child(caption(t!("logs.export.hint"), cx))
     }
 }
@@ -559,6 +583,7 @@ pub struct LogsDiagnosticsPage {
     debounce: Option<Task<()>>,
     unavailable: bool,
     exporting: bool,
+    export_state: ActionState,
     cancel: Arc<AtomicBool>,
     _subscriptions: Vec<Subscription>,
 }
@@ -620,6 +645,7 @@ impl LogsDiagnosticsPage {
             debounce: None,
             unavailable,
             exporting: false,
+            export_state: ActionState::Idle,
             cancel: Arc::new(AtomicBool::new(false)),
             _subscriptions: subscriptions,
         };
@@ -721,6 +747,7 @@ impl LogsDiagnosticsPage {
         let handle = self.app_state.read(cx).handle().clone();
         let Some(log_handle) = handle.logs().handle().cloned() else {
             self.unavailable = true;
+            self.export_state = ActionState::Failed;
             ErrorCenter::report("settings.logs", logging_unavailable(), cx);
             cx.notify();
             return;
@@ -733,6 +760,8 @@ impl LogsDiagnosticsPage {
         let cancel = self.cancel.clone();
         cancel.store(false, Ordering::Relaxed);
         self.exporting = true;
+        self.export_state = ActionState::Running { progress: None };
+        cx.notify();
         let reveal_handle = handle.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -745,6 +774,7 @@ impl LogsDiagnosticsPage {
                     page.exporting = false;
                     match result {
                         Ok(report) => {
+                            page.export_state = ActionState::Done;
                             logging::debug!(
                                 action = "logs.export",
                                 records = report.record_count(),
@@ -753,6 +783,7 @@ impl LogsDiagnosticsPage {
                             open_export_done_dialog(&reveal_handle, report, cx);
                         }
                         Err(logging::LogError::ExportCancelled) => {
+                            page.export_state = ActionState::Idle;
                             logging::debug!(
                                 action = "logs.export",
                                 cancelled = true,
@@ -760,6 +791,7 @@ impl LogsDiagnosticsPage {
                             );
                         }
                         Err(error) => {
+                            page.export_state = ActionState::Failed;
                             logging::warn!(reason = ?error, action = "logs.export", "diagnostics export failed");
                             ErrorCenter::report("settings.logs", logging_unavailable(), cx);
                         }
@@ -792,43 +824,28 @@ impl LogsDiagnosticsPage {
     pub(crate) fn open_export_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let form = cx.new(|cx| ExportForm::new(self.range, window, cx));
         let page = cx.entity();
-        window.open_dialog(cx, move |dialog, window, cx| {
+        window.open_app_dialog(cx, move |_, _| {
             let form = form.clone();
             let page = page.clone();
-            styled_dialog(
-                closable_dialog(
-                    dialog
-                        .title(t!("logs.export.title").into_owned())
-                        .child(form.clone())
-                        .footer(dialog_footer(
-                            DialogFooter::new()
-                                .child(
-                                    action_button("logs-export-cancel", true, cx)
-                                        .outline()
-                                        .label(t!("shell.action.cancel"))
-                                        .on_click(|_, window, cx| window.close_dialog(cx)),
-                                )
-                                .child(
-                                    action_button("logs-export-start", true, cx)
-                                        .primary()
-                                        .label(t!("logs.export.start"))
-                                        .on_click(move |_, window, cx| {
-                                            let choice = form.read(cx);
-                                            let scope = choice.scope;
-                                            let range = choice.range;
-                                            window.close_dialog(cx);
-                                            page.update(cx, |page, cx| {
-                                                page.export(range, scope, cx);
-                                            });
-                                        }),
-                                ),
-                            cx,
-                        )),
-                ),
-                480.,
-                window,
-                cx,
-            )
+            AppDialog::new("logs-export")
+                .variant(DialogVariant::Form)
+                .size(DialogSize::Medium)
+                .title(t!("logs.export.title"))
+                .child(form.clone())
+                .actions(
+                    DialogActions::new()
+                        .cancel(t!("shell.action.cancel"))
+                        .primary(t!("logs.export.start")),
+                )
+                .on_confirm(move |_, _, cx| {
+                    let choice = form.read(cx);
+                    let scope = choice.scope;
+                    let range = choice.range;
+                    page.update(cx, |page, cx| {
+                        page.export(range, scope, cx);
+                    });
+                    true
+                })
         });
     }
 
@@ -854,60 +871,79 @@ impl LogsDiagnosticsPage {
                 div().flex_1().min_w(px(200.)).child(
                     input_field(&self.search, true, false, window, cx)
                         .w_full()
-                        .prefix(Icon::new(IconName::Search)),
+                        .prefix(Icon::new(concept(Concept::Search))),
                 ),
             )
             .into_any_element()
     }
 
-    fn render_unavailable(&self, cx: &App) -> AnyElement {
-        Empty::new()
-            .header(
-                EmptyHeader::new()
-                    .media(
-                        EmptyMedia::new()
-                            .with_variant(EmptyMediaVariant::Icon)
-                            .child(Icon::new(IconName::Logs)),
-                    )
-                    .title(
-                        EmptyTitle::new().child(
-                            typography(
-                                div(),
-                                TypographyRole::Control,
-                                cx.global::<AppTheme>().style.default_size,
-                                cx,
-                            )
-                            .child(t!("logs.unavailable.title")),
-                        ),
-                    ),
-            )
-            .into_any_element()
+    fn render_unavailable(&self, _cx: &App) -> AnyElement {
+        EmptyState::new(
+            "logs-unavailable",
+            Icon::new(concept(Concept::Logs)),
+            t!("logs.unavailable.title"),
+        )
+        .variant(EmptyStateVariant::Inline)
+        .description(t!("logs.unavailable.hint"))
+        .into_any_element()
     }
 }
 
 impl Render for LogsDiagnosticsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let export_action = h_flex()
-            .gap_2()
-            .child(
-                action_button("logs-export", !self.exporting, cx)
-                    .primary()
-                    .label(t!("logs.export.button"))
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.open_export_dialog(window, cx)),
-                    ),
-            )
-            .when(self.exporting, |row| {
-                row.child(
-                    action_button("logs-export-cancel-task", true, cx)
-                        .outline()
-                        .label(t!("shell.action.cancel"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.cancel.store(true, Ordering::Relaxed);
-                            cx.notify();
-                        })),
+        let theme = cx.global::<AppTheme>().clone();
+        let export_action = h_flex().gap_2().child(
+            MultiStateButton::new("logs-export", self.export_state)
+                .variant(ButtonVariant::Primary)
+                .label(ActionState::Idle, t!("logs.export.button"))
+                .label(
+                    ActionState::Running { progress: None },
+                    t!("logs.export.running"),
                 )
-            });
+                .label(ActionState::Done, t!("logs.export.done"))
+                .label(ActionState::Failed, t!("logs.export.retry"))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if this.exporting {
+                        this.cancel.store(true, Ordering::Relaxed);
+                        cx.notify();
+                    } else {
+                        this.open_export_dialog(window, cx);
+                    }
+                })),
+        );
+        let row_count = self.table.read(cx).delegate().rows.len();
+        let metrics = theme.style.size_metrics(theme.style.default_size);
+        let body_height =
+            metrics.table_row_height * ((row_count + 1).min(VISIBLE_LOG_ROWS + 1) as f32);
+        let body = if self.unavailable {
+            div()
+                .p(theme.style.space.panel_padding)
+                .child(self.render_unavailable(cx))
+                .into_any_element()
+        } else if row_count == 0 {
+            div()
+                .p(theme.style.space.panel_padding)
+                .child(
+                    EmptyState::new(
+                        "logs-empty",
+                        Icon::new(concept(Concept::Logs)),
+                        t!("logs.empty"),
+                    )
+                    .variant(EmptyStateVariant::Inline),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .w_full()
+                .min_w_0()
+                .h(body_height)
+                .child(
+                    DataTable::new(&self.table)
+                        .bordered(false)
+                        .accessibility_label(t!("settings.section.logs")),
+                )
+                .into_any_element()
+        };
         v_flex()
             .w_full()
             .min_w_0()
@@ -918,20 +954,15 @@ impl Render for LogsDiagnosticsPage {
                 cx,
             ))
             .child(
-                settings_card(cx)
-                    .child(self.render_header(window, cx))
-                    .when(self.unavailable, |card| {
-                        card.child(self.render_unavailable(cx))
-                    })
-                    .when(!self.unavailable, |card| {
-                        card.child(
-                            div()
-                                .h(rems(26.0))
-                                .w_full()
-                                .min_w_0()
-                                .child(DataTable::new(&self.table)),
-                        )
-                    }),
+                Surface::new()
+                    .w_full()
+                    .padding(Pixels::ZERO)
+                    .child(
+                        div()
+                            .p(theme.style.space.panel_padding)
+                            .child(self.render_header(window, cx)),
+                    )
+                    .child(body),
             )
     }
 }
@@ -955,71 +986,53 @@ fn open_export_done_dialog(
     let record_count = report.record_count();
     let handle = handle.clone();
     let result = window.update(cx, |_, window, cx| {
-        window.open_dialog(cx, move |dialog, window, cx| {
+        window.open_app_dialog(cx, move |_, cx| {
             let handle = handle.clone();
             let directory = directory.clone();
-            styled_dialog(
-                closable_dialog(
-                    dialog
-                        .title(t!("logs.export.done_title").into_owned())
+            let reveal = action_button("logs-export-reveal", true, cx)
+                .outline()
+                .label(t!("logs.export.reveal"))
+                .on_click(move |_, window, cx| {
+                    let handle = handle.clone();
+                    let directory = directory.clone();
+                    cx.spawn(async move |cx| {
+                        if let Err(error) = handle.reveal_storage_path(directory).await {
+                            cx.update(|cx| {
+                                ErrorCenter::report("settings.logs", error, cx);
+                            });
+                        }
+                    })
+                    .detach();
+                    window.close_dialog(cx);
+                });
+            AppDialog::new("logs-export-done")
+                .variant(DialogVariant::Form)
+                .size(DialogSize::Small)
+                .title(t!("logs.export.done_title"))
+                .child(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap_1()
                         .child(
-                            v_flex()
-                                .w_full()
-                                .min_w_0()
-                                .gap_1()
-                                .child(
-                                    typography(
-                                        div(),
-                                        TypographyRole::Control,
-                                        cx.global::<AppTheme>().style.default_size,
-                                        cx,
-                                    )
-                                    .child(t!("logs.export.saved", name = file_name.clone())),
-                                )
-                                .child(caption(
-                                    localize_count("logs.export.records", record_count),
-                                    cx,
-                                )),
+                            typography(
+                                div(),
+                                TypographyRole::Control,
+                                cx.global::<AppTheme>().style.default_size,
+                                cx,
+                            )
+                            .child(t!("logs.export.saved", name = file_name.clone())),
                         )
-                        .footer(dialog_footer(
-                            DialogFooter::new()
-                                .child(
-                                    action_button("logs-export-reveal", true, cx)
-                                        .outline()
-                                        .label(t!("logs.export.reveal"))
-                                        .on_click(move |_, window, cx| {
-                                            let handle = handle.clone();
-                                            let directory = directory.clone();
-                                            cx.spawn(async move |cx| {
-                                                if let Err(error) =
-                                                    handle.reveal_storage_path(directory).await
-                                                {
-                                                    cx.update(|cx| {
-                                                        ErrorCenter::report(
-                                                            "settings.logs",
-                                                            error,
-                                                            cx,
-                                                        );
-                                                    });
-                                                }
-                                            })
-                                            .detach();
-                                            window.close_dialog(cx);
-                                        }),
-                                )
-                                .child(
-                                    action_button("logs-export-done", true, cx)
-                                        .primary()
-                                        .label(t!("logs.export.done"))
-                                        .on_click(|_, window, cx| window.close_dialog(cx)),
-                                ),
+                        .child(caption(
+                            localize_count("logs.export.records", record_count),
                             cx,
                         )),
-                ),
-                460.,
-                window,
-                cx,
-            )
+                )
+                .actions(
+                    DialogActions::new()
+                        .cancel(t!("shell.action.close"))
+                        .leading(reveal),
+                )
         });
     });
     if let Err(error) = result {
@@ -1031,7 +1044,17 @@ fn open_export_done_dialog(
 mod tests {
     use std::time::Duration;
 
-    use super::{LevelFilter, TimeRange, level_key, localize_level};
+    use super::{LevelFilter, TimeRange, level_key, level_tone, localize_level};
+    use crate::design::StatusTone;
+
+    #[test]
+    fn levels_map_to_status_tones() {
+        assert_eq!(level_tone(logging::Level::ERROR), StatusTone::Danger);
+        assert_eq!(level_tone(logging::Level::WARN), StatusTone::Warning);
+        assert_eq!(level_tone(logging::Level::INFO), StatusTone::Info);
+        assert_eq!(level_tone(logging::Level::DEBUG), StatusTone::Neutral);
+        assert_eq!(level_tone(logging::Level::TRACE), StatusTone::Neutral);
+    }
 
     #[test]
     fn time_ranges_map_to_durations() {

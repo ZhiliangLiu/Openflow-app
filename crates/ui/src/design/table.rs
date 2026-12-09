@@ -161,6 +161,7 @@ pub struct SimpleTable {
     empty: Option<EmptyState>,
     region_focused: bool,
     size: Option<Size>,
+    flush: bool,
 }
 
 impl SimpleTable {
@@ -172,6 +173,7 @@ impl SimpleTable {
             empty: None,
             region_focused: false,
             size: None,
+            flush: false,
         }
     }
 
@@ -192,6 +194,11 @@ impl SimpleTable {
 
     pub fn region_focused(mut self, focused: bool) -> Self {
         self.region_focused = focused;
+        self
+    }
+
+    pub fn flush(mut self, flush: bool) -> Self {
+        self.flush = flush;
         self
     }
 }
@@ -220,12 +227,17 @@ fn column_align_text(align: ColumnAlign) -> TextAlign {
     }
 }
 
-fn cell_box(width: ColumnWidth, align: ColumnAlign, gap: Pixels, content: impl IntoElement) -> Div {
+fn cell_box(
+    width: ColumnWidth,
+    align: ColumnAlign,
+    pad_x: Pixels,
+    content: impl IntoElement,
+) -> Div {
     let width = width.normalized();
     let mut cell = div()
         .flex()
         .items_center()
-        .px(gap)
+        .px(pad_x)
         .text_align(column_align_text(align));
     cell = match width {
         ColumnWidth::Fixed(width) => cell.w(width).flex_shrink_0(),
@@ -266,6 +278,13 @@ impl RenderOnce for SimpleTable {
         let theme = cx.global::<AppTheme>().clone();
         let size = self.size.unwrap_or(theme.style.default_size);
         let metrics = theme.style.size_metrics(size);
+        let flush = self.flush;
+        let row_count = self.rows.len();
+        let pad_x = if flush {
+            theme.style.space.panel_padding
+        } else {
+            metrics.gap
+        };
         let columns = self.columns;
         let any_expandable = reserves_chevron_gutter(&self.rows);
         let is_empty = self.rows.is_empty();
@@ -286,7 +305,7 @@ impl RenderOnce for SimpleTable {
                 cell_box(
                     column.width,
                     column.align,
-                    metrics.gap,
+                    pad_x,
                     styled_text(div(), TypographyRole::Caption, size, cx)
                         .text_color(theme.colors.text.secondary)
                         .child(column.title.clone()),
@@ -294,7 +313,8 @@ impl RenderOnce for SimpleTable {
                 .id(column.key.clone())
             }));
 
-        for row in self.rows {
+        for (row_index, row) in self.rows.into_iter().enumerate() {
+            let last_row = row_index + 1 == row_count;
             let handle = window
                 .use_keyed_state(
                     ElementId::Name(format!("{}-table-focus-{}", self.id, row.id).into()),
@@ -326,7 +346,7 @@ impl RenderOnce for SimpleTable {
                         .text_color(theme.colors.text.muted)
                         .child(MISSING_CELL),
                 };
-                cell_elements.push(cell_box(width, align, metrics.gap, content));
+                cell_elements.push(cell_box(width, align, pad_x, content));
             }
 
             let detail = row.expanded;
@@ -348,8 +368,11 @@ impl RenderOnce for SimpleTable {
                 .children(cell_elements);
 
             let rendered = v_flex()
-                .border_b(theme.style.border.width)
-                .border_color(theme.border_hairline())
+                .when(!(flush && last_row), |rendered| {
+                    rendered
+                        .border_b(theme.style.border.width)
+                        .border_color(theme.border_hairline())
+                })
                 .child(row_element.render_profile(table_profile(&theme, size), window, cx))
                 .when_some(detail, |rendered, detail| {
                     rendered.child(
@@ -369,11 +392,14 @@ impl RenderOnce for SimpleTable {
         v_flex()
             .id(self.id.clone())
             .w_full()
-            .bg(theme.colors.surface.panel)
-            .rounded(theme.style.radius.md)
-            .border(theme.style.border.width)
-            .border_color(theme.colors.border.default)
-            .overflow_hidden()
+            .when(!flush, |table| {
+                table
+                    .bg(theme.colors.surface.panel)
+                    .rounded(theme.style.radius.md)
+                    .border(theme.style.border.width)
+                    .border_color(theme.colors.border.default)
+                    .overflow_hidden()
+            })
             .on_key_down(move |event, window, cx| {
                 if !matches!(event.keystroke.key.as_str(), "up" | "down") {
                     return;

@@ -26,6 +26,21 @@ connectors.mcp.transport_stdio:
 connectors.mcp.transport_http:
   en: 'Streamable HTTP'
   zh-CN: 'Streamable HTTP'
+connectors.mcp.status:
+  en: 'Status'
+  zh-CN: '状态'
+connectors.mcp.error_name:
+  en: 'Enter a name of at most 100 characters.'
+  zh-CN: '请输入不超过 100 个字符的名称。'
+connectors.mcp.error_command:
+  en: 'Enter a launch command.'
+  zh-CN: '请输入启动命令。'
+connectors.mcp.error_url:
+  en: 'Enter a service URL.'
+  zh-CN: '请输入服务 URL。'
+connectors.mcp.error_import:
+  en: 'The JSON is too large to import.'
+  zh-CN: 'JSON 内容过大，无法导入。'
 connectors.mcp.command:
   en: 'Launch command'
   zh-CN: '启动命令'
@@ -75,8 +90,11 @@ connectors.mcp.unauthorized:
   en: 'Not approved yet'
   zh-CN: '尚未授权'
 connectors.mcp.empty:
-  en: 'No MCP servers configured yet'
-  zh-CN: '尚未配置 MCP 服务器'
+  en: 'No connectors yet'
+  zh-CN: '还没有连接器'
+connectors.mcp.empty_hint:
+  en: 'Connectors let the AI assistant use external tools.'
+  zh-CN: '连接器让 AI 助手使用外部工具。'
 connectors.mcp.delete:
   en: 'Delete'
   zh-CN: '删除'
@@ -87,11 +105,11 @@ connectors.mcp.next_turn_hint:
   en: 'Takes effect on the next Agent turn.'
   zh-CN: '保存后在下一轮 Agent 对话生效。'
 connectors.mcp.delete_title:
-  en: 'Delete MCP server "%{name}"?'
-  zh-CN: '确定删除“%{name}”？'
+  en: 'Delete the connector "%{name}"?'
+  zh-CN: '删除连接器“%{name}”？'
 connectors.mcp.delete_body:
-  en: 'This removes the connector and its stored configuration.'
-  zh-CN: '将删除该连接器及其保存的配置。'
+  en: 'The connector and its saved configuration will be removed. This can''t be undone.'
+  zh-CN: '将移除该连接器及其保存的配置，此操作无法撤销。'
 connectors.mcp.enabled:
   en: 'Enabled'
   zh-CN: '已启用'
@@ -113,6 +131,12 @@ connectors.a2a.title:
 connectors.a2a.empty:
   en: 'No A2A teams connected yet'
   zh-CN: '尚未连接 A2A 团队'
+connectors.a2a.empty_hint:
+  en: 'Remote teams you connect appear here, ready to enable or remove.'
+  zh-CN: '已连接的远程团队会显示在这里，可在此启用或移除。'
+connectors.current:
+  en: 'Current values'
+  zh-CN: '当前值'
 connectors.a2a.connect:
   en: 'Connect team…'
   zh-CN: '连接团队…'
@@ -134,6 +158,9 @@ connectors.browser.title:
 connectors.browser.path:
   en: 'Executable path'
   zh-CN: '可执行文件路径'
+connectors.browser.choose:
+  en: 'Choose…'
+  zh-CN: '选择…'
 connectors.saved:
   en: 'Connector settings saved'
   zh-CN: '连接器设置已保存'
