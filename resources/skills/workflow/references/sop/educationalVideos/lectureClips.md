@@ -1,127 +1,127 @@
-# 直播讲课剪辑
+# Lecture clips
 
-把**已经讲完的那堂课**重新切成能独立看的东西：一场直播、一次录屏、一段回放。不重讲，只决定刀落在哪。判据：任意切出来的一段，单独发给没听过的人，他 6 秒内知不知道自己在看什么？不知道，是边界切错了，不是剪辑不够花。
+Re-cut **a class that has already been taught** into things that can be watched independently: a livestream, a screen recording, a replay. Do not reteach; only decide where the knife falls. Criterion: hand any cut segment to someone who has not attended, and within 6 seconds do they know what they are watching? If not, the boundary was cut wrong, not the editing insufficiently flashy.
 
-## 一、适用 / 不适用
+## 1. Applicable / not applicable
 
-- 适用：直播回放、录屏课、内训录像、讲座与公开课的二次剪辑；同一份素材要同时出"完整章节版"和若干条切片。
-- 不适用：还没发生的课 → `courseVideo.md` / `skillTutorial.md`；连麦卖货 → `ecommerceAds/livestreamClips.md`；访谈与圆桌 → `interviewPodcast.md`。
-- 主线是剪辑，生成只补示意图与演示动画；用户只要纯剪辑、不需要任何生成时，按 `sopRouting.md` 一说明边界。
+- Applicable: secondary editing of livestream replays, screen-recorded classes, internal training recordings, talks and open classes; the same material must produce both a "complete chapter version" and several clips.
+- Not applicable: a class that has not happened yet → `courseVideo.md` / `skillTutorial.md`; live sales with co-hosts → `ecommerceAds/livestreamClips.md`; interviews and roundtables → `interviewPodcast.md`.
+- The mainline is editing, and generation only fills in diagrams and demonstration animations; when the user only wants pure editing and does not need any generation, state the boundary per section 1 of `sopRouting.md`.
 
-## 二、开工必问
+## 2. Must-ask before starting
 
-一次一个，每个给两个具体选项。
+One at a time, each with two concrete options.
 
-1. **这次要交什么？** "一份章节化回放、6–10 条切片，还是都要？"
-2. **有课件吗？**——有课件，刀跟着翻页走；没有，只能跟着语音段落走。
-3. **切片偏向哪种：观点金句、问答，还是案例与操作演示？**
+1. **What must be delivered this time?** "One chaptered replay, 6–10 clips, or both?"
+2. **Is there a slide deck?** — With a slide deck, the knife follows the page turns; without it, the knife can only follow the speech paragraphs.
+3. **What do the clips favor: quotable viewpoints, Q&A, or cases and operation demos?**
 
-"你看着办"就落：一份章节化回放 + 6 条切片、按课件边界切，说明可推翻。
+If they say "you decide", settle: one chaptered replay + 6 clips, cut at slide deck boundaries, and state that this can be overturned.
 
-## 三、规格
+## 3. Specifications
 
-| 项 | 出发值 | 备注 |
+| Item | Starting value | Note |
 |---|---|---|
-| 回放小节 | 8–15 分钟一节，每节 1–2 章 | 每节 2–4 个知识点 |
-| 章节 | 60 分钟切 6–10 章 | 每 6–10 分钟一个边界，边界落在翻页点 |
-| 切片类型 | 观点金句 30–90 秒；问答 2–5 分钟；案例 5–10 分钟；操作演示 3–8 分钟 | 每条必须归入一类 |
-| 字幕 | 横版每行 ≤ 20 字，一屏一行；竖版切片字号重定 | 不用错别字、异体字 |
-| 切点纪律 | 不从半句话处下刀；标题写成问句或结论，不用"震惊""必看" | |
+| Replay sections | 8–15 minutes each, 1–2 chapters each | Each section has 2–4 knowledge points |
+| Chapters | Split 60 minutes into 6–10 chapters | One boundary every 6–10 minutes, with the boundary at a page turn |
+| Clip types | Quotable viewpoint 30–90 seconds; Q&A 2–5 minutes; case 5–10 minutes; operation demo 3–8 minutes | Each clip must fall into one type |
+| Subtitles | Horizontal: ≤ 20 characters per line, one line per screen; vertical clips get their font size re-decided | No typos or variant characters |
+| Cut-point discipline | Do not cut in the middle of a sentence; titles written as questions or conclusions, not "shocking" or "must watch" | |
 
-## 四、结构
+## 4. Structure
 
-两种交付两套结构，不混着做。
+Two deliverables, two structures; do not mix them.
 
-**完整回放**（按议程，边界由议程决定）：开场只留 ≤ 30 秒（讲者说"这堂课解决什么"，寒暄剪掉）；每章开头一页章节卡（章号 + 一句话结论，2 秒）；章内保留讲授与板书演示，删设备调试、喝水、找文件；结尾回顾清单 + 作业或下一步，落版 5 秒。
+**Complete replay** (by agenda, boundaries determined by the agenda): keep the opening to ≤ 30 seconds (the speaker says "what this class solves"; cut the pleasantries); at the start of each chapter, one chapter card (chapter number + one-sentence conclusion, 2 seconds); keep the lecture and board demonstrations within chapters, delete device debugging, drinking water and searching for files; at the end, a review checklist + homework or next step, end card 5 seconds.
 
-**切片**（60 秒基准）：
+**Clips** (60-second baseline):
 
-| 段落 | 时长 | 占比 | 这一段要完成什么 |
+| Segment | Duration | Proportion | What this segment must accomplish |
 |---|---|---|---|
-| 钩子 | 0–3 秒 | 0–5% | 结论先出，直接开口 |
-| 引导 | 3–9 秒 | 5–15% | 复用同一条 6 秒引导，交代"第几章、讲什么" |
-| 论证 | 9–45 秒 | 15–75% | 一个理由 + 一个演示或数据 |
-| 落点 | 45–60 秒 | 75–100% | 一句可执行的话，或"完整版在主页" |
+| Hook | 0–3 seconds | 0–5% | Lead with the conclusion, speak directly |
+| Lead-in | 3–9 seconds | 5–15% | Reuse the same 6-second lead-in, stating "which chapter, what it covers" |
+| Argument | 9–45 seconds | 15–75% | One reason + one demo or piece of data |
+| Landing | 45–60 seconds | 75–100% | One actionable sentence, or "full version on the homepage" |
 
-其他类型按时长伸缩论证段，钩子与落点仍占 5% 与 25%。
+Other types stretch the argument segment by duration, while the hook and landing still take 5% and 25%.
 
-硬约束：刀跟着翻页走，不跟着语音停顿走（在切换点前 2–3 秒下刀）；切片前后各留 2–3 秒缓冲；每段开头只给一句上下文；标题写成问句或结论；一批切片同一条引导、同一套参数。
+Hard constraints: the knife follows the page turns, not the speech pauses (cut 2–3 seconds before the transition point); leave 2–3 seconds of buffer before and after each clip; give only one sentence of context at the start of each segment; write titles as questions or conclusions; one batch of clips uses the same lead-in and the same set of parameters.
 
-## 五、资产清单
+## 5. Asset list
 
-| 资产 | 要不要 | 做板 | 说明 |
+| Asset | Needed | Make a sheet | Description |
 |---|---|---|---|
-| 课件与转写稿 | 必须 | — | 翻页时间点单记一份作切点依据；切点按稿核 |
-| 章节卡 / 关键词卡 | 必须 | 图形规范 | 一张模板全批同版式；一屏不超过 8 字 |
-| 片头与转场 | 必须 | 图形规范 | 统一 3–5 秒，不逐条定制 |
-| 示意图 / 演示动画 | 有难点就要 | 视情况 | 抽象机制才做；能实拍演示就别动画；生成的画面标"示意" |
+| Slide deck and transcript | Required | — | Record the page-turn time points separately as the basis for cut points; check cut points against the transcript |
+| Chapter card / keyword card | Required | Graphic spec | One template, same layout for the whole batch; no more than 8 characters per screen |
+| Opening and transitions | Required | Graphic spec | Uniform 3–5 seconds, not customized per clip |
+| Diagrams / demonstration animations | Needed when there are difficult points | As appropriate | Make them only for abstract mechanisms; if a real demo can be filmed, skip the animation; generated pictures are marked "schematic" |
 
-## 六、方法论调用
+## 6. Methodology calls
 
-以下文件都在 `references/methods/`。
+The following files are all in `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How this category uses it |
 |---|---|---|
-| S1 | [脚本与口播](../../methods/scriptsAndNarration.md) 一、四、六 | 产出两张表：章节表（按议程）+ 切片候选表（结论、反常识、数字、故事、争议各挑几条） |
-| S2–S3 | [资产设计](../../methods/assetDesign.md) 一；[光与色](../../methods/lightingAndColor.md) 六 | 示意图配色一次定死，跨镜不漂 |
-| S4 | [镜头设计](../../methods/shotDesign.md) 七；[提示词写法](../../methods/promptWriting.md) 一 | 只给补拍示意图与演示动画写；示意镜给死视角与距离（"垂直俯视，距桌面 40 厘米"），按"出现 → 标注 → 停留"三拍写 |
-| S5 | [画布与交付](../../methods/canvasAndDelivery.md) 三 | 先章节化，再切片；全批一次导出，参数统一 |
-| S6 | [声音](../../methods/sound.md) 九；[脚本与口播](../../methods/scriptsAndNarration.md) 六 | 去口癖与长停顿；全批响度统一 |
+| S1 | [Script and voice-over](../../methods/scriptsAndNarration.md) 1, 4, 6 | Produce two tables: a chapter table (by agenda) + a clip candidate table (pick a few each of conclusions, counter-intuitive points, numbers, stories and controversies) |
+| S2–S3 | [Asset design](../../methods/assetDesign.md) 1; [Light and color](../../methods/lightingAndColor.md) 6 | Fix the diagram color scheme once, so it does not drift across shots |
+| S4 | [Shot design](../../methods/shotDesign.md) 7; [Prompt writing](../../methods/promptWriting.md) 1 | Write only for pickup diagrams and demonstration animations; give schematic shots a fixed viewpoint and distance ("straight down, 40 cm from the desk"), written in three beats "appear → annotate → hold" |
+| S5 | [Canvas and delivery](../../methods/canvasAndDelivery.md) 3 | Chapter first, then cut clips; export the whole batch at once with uniform parameters |
+| S6 | [Sound](../../methods/sound.md) 9; [Script and voice-over](../../methods/scriptsAndNarration.md) 6 | Remove verbal tics and long pauses; uniform loudness for the whole batch |
 
-本类目用不上：故事与剧作、表演与动作、分段与装配。
+This category does not use: story and drama, performance and movement, segmentation and assembly.
 
-## 七、制作流程
+## 7. Production flow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 定交付形态与条数；拿到原片、课件、转写稿 | 规格 |
-| S1 | 章节表 + 切片候选表 | 两张表 |
-| S2 | 原片、课件、转写稿盘点 | 素材表 |
-| S3 | 章节卡、关键词卡、片头统一做一套 | 模板 |
-| S4 | 示意图与演示动画提示词（可空） | 补镜清单 |
-| S5 | 章节化 → 切片 | 回放 + 切片 |
-| S6 | 字幕、响度 | 字幕 + 混音 |
-| S7 | 回放与切片分开验收；附章节清单与已删清单 | 成片 + 附件 |
+| S0 | Fix the delivery form and clip count; obtain the original, slide deck and transcript | Specifications |
+| S1 | Chapter table + clip candidate table | Two tables |
+| S2 | Inventory the original, slide deck and transcript | Material table |
+| S3 | Produce one unified set of chapter cards, keyword cards and opening | Templates |
+| S4 | Diagram and demonstration animation prompts (may be empty) | Pickup shot list |
+| S5 | Chapterize → cut clips | Replay + clips |
+| S6 | Subtitles, loudness | Subtitles + mixdown |
+| S7 | Accept the replay and clips separately; attach the chapter list and the deleted-content list | Finished films + attachments |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 任意一段单独看，6 秒内知道在讲什么
-- [ ] 没有一段从半句话开始；切片前后各留 2–3 秒
-- [ ] 每条切片归入四类之一，时长落在对应区间
-- [ ] 完整回放可跳章节；60 分钟切 6–10 章
-- [ ] 字幕行宽合适，术语与专名核对过
+- [ ] Watched alone, any segment tells you within 6 seconds what it is about
+- [ ] No segment starts in the middle of a sentence; each clip has 2–3 seconds before and after
+- [ ] Every clip falls into one of the four types and its duration falls in the corresponding range
+- [ ] The complete replay can jump between chapters; 60 minutes is split into 6–10 chapters
+- [ ] Subtitle line width is suitable, and terms and proper nouns have been checked
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 切片点开不知道在讲什么 | 按语音停顿切，切在半句 | 改按翻页切，切换点前 2–3 秒下刀 |
-| 一批切片像八场活动 | 每条单独做片头 | 固定一条 6 秒引导，全批复用 |
-| 前 30 秒没信息 | 寒暄、调试都留着 | 从"这堂课解决什么"那句开始 |
-| 章节卡标题是名词短语 | 照抄 PPT 标题 | 改成问句或结论："预算从哪一项开始算？" |
+| Clicking a clip, you cannot tell what it is about | Cut at speech pauses, in the middle of a sentence | Cut at page turns instead, 2–3 seconds before the transition point |
+| A batch of clips looks like eight different events | Each clip has its own opening | Fix one 6-second lead-in and reuse it for the whole batch |
+| No information in the first 30 seconds | Pleasantries and debugging kept | Start from the sentence "what this class solves" |
+| Chapter card titles are noun phrases | Copied the PPT titles | Change to questions or conclusions: "which item does the budget start from?" |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写。
+The example only demonstrates usage, not a template; write the project content according to reality.
 
-- 需求："一场 60 分钟的直播课《新手怎么做年度预算》，有 PPT，想剪回放和切片。"
-- 落值：章节化回放 1 份 + 6 条切片；按翻页切。
-- 一句话：任意一段单独发出去，6 秒内知道"这是在讲预算的哪一步"。
+- Requirement: "A 60-minute livestream class 'How beginners make an annual budget', with PPT; want to cut a replay and clips."
+- Settled values: 1 chaptered replay + 6 clips; cut at page turns.
+- One sentence: any segment sent out alone tells you within 6 seconds "which step of the budget this is about".
 
-章节表（按翻页点切）：
+Chapter table (cut at page-turn points):
 
-| 章 | 结论式标题 | 原片时间码 | 翻页点 |
+| Chapter | Conclusion-style title | Original timecode | Page-turn point |
 |---|---|---|---|
-| 开场 | 这堂课帮你做出第一份年度预算 | 00:02:10–00:02:40 | 第 2 页 |
-| 1 | 预算先从固定支出算起 | 00:02:40–00:10:30 | 第 3 页 |
-| 2 | 每月留 10% 当"意外" | 00:10:30–00:18:50 | 第 8 页 |
-| 3 | 年度大项拆到每个月 | 00:18:50–00:27:20 | 第 12 页 |
+| Opening | This class helps you make your first annual budget | 00:02:10–00:02:40 | Page 2 |
+| 1 | Start the budget from fixed expenses | 00:02:40–00:10:30 | Page 3 |
+| 2 | Set aside 10% every month as "unexpected" | 00:10:30–00:18:50 | Page 8 |
+| 3 | Break the annual big items down to each month | 00:18:50–00:27:20 | Page 12 |
 
-切片候选：
+Clip candidates:
 
-| 切片 | 类型 | 时长 | 来源 |
+| Clip | Type | Duration | Source |
 |---|---|---|---|
-| "为什么要先算固定支出" | 观点金句 | 50 秒 | 第 1 章 00:04:12 起，翻页前 2 秒下刀 |
-| 学员问"工资不固定怎么办" | 问答 | 3 分钟 | 第 2 章 00:15:30 起 |
+| "Why calculate fixed expenses first" | Quotable viewpoint | 50 seconds | Chapter 1 from 00:04:12, cut 2 seconds before the page turn |
+| Student asks "what if my salary is not fixed" | Q&A | 3 minutes | Chapter 2 from 00:15:30 |
 
-最容易错的一处：刀落在讲者停顿处，新片段第一秒是"嗯……"。改在翻页前 2–3 秒下刀，第一秒就有人在说话。
+The most easily made mistake: the knife lands on the speaker's pause, and the first second of the new clip is "um…". Cut 2–3 seconds before the page turn, and there is someone speaking in the first second.

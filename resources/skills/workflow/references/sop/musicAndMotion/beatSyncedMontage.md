@@ -1,130 +1,130 @@
-# 卡点混剪
+# Beat-synced montage
 
-判据两条：**关掉声音看画面，切点仍像踩在鼓上；打开声音，每一击都对得上画面动作。** 只过一条，就是"有音乐的视频"。这是一道算术题：拍数、镜头数、素材量三者对不上，剪不出来就是剪不出来。先算，再剪。
+Two criteria: **turn off the sound and watch the picture, and the cut points still feel like they land on the drum; turn on the sound, and every hit matches the on-screen action.** Passing only one makes it "a video with music". This is an arithmetic problem: when the beat count, shot count and material volume do not match up, it cannot be cut, and it cannot be cut. Calculate first, then cut.
 
-## 一、适用 / 不适用
+## 1. Applicable / not applicable
 
-- 适用：已有一批素材，或要生成一批素材，配一首强节奏音乐按拍子剪。短版 30 秒、长版 90 秒；集锦、旅拍、产品快闪、角色混剪都算。
-- 不适用：有叙事线、要交代人物与因果 → `trailer.md`；需要口型对位的整首歌 → `musicVideo.md`；纯文字排版 → `lyricVideo.md`；游戏、动画素材的二创 → `gamingAndAnime/fanEdit.md`。
-- **先有曲，再有片。** 顺序反了，切点永远落在拍缝里。只要剪辑、完全不需要生成的，按 `sopRouting.md` 一说明边界。
+- Applicable: you already have a batch of material, or need to generate a batch of material, paired with one strongly rhythmic song and cut to the beat. Short version 30 seconds, long version 90 seconds; highlight reels, travel films, product quick-cuts and character montages all count.
+- Not applicable: with a narrative line and needing to establish characters and causality → `trailer.md`; a full song needing lip-sync matching → `musicVideo.md`; pure typography → `lyricVideo.md`; fan works from game and animation material → `gamingAndAnime/fanEdit.md`.
+- **Have the song first, then the film.** Reverse the order and the cut points will forever fall in the gaps between beats. If you only need editing and no generation at all, state the boundary per section 1 of `sopRouting.md`.
 
-## 二、开工必问
+## 2. Must-ask before starting
 
-一次一个。
+One at a time.
 
-1. **音乐定了吗？**——没定先选曲，测出速度（BPM）与首拍位置。
-2. 素材从哪来：手上已有多少分钟、能用几成，还是要生成？——决定能剪多密。
-3. 想要"每拍一切"还是"每 4 拍一切"？
-4. 做 30 秒短版，还是 90 秒长版？
+1. **Is the music decided?** — If not, choose the song first and measure the tempo (BPM) and the position of the first beat.
+2. Where does the material come from: how many minutes on hand, how much is usable, or does it need to be generated? — Determines how dense the cutting can be.
+3. Do you want "cut on every beat" or "cut every 4 beats"?
+4. A 30-second short version, or a 90-second long version?
 
-答不上来落保守值：短版 30 秒、主段每 2 拍一切，说明可推翻。
+If they cannot answer, settle conservative values: 30-second short version, cut every 2 beats in the main segment, and state that this can be overturned.
 
-## 三、规格
+## 3. Specifications
 
-| 项 | 短版 | 长版 |
+| Item | Short version | Long version |
 |---|---|---|
-| 时长 | 30 秒 | 90 秒 |
-| 切点精度 | 实测误差 ≤ 1 帧 | ≤ 1 帧 |
-| 单镜 | 弱段 4 拍一镜，强段 1–2 拍一镜；加速段可到半拍 | 同左 |
-| 整画面冲击 | 闪白、震屏、负片帧全片 ≤ 3 处，相邻间隔 ≥ 16 拍 | 同左 |
-| 音量 | 峰值不削波 | 同左 |
+| Duration | 30 seconds | 90 seconds |
+| Cut point precision | Measured error ≤ 1 frame | ≤ 1 frame |
+| Single shot | Weak segment: one shot per 4 beats; strong segment: one shot per 1–2 beats; accelerated segment can go to half a beat | Same as the short version |
+| Full-picture impact | Flash white, screen shake, negative frames: ≤ 3 per film, adjacent intervals ≥ 16 beats | Same as the short version |
+| Volume | Peaks do not clip | Same as the short version |
 
-## 四、结构
+## 4. Structure
 
-| 段落 | 短版 | 长版 | 占比 | 这一段要完成什么 |
+| Segment | Short version | Long version | Proportion | What this segment must accomplish |
 |---|---|---|---|---|
-| 第一击 | 0–3 秒 | 0–9 秒 | 0–10% | 全片最猛的一帧或无预警硬切，击点落在前 2 秒内 |
-| 建立 | 3–9 秒 | 9–27 秒 | 10–30% | 每 2 拍或每 4 拍一切，把"有什么"交代完 |
-| 主段 | 9–21 秒 | 27–63 秒 | 30–70% | 每 1–2 拍一切，情绪最满，画面最密 |
-| 加速 | 21–27 秒 | 63–81 秒 | 70–90% | 半拍、四分之一拍阶梯推进 |
-| 收尾 | 27–30 秒 | 81–90 秒 | 90–100% | 最后一击 + 定格 0.5–1 秒，不淡出 |
+| First hit | 0–3 seconds | 0–9 seconds | 0–10% | The film's most intense frame or a hard cut without warning; the hit point lands within the first 2 seconds |
+| Establish | 3–9 seconds | 9–27 seconds | 10–30% | Cut every 2 or 4 beats, finish establishing "what there is" |
+| Main segment | 9–21 seconds | 27–63 seconds | 30–70% | Cut every 1–2 beats, the fullest emotion and the densest picture |
+| Accelerate | 21–27 seconds | 63–81 seconds | 70–90% | Stepped progression through half beats and quarter beats |
+| Ending | 27–30 seconds | 81–90 seconds | 90–100% | Last hit + freeze 0.5–1 second, no fade-out |
 
-**素材量先算**：镜头数 = 总拍数 ÷ 每镜拍数（例：32 小节 × 4 拍 ÷ 2 拍 = 64 镜）；可用素材 ≥ 镜头数 × 3（三选一是挑得出好镜头的下限）；素材不够就改"每 4 拍一切"，不靠变速和抽帧硬凑。
+**Calculate the material volume first**: shot count = total beats ÷ beats per shot (example: 32 bars × 4 beats ÷ 2 beats = 64 shots); usable material ≥ shot count × 3 (three-to-one is the lower limit for being able to pick out good shots); if the material is insufficient, change to "cut every 4 beats", and do not force it with speed changes and frame dropping.
 
-三条硬约束：每镜边界落在整数拍上；主段后留 4–8 拍弱段给下一击留空间；同一动作不出现两次，同一帧不重复用。
+Three hard constraints: every shot boundary lands on an integer beat; leave 4–8 beats of weak segment after the main segment to give the next hit room; the same action does not appear twice, the same frame is not reused.
 
-## 五、资产清单
+## 5. Asset list
 
-| 资产 | 要不要 | 合格标准 |
+| Asset | Needed | Qualification standard |
 |---|---|---|
-| 音乐 | 必须 | 结构表：速度、首拍时刻、段落边界、最强一击在第几拍 |
-| 素材库 | 必须 | 按动作、景别、明度、颜色打标；同一动作至少三条备选 |
-| 拍点表 | 必须 | 每一镜的入点拍号（不是秒），一张表贯穿全片——决定能不能重剪 |
-| 音效清单 | 必须 | 转场、冲击、呼啸；只钉画面独有的动作 |
-| 字卡 | 按需 | 全片统一字号、位置、出现方式 |
-| 主体资产 | 生成素材时才要 | 同一主体反复出现才建板 |
+| Music | Required | Structure table: tempo, first beat time, segment boundaries, which beat the strongest hit is on |
+| Material library | Required | Tagged by action, shot size, brightness, color; at least three alternatives for the same action |
+| Beat point table | Required | The in-point beat number of every shot (not seconds); one table runs through the whole film — determines whether it can be re-cut |
+| Sound effect list | Required | Transitions, impacts, whooshes; pin only the actions unique to the picture |
+| Caption cards | As needed | Uniform font size, position and appearance method throughout the film |
+| Subject assets | Only needed when generating material | Make a sheet only when the same subject appears repeatedly |
 
-生成素材时，一条片段只生成一个动作或一个画面，剪辑在后期按拍点表完成；1–4 拍的短切是剪辑，不是生成。
+When generating material, one segment generates only one action or one picture; the editing is completed in post according to the beat point table; 1–4 beat short cuts are editing, not generation.
 
-## 六、方法论调用
+## 6. Methodology calls
 
-以下文件都在 `references/methods/`。
+The following files are all in `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How this category uses it |
 |---|---|---|
-| S1 | — | 不写分镜，写拍点表：第几拍切、切到什么 |
-| S2–S3 | [资产设计](../../methods/assetDesign.md) 一 | 只出现一次的不建资产；生成素材里的同一主体才做板 |
-| S4 | [镜头设计](../../methods/shotDesign.md) 二、四、七；[表演与动作](../../methods/actingAndMovement.md) 十；[光与色](../../methods/lightingAndColor.md) 七；[提示词写法](../../methods/promptWriting.md) 二 | 每条素材一个清楚的动作起止，方便踩点；补的镜头抄现有素材的色温、明度、质感；"每拍一动作"指内容步进，不是整画面抖动 |
-| S5 | [生成与返修](../../methods/generationAndRevision.md) 一 | 按动作补素材：一个动作三条、不同景别 |
-| S6 | [声音](../../methods/sound.md) 三 | 音效钉在画面动作上，不钉在鼓上；鼓密的段落音效减半 |
+| S1 | — | Do not write a storyboard; write a beat point table: which beat to cut at, and to what |
+| S2–S3 | [Asset design](../../methods/assetDesign.md) 1 | Do not create assets for things that appear only once; make sheets only for the same subject in generated material |
+| S4 | [Shot design](../../methods/shotDesign.md) 2, 4, 7; [Performance and movement](../../methods/actingAndMovement.md) 10; [Light and color](../../methods/lightingAndColor.md) 7; [Prompt writing](../../methods/promptWriting.md) 2 | Each piece of material has one clear action start and end, making beat-matching easy; pickup shots copy the color temperature, brightness and texture of the existing material; "one action per beat" means content stepping, not shaking the whole picture |
+| S5 | [Generation and revision](../../methods/generationAndRevision.md) 1 | Fill in material by action: three per action, different shot sizes |
+| S6 | [Sound](../../methods/sound.md) 3 | Pin sound effects to on-screen actions, not to the drum; halve the sound effects in drum-dense segments |
 
-本类目用不上：故事与剧作、分段与装配的跨条连续。
+This category does not use: story and drama, cross-piece continuity of segmentation and assembly.
 
-## 七、制作流程
+## 7. Production flow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 定曲；测速度与段落边界 | 音乐结构表 |
-| S1 | 拍点表 | 拍点表 |
-| S2 | 盘素材库并打标；算素材够不够 | 素材表 + 缺口 |
-| S3 | 需要生成时，主体板 | 已采用资产 |
-| S4 | 补镜或生成素材的提示词 | 素材提示词 |
-| S5 | 补素材 → 按拍点表剪 | 粗剪 |
-| S6 | 音效、字卡、响度 | 成片 |
-| S7 | 第八节清单；切点从成片回测 | 短版 + 长版 |
+| S0 | Fix the song; measure tempo and segment boundaries | Music structure table |
+| S1 | Beat point table | Beat point table |
+| S2 | Inventory and tag the material library; calculate whether the material is enough | Material table + gaps |
+| S3 | When generation is needed, the subject sheet | Adopted assets |
+| S4 | Prompts for pickup shots or generated material | Material prompts |
+| S5 | Fill in material → cut according to the beat point table | Rough cut |
+| S6 | Sound effects, caption cards, loudness | Finished film |
+| S7 | Section 8 checklist; back-test the cut points from the finished film | Short version + long version |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 速度测对了，没有搞成半倍或双倍
-- [ ] 每镜边界落在整数拍上，加速段按阶梯收敛
-- [ ] 切点从成片回测，误差 ≤ 1 帧
-- [ ] 第一击落在前 2 秒内
-- [ ] 整画面冲击 ≤ 3 处，间距 ≥ 16 拍
-- [ ] 没有连续 8 拍以上同一强度
-- [ ] 同一帧不重复，同一动作不出现两次
-- [ ] 时长与五段占比按表
-- [ ] 补的镜头与素材同色温同明度
+- [ ] The tempo is measured correctly, not rendered at half or double speed
+- [ ] Every shot boundary lands on an integer beat, and the accelerated segment converges in steps
+- [ ] Cut points back-tested from the finished film, error ≤ 1 frame
+- [ ] The first hit lands within the first 2 seconds
+- [ ] Full-picture impact ≤ 3, spacing ≥ 16 beats
+- [ ] No same intensity for more than 8 consecutive beats
+- [ ] The same frame is not repeated, and the same action does not appear twice
+- [ ] Duration and the five-segment proportions follow the table
+- [ ] Pickup shots share the color temperature and brightness of the material
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 切点全在拍缝里 | 先剪后配乐 | 重来：先测拍点，把切点写成拍号 |
-| 像在抖 | 每个鼓点都配冲击 | 只留 2–3 处最强一击，其余交给切点 |
-| 靠变速拉长 | 素材不够 | 改"每 4 拍一切"，或删段落 |
-| 只有快，没有呼吸 | 没有弱段 | 主段后留 4–8 拍弱段 |
-| 全片同一景别 | 素材单一 | 按远、中、近轮换 |
-| 速度测成一半 | 软件把 120 识别成 60 | 用鼓点逐拍覆盖核对，以真实鼓点为准 |
-| 加速段画面看不清是什么 | 半拍镜用了远景 | 半拍以下只用近景和特写 |
+| All cut points fall in the gaps between beats | Cut first, added music later | Start over: measure the beat points first, write the cut points as beat numbers |
+| Feels shaky | An impact on every drum hit | Keep only 2–3 strongest hits; leave the rest to the cut points |
+| Stretched by speed changes | Insufficient material | Change to "cut every 4 beats", or delete segments |
+| Only fast, no breathing | No weak segment | Leave a 4–8 beat weak segment after the main segment |
+| The whole film has the same shot size | Monotonous material | Rotate between wide, medium and close |
+| Tempo measured at half speed | The software recognized 120 as 60 | Overlay the drum hits beat by beat to check; follow the real drum |
+| You cannot tell what the accelerated segment shows | Used wide shots for half-beat shots | Below half a beat, use only medium close-ups and close-ups |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写。
+The example only demonstrates usage, not a template; write the project content according to reality.
 
-- 需求："我有 40 分钟旅拍素材，想剪个 30 秒卡点。"
-- 落值：速度 120（每秒 2 拍），30 秒共 60 拍；素材都是自己拍的。
-- 一句话：关掉声音，切点仍然像踩在鼓上。
+- Requirement: "I have 40 minutes of travel footage and want a 30-second beat-synced cut."
+- Settled values: tempo 120 (2 beats per second), 60 beats in 30 seconds; all material shot by myself.
+- One sentence: turn off the sound, and the cut points still feel like they land on the drum.
 
-拍点表（S1 的产物）：
+Beat point table (an S1 output):
 
-| 段落 | 时间 | 拍号 | 切法 | 镜数 |
+| Segment | Time | Beat number | Cut method | Shot count |
 |---|---|---|---|---|
-| 第一击 | 0–3 秒 | 1–6 | 第 1 拍硬切进悬崖跳水入水那一帧 | 1 |
-| 建立 | 3–9 秒 | 7–18 | 每 4 拍一切：海、街、人 | 3 |
-| 主段 | 9–21 秒 | 19–42 | 每 2 拍一切，强拍放跳跃、甩头发 | 12 |
-| 加速 | 21–27 秒 | 43–54 | 前 4 拍每拍一切，后 8 拍每半拍一切 | 4 + 16 |
-| 收尾 | 27–30 秒 | 55–60 | 第 55 拍最后一击，定格 1 秒 | 1 |
+| First hit | 0–3 seconds | 1–6 | Hard cut on beat 1 into the frame of the cliff dive entering the water | 1 |
+| Establish | 3–9 seconds | 7–18 | Cut every 4 beats: sea, street, people | 3 |
+| Main segment | 9–21 seconds | 19–42 | Cut every 2 beats; strong beats on the jump and hair flip | 12 |
+| Accelerate | 21–27 seconds | 43–54 | First 4 beats: every beat; next 8 beats: every half beat | 4 + 16 |
+| Ending | 27–30 seconds | 55–60 | Beat 55 last hit, freeze 1 second | 1 |
 
-素材量：约 37 镜，可用素材至少 111 条；40 分钟素材够，按动作打标后挑。
+Material volume: about 37 shots, usable material at least 111 pieces; 40 minutes of material is enough, tag by action and pick.
 
-最容易错的一处：加速段的半拍镜用了远景，半秒里什么都看不清。半拍以下只放近景和特写。
+The most easily made mistake: using a wide shot for a half-beat shot in the accelerated segment; nothing can be seen in half a second. Below half a beat, use only medium close-ups and close-ups.

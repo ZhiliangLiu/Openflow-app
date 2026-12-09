@@ -1,127 +1,127 @@
-# 政务宣传片
+# Government promo
 
-主体是党政机关、事业单位、国央企、开发区、街道乡镇，目的是报工作、树形象、讲政策、报项目。周期通常是同规模商业片的 1.5–2 倍。
+The subject is Party and government bodies, public institutions, state-owned enterprises, development zones, subdistricts and townships, and the purpose is to report work, build image, explain policy, and report projects. The cycle is usually 1.5–2 times that of a commercial film of the same scale.
 
-## 一、适用 / 不适用
+## 1. Applicable / not applicable
 
-- 适用：**汇报片**（给上级、评审专家、同级单位看）、**形象公开片**（给公众看）、**政策解读片**（把一个新政策讲明白）；有明确验收人，要走审片流程。
-- 不适用：推动一个公益行为 → `publicServicePromo.md`；商业公司实力片 → `companyPromo.md`；产品、招聘、文旅 → 对应 SOP；会议记录、活动回顾 → `documentariesAndEvents/`。
-- **一句话判据：这条片是给"要作判断的人"看，还是给"要被说服的人"看？** 前者是政务片，后者才可能是公益片或形象片。
+- Applicable: **report films** (shown to superiors, review experts, peer units), **public image films** (shown to the public), **policy explainer films** (explaining a new policy clearly); with a clear acceptance person, and requiring a review process.
+- Not applicable: promoting a public-interest behavior → `publicServicePromo.md`; a commercial company's strength film → `companyPromo.md`; products, recruitment, cultural tourism → the corresponding SOP; meeting records, event recaps → `documentariesAndEvents/`.
+- **One-sentence criterion: is this film for "people who need to make a judgment", or for "people who need to be persuaded"?** The former is a government film; only the latter may be a public-interest or image film.
 
-## 二、开工必问
+## 2. Must-ask before starting
 
-一次一个。这是交付型任务，可以在第一轮把场合、时长、审片人一次问齐。
+One at a time. This is a delivery-type task, so the occasion, duration and reviewers may be asked all at once in the first round.
 
-1. 给谁看、在什么场合放：上级检查、评审会、人代会，还是公开发布？——决定汇报路数还是公开路数。
-2. 最想让对方记住**哪一件事**？——只准一件。
-3. 有哪些**能核的数**（投入、覆盖、增长、排名、办件量），出处是哪份材料？——数据是政务片的骨头。
-4. 谁拍板、要过几道审？——决定先出脚本还是先出粗剪，以及排期。
+1. Who watches it, and on what occasion: a superior's inspection, a review meeting, the people's congress, or a public release? — Determines the reporting route or the public route.
+2. What **one thing** do you most want them to remember? — Only one.
+3. What **verifiable numbers** are there (investment, coverage, growth, ranking, volume of handled cases), and which document are they sourced from? — Data is the bone of a government film.
+4. Who makes the final call, and how many reviews must it pass? — Determines whether to produce the script or the rough cut first, and the schedule.
 
-问两次还是"都行"，落保守值：汇报片、5 分钟、另出竖版切片与无解说版，说明可推翻。
+If they still say "either is fine" after two asks, settle conservative values: report film, 5 minutes, plus a vertical clip and a no-narration version, and state that this can be overturned.
 
-## 三、规格
+## 3. Specifications
 
-| 项 | 出发值 | 备注 |
+| Item | Starting value | Note |
 |---|---|---|
-| 汇报片 | 5–8 分钟 | 超过 10 分钟，领导大概率看不完 |
-| 形象公开片 | 1–3 分钟 | 对外发布、政务新媒体、大厅循环 |
-| 政策解读片 | 60–180 秒 | 一条只讲一个政策点 |
-| 解说密度 | 每分钟约 180–200 字 | 超了就是念稿 |
-| 版本矩阵 | 汇报版 + 公开版 + 竖版切片 3–5 条 + 无解说版 | |
-| 审片轮次 | 3–5 轮常态，每轮按 2–3 天排期 | 不按"一遍过"报交期 |
+| Report film | 5–8 minutes | Over 10 minutes, leaders most likely will not finish it |
+| Public image film | 1–3 minutes | Public release, government new media, lobby loops |
+| Policy explainer film | 60–180 seconds | One film explains only one policy point |
+| Narration density | About 180–200 characters per minute | Exceeding this is reading a script |
+| Version matrix | Report version + public version + 3–5 vertical clips + no-narration version | |
+| Review rounds | 3–5 rounds is normal, each round scheduled 2–3 days | Do not quote the delivery date based on "one pass" |
 
-## 四、结构
+## 4. Structure
 
-汇报片 6 分钟：
+Report film, 6 minutes:
 
-| 段落 | 时长 | 占比 | 这一段要完成什么 |
+| Segment | Duration | Proportion | What this segment must accomplish |
 |---|---|---|---|
-| 破题定位 | 0:00–0:30 | 0–8.3% | 一句话说清"你是谁、干了什么、干到什么程度"；不要航拍全景 + 大气音乐 |
-| 成果展示 | 0:30–5:00 | 8.3–83.3% | 数据线、场景线、人物线三线交织，一条一条往前推 |
-| 展望收尾 | 5:00–6:00 | 83.3–100% | 下一步方向 + 时间节点 + 量化目标；不喊口号 |
+| Opening positioning | 0:00–0:30 | 0–8.3% | One sentence making clear "who you are, what you did, to what extent"; no aerial panorama + grand music |
+| Results showcase | 0:30–5:00 | 8.3–83.3% | Interweave the data line, scene line and people line, advancing item by item |
+| Outlook ending | 5:00–6:00 | 83.3–100% | Next-step direction + time nodes + quantified goals; no slogans |
 
-三线怎么交织：**数据线**只用对方书面确认过的数字，具体到个位；**场景线**说到产业园就拍车间生产线，说到民生就拍办事大厅，声画同步；**人物线**基层干部、受益群众各一句真话，给问题不给稿。
+How the three lines interweave: the **data line** uses only numbers the other party has confirmed in writing, down to the single digit; the **scene line** shows the production line in the workshop when talking about the industrial park, and the service hall when talking about people's livelihood, with sound and picture in sync; the **people line** gives one true sentence each from a frontline official and a beneficiary, with questions rather than a script.
 
-公开片 90 秒：0–10 秒一个结果或问题；10–30 秒"我们做了什么"；30–75 秒一件最有说服力的事；75–90 秒一个可去的入口（大厅、网站、热线）。
+Public film, 90 seconds: 0–10 seconds a result or problem; 10–30 seconds "what we did"; 30–75 seconds the single most convincing thing; 75–90 seconds an entry point to go to (hall, website, hotline).
 
-三条硬约束：开场 30 秒内说清定位；解说与画面不重复；每个形容词后面跟一个可拍载体，跟不上的删掉。
+Three hard constraints: make the positioning clear within the first 30 seconds; narration and picture do not repeat; every adjective is followed by a filmable carrier, and those that cannot be matched are deleted.
 
-## 五、资产清单
+## 5. Asset list
 
-| 类型 | 数量 | 必须做板 | 说明 |
+| Type | Quantity | Must make a sheet | Description |
 |---|---|---|---|
-| 真实场景 | 6–10 | 核心 3–4 个（仅生成空镜时） | 政务大厅、车间、工地、田间、社区 |
-| 出镜人物 | 4–6 | 统一形象 | 负责人、经办人、一线员工、群众 |
-| 数据与图表 | 3–6 | 否 | 后期做；数字回到最新报表、公报核对 |
-| 证照与牌匾 | 按需 | 否 | 实拍，文字清晰可读 |
-| 地图 | 按需 | 否 | 只用官方标准地图，不自行绘制边界 |
-| 领导画面 | 按需 | 否 | 用单位提供的素材或按安排实拍 |
+| Real scenes | 6–10 | 3–4 core ones (only when generating empty shots) | Government service hall, workshop, construction site, fields, community |
+| On-camera people | 4–6 | Unified image | Person in charge, case handler, frontline employee, ordinary people |
+| Data and charts | 3–6 | No | Made in post; numbers checked against the latest reports and bulletins |
+| Certificates and plaques | As needed | No | Shot live, text clear and readable |
+| Maps | As needed | No | Use only official standard maps; do not draw boundaries yourself |
+| Leader footage | As needed | No | Use material provided by the unit, or shoot live as arranged |
 
-数据、公文、地图、证照、领导画面、群众面孔**全部实拍或用官方素材，不得生成，尤其不得生成读数与文字**。生成只做空镜、氛围、不含具体数字的示意动画。
+Data, official documents, maps, certificates, leader footage and people's faces **are all shot live or use official material, and must not be generated, especially not generated readings or text**. Generation only does empty shots, atmosphere, and schematic animations that contain no specific numbers.
 
-## 六、方法论调用
+## 6. Methodology calls
 
-以下文件都在 `references/methods/`。
+The following files are all in `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How this category uses it |
 |---|---|---|
-| S1 | [脚本与口播](../../methods/scriptsAndNarration.md) 一至八 | 先做证据链表（每条成果 → 一个数 → 一个场景 → 一个人），再写脚本；把"贯彻落实"翻成具体动作与可核事实；解说逐句过禁用词 |
-| S2–S3 | [资产设计](../../methods/assetDesign.md) 一、二、四；[光与色](../../methods/lightingAndColor.md) 七 | 只给要生成的空镜场景做板；同一栋楼不同时段分开记状态 |
-| S4 | [镜头设计](../../methods/shotDesign.md) 一、二；[分段与装配](../../methods/segmentationAndAssembly.md) 二；[光与色](../../methods/lightingAndColor.md) 四 | 只为空镜、转场写提示词，一条装 1–2 个空镜；空镜也要有信息（一条生产线、一个办件窗口），不要"云海 + 朝阳"；不生成任何带文字的界面 |
-| S5 | [画布与交付](../../methods/canvasAndDelivery.md) 三 | 实拍为主线；审片意见逐轮落文字、保留修改对照表 |
-| S6 | [声音](../../methods/sound.md) 九；[脚本与口播](../../methods/scriptsAndNarration.md) 六 | 解说、音乐、音效三层分开；字幕逐字核对专名与数字 |
+| S1 | [Script and voice-over](../../methods/scriptsAndNarration.md) 1 to 8 | Make the evidence chain table first (each result → one number → one scene → one person), then write the script; translate "implementing the spirit" into concrete actions and verifiable facts; check the narration sentence by sentence against the prohibited words |
+| S2–S3 | [Asset design](../../methods/assetDesign.md) 1, 2, 4; [Light and color](../../methods/lightingAndColor.md) 7 | Make sheets only for the empty-shot scenes that need generation; record separate states for the same building at different times |
+| S4 | [Shot design](../../methods/shotDesign.md) 1, 2; [Segmentation and assembly](../../methods/segmentationAndAssembly.md) 2; [Light and color](../../methods/lightingAndColor.md) 4 | Write prompts only for empty shots and transitions; one prompt holds 1–2 empty shots; empty shots must also carry information (a production line, a case-handling window), not "sea of clouds + sunrise"; do not generate any interface with text |
+| S5 | [Canvas and delivery](../../methods/canvasAndDelivery.md) 3 | Live action as the mainline; write each round of review comments into text and keep a change comparison table |
+| S6 | [Sound](../../methods/sound.md) 9; [Script and voice-over](../../methods/scriptsAndNarration.md) 6 | Keep narration, music and sound effects as three separate layers; check proper nouns and numbers word for word in the subtitles |
 
-本类目用不上：故事与剧作、表演与动作。
+This category does not use: story and drama, performance and movement.
 
-## 七、制作流程
+## 7. Production flow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 定受众与场合、版本矩阵、审片链条与轮次 | 规格 + 版本表 |
-| S1 | 证据链表 → 脚本；数字请对方书面确认 | 证据链表 + 脚本 |
-| S2 | 场景与真人盘点；列必须实拍、可用官方素材的清单 | 资产表 + 实拍清单 |
-| S3 | 空镜场景做板；不做领导形象板 | 已采用资产 |
-| S4 | 空镜与示意镜写提示词 | 分镜 + 提示词 |
-| S5 | 实拍为主线，生成补空镜与转场 | 素材库 + 粗剪 |
-| S6 | 解说、音乐、音效、无解说版、字幕 | 混音母版 |
-| S7 | 逐轮审片对齐，各版本按第八节验收 | 各版本成片 + 修改对照表 |
+| S0 | Fix the audience and occasion, the version matrix, and the review chain and rounds | Specifications + version table |
+| S1 | Evidence chain table → script; ask the other party to confirm the numbers in writing | Evidence chain table + script |
+| S2 | Inventory scenes and real people; list what must be shot live and what can use official material | Asset table + live-action list |
+| S3 | Make sheets for the empty-shot scenes; do not make leader image sheets | Adopted assets |
+| S4 | Write prompts for empty shots and schematic shots | Storyboard + prompts |
+| S5 | Live action as the mainline, generation filling in empty shots and transitions | Material library + rough cut |
+| S6 | Narration, music, sound effects, no-narration version, subtitles | Mixdown master |
+| S7 | Align round by round through review; accept each version per section 8 | Finished films of each version + change comparison table |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 30 秒内说清定位，没有航拍开场与 logo 动画
-- [ ] 每个数字有出处、有年份、口径全片一致
-- [ ] 称谓、机构简称、政策表述准确；地图用官方标准地图
-- [ ] 领导画面、群众面孔、证照、公文、数据屏全部实拍或官方素材，无生成内容
-- [ ] 审片意见逐轮对齐，最后一轮已合入
-- [ ] 无解说版无声也能看懂
+- [ ] The positioning is clear within 30 seconds, with no aerial opening and no logo animation
+- [ ] Every number has a source and a year, and the notation is consistent throughout the film
+- [ ] Titles, institutional abbreviations and policy wording are accurate; maps use the official standard maps
+- [ ] Leader footage, people's faces, certificates, official documents and data screens are all shot live or official material, with no generated content
+- [ ] Review comments are aligned round by round, and the last round has been merged in
+- [ ] The no-narration version is understandable without sound
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 开场 30 秒航拍 + 大楼 + 音乐 | 按"气势"套路写 | 一句话定位 + 一个具体结果；航拍挪去做转场 |
-| 解说写成工作报告 | 把材料直接抄进旁白 | 每句问一次"这句能拍吗"；回 S1 做证据链表 |
-| 时长失控 | 什么都想放 | 汇报片压到 5–8 分钟，放不下的进附件 |
-| 审片改了七八轮 | 红线没在 S0 划清 | 先列"不能碰"清单，脚本阶段就报 |
-| 群众镜头像摆拍 | 安排群众念台词 | 拍真实办事过程，只取一句他自己的话 |
-| 展望段画大饼 | 没有时间节点 | 每条展望写清时间节点与量化目标 |
+| Aerial shot + building + music in the first 30 seconds | Written following the "momentum" formula | One-sentence positioning + one concrete result; move the aerial shot to a transition |
+| The narration reads like a work report | Copied the material straight into the narration | Ask "can this sentence be filmed?" for every sentence; go back to S1 and make the evidence chain table |
+| Duration out of control | Want to include everything | Compress the report film to 5–8 minutes; put what does not fit into an attachment |
+| The review went through seven or eight rounds | The red lines were not drawn in S0 | List the "do not touch" items first and report them at the script stage |
+| The shots of ordinary people look staged | Arranged for them to read lines | Film the real case-handling process and take only one sentence in their own words |
+| The outlook segment makes empty promises | No time nodes | Write the time node and quantified goal for every outlook item |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写；表里的数字是示意，实际必须由对方书面确认。
+The example only demonstrates usage, not a template; write the project content according to reality; the numbers in the table are illustrative and must be confirmed in writing by the other party in practice.
 
-- 需求："街道要给区里汇报'一网通办'这两年做得怎么样。"
-- 落值：汇报片 6 分钟 + 90 秒公开版 + 无解说版；给区领导和评审看；最想让人记住"老人也能自己办"。
-- 一句话：30 秒内说清"某街道两年里把 80% 的证明事项搬到了线上，老人也能在自助机上自己办"。
+- Requirement: "A subdistrict needs to report to the district on how 'one-stop online services' has gone these two years."
+- Settled values: 6-minute report film + 90-second public version + no-narration version; shown to district leaders and reviewers; the thing most wanted to be remembered is "even elderly people can handle it themselves".
+- One sentence: within 30 seconds, make clear "a certain subdistrict moved 80% of certificate matters online in two years, and elderly people can also handle them themselves on the self-service machine".
 
-证据链表（S1 的产物）：
+Evidence chain table (an S1 output):
 
-| 成果 | 一个数（出处） | 一个场景 | 一个人 |
+| Result | One number (source) | One scene | One person |
 |---|---|---|---|
-| 少跑腿 | 线上办结 × 万件（街道年报，已书面确认） | 办事大厅，一位老人第一次自己在自助机上打出证明 | 窗口经办人："她试了三次，第三次是自己按的。" |
-| 办得快 | 平均办结时间从 × 天降到 × 天 | 后台审批界面的实拍 | 审批科科长 |
-| 老人不掉队 | 社区帮办点 × 个 | 帮办员在居民家里用平板办医保 | 帮办员与那位居民 |
+| Fewer trips | × ten thousand cases handled online (subdistrict annual report, confirmed in writing) | Service hall, an elderly person printing a certificate on the self-service machine by themselves for the first time | Window case handler: "She tried three times; the third time she pressed it herself." |
+| Faster handling | Average handling time down from × days to × days | Live shot of the back-office approval interface | Head of the approval section |
+| Elderly people not left behind | × community assistance points | An assistance worker handling medical insurance on a tablet in a resident's home | The assistance worker and that resident |
 
-生成只用于一条转场空镜：清晨街道主路的远景，不含任何文字、标识、数据屏。
+Generation is used only for one transition empty shot: a distant view of the subdistrict's main road in the early morning, containing no text, logos or data screens.
 
-最容易错的一处：数字还没书面确认就写进解说。没确认的数先空着，宁可这一条证据换成场景。
+The most easily made mistake: writing numbers into the narration before they are confirmed in writing. Leave unconfirmed numbers blank; rather replace that piece of evidence with a scene.

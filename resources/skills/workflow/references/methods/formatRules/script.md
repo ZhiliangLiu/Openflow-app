@@ -1,8 +1,8 @@
-# 剧本格式
+# Script format
 
-剧本是给演员、导演和制作看的，不是分镜。它只写**看得见、听得到**的东西，不写机位、焦段、运镜和剪辑点——那些属于镜头设计。本文只管格式与交稿自检，不管戏写得好不好。
+A script is for the actors, the director and the production, not the storyboard. It writes only **what can be seen and heard**; it does not write camera position, focal length, camera movement or edit points — those belong to shot design. This document covers only format and pre-handoff self-check, not whether the drama is well written.
 
-## 一、整体结构
+## 1. Overall structure
 
 ```text
 第1集
@@ -17,135 +17,135 @@
 出场人物：老陈、小周
 ```
 
-| 级 | 写法 | 作用 |
+| Level | Writing | Purpose |
 |---|---|---|
-| 集 | `第1集` 独占一行 | 分集 |
-| 场 | `1-1 夜·外 单元楼下` | 场号 + 时间 + 内外 + 地点 |
-| 人物行 | `人物：老陈、小周` | 本场真正出场的人 |
-| 动作行 | `△…` | 看得见、也有用的动作与反应 |
-| 台词行 | `老陈：…` | 角色名 + 冒号 + 台词 |
-| 场末 | `出场人物：老陈、小周` | 给制作汇总 |
+| Episode | `第1集` on its own line | Episode division |
+| Scene | `1-1 夜·外 单元楼下` | Scene number + time + interior/exterior + location |
+| Character line | `人物：老陈、小周` | People who actually appear in this scene |
+| Action line | `△…` | Visible and functional actions and reactions |
+| Dialogue line | `老陈：…` | Character name + colon + line |
+| Scene end | `出场人物：老陈、小周` | Summary for production |
 
-剧本正文之后如果还要写备注，先另起一行写 `<!-- 剧本结束 -->`，免得备注里的"第3集"被当成新的一集。
+If notes are needed after the script body, start a new line with `<!-- 剧本结束 -->` (script end), so that a "第3集" in the notes is not taken as a new episode.
 
-## 二、场次头
+## 2. Scene header
 
-格式：`场号 时·内外 地点`
+Format: `场号 时·内外 地点` (scene number, time · interior/exterior, location)
 
-| 项 | 取值 |
+| Item | Value |
 |---|---|
-| 场号 | `集号-场号`，如 `1-1`；同一集内连续，不跳号、不重复；每集从 1 重新起 |
-| 时 | 日 / 夜 / 晨 / 昏 |
-| 内外 | 内 / 外；按镜头所在的空间判：楼道、走廊、电梯、车里、店里算内，楼下、街边、天台算外 |
-| 地点 | 可用专名，如"单元楼下""售票厅"；同一地点前后叫法一致 |
+| Scene number | `集号-场号` (episode number-scene number), e.g. `1-1`; consecutive within an episode, no skips, no repeats; restart from 1 in each episode |
+| Time | 日 / 夜 / 晨 / 昏 (day / night / dawn / dusk) |
+| Interior/exterior | 内 / 外 (interior / exterior); judge by the space the shot is in: stairwell, corridor, elevator, inside a car and inside a shop count as interior; outside the building, street side and rooftop count as exterior |
+| Location | A proper name may be used, e.g. "单元楼下" (base of the apartment block), "售票厅" (ticket hall); the same location keeps the same name throughout |
 
-换景就写新场次头，不用"后来""接着"代替切场。场次头一行写全四项、顺序固定，时与内外之间用 `·`，不加“第一场”“场景：”这类标签。
+When the setting changes, write a new scene header; do not replace a cut with "后来" (later) or "接着" (then). The scene header line contains all four items in a fixed order, with `·` between time and interior/exterior, and without labels such as "第一场" (scene one) or "场景：" (scene:).
 
-同一地点在剧本、资产表、提示词里用同一个名字：剧本写“六号楼楼下”，资产表就不叫“六号楼402门口”；两处确实是两个地点，就各开场次、各立资产。
+The same location uses the same name in the script, the asset table and the prompts: if the script says "六号楼楼下" (base of Building 6), the asset table must not call it "六号楼402门口" (door of Building 6, Room 402); if they really are two locations, open separate scenes and create separate assets.
 
-## 三、人物行与场末汇总
+## 3. Character line and scene-end summary
 
-- `人物：` 只列本场**真正出场**的人，不写只被提到的角色。
-- 场末 `出场人物：` 与本场 `人物：` 一致；制作需要时可加备注（如"儿童演员一名"）。
-- 同一个人全剧一个名字；别名、称谓变化在资产表里合并，不在剧本里混用。角色名不超过 12 个字。
+- `人物：` lists only the people who **actually appear** in this scene; do not write characters who are only mentioned.
+- The scene-end `出场人物：` matches the scene's `人物：`; notes may be added when production needs them (e.g. "儿童演员一名" — one child actor).
+- The same person has one name throughout the film; aliases and changes of address are merged in the asset table, not mixed in the script. A character name is no longer than 12 characters.
 
-## 四、动作行
+## 4. Action lines
 
-`△` 开头，一行一件事。**必须满足**：看得见；删掉之后，人物的判断或下一步会变。
+Start with `△`, one thing per line. **Must satisfy**: it is visible; if removed, the character's judgment or next step would change.
 
-可以写：动作与反应（推门、松手、后退半步）；物件与空间（信压在杯子下、门只开了一条缝）；转场（灯灭、车驶出画）；直接服务冲突的细节（签字前停了一秒）。
+May be written: actions and reactions (pushing the door, letting go, stepping back half a step); objects and space (the letter pressed under the cup, the door open only a crack); transitions (the light goes out, the car drives out of frame); details that directly serve the conflict (a one-second pause before signing).
 
-不要写：心理活动（"他心里一沉"→改成动作或停手）；拍不到的判断（"她意识到他在撒谎"→改成她的反应）；镜头语言（特写、推近、切到）；表演形容词（愤怒地、尴尬地）。抽象情绪一律落成身体与物件的可见变化：把"愤怒"写成"指节捏白，杯底重重磕上桌面"，把"震惊"写成"瞳孔微缩，手里的文件滑落在地"。漫剧里的气场外放、能力触发或夸张反应（仅在该项目画风允许时），同样用 `△` 写成画面里看得见的形态与光影结果，不贴 `【特效】【Q版】` 这类后期标签。
+Do not write: inner thoughts ("他心里一沉" (his heart sank) → change to an action or a pause); judgments that cannot be filmed ("她意识到他在撒谎" (she realized he was lying) → change to her reaction); camera language (close-up, push in, cut to); performance adjectives (angrily, awkwardly). Always turn abstract emotion into visible changes in bodies and objects: write "愤怒" (anger) as "指节捏白，杯底重重磕上桌面" (knuckles turn white, the bottom of the cup slams hard onto the table), write "震惊" (shock) as "瞳孔微缩，手里的文件滑落在地" (pupils contract slightly, the papers in hand slide to the floor). Aura release, ability triggers or exaggerated reactions in motion comics (only when the project's art style allows) are likewise written with `△` as visible forms and light/shadow results in the picture; do not paste post-production tags such as `【特效】` (effect) or `【Q版】` (chibi).
 
-一个 `△` 塞五件事就拆开。
+If one `△` stuffs five things, split it.
 
-## 五、台词与声源标记
+## 5. Dialogue and sound-source markers
 
-格式：`角色名：台词`
+Format: `角色名：台词` (character name: line)
 
-- 写人能念出口的话，不写书面长句。单句别太长，给配音、呼吸和对手反应留空间；快节奏竖屏短剧常态交锋多用 15 字以内的短句（单句硬上限仍按第九节 D01 的 38 字核），一句台词最好同时完成"当场攻防 + 顺带递出信息"。
-- 台词里不解释动作；动作归 `△`。一句台词后需要反应，另起一行 `△`。每 3–5 句台词之间宜穿插一次可见动作或反应变化，不连排十几句干对白。
-- 语气尽量用动作表达；确实表达不了，才在**角色名后**加短括号：`值班员（低声）：窗口要关了。` 不把括号写进台词正文。
-- **独白与现场声克制**：写实短剧慎用 `心声` 与 `旁白`，优先靠动作外化；漫剧可适度用 `心声` 或 `旁白` 加速信息传递（占全集一两成以内），但单次连续不超过 2 句。推动剧情的现场声响（酒杯碎裂、门锁弹开）写进 `△`，配乐留给后期，剧本正文不贴 `【BGM】【音效】` 标签。
+- Write words a person can say aloud, not long written sentences. Keep single lines short, leaving room for voice acting, breathing and the other party's reaction; in fast-paced vertical short dramas, regular confrontations mostly use short lines under 15 characters (the hard single-line limit is still the 38 characters checked in section 9, D01), and one line should ideally complete both "the attack and defense of the moment + incidentally delivering information".
+- Do not explain actions inside a line; actions belong to `△`. If a line needs a reaction, start a new line with `△`. Between every 3–5 lines, intersperse a visible action or reaction change; do not line up a dozen dry lines of dialogue.
+- Express tone with actions as much as possible; only when it really cannot be expressed, add a short parenthesis **after the character name**: `值班员（低声）：窗口要关了。` (attendant (in a low voice): the window is about to close.) Do not write the parenthesis into the line body.
+- **Monologue and diegetic sound in moderation**: realistic short dramas should use `心声` (inner voice) and `旁白` (narration) sparingly, preferring to externalize through action; motion comics may moderately use `心声` or `旁白` to speed up information delivery (within one or two tenths of the episode), but no more than 2 consecutive lines at a time. Diegetic sounds that drive the plot (a glass shattering, a door lock popping open) are written into `△`; the score is left to post-production, and the script body does not paste `【BGM】` or `【音效】` (sound effect) tags.
 
-**声源标记**写在角色名位置，全剧统一用一套：
+**Sound-source markers** are written in the character-name position, using one set throughout the film:
 
-| 标记 | 用途 |
+| Marker | Use |
 |---|---|
-| `画外音` | 人不在画面里说话 |
-| `旁白` | 叙述者 |
-| `心声` | 人物内心独白 |
-| `书声` | 画面上的书信、文件被读出 |
-| `系统音` | 广播、提示音、电子播报 |
-| `画面字` | 屏幕上出现的文字（字幕、招牌、消息） |
+| `画外音` (off-screen voice) | The person speaks while not in frame |
+| `旁白` (narration) | Narrator |
+| `心声` (inner voice) | Character's inner monologue |
+| `书声` (read-aloud text) | A letter or document in the picture is read aloud |
+| `系统音` (system voice) | Broadcast, notification tone, electronic announcement |
+| `画面字` (on-screen text) | Text appearing on screen (subtitles, signs, messages) |
 
-屏幕文字用英文双引号引原文，不翻译、不改写：`画面字："明日休息"`。
+On-screen text quotes the verbatim text with English double quotes, without translation or rewriting: `画面字："明日休息"` (on-screen text: "closed tomorrow").
 
-| 情况 | 写法 |
+| Situation | Writing |
 |---|---|
-| 两人同时开口 | `小周、老陈（重叠）：…` |
-| 被打断 | 在打断处加 `——`，被截断的台词不加句号 |
-| 沉默或停顿 | 用 `△` 写可见的停顿（"△老陈没接话，把杯子转了一圈"），不写"（沉默）" |
-| 电话、对讲、广播 | 按声源标记（`画外音` / `系统音`），另一头的反应用 `△` 写 |
+| Two people speaking at once | `小周、老陈（重叠）：…` (Xiao Zhou, Lao Chen (overlapping): …) |
+| Interrupted | Add `——` at the interruption point; the cut-off line gets no period |
+| Silence or pause | Write a visible pause with `△` ("△老陈没接话，把杯子转了一圈" — Lao Chen does not answer, turns the cup around once), do not write "（沉默）" (silence) |
+| Phone, intercom, broadcast | Use the sound-source markers (`画外音` / `系统音`), and write the other side's reaction with `△` |
 
-## 六、多集写法
+## 6. Writing multiple episodes
 
-- 一集一个 `第N集` 段；每集场号从 1 重新起，不跨集连号。
-- **开局前 3 行直接入戏**：首个 `△` 与首句台词直接承接上集钩子或切入当场冲突，不写进门问好、落座寒暄等无效过场。跨集连续的动作，在下一集重复一次起态，不假设读者记得。
-- 集尾就是最后一场的最后一行：停在未落下的动作、刚抛出的炸弹台词或骤变的反应上，留出人物下一步不得不面对的问题；不写总结感叹，也不额外加 `【切黑】【卡点】` 或"悬念说明"。
+- One `第N集` (Episode N) section per episode; scene numbers restart from 1 in each episode, no continuous numbering across episodes.
+- **Enter the drama directly in the first 3 lines**: the first `△` and the first line directly pick up the previous episode's hook or cut into the conflict of the moment; do not write ineffective transitions such as greeting at the door or pleasantries while sitting down. For actions continuing across episodes, repeat the starting state once in the next episode; do not assume the reader remembers.
+- The end of an episode is the last line of the last scene: stop on an unfinished action, a just-thrown bombshell line or a sharply changed reaction, leaving the problem the character must face next; do not write a summarizing exclamation, and do not add `【切黑】` (cut to black), `【卡点】` (beat) or a "suspense note".
 
-## 七、时长估算
+## 7. Duration estimation
 
-只有梗概、还没细节时用这张表估节奏；已有完整对白与动作时，按实际展开逐项累加估时。可见节拍＝`△`、台词、声源标记各算一拍；台词字数不计标点与括号。
+Use this table to estimate the rhythm only when you have a synopsis and no details yet; when complete dialogue and actions exist, estimate by actually expanding and adding item by item. A visible beat = each `△`, line and sound-source marker counts as one beat; line character counts exclude punctuation and parentheses.
 
-| 片长 | 可见节拍 | 台词字数上限（约） |
+| Film length | Visible beats | Line character limit (approx.) |
 |---|---|---|
-| 60 秒 | 12–24 | 300 |
-| 90 秒 | 18–36 | 440 |
-| 120 秒 | 24–48 | 580 |
-| 180 秒 | 36–72 | 850 |
-| 240 秒 | 48–96 | 1100 |
+| 60 seconds | 12–24 | 300 |
+| 90 seconds | 18–36 | 440 |
+| 120 seconds | 24–48 | 580 |
+| 180 seconds | 36–72 | 850 |
+| 240 seconds | 48–96 | 1100 |
 
-节拍低于区间，通常是某场被写成了一句话；高于区间，检查是否赶场。连同 `△` 在内，60–120 秒竖屏短剧单集全文常见在 300–550 字（对白约占六到七成），90–180 秒漫剧常见在 400–750 字。
+If the beats are below the range, usually some scene was written as one sentence; if above the range, check whether you are rushing through scenes. Including `△`, the whole text of a 60–120 second vertical short-drama episode commonly runs 300–550 characters (dialogue about 60–70%), and a 90–180 second motion comic commonly runs 400–750 characters.
 
-## 八、常见格式错误
+## 8. Common format errors
 
-| 错误 | 改法 |
+| Error | Fix |
 |---|---|
-| 把分镜写进剧本（镜号、景别、运镜） | 删掉，移到镜头设计；剧本只留可见动作 |
-| 台词里夹大段动作 | 拆成 `△` 行 |
-| 一个 `△` 写五件事 | 拆成多行，每行一个可见变化 |
-| 场号跳号或重复 | 按顺序重排 |
-| `人物：` 写了没出场的人 | 只留真正出场的 |
-| 用"后来""接着"代替切场 | 写新场次头 |
-| 台词正文里写括号表演指导 | 改成动作，或移到角色名后的短括号 |
-| 屏幕文字写成意译 | 引号内保留原文 |
-| 夹带 `【特写】【BGM】【音效】【卡点】` 或 `（OS）` | 景别运镜移到分镜，配乐留给后期，现场声响写进 `△`，声源统一用第五节六种标记，集尾不打标签 |
+| Writing the storyboard into the script (shot numbers, shot sizes, camera movement) | Delete it and move it to shot design; the script keeps only visible actions |
+| Long stretches of action mixed into a line | Split into `△` lines |
+| One `△` writing five things | Split into multiple lines, one visible change per line |
+| Scene numbers skipped or repeated | Rearrange in order |
+| `人物：` lists people who do not appear | Keep only those who actually appear |
+| Using "后来" (later) or "接着" (then) instead of a cut | Write a new scene header |
+| Parenthetical performance directions in the line body | Change to an action, or move it into the short parenthesis after the character name |
+| On-screen text written as a paraphrase | Keep the verbatim text inside the quotes |
+| Smuggling in `【特写】` (close-up), `【BGM】`, `【音效】` or `（OS）` | Move shot size and camera movement to the storyboard, leave the score to post-production, write diegetic sounds into `△`, use the six sound-source markers from section 5 uniformly, and do not tag the episode end |
 
-## 九、交稿自检
+## 9. Pre-handoff self-check
 
-交稿前逐项扫一遍。阈值是提示，不是合格线：剧情需要可以更密或更静，但要知道自己越了哪条。全部通过不等于戏好。
+Go through every item before handing off. The thresholds are hints, not a pass line: the plot may be denser or quieter when it needs to be, but you must know which line you crossed. Passing everything does not mean the drama is good.
 
-| 编号 | 检查 | 阈值 / 处理 |
+| Number | Check | Threshold / handling |
 |---|---|---|
-| S01 | 每场有场次头 | 缺就按 `1-1 日·内 地点` 补 |
-| S02 | 单集场次 | 超过 6 场，逐场看价值有没有变，没变就并；有变就保留并承担制作成本 |
-| F01 | 每场有 `人物：` | 补齐 |
-| F02 | 每场有 `出场人物：`，且与 `人物：` 一致 | 补齐、对齐 |
-| V01 | 有 `△` 行 | 整集没有 `△`，补表演、空间或转场的可见依据 |
-| V02 | 单条 `△` | 超过约 80 字，拆成更清楚的表演或镜头重点 |
-| T01 | 可见节拍低于七节下限 | 刻意留白可忽略，否则补戏 |
-| T02 | 可见节拍高于七节上限 | 检查是否赶场 |
-| T03 | 台词总字数超七节上限 | 试读确认配音能否放下 |
-| D01 | 单句台词 | 超过约 38 字，试读确认配音、呼吸与对手反应空间 |
-| D02 | 台词正文里的括号语气 | 改为可见动作，或移到角色名后 |
-| C01 | 单场说话人 | 超过 5 位，检查调度、抢话与可懂度 |
+| S01 | Every scene has a scene header | Add one in the form `1-1 日·内 地点` (scene 1-1, day · interior, location) if missing |
+| S02 | Scenes per episode | If more than 6, check scene by scene whether the value changed; if not, merge; if it did, keep it and bear the production cost |
+| F01 | Every scene has `人物：` | Fill it in |
+| F02 | Every scene has `出场人物：` and it matches `人物：` | Fill in and align |
+| V01 | There are `△` lines | If the whole episode has no `△`, add visible basis for performance, space or transition |
+| V02 | Single `△` | If over about 80 characters, split into clearer performance or shot emphasis |
+| T01 | Visible beats below the section 7 lower limit | Intentional blank space may be ignored; otherwise add drama |
+| T02 | Visible beats above the section 7 upper limit | Check whether you are rushing through scenes |
+| T03 | Total line character count over the section 7 upper limit | Do a test read to confirm the voice acting can fit it |
+| D01 | Single line | If over about 38 characters, do a test read to confirm the room for voice acting, breathing and the other party's reaction |
+| D02 | Parenthetical tone in the line body | Change to a visible action, or move it after the character name |
+| C01 | Speakers in a single scene | If more than 5, check staging, talking over each other and intelligibility |
 
-另查四项：场号逐集从 1 连续；同一角色全剧同名；同一地点在剧本和资产表里同名（一字不差，“四楼走廊”和“七号楼四楼走廊”算两个名字）；门牌、单号这类号码在剧本和资产表里同一个写法（汉字和阿拉伯数字不混用）。
+Also check four things: scene numbers restart from 1 and are consecutive within each episode; the same character has the same name throughout the film; the same location has the same name in the script and the asset table (word for word — "四楼走廊" (fourth-floor corridor) and "七号楼四楼走廊" (fourth-floor corridor of Building 7) count as two names); numbers such as house numbers and order numbers use the same notation in the script and the asset table (do not mix Chinese characters and Arabic numerals).
 
-**自检结果要交出来。** 剧本交稿时，在剧本正文之后另起一行写结果，每项写数字或依据，比如“自检：S01 四场都有场次头；S02 4 场；T01/T02 可见节拍 34（90 秒区间 18–36）；T03 台词约 190 字；D01 最长一句 22 字；F01、F02、C01 未核”。没过的项写原因或已经怎么改；拿不准的写“未核”，不顺手写成“全过”；数字逐行数出来；“约”只用在逐行数过、误差在一成以内的数上，没逐行数就写“未核”，不估一个像样的数。这一行不进剧本正文。
+**The self-check result must be handed over.** When submitting the script, write the result on a new line after the script body, writing a number or basis for each item, for example "自检：S01 四场都有场次头；S02 4 场；T01/T02 可见节拍 34（90 秒区间 18–36）；T03 台词约 190 字；D01 最长一句 22 字；F01、F02、C01 未核" (self-check: S01 all four scenes have scene headers; S02 4 scenes; T01/T02 visible beats 34 (90-second range 18–36); T03 lines about 190 characters; D01 longest line 22 characters; F01, F02, C01 unchecked). For items that failed, write the reason or how it was changed; write "未核" (unchecked) when unsure, and do not casually write "all passed"; count the numbers line by line; use "约" (about) only for numbers that were counted line by line with an error within one tenth; if not counted line by line, write "未核" and do not estimate a plausible-looking number. This line does not go into the script body.
 
-## 十、示例
+## 10. Example
 
 ```text
 第2集
@@ -165,4 +165,4 @@
 出场人物：老陈、小周、值班员
 ```
 
-这一场示范了：场次头、`人物：`、`△` 写可见反应、`书声` 标记、角色名后的短括号，以及用 `△` 承载停顿。
+The sample reads: Episode 2; scene 2-1, day · interior, ticket hall; characters Lao Chen, Xiao Zhou and the attendant; the `书声` line means "refunds must be handled by the person in charge with an ID card". This scene demonstrates: the scene header, `人物：`, `△` writing visible reactions, the `书声` marker, the short parenthesis after the character name, and using `△` to carry a pause.

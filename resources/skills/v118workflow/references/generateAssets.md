@@ -1,53 +1,53 @@
-# 资产提示词与图片生成
+# Asset prompts and image generation
 
-基础资产和衍生资产都在 `画布/资产.json` 完成。具体节点、连接、生成及状态操作见 [canvasOperations.md](canvasOperations.md)。
+Base assets and derivative assets are both completed in `画布/资产.json`. For specific nodes, connections, generation and status operations, see [canvasOperations.md](canvasOperations.md).
 
-## 输入与准备
+## Input and preparation
 
-- 使用已确认的资产清单、描述、风格和本次生成范围，核对真实资产节点与现有图片。
-- 执行前读取 [资产设计方法](knowledge/assetDesign.md) 中对应类别、变体、提示词模板和验收章节，再读 [画风与视觉规则](knowledge/visualStyles.md) 的共通规则与所选分支；从资产画布回读已确认“项目视觉约定”，落实为本次具体设计，不能只加风格标签。
-- 角色身份、年龄、常规服装及世界设定来自确认剧本和资产设计，不能套用某个旧风格的固定审美。
-- 读取当前图像模型能力、可用比例、分辨率和参考图限制；参数已在本次范围获确认时沿用授权。
-- 未确认的参数或范围变化先展示并确认；不能把对提示词的确认解释为无限量生成授权。
-- 衍生资产必须读取其确认父图，将父图作为实际图片输入，只写父图路径文字不算绑定参考。
+- Use the confirmed asset list, descriptions, style and generation scope for this pass to check the actual asset nodes and existing images.
+- Before executing, read the corresponding category, variants, prompt templates and acceptance sections in [Asset design method](knowledge/assetDesign.md), then read the common rules and the selected branch of [Visual style and visual rules](knowledge/visualStyles.md); read the confirmed "project visual conventions" back from the asset canvas and turn them into the concrete design for this pass — do not just add a style tag.
+- Character identity, age, regular clothing and world setting come from the confirmed script and asset design; do not apply the fixed aesthetic of some old style.
+- Read the current image model's capabilities, available aspect ratios, resolutions and reference image limits; when the parameters have been confirmed within this scope, keep the authorization.
+- Show and confirm unconfirmed parameters or scope changes first; a confirmation of the prompt cannot be interpreted as authorization to generate unlimited quantities.
+- For a derivative asset, you must read its confirmed parent image and use the parent image as an actual image input; writing only the parent image path as text does not count as binding a reference.
 
-## 设计方法
+## Design method
 
-| 资产 | 画面内容 | 可验要求 |
+| Asset | Image content | Verifiable requirements |
 |---|---|---|
-| 基础角色 | 面部特写，加正面、侧面、背面三个完整全身视图 | 沿用多数旧风格的四角度方法；国风赛博在旧面部种子上补全资料。身份、发型、体型、服装一致；全身不裁头脚，面部清楚 |
-| 基础场景 | 通常为单画面主视图；国风赛博使用同中心点前/右/后/左的 2×2 四方向设定图 | 空间主体清楚，有可读纵深；无角色、人影或人体轮廓。国风赛博四向结构、视点高度、世界光源一致，其他画风不拼多视图 |
-| 基础道具 | 按风格选独立单张静物或正侧背加细节；真人都市电影默认单张实物摄影 | 材质、尺寸关系和功能可辨；不出现握持、佩戴的人体或手部；摄影静物有真实承载面与投影 |
-| 角色衍生 | 以父图保持身份，只改变确认的换装、变身或形态 | 新旧角色可辨为同一身份，变化范围与清单一致 |
-| 场景衍生 | 以父图保持空间结构与展示布局，改变确认时段；国风赛博沿用四方向设定图 | 地点、主体布局及核心陈设连续，时段变化明确；四向变体同步改变时段，不能只改其中一格 |
-| 明确追加的变体 | 仅在用户已另行确认时设计天气/机位/场景状态、道具状态等 | 使用相应知识方法，锁定未改变部分；不能据知识库有模板就扩大默认生成范围 |
+| Base character | Facial close-up, plus three complete full-body views: front, side, back | Follow the four-angle method of most old styles; Guofeng Cyber fills in the material on the old facial seed. Identity, hairstyle, build and clothing consistent; full body not cropped at head or feet, face clear |
+| Base scene | Usually a single main view; Guofeng Cyber uses a 2×2 four-direction design sheet with front/right/back/left around the same center point | Spatial subject clear, with readable depth; no characters, silhouettes or human body outlines. Guofeng Cyber four-direction structure, viewpoint height and world light source consistent; other styles do not combine multiple views |
+| Base prop | Per style, choose an independent single still life or front/side/back plus details; real-person urban film defaults to a single physical-object photograph | Material, size relationships and function discernible; no holding or wearing human body or hands; photographic still life has a real supporting surface and shadow |
+| Character derivative | Use the parent image to keep identity, change only the confirmed outfit change, transformation or form | Old and new characters discernible as the same identity, scope of change consistent with the list |
+| Scene derivative | Use the parent image to keep spatial structure and display layout, change the confirmed time period; Guofeng Cyber follows the four-direction design sheet | Location, main layout and core furnishings continuous, time-of-day change clear; four-direction variants change the time of day together, do not change only one cell |
+| Explicitly added variants | Design weather/camera position/scene state, prop state, etc. only when the user has separately confirmed them | Use the corresponding knowledge method, lock the unchanged parts; do not expand the default generation scope just because the knowledge base has a template |
 
-角色多视图和国风赛博场景四方向图是资产识别资料，不等于成片比例；按当前模型能力选择合适资产图比例。四方向方法与模型无法清晰容纳时的处理见 [场景四方向设定](knowledge/assetDesign.md#国风赛博场景四方向设定)。
-提示词分别写主体、结构/材质、必要风格和禁止项，避免长篇风格词掩盖资产本身。
-角色、场景、道具按知识中的设计卡与模板具体化；保留真人电影的自然肤感/适量细颗粒、黏土手工痕迹或扁平纯色块等分支差异。只在当前模型支持时使用独立负向词，并检查正负冲突。
-光照与色调在场景资产中统一确认，后续分镜沿用，不能每镜重新定义一套视觉基础。
+Character multi-view sheets and Guofeng Cyber scene four-direction sheets are asset identification material, not the aspect ratio of the final film; choose an appropriate asset image aspect ratio according to current model capabilities. For the four-direction method and how to handle it when the model cannot accommodate it clearly, see [Scene four-direction design](knowledge/assetDesign.md#国风赛博场景四方向设定).
+Write the subject, structure/material, necessary style and prohibited items separately in the prompt, to avoid long style phrases obscuring the asset itself.
+Make characters, scenes and props concrete according to the design cards and templates in the knowledge; preserve branch differences such as the natural skin feel/suitable fine grain of real-person film, clay handcraft traces or flat solid color blocks. Use separate negative words only when the current model supports them, and check for positive/negative conflicts.
+Lighting and color tone are confirmed uniformly in the scene assets and carried through to later storyboards; do not redefine a set of visual foundations for every shot.
 
-## 提示词确认与生成
+## Prompt confirmation and generation
 
-1. 把每项核心辨识、色盘/光源/材质/展示方式等设计决定、最终提示词、参考图来源和本次参数写入资产画布，并关联视觉约定版本；已有确认内容优先复用。
-2. 回读并展示提示词与生成范围；缺少确认时停在这里，已有明确授权则不重复索要同一许可。
-3. 按实时节点工具信息建立或更新图像生成节点及实际参考输入，不编造插件字段。
-4. 仅启动已确认范围中的待生成项目；保留已有选用图和候选，不默认全量重跑。
-5. 记录实际任务/节点标识和「生成中」状态；发起请求不代表图片已经成功。
-6. 按实时工具查询终态并回读结果；失败只报告对应项目和原因，修订范围后再决定重试。
-7. 切换到其他画布不等于取消任务；按记录定位原节点查询，不重复启动同一个待完成任务。
+1. Write each core identification, design decisions such as color palette/light source/material/display method, the final prompt, reference image sources and the parameters of this pass into the asset canvas, and link them to the visual convention version; reuse already confirmed content first.
+2. Read back and show the prompts and generation scope; if confirmation is missing, stop here; if explicit authorization already exists, do not ask for the same permission again.
+3. Create or update image generation nodes and actual reference inputs according to real-time node tool information; do not invent plugin fields.
+4. Start only the pending generation items within the confirmed scope; keep existing selected images and candidates, and do not rerun everything by default.
+5. Record the actual task/node identifiers and the 「生成中」 (generating) status; sending a request does not mean the image has succeeded.
+6. Query the terminal state with real-time tools and read back the results; for failures, report only the corresponding item and reason, then revise the scope before deciding whether to retry.
+7. Switching to another canvas does not equal cancelling a task; locate and query the original node according to the record, and do not start the same pending task again.
 
-## 图片验收与确认
+## Image acceptance and confirmation
 
-- 实际查看成功图片，检查表中要求、风格一致性、参考身份和明确缺陷；不能只依据提示词判断质量。
-- 按知识文件的类别验收检查视图、材料、光源和状态变化；“清楚”不能误判为要消除所有真实毛孔、衣物褶皱、手工纹理或有意摄影颗粒。
-- 回读确认图片已保存且可访问，生成结果与资产条目、父子关系对应。
-- 展示每项候选及发现的问题，让用户选择采用、局部重做或暂留；未选用版本仍是候选。
-- 用户确认后记录选用图片的真实引用、适用范围和确认状态；本集画布仅引用这些资产。
-- 本阶段结束于资产验收，不自动生成分镜或视频；后续由主流程逐步推进。
+- Actually view successful images and check the requirements in the table, style consistency, reference identity and clear defects; do not judge quality based only on the prompt.
+- Check views, materials, light sources and state changes according to the acceptance items for the category in the knowledge file; "clear" must not be mistaken for eliminating all real pores, clothing wrinkles, handcrafted texture or intentional photographic grain.
+- Read back to confirm the images are saved and accessible, and that the generation results correspond to the asset entries and parent-child relationships.
+- Show each candidate and any problems found, and let the user choose to adopt, redo a part, or keep it for now; an unselected version is still a candidate.
+- After the user confirms, record the real reference of the selected image, the applicable scope and the confirmation status; this episode's canvas references only these assets.
+- This stage ends at asset acceptance and does not automatically generate storyboards or videos; the main flow advances step by step afterward.
 
-## 完成标准
+## Completion criteria
 
-确认范围内每项都有真实可读图片和明确状态，或明确列出失败/跳过项。
-衍生资产可追溯到父资产及实际父图输入，复用资产没有被无意覆盖。
-完整方法来源见 [sourceMap.md](sourceMap.md) 的资产设计和生成映射。
+Every item within the confirmed scope has a real, readable image and a clear status, or failed/skipped items are explicitly listed.
+Derivative assets can be traced back to the parent asset and the actual parent image input, and reused assets have not been unintentionally overwritten.
+For the complete method sources, see the asset design and generation mapping in [sourceMap.md](sourceMap.md).

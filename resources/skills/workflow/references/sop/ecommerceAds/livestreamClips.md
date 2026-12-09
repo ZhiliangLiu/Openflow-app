@@ -1,133 +1,133 @@
-# 直播切片
+# Livestream clips
 
-从**直播回放**里剪出能独立发布的短视频：一条只切一个完整段落（问题 → 反应 → 解法），拿自然流量、带动搜索、给直播间或商品页导流。主线是剪辑，生成只补空镜。
+Cut short videos that can be published independently from a **livestream replay**: one clip cuts only one complete paragraph (problem → reaction → solution), to gain organic traffic, drive search, and funnel viewers to the livestream room or the product page. The mainline is editing; generation only fills in empty shots.
 
-## 一、适用 / 不适用
+## 1. Applicable / not applicable
 
-- 适用：手上是带货直播回放，要切出能独立看的短视频。
-- 不适用：自己出镜按脚本重讲 → `salesPitch.md`；商品细节展示 → `productVideo.md`；投流素材 → `feedAds.md`；讲课类直播回放 → `educationalVideos/lectureClips.md`。
-- **一句话判据：剪完的这条，去掉主播名字还成不成立？** 成立，观众会收藏、会去搜；不成立，只是剪了一段"高能"。
-- 本 skill 的边界：如果用户只要纯剪辑、完全不需要生成任何画面或包装，按 `sopRouting.md` 一说明边界，只做剪辑方案与字幕。
+- Applicable: you have a sales livestream replay on hand and need to cut short videos that can be watched on their own.
+- Not applicable: going on camera to re-tell according to a script → `salesPitch.md`; product detail display → `productVideo.md`; ad-delivery material → `feedAds.md`; lecture-style livestream replays → `educationalVideos/lectureClips.md`.
+- **One-sentence criterion: after cutting, does this clip still hold without the host's name?** If yes, viewers will save it and go search; if not, it is just a cut piece of "high energy".
+- Boundary of this skill: if the user only wants pure editing and does not need any generated picture or packaging at all, state the boundary per section 1 of `sopRouting.md`, and only do the editing plan and subtitles.
 
-## 二、开工必问
+## 2. Must-ask before starting
 
-按顺序，一次一个。
+In order, one at a time.
 
-1. 这条切片给谁看：正在挑这类东西的人，还是路过刷到的人？——决定开头切在"问题句"还是"结论句"。
-2. 原片里哪一段是完整的"问题 → 反应 → 解法"？——给时间码，不给"大约半小时那里"。
-3. 看完希望他搜什么词？——标题与评论区关键词指向这个词，不是主播名字。
-4. 挂不挂车、挂哪个？——挂车内容必须和切片讲的一致。
+1. Who watches this clip: people who are already choosing this kind of thing, or people who happen to scroll past? — Determines whether the opening cuts at the "problem sentence" or the "conclusion sentence".
+2. Which segment of the original is a complete "problem → reaction → solution"? — Give a timecode, not "around the half-hour mark".
+3. After watching, what word do you want them to search? — The title and comment-section keywords point to this word, not the host's name.
+4. Is a shopping cart attached, and which one? — The cart content must match what the clip says.
 
-答不上来落保守值：45 秒、只切一段、不加解说，说明可推翻。
+If they cannot answer, settle conservative values: 45 seconds, cut only one paragraph, no narration, and state that this can be overturned.
 
-## 三、规格
+## 3. Specifications
 
-| 类型 | 开头 | 中段 | 收尾 | 典型时长 |
+| Type | Opening | Middle | Ending | Typical duration |
 |---|---|---|---|---|
-| 问题型 | 问题句 | 判断与纠正 | 可执行结论 | 35–60 秒 |
-| 对比型 | 两个选项并置 | 各给一个使用结果 | 一句"选哪个" | 40–60 秒 |
-| 避坑型 | 常见错误做法 | 为什么错、代价 | 正确做法 | 20–45 秒 |
+| Problem type | Problem sentence | Judgment and correction | Actionable conclusion | 35–60 seconds |
+| Comparison type | Two options side by side | One usage result for each | One sentence "which to choose" | 40–60 seconds |
+| Pitfall-avoidance type | Common wrong practice | Why it is wrong, the cost | Correct practice | 20–45 seconds |
 
-| 项 | 出发值 | 备注 |
+| Item | Starting value | Note |
 |---|---|---|
-| 时长 | 15–60 秒 | 信息必须闭环；超过 60 秒要靠完整案例 |
-| 竖版 | 原片多为横屏，切竖版要重新构图 | 人脸与商品同时在框内 |
-| 开头 | 从问题句中间切入，0–1.5 秒进正题 | 不剪"家人们""欢迎来到直播间" |
-| 字幕 | 全程硬字幕，逐字对齐原声 | 去口水词可以，改语义不行 |
+| Duration | 15–60 seconds | The information must close the loop; over 60 seconds requires a complete case |
+| Vertical | The original is mostly horizontal; cutting vertical requires re-composition | Face and product both in frame |
+| Opening | Cut in from the middle of the problem sentence, get to the point in 0–1.5 seconds | Do not keep "familiars" ("hello everyone") or "welcome to the livestream room" |
+| Subtitles | Hard subtitles throughout, aligned word for word with the original audio | You may remove filler words, but not change the meaning |
 
-一条 45 秒切片，通常要从 20–40 分钟原片里删掉 95% 以上。判断标准只有一条：这段话离开直播场景还站得住吗？
+A 45-second clip usually requires removing over 95% from a 20–40 minute original. There is only one criterion: does this passage still hold outside the livestream context?
 
-## 四、结构
+## 4. Structure
 
-问题型 45 秒基准；对比型、避坑型换段名，占比不变：
+Problem type, 45-second baseline; comparison type and pitfall-avoidance type change the segment names but keep the proportions:
 
-| 段落 | 时长 | 占比 | 这一段要完成什么 |
+| Segment | Duration | Proportion | What this segment must accomplish |
 |---|---|---|---|
-| 问题句直接进 | 0–1.5 秒 | 0–3.3% | 原话最锋利的那半句；不要开场白、封面卡 |
-| 痛点具体化 | 1.5–8 秒 | 3.3–17.8% | 主播点出具体场景与代价，不是泛泛而谈 |
-| 真实判断 / 纠正 | 8–25 秒 | 17.8–55.6% | 这一段是价值：他为什么这么判断、纠正了什么常见说法 |
-| 可复用结论 | 25–40 秒 | 55.6–88.9% | 一句能拿走的话或一个可执行动作（"看水洗标上这一行"） |
-| 收尾 + 搜索承接 | 40–45 秒 | 88.9–100% | 一句收束；标题与关键词指向用户会去搜的词 |
+| Problem sentence straight in | 0–1.5 seconds | 0–3.3% | The sharpest half of the original sentence; no opening remarks, no cover card |
+| Pain point made concrete | 1.5–8 seconds | 3.3–17.8% | The host names a specific scenario and cost, not generalities |
+| Real judgment / correction | 8–25 seconds | 17.8–55.6% | This segment is the value: why they judge it this way, what common saying they correct |
+| Reusable conclusion | 25–40 seconds | 55.6–88.9% | One sentence to take away or one actionable step ("look at this line on the care label") |
+| Ending + search handoff | 40–45 seconds | 88.9–100% | One closing sentence; the title and keywords point to the word the user will search |
 
-五条硬约束：一条只留一个闭环；不改原意；保留真实语气与停顿；不加伪造字幕，不改数字、价格、规格；收尾做一个"可带走的东西"，不做高能反转。
+Five hard constraints: keep only one closed loop per clip; do not change the original meaning; keep the real tone and pauses; do not add fabricated subtitles, do not change numbers, prices or specs; the ending delivers "something takeable", not a high-energy twist.
 
-## 五、资产清单
+## 5. Asset list
 
-| 类型 | 数量 | 必须做板 | 说明 |
+| Type | Quantity | Must make a sheet | Description |
 |---|---|---|---|
-| 直播回放原片 | 1 场或数段 | 否 | 保留原始文件与时间码 |
-| 主播形象 | 沿用 | 否 | 不生成、不换脸、不换声 |
-| 商品实物 | 按需 | 否 | 与链接一致；实物细节实拍 |
-| 佐证素材 | 按需 | 否 | 检测报告、成分表、水洗标、价格签：实拍，不生成读数 |
-| 字卡 / 花字 | 1 套 | 否 | 后期叠加；只用原话里的词 |
+| Livestream replay original | 1 session or several segments | No | Keep the original file and timecodes |
+| Host's image | Reuse | No | Do not generate, do not swap the face, do not swap the voice |
+| Physical product | As needed | No | Consistent with the link; physical details shot live |
+| Corroborating material | As needed | No | Test reports, ingredient lists, care labels, price tags: shot live, do not generate readings |
+| Caption cards / styled text | 1 set | No | Overlaid in post; use only words from the original lines |
 
-**本类目基本不做生成**：只在需要补一个空镜、一个示意底、一个转场时用；生成内容不得替换主播面部、商品实物与任何读数。
+**This category basically does no generation**: use it only when an empty shot, a schematic background or a transition needs to be added; generated content must not replace the host's face, the physical product or any reading.
 
-## 六、方法论调用
+## 6. Methodology calls
 
-以下文件都在 `references/methods/`。
+The following files are all in `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How this category uses it |
 |---|---|---|
-| S1 | [脚本与口播](../../methods/scriptsAndNarration.md) 一、三、四、六、八 | 不写脚本，是**选段**：按"问题—反应—解法"标出 5–8 个候选闭环，选 1 个；切片的"台词"是原话，只删不改 |
-| S2–S3 | — | 不做资产板；只做字卡模板与封面首帧 |
-| S4 | [光与色](../../methods/lightingAndColor.md) 七；[提示词写法](../../methods/promptWriting.md) 二 | 只在补空镜时写 1–2 条；锁死与原片同一光向、同一色温，否则一眼看出是贴上去的 |
-| S5 | [画布与交付](../../methods/canvasAndDelivery.md) 三 | 主线是剪辑：切点、重构图、去口水词、补字幕 |
-| S6 | [声音](../../methods/sound.md) 六、九；[脚本与口播](../../methods/scriptsAndNarration.md) 六 | 原声为主；先按原声打轴，再按字幕删冗余；保留一次停顿或口误；背景音乐压到不盖人声 |
+| S1 | [Script and voice-over](../../methods/scriptsAndNarration.md) 1, 3, 4, 6, 8 | Do not write a script; this is **segment selection**: mark 5–8 candidate closed loops per "problem—reaction—solution", choose 1; the clip's "lines" are the original words, only deleted, not changed |
+| S2–S3 | — | Do not make asset sheets; make only a caption card template and a cover first frame |
+| S4 | [Light and color](../../methods/lightingAndColor.md) 7; [Prompt writing](../../methods/promptWriting.md) 2 | Write only 1–2 prompts when filling in empty shots; lock the same light direction and color temperature as the original, otherwise it is obvious it was pasted on |
+| S5 | [Canvas and delivery](../../methods/canvasAndDelivery.md) 3 | The mainline is editing: cut points, re-composition, removing filler words, adding subtitles |
+| S6 | [Sound](../../methods/sound.md) 6, 9; [Script and voice-over](../../methods/scriptsAndNarration.md) 6 | Original audio first; build the timeline to the original audio first, then delete redundancy according to the subtitles; keep one pause or slip of the tongue; push the background music down so it does not cover the voices |
 
-本类目用不上：故事与剧作、资产设计、表演与动作、分段与装配。
+This category does not use: story and drama, asset design, performance and movement, segmentation and assembly.
 
-## 七、制作流程
+## 7. Production flow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 定切片类型与时长 | 一页规格 |
-| S1 | 选段：5–8 个候选闭环，选 1 个 | 候选段清单（带时间码） |
-| S2 | 盘点原片、商品链接、佐证素材 | 素材表 |
-| S3 | 不做资产图；只做字卡模板与封面 | 字卡模板 + 封面 |
-| S4 | 需要补空镜时写 1–2 条，否则跳过 | 补镜清单（可空） |
-| S5 | 剪辑、竖版重构图、补镜叠入 | 剪好的母版 |
-| S6 | 字幕逐字对齐、混音 | 字幕 + 混音 |
-| S7 | 按第八节验收；把切片放回原段落核对原意 | 成片 |
+| S0 | Fix the clip type and duration | One-page specification |
+| S1 | Segment selection: 5–8 candidate closed loops, choose 1 | Candidate segment list (with timecodes) |
+| S2 | Inventory the original, the product link and the corroborating material | Material table |
+| S3 | Do not make asset images; make only a caption card template and a cover | Caption card template + cover |
+| S4 | Write 1–2 prompts when an empty shot is needed, otherwise skip | Pickup shot list (may be empty) |
+| S5 | Edit, re-compose vertical, overlay pickup shots | Edited master |
+| S6 | Word-for-word subtitle alignment, mixing | Subtitles + mixdown |
+| S7 | Accept per section 8; put the clip back into the original segment to check the meaning | Finished film |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 类型写明，段名与类型一致，时长 15–60 秒
-- [ ] 0–1.5 秒直接进问题句
-- [ ] 一条只有一个完整闭环
-- [ ] 字幕逐字对齐原声；语义、数字、价格、规格未改；放回原段落意思不变
-- [ ] 商品实物、检测报告、价格签全部实拍，无生成读数
-- [ ] 挂车内容与切片一致
-- [ ] 标题与关键词指向用户会去搜的词
-- [ ] 生成只用于空镜、示意、转场，未替换主播面部
+- [ ] The type is stated, the segment names match the type, and the duration is 15–60 seconds
+- [ ] 0–1.5 seconds go straight into the problem sentence
+- [ ] One clip has only one complete closed loop
+- [ ] Subtitles are aligned word for word with the original audio; meaning, numbers, prices and specs unchanged; putting it back into the original segment does not change the meaning
+- [ ] The physical product, test reports and price tags are all shot live, with no generated readings
+- [ ] The cart content matches the clip
+- [ ] The title and keywords point to the word the user will search
+- [ ] Generation is used only for empty shots, schematics and transitions, and does not replace the host's face
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 前 1.5 秒是"家人们" | 按直播开场剪 | 从问题句中间切入，封面卡与关注引导全删 |
-| 有停留没收藏、像广告 | 只剪"最响的 30 秒"，或剪得太顺、字幕重写 | 补完整闭环；留一次停顿；字幕回到原话 |
-| 意思被剪歪 | 把前后限定条件剪掉了 | 补一句限定条件，放回原段落自检 |
-| 流量一次性 | 没有搜索承接 | 标题与关键词换成用户会搜的词 |
-| 切片里的商品和挂车链接不是同一款 | 换了颜色或规格 | 一条切片对一个规格，换链接就重剪 |
-| 去口水词把限定条件也删了 | 只看字数 | 删词后把切片放回原段落听一遍，意思不变才算 |
+| The first 1.5 seconds are "familiars" | Edited like a livestream opening | Cut in from the middle of the problem sentence; delete the cover card and follow prompts entirely |
+| Has views but no saves, looks like an ad | Only cut the "loudest 30 seconds", or cut it too smooth and rewrote the subtitles | Add the complete closed loop; keep one pause; subtitles back to the original words |
+| The meaning was cut crooked | Cut away the qualifying conditions before and after | Add one qualifying sentence and check it against the original segment |
+| One-off traffic | No search handoff | Change the title and keywords to words the user will search |
+| The product in the clip is not the one in the cart link | Changed color or spec | One clip for one spec; when the link changes, re-cut |
+| Removing filler words also removed qualifying conditions | Looked only at character count | After deleting words, put the clip back into the original segment and listen to it; it only passes if the meaning is unchanged |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写。
+The example only demonstrates usage, not a template; write the project content according to reality.
 
-- 需求："我自己的直播间卖羊毛衫，2 小时回放想剪几条。"
-- 落值：给正在挑羊毛衫的人看；问题型 45 秒；看完希望他搜"羊毛衫怎么洗"；挂当场讲的那款。
-- 一句话：去掉主播名字，这条仍然是一条有用的"羊毛衫为什么会缩水"。
+- Requirement: "I sell wool sweaters in my own livestream room; I have a 2-hour replay and want to cut a few clips."
+- Settled values: for people who are choosing wool sweaters; problem type, 45 seconds; after watching, want them to search "how to wash a wool sweater"; attach the one sold in this session.
+- One sentence: remove the host's name, and this clip is still a useful "why does wool shrink".
 
-候选段清单（S1 的产物）：
+Candidate segment list (an S1 output):
 
-| 候选 | 原片时间码 | 闭环 | 类型 | 选不选 |
+| Candidate | Original timecode | Closed loop | Type | Select |
 |---|---|---|---|---|
-| 1 | 00:42:10–00:43:05 | 为什么洗了会缩 → 是水温和甩干 → "看水洗标上画着手和盆的那个图标" | 问题型 | 选 |
-| 2 | 01:05:30–01:06:40 | 60 支和 80 支怎么选 → 各给一个穿着结果 → "通勤选 60 支" | 对比型 | 备选，另剪一条 |
-| 3 | 01:30:00–01:30:20 | "家人们三二一上链接" | 没有闭环 | 不选 |
+| 1 | 00:42:10–00:43:05 | Why it shrinks after washing → it is the water temperature and the spin-dry → "look at the icon of a hand and a basin on the care label" | Problem type | Yes |
+| 2 | 01:05:30–01:06:40 | How to choose between 60-count and 80-count → one wearing result for each → "choose 60-count for commuting" | Comparison type | Backup; cut separately |
+| 3 | 01:30:00–01:30:20 | "Familiars, three, two, one, link is up" | No closed loop | No |
 
-候选 1 剪成：0–1.5 秒从"你这件为什么一洗就缩"中间切入；8–25 秒保留她拿起水洗标指给镜头看的那一下和一次口误；40–45 秒落在"看这个图标"；标题写"羊毛衫怎么洗不缩水"。
+Candidate 1 is cut as: 0–1.5 seconds cut in from the middle of "why does yours shrink right after washing"; 8–25 seconds keep the moment she picks up the care label and points it at the camera and one slip of the tongue; 40–45 seconds land on "look at this icon"; the title reads "how to wash a wool sweater without shrinking it".
 
-最容易错的一处：把她后面那句"我说的是这一款"剪掉，切片就成了断章取义。
+The most easily made mistake: cutting away her later sentence "I mean this one", which turns the clip into out-of-context quoting.

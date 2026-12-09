@@ -1,137 +1,137 @@
-# 年会回顾
+# Annual event recap
 
-一年的事，事后讲给内部人听：尾牙、年度大会、颁奖礼上播，或会后发给全员。它管的是集体记忆——谁被看见、谁被点名、哪件事算数。判据：散场后有人问"那个镜头是谁"，这条就成了。
+A year's events, told to insiders after the fact: shown at the year-end banquet, the annual meeting or the awards ceremony, or sent to everyone afterward. It handles collective memory — who was seen, who was called out, which event counted. Criterion: after the event, someone asks "who was that in the shot?" — then this film has succeeded.
 
-## 一、适用 / 不适用
+## 1. Applicable / not applicable
 
-- 适用：2–10 分钟的年度回顾、访谈感谢、综合版与个人表彰单条。
-- 不适用：开场定调 → `eventOpening.md`；对外品牌片 → `promotionalVideos/companyPromo.md`；当晚发的 30 秒花絮 → 另开一条，别挤进回顾片。
-- **一句话判据：片里每个部门都能找到自己人吗？** 找不到，现场就会有人低头玩手机。
+- Applicable: 2–10 minute annual recaps, interview thanks, composite versions and individual recognition pieces.
+- Not applicable: opening tone-setting → `eventOpening.md`; external brand film → `promotionalVideos/companyPromo.md`; the 30-second highlights released that night → make a separate piece, do not squeeze it into the recap film.
+- **One-sentence criterion: can every department find its own people in the film?** If not, someone on site will be looking down at their phone.
 
-## 二、开工必问
+## 2. Must-ask before starting
 
-一次一个。第 2、3 题决定片长与素材能不能用，问完再谈创意。
+One at a time. Questions 2 and 3 determine the film length and whether the material can be used; talk about creativity only after they are answered.
 
-1. 给谁看：全员、管理层，还是客户也在场？——决定重点放业务节点还是内部花絮。
-2. 播在哪一段：开场前、颁奖中，还是散场前？一共能给几分钟？——决定版本与现场上限。
-3. 有没有"必须出现"的人，和"绝对不能出现"的人？
-4. 素材在哪：共享盘、各人手机，还是市场部一个人手上？
-5. 谁审片、能改几轮？
+1. Who watches it: everyone, management, or are clients present too? — Determines whether the focus is on business milestones or internal highlights.
+2. When is it played: before the opening, during the awards, or before the end? How many minutes can it take in total? — Determines the version and the on-site limit.
+3. Are there people who "must appear", and people who "must absolutely not appear"?
+4. Where is the material: shared drive, everyone's phones, or all in the hands of one marketing person?
+5. Who reviews the film, and how many rounds of changes are allowed?
 
-答不上来落保守值：年度回顾型、制作 3 分钟、现场 2–3 分钟、带音乐与纯人声两版，说明可推翻。
+If they cannot answer, settle conservative values: annual recap type, 3-minute production, 2–3 minutes on site, both a version with music and a pure-voice version, and state that this can be overturned.
 
-## 三、规格
+## 3. Specifications
 
-版本矩阵，制作时长与现场上限分开写；现场版从制作版里裁，不另拍：
+Version matrix, with production duration and on-site limit written separately; the on-site version is cut from the production version, not shot again:
 
-| 版本 | 制作时长 | 现场播放上限 | 用途 |
+| Version | Production duration | On-site playback limit | Use |
 |---|---|---|---|
-| 年度回顾型 | 3–4 分钟 | 2–3 分钟 | 开场前或散场前 |
-| 访谈感谢型 | 3–6 分钟 | 3–5 分钟 | 颁奖间隙、内部场 |
-| 综合版 | 5–10 分钟 | 5–7 分钟 | 现场用 5–7 分钟版；长版会后传播 |
-| 个人表彰单条 | 60–90 秒 | 30–90 秒 | 颁奖时逐人放 |
+| Annual recap type | 3–4 minutes | 2–3 minutes | Before the opening or before the end |
+| Interview thanks type | 3–6 minutes | 3–5 minutes | Between awards, internal sessions |
+| Composite version | 5–10 minutes | 5–7 minutes | Use the 5–7 minute version on site; the long version is distributed after the event |
+| Individual recognition piece | 60–90 seconds | 30–90 seconds | Played per person during the awards |
 
-| 项 | 出发值 | 备注 |
+| Item | Starting value | Note |
 |---|---|---|
-| 备用音轨 | 另出一版无音乐、纯人声 | |
-| 字幕 | 访谈全部烧字幕，另存一份外挂字幕 | |
-| 排期 | 提前 6 周定版本与名单，4 周拍完访谈收齐素材，3 周出初版，改不超过 2 轮，提前 2–3 天交场地方 | |
+| Alternate audio track | Produce another version with no music, pure voices | |
+| Subtitles | Burn subtitles into all interviews, and save a separate external subtitle file | |
+| Schedule | Fix the version and name list 6 weeks ahead, finish interviews and collect the material in 4 weeks, produce the first cut in 3 weeks, no more than 2 rounds of changes, deliver to the venue 2–3 days ahead | |
 
-## 四、结构
+## 4. Structure
 
-3 分钟基准；改 4 或 5 分钟按比例放，快剪段固定不超过 20 秒，差额从当晚高光里调：
+3-minute baseline; when changing to 4 or 5 minutes, scale proportionally, with the fast-cut segment fixed at no more than 20 seconds, and take the difference from the night's highlights:
 
-| 段落 | 时长 | 占比 | 这一段要完成什么 |
+| Segment | Duration | Proportion | What this segment must accomplish |
 |---|---|---|---|
-| 年度节点快剪 | 0–20 秒 | 0–11.1% | 项目、签约、发货、团建，一秒一个，先把"这一年"框住 |
-| 当晚高光 | 20–108 秒 | 11.1–60% | 颁奖、节目、抽奖，每段不超过 15 秒 |
-| 员工原话 | 108–144 秒 | 60–80% | 3–4 人，每人一句"今年最想说的一句话" |
-| 合影与明年 | 144–171 秒 | 80–95% | 全员合影 + 一行目标字，不喊口号 |
-| 收尾镜头 | 171–180 秒 | 95–100% | 散场、收场、关灯，给一个"结束"的实感 |
+| Annual milestone fast cut | 0–20 seconds | 0–11.1% | Projects, signings, shipments, team building, one second each, framing "this year" first |
+| The night's highlights | 20–108 seconds | 11.1–60% | Awards, performances, raffle, each segment no more than 15 seconds |
+| Employees' own words | 108–144 seconds | 60–80% | 3–4 people, each one sentence: "the one thing I most want to say this year" |
+| Group photo and next year | 144–171 seconds | 80–95% | All-hands group photo + one line of goal text, no slogans |
+| Closing shot | 171–180 seconds | 95–100% | People leaving, wrapping up, lights off, giving a real sense of "the end" |
 
-四条规则：回顾型超过 4 分钟除了当事人没人看完，想放更多就拆一条专题；现场版按上限压；每个部门至少一张脸；访谈只给"一句"——说 30 秒剪到 8 秒。
+Four rules: a recap type over 4 minutes is watched to the end by no one except the people in it, so if you want to show more, make a separate feature piece; the on-site version follows the limit; every department gets at least one face; interviews only get "one sentence" — if they talk for 30 seconds, cut it to 8.
 
-## 五、资产清单
+## 5. Asset list
 
-| 资产 | 要不要 | 说明 |
+| Asset | Needed | Description |
 |---|---|---|
-| 年度素材库 | 必须 | 按季度建共享夹；手机压缩图上大屏必糊 |
-| 当晚必拍清单 | 必须 | 签到、进场表情、后台、上台前、颁奖握手、下台被围、抽奖、碰杯、老员工被点名、散场合影 |
-| 受访者名单与问题单 | 必须 | 问具体的：今年最有成就感的一件事；哪个瞬间觉得这份工作值得 |
-| 年度数字 | 必须 | 营收、出货、人数、年限，每个数字有签字人 |
-| 历史照片 | 按需 | 来源与年份逐张记 |
-| 字卡与数据动效样式 | 必须 | 全片统一 |
+| Annual material library | Required | Build a shared folder by quarter; compressed phone photos will look blurry on a big screen |
+| Must-shoot list for the night | Required | Sign-in, entering expressions, backstage, before going on stage, award handshakes, being surrounded after leaving the stage, raffle, toasts, veteran employees called out, group photo at the end |
+| Interviewee list and question sheet | Required | Ask concrete questions: the most fulfilling thing this year; which moment made this job feel worthwhile |
+| Annual numbers | Required | Revenue, shipments, headcount, years of service; every number has a signatory |
+| Historical photos | As needed | Record the source and year of every one |
+| Caption cards and data motion style | Required | Consistent throughout the film |
 
-主体是既有素材与实拍。**真人不进生成池**：员工的脸只用真实素材，缺镜头就补拍，不生成"像员工的人"。生成只做字卡动效、数据动效、拍不到的空镜。
+The subject is existing material and live action. **Real people do not enter the generation pool**: employees' faces use only real material; when shots are missing, shoot pickups; do not generate "people who look like employees". Generation only does caption card motion, data motion, and empty shots that cannot be filmed.
 
-## 六、方法论调用
+## 6. Methodology calls
 
-以下文件都在 `references/methods/`。
+The following files are all in `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How this category uses it |
 |---|---|---|
-| S1 | [脚本与口播](../../methods/scriptsAndNarration.md) 一、四、七 | 不写故事，写素材清单 + 时间线：哪个月发生什么、谁在场；访谈给问题不给稿 |
-| S2–S3 | [资产设计](../../methods/assetDesign.md) 二 | 不做角色板；盘人物名单表与年度事件表；只做字卡与数据动效的样式板 |
-| S4 | [镜头设计](../../methods/shotDesign.md) 七；[提示词写法](../../methods/promptWriting.md) 二 | 补空镜只写场景、视角、光、声音，不写角色与表演——一写就假；字卡字号、位置、出现时机写成常量 |
-| S5 | [画布与交付](../../methods/canvasAndDelivery.md) 三、五 | 三机位：主机位全景、侧机位 45 度抓表情、游机走桌 |
-| S6 | [声音](../../methods/sound.md) 二、九 | 现场同期声基本不可用：单独录主持人话筒线对时间轴，重要发言补录；环境声、动作声、配乐分开记 |
+| S1 | [Script and voice-over](../../methods/scriptsAndNarration.md) 1, 4, 7 | Do not write a story; write a material list + timeline: what happened in which month, who was present; interviews get questions, not a script |
+| S2–S3 | [Asset design](../../methods/assetDesign.md) 2 | Do not make character sheets; inventory the people list table and annual event table; make only a style sheet for caption cards and data motion |
+| S4 | [Shot design](../../methods/shotDesign.md) 7; [Prompt writing](../../methods/promptWriting.md) 2 | For pickup empty shots, write only scene, viewpoint, light and sound, without characters or performance — writing them makes it fake; write caption card font size, position and appearance timing as constants |
+| S5 | [Canvas and delivery](../../methods/canvasAndDelivery.md) 3, 5 | Three cameras: main camera wide shot, side camera at 45 degrees to catch expressions, roaming camera moving among the tables |
+| S6 | [Sound](../../methods/sound.md) 2, 9 | The on-site sync sound is basically unusable: record the host's microphone line separately and align it to the timeline, re-record important speeches; record ambient sound, action sounds and score separately |
 
-本类目用不上：故事与剧作、表演与动作、分段与装配的多条拆分。
+This category does not use: story and drama, performance and movement, the multi-part splitting of segmentation and assembly.
 
-## 七、制作流程
+## 7. Production flow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 定版本与两个时长（制作版、现场上限），写进确认单 | 确认单 |
-| S1 | 素材清单 + 时间线 + 访谈问题单 | 三张表 |
-| S2 | 人物名单表、年度事件表 | 两张表 |
-| S3 | 字卡与数据动效样式板 | 样式板 |
-| S4 | 空镜与动效提示词（可空） | 补镜清单 |
-| S5 | 当晚三机位拍摄 + 素材拼接 | 粗剪 |
-| S6 | 话筒线对轴、访谈字幕、带音乐与纯人声两版 | 混音 |
-| S7 | 定版前彩排实播；竖版单独取景；文件名带版次 | 交付包 |
+| S0 | Fix the version and the two durations (production version, on-site limit), write them into the confirmation sheet | Confirmation sheet |
+| S1 | Material list + timeline + interview question sheet | Three tables |
+| S2 | People list table, annual event table | Two tables |
+| S3 | Caption card and data motion style sheet | Style sheet |
+| S4 | Empty shot and motion prompts (may be empty) | Pickup shot list |
+| S5 | Three-camera shoot on the night + material assembly | Rough cut |
+| S6 | Microphone line alignment, interview subtitles, versions with music and pure voices | Mixdown |
+| S7 | Dress-rehearse the actual playback before finalizing; shoot the vertical version separately; file names carry the version number | Delivery package |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 每个部门都至少出现一个人
-- [ ] 三个"年度必须提到"的事件都在
-- [ ] 片长按版本矩阵的现场上限
-- [ ] 访谈全部有字幕，方言口音能看懂
-- [ ] 所有数字有出处，与公司口径一致
-- [ ] 带音乐版与纯人声版各一份
-- [ ] 竖版单独取景，不是裁中间
-- [ ] 现场彩排实播过，播完能干净退出
+- [ ] Every department appears at least once
+- [ ] All three "must be mentioned this year" events are present
+- [ ] The length follows the version matrix's on-site limit
+- [ ] All interviews have subtitles, and dialect accents can be understood
+- [ ] All numbers have sources and are consistent with the company's official figures
+- [ ] One copy with music and one copy with pure voices
+- [ ] The vertical version is shot separately, not cropped from the middle
+- [ ] Dress-rehearsed on site, and it can exit cleanly after playback
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 太长，散场前没人看 | 什么都想放 | 回顾压到 2–3 分钟，想放的另做专题 |
-| 只有领导，没有一线 | 素材来源偏 | 按部门补脸 |
-| 访谈像念稿 | 问的是感想 | 问一件具体的事；先聊十分钟再开机 |
-| 改到最后一刻 | 没限轮次 | 修改控制在 2 轮，定版后只改错字 |
-| 漏掉当年的大事 | 靠回忆 | 用年度事件表逐条对 |
-| 获奖名单念错名字 | 没核对 | 名单向 HR 拿书面版逐字核 |
-| 新员工完全没出现 | 素材只来自老员工手机 | 盘点时按入职年份看一遍，补拍新员工 |
+| Too long; nobody watches before the end | Want to include everything | Compress the recap to 2–3 minutes; make a separate feature for what you want to include |
+| Only leaders, no frontline staff | Skewed material sources | Add faces by department |
+| Interviews sound like reading a script | Asking about feelings | Ask about one concrete thing; chat for ten minutes before rolling |
+| Changed until the last moment | No round limit | Limit changes to 2 rounds; after finalization change only typos |
+| Missed the big events of the year | Relying on memory | Check item by item against the annual event table |
+| Misread a name on the awards list | No verification | Get the written list from HR and check it word for word |
+| New employees do not appear at all | Material only from veteran employees' phones | Go through the list by year of joining during inventory, and shoot pickups for new employees |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写。
+The example only demonstrates usage, not a template; write the project content according to reality.
 
-- 需求："300 人的公司年会，散场前放一段回顾。"
-- 落值：年度回顾型，制作 3 分钟、现场上限 3 分钟；给全员看；必须出现：第一个海外订单、新厂区搬迁、年度客户奖；素材在共享盘和各部门手机里。
-- 一句话：8 个部门在片里都找得到自己人。
+- Requirement: "A 300-person company annual meeting; play a recap before everyone leaves."
+- Settled values: annual recap type, 3-minute production, 3-minute on-site limit; shown to everyone; must appear: the first overseas order, the new factory relocation, the annual customer award; material is on the shared drive and on each department's phones.
+- One sentence: every one of the 8 departments can find its own people in the film.
 
-年度事件表（S2 的产物，节选）：
+Annual event table (an S2 output, excerpt):
 
-| 月 | 事件 | 谁在场 | 素材在哪 |
+| Month | Event | Who was present | Where the material is |
 |---|---|---|---|
-| 3 月 | 第一个海外订单发货 | 仓储部、外贸部 | 共享盘 /03 |
-| 6 月 | 新厂区搬迁 | 全员 | 行政部手机 + 共享盘 /06 |
-| 11 月 | 拿下年度客户奖 | 销售部 | 市场部 |
+| March | First overseas order shipped | Warehousing, foreign trade | Shared drive /03 |
+| June | New factory relocation | Everyone | Administration phones + shared drive /06 |
+| November | Won the annual customer award | Sales | Marketing |
 
-部门覆盖表：研发 ✓ / 生产 ✓ / 仓储 ✓ / 外贸 ✓ / 销售 ✓ / 财务 ✗（补拍） / 行政 ✓ / 人事 ✗（补拍）。
+Department coverage table: R&D ✓ / Production ✓ / Warehousing ✓ / Foreign trade ✓ / Sales ✓ / Finance ✗ (pickup) / Administration ✓ / HR ✗ (pickup).
 
-结构落地：0–20 秒三个事件各 2 秒加 14 秒其他节点快剪；20–108 秒当晚颁奖、节目、抽奖，每段不超过 15 秒；108–144 秒 4 个人各一句"今年最想说的一句话"；144–171 秒全员合影 + 一行明年目标；171–180 秒散场关灯。
+Structure in practice: 0–20 seconds three events at 2 seconds each plus 14 seconds of other milestone fast cuts; 20–108 seconds the night's awards, performances and raffle, each segment no more than 15 seconds; 108–144 seconds 4 people each one sentence "the one thing I most want to say this year"; 144–171 seconds all-hands group photo + one line of next year's goal; 171–180 seconds people leaving and lights off.
 
-最容易错的一处：财务和人事没素材就算了。漏一个部门，现场就有一桌人低头看手机，开拍前补拍。
+The most easily made mistake: assuming it is fine to skip Finance and HR for lack of material. Miss one department and a whole table of people will be looking down at their phones on site — shoot pickups before you start.

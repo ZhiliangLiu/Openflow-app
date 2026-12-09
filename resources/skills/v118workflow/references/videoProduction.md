@@ -1,64 +1,64 @@
-# 视频准备、生成与验收
+# Video preparation, generation and acceptance
 
-本流程有三个独立确认停点，不能一次越过。所有成果留在当前集画布，例如 `画布/分集/第001集.json`。
-具体节点、工具发现、状态与文件操作见 [canvasOperations.md](canvasOperations.md)。
+This flow has three independent confirmation stops and cannot be passed all at once. All outputs stay in the current episode canvas, for example `画布/分集/第001集.json`.
+For specific nodes, tool discovery, status and file operations, see [canvasOperations.md](canvasOperations.md).
 
-准备前读取 [视频模式、模型模板与声音知识](knowledge/videoPromptCraft.md)：先读模式选择和共用约束，再完整读本次实际适用的 Seedance 三段、Wan 单首帧、通用首帧/首尾帧或通用多参模板，最后读本集记录与验收。不得只取模板名称；需实际填入本集原镜号、动作、台词、声音及真实引用。风格仅查 [视觉风格](knowledge/visualStyles.md) 的确认条目，计时或衔接有疑问时重读 [镜头知识](knowledge/shotCraft.md) 对应部分。
+Before preparation, read [Video modes, model templates and sound knowledge](knowledge/videoPromptCraft.md): first read the mode selection and common constraints, then read in full the actually applicable Seedance three-part, Wan single-first-frame, generic first-frame/first-last-frame or generic multi-reference template for this pass, and finally read this episode's record and acceptance. Do not take only the template name; you must actually fill in this episode's original shot numbers, actions, lines, sound and real references. For style, check only the confirmed entries in [Visual styles](knowledge/visualStyles.md); when timing or continuity is in doubt, reread the corresponding part of [Shot knowledge](knowledge/shotCraft.md).
 
-## 一、视频准备
+## 1. Video preparation
 
-输入为已确认分镜表、制作单元、选用资产图，以及所选路线需要的确认分镜图。
-正式台词以 `画布/剧本.json` 为准；资产引用来自 `画布/资产.json`，不建立新的正式资产副本。
+The input is the confirmed storyboard table, production units, adopted asset images, and the confirmed storyboard images required by the selected route.
+Formal lines are governed by `画布/剧本.json`; asset references come from `画布/资产.json`; do not create new formal asset copies.
 
-1. 读取当前视频模型实际支持的输入、参考数量、时长、分辨率、比例、音频和模式，不强制 Seedance。
-2. 文本多参按每个片段准备一个视频；首帧路线按每镜准备一个视频，支持且已选择首尾帧时才加入末帧。
-3. 单元时长受 v1.1.8 的 15 秒上限与当前模型上限共同约束；不兼容的离散时长或输入返回分镜/模式确认。
-4. 依据实际模型/输入模式选知识文件中的适用模板，为每个单元写完整执行提示词：主体与场景、原镜号和全部子镜、动作起终状态、镜头运动、时序、完整台词与具体音效。模板要求单连续镜头却遇已确认多镜时返回分镜/模式确认，不为套格式删镜。
-5. 台词保留原语言与原文，区分对白、OS 和 VO；只有说话者做对应口型，不能让旁白自动变成角色开口。
-6. 参考标记按当前宿主的 `{{ref N}}` 和真实媒体输入顺序建立并核对适配映射，不把旧 `@图N` 或 XML 当作通用协议；图像、视频、音频分别注明实际用途，缺分镜图不虚构构图参考，也不因此丢掉真实资产参考。
-7. 图片缺失、音频不受支持或参考超限时先调整方案并确认，不能丢弃输入后直接生成。
-8. 视频节点与说明写入后回读，核对镜号/片段号、顺序、提示词、时长、实际媒体输入及已有输出基线；模板正文只写执行内容，审阅意见留在可读说明。
+1. Read the inputs, reference counts, durations, resolutions, aspect ratios, audio and modes actually supported by the current video model; do not force Seedance.
+2. Plain-text multi-reference prepares one video per segment; the first-frame route prepares one video per shot, and adds the last frame only when it is supported and first-last frames have been selected.
+3. Unit duration is jointly constrained by v1.1.8's 15-second upper limit and the current model's upper limit; for incompatible discrete durations or inputs, return to the storyboard/mode confirmation.
+4. Select the applicable template in the knowledge file according to the actual model/input mode, and write a complete execution prompt for each unit: subject and scene, original shot numbers and all sub-shots, action start and end states, camera movement, timing, complete lines and concrete sound effects. If the template requires a single continuous shot but there are confirmed multiple shots, return to the storyboard/mode confirmation; do not delete shots to fit the format.
+5. Keep lines in their original language and original text, and distinguish dialogue, OS and VO; only the speaker does the corresponding lip movement, and narration must not automatically become a character opening their mouth.
+6. Establish reference markers according to the current host's `{{ref N}}` and the real media input order, and check the adaptation mapping; do not treat the old `@图N` or XML as a universal protocol; note the actual purpose of images, videos and audio separately, do not fabricate composition references when storyboard images are missing, and do not lose real asset references because of that.
+7. When images are missing, audio is unsupported or references exceed the limit, adjust the plan and confirm first; do not drop the input and generate directly.
+8. After writing the video nodes and notes, read them back and check shot/segment numbers, order, prompts, durations, actual media inputs and existing output baseline; the template body contains only execution content, and review comments stay in readable notes.
 
-在本集已有制作说明中保存模板选择及理由、模型/模式、完整执行 prompt、原镜号对应关系、台词/OS/VO 与说话人及口型、音色依据、参考来源版本和实际输入映射、起终状态与前后承接。没有真实声音样本不编音频引用，没有音频能力不承诺对白/音色生成；不在此新增正式资产副本。
+In the existing production notes of this episode, save the template selection and reasons, model/mode, complete execution prompt, original shot number mapping, lines/OS/VO with speakers and lip movement, voice basis, reference source version and actual input mapping, start and end states and continuity before and after. Do not fabricate audio references without real sound samples, do not promise dialogue/voice generation without audio capability; do not add new formal asset copies here.
 
-**停点 A：准备确认。** 展示提示词、模型/模式、参数、单元数量及范围，等待用户确认或修订。
-将确认范围写回本集画布后停止；对准备内容的确认不自动等于授权启动生成。
+**Stop A: preparation confirmation.** Show the prompts, model/mode, parameters, unit count and scope, and wait for the user to confirm or revise.
+Write the confirmed scope back to this episode's canvas and stop; confirmation of the prepared content does not automatically equal authorization to start generation.
 
-## 二、视频生成
+## 2. Video generation
 
-进入条件：准备已通过，并已获得针对本批视频的生成指示；同一明确授权范围不反复确认。
+Entry condition: preparation has been approved, and a generation instruction has been obtained for this batch of videos; the same explicit authorization scope is not confirmed repeatedly.
 
-1. 回读准备结果，确保生成目标和授权范围仍一致，参数变更不得悄悄生效。
-2. 通过实时发现的节点工具启动确认范围，保留旧候选和已有选用版本。
-3. 记录实际节点/任务标识与「生成中」，使用当前可用状态工具查询终态。
-4. 切换画布后继续依据真实标识查询；不能把页面离开解释为任务取消并重复下单。
-5. 成功后回读视频输出并打开验证，失败记录对应单元和原因；请求成功不等于视频成功。
-6. 把成功、失败、仍进行中分别写回本集；未完成项不计入交付完成。
+1. Read back the preparation result to ensure the generation target and authorization scope are still consistent; parameter changes must not take effect silently.
+2. Start the confirmed scope through the real-time discovered node tools, and keep old candidates and existing adopted versions.
+3. Record the actual node/task identifiers and 「生成中」 (generating), and query the terminal state with the currently available status tools.
+4. After switching canvases, continue querying according to the real identifiers; do not interpret leaving the page as task cancellation and place the order again.
+5. On success, read back the video output and open it for verification; on failure, record the corresponding unit and reason; a successful request does not equal a successful video.
+6. Write success, failure and still-in-progress back to this episode separately; incomplete items do not count as delivered.
 
-**停点 B：生成结果确认。** 展示可播放候选和失败范围，等待用户决定验收、局部重试或修改。
-未经明确指示不自动重跑失败项，不把全部成功候选直接标成已选用成片。
+**Stop B: generation result confirmation.** Show playable candidates and the failure scope, and wait for the user to decide on acceptance, partial retry or modification.
+Without an explicit instruction, do not automatically rerun failed items, and do not directly mark all successful candidates as adopted final clips.
 
-## 三、视频验收与交付
+## 3. Video acceptance and delivery
 
-进入条件：用户确认进入验收或明确要求选片/交付。实际播放候选，对照分镜和台词检查：
+Entry condition: the user confirms entering acceptance or explicitly asks to select/deliver. Actually play the candidates and check against the storyboard and lines:
 
-- 人物身份、形态、场景与道具一致，动作和镜头符合确认分镜，没有关键事件缺失。
-- 台词完整、说话者正确、OS/VO 与口型关系正确，音效符合场景；按实际模型能力核查音频。
-- 实际时长、比例、清晰度可用，片段之间动作、场景和情绪连续，没有明显截断或多余尾段。
-- 视频文件可读取且对应正确单元；记录候选差异、问题位置和推荐使用的版本。
+- Character identity, form, scene and props consistent, actions and camera conform to the confirmed storyboard, no key event missing.
+- Lines complete, speakers correct, OS/VO and lip movement relationship correct, sound effects fit the scene; check audio according to actual model capabilities.
+- Actual duration, aspect ratio and clarity usable, actions, scenes and emotions continuous between segments, no obvious truncation or extra tail.
+- Video files readable and corresponding to the correct unit; record candidate differences, problem positions and the recommended version.
 
-依视频知识的验收方法把实际查看的证据和问题时间点写回本集。当前工具无法播放/理解视频或读取音轨时，请用户预览回报并保留“待用户核验”，不能用可读路径、成功状态或旧输出冒充已经观看和听取。
+Following the acceptance method in the video knowledge, write the actually viewed evidence and problem timestamps back to this episode. When the current tools cannot play/understand video or read the audio track, ask the user to preview and report back, and keep "pending user verification"; do not pass off a readable path, success status or old output as having been watched and heard.
 
-**停点 C：选用与交付确认。** 展示逐单元验收意见、选片方案和顺序，等待用户确定采用或重做范围。
-用户确认后，把选用结果与真实视频引用写回本集画布，保留未选候选与问题记录。
+**Stop C: selection and delivery confirmation.** Show the per-unit acceptance comments, selection plan and order, and wait for the user to determine the adoption or redo scope.
+After the user confirms, write the selection result and real video references back to this episode's canvas, and keep unselected candidates and problem records.
 
-## 交付边界
+## Delivery boundary
 
-默认可交付为按确认顺序排列的片段及清单，注明集号、镜号/片段号、实际时长、文件引用和未解决项。
-用户要求合成时，先核实当前宿主有可用合成能力，再确认具体方案；没有能力时明确交付为片段。
-只有实际合成、回读文件并播放核验后，才能称为本集成片；不能以清单或未执行任务冒充导出完成。
-旧版 README 提及拼接导出，但该 tag 未提供可据此复用的制作导出路由，不编造旧 API。
-交付文件夹按已确认项目组织保存，画布节点保留真实引用；不随意移动或删除生成原件。
-本集交付状态回写后停止；下一集仍按主流程逐阶段执行，不能把本集确认扩展到全部集数。
+By default, deliverable is the segments arranged in the confirmed order plus a list, noting episode number, shot/segment number, actual duration, file references and unresolved items.
+When the user requests compositing, first verify that the current host has available compositing capability, then confirm the concrete plan; when there is no capability, deliver explicitly as segments.
+Only after actually compositing, reading back the file and playing it for verification can it be called the final film of this episode; do not pass off a list or an unexecuted task as a completed export.
+The legacy README mentions splice export, but that tag did not provide a production export route reusable for this purpose; do not fabricate an old API.
+The delivery folder is organized and saved according to the confirmed project, and canvas nodes keep real references; do not arbitrarily move or delete generated originals.
+Stop after the delivery status of this episode is written back; the next episode still follows the main flow stage by stage, and the confirmation of this episode must not be extended to all episodes.
 
-旧版工作台与当前节点的边界见 [sourceMap.md](sourceMap.md)。
+For the boundary between the legacy workbench and the current nodes, see [sourceMap.md](sourceMap.md).

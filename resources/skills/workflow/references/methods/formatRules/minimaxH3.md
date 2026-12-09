@@ -1,227 +1,227 @@
-# MiniMax H3 提示词结构
+# MiniMax H3 prompt structure
 
-MiniMax H3 视频提示词的格式与用法。H3 把提示词当一条时间轴按顺序读，音画同遍生成。情绪一律写成部位、顺序、程度，不写抽象情绪词。
+Format and usage of MiniMax H3 video prompts. H3 reads the prompt as one timeline in order and generates audio and picture in the same pass. Always write emotion as body part, order and degree; do not write abstract emotion words.
 
-**本文是"一律中文"的例外**：键名、镜头标记、标签、词表、固定句式是模型的固定语法，必须原样用英文，不翻译、不改大小写、不造新词。键值里的叙述用中文。
+**The H3 prompt format is the exception to the "always Chinese" rule**: key names, shot markers, tags, vocabulary and fixed sentences are the model's fixed syntax and must be used in English as-is — do not translate them, change case, or coin new words. The narration inside key values is written in Chinese.
 
-## 一、什么时候选 H3
+## 1. When to choose H3
 
-两套格式的差别在结构载体：H3 是"键 + 一条连续时间线"，Seedance 是"块 + 分层位置"。一条片只用一套。
+The difference between the two formats is the structural carrier: H3 is "keys + one continuous timeline", Seedance is "blocks + layered positions". One film uses only one set.
 
-| 需要 | 选 |
+| Need | Choose |
 |---|---|
-| 音画同遍、口型对准、多语种对白 | H3 |
-| 逐个参考写保留程度（完全保留 / 部分保留 / 只迁移动作） | H3 六键 |
-| 单条时长或参考数超出 H3 上限 | Seedance |
-| 空间地理、照明合同、逐材质物理、成组锁定写得很细 | Seedance |
+| Audio and picture in one pass, lip sync, multilingual dialogue | H3 |
+| Write the retention degree per reference (fully preserved / partially preserved / transfer action only) | H3 six keys |
+| Single duration or reference count exceeds the H3 limit | Seedance |
+| Spatial geography, lighting contract, per-material physics, group locking written in detail | Seedance |
 
-中途换格式必然丢东西，先认损再转：
+Switching formats mid-way inevitably loses something; acknowledge the loss before converting:
 
-| 方向 | 丢什么 | 补救 |
+| Direction | What is lost | Remedy |
 |---|---|---|
-| H3 → Seedance | 四级保留词没有等价物 | 在逐张职责句里写"只提供 X，其余由提示词给出" |
-| H3 → Seedance | 说话人绑定、收尾动作、锁嘴句 | 落进 Seedance 的台词条件块 |
-| Seedance → H3 | 正向锁定、逐材质物理、照明合同、空间地理 | 压成散文和少量否定，精度必损 |
-| Seedance → H3 | 六种剪切类型、共用参考编号 | 改成 `[Shot N] At MM:SS.mmm`；改用 Subject / Picture / Video / Audio 四套标签 |
+| H3 → Seedance | No equivalent for the four retention terms | Write "provides only X, the rest is given by the prompt" in the per-image responsibility sentence |
+| H3 → Seedance | Speaker binding, ending action, mouth-lock sentence | Put them into Seedance's dialogue condition block |
+| Seedance → H3 | Positive locking, per-material physics, lighting contract, spatial geography | Compress into prose and a few negations; precision will be lost |
+| Seedance → H3 | Six cut types, shared reference numbering | Change to `[Shot N] At MM:SS.mmm`; switch to the four tag sets Subject / Picture / Video / Audio |
 
-## 二、容量（有时效）
+## 2. Capacity (time-sensitive)
 
-照这个值做；用户或平台界面给了不同的数，按新的算。
+Follow these values; when the user or the platform interface gives different numbers, use the new ones.
 
-| 项 | 出发值 |
+| Item | Starting value |
 |---|---|
-| 时长 | 4–15 整数秒 |
-| 分辨率 | 768P 或 2K |
-| 帧率 | 24fps |
-| 音频 | 与画面同遍生成；支持中、英、法、德、意、日、韩、葡、俄、西、阿拉伯语 |
-| 画幅 | adaptive、21:9、16:9、4:3、1:1、3:4、9:16；纯文生必须给具体比例 |
-| 参考上限 | 9 图 / 3 视频 / 3 音频，单次合计不超过 12 个文件；音频不能是唯一参考 |
-| 模式互斥 | 单图锚定与"可复用主体"互斥；首尾双帧锚定只用两张图 |
-| 提示词上限 | 7000 字符 |
-| 参数面 | 没有 seed、negative prompt、guidance；否定写成散文（见九）；节点参数不进正文 |
+| Duration | Integer seconds 4–15 |
+| Resolution | 768P or 2K |
+| Frame rate | 24fps |
+| Audio | Generated in the same pass as the picture; supports Chinese, English, French, German, Italian, Japanese, Korean, Portuguese, Russian, Spanish and Arabic |
+| Aspect ratio | adaptive, 21:9, 16:9, 4:3, 1:1, 3:4, 9:16; pure text-to-video must give a concrete ratio |
+| Reference limit | 9 images / 3 videos / 3 audio, no more than 12 files in total per request; audio cannot be the only reference |
+| Mutually exclusive modes | Single-image anchoring and "reusable subject" are mutually exclusive; first-last frame anchoring uses only two images |
+| Prompt limit | 7000 characters |
+| Parameter surface | No seed, negative prompt, guidance; negations are written as prose (see section 9); node parameters do not go into the body |
 
-## 三、键结构
+## 3. Key structure
 
-键顺序固定。三键和六键的区别不是详略，是**有没有参考关系**。
+Key order is fixed. The difference between three keys and six keys is not level of detail, it is **whether there are reference relationships**.
 
-**三键**（没有跨镜复用的主体）：
+**Three keys** (no subject reused across shots):
 
 ```
-integrated_multimodal_description: {逐镜时间线；说话人 (S1) 与 <d>[语言] 台词</d>；镜头同步声也写在这里}
-overall_soundscape: {环境声、动作声、非语言人声；音频参考关系}
-non_diegetic_music: {乐器、节奏、动态变化；或 N/A}
+integrated_multimodal_description: {per-shot timeline; speaker (S1) and <d>[language] lines</d>; in-shot synchronized sound is also written here}
+overall_soundscape: {ambient sound, action sounds, non-verbal human voice; audio reference relationships}
+non_diegetic_music: {instruments, rhythm, dynamic changes; or N/A}
 ```
 
-**六键**（命中下面任一条就升）：同一角色、场景或道具要跨镜复用；需要动作迁移；需要音频复制或参考；需要在 summary 里声明任务类型；需要逐参考写保留程度。
+**Six keys** (raise when any of the following applies): the same character, scene or prop must be reused across shots; action transfer is needed; audio copy or reference is needed; the task type must be declared in summary; retention degree must be written per reference.
 
 ```
 subject_definitions:
-<Subject 1> {内容}，来自 <Picture 1>，保留 {具体特征}。
-<Video 1> 承担 {编辑 / 延续 / 结构角色}（如适用）。
-<Audio 1> 为 <Subject 1> (S1) 提供 copy 或 reference（如适用）。
+<Subject 1> {content}, from <Picture 1>, preserve {specific features}.
+<Video 1> carries the {edit / continuation / structural role} (if applicable).
+<Audio 1> provides copy or reference for <Subject 1> (S1) (if applicable).
 
 summary:
-{任务类型标签 + 主要参考关系，一段话}
+{task type tag + main reference relationships, one paragraph}
 
 retention_analysis:
-{每个参考的保留方式}
+{retention method for each reference}
 
 detailed_description:
-{逐镜按播放顺序写，参考标签在生效处内联}
+{written per shot in playback order, reference tags inlined where they take effect}
 
 overall_soundscape:
-{环境声、动作声、非语言人声；音频参考关系}
+{ambient sound, action sounds, non-verbal human voice; audio reference relationships}
 
 non_diegetic_music:
-{配乐与参考音频的关系；或 N/A}
+{relationship between score and reference audio; or N/A}
 ```
 
-六个键全部保留；用不到的 `<Video N>` / `<Audio N>` 行删掉；无配乐写 `N/A`。summary 和 retention_analysis 不当画面描述写，否则正文变说明书还挤占字数。
+Keep all six keys; delete the `<Video N>` / `<Audio N>` lines that are unused; write `N/A` when there is no score. Do not write summary and retention_analysis as picture description, otherwise the body becomes a manual and also eats up the character budget.
 
-## 四、镜头标记
+## 4. Shot markers
 
-| 位置 | 写法 |
+| Position | Writing |
 |---|---|
-| 第一镜 | `[Shot 1]`，不带时间戳 |
-| 后续每镜 | `[Shot N] At MM:SS.mmm` |
-| 时间戳 | 严格递增，不超过总时长 |
+| First shot | `[Shot 1]`, without a timestamp |
+| Every following shot | `[Shot N] At MM:SS.mmm` |
+| Timestamp | Strictly increasing, not exceeding the total duration |
 
-时间戳缺失或不递增，会切成幻灯片。距离变化优先用运镜表达，不硬切成新镜。
+Missing or non-increasing timestamps will cut it into a slideshow. Express distance changes with camera movement first; do not hard-cut into a new shot.
 
-## 五、内联标签
+## 5. Inline tags
 
-| 标签 | 语义 |
+| Tag | Semantics |
 |---|---|
-| `<Subject N>` | 从资产提取的可复用内容：人、物、场景、服装、道具、界面、风格、动作、效果 |
-| `<Picture N>` | 图片本身作为首帧、尾帧、关键帧、构图锚点或分镜方案 |
-| `<Video N>` | 源视频被编辑 / 延续，或提供镜头、节奏、计时结构，或承担动作迁移 |
-| `<Audio N>` | 被使用的音频：复制，或参考音色、音乐、节拍 |
+| `<Subject N>` | Reusable content extracted from an asset: person, object, scene, clothing, prop, interface, style, action, effect |
+| `<Picture N>` | The image itself as first frame, last frame, keyframe, composition anchor or storyboard plan |
+| `<Video N>` | Source video being edited / continued, or providing shot, rhythm, timing structure, or carrying action transfer |
+| `<Audio N>` | Audio being used: copy, or reference timbre, music, beat |
 
-- 图片只用来定义角色、产品、场景、服装时，写在 `<Subject N>` 的定义里，不单列 `<Picture N>`；图片本身锚定某帧时才单列。
-- 一个 `<Subject N>` 可同时引用图、视频、音频。
-- 固定句式里写 `Image 1` / `Video 1` 裸名；其余位置写 `<Picture N>` / `<Video N>`。
+- When an image is used only to define a character, product, scene or clothing, write it in the `<Subject N>` definition and do not list `<Picture N>` separately; list it separately only when the image itself anchors some frame.
+- One `<Subject N>` can reference images, videos and audio at the same time.
+- In fixed sentences write the bare names `Image 1` / `Video 1`; in other positions write `<Picture N>` / `<Video N>`.
 
-## 六、对白与口型
+## 6. Dialogue and lip sync
 
-| 形式 | 写法 |
+| Form | Writing |
 |---|---|
-| 单人对白 | `(S1)：<d>[语言] {原文}</d>` |
-| 多人同说 | `(S1,S2)：<d>[语言] {原文}</d>` |
-| 画外音 | 声明 off-screen，画内可见角色嘴唇闭合 |
-| 跨镜续说 | `<scenetrans>` |
-| 中途截断 | `<cutoff>` |
-| 无对白 | 显式写"无台词，嘴唇全程闭合" |
-| 屏幕文字 | 英文双引号引原文：`写着 "{原文}"` |
+| Single-person dialogue | `(S1): <d>[language] {verbatim}</d>` |
+| Multiple people speaking together | `(S1,S2): <d>[language] {verbatim}</d>` |
+| Voice-over | Declare off-screen, visible characters keep their lips closed |
+| Continued across shots | `<scenetrans>` |
+| Cut off mid-way | `<cutoff>` |
+| No dialogue | Explicitly write "no lines, lips closed throughout" |
+| On-screen text | Quote the verbatim text with English double quotes: `写着 "{verbatim}"` (literally "written: {verbatim}") |
 
-说话人编号按发声顺序 `(S1)`、`(S2)`，同一人后续镜头复用同一编号；身份、语气、动作写在标签外。
+Number speakers in speaking order `(S1)`, `(S2)`, and reuse the same number for the same person in later shots; write identity, tone and action outside the tag.
 
-**口型在生成层喂对，不留给后期**：
+**Get lip sync right at the generation layer; do not leave it to post-production**:
 
-1. 每镜 `<d>` 里最多一句台词，长句拆镜——长句是口型漂移的第一诱因。
-2. 台词后跟一个收尾动作（转头、放下杯子、垂眼），并写嘴唇闭合；否则说完嘴还在动。
-3. 对白镜景别在中近景以内，主体太小别赌口型。
-4. 声音描述写语气与节奏（低沉地、慢慢地说）；同一角色的音色描述逐镜一字不改。
-5. 用音频参考时，剪到目标片段，起止留一点静默，长度与视频匹配。
-6. 台词必须进 `<d>`；没进引号，声音会变成画外音、嘴不动。
+1. At most one line per shot inside `<d>`; split long lines into shots — long lines are the number one cause of lip drift.
+2. Follow each line with an ending action (turn the head, set down the cup, lower the eyes) and write that the lips close; otherwise the mouth keeps moving after speaking.
+3. Use medium-close or closer shot sizes for dialogue shots; do not gamble on lip sync when the subject is too small.
+4. Describe tone and rhythm in the voice description (low and slow); keep the same character's timbre description identical word for word across shots.
+5. When using an audio reference, cut it to the target segment, leave a little silence at start and end, and match the length to the video.
+6. Lines must go into `<d>`; if they are not quoted, the voice becomes voice-over and the mouth does not move.
 
-## 七、固定词表
+## 7. Fixed vocabulary
 
-**任务类型**（summary 用，可用 `+` 组合）：`keyframe completion` / `reference generation` / `video editing` / `video continuation` / `audio reuse` / `audio reference`
+**Task types** (for summary, can be combined with `+`): `keyframe completion` / `reference generation` / `video editing` / `video continuation` / `audio reuse` / `audio reference`
 
-**保留词**（retention_analysis 用）：
+**Retention words** (for retention_analysis):
 
-- 视觉：`fully_preserved`（列出具体不变的特征）/ `partially_preserved`（写明改了哪部分）/ `attribute_transfer` / `weak_reference`（只类别相似）
-- 音频：`fully_copy` / `partially_copy` / `reference` / `weak_reference`
+- Visual: `fully_preserved` (list the specific unchanged features) / `partially_preserved` (state which part changed) / `attribute_transfer` / `weak_reference` (same category only)
+- Audio: `fully_copy` / `partially_copy` / `reference` / `weak_reference`
 
-**运镜**：
+**Camera movement**:
 
-| 类型 | 词 |
+| Type | Word |
 |---|---|
-| 变焦 | Zoom In / Zoom Out |
-| 纵深 | Push In / Pull Out |
-| 横移 | Truck Left / Truck Right |
-| 升降 | Pedestal Up / Pedestal Down |
-| 摇 | Pan Left / Pan Right / Tilt Up / Tilt Down |
-| 环绕 | Arc Shot |
-| 跟随 | Tracking Shot |
-| 主观 | POV |
-| 旋转 | Roll Clockwise / Roll Counterclockwise |
-| 抖动 | Shake Slightly / Shake Strongly |
-| 静止 | Static Shot |
+| Zoom | Zoom In / Zoom Out |
+| Depth | Push In / Pull Out |
+| Lateral | Truck Left / Truck Right |
+| Vertical | Pedestal Up / Pedestal Down |
+| Pan/tilt | Pan Left / Pan Right / Tilt Up / Tilt Down |
+| Orbit | Arc Shot |
+| Follow | Tracking Shot |
+| Subjective | POV |
+| Roll | Roll Clockwise / Roll Counterclockwise |
+| Shake | Shake Slightly / Shake Strongly |
+| Static | Static Shot |
 
-修饰接在运镜词后：幅度 `with small amplitude` / `with large amplitude`，速度 `at slow speed` / `at fast speed`（中等不写）。运镜写成句子，不用括号指令。想锁帧必须写 `Static Shot`。
+Modifiers follow the camera movement word: amplitude `with small amplitude` / `with large amplitude`, speed `at slow speed` / `at fast speed` (omit when medium). Write camera movement as sentences, not parenthetical instructions. To lock the frame you must write `Static Shot`.
 
-## 八、固定句式
+## 8. Fixed sentences
 
-原样使用，不增删词。对齐句独占一行，写在正文键之前。
+Use them verbatim; do not add or remove words. The alignment sentence occupies its own line and is written before the body keys.
 
 ```
-单图锚定（首帧）：
+Single-image anchoring (first frame):
 For the target video, at 0.00 seconds, <Picture 1> from [Shot 1] is fully referenced.
 
-双图锚定（首帧 + 尾帧）：
+Two-image anchoring (first frame + last frame):
 Picture 1 from [Shot 1] aligns to 0.00 seconds; Picture 2 from the actual final [Shot N] aligns to the exact S.SS-second end time.
 
-单图锚定（仅尾帧）：
+Single-image anchoring (last frame only):
 <Picture 1> from the actual final [Shot N] aligns to the exact S.SS-second end time.
 
-中途帧锚定：
+Mid-frame anchoring:
 At {MM:SS.mmm}, the composition aligns to <Picture N>.
 
-动作迁移：
+Action transfer:
 Use Image 1 for the subject's appearance and identity.
 Use Video 1 for the body movement only.
 The subject from Image 1 performs the same movement as Video 1,
 in a plain studio with soft even lighting, full body in frame.
 ```
 
-无图锚定时没有对齐行，正文从 `integrated_multimodal_description:` 开始。动作迁移的保留声明写进 retention_analysis：`Video 1 的身体动作、节奏与走位被 attribute_transfer 到 <Subject 1>，保留表演时序但不复制画面。`
+When there is no image anchoring, there is no alignment line, and the body starts with `integrated_multimodal_description:`. Write the retention statement for action transfer into retention_analysis: `Video 1 的身体动作、节奏与走位被 attribute_transfer 到 <Subject 1>，保留表演时序但不复制画面。` (The body movement, rhythm and blocking of Video 1 are transferred with attribute_transfer to <Subject 1>, preserving the performance timing but not copying the picture.)
 
-## 九、否定与参考的能力边界
+## 9. Negation and the capability boundary of references
 
-**没有 negative prompt，散文否定是唯一的负向控制**，写在 detailed_description 末尾或独立一行。必锁三类：
+**There is no negative prompt; prose negation is the only negative control**, written at the end of detailed_description or on its own line. Three things must be locked:
 
-- **台词提到的物品不等于画面物品**：台词说"我记得那把枪"，画面就不该出现枪。
-- **不要配乐就显式写"无配乐"**；要配乐就写乐器、节奏、动态，不要同时又写 `N/A`。
-- **不该出现的角色或人群单独一条。**
+- **An object mentioned in a line is not a picture object**: when the line says "I remember that gun" (我记得那把枪), the picture should not show a gun.
+- **If you do not want a score, explicitly write "no score"** (无配乐); if you want a score, write instruments, rhythm and dynamics, and do not also write `N/A`.
+- **A character or group that should not appear gets its own line.**
 
-逐条自问：模型最可能多画什么、少画什么、动哪个道具、改哪件衣服。否定写成"不要奇怪的东西"，模型不知道锁什么。
+Ask yourself item by item: what is the model most likely to draw too much, draw too little, move which prop, change which piece of clothing. Writing the negation as "no strange things" leaves the model not knowing what to lock.
 
-**动作迁移是语义级跟随，不是骨骼级锁定**：迁移句写明 `body movement only`；retention_analysis 用 `attribute_transfer` 并写"不复制画面"；每个动作写谁、做什么、幅度、速度、结束态；旋转或复杂运镜加中途帧锚定；多角色同框每人一句独立动作。只写"参考视频的动作"，外观会一起被搬；保留项写成 `fully_preserved`，整段画面会被复制。
+**Action transfer is semantic-level following, not skeletal-level locking**: the transfer sentence states `body movement only`; retention_analysis uses `attribute_transfer` and writes "does not copy the picture"; for each action write who, does what, amplitude, speed and end state; for rotation or complex camera movement add a mid-frame anchor; when multiple characters are in frame, give each a separate action sentence. Writing only "reference the video's action" will move the appearance along with it; writing the retention item as `fully_preserved` will copy the entire picture.
 
-**机位写成空间关系**：机位在哪、朝哪拍、主体面朝哪、背景是什么，四样至少写两样。背景是验证机位的锚点，换机位背景描述要跟着变；正反打两镜方向相反、机位侧成对（甲在右肩后朝乙拍，乙就在左肩后朝甲拍）。只写"过肩拍"会得到随机高度与朝向。
+**Write the camera position as a spatial relationship**: where the camera is, which way it films, which way the subject faces, what the background is — write at least two of these four. The background is the anchor for verifying the camera position; when the camera position changes, the background description must change with it; in a shot/reverse-shot pair the two directions are opposite and the camera positions are paired to the sides (A films B from behind the right shoulder, so B films A from behind the left shoulder). Writing only "over-the-shoulder shot" will give a random height and orientation.
 
-## 十、坏了怎么回查
+## 10. How to trace failures
 
-每个失败对到下面一行，只改那一行的根因。
+Map each failure to one line below, and change only the root cause of that line.
 
-| 现象 | 根因 | 修法 |
+| Symptom | Root cause | Fix |
 |---|---|---|
-| 动作不对、顺序乱 | 没按时间写，一镜多个主变化 | 逐镜逐拍写，每镜一个主变化加结束态 |
-| 表情僵硬、像雕像 | 情绪没物理化，非说话角色没给指令 | 补目光、眼睑、嘴角、呼吸、手 |
-| 口型乱动、漂移 | 无对白未锁嘴、未绑说话人、长句未拆、台词后无收尾 | 按六节口型六条 |
-| 声音变画外音、嘴不动 | 台词没进 `<d>` | 台词进 `<d>` |
-| 角色漂移、换装 | 保留项没列具体特征，服装状态未声明 | 补 `<Subject N>` 定义与保留特征；换装就换描述 |
-| 镜头乱切、变幻灯片 | 时间戳缺失或不递增 | 时间戳递增，距离变化用运镜 |
-| 想锁帧结果在动 | 没写 `Static Shot` | 补 `Static Shot` |
-| 音乐不对 | 用抽象词写配乐，或音频键互相矛盾 | 写乐器、节奏、动态，或 `N/A` |
-| 背景翻转 | 旋转运镜只给一张背景参考 | 加中途帧锚定 |
+| Wrong actions, jumbled order | Not written by time, multiple main changes per shot | Write shot by shot and beat by beat, one main change plus end state per shot |
+| Stiff expressions, like a statue | Emotion not made physical, non-speaking characters given no instruction | Add gaze, eyelids, mouth corners, breathing, hands |
+| Lip sync jumping, drifting | No-dialogue shot without mouth lock, speaker unbound, long line not split, no ending after the line | Follow the six lip-sync items in section 6 |
+| Voice becomes voice-over, mouth does not move | Line not inside `<d>` | Put the line into `<d>` |
+| Character drift, outfit change | Retention items did not list specific features, clothing state undeclared | Add the `<Subject N>` definition and preserved features; when the outfit changes, change the description |
+| Shots cut randomly, turns into a slideshow | Timestamps missing or not increasing | Increase the timestamps, use camera movement for distance changes |
+| Wanted a locked frame but it moves | `Static Shot` not written | Add `Static Shot` |
+| Wrong music | Score written with abstract words, or the audio keys contradict each other | Write instruments, rhythm, dynamics, or `N/A` |
+| Background flips | Rotation camera movement given only one background reference | Add a mid-frame anchor |
 
-终验一句话：逐镜脑补一遍，每一镜都能看到画面、听到声音、知道镜头怎么动。
+One-sentence final check: mentally walk through shot by shot; in every shot you can see the picture, hear the sound, and know how the camera moves.
 
-## 十一、交稿自查
+## 11. Pre-handoff self-check
 
-每条提示词交出去之前逐项核。结果在回复里交代，一项一行，每项写依据（比如“参考编号：本条 1–3 连号，定义与正文一致”），拿不准的写“未核”，不写空泛的“全过”，不合成一段话；不粘进提示词正文。
+Check every item before handing off each prompt. Report the result in the reply, one item per line, writing the basis for each item (for example "reference numbers: this prompt uses 1–3 consecutively, definitions consistent with the body"); write "unchecked" when unsure, do not write a vague "all passed", do not merge them into one paragraph; do not paste them into the prompt body.
 
-- [ ] 整条提示词全文已经存下：画布上的镜头卡文本节点，或项目目录的工作稿文件；不是只在对话里
-- [ ] 一个文件里写几条，每条都是能单独拿去用的全文：不写“同上一条”
-- [ ] 描述里没贴画风文字、没重述画风（参考图已经带着风格）；只有这一条完全没有参考图时，才把画风文字放在第一个描述键（三键的 `integrated_multimodal_description`、六键的 `detailed_description`）开头，且与 `AGENTS.md` 的 `## 画风` 一字不差
-- [ ] 键名、标签、固定词表照本文写英文，键的顺序没动
-- [ ] 否定只以散文出现在描述末尾，正文其余部分是正面状态
-- [ ] 逐镜对照开场与第一拍：开场里已经做完的动作，描述里不再做一遍；人物的位置和朝向（脸、躯干、车头）前后一致
-- [ ] 只演本条分镜范围里的动作：上一条做完的不再做，下一条的不提前
-- [ ] 按相机在哪一侧核一遍：背对相机的人看不到脸，不写脸上的光和表情；上一条在场的人和动物，这一条要么在画里，要么写清去向；一只手同时只拿一样东西
-- [ ] 时间戳逐镜递增，各镜加起来等于本条时长；本条时长是整数秒，落在单次范围内
-- [ ] 台词全部进 `<d>`，与剧本一字不差；每镜 `<d>` 最多一句；无对白的镜写了嘴唇闭合
-- [ ] 每句台词的时间窗够念：字数 ÷ 时间窗秒数不超过 5；逐句算出来写进自查，超了就拆镜或延长
-- [ ] `<Subject N>`、`<Picture N>` 从 1 连号，定义与正文一致；还没出图的参考写“待补：{资产名}”，不当成已经绑定
+- [ ] The complete prompt text is saved somewhere: a shot card text node on the canvas, or a working draft file in the project directory; not only in the conversation
+- [ ] When several prompts are written in one file, each is a complete text usable on its own: do not write "same as the previous one"
+- [ ] The description does not paste art style text and does not restate the art style (the reference image already carries the style); only when this prompt has no reference image at all, put the art style text at the beginning of the first description key (`integrated_multimodal_description` for three keys, `detailed_description` for six keys), and it must be word-for-word identical to `## Art style` in `AGENTS.md`
+- [ ] Key names, tags and fixed vocabulary are written in English as in this document, and the key order is unchanged
+- [ ] Negations appear only as prose at the end of the description; the rest of the body is positive state
+- [ ] Check the opening against the first beat shot by shot: actions already completed in the opening are not done again in the description; the character's position and facing (face, torso, vehicle front) stay consistent
+- [ ] Perform only the actions within this storyboard's scope: do not redo what the previous one finished, do not do the next one early
+- [ ] Check once which side the camera is on: a person facing away from the camera has no visible face, so do not write light and expressions on the face; people and animals present in the previous prompt must either be in frame or have their exit written clearly; one hand holds only one thing at a time
+- [ ] Timestamps increase shot by shot and add up to this prompt's duration; because this prompt's duration is an integer number of seconds, it falls within the single-request range
+- [ ] All lines are inside `<d>` and word-for-word identical to the script; at most one line per shot inside `<d>`; shots without dialogue state that the lips are closed
+- [ ] Every line has enough time window to be spoken: characters ÷ seconds of the time window ≤ 5; calculate it sentence by sentence and write it into the self-check; if it exceeds the limit, split the shot or lengthen it
+- [ ] `<Subject N>` and `<Picture N>` are numbered consecutively from 1, with definitions consistent with the body; references that do not yet have an image are written as "to be added: {asset name}" and are not treated as already bound

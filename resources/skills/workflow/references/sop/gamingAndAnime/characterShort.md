@@ -1,129 +1,129 @@
-# 角色短片
+# Character short
 
-只回答一个问题：**他是谁。** 不卖版本，也不教玩法；靠一个"只有他会做"的选择让人记住。
+Answers only one question: **who is he.** It does not sell a version or teach gameplay; it makes people remember him through one choice that "only he would make".
 
-## 一、适用 / 不适用
+## 1. Applicable / not applicable
 
-- 适用：角色 PV、角色演示、角色预告、角色短片；60–90 秒为主，长版 3–5 分钟。
-- 不适用：卖游戏、卖版本 → `gamePromo.md`；玩的过程 → `gameplayEdit.md`；拿现成作品重剪 → `fanEdit.md`；多角色长故事、每集推进 → `shortDrama/aiComicDrama.md`。
-- **一句话判据：全片是不是只回答"他是谁"？** 一旦要回答"这游戏怎么玩"，就不属于本类目。只有设定没有一场戏，先补戏。
+- Applicable: character PV, character demo, character trailer, character short; mainly 60–90 seconds, long version 3–5 minutes.
+- Not applicable: selling the game or a version → `gamePromo.md`; the playing process → `gameplayEdit.md`; re-cutting an existing work → `fanEdit.md`; multi-character long stories with per-episode advancement → `shortDrama/aiComicDrama.md`.
+- **One-sentence criterion: does the whole film answer only "who is he"?** Once it has to answer "how do you play this game", it does not belong to this category. With only settings and no scene, add a scene first.
 
-## 二、开工必问
+## 2. Must-ask before starting
 
-一次一个，已知的跳过。第 1 题答不清，后面都白问。
+One at a time; skip what is already known. If question 1 is unclear, the rest are pointless.
 
-1. 这个角色最想要什么、最怕失去什么？——一条片子只回答这一个问题。
-2. 观众现在认识他吗：全新角色、已有粉丝，还是内部人物？——决定要不要花 5 秒交代身份。
-3. 有没有既定设定不能动：外观、年龄、关系、能力上限？
-4. 有现成立绘、模型、声线吗？——决定做板还是直接引用。
+1. What does this character want most, and what is he most afraid of losing? — One film answers only this question.
+2. Do viewers know him now: a brand-new character, one with existing fans, or an internal figure? — Determines whether to spend 5 seconds establishing identity.
+3. Is there established setting that cannot be changed: appearance, age, relationships, ability limits?
+4. Are there existing key art, models and voice lines? — Determines whether to make a sheet or reference directly.
 
-两次都"都行"，落保守值：75 秒、无对白，说明可推翻；角色欲望与怕失去什么问不出来，给两版具体的让他挑。
+If they say "either is fine" twice, settle conservative values: 75 seconds, no dialogue, and state that this can be overturned; if you cannot get what the character wants and is afraid of losing, give two concrete versions for them to choose.
 
-## 三、规格
+## 3. Specifications
 
-| 项 | 出发值 | 备注 |
+| Item | Starting value | Note |
 |---|---|---|
-| 时长 | 60–90 秒；长版 3–5 分钟 | |
-| 条数 | 时长 ÷ 所选模型单次上限，向上取整 | 情绪镜单独一条 |
-| 单镜 | 2–4 秒；情绪镜可 5–6 秒 | 长镜留给表情，短镜留给动作 |
-| 对白 | 单句 ≤ 20 字；全片 ≤ 6 句 | 说人物，不解说设定 |
+| Duration | 60–90 seconds; long version 3–5 minutes | |
+| Number of pieces | Duration ÷ the selected model's single-request limit, rounded up | Emotional shots get their own piece |
+| Single shot | 2–4 seconds; emotional shots may be 5–6 seconds | Long shots for expressions, short shots for actions |
+| Dialogue | Single line ≤ 20 characters; whole film ≤ 6 lines | Talk about the character, do not explain the setting |
 
-## 四、结构
+## 4. Structure
 
-一个人物五段：**想要 → 受阻 → 加压 → 选择 → 余韵**。60 秒基准：
+Five parts for one character: **want → blocked → pressure → choice → afterglow**. 60-second baseline:
 
-| 段落 | 时长 | 占比 | 这一段要完成什么 |
+| Segment | Duration | Proportion | What this segment must accomplish |
 |---|---|---|---|
-| 亮相 | 0–5 秒 | 0–8.3% | 他在做什么；用一个动作定性格，不报履历、不打字幕卡 |
-| 缺口 | 5–18 秒 | 8.3–30% | 他要什么、缺什么；用一件小事露出来，不靠旁白 |
-| 加压 | 18–38 秒 | 30–63.3% | 两件小事把他逼到墙角；第二次的代价比第一次贵 |
-| 选择 | 38–50 秒 | 63.3–83.3% | 他做了一个"只有他会做"的选择；不给解释 |
-| 余韵 | 50–60 秒 | 83.3–100% | 一个动作、一句台词、一个空镜；不总结、不上价值 |
+| Appearance | 0–5 seconds | 0–8.3% | What he is doing; one action defines the personality, no résumé, no caption card |
+| Gap | 5–18 seconds | 8.3–30% | What he wants, what he lacks; reveal it through one small thing, not narration |
+| Pressure | 18–38 seconds | 30–63.3% | Two small things push him into a corner; the second cost is more expensive than the first |
+| Choice | 38–50 seconds | 63.3–83.3% | He makes a choice "only he would make"; no explanation |
+| Afterglow | 50–60 seconds | 83.3–100% | One action, one line, one empty shot; no summary, no moralizing |
 
-长版把"加压"拆成两轮，五段与占比不变。角色演示另走一套：亮相 0–10% → 战斗展示 10–60% → 一处反差（他强，但也会累、会怕）60–85% → 收在标志动作 85–100%；技能长在情节里，不做技能复读。
+The long version splits "pressure" into two rounds, with the five parts and proportions unchanged. The character demo follows another set: appearance 0–10% → combat showcase 10–60% → one contrast (he is strong, but also gets tired and afraid) 60–85% → end on the signature move 85–100%; skills grow out of the plot, do not repeat skills.
 
-三条硬约束：一条片子只回答一个问题；不新增能力、秘密与剧情线索，只补可见细节；结尾不总结、不上价值。
+Three hard constraints: one film answers only one question; do not add abilities, secrets or plot clues, only visible details; the ending does not summarize or moralize.
 
-## 五、资产清单
+## 5. Asset list
 
-| 类型 | 数量 | 必须做板 | 说明 |
+| Type | Quantity | Must make a sheet | Description |
 |---|---|---|---|
-| 主角 | 1 | 是 | 四视图 + 无表情 / 微笑两张特写 |
-| 对手 / 常同框 | ≤ 2 | 是 | 并排看能否分开，先做"谁是谁" |
-| 变体 | 按剧情 | 从上一状态改 | 换装、伤势、年龄；不覆盖旧文件 |
-| 场景母版 | 2–3 | 是 | 一个地点一张 |
-| 识别物 | 1–2 | 视镜头 | 武器、饰品、纹样；观众靠它认人 |
-| 声线 | 1 | 否 | 一条音色块，跨片沿用 |
-| 标题卡与片尾 | 1 套 | 否 | 后期合成 |
+| Protagonist | 1 | Yes | Four-view sheet + two close-ups: expressionless / smiling |
+| Opponent / regular co-stars | ≤ 2 | Yes | Check side by side whether they can be told apart; do "who is who" first |
+| Variants | Per plot | Change from the previous state | Outfit changes, injuries, age; do not overwrite old files |
+| Scene masters | 2–3 | Yes | One per location |
+| Identifying object | 1–2 | Depending on shots | Weapon, accessory, pattern; the audience recognizes the character by it |
+| Voice | 1 | No | One voice block, reused across films |
+| Title card and end card | 1 set | No | Composited in post |
 
-全部画面可由生成完成；主角板必须先过测试。
+All pictures can be completed by generation; the protagonist sheet must pass testing first.
 
-## 六、方法论调用
+## 6. Methodology calls
 
-以下文件都在 `references/methods/`。
+The following files are all in `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How this category uses it |
 |---|---|---|
-| S1 | [故事与剧作](../../methods/storyDevelopment.md) 四、五、九 | 写一句"人物功能"（"负责带路，却不肯交出钥匙"）+ 五段节拍表 + 3 句台词；不写生平年表 |
-| S2–S3 | [资产设计](../../methods/assetDesign.md) 三至七 | 主角板过十次测试与哭笑说话打电话四项压力；变体从上一状态改 |
-| S4 | [分段与装配](../../methods/segmentationAndAssembly.md) 二至十；[表演与动作](../../methods/actingAndMovement.md) 一至七、十；[镜头设计](../../methods/shotDesign.md) 二、六、七；[声音](../../methods/sound.md) 四 | 写一份表演主档，每场改写进当下；表情写成动作与时间片（"先看手，再抬眼"），不写形容词；技能在打斗中露一次、收尾再露一次 |
-| S5 | [分段与装配](../../methods/segmentationAndAssembly.md) 九；[生成与返修](../../methods/generationAndRevision.md) | 先跑"脸"再跑"动作"；跨条锁发型、识别物、服装 |
-| S6 | [声音](../../methods/sound.md) 九 | 声线先定；配音先于口型 |
+| S1 | [Story and drama](../../methods/storyDevelopment.md) 4, 5, 9 | Write one "character function" sentence ("responsible for leading the way, but unwilling to hand over the key") + a five-part beat table + 3 lines; do not write a biographical timeline |
+| S2–S3 | [Asset design](../../methods/assetDesign.md) 3 to 7 | The protagonist sheet must pass the ten tests and the four pressures of crying, laughing, speaking and making a phone call; variants change from the previous state |
+| S4 | [Segmentation and assembly](../../methods/segmentationAndAssembly.md) 2 to 10; [Performance and movement](../../methods/actingAndMovement.md) 1 to 7, 10; [Shot design](../../methods/shotDesign.md) 2, 6, 7; [Sound](../../methods/sound.md) 4 | Write one performance master file, rewritten for the current scene each time; write expressions as actions and time slices ("look at the hand first, then raise the eyes"), not adjectives; reveal the skill once in combat and once at the end |
+| S5 | [Segmentation and assembly](../../methods/segmentationAndAssembly.md) 9; [Generation and revision](../../methods/generationAndRevision.md) | Run the "face" first, then the "action"; lock hairstyle, identifying object and clothing across pieces |
+| S6 | [Sound](../../methods/sound.md) 9 | Fix the voice first; voice acting before lip sync |
 
-本类目用不上：脚本与口播。
+This category does not use: script and voice-over.
 
-## 七、制作流程
+## 7. Production flow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 定用途、时长与设定边界 | 规格表 |
-| S1 | 人物功能 + 节拍表 + 台词 | 节拍表 |
-| S2 | 只盘会入画的：主角、同框者、场景、识别物、声线 | 资产表 |
-| S3 | 主角板先做并测试；变体 | 已采用资产 |
-| S4 | 按条数写提示词；情绪镜单独一条 | 逐条提示词 |
-| S5 | 先跑脸，再跑动作 | 已采用片段 |
-| S6 | 声线、配音、字幕 | 混音版 |
-| S7 | 第八节清单；各比例成片 | 成片 |
+| S0 | Fix the use, duration and setting boundaries | Specification table |
+| S1 | Character function + beat table + lines | Beat table |
+| S2 | Inventory only what will be in frame: protagonist, co-stars, scenes, identifying objects, voice | Asset table |
+| S3 | Make and test the protagonist sheet first; variants | Adopted assets |
+| S4 | Write prompts per piece; emotional shots get their own piece | Per-piece prompts |
+| S5 | Run the face first, then the action | Adopted segments |
+| S6 | Voice, voice acting, subtitles | Mixdown version |
+| S7 | Section 8 checklist; finished films in each aspect ratio | Finished film |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 时长与条数与第三节一致
-- [ ] 前 5 秒观众知道"他是谁、在干什么"，没有履历字幕
-- [ ] 全片只回答一个问题；没有新增能力、秘密或新角色
-- [ ] 主角在不同动作、景别、地点下都认得出（测试记录在）
-- [ ] 脸没被磨皮、瘦脸、换年龄；同场两人一眼分得开
-- [ ] 选择是他做的，不是巧合、来电、外力
-- [ ] 结尾没上价值；最后一个镜头能独立成立
-- [ ] 对白 ≤ 6 句、单句 ≤ 20 字
+- [ ] Duration and piece count match section 3
+- [ ] In the first 5 seconds viewers know "who he is and what he is doing", with no résumé subtitles
+- [ ] The whole film answers only one question; no new abilities, secrets or new characters
+- [ ] The protagonist is recognizable under different actions, shot sizes and locations (test records exist)
+- [ ] The face is not smoothed, slimmed or aged; two people in the same scene can be told apart at a glance
+- [ ] The choice is made by him, not by coincidence, a phone call or an outside force
+- [ ] The ending does not moralize; the last shot can stand on its own
+- [ ] Dialogue ≤ 6 lines, single line ≤ 20 characters
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 看完不知道他是谁 | 用旁白念设定 | 删旁白，补一件"只有他会做"的小事 |
-| 人物像纸片 | 只有强，没有代价 | 加一处反差：他也会累、会怕、会算错 |
-| 技能展示割裂 | 演示段独立成块 | 技能长进情节 |
-| 表情空、像摆拍 | 写的是形容词 | 改写成动作与时间片 |
-| 角色板和游戏内模型对不上 | 资产按想象重画 | 已有模型的角色，角色板按模型截图做 |
-| 余韵段又加了一句台词总结 | 怕观众没看懂 | 删掉，留一个动作或一个空镜 |
+| After watching, you do not know who he is | Using narration to recite the setting | Delete the narration; add one small thing "only he would do" |
+| The character is like cardboard | Only strong, no cost | Add one contrast: he also gets tired, afraid and miscalculates |
+| Skill showcase feels disconnected | The demo segment is a standalone block | Grow the skill into the plot |
+| Empty expressions, like posing | Wrote adjectives | Rewrite as actions and time slices |
+| The character sheet does not match the in-game model | Redrew the asset from imagination | For characters with an existing model, make the character sheet from model screenshots |
+| Another summarizing line added in the afterglow | Afraid the audience did not understand | Delete it; keep one action or one empty shot |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写；角色是示意。
+The example only demonstrates usage, not a template; write the project content according to reality; the character is illustrative.
 
-- 需求："给我们游戏里的守灯人阿沅做个 60 秒角色短片。"
-- 落值：原创角色，已有立绘与声线；给玩家看；无对白，只在余韵段一句话。
-- 人物功能："负责守灯，却不肯点亮最后一盏。"
+- Requirement: "Make a 60-second character short for A Yuan, the lamp keeper in our game."
+- Settled values: original character, existing key art and voice; shown to players; no dialogue, only one line in the afterglow.
+- Character function: "Responsible for keeping the lamps, but unwilling to light the last one."
 
-| 时间 | 段落 | 放什么 |
+| Time | Segment | What goes in |
 |---|---|---|
-| 0–5 秒 | 亮相 | 他用袖子擦灯罩，擦完又擦一遍 |
-| 5–18 秒 | 缺口 | 塔顶最后一盏灯积满灰，他每次路过都绕开 |
-| 18–38 秒 | 加压 | 风暴来，下面的灯一盏盏灭；他修好一盏，又灭一盏 |
-| 38–50 秒 | 选择 | 他走到最后那盏灯前，点亮它，灯罩上映出一个人的旧照片 |
-| 50–60 秒 | 余韵 | 他坐在灯下，说了全片唯一一句："回来吧。" |
+| 0–5 seconds | Appearance | He wipes the lampshade with his sleeve, then wipes it again |
+| 5–18 seconds | Gap | The last lamp at the top of the tower is covered in dust; he walks around it every time |
+| 18–38 seconds | Pressure | A storm comes; the lamps below go out one by one; he fixes one, and another goes out |
+| 38–50 seconds | Choice | He walks to the last lamp, lights it, and an old photo of a person is reflected on the lampshade |
+| 50–60 seconds | Afterglow | He sits under the lamp and says the only line in the whole film: "Come back." |
 
-表演主档（节选）：
+Performance master file (excerpt):
 
 ```text
 阿沅，三十出头，瘦，肩背微驼——在塔顶的风里站了十年。他一直在等一艘不会回来的船。
@@ -132,4 +132,6 @@
 但当灯灭时，他会跑——那是全片唯一一次他动得快。
 ```
 
-最容易错的一处：开头用旁白说"他是最后的守灯人"。删掉，让他擦两遍灯罩，性格就出来了。
+(A Yuan, early thirties, thin, shoulders slightly hunched — has stood in the wind at the top of the tower for ten years. He has been waiting for a ship that will not come back. Habit: when nervous, he rubs the corner of his clothes with his thumb repeatedly; when someone mentions the sea, he looks out the window before answering. Gait: walks on the wooden stairs counting his steps, weight on the heels. But when a lamp goes out, he runs — that is the only time in the whole film he moves fast.)
+
+The most easily made mistake: use narration at the start to say "he is the last lamp keeper". Delete it; let him wipe the lampshade twice, and the personality comes out.
