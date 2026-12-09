@@ -1,165 +1,165 @@
 # `workspace`
 
-> 优先级：P0　负责 agent：未分配　类型：业务 crate　位置：`crates/workspace/`
+> Priority: P0　Owning agent: unassigned　Type: business crate　Location: `crates/workspace/`
 
-## 职责
+## Responsibilities
 
-**所有用户数据磁盘写入的唯一入口**，也是读取用户文件的唯一入口。其他 crate 只收发字节或值，不碰文件系统（`logging` 写自己的日志库除外）。
+The **single entry point for all user data disk writes**, and the single entry point for reading user files. Other crates only send and receive bytes or values and do not touch the filesystem (except `logging`, which writes its own log database).
 
-- **工作区根目录与路径校验**：从已打开的根目录句柄逐级访问相对路径，拒绝越界、符号链接、Windows reparse point 和非法路径段。
-- **原子保存**：在目标目录暂存完整文件，刷盘后原子覆盖或独占发布。
-- **文件操作**：读取（全部、区间或带上限）、列目录（含分页检索）、元数据、创建目录、复制、重命名、删除、导入外部文件到素材目录。
-- **并发协调**：同一路径的读写排队，重叠路径的结构性操作互斥，冲突时返回明确错误。
-- **编辑租约与变更提示**：同一用户同时只允许一个 Openflow 进程编辑同一项目。活动项目可订阅文件系统提示。
-- **素材目录管理**：导入和移动 `assets/` 内的文件，按 [canvas](canvas.md) 提供的素材归属执行经确认的清理。全局素材库是数据目录下的 `assets/`，作为独立的 `WorkspaceRoot` 打开。
-- **项目列表**：已知项目与最近场景的登记、改名、最近使用、存在性检查。
-- **全局设置存取**：读写数据目录里的 `settings.json`，保留未知字段与键序，文件仅当前用户可读，外部修改后重新载入。
-- **数据目录与私有临时根**：创建数据目录及其子目录，提供子进程（浏览器资料目录）使用的私有临时根，启动时清扫遗留物。
-- **项目导出与可执行包**：把项目目录有界地写成 ZIP；暂存、检查并按身份删除带执行位策略的可执行包目录树。
+- **Workspace root and path validation**: access relative paths level by level from an opened root handle, rejecting escapes, symbolic links, Windows reparse points and invalid path segments.
+- **Atomic saving**: stage the complete file in the target directory, flush it, then atomically overwrite or publish exclusively.
+- **File operations**: read (all, a range, or with a limit), list directories (including paged search), metadata, create directories, copy, rename, delete, import external files into the asset directory.
+- **Concurrency coordination**: reads and writes of the same path queue up, structural operations on overlapping paths exclude each other, and conflicts return explicit errors.
+- **Edit leases and change notifications**: only one Openflow process may edit the same project per user at a time. Active projects can subscribe to filesystem notifications.
+- **Asset directory management**: import and move files under `assets/`, and run confirmed cleanup according to asset ownership provided by [canvas](canvas.md). The global asset library is `assets/` under the data directory, opened as an independent `WorkspaceRoot`.
+- **Project list**: registration, renaming, recent use and existence checks for known projects and recent scenes.
+- **Global settings access**: read and write `settings.json` in the data directory, preserving unknown fields and key order, with the file readable only by the current user, and reload after external modification.
+- **Data directory and private temporary root**: create the data directory and its subdirectories, provide the private temporary root used by child processes (browser profile directories), and sweep leftovers at startup.
+- **Project export and executable bundles**: write the project directory to a ZIP within bounds; stage, inspect and delete by identity an executable bundle directory tree with an execute-bit policy.
 
-## master 参考
+## master reference
 
-路径相对仓库根目录，用 `git show master:<路径>` 查看。
+Paths are relative to the repository root; view them with `git show master:<path>`.
 
-| 路径 | 内容 | 保留 | 丢弃 |
+| Path | Content | Keep | Drop |
 |---|---|---|---|
-| `apps/server/src/utils/workspace/files.ts` | `resolveWorkspacePath`、`lockWorkspaceFiles`、`copyWorkspaceFile`、`renameWorkspaceFile`、`hasCanvasFile`、`removeWorkspaceFile` | 相对路径规则、禁止修改根、相邻路径互斥、复制失败保留已发布内容，重命名不覆盖既有目标。画布删除按项目串行，保留至少一个画布。新实现补足中间路径段的校验。 | HTTP 文件链接签名、请求对象 |
-| `apps/server/src/utils/workspace/index.ts` | `getWorkspaceRoot`、`resolveWorkspace` | 默认根 `<数据目录>/workspaces`，缺失时创建，权限 `0700`，必须是普通目录而非链接。工作区是绝对路径指向的普通目录，拒绝应用安装目录及其子目录。 | 服务端请求授权 |
-| `apps/server/src/utils/workspace/download.ts`、`apps/server/src/utils/workspace/chatImages.ts` | `downloadPublicFile`、`importImage` | 项目包仅 HTTPS。聊天图片下载限 20 MiB、30 秒，校验实际格式后写入 `assets/chatImages`。 | HTTP 路由入口 |
-| `apps/server/src/routes/workspaces/clone.ts` | 下载项目包并校验画布候选 | ZIP 下载和解压内容分别限 512 MiB，总计最多 20 000 条目。仅验证 `assets` 之外、不超过 20 MiB 的画布 JSON 候选，包内文件按字节保存。目标目录名为 `<名称>-<随机后缀>`（`mkdtemp`）：名称把 `<>:"/\|?*` 与控制字符替换为 `_`，去掉结尾的点和空格，截为 80 个字符，空名称或 Windows 保留设备名改用 `Openflow`。整个克隆（下载、解包、校验、发布）共 300 秒期限，用户取消与超时分别报告。失败时仅在身份核对一致后清理目标目录。 | 路由壳 |
-| `apps/server/src/routes/workspaces/files/export.ts` | 项目导出 ZIP | 最多 10 000 个文件和目录、文件总字节与 ZIP 各最多 1 GiB。拒绝含 `\` 或 `:` 的名称、符号链接和特殊文件，打开文件后比对设备号与 inode，变化即中止，可取消。 | 整包内存缓冲、HTTP 响应与下载文件名 |
-| `apps/server/src/utils/assets/index.ts` | `getAssetsDirectory`、`readAssetFile`、`writeAssetFile`、`createAssetDirectory`、`moveAsset`、`removeAsset`、`importAssetFile`、`queryAssets` | 全局素材库是 `<数据目录>/assets`，缺失时创建，以该目录为根执行读、写、建目录、移动、删除。素材编辑读写限 100 MiB，以 SHA-256 校验修订号。未指定修订号时新增素材用独占发布。导入默认位置为 `assets/imported/<UUID><扩展名>`。`queryAssets` 每页最多 50 项（默认 20）、每页最多扫描 2000 项；带检索词时递归（深度不超过 64）并按名称与路径的小写子串匹配文件；游标绑定目录与检索词，失效后重新查询。 | 路由壳、进程内迭代器缓存 |
-| `packages/file/src/index.ts`、`packages/file/src/access.ts`、`packages/file/src/renameExclusive.ts` | `writeAtomic`、`acquireFileAccess`、`renameExclusive` | 先写完临时文件，再以同卷独占重命名或硬链接发布；临时名为 `.write-<UUID>.tmp`，旧版崩溃可遗留该名称。默认文件权限 `0600`。覆盖式重命名遇占用重试，总计 5 秒、间隔 100 毫秒。读写锁 FIFO，每文件最多 64 个读者，写入独占。 | Node、Bun 文件 API 的转发 |
-| `apps/server/src/routes/workspaces/files/read.ts`、`apps/server/src/routes/workspaces/files/write.ts` | 文件快照的 `revision`、条件写入的 `expectedRevision` | 对原始字节计算小写十六进制 SHA-256，旧内容已变更或已被移走时返回冲突。 | HTTP 参数和编码转换，文本编码由 [text](text.md) 处理 |
-| `apps/server/src/routes/workspaces/files/list.ts` | 项目目录枚举 | 枚举普通文件和目录，返回 `/` 分隔的相对路径。 | HTTP 参数和面向界面的排序 |
-| `apps/server/src/utils/conf/index.ts`、`apps/server/src/routes/settings/save.ts` | `config`、`removeLegacySettings`、`saveQueue` | `OPENFLOW_DATA_DIR` 下的 `settings.json`、Unix 权限 `0600`、保存串行。根键包括 `settings`、`pluginInstalledAt`、`mediaGenerationDisabledOnce`、`disabledSkills`、`mcpServers`、`mcpBundles`、`toolConfigs`、`nodeConfigs`、`extConfigs`、`remoteConnections`、`a2a`。数据目录缺失时递归创建。`conf` 每次读取都重新读盘并以 `watch: true` 监听，外部修改立即可见。迁移保留原有数据及未知键。 | 路由壳、旧运行时的启动期清理 |
-| `apps/web/src/stores/workspace.ts`、`apps/web/src/stores/settings.ts`、`apps/web/src/bootstrap/creation.ts` | `useWorkspaceStore`（`addProject`、`openProject`、`renameProject`、`removeProject`、`addScene`、`renameScene`、`removeScene`）、`settingsStorage`、`createCreationApp` | `settings.stores["openflow.projectList"]` 保存 `project`、`projectList`、`sceneList`，以规范目录去重，最近打开者置首，移除登记不删文件。改名去掉首尾空白且不得为空，当前项目同步更新。场景列表与项目列表分开，条目形状相同。 | Pinia 持久化机制及按网页来源读取旧 `localStorage` 的后备路径 |
+| `apps/server/src/utils/workspace/files.ts` | `resolveWorkspacePath`, `lockWorkspaceFiles`, `copyWorkspaceFile`, `renameWorkspaceFile`, `hasCanvasFile`, `removeWorkspaceFile` | Relative path rules, forbidding modification of the root, mutual exclusion of adjacent paths, keeping published content when a copy fails, rename not overwriting an existing target. Canvas deletion is serialized per project and keeps at least one canvas. The new implementation adds validation of intermediate path segments. | HTTP file link signing, request objects |
+| `apps/server/src/utils/workspace/index.ts` | `getWorkspaceRoot`, `resolveWorkspace` | Default root `<data directory>/workspaces`, created when missing, permissions `0700`, must be a regular directory and not a link. A workspace is a regular directory pointed to by an absolute path; the application installation directory and its subdirectories are rejected. | Server-side request authorization |
+| `apps/server/src/utils/workspace/download.ts`, `apps/server/src/utils/workspace/chatImages.ts` | `downloadPublicFile`, `importImage` | Project bundles are HTTPS only. Chat image downloads are limited to 20 MiB and 30 seconds, and the actual format is verified before writing to `assets/chatImages`. | HTTP route entry points |
+| `apps/server/src/routes/workspaces/clone.ts` | Download a project bundle and validate canvas candidates | ZIP download and unpacked content are each limited to 512 MiB, with at most 20,000 entries in total. Only canvas JSON candidates outside `assets` and no larger than 20 MiB are validated, and files in the bundle are saved as bytes. The target directory name is `<name>-<random suffix>` (`mkdtemp`): the name replaces `<>:"/\|?*` and control characters with `_`, strips trailing dots and spaces, truncates to 80 characters, and uses `Openflow` when the name is empty or a Windows reserved device name. The whole clone (download, unpack, validate, publish) has a 300-second limit, with user cancellation and timeout reported separately. On failure the target directory is cleaned up only after identity verification matches. | Route shell |
+| `apps/server/src/routes/workspaces/files/export.ts` | Project export ZIP | At most 10,000 files and directories, with file total bytes and the ZIP each at most 1 GiB. Names containing `\` or `:`, symbolic links and special files are rejected; after opening a file, device number and inode are compared and a change aborts the export, which is cancellable. | Whole-archive in-memory buffering, HTTP response and download file name |
+| `apps/server/src/utils/assets/index.ts` | `getAssetsDirectory`, `readAssetFile`, `writeAssetFile`, `createAssetDirectory`, `moveAsset`, `removeAsset`, `importAssetFile`, `queryAssets` | The global asset library is `<data directory>/assets`, created when missing, and read, write, directory creation, move and delete are performed with that directory as the root. Asset edit reads and writes are limited to 100 MiB, and revisions are verified with SHA-256. When no revision is specified, new assets are published exclusively. The default import location is `assets/imported/<UUID><extension>`. `queryAssets` returns at most 50 items per page (default 20) and scans at most 2000 items per page; with a search term it recurses (depth at most 64) and matches files by case-insensitive substring of name and path; the cursor is bound to the directory and search term, and an invalidated cursor triggers a new query. | Route shell, in-process iterator cache |
+| `packages/file/src/index.ts`, `packages/file/src/access.ts`, `packages/file/src/renameExclusive.ts` | `writeAtomic`, `acquireFileAccess`, `renameExclusive` | Write the temporary file completely first, then publish by same-volume exclusive rename or hard link; the temporary name is `.write-<UUID>.tmp`, which a legacy crash can leave behind. Default file permissions `0600`. Overwriting renames retry when the target is busy, for 5 seconds in total at 100 ms intervals. Read/write locks are FIFO, with at most 64 readers per file and exclusive writes. | Forwarding to the Node and Bun file APIs |
+| `apps/server/src/routes/workspaces/files/read.ts`, `apps/server/src/routes/workspaces/files/write.ts` | The `revision` of a file snapshot, `expectedRevision` of conditional writes | Compute a lowercase hexadecimal SHA-256 over the raw bytes; return a conflict when the old content has changed or has been moved away. | HTTP parameters and encoding conversion; text encoding is handled by [text](text.md) |
+| `apps/server/src/routes/workspaces/files/list.ts` | Project directory enumeration | Enumerate regular files and directories and return `/`-separated relative paths. | HTTP parameters and UI-facing sorting |
+| `apps/server/src/utils/conf/index.ts`, `apps/server/src/routes/settings/save.ts` | `config`, `removeLegacySettings`, `saveQueue` | `settings.json` under `OPENFLOW_DATA_DIR`, Unix permissions `0600`, serialized saves. Root keys include `settings`, `pluginInstalledAt`, `mediaGenerationDisabledOnce`, `disabledSkills`, `mcpServers`, `mcpBundles`, `toolConfigs`, `nodeConfigs`, `extConfigs`, `remoteConnections`, `a2a`. The data directory is created recursively when missing. `conf` re-reads from disk on every read and watches with `watch: true`, so external modifications are visible immediately. The migration preserves existing data and unknown keys. | Route shell, startup cleanup of the legacy runtime |
+| `apps/web/src/stores/workspace.ts`, `apps/web/src/stores/settings.ts`, `apps/web/src/bootstrap/creation.ts` | `useWorkspaceStore` (`addProject`, `openProject`, `renameProject`, `removeProject`, `addScene`, `renameScene`, `removeScene`), `settingsStorage`, `createCreationApp` | `settings.stores["openflow.projectList"]` stores `project`, `projectList` and `sceneList`, deduplicates by canonical directory, puts the most recently opened first, and removing a registration does not delete files. Renaming trims leading and trailing whitespace and must not be empty, and the current project is updated in sync. The scene list is separate from the project list, and entries have the same shape. | The Pinia persistence mechanism and the fallback path that reads legacy `localStorage` per web origin |
 
-`master` 的进程内路径锁不能协调两个桌面进程。项目编辑租约与活动项目监听使用本机原语。旧版 Unix 项目允许部分 Windows 无法表达的文件名，原生版统一执行可移植路径规则。这些文件仍保留在磁盘上，用户改成有效名称后可以打开。
+`master`'s in-process path locks cannot coordinate two desktop processes. The project edit lease and active project watching use native primitives. The legacy Unix project allows some file names that Windows cannot express, and the native version enforces portable path rules uniformly. Such files stay on disk and can be opened after the user renames them to a valid name.
 
-## 边界（不做什么）
+## Boundaries (what this does not do)
 
-- **不解析文件内容**：画布、会话、文档的格式由各自的 crate 负责；本模块只处理字节、路径、元数据。`isCanvasFile` 这类"是不是画布"的判断由 `canvas` 提供，需要扫描项目时 `app` 把两者组合。
-- **不决定删什么**：删除接口要求调用方给出经用户确认的凭证（见契约），本模块不自行清理素材。清理候选的计算（哪些素材目录已无引用）由 `canvas` 根据节点数据提供，`workspace` 只执行。
-- 不做网络：项目包与聊天图片的下载由 `app` 经 [connectors](connectors.md) 的 `WebClient::download` 完成，本模块不含 HTTP 客户端，只接收字节并安全解包。
-- 不决定导出目标：项目导出的目标目录由 `app` 经用户的保存对话框授权后交给本模块。
-- 不发现数据目录位置：平台默认路径与 `OPENFLOW_DATA_DIR` 的选择归 `app`，本模块只在给定路径上创建和打开。
-- 不做界面：目录选择对话框在 `ui`。
-- 不写日志数据库：`logging` 自己写日志目录。
+- **Does not parse file content**: the formats of canvases, sessions and documents belong to their own crates; this module handles only bytes, paths and metadata. Judgments such as `isCanvasFile` ("is this a canvas") are provided by `canvas`, and `app` combines the two when it needs to scan a project.
+- **Does not decide what to delete**: the delete interfaces require the caller to present evidence confirmed by the user (see the contract), and this module never cleans up assets on its own. Computation of cleanup candidates (which asset directories are no longer referenced) is provided by `canvas` from node data, and `workspace` only executes.
+- Does no networking: project bundles and chat images are downloaded by `app` through `WebClient::download` from [connectors](connectors.md); this module contains no HTTP client and only receives bytes and unpacks them safely.
+- Does not decide the export target: the target directory of a project export is authorized by `app` through the user's save dialog and handed to this module.
+- Does not discover the data directory location: platform default paths and the `OPENFLOW_DATA_DIR` choice belong to `app`; this module only creates and opens at a given path.
+- Does no UI: directory picker dialogs are in `ui`.
+- Does not write the log database: `logging` writes its own log directory.
 
-## 允许的依赖
+## Allowed dependencies
 
-内部：`types`、`logging`。第三方：
+Internal: `types`, `logging`. Third-party:
 
-| 用途 | 选型 | 说明 |
+| Purpose | Choice | Notes |
 |---|---|---|
-| 根目录能力与原子发布 | 先验证 `cap-std` / `cap-fs-ext` 及平台文件原语 | 需验证逐段拒绝符号链接与 reparse point，以及全程相对句柄操作。只接受能在目标父目录句柄下发布的暂存方案。macOS 的目录项真实名称通过父目录枚举和句柄身份匹配安全取得，不使用 `unsafe` 或平台 FFI。 |
-| 内容修订号 | SHA-256，优先复用已有实现 | 精确匹配旧版快照修订号，算法与版本选型见 [迁移计划 §3](../MIGRATION_PLAN.md#3-模块迁移与依赖选型)。 |
-| 阻塞 IO、队列和通知 | `tokio` 1 | 复用 `app` 持有的运行时，使用 `spawn_blocking` 和同步原语。 |
-| 编辑租约 | `std::fs::File::try_lock` | 使用已验证的同一锁文件句柄，由操作系统在关闭或进程退出时释放。 |
-| 文件监听 | `notify` | 活动项目的外部变化提示。平台限制按验收测试确认。 |
-| 压缩包 | `zip` | 解包克隆项目与可执行包，限制大小与条目，拒绝越界路径和非普通条目；项目导出按流写出。 |
-| 序列化 | `serde_json`，启用 `preserve_order` | 设置文件，保留未知字段及键的原样拼写与顺序。`cargo test -p workspace` 单独构建时也必须保序，因此在本 crate 的清单中声明，不依赖其他 crate 的特性合并。 |
+| Root directory capability and atomic publishing | First verify `cap-std` / `cap-fs-ext` and platform file primitives | Must verify rejecting symbolic links and reparse points segment by segment, and operating through relative handles throughout. Only staging schemes that can publish under the target parent directory handle are accepted. On macOS the real name of a directory entry is obtained safely through parent directory enumeration and handle identity matching, without `unsafe` or platform FFI. |
+| Content revision numbers | SHA-256, preferably reusing an existing implementation | Match legacy snapshot revision numbers exactly; algorithm and version selection are in [migration plan §3](../MIGRATION_PLAN.md#3-模块迁移与依赖选型). |
+| Blocking IO, queues and notifications | `tokio` 1 | Reuse the runtime held by `app`, using `spawn_blocking` and synchronization primitives. |
+| Edit leases | `std::fs::File::try_lock` | Use the same verified lock file handle, released by the operating system on close or process exit. |
+| File watching | `notify` | External change notifications for the active project. Platform limitations are confirmed by acceptance tests. |
+| Archives | `zip` | Unpack cloned projects and executable bundles, limiting size and entries, rejecting out-of-bounds paths and non-regular entries; project export is written as a stream. |
+| Serialization | `serde_json` with `preserve_order` | Settings files, preserving unknown fields and the original spelling and order of keys. Order must also be preserved when `cargo test -p workspace` builds alone, so it is declared in this crate's manifest rather than relying on feature unification from other crates. |
 
-## 设计
+## Design
 
-### 工作区与路径
+### Workspaces and paths
 
-- `app` 将经用户授权的绝对目录交给 `WorkspaceRoot::open`。打开时先规范化绝对路径一次，再以普通目录句柄及其身份保存；规范化后的路径用于展示与项目登记。后续读取、枚举、创建、发布、改名和删除均用句柄相对操作，不再按规范化后的字符串重新打开。设置数据目录也用同一套文件边界。
-- `WorkspacePath` 是 UTF-8 相对路径，以 `/` 分隔并保留大小写与 Unicode 原样。除表示根的空串外，拒绝空段、`.`、`..`、绝对路径、反斜杠、Windows 卷前缀、控制字符、`<>:"|?*`、Windows 保留名及以点或空格结尾的段。总长度不超过 4096 字节，单段不超过 255 字节。可移植规则同时适用于既有路径。空路径只可用于目录枚举和元数据。画布节点 ID 须独立通过路径段校验才可用于素材目录。
-- 逐段打开并检查目录，叶子按操作要求打开或检查。Unix 使用不跟随符号链接的目录相对操作。Windows 以父句柄为基准打开组件并拒绝带 reparse 属性的条目，包括 junction。相对打开、检查与后续操作均绑定同一对象，禁止校验绝对字符串后再按字符串重新打开。需要新建目录的操作逐层安全创建，普通 `write` 要求父目录已存在。平台或文件系统无法满足这些约束时拒绝操作。参见 [cap-fs-ext 目录接口](https://docs.rs/cap-fs-ext/latest/cap_fs_ext/trait.DirExt.html)、[Linux openat2](https://man7.org/linux/man-pages/man2/openat2.2.html) 与 [Windows reparse point 文档](https://learn.microsoft.com/en-us/windows/win32/fileio/reparse-points-and-file-operations)。
-- 枚举只返回可表示为 `WorkspacePath` 的普通文件和目录。链接、特殊文件和无法表示的条目跳过，目录本身的读取失败按类型化错误返回。对已知目标发起直接操作时按相应路径、链接或类型错误返回。枚举结果可在使用前变化，使用时重新逐段校验。
-- 本模块自己产生的暂存名对枚举和监听不可见：`.openflow-<UUID>.tmp`、`.openflow-<UUID>.stage`，以及旧版崩溃遗留的 `.write-<UUID>.tmp`（`<UUID>` 为小写带连字符的 36 字符）。`list`、`list_page`、`watch`、导出和项目复制都跳过这些名称；直接按名称访问不受影响。
-- 遗留暂存物由 `Workspace::remove_stale_temporaries` 清理。调用方须已持有该项目的编辑租约；只处理上述名称、最后修改时间早于给定时长（`app` 取 24 小时）的普通文件和 `.stage` 目录，按身份核对后以不跟随链接的方式删除，目录内容无论类型一并移除。暂存和析构路径本身不凭名称回收目录。
+- `app` hands a user-authorized absolute directory to `WorkspaceRoot::open`. Opening canonicalizes the absolute path once, then stores it as a regular directory handle and its identity; the canonicalized path is used for display and project registration. Subsequent reads, enumeration, creation, publishing, renaming and deletion all use handle-relative operations and never reopen by the canonicalized string. The settings data directory uses the same file boundary.
+- `WorkspacePath` is a UTF-8 relative path separated by `/`, preserving case and Unicode as-is. Other than the empty string that represents the root, it rejects empty segments, `.`, `..`, absolute paths, backslashes, Windows volume prefixes, control characters, `<>:"|?*`, Windows reserved names and segments ending in a dot or space. Total length is at most 4096 bytes and a single segment at most 255 bytes. The portable rules also apply to existing paths. The empty path may be used only for directory enumeration and metadata. Canvas node IDs must independently pass path segment validation before they can be used for asset directories.
+- Open and check directories segment by segment, opening or checking the leaf as required by the operation. Unix uses directory-relative operations that do not follow symbolic links. Windows opens components relative to the parent handle and rejects entries with the reparse attribute, including junctions. Relative opening, checking and subsequent operations are all bound to the same object; validating an absolute string and then reopening by string is forbidden. Operations that create directories create each level safely, and a plain `write` requires the parent directory to already exist. The operation is rejected when the platform or filesystem cannot satisfy these constraints. See the [cap-fs-ext directory interface](https://docs.rs/cap-fs-ext/latest/cap_fs_ext/trait.DirExt.html), [Linux openat2](https://man7.org/linux/man-pages/man2/openat2.2.html) and the [Windows reparse point documentation](https://learn.microsoft.com/en-us/windows/win32/fileio/reparse-points-and-file-operations).
+- Enumeration returns only regular files and directories that can be represented as `WorkspacePath`. Links, special files and unrepresentable entries are skipped, and a failure to read the directory itself is returned as a typed error. Direct operations on a known target return the corresponding path, link or type error. Enumeration results can change before use, so each segment is revalidated when used.
+- Staging names produced by this module are invisible to enumeration and watching: `.openflow-<UUID>.tmp`, `.openflow-<UUID>.stage` and `.write-<UUID>.tmp` left by legacy crashes (`<UUID>` is 36 lowercase characters with hyphens). `list`, `list_page`, `watch`, export and project copy all skip these names; direct access by name is unaffected.
+- Leftover staging items are cleaned up by `Workspace::remove_stale_temporaries`. The caller must already hold the project's edit lease; only the names above, regular files and `.stage` directories whose last modification time is earlier than the given duration (`app` uses 24 hours) are processed, deleted after identity verification without following links, and directory contents are removed regardless of type. The staging and destruction paths themselves never reclaim directories by name.
 
-### 原子写
+### Atomic writes
 
-在已打开的目标父目录中独占创建仅本次操作拥有的临时文件（名称 `.openflow-<UUID>.tmp`），写完全部字节并同步文件后再发布。条件覆盖在同一文件的写入许可内比较磁盘内容修订号，尽量靠近平台原子替换操作。目标或父目录已不存在，或当前字节不匹配时返回 `Conflict`。`write_checked` 还比对预期目录项键，并在发布前复核项目根和父目录身份。重建缺失目标时，原目录项键只有在父目录和目标名称匹配时才有效。新增文件使用同目录且不覆盖目标的原子发布原语（经验证的独占重命名或适用文件系统的硬链接）。目标名已存在时返回 `AlreadyExists`，保留已有目标。发布前失败或取消时清理仅由本次操作拥有的未发布临时文件，保留原始错误。发布后清理暂存名或同步目录失败时记录 `warn`，仍报告已提交的修订号。断电持久性及目录同步行为在各平台实测。
+Exclusively create a temporary file owned only by this operation (name `.openflow-<UUID>.tmp`) in the already opened target parent directory, write all bytes and sync the file, then publish. Conditional overwrite compares the on-disk content revision within the write permit of the same file, as close as possible to the platform atomic replace operation. When the target or parent directory no longer exists, or the current bytes do not match, return `Conflict`. `write_checked` additionally compares the expected directory entry key and re-verifies the project root and parent directory identity before publishing. When recreating a missing target, the original directory entry key is valid only when the parent directory and target name match. New files use an atomic publish primitive in the same directory that does not overwrite the target (a verified exclusive rename or a hard link on filesystems that support it). When the target name already exists, return `AlreadyExists` and keep the existing target. On failure or cancellation before publishing, clean up unpublished temporary files owned only by this operation and preserve the original error. When cleaning up the staging name or syncing the directory fails after publishing, log `warn` and still report the committed revision number. Power-loss durability and directory sync behavior are measured on each platform.
 
-发布的文件在 Unix 上一律为 `0600`，覆盖既有文件后同样为 `0600`：`write`、`write_checked`、复制、素材导入和 ZIP 解包一视同仁，与旧版 `writeAtomic` 的默认权限一致。可执行包是唯一例外，见[可执行包](#可执行包)。Windows 默认沿用目录继承的 ACL。`WriteOptions::owner_only` 把“仅当前用户可访问”作为保证提出：Unix 上已由 `0600` 满足，Windows 上要求把 ACL 收窄到当前用户，无法保证时返回 `UnsupportedFilesystem`，不静默降级。设置文件、密钥文件和连接器凭据所在的文件都以 `owner_only` 写入。
+Published files are always `0600` on Unix, and remain `0600` after overwriting an existing file: `write`, `write_checked`, copy, asset import and ZIP unpacking all follow the same rule, matching the default permissions of the legacy `writeAtomic`. Executable bundles are the only exception, see [Executable bundles](#executable-bundles). Windows keeps the directory-inherited ACL by default. `WriteOptions::owner_only` states "accessible only to the current user" as a guarantee: on Unix it is already satisfied by `0600`; on Windows it requires narrowing the ACL to the current user, and returns `UnsupportedFilesystem` when that cannot be guaranteed rather than silently degrading. Settings files, key files and files holding connector credentials are all written with `owner_only`.
 
-Windows 上覆盖式重命名遇到共享冲突或拒绝访问（杀毒软件、索引器短暂占用）时，在 5 秒内每 100 毫秒重试，沿用旧版 `stubborn-fs` 的参数；独占发布不重试，冲突即返回 `AlreadyExists`。
+On Windows, when an overwriting rename hits a sharing violation or access denied (brief holds by antivirus software or indexers), retry every 100 ms for 5 seconds, reusing the legacy `stubborn-fs` parameters; exclusive publishing does not retry and returns `AlreadyExists` on conflict.
 
-`FileRevision` 是确切文件字节的 SHA-256，读取快照用同一份字节计算，成功写回后返回实际发布字节的新修订号。`Overwrite { expected: None }` 仅供明确允许无条件替换的流程，画布重试与冲突解决见 [app](app.md#保存与冲突)。素材导入沿用 100 MiB 上限，在元数据和分段读取阶段各自检查，目标使用独占发布。
+`FileRevision` is the SHA-256 of the exact file bytes; read snapshots are computed over the same bytes, and a successful write-back returns the new revision of the actually published bytes. `Overwrite { expected: None }` is only for flows that explicitly allow unconditional replacement; canvas retries and conflict resolution are in [app](app.md#保存与冲突). Asset import keeps the 100 MiB cap, checked separately during metadata and chunked reads, and the target uses exclusive publishing.
 
-### 并发
+### Concurrency
 
-同一目录项读共享（最多 64 个读者）、写独占、FIFO。`WorkspaceEntryKey` 由已打开的父目录身份和文件系统识别的叶名称组成，作用域为本进程。等价名称以及同一目录的多个打开句柄共享一个键，原子覆盖后键保持稳定。不同名称的硬链接占用不同目录项，因为发布只替换指定目录项。别名等价以当前文件系统为准，不能用显示路径的小写转换或文件 inode 作为键。
+Reads of the same directory entry share (at most 64 readers), writes are exclusive and FIFO. `WorkspaceEntryKey` consists of the identity of the opened parent directory and the leaf name as recognized by the filesystem, scoped to this process. Equivalent names and multiple open handles to the same directory share one key, and the key stays stable after an atomic overwrite. Hard links with different names occupy different directory entries, because publishing only replaces the specified directory entry. Alias equivalence follows the current filesystem; keying on a lowercase conversion of the display path or on the file inode is not allowed.
 
-同一 inode 有多个硬链接时，请求名称若不是任一硬链接的磁盘拼写，无法安全判断对应哪个目录项，返回 `AmbiguousAlias`。这是接受的限制：用磁盘拼写的请求总能成功，`app` 遇到 `AmbiguousAlias` 时用 `list` 返回的拼写重试，仍不唯一时请用户选择条目。
+When one inode has multiple hard links, if the requested name is not the on-disk spelling of any hard link, it cannot be safely determined which directory entry is meant, and `AmbiguousAlias` is returned. This is an accepted limitation: requests using the on-disk spelling always succeed, and when `app` encounters `AmbiguousAlias` it retries with the spelling returned by `list`, and asks the user to choose an entry if it is still not unique.
 
-重命名、复制、删除对相交路径互斥（包括祖先与后代），争用返回 `Busy`。读写和结构操作用文件系统中的实际名称比较已有路径段。结构许可对尚不存在的路径段按“最深的已存在祖先目录身份”登记：同一祖先下任意两个含不存在路径段的结构操作互斥，后到者返回 `Busy`，因此 `Assets/New.txt` 与 `assets/new.txt` 这类别名拼写不会各得一张许可。独占发布仍负责最终仲裁。可取消的读取或导入在队列等待和 IO 检查点响应。保存时的修订号比较与发布对本进程的工作区写入串行。外部进程修改可能落在最终比较与发布之间，检测到变化即报告冲突。验收记录这个竞态窗口和各文件系统的断电持久性边界。
+Renaming, copying and deletion exclude each other on intersecting paths (including ancestors and descendants), and contention returns `Busy`. Reads, writes and structural operations compare existing path segments by their actual names in the filesystem. Structural permits register segments that do not yet exist under "the identity of the deepest existing ancestor directory": any two structural operations containing non-existent path segments under the same ancestor exclude each other, and the later one returns `Busy`, so alias spellings such as `Assets/New.txt` and `assets/new.txt` do not each get a permit. Exclusive publishing still performs the final arbitration. Cancellable reads or imports respond at queue waits and IO checkpoints. Revision comparison and publishing during a save are serialized against this process's workspace writes. External process modifications may land between the final comparison and publishing, and a detected change reports a conflict. Acceptance records this race window and the power-loss durability boundaries of each filesystem.
 
-同卷改名使用独占原语。大小写等价但拼写不同的名称允许在同一目录项上改名。跨卷移动普通文件时先独占发布完整目标，再移除已核对身份的源。若移除源失败，仅回滚仍能确认由本次操作发布的目标。跨卷目录改名返回 `UnsupportedFilesystem`。复制目录时保留已发布的部分，拒绝将目录复制进自身。
+Same-volume renames use an exclusive primitive. Names that are case-equivalent but spelled differently may be renamed on the same directory entry. Moving a regular file across volumes first publishes the complete target exclusively, then removes the source after verifying identity. If removing the source fails, only roll back a target that can still be confirmed as published by this operation. Renaming a directory across volumes returns `UnsupportedFilesystem`. Copying a directory keeps the already published part, and copying a directory into itself is rejected.
 
-### 编辑租约与监听
+### Edit leases and watching
 
-`app` 在发布已打开项目之前，以项目根句柄及本用户的[固定应用锁目录](app.md#项目打开与锁)调用 `WorkspaceRoot::try_lock_editing`。固定目录独立于项目、`OPENFLOW_DATA_DIR` 和当前工作目录。锁文件以打开根的文件系统身份为键，别名和不同进程的数据根选择不会产生两把锁。锁文件为空并长期留在原位，模式为 `0600` 或等效的仅当前用户 ACL。持有非阻塞操作系统独占锁的句柄就是租约。已有有效租约时返回 `ProjectInUse`，打开或验证锁文件失败时返回具体错误。释放租约、正常退出或进程终止均释放操作系统锁。这项策略协调同用户的本机 Openflow 实例。
+Before publishing an opened project, `app` calls `WorkspaceRoot::try_lock_editing` with the project root handle and a [fixed application lock directory](app.md#项目打开与锁) for this user. The fixed directory is independent of the project, `OPENFLOW_DATA_DIR` and the current working directory. The lock file is keyed by the filesystem identity of the opened root, so aliases and different data root choices across processes do not produce two locks. The lock file is empty, stays in place long-term, and has mode `0600` or an equivalent current-user-only ACL. The handle holding the non-blocking operating system exclusive lock is the lease. When a valid lease already exists, return `ProjectInUse`; when opening or verifying the lock file fails, return the specific error. Releasing the lease, a normal exit or process termination all release the operating system lock. This policy coordinates local Openflow instances of the same user.
 
-活动项目使用有界监听队列。创建、写入、移走及改名转换为相对路径提示，改名的旧名和新名分别提示。溢出、后端要求重扫或无法安全定位事件时发送 `RescanRequired`。如果根的展示路径已经指向另一个对象，结束此监听并保留原根句柄语义。后端无法启动或终止时，`app` 仍可按修订号打开、保存和手动刷新。提示允许重复、合并和丢失，消费者始终通过工作区重新读取字节并用修订号区分自身保存和外部改动。
+The active project uses a bounded watch queue. Create, write, move-away and rename convert to relative path notifications, with rename reporting the old and new names separately. Send `RescanRequired` on overflow, when the backend requires a rescan, or when an event cannot be located safely. If the root's display path already points to another object, end this watch and keep the original root handle semantics. When the backend cannot start or stop, `app` can still open, save and manually refresh by revision. Notifications may be duplicated, coalesced or lost; consumers always re-read bytes through the workspace and use revision numbers to distinguish their own saves from external changes.
 
-### 平台原语
+### Platform primitives
 
-| 能力 | macOS | Linux | Windows |
+| Capability | macOS | Linux | Windows |
 |---|---|---|---|
-| 句柄相对打开且不跟随链接 | `cap-std`、`cap-fs-ext` 的 `open_dir_nofollow` 与不跟随的 `OpenOptions` | 同左 | 同左，`cap-primitives` 以 `FILE_FLAG_OPEN_REPARSE_POINT` 打开（`cap-primitives-4.0.3/src/windows/fs/oflags.rs`） |
-| 独占发布（目标存在则失败） | `rustix::fs::renameat_with` 的 `RenameFlags::NOREPLACE`，底层为 `RENAME_EXCL` | 同一调用，底层为 `renameat2` 的 `RENAME_NOREPLACE`（`rustix-1.1.6` 的 `types.rs`） | 没有已验证的句柄相对且不覆盖的原语。`cap-primitives` 的 `rename_unchecked` 先拼接完整路径再调用 `std::fs::rename`（按路径、会覆盖），不能充当独占发布 |
-| 覆盖发布 | `renameat_with` 无标志 | 同左 | 同上，且为路径式 |
-| 目录项真实名称 | 父目录枚举与 `(device, inode)` 匹配 | 同左 | 卷序列号与文件索引匹配，未验证 |
-| 编辑租约 | `std::fs::File::try_lock`（`flock`，自 Rust 1.89 稳定），锁文件由 `rustix` 的 `openat`、`NOFOLLOW`、`fchmod`、`geteuid` 校验属主与模式 | 同左 | `File::try_lock`（`LockFileEx`）；属主 SID 与 ACL 校验没有已验证的安全封装 |
-| 活动项目监听 | `notify` 的平台后端 | 同左 | 同左 |
-| 目录同步 | 对目录句柄 `sync_all` | 同左 | 不适用 |
-| 文件权限 | `0600`、目录 `0700` | 同左 | 仅当前用户的 ACL，未验证 |
+| Handle-relative open without following links | `cap-std`, `cap-fs-ext` `open_dir_nofollow` and non-following `OpenOptions` | Same as left | Same as left; `cap-primitives` opens with `FILE_FLAG_OPEN_REPARSE_POINT` (`cap-primitives-4.0.3/src/windows/fs/oflags.rs`) |
+| Exclusive publishing (fails when the target exists) | `rustix::fs::renameat_with` with `RenameFlags::NOREPLACE`, backed by `RENAME_EXCL` | The same call, backed by `renameat2` with `RENAME_NOREPLACE` (`types.rs` in `rustix-1.1.6`) | No verified handle-relative non-overwriting primitive. `cap-primitives` `rename_unchecked` joins the full path first and then calls `std::fs::rename` (path-based, overwriting), so it cannot serve as exclusive publishing |
+| Overwrite publishing | `renameat_with` without flags | Same as left | Same as above, and path-based |
+| Directory entry real name | Parent directory enumeration with `(device, inode)` matching | Same as left | Volume serial number with file index matching, unverified |
+| Edit lease | `std::fs::File::try_lock` (`flock`, stable since Rust 1.89); the lock file's owner and mode are verified through `rustix` `openat`, `NOFOLLOW`, `fchmod`, `geteuid` | Same as left | `File::try_lock` (`LockFileEx`); no verified safe wrapper for owner SID and ACL verification |
+| Active project watching | The platform backend of `notify` | Same as left | Same as left |
+| Directory sync | `sync_all` on the directory handle | Same as left | Not applicable |
+| File permissions | `0600`, directories `0700` | Same as left | Current-user-only ACL, unverified |
 
-`platform.rs` 与 `lease.rs` 的 Unix 实现依赖 `rustix`，Windows 实现需要独立分支，且不得使用 `unsafe`。缺少已验证原语的格子在对应平台上返回 `UnsupportedFilesystem`，不用字符串检查或复制后删除代替。
+The Unix implementations of `platform.rs` and `lease.rs` depend on `rustix`; the Windows implementation needs a separate branch and must not use `unsafe`. Cells lacking a verified primitive return `UnsupportedFilesystem` on the corresponding platform, without substituting string checks or copy-then-delete.
 
-### 删除
+### Deletion
 
-`app` 在显示确认前用 `prepare_deletion` 捕获打开项目、目标路径、目标身份和递归范围，用户明确确认本次永久删除才可将其转成一次性 `DeletionApproval`。执行时复查已批准的根、目标身份和范围，拒绝变更后的目标。目标身份来自更早的记录（例如安装记录里保存的可执行包目录身份）时，用 `prepare_deletion_expecting` 把已记录的 `DirectoryIdentity` 带入：当前目录身份不同则返回 `Conflict`，不进入确认流程。识别画布和保护最后一个画布由 [app](app.md) 调用 [canvas](canvas.md) 完成，扫描与删除按项目串行，素材和会话目录不参与计数。
+Before showing the confirmation, `app` uses `prepare_deletion` to capture the opened project, target path, target identity and recursive scope, and only explicit user confirmation of this permanent deletion converts it into a one-time `DeletionApproval`. Execution re-checks the approved root, target identity and scope and rejects a changed target. When the target identity comes from an earlier record (for example the executable bundle directory identity saved in an installation record), `prepare_deletion_expecting` carries the recorded `DirectoryIdentity`: if the current directory identity differs, return `Conflict` and do not enter the confirmation flow. Identifying canvases and protecting the last canvas are done by [app](app.md) calling [canvas](canvas.md); scanning and deletion are serialized per project, and asset and session directories are not counted.
 
-### ZIP 项目发布
+### ZIP project publishing
 
-`app` 经 HTTPS 取得 ZIP 字节后，在目标父目录句柄中暂存整棵目录树。压缩输入和实际解压字节各最多 512 MiB，最多 20 000 条目，调用方可以收紧上限。拒绝链接、非普通条目、越界路径、重复目录项、文件与目录的同名冲突及无法表达的路径。文件内容逐段解码、计数、写入并同步。压缩包中确认合法的普通文件按原字节保留。
+After `app` obtains ZIP bytes over HTTPS, it stages the whole directory tree in the target parent directory handle. Compressed input and actual unpacked bytes are each at most 512 MiB, with at most 20,000 entries; the caller can tighten the limits. Links, non-regular entries, out-of-bounds paths, duplicate directory entries, name conflicts between files and directories and unrepresentable paths are rejected. File content is decoded, counted, written and synced in chunks. Regular files confirmed valid in the archive are preserved as original bytes.
 
-`app` 通过暂存工作区访问候选文件，在 `assets` 目录之外读取不超过 20 MiB 的 JSON 候选，由 `canvas` 确认至少一份可打开的画布。确认通过后在同一父目录独占发布整棵目录树。已有目标返回 `AlreadyExists`。未提交的暂存目录仅在确认仍属本次操作时清理，业务校验失败或取消不会暴露目标。提交后返回实际结果。
+`app` accesses candidate files through the staging workspace, reads JSON candidates no larger than 20 MiB outside the `assets` directory, and `canvas` confirms at least one openable canvas. After confirmation passes, the whole directory tree is published exclusively in the same parent directory. An existing target returns `AlreadyExists`. An uncommitted staging directory is cleaned up only after confirming it still belongs to this operation, and business validation failures or cancellation never expose the target. The actual result is returned after commit.
 
-克隆的目标目录名由 `project_directory_name(display_name)` 生成：把 `<>:"/\|?*` 与控制字符替换为 `_`，去掉结尾的点和空格，截为 80 个字符；结果为空或其主干（首个 `.` 之前）是 Windows 保留设备名时改用 `Openflow`；再追加 `-` 与 8 位小写十六进制随机后缀。返回值是单段 `WorkspacePath`，总能通过路径校验。后缀冲突时发布返回 `AlreadyExists`，`app` 重新克隆。整个克隆（经 `connectors` 下载、`stage_project_archive`、画布校验、`publish`）的总期限为 300 秒，由 `app` 在期限到达时取消同一个 `CancellationToken`；本模块只响应取消，`app` 区分用户取消与超时并分别报告。
+The clone target directory name is generated by `project_directory_name(display_name)`: replace `<>:"/\|?*` and control characters with `_`, strip trailing dots and spaces, truncate to 80 characters; when the result is empty or its stem (before the first `.`) is a Windows reserved device name, use `Openflow`; then append `-` and an 8-character lowercase hexadecimal random suffix. The return value is a single-segment `WorkspacePath` that always passes path validation. When the suffix collides, publishing returns `AlreadyExists` and `app` clones again. The whole clone (download through `connectors`, `stage_project_archive`, canvas validation, `publish`) has a total limit of 300 seconds, and `app` cancels the same `CancellationToken` when the limit is reached; this module only responds to cancellation, and `app` distinguishes user cancellation from timeout and reports them separately.
 
-### 可执行包
+### Executable bundles
 
-`stage_executable_archive` 复用 ZIP 暂存与 `StagedProject::publish`，供 [connectors](connectors.md#mcpb-本地服务器包) 安装 MCPB 包。调用方给出 `executable_entries`（包内允许执行的相对路径白名单）与 `ArchiveLimits`（连接器取 50 MiB 压缩、200 MiB 解压、20 000 条目）。拒绝不在归档内、是目录、是链接或重解析点的执行条目，以及仅大小写不同的重复执行条目。Unix 上暂存目录及所有子目录为 `0700`，普通文件为 `0600`，白名单文件为 `0700`；Windows 校验目标位于仅当前用户可访问的应用私有根下，不能确认时返回 `UnsupportedFilesystem`。先校验、写入并同步，再独占发布，失败清理暂存。
+`stage_executable_archive` reuses ZIP staging and `StagedProject::publish` to install MCPB bundles for [connectors](connectors.md#mcpb-本地服务器包). The caller provides `executable_entries` (an allowlist of relative paths inside the bundle that may be executed) and `ArchiveLimits` (connectors use 50 MiB compressed, 200 MiB unpacked, 20,000 entries). Executable entries that are not inside the archive, are directories, are links or reparse points, and duplicate executable entries that differ only in case are rejected. On Unix the staging directory and all subdirectories are `0700`, regular files `0600` and allowlisted files `0700`; on Windows the target is verified to be under an application-private root accessible only to the current user, and `UnsupportedFilesystem` is returned when this cannot be confirmed. Validate, write and sync first, then publish exclusively, and clean up staging on failure.
 
-`inspect_executable_archive` 以能力句柄遍历已发布的目录，返回 `ArchiveTreeInspection`：目录身份 `DirectoryIdentity`（不透明、可序列化为文本）与按路径字节序排序的 `(相对路径, 文件内容 SHA-256, 可执行位)`。拒绝链接、权限异常（目录非 `0700`、文件非 `0600`/`0700`）、超限，以及遍历期间目录身份变化。可执行位按执行位是否存在于白名单判定，不读取归档里的模式。树摘要的编码和比较由 `connectors` 负责，本模块不解释条目含义。删除走上节的 `prepare_deletion_expecting`。
+`inspect_executable_archive` walks the published directory with capability handles and returns `ArchiveTreeInspection`: the directory identity `DirectoryIdentity` (opaque, serializable as text) and `(relative path, file content SHA-256, executable bit)` sorted by path byte order. Links, abnormal permissions (directories not `0700`, files not `0600`/`0700`), over-limit and directory identity changes during the walk are rejected. The executable bit is decided by whether the allowlist contains the path, not by reading modes in the archive. Encoding and comparison of the tree digest are handled by `connectors`; this module does not interpret entry meanings. Deletion uses `prepare_deletion_expecting` from the previous section.
 
-### 项目导出
+### Project export
 
-`export_project_archive` 把项目根目录写成一个 ZIP 文件，供用户另存。目标是 `app` 经保存对话框授权后打开的目录 `WorkspaceRoot`（`destination`）和其中的单段文件名；目标目录的规范路径不得位于项目根之内（含相等），否则返回 `InvalidPath`。上限默认且最大：条目（文件与目录）10 000、文件字节总数 1 GiB、产出 ZIP 1 GiB，调用方可以收紧。逐目录枚举，拒绝含 `\` 或 `:` 的名称、符号链接与特殊文件（返回 `InvalidPath`、`Symlink`、`UnsupportedEntry`），跳过本模块的暂存名；文件以不跟随链接的句柄打开，打开后比对设备号与对象编号与枚举时一致，不一致返回 `Conflict`；读取字节数计入上限，超限返回 `ArchiveLimit`。ZIP 按流写入暂存文件（Deflate，快速级别，与旧版 `level: 1` 相当），每个条目与每个读取分段检查取消并报告 `ArchiveProgress`。写完并同步后独占发布；目标已存在时，`overwrite` 为假返回 `AlreadyExists`，为真则原子替换（用户已在保存对话框确认）。失败或取消清理暂存且不留下目标。导出文件使用 Unix 默认新文件权限（`0666` 去掉 umask），因为它交给用户保存。
+`export_project_archive` writes the project root directory to one ZIP file for the user to save elsewhere. The target is the directory `WorkspaceRoot` (`destination`) that `app` opens after authorization by the save dialog, plus a single-segment file name in it; the canonical path of the target directory must not be inside the project root (including equality), otherwise return `InvalidPath`. The caps are default and maximum: 10,000 entries (files and directories), 1 GiB total file bytes and 1 GiB produced ZIP; the caller can tighten them. Enumerate directory by directory, rejecting names containing `\` or `:`, symbolic links and special files (returning `InvalidPath`, `Symlink`, `UnsupportedEntry`), and skipping this module's staging names; files are opened with non-following handles, and after opening the device number and object number are compared with those seen during enumeration, returning `Conflict` on mismatch; bytes read count toward the limit and exceeding it returns `ArchiveLimit`. The ZIP is written to a staging file as a stream (Deflate, fast level, comparable to the legacy `level: 1`), and cancellation is checked and `ArchiveProgress` reported for each entry and each read chunk. After writing and syncing, publish exclusively; when the target already exists, return `AlreadyExists` if `overwrite` is false, or atomically replace it if true (the user already confirmed in the save dialog). Failure or cancellation cleans up staging and leaves no target. The exported file uses the default Unix new-file permissions (`0666` minus umask), because it is handed to the user to keep.
 
-### 数据目录、素材库与私有临时根
+### Data directory, asset library and private temporary root
 
-`WorkspaceRoot::open_or_create(path)` 供 `app` 打开数据目录：路径须为绝对路径；逐级创建缺失的目录，新建目录权限为 `0700`，已存在的目录保持原权限；最终目标必须是普通目录而非链接。之后 `Workspace::create_private_directory` 以同样规则在根内逐层创建 `0700` 目录，`open_directory_root` 以句柄相对方式把根内的某个子目录作为新的 `WorkspaceRoot` 打开。默认项目根 `<数据目录>/workspaces`、全局素材库 `<数据目录>/assets`、可执行包目录 `connector-mcpb/` 都按此创建。路径的选择和旧目录发现归 `app`（见[迁移计划 §3.2](../MIGRATION_PLAN.md#32-发行与旧数据目录)）。
+`WorkspaceRoot::open_or_create(path)` is used by `app` to open the data directory: the path must be absolute; missing directories are created level by level with permissions `0700`, and existing directories keep their permissions; the final target must be a regular directory and not a link. Afterwards `Workspace::create_private_directory` creates `0700` directories level by level inside the root under the same rules, and `open_directory_root` opens a subdirectory inside the root as a new `WorkspaceRoot` in a handle-relative way. The default project root `<data directory>/workspaces`, the global asset library `<data directory>/assets` and the executable bundle directory `connector-mcpb/` are all created this way. Path selection and legacy directory discovery belong to `app` (see [migration plan §3.2](../MIGRATION_PLAN.md#32-发行与旧数据目录)).
 
-全局素材库以 `open_directory_root("assets")` 得到独立的 `WorkspaceRoot`，之后读、写（`WriteMode::Overwrite { expected }` 对应旧版的修订号校验）、`create_directory`、`rename`、`prepare_deletion` 都使用同一套接口。`read_limited` 在元数据和分段读取两个阶段检查字节上限（素材为 100 MiB），超限返回 `FileTooLarge`。`list_page` 分页列出或检索：每页 `limit` 最大 50，每页最多扫描 2000 个条目；带检索词时递归（深度不超过 64）并仅返回名称与路径的小写形式包含检索词的文件；条目按路径字节序深度优先排列。游标不透明，绑定根身份、起始目录和检索词，记录最后返回的路径，续页返回其后的条目；目录在翻页之间变化不会产生重复。游标与根、目录或检索词不匹配、或无法解析时返回 `StaleCursor`，调用方重新查询。
+The global asset library is obtained as an independent `WorkspaceRoot` via `open_directory_root("assets")`, after which reads, writes (`WriteMode::Overwrite { expected }` corresponds to the legacy revision check), `create_directory`, `rename` and `prepare_deletion` all use the same interface. `read_limited` checks the byte limit in both the metadata and chunked read phases (100 MiB for assets) and returns `FileTooLarge` when exceeded. `list_page` lists or searches by page: each page has `limit` at most 50 and scans at most 2000 entries; with a search term it recurses (depth at most 64) and returns only files whose name and path in lowercase contain the term; entries are ordered depth-first by path byte order. The cursor is opaque, bound to the root identity, starting directory and search term, records the last returned path, and the next page returns entries after it; directory changes between pages do not produce duplicates. When the cursor does not match the root, directory or search term, or cannot be parsed, return `StaleCursor` and the caller re-queries.
 
-`PrivateTemporaryRoot` 是数据目录下 `tmp/`（`0700`），供浏览器资料目录等子进程私有状态使用，不属于用户数据。`create_directory(prefix)` 创建 `<prefix>-<UUID>/`（`prefix` 须为单个合法路径段），其中的 `.owner` 文件由持有者保持 `File::try_lock` 独占锁，直到 `PrivateTemporaryDirectory` 被移除或丢弃，进程退出时由系统释放。多个 Openflow 进程可同时运行，因此 `sweep_abandoned` 只删除能取得 `.owner` 锁的目录（属主已退出），以及缺少 `.owner` 且创建超过 60 秒的目录；删除不跟随链接，目录内的链接、套接字等条目直接移除。`app` 在启动时调用一次 `sweep_abandoned`，并在退出时对仍持有的目录调用 `remove`。`PrivateTemporaryDirectory::path` 交给浏览器作为 `--user-data-dir`，其内容由子进程自行管理。
+`PrivateTemporaryRoot` is `tmp/` (`0700`) under the data directory, used for private state of child processes such as browser profile directories, and is not user data. `create_directory(prefix)` creates `<prefix>-<UUID>/` (`prefix` must be a single valid path segment), where the `.owner` file is held under an exclusive `File::try_lock` by the owner until the `PrivateTemporaryDirectory` is removed or dropped, and released by the system on process exit. Multiple Openflow processes may run at once, so `sweep_abandoned` deletes only directories whose `.owner` lock can be acquired (the owner has exited) and directories without `.owner` that were created more than 60 seconds ago; deletion does not follow links, and entries such as links and sockets inside a directory are removed directly. `app` calls `sweep_abandoned` once at startup and calls `remove` on directories still held at exit. `PrivateTemporaryDirectory::path` is given to the browser as `--user-data-dir`, and its content is managed by the child process itself.
 
-### 设置文件与项目列表
+### Settings file and project list
 
-数据目录下的 `settings.json` 读取为 JSON 对象。只有文件明确不存在时可从空设置开始，首写用独占发布。读取成功但文件不是有效 JSON 对象时返回 `SettingsCorrupt`，原文件保留原位，不自动改名、重建或覆盖。`app` 可以用内存中的默认值继续启动并显示原因。权限错误与其他 IO 错误分别上报，仍保留原文件。
+`settings.json` under the data directory is read as a JSON object. Starting from empty settings is allowed only when the file explicitly does not exist, and the first write uses exclusive publishing. When reading succeeds but the file is not a valid JSON object, return `SettingsCorrupt`, keep the original file in place, and never rename, rebuild or overwrite it automatically. `app` may continue starting with in-memory defaults and display the reason. Permission errors are reported separately from other IO errors, and the original file is still kept.
 
-更新设置只改目标路径，下层键按给定的路径段处理，键中的点是普通字符。合并最新已提交的对象、写回与更新缓存串行，保留各层无关字段。按文件修订号保存，失败时保留上次已提交的缓存；外部修改后由调用方先 `SettingsStore::reload` 再重试，缓存不会自行覆盖外部内容。
+Updating settings changes only the target path, with nested keys treated as the given path segments and dots in keys treated as ordinary characters. Merge the latest committed object, write back and update the cache serially, preserving unrelated fields at each level. Save by file revision and keep the last committed cache on failure; after an external modification the caller calls `SettingsStore::reload` first and then retries, and the cache never overwrites external content by itself.
 
-`SettingsStore::revision` 返回缓存对应的 `SettingsRevision`（文件不存在时为空）。`set_if` 与 `set_many_if` 在同一写锁内比较调用方修订、缓存修订和磁盘修订，任一不同即返回 `Conflict`。`set_many_if` 按给定顺序把路径和值应用到同一候选对象，全部有效后经一次带修订检查的原子写入提交。路径为空或中间段的现有值不是对象时返回 `InvalidSettingsValue`。提交失败保留原文件和上次缓存。空批次仍校验修订，校验通过后直接返回，无磁盘写入。
+`SettingsStore::revision` returns the `SettingsRevision` corresponding to the cache (empty when the file does not exist). `set_if` and `set_many_if` compare the caller revision, the cache revision and the disk revision within the same write lock, and return `Conflict` when any differs. `set_many_if` applies paths and values to the same candidate object in the given order, and commits once all are valid through a single atomic write with a revision check. When the path is empty or an intermediate segment's existing value is not an object, return `InvalidSettingsValue`. A failed commit keeps the original file and the last cache. An empty batch still validates revisions, then returns directly after validation with no disk write.
 
-旧版 `conf` 每次读取都重读磁盘，外部修改立即可见。原生版用 `SettingsStore::watch` 对数据目录中的 `settings.json` 建立监听（目录级、非递归、只关注该名称，忽略自身写入引起的事件）：外部变化后在去抖间隔后自动 `reload`，成功时发出 `SettingsChange::Reloaded`，内容损坏或读取失败时保留上一份缓存并发出 `SettingsChange::ReloadFailed`。监听后端不可用时 `watch` 返回错误，`set` 与 `set_if` 仍按磁盘修订返回 `Conflict`，`app` 可手动 `reload`。
+The legacy `conf` re-reads the disk on every read, so external modifications are visible immediately. The native version uses `SettingsStore::watch` to establish a watch on `settings.json` in the data directory (directory level, non-recursive, only that name, ignoring events caused by its own writes): after an external change it automatically `reload`s after a debounce interval, emitting `SettingsChange::Reloaded` on success, or keeping the last cache and emitting `SettingsChange::ReloadFailed` when content is corrupt or reading fails. When the watch backend is unavailable, `watch` returns an error, `set` and `set_if` still return `Conflict` based on the disk revision, and `app` can `reload` manually.
 
-设置、密钥和项目登记以 `owner_only` 写入；数据目录首写 `settings.json` 前由 `open_or_create` 保证目录存在。
+Settings, keys and project registrations are written with `owner_only`; `open_or_create` guarantees the data directory exists before the first write of `settings.json`.
 
-项目登记使用 `settings.stores["openflow.projectList"]` 对象。其 `project` 为当前项目（可为 `null`），`projectList` 为已知项目，`sceneList` 为独立的最近场景列表。项目条目已有字段为 `directory`（绝对路径）、`name`、`lastOpenedAt`（Unix 毫秒）。登记使用打开成功的目录，保留已有名称和未知字段，最近打开项置首，并把该项设为当前项目；项目移动后按显式指定的旧目录迁移登记。外置盘断开或目录暂时不可达时保留登记。`rename` 去掉名称首尾空白，空名称返回 `InvalidName`，目录未登记返回 `NotFound`，并同步更新同目录的当前项目。`sceneList` 条目与项目条目形状相同（`directory`、`name`、`lastOpenedAt`）：`register_scene` 以规范目录去重并置首，保留已有名称，缺省名称取目录名；`rename_scene` 与 `forget_scene` 规则同项目的改名与移除，移除只改登记不删文件。修改项目登记保留 `sceneList` 与其他设置，修改场景登记保留项目登记。该键缺失时按空列表读取，存在且结构不合法时返回 `InvalidSettingsValue` 并保留原值。`master` 的网页来源私有缓存只在旧版成功迁入该磁盘键后随设置迁移。
+Project registration uses the `settings.stores["openflow.projectList"]` object. Its `project` is the current project (may be `null`), `projectList` is known projects and `sceneList` is a separate recent scene list. Project entries already have the fields `directory` (absolute path), `name` and `lastOpenedAt` (Unix milliseconds). Registration uses the successfully opened directory, preserves existing names and unknown fields, puts the most recently opened item first and makes it the current project; after a project moves, the registration is migrated using the explicitly specified old directory. Registrations are kept when an external disk is disconnected or the directory is temporarily unreachable. `rename` trims leading and trailing whitespace from the name, returns `InvalidName` for an empty name and `NotFound` when the directory is not registered, and updates the current project for the same directory in sync. `sceneList` entries have the same shape as project entries (`directory`, `name`, `lastOpenedAt`): `register_scene` deduplicates by canonical directory and puts the entry first, preserves existing names and defaults the name to the directory name; `rename_scene` and `forget_scene` follow the same rules as project rename and removal, and removal only changes the registration without deleting files. Modifying project registrations preserves `sceneList` and other settings, and modifying scene registrations preserves project registrations. When the key is missing it is read as an empty list; when it exists with an invalid structure, return `InvalidSettingsValue` and keep the original value. The legacy web-origin private cache of `master` only migrates with settings after the legacy version successfully imports it into this on-disk key.
 
-## 契约（Contracts）
+## Contracts
 
-### 对外提供
+### Provided
 
 ```rust
 #[derive(Clone)]
@@ -417,113 +417,113 @@ impl ProjectEntry {
 }
 ```
 
-`WorkspaceRoot::path` 提供登记与展示路径。`same_directory` 比较两份已打开根的文件系统身份，供 `app` 复用现有项目会话。`try_lock_editing` 返回随句柄释放的独占租约。`Workspace::read` 返回同一打开文件的实际相对路径、目录项键、字节与对应修订号。`read_range` 从 `start` 读取至 `end` 之前，短文件以 EOF 为准，起点在 EOF 或区间为空时返回空字节，起点大于终点返回 `InvalidRange`。`stat` 仅在路径不存在时返回 `None`。条目类型不支持、权限不足或读取失败时返回对应的类型化错误。
+`WorkspaceRoot::path` provides the path for registration and display. `same_directory` compares the filesystem identities of two opened roots so `app` can reuse an existing project session. `try_lock_editing` returns an exclusive lease released with the handle. `Workspace::read` returns the actual relative path of the same opened file, the directory entry key, the bytes and the corresponding revision number. `read_range` reads from `start` up to but not including `end`; a short file ends at EOF, an empty range or a start at EOF returns empty bytes, and a start greater than the end returns `InvalidRange`. `stat` returns `None` only when the path does not exist. Unsupported entry types, insufficient permissions or read failures return the corresponding typed error.
 
-`WorkspaceWatcher::next` 等待下一条提示，后端结束时返回 `None`。丢弃监听句柄结束订阅。消费者重新读取提示涉及的文件，`RescanRequired` 触发重新枚举及核对常驻会话。
+`WorkspaceWatcher::next` waits for the next notification and returns `None` when the backend ends. Dropping the watch handle ends the subscription. Consumers re-read the files involved in the notification, and `RescanRequired` triggers re-enumeration and reconciliation of persistent sessions.
 
-`DeletionTarget::confirmed_by_user` 只能在对应的 UI 确认后调用。`remove` 消费凭证，拒绝不匹配的根、目标或范围。`ProjectRegistry` 从共享的 `SettingsStore` 读取和更新项目登记，`register` 优先使用非空指定名称，否则沿用现有名称或目录名，并把登记项设为当前项目。`clear_current` 只清空与指定项目根匹配的当前项，保留最近列表、场景列表和未知字段。`forget` 仅移除登记，若对应当前项目则清空 `project`，未命中时不写回设置。`reload` 在外部修改后重新读取磁盘并替换缓存，供 `set` 返回冲突后重试。
+`DeletionTarget::confirmed_by_user` may be called only after the corresponding UI confirmation. `remove` consumes the evidence and rejects a mismatched root, target or scope. `ProjectRegistry` reads and updates project registrations from the shared `SettingsStore`; `register` prefers a non-empty given name, otherwise keeps the existing name or the directory name, and makes the registration entry the current project. `clear_current` clears only the current entry matching the given project root, preserving the recent list, scene list and unknown fields. `forget` removes only the registration, clears `project` if it is the current project, and writes nothing back to settings when nothing matched. `reload` re-reads the disk after an external modification and replaces the cache, for retries after `set` returns a conflict.
 
-`WriteOptions` 为 `#[non_exhaustive]` 且实现 `Default`：`owner_only` 见[原子写](#原子写)，`with_cancel` 在排队、写入与发布前检查取消，`with_expected_entry` 等同 `write_checked` 的目录项键比对。`write` 与 `write_checked` 等价于对应的默认选项。`read_limited` 与 `read` 相同，另在元数据或读取字节超过 `max_bytes` 时返回 `FileTooLarge`。`list_page` 与 `DirectoryCursor` 的语义见[数据目录、素材库与私有临时根](#数据目录素材库与私有临时根)；`DirectoryPageRequest::new` 把 `limit` 限制在 1 到 50。`open_or_create` 与 `create_private_directory` 对已存在的非目录返回 `AlreadyExists`，对链接返回 `Symlink`。`open_directory_root` 返回的 `WorkspaceRoot` 与父根共享协调器，`path()` 为父根展示路径加子路径。
+`WriteOptions` is `#[non_exhaustive]` and implements `Default`: `owner_only` is described in [Atomic writes](#atomic-writes), `with_cancel` checks cancellation before queueing, writing and publishing, and `with_expected_entry` is equivalent to the directory entry key comparison of `write_checked`. `write` and `write_checked` are equivalent to the corresponding default options. `read_limited` behaves like `read` but returns `FileTooLarge` when metadata or read bytes exceed `max_bytes`. The semantics of `list_page` and `DirectoryCursor` are in [Data directory, asset library and private temporary root](#data-directory-asset-library-and-private-temporary-root); `DirectoryPageRequest::new` clamps `limit` to 1 through 50. `open_or_create` and `create_private_directory` return `AlreadyExists` for an existing non-directory and `Symlink` for a link. The `WorkspaceRoot` returned by `open_directory_root` shares the coordinator with the parent root, and `path()` is the parent root display path plus the subpath.
 
-`remove_stale_temporaries` 返回删除的条目数，规则见[工作区与路径](#工作区与路径)；`prepare_deletion_expecting` 在身份不符时返回 `Conflict`。`stage_executable_archive`、`inspect_executable_archive`、`export_project_archive`、`project_directory_name` 的规则见同名章节；`ExportOptions` 的上限只能收紧，`ArchiveProgress` 在每个条目和至少每 1 MiB 读取后回调，回调不得阻塞。`DirectoryIdentity::parse` 只验证文本形状，身份是否对应现有目录在 `prepare_deletion_expecting` 与 `inspect_executable_archive` 比对。
+`remove_stale_temporaries` returns the number of deleted entries; the rules are in [Workspaces and paths](#workspaces-and-paths); `prepare_deletion_expecting` returns `Conflict` when the identity does not match. The rules of `stage_executable_archive`, `inspect_executable_archive`, `export_project_archive` and `project_directory_name` are in the sections of the same names; `ExportOptions` limits can only be tightened, `ArchiveProgress` is called back for each entry and after at least every 1 MiB read, and callbacks must not block. `DirectoryIdentity::parse` validates only the text shape; whether the identity corresponds to an existing directory is compared in `prepare_deletion_expecting` and `inspect_executable_archive`.
 
-`SettingsStore::open` 经 `WorkspaceRoot::open_or_create` 打开数据目录。`SettingsRevision` 是缓存快照对应的磁盘修订，文件不存在时为空；`SettingsWatcher::next` 在后端结束时返回 `None`，丢弃即停止监听。`ProjectRegistry::rename`、`register_scene`、`rename_scene`、`forget_scene` 的规则见[设置文件与项目列表](#设置文件与项目列表)。
+`SettingsStore::open` opens the data directory through `WorkspaceRoot::open_or_create`. `SettingsRevision` is the disk revision corresponding to the cached snapshot and is empty when the file does not exist; `SettingsWatcher::next` returns `None` when the backend ends, and dropping it stops watching. The rules of `ProjectRegistry::rename`, `register_scene`, `rename_scene` and `forget_scene` are in [Settings file and project list](#settings-file-and-project-list).
 
-`PrivateTemporaryRoot::open` 在数据目录下创建或打开 `tmp/`。`create_directory` 返回的目录在 `PrivateTemporaryDirectory` 丢弃时安排后台清理，`remove` 显式清理并报告失败。
+`PrivateTemporaryRoot::open` creates or opens `tmp/` under the data directory. The directory returned by `create_directory` is cleaned up in the background when the `PrivateTemporaryDirectory` is dropped, and `remove` cleans up explicitly and reports failures.
 
-`ArchiveLimits::default` 使用 ZIP 上限，`new` 将调用方给出的每个值限制在相应上限以内。`StagedProject::workspace` 仅用于 `app` 的读取校验。发布与放弃消费暂存凭证。显式放弃时报告清理失败，未消费的凭证析构时安排后台清理。发布前失败也清理暂存，仍返回原始错误。
+`ArchiveLimits::default` uses the ZIP caps, and `new` clamps each value given by the caller to the corresponding cap. `StagedProject::workspace` is only for `app`'s read validation. Publishing and discarding consume the staging evidence. An explicit discard reports cleanup failures, and dropping unconsumed evidence schedules background cleanup. Failures before publishing also clean up staging and still return the original error.
 
-### 需要的端口
+### Required ports
 
-无。外部文件导入由 `app` 传入经用户选取或授权的普通文件。该输入只用于读取，目标通过工作区写入契约发布。目录选择、确认对话框与回收站由 `ui` / `app` 编排。
+None. External file import is given by `app` as a regular file selected or authorized by the user. That input is used only for reading, and the target is published through the workspace write contract. Directory pickers, confirmation dialogs and the trash are orchestrated by `ui` / `app`.
 
-### 事件与错误
+### Events and errors
 
-`WorkspaceError` 为 `#[non_exhaustive]` 枚举。`CopyIncomplete` 携带 `target: WorkspacePath` 与 `source: Box<WorkspaceError>`，`Io` 携带 `operation: &'static str`、`path: Option<PathBuf>` 与 `source: std::io::Error`。其余变体无载荷。`WorkspaceError::code(&self) -> types::ErrorCode` 返回稳定码。`impl From<WorkspaceError> for types::AppError` 以固定码构造错误，保留原错误作为进程内 `source`。错误显示不输出路径、原始 IO 原因或用户内容。
+`WorkspaceError` is a `#[non_exhaustive]` enum. `CopyIncomplete` carries `target: WorkspacePath` and `source: Box<WorkspaceError>`; `Io` carries `operation: &'static str`, `path: Option<PathBuf>` and `source: std::io::Error`. The remaining variants have no payload. `WorkspaceError::code(&self) -> types::ErrorCode` returns a stable code. `impl From<WorkspaceError> for types::AppError` constructs an error with a fixed code and keeps the original error as the in-process `source`. Error displays never output paths, original IO causes or user content.
 
-| 变体 | 稳定码 | 含义 |
+| Variant | Stable code | Meaning |
 |---|---|---|
-| `InvalidPath` | `workspace.invalid_path` | 绝对路径、`..`、非法字符、保留名 |
-| `OutsideRoot` | `workspace.outside_root` | 解析后越出根目录 |
-| `Symlink` | `workspace.symlink_rejected` | 目标或其间的路径段是符号链接或 Windows reparse point |
-| `UnsupportedFilesystem` | `workspace.unsupported_filesystem` | 当前平台或文件系统缺少要求的能力 |
-| `UnsupportedEntry` | `workspace.unsupported_entry` | 目标为当前操作不支持的类型，例如设备文件 |
-| `NotFound` | `workspace.not_found` | 不存在 |
-| `AlreadyExists` | `workspace.already_exists` | 独占创建或重命名目标已存在 |
-| `Busy` | `workspace.busy` | 路径被其他操作占用 |
-| `ProjectInUse` | `workspace.project_in_use` | 固定锁目录中的项目编辑租约已由另一打开句柄持有 |
-| `Conflict` | `workspace.revision_conflict` | 文件被外部修改，`expected` 不匹配 |
-| `CopyIncomplete` | `workspace.copy_incomplete` | 复制中途失败，已复制部分保留，错误携带目标路径 |
-| `Protected` | `workspace.protected` | 试图修改根目录本身或删除目标、根、批准范围不符 |
-| `SettingsCorrupt` | `workspace.settings_corrupt` | 已读取的设置字节无法解析为 JSON 对象，原件仍在 |
-| `InvalidSettingsValue` | `workspace.invalid_settings_value` | 项目登记或待更新的设置路径有不兼容的结构，保留旧值 |
-| `ArchiveLimit` | `workspace.archive_limit` | 压缩包超过大小或条目限制 |
-| `InvalidArchive` | `workspace.invalid_archive` | ZIP 损坏、含不支持的条目、路径不安全或条目相互冲突 |
-| `InvalidRange` | `workspace.invalid_range` | 读取区间的起点大于终点 |
-| `FileTooLarge` | `workspace.file_too_large` | 导入文件超过大小上限 |
-| `PermissionDenied` | `workspace.permission_denied` | 无权限 |
-| `Io` | `workspace.io` | 其他 IO 错误，携带操作与路径 |
-| `Cancelled` | `workspace.cancelled` | 被取消 |
-| `AmbiguousAlias` | `workspace.ambiguous_alias` | 请求名称不是磁盘拼写，且同一 inode 有多个硬链接，无法确定目录项；用 `list` 返回的拼写重试 |
-| `InvalidName` | `workspace.invalid_name` | 项目或场景名称为空（去掉首尾空白后） |
-| `StaleCursor` | `workspace.stale_cursor` | 分页游标无法解析，或与根、目录、检索词不匹配 |
+| `InvalidPath` | `workspace.invalid_path` | Absolute path, `..`, invalid characters, reserved names |
+| `OutsideRoot` | `workspace.outside_root` | Resolves outside the root directory |
+| `Symlink` | `workspace.symlink_rejected` | The target or an intermediate path segment is a symbolic link or a Windows reparse point |
+| `UnsupportedFilesystem` | `workspace.unsupported_filesystem` | The current platform or filesystem lacks a required capability |
+| `UnsupportedEntry` | `workspace.unsupported_entry` | The target is a type the current operation does not support, such as a device file |
+| `NotFound` | `workspace.not_found` | Does not exist |
+| `AlreadyExists` | `workspace.already_exists` | The target of exclusive creation or rename already exists |
+| `Busy` | `workspace.busy` | The path is held by another operation |
+| `ProjectInUse` | `workspace.project_in_use` | The project edit lease in the fixed lock directory is already held by another open handle |
+| `Conflict` | `workspace.revision_conflict` | The file was modified externally and `expected` does not match |
+| `CopyIncomplete` | `workspace.copy_incomplete` | A copy failed midway, the copied part is kept and the error carries the target path |
+| `Protected` | `workspace.protected` | An attempt to modify the root itself, or the delete target, root or approved scope does not match |
+| `SettingsCorrupt` | `workspace.settings_corrupt` | The settings bytes read cannot be parsed as a JSON object; the original is still there |
+| `InvalidSettingsValue` | `workspace.invalid_settings_value` | The project registration or the settings path to update has an incompatible structure and the old value is kept |
+| `ArchiveLimit` | `workspace.archive_limit` | The archive exceeds size or entry limits |
+| `InvalidArchive` | `workspace.invalid_archive` | The ZIP is corrupt, contains unsupported entries, has unsafe paths or conflicting entries |
+| `InvalidRange` | `workspace.invalid_range` | The start of the read range is greater than its end |
+| `FileTooLarge` | `workspace.file_too_large` | The imported file exceeds the size cap |
+| `PermissionDenied` | `workspace.permission_denied` | No permission |
+| `Io` | `workspace.io` | Another IO error, carrying the operation and path |
+| `Cancelled` | `workspace.cancelled` | Cancelled |
+| `AmbiguousAlias` | `workspace.ambiguous_alias` | The requested name is not the on-disk spelling and the same inode has multiple hard links, so the directory entry cannot be determined; retry with the spelling returned by `list` |
+| `InvalidName` | `workspace.invalid_name` | The project or scene name is empty (after trimming) |
+| `StaleCursor` | `workspace.stale_cursor` | The paging cursor cannot be parsed or does not match the root, directory or search term |
 
-`ui` 按稳定码本地化可见失败，监听降级由 `app` 作为状态上报。打开项目及保存成功由 `app` 记录 `info`，工作区记录监听失去覆盖及发布后清理失败的 `warn`。交给调用方处理的错误只在处理处记录。后台 IO 继承调用方的任务、会话或运行 span（有对应 ID 时）。字段使用 `state`、`bytes`、`duration_ms` 和 `error.code`，遵守 [logging 字段白名单](logging.md#对其他模块的要求)。
+`ui` localizes visible failures by stable code, and watch degradation is reported by `app` as state. Opening a project and successful saves are logged at `info` by `app`, and the workspace logs `warn` for lost watch coverage and for post-publish cleanup failures. Errors handed to the caller are logged only where they are handled. Background IO inherits the caller's task, session or run span (when a corresponding ID exists). Fields use `state`, `bytes`, `duration_ms` and `error.code`, following the [logging field allowlist](logging.md#对其他模块的要求).
 
-### 数据格式
+### Data formats
 
-- `settings.json` 保留旧顶层键和未知值，键序按原文件顺序，新键追加在所在对象末尾。Unix 文件权限为 `0600`，Windows 使用仅当前用户可访问的 ACL。键内部结构由各自的业务模块解释，项目登记格式见上文。
-- 工作区目录布局：`<根>/assets/<节点 ID>/...` 是素材目录；`<根>/.agent/` 是 Agent 会话目录（会话文件格式由 `agent` 定义，读写仍经过本模块）；其他 `.json` 文件可能是画布。
-- 数据目录默认值、发现与共存策略见 [迁移计划 §3.2](../MIGRATION_PLAN.md#32-发行与旧数据目录)。开发模式使用仓库 `data/`。数据目录下由本模块创建的子目录：`workspaces/`（默认项目根）、`assets/`（全局素材库）、`tmp/`（私有临时根），均为 `0700`。
-- 暂存名：`.openflow-<UUID>.tmp`（文件）、`.openflow-<UUID>.stage`（目录）、旧版遗留 `.write-<UUID>.tmp`；私有临时目录 `tmp/<prefix>-<UUID>/` 内的 `.owner` 为空锁文件。这些名称不是用户数据。
-- 项目租约使用固定锁目录中的 `<打开根身份的 SHA-256>.lock` 空文件。文件内容无用户数据。`WorkspaceEntryKey` 只在进程内比较，无持久化格式。
+- `settings.json` preserves legacy top-level keys and unknown values, with keys in their original file order and new keys appended at the end of their object. Unix file permissions are `0600`; Windows uses a current-user-only ACL. Key internals are interpreted by their respective business modules; the project registration format is described above.
+- Workspace directory layout: `<root>/assets/<node ID>/...` is an asset directory; `<root>/.agent/` is the agent session directory (the session file format is defined by `agent`, and reads and writes still go through this module); other `.json` files may be canvases.
+- Data directory defaults, discovery and coexistence policy are in [migration plan §3.2](../MIGRATION_PLAN.md#32-发行与旧数据目录). Development mode uses the repository `data/`. Subdirectories created by this module under the data directory: `workspaces/` (default project root), `assets/` (global asset library) and `tmp/` (private temporary root), all `0700`.
+- Staging names: `.openflow-<UUID>.tmp` (files), `.openflow-<UUID>.stage` (directories) and the legacy leftover `.write-<UUID>.tmp`; the `.owner` inside a private temporary directory `tmp/<prefix>-<UUID>/` is an empty lock file. These names are not user data.
+- Project leases use an empty `<SHA-256 of the opened root identity>.lock` file in the fixed lock directory. The file content contains no user data. `WorkspaceEntryKey` is only compared within the process and has no persistence format.
 
-### 并发与线程
+### Concurrency and threading
 
-`app` 在其 Tokio 运行时轮询异步 IO，工作区将阻塞文件操作交给阻塞线程池，并在入池前等待可等待的许可。路径访问器和已提交设置快照的读取不执行 IO。`Workspace` 和 `SettingsStore` 可克隆并共享状态，与 `PrivateTemporaryRoot` 均为 `Send + Sync`；`WorkspaceWatcher` 与 `SettingsWatcher` 只需 `Send`。`ArchiveProgressSink` 在阻塞线程上被调用。带 `CancellationToken` 的操作在等待、分段读取、导入和解压阶段检查取消，进入发布后报告实际提交结果。普通保存入队后应等待完成。客户端长任务的角色、进度和终态由 [app](app.md) 通过 `types` 发布，工作区操作返回字节、值或类型化错误。
+`app` polls asynchronous IO on its Tokio runtime; the workspace hands blocking file operations to the blocking thread pool and waits for an awaitable permit before entering the pool. Path accessors and reads of the committed settings snapshot perform no IO. `Workspace` and `SettingsStore` are cloneable and share state, and along with `PrivateTemporaryRoot` are `Send + Sync`; `WorkspaceWatcher` and `SettingsWatcher` only need `Send`. `ArchiveProgressSink` is called on a blocking thread. Operations with a `CancellationToken` check cancellation while waiting, during chunked reads, during import and during unpacking, and report the actual commit result once publishing has started. A normal save should be awaited after being queued. The role, progress and terminal state of client long-running tasks are published by [app](app.md) through `types`, and workspace operations return bytes, values or typed errors.
 
-### 稳定性
+### Stability
 
-读写原语与错误码稳定。素材管理（导入、清理候选）、项目登记、导出与可执行包可能增加方法，均为新增；`WriteOptions`、`DirectoryPageRequest`、`ExportOptions`、`SettingsChange`、`WorkspaceError` 为 `#[non_exhaustive]`，增加字段或变体不构成破坏。
+Read and write primitives and error codes are stable. Asset management (import, cleanup candidates), project registration, export and executable bundles may gain methods, all additive; `WriteOptions`, `DirectoryPageRequest`, `ExportOptions`, `SettingsChange` and `WorkspaceError` are `#[non_exhaustive]`, so added fields or variants are not breaking.
 
-契约增加的公开项均为新增，不破坏既有调用方。需要采用它们的消费方：[connectors](connectors.md#原生设置与权限)（`SettingsStore::revision`、`set_if`、`stage_executable_archive`、`inspect_executable_archive`、`prepare_deletion_expecting`、`PrivateTemporaryRoot`、`WebClient::download` 的结果交给 `stage_project_archive`）和 [app](app.md)（设置队列、数据目录与素材库根的创建、项目导出、改名与场景登记、克隆流程、启动清扫、`AmbiguousAlias` 重试）。
+Public items added by the contract are all additive and do not break existing callers. Consumers that need to adopt them: [connectors](connectors.md#原生设置与权限) (`SettingsStore::revision`, `set_if`, `stage_executable_archive`, `inspect_executable_archive`, `prepare_deletion_expecting`, `PrivateTemporaryRoot`, and the result of `WebClient::download` handed to `stage_project_archive`) and [app](app.md) (settings queue, creation of the data directory and asset library roots, project export, rename and scene registration, the clone flow, the startup sweep, and the `AmbiguousAlias` retry).
 
-## 对其他模块的要求
+## Requirements for other modules
 
-- 任何 crate 不得直接调用 `std::fs` 的写函数或 `tokio::fs` 的写函数写用户数据（CI 用 `cargo deny`/`clippy::disallowed_methods` 检查）。
-- 保存流程见 [app](app.md#保存与冲突)。磁盘内容修订号由本模块提供，画布编辑修订号由画布会话生成。
-- `app` 负责拒绝将安装目录或其子目录作为项目打开，持有活动项目的编辑租约，在保存和监听收尾后释放。
-- `app` 在启动时用 `open_or_create` 取得数据目录，创建 `workspaces/`、`assets/` 并打开 `PrivateTemporaryRoot` 调用一次 `sweep_abandoned`；打开项目并取得租约后，在后台调用 `remove_stale_temporaries`（保留时长 24 小时）。
-- `app` 的克隆流程为：经 `connectors` 的 `WebClient::download` 取得字节，`project_directory_name` 生成目录名，`stage_project_archive`，经 `canvas` 校验，`publish`；全流程 300 秒期限由 `app` 取消同一个 `CancellationToken` 实现。
-- `app` 在项目导出前通过保存对话框取得目标目录与文件名，打开目标目录为 `WorkspaceRoot` 再调用 `export_project_archive`；目标在项目之内的拒绝由本模块执行，用户提示由 `ui` 完成。
-- `app` 遇到 `AmbiguousAlias` 时用 `list` 返回的磁盘拼写重试；`connectors` 把浏览器资料目录建在 `PrivateTemporaryDirectory::path()` 之下，浏览器退出后调用 `remove`。
-- 不在日志中记录设置、完整路径或文件内容。
+- No crate may call `std::fs` or `tokio::fs` write functions directly to write user data (CI checks with `cargo deny`/`clippy::disallowed_methods`).
+- The save flow is described in [app](app.md#保存与冲突). Disk content revision numbers are provided by this module, and canvas edit revision numbers are generated by the canvas session.
+- `app` is responsible for rejecting the installation directory or its subdirectories as a project, holding the edit lease of the active project, and releasing it after saves and watch shutdown.
+- At startup `app` uses `open_or_create` to obtain the data directory, creates `workspaces/` and `assets/`, opens `PrivateTemporaryRoot` and calls `sweep_abandoned` once; after opening a project and acquiring the lease, it calls `remove_stale_temporaries` in the background (retention 24 hours).
+- `app`'s clone flow is: obtain bytes through `connectors`' `WebClient::download`, generate the directory name with `project_directory_name`, `stage_project_archive`, validate through `canvas`, `publish`; the 300-second limit for the whole flow is implemented by `app` cancelling the same `CancellationToken`.
+- Before a project export, `app` obtains the target directory and file name through the save dialog, opens the target directory as a `WorkspaceRoot` and then calls `export_project_archive`; rejection when the target is inside the project is performed by this module, and the user prompt is shown by `ui`.
+- When `app` encounters `AmbiguousAlias`, it retries with the on-disk spelling returned by `list`; `connectors` creates the browser profile directory under `PrivateTemporaryDirectory::path()` and calls `remove` after the browser exits.
+- Do not log settings, complete paths or file content.
 
-## 验收与测试
+## Acceptance and tests
 
-集成验收项如下。运行 `cargo test -p workspace`，用 `tests/fixtures/` 下的脱敏样本和临时目录。`master` 未跟踪用户设置或项目数据，设置夹具按 `master` 的 `conf` 格式合成，项目 ZIP 按旧项目布局合成，均去除真实路径、凭据及用户内容。平台项按[平台原语](#平台原语)在 macOS（APFS 大小写不敏感与敏感卷）、Linux 本地文件系统和 Windows NTFS 上各自验收。实现与执行见 [施工单](../tasks/workspace.md)。
+The integration acceptance items follow. Run `cargo test -p workspace`, using desensitized samples under `tests/fixtures/` and temporary directories. `master` did not track user settings or project data, so settings fixtures are synthesized in the `conf` format of `master` and project ZIPs are synthesized in the legacy project layout, all stripped of real paths, credentials and user content. Platform items are accepted per [Platform primitives](#platform-primitives) on macOS (APFS case-insensitive and case-sensitive volumes), the Linux local filesystem and Windows NTFS. Implementation and execution are in the [task specification](../tasks/workspace.md).
 
-| 场景 | 验收 |
+| Scenario | Acceptance |
 |---|---|
-| 路径安全 | 拒绝词法越界、非法和保留路径段、链接叶子、中间链接及 Windows junction 或其他 reparse point。枚举跳过不能表示的旧名称与特殊条目。用同步屏障在解析与 IO 之间替换父目录及根路径项，断言未进入替换项或改动根外目标。 |
-| 覆盖与独占发布 | 在写临时文件、同步、发布各阶段注入失败。发布前中止时已有内容完整，新目标不可见。两个写入者竞争同一新文件时只一个成功，输家返回 `AlreadyExists`。成功文件只出现完整内容。 |
-| 修订号与并发 | 同一目录项的路径别名、多个句柄共享键和队列，原子覆写后键不变，硬链接的不同名称不合并。保持 FIFO 与读者上限，重叠路径争用返回 `Busy`，取消释放等待许可。针对相同大小和修改时间的外部修改、目标已移动、过期修订号均返回 `Conflict`。 |
-| 进程租约 | 两个子进程从不同应用数据目录、通过同一项目根的等价路径竞争，只有一个持有租约。关闭、正常退出和强制终止后可重新获得。锁文件全程保留。不可用固定目录报告错误。 |
-| 监听 | 外部修改、改名、溢出、根替换与关闭。以重读结果判定对应修订号，监听断开后保存仍进行修订校验。 |
-| 复制、移动、删除 | 拒绝将目录复制入自身。复制失败保留已发布部分，移动失败只回收本次可确认归属的暂存物。覆盖大小写改名和无批准、错根、根目录删除的拒绝。最后画布的并发删除在 [app](app.md#验收与测试) 验收。 |
-| ZIP 和导入 | 拒绝路径穿越、链接、超限文件或条目，合法包按字节展开。暂存阶段目标不可见，独占发布整树，取消、校验失败和同名冲突保留外部内容。导入素材同名返回 `AlreadyExists`。 |
-| 设置与项目列表 | 旧格式读、改、写、重开，保留 `settings.stores["openflow.projectList"]` 未知字段、`sceneList`、其他设置和根键。覆盖破损 JSON、非对象、权限失败、其他 IO 失败、缺失首次创建、并发更新与外部修改，验证原件和缓存行为。 |
-| 暂存名与权限 | `list`、`list_page`、`watch`、导出不返回 `.openflow-*` 与 `.write-*` 名称；`remove_stale_temporaries` 只删除超过保留时长的此类条目，不跟随链接。Unix 上 `write`、复制、导入、ZIP 解包发布的文件均为 `0600`，覆盖既有文件后仍为 `0600`。 |
-| 别名 | 硬链接的磁盘拼写成功、别名拼写返回 `AmbiguousAlias`；两个任务对 `Assets/New.txt` 与 `assets/new.txt`（不存在）发起结构操作，第二个返回 `Busy`。 |
-| 设置修订与外部修改 | `revision` 随写入变化；`set_if` 在期望修订不同时返回 `Conflict` 且不写盘；外部改写 `settings.json` 后 `SettingsWatcher` 发出 `Reloaded`，损坏内容发出 `ReloadFailed` 并保留缓存；单独构建 `workspace` 时键序保持。 |
-| 数据目录、素材库与临时根 | `open_or_create` 逐级创建 `0700` 目录并拒绝链接；全局素材库的读（100 MiB 上限）、写、移动、删除与分页检索（页上限、深度、游标失效）；两个进程并发时 `sweep_abandoned` 不删除对方持有锁的目录，且能清除属主已被强杀的目录（含内部符号链接与套接字）。 |
-| 项目导出 | 超过条目或字节上限、含 `\` 或 `:` 的名称、符号链接与特殊文件、打开后被替换的文件、目标在项目内均被拒绝；取消与失败不留下目标；合法项目导出的 ZIP 按字节还原。 |
-| 可执行包 | 目录 `0700`、文件 `0600`、白名单文件 `0700`；归档外、目录、链接、大小写重复的执行条目被拒绝；发布后替换目录树或目录身份时 `inspect_executable_archive` 与 `prepare_deletion_expecting` 报告变化。 |
-| 项目与场景登记 | 改名、空名称、未登记目录、当前项目同步；场景登记的新增、改名、移除；各操作保留未知字段和另一份列表。 |
-| 克隆命名 | `project_directory_name` 对非法字符、结尾点与空格、超长、保留设备名、空名称的结果，并总能通过 `WorkspacePath::parse`。 |
-| 平台与性能 | 在 APFS 大小写不敏感与敏感卷、Linux 本地文件系统、NTFS 验证权限、大小写与 Unicode 别名、无链接跟随及独占发布。测量 10 万条目录枚举和 1 GB 文件少量区间读取的耗时与峰值内存，记录断电持久性支持边界。macOS 15.8.3 / Intel Core i5-8259U / release 实测：整目录 `list` 369 ms、精确名称读取 55 ms、别名读取 531 ms、1 GiB 文件 4 KiB 区间读取 0.28 ms、1000 个过期暂存清理 101 ms；10 万条 `list_page` 每页 50 条时前 20 页 3.36 s，完整 2000 页外推约 336 s（当前实现的分页每次重枚举并排序整目录，是待优化的 O(n²)）；带检索词 10 万条 7.7 s。 |
+| Path safety | Reject lexical escapes, invalid and reserved path segments, link leaves, intermediate links and Windows junctions or other reparse points. Enumeration skips unrepresentable legacy names and special entries. Use a synchronization barrier to replace the parent directory and root path entry between resolution and IO, and assert that the replaced entry is not entered and no target outside the root is modified. |
+| Overwrite and exclusive publishing | Inject failures at the temporary write, sync and publish stages. When aborted before publishing, existing content is intact and the new target is invisible. When two writers race for the same new file, only one succeeds and the loser returns `AlreadyExists`. A successful file only ever shows complete content. |
+| Revisions and concurrency | Path aliases of the same directory entry, multiple handles sharing a key and queue, and the key is unchanged after an atomic overwrite; different names of a hard link are not merged. Keep FIFO and the reader cap, contention on overlapping paths returns `Busy`, and cancellation releases the waiting permit. External modifications of the same size and modification time, a moved target and stale revision numbers all return `Conflict`. |
+| Process leases | Two child processes compete from different application data directories through equivalent paths of the same project root, and only one holds the lease. The lease can be reacquired after close, normal exit and forced termination. The lock file stays in place throughout. An unavailable fixed directory reports an error. |
+| Watching | External modification, rename, overflow, root replacement and close. Judge the corresponding revision by the re-read result, and saves still perform revision checks after the watch disconnects. |
+| Copy, move, delete | Reject copying a directory into itself. A failed copy keeps the published part, and a failed move reclaims only staging items that can be confirmed as belonging to this operation. Case-only rename overwriting, and rejection of no approval, wrong root and root deletion. Concurrent deletion of the last canvas is accepted in [app](app.md#验收与测试). |
+| ZIP and import | Reject path traversal, links, over-limit files or entries; valid bundles unpack byte for byte. The target is invisible during staging, the whole tree is published exclusively, and cancellation, validation failure and name conflicts preserve external content. Importing an asset with an existing name returns `AlreadyExists`. |
+| Settings and project list | Read, modify, write and reopen the legacy format, preserving unknown fields of `settings.stores["openflow.projectList"]`, `sceneList`, other settings and root keys. Cover corrupt JSON, non-objects, permission failures, other IO failures, first creation when missing, concurrent updates and external modifications, verifying the original file and cache behavior. |
+| Staging names and permissions | `list`, `list_page`, `watch` and export do not return `.openflow-*` and `.write-*` names; `remove_stale_temporaries` deletes only such entries older than the retention duration, without following links. On Unix, files published by `write`, copy, import and ZIP unpacking are all `0600`, and remain `0600` after overwriting existing files. |
+| Aliases | The on-disk spelling of a hard link succeeds, and an alias spelling returns `AmbiguousAlias`; when two tasks start structural operations on `Assets/New.txt` and `assets/new.txt` (which do not exist), the second returns `Busy`. |
+| Settings revisions and external modification | `revision` changes with writes; `set_if` returns `Conflict` when the expected revision differs and writes nothing; after `settings.json` is modified externally, `SettingsWatcher` emits `Reloaded`, corrupt content emits `ReloadFailed` and keeps the cache; key order is preserved when `workspace` builds alone. |
+| Data directory, asset library and temporary root | `open_or_create` creates `0700` directories level by level and rejects links; reads of the global asset library (100 MiB cap), writes, moves, deletes and paged search (page cap, depth, cursor invalidation); when two processes run concurrently, `sweep_abandoned` does not delete directories whose lock the other holds and can clear directories whose owner was force-killed (including internal symbolic links and sockets). |
+| Project export | Exceeding entry or byte caps, names containing `\` or `:`, symbolic links and special files, files replaced after opening, and a target inside the project are all rejected; cancellation and failures leave no target; the ZIP exported from a valid project restores byte for byte. |
+| Executable bundles | Directories `0700`, files `0600`, allowlisted files `0700`; executable entries outside the archive, directories, links and case-duplicates are rejected; replacing the directory tree or directory identity after publishing is reported as a change by `inspect_executable_archive` and `prepare_deletion_expecting`. |
+| Project and scene registration | Rename, empty names, unregistered directories, current project sync; adding, renaming and removing scene registrations; each operation preserves unknown fields and the other list. |
+| Clone naming | The results of `project_directory_name` for invalid characters, trailing dots and spaces, excessive length, reserved device names and empty names, and that it always passes `WorkspacePath::parse`. |
+| Platforms and performance | Verify permissions, case and Unicode aliases, no link following and exclusive publishing on APFS case-insensitive and case-sensitive volumes, the Linux local filesystem and NTFS. Measure the elapsed time and peak memory of enumerating 100,000 directory entries and reading a few ranges of a 1 GB file, and record power-loss durability support boundaries. Measured on macOS 15.8.3 / Intel Core i5-8259U / release: whole-directory `list` 369 ms, exact-name read 55 ms, alias read 531 ms, 4 KiB range read of a 1 GiB file 0.28 ms, cleanup of 1000 stale staging items 101 ms; `list_page` over 100,000 entries with 50 per page takes 3.36 s for the first 20 pages, extrapolating to about 336 s for the full 2000 pages (the current implementation re-enumerates and sorts the whole directory per page, an O(n²) to be optimized); 7.7 s for 100,000 entries with a search term. |
 
-## 待定问题
+## Open questions
 
-- **Windows 属主与 ACL 校验（所有者问题）**：租约锁文件的属主 SID、`owner_only` 的 ACL 收窄和可执行包的“仅当前用户”校验需要不使用 `unsafe` 的安全封装。选项：（a）采用经审查的安全 ACL crate，并按 [迁移计划 §3](../MIGRATION_PLAN.md#3-模块迁移与依赖选型) 检查 Star 数、活跃度、许可证；（b）把锁文件和私有根放在 `%LOCALAPPDATA%` 下由系统赋予仅当前用户的目录并省略显式 SID 校验，同时在文档中写明保证变弱。建议先评估（a）；决定前 Windows 上相关调用返回 `UnsupportedFilesystem`。
-- **Windows 独占发布原语**：没有已验证的句柄相对、不覆盖的重命名。选项：（a）NTFS 上用 `std::fs::hard_link` 发布后删除暂存名（路径式，需要父目录身份复核，FAT 与 exFAT 返回 `UnsupportedFilesystem`）；（b）采用经审查的安全封装。建议（a）并以父目录身份复核限制竞态，由 Windows 原型验证。
+- **Windows owner and ACL verification (owner question)**: the owner SID of the lease lock file, ACL narrowing for `owner_only` and the "current user only" check for executable bundles need safe wrappers that do not use `unsafe`. Options: (a) adopt a reviewed safe ACL crate and check star count, activity and license per [migration plan §3](../MIGRATION_PLAN.md#3-模块迁移与依赖选型); (b) place the lock file and private root under `%LOCALAPPDATA%` in a directory that the system gives current-user-only permissions and omit explicit SID verification, documenting the weaker guarantee. Evaluating (a) first is recommended; until decided, the relevant calls on Windows return `UnsupportedFilesystem`.
+- **Windows exclusive publishing primitive**: there is no verified handle-relative, non-overwriting rename. Options: (a) on NTFS publish with `std::fs::hard_link` and then delete the staging name (path-based, requiring parent directory identity re-verification; FAT and exFAT return `UnsupportedFilesystem`); (b) adopt a reviewed safe wrapper. (a) is recommended, with the parent directory identity re-verification limiting the race, validated by a Windows prototype.

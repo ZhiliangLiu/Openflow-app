@@ -1,99 +1,99 @@
-# trumanmap 施工单
+# trumanmap task specification
 
-## 1. 概览
+## 1. Overview
 
-`trumanmap` 提供白模场景数据、编辑器和导出，桌面应用监督独立的 Bevy 窗口。宿主通过 [app U16](app.md#u16-白模预演会话与画布装配) 接入 [UI-25b](ui.md#ui-25b-trumanmap-白模预演入口)。产品行为、私有协议与边界以 [TrumanMap 规格](../modules/trumanmap.md) 为准。
+`trumanmap` provides blockout scene data, an editor and export, and the desktop app supervises a separate Bevy window. The host connects through [app U16](app.md#u16-白模预演会话与画布装配) to [UI-25b](ui.md#ui-25b-trumanmap-白模预演入口). Product behavior, the private protocol and the boundaries are defined by the [TrumanMap specification](../modules/trumanmap.md).
 
-## 2. 实施者规则
+## 2. Implementer rules
 
-基于 `rust` 使用独立 worktree，逐任务只改文件清单。代码无注释，生产代码无 `unwrap`、`panic!` 或 `unsafe`。仅使用 T1 锁定和 T3 明列的选型，不更新无关依赖。三平台验证使用可公开或自行生成的固定场景，不读取真实用户目录，不访问模型服务；按 `code-review-skill` 审阅差异。
+Work in a separate worktree based on `rust` and, for each task, change only the listed files. Code has no comments; production code has no `unwrap`, `panic!` or `unsafe`. Use only the choices that T1 locks and T3 lists explicitly, and do not update unrelated dependencies. For three-platform verification use fixed scenes that are public or generated locally: do not read real user directories and do not access model services. Review the diff with the `code-review-skill`.
 
-## 3. 依赖与并行
+## 3. Dependencies and parallelism
 
-T1 先验证并锁定窗口、进程与依赖。T2 和 T3 的生产装配需 T1 通过，T3 依赖 T2 场景契约。T4 依赖 T3 的快照渲染与端口实现。可在 T1 硬件验证期间按假传输开发纯场景数据测试；在三平台记录合格前不宣称 UI-25b 平台通过。最终 U16 连接真实端口，`UI-25a` 无此依赖。
+T1 first verifies and locks the window, process and dependencies. Production assembly for T2 and T3 requires T1 to pass; T3 depends on the T2 scene contract. T4 depends on T3's snapshot rendering and port implementation. Pure scene-data tests may be developed against a fake transport while T1 performs hardware verification; do not claim UI-25b platform acceptance before all three platforms record a pass. The final U16 connects the real ports; `UI-25a` has no such dependency.
 
-## 4. 文件归属
+## 4. File ownership
 
-| 文件 | 所有者 |
+| File | Owner |
 |---|---|
-| `crates/trumanmap/Cargo.toml`、`Cargo.lock`、`crates/trumanmap/src/{trumanmap,contracts,studio,protocol,main}.rs`、`crates/trumanmap/tests/{studio_protocol,studio_process}.rs` | T1，预声明其他模块与公共签名 |
-| `crates/trumanmap/src/document.rs`、`crates/trumanmap/tests/document.rs`、`crates/trumanmap/tests/fixtures/scene-v1.json` | T2 |
-| `crates/trumanmap/src/editor.rs`、`crates/trumanmap/tests/editor.rs`、`crates/trumanmap/assets/THIRD_PARTY_LICENSES.txt` | T3；T1 在依赖验证时将选定的 Bevy 与导航、避让版本写入清单 |
-| `crates/trumanmap/src/export.rs`、`crates/trumanmap/tests/export.rs` | T4 |
+| `crates/trumanmap/Cargo.toml`, `Cargo.lock`, `crates/trumanmap/src/{trumanmap,contracts,studio,protocol,main}.rs`, `crates/trumanmap/tests/{studio_protocol,studio_process}.rs` | T1, pre-declaring the other modules and public signatures |
+| `crates/trumanmap/src/document.rs`, `crates/trumanmap/tests/document.rs`, `crates/trumanmap/tests/fixtures/scene-v1.json` | T2 |
+| `crates/trumanmap/src/editor.rs`, `crates/trumanmap/tests/editor.rs`, `crates/trumanmap/assets/THIRD_PARTY_LICENSES.txt` | T3; during dependency verification T1 records the selected Bevy, navigation and avoidance versions in the manifest |
+| `crates/trumanmap/src/export.rs`, `crates/trumanmap/tests/export.rs` | T4 |
 
-安装清单中加入 `trumanmap-studio` 的署名、安装路径和回收验收由 [app U16](app.md#u16-白模预演会话与画布装配) 与发行集成所有者处理。
+Adding the `trumanmap-studio` attribution, installation path and removal acceptance to the install manifest is handled by [app U16](app.md#u16-白模预演会话与画布装配) and the release integration owner.
 
-## 5. 数据流
+## 5. Data flow
 
-`app` 捕获场景身份及租约 → `Studio::run` 监督 Bevy 编辑器 → 私有管道收发命令和前台操作 → `SceneStorage`、`AssistantPort`、`VideoExporter` 在宿主执行 → `workspace` 发布并由 `app` 更新画布和登记。
+`app` captures the scene identity and lease → `Studio::run` supervises the Bevy editor → the private pipe carries commands and foreground operations in both directions → `SceneStorage`, `AssistantPort` and `VideoExporter` execute in the host → `workspace` publishes and `app` updates the canvas and registration.
 
-## 6. 任务
+## 6. Tasks
 
-### T1 Bevy 伴随程序与双向管道
+### T1 Bevy companion process and bidirectional pipe
 
-- **目的**　验证两套事件循环的窗口生命周期和故障边界，避免将 Bevy 当成 GPUI 背景线程调用。
-- **前置**　按 [进程与窗口](../modules/trumanmap.md#进程与窗口) 搭建伴随程序原型，准备 macOS、Windows、Linux 的桌面环境。原型验证可先行，生产装配以所有者确认和三平台证据为准。阅读 `master:packages/nodes/trumanMap/src/index.vue` 的 `openEditor`、`closeEditor`，核对独立原型仍由主应用拥有会话。
-- **文件**　更新 §4 的 Cargo 清单、crate 根和契约；创建 `studio.rs`、`protocol.rs`、`main.rs` 和 T1 的两个测试文件。为 T2–T4 预置空模块和编译所需的入口桩。
-- **接口**　实现 [规格](../modules/trumanmap.md#对外提供)的 `StudioConfig`、`Studio::run`、`StudioHandle::{take_events,focus,request_save,close}`、`StudioEvent` 及 [私有协议](../modules/trumanmap.md#私有管道协议)。T2 前使用固定的最小场景作为样例。
-- **步骤**
-  1. 验证并锁定 Bevy/winit、glTF、导航与避让组合，`Cargo.toml` 将 Bevy 和渲染插件放入 `studio` 特性，`[[bin]] name = "trumanmap-studio"` 设置 `required-features = ["studio"]`。纯模型和宿主库在默认构建中无需 Bevy。
-  2. 在 `main.rs` 以 Bevy 主线程创建窗口；把管道后台接收结果投入有界队列，唤醒窗口后在主线程处理。父端在 `studio.rs` 启动固定二进制、监督应答与重收子进程。
-  3. 在 `protocol.rs` 统一校验长度、版本、会话、操作、消息号与终态；超限、提前退出、伪造会话 ID 与断管均返回一次失败。
-  4. 在三个系统用父端打开样例窗口、关闭和前置窗口，再通过异常退出、父端消失和未保存取消验证收尾。记录安装路径、GPU 后端、窗口响应与各失败模式结果。
-- **注意事项与陷阱**　协议只使用继承管道，无监听地址。子进程 stdout 专用；日志和子进程错误走 stderr，父端不得原样输出。任何未经允许的工作区路径或凭据都不进入子进程。
-- **日志**　按会话号记录启动、关闭、超时和稳定错误码。
-- **i18n**　伴随程序显示的操作走对应场景编辑器词条；宿主错误使用 `trumanmap.studio_unavailable`、`trumanmap.invalid_protocol`。
-- **测试**　覆盖读写分片、超限在分配前拒绝、错误序号、兼容版本、父端 EOF、终态唯一。用带 `studio` 特性的 `companion_window_lifecycle` ignored 测试启动真实子进程。
-- **完成条件**　`cargo test -p trumanmap --test studio_protocol --locked` 通过，并在三平台执行 `cargo test -p trumanmap --features studio --test studio_process --locked companion_window_lifecycle -- --ignored` 记录通过结果。
+- **Purpose**　Verify the window lifecycle and failure boundaries of two event loops, and avoid calling Bevy as a background thread of GPUI.
+- **Prerequisites**　Build the companion program prototype per [Process and window](../modules/trumanmap.md#进程与窗口) and prepare desktop environments for macOS, Windows and Linux. Prototype verification may come first; production assembly is gated on owner confirmation and three-platform evidence. Read `openEditor` and `closeEditor` in `master:packages/nodes/trumanMap/src/index.vue` and confirm that the standalone prototype still lets the main app own the session.
+- **Files**　Update the Cargo manifest, crate root and contracts from §4; create `studio.rs`, `protocol.rs`, `main.rs` and the two T1 test files. Pre-place empty modules and the entry stubs needed to compile for T2–T4.
+- **Interface**　Implement `StudioConfig`, `Studio::run`, `StudioHandle::{take_events,focus,request_save,close}` and `StudioEvent` from the [specification](../modules/trumanmap.md#对外提供), plus the [private pipe protocol](../modules/trumanmap.md#私有管道协议). Use a fixed minimal scene as the fixture before T2.
+- **Steps**
+  1. Verify and lock the Bevy/winit, glTF, navigation and avoidance combination. In `Cargo.toml` put Bevy and the rendering plugins behind the `studio` feature, and set `required-features = ["studio"]` on `[[bin]] name = "trumanmap-studio"`. Pure model and host library builds must not need Bevy in the default build.
+  2. In `main.rs` create the window on the Bevy main thread; feed pipe results received in the background into a bounded queue, wake the window, and process them on the main thread. On the parent side, `studio.rs` starts the fixed binary and supervises replies and child restarts.
+  3. In `protocol.rs` validate length, version, session, operation, message number and terminal state uniformly; oversized input, early exit, forged session IDs and a broken pipe each return one failure.
+  4. On all three systems use the parent side to open the sample window, close it and raise it, then verify shutdown through abnormal exit, parent disappearance and unsaved cancel. Record the installation path, GPU backend, window responsiveness and the result of each failure mode.
+- **Cautions and pitfalls**　The protocol uses only inherited pipes; there is no listening address. The child's stdout is reserved; logs and child errors go to stderr and the parent must not echo them verbatim. No workspace path or credential reaches the child without permission.
+- **Logging**　Log startup, shutdown, timeout and stable error codes per session number.
+- **i18n**　Operations displayed by the companion program use the corresponding scene editor entries; host errors use `trumanmap.studio_unavailable` and `trumanmap.invalid_protocol`.
+- **Tests**　Cover split reads and writes, rejection of oversized input before allocation, wrong sequence numbers, compatible versions, parent EOF and a unique terminal state. Use the `companion_window_lifecycle` ignored test with the `studio` feature to start a real child process.
+- **Completion conditions**　`cargo test -p trumanmap --test studio_protocol --locked` passes, and `cargo test -p trumanmap --features studio --test studio_process --locked companion_window_lifecycle -- --ignored` records a pass on all three platforms.
 
-### T2 旧场景模型与存储端口
+### T2 Legacy scene model and storage ports
 
-- **目的**　安全读取旧场景并保留未识别数据，保存顺序与画布引用一致。
-- **前置**　T1 固定场景消息，阅读 `master:packages/nodes/trumanMap/src/{sceneDocument.ts,sceneValidation.ts,index.vue}` 的 `createSceneDocument`、`parseSceneDocument`、`loadScene`、`writeSceneText`。
-- **文件**　修改 T1 预置的 `crates/trumanmap/src/document.rs`；创建 `crates/trumanmap/tests/document.rs` 和 `crates/trumanmap/tests/fixtures/scene-v1.json`。
-- **接口**　实现规格的 `SceneDocument::{parse,to_bytes,empty}`、`SceneStorage` 相关的 `StudioAssetId` 与 `SceneSaveBatch`。
-- **步骤**
-  1. 按旧格式构造固定样本，包含场景、素材、缺失引用与未知字段。保留无编辑原始字节，编辑保存保留未识别字段。
-  2. 从旧快照、场景路径、空场景依优先序加载，拒绝非法引用和超限正文。当前会话保留已加载修订直到宿主正式确认保存。
-  3. 500 ms 合并编辑，再串行提交素材与场景；用假存储端口观察素材、场景、画布引用的顺序和失败重试。覆盖封面缺失与损坏时保留旧封面。
-- **注意事项与陷阱**　画布引用必须由宿主在场景写入成功后更新。目录切换不改变已有会话身份。
-- **日志**　记录字节数、对象数、修订结果与失败环节，不记录文件内容和路径。
-- **i18n**　使用 `trumanmap.invalid_scene`、`trumanmap.asset_missing`、`trumanmap.save_failed` 等稳定码。
-- **测试**　覆盖旧场景往返、未知字段、越界、保存失败保留未提交状态、放弃取消与重试。
-- **完成条件**　`cargo test -p trumanmap --test document --locked` 退出 0。
+- **Purpose**　Read legacy scenes safely and preserve unrecognized data, keeping the save order consistent with canvas references.
+- **Prerequisites**　T1 fixes the scene messages. Read `createSceneDocument`, `parseSceneDocument`, `loadScene` and `writeSceneText` in `master:packages/nodes/trumanMap/src/{sceneDocument.ts,sceneValidation.ts,index.vue}`.
+- **Files**　Modify `crates/trumanmap/src/document.rs` pre-placed by T1; create `crates/trumanmap/tests/document.rs` and `crates/trumanmap/tests/fixtures/scene-v1.json`.
+- **Interface**　Implement `SceneDocument::{parse,to_bytes,empty}` from the specification and the `StudioAssetId` and `SceneSaveBatch` types related to `SceneStorage`.
+- **Steps**
+  1. Build fixed fixtures in the legacy format, including scenes, assets, missing references and unknown fields. Keep the original bytes when nothing is edited; keep unrecognized fields when saving edits.
+  2. Load from the legacy snapshot, the scene path and the empty scene in priority order; reject invalid references and oversized bodies. The current session keeps the loaded revision until the host formally confirms the save.
+  3. Coalesce edits for 500 ms, then submit assets and the scene serially; use a fake storage port to observe the order of assets, scene and canvas references and failure retries. Cover a missing or corrupt cover preserving the old cover.
+- **Cautions and pitfalls**　The canvas reference must be updated by the host only after the scene write succeeds. Switching directories does not change the identity of an existing session.
+- **Logging**　Log byte counts, object counts, revision results and the failing stage; never log file content or paths.
+- **i18n**　Use stable codes such as `trumanmap.invalid_scene`, `trumanmap.asset_missing` and `trumanmap.save_failed`.
+- **Tests**　Cover legacy scene round trips, unknown fields, out-of-range values, retaining uncommitted state after a save failure, discarding a cancel and retries.
+- **Completion conditions**　`cargo test -p trumanmap --test document --locked` exits 0.
 
-### T3 场景编辑操作与 AI 布景
+### T3 Scene editing operations and AI set dressing
 
-- **目的**　在 Bevy 编辑器落地旧版场景布局、人物、拍摄与 AI 布景功能。
-- **前置**　T1 和 T2。用 `git show master:<路径>` 阅读规格「master 参考」中的视口、场景、世界与导演入口，重点核对 `sceneStudio.vue`、`sceneViewport.ts`、`worldLife.ts`、`stageDirector.ts`、`holodeckAgent.ts`。
-- **文件**　修改 `crates/trumanmap/src/editor.rs`；创建 `crates/trumanmap/tests/editor.rs` 与资产归属清单。
-- **接口**　实现规格中的 `AssistantPort` 请求和事件。编辑操作仅在 Bevy 主线程应用，场景快照从 T2 的数据类型取得。
-- **步骤**
-  1. 按原行为实现选取、编辑、轨道、物体和人物浏览、走位对白、确定性世界模拟、镜头与独立撤销；用固定场景验证。
-  2. 从 T2 的虚拟素材资源加载 glTF 及已授权依赖，核对素材的归属声明。未知外部 URI 不加载。
-  3. 把首页或编辑器的布景描述、画幅、时长与参考图交给宿主 `AssistantPort`。编辑器端仅应用已验证的工具结果，停止或故障后不重放请求。
-- **注意事项与陷阱**　AI 布景建模引擎由规格的所有者决策锁定，Bevy 编辑器不启动 Node.js，也不直接调用模型服务。
-- **日志**　仅记录操作类型、对象数、模拟步数与时长。
-- **i18n**　使用本地化键；提示词、脚本测试输入不作为 UI 文案。
-- **测试**　固定场景验证模拟确定性、镜头结果、撤销重做和假助手的完成、失败及取消。
-- **完成条件**　`cargo test -p trumanmap --features studio --test editor --locked` 通过。
+- **Purpose**　Land the legacy scene layout, characters, shooting and AI set dressing features in the Bevy editor.
+- **Prerequisites**　T1 and T2. Use `git show master:<path>` to read the viewport, scene, world and director entries in the specification's "master reference", checking `sceneStudio.vue`, `sceneViewport.ts`, `worldLife.ts`, `stageDirector.ts` and `holodeckAgent.ts` in particular.
+- **Files**　Modify `crates/trumanmap/src/editor.rs`; create `crates/trumanmap/tests/editor.rs` and the asset attribution manifest.
+- **Interface**　Implement the `AssistantPort` requests and events from the specification. Editing operations apply only on the Bevy main thread; scene snapshots come from the T2 data types.
+- **Steps**
+  1. Implement selection, editing, tracks, object and character browsing, blocking and dialogue, deterministic world simulation, camera and independent undo per the original behavior; verify with fixed scenes.
+  2. Load glTF and authorized dependencies from the T2 virtual asset resources and check the asset attribution statements. Do not load unknown external URIs.
+  3. Hand the set dressing description, aspect ratio, duration and reference images from the home page or editor to the host `AssistantPort`. The editor applies only validated tool results and does not replay requests after a stop or failure.
+- **Cautions and pitfalls**　The AI set dressing modeling engine is locked by the specification owner's decision; the Bevy editor does not start Node.js and does not call model services directly.
+- **Logging**　Log only operation types, object counts, simulation steps and durations.
+- **i18n**　Use localization keys; prompts and scripted test inputs are not UI copy.
+- **Tests**　Verify simulation determinism, camera results, undo and redo, and the completion, failure and cancellation of the fake assistant with fixed scenes.
+- **Completion conditions**　`cargo test -p trumanmap --features studio --test editor --locked` passes.
 
-### T4 分镜、预演与导出
+### T4 Storyboards, previs and export
 
-- **目的**　让导出帧、镜头表和分镜稳定有序地交回宿主，覆盖取消和部分结果。
-- **前置**　T3；阅读 `master:packages/nodes/trumanMap/src/{exportBundle.ts,exportRender.ts,cameraDocument.ts}` 的 `exportItemKeys`、`captureOverview`、`renderProgramVideos`、`previsFps` 与 `getFilmSize`。
-- **文件**　修改 `crates/trumanmap/src/export.rs`；创建 `crates/trumanmap/tests/export.rs`。
-- **接口**　实现规格的 `ExportRequest`、`ExportOutput` 与 `VideoExporter`。T1 的 `StudioHandle::export` 转交此模块生产有界进度与一次终态。
-- **步骤**
-  1. 固定场景快照与镜头顺序，按需输出分镜、镜头表、预演和所选包内容。
-  2. 逐帧请求，通过有界传输送交宿主编码服务；完成后交付全量结果，失配、取消或编码失败时关闭流，并清理本次暂存。
-  3. 使用假编码端记录帧号、24 fps、长边与偶数画幅尺寸、顺序、取消和终止。用小型场景快照核对静态导出。
-- **注意事项与陷阱**　子进程不决定文件路径。不能在发布完成前报告成功，也不能用取消覆盖已确定的提交结果。
-- **日志**　只记录任务号、制品类型、帧数和时长。
-- **i18n**　仅稳定码和任务阶段，不生成可见说明。
-- **测试**　测试 720p/1080p 协议参数（含 1920 × 1440）、取消、失败、背压、PNG 与镜头顺序。
-- **完成条件**　`cargo test -p trumanmap --tests --locked` 和 `cargo test -p trumanmap --features studio --test export --locked` 均通过。
+- **Purpose**　Return exported frames, the shot table and storyboards to the host in a stable order, covering cancellation and partial results.
+- **Prerequisites**　T3; read `exportItemKeys`, `captureOverview`, `renderProgramVideos`, `previsFps` and `getFilmSize` in `master:packages/nodes/trumanMap/src/{exportBundle.ts,exportRender.ts,cameraDocument.ts}`.
+- **Files**　Modify `crates/trumanmap/src/export.rs`; create `crates/trumanmap/tests/export.rs`.
+- **Interface**　Implement `ExportRequest`, `ExportOutput` and `VideoExporter` from the specification. T1's `StudioHandle::export` forwards to this module, which produces bounded progress and one terminal state.
+- **Steps**
+  1. Fix the scene snapshot and shot order, and output storyboards, the shot table, previs and the selected bundle contents on demand.
+  2. Request frame by frame and send frames to the host encoding service over a bounded transport; deliver the full result on completion, close the stream on mismatch, cancellation or encoding failure, and clean up this run's staging.
+  3. Use a fake encoder to record frame numbers, 24 fps, long-edge and even frame dimensions, order, cancellation and termination. Check static export against a small scene snapshot.
+- **Cautions and pitfalls**　The child process does not decide file paths. Do not report success before publication completes, and do not let a cancel overwrite an already determined commit result.
+- **Logging**　Log only the task number, artifact type, frame count and duration.
+- **i18n**　Only stable codes and task stages; no visible descriptions are generated.
+- **Tests**　Test the 720p/1080p protocol parameters (including 1920 × 1440), cancellation, failure, backpressure, PNG and shot order.
+- **Completion conditions**　Both `cargo test -p trumanmap --tests --locked` and `cargo test -p trumanmap --features studio --test export --locked` pass.
 
-## 7. 最终验收
+## 7. Final acceptance
 
-运行 `cargo fmt --check`、`cargo build -p trumanmap --locked`、`cargo build -p trumanmap --features studio --bin trumanmap-studio --locked`、`cargo clippy -p trumanmap --all-targets --all-features --locked -- --deny warnings`、`cargo test -p trumanmap --all-features --locked`、`cargo metadata --locked --no-deps --format-version 1` 和 `git diff --check`，均退出 0。验证内部直接依赖只有 `types`、`logging`，默认依赖图无 Bevy。T1 核对三平台进程、窗口和取消；T2 核对旧场景与原子保存；T3 核对交互、归属及确定性；T4 核对导出和失败。打包后的入口、保存和异常回收见 [UI 平台和发行验收](../../../issues/ui-platform-verification.md)。
+Run `cargo fmt --check`, `cargo build -p trumanmap --locked`, `cargo build -p trumanmap --features studio --bin trumanmap-studio --locked`, `cargo clippy -p trumanmap --all-targets --all-features --locked -- --deny warnings`, `cargo test -p trumanmap --all-features --locked`, `cargo metadata --locked --no-deps --format-version 1` and `git diff --check`; all must exit 0. Verify that the only internal direct dependencies are `types` and `logging`, and that the default dependency graph has no Bevy. T1 checks the process, window and cancellation on all three platforms; T2 checks legacy scenes and atomic saves; T3 checks interaction, attribution and determinism; T4 checks export and failures. The packaged entry point, saving and abnormal removal are covered by [UI platform and release acceptance](../../../issues/ui-platform-verification.md).
