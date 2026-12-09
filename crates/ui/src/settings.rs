@@ -327,16 +327,8 @@ pub fn styled_alert(
     alert_dialog_style(alert, dialog_width(px(preferred_width), window), cx)
 }
 
-pub fn modal_title(title: impl Into<SharedString>, cx: &App) -> AnyElement {
-    let title: SharedString = title.into();
-    typography(
-        div(),
-        TypographyRole::ModalTitle,
-        cx.global::<AppTheme>().style.default_size,
-        cx,
-    )
-    .child(title)
-    .into_any_element()
+pub fn modal_title(title: impl Into<SharedString>, _cx: &App) -> SharedString {
+    title.into()
 }
 
 #[derive(Clone, Debug, PartialEq)]
