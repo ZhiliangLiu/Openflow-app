@@ -22,9 +22,7 @@ use theme::{Elevation, TypographyRole};
 
 use crate::canvas::node_card::{NodeCardAction, NodeCardRenderer, ThumbnailCache, run_state_color};
 use crate::canvas::projection::{COLOR_BLOCK_MAX_ZOOM, CanvasProjection, ReferenceIndex};
-use crate::design::{
-    action_button, clickable, danger_menu_item, icon_button, input_style, menu_item, typography,
-};
+use crate::design::{action_button, clickable, icon_button, input_style, typography};
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 
 pub struct CanvasPanel {
@@ -940,8 +938,8 @@ impl CanvasPanel {
             .absolute()
             .bottom(px(12.0))
             .left(px(12.0))
-            .h(px(34.0))
-            .w(px(166.0))
+            .min_h(px(34.0))
+            .min_w(px(166.0))
             .items_center()
             .justify_between()
             .gap_0p5()
@@ -1031,9 +1029,14 @@ impl CanvasPanel {
                 let undo_panel = panel.clone();
                 let redo_panel = panel;
                 vec![
-                    menu_item(t!("canvas.menu.add_node"), true, cx)
-                        .icon(Icon::new(IconName::Plus))
-                        .on_click(move |_, window, cx| {
+                    canvas_menu_item(
+                        IconName::Plus,
+                        t!("canvas.menu.add_node").into(),
+                        None,
+                        false,
+                        true,
+                        cx,
+                        move |_, window, cx| {
                             if let Some(panel) = add_panel.upgrade() {
                                 panel.update(cx, |panel, cx| {
                                     panel.context_menu = None;
@@ -1042,12 +1045,13 @@ impl CanvasPanel {
                                     panel.open_add_node_menu(point, window, cx);
                                 });
                             }
-                        }),
+                        },
+                    ),
                     PopupMenuItem::separator(),
-                    shortcut_menu_item(
+                    canvas_menu_item(
                         IconName::Undo2,
                         t!("canvas.menu.undo").into(),
-                        canvas_shortcut("z", false),
+                        Some(canvas_shortcut("z", false)),
                         false,
                         true,
                         cx,
@@ -1057,10 +1061,10 @@ impl CanvasPanel {
                             }
                         },
                     ),
-                    shortcut_menu_item(
+                    canvas_menu_item(
                         IconName::Redo2,
                         t!("canvas.menu.redo").into(),
-                        canvas_shortcut("z", true),
+                        Some(canvas_shortcut("z", true)),
                         false,
                         true,
                         cx,
@@ -1081,21 +1085,27 @@ impl CanvasPanel {
                 let duplicate_ids = nodes.clone();
                 let delete_ids = nodes;
                 vec![
-                    menu_item(t!("canvas.selection.duplicate"), true, cx)
-                        .icon(Icon::new(IconName::Copy))
-                        .on_click(move |_, _, cx| {
+                    canvas_menu_item(
+                        IconName::Copy,
+                        t!("canvas.selection.duplicate").into(),
+                        None,
+                        false,
+                        true,
+                        cx,
+                        move |_, _, cx| {
                             if let Some(panel) = duplicate_panel.upgrade() {
                                 panel.update(cx, |panel, cx| {
                                     panel.context_menu = None;
                                     panel.duplicate_nodes(duplicate_ids.clone(), cx);
                                 });
                             }
-                        }),
+                        },
+                    ),
                     PopupMenuItem::separator(),
-                    shortcut_menu_item(
+                    canvas_menu_item(
                         IconName::Trash,
                         t!("canvas.menu.delete").into(),
-                        canvas_shortcut("delete", false),
+                        Some(canvas_shortcut("delete", false)),
                         true,
                         true,
                         cx,
@@ -1114,18 +1124,22 @@ impl CanvasPanel {
                 let Some(edge) = app::EdgeId::parse(edge.as_str()).ok() else {
                     return Vec::new();
                 };
-                vec![
-                    danger_menu_item(t!("canvas.edge.disconnect"), true, cx)
-                        .icon(Icon::new(IconName::Unplug))
-                        .on_click(move |_, _, cx| {
-                            if let Some(panel) = panel.upgrade() {
-                                panel.update(cx, |panel, cx| {
-                                    panel.context_menu = None;
-                                    panel.delete_edges(vec![edge.clone()], cx);
-                                });
-                            }
-                        }),
-                ]
+                vec![canvas_menu_item(
+                    IconName::Unplug,
+                    t!("canvas.edge.disconnect").into(),
+                    None,
+                    true,
+                    true,
+                    cx,
+                    move |_, _, cx| {
+                        if let Some(panel) = panel.upgrade() {
+                            panel.update(cx, |panel, cx| {
+                                panel.context_menu = None;
+                                panel.delete_edges(vec![edge.clone()], cx);
+                            });
+                        }
+                    },
+                )]
             }
             _ => Vec::new(),
         }
@@ -1462,7 +1476,10 @@ impl Render for AddNodeMenu {
                     true,
                 )
                 .when(active, |row| row.bg(colors.state.selected))
-                .hover(|row| row.bg(colors.state.hover))
+                .when(!active, |row| {
+                    row.hover(|style| style.bg(colors.state.hover))
+                })
+                .active(|row| row.bg(colors.state.pressed))
                 .role(Role::Button)
                 .aria_label(t!(item.label_key).into_owned())
                 .on_click(cx.listener(move |this, _, _, cx| this.pick(index, cx)))
@@ -1640,10 +1657,10 @@ fn tool_button(
     icon_button(id, icon, label, true, cx).selected(selected)
 }
 
-fn shortcut_menu_item(
+fn canvas_menu_item(
     icon: IconName,
     label: SharedString,
-    shortcut: SharedString,
+    shortcut: Option<SharedString>,
     danger: bool,
     enabled: bool,
     cx: &App,
@@ -1667,7 +1684,7 @@ fn shortcut_menu_item(
             .mx_neg_2()
             .px_2()
             .items_center()
-            .gap_1()
+            .gap(metrics.gap)
             .rounded(theme.style.radius.sm)
             .when(enabled, |row| {
                 row.hover(|style| style.bg(colors.surface.raised.blend(colors.state.hover)))
@@ -1679,12 +1696,14 @@ fn shortcut_menu_item(
                     .text_color(foreground)
                     .child(label.clone()),
             )
-            .child(
-                typography(div(), TypographyRole::Shortcut, size, cx)
-                    .text_color(colors.text.muted)
-                    .flex_shrink_0()
-                    .child(shortcut.clone()),
-            )
+            .when_some(shortcut.clone(), |row, shortcut| {
+                row.child(
+                    typography(div(), TypographyRole::Shortcut, size, cx)
+                        .text_color(colors.text.muted)
+                        .flex_shrink_0()
+                        .child(shortcut),
+                )
+            })
             .when(!enabled, |row| row.opacity(theme.style.disabled_opacity()))
     })
     .accessibility_label(accessibility_label)
@@ -1748,7 +1767,7 @@ fn parse_color(value: &str) -> Option<Hsla> {
 
 #[cfg(test)]
 mod tests {
-    use super::{HighlightCache, HighlightKey, screen_to_world_point, shortcut_menu_item};
+    use super::{HighlightCache, HighlightKey, canvas_menu_item, screen_to_world_point};
     use crate::canvas::projection::ReferenceIndex;
     use gpui_kit::assets::IconName;
     use gpui_kit::component::menu::PopupMenu;
@@ -1831,25 +1850,36 @@ mod tests {
         let app = cx.clone();
         let clicks = Rc::new(Cell::new(0));
         let (_, window) = cx.add_window_view(|window, cx| {
-            let clicks = clicks.clone();
+            let undo_clicks = clicks.clone();
+            let add_clicks = clicks.clone();
+            let disabled_clicks = clicks.clone();
             MenuProbe(PopupMenu::build(window, cx, move |menu, _, cx| {
-                menu.item(shortcut_menu_item(
+                menu.item(canvas_menu_item(
                     IconName::Undo2,
                     "Undo".into(),
-                    "Ctrl+Z".into(),
+                    Some("Ctrl+Z".into()),
                     false,
                     true,
                     cx,
-                    move |_, _, _| clicks.set(clicks.get() + 1),
+                    move |_, _, _| undo_clicks.set(undo_clicks.get() + 1),
                 ))
-                .item(shortcut_menu_item(
+                .item(canvas_menu_item(
+                    IconName::Plus,
+                    "Add node".into(),
+                    None,
+                    false,
+                    true,
+                    cx,
+                    move |_, _, _| add_clicks.set(add_clicks.get() + 1),
+                ))
+                .item(canvas_menu_item(
                     IconName::Trash,
                     "Delete".into(),
-                    "Del".into(),
+                    Some("Del".into()),
                     true,
                     false,
                     cx,
-                    |_, _, _| {},
+                    move |_, _, _| disabled_clicks.set(disabled_clicks.get() + 1),
                 ))
             }))
         });
@@ -1859,7 +1889,8 @@ mod tests {
             (5., 14., "PointingHand"),
             (100., 14., "PointingHand"),
             (215., 14., "PointingHand"),
-            (100., 44., "Arrow"),
+            (100., 42., "PointingHand"),
+            (100., 68., "Arrow"),
         ] {
             let position = point(px(x), px(y));
             window.update(|window, cx| {
@@ -1875,6 +1906,8 @@ mod tests {
                 assert_eq!(cursor, expected, "{x}, {y}");
             });
         }
+        window.simulate_click(point(px(5.), px(68.)), Modifiers::default());
+        assert_eq!(clicks.get(), 0);
         window.simulate_click(point(px(5.), px(14.)), Modifiers::default());
         assert_eq!(clicks.get(), 1);
     }

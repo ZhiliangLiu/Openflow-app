@@ -3,7 +3,9 @@ use std::path::PathBuf;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
+use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::{Icon, IndexPath, Sizable};
+use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, Elevation, TypographyRole};
@@ -106,17 +108,24 @@ impl PaletteEntry {
         let label = self.label.clone();
         let icon = self.icon;
         let kind = self.section.heading();
+        let action = self.command.dispatched_action();
+        let shortcut_action = action.as_ref().map(|action| action.boxed_clone());
         let item = CommandItem::new()
             .label(self.label.clone())
-            .child(move |_, cx| {
+            .child(move |window, cx| {
                 let theme = cx.global::<AppTheme>();
                 let size = theme.style.default_size;
+                let shortcut = shortcut_action
+                    .as_deref()
+                    .and_then(|action| Kbd::global_binding_for_action(action, window));
                 clickable(
                     h_flex()
                         .w_full()
                         .min_w_0()
                         .mx_neg_2()
+                        .my_neg_1p5()
                         .px_2()
+                        .py_1p5()
                         .gap_2()
                         .items_center(),
                     true,
@@ -142,8 +151,18 @@ impl PaletteEntry {
                         .flex_shrink_0()
                         .child(kind.clone()),
                 )
+                .when_some(shortcut, |row, shortcut| {
+                    row.child(
+                        typography(shortcut, TypographyRole::Shortcut, size, cx)
+                            .text_color(theme.colors.text.muted)
+                            .flex_shrink_0()
+                            .p_0()
+                            .border_0()
+                            .bg(theme.colors.surface.raised.alpha(0.0)),
+                    )
+                })
             });
-        match self.command.dispatched_action() {
+        match action {
             Some(action) => item.action(action),
             None => item,
         }
