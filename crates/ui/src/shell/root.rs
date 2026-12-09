@@ -86,12 +86,12 @@ impl SettingsSection {
             SettingsSection::TextModels => concept(Concept::Model),
             SettingsSection::MediaModels => concept(Concept::MediaModels),
             SettingsSection::Appearance => concept(Concept::Appearance),
-            SettingsSection::Personalization => IconName::UserPen,
+            SettingsSection::Personalization => concept(Concept::Personalization),
             SettingsSection::Connectors => concept(Concept::Connector),
             SettingsSection::Plugins => concept(Concept::Plugins),
             SettingsSection::Developer => concept(Concept::Terminal),
             SettingsSection::Logs => concept(Concept::Logs),
-            SettingsSection::About => IconName::Info,
+            SettingsSection::About => concept(Concept::About),
         }
     }
 }
@@ -195,7 +195,6 @@ pub fn brand_header(collapsed: bool, window: &Window, cx: &App) -> impl IntoElem
             )
         })
 }
-
 
 pub struct AppShell {
     app_state: Entity<AppState>,
@@ -680,9 +679,7 @@ impl AppShell {
                     .variant(DialogVariant::Confirm)
                     .title(localized.message.clone())
                     .subtitle(t!("shell.error.id", id = localized.error_id.clone()).into_owned())
-                    .actions(
-                        DialogActions::new().cancel(t!("shell.action.close").into_owned()),
-                    )
+                    .actions(DialogActions::new().cancel(t!("shell.action.close").into_owned()))
                     .on_cancel(move |_, _, cx| {
                         dismiss_errors.update(cx, |errors, cx| {
                             errors.dismiss_key(key, cx);
@@ -856,7 +853,9 @@ impl AppShell {
                     .items_center()
                     .justify_between()
                     .when(collapsed, |row| row.justify_center())
-                    .when(!collapsed, |row| row.child(brand_header(collapsed, window, cx)))
+                    .when(!collapsed, |row| {
+                        row.child(brand_header(collapsed, window, cx))
+                    })
                     .child(
                         IconButton::new(
                             "sidebar-toggle",
@@ -896,7 +895,9 @@ impl AppShell {
             .w_full()
             .gap_2()
             .items_start()
-            .when(has_tasks && !collapsed, |footer| footer.child(self.tasks.clone()))
+            .when(has_tasks && !collapsed, |footer| {
+                footer.child(self.tasks.clone())
+            })
             .child(
                 h_flex()
                     .w_full()
@@ -945,10 +946,30 @@ impl AppShell {
             .collect::<Vec<_>>();
         let nav_items = [
             (Route::Home, "shell.sidebar.home", Concept::Home, None),
-            (Route::Projects, "shell.sidebar.projects", Concept::Projects, Some(project_count)),
-            (Route::Assets, "shell.sidebar.assets", Concept::AssetLibrary, None),
-            (Route::Plugins, "shell.sidebar.plugins", Concept::Plugins, None),
-            (Route::TrumanMap, "shell.sidebar.truman_map", Concept::Scene, None),
+            (
+                Route::Projects,
+                "shell.sidebar.projects",
+                Concept::Projects,
+                Some(project_count),
+            ),
+            (
+                Route::Assets,
+                "shell.sidebar.assets",
+                Concept::AssetLibrary,
+                None,
+            ),
+            (
+                Route::Plugins,
+                "shell.sidebar.plugins",
+                Concept::Plugins,
+                None,
+            ),
+            (
+                Route::TrumanMap,
+                "shell.sidebar.truman_map",
+                Concept::Scene,
+                None,
+            ),
         ];
         let mut navigation = NavSection::new("home-nav");
         for (route, label, icon, count) in nav_items {
@@ -971,9 +992,9 @@ impl AppShell {
             let mut section = NavSection::new("home-recent")
                 .title(t!("shell.sidebar.recent").into_owned())
                 .hide_when_collapsed(true);
-            for (index, (name, directory)) in recent.into_iter().enumerate() {
+            for (name, directory) in recent {
                 let item = NavItem::new(
-                    SharedString::from(format!("recent-{index}-{name}")),
+                    SharedString::from(format!("recent-{}", directory.display())),
                     concept(Concept::Folder),
                     name,
                 )

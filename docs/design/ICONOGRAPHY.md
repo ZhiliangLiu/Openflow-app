@@ -116,6 +116,8 @@ One concept maps to exactly one icon, consistently across the app. The "Current 
 | Terminal, developer | `SquareTerminal` | — |
 | Logs | `Logs` | — |
 | Appearance | `Palette` | — |
+| Personalization | `UserPen` | — |
+| About | `Info` | — |
 
 The concept-to-icon mapping is centralized in one module (**NEW** `crate::design::icons`, [Component Interfaces](COMPONENTS.md#concepticon)), replacing the scattered `asset_type_icon` (`home/assets.rs:165`), `NodeKind::icon` (`canvas/nodes.rs:25`), and `SettingsSection::icon` (`shell/root.rs:82`).
 

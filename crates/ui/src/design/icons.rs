@@ -48,6 +48,8 @@ pub enum Concept {
     Terminal,
     Logs,
     Appearance,
+    Personalization,
+    About,
 }
 
 pub fn concept(concept: Concept) -> IconName {
@@ -93,6 +95,8 @@ pub fn concept(concept: Concept) -> IconName {
         Concept::Terminal => IconName::SquareTerminal,
         Concept::Logs => IconName::Logs,
         Concept::Appearance => IconName::Palette,
+        Concept::Personalization => IconName::UserPen,
+        Concept::About => IconName::Info,
     }
 }
 
@@ -211,6 +215,8 @@ mod tests {
         assert_eq!(concept(Concept::MediaModels), IconName::Clapperboard);
         assert_eq!(concept(Concept::Copied), IconName::Check);
         assert_eq!(concept(Concept::Reveal), IconName::FolderOpen);
+        assert_eq!(concept(Concept::Personalization), IconName::UserPen);
+        assert_eq!(concept(Concept::About), IconName::Info);
     }
 
     #[test]
