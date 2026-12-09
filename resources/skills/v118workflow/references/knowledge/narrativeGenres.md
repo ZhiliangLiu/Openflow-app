@@ -1,211 +1,211 @@
-# 十二类叙事与视听方法
+# Twelve narrative and audiovisual methods
 
-本文件融合各类型的导演规划与分镜表方法。先读通用使用规则，再完整读取已确认的主类型；类型融合时再读实际采用的辅助类型。每类方法都需转成具体集、场、镜头的决定，不能只把类型名贴进提示词。
+This file combines the directing plan and storyboard methods for each genre. Read the general usage rules first, then read the confirmed main genre in full; when genres are combined, also read the auxiliary genres actually used. Every method must become concrete decisions about episodes, scenes, and shots; do not just paste a genre name into a prompt.
 
-## 使用与落画布
+## Usage and recording on the canvas
 
-- 用户的故事、结局、画幅、情绪基调和确认记录优先。类型是方法选择，不是禁止混合、喜剧只能开心或仙侠不能甜蜜的边界。
-- 下文时长、固定机位比例、配乐覆盖和次数来自旧方法的节奏参考，均非当前模型规格。按单集长度、台词、表演、实际模型时长/镜头能力重新取舍。
-- 亚秒停顿、闪切、黑屏可作为表演或后期剪辑意图；模型不支持时不提交非法时长，也不凭空发明一个后期工具。
-- 连续运镜写清起幅、路线、沿途新增信息与落幅。多人交互或长镜头有一致性风险时先检查真实能力，保留剧情目的，再选择拆解、分段或后期实现。
-- “少配乐”“静默”需区分无音乐、只留环境音、彻底无声。声音计划写清来源和出入点，不假定生成模型一定能输出所有声部。下文配乐方法用于已有配乐要求或待确认提案，不擅自给未要求的项目新增音乐。
-- 反转允许真实局部与视点误导；幻觉、梦境、回忆有可辨标记。不能用客观画面造假、结尾临时添事实骗过观众。
-- 剧本画布的“叙事方法决策”记录：主/辅类型、离场感受、段落节拍、人物关系/知识变化、代表动作、声音意图和禁用方法。它与正式剧本文字分开。
-- 每集制作画布的“导演方案”承接这些决定；逐镜落实叙事目的、观众新增信息、景别构图与理由、动作/反应、运镜起落、时长依据、对白/声音和转场。按 [分镜表](../storyboardTable.md) 的七列保存可执行内容，设计理由写入其配套说明，不把这些知识维度变成另一套表格或工具字段。
-- 合并只解决重复信息，不能删掉有功能的反应、对切或留白；镜头少不等于叙事好。
+- The user's story, ending, aspect ratio, emotional tone, and confirmation records take priority. Genre is a choice of method, not a boundary that forbids mixing, that comedy may only be happy, or that xianxia cannot be sweet.
+- The durations, fixed-shot ratios, music coverage, and counts below come from the pacing references of legacy methods and are not current model specifications. Re-decide them according to episode length, dialogue, performance, and the actual model's duration and shot capability.
+- Sub-second pauses, flash cuts, and black frames can express performance or post-production editing intent; when the model does not support them, do not submit invalid durations, and do not invent a post-production tool out of thin air.
+- For continuous camera movement, write the start frame, the route, new information along the way, and the end frame. When multi-person interaction or a long take carries consistency risk, check the real capability first, preserve the narrative purpose, then choose decomposition, segmentation, or post-production.
+- "Less music" and "silence" must distinguish no music, ambience only, and complete silence. The sound plan states sources and in and out points, and does not assume the generation model can output every vocal part. The music methods below apply to existing music requirements or pending proposals; do not add music to a project that did not ask for it.
+- Twists may use real details and viewpoint misdirection; hallucinations, dreams, and memories carry recognizable markers. You cannot fake reality with objective images or fool the audience by inventing facts at the end.
+- The script canvas's "narrative method decisions" records: main and auxiliary genres, feeling on leaving, segment beats, character relationship and knowledge changes, representative actions, sound intent, and prohibited methods. It is kept separate from the official script text.
+- Each episode production canvas's "director plan" carries these decisions forward; shot by shot it implements narrative purpose, new information for the audience, shot size and composition with reasons, action and reaction, camera movement start and end, duration basis, dialogue and sound, and transitions. Save executable content in the seven columns of [the storyboard table](../storyboardTable.md), and write design reasons in its accompanying notes; do not turn these knowledge dimensions into another table or tool field.
+- Merging only removes duplicate information; it must not delete functional reactions, shot-reverse-shot, or breathing room. Fewer shots do not mean better storytelling.
 
-## 甜宠言情
+## Sweet romance
 
-**内核与节拍。** 用克制的靠近表达关系增量：初见发现 → 暗恋克制 → 靠近又退缩 → 误会/分离 → 行动解开心结 → 更深的靠近/承诺。每轮推拉要改变理解或关系，不能恢复原状后重复。冷中给暖、疏中见密；高潮可以情绪更密而剪辑仍从容。
+**Core and beats.** Express relationship progress through restrained closeness: first-sight discovery → hidden fondness held back → drawing near and retreating → misunderstanding or separation → action that resolves the knot → deeper closeness or commitment. Each round of push and pull must change understanding or the relationship; it cannot return to the starting state and repeat. Give warmth inside coldness and intimacy inside distance; the climax may be emotionally denser while the editing stays unhurried.
 
-**信息与表演。** 观众从偷看、想说又停、物件传递、手指接近、呼吸与身体距离读取情感。先写双方不知道或不敢表达什么，再写行动如何泄露。初期客套距离大，中期靠近但有物件/人群/犹豫阻隔，后期在已确认关系下消除距离。具体动作优于“很甜”。
+**Information and performance.** The audience reads emotion from stolen glances, words begun and stopped, objects passed, fingers approaching, breathing, and body distance. First write what the two do not know or dare not express, then write how action leaks it. Early on, polite distance is wide; in the middle they come closer but objects, crowds, or hesitation block the way; later, under a confirmed relationship, the distance disappears. Concrete actions beat "very sweet".
 
-**镜头与空间。** 同场由半身到近景、特写再到必要大特写；帘、门、窗与前景层次表示隔阂，减少遮挡表示亲密。中心构图留给正式告白等仪式，平时用三分和关系同框。缓推表示靠近/注意力收窄，缓拉表示抽离；约60%静止是可选基调。远景承载孤独或共同空间，不能一律当废镜。
+**Camera and space.** Within a scene, move from medium shot to close shot, close-up, and then an extreme close-up only where necessary; curtains, doors, windows, and foreground layers express separation, and reducing occlusion expresses intimacy. Save centered composition for rituals such as a formal confession; ordinarily use rule of thirds and frame the relationship together. A slow push-in means approach or narrowing attention, a slow pull-out means withdrawal; about 60% static coverage is an optional base. Wide shots carry loneliness or shared space and must not all be treated as throwaway shots.
 
-**节奏、合并与转场。** 表情2–3秒、对白3–4秒、亮相3–5秒、远景4–6秒可作初排；无新信息的长停顿应缩短。定场1–2镜即可，能缓推同时引入人物就不拆三段；有持续动作与信息的长镜可参考≤12秒。场内硬切，跨场用一个环境/独处片段缓冲，大段情绪转换再用叠化或淡入淡出。
+**Pacing, merging, and transitions.** Expressions of 2–3 seconds, dialogue of 3–4 seconds, a reveal of 3–5 seconds, and wide shots of 4–6 seconds can serve as a first assembly; long pauses with no new information should be shortened. 1–2 establishing shots are enough; if a slow push-in can introduce a character at the same time, do not split it into three segments; a long take with continuous action and information can reference ≤ 12 seconds. Hard cut within a scene; across scenes, buffer with one environment or solitude passage; for a major emotional shift, use a dissolve or fade.
 
-**声音。** 初见、对视和转身可撤掉音乐只留环境音；按情绪段落确定一首基调，不逐场换曲。日常轻器乐，暗涌单一乐器低声，和解温暖渐入，暧昧用轻打击或拨弦表现心跳。旧配乐覆盖≤60%仅供留白规划，每场选1–2个可辨环境声。
+**Sound.** At first sight, eye contact, and turning away, you can remove the music and keep only ambience; set one tone per emotional segment instead of changing tracks scene by scene. Light instrumental music for daily life, a single low instrument for undercurrents, warmth gradually entering for reconciliation, light percussion or plucked strings to suggest a heartbeat for ambiguity. The legacy ≤ 60% music coverage is only for planning breathing room; choose 1–2 recognizable ambience sounds per scene.
 
-**禁忌与输出。** 不靠连续快切或满配乐强推甜感，不滥用眼唇大特写。旧版把拥抱/接吻改成局部是生成限制下的选项，当前不得未经同意删改此类剧情。写入每场“关系从何状态到何状态、距离如何变化、关键反应何时被观众看见”，再由分镜落实完整动作或可行拆镜。
+**Taboos and output.** Do not force sweetness with constant fast cuts or wall-to-wall music, and do not overuse extreme close-ups of eyes and lips. The legacy practice of turning hugs and kisses into partial shots was an option under generation limits; do not delete or alter such story content now without consent. Write into each scene "what relationship state it moves from and to, how distance changes, when the key reaction is seen by the audience", then let the storyboard implement the complete action or a feasible split.
 
-## 悬疑推理
+## Mystery and deduction
 
-**内核与节拍。** 正常表面出现裂缝 → 发现异常 → 调查 → 看似成立的解释 → 新证据推翻 → 回溯拼图。真相可分3–5层，释放一条有价值的信息后留下新的具体疑问；收紧—短松—更紧，不以一直不回答代替悬念。开篇尽早给可追问的异常，旧30秒可作短篇参考。
+**Core and beats.** A crack appears in a normal surface → an anomaly is discovered → investigation → a seemingly sound explanation → new evidence overturns it → the puzzle is reassembled in retrospect. The truth can have 3–5 layers; after releasing one valuable piece of information, leave a new concrete question. Tighten, briefly relax, tighten harder; do not substitute never answering for suspense. Give an anomaly worth questioning as early as possible; the legacy 30 seconds can serve as a short-form reference.
 
-**信息设计。** 每段列出事实、观众知道/误以为知道的事、角色所知与被遮挡信息。误导线索须有日常合理解释；重要证据至少“自然出现”与“揭示意义”两次。可用倒叙、插叙和并行视点，但每次跳时空有视觉/字幕等清晰标记。核心反转用道具状态、空间全貌或视点重释呈现，小信息可用对白。
+**Information design.** For each segment, list the facts, what the audience knows or mistakenly believes it knows, what the characters know, and what is withheld. Misdirection clues need an everyday plausible explanation; important evidence should appear at least twice: once "naturally occurring" and once "revealing its meaning". Flashbacks, inserted scenes, and parallel viewpoints are allowed, but every jump in time or space needs a clear marker such as visuals or subtitles. Present the core twist through an object's state, the full space, or a reinterpretation of viewpoint; small information can use dialogue.
 
-**表演与线索。** 可疑行为有日常外衣，如看表、擦手、折信；允许多种解释，不能每次配一个“坏人脸”。微表情和手指停顿是线索，不是一套必然测谎规律。关键动作一镜聚焦一到两项，避免多项杂动作淹没证据；未说完的话配有意义的沉默。
+**Performance and clues.** Suspicious behavior wears an everyday coat, such as checking a watch, wiping hands, or folding a letter; allow multiple interpretations, and do not pair it with a "villain face" every time. Micro-expressions and a pause of the fingers are clues, not a reliable lie-detection system. Focus a key action on one or two items per shot, so multiple busy actions do not drown the evidence; unfinished sentences come with meaningful silence.
 
-**镜头与构图。** 中景展示够多但藏关键局部；特写用于有理由的证据注意；全景揭示原来被遮住的全貌。线索可放边缘、前景和深焦背景，但必须真实可见。遮挡缓推是窥视，横移是搜索，缓拉是揭示，突然停镜是发现。荷兰角留给失序节点，中心或环绕用于审视/对峙，不把每镜都拍成异常。
+**Camera and composition.** A medium shot shows enough but hides the key part; close-ups are for evidence attention with a reason; a wide shot reveals the whole that was previously hidden. Clues can sit at the edge, in the foreground, or in a deep-focus background, but must be genuinely visible. Occluded slow push-in is voyeurism, a lateral move is searching, a slow pull-out is revelation, and a sudden stop is discovery. Reserve Dutch angles for moments of disorder; use center framing or orbiting for scrutiny and confrontation; do not make every shot feel abnormal.
 
-**节奏与揭示。** 日常2–4秒；关键发现比日常多1–2秒；反转前4–5秒蓄压；揭示可1–1.5秒冲击或5–6秒缓揭。先角色反应后所见让观众等待，先观众看到后角色反应制造焦虑；选择后写明顺序。反转后留1–2镜消化。调查不盲目碎切，追逐才适合加速；闪回可用匹配动作/物件切入。
+**Pacing and revelation.** Daily action 2–4 seconds; a key discovery 1–2 seconds longer than daily action; 4–5 seconds of building pressure before a twist; a reveal can strike in 1–1.5 seconds or unfold slowly over 5–6 seconds. Character reaction before the sight makes the audience wait; audience sight before character reaction creates anxiety; after choosing, state the order. Leave 1–2 shots to digest after a twist. Do not chop investigation into random fragments; acceleration suits chases. Flashbacks can enter on a matched action or object.
 
-**声音。** 日常配乐混入微弱不协调；调查用低声节奏或倒计时环境音；反转前抽音乐甚至静默。未知声源可误导，最终需有合理声源解释。关键场景写一个反常声音及其什么时候恢复/揭晓；旁白仅补必要推理，不代替证据。
+**Sound.** Mix faint dissonance into everyday music; use a low rhythmic pulse or a countdown ambience for investigation; pull the music, or go silent, before a twist. An unknown sound source can mislead but must ultimately have a plausible source. In key scenes, write one anomalous sound and when it recovers or is explained; narration only fills in necessary reasoning and does not replace evidence.
 
-**禁忌与输出。** 不用特写、超长停留或提示音给伏笔画箭头；不破坏道具位置连续性；不靠新增事实反转。创作决策节点保存“线索—初次出现—误读—兑现”，分镜表保存精确道具状态与揭示顺序；成片画面不贴“这是伏笔”的解释标签。
+**Taboos and output.** Do not point an arrow at a plant with a close-up, an overly long hold, or a sting; do not break prop position continuity; do not rely on newly invented facts for a twist. The creative decision node stores "clue — first appearance — misreading — payoff", and the storyboard table stores precise prop states and the order of revelation; do not put an explanatory label such as "this is a plant" on the final image.
 
-## 热血少年与动作
+## Shonen action
 
-**内核与节拍。** 先建立为什么而战，再让危机和真正失败检验信念；每轮蓄力 → 临界 → 爆发 → 代价/喘息。低谷需有损失与反思，成长通过从躲闪到迎击、从倒下到再次站起来看见。高潮可叠主角站起、伙伴赶到、信念兑现三层，过度叠加会抵消力量。
+**Core and beats.** Establish what the fight is for, then let crisis and real failure test the belief; each round is charge → critical point → burst → cost or breathing. A low point needs loss and reflection, and growth is seen in moving from dodging to meeting the attack and from falling to standing again. The climax can stack three layers: the protagonist stands up, companions arrive, and the belief is fulfilled; too much stacking cancels the force.
 
-**信息与表演。** 战斗先给双方目标、能力差距与限制，让翻盘有可追溯的准备。代价用伤口、颤抖、疲惫和被破坏环境呈现；不是角色喊“我变强了”。伙伴用交换眼神、交付后背和主动承担风险建立信任；救援可按主角绝望 → 声音/光影入侵 → 揭示伙伴三拍。
+**Information and performance.** Before combat, give both sides' goals, capability gap, and limits, so a comeback has traceable preparation. Show cost through wounds, trembling, exhaustion, and a damaged environment; do not have the character shout "I've become stronger". Companions build trust by exchanging glances, guarding each other's backs, and taking on risk voluntarily; a rescue can use three beats: protagonist's despair → sound or light intrudes → companion revealed.
 
-**镜头与攻防。** 低谷俯拍，站起或兑现仰拍；从俯到仰可在同场映射逆转。全景交代站位和攻防方向，中近景看动作，特写聚焦临界眼神/拳头；中心构图和环绕留给少数英雄时刻。攻—防—退—再攻有来回，最后一击按蓄力、出招、命中、结果四拍组织，不能全是命中特写。
+**Camera and attack-defense.** Low angle from above at the low point, low angle looking up when standing or fulfilling; moving from high to low angle within a scene can map a reversal. Wide shots establish positions and attack directions, medium close shots show action, close-ups focus on the critical gaze or fist; reserve centered composition and orbiting for a few heroic moments. Attack, defend, retreat, attack again has back-and-forth; organize the final blow in four beats: charge, strike, hit, result, and do not make everything a close-up of impacts.
 
-**节奏。** 蓄力4–5秒、必要升格约6–8秒；冲击1–1.5秒；日常2–4秒。慢长蓄力接快短爆发形成反差；平时保留日常温情/幽默喘息。快推传力量，跟拍传并肩与追击，横移传速度；可读性优先于晃动。连续退避再冲锋有充分空间信息时可合成长镜。
+**Pacing.** Charge 4–5 seconds, necessary slow motion about 6–8 seconds; impact 1–1.5 seconds; daily action 2–4 seconds. A long, slow charge followed by a fast, short burst creates contrast; keep daily warmth or humor as breathing room. A fast push conveys force, follow shots convey standing together and pursuit, lateral moves convey speed; readability comes before shaking. Combine continuous retreat and charge into a long take only when there is enough spatial information.
 
-**声音与台词。** 危机先撤音乐再给低声压力；爆发前3–5秒可只留呼吸/心跳，主题曲在临界动作切入。鼓点从稀到密映射蓄力，拳风、脚步、碎石等声层承载力度。信念宣言精选，站起可沉默；呐喊和环绕都留给少数真正兑现，不每招重复。
+**Sound and dialogue.** In crisis, pull the music first, then apply low-frequency pressure; in the 3–5 seconds before a burst, keep only breathing or heartbeat, and bring the theme in on the critical action. Drums go from sparse to dense to map charging; layers of fist wind, footsteps, and gravel carry force. Use belief declarations sparingly; standing up can be silent; save shouts and orbiting for the few real payoffs, and do not repeat them on every move.
 
-**转场与禁忌。** 战斗内硬切，回忆短插只补当下信念，段落间环境镜头让情绪降下来。闪白/短黑屏是剪辑意图，按能力处理。禁止无理由升级、永远无代价获胜、只拍乱战不交代空间。写入每轮“差距—准备—失败/代价—选择—兑现”和分镜力量方向。
+**Transitions and taboos.** Hard cut within combat; a short flashback only fills in the belief of the moment; environment shots between segments let emotion settle. Flash to white or a short black frame is an editing intent; handle it according to capability. Prohibit power-ups without reason, victories that never cost anything, and fights shot as chaos without establishing space. Write each round's "gap — preparation — failure or cost — choice — payoff" and the direction of force in the storyboard.
 
-## 喜剧搞笑
+## Comedy
 
-**内核与节拍。** 角色认真追求一个目标，性格碰撞和预期违背产生喜感。铺垫建立正常逻辑 → 小意外 → 补救更糟 → 误会连锁 → 失控 → 真情/回归 → 最后一记余包袱。荒诞必须有内部因果，角色越认真越有效，不能自己先替观众笑。
+**Core and beats.** A character pursues a goal earnestly, and personality collisions plus violated expectations create comedy. Setup establishes normal logic → small accident → the fix makes it worse → a chain of misunderstandings → loss of control → sincerity or return → one last lingering gag. Absurdity needs internal causality; the more serious the characters are, the better it works, and they must not laugh on the audience's behalf.
 
-**包袱与信息。** 三遍法则：第一次建模式，第二次强化，第三次改变；重复时第三遍必须有新差异。误会链写明A误解了什么、B如何误解其反应、第三人知道多少。尴尬可从自己出错、被人看到、补救失败到集体失控升级；不要把无关段子拼起来。
+**Gags and information.** Rule of three: the first time establishes a pattern, the second reinforces it, the third changes it; the third repetition must have a new difference. Write the misunderstanding chain clearly: what A misreads, how B misreads A's reaction, and how much a third person knows. Embarrassment can escalate from one's own mistake, being seen, a failed fix, to collective loss of control; do not splice unrelated jokes together.
 
-**表演与调度。** 写具象反差，如郑重其事地完成荒唐任务；为笑点保留旁观者。包袱后接反应，群戏可依次有惊呆、偷笑、假装没看见等不同反应；多人同时失控用全景让观众自行发现。真情段落露出角色脆弱或善意，别急着消解一切情感。
+**Performance and staging.** Write concrete contrasts, such as solemnly completing an absurd task; keep bystanders for punchlines. Follow a gag with a reaction; in group scenes, different reactions can appear in sequence, such as shock, suppressed laughter, and pretending not to see; when several people lose control at once, use a wide shot and let the audience discover it themselves. Sincere passages expose vulnerability or goodwill; do not hurry to dissolve all feeling.
 
-**镜头。** 全景给观众角色不知道的背景，中景承载性格互动，近景捕捉反应，特写短暂放大错误细节。约60%固定旁观可作基础；急推放大石化，甩镜揭示荒谬，缓推发现细节，失控时才跟拍。能一镜看到连锁失控就不拆碎；三遍相同构图第三次改变，形式也参与包袱。
+**Camera.** A wide shot gives the audience background the characters do not know, a medium shot carries personality interaction, a close shot captures reactions, and a close-up briefly enlarges the error detail. About 60% fixed, observing coverage can be the base; a fast push enlarges petrification, a whip pan reveals absurdity, a slow push discovers detail, and follow shots only when control is lost. If one shot can show the chain of failure, do not cut it into pieces; repeat the same composition three times and change it the third time; form also participates in the gag.
 
-**节奏与剪辑。** 铺垫3–4秒、包袱1.5–2秒、反应2–3秒，笑点后可留1–2秒给消化。吐槽紧接上句，包袱前微停顿；旧“笑点间隔不超过60秒”仅用于检查喜感长时间缺席，不能破坏必要真情段。连锁失误可逐次缩短硬切；“绝不这样做”直接切到正在做、计划与灾难交替剪辑都能形成视觉包袱。
+**Pacing and editing.** Setup 3–4 seconds, gag 1.5–2 seconds, reaction 2–3 seconds, and leave 1–2 seconds after a laugh for digestion. A retort follows the previous line immediately; a tiny pause precedes a gag; the legacy "no more than 60 seconds between laughs" is only for checking a long absence of humor and must not break necessary sincere passages. A chain of failures can shorten the hard cuts one by one; "never do this" cutting directly to someone doing it, or intercutting the plan with the disaster, both create visual gags.
 
-**声音。** 荒谬画面配正经音乐或继续正常环境音；极荒谬动作前突然全停形成反差。环境声可充当包袱：不合时宜的手机响、肚子叫；重复声音建立节拍，第三次打破。真情时撤配乐，避免每个包袱都加小丑音效和罐头笑声。
+**Sound.** Pair absurd images with serious music or keep normal ambience; just before an extremely absurd action, stop everything for contrast. Ambience can serve as a gag: an ill-timed phone ring, a growling stomach; repeat a sound to build a beat, then break it the third time. Pull the music during sincere moments, and avoid adding clown sound effects and canned laughter to every gag.
 
-**禁忌与输出。** 铺垫未建立就抖包袱、包袱后没有反应、快推进剪断笑声、花哨运镜抢角色戏都应检查。写入“预期—打破点—反应者—消化空间—三遍变化”，由分镜落实信息差和精确节拍。
+**Taboos and output.** Check for gags delivered before the setup is established, no reaction after a gag, fast pacing that cuts off laughter, and flashy camera moves that steal the character's scene. Write "expectation — break point — reactor — room to digest — third-time change", and let the storyboard implement the information gap and precise beats.
 
-## 科幻末世
+## Sci-fi apocalypse
 
-**内核与节拍。** 生存危机 → 寻找资源/庇护 → 信任试探 → 短暂微光 → 更大代价 → 道德选择 → 带伤继续。每次行动有资源成本；信任从试探、合作到更高赌注的背叛或坚守。结尾可以仅获得继续走的可能，不强制世界恢复正常。
+**Core and beats.** Survival crisis → searching for resources or shelter → testing trust → a brief glimmer → a greater cost → a moral choice → continuing wounded. Every action has a resource cost; trust moves from testing to cooperation to betrayal or commitment at higher stakes. The ending may offer only the possibility of going on, without forcing the world back to normal.
 
-**信息释放。** 用文明残物代替设定演讲：家庭照片、废校车、失效设备和寻人启事说明曾经的生活。近期末日保留刚离开的痕迹，中期锈蚀与杂草，远期坍塌与植被覆盖；环境衰败程度保持时间一致。每次到达地点同时给资源、威胁、出口信息，环境也是敌人。
+**Information release.** Use remnants of civilization instead of exposition: family photos, an abandoned school bus, broken devices, and missing-person notices explain a former life. A recent apocalypse keeps traces of just-departed life; a mid-term one has rust and weeds; a distant one has collapse and vegetation cover; keep the degree of decay consistent with the timeline. Each arrival at a location gives resource, threat, and exit information at the same time; the environment is also an enemy.
 
-**行为与抉择。** 搜索用扫描空间 → 靠近目标 → 检查物品 → 有/无结果；争夺资源同时给对方恐惧和自己犹豫，避免只拍抢夺。道德抉择三拍：处境全景、人物挣扎、实际选择。牺牲用最后对视、走向危险、留下者反应；微小善意贵在代价清楚。
+**Behavior and choices.** Searching uses scanning the space → approaching the target → checking the object → result or no result; when fighting over resources, give both the other side's fear and one's own hesitation, and avoid shooting only the grab. A moral choice has three beats: the situation in a wide shot, the character's struggle, the actual choice. Sacrifice uses a final exchange of looks, walking toward danger, and the reaction of those left behind; small kindness is valuable when its cost is clear.
 
-**镜头。** 废墟远景与微小人影表现文明尺度；狭窄通道、前景残骸和倾斜空间表现压力；特写看龟裂嘴唇、脏手、最后一口水。设备中景给全貌再特写损坏细节，遗物大特写慎用。微手持随危险程度增减，缓移搜索，快推危机，缓拉从细节揭开荒芜；清晰地理优先于混乱感。
+**Camera.** Ruins in wide shots with tiny human figures show the scale of civilization; narrow passages, foreground debris, and tilted space create pressure; close-ups show cracked lips, dirty hands, the last sip of water. Show a device in a medium shot first, then its damage in close-up; use extreme close-ups of relics sparingly. Slight handheld motion increases with danger, slow moves search, fast pushes signal crisis, slow pulls reveal wasteland from detail; clear geography comes before a sense of chaos.
 
-**节奏与转场。** 废墟5–6秒、生存行动2–4秒、危机1.5–2秒、道德抉择4–5秒；探索长镜可参考8–10秒并持续新增空间信息。荒原行走是段落呼吸，可几镜无对白配乐，但仍给迁移/状态变化。场内硬切，跨场可用废墟片段、信号干扰或同地点衰变对比；回忆文明用更明亮质感与当下区分。
+**Pacing and transitions.** Ruins 5–6 seconds, survival action 2–4 seconds, crisis 1.5–2 seconds, moral choice 4–5 seconds; an exploration long take can reference 8–10 seconds and must keep adding spatial information. Walking through the wasteland is the segment's breathing room and can run several shots without dialogue or music, but must still show migration or state change. Hard cut within a scene; across scenes use a ruin fragment, signal interference, or decay contrast at the same location; memories of civilization use a brighter texture to distinguish them from the present.
 
-**声音。** 缺失本应存在的城市/机器声音表现消亡；风、金属、漏气、无信号广播和间歇报警构成稀疏音景。决定是否抛弃同伴时撤配乐，只留呼吸环境声；希望微光才让单一温暖器乐进入。旧配乐≤30%提示克制，不要求机械计时。
+**Sound.** The absence of city and machine sounds that should exist expresses extinction; wind, metal, leaking air, a broadcast without signal, and intermittent alarms form a sparse soundscape. When deciding whether to abandon a companion, pull the music and keep only breathing and ambience; only the glimmer of hope lets a single warm instrument enter. The legacy ≤ 30% music cue signals restraint, without requiring mechanical timing.
 
-**禁忌与输出。** 不让资源无限补充、伤势无故消失，不用角色长谈解释整个灾变，也不用无意义废墟空镜凑氛围。写入每段“资源余量/成本—威胁—信任变化—道德代价—微光”和环境时间状态。
+**Taboos and output.** Do not let resources replenish endlessly or wounds vanish without cause, do not use long character conversations to explain the entire catastrophe, and do not pad atmosphere with meaningless empty ruin shots. Write each segment's "resource remaining/cost — threat — trust change — moral cost — glimmer" and the environmental time state.
 
-## 都市职场
+## Urban workplace
 
-**内核与节拍。** 用利益链推动行为：升职、保位、预算、专业信誉和安全感。占优 → 对手借事件反击 → 被动 → 找突破 → 小胜/小败 → 新代价；关键转折落实到邮件、泄密、资源决定等具体事件。中间有阶段结果，结尾保留关系或原则的代价，避免无成本逆袭。
+**Core and beats.** Drive behavior with a chain of interests: promotion, holding a position, budget, professional reputation, and security. Advantage → opponent counters through an event → passive → seeking a breakthrough → small win or loss → new cost; key turns land on concrete events such as emails, leaks, and resource decisions. There are interim results in the middle, and the ending preserves the cost to a relationship or principle; avoid a comeback with no cost.
 
-**信息与表演。** 写谁掌握什么、抄送给谁、公开话与真实意图差在哪里。观众先知背叛会焦虑，跟主角同知会共情，按场选择。会议微笑、按笔帽、签字犹豫、洗手间深呼吸体现压力；独处与通勤是卸下面具和切换角色的叙事，不只是过场。
+**Information and performance.** Write who knows what, who is cc'd, and where public words differ from real intent. The audience knowing about a betrayal first creates anxiety; knowing at the same time as the protagonist creates empathy; choose per scene. Smiles in meetings, clicking a pen cap, hesitation before signing, and a deep breath in the restroom show pressure; solitude and commuting are narrative moments for taking off the mask and switching roles, not just transitions.
 
-**空间与镜头。** 主位、门边、独立办公室/开放工位、玻璃与隔板体现权力。中景保留正式社交距离，近景意味着信任或压迫，特写揭露微表情。上级靠近/下属退让、同盟并肩/对手隔桌都须由剧情支持。会议从全景到对抗近景，关键潜台词接听者反应；群体发言不必逐人切镜。
+**Space and camera.** The head seat, the seat by the door, a private office versus open workstations, glass, and partitions express power. A medium shot maintains formal social distance, a close shot means trust or pressure, and a close-up exposes micro-expressions. A superior approaching or a subordinate yielding, allies side by side or rivals across a table, must be supported by the story. Meetings move from a wide shot to confrontation in close shots, with key subtext followed by the listener's reaction; not every speaker in a group needs a cut.
 
-**运镜与节奏。** 约65%固定可作冷静观察基调，走动用极微手持；缓推审视、缓拉孤立、横移呈群体关系。对白2–4秒，沉默博弈3–4秒，日常碎片1.5–2秒，独处4–5秒；镜头是否延长由信息变化判断。能横移兼顾说话与反应可合镜，不能因此抹掉关键攻防。
+**Camera movement and pacing.** About 65% fixed coverage can be the calm observational base, with very slight handheld for walking; a slow push scrutinizes, a slow pull isolates, and a lateral move shows group relationships. Dialogue 2–4 seconds, silent contest 3–4 seconds, daily fragments 1.5–2 seconds, solitude 4–5 seconds; judge whether to extend a shot by information change. A lateral move that covers both speaker and reaction can merge shots, but must not erase key attack and defense.
 
-**声音与转场。** 键盘、空调、翻纸、咖啡机、电梯、消息震动给空间身份；关键会议撤配乐，让沉默施压。音乐多为低声底噪或克制器乐，旧覆盖≤40%是参考。日常用闹钟—通勤—打卡—加班蒙太奇，办公室硬切安静的家表现割裂，手机新消息可触发下段；大跨度用明确时间线索。
+**Sound and transitions.** Keyboards, air conditioning, turning pages, a coffee machine, an elevator, and a vibrating message give a space its identity; pull the music in key meetings and let silence apply pressure. Music is mostly low background noise or restrained instrumental, with the legacy ≤ 40% coverage as a reference. Daily life uses a montage of alarm, commute, clock-in, and overtime; hard cut from the office to a quiet home to show the split; a new phone message can trigger the next segment; use clear time cues for large jumps.
 
-**台词与禁忌。** 台词可礼貌地拒绝/试探，但听者反应须能帮助理解；重要问话后的沉默标明施压者。少旁白解释心理，避免行业细节失真、把所有斗争写成吵架、把职场拍成励志广告。写入“利益动机—信息权限—权力位置—表里意图—代价”，让每场变化可追溯。
+**Dialogue and taboos.** Dialogue can politely refuse or probe, but the listener's reaction must help comprehension; after an important question, the silence must identify who is applying pressure. Use little narration to explain psychology, avoid inaccurate industry detail, avoid writing every conflict as a shouting match, and avoid turning the workplace into an inspirational ad. Write "interest motive — information access — power position — surface and hidden intent — cost", so each scene's change is traceable.
 
-## 古风仙侠
+## Ancient xianxia
 
-**内核与节拍。** 天道/责任与个人情感相冲突；宿命是选择的起点。预言或旧因 → 修行与羁绊 → 心劫 → 身劫 → 天劫/终极选择 → 新领悟。每次领悟要改变行动和代价，不能只升级战力。前世、今生、来世可形成因果层，但必须与已确认原作相符。
+**Core and beats.** Heavenly law or duty conflicts with personal feeling; fate is the starting point of choice. Prophecy or an old cause → cultivation and bonds → heart tribulation → body tribulation → heavenly tribulation or ultimate choice → new understanding. Each understanding must change action and cost; it cannot merely level up combat power. Past life, this life, and next life can form a karmic layer, but must match the confirmed source work.
 
-**信息与表演。** 预言、天象、信物和旧记忆分次出现，观众等待它们怎样兑现；师徒赠物、道侣默契、宿敌对视比长篇解释更有力。角色面对宿命选择接受或抗争，行为体现从执念到放下、从求仙到问心。诗化意象要落成可见物理变化，不能只有抽象词。
+**Information and performance.** Prophecies, celestial phenomena, tokens, and old memories appear in stages, and the audience waits to see how they are fulfilled; a master's gift, a dao companion's understanding, and a look between fated enemies are more powerful than long explanations. Characters face fate by accepting or resisting it, and behavior shows the move from obsession to letting go, from seeking immortality to questioning the heart. Poetic imagery must land as visible physical change, not just abstract words.
 
-**天地与镜头。** 山脚到山巅的空间可映射境界；平静、风雨、雷动、云开分别与情绪变化呼应，但不擅自新增法则。大量天地留白中放微小人物，云雾遮蔽、前中远景层叠增加空间；中心构图留给仪式。远景讲孤独和格局，特写讲信物/灵力，大特写只在见微知著时使用。
+**Heaven, earth, and camera.** Space from the foot of the mountain to the summit can map cultivation realms; calm, wind and rain, thunder, and parting clouds echo emotional shifts, without inventing new laws. Place tiny figures within vast negative space of sky and land; mist, clouds, and layered foreground, midground, and background increase space; reserve centered composition for rituals. Wide shots tell loneliness and scale, close-ups tell tokens or spiritual power, and extreme close-ups are used only when seeing the small reveals the large.
 
-**运镜与战斗。** 静止或极缓约70%为参考；缓摇如展卷、缓推入境、缓拉出世、升降对应飞升/入世，飞行跟拍稳而从容。法术写起手—蓄力—释放的完整意图；一招一镜而非碎切，终局可蓄力—对视—出手—停顿—结果。天象升级随具体招式标明，不能特效遮住因果。
+**Camera movement and combat.** Static or extremely slow coverage at about 70% is the reference; a slow pan is like unrolling a scroll, a slow push enters the world, a slow pull exits it, and rising or descending corresponds to ascension or entering the world; flight follow shots are steady and unhurried. Write the complete intent of a spell: initiating, charging, releasing; one move per shot rather than fragmented cutting; the finale can be charge — exchange of looks — strike — pause — result. Mark the escalation of celestial phenomena with specific moves; special effects must not hide causality.
 
-**节奏与转场。** 意境5–6秒、互动3–4秒、一招3–5秒、悟道可6–8秒且有风云水光等自然动态。修行沉默可以多镜，只要人物/时间/境界在变化。云雾覆盖散开、四季流转、水面倒影、梦境叠化分别负责空间、时间、回忆；同场仍可干净硬切。
+**Pacing and transitions.** Mood 5–6 seconds, interaction 3–4 seconds, one move 3–5 seconds, enlightenment can be 6–8 seconds with natural motion such as wind, clouds, and water light. Silent cultivation can span several shots as long as character, time, or realm is changing. Clouds covering and parting, the turning of seasons, water reflections, and dream dissolves handle space, time, and memory respectively; within a scene, clean hard cuts are still allowed.
 
-**声音与台词。** 松涛、瀑布、风铃、远钟是主要音景；古琴箫笛埙一句一停，战斗鼓锣钟，关键一声剑鸣可比满配乐更有力。吟唱留给重大仪式。对白言简意深，诗化旁白配山水/远景；采用融合类型时不机械禁止现代音色。
+**Sound and dialogue.** Wind in pines, waterfalls, wind chimes, and distant bells are the main soundscape; guqin, xiao, flute, and ocarina play a phrase and pause; battle uses drums, gongs, and bells; a single sword ring at a key moment can be more powerful than a full score. Chanting is reserved for major rituals. Dialogue is terse and meaningful; poetic narration accompanies landscapes and wide shots; when using a blended genre, do not mechanically ban modern timbres.
 
-**禁忌与输出。** 不把仙侠一律改成快节奏打怪，不因通用“少意象”删掉本类型有效空镜，不用炫技运镜和满屏法术代替抉择。写入“命运伏笔—人物执念—每次劫的代价—悟道行动—信物/天象兑现”和每段天地对应关系。
+**Taboos and output.** Do not turn all xianxia into fast-paced monster fighting, do not delete this genre's effective empty shots because of a generic "less imagery" rule, and do not replace choices with showy camera moves and full-screen spells. Write "fate foreshadowing — character obsession — cost of each tribulation — enlightened action — fulfillment of token or celestial sign" and the heaven-earth correspondence for each segment.
 
-## 历史史诗
+## Historical epic
 
-**内核与节拍。** 用时代洪流中个体的选择照见忠义、生死、个人与集体。宏观局势与微观人物交织，积蓄 → 爆发 → 沉淀形成大波浪；群像各有情感弧，在关键历史节点交汇。规划每个人的“最后一次”回望、举杯或并肩，使仪式来自不可逆意义。
+**Core and beats.** Use an individual's choices within the tide of an era to reflect loyalty, life and death, the individual and the collective. Macro situation and micro characters interweave; accumulation → eruption → settling forms a large wave; each member of the ensemble has an emotional arc and they intersect at key historical moments. Plan each person's "last time" — looking back, raising a cup, or standing shoulder to shoulder — so that ritual comes from irreversible meaning.
 
-**信息与人物。** 不靠长旁白重述背景；命令的后果、秩序崩塌、平民生活和人物取舍说明时代。白发、新草、孩子长大、新人坐旧位表达时间跨度。大抉择可沉默完成，动作要说明选择，不能只有庄重台词。
+**Information and characters.** Do not restate background through long narration; the consequences of orders, the collapse of order, civilian life, and characters' trade-offs explain the era. White hair, new grass, children growing up, and newcomers sitting in old seats express the passage of time. A great choice can be made in silence; action must explain the choice, not only solemn dialogue.
 
-**空间与构图。** 朝堂对称表示秩序，站跪/高低/前后表示权力，势均力敌者平视；群像有贯穿的焦点人物。远景给时代尺度后，人物特写作为人性锚点；纵深位置与空旷中的小人影讲孤独。定场应同时说明时代处境，避免只有地名字幕。
+**Space and composition.** Symmetry in the court expresses order; standing or kneeling, high or low, front or back express power; equals face each other at eye level; the ensemble has a consistent focal character. After a wide shot gives the scale of the era, a character close-up serves as a human anchor; depth and a tiny figure in emptiness express loneliness. Establishing shots should also explain the era's situation; avoid place-name subtitles alone.
 
-**运镜与时长。** 静止或极缓约70%可作基调；俯瞰平移像时代画卷，缓推聚焦抉择，缓拉从个体揭开全局，重大仪式可不动见证。远景5–7秒、对峙4–5秒、仪式动作3–5秒、特写3–4秒；战斗靠空间与景别变化，不一概压成碎片。行军、迁徙、朝堂可连续涵盖，长镜参考≤15秒并持续更新信息。
+**Camera movement and duration.** Static or extremely slow coverage at about 70% can be the base; an overhead pan is like a scroll of the era, a slow push focuses on a choice, a slow pull reveals the whole from an individual, and a major ritual can be witnessed without movement. Wide shots 5–7 seconds, confrontation 4–5 seconds, ritual action 3–5 seconds, close-ups 3–4 seconds; combat relies on spatial and shot-size changes, not on reducing everything to fragments. Marching, migration, and court sessions can be covered continuously; a long take references ≤ 15 seconds and must keep updating information.
 
-**声音与转场。** 低音器乐与鼓承载重量，战歌/吟唱承载群体，重大决定和余震可只留环境声。战场分近处呼吸兵刃、中景人声、远处号角马蹄；不是一团噪音。空镜做情绪缓冲，意象叠化表达年代，渐黑/渐亮用于大段历史翻页，场内硬切。
+**Sound and transitions.** Low strings and drums carry weight, battle songs and chanting carry the group, and major decisions and aftershocks can keep only ambience. A battlefield separates nearby breathing and blades, midground voices, and distant horns and hooves; it is not one mass of noise. Empty shots cushion emotion, image dissolves express eras, fade to black or brighten for large historical page turns, and hard cut within a scene.
 
-**禁忌与输出。** 仪式每个动作要有意义，不用规模代替重量；不以所有人慷慨演说替代抉择，不把群像强行缩成单线爽剧。写入“历史事件—受影响个体—选择—时代后果—个人代价”，导演方案再落实宏微转换、权力站位与仪式动作。
+**Taboos and output.** Every ritual action must be meaningful; do not substitute scale for weight; do not replace choices with everyone making impassioned speeches; do not force an ensemble into a single-line power fantasy. Write "historical event — affected individual — choice — consequence of the era — personal cost", then the director plan implements macro-micro shifts, power positions, and ritual actions.
 
-## 家庭温情
+## Family warmth
 
-**内核与节拍。** 日常循环下有逐渐老去、即将离家或关系疏远的暗线；日常 → 笨拙关心 → 代际分歧 → 分离威胁 → 行动和解 → 回归/传承。高潮可以是一顿重回同桌的饭，不必争吵爆发。“最后一次”的日常与孩子重复父母动作带出时间重量。
+**Core and beats.** Under the daily loop runs a hidden line of aging, impending departure, or growing distance; daily life → clumsy care → generational disagreement → threat of separation → action toward reconciliation → return or inheritance. The climax can be a meal together again, without a quarrel or outburst. The "last time" of a daily routine and a child repeating a parent's action carry the weight of time.
 
-**信息与表演。** 爱由备伞、添饭、留灯、行李塞食物等习惯动作透露；家常话表面简单，行动补全情感。观众可看到当事人没看到的关心。两代人选择对照，既有传承又有差异；不要把重复本身删掉，比较重复中关系发生的改变。
+**Information and performance.** Love is revealed through habitual actions such as preparing an umbrella, adding rice, leaving a light on, and stuffing food into luggage; ordinary talk is simple on the surface, and action completes the feeling. The audience can see care that the characters do not. Contrast the choices of two generations, with both inheritance and difference; do not delete repetition itself, but compare how the relationship changes within repetition.
 
-**物件与空间。** 食物传递关心、旧物传递时间、钥匙和门传递归属。餐桌满座、空位、只剩两人就是关系变化；厨房、客厅、孩子房间各有功能。中景/全景保家人同框，前后景给默默注视，门窗框给保护与离开；特写用于颤抖的手、压下的笑、热汤等情感证据。
+**Objects and space.** Food carries care, old objects carry time, and keys and doors carry belonging. A full dinner table, an empty seat, or only two people left shows a change in relationship; kitchen, living room, and the child's room each have a function. Medium and wide shots keep the family in frame, foreground and background show silent watching, and door and window frames show protection and leaving; close-ups are for emotional evidence such as a trembling hand, a suppressed smile, or hot soup.
 
-**运镜、时长与合并。** 以静止和安稳缓移为主，旧约70%供参考；缓推发现留饭，缓拉目送，跟移端菜至餐桌可完整呈生活流。日常3–4秒、沉默4–5秒、细节2–3秒、目送5–6秒。餐桌戏不必逐人碎切；归家或端菜长镜参考≤12秒，速度跟随生活而不是炫技。
+**Camera movement, duration, and merging.** Mainly static and steady slow movement; the legacy figure of about 70% is a reference; a slow push discovers food left out, a slow pull watches someone leave, and a follow move carrying dishes to the table can present the flow of life completely. Daily action 3–4 seconds, silence 4–5 seconds, details 2–3 seconds, watching someone off 5–6 seconds. A dinner scene does not need to cut person by person; a long take of coming home or serving food references ≤ 12 seconds, with pace following life rather than showing off.
 
-**声音与对白。** 炒菜、水壶、拖鞋、电视模糊声构成家的节律，关键亲情撤音乐保生活声；“吃了吗”“到了打电话”配动作足够。旧配乐≤40%提醒节制，和解可温暖渐入，代际回响再给完整主题。钥匙声与进门招呼可重复成为安心锚点。
+**Sound and dialogue.** Stir-frying, a kettle, slippers, and the blurred sound of television form the rhythm of home; pull the music at key family moments and keep the sounds of life; "have you eaten" and "call when you arrive" are enough with action. The legacy ≤ 40% music cue reminds restraint; reconciliation can bring warmth in gradually, and a generational echo can then give the full theme. The sound of keys and a greeting at the door can repeat as an anchor of reassurance.
 
-**转场、禁忌与输出。** 早中晚、季节循环与生活细节负责转场，大段落可缓叠化，同场硬切。避免苦情堆砌、强迫催泪、台词总结爱的伟大、快剪打断习惯动作。写入“重复日常—本次差异—未说出的关心—物件/空位变化—和解行动”，保留有信息的从容与沉默。
+**Transitions, taboos, and output.** Morning, noon, and evening, seasonal cycles, and details of life handle transitions; large passages can use slow dissolves, and hard cuts within a scene. Avoid piling on misery, forcing tears, having dialogue summarize how great love is, and fast cuts that interrupt habitual actions. Write "repeated daily routine — this time's difference — unspoken care — object or empty-seat change — reconciling action", and preserve informative ease and silence.
 
-## 青春成长
+## Youth coming-of-age
 
-**内核与节拍。** 围绕第一次心动、失败、告别或挺身而出的笨拙，成长走“以为懂了 → 被事实打破 → 作出新选择”。日常相聚与共同经历累积，再走向分离和回望；疼痛有具体代价，甜蜜与遗憾共享“时间不能重来”的底色。
+**Core and beats.** Around the clumsiness of first love, failure, farewell, or stepping forward, growth moves through "thinking you understand → being broken by the facts → making a new choice". Daily gatherings and shared experiences accumulate, then lead to separation and looking back; pain has a concrete cost, and sweetness and regret share the undertone that time cannot be repeated.
 
-**结构与信息。** 允许情绪线串联碎片，也允许现在回望过去的双线；每个关键变化绑定具体“那一天”的天气、活动或物件。用老师、朋友、家长等旁观者发现主角变化。教室/操场建立归属，回家路承载心事，秘密基地承载承诺；同地从并肩到独行说明关系。
+**Structure and information.** Allow an emotional line to connect fragments, and allow a double line of the present looking back at the past; bind each key change to the weather, activity, or object of a specific "that day". Use observers such as teachers, friends, and parents to notice the protagonist's change. The classroom and sports field establish belonging, the road home carries worries, and a secret base carries promises; the same place moving from side by side to walking alone shows the relationship.
 
-**表演与关系。** 想说又停、碰手缩回、故意绕路又偷看体现笨拙；群戏每人有不同小动作，叠话不必句句整齐。身体距离从隔座、并肩、各站一边到再次靠近，可记录关系状态。真正成长可能是不再争辩或不再追赶，让沉默与行动说话。
+**Performance and relationships.** Wanting to speak and stopping, touching a hand and pulling back, deliberately taking a detour and then stealing a look express clumsiness; in group scenes each person has a different small action, and overlapping speech need not be neat. Body distance can record relationship states, from separate desks to side by side, standing on opposite sides, and coming close again. Real growth may be no longer arguing or no longer chasing, letting silence and action speak.
 
-**镜头与节奏。** 群像全/中景给“在一起”，前后景给单向注视，对称并排给平等陪伴；远景可自由或孤独，须写理由。动静交替，跟拍奔跑有生命力，缓推注意到变化，缓拉告别，成长时停镜。日常碎片2–3秒、情感4–5秒、顿悟3–4秒、季节远景4–6秒；旧静止50/跟拍缓推30/微手持20只是可选比例。
+**Camera and pacing.** Wide and medium shots of the group give "being together", foreground and background give one-way watching, symmetrical side-by-side framing gives equal companionship; a wide shot can be freedom or loneliness and needs a stated reason. Alternate movement and stillness; a follow shot of running has vitality, a slow push notices change, a slow pull says farewell, and the camera holds still at a moment of growth. Daily fragments 2–3 seconds, emotion 4–5 seconds, realization 3–4 seconds, seasonal wide shots 4–6 seconds; the legacy 50% static, 30% follow and slow push, and 20% slight handheld is only an optional ratio.
 
-**合并与转场。** 日常碎切本身有功能，不强行合并；告白、争吵、和解尽量保持连续发展；群戏一镜保整体。奔跑/穿越校园长镜参考≤12秒并有心情变化。时间用同角度黑板、座位、树叶的变化对比；重大情绪转折给空镜缓冲，日常用快切蒙太奇。
+**Merging and transitions.** Daily fragments have their own function and should not be forcibly merged; confessions, quarrels, and reconciliation should stay as continuous as possible; group scenes keep the whole in one shot. A long take of running across campus references ≤ 12 seconds and has a change of mood. Time is shown by comparing the same angle of blackboard, seats, and leaves; give a major emotional turn an empty shot as a buffer, and use fast-cut montage for daily life.
 
-**声音。** 铃、球鞋摩擦、翻书、哨声、自行车构成记忆锚点；主题旋律不同编排勾起旧情绪。群体欢闹到单一声部可以表现告别，成长节点撤配乐。笑转哭、哭转笑的人声足够时不强加音乐。
+**Sound.** Bells, sneaker squeaks, turning pages, whistles, and bicycles form memory anchors; different arrangements of the theme evoke old feelings. Group revelry fading to a single voice can express farewell, and pull the music at growth moments. When a laugh turning to tears or tears turning to a laugh has enough vocal performance, do not force music on top.
 
-**禁忌与输出。** 不写完美成熟的少年、不把成长变成功利胜负、不用一场说教替代经历。写入“第一次—错误理解—付出代价—新行动—那一天/记忆空间”，再让镜头的同地变化与声音回响对应起来。
+**Taboos and output.** Do not write perfectly mature teenagers, do not turn growth into utilitarian winning and losing, and do not replace experience with a lecture. Write "first time — misunderstanding — paying the cost — new action — that day or memory space", then let same-place changes in the shots and sound echoes correspond.
 
-## 恐怖灵异
+## Horror and the supernatural
 
-**内核与节拍。** 正常安全 → 微妙异常 → 异常侵蚀 → 假性安全 → 最坏预感确认 → 日常中残留异常。威胁从远处/外面进入熟悉空间，再到身边无处逃；高潮既可是危险出现，也可是“原来一直如此”的理解改变。
+**Core and beats.** Normal safety → subtle anomaly → the anomaly encroaches → false safety → the worst premonition is confirmed → an anomaly remains within daily life. The threat enters the familiar space from far away or outside, then comes close with nowhere to escape; the climax can be the appearance of danger or the understanding that "it was always this way".
 
-**信息控制。** 每段写观众与角色各知道多少；怪物全貌或威胁来源延迟、分次揭示，让了解更多反而更怕。熟悉空间多出的椅子、人影、照片细节比凭空血腥有效。真假难辨时标记体验视点，结局必须能解释先前异常，不无依据篡改现实。
+**Information control.** For each segment, write how much the audience and the characters each know; delay and stage the full appearance of the monster or the source of the threat, so knowing more makes it scarier. An extra chair, a human shadow, or a detail in a photo in a familiar space is more effective than gratuitous gore. When reality is ambiguous, mark the experiential viewpoint, and the ending must explain earlier anomalies without rewriting reality without basis.
 
-**表演与镜头。** 先写僵住、压住呼吸、手指攥紧、缓退等身体反应，不每次尖叫狂奔。特写限制周边视野，远景暴露角色未知危险，门缝/遮挡/纵深焦外与偏侧留白保留潜在威胁。定场就可埋一处不对劲；不急于给完整恐惧源，反应常更有效。
+**Performance and camera.** Write physical reactions first, such as freezing, holding the breath, clenching fingers, and slowly backing away; do not have a scream and a run every time. A close-up limits peripheral vision, a wide shot exposes danger the character does not know about, and door gaps, occlusion, out-of-focus depth, and off-center negative space retain potential threat. An establishing shot can already plant one wrong thing; do not rush to show the complete source of fear, as reaction is often more effective.
 
-**运镜与时长。** 静止约70%是参考，极缓推逼近，缓拉揭示身后，运动突然停下制造注意，微幅呼吸感可暗示窥视。寂静3–4秒、反应3–4秒、氛围远景5–7秒可供初排；惊吓约1–1.5秒，与等待形成差异。探索走廊到房间尽量维持连续不安，长镜参考≤15秒且有信息渐变。
+**Camera movement and duration.** About 70% static is the reference, an extremely slow push approaches, a slow pull reveals what is behind, motion stopping suddenly creates attention, and a slight breathing quality can suggest being watched. Silence 3–4 seconds, reaction 3–4 seconds, atmospheric wide shots 5–7 seconds can serve as a first assembly; a jump scare about 1–1.5 seconds differs from the wait. Keep continuity and unease from corridor exploration to room, and a long take references ≤ 15 seconds with gradual information change.
 
-**声音。** 正常环境声 → 稀薄 → 安静 → 声源不明的异常；假性安全恢复日常声，结尾同一异常音重现。低声不协和、低频音色可作氛围设计，不把固定次声频率当作必然恐惧效果。跳吓少用，先有静默积累；声音先于下个场景可形成入侵感。
+**Sound.** Normal ambience → thinning → quiet → an anomaly with an unidentified source; false safety restores everyday sound, and at the end the same anomalous sound returns. Low dissonance and low-frequency timbre can be atmosphere design; do not treat a fixed infrasound frequency as a guaranteed fear effect. Use jump scares sparingly, after silence has built up; sound arriving before the next scene can create a sense of intrusion.
 
-**转场、禁忌与输出。** 悬压段不随便插舒缓空镜，假性安全另有明确目的；硬切、短黑屏或声音先行按节奏取用。不可用持续巨响、连续跳吓、过早全貌、过多解释对白消耗恐惧。写入“安全区—异常证据—双方所知—假安全—确认—余韵异常”，逐镜明确藏什么、露什么。
+**Transitions, taboos, and output.** Do not insert soothing empty shots into a suspense segment at random; false safety has its own clear purpose; hard cuts, short black frames, or sound leading the image are used according to pace. Do not spend fear on continuous loud noises, repeated jump scares, an early full reveal, or too much explanatory dialogue. Write "safe zone — anomalous evidence — what both sides know — false safety — confirmation — lingering anomaly", and make clear shot by shot what is hidden and what is revealed.
 
-## 心理博弈
+## Psychological maneuvering
 
-**内核与节拍。** 表面和平 → 试探 → 裂缝 → 察觉 → 反将一军 → 更深伪装 → 揭底。每回合短暂释放后赌注升级，角色动机各自可理解；观众不必简单站队。认知层可以有“我知道你知道”，但必须让证据足以支持。
+**Core and beats.** Surface peace → probing → cracks → awareness → countermove → deeper disguise → exposure. Each round releases briefly and then raises the stakes; every character's motive is understandable, and the audience need not simply take sides. The cognitive layer can include "I know that you know", but the evidence must be sufficient to support it.
 
-**信息与视点。** 每段做三方表：A所知/假装不知、B所知/假装不知、观众所知；选择上帝视点看陷阱或跟随视点共同被骗。切换视角必须产生认知更新，反转前用多个独立细节预埋，不拿层数越多当越好。
+**Information and viewpoints.** For each segment, build a three-way table: what A knows or pretends not to know, what B knows or pretends not to know, what the audience knows; choose a god's-eye viewpoint to see the trap or follow a viewpoint to be deceived along with the character. A viewpoint switch must produce a cognitive update; plant multiple independent details before a twist, and do not equate more layers with better.
 
-**对白与微动作。** 每句标表面话、真实目的和动作：问话进攻，回避防守，反问反击，沉默施压。标记沉默由谁制造、谁承受；喝水、指尖停顿、眼神偏移可被误读，不能把它们当固定测谎器。多义回答要结合上下文成立，避免故作神秘的空话。
+**Dialogue and micro-actions.** For each line, mark the surface words, the real purpose, and the action: a question attacks, avoidance defends, a counter-question strikes back, silence applies pressure. Mark who creates the silence and who endures it; drinking water, a pause of the fingertip, and a shift of gaze can be misread and must not be treated as a fixed lie detector. Ambiguous answers must hold in context; avoid empty remarks that merely sound mysterious.
 
-**空间与景别。** 对称双人中景表示平衡，第三人三角构图引入变量，偏侧或被困角落表示不利；起身、走窗边、背对让空间权力变化。中景看肢体，近景/特写读破绽，远景看格局，大特写只投关键线索。正反打每次切换是一轮攻防，不为减少镜头强行合成双人镜。
+**Space and shot size.** A symmetrical two-shot shows balance, a three-person triangle introduces a variable, and being off to one side or trapped in a corner shows disadvantage; standing up, walking to the window, or turning one's back changes spatial power. A medium shot reads the body, a close shot or close-up reads the crack, a wide shot reads the overall situation, and an extreme close-up reveals only the key clue. Every switch in shot-reverse-shot is a round of attack and defense; do not force two people into one shot just to reduce the shot count.
 
-**运镜与节奏。** 核心对峙静止，旧约60%–65%是参考；极缓推施压、缓拉揭全貌、微偏移示天平倾斜，揭底才可骤变景别。对白3–5秒、对峙沉默4–6秒、微表情2–3秒、反转1–2秒；实际停顿以台词和计算过程为准。空间走位推动心理变化时可长镜参考≤12秒。
+**Camera movement and pacing.** The core confrontation is static; the legacy figure of about 60%–65% is a reference; an extremely slow push applies pressure, a slow pull reveals the whole, a slight drift shows the balance tipping, and only the exposure may abruptly change shot size. Dialogue 3–5 seconds, confrontation silence 4–6 seconds, micro-expression 2–3 seconds, twist 1–2 seconds; actual pauses follow the lines and the calculation process. When spatial blocking drives psychological change, a long take references ≤ 12 seconds.
 
-**声音与转场。** 和平段轻衬或无音乐，试探渐入低声不协和，摊牌突然抽掉音乐，僵持只留环境与呼吸。温暖音色可配合角色假象，但最终有依据；心跳不能每次等同说谎。回合或视点转换用干净硬切，短闪回补当下识破的线索，场景切换保张力，必要时给角色独处思考。
+**Sound and transitions.** Peaceful passages use light scoring or no music, probing fades in low dissonance, the showdown suddenly pulls the music, and a standoff keeps only ambience and breathing. Warm timbre can accompany a character's false front, but must ultimately have a basis; a heartbeat cannot always equal a lie. Use clean hard cuts for rounds or viewpoint changes; a short flashback fills in the clue recognized in the present; keep tension across scene changes and, when necessary, give characters solitude to think.
 
-**禁忌与输出。** 每镜须有信息层，不用无功能氛围和普遍快切打断读表情；不靠最后突然出现的证据证明某人早已全知。写入“回合目标—双方底牌—观众位置—台词双层含义—微动作—沉默归属—优势如何转移”，分镜按完整回合组织。
+**Taboos and output.** Every shot must have an information layer; do not interrupt expression reading with functionless atmosphere and pervasive fast cutting; do not prove that someone knew everything all along with evidence that appears suddenly at the end. Write "round goal — both sides' hidden cards — audience position — double meaning of dialogue — micro-action — ownership of silence — how advantage shifts", and organize the storyboard by complete rounds.
 
-## 类型选择与复核模板
+## Genre selection and review template
 
 ```text
-主类型 / 辅类型 / 本项目为何需要它们：
-本段起始状态 → 新信息/新选择 → 结束状态：
-采用的节拍与未采用的模板（原因）：
-观众与角色的信息差：
-人物动作、距离/权力关系的变化：
-关键镜头目的、起幅/落幅、可读信息：
-声音来源、音乐出入点、沉默的具体含义：
-剪辑与时长估算；真实模型不支持时的待选实现：
-禁忌复核：是否违反用户剧情、类型承诺、因果、连续性或确认记录：
+Main genre / auxiliary genres / why this project needs them:
+Starting state of this segment → new information or new choice → ending state:
+Beats used and templates not used (with reasons):
+Information gap between audience and characters:
+Changes in character action and in distance or power relationships:
+Purpose of key shots, start and end frames, readable information:
+Sound sources, music in and out points, specific meaning of silence:
+Editing and duration estimates; alternative implementation when the real model does not support it:
+Taboo review: does it violate the user's story, genre promise, causality, continuity, or confirmation records:
 ```
 
-这些决定先写进真实文本节点并回读，再供用户确认；方法选择本身不授权跨阶段自动生成。
+These decisions are first written into real text nodes and read back, then presented to the user for confirmation; the choice of method itself does not authorize automatic generation across stages.

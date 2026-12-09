@@ -1,134 +1,134 @@
-# 课程视频
+# Course video
 
-交付**一套能被学完的结构**：章 → 节 → 知识点。最小单位是"一节课"。判据：学完这一节，能不能通过这一节的检查、并且接得上下一节。课程的死因是结构塌陷——一节塞三个知识点、长度超过注意力、没有回顾、没有检查点。
+Deliver **a structure that can actually be completed**: chapter → lesson → knowledge point. The smallest unit is "one lesson". Criterion: after finishing this lesson, can the learner pass this lesson's check and connect to the next lesson? Courses die from structural collapse — one lesson stuffed with three knowledge points, longer than attention, no review, no checkpoint.
 
-## 一、适用 / 不适用
+## 1. Applicable / not applicable
 
-- 适用：有课时编排的系统课、MOOC、企业内训、付费课程、需要作业与测验的知识传递；单节 5–15 分钟。
-- 不适用：单条讲一个原理 → `scienceExplainer.md`；单条教一个操作 → `skillTutorial.md`；把已讲完的直播重新切开 → `lectureClips.md`；招生宣传 → `promotionalVideos/`。
-- **前提：先有一句"学完能做什么"。** 写不出来，章节一定按教材目录排，学员一定掉队。
+- Applicable: systematic courses with lesson planning, MOOCs, corporate training, paid courses, and knowledge transfer that needs assignments and quizzes; 5–15 minutes per lesson.
+- Not applicable: a single video explaining one principle → `scienceExplainer.md`; a single video teaching one operation → `skillTutorial.md`; recutting an already-finished livestream → `lectureClips.md`; admissions promotion → `promotionalVideos/`.
+- **Premise: first have one sentence of "what you can do after learning".** If you cannot write it, the chapters will be arranged by the textbook table of contents, and learners will fall behind.
 
-## 二、开工必问
+## 2. Questions to ask before starting
 
-一次一个，每个给两个具体选项。
+One at a time, each with two concrete options.
 
-1. **学完能做什么？** "独立做一张资产负债表，还是通过某个考试的第 2 章？"——决定章节顺序与验收方式。
-2. **一节多长、一共几节？** "6–8 分钟的微课，还是 12–15 分钟的系统课？"——决定每节装几个知识点。
-3. **有没有现成讲义或课件？**——决定 S2 从哪起步。
-4. **要不要出镜？** "讲师全程出镜，还是只出声音 + 课件？"——决定资产与后期量级。
-5. **怎么检查学会没有？** "随堂测、作业，还是实操录屏？"——没有检查点，只是长视频合集。
+1. **What can they do after learning?** "Independently make a balance sheet, or pass chapter 2 of an exam?" — decides chapter order and the acceptance method.
+2. **How long is one lesson, and how many lessons?** "A 6–8 minute micro-lesson, or a 12–15 minute systematic course?" — decides how many knowledge points fit in each lesson.
+3. **Do you have existing handouts or slides?** — decides where S2 starts.
+4. **Do you want to appear on camera?** "Instructor on camera throughout, or voice + slides only?" — decides assets and post-production scale.
+5. **How do you check whether they learned it?** "In-class quiz, homework, or hands-on screen recording?" — without checkpoints, it is just a collection of long videos.
 
-"你看着办"就落：8 分钟一节、讲师 + 课件、每节 2–3 个知识点、每 6 分钟一个检查点，说明可推翻。
+If the user says "use your judgment", apply: 8 minutes per lesson, instructor + slides, 2–3 knowledge points per lesson, a checkpoint every 6 minutes, and state that it can be overridden.
 
-## 三、规格
+## 3. Specifications
 
-| 项 | 出发值 | 备注 |
+| Item | Starting value | Notes |
 |---|---|---|
-| 单节时长 | 5–15 分钟（示例 8 分钟） | 超 15 分钟必须拆节 |
-| 每周总量 | 1–2 小时 | 超过就分周 |
-| 课程周期 | ≤ 15 周 | 超了拆成两门课 |
-| 片头 / 片尾 | 各 ≤ 10 秒 | 片头含课程名、讲次、主讲；片尾含制作单位 |
-| 检查点 | 间隔 ≤ 6 分钟 | 8 分钟版放在 3:00（提问）与 6:00（小测） |
-| 字幕 | 独立字幕文件，一屏一行，横版每行 ≤ 20 字，错字率 ≤ 1% | 不烧进画面 |
+| Lesson duration | 5–15 minutes (example 8 minutes) | Over 15 minutes must split |
+| Weekly total | 1–2 hours | Over that, split by week |
+| Course length | ≤ 15 weeks | Over that, split into two courses |
+| Opening / ending | ≤ 10 seconds each | Opening includes course name, lesson number, instructor; ending includes production unit |
+| Checkpoints | Interval ≤ 6 minutes | The 8-minute version places them at 3:00 (question) and 6:00 (quiz) |
+| Subtitles | Separate subtitle file, one line per screen, horizontal ≤ 20 Chinese characters per line, typo rate ≤ 1% | Not burned into the image |
 
-## 四、结构
+## 4. Structure
 
-8 分钟一节：
+8 minutes per lesson:
 
-| 段落 | 时长 | 占比 | 这一段要完成什么 |
+| Segment | Duration | Percentage | What this segment must accomplish |
 |---|---|---|---|
-| 本节目标 | 0:00–0:24 | 0–5% | 一句话说清"这节学完你能做什么" |
-| 上节回顾 | 0:24–0:48 | 5–10% | 一句钩回上节结论；新学员也能听懂 |
-| 知识点 1–3 | 0:48–4:48 | 10–60% | 每点 80 秒：是什么 → 为什么 → 例子；点与点之间用"所以我们能…"过渡 |
-| 演示 / 例题 | 4:48–6:00 | 60–75% | 用一次完整过程走一遍；"会做"和"听过"的分界 |
-| 检查点 | 6:00–6:24 | 75–80% | 一道题或一个提问，给思考时间 |
-| 小结 | 6:24–7:36 | 80–95% | 三条以内，逐条对应本节目标，不引入新内容 |
-| 下节预告 | 7:36–8:00 | 95–100% | 下节解决什么，为什么需要它 |
+| Lesson goal | 0:00–0:24 | 0–5% | One sentence: "what you can do after this lesson" |
+| Previous review | 0:24–0:48 | 5–10% | One sentence hooking back to the previous conclusion; new learners can follow |
+| Knowledge points 1–3 | 0:48–4:48 | 10–60% | 80 seconds each: what → why → example; transitions use "so we can..." |
+| Demo / worked example | 4:48–6:00 | 60–75% | Walk through one complete process; the line between "can do" and "have heard" |
+| Checkpoint | 6:00–6:24 | 75–80% | One question or prompt, with thinking time |
+| Summary | 6:24–7:36 | 80–95% | Within three points, each corresponding to the lesson goal, no new content |
+| Next lesson preview | 7:36–8:00 | 95–100% | What the next lesson solves and why it is needed |
 
-片头不占结构表时长，另加在本节目标之前。知识点少于 3 个时，每点仍 80 秒，空出的时间给演示。章级：每章第一节只做"地图"（这章解决什么、分几节），最后一节做串讲 + 章测。
+The opening does not occupy the structure table's duration; add it before the lesson goal. When there are fewer than 3 knowledge points, each still gets 80 seconds, and the freed time goes to the demo. Chapter level: the first lesson of each chapter is only a "map" (what this chapter solves, how many lessons), and the last lesson is a recap + chapter test.
 
-三条硬约束：一节 2–3 个知识点；检查点间隔 ≤ 6 分钟；全课同一套课件模板、讲师形象、术语叫法。
+Three hard constraints: 2–3 knowledge points per lesson; checkpoint interval ≤ 6 minutes; the same slide template, instructor image, and terminology throughout the course.
 
-## 五、资产清单
+## 5. Asset list
 
-| 资产 | 要不要 | 必须做板 | 说明 |
+| Asset | Needed? | Make a sheet? | Notes |
 |---|---|---|---|
-| 讲师形象 | 出镜就要 | 是（角色板） | 真人讲师实拍；数字讲师做角色板，全课不换脸 |
-| 课件模板 | 必须 | 图形规范 | 标题位、页码、配色、字体、图示语言全部冻结 |
-| 图表 / 示意图 | 按知识点 | 图形规范 | 单位、标度、来源写在图上 |
-| 片头片尾模板 | 必须 | 图形 + 动效模板 | 一次做好，全课复用 |
-| 字幕样式 | 必须 | 规范 | 字号、行宽、位置 |
+| Instructor image | Needed if on camera | Yes (character sheet) | Real instructor shot live; digital instructor gets a character sheet, same face throughout |
+| Slide template | Required | Graphic spec | Title position, page number, color scheme, fonts, diagram language all frozen |
+| Charts / diagrams | Per knowledge point | Graphic spec | Units, scale, and source written on the image |
+| Opening and ending templates | Required | Graphic + motion templates | Made once, reused throughout the course |
+| Subtitle style | Required | Spec | Font size, line width, position |
 
-课件、图示、公式、流程用图形动效做，不进生成通道；生成只负责讲师镜（数字讲师时）与实景、示意画面。
+Slides, diagrams, formulas, and processes are made with motion graphics and do not enter the generation pipeline; generation only handles instructor shots (for a digital instructor), live-action scenery, and illustrative images.
 
-## 六、方法论调用
+## 6. Methodology references
 
-以下文件都在 `references/methods/`。
+Files below are in `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How this category uses it |
 |---|---|---|
-| S1 | [脚本与口播](../../methods/scriptsAndNarration.md) 一、二、四、五 | 先写课程地图（章、节、知识点三级目录），再写单节脚本；建术语表，全课一个叫法 |
-| S2–S3 | [资产设计](../../methods/assetDesign.md) 二、四；[光与色](../../methods/lightingAndColor.md) 七 | 课件模板与片头片尾先冻结；全课共用一套色彩与明暗基底，不按节重调 |
-| S4 | [分段与装配](../../methods/segmentationAndAssembly.md) 二、八、十；[镜头设计](../../methods/shotDesign.md) 二、四；[声音](../../methods/sound.md) 四、五 | 讲师镜固定"中景、平视、柔光"，全课不变；初始站位写死；口播一个语义单元一镜；音色块全课一字不改 |
-| S5 | [画布与交付](../../methods/canvasAndDelivery.md) 四、五 | 先做第一节完整版当模板验收，过了再批量 |
-| S6 | [声音](../../methods/sound.md) 九；[脚本与口播](../../methods/scriptsAndNarration.md) 六 | 独立字幕文件；片头片尾音量与正片对齐 |
+| S1 | [Script and narration](../../methods/scriptsAndNarration.md) 1, 2, 4, 5 | Write the course map (three-level outline of chapters, lessons, knowledge points) first, then the single-lesson script; build a glossary, one term throughout |
+| S2–S3 | [Asset design](../../methods/assetDesign.md) 2, 4; [Light and color](../../methods/lightingAndColor.md) 7 | Freeze slide templates and opening/ending first; the whole course shares one color and value base, not re-graded per lesson |
+| S4 | [Segmentation and assembly](../../methods/segmentationAndAssembly.md) 2, 8, 10; [Shot design](../../methods/shotDesign.md) 2, 4; [Sound](../../methods/sound.md) 4, 5 | Instructor shot fixed at "medium shot, eye level, soft light", unchanged throughout; initial blocking hard-coded; one semantic unit per shot for speech; timbre block unchanged word for word throughout |
+| S5 | [Canvas and delivery](../../methods/canvasAndDelivery.md) 4, 5 | Make the complete first lesson as a template and accept it, then batch |
+| S6 | [Sound](../../methods/sound.md) 9; [Script and narration](../../methods/scriptsAndNarration.md) 6 | Separate subtitle file; opening and ending volume aligned with the main content |
 
-本类目用不上：故事与剧作、表演与动作的群戏。
+This category does not use: story and dramaturgy, or group scenes in performance and action.
 
-## 七、制作流程
+## 7. Production workflow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 定"学完能做什么"、总节数、单节时长、检查方式，四项缺一不进 S1 | 规格 |
-| S1 | 课程地图 → 单节脚本 | 地图 + 第一节脚本 |
-| S2 | 讲师、课件、图表、模板盘点 | 资产表 |
-| S3 | 课件模板、片头片尾模板冻结；讲师板 | 已采用资产 |
-| S4 | 讲师镜与课件镜分开排，一节内机位不超过 2 种 | 分镜 |
-| S5 | 第一节完整版 → 验收 → 批量 | 第一节 + 其余节 |
-| S6 | 字幕文件、术语统一、响度对齐 | 字幕 + 混音 |
-| S7 | 第八节清单 + 连看两节测试（接不接得上、累不累） | 全课 |
+| S0 | Decide "what you can do after learning", total lessons, lesson duration, and check method; all four are required before S1 | Specs |
+| S1 | Course map → single-lesson script | Map + first lesson script |
+| S2 | Inventory instructor, slides, charts, templates | Asset table |
+| S3 | Freeze slide templates and opening/ending templates; instructor sheet | Adopted assets |
+| S4 | Schedule instructor shots separately from slide shots; no more than 2 camera positions within one lesson | Storyboard |
+| S5 | Complete first lesson → acceptance → batch | First lesson + remaining lessons |
+| S6 | Subtitle files, terminology consistency, loudness alignment | Subtitles + mix |
+| S7 | Section 8 checklist + watch two lessons in a row (does it connect, is it tiring) | Full course |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 全课有一句"学完能做什么"
-- [ ] 三级目录完整，无跳号
-- [ ] 每节 2–3 个知识点，七段齐全，落点与结构表一致
-- [ ] 检查点间隔 ≤ 6 分钟
-- [ ] 单节 5–15 分钟，超长已拆节
-- [ ] 片头片尾各 ≤ 10 秒；字幕是独立文件，错字率 ≤ 1%
-- [ ] 讲师形象、课件模板、配色字体、术语全课一致
-- [ ] 图表与引用标清来源
+- [ ] The whole course has one sentence of "what you can do after learning"
+- [ ] The three-level outline is complete with no skipped numbers
+- [ ] Each lesson has 2–3 knowledge points, all seven segments present, and the landing point matches the structure table
+- [ ] Checkpoint interval ≤ 6 minutes
+- [ ] Each lesson is 5–15 minutes; overlong lessons have been split
+- [ ] Opening and ending ≤ 10 seconds each; subtitles are a separate file, typo rate ≤ 1%
+- [ ] Instructor image, slide template, colors and fonts, and terminology are consistent throughout
+- [ ] Charts and citations state their sources
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 学员第 3 节掉队 | 没有回顾段，节与节不接 | 每节补回顾；章首补地图节 |
-| 一节塞了三件事 | 按教材目录切 | 拆节；每 6 分钟插检查点 |
-| 听懂了但不会做 | 缺演示或例题 | 补一次完整过程，含一个容易错的地方 |
-| 每节像不同的课 | 模板与配色没冻结 | 冻结模板与色板，只换内容 |
-| 术语一会一个叫法 | 没有术语表 | 建术语表，字幕与口播同步 |
-| 录屏里的字小得看不清 | 用原始分辨率录全屏 | 录制前把界面放大到 125–150%，关键操作区域给放大镜头 |
-| 例题和知识点用的不是同一份数据 | 临时找素材 | 全节用同一份练习文件，学员可以下载跟做 |
+| Learners fall behind at lesson 3 | No review segment; lessons do not connect | Add a review to every lesson; add a map lesson at the start of each chapter |
+| One lesson stuffed with three things | Cut according to the textbook table of contents | Split the lesson; insert a checkpoint every 6 minutes |
+| Understands but cannot do it | Missing demo or worked example | Add one complete process, including one place that is easy to get wrong |
+| Every lesson feels like a different course | Templates and colors not frozen | Freeze templates and palette; change only content |
+| Terminology changes from lesson to lesson | No glossary | Build a glossary; sync subtitles and speech |
+| Text in the screen recording is too small to read | Recorded the full screen at native resolution | Enlarge the interface to 125–150% before recording; use a magnified shot for key operation areas |
+| The worked example and the knowledge point use different data | Found material on the fly | Use the same exercise file throughout the lesson, downloadable so learners can follow along |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写。
+The example only demonstrates usage; it is not a template, and project content is written according to reality.
 
-- 需求："公司内训，给财务新人做 Excel 透视表的课，一共 6 节。"
-- 落值：8 分钟一节、讲师出镜 + 录屏课件、每节 2–3 个知识点；检查方式是随堂小测。
-- 课程地图：第一章 整理数据（第 1–2 节）/ 第二章 透视表（第 3–5 节）/ 第三章 串讲与章测（第 6 节）。
+- Requirement: "公司内训，给财务新人做 Excel 透视表的课，一共 6 节。" ("Corporate training: an Excel pivot table course for junior finance staff, 6 lessons in total.")
+- Values: 8 minutes per lesson, instructor on camera + screen-recorded slides, 2–3 knowledge points per lesson; assessment is an in-class quiz.
+- Course map: Chapter 1 Organizing data (lessons 1–2) / Chapter 2 Pivot tables (lessons 3–5) / Chapter 3 Recap and chapter test (lesson 6).
 
-第 3 节《第一张透视表》：
+Lesson 3, "第一张透视表" ("The first pivot table"):
 
-| 时间 | 段落 | 放什么 |
+| Time | Segment | What goes here |
 |---|---|---|
-| 0:00–0:24 | 本节目标 | "这节学完，你能 30 秒做出按部门汇总的报销表。" |
-| 0:24–0:48 | 上节回顾 | "上节我们把表整理成一行一条记录——今天就用这张表。" |
-| 0:48–4:48 | 知识点 1–3 | 插入透视表 / 把字段拖进行和值 / 改汇总方式，各 80 秒；3:00 口头提问："放进'值'和放进'行'有什么区别？" |
-| 4:48–6:00 | 演示 / 例题 | 用一份 200 行的报销记录完整走一遍，故意先把金额拖进"行"，再改回来 |
-| 6:00–6:24 | 检查点 | "要看每个人每月报销多少，字段该放哪？"停 10 秒 |
-| 6:24–7:36 | 小结 | 三条，对应本节目标 |
-| 7:36–8:00 | 下节预告 | "原始表更新了，透视表怎么跟着变？" |
+| 0:00–0:24 | Lesson goal | "这节学完，你能 30 秒做出按部门汇总的报销表。" ("After this lesson, you can produce a reimbursement summary by department in 30 seconds.") |
+| 0:24–0:48 | Previous review | "上节我们把表整理成一行一条记录——今天就用这张表。" ("Last lesson we organized the table into one record per row — today we use this table.") |
+| 0:48–4:48 | Knowledge points 1–3 | 插入透视表 / 把字段拖进行和值 / 改汇总方式 (insert a pivot table / drag fields into rows and values / change the summary method), 80 seconds each; verbal question at 3:00: "放进'值'和放进'行'有什么区别？" ("What is the difference between putting it in Values and putting it in Rows?") |
+| 4:48–6:00 | Demo / worked example | Walk through a 200-row reimbursement record completely, deliberately dragging the amount into Rows first, then changing it back |
+| 6:00–6:24 | Checkpoint | "要看每个人每月报销多少，字段该放哪？" ("To see how much each person reimburses per month, where should the field go?") Pause 10 seconds |
+| 6:24–7:36 | Summary | Three points, corresponding to the lesson goal |
+| 7:36–8:00 | Next lesson preview | "原始表更新了，透视表怎么跟着变？" ("When the source table updates, how does the pivot table follow?") |
 
-最容易错的一处：顺手把条件格式和图表也讲了。那是另一节的知识点，塞进来这节就超了。
+The easiest mistake: casually also covering conditional formatting and charts. That is the knowledge point of another lesson; stuffing it in makes this lesson overlong.

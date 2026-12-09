@@ -1,55 +1,55 @@
-# 分镜图片生成与验收
+# Storyboard image generation and acceptance
 
-本阶段只处理已确认需要分镜图的制作单元。生成、状态查询和回读方法见 [canvasOperations.md](canvasOperations.md)。
+This stage handles only production units that have been confirmed to need storyboard images. For generation, status queries, and read-back methods, see [canvasOperations.md](canvasOperations.md).
 
-开始前读取 [分镜图提示词与首帧知识](knowledge/imagePromptCraft.md)，复核制作单元采用的模型模板、单帧语义和逐项质量要求；风格只查 [视觉风格](knowledge/visualStyles.md) 的已确认条目。沿用已批准提示词，发现实质遗漏或矛盾时先修订并确认，不借模板转换擅自改变批准内容。
+Before starting, read [Storyboard image prompt and first-frame knowledge](knowledge/imagePromptCraft.md), and review the model template, single-frame semantics, and item-by-item quality requirements adopted by the production unit; for style, check only the confirmed entries in [Visual style](knowledge/visualStyles.md). Reuse approved prompts; when a substantive omission or contradiction is found, revise and confirm first, and do not use template conversion as an excuse to change approved content without authorization.
 
-## 输入与落点
+## Inputs and destination
 
-- 从当前集画布读取已确认分镜表、制作单元、图像提示词及生成范围，例如 `画布/分集/第001集.json`。
-- 引用图片来自 `画布/资产.json` 中已确认的资产版本，核对父子状态与本镜剧情一致。
-- 生成节点、候选图片、选用图片及验收记录都留在当前集画布，保留镜号/片段号。
-- 文本多参未选择分镜图时，在本集记录「此路线不需要分镜图」并按主流程继续，不制造空图片任务。
+- Read the confirmed storyboard table, production units, image prompts, and generation scope from the current episode canvas, for example `画布/分集/第001集.json`.
+- Reference images come from confirmed asset versions in `画布/资产.json`; check that parent-child status matches this shot's story.
+- Generation nodes, candidate images, adopted images, and acceptance records all stay in the current episode canvas, retaining shot and segment numbers.
+- When multi-parameter text has not selected storyboard images, record in this episode that "this route does not need storyboard images" and continue the main process without creating empty image tasks.
 
-## 生成前核查
+## Pre-generation checks
 
-1. 回读真实节点及当前工具能力，核对提示词、采用模板、模型、比例、分辨率、输入数量和本次范围；结构化 JSON 只属于 prompt 文本，不成为额外节点配置字段。
-2. 逐项确认参考图片实际可读取，图片顺序与提示词中的引用标记一致。
-3. 按图像知识逐项回溯原分镜，检查首帧保留静态状态；连续动作取真实起始瞬间，包含确认的场景、全部关键主体/物件、构图、朝向及情绪，不把静态表情改成预备动作，不把景别箭头右侧结果态当首帧。
-4. 末帧仅用于已确认且模型支持的首尾帧模式，检查它与同镜首帧、完整动作一致。
-5. 已确认参数与范围沿用；任何扩大范围、变更参考图或重做请求都要让用户明确知道。
+1. Read back the real nodes and current tool capabilities, and verify the prompt, adopted template, model, ratio, resolution, input count, and current scope; structured JSON belongs only to prompt text and does not become an extra node configuration field.
+2. Confirm item by item that reference images are actually readable, and that image order matches the reference markers in the prompt.
+3. Per image knowledge, trace each item back to the original storyboard and check that the first frame preserves the static state; for continuous action, take the real starting instant, including the confirmed scene, all key subjects and objects, composition, orientation, and emotion; do not turn a static expression into a preparatory action, and do not use the result state to the right of a shot-size arrow as the first frame.
+4. The last frame is used only for a confirmed first-and-last-frame mode supported by the model; check that it matches the same shot's first frame and the complete action.
+5. Confirmed parameters and scope are reused; any expansion of scope, change of reference images, or redo request must be made explicitly known to the user.
 
-把这次“图像转换检查”的来源版本、起始状态判断、引用映射和未解决项写入本集已有单元说明。不能只在聊天中检查，也不需要为每种知识新建独立画布。
+Write the source version, starting-state judgment, reference mapping, and unresolved items of this "image conversion check" into the existing unit description of this episode. Do not check only in chat, and do not create a separate canvas for each kind of knowledge.
 
-## 执行
+## Execution
 
-1. 使用实际节点工具启动已授权范围，记录真实节点与任务返回信息。
-2. 任务只启动时标记「生成中」，不能报告「分镜图已完成」。
-3. 按实时状态工具查询终态，保留成功与失败项目的独立状态。
-4. 切换画布后仍按记录查询原节点；切画布不是取消，不据此重新发起同一任务。
-5. 成功后回读节点和输出图片，确认图片已保存且能打开；失败只重试明确选择的项目。
+1. Use actual node tools to start the authorized scope and record the real node and task return information.
+2. When the task has only started, mark "generating"; do not report "storyboard image completed".
+3. Query the terminal state with the real-time status tool, keeping separate states for succeeded and failed items.
+4. After switching canvases, still query the original node according to the record; switching canvases is not cancellation, and do not re-launch the same task on that basis.
+5. After success, read back the node and output image, and confirm the image is saved and can be opened; on failure, retry only the explicitly selected items.
 
-## 图片验收
+## Image acceptance
 
-实际查看图片，对照对应分镜逐项检查：
+Look at the actual images and check item by item against the corresponding storyboard:
 
-- 人物身份、场景和道具与确认资产一致，没有错人、漏人或多出主体。
-- 基础态/衍生态选择正确，服装与时段没有在同场无理由跳变。
-- 景别、视角、位置、朝向和主体动作状态对应原镜，首帧没有提前完成整段动作。
-- 手部、遮挡、人物互动、道具归属可理解，关键剧情信息未被裁切或画错。
-- 同场前后镜的空间关系与情绪可衔接，风格和光照没有与参考图明显冲突。
-- 主体和关键剧情细节清楚；景深、雾或确认的颗粒质感不应掩盖必要信息，不因旧模板禁词删除用户已确认风格。
-- 没有意外字幕、水印或界面文字；剧本要求的场内文字按对应设计核查。
+- Character identity, scene, and props match confirmed assets; no wrong person, missing person, or extra subject.
+- The base or derivative state is chosen correctly, and clothing and time of day do not jump within the same scene without reason.
+- Shot size, viewpoint, position, orientation, and subject action state correspond to the original shot, and the first frame does not complete the whole action in advance.
+- Hands, occlusion, character interaction, and prop ownership are understandable, and key story information is not cropped or drawn incorrectly.
+- Spatial relationships and emotion connect between adjacent shots in the same scene, and style and lighting do not clearly conflict with reference images.
+- The subject and key story details are clear; depth of field, fog, or a confirmed grain texture must not conceal necessary information, and do not delete a user-confirmed style because of legacy template banned words.
+- No accidental subtitles, watermarks, or interface text; in-scene text required by the script is checked against the corresponding design.
 
-对反射按实际镜面/水面与机位核对身份、动作和可见部位，不机械左右翻转。当前没有查看图片能力时记录待用户预览，不凭路径或生成状态声称已经看过图。
+For reflections, check identity, action, and visible body parts against the actual mirror or water surface and camera position; do not mechanically flip left and right. When there is currently no ability to view images, record it for the user to preview, and do not claim to have seen the image based on a path or generation status.
 
-## 回读与用户确认
+## Read-back and user confirmation
 
-1. 将实际候选与问题记录绑定到对应制作单元，不能只在聊天中列失败名单。
-2. 展示图片、对应镜号及简明检查结论，让用户确认采用、修订提示词、重做或跳过。
-3. 未获选用确认的成功图片保留为候选，不能自动作为已验收视频输入。
-4. 用户确定后写入选用图片的真实引用，并回读确认保存成功。
-5. 跳过需要首帧的镜头会使对应视频输入不完整，记录待处理，不能悄悄转为其他路线。
-6. 在本集画布保存完成/失败/跳过清单，停止本阶段，不自动启动视频任务。
+1. Bind actual candidates and issue records to the corresponding production unit; do not just list failures in chat.
+2. Show images, corresponding shot numbers, and brief inspection conclusions, and let the user confirm adoption, prompt revision, redo, or skip.
+3. Successful images without adoption confirmation remain candidates and cannot automatically become accepted video inputs.
+4. After the user decides, write the real references of adopted images and read back to confirm they were saved.
+5. Skipping a shot that needs a first frame makes the corresponding video input incomplete; record it as pending and do not quietly switch to another route.
+6. Save the completed, failed, and skipped list in this episode's canvas, stop this stage, and do not automatically start video tasks.
 
-后续视频准备见 [videoProduction.md](videoProduction.md)，旧版来源见 [sourceMap.md](sourceMap.md)。
+For subsequent video preparation, see [videoProduction.md](videoProduction.md); for legacy sources, see [sourceMap.md](sourceMap.md).

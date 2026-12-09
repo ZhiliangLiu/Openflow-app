@@ -1,136 +1,136 @@
-# 片头包装
+# Title sequence package
 
-判据只有一条：**第二支片子拿去直接套，不用改一个像素。** 交付的是可复用资产：片头、logo 演绎、尾标、转场、角标。一次做好，后面每条片子都省一遍。
+There is only one criterion: **take the second film and apply it directly, without changing a single pixel.** What is delivered is reusable assets: opening, logo animation, end card, transitions, corner badges. Make it once well, and every later film saves that work.
 
-## 一、适用 / 不适用
+## 1. Applicable / not applicable
 
-- 适用：品牌、栏目、账号、剧集的固定开场与收尾。
-- 不适用：一次性活动开场 → `documentariesAndEvents/eventOpening.md`；预告 → `trailer.md`；整片画风（在流程第二步定）；动态海报 → `animatedPoster.md`。
-- **一句话判据：换一支片子还能直接用吗？** 不能，就是在做作品，不是做资产。
+- Applicable: fixed opening and closing for a brand, column, account, or series.
+- Not applicable: one-off event opening → `documentariesAndEvents/eventOpening.md`; trailer → `trailer.md`; overall film style (decided at step two of the process); motion poster → `animatedPoster.md`.
+- **One-sentence criterion: can it still be used directly on a different film?** If not, you are making a work, not an asset.
 
-## 二、开工必问
+## 2. Questions to ask before starting
 
-一次一个。
+One at a time.
 
-1. **有品牌规范吗？** logo 矢量、字体、色值、安全边距。——没有就先做一页"最小规范"（logo 最小尺寸、安全边距、主色三个值）。
-2. 用在哪几处：片头、片尾、转场、角标，还是都要？
-3. 要不要声音标识？多长？
-4. 要几种比例？有没有超宽？
-5. 谁能用、怎么用：要不要一份使用说明？
+1. **Is there a brand guideline?** Logo vector, fonts, color values, safe margins. — If not, first make a one-page "minimum spec" (logo minimum size, safe margin, three main colors).
+2. Where will it be used: opening, ending, transitions, corner badge, or all?
+3. Is a sonic logo needed? How long?
+4. How many ratios? Any ultra-wide?
+5. Who can use it, and how: is a usage guide needed?
 
-答不上来落保守值：片头 4 秒、尾标三档、横竖方三种比例、声音标识 ≤ 3 秒，说明可推翻。
+If unanswered, apply conservative values: 4-second opening, three end-card tiers, horizontal/vertical/square ratios, sonic logo ≤ 3 seconds, and state that it can be overridden.
 
-## 三、规格
+## 3. Specifications
 
-| 件 | 时长 | 用在哪 | 怎么做 |
+| Item | Duration | Where used | How to make it |
 |---|---|---|---|
-| 片头 | 4 秒 | 常规栏目、账号开场 | 材质底可生成，logo 矢量合成 |
-| 片头·形象片 | 8 秒 | 品牌形象片、发布会 | 上限 8 秒，再长观众就跳 |
-| 尾标·短版 | 1.5 秒 | 30 秒以内的社媒物料 | 短于生成下限，只用动效与矢量合成 |
-| 尾标·标准版 | 3 秒 | 超过 30 秒的视频 | 同上 |
-| 尾标·电影感版 | 5 秒 | 形象片、叙事内容、纪录片 | 材质可生成，logo 矢量合成 |
+| Opening | 4 seconds | Regular columns, account openings | Material background can be generated; logo composited as vector |
+| Opening · brand film | 8 seconds | Brand films, launch events | 8 seconds max; longer and viewers skip |
+| End card · short | 1.5 seconds | Social material under 30 seconds | Shorter than the generation minimum; use motion graphics and vector compositing only |
+| End card · standard | 3 seconds | Videos over 30 seconds | Same as above |
+| End card · cinematic | 5 seconds | Brand films, narrative content, documentaries | Material can be generated; logo composited as vector |
 
-| 项 | 出发值 | 备注 |
+| Item | Starting value | Notes |
 |---|---|---|
-| 比例 | 横、竖、方三套各自重排 | 不裁边 |
-| 安全区 | 四边留 ≥ 5%，避开底部信息栏 | |
-| 声音标识 | ≤ 3 秒，单独一条音频 | 不与其他声音混 |
+| Ratio | Three sets: horizontal, vertical, square, each re-laid out | Do not crop edges |
+| Safe area | ≥ 5% on all four sides, avoiding the bottom info bar | |
+| Sonic logo | ≤ 3 seconds, separate audio track | Not mixed with other sound |
 
-## 四、结构
+## 4. Structure
 
-片头：
+Opening:
 
-| 段落 | 占比 | 4 秒 | 8 秒 | 这一段要完成什么 |
+| Segment | Percentage | 4 seconds | 8 seconds | What this segment must accomplish |
 |---|---|---|---|---|
-| 触发 | 0–10% | 0–0.4 秒 | 0–0.8 秒 | 一个动作或一个声音抓注意力，不是先出 logo |
-| 建立 | 10–60% | 0.4–2.4 秒 | 0.8–4.8 秒 | 图形从中心展开，带出品牌色与字体 |
-| 定格 | 60–85% | 2.4–3.4 秒 | 4.8–6.8 秒 | logo 完整出现，停住，让人看清 |
-| 收 | 85–100% | 3.4–4 秒 | 6.8–8 秒 | 留出与正片叠化的尾巴，不硬切黑 |
+| Trigger | 0–10% | 0–0.4 s | 0–0.8 s | One action or one sound grabs attention; do not show the logo first |
+| Establish | 10–60% | 0.4–2.4 s | 0.8–4.8 s | Graphics unfold from the center, bringing in brand colors and fonts |
+| Hold | 60–85% | 2.4–3.4 s | 4.8–6.8 s | The logo appears complete and holds so people can see it |
+| Close | 85–100% | 3.4–4 s | 6.8–8 s | Leave a tail for dissolving into the main content; do not hard cut to black |
 
-尾标：出现 0–20%（logo 从品牌色或主视觉里浮现）→ 定格 20–80%（完全清晰，停够时间）→ 叠化 80–100%（与正片叠化，不留硬边）；1.5 / 3 / 5 秒三档按同一占比。
+End card: appear 0–20% (logo emerges from brand color or key visual) → hold 20–80% (fully clear, held long enough) → dissolve 80–100% (dissolve into the main content, no hard edge); the 1.5 / 3 / 5 second tiers use the same percentages.
 
-四条硬约束：动画从中心起；声音标识与画面同帧；品牌专属转场一条片子里用一次，不反复叠；三档尾标一次做齐。
+Four hard constraints: animation starts from the center; the sonic logo is on the same frame as the image; a brand-specific transition is used once per film, not stacked repeatedly; all three end-card tiers are made at once.
 
-## 五、资产清单
+## 5. Asset list
 
-| 资产 | 要不要 | 合格标准 |
+| Asset | Needed? | Acceptance standard |
 |---|---|---|
-| 品牌规范 | 必须 | logo 矢量（含单色版）、主辅色值、字体、最小尺寸与安全边距 |
-| 声音标识 | 必须 | ≤ 3 秒，单独音频 |
-| 模板工程 | 必须 | 可改字、可换色，交给客户也能改 |
-| 尺寸输出清单 | 必须 | 每个比例的文件名、时长、格式 |
-| 使用说明 | 必须 | 谁能用、怎么用、不能怎么改（拉伸、改色、加阴影） |
+| Brand guideline | Required | Logo vector (including monochrome), primary and secondary color values, fonts, minimum size and safe margins |
+| Sonic logo | Required | ≤ 3 seconds, separate audio |
+| Template project | Required | Editable text and colors; the client can change it too |
+| Size output list | Required | File name, duration, format for each ratio |
+| Usage guide | Required | Who can use it, how, and what must not be changed (stretching, recoloring, adding shadows) |
 
-片头基本不靠生成，靠动效。生成只做材质底（金属、纸、玻璃）与背景氛围，**不带任何文字或标识**——模型画的 logo 必错，最终 logo 一律矢量合成。
+The opening basically does not rely on generation; it relies on motion graphics. Generation only makes material backgrounds (metal, paper, glass) and background atmosphere, **with no text or logo** — a model-drawn logo is always wrong; the final logo is always composited as vector.
 
-## 六、方法论调用
+## 6. Methodology references
 
-以下文件都在 `references/methods/`。
+Files below are in `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How this category uses it |
 |---|---|---|
-| S1 | [脚本与口播](../../methods/scriptsAndNarration.md) 一、六 | 不写分镜，写逐帧表：第几帧 logo 到哪个位置、停几帧 |
-| S2–S3 | [资产设计](../../methods/assetDesign.md) 一 | 不做角色与场景板；做模板工程与三档时长的动效样式 |
-| S4 | [光与色](../../methods/lightingAndColor.md) 四、五、六；[表演与动作](../../methods/actingAndMovement.md) 十一；[提示词写法](../../methods/promptWriting.md) 二 | 材质片只写画风、光照、材质的物理行为；品牌色写成占比；材质片描述做成常量，跨片复用 |
-| S5 | [生成与返修](../../methods/generationAndRevision.md) 一 | 先做横版主版，做到能停住再派生其他比例 |
-| S6 | [声音](../../methods/sound.md) 三 | 声音标识对帧，误差 ≤ 1 帧 |
+| S1 | [Script and narration](../../methods/scriptsAndNarration.md) 1, 6 | Do not write a storyboard; write a frame-by-frame table: at which frame the logo reaches which position, and how many frames it holds |
+| S2–S3 | [Asset design](../../methods/assetDesign.md) 1 | Do not make character or scene sheets; make the template project and motion styles for the three duration tiers |
+| S4 | [Light and color](../../methods/lightingAndColor.md) 4, 5, 6; [Performance and action](../../methods/actingAndMovement.md) 11; [Prompt writing](../../methods/promptWriting.md) 2 | Material clips write only style, lighting, and the physical behavior of materials; write brand colors as proportions; make the material clip description a constant, reused across films |
+| S5 | [Generation and rework](../../methods/generationAndRevision.md) 1 | Make the horizontal master first; derive other ratios only after it holds |
+| S6 | [Sound](../../methods/sound.md) 3 | Sonic logo synced to frame, error ≤ 1 frame |
 
-画风文字在流程第二步冻结；同一个品牌只冻结一次，跨片复用。
+The art-style text is frozen at step two of the process; freeze it once per brand, and reuse it across films.
 
-本类目用不上：故事与剧作、分段与装配、表演与动作的表演部分。
+This category does not use: story and dramaturgy, segmentation and assembly, or the performance part of performance and action.
 
-## 七、制作流程
+## 7. Production workflow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 收规范（收不到先做最小规范）；定档位 | 规范 + 规格 |
-| S1 | 逐帧表 | 逐帧表 |
-| S2 | logo 矢量、字体、[声音](../../methods/sound.md)标识盘点 | 素材表 |
-| S3 | 模板工程与动效样式 | 样式 |
-| S4 | 材质与背景氛围提示词 | 材质提示词 |
-| S5 | 材质片生成 + 动效合成；横版主版 → 其他比例 | 各件各比例 |
-| S6 | [声音](../../methods/sound.md)标识对帧；响度对齐 | 带声版 |
-| S7 | 出透明底版与带底版；写使用说明；版本表登记 | 交付包 |
+| S0 | Collect the guideline (if unavailable, make a minimum spec first); decide the tiers | Guideline + specs |
+| S1 | Frame-by-frame table | Frame-by-frame table |
+| S2 | Inventory logo vector, fonts, and [sonic logo](../../methods/sound.md) | Material table |
+| S3 | Template project and motion styles | Styles |
+| S4 | Prompts for materials and background atmosphere | Material prompts |
+| S5 | Generate material clips + composite motion graphics; horizontal master → other ratios | Each item in each ratio |
+| S6 | Sync [sonic logo](../../methods/sound.md) to frame; align loudness | Version with sound |
+| S7 | Deliver transparent-background and background versions; write usage guide; register in the version table | Delivery package |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 片头 4 秒（形象片 8 秒），不超过 8 秒
-- [ ] 尾标三档都在
-- [ ] 三种比例单独排过版，logo 与字没被切
-- [ ] logo 没被拉伸、改色、加阴影，四边安全距 ≥ 5%
-- [ ] 声音标识与画面同帧
-- [ ] 透明底版叠在任何底色上都不脏边
-- [ ] 生成的材质片不带文字与标识；短尾标没有走生成
-- [ ] 附使用说明
+- [ ] Opening 4 seconds (brand film 8 seconds), no more than 8 seconds
+- [ ] All three end-card tiers present
+- [ ] All three ratios laid out separately; logo and text are not cut
+- [ ] Logo not stretched, recolored, or shadowed; safe margin ≥ 5% on all sides
+- [ ] Sonic logo on the same frame as the image
+- [ ] Transparent-background version has no dirty edges on any background color
+- [ ] Generated material clips carry no text or logo; short end cards do not use generation
+- [ ] Usage guide attached
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| logo 被拉伸变形 | 没锁比例 | 锁比例，按安全区缩放 |
-| 动画抢过品牌本身 | 动作太多 | 减到 1–2 个动作，让 logo 停够时间 |
-| 只有一种比例 | 图省事 | 三种比例一次做齐 |
-| 声音比画面晚 | 没对帧 | 先定声音，再定画面收尾 |
-| 每支片子都要重做 | 没做模板 | 做成模板工程加使用说明 |
-| 角标和正片字幕打架 | 角标位置没避开字幕区 | 角标放在右上角，避开底部字幕与平台界面区 |
-| 换了一首配乐后声音标识被盖住 | 声音标识和配乐混在一条轨里 | 声音标识单独一轨，正片配乐在片头结束后再进 |
+| Logo stretched and deformed | Aspect ratio not locked | Lock the ratio, scale within the safe area |
+| Animation overpowers the brand | Too many moves | Reduce to 1–2 moves and let the logo hold long enough |
+| Only one ratio | Cutting corners | Make all three ratios at once |
+| Sound later than image | Not synced | Set the sound first, then the image ending |
+| Every film needs a redo | No template | Make it a template project plus usage guide |
+| Corner badge fights the main subtitles | Badge position does not avoid the subtitle area | Put the badge in the upper right, away from bottom subtitles and platform interface areas |
+| Sonic logo covered after a music change | Sonic logo and music mixed on one track | Keep the sonic logo on a separate track; main music enters after the opening ends |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写。
+The example only demonstrates usage; it is not a template, and project content is written according to reality.
 
-- 需求："我们做美食账号，想要一个每期都能用的片头。"
-- 落值：品牌规范：主色橙、辅色深灰；片头 4 秒 + 尾标三档；声音标识是 2.5 秒的下锅"滋啦"声；横、竖、方三种比例。
+- Requirement: "我们做美食账号，想要一个每期都能用的片头。" ("We run a food account and want an opening usable in every episode.")
+- Values: brand guideline: primary orange, secondary dark gray; 4-second opening + three end-card tiers; sonic logo is a 2.5-second sizzle as food hits the pan; horizontal, vertical, and square ratios.
 
-逐帧表（S1 的产物，4 秒 = 120 帧，按 30 帧每秒）：
+Frame-by-frame table (S1 output, 4 seconds = 120 frames at 30 fps):
 
-| 帧 | 段落 | 发生什么 |
+| Frame | Segment | What happens |
 |---|---|---|
-| 0–12 | 触发 | 声音标识第 0 帧起，画面中心一点火苗亮起 |
-| 12–72 | 建立 | 火苗从中心展开成一个橙色圆，栏目名逐字落位 |
-| 72–102 | 定格 | logo 完整停住 |
-| 102–120 | 收 | 圆缩小到右上角变成角标，与正片叠化 |
+| 0–12 | Trigger | Sonic logo starts at frame 0; a flame lights at the center of the frame |
+| 12–72 | Establish | The flame unfolds from the center into an orange circle; the column name lands character by character |
+| 72–102 | Hold | The logo holds complete |
+| 102–120 | Close | The circle shrinks to the upper right corner into a corner badge and dissolves into the main content |
 
-生成只做一条材质底：铸铁锅面的纹理特写，暖光从左上方来，画面里没有任何文字和标识；logo、栏目名、角标都是矢量合成。
+Generation makes only one material background: a close-up texture of a cast-iron pan surface, warm light from the upper left, with no text or logo in the frame; the logo, column name, and corner badge are all vector composites.
 
-最容易错的一处：让模型直接生成"带 logo 的片头"。字和 logo 一定会画错，只让模型出材质。
+The easiest mistake: asking the model to generate a "title sequence with a logo". Text and logos will always be drawn wrong; let the model produce only material.

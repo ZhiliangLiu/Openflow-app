@@ -1,126 +1,126 @@
-# 带货口播
+# Spoken sales pitch
 
-卖的不是参数，是**"我信这个人"**：我为什么用它、我踩过什么坑、你现在该不该买。人是主角，产品是证据。判据：把产品换成同类竞品，这条脚本还成立吗？成立，写的是人；不成立，写的是参数，回 `productVideo.md`。
+What is being sold is not specifications, but **"I trust this person"**: why I use it, what pitfalls I have hit, and whether you should buy now. The person is the protagonist; the product is the evidence. Criterion: if the product were swapped for a similar competitor, would this script still hold? If yes, it is about the person; if not, it is about specifications, so go back to `productVideo.md`.
 
-## 一、适用 / 不适用
+## 1. Applicable / not applicable
 
-- 适用：达人、店主、素人对镜头口播带货；短视频挂车、私域推荐；一个主讲人 + 1–3 件产品。
-- 不适用：无真人的纯产品展示 → `productVideo.md`；以 3 秒拦截为唯一目标的投流素材 → `feedAds.md`；品牌定调 → `brandAds.md`；不带货的知识输出 → `educationalVideos/scienceExplainer.md`；从直播回放里剪 → `livestreamClips.md`。
-- **前提：主讲人是真人还是数字人，先定死。** 数字人要在前 3 秒让人看出这是账号的固定形象，不能像某位真人，也不能声称"亲测""我用了三年"。
+- Applicable: influencer, shop owner, or ordinary person speaking to camera to sell; short-video shopping carts, private-domain recommendations; one main speaker + 1–3 products.
+- Not applicable: pure product display without a real person → `productVideo.md`; ad material whose only goal is a 3-second interception → `feedAds.md`; brand tone setting → `brandAds.md`; knowledge output without selling → `educationalVideos/scienceExplainer.md`; cutting from a livestream replay → `livestreamClips.md`.
+- **Premise: decide firmly whether the main speaker is a real person or a digital human.** A digital human must make it clear in the first 3 seconds that this is the account's fixed persona, must not resemble a particular real person, and must not claim "I tested it myself" or "I have used it for three years".
 
-## 二、开工必问
+## 2. Questions to ask before starting
 
-一次一个，每个给两个具体选项。
+One at a time, each with two concrete options.
 
-1. **谁在说？** "你本人出镜，还是账号的固定主播或数字人？"——决定做不做人物板，也决定"亲测"能不能说。
-2. **说给谁听？** "经常加班到凌晨的运营，还是娃刚上幼儿园、手头紧的宝妈？"——身份越具体，前 5 秒越抓人。
-3. **只推一件，还是几件里挑一件重点讲？**——超过 3 件必须拆条，一条只卖一个决定。
-4. **有什么能当场验证的东西？** "温度计、秒表、称、检测报告——哪个能拍进画面？"——没有可验证证据，只能靠喊。
-5. **落地动作是什么？** "小黄车、评论区暗号，还是直播间几点？"——只能有一个。
+1. **Who is speaking?** "You on camera, or the account's fixed host or a digital human?" — decides whether to make a character sheet, and whether "tested myself" can be said.
+2. **Who is it for?** "An operations person who often works overtime until dawn, or a mother whose child just started kindergarten and who is short on money?" — the more specific the identity, the more gripping the first 5 seconds.
+3. **One product only, or one highlighted among several?** — more than 3 products must be split into separate clips; one clip sells one decision.
+4. **What can be verified on the spot?** "Thermometer, stopwatch, scale, test report — which can be shot in frame?" — without verifiable evidence, you can only shout.
+5. **What is the landing action?** "Shopping cart, a code word in comments, or a livestream time?" — only one.
 
-"你看着办"就落：本人出镜、单一身份标签、一件主推、一个可验证证据、一个购物车指令，说明可推翻。
+If the user says "use your judgment", apply: you on camera, a single identity label, one main product, one verifiable piece of evidence, one cart instruction, and state that it can be overridden.
 
-## 三、规格
+## 3. Specifications
 
-| 项 | 出发值 | 备注 |
+| Item | Starting value | Notes |
 |---|---|---|
-| 时长 | 30–90 秒，常见 30–60 秒 | 低于 20 秒讲不完 |
-| 单条产品数 | 1 件（最多 3 件，须同一决策） | 多品拆条 |
-| 台词密度 | 每秒 4–5 字 | 超过 6 字每秒，听不清也看不过来 |
-| 字幕 | 全程硬字幕，一屏一行 | 静音可读 |
+| Duration | 30–90 seconds, commonly 30–60 seconds | Under 20 seconds is not enough to explain |
+| Products per clip | 1 (at most 3, must be the same decision) | Split multiple products into separate clips |
+| Dialogue density | 4–5 Chinese characters per second | Over 6 characters per second, it is hard to hear and hard to read |
+| Subtitles | Hard subtitles throughout, one line per screen | Readable when muted |
 
-## 四、结构
+## 4. Structure
 
-60 秒基准，前 8 秒决定生死：
+60-second base; the first 8 seconds decide life or death:
 
-| 段落 | 时长 | 占比 | 这一段要完成什么 |
+| Segment | Duration | Percentage | What this segment must accomplish |
 |---|---|---|---|
-| 认知冲突 | 0–3 秒 | 0–5% | 一句反常识的话或一个反常画面，破掉"广告"预期；不说"大家好、今天推荐" |
-| 身份锚定 | 3–8 秒 | 5–13.3% | 点名一个人群标签（职业 + 状态 + 痛点细节），让目标人认领自己 |
-| 痛点三连 | 8–25 秒 | 13.3–41.7% | "你有没有…→ 结果导致…→ 现在终于…"，用场景不用参数 |
-| 可验证证据 | 25–52 秒 | 41.7–86.7% | 一个能当场看见的测试（读数、计时、称重、对比）；小而真胜过大而空 |
-| 零思考指令 | 52–60 秒 | 86.7–100% | 一个动作 + 一个可见利益，路径唯一 |
+| Cognitive conflict | 0–3 s | 0–5% | One counterintuitive line or one abnormal image breaks the "ad" expectation; do not say "hello everyone, today I recommend" |
+| Identity anchoring | 3–8 s | 5–13.3% | Name an audience label (occupation + state + pain detail) so the target person claims themselves |
+| Three pain points | 8–25 s | 13.3–41.7% | "Have you ever... → which led to... → now finally..." using scenes, not specs |
+| Verifiable evidence | 25–52 s | 41.7–86.7% | One test that can be seen on the spot (reading, timing, weighing, comparison); small and real beats big and empty |
+| Zero-thinking instruction | 52–60 s | 86.7–100% | One action + one visible benefit, a single path |
 
-30 秒版：0–2 / 2–5 / 5–12 / 12–26 / 26–30 秒。
+30-second version: 0–2 / 2–5 / 5–12 / 12–26 / 26–30 seconds.
 
-变体策略：痛点、证据、指令三段不动，只换前两段做 3–5 个开头测人群。
+Variant strategy: keep the pain, evidence, and instruction segments fixed; change only the first two segments to make 3–5 openings for audience testing.
 
-## 五、资产清单
+## 5. Asset list
 
-| 资产 | 要不要 | 必须做板 | 说明 |
+| Asset | Needed? | Make a sheet? | Notes |
 |---|---|---|---|
-| 主讲人 | 必须 | 是（角色板） | 真人出镜时实拍；数字人做原创形象板，跨条复用 |
-| 主讲人服装变体 | 换季、换人设才要 | 每变体一板 | 从上一状态改 |
-| 产品 | 必须 | 是（2×2 道具板） | 证据镜头要看清结构 |
-| 验证工具 | 有证据段就要 | 否 | **证据镜头必须实拍，读数不得由生成产出** |
-| 生活场景 | 至少 1 个 | 建议 | 家、工位、车内；真实环境光 |
+| Main speaker | Required | Yes (character sheet) | Shoot live for a real person; make an original persona sheet for a digital human, reused across clips |
+| Main speaker costume variants | Needed when changing season or persona | One sheet per variant | Modify from the previous state |
+| Product | Required | Yes (2×2 prop sheet) | Evidence shots must show structure clearly |
+| Verification tools | Needed if there is an evidence segment | No | **Evidence shots must be shot live; readings must not be generated** |
+| Life scenes | At least 1 | Recommended | Home, workstation, car; real ambient light |
 
-## 六、方法论调用
+## 6. Methodology references
 
-以下文件都在 `references/methods/`。
+Files below are in `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How this category uses it |
 |---|---|---|
-| S1 | [脚本与口播](../../methods/scriptsAndNarration.md) 一、三、四、八 | 先写逐字稿，再标时间码，再决定切几镜；拆成 8–15 字短句，念一遍计时，超时砍句子不砍信息 |
-| S2–S3 | [资产设计](../../methods/assetDesign.md) 四（角色板）、五、六 | 数字人板重点测"不同动作、景别下认不认得出" |
-| S4 | [分段与装配](../../methods/segmentationAndAssembly.md) 四（一个说话人一个切分点）；[表演与动作](../../methods/actingAndMovement.md) 四、五、六；[声音](../../methods/sound.md) 四、五；[结构规则/minimax_h3](../../methods/formatRules/minimaxH3.md) 六 | 一句台词一镜；口型镜不做大动作；每镜 2–5 个微动作（抬眼、点头、手抬起）；产品特写单独出，不和人脸同镜抢焦；锁死同一张脸、同一件衣、同一间屋 |
-| S5 | [生成与返修](../../methods/generationAndRevision.md) 一、三 | 先出前 8 秒，不对就停，别往下批量 |
-| S6 | [声音](../../methods/sound.md) 九；[脚本与口播](../../methods/scriptsAndNarration.md) 六 | 真声优先；TTS 逐句调停顿与重音；字幕与台词逐字对齐；音乐压在人声下 |
+| S1 | [Script and narration](../../methods/scriptsAndNarration.md) 1, 3, 4, 8 | Write the verbatim script first, then mark time codes, then decide how many shots; split into 8–15-character short sentences, read once to time it, cut sentences rather than information when over |
+| S2–S3 | [Asset design](../../methods/assetDesign.md) 4 (character sheet), 5, 6 | For digital human sheets, focus on testing "can they be recognized across different actions and shot sizes" |
+| S4 | [Segmentation and assembly](../../methods/segmentationAndAssembly.md) 4 (one speaker, one split point); [Performance and action](../../methods/actingAndMovement.md) 4, 5, 6; [Sound](../../methods/sound.md) 4, 5; [Format rules/minimax_h3](../../methods/formatRules/minimaxH3.md) 6 | One line per shot; no big movements in lip-sync shots; 2–5 micro-actions per shot (eyes lift, nod, hand raises); product close-ups separate, not competing with the face in the same shot; lock the same face, same clothing, same room |
+| S5 | [Generation and rework](../../methods/generationAndRevision.md) 1, 3 | Produce the first 8 seconds first; stop if wrong; do not batch onward |
+| S6 | [Sound](../../methods/sound.md) 9; [Script and narration](../../methods/scriptsAndNarration.md) 6 | Prefer the real voice; adjust pauses and stress sentence by sentence for TTS; subtitles aligned word for word with dialogue; music under the voice |
 
-本类目用不上：故事与剧作。
+This category does not use: story and dramaturgy.
 
-## 七、制作流程
+## 7. Production workflow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 定主讲人身份、时长与证据方式 | 规格 + 约束 |
-| S1 | 逐字稿 → 时间码 → 开头变体 | 逐字稿 + 开头矩阵 |
-| S2 | 主讲人、产品、验证工具、场景盘点 | 资产表 |
-| S3 | 人物板 + 产品板 | 已采用资产 |
-| S4 | 一句一镜，口型镜与产品镜分开 | 分镜提示词 |
-| S5 | 前 8 秒先跑通再批量；证据镜实拍叠入 | 粗剪 |
-| S6 | 配音、字幕、混音 | 混音版 |
-| S7 | 按第八节验收；静音只看字幕测一遍 | 主版 + 开头变体 |
+| S0 | Decide speaker identity, duration, and evidence method | Specs + constraints |
+| S1 | Verbatim script → time codes → opening variants | Verbatim script + opening matrix |
+| S2 | Inventory main speaker, product, verification tools, scenes | Asset table |
+| S3 | Character sheet + product sheet | Adopted assets |
+| S4 | One line per shot; separate lip-sync shots from product shots | Storyboard prompts |
+| S5 | Get the first 8 seconds working before batching; composite live-action evidence shots | Rough cut |
+| S6 | Voiceover, subtitles, mixing | Mixed version |
+| S7 | Accept per section 8; run a mute, subtitle-only test | Main version + opening variants |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 前 3 秒没有"大家好、今天给大家推荐"
-- [ ] 3–8 秒里有一个具体到职业和状态的人群标签
-- [ ] 痛点段是场景，不是参数罗列
-- [ ] 有一个能当场看见读数的证据镜头，且是实拍
-- [ ] 结尾只有一个动作指令
-- [ ] 全程同一张脸、同一件衣服、同一间屋
-- [ ] 台词与口型对得上
-- [ ] 静音看字幕能看懂在卖什么、卖给谁
-- [ ] 字幕无错字（人名、品牌名、规格数字重点核）
+- [ ] The first 3 seconds do not contain "hello everyone, today I recommend"
+- [ ] Within 3–8 seconds there is an audience label specific to occupation and state
+- [ ] The pain segment is scenes, not a list of specifications
+- [ ] There is one evidence shot where a reading can be seen on the spot, and it is live-action
+- [ ] The ending has only one action instruction
+- [ ] The same face, same clothes, same room throughout
+- [ ] Dialogue and lip sync match
+- [ ] Muted, the subtitles make clear what is being sold and to whom
+- [ ] No typos in subtitles (check names, brand names, and specification numbers especially)
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 前 3 秒就掉人 | 开头在自我介绍或报产品名 | 换成反常识断言或反常画面；把"我"换成"你" |
-| 像念稿不像说话 | 逐字稿是书面语、句子太长 | 拆短句，加口语连接词，念一遍删拗口处 |
-| 有流量没转化 | 证据太虚，或指令太绕 | 换可验证证据；指令压到一个动作 + 一个可见利益 |
-| 一条塞三件货 | 想一次讲完 | 拆条，每条一个决策 |
-| 读数镜被快切切没了 | 节奏太快 | 读数镜停留 ≥ 2 秒，字幕同步打出数字 |
-| 口播只喊空话"最健康""零涂层最安全" | 没给可见证据 | 换成能当场验证、而且真的当场验证过的事实，比如把测试过程完整拍进画面 |
+| Drop-off in the first 3 seconds | Opening is self-introduction or a product name | Switch to a counterintuitive claim or abnormal image; change "I" to "you" |
+| Sounds like reading, not talking | Script is written language, sentences too long | Split into short sentences, add spoken connectives, read once and delete awkward parts |
+| Traffic but no conversion | Evidence too vague, or instruction too convoluted | Switch to verifiable evidence; compress the instruction to one action + one visible benefit |
+| Three products stuffed into one clip | Wants to explain everything at once | Split into clips, one decision each |
+| Reading shot cut away by fast cuts | Pacing too fast | Let the reading shot hold ≥ 2 seconds, with subtitles showing the number in sync |
+| Spoken pitch only shouts empty claims like "healthiest" or "ceramic coating is safest" | No visible evidence | Replace with facts that can be verified on the spot and actually were, for example shooting the whole test process |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写。
+The example only demonstrates usage; it is not a template, and project content is written according to reality.
 
-- 需求："我是店主，自己出镜卖一口不粘炒锅。"
-- 落值：店主本人出镜（可以说亲测）；60 秒；一件主推；证据是"钢丝球擦 100 下后煎蛋不粘"；落地动作是购物车。
-- 一句话：把锅换成别家的，这条脚本就不成立——因为证据是她当场擦的那 100 下。
+- Requirement: "我是店主，自己出镜卖一口不粘炒锅。" ("I'm the shop owner, appearing on camera myself to sell a non-stick wok.")
+- Values: the owner on camera (can say "tested myself"); 60 seconds; one main product; evidence is "after scrubbing 100 times with steel wool, the egg does not stick"; landing action is the shopping cart.
+- One sentence: swap the pan for another brand and the script no longer holds — because the evidence is the 100 scrubs she does on camera.
 
-逐字稿（节选，一句一镜）：
+Verbatim script (excerpt, one line per shot):
 
-| 时间 | 镜号 | 台词 | 画面 |
+| Time | Shot | Dialogue | Image |
 |---|---|---|---|
-| 0–3 秒 | 1 | "我拿钢丝球擦了这口锅一百下。" | 她举着钢丝球，锅在灶上 |
-| 3–8 秒 | 2 | "一个人租房、下班只想十分钟搞定晚饭的，听我说完。" | 中景，她看镜头 |
-| 8–25 秒 | 3–5 | "煎个蛋粘一锅底——洗锅洗到不想做饭——后来我换了这口。" | 三镜：粘锅的旧锅、水池里的碗、她把新锅放上灶 |
-| 25–52 秒 | 6–9 | "擦完一百下，不放油，打个蛋……你看，自己滑出来了。" | 计数字幕从 1 跳到 100；蛋滑出锅的特写停留 2 秒 |
-| 52–60 秒 | 10 | "左下角小黄车，今天下单送一把木铲。" | 她指向画面左下角 |
+| 0–3 s | 1 | "我拿钢丝球擦了这口锅一百下。" ("I scrubbed this pan a hundred times with steel wool.") | She holds up steel wool, the pan is on the stove |
+| 3–8 s | 2 | "一个人租房、下班只想十分钟搞定晚饭的，听我说完。" ("If you rent alone and just want dinner done in ten minutes after work, hear me out.") | Medium shot, she looks at the camera |
+| 8–25 s | 3–5 | "煎个蛋粘一锅底——洗锅洗到不想做饭——后来我换了这口。" ("Frying an egg sticks to the pan — washing up until I didn't want to cook — then I switched to this one.") | Three shots: the old pan with a stuck egg, bowls in the sink, her putting the new pan on the stove |
+| 25–52 s | 6–9 | "擦完一百下，不放油，打个蛋……你看，自己滑出来了。" ("After a hundred scrubs, no oil, crack an egg... look, it slides out by itself.") | Count-up subtitle from 1 to 100; close-up of the egg sliding out holds 2 seconds |
+| 52–60 s | 10 | "左下角小黄车，今天下单送一把木铲。" ("Shopping cart at the lower left; order today and get a wooden spatula.") | She points to the lower left of the frame |
 
-最容易错的一处：为了显得自然把擦锅的过程剪成三秒快切。观众要看见擦了很多下，计数字幕和停留时间都不能省。
+The easiest mistake: cutting the scrubbing process into a three-second fast-cut montage to look natural. The audience must see many scrubs; neither the count-up subtitle nor the hold time can be omitted.

@@ -1,130 +1,130 @@
-# 城市文旅
+# City tourism
 
-让人来：给一个非来不可的理由，并把"怎么来、来了做什么"说清。主片 2–4 分钟，另出 3–5 条竖版切片。
+Get people to come: give a reason they must come, and explain "how to get here and what to do when they arrive". Main film 2–4 minutes, plus 3–5 vertical cutdowns.
 
-## 一、适用 / 不适用
+## 1. Applicable / not applicable
 
-- 适用：城市、区县、景区、文旅局的形象片、季节性推广片、节庆片、线路片。
-- 不适用：招商引资、产业园区推介 → `companyPromo.md`（对象是投资人）；单一景区门票、酒店产品 → `productPromo.md`；纯航拍风光合集、无人物无信息的延时 → 观众记不住，先重写脚本。
-- **一句话判据：看完的人知不知道"为什么现在去、去了做什么、怎么去"？** 只记得"风景很美"，不是文旅片。
+- Applicable: image films, seasonal promotion films, festival films, and route films for cities, districts and counties, scenic areas, and tourism bureaus.
+- Not applicable: investment promotion, industrial park promotion → `companyPromo.md` (the audience is investors); single scenic-area tickets or hotel products → `productPromo.md`; pure aerial scenery compilations or timelapses with no people and no information → viewers will not remember them; rewrite the script first.
+- **One-sentence criterion: after watching, do they know "why go now, what to do there, and how to get there"?** Remembering only "the scenery is beautiful" is not a tourism film.
 
-## 二、开工必问
+## 2. Questions to ask before starting
 
-一次一个。
+One at a time.
 
-1. 给谁看：周边 3 小时高铁圈、全国、入境，还是本地市民？——决定交通信息与语言。
-2. 现在最缺什么：知名度、淡季客流、过夜率，还是二次消费？——决定片子的目标动作。
-3. 哪个东西"只有这里有"（一道菜、一门手艺、一个时辰、一句话）？——决定创意主张。
-4. 有没有线下承接：活动、优惠、装置、预约、演艺？——没有承接，片子只涨播放不涨客流。
+1. Who is it for: the surrounding 3-hour high-speed rail circle, the whole country, inbound visitors, or local residents? — decides transport information and language.
+2. What is most lacking now: awareness, off-season traffic, overnight stays, or secondary spending? — decides the film's target action.
+3. What is "only available here" (a dish, a craft, an hour of the day, a phrase)? — decides the creative proposition.
+4. Is there offline follow-through: events, discounts, installations, reservations, performances? — without follow-through, the film only gains views, not visitors.
 
-答不上来落保守值：3 分钟主片 + 3 条竖版切片、周边 3 小时高铁圈、目标动作是"来过一夜"，说明可推翻。
+If unanswered, apply conservative values: 3-minute main film + 3 vertical cutdowns, surrounding 3-hour high-speed rail circle, target action "come and stay one night", and state that it can be overridden.
 
-## 三、规格
+## 3. Specifications
 
-| 项 | 出发值 | 备注 |
+| Item | Starting value | Notes |
 |---|---|---|
-| 主片时长 | 2–4 分钟 | 常见 3 分半左右 |
-| 切片 | 3–5 条、30–60 秒 | 一条只讲一个点：一道菜、一个时辰、一条街 |
-| 可带走的东西 | 1 个 | 一张优惠券、一枚印章、一句能在评论区复述的话 |
-| 字幕 | 地名、店名、价格、时间必须上字幕 | 方言与外语都要标 |
+| Main film duration | 2–4 minutes | Commonly around 3.5 minutes |
+| Cutdowns | 3–5 clips, 30–60 seconds | One clip covers one point only: one dish, one hour, one street |
+| Something to take away | 1 | A coupon, a stamp, a line people can repeat in comments |
+| Subtitles | Place names, shop names, prices, and times must be subtitled | Dialect and foreign languages must be labeled |
 
-## 四、结构
+## 4. Structure
 
-3 分钟主片：
+3-minute main film:
 
-| 段落 | 时长 | 占比 | 这一段要完成什么 |
+| Segment | Duration | Percentage | What this segment must accomplish |
 |---|---|---|---|
-| 具体的人 | 0:00–0:05 | 0–2.8% | 一个具体的人、一句方言、一个动作；不要航拍开场 |
-| 为什么现在来 | 0:05–0:30 | 2.8–16.7% | 一个情绪理由（累了、想带孩子看真的），不说"历史悠久" |
-| 可体验一：吃 | 0:30–1:00 | 16.7–33.3% | 一道菜，从做到吃，给店名与价格区间 |
-| 可体验二：看 | 1:00–1:30 | 33.3–50% | 一个只有这里能看到的场面或手艺，给时间与地点 |
-| 可体验三：做 | 1:30–2:00 | 50–66.7% | 一件能上手的事（做、穿、坐、走），给预约方式 |
-| 城市性格 | 2:00–2:30 | 66.7–83.3% | 一条街、一个夜晚、一种节奏；让人相信这里值得待两天 |
-| 怎么来 | 2:30–3:00 | 83.3–100% | 交通、最佳季节、优惠、可带走的东西；给一个动作 |
+| Specific person | 0:00–0:05 | 0–2.8% | A specific person, a line of dialect, one action; do not open with an aerial |
+| Why come now | 0:05–0:30 | 2.8–16.7% | An emotional reason (tired, want to show the kids something real), not "long history" |
+| Experience one: eat | 0:30–1:00 | 16.7–33.3% | One dish, from making to eating, with shop name and price range |
+| Experience two: see | 1:00–1:30 | 33.3–50% | A scene or craft that can only be seen here, with time and place |
+| Experience three: do | 1:30–2:00 | 50–66.7% | Something hands-on (make, wear, sit, walk), with booking method |
+| City character | 2:00–2:30 | 66.7–83.3% | One street, one night, one rhythm; make people believe this place is worth two days |
+| How to get here | 2:30–3:00 | 83.3–100% | Transport, best season, discounts, what to take away; give one action |
 
-切片：一条只留一个可体验点 + 一个动作；竖版 0–2 秒必须出现具体的人、食物或手艺。
+Cutdowns: keep only one experience point + one action per clip; vertical 0–2 seconds must show a specific person, food, or craft.
 
-三条硬约束：5 秒内出现具体的人；至少 3 个可导航地点（地图搜得到、名字与字幕一致）；必须有 1 个可执行动作（扫码、领券、预约）。
+Three hard constraints: a specific person appears within 5 seconds; at least 3 navigable locations (searchable on maps, names consistent with subtitles); there must be 1 executable action (scan code, get coupon, reserve).
 
-## 五、资产清单
+## 5. Asset list
 
-| 类型 | 数量 | 必须做板 | 说明 |
+| Type | Quantity | Make a sheet? | Notes |
 |---|---|---|---|
-| 地标 / 街区 | 6–10 | 核心 4–5 个 | 一个地点一张；声明"本段只出现其中这一部分" |
-| 非遗 / 手艺 | 2–4 | 是 | 动作流程要能拍完整，不只拍成品 |
-| 店铺 / 摊主 | 3–5 | 否 | 真实店名、真实人物 |
-| 食物 | 3–6 | 否 | 从做到吃的完整动作 |
-| 交通 / 活动物料 | 按需 | 否 | 高铁站、接驳、印章、优惠券；信息要能核 |
+| Landmarks / blocks | 6–10 | Core 4–5 | One image per location; state "this segment shows only this part of it" |
+| Intangible heritage / crafts | 2–4 | Yes | The action process must be shot completely, not just the finished product |
+| Shops / stall owners | 3–5 | No | Real shop names, real people |
+| Food | 3–6 | No | Complete action from making to eating |
+| Transport / event materials | As needed | No | High-speed rail station, shuttle, stamps, coupons; information must be verifiable |
 
-真实素材优先。生成只做氛围、转场、示意，**不用生成画面替代真实景点**——游客到现场会对不上。
+Real footage first. Generation only makes atmosphere, transitions, and illustrations, **never generated images to replace real attractions** — visitors will see the mismatch on site.
 
-## 六、方法论调用
+## 6. Methodology references
 
-以下文件都在 `references/methods/`。
+Files below are in `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How this category uses it |
 |---|---|---|
-| S1 | [脚本与口播](../../methods/scriptsAndNarration.md) 一至八 | 那一句话是"你为什么现在该来"；用一个具体的人称、理由、动作代替"千年古城"；证据表里每个地点都能导航 |
-| S2–S3 | [资产设计](../../methods/assetDesign.md) 一、二、三（场景）、四（地点板）；[光与色](../../methods/lightingAndColor.md) 七 | 只给要生成的转场与氛围场景做板；定主视觉色 |
-| S4 | [镜头设计](../../methods/shotDesign.md) 一、二、四；[分段与装配](../../methods/segmentationAndAssembly.md) 二 | 只为转场、氛围、示意写提示词；运镜写清起止，避免随机环绕 |
-| S5 | [画布与交付](../../methods/canvasAndDelivery.md) 三 | 实拍为主线 |
-| S6 | [声音](../../methods/sound.md) 二、六、九 | 方言、叫卖、锅气、脚步是内容，比配乐更可信；同期声、环境声、音乐三层分开 |
+| S1 | [Script and narration](../../methods/scriptsAndNarration.md) 1–8 | That one sentence is "why you should come now"; use a specific person, reason, and action instead of "thousand-year-old city"; every location in the evidence table must be navigable |
+| S2–S3 | [Asset design](../../methods/assetDesign.md) 1, 2, 3 (scenes), 4 (location sheets); [Light and color](../../methods/lightingAndColor.md) 7 | Make sheets only for transitions and atmosphere scenes that will be generated; set the key visual color |
+| S4 | [Shot design](../../methods/shotDesign.md) 1, 2, 4; [Segmentation and assembly](../../methods/segmentationAndAssembly.md) 2 | Write prompts only for transitions, atmosphere, and illustrations; state the start and end of camera moves, avoiding random orbiting |
+| S5 | [Canvas and delivery](../../methods/canvasAndDelivery.md) 3 | Live action is the main line |
+| S6 | [Sound](../../methods/sound.md) 2, 6, 9 | Dialect, street cries, wok sounds, and footsteps are content and more credible than music; separate sync sound, ambience, and music into three layers |
 
-本类目用不上：故事与剧作、表演与动作。
+This category does not use: story and dramaturgy, performance and action.
 
-## 七、制作流程
+## 7. Production workflow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 先定客源与目标动作，再定时长 | 规格表 + 目标动作 |
-| S1 | 创意主张 + 可带走的东西 → 排点位 → 脚本 | 主张卡 + 脚本 |
-| S2 | 盘点点位与开放时间；标出可拍时段 | 点位表 |
-| S3 | 需生成的场景做板 | 已采用资产 |
-| S4 | 按点位写分镜；转场与氛围写提示词 | 分镜 + 提示词 |
-| S5 | 实拍为主线，生成补转场 | 素材库 + 粗剪 |
-| S6 | 同期声、环境声、音乐、字幕 | 混音母版 |
-| S7 | 主片与切片分别验收；核价格与营业状态 | 主片 + 切片 |
+| S0 | Decide the source market and target action first, then the duration | Spec sheet + target action |
+| S1 | Creative proposition + something to take away → schedule locations → script | Proposition card + script |
+| S2 | Inventory locations and opening hours; mark shootable time windows | Location table |
+| S3 | Make sheets for scenes that need generation | Adopted assets |
+| S4 | Write the storyboard by location; write prompts for transitions and atmosphere | Storyboard + prompts |
+| S5 | Live action as the main line; generated transitions fill gaps | Asset library + rough cut |
+| S6 | Sync sound, ambience, music, subtitles | Mixed master |
+| S7 | Accept main film and cutdowns separately; verify prices and operating status | Main film + cutdowns |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 5 秒内出现具体的人、食物或手艺，没有航拍开场
-- [ ] 有一个说得清的情绪理由
-- [ ] 至少 3 个可导航地点，字幕名字与地图一致
-- [ ] 有 1 个可执行动作
-- [ ] 价格、营业时间、场次核对准确；方言、店名、地名文字无误
-- [ ] 没有用生成画面替代真实景点
-- [ ] 有线下承接
+- [ ] A specific person, food, or craft appears within 5 seconds, with no aerial opening
+- [ ] There is one clearly stated emotional reason
+- [ ] At least 3 navigable locations, subtitle names consistent with the map
+- [ ] There is 1 executable action
+- [ ] Prices, opening hours, and showtimes verified; dialect, shop names, and place names correct
+- [ ] No generated images replace real attractions
+- [ ] There is offline follow-through
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 开场 30 秒航拍 | 按风光片套路 | 换成一个人在做一件事；航拍留到中段当标点 |
-| 宣传语堆砌 | 没有具体主张 | 一个理由一个动作，写成一句人话 |
-| 只有景没有人 | 怕真人不好拍 | 找摊主、手艺人、游客 |
-| 点位已停业 | 没核最新信息 | 逐个核营业状态与交通，标出替代点 |
-| 主片 5 分钟 | 什么都想放 | 砍到 3 分钟，删掉的做成切片 |
-| 非遗当背景板 | 只拍成品 | 拍完整动作流程与人的手 |
-| 切片用了主片没有的新地点 | 切片单独找素材 | 切片从主片的点位里长出来，一条一个点 |
-| 价格写成"实惠" | 没去问 | 写价格区间，并注明核对日期 |
+| 30-second aerial opening | Following the scenery-film formula | Switch to one person doing one thing; save the aerial for the middle as punctuation |
+| Piled-up slogans | No concrete proposition | One reason, one action, written as one human sentence |
+| Only scenery, no people | Afraid real people are hard to shoot | Find stall owners, craftspeople, tourists |
+| Location already closed | Did not check the latest information | Verify opening status and transport one by one, mark alternatives |
+| 5-minute main film | Wants to include everything | Cut to 3 minutes; turn the removed parts into cutdowns |
+| Intangible heritage used as a backdrop | Only shoots the finished product | Shoot the complete action process and the person's hands |
+| Cutdown uses a new location not in the main film | Cutdowns source footage separately | Cutdowns grow out of the main film's locations, one point per clip |
+| Price written as "affordable" | Did not ask | Write a price range and note the date checked |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写；地名用"某县"代替。
+The example only demonstrates usage; it is not a template, and project content is written according to reality; the place name is replaced with "a certain county".
 
-- 需求："我们县想在 11 月淡季拉一波周边城市的游客。"
-- 落值：3 分钟主片 + 4 条竖版切片；客源是周边 3 小时高铁圈；目标动作是"来过一夜"；线下承接：老街米粉店凭券送一碗早餐。
-- 一句话：看完知道"累了就来这儿吃一碗早上五点的米粉，高铁下来公交 15 分钟"。
+- Requirement: "我们县想在 11 月淡季拉一波周边城市的游客。" ("Our county wants to attract tourists from surrounding cities during the November off-season.")
+- Values: 3-minute main film + 4 vertical cutdowns; audience is the surrounding 3-hour high-speed rail circle; target action is "come and stay one night"; offline follow-through: a rice noodle shop on the old street gives a free breakfast bowl with a coupon.
+- One sentence: after watching, they know "if you're tired, come here for a bowl of rice noodles at 5 a.m.; 15 minutes by bus from the high-speed rail station".
 
-点位表（S2 的产物）：
+Location table (S2 output):
 
-| 点位 | 地图上搜得到的名字 | 开放时间 | 怎么拍 |
+| Location | Name searchable on maps | Opening hours | How to shoot |
 |---|---|---|---|
-| 米粉店 | 某县老街 × 记米粉 | 5:00–13:00 | 实拍：凌晨开灶到第一碗出锅 |
-| 晒腊肉的巷子 | 某县 × 巷 | 冬至前后 | 实拍 |
-| 竹编工坊 | 某县竹编非遗工坊 | 需提前一天预约 | 实拍完整编织流程 |
-| 江边夜景 | 某县滨江步道 | 全天 | 实拍；转场用一条生成的江雾空镜 |
+| 米粉店 (rice noodle shop) | 某县老街 × 记米粉 (× rice noodle shop, old street, a certain county) | 5:00–13:00 | Live action: from lighting the stove before dawn to the first bowl |
+| 晒腊肉的巷子 (alley for drying cured meat) | 某县 × 巷 (× alley, a certain county) | Around the winter solstice | Live action |
+| 竹编工坊 (bamboo weaving workshop) | 某县竹编非遗工坊 (bamboo weaving intangible heritage workshop, a certain county) | Reserve one day in advance | Live action of the complete weaving process |
+| 江边夜景 (riverside night view) | 某县滨江步道 (riverside promenade, a certain county) | All day | Live action; use one generated river-mist empty shot for the transition |
 
-0:00–0:05 是米粉店阿婆凌晨揭开锅盖，热汽扑上镜头；2:30–3:00 给高铁站到老街的公交线路和"米粉券"的领取方式。
+0:00–0:05 is the rice noodle shop's grandmother lifting the pot lid before dawn, steam rushing at the camera; 2:30–3:00 gives the bus route from the high-speed rail station to the old street and how to get the "rice noodle coupon".
 
-最容易错的一处：竹编工坊淡季不开门，就用生成画面补。景点和手艺只能实拍，拍不到就换点位。
+The easiest mistake: the bamboo weaving workshop is closed in the off-season, so generated images are used to fill in. Attractions and crafts can only be shot live; if you cannot shoot them, change the location.

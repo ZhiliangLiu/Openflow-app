@@ -1,45 +1,45 @@
-# 项目初始化与归档
+# Project initialization and archiving
 
-输入是用户目标、已有小说/故事/剧本、当前项目及画布目录。输出写入唯一的剧本画布；这一步确认项目范围和落点，不生成剧情或媒体。
+Input is the user's goal, an existing novel/story/script, the current project, and the canvas directory. Output is written to the single script canvas; this step confirms project scope and destination, and does not generate story or media.
 
-## 确认制作范围
+## Confirming production scope
 
-先读取实际文件与已有画布，只补尚未明确的项目名、目标集数、本次处理集数、单集时长、来源范围、画幅、故事类型和美术风格。原著章节须存在；“第 1–10 章”不能在只有 8 章的输入上直接执行。用户不知道如何分集时，先读取来源概要，给出有依据的方案让其选择。
+Read actual files and existing canvases first, and fill in only the project name, target episode count, episodes handled in this pass, per-episode duration, source range, aspect ratio, story genre, and art style that are not yet clear. Source chapters must exist; "chapters 1–10" cannot be executed directly on an input with only 8 chapters. When the user does not know how to split episodes, read the source summary first and offer a grounded plan to choose from.
 
-付费卡点仅在用户计划商业短剧时确认，其他项目写“不适用”。150 字/分钟是旧版剧本规划的粗估口径，不是时长保证；拍摄分镜还需结合对白、停顿与动作重新计时。已有剧本只核对其范围、完整性和定稿状态，不强迫补写改编阶段。
+Confirm paid beats only when the user plans a commercial short drama; write "not applicable" for other projects. 150 Chinese characters per minute is a rough estimate from legacy script planning, not a duration guarantee; shooting storyboards still need retiming against dialogue, pauses, and action. For an existing script, check only its scope, completeness, and final-draft status; do not force additional adaptation writing.
 
-图像/视频模型先记录用户已有选择；到首次生成前再核对当前节点实际能力并确认参数，不预设供应商或强制 Seedance。只需要剧本或资产时，后续无关制作阶段不启动。
+For image/video models, record the user's existing choices first; before the first generation, check the current node's actual capabilities and confirm parameters, without presupposing a vendor or forcing Seedance. When only a script or assets are needed, do not start later irrelevant production stages.
 
-## 选择本项目要使用的知识
+## Choosing the knowledge this project will use
 
-读取 [叙事类型](knowledge/narrativeGenres.md) 与 [美术风格](knowledge/visualStyles.md) 的选择说明及符合用户意图的条目。旧版将它们分别作为导演手册与美术手册，本技能仍分别记录：叙事类型负责信息释放、节奏、表演和镜头目的；美术风格负责形态、材质、色彩、光线和动态质感。
+Read the selection guidance and entries that match the user's intent in [Narrative genres](knowledge/narrativeGenres.md) and [Art styles](knowledge/visualStyles.md). The legacy version treated them as a directing manual and an art manual respectively; this skill still records them separately: narrative genre governs information release, pacing, performance, and shot purpose; art style governs form, material, color, light, and motion texture.
 
-已有指定类型或参考图时沿用，不重复让用户从预设选一次。需要推荐时，用来源中的具体场景说明选择理由，例如悬疑采用局部信息与可回溯线索、黏土采用手工肌理和有重量的停启；提出主类型/主风格及必要的辅助方向，等用户确认。自定义类型/画风使用最接近的通用方法并写清偏离点，不能假称旧库有该预设。
+When a genre or reference image is already specified, use it and do not ask the user to pick from presets again. When a recommendation is needed, use a concrete scene from the source to explain why, for example suspense using partial information and traceable clues, or clay using handmade texture and weighty stop-start motion; propose a main genre/main style and necessary auxiliary directions, and wait for user confirmation. For a custom genre or style, use the closest general method and state the deviations; do not falsely claim the legacy library has that preset.
 
-在“项目配置”中保存 `叙事类型及对应知识条目 / 美术风格及对应知识条目 / 实际采用要点 / 用户自定义覆盖 / 不适用的旧模板限制`。后续阶段读取这些决定，再到知识文件取当前阶段需要的具体方法；选择画风不等于授权重设已有资产外观。
+Save in "project configuration": `narrative genre and corresponding knowledge entries / art style and corresponding knowledge entries / actual key points adopted / user-defined overrides / inapplicable legacy template restrictions`. Later stages read these decisions, then take the specific methods needed for the current stage from the knowledge files; choosing a style is not authorization to redesign the appearance of existing assets.
 
-## 建立画布目录
+## Setting up the canvas directory
 
-先读 [画布执行](canvasOperations.md)，列出现有画布及文件夹。默认 `画布/剧本.json`、`画布/资产.json`；分集画布按实际进度放 `画布/分集/第001集.json`，不预建所有集。
+Read [Canvas execution](canvasOperations.md) first, and list existing canvases and folders. Defaults are `画布/剧本.json` and `画布/资产.json`; episode canvases go in `画布/分集/第001集.json` according to actual progress, and not all episodes are pre-created.
 
-- 复用已有且用途正确的画布；同名但内容不同的画布先核实，不覆盖。
-- 初次项目建立剧本、资产两个空画布；本次只做剧本时资产画布可到资产阶段再建。逐一创建、记录返回 ID，不能并行切换。
-- 当前工具不能在目录内新建/协调移动画布时，先把已创建空画布的当前位置和目标位置列给用户，再请其通过工作区文件树建立目录并归位。说明限制来自当前工具能力；用户回复完成、目标画布重新打开后，再核对文件列表与画布 ID。
-- 同样的归档步骤适用于首次进入每集制作。归位未完成不得开始填该画布或将归档状态写为完成。不要用 `write` 拼画布 JSON，不把斜杠放进 `addCanvas.name`。
-- 素材文件由宿主保存在返回位置。`画布/资产.json` 是资产管理画布，不是生成图片的目录；不移动 `assets/` 文件来模仿画布目录层级。
+- Reuse existing canvases with the correct purpose; verify canvases with the same name but different content first, and do not overwrite them.
+- For a first project, create two blank canvases, script and assets; if this pass only does the script, the asset canvas can be created at the asset stage. Create them one by one and record the returned IDs; do not switch in parallel.
+- When the current tools cannot create or coordinate moving canvases within a directory, first list the current and target positions of the created blank canvases to the user, then ask them to create the directory and place the canvases via the workspace file tree. Explain that the limitation comes from current tool capabilities; after the user replies that it is done and the target canvas is reopened, verify the file list and canvas IDs again.
+- The same archiving steps apply the first time you enter each episode's production. If placement is incomplete, do not start filling that canvas or mark the archive status as complete. Do not use `write` to assemble canvas JSON, and do not put slashes in `addCanvas.name`.
+- Material files are saved by the host in the returned location. `画布/资产.json` is the asset management canvas, not the directory for generated images; do not move `assets/` files to imitate a canvas directory hierarchy.
 
-## 画布产出
+## Canvas output
 
-在剧本画布创建或更新以下文本节点：
+Create or update the following text nodes in the script canvas:
 
-| 节点 | 内容 |
+| Node | Content |
 | --- | --- |
-| 项目配置 | 作品名、输入类型/路径、来源范围、全剧及本次集数、目标时长、画幅、叙事/美术风格及所采用知识、适用的商业约束 |
-| 画布索引 | 用途、实际相对路径、最新画布 ID；分集画布存在后再加入，不填虚构 ID |
-| 阶段记录 | 本次范围、已有阶段/确认依据、当前停点、待补资料、下一步 |
+| Project configuration | Work title, input type/path, source range, total and current episode count, target duration, aspect ratio, narrative/art style and knowledge adopted, applicable commercial constraints |
+| Canvas index | Purpose, actual relative path, latest canvas ID; add episode canvases after they exist, and do not enter fictitious IDs |
+| Stage record | Current scope, existing stages/confirmation basis, current stopping point, missing materials, next step |
 
-已有外部文件或聊天中提供的完整定稿剧本时，目录归位后将其**原样写入剧本总画布的逐集正式文本节点**，记录原始来源和用户定稿依据，再回读完整正文。已有对应正式节点则核对并复用。此分支不重新创作剧本、不要求补做骨架，也不重复确认用户已明确的定稿内容；未在本次制作范围内的集不启动下游。
+When a complete final-draft script is already available as an external file or in chat, after the directory is in place **write it verbatim into the per-episode official text nodes of the script master canvas**, record the original source and the user's final-draft basis, then read back the complete text. If a corresponding official node already exists, verify and reuse it. This branch does not re-create the script, does not require completing the skeleton, and does not re-confirm final content the user has already made clear; episodes outside this production scope do not start downstream work.
 
-通过节点函数写入，再回读配置和索引，确认路径实际存在且没有把多集制作混在一张画布。展示配置、目录与下一步，让用户确认。确认后有小说输入的进入 [来源与章节事件](sourceEvents.md)，已有完整定稿剧本的完成正式节点落盘后进入 [基础资产](baseAssets.md) 或指定制作阶段。
+Write through node functions, then read back the configuration and index, and confirm the paths actually exist and that multiple episodes are not mixed into one canvas. Show the configuration, directory, and next step for user confirmation. After confirmation, projects with a novel input proceed to [Source and chapter events](sourceEvents.md); projects with a complete final-draft script proceed to [Base assets](baseAssets.md) or the specified production stage after the official nodes are written.
 
-来源：v1.1.8 `data/skills/script_agent_decision.md`、`src/routes/project/addProject.ts`。画布与文件夹组织是本技能的迁移约定，非旧版存储结构。
+Source: v1.1.8 `data/skills/script_agent_decision.md`, `src/routes/project/addProject.ts`. Canvas and folder organization is this skill's migration convention, not the legacy storage structure.

@@ -1,80 +1,80 @@
-# SOP 模板
+# SOP template
 
-新增或修改类目 SOP 时照这份写。执行制作时不用读本文件。
+Write new or revised category SOPs according to this file. Do not read this file when executing production.
 
-SOP 只写**本类目的取值和偏离**。通用做法一律引用 `references/methods/`，不复述：板上不要边缘光、十次测试、尾帧接力的条件、负向怎么写、止损阶梯……这些都已在方法论里写全，SOP 只写"本类目在这里取什么值、哪里和通用做法不一样"。
+The SOP writes only **the values and deviations for this category**. General practice always references `references/methods/` and is not repeated: no rim light on sheets, ten tests, conditions for last-frame handoff, how to write negatives, the stop-loss ladder... all of these are fully written in the methodology; the SOP writes only "what value this category takes here, and where it differs from general practice".
 
-## 固定结构
+## Fixed structure
 
 ```markdown
-# {子类名}
+# {Subcategory name}
 
-{两三句：这一类交付什么；一句话判据。}
+{Two or three sentences: what this category delivers; a one-sentence criterion.}
 
-## 一、适用 / 不适用
+## 1. Applicable / not applicable
 
-- 适用：……
-- 不适用：…… → 去哪个 SOP；不归本 skill 的写明
-- **一句话判据**：……
+- Applicable: ...
+- Not applicable: ... → which SOP; state clearly what does not belong to this skill
+- **One-sentence criterion**: ...
 
-## 二、开工必问
+## 2. Must-ask before starting
 
-一次一个，按顺序，已知的跳过；最多五问，每问后写"——决定什么"。只问影响片子内容、结构与制作的问题。
-最后一句：答不上来时落的保守值，并说明可推翻。保守值只落规格类的值（时长、比例、条数、版本）；决定这是哪部片子的方向（故事、主张、画风）问不出来时，给两版让用户挑，不替他落。
+One at a time, in order, skip what is known; at most five questions, and after each write "— decides what". Ask only questions that affect the film's content, structure, and production.
+Final line: the conservative values to apply when there is no answer, and state that they can be overridden. Conservative values apply only to specification-type values (duration, ratio, clip count, version); when the direction of the film (story, proposition, style) cannot be elicited, give two versions for the user to choose from, and do not decide for them.
 
-## 三、规格
+## 3. Specifications
 
-| 项 | 出发值 | 备注 |
-只写决定结构的数：时长、集数或条数、段数、字数、版本。
-不写模型时长上限与参考数（引用结构规则的"容量"）；不写死画幅（画幅按项目偏好，只写本类目对画幅的要求，如"竖版要重新构图"）。
+| Item | Starting value | Notes |
+Write only numbers that decide structure: duration, episode or clip count, number of segments, word count, version.
+Do not write model duration limits or reference counts (reference the "capacity" of structure rules); do not hard-code aspect ratio (aspect ratio follows project preference; write only this category's requirement on ratio, such as "vertical needs recomposition").
 
-## 四、结构
+## 4. Structure
 
-| 段落 | 时长 | 占比 | 这一段要完成什么 |
-一张基准时长的表，区间首尾相接、从 0 到 100%；其他时长一句话按占比换算。
-三条硬约束。
+| Segment | Duration | Percentage | What this segment must accomplish |
+One table based on the base duration, with intervals meeting end to end from 0 to 100%; other durations are converted by percentage in one sentence.
+Three hard constraints.
 
-## 五、资产清单
+## 5. Asset list
 
-| 类型 | 数量 | 必须做板 | 说明 |
-一句话写清：哪些生成、哪些用真实素材、哪些绝不生成。
+| Type | Quantity | Must make a sheet | Notes |
+One sentence stating clearly: which are generated, which use real footage, which are never generated.
 
-## 六、方法论调用
+## 6. Methodology references
 
-以下文件都在 `references/methods/`。
-| 阶段 | 读 | 本类目怎么用 |
-按 S1 / S2–S3 / S4 / S5 / S6 列；"读"写到节，"怎么用"只写本类目的取值或偏离。
-最后一句：本类目用不上的方法。
+The following files are in `references/methods/`.
+| Stage | Read | How this category uses it |
+List by S1 / S2–S3 / S4 / S5 / S6; "Read" goes down to the section, "how to use" writes only this category's values or deviations.
+Final line: methods this category does not use.
 
-## 七、制作流程
+## 7. Production workflow
 
-| 阶段 | 本类目做什么 | 产出 |
-S0–S7 八行都在。某阶段本类目不做，写"不做"和原因。
+| Stage | What this category does | Output |
+All eight rows S0–S7 are present. If this category does not do a stage, write "does not do" and the reason.
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 可检查的条目；数字与第三、四节一致
+- [ ] Checkable items; numbers consistent with sections 3 and 4
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
-只写本类目特有的；通用失败（换脸、越轴、平光、口型漂……）不写，去 [生成与返修](../methods/generationAndRevision.md) 二。
+| Symptom | Cause | Fix |
+Write only what is specific to this category; do not write general failures (face swap, axis crossing, flat light, lip drift...) — go to [Generation and rework](../methods/generationAndRevision.md) 2.
 
-## 十、示例
+## 10. Example
 
-开头一句：示例只演示用法，不是模板，项目内容按实际写。
-- 需求：用户原话一句
-- 落值：第二节问完后定下的规格
-- 一句话：本类目的判据落到这个例子上是什么
-- 结构落地：按第四节基准时长，逐段写出这一条实际放什么画面和声音
-- 第一份产出：本类目 S1 或 S4 的关键产物（提示词开头、镜卡、证据表、拍点表、步骤卡……），只写一小段
-- 最容易错的一处：这个例子里最可能翻车的地方和对策
+Opening sentence: the example only demonstrates usage, it is not a template, and project content is written according to reality.
+- Requirement: one sentence in the user's own words
+- Values: the specs decided after the section 2 questions
+- One sentence: what this category's criterion looks like on this example
+- Structural execution: per the base duration in section 4, write segment by segment what images and sound this clip actually contains
+- First output: the key product of S1 or S4 in this category (prompt opening, shot card, evidence table, beat table, step card...), only a short excerpt
+- The easiest place to go wrong: where this example is most likely to fail and the countermeasure
 ```
 
-## 写作规则
+## Writing rules
 
-1. **不复述方法论。** 想写一条通用规则时，先查它在不在方法论里；在，就在第六节引用；不在，先补进方法论，再引用。
-2. **同一个数只有一个值。** 第三、四、七、八节里同一项的数字必须一致；时间码区间首尾相接。
-3. **真实与生成分开。** 纪实、宣传、电商、赛事这类真实性优先的类目，写清生成只补什么；不用生成的人脸、读数、现场冒充真实。
-4. **示例要和本文数字一致。** 第十节的时间码落在第四节的区间里，规格落在第三节的范围里；示例里出现的提示词遵守所选模型的结构规则。
-5. **人话。** 按 `references/responseStyle.md` 的口气写给执行者看，不写"该方案""维度""闭环链路"。
+1. **Do not restate methodology.** When you want to write a general rule, check whether it is already in the methodology; if it is, cite it in section 6; if not, add it to the methodology first, then cite it.
+2. **One value per number.** The numbers for the same item in sections 3, 4, 7, and 8 must agree; time-code intervals meet end to end.
+3. **Keep real and generated separate.** For categories where authenticity comes first, such as documentary, promotion, e-commerce, and sports events, state clearly what generation only supplements; do not use generated faces, readings, or scenes to pass as real.
+4. **The example must match the numbers in this file.** The time codes in section 10 fall within the intervals in section 4, and the specs fall within the range in section 3; prompts in the example follow the structure rules of the selected model.
+5. **Plain human language.** Write for the executor in the tone of `references/responseStyle.md`, and do not write "this plan", "dimension", or "closed-loop link".

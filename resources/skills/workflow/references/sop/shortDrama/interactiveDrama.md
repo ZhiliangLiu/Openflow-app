@@ -1,135 +1,135 @@
-# 互动剧
+# Interactive drama
 
-观众在播放中做选择、选完立刻看到不同后果的剧：主干 + 选择节点 + 若干结局。分支必须承重，不是把一条线剪成几段。
+A drama where viewers make choices during playback and immediately see different consequences: trunk + choice nodes + several endings. Branches must bear weight; it is not cutting one line into several segments.
 
-## 一、适用 / 不适用
+## 1. Applicable / not applicable
 
-- 适用：互动剧（剧情自然发展、交互弱）与互动影游（选择驱动、交互强、可带解谜）。
-- 不适用：只有一条线 → 按体量走 `portraitDrama.md` / `landscapeDrama.md`；只是弹幕吐槽、评论区投票、不改剧情 → 单元剧或竖屏短剧，别套互动壳；操作、关卡、数值成长是主体的小游戏 → 超出本 skill，先划边界。
-- **一句话判据：把"选择"删掉，故事还完整吗？** 完整，互动是装饰；不完整，分支才承重。
+- Applicable: interactive drama (story develops naturally, weak interaction) and interactive film-game (choice-driven, strong interaction, can include puzzles).
+- Not applicable: only one line → follow `portraitDrama.md` / `landscapeDrama.md` by scale; only bullet comments, comment-section voting, with no story change → unit drama or vertical short drama, do not put an interactive shell on it; small games where operation, levels, and numeric growth are the main body → beyond this skill, define the boundary first.
+- **One-sentence criterion: remove the "choices"; is the story still complete?** If complete, interaction is decoration; if not, the branches bear weight.
 
-**先定一件事**：做互动剧还是互动影游。两者的节点密度、制作量都不一样，中途改就是重做。
+**Decide one thing first**: interactive drama or interactive film-game. Their node density and production volume differ; changing midway means redoing.
 
-## 二、开工必问
+## 2. Questions to ask before starting
 
-一次一个，已知的跳过。
+One at a time; skip what is already known.
 
-1. 观众什么时候做选择：**一个**关键抉择，还是每 1–2 分钟一次？——决定互动剧还是互动影游，也决定成本。
-2. 主干多长、每个结局多长？——由此算出单条路径、分支总时长、结局数，缺一个就估不出钱。
-3. 这个选择的**代价**是什么：失去谁、失去什么、暴露什么？——没有代价，观众选哪个都无所谓。
-4. 分支要"换一条路"还是"换一个结果"？——换路要重做整套素材，换结果只多做一段。
+1. When do viewers make choices: **one** key decision, or once every 1–2 minutes? — decides interactive drama vs interactive film-game, and the cost.
+2. How long is the trunk and each ending? — from this calculate single-path length, total branch duration, and ending count; missing one makes cost estimation impossible.
+3. What is the **cost** of this choice: who is lost, what is lost, what is exposed? — without cost, it does not matter which one viewers choose.
+4. Should branches "change the path" or "change the result"? — changing the path means redoing the entire set of assets; changing the result means making only one more segment.
 
-问两次还是"都行"：做互动剧还是互动影游，各说一句会是什么样让他挑；其余落保守值：主干占比 ≥ 70%、3 个结局、单条路径 ≥ 30 分钟，说明可推翻。
+If after two asks it is still "whatever": describe one sentence each for interactive drama and interactive film-game and let them choose; for the rest apply conservative values: trunk share ≥ 70%, 3 endings, single path ≥ 30 minutes, and state that it can be overridden.
 
-## 三、规格
+## 3. Specifications
 
-| 项 | 出发值 | 备注 |
+| Item | Starting value | Notes |
 |---|---|---|
-| 单条路径时长 | ≥ 30 分钟 | 走完一个结局的时长 |
-| 分支总时长 | 所有分支段相加 ≥ 60 分钟 | 与单条路径是两个数，别混算 |
-| 主干占比 | ≥ 70% | 共用段 ÷ 单条路径时长；分叉越晚，这个数越高 |
-| 节点时长 | 10–30 秒 | 讲清一个动作或一句关键台词 |
-| 单次选择 | 2–3 个选项 | 超过 3 个，观众开始瞎点 |
-| 结局数 | 3–6 个 | 所有结局回答同一个问题 |
+| Single path duration | ≥ 30 minutes | Duration to complete one ending |
+| Total branch duration | Sum of all branch segments ≥ 60 minutes | A different number from single path; do not confuse the two |
+| Trunk share | ≥ 70% | Shared segments ÷ single path duration; the later the fork, the higher this number |
+| Node duration | 10–30 seconds | Explains one action or one key line |
+| Choices per node | 2–3 options | More than 3 and viewers start clicking blindly |
+| Ending count | 3–6 | All endings answer the same question |
 
-**先算钱再写剧本**：物理总长 = 主干 + 各分支独有段之和。例：主干 30 分钟 + 3 个结局各 10 分钟独有段 = 物理总长 60 分钟；单条路径 40 分钟；主干占比 30 ÷ 40 = 75%。一条分支多 30 秒，整部多出的是 30 秒乘以分支数。
+**Calculate cost before writing the script**: physical total = trunk + sum of branch-exclusive segments. Example: 30-minute trunk + 3 endings with 10 minutes of exclusive footage each = 60 minutes physical total; single path 40 minutes; trunk share 30 ÷ 40 = 75%. If one branch gains 30 seconds, the whole work gains 30 seconds multiplied by the number of branches.
 
-## 四、结构
+## 4. Structure
 
-30 分钟主干：
+30-minute trunk:
 
-| 段落 | 时间轴 | 占主干 | 这一段要完成什么 |
+| Segment | Timeline | Share of trunk | What this segment must accomplish |
 |---|---|---|---|
-| 冷开场 | 0:00–1:00 | 0–3.3% | 一个"马上要出事"的具体处境，让人知道自己在替谁做决定 |
-| 处境成立 | 1:00–3:00 | 3.3–10% | 谁想要什么、谁拦着、代价是什么；答不完，后面全是瞎选 |
-| 主干推进 | 3:00–26:00 | 10–86.7% | 事件与信息并行；每 60–90 秒一个"这件事还没完"的钩；每 3–5 分钟一个选择节点 |
-| 收束 | 26:00–30:00 | 86.7–100% | 汇合到主问题；留一句"如果当初选另一个"的回味，再进结局 |
+| Cold open | 0:00–1:00 | 0–3.3% | A concrete situation where "something is about to happen", letting people know whose decisions they are making |
+| Situation established | 1:00–3:00 | 3.3–10% | Who wants what, who blocks it, what the cost is; if this is not answered, everything after is blind choosing |
+| Trunk progression | 3:00–26:00 | 10–86.7% | Events and information run in parallel; a "this is not over yet" hook every 60–90 seconds; a choice node every 3–5 minutes |
+| Convergence | 26:00–30:00 | 86.7–100% | Converge on the main question; leave one line of "if you had chosen the other one" aftertaste, then enter the ending |
 
-分叉层（不计入主干占比）：
+Fork layer (not counted in trunk share):
 
-| 段落 | 时长 | 这一段要完成什么 |
+| Segment | Duration | What this segment must accomplish |
 |---|---|---|
-| 选择节点 | 每 3–5 分钟一次（互动影游 1–2 分钟） | 节点前 3 秒把代价摆出来；选项文案只写动作，不剧透结果 |
-| 分叉段 | 每个分叉点 30 秒–3 分钟 | 每条只改一个变量：一个人、一件物、一句台词、一个空间角落 |
-| 结局 | 每条 30–60 秒 | 回答同一个问题；每个结局都能独立看懂 |
+| Choice node | Every 3–5 minutes (interactive film-game: 1–2 minutes) | Put the cost on the table 3 seconds before the node; option copy states only the action, no spoilers |
+| Fork segment | 30 seconds–3 minutes per fork point | Each branch changes only one variable: one person, one object, one line, one corner of the space |
+| Ending | 30–60 seconds each | Answer the same question; each ending can be understood independently |
 
-省钱的分叉策略：选择放中段（放开头观众对人物没感觉，放结尾看不到后果）；结局只在最后分叉；节点长度按"讲得清、留得住"定，不平均分配。
+Cost-saving fork strategy: put choices in the middle (at the beginning viewers have no feeling for the characters; at the end they cannot see the consequences); fork only at the ending; set node length by "can explain it clearly and hold attention", not by even distribution.
 
-三条硬约束：不能有死路；不能有假分支（选 A 和选 B 不能看到同一段）；每个节点都能独立看懂。
+Three hard constraints: no dead ends; no fake branches (A and B must not lead to the same segment); each node can be understood independently.
 
-## 五、资产清单
+## 5. Asset list
 
-| 类型 | 数量 | 必须做板 | 说明 |
+| Type | Quantity | Make a sheet? | Notes |
 |---|---|---|---|
-| 主干人物 | 2–4 | 是 | 含"常态 + 关键变体" |
-| 分支专属人物 | 每条 0–1 | 否 | 只在那条分支出现，不做板 |
-| 主干空间 | 1–3 | 是（母版） | 分支共用母版，只换角落与陈设状态 |
-| 分支空间变体 | 按分支数 | 从母版改 | 只改一处（门开、灯灭、桌子挪了） |
-| 关键道具 | 2–3 | 是 | 分支的变量多半落在道具上：信在谁手里、杯子碎没碎 |
-| 选择界面素材 | 1 套 | 否 | 选项卡、倒计时、返回、重看；后期做，不进生成 |
+| Trunk characters | 2–4 | Yes | Includes "normal state + key variant" |
+| Branch-exclusive characters | 0–1 per branch | No | Appear only in that branch; no sheet |
+| Trunk spaces | 1–3 | Yes (masters) | Branches share the master, changing only corners and furnishing states |
+| Branch space variants | Per branch count | Modify from the master | Change only one place (door open, light off, table moved) |
+| Key props | 2–3 | Yes | Branch variables usually land on props: who holds the letter, whether the cup is broken |
+| Choice interface assets | 1 set | No | Option cards, countdown, back, replay; made in post, not generated |
 
-资产表多一栏"分支"：哪个资产被哪几条分支引用，一眼看出复用率。
+Add a "branch" column to the asset table: which assets are referenced by which branches, so reuse rate is visible at a glance.
 
-## 六、方法论调用
+## 6. Methodology references
 
-以下文件都在 `references/methods/`。
+Files below are in `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How this category uses it |
 |---|---|---|
-| S1 | [故事与剧作](../../methods/storyDevelopment.md) 一、四至七、九、十一；[结构规则/剧本](../../methods/formatRules/script.md) | 先画节点树再写剧本；分支段当"独立一场"写：进场带着代价，离场留下后果；选项文案单独写一稿 |
-| S2–S3 | [资产设计](../../methods/assetDesign.md) 一至七；[结构规则/资产](../../methods/formatRules/assets.md) 六 | 分支变体从母版改，未变项写进保留项 |
-| S4 | [分段与装配](../../methods/segmentationAndAssembly.md) 八至十；[镜头设计](../../methods/shotDesign.md) 五、六；[提示词写法](../../methods/promptWriting.md) 二 | 分支镜先抄主干镜的空间地图、照明、参考，再改那一处变量；分支第一镜与主干最后一镜同机位或同景别 |
-| S5 | [分段与装配](../../methods/segmentationAndAssembly.md) 九；[生成与返修](../../methods/generationAndRevision.md) | 顺序：主干 → 最贵的那条分支 → 其余；先验证汇合点接得上 |
-| S6 | [声音](../../methods/sound.md) | 一次选择要有听得出的反馈（一拍静默、一个低频、一声点击）；分支结尾音乐能回主菜单 |
+| S1 | [Story and dramaturgy](../../methods/storyDevelopment.md) 1, 4–7, 9, 11; [Format rules/script](../../methods/formatRules/script.md) | Draw the node tree before writing the script; write branch segments as "independent scenes": enter with a cost, leave with a consequence; write option copy in a separate draft |
+| S2–S3 | [Asset design](../../methods/assetDesign.md) 1–7; [Format rules/assets](../../methods/formatRules/assets.md) 6 | Branch variants are modified from the master; unchanged items go in the preserved list |
+| S4 | [Segmentation and assembly](../../methods/segmentationAndAssembly.md) 8–10; [Shot design](../../methods/shotDesign.md) 5, 6; [Prompt writing](../../methods/promptWriting.md) 2 | Branch shots copy the trunk shot's spatial map, lighting, and references first, then change that one variable; the first branch shot uses the same camera position or shot size as the trunk's last shot |
+| S5 | [Segmentation and assembly](../../methods/segmentationAndAssembly.md) 9; [Generation and rework](../../methods/generationAndRevision.md) | Order: trunk → the most expensive branch → the rest; verify the convergence point connects first |
+| S6 | [Sound](../../methods/sound.md) | A choice needs audible feedback (a beat of silence, a low frequency, a click); branch ending music can return to the main menu |
 
-本类目用不上：脚本与口播。界面不在生成里做，全部后期叠加。
+This category does not use: script and narration. The interface is not made in generation; composite everything in post.
 
-## 七、制作流程
+## 7. Production workflow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 定互动剧还是互动影游、单条路径、分支总时长、结局数；算制作量 | 规格 + 成本估算 |
-| S1 | 节点树：主干节点、选择点、分支、汇合点、结局，逐条编号；再写剧本 | 节点树 + 分支结构表 + 剧本 |
-| S2 | 按分支列复用表；先算哪条分支最贵 | 资产表（含分支引用） |
-| S3 | 主干人物与主干空间先做 | 已采用资产 |
-| S4 | 主干镜写全；分支镜只写"改哪一处 + 保留哪些项" | 分支编号的提示词（S01-A…） |
-| S5 | 主干 → 最贵分支 → 其余 | 已采用片段 + 拼接线表 |
-| S6 | 选择反馈音、分支音效、字幕 | 混音母版 + 分支音效表 |
-| S7 | 按第八节逐节点验收 | 成片 + 分支结构表 |
+| S0 | Decide interactive drama vs film-game, single path, total branch duration, ending count; calculate production volume | Specs + cost estimate |
+| S1 | Node tree: trunk nodes, choice points, branches, convergence points, endings, numbered; then write the script | Node tree + branch structure table + script |
+| S2 | Build a reuse table by branch; calculate which branch is the most expensive first | Asset table (with branch references) |
+| S3 | Make trunk characters and trunk spaces first | Adopted assets |
+| S4 | Write trunk shots fully; branch shots only "what changes + what is preserved" | Prompts numbered by branch (S01-A...) |
+| S5 | Trunk → most expensive branch → the rest | Adopted segments + splice table |
+| S6 | Choice feedback sounds, branch effects, subtitles | Mixed master + branch sound table |
+| S7 | Accept node by node per section 8 | Final cut + branch structure table |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 把"选择"删掉后故事不成立
-- [ ] 单条路径 ≥ 30 分钟，主干占比 ≥ 70%；分支总时长 ≥ 60 分钟
-- [ ] 结局 3–6 个，回答同一个问题；每个节点 10–30 秒
-- [ ] 每个选择节点前 3 秒能看到代价，选项 2–3 个且不剧透结果
-- [ ] 没有死路，没有假分支
-- [ ] 分支段与主干段同一张脸、同一件衣、同一间屋、同一光向
-- [ ] 每个节点能独立看懂
+- [ ] Remove the "choices" and the story no longer holds
+- [ ] Single path ≥ 30 minutes, trunk share ≥ 70%; total branch duration ≥ 60 minutes
+- [ ] 3–6 endings answering the same question; each node 10–30 seconds
+- [ ] The cost is visible in the 3 seconds before each choice node; 2–3 options with no spoilers
+- [ ] No dead ends, no fake branches
+- [ ] Branch and trunk segments share the same face, same clothing, same room, same light direction
+- [ ] Each node can be understood independently
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 观众选完没感觉 | 选择放在结尾，看不到后果 | 前移到中段，选完立刻播不同的下一段 |
-| 分支越做越像两个故事 | 分叉太早，共用段太少 | 把分叉往后挪 |
-| 选 A 选 B 看到同一段 | 假分支 | 至少改一样可见的东西 |
-| 补做的分支一眼看得出 | 光向和空间没抄主干 | 分支镜先抄主干镜的空间与光，再改变量 |
-| 成本失控 | 只算总时长没算分支独有段 | 按"主干 + 分支数 × 独有段"估，先做最便宜的结构 |
-| 三个结局只是换了句台词 | 结局没换代价 | 每个结局换一个"失去的东西"，用画面交代 |
-| 节点短到看不懂 | 按平均时长切节点 | 每个节点给 10–30 秒，先保证一句台词或一个动作讲完 |
-| 汇合点接不上 | 两条分支结束时人物位置、持物不同 | 汇合前写死同一个起态，两条分支都落到它 |
-| 选项文案剧透了结果 | 写成"报警后真相大白" | 选项只写动作："打 110" / "先翻监控" |
+| Viewers feel nothing after choosing | Choice placed at the end; consequences invisible | Move it to the middle; play a different next segment immediately after the choice |
+| Branches increasingly look like two stories | Fork too early, too few shared segments | Move the fork later |
+| Choosing A or B shows the same segment | Fake branch | Change at least one visible thing |
+| Added branches are obvious at a glance | Light direction and space not copied from the trunk | Copy the trunk shot's space and light first, then change the variable |
+| Cost out of control | Calculated total duration only, not branch-exclusive segments | Estimate "trunk + branch count × exclusive segments"; build the cheapest structure first |
+| The three endings only change one line | Endings do not change the cost | Each ending changes one "thing lost", shown through images |
+| Nodes too short to understand | Cut nodes by average duration | Give each node 10–30 seconds; first ensure one line or one action is complete |
+| Convergence does not connect | At the end of two branches, character positions and held objects differ | Hard-code the same starting state before convergence; both branches land on it |
+| Option copy spoils the result | Written as "the truth comes out after calling the police" | Options state only the action: "call 110" / "check the surveillance first" |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写。
+The example only demonstrates usage; it is not a template, and project content is written according to reality.
 
-- 需求："想做个互动剧，让观众帮女主决定要不要报警。"
-- 落值：互动剧（交互弱）；主干 30 分钟，3 个结局各 10 分钟独有段 → 物理总长 60 分钟，单条路径 40 分钟，主干占比 30 ÷ 40 = 75%。
-- 一句话：三个结局都回答同一个问题——"她最后还住不住在这里？"
+- Requirement: "想做个互动剧，让观众帮女主决定要不要报警。" ("Want to make an interactive drama where viewers help the heroine decide whether to call the police.")
+- Values: interactive drama (weak interaction); 30-minute trunk, 3 endings with 10 minutes of exclusive footage each → 60 minutes physical total, single path 40 minutes, trunk share 30 ÷ 40 = 75%.
+- One sentence: all three endings answer the same question — "does she still live here in the end?"
 
-节点树（节选）：
+Node tree (excerpt):
 
 ```text
 S01 主干 0:00–4:00  她下班回到合租屋，发现门锁被撬，自己的抽屉被翻过
@@ -142,4 +142,4 @@ N2  选择节点 8:30 ……（之后每 3–5 分钟一个节点）
 E1 / E2 / E3  结局各 10 分钟，都回答"她还住不住在这里"
 ```
 
-最容易错的一处：两条分支结束时她一个在家、一个在派出所，汇合点接不上。分叉前先定好汇合时的起态。
+The easiest mistake: at the end of the two branches she is at home in one and at the police station in the other, so the convergence does not connect. Define the starting state for convergence before forking.
