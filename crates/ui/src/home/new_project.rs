@@ -25,6 +25,7 @@ pub fn show_new_project_dialog(
 ) -> Entity<NewProjectDialog> {
     let dialog = cx.new(|cx| NewProjectDialog::new(initial_prompt, app_state, window, cx));
     let content = dialog.clone();
+    let ok_dialog = dialog.clone();
     let footer_dialog = dialog.clone();
     let footer = cx.new(move |cx| {
         let subscription = cx.observe(&footer_dialog, |_, _, cx| cx.notify());
@@ -34,6 +35,7 @@ pub fn show_new_project_dialog(
         }
     });
     window.open_dialog(cx, move |dialog_view, window, cx| {
+        let ok_dialog = ok_dialog.clone();
         dialog_style(dialog_view, dialog_width(px(440.0), window), cx)
             .p(px(20.0))
             .gap(px(14.0))
@@ -42,6 +44,14 @@ pub fn show_new_project_dialog(
                 TypographyRole::ModalTitle,
                 cx,
             ))
+            .on_ok(move |_, window, cx| {
+                ok_dialog.update(cx, |dialog, cx| {
+                    if dialog.can_submit() {
+                        dialog.submit(window, cx);
+                    }
+                });
+                false
+            })
             .child(content.clone())
             .footer(footer.clone())
     });
@@ -193,6 +203,26 @@ impl NewProjectDialog {
         .detach();
     }
 
+    fn can_submit(&self) -> bool {
+        let problem = self.status.as_ref().and_then(directory_problem);
+        self.status.is_some() && problem.is_none() && !self.submitting
+    }
+
+    fn submit_label(&self, cx: &App) -> SharedString {
+        let prompt_empty = self.prompt.read(cx).value().trim().is_empty();
+        let non_empty = self
+            .status
+            .as_ref()
+            .is_some_and(|status| !status.is_empty());
+        if non_empty && !prompt_empty {
+            t!("projects.new.remove_prompt_open").into_owned().into()
+        } else if non_empty {
+            t!("projects.new.open_existing").into_owned().into()
+        } else {
+            t!("projects.new.create").into_owned().into()
+        }
+    }
+
     fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.submitting {
             return;
@@ -270,6 +300,8 @@ impl Render for NewProjectDialog {
         let invalid_folder = folder_message.is_some();
         let path_focused = self.path.read(cx).focus_handle(cx).is_focused(window);
         let prompt_focused = self.prompt.read(cx).focus_handle(cx).is_focused(window);
+        let folder_min_width =
+            px((f32::from(dialog_width(px(440.0), window)) - 42.0).clamp(0.0, 180.0));
         v_flex()
             .id("new-project-dialog")
             .role(Role::Group)
@@ -294,7 +326,7 @@ impl Render for NewProjectDialog {
                                 Input::new(&self.path)
                                     .readonly(true)
                                     .flex_1()
-                                    .min_w(px(180.0)),
+                                    .min_w(folder_min_width),
                                 cx.global::<AppTheme>().style.default_size,
                                 true,
                                 path_focused,
@@ -357,19 +389,11 @@ impl Render for NewProjectFooter {
         let theme = cx.global::<AppTheme>();
         let (can_submit, submitting, submit_label) = {
             let dialog = self.dialog.read(cx);
-            let status = dialog.status;
-            let problem = status.as_ref().and_then(directory_problem);
-            let prompt_empty = dialog.prompt.read(cx).value().trim().is_empty();
-            let non_empty = status.as_ref().is_some_and(|status| !status.is_empty());
-            let can_submit = status.is_some() && problem.is_none() && !dialog.submitting;
-            let submit_label = if non_empty && !prompt_empty {
-                t!("projects.new.remove_prompt_open")
-            } else if non_empty {
-                t!("projects.new.open_existing")
-            } else {
-                t!("projects.new.create")
-            };
-            (can_submit, dialog.submitting, submit_label)
+            (
+                dialog.can_submit(),
+                dialog.submitting,
+                dialog.submit_label(cx),
+            )
         };
         let dialog = self.dialog.clone();
         dialog_footer(
