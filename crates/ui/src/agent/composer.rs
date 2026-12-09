@@ -1,4 +1,5 @@
 use gpui_kit::assets::IconName;
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
@@ -10,10 +11,10 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
 
-use theme::AppTheme;
+use theme::{AppTheme, TypographyRole};
 
 use crate::design::check_menu_item;
-use crate::design::{action_button, textarea_style};
+use crate::design::{action_button, textarea_style, wrap_text};
 
 pub const COMPOSER_MIN_ROWS: usize = 1;
 pub const COMPOSER_MAX_ROWS: usize = 8;
@@ -71,6 +72,7 @@ impl EventEmitter<ComposerEvent> for Composer {}
 
 pub struct Composer {
     input: Entity<TextareaState>,
+    min_rows: usize,
     running: bool,
     models: Vec<ComposerModel>,
     selected_model: Option<usize>,
@@ -96,6 +98,7 @@ impl Composer {
         });
         Self {
             input,
+            min_rows: COMPOSER_MIN_ROWS,
             running: false,
             models: Vec::new(),
             selected_model: None,
@@ -106,6 +109,41 @@ impl Composer {
 
     pub fn input(&self) -> &Entity<TextareaState> {
         &self.input
+    }
+
+    fn fit_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let input = self.input.read(cx);
+        let placeholder = if input.text().len() == 0 {
+            input.text_bounds().map(|bounds| {
+                wrap_text(
+                    &t!("agent.composer.placeholder"),
+                    TypographyRole::Control,
+                    cx.global::<AppTheme>().style.default_size,
+                    bounds.size.width,
+                    cx,
+                )
+            })
+        } else {
+            None
+        };
+        let min_rows = placeholder
+            .as_ref()
+            .map_or(COMPOSER_MIN_ROWS, |text| text.lines().count())
+            .clamp(COMPOSER_MIN_ROWS, COMPOSER_MAX_ROWS);
+        let placeholder =
+            placeholder.filter(|text| input.presentation().placeholder().as_str() != text);
+        let update_rows = min_rows != self.min_rows;
+        if update_rows || placeholder.is_some() {
+            self.input.update(cx, |input, cx| {
+                if let Some(placeholder) = placeholder {
+                    input.set_placeholder(placeholder, window, cx);
+                }
+                if update_rows {
+                    input.set_auto_grow(min_rows, COMPOSER_MAX_ROWS, cx);
+                }
+            });
+            self.min_rows = min_rows;
+        }
     }
 
     pub fn value(&self, cx: &App) -> SharedString {
@@ -426,6 +464,19 @@ impl Render for Composer {
                             .border_0()
                             .bg(colors.surface.sunken.alpha(0.)),
                     )
+                    .on_prepaint({
+                        let composer = cx.weak_entity();
+                        move |_, window, cx| {
+                            let composer = composer.clone();
+                            window.defer(cx, move |window, cx| {
+                                if let Some(composer) = composer.upgrade() {
+                                    composer.update(cx, |composer, cx| {
+                                        composer.fit_placeholder(window, cx);
+                                    });
+                                }
+                            });
+                        }
+                    })
                     .child(
                         h_flex()
                             .justify_end()
