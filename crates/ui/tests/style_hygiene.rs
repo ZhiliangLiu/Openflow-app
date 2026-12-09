@@ -121,6 +121,16 @@ const ALLOW: &[Exception] = &[
     },
     Exception {
         check: CHECK_DURATION_CONST,
+        path: "src/design/task_center.rs",
+        reason: "The ten-minute retention window for finished tasks is a product policy constant, not animation timing.",
+    },
+    Exception {
+        check: CHECK_DURATION_CONST,
+        path: "src/design/split.rs",
+        reason: "The split persistence debounce after a divider release is a named data-write constant, not animation timing.",
+    },
+    Exception {
+        check: CHECK_DURATION_CONST,
         path: "src/shell/command_palette.rs",
         reason: "The command palette file cache lifetime is a named data constant.",
     },

@@ -53,9 +53,36 @@ shell.action.cancel:
 shell.action.close:
   en: 'Close'
   zh-CN: '关闭'
+shell.dialog.discard_title:
+  en: 'Discard changes?'
+  zh-CN: '放弃更改？'
+shell.dialog.discard_description:
+  en: 'Your changes will be lost.'
+  zh-CN: '未保存的更改将丢失。'
+shell.dialog.discard_action:
+  en: 'Discard changes'
+  zh-CN: '放弃更改'
 shell.action.undo:
   en: 'Undo'
   zh-CN: '撤销'
+shell.action.start:
+  en: 'Start'
+  zh-CN: '开始'
+shell.action.running:
+  en: 'Running…'
+  zh-CN: '运行中…'
+shell.action.completed:
+  en: 'Done'
+  zh-CN: '已完成'
+shell.action.failed:
+  en: 'Failed'
+  zh-CN: '失败'
+shell.progress.stage_count:
+  en: '%{current} / %{total}'
+  zh-CN: '%{current} / %{total}'
+shell.progress.hold_percent:
+  en: '%{percent}%'
+  zh-CN: '%{percent}%'
 shell.degraded.title:
   en: 'Limited capabilities'
   zh-CN: '部分能力不可用'

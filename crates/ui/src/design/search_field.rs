@@ -1,1 +1,167 @@
+use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
+use gpui_kit::component::{Disableable, Icon, Sizable, Size};
+use gpui_kit::{
+    App, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _,
+    RenderOnce, Role, SharedString, Styled, Window, div,
+};
+use theme::AppTheme;
 
+use super::icons::{Concept, concept};
+use super::scaled;
+
+#[derive(IntoElement)]
+pub struct SearchField {
+    state: Entity<InputState>,
+    size: Option<Size>,
+    disabled: bool,
+    clearable: bool,
+}
+
+impl SearchField {
+    pub fn new(state: &Entity<InputState>) -> Self {
+        Self {
+            state: state.clone(),
+            size: None,
+            disabled: false,
+            clearable: true,
+        }
+    }
+
+    pub fn clearable(mut self, clearable: bool) -> Self {
+        self.clearable = clearable;
+        self
+    }
+
+    pub fn placeholder(
+        self,
+        placeholder: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self {
+        let placeholder = placeholder.into();
+        if self.state.read(cx).presentation().placeholder() != &placeholder {
+            self.state.update(cx, |input, cx| {
+                input.set_placeholder(placeholder, window, cx);
+            });
+        }
+        self
+    }
+}
+
+impl Sizable for SearchField {
+    fn with_size(mut self, size: impl Into<Size>) -> Self {
+        self.size = Some(size.into());
+        self
+    }
+}
+
+impl Disableable for SearchField {
+    fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+}
+
+impl RenderOnce for SearchField {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.global::<AppTheme>();
+        let size = self.size.unwrap_or(theme.style.default_size);
+        let metrics = theme.style.size_metrics(size);
+        let colors = &theme.colors;
+        let state = self.state.clone();
+        let key_state = state.clone();
+        let height = match size {
+            Size::Size(height) => height,
+            Size::XSmall | Size::Small | Size::Medium | Size::Large => {
+                scaled(metrics.input_height, cx)
+            }
+        };
+        let icon_size = scaled(metrics.icon, cx);
+        div()
+            .w_full()
+            .min_w_0()
+            .on_action(move |_: &Escape, window, cx| {
+                let input = key_state.read(cx);
+                if self.disabled
+                    || !input.is_editable()
+                    || !input.focus_handle(cx).is_focused(window)
+                {
+                    cx.propagate();
+                    return;
+                }
+                if input.value().is_empty() {
+                    window.blur(cx);
+                } else {
+                    key_state.update(cx, |input, cx| {
+                        input.clean(window, cx);
+                        cx.emit(InputEvent::Change);
+                    });
+                }
+                cx.stop_propagation();
+            })
+            .child(
+                Styled::h(Input::new(&state).with_size(size), height)
+                    .role(Role::SearchInput)
+                    .disabled(self.disabled)
+                    .cleanable(self.clearable)
+                    .prefix(
+                        Icon::new(concept(Concept::Search))
+                            .with_size(Size::Size(icon_size))
+                            .text_color(colors.text.muted),
+                    ),
+            )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate gpui_kit as gpui;
+
+    use gpui_kit::{AppContext as _, Context, Render, TestAppContext};
+
+    use super::*;
+
+    struct Search(Entity<InputState>);
+
+    impl Render for Search {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            SearchField::new(&self.0)
+        }
+    }
+
+    #[gpui_kit::test]
+    fn escape_clears_the_query_then_blurs(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                theme::ThemeRegistry::with_builtins()
+                    .resolve(&theme::ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let (view, window) = cx.add_window_view(|window, cx| {
+            Search(cx.new(|cx| InputState::new(window, cx).default_value("query")))
+        });
+        window.update(|window, cx| {
+            let state = view.read(cx).0.clone();
+            SearchField::new(&state).placeholder("Find projects", window, cx);
+            let input = state.read(cx);
+            assert_eq!(input.presentation().placeholder().as_ref(), "Find projects");
+            window.focus(&input.focus_handle(cx), cx);
+        });
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        window.simulate_keystrokes("escape");
+        window.update(|window, cx| {
+            let input = view.read(cx).0.read(cx);
+            assert!(input.value().is_empty());
+            assert!(input.focus_handle(cx).is_focused(window));
+        });
+        window.simulate_keystrokes("escape");
+        window.update(|window, cx| {
+            let input = view.read(cx).0.read(cx);
+            assert!(!input.focus_handle(cx).is_focused(window));
+        });
+    }
+}

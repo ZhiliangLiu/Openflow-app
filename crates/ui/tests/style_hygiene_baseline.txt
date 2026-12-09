@@ -40,8 +40,6 @@ src/design.rs cursor 1
 src/design.rs icon_concept 2
 src/design.rs shadow 1
 src/design.rs theme_read 4
-src/design/toast.rs icon_concept 1
-src/design/toast.rs theme_read 1
 src/document/panel.rs duration 1
 src/document/panel.rs theme_read 3
 src/document/panel.rs type_size 5
