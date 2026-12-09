@@ -441,13 +441,9 @@ fn open_conflict_dialog(
             let reload_panel = panel.clone();
             let copy_panel = panel.clone();
             let overwrite_panel = panel.clone();
-            let size = cx.global::<AppTheme>().style.default_size;
             alert_dialog_style(alert, dialog_width(px(456.), window), cx)
                 .centered()
-                .title(
-                    typography(div(), TypographyRole::ModalTitle, size, cx)
-                        .child(t!("doc.conflict.title", name = name.clone()).into_owned()),
-                )
+                .title(t!("doc.conflict.title", name = name.clone()).into_owned())
                 .description(t!("doc.conflict.body").into_owned())
                 .footer(
                     DialogFooter::new()

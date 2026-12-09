@@ -2,9 +2,7 @@ pub(crate) mod toast;
 
 use gpui_kit::base::{LogicalStyledExt as _, Switch};
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
-use gpui_kit::component::dialog::{
-    AlertDialog, Cancel, Confirm, Dialog, DialogFooter, DialogTitle,
-};
+use gpui_kit::component::dialog::{AlertDialog, Cancel, Confirm, Dialog, DialogFooter};
 use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::list::ListItem;
@@ -18,9 +16,8 @@ use gpui_kit::component::{
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
     Action, App, BoxShadow, Div, ElementId, FocusHandle, Font, IndentAdjustment,
-    InteractiveElement as _, IntoElement, LineFragment, ParentElement as _, Pixels, Rems, Role,
-    SharedString, Stateful, StatefulInteractiveElement as _, Styled, Window, div, font, point, px,
-    rems,
+    InteractiveElement as _, LineFragment, ParentElement as _, Pixels, Rems, Role, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled, Window, div, font, point, px, rems,
 };
 use theme::{AppTheme, Elevation, StyleTokens, TypographyRole};
 
@@ -365,25 +362,26 @@ pub fn dialog_style(dialog: Dialog, preferred_width: Pixels, cx: &App) -> Dialog
         .p(theme.style.space.panel_padding)
 }
 
-pub fn closable_title(title: impl IntoElement, cx: &App) -> Div {
-    h_flex()
-        .w_full()
-        .min_w_0()
-        .items_start()
-        .justify_between()
-        .gap_2()
-        .child(div().flex_1().min_w_0().child(title))
-        .child(
-            icon_button(
-                "dialog-close",
-                IconName::Close,
-                rust_i18n::t!("shell.action.close"),
-                true,
-                cx,
-            )
-            .flex_shrink_0()
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(Cancel), cx)),
-        )
+fn dialog_close_button(cx: &App) -> Button {
+    icon_button(
+        "dialog-close",
+        IconName::Close,
+        rust_i18n::t!("shell.action.close"),
+        true,
+        cx,
+    )
+    .on_click(|_, window, cx| window.dispatch_action(Box::new(Cancel), cx))
+}
+
+pub fn closable_dialog(dialog: Dialog) -> Dialog {
+    dialog.content(|content, _, cx| {
+        content
+            .absolute()
+            .top_0()
+            .left_0()
+            .w_full()
+            .child(h_flex().justify_end().child(dialog_close_button(cx)))
+    })
 }
 
 pub fn alert_dialog_style(dialog: AlertDialog, preferred_width: Pixels, cx: &App) -> AlertDialog {
@@ -396,10 +394,6 @@ pub fn dialog_width(preferred_width: Pixels, window: &Window) -> Pixels {
     let width = window.viewport_size().width;
     let margin = px(24.).min(width / 8.);
     preferred_width.min(width - margin * 2.)
-}
-
-pub fn dialog_title(title: DialogTitle, role: TypographyRole, cx: &App) -> DialogTitle {
-    typography(title, role, cx.global::<AppTheme>().style.default_size, cx)
 }
 
 pub fn dialog_footer(footer: DialogFooter, cx: &App) -> DialogFooter {
@@ -573,14 +567,20 @@ mod tests {
     extern crate gpui_kit as gpui;
 
     use super::{action_button, button_state, check_menu_item, menu_item};
-    use gpui_kit::component::{h_flex, menu::PopupMenu, v_flex};
+    use app::test_support::TestAppHarness;
+    use gpui_kit::component::{Root, WindowExt as _, h_flex, menu::PopupMenu, v_flex};
     use gpui_kit::{
-        App, Context, Entity, IntoElement, Modifiers, ParentElement as _, Render, Styled as _,
-        TestAppContext, Window, point, px,
+        App, AppContext as _, Context, Entity, IntoElement, Modifiers, ParentElement as _, Render,
+        Role, Styled as _, TestAppContext, Window, div, point, px,
     };
+    use rust_i18n::t;
     use std::cell::Cell;
     use std::rc::Rc;
     use theme::{ThemePreference, ThemeRegistry};
+
+    use crate::home::new_project::show_new_project_dialog;
+    use crate::state::AppState;
+    use crate::workspace::confirm_workspace_action;
 
     fn install_theme(cx: &mut App) {
         gpui_kit::init(cx);
@@ -727,5 +727,105 @@ mod tests {
         }
         window.simulate_click(point(px(14.), px(40.)), Modifiers::default());
         assert_eq!(clicks.get(), 1);
+    }
+
+    struct DialogHost;
+
+    impl Render for DialogHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full()
+        }
+    }
+
+    fn accessible_dialogs(window: &Window) -> Vec<(Role, Option<String>)> {
+        let mut dialogs: Vec<_> = gpui_kit::base::test_support::snapshots(window)
+            .into_iter()
+            .filter_map(|node| {
+                let role = node.role()?;
+                matches!(role, Role::Dialog | Role::AlertDialog)
+                    .then(|| (role, node.label().map(str::to_owned)))
+            })
+            .collect();
+        dialogs.sort_by_key(|(role, _)| format!("{role:?}"));
+        dialogs
+    }
+
+    #[gpui_kit::test]
+    fn styled_dialogs_are_named_by_their_localized_titles(cx: &mut TestAppContext) {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        let handle = harness.handle();
+        cx.update(|cx| {
+            install_theme(cx);
+            cx.set_reduce_motion(true);
+        });
+        let (_, window) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|_| DialogHost);
+            Root::new(view, window, cx)
+        });
+
+        window.update(|window, cx| {
+            let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
+            show_new_project_dialog(None, app_state, window, cx);
+            window.open_alert_dialog(cx, |alert, window, cx| {
+                confirm_workspace_action(
+                    alert,
+                    t!("file_tree.delete.title", name = "notes.md")
+                        .into_owned()
+                        .into(),
+                    t!("file_tree.delete.confirm").into_owned().into(),
+                    true,
+                    window,
+                    cx,
+                )
+            });
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+
+        let alert_titles = [
+            t!("file_tree.delete.title", name = "notes.md", locale = "en").into_owned(),
+            t!(
+                "file_tree.delete.title",
+                name = "notes.md",
+                locale = "zh-CN"
+            )
+            .into_owned(),
+        ];
+        let dialog_titles = [
+            t!("projects.new.title", locale = "en").into_owned(),
+            t!("projects.new.title", locale = "zh-CN").into_owned(),
+        ];
+        let dialogs = window.update(|window, _| accessible_dialogs(window));
+        let alert_label = dialogs
+            .iter()
+            .find(|(role, _)| *role == Role::AlertDialog)
+            .and_then(|(_, label)| label.clone());
+        let dialog_label = dialogs
+            .iter()
+            .find(|(role, _)| *role == Role::Dialog)
+            .and_then(|(_, label)| label.clone());
+        let alert_named = alert_label
+            .as_ref()
+            .is_some_and(|label| alert_titles.contains(label));
+        let dialog_named = dialog_label
+            .as_ref()
+            .is_some_and(|label| dialog_titles.contains(label));
+
+        assert!(
+            alert_named,
+            "{alert_label:?} is not a localized delete confirmation title"
+        );
+        assert!(
+            dialog_named,
+            "{dialog_label:?} is not a localized new project title"
+        );
+        runtime.block_on(harness.shutdown()).expect("test shutdown");
     }
 }

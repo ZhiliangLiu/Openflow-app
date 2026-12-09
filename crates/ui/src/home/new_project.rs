@@ -1,7 +1,7 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::dialog::{DialogFooter, DialogTitle};
+use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::{Icon, WindowExt};
@@ -10,9 +10,8 @@ use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
-use crate::design::closable_title;
 use crate::design::{
-    action_button, dialog_footer, dialog_style, dialog_title, dialog_width, input_style,
+    action_button, closable_dialog, dialog_footer, dialog_style, dialog_width, input_style,
     textarea_style, typography,
 };
 use crate::shell::root::{Navigate, Route};
@@ -37,27 +36,22 @@ pub fn show_new_project_dialog(
     });
     window.open_dialog(cx, move |dialog_view, window, cx| {
         let ok_dialog = ok_dialog.clone();
-        dialog_style(dialog_view, dialog_width(px(440.0), window), cx)
-            .p(px(20.0))
-            .gap(px(14.0))
-            .title(closable_title(
-                dialog_title(
-                    DialogTitle::new().child(t!("projects.new.title")),
-                    TypographyRole::ModalTitle,
-                    cx,
-                ),
-                cx,
-            ))
-            .on_ok(move |_, window, cx| {
-                ok_dialog.update(cx, |dialog, cx| {
-                    if dialog.can_submit() {
-                        dialog.submit(window, cx);
-                    }
-                });
-                false
-            })
-            .child(content.clone())
-            .footer(footer.clone())
+        closable_dialog(
+            dialog_style(dialog_view, dialog_width(px(440.0), window), cx)
+                .p(px(20.0))
+                .gap(px(14.0))
+                .title(t!("projects.new.title").into_owned())
+                .on_ok(move |_, window, cx| {
+                    ok_dialog.update(cx, |dialog, cx| {
+                        if dialog.can_submit() {
+                            dialog.submit(window, cx);
+                        }
+                    });
+                    false
+                })
+                .child(content.clone())
+                .footer(footer.clone()),
+        )
     });
     dialog
 }

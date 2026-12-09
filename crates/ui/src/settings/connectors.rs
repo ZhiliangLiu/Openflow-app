@@ -15,8 +15,8 @@ use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
 use crate::design::{
-    action_button, confirm_footer, dialog_footer, focusable_row, select_style, selection_switch,
-    settings_card, settings_field, settings_row, typography,
+    action_button, closable_dialog, confirm_footer, dialog_footer, focusable_row, select_style,
+    selection_switch, settings_card, settings_field, settings_row, typography,
 };
 use crate::settings::{
     SettingsChoice, caption, card_header, card_row, card_rows, choice_select, detail_row,
@@ -477,45 +477,46 @@ impl ConnectorsPage {
             let import_form = form.clone();
             let add_form = form.clone();
             styled_dialog(
-                dialog
-                    .title(t!("connectors.mcp.add_title").into_owned())
-                    .child(form.clone())
-                    .footer(dialog_footer(
-                        DialogFooter::new()
-                            .child(
-                                action_button("connector-import", true, cx)
-                                    .outline()
-                                    .label(t!("connectors.mcp.import"))
-                                    .on_click(move |_, window, cx| {
-                                        import_form.update(cx, |form, cx| {
-                                            form.import_json(window, cx);
-                                        });
-                                    }),
-                            )
-                            .child(div().flex_1())
-                            .child(
-                                action_button("connector-add-cancel", true, cx)
-                                    .outline()
-                                    .label(t!("shell.action.cancel"))
-                                    .on_click(|_, window, cx| window.close_dialog(cx)),
-                            )
-                            .child(
-                                action_button("connector-add-confirm", true, cx)
-                                    .primary()
-                                    .label(t!("connectors.mcp.add_confirm"))
-                                    .on_click(move |_, window, cx| {
-                                        add_form.update(cx, |form, cx| {
-                                            form.submit(window, cx);
-                                        });
-                                    }),
-                            ),
-                        cx,
-                    )),
+                closable_dialog(
+                    dialog
+                        .title(t!("connectors.mcp.add_title").into_owned())
+                        .child(form.clone())
+                        .footer(dialog_footer(
+                            DialogFooter::new()
+                                .child(
+                                    action_button("connector-import", true, cx)
+                                        .outline()
+                                        .label(t!("connectors.mcp.import"))
+                                        .on_click(move |_, window, cx| {
+                                            import_form.update(cx, |form, cx| {
+                                                form.import_json(window, cx);
+                                            });
+                                        }),
+                                )
+                                .child(div().flex_1())
+                                .child(
+                                    action_button("connector-add-cancel", true, cx)
+                                        .outline()
+                                        .label(t!("shell.action.cancel"))
+                                        .on_click(|_, window, cx| window.close_dialog(cx)),
+                                )
+                                .child(
+                                    action_button("connector-add-confirm", true, cx)
+                                        .primary()
+                                        .label(t!("connectors.mcp.add_confirm"))
+                                        .on_click(move |_, window, cx| {
+                                            add_form.update(cx, |form, cx| {
+                                                form.submit(window, cx);
+                                            });
+                                        }),
+                                ),
+                            cx,
+                        )),
+                ),
                 460.,
                 window,
                 cx,
             )
-            .close_button(true)
         });
     }
 

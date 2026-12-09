@@ -170,7 +170,7 @@ pub fn install_close_guard(window: &mut Window, app_state: WeakEntity<AppState>,
                     })
             };
             alert_dialog_style(alert, dialog_width(px(440.0), window), cx)
-                .title(t!("window.close.unsaved_title"))
+                .title(t!("window.close.unsaved_title").into_owned())
                 .description(t!("window.close.unsaved_body"))
                 .footer(
                     h_flex()

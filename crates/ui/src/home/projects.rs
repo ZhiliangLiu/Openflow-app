@@ -16,8 +16,8 @@ use theme::{AppTheme, TypographyRole};
 
 use crate::design::check_menu_item;
 use crate::design::{
-    action_button, clickable, dialog_footer, dialog_style, dialog_width, icon_button, input_style,
-    menu_item, typography,
+    action_button, clickable, closable_dialog, dialog_footer, dialog_style, dialog_width,
+    icon_button, input_style, menu_item, typography,
 };
 use crate::home::new_project::{pick_and_open_project, show_new_project_dialog};
 use crate::i18n::localize_count;
@@ -369,71 +369,76 @@ impl ProjectsView {
             let width = dialog_width(px(360.), window);
             let focused = input.read(cx).focus_handle(cx).is_focused(window);
             let invalid = *name_missing.read(cx);
-            dialog_style(dialog, width, cx)
-                .title(t!("projects.rename.title").into_owned())
-                .close_button(true)
-                .child(
-                    v_flex()
-                        .gap_1()
-                        .child(input_style(
-                            Input::new(&input),
-                            size,
-                            true,
-                            focused,
-                            invalid,
-                            cx,
-                        ))
-                        .when(invalid, |field| {
-                            field.child(
-                                typography(
-                                    Label::new(t!("projects.rename.empty")),
-                                    TypographyRole::Caption,
-                                    size,
-                                    cx,
+            closable_dialog(
+                dialog_style(dialog, width, cx)
+                    .title(t!("projects.rename.title").into_owned())
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(input_style(
+                                Input::new(&input),
+                                size,
+                                true,
+                                focused,
+                                invalid,
+                                cx,
+                            ))
+                            .when(invalid, |field| {
+                                field.child(
+                                    typography(
+                                        Label::new(t!("projects.rename.empty")),
+                                        TypographyRole::Caption,
+                                        size,
+                                        cx,
+                                    )
+                                    .text_color(cx.global::<AppTheme>().colors.status.danger),
                                 )
-                                .text_color(cx.global::<AppTheme>().colors.status.danger),
+                            }),
+                    )
+                    .footer(dialog_footer(
+                        DialogFooter::new()
+                            .child(
+                                action_button("rename-cancel", true, cx)
+                                    .outline()
+                                    .label(t!("projects.rename.cancel"))
+                                    .on_click(|_, window, cx| window.close_dialog(cx)),
                             )
-                        }),
-                )
-                .footer(dialog_footer(
-                    DialogFooter::new()
-                        .child(
-                            action_button("rename-cancel", true, cx)
-                                .outline()
-                                .label(t!("projects.rename.cancel"))
-                                .on_click(|_, window, cx| window.close_dialog(cx)),
-                        )
-                        .child(
-                            action_button("rename-save", true, cx)
-                                .primary()
-                                .label(t!("projects.rename.save"))
-                                .on_click(move |_, window, cx| {
-                                    let name = input.read(cx).value().trim().to_owned();
-                                    if name.is_empty() {
-                                        name_missing.update(cx, |missing, cx| {
-                                            *missing = true;
-                                            cx.notify();
-                                        });
-                                        window.refresh();
-                                        return;
-                                    }
-                                    let handle = handle.clone();
-                                    let directory = directory.clone();
-                                    cx.spawn(async move |cx| {
-                                        if let Err(error) =
-                                            handle.rename_project(&directory, &name).await
-                                        {
-                                            cx.update(|cx| {
-                                                ErrorCenter::report("projects.rename", error, cx)
+                            .child(
+                                action_button("rename-save", true, cx)
+                                    .primary()
+                                    .label(t!("projects.rename.save"))
+                                    .on_click(move |_, window, cx| {
+                                        let name = input.read(cx).value().trim().to_owned();
+                                        if name.is_empty() {
+                                            name_missing.update(cx, |missing, cx| {
+                                                *missing = true;
+                                                cx.notify();
                                             });
+                                            window.refresh();
+                                            return;
                                         }
-                                    })
-                                    .detach();
-                                    window.close_dialog(cx);
-                                }),
-                        ),
-                    cx,
-                ))
+                                        let handle = handle.clone();
+                                        let directory = directory.clone();
+                                        cx.spawn(async move |cx| {
+                                            if let Err(error) =
+                                                handle.rename_project(&directory, &name).await
+                                            {
+                                                cx.update(|cx| {
+                                                    ErrorCenter::report(
+                                                        "projects.rename",
+                                                        error,
+                                                        cx,
+                                                    )
+                                                });
+                                            }
+                                        })
+                                        .detach();
+                                        window.close_dialog(cx);
+                                    }),
+                            ),
+                        cx,
+                    )),
+            )
         });
     }
 

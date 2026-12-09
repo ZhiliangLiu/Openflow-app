@@ -124,7 +124,7 @@ Figma 没有本地文字样式，以下角色由可见文字层量得。AUTO 列
 | --- | --- | --- | --- | --- |
 | 页标题（A2、D4、D5 等） | PingFang SC | 26 / 36 AUTO | 600 | NEW: `TypographyRole::PageTitle` |
 | 编排用组件族标题 | PingFang SC | 22 / 31 AUTO | 600 | 参考图标注 |
-| 屏幕弹窗标题（A4、D9） | PingFang SC | 17 / 24 AUTO | 600 | NEW: `TypographyRole::ModalTitle` |
+| 屏幕弹窗标题（A4、D9） | PingFang SC | 16 / 20 AUTO | 600 | Kit `DialogTitle`：gpui-kit 只从纯文本 `.title()` 派生弹窗无障碍名称，因此标题必须以纯文本传入，字号与行高随 Kit |
 | 通用弹窗 / 设置组标题 | PingFang SC | 16 / 22 AUTO | 600 | `style.font.size_lg`；NEW: `TypographyRole::SectionTitle` |
 | 工作区标题栏 / AI 标题 | PingFang SC | 14 / 20 AUTO | 600 | `style.font.size_md`；NEW: `TypographyRole::PanelTitle` |
 | 控件 xs/sm/md/lg | PingFang SC | 12/17、14/20、14/20、16/22 AUTO | 400，按钮 / 活动标签 500 | `Size/*/{text,button_text}`；NEW: `TypographyRole::Control`、`Button` |
@@ -191,7 +191,7 @@ Figma 没有本地文字样式，以下角色由可见文字层量得。AUTO 列
 
 - **通用 Dialog**：组件示例外宽 392，1 px `border.default`、圆角 `radius.lg`（6/14）、`surface.raised` 和 Popover elevation。使用 `surface.scrim` 遮罩。Header 内距 12/16，左 16/22 半粗标题，右关闭按钮。正文 16，字段间隔 12，标签与输入相距 4。底部示例为 `surface.sunken`、上下 12／左右 16，操作右对齐且相距 8，取消在前、主操作在后。
 - **AlertDialog**：组件示例外宽 440，统一 padding 20、区块间距 12，标题 16/22、说明正文可换行。破坏性确认保留明确目标与危险按钮。屏幕实例 C3 宽 456，D9 宽 460，均为 20 内距、14 区块间距。
-- **新建项目 A4**：外宽 440，边框 1，内距 20，区域间距 14，17/24 标题。内宽 398 = 440 − 2×(20+1)。Folder 行 398，示例为 288 路径 + 8 间隔 + 102 Choose。标签和说明为 12/17，区内间距 6。初始指令输入宽 398、高 68；底部 1 px `border.subtle`，取消和创建右对齐，间距 8。A8 已有内容提示保持同套层级及可选操作。
+- **新建项目 A4**：外宽 440，边框 1，内距 20，区域间距 14，16/20 标题。内宽 398 = 440 − 2×(20+1)。Folder 行 398，示例为 288 路径 + 8 间隔 + 102 Choose。标签和说明为 12/17，区内间距 6。初始指令输入宽 398、高 68；底部 1 px `border.subtle`，取消和创建右对齐，间距 8。A8 已有内容提示保持同套层级及可选操作。
 - **实现规则**：优先宽度来自对应画板，实际外宽限制为 `min(优先宽度, 可用视口宽度 − 48px)`，视口极窄时按可用区缩减安全边距。内容和字段用 `w_full().min_w_0()` 放在已扣除 padding 的内层。输入行用可收缩的路径槽搭配保留自然宽度的按钮。长提示和标签正常换行，操作区不足时整组换行或堆叠。弹窗过高时滚动正文，标题及操作保留在视口内。焦点陷阱、关闭后焦点恢复、取消、报错和提交状态沿用 Kit。
 
 [组件样例](figma/familyDialogs.png) · [新建项目 Light](figma/screenA4NewProjectLight.png) · [新建项目 Dark](figma/screenA4NewProjectDark.png) · [已有文件夹](figma/screenA8ExistingFolderDark.png) · [文档冲突](figma/screenC3SaveConflictDark.png)

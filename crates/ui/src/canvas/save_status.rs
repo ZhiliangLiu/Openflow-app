@@ -10,10 +10,9 @@ use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
-use crate::design::closable_title;
 use crate::design::{
-    action_button, alert_dialog_style, dialog_footer, dialog_style, dialog_width, input_style,
-    typography,
+    action_button, alert_dialog_style, closable_dialog, dialog_footer, dialog_style, dialog_width,
+    input_style, typography,
 };
 use crate::state::{AppState, ErrorCenter};
 
@@ -127,7 +126,7 @@ pub fn open_canvas_overwrite_confirm(
         let state = state.clone();
         alert_dialog_style(alert, dialog_width(px(440.0), window), cx)
             .icon(Icon::new(IconName::TriangleAlert))
-            .title(t!("canvas.save.overwrite_title", name = file_name.clone()))
+            .title(t!("canvas.save.overwrite_title", name = file_name.clone()).into_owned())
             .description(t!("canvas.save.overwrite_body"))
             .footer(
                 h_flex()
@@ -173,7 +172,7 @@ fn confirm_reload(
         let state = state.clone();
         alert_dialog_style(alert, dialog_width(px(440.0), window), cx)
             .icon(Icon::new(IconName::TriangleAlert))
-            .title(t!("canvas.save.reload_title", name = file_name.clone()))
+            .title(t!("canvas.save.reload_title", name = file_name.clone()).into_owned())
             .description(t!("canvas.save.reload_body"))
             .footer(
                 h_flex()
@@ -237,66 +236,68 @@ fn open_save_copy_dialog(
         let size = theme.style.default_size;
         let width = dialog_width(px(392.0), window);
         let input_focused = input.read(cx).focus_handle(cx).is_focused(window);
-        dialog_style(dialog, width, cx)
-            .title(closable_title(t!("canvas.save.copy_title"), cx))
-            .child(
-                v_flex()
-                    .w_full()
-                    .min_w_0()
-                    .gap(theme.style.space.control_gap)
-                    .child(typography(
-                        Label::new(t!("canvas.save.copy_path")),
-                        TypographyRole::FieldLabel,
-                        size,
-                        cx,
-                    ))
-                    .child(input_style(
-                        Input::new(&input).w_full().min_w_0(),
-                        size,
-                        true,
-                        input_focused,
-                        false,
-                        cx,
-                    )),
-            )
-            .footer(dialog_footer(
-                DialogFooter::new()
-                    .child(
-                        action_button("canvas-save-copy-cancel", true, cx)
-                            .outline()
-                            .label(t!("shell.action.cancel"))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
-                    .child(
-                        action_button("canvas-save-copy-confirm", true, cx)
-                            .primary()
-                            .label(t!("doc.action.save"))
-                            .on_click(move |_, window, cx| {
-                                let path = input.read(cx).value().trim().to_owned();
-                                let parsed = app::WorkspacePath::parse(&path)
-                                    .ok()
-                                    .filter(|path| !path.as_str().is_empty());
-                                let Some(path) = parsed else {
-                                    ErrorCenter::report(
-                                        "canvas.save",
-                                        app::AppError::new(app::ErrorCode::from_static(
-                                            "app.invalid_path",
-                                        )),
+        closable_dialog(
+            dialog_style(dialog, width, cx)
+                .title(t!("canvas.save.copy_title").into_owned())
+                .child(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap(theme.style.space.control_gap)
+                        .child(typography(
+                            Label::new(t!("canvas.save.copy_path")),
+                            TypographyRole::FieldLabel,
+                            size,
+                            cx,
+                        ))
+                        .child(input_style(
+                            Input::new(&input).w_full().min_w_0(),
+                            size,
+                            true,
+                            input_focused,
+                            false,
+                            cx,
+                        )),
+                )
+                .footer(dialog_footer(
+                    DialogFooter::new()
+                        .child(
+                            action_button("canvas-save-copy-cancel", true, cx)
+                                .outline()
+                                .label(t!("shell.action.cancel"))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            action_button("canvas-save-copy-confirm", true, cx)
+                                .primary()
+                                .label(t!("doc.action.save"))
+                                .on_click(move |_, window, cx| {
+                                    let path = input.read(cx).value().trim().to_owned();
+                                    let parsed = app::WorkspacePath::parse(&path)
+                                        .ok()
+                                        .filter(|path| !path.as_str().is_empty());
+                                    let Some(path) = parsed else {
+                                        ErrorCenter::report(
+                                            "canvas.save",
+                                            app::AppError::new(app::ErrorCode::from_static(
+                                                "app.invalid_path",
+                                            )),
+                                            cx,
+                                        );
+                                        return;
+                                    };
+                                    window.close_all_dialogs(cx);
+                                    run_save(
+                                        state.clone(),
+                                        canvas,
+                                        app::SaveResolution::SaveCopy(path),
                                         cx,
                                     );
-                                    return;
-                                };
-                                window.close_all_dialogs(cx);
-                                run_save(
-                                    state.clone(),
-                                    canvas,
-                                    app::SaveResolution::SaveCopy(path),
-                                    cx,
-                                );
-                            }),
-                    ),
-                cx,
-            ))
+                                }),
+                        ),
+                    cx,
+                )),
+        )
     });
 }
 

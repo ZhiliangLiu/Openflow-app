@@ -7,7 +7,7 @@ use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::Icon;
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::dialog::{DialogClose, DialogFooter, DialogTitle};
+use gpui_kit::component::dialog::{DialogClose, DialogFooter};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
@@ -16,11 +16,10 @@ use gpui_kit::component::{Sizable, Size, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
-use theme::{AppTheme, Elevation, TypographyRole};
+use theme::{AppTheme, Elevation};
 
-use crate::design::closable_title;
 use crate::design::{
-    action_button, button_state, danger_menu_item, dialog_footer, dialog_style, dialog_title,
+    action_button, button_state, closable_dialog, danger_menu_item, dialog_footer, dialog_style,
     dialog_width, icon_button, input_style, list_row, menu_item, tab_style,
 };
 use crate::workspace::confirm_workspace_action;
@@ -455,47 +454,40 @@ impl LeftSidebarPanel {
             let panel = panel.clone();
             let source = source.clone();
             let size = control_size(builder_cx);
-            dialog_style(dialog, dialog_width(px(420.), window), builder_cx)
-                .title(closable_title(
-                    dialog_title(
-                        DialogTitle::new().child(title.clone()),
-                        TypographyRole::ModalTitle,
-                        builder_cx,
-                    ),
-                    builder_cx,
-                ))
-                .child(
-                    input_style(Input::new(&input), size, true, false, false, builder_cx)
-                        .bordered(true),
-                )
-                .footer(
-                    dialog_footer(DialogFooter::new(), builder_cx)
-                        .child(
-                            div()
-                                .flex_shrink_0()
-                                .child(DialogClose::new().trigger(|button| {
+            closable_dialog(
+                dialog_style(dialog, dialog_width(px(420.), window), builder_cx)
+                    .title(title.clone())
+                    .child(
+                        input_style(Input::new(&input), size, true, false, false, builder_cx)
+                            .bordered(true),
+                    )
+                    .footer(
+                        dialog_footer(DialogFooter::new(), builder_cx)
+                            .child(div().flex_shrink_0().child(DialogClose::new().trigger(
+                                |button| {
                                     button_state(button, true, false, builder_cx)
                                         .outline()
                                         .with_size(size)
                                         .label(t!("shell.action.cancel"))
-                                })),
-                        )
-                        .child(
-                            action_button("file-tree-rename-save", true, builder_cx)
-                                .primary()
-                                .label(t!("doc.action.save"))
-                                .on_click(move |_, window, cx| {
-                                    let name = input.read(cx).value().trim().to_owned();
-                                    if name.is_empty() {
-                                        return;
-                                    }
-                                    panel.update(cx, |this, cx| {
-                                        this.rename_entry(&source, &name, cx);
-                                    });
-                                    window.close_dialog(cx);
-                                }),
-                        ),
-                )
+                                },
+                            )))
+                            .child(
+                                action_button("file-tree-rename-save", true, builder_cx)
+                                    .primary()
+                                    .label(t!("doc.action.save"))
+                                    .on_click(move |_, window, cx| {
+                                        let name = input.read(cx).value().trim().to_owned();
+                                        if name.is_empty() {
+                                            return;
+                                        }
+                                        panel.update(cx, |this, cx| {
+                                            this.rename_entry(&source, &name, cx);
+                                        });
+                                        window.close_dialog(cx);
+                                    }),
+                            ),
+                    ),
+            )
         });
     }
 
