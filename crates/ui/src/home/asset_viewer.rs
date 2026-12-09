@@ -20,6 +20,8 @@ use crate::state::ErrorCenter;
 
 const VIEWER_WIDTH_FILL: f32 = 0.5;
 const VIEWER_HEIGHT_FILL: f32 = 0.55;
+const VIEWER_PADDING: f32 = 20.0;
+const TITLE_OVERLAY_RESERVE: f32 = 144.0;
 const ZOOM_STEP: f32 = 1.25;
 const MIN_ZOOM: f32 = 0.25;
 const MAX_ZOOM: f32 = 8.0;
@@ -47,6 +49,11 @@ fn asset_name(path: &app::AssetPath) -> SharedString {
         .unwrap_or(path.as_str())
         .to_owned()
         .into()
+}
+
+fn normal_text_flow<E: Styled>(mut element: E) -> E {
+    element.text_style().line_clamp = Some(usize::MAX);
+    element.whitespace_normal()
 }
 
 fn reveal_asset(handle: app::AppHandle, path: std::path::PathBuf, cx: &mut App) {
@@ -470,34 +477,47 @@ pub fn open_image_viewer(
             dialog_width(px(preferred_width), window),
             cx,
         )
-        .p(px(20.0))
+        .p(px(VIEWER_PADDING))
+        .pr(px(VIEWER_PADDING + TITLE_OVERLAY_RESERVE))
         .gap_2()
+        .whitespace_nowrap()
+        .text_ellipsis()
         .title(filename)
         .content(move |content, _, cx| {
-            content.absolute().top_0().left_0().w_full().child(
-                h_flex()
-                    .items_center()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        typography(
-                            Label::new(position.clone()),
-                            TypographyRole::Caption,
-                            size,
-                            cx,
+            content
+                .absolute()
+                .top_0()
+                .left_0()
+                .w_full()
+                .pr(px(VIEWER_PADDING))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            typography(
+                                Label::new(position.clone()),
+                                TypographyRole::Caption,
+                                size,
+                                cx,
+                            )
+                            .text_color(text_muted)
+                            .flex_shrink_0(),
                         )
-                        .text_color(text_muted)
-                        .flex_shrink_0(),
-                    )
-                    .child(
-                        action_button("asset-viewer-close", true, cx)
-                            .ghost()
-                            .label(close_label.clone())
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    ),
-            )
+                        .child(
+                            action_button("asset-viewer-close", true, cx)
+                                .ghost()
+                                .label(close_label.clone())
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        ),
+                )
         })
-        .child(viewer)
+        .child(
+            normal_text_flow(div())
+                .mr(-px(TITLE_OVERLAY_RESERVE))
+                .child(viewer),
+        )
     });
     window.on_next_frame(move |window, cx| focus.focus(window, cx));
 }
