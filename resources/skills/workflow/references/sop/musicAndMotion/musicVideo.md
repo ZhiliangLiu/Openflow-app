@@ -1,133 +1,133 @@
-# 歌曲MV
+# Music video
 
-一首完整的歌配一套画面。判据：**关掉画面只听歌，它还是完整的歌；关掉声音只看画面，它还是一支片子。** 只有一边成立，是配图或配乐。
+Pair a complete song with a set of images. Test: **with the picture off and only the song playing, it is still a complete song; with the sound off and only the picture, it is still a film.** If only one side holds up, it is an illustration or a soundtrack.
 
-## 一、适用 / 不适用
+## 1. Applicable / not applicable
 
-- 适用：3–5 分钟全曲 MV；表演线与叙事线并行，或只取一条；另出 30 秒副歌切片。
-- 不适用：30–90 秒踩点快剪 → `beatSyncedMontage.md`；歌词字幕与文字排版为主 → `lyricVideo.md`；舞台实录 → 走现场多机位剪辑。
-- **一句话判据：画面是不是跟着主歌、副歌、间奏的段落结构走？**
+- Applicable: 3–5 minute full-song music videos; a performance line and a narrative line in parallel, or only one of them; also deliver a 30-second chorus cut.
+- Not applicable: 30–90 second beat-synced fast cuts → `beatSyncedMontage.md`; primarily lyric subtitles and typography → `lyricVideo.md`; stage recordings → use live multi-camera editing.
+- **One-sentence test: does the picture follow the verse, chorus, and interlude structure of the song?**
 
-## 二、开工必问
+## 2. Must-ask before starting
 
-一次一个。
+One at a time.
 
-1. 歌手出不出镜？有没有必须保持的固定形象？——决定是否做歌手板。
-2. 讲一个故事，还是以表演和氛围为主？两条线比例多少？
-3. 有几个场景、几套造型？
-4. 全片贯穿的唯一视觉符号是什么？
+1. Does the singer appear on camera? Is there a fixed image that must be maintained?—this determines whether to make a singer board.
+2. Tell a story, or focus on performance and atmosphere? What is the ratio of the two lines?
+3. How many scenes and how many looks?
+4. What is the single visual symbol that runs through the whole film?
 
-答不上来落保守值：全曲长版 + 30 秒副歌切片、一个视觉符号；讲故事还是以表演为主，给两版让他挑，说明可推翻。
+If they cannot answer, settle on conservative values: full-song long version + 30-second chorus cut, one visual symbol; for story versus performance focus, give two versions to choose from, and explain that they can be overridden.
 
-## 三、规格
+## 3. Specifications
 
-| 项 | 长版（全曲） | 短版（副歌切片） |
+| Item | Long version (full song) | Short version (chorus cut) |
 |---|---|---|
-| 时长 | 跟随歌曲，通常 3–5 分钟 | 30 秒 |
-| 单镜时长 | 表演镜 8–15 秒，叙事镜 4–8 秒 | 4–8 秒 |
-| 口型镜 | 一句一镜，按歌词分句切 | 只取副歌最强一句 |
-| 歌词字幕 | 后期加，位置全片固定 | 同左 |
-| 条数 | 按所选模型单次上限切；切点落在乐句上 | 同左 |
+| Duration | Follows the song, usually 3–5 minutes | 30 seconds |
+| Single-shot duration | Performance shots 8–15 seconds, narrative shots 4–8 seconds | 4–8 seconds |
+| Lip-sync shots | One line per shot, cut by lyric phrase | Only the strongest chorus line |
+| Lyric subtitles | Added in post, fixed position throughout | Same as left |
+| Clip count | Split by the chosen model's per-request limit; cut points land on musical phrases | Same as left |
 
-## 四、结构
+## 4. Structure
 
-长版跟歌走，六段对六个歌段；240 秒基准，按歌曲实际长度同比换算：
+The long version follows the song, six sections matching six song sections; 240-second baseline, converted proportionally to the song's actual length:
 
-| 段落 | 时长 | 占比 | 这一段要完成什么 |
+| Section | Duration | Proportion | What this section must accomplish |
 |---|---|---|---|
-| 前奏 | 0–12 秒 | 0–5% | 建立世界，埋一个视觉符号（只给一个） |
-| 主歌一 | 12–60 秒 | 5–25% | 人物与处境，叙事开始推进 |
-| 副歌一 | 60–108 秒 | 25–45% | 情绪爆点，全片第一个记忆画面 |
-| 主歌二 / 间奏 | 108–156 秒 | 45–65% | 转折、留白或换场景；信息加一层 |
-| 副歌二 | 156–204 秒 | 65–85% | 比第一次更强：景别、光、动作、规模至少升一个 |
-| 尾奏 | 204–240 秒 | 85–100% | 回到开头的符号，收 |
+| Intro | 0–12 s | 0–5% | Establish the world and plant one visual symbol (only one) |
+| Verse 1 | 12–60 s | 5–25% | Character and situation; the narrative starts moving |
+| Chorus 1 | 60–108 s | 25–45% | Emotional peak; the film's first memorable image |
+| Verse 2 / interlude | 108–156 s | 45–65% | Turn, negative space, or scene change; add one layer of information |
+| Chorus 2 | 156–204 s | 65–85% | Stronger than the first: at least one level up in shot size, light, action, or scale |
+| Outro | 204–240 s | 85–100% | Return to the opening symbol and close |
 
-短版 30 秒四段：前奏 0–3（一个符号或一个字幕）、主歌 3–9（交代人和地方）、副歌 9–24（最强一句，重复两次，画面升级一次）、尾奏 24–30 秒（定格在符号上，不淡出）。
+30-second short version, four sections: intro 0–3 (one symbol or one subtitle), verse 3–9 (establish the person and place), chorus 9–24 (the strongest line, repeated twice, with the image escalating once), outro 24–30 seconds (freeze on the symbol, no fade out).
 
-三条硬约束：副歌至少一次画面升级；同一个符号出现至少两次（一次是装饰，两次才是结构）；表演线与叙事线的比例先定死，写进分镜表第一行。
+Three hard constraints: the chorus escalates the image at least once; the same symbol appears at least twice (once is decoration, twice is structure); the ratio of performance line to narrative line is fixed in advance and written in the first row of the storyboard table.
 
-## 五、资产清单
+## 5. Asset list
 
-| 资产 | 要不要 | 做板 | 合格标准 |
+| Asset | Needed? | Board? | Acceptance standard |
 |---|---|---|---|
-| 歌手 | 出镜就要 | 是 | 一套服装一块板；妆容单独写一句 |
-| 场景 | 必须 | 是 | 3–5 处，与情绪段落对应，不按"好看"堆 |
-| 符号道具 | 必须 | 是 | 唯一一件，贯穿全片，跨场同形同色 |
-| 乐队 / 舞者 | 按需 | 是 | 同框的人一眼分得开 |
-| 歌词文本 | 必须 | 否 | 原文，不翻译、不改写、不改标点 |
+| Singer | Required if on camera | Yes | One board per outfit; write one separate line for makeup |
+| Scenes | Required | Yes | 3–5 locations matching emotional sections, not piled up for "looking good" |
+| Symbol prop | Required | Yes | Exactly one, running through the film, same shape and color across scenes |
+| Band / dancers | As needed | Yes | People in the same frame are distinguishable at a glance |
+| Lyric text | Required | No | Original text; do not translate, rewrite, or change punctuation |
 
-歌手脸一漂，整支片就散；符号每场长得不一样，结构就没了。歌词、歌名、字幕一律后期上，不进生成。
+If the singer's face drifts, the whole film falls apart; if the symbol looks different in every scene, the structure is gone. Lyrics, song title, and subtitles are always added in post and do not go into generation.
 
-## 六、方法论调用
+## 6. Methodology calls
 
-以下文件都在 `references/methods/`。
+The following files are all under `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How this category uses it |
 |---|---|---|
-| S1 | [故事与剧作](../../methods/storyDevelopment.md) 二、五（叙事线有冲突时） | 按歌曲段落切内容，不按剧情切；每段标时间码、情绪值、归表演线还是叙事线 |
-| S2–S3 | [资产设计](../../methods/assetDesign.md) 一至七 | 歌手板（一套服装一块）+ 符号板先做；换装按段落定服装表 |
-| S4 | [分段与装配](../../methods/segmentationAndAssembly.md) 二、七、九；[声音](../../methods/sound.md) 一、六；[表演与动作](../../methods/actingAndMovement.md) 六；[结构规则/minimax_h3](../../methods/formatRules/minimaxH3.md) 六 | 一镜一句词；口型镜单独成镜；镜头里只写这一镜要唱的那句，不把整首歌塞进提示词；没有人声的镜写"嘴唇全程闭合" |
-| S5 | [生成与返修](../../methods/generationAndRevision.md)；[声音](../../methods/sound.md) 一 | 模型唱不好：先录好歌轨，口型镜关掉生成音频，嘴型按歌轨写，后期铺轨 |
-| S6 | [声音](../../methods/sound.md) 六、九 | 严格按歌对位，宁可画面短一点不拖过乐句 |
+| S1 | [Story and screenwriting](../../methods/storyDevelopment.md) 2, 5 (when the narrative line has conflict) | Cut content by song section, not by plot; mark each section's timecode, emotional value, and whether it belongs to the performance or narrative line |
+| S2–S3 | [Asset design](../../methods/assetDesign.md) 1–7 | Make the singer board (one per outfit) + symbol board first; define the costume table by section for outfit changes |
+| S4 | [Segmentation and assembly](../../methods/segmentationAndAssembly.md) 2, 7, 9; [Sound](../../methods/sound.md) 1, 6; [Performance and action](../../methods/actingAndMovement.md) 6; [Structure rules/minimax_h3](../../methods/formatRules/minimaxH3.md) 6 | One line per shot; lip-sync shots are separate shots; write only the line to be sung in that shot into the prompt, not the whole song; for shots with no vocals write "lips closed throughout" |
+| S5 | [Generation and revision](../../methods/generationAndRevision.md); [Sound](../../methods/sound.md) 1 | If the model cannot sing well: record the song track first, turn off generated audio for lip-sync shots, write mouth shapes against the track, and lay the track in post |
+| S6 | [Sound](../../methods/sound.md) 6, 9 | Align strictly to the song; prefer a slightly shorter image over running past a musical phrase |
 
-用 Seedance 还是 MiniMax H3：口型镜多、要音画同步，优先 H3；长镜头、空间与光要求高，用 Seedance。一条片只用一套格式。
+Seedance or MiniMax H3: for many lip-sync shots and audio-visual sync, prefer H3; for long takes and high demands on space and light, use Seedance. Use only one format per film.
 
-本类目用不上：脚本与口播。
+Not used in this category: script and narration.
 
-## 七、制作流程
+## 7. Production flow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 定表演与叙事比例、时长与版本 | 规格表 |
-| S1 | 歌段表：时间码、情绪、表演 / 叙事归属、符号出现点 | 歌段表 |
-| S2 | 歌手造型、符号道具优先，场景其次 | 资产表 + 服装表 |
-| S3 | 歌手板 + 符号板 + 场景板 | 已采用资产 |
-| S4 | 一镜一句词的提示词；口型镜与叙事镜分开 | 分镜提示词 |
-| S5 | 表演线先做（口型要对），叙事线补齐；同一造型集中做完 | 已采用片段 |
-| S6 | 按歌对位、歌词字幕 | 成片 |
-| S7 | 长版 + 副歌切片 + 竖版验收 | 交付包 |
+| S0 | Set the performance/narrative ratio, duration, and versions | Specification table |
+| S1 | Song section table: timecode, emotion, performance/narrative assignment, symbol appearances | Song section table |
+| S2 | Singer looks and symbol props first, scenes second | Asset table + costume table |
+| S3 | Singer board + symbol board + scene boards | Adopted assets |
+| S4 | Prompts with one line per shot; separate lip-sync shots from narrative shots | Storyboard prompts |
+| S5 | Performance line first (lip-sync must match), then the narrative line; finish the same look in one batch | Adopted segments |
+| S6 | Align to the song, lyric subtitles | Final film |
+| S7 | Long version + chorus cut + vertical version acceptance | Delivery package |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 长版六个画面段与六个歌段对得上，每段第一个切点落在该歌段第一拍上
-- [ ] 短版 30 秒四段，副歌占 15 秒
-- [ ] 第二次副歌比第一次有明显升级
-- [ ] 视觉符号至少出现两次，首尾呼应
-- [ ] 有演唱的镜头口型对得上，没有人声的镜头嘴是闭的
-- [ ] 一套衣服只出现在一个段落
-- [ ] 歌词字幕一字未改，位置全片固定
+- [ ] The long version's six visual sections match the six song sections, and each section's first cut lands on that section's first beat
+- [ ] The 30-second short version has four sections, with the chorus taking 15 seconds
+- [ ] The second chorus is clearly escalated from the first
+- [ ] The visual symbol appears at least twice, echoing at the beginning and end
+- [ ] Shots with singing have matching lip-sync, and shots without vocals have closed mouths
+- [ ] One outfit appears in only one section
+- [ ] Lyric subtitles are unchanged word for word, in a fixed position throughout
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 画面和歌没关系，只是好看 | 没按歌段排 | 主歌给事，副歌给情绪，间奏给转折 |
-| 副歌没爆点 | 两次副歌一样 | 景别、光、动作规模至少升一个 |
-| 换装混乱 | 没有服装表 | 按段落定服装表 |
-| 口型对不上 | 一镜塞了多句 | 按歌词分句，一句一镜；唱歌镜先录轨 |
-| 竖版直接裁横版 | 没重新取景 | 竖版重新构图 |
-| 符号道具每场长得不一样 | 每场重新描述 | 符号做一张板，每条只引用，不重写外观 |
-| 生成的现场声和歌打架 | 成片没处理生成音频 | 成片以母带为主轨，生成的现场声只在间奏或留白处保留 |
+| The picture has nothing to do with the song, it just looks good | Not arranged by song section | Give events to verses, emotion to choruses, turns to interludes |
+| The chorus has no peak | The two choruses are the same | Escalate at least one of shot size, light, or action scale |
+| Outfit changes are chaotic | No costume table | Define a costume table by section |
+| Lip-sync does not match | Multiple lines packed into one shot | Split by lyric phrase, one line per shot; record the track before singing shots |
+| Vertical version is a direct crop of horizontal | Not reframed | Recompose for vertical |
+| The symbol prop looks different in every scene | Redescribed for every scene | Make one symbol board and only reference it in each shot; do not rewrite its appearance |
+| Generated location sound fights the song | Generated audio not handled in the final film | Use the master as the main track; keep generated location sound only in interludes or negative space |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写。
+The example only demonstrates usage; it is not a template, and project content is written according to the actual case.
 
-- 需求："我自己写了首歌《末班车》，自己唱的，想做个 MV，我不出镜。"
-- 落值：歌手不出镜，主角是一个原创角色；叙事七成、氛围三成；4 分钟全曲 + 30 秒副歌切片；视觉符号是"一张折过的车票"。
-- 一句话：关掉声音，看得出是一个人终于下了车；关掉画面，歌还是完整的。
+- Request: "I wrote a song called 《末班车》 ("Last Bus"), I sing it myself, and I want to make a music video. I won't appear on camera."
+- Settled values: the singer does not appear; the protagonist is an original character; 70% narrative, 30% atmosphere; 4-minute full song + 30-second chorus cut; the visual symbol is "a folded bus ticket".
+- One sentence: with the sound off, you can see that someone finally gets off the bus; with the picture off, the song is still complete.
 
-歌段表（S1 的产物）：
+Song section table (S1 output):
 
-| 歌段 | 时间 | 情绪 | 归属 | 画面 |
+| Song section | Time | Emotion | Assignment | Picture |
 |---|---|---|---|---|
-| 前奏 | 0–12 秒 | 冷 | 氛围 | 雨夜公交站，一张折过的车票卡在广告牌缝里（符号第一次） |
-| 主歌一 | 12–60 秒 | 压着 | 叙事 | 她每晚坐末班车，车票在手里折了又折 |
-| 副歌一 | 60–108 秒 | 爆 | 叙事 | 车停在她该下的那站，她没下 |
-| 主歌二 | 108–156 秒 | 转 | 叙事 | 终点站，司机熄火，车厢只剩她 |
-| 副歌二 | 156–204 秒 | 更爆 | 叙事 | 天亮，她走下车，同一个车站——景别从近景升到大全景，光从夜到日 |
-| 尾奏 | 204–240 秒 | 收 | 氛围 | 她把那张车票夹进书里（符号第二次） |
+| Intro | 0–12 s | Cold | Atmosphere | A rainy night bus stop; a folded bus ticket stuck in a gap in an advertising board (symbol first appearance) |
+| Verse 1 | 12–60 s | Pressed down | Narrative | She takes the last bus every night, folding the ticket over and over in her hand |
+| Chorus 1 | 60–108 s | Burst | Narrative | The bus stops at the stop where she should get off; she does not |
+| Verse 2 | 108–156 s | Turn | Narrative | The terminus; the driver turns off the engine; only she is left in the bus |
+| Chorus 2 | 156–204 s | More intense | Narrative | Dawn; she steps off the bus at the same station—shot size rises from medium close-up to extreme wide, light goes from night to day |
+| Outro | 204–240 s | Close | Atmosphere | She tucks the bus ticket into a book (symbol second appearance) |
 
-主角不唱，全片没有口型镜：每条提示词写"无台词，嘴唇全程闭合"；成片音轨用母带，歌词字幕后期上。
+The protagonist does not sing, and there are no lip-sync shots in the film: each prompt says "no dialogue, lips closed throughout"; the final soundtrack uses the master, and lyric subtitles are added in post.
 
-最容易错的一处：第二次副歌和第一次一样是车厢近景。副歌二至少升一样：景别、光、场景规模。
+The most common mistake: the second chorus is the same medium close-up inside the bus as the first. Chorus 2 must escalate at least one thing: shot size, light, or scene scale.

@@ -1,130 +1,130 @@
-# 动态海报包装
+# Animated poster packaging
 
-**把一张海报动起来**：3–5 秒，一个动作，一个循环点。它只有一帧的信息量，加一点点运动。判据：暂停任意一帧都像一张能直接发出去的海报；播完一遍，说得出主标题、时间、下一步。
+**Make a poster move**: 3–5 seconds, one action, one loop point. It carries the information of a single frame, plus a little motion. Test: pausing on any frame still looks like a poster ready to publish; after one playthrough, the viewer can state the main title, the time, and the next step.
 
-## 一、适用 / 不适用
+## 1. Applicable / not applicable
 
-- 适用：活动预告、新品上线、开票与开播提醒、朋友圈与开屏单条动图、信息流首帧动效、一张主视觉的多比例派生。
-- 不适用：长期品牌片头 → `titleSequence.md`；需要叙事 → `trailer.md`；素材踩点 → `beatSyncedMontage.md`。
-- **底线：没有一张立得住的主视觉，就别做动态**——动的只会是废话。
+- Applicable: event announcements, new product launches, ticket and broadcast reminders, single animated images for social feeds and splash screens, first-frame motion for information feeds, multi-ratio derivations of one key visual.
+- Not applicable: long-term brand intros → `titleSequence.md`; needs narrative → `trailer.md`; material beat sync → `beatSyncedMontage.md`.
+- **Bottom line: without a key visual that stands on its own, do not animate**—only the nonsense would move.
 
-## 二、开工必问
+## 2. Must-ask before starting
 
-一次一个。
+One at a time.
 
-1. **最终停在哪一帧？主视觉是哪一张？**——定格帧就是封面，先定它。
-2. 要哪几种比例（竖版、方版、横版）？——各自重排，不直接裁切。
-3. 文案定稿了吗？主标题、时间、地点、下一步四样齐吗？
-4. 要不要声音？——默认同时出无声版与有声版。
+1. **On which frame does it finally rest? Which image is the key visual?**—the freeze frame is the cover; define it first.
+2. Which ratios are needed (vertical, square, horizontal)?—recompose each one, do not simply crop.
+3. Is the copy final? Are all four items present: main title, time, place, next step?
+4. Is sound needed?—by default deliver both a silent and a sound version.
 
-"你看着办"就落：5 秒、竖版、一个动作、无声版与有声版各一条，说明可推翻。
+If they say "你看着办" ("you decide"), settle on: 5 seconds, vertical, one action, one silent and one sound version, and explain that it can be overridden.
 
-## 三、规格
+## 3. Specifications
 
-| 项 | 出发值 | 备注 |
+| Item | Starting value | Notes |
 |---|---|---|
-| 时长 | 3–5 秒（基准 5 秒） | 超过 10 秒注意力明显下降 |
-| 比例 | 竖、方、横三套，各自重排 | |
-| 安全区 | 关键信息避开上下各 15% | 避免边缘信息被压住 |
-| 声音 | 音效 ≤ 3 秒；循环无尾音；另出无声版 | |
-| 真实性 | 产品图用真实去背图（颜色、logo、参数与实物一致）；时间地点与文案一字不差 | |
+| Duration | 3–5 seconds (5 seconds baseline) | Attention drops noticeably past 10 seconds |
+| Ratios | Three sets: vertical, square, horizontal; each recomposed | |
+| Safe area | Keep key information away from the top and bottom 15% | Prevents edge information from being covered |
+| Sound | Sound effect ≤ 3 seconds; loop with no tail; deliver a silent version too | |
+| Authenticity | Use real cut-out product images (colors, logo, specifications match the real product); time and place match the copy exactly | |
 
-## 四、结构
+## 4. Structure
 
-5 秒基准：
+5-second baseline:
 
-| 段落 | 时长 | 占比 | 这一段要完成什么 |
+| Section | Duration | Proportion | What this section must accomplish |
 |---|---|---|---|
-| 触发 | 0–0.75 秒 | 0–15% | 一个动作或一次曝光，把视线拉住 |
-| 信息建立 | 0.75–3 秒 | 15–60% | 主视觉展开，标题与关键信息落位 |
-| 定格 | 3–4.25 秒 | 60–85% | 完全清晰的一帧，停住至少 0.5 秒 |
-| 循环收 | 4.25–5 秒 | 85–100% | 回到首帧状态，接得上循环，不闪 |
+| Trigger | 0–0.75 s | 0–15% | One action or one exposure that grabs the eye |
+| Information established | 0.75–3 s | 15–60% | The key visual unfolds; title and key information land |
+| Freeze | 3–4.25 s | 60–85% | A fully clear frame, held for at least 0.5 seconds |
+| Loop close | 4.25–5 s | 85–100% | Return to the first-frame state, connect to the loop without a flash |
 
-3 秒版同比例缩，定格仍不少于 0.5 秒。
+The 3-second version scales down at the same proportions, with the freeze still at least 0.5 seconds.
 
-四条硬约束：只做一个动作（缩放、位移、旋转同时上像模板）；动效从中心或主体起；循环点无跳帧；定格帧就是封面首帧——首帧是黑屏等于白做。
+Four hard constraints: only one action (zoom, displacement, and rotation all at once looks like a template); motion starts from the center or the subject; the loop point has no skipped frames; the freeze frame is the cover's first frame—a black first frame means the work is wasted.
 
-## 五、资产清单
+## 5. Asset list
 
-| 资产 | 要不要 | 说明 |
+| Asset | Needed? | Notes |
 |---|---|---|
-| 文案层级表 | 必须 | 主标题、副标题、时间、地点、下一步，五级以内 |
-| 字体 | 必须 | 一套字族 |
-| 色板 | 必须 | 主色、底色、强调色三个值 |
-| logo | 有就要 | 矢量 + 单色版 |
-| 产品图 | 电商要 | 真实去背图；颜色以实物为准 |
-| 安全区模板 | 必须 | 每种比例一张 |
-| 音效 | 可选 | 单独音频 |
+| Copy hierarchy table | Required | Main title, subtitle, time, place, next step; five levels or fewer |
+| Typeface | Required | One type family |
+| Palette | Required | Three values: primary, background, accent |
+| Logo | Required if one exists | Vector + monochrome version |
+| Product image | Required for e-commerce | Real cut-out image; colors follow the real product |
+| Safe-area template | Required | One per ratio |
+| Sound effect | Optional | Separate audio file |
 
-**标题、时间、价格、二维码一律后期上版**，不进生成。生成只做背景纹理与光效（纸纹、金属拉丝、光斑），一条一个元素，不生成"成品海报"。
+**Titles, times, prices, and QR codes are always added in post**, not generated. Generation only makes background textures and light effects (paper grain, brushed metal, light spots), one element per piece; do not generate a "finished poster".
 
-## 六、方法论调用
+## 6. Methodology calls
 
-以下文件都在 `references/methods/`。
+The following files are all under `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How this category uses it |
 |---|---|---|
-| S1 | [脚本与口播](../../methods/scriptsAndNarration.md) 一、三 | 写信息层级表 + 动作脚本：一个动作、一个定格、一个循环点 |
-| S2–S3 | [资产设计](../../methods/assetDesign.md) 一、四（道具板的文字规则） | 主视觉当资产：跨比例不改；先做定格帧，静帧单独成立才允许动 |
-| S4 | [光与色](../../methods/lightingAndColor.md) 四、五；[提示词写法](../../methods/promptWriting.md) 二 | 只给背景元素写提示词；光只做一层，别让高光吃掉字；各比例共用同一段背景描述 |
-| S5 | [画布与交付](../../methods/canvasAndDelivery.md) 三 | 先出竖版母版，再派生其他比例 |
-| S6 | [声音](../../methods/sound.md) 三 | 音效对帧 |
+| S1 | [Script and narration](../../methods/scriptsAndNarration.md) 1, 3 | Write the information hierarchy table + action script: one action, one freeze, one loop point |
+| S2–S3 | [Asset design](../../methods/assetDesign.md) 1, 4 (text rules for prop boards) | Treat the key visual as an asset: unchanged across ratios; make the freeze frame first, and allow motion only if the still stands on its own |
+| S4 | [Light and color](../../methods/lightingAndColor.md) 4, 5; [Prompt writing](../../methods/promptWriting.md) 2 | Write prompts only for background elements; use only one layer of light, and do not let highlights eat the text; all ratios share the same background description |
+| S5 | [Canvas and delivery](../../methods/canvasAndDelivery.md) 3 | Produce the vertical master first, then derive other ratios |
+| S6 | [Sound](../../methods/sound.md) 3 | Sync sound effects to frames |
 
-本类目用不上：故事与剧作、表演与动作、分段与装配。
+Not used in this category: story and screenwriting, performance and action, segmentation and assembly.
 
-## 七、制作流程
+## 7. Production flow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 拿到主视觉、定稿文案、比例清单 | 规格 |
-| S1 | 信息层级表 + 动作脚本 | 两张表 |
-| S2 | 字体、图库、产品图、logo、音效盘点 | 素材表 |
-| S3 | 定格帧 | 定格帧 |
-| S4 | 背景纹理与光效提示词 | 背景提示词 |
-| S5 | 背景生成 + 版式合成；竖版母版 → 其他比例 | 各比例成片 |
-| S6 | 音效、有声版与无声版 | 两版 |
-| S7 | 各比例验收；静帧封面 | 交付包 |
+| S0 | Obtain the key visual, final copy, and ratio list | Specifications |
+| S1 | Information hierarchy table + action script | Two tables |
+| S2 | Inventory typefaces, image library, product images, logo, sound effects | Material table |
+| S3 | Freeze frame | Freeze frame |
+| S4 | Background texture and light-effect prompts | Background prompts |
+| S5 | Background generation + layout compositing; vertical master → other ratios | Final films at each ratio |
+| S6 | Sound effects, sound version and silent version | Two versions |
+| S7 | Acceptance at each ratio; still-image cover | Delivery package |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 暂停任意一帧都像一张能发的海报
-- [ ] 3–5 秒内说完主标题、时间、下一步
-- [ ] 只做了一个动作
-- [ ] 循环首尾接得上，无跳帧、无闪白
-- [ ] 各比例重排未缩放；关键信息在安全区内
-- [ ] 产品图、价格、时间、地点与实物和定稿一致
+- [ ] Pausing on any frame still looks like a publishable poster
+- [ ] States the main title, time, and next step within 3–5 seconds
+- [ ] Only one action is used
+- [ ] The loop connects start and end, with no skipped frames or white flash
+- [ ] Each ratio is recomposed, not scaled; key information is inside the safe area
+- [ ] Product image, price, time, and place match the real product and the final copy
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 像 PPT 动画 | 元素多、动作多 | 删到一个动作，其余静态 |
-| 循环时闪一下 | 首尾状态不一致 | 首帧状态做尾帧，或加 2 帧过渡 |
-| 封面是黑屏 | 定格帧没放首帧 | 首帧就是定格帧 |
-| 字被界面盖住 | 没按安全区排 | 用模板重排 |
-| 文案过期 | 没锁文案版本 | 交付前对一遍最终文案 |
-| 静帧单独看不成立 | 先做动效后做版式 | 先把定格帧做成一张能发的海报，再加动作 |
-| 时间写成"本周六" | 文案没写具体日期 | 写具体日期与时间 |
+| Looks like a PowerPoint animation | Too many elements and actions | Cut to one action; keep the rest static |
+| Flashes during the loop | First and last states do not match | Use the first-frame state as the last frame, or add 2 transition frames |
+| The cover is black | The freeze frame is not the first frame | Make the first frame the freeze frame |
+| Text covered by the interface | Not laid out within the safe area | Recompose with the template |
+| Copy is out of date | Copy version not locked | Check against the final copy before delivery |
+| The still does not stand alone | Motion made before layout | First make the freeze frame a publishable poster, then add motion |
+| The time says "this Saturday" | The copy has no specific date | Write the specific date and time |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写。
+The example only demonstrates usage; it is not a template, and project content is written according to the actual case.
 
-- 需求："书店办读书会，要一张能动的海报发朋友圈。"
-- 落值：5 秒循环；竖版 + 方版；无声版与有声版（一声翻书声）；文案已定。
+- Request: "A bookstore is holding a reading event and wants an animated poster to post on social media."
+- Settled values: 5-second loop; vertical + square; silent and sound versions (one page-turn sound); copy final.
 
-信息层级表（S1 的产物）：
+Information hierarchy table (S1 output):
 
-| 级 | 内容 |
+| Level | Content |
 |---|---|
-| 主标题 | 夜读会 · 第 12 期 |
-| 副标题 | 一起读完一本短篇 |
-| 时间 | 12 月 14 日 19:30 |
-| 地点 | 某书店二楼 |
-| 下一步 | 扫码报名 |
+| Main title | Night Reading · Session 12 |
+| Subtitle | Finish one short story together |
+| Time | December 14, 19:30 |
+| Place | Second floor of a certain bookstore |
+| Next step | Scan the code to register |
 
-动作脚本：只有一个动作——画面中央一盏台灯从暗到亮。0–0.75 秒灯丝亮起；0.75–3 秒光铺开，标题与时间落位；3–4.25 秒定格；4.25–5 秒灯光回到首帧的亮度，接上循环。
+Action script: only one action—a desk lamp in the center of the frame goes from dark to bright. 0–0.75 seconds the filament lights up; 0.75–3 seconds the light spreads and the title and time land; 3–4.25 seconds freeze; 4.25–5 seconds the light returns to the first frame's brightness, connecting the loop.
 
-背景纸纹由生成完成，标题、时间、地点、二维码全部后期上版。
+The background paper texture is generated; the title, time, place, and QR code are all added in post.
 
-最容易错的一处：台灯亮的同时让文字也从四周飞进来。只做一个动作，文字跟着光出现就够了。
+The most common mistake: letting the text fly in from all sides while the lamp lights up. Do only one action; having the text appear with the light is enough.

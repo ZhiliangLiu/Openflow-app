@@ -1,136 +1,136 @@
-# 人物纪实
+# Personal documentary
 
-交付**一个真实的人，一件真实发生或正在发生的事**。靠采访、跟随实拍、旧素材撑起来，不靠旁白把人夸一遍。唯一的硬标准：片子里出现的每一件事，都能指到一个人、一个时间、一个地点；指不到，就是情景再现或传闻，必须标注或删掉。
+Deliver **one real person and one thing that really happened or is happening**. Build it on interviews, following the subject with a camera, and archival material; do not use narration to praise the person. The only hard standard: every event in the film can be traced to a person, a time, and a place; if it cannot, it is a reconstruction or a rumor, and must be labeled or removed.
 
-## 一、适用 / 不适用
+## 1. Applicable / not applicable
 
-- 适用：一个真实人物的处境、行动与代价；采访 + 跟随 + 旧素材能拍到、能核实的题材；3–5 分钟社媒版或 8–15 分钟完整版。
-- 不适用：虚构人物 → `shortDrama/`；企业形象片 → `promotionalVideos/companyPromo.md`；只记录物件变化 → `processDocumentary.md`；主体是两人对话 → `educationalVideos/interviewPodcast.md`。
-- **前提：那件事还能拍到吗？** 能拍到是纪实；拍不到就是口述史加情景再现。两种做法完全不同。
+- Applicable: a real person's situation, actions, and cost; subjects that interviews + following + archival material can capture and verify; a 3–5 minute social media version or an 8–15 minute full version.
+- Not applicable: fictional characters → `shortDrama/`; corporate image films → `promotionalVideos/companyPromo.md`; recording only changes to an object → `processDocumentary.md`; two people talking as the main subject → `educationalVideos/interviewPodcast.md`.
+- **Precondition: can that event still be filmed?** If it can, it is documentary; if not, it is oral history plus reconstruction. The two approaches are completely different.
 
-## 二、开工必问
+## 2. Must-ask before starting
 
-一次一个，每个给两个具体选项。
+One at a time, each with two concrete options.
 
-1. **这个人是谁，你为什么想拍他？** 不要"他很励志"，要一件具体的事。
-2. **他现在被什么卡着？** "拿不到、留不住、来不及，是哪一种？"——决定"处境"段拍什么。
-3. **那件事还能拍到吗，还是只能靠他说？手上有哪些旧东西（照片、视频、文件）？**——决定纪实还是口述史形态。
+1. **Who is this person, and why do you want to film them?** Do not accept "they are inspiring"; ask for one concrete event.
+2. **What are they stuck on right now?** "Can't get it, can't keep it, or ran out of time—which one?"—this determines what the "situation" section films.
+3. **Can that event still be filmed, or can it only come from them telling it? What old material do you have (photos, video, documents)?**—this determines documentary or oral-history form.
 
-"你看着办"就落：5 分钟短版、双机采访 + 跟随，说明可推翻。
+If they say "你看着办" ("you decide"), settle on: a 5-minute short version, two-camera interview + following, and explain that it can be overridden.
 
-## 三、规格
+## 3. Specifications
 
-| 项 | 出发值 | 备注 |
+| Item | Starting value | Notes |
 |---|---|---|
-| 社媒版 | 3–5 分钟 | 超出就砍回望与旧素材，不砍处境与代价 |
-| 完整版 | 8–15 分钟 | 超出按事件阶段拆上下集 |
-| 采访占比 | 出镜采访 ≤ 全片 1/3 | 超过说明画面没跟上，回 S2 补跟拍 |
-| 声音 | 同期声优先；旁白只补事实 | 旁白不评价、不替他总结 |
-| 字幕 | 原话全字幕；方言加注 | 不改写原意 |
-| 情景再现 | 只补拍不到的过去，每处标"情景再现" | 不生成证件、新闻画面、聊天记录；不摆拍关键事实 |
+| Social media version | 3–5 minutes | If it runs long, cut reflection and archival material, not the situation and cost |
+| Full version | 8–15 minutes | If it runs long, split into two parts by event stage |
+| Interview proportion | On-camera interview ≤ 1/3 of the film | More means the visuals are not keeping up; return to S2 to add follow footage |
+| Sound | Sync sound preferred; narration only supplies facts | Narration does not evaluate or summarize for them |
+| Subtitles | Full subtitles for their own words; add notes for dialect | Do not rewrite the meaning |
+| Reconstruction | Only re-shoot the past that cannot be filmed; label each "reconstruction" | Do not generate IDs, news footage, or chat logs; do not stage key facts |
 
-## 四、结构
+## 4. Structure
 
-5 分钟社媒版；完整版按同一比例放大，顺序不变：
+5-minute social media version; the full version scales up at the same proportions, in the same order:
 
-| 段落 | 时长 | 占比 | 这一段要完成什么 |
+| Section | Duration | Proportion | What this section must accomplish |
 |---|---|---|---|
-| 冷开场 | 0–24 秒 | 0–8% | 一个动作或一句原话；先看见他在做事，不介绍身份 |
-| 处境 | 24–75 秒 | 8–25% | 他被什么卡住：期限、钱、身体、关系；代价具体到能看见 |
-| 行动 | 75–165 秒 | 25–55% | 他去做了什么，怎么试，第一次失败在哪一步 |
-| 代价 | 165–240 秒 | 55–80% | 事情没按他想的走；他改了什么，或者没改 |
-| 回望 | 240–285 秒 | 80–95% | 他自己怎么理解这段；不替他总结 |
-| 落版 | 285–300 秒 | 95–100% | 一句他自己的话 + 事实交代：时间、地点、现在怎么样 |
+| Cold open | 0–24 s | 0–8% | One action or one line of their own words; see them doing something first, do not introduce who they are |
+| Situation | 24–75 s | 8–25% | What is blocking them: deadline, money, body, relationship; make the cost concrete enough to see |
+| Action | 75–165 s | 25–55% | What they go and do, how they try, where the first failure happens |
+| Cost | 165–240 s | 55–80% | Things do not go as they hoped; what they change, or do not change |
+| Reflection | 240–285 s | 80–95% | How they understand this period themselves; do not summarize for them |
+| End card | 285–300 s | 95–100% | One line in their own words + factual information: time, place, how things are now |
 
-两条编排规则：采访不承担叙事，只承担"他自己怎么说"——旁白能说清的事实不用采访，画面能看到的变化不用旁白；每段采访后面必须接一个他刚说过的事的画面，接不上就删这段采访。
+Two editing rules: interviews do not carry the narrative, only "how they themselves tell it"—facts narration can state clearly do not need an interview, and changes the visuals can show do not need narration; every interview segment must be followed by footage of the thing they just talked about, and if it cannot be matched, cut that interview.
 
-落版的时间、地点、现状必须与事实表逐字对得上。
+The time, place, and current status on the end card must match the fact table word for word.
 
-## 五、资产清单
+## 5. Asset list
 
-| 资产 | 要不要 | 必须做板 | 说明 |
+| Asset | Needed? | Board required? | Notes |
 |---|---|---|---|
-| 人物本人 | 必须 | **不做角色板** | 真人只走真实素材，不生成 |
-| 地点主视图 | 有情景再现才要 | 是 | 家、工作地、常去的路口；同地点跨场复用 |
-| 关键物件 | 有情景再现才要 | 是（道具板） | 与事件直接相关的物件 |
-| 旧素材 | 按需 | 否 | 逐件记来源与拍摄时间 |
-| 第三方 | 出镜就要 | 否 | 不愿出镜用背影、手部或声音 |
-| 事实表 | 必须 | — | 事件、时间、地点、数字、称谓、职务、出处，一条一行 |
+| The person themselves | Required | **No character board** | Real people use only real footage, never generation |
+| Location master view | Only if there is reconstruction | Yes | Home, workplace, a frequently visited intersection; reuse the same location across scenes |
+| Key objects | Only if there is reconstruction | Yes (prop board) | Objects directly related to the event |
+| Archival material | As needed | No | Record source and shooting time for each item |
+| Third parties | Required if on camera | No | If they do not want to appear, use back views, hands, or voice |
+| Fact table | Required | — | Event, time, place, number, title, position, source; one row per item |
 
-## 六、方法论调用
+## 6. Methodology calls
 
-以下文件都在 `references/methods/`。
+The following files are all under `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How this category uses it |
 |---|---|---|
-| S1 | [脚本与口播](../../methods/scriptsAndNarration.md) 一、二、四、五 | 不写剧本，写"事实表 + 拍摄清单 + 问题清单"；问题按"他做过什么"排，不按"他怎么看"排 |
-| S2–S3 | [资产设计](../../methods/assetDesign.md) 一、三（场景、道具）、四 | 只为情景再现做地点与关键物件板；人物不做板，做板就往"演"的方向滑 |
-| S4 | [镜头设计](../../methods/shotDesign.md) 一、五、七；[光与色](../../methods/lightingAndColor.md) 三；[提示词写法](../../methods/promptWriting.md) 一 | 情景再现只写空间、开场状态、视角、动作、光、声音；角色与表演写得越细越像摆拍；不写"要真实"这类不产生画面的话 |
-| S5 | [画布与交付](../../methods/canvasAndDelivery.md) 三 | 主体是实拍；生成只补拍不到的过去 |
-| S6 | [声音](../../methods/sound.md) 二、九 | 原声不配音；方言全字幕加注；环境底噪单独留一条 |
+| S1 | [Script and narration](../../methods/scriptsAndNarration.md) 1, 2, 4, 5 | Do not write a script; write a "fact table + shooting list + question list"; order questions by "what they have done", not by "how they see things" |
+| S2–S3 | [Asset design](../../methods/assetDesign.md) 1, 3 (scenes, props), 4 | Make location and key-object boards only for reconstruction; do not make a board for the person, or the work slides toward "acting" |
+| S4 | [Shot design](../../methods/shotDesign.md) 1, 5, 7; [Light and color](../../methods/lightingAndColor.md) 3; [Prompt writing](../../methods/promptWriting.md) 1 | Write only space, opening state, viewpoint, action, light, and sound for reconstruction; the more detailed the character and performance, the more staged it looks; do not write lines like "must be real" that produce no image |
+| S5 | [Canvas and delivery](../../methods/canvasAndDelivery.md) 3 | The main body is live action; generation only fills in the past that cannot be filmed |
+| S6 | [Sound](../../methods/sound.md) 2, 9 | Do not dub over original sound; full subtitles with notes for dialect; keep a separate ambience track |
 
-本类目用不上：故事与剧作的改编与漫剧部分、表演与动作。
+Not used in this category: adaptation and comic-drama parts of story and screenwriting, performance and action.
 
-## 七、制作流程
+## 7. Production flow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 定形态（纪实或口述史）与时长版本 | 规格 |
-| S1 | 事实表 + 拍摄清单 + 问题清单 | 三张表 |
-| S2 | 盘人、地点、旧素材、第三方 | 素材表 |
-| S3 | 只做情景再现需要的地点与物件板 | 已采用资产 |
-| S4 | 情景再现与空镜提示词，每镜标"此镜为情景再现" | 补镜清单 |
-| S5 | 双机采访 + 跟随 + 旧素材为主线，情景再现叠入 | 粗剪 |
-| S6 | 原声、字幕、底噪 | 混音版 |
-| S7 | 事实复核 | 成片（主版 + 竖版） |
+| S0 | Decide the form (documentary or oral history) and duration version | Specifications |
+| S1 | Fact table + shooting list + question list | Three tables |
+| S2 | Inventory people, locations, archival material, third parties | Media table |
+| S3 | Make only the location and object boards needed for reconstruction | Adopted assets |
+| S4 | Reconstruction and B-roll prompts, marking each shot "this shot is a reconstruction" | Pick-up shot list |
+| S5 | Two-camera interview + following + archival material as the main line, with reconstruction layered in | Rough cut |
+| S6 | Original sound, subtitles, ambience | Mixed version |
+| S7 | Fact verification | Final film (main version + vertical version) |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 冷开场段内看见具体的人在具体的地方做具体的事
-- [ ] 核心事件有时间、地点、代价；落版与事实表逐字对得上
-- [ ] 采访出镜 ≤ 全片 1/3，没有一段是"他夸自己"
-- [ ] 每处情景再现都有标注
-- [ ] 数字与称谓有出处；受访者核过关键事实
-- [ ] 方言字幕过了一遍母语者
+- [ ] Within the cold open, see a specific person doing a specific thing in a specific place
+- [ ] The core event has time, place, and cost; the end card matches the fact table word for word
+- [ ] On-camera interview ≤ 1/3 of the film, and no segment is "they praise themselves"
+- [ ] Every reconstruction is labeled
+- [ ] Numbers and titles have sources; the interviewee has checked key facts
+- [ ] Dialect subtitles have been reviewed by a native speaker
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 通篇旁白夸人 | 旁白在评价 | 删掉评价，只留他自己说的话和做的事 |
-| 采访太多，像口述史 | 画面没跟上 | 每段采访后接画面，接不上就删 |
-| 只拍成功，不拍代价 | 怕难看 | 补失败、犹豫、损失 |
-| 摆拍关键事实 | 来不及跟拍 | 改成跟随，或明确标"情景再现" |
-| 时间线乱 | 按好看排 | 按事实表时间重排 |
-| 情景再现里出现了人脸 | 想更有代入感 | 情景再现只拍物件、手、背影，不生成会被当成真人的脸 |
+| Narration praises the person throughout | Narration is evaluating | Delete the evaluation; keep only what they say and do |
+| Too many interviews; it feels like oral history | Visuals are not keeping up | Follow each interview with footage; cut the segment if it cannot be matched |
+| Only success is filmed, not the cost | Afraid it will look bad | Add failure, hesitation, and loss |
+| Key facts are staged | No time to follow | Switch to following, or clearly label "reconstruction" |
+| The timeline is messy | Ordered by what looks good | Reorder by the fact table's time |
+| Faces appear in reconstructions | Wanting more immersion | Reconstruction films only objects, hands, and back views; do not generate a face that could be mistaken for a real person |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写。
+The example only demonstrates usage; it is not a template, and project content is written according to the actual case.
 
-- 需求："菜市场门口修了 30 年鞋的老师傅，摊位要拆了，想给他拍个片。"
-- 落值：纪实形态（现在还能跟拍）；5 分钟社媒版；双机采访 + 跟随。
-- 一句话：每件事都能指到人、时间、地点——"2026 年 9 月贴出拆迁通知，他用最后一个月把手上的鞋修完"。
+- Request: "A master cobbler has repaired shoes at the entrance of the vegetable market for 30 years, and his stall is about to be demolished. I want to make a film about him."
+- Settled values: documentary form (it can still be followed now); 5-minute social media version; two-camera interview + following.
+- One sentence: every event can be traced to a person, a time, and a place—"In September 2026 the demolition notice was posted, and he used the last month to finish repairing the shoes he had on hand."
 
-事实表（S1 的产物，节选）：
+Fact table (S1 output, excerpt):
 
-| 事件 | 时间 | 地点 | 出处 |
+| Event | Time | Place | Source |
 |---|---|---|---|
-| 摊位拆迁通知贴出 | 2026 年 9 月 | × 菜市场东门 | 通知原件，实拍 |
-| 第一次摆摊 | 1996 年 | 同一位置 | 本人口述 + 一张旧照片（家属提供） |
-| 最后一双鞋 | 拆迁前一天 | 摊位 | 跟拍 |
+| Stall demolition notice posted | September 2026 | × vegetable market east gate | Original notice, filmed |
+| First day at the stall | 1996 | Same location | His own account + one old photo (provided by family) |
+| The last pair of shoes | Day before demolition | The stall | Follow footage |
 
-问题清单（按"他做过什么"排）：通知贴出来那天，你先做了什么？你去找过谁？最后一双鞋修给了谁？
+Question list (ordered by "what he has done"): On the day the notice went up, what did you do first? Who did you go to? Who was the last pair of shoes repaired for?
 
-| 时间 | 段落 | 放什么 |
+| Time | Section | What goes here |
 |---|---|---|
-| 0–24 秒 | 冷开场 | 他钉好最后一颗鞋钉，把鞋递给一个老顾客，不说话 |
-| 24–75 秒 | 处境 | 拆迁通知；他手边还有 40 双没修完的鞋 |
-| 75–165 秒 | 行动 | 他挨个打电话让顾客来取；去街道问能不能挪到别处 |
-| 165–240 秒 | 代价 | 新位置在地铁口，没人认识他；第一天只来了一个人 |
-| 240–285 秒 | 回望 | "修了 30 年，修的都是别人要走的路。" |
-| 285–300 秒 | 落版 | 他现在在地铁 B 口，每天早上 7 点出摊 |
+| 0–24 s | Cold open | He drives the last shoe nail, hands the shoes to an old customer, and says nothing |
+| 24–75 s | Situation | The demolition notice; he still has 40 pairs of shoes to repair |
+| 75–165 s | Action | He calls customers one by one to pick up their shoes; he goes to the street office to ask about relocating |
+| 165–240 s | Cost | The new location is by the subway entrance, where no one knows him; only one person comes on the first day |
+| 240–285 s | Reflection | "I've repaired shoes for 30 years, and all of them were for roads other people had to walk." |
+| 285–300 s | End card | He is now at subway exit B, setting up at 7 a.m. every day |
 
-1996 年第一次摆摊拍不到，做一条情景再现：清晨街角一张小板凳和一个木鞋箱，没有人，角落标"情景再现"。
+The first day at the stall in 1996 cannot be filmed, so make one reconstruction: a small stool and a wooden shoe box at a street corner in the early morning, no people, with "reconstruction" marked in the corner.
 
-最容易错的一处：旁白给他贴"匠人精神"的标签。删掉评价，只留他自己说的话和做的事。
+The most common mistake: narration labels him with the "artisan spirit". Delete the evaluation; keep only what he says and does.

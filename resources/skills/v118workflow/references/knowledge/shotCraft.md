@@ -1,150 +1,150 @@
-# 镜头设计、表演与审阅知识
+# Shot design, performance, and review knowledge
 
-用于导演规划、分镜表和同场连续性检查。导演阶段只应用“分场与表演依据”，其余方法在分镜阶段应用；本文件不授权提前创建制作节点或改写定稿剧情。参数、真实节点与生成能力仍按 [画布执行](../canvasOperations.md) 读取。
+Used for the director plan, storyboard table, and continuity checks within a scene. In the director stage, apply only "Scene breakdown and performance basis"; apply the remaining methods in the storyboard stage. This file does not authorize creating production nodes early or rewriting the final plot. Parameters, real nodes, and generation capabilities are still read per [canvas execution](../canvasOperations.md).
 
-阅读顺序：分场与表演依据 → 镜头语法 → 空间与连续性 → 台词与时长 → 审阅。涉及具体画风时，读取 [视觉风格](visualStyles.md) 中当前已确认风格，不把风格示例变成剧情事实。
+Reading order: scene breakdown and performance basis → shot grammar → space and continuity → dialogue and duration → review. When a specific art style is involved, read the currently confirmed style in [visual styles](visualStyles.md), and do not turn style examples into plot facts.
 
-## 分场与表演依据
+## Scene breakdown and performance basis
 
-一个场是同一时空中的连续戏。优先沿用正式剧本场标；没有场标时以地点变化、时间跳变、连续戏收束切场。逐场记录：
+A scene is continuous drama in the same time and space. Prefer the formal script's scene labels; when there are none, split scenes at location changes, time jumps, or the end of a continuous passage. Record scene by scene:
 
-- 台词条数和原文字数，包含对白、独白、OS、VO；没有台词记零。导演阶段只统计，不预定镜头数；分镜阶段重读原文计时，不把统计摘要当完整台词。
-- 情绪浓度 0～10、情绪基调及变化，如“试探→失望→决断”。强度是规划判断，不是演员必须夸张到某个分值。
-- 最需要被观众看见的情感瞬间、角色身份与道具状态、关键空间距离、具体环境声源和拍摄难点。
-- 仅对确需衔接的场间提出动作桥梁、空镜或淡入淡出。新增过场必须标为拟增补并等待确认，不为每两场机械增加空镜。
+- The number of dialogue lines and the original character count, including dialogue, monologue, OS, and VO; record zero when there is no dialogue. In the director stage, only count; do not predefine the shot count. In the storyboard stage, reread the original text for timing; do not treat a statistical summary as the complete dialogue.
+- Emotional intensity from 0 to 10, emotional tone and changes, such as "testing → disappointment → resolve". Intensity is a planning judgment, not a score the actor must exaggerate to.
+- The emotional moment the audience most needs to see, character identity and prop states, key spatial distances, specific ambient sound sources, and shooting difficulties.
+- Propose action bridges, B-roll, or fades only between scenes that genuinely need continuity. Newly added transitions must be marked as proposed additions and await confirmation; do not mechanically add a B-roll shot between every two scenes.
 
-把情绪转为可见表演时，先找剧本已有动作，再用幅度、速度、呼吸、视线和姿态解释它，不额外发明剧情动作。可用以下对应关系细化已确认表演：
+When turning emotion into visible performance, first find action already present in the script, then explain it through amplitude, speed, breathing, gaze, and posture; do not invent additional plot action. Use the following correspondences to refine confirmed performance:
 
-| 表演目标 | 可见依据 | 不应替代成 |
+| Performance goal | Visible basis | Should not be replaced with |
 |---|---|---|
-| 克制愤怒 | 下颌绷紧、握持渐紧、视线不移、出声前短停顿 | 无依据的摔物、怒吼 |
-| 悲伤但强忍 | 眨眼变慢、呼吸中断、嘴唇收紧、低头避开对视 | 每镜流泪或突然崩溃 |
-| 试探与迟疑 | 话前看向对方、手势停在半途、重心未完全前移 | 增加一轮新对白 |
-| 决意 | 视线稳定、动作收束、姿态明确、语尾落定 | 空写“坚毅、史诗感” |
-| 轻蔑 | 已确认冷笑、抬颏、短暂斜视及互动距离 | 把既有冷笑改成“即将扬嘴角” |
+| Suppressed anger | Tightened jaw, gradually tightening grip, unbroken gaze, a short pause before speaking | Object throwing or shouting without basis |
+| Sad but holding it in | Slower blinking, interrupted breathing, tightened lips, head lowered to avoid eye contact | Tears in every shot or sudden breakdown |
+| Testing and hesitation | Glancing at the other person before speaking, a gesture stopped halfway, weight not fully shifted forward | Adding another round of dialogue |
+| Resolve | Steady gaze, movements drawn inward, clear posture, settled sentence endings | Empty words such as "resolute, epic" |
+| Contempt | A confirmed sneer, raised chin, brief sidelong glance, and interaction distance | Turning an existing sneer into "about to curl the corner of the mouth" |
 
-听者反应服务于说话内容：眼神、呼吸或小幅姿态变化足够时，不增加动作争抢焦点。群演只用遮、瞥、垂、攥等微动作维持场内反应，不擅自加台词或升级成第二主角。已定稿的特殊表演优先，不以词库重塑人物性格。
+Listener reactions serve what is being said: when a look, breath, or small postural change is enough, do not add action that competes for focus. Background performers should maintain in-scene reaction only with micro-actions such as blocking, glancing, lowering the head, or clenching; do not add lines or promote them into a second lead. Confirmed special performance takes precedence; do not reshape a character's personality with a vocabulary list.
 
-## 镜头语法
+## Shot grammar
 
-先问“本镜给观众什么新信息”，再选景别、角度和运动。地点/时间切换、主体转移、重要动作节点或有意义的景别变化可以切镜；同画面的小动作、表情微变和连续对白不必逐项切碎。
+First ask "what new information does this shot give the audience", then choose shot size, angle, and movement. Cuts may occur at location/time changes, subject transfers, important action beats, or meaningful changes in shot size; small actions, subtle expression changes, and continuous dialogue within the same frame do not need to be cut into pieces item by item.
 
-定场通常用 1～2 镜完成：一个远景缓推同时交代环境与主体，或环境全貌后接主体全景。连续拍院门、墙面、窗棂却没有信息推进，可合为含前后空间的一个镜头。旧版“每 50～100 字约 1～2 镜”只能检查是否拆得异常，不能按字数机械生产镜头。
+Establishing a scene usually takes 1–2 shots: a wide shot slowly pushing in that introduces both environment and subject, or a full view of the environment followed by a full shot of the subject. Continuously shooting a courtyard gate, wall, and window lattice without advancing information can be combined into one shot that includes the space before and after. The legacy rule of "about 1–2 shots per 50–100 characters" can only be used to check whether the breakdown is abnormal; do not mechanically produce shots by character count.
 
-### 景别与信息用途
+### Shot sizes and information purpose
 
-| 景别 | 构图依据 | 适合承担的信息 | 可用英文表达 |
+| Shot size | Composition basis | Information it suits | Available English expression |
 |---|---|---|---|
-| 大远景 | 环境全貌，人物很小 | 定场、规模、孤独、人与环境的悬殊 | extreme wide shot / establishing shot |
-| 远景 | 人物及周边空间关系清楚 | 行进路径、人物间距离、空间引入 | wide shot |
-| 全景 | 完整全身入镜 | 登场、完整肢体动作、人物与道具关系 | full shot / full body |
-| 中景 | 按所需动作确定腰部或膝部以上 | 对话、上肢动作、双方关系 | medium shot；需要膝部构图时明确 knee shot |
-| 近景/半身 | 胸部或腰部以上，明确裁切位置 | 情绪变化、对白重点、手部与面部同框 | medium close-up / upper body / half body |
-| 特写 | 面部或关键物件局部 | 决定、细微反应、关键线索 | close-up / face focus |
-| 大特写 | 极小局部 | 决定性细节、极端情绪的短促强调 | extreme close-up / macro detail |
-| 过肩镜 | 前景肩背与另一人形成关系 | 对话、压迫感、视线归属 | over-the-shoulder shot |
+| Extreme wide shot | Full view of the environment, people very small | Establishing, scale, isolation, the disparity between people and environment | extreme wide shot / establishing shot |
+| Wide shot | People and surrounding spatial relations are clear | Travel path, distance between people, introducing space | wide shot |
+| Full shot | Complete full body in frame | Entrance, complete body action, relationship between people and props | full shot / full body |
+| Medium shot | Waist-up or knee-up according to the required action | Conversation, upper-body action, relationship between two people | medium shot; specify knee shot when a knee-up composition is needed |
+| Medium close-up / half body | Chest-up or waist-up with an explicit crop position | Emotional change, dialogue emphasis, hands and face in the same frame | medium close-up / upper body / half body |
+| Close-up | Face or a key object in part | Decision, subtle reaction, key clue | close-up / face focus |
+| Extreme close-up | A very small detail | Decisive detail, brief emphasis of extreme emotion | extreme close-up / macro detail |
+| Over-the-shoulder shot | Foreground shoulder/back forms a relationship with another person | Dialogue, pressure, gaze ownership | over-the-shoulder shot |
 
-旧表将中景统写“膝盖以上”，不同模型词库的裁切并不一致；以已确认的构图部位补充术语，不能只靠一个英文标签。大特写不作为常态；旧版全片 2～3 次是节制提醒，不是每集必须凑足的配额。
+The legacy table described every medium shot as "knee-up", but crop definitions differ across model vocabularies; add terminology based on the confirmed composition area, and do not rely on a single English label. Extreme close-ups are not the norm; the legacy "2–3 times per film" is a reminder for restraint, not a quota to meet in every episode.
 
-景别可以由远到近收紧，也可由近到远释放。连续三个同景别而无信息或关系变化需要检查；有意维持同构图的叙事理由可以保留。突然由全貌切关键细节可用于揭示，不为了“逐级递进”多造镜头。
+Shot size can tighten from far to near or release from near to far. Three consecutive shots at the same size without a change in information or relationship need checking; a narrative reason for intentionally maintaining the same composition may be kept. A sudden cut from a full view to a key detail can be used for revelation; do not create extra shots for the sake of "step-by-step progression".
 
-### 角度、视点与运镜
+### Angles, viewpoints, and camera movement
 
-角度说明摄像机相对主体的观察位置，运镜说明摄像机随时间怎样移动；俯拍、仰拍本身不是运动。
+Angle describes where the camera observes the subject from; camera movement describes how the camera moves over time. A high or low angle is not movement by itself.
 
-| 选择 | 叙事用途 | 写法必须明确 |
+| Choice | Narrative use | What the writing must specify |
 |---|---|---|
-| 平视 | 平等交流、客观观察 | 摄像机与人物眼线关系 |
-| 俯视/俯拍 | 空间关系、被压制或旁观 | 谁处于上方、看向哪个主体；不自动给角色弱者身份 |
-| 仰视/仰拍 | 体量、威压、仰望 | 观察对象与起始机位；不凭角度改变剧情权力关系 |
-| 过肩/反打 | 对话的观察者与被观察者 | 前景是谁、肩背在哪侧、远端人物的视线 |
-| POV | 角色所见 | 视点属于谁、看到的对象；不能与外部全知机位混写 |
-| 倾斜机位 | 已确认的不稳定感 | 倾斜用途；不能为装饰每镜倾斜 |
-| 推/拉 | 聚焦发现、情绪收紧 / 揭示全貌、关系释放 | 起幅、终点和速度，如“全景缓推至近景” |
-| 摇 | 搜索、视线转移、空间展示 | 固定机位向左/右或上/下转动及落点 |
-| 移/跟拍 | 跟随人物穿越空间 | 移动方向、跟谁、到哪里；不要与变焦混称 |
-| 升降/环绕 | 揭示空间层级、改变观察方位 | 起终机位、主体位置与是否跨轴 |
-| 固定 | 让表演或物件承担变化 | 写“固定”，不以模糊的“电影感”代替 |
+| Eye level | Equal exchange, objective observation | Relationship between the camera and the characters' eye line |
+| High angle / looking down | Spatial relationships, being suppressed or observing from outside | Who is above, which subject is being looked at; do not automatically assign a weak identity to the character |
+| Low angle / looking up | Scale, pressure, looking up | Observation object and starting camera position; do not change the plot's power relationship through angle alone |
+| Over-the-shoulder / reverse shot | Observer and observed in dialogue | Who is in the foreground, which side the shoulder is on, the far person's gaze |
+| POV | What the character sees | Whose viewpoint it is and what is seen; do not mix it with an external omniscient camera |
+| Tilted camera | Confirmed instability | Purpose of the tilt; do not tilt every shot as decoration |
+| Push in / pull out | Focusing on discovery, emotional tightening / revealing the whole, releasing a relationship | Start frame, endpoint, and speed, such as "wide shot slowly pushing in to medium close-up" |
+| Pan | Searching, gaze transfer, showing space | Fixed camera turning left/right or up/down and where it lands |
+| Move / tracking shot | Following a character through space | Movement direction, whom it follows, where it goes; do not confuse it with zooming |
+| Crane / orbit | Revealing spatial levels, changing observation direction | Start and end camera positions, subject position, and whether the axis is crossed |
+| Static | Let performance or objects carry the change | Write "static"; do not replace it with a vague "cinematic feel" |
 
-同镜只安排能够执行的运动。Seedance 2.0 旧模板要求一镜一主要运镜，转 [视频提示词](videoPromptCraft.md) 时适用该约束；其他模式也不把推、拉、摇、旋转无依据堆在一个短镜头。
+Arrange only movements that can be executed in the same shot. The legacy Seedance 2.0 template required one primary camera movement per shot; apply that constraint when converting to [video prompts](videoPromptCraft.md). Other modes also must not pile push, pull, pan, and rotation into one short shot without basis.
 
-一镜到底适合跟随人物穿过同一空间、连续动作或缓慢改变观察角度。写清起幅、路径、落幅及沿途出现的新信息。旧技法允许此类持续更新信息的长镜延至约 12 秒；这不是当前模型保证。只有已确认的连续镜头且模型支持时才采用，不为少建节点把原有多镜硬合并。
+A one-take shot suits following a character through the same space, continuous action, or slowly changing the observation angle. Write the start frame, path, end frame, and new information encountered along the way. The legacy technique allowed such long takes with continuously updating information to extend to about 12 seconds; this is not guaranteed by current models. Use it only with confirmed continuous shots and model support, and do not force multiple original shots into one just to create fewer nodes.
 
-## 空间与连续性
+## Space and continuity
 
-在每场第一次清楚交代空间后，建立简单基准：
+After the space is clearly established for the first time in each scene, build a simple baseline:
 
 ~~~text
-场次 / 已确认分镜版本
-角色A：左前，3/4 正面朝右，注视角色B；右手持信
-角色B：右后，3/4 正面朝左，注视角色A；桌在两人之间
-变化点：镜3，A 放下信并向桌右侧走两步；镜4沿用变化后的站位
+Scene / confirmed storyboard version
+Character A: front left, 3/4 front facing right, looking at Character B; letter in right hand
+Character B: back right, 3/4 front facing left, looking at Character A; table between them
+Change point: shot 3, A puts down the letter and takes two steps toward the right side of the table; shot 4 continues from the changed blocking
 ~~~
 
-位置使用左/中/右 × 前/中/后的九格表述：左前、中前、右前、左中、中中、右中、左后、中后、右后。前后主要指距镜头的深度；高低另写，不能把“跪地”自动等同于前景。基准和变化点写在本集文本节点或分镜说明中，不虚构节点数据字段。
+Describe positions using a left/center/right × front/middle/back nine-cell grid: front left, front center, front right, middle left, middle center, middle right, back left, back center, back right. Front and back mainly refer to depth from the camera; height is written separately, and "kneeling" must not automatically equal foreground. Write the baseline and change points in this episode's text node or storyboard note; do not invent node data fields.
 
-- 对话/对峙先确定互动轴线。普通反打保持画面左右与视线对应：左侧人物向右看，右侧人物向左看。不能因都想看到正脸而让两人都无理由面朝镜头。
-- 180° 连续性约束的是观众可理解的空间，不是禁止角色走位。走位、转头、摄影机跨越轴线需在确认分镜中看见建立过程；后续沿用新基准。
-- 朝向依次取已确认画面中的明确方向、互动对象与空间、既有基准。过肩前景通常是肩背，远端人物朝互动方；缺少影响意义的信息时先形成待确认方案，不凭情绪强行决定脸朝哪边。
-- 相邻镜核对角色位置、动作完成度、持物手、道具归属、眼线与服装状态。上一镜手臂抬至半空，下一镜不能没有过渡就回到身侧。
-- 不要求特写强塞全场人物，但场内人物的存在必须在相邻镜或同一片段有可理解的落点：背景、局部、过肩、反应镜或已建立的画外位置。声音能交代画外存在，不能冒充已经看见其形象。
-- 局部背影、手部、可辨识剪影也沿用对应资产版本。无依据的复制人物、同款分身、漏掉关键在场者要提出问题；剧情明确有双胞胎时不能套“禁止双胞胎”删角色。
-- 反射中的身份、服装、表情与动作应和实体处于同一时刻，不把反射当新增第二人。按镜面/水面朝向、实体姿态和相机位置判断可见部位及对应关系；水面可有符合材质与波动的畸变，不把旧文“实体朝右→所有倒影朝左”当普适物理规则，不能机械水平翻转。
+- For dialogue/confrontation, determine the interaction axis first. Ordinary reverse shots keep screen left/right and gaze correspondence: the person on the left looks right, and the person on the right looks left. Do not make both people face the camera for no reason just to show both faces.
+- 180° continuity constrains the space the audience can understand; it does not forbid character movement. Blocking, head turns, and the camera crossing the axis need a visible establishing process in the confirmed storyboard; later shots continue from the new baseline.
+- Orientation follows, in order, explicit directions in confirmed images, interaction partner and space, and the existing baseline. An over-the-shoulder foreground is usually the shoulder and back, and the far person faces the interaction partner; when information that affects meaning is missing, first form a plan pending confirmation, and do not force a decision about which way the face turns based on emotion.
+- Check adjacent shots for character position, action completion, which hand holds an object, prop ownership, eye line, and costume state. If an arm is raised halfway in the previous shot, it cannot return to the side in the next shot without a transition.
+- Do not force all characters in the scene into a close-up, but the presence of in-scene characters must have an understandable anchor in adjacent shots or the same segment: background, partial view, over-the-shoulder, reaction shot, or an established off-screen position. Sound can establish an off-screen presence, but it cannot pretend that the person's appearance has already been seen.
+- Local back views, hands, and recognizable silhouettes also follow the corresponding asset version. Unjustified duplicate characters, identical clones, or missing key present characters should be raised as issues; when the plot clearly has twins, do not apply a "no twins" rule to delete a character.
+- Identity, costume, expression, and action in a reflection should be at the same moment as the physical subject; do not treat the reflection as an additional second person. Judge visible parts and correspondence by mirror/water orientation, subject posture, and camera position; a water surface may distort according to material and ripples. Do not treat the legacy statement "subject faces right → all reflections face left" as a universal physical rule, and do not mechanically flip horizontally.
 
-片段边界可通过动作、情绪、视线、声源衔接。记录“前段实际/预计结束状态 → 本段开始状态”：动接承接动作进度，静接承接终态。旧分镜表建议跨段动接，旧面板却假设连贯动作不跨组；本技能以已确认分镜边界为准，不强行冻结动作或另造过场。尚未生成的状态注明“规划”，不能声称是已观看的末帧。
+Segment boundaries can connect through action, emotion, gaze, or sound source. Record "previous segment's actual/planned end state → this segment's start state": a movement match continues the action progress, and a static match continues the final state. The legacy storyboard table suggested movement matches across segments, while the legacy panel assumed continuous action did not cross groups; this skill follows confirmed storyboard boundaries and does not force-freeze action or create extra transitions. Mark states that have not been generated as "planned"; do not claim they are a viewed last frame.
 
-同场默认硬切；跨时空或情绪跨度大时再采用确认的空镜、声音桥梁、叠化或淡入淡出。旧通用表“跨场必加 2～3 秒空镜”让位于导演执行文档“必要才增加”的约定。换场允许重新建立位置基准，不跨不同地点强接一个物理动作。
+Use hard cuts by default within a scene; use confirmed B-roll, sound bridges, dissolves, or fades when crossing time/space or a large emotional gap. The legacy general table's "always add 2–3 seconds of B-roll between scenes" gives way to the director execution document's rule of "add only when necessary". A scene change may re-establish the position baseline; do not force one physical action to connect across different locations.
 
-## 台词与时长
+## Dialogue and duration
 
-台词原文、人物完整和已确认事件优先于时长启发式。对白、OS、VO、系统播报及必须传达的屏幕文字逐字保留并标来源。英文提示词也不翻译引号内原台词。纯屏幕文字要单独记其原文和呈现方式；旧版统一转 VO、逐行点亮并加滴答声是可提出的制作方案，未经确认不把无声短信变成额外旁白或增加音效。
+Original dialogue text, complete characters, and confirmed events take precedence over duration heuristics. Preserve dialogue, OS, VO, system announcements, and on-screen text that must be conveyed word for word and mark their source. English prompts also do not translate the original dialogue inside quotation marks. Record pure on-screen text separately with its original text and presentation method; the legacy practice of converting everything to VO, highlighting line by line, and adding ticking sounds is a production plan that may be proposed, but without confirmation do not turn a silent text message into extra narration or add sound effects.
 
-| 语气 | 规划语速 | 用法 |
+| Tone | Planned speech rate | Usage |
 |---|---|---|
-| 急促、争执 | 约 4 字/秒 | 旧执行层的快速粗估基准 |
-| 正常陈述、日常对白 | 约 3 字/秒 | 给自然发音和句尾留空间 |
-| 深情、悲伤、沉思 | 约 2 字/秒 | 给呼吸、停顿和反应时间 |
-| 低语、虚弱 | 约 2 字/秒或按实际更慢 | 不能靠压缩语速消除表演 |
+| Urgent, arguing | About 4 characters/second | The legacy execution layer's fast rough estimate |
+| Normal statement, everyday dialogue | About 3 characters/second | Leaves room for natural pronunciation and sentence endings |
+| Deep feeling, sadness, contemplation | About 2 characters/second | Gives time for breath, pauses, and reactions |
+| Whispering, weak | About 2 characters/second or slower in practice | Do not eliminate performance by compressing the speech rate |
 
-默认 SOP 采用旧执行层的 4 字/秒及审核层的停顿、首尾余量；上表 3/2 字/秒来自旧通用技法，是针对表演的选项。需要采用慢速方案时，沿用用户已有要求，或先说明对时长和片段数量的影响并确认。不能把通用技法自动覆盖执行层默认值，再宣称与旧 SOP 数量完全一致。
+The default SOP uses the legacy execution layer's 4 characters/second plus the review layer's pauses and head/tail margins; the 3/2 characters/second in the table above come from legacy general techniques and are performance-oriented options. When a slower plan is needed, follow the user's existing requirement, or first explain the impact on duration and segment count and obtain confirmation. Do not automatically let general techniques override execution-layer defaults and then claim the counts match the legacy SOP exactly.
 
-最小规划时长可按“台词字数÷已采用语速向上取整 + 需要的标点停顿（每处约 0.3～0.5 秒）+ 首尾安全余量合计约 1 秒”核算；采用情绪表演方案时再计必要转折余量（约 0.5 秒）。相同停顿不重复累计；实际语言、语速与用户表演要求优先。对白粗估不同于剧本阶段约 150 字/分钟的整集估时，也不等于已生成视频实际时长。
+The minimum planned duration can be calculated as "dialogue character count ÷ adopted speech rate, rounded up + required punctuation pauses (about 0.3–0.5 seconds each) + head and tail safety margin totaling about 1 second"; when using an emotional performance plan, add the necessary transition margin (about 0.5 seconds). Do not double-count the same pause; actual language, speech rate, and user performance requirements take precedence. A rough dialogue estimate differs from the script stage's whole-episode estimate of about 150 characters per minute, and it is not the actual duration of the generated video.
 
-例如 24 字对白按默认 4 字/秒基础约 6 秒，两处明显停顿合计约 0.8 秒，再留约 1 秒收放，规划约 8 秒；确认采用 3 字/秒时约为 10 秒。两种方案都不能只给基础念词时间并截词。若真实表演或模型能力不能满足已定时长，按语义重划片段并回到分镜确认。
+For example, 24 characters of dialogue at the default 4 characters/second is about 6 seconds; two obvious pauses total about 0.8 seconds, plus about 1 second of lead-in and tail-out, gives a planned duration of about 8 seconds. If 3 characters/second is confirmed, it is about 10 seconds. Neither plan may provide only the base reading time and cut words off. If the real performance or model capability cannot meet the fixed duration, re-split segments by meaning and return to storyboard confirmation.
 
-- 超过 20 字的连续台词/VO 优先在语义停顿处拆连续镜头，改变景别或切听者反应镜，声音仍归原说话者。台词可完整记在首行并明确后续镜的声音延续范围，不能让模型每镜重复念整句。
-- 不可割断的语义可保留一镜，用剧本已有的表情变化、肢体演进或合理运镜承载；不为“必须动”添加无依据动作，也不删字硬压时长。
-- 无新信息的静态镜头约 6 秒就应检查是否拖沓；这是旧版注意力启发式，不是所有无台词镜超过 6 秒都不可用。
-- 动作密度参考：2～3 秒约容纳 1 拍，4～6 秒约 2 拍，7 秒以上约 3 拍。一拍可是一项物理动作、一次主要运镜或一句短台词；复杂接触动作需要更多时间，不能机械同时塞满。
-- 首尾各约 0.5 秒避免关键台词刚起就被切断。总片段仍遵守本流程 15 秒与当前模型上限较小者，并核实离散可选时长；旧通用表的单镜 8 秒、长镜 12 秒仅用于发现拥挤或拖沓。
+- For continuous dialogue/VO longer than 20 characters, prefer splitting at semantic pauses into continuous shots, changing shot size or cutting to a listener reaction shot, while the sound still belongs to the original speaker. The dialogue may be recorded in full on the first line with the sound continuation range for later shots stated explicitly; do not make the model repeat the entire sentence in every shot.
+- A semantic unit that cannot be split may stay in one shot, carried by an expression change, physical progression already in the script, or reasonable camera movement; do not add unjustified action just to "keep it moving", and do not delete words to force the duration.
+- A static shot with no new information should be checked for dragging after about 6 seconds; this is a legacy attention heuristic, not a rule that every shot without dialogue over 6 seconds is unusable.
+- Action density reference: 2–3 seconds holds about 1 beat, 4–6 seconds about 2 beats, and 7 seconds or more about 3 beats. A beat can be one physical action, one primary camera movement, or one short line of dialogue; complex contact action needs more time, and multiple elements must not be mechanically packed in at once.
+- Leave about 0.5 seconds at the head and tail to avoid cutting off key dialogue just as it starts. The total segment still follows the smaller of this workflow's 15 seconds and the current model limit, and verify the discrete selectable durations; the legacy general table's 8-second single shot and 12-second long shot are only for spotting crowding or dragging.
 
-声音分环境声源与动作声源，例如“风穿窗缝、杯底触桌”。不要用“悲伤音乐、宏大氛围”代替具体声音。默认不增加配乐；剧本或用户明确要求的音乐保留为单独待执行要求，不能为了沿用旧禁词删除正式剧情或真实乐器演奏。
+Sound is divided into environmental sound sources and action sound sources, for example "wind through the window gap, the base of a cup touching the table". Do not replace specific sounds with "sad music, grand atmosphere". Do not add score by default; music explicitly required by the script or user remains a separate requirement to execute, and formal plot content or real instrument performance must not be deleted just to keep a legacy forbidden-word rule.
 
-## 审阅方法与本集落点
+## Review methods and this episode's placement
 
-每次回读画布中实际剧本、分镜、资产和已确认版本，按四条核心原则检查：
+Each time, read back the actual script, storyboard, assets, and confirmed versions in the canvas, and check against four core principles:
 
-| 核心原则 | 核验方法 | 需定位的问题 |
+| Core principle | Verification method | Issues to locate |
 |---|---|---|
-| R1 真实引用 | 将片段引用与资产画布真实节点、采用文件逐项对应 | 虚构 ID、引用顺序错位、可见关键角色/场景未绑定 |
-| R2 忠实剧本 | 逐条比对台词、事件及顺序 | 漏词、改词、漏场、新增事件、把建议写成定稿 |
-| R3 可见可听 | 对照画面动作、声源、表演细节 | 只有“很悲伤/烘托气氛”等不可执行描述 |
-| R4 状态正确 | 对照父资产、当前剧情状态和采用版本 | 应用衍生态却用基础态、把同一人的两态当两个人 |
+| R1 Real references | Match segment references item by item against real nodes in the asset canvas and adopted files | Invented IDs, misaligned reference order, visible key characters/scenes not bound |
+| R2 Faithful script | Compare dialogue, events, and order item by item | Missing words, changed words, missing scenes, added events, turning suggestions into final text |
+| R3 Visible and audible | Check picture action, sound sources, and performance details | Descriptions that cannot be executed, such as only "very sad/sets the mood" |
+| R4 Correct state | Check against parent assets, current plot state, and adopted versions | Using a base state where a derived state applies, treating two states of the same person as two people |
 
-再核对：场头人物、片段引用、每镜七列表结构；镜头和片段时长合计；语音容量；长台词连续声音；场内存在与动作进度；景别/角度是否服务信息；图像提示词是否遗漏关键元素；有没有新添与场景图冲突的光影、无依据配乐或外观。
+Then check: scene-head characters, segment references, the seven-column structure of each shot; total shot and segment durations; speech capacity; continuous sound for long dialogue; in-scene presence and action progress; whether shot size/angle serves the information; whether image prompts omit key elements; whether lighting, unjustified music, or appearance conflicts with the scene image.
 
-旧监督文档不审基础资产缺失与视轴，是旧流程权限与字段的限制。本技能已经包含基础资产和空间知识：缺失应登记为制作依赖并返回对应阶段，不能编造；已明确空间发生矛盾则照常指出。不能用检索到“光/影”单字就删改“目光”、固有名词、原台词或关键剧情光源。
+The legacy supervision document did not review missing base assets or the visual axis; that was a limitation of the legacy workflow's permissions and fields. This skill already includes base asset and spatial knowledge: gaps should be logged as production dependencies and returned to the corresponding stage, not invented; explicit spatial contradictions should be pointed out as usual. Do not delete or alter "gaze", proper nouns, original dialogue, or key plot light sources just because a search hits the single character for "light"/"shadow".
 
-问题报告写回本集画布，最少包含“严重程度、场/片段/镜号、实际原文或引用、影响、可选修订”。只列问题，同类轻微问题合并；检查无问题不等于用户已确认。
+Write issue reports back into the episode canvas, containing at minimum "severity, scene/segment/shot number, actual original text or reference, impact, optional revision". List issues only, merging similar minor issues; a check with no issues does not mean the user has confirmed.
 
-- 严重：忠实性破坏、真实引用错误、已确定的能力不兼容、明显无法执行的台词容量或动作关系。
-- 中等：表演、长台词切分、节奏或已确认空间关系影响理解，需要局部修正。
-- 轻微：有可用方案，但重复景别、措辞或局部格式可改善。
+- Severe: broken fidelity, incorrect real reference, incompatibility with established capabilities, or dialogue capacity/action relationships that clearly cannot be executed.
+- Medium: performance, long-dialogue splitting, rhythm, or confirmed spatial relationships affect understanding and need local correction.
+- Minor: a usable plan exists, but repeated shot sizes, wording, or local formatting can be improved.
 
-需要沿用旧 A/B/C/D 概览时，A 为无严重且至多 2 项中等，B 为无严重且至多 5 项中等，C 为 1～2 项严重，D 为至少 3 项严重；无严重但超过 5 项中等是旧表未覆盖情形，直接报告需处理范围，不硬凑等级。评分不代替问题证据或用户决定。
+When the legacy A/B/C/D overview must be retained: A means no severe issues and at most 2 medium issues; B means no severe issues and at most 5 medium issues; C means 1–2 severe issues; D means at least 3 severe issues. No severe issues but more than 5 medium issues is a case the legacy table did not cover; report the scope that needs handling directly and do not force a grade. A score does not replace issue evidence or the user's decision.
 
-导演阶段把情绪依据、空间锚点和拟过渡写进“导演规划”；分镜阶段把景别/角度、计时、连续性与问题结论写进“分镜表/审阅记录”。无需新增固定数量的知识节点，更新本集已有对应说明即可。
+In the director stage, write the emotional basis, spatial anchors, and proposed transitions into the "Director plan"; in the storyboard stage, write shot size/angle, timing, continuity, and issue conclusions into the "Storyboard table/Review record". There is no need to add a fixed number of knowledge nodes; update the existing corresponding notes for this episode.
 
-## 旧版依据与迁移
+## Legacy basis and migration
 
-依据 v1.1.8（cd3e7c4）：production_skills/storyboard_table_techniques.md、production_skills/storyboard_prompt_techniques.md、production_execution_director_plan.md、production_execution_storyboard_table.md、production_execution_storyboard_panel.md、production_agent_supervision.md。保留其可执行技法，采用后期“场→片段→镜”结构；一次读取、禁止复读、XML 输出和监督权限例外不迁移到当前画布流程。
+Based on v1.1.8 (cd3e7c4): production_skills/storyboard_table_techniques.md, production_skills/storyboard_prompt_techniques.md, production_execution_director_plan.md, production_execution_storyboard_table.md, production_execution_storyboard_panel.md, production_agent_supervision.md. Keep their executable techniques and adopt the later "scene → segment → shot" structure; the exceptions for one-time reading, no rereading, XML output, and supervision authority are not migrated to the current canvas workflow.

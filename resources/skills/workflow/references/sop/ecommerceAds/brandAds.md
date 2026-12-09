@@ -1,140 +1,140 @@
-# 品牌广告
+# Brand advertising
 
-卖的是一句能被复述的话和一个能被认出的画面。**不要求观众立刻买，要求他记住。** 判据：关掉声音、遮住产品，观众还能不能说出这是谁家的片子？能，记到位了；不能，只是拍得好看。
+What is being sold is one line that can be repeated and one image that can be recognized. **Do not ask the audience to buy immediately; ask them to remember.** Test: turn off the sound, cover the product, and can the audience still say whose film this is? If yes, it has been remembered; if not, it is merely well shot.
 
-## 一、适用 / 不适用
+## 1. Applicable / not applicable
 
-- 适用：品牌形象片、TVC 与投放版本（15 / 30 / 60 秒）、新品上市定调片、周年或年度主题片、需要统一视觉语言的系列广告。
-- 不适用：考核单次转化的投放素材 → `feedAds.md`；讲参数与用法 → `productVideo.md`；真人对镜头说服购买 → `salesPitch.md`；企业介绍与招商 → `promotionalVideos/companyPromo.md`。
-- **前提：品牌方有没有 VI**（logo 用法、标准色、指定字体、slogan 规范）。有就按 VI；没有就先定一套并让品牌方确认。VI 决定记忆点能不能累积。
+- Applicable: brand image films, TVCs and media versions (15 / 30 / 60 seconds), launch films that set the tone for a new product, anniversary or annual theme films, and campaign series that need a unified visual language.
+- Not applicable: media assets judged on a single conversion → `feedAds.md`; explaining specifications and usage → `productVideo.md`; a real person persuading the camera to buy → `salesPitch.md`; company introduction and investment promotion → `promotionalVideos/companyPromo.md`.
+- **Precondition: does the brand have a VI** (logo usage, standard colors, specified typefaces, slogan rules)? If yes, follow the VI; if not, define one first and have the brand approve it. The VI determines whether memory points can accumulate.
 
-## 二、开工必问
+## 2. Must-ask before starting
 
-一次一个，每个给两个具体选项。
+One at a time, each with two concrete options.
 
-1. **要让人记住哪一句话？** "'贵一点，用五年'，还是'每天都想开的那辆车'？"——一句，超过一句就是没有。
-2. **要让人记住哪一个画面？** "一个人、一个动作，还是一个场景？"——品牌片靠一个可被复述的画面活着。
-3. **做多长？** "15 秒短版、30 秒标准版，还是 60 秒长版？"——一稿多长是最常见的失败。
-4. **有没有必须出现的元素？** "logo、slogan、产品、地址、二维码——哪些是硬性？"——决定定版留几秒。
-5. **和上一支片子什么关系？** "同一系列的下一支，还是全新开始？"——系列片必须沿用同一段画风文字。
+1. **Which one line should people remember?** "'A little more expensive, lasts five years', or 'the car you want to drive every day'?"—one line; more than one means none.
+2. **Which one image should people remember?** "A person, an action, or a scene?"—a brand film lives on one repeatable image.
+3. **How long?** "15-second short version, 30-second standard version, or 60-second long version?"—one cut at several lengths is the most common failure.
+4. **Are there mandatory elements?** "Logo, slogan, product, address, QR code—which are hard requirements?"—this determines how many seconds the end card needs.
+5. **How does it relate to the previous film?** "The next film in the same campaign, or a completely new start?"—campaign films must reuse the same art style text.
 
-"你看着办"就落：30 秒主片 + 15 秒短版、一句话记忆点、一个画面母题、结尾 3 秒定版，说明可推翻。
+If they say "你看着办" ("you decide"), settle on: 30-second main film + 15-second short version, one-line memory point, one visual motif, 3-second end card, and explain that it can be overridden.
 
-## 三、规格
+## 3. Specifications
 
-| 项 | 出发值 | 备注 |
+| Item | Starting value | Notes |
 |---|---|---|
-| 主片时长 | 30 秒 / 60 秒 | 60 秒用于线上主片与发布会 |
-| 短版 | 15 秒 | 从 30 秒重写，不是压缩 |
-| 派生比例 | 主版 + 竖版 + 方版 | 派生版重排构图，不做中心裁切 |
-| 定版 | 最后 2–3 秒，画面静止 | 少于 2 秒，logo 与 slogan 读不完 |
-| 品名出现 | 30 秒内 ≥ 3 次 | 口播、字幕、画面各算一次 |
-| 利益点 | 1 个（最多 2 个） | |
+| Main film duration | 30 s / 60 s | 60 s for the main online film and launch events |
+| Short version | 15 s | Rewritten from the 30 s version, not compressed |
+| Derived ratios | Main version + vertical + square | Derived versions recompose the frame, not center-crop |
+| End card | Last 2–3 s, still image | Under 2 s, the logo and slogan cannot be read |
+| Product name appearances | ≥ 3 within 30 s | Voiceover, subtitle, and image each count once |
+| Benefit | 1 (at most 2) | |
 
-## 四、结构
+## 4. Structure
 
-30 秒基准：
+30-second baseline:
 
-| 段落 | 时长 | 占比 | 这一段要完成什么 |
+| Section | Duration | Proportion | What this section must accomplish |
 |---|---|---|---|
-| 记忆钩子 | 0–3 秒 | 0–10% | 一个反常画面或一个声音动机，立刻建立"这支片子不一样"；不出现 logo |
-| 品牌世界 | 3–10 秒 | 10–33.3% | 这支片子的时空、质感、人的状态；让观众想待在里面 |
-| 利益点戏剧化 | 10–20 秒 | 33.3–66.7% | 唯一那个利益点，用一次事件演出来，不用旁白解释 |
-| 产品主镜 | 20–25 秒 | 66.7–83.3% | 产品单独出现，形态、质感、使用状态一次看清 |
-| 品名 + slogan | 25–28 秒 | 83.3–93.3% | 口播念品名，字幕上 slogan，两者不抢同一秒 |
-| 定版 | 28–30 秒 | 93.3–100% | logo 落位 + 必要的地址、二维码；画面静止 |
+| Memory hook | 0–3 s | 0–10% | One unusual image or one sonic motif that immediately establishes "this film is different"; no logo |
+| Brand world | 3–10 s | 10–33.3% | The time, space, texture, and human state of this film; make the audience want to stay in it |
+| Benefit dramatized | 10–20 s | 33.3–66.7% | The one benefit, acted out through one event, not explained by narration |
+| Product hero shot | 20–25 s | 66.7–83.3% | The product appears alone; form, texture, and state of use are clear at a glance |
+| Product name + slogan | 25–28 s | 83.3–93.3% | Voiceover says the product name, subtitle shows the slogan; the two do not compete for the same second |
+| End card | 28–30 s | 93.3–100% | Logo placement + necessary address, QR code; still image |
 
-15 秒版：钩子 0–2、利益点 2–7、产品 7–10、品名 10–13、定版 13–15 秒，删掉品牌世界。60 秒版：0–5 / 5–20 / 20–40 / 40–48 / 48–56 / 56–60 秒，只扩前两段内容，不新增段落。
+15-second version: hook 0–2, benefit 2–7, product 7–10, product name 10–13, end card 13–15 seconds; remove the brand world. 60-second version: 0–5 / 5–20 / 20–40 / 40–48 / 48–56 / 56–60 seconds; expand only the first two sections, do not add sections.
 
-系列片规则：钩子的构图逻辑、品名的字体与落位、定版时长三处逐帧对齐上一支；换的是内容，不是语法。
+Campaign rules: align the hook's composition logic, the product name's typeface and placement, and the end card duration frame by frame with the previous film; change the content, not the grammar.
 
-## 五、资产清单
+## 5. Asset list
 
-| 资产 | 要不要 | 必须做板 | 说明 |
+| Asset | Needed? | Board required? | Notes |
 |---|---|---|---|
-| 品牌资产 | 必须 | 图形规范文件，不是生成图 | logo 正负形、标准色、字体、slogan 排版；定版不用位图 |
-| 产品主镜 | 必须 | 是（2×2 道具板） | 与实物一致；颜色错就是品牌事故 |
-| 品牌世界场景 | 必须 | 是（地点板） | 系列片沿用同一板 |
-| 常驻角色 / 吉祥物 | 系列片才要 | 是（角色板） | 跨片复用 |
-| 道具与陈设 | 视剧本 | 关键道具做板 | 与品牌调性冲突的一律换掉 |
-| 声音标识 | 有就要 | 否 | 3 秒内可辨 |
+| Brand assets | Required | Graphic standards file, not a generated image | Logo positive/negative forms, standard colors, typefaces, slogan layout; do not use a bitmap for the end card |
+| Product hero shot | Required | Yes (2×2 prop board) | Consistent with the real product; wrong color is a brand incident |
+| Brand world scene | Required | Yes (location board) | Campaign films reuse the same board |
+| Recurring character / mascot | Only for campaign films | Yes (character board) | Reused across films |
+| Props and furnishings | Depends on the script | Board key props | Replace anything that conflicts with the brand tone |
+| Sonic logo | Required if one exists | No | Recognizable within 3 seconds |
 
-品牌世界与戏剧化段落可以生成；logo、定版文字后期做，不进生成。
+The brand world and dramatized sections may be generated; the logo and end-card text are made in post and do not go into generation.
 
-## 六、方法论调用
+## 6. Methodology calls
 
-以下文件都在 `references/methods/`。
+The following files are all under `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How this category uses it |
 |---|---|---|
-| S1 | [脚本与口播](../../methods/scriptsAndNarration.md) 一、三、七、八；[故事与剧作](../../methods/storyDevelopment.md) 五 | 产出"一句话 + 一个画面母题 + 30 秒节拍表"；节拍表按事件写，不按镜头写；利益点戏剧化那段按一场戏写 |
-| S2–S3 | [资产设计](../../methods/assetDesign.md) 三至七；[光与色](../../methods/lightingAndColor.md) 一、五 | 有 VI 时标准色进画风文字作硬约束；产品板用产品照语言 |
-| S4 | [镜头设计](../../methods/shotDesign.md)；[光与色](../../methods/lightingAndColor.md) 四、五；[表演与动作](../../methods/actingAndMovement.md)；[提示词写法](../../methods/promptWriting.md) 二 | 品牌色、辅色写成占比句（"六成品牌红、三成暖灰、一成白"），不写"以品牌色为主"；质感一半来自光的动机与材质响应，逐镜写清 |
-| S5 | [生成与返修](../../methods/generationAndRevision.md) 一、三 | 先出钩子与产品主镜两组测试镜定调，中间段后补 |
-| S6 | [声音](../../methods/sound.md) 二、六、九 | 声音标识与口播品名先做；音乐不抢口播；定版静音也成立 |
+| S1 | [Script and narration](../../methods/scriptsAndNarration.md) 1, 3, 7, 8; [Story and screenwriting](../../methods/storyDevelopment.md) 5 | Produce "one line + one visual motif + a 30-second beat sheet"; write the beat sheet by event, not by shot; write the dramatized benefit section as one scene |
+| S2–S3 | [Asset design](../../methods/assetDesign.md) 3–7; [Light and color](../../methods/lightingAndColor.md) 1, 5 | When there is a VI, standard colors enter the art style text as hard constraints; use product-photography language for the product board |
+| S4 | [Shot design](../../methods/shotDesign.md); [Light and color](../../methods/lightingAndColor.md) 4, 5; [Performance and action](../../methods/actingAndMovement.md); [Prompt writing](../../methods/promptWriting.md) 2 | Write brand and secondary colors as proportion sentences ("60% brand red, 30% warm gray, 10% white"), not "brand-color dominant"; half the texture comes from light motivation and material response, written clearly shot by shot |
+| S5 | [Generation and revision](../../methods/generationAndRevision.md) 1, 3 | First produce the hook and product hero shot as two test shots to set the tone; fill in the middle later |
+| S6 | [Sound](../../methods/sound.md) 2, 6, 9 | Make the sonic logo and spoken product name first; music must not compete with the voiceover; the end card must also work on mute |
 
-画风在流程第二步已冻结；品牌片尤其不能换画风文字——换画风等于换品牌。要和竞品拉开，就在定画风时至少让三个维度取非行业默认值。
+The art style was frozen in step 2 of the flow; brand films especially must not change the art style text—changing the art style equals changing the brand. To stand apart from competitors, make at least three dimensions take non-industry-default values when defining the art style.
 
-本类目用不上：故事与剧作的连载分集与漫剧部分。
+Not used in this category: serialized episodes and comic-drama parts of story and screenwriting.
 
-## 七、制作流程
+## 7. Production flow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 收 VI 与上一支片子；定时长档与版本 | 规格 + VI 清单 |
-| S1 | 一句话 + 画面母题 + 30 秒节拍表；再重写 15 秒版 | 节拍表（30 / 15） |
-| S2 | 品牌资产、产品、场景、角色盘点 | 资产表 |
-| S3 | 品牌资产落规范文件；产品板与地点板 | 已采用资产 |
-| S4 | 先写 30 秒版，再重写 15 秒版 | 分镜提示词 |
-| S5 | 钩子与产品主镜测试 → 补全 | 粗剪 |
-| S6 | [声音](../../methods/sound.md)标识、口播、音乐、定版 | 混音母版 |
-| S7 | 第八节清单 + 关[声音](../../methods/sound.md)测试 + 截 6 帧当海报测试 | 各时长、各比例成片 |
+| S0 | Collect the VI and the previous film; set duration tiers and versions | Specifications + VI checklist |
+| S1 | One line + visual motif + 30-second beat sheet; then rewrite the 15-second version | Beat sheet (30 / 15) |
+| S2 | Inventory brand assets, product, scene, and characters | Asset table |
+| S3 | Put brand assets into the standards file; product board and location board | Adopted assets |
+| S4 | Write the 30-second version first, then rewrite the 15-second version | Storyboard prompts |
+| S5 | Test the hook and product hero shot → fill in the rest | Rough cut |
+| S6 | [Sound](../../methods/sound.md) logo, voiceover, music, end card | Mixed master |
+| S7 | Section 8 checklist + [sound](../../methods/sound.md)-off test + cut 6 frames as poster test | Final films at each duration and ratio |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 一句话记忆点能被剧组以外的人复述
-- [ ] 有一个可被指认的画面母题，全片至少出现 2 次
-- [ ] 全片只有 1 个利益点
-- [ ] 30 秒版品名出现 ≥ 3 次，且不挤在同一秒
-- [ ] 定版 ≥ 2 秒且静止，logo 与 slogan 读得完
-- [ ] 关掉声音仍能认出品牌；截 6 张静帧至少 3 张能单独当海报
-- [ ] 品牌色比例与 VI 一致；产品颜色与实物一致
-- [ ] 系列片在钩子语法、字体落位、定版时长上对齐上一支
+- [ ] One-line memory point can be repeated by someone outside the crew
+- [ ] There is one identifiable visual motif that appears at least twice in the film
+- [ ] The film has only 1 benefit
+- [ ] The product name appears ≥ 3 times in the 30-second version, and not all in the same second
+- [ ] The end card is ≥ 2 seconds and still, and the logo and slogan can be read completely
+- [ ] The brand is still recognizable with the sound off; at least 3 of 6 extracted still frames can stand alone as posters
+- [ ] Brand-color proportions match the VI; product colors match the real product
+- [ ] A campaign film aligns with the previous film in hook grammar, typeface placement, and end-card duration
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 好看但记不住 | 只有氛围，没有记忆点 | 先定一句话和一个画面母题，删掉不服务这两样的镜头 |
-| 像竞品拍的 | 风格取了行业平均值 | 重定画风时让至少三个维度取非默认值 |
-| 30 秒讲了三件事 | 品牌方要放的太多 | 砍到一个利益点，其余挪到详情页与公关稿 |
-| 关声音认不出 | 全靠旁白报品牌 | 加视觉识别元素（色块、构图、产品形态），品名上字幕 |
-| 15 秒版像快进的 30 秒 | 用变速压缩 | 重写 15 秒版，删掉品牌世界段 |
-| 系列片越拍越散 | 每支重新定风格 | 冻结同一段画风文字，只换内容 |
-| 画面母题只出现一次 | 没设计复现 | 母题在钩子和产品主镜各出现一次 |
-| 品牌色铺满全片 | 把"品牌色为主"当成每镜都用 | 品牌色只给强调色那一成，落在一两处 |
+| Good-looking but forgettable | Only atmosphere, no memory point | Define one line and one visual motif first; cut shots that serve neither |
+| Looks like a competitor's film | Style takes the industry average | When redefining the art style, make at least three dimensions non-default |
+| 30 seconds tells three things | The brand wants too much included | Cut to one benefit; move the rest to the product page and PR copy |
+| Unrecognizable with the sound off | Brand is reported only by voiceover | Add visual identity elements (color blocks, composition, product form) and put the product name in subtitles |
+| The 15-second version feels like fast-forwarded 30 seconds | Compressed by changing speed | Rewrite the 15-second version and delete the brand-world section |
+| Campaign films drift further apart | Restyling every film | Freeze the same art style text and change only the content |
+| The visual motif appears only once | No repetition designed | Make the motif appear once in the hook and once in the product hero shot |
+| Brand color covers the whole film | Treating "brand-color dominant" as using it in every shot | Give brand color only the 10% accent, in one or two places |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写。
+The example only demonstrates usage; it is not a template, and project content is written according to the actual case.
 
-- 需求："国产登山鞋品牌，想要一支能让人记住的品牌片。"
-- 落值：30 秒主片 + 15 秒投放版；一句话记忆点"路走多了，鞋会记得"；画面母题是"鞋底的纹路印在不同的地面上"；结尾 2 秒定版。
-- 一句话：关掉声音，看到那枚鞋底印就认得出是这个牌子。
+- Request: "A domestic hiking shoe brand wants a brand film people will remember."
+- Settled values: 30-second main film + 15-second media version; one-line memory point "walk far enough and your shoes will remember"; visual motif "the tread pattern printed on different surfaces"; 2-second end card.
+- One sentence: with the sound off, seeing that tread print is enough to recognize the brand.
 
-节拍表（按事件写）：
+Beat sheet (written by event):
 
-| 时间 | 段落 | 事件 |
+| Time | Section | Event |
 |---|---|---|
-| 0–3 秒 | 记忆钩子 | 低角度，一只沾泥的鞋底从镜头前踩下，泥印留在画面中央（母题第一次） |
-| 3–10 秒 | 品牌世界 | 清晨山脊，一个中年人坐在石头上系鞋带，身后是同样旧的背包 |
-| 10–20 秒 | 利益点戏剧化 | 同一双鞋走过雪地、石阶、陪孩子第一次登顶——鞋底印一次比一次浅，还是那双 |
-| 20–25 秒 | 产品主镜 | 新鞋放在旧鞋旁边，鞋底朝上，纹路一模一样（母题第二次） |
-| 25–28 秒 | 品名 + slogan | 口播品名；字幕"路走多了，鞋会记得" |
-| 28–30 秒 | 定版 | logo 静止 |
+| 0–3 s | Memory hook | Low angle, a mud-covered sole steps down in front of the camera and leaves a mud print in the center of the frame (motif first appearance) |
+| 3–10 s | Brand world | A mountain ridge at dawn; a middle-aged man sits on a rock tying his shoelaces, an equally old backpack behind him |
+| 10–20 s | Benefit dramatized | The same pair of shoes crosses snow, stone steps, and accompanies a child's first summit—the tread print gets fainter each time, but it is still the same pair |
+| 20–25 s | Product hero shot | New shoes beside the old pair, soles up, identical tread pattern (motif second appearance) |
+| 25–28 s | Product name + slogan | Voiceover says the product name; subtitle "walk far enough and your shoes will remember" |
+| 28–30 s | End card | Logo, still |
 
-风格块里本条的色比：六成岩灰、三成苔绿、一成品牌橙——橙色只落在鞋带上。
+Color ratio for this piece in the style block: 60% rock gray, 30% moss green, 10% brand orange—orange falls only on the shoelaces.
 
-15 秒版重写：钩子 0–2、利益点 2–7（只留登顶那一幕）、产品主镜 7–10、品名 10–13、定版 13–15 秒。
+15-second rewrite: hook 0–2, benefit 2–7 (keep only the summit scene), product hero shot 7–10, product name 10–13, end card 13–15 seconds.
 
-最容易错的一处：把 slogan 写成"能穿十年"这种可被追问的性能承诺。品牌片的话要能被记住，不要能被投诉。
+The most common mistake: writing the slogan as a performance promise that can be challenged, such as "lasts ten years". A brand film's line should be memorable, not grounds for a complaint.

@@ -1,127 +1,127 @@
-# 光与色
+# Light and color
 
-资产与镜头共用的光色方法：颜色分几层、光从哪来、怎么写进提示词、跨镜怎么不跳。
+The light-and-color method shared by assets and shots: how many layers color has, where light comes from, how to write it into prompts, and how to avoid jumps across shots.
 
-项目 `AGENTS.md` 里冻结的画风文字管"这部片长什么样"；本文管"这一镜的光和色在画风之内怎么落"，不改画风。
+The art style text frozen in the project `AGENTS.md` governs "what this film looks like"; this document governs "how this shot's light and color land within the art style" and does not change the art style.
 
-## 一、三层分开：本色、受光、调色
+## 1. Separate three layers: base color, lit response, grading
 
-| 层 | 决定什么 | 写在哪 |
+| Layer | What it determines | Where to write it |
 |---|---|---|
-| 资产本色与表面 | 衣服、毛发、墙体、道具的固有颜色、纹理、粗糙或透光 | 资产锚点与保持项 |
-| 环境光与材质响应 | 光从哪来、照到哪、明暗关系；同一表面怎么反射或透光 | 场景状态、镜头的空间与光照 |
-| 最终色彩处理 | 白平衡、综合色偏、明暗与饱和关系、对比、质感 | 资产图里的画风文字（经参考图带进视频）+ 镜头的风格块 |
+| Asset base color and surface | The inherent color, texture, roughness, or translucency of clothing, hair, walls, and props | Asset anchors and preservation items |
+| Ambient light and material response | Where light comes from, what it illuminates, the light/dark relationship; how the same surface reflects or transmits light | Scene state, the shot's space and lighting |
+| Final color treatment | White balance, overall color cast, relationship of value and saturation, contrast, texture | The art style text in asset images (carried into video by reference images) + the shot's style block |
 
-**先定本色，再读当下的时段与真实光源，最后才决定综合色彩。** 白衬衣在暖灯下可以显暖，但资产仍是白；不能把夜景参考里的蓝写成衣物本色。后期冷暖处理不能凭空造出窗户或改变开灯事件；真实灯光变化也不必把所有衣物、肤色都染成同一种颜色。
+**Define base color first, then read the current time of day and real light sources, and only then decide overall color.** A white shirt can appear warm under a warm lamp, but the asset is still white; do not write the blue from a night-scene reference as the clothing's base color. Post-production warm/cool treatment cannot conjure a window out of nowhere or change the event of turning on a light; real lighting changes also do not require dyeing all clothing and skin the same color.
 
-一条镜头里三层合成一套相容的描述，不交两份互相竞争的灯光与调色指令。
+Within one shot, the three layers combine into one compatible description; do not deliver two competing lighting and grading instructions.
 
-## 二、先写观看任务，再挑手段
+## 2. Write the viewing task first, then choose the means
 
-"电影感""压抑""温暖"只是方向，要改写成观看任务："先看见她攥紧信封，再意识到门后还有人"。剧情事实（时间、天气、开灯事件、人物识别色、空间结构）不能被风格词改写。
+"Cinematic", "oppressive", and "warm" are only directions; rewrite them as viewing tasks: "first see her clench the envelope, then realize there is someone behind the door". Plot facts (time, weather, the event of turning on a light, character recognition colors, spatial structure) must not be rewritten by style words.
 
-先决定光色和剧情情绪是什么关系：顺着情绪托底、用日常明亮画面反衬暗涌（比如全家在暖亮厨房吃饭，桌下有人把退学通知塞进包里）、保持克制中立，还是切入角色主观感受。**不按情绪贴滤镜**——不因为争吵就打红光，不因为难过就染蓝，更不在同一场戏里随每句台词换一次色调。然后按画面问题挑手段：
+First decide the relationship between light/color and the scene's emotion: support the emotion from below, contrast hidden turbulence with bright everyday imagery (for example, the whole family eats in a warm, bright kitchen while someone under the table hides a dropout notice in a bag), remain restrained and neutral, or cut into the character's subjective feeling. **Do not apply a filter per emotion**—do not turn on red light because of an argument, tint blue because of sadness, and certainly do not change the color tone with every line in the same scene. Then choose means according to the image problem:
 
-- **必要信息看不清** → 先处理明暗：手、脸、物件是否和背景混在同一明度；调局部对比、暗部密度或高光过渡，不是一律提高全画面对比。阴影带色偏时把"暗度"和"色偏"拆开写（如"保留柜底暗度，减弱压在黄铜上的冷绿偏色"）；黑位抬太高会冲淡轮廓，亮部压太死会吞掉灯具本身的发光感。
-- **看得清却看错重点** → 处理颜色竞争：找到抢注意力的色块，收背景饱和，或让少量已有颜色与主色拉开，也可以靠构图解决。主辅色管的是画面占比与对照，不是临时给角色换衣服颜色；只调一个区域要写出范围，别把肤色和识别色一起抽走。
-- **单镜正常、跨镜变色** → 找共同参照：用同一材质在相近光下的表现，区分真实光源变化与白平衡漂移。冷暖先定中性灰/白物体在画里显什么色，再谈综合色偏，不把灯具色温直接当成整片白平衡。
+- **Necessary information is hard to see** → handle value first: whether hands, faces, and objects merge into the same value as the background; adjust local contrast, shadow density, or highlight roll-off, not overall contrast across the whole frame. When shadows carry a color cast, separate "darkness" and "color cast" (for example, "keep the darkness under the cabinet, reduce the cool green cast pressing on the brass"); lifting blacks too high washes out contours, and crushing highlights kills the glow of the fixtures themselves.
+- **Clear but the wrong focal point** → handle color competition: find the color block stealing attention, reduce background saturation, or separate a small amount of existing color from the main color; composition can also solve it. Primary and secondary colors govern screen area and contrast, not a temporary costume color change for a character; when adjusting only one area, state the range, and do not pull skin tone and recognition colors away together.
+- **Normal in one shot, color shifts across shots** → find a common reference: use the same material under similar light to distinguish real light-source changes from white-balance drift. For warm/cool, first define what color a neutral gray/white object appears in the frame, then discuss overall color cast; do not treat the practical's color temperature directly as the whole film's white balance.
 
-每个选择用一句能核验的话收束："暗处工具边界可辨，柜面暖亮区保留，背景红色包装降低存在感"。需要加中间调厚度、颗粒或柔化时，先确认不会盖住动作、画面文字与材质差异。
+Close every choice with one verifiable sentence: "the edges of tools in the dark are discernible, the warm bright area on the cabinet surface is preserved, the red packaging in the background is made less prominent". When adding midtone thickness, grain, or softening, first confirm it will not cover action, on-screen text, or material differences.
 
-## 三、用光六步
+## 3. Six steps for using light
 
-1. **找依据**：已有的窗、门、灯、火、发光物与开关状态；画外光源可合理推断时标为提案
-2. **定观看重点**：这一刻要辨识的是脸、手、动作轮廓、出口还是物件——不是永远脸最亮
-3. **组织明暗**：主要亮区、必要暗部、背景层次；无关细节可以退后
-4. **选软硬**：要明确投影或强形体分割用硬边，要柔和过渡用软边
-5. **查空间一致**：方向用窗侧、门外、桌灯附近这类实际锚点；换机位不把光源挪到另一面
-6. **查行动范围**：人物从明处走进暗处，受光随位置变；开门、遮挡、关灯有先后与终态。关灯后还要看清某个动作（如把钥匙塞进抽屉），先查空间里有没有门缝光、窗外路灯等已有依据，或把动作调到关灯前；不在生成提示词里凭空加一扇窗或一轮月亮救场
+1. **Find the basis**: existing windows, doors, lamps, fire, glowing objects, and switch states; when an off-screen light source can be reasonably inferred, mark it as a proposal
+2. **Define the viewing focus**: what needs to be recognized at this moment—face, hands, action silhouette, exit, or object—not always the brightest face
+3. **Organize value**: main bright areas, necessary shadows, background layers; irrelevant detail may recede
+4. **Choose hard or soft**: use hard edges for clear shadows or strong form separation, soft edges for gentle transitions
+5. **Check spatial consistency**: use real anchors for direction, such as the window side, outside the door, near the desk lamp; do not move the light source to another side when the camera position changes
+6. **Check the action range**: a character walking from light into shadow changes with position; opening a door, occlusion, and turning off a light have order and end states. If something must still be visible after the light goes out (such as putting a key in a drawer), first check whether the space has an existing basis such as light under the door or a streetlight outside the window, or move the action before the light goes out; do not conjure a window or a moon in the generation prompt to save the scene
 
-主光负责塑形，环境或反弹光保留暗部信息；是否加分离光由可读性决定，不默认三点布光。深色人物不一定需要轮廓光，可用背景明度、姿态、留白区分。低照度不等于一律压黑，低反差也不等于全画面一样亮；光线软硬看投影边缘的过渡，不拿冷暖或明暗代替，也不把"柔光"当成欢快场面的必然配方。
+The key light shapes the form, while ambient or bounce light retains shadow information; whether to add a separation light is decided by readability, and three-point lighting is not the default. Dark-clothed characters do not necessarily need rim light; background value, posture, and negative space can separate them. Low illumination does not mean crushing everything to black, and low contrast does not mean the whole frame has the same brightness; the hardness of light is read from the transition at shadow edges, not replaced by warm/cool or light/dark, and "soft light" is not an obligatory recipe for cheerful scenes.
 
-## 四、照明合同：落进提示词的八项
+## 4. The lighting contract: eight items that go into the prompt
 
-用光六步是想法；写进视频提示词的光照块时，写满这八项：
+The six steps are the idea; when writing the lighting block of a video prompt, write all eight items:
 
-| 项 | 写法示例 |
+| Item | Example wording |
 |---|---|
-| 主光源 | 窗外阴天天光 / 桌上一盏钨丝台灯 |
-| 方向 | 从画面右后方来，仰角约 8°，影子朝左前方 |
-| 相机在光哪一侧 | 相机在暗侧（侧逆光）/ 相机在亮侧（顺光） |
-| 主体明暗面 | 脸的左半在光里，右半沉进阴影 |
-| 背景亮度 | 背景比主体亮一档 / 背景压暗到只剩轮廓 |
-| 曝光优先 | 按窗外曝光，允许脸进深阴影 / 按脸曝光 |
-| 允许的高光 | 逐条列：湿路缘、钢管边缘、一次眼神光 |
-| 明暗比 | 亮面与暗面约 2:1（柔和）或 4:1（强烈） |
+| Key light source | Overcast daylight outside the window / one tungsten desk lamp on the table |
+| Direction | From the back right of the frame, elevation about 8°, shadows falling front left |
+| Which side the camera is on | Camera on the shadow side (side backlight) / camera on the bright side (front light) |
+| Subject's lit and shadow sides | The left half of the face is in light, the right half sinks into shadow |
+| Background brightness | Background one stop brighter than the subject / background darkened until only the silhouette remains |
+| Exposure priority | Expose for the window, allow the face to fall into deep shadow / expose for the face |
+| Allowed highlights | List one by one: wet curb, steel pipe edge, one catchlight |
+| Lighting ratio | Bright side to shadow side about 2:1 (soft) or 4:1 (strong) |
 
-- **色温写数字**：主光 3400K、阴影侧天光 6800K、钠灯约 2000K（按实际光源改）。双色温同场（如室内暖灯加窗外冷天光）写清各自照哪一侧、在哪里交界过渡。
-- **明暗写比值**：只写"高对比"等于没写。
-- **把八项写够厚度**：视频提示词里的光照块通常要写满一整段（只写一句"黄昏、逆光、很暖"，出来只是平光加一层橙色滤镜）。
-- **要防的光照失效**（平光、美颜补光、棚灯主光、塑料感高光）不算八项，不进描述性光照正文：先在光照块里用正面状态锁死（"脸留在深阴影里，只靠轮廓光与地面反弹显出细节；所有光都来自画内可见光源；高光只落在真实湿面与金属边"），确需负面限制时放进约束位置，且绝不自相矛盾（一边要剪影，一边在锁定里写"全员脸部清晰可见"）。
-- **一场一条光向**，反打也一样：判定就是反打镜里光源是否还在同一空间侧。反打换了观察方向，光相对于房间地标不变，但相对于相机和画面左右要跟着换算（正打时窗光从画面左来照亮他左脸，反打看对面人时，同一扇窗在画面右、照亮对面人的右脸），不能机械把"左脸受光"复制到反打镜。
-- **静态资产图与动态视频分车道**：图片资产可按需用机身、镜头或胶片名锚定质感；视频模型对器材词几乎不响应，光照与质感一律写成画面上看得见的明暗、色温、衰减与高光结果。颗粒、质感只写一行，叠三行会和模型自带的质感打架。
+- **Write color temperature as numbers**: key light 3400K, shadow-side daylight 6800K, sodium lamp about 2000K (change according to the actual source). When two color temperatures share a scene (such as warm interior lamps plus cool daylight outside the window), state which side each illuminates and where they transition.
+- **Write light/dark as ratios**: writing only "high contrast" equals writing nothing.
+- **Give the eight items enough body**: the lighting block in a video prompt usually needs a full paragraph (writing only "dusk, backlit, very warm" produces flat light with an orange filter).
+- **Lighting failures to prevent** (flat light, beauty fill, studio key light, plastic highlights) are not part of the eight items and do not go into the descriptive lighting body: first lock them down with positive states in the lighting block ("the face stays in deep shadow, detail revealed only by rim light and ground bounce; all light comes from sources visible in frame; highlights fall only on real wet surfaces and metal edges"), and when a negative constraint is truly needed, put it in the constraints and never contradict yourself (asking for a silhouette while also writing "all faces clearly visible" in the lock).
+- **One spatial light direction per scene**, including reverse shots: the test is whether the light source is still on the same side of the space in the reverse shot. A reverse shot changes the viewing direction, so light stays fixed relative to the room's landmarks but must be recalculated relative to the camera and frame left/right (in the front shot, window light comes from frame left and lights his left face; in the reverse shot facing the other person, the same window is at frame right and lights the other person's right face). Do not mechanically copy "left face lit" into the reverse shot.
+- **Static asset images and dynamic video are separate lanes**: image assets may anchor texture with camera body, lens, or film stock names as needed; video models barely respond to equipment words, so write lighting and texture purely as visible value, color temperature, falloff, and highlight results. Write grain and texture in one line only; stacking three lines fights the model's built-in texture.
 
-**模型有很强的补光先验**：不写曝光优先，脸一定会被补亮。要逆光就写死：
+**Models have a strong fill-light prior**: without an exposure priority, faces will always be filled bright. For backlight, lock it down:
 
-> 主体始终在相机与更亮的背景之间，相机在主体的阴影侧。按背景曝光，脸保持在深阴影里，只靠轮廓光、湿润高光和眼中一点高光交代细节。撑住画面的是剪影与轮廓。
+> The subject is always between the camera and a brighter background, with the camera on the subject's shadow side. Expose for the background; the face stays in deep shadow, with detail conveyed only by rim light, wet highlights, and a small catchlight in the eyes. The frame is held by the silhouette and contours.
 
-上一版跑出来还是平光、脸被补亮，下一版在曝光优先里直接加一句硬锁：**"全镜按逆光与背景亮区曝光，不为脸补光；允许脸沉入压实的深阴影，靠剪影与轮廓线撑住画面。"**
+If the previous version still came out flat with a filled face, add a hard lock directly in the exposure priority: **"Expose the entire shot for the backlight and bright background, never fill the face; allow the face to sink into compressed deep shadow, with the frame held by silhouette and contour lines."**
 
-要自然低照度：
+For natural low illumination:
 
-> 只有自然光：［时段 / 光源］，暗而冷，深阴影，真实衰减，明暗对比强，整体低调略欠曝。每个光源都小而收在自己的范围里，光只落在场景上。
+> Natural light only: [time of day / source], dark and cool, deep shadows, real falloff, strong light/dark contrast, overall low-key and slightly underexposed. Every source is small and contained within its own range; light falls only on the scene.
 
-## 五、色比与色板
+## 5. Color ratio and palette
 
-- 色板写成**占比 + 真实色名**："六成暖赭、三成深炭、一成锈红"；不写"氛围感配色"。占比从已确认的画风、场景母版或参考图里提取，不每镜临时编一套新比例去和资产本色打架。
-- 常用 60:30:10：主色 / 次色 / 强调色。强调色只给观众该看的那一处。
-- 跨板、跨镜统一调色时，写一句关系而不是一串形容词："低饱和、冷灰主导，［暖色元素］是唯一的暖对比，暗部压实，克制的自然调色，柔和的低反差"。这句属于画风范围的，应已写进画风文字；镜头里只补本镜的占比。
-- 用户还没定下光色倾向时，可在四类基础关系里挑两三个方向让他比对：**克制自然层次**（收敛色偏，靠构图与动作抓重点）、**柔和亮部与中间调**（压住刺眼高光与硬反差，但保住轮廓不泛白）、**有限冷暖分离**（靠已有光源色差把主体从背景摘出来，不把所有夜景都刷成青橙套路）、**少量亮区配浓密暗部**（靠强轮廓与遮蔽顺序讲故事，但不能吞掉必看动作）。选定一种主关系后再加少量质感，不同时叠满褪色、重颗粒、强辉光与高锐化。
-- 要防"一个词把调性推成漫画"：两端同时夹住，写明两端各是什么（"写实到能看见毛孔，但不到冷峻纪录片的灰"）。
+- Write the palette as **proportion + real color names**: "60% warm ochre, 30% deep charcoal, 10% rust red"; do not write "moody palette". Extract proportions from the confirmed art style, scene master, or reference images; do not invent a new ratio for each shot that fights the asset's base colors.
+- Commonly use 60:30:10: primary / secondary / accent. Give the accent color only to the one place the audience should look.
+- When unifying grading across boards and shots, write one relationship instead of a string of adjectives: "low saturation, cool gray dominant, [warm element] is the only warm contrast, shadows compressed, restrained natural grade, soft low contrast". If this belongs to the art style scope, it should already be in the art style text; in the shot, add only this shot's proportions.
+- When the user has not yet decided the light/color tendency, offer two or three directions from four base relationships for comparison: **restrained natural layers** (converge color casts, rely on composition and action for focus), **soft highlights and midtones** (suppress harsh highlights and hard contrast while keeping contours from washing out), **limited warm/cool separation** (use existing source color differences to pull the subject out of the background, without painting every night scene in the teal-orange formula), **small bright areas with dense shadows** (tell the story through strong contours and occlusion order, without swallowing action that must be seen). Choose one main relationship first, then add a small amount of texture; do not stack fade, heavy grain, strong glow, and sharpening all at once.
+- Prevent "one word pushing the tone into caricature": clamp both ends and state what each end is ("realistic enough to see pores, but not the gray of a bleak documentary").
 
-## 六、按媒介换控制对象
+## 6. Change the control target by medium
 
-| 媒介 | 优先控制 | 常见误用 |
+| Medium | Prioritize control of | Common misuse |
 |---|---|---|
-| 二维平涂 / 赛璐璐 | 角色主色、线稿、阴影色块形状与边界、主体与背景的明度层级 | 加真实皮肤散射、复杂反射、随机渐变，做成立体塑料 |
-| 二维水彩 / 绘画 | 色块融合、边缘软硬、纸面或笔触一致、关键轮廓清晰 | 把硬黑线和硬边阴影当成所有二维的必要项 |
-| 三维（风格化或写实） | 体积、光源关系、反弹色、粗糙度与高光、必要透光 | 所有材质同一光泽；无依据加雾、景深、轮廓光 |
-| 写实影像 | 曝光关系、可信光源、肤色差异、服装识别、亮部过渡 | 磨平皮肤、统一肤色、用重滤镜掩盖照明矛盾 |
+| 2D flat / cel | Character main colors, line art, shadow color-block shapes and edges, value hierarchy between subject and background | Adding real skin scattering, complex reflections, random gradients, making it plastic 3D |
+| 2D watercolor / painting | Color-block blending, edge hardness, consistent paper or brushwork, clear key contours | Treating hard black lines and hard-edged shadows as mandatory for all 2D |
+| 3D (stylized or realistic) | Volume, light-source relationships, bounce color, roughness and highlights, necessary translucency | The same gloss for all materials; unjustified fog, depth of field, rim light |
+| Live-action footage | Exposure relationships, believable sources, skin-tone variation, costume recognition, highlight roll-off | Smoothed skin, uniform skin tone, heavy filters hiding lighting contradictions |
 
-二维先看缩小后色块还分不分得开；线稿可黑、可彩或弱化，阴影色块面积与边缘要跨镜稳定，气氛光染色时仍要保住角色主色可认。非写实漫剧遇高燃能力爆发、暗黑气场或强情绪冲击时，优先拉大明暗色块面积对比、加深硬边投影或切高反差单色背景，加一道锐利的亮色轮廓边或局部发光锚点，不套写实三维的柔光散射，也不让发光糊掉五官与线稿。三维先看材质差异：哑光布与金属不该同一高光，透明物不是把不透明物调浅，透光只给皮肤、蜡、薄叶这类材质。雾、景深、辉光只在有依据且不遮信息时用。写实方向要保住不同人物各自的肤色差异，不把同场所有人的脸刷成同一种粉橙色。
+For 2D, first check whether color blocks remain distinguishable when scaled down; line art may be black, colored, or softened, shadow color-block area and edges must be stable across shots, and when atmosphere light tints the scene, character main colors must remain recognizable. When non-realistic comic drama encounters high-energy power bursts, dark auras, or strong emotional impact, prioritize enlarging the area contrast between light and dark blocks, deepening hard-edged shadows, or cutting to a high-contrast monochrome background, and add a sharp bright contour edge or local glow anchor; do not apply realistic 3D soft scattering, and do not let the glow blur facial features or line art. For 3D, check material differences first: matte cloth and metal should not share the same highlight; transparent objects are not opaque objects lightened; translucency goes only to materials such as skin, wax, and thin leaves. Use fog, depth of field, and glow only when there is a basis and they do not hide information. For the realistic direction, preserve each character's own skin-tone differences; do not paint everyone's face in the same pink-orange in the same scene.
 
-## 七、场内稳定、场间有依据地变化
+## 7. Stable within a scene, changing between scenes with a basis
 
-先固定共同基底：媒介质感、综合色彩关系、明暗范围、资产保护；再按日夜内外做必要适配。同地点、同时间状态继承同一基底，子区域和反打不另起风格。
+First fix the shared base: medium texture, overall color relationship, value range, asset protection; then make necessary adaptations for day/night and interior/exterior. The same location and time state inherit the same base; sub-areas and reverse shots do not start a new style.
 
-跨场统一的是关系与处理方式，不是所有场同一亮度。确需变化时写"触发 → 起态 → 可见过程 → 终态 → 影响范围"，区分真实光源事件与主观化表达。同一空间被拆成多条连续片段时，下一条的起态必须继承上一条结尾已生效的受光状态（如第一条角色走进红色应急灯下，第二条开场就要保留红光投射与阴影位置，不能重置回走廊入口的中性光，也不能把门板本色改写成红门；若中途灯灭，写清熄灭时点与剩余微光来源）。
+What is unified across scenes is the relationship and treatment, not the same brightness everywhere. When change is truly needed, write "trigger → starting state → visible process → end state → affected range", distinguishing real light-source events from subjective expression. When the same space is split into multiple continuous segments, the next segment's starting state must inherit the lighting state already in effect at the end of the previous one (for example, if the character walks under a red emergency light in the first segment, the second segment must open with the red light projection and shadow positions, not reset to neutral light at the corridor entrance, and the door panel's base color must not be rewritten as a red door; if the light goes out midway, state when it goes out and what faint light remains).
 
-相邻片段用**已采用的真实结果**核对亮度、冷暖、阴影与光源状态，不只比计划写的参数。实拍或既有画面配生成补镜时，补镜直接抄既有画面的主光方向、色温、暗部密度与颗粒，不另起炉灶。
+Check adjacent segments against **adopted real results** for brightness, warm/cool, shadows, and light-source states, not only the parameters written in the plan. When generated pick-up shots accompany live action or existing footage, copy the main light direction, color temperature, shadow density, and grain directly from the existing footage; do not start from scratch.
 
-## 八、出问题先定位层次
+## 8. When something goes wrong, locate the layer first
 
-- 本色被改错 → 回资产设计
-- 方向不对 → 查空间与受光
-- 综合色偏不对 → 调风格块
+- Base color changed incorrectly → return to asset design
+- Direction wrong → check space and lit surfaces
+- Overall color cast wrong → adjust the style block
 
-不要一发现问题就三层全部重做。
+Do not redo all three layers the moment you find a problem.
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 平光、脸被补亮 | 补光先验，曝光优先没写 | 写死曝光优先，允许脸进深阴影；仍平就改侧逆光构图 |
-| 没有真正的黑 | 曝光优先与背景亮度缺席 | 写满照明合同八项 |
-| 全身油亮、高光铺满 | 高光没有被列举 | 只允许列出的那几处高光 |
-| 光向跨镜变化，正反打像两个片场 | 光没被当成连续物理事实，或反打没换算画面左右 | 一场一条空间光向；反打时按地标换算光在画面哪一侧与照亮哪半边脸 |
-| 明暗差别随机 | "高对比"只是形容词 | 写比值（如 2:1、4:1） |
-| 阴影方向打架，或雨夜用了正午色温、火光发冷白 | 光源方向与色温没绑定具体物理源 | 写清单一主光源的侧向、仰角、影子落向与具体色温 K 值 |
-| 人和背景粘在一起，没有纵深 | 主体与背景明度相当、色相接近 | 拉开背景与主体的亮度层级（亮景压暗人作剪影，或暗景提亮受光面） |
-| 调色与参考图两张皮，每镜主色乱跳 | 60:30:10 比例是脱离参考硬编的 | 从已采用参考板与画风里提取主辅色占比，跨镜沿用 |
-| 颗粒重到像噪点 | 质感叠写 | 只留一行 |
-| 两个豪华内景像同一个景 | 只靠"豪华"区分 | 用工艺与年代区分：做旧对抛光 |
-| 每个镜头都被拖回现代 | 年代只是设定，不是规则 | 年代写成规则，进画风与每块板 |
+| Flat light, face filled bright | Fill-light prior; exposure priority not written | Lock exposure priority, allow the face to fall into deep shadow; if still flat, change to a side-backlight composition |
+| No true black | Exposure priority and background brightness missing | Fill in all eight items of the lighting contract |
+| Whole body oily, highlights everywhere | Highlights not enumerated | Allow only the listed highlights |
+| Light direction changes across shots; front and reverse shots look like two sets | Light not treated as a continuous physical fact, or reverse-shot frame left/right not recalculated | One spatial light direction per scene; in reverse shots, recalculate which side of the frame the light is on and which half of the face it lights, using landmarks |
+| Light/dark differences random | "High contrast" is only an adjective | Write ratios (such as 2:1, 4:1) |
+| Shadow directions conflict, or a rainy night uses noon color temperature, or firelight turns cold white | Light direction and color temperature not bound to a specific physical source | State the single key light's side, elevation, shadow direction, and specific color temperature in K |
+| People and background stick together with no depth | Subject and background have similar value and hue | Separate the brightness levels of background and subject (darken the person into a silhouette against a bright scene, or brighten the lit side against a dark scene) |
+| Grading and reference images are disconnected; main colors jump between shots | The 60:30:10 ratio was hard-coded away from the reference | Extract primary/secondary color proportions from adopted reference boards and the art style, and reuse them across shots |
+| Grain so heavy it looks like noise | Texture written repeatedly | Keep one line only |
+| Two lavish interiors look like the same set | Distinguished only by "lavish" | Distinguish by craft and era: distressed versus polished |
+| Every shot is dragged back to the modern day | The era is only a setting, not a rule | Write the era as a rule, into the art style and every board |
 
-## 九、数值什么时候能写
+## 9. When numbers can be written
 
-数值要带作用对象、单位、参照基准；"对比度 70"没有定义，跨软件不能复用。色值要说明它是阴影色偏、资产本色还是光色。光源色温、相机白平衡、画面最终冷暖是三个概念，不能互推。二维平涂没有真实灯光模型时，直接写"偏冷 / 偏暖"，不为每个色块编色温。
+Numbers need an object, unit, and reference basis; "contrast 70" is undefined and cannot be reused across software. Color values must state whether they are a shadow cast, an asset base color, or a light color. Light-source color temperature, camera white balance, and the final warm/cool of the image are three concepts and cannot be derived from one another. When 2D flat art has no real lighting model, write "cooler / warmer" directly, and do not invent a color temperature for every color block.
 
-提示词里的参数是目标描述，不能据此宣称输出已经达标；验收看实际画面。
+Parameters in a prompt are target descriptions; do not claim the output has met them based on that. Acceptance looks at the actual image.

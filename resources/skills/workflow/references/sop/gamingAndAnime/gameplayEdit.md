@@ -1,127 +1,127 @@
-# 实况剪辑
+# Gameplay edit
 
-剪的是结果，不是过程。观众只给 1–2 秒，留不留人全看最猛的那一下在不在第 1 帧。素材是**自己玩的过程**——画面里没有"我在玩"的证据，就不是实况。
+Edit the result, not the process. The audience gives you only 1–2 seconds; whether they stay depends entirely on whether the most intense moment is in frame 1. The material is **your own gameplay**—if there is no evidence of "me playing" in the image, it is not gameplay footage.
 
-## 一、适用 / 不适用
+## 1. Applicable / not applicable
 
-- 适用：录屏、直播回放、主机或手机内录，剪成 15 秒到 8 分钟：高光集锦、解说切片、挑战整活、攻略过程、名场面回顾。
-- 不适用：官方宣传 → `gamePromo.md`；只讲一个角色 → `characterShort.md`；拿别人的作品重剪 → `fanEdit.md`；讲清机制或操作原理 → `educationalVideos/skillTutorial.md`；官方赛事集锦 → `sportsAndEvents/eventHighlights.md`；纯搬运别人的实况 → 不做。
-- 主线是剪辑，生成只补封面与少量转场；用户只要纯剪辑、不需要任何生成时，按 `sopRouting.md` 一说明边界。
+- Applicable: screen recordings, livestream replays, console or phone captures, edited into 15 seconds to 8 minutes: highlight reels, commentary clips, challenge stunts, walkthrough progress, memorable-moment recaps.
+- Not applicable: official promotion → `gamePromo.md`; only one character → `characterShort.md`; re-editing someone else's work → `fanEdit.md`; explaining mechanics or control principles → `educationalVideos/skillTutorial.md`; official tournament highlights → `sportsAndEvents/eventHighlights.md`; pure re-uploads of someone else's gameplay → do not make.
+- The main line is editing; generation only fills the cover and a few transitions; when the user only wants pure editing and no generation at all, state the boundary per `sopRouting.md` section 1.
 
-## 二、开工必问
+## 2. Must-ask before starting
 
-一次一个。
+One at a time.
 
-1. 要做成哪种形态：竖屏短视频（15–30 秒）、横屏高光（30–60 秒），还是完整实况（3–8 分钟）？——决定时长与开头强度。
-2. 这条卖什么：我强、好笑，还是"这游戏真好玩"？——决定选哪几段、字幕写什么。
-3. 有没有人声：现场解说、后期配音，还是纯原声？
-4. 要不要做成系列：固定片头、字幕模板、结尾钩子？
+1. Which form: vertical short video (15–30 seconds), horizontal highlight (30–60 seconds), or full gameplay (3–8 minutes)?—this determines duration and opening intensity.
+2. What is this piece selling: I'm skilled, it's funny, or "this game is really fun"?—this determines which segments to choose and what the subtitles say.
+3. Is there voice: live commentary, post-recorded voiceover, or original sound only?
+4. Should it become a series: fixed intro, subtitle template, ending hook?
 
-两次都"都行"，落保守值：竖屏 30 秒、高光向、有字幕，说明可推翻。
+If both answers are "whatever", settle on conservative values: vertical 30 seconds, highlight-oriented, with subtitles, and explain that it can be overridden.
 
-## 三、规格
+## 3. Specifications
 
-| 项 | 出发值 | 备注 |
+| Item | Starting value | Notes |
 |---|---|---|
-| 时长 | 竖屏 15–30 秒；横屏高光 30–60 秒；完整实况 3–8 分钟 | 一条只留一件事 |
-| 单片段 | 3–5 秒，峰值镜可 6 秒，从高潮前一刻起 | 铺垫整段剪掉 |
-| 开头 | 1–2 秒内从**结果**开始 | 不展示走路、读条、开背包 |
-| 竖版 | 横屏素材重构图，关键信息（准星、血条、记分板）留在中间六成 | 不靠黑边填充 |
-| 字幕 | 一次 4–7 个词，白字黑描边 | 静音时字幕是第二条声轨 |
+| Duration | Vertical 15–30 seconds; horizontal highlight 30–60 seconds; full gameplay 3–8 minutes | Keep only one thing per film |
+| Single clip | 3–5 seconds, peak shot may be 6 seconds, starting from the moment before the climax | Cut the entire buildup |
+| Opening | Start from the **result** within 1–2 seconds | Do not show walking, loading bars, or opening the inventory |
+| Vertical | Recompose horizontal footage; keep key information (crosshair, health bar, scoreboard) in the central 60% | Do not fill with black bars |
+| Subtitles | 4–7 words at a time, white text with black outline | With the sound off, subtitles are the second audio track |
 
-## 四、结构
+## 4. Structure
 
-30 秒竖屏高光：
+30-second vertical highlight:
 
-| 段落 | 时长 | 占比 | 这一段要完成什么 |
+| Section | Duration | Proportion | What this section must accomplish |
 |---|---|---|---|
-| 结果 | 0–3 秒 | 0–10% | 最猛的一帧放最前：一枪、一次翻盘、一个大失误 |
-| 处境 | 3–6 秒 | 10–20% | 一句字幕交代条件：1 打 4、残血、只剩 30 秒 |
-| 过程 | 6–21 秒 | 20–70% | 三个递进动作，每个 5 秒，一个动作一个信息 |
-| 峰值 | 21–27 秒 | 70–90% | 慢放 + 原声，音乐让位；不加花字 |
-| 回环 | 27–30 秒 | 90–100% | 给结果，尾帧接首帧，让人不知不觉再看一遍 |
+| Result | 0–3 s | 0–10% | The most intense frame first: one shot, one comeback, one big mistake |
+| Situation | 3–6 s | 10–20% | One subtitle states the conditions: 1 vs 4, low health, only 30 seconds left |
+| Process | 6–21 s | 20–70% | Three progressive actions, 5 seconds each, one piece of information per action |
+| Peak | 21–27 s | 70–90% | Slow motion + original sound, music gives way; no decorative text |
+| Loop | 27–30 s | 90–100% | Give the result, connect the last frame to the first, and make people watch again without realizing it |
 
-横屏高光按同一占比折算。完整实况 5 分钟：开场 0–15 秒（这局看什么）→ 完整回合 15–180 秒（按发生顺序，不跳关键因果）→ 复盘与彩蛋 180–300 秒。
+Horizontal highlights convert at the same proportions. Full gameplay, 5 minutes: opening 0–15 seconds (what to watch in this match) → complete round 15–180 seconds (in order of occurrence, without skipping key causality) → review and easter eggs 180–300 seconds.
 
-三条硬约束：一个片段只留一个信息；解说别念画面（不说"我打他"，说"他只剩一丝血还敢反打"）；原声是证据，音乐不盖过枪声、命中声与队友喊话。
+Three hard constraints: one clip carries only one piece of information; commentary must not read the image (do not say "I hit him", say "he's down to a sliver of health and still dares to fight back"); original sound is evidence, and music must not drown out gunshots, hit sounds, or teammates' callouts.
 
-## 五、资产清单
+## 5. Asset list
 
-| 类型 | 数量 | 说明 |
+| Type | Quantity | Notes |
 |---|---|---|
-| 高光候选片段 | 成片的 2–3 倍 | 每段 3–6 秒；先攒够再挑 |
-| 解说人声 | 1 条 | 口播稿先写后录 |
-| 配乐与音效 | 1 首 + 6–10 个 | 节拍清晰 |
-| 字幕、花字与封面模板 | 1 套 + 3 版封面 | 封面写结果不写人名 |
+| Highlight candidate clips | 2–3 times the final length | 3–6 seconds each; collect enough before selecting |
+| Commentary voice | 1 track | Write the spoken script before recording |
+| Music and sound effects | 1 track + 6–10 effects | Clear beat |
+| Subtitle, decorative text, and cover templates | 1 set + 3 cover versions | The cover states the result, not the player name |
 
-不做角色板：实况的脸是游戏里的脸。封面要画人物时才做一张角色板。
+Do not make a character board: the face in gameplay is the in-game face. Make a character board only when the cover needs a drawn character.
 
-## 六、方法论调用
+## 6. Methodology calls
 
-以下文件都在 `references/methods/`。
+The following files are all under `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How this category uses it |
 |---|---|---|
-| S1 | [脚本与口播](../../methods/scriptsAndNarration.md) 三、四 | 不写剧本，写结果清单：先定要哪个结果，再倒推需要哪几段；口播写判断和情绪，不念画面 |
-| S2–S3 | [资产设计](../../methods/assetDesign.md) 四（仅封面） | 素材按局、角色、情绪分桶，标可用、待修、废片 |
-| S4 | — | 不做逐镜生成；按音乐打点写卡点表：强拍放击杀，弱拍放走位 |
-| S5 | [画布与交付](../../methods/canvasAndDelivery.md) 三 | 粗剪 → 卡点 → 变速 → 转场 |
-| S6 | [声音](../../methods/sound.md) 二；[脚本与口播](../../methods/scriptsAndNarration.md) 六 | 原声优先，配乐压到不抢戏 |
+| S1 | [Script and narration](../../methods/scriptsAndNarration.md) 3, 4 | Do not write a script; write a result list: define the result first, then work backward to which segments are needed; the voiceover writes judgments and emotions, not a reading of the image |
+| S2–S3 | [Asset design](../../methods/assetDesign.md) 4 (cover only) | Bucket material by match, character, and emotion; mark usable, needs work, and discarded |
+| S4 | — | Do not generate shot by shot; write a beat map against the music: kills on strong beats, positioning on weak beats |
+| S5 | [Canvas and delivery](../../methods/canvasAndDelivery.md) 3 | Rough cut → beat sync → speed changes → transitions |
+| S6 | [Sound](../../methods/sound.md) 2; [Script and narration](../../methods/scriptsAndNarration.md) 6 | Original sound first; keep the score low enough not to steal the scene |
 
-本类目用不上：故事与剧作、分段与装配、表演与动作。
+Not used in this category: story and screenwriting, segmentation and assembly, performance and action.
 
-## 七、制作流程
+## 7. Production flow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 定时长与形态 | 规格表 |
-| S1 | 结果清单 + 节拍表 | 选材表 |
-| S2 | 素材分桶盘点 | 素材表 |
-| S3 | 封面模板（可空） | 封面 |
-| S4 | 卡点表 | 卡点表 |
-| S5 | 粗剪 → 卡点 → 变速 | 粗剪 |
-| S6 | 原声、配乐、字幕 | 混音版 |
-| S7 | 第八节清单 | 成片 |
+| S0 | Set duration and form | Specification table |
+| S1 | Result list + beat sheet | Material selection table |
+| S2 | Bucket and inventory material | Material table |
+| S3 | Cover template (may be empty) | Cover |
+| S4 | Beat map | Beat map |
+| S5 | Rough cut → beat sync → speed changes | Rough cut |
+| S6 | Original sound, score, subtitles | Mixed version |
+| S7 | Section 8 checklist | Final film |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 时长与第三节一致
-- [ ] 第 1 帧就是结果或危机
-- [ ] 全片只讲一件事
-- [ ] 单片段 3–5 秒（峰值 ≤ 6 秒）
-- [ ] 原声清楚，没被配乐盖住
-- [ ] 字幕一次 4–7 个词，静音也能看懂
-- [ ] 竖版关键信息在中间六成
-- [ ] 尾帧接得上首帧，或结尾留了让人重看的问题
+- [ ] Duration matches section 3
+- [ ] Frame 1 is the result or the crisis
+- [ ] The whole film is about one thing
+- [ ] Single clip 3–5 seconds (peak ≤ 6 seconds)
+- [ ] Original sound is clear and not buried by the score
+- [ ] Subtitles are 4–7 words at a time; understandable on mute
+- [ ] Key vertical information sits in the central 60%
+- [ ] The last frame connects to the first, or the ending leaves a question that makes people rewatch
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 开头在走路或读条 | 按完整对局思维剪 | 把结果提到第 1 帧 |
-| 横屏直接加黑边 | 没重构图 | 按竖版重新取景 |
-| 全片一个速度 | 只会硬切 | 强拍切、弱拍推、峰值慢放 |
-| 高光没有因果 | 只放结果 | 补一句字幕说清条件 |
-| 解说在念画面 | 没写口播稿 | 写判断和情绪 |
-| 竖版只截了中间，击杀提示在右上角被切 | 关键信息不在中间 | 竖版把击杀提示单独抠出来放进安全区 |
-| 队友的骂人语音被保留 | 剪辑时没听全 | 粗剪后完整听一遍，脏话消音或删 |
+| Opening shows walking or a loading bar | Edited with a full-match mindset | Move the result to frame 1 |
+| Horizontal footage with black bars added | Not recomposed | Reframe for vertical |
+| One speed throughout | Only hard cuts | Cut strong beats, push weak beats, slow the peak |
+| Highlights lack causality | Only showing the result | Add one subtitle stating the conditions |
+| Commentary reads the image | No spoken script written | Write judgments and emotions |
+| Vertical crop cuts off the kill notification in the top right | Key information not in the center | Cut out the kill notification separately and place it inside the safe area |
+| A teammate's swearing voice is kept | Did not listen through during editing | Listen through completely after the rough cut; mute or cut profanity |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写。
+The example only demonstrates usage; it is not a template, and project content is written according to the actual case.
 
-- 需求："我打了一把 1 打 4 的残局，想剪个短视频。"
-- 落值：竖屏 30 秒；卖"我强"；有现场解说。
-- 一句话：第 1 帧就是最后那一枪。
+- Request: "I played a 1 vs 4 clutch and want to make a short video."
+- Settled values: vertical 30 seconds; selling "I'm skilled"; live commentary.
+- One sentence: frame 1 is the final shot.
 
-结果清单（S1 的产物）：先定结果——最后一枪带走第四个人；再倒推需要：残血的血条、换弹的那一秒、两次反打。
+Result list (S1 output): define the result first—the last shot takes out the fourth player; then work backward to what is needed: the low-health bar, the second of reloading, and two counterattacks.
 
-| 时间 | 段落 | 放什么 |
+| Time | Section | What goes here |
 |---|---|---|
-| 0–3 秒 | 结果 | 最后一枪命中，"团灭"提示弹出 |
-| 3–6 秒 | 处境 | 字幕"1 打 4，残血，只剩半个弹夹" |
-| 6–21 秒 | 过程 | 三个动作各 5 秒：绕后、换弹、反打 |
-| 21–27 秒 | 峰值 | 最后一枪慢放，只留枪声和他的一声"走" |
-| 27–30 秒 | 回环 | 回到"团灭"提示，接回第 1 帧 |
+| 0–3 s | Result | The last shot hits, the "team wipe" notification pops up |
+| 3–6 s | Situation | Subtitle "1 vs 4, low health, only half a magazine left" |
+| 6–21 s | Process | Three actions, 5 seconds each: flank, reload, counterattack |
+| 21–27 s | Peak | The last shot in slow motion, keeping only the gunshot and his one word "go" |
+| 27–30 s | Loop | Return to the "team wipe" notification, connecting back to frame 1 |
 
-最容易错的一处：从跳伞落地开始剪。观众 2 秒内看不到结果就划走了。
+The most common mistake: starting the edit from the parachute landing. If viewers do not see the result within 2 seconds, they swipe away.

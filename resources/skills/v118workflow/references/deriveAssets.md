@@ -1,66 +1,66 @@
-# 衍生资产分析
+# Derived asset analysis
 
-分析当前已确认剧本需要的视觉变体及用户明确追加的设计，不在本阶段生成图片。画布操作见 [canvasOperations.md](canvasOperations.md)。
+Analyze the visual variants required by the currently confirmed script and any designs the user explicitly adds; do not generate images at this stage. See [canvasOperations.md](canvasOperations.md) for canvas operations.
 
-## 输入与落点
+## Inputs and output location
 
-- 从 `画布/剧本.json` 读取该集正式剧本；从 `画布/资产.json` 读取基础资产、既有变体及确认状态。
-- 依据剧本与资产描述直接判断，不要求导演规划提供旧版「衍生预划清单」。
-- 衍生清单及父子关系统一写入 `画布/资产.json`，本集画布仅保留引用和适用镜头说明。
-- 父资产必须真实存在；缺基础资产时记录缺口并返回基础资产阶段，不编造父节点或偷偷新建基础资产。
+- Read this episode's formal script from `画布/剧本.json`; read base assets, existing variants, and confirmation status from `画布/资产.json`.
+- Judge directly from the script and asset descriptions; do not require the director plan to provide a legacy "derived pre-planning list".
+- Write the derived list and parent-child relationships uniformly into `画布/资产.json`; the episode canvas keeps only references and notes on applicable shots.
+- Parent assets must really exist; when a base asset is missing, record the gap and return to the base asset stage. Do not invent parent nodes or quietly create new base assets.
 
-## 执行前加载知识
+## Knowledge to load before execution
 
-- 读取 [资产设计方法](knowledge/assetDesign.md) 的角色造型分层、场景变体；遇到用户明确追加的道具状态等需求时再读取相应章节。
-- 读取 [画风与视觉规则](knowledge/visualStyles.md) 的当前分支，并回读资产画布的“项目视觉约定”、父资产设计卡和已确认父图。
-- 用知识细化“不变项、允许变化项、材质/光照的连带变化”，写入资产画布；可用设计知识不等于扩大下表的默认提取范围。
+- Read character styling layers and scene variants in [asset design methods](knowledge/assetDesign.md); when the user explicitly adds needs such as prop states, read the corresponding sections as well.
+- Read the current branch in [art style and visual rules](knowledge/visualStyles.md), and read back the asset canvas's "Project visual conventions", parent asset design cards, and confirmed parent images.
+- Use the knowledge to refine "invariant items, allowed changes, and linked changes to material/lighting", and write them into the asset canvas; having design knowledge available does not mean expanding the default extraction scope in the table below.
 
-## 默认自动提取范围
+## Default automatic extraction scope
 
-| 类型 | 可以提取 | 不提取 |
+| Type | May extract | Do not extract |
 |---|---|---|
-| 角色 | 整体换装、变身特效、体型或结构的形态变化 | 瞬时表情、眼眶泛红、手眼嘴局部特写、单镜头姿态 |
-| 场景 | 同一地点的日景、夜景、清晨、黄昏等时段变体 | 单纯换机位、天气变化、破损状态 |
-| 道具 | 本流程不自动衍生 | 所有道具状态变体 |
+| Character | Full outfit changes, transformation effects, body-type or structural form changes | Transient expressions, reddened eyes, local close-ups of hands/eyes/mouth, single-shot poses |
+| Scene | Time-of-day variants of the same location: day, night, dawn, dusk | Mere camera-position changes, weather changes, damaged states |
+| Prop | This workflow does not derive automatically | All prop state variants |
 
-这是 v1.1.8 的默认提取边界。用户明确要求天气、机位或道具状态等额外设计时，记录该需求并直接使用对应知识方法，不受表中默认排除项限制；已有明确要求不重复询问是否需要，只确认尚未确定的设计和生成方案。
-默认自动提取以稳定、可复用、改变整体识别外观的资产状态为准；剧情写得重要不等于必须新建资产。用户已确认的额外参考图可保持同一身份和外形，仅改变机位或指定状态。
-同一状态已有确认图片时优先复用；已有待审版本时继续修订，不重复创建同名变体。
-每个父资产通常只需 1～5 个有依据的变体，没有需要时保持零个。
+This is the default extraction boundary of v1.1.8. When the user explicitly requests additional designs such as weather, camera position, or prop states, record the request and use the corresponding knowledge method directly, without being limited by the default exclusions in the table; for existing explicit requirements, do not ask again whether they are needed, and confirm only the undecided design and generation plan.
+Default automatic extraction targets asset states that are stable, reusable, and change the overall recognizable appearance; being important to the plot does not mean a new asset must be created. Additional reference images the user has confirmed may keep the same identity and shape while changing only the camera position or a specified state.
+When a confirmed image already exists for the same state, reuse it first; when a pending-review version exists, keep revising it and do not create a duplicate variant with the same name.
+Each parent asset usually needs only 1–5 justified variants, and zero when none are needed.
 
-## 分析与写入
+## Analysis and writing
 
-1. 按资产逐个对照剧本及用户明确需求，记录引发变化的场次、明确语句或需求依据。
-2. 区分基础态和目标态，写清「与基础态的差异」及「需要保留的身份特征」。
-3. 默认自动提取时，核查变化能否由单次分镜的动作、表情或构图表达，可以时不建立衍生；用户已明确要求的独立变体参考图按该范围制作设计草稿。
-4. 核对既有变体，复用或修订；仅对没有对应记录的状态新增草稿。
-5. 写入统一资产画布，并记录父资产的真实画布/节点引用，不能只输出聊天清单。
-6. 按对应知识落实设计：换装写妆容/发型/内搭/主服/鞋/配饰的实际变化而非全量重置；时段写光源、影长与灯的开关变化；额外道具状态写具体材质反应。把风格、色盘、材质与父图锁定项一并写回，待确认后才可用于生成。
+1. Check each asset against the script and explicit user requirements one by one, recording the scenes, exact lines, or requirement basis that trigger the change.
+2. Distinguish the base state from the target state, and write clearly "differences from the base state" and "identity features that must be preserved".
+3. For default automatic extraction, check whether the change can be expressed through a single storyboard shot's action, expression, or composition; if it can, do not create a derived asset. For standalone variant reference images the user has explicitly requested, make a design draft within that scope.
+4. Check existing variants and reuse or revise them; add drafts only for states with no corresponding record.
+5. Write into the unified asset canvas and record real canvas/node references for parent assets; do not output only a chat list.
+6. Implement the design per the corresponding knowledge: for outfit changes, write actual changes to makeup/hair/inner layer/main garment/shoes/accessories rather than a full reset; for time of day, write changes in light sources, shadow length, and which lights are on; for additional prop states, write specific material reactions. Write back the style, color palette, materials, and parent-image locked items together, and do not use them for generation until confirmed.
 
-## 可验产出
+## Verifiable output
 
-每项包含：父资产及父图引用、衍生名称、类型、不变项、变化描述、具体视觉设计、剧本或用户需求依据、适用集数/场次、图片状态。
-名称宜简短并可辨识，例如「角色名·战斗服」或「庭院·夜景」；与父资产保持可追溯关系。
-描述使用「与基础态的差异 · 目标视觉特征」，避免无依据扩写人物身份或世界设定。
-父图未确认或不可读取时可保存设计草稿，但不能标为可生成，也不能宣称有可用参考图。
-没有符合条件的变体时，把「无需新增衍生」及核查范围写入资产画布并同步本集进度。
+Each item includes: parent asset and parent image reference, derived name, type, invariants, change description, specific visual design, script or user requirement basis, applicable episodes/scenes, and image status.
+Names should be short and identifiable, for example "Character name · Combat outfit" or "Courtyard · Night", and must remain traceable to the parent asset.
+Descriptions use "differences from the base state · target visual features" and avoid expanding character identity or world settings without evidence.
+When the parent image is unconfirmed or unreadable, you may save a design draft, but it must not be marked as ready for generation, and you must not claim a usable reference image exists.
+When no variant meets the conditions, write "no new derived assets needed" and the checked scope into the asset canvas and sync this episode's progress.
 
-## 回读与确认
+## Read-back and confirmation
 
-1. 回读资产画布，核对本次新增/复用数量、父资产引用、剧本依据和图片状态。
-   同时核对设计沿用正确的画风约定：换装不改脸，改时段不换地点；媒介表现、材质与状态变化相符，额外变体有单独确认依据。
-2. 展示新增、复用、待补输入三类结果，明确图片尚未生成。
-3. 让用户确认全部、部分、修改或跳过；跳过的变体不得继续作为可用图片引用。
-4. 将确认范围写回资产画布及本集进度，停止本阶段。
-5. 后续按 [generateAssets.md](generateAssets.md) 生成已确认子集；不要自动发起任务。
+1. Read back the asset canvas and verify the number of new/reused items, parent asset references, script basis, and image status.
+   Also verify that the design follows the correct art style conventions: outfit changes do not change the face, time-of-day changes do not change the location; medium expression, materials, and state changes match, and additional variants have separate confirmation evidence.
+2. Show three categories of results: newly added, reused, and inputs still missing, and state clearly that images have not yet been generated.
+3. Let the user confirm all, some, modify, or skip; variants that are skipped must not continue to be referenced as available images.
+4. Write the confirmed scope back into the asset canvas and this episode's progress, and stop this stage.
+5. Later, generate the confirmed subset per [generateAssets.md](generateAssets.md); do not start tasks automatically.
 
-## 部分生成或跳过后的交接
+## Handoff after partial generation or skipping
 
-逐项写明“需要的剧情状态、现有可用图片、用户选择、影响的集/场、后续状态”，不能只留下“已跳过”三个字。
+Write item by item "required plot state, currently available images, user choice, affected episodes/scenes, subsequent status"; do not leave only the words "skipped".
 
-- 已有匹配状态的采用图：直接复用，并记录实际来源，不再新生成。
-- 只有基础态而没有所需状态：保留换装、夜景等剧情要求和未生成记录，不能把基础图冒称衍生图。分镜仍可写完整文本草稿，但受影响镜头标为“待素材/待方案确认”，不能进入对应媒体生成或宣称整集可制作。
-- 用户希望沿用现有图片继续时，提出具体替代方案，说明如何保留原剧情和视觉状态；只有该方案获得确认且当前模型确能承载，才更新相关分镜与实际引用。不自动删掉换装/夜景，也不把“跳过生成”解释为已同意视觉降级。
-- 不受缺口影响的镜头可按用户确认的子集继续；整集记录为部分完成，保留未解决范围。用户未重新授权时，不因下游读到缺口就再次发起已跳过的衍生任务。
+- When an adopted image with a matching state exists: reuse it directly, record the actual source, and do not generate it again.
+- When only the base state exists and the required state does not: keep the plot requirements for outfit changes, night scenes, and so on, along with the not-generated record, and do not pass off the base image as a derived image. The storyboard may still contain a complete text draft, but affected shots are marked "media pending/plan pending confirmation" and must not enter the corresponding media generation or be claimed as production-ready for the whole episode.
+- When the user wants to continue with existing images, propose a specific alternative and explain how it preserves the original plot and visual state; update the relevant storyboard and actual references only after that plan is confirmed and the current model can genuinely support it. Do not automatically delete outfit changes/night scenes, and do not interpret "skip generation" as agreement to a visual downgrade.
+- Shots unaffected by the gap may continue within the subset the user confirmed; record the whole episode as partially complete and keep the unresolved scope. Without new authorization from the user, do not start the skipped derived-asset tasks again just because downstream work sees the gap.
 
-来源与旧版决策提示词的冲突处理见 [sourceMap.md](sourceMap.md)。
+See [sourceMap.md](sourceMap.md) for how to handle conflicts between sources and legacy decision prompts.

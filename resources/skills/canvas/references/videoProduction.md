@@ -1,116 +1,116 @@
-# 视频制作的画布转换
+# Canvas translation for video production
 
-把已确定的创作内容变成用户可以编辑、连接和继续生成的画布。适用于剧本、小说和创意技能中的画布制作阶段；创作判断由对应技能负责，本文件只说明如何落实。工具调用约定见 [画布操作手册](../SKILL.md)，不需要访问外部资料。
+Turn confirmed creative content into a canvas that the user can edit, connect, and continue generating from. This applies to the canvas production stage of the script, novel, and creative skills; creative judgment belongs to the corresponding skill, and this file only explains how to implement it. Tool-call conventions are in the [canvas operations guide](../SKILL.md); no external references are needed.
 
-## 0. 逐阶段协作
+## 0. Stage-by-stage collaboration
 
-默认采用 Seedance 2.0/2.5 多参生产：先完成并确认本次范围的完整剧本，再根据剧本生成角色、场景、道具资产；从完整剧本拆出多个片段，每片段的全部镜头转成一份视频提示词，资产直接作为视频输入。一个片段可以有多个镜头和动作，对应一个视频节点；不默认生成关键帧。用户明确提出首帧、首尾帧、构图锁定等特殊要求时，再增加对应阶段。
+By default, use Seedance 2.0/2.5 multi-reference production: first complete and confirm the full script for this scope, then generate character, scene, and prop assets from the script; split the full script into multiple segments, turn all shots of each segment into one video prompt, and feed the assets directly as video inputs. A segment can contain multiple shots and actions and corresponds to one video node; do not generate keyframes by default. Add the corresponding stage only when the user explicitly asks for special requirements such as a first frame, first and last frames, or a locked composition.
 
-写资产提示词前必须读取 [资产图规范](../../script/references/assetGuide.md)，拆片段和写视频提示词前必须读取 [片段制作指南](../../script/references/productionGuide.md)。本文件负责画布映射，不能用操作说明代替上述具体模板。
+Before writing asset prompts, you must read the [asset image specification](../../script/references/assetGuide.md); before splitting segments and writing video prompts, you must read the [segment production guide](../../script/references/productionGuide.md). This file covers canvas mapping and must not replace those specific templates with operating instructions.
 
-| 阶段 | 给用户看的成果 | 确认后才推进的内容 |
+| Stage | Deliverable shown to the user | Work that proceeds only after confirmation |
 | --- | --- | --- |
-| 需求与简报 | 已知需求、尚缺的受众/时长/画幅/风格/声音/参考用途 | 故事与剧本；每轮只问当前必要的少量问题 |
-| 完整剧本 | 本次范围的逐场正文、完整动作和对白/OS/VO、开头经过与结尾；梗概不能代替正文 | 根据剧本提取角色、场景和道具；不能因题目熟悉就跳过剧本 |
-| 资产设计与准备 | 剧本资产清单、分类型提示词、角色面部特写及正侧背三视图等实际资产成果 | 按确认范围生成并验收素材，已有合格资产复用；通过后供视频使用 |
-| 剧本分片段与视频提示词 | 每片段的剧本范围、内部镜头、预计时长、承接状态及一份完整多参提示词 | 一个明确范围的完整片段小样，不按内部镜头各建生成任务 |
-| 视频小样 | 实际视频、已检查内容及需调整之处 | 用户确认效果后扩展其同意的镜头范围 |
-| 批量制作与交付 | 对应片段的素材、实际规格、剩余问题 | 剪辑/合成或下一批；没有合成能力就交付片段，不宣称成片 |
+| Requirements and brief | Known requirements, and the audience/duration/aspect ratio/style/sound/reference purpose still missing | Story and script; ask only a few questions that are necessary at each round |
+| Full script | Scene-by-scene text, complete action, and dialogue/OS/VO for this scope, with a beginning, middle, and end; a synopsis cannot replace the text | Extract characters, scenes, and props from the script; do not skip the script just because the subject is familiar |
+| Asset design and preparation | Script asset list, prompts by type, character facial close-ups and front/side/back three-view turnarounds, and other actual asset outputs | Generate and accept media within the confirmed scope, reusing qualified existing assets; after approval, make them available to video |
+| Script segmentation and video prompts | Script range, internal shots, estimated duration, continuity state, and one complete multi-reference prompt for each segment | A complete segment sample for one clearly defined scope; do not create a separate generation task for each internal shot |
+| Video sample | Actual video, inspected content, and points that need adjustment | After the user confirms the result, extend to the shot range they approve |
+| Batch production and delivery | Media for the corresponding segments, actual specifications, remaining issues | Editing/compositing or the next batch; without compositing capability, deliver segments and do not claim a finished film |
 
-- 每阶段先完成可审阅成果，再用可用的 `askUser` 询问“按当前方案继续 / 调整”；未提供该工具时文字提问并等待答复。等待真实回答后再推进，不在同一轮连做多个未经确认的阶段，也不把每次工具调用变成一次提问。涉及消耗算力生成时，问题明确写出本次生成方案和收费性质。
-- 用户已明确确认或授权连续完成的具体阶段直接沿用。确认简报不代表确认剧本，确认资产生成不代表验收生成结果，允许一个小样不代表允许整片批量生产。
-- `askUser` 的 `title`、`question` 都必填；多问题用 `fields`，字段名用 `visualStyle`、`referenceUse` 这样唯一的小驼峰名称。不要同时传 `fields` 和顶层 `options`。表单失败时修正参数重发，不能当作用户跳过；阶段确认被跳过、取消或未回答时保留成果并暂停，不自动批准，也不循环追问。
-- 用户调整内容后，先同步更新受影响的简报、分镜和节点提示词，再展示更新后的阶段成果。比如改为“无旁白”时，不能让画布保留旧旁白，而另用聊天里的新提示词直接生成。
-- 画布制作沿节点内的实际配置与生成能力执行；不能为了绕过阶段确认或节点参数缺口，转用其他生成工具偷偷换一套方案。
+- At each stage, first complete a reviewable output, then use the available `askUser` to ask "continue with the current plan / adjust"; if that tool is not available, ask in text and wait for a reply. Wait for a real answer before proceeding; do not complete multiple unconfirmed stages in one round, and do not turn every tool call into a question. When a step consumes compute for generation, state the generation plan and the billable nature explicitly in the question.
+- When the user has explicitly confirmed or authorized specific consecutive stages, continue them directly. Confirming the brief does not mean confirming the script; confirming asset generation does not mean accepting the generated results; allowing one sample does not mean allowing batch production of the whole film.
+- In `askUser`, both `title` and `question` are required; for multiple questions use `fields`, with unique lowerCamelCase field names such as `visualStyle` and `referenceUse`. Do not pass both `fields` and top-level `options`. If the form fails, fix the parameters and resend; do not treat it as the user skipping. If stage confirmation is skipped, cancelled, or unanswered, keep the output and pause; do not approve automatically, and do not keep asking in a loop.
+- After the user changes content, first update the affected brief, storyboard, and node prompts, then show the updated stage output. For example, if the user changes to "no narration", do not leave the old narration on the canvas and generate from a new prompt only in chat.
+- Canvas production follows the actual configuration and generation capabilities inside the nodes; do not switch to another generation tool and quietly change the plan in order to bypass stage confirmation or node parameter gaps.
 
-## 1. 读取现状，再决定需要哪些节点
+## 1. Read the current state, then decide which nodes are needed
 
-用 `getCanvas` 确认目标画布概览，按需传 `include: ["nodeTypes"]` 查询可用类型。用 `findCanvasNodes` 定位已有节点；已知 ID 时直接用 `getCanvasNodes` 查询必要字段，用 `getCanvasEdges` 查询局部连接，用 `getNodeTools` 查询函数。遵守分页、截断信息和游标，不读取整图详情；全图任务分批完成，仅保留当前批次和摘要。在当前画布制作时沿用当前画布；只有明确需要新画布或切换已有作品时才使用相应工具。
+Use `getCanvas` to confirm the target canvas overview, passing `include: ["nodeTypes"]` as needed to query available types. Use `findCanvasNodes` to locate existing nodes; when IDs are known, query the necessary fields directly with `getCanvasNodes`, query local connections with `getCanvasEdges`, and query functions with `getNodeTools`. Respect pagination, truncation information, and cursors; do not read full-graph details. Complete whole-graph tasks in batches, keeping only the current batch and a summary. When producing on the current canvas, continue using that canvas; use the corresponding tool only when a new canvas is clearly required or when switching to an existing work.
 
-- 节点类型从 `getCanvas` 的 `availableNodeTypes` 选择，内容修改与生成函数从 `getNodeTools` 返回的 `nodeTools` 清单选择，再通过 `nodeTools` 执行。名称相似不代表能力相同，不把示例名称当作固定类型 ID。
-- 用剧本场号、片段号或用户已有名称定位内容；内部镜号保留在片段计划和提示词中。结合文本、素材及连接区分同名节点，续作时只补当前缺项。
-- 文本、图像、视频是内容职责，不强制每个环节都建节点。已经存在的媒体输出可以直接连接下游，不另建复制结果的节点。
-- 先完成当前已确认阶段的一个制作单元，填内容、核对引用，再展开获准的范围。资产未确认时不批量建立整片视频节点，也不先建一批空节点再补内容。
+- Choose node types from `availableNodeTypes` in `getCanvas`, choose content modification and generation functions from the `nodeTools` list returned by `getNodeTools`, and execute through `nodeTools`. Similar names do not mean identical capabilities, and example names are not fixed type IDs.
+- Locate content by script scene number, segment number, or an existing user name; keep internal shot numbers in the segment plan and prompt. Distinguish same-named nodes by text, media, and connections, and when continuing work add only what is currently missing.
+- Text, images, and video are content responsibilities; you do not have to create nodes for every step. Existing media outputs can connect directly downstream; do not create extra nodes that copy results.
+- First complete one production unit of the currently confirmed stage, fill in content, verify references, and then expand to the approved scope. Before assets are confirmed, do not batch-create video nodes for the whole film, and do not create a batch of empty nodes to fill in later.
 
-## 2. 内容落在可编辑的位置
+## 2. Content goes where it can be edited
 
-| 内容 | 放在哪里 | 怎样使用 |
+| Content | Where it goes | How to use it |
 | --- | --- | --- |
-| 创意简报、完整剧本、片段与镜头表 | 文本节点 | 保存可编辑的正文和规划；不直接连到图片或视频生成节点。 |
-| 角色、场景、道具设计 | 对应资产的图片生成节点 | 按资产图规范填写：角色面部特写加完整三视图，场景/道具按各自类型与画风布局；不把片段动作、对白、运镜当成出图提示词。 |
-| 已确认角色图、场景图、道具图 | 已有媒体输出或素材节点 | 直接复用并连接多参视频节点；已有文件通过实际素材导入函数装入节点。 |
-| 一个片段的全部镜头 | 一个视频生成节点的提示词 | 从本段对应剧本与镜头计划转写一份三段式提示词，包含真实素材定义、顺序镜头及风格约束；不把内部镜头拆成多个节点。 |
-| 特殊要求的关键帧或首尾帧 | 对应图片生成节点 | 仅在该路线已明确确认时准备，不作为多参制作的固定中间步骤。 |
+| Creative brief, full script, segment and shot table | Text node | Store editable body text and planning; do not connect directly to image or video generation nodes. |
+| Character, scene, and prop design | The image generation node for the corresponding asset | Fill in per the asset image specification: a character facial close-up plus a complete three-view turnaround, and scenes/props laid out per their type and art style; do not treat segment action, dialogue, or camera movement as image prompts. |
+| Confirmed character, scene, and prop images | Existing media output or media node | Reuse directly and connect to multi-reference video nodes; load existing files into nodes through the actual media import function. |
+| All shots of one segment | The prompt of one video generation node | Convert the corresponding script and shot plan into one three-part prompt containing real media definitions, sequential shots, and style constraints; do not split internal shots into multiple nodes. |
+| Keyframes or first/last frames for special requirements | The corresponding image generation node | Prepare only when that route has been explicitly confirmed, not as a fixed intermediate step of multi-reference production. |
 
-操作顺序为：`addNode` → 记录返回的 `node.id` → `getNodeTools` 查询函数 → `renameNodes`（需要时，传 `renames` 数组）→ `nodeTools` 填内容。创建时也可直接设置名称；已有节点从修改内容开始。只创建空节点或把提示词留在聊天里，都不算完成画布搭建。
+The operating order is: `addNode` → record the returned `node.id` → `getNodeTools` to query functions → `renameNodes` (when needed, pass a `renames` array) → fill content through `nodeTools`. You can also set the name directly at creation; for existing nodes, start from modifying content. Creating only empty nodes or leaving prompts in chat does not count as completing canvas setup.
 
-当前内置节点可能提供 `node:setText`、`node:setImage`、`node:setVideo`、`node:setAudio`、`node:setPrompt`、`node:getConfig`、`node:setConfig` 和相应生成函数；只有本次函数清单确实包含它时才使用，参数读取该函数说明，不将这些名称套给其他插件。
+Current built-in nodes may provide `node:setText`, `node:setImage`, `node:setVideo`, `node:setAudio`, `node:setPrompt`, `node:getConfig`, `node:setConfig`, and corresponding generation functions; use them only when this task's function list actually contains them, read each function's documentation for parameters, and do not apply these names to other plugins.
 
-文本节点写入的是可供下游读取的文本内容，不等同于触发节点内的语言模型。文字已由当前助手完成时直接写入，不需要再次生成。用 `getCanvasNodes` 的 `fields: ["data"], dataKeys: ["textPath"]` 读取正文文件位置，再读取实际文件核对；需要查看当前内存正文时用 `path: ["outputs", "text", "value"]` 分段读取。默认详情未包含正文不代表节点为空，也不要猜路径或直接改文件替代节点函数。
+A text node stores text content that downstream nodes can read; it is not the same as triggering the language model inside the node. If the current assistant has already produced the text, write it directly and do not generate it again. Use `getCanvasNodes` with `fields: ["data"], dataKeys: ["textPath"]` to read the body file location, then read the actual file to verify; to inspect the current in-memory body, read it in parts with `path: ["outputs", "text", "value"]`. The default details not including the body does not mean the node is empty; do not guess paths or edit files directly instead of using node functions.
 
-新节点的文件或模型可能仍在初始化。收到明确的“尚未加载”错误时保留该节点，先处理独立内容，待初始化后再尝试；不要删除重建，也不要把暂未加载和确实未配置模型混为一谈。
+A new node's file or model may still be initializing. When you receive an explicit "not loaded yet" error, keep the node, handle independent content first, and retry after initialization; do not delete and recreate it, and do not confuse "not loaded yet" with "no model configured".
 
-素材导入必须使用已存在且可读取的文件。图片名称、描述、待生成提示词都不能当作图片文件。已有媒体在画布上时直接复用；缺少导入能力则明确该缺口，不用文本路径冒充媒体输出。
+Media import must use an existing, readable file. Image names, descriptions, and prompts to be generated are not image files. When existing media is on the canvas, reuse it directly; if import capability is missing, state that gap explicitly and do not pass off text paths as media outputs.
 
-## 3. 连接输入依赖，不连接制作步骤
+## 3. Connect input dependencies, not production steps
 
-先读取两端真实端口，再用 `connectNodes` 连接输出与兼容输入。端口 ID 和类型从最新节点信息获取。每条边都应回答“下游要使用上游的什么内容”。
+First read the actual ports on both ends, then use `connectNodes` to connect outputs to compatible inputs. Get port IDs and types from the latest node information. Every edge should answer "what content does the downstream node use from the upstream node".
 
-- 已连接的文字会作为上下文整段加入提示词，所以剧本和片段表不能当装饰线接入生成节点。助手先读完整剧本，再把本段原文和全部内部镜头转写到目标提示词中；剧本仍是内容来源。
-- 图像生成用于资产准备，视频直接接入已确认资产，以多参提示词描述整个片段；不能拿一张风格图代替小蝌蚪、青蛙或池塘资产，也不能把角色三视图变成视频里并排的三个角色。
-- 风格图只用于已确认的配色、笔触或材质；角色图约束身份外观，场景图约束环境空间，道具图约束物件形制。视频、音频参考仅在当前任务需要且目标实际支持时加入，不机械连接全部资产。
-- 每项实际使用的媒体都在提示词中写 `{{ref N}}`、素材名称和具体用途，不能只连边，或写“若附带参考图”。多个角色分别说明谁做什么，不能让模型猜素材对应关系。
-- 普通参考图不天然等于首帧或尾帧。首尾约束需要支持该方式的实际配置和正确顺序，不能仅在提示词里写“作为首帧”便宣称设置完成。
-- 先接线，再用 `getCanvasEdges` 的 `nodeIds: [目标ID], direction: "incoming"` 分页读完整目标入边。用 `getCanvasNodes` 的 `fields: ["data"], dataKeys: ["referenceOrder"]` 读取目标排序，用 `fields: ["ports", "outputs"]` 分批读取源节点并核对引用编号，最后调用目标的 `node:setPrompt`。默认详情不返回这些字段；分页和字段截断都须按[画布读取规则](../SKILL.md#读取画布)补齐。文字和媒体共用编号，不能把第一张图片一律写成参考 1。编号无法确认时不猜、不触发生成；接线、删除或排序改变后重新核对。
-- 两个视频节点的前后排列不要求连边。只有下段实际使用上段视频作为参考、延续等输入且目标支持时才连；剪辑顺序写在名称、位置或说明中。
+- Connected text is added to the prompt in full as context, so scripts and segment tables must not be wired into generation nodes as decoration. The assistant first reads the full script, then converts the original text of this segment and all internal shots into the target prompt; the script remains the content source.
+- Image generation is for asset preparation; video connects directly to confirmed assets and describes the whole segment with a multi-reference prompt. Do not use one style image in place of the tadpole, frog, or pond assets, and do not turn a character three-view turnaround into three characters standing side by side in the video.
+- Style images are used only for confirmed color palettes, brushwork, or materials; character images constrain identity and appearance, scene images constrain the environment and space, and prop images constrain object form. Add video or audio references only when the current task needs them and the target actually supports them; do not mechanically connect every asset.
+- For every piece of media actually used, write `{{ref N}}`, the media name, and the specific purpose in the prompt; do not merely connect an edge or write "if a reference image is attached". When there are multiple characters, state separately who does what; do not make the model guess the media mapping.
+- An ordinary reference image is not automatically a first or last frame. First/last-frame constraints require actual configuration that supports that method and the correct order; do not claim the setting is complete just by writing "as the first frame" in the prompt.
+- Wire first, then use `getCanvasEdges` with `nodeIds: [target ID], direction: "incoming"` to page through all target incoming edges. Use `getCanvasNodes` with `fields: ["data"], dataKeys: ["referenceOrder"]` to read the target ordering, use `fields: ["ports", "outputs"]` to read source nodes in batches and verify reference numbers, and finally call the target's `node:setPrompt`. Default details do not return these fields; both pagination and field truncation must be completed per the [canvas reading rules](../SKILL.md#读取画布). Text and media share numbering; do not always write the first image as reference 1. If numbering cannot be confirmed, do not guess and do not trigger generation; re-verify after wiring, deletion, or reordering changes.
+- Two video nodes arranged in sequence do not require an edge. Connect them only when the next segment actually uses the previous segment's video as a reference or continuation input and the target supports it; record editing order in names, positions, or notes.
 
-当前内置节点按目标输入端口（通常为 `in`）收集有效入边。存在 `data.referenceOrder[端口ID]` 时，按其中的键排序，键为 `encodeURIComponent(JSON.stringify([source, sourceHandle]))`；未列入的项按入边顺序排在后面，没有排序配置时保持入边顺序。列表中第 N 项就是 `{{ref N}}`。这些是核对依据，不是让助手直接修改节点数据的接口。
+Current built-in nodes collect effective incoming edges at the target input port (usually `in`). When `data.referenceOrder[port ID]` exists, sort by its keys, where each key is `encodeURIComponent(JSON.stringify([source, sourceHandle]))`; items not listed come after in incoming-edge order, and when there is no ordering configuration, keep incoming-edge order. The Nth item in the list is `{{ref N}}`. These are verification references, not an interface for the assistant to modify node data directly.
 
-提示词开头用真实 `{{ref N}}` 定义主体、场景、道具及稳定特征；之后按本段原镜号逐镜写动作与空间、单一主运镜、完整台词和声音，最后写已确认风格与必要约束。写法和完整多镜示例见 [制作指南](../../script/references/productionGuide.md)。不能用一句“引用小蝌蚪和池塘，游向青蛙”替代整段剧情与镜头，也不能仅因有标记便宣称模型已准确遵循。
+At the start of the prompt, use real `{{ref N}}` definitions for subjects, scenes, props, and stable features; then write action and space, a single primary camera movement, complete dialogue, and sound shot by shot in the original shot order; finally write the confirmed style and necessary constraints. See the [production guide](../../script/references/productionGuide.md) for the writing method and a complete multi-shot example. Do not replace the whole plot and shots with a sentence like "reference the tadpole and the pond, swimming toward the frog", and do not claim that the model follows them accurately just because markers are present.
 
-生成用到的上游内容必须准备好。可先搭好依赖并填写下游提示词，但空输出、尚未生成的图像不能作为已就绪参考启动下游。
+Upstream content used for generation must be ready. You may wire dependencies and write downstream prompts first, but empty outputs and images not yet generated cannot serve as ready references to start downstream generation.
 
-## 4. 触发生成前核对当前能力
+## 4. Verify current capabilities before triggering generation
 
-读取生成节点的实际提示词、当前配置与已连接素材，先展示本次生成对象与数量、模型、画幅/分辨率/视频时长、完整提示词及参考，并告知会产生费用，再询问是否消耗算力生成，等明确同意后才调用生成函数。费用无可靠报价时说明未知。单张、变体和小样也适用；一个具体批次可确认一次，超出已批准范围的追加、重生成或可能收费的重试重新确认。确认内容设计或让助手继续，不等于批准未经说明、需要消耗算力的生成调用。用户只要求搭建或修改提示词时，不自动生成。
+Read the generation node's actual prompt, current configuration, and connected media; first show what will be generated this time and how many items, the model, aspect ratio/resolution/video duration, the full prompt, and references, and state that charges will be incurred; then ask whether to consume compute for generation, and call the generation function only after explicit consent. If the cost has no reliable quote, say it is unknown. The same applies to a single image, variants, and samples; one specific batch may be confirmed once, while additions beyond the approved scope, regeneration, or billable retries require new confirmation. Confirming the content design or telling the assistant to continue does not approve an unexplained generation call that consumes compute. When the user only asks to set up or modify prompts, do not generate automatically.
 
-模型、比例、分辨率、模式、时长与声音选项必须与用户当前确认一致。需要核对时，通过本节点的 `node:getConfig` 读取当前配置及可用模型能力；沿用用户已确认且满足任务的配置，不为普通编辑重新选模型。未指定供应商时默认按工具返回顺序选择实际可用且支持所需输入、型号与规格的 Openflow 模型，节点自动填入的默认模型不算用户指定；没有适用的 Openflow 模型则说明并确认替代供应商或模型。视频尚未确定制作模型时，按已确认路线选择实际提供的 Seedance 2.0/2.5 多参能力，不能只因名称相同就假定支持所需素材、数量和规格。提示词写“9:16”不能让 `16:9` 节点变成竖屏，写“6秒”也不能覆盖实际 `4` 秒。
+Model, ratio, resolution, mode, duration, and sound options must match what the user has currently confirmed. When verification is needed, read the current configuration and available model capabilities through this node's `node:getConfig`; reuse a configuration the user has confirmed and that meets the task, and do not reselect a model for ordinary edits. When no provider is specified, choose by default the first actually available Openflow model in the order returned by the tool that supports the required inputs, model, and specifications; a default model filled in automatically by the node does not count as user-specified. If no applicable Openflow model exists, explain and confirm an alternative provider or model. When the video production model is not yet decided, choose from the actually offered Seedance 2.0/2.5 multi-reference capabilities according to the confirmed route; do not assume support for the required media, count, and specifications just because the name matches. Writing "9:16" in the prompt does not turn a `16:9` node into portrait, and writing "6 seconds" does not override an actual `4` seconds.
 
-需要调整时，通过实际提供的 `node:setConfig` 只修改本次所需选项，参数和支持范围以函数说明及 `node:getConfig` 为准；切换模型时一并提供供应商与模型。配置修改不触发生成，核对生效结果后再按已确认范围调用生成函数。目标确实没有可用配置能力时，才指出具体节点与待调整选项，请用户处理。不得把参数塞进 `node:setPrompt`、直接改画布 JSON，或转用媒体工具绕开冲突。
+When adjustment is needed, use the actually provided `node:setConfig` to change only the options required this time; parameters and supported ranges follow the function documentation and `node:getConfig`; when switching models, provide both provider and model. Configuration changes do not trigger generation; verify the effective result, then call the generation function within the confirmed scope. Only when the target truly has no usable configuration capability should you point out the specific node and the options to adjust and ask the user to handle it. Do not stuff parameters into `node:setPrompt`, edit the canvas JSON directly, or use a media tool to bypass conflicts.
 
-节点只为未设置或不兼容的选项补默认值。图片使用模型支持的最低分辨率，比例默认 `16:9`。视频使用支持的最短时长和对应最低分辨率，在该组合支持的比例中优先选 `9:16`，其次选首个可用比例。声音默认开启并服从模型音频能力。已有有效设置不被默认值覆盖，也不主动把用户已确认的较高规格改成默认最低值。
+Nodes fill defaults only for options that are unset or incompatible. Images use the lowest resolution supported by the model, with `16:9` as the default ratio. Video uses the shortest supported duration and the corresponding lowest resolution; among the ratios supported by that combination, prefer `9:16`, then the first available ratio. Sound is on by default and follows the model's audio capabilities. Existing valid settings are not overwritten by defaults, and confirmed higher specifications are not actively reduced to the default minimum.
 
-按已确认依赖推进：完整剧本 → 角色/场景/道具资产 → 剧本分片段与逐段多参提示词 → 片段小样 → 获准的其余片段。规划表记录时长，正式 Seedance 提示词默认按镜号组织而不写绝对秒数时间轴。已有资产直接复用，不逐镜增加关键帧，不对同一节点重复发起生成。
+Proceed along the confirmed dependencies: full script → character/scene/prop assets → script segmentation and per-segment multi-reference prompts → segment samples → the remaining approved segments. The planning table records duration; formal Seedance prompts are organized by shot number by default rather than with absolute-second timelines. Reuse existing assets directly, do not add keyframes for every shot, and do not repeatedly trigger generation for the same node.
 
-请求失败时先读取错误并检查当前参数。在已确认规格内可以纠正明确的参数格式问题；不能自行降分辨率、缩时长、换模型/模式、删除参考或改变声音来“跑通”。这些变化要先解释影响并询问用户。同类错误未找到原因时停下，不连续试不同制作路线。
+When a request fails, first read the error and check the current parameters. Within confirmed specifications, you may correct clear parameter-format problems; do not lower resolution, shorten duration, switch model/mode, remove references, or change sound on your own just to "make it run". Explain the impact of such changes and ask the user first. If the cause of a similar error is not found, stop; do not keep trying different production routes.
 
-## 5. 后台开始与完成分开处理
+## 5. Treat background start and completion separately
 
-发起前记录该节点原有输出。生成函数返回“已开始”后，当前步骤仅是已提交；不要立即宣称有新素材，也不要再次调用同一生成函数来等待结果。
+Before triggering, record the node's existing outputs. After the generation function returns "started", the current step is only submitted; do not immediately claim there is new media, and do not call the same generation function again to wait for the result.
 
-- 优先使用工具实际提供的完成通知、等待或状态能力。当前没有可靠状态查询时，不编造查询函数，也不把节点仍存在或旧输出仍可见当作成功。
-- 可先完成其他不依赖此结果的文字和结构工作，再读取画布检查输出。需要重新生成时，旧输出不能证明本次完成；应有新的结果或明确完成证据，并确认媒体可读。
-- 只有上游结果确实就绪且用户确认本阶段效果后，才启动下游；助手自评不能代替用户验收。没有新结果且无法确认状态时标记待完成，保留已搭好的结构与依赖，不高频空转查询或重复提交。
-- 当前媒体生成由节点持有，卸载可能取消任务。生成期间不为了整理工作而切换画布、删除或重建生成节点；整理可在同一画布移动位置。
-- 本轮只换了提示词时，已有媒体仍是旧版本；报告修改完成和生成状态时分清，不能把旧图当成修改后结果。
-- 生成进行中改提示词不会改变已提交的那次请求；要让修改参与下一次生成，先确认当前任务结束或通过实际停止能力取消。停止对话也不等于停止节点后台任务。
+- Prefer the completion notification, wait, or status capabilities actually provided by the tools. When there is no reliable status query, do not invent a query function, and do not treat the node still existing or the old output still being visible as success.
+- You may first complete other text and structural work that does not depend on this result, then read the canvas to check the output. When regeneration is needed, the old output cannot prove this run completed; there should be a new result or clear evidence of completion, and the media must be confirmed readable.
+- Start downstream work only after the upstream result is truly ready and the user has confirmed this stage's result; the assistant's self-assessment cannot replace user acceptance. When there is no new result and the status cannot be confirmed, mark it as pending, keep the structure and dependencies already built, and do not spin on high-frequency queries or resubmit repeatedly.
+- Current media generation is owned by the node, and unloading may cancel the task. During generation, do not switch canvases, delete, or recreate generation nodes just to tidy up; tidying can move positions within the same canvas.
+- If only the prompt changed this round, existing media is still the old version; distinguish "edit complete" from "generation status" when reporting, and do not present the old image as the modified result.
+- Editing the prompt while generation is in progress does not change the request already submitted; to include the edit in the next generation, first confirm the current task has ended or cancel it through the actual stop capability. Stopping the conversation does not stop the node's background task.
 
-## 6. 示例：三镜头组成一个视频片段
+## 6. Example: three shots form one video segment
 
-假设已确认的完整短剧本为“林宁推门进屋，发现桌上的信，拆开信封后停住”，无对白。模型实际容量能容纳这段连续事件；节点类型、ID 与端口仍从当前工具获取。
+Assume the confirmed complete short script is "Lin Ning pushes the door open and enters the room, finds the letter on the table, opens the envelope, and then freezes", with no dialogue. The model's actual capacity can hold this continuous event; node types, IDs, and ports still come from the current tools.
 
-1. 从剧本提取林宁、房间、信件，复用已有合格素材；缺项按资产图规范制作，展示角色参考板、无人物场景图和道具图并等待确认。
-2. 将该连续事件作为“场01·片段01”，内部安排三个镜头：中景跟拍进屋，特写发现信件，中近景固定观察拆信后的反应。三个镜头都保留在该片段的同一份视频提示词中。
-3. 只创建一个“场01·片段01·视频”节点，接入三个真实资产，核对引用顺序，按三段式写素材定义、三个镜头的完整动作/环境音和风格约束。剧本文本不直接连入节点，不额外制作开门、信件、反应三张分镜图。
-4. 核对节点实际模型、模式、时长、画幅与声音，展示片段计划、完整提示词、数量与费用，用户明确批准本次算力消耗方案后再调用一次生成；展示实际片段并询问调整。其他片段仅按已获准的算力消耗范围继续，不按每个内部镜头另发一次请求。
-5. 要展示结果使用 `fitCanvas`；局部排布用 `moveNodes`，只有用户要求整理整幅画布时才用 `arrangeCanvas`。多个片段不因时间先后自动连边，未剪辑时明确交付为视频片段。
+1. Extract Lin Ning, the room, and the letter from the script, and reuse existing qualified media; produce missing items per the asset image specification, show the character reference sheet, the scene image without people, and the prop image, and wait for confirmation.
+2. Treat this continuous event as "Scene 01 · Segment 01" with three internal shots: a medium tracking shot following him into the room, a close-up discovering the letter, and a fixed medium close shot observing his reaction after opening it. Keep all three shots in the same video prompt for this segment.
+3. Create only one "Scene 01 · Segment 01 · Video" node, connect the three real assets, verify reference order, and write the media definitions, the complete action and ambient sound of the three shots, and style constraints in the three-part form. Do not connect the script text directly to the node, and do not additionally make three storyboard images for the door, the letter, and the reaction.
+4. Verify the node's actual model, mode, duration, aspect ratio, and sound; show the segment plan, full prompt, count, and cost; call generation once after the user explicitly approves this compute plan; show the actual segment and ask for adjustments. Continue other segments only within the approved compute scope, and do not send a separate request for each internal shot.
+5. Use `fitCanvas` to present results; use `moveNodes` for local layout, and use `arrangeCanvas` only when the user asks to tidy the whole canvas. Multiple segments are not automatically connected in chronological order; when unedited, deliver them clearly as video segments.
 
-## 7. 核对画布交付
+## 7. Verify the canvas delivery
 
-完成后用 `getCanvasNodes` / `getCanvasEdges` 核对受影响节点、文字或提示词、局部连接与输出，按需 `fitCanvas` 展示本次范围。检查截断提示，必要时沿 `path` 分段补齐内容。不要把交付核对变成默认重排整幅画布；若已按用户要求调用 `arrangeCanvas`，它已适配视口，无需额外整理或重复适配。标题或位置不能代替内容验证。
+When finished, use `getCanvasNodes` / `getCanvasEdges` to verify affected nodes, text or prompts, local connections, and outputs, and use `fitCanvas` as needed to show this scope. Check truncation notices and, when necessary, fill in content in parts along `path`. Do not turn delivery verification into a default rearrangement of the whole canvas; if `arrangeCanvas` was already called at the user's request, it has adapted the viewport, so no extra tidying or repeated fitting is needed. Titles or positions cannot replace content verification.
 
-分别报告已写入内容、已建立引用、已提交生成、已有新产物、已查看验收和已合成的部分。只有文件工具时不能用直接编写画布文件冒充实时操作；缺少画布工具时保留创作成果，并明确需要打开目标画布或启用相应能力。
+Report separately what content was written, what references were established, what generation was submitted, what new outputs exist, what has been viewed and accepted, and what has been composited. When only file tools are available, do not pass off directly writing canvas files as live operation; when canvas tools are missing, keep the creative output and state clearly that the target canvas must be opened or the corresponding capability enabled.
 
-## 参考依据
+## References
 
-创作方法的公开来源见 [制作来源说明](../../script/references/sources.md)。操作时使用本手册、已安装的本地制作指南和实际工具返回值，无需访问外部资料。
+Public sources for the creative methods are in the [production sources note](../../script/references/sources.md). When operating, use this guide, the installed local production guides, and actual tool return values; no external references are needed.

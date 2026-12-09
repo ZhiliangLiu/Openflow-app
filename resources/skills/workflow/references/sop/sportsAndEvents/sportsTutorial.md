@@ -1,136 +1,136 @@
-# 运动教学
+# Sports tutorial
 
-这是纠错题，不是演示题：观众来确认"我做的那个是不是错的"，核心交付是**正确与错误的同机位对照**。判据：找个没做过的人照做一遍，他能说出卡在第几步、卡在哪个关节；说不出，就是那一步没交代条件。
+This is a correction task, not a demonstration task: viewers come to confirm "is what I'm doing wrong", and the core deliverable is a **same-camera comparison of correct and incorrect**. Test: find someone who has never done it, have them follow along once, and they can say which step they got stuck at and which joint; if they cannot, that step did not explain its conditions.
 
-## 一、适用 / 不适用
+## 1. Applicable / not applicable
 
-- 适用：一个动作、一组训练、一次纠错、器械使用、热身与放松、跑姿与发力；单动作 120 秒、一组动作 180 秒。
-- 不适用：赛事高光 → `eventHighlights.md`；讲原理机制 → `educationalVideos/scienceExplainer.md`；带课时的系统课 → `educationalVideos/courseVideo.md`；医疗康复处方、用药与诊断 → 不属本 skill，指向专业人员。
-- **安全写在最前面，不写在最后一行**：
+- Applicable: one movement, one set of exercises, one correction session, equipment use, warm-up and cool-down, running form and force production; 120 seconds for a single movement, 180 seconds for a set.
+- Not applicable: event highlights → `eventHighlights.md`; explaining principles and mechanisms → `educationalVideos/scienceExplainer.md`; a structured course with lesson hours → `educationalVideos/courseVideo.md`; medical rehabilitation prescriptions, medication, and diagnosis → not part of this skill; refer to a professional.
+- **Safety goes at the very front, not on the last line**:
 
-| 安全项 | 必须写成 | 出现位置 |
+| Safety item | Must be written as | Where it appears |
 |---|---|---|
-| 禁忌人群 | 具体到人：孕期、术后 6 个月内、膝关节急性疼痛期、未控制的高血压 | 片头安全段，字幕 + 口播 |
-| 停止信号 | 出现刺痛、眩晕、关节弹响伴痛、麻木就停 | 片头安全段 |
-| 疼痛处置 | 停练、冰敷 15 分钟、48 小时不缓解就医 | 结尾一屏，停留 ≥ 3 秒 |
-| 医疗边界 | 不诊断、不荐药、不给康复处方、不承诺疗效 | 全片 |
+| Contraindicated groups | Specific to people: pregnancy, within 6 months after surgery, acute knee pain, uncontrolled hypertension | Opening safety section, subtitles + voiceover |
+| Stop signals | Stop on sharp pain, dizziness, joint clicking with pain, or numbness | Opening safety section |
+| Pain management | Stop training, ice for 15 minutes, see a doctor if it does not improve within 48 hours | One screen at the end, held ≥ 3 seconds |
+| Medical boundary | Do not diagnose, recommend medication, give rehabilitation prescriptions, or promise results | Throughout the film |
 
-## 二、开工必问
+## 2. Must-ask before starting
 
-一次一个。
+One at a time.
 
-1. 教哪个动作，学完怎么算做到了？——答不出判断标准，先别开工。
-2. 谁学：零基础、有基础、青少年、中老年？——决定强度、幅度与禁忌。
-3. 有没有伤病、手术史、孕期、心血管问题？——有就只做保守版，开头挂"先问医生"。
-4. 场地器材有什么，缺什么能替代？
+1. Which movement are you teaching, and how do we know after learning it that it has been achieved?—if you cannot answer with a criterion, do not start.
+2. Who is learning: complete beginners, people with some experience, teenagers, middle-aged and older adults?—this determines intensity, range, and contraindications.
+3. Any injuries, surgery history, pregnancy, or cardiovascular issues?—if yes, make only a conservative version and put "ask a doctor first" at the beginning.
+4. What space and equipment are available, and what can substitute for what is missing?
 
-"你看着办"就落：单动作 120 秒、3 个分解、1 个错误示范、正侧双机位、开头安全卡、只做自重不加负荷，说明可推翻。
+If they say "你看着办" ("you decide"), settle on: 120-second single movement, 3 breakdown steps, 1 error demonstration, front and side camera positions, an opening safety card, bodyweight only with no added load, and explain that it can be overridden.
 
-## 三、规格
+## 3. Specifications
 
-| 项 | 短版（单动作） | 长版（一组动作） |
+| Item | Short version (single movement) | Long version (a set of movements) |
 |---|---|---|
-| 时长 | 120 秒 | 180 秒 |
-| 机位 | 正面 + 侧面固定；纠错镜与正确镜同机位、同景别、同距离 | 同左 |
-| 单镜 | 一步一镜，镜内"进入 → 执行 → 停在结果" | 同左 |
-| 变速 | 只对等待与重复段加速并标倍数；关键动作原速 | 同左 |
-| 安全段 | 0–6 秒 | 0–9 秒 |
+| Duration | 120 seconds | 180 seconds |
+| Camera positions | Fixed front + side; correction shot and correct shot at the same camera position, shot size, and distance | Same as left |
+| Single shot | One shot per step, within the shot "enter → execute → stop at the result" | Same as left |
+| Speed changes | Speed up only waiting and repetition passages, with the multiplier marked; key movements at original speed | Same as left |
+| Safety section | 0–6 seconds | 0–9 seconds |
 
-## 四、结构
+## 4. Structure
 
-| 段落 | 短版 | 长版 | 占比 | 这一段要完成什么 |
+| Section | Short version | Long version | Proportion | What this section must accomplish |
 |---|---|---|---|---|
-| 安全与准备 | 0–6 秒 | 0–9 秒 | 0–5% | 禁忌人群、停止信号、场地器材 |
-| 标准动作先行 | 6–18 秒 | 9–27 秒 | 5–15% | 先看做完什么样，一句"几步能学会" |
-| 分解 | 18–66 秒 | 27–99 秒 | 15–55% | 短版 3 步、每步 16 秒；长版 4 个动作、每个 18 秒 |
-| 完整串联 | 66–84 秒 | 99–126 秒 | 55–70% | 连起来原速做一遍，不切碎 |
-| 错误对照 | 84–108 秒 | 126–162 秒 | 70–90% | 短版 1 个错、长版 2 个；错一次给人看，再说怎么改 |
-| 自测与进阶 | 108–120 秒 | 162–180 秒 | 90–100% | 怎么知道做对了；加负荷的顺序 |
+| Safety and preparation | 0–6 s | 0–9 s | 0–5% | Contraindicated groups, stop signals, space and equipment |
+| Standard movement first | 6–18 s | 9–27 s | 5–15% | See what it looks like when done, plus one line "how many steps to learn it" |
+| Breakdown | 18–66 s | 27–99 s | 15–55% | Short version 3 steps, 16 seconds each; long version 4 movements, 18 seconds each |
+| Full sequence | 66–84 s | 99–126 s | 55–70% | Do it once at original speed without cutting it up |
+| Error comparison | 84–108 s | 126–162 s | 70–90% | Short version 1 error, long version 2; show the error once, then explain how to fix it |
+| Self-test and progression | 108–120 s | 162–180 s | 90–100% | How to know it is correct; the order for adding load |
 
-每步三件套：做什么 → 变成什么样 → 怎么知道对了。例：「髋向后坐，膝盖对准第二脚趾 → 大腿接近与地面平行 → 从侧面看，膝盖朝着第二脚趾的方向、脚跟不离地、腰不塌」。
+Three items per step: what to do → what it should look like → how to know it is right. Example: "Push the hips back, knees track over the second toe → thighs approach parallel to the floor → from the side, knees point toward the second toe, heels stay down, lower back does not collapse."
 
-两条说明：只教一次健身里的一段（准备、基本、放松）时，开头说清教哪段；加负荷顺序是先加每天时长、再加每周天数、最后加强度。
+Two notes: when teaching only one part of a workout (preparation, basic, cool-down), state at the beginning which part; the progression order is to add daily duration first, then weekly days, and finally intensity.
 
-## 五、资产清单
+## 5. Asset list
 
-| 资产 | 要不要 | 说明 |
+| Asset | Needed? | Notes |
 |---|---|---|
-| 示范者 | 必须 | 真人实拍；同一个人、同一套衣服、同一双鞋 |
-| 场地 | 必须 | 地面材质、颜色、边界固定 |
-| 器械 | 关键器械必须 | 型号、重量、颜色一致 |
-| 安全卡 | 必须 | 后期模板：禁忌人群、停止信号、疼痛处置 |
+| Demonstrator | Required | Live-action real person; the same person, the same outfit, the same shoes |
+| Space | Required | Floor material, color, and boundaries fixed |
+| Equipment | Required for key equipment | Model, weight, and color consistent |
+| Safety card | Required | Post-production template: contraindicated groups, stop signals, pain management |
 
-**示范动作一律真人实拍，不用生成替代**——生成的动作"看起来对、其实是错的"，会教人受伤。生成只补空镜与示意（如肌肉发力示意，标"示意"）。
+**Demonstration movements are always filmed with a real person; never use generation as a substitute**—a generated movement "looks right but is actually wrong" and can teach people to injure themselves. Generation only fills B-roll and illustration (such as a muscle-activation diagram, labeled "illustration").
 
-## 六、方法论调用
+## 6. Methodology calls
 
-以下文件都在 `references/methods/`。
+The following files are all under `references/methods/`.
 
-| 阶段 | 读 | 本类目怎么用 |
+| Stage | Read | How this category uses it |
 |---|---|---|
-| S1 | [脚本与口播](../../methods/scriptsAndNarration.md) 一、二、四、八 | 不写剧本，写步骤卡：每步一行动作、一行可见结果、一行判断标准 |
-| S2–S3 | — | 正确版与错误版同机位同场地准备；不做生成资产板 |
-| S4 | [镜头设计](../../methods/shotDesign.md) 二、六 | 机位开工前定死，全身入画、关节不裁；只给示意与空镜写提示词 |
-| S5 | [画布与交付](../../methods/canvasAndDelivery.md) 三 | 先拍最难那一步，能看清再补简单步 |
-| S6 | [声音](../../methods/sound.md) 九；[脚本与口播](../../methods/scriptsAndNarration.md) 四、六 | 字幕写动作指令，角度、次数、时长、组数单独一屏 |
+| S1 | [Script and narration](../../methods/scriptsAndNarration.md) 1, 2, 4, 8 | Do not write a script; write step cards: one line of action, one line of visible result, one line of criterion per step |
+| S2–S3 | — | Prepare correct and incorrect versions at the same camera position and location; do not make generated asset boards |
+| S4 | [Shot design](../../methods/shotDesign.md) 2, 6 | Fix camera positions before shooting; full body in frame, joints not cropped; write prompts only for illustrations and B-roll |
+| S5 | [Canvas and delivery](../../methods/canvasAndDelivery.md) 3 | Film the hardest step first; once it is clear, add the easier steps |
+| S6 | [Sound](../../methods/sound.md) 9; [Script and narration](../../methods/scriptsAndNarration.md) 4, 6 | Subtitles carry movement instructions; angle, repetitions, duration, and sets get their own screen |
 
-本类目用不上：故事与剧作、资产设计、表演与动作、分段与装配。
+Not used in this category: story and screenwriting, asset design, performance and action, segmentation and assembly.
 
-## 七、制作流程
+## 7. Production flow
 
-| 阶段 | 本类目做什么 | 产出 |
+| Stage | What this category does | Output |
 |---|---|---|
-| S0 | 判断标准与风险清单（禁忌、停止信号）先定，答不出就停 | 规格 + 风险清单 |
-| S1 | 步骤卡 | 步骤卡 |
-| S2 | 示范者、场地、器械盘点 | 素材表 |
-| S3 | 安全卡与字幕模板 | 模板 |
-| S4 | 示意镜提示词（可空） | 补镜清单 |
-| S5 | 实拍：最难一步先拍；正确与错误同机位 | 素材 |
-| S6 | 指令字幕、数字屏、口播 | 混音版 |
-| S7 | 第八节清单 + 跟做测试 | 成片 |
+| S0 | Define criteria and a risk list (contraindications, stop signals) first; if you cannot, stop | Specifications + risk list |
+| S1 | Step cards | Step cards |
+| S2 | Inventory demonstrator, space, and equipment | Material table |
+| S3 | Safety card and subtitle templates | Templates |
+| S4 | Illustration shot prompts (may be empty) | Pick-up shot list |
+| S5 | Live action: film the hardest step first; correct and incorrect at the same camera position | Material |
+| S6 | Instruction subtitles, number screens, voiceover | Mixed version |
+| S7 | Section 8 checklist + follow-along test | Final film |
 
-## 八、验收清单
+## 8. Acceptance checklist
 
-- [ ] 时长与六段占比按表
-- [ ] 安全四项齐，整段落在片头安全段内；疼痛处置在结尾停留 ≥ 3 秒
-- [ ] 每一步都有可见结果和判断标准
-- [ ] 错误示范数量够，且给了改法
-- [ ] 纠错镜与正确镜同机位、同景别、同距离
-- [ ] 全身可见，关节不被裁切
-- [ ] 关键动作原速，变速段标了倍数
-- [ ] 没有用生成替代示范动作
-- [ ] 跟做测试通过
+- [ ] Duration and the six-section proportions follow the table
+- [ ] All four safety items are present, entirely within the opening safety section; pain management stays ≥ 3 seconds at the end
+- [ ] Every step has a visible result and a criterion
+- [ ] Enough error demonstrations, and each includes a fix
+- [ ] Correction shots and correct shots use the same camera position, shot size, and distance
+- [ ] Full body visible, joints not cropped
+- [ ] Key movements at original speed; speed-changed passages mark the multiplier
+- [ ] No generated substitute for demonstration movements
+- [ ] Follow-along test passes
 
-## 九、常见失败与修法
+## 9. Common failures and fixes
 
-| 症状 | 原因 | 修法 |
+| Symptom | Cause | Fix |
 |---|---|---|
-| 照着做，做出来不一样 | 省略了角度、节奏、呼吸、起始位置 | 把隐含条件写成字幕数字 |
-| 只演对的 | 觉得错误示范不体面 | 补错误版，与正确版同机位 |
-| 动作看起来对其实错 | 用生成替代了示范 | 换真人实拍 |
-| 安全提示一闪而过 | 当片头 | 整段压进安全段，字幕与口播同时出 |
-| 竖版裁掉了脚 | 按横屏构图再裁 | 竖版重新取景，全身入画 |
-| 示范者动作太标准，新手做不到 | 只拍了专业版 | 补一个降低难度的版本（扶墙、减小幅度） |
-| 计数和口令对不上画面节奏 | 后期配口令 | 口令按示范实际节奏录，或现场同期录 |
+| Following along produces a different result | Angle, rhythm, breathing, or starting position omitted | Write implicit conditions as subtitle numbers |
+| Only the correct version shown | Thinking an error demo is undignified | Add the incorrect version at the same camera position |
+| The movement looks right but is wrong | Generation substituted for demonstration | Switch to live-action filming |
+| Safety notice flashes by | Treated as an opening title | Put the whole passage in the safety section, with subtitles and voiceover together |
+| Vertical version crops off the feet | Framed for horizontal then cropped | Reframe for vertical with the full body in frame |
+| The demonstrator's form is too advanced for beginners | Only the professional version filmed | Add an easier version (holding a wall, reduced range) |
+| Counting and cues do not match the image rhythm | Cues added in post | Record cues to the actual demonstration rhythm, or record sync on site |
 
-## 十、示例
+## 10. Example
 
-示例只演示用法，不是模板，项目内容按实际写。
+The example only demonstrates usage; it is not a template, and project content is written according to the actual case.
 
-- 需求："教零基础的人做徒手深蹲，别把膝盖做伤。"
-- 落值：单动作 120 秒；零基础成年人；自重不加负荷；正面 + 侧面双机位。
-- 判断标准："膝盖始终朝着第二脚趾的方向，脚跟不离地，背是一条直线，蹲到大腿接近与地面平行。"（膝盖略超过脚尖本身不算错，内扣和脚跟抬起才是）
+- Request: "Teach complete beginners to do bodyweight squats without hurting their knees."
+- Settled values: 120 seconds for a single movement; beginner adults; bodyweight with no load; front + side camera positions.
+- Criterion: "Knees always track toward the second toe, heels stay on the floor, back stays in a straight line, squat until the thighs are close to parallel to the floor." (Knees slightly past the toes is not an error by itself; knee valgus and lifting heels are.)
 
-安全段（0–6 秒）字幕：膝关节急性疼痛期、术后 6 个月内、孕期不做；出现刺痛、关节弹响伴痛就停。
+Safety section (0–6 seconds) subtitles: do not do this during acute knee pain, within 6 months after surgery, or during pregnancy; stop on sharp pain or joint clicking with pain.
 
-步骤卡（分解 18–66 秒，3 步各 16 秒）：
+Step cards (breakdown 18–66 seconds, 3 steps of 16 seconds each):
 
-| 步 | 做什么 | 变成什么样 | 怎么知道对了 |
+| Step | What to do | What it should look like | How to know it is right |
 |---|---|---|---|
-| 1 | 双脚与肩同宽，脚尖略向外 | 两脚尖朝外约 15° | 低头看，膝盖和第二脚趾同一个方向 |
-| 2 | 髋向后坐，像要坐椅子 | 臀部后移，上身前倾 | 侧面看，背是一条直线 |
-| 3 | 蹲到大腿接近水平，脚跟发力站起 | 回到站立 | 全程脚跟没离地 |
+| 1 | Feet shoulder-width apart, toes slightly turned out | Both toes point outward about 15° | Look down: knees and second toes point the same way |
+| 2 | Push the hips back as if sitting into a chair | Hips move back, upper body leans forward | From the side, the back is a straight line |
+| 3 | Squat until the thighs are near horizontal, then drive up through the heels | Return to standing | Heels never leave the floor |
 
-错误对照（84–108 秒）：膝盖内扣——同机位先做错一次，再做对一次，字幕"膝盖跟着脚尖走"。
+Error comparison (84–108 seconds): knee valgus—at the same camera position, do it wrong once, then right once, with the subtitle "knees follow the toes".
 
-最容易错的一处：安全提示放在片尾。禁忌人群和停止信号必须在前 6 秒，字幕和口播同时出。
+The most common mistake: putting the safety notice at the end. Contraindicated groups and stop signals must be in the first 6 seconds, with subtitles and voiceover together.
