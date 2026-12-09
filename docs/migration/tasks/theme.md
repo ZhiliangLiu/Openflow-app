@@ -1,162 +1,162 @@
-# theme 施工单
+# theme work order
 
-## 1. 概览
+## 1. Overview
 
-`theme` 是桌面界面唯一的外观来源：它把视觉风格（`StyleTokens`）、调色板（`ColorPalette` 的 Light 与 Dark 两组 `ColorTokens`）和明暗模式（`ResolvedMode`）合成不可变的 `AppTheme`，作为 GPUI 全局状态挂载，并投影到 GPUI Kit 的组件主题。`ui`、`library/node-graph`、`library/rich-text` 只从这里读取颜色、圆角、间距、字号和投影，不各自定义。接口、数值、契约与验收以 [theme 模块规格](../modules/theme.md) 为准，本文只说明怎么建；规格没有写的内容列在 [§8 待定问题](#8-待定问题)，实施者不得自行补出接口。
+`theme` is the single source of appearance for the desktop interface: it composes a visual style (`StyleTokens`), a palette (two `ColorTokens` sets, Light and Dark, in `ColorPalette`) and a light/dark mode (`ResolvedMode`) into an immutable `AppTheme`, mounts it as GPUI global state, and projects it onto the GPUI Kit component theme. `ui`, `library/node-graph` and `library/rich-text` read colors, radii, spacing, font sizes and shadows only from here and do not define their own. Interfaces, values, contracts and acceptance follow the [theme module spec](../modules/theme.md); this document only explains how to build it; anything the spec leaves out is listed in [§8 Open questions](#8-open-questions), and implementers must not invent interfaces.
 
-本文用到的术语：
+Terms used in this document:
 
-| 术语 | 含义 |
+| Term | Meaning |
 |---|---|
-| 令牌名 | Figma 变量名去掉首段前缀后的路径，如 `surface/canvas`、`text/muted`。外部调色板文件、对比度规则和 `PaletteError` 都用它指代颜色。 |
-| 令牌顺序 | [规格 › 语义色](../modules/theme.md#语义色) 表格自上而下的 30 个令牌名顺序，由 T4 的 `COLOR_TOKEN_NAMES` 固定。 |
-| 对比度规则表 | [规格 › 验收与测试](../modules/theme.md#验收与测试) 中“前景、背景、最低比值”三列的表，由 T5 的 `CONTRAST_RULES` 固定。 |
-| Kit 主题 | `gpui_kit::component::Theme`（源码 `gpui-component-0.12.0/src/theme/mod.rs` 第 162 行），不是 `gpui_kit::base::Theme`。见 T9 的注意事项。 |
+| Token name | The path of a Figma variable name after removing the first segment prefix, such as `surface/canvas` or `text/muted`. External palette files, contrast rules and `PaletteError` all use it to refer to colors. |
+| Token order | The order of the 30 token names from top to bottom in the [spec › semantic colors](../modules/theme.md#语义色) table, pinned by T4's `COLOR_TOKEN_NAMES`. |
+| Contrast rule table | The table with the three columns "foreground, background, minimum ratio" in [spec › acceptance and tests](../modules/theme.md#验收与测试), pinned by T5's `CONTRAST_RULES`. |
+| Kit theme | `gpui_kit::component::Theme` (source `gpui-component-0.12.0/src/theme/mod.rs` line 162), not `gpui_kit::base::Theme`. See the pitfalls in T9. |
 
-## 2. 实施者规则
+## 2. Implementer rules
 
-1. 在独立 git worktree 中实施，基于 `rust` 分支。只修改本任务“文件”一栏列出的路径；需要改别的文件时停止并上报。
-2. 代码中不写任何注释（`//`、`///`、`//!`、`/* */`），TOML 清单也不写 `#` 注释。`#[expect(..., reason = "...")]` 等属性不算注释，但本包不需要任何 lint 抑制。
-3. 生产代码禁止 `unwrap()`、`expect()`、`panic!`、`unreachable!`、`todo!`、`unimplemented!`、`unsafe`，以及可能越界的下标（用 `get`、迭代器、`zip`）。测试代码可以用 `unwrap()` 与 `assert!`。
-4. 只使用 T1 声明的依赖。不新增依赖，不单独引入 `gpui`、`gpui-pre`、`gpui-component` 或 `gpui-base`：GPUI 类型一律经 `gpui_kit` 导入。
-5. `library/` 包不依赖 `logging`、`types` 或 `crates/` 下任何包，直接用 `tracing` 宏（`tracing::debug!`、`tracing::warn!`），使用结构化字段，不覆盖默认 target。不使用 `println!`、`eprintln!`、`dbg!`。
-6. 本包不产生界面文案。`PaletteError` 的 `Display` 只输出规格给定的英文短语，不回显输入；界面文案由 `ui` 按 [§7 UI 本地化交接](#ui-本地化交接) 映射。
-7. 不读写文件系统，不创建线程或异步运行时。外部调色板以字符串传入。测试中只有 `insta` 写快照。
-8. 匹配本包自有枚举时列出全部变体，不写 `_` 分支（测试中的 `matches!` 除外）。
-9. 不在本包内 `use gpui_kit::component::*` 或 `use gpui_kit::base::*`：两者导出的 `ColorTokens`、`RadiusTokens`、`Theme` 与本包同名类型冲突。按名字逐个导入。
-10. 每项任务完成后运行本任务“完成条件”里的命令。中间任务只要求 `cargo build` 与本任务的测试通过；`cargo clippy -- --deny warnings` 在 §7 最终验收时运行（原因见 §3 的中间警告）。只用 debug 构建，唯一例外是 T7 中带 `--release` 的计时测试。
-11. 写代码前用 `git -C <主检出路径> show master:<路径>` 阅读任务列出的 `master` 文件，只读行为，不复制 TypeScript。
+1. Work in a separate git worktree based on the `rust` branch. Modify only the paths listed in this task's "Files" section; when another file must change, stop and report.
+2. Write no comments in code (`//`, `///`, `//!`, `/* */`), and no `#` comments in TOML manifests either. Attributes such as `#[expect(..., reason = "...")]` are not comments, but this package needs no lint suppression at all.
+3. Production code bans `unwrap()`, `expect()`, `panic!`, `unreachable!`, `todo!`, `unimplemented!`, `unsafe`, and indexing that may go out of bounds (use `get`, iterators, `zip`). Test code may use `unwrap()` and `assert!`.
+4. Use only the dependencies declared in T1. Add no dependencies and do not introduce `gpui`, `gpui-pre`, `gpui-component` or `gpui-base` separately: import all GPUI types through `gpui_kit`.
+5. `library/` packages do not depend on `logging`, `types` or any package under `crates/`, and use `tracing` macros directly (`tracing::debug!`, `tracing::warn!`) with structured fields and without overriding the default target. Do not use `println!`, `eprintln!` or `dbg!`.
+6. This package produces no interface copy. `PaletteError`'s `Display` outputs only the English phrases given by the spec and never echoes input; interface copy is mapped by `ui` per [§7 UI localization handoff](#ui-localization-handoff).
+7. Do not read or write the file system, and do not create threads or an async runtime. External palettes are passed in as strings. In tests only `insta` writes snapshots.
+8. When matching this package's own enums, list every variant and write no `_` arm (except `matches!` in tests).
+9. Do not `use gpui_kit::component::*` or `use gpui_kit::base::*` inside this package: both export `ColorTokens`, `RadiusTokens` and `Theme`, which conflict with same-named types in this package. Import by name, one at a time.
+10. Run the commands in each task's "Completion criteria" after finishing it. Intermediate tasks only require `cargo build` and that task's tests to pass; `cargo clippy -- --deny warnings` runs at the final acceptance in §7 (the reason is the intermediate warnings in §3). Use debug builds only, with the single exception of the timing test with `--release` in T7.
+11. Before writing code, read the `master` files listed for the task with `git -C <main checkout path> show master:<path>`, reading only behavior and not copying TypeScript.
 
-## 3. 依赖图与并行
+## 3. Dependency graph and parallelism
 
-依赖关系：
+Dependencies:
 
-- T2、T3、T4 需要 T1。
-- T5 需要 T1、T2、T4。
-- T6 需要 T1、T2。
-- T7 需要 T2、T3、T4、T5。
-- T8 需要 T4、T5、T6、T7。
-- T9 需要 T1（`apply_to_kit` 实现）、T4、T7（测试用真实主题）。
-- T10 需要 T8、T9。
+- T2, T3 and T4 need T1.
+- T5 needs T1, T2 and T4.
+- T6 needs T1 and T2.
+- T7 needs T2, T3, T4 and T5.
+- T8 needs T4, T5, T6 and T7.
+- T9 needs T1 (`apply_to_kit` implementation), T4 and T7 (tests use the real theme).
+- T10 needs T8 and T9.
 
-| 波次 | 同波可并行 | 开工前须已合入 | 本波交出 |
+| Wave | Parallel within the wave | Must be merged before starting | Delivered by this wave |
 |---|---|---|---|
-| 1 | T1 脚手架与契约类型 | 无 | 根清单的工作区依赖、`Cargo.lock`、crate 清单与根文件、全部契约类型、`apply_to_kit`、各模块的可编译空文件。 |
-| 2 | T2 颜色运算、T3 风格令牌、T4 内置调色板 | T1 | `color.rs`、`style.rs`、`palette.rs` 的实现。三者各写一个文件。 |
-| 3 | T5 对比度、T6 明暗模式与偏好 | T2、T4 | `contrast.rs`、`appearance.rs` 的实现与 `tests/preference.rs`。 |
-| 4 | T7 主题合成 | T3、T5 | `app_theme.rs` 的实现与快照。 |
-| 5 | T8 注册表与外部调色板、T9 Kit 投影测试 | T6、T7 | `registry.rs`、`tests/registry.rs`、夹具；`kit.rs` 的测试。 |
-| 6 | T10 示例窗口 | T8、T9 | `examples/gallery.rs`。 |
+| 1 | T1 scaffolding and contract types | none | workspace dependencies in the root manifest, `Cargo.lock`, crate manifest and root files, all contract types, `apply_to_kit`, compilable empty files for each module. |
+| 2 | T2 color math, T3 style tokens, T4 built-in palettes | T1 | implementations of `color.rs`, `style.rs` and `palette.rs`. Each writes one file. |
+| 3 | T5 contrast, T6 light/dark modes and preferences | T2, T4 | implementations of `contrast.rs` and `appearance.rs`, and `tests/preference.rs`. |
+| 4 | T7 theme composition | T3, T5 | the `app_theme.rs` implementation and snapshots. |
+| 5 | T8 registry and external palettes, T9 Kit projection tests | T6, T7 | `registry.rs`, `tests/registry.rs`, fixtures; tests for `kit.rs`. |
+| 6 | T10 example window | T8, T9 | `examples/gallery.rs`. |
 
-文件归属：每个任务只写它“文件”一栏里的路径。根 `Cargo.toml`、`Cargo.lock`、`library/theme/Cargo.toml`、`library/theme/src/theme.rs`、`library/theme/src/contracts.rs` 只由 T1 修改；`contracts.rs` 用 glob 再导出各模块，后续任务新增的公共项自动导出，不再改它。T1 之后谁需要改这五个文件，停止并上报模块负责人。模块负责人在每波结束时合并本波分支，运行本波各任务的完成条件，T10 合并后由模块负责人运行 [§7 最终验收](#7-最终验收)。
+File ownership: each task writes only the paths in its "Files" section. The root `Cargo.toml`, `Cargo.lock`, `library/theme/Cargo.toml`, `library/theme/src/theme.rs` and `library/theme/src/contracts.rs` are modified only by T1; `contracts.rs` re-exports each module with globs, so public items added by later tasks are exported automatically and it is not changed again. After T1, whoever needs to change these five files stops and reports to the module owner. The module owner merges each wave's branches at the end of the wave, runs that wave's task completion criteria, and after T10 merges runs the [§7 final acceptance](#7-final-acceptance).
 
-`Cargo.lock` 的串行要求：T1 更新锁文件前先同步 `rust` 分支上最新的 `Cargo.lock`；与其他模块（如 `workspace`、`canvas`）更新锁文件的任务串行，后合入的一方先同步已合入的锁文件。
+Serialization requirement for `Cargo.lock`: T1 syncs the latest `Cargo.lock` on the `rust` branch before updating the lock file, and serializes with other modules' lock-file tasks (such as `workspace` and `canvas`), with the later merger syncing the already merged lock file first.
 
-中间警告：T2、T4、T5 新增的 `pub(crate)` 函数和常量要等后续波次才有调用方。从它们合入到 T8 合入之间，`cargo build -p theme` 可能报 `dead_code` 警告（例如 `color.rs` 的 `mix_srgb` 在 T7 之前、`contrast.rs` 的 `contrast_failures` 在 T8 之前没有非测试调用方）。不得用 `#[allow]`、`#[expect]` 或 `_` 前缀抑制；T8 合入后 `cargo build -p theme` 必须零警告。
+Intermediate warnings: the `pub(crate)` functions and constants added by T2, T4 and T5 have no callers until later waves. Between their merge and T8's merge, `cargo build -p theme` may report `dead_code` warnings (for example `color.rs`'s `mix_srgb` has no non-test caller before T7, and `contrast.rs`'s `contrast_failures` before T8). Do not suppress them with `#[allow]`, `#[expect]` or a `_` prefix; after T8 merges, `cargo build -p theme` must have zero warnings.
 
-### 与 node-graph、rich-text 的衔接
+### Interfaces with node-graph and rich-text
 
-`library/node-graph` 与 `library/rich-text` 的施工单都以**本施工单的 T1** 为前置。T1 是唯一修改根 `Cargo.toml` 的任务：它已把 `gpui-kit`、`theme`、`node-graph`、`rich-text` 及共用的第三方依赖登记在 `[workspace.dependencies]`。那两份施工单只修改自己的 `library/<包>/Cargo.toml`（例如写入 `theme.workspace = true`、`gpui-kit.workspace = true`），不再修改根 `Cargo.toml`；需要根清单中没有的依赖时，停止并上报 theme 模块负责人。
+The work orders for `library/node-graph` and `library/rich-text` both have **this work order's T1** as a prerequisite. T1 is the only task that modifies the root `Cargo.toml`: it has already registered `gpui-kit`, `theme`, `node-graph`, `rich-text` and the shared third-party dependencies in `[workspace.dependencies]`. Those two work orders only modify their own `library/<package>/Cargo.toml` (for example writing `theme.workspace = true`, `gpui-kit.workspace = true`) and do not modify the root `Cargo.toml` again; when a dependency is needed that the root manifest lacks, stop and report to the theme module owner.
 
-T1 合入后，两包即可依据 T1 定义的类型（`AppTheme`、`ColorTokens`、`StyleTokens`、`Elevation`）编写代码，自建 `ColorTokens` 假值做单元测试。需要真实取值的测试，等对应任务合入；取得真实主题的写法是 `ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None)`（T8）。按规格，两包逐帧读取全局 `AppTheme`（`cx.global::<AppTheme>()`），不缓存副本。
+After T1 merges, both packages can write code against the types T1 defines (`AppTheme`, `ColorTokens`, `StyleTokens`, `Elevation`) and build their own fake `ColorTokens` values for unit tests. Tests needing real values wait for the corresponding task to merge; the way to obtain the real theme is `ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None)` (T8). Per the spec, both packages read the global `AppTheme` every frame (`cx.global::<AppTheme>()`) and do not cache a copy.
 
-| 消费方 | 用途 | 令牌或接口 | 提供任务 |
+| Consumer | Purpose | Tokens or interfaces | Providing task |
 |---|---|---|---|
-| node-graph | 画布网格 | `style.canvas.grid_size`、`style.canvas.grid_dot` | T3 |
-| node-graph | 画布网格 | `colors.canvas.grid` | T4 |
-| node-graph | 连线 | `colors.canvas.edge`、`colors.canvas.edge_active` | T4；强调色覆盖时 `edge_active` 由 T7 派生 |
-| node-graph | 连线宽度 | `style.canvas.edge_width`、`style.canvas.edge_active_width` | T3 |
-| node-graph | 端口 | `colors.canvas.port` | T4 |
-| node-graph | 节点表面 | `colors.surface.node`、`colors.border.default`、`colors.border.subtle`、`colors.border.focus`、`colors.state.selected` | T4；覆盖时 `border.focus`、`state.selected` 由 T7 派生 |
-| node-graph | 节点表面 | `style.space.node_padding`、`style.border.width`、`style.radius.md` | T3 |
-| node-graph | 节点表面 | `AppTheme::shadow(Elevation::Node)`（Tactile 下末项为 inset 内高光）、`AppTheme::top_highlight()` | T7 |
-| rich-text | 正文 | `colors.text.primary`、`colors.text.secondary`、`colors.text.muted` | T4 |
-| rich-text | 正文字号 | `style.font.size_md` | T3 |
-| rich-text | 链接 | `colors.accent.text` | T4；覆盖时由 T7 派生 |
-| rich-text | 强调与高亮 | `colors.accent.default`、`colors.accent.subtle` | T4；覆盖时由 T7 派生 |
-| rich-text | 表格与代码块边框 | `colors.border.default` | T4 |
-| rich-text | 选区 | `colors.state.selected` | T4；覆盖时由 T7 派生 |
-| rich-text | 代码块 | `colors.surface.sunken` | T4 |
-| 两者 | 全局主题类型与 `Global` 实现 | `AppTheme`、`impl gpui_kit::Global for AppTheme` | T1 |
-| 两者 | 真实主题 | `ThemeRegistry::with_builtins`、`ThemeRegistry::resolve` | T8 |
+| node-graph | canvas grid | `style.canvas.grid_size`, `style.canvas.grid_dot` | T3 |
+| node-graph | canvas grid | `colors.canvas.grid` | T4 |
+| node-graph | edges | `colors.canvas.edge`, `colors.canvas.edge_active` | T4; under an accent override `edge_active` is derived by T7 |
+| node-graph | edge width | `style.canvas.edge_width`, `style.canvas.edge_active_width` | T3 |
+| node-graph | ports | `colors.canvas.port` | T4 |
+| node-graph | node surface | `colors.surface.node`, `colors.border.default`, `colors.border.subtle`, `colors.border.focus`, `colors.state.selected` | T4; under an override `border.focus` and `state.selected` are derived by T7 |
+| node-graph | node surface | `style.space.node_padding`, `style.border.width`, `style.radius.md` | T3 |
+| node-graph | node surface | `AppTheme::shadow(Elevation::Node)` (the last item is an inset highlight under Tactile), `AppTheme::top_highlight()` | T7 |
+| rich-text | body text | `colors.text.primary`, `colors.text.secondary`, `colors.text.muted` | T4 |
+| rich-text | body font size | `style.font.size_md` | T3 |
+| rich-text | links | `colors.accent.text` | T4; derived by T7 under an override |
+| rich-text | emphasis and highlight | `colors.accent.default`, `colors.accent.subtle` | T4; derived by T7 under an override |
+| rich-text | table and code block borders | `colors.border.default` | T4 |
+| rich-text | selection | `colors.state.selected` | T4; derived by T7 under an override |
+| rich-text | code blocks | `colors.surface.sunken` | T4 |
+| both | global theme type and `Global` implementation | `AppTheme`, `impl gpui_kit::Global for AppTheme` | T1 |
+| both | real theme | `ThemeRegistry::with_builtins`, `ThemeRegistry::resolve` | T8 |
 
 
-## 4. 最终文件树
+## 4. Final file tree
 
-| 仓库根路径 | 职责 |
+| Repository-root path | Responsibility |
 |---|---|
-| `Cargo.toml` | 工作区：新增 `library/` 三包的路径依赖与共用第三方依赖。 |
-| `Cargo.lock` | 记录 T1 新增依赖的解析结果。 |
-| `library/theme/Cargo.toml` | crate 清单，库根为 `src/theme.rs`。 |
-| `library/theme/src/theme.rs` | 私有模块声明，`pub mod contracts;` 与 `pub use contracts::*;`。 |
-| `library/theme/src/contracts.rs` | glob 再导出各模块的公共项，是审阅公共接口的入口。 |
-| `library/theme/src/style.rs` | `StyleTheme`、`StyleTokens` 及八个子结构、两套风格的静态取值与 `for_style`。 |
-| `library/theme/src/palette.rs` | `PaletteId`、`ColorPalette`、`ColorTokens` 及八个颜色组、令牌顺序、内置三套调色板。 |
-| `library/theme/src/color.rs` | crate 内颜色运算：十六进制解析与格式化、对比度、sRGB 混合、明度调整、`accent_override` 的 serde 适配器。 |
-| `library/theme/src/contrast.rs` | `ContrastFailure`、对比度规则表与检查函数。 |
-| `library/theme/src/appearance.rs` | `AppearanceMode`、`ResolvedMode`、`ThemePreference`。 |
-| `library/theme/src/app_theme.rs` | `Elevation`、`AppTheme`、合成、强调色覆盖、投影与顶部内高光。 |
-| `library/theme/src/registry.rs` | `ThemeRegistry`、`PaletteFormat`、`PaletteError`、外部调色板加载与偏好解析。 |
-| `library/theme/src/kit.rs` | `apply_to_kit` 与 Kit 投影测试。 |
-| `library/theme/src/snapshots/` | `insta` 为 `palette.rs`、`app_theme.rs` 单元测试生成的快照，不手改。 |
-| `library/theme/tests/style.rs` | 风格令牌的集成测试。 |
-| `library/theme/tests/preference.rs` | 明暗解析与 `ThemePreference` 兼容性的集成测试。 |
-| `library/theme/tests/registry.rs` | 注册表、外部调色板与偏好解析的集成测试。 |
-| `library/theme/tests/snapshots/` | `insta` 为集成测试生成的快照，不手改。 |
-| `library/theme/tests/fixtures/palette.json` | 合法外部调色板（JSON），取 Graphite 数值并带未知字段。 |
-| `library/theme/tests/fixtures/palette.toml` | 合法外部调色板（TOML），取 Tide 数值并带未知字段。 |
-| `library/theme/examples/gallery.rs` | 人工查看两套风格、三套调色板、明暗与跟随系统的窗口示例。 |
+| `Cargo.toml` | workspace: add path dependencies for the three `library/` packages and shared third-party dependencies. |
+| `Cargo.lock` | record the resolution of dependencies added by T1. |
+| `library/theme/Cargo.toml` | crate manifest, library root at `src/theme.rs`. |
+| `library/theme/src/theme.rs` | private module declarations, `pub mod contracts;` and `pub use contracts::*;`. |
+| `library/theme/src/contracts.rs` | glob re-exports of each module's public items, the entry point for reviewing the public interface. |
+| `library/theme/src/style.rs` | `StyleTheme`, `StyleTokens` and its eight substructures, the static values of both styles and `for_style`. |
+| `library/theme/src/palette.rs` | `PaletteId`, `ColorPalette`, `ColorTokens` and its eight color groups, token order, the three built-in palettes. |
+| `library/theme/src/color.rs` | in-crate color math: hex parsing and formatting, contrast, sRGB mixing, lightness adjustment, the `accent_override` serde adapter. |
+| `library/theme/src/contrast.rs` | `ContrastFailure`, the contrast rule table and the check function. |
+| `library/theme/src/appearance.rs` | `AppearanceMode`, `ResolvedMode`, `ThemePreference`. |
+| `library/theme/src/app_theme.rs` | `Elevation`, `AppTheme`, composition, accent override, shadows and the top inset highlight. |
+| `library/theme/src/registry.rs` | `ThemeRegistry`, `PaletteFormat`, `PaletteError`, external palette loading and preference resolution. |
+| `library/theme/src/kit.rs` | `apply_to_kit` and Kit projection tests. |
+| `library/theme/src/snapshots/` | snapshots generated by `insta` for the `palette.rs` and `app_theme.rs` unit tests; never edit by hand. |
+| `library/theme/tests/style.rs` | integration tests for style tokens. |
+| `library/theme/tests/preference.rs` | integration tests for light/dark resolution and `ThemePreference` compatibility. |
+| `library/theme/tests/registry.rs` | integration tests for the registry, external palettes and preference resolution. |
+| `library/theme/tests/snapshots/` | snapshots generated by `insta` for integration tests; never edit by hand. |
+| `library/theme/tests/fixtures/palette.json` | a valid external palette (JSON), using Graphite values with unknown fields. |
+| `library/theme/tests/fixtures/palette.toml` | a valid external palette (TOML), using Tide values with unknown fields. |
+| `library/theme/examples/gallery.rs` | a window example for manually reviewing both styles, three palettes, light/dark and follow-system. |
 
-## 5. 架构草图
+## 5. Architecture sketch
 
 ```mermaid
 flowchart LR
   pref["appearance.rs<br/>ThemePreference"] --> reg["registry.rs<br/>ThemeRegistry::resolve"]
-  sys["调用方读取的系统外观<br/>Option&lt;ResolvedMode&gt;"] --> reg
+  sys["system appearance read by the caller<br/>Option&lt;ResolvedMode&gt;"] --> reg
   style["style.rs<br/>StyleTokens::for_style"] --> reg
-  pal["palette.rs<br/>内置调色板"] --> reg
-  ext["外部 JSON/TOML 字符串"] --> load["registry.rs<br/>load_palette"]
+  pal["palette.rs<br/>built-in palettes"] --> reg
+  ext["external JSON/TOML strings"] --> load["registry.rs<br/>load_palette"]
   load --> con["contrast.rs<br/>contrast_failures"]
   load --> reg
   reg --> app["app_theme.rs<br/>AppTheme::resolve"]
-  color["color.rs<br/>颜色运算"] --> app
+  color["color.rs<br/>color math"] --> app
   color --> con
   color --> load
   app --> global["cx.set_global(AppTheme)"]
   app --> kit["kit.rs<br/>apply_to_kit → Kit Theme"]
 ```
 
-本包没有端口，也没有假实现与适配器：系统外观和外部调色板都由调用方以值传入（`Option<ResolvedMode>`、`&str`），文件发现与读取归 `ui` 经 `app` 完成。
+This package has no ports, no fake implementations and no adapters: the system appearance and external palettes are both passed in by value by the caller (`Option<ResolvedMode>`, `&str`), and file discovery and reading are done by `ui` through `app`.
 
-`ui` 在首帧前读取系统外观，调用 `ThemeRegistry::resolve` 得到 `AppTheme`，`cx.set_global` 挂载，再按 T9 规定的两步顺序刷新 Kit 主题。偏好或系统外观变化时整体重新解析并替换。`library/` 控件包每帧从全局读取 `AppTheme`。三层数据互不引用：`style.rs` 不含颜色，`palette.rs` 不含几何；投影的几何参数取 `StyleTokens`，颜色取 `ColorTokens`，两者只在 `AppTheme` 中相遇。
+`ui` reads the system appearance before the first frame, calls `ThemeRegistry::resolve` to obtain `AppTheme`, mounts it with `cx.set_global`, and then refreshes the Kit theme in the two-step order defined by T9. When the preference or system appearance changes, it resolves and replaces the theme as a whole. `library/` control packages read the global `AppTheme` every frame. The three layers do not reference each other: `style.rs` contains no colors and `palette.rs` contains no geometry; the shadow geometry parameters come from `StyleTokens` and the colors from `ColorTokens`, and the two meet only in `AppTheme`.
 
-## 6. 任务
+## 6. Tasks
 
-### T1 脚手架与契约类型
+### T1 Scaffolding and contract types
 
-- **目的**　一次性固定根清单、锁文件、crate 根、公共再导出和全部跨任务共享的契约类型，使后续任务各写一个文件并行推进，也让 node-graph、rich-text 在本包实现完成前就能依据类型编码。
-- **前置**　无。`rust` 分支上 `library/theme/` 尚不存在；`library/node-graph`、`library/rich-text` 已有空 crate。
-- **文件**
+- **Purpose**　Pin the root manifest, lock file, crate root, public re-exports and all contract types shared across tasks in one pass, so that later tasks each write one file in parallel, and node-graph and rich-text can code against the types before this package's implementation is complete.
+- **Prerequisites**　None. `library/theme/` does not exist yet on the `rust` branch; `library/node-graph` and `library/rich-text` already exist as empty crates.
+- **Files**
 
-| 路径 | 动作 | 说明 |
+| Path | Action | Notes |
 |---|---|---|
-| `Cargo.toml` | 修改 | 在 `[workspace.dependencies]` 末尾（`ui = { path = "crates/ui" }` 之后）追加下方依赖块，其余不变。 |
-| `Cargo.lock` | 修改 | 由 cargo 生成，不手改。 |
-| `library/theme/Cargo.toml` | 创建 | 完整内容见接口。 |
-| `library/theme/src/theme.rs` | 创建 | crate 根。 |
-| `library/theme/src/contracts.rs` | 创建 | 公共再导出。 |
-| `library/theme/src/style.rs` | 创建 | `StyleTheme`、`StyleTokens` 与八个子结构的定义。 |
-| `library/theme/src/palette.rs` | 创建 | `PaletteId`、`ColorPalette`、`ColorTokens` 与八个颜色组的定义。 |
-| `library/theme/src/appearance.rs` | 创建 | `AppearanceMode`、`ResolvedMode` 及其 `Display`。 |
-| `library/theme/src/app_theme.rs` | 创建 | `Elevation`、`AppTheme` 与 `Global` 实现。 |
-| `library/theme/src/contrast.rs` | 创建 | `ContrastFailure`。 |
-| `library/theme/src/registry.rs` | 创建 | `PaletteFormat`、`PaletteError`。 |
-| `library/theme/src/kit.rs` | 创建 | `apply_to_kit`、`install`。 |
-| `library/theme/src/color.rs` | 创建 | 空文件。 |
+| `Cargo.toml` | Modify | Append the dependency block below at the end of `[workspace.dependencies]` (after `ui = { path = "crates/ui" }`), leaving everything else unchanged. |
+| `Cargo.lock` | Modify | Generated by cargo; do not edit by hand. |
+| `library/theme/Cargo.toml` | Create | Full content in Interfaces. |
+| `library/theme/src/theme.rs` | Create | crate root. |
+| `library/theme/src/contracts.rs` | Create | public re-exports. |
+| `library/theme/src/style.rs` | Create | definitions of `StyleTheme`, `StyleTokens` and the eight substructures. |
+| `library/theme/src/palette.rs` | Create | definitions of `PaletteId`, `ColorPalette`, `ColorTokens` and the eight color groups. |
+| `library/theme/src/appearance.rs` | Create | `AppearanceMode`, `ResolvedMode` and their `Display`. |
+| `library/theme/src/app_theme.rs` | Create | `Elevation`, `AppTheme` and the `Global` implementation. |
+| `library/theme/src/contrast.rs` | Create | `ContrastFailure`. |
+| `library/theme/src/registry.rs` | Create | `PaletteFormat`, `PaletteError`. |
+| `library/theme/src/kit.rs` | Create | `apply_to_kit`, `install`. |
+| `library/theme/src/color.rs` | Create | empty file. |
 
-- **接口**
+- **Interfaces**
 
-  根 `Cargo.toml` 追加的依赖块（版本于 2026-12-07 在 crates.io 核实；`serde`、`serde_json`、`thiserror`、`tracing`、`insta` 已在锁文件中，分别复用 1.0.229、1.0.154、2.0.21、0.1.44、1.49.0；`toml` 为新增，当日最新为 1.2.3；`markdown`、`html5ever`、`markup5ever_rcdom`、`unicode-segmentation` 供 rich-text 使用，已是 gpui-base 的非可选依赖，不新增包）：
+  The dependency block appended to the root `Cargo.toml` (versions verified on crates.io on 2026-12-07; `serde`, `serde_json`, `thiserror`, `tracing` and `insta` are already in the lock file and reuse 1.0.229, 1.0.154, 2.0.21, 0.1.44 and 1.49.0 respectively; `toml` is new, with 1.2.3 as the latest that day; `markdown`, `html5ever`, `markup5ever_rcdom` and `unicode-segmentation` are for rich-text and are already non-optional dependencies of gpui-base, adding no new packages):
 
   ```toml
   theme = { path = "library/theme" }
@@ -175,7 +175,7 @@ flowchart LR
   tracing = "0.1"
   ```
 
-  `library/theme/Cargo.toml` 的完整内容：
+  The full content of `library/theme/Cargo.toml`:
 
   ```toml
   [package]
@@ -201,23 +201,23 @@ flowchart LR
   toml.workspace = true
   ```
 
-  `toml` 在 T1 只有测试使用；为避免 `cargo build` 的未使用依赖警告，T1 把它放在 `[dev-dependencies]`，T8 实现 `load_palette` 时移到 `[dependencies]`。这是本包唯一允许 T1 之外修改 `Cargo.toml` 的改动，不新增依赖。
+  `toml` is used by tests only in T1; to avoid an unused dependency warning from `cargo build`, T1 puts it in `[dev-dependencies]`, and T8 moves it to `[dependencies]` when implementing `load_palette`. This is the only change to `Cargo.toml` allowed outside T1 in this package, and it adds no dependency.
 
-  `src/theme.rs` 依次为：`mod app_theme;`、`mod appearance;`、`mod color;`、`mod contrast;`、`mod kit;`、`mod palette;`、`mod registry;`、`mod style;`、`pub mod contracts;`、`pub use contracts::*;`。
+  `src/theme.rs` is, in order: `mod app_theme;`, `mod appearance;`, `mod color;`, `mod contrast;`, `mod kit;`, `mod palette;`, `mod registry;`, `mod style;`, `pub mod contracts;`, `pub use contracts::*;`.
 
-  `src/contracts.rs` 只有七行 glob 再导出：`pub use crate::{app_theme::*, appearance::*, contrast::*, kit::*, palette::*, registry::*, style::*};`（可拆成七行）。`color` 不再导出，它只含 crate 内项。
+  `src/contracts.rs` has only seven lines of glob re-exports: `pub use crate::{app_theme::*, appearance::*, contrast::*, kit::*, palette::*, registry::*, style::*};` (it may be split into seven lines). `color` is no longer exported, as it contains only in-crate items.
 
-  各文件的类型定义照抄 [规格 › 契约](../modules/theme.md#契约contracts)，并补上编译所需的派生与实现：
+  Type definitions in each file are copied from [spec › contracts](../modules/theme.md#契约contracts), with the derives and implementations needed for compilation added:
 
-  | 文件 | 定义 | 相对规格的补充 |
+  | File | Definitions | Additions relative to the spec |
   |---|---|---|
-  | `style.rs` | `StyleTheme`（派生、`#[serde(rename_all = "snake_case")]`、`#[non_exhaustive]`、`#[default] Precision` 照规格）；`StyleTokens` 与 `RadiusTokens`、`BorderTokens`、`SpaceTokens`、`FontTokens`、`ElevationTokens`、`HighlightTokens`、`MaterialTokens`、`CanvasStyleTokens` | 子结构字段见下方草图，全部为 `pub`、类型 `Pixels`。九个结构都派生 `Clone, Debug, PartialEq`（`PartialEq` 供 T7 判定风格，见 [§8 第 3 项](#8-待定问题)）。 |
-  | `palette.rs` | `PaletteId`（含 `Default` 为 `graphite`）、`ColorPalette`、`ColorTokens`、`SurfaceColors`、`TextColors`、`BorderColors`、`AccentColors`、`StateColors`、`StatusColors`、`CanvasColors`、`EffectColors` | 九个颜色结构除规格的 `Clone, Debug` 外加派生 `PartialEq`，供测试比较。字段名与类型照规格，颜色类型为 `gpui_kit::Hsla`。 |
-  | `appearance.rs` | `AppearanceMode`、`ResolvedMode` | `ResolvedMode` 实现 `std::fmt::Display`：`Light` 写 `light`，`Dark` 写 `dark`。`PaletteError` 的 `#[error("missing token {mode}:{token}")]` 依赖它。 |
-  | `app_theme.rs` | `Elevation`、`AppTheme`、`impl gpui_kit::Global for AppTheme {}` | 无。 |
-  | `contrast.rs` | `ContrastFailure` | 派生 `Clone, Debug, PartialEq`（`PaletteError` 派生 `Debug` 需要它）。字段照规格。 |
-  | `registry.rs` | `PaletteFormat`、`PaletteError` | 照规格，`#[error]` 文本逐字一致。`ThemeRegistry` 由 T8 定义，T1 不写，避免私有字段未读警告。 |
-  | `kit.rs` | `pub fn apply_to_kit(theme: &AppTheme, kit: &mut gpui_kit::component::Theme)`；`pub fn install(theme: AppTheme, cx: &mut gpui_kit::App)` | 见下。 |
+  | `style.rs` | `StyleTheme` (derives, `#[serde(rename_all = "snake_case")]`, `#[non_exhaustive]`, `#[default] Precision` per the spec); `StyleTokens` and `RadiusTokens`, `BorderTokens`, `SpaceTokens`, `FontTokens`, `ElevationTokens`, `HighlightTokens`, `MaterialTokens`, `CanvasStyleTokens` | substructure fields are in the sketch below, all `pub` with type `Pixels`. All nine structures derive `Clone, Debug, PartialEq` (`PartialEq` is for T7's style comparison, see [§8 item 3](#8-open-questions)). |
+  | `palette.rs` | `PaletteId` (with `Default` as `graphite`), `ColorPalette`, `ColorTokens`, `SurfaceColors`, `TextColors`, `BorderColors`, `AccentColors`, `StateColors`, `StatusColors`, `CanvasColors`, `EffectColors` | the nine color structures derive `PartialEq` in addition to the spec's `Clone, Debug`, for test comparisons. Field names and types follow the spec, and the color type is `gpui_kit::Hsla`. |
+  | `appearance.rs` | `AppearanceMode`, `ResolvedMode` | `ResolvedMode` implements `std::fmt::Display`: `Light` writes `light`, `Dark` writes `dark`. `PaletteError`'s `#[error("missing token {mode}:{token}")]` depends on it. |
+  | `app_theme.rs` | `Elevation`, `AppTheme`, `impl gpui_kit::Global for AppTheme {}` | none. |
+  | `contrast.rs` | `ContrastFailure` | derives `Clone, Debug, PartialEq` (`PaletteError` derives `Debug` and needs it). Fields per the spec. |
+  | `registry.rs` | `PaletteFormat`, `PaletteError` | per the spec, with `#[error]` text verbatim. `ThemeRegistry` is defined by T8 and not written in T1, avoiding unread-private-field warnings. |
+  | `kit.rs` | `pub fn apply_to_kit(theme: &AppTheme, kit: &mut gpui_kit::component::Theme)`; `pub fn install(theme: AppTheme, cx: &mut gpui_kit::App)` | see below. |
 
   ```rust
   pub struct RadiusTokens { pub xs: Pixels, pub sm: Pixels, pub md: Pixels, pub lg: Pixels, pub full: Pixels, pub panel: Pixels }
@@ -230,87 +230,87 @@ flowchart LR
   pub struct CanvasStyleTokens { pub grid_size: Pixels, pub grid_dot: Pixels, pub edge_width: Pixels, pub edge_active_width: Pixels }
   ```
 
-  字段与 [规格 › 数值对照](../modules/theme.md#数值对照) 的 `Rust 字段` 列一一对应，顺序同表。
+  The fields correspond one to one with the `Rust field` column of [spec › value comparison](../modules/theme.md#数值对照), in the same order as the table.
 
-  `apply_to_kit` 按 [规格 › 契约](../modules/theme.md#契约contracts) 的完整映射表逐字段赋值，未列出的图表色与基础色保持 Kit 自带值。`install` 依次执行 `cx.set_global(theme.clone())`、`Theme::change(mode, None, cx)`、`Theme::update(cx, |kit| apply_to_kit(&theme, kit))`；`ThemeMode` 从 `gpui_kit::component::ThemeMode` 导入。颜色字段在 `ThemeColor` 上，经 `Theme` 的 `DerefMut` 直接写 `kit.background = ...`。
+  `apply_to_kit` assigns field by field per the complete mapping table in [spec › contracts](../modules/theme.md#契约contracts), leaving chart colors and base colors not listed at the Kit defaults. `install` runs `cx.set_global(theme.clone())`, then `Theme::change(mode, None, cx)`, then `Theme::update(cx, |kit| apply_to_kit(&theme, kit))`; `ThemeMode` is imported from `gpui_kit::component::ThemeMode`. Color fields live on `ThemeColor`, written directly through `Theme`'s `DerefMut` as `kit.background = ...`.
 
-- **步骤**
-  1. 同步 `rust` 分支最新的 `Cargo.lock`。
-  2. 在根 `Cargo.toml` 追加依赖块。
-  3. 创建 `library/theme/Cargo.toml`、`src/theme.rs`、`src/contracts.rs`。
-  4. 按上表创建七个模块文件的定义和空的 `color.rs`。
-  5. 运行 `cargo build -p theme`，生成锁文件变更；再运行 `cargo test -p theme --no-run`，让开发依赖（`test-support` 特性、`insta`）进入锁文件。
-  6. 检查 `git diff Cargo.lock`：只新增 `gpui-kit` 系列、`toml` 系列及其传递依赖，没有升级任何已有包。
-  7. 运行完成条件中的依赖图检查。
-- **注意事项**
-  - 不要运行 `cargo update`。若构建试图升级已有包，用 `cargo update -p <包> --precise <锁文件原版本>` 恢复。
-  - `gpui-kit` 依赖 `gpui-pre =0.3.15`（在 Kit 内以 `gpui` 为名）。crates.io 已有 `gpui-pre 0.3.16`，但 Kit 锁定 `=0.3.15`；不要单独添加 `gpui-pre` 或 `gpui`，否则会出现两份 GPUI。
-  - 关闭 Kit 默认特性后不含 `assets`（图标与字体资源）和 `web-threads`。本包与示例都不需要它们；`ui` 需要时在自己的清单里加特性，不改根清单。
-  - 现有业务 crate 在各自清单里直接写 `serde` 等版本，本任务不改它们；工作区依赖只供 `library/` 包使用。
-  - 首次构建会编译整套 GPUI，耗时较长。Linux 需要 X11、Wayland、xkbcommon、fontconfig 等系统开发库；macOS 不需要 Xcode 的 Metal 编译器（Kit 启用 `runtime_shaders`）。
-  - `ThemePreference` 不在 T1 定义：它的 serde 适配器在 T2，类型由 T6 写入 `appearance.rs`。
-  - 日志：无，本任务只声明类型，`apply_to_kit` 是无失败路径的同步赋值。i18n：`PaletteError` 的各变体由 `ui` 本地化，键见 [§7 UI 本地化交接](#ui-本地化交接)；本包不放文案。
-- **测试**　无新增测试。
-- **完成条件**
-  - `cargo build -p theme --locked` 退出 0，无警告。
-  - `cargo metadata --locked --format-version 1 --no-deps` 退出 0（确认根清单仍合法、锁文件与清单一致）。
-  - `cargo metadata --locked --format-version 1 | jq -r '[.packages[] | select(.name == "gpui-pre")] | map(.version) | join(",")'` 输出恰为 `0.3.15`。
-  - `cargo tree -d --workspace -e normal,dev | grep -E '^gpui'` 无输出（没有重复的 GPUI 系列包）。
-  - `cargo metadata --locked --format-version 1 --no-deps | jq -r '.packages[] | select(.name == "theme") | .dependencies[] | select(.path != null) | .name'` 无输出。
+- **Steps**
+  1. Sync the latest `Cargo.lock` on the `rust` branch.
+  2. Append the dependency block to the root `Cargo.toml`.
+  3. Create `library/theme/Cargo.toml`, `src/theme.rs` and `src/contracts.rs`.
+  4. Create the definitions in the seven module files per the table above and the empty `color.rs`.
+  5. Run `cargo build -p theme`, generating the lock file changes; then run `cargo test -p theme --no-run` so that dev dependencies (the `test-support` feature, `insta`) enter the lock file.
+  6. Inspect `git diff Cargo.lock`: only the `gpui-kit` family, the `toml` family and their transitive dependencies are added, and no existing package is upgraded.
+  7. Run the dependency graph checks in the completion criteria.
+- **Caveats and pitfalls**
+  - Do not run `cargo update`. If a build tries to upgrade an existing package, restore it with `cargo update -p <package> --precise <original lock version>`.
+  - `gpui-kit` depends on `gpui-pre =0.3.15` (named `gpui` inside the Kit). crates.io already has `gpui-pre 0.3.16`, but the Kit pins `=0.3.15`; do not add `gpui-pre` or `gpui` separately, otherwise two copies of GPUI appear.
+  - With Kit default features off, `assets` (icon and font resources) and `web-threads` are excluded. Neither this package nor the example needs them; when `ui` needs them, add the feature in its own manifest rather than changing the root manifest.
+  - Existing business crates write versions such as `serde` directly in their own manifests, and this task does not change them; workspace dependencies are only for `library/` packages.
+  - The first build compiles the whole GPUI stack and takes a long time. Linux needs system development libraries such as X11, Wayland, xkbcommon and fontconfig; macOS does not need Xcode's Metal compiler (the Kit enables `runtime_shaders`).
+  - `ThemePreference` is not defined in T1: its serde adapter is in T2, and the type is written into `appearance.rs` by T6.
+  - Logging: none, this task only declares types, and `apply_to_kit` is a synchronous assignment with no failure path. i18n: each `PaletteError` variant is localized by `ui`, keys in [§7 UI localization handoff](#ui-localization-handoff); this package holds no copy.
+- **Tests**　No new tests.
+- **Completion criteria**
+  - `cargo build -p theme --locked` exits 0 with no warnings.
+  - `cargo metadata --locked --format-version 1 --no-deps` exits 0 (confirming the root manifest is still valid and the lock file matches the manifests).
+  - `cargo metadata --locked --format-version 1 | jq -r '[.packages[] | select(.name == "gpui-pre")] | map(.version) | join(",")'` outputs exactly `0.3.15`.
+  - `cargo tree -d --workspace -e normal,dev | grep -E '^gpui'` has no output (no duplicate GPUI family packages).
+  - `cargo metadata --locked --format-version 1 --no-deps | jq -r '.packages[] | select(.name == "theme") | .dependencies[] | select(.path != null) | .name'` has no output.
 
-### T2 颜色运算
+### T2 Color math
 
-- **目的**　集中实现十六进制、对比度、混色与明度调整，使对比度检查、强调色覆盖、外部调色板解析与偏好序列化使用同一套规则；分散实现会让同一颜色在不同路径得出不同结论。
-- **前置**　T1 的空 `color.rs` 与 `ResolvedMode`。
-- **文件**　修改 `library/theme/src/color.rs`（整体写入）。
-- **接口**（全部为 crate 内项）
+- **Purpose**　Implement hex, contrast, mixing and lightness adjustment in one place, so that contrast checks, accent overrides, external palette parsing and preference serialization use the same rules; separate implementations would let the same color reach different conclusions along different paths.
+- **Prerequisites**　T1's empty `color.rs` and `ResolvedMode`.
+- **Files**　Modify `library/theme/src/color.rs` (write the whole file).
+- **Interfaces** (all crate-internal items)
 
-  | 项 | 签名 | 行为 |
+  | Item | Signature | Behavior |
   |---|---|---|
-  | 解析 | `pub(crate) fn parse_hex_color(text: &str) -> Option<Rgba>` | 只接受 `#` 加 6 或 8 位 ASCII 十六进制数字（大小写均可），不修剪空白。6 位时 alpha 为 1。其他一律 `None`。 |
-  | 格式化 | `pub(crate) fn format_hex_rgb(color: Rgba) -> String` | 输出小写 `#rrggbb`，各通道 `(c * 255.0).round()` 后夹到 0–255，丢弃 alpha。 |
-  | 对比度 | `pub(crate) fn contrast_ratio(foreground: Hsla, background: Hsla) -> f32` | WCAG 2.x：通道按 0.04045 阈值线性化，相对亮度 `0.2126 R + 0.7152 G + 0.0722 B`，比值 `(L1 + 0.05) / (L2 + 0.05)`，L1 取较大者。前景 alpha 小于 1 时先按 alpha 合成到背景上。背景 alpha 小于 1 时，分别把背景合成到纯白和纯黑上计算，取两者较小值。 |
-  | 混色 | `pub(crate) fn mix_srgb(color: Rgba, other: Rgba, weight: f32) -> Rgba` | 在 sRGB 编码值上逐通道 `color * weight + other * (1 - weight)`，alpha 为 1。等价于 CSS `color-mix(in srgb, color weight, other)`。 |
-  | 明度调整 | `pub(crate) fn raise_contrast(color: Hsla, backgrounds: &[Hsla], minimum: f32, mode: ResolvedMode) -> Hsla` | 若 `color` 对每个背景的 `contrast_ratio` 都不低于 `minimum`，原样返回。否则 `Light` 时 HSL 明度每步减 0.01、`Dark` 时每步加 0.01（夹在 0–1），每步重算，最多 100 步，首次全部达标即返回；100 步后返回最后一步的颜色（此时明度已到 0 或 1）。色相、饱和度、alpha 不变。 |
-  | serde 适配器 | `pub(crate) mod accent_hex`，内含 `pub(crate) fn serialize<S: Serializer>(value: &Option<Rgba>, serializer: S) -> Result<S::Ok, S::Error>` 与 `pub(crate) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Rgba>, D::Error>` | 供 `#[serde(with = "crate::color::accent_hex")]` 使用。`Some` 写 `format_hex_rgb` 的字符串，`None` 写 `null`。读取 `null` 得 `None`；读取字符串时只接受恰为 7 个字符的 `#rrggbb`（经 `parse_hex_color`），非法字符串回落为 `None`，不使整份偏好读取失败。 |
-  | 测试辅助 | `#[cfg(test)] pub(crate) fn hex_string(color: Hsla) -> String` | 把颜色转为 `Rgba` 后按四舍五入输出小写 `#rrggbb`，alpha 舍入后不等于 255 时输出 `#rrggbbaa`。供本文件与 T7 的测试与快照使用。 |
+  | Parsing | `pub(crate) fn parse_hex_color(text: &str) -> Option<Rgba>` | Accepts only `#` plus 6 or 8 ASCII hex digits (either case), without trimming whitespace. For 6 digits alpha is 1. Everything else returns `None`. |
+  | Formatting | `pub(crate) fn format_hex_rgb(color: Rgba) -> String` | Outputs lowercase `#rrggbb`, with each channel `(c * 255.0).round()` clamped to 0–255, dropping alpha. |
+  | Contrast | `pub(crate) fn contrast_ratio(foreground: Hsla, background: Hsla) -> f32` | WCAG 2.x: linearize channels with the 0.04045 threshold, relative luminance `0.2126 R + 0.7152 G + 0.0722 B`, ratio `(L1 + 0.05) / (L2 + 0.05)` with L1 the larger. When foreground alpha is below 1, composite it onto the background first. When background alpha is below 1, composite the background onto pure white and pure black respectively, compute both ratios and take the smaller. |
+  | Mixing | `pub(crate) fn mix_srgb(color: Rgba, other: Rgba, weight: f32) -> Rgba` | Per channel on sRGB encoded values, `color * weight + other * (1 - weight)`, with alpha 1. Equivalent to CSS `color-mix(in srgb, color weight, other)`. |
+  | Lightness adjustment | `pub(crate) fn raise_contrast(color: Hsla, backgrounds: &[Hsla], minimum: f32, mode: ResolvedMode) -> Hsla` | If `color`'s `contrast_ratio` against every background is at least `minimum`, return it as-is. Otherwise decrease HSL lightness by 0.01 per step for `Light` and increase it by 0.01 per step for `Dark` (clamped to 0–1), recomputing each step, for at most 100 steps, returning at the first step where all pass; after 100 steps return the last step's color (where lightness has reached 0 or 1). Hue, saturation and alpha are unchanged. |
+  | serde adapter | `pub(crate) mod accent_hex`, containing `pub(crate) fn serialize<S: Serializer>(value: &Option<Rgba>, serializer: S) -> Result<S::Ok, S::Error>` and `pub(crate) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Rgba>, D::Error>` | For `#[serde(with = "crate::color::accent_hex")]`. `Some` writes the `format_hex_rgb` string, `None` writes `null`. Reading `null` gives `None`; reading a string accepts only exactly 7 characters of `#rrggbb` (through `parse_hex_color`), and an invalid string falls back to `None` rather than failing the whole preference read. |
+  | Test helper | `#[cfg(test)] pub(crate) fn hex_string(color: Hsla) -> String` | Converts the color to `Rgba` and outputs lowercase `#rrggbb` with rounding, and `#rrggbbaa` when the rounded alpha is not 255. Used by this file's tests and snapshots and by T7's tests and snapshots. |
 
-- **步骤**
-  1. 写 `parse_hex_color` 与 `format_hex_rgb`。
-  2. 写相对亮度、合成和 `contrast_ratio`。
-  3. 写 `mix_srgb` 与 `raise_contrast`。
-  4. 写 `accent_hex` 模块与 `hex_string`。
-  5. 写下方单元测试。
-- **注意事项**
-  - GPUI 的 `Rgba` 自带 serde，写出 `#rrggbbaa` 且接受 `#rgb`；`Rgba::try_from(&str)` 还会修剪空白。两者都不满足契约（偏好写 `#rrggbb`，外部调色板只接受 `#rrggbb` 与 `#rrggbbaa`），所以一律用本文件的函数，不要用 GPUI 的解析或 serde。
-  - `impl Debug for Rgba` 与 `From<Rgba> for u32` 用截断（`as u32`）而不是四舍五入，经 `Hsla` 往返后会差 1；格式化与测试比较只用本文件的函数。
-  - `Hsla` 与 `Rgba` 互转用 GPUI 的 `From` 实现；`Hsla::alpha(a)` 返回替换 alpha 后的新值。
-  - `parse_hex_color` 的通道值按 `byte as f32 / 255.0` 计算，与 `gpui_kit::rgba` 相同，使外部调色板与内置调色板的同一十六进制值得到相等的 `Hsla`（T8 的测试依赖这一点）。
-  - 混色按 sRGB 编码值进行，不先线性化，与 `master:apps/web/src/lib/appearance.ts` 中 `registerAppearance` 的 `color-mix(in srgb, ...)` 一致。
-  - 日志：无，纯函数，调用方处理结果。i18n：无，`accent_hex` 的错误只在反序列化失败时返回给 `ui`，`ui` 按偏好读取失败处理，不显示该文本。
-- **测试**（`color.rs` 末尾 `#[cfg(test)] mod tests`）
+- **Steps**
+  1. Write `parse_hex_color` and `format_hex_rgb`.
+  2. Write relative luminance, compositing and `contrast_ratio`.
+  3. Write `mix_srgb` and `raise_contrast`.
+  4. Write the `accent_hex` module and `hex_string`.
+  5. Write the unit tests below.
+- **Caveats and pitfalls**
+  - GPUI's `Rgba` has its own serde, writing `#rrggbbaa` and accepting `#rgb`; `Rgba::try_from(&str)` also trims whitespace. Neither satisfies the contract (preferences write `#rrggbb`, external palettes accept only `#rrggbb` and `#rrggbbaa`), so always use this file's functions and never GPUI's parsing or serde.
+  - `impl Debug for Rgba` and `From<Rgba> for u32` truncate (`as u32`) instead of rounding and can differ by 1 after a round trip through `Hsla`; formatting and test comparisons use only this file's functions.
+  - Convert between `Hsla` and `Rgba` with GPUI's `From` implementations; `Hsla::alpha(a)` returns a new value with the alpha replaced.
+  - `parse_hex_color` computes channel values as `byte as f32 / 255.0`, the same as `gpui_kit::rgba`, so the same hex value in external and built-in palettes yields equal `Hsla` (T8's tests depend on this).
+  - Mixing works on sRGB encoded values without linearizing first, matching `color-mix(in srgb, ...)` in `registerAppearance` of `master:apps/web/src/lib/appearance.ts`.
+  - Logging: none, pure functions, the caller handles results. i18n: none, `accent_hex` errors are returned to `ui` only when deserialization fails, and `ui` treats it as a preference read failure and does not display that text.
+- **Tests** (`#[cfg(test)] mod tests` at the end of `color.rs`)
 
-  | 测试名 | 断言 |
+  | Test name | Assertions |
   |---|---|
-  | `hex_parser_accepts_only_six_or_eight_digits` | 接受 `#409eff`、`#409EFF`、`#00000080`；拒绝 `409eff`、`#fff`、`#ffff`、` #409eff`、`#409eff `、`#40 9eff`、`#gggggg`、`#409eff0`、空串。 |
-  | `hex_format_rounds_channels` | `format_hex_rgb(parse_hex_color("#409eff"))` 为 `#409eff`；0 到 255 每个灰度值 `v`，经 `Rgba → Hsla → Rgba` 后格式化仍为 `#vvvvvv`。 |
-  | `contrast_matches_wcag_reference` | 白对黑为 21.0（误差 0.01）；`#1A1A1A` 对 `#FFFFFF` 为 17.40（误差 0.01，规格 Graphite Light 的值）；`#00000080` 对 `#FFFFFF` 与 `#808080` 对 `#FFFFFF` 相差不超过 0.06（alpha 0x80 为 128/255，不是精确 0.5，理论差 0.0547）。 |
-  | `translucent_background_uses_worse_case` | 前景 `#000000`、背景 `#FFFFFF80` 的结果等于前景 `#000000` 对“`#FFFFFF80` 合成到纯黑”的比值。 |
-  | `translucent_foreground_and_background_use_worst_case` | 前景与背景都半透明时，结果等于前景分别合成到“背景合成到白”“背景合成到黑”后两个比值中的较小者。 |
-  | `srgb_mix_matches_color_mix` | `#409eff` 与黑按 0.8 混合为 `#337ecc`，与白按 0.8 混合为 `#66b1ff`。 |
-  | `raise_contrast_moves_lightness_until_minimum` | `#ffff00` 以 `Light` 对 `#FFFFFF`、`#F3F3F3` 调整后两者比值都不低于 4.5，且明度低于原色；`#000080` 以 `Dark` 对 `#161616` 调整后不低于 4.5；已达标的 `#1A1A1A` 对 `#FFFFFF` 原样返回。 |
-  | `accent_hex_serde_writes_rrggbb` | 测试内定义带 `#[serde(with = "super::accent_hex", default)]` 字段的结构：`Some(#409eff)` 序列化为 `"#409eff"`，`None` 为 `null`；读取 `"#409EFF"` 得 `Some`，读取 `"#409eff80"`、`"#fff"`、`"409eff"` 得 `None`，读取 `null` 得 `None`。 |
+  | `hex_parser_accepts_only_six_or_eight_digits` | Accepts `#409eff`, `#409EFF`, `#00000080`; rejects `409eff`, `#fff`, `#ffff`, ` #409eff`, `#409eff `, `#40 9eff`, `#gggggg`, `#409eff0` and the empty string. |
+  | `hex_format_rounds_channels` | `format_hex_rgb(parse_hex_color("#409eff"))` is `#409eff`; for every gray value `v` from 0 to 255, formatting still gives `#vvvvvv` after `Rgba → Hsla → Rgba`. |
+  | `contrast_matches_wcag_reference` | White against black is 21.0 (within 0.01); `#1A1A1A` against `#FFFFFF` is 17.40 (within 0.01, the spec's Graphite Light value); `#00000080` against `#FFFFFF` differs from `#808080` against `#FFFFFF` by at most 0.06 (alpha 0x80 is 128/255, not exactly 0.5, with a theoretical difference of 0.0547). |
+  | `translucent_background_uses_worse_case` | The result for foreground `#000000` on background `#FFFFFF80` equals the ratio of foreground `#000000` against "`#FFFFFF80` composited onto pure black". |
+  | `translucent_foreground_and_background_use_worst_case` | When foreground and background are both translucent, the result equals the smaller of the two ratios of the foreground composited onto "background composited onto white" and "background composited onto black". |
+  | `srgb_mix_matches_color_mix` | `#409eff` mixed 0.8 with black is `#337ecc`, and mixed 0.8 with white is `#66b1ff`. |
+  | `raise_contrast_moves_lightness_until_minimum` | `#ffff00` adjusted as `Light` against `#FFFFFF` and `#F3F3F3` reaches at least 4.5 against both with lower lightness than the original; `#000080` adjusted as `Dark` against `#161616` reaches at least 4.5; the already passing `#1A1A1A` against `#FFFFFF` is returned as-is. |
+  | `accent_hex_serde_writes_rrggbb` | Define a test struct with a `#[serde(with = "super::accent_hex", default)]` field: `Some(#409eff)` serializes to `"#409eff"` and `None` to `null`; reading `"#409EFF"` gives `Some`, reading `"#409eff80"`, `"#fff"` or `"409eff"` gives `None`, and reading `null` gives `None`. |
 
-- **完成条件**　`cargo test -p theme --lib color::tests` 报告 8 passed、0 failed；`cargo build -p theme` 退出 0（允许 §3 所述的 `dead_code` 警告）。
+- **Completion criteria**　`cargo test -p theme --lib color::tests` reports 8 passed, 0 failed; `cargo build -p theme` exits 0 (the `dead_code` warnings described in §3 are allowed).
 
-### T3 风格令牌
+### T3 Style tokens
 
-- **目的**　给出两套视觉风格的全部数值，使控件和自绘画布只按令牌取值；数值错一处，Figma 与界面就会不一致。
-- **前置**　T1 的 `StyleTheme`、`StyleTokens` 与八个子结构。
-- **文件**　修改 `library/theme/src/style.rs`（在 T1 定义之后追加）；创建 `library/theme/tests/style.rs`；由 `insta` 生成 `library/theme/tests/snapshots/style__style_tokens_match_spec_tables.snap`。
-- **接口**
-  - `static PRECISION: StyleTokens` 与 `static TACTILE: StyleTokens`（模块私有），取值逐字段照 [规格 › 数值对照](../modules/theme.md#数值对照) 的 Precision、Tactile 列，单位为像素，用 `gpui_kit::px`（`const fn`）。`default_size`：Precision 为 `Size::Small`，Tactile 为 `Size::Medium`（`gpui_kit::component::Size`），对应 [规格 › 尺寸档](../modules/theme.md#尺寸档) 的默认档 `sm`、`md`。
-  - `impl StyleTokens { pub fn for_style(style: StyleTheme) -> &'static StyleTokens }`：穷尽 `match`，`Precision` 返回 `&PRECISION`，`Tactile` 返回 `&TACTILE`。调用方：T7、T8、`ui`、node-graph、rich-text。
+- **Purpose**　Provide all the values of both visual styles so that controls and the self-drawn canvas take values only from tokens; a single wrong value makes Figma and the interface disagree.
+- **Prerequisites**　T1's `StyleTheme`, `StyleTokens` and the eight substructures.
+- **Files**　Modify `library/theme/src/style.rs` (append after T1's definitions); create `library/theme/tests/style.rs`; `insta` generates `library/theme/tests/snapshots/style__style_tokens_match_spec_tables.snap`.
+- **Interfaces**
+  - `static PRECISION: StyleTokens` and `static TACTILE: StyleTokens` (module-private), with each field taken from the Precision and Tactile columns of [spec › value comparison](../modules/theme.md#数值对照), in pixels, using `gpui_kit::px` (`const fn`). `default_size`: `Size::Small` for Precision and `Size::Medium` for Tactile (`gpui_kit::component::Size`), corresponding to the default tiers `sm` and `md` in [spec › size tiers](../modules/theme.md#尺寸档).
+  - `impl StyleTokens { pub fn for_style(style: StyleTheme) -> &'static StyleTokens }`: an exhaustive `match` returning `&PRECISION` for `Precision` and `&TACTILE` for `Tactile`. Callers: T7, T8, `ui`, node-graph, rich-text.
 
   ```rust
   impl StyleTokens {
@@ -323,66 +323,66 @@ flowchart LR
   }
   ```
 
-- **步骤**
-  1. 在 `style.rs` 写两个静态值和 `for_style`。
-  2. 创建 `tests/style.rs`，写下方测试。
-  3. 运行测试生成快照，逐行对照规格数值表审阅，再提交快照。
-- **注意事项**
-  - 负值照表写（如 `popover_spread` 为 `px(-4.)`、`px(-8.)`）。`radius.full` 为 999，不要用 Kit 的 `9999`。
-  - 尺寸档表（按钮高、输入框高等）由 Kit 的 `Size` 决定，本包不复制这些数值；`space.control_height`、`space.row_height` 等于默认档高度（24、32）。
-  - 静态值不能用 `LazyLock` 以外的运行时初始化；`px` 与结构字面量都是常量表达式，直接写 `static`。
-  - 日志：无，静态数据。i18n：风格显示名由 `ui` 本地化，键见 [§7](#ui-本地化交接)；本包不放名称。
-- **测试**（`tests/style.rs`，只用 `theme::` 公共路径）
+- **Steps**
+  1. Write the two static values and `for_style` in `style.rs`.
+  2. Create `tests/style.rs` and write the tests below.
+  3. Run the tests to generate snapshots, review them line by line against the spec's value tables, then commit the snapshots.
+- **Caveats and pitfalls**
+  - Write negative values as in the table (for example `popover_spread` as `px(-4.)` and `px(-8.)`). `radius.full` is 999, not the Kit's `9999`.
+  - The size tier table (button height, input height and so on) is decided by the Kit's `Size`, and this package does not duplicate those values; `space.control_height` and `space.row_height` equal the default tier heights (24, 32).
+  - Static values must not use runtime initialization other than `LazyLock`; `px` and struct literals are constant expressions, so write `static` directly.
+  - Logging: none, static data. i18n: style display names are localized by `ui`, keys in [§7](#ui-localization-handoff); this package holds no names.
+- **Tests** (`tests/style.rs`, using only the public `theme::` path)
 
-  | 测试名 | 断言 |
+  | Test name | Assertions |
   |---|---|
-  | `style_tokens_match_spec_tables` | `insta::assert_snapshot!` 快照 `format!("Precision\n{:#?}\nTactile\n{:#?}", ...)`。审阅时与规格数值表逐项一致。 |
-  | `default_size_matches_control_height` | Precision：`default_size == Size::Small`，`space.control_height == space.row_height == px(24.)`；Tactile：`Size::Medium`、`px(32.)`。 |
+  | `style_tokens_match_spec_tables` | `insta::assert_snapshot!` on `format!("Precision\n{:#?}\nTactile\n{:#?}", ...)`. Review it to match the spec's value tables item by item. |
+  | `default_size_matches_control_height` | Precision: `default_size == Size::Small`, `space.control_height == space.row_height == px(24.)`; Tactile: `Size::Medium`, `px(32.)`. |
 
-- **完成条件**　`cargo test -p theme --test style` 报告 2 passed、0 failed，快照已审阅并提交；`cargo build -p theme` 退出 0。
+- **Completion criteria**　`cargo test -p theme --test style` reports 2 passed, 0 failed, with snapshots reviewed and committed; `cargo build -p theme` exits 0.
 
-### T4 内置调色板
+### T4 Built-in palettes
 
-- **目的**　录入 Graphite、Paper、Tide 的 Light 与 Dark 语义色，并固定令牌名与字段的一一对应，使外部调色板解析、对比度检查和测试都按同一张名表工作。
-- **前置**　T1 的颜色结构与 `ColorPalette`、`PaletteId`。
-- **文件**　修改 `library/theme/src/palette.rs`（在 T1 定义之后追加）；由 `insta` 生成 `library/theme/src/snapshots/` 下 `builtin_palette_values` 的快照（文件名以 `insta` 输出为准，形如 `theme__palette__tests__builtin_palette_values.snap`）。
-- **接口**（全部为 crate 内项）
+- **Purpose**　Enter the Light and Dark semantic colors of Graphite, Paper and Tide and pin the one-to-one mapping between token names and fields, so that external palette parsing, contrast checks and tests all work from the same name table.
+- **Prerequisites**　T1's color structures plus `ColorPalette` and `PaletteId`.
+- **Files**　Modify `library/theme/src/palette.rs` (append after T1's definitions); `insta` generates the `builtin_palette_values` snapshots under `library/theme/src/snapshots/` (the file name is whatever `insta` outputs, of the form `theme__palette__tests__builtin_palette_values.snap`).
+- **Interfaces** (all crate-internal items)
 
-  | 项 | 签名 | 行为 |
+  | Item | Signature | Behavior |
   |---|---|---|
-  | 令牌顺序 | `pub(crate) const COLOR_TOKEN_NAMES: [&str; 30]` | 按规格语义色表的行序：`surface/canvas`、`surface/panel`、`surface/sunken`、`surface/raised`、`surface/node`、`surface/scrim`、`text/primary`、`text/secondary`、`text/muted`、`text/on_accent`、`border/default`、`border/subtle`、`border/focus`、`accent/default`、`accent/hover`、`accent/subtle`、`accent/text`、`state/hover`、`state/pressed`、`state/selected`、`status/success`、`status/warning`、`status/danger`、`status/info`、`canvas/grid`、`canvas/edge`、`canvas/edge_active`、`canvas/port`、`effect/shadow`、`effect/highlight`。 |
-  | 由数组构造 | `pub(crate) fn from_values(values: [Hsla; 30]) -> ColorTokens`（`impl ColorTokens`） | `values[i]` 写入 `COLOR_TOKEN_NAMES[i]` 对应的字段。用数组解构 `let [canvas, panel, ...] = values;` 取值，不用下标。 |
-  | 按名取值 | `pub(crate) fn token(&self, name: &str) -> Option<Hsla>`（`impl ColorTokens`） | 名字在表中时返回对应字段，否则 `None`。用穷尽的字符串 `match`。 |
-  | 内置 id | `pub(crate) const BUILTIN_PALETTE_IDS: [&str; 3]` | `graphite`、`paper`、`tide`。 |
-  | 内置调色板 | `pub(crate) fn builtin_palettes() -> [ColorPalette; 3]` | 顺序同 `BUILTIN_PALETTE_IDS`，`name` 为 `Graphite`、`Paper`、`Tide`。 |
-  | Graphite | `pub(crate) fn graphite() -> ColorPalette` | 供 T8 在查找失败时兜底，与 `builtin_palettes()[0]` 相同。 |
+  | Token order | `pub(crate) const COLOR_TOKEN_NAMES: [&str; 30]` | In the row order of the spec's semantic color table: `surface/canvas`, `surface/panel`, `surface/sunken`, `surface/raised`, `surface/node`, `surface/scrim`, `text/primary`, `text/secondary`, `text/muted`, `text/on_accent`, `border/default`, `border/subtle`, `border/focus`, `accent/default`, `accent/hover`, `accent/subtle`, `accent/text`, `state/hover`, `state/pressed`, `state/selected`, `status/success`, `status/warning`, `status/danger`, `status/info`, `canvas/grid`, `canvas/edge`, `canvas/edge_active`, `canvas/port`, `effect/shadow`, `effect/highlight`. |
+  | Construct from array | `pub(crate) fn from_values(values: [Hsla; 30]) -> ColorTokens` (`impl ColorTokens`) | Writes `values[i]` into the field for `COLOR_TOKEN_NAMES[i]`. Destructure the array as `let [canvas, panel, ...] = values;` rather than indexing. |
+  | Look up by name | `pub(crate) fn token(&self, name: &str) -> Option<Hsla>` (`impl ColorTokens`) | Returns the corresponding field when the name is in the table, otherwise `None`. Use an exhaustive string `match`. |
+  | Built-in ids | `pub(crate) const BUILTIN_PALETTE_IDS: [&str; 3]` | `graphite`, `paper`, `tide`. |
+  | Built-in palettes | `pub(crate) fn builtin_palettes() -> [ColorPalette; 3]` | In the order of `BUILTIN_PALETTE_IDS`, with `name` as `Graphite`, `Paper` and `Tide`. |
+  | Graphite | `pub(crate) fn graphite() -> ColorPalette` | For T8 to fall back on when a lookup fails, identical to `builtin_palettes()[0]`. |
 
-- **步骤**
-  1. 写 `COLOR_TOKEN_NAMES`、`from_values`、`token`。
-  2. 为六个调色板模式各写一个模块私有 `const [u32; 30]`，元素为 `0xRRGGBBAA`，取自 [规格 › 语义色](../modules/theme.md#语义色) 三张表，按令牌顺序排列。
-  3. 写把 `[u32; 30]` 经 `gpui_kit::rgba(value).into()` 转成 `[Hsla; 30]` 再调用 `from_values` 的私有函数，以及 `graphite()` 与 `builtin_palettes()`。
-  4. 写下方单元测试，运行生成快照，逐行对照规格三张表审阅后提交。
-- **注意事项**
-  - 规格中不透明色写作 6 位（如 `#F3F3F3`），录入时必须补 `FF`（`0xF3F3F3FF`）；只有带 8 位的值（如 `#00000052`）原样录入。`gpui_kit::rgba` 读 `0xRRGGBBAA`，`gpui_kit::rgb` 读 `0xRRGGBB`，只用 `rgba`。
-  - 内置调色板不经过外部解析器，避免运行时解析失败需要 `unwrap`。
-  - 日志：无，静态数据。i18n：内置调色板的显示名由 `ui` 本地化（键见 [§7](#ui-本地化交接)）；`name` 字段只作外部调色板的显示名来源。
-- **测试**（`palette.rs` 末尾 `#[cfg(test)] mod tests`）
+- **Steps**
+  1. Write `COLOR_TOKEN_NAMES`, `from_values` and `token`.
+  2. Write one module-private `const [u32; 30]` per each of the six palette modes, with elements `0xRRGGBBAA` taken from the three tables in [spec › semantic colors](../modules/theme.md#语义色), in token order.
+  3. Write a private function that converts `[u32; 30]` through `gpui_kit::rgba(value).into()` to `[Hsla; 30]` and calls `from_values`, plus `graphite()` and `builtin_palettes()`.
+  4. Write the unit tests below, run them to generate snapshots, and review line by line against the spec's three tables before committing.
+- **Caveats and pitfalls**
+  - The spec writes opaque colors with 6 digits (such as `#F3F3F3`), which must be padded with `FF` when entered (`0xF3F3F3FF`); only values with 8 digits (such as `#00000052`) are entered as-is. `gpui_kit::rgba` reads `0xRRGGBBAA` and `gpui_kit::rgb` reads `0xRRGGBB`; use `rgba` only.
+  - Built-in palettes do not go through the external parser, avoiding an `unwrap` needed for runtime parse failures.
+  - Logging: none, static data. i18n: built-in palette display names are localized by `ui` (keys in [§7](#ui-localization-handoff)); the `name` field is only the display name source for external palettes.
+- **Tests** (`#[cfg(test)] mod tests` at the end of `palette.rs`)
 
-  | 测试名 | 断言 |
+  | Test name | Assertions |
   |---|---|
-  | `token_names_map_to_distinct_fields` | 名表 30 项且互不相同；构造 30 个互不相同的颜色传入 `from_values`，`token(COLOR_TOKEN_NAMES[i])` 依次等于第 `i` 个颜色；`token("surface/unknown")` 为 `None`。 |
-  | `builtin_palettes_define_every_token` | 三个调色板的 id、`name` 与顺序如上；六个模式的每个令牌名 `token` 均为 `Some`，令牌数都是 30。 |
-  | `dark_surfaces_are_never_pure_black` | 三个 Dark 模式中除 `surface/scrim` 外的 `surface/*` 都不是 `#000000`；`surface/canvas` 分别为 `#161616`、`#1B1815`、`#0E1320`。 |
-  | `builtin_palette_values` | 测试内写一个四舍五入的十六进制格式化闭包，生成 `<id> <light|dark> <令牌名> <hex>` 的 180 行文本，`insta::assert_snapshot!`。 |
+  | `token_names_map_to_distinct_fields` | The name table has 30 distinct items; construct 30 distinct colors and pass them to `from_values`, and `token(COLOR_TOKEN_NAMES[i])` equals the `i`-th color in order; `token("surface/unknown")` is `None`. |
+  | `builtin_palettes_define_every_token` | The three palettes' ids, `name`s and order are as above; every token name in all six modes returns `Some` from `token`, and every palette has 30 tokens. |
+  | `dark_surfaces_are_never_pure_black` | In the three Dark modes every `surface/*` except `surface/scrim` is not `#000000`; `surface/canvas` is `#161616`, `#1B1815` and `#0E1320` respectively. |
+  | `builtin_palette_values` | Write a rounding hex formatting closure in the test, generate 180 lines of `<id> <light\|dark> <token name> <hex>` text, and use `insta::assert_snapshot!`. |
 
-- **完成条件**　`cargo test -p theme --lib palette::tests` 报告 4 passed、0 failed，快照已审阅并提交；`cargo build -p theme` 退出 0（允许 §3 所述的 `dead_code` 警告）。
+- **Completion criteria**　`cargo test -p theme --lib palette::tests` reports 4 passed, 0 failed, with snapshots reviewed and committed; `cargo build -p theme` exits 0 (the `dead_code` warnings described in §3 are allowed).
 
-### T5 对比度检查
+### T5 Contrast checks
 
-- **目的**　把规格的对比度规则表变成一个函数，内置调色板测试、强调色覆盖测试和外部调色板拒绝都调用它，保证三处结论一致。
-- **前置**　T1 的 `ContrastFailure`、`ResolvedMode`；T2 的 `contrast_ratio`；T4 的 `ColorTokens::token` 与内置调色板（测试用）。
-- **文件**　修改 `library/theme/src/contrast.rs`（在 T1 定义之后追加）。
-- **接口**（crate 内项）
+- **Purpose**　Turn the spec's contrast rule table into one function that built-in palette tests, accent override tests and external palette rejection all call, guaranteeing the same conclusions in all three places.
+- **Prerequisites**　T1's `ContrastFailure` and `ResolvedMode`; T2's `contrast_ratio`; T4's `ColorTokens::token` and the built-in palettes (for tests).
+- **Files**　Modify `library/theme/src/contrast.rs` (append after T1's definitions).
+- **Interfaces** (crate-internal items)
 
   ```rust
   pub(crate) struct ContrastRule {
@@ -396,34 +396,34 @@ flowchart LR
   pub(crate) fn contrast_failures(tokens: &ColorTokens, mode: ResolvedMode) -> Vec<ContrastFailure>;
   ```
 
-  `CONTRAST_RULES` 按规格表的五行顺序：① 前景 `text/primary`、`text/secondary`、`text/muted`、`accent/text`、`status/success`、`status/warning`、`status/danger`、`status/info`，背景 `surface/panel`、`surface/canvas`、`surface/node`、`surface/raised`、`surface/sunken`，最低 4.5；② `text/on_accent` 对 `accent/default`、`accent/hover`，4.5；③ `canvas/edge`、`canvas/edge_active` 对 `surface/canvas`，3；④ `canvas/port` 对 `surface/node`，3；⑤ `border/focus` 对 `surface/panel`、`surface/sunken`，3。
+  `CONTRAST_RULES` follows the five-row order of the spec's table: ① foregrounds `text/primary`, `text/secondary`, `text/muted`, `accent/text`, `status/success`, `status/warning`, `status/danger`, `status/info` against backgrounds `surface/panel`, `surface/canvas`, `surface/node`, `surface/raised`, `surface/sunken`, minimum 4.5; ② `text/on_accent` against `accent/default`, `accent/hover`, 4.5; ③ `canvas/edge`, `canvas/edge_active` against `surface/canvas`, 3; ④ `canvas/port` against `surface/node`, 3; ⑤ `border/focus` against `surface/panel`, `surface/sunken`, 3.
 
-  `contrast_failures` 按规则顺序、前景顺序、背景顺序遍历，`ratio < minimum` 时追加 `ContrastFailure { mode, foreground, background, ratio, minimum }`，`foreground`、`background` 取规则表中的 `&'static str`。名字查不到颜色时跳过该对（只在名表与规则表不一致时发生，由测试保证不会发生）。调用方：T7 测试、T8 的 `load_palette`。
+  `contrast_failures` iterates in rule order, then foreground order, then background order, appending `ContrastFailure { mode, foreground, background, ratio, minimum }` when `ratio < minimum`, with `foreground` and `background` taken from the rule table's `&'static str`. A pair whose name cannot be resolved is skipped (this only happens when the name table and rule table disagree, and tests guarantee it does not). Callers: T7 tests and T8's `load_palette`.
 
-- **步骤**
-  1. 写 `ContrastRule`、`CONTRAST_RULES`、`contrast_failures`。
-  2. 写下方单元测试。
-- **注意事项**
-  - 透明前景的合成与半透明背景的处理都在 T2 的 `contrast_ratio` 内完成，这里不再合成。
-  - 比较用 `ratio < minimum`，不加容差；内置调色板的最小余量是 Tide Light `canvas/edge` 的 3.01。
-  - 日志：无。外部调色板的拒绝日志由 T8 记录一次。i18n：无，`ContrastFailure` 的展示由 `ui` 按 `theme.palette_error.contrast_item` 键完成（见 [§7](#ui-本地化交接)）。
-- **测试**（`contrast.rs` 末尾 `#[cfg(test)] mod tests`）
+- **Steps**
+  1. Write `ContrastRule`, `CONTRAST_RULES` and `contrast_failures`.
+  2. Write the unit tests below.
+- **Caveats and pitfalls**
+  - Compositing translucent foregrounds and handling translucent backgrounds happen inside T2's `contrast_ratio`; do not composite again here.
+  - Compare with `ratio < minimum` and add no tolerance; the smallest margin among built-in palettes is 3.01 for Tide Light `canvas/edge`.
+  - Logging: none. External palette rejections are logged once by T8. i18n: none, `ContrastFailure` display is done by `ui` with the `theme.palette_error.contrast_item` key (see [§7](#ui-localization-handoff)).
+- **Tests** (`#[cfg(test)] mod tests` at the end of `contrast.rs`)
 
-  | 测试名 | 断言 |
+  | Test name | Assertions |
   |---|---|
-  | `rule_names_exist_in_token_table` | 规则表中的每个名字都在 `COLOR_TOKEN_NAMES` 中。 |
-  | `builtin_palettes_pass_contrast_rules` | 三个调色板的 Light 与 Dark 调用 `contrast_failures` 都返回空。 |
-  | `builtin_key_ratios_match_spec` | [规格 › 对比度](../modules/theme.md#对比度) 表的 24 个值逐一相等（保留两位小数后比较）：`text/primary` 对 `surface/panel`；`text/muted` 对五个表面的最小值；`text/on_accent` 对 `accent/default`；`canvas/edge` 对 `surface/canvas`。 |
-  | `failures_list_every_failing_pair` | 取 Graphite Light，把 `text.muted` 改为 `#FFFFFF`：结果恰有 5 项，前景都是 `text/muted`，背景依次为规则①的五个表面，`minimum` 都是 4.5，`mode` 为 `Light`。另把 `text.primary` 改为 `#1A1A1A40`（25% 不透明）后结果包含前景 `text/primary` 的失败项。 |
+  | `rule_names_exist_in_token_table` | Every name in the rule table is in `COLOR_TOKEN_NAMES`. |
+  | `builtin_palettes_pass_contrast_rules` | `contrast_failures` returns empty for the Light and Dark of all three palettes. |
+  | `builtin_key_ratios_match_spec` | All 24 values in the [spec › contrast](../modules/theme.md#对比度) table match one by one (compared after rounding to two decimals): `text/primary` against `surface/panel`; `text/muted` against the minimum of the five surfaces; `text/on_accent` against `accent/default`; `canvas/edge` against `surface/canvas`. |
+  | `failures_list_every_failing_pair` | Take Graphite Light and change `text.muted` to `#FFFFFF`: the result has exactly 5 items, all with foreground `text/muted`, backgrounds being the five surfaces of rule ① in order, `minimum` 4.5 and `mode` `Light`. Also change `text.primary` to `#1A1A1A40` (25% opaque) and check the result includes failures for foreground `text/primary`. |
 
-- **完成条件**　`cargo test -p theme --lib contrast::tests` 报告 4 passed、0 failed；`cargo build -p theme` 退出 0（允许 §3 所述的 `dead_code` 警告）。
+- **Completion criteria**　`cargo test -p theme --lib contrast::tests` reports 4 passed, 0 failed; `cargo build -p theme` exits 0 (the `dead_code` warnings described in §3 are allowed).
 
-### T6 明暗模式与偏好
+### T6 Light/dark modes and preferences
 
-- **目的**　提供 `AppearanceMode::resolve` 与可序列化的 `ThemePreference`，让 `ui` 能保存偏好、读取旧版本写出的偏好，并在系统外观未知时得到与旧版一致的 `Dark`。
-- **前置**　T1 的 `AppearanceMode`、`ResolvedMode`、`StyleTheme`、`PaletteId`；T2 的 `accent_hex`。
-- **文件**　修改 `library/theme/src/appearance.rs`（在 T1 定义之后追加）；创建 `library/theme/tests/preference.rs`；由 `insta` 生成 `library/theme/tests/snapshots/preference__preference_defaults_match_legacy.snap`。
-- **接口**
+- **Purpose**　Provide `AppearanceMode::resolve` and a serializable `ThemePreference` so that `ui` can save preferences, read preferences written by older versions, and get the same `Dark` as the old version when the system appearance is unknown.
+- **Prerequisites**　T1's `AppearanceMode`, `ResolvedMode`, `StyleTheme` and `PaletteId`; T2's `accent_hex`.
+- **Files**　Modify `library/theme/src/appearance.rs` (append after T1's definitions); create `library/theme/tests/preference.rs`; `insta` generates `library/theme/tests/snapshots/preference__preference_defaults_match_legacy.snap`.
+- **Interfaces**
 
   ```rust
   impl AppearanceMode {
@@ -442,37 +442,37 @@ flowchart LR
   }
   ```
 
-  `resolve`：`Light` 返回 `Light`，`Dark` 返回 `Dark`，`System` 返回 `system`，`system` 为 `None` 时返回 `Dark`。调用方：T8、`ui`。
+  `resolve`: `Light` returns `Light`, `Dark` returns `Dark`, `System` returns `system`, and returns `Dark` when `system` is `None`. Callers: T8, `ui`.
 
-  `ThemePreference` 相对规格只补 `Default` 派生：`#[serde(default)]` 需要它，各字段缺省即规格的“`Precision`、`graphite`、`Dark`、无覆盖”。字段名即 JSON 键（`style`、`palette`、`appearance`、`accent_override`），枚举值为 `snake_case` 字符串，`PaletteId` 为字符串。未知字段忽略（不加 `deny_unknown_fields`）。`Rgba` 从 `gpui_kit::Rgba` 导入。
+  `ThemePreference` adds only the `Default` derive relative to the spec: `#[serde(default)]` needs it, and each field defaults to the spec's "`Precision`, `graphite`, `Dark`, no override". Field names are the JSON keys (`style`, `palette`, `appearance`, `accent_override`), enum values are `snake_case` strings, and `PaletteId` is a string. Unknown fields are ignored (no `deny_unknown_fields`). `Rgba` is imported from `gpui_kit::Rgba`.
 
-- **步骤**
-  1. 用 `git show master:apps/web/src/stores/settings.ts` 阅读 `defaultUiSettings` 与 `uiSettings`（约第 49–58 行），用 `git show master:apps/web/src/lib/appearance.ts` 阅读 `registerAppearance`，确认旧缺省为 `dark`、`system` 跟随系统外观。旧键 `ui.theme`、`ui.primaryColor` 的读取与非法值回落由 `ui` 实现，本包只保证缺省值一致。
-  2. 在 `appearance.rs` 写 `AppearanceMode::resolve` 与 `ThemePreference`。
-  3. 创建 `tests/preference.rs`，写下方测试，运行生成快照并审阅。
-- **注意事项**
-  - `#[non_exhaustive]` 使其他 crate 不能用结构字面量构造 `ThemePreference`；测试与 `ui` 用 `ThemePreference::default()` 再给字段赋值。
-  - `accent_override` 的非法字符串回落为 `None`（T2 的适配器负责），其余字段照常读取。`ResolvedMode` 不带 serde，它不持久化。
-  - `ResolvedMode` 不带 serde，它不持久化。
-  - 日志：无，纯函数与 serde；反序列化失败由 `ui` 处理并记录。i18n：风格、调色板、明暗模式的显示名由 `ui` 本地化，键见 [§7](#ui-本地化交接)。
-- **测试**（`tests/preference.rs`）
+- **Steps**
+  1. Use `git show master:apps/web/src/stores/settings.ts` to read `defaultUiSettings` and `uiSettings` (around lines 49–58), and `git show master:apps/web/src/lib/appearance.ts` to read `registerAppearance`, confirming that the old default is `dark` and `system` follows the system appearance. Reading the old keys `ui.theme` and `ui.primaryColor` and falling back on invalid values is implemented by `ui`; this package only guarantees matching defaults.
+  2. Write `AppearanceMode::resolve` and `ThemePreference` in `appearance.rs`.
+  3. Create `tests/preference.rs`, write the tests below, run them to generate snapshots and review them.
+- **Caveats and pitfalls**
+  - `#[non_exhaustive]` prevents other crates from constructing `ThemePreference` with struct literals; tests and `ui` use `ThemePreference::default()` and then assign fields.
+  - An invalid `accent_override` string falls back to `None` (T2's adapter handles it), and the other fields are read as usual. `ResolvedMode` has no serde and is not persisted.
+  - `ResolvedMode` has no serde and is not persisted.
+  - Logging: none, pure functions and serde; deserialization failures are handled and logged by `ui`. i18n: display names for styles, palettes and appearance modes are localized by `ui`, keys in [§7](#ui-localization-handoff).
+- **Tests** (`tests/preference.rs`)
 
-  | 测试名 | 断言 |
+  | Test name | Assertions |
   |---|---|
-  | `appearance_resolves_system_and_fixed_modes` | `System` + `Some(Light)` → `Light`；`System` + `Some(Dark)` → `Dark`；`System` + `None` → `Dark`；`Light` + `Some(Dark)` → `Light`；`Dark` + `Some(Light)` → `Dark`。 |
-  | `preference_defaults_match_legacy` | `ThemePreference::default()` 为 `Precision`、`graphite`、`Dark`、`None`；`serde_json::to_string_pretty` 的结果做 `insta::assert_snapshot!`，快照为四个键且 `accent_override` 为 `null`。 |
-  | `preference_reads_empty_partial_and_unknown_fields` | `{}` 读得缺省值；`{"appearance":"light"}` 只改变 `appearance`；`{"style":"tactile","palette":"tide","future_key":{"nested":1}}` 读得 `Tactile`、`tide`，其余缺省。 |
-  | `accent_override_round_trips_as_rrggbb` | `{"accent_override":"#409EFF"}` 读得 `Some`，再序列化得 `"accent_override": "#409eff"`；`"#409eff80"` 与 `"#fff"` 读得 `None`；`null` 读得 `None`。 |
-  | `resolved_mode_displays_lowercase` | `ResolvedMode::Light.to_string()` 为 `light`，`Dark` 为 `dark`。 |
+  | `appearance_resolves_system_and_fixed_modes` | `System` + `Some(Light)` → `Light`; `System` + `Some(Dark)` → `Dark`; `System` + `None` → `Dark`; `Light` + `Some(Dark)` → `Light`; `Dark` + `Some(Light)` → `Dark`. |
+  | `preference_defaults_match_legacy` | `ThemePreference::default()` is `Precision`, `graphite`, `Dark`, `None`; `serde_json::to_string_pretty` output goes through `insta::assert_snapshot!`, with four keys and `accent_override` as `null`. |
+  | `preference_reads_empty_partial_and_unknown_fields` | `{}` reads the defaults; `{"appearance":"light"}` changes only `appearance`; `{"style":"tactile","palette":"tide","future_key":{"nested":1}}` reads `Tactile` and `tide` with the rest defaulted. |
+  | `accent_override_round_trips_as_rrggbb` | `{"accent_override":"#409EFF"}` reads as `Some` and serializes to `"accent_override": "#409eff"`; `"#409eff80"` and `"#fff"` read as `None`; `null` reads as `None`. |
+  | `resolved_mode_displays_lowercase` | `ResolvedMode::Light.to_string()` is `light` and `Dark` is `dark`. |
 
-- **完成条件**　`cargo test -p theme --test preference` 报告 5 passed、0 failed，快照已审阅并提交；`cargo build -p theme` 退出 0。
+- **Completion criteria**　`cargo test -p theme --test preference` reports 5 passed, 0 failed, with snapshots reviewed and committed; `cargo build -p theme` exits 0.
 
-### T7 主题合成
+### T7 Theme composition
 
-- **目的**　由风格、调色板、模式和可选强调色合成不可变的 `AppTheme`，并给出各层级投影与顶部内高光；这是 `ui` 和控件包读取外观的唯一入口。
-- **前置**　T2 的 `mix_srgb`、`raise_contrast`、`contrast_ratio`、`hex_string`；T3 的 `for_style`；T4 的内置调色板；T5 的 `contrast_failures`（测试用）。
-- **文件**　修改 `library/theme/src/app_theme.rs`（在 T1 定义之后追加）；由 `insta` 生成 `library/theme/src/snapshots/` 下 `shadows_follow_style_and_palette` 与 `override_contrast_report` 两个快照。
-- **接口**
+- **Purpose**　Compose an immutable `AppTheme` from the style, palette, mode and optional accent color, and provide the shadows of every elevation and the top inset highlight; this is the only entry point where `ui` and control packages read appearance.
+- **Prerequisites**　T2's `mix_srgb`, `raise_contrast`, `contrast_ratio` and `hex_string`; T3's `for_style`; T4's built-in palettes; T5's `contrast_failures` (for tests).
+- **Files**　Modify `library/theme/src/app_theme.rs` (append after T1's definitions); `insta` generates the `shadows_follow_style_and_palette` and `override_contrast_report` snapshots under `library/theme/src/snapshots/`.
+- **Interfaces**
 
   ```rust
   impl AppTheme {
@@ -482,50 +482,50 @@ flowchart LR
   }
   ```
 
-  `resolve`：
-  1. `colors` 取 `palette.light` 或 `palette.dark` 的克隆，`style` 取 `StyleTokens::for_style(style)` 的克隆，`style_theme` 取参数，`palette` 字段取 `palette.id` 的克隆，`mode` 取参数。
-  2. `accent_override` 为 `Some(c)` 时，先把 `c` 的 alpha 设为 1，再按 [规格 › 强调色覆盖](../modules/theme.md#强调色覆盖) 改写：`accent.default` 为 `c`；`accent.hover` 为 `mix_srgb(c, 黑, 0.8)`（Light）或 `mix_srgb(c, 白, 0.8)`（Dark）；`accent.subtle` 为 `c` 的 alpha 0.10（Light）或 0.16（Dark）；`state.selected` 为 `c` 配上调色板原 `state.selected` 的 alpha；`accent.text` 为 `raise_contrast(c, 五个表面, 4.5, mode)`，五个表面为 `surface.panel`、`surface.canvas`、`surface.node`、`surface.raised`、`surface.sunken`；`border.focus` 为 `raise_contrast(c, [panel, sunken], 3.0, mode)`；`canvas.edge_active` 为 `raise_contrast(c, [canvas], 3.0, mode)`；`text.on_accent` 在白色、黑色、`surface.canvas`、`surface.panel` 中取对 `accent.default` 与 `accent.hover` 最小对比度最高者，相等取白色。
-  3. 发出日志后返回。
+  `resolve`:
+  1. `colors` takes a clone of `palette.light` or `palette.dark`, `style` takes a clone of `StyleTokens::for_style(style)`, `style_theme` takes the parameter, the `palette` field takes a clone of `palette.id`, and `mode` takes the parameter.
+  2. When `accent_override` is `Some(c)`, first set `c`'s alpha to 1, then rewrite per [spec › accent override](../modules/theme.md#强调色覆盖): `accent.default` is `c`; `accent.hover` is `mix_srgb(c, black, 0.8)` (Light) or `mix_srgb(c, white, 0.8)` (Dark); `accent.subtle` is `c` with alpha 0.10 (Light) or 0.16 (Dark); `state.selected` is `c` with the alpha of the palette's original `state.selected`; `accent.text` is `raise_contrast(c, the five surfaces, 4.5, mode)`, where the five surfaces are `surface.panel`, `surface.canvas`, `surface.node`, `surface.raised` and `surface.sunken`; `border.focus` is `raise_contrast(c, [panel, sunken], 3.0, mode)`; `canvas.edge_active` is `raise_contrast(c, [canvas], 3.0, mode)`; `text.on_accent` is the candidate among white, black, `surface.canvas` and `surface.panel` with the highest minimum contrast against `accent.default` and `accent.hover`, with white winning ties.
+  3. Emit the log, then return.
 
-  `shadow`：从 `style.elevation` 取该层级的模糊、纵向偏移与扩散（`Node`、`Control` 没有扩散令牌，扩散为 0），横向偏移恒为 0，颜色为 `colors.effect.shadow`，`inset` 为 `false`。模糊、偏移、扩散全为 0 时不加这一项。随后若 `top_highlight()` 为 `Some`，追加它。返回顺序：外投影在前，内高光在后。
+  `shadow`: take the blur, vertical offset and spread of that elevation from `style.elevation` (`Node` and `Control` have no spread token, so spread is 0), with horizontal offset always 0, color `colors.effect.shadow` and `inset` `false`. When blur, offset and spread are all 0, do not add this item. Then, if `top_highlight()` is `Some`, append it. Return order: outer shadows first, the inset highlight last.
 
-  `top_highlight`：`style.highlight.offset_y` 为 0 时返回 `None`；否则返回 `BoxShadow { color: colors.effect.highlight, offset: point(px(0.), offset_y), blur_radius: px(0.), spread_radius: px(0.), inset: true }`。
+  `top_highlight`: return `None` when `style.highlight.offset_y` is 0; otherwise return `BoxShadow { color: colors.effect.highlight, offset: point(px(0.), offset_y), blur_radius: px(0.), spread_radius: px(0.), inset: true }`.
 
-  调用方：T8、T9、T10、`ui`、node-graph（`Elevation::Node`）。
+  Callers: T8, T9, T10, `ui`, node-graph (`Elevation::Node`).
 
-- **步骤**
-  1. 用 `git show master:apps/web/src/lib/appearance.ts` 阅读 `registerAppearance` 中 `--el-color-primary-dark-2` 的 `color-mix(in srgb, primary 80%, #000 或 #fff)`，确认悬停色的混合方向：亮色混黑、暗色混白。保留该混合；丢弃 Element Plus 的 `light-1…9` 色阶与宿主消息。
-  2. 写 `resolve`（不含覆盖）、`shadow`、`top_highlight`。
-  3. 写强调色覆盖。
-  4. 写日志与下方单元测试，运行生成快照并审阅。
-- **注意事项**
-  - `BoxShadow`、`point`、`px`、`Rgba`、`Hsla` 从 `gpui_kit` 导入。`BoxShadow` 字段都是公开的，直接写结构字面量。
-  - `resolve` 不分配大对象：只克隆两个令牌结构和 id 字符串；`raise_contrast` 最多 100 步。规格要求单次不超过 50µs。
-  - 规格命名表中“`popover` 另加背景模糊”不是 `BoxShadow`，`shadow` 不返回它；浮层的背景模糊由调用方读取 `style.material.backdrop_blur`，GPU 不支持时按规格退回不透明表面。
-  - 覆盖后的结果必须满足对比度全表：`accent/text`、`border/focus`、`canvas/edge_active` 不足时由 `raise_contrast` 调整，`text/on_accent` 从多个候选中选取。`accent/default` 保持覆盖色原值。
-  - `state.selected` 跟随覆盖色时保留调色板原 alpha；这是规格“同样跟随覆盖色”的实施解释。
-  - 日志：在 `resolve` 末尾发 `tracing::debug!(style = ?style_theme, palette = %palette.id.0, mode = %mode, accent_override = accent_override.is_some(), "theme resolved")`。不开 span：解析是同步短操作，沿用调用方的 span。不记录颜色值。i18n：无，本任务没有用户可见文本。
-- **测试**（`app_theme.rs` 末尾 `#[cfg(test)] mod tests`，用 `crate::palette::builtin_palettes()` 与 `crate::color::hex_string`）
+- **Steps**
+  1. Use `git show master:apps/web/src/lib/appearance.ts` to read the `color-mix(in srgb, primary 80%, #000 or #fff)` for `--el-color-primary-dark-2` in `registerAppearance`, confirming the hover color mix direction: light colors mix with black, dark colors with white. Keep that mix; discard Element Plus's `light-1…9` scales and host messages.
+  2. Write `resolve` (without override), `shadow` and `top_highlight`.
+  3. Write the accent override.
+  4. Write the logging and the unit tests below, run them to generate snapshots and review them.
+- **Caveats and pitfalls**
+  - `BoxShadow`, `point`, `px`, `Rgba` and `Hsla` are imported from `gpui_kit`. `BoxShadow` fields are all public, so write struct literals directly.
+  - `resolve` allocates no large objects: it only clones the two token structures and the id string; `raise_contrast` takes at most 100 steps. The spec requires under 50µs per call.
+  - "`popover` additionally gets a background blur" in the spec's naming table is not a `BoxShadow`, and `shadow` does not return it; the caller reads `style.material.backdrop_blur` for the floating-layer backdrop blur and, when the GPU does not support it, falls back to an opaque surface per the spec.
+  - The overridden result must satisfy the whole contrast table: when `accent/text`, `border/focus` or `canvas/edge_active` fall short they are adjusted by `raise_contrast`, and `text/on_accent` is chosen among candidates. `accent/default` keeps the original override color.
+  - When `state.selected` follows the override color, keep the palette's original alpha; this is the implementation reading of the spec's "follows the override color likewise".
+  - Logging: at the end of `resolve` emit `tracing::debug!(style = ?style_theme, palette = %palette.id.0, mode = %mode, accent_override = accent_override.is_some(), "theme resolved")`. Open no span: resolution is a short synchronous operation and reuses the caller's span. Do not log color values. i18n: none, this task has no user-visible text.
+- **Tests** (`#[cfg(test)] mod tests` at the end of `app_theme.rs`, using `crate::palette::builtin_palettes()` and `crate::color::hex_string`)
 
-  | 测试名 | 断言 |
+  | Test name | Assertions |
   |---|---|
-  | `resolve_copies_tokens_without_override` | Graphite、Dark、Precision、无覆盖：`colors == palette.dark`，`style == *for_style(Precision)`，`style_theme`、`palette`、`mode` 正确。 |
-  | `resolve_uses_style_parameter` | `Tactile` 得到 Tactile 令牌与 `Tactile`；`Precision` 得到 Precision 令牌与 `Precision`。 |
-  | `accent_override_derives_family` | 覆盖 `#409eff`，Graphite Light：`accent.default` 为 `#409eff`，`accent.hover` 为 `#337ecc`，`accent.subtle` 为 `#409eff1a`，`state.selected` 为 `#409eff1f`，`text.on_accent` 为 `#000000`。Graphite Dark：`accent.hover` 为 `#66b1ff`，`accent.subtle` 为 `#409eff29`，`state.selected` 为 `#409eff33`，`text.on_accent` 为 `#000000`。 |
-  | `accent_text_meets_contrast_on_every_surface` | 覆盖色 `#409eff`、`#ffff00`、`#000080` × 三个调色板 × 两种模式：`accent.text` 对五个表面的 `contrast_ratio` 都不低于 4.5。 |
-  | `override_contrast_report` | 同上 18 种组合，`contrast_failures` 的结果为空；把每组的 `accent.text`、`border.focus`、`canvas.edge_active`、`text.on_accent` 十六进制值按 `<覆盖色> <调色板> <模式> ...` 逐行输出并 `insta::assert_snapshot!`。 |
-  | `shadows_follow_style_and_palette` | Graphite Dark 下两种风格 × 四个层级的 `shadow` 与 `top_highlight` 逐项格式化（颜色用 `hex_string`，几何用像素值）后快照；另断言 Precision 的 `Panel`、`Node`、`Control` 为空，`Popover` 恰 1 项（偏移 4、模糊 16、扩散 -4），Tactile 四个层级都是 2 项且第 2 项 `inset` 为真。 |
-  | `top_highlight_absent_when_offset_zero` | Precision 为 `None`；Tactile 为 `Some`，`inset` 为真、纵向偏移 1、颜色等于 `colors.effect.highlight`。 |
-  | `resolve_stays_within_budget` | `#[ignore = "timing check, run with --release"]`。带覆盖色 `#ffff00` 的 Graphite Light 连续解析 10 000 次，平均耗时低于 50µs。 |
+  | `resolve_copies_tokens_without_override` | Graphite, Dark, Precision, no override: `colors == palette.dark`, `style == *for_style(Precision)`, and `style_theme`, `palette` and `mode` are correct. |
+  | `resolve_uses_style_parameter` | `Tactile` gives Tactile tokens and `Tactile`; `Precision` gives Precision tokens and `Precision`. |
+  | `accent_override_derives_family` | Override `#409eff`, Graphite Light: `accent.default` is `#409eff`, `accent.hover` is `#337ecc`, `accent.subtle` is `#409eff1a`, `state.selected` is `#409eff1f`, `text.on_accent` is `#000000`. Graphite Dark: `accent.hover` is `#66b1ff`, `accent.subtle` is `#409eff29`, `state.selected` is `#409eff33`, `text.on_accent` is `#000000`. |
+  | `accent_text_meets_contrast_on_every_surface` | Overrides `#409eff`, `#ffff00`, `#000080` × three palettes × two modes: `accent.text`'s `contrast_ratio` against the five surfaces is at least 4.5. |
+  | `override_contrast_report` | The same 18 combinations give an empty `contrast_failures` result; output the hexadecimal values of each combination's `accent.text`, `border.focus`, `canvas.edge_active` and `text.on_accent` line by line as `<override> <palette> <mode> ...` and use `insta::assert_snapshot!`. |
+  | `shadows_follow_style_and_palette` | Under Graphite Dark, format both styles × four elevations' `shadow` and `top_highlight` item by item (colors with `hex_string`, geometry as pixel values) and snapshot them; also assert that Precision's `Panel`, `Node` and `Control` are empty and `Popover` has exactly 1 item (offset 4, blur 16, spread -4), and that Tactile's four elevations all have 2 items with the second item's `inset` true. |
+  | `top_highlight_absent_when_offset_zero` | Precision is `None`; Tactile is `Some`, with `inset` true, vertical offset 1, and color equal to `colors.effect.highlight`. |
+  | `resolve_stays_within_budget` | `#[ignore = "timing check, run with --release"]`. Resolve Graphite Light with override `#ffff00` 10 000 times in a row, with an average under 50µs. |
 
-- **完成条件**　`cargo test -p theme --lib app_theme::tests` 报告 7 passed、1 ignored、0 failed，快照已审阅并提交；`cargo test -p theme --release --lib app_theme::tests::resolve_stays_within_budget -- --ignored` 报告 1 passed；`cargo build -p theme` 退出 0。
+- **Completion criteria**　`cargo test -p theme --lib app_theme::tests` reports 7 passed, 1 ignored, 0 failed, with snapshots reviewed and committed; `cargo test -p theme --release --lib app_theme::tests::resolve_stays_within_budget -- --ignored` reports 1 passed; `cargo build -p theme` exits 0.
 
-### T8 注册表与外部调色板
+### T8 Registry and external palettes
 
-- **目的**　持有内置与外部调色板，按契约加载并拒绝不可读的外部调色板，把偏好解析为 `AppTheme` 且从不失败；这是 `ui` 唯一需要调用的解析入口。
-- **前置**　T4 的名表、内置调色板与 `graphite()`；T5 的 `contrast_failures`；T6 的 `ThemePreference` 与 `AppearanceMode::resolve`；T7 的 `AppTheme::resolve`；T2 的 `parse_hex_color`。
-- **文件**　修改 `library/theme/src/registry.rs`（在 T1 定义之后追加）；创建 `library/theme/tests/registry.rs`、`library/theme/tests/fixtures/palette.json`、`library/theme/tests/fixtures/palette.toml`。
-- **接口**
+- **Purpose**　Hold built-in and external palettes, load external palettes per the contract and reject unreadable ones, and resolve a preference into an `AppTheme` without ever failing; this is the only resolution entry point `ui` needs to call.
+- **Prerequisites**　T4's name table, built-in palettes and `graphite()`; T5's `contrast_failures`; T6's `ThemePreference` and `AppearanceMode::resolve`; T7's `AppTheme::resolve`; T2's `parse_hex_color`.
+- **Files**　Modify `library/theme/src/registry.rs` (append after T1's definitions); create `library/theme/tests/registry.rs`, `library/theme/tests/fixtures/palette.json` and `library/theme/tests/fixtures/palette.toml`.
+- **Interfaces**
 
   ```rust
   pub struct ThemeRegistry { palettes: Vec<ColorPalette> }
@@ -539,15 +539,15 @@ flowchart LR
   }
   ```
 
-  | 方法 | 行为 |
+  | Method | Behavior |
   |---|---|
-  | `with_builtins` | `palettes` 为 `builtin_palettes()` 的三项，顺序 graphite、paper、tide。 |
-  | `load_palette` | 按下列顺序检查，首个失败即返回：① `source.len() > 65_536` → `TooLarge`；② 按 `format` 用 `serde_json::from_str` 或 `toml::from_str` 读成私有结构 `PaletteSource`，失败 → `Parse`；③ `id` 等于 `BUILTIN_PALETTE_IDS` 之一 → `ReservedId`；④ 依次对 `Light`、`Dark`，按令牌顺序检查每个令牌名：表中没有 → `MissingToken { mode, token }`，值不是字符串或 `parse_hex_color` 返回 `None` → `InvalidColor { mode, token }`；⑤ 对两种模式调用 `contrast_failures` 并按 Light、Dark 顺序拼接，非空 → `Contrast { failures }`。全部通过后构造 `ColorPalette`：已有同 id 的外部调色板时原位替换，否则追加到末尾；返回 `PaletteId`。失败时注册表不变。 |
-  | `palette` | 按 id 查找。 |
-  | `palettes` | `self.palettes.iter()`：内置在前，外部按首次加载顺序。 |
-  | `resolve` | `mode = preference.appearance.resolve(system)`；调色板按 `preference.palette` 查找，查不到时记 `warn` 并改用 `graphite`；`AppTheme::resolve(preference.style, palette, mode, preference.accent_override)`。 |
+  | `with_builtins` | `palettes` are the three items of `builtin_palettes()`, in the order graphite, paper, tide. |
+  | `load_palette` | Check in the following order and return on the first failure: ① `source.len() > 65_536` → `TooLarge`; ② read into the private structure `PaletteSource` with `serde_json::from_str` or `toml::from_str` per `format`, failure → `Parse`; ③ `id` equals one of `BUILTIN_PALETTE_IDS` → `ReservedId`; ④ for `Light` and then `Dark`, check every token name in token order: not in the table → `MissingToken { mode, token }`, value not a string or `parse_hex_color` returns `None` → `InvalidColor { mode, token }`; ⑤ call `contrast_failures` for both modes and concatenate in Light, Dark order, non-empty → `Contrast { failures }`. When all pass, construct the `ColorPalette`: when an external palette with the same id exists, replace it in place, otherwise append it at the end; return the `PaletteId`. On failure the registry is unchanged. |
+  | `palette` | Look up by id. |
+  | `palettes` | `self.palettes.iter()`: built-ins first, external palettes in first-load order. |
+  | `resolve` | `mode = preference.appearance.resolve(system)`; look up the palette by `preference.palette`, and when it is not found log `warn` and use `graphite`; `AppTheme::resolve(preference.style, palette, mode, preference.accent_override)`. |
 
-  私有解析结构（未知顶层字段被忽略；`light`、`dark` 中的未知键与任意类型的值被忽略）：
+  Private parsing structures (unknown top-level fields are ignored; unknown keys and values of any type in `light` and `dark` are ignored):
 
   ```rust
   #[derive(Deserialize)]
@@ -566,119 +566,119 @@ flowchart LR
   }
   ```
 
-  另加一个 crate 内方法 `fn reason(&self) -> &'static str`（`impl PaletteError`），穷尽 `match` 返回 `too_large`、`parse`、`missing_token`、`invalid_color`、`reserved_id`、`contrast`，只用于日志字段。
+  Also add a crate-internal method `fn reason(&self) -> &'static str` (`impl PaletteError`) with an exhaustive `match` returning `too_large`, `parse`, `missing_token`, `invalid_color`, `reserved_id`, `contrast`, used only for a log field.
 
-- **步骤**
-  1. 在 `registry.rs` 写 `ThemeRegistry`、`with_builtins`、`palette`、`palettes`。
-  2. 写 `PaletteSource`、`TokenValue` 与 `load_palette` 的五步检查和插入。
-  3. 写 `resolve` 与 `reason`。
-  4. 加入下方日志。
-  5. 手写两个夹具：`palette.json` 用 Graphite 的 60 个值，`id` 为 `graphite-copy`、`name` 为 `Graphite Copy`，顶层另加 `"format_version": 2` 与 `"author": {"handle": "sample"}`，`light` 中另加 `"surface/glass": "#FFFFFF"` 与 `"future/weight": 3`；`palette.toml` 用 Tide 的 60 个值，`id` 为 `tide-copy`、`name` 为 `Tide Copy`，顶层另加 `format_version = 2`，`[dark]` 中另加 `"surface/glass" = "#000000"`。
-  6. 创建 `tests/registry.rs`，写下方测试。
-- **注意事项**
-  - 大小判断在解析之前，用字节长度 `source.len()`，上限 64 KiB 即 65 536 字节，等于上限可以加载。
-  - TOML 中带 `/` 的键必须加引号：`"surface/canvas" = "#F3F3F3"`。
-  - `id`、`name`、`light`、`dark` 缺任一项或类型不对都归 `Parse`；`light` 或 `dark` 中缺令牌归 `MissingToken`，不以缺省值补齐。
-  - `MissingToken`、`InvalidColor` 的 `token` 与 `ContrastFailure` 的名字都取 `COLOR_TOKEN_NAMES` 或规则表中的 `&'static str`，不要从输入借用。
-  - `resolve` 的兜底不得 `unwrap`：先查 `PaletteId::default()`，再查不到（只在注册表被破坏时发生）就用 `graphite()` 新建一份，放在局部变量中借用。
-  - `ThemeRegistry` 照契约不加派生；规格要求它 `Send + Sync`，`Vec<ColorPalette>` 自然满足。
-  - 外部调色板是新格式，`master` 没有对应文件；两个夹具按本任务步骤 5 手写，不含任何用户数据。
-  - 日志（直接用 `tracing`，不开 span，沿用 `ui` 的调用 span）：
-    - `load_palette` 失败时在返回前记录一次 `tracing::warn!(palette_id = %id, reason = error.reason(), failures, "palette rejected")`。`id` 在第 ② 步成功后才有值，`TooLarge`、`Parse` 时用不带 `palette_id` 字段的另一条 `warn!`；`failures` 为 `Contrast` 的失败项数，其他变体为 0。不记录来源字符串、颜色值或文件路径。`ui` 收到错误后只做本地化展示，不再以 `warn` 及以上重复记录。
-    - `load_palette` 成功时 `tracing::debug!(palette_id = %id, replaced, "palette loaded")`，`replaced` 表示是否替换了同 id 的外部调色板。
-    - `resolve` 回落时 `tracing::warn!(palette_id = %preference.palette.0, fallback = "graphite", "palette not registered")`。
-  - i18n：`PaletteError` 六个变体由 `ui` 映射为 `theme.palette_error.*` 键，`Contrast` 的每个 `ContrastFailure` 用 `theme.palette_error.contrast_item` 展示，见 [§7](#ui-本地化交接)。
-- **测试**（`tests/registry.rs`；夹具用 `include_str!("fixtures/palette.json")` 读取，变体在测试内先 `serde_json::from_str::<serde_json::Value>` 再修改后序列化，或对 TOML 文本做字符串替换）
+- **Steps**
+  1. Write `ThemeRegistry`, `with_builtins`, `palette` and `palettes` in `registry.rs`.
+  2. Write `PaletteSource`, `TokenValue` and the five-step checks and insertion of `load_palette`.
+  3. Write `resolve` and `reason`.
+  4. Add the logging below.
+  5. Hand-write the two fixtures: `palette.json` uses Graphite's 60 values with `id` `graphite-copy` and `name` `Graphite Copy`, adding `"format_version": 2` and `"author": {"handle": "sample"}` at the top level, and adding `"surface/glass": "#FFFFFF"` and `"future/weight": 3` in `light`; `palette.toml` uses Tide's 60 values with `id` `tide-copy` and `name` `Tide Copy`, adding `format_version = 2` at the top level and `"surface/glass" = "#000000"` in `[dark]`.
+  6. Create `tests/registry.rs` and write the tests below.
+- **Caveats and pitfalls**
+  - The size check comes before parsing, uses the byte length `source.len()`, with a 64 KiB = 65 536-byte limit; a value exactly at the limit loads.
+  - TOML keys containing `/` must be quoted: `"surface/canvas" = "#F3F3F3"`.
+  - A missing or wrongly typed `id`, `name`, `light` or `dark` counts as `Parse`; a missing token in `light` or `dark` counts as `MissingToken` and is not filled with a default.
+  - The `token` of `MissingToken` and `InvalidColor` and the names of `ContrastFailure` are taken from `COLOR_TOKEN_NAMES` or the rule table's `&'static str`; do not borrow from the input.
+  - The fallback in `resolve` must not `unwrap`: first look up `PaletteId::default()`, and if it is still not found (which only happens when the registry is corrupted), create one with `graphite()` and borrow it from a local variable.
+  - `ThemeRegistry` adds no derives per the contract; the spec requires it to be `Send + Sync`, which `Vec<ColorPalette>` satisfies naturally.
+  - External palettes are a new format with no counterpart in `master`; the two fixtures are hand-written per step 5 of this task and contain no user data.
+  - Logging (using `tracing` directly, opening no span, reusing the caller's span from `ui`):
+    - On `load_palette` failure, log once before returning with `tracing::warn!(palette_id = %id, reason = error.reason(), failures, "palette rejected")`. `id` only has a value after step ② succeeds, so use a separate `warn!` without a `palette_id` field for `TooLarge` and `Parse`; `failures` is the number of failing items for `Contrast` and 0 for other variants. Do not log the source string, color values or file paths. After `ui` receives the error it only localizes and displays it and does not log it again at `warn` or above.
+    - On `load_palette` success, log `tracing::debug!(palette_id = %id, replaced, "palette loaded")`, where `replaced` indicates whether an external palette with the same id was replaced.
+    - On a `resolve` fallback, log `tracing::warn!(palette_id = %preference.palette.0, fallback = "graphite", "palette not registered")`.
+  - i18n: the six `PaletteError` variants are mapped by `ui` to `theme.palette_error.*` keys, and each `ContrastFailure` of `Contrast` is displayed with `theme.palette_error.contrast_item`, see [§7](#ui-localization-handoff).
+- **Tests** (`tests/registry.rs`; fixtures are read with `include_str!("fixtures/palette.json")`, and variants are produced by first parsing with `serde_json::from_str::<serde_json::Value>` and then modifying and serializing in the test, or by string replacement on the TOML text)
 
-  | 测试名 | 断言 |
+  | Test name | Assertions |
   |---|---|
-  | `builtins_are_listed_in_order` | `palettes()` 的 id 依次为 graphite、paper、tide，`palette(&PaletteId("paper".into()))` 为 `Some`。 |
-  | `valid_json_and_toml_palettes_load` | 两个夹具分别以 `Json`、`Toml` 加载成功，返回 `graphite-copy`、`tide-copy`，`palettes()` 共 5 项，`name` 为夹具值，`graphite-copy` 的 `light` 等于内置 Graphite 的 `light`。 |
-  | `unknown_fields_are_ignored` | 夹具中的未知顶层字段、未知令牌键和非字符串的未知值不影响加载（由上一测试的夹具覆盖，本测试另在 JSON 的 `dark` 中加入 `"future/list": [1, 2]` 后仍加载成功）。 |
-  | `oversized_source_is_rejected` | JSON 夹具末尾补空格到 65 537 字节 → `TooLarge`；补到恰好 65 536 字节 → 加载成功。 |
-  | `malformed_source_is_rejected` | `"{"` 以 `Json` → `Parse`；`"id ="` 以 `Toml` → `Parse`；删除 `name` 的 JSON → `Parse`。 |
-  | `missing_token_names_mode_and_token` | 从 `dark` 删除 `text/muted` → `MissingToken { mode: Dark, token: "text/muted" }`。 |
-  | `invalid_color_names_mode_and_token` | `light` 的 `accent/default` 改为 `"#fff"` → `InvalidColor { mode: Light, token: "accent/default" }`；改为数字 `12` → 同一变体。 |
-  | `builtin_ids_are_reserved` | `id` 改为 `paper` → `ReservedId`，`palettes()` 仍为 3 项。 |
-  | `low_contrast_palette_is_rejected` | `dark` 的 `text/muted` 改为 `#333333` → `Contrast`，`failures` 非空且每项 `mode` 为 `Dark`、`foreground` 为 `text/muted`；`palette` 查不到该 id。 |
-  | `later_external_palette_replaces_earlier` | 先后加载同 id、不同 `name` 的两份 JSON：`palettes()` 为 4 项，第 4 项 `name` 为后者。 |
-  | `resolve_falls_back_to_graphite` | 偏好的调色板为 `missing`：结果 `palette` 为 `graphite`，`colors` 等于 Graphite Dark。 |
-  | `resolve_uses_preference_and_system_mode` | 偏好 `Tactile`、`tide`、`System`：`system` 为 `Some(Light)` 时 `mode` 为 `Light`、`style_theme` 为 `Tactile`、`palette` 为 `tide`；`system` 为 `None` 时 `mode` 为 `Dark`。 |
-  | `public_types_are_send_sync` | 测试内 `fn assert_send_sync<T: Send + Sync + 'static>() {}` 对 `AppTheme`、`ColorPalette`、`ThemeRegistry`、`ThemePreference`、`StyleTokens`、`PaletteError` 调用。 |
+  | `builtins_are_listed_in_order` | `palettes()`'s ids are graphite, paper, tide in order, and `palette(&PaletteId("paper".into()))` is `Some`. |
+  | `valid_json_and_toml_palettes_load` | The two fixtures load successfully as `Json` and `Toml`, returning `graphite-copy` and `tide-copy`, with `palettes()` having 5 items, `name` matching the fixture values, and `graphite-copy`'s `light` equal to built-in Graphite's `light`. |
+  | `unknown_fields_are_ignored` | Unknown top-level fields, unknown token keys and unknown non-string values in the fixtures do not affect loading (covered by the previous test's fixtures; this test additionally adds `"future/list": [1, 2]` to the JSON `dark` and still loads successfully). |
+  | `oversized_source_is_rejected` | Padding the JSON fixture with spaces to 65 537 bytes → `TooLarge`; padding to exactly 65 536 bytes → loads successfully. |
+  | `malformed_source_is_rejected` | `"{"` as `Json` → `Parse`; `"id ="` as `Toml` → `Parse`; JSON with `name` removed → `Parse`. |
+  | `missing_token_names_mode_and_token` | Removing `text/muted` from `dark` → `MissingToken { mode: Dark, token: "text/muted" }`. |
+  | `invalid_color_names_mode_and_token` | Changing `light`'s `accent/default` to `"#fff"` → `InvalidColor { mode: Light, token: "accent/default" }`; changing it to the number `12` → the same variant. |
+  | `builtin_ids_are_reserved` | Changing `id` to `paper` → `ReservedId`, and `palettes()` still has 3 items. |
+  | `low_contrast_palette_is_rejected` | Changing `dark`'s `text/muted` to `#333333` → `Contrast`, with non-empty `failures` where every item has `mode` `Dark` and `foreground` `text/muted`; `palette` cannot find that id. |
+  | `later_external_palette_replaces_earlier` | Load two JSON files with the same id but different `name`s one after the other: `palettes()` has 4 items and the 4th item's `name` is the latter. |
+  | `resolve_falls_back_to_graphite` | The preference's palette is `missing`: the result's `palette` is `graphite` and `colors` equals Graphite Dark. |
+  | `resolve_uses_preference_and_system_mode` | Preference `Tactile`, `tide`, `System`: when `system` is `Some(Light)`, `mode` is `Light`, `style_theme` is `Tactile` and `palette` is `tide`; when `system` is `None`, `mode` is `Dark`. |
+  | `public_types_are_send_sync` | A test `fn assert_send_sync<T: Send + Sync + 'static>() {}` called on `AppTheme`, `ColorPalette`, `ThemeRegistry`, `ThemePreference`, `StyleTokens` and `PaletteError`. |
 
-  `PaletteError` 是 `#[non_exhaustive]`，测试用 `assert!(matches!(result, Err(PaletteError::MissingToken { mode: ResolvedMode::Dark, token: "text/muted" })))` 这类写法。
+  `PaletteError` is `#[non_exhaustive]`, and tests use forms such as `assert!(matches!(result, Err(PaletteError::MissingToken { mode: ResolvedMode::Dark, token: "text/muted" })))`.
 
-- **完成条件**　`cargo test -p theme --test registry` 报告 13 passed、0 failed；`cargo build -p theme` 退出 0 且无警告。
+- **Completion criteria**　`cargo test -p theme --test registry` reports 13 passed, 0 failed; `cargo build -p theme` exits 0 with no warnings.
 
-### T9 Kit 投影测试与调用顺序
+### T9 Kit projection tests and call order
 
-- **目的**　证明 `apply_to_kit` 后 Kit 组件与 Base 层（滚动条、拖拽手柄）读到的颜色与 `AppTheme` 一致，并固定 `ui` 必须遵守的两步调用顺序；顺序错了，切换明暗时 Kit 会用自带配色覆盖本包的颜色。
-- **前置**　T1 的 `apply_to_kit`；T4 的内置调色板；T7 的 `AppTheme::resolve`。
-- **文件**　修改 `library/theme/src/kit.rs`（在 `apply_to_kit` 之后追加 `#[cfg(test)] mod tests`）。
-- **接口**　无新增公共项。T1 已提供 `theme::install`，它固定以下顺序：
+- **Purpose**　Prove that after `apply_to_kit` the colors read by Kit components and the Base layer (scrollbars, drag handles) match `AppTheme`, and pin the two-step call order `ui` must follow; with the wrong order, switching light/dark lets the Kit override this package's colors with its own palette.
+- **Prerequisites**　T1's `apply_to_kit`; T4's built-in palettes; T7's `AppTheme::resolve`.
+- **Files**　Modify `library/theme/src/kit.rs` (append `#[cfg(test)] mod tests` after `apply_to_kit`).
+- **Interfaces**　No new public items. T1 already provides `theme::install`, which pins the following order:
 
-  1. `cx.set_global(app_theme.clone())`；
-  2. `gpui_kit::component::Theme::change(kit_mode, None, cx)`，`kit_mode` 由 `app_theme.mode` 映射；
-  3. `gpui_kit::component::Theme::update(cx, |kit| apply_to_kit(&app_theme, kit))`。
+  1. `cx.set_global(app_theme.clone())`;
+  2. `gpui_kit::component::Theme::change(kit_mode, None, cx)`, with `kit_mode` mapped from `app_theme.mode`;
+  3. `gpui_kit::component::Theme::update(cx, |kit| apply_to_kit(&app_theme, kit))`.
 
-  第 2 步之前须已调用过一次 `gpui_kit::init(cx)`。`ui` 与示例只调用 `install`，不自行拆开三步。
+  `gpui_kit::init(cx)` must already have been called once before step 2. `ui` and the example call only `install` and do not split the three steps themselves.
 
-- **步骤**
-  1. 阅读 `gpui-component-0.12.0/src/theme/mod.rs` 中 `Theme::update`、`Theme::edit`、`Theme::change`、`Theme::sync_base` 的源码说明（Kit 源码可在 `~/.cargo/registry/src/*/gpui-component-0.12.0/` 找到）。
-  2. 在 `kit.rs` 写下方测试。
-- **注意事项**
-  - `install` 内部先 `Theme::change` 再 `Theme::update`。`Theme::edit` 在闭包返回后若发现 `mode` 变了，会重新加载该模式已注册的 Kit 配置，覆盖闭包写入的颜色；封装后调用方不会漏掉顺序。
-  - 投影目标是 `gpui_kit::component::Theme`。`gpui_kit::base::Theme` 不直接写：`Theme::update` 结束时调用 `sync_base`，按 Kit 主题重建 Base 层副本。不要用 `Theme::global_mut` 绕过 `update`，那样 Base 层与 `tokens` 不会同步。
-  - `gpui_kit::component::Theme` 含 `Rc`，不是 `Send`；它只在 UI 线程使用，`AppTheme` 不持有它。
-  - 测试使用 `#[gpui_kit::test]` 与 `gpui_kit::TestAppContext`。开启 `test-support` 后 `gpui_kit::*` 会导出 GPUI 的 `test` 宏并遮蔽 Rust 的 `#[test]`，所以测试模块只按名字导入所需类型，不写 `use gpui_kit::*`。若宏展开报找不到 `gpui`，在测试模块内加 `extern crate gpui_kit as gpui;`（Kit 的 `lib.rs` 说明了这一别名用法）。
-  - 测试在 `cx.update(|cx| { ... })` 中先调用 `gpui_kit::init(cx)`。
-  - 日志：无，`apply_to_kit` 是同步赋值，没有失败路径。i18n：无。
-- **测试**（`kit.rs` 的 `#[cfg(test)] mod tests`）
+- **Steps**
+  1. Read the source notes for `Theme::update`, `Theme::edit`, `Theme::change` and `Theme::sync_base` in `gpui-component-0.12.0/src/theme/mod.rs` (Kit source can be found under `~/.cargo/registry/src/*/gpui-component-0.12.0/`).
+  2. Write the tests below in `kit.rs`.
+- **Caveats and pitfalls**
+  - `install` calls `Theme::change` before `Theme::update`. After the closure returns, `Theme::edit` reloads the registered Kit configuration for that mode if it finds `mode` changed, overwriting colors written by the closure; the wrapper keeps callers from missing the order.
+  - The projection target is `gpui_kit::component::Theme`. Do not write `gpui_kit::base::Theme` directly: `Theme::update` calls `sync_base` on completion to rebuild the Base layer copy from the Kit theme. Do not bypass `update` with `Theme::global_mut`, or the Base layer and `tokens` will not be synchronized.
+  - `gpui_kit::component::Theme` contains `Rc` and is not `Send`; it is used only on the UI thread, and `AppTheme` does not hold it.
+  - Tests use `#[gpui_kit::test]` and `gpui_kit::TestAppContext`. With `test-support` enabled, `gpui_kit::*` exports GPUI's `test` macro, which shadows Rust's `#[test]`, so the test module imports the needed types by name and does not write `use gpui_kit::*`. If macro expansion reports that `gpui` cannot be found, add `extern crate gpui_kit as gpui;` inside the test module (the Kit's `lib.rs` documents this alias usage).
+  - Tests call `gpui_kit::init(cx)` first inside `cx.update(|cx| { ... })`.
+  - Logging: none, `apply_to_kit` is a synchronous assignment with no failure path. i18n: none.
+- **Tests** (`#[cfg(test)] mod tests` in `kit.rs`)
 
-  | 测试名 | 断言 |
+  | Test name | Assertions |
   |---|---|
-  | `kit_fields_follow_app_theme` | 对 Graphite Light Precision 与 Tide Dark Tactile 两个主题，调用 `install` 后：`Theme::global(cx)` 的 `mode`、`background`、`popover`、`foreground`、`muted`、`border`、`primary`、`danger`、`primary_foreground`、`primary_hover`、`selection`、`link`、`list_hover`、`table_row_border`、`radius`、`radius_lg`、`font_size` 与映射来源相等；`gpui_kit::base::Theme::global(cx)` 的 `appearance` 与模式一致，`tokens.colors.primary` 等于 `accent.default`，`tokens.radius.md` 等于 `style.radius.md`。 |
-  | `kit_projection_survives_mode_switch` | 先 `install` Graphite Light，再 `install` Graphite Dark：Kit 的 `background` 等于 Graphite Dark 的 `surface.canvas`，`mode` 为 `ThemeMode::Dark`。 |
+  | `kit_fields_follow_app_theme` | For the two themes Graphite Light Precision and Tide Dark Tactile, after calling `install`: `Theme::global(cx)`'s `mode`, `background`, `popover`, `foreground`, `muted`, `border`, `primary`, `danger`, `primary_foreground`, `primary_hover`, `selection`, `link`, `list_hover`, `table_row_border`, `radius`, `radius_lg` and `font_size` equal their mapping sources; `gpui_kit::base::Theme::global(cx)`'s `appearance` matches the mode, `tokens.colors.primary` equals `accent.default`, and `tokens.radius.md` equals `style.radius.md`. |
+  | `kit_projection_survives_mode_switch` | `install` Graphite Light first, then `install` Graphite Dark: the Kit's `background` equals Graphite Dark's `surface.canvas` and `mode` is `ThemeMode::Dark`. |
 
-- **完成条件**　`cargo test -p theme --lib kit::tests` 报告 2 passed、0 failed；`cargo build -p theme` 退出 0。
+- **Completion criteria**　`cargo test -p theme --lib kit::tests` reports 2 passed, 0 failed; `cargo build -p theme` exits 0.
 
-### T10 示例窗口
+### T10 Example window
 
-- **目的**　提供不依赖 `ui` 的人工检查入口，让设计与开发在同一窗口里看两套风格、三套调色板、明暗与跟随系统的全部组合，并示范 `ui` 挂载主题的正确顺序。
-- **前置**　T8 的 `ThemeRegistry`；T9 规定的调用顺序；T7 的 `shadow`、`top_highlight`。
-- **文件**　创建 `library/theme/examples/gallery.rs`。cargo 自动发现示例，不修改 `Cargo.toml`。
-- **接口**　无公共项。运行命令 `cargo run -p theme --example gallery`。示例只使用 `theme` 与 `gpui_kit` 的公共接口（示例是独立 crate，看不到 `pub(crate)` 项）。
-- **步骤**
-  1. `main` 中调用 `gpui_kit::application().run(|cx| { ... })`，先 `gpui_kit::init(cx)`，再 `gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| cx.new(|cx| Gallery::new(window, cx)))`；`open_window` 返回 `Result`，失败时调用 `cx.quit()` 退出，不 `unwrap`，不打印。
-  2. `Gallery` 持有 `ThemeRegistry::with_builtins()`、一个 `ThemePreference`、系统外观 `Option<ResolvedMode>` 和外观订阅 `Subscription`。`new` 中用 `window.appearance()` 映射得到系统外观（`Light`、`VibrantLight` → `Light`；`Dark`、`VibrantDark` → `Dark`，穷尽 `match`），用 `cx.observe_window_appearance(window, ...)` 在系统外观变化时更新并重新应用，然后首次应用主题。
-  3. 写 `apply(&mut self, cx)`：`registry.resolve(&preference, system)`，调用 `theme::install(app_theme, cx)` 挂载，`cx.notify()`。
-  4. 顶部工具条放三组 Kit `Button`：风格（Precision、Tactile）、调色板（遍历 `registry.palettes()` 的 id）、外观（System、Light、Dark），以及一个切换强调色覆盖（无、`#409eff`）的按钮。按钮尺寸用 `Sizable::with_size(theme.style.default_size)`。点击修改 `preference` 后调用 `apply`。
-  5. 主体按风格令牌排版：外层 `gap(style.space.panel_gap)`、`p(style.space.panel_inset)`；左侧面板 `bg(surface.panel)`、圆角 `radius.panel`、边框宽 `border.panel_outline`、颜色 `border.default`、`shadow(Elevation::Panel)`，内容为 `text.primary`、`text.secondary`、`text.muted`、`accent.text` 的示例文字（字号 `font.size_md`、`font.size_sm`）和四种 `status/*` 色块；右侧为画布区，`bg(surface.canvas)`，用 GPUI `canvas` 元素按 `style.canvas.grid_size` 间距绘制点阵（颜色 `canvas.grid`），上面放两个节点卡片（`surface.node`、`border.default`、`radius.md`、`space.node_padding`、`shadow(Elevation::Node)`）和一个浮层卡片（`surface.raised`、`radius.lg`、`shadow(Elevation::Popover)`）。
-  6. 底部放 30 个令牌色块，标注令牌名，字段逐个列出（示例看不到 `COLOR_TOKEN_NAMES`）。
-  7. 运行完成条件中的构建命令，并在本机人工检查下列组合。
-- **注意事项**
-  - 先读 `.agents/skills/gpui-kit` 与 `.agents/skills/gpui-kit-design-guides`，在固定版本源码中核对 `Button`、`Sizable`、`canvas`、`paint_quad`、`fill`、边框与圆角方法的精确签名；不要按 React 或旧版 GPUI 的写法类推。
-  - 示例里所有颜色、圆角、间距、投影都取令牌，不写颜色字面量。点阵的点径取 `style.canvas.grid_dot`；示例只画点阵、不画连线。
-  - 点阵每帧按可见区域计算点位，点数随窗口面积增长；不要缓存成图片。
-  - 跟随系统的平台差异：macOS 由系统外观通知触发 `observe_window_appearance`；Windows 与 Linux 依赖 GPUI 提供的窗口外观，Linux 上取决于桌面环境是否通过门户报告外观。GPUI 0.3.15 的 `Window::appearance` 总是返回一个值，示例始终传 `Some`；`None`（按 `Dark` 解析）只在调用方拿不到窗口外观时出现，见 [§8 第 13 项](#8-待定问题)。
-  - 示例不调用 `ThemeRegistry::load_palette`，不读文件。
-  - 日志：无，示例不安装 `tracing` 订阅者，库事件不输出。i18n：无，示例不随应用发行，按钮与标注为开发者自用英文。
-- **测试**　无自动测试。人工检查清单（在 macOS 上全部执行，Windows、Linux 可用时执行并记录平台）：
+- **Purpose**　Provide a manual review entry point independent of `ui` so that design and development can see all combinations of both styles, three palettes, light/dark and follow-system in one window, and demonstrate the correct order for `ui` to mount the theme.
+- **Prerequisites**　T8's `ThemeRegistry`; the call order defined by T9; T7's `shadow` and `top_highlight`.
+- **Files**　Create `library/theme/examples/gallery.rs`. Cargo discovers examples automatically, so `Cargo.toml` is not modified.
+- **Interfaces**　No public items. Run command `cargo run -p theme --example gallery`. The example uses only the public interfaces of `theme` and `gpui_kit` (examples are separate crates and cannot see `pub(crate)` items).
+- **Steps**
+  1. In `main`, call `gpui_kit::application().run(|cx| { ... })`, first `gpui_kit::init(cx)`, then `gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| cx.new(|cx| Gallery::new(window, cx)))`; `open_window` returns a `Result`, and on failure call `cx.quit()` to exit, without `unwrap` and without printing.
+  2. `Gallery` holds a `ThemeRegistry::with_builtins()`, a `ThemePreference`, the system appearance `Option<ResolvedMode>` and an appearance `Subscription`. In `new`, map `window.appearance()` to the system appearance (`Light`, `VibrantLight` → `Light`; `Dark`, `VibrantDark` → `Dark`, with an exhaustive `match`), use `cx.observe_window_appearance(window, ...)` to update and reapply when the system appearance changes, then apply the theme for the first time.
+  3. Write `apply(&mut self, cx)`: `registry.resolve(&preference, system)`, call `theme::install(app_theme, cx)` to mount it, `cx.notify()`.
+  4. Put three groups of Kit `Button`s in the top toolbar: style (Precision, Tactile), palette (iterating the ids of `registry.palettes()`), appearance (System, Light, Dark), plus a button toggling the accent override (none, `#409eff`). Button size uses `Sizable::with_size(theme.style.default_size)`. Clicking modifies `preference` and then calls `apply`.
+  5. Lay out the body with style tokens: the outer container uses `gap(style.space.panel_gap)` and `p(style.space.panel_inset)`; the left panel uses `bg(surface.panel)`, radius `radius.panel`, border width `border.panel_outline`, color `border.default` and `shadow(Elevation::Panel)`, with sample text in `text.primary`, `text.secondary`, `text.muted` and `accent.text` (font sizes `font.size_md`, `font.size_sm`) and four `status/*` color swatches; the right side is the canvas area, `bg(surface.canvas)`, drawing a dot grid with a GPUI `canvas` element at `style.canvas.grid_size` spacing (color `canvas.grid`), with two node cards on top (`surface.node`, `border.default`, `radius.md`, `space.node_padding`, `shadow(Elevation::Node)`) and a floating card (`surface.raised`, `radius.lg`, `shadow(Elevation::Popover)`).
+  6. Put 30 token swatches at the bottom, labeled with token names and listing fields one by one (examples cannot see `COLOR_TOKEN_NAMES`).
+  7. Run the build command in the completion criteria and review the combinations below manually on this machine.
+- **Caveats and pitfalls**
+  - Read `.agents/skills/gpui-kit` and `.agents/skills/gpui-kit-design-guides` first, and check the exact signatures of `Button`, `Sizable`, `canvas`, `paint_quad`, `fill`, border and radius methods in the pinned source; do not extrapolate from React or older GPUI usage.
+  - In the example, all colors, radii, spacing and shadows come from tokens, with no color literals. The dot radius is `style.canvas.grid_dot`; the example draws only the dot grid and no edges.
+  - The dot grid computes points per frame from the visible area, and the count grows with window area; do not cache it as an image.
+  - Follow-system platform differences: macOS triggers `observe_window_appearance` from the system appearance notification; Windows and Linux depend on the window appearance GPUI provides, and on Linux it depends on whether the desktop environment reports appearance through the portal. GPUI 0.3.15's `Window::appearance` always returns a value, and the example always passes `Some`; `None` (resolved as `Dark`) only occurs when a caller cannot obtain the window appearance, see [§8 item 13](#8-open-questions).
+  - The example does not call `ThemeRegistry::load_palette` and does not read files.
+  - Logging: none, the example installs no `tracing` subscriber, so library events are not output. i18n: none, the example ships with no application, and buttons and labels are developer-facing English.
+- **Tests**　No automated tests. Manual checklist (run everything on macOS; run on Windows and Linux when available and record the platforms):
 
-  | 检查 | 预期 |
+  | Check | Expectation |
   |---|---|
-  | 2 风格 × 3 调色板 × Light/Dark 共 12 组 | 每组切换后整窗颜色、圆角、间距一起变化，Kit 按钮与自绘区域颜色一致。 |
-  | Precision | 面板贴边、无面板投影、无顶部内高光；只有浮层有投影；控件高 24。 |
-  | Tactile | 面板间距 8、四周 1px 描边、柔和投影与顶部内高光；控件高 32。 |
-  | System | 在系统设置切换明暗，窗口随之切换且无需重启。 |
-  | 明暗切换后 | Kit 按钮的主色与背景不回到 Kit 自带配色（验证 T9 的顺序）。 |
-  | 强调色覆盖 `#409eff` | 主按钮、焦点相关色与 `accent.text` 跟随变化。 |
+  | 2 styles × 3 palettes × Light/Dark, 12 combinations in total | After switching each group, the whole window's colors, radii and spacing change together, and Kit buttons match the self-drawn areas. |
+  | Precision | Panels sit flush against edges, with no panel shadow and no top inset highlight; only popovers have shadows; control height 24. |
+  | Tactile | Panel gap 8, 1 px outline on all sides, soft shadow and top inset highlight; control height 32. |
+  | System | Switch light/dark in system settings and the window follows without a restart. |
+  | After switching light/dark | Kit buttons' primary color and background do not fall back to the Kit's own palette (verifying T9's order). |
+  | Accent override `#409eff` | Primary buttons, focus-related colors and `accent.text` change accordingly. |
 
-- **完成条件**　`cargo build -p theme --example gallery` 退出 0 且无警告；`cargo clippy -p theme --all-targets -- --deny warnings` 退出 0；人工检查清单逐项记录结果（含未检查的平台及原因）。
+- **Completion criteria**　`cargo build -p theme --example gallery` exits 0 with no warnings; `cargo clippy -p theme --all-targets -- --deny warnings` exits 0; the manual checklist results are recorded item by item (including unchecked platforms and the reason).
 
-## 7. 最终验收
+## 7. Final acceptance
 
-T10 合并后，由模块负责人在仓库根执行：
+After T10 merges, the module owner runs the following at the repository root:
 
 ```sh
 cargo build -p theme --locked
@@ -691,67 +691,67 @@ cargo metadata --locked --format-version 1 | jq -r '[.packages[] | select(.name 
 cargo tree -d --workspace -e normal,dev | grep -E '^gpui'
 ```
 
-预期：
+Expected:
 
-- 前五条退出 0，无警告。
-- `cargo test -p theme --locked` 报告单元测试 25 passed、1 ignored（T2 8、T4 4、T5 4、T7 7+1、T9 2），集成测试 20 passed（`style` 2、`preference` 5、`registry` 13），0 failed。
-- 第六条无输出：`theme` 没有路径依赖，不依赖 `crates/` 下任何包、`types` 或其他 `library/` 包。
-- 第七条输出恰为 `gpui-kit 0.12.0,gpui-pre 0.3.15`。
-- 第八条无输出（`grep` 退出码 1）：工作区只解析到一份 GPUI。
-- 计时：`cargo test -p theme --release --lib app_theme::tests::resolve_stays_within_budget -- --ignored` 报告 1 passed。
+- The first five exit 0 with no warnings.
+- `cargo test -p theme --locked` reports 25 unit tests passed and 1 ignored (T2 8, T4 4, T5 4, T7 7+1, T9 2), 20 integration tests passed (`style` 2, `preference` 5, `registry` 13) and 0 failed.
+- The sixth has no output: `theme` has no path dependencies and does not depend on any package under `crates/`, on `types` or on another `library/` package.
+- The seventh outputs exactly `gpui-kit 0.12.0,gpui-pre 0.3.15`.
+- The eighth has no output (`grep` exit code 1): the workspace resolves only one GPUI.
+- Timing: `cargo test -p theme --release --lib app_theme::tests::resolve_stays_within_budget -- --ignored` reports 1 passed.
 
-完成清单（来自 [`../AGENTS.md`](../AGENTS.md#完成条件独立交付)）：
+Completion checklist (from [`../AGENTS.md`](../AGENTS.md#完成条件独立交付)):
 
-| 条件 | 证据 |
+| Condition | Evidence |
 |---|---|
-| 契约与代码一致 | 逐项对照 [规格 › 契约](../modules/theme.md#契约contracts) 与 `src/contracts.rs` 的再导出：类型名、字段、派生、签名一致；相对规格的补充只有 T1、T6 表中列出的派生与 `Display`。 |
-| fmt、Clippy、测试通过 | 上方命令。 |
-| 令牌完整性 | T4 `token_names_map_to_distinct_fields`、`builtin_palettes_define_every_token`；T3 `style_tokens_match_spec_tables`。 |
-| 对比度 | T5 `builtin_palettes_pass_contrast_rules`、`builtin_key_ratios_match_spec`；外部调色板 T8 `low_contrast_palette_is_rejected`。 |
-| 暗色无纯黑 | T4 `dark_surfaces_are_never_pure_black`。 |
-| 强调色覆盖 | T7 `accent_override_derives_family`、`accent_text_meets_contrast_on_every_surface`、`override_contrast_report`；18 种组合的派生结果满足全表，`contrast_failures` 为空。 |
-| 偏好兼容 | T6 `preference_reads_empty_partial_and_unknown_fields`、`accent_override_round_trips_as_rrggbb`；未知调色板回落 T8 `resolve_falls_back_to_graphite`。 |
-| 外部调色板 | T8 的 `oversized_source_is_rejected`、`malformed_source_is_rejected`、`missing_token_names_mode_and_token`、`invalid_color_names_mode_and_token`、`builtin_ids_are_reserved`、`low_contrast_palette_is_rejected`、`unknown_fields_are_ignored`。 |
-| Kit 桥接 | T9 `kit_fields_follow_app_theme`、`kit_projection_survives_mode_switch`。 |
-| 设计稿对齐 | 未覆盖：仓库内没有导出的 Figma 变量清单，见 [§8 第 9 项](#8-待定问题)。 |
-| 旧设置映射 | 属于 `ui` 验收；本包以 T6 `preference_defaults_match_legacy` 保证缺省值与旧版一致。 |
-| 依赖边 | 上方 `cargo metadata` 两条检查。 |
-| 失败、取消与进度路径 | 外部调色板六种失败（T8）、偏好读取失败（T2、T6）、调色板回落（T8）。所有操作同步且短，没有取消与进度。 |
-| 性能 | T7 `resolve_stays_within_budget`（release）。 |
-| 线程 | T8 `public_types_are_send_sync`。 |
+| Contracts match the code | Compare [spec › contracts](../modules/theme.md#契约contracts) item by item with the re-exports of `src/contracts.rs`: type names, fields, derives and signatures match; the only additions relative to the spec are the derives and `Display` listed in the T1 and T6 tables. |
+| fmt, Clippy and tests pass | the commands above. |
+| Token completeness | T4 `token_names_map_to_distinct_fields`, `builtin_palettes_define_every_token`; T3 `style_tokens_match_spec_tables`. |
+| Contrast | T5 `builtin_palettes_pass_contrast_rules`, `builtin_key_ratios_match_spec`; external palettes T8 `low_contrast_palette_is_rejected`. |
+| Dark has no pure black | T4 `dark_surfaces_are_never_pure_black`. |
+| Accent override | T7 `accent_override_derives_family`, `accent_text_meets_contrast_on_every_surface`, `override_contrast_report`; the derived results of all 18 combinations satisfy the whole table with empty `contrast_failures`. |
+| Preference compatibility | T6 `preference_reads_empty_partial_and_unknown_fields`, `accent_override_round_trips_as_rrggbb`; unknown palette fallback T8 `resolve_falls_back_to_graphite`. |
+| External palettes | T8's `oversized_source_is_rejected`, `malformed_source_is_rejected`, `missing_token_names_mode_and_token`, `invalid_color_names_mode_and_token`, `builtin_ids_are_reserved`, `low_contrast_palette_is_rejected`, `unknown_fields_are_ignored`. |
+| Kit bridge | T9 `kit_fields_follow_app_theme`, `kit_projection_survives_mode_switch`. |
+| Design alignment | Not covered: the repository has no exported Figma variable list, see [§8 item 9](#8-open-questions). |
+| Old settings mapping | Part of `ui` acceptance; this package guarantees matching defaults with T6 `preference_defaults_match_legacy`. |
+| Dependency edges | the two `cargo metadata` checks above. |
+| Failure, cancellation and progress paths | six external palette failures (T8), preference read failures (T2, T6), palette fallback (T8). All operations are synchronous and short, with no cancellation or progress. |
+| Performance | T7 `resolve_stays_within_budget` (release). |
+| Threading | T8 `public_types_are_send_sync`. |
 
-### UI 本地化交接
+### UI localization handoff
 
-本包不产生文案。以下键交给 `ui` 施工单登记（`en` 与 `zh-CN`），旧版词典见 `master:packages/i18n/src/locales/{en,zhCn}.json`。`ui` 把 `PaletteError` 的每个变体映射到对应键；`{mode}` 用明暗显示名键的文本填充。
+This package produces no copy. The following keys are handed to the `ui` work order for registration (`en` and `zh-CN`), and the old dictionaries are in `master:packages/i18n/src/locales/{en,zhCn}.json`. `ui` maps each `PaletteError` variant to the corresponding key; `{mode}` is filled with the text of the light/dark display name key.
 
-| 键 | en | zh-CN | 旧键 |
+| Key | en | zh-CN | Old key |
 |---|---|---|---|
 | `settings.theme.appearance` | Appearance mode | 外观模式 | `外观模式` |
 | `settings.theme.appearance.system` | Follow system | 跟随系统 | `跟随系统` |
 | `settings.theme.appearance.light` | Light | 浅色 | `浅色` |
 | `settings.theme.appearance.dark` | Dark | 深色 | `深色` |
 | `settings.theme.accent` | Theme color | 主题颜色 | `主题颜色` |
-| `settings.theme.style` | Visual style | 视觉风格 | 无 |
-| `settings.theme.style.precision` | Precision | 精密扁平 | 无 |
-| `settings.theme.style.tactile` | Tactile | 轻触觉悬浮 | 无 |
-| `settings.theme.palette` | Color palette | 调色板 | 无 |
-| `settings.theme.palette.graphite` | Graphite | 石墨 | 无 |
-| `settings.theme.palette.paper` | Paper | 纸感 | 无 |
-| `settings.theme.palette.tide` | Tide | 潮汐 | 无 |
-| `theme.palette_error.too_large` | The palette file is larger than 64 KiB. | 调色板文件超过 64 KiB。 | 无 |
-| `theme.palette_error.parse` | The palette file cannot be read. | 无法读取调色板文件。 | 无 |
-| `theme.palette_error.missing_token` | The {mode} palette is missing {token}. | {mode}调色板缺少 {token}。 | 无 |
-| `theme.palette_error.invalid_color` | The {mode} color {token} must be #rrggbb or #rrggbbaa. | {mode}颜色 {token} 必须是 #rrggbb 或 #rrggbbaa。 | 无 |
-| `theme.palette_error.reserved_id` | This palette ID is reserved for a built-in palette. | 该调色板 ID 已被内置调色板占用。 | 无 |
-| `theme.palette_error.contrast` | The palette fails {count} contrast checks. | 调色板有 {count} 项对比度检查未通过。 | 无 |
-| `theme.palette_error.contrast_item` | {mode}: {foreground} on {background} is {ratio}, needs {minimum}. | {mode}：{foreground} 在 {background} 上为 {ratio}，至少需要 {minimum}。 | 无 |
+| `settings.theme.style` | Visual style | 视觉风格 | none |
+| `settings.theme.style.precision` | Precision | 精密扁平 | none |
+| `settings.theme.style.tactile` | Tactile | 轻触觉悬浮 | none |
+| `settings.theme.palette` | Color palette | 调色板 | none |
+| `settings.theme.palette.graphite` | Graphite | 石墨 | none |
+| `settings.theme.palette.paper` | Paper | 纸感 | none |
+| `settings.theme.palette.tide` | Tide | 潮汐 | none |
+| `theme.palette_error.too_large` | The palette file is larger than 64 KiB. | 调色板文件超过 64 KiB。 | none |
+| `theme.palette_error.parse` | The palette file cannot be read. | 无法读取调色板文件。 | none |
+| `theme.palette_error.missing_token` | The {mode} palette is missing {token}. | {mode}调色板缺少 {token}。 | none |
+| `theme.palette_error.invalid_color` | The {mode} color {token} must be #rrggbb or #rrggbbaa. | {mode}颜色 {token} 必须是 #rrggbb 或 #rrggbbaa。 | none |
+| `theme.palette_error.reserved_id` | This palette ID is reserved for a built-in palette. | 该调色板 ID 已被内置调色板占用。 | none |
+| `theme.palette_error.contrast` | The palette fails {count} contrast checks. | 调色板有 {count} 项对比度检查未通过。 | none |
+| `theme.palette_error.contrast_item` | {mode}: {foreground} on {background} is {ratio}, needs {minimum}. | {mode}：{foreground} 在 {background} 上为 {ratio}，至少需要 {minimum}。 | none |
 
-## 8. 待定问题
+## 8. Open questions
 
-1. **规则值没有令牌。** 控件状态与规则对照中的焦点环 2px 偏移 1px 与 3px 偏移 2px、禁用不透明度 0.45、按压位移 0.5px、浮层不透明度 0.92 都没有 `StyleTokens` 字段。`ui` 需要焦点环与禁用值。需决定是否作为新令牌加入契约（令牌只增不删）。
-2. **设计稿对齐测试缺少输入。** 规格要求 CI 比较“仓库内导出的变量清单”，仓库中目前没有该文件，也没有约定其格式与导出者。在该文件存在前，本施工单不实现设计稿对齐测试。
-3. **半透明背景的对比度。** 规格只规定透明前景先合成。外部调色板的 `surface/*` 或 `accent/default` 可能带透明度；T2 对半透明背景取“合成到纯白”和“合成到纯黑”两者中较低的比值。保留该算法；不要求令牌不透明，避免拒绝作者有意设计的半透明表面。
-4. **外部调色板 `id` 的取值。** 规格只禁止与内置重名，未限制空字符串、长度或字符集。T8 接受任意字符串。
-5. **`System` 的“取不到”从何而来。** GPUI 0.3.15 的 `App::window_appearance` 与 `Window::appearance` 都返回非可选的 `WindowAppearance`，无法区分“系统没有报告”。`ui` 何时传 `None` 需在 `ui` 施工单中确定。
+1. **Rule values without tokens.** The focus ring's 2px offset 1px and 3px offset 2px, the disabled opacity 0.45, the pressed displacement 0.5px and the floating-layer opacity 0.92 in the control states and rules comparison have no `StyleTokens` field. `ui` needs the focus ring and disabled values. It must be decided whether to add them to the contract as new tokens (tokens are only added, never removed).
+2. **Design alignment tests lack input.** The spec requires CI to compare against "the variable list exported in the repository", but that file does not exist in the repository, and neither its format nor its exporter is agreed. Until that file exists, this work order does not implement design alignment tests.
+3. **Contrast of translucent backgrounds.** The spec only specifies that translucent foregrounds are composited first. An external palette's `surface/*` or `accent/default` may carry transparency; T2 takes the lower of "composited onto pure white" and "composited onto pure black" for translucent backgrounds. Keep that algorithm; tokens are not required to be opaque, to avoid rejecting translucent surfaces their authors designed deliberately.
+4. **Allowed values of an external palette `id`.** The spec only forbids duplicate built-in names and does not restrict the empty string, length or character set. T8 accepts any string.
+5. **Where `System` "cannot be obtained" comes from.** GPUI 0.3.15's `App::window_appearance` and `Window::appearance` both return a non-optional `WindowAppearance`, so "the system did not report" cannot be distinguished. When `ui` passes `None` must be decided in the `ui` work order.
 
-规格原有的“外部调色板的位置与发现”和“字号与 `fontScale`”两项不影响本包实现，仍在 [规格 › 待定问题](../modules/theme.md#待定问题) 中跟踪。
+The spec's existing "external palette location and discovery" and "font size and `fontScale`" items do not affect this package's implementation and are still tracked in [spec › open questions](../modules/theme.md#待定问题).

@@ -1,128 +1,128 @@
 # `logging`
 
-> 优先级：**P0，最先开发**　负责 agent：未分配　类型：业务 crate　位置：`crates/logging/`
+> Priority: **P0, developed first**　Owner agent: unassigned　Type: business crate　Location: `crates/logging/`
 
-## 职责
+## Responsibilities
 
-- 统一采集结构化日志与 span，接入第三方 `log` 事件，由后台线程批量写入本地 SQLite。
-- 默认保留 7 天，按容量软阈值触发维护，提供分页查询、实时订阅、运行记录与诊断导出。
-- 记录排队丢弃、写入降级、维护实际结果和疑似异常退出，让 `app` 能向用户说明日志可用程度。
+- Collect structured logs and spans uniformly, bridge third-party `log` events, and write them to local SQLite in batches from a background thread.
+- Keep 7 days by default, trigger maintenance by a soft capacity threshold, and provide paged queries, live subscription, run records and diagnostics export.
+- Record queue drops, write degradation, actual maintenance results and suspected abnormal exits so `app` can tell the user how available logging is.
 
-## master 现状（不迁移，重新设计）
+## master status (not migrated, redesigned)
 
-- `apps/desktop/src/bootstrap.ts`：`process.platform === "win32"` 分支包装五个 `console` 方法，以追加模式写工作目录的 `app.log`，请求权限为 `0o600`。保留先初始化日志、再加载桌面入口的顺序。旧 `app.log` 无轮转或脱敏，原样留在原位置。
-- `apps/server/src/utils/media/debug.ts`：`runProviderSource` 限制调试记录数量和响应读取时长，并清洗配置密钥、请求头和 URL 查询参数。原生版延续有界采集与脱敏原则，供应商调试视图和脚本执行分别按 `ui`、`providers` 的契约处理。
-- `apps/desktop/native/startupLauncher.cs`：Windows 启动器在子进程失败或异常退出时把阶段、错误码和消息追加到 `app.log`，写入失败时把原因并入提示，再弹出消息框；更新事务期间不弹框。原生版没有独立启动器，日志初始化失败由[启动失败文件](#启动失败文件)记录，提示由 `app` 与 `ui` 显示；写入失败不改变启动结果。
-- `apps/desktop/installer/installer.nsi`（`logInstallFailure` 写 `%TEMP%\openflowInstall.log`）、`apps/desktop/native/runtimeDownloader.cs`（`download.log`）：安装器与运行时下载日志，只保留最近一次失败。原生版的安装器由打包产生（[ui](ui.md) 的打包职责），安装器日志不经 `logging`，诊断包也不收录。
+- `apps/desktop/src/bootstrap.ts`: the `process.platform === "win32"` branch wraps five `console` methods, writing `app.log` in the working directory in append mode and requesting permission `0o600`. Keep the order of initializing logging first, then loading the desktop entry point. The old `app.log` has no rotation or redaction and stays in place unchanged.
+- `apps/server/src/utils/media/debug.ts`: `runProviderSource` limits the number of debug records and response read time and cleans configuration keys, request headers and URL query parameters. The native version keeps the bounded capture and redaction principles, and the provider debug view and script execution are handled per the `ui` and `providers` contracts respectively.
+- `apps/desktop/native/startupLauncher.cs`: when the child process fails or exits abnormally, the Windows launcher appends the phase, error code and message to `app.log`, merges the failure reason into the prompt when the write fails, then shows a message box; no dialog is shown during update transactions. The native version has no separate launcher: log initialization failures are recorded by the [startup failure file](#startup-failure-file) and prompt display is handled by `app` and `ui`; a write failure does not change the startup result.
+- `apps/desktop/installer/installer.nsi` (`logInstallFailure` writes `%TEMP%\openflowInstall.log`) and `apps/desktop/native/runtimeDownloader.cs` (`download.log`): installer and runtime download logs, keeping only the most recent failure. In the native version the installer is produced by packaging (packaging is `ui`'s responsibility, see [ui](ui.md)), installer logs do not go through `logging`, and the diagnostics bundle does not include them.
 
-## 边界（不做什么）
+## Boundaries (what this module does not do)
 
-- `ui` 负责日志面板、运行提示和本地化。诊断导出由用户显式触发，只写入日志目录内的 `exports/`，在文件管理器中显示导出结果由 `app` 与 `ui` 负责。
-- 各业务模块决定记录哪些结构化状态。内容安全从调用方开始，脱敏是第二道防线，规则见 [迁移规范](../AGENTS.md#日志)。
-- 日志目录由 `app` 授权传入。日志库、伴随文件、`<日志目录>/exports/` 下的诊断导出和[启动失败文件](#启动失败文件)属于迁移规范单列的写入边界，项目、设置和素材仍由 `workspace` 管理。本模块不向日志目录之外写入。
-- 保留天数与过滤规则的设置键、持久化与迁移由 `app` 定义，见 [app 数据格式](app.md#数据格式)；本模块只接收值。
-- 安装器与安装期运行时下载的日志不属于本模块。
+- `ui` owns the log panel, run prompts and localization. Diagnostics export is triggered explicitly by the user and writes only to `exports/` inside the log directory; showing the export result in the file manager is handled by `app` and `ui`.
+- Each business module decides which structured state to record. Content safety starts with the caller, and redaction is the second line of defense; rules are in the [migration rules](../AGENTS.md#日志).
+- The log directory is passed in by `app` with authorization. The log database, companion files, diagnostics exports under `<log directory>/exports/` and the [startup failure file](#startup-failure-file) are the write boundaries listed separately by the migration rules; projects, settings and assets are still managed by `workspace`. This module never writes outside the log directory.
+- The settings keys, persistence and migration for retention days and filter rules are defined by `app`, see [app data formats](app.md#数据格式); this module only receives values.
+- Logs from the installer and from runtime downloads during installation are not part of this module.
 
-## 允许的依赖
+## Allowed dependencies
 
-内部依赖无。引入条件见 [选型原则](../MIGRATION_PLAN.md#3-模块迁移与依赖选型)。
+Internal dependencies: none. Introduction criteria are in [dependency selection principles](../MIGRATION_PLAN.md#3-模块迁移与依赖选型).
 
-| 用途 | 选型、维护、许可证与平台 | 选用条件 |
+| Purpose | Choice, maintenance, license and platform | Selection criteria |
 |---|---|---|
-| 日志门面、订阅器与桥接 | `tracing` 系列，约 7.1k Star，MIT；`tracing` 0.1.44 发布于 2025-12-18，`tracing-subscriber` 0.3.23 发布于 2026-03-13；采集接口不依赖平台后端。 [上游仓库](https://github.com/tokio-rs/tracing) · [tracing 发布](https://docs.rs/crate/tracing/0.1.44) · [订阅器发布](https://docs.rs/crate/tracing-subscriber/0.3.23) | 验证 macOS、Windows、Linux 上宏再导出、动态过滤及 `tracing-log` 桥接。 |
-| SQLite | `rusqlite` 的 `bundled` 特性，约 4.6k Star，MIT；0.43.0 发布于 2026-11-15，三平台构建需 C 工具链。 [上游仓库](https://github.com/rusqlite/rusqlite) · [发布与依赖](https://docs.rs/crate/rusqlite/0.43.0) | 用 `SELECT sqlite_version()` 核对实际链接版本包含 WAL-reset 修复（3.51.3 或以后，或上游明确列出的回移版本），运行三平台本机文件系统的 WAL 与并发验收。 [SQLite WAL](https://www.sqlite.org/wal.html#the_wal_reset_bug) |
-| 有界写队列 | 标准库，两条有界队列与单一写线程；参考 `tracing-appender` 的丢弃计数语义。 [tracing-appender](https://docs.rs/tracing-appender/latest/tracing_appender/non_blocking/index.html) | 以分级容量、SQLite 提交确认、超时和降级状态作为验收条件。 |
-| JSON 和错误 | 沿用迁移计划的 `serde`、`serde_json`、`thiserror`。 | 日志字段、导出格式与稳定错误变体通过契约验收。 |
+| Logging facade, subscriber and bridge | the `tracing` family, about 7.1k stars, MIT; `tracing` 0.1.44 released 2025-12-18, `tracing-subscriber` 0.3.23 released 2026-03-13; the capture interface does not depend on a platform backend. [Upstream repository](https://github.com/tokio-rs/tracing) · [tracing release](https://docs.rs/crate/tracing/0.1.44) · [subscriber release](https://docs.rs/crate/tracing-subscriber/0.3.23) | Verify macro re-exports, dynamic filtering and the `tracing-log` bridge on macOS, Windows and Linux. |
+| SQLite | `rusqlite` with the `bundled` feature, about 4.6k stars, MIT; 0.43.0 released 2026-11-15, building on three platforms needs a C toolchain. [Upstream repository](https://github.com/rusqlite/rusqlite) · [release and dependencies](https://docs.rs/crate/rusqlite/0.43.0) | Use `SELECT sqlite_version()` to confirm the actually linked version includes the WAL-reset fix (3.51.3 or later, or backports explicitly listed upstream), and run the WAL and concurrency acceptance on each platform's local file system. [SQLite WAL](https://www.sqlite.org/wal.html#the_wal_reset_bug) |
+| Bounded write queue | the standard library, two bounded queues and a single writer thread; follow the drop-count semantics of `tracing-appender`. [tracing-appender](https://docs.rs/tracing-appender/latest/tracing_appender/non_blocking/index.html) | Make tiered capacity, SQLite commit acknowledgement, timeouts and degraded state the acceptance criteria. |
+| JSON and errors | `serde`, `serde_json` and `thiserror` from the migration plan. | Log fields, export formats and stable error variants are accepted through the contracts. |
 
-## 设计
+## Design
 
-### 存储
+### Storage
 
-`<日志目录>/logs.db` 在本地文件系统以 WAL 模式运行。新库建表前启用 `auto_vacuum=INCREMENTAL`，写连接配置有界 `busy_timeout`，读连接使用短事务。版本由 `PRAGMA user_version` 管理。SQLite 成功提交的定义以实际同步级别为准。v1 采用 `synchronous=NORMAL`，应用进程崩溃与设备断电分别验收，断电可丢失最近提交。 [SQLite WAL](https://www.sqlite.org/wal.html#performance_considerations)
+`<log directory>/logs.db` runs in WAL mode on the local file system. Enable `auto_vacuum=INCREMENTAL` before creating tables in a new database, configure a bounded `busy_timeout` on the write connection, and use short transactions on read connections. The version is managed by `PRAGMA user_version`. What counts as a successful SQLite commit depends on the actual synchronization level. v1 uses `synchronous=NORMAL`, accepting application process crashes and device power loss separately; power loss may lose the most recent commits. [SQLite WAL](https://www.sqlite.org/wal.html#performance_considerations)
 
-| 表 | 主要列 |
+| Table | Main columns |
 |---|---|
-| `runs` | `run_id` 主键、`started_at`、可空 `ended_at`、`heartbeat`、可空 `panic_observed_at`、`version`、`os`、`arch`、可空 `gpu_backend`。心跳和确认的退出证据分别保存。 |
-| `logs` | `id` 自增主键、`ts`、`level`（1 到 5 对应 error 到 trace）、`target`、`message`、JSON `fields` 和 `spans`、指向 `runs` 的 `run_id`、可空 `task_id`、`session_id`、`project_id`。 |
+| `runs` | `run_id` primary key, `started_at`, nullable `ended_at`, `heartbeat`, nullable `panic_observed_at`, `version`, `os`, `arch`, nullable `gpu_backend`. Heartbeats and confirmed exit evidence are stored separately. |
+| `logs` | `id` auto-increment primary key, `ts`, `level` (1 to 5 mapping to error through trace), `target`, `message`, JSON `fields` and `spans`, `run_id` referencing `runs`, nullable `task_id`, `session_id`, `project_id`. |
 
-所有时间列用 UTC Unix 微秒。优先按确定顺序 `(ts, id)` 做时间保留和最旧优先清理。查询沿用 `id` keyset 游标，筛选时间、级别、模块、任务、会话、运行和关键词。先用参数绑定执行筛选与 `LIKE` 搜索，先测查询耗时再评估 FTS5。
+All time columns use UTC Unix microseconds. Prefer time retention and oldest-first cleanup in the deterministic order `(ts, id)`. Queries use `id` keyset cursors and filter by time, level, module, task, session, run and keyword. Run filters and `LIKE` searches with bound parameters first, and measure query latency before evaluating FTS5.
 
-### 采集与写入
+### Collection and writing
 
-1. 在所有输出前过滤级别、限制单条记录大小、脱敏。字段与 span 只接受经过清洗的记录，实时内存环、SQLite、回退、开发 stderr 和诊断导出共用同一份安全数据。
-2. 采集路径不做文件 IO，入队不等待容量或 worker。两条有界队列让 `warn/error` 与其他级别拥有独立容量。任一路已满或立即入队失败都可以丢弃，按级别计入本进程累计值。实时订阅落后另计，不并入写入丢弃数。
-3. 写线程以约 50 ms 为批处理目标，单次事务最多 500 条，避免任一路长期饥饿。写入恢复后由 worker 直接写一条汇总记录，包含本次未成功投递的数量与级别，绕开采集队列。失败时保留汇总计数，状态仍可查询。
-4. `flush` 从调用时已入队的记录建立屏障，包含两条队列和正在提交的批次，并捕获调用时已发生的丢弃数。控制路径与日志队列容量独立，连续入队不能无限延后已设立的屏障。调用期限包含建立屏障到取得确认的时间。正常关闭在后台请求排空并尝试记录结束时间，`LogGuard` 清理至多等待 3 秒。写线程或操作系统 IO 仍可能在之后完成，调用者应先显式 `flush` 获取结果。
+1. Filter by level, limit individual record size and redact before any output. Fields and spans accept only cleaned records, and the live in-memory ring, SQLite, fallback, development stderr and diagnostics export all share the same safe data.
+2. The collection path does no file IO, and enqueueing never waits for capacity or the worker. Two bounded queues give `warn/error` and the other levels independent capacity. Either path being full or an immediate enqueue failure may drop records, counted per level in the process' cumulative counters. Live-subscription lag is counted separately and is not merged into write drops.
+3. The writer thread targets about 50 ms per batch and at most 500 records per transaction, so that neither path starves for long. After writing recovers, the worker writes one summary record directly, containing the counts and levels that could not be delivered this time, bypassing the collection queue. On failure the summary counts are retained and the state stays queryable.
+4. `flush` establishes a barrier from the records already enqueued at call time, covering both queues and the batch being committed, and captures the drop counts that had already occurred at call time. Control paths have capacity independent of the log queues, so continuous enqueueing cannot postpone an established barrier indefinitely. The call deadline covers the time from establishing the barrier to receiving acknowledgement. Normal shutdown requests draining in the background and attempts to record the end time, and `LogGuard` cleanup waits at most 3 seconds. The writer thread or OS IO may still complete later, so callers should call `flush` explicitly first to obtain a result.
 
-### 事件词表
+### Event vocabulary
 
-采集层只保留封闭集合内的内容：消息必须是已登记的事件名，字段必须在下表的名单内，其余消息被固定文本取代，其余字段被丢弃。集合由内置规则与各 crate 发布的词表组成。
+The collection layer keeps only content inside a closed set: messages must be registered event names, fields must be in the list in the table below, all other messages are replaced with fixed text, and all other fields are dropped. The set consists of built-in rules and the vocabularies published by each crate.
 
-| 项 | 规则 |
+| Item | Rule |
 |---|---|
-| 事件名 | `<crate>.<event>`，两段都匹配 `[a-z][a-z0-9_]*`，总长不超过 96 字节，语法与 [types 的稳定码](types.md#稳定码)一致。事件消息就是事件名本身。crate 段必须等于发出事件的目标模块，否则消息被替换为 `log event`。未登记的消息同样被替换，第三方事件固定为 `third-party log event`。 |
-| 词表来源 | 每个依赖 `logging` 的 crate 发布 `pub const LOG_EVENTS: LogEvents`，列出自己的全部事件名和额外数值字段。`app` 在初始化前用 `LogConfig::with_events` 逐个注入。`library/` 包不依赖 `logging`，其事件由 `app` 用 `LogEvents::new` 代为登记。初始化时事件名或字段名非法返回 `LogError::InvalidEvents`，同名事件重复登记合并。 |
-| 内置事件 | `logging.delivery_losses`（`warn`）：写入恢复后由写线程直接写入的汇总记录，字段为每个级别的 `dropped_<level>` 与 `write_failed_<level>`，`<level>` 取 `error`、`warn`、`info`、`debug`、`trace`。内置事件不经采集层，不占用词表。 |
-| 内置数值字段 | `attempt`、`bytes`、`count`、`duration_ms`、`duration_us`、`elapsed_ms`、`elapsed_us`、`retry_count`、`size`、`size_bytes`、`status_code`。额外数值字段随词表登记，名称匹配 `[a-z][a-z0-9_]*` 且不超过 48 字节，不得与下方文本字段同名。数值字段只接受非负整数和有限的非负浮点数。 |
-| 文本字段 | 只有下列名称，值必须符合各自形状，否则该字段被丢弃。 |
+| Event names | `<crate>.<event>`, both segments match `[a-z][a-z0-9_]*`, total length at most 96 bytes, the same syntax as [types' stable codes](types.md#稳定码). The event message is the event name itself. The crate segment must equal the target module emitting the event, otherwise the message is replaced with `log event`. Unregistered messages are likewise replaced, and third-party events are fixed to `third-party log event`. |
+| Vocabulary sources | Every crate that depends on `logging` publishes `pub const LOG_EVENTS: LogEvents`, listing all of its event names and extra numeric fields. `app` injects them one by one with `LogConfig::with_events` before initialization. `library/` packages do not depend on `logging`, and `app` registers their events with `LogEvents::new` on their behalf. An invalid event name or field name at initialization returns `LogError::InvalidEvents`, and duplicate registrations of the same event name are merged. |
+| Built-in events | `logging.delivery_losses` (`warn`): the summary record written directly by the writer thread after writing recovers, with fields `dropped_<level>` and `write_failed_<level>` for each level, where `<level>` is `error`, `warn`, `info`, `debug` or `trace`. Built-in events bypass the collection layer and do not occupy the vocabulary. |
+| Built-in numeric fields | `attempt`, `bytes`, `count`, `duration_ms`, `duration_us`, `elapsed_ms`, `elapsed_us`, `retry_count`, `size`, `size_bytes`, `status_code`. Extra numeric fields are registered with the vocabulary, their names match `[a-z][a-z0-9_]*` and are at most 48 bytes, and they must not share a name with the text fields below. Numeric fields accept only non-negative integers and finite non-negative floats. |
+| Text fields | Only the names below, and values must match their shapes, otherwise the field is dropped. |
 
-| 文本字段 | 值形状 |
+| Text field | Value shape |
 |---|---|
-| `task_id`、`session_id`、`project_id` | 1 至 20 位十进制数字、`task-`／`session-`／`project-` 加这些数字，或 36 字节带连字符 UUID。同时写入数据库的同名列。 |
-| `agent_run_id` | 36 字节带连字符 UUID，即 [types 的 `RunId`](types.md#标识符)。不对应数据库列，随 `fields` 与 `spans` 保存，按运行查找用 `LogQuery::with_text`。`run_id` 保留给本模块的进程运行，调用方写入的 `run_id` 被丢弃。 |
-| `state`、`status` | `starting`、`running`、`queued`、`waiting`、`completed`、`success`、`failed`、`error`、`cancelled`、`stopped`、`degraded`、`retrying` 之一。 |
-| `error.code`、`error.id`、`error.causes` | 形状见[对其他模块的要求](#对其他模块的要求)。 |
+| `task_id`, `session_id`, `project_id` | 1 to 20 decimal digits, `task-`／`session-`／`project-` followed by those digits, or a 36-byte hyphenated UUID. Also written to the column of the same name in the database. |
+| `agent_run_id` | A 36-byte hyphenated UUID, i.e. [types' `RunId`](types.md#标识符). It does not correspond to a database column; it is stored with `fields` and `spans`, and lookup by run uses `LogQuery::with_text`. `run_id` is reserved for this module's process run, and a caller-written `run_id` is dropped. |
+| `state`, `status` | One of `starting`, `running`, `queued`, `waiting`, `completed`, `success`, `failed`, `error`, `cancelled`, `stopped`, `degraded`, `retrying`. |
+| `error.code`, `error.id`, `error.causes` | Shapes are in [requirements for other modules](#requirements-for-other-modules). |
 
-单条记录至多保留 12 个字段、8 层 span，格式化文本至多 1024 字节。span 名称只放行 `task`、`session`、`run`、`query`、`request`、`export`，其余记为 `span`。
+A single record keeps at most 12 fields and 8 levels of spans, and formatted text is at most 1024 bytes. Span names allow only `task`, `session`, `run`, `query`, `request` and `export`; all others are recorded as `span`.
 
-### 过滤规则优先级
+### Filter rule precedence
 
-初始规则按以下顺序取第一个可用值：非空且合法的环境变量 `OPENFLOW_LOG`、`LogConfig::with_filter`（`app` 传入的持久化设置）、默认值（发行构建 `info`，开发构建 `debug`）。`OPENFLOW_LOG` 非空但不合法时被忽略，初始化照常完成，`LogStatus::filter_source()` 为 `EnvironmentRejected`。`OPENFLOW_LOG` 生效期间 `set_filter` 返回 `LogError::FilterPinned` 并保持当前规则，`filter_source()` 为 `Environment`，`ui` 据此禁用过滤设置。`set_retention_days` 不受环境变量影响。
+The initial rule takes the first available value in this order: a non-empty, valid `OPENFLOW_LOG` environment variable, `LogConfig::with_filter` (the persisted setting passed by `app`), the default (release builds `info`, development builds `debug`). A non-empty but invalid `OPENFLOW_LOG` is ignored, initialization still completes, and `LogStatus::filter_source()` is `EnvironmentRejected`. While `OPENFLOW_LOG` is in effect, `set_filter` returns `LogError::FilterPinned` and keeps the current rule, `filter_source()` is `Environment`, and `ui` disables the filter setting accordingly. `set_retention_days` is not affected by the environment variable.
 
-### 保留与清理
+### Retention and cleanup
 
-- 默认保留 7 天，可设 1 到 90 天。启动与每小时检查保留期和文件容量，超阈值的写入批次可提前安排一次维护，合并重复请求。过期日志以最多 5000 行一批提交，过了保留期且没有日志引用的已结束运行可一并清理。
-- **500 MB（500,000,000 字节）是触发清理的软阈值。** 统计 `logs.db` 与 `logs.db-wal` 的实际字节数，允许 WAL 文件不存在，此时记 0；其他测量失败计入结果。伴随的 `-shm`、隔离库、回退文件和导出目录分开管理。
-- 超额后先尝试 checkpoint 与增量回收，必要时在每轮维护的时间与批次数预算内从最旧记录开始删除。80% 为回收目标。长读事务、仍在使用的页或 IO 错误可使文件保持偏大。记录被删行数分别归因于到期与容量，附维护前后主库与 WAL 字节数、checkpoint / 回收结果和是否仍超阈值。遇到 reader 阻止回收或容量连续无改善，本轮停止容量删行，稍后重试回收。 [SQLite WAL](https://www.sqlite.org/wal.html#avoiding_excessively_large_wal_files) · [SQLite PRAGMA](https://www.sqlite.org/pragma.html#pragma_wal_checkpoint)
-- `fallback.log` 独立限制大小。正常清理仅作用于本模块管理的日志。隔离的损坏文件和导出目录保留原样，由明确的用户操作处理。
+- Keep 7 days by default, configurable from 1 to 90 days. Check retention and file capacity at startup and hourly; a write batch over the threshold may schedule maintenance early, coalescing duplicate requests. Expired logs are committed in batches of at most 5000 rows, and ended runs past retention with no logs referencing them may be cleaned up along with them.
+- **500 MB (500,000,000 bytes) is the soft threshold that triggers cleanup.** Measure the actual byte sizes of `logs.db` and `logs.db-wal`, allowing the WAL file to be absent and counting 0 then; other measurement failures are counted in the result. The companion `-shm`, quarantine databases, fallback file and export directory are managed separately.
+- After exceeding the threshold, first try checkpointing and incremental reclamation, and delete from the oldest records within each maintenance round's time and batch budget when necessary. 80% is the reclamation target. Long read transactions, pages still in use or IO errors can keep files oversized. Record deleted rows attributed separately to expiry and capacity, along with the main database and WAL byte sizes before and after maintenance, the checkpoint / reclamation results and whether the threshold is still exceeded. When a reader blocks reclamation or capacity shows no improvement over consecutive rounds, stop capacity deletion for that round and retry reclamation later. [SQLite WAL](https://www.sqlite.org/wal.html#avoiding_excessively_large_wal_files) · [SQLite PRAGMA](https://www.sqlite.org/pragma.html#pragma_wal_checkpoint)
+- `fallback.log` has its own size limit. Normal cleanup applies only to logs managed by this module. Quarantined corrupt files and the export directory are left as they are and handled by explicit user action.
 
-### 故障、隐私和运行恢复
+### Failures, privacy and run recovery
 
-- 收集、格式化与存储允许失败，不能递归使用同一日志订阅器报告自身故障。启动前验证配置。SQLite 打不开或运行时写失败时切换到有界脱敏文本回退，回退失败时记录丢失并在后台尽力发出固定的 stderr 提示。由 `app` 读取 `status()` 显示降级。`init` 返回错误时没有安装任何订阅器，应用在没有日志的情况下继续启动，并按[启动失败文件](#启动失败文件)留下记录。Windows 图形程序没有可见的 stderr，回退失败时的 stderr 提示不可见，可见的降级信号只有 `status()` 与启动失败文件。
-- 仅在 SQLite 报告明确损坏、已停止对原库访问且取得跨进程排他恢复权限时，隔离主库及其 WAL 等伴随文件，保留一组恢复材料后新建库。权限、锁竞争、磁盘满和未来版本使用降级路径，保留原文件。恢复不完整时停止重建，报告具体安全错误类别。
-- 日志字段仅记录[事件词表](#事件词表)允许的状态、ID、计数和耗时。第三方事件只保存已明确允许的诊断字段，其余事件采用固定消息和安全元数据。诊断包中的运行与系统信息由字段白名单生成，排除环境变量、原始用户路径和请求正文。
-- panic hook 替换默认输出，不转发默认 hook。只记录无锁标志，避开 panic payload、动态回溯、历史日志、队列、可能被当前线程持有的任何锁和同步 IO。后台若仍可运行，从固定白名单（运行 ID、版本、OS、架构、后台观测时间）生成 `crash-<run_id>.txt` 并记录 `panic_observed_at`。写线程自身 panic、立即终止或文件系统不可用，都可能来不及保存标志；该路径是尽力记录。 [Rust panic hook](https://doc.rust-lang.org/std/panic/fn.set_hook.html)
-- 写线程约每 30 秒更新本次运行的心跳。上次运行有正常结束记录时报告 `Clean`，有已持久化 panic 证据且无结束记录时报告 `PanicObserved`。两者都缺失且心跳超过 120 秒时仅报告 `SuspectedAbnormal`，时间缺失或未过期时报告 `Unknown`。休眠、进程挂起、共享库写入争用和系统时间变化都可能延迟心跳。推断结果不回写成已确认的退出事实，后续读取优先使用恢复后的心跳与强证据。已捕获的 panic 与后来的正常关闭可以同时存在。
-- 本机多个进程分别分配 `run_id`，各有写线程，SQLite WAL 仍只允许一个写者在同一时刻提交。锁竞争进入有界等待与降级，不能作为损坏证据。 [SQLite WAL](https://www.sqlite.org/wal.html#concurrency)
+- Collection, formatting and storage may fail, and must not recursively use the same log subscriber to report their own failures. Validate the configuration before startup. When SQLite cannot be opened or a write fails at runtime, switch to a bounded redacted text fallback; when the fallback fails, record the loss and make a best-effort fixed stderr hint in the background. `app` reads `status()` to show degradation. When `init` returns an error, no subscriber has been installed, the application continues starting without logging, and leaves a record per the [startup failure file](#startup-failure-file). Windows GUI programs have no visible stderr, so the stderr hint on fallback failure is invisible, and the only visible degradation signal is `status()` and the startup failure file.
+- Only when SQLite reports explicit corruption, access to the original database has stopped and cross-process exclusive recovery permission is obtained, quarantine the main database and its WAL companions, keep a set of recovery materials and create a new database. Permission errors, lock contention, a full disk and future versions use the degraded path and keep the original files. When recovery is incomplete, stop rebuilding and report the specific safe error category.
+- Log fields record only the state, IDs, counts and durations allowed by the [event vocabulary](#event-vocabulary). Third-party events keep only explicitly allowed diagnostic fields, and other events use fixed messages and safe metadata. Run and system information in the diagnostics bundle is generated from a field allowlist, excluding environment variables, raw user paths and request bodies.
+- The panic hook replaces the default output and does not forward to the default hook. Record only lock-free flags, avoiding the panic payload, dynamic backtraces, historical logs, queues, any lock the current thread may hold and synchronous IO. If the background can still run, generate `crash-<run_id>.txt` from a fixed allowlist (run ID, version, OS, architecture, background observation time) and record `panic_observed_at`. If the writer thread itself panics, the process is terminated immediately or the file system is unavailable, the flags may not be saved in time; that path is best-effort. [Rust panic hook](https://doc.rust-lang.org/std/panic/fn.set_hook.html)
+- The writer thread updates this run's heartbeat about every 30 seconds. If the previous run has a normal end record, report `Clean`; if it has persisted panic evidence and no end record, report `PanicObserved`. If both are absent and the heartbeat is older than 120 seconds, report only `SuspectedAbnormal`; when the time is missing or not yet expired, report `Unknown`. Sleep, process suspension, shared library write contention and system time changes can all delay the heartbeat. The inference is never written back as a confirmed exit fact, and later reads prefer the recovered heartbeat and strong evidence. A captured panic and a later normal shutdown can both exist.
+- Multiple processes on the same machine each allocate a `run_id` and have their own writer thread, but SQLite WAL still allows only one writer to commit at a time. Lock contention enters bounded waiting and degradation and must not be taken as corruption evidence. [SQLite WAL](https://www.sqlite.org/wal.html#concurrency)
 
-### 诊断导出
+### Diagnostics export
 
-导出由用户显式触发，输出固定在 `<日志目录>/exports/openflow-diagnostics-<id>/`。`exports/` 与导出目录以 0700 创建，导出目录独占创建，存在同名项时失败而不覆盖。调用方不能指定目的地，因此本模块不向日志目录之外写入（[迁移规范](../AGENTS.md#硬性约束)）。导出结果由 `app` 交给 `ui` 在文件管理器中显示。导出目录不计入 500 MB 容量统计，也不被保留清理删除。
+Export is triggered explicitly by the user and always writes to `<log directory>/exports/openflow-diagnostics-<id>/`. `exports/` and the export directory are created with 0700, the export directory is created exclusively, and failure occurs without overwriting when an item with the same name exists. Callers cannot specify the destination, so this module never writes outside the log directory ([migration rules](../AGENTS.md#硬性约束)). `app` hands the export result to `ui` to show in the file manager. The export directory is excluded from the 500 MB capacity accounting and is not deleted by retention cleanup.
 
-| 项 | 规则 |
+| Item | Rule |
 |---|---|
-| 范围 | `ExportRange` 至少设置 `from`、`to`、`run` 之一，否则返回 `Export`。`from`、`to` 含边界，`run` 选定一次进程运行，三者同时给出时取交集。 |
-| 记录上限 | `max_records` 默认 100,000，最大 1,000,000。范围内记录更多时保留最新的 `max_records` 条，仍按 id 升序写出，`DiagnosticsReport::truncated()` 为真。 |
-| 流式写出 | 先取范围内当前最大行 ID 作为快照上界，再按 id 分页，每批至多 256 行，用短读事务取一批、写一批，内存只含一批记录。 |
-| 取消 | `should_cancel` 在每一批之前和每个文件创建之前调用，返回 `true` 时清理本次创建的文件与目录并返回 `LogError::ExportCancelled`。清理前核对目录与文件身份，被替换的项原样保留。 |
-| 进度 | 无进度流。`ui` 显示不确定进度，完成后显示 `record_count`。 |
+| Scope | `ExportRange` sets at least one of `from`, `to` and `run`, otherwise it returns `Export`. `from` and `to` are inclusive, `run` selects one process run, and when all three are given the intersection is used. |
+| Record limit | `max_records` defaults to 100,000 and is at most 1,000,000. When the scope holds more records, keep the newest `max_records` and still write them in ascending id order, with `DiagnosticsReport::truncated()` true. |
+| Streaming writes | First take the current maximum row ID in the scope as the snapshot upper bound, then page by id, at most 256 rows per batch, reading and writing one batch at a time with short read transactions, with only one batch of records in memory. |
+| Cancellation | `should_cancel` is called before every batch and before every file creation; when it returns `true`, clean up the files and directory created by this export and return `LogError::ExportCancelled`. Verify directory and file identity before cleanup, and leave replaced items as they are. |
+| Progress | No progress stream. `ui` shows indeterminate progress and `record_count` on completion. |
 
-### 启动失败文件
+### Startup failure file
 
-`init` 在安装订阅器之前失败时没有日志可查。`app` 在调用 `init` 之前经 `startup_directory` 解析一个固定的用户目录（见 [app](app.md#降级与失败)，只做路径计算，不做 IO），`init` 返回错误时调用 `record_startup_failure`，随后继续启动。
+When `init` fails before installing the subscriber, there are no logs to consult. Before calling `init`, `app` resolves a fixed user directory through `startup_directory` (see [app](app.md#降级与失败), path computation only, no IO); when `init` returns an error it calls `record_startup_failure` and then continues starting.
 
-| 项 | 规则 |
+| Item | Rule |
 |---|---|
-| 位置 | `<directory>/openflow-startup-failure.txt`，只保留最近一次失败。`directory` 不存在时创建，权限 0700，文件权限 0600。 |
-| 内容 | 固定五行 `key=value`：`version`（数字版本核心）、`os`、`arch`、`failure`（`LogError` 的固定英文描述）、`at`（UTC Unix 微秒）。不含路径、环境变量和底层错误文本。 |
-| 写入 | 目标路径存在且不是链接数为 1 的普通文件时拒绝。先写同目录临时文件，再重命名替换。 |
-| 失败 | 返回 `LogError::Directory`，调用方不重试，也不因此阻止启动。 |
+| Location | `<directory>/openflow-startup-failure.txt`, keeping only the most recent failure. Create `directory` if it does not exist, with permissions 0700 and file permissions 0600. |
+| Content | Five fixed `key=value` lines: `version` (numeric version core), `os`, `arch`, `failure` (the fixed English description of `LogError`), `at` (UTC Unix microseconds). No paths, environment variables or underlying error text. |
+| Writing | Reject when the target path exists and is not a regular file with one link. Write a temporary file in the same directory first, then rename it into place. |
+| Failure | Returns `LogError::Directory`; the caller does not retry and does not block startup because of it. |
 
-## 契约（Contracts）
+## Contracts
 
-以下是公共接口与行为。构造器、访问器和实现步骤见 [施工单](../tasks/logging.md)。
+The public interfaces and behavior follow. Constructors, accessors and implementation steps are in the [work order](../tasks/logging.md).
 
-### 对外提供
+### Public interface
 
 ```rust
 pub use tracing::{
@@ -315,85 +315,85 @@ impl LogQuery {
 }
 ```
 
-| 项 | 参数、返回值与约束 |
+| Item | Parameters, return values and constraints |
 |---|---|
-| `Secret<T>` | `Debug` 和 `Display` 只输出固定脱敏标记。业务代码仅在发送请求等需要原值的位置显式取值。 |
-| `LogConfig` | 私有字段，由 `new` 构造。过滤规则的优先级见[过滤规则优先级](#过滤规则优先级)；保留 7 天，容量软阈值 500 MB，实时环容量默认 5000。`with_events` 可多次调用，词表累加。其他参数通过 builder 配置，文件容量阈值须大于 0。 |
-| `LogEvents` | 一个 crate 的事件名与额外数值字段，见[事件词表](#事件词表)。`const fn` 构造，使各 crate 以 `pub const LOG_EVENTS` 发布。 |
-| `init`、`LogGuard` | 工作线程或降级落点就绪后向进程注册订阅器。重复调用返回 `AlreadyInitialized`。词表非法返回 `InvalidEvents`。`log` 桥接注册冲突作为可见的部分降级，保留已安装的订阅器和正常写线程。返回错误时没有安装任何全局状态。`app` 持有 guard 至退出。 |
-| `record_startup_failure` | 把一次启动失败写入[启动失败文件](#启动失败文件)，返回文件路径。不依赖 `init`，可在没有日志的进程里调用。失败返回 `Directory`。 |
-| `set_filter`、`set_retention_days` | 修改进程内过滤和保留配置。非法输入返回类型化错误并保留旧值；`OPENFLOW_LOG` 生效时 `set_filter` 返回 `FilterPinned`。设置键与持久化由 `app` 定义并通过 `workspace` 写入，见 [app 数据格式](app.md#数据格式)。 |
-| `set_gpu_backend` | 把当前运行的图形后端写入 `runs.gpu_backend`，只接受 `GpuBackend` 的三个值，随诊断包的 `runs.json` 导出。只在 `ui` 确定图形后端后调用一次，重复调用以最后一次为准。写线程不可用返回 `Worker`。 |
-| `LogQuery`、`LogPage` | 查询参数通过 builder 设置可选起止时间（含边界）、最低级别、targets、任务 / 会话 / 项目 / 运行 ID、关键词、排序（默认最新优先）、页大小（默认 200，限 1 到 1000）和游标。游标是上一页最后一条记录的行 ID，按排序方向取更旧或更新的行，新写入的行不使已取的页重复或漏取。返回 `records` 与可空 `next_cursor`。SQLite 不可用时返回类型化错误。 |
-| `LogRecord`、`SpanInfo` | 只读时间、级别、目标、消息、脱敏字段与 span、运行与任务标识等。实时记录的数据库行 ID 可以缺失，磁盘记录有行 ID。 |
-| `LogStream` | `try_next` 无可读事件时返回 `None`；`next_timeout` 等待至有记录或到期。环覆盖的记录按订阅者独立计数，可用历史查询补取已落库部分。 |
-| `LogStatus` | 只读运行 ID、按级别累计的入队丢弃数、写入失败数、`StorageFailure` 降级原因、`log` 桥接是否降级、回退文件是否失败、过滤规则来源、最近一次已完成维护报告及当前主库与 WAL 最近实测容量。调用返回内存快照。 |
-| `StorageFailure` | 存储失败类别，不含路径或底层消息。`Directory` 对应 `LogError::Directory`，`Corrupt`、`Isolation` 对应 `Corrupt`，其余对应 `Database`。 |
-| `MaintenanceReport` | 记录触发原因（`MaintenanceTrigger`）、耗时、到期与容量删除行数、维护前后可用的 DB / WAL 字节数（`FileSizes`，WAL 不存在记 0）、checkpoint 是否被阻止、回收的页数、是否仍超阈值与执行结果（`MaintenanceOutcome`：完成、部分回收、未回收或失败及 `StorageFailure`）。启动、周期和手动维护均更新最近报告。回收失败可返回报告，无法向 worker 提交维护请求时返回 `LogError::Worker`。 |
-| `FlushOutcome` | `Written` 表示屏障之前已入队记录都已提交 SQLite，且该范围内无已知丢弃或写失败。`Degraded` 表示已确认屏障处理完毕或写线程不可用，屏障范围含回退、丢弃或写入失败。丢弃范围从本次运行开始计数。`TimedOut` 表示截止时屏障尚未确认，在途写入继续。 |
-| `previous_run` 和 `PreviousRun` | 返回最近一次其他运行的只读 ID、起止时间、心跳、结束判断与 `panic_observed()`，附可空的已脱敏报告路径。`panic_observed()` 在记录过 panic 时为真，即使该次运行后来正常关闭、`exit()` 为 `Clean`，`ui` 据此仍提示上次运行期间记录到应用异常。可用记录缺失时返回 `None`，故障原因从 `status()` 查询。`previous_run()` 读取运行证据时可阻塞，仅在后台调用。 |
-| `ExportRange`、`DiagnosticsReport` | 范围、上限、流式写出与取消规则见[诊断导出](#诊断导出)。返回导出目录、日志条数、是否被记录上限截断与生成文件。范围为空、与现有名称冲突或 IO 失败返回 `Export`，不覆盖现有文件；取消返回 `ExportCancelled`。 |
-| `database_path` | 借用配置的主库路径，路径本身不表示数据库可查询。 |
+| `Secret<T>` | `Debug` and `Display` output only a fixed redaction marker. Business code exposes the value explicitly only where the original is needed, such as sending a request. |
+| `LogConfig` | Private fields, constructed by `new`. Filter rule precedence is in [filter rule precedence](#filter-rule-precedence); retention is 7 days, the soft capacity threshold is 500 MB and the live ring capacity defaults to 5000. `with_events` may be called multiple times and vocabularies accumulate. Other parameters are configured through builders, and the file capacity threshold must be greater than 0. |
+| `LogEvents` | One crate's event names and extra numeric fields, see [event vocabulary](#event-vocabulary). Constructed with `const fn` so each crate can publish it as `pub const LOG_EVENTS`. |
+| `init`, `LogGuard` | Register the subscriber with the process once the worker thread or degraded sink is ready. A repeated call returns `AlreadyInitialized`. An invalid vocabulary returns `InvalidEvents`. A `log` bridge registration conflict is a visible partial degradation: keep the installed subscriber and the normal writer thread. When an error is returned, no global state has been installed. `app` holds the guard until exit. |
+| `record_startup_failure` | Write one startup failure to the [startup failure file](#startup-failure-file) and return the file path. Does not depend on `init` and can be called in a process without logging. Failure returns `Directory`. |
+| `set_filter`, `set_retention_days` | Change the in-process filter and retention configuration. Invalid input returns a typed error and keeps the old value; while `OPENFLOW_LOG` is in effect, `set_filter` returns `FilterPinned`. The settings keys and persistence are defined by `app` and written through `workspace`, see [app data formats](app.md#数据格式). |
+| `set_gpu_backend` | Write the current run's graphics backend to `runs.gpu_backend`, accepting only the three `GpuBackend` values, and export it in the bundle's `runs.json`. Call once after `ui` determines the graphics backend; a repeated call takes the last value. Returns `Worker` when the writer thread is unavailable. |
+| `LogQuery`, `LogPage` | Query parameters set through builders: optional start and end times (inclusive), minimum level, targets, task / session / project / run IDs, keyword, sort order (newest first by default), page size (200 by default, from 1 to 1000) and cursor. The cursor is the row ID of the last record on the previous page, and rows older or newer are taken per the sort direction, so newly written rows neither duplicate nor skip already-fetched pages. Returns `records` and a nullable `next_cursor`. Returns a typed error when SQLite is unavailable. |
+| `LogRecord`, `SpanInfo` | Read-only time, level, target, message, redacted fields and spans, run and task identity, and so on. Live records may lack the database row ID; on-disk records have one. |
+| `LogStream` | `try_next` returns `None` when no event is readable; `next_timeout` waits until a record arrives or the timeout expires. Records overwritten in the ring are counted per subscriber, and the portion already persisted can be fetched with a historical query. |
+| `LogStatus` | Read-only run ID, per-level cumulative enqueue drops, write failure count, `StorageFailure` degradation cause, whether the `log` bridge is degraded, whether the fallback file failed, the filter rule source, the latest completed maintenance report and the most recently measured current main-database and WAL sizes. Calls return an in-memory snapshot. |
+| `StorageFailure` | Storage failure categories, without paths or underlying messages. `Directory` corresponds to `LogError::Directory`, `Corrupt` and `Isolation` to `Corrupt`, and the rest to `Database`. |
+| `MaintenanceReport` | Records the trigger (`MaintenanceTrigger`), elapsed time, expired and capacity-deleted row counts, available DB / WAL bytes before and after maintenance (`FileSizes`, 0 when WAL is absent), whether the checkpoint was blocked, pages reclaimed, whether the threshold is still exceeded and the outcome (`MaintenanceOutcome`: complete, partially reclaimed, unreclaimed, or failed with `StorageFailure`). Startup, periodic and manual maintenance all update the latest report. A failed reclamation may still return a report; when the maintenance request cannot be submitted to the worker, returns `LogError::Worker`. |
+| `FlushOutcome` | `Written` means all records enqueued before the barrier have been committed to SQLite and there are no known drops or write failures in that range. `Degraded` means the barrier is confirmed processed or the writer thread is unavailable and the barrier range includes fallback, drops or write failures. Drop ranges count from the start of this run. `TimedOut` means the barrier was not confirmed by the deadline and in-flight writes continue. |
+| `previous_run` and `PreviousRun` | Return the most recent other run's read-only ID, start and end times, heartbeat, exit determination and `panic_observed()`, plus a nullable redacted report path. `panic_observed()` is true when a panic was recorded, even if that run later shut down normally and `exit()` is `Clean`; `ui` still warns that an application exception was recorded during the previous run based on this. Returns `None` when the available records are missing; query the failure reason from `status()`. `previous_run()` may block while reading run evidence and must only be called in the background. |
+| `ExportRange`, `DiagnosticsReport` | Scope, limit, streaming writes and cancellation rules are in [diagnostics export](#diagnostics-export). Returns the export directory, log record count, whether the record limit truncated it and the generated files. An empty scope, a conflict with an existing name or an IO failure returns `Export` without overwriting existing files; cancellation returns `ExportCancelled`. |
+| `database_path` | Borrow the configured main database path; the path itself does not mean the database is queryable. |
 
-跨 crate 数据结构保留私有字段，通过构造器或 builder 接收参数、访问器读取结果。v1 使用 `info_span!` 和 `Instrument`，宏再导出由下游编译验证。
+Cross-crate data structures keep private fields and take parameters through constructors or builders and read results through accessors. v1 uses `info_span!` and `Instrument`, and downstream compilation verifies the macro re-exports.
 
-### 需要的端口
+### Required ports
 
-无。配置目录由 `app` 传入，测试使用临时目录和可注入的时钟、写入与故障环境。
+None. The configuration directory is passed in by `app`, and tests use temporary directories and injectable clocks, writers and failure environments.
 
-### 事件与错误
+### Events and errors
 
-- `LogError`（`#[non_exhaustive]`）提供 `Directory`、`Database`、`Corrupt`、`InvalidFilter`、`InvalidRetention`、`InvalidSizeThreshold`、`InvalidEvents`、`FilterPinned`、`Export`、`ExportCancelled`、`Worker`、`AlreadyInitialized`。查询、导出、启动和维护的故障以类型区分，面向调用方的描述不携带原始路径、底层消息或内容。
-- 丢弃、降级、维护和疑似异常状态由 `app` 转给 `ui`，`ui` 根据类型本地化。与写库相关的事件不会绕回订阅器。
+- `LogError` (`#[non_exhaustive]`) provides `Directory`, `Database`, `Corrupt`, `InvalidFilter`, `InvalidRetention`, `InvalidSizeThreshold`, `InvalidEvents`, `FilterPinned`, `Export`, `ExportCancelled`, `Worker`, `AlreadyInitialized`. Query, export, startup and maintenance failures are distinguished by type, and caller-facing descriptions carry no raw paths, underlying messages or content.
+- Drop, degradation, maintenance and suspected-abnormal states are passed by `app` to `ui`, which localizes them by type. Events related to writing the database never loop back to the subscriber.
 
-### 数据格式
+### Data format
 
-- 启动失败文件为 `<directory>/openflow-startup-failure.txt` 的五行 `key=value` 文本，见[启动失败文件](#启动失败文件)。
-- SQLite 以 `application_id = 0x4f464c47` 标识本模块数据库，以 `user_version` 管理版本。标识不符或版本更新的数据库原样保留并报告不可读。旧版 `app.log` 无导入依赖。
-- 诊断包 v1 是 `<日志目录>/exports/` 下独占新建的目录，包含 `logs.jsonl`、`runs.json`、`system.json` 及与筛选范围匹配的脱敏 `crash-*.txt`。`runs.json` 的 `gpu_backend` 只会是 `metal`、`vulkan`、`dx12` 或空。每种结构按白名单生成，只读取本模块创建的非符号链接文件。报告失败时只清理由本次导出创建的未完成文件。
+- The startup failure file is a five-line `key=value` text at `<directory>/openflow-startup-failure.txt`, see [startup failure file](#startup-failure-file).
+- SQLite identifies this module's database with `application_id = 0x4f464c47` and manages the version with `user_version`. A database with a mismatched identifier or a newer version is kept as it is and reported unreadable. The old `app.log` has no import dependency.
+- Diagnostics bundle v1 is a directory created exclusively under `<log directory>/exports/`, containing `logs.jsonl`, `runs.json`, `system.json` and redacted `crash-*.txt` files matching the filter scope. `gpu_backend` in `runs.json` is only `metal`, `vulkan`, `dx12` or empty. Each structure is generated from an allowlist and reads only non-symlink files created by this module. On failure, only unfinished files created by this export are cleaned up.
 
-### 并发与线程
+### Concurrency and threading
 
-- `LogHandle` 可跨线程共享。写连接由写线程持有，读查询和导出使用短读事务并在后台执行。查询、导出、`next_timeout`、维护、flush 与持有 guard 的正常关闭都不在 GPUI 前台线程等待。
-- 日志方法与实时流无等待数据库的依赖。维护按有界批次推进，首阶段无公开进度流。诊断导出限定为用户选定的时间或运行范围，有记录上限，每批之间检查取消回调。
+- `LogHandle` is shareable across threads. The write connection is owned by the writer thread; read queries and exports use short read transactions and run in the background. Queries, exports, `next_timeout`, maintenance, flush and normal shutdown while holding the guard never wait on the GPUI foreground thread.
+- Logging methods and live streams have no dependency on waiting for the database. Maintenance proceeds in bounded batches, and the first phase has no public progress stream. Diagnostics export is limited to the time or run scope the user selected, has a record limit, and checks the cancellation callback between batches.
 
-### 稳定性
+### Stability
 
-保持稳定的错误与结果含义；新增状态用可扩展类型承载。工作区实现按本文契约和盘上格式交付。
+Keep the meaning of errors and results stable; new states are carried by extensible types. The workspace implementation is delivered per this contract and the on-disk formats.
 
-## 对其他模块的要求
+## Requirements for other modules
 
-- 除 `types`、`logging` 自身与 `library/` 外使用再导出的日志宏。`library/` 可直接使用同一依赖来源的 `tracing`。
-- 使用 `task_id`、`session_id` 关联执行链；`project_id` 使用不含本地路径的标识。密钥由 `Secret` 保存，任何级别都排除原始密钥和用户内容。
-- 每个 crate 发布 `pub const LOG_EVENTS: LogEvents`，登记自己的全部事件名和额外数值字段，并在测试中对每个事件名与字段名断言语法合法。消息写作事件名本身（`info!(task_id = %id, "providers.task_started")`）。字段值用直接值或白名单文本字段的格式化值（如 `task_id = %id`）；`logging` 先做有界格式化再按固定形状校验。未登记的消息、非白名单字段的 `Debug`、自由格式消息和超长格式化值被丢弃。需要新的文本字段值时不要放宽白名单，改用事件名区分情形（`connectors.a2a_card_fetched`）。
-- agent 的运行标识 `RunId` 以 `agent_run_id = %id` 记录。`run_id` 保留给本模块的进程运行，不得由调用方写入。
-- 记录 `AppError` 时使用 `error.code`、`error.id`、`error.causes`：`error.code` 为 `<crate>.<name>` 形式，`error.id` 为 UUID，`error.causes` 为逗号分隔的至多 8 个错误码。点号字段名在 `tracing` 宏中写作 `"error.code" = value`，字段列表可用 `{ ... }` 包裹。不要记录 `external_message`，也不要把 `source` 的文本放入这些字段。
-- `app` 在 GPUI 前初始化日志并持有 `LogGuard`。发起诊断导出与正常关闭时读取结果，`ui` 区分降级、超时、已观察到 panic 与疑似异常。
-- `app` 在 `init` 之前把全部 crate 的 `LOG_EVENTS` 经 `LogConfig::with_events` 注入，把持久化的过滤规则与保留天数经 `with_filter`、`with_retention_days` 传入，设置键由 `app` 定义（[app 数据格式](app.md#数据格式)）。
-- `init` 返回错误时，`app` 调用 `record_startup_failure`（目录为 `app` 的 `startup_directory`）并继续启动，应用状态记 `app.logging_unavailable`，`ui` 显示提示并提供打开该目录的入口。窗口出现之前的失败只能依靠启动失败文件。
-- `set_filter` 返回 `FilterPinned` 时 `app` 不改写持久化的过滤设置，`ui` 按 `filter_source()` 禁用过滤设置并说明来自环境变量。
-- 图形后端确定后 `app` 调用 `set_gpu_backend` 一次。
-- 诊断导出在后台执行，`app` 提供取消回调，成功后把 `DiagnosticsReport::directory()` 交给 `ui` 显示在文件管理器中。
+- Use the re-exported logging macros, except in `types`, `logging` itself and `library/`. `library/` may use `tracing` from the same dependency source directly.
+- Use `task_id` and `session_id` to correlate execution chains; `project_id` uses an identifier that contains no local paths. Secrets are held by `Secret`, and raw secrets and user content are excluded at every level.
+- Every crate publishes `pub const LOG_EVENTS: LogEvents`, registers all of its event names and extra numeric fields, and asserts in tests that every event name and field name has valid syntax. The message is the event name itself (`info!(task_id = %id, "providers.task_started")`). Field values use direct values or formatted values of allowlisted text fields (such as `task_id = %id`); `logging` formats with bounds first and then validates against the fixed shape. Unregistered messages, `Debug` of non-allowlisted fields, free-form messages and overlong formatted values are dropped. When a new text field value is needed, do not widen the allowlist; distinguish the case with an event name instead (`connectors.a2a_card_fetched`).
+- The agent's run identity `RunId` is logged as `agent_run_id = %id`. `run_id` is reserved for this module's process run and must not be written by callers.
+- When logging `AppError`, use `error.code`, `error.id` and `error.causes`: `error.code` is `<crate>.<name>`, `error.id` is a UUID, and `error.causes` is a comma-separated list of at most 8 error codes. Dotted field names are written as `"error.code" = value` in `tracing` macros, and the field list may be wrapped in `{ ... }`. Do not log `external_message`, and do not put the text of `source` into these fields.
+- `app` initializes logging before GPUI and holds the `LogGuard`. It reads results when initiating diagnostics export and during normal shutdown; `ui` distinguishes degraded, timed out, panic observed and suspected abnormal.
+- Before `init`, `app` injects every crate's `LOG_EVENTS` through `LogConfig::with_events`, and passes the persisted filter rules and retention days through `with_filter` and `with_retention_days`; the settings keys are defined by `app` ([app data formats](app.md#数据格式)).
+- When `init` returns an error, `app` calls `record_startup_failure` (with `app`'s `startup_directory` as the directory) and continues starting, records the application state `app.logging_unavailable`, and `ui` shows a hint and an entry point to open that directory. Failures before the window appears can only rely on the startup failure file.
+- When `set_filter` returns `FilterPinned`, `app` does not rewrite the persisted filter setting, and `ui` disables the filter setting per `filter_source()` and explains that it comes from the environment variable.
+- After the graphics backend is determined, `app` calls `set_gpu_backend` once.
+- Diagnostics export runs in the background, `app` supplies the cancellation callback, and on success hands `DiagnosticsReport::directory()` to `ui` to show in the file manager.
 
-## 验收与测试
+## Acceptance and testing
 
-验收条件如下。测试在临时目录或子进程运行，使用人工构造的日志和密钥标记。
+Acceptance conditions follow. Tests run in temporary directories or child processes and use handcrafted logs and secret markers.
 
-| 覆盖项 | 执行与通过条件 |
+| Coverage item | Execution and passing conditions |
 |---|---|
-| 隐私 | 将合成密钥、项目路径和正文注入事件、span、第三方消息与 panic payload。在 SQLite、WAL、订阅、stderr、回退和导出里逐一查找，预期标记全部缺失。提供保留的状态和 ID 样本同时检查有用字段仍可查。 |
-| 过期与容量 | 用时钟驱动 7 天保留和小时维护，制造仅 WAL 使合计越线的样本，验证维护结果反映实际行数与前后字节。长读事务阻碍 checkpoint 时报告部分回收或仍超阈值，释放读事务后再验证可回收字节，不因重复触发盲目删除。 |
-| 丢弃与 flush | 暂停 writer、灌满两路队列并制造普通事件洪泛，核对高优先级容量保留、两级计数、恢复汇总与提交顺序。屏障覆盖在途事务和两条队列，合成提交、回退失败、放弃写入与超时，分别观察三个结果。 |
-| 恢复与并发 | 在同机两进程并发查询、写入和维护，单独模拟 SQLite 锁、无权限、磁盘写失败、明确损坏与未来版本，确认原库及 WAL 按各分支保留。验证查询分页与多订阅者独立计数。 |
-| panic 与心跳 | 独立测试二进制安装真实 hook，在持有日志相关锁时触发 panic，用父进程期限检出死锁，检查 payload 无输出。可存证时验证 panic 标记与脱敏报告。模拟正常退出、强行终止、休眠 / 暂停与心跳续期，区分确定证据、疑似和未知。 |
-| 事件词表 | 登记的事件名与数值字段原样入库，未登记的消息变为 `log event`；crate 段与目标模块不符的事件名被替换；非法词表使 `init` 返回 `InvalidEvents`；`agent_run_id` 只接受 UUID；调用方写入的 `run_id` 被丢弃；`logging.delivery_losses` 的字段可查询。 |
-| 过滤规则 | `OPENFLOW_LOG` 合法时高于 `with_filter`，且 `set_filter` 返回 `FilterPinned`；`OPENFLOW_LOG` 非法时 `init` 成功并报告 `EnvironmentRejected`；未设置时 `set_filter` 生效并保留旧值于非法输入。 |
-| 诊断导出 | 导出目录只出现在 `<日志目录>/exports/` 下且权限为 0700；空范围、同名目录失败且不覆盖；`max_records` 截断保留最新记录并置 `truncated()`；取消回调在批间生效并清理本次文件、保留被替换的项；`to` 上界与 `run` 取交集。 |
-| 启动失败文件 | 对不可用日志目录、非法保留天数调用 `init` 失败后，`record_startup_failure` 写出五行固定内容且不含路径；符号链接与多链接目标被拒绝；重复写入只保留最近一次。 |
-| 初始化与平台 | 用独立进程覆盖全局订阅器、桥接注册冲突、动态过滤和非法设置。macOS、Windows、Linux 分别测试日志目录权限、文件被占用、WAL、回退文件失效时的 stderr 提示和退出期限。 |
-| 性能 | Openflow 同机基线见 [迁移计划](../MIGRATION_PLAN.md#12-指标先测基线再定目标)。分别测试日志关闭、正常高频、队列饱和和写线程阻塞时的生产调用延迟、队列峰值与 GPUI 输入延迟；在 7 天留存数据上测关键词 `LIKE` 查询延迟；用接近 500 MB 容量阈值的日志库测诊断导出的耗时和峰值内存，据此确认记录上限默认值。macOS 15.8.3 / Intel Core i5-8259U / rustc 1.100.1 / debug 实测：关闭档 p99 0.092 µs；正常档 p99 32.4 µs、最大 18.9 ms；饱和档 p99 8.6 µs、最大 11.8 ms、丢弃 1,581,386 条；写线程阻塞档 p99 9.8 µs、flush 返回 `Degraded`。7 天 200 万行库：关键词 p95 437 ms、`project_id` 22 ms、`task_id` 180 ms。诊断导出（release）：`logs(run_id, id)` 索引前，1,075,000 行 / 483,095,904 字节库默认 100,000 条 67.19 s、上限 1,000,000 条 1,438.19 s；加索引后同一库分别 1.74 s、12.47 s，峰值 RSS 6.62–6.67 MiB，取消响应 0.31 s，导出前后原库字节不变；重建的 959,500 行 / 482,776,656 字节库上限导出全部 959,500 条 15.15 s。默认与最大上限保持 100,000 / 1,000,000。GPUI 输入延迟仍由 `app`/`ui` 联调测量。 |
+| Privacy | Inject synthetic secrets, project paths and content into events, spans, third-party messages and panic payloads. Search for them one by one in SQLite, WAL, subscriptions, stderr, fallback and exports, expecting every marker to be absent. Also check that useful fields remain queryable using retained state and ID samples. |
+| Expiry and capacity | Drive 7-day retention and hourly maintenance with a clock, create samples where only the WAL pushes the total over the line, and verify the maintenance report reflects actual row counts and before/after byte sizes. When a long read transaction blocks the checkpoint, report partial reclamation or still over threshold, then verify reclaimable bytes after the read transaction is released, without blindly deleting on repeated triggers. |
+| Drops and flush | Pause the writer, fill both queues and create an ordinary event flood, and check high-priority capacity retention, two-level counting, the recovery summary and commit order. The barrier covers in-flight transactions and both queues; synthesize commit, fallback failure, abandoned writes and timeouts and observe the three outcomes respectively. |
+| Recovery and concurrency | Two processes on the same machine query, write and maintain concurrently; separately simulate SQLite locks, no permission, disk write failures, explicit corruption and a future version, confirming the original database and WAL are kept per each branch. Verify query paging and independent counting per subscriber. |
+| Panic and heartbeat | A standalone test binary installs the real hook, triggers a panic while holding logging-related locks, uses a parent-process deadline to detect deadlocks, and checks that the payload produces no output. When evidence can be saved, verify the panic marker and the redacted report. Simulate normal exit, forced termination, sleep / suspension and heartbeat renewal, distinguishing confirmed evidence, suspected and unknown. |
+| Event vocabulary | Registered event names and numeric fields are stored as-is, unregistered messages become `log event`; event names whose crate segment does not match the target module are replaced; an invalid vocabulary makes `init` return `InvalidEvents`; `agent_run_id` accepts only UUIDs; caller-written `run_id` is dropped; `logging.delivery_losses` fields are queryable. |
+| Filter rules | A valid `OPENFLOW_LOG` outranks `with_filter` and `set_filter` returns `FilterPinned`; an invalid `OPENFLOW_LOG` lets `init` succeed and reports `EnvironmentRejected`; when unset, `set_filter` takes effect and keeps the old value on invalid input. |
+| Diagnostics export | The export directory appears only under `<log directory>/exports/` with permissions 0700; an empty scope or a same-name directory fails without overwriting; `max_records` truncation keeps the newest records and sets `truncated()`; the cancellation callback takes effect between batches, cleans up this export's files and preserves replaced items; the `to` upper bound intersects with `run`. |
+| Startup failure file | After `init` fails on an unusable log directory or an invalid retention value, `record_startup_failure` writes five fixed lines that contain no paths; symlinks and multi-link targets are rejected; repeated writes keep only the most recent. |
+| Initialization and platform | Use separate processes to cover the global subscriber, bridge registration conflicts, dynamic filtering and invalid settings. Test log directory permissions, files in use, WAL, the stderr hint when the fallback file fails and the exit deadline on macOS, Windows and Linux respectively. |
+| Performance | Openflow same-machine baselines are in the [migration plan](../MIGRATION_PLAN.md#12-指标先测基线再定目标). Measure production call latency, queue peaks and GPUI input latency separately with logging off, under normal high frequency, with queues saturated and with the writer thread blocked; measure keyword `LIKE` query latency on 7 days of retained data; measure diagnostics export duration and peak memory against a log database close to the 500 MB capacity threshold, and confirm the default record limit from that. macOS 15.8.3 / Intel Core i5-8259U / rustc 1.100.1 / debug measurements: logging off p99 0.092 µs; normal p99 32.4 µs, max 18.9 ms; saturated p99 8.6 µs, max 11.8 ms, 1,581,386 records dropped; writer blocked p99 9.8 µs, flush returns `Degraded`. 7-day 2-million-row database: keyword p95 437 ms, `project_id` 22 ms, `task_id` 180 ms. Diagnostics export (release): before the `logs(run_id, id)` index, a 1,075,000-row / 483,095,904-byte database takes 67.19 s for the default 100,000 records and 1,438.19 s for the 1,000,000 limit; after adding the index the same database takes 1.74 s and 12.47 s respectively, peak RSS 6.62–6.67 MiB, cancellation response 0.31 s, and the original database size is unchanged before and after export; a rebuilt 959,500-row / 482,776,656-byte database exports all 959,500 records at the limit in 15.15 s. The default and maximum limits stay at 100,000 / 1,000,000. GPUI input latency is still measured jointly by `app`/`ui`. |
 
-## 待定问题
+## Open questions
 
-- **日志目录与权限（项目所有者决策）**：建议 macOS `~/Library/Logs/Openflow/`、Windows `%LOCALAPPDATA%\Openflow\logs`、Linux `$XDG_STATE_HOME/openflow/logs`。选定后验证仅授权用户可读的目录和文件权限。
-- **项目标识**：如需从路径派生稳定 ID，由 `app` 评估本机盐与匿名导出行为。
+- **Log directory and permissions (project owner decision)**: recommended are macOS `~/Library/Logs/Openflow/`, Windows `%LOCALAPPDATA%\Openflow\logs`, Linux `$XDG_STATE_HOME/openflow/logs`. Once chosen, verify directory and file permissions readable only by the authorized user.
+- **Project identity**: if a stable ID must be derived from a path, `app` evaluates the on-machine salt and anonymous export behavior.

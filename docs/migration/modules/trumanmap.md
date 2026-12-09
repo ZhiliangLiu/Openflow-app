@@ -1,96 +1,96 @@
 # `trumanmap`
 
-> 优先级：P4（轨道 E，独立立项）　负责 agent：未分配　类型：业务 crate　位置：`crates/trumanmap/`
+> Priority: P4 (track E, separate project)　Owner agent: unassigned　Type: business crate　Location: `crates/trumanmap/`
 
-## 职责
+## Responsibilities
 
-"白模预演 TrumanMap"：在三维白模场景里搭景、安排人物走位与对白、自动分镜运镜，并导出预演小样、镜头表和分镜图。基于 Bevy，按轨道 E 验证和交付。开发原型独立构建和运行。正式功能由 Openflow 主应用启动并监督，主线切换时是否允许暂缺见待定问题。
+"白模预演 (White-Model Previz) TrumanMap": build sets in a 3D white-model scene, arrange character blocking and dialogue, automatically storyboard camera moves, and export previz previews, shot lists and storyboard images. Built on Bevy, validated and delivered under track E. The development prototype builds and runs independently. The production feature is started and supervised by the Openflow main application; whether it may be missing at the mainline switch is covered in open questions.
 
-- **场景模型**：场景文件（地形、建筑、家具、人物、灯光、路径、对白、时间轴、镜头）的数据结构与读写。
-- **世界模拟**：人物走位与动作、对白时序、群体避让、世界光照（日戏、黄昏、夜戏、阴天、雨夜）。
-- **导演**：自动分镜（机位、景别、焦段、运镜）与按对白分镜。
-- **AI 布景**：调用 Agent 与模型搭建场景，建模工具；每次最多 4 张参考图。
-- **素材库**：程序化白模素材（建筑、家具、人物）、动画库。
-- **导出**：预演小样（MP4，720p 或 1080p）、镜头表（带截图的网页，可另存 PDF）、分镜图到画布。
-- **编辑器**：对象拖动与框选、旋转、复制、撤销与重做、相机漫游（滚轮朝鼠标推进、右键环视、WASD）。
+- **Scene model**: data structures and read/write for scene files (terrain, buildings, furniture, characters, lighting, paths, dialogue, timeline, shots).
+- **World simulation**: character blocking and animation, dialogue timing, crowd avoidance, world lighting (day, dusk, night, overcast, rainy night).
+- **Director**: automatic storyboarding (camera position, shot size, focal length, camera move) and storyboarding by dialogue.
+- **AI set dressing**: call agents and models to build scenes, modeling tools; at most 4 reference images each time.
+- **Asset library**: procedural white-model assets (buildings, furniture, characters), animation library.
+- **Export**: previz previews (MP4, 720p or 1080p), shot list (a web page with screenshots, saveable as PDF), storyboard images to the canvas.
+- **Editor**: object drag and marquee selection, rotate, duplicate, undo and redo, camera roam (scroll to dolly toward the mouse, right-drag to look around, WASD).
 
-## master 参考
+## master reference
 
-路径相对仓库根目录，用 `git show master:<路径>` 查看。`packages/nodes/trumanMap/` 约 2.3 MB 源码，是体量最大的单个模块，读源码时按下表的入口进入。
+Paths are relative to the repository root; view them with `git show master:<path>`. `packages/nodes/trumanMap/` is about 2.3 MB of source and the largest single module; enter the source through the entry points in the table below.
 
-| 路径 | 内容 | 保留 | 丢弃 |
+| Path | Content | Keep | Discard |
 |---|---|---|---|
-| `packages/nodes/trumanMap/src/index.vue` | `sceneFilePath`、`writeSceneText`、`flushSceneWrite`、`loadScene` | 先保存场景再更新画布引用，旧路径、复制快照、恢复字段、500 ms 防抖与写入排序 | Vue 和宿主 HTTP 错误形状 |
-| `packages/nodes/trumanMap/readme.md` | 功能与操作说明、许可证（Holodeck 派生部分 MIT，其 examples 数据 CC0；Quaternius Universal Animation Library CC0；fzstd MIT）；场景保存在工作区 `assets/<节点ID>/scene.json`，生成的模型也在该目录 | **许可证与归属声明必须随包保留**；场景与模型的保存位置与格式；操作手感 | 联网下载建模引擎与 Node.js 22.2 依赖 |
-| `packages/nodes/trumanMap/src/sceneStudio.vue`、`sceneViewport.ts`、`worldLife.ts`、`stageDirector.ts`、`holodeckAgent.ts`、`setTemplates.ts`、`performanceTimeline.vue` | 编辑器主体、视口、世界生命（人物与群体）、导演、AI 布景代理、影视景模板、表演时间轴 | 场景模型字段、导演规则（景别、焦段、运镜）、模板数据、表演时间轴语义 | Vue 与 three.js 渲染代码 |
-| `.../src/ai*.ts`（`aiScene.ts`、`aiTerrain.ts`、`aiPlacement.ts`、`aiModelParts.ts`）、`agentConversation*`、`agentHost.ts`、`agentSessions.ts` | AI 布景：场景生成、地形、摆放、模型部件；节点内置的 Agent 对话界面与会话 | AI 的工具集合与参数（地形、摆放、建模）；会话沿用 `agent` 的会话格式 | 节点内自带的对话 UI（改用 `ui` 的 Agent 对话组件） |
-| `.../src/architecture*.ts`、`asset*.ts` | 建筑目录（民用、花园、工业、结构）、素材目录、元数据、预览 | 程序化素材定义（原创程序化几何）、素材元数据与语言文件 | 无 |
-| `.../animationDataCompaction.ts`、`nodeCompression.ts`、`extractI18n.ts` | 动画数据压缩、节点压缩（fzstd）、文案抽取 | 压缩后的动画数据的格式（旧场景引用） | 抽取脚本 |
-| `packages/tools/trumanMap/` | Agent 工具：建模工具、场景操作工具 | 工具名称与参数 | 工具作为 TS 插件的形态 |
-| `apps/web/src/pages/home/pages/trumanMap/index.vue`、`sceneProject.vue` | `createScene`、`renameScene`、`generate`、`projectPath` | 普通画布格式的 `白模预演.json`，保留 ID、旧场景节点与目录登记；描述作为编辑器 AI 的首条消息 | Vue 和插件 HTTP 入口 |
-| `packages/nodes/trumanMap/src/sceneDocument.ts`、`sceneValidation.ts` | `createSceneDocument`、`parseSceneDocument` | 旧场景类型、校验、默认值及兼容样本 | 浏览器运行时 |
-| `packages/nodes/trumanMap/src/exportBundle.ts`、`exportRender.ts`、`cameraDocument.ts` | `exportItemKeys`、`captureOverview`、`renderProgramVideos`、`previsFps`、`getFilmSize` | 导出项、分镜顺序、成片画幅与 24 fps 预演 | 浏览器 Canvas 与编码器 |
-| `patches/` | 与 TrumanMap 无关 | — | — |
+| `packages/nodes/trumanMap/src/index.vue` | `sceneFilePath`, `writeSceneText`, `flushSceneWrite`, `loadScene` | save the scene before updating the canvas reference, old path, copy snapshot, recovery fields, 500 ms debounce and write ordering | Vue and host HTTP error shapes |
+| `packages/nodes/trumanMap/readme.md` | Feature and usage notes, licenses (the Holodeck-derived part is MIT, its examples data CC0; Quaternius Universal Animation Library CC0; fzstd MIT); scenes are saved in the workspace at `assets/<node ID>/scene.json` and generated models live in the same directory | **license and attribution notices must be kept with the package**; where and in what format scenes and models are saved; interaction feel | downloading the modeling engine and Node.js 22.2 dependencies over the network |
+| `packages/nodes/trumanMap/src/sceneStudio.vue`, `sceneViewport.ts`, `worldLife.ts`, `stageDirector.ts`, `holodeckAgent.ts`, `setTemplates.ts`, `performanceTimeline.vue` | Main editor body, viewport, world life (characters and crowds), director, AI set-dressing agent, film set templates, performance timeline | scene model fields, director rules (shot size, focal length, camera move), template data, performance timeline semantics | Vue and three.js rendering code |
+| `.../src/ai*.ts` (`aiScene.ts`, `aiTerrain.ts`, `aiPlacement.ts`, `aiModelParts.ts`), `agentConversation*`, `agentHost.ts`, `agentSessions.ts` | AI set dressing: scene generation, terrain, placement, model parts; the agent chat interface and sessions built into the node | the AI tool set and parameters (terrain, placement, modeling); sessions use `agent`'s session format | the chat UI bundled in the node (use the `ui` agent chat component instead) |
+| `.../src/architecture*.ts`, `asset*.ts` | Architecture catalog (civilian, garden, industrial, structural), asset catalog, metadata, previews | procedural asset definitions (original procedural geometry), asset metadata and language files | none |
+| `.../animationDataCompaction.ts`, `nodeCompression.ts`, `extractI18n.ts` | Animation data compression, node compression (fzstd), copy extraction | the format of compressed animation data (referenced by old scenes) | extraction scripts |
+| `packages/tools/trumanMap/` | Agent tools: modeling tools, scene operation tools | tool names and parameters | the form of tools as TS plugins |
+| `apps/web/src/pages/home/pages/trumanMap/index.vue`, `sceneProject.vue` | `createScene`, `renameScene`, `generate`, `projectPath` | the ordinary canvas format `白模预演.json` (White-Model Previz), keeping IDs, old scene nodes and directory registration; the description becomes the editor AI's first message | Vue and the plugin HTTP entry point |
+| `packages/nodes/trumanMap/src/sceneDocument.ts`, `sceneValidation.ts` | `createSceneDocument`, `parseSceneDocument` | old scene types, validation, defaults and compatibility samples | the browser runtime |
+| `packages/nodes/trumanMap/src/exportBundle.ts`, `exportRender.ts`, `cameraDocument.ts` | `exportItemKeys`, `captureOverview`, `renderProgramVideos`, `previsFps`, `getFilmSize` | export items, storyboard order, output frame size and 24 fps previz | the browser Canvas and encoder |
+| `patches/` | Unrelated to TrumanMap | — | — |
 
-## 边界（不做什么）
+## Boundaries (what this module does not do)
 
-- **桌面集成**：`ui` 负责 Openflow 界面入口与宿主窗口，`app` 协调编辑器会话与业务操作。`trumanmap` 提供场景、编辑操作和 Bevy 渲染。
-- **不直接调用模型**：AI 布景通过端口调用 `agent`（由 `app` 适配）；导出视频通过端口调用 `media`；落盘通过 `workspace`。
-- **不做主画布节点逻辑**：节点在画布上的缩略与封面由 `ui` 与 `canvas` 处理；本模块只提供场景与渲染。
-- 不依赖其他业务 crate（规则 1）；Bevy 渲染由本 crate 自带，不依赖 GPUI。
+- **Desktop integration**: `ui` owns the Openflow interface entry point and host window, and `app` coordinates editor sessions and business operations. `trumanmap` provides scenes, editing operations and Bevy rendering.
+- **Does not call models directly**: AI set dressing calls `agent` through a port (adapted by `app`); video export calls `media` through a port; disk writes go through `workspace`.
+- **Does not do main-canvas node logic**: thumbnails and covers of nodes on the canvas are handled by `ui` and `canvas`; this module provides only scenes and rendering.
+- Does not depend on other business crates (rule 1); Bevy rendering ships inside this crate and does not depend on GPUI.
 
-## 允许的依赖
+## Allowed dependencies
 
-内部：`types`、`logging`。第三方：
+Internal: `types`, `logging`. Third-party:
 
-| 用途 | 选型 | 说明 |
+| Purpose | Choice | Notes |
 |---|---|---|
-| 引擎 | `bevy`（锁定版本） | ECS、渲染、glTF 加载、动画；与 `MIGRATION_PLAN.md` §3 一致 |
-| 路径与导航 | `rerecast` + `polyanya` / `vleue_navigator`；群体避让 `dodgy_2d` | 开源核查表已列；需验证 Bevy 版本匹配 |
-| 序列化 | `serde`、`serde_json`、`zstd`（压缩） | 场景文件 |
-| 数学 | `glam`（Bevy 自带） | |
-| 伴随程序监督 | `tokio`（`process`、`io-util`、`sync`、`time`）、`futures-core`、`uuid`（v4） | 有界管道、异步进程监督与会话标识，复用锁版本 |
-| 视频 | 通过端口，不直接依赖 | |
+| Engine | `bevy` (pinned version) | ECS, rendering, glTF loading, animation; consistent with `MIGRATION_PLAN.md` §3 |
+| Pathfinding and navigation | `rerecast` + `polyanya` / `vleue_navigator`; crowd avoidance `dodgy_2d` | already on the open-source review checklist; must verify Bevy version compatibility |
+| Serialization | `serde`, `serde_json`, `zstd` (compression) | scene files |
+| Math | `glam` (bundled with Bevy) | |
+| Companion process supervision | `tokio` (`process`, `io-util`, `sync`, `time`), `futures-core`, `uuid` (v4) | bounded pipes, asynchronous process supervision and session identity, reusing locked versions |
+| Video | through a port, no direct dependency | |
 
-## 设计
+## Design
 
-### 进程与窗口
+### Process and window
 
-基线采用随 Openflow 安装的 `trumanmap-studio` 伴随程序，由主应用按安装目录内的固定路径启动并监督。伴随程序拥有单独的 Bevy 原生窗口，始终在其进程主线程运行 Bevy 事件循环，GPUI 进程保持自己的主循环。每次最多一个活动编辑器。对同一场景再次打开时激活现有窗口；打开不同场景先完成原会话保存或确认放弃。伴随程序只从主应用请求业务操作；权威状态、项目租约、用户文件、模型密钥、生成和编码服务均在主应用。此装配属于桌面应用的受监督工具，不监听网络，不独立发行。独立窗口方案的所有者决策和三平台 T1 验证是交付前置。[Bevy 窗口事件循环](https://docs.rs/bevy/latest/bevy/winit/struct.WinitPlugin.html)
+The baseline is a `trumanmap-studio` companion process installed with Openflow, started and supervised by the main application from a fixed path inside the install directory. The companion process owns a separate native Bevy window and always runs the Bevy event loop on its process main thread while the GPUI process keeps its own main loop. At most one active editor at a time. Opening the same scene again activates the existing window; opening a different scene first completes the original session's save or confirms discarding it. The companion process only requests business operations from the main application; authoritative state, project leases, user files, model keys, generation and encoding services all live in the main application. This assembly is a supervised tool of the desktop application: it does not listen on the network and is not released independently. The owner decision on the separate-window approach and the three-platform T1 verification are prerequisites for delivery. [Bevy window event loop](https://docs.rs/bevy/latest/bevy/winit/struct.WinitPlugin.html)
 
-`Studio::run` 从交给它的固定、已验证安装路径启动进程，工作目录不指向项目，清除继承环境并仅传递 Bevy/winit 启动必需的平台窗口、桌面和本地化变量；日志不经过协议流。父进程保留子进程句柄和两根私有继承管道（子 stdin/stdout）；stderr 独立、有界采集，日志仅记录归类后的事件及错误码。父端以继承 stdin 发送首条 `Open` 头（主协议版本与会话随机 nonce），子进程回传带相同字段的 `Hello`。父端核对后发送场景正文，10 秒内收到 `Ready` 后才向 UI 返回打开成功。版本、超时、畸形帧或早退出均结束会话并等待回收子进程，返回 `trumanmap.studio_unavailable` 或 `trumanmap.invalid_protocol`。正常关闭先请求 Bevy 窗口结束并取得保存或放弃决策；保存失败不关闭。主应用强制退出时，等待保存收尾至多 5 秒，随后终止并回收子进程；不得把未确认写入标为已保存。子端读到父端管道关闭后退出。
+`Studio::run` starts the process from the fixed, verified install path handed to it; the working directory does not point at the project, the inherited environment is cleared and only the platform window, desktop and localization variables required to start Bevy/winit are passed; logs do not travel over the protocol stream. The parent keeps the child process handle and two private inherited pipes (child stdin/stdout); stderr is collected separately and with bounds, and logs record only categorized events and error codes. The parent sends the first `Open` header over the inherited stdin (main protocol version and a random session nonce), and the child returns `Hello` with the same fields. After verifying, the parent sends the scene body and returns open success to the UI only after receiving `Ready` within 10 seconds. A version mismatch, timeout, malformed frame or early exit ends the session, waits for the child to be reaped, and returns `trumanmap.studio_unavailable` or `trumanmap.invalid_protocol`. A normal close first requests the Bevy window to end and obtains a save-or-discard decision; a failed save does not close. When the main application is forced to exit, it waits at most 5 seconds for saving to finish, then terminates and reaps the child process; unconfirmed writes must never be marked as saved. The child exits after reading that the parent pipe is closed.
 
-#### 私有管道协议
+#### Private pipe protocol
 
-每条消息是小端 `u32` 长度、单字节记录类型、载荷。长度包含类型字节，拒绝长度为零、未知类型、无效状态转移与超限数据，分配前核对长度。类型 1 为 UTF-8 JSON 头，最大 64 KiB，字段为 `version`、`session`、`messageId`、`replyTo`（回复时）、`operation`、`body`；类型 2 为二进制块，载荷含小端 `u64` 传输 ID、`u64` 字节偏移及至多 1 MiB 的内容。开始传输时声明用途、传输 ID 与总长度；接收端按顺序校验偏移与总长，使用单块确认施加背压。场景正文最多 32 MiB，单素材最多 100 MiB；不在 JSON 中内联二进制。视频帧逐帧消费，不一次积存；等待队列每方向最多 8 条控制请求及 1 个未确认数据块。生命周期和取消信号不被较大数据块阻塞。
+Each message is a little-endian `u32` length, a single-byte record type and a payload. The length includes the type byte; zero length, unknown types, invalid state transitions and oversized data are rejected, and the length is checked before allocating. Type 1 is a UTF-8 JSON header of at most 64 KiB with fields `version`, `session`, `messageId`, `replyTo` (on replies), `operation` and `body`; type 2 is a binary chunk whose payload holds a little-endian `u64` transfer ID, a `u64` byte offset and at most 1 MiB of content. Starting a transfer declares its purpose, transfer ID and total length; the receiver validates offsets and total length in order and applies backpressure with per-chunk acknowledgements. Scene bodies are at most 32 MiB and a single asset at most 100 MiB; binary data is never inlined in JSON. Video frames are consumed frame by frame and never accumulated at once; the wait queue holds at most 8 control requests and 1 unacknowledged data chunk per direction. Lifecycle and cancellation signals are not blocked by larger data chunks.
 
-父到子的命令为 `Open`、`Focus`、`Save`、`Export`、`Close`、`Cancel`、`Asset`、`AssistantEvent`，子到父为 `Hello`、`Ready`、`Modified`、`SaveDocument`、`GetAsset`、`AssistantRequest`、`ExportFrame`、`ExportArtifact`、`ExportProgress`、`Closed` 与 `Error`。父子都用 `replyTo` 关联应答和错误，拒绝重复终态或跨会话记录；限流采用有界队列与编号应答，无连接重试或自动重放。并发序号与会话号在运行期有效，关闭后清除。
+Parent-to-child commands are `Open`, `Focus`, `Save`, `Export`, `Close`, `Cancel`, `Asset` and `AssistantEvent`; child-to-parent messages are `Hello`, `Ready`, `Modified`, `SaveDocument`, `GetAsset`, `AssistantRequest`, `ExportFrame`, `ExportArtifact`, `ExportProgress`, `Closed` and `Error`. Both sides correlate replies and errors with `replyTo`, and reject duplicate terminal states or records from other sessions; flow control uses bounded queues and numbered replies, with no connection retries or automatic replay. Concurrency sequence numbers and session numbers are valid for the lifetime of the run and are cleared after close.
 
-父端只接受本会话已登记的素材标识，通过 `SceneStorage` 校验工作区根、场景归属、相对路径和修订。子进程收发素材字节和逻辑 ID，无主应用选择的目录或任意读写路径。glTF 只从本会话提供的虚拟素材资源读取，拒绝未登记的外部 URI。进程隔离用于事件循环与故障边界；对文件权限的可验证约束是宿主端口与协议拒绝越权。
+The parent accepts only asset IDs registered for this session, verified by `SceneStorage` against the workspace root, scene ownership, relative path and revision. The child sends and receives asset bytes and logical IDs, with no directories chosen by the main application and no arbitrary read/write paths. glTF is read only from the virtual asset resources provided for this session, and unregistered external URIs are rejected. Process isolation serves the event loop and the failure boundary; the verifiable constraint on file permissions is the host port and protocol rejecting overreach.
 
-### 场景文件
+### Scene files
 
-沿用 `assets/<节点ID>/scene.json`，保留旧的 `trumanMapPath`、复制快照 `trumanMapSnapshot`、`trumanMapRecovery` 及未知字段。路径读写经 `workspace` 校验，无法打开的旧引用仍留在节点数据里并报告错误。无编辑的场景保留原字节，编辑后保留未知字段。撤销用独立的场景命令栈。
+Keep `assets/<node ID>/scene.json` and preserve the old `trumanMapPath`, the copy snapshot `trumanMapSnapshot`, `trumanMapRecovery` and unknown fields. Path reads and writes are validated through `workspace`; an old reference that cannot be opened stays in the node data and reports an error. Scenes without edits keep their original bytes, and edited scenes keep unknown fields. Undo uses an independent scene command stack.
 
-防抖 500 ms，并为每个场景串行提交，捕获原工作区和节点身份。通过 `SceneStorage` 先写已验证的素材，再原子提交场景。只有场景写入成功后，`app` 才提交更新画布引用和清除对应复制快照的画布命令。场景失败时保留原引用和未保存编辑，画布失败时保留已写场景与旧画布或快照并开放重试。重试先核对项目、节点、场景与画布当前修订。编辑器可随保存提供不超过 512 KiB 的 320 × 180 PNG 封面；保存成功后由宿主经 `workspace` 写入 `assets/<节点ID>/truman-cover.png`。封面错误不使场景保存失败，保留上一张有效图；无封面时显示图标。读取封面走已有授权图片源，无需启动伴随程序。
+Debounce for 500 ms and commit serially per scene, capturing the original workspace and node identity. Through `SceneStorage`, write the verified assets first, then commit the scene atomically. Only after the scene write succeeds does `app` commit the canvas command that updates the canvas reference and clears the corresponding copy snapshot. When the scene fails, keep the original reference and unsaved edits; when the canvas fails, keep the written scene and the old canvas or snapshot, and offer a retry. A retry first checks the current revisions of the project, node, scene and canvas. The editor may supply a 320 × 180 PNG cover of at most 512 KiB with a save; after a successful save the host writes it to `assets/<node ID>/truman-cover.png` through `workspace`. A cover error does not fail the scene save and keeps the previous valid image; with no cover, an icon is shown. Reading covers uses the existing authorized image source and does not need to start the companion process.
 
-首页使用已有 `workspace::ProjectRegistry` 的场景登记，只有可解析的 `白模预演.json` 可以登记为预演项目。新建在确认空目录后用独占写创建该画布，保留 `openflowCanvas: true`、初始视口和唯一旧类型 `remote-trumanMap` 节点；发现同名已有文件则按旧画布格式校验并打开，永不覆盖。新场景通过编辑器握手后再把描述、画幅、时长和最多四张已校验参考图作为首条 AI 布景请求交付；打开失败或取消保留已成功创建的文件，允许重开，不自动重发生成。改名仅改登记显示名；移除仅取消登记，原文件保留。
+The home page uses the existing `workspace::ProjectRegistry` scene registry; only a parsable `白模预演.json` (White-Model Previz) can be registered as a previz project. Creating one confirms an empty directory, then creates that canvas with an exclusive write, keeping `openflowCanvas: true`, the initial viewport and a single node of the unique old type `remote-trumanMap`; if a file with the same name exists, it is opened after validation as an old canvas format and is never overwritten. After the new scene completes the editor handshake, the description, frame size, duration and at most four validated reference images are delivered as the first AI set-dressing request; a failed or cancelled open keeps the successfully created files, allows reopening, and does not automatically resend the generation. Renaming changes only the registered display name; removal only unregisters, keeping the original file.
 
-### 世界模拟
+### World simulation
 
-人物沿路径移动，锚点带到达时间、速度、停靠；动作来自动画库（重定向到统一骨架）；对白按时间轴触发。群体避让用 `dodgy_2d`，路径用导航网格。模拟必须是确定性的：同一场景同一时间点得到同一结果，导出镜头与预览一致。
+Characters move along paths whose anchors carry arrival time, speed and stops; actions come from the animation library (retargeted to a unified skeleton); dialogue is triggered by the timeline. Crowd avoidance uses `dodgy_2d`, and paths use the navigation mesh. The simulation must be deterministic: the same scene at the same point in time yields the same result, and exported shots match the preview.
 
-### 导演
+### Director
 
-按规则从场景与对白生成镜头序列：机位、景别、焦段、运镜；输出为时间轴上的镜头对象，可手动调整。
+Generate the shot sequence from rules over the scene and dialogue: camera position, shot size, focal length, camera move; output as shot objects on the timeline, adjustable by hand.
 
-### 导出
+### Export
 
-捕获编辑器当前场景快照及目标画布身份，导出时保留顺序和时间戳。预演视频以 24 fps 逐帧读取，经 `app` 的 `VideoExporter` 服务编码。720p 和 1080p 档的长边分别是 1280、1920，短边从场景画幅计算，按旧版 `getFilmSize` 四舍五入到偶数；包括 720 × 1280 的竖屏、1280 × 536 的宽银幕和 1920 × 1440 的 4:3。每个独立制品从帧号 0 起连续递增，单帧 RGBA8；只有生产方显式成功结束，流才返回正常 EOF。异常断开和取消要求编码端终止并清理。分镜、镜头表、选中片段和导出包沿旧版导出项，按用户选择送回画布、素材库或明确选定的导出位置。子进程返回字节或通过有界帧流生产数据，父端经 `workspace` 私有暂存并在完整验证后发布。取消清理本次暂存，中途不会提交半成品节点。画布目标切换、被删除或修订失配时停止画布提交，既有数据不变；需重试时由用户启动新操作。
+Capture the editor's current scene snapshot and the target canvas identity, preserving order and timestamps when exporting. The previz video is read frame by frame at 24 fps and encoded through `app`'s `VideoExporter` service. The long sides of the 720p and 1080p tiers are 1280 and 1920, and the short side is computed from the scene frame size by rounding to an even number per the old `getFilmSize`, including 720 × 1280 portrait, 1280 × 536 widescreen and 1920 × 1440 4:3. Each independent artifact starts at frame 0 and increases continuously, with RGBA8 frames; the stream returns normal EOF only when the producer explicitly ends successfully. Abnormal disconnection and cancellation require the encoder to terminate and clean up. Storyboards, shot lists, selected clips and export bundles follow the old export items and are sent to the canvas, asset library or an explicitly chosen export location per the user's selection. The child returns bytes or produces data through a bounded frame stream, and the parent stages it privately through `workspace` and publishes after full verification. Cancellation cleans up this run's staging, and half-finished nodes are never committed. If the canvas target switches, is deleted or has a revision mismatch, canvas commits stop and existing data stays unchanged; when a retry is needed, the user starts a new operation.
 
-## 契约（Contracts）
+## Contracts
 
-### 对外提供
+### Public interface
 
 ```rust
 pub struct SceneDocument { }
@@ -152,11 +152,11 @@ impl ExportPicks {
 pub enum ExportItem { Overview, Frames, Views, Clips, Script, Previs, ShotList, Edl }
 ```
 
-`take_events` 仅能取得一次接收端。保存和关闭等待子端应答；关闭时用户取消返回 `trumanmap.cancelled` 并保留会话。`ExportPicks::default` 使用旧版的默认选中项。导出流只发送一个终态，进度可合并，缓存的编辑器画面跨命令复用。非交互的验证和编码由后台运行，GPUI 只处理业务快照与状态。
+`take_events` can obtain the receiver only once. Save and close wait for the child's reply; if the user cancels during close, it returns `trumanmap.cancelled` and keeps the session. `ExportPicks::default` uses the old default selection. The export stream sends exactly one terminal state, progress may be coalesced, and the cached editor frame is reused across commands. Non-interactive verification and encoding run in the background, and GPUI handles only business snapshots and state.
 
-### 需要的端口
+### Required ports
 
-端口未来值和流沿用稳定任务与取消语义，均可跨线程调用：
+Port futures and streams use the stable task and cancellation semantics and may be called across threads:
 
 ```rust
 pub type StudioFuture<'a, T> =
@@ -207,57 +207,57 @@ pub trait VideoExporter: Send + Sync {
 }
 ```
 
-`SceneSaveBatch` 只含当前场景文档字节、需要发布的本会话已分配素材槽及可选封面；目标工作区、节点和期望修订由宿主会话持有。`VideoFrame` 为带帧号的紧密 RGBA8，分辨率由 `VideoExportRequest` 指定。`shared_rgba8` 克隆同一像素分配。编码适配见 [media M4](../tasks/media.md#m4-白模预演视频编码)。`ExportOutput` 的制品存放由父端暂存服务管理，子端既不选择文件名和路径，也不返回可直接使用的绝对路径。
+`SceneSaveBatch` contains only the current scene document bytes, the session-allocated asset slots whose publication is needed, and an optional cover; the target workspace, node and expected revision are held by the host session. `VideoFrame` is tightly packed RGBA8 with a frame number, and the resolution is specified by `VideoExportRequest`. `shared_rgba8` clones the same pixel allocation. Encoding adaptation is in [media M4](../tasks/media.md#m4-白模预演视频编码). The parent's staging service manages where `ExportOutput` artifacts are stored; the child neither chooses file names and paths nor returns directly usable absolute paths.
 
-| 端口 | 由谁实现 | 作用 |
+| Port | Implemented by | Purpose |
 |---|---|---|
-| `SceneStorage` | `app`（经 `workspace`、`canvas`） | 读取场景和模型，按素材 → 场景 → 画布引用提交保存。测试替身记录顺序并可注入每一步失败 |
-| `AssistantPort` | `app`（经 `agent`） | AI 布景与对话：发送请求、接收事件、回传工具结果 |
-| `VideoExporter` | `app`（经 `media`） | 把渲染的帧序列编码为 MP4 |
+| `SceneStorage` | `app` (through `workspace`, `canvas`) | read scenes and models, and commit saves in the order assets → scene → canvas reference. Test doubles record order and can inject failure at each step |
+| `AssistantPort` | `app` (through `agent`) | AI set dressing and conversation: send requests, receive events, return tool results |
+| `VideoExporter` | `app` (through `media`) | encode the rendered frame sequence as MP4 |
 
-### 事件与错误
+### Events and errors
 
-`StudioError`（稳定码）：`trumanmap.invalid_scene`、`trumanmap.unsupported_version`、`trumanmap.gpu_unavailable`、`trumanmap.asset_missing`、`trumanmap.save_failed`（保留未完成的保存状态，返回失败环节）、`trumanmap.export_failed`、`trumanmap.cancelled`、`trumanmap.studio_unavailable`（进程启动、异常退出或未应答）、`trumanmap.invalid_protocol`（版本失配、畸形或跨会话消息）。导出是长任务，使用 `TaskEvent`。
+`StudioError` (stable codes): `trumanmap.invalid_scene`, `trumanmap.unsupported_version`, `trumanmap.gpu_unavailable`, `trumanmap.asset_missing`, `trumanmap.save_failed` (keeps the unfinished save state and returns the failing step), `trumanmap.export_failed`, `trumanmap.cancelled`, `trumanmap.studio_unavailable` (process start, abnormal exit or no reply), `trumanmap.invalid_protocol` (version mismatch, malformed or cross-session message). Export is a long task and uses `TaskEvent`.
 
-### 数据格式
+### Data format
 
-- **场景**：`assets/<节点ID>/scene.json`，旧格式；读后写回未改部分字节级不变，未知字段保留。
-- **动画数据**：压缩格式（`animationDataCompaction.ts` 定义），读取兼容。
-- **导出**：MP4（720p、1080p）、镜头表网页（含每镜截图）、分镜图（PNG）。
+- **Scene**: `assets/<node ID>/scene.json`, the old format; unchanged parts remain byte-identical after a read-write round trip, and unknown fields are preserved.
+- **Animation data**: the compressed format (defined by `animationDataCompaction.ts`), read compatibly.
+- **Export**: MP4 (720p, 1080p), shot list web page (with a screenshot per shot), storyboard images (PNG).
 
-### 并发与线程
+### Concurrency and threading
 
-Bevy 始终在其子进程主线程运行。父端和子端都在后台读写有界管道，通过消息传递唤醒窗口；关闭、取消和故障的业务终态由父端统一发出。
+Bevy always runs on its child process main thread. Parent and child both read and write the bounded pipes in the background and wake the window through message passing; the business terminal states of close, cancellation and failure are emitted by the parent alone.
 
-### 稳定性
+### Stability
 
-场景文件版本字段升级只做向前兼容；端口为 `#[non_exhaustive]`。
+Scene file version field upgrades are forward-compatible only; ports are `#[non_exhaustive]`.
 
-## 对其他模块的要求
+## Requirements for other modules
 
-- `app` 负责启动、保存、AI 与导出的端口适配，并在节点封面需要时请求缩略图。装配见 [U16](../tasks/app.md#u16-白模预演会话与画布装配)。
-- `ui` 负责宿主窗口入口和主画布上的 TrumanMap 节点视图，通过 `app` 调用编辑器操作。
-- 日志：场景大小、对象数、模拟步数、导出帧数、耗时；不记录对白与剧本内容。
+- `app` handles port adaptation for launch, save, AI and export, and requests thumbnails when node covers need them. Assembly is in [U16](../tasks/app.md#u16-白模预演会话与画布装配).
+- `ui` owns the host window entry point and the TrumanMap node view on the main canvas, and calls editor operations through `app`.
+- Logging: scene size, object count, simulation steps, exported frame count, duration; do not log dialogue or script content.
 
-## 验收与测试
+## Acceptance and testing
 
-验收项如下。运行 `cargo test -p trumanmap`，渲染用无窗口的离屏模式或软件适配器：
+Acceptance items below. Run `cargo test -p trumanmap`, using headless offscreen rendering or a software adapter for rendering:
 
-- **场景往返**：`tests/fixtures/` 中 master 的真实场景（脱敏）读后写回，未改动部分不变，未知字段保留。
-- **引用与保存**：验证旧引用和复制快照、缺件留存、素材 / 场景 / 引用写入顺序、两次写入之间退出后的重试，以及切项目时完成的保存仍指向原工作区。缺少 Bevy 编辑器的发行版也能保留旧画布和场景文件。
-- **模拟确定性**：固定场景在固定时间点的人物位置与动作帧与参考一致（容差内）。
-- **导演**：固定对白与场景生成的镜头序列快照。
-- **撤销**：编辑命令的撤销与重做。
-- **导出**：小场景导出视频、镜头表、分镜图；取消；`VideoExporter` 用假实现。
-- **AI 端口**：用脚本化的假 `AssistantPort` 测试工具调用（地形、摆放、建模）的应用结果。
-- **许可证**：包内含 Holodeck、Quaternius、fzstd 的许可证与归属文本（测试检查文件存在）。
-- **性能**：中等场景的帧率与内存，对照 `MIGRATION_PLAN.md` §1。
-- 在 macOS、Windows、Linux 分别由主应用启动开发或安装路径中的伴随程序，核对启动超时、关闭/焦点切换、主窗口持续响应、解码失败、子进程异常退出、父进程关闭后子进程回收及用户数据保留。见 [TrumanMap 施工单](../tasks/trumanmap.md)。
+- **Scene round trip**: real `master` scenes (redacted) in `tests/fixtures/` are read and written back, unchanged parts stay unchanged, and unknown fields are preserved.
+- **References and saves**: verify old references and copy snapshots, keeping missing items, the write order assets / scene / reference, retrying after exiting between two writes, and that a save completed during a project switch still points at the original workspace. A release without the Bevy editor must also keep old canvases and scene files.
+- **Simulation determinism**: character positions and animation frames of a fixed scene at fixed points in time match the reference (within tolerance).
+- **Director**: snapshot of the shot sequence generated from fixed dialogue and scenes.
+- **Undo**: undo and redo of editing commands.
+- **Export**: export video, shot list and storyboard images for a small scene; cancellation; `VideoExporter` uses a fake implementation.
+- **AI port**: use a scripted fake `AssistantPort` to test the applied results of tool calls (terrain, placement, modeling).
+- **Licenses**: the package contains the license and attribution texts of Holodeck, Quaternius and fzstd (a test checks the files exist).
+- **Performance**: frame rate and memory of a medium scene, against `MIGRATION_PLAN.md` §1.
+- Start the companion process from the development or install path through the main application on macOS, Windows and Linux respectively, and check startup timeout, close/focus switching, continued main-window responsiveness, decode failures, abnormal child process exit, child process reaping after the parent closes, and user data retention. See the [TrumanMap work order](../tasks/trumanmap.md).
 
-## 待定问题
+## Open questions
 
-- **主线切换时是否允许暂缺**（仅所有者可决定）：建议允许，轨道 E 独立排期；原生版显示"暂不可用"并保留场景文件。
-- **窗口方案**（所有者问题，影响 UI-25b 的交付）：建议确认随应用打包的受监督 Bevy 伴随程序，三平台 T1 实测通过后进入产品装配。若必须与 GPUI 同进程，则先在三平台验证双事件循环和故障回收，再更新契约与施工单。
-- **Bevy 版本与生态**：独立验证 Bevy 与导航、避让 crate 的版本匹配、三平台构建及运行。若集成到 GPUI 窗口，再验证渲染器间交接。
-- **旧场景的所有字段**：用真实场景整理格式说明（体量大）。
-- **AI 布景的建模引擎**：旧版首次使用需联网下载建模引擎，并依赖 Node.js；原生版必须去掉对 Node.js 的依赖，由所有者确认。建议先用 Rust 实现旧版工具集中已定的程序化建模与摆放，避免把 T3 绑定到插件运行时；若选择 Wasm 插件，先冻结模型工具的来源、许可与宿主契约。
+- **Whether the feature may be missing at the mainline switch** (owner-only decision): the recommendation is to allow it, with track E scheduled independently; the native version shows "暂不可用" (temporarily unavailable) and keeps scene files.
+- **Window approach** (owner question, affects UI-25b delivery): the recommendation is to confirm the supervised Bevy companion process packaged with the application and move to product assembly once T1 passes on all three platforms. If it must run in the same process as GPUI, first verify dual event loops and failure recovery on all three platforms, then update the contracts and work order.
+- **Bevy version and ecosystem**: independently verify version compatibility of Bevy with the navigation and avoidance crates, three-platform builds and runtime. If integrated into the GPUI window, verify the renderer handoff as well.
+- **All fields of old scenes**: use real scenes to document the format (large in volume).
+- **The modeling engine for AI set dressing**: the old version downloads the modeling engine over the network on first use and depends on Node.js; the native version must remove the Node.js dependency, to be confirmed by the owner. The recommendation is to first implement the procedural modeling and placement already defined in the old tool set in Rust, avoiding binding T3 to a plugin runtime; if a Wasm plugin is chosen, first freeze the modeling tools' source, license and host contract.
