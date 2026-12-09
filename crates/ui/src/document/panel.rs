@@ -4,21 +4,26 @@ use std::time::Duration;
 
 use gpui_kit::base::text::TextViewState;
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::ActiveTheme;
+use gpui_kit::component::Sizable;
 use gpui_kit::component::button::ButtonVariants;
-use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
-use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::{Selectable, Sizable, Size, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
-use crate::design::{action_button, alert_dialog_style, dialog_width, textarea_style, typography};
-use crate::state::{AppState, ErrorCenter, UiPreferences};
-use crate::workspace::confirm_workspace_action;
+use crate::design::dialog::AppDialogWindowExt;
+use crate::design::icons::{Concept, concept};
+use crate::design::{
+    AppDialog, DialogActions, DialogSize, DialogVariant, InlineAlert, SectionHeader,
+    SegmentedControl, SegmentedItem, StatusDot, StatusTone, ToolbarSeparator, action_button,
+    check_menu_item, icon_button, textarea_style, typography,
+};
+use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
+
+const DOCUMENT_TOOLBAR_HEIGHT: Pixels = px(40.);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DocumentViewMode {
@@ -29,6 +34,35 @@ pub enum DocumentViewMode {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DocumentDirtyChanged;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DocumentToolbarGroup {
+    Modes,
+    Actions,
+}
+
+impl DocumentToolbarGroup {
+    const ALL: [Self; 2] = [Self::Actions, Self::Modes];
+
+    fn priority(self) -> u8 {
+        match self {
+            Self::Modes => 1,
+            Self::Actions => 2,
+        }
+    }
+}
+
+fn overflowing_groups(available: Pixels, inline_min_width: Pixels) -> Vec<DocumentToolbarGroup> {
+    if available >= inline_min_width {
+        return Vec::new();
+    }
+    let mut ordered = DocumentToolbarGroup::ALL.to_vec();
+    ordered.sort_by_key(|group| group.priority());
+    ordered.truncate(ordered.len().saturating_sub(1));
+    ordered
+}
+
+struct MeasuredToolbarWidth(Option<Pixels>);
 
 pub struct DocumentPanel {
     path: app::WorkspacePath,
@@ -44,7 +78,6 @@ pub struct DocumentPanel {
     dirty: bool,
     conflict: bool,
     autosave_task: Option<Task<()>>,
-    window_handle: AnyWindowHandle,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -56,7 +89,6 @@ impl DocumentPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let window_handle = window.window_handle();
         let editor = cx.new(|cx| TextareaState::new(window, cx));
         let preview = cx.new(|cx| {
             TextViewState::markdown("", cx)
@@ -94,16 +126,37 @@ impl DocumentPanel {
             dirty: false,
             conflict: false,
             autosave_task: None,
-            window_handle,
             _subscriptions: Vec::new(),
         };
-        let subscription = cx.subscribe(&panel.editor, |this, _, event: &InputEvent, cx| {
+        let editor_subscription = cx.subscribe(&panel.editor, |this, _, event: &InputEvent, cx| {
             this.on_editor_event(event, cx);
             if matches!(event, InputEvent::Focus | InputEvent::Blur) {
                 cx.notify();
             }
         });
-        panel._subscriptions.push(subscription);
+        let state_subscription = cx.subscribe(
+            &panel.app_state,
+            |this, _, event: &AppStateEvent, cx| match event {
+                AppStateEvent::ExternalChange { path, change } => {
+                    this.on_external_change(path, change.as_ref(), cx);
+                }
+                AppStateEvent::SnapshotReplaced
+                | AppStateEvent::ProjectChanged
+                | AppStateEvent::ProjectsListChanged
+                | AppStateEvent::CanvasChanged { .. }
+                | AppStateEvent::CanvasSaveStateChanged { .. }
+                | AppStateEvent::DocumentChanged
+                | AppStateEvent::NodeRunBatchUpdated { .. }
+                | AppStateEvent::TasksUpdated
+                | AppStateEvent::PendingInteractionsUpdated
+                | AppStateEvent::CapabilitiesChanged
+                | AppStateEvent::LocalModelsChanged
+                | AppStateEvent::SettingsChanged
+                | AppStateEvent::UpdateChanged => {}
+            },
+        );
+        panel._subscriptions.push(editor_subscription);
+        panel._subscriptions.push(state_subscription);
         panel
     }
 
@@ -133,6 +186,26 @@ impl DocumentPanel {
         if self.dirty {
             self.schedule_autosave(cx);
         }
+    }
+
+    fn on_external_change(
+        &mut self,
+        path: &app::WorkspacePath,
+        change: Option<&app::ExternalFileChange>,
+        cx: &mut Context<Self>,
+    ) {
+        if path != &self.path {
+            return;
+        }
+        let conflict = change.is_some();
+        if self.conflict == conflict {
+            return;
+        }
+        self.conflict = conflict;
+        if conflict {
+            self.status = None;
+        }
+        cx.notify();
     }
 
     fn refresh_dirty(&mut self, cx: &mut Context<Self>) {
@@ -186,18 +259,13 @@ impl DocumentPanel {
         if !self.dirty {
             return Task::ready(Ok(()));
         }
-        self.conflict = false;
         let id = *document.id();
         let text = self.editor.read(cx).value().to_string();
         let handle = self.app_state.read(cx).handle().clone();
-        let window_handle = self.window_handle;
         cx.spawn(async move |this, cx| {
             let result = handle.save_document(&id, text, None).await;
             if let Some(this) = this.upgrade() {
-                let conflict = this.update(cx, |panel, cx| panel.apply_save_result(&result, cx));
-                if let Some(name) = conflict {
-                    open_conflict_dialog(this, name, window_handle, cx);
-                }
+                this.update(cx, |panel, cx| panel.apply_save_result(&result, cx));
             }
             result.map(|_| ())
         })
@@ -207,7 +275,7 @@ impl DocumentPanel {
         &mut self,
         result: &Result<app::DocumentView, app::AppError>,
         cx: &mut Context<Self>,
-    ) -> Option<String> {
+    ) {
         match result {
             Ok(document) => {
                 self.saved_text = document.text().clone();
@@ -217,18 +285,18 @@ impl DocumentPanel {
                 self.error = None;
                 self.status = Some(t!("doc.status.saved").into_owned());
                 self.refresh_dirty(cx);
-                cx.notify();
-                None
             }
             Err(error) => {
-                let was_conflict = self.conflict;
                 self.status = None;
-                self.conflict = error.code().as_str() == "app.conflict";
-                self.error = Some(error.clone());
-                cx.notify();
-                (self.conflict && !was_conflict).then(|| self.file_name())
+                if error.code().as_str() == "app.conflict" {
+                    self.conflict = true;
+                    self.error = None;
+                } else {
+                    self.error = Some(error.clone());
+                }
             }
         }
+        cx.notify();
     }
 
     fn file_name(&self) -> String {
@@ -242,22 +310,28 @@ impl DocumentPanel {
     }
 
     fn confirm_reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.dirty {
+            self.reload_from_disk(window, cx);
+            return;
+        }
+        let name = self.file_name();
         let panel = cx.entity();
-        window.open_alert_dialog(cx, move |alert, window, cx| {
-            let panel = panel.clone();
-            confirm_workspace_action(
-                alert,
-                t!("doc.conflict.reload_title").into(),
-                t!("doc.conflict.reload").into(),
-                false,
-                window,
-                cx,
-            )
-            .description(t!("doc.conflict.reload_body").into_owned())
-            .on_ok(move |_, window, cx| {
-                panel.update(cx, |panel, cx| panel.reload_from_disk(window, cx));
-                true
-            })
+        window.open_app_dialog(cx, move |_, _| {
+            let target = panel.clone();
+            AppDialog::new("doc-reload")
+                .variant(DialogVariant::Destructive)
+                .size(DialogSize::Small)
+                .title(t!("doc.conflict.reload_title", name = name.clone()).into_owned())
+                .subtitle(t!("doc.conflict.reload_body").into_owned())
+                .actions(
+                    DialogActions::new()
+                        .cancel(t!("shell.action.cancel").into_owned())
+                        .primary(t!("doc.conflict.reload").into_owned()),
+                )
+                .on_confirm(move |_, window, cx| {
+                    target.update(cx, |panel, cx| panel.reload_from_disk(window, cx));
+                    true
+                })
         });
     }
 
@@ -300,21 +374,22 @@ impl DocumentPanel {
     fn confirm_overwrite(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.file_name();
         let panel = cx.entity();
-        window.open_alert_dialog(cx, move |alert, window, cx| {
-            let panel = panel.clone();
-            confirm_workspace_action(
-                alert,
-                t!("doc.overwrite.title", name = name.clone()).into(),
-                t!("doc.overwrite.confirm").into(),
-                true,
-                window,
-                cx,
-            )
-            .description(t!("doc.overwrite.body").into_owned())
-            .on_ok(move |_, _, cx| {
-                panel.update(cx, |panel, cx| panel.overwrite(cx));
-                true
-            })
+        window.open_app_dialog(cx, move |_, _| {
+            let target = panel.clone();
+            AppDialog::new("doc-overwrite")
+                .variant(DialogVariant::Destructive)
+                .size(DialogSize::Small)
+                .title(t!("doc.overwrite.title", name = name.clone()).into_owned())
+                .subtitle(t!("doc.overwrite.body").into_owned())
+                .actions(
+                    DialogActions::new()
+                        .cancel(t!("shell.action.cancel").into_owned())
+                        .primary(t!("doc.overwrite.confirm").into_owned()),
+                )
+                .on_confirm(move |_, _, cx| {
+                    target.update(cx, |panel, cx| panel.overwrite(cx));
+                    true
+                })
         });
     }
 
@@ -326,8 +401,6 @@ impl DocumentPanel {
         let revision = document.revision().clone();
         let text = self.editor.read(cx).value().to_string();
         let handle = self.app_state.read(cx).handle().clone();
-        let window_handle = self.window_handle;
-        self.conflict = false;
         cx.spawn(async move |this, cx| {
             let result = handle
                 .save_document(
@@ -339,10 +412,7 @@ impl DocumentPanel {
                 )
                 .await;
             if let Some(this) = this.upgrade() {
-                let conflict = this.update(cx, |panel, cx| panel.apply_save_result(&result, cx));
-                if let Some(name) = conflict {
-                    open_conflict_dialog(this, name, window_handle, cx);
-                }
+                this.update(cx, |panel, cx| panel.apply_save_result(&result, cx));
             }
         })
         .detach();
@@ -428,68 +498,144 @@ impl DocumentPanel {
         self.sync_preview(cx);
         cx.notify();
     }
+
+    fn render_toolbar(&self, overflow: &[DocumentToolbarGroup], cx: &mut Context<Self>) -> Div {
+        let theme = cx.global::<AppTheme>().clone();
+        let style = &theme.style;
+        let gap = style.space.control_gap;
+        let loaded = self.document.is_some();
+        let conflict = self.conflict;
+        let modes = [
+            (DocumentViewMode::RichText, t!("doc.mode.rich").into_owned()),
+            (DocumentViewMode::Source, t!("doc.mode.source").into_owned()),
+            (
+                DocumentViewMode::Preview,
+                t!("doc.mode.preview").into_owned(),
+            ),
+        ];
+        let modes_overflow = overflow.contains(&DocumentToolbarGroup::Modes);
+        let mode_control = modes
+            .iter()
+            .fold(
+                SegmentedControl::new("doc-modes", self.mode).with_size(style.default_size),
+                |control, (mode, label)| control.item(SegmentedItem::text(*mode, label.clone())),
+            )
+            .on_change(
+                cx.listener(|panel, mode: &DocumentViewMode, _, cx| panel.set_mode(*mode, cx)),
+            );
+        let current_mode = self.mode;
+        let panel = cx.weak_entity();
+        let more = icon_button(
+            "doc-more",
+            concept(Concept::More),
+            t!("doc.action.more"),
+            true,
+            cx,
+        )
+        .dropdown_menu(move |menu, _, cx| {
+            modes.iter().fold(menu, |menu, (mode, label)| {
+                let panel = panel.clone();
+                let mode = *mode;
+                menu.item(
+                    check_menu_item(label.clone(), mode == current_mode, None, cx).on_click(
+                        move |_, _, cx| {
+                            if let Some(panel) = panel.upgrade() {
+                                panel.update(cx, |panel, cx| panel.set_mode(mode, cx));
+                            }
+                        },
+                    ),
+                )
+            })
+        });
+        let save = action_button("doc-save", self.dirty && loaded, cx)
+            .ghost()
+            .label(t!("doc.action.save"))
+            .when(!loaded, |button| {
+                button.tooltip(SharedString::from(
+                    t!("doc.save.unavailable.loading").into_owned(),
+                ))
+            })
+            .when(loaded && !self.dirty, |button| {
+                button.tooltip(SharedString::from(
+                    t!("doc.save.unavailable.clean").into_owned(),
+                ))
+            })
+            .on_click(cx.listener(|panel, _, _, cx| panel.flush_save(cx).detach()));
+        let save_copy = action_button("doc-save-copy", loaded, cx)
+            .outline()
+            .label(t!("doc.conflict.save_copy"))
+            .on_click(cx.listener(|panel, _, _, cx| panel.save_copy(cx)));
+        let overwrite = action_button("doc-overwrite", loaded, cx)
+            .outline()
+            .danger()
+            .label(t!("doc.conflict.overwrite"))
+            .on_click(cx.listener(|panel, _, window, cx| panel.confirm_overwrite(window, cx)));
+
+        h_flex()
+            .items_center()
+            .gap(gap)
+            .when(!modes_overflow, |row| {
+                row.child(mode_control).child(ToolbarSeparator::new())
+            })
+            .when(conflict, |row| row.child(save_copy).child(overwrite))
+            .when(!conflict, |row| row.child(save))
+            .when(modes_overflow, |row| row.child(more))
+    }
+
+    fn toolbar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let reading_width = theme.style.layout.reading_width;
+        let measured = window.use_keyed_state(
+            (ElementId::from("document"), "toolbar-width"),
+            cx,
+            |_, _| MeasuredToolbarWidth(None),
+        );
+        let available = measured.read(cx).0.unwrap_or(reading_width);
+        let overflow = overflowing_groups(available, reading_width);
+        let panel = cx.entity();
+        let probe_state = measured.clone();
+        let probe = container_query(move |size, window, cx| {
+            if probe_state.read(cx).0 != Some(size.width) {
+                let width = size.width;
+                window.defer(cx, move |_, cx| {
+                    probe_state.update(cx, |state, _| state.0 = Some(width));
+                    panel.update(cx, |_, cx| cx.notify());
+                });
+            }
+            div()
+        })
+        .absolute()
+        .top_0()
+        .left_0()
+        .w_full()
+        .h_0();
+
+        h_flex()
+            .relative()
+            .h(DOCUMENT_TOOLBAR_HEIGHT)
+            .flex_shrink_0()
+            .items_center()
+            .px(theme.style.space.panel_padding)
+            .bg(theme.colors.surface.panel)
+            .border_b(theme.style.border.width)
+            .border_color(theme.colors.border.subtle)
+            .child(
+                SectionHeader::new(self.file_name()).trailing(self.render_toolbar(&overflow, cx)),
+            )
+            .child(probe)
+    }
 }
 
-fn open_conflict_dialog(
-    panel: Entity<DocumentPanel>,
-    name: String,
-    window_handle: AnyWindowHandle,
-    cx: &mut AsyncApp,
-) {
-    let opened = window_handle.update(cx, move |_, window, cx| {
-        window.open_alert_dialog(cx, move |alert, window, cx| {
-            let reload_panel = panel.clone();
-            let copy_panel = panel.clone();
-            let overwrite_panel = panel.clone();
-            alert_dialog_style(alert, dialog_width(px(456.), window), cx)
-                .centered()
-                .title(t!("doc.conflict.title", name = name.clone()).into_owned())
-                .description(t!("doc.conflict.body").into_owned())
-                .footer(
-                    DialogFooter::new()
-                        .child(
-                            action_button("doc-conflict-cancel", true, cx)
-                                .outline()
-                                .label(t!("doc.conflict.cancel"))
-                                .on_click(|_, window, cx| window.close_dialog(cx)),
-                        )
-                        .child(
-                            action_button("doc-conflict-reload", true, cx)
-                                .outline()
-                                .label(t!("doc.conflict.reload"))
-                                .on_click(move |_, window, cx| {
-                                    window.close_dialog(cx);
-                                    reload_panel.update(cx, |panel, cx| {
-                                        panel.confirm_reload(window, cx);
-                                    });
-                                }),
-                        )
-                        .child(
-                            action_button("doc-conflict-save-copy", true, cx)
-                                .outline()
-                                .label(t!("doc.conflict.save_copy"))
-                                .on_click(move |_, window, cx| {
-                                    window.close_dialog(cx);
-                                    copy_panel.update(cx, |panel, cx| panel.save_copy(cx));
-                                }),
-                        )
-                        .child(
-                            action_button("doc-conflict-overwrite", true, cx)
-                                .danger()
-                                .label(t!("doc.conflict.overwrite"))
-                                .on_click(move |_, window, cx| {
-                                    window.close_dialog(cx);
-                                    overwrite_panel.update(cx, |panel, cx| {
-                                        panel.confirm_overwrite(window, cx);
-                                    });
-                                }),
-                        ),
-                )
-        });
-    });
-    if let Err(error) = opened {
-        logging::warn!(reason = ?error, "document conflict dialog could not open");
-    }
+fn status_text(text: impl Into<SharedString>, color: Hsla, cx: &App) -> Div {
+    let theme = cx.global::<AppTheme>();
+    typography(
+        div(),
+        TypographyRole::Metadata,
+        theme.style.default_size,
+        cx,
+    )
+    .text_color(color)
+    .child(text)
 }
 
 fn changes_text(event: &InputEvent) -> bool {
@@ -541,6 +687,9 @@ fn copy_file_name(path: &str) -> String {
 
 impl Render for DocumentPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let style = &theme.style;
+        let colors = &theme.colors;
         let encoding = self
             .document
             .as_ref()
@@ -554,152 +703,146 @@ impl Render for DocumentPanel {
             .unwrap_or("UTF-8");
         let loaded = self.document.is_some();
         let handle = self.app_state.read(cx).handle().clone();
-        let theme = cx.global::<AppTheme>();
-        let size = Size::XSmall;
-        let modes = [
-            (DocumentViewMode::RichText, "doc-rich", "doc.mode.rich"),
-            (DocumentViewMode::Source, "doc-source", "doc.mode.source"),
-            (DocumentViewMode::Preview, "doc-preview", "doc.mode.preview"),
-        ];
-        let editor = || {
-            textarea_style(
-                Textarea::new(&self.editor),
-                loaded,
-                self.editor.read(cx).focus_handle(cx).is_focused(window),
-                false,
-                cx,
-            )
+        let size = style.default_size;
+        let content = {
+            let editor = || {
+                textarea_style(
+                    Textarea::new(&self.editor),
+                    loaded,
+                    self.editor.read(cx).focus_handle(cx).is_focused(window),
+                    false,
+                    cx,
+                )
+                .flex_1()
+                .min_h_0()
+                .when(self.mode == DocumentViewMode::Source, |editor| {
+                    typography(editor, TypographyRole::Code, size, cx)
+                })
+            };
+            if !loaded && self.error.is_none() {
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        typography(div(), TypographyRole::Caption, size, cx)
+                            .text_color(colors.text.muted)
+                            .child(t!("doc.status.loading")),
+                    )
+                    .into_any_element()
+            } else {
+                match self.mode {
+                    DocumentViewMode::RichText => v_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .gap(style.space.control_gap)
+                        .child(
+                            typography(div(), TypographyRole::Caption, size, cx)
+                                .text_color(colors.text.muted)
+                                .child(t!("doc.rich_unavailable")),
+                        )
+                        .child(editor())
+                        .into_any_element(),
+                    DocumentViewMode::Source => editor().into_any_element(),
+                    DocumentViewMode::Preview => TextView::new(&self.preview)
+                        .flex_1()
+                        .min_h_0()
+                        .image_source(markdown_image_source)
+                        .on_link_click(move |url, _, _, cx| {
+                            if !is_external_link(url.as_ref()) {
+                                return;
+                            }
+                            let handle = handle.clone();
+                            let url = url.to_string();
+                            cx.spawn(async move |cx| {
+                                if let Err(error) = handle.open_url(&url).await {
+                                    cx.update(|cx| {
+                                        ErrorCenter::report("document.preview_link", error, cx);
+                                    });
+                                }
+                            })
+                            .detach();
+                        })
+                        .into_any_element(),
+                }
+            }
+        };
+        let conflict_alert =
+            InlineAlert::new("doc-conflict", t!("doc.conflict.notice").into_owned())
+                .tone(StatusTone::Warning)
+                .action(
+                    action_button("doc-reload", true, cx)
+                        .outline()
+                        .label(t!("doc.conflict.reload"))
+                        .on_click(
+                            cx.listener(|panel, _, window, cx| panel.confirm_reload(window, cx)),
+                        ),
+                );
+        let localized_error = self.error.as_ref().map(crate::i18n::localize_error);
+        let body = v_flex()
             .flex_1()
             .min_h_0()
-            .when(self.mode == DocumentViewMode::Source, |editor| {
-                typography(editor, TypographyRole::Code, theme.style.default_size, cx)
-            })
-        };
-        v_flex()
-            .size_full()
-            .min_h_0()
-            .bg(theme.colors.surface.canvas)
-            .child(
-                h_flex()
-                    .min_h_9()
-                    .flex_shrink_0()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .py_1()
-                    .bg(theme.colors.surface.panel)
-                    .border_b(theme.style.border.width)
-                    .border_color(theme.colors.border.subtle)
-                    .child(
-                        typography(div(), TypographyRole::PanelTitle, size, cx)
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .child(self.file_name()),
-                    )
-                    .child(
-                        h_flex()
-                            .min_w_0()
-                            .gap_0p5()
-                            .p_0p5()
-                            .flex_wrap()
-                            .items_center()
-                            .rounded(theme.style.radius.md)
-                            .bg(theme.colors.state.hover)
-                            .children(modes.into_iter().map(|(mode, id, key)| {
-                                action_button(id, true, cx)
-                                    .ghost()
-                                    .with_size(size)
-                                    .selected(self.mode == mode)
-                                    .label(t!(key))
-                                    .on_click(
-                                        cx.listener(move |this, _, _, cx| this.set_mode(mode, cx)),
-                                    )
-                            })),
-                    )
-                    .child(
-                        action_button("doc-save", self.dirty && loaded, cx)
-                            .ghost()
-                            .with_size(size)
-                            .label(t!("doc.action.save"))
-                            .on_click(cx.listener(|this, _, _, cx| this.flush_save(cx).detach())),
-                    ),
-            )
+            .w_full()
+            .px(style.layout.page_padding_x_compact)
+            .pt(style.layout.page_padding_top)
             .child(
                 v_flex()
                     .flex_1()
                     .min_h_0()
-                    .p(theme.style.space.panel_padding)
-                    .child(match self.mode {
-                        DocumentViewMode::RichText => v_flex()
-                            .flex_1()
-                            .min_h_0()
-                            .gap_2()
-                            .child(
-                                Label::new(t!("doc.rich_unavailable"))
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground),
-                            )
-                            .child(editor())
-                            .into_any_element(),
-                        DocumentViewMode::Source => editor().into_any_element(),
-                        DocumentViewMode::Preview => TextView::new(&self.preview)
-                            .flex_1()
-                            .min_h_0()
-                            .image_source(markdown_image_source)
-                            .on_link_click(move |url, _, _, cx| {
-                                if !is_external_link(url.as_ref()) {
-                                    return;
-                                }
-                                let handle = handle.clone();
-                                let url = url.to_string();
-                                cx.spawn(async move |cx| {
-                                    if let Err(error) = handle.open_url(&url).await {
-                                        cx.update(|cx| {
-                                            ErrorCenter::report("document.preview_link", error, cx);
-                                        });
-                                    }
-                                })
-                                .detach();
-                            })
-                            .into_any_element(),
-                    }),
-            )
+                    .w_full()
+                    .max_w(style.layout.reading_width)
+                    .mx_auto()
+                    .gap(style.space.section_gap)
+                    .when(self.conflict, |column| column.child(conflict_alert))
+                    .when_some(localized_error, |column, error| {
+                        column.child(
+                            InlineAlert::new("doc-error", error.message)
+                                .tone(StatusTone::Danger)
+                                .when_some(error.external_quote, |alert, quote| {
+                                    alert.detail(quote)
+                                }),
+                        )
+                    })
+                    .child(content),
+            );
+        let status_bar = h_flex()
+            .flex_shrink_0()
+            .min_h(style.space.control_height)
+            .items_center()
+            .justify_between()
+            .gap(style.space.control_gap)
+            .px(style.space.panel_padding)
+            .border_t(style.border.width)
+            .border_color(colors.border.subtle)
+            .bg(colors.surface.panel)
             .child(
                 h_flex()
-                    .min_h_6()
-                    .px_2()
                     .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .border_t(theme.style.border.width)
-                    .border_color(theme.colors.border.subtle)
-                    .bg(theme.colors.surface.panel)
-                    .text_color(theme.colors.text.muted)
-                    .child(Label::new(encoding).text_xs())
+                    .gap(style.space.control_gap)
+                    .child(status_text(encoding, colors.text.muted, cx))
                     .when(self.dirty, |row| {
-                        row.child(
-                            Label::new(t!("doc.status.unsaved"))
-                                .text_xs()
-                                .text_color(theme.colors.status.warning),
-                        )
+                        row.child(status_text("·", colors.text.muted, cx))
+                            .child(StatusDot::new(StatusTone::Warning))
+                            .child(status_text(
+                                t!("doc.status.unsaved"),
+                                colors.status.warning,
+                                cx,
+                            ))
+                    })
+                    .when_some(self.status.as_ref(), |row, status| {
+                        row.child(status_text("·", colors.text.muted, cx))
+                            .child(status_text(status.clone(), colors.text.muted, cx))
                     }),
-            )
-            .when_some(self.status.as_ref(), |view, status| {
-                view.child(
-                    Label::new(status.clone())
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground),
-                )
-            })
-            .when_some(self.error.as_ref(), |view, error| {
-                view.child(
-                    Label::new(crate::i18n::localize_error(error).message)
-                        .text_xs()
-                        .text_color(cx.theme().danger),
-                )
-            })
+            );
+
+        v_flex()
+            .size_full()
+            .min_h_0()
+            .bg(colors.surface.canvas)
+            .child(self.toolbar(window, cx))
+            .child(body)
+            .child(status_bar)
     }
 }
 
@@ -707,8 +850,12 @@ impl gpui_kit::EventEmitter<DocumentDirtyChanged> for DocumentPanel {}
 
 #[cfg(test)]
 mod tests {
-    use super::{changes_text, copy_file_name, is_external_link, project_relative};
+    use super::{
+        DocumentToolbarGroup, changes_text, copy_file_name, is_external_link, overflowing_groups,
+        project_relative,
+    };
     use gpui_kit::component::input::InputEvent;
+    use gpui_kit::px;
     use std::path::Path;
 
     #[test]
@@ -750,5 +897,21 @@ mod tests {
         assert_eq!(copy_file_name("notes/plan.md"), "plan copy.md");
         assert_eq!(copy_file_name("notes/README"), "README copy");
         assert_eq!(copy_file_name(""), "document copy.md");
+    }
+
+    #[test]
+    fn narrow_toolbars_move_low_priority_groups_into_the_more_menu() {
+        assert!(overflowing_groups(px(720.), px(720.)).is_empty());
+        assert_eq!(
+            overflowing_groups(px(640.), px(720.)),
+            vec![DocumentToolbarGroup::Modes]
+        );
+    }
+
+    #[test]
+    fn the_toolbar_keeps_its_highest_priority_group_inline() {
+        let overflow = overflowing_groups(px(320.), px(720.));
+        assert!(!overflow.contains(&DocumentToolbarGroup::Actions));
+        assert!(overflow.contains(&DocumentToolbarGroup::Modes));
     }
 }
