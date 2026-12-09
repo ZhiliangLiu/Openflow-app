@@ -39,7 +39,7 @@
 | 可变行高虚拟列表 `list` + `ListState` | `elements/list.rs:24`、`:313` | 等高行布局可以虚拟化 |
 | 虚线边框 `border_dashed` | `styled.rs:500` | 拖放目标、缺失文件 |
 
-仓库没有视频或音频解码、输出依赖（[待定问题 #13、#14](DESIGN_LANGUAGE.md#待定问题)）。下文视频与音频按最终形态书写，并标出不依赖解码器的第一阶段子集。
+视频与音频在应用内播放，各平台使用系统媒体栈，见 [播放后端](#播放后端)。
 
 Kit 默认图标集只有 106 个（`gpui-kit-assets-0.12.0/default-icons.txt`），包含 `play`、`pause`、`circle-alert`、`triangle-alert`；媒体需要的 `image-off`、`film`、`music`、`audio-lines`、`volume-2`、`volume-x`、`repeat`、`sparkles` 在完整 Lucide 集里，按现有方式加入 `ExtraIcons`（`crates/ui/src/assets.rs:8`）。
 
@@ -119,7 +119,8 @@ Kit 默认图标集只有 106 个（`gpui-kit-assets-0.12.0/default-icons.txt`�
 | 尺寸过大（像素数 > 100 MP 或解码超时 5 s） | 同"无法预览"，文字为"图片过大，无法预览" | 用默认应用打开 |
 | 没有读取权限 | `circle-alert` + "没有读取权限" | 在访达中显示 |
 | 远程图片未获授权（Markdown、AI 回复中） | `image-off` + "未加载远程图片" + 域名 `Metadata` | 在浏览器中打开 |
-| 视频 / 音频无解码能力（第一阶段） | 类型图标 + 时长未知；查看器中给出"用默认应用播放" | 用默认应用打开 |
+| 视频 / 音频编码不受平台媒体栈支持 | 有封面帧时显示封面帧（见 [播放后端](#播放后端) 的 FFmpeg 条件），否则类型图标；查看器中显示 InlineAlert Info "此编码无法在应用内播放"，不弹 AlertDialog | 用默认应用播放、在访达中显示 |
+| 播放中出错 | 停在最后一帧，控制条上方 InlineAlert Warning "播放中断" | 重试、用默认应用播放 |
 
 异常状态的文字一律 `text.secondary`，不用 `status.danger`：文件问题不是用户的错误操作。
 
@@ -187,41 +188,54 @@ Kit 默认图标集只有 106 个（`gpui-kit-assets-0.12.0/default-icons.txt`�
 
 `←` `→` 上一张 / 下一张；`Esc` 关闭；`+` `-` `0` `1` 缩放；`Space` 播放 / 暂停（视频、音频）；`I` 信息栏；`C` 对比；`Delete` 进入删除（可撤销素材用按住确认的工具条按钮，键盘长按同样生效）。
 
+## 播放后端
+
+视频与音频在应用内播放（[设计语言 · 已决定](DESIGN_LANGUAGE.md#已决定) #13、#14、#19）。仓库目前没有任何播放依赖（`crates/media/Cargo.toml` 只依赖 `logging`、`types`）。各平台使用系统自带的媒体栈，置于一个统一的 Openflow 播放接口之后；界面组件只依赖这个接口，不直接调用平台 API。TypeScript 版通过系统 WebView 的 `<video>` / `<audio>` 播放（master 分支 `apps/web/src/components/agent/mentionContent.vue:8-9`），底层也是同样三套平台栈，因此支持的格式与旧版一致。
+
+| 平台 | 媒体栈 | 视频帧进入 GPUI | 封面帧、悬停预览帧、波形 |
+| --- | --- | --- | --- |
+| macOS | AVFoundation | 解码输出 `CVPixelBuffer`，由 `surface()` 零拷贝显示（`gpui-pre-0.3.15/src/elements/surface.rs:13-17`、`:36`；`window.rs:5677` `paint_surface`）。`surface()` 只在 macOS / iOS 编译 | AVFoundation 自身的抽帧与读取能力 |
+| Linux | GStreamer | 帧拷到 CPU 端 BGRA，生成 `RenderImage`，经 `paint_image`（`window.rs:5575`）显示；换帧后用 `window.drop_image`（`window.rs:5697`）从图集释放上一帧 | GStreamer 管线抽帧与解码 PCM |
+| Windows | Media Foundation | 同 Linux | Media Foundation 的读取接口 |
+
+接口的约束（具体 trait、线程模型与归属 crate 由第三阶段的播放接口设计任务确定）：
+
+- 解码、音频输出与音画同步在媒体栈内完成，以音频为主时钟；界面线程只接收"当前帧 + 当前时间 + 状态"，不做解码。
+- 非 macOS 平台的帧分辨率不超过显示尺寸 × `window.scale_factor()`；不播放时不产生新帧，不请求动画帧。
+- 全应用同一时刻只有一路播放；悬停预览抽帧与波形计算在后台串行执行，离开可见范围即取消。
+- 播放状态（`PlaybackState`）是全局单例，路由切换不销毁它，这是迷你播放器和跨页播放的前提。
+- FFmpeg 只用于处理（转码、裁剪、拼接），不用于播放。TypeScript 版在首次需要时按需下载（master 分支 `apps/web/src/components/settings/ffmpegRequired.vue`）；Rust 版已有对应文案（`crates/ui/locales/media.yml:17-25`），设置页 `FfmpegSettingsTab` 仍为空（`crates/ui/src/settings/media_and_local_models.rs:1`）。封面帧、悬停预览帧和波形峰值默认由平台栈提供；只有平台栈报告"编码不支持"（常见于 Linux 缺少对应 GStreamer 插件、Windows 缺少 HEVC 等系统扩展）且 FFmpeg 已安装时，才用 FFmpeg 提取这三类数据。这种情况下仍不能在应用内播放，按 [异常状态](#异常状态) 处理。
+
 ## 视频
-
-### 第一阶段（不依赖解码器）
-
-- 网格与节点显示类型图标与文件名，时长未知时不显示时长角标。
-- 查看器中显示"在应用内预览视频需要视频解码组件"的 InlineAlert Info，主操作"用默认应用播放"，次操作"在访达中显示"；不再用 AlertDialog 打断（替换 `asset_viewer.rs:505-549`）。
-
-### 最终形态
 
 | 项 | 规则 |
 | --- | --- |
-| 封面帧 | 取 1 s 处或 10% 时长处中较早的非黑帧；按缩略图规则解码与缓存 |
-| 悬停预览 | 网格卡片与画布节点上，指针横向位置映射到时间，显示预先抽取的 10 帧中最接近的一帧；底部 2 px 进度线 `accent.default`；无声音；移出后回到封面帧。预览帧在首次悬停时后台抽取，缓存到项目缓存目录 |
+| 封面帧 | 取 1 s 处或 10% 时长处中较早的非黑帧；按缩略图规则解码与缓存；网格、画布节点、附件、查看器打开前都先显示封面帧 |
+| 时长角标 | 封面帧右下，`Metadata` "0:10"，`surface.scrim` 底、白色文字，圆角 `radius.sm`；时长未知时不显示 |
+| 悬停预览 | 网格卡片与画布节点上，指针横向位置映射到时间，显示预先抽取的 10 帧中最接近的一帧；底部 2 px 进度线 `accent.default`；无声音；移出后回到封面帧。预览帧在首次悬停时后台抽取，缓存到项目缓存目录，按文件修改时间失效 |
+| 查看器内播放 | MediaViewer 中视频以 Contain 显示在 `media_backdrop` 上，控制条见下；打开时先显示封面帧，首帧就绪后直接替换（不淡入，避免闪烁） |
 | 自动播放 | 网格与画布从不自动播放。查看器中 ≤ 15 s 的片段静音自动播放并循环（生成片段常见时长 5 / 10 / 15 s，`home/home.rs:1407`）；> 15 s 的视频停在封面帧等待播放。减弱动效时不自动播放 |
 | 声音 | 自动播放一律静音；用户手动开声后，本次会话内记住音量与静音状态 |
 | 循环 | ≤ 15 s 默认循环，其余默认不循环；控制条上可切换 |
 | 控制条 | 查看器底部的 FloatingToolbar，距底 16，不覆盖在画面上加渐变遮罩。内容：播放 / 暂停、"0:03 / 0:10"（`Metadata`）、时间轴（Kit Slider，悬停时 Tooltip 显示时间与 160 宽预览帧）、循环、静音 / 音量、倍速（0.5 / 1 / 1.5 / 2）。播放中指针静止 2 s 后淡出 |
-| 画布内 | 节点只显示封面帧与悬停预览；选中节点后按 `Space` 在节点内播放，其他节点不播放 |
+| 拖动时间轴 | 拖动中显示最近的关键帧（快速定位），松开后精确定位到该时间；拖动中不出声 |
+| 缓冲与加载 | 超过 `LOADING_DELAY`（200 ms，`img.rs:28`）仍无首帧时，画面中央显示 16 px Spinner；不显示进度百分比 |
+| 画布内 | 节点只显示封面帧与悬停预览；选中节点后按 `Space` 在节点内播放（静音开始，控制条简化为播放 / 暂停 + 进度线），其他节点不播放 |
 | 同时播放 | 全应用同一时刻只播放一个视频或音频；开始播放新的会暂停其他的 |
+| 生命周期 | 关闭查看器、离开画布视口或关闭项目时停止并释放解码资源；窗口失去焦点时继续播放，最小化时暂停视频（音频继续） |
 
 视频键盘（查看器中，视频获得焦点时）：`Space` 播放 / 暂停；`Shift+←` / `Shift+→` 后退 / 前进 5 s；`,` / `.` 逐帧；`M` 静音；`L` 循环。`←` / `→` 保留给上一个 / 下一个素材。
-
-显示路径：macOS 用 `surface()` 显示解码器输出的 `CVPixelBuffer`；其他平台把帧转为 `RenderImage`，并限制解码分辨率不超过显示尺寸 × 缩放因子。
 
 ## 音频
 
 | 项 | 规则 |
 | --- | --- |
-| 波形 | 后台一次性计算峰值（每逻辑 px 一对最小 / 最大值），按文件修改时间缓存；绘制为 2 px 宽、1 px 间距的竖条，`canvas()` 内 `paint_quad`；未播放部分 `text.muted`，已播放部分 `accent.default`；卡片中高 32，查看器中高 64 |
+| 波形 | 后台一次性计算峰值（每逻辑 px 一对最小 / 最大值），按文件修改时间缓存；绘制为 2 px 宽、1 px 间距的竖条，`canvas()` 内 `paint_quad`；未播放部分 `text.muted`，已播放部分 `accent.default`；卡片中高 32，查看器中高 64；峰值未就绪时画一条 1 px `border.default` 中线 |
 | 卡片 | 中性底上居中波形，左侧 28 圆形播放按钮，右下时长角标；类型图标 `audio-lines` 用 `category(Audio)` 色 |
 | 画布音频节点 | 波形 + 播放按钮 + 时长，宽 220、高 72 |
-| 播放 | 点击波形跳转到该位置；`Space` 播放 / 暂停（卡片或节点有焦点时） |
-| 迷你播放器 | 音频在播放、而用户离开了它所在的页面时出现：工作区在状态栏左侧，其他页面在全局侧栏底部工作区行上方；24 高，含播放 / 暂停、名称（截断）、"0:42 / 2:10"；点击名称回到来源 |
-| 跨页播放 | 切换路由、切换标签时继续播放；关闭项目或删除该文件时停止 |
-| 第一阶段 | 无解码器时显示类型图标与"用默认应用播放" |
+| 播放 | 点击波形跳转到该位置；`Space` 播放 / 暂停（卡片或节点有焦点时）；查看器中控制条与视频相同（无倍速以外的画面项） |
+| 迷你播放器 | 音频在播放、而用户离开了它所在的页面时出现：工作区在状态栏左侧，其他页面在全局侧栏底部工作区行上方；24 高，含播放 / 暂停、名称（截断）、"0:42 / 2:10"、关闭；点击名称回到来源 |
+| 跨页播放 | 切换路由、切换标签、打开设置时继续播放；关闭项目、删除该文件或开始播放另一个视频 / 音频时停止 |
 
 ## 元数据
 
@@ -299,8 +313,8 @@ Kit 默认图标集只有 106 个（`gpui-kit-assets-0.12.0/default-icons.txt`�
 | MediaViewer | 全屏查看器：打开过渡、缩放平移、胶片条、信息栏、对比 | MediaFrame |
 | CompareView | 并排与滑块对比 | — |
 | GenerationFrame | 生成占位与七种状态 | MediaFrame、Shimmer、GenerativeArt |
-| VideoPlayer | 视频显示与控制条（最终形态） | 视频解码依赖 |
-| Waveform、AudioPlayer、MiniPlayer | 波形、播放控制、跨页迷你播放器 | 音频依赖 |
+| VideoPlayer | 视频显示、控制条、悬停预览 | 播放接口（[播放后端](#播放后端)） |
+| Waveform、AudioPlayer、MiniPlayer | 波形、播放控制、跨页迷你播放器 | 播放接口 |
 | AttachmentChip | 输入框与消息中的附件：图片 56 缩略图，其他文件类型图标 | MediaFrame |
 | MediaInfo | 元数据与生成来源 | Kit `DescriptionList` |
 

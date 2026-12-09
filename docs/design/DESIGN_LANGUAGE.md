@@ -83,7 +83,7 @@ Openflow 是灵感与创作的工作台。界面分两层：**工具层**（工�
 - 辉光级：外光不透明度 0 → 1 用 `motion.normal` + `easing_enter`，保持 `motion.normal`，再 `motion.slow` + `easing_exit` 回到 0。
 - 粒子级：辉光级 + 8 个 4 px 圆角方点，颜色依次取 `accent.default` 与五个有色相的分类色，自触发元素中心沿等分角度外移 16–28 px 并淡出，`motion.slow` + `easing_exit`，播放一次。
 - 减弱动效：只保留辉光的不透明度变化（`ReducedMotion::Continue`），不播放粒子。
-- 限制：同一对象只庆祝一次；任意 10 秒内最多一次；例行操作（保存、复制、设置变更）不庆祝；不出声；不全屏；不遮挡、不拦截输入。
+- 限制：粒子级只用于上表前两项（首个项目、首次生成成功）；同一对象只庆祝一次；任意 10 秒内最多一次；例行操作（保存、复制、设置变更）不庆祝；不出声；不全屏；不遮挡、不拦截输入。
 
 ### 防止千篇一律
 
@@ -361,6 +361,14 @@ GPUI 只提供线性渐变 `linear_gradient(angle, from, to)`（`gpui-pre-0.3.15
 | 1 | 按钮光标 | 按钮、菜单项、可选行、卡片用箭头；只有链接与类链接文字用手形（`crates/AGENTS.md`） | 删除 `crates/ui/src/design.rs` 的 `clickable` 手形光标；`ui_snapshot` 的 `hover-primary-button` 报告由 `PointingHand` 变为 `Arrow` |
 | 8 | 删除确认 | 可撤销的删除（节点、素材、会话）用按住确认 + 撤销 Toast；不可撤销的删除用 AlertDialog | [HoldToConfirmButton](COMPONENTS.md#holdtoconfirmbutton)、[通用模式 · 撤销与重做](PATTERNS.md#撤销与重做)；按住确认的标签与 AlertDialog 一样写明对象与范围（`crates/ui/AGENTS.md`） |
 | 11 | 应用代码的主题读取 | 应用与共享组件只读 `AppTheme`；`cx.theme()` 只由 Kit 组件内部读取 | 实施时修订 `crates/AGENTS.md` 组件设计第 4 条，作为第三阶段的独立任务；在此之前新代码已按本决定书写 |
+| 12 | 窗口最小尺寸 | 960 × 700 | 修改 `crates/ui/src/ui.rs:128` 与 `shell/menu_and_window.rs:106-107` 的现值 960 × 600；[页面布局 · 最小尺寸](LAYOUT.md#最小尺寸) 以此为下限，高度 700–759 按 Short 规则 |
+| 13 | 应用内视频播放 | 应用内完整实现：封面帧、悬停预览帧、查看器与画布内播放 | [媒体呈现 · 视频](MEDIA.md#视频)；后端见 #19 |
+| 14 | 应用内音频播放 | 应用内完整实现：波形、迷你播放器、切换页面后继续播放 | [媒体呈现 · 音频](MEDIA.md#音频)；后端见 #19 |
+| 15 | 粒子级庆祝 | 允许，只用于首个项目与首次生成成功 | [庆祝](#庆祝)；其余里程碑只用辉光级 |
+| 16 | `Hero` 字体角色 | 接受 40/48 600 | [字体](#字体)；E3 每屏至多一处，与 `Display` 不同屏 |
+| 17 | 多窗口 | 单主窗口；媒体查看器是窗口内浮层 | [通用模式 · 多窗口](PATTERNS.md#多窗口) |
+| 18 | 后台任务的集中入口 | 状态栏"任务"入口 + 任务 Popover；不做通知中心 | [通用模式 · 长任务与队列](PATTERNS.md#长任务与队列)、[TaskCenter](COMPONENTS.md#taskcenter) |
+| 19 | 音视频解码与播放后端 | 平台原生媒体栈置于统一的 Openflow 播放接口之后：macOS 用 AVFoundation，Linux 用 GStreamer，Windows 用 Media Foundation；FFmpeg 只用于处理，不用于播放 | [媒体呈现 · 播放后端](MEDIA.md#播放后端) |
 
 ## 待定问题
 
@@ -376,10 +384,3 @@ GPUI 只提供线性渐变 `linear_gradient(angle, from, to)`（`gpui-pre-0.3.15
 | 7 | 应用内"减弱动态效果"开关 | A. 外观页提供"跟随系统 / 开 / 关"，调用 `set_reduce_motion_preference`（`gpui-base-0.12.0/src/reduce_motion.rs:111`）；B. 只跟随系统 | A |
 | 9 | 弹窗纵向定位 | A. 所有 Dialog / AlertDialog 顶边位于视口高 15%（最小 48）；B. 全部垂直居中；C. 保持 Kit 默认 10% | A |
 | 10 | 侧栏折叠形态 | A. 折叠为 52 宽图标栏；B. 完全隐藏 | A |
-| 12 | 窗口最小尺寸 | A. 最小 960 × 700；B. 保持代码现值 960 × 600（`crates/ui/src/ui.rs:128`、`shell/menu_and_window.rs:106-107`） | A。[页面布局](LAYOUT.md#窗口尺寸) 以 960 × 700 为设计下限，并给出高度不足 760 时的紧凑规则；选 B 时紧凑规则同样覆盖 600–700 |
-| 13 | 应用内视频播放 | A. 引入视频解码依赖，应用内显示封面帧、悬停预览帧并播放；B. 应用内显示封面帧与元数据，播放交给系统播放器；C. 维持现状（`home/asset_viewer.rs:505` 只提供"在访达中显示"） | 先 B 后 A。仓库没有任何视频解码依赖；macOS 可用 `surface()` 零拷贝显示 `CVPixelBuffer`（`gpui-pre-0.3.15/src/elements/surface.rs:13-17`、`:36`），其他平台需逐帧转 `RenderImage`。[媒体呈现 · 视频](MEDIA.md#视频) 按 A 的最终形态书写，并标出 B 阶段的子集 |
-| 14 | 应用内音频播放 | A. 引入音频解码与输出依赖，提供波形、迷你播放器与跨页播放；B. 交给系统播放器 | A。音频节点与音频素材需要试听；仓库目前没有音频输出依赖 |
-| 15 | 粒子级庆祝 | A. 允许，限首个项目与首次生成；B. 只用辉光级 | A。见 [庆祝](#庆祝) |
-| 16 | `Hero` 字体角色 40/48 | 接受 / 不接受（E3 只用 `Display`） | 接受 |
-| 17 | 多窗口 | A. 单主窗口（现状：`shell/single_instance.rs` 把第二次启动转给已运行实例），媒体查看器为窗口内浮层；B. 允许把媒体查看器或第二个项目开在独立窗口 | A。见 [通用模式 · 多窗口](PATTERNS.md#多窗口) |
-| 18 | 后台任务的集中入口 | A. 状态栏"任务"入口 + 任务 Popover，不做通知中心；B. 完整通知中心 | A。见 [通用模式 · 长任务与队列](PATTERNS.md#长任务与队列) |

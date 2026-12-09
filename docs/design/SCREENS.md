@@ -131,7 +131,7 @@
 | 空素材库使用 Page 空状态，按钮为"打开示例素材"或 Outline 的导入（页头已有 Primary 导入）；拖放提示收进空状态描述 | EmptyState Page |
 | 素材卡悬停描边加强，类型角标用分类色；选中框画在图片外侧，不叠选中色覆层 | MediaCard、`category()` |
 | 预览改为 MediaViewer：从卡片位置过渡打开、中性媒体底、首尾不循环、`Cmd/Ctrl` + 滚轮缩放、无修饰滚轮平移、胶片条与信息栏、对比模式 | MediaViewer、CompareView、[媒体呈现 · 预览与查看器](MEDIA.md#预览与查看器) |
-| 视频预览不再弹 AlertDialog（`home/asset_viewer.rs:505-549`），在查看器内显示 InlineAlert 与"用默认应用播放" | MediaViewer、InlineAlert |
+| 视频在查看器内播放，替换只弹 AlertDialog 的现有实现（`home/asset_viewer.rs:505-549`）；网格卡片显示封面帧、时长与悬停预览，音频卡片显示波形与播放按钮；编码不受支持时在查看器内显示 InlineAlert 与"用默认应用播放" | MediaViewer、VideoPlayer、Waveform、[媒体呈现 · 视频](MEDIA.md#视频) |
 | 缩略图与查看器解码应用 EXIF 方向；查看器不再经 PNG 重新编码 | MediaFrame |
 
 ### `plugins` 插件

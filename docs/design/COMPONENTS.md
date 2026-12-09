@@ -400,7 +400,7 @@ SegmentedControl::new("projects-view", self.view)
 
 | 项 | 内容 |
 | --- | --- |
-| 用途 | 后台任务入口与任务列表（[待定问题 #18](DESIGN_LANGUAGE.md#待定问题)） |
+| 用途 | 后台任务入口与任务列表；不做通知中心（[已决定 #18](DESIGN_LANGUAGE.md#已决定)） |
 | API | `TaskCenterButton::new(id)`（状态栏与侧栏底部）；`TaskCenterPopover`（宽 360）读取 `AppState` 中的任务列表 |
 | 行 | 类型图标、名称、来源链接、StageProgress 或已用时、取消 / 重试 / 打开结果 |
 | 规则 | [通用模式 · 长任务与队列](PATTERNS.md#长任务与队列) |
@@ -483,10 +483,10 @@ SegmentedControl::new("projects-view", self.view)
 
 | 项 | 内容 |
 | --- | --- |
-| 用途 | 视频与音频的显示、控制和跨页播放（[待定问题 #13、#14](DESIGN_LANGUAGE.md#待定问题)） |
+| 用途 | 视频与音频的显示、控制和跨页播放（[已决定 #13、#14、#19](DESIGN_LANGUAGE.md#已决定)） |
 | API | `VideoPlayer::new(id, source).autoplay_muted(bool).loop_(bool)`；`Waveform::new(id, peaks: Arc<[f32]>).progress(f32).on_seek(…)`；`AudioPlayer::new(id, source)`；`MiniPlayer`（读取全局 `PlaybackState`） |
-| 实现 | macOS 视频帧用 `surface()`（`gpui-pre-0.3.15/src/elements/surface.rs:36`），其他平台转 `RenderImage`；波形用 `canvas()` + `paint_quad` |
-| 阶段 | 解码依赖确定前只实现"封面帧 + 用默认应用打开"的子集（[媒体呈现 · 视频](MEDIA.md#视频)） |
+| 实现 | 只依赖 Openflow 播放接口，不直接调用平台媒体 API（[媒体呈现 · 播放后端](MEDIA.md#播放后端)）；macOS 视频帧用 `surface()`（`gpui-pre-0.3.15/src/elements/surface.rs:36`），Linux 与 Windows 用逐帧 `RenderImage` 并以 `window.drop_image`（`window.rs:5697`）释放旧帧；波形用 `canvas()` + `paint_quad` |
+| 位置 | `crates/ui/src/design/media/{video,waveform,audio}.rs`；`PlaybackState` 的归属由播放接口设计任务确定 |
 
 #### AttachmentChip 与 MediaInfo
 

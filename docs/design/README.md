@@ -111,6 +111,7 @@
 | 比较两张图 | [媒体呈现 · 对比](MEDIA.md#对比) | CompareView |
 | 播放视频、悬停预览、自动播放 | [媒体呈现 · 视频](MEDIA.md#视频) | VideoPlayer |
 | 播放音频、波形、切页后继续播放 | [媒体呈现 · 音频](MEDIA.md#音频) | Waveform、MiniPlayer |
+| 选择解码库、接入平台媒体栈、决定何时用 FFmpeg | [媒体呈现 · 播放后端](MEDIA.md#播放后端) | VideoPlayer、AudioPlayer |
 | 显示尺寸、时长、模型、提示词 | [媒体呈现 · 元数据](MEDIA.md#元数据) | MediaInfo |
 | 透明图片、背景色、颜色准不准 | [媒体呈现 · 背景、透明与色彩](MEDIA.md#背景透明与色彩) | `media_backdrop()` |
 | 图片多了很卡 | [媒体呈现 · 性能](MEDIA.md#性能) | `ThumbnailCache` |
