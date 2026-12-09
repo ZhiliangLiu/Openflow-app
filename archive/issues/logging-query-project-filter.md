@@ -4,7 +4,7 @@
 
 ## 来龙去脉
 
-`logs.project_id` 列和 `LogRecord::project_id()` 已存在，事件与 span 里的 `project_id` 会写入该列。模块规格规定 `LogQuery::with_project_id`，见 [契约](../../docs/migration/modules/logging.md#对外提供)。
+`logs.project_id` 列和 `LogRecord::project_id()` 已存在，事件与 span 里的 `project_id` 会写入该列。模块规格规定 `LogQuery::with_project_id`，见 [契约](../../docs/migration/modules/logging.md#public-interface)。
 
 ## 当前缺口
 
@@ -22,7 +22,7 @@
 
 ## 相关
 
-- [logging 模块规格 › 契约](../../docs/migration/modules/logging.md#对外提供)
+- [logging 模块规格 › 契约](../../docs/migration/modules/logging.md#public-interface)
 - [logging 施工单](../../docs/migration/tasks/logging.md)
 - 修复任务：[LOG-1](../../docs/migration/tasks/remediation.md#log-1)、[LOG-4](../../docs/migration/tasks/remediation.md#log-4)
 - [查询实现](../../crates/logging/src/database.rs)

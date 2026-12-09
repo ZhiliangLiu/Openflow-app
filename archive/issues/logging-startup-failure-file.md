@@ -4,7 +4,7 @@
 
 ## 来龙去脉
 
-`init` 在安装订阅器之前失败时没有日志可查，Windows 图形程序也没有可见的 stderr。旧版的 Windows 启动器在失败时写 `app.log` 并弹出消息框（`master:apps/desktop/native/startupLauncher.cs`）。模块规格决定日志初始化失败时应用降级继续启动，并写入固定用户目录里的启动失败文件，见 [启动失败文件](../../docs/migration/modules/logging.md#启动失败文件)。
+`init` 在安装订阅器之前失败时没有日志可查，Windows 图形程序也没有可见的 stderr。旧版的 Windows 启动器在失败时写 `app.log` 并弹出消息框（`master:apps/desktop/native/startupLauncher.cs`）。模块规格决定日志初始化失败时应用降级继续启动，并写入固定用户目录里的启动失败文件，见 [启动失败文件](../../docs/migration/modules/logging.md#startup-failure-file)。
 
 ## 当前缺口
 
@@ -24,7 +24,7 @@
 
 ## 相关
 
-- [logging 模块规格 › 启动失败文件](../../docs/migration/modules/logging.md#启动失败文件)
+- [logging 模块规格 › 启动失败文件](../../docs/migration/modules/logging.md#startup-failure-file)
 - [logging 施工单](../../docs/migration/tasks/logging.md)
 - 修复任务：[LOG-1](../../docs/migration/tasks/remediation.md#log-1)、[LOG-3](../../docs/migration/tasks/remediation.md#log-3)
 - [初始化实现](../../crates/logging/src/handle.rs)

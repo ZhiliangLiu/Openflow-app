@@ -23,8 +23,8 @@
 
 ## 相关
 
-- [connectors 模块规格](../../docs/migration/modules/connectors.md#持久授权)
-- [app 模块规格](../../docs/migration/modules/app.md#连接器授权与审批)
-- [connectors 施工单](../../docs/migration/tasks/connectors.md#t2-实现-mcp-连接目录与调用)
+- [connectors 模块规格](../../docs/migration/modules/connectors.md#durable-approval)
+- [app 模块规格](../../docs/migration/modules/app.md#connector-grants-and-approvals)
+- [connectors 施工单](../../docs/migration/tasks/connectors.md#t2-implement-mcp-connections-catalogs-and-calls)
 - [remediation CN-2](../../docs/migration/tasks/remediation.md#cn-2)
 - [remediation APP-7](../../docs/migration/tasks/remediation.md#app-7)

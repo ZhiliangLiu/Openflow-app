@@ -23,8 +23,8 @@
 
 ## 相关
 
-- [app 模块规格](../../docs/migration/modules/app.md#契约contracts)
+- [app 模块规格](../../docs/migration/modules/app.md#contracts)
 - [app 施工单](../../docs/migration/tasks/app.md)
-- [connectors 模块规格](../../docs/migration/modules/connectors.md#宿主装配契约)
+- [connectors 模块规格](../../docs/migration/modules/connectors.md#host-assembly-contract)
 - [remediation APP-1](../../docs/migration/tasks/remediation.md#app-1)
 - `crates/app/src/contracts.rs`

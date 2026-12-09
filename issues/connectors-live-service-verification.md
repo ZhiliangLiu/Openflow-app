@@ -4,7 +4,7 @@ Module: connectors
 
 ## Background
 
-Current MCP, A2A and web capabilities are accepted only with local fake services, loopback HTTP and fixed fixtures. Real remote MCP services, A2A teams, DuckDuckGo HTML pages, DeepSeek Search and Tavily have no recordings or manual integration testing; the DeepSeek search endpoint's path, host name and fields are still [external facts to be verified](../docs/migration/modules/connectors.md#待定问题).
+Current MCP, A2A and web capabilities are accepted only with local fake services, loopback HTTP and fixed fixtures. Real remote MCP services, A2A teams, DuckDuckGo HTML pages, DeepSeek Search and Tavily have no recordings or manual integration testing; the DeepSeek search endpoint's path, host name and fields are still [external facts to be verified](../docs/migration/modules/connectors.md#open-questions).
 
 ## Current gap
 
@@ -24,8 +24,8 @@ When a real service's protocol or page structure changes, the feature may fail o
 
 ## Related
 
-- [connectors module specification](../docs/migration/modules/connectors.md#联网搜索与网页读取)
-- [connectors work order](../docs/migration/tasks/connectors.md#t2-实现-mcp-连接目录与调用)
-- [connectors work order](../docs/migration/tasks/connectors.md#t4-实现-a2a-远端团队客户端)
-- [connectors work order](../docs/migration/tasks/connectors.md#t6-联网搜索与网页读取)
+- [connectors module specification](../docs/migration/modules/connectors.md#web-search-and-page-reading)
+- [connectors work order](../docs/migration/tasks/connectors.md#t2-implement-mcp-connections-catalogs-and-calls)
+- [connectors work order](../docs/migration/tasks/connectors.md#t4-implement-the-a2a-remote-team-client)
+- [connectors work order](../docs/migration/tasks/connectors.md#t6-web-search-and-page-reading)
 - [remediation CN-9](../docs/migration/tasks/remediation.md#cn-9)

@@ -4,7 +4,7 @@
 
 ## 来龙去脉
 
-[迁移规范](../../docs/migration/AGENTS.md#硬性约束)规定 `logging` 只在给定的日志目录中写入日志文件和诊断包。模块规格把导出固定到 `<日志目录>/exports/`，范围为 `from`、`to`、`run`，带记录上限和取消回调，由 `app` 与 `ui` 在文件管理器中显示结果，见 [诊断导出](../../docs/migration/modules/logging.md#诊断导出)。旧版没有诊断导出。
+[迁移规范](../../docs/migration/AGENTS.md#hard-constraints)规定 `logging` 只在给定的日志目录中写入日志文件和诊断包。模块规格把导出固定到 `<日志目录>/exports/`，范围为 `from`、`to`、`run`，带记录上限和取消回调，由 `app` 与 `ui` 在文件管理器中显示结果，见 [诊断导出](../../docs/migration/modules/logging.md#diagnostics-export)。旧版没有诊断导出。
 
 ## 当前缺口
 
@@ -28,7 +28,7 @@
 
 ## 相关
 
-- [logging 模块规格 › 诊断导出](../../docs/migration/modules/logging.md#诊断导出)
+- [logging 模块规格 › 诊断导出](../../docs/migration/modules/logging.md#diagnostics-export)
 - [logging 施工单](../../docs/migration/tasks/logging.md)
 - 修复任务：[LOG-1](../../docs/migration/tasks/remediation.md#log-1)、[LOG-3](../../docs/migration/tasks/remediation.md#log-3)、[LOG-5](../../docs/migration/tasks/remediation.md#log-5)
 - [诊断导出实现](../../crates/logging/src/diagnostics.rs)

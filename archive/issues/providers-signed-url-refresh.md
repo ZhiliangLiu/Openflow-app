@@ -4,7 +4,7 @@
 
 ## 来龙去脉
 
-Seedream 5.5 同步出图返回的图片 URL 有效期约 24 小时，Seedance 2.5 查询结果的视频 URL 同样只有 24 小时，任务 ID 则有 7 天。检查点会保存签名 URL 和过期时间；恢复时优先使用已保存的产物地址。模块规格的[下载](../../docs/migration/modules/providers.md#下载)一节规定：401、403、404、410 视为地址过期，检查点有 `provider_data` 时经恢复端口刷新一次，没有远端 ID 的同步结果返回 `ResultUnknown`。旧版同样只刷新一次（`master:apps/server/src/utils/media/generation.ts`）。
+Seedream 5.5 同步出图返回的图片 URL 有效期约 24 小时，Seedance 2.5 查询结果的视频 URL 同样只有 24 小时，任务 ID 则有 7 天。检查点会保存签名 URL 和过期时间；恢复时优先使用已保存的产物地址。模块规格的[下载](../../docs/migration/modules/providers.md#download)一节规定：401、403、404、410 视为地址过期，检查点有 `provider_data` 时经恢复端口刷新一次，没有远端 ID 的同步结果返回 `ResultUnknown`。旧版同样只刷新一次（`master:apps/server/src/utils/media/generation.ts`）。
 
 ## 当前缺口
 

@@ -4,7 +4,7 @@
 
 ## 来龙去脉
 
-[canvas 模块规格](../../docs/migration/modules/canvas.md#命令与撤销)规定 `undo`、`redo` 先预检栈顶记录的全部操作，预检通过才应用，失败返回 `HistoryConflict` 并保持文档、两个栈和修订号不变；`CanvasSession::content_revision()` 公开，供 `app` 的视图缓存和复制命令的 `expected_content_revision` 使用。`crates/canvas/src/session.rs` 的 `undo`、`redo` 返回 `Option<CanvasChange>`，`content_revision` 是 `pub(crate)`。
+[canvas 模块规格](../../docs/migration/modules/canvas.md#commands-and-undo)规定 `undo`、`redo` 先预检栈顶记录的全部操作，预检通过才应用，失败返回 `HistoryConflict` 并保持文档、两个栈和修订号不变；`CanvasSession::content_revision()` 公开，供 `app` 的视图缓存和复制命令的 `expected_content_revision` 使用。`crates/canvas/src/session.rs` 的 `undo`、`redo` 返回 `Option<CanvasChange>`，`content_revision` 是 `pub(crate)`。
 
 ## 当前缺口
 
@@ -25,7 +25,7 @@
 
 ## 相关
 
-- [canvas 模块规格](../../docs/migration/modules/canvas.md#命令与撤销)
+- [canvas 模块规格](../../docs/migration/modules/canvas.md#commands-and-undo)
 - [canvas 施工单](../../docs/migration/tasks/canvas.md)
 - [修复施工单 CV-1](../../docs/migration/tasks/remediation.md#cv-1)
 - [session.rs](../../crates/canvas/src/session.rs)

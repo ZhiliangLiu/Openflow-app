@@ -624,7 +624,7 @@ Serialization rules: the first output block writes the block gap of the document
   - The `Display` match in the stub has no `_` arm; `#[non_exhaustive]` only affects other crates.
 - **Logging and i18n**
   - No logging: this task only has declarations and stubs.
-  - i18n: keys handed to `ui` (format as in [ui localization](../modules/ui.md#多语言)). `master` has no `resources/i18n/` directory; the legacy dictionaries are at `master:packages/i18n/src/locales/{en,zhCn}.json` and `master:packages/nodes/textNode/i18n/{en,zhCn}.json`.
+  - i18n: keys handed to `ui` (format as in [ui localization](../modules/ui.md#localization)). `master` has no `resources/i18n/` directory; the legacy dictionaries are at `master:packages/i18n/src/locales/{en,zhCn}.json` and `master:packages/nodes/textNode/i18n/{en,zhCn}.json`.
 
     | Key | en | zh-CN | Legacy key |
     |---|---|---|---|
@@ -648,7 +648,7 @@ Serialization rules: the first output block writes the block gap of the document
   - Modify `library/rich-text/src/document.rs`: implement every method declared by task 1, adding `#[cfg(test)] mod tests` at the end.
   - Modify `library/rich-text/src/parse.rs`: implement `parse_document` and `parse_fragment`, adding `#[cfg(test)] mod tests` at the end.
   - Create `library/rich-text/tests/fixtures/readme-mixed-html.md`: a byte-for-byte copy of `master:README.md`. It contains an HTML layout table wrapped in `<div align="center">`, a badge paragraph in `<p align="center">`, `<details>`, two GFM tables, relative images under `./docs/images/...` and remote badge images. This is the public project home page, contains no secrets or personal data, and is copied unmodified.
-  - Create `library/rich-text/tests/fixtures/docs-readme.md`: a byte-for-byte copy of `master:docs/readme.md` (GFM tables, relative links, a `text` code block; the sample specified by the [text spec](../modules/text.md#验收与测试)). Copied unmodified.
+  - Create `library/rich-text/tests/fixtures/docs-readme.md`: a byte-for-byte copy of `master:docs/readme.md` (GFM tables, relative links, a `text` code block; the sample specified by the [text spec](../modules/text.md#acceptance-and-tests)). Copied unmodified.
   - Create `library/rich-text/tests/fixtures/task-list-and-table.md`: a byte-for-byte copy of `master:packages/skills/workflow/references/methods/assetDesign.md` (the GFM table starting at lines 29–37 and the task list at lines 160–164). Copied unmodified.
   - Create `library/rich-text/tests/fixtures/complex-html-table.md`: a legacy complex table sample built from `master`'s `serializeBlocks` output, with content in the code sketch below. `master` has no real Markdown document with `rowspan` (`git grep -l rowspan master -- '*.md'` returns nothing), so it is constructed per the `needsHtml` decision conditions and the `renderHTML` shape of the Tiptap table extension: the whole table on one line, cells with `colspan`/`rowspan`, including row spans, column spans, a two-paragraph cell and a `<th>` in row 4; it is followed by an attachment image path in the form produced by `queueImages`.
 - **Interfaces** Implement the `document.rs` and `parse.rs` signatures from task 1 with the following behavior.
@@ -1257,7 +1257,7 @@ Run at the repository root; expected results are below:
 | `cargo tree -p rich-text -e normal -d --locked \| grep -E '^(gpui\|markdown\|html5ever\|markup5ever)'` | No output (only one GPUI and one of each parser) |
 | `rg -n '//' library/rich-text/src library/rich-text/tests library/rich-text/examples \| rg -v 'https?://'` | No output (code has no comments) |
 
-The rationale for choosing the Markdown parser and the legacy HTML parsing dependency is in [migration plan §3](../MIGRATION_PLAN.md#3-模块迁移与依赖选型) and [rich-text module spec › Allowed dependencies](../modules/rich-text.md#允许的依赖).
+The rationale for choosing the Markdown parser and the legacy HTML parsing dependency is in [migration plan §3](../MIGRATION_PLAN.md#3-module-migration-and-dependency-selection) and [rich-text module spec › Allowed dependencies](../modules/rich-text.md#allowed-dependencies).
 
 ## 8. Open questions
 
@@ -1293,11 +1293,11 @@ The rationale for choosing the Markdown parser and the legacy HTML parsing depen
 | Performance: first layout, scrolling and input latency for a 100,000-character document and long tables | Manual M5 |
 | Accessibility: keyboard and screen reader verification of table navigation and selection reading | Manual M6; `tests/editor.rs::editor_root_exposes_multiline_text_role` |
 
-### 9.2 Done criteria ([independent delivery](../AGENTS.md#完成条件独立交付))
+### 9.2 Done criteria ([independent delivery](../AGENTS.md#completion-conditions-delivered-in-isolation))
 
 | Condition | Proof |
 |---|---|
-| 1. The contract in the module document matches the code | Review that the public items of `src/contracts.rs` and `src/editor.rs` are identical item by item to the [spec contract](../modules/rich-text.md#契约contracts); the extra `Focusable` is in open questions |
+| 1. The contract in the module document matches the code | Review that the public items of `src/contracts.rs` and `src/editor.rs` are identical item by item to the [spec contract](../modules/rich-text.md#contracts); the extra `Focusable` is in open questions |
 | 2. `cargo fmt --check`, `cargo clippy -p rich-text --all-targets -- --deny warnings` and `cargo test -p rich-text` pass | The corresponding commands in section 7 |
 | 3. Acceptance items pass, including legacy data round trips and comparison with `master` behavior | The 9.1 table; the fixtures are copies of `master:README.md`, `master:docs/readme.md` and `master:packages/skills/workflow/references/methods/assetDesign.md` plus samples constructed from `serializeBlocks` |
 | 4. Dependency edges follow the rules | The `cargo metadata` command and the three `cargo tree` commands in section 7 |

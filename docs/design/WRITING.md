@@ -102,7 +102,7 @@ Search-no-results states state the search term, distinguishing them from "there 
 - Tooltip: name + shortcut, "运行 ⌘↵" (Run ⌘↵); Tooltips on disabled controls state the reason: "先选择一个节点" (Select a node first). No more than one line.
 - Field description: state constraints and examples, do not restate the label: "用于在列表中显示，最多 40 个字" (Shown in the list, up to 40 characters).
 - Completion notice (Toast): past tense + object + optional action: "已添加到画布" (Added to canvas), "诊断包已导出" (Diagnostics bundle exported) + "打开所在文件夹" (Open containing folder).
-- Celebration copy: only at milestones, one sentence, may be warm: "你的第一个项目已创建，开始创作吧。" (Your first project is created. Start creating.) ([Design Language · Celebration](DESIGN_LANGUAGE.md#庆祝))
+- Celebration copy: only at milestones, one sentence, may be warm: "你的第一个项目已创建，开始创作吧。" (Your first project is created. Start creating.) ([Design Language · Celebration](DESIGN_LANGUAGE.md#celebration))
 
 ## Punctuation and Writing
 
@@ -135,7 +135,7 @@ Search-no-results states state the search term, distinguishing them from "there 
 | Token count | Thousands separators; k at ≥ 1000 | 12.4k | 12.4k |
 | Frame rate, sample rate | Number + unit | 24 fps / 48 kHz | 24 fps / 48 kHz |
 
-- Changing numbers use the `Metadata` font (monospace, [Design Language · Typography](DESIGN_LANGUAGE.md#字体)).
+- Changing numbers use the `Metadata` font (monospace, [Design Language · Typography](DESIGN_LANGUAGE.md#typography)).
 - Formatting is centralized in the **NEW** `crate::format` module ([Component Interfaces](COMPONENTS.md#crateformat)), replacing the scattered `format_size`, `format_modified`, `relative_time`.
 - Relative time refreshes once per minute, only while visible; hovering shows the full date and time.
 

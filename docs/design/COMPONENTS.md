@@ -24,7 +24,7 @@ Shared components follow the shape of the gpui-kit component family: a `#[derive
 | Accessibility | Icon buttons and icon-only segmented items must be given an accessible name at construction |
 | Tests | Unit-test logic such as state machines and layout calculations in `#[cfg(test)] mod tests` in the same file; validate visuals with `ui_snapshot` |
 
-The theme-reading boundary ([Design Language · Decided](DESIGN_LANGUAGE.md#已决定) #11): app code reads semantic tokens only from `AppTheme`. Rule 4 of the component design rules in `crates/AGENTS.md` currently says "read through `cx.theme()`" and is revised to this convention during implementation. `cx.theme()` (gpui-kit's `Theme`) is the result that `apply_to_kit` projects from `AppTheme` and is read only by Kit components themselves; app code does not read Kit colors such as `cx.theme().info` or `cx.theme().muted_foreground`.
+The theme-reading boundary ([Design Language · Decided](DESIGN_LANGUAGE.md#decided) #11): app code reads semantic tokens only from `AppTheme`. Rule 4 of the component design rules in `crates/AGENTS.md` currently says "read through `cx.theme()`" and is revised to this convention during implementation. `cx.theme()` (gpui-kit's `Theme`) is the result that `apply_to_kit` projects from `AppTheme` and is read only by Kit components themselves; app code does not read Kit colors such as `cx.theme().info` or `cx.theme().muted_foreground`.
 
 Kit overlay objects (`Dialog`, `AlertDialog`, `PopupMenu`) are built by Root every frame through closures and cannot be `RenderOnce`. Their shared entry is a builder struct of the same shape (`AppDialog`, `AppMenuItem`), converted to the Kit type in `build`.
 
@@ -180,8 +180,8 @@ Each component lists the tokens it reads, its states and motion, and the existin
 | --- | --- |
 | Purpose | Hero area of E3 pages: home greeting, welcome page first step, empty project |
 | API | `HeroHeader::new(id, title).subtitle(…).art(Option<GenerativeArt>).wash(bool).child(…)` (`child` holds the input or primary action) |
-| Tokens | `TypographyRole::Display` or `Hero`; `hero_wash()`; under Short height the title drops to `PageTitle` ([Page Layout · Height Classes](LAYOUT.md#高度分级)) |
-| Rules | One per screen; counts toward the expressive element budget ([Design Language · Expressiveness Tiers](DESIGN_LANGUAGE.md#表现力分级)); the first-reveal motion plays only the first time it appears in a session |
+| Tokens | `TypographyRole::Display` or `Hero`; `hero_wash()`; under Short height the title drops to `PageTitle` ([Page Layout · Height Classes](LAYOUT.md#height-classes)) |
+| Rules | One per screen; counts toward the expressive element budget ([Design Language · Expressiveness Tiers](DESIGN_LANGUAGE.md#expressiveness-tiers)); the first-reveal motion plays only the first time it appears in a session |
 | Replaces | `home/home.rs` greeting area, `home/welcome.rs` title area |
 
 #### FilterBar and SelectionBar
@@ -191,7 +191,7 @@ Each component lists the tokens it reads, its states and motion, and the existin
 | Purpose | Search, filtering, sorting, and view switching below browse page headers; replaced by a bulk action bar in multi-select |
 | API | `FilterBar::new(id).search(SearchField).filters(…).sort(…).view(SegmentedControl).active_tags(Vec<Tag>, on_clear)`; `SelectionBar::new(id, count).on_clear(…).actions(…).danger(…)` |
 | Tokens | Height 40 / 48; `style.space.control_gap`; Tag row gap 8 |
-| Rules | [Page Layout · Toolbars](LAYOUT.md#工具栏), [Common Patterns · Multi-Selection and Bulk Actions](PATTERNS.md#多选与批量操作) |
+| Rules | [Page Layout · Toolbars](LAYOUT.md#toolbars), [Common Patterns · Multi-Selection and Bulk Actions](PATTERNS.md#multi-selection-and-bulk-actions) |
 | Replaces | `home/assets.rs:968` `render_toolbar`, the tool row in `home/projects.rs` |
 
 #### AppSplit
@@ -228,7 +228,7 @@ Each component lists the tokens it reads, its states and motion, and the existin
 | Purpose | Feature rows that break the default grid (one large, four small) and horizontally scrolling rows |
 | API | `FeatureRow::new(id).feature(…).items(Vec<…>)`; `HorizontalScroller::new(id).item_width(px).children(…)` |
 | Implementation | `grid_cols(4)` + `col_span(2)` / `row_span(2)` (`gpui-pre-0.3.15/src/styled.rs:752`, `:836`, `:878`); 24-wide fade masks on both ends of horizontal rows (linear gradient to `surface.canvas`) |
-| Rules | Appearance conditions in [Page Layout · Breaking the Default Grid](LAYOUT.md#打破默认网格); FeatureRow degrades to a regular grid under Compact |
+| Rules | Appearance conditions in [Page Layout · Breaking the Default Grid](LAYOUT.md#breaking-the-default-grid); FeatureRow degrades to a regular grid under Compact |
 
 ### Buttons and Controls
 
@@ -361,7 +361,7 @@ Replaces: the text segmented control and accent color text buttons in `settings/
 | Purpose | Empty for the first time, empty within a region, no results |
 | API | `EmptyState::new(id, icon, title).variant(EmptyStateVariant::{Page, Inline, Compact}).description(…).action(…).art(Option<GenerativeArt>).drop_target(Option<DropZone>)` |
 | Tokens | Page: with `art`, a 160 × 120 generated graphic replaces the icon circle; otherwise icon 32 in a 64 px `accent.subtle` circle; `SectionTitle` + `Body`, `radius.card`; Inline: icon 16 + `Body`; Compact: one line `Caption`. Height is decided by the parent |
-| Rules | `art` is only allowed for page-level empty states at E1 and above ([Icons and Illustrations · Placement](ICONOGRAPHY.md#出现位置与尺寸)); in-region states and E0 pages use icons only |
+| Rules | `art` is only allowed for page-level empty states at E1 and above ([Icons and Illustrations · Placement](ICONOGRAPHY.md#placement-and-sizes)); in-region states and E0 pages use icons only |
 | Replaces | `home/projects.rs:578` `render_empty`, `home/plugins.rs:40-75` (including the 402-high container), `home/assets.rs:1465-1500`, `settings/logs.rs:863`, `workspace/workspace.rs:955,967`, the activity column empty text in `home/home.rs:1098/1137`, the empty cards in `settings/connectors.rs:846/936`, the details empty state in `settings/models.rs:2200`, `agent/panel.rs` empty conversation |
 
 #### InlineAlert
@@ -394,16 +394,16 @@ Keep the `Toast::{info, success, error}` API of `crates/ui/src/design/toast.rs` 
 | Purpose | Quantities needing attention: to review, failed, running task count |
 | API | `CountBadge::new(count: usize).attention(bool)` |
 | Tokens | Height 16, min width 16, horizontal padding 4; `Metadata` 10/14; neutral background `state.pressed`, `accent.default` background when `attention`; > 99 shows "99+" |
-| Rules | [Common Patterns · Badges](PATTERNS.md#徽标计数与状态点); never appears on the same object as StatusDot |
+| Rules | [Common Patterns · Badges](PATTERNS.md#badges-counts-and-status-dots); never appears on the same object as StatusDot |
 
 #### TaskCenter
 
 | Item | Content |
 | --- | --- |
-| Purpose | Background task entry and task list; no notification center ([Decided #18](DESIGN_LANGUAGE.md#已决定)) |
+| Purpose | Background task entry and task list; no notification center ([Decided #18](DESIGN_LANGUAGE.md#decided)) |
 | API | `TaskCenterButton::new(id)` (status bar and sidebar bottom); `TaskCenterPopover` (width 360) reads the task list from `AppState` |
 | Rows | Type icon, name, source link, StageProgress or elapsed time, cancel / retry / open result |
-| Rules | [Common Patterns · Long Tasks and Queues](PATTERNS.md#长任务与队列) |
+| Rules | [Common Patterns · Long Tasks and Queues](PATTERNS.md#long-tasks-and-queues) |
 | Replaces | The "N 个任务运行中" (N tasks running) text in `workspace/workspace.rs:1328` |
 
 #### DropZone
@@ -414,7 +414,7 @@ Keep the `Toast::{info, success, error}` API of `crates/ui/src/design/toast.rs` 
 | API | `DropZone::new(id).accepts(Vec<AssetType>).label(…).on_drop_paths(…).on_drop_assets(…).child(…)` |
 | Implementation | `drag_over::<ExternalPaths>` + `on_drop` (the existing form in `home/home.rs:688-691`); outer frame `border_dashed` (`gpui-pre-0.3.15/src/styled.rs:500`) |
 | Tokens | 2 px `accent.default` dashed border, `accent.subtle` background, centered `Caption` |
-| Rules | [Media Presentation · Drag and Drop](MEDIA.md#拖放), [Common Patterns · Drag and Drop](PATTERNS.md#拖放) |
+| Rules | [Media Presentation · Drag and Drop](MEDIA.md#drag-and-drop), [Common Patterns · Drag and Drop](PATTERNS.md#drag-and-drop) |
 
 #### StageProgress
 
@@ -467,7 +467,7 @@ All components live in **NEW** `crates/ui/src/design/media/`. Rules are in [Medi
 | --- | --- |
 | Purpose | Full-screen media viewing and before/after comparison |
 | API | `MediaViewer::open(items: Vec<MediaItem>, index, origin: Option<Bounds<Pixels>>, window, cx)`; `CompareView::new(id, before, after).mode(CompareMode::{SideBySide, Slider})` |
-| Behavior | Open / close transitions are a moving image drawn by the viewer itself (`origin` → Contain target frame, `motion.slow`); zoom, pan, and keyboard in [Media Presentation · Preview and Viewer](MEDIA.md#预览与查看器) |
+| Behavior | Open / close transitions are a moving image drawn by the viewer itself (`origin` → Contain target frame, `motion.slow`); zoom, pan, and keyboard in [Media Presentation · Preview and Viewer](MEDIA.md#preview-and-viewer) |
 | Logic and tests | Unit-test the zoom and pan constraints, stopping at the ends, and the slider clip width as pure functions |
 | Replaces | `ImageViewer`, `open_image_viewer`, and `open_video_viewer` in `home/asset_viewer.rs` |
 
@@ -483,9 +483,9 @@ All components live in **NEW** `crates/ui/src/design/media/`. Rules are in [Medi
 
 | Item | Content |
 | --- | --- |
-| Purpose | Video and audio display, control, and cross-page playback ([Decided #13, #14, #19](DESIGN_LANGUAGE.md#已决定)) |
+| Purpose | Video and audio display, control, and cross-page playback ([Decided #13, #14, #19](DESIGN_LANGUAGE.md#decided)) |
 | API | `VideoPlayer::new(id, source).autoplay_muted(bool).loop_(bool)`; `Waveform::new(id, peaks: Arc<[f32]>).progress(f32).on_seek(…)`; `AudioPlayer::new(id, source)`; `MiniPlayer` (reads the global `PlaybackState`) |
-| Implementation | Depends only on the Openflow playback interface, never calling platform media APIs directly ([Media Presentation · Playback Backends](MEDIA.md#播放后端)); macOS video frames use `surface()` (`gpui-pre-0.3.15/src/elements/surface.rs:36`), Linux and Windows use per-frame `RenderImage` and release old frames with `window.drop_image` (`window.rs:5697`); the waveform uses `canvas()` + `paint_quad` |
+| Implementation | Depends only on the Openflow playback interface, never calling platform media APIs directly ([Media Presentation · Playback Backends](MEDIA.md#playback-backends)); macOS video frames use `surface()` (`gpui-pre-0.3.15/src/elements/surface.rs:36`), Linux and Windows use per-frame `RenderImage` and release old frames with `window.drop_image` (`window.rs:5697`); the waveform uses `canvas()` + `paint_quad` |
 | Location | `crates/ui/src/design/media/{video,waveform,audio}.rs`; ownership of `PlaybackState` is decided by the playback interface design task |
 
 #### AttachmentChip and MediaInfo
@@ -507,7 +507,7 @@ All components live in **NEW** `crates/ui/src/design/media/`. Rules are in [Medi
 | API | `GenerativeArt::new(seed: u64).tone(ArtTone::{Vivid, Soft, Muted})` + `Styled` (size only) |
 | Rendering | Inside `canvas()` (`gpui-pre-0.3.15/src/elements/canvas.rs:10`), uses `PathBuilder` (`path_builder.rs:185`, `:196`) to construct 3–5 shapes, filling linear gradients with `paint_path` (`window.rs:5252`); all colors come from `cover_gradient(seed)`, `category()`, and `text.muted`; static |
 | Logic and tests | Seed → composition parameters as pure functions: the same seed is stable, different seeds distribute shapes and hues, and all coordinates are within 0–1 |
-| Rules | [Design Language · Generative Art](DESIGN_LANGUAGE.md#生成图形), [Icons and Illustrations · Illustrations](ICONOGRAPHY.md#插画) |
+| Rules | [Design Language · Generative Art](DESIGN_LANGUAGE.md#generative-art), [Icons and Illustrations · Illustrations](ICONOGRAPHY.md#illustrations) |
 
 #### Celebration
 
@@ -517,7 +517,7 @@ All components live in **NEW** `crates/ui/src/design/media/`. Rules are in [Medi
 | API | `Celebration::glow(id)` wraps the target element; `Celebration::burst(id, origin)` draws particles once above the target; the global `CelebrationGate` enforces "once per object, at most once in 10 s" |
 | Implementation | The glow is an opacity animation of the `accent_glow()` outer shadow; particles are 8 `paint_quad` calls inside `canvas()`, driven once by `with_animation` (`gpui-pre-0.3.15/src/elements/animation.rs:98`); under reduced motion only the glow opacity is kept (`ReducedMotion::Continue`) |
 | Logic and tests | Unit-test `CelebrationGate` throttling and deduplication |
-| Rules | [Design Language · Celebration](DESIGN_LANGUAGE.md#庆祝) |
+| Rules | [Design Language · Celebration](DESIGN_LANGUAGE.md#celebration) |
 
 ### Brand
 
@@ -548,7 +548,7 @@ All components live in **NEW** `crates/ui/src/design/media/`. Rules are in [Medi
 | Purpose | All data formatting: numbers, percentages, file sizes, dimensions, media durations, task elapsed time, relative time, dates, cost, token counts |
 | API | `format::size(bytes)`, `format::dimensions(w, h)`, `format::media_duration(d)`, `format::elapsed(d)`, `format::relative_time(then, now)`, `format::date(ts, now)`, `format::cost(amount, currency, estimate)`, `format::tokens(n)` |
 | Logic and tests | Pure functions; unit-test boundary values in both Chinese and English (0, 1, 999, 1000, 59 s, 60 s, 23 h, 7 d, across a year boundary) |
-| Rules | [Copy and Formatting · Data Formats](WRITING.md#数据格式) |
+| Rules | [Copy and Formatting · Data Formats](WRITING.md#data-formats) |
 | Replaces | `home/assets.rs:182` `format_size`, `:199` `format_modified`, `home/projects.rs:939` `relative_time` |
 
 #### ConceptIcon
@@ -557,7 +557,7 @@ All components live in **NEW** `crates/ui/src/design/media/`. Rules are in [Medi
 | --- | --- |
 | Purpose | The single mapping from concepts to icons |
 | API | `crate::design::icons::concept(Concept) -> IconName`; `asset_type(AssetType) -> (IconName, Option<Category>)`; `node_kind(NodeKind) -> (IconName, Category)`; `status(StatusTone) -> IconName` |
-| Rules | [Icons and Illustrations · Concepts and Icons](ICONOGRAPHY.md#概念与图标) |
+| Rules | [Icons and Illustrations · Concepts and Icons](ICONOGRAPHY.md#concepts-and-icons) |
 | Replaces | `home/assets.rs:165` `asset_type_icon`, `canvas/nodes.rs:25` `NodeKind::icon`, `shell/root.rs:82` `SettingsSection::icon` |
 
 #### `crate::layout`
@@ -566,7 +566,7 @@ All components live in **NEW** `crates/ui/src/design/media/`. Rules are in [Medi
 | --- | --- |
 | Purpose | Window width and height classes |
 | API | `WindowClass::from_width(Pixels) -> {Compact, Regular, Wide, Ultra}`; `HeightClass::from_height(Pixels) -> {Short, Regular}` |
-| Rules | [Page Layout · Window Sizes](LAYOUT.md#窗口尺寸); in-region layout uses `container_query`, not window width estimates |
+| Rules | [Page Layout · Window Sizes](LAYOUT.md#window-sizes); in-region layout uses `container_query`, not window width estimates |
 | Replaces | `shell/root.rs:130` `NARROW_WINDOW_WIDTH`, `home/assets.rs:39` and `home/projects.rs:30` `PAGE_SIDE_INSET` |
 
 ## New Theme Tokens
@@ -575,23 +575,23 @@ All new tokens live in `library/theme/src/` and do not change the palette file f
 
 | Location | New | Values |
 | --- | --- | --- |
-| `style.rs` `StyleTokens` | `motion: MotionTokens` | [Design Language · Motion Tokens](DESIGN_LANGUAGE.md#动效令牌) |
+| `style.rs` `StyleTokens` | `motion: MotionTokens` | [Design Language · Motion Tokens](DESIGN_LANGUAGE.md#motion-tokens) |
 | `style.rs` | `MotionTokens { instant, fast, normal, emphasis, slow, hold, confirm_hold: Duration; stagger_step: Duration; stagger_max_items: usize; distance_short, distance_medium: Pixels; easing_enter, easing_exit, easing_move: CubicBezier; spring_control, spring_move: SpringTokens }` | `CubicBezier { x1, y1, x2, y2: f32 }` and `SpringTokens { response: Duration, damping: f32 }` are ordinary structs constructible in `static` |
-| `style.rs` `StyleTokens` | `layout: LayoutTokens` | [Design Language · Spacing Rhythm](DESIGN_LANGUAGE.md#间距节奏) |
+| `style.rs` `StyleTokens` | `layout: LayoutTokens` | [Design Language · Spacing Rhythm](DESIGN_LANGUAGE.md#spacing-rhythm) |
 | `style.rs` `RadiusTokens` | `overlay`, `card` | Precision 10 / 8, Tactile 16 / 14 |
 | `style.rs` `ElevationTokens` | `overlay_blur`, `overlay_y`, `overlay_spread` | Precision 32 / 12 / −8, Tactile 56 / 24 / −12 |
 | `style.rs` `TypographyRole` | `Display`, `Body`, `Hero` | 32/40 600; 13/20 400; 40/48 600 |
 | `style.rs` `LayoutTokens` additions | `page_padding_x_compact`, `page_padding_top_compact`, `browse_max_width`, `grid_columns`, `grid_gutter`, `grid_gutter_compact`, `canvas_edge_margin` | 32, 24, 1440, 12, 24, 16, 12 / 16 ([Page Layout](LAYOUT.md)) |
-| `app_theme.rs` | `accent_gradient() -> Background` | [Design Language · Expressiveness Tools](DESIGN_LANGUAGE.md#表现工具) |
-| `app_theme.rs` | `media_backdrop(MediaBackdrop) -> Background`, `enum MediaBackdrop { Dark, Light, Gray, Checker }`; `media_checker(size: f32) -> Background` | Fixed neutral values, independent of palette ([Media Presentation · Background](MEDIA.md#背景透明与色彩)); the checkerboard uses `checkerboard` (`gpui-pre-0.3.15/src/color.rs:841`) |
+| `app_theme.rs` | `accent_gradient() -> Background` | [Design Language · Expressiveness Tools](DESIGN_LANGUAGE.md#expressiveness-tools) |
+| `app_theme.rs` | `media_backdrop(MediaBackdrop) -> Background`, `enum MediaBackdrop { Dark, Light, Gray, Checker }`; `media_checker(size: f32) -> Background` | Fixed neutral values, independent of palette ([Media Presentation · Background](MEDIA.md#background-transparency-and-color)); the checkerboard uses `checkerboard` (`gpui-pre-0.3.15/src/color.rs:841`) |
 
 | `app_theme.rs` `Elevation` | `Overlay` | Reads `overlay_*` |
-| `app_theme.rs` `AppTheme` | `border_strong()`, `border_hairline()`, `accent_glow()`, `scrim_soft()`, `danger_surface()` | [Design Language · Derived Colors](DESIGN_LANGUAGE.md#派生颜色) |
+| `app_theme.rs` `AppTheme` | `border_strong()`, `border_hairline()`, `accent_glow()`, `scrim_soft()`, `danger_surface()` | [Design Language · Derived Colors](DESIGN_LANGUAGE.md#derived-colors) |
 | `app_theme.rs` | `category(Category) -> Hsla`, `enum Category { Text, Language, Image, Video, Audio, Tool }` | Same as above |
 | `app_theme.rs` | `state_layer(base: Hsla, state: Interaction) -> Hsla`, `enum Interaction { Rest, Hover, Pressed, Selected, SelectedHover }` | Composites `state.*` onto the base with `composite_over` (`color.rs:4`) |
 | `app_theme.rs` | `focus_ring(placement: FocusRingPlacement, gap: Hsla) -> Vec<BoxShadow>`, `enum FocusRingPlacement { Outset, Inset }` | Outset: first a 2 px `gap` color ring, then a 2 px `border.focus` ring; Inset: a single 2 px inner shadow |
 | `app_theme.rs` | `floating_shadow(Elevation) -> Vec<BoxShadow>` | `shadow(elevation)`, with a 1 px `effect.highlight` inner highlight appended in Dark mode regardless of style |
-| `app_theme.rs` | `cover_gradient(seed: u64) -> Background`, `hero_wash() -> [Background; 2]` | [Design Language · Gradients](DESIGN_LANGUAGE.md#渐变) |
+| `app_theme.rs` | `cover_gradient(seed: u64) -> Background`, `hero_wash() -> [Background; 2]` | [Design Language · Gradients](DESIGN_LANGUAGE.md#gradients) |
 
 The new fields and methods on `StyleTokens` and `AppTheme` follow the public type rules in `crates/AGENTS.md`; `MotionTokens` and `LayoutTokens` are marked `#[non_exhaustive]`.
 

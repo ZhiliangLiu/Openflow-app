@@ -4,7 +4,7 @@
 
 ## 来龙去脉
 
-旧版 `export.ts` 把项目目录导出为 ZIP（最多 10 000 条目、1 GiB，拒绝 `\` 与 `:`、链接与特殊文件，打开后比对设备号与 inode），`clone.ts` 的目标目录名为净化名称加随机后缀。[workspace 模块规格](../../docs/migration/modules/workspace.md#项目导出)定义 `export_project_archive`、`ExportOptions`、`ExportSummary`、`ArchiveProgress` 与 `project_directory_name`。`crates/workspace/src/archive.rs` 只有读取方向的暂存。
+旧版 `export.ts` 把项目目录导出为 ZIP（最多 10 000 条目、1 GiB，拒绝 `\` 与 `:`、链接与特殊文件，打开后比对设备号与 inode），`clone.ts` 的目标目录名为净化名称加随机后缀。[workspace 模块规格](../../docs/migration/modules/workspace.md#project-export)定义 `export_project_archive`、`ExportOptions`、`ExportSummary`、`ArchiveProgress` 与 `project_directory_name`。`crates/workspace/src/archive.rs` 只有读取方向的暂存。
 
 ## 当前缺口
 
@@ -24,7 +24,7 @@
 
 ## 相关
 
-- [workspace 模块规格](../../docs/migration/modules/workspace.md#项目导出)
+- [workspace 模块规格](../../docs/migration/modules/workspace.md#project-export)
 - [workspace 施工单](../../docs/migration/tasks/workspace.md)
 - [修复施工单 WS-8](../../docs/migration/tasks/remediation.md#ws-8)
 - 旧实现参考：`master:apps/server/src/routes/workspaces/files/export.ts`、`master:apps/server/src/routes/workspaces/clone.ts`

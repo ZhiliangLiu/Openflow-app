@@ -18,12 +18,12 @@ Users who rely on screen readers may be unable to locate table cells, confirm se
 
 ## Suggested next steps
 
-1. Per M6 in [rich-text work order task 12](../docs/migration/tasks/rich-text.md#任务-12示例人工验收与最终验收), run the example on macOS/Windows/Linux.
+1. Per M6 in [rich-text work order task 12](../docs/migration/tasks/rich-text.md#task-12-examples-manual-acceptance-and-final-acceptance), run the example on macOS/Windows/Linux.
 2. Record: focus and paragraph announcement after entering the editor, table Tab/arrow navigation, row and column position, selection announcement and task checkbox state.
 3. Closing condition: records are complete on all three platforms; when rows and columns are not announced, adjust table semantics or add accessible elements in this fix per the [issues rules](AGENTS.md), and rerun `cargo test -p rich-text --test editor` and `--test table`.
 
 ## Related
 
-- [rich-text module specification › IME, layout and accessibility](../docs/migration/modules/rich-text.md#ime布局与可访问性)
-- [rich-text work order task 11](../docs/migration/tasks/rich-text.md#任务-11复杂表格)
-- [rich-text work order task 12](../docs/migration/tasks/rich-text.md#任务-12示例人工验收与最终验收)
+- [rich-text module specification › IME, layout and accessibility](../docs/migration/modules/rich-text.md#ime-layout-and-accessibility)
+- [rich-text work order task 11](../docs/migration/tasks/rich-text.md#task-11-complex-tables)
+- [rich-text work order task 12](../docs/migration/tasks/rich-text.md#task-12-examples-manual-acceptance-and-final-acceptance)

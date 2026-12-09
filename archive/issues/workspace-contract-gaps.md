@@ -4,7 +4,7 @@
 
 ## 来龙去脉
 
-[workspace 模块规格](../../docs/migration/modules/workspace.md#数据目录素材库与私有临时根)定义：`WorkspaceRoot::open_or_create`、`Workspace::create_private_directory`、`open_directory_root`、`read_limited`、`list_page`（`DirectoryPageRequest`、`DirectoryCursor`、`StaleCursor`）、`PrivateTemporaryRoot`（含 `sweep_abandoned`）和 `prepare_deletion_expecting`。旧版的数据目录创建、全局素材库读写与分页检索、浏览器资料目录均由 `app` 与 `connectors` 依赖这些接口。`crates/workspace/src/` 现有的 `WorkspaceRoot::open` 要求目录已存在，没有分页枚举，也没有私有临时根。
+[workspace 模块规格](../../docs/migration/modules/workspace.md#data-directory-asset-library-and-private-temporary-root)定义：`WorkspaceRoot::open_or_create`、`Workspace::create_private_directory`、`open_directory_root`、`read_limited`、`list_page`（`DirectoryPageRequest`、`DirectoryCursor`、`StaleCursor`）、`PrivateTemporaryRoot`（含 `sweep_abandoned`）和 `prepare_deletion_expecting`。旧版的数据目录创建、全局素材库读写与分页检索、浏览器资料目录均由 `app` 与 `connectors` 依赖这些接口。`crates/workspace/src/` 现有的 `WorkspaceRoot::open` 要求目录已存在，没有分页枚举，也没有私有临时根。
 
 ## 当前缺口
 
@@ -26,7 +26,7 @@
 
 ## 相关
 
-- [workspace 模块规格](../../docs/migration/modules/workspace.md#数据目录素材库与私有临时根)
+- [workspace 模块规格](../../docs/migration/modules/workspace.md#data-directory-asset-library-and-private-temporary-root)
 - [workspace 施工单](../../docs/migration/tasks/workspace.md)
 - [修复施工单 WS-4](../../docs/migration/tasks/remediation.md#ws-4)
 - [connectors 模块规格](../../docs/migration/modules/connectors.md)

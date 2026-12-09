@@ -4,7 +4,7 @@
 
 ## 来龙去脉
 
-`master` 不跟踪用户的 `settings.json` 或项目目录。`workspace` 的旧格式测试使用 `crates/workspace/tests/fixtures/legacy-settings.json` 和 `legacy-project.zip`，两份都是按 `master` 的 `conf` 格式与项目布局合成的脱敏样本，[验收](../../docs/migration/modules/workspace.md#验收与测试)据此编写。
+`master` 不跟踪用户的 `settings.json` 或项目目录。`workspace` 的旧格式测试使用 `crates/workspace/tests/fixtures/legacy-settings.json` 和 `legacy-project.zip`，两份都是按 `master` 的 `conf` 格式与项目布局合成的脱敏样本，[验收](../../docs/migration/modules/workspace.md#acceptance-and-tests)据此编写。
 
 ## 当前缺口
 
@@ -22,7 +22,7 @@
 
 ## 相关
 
-- [workspace 模块规格](../../docs/migration/modules/workspace.md#验收与测试)
+- [workspace 模块规格](../../docs/migration/modules/workspace.md#acceptance-and-tests)
 - [workspace 施工单](../../docs/migration/tasks/workspace.md)
 - [修复施工单 WS-10](../../docs/migration/tasks/remediation.md#ws-10)
 - [旧设置夹具](../../crates/workspace/tests/fixtures/legacy-settings.json)

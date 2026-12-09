@@ -14,7 +14,7 @@ Convert the legacy "screenwriting pipeline + production pipeline + video workben
 
 This skill contains both sub-workflows and the professional knowledge needed to complete them. Read the reference for the current stage first, then read the general methods and the chosen genre/style in `references/knowledge/` as required by that reference; do not declare completion after filling in a few summaries from the process table, and do not apply every genre and art style at once. See [source mapping](references/sourceMap.md) for legacy sources and migration trade-offs; do not call the legacy database, XML writing, or sub-agent-specific interfaces, and do not automatically apply another workflow's model routing.
 
-Check stage acceptance against the [output contract comparison](references/sourceMap.md#阶段产出契约对照) for content, count, source mapping, and status. Keep the legacy core outputs and the two production routes here; canvas storage, step-by-step confirmation, and generation acceptance are migration requirements. Do not treat identical stage names or created files as identical output, and do not promise that two AI generations will be word-for-word or frame-for-frame identical.
+Check stage acceptance against the [output contract comparison](references/sourceMap.md#stage-output-contract-comparison) for content, count, source mapping, and status. Keep the legacy core outputs and the two production routes here; canvas storage, step-by-step confirmation, and generation acceptance are migration requirements. Do not treat identical stage names or created files as identical output, and do not promise that two AI generations will be word-for-word or frame-for-frame identical.
 
 ## Locate progress and canvases first
 
@@ -41,7 +41,7 @@ Check stage acceptance against the [output contract comparison](references/sourc
 
 Images in an episode canvas are local references to the same asset files, not a second formal asset library. Cross-canvas edges are not allowed; switch to read the real asset output first, then create reference nodes in this episode. Media files keep their host-returned locations; do not move generation results under `assets/` just to tidy the canvas folder.
 
-The current `addCanvas` has no directory parameter. You must complete file-tree placement and rediscover real paths/IDs through the [canvas archiving method](references/canvasOperations.md#画布创建与归档) before filling in outputs; do not leave all canvases in the root directory and declare archiving complete.
+The current `addCanvas` has no directory parameter. You must complete file-tree placement and rediscover real paths/IDs through the [canvas archiving method](references/canvasOperations.md#canvas-creation-and-archiving) before filling in outputs; do not leave all canvases in the root directory and declare archiving complete.
 
 ## Main flow and confirmation gates
 

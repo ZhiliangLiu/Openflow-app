@@ -4,7 +4,7 @@ Module: agent
 
 ## Background
 
-The old `team.json` contains entry members, each member's `delegates`, `tools`, `skills` and `knowledge`, plus team-private tools and the three member tools `teamResources`, `delegate` and `requestInput` (`master:apps/server/src/agent/teams/index.ts`); the `subAgent` tool takes `tasks[]`, each item with `name`, `task`, optional `team`, `taskId` and `contextId`, and remote A2A teams are called by `teams/remote.ts`; during tool execution intermediate results are emitted through `onUpdate`, and `details` and accumulated `usage` are returned. The [teams and subagents](../docs/migration/modules/agent.md#团队与子-agent) section of the module specification changes subagents to the copied multi-agent v2 tools, with `spawn_agent` carrying `team`, `taskId` and `contextId`, and team members mapped to Agent roles.
+The old `team.json` contains entry members, each member's `delegates`, `tools`, `skills` and `knowledge`, plus team-private tools and the three member tools `teamResources`, `delegate` and `requestInput` (`master:apps/server/src/agent/teams/index.ts`); the `subAgent` tool takes `tasks[]`, each item with `name`, `task`, optional `team`, `taskId` and `contextId`, and remote A2A teams are called by `teams/remote.ts`; during tool execution intermediate results are emitted through `onUpdate`, and `details` and accumulated `usage` are returned. The [teams and subagents](../docs/migration/modules/agent.md#teams-and-subagents) section of the module specification changes subagents to the copied multi-agent v2 tools, with `spawn_agent` carrying `team`, `taskId` and `contextId`, and team members mapped to Agent roles.
 
 ## Current gap
 

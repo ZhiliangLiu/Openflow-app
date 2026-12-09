@@ -20,11 +20,11 @@ A large canvas may be noticeably slower in the new version than the old one, or 
 
 1. Run `cargo run -p node-graph --example large_graph --release --locked -- --nodes 2000 --bench` and `--nodes 5000 --edges 20000 --bench` three times each on macOS, Windows and Linux.
 2. Run `cargo test -p node-graph --lib --release --locked spatial::tests::port_query_timing_report -- --ignored --nocapture`.
-3. On the same device, measure the same scenario in the old version per [migration plan §1.2](../docs/migration/MIGRATION_PLAN.md#12-指标先测基线再定目标); when the old baseline is missing, state that in the record.
-4. Closing condition: the data from all three platforms is entered in [node-graph work order §7.3](../docs/migration/tasks/node-graph.md#73-人工验收记录); when a target is exceeded, optimize and re-measure in the same change.
+3. On the same device, measure the same scenario in the old version per [migration plan §1.2](../docs/migration/MIGRATION_PLAN.md#12-metrics-measure-the-baseline-first-then-set-targets); when the old baseline is missing, state that in the record.
+4. Closing condition: the data from all three platforms is entered in [node-graph work order §7.3](../docs/migration/tasks/node-graph.md#73-manual-acceptance-records); when a target is exceeded, optimize and re-measure in the same change.
 
 ## Related
 
-- [node-graph module specification › performance budget](../docs/migration/modules/node-graph.md#性能预算)
-- [node-graph work order T9](../docs/migration/tasks/node-graph.md#t9-大图示例与人工验收)
-- [Migration plan §1.2](../docs/migration/MIGRATION_PLAN.md#12-指标先测基线再定目标)
+- [node-graph module specification › performance budget](../docs/migration/modules/node-graph.md#performance-budget)
+- [node-graph work order T9](../docs/migration/tasks/node-graph.md#t9-large-graph-example-and-manual-acceptance)
+- [Migration plan §1.2](../docs/migration/MIGRATION_PLAN.md#12-metrics-measure-the-baseline-first-then-set-targets)

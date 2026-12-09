@@ -4,7 +4,7 @@
 
 ## 来龙去脉
 
-`workspace` 用结构许可让重命名、复制和删除对相交路径互斥。`lock_structure` 通过父目录枚举把已有路径段换成磁盘真实名称，但目标叶子尚不存在时保留调用方拼写。[并发](../../docs/migration/modules/workspace.md#并发)一节规定：不存在的路径段按“最深的已存在祖先目录身份”登记，同一祖先下任意两个含不存在路径段的结构操作互斥。
+`workspace` 用结构许可让重命名、复制和删除对相交路径互斥。`lock_structure` 通过父目录枚举把已有路径段换成磁盘真实名称，但目标叶子尚不存在时保留调用方拼写。[并发](../../docs/migration/modules/workspace.md#concurrency)一节规定：不存在的路径段按“最深的已存在祖先目录身份”登记，同一祖先下任意两个含不存在路径段的结构操作互斥。
 
 ## 当前缺口
 
@@ -22,7 +22,7 @@
 
 ## 相关
 
-- [workspace 模块规格](../../docs/migration/modules/workspace.md#并发)
+- [workspace 模块规格](../../docs/migration/modules/workspace.md#concurrency)
 - [workspace 施工单](../../docs/migration/tasks/workspace.md)
 - [修复施工单 WS-3](../../docs/migration/tasks/remediation.md#ws-3)
 - [结构许可实现](../../crates/workspace/src/access.rs)

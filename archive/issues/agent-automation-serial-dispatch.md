@@ -21,7 +21,7 @@
 
 ## 建议下一步
 
-1. 在 [AG-3](../../docs/migration/tasks/remediation.md#ag-3) 按规格的[自动化调度](../../docs/migration/modules/agent.md#自动化调度认领与恢复)重构 `AutomationManager`：管理器始终持有文档与租约；认领是短读改写，冲突时重读；每个 `RunId` 一个收尾任务，把结果合并进重新加载的快照；运行期间允许更新与取消。
+1. 在 [AG-3](../../docs/migration/tasks/remediation.md#ag-3) 按规格的[自动化调度](../../docs/migration/modules/agent.md#automation-scheduling-claiming-and-recovery)重构 `AutomationManager`：管理器始终持有文档与租约；认领是短读改写，冲突时重读；每个 `RunId` 一个收尾任务，把结果合并进重新加载的快照；运行期间允许更新与取消。
 2. 认领前检查会话是否忙，忙则约 3 秒后重试；存储读写错误时按递增间隔退避；目录统一经 `AutomationStore::workspace_for_directory` 匹配；认领时 `runs` 只保留最近 30 条。
 3. `stop_automations` 向全部在途运行传播取消并在总期限内等待，超时返回 `agent.shutdown_timeout`。
 4. 用可推进时钟和脚本模型同时触发两个任务，断言两个模型请求都在第一个运行结束前开始；覆盖运行期间更新、取消、忙会话重试、存储错误退避和全部取消。

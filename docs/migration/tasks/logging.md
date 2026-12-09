@@ -4074,7 +4074,7 @@ mod tests {
 - **Steps**
   1. Replace `crates/logging/src/diagnostics.rs` with the following complete content.
   2. Run this task's tests and the debug build.
-- **Caveats** Create the diagnostics directory exclusively under `<log directory>/exports/`; a caller-specified destination is not accepted. Range, record limit, and cancellation follow [module specification › Diagnostic export](../modules/logging.md#诊断导出). Take the maximum row ID first, then paginate with short transactions so export can finish while logging continues; rows deleted by maintenance during export are not guaranteed to remain visible. Both successful return and error cleanup verify directory and file identity; when a file at the original path is replaced, preserve the replacement. Rebuild applicable panic reports from allowlisted run evidence. No logs; the UI maps export results.
+- **Caveats** Create the diagnostics directory exclusively under `<log directory>/exports/`; a caller-specified destination is not accepted. Range, record limit, and cancellation follow [module specification › Diagnostic export](../modules/logging.md#diagnostics-export). Take the maximum row ID first, then paginate with short transactions so export can finish while logging continues; rows deleted by maintenance during export are not guaranteed to remain visible. Both successful return and error cleanup verify directory and file identity; when a file at the original path is replaced, preserve the replacement. Rebuild applicable panic reports from allowlisted run evidence. No logs; the UI maps export results.
 - **Tests** Verify exclusive conflict and that failure cleanup removes only this run's files; on Unix, verify that a replacement at the original path is preserved. T10 covers public export, privacy, and report linking.
 - **Completion criteria** `cargo test -p logging --locked --lib diagnostics::tests` passes 2 tests (Unix; Windows skips the original-path-replacement case), and the debug build exits with 0.
 
@@ -4919,7 +4919,7 @@ mod tests {
   1. Replace `crates/logging/src/handle.rs` with the following content. Validate the directory, complete sink startup, then register the process subscriber. Record a bridge conflict as partial degradation.
   2. Create `crates/logging/tests/logging.rs` with the following content. Run scenarios that involve global state through child processes of the current test binary.
   3. Run §7.
-- **Caveats** Callers specify filtering by target and level. Invalid directives do not replace the previous filter configuration. The precedence of initial filter directives and `FilterPinned` are in [module specification › Filter rule precedence](../modules/logging.md#过滤规则优先级). `record_startup_failure` lives in `handle.rs` together with `init`; see [startup failure file](../modules/logging.md#启动失败文件). For an existing log directory, verify its type and permissions first, then use the canonical path. The guard releases in the background and waits at most 3 seconds. No recursive logging. Callers localize through the stable keys below.
+- **Caveats** Callers specify filtering by target and level. Invalid directives do not replace the previous filter configuration. The precedence of initial filter directives and `FilterPinned` are in [module specification › Filter rule precedence](../modules/logging.md#filter-rule-precedence). `record_startup_failure` lives in `handle.rs` together with `init`; see [startup failure file](../modules/logging.md#startup-failure-file). For an existing log directory, verify its type and permissions first, then use the canonical path. The guard releases in the background and waits at most 3 seconds. No recursive logging. Callers localize through the stable keys below.
 - **Tests** The public API child processes cover global state, the clean bridge path and conflicts, in-place preservation of the old app.log, safe fields, database/WAL/live/export/stderr/fallback privacy, concurrent processes, and normal-exit precedence. On Unix, verify that report links are not copied.
 - **Completion criteria** `cargo test -p logging --locked --test logging` passes 7 tests, then run final acceptance.
 
@@ -5553,7 +5553,7 @@ cargo test -p logging --locked
 cargo metadata --locked --format-version 1 --no-deps
 ```
 
-Check all dependencies of `logging` in the metadata's `packages` and the directories corresponding to `workspace_members`. `dependencies[].path` must not point to a workspace member, including build, test, renamed, and target-platform-specific dependencies. Use the [module acceptance table](../modules/logging.md#验收与测试) to compare the following evidence.
+Check all dependencies of `logging` in the metadata's `packages` and the directories corresponding to `workspace_members`. `dependencies[].path` must not point to a workspace member, including build, test, renamed, and target-platform-specific dependencies. Use the [module acceptance table](../modules/logging.md#acceptance-and-testing) to compare the following evidence.
 
 | Acceptance | Evidence |
 |---|---|

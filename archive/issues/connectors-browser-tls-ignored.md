@@ -22,7 +22,7 @@ Agent 或用户通过浏览器访问的 HTTPS 站点遭中间人攻击时不会�
 
 ## 相关
 
-- [connectors 模块规格](../../docs/migration/modules/connectors.md#浏览器与实时画面)
-- [connectors 施工单](../../docs/migration/tasks/connectors.md#t5-浏览器工具与实时画面)
+- [connectors 模块规格](../../docs/migration/modules/connectors.md#browser-and-live-view)
+- [connectors 施工单](../../docs/migration/tasks/connectors.md#t5-browser-tools-and-live-view)
 - [remediation CN-1](../../docs/migration/tasks/remediation.md#cn-1)
 - `crates/connectors/src/browser.rs`

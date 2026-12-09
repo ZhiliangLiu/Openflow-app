@@ -16,7 +16,7 @@
 8. When matching enums of this crate, list every variant so that the compiler catches newly added variants.
 9. Public struct fields are private, used through constructors, builders and accessors. Names use complete words without a `Kind` suffix.
 10. After each task run `cargo build -p types --locked` and the tests listed for the task. For the first build of T1 that generates the lock file, run a build once without `--locked`. Use only debug builds.
-11. Before writing code, use `git show master:<path>` to read the files listed in [module specification › master reference](../modules/types.md#master-参考), reading only behavior and ID shapes, and do not copy TypeScript.
+11. Before writing code, use `git show master:<path>` to read the files listed in [module specification › master reference](../modules/types.md#master-reference), reading only behavior and ID shapes, and do not copy TypeScript.
 
 ## 3. Dependency graph and parallel batches
 
@@ -126,7 +126,7 @@ External strings are validated through `parse` or JSON deserialization, and both
 - **Purpose** Provide four ID newtypes and safe validation of the session identifier. Without it, each consumer would decide ID legality on its own, leading to path traversal or lost log correlation.
 - **Prerequisites** The `id.rs` placeholder from T1 and the five re-exported names in `contracts.rs`.
 - **Files** Replace the whole `crates/types/src/id.rs` placeholder.
-- **Interfaces** Consistent with [module specification › contracts](../modules/types.md#对外提供):
+- **Interfaces** Consistent with [module specification › contracts](../modules/types.md#what-this-module-provides):
 
 | Item | Signature and behavior |
 |---|---|
@@ -210,7 +210,7 @@ External strings are validated through `parse` or JSON deserialization, and both
 |---|---|
 | Constants | Module-private: `MAX_PARAMS = 16`, `MAX_PARAM_KEY_BYTES = 48`, `MAX_PARAM_TEXT_CHARS = 256`, `MAX_EXTERNAL_MESSAGE_CHARS = 1024`, `MAX_CAUSES = 8`, all of type `usize`. |
 | `ParamValue` | `#[derive(Clone, Debug, PartialEq)]`, `#[non_exhaustive]`, with variants `Text(String)`, `Integer(i64)` and `Bool(bool)`. `From<String>`, `From<&str>`, `From<i64>`, `From<bool>`. Hand-written `Serialize`: the three variants call `serialize_str`, `serialize_i64` and `serialize_bool` respectively. Does not implement `Deserialize`; parameter deserialization is handled inside `AppError` (see below). |
-| `ExternalMessage` | A tuple struct wrapping a private `String`, `#[derive(Clone, PartialEq, Eq)]`. `pub fn new(text: &str) -> Option<Self>`: remove the characters listed in [module specification › text sanitization](../modules/types.md#文本清洗) (except `\n`), then take the first 1024 `char`s, returning `None` if the result is empty. `pub fn as_str(&self) -> &str`. Hand-written `Debug` emits the fixed text `ExternalMessage([redacted])`. `Serialize` is a string. Does not implement `Display` or `Deserialize`. |
+| `ExternalMessage` | A tuple struct wrapping a private `String`, `#[derive(Clone, PartialEq, Eq)]`. `pub fn new(text: &str) -> Option<Self>`: remove the characters listed in [module specification › text sanitization](../modules/types.md#text-sanitization) (except `\n`), then take the first 1024 `char`s, returning `None` if the result is empty. `pub fn as_str(&self) -> &str`. Hand-written `Debug` emits the fixed text `ExternalMessage([redacted])`. `Serialize` is a string. Does not implement `Display` or `Deserialize`. |
 | Parameter key validation | A module-private function taking `&str` and returning `bool`: non-empty, at most 48 bytes, the first byte an ASCII lowercase letter, and the rest lowercase letters, digits or `_`. |
 | Text sanitization | A module-private function `fn removable(character: char) -> bool`: returns `true` for `character.is_control()`, U+2028, U+2029, U+061C, U+200E, U+200F, U+202A through U+202E, U+2066 through U+2069, U+00AD, U+180E, U+200B through U+200D, U+2060 through U+2064, U+206A through U+206F, U+FEFF, U+FFF9 through U+FFFB, U+E0001 and U+E0020 through U+E007F. Write it with `matches!` range patterns and introduce no dependency. `ExternalMessage::new` uses it and keeps `'\n'`; parameter text uses it and does not keep `'\n'`. |
 | Parameter insertion | A module-private function taking `&mut BTreeMap<String, ParamValue>`, a `&str` key and a `ParamValue` value: return if the key is invalid; for a `Text` value, filter with the text sanitization first and then truncate to 256 `char`s; overwrite if the key already exists; otherwise insert only when the current item count is less than 16. Both the builder and deserialization call this function. |
@@ -367,16 +367,16 @@ Expect `cargo test -p types --locked` to report 35 unit tests (T2 5, T3 6, T4 16
 
 `tests/types.rs` verifies the crate-level public exports from outside the crate.
 
-Definition-of-done checklist (from [`../AGENTS.md`](../AGENTS.md#完成条件独立交付)):
+Definition-of-done checklist (from [`../AGENTS.md`](../AGENTS.md#completion-conditions-delivered-in-isolation)):
 
 | Criterion | Evidence |
 |---|---|
-| Contract matches code | Compare the re-exports in `src/contracts.rs` and the public methods of each type item by item against [module specification › contracts](../modules/types.md#对外提供); names, arguments and derives match. |
+| Contract matches code | Compare the re-exports in `src/contracts.rs` and the public methods of each type item by item against [module specification › contracts](../modules/types.md#what-this-module-provides); names, arguments and derives match. |
 | fmt, Clippy and tests pass | The commands above. |
-| Module acceptance items | Each row of [module specification › acceptance and testing](../modules/types.md#验收与测试) maps to: identifiers → T2; stable codes → T3; progress and task events → T5; cancellation token → T6 `child_token_follows_parent_only`; `AppError` → T4 and the T6 snapshots; threads and dependencies → T6 `public_types_are_send_sync_static` and `cargo metadata`. |
+| Module acceptance items | Each row of [module specification › acceptance and testing](../modules/types.md#acceptance-and-tests) maps to: identifiers → T2; stable codes → T3; progress and task events → T5; cancellation token → T6 `child_token_follows_parent_only`; `AppError` → T4 and the T6 snapshots; threads and dependencies → T6 `public_types_are_send_sync_static` and `cargo metadata`. |
 | Dependency edges | `cargo metadata` shows no internal dependency, and `types` does not depend on `logging`. |
 | Failure, cancellation and progress paths | Parse failures (T2, T3), deserialization failures and normalization (T4), unknown and invalid progress values (T5), cancellation propagation (T6). This crate has no IO and no other failure paths. |
 
 ### UI localization handover
 
-`types` defines no error or stage codes, so there are no keys to register in the `ui` work order. The `ui` work order must implement two mapping rules: `ErrorCode` → `error.<code>` and `StageCode` → `task.stage.<code>`, with unmapped codes showing generic copy plus the code. See [ui module specification › i18n](../modules/ui.md#多语言).
+`types` defines no error or stage codes, so there are no keys to register in the `ui` work order. The `ui` work order must implement two mapping rules: `ErrorCode` → `error.<code>` and `StageCode` → `task.stage.<code>`, with unmapped codes showing generic copy plus the code. See [ui module specification › i18n](../modules/ui.md#localization).

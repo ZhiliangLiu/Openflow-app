@@ -4,7 +4,7 @@ Module: logging
 
 ## Background
 
-Diagnostic export reads logs and database state in batches and outputs a directory without compression. The module specification has decided the export location, record limit (default 100,000, maximum 1,000,000), cancellation between batches and absence of a progress stream, see [diagnostic export](../docs/migration/modules/logging.md#诊断导出); the gap between the code and that design is recorded in [logging-export-contract](../archive/issues/logging-export-contract.md). Whether the default limit is appropriate depends on measurement.
+Diagnostic export reads logs and database state in batches and outputs a directory without compression. The module specification has decided the export location, record limit (default 100,000, maximum 1,000,000), cancellation between batches and absence of a progress stream, see [diagnostic export](../docs/migration/modules/logging.md#diagnostics-export); the gap between the code and that design is recorded in [logging-export-contract](../archive/issues/logging-export-contract.md). Whether the default limit is appropriate depends on measurement.
 
 ## Current gap
 
@@ -23,7 +23,7 @@ Exporting a large log may use too much memory or take too long; without data, th
 
 ## Related
 
-- [logging module specification](../docs/migration/modules/logging.md#待定问题)
+- [logging module specification](../docs/migration/modules/logging.md#open-questions)
 - [logging work order](../docs/migration/tasks/logging.md)
 - Fix task: [LOG-6](../docs/migration/tasks/remediation.md#log-6)
 - [Diagnostic export implementation](../crates/logging/src/diagnostics.rs)

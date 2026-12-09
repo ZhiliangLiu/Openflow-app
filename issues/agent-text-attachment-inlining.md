@@ -20,7 +20,7 @@ When a user sends a plain-text attachment, they expect the model to answer direc
 
 ## Suggested next steps
 
-1. In [AG-6](../docs/migration/tasks/remediation.md#ag-6), follow the specification's [mentions, attachments and skill commands](../docs/migration/modules/agent.md#提及附件与技能命令): `app` reads the `text/plain` attachment body (no larger than 400,000 bytes, no larger than 100,000 characters after decoding, strips the BOM, rejects invalid UTF-8) and hands it to `agent` with the attachment; over-limit input is rejected at send time rather than truncated.
+1. In [AG-6](../docs/migration/tasks/remediation.md#ag-6), follow the specification's [mentions, attachments and skill commands](../docs/migration/modules/agent.md#mentions-attachments-and-skill-commands): `app` reads the `text/plain` attachment body (no larger than 400,000 bytes, no larger than 100,000 characters after decoding, strips the BOM, rejects invalid UTF-8) and hands it to `agent` with the attachment; over-limit input is rejected at send time rather than truncated.
 2. Add a controlled `content` carrier field to `Attachment`, and have `build_context` put it into the attachment JSON as `content`; non-text attachments keep only a path.
 3. Cover fixed encodings, BOM, over-limit and invalid UTF-8 fixtures.
 4. Closing condition: `cargo test -p agent --locked --test context` passes and asserts that the text block in the request matches the old version's body.

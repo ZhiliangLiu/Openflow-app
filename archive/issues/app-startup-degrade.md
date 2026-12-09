@@ -18,12 +18,12 @@
 
 ## 建议下一步
 
-1. 按[项目打开与锁](../../docs/migration/modules/app.md#项目打开与锁)和[降级与失败](../../docs/migration/modules/app.md#降级与失败)由 [remediation `APP-3`](../../docs/migration/tasks/remediation.md#app-3) 施工。
+1. 按[项目打开与锁](../../docs/migration/modules/app.md#project-opening-and-locks)和[降级与失败](../../docs/migration/modules/app.md#degradation-and-failures)由 [remediation `APP-3`](../../docs/migration/tasks/remediation.md#app-3) 施工。
 2. 收口条件：`cargo test -p app --locked --test startup` 覆盖日志失败仍启动、能力快照含 `app.logging_unavailable`、启动失败文件内容，以及锁目录失败只让 `open_project` 失败。
 
 ## 相关
 
-- [app 模块规格](../../docs/migration/modules/app.md#降级与失败)
+- [app 模块规格](../../docs/migration/modules/app.md#degradation-and-failures)
 - [app 施工单](../../docs/migration/tasks/app.md)
 - [remediation APP-3](../../docs/migration/tasks/remediation.md#app-3)
 - [logging 模块规格](../../docs/migration/modules/logging.md)

@@ -203,5 +203,5 @@ Other entities can then register a callback to handle these events by doing `cx.
 1. **Stateless where possible**: use `RenderOnce`; keep state in entities only when needed.
 2. **Size system**: support `xs`, `sm`, `md` (default) and `lg` through a shared sizing trait.
 3. **Desktop conventions**: buttons use the `default` cursor, not `pointer`, unless they are link buttons. UI conventions beyond this list live in `crates/ui/AGENTS.md` and `docs/design/`.
-4. **Semantic theme tokens** (colors, spacing, radius, typography, shadows, motion) instead of per-component styling fields. App code and shared components read them from `AppTheme`; `cx.theme()` is read only inside kit components ([decision #11](../docs/design/DESIGN_LANGUAGE.md#已决定)).
+4. **Semantic theme tokens** (colors, spacing, radius, typography, shadows, motion) instead of per-component styling fields. App code and shared components read them from `AppTheme`; `cx.theme()` is read only inside kit components ([decision #11](../docs/design/DESIGN_LANGUAGE.md#decided)).
 5. **Internationalization**: use `rust-i18n`; visible UI copy must be localized, accessibility labels may stay in English.

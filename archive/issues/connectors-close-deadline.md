@@ -23,7 +23,7 @@
 
 ## 相关
 
-- [connectors 模块规格](../../docs/migration/modules/connectors.md#mcp-客户端)
-- [connectors 施工单](../../docs/migration/tasks/connectors.md#t2-实现-mcp-连接目录与调用)
+- [connectors 模块规格](../../docs/migration/modules/connectors.md#mcp-client)
+- [connectors 施工单](../../docs/migration/tasks/connectors.md#t2-implement-mcp-connections-catalogs-and-calls)
 - [remediation CN-6](../../docs/migration/tasks/remediation.md#cn-6)
 - `crates/connectors/src/mcp.rs`

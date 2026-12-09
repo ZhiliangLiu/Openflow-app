@@ -33,7 +33,7 @@ Paths are relative to the repository root; view them with `git show master:<path
 
 ## Allowed dependencies
 
-Internal: `types`, `logging`. If the rich-text prototype genuinely needs its own neutral document tree, update this spec and the dependency in [migration plan §2](../MIGRATION_PLAN.md#2-rust-应用结构) at the same time. Third-party:
+Internal: `types`, `logging`. If the rich-text prototype genuinely needs its own neutral document tree, update this spec and the dependency in [migration plan §2](../MIGRATION_PLAN.md#2-rust-application-structure) at the same time. Third-party:
 
 | Purpose | Choice | Notes |
 |---|---|---|

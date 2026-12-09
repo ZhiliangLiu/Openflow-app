@@ -2,7 +2,7 @@
 
 ## 1. Overview
 
-`trumanmap` provides blockout scene data, an editor and export, and the desktop app supervises a separate Bevy window. The host connects through [app U16](app.md#u16-白模预演会话与画布装配) to [UI-25b](ui.md#ui-25b-trumanmap-白模预演入口). Product behavior, the private protocol and the boundaries are defined by the [TrumanMap specification](../modules/trumanmap.md).
+`trumanmap` provides blockout scene data, an editor and export, and the desktop app supervises a separate Bevy window. The host connects through [app U16](app.md#u16-white-model-preview-sessions-and-canvas-assembly) to [UI-25b](ui.md#ui-25b-trumanmap-blockout-previs-entry). Product behavior, the private protocol and the boundaries are defined by the [TrumanMap specification](../modules/trumanmap.md).
 
 ## 2. Implementer rules
 
@@ -21,7 +21,7 @@ T1 first verifies and locks the window, process and dependencies. Production ass
 | `crates/trumanmap/src/editor.rs`, `crates/trumanmap/tests/editor.rs`, `crates/trumanmap/assets/THIRD_PARTY_LICENSES.txt` | T3; during dependency verification T1 records the selected Bevy, navigation and avoidance versions in the manifest |
 | `crates/trumanmap/src/export.rs`, `crates/trumanmap/tests/export.rs` | T4 |
 
-Adding the `trumanmap-studio` attribution, installation path and removal acceptance to the install manifest is handled by [app U16](app.md#u16-白模预演会话与画布装配) and the release integration owner.
+Adding the `trumanmap-studio` attribution, installation path and removal acceptance to the install manifest is handled by [app U16](app.md#u16-white-model-preview-sessions-and-canvas-assembly) and the release integration owner.
 
 ## 5. Data flow
 
@@ -32,9 +32,9 @@ Adding the `trumanmap-studio` attribution, installation path and removal accepta
 ### T1 Bevy companion process and bidirectional pipe
 
 - **Purpose**　Verify the window lifecycle and failure boundaries of two event loops, and avoid calling Bevy as a background thread of GPUI.
-- **Prerequisites**　Build the companion program prototype per [Process and window](../modules/trumanmap.md#进程与窗口) and prepare desktop environments for macOS, Windows and Linux. Prototype verification may come first; production assembly is gated on owner confirmation and three-platform evidence. Read `openEditor` and `closeEditor` in `master:packages/nodes/trumanMap/src/index.vue` and confirm that the standalone prototype still lets the main app own the session.
+- **Prerequisites**　Build the companion program prototype per [Process and window](../modules/trumanmap.md#process-and-window) and prepare desktop environments for macOS, Windows and Linux. Prototype verification may come first; production assembly is gated on owner confirmation and three-platform evidence. Read `openEditor` and `closeEditor` in `master:packages/nodes/trumanMap/src/index.vue` and confirm that the standalone prototype still lets the main app own the session.
 - **Files**　Update the Cargo manifest, crate root and contracts from §4; create `studio.rs`, `protocol.rs`, `main.rs` and the two T1 test files. Pre-place empty modules and the entry stubs needed to compile for T2–T4.
-- **Interface**　Implement `StudioConfig`, `Studio::run`, `StudioHandle::{take_events,focus,request_save,close}` and `StudioEvent` from the [specification](../modules/trumanmap.md#对外提供), plus the [private pipe protocol](../modules/trumanmap.md#私有管道协议). Use a fixed minimal scene as the fixture before T2.
+- **Interface**　Implement `StudioConfig`, `Studio::run`, `StudioHandle::{take_events,focus,request_save,close}` and `StudioEvent` from the [specification](../modules/trumanmap.md#public-interface), plus the [private pipe protocol](../modules/trumanmap.md#private-pipe-protocol). Use a fixed minimal scene as the fixture before T2.
 - **Steps**
   1. Verify and lock the Bevy/winit, glTF, navigation and avoidance combination. In `Cargo.toml` put Bevy and the rendering plugins behind the `studio` feature, and set `required-features = ["studio"]` on `[[bin]] name = "trumanmap-studio"`. Pure model and host library builds must not need Bevy in the default build.
   2. In `main.rs` create the window on the Bevy main thread; feed pipe results received in the background into a bounded queue, wake the window, and process them on the main thread. On the parent side, `studio.rs` starts the fixed binary and supervises replies and child restarts.

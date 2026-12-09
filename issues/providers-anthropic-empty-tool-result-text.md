@@ -26,7 +26,7 @@ If the API rejects empty text blocks, the tool loop over the Anthropic protocol 
 
 ## Related
 
-- [providers module specification: text protocol acceptance threshold](../docs/migration/modules/providers.md#文本协议验收门槛)
-- [providers work order T3](../docs/migration/tasks/providers.md#t3-文本流与模型目录)
+- [providers module specification: text protocol acceptance threshold](../docs/migration/modules/providers.md#text-protocol-acceptance-thresholds)
+- [providers work order T3](../docs/migration/tasks/providers.md#t3-text-streams-and-model-catalog)
 - [Real provider protocol recordings and manual integration testing](providers-real-protocol-fixtures.md)
 - `crates/providers/src/text.rs`

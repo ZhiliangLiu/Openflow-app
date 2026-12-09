@@ -1,8 +1,8 @@
 # Openflow Media Presentation
 
-This document specifies how images, video, and audio are presented in Openflow: thumbnails and aspect ratios, sizes for each scenario, views and density, loading, error and AI generation states, preview and viewer, video and audio playback, metadata, selection, drag and drop, background and color, and performance. Visual tokens are in [Design Language](DESIGN_LANGUAGE.md), the viewer's page composition in [Page Layout · Full-Screen Media Viewer](LAYOUT.md#g-全屏媒体查看), and scenario-based lookup in [the design documentation index](README.md).
+This document specifies how images, video, and audio are presented in Openflow: thumbnails and aspect ratios, sizes for each scenario, views and density, loading, error and AI generation states, preview and viewer, video and audio playback, metadata, selection, drag and drop, background and color, and performance. Visual tokens are in [Design Language](DESIGN_LANGUAGE.md), the viewer's page composition in [Page Layout · Full-Screen Media Viewer](LAYOUT.md#g-full-screen-media-viewer), and scenario-based lookup in [the design documentation index](README.md).
 
-Components or tokens marked **NEW** do not exist yet; interfaces are in [Component Interfaces · Media](COMPONENTS.md#媒体).
+Components or tokens marked **NEW** do not exist yet; interfaces are in [Component Interfaces · Media](COMPONENTS.md#media).
 
 ## Current State and Capability Boundaries
 
@@ -80,7 +80,7 @@ In one sentence: **Cover for browsing, Contain for judging.**
 
 | View | When | Rule |
 | --- | --- | --- |
-| Grid | Default view for assets, projects, pickers | Uniform frame ratio, Cover; columns computed automatically by minimum card width ([Page Layout · Grid](LAYOUT.md#内容宽度与栅格)) |
+| Grid | Default view for assets, projects, pickers | Uniform frame ratio, Cover; columns computed automatically by minimum card width ([Page Layout · Grid](LAYOUT.md#content-width-and-grid)) |
 | Equal-height rows | Generation result gallery, assets page "Keep ratio" option | Target height 200 per row, images keep their original ratio, fill the row width, the last row is not stretched; virtualized with variable-height `list` |
 | List | Many files, when attributes need comparing | Row height 48: thumbnail 40, name, type, dimensions or duration, size, modified time; columns sortable |
 
@@ -132,19 +132,19 @@ Generation result placeholders are drawn **at the requested ratio from the start
 | --- | --- | --- | --- |
 | `Queued` | Neutral background + low-opacity GenerativeArt (seeded by task ID) | "排队中" (Queued), "排队中 · 第 3 位" (Queued · position 3) when there is a position | Cancel |
 | `Running` | Kit Shimmer covering the whole frame; a 4-high progress bar at the bottom (determinate when the provider reports a percentage, filled with `accent_gradient()`; otherwise no progress bar) | "生成中 · 0:12" (Generating · 0:12), elapsed `Metadata` | Cancel |
-| `Succeeded` | [Generation reveal](DESIGN_LANGUAGE.md#动效模式); add a glow-tier celebration when the user is viewing it | — | Open, regenerate, variants |
-| `Failed` | `status.danger_surface` background + `circle-alert` 16 `status.danger` | One-line reason (localized copy from the error code, [Copy and Formatting · Errors](WRITING.md#错误信息)) | Retry, view details |
+| `Succeeded` | [Generation reveal](DESIGN_LANGUAGE.md#motion-patterns); add a glow-tier celebration when the user is viewing it | — | Open, regenerate, variants |
+| `Failed` | `status.danger_surface` background + `circle-alert` 16 `status.danger` | One-line reason (localized copy from the error code, [Copy and Formatting · Errors](WRITING.md#error-messages)) | Retry, view details |
 | `Cancelled` | Neutral background | "已取消" (Cancelled) | Regenerate |
 | `Interrupted` | Neutral background + `triangle-alert` `status.warning` | "已中断：应用在生成时关闭" (Interrupted: the app quit while generating) | Retry |
 | `ResultUnknown` | Neutral background + `triangle-alert` `status.warning` | "未收到结果，供应商可能仍在生成" (No result received; the provider may still be generating) | Check result, retry |
 
 - When several variants generate at the same time, each variant gets its own placeholder frame and completes independently; completion order does not affect position.
-- Running generations count in the status bar task entry ([Common Patterns · Long Tasks and Queues](PATTERNS.md#长任务与队列)).
+- Running generations count in the status bar task entry ([Common Patterns · Long Tasks and Queues](PATTERNS.md#long-tasks-and-queues)).
 - Failed, interrupted, and result-unknown states keep the original prompt and parameters, so "Retry" does not require re-entering them.
 
 ## Preview and Viewer
 
-The viewer is a **NEW** MediaViewer replacing the Dialog version in `home/asset_viewer.rs`; composition in [Page Layout · Full-Screen Media Viewer](LAYOUT.md#g-全屏媒体查看).
+The viewer is a **NEW** MediaViewer replacing the Dialog version in `home/asset_viewer.rs`; composition in [Page Layout · Full-Screen Media Viewer](LAYOUT.md#g-full-screen-media-viewer).
 
 ### Opening and Closing
 
@@ -190,7 +190,7 @@ The divider handle can receive focus, and `←` / `→` move it 5% each time. Wh
 
 ## Playback Backends
 
-Video and audio play in the app ([Design Language · Decided](DESIGN_LANGUAGE.md#已决定) #13, #14, #19). The repository currently has no playback dependency (`crates/media/Cargo.toml` depends only on `logging` and `types`). Each platform uses its built-in media stack behind a unified Openflow playback interface; UI components depend only on that interface and never call platform APIs directly. The TypeScript version plays through the system WebView's `<video>` / `<audio>` (master branch `apps/web/src/components/agent/mentionContent.vue:8-9`), which bottoms out in the same three platform stacks, so supported formats match the old version.
+Video and audio play in the app ([Design Language · Decided](DESIGN_LANGUAGE.md#decided) #13, #14, #19). The repository currently has no playback dependency (`crates/media/Cargo.toml` depends only on `logging` and `types`). Each platform uses its built-in media stack behind a unified Openflow playback interface; UI components depend only on that interface and never call platform APIs directly. The TypeScript version plays through the system WebView's `<video>` / `<audio>` (master branch `apps/web/src/components/agent/mentionContent.vue:8-9`), which bottoms out in the same three platform stacks, so supported formats match the old version.
 
 | Platform | Media stack | Video frames into GPUI | Cover frames, hover preview frames, waveform |
 | --- | --- | --- | --- |
@@ -249,11 +249,11 @@ Video keyboard (in the viewer, when the video has focus): `Space` play / pause; 
 - Use Kit `DescriptionList` in the details column and viewer info column: label column 88 wide `Caption` `text.secondary`, value `Body`, numbers and dimensions `Metadata`.
 - The prompt shows 4 lines by default with "expand" when longer; the adjacent "copy" button uses icon confirmation.
 - Cards show only the name and one line of metadata; in the generation gallery the model name appears as a small badge in the bottom-left on hover.
-- Format rules (numbers, durations, sizes, times) are in [Copy and Formatting · Data Formats](WRITING.md#数据格式).
+- Format rules (numbers, durations, sizes, times) are in [Copy and Formatting · Data Formats](WRITING.md#data-formats).
 
 ## Selection and Multi-Selection
 
-General rules are in [Common Patterns · Multi-Selection and Bulk Actions](PATTERNS.md#多选与批量操作). Media grid specifics:
+General rules are in [Common Patterns · Multi-Selection and Bulk Actions](PATTERNS.md#multi-selection-and-bulk-actions). Media grid specifics:
 
 - The selection frame is drawn outside the image: 2 px `accent.default` outset stroke with a 2 px surface-color gap to the image; an 18 circular check badge in the top-left (`accent.default` background, white check). **Do not overlay a selection tint on the image.**
 - In multi-select mode, unselected cards show an empty circle in the top-left on hover; clicking the circle toggles selection without opening.
@@ -301,7 +301,7 @@ General rules are in [Common Patterns · Multi-Selection and Bulk Actions](PATTE
 | Waveform peaks are computed once and cached | — |
 | No new full-size decodes during scrolling and zooming | Request again 150 ms after stopping |
 
-Overall budgets for animation and rendering are in [Common Patterns · Performance Budgets](PATTERNS.md#性能预算).
+Overall budgets for animation and rendering are in [Common Patterns · Performance Budgets](PATTERNS.md#performance-budgets).
 
 ## Components To Be Built
 
@@ -318,4 +318,4 @@ Overall budgets for animation and rendering are in [Common Patterns · Performan
 | AttachmentChip | Attachments in inputs and messages: 56 thumbnail for images, type icon for other files | MediaFrame |
 | MediaInfo | Metadata and generation provenance | Kit `DescriptionList` |
 
-Interfaces are in [Component Interfaces · Media](COMPONENTS.md#媒体).
+Interfaces are in [Component Interfaces · Media](COMPONENTS.md#media).

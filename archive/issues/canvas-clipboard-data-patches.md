@@ -4,7 +4,7 @@
 
 ## 来龙去脉
 
-旧版节点 `copy` 事件由各节点钩子返回数据补丁（`undefined` 删除键），覆盖文本、TrumanMap（`trumanMapSnapshot`、`trumanMapPath`）和镜头分析（`frameAnalysis`）节点，复制与创建副本共用同一机制。[canvas 模块规格](../../docs/migration/modules/canvas.md#剪贴板)规定 `ClipboardPayload::copy` 接收 `data_patches`，`has_workspace_references` 接收调用方给出的引用键。当前 `crates/canvas/src/clipboard.rs` 的 `copy` 参数为 `text_snapshots: &HashMap<NodeId, String>`，`has_workspace_references` 无参数且只认文本路径。
+旧版节点 `copy` 事件由各节点钩子返回数据补丁（`undefined` 删除键），覆盖文本、TrumanMap（`trumanMapSnapshot`、`trumanMapPath`）和镜头分析（`frameAnalysis`）节点，复制与创建副本共用同一机制。[canvas 模块规格](../../docs/migration/modules/canvas.md#clipboard)规定 `ClipboardPayload::copy` 接收 `data_patches`，`has_workspace_references` 接收调用方给出的引用键。当前 `crates/canvas/src/clipboard.rs` 的 `copy` 参数为 `text_snapshots: &HashMap<NodeId, String>`，`has_workspace_references` 无参数且只认文本路径。
 
 ## 当前缺口
 
@@ -24,7 +24,7 @@
 
 ## 相关
 
-- [canvas 模块规格](../../docs/migration/modules/canvas.md#剪贴板)
+- [canvas 模块规格](../../docs/migration/modules/canvas.md#clipboard)
 - [canvas 施工单](../../docs/migration/tasks/canvas.md)
 - [修复施工单 CV-4](../../docs/migration/tasks/remediation.md#cv-4)
 - [clipboard.rs](../../crates/canvas/src/clipboard.rs)

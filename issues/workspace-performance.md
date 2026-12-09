@@ -17,12 +17,12 @@ A very large asset directory or project may noticeably slow opening, saving, enu
 ## Suggested next steps
 
 1. Per [WS-11](../docs/migration/tasks/remediation.md#ws-11), add the `#[ignore]`-marked benchmark `crates/workspace/tests/performance.rs`, generate a 100,000-entry directory and a 1 GB sparse file on the same macOS device, and measure time and peak memory for enumeration, exact-name read, alias read, range read, `list_page` paging and `remove_stale_temporaries`.
-2. Compare with the old baseline (see [migration plan](../docs/migration/MIGRATION_PLAN.md#12-指标先测基线再定目标)); when a threshold is exceeded, evaluate caching real names by parent directory identity and add cache invalidation tests.
+2. Compare with the old baseline (see [migration plan](../docs/migration/MIGRATION_PLAN.md#12-metrics-measure-the-baseline-first-then-set-targets)); when a threshold is exceeded, evaluate caching real names by parent directory identity and add cache invalidation tests.
 3. Closing condition: `cargo test -p workspace --release --test performance -- --ignored --nocapture` passes on macOS and outputs each metric, with the numbers recorded in the PR description.
 
 ## Related
 
-- [workspace module specification](../docs/migration/modules/workspace.md#验收与测试)
+- [workspace module specification](../docs/migration/modules/workspace.md#acceptance-and-tests)
 - [workspace work order](../docs/migration/tasks/workspace.md)
 - [remediation work order WS-11](../docs/migration/tasks/remediation.md#ws-11)
 - [Name resolution implementation](../crates/workspace/src/platform.rs)

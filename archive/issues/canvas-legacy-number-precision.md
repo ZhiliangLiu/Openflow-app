@@ -4,7 +4,7 @@
 
 ## 来龙去脉
 
-`canvas` 原地往返旧画布文件。为不改变全工作区 `serde_json` 的 `to_value` 数字形状，`crates/canvas/Cargo.toml` 只启用 `preserve_order`，没有启用 `arbitrary_precision`。[canvas 模块规格](../../docs/migration/modules/canvas.md#数字表示)规定兼容基线是 JavaScript 读到的值：启用 `float_roundtrip` 使小数按 IEEE 754 正确舍入，超出 `u64` 的整数舍入为 `f64`，`-0` 写为 `-0.0`，`1e400` 这类溢出字面量使整份文件返回 `Json` 错误，`1e-400` 为 `0.0`。
+`canvas` 原地往返旧画布文件。为不改变全工作区 `serde_json` 的 `to_value` 数字形状，`crates/canvas/Cargo.toml` 只启用 `preserve_order`，没有启用 `arbitrary_precision`。[canvas 模块规格](../../docs/migration/modules/canvas.md#number-representation)规定兼容基线是 JavaScript 读到的值：启用 `float_roundtrip` 使小数按 IEEE 754 正确舍入，超出 `u64` 的整数舍入为 `f64`，`-0` 写为 `-0.0`，`1e400` 这类溢出字面量使整份文件返回 `Json` 错误，`1e-400` 为 `0.0`。
 
 ## 当前缺口
 
@@ -24,7 +24,7 @@
 
 ## 相关
 
-- [canvas 模块规格](../../docs/migration/modules/canvas.md#数字表示)
+- [canvas 模块规格](../../docs/migration/modules/canvas.md#number-representation)
 - [canvas 施工单](../../docs/migration/tasks/canvas.md)
 - [修复施工单 CV-2](../../docs/migration/tasks/remediation.md#cv-2)
 - [canvas 清单](../../crates/canvas/Cargo.toml)
