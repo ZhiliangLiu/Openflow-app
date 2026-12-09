@@ -1,111 +1,111 @@
-# 桌面端视觉改版工作计划
+# Desktop Visual Redesign Work Plan
 
-以 [设计规范](DESIGN_SPEC.md) 和其中的 Figma PNG 为验收依据。所有路径相对于仓库根目录。每个文件只有一个写入工作包，涉及多个功能的文件由所属工作包完成其中的全部视觉迁移。手动验收从 Graphite Light / Dark 开始，再检查 Tactile、Paper、Tide 和现有自定义强调色。各工作包保留动作、快捷键、本地化、数据校验及失败反馈。
+Acceptance is based on the [Design Spec](DESIGN_SPEC.md) and the Figma PNGs in it. All paths are relative to the repository root. Each file has exactly one writing work package; files touched by several features complete their entire visual migration inside the owning work package. Manual acceptance starts with Graphite Light / Dark, then checks Tactile, Paper, Tide, and existing custom accent colors. Every work package preserves actions, shortcuts, localization, validation, and failure feedback.
 
-## 1. 主题与 Kit 投影
+## 1. Theme and Kit Projection
 
-**目标**　让现有配色、两种几何风格和组件尺寸在同一解析结果中可用，修复导致表面、文字与互动状态趋同的 Kit 投影。
+**Goal** Make the existing palettes, the two geometry styles, and component sizes available from a single resolution result, and fix the Kit projection that makes surfaces, text, and interaction states converge.
 
-**独占路径**　`library/theme/src/`。
+**Exclusive path** `library/theme/src/`.
 
-**契约与前置**　此包先落地。保留 `ThemeRegistry::resolve`、`theme::install`、`cx.global::<theme::AppTheme>()`、`AppTheme::shadow(Elevation)` 和 `top_highlight()`。下游按现有 `AppTheme.colors.*`、`style.radius/border/space/font/elevation/canvas` 及 `style.default_size` 开发。补充以下只读 API，其他包可以在实现合入前按签名写调用。
+**Contract and Prerequisites** This package lands first. Keep `ThemeRegistry::resolve`, `theme::install`, `cx.global::<theme::AppTheme>()`, `AppTheme::shadow(Elevation)`, and `top_highlight()`. Downstream work builds on the existing `AppTheme.colors.*`, `style.radius/border/space/font/elevation/canvas`, and `style.default_size`. Add the following read-only APIs; other packages may write calls against the signatures before the implementation merges.
 
-- `AppTheme::accent_pressed(&self) -> Hsla`，将按下覆层合成到 accent.hover。
-- `StyleTokens::focus_ring_width(&self) -> Pixels` 和 `disabled_opacity(&self) -> f32`，分别读 2 px 和 0.45。
-- `StyleTokens::size_metrics(&self, size: Size) -> SizeMetrics`，字段与设计规范的 Size 表同名。Kit 自定义尺寸检查继续使用其既有规则。
-- `StyleTokens::typography(&self, role: TypographyRole, size: Size) -> TypographyMetrics`，按字体表返回 family、size、line_height、weight。应用字体安装和平台回退由现有初始化接入点读取。
-- `apply_to_kit` 统一设置 Kit 主色、disabled 派生所需的语义色、表面、控件投影和字体。Kit 已通过 `Theme::update` 同步 base theme，继续走同一入口。
+- `AppTheme::accent_pressed(&self) -> Hsla`, compositing the pressed overlay onto accent.hover.
+- `StyleTokens::focus_ring_width(&self) -> Pixels` and `disabled_opacity(&self) -> f32`, reading 2 px and 0.45 respectively.
+- `StyleTokens::size_metrics(&self, size: Size) -> SizeMetrics`, with field names matching the Size table in the design spec. Kit custom size checks keep using their existing rules.
+- `StyleTokens::typography(&self, role: TypographyRole, size: Size) -> TypographyMetrics`, returning family, size, line_height, and weight from the typography table. App font installation and platform fallback are read at the existing initialization entry point.
+- `apply_to_kit` uniformly sets the Kit primary color, the semantic colors needed for disabled derivatives, surfaces, control shadows, and fonts. Kit already syncs the base theme through `Theme::update`; keep using that same entry.
 
-**匹配**　[令牌与色板](figma/themeTokens.png)、[按钮与控件状态](figma/themeCore.png)、[两种风格的面板](figma/themeWorkspace.png)。
+**Matches** [Tokens and palette](figma/themeTokens.png), [Button and control states](figma/themeCore.png), [Panels in both styles](figma/themeWorkspace.png).
 
-**验收**　六组内置色逐项等于表格，现有自定义配色导入格式与主题偏好可读。普通层、下陷层、弹出层、状态栏和焦点的角色正确。Palette、Style 或 Appearance 切换后，普通 Kit 控件和自绘控件同时刷新。Tactile 推进边框、阴影和内高光时使用既有 elevation 路径。
+**Acceptance** All six built-in palette groups match the table item by item, and the existing custom palette import format and theme preference remain readable. Roles for the normal layer, sunken layer, popover layer, status bar, and focus are correct. After switching Palette, Style, or Appearance, ordinary Kit controls and custom-drawn controls refresh together. Tactile pushes borders, shadows, and inner highlights through the existing elevation path.
 
-## 2. 共享控件与状态
+## 2. Shared Controls and States
 
-**目标**　在共享 Kit 样式入口处理状态、尺寸、可访问名称和可点击区域，向其余包提供可直接采用的控件样式。
+**Goal** Handle states, sizes, accessible names, and clickable areas at the shared Kit styling entry, and give the remaining packages control styles they can adopt directly.
 
-**独占文件**　`crates/ui/src/ui.rs`（模块入口及必要的全局字体接入）、`crates/ui/src/design.rs`（新增，共享样式入口）。共享样式确需拆分时，由此包独占 `crates/ui/src/design/`。
+**Exclusive files** `crates/ui/src/ui.rs` (module entry and the necessary global font wiring), `crates/ui/src/design.rs` (new, the shared style entry). If shared styles genuinely need to be split, this package owns `crates/ui/src/design/`.
 
-**契约与前置**　依赖 P1。供 P3–P7 使用的 `crate::design` 入口集中提供按钮和交互行样式、输入、菜单行和 Dialog / AlertDialog 样式。保留 Kit 控件类型与 FluentBuilder 调用链。约定 `action_button(id, enabled, cx) -> Button`、`menu_item(label, enabled, cx) -> PopupMenuItem`、`dialog_style(dialog, preferred_width, cx) -> Dialog`、`alert_dialog_style(dialog, preferred_width, cx) -> AlertDialog` 为首批调用面。菜单行继续挂接现有 action 或回调、a11y 标签、勾选等，适配器支持图标和快捷键。标签和列表项在已有 Kit 样式扩展点应用同一可操作样式。
+**Contract and Prerequisites** Depends on P1. The `crate::design` entry used by P3–P7 centralizes button and interactive-row styles, inputs, menu rows, and Dialog / AlertDialog styles. Keep Kit control types and the FluentBuilder call chain. The first call surfaces are `action_button(id, enabled, cx) -> Button`, `menu_item(label, enabled, cx) -> PopupMenuItem`, `dialog_style(dialog, preferred_width, cx) -> Dialog`, and `alert_dialog_style(dialog, preferred_width, cx) -> AlertDialog`. Menu rows keep attaching existing actions or callbacks, a11y labels, check marks, and so on, and the adapter supports icons and shortcuts. Labels and list items apply the same actionable style at the existing Kit style extension points.
 
-光标遵循 [设计语言 · 光标](DESIGN_LANGUAGE.md#光标)：Kit 0.12.0 的 `Button::render` 默认箭头、只给 link/text 变体手形，共享层不覆盖实例 cursor。PopupMenu 的普通 Item 无实例样式挂接点，优先用 `PopupMenuItem::element` 复用 Kit 的焦点、选择及动作模型，并检查行首、行末和外留白命中区。若原生菜单项余量或自带触发器超出扩展点，汇总到本包的共享菜单适配，一次解决调用方。现有系统原生菜单沿用平台规则。
+Cursors follow [Design Language · Cursors](DESIGN_LANGUAGE.md#光标): Kit 0.12.0's `Button::render` defaults to the arrow and gives the pointing hand only to link/text variants, and the shared layer does not override an instance cursor. PopupMenu's plain Item has no instance style attachment point; prefer `PopupMenuItem::element` to reuse Kit's focus, selection, and action model, and check the hit areas at the row start, row end, and outer padding. If native menu item padding or the built-in trigger exceeds the extension points, collect it into this package's shared menu adapter and fix all callers at once. Existing native system menus follow platform rules.
 
-**匹配**　[按钮](figma/familyButtonStates.png)、[输入](figma/familyInputStates.png)、[切换](figma/familyChoices.png)、[菜单](figma/familyMenus.png)、[弹窗](figma/familyDialogs.png)、[标签](figma/familyTags.png)、[反馈](figma/familyFeedback.png)。
+**Matches** [Buttons](figma/familyButtonStates.png), [Inputs](figma/familyInputStates.png), [Switches and choices](figma/familyChoices.png), [Menus](figma/familyMenus.png), [Dialogs](figma/familyDialogs.png), [Tags](figma/familyTags.png), [Feedback](figma/familyFeedback.png).
 
-**验收**　按钮、可用 Tab、菜单项和可选列表行保持箭头，链接出现手形。文本编辑、拖动和静态状态保留对应光标。禁用状态无点击，焦点、悬停、按下、持久选中可区分。渐进采用主题已有控件能力，不新增依赖。通知的关闭按钮及轮廓符合参考，键盘导航和读屏名称可用。
+**Acceptance** Buttons, available Tabs, menu items, and selectable list rows keep the arrow; links get the pointing hand. Text editing, dragging, and static states keep their cursor. Disabled states are not clickable, and focus, hover, pressed, and persistent selection are distinguishable. Adopt existing theme control capabilities incrementally without adding dependencies. Notification close buttons and outlines match the reference, and keyboard navigation and screen-reader names work.
 
-## 3. 新建项目和通用模态实例
+## 3. New Project and Shared Modal Instances
 
-**目标**　修复 A4 裁切，并让独立文档预览、媒体和项目级模态使用同一尺寸约束。
+**Goal** Fix the A4 clipping, and make the standalone document preview, media, and project-level modals use the same size constraint.
 
-**独占文件**
+**Exclusive files**
 
-- `crates/ui/src/home/new_project.rs`、`crates/ui/src/home/asset_viewer.rs`
-- `crates/ui/src/shell/menu_and_window.rs`、`crates/ui/src/canvas/save_status.rs`
+- `crates/ui/src/home/new_project.rs`, `crates/ui/src/home/asset_viewer.rs`
+- `crates/ui/src/shell/menu_and_window.rs`, `crates/ui/src/canvas/save_status.rs`
 
-**前置与搭接**　依赖 P1、P2，共享 Dialog / AlertDialog 样式从 P2 取得。P5 负责文件树和文档实例，P6 负责设置实例，P7 负责项目列表、素材列表及应用外壳中内联的实例。本包仅改上述文件，新建项目调用方保留现有入口 `show_new_project_dialog`。
+**Prerequisites and Handoffs** Depends on P1 and P2; shared Dialog / AlertDialog styles come from P2. P5 owns the file tree and document instances, P6 owns settings instances, and P7 owns the project list, asset list, and instances inlined in the app shell. This package changes only the files above; the new-project caller keeps the existing `show_new_project_dialog` entry.
 
-**匹配**　[A4 新建项目](figma/screenA4NewProjectLight.png)、[A8 已有内容](figma/screenA8ExistingFolderDark.png)、[C5 图片](figma/screenC5ImagePreviewLight.png)、[C6 视频](figma/screenC6VideoPreviewDark.png)、[B3 运行结果](figma/screenB3ReviewRunLight.png)、[模态组件](figma/familyDialogs.png)。
+**Matches** [A4 New project](figma/screenA4NewProjectLight.png), [A8 Existing content](figma/screenA8ExistingFolderDark.png), [C5 Image](figma/screenC5ImagePreviewLight.png), [C6 Video](figma/screenC6VideoPreviewDark.png), [B3 Run result](figma/screenB3ReviewRunLight.png), [Modal components](figma/familyDialogs.png).
 
-**验收**　以 A4 外宽 440 和内宽 398 为宽窗基准。移除对话框子内容固定 520 的约束，路径使用 `flex_1().min_w_0()`，Choose 保持自然宽或换行。Textarea 与正文同宽，footer Create / Cancel 完整可见。窄窗、长路径、长语言标签和已有目录状态下可继续选择与提交。媒体查看、运行结果确认和工作区分离确认在视口内关闭、切换和操作。
+**Acceptance** Use A4's 440 outer width and 398 inner width as the wide-window baseline. Remove the dialog sub-content's fixed 520 constraint; paths use `flex_1().min_w_0()`, and Choose keeps its natural width or wraps. The Textarea matches the body width, and the footer Create / Cancel stays fully visible. Choosing and submitting still work in narrow windows, with long paths, long locale labels, and an existing folder. Media viewing, run-result confirmation, and workspace split confirmation close, switch, and operate within the viewport.
 
-## 4. 画布浮层、工具条和全局命令面板
+## 4. Canvas Overlays, Toolbars, and the Global Command Palette
 
-**目标**　统一画布右键菜单、Add node、全局命令面板及浮动工具容器。画布中的位置、工具与快捷键使用已有交互信号。
+**Goal** Unify the canvas context menu, Add node, the global command palette, and floating tool containers. Position, tools, and shortcuts on the canvas use existing interaction signals.
 
-**独占文件**　`crates/ui/src/canvas/panel.rs`、`crates/ui/src/shell/command_palette.rs`。
+**Exclusive files** `crates/ui/src/canvas/panel.rs`, `crates/ui/src/shell/command_palette.rs`.
 
-**前置与搭接**　依赖 P1、P2。P4 调用共享菜单组件并保留 Canvas graph event 的定位映射。P5 对其余工作区和节点文件采用相同组件，P6/P7 迁移各自下拉和弹出入口。P4 拥有 `CanvasPanel` 内的 `graph_element`、`toolbar`、`zoom_controls` 和 context menu；P5 提供同一主题的底层绘制。
+**Prerequisites and Handoffs** Depends on P1 and P2. P4 calls the shared menu components and keeps the Canvas graph event positioning mapping. P5 adopts the same components for the remaining workspace and node files, and P6/P7 migrate their dropdown and popover entries. P4 owns `graph_element`, `toolbar`, `zoom_controls`, and the context menu inside `CanvasPanel`; P5 provides the underlying drawing with the same theme.
 
-**匹配**　[菜单](figma/familyMenus.png)、[浮层](figma/familyPopovers.png)、[B1 工具条](figma/screenB1WorkspaceDark.png)、[B2 添加节点](figma/screenB2AddNodeDark.png)、[A7 全局命令](figma/screenA7GlobalCommandLight.png)。
+**Matches** [Menus](figma/familyMenus.png), [Overlays](figma/familyPopovers.png), [B1 Toolbar](figma/screenB1WorkspaceDark.png), [B2 Add node](figma/screenB2AddNodeDark.png), [A7 Global command](figma/screenA7GlobalCommandLight.png).
 
-**验收**　空白处右键 Add node、Undo、Redo 左对齐，有对应图标、分组和已注册的快捷键。点节点及连线出现相应的可用动作，危险动作颜色正确。菜单在四角均能完整显示，子菜单、Esc、外点关闭和焦点恢复工作，Add node 仍在原世界坐标插入。背景、工具条、缩放、迷你地图和命令面板在两种外观下可分辨。
+**Acceptance** Add node, Undo, and Redo are left-aligned in the empty-space context menu, with the corresponding icons, grouping, and registered shortcuts. Clicking a node or connection shows the applicable actions, and dangerous actions have the correct color. Menus display fully in all four corners; submenus, Esc, outside-click dismissal, and focus restoration work; Add node still inserts at the original world coordinates. Background, toolbar, zoom, minimap, and command palette are distinguishable in both appearances.
 
-## 5. 工作区、文件树、节点、文档与 AI
+## 5. Workspace, File Tree, Nodes, Documents, and AI
 
-**目标**　完成三栏工作区层次及其内容组件，保留编辑、编排和会话状态。
+**Goal** Complete the three-column workspace hierarchy and its content components, preserving editing, orchestration, and conversation state.
 
-**独占路径**
+**Exclusive paths**
 
-- `crates/ui/src/workspace.rs`、`crates/ui/src/workspace/`
-- `crates/ui/src/canvas/node_card.rs`、`crates/ui/src/canvas/nodes.rs`、`crates/ui/src/canvas/nodes/`
-- `crates/ui/src/agent.rs`、`crates/ui/src/agent/`、`crates/ui/src/document.rs`、`crates/ui/src/document/`
-- `library/node-graph/src/render.rs`、`library/node-graph/src/minimap.rs`、`library/rich-text/src/editor.rs`、`library/rich-text/src/input.rs`、`library/rich-text/src/table_view.rs`（仅需改动时，限主题消费与绘制）
+- `crates/ui/src/workspace.rs`, `crates/ui/src/workspace/`
+- `crates/ui/src/canvas/node_card.rs`, `crates/ui/src/canvas/nodes.rs`, `crates/ui/src/canvas/nodes/`
+- `crates/ui/src/agent.rs`, `crates/ui/src/agent/`, `crates/ui/src/document.rs`, `crates/ui/src/document/`
+- `library/node-graph/src/render.rs`, `library/node-graph/src/minimap.rs`, `library/rich-text/src/editor.rs`, `library/rich-text/src/input.rs`, `library/rich-text/src/table_view.rs` (only when changes are needed, limited to theme consumption and drawing)
 
-**前置与搭接**　依赖 P1、P2，使用 P4 的画布与弹出面板外观以及 P3 的模态验收规则。文件树菜单、工作区标签菜单、搜索、文件重命名／删除确认、文档冲突／覆盖确认、AI 历史对话菜单、模型／推理选择及提及菜单由本包跟进。
+**Prerequisites and Handoffs** Depends on P1 and P2; uses P4's canvas and popover appearance and P3's modal acceptance rules. This package follows up on the file tree menu, workspace tab menu, search, file rename/delete confirmation, document conflict/overwrite confirmation, AI history menu, model/reasoning selection, and mention menu.
 
-**匹配**　[B1 三栏](figma/screenB1WorkspaceLight.png)、[自绘组件](figma/familyCanvas.png)、[侧栏](figma/familyShell.png)、[消息与附件](figma/familyMessages.png)、[C1 文档](figma/screenC1RichTextLight.png)、[C2 分栏](figma/screenC2DocumentSplitLight.png)、[C3 保存冲突](figma/screenC3SaveConflictDark.png)、[C7 素材拖入](figma/screenC7DragAssetDark.png)、[C8 覆盖](figma/screenC8OverwriteDocumentLight.png)。
+**Matches** [B1 Three columns](figma/screenB1WorkspaceLight.png), [Custom-drawn components](figma/familyCanvas.png), [Sidebar](figma/familyShell.png), [Messages and attachments](figma/familyMessages.png), [C1 Document](figma/screenC1RichTextLight.png), [C2 Split](figma/screenC2DocumentSplitLight.png), [C3 Save conflict](figma/screenC3SaveConflictDark.png), [C7 Asset drag-in](figma/screenC7DragAssetDark.png), [C8 Overwrite](figma/screenC8OverwriteDocumentLight.png).
 
-**验收**　顶栏、Files/Outline/Assets/Skills、中心内容、AI 面板和状态栏清楚分层，文件树层级、选中、展开和可点击状态易识别。工作区标签、搜索与分栏窄宽不挤压右侧操作。普通节点与选中节点、端口与连线可辨；画布缩放、拖拽和光标反馈保留。AI 编写区、模型条、消息、审批及状态卡有各自层级。文档分栏、冲突和覆盖操作符合对应画板。
+**Acceptance** The top bar, Files/Outline/Assets/Skills, center content, AI panel, and status bar are clearly layered; file-tree hierarchy, selection, expansion, and clickable states are easy to identify. Workspace tabs, search, and splits do not squeeze the right-side actions at narrow widths. Ordinary nodes, selected nodes, ports, and connections are distinguishable; canvas zoom, dragging, and cursor feedback remain. The AI composer, model bar, messages, approvals, and status cards have their own hierarchy. Document splitting, conflicts, and overwrite actions match the corresponding boards.
 
-## 6. 设置外壳、所有设置页和页内模态
+## 6. Settings Shell, All Settings Pages, and In-Page Modals
 
-**目标**　统一设置导航、内容宽度、组卡、列表／详情、上置标签和操作区，解决连接器字段将标签、伸展输入和保存挤在一行的问题。
+**Goal** Unify settings navigation, content width, group cards, list/detail, top labels, and the action area, and fix the connector fields that squeeze the label, the stretching input, and save onto one line.
 
-**独占路径**　`crates/ui/src/settings.rs`、`crates/ui/src/settings/`。
+**Exclusive path** `crates/ui/src/settings.rs`, `crates/ui/src/settings/`.
 
-**前置与搭接**　依赖 P1、P2。依照 P3 的模态规则应用于设置实例，复用 P4 同样的菜单行为约定。调用 P7 现有 `brand_header`、导航与回退接口。覆盖 `SettingsSection::ALL` 的 General、TextModels、MediaModels、Appearance、Personalization、Connectors、Plugins、Developer、Logs、About。含 Models 的供应商／模型新增编辑删除与获取结果、Connectors 的 MCP 新增删除／详情和 A2A、Logs 导出流程、常规页和个性化确认。
+**Prerequisites and Handoffs** Depends on P1 and P2. Apply P3's modal rules to settings instances and reuse P4's menu behavior conventions. Call P7's existing `brand_header`, navigation, and back interfaces. Covers General, TextModels, MediaModels, Appearance, Personalization, Connectors, Plugins, Developer, Logs, and About in `SettingsSection::ALL`. Includes adding, editing, and deleting providers/models plus fetch results for Models; MCP add/delete and details plus A2A for Connectors; the Logs export flow; and the general and personalization confirmations.
 
-**匹配**　[设置组件](figma/familySettings.png)、[表单组](figma/familyForms.png)、[D1 供应商和模型](figma/screenD1ModelOverviewDark.png)、[D4 外观](figma/screenD4AppearanceLight.png)、[D5 连接器](figma/screenD5ConnectorsDark.png)、[D6 日志](figma/screenD6DiagnosticsLight.png)、[D9 MCP](figma/screenD9AddMcpServerLight.png)、[D12 文字模型](figma/screenD12TextModelsLight.png)、[D13 媒体模型](figma/screenD13MediaModelsDark.png) 及设计规范所列其它 D 系列。现有通用、个性化、插件、开发者和关于页面复用设置组件。
+**Matches** [Settings components](figma/familySettings.png), [Form groups](figma/familyForms.png), [D1 Providers and models](figma/screenD1ModelOverviewDark.png), [D4 Appearance](figma/screenD4AppearanceLight.png), [D5 Connectors](figma/screenD5ConnectorsDark.png), [D6 Logs](figma/screenD6DiagnosticsLight.png), [D9 MCP](figma/screenD9AddMcpServerLight.png), [D12 Text models](figma/screenD12TextModelsLight.png), [D13 Media models](figma/screenD13MediaModelsDark.png), and the other D-series boards listed in the design spec. The existing general, personalization, plugins, developer, and about pages reuse the settings components.
 
-**验收**　浏览器路径、Web Search、Web Fetch 各自成组，上置标签和有宽度上限的控件独占一列，保存放在字段区后靠右。不同高度的控制、错误和说明对齐，结果通知可辨。同一页面滚动后内容与导航保持可达，模态、列表详情和动作区在窄宽、长文案、错误与加载状态可用。模型和连接器的读写、测试连接、日志过滤及导出仍走原动作。
+**Acceptance** Browser paths, Web Search, and Web Fetch each form their own group; top labels and width-capped controls occupy their own column, and save sits after the field block, aligned right. Controls of different heights, errors, and descriptions align, and result notifications are distinguishable. After scrolling the same page, content and navigation stay reachable, and modals, list details, and action areas work at narrow widths and with long copy, errors, and loading states. Model and connector read/write, test connection, log filtering, and export still go through the original actions.
 
-## 7. 应用外壳、首页、项目、素材、插件、欢迎与白模预演
+## 7. App Shell, Home, Projects, Assets, Plugins, Welcome, and Previs
 
-**目标**　统一非工作区的侧栏、内容层、卡片、空状态及页面入口，覆盖未单独绘制的已有页面。
+**Goal** Unify the sidebar, content layers, cards, empty states, and page entries outside the workspace, covering existing pages that were not drawn separately.
 
-**独占文件**
+**Exclusive files**
 
 - `crates/ui/src/shell/root.rs`
-- `crates/ui/src/home.rs`、`crates/ui/src/home/home.rs`、`crates/ui/src/home/projects.rs`、`crates/ui/src/home/assets.rs`、`crates/ui/src/home/plugins.rs`、`crates/ui/src/home/welcome.rs`
-- `crates/ui/src/i18n.rs`、`crates/ui/src/state/errors.rs`（仅限现有通知饰件和展示）
+- `crates/ui/src/home.rs`, `crates/ui/src/home/home.rs`, `crates/ui/src/home/projects.rs`, `crates/ui/src/home/assets.rs`, `crates/ui/src/home/plugins.rs`, `crates/ui/src/home/welcome.rs`
+- `crates/ui/src/i18n.rs`, `crates/ui/src/state/errors.rs` (limited to the existing notification chrome and presentation)
 
-**前置与搭接**　依赖 P1、P2。调用 P3 的新建与素材预览入口，P4 的命令面板；保持 `control_size`、`brand_header`、路由和返回约定供 P5/P6 使用。此包拥有项目改名、素材删除及外壳内联确认和页面内菜单的外观。
+**Prerequisites and Handoffs** Depends on P1 and P2. Calls P3's new-project and asset-preview entries and P4's command palette; keeps `control_size`, `brand_header`, routing, and the back convention for P5/P6. This package owns the appearance of project rename, asset delete, in-shell inline confirmations, and in-page menus.
 
-**匹配**　[A1 首页](figma/screenA1HomeDark.png)、[A2 项目网格](figma/screenA2ProjectGridLight.png)、[A3 项目列表](figma/screenA3ProjectListDark.png)、[A5 欢迎](figma/screenA5WelcomeLight.png)、[A6 空状态](figma/screenA6EmptyProjectsDark.png)、[C4 素材库](figma/screenC4AssetLibraryLight.png)、[C9 素材已添加](figma/screenC9AssetAddedDark.png)，以及 [项目卡](figma/projectCard.png)、[项目表格行](figma/projectTableRow.png)、[素材格](figma/assetGridItem.png)。插件和白模预演取现有内容，套用同一外壳、组件及空状态。
+**Matches** [A1 Home](figma/screenA1HomeDark.png), [A2 Project grid](figma/screenA2ProjectGridLight.png), [A3 Project list](figma/screenA3ProjectListDark.png), [A5 Welcome](figma/screenA5WelcomeLight.png), [A6 Empty state](figma/screenA6EmptyProjectsDark.png), [C4 Asset library](figma/screenC4AssetLibraryLight.png), [C9 Asset added](figma/screenC9AssetAddedDark.png), plus [Project card](figma/projectCard.png), [Project table row](figma/projectTableRow.png), and [Asset grid item](figma/assetGridItem.png). Plugins and Previs take their existing content and apply the same shell, components, and empty states.
 
-**验收**　侧栏与主面有层次，导航选中、项目列表／网格切换、素材选中和按钮状态符合规范。首页输入区、最近项目及活动区保留各自层级，欢迎与空状态有明确主操作。插件页和白模预演保留当前入口与内容。打开项目、素材浏览、文件已存在提示、语言切换和应用通知继续可操作。
+**Acceptance** The sidebar and main surface are layered, and navigation selection, project list/grid switching, asset selection, and button states follow the spec. The home composer, recent projects, and activity area keep their own hierarchy, and welcome and empty states have a clear primary action. The plugins page and Previs keep their current entry and content. Opening a project, browsing assets, the file-already-exists prompt, language switching, and app notifications remain operable.
 
-## 集成顺序
+## Integration Order
 
-P1 提供主题契约，P2 先发布共享控件调用面。P3–P7 可按文档签名并行修改所属文件，合入后由各包回查自己文件中的 Kit 调用与页面内手写交互。最终以明暗画板成对走查实际屏幕，并用窄窗、长文本、键盘、禁用以及运行时切换模式覆盖图稿之外的状态。以光标实际命中区、可点击性、宽度约束与视觉层级作为共同验收条件。
+P1 provides the theme contract, and P2 publishes the shared control call surface first. P3–P7 may modify their owned files in parallel against the documented signatures; after merging, each package rechecks the Kit calls and hand-written in-page interactions in its own files. Final acceptance walks the actual screens in paired light and dark boards, and covers states outside the artwork with narrow windows, long text, keyboard, disabled, and runtime mode switching. The shared acceptance criteria are the actual cursor hit areas, clickability, width constraints, and visual hierarchy.

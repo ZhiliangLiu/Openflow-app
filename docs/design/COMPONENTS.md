@@ -1,34 +1,34 @@
-# Openflow 共享组件接口
+# Openflow Shared Component Interfaces
 
-本文规定 `crates/ui` 共享组件的统一接口约定、每个共享组件的用途与 API、它读取的主题令牌和它替代的现有辅助函数，以及需要新增的主题令牌与它们向 gpui-kit 的投影。何时使用哪个组件见 [交互规范](UX_GUIDELINES.md)，视觉与动效令牌的取值见 [设计语言](DESIGN_LANGUAGE.md)，布局、媒体、通用模式、图标与文案的规则分别见 [页面布局](LAYOUT.md)、[媒体呈现](MEDIA.md)、[通用模式](PATTERNS.md)、[图标与插画](ICONOGRAPHY.md)、[文案与格式](WRITING.md)。
+This document specifies the unified interface conventions for shared components in `crates/ui`, each shared component's purpose and API, the theme tokens it reads, the existing helpers it replaces, and the new theme tokens with their projection to gpui-kit. Which component to use when is in [Interaction Guidelines](UX_GUIDELINES.md), visual and motion token values in [Design Language](DESIGN_LANGUAGE.md), and the rules for layout, media, common patterns, icons, and copy in [Page Layout](LAYOUT.md), [Media Presentation](MEDIA.md), [Common Patterns](PATTERNS.md), [Icons and Illustrations](ICONOGRAPHY.md), and [Copy and Formatting](WRITING.md) respectively.
 
-## 接口约定
+## Interface Conventions
 
-共享组件遵循 gpui-kit 组件家族的形状：`#[derive(IntoElement)]` 结构体 + `new(...)` + `Sizable` / `Disableable` / `Selectable` 扩展 trait（`gpui-component-0.12.0/src/button/button.rs:259,573,611`）。规则如下，没有例外地适用于 `crate::design` 导出的每个组件。
+Shared components follow the shape of the gpui-kit component family: a `#[derive(IntoElement)]` struct + `new(...)` + the `Sizable` / `Disableable` / `Selectable` extension traits (`gpui-component-0.12.0/src/button/button.rs:259,573,611`). The rules below apply without exception to every component exported by `crate::design`.
 
-| 方面 | 规则 |
+| Aspect | Rule |
 | --- | --- |
-| 位置 | `crates/ui/src/design.rs` 声明模块并重新导出；一个组件或一组紧密相关的组件一个文件，放在 `crates/ui/src/design/`（沿用 `design/toast.rs` 的布局） |
-| 形态 | `#[derive(IntoElement)]` 结构体，字段私有，实现 `RenderOnce`。不返回 `Div`、`Stateful<Div>` 或 `AnyElement` 给调用方继续改样式 |
-| 构造 | `new(id, 必需内容…)`。交互组件、带动效的组件第一个参数是 `id: impl Into<ElementId>`，由领域 ID 派生（`crates/ui/AGENTS.md` "Stable `ElementId`"）；纯展示组件可省略 id。构造函数不接收 `cx`、`window`、`enabled` |
-| 可选内容 | 名词方法：`.label()`、`.title()`、`.description()`、`.icon()`、`.child()` / `.children()`（实现 `ParentElement`） |
-| 变体 | 每个组件至多一个变体枚举，命名 `<组件>Variant`，带 `#[default]`；只通过 `.variant(…)` 设置 |
-| 尺寸 | 实现 Kit `Sizable`；字段为 `Option<Size>`，未设置时在 `render` 中取 `style.default_size` |
-| 禁用 / 选中 | 实现 Kit `Disableable::disabled(bool)`、`Selectable::selected(bool)`。不使用正向 `enabled` 参数 |
-| 回调 | 命令：`on_click(impl Fn(&ClickEvent, &mut Window, &mut App) + 'static)`；值：`on_change(impl Fn(&T, &mut Window, &mut App) + 'static)`；其他只允许 `on_confirm`、`on_cancel`。回调以 `Rc<dyn Fn…>` 保存 |
-| 主题 | 只在 `render` 内读取 `cx.global::<AppTheme>()`。颜色、圆角、间距、字体、投影、动效全部来自 `AppTheme` 令牌，不写字面量，不在组件外合成状态色 |
-| 状态覆层 | `hover` / `active` 只由共享组件设置。GPUI 同一元素只能设置一次 `hover`（`gpui-pre-0.3.15/src/elements/div.rs:866-871`），调用方不得在共享组件外再叠加 |
-| 样式透传 | 只有布局容器（`Surface`、`PageScaffold`、`FormSection`）实现 `Styled`，且只用于尺寸、外边距、flex；不得用来覆盖颜色 |
-| 动效 | 通过 `crate::motion`（见下）读取 `style.motion`，按通道声明减弱动效行为；不直接构造 `Duration` |
-| 文案 | 组件接收 `SharedString`，自身不生成可见文案；组件内置文案（如 DialogActions 的"取消"）走 `t!` |
-| 可访问性 | 图标按钮、图标型分段项在构造时必须提供可访问名称 |
-| 测试 | 状态机、布局计算等逻辑在同一文件 `#[cfg(test)] mod tests` 中单测；视觉用 `ui_snapshot` 验收 |
+| Location | `crates/ui/src/design.rs` declares the module and re-exports; one component or one tightly related group per file, in `crates/ui/src/design/` (following the layout of `design/toast.rs`) |
+| Shape | A `#[derive(IntoElement)]` struct with private fields implementing `RenderOnce`. Does not return a `Div`, `Stateful<Div>`, or `AnyElement` for the caller to keep styling |
+| Construction | `new(id, required content…)`. Interactive components and components with motion take `id: impl Into<ElementId>` as the first argument, derived from a domain ID (`crates/ui/AGENTS.md` "Stable `ElementId`"); purely presentational components may omit the id. Constructors do not take `cx`, `window`, or `enabled` |
+| Optional content | Noun methods: `.label()`, `.title()`, `.description()`, `.icon()`, `.child()` / `.children()` (implementing `ParentElement`) |
+| Variants | At most one variant enum per component, named `<Component>Variant`, with `#[default]`; set only through `.variant(…)` |
+| Size | Implements Kit `Sizable`; the field is `Option<Size>`, and `render` uses `style.default_size` when unset |
+| Disabled / selected | Implements Kit `Disableable::disabled(bool)` and `Selectable::selected(bool)`. No positive `enabled` parameter |
+| Callbacks | Commands: `on_click(impl Fn(&ClickEvent, &mut Window, &mut App) + 'static)`; values: `on_change(impl Fn(&T, &mut Window, &mut App) + 'static)`; only `on_confirm` and `on_cancel` are allowed otherwise. Callbacks are stored as `Rc<dyn Fn…>` |
+| Theme | Read `cx.global::<AppTheme>()` only inside `render`. Colors, radii, spacing, fonts, shadows, and motion all come from `AppTheme` tokens; no literals, and no state colors composed outside the component |
+| State overlays | `hover` / `active` are set only by shared components. GPUI can set `hover` only once per element (`gpui-pre-0.3.15/src/elements/div.rs:866-871`), and callers must not stack another outside the shared component |
+| Style pass-through | Only layout containers (`Surface`, `PageScaffold`, `FormSection`) implement `Styled`, and only for size, outer margin, and flex; never to override colors |
+| Motion | Read `style.motion` through `crate::motion` (see below) and declare reduced-motion behavior per channel; never construct a `Duration` directly |
+| Copy | Components take `SharedString` and never generate visible copy themselves; built-in component copy (such as DialogActions' "取消" (Cancel)) goes through `t!` |
+| Accessibility | Icon buttons and icon-only segmented items must be given an accessible name at construction |
+| Tests | Unit-test logic such as state machines and layout calculations in `#[cfg(test)] mod tests` in the same file; validate visuals with `ui_snapshot` |
 
-主题读取的边界（[设计语言 · 已决定](DESIGN_LANGUAGE.md#已决定) #11）：应用代码只从 `AppTheme` 读取语义令牌。`crates/AGENTS.md` 组件设计第 4 条目前写作"经 `cx.theme()` 读取"，在实施阶段修订为本约定。`cx.theme()`（gpui-kit 的 `Theme`）是 `apply_to_kit` 从 `AppTheme` 投影出来的结果，只由 Kit 组件自己读取；应用代码不读 `cx.theme().info`、`cx.theme().muted_foreground` 等 Kit 颜色。
+The theme-reading boundary ([Design Language · Decided](DESIGN_LANGUAGE.md#已决定) #11): app code reads semantic tokens only from `AppTheme`. Rule 4 of the component design rules in `crates/AGENTS.md` currently says "read through `cx.theme()`" and is revised to this convention during implementation. `cx.theme()` (gpui-kit's `Theme`) is the result that `apply_to_kit` projects from `AppTheme` and is read only by Kit components themselves; app code does not read Kit colors such as `cx.theme().info` or `cx.theme().muted_foreground`.
 
-Kit 浮层对象（`Dialog`、`AlertDialog`、`PopupMenu`）由 Root 在每帧通过闭包构建，不能是 `RenderOnce`。它们的共享入口是同样形状的构建器结构体（`AppDialog`、`AppMenuItem`），在 `build` 时转换为 Kit 类型。
+Kit overlay objects (`Dialog`, `AlertDialog`, `PopupMenu`) are built by Root every frame through closures and cannot be `RenderOnce`. Their shared entry is a builder struct of the same shape (`AppDialog`, `AppMenuItem`), converted to the Kit type in `build`.
 
-### 示例
+### Example
 
 ```rust
 #[derive(IntoElement)]
@@ -104,7 +104,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
 }
 ```
 
-调用面：
+Call surface:
 
 ```rust
 SegmentedControl::new("projects-view", self.view)
@@ -116,499 +116,499 @@ SegmentedControl::new("projects-view", self.view)
 
 ### `crate::motion`
 
-`crates/ui/src/motion.rs` 是共享组件访问动效令牌的唯一入口，取代现有 `MotionPolicy` / `MotionDuration`（`crates/ui/src/motion.rs:3-40`）。
+`crates/ui/src/motion.rs` is the only entry for shared components to access motion tokens, replacing the existing `MotionPolicy` / `MotionDuration` (`crates/ui/src/motion.rs:3-40`).
 
-| API | 行为 |
+| API | Behavior |
 | --- | --- |
-| `enum MotionDuration { Instant, Fast, Normal, Emphasis, Slow }` | 映射 `style.motion.*` |
-| `enum MotionEasing { Enter, Exit, Move, Linear }` | 映射 `style.motion.easing_*` |
-| `enum MotionChannel { Spatial, Opacity }` | `Spatial` → `ReducedMotion::Finish`；`Opacity` → `ReducedMotion::Continue` 且时长封顶 `motion.fast`（`gpui-base-0.12.0/src/motion.rs:108-114`） |
-| `fn transition_policy(duration, easing, channel, cx) -> Transition` | 构造 `gpui_kit::base::motion::Transition` |
-| `fn transition<T: Interpolate + PartialEq + 'static>(id, target: T, duration, easing, channel, window, cx) -> T` | 包装 `gpui_kit::base::motion::transition` |
-| `enum MotionSpring { Control, Move }`、`fn spring(id, target: f32, spring, window, cx) -> f32` | 包装 `gpui_kit::base::motion::spring` |
+| `enum MotionDuration { Instant, Fast, Normal, Emphasis, Slow }` | Maps `style.motion.*` |
+| `enum MotionEasing { Enter, Exit, Move, Linear }` | Maps `style.motion.easing_*` |
+| `enum MotionChannel { Spatial, Opacity }` | `Spatial` → `ReducedMotion::Finish`; `Opacity` → `ReducedMotion::Continue` with duration capped at `motion.fast` (`gpui-base-0.12.0/src/motion.rs:108-114`) |
+| `fn transition_policy(duration, easing, channel, cx) -> Transition` | Constructs `gpui_kit::base::motion::Transition` |
+| `fn transition<T: Interpolate + PartialEq + 'static>(id, target: T, duration, easing, channel, window, cx) -> T` | Wraps `gpui_kit::base::motion::transition` |
+| `enum MotionSpring { Control, Move }`, `fn spring(id, target: f32, spring, window, cx) -> f32` | Wraps `gpui_kit::base::motion::spring` |
 | `fn stagger_delay(index: usize, cx) -> Duration` | `min(index, stagger_max_items − 1) × stagger_step` |
-| `fn allows_ambient(cx) -> bool` | `!cx.reduce_motion()` 且窗口处于活动状态 |
-| `fn mix(theme, from: Hsla, to: Hsla, factor: f32) -> Hsla` | 状态色过渡：按 0–1 系数在 sRGB 合成，避免直接插值带色相差的 `Hsla` |
+| `fn allows_ambient(cx) -> bool` | `!cx.reduce_motion()` and the window is active |
+| `fn mix(theme, from: Hsla, to: Hsla, factor: f32) -> Hsla` | State color transitions: composite in sRGB by a 0–1 factor, avoiding direct interpolation of `Hsla` values with different hues |
 
-## 共享组件
+## Shared Components
 
-每个组件列出读取的令牌、状态与动效、以及收敛的现有代码。被替代的函数在迁移完成后删除。
+Each component lists the tokens it reads, its states and motion, and the existing code it consolidates. Replaced functions are deleted after migration.
 
-### 表面与布局
+### Surfaces and Layout
 
 #### Surface
 
-| 项 | 内容 |
+| Item | Content |
 | --- | --- |
-| 用途 | 一切卡片、内嵌区、浮动工具条、浮层外框 |
-| API | `Surface::new().variant(SurfaceVariant::{Card, Inset, Raised, Floating, Overlay})` + `.interactive(id)`（返回 `InteractiveSurface`，支持 `on_click`、`Selectable`、`Disableable`）+ `ParentElement` + `Styled`（仅布局） |
-| 令牌 | `surface.panel/sunken/raised`、`border.default`、`border.strong()`、`radius.card` / `radius.md` / `radius.overlay`、`shadow(Elevation::{Node, Popover, Overlay})`、`floating_shadow()`、`style.space.panel_padding` |
-| 状态 | Interactive：悬停 `border.strong` + Node 投影；按下 `state.pressed`；选中 2 px `accent.default` 描边；焦点外扩焦点环 |
-| 替代 | `design.rs:438` `settings_card`、`design.rs:544` `raised_surface`、`agent/cards.rs:137` `status_card`、`home/projects.rs:734` 卡体与 `:691` `project_card_button`、`home/assets.rs:1102` 卡体、`shell/command_palette.rs:890-905` 面板外框、`canvas/panel.rs:829` 工具条与 `:928` 缩放条外框、`canvas/panel.rs:1535` 添加节点面板外框、`home/home.rs:1040-1056` 提示卡 |
+| Purpose | All cards, inset areas, floating toolbars, and overlay frames |
+| API | `Surface::new().variant(SurfaceVariant::{Card, Inset, Raised, Floating, Overlay})` + `.interactive(id)` (returns `InteractiveSurface`, supporting `on_click`, `Selectable`, `Disableable`) + `ParentElement` + `Styled` (layout only) |
+| Tokens | `surface.panel/sunken/raised`, `border.default`, `border.strong()`, `radius.card` / `radius.md` / `radius.overlay`, `shadow(Elevation::{Node, Popover, Overlay})`, `floating_shadow()`, `style.space.panel_padding` |
+| States | Interactive: hover `border.strong` + Node shadow; pressed `state.pressed`; selected 2 px `accent.default` stroke; focus outset focus ring |
+| Replaces | `design.rs:438` `settings_card`, `design.rs:544` `raised_surface`, `agent/cards.rs:137` `status_card`, `home/projects.rs:734` card body and `:691` `project_card_button`, `home/assets.rs:1102` card body, `shell/command_palette.rs:890-905` panel frame, `canvas/panel.rs:829` toolbar and `:928` zoom bar frame, `canvas/panel.rs:1535` add-node panel frame, `home/home.rs:1040-1056` hint card |
 
 #### PageScaffold
 
-| 项 | 内容 |
+| Item | Content |
 | --- | --- |
-| 用途 | 首页之外所有路由页的骨架：页头、可选工具行、内容列、可选页脚 |
-| API | `PageScaffold::new(id).title(…).count(…).description(…).back(label, on_click).actions(…).toolbar(…).width(PageWidth::{Reading, Wide, Browse, Full}).child(…)`；E3 页面用 `.hero(HeroHeader)` 取代标准页头 |
-| 令牌 | `style.layout.page_padding_*`、`reading_width`、`wide_width`、`section_gap`；`TypographyRole::PageTitle`、`Body` |
-| 规则 | 页头按钮与标题垂直居中；页头动作的右缘与内容列右缘对齐；内容区纵向滚动，页头不随滚动；页脚提示贴内容区底部 |
-| 替代 | `settings.rs:24` `page_header`、`settings.rs:22` `SETTINGS_COLUMN_MAX_WIDTH`、`home/home.rs:1490`、`home/projects.rs:1191`、`home/plugins.rs:36`、`home/assets.rs:1612`、`settings/shell_and_general.rs:1699` 的页面内距与宽度 |
+| Purpose | Skeleton for all routes except home: header, optional tool row, content column, optional footer |
+| API | `PageScaffold::new(id).title(…).count(…).description(…).back(label, on_click).actions(…).toolbar(…).width(PageWidth::{Reading, Wide, Browse, Full}).child(…)`; E3 pages use `.hero(HeroHeader)` instead of the standard header |
+| Tokens | `style.layout.page_padding_*`, `reading_width`, `wide_width`, `section_gap`; `TypographyRole::PageTitle`, `Body` |
+| Rules | Header buttons are vertically centered with the title; the right edge of header actions aligns with the right edge of the content column; the content area scrolls vertically and the header does not scroll; the footer hint sticks to the bottom of the content area |
+| Replaces | `settings.rs:24` `page_header`, `settings.rs:22` `SETTINGS_COLUMN_MAX_WIDTH`, page padding and widths in `home/home.rs:1490`, `home/projects.rs:1191`, `home/plugins.rs:36`, `home/assets.rs:1612`, `settings/shell_and_general.rs:1699` |
 
 #### SectionHeader
 
-| 项 | 内容 |
+| Item | Content |
 | --- | --- |
-| 用途 | 卡片头、页面区块标题（"快速开始""继续创作"）、表单分组标题 |
+| Purpose | Card headers, page section titles ("快速开始" (Quick start), "继续创作" (Continue creating)), form group titles |
 | API | `SectionHeader::new(title).description(…).trailing(…)` |
-| 令牌 | `TypographyRole::SectionTitle`、`Body`；`text.primary/secondary` |
-| 替代 | `settings.rs:54` `card_header`；首页、AI 面板、文档头部各自手写的区块标题 |
+| Tokens | `TypographyRole::SectionTitle`, `Body`; `text.primary/secondary` |
+| Replaces | `settings.rs:54` `card_header`; hand-written section titles on home, the AI panel, and document headers |
 
 #### FloatingToolbar
 
-| 项 | 内容 |
+| Item | Content |
 | --- | --- |
-| 用途 | 画布工具条、缩放条、RunBar、素材查看器工具条 |
-| API | `FloatingToolbar::new(id).child(…)`；分组用 `ToolbarSeparator` |
-| 令牌 | `Surface` Floating 变体；`size_metrics(size).button_height`；`style.space.control_gap` |
-| 替代 | `canvas/panel.rs:829`、`:928`；`canvas/panel.rs:1695` `tool_button` 改用 `IconButton`；`home/asset_viewer.rs` 的 `toolbar_button` |
+| Purpose | Canvas toolbar, zoom bar, RunBar, asset viewer toolbar |
+| API | `FloatingToolbar::new(id).child(…)`; groups use `ToolbarSeparator` |
+| Tokens | `Surface` Floating variant; `size_metrics(size).button_height`; `style.space.control_gap` |
+| Replaces | `canvas/panel.rs:829`, `:928`; `canvas/panel.rs:1695` `tool_button` changed to `IconButton`; `toolbar_button` in `home/asset_viewer.rs` |
 
 #### HeroHeader
 
-| 项 | 内容 |
+| Item | Content |
 | --- | --- |
-| 用途 | E3 页面的英雄区：首页问候、欢迎页首步、空项目 |
-| API | `HeroHeader::new(id, title).subtitle(…).art(Option<GenerativeArt>).wash(bool).child(…)`（`child` 放输入框或主操作） |
-| 令牌 | `TypographyRole::Display` 或 `Hero`；`hero_wash()`；Short 高度下标题降为 `PageTitle`（[页面布局 · 高度分级](LAYOUT.md#高度分级)） |
-| 规则 | 每屏一个；计入表现元素预算（[设计语言 · 表现力分级](DESIGN_LANGUAGE.md#表现力分级)）；首次揭示动效只在本次会话第一次出现时播放 |
-| 替代 | `home/home.rs` 问候区、`home/welcome.rs` 标题区 |
+| Purpose | Hero area of E3 pages: home greeting, welcome page first step, empty project |
+| API | `HeroHeader::new(id, title).subtitle(…).art(Option<GenerativeArt>).wash(bool).child(…)` (`child` holds the input or primary action) |
+| Tokens | `TypographyRole::Display` or `Hero`; `hero_wash()`; under Short height the title drops to `PageTitle` ([Page Layout · Height Classes](LAYOUT.md#高度分级)) |
+| Rules | One per screen; counts toward the expressive element budget ([Design Language · Expressiveness Tiers](DESIGN_LANGUAGE.md#表现力分级)); the first-reveal motion plays only the first time it appears in a session |
+| Replaces | `home/home.rs` greeting area, `home/welcome.rs` title area |
 
-#### FilterBar 与 SelectionBar
+#### FilterBar and SelectionBar
 
-| 项 | 内容 |
+| Item | Content |
 | --- | --- |
-| 用途 | 浏览页页头下的搜索、筛选、排序、视图切换；多选时替换为批量操作条 |
-| API | `FilterBar::new(id).search(SearchField).filters(…).sort(…).view(SegmentedControl).active_tags(Vec<Tag>, on_clear)`；`SelectionBar::new(id, count).on_clear(…).actions(…).danger(…)` |
-| 令牌 | 高 40 / 48；`style.space.control_gap`；Tag 行间距 8 |
-| 规则 | [页面布局 · 工具栏](LAYOUT.md#工具栏)、[通用模式 · 多选与批量操作](PATTERNS.md#多选与批量操作) |
-| 替代 | `home/assets.rs:968` `render_toolbar`、`home/projects.rs` 工具行 |
+| Purpose | Search, filtering, sorting, and view switching below browse page headers; replaced by a bulk action bar in multi-select |
+| API | `FilterBar::new(id).search(SearchField).filters(…).sort(…).view(SegmentedControl).active_tags(Vec<Tag>, on_clear)`; `SelectionBar::new(id, count).on_clear(…).actions(…).danger(…)` |
+| Tokens | Height 40 / 48; `style.space.control_gap`; Tag row gap 8 |
+| Rules | [Page Layout · Toolbars](LAYOUT.md#工具栏), [Common Patterns · Multi-Selection and Bulk Actions](PATTERNS.md#多选与批量操作) |
+| Replaces | `home/assets.rs:968` `render_toolbar`, the tool row in `home/projects.rs` |
 
 #### AppSplit
 
-| 项 | 内容 |
+| Item | Content |
 | --- | --- |
-| 用途 | 可调宽分栏：工作区三栏、素材详情栏、画布 / 文档分屏 |
+| Purpose | Resizable splits: workspace three columns, asset details column, canvas / document split |
 | API | `AppSplit::horizontal(id, state: &Entity<ResizableState>).panel(SplitPanel::new(key).default(px).range(min..max).collapsed(bool).priority(u8))` |
-| 行为 | 包装 Kit `h_resizable` / `resizable_panel`（`gpui-base-0.12.0/src/resizable/panel.rs:277-303`）；双击分隔线恢复默认；松手后去抖 500 ms 持久化；空间不足时按 `priority` 让位，主区保底宽度 |
-| 逻辑与测试 | 让位计算沿用并泛化 `workspace/workspace.rs:1079` `fit_side_panels`，保留其单测 |
-| 替代 | `workspace/workspace.rs:1009-1060` 的列组装 |
+| Behavior | Wraps Kit `h_resizable` / `resizable_panel` (`gpui-base-0.12.0/src/resizable/panel.rs:277-303`); double-clicking the divider restores the default; debounced 500 ms persistence after release; when space is insufficient, panels yield by `priority`, with a guaranteed minimum width for the main area |
+| Logic and tests | The yield calculation follows and generalizes `workspace/workspace.rs:1079` `fit_side_panels`, keeping its unit tests |
+| Replaces | Column assembly in `workspace/workspace.rs:1009-1060` |
 
 #### OverlayPanel
 
-| 项 | 内容 |
+| Item | Content |
 | --- | --- |
-| 用途 | Compact 下手动打开被让位收起的侧面板、素材详情栏 |
+| Purpose | Side panels manually opened under Compact after being collapsed to yield, and the asset details column |
 | API | `OverlayPanel::new(id, side: Side).width(px).on_dismiss(…).child(…)` |
-| 令牌 | `surface.panel`、`Elevation::Popover`、`floating_shadow()`；进出 `motion.normal` 沿侧边位移 `distance_medium` |
-| 规则 | 不推挤主区；Esc 或点击主区收回；焦点进入面板，收回后回到触发处 |
+| Tokens | `surface.panel`, `Elevation::Popover`, `floating_shadow()`; enter/exit `motion.normal` with `distance_medium` displacement along the side |
+| Rules | Does not push the main area; Esc or clicking the main area dismisses; focus enters the panel and returns to the trigger after dismissal |
 
 #### ScrollRegion
 
-| 项 | 内容 |
+| Item | Content |
 | --- | --- |
-| 用途 | 页面与面板的主滚动容器：滚动后在固定页头下显示发丝线，在固定页脚上显示分隔线，保存与恢复滚动位置 |
+| Purpose | Main scroll container for pages and panels: shows a hairline under the fixed header after scrolling, a divider above the fixed footer, and saves and restores scroll position |
 | API | `ScrollRegion::new(id).restore_key(…).header_edge(bool).footer_edge(bool).child(…)` |
-| 令牌 | `border.hairline`、`border.subtle` |
+| Tokens | `border.hairline`, `border.subtle` |
 
-#### FeatureRow 与 HorizontalScroller
+#### FeatureRow and HorizontalScroller
 
-| 项 | 内容 |
+| Item | Content |
 | --- | --- |
-| 用途 | 打破默认网格的特色行（一大四小）与横向滚动行 |
-| API | `FeatureRow::new(id).feature(…).items(Vec<…>)`；`HorizontalScroller::new(id).item_width(px).children(…)` |
-| 实现 | `grid_cols(4)` + `col_span(2)` / `row_span(2)`（`gpui-pre-0.3.15/src/styled.rs:752`、`:836`、`:878`）；横向行左右 24 宽渐隐遮罩（线性渐变到 `surface.canvas`） |
-| 规则 | 出现条件见 [页面布局 · 打破默认网格](LAYOUT.md#打破默认网格)；Compact 下 FeatureRow 退化为规则网格 |
+| Purpose | Feature rows that break the default grid (one large, four small) and horizontally scrolling rows |
+| API | `FeatureRow::new(id).feature(…).items(Vec<…>)`; `HorizontalScroller::new(id).item_width(px).children(…)` |
+| Implementation | `grid_cols(4)` + `col_span(2)` / `row_span(2)` (`gpui-pre-0.3.15/src/styled.rs:752`, `:836`, `:878`); 24-wide fade masks on both ends of horizontal rows (linear gradient to `surface.canvas`) |
+| Rules | Appearance conditions in [Page Layout · Breaking the Default Grid](LAYOUT.md#打破默认网格); FeatureRow degrades to a regular grid under Compact |
 
-### 按钮与控件
+### Buttons and Controls
 
-按钮直接使用 Kit `Button`（`Button::new(id).primary()` / `.outline()` / `.ghost()` / `.danger()` / `.danger().outline()` / `.link()`），外观由 `apply_to_kit` 决定，不再有包装函数。禁用使用 `Disableable::disabled`，不再叠加 `opacity(disabled_opacity)`。
+Buttons use Kit `Button` directly (`Button::new(id).primary()` / `.outline()` / `.ghost()` / `.danger()` / `.danger().outline()` / `.link()`); appearance is decided by `apply_to_kit`, with no wrapper functions. Disabling uses `Disableable::disabled`, with no additional `opacity(disabled_opacity)`.
 
 #### IconButton
 
-| 项 | 内容 |
+| Item | Content |
 | --- | --- |
-| 用途 | 纯图标按钮：工具栏、行尾操作、关闭 |
-| API | `IconButton::new(id, icon: IconName, label: SharedString)`，`.variant(IconButtonVariant::{Ghost, Outline})`、`.selected()`、`.shortcut(&dyn Action)`、`.confirming(IconName)`（图标确认模式）、`on_click` |
-| 令牌 | `size_metrics(size).button_height` / `icon`；状态覆层见交互规范 |
-| 动效 | 图标确认：`Icon::transform` 缩放 + 不透明度，`motion.fast`，`motion.confirm_hold` 后复位 |
-| 替代 | `design.rs:59` `icon_button`、`design.rs:296` `clickable`（删除，光标改为默认箭头）、`canvas/panel.rs:1695` `tool_button` |
+| Purpose | Icon-only buttons: toolbars, row-end actions, close |
+| API | `IconButton::new(id, icon: IconName, label: SharedString)`, `.variant(IconButtonVariant::{Ghost, Outline})`, `.selected()`, `.shortcut(&dyn Action)`, `.confirming(IconName)` (icon confirmation mode), `on_click` |
+| Tokens | `size_metrics(size).button_height` / `icon`; state overlays per the interaction guidelines |
+| Motion | Icon confirmation: `Icon::transform` scaling + opacity, `motion.fast`, reset after `motion.confirm_hold` |
+| Replaces | `design.rs:59` `icon_button`, `design.rs:296` `clickable` (deleted; cursor becomes the default arrow), `canvas/panel.rs:1695` `tool_button` |
 
 #### MultiStateButton
 
-| 项 | 内容 |
+| Item | Content |
 | --- | --- |
-| 用途 | 一个按钮承载 空闲 → 进行中 → 完成 / 失败 |
-| API | `MultiStateButton::new(id, state: ActionState)`；`ActionState::{Idle, Running { progress: Option<f32> }, Done, Failed}`；`.label(ActionState, SharedString)`、`.variant(ButtonVariant)`、`on_click`（空闲时触发动作，进行中触发取消） |
-| 令牌 | Kit 按钮令牌；`motion.emphasis`、`motion.fast`、`motion.confirm_hold` |
-| 逻辑与测试 | 状态迁移表与"完成后复位"计时纯函数化并单测：重复点击不叠加计时；失败回到空闲宽度并保留失败文案 |
-| 替代 | RunBar 运行按钮、AI Composer 发送按钮、导出诊断包按钮、"获取模型"按钮中各自的 loading 处理；`design.rs:38` `button_state` |
+| Purpose | One button carrying idle → running → done / failed |
+| API | `MultiStateButton::new(id, state: ActionState)`; `ActionState::{Idle, Running { progress: Option<f32> }, Done, Failed}`; `.label(ActionState, SharedString)`, `.variant(ButtonVariant)`, `on_click` (triggers the action when idle, cancels while running) |
+| Tokens | Kit button tokens; `motion.emphasis`, `motion.fast`, `motion.confirm_hold` |
+| Logic and tests | The state transition table and the "reset after completion" timer are pure functions with unit tests: repeated clicks do not stack timers; failure returns to the idle width and keeps the failure label |
+| Replaces | The individual loading handling in the RunBar run button, AI Composer send button, export diagnostics bundle button, and "fetch models" button; `design.rs:38` `button_state` |
 
 #### HoldToConfirmButton
 
-| 项 | 内容 |
+| Item | Content |
 | --- | --- |
-| 用途 | 可撤销的批量破坏性操作 |
-| API | `HoldToConfirmButton::new(id, label)`，`on_confirm`、`on_cancel` |
-| 令牌 | `status.danger`、`danger_surface()`、`motion.hold`、`spring_control`、`motion.confirm_hold` |
-| 逻辑与测试 | `HoldProgress` 状态机（按下时间、松手、Esc、失焦）单测：满 `motion.hold` 才触发且只触发一次；提前松手不触发；减弱动效下同样需要按满时长 |
+| Purpose | Undoable bulk destructive actions |
+| API | `HoldToConfirmButton::new(id, label)`, `on_confirm`, `on_cancel` |
+| Tokens | `status.danger`, `danger_surface()`, `motion.hold`, `spring_control`, `motion.confirm_hold` |
+| Logic and tests | Unit-test the `HoldProgress` state machine (press time, release, Esc, losing focus): it triggers only after the full `motion.hold` and only once; releasing early does not trigger; under reduced motion the full hold duration is still required |
 
 #### SegmentedControl
 
-| 项 | 内容 |
+| Item | Content |
 | --- | --- |
-| 用途 | 2–4 个互斥选项；视图切换 |
-| API | 见上文示例；`SegmentedItem::text(value, label)`、`SegmentedItem::icon(value, icon, label)` |
-| 令牌 | 轨道 `surface.sunken` + 1 px `border.hairline()`；选中项 `surface.raised` + `Elevation::Control` + `text.primary` 500；未选中 `text.secondary`；`radius.md` / `radius.sm`；`size_metrics(size).tab_height` |
-| 动效 | 项等宽时选中块位置 `spring_move`；非等宽时即时 |
-| 替代 | `settings.rs:115` `segmented`、`home/home.rs:1240` 活动分段、`workspace/workspace.rs:924` 模式分段、`home/projects.rs:648` 视图切换 |
+| Purpose | 2–4 mutually exclusive options; view switching |
+| API | See the example above; `SegmentedItem::text(value, label)`, `SegmentedItem::icon(value, icon, label)` |
+| Tokens | Track `surface.sunken` + 1 px `border.hairline()`; selected item `surface.raised` + `Elevation::Control` + `text.primary` 500; unselected `text.secondary`; `radius.md` / `radius.sm`; `size_metrics(size).tab_height` |
+| Motion | Equal-width items use `spring_move` for the selected block position; unequal widths switch immediately |
+| Replaces | `settings.rs:115` `segmented`, `home/home.rs:1240` activity segmented, `workspace/workspace.rs:924` mode segmented, `home/projects.rs:648` view switch |
 
 #### SearchField
 
-| 项 | 内容 |
+| Item | Content |
 | --- | --- |
-| 用途 | 页面工具行、面板过滤、菜单内搜索 |
-| API | `SearchField::new(&Entity<InputState>)`，`.placeholder()`、`Sizable` |
-| 令牌 | Kit Input + 前置 `IconName::Search`；高度与同排控件同档 |
-| 替代 | `home/projects.rs` 筛选行搜索、`home/assets.rs:968` 搜索、`workspace/file_tree.rs` 过滤框、`canvas/panel.rs` 添加节点搜索 |
+| Purpose | Page tool rows, panel filtering, in-menu search |
+| API | `SearchField::new(&Entity<InputState>)`, `.placeholder()`, `Sizable` |
+| Tokens | Kit Input + leading `IconName::Search`; height matches controls in the same row |
+| Replaces | `home/projects.rs` filter row search, `home/assets.rs:968` search, `workspace/file_tree.rs` filter box, `canvas/panel.rs` add-node search |
 
-#### Field、FieldRow、FormSection、SettingRow
+#### Field, FieldRow, FormSection, SettingRow
 
-| 组件 | API | 规则 |
+| Component | API | Rule |
 | --- | --- | --- |
-| `Field` | `Field::new(label).description(…).error(Option<SharedString>).required().child(control)` | 上置标签 `FieldLabel`，间距 6；说明与错误在下方 4；错误时文字 `status.danger` |
-| `FieldRow` | `FieldRow::new().child(Field…)` | 成对短字段等分并排，间距 12 |
-| `FormSection` | `FormSection::new(id).title(…).description(…).collapsible(bool).child(…)` | 组间 20；可折叠时为"高级"分组，用展开收起模式 |
-| `SettingRow` | `SettingRow::new(title).description(…).control(…)` | 左标签 + 说明，右控件；行间 `border.hairline()`；窄宽时控件换到下方 |
-| `FormActions` | `FormActions::new().secondary(…).primary(…).leading(…)` | 卡片底部右对齐，`leading` 放危险动作 |
+| `Field` | `Field::new(label).description(…).error(Option<SharedString>).required().child(control)` | Top label `FieldLabel`, gap 6; description and error below at 4; error text `status.danger` |
+| `FieldRow` | `FieldRow::new().child(Field…)` | Paired short fields split evenly side by side, gap 12 |
+| `FormSection` | `FormSection::new(id).title(…).description(…).collapsible(bool).child(…)` | 20 between groups; when collapsible it is an "Advanced" group using the expand/collapse pattern |
+| `SettingRow` | `SettingRow::new(title).description(…).control(…)` | Label + description on the left, control on the right; `border.hairline()` between rows; control moves below at narrow widths |
+| `FormActions` | `FormActions::new().secondary(…).primary(…).leading(…)` | Right-aligned at the bottom of the card, with `leading` holding a dangerous action |
 
-令牌：`TypographyRole::FieldLabel`、`Caption`、`Body`；`style.space.section_gap`；`border.hairline()`。替代：`settings.rs:125` `field_label`、`:138` `field`、`:144` `caption`、`:156` `two_column_field`（84 px 左标签列删除）、`:177` `form_actions`、`:253/257` `detail_rows`/`detail_row`、`design.rs:452` `settings_row`、`design.rs:464` `settings_field`、`settings/shell_and_general.rs:128` `setting_row`、`home/assets.rs:1433` 与 `agent/cards.rs:464` 的标签-值行（只读值行用 `Field` + `Body` 文字）。`settings.rs:288` `input_field`、`:306` `textarea_field`、`design.rs:175` `input_style`、`:196` `textarea_style`、`:225` `select_style` 合并为 Kit 控件 + `apply_to_kit` 投影，错误态由 `Field::error` 驱动。
+Tokens: `TypographyRole::FieldLabel`, `Caption`, `Body`; `style.space.section_gap`; `border.hairline()`. Replaces: `settings.rs:125` `field_label`, `:138` `field`, `:144` `caption`, `:156` `two_column_field` (the 84 px left label column is removed), `:177` `form_actions`, `:253/257` `detail_rows`/`detail_row`, `design.rs:452` `settings_row`, `design.rs:464` `settings_field`, `settings/shell_and_general.rs:128` `setting_row`, the label-value rows in `home/assets.rs:1433` and `agent/cards.rs:464` (read-only value rows use `Field` + `Body` text). `settings.rs:288` `input_field`, `:306` `textarea_field`, `design.rs:175` `input_style`, `:196` `textarea_style`, and `:225` `select_style` merge into Kit controls + the `apply_to_kit` projection, with error states driven by `Field::error`.
 
-#### ChoiceCard 与 ColorSwatch
+#### ChoiceCard and ColorSwatch
 
-| 组件 | 用途 | API | 令牌 |
+| Component | Purpose | API | Tokens |
 | --- | --- | --- | --- |
-| `ChoiceCard` | 视觉选项：风格（Precision / Tactile）、配色（Graphite / Paper / Tide）、明暗 | `ChoiceCard::new(id, label).preview(impl IntoElement).selected(bool).on_click(…)` | `Surface` Interactive；选中 2 px `accent.default` 描边 + 右上勾选 |
-| `ThemePreview` | ChoiceCard 内的微缩界面：侧栏条、卡片、主按钮色块，用目标主题的令牌绘制 | `ThemePreview::new(&AppTheme)`，120 × 80 | 目标主题的 `surface.*`、`accent.default`、`radius.*` |
-| `ColorSwatch` | 强调色选择 | `ColorSwatch::new(id, color: Hsla, label).selected(bool).on_click(…)` | 20 px 圆；选中外环 2 px `text.primary` + 2 px 间隙 |
+| `ChoiceCard` | Visual options: style (Precision / Tactile), palette (Graphite / Paper / Tide), appearance | `ChoiceCard::new(id, label).preview(impl IntoElement).selected(bool).on_click(…)` | `Surface` Interactive; selected 2 px `accent.default` stroke + check at the top right |
+| `ThemePreview` | Miniature interface inside a ChoiceCard: sidebar bar, card, primary button swatch, drawn with the target theme's tokens | `ThemePreview::new(&AppTheme)`, 120 × 80 | Target theme's `surface.*`, `accent.default`, `radius.*` |
+| `ColorSwatch` | Accent color selection | `ColorSwatch::new(id, color: Hsla, label).selected(bool).on_click(…)` | 20 px circle; selected outer ring 2 px `text.primary` + 2 px gap |
 
-替代：`settings/shell_and_general.rs:642` `render_appearance` 中的文字分段与强调色文字按钮。
+Replaces: the text segmented control and accent color text buttons in `settings/shell_and_general.rs:642` `render_appearance`.
 
-### 集合
+### Collections
 
 #### Row
 
-| 项 | 内容 |
+| Item | Content |
 | --- | --- |
-| 用途 | 所有可交互的列表行：导航项内部、文件树、搜索结果、最近项目、表格行、菜单型列表 |
+| Purpose | All interactive list rows: inside nav items, file tree, search results, recent projects, table rows, menu-style lists |
 | API | `Row::new(id).leading(…).child(…).trailing(…).depth(usize).selected(bool).disabled(bool).on_click(…)` |
-| 令牌 | `size_metrics(size).list_row_height`；`state.hover/pressed/selected` 经 `state_layer()`；`accent.text`；焦点环内嵌；`radius.sm` |
-| 规则 | 行组件是唯一设置 `hover` / `active` 的地方；尾部操作在悬停或焦点时出现，且另有入口 |
-| 替代 | `design.rs:262` `list_row`、`design.rs:284` `focusable_row`、`settings.rs:233` `table_row`、`workspace/file_tree.rs:819` `file_row`、`workspace/search.rs:345` `result_row`、`shell/root.rs` 两处手写悬停（`:235-236`、`:330-331`）、`agent/panel.rs:544-545`、`home/home.rs:834-835` 等全部 `.blend(state.*)` 覆层 |
+| Tokens | `size_metrics(size).list_row_height`; `state.hover/pressed/selected` through `state_layer()`; `accent.text`; inset focus ring; `radius.sm` |
+| Rules | The row component is the only place that sets `hover` / `active`; trailing actions appear on hover or focus and have another entry point |
+| Replaces | `design.rs:262` `list_row`, `design.rs:284` `focusable_row`, `settings.rs:233` `table_row`, `workspace/file_tree.rs:819` `file_row`, `workspace/search.rs:345` `result_row`, the two hand-written hover usages in `shell/root.rs` (`:235-236`, `:330-331`), `agent/panel.rs:544-545`, `home/home.rs:834-835`, and all `.blend(state.*)` overlays |
 
-#### NavItem 与 AppSidebar
+#### NavItem and AppSidebar
 
-| 项 | 内容 |
+| Item | Content |
 | --- | --- |
-| 用途 | 全局侧栏、设置侧栏、工作区文件面板顶部切换 |
-| API | `AppSidebar::new(id).collapsed(bool).header(…).footer(…).section(NavSection)`；`NavItem::new(id, icon, label).count(usize).status(StatusTone).selected(bool).on_click(…)` |
-| 实现 | 基于 Kit `Sidebar`（`collapsible`、`collapsed`，`gpui-component-0.12.0/src/sidebar/mod.rs:276,282`），宽度令牌 `layout.sidebar_width` / `rail_width` |
-| 替代 | `shell/root.rs:1087` 侧栏组装、`settings/shell_and_general.rs:1770-1802` 手写设置侧栏 |
+| Purpose | Global sidebar, settings sidebar, workspace file panel top switch |
+| API | `AppSidebar::new(id).collapsed(bool).header(…).footer(…).section(NavSection)`; `NavItem::new(id, icon, label).count(usize).status(StatusTone).selected(bool).on_click(…)` |
+| Implementation | Based on Kit `Sidebar` (`collapsible`, `collapsed`, `gpui-component-0.12.0/src/sidebar/mod.rs:276,282`), width tokens `layout.sidebar_width` / `rail_width` |
+| Replaces | `shell/root.rs:1087` sidebar assembly, `settings/shell_and_general.rs:1770-1802` hand-written settings sidebar |
 
 #### SimpleTable
 
-| 项 | 内容 |
+| Item | Content |
 | --- | --- |
-| 用途 | 设置页中行数有限的表格（供应商与模型、媒体模型、MCP 服务器） |
-| API | `SimpleTable::new(id).column(TableColumn::new(key, title).width(ColumnWidth::{Fixed(Pixels), Flex(f32)}).align(…).mono())`，`.row(TableRow::new(row_id).cell(…).selected(bool).on_click(…).expanded(Option<AnyElement>))`，`.empty(EmptyState)` |
-| 令牌 | 表头 `surface.sunken` + `Caption` `text.secondary`；行线 `border.hairline()`；`size_metrics(size).table_row_height`；空值 `—` 为 `text.muted` |
-| 规则 | 行使用 `Row`；可展开行的 chevron 在行首，展开区按交互规范；超过 200 行改用 Kit `DataTable` |
-| 替代 | `settings.rs:204` `table_surface`、`:213` `table_head`、`:225` `table_head_cell`、`:233` `table_row`；`settings/models.rs:1339/2094` 与 `settings/connectors.rs:850` 的列宽常量（`settings/models.rs:26-32`）。日志页继续用 Kit `DataTable`（`settings/logs.rs:932`），行样式经投影统一 |
+| Purpose | Tables with a limited number of rows on settings pages (providers and models, media models, MCP servers) |
+| API | `SimpleTable::new(id).column(TableColumn::new(key, title).width(ColumnWidth::{Fixed(Pixels), Flex(f32)}).align(…).mono())`, `.row(TableRow::new(row_id).cell(…).selected(bool).on_click(…).expanded(Option<AnyElement>))`, `.empty(EmptyState)` |
+| Tokens | Header `surface.sunken` + `Caption` `text.secondary`; row lines `border.hairline()`; `size_metrics(size).table_row_height`; empty values `—` in `text.muted` |
+| Rules | Rows use `Row`; expandable rows put the chevron at the row start, and the expanded area follows the interaction guidelines; over 200 rows switches to Kit `DataTable` |
+| Replaces | `settings.rs:204` `table_surface`, `:213` `table_head`, `:225` `table_head_cell`, `:233` `table_row`; column width constants in `settings/models.rs:1339/2094` and `settings/connectors.rs:850` (`settings/models.rs:26-32`). The logs page keeps using Kit `DataTable` (`settings/logs.rs:932`), with row styles unified through the projection |
 
 #### Disclosure
 
-| 项 | 内容 |
+| Item | Content |
 | --- | --- |
-| 用途 | 可展开的行或卡：日志详情、Agent 工具调用、高级分组、文件夹 |
+| Purpose | Expandable rows or cards: log details, Agent tool calls, advanced groups, folders |
 | API | `Disclosure::new(id).expanded(bool).summary(…).child(…).on_change(…)` |
-| 动效 | 展开收起模式：chevron `Icon::rotate` + 内容不透明度 `motion.normal` + 高度 `motion.emphasis` |
+| Motion | Expand/collapse pattern: chevron `Icon::rotate` + content opacity `motion.normal` + height `motion.emphasis` |
 
 #### AppMenuItem
 
-| 项 | 内容 |
+| Item | Content |
 | --- | --- |
-| 用途 | 所有 DropdownMenu / ContextMenu 的条目 |
-| API | `AppMenuItem::new(label).icon(IconName).action(Box<dyn Action>).shortcut_from(FocusHandle).checked(bool).danger().disabled(bool).on_select(…)`；`AppMenu::new().item(…).separator().build(menu: PopupMenu) -> PopupMenu` |
-| 规则 | `AppMenu` 在构建时统计是否有任一项带图标，决定整组是否预留图标列；快捷键用 `Shortcut` 角色右对齐；危险项 `status.danger` |
-| 替代 | `design.rs:78` `menu_item`、`:82` `danger_menu_item`、`:86` `check_menu_item`、`:98` `menu_action_item`、`:116` `menu_row`、`canvas/panel.rs:1705` `canvas_menu_item`、`workspace/file_tree.rs:903` `file_row_menu` 的条目、`workspace/tabs.rs` 标签菜单条目 |
+| Purpose | Every DropdownMenu / ContextMenu item |
+| API | `AppMenuItem::new(label).icon(IconName).action(Box<dyn Action>).shortcut_from(FocusHandle).checked(bool).danger().disabled(bool).on_select(…)`; `AppMenu::new().item(…).separator().build(menu: PopupMenu) -> PopupMenu` |
+| Rules | `AppMenu` counts at build time whether any item has an icon and decides whether the whole group reserves an icon column; shortcuts use the `Shortcut` role, right-aligned; dangerous items `status.danger` |
+| Replaces | `design.rs:78` `menu_item`, `:82` `danger_menu_item`, `:86` `check_menu_item`, `:98` `menu_action_item`, `:116` `menu_row`, `canvas/panel.rs:1705` `canvas_menu_item`, the items in `workspace/file_tree.rs:903` `file_row_menu`, tab menu items in `workspace/tabs.rs` |
 
-### 反馈
+### Feedback
 
 #### EmptyState
 
-| 项 | 内容 |
+| Item | Content |
 | --- | --- |
-| 用途 | 首次为空、区域为空、无结果 |
+| Purpose | Empty for the first time, empty within a region, no results |
 | API | `EmptyState::new(id, icon, title).variant(EmptyStateVariant::{Page, Inline, Compact}).description(…).action(…).art(Option<GenerativeArt>).drop_target(Option<DropZone>)` |
-| 令牌 | Page：有 `art` 时以 160 × 120 生成图形代替图标圈，否则图标 32 在 64 px `accent.subtle` 圆中；`SectionTitle` + `Body`，`radius.card`；Inline：图标 16 + `Body`；Compact：单行 `Caption`。高度由父级决定 |
-| 规则 | `art` 只允许 E1 以上的页面级空状态（[图标与插画 · 出现位置](ICONOGRAPHY.md#出现位置与尺寸)）；区域内与 E0 页面只用图标 |
-| 替代 | `home/projects.rs:578` `render_empty`、`home/plugins.rs:40-75`（含 402 高容器）、`home/assets.rs:1465-1500`、`settings/logs.rs:863`、`workspace/workspace.rs:955,967`、`home/home.rs:1098/1137` 活动栏空文字、`settings/connectors.rs:846/936` 空卡、`settings/models.rs:2200` 详情空状态、`agent/panel.rs` 空会话 |
+| Tokens | Page: with `art`, a 160 × 120 generated graphic replaces the icon circle; otherwise icon 32 in a 64 px `accent.subtle` circle; `SectionTitle` + `Body`, `radius.card`; Inline: icon 16 + `Body`; Compact: one line `Caption`. Height is decided by the parent |
+| Rules | `art` is only allowed for page-level empty states at E1 and above ([Icons and Illustrations · Placement](ICONOGRAPHY.md#出现位置与尺寸)); in-region states and E0 pages use icons only |
+| Replaces | `home/projects.rs:578` `render_empty`, `home/plugins.rs:40-75` (including the 402-high container), `home/assets.rs:1465-1500`, `settings/logs.rs:863`, `workspace/workspace.rs:955,967`, the activity column empty text in `home/home.rs:1098/1137`, the empty cards in `settings/connectors.rs:846/936`, the details empty state in `settings/models.rs:2200`, `agent/panel.rs` empty conversation |
 
 #### InlineAlert
 
-| 项 | 内容 |
+| Item | Content |
 | --- | --- |
-| 用途 | 区域级持续情况 |
+| Purpose | Persistent region-level condition |
 | API | `InlineAlert::new(id, message).tone(StatusTone::{Info, Success, Warning, Danger}).title(…).detail(external_message).action(Button).dismissible(bool)` |
-| 实现 | 基于 Kit `Alert::new(id, message)`（`gpui-component-0.12.0/src/alert.rs:75`） |
-| 令牌 | `surface.panel` 底、左侧 3 px `status.*` 色条、`status.*` 图标；`radius.md`；`Body` |
-| 替代 | `state/errors.rs` 自绘错误条；`home/plugins.rs` 与 `settings/shell_and_general.rs:1682` 的"暂不可用"文字 |
+| Implementation | Based on Kit `Alert::new(id, message)` (`gpui-component-0.12.0/src/alert.rs:75`) |
+| Tokens | `surface.panel` background, 3 px `status.*` color bar on the left, `status.*` icon; `radius.md`; `Body` |
+| Replaces | The custom-drawn error bar in `state/errors.rs`; the "temporarily unavailable" text in `home/plugins.rs` and `settings/shell_and_general.rs:1682` |
 
 #### Toast
 
-保留 `crates/ui/src/design/toast.rs` 的 `Toast::{info, success, error}` API（`toast.rs:21-113`）。变化：卡片改为 `Surface` Floating + 左侧 3 px 语气色条；`ToastMotion` 由 `style.motion` 构造（入场 `motion.normal`、退场 `motion.fast`、位移 `distance_short`），不再用 `ToastMotion::sonner()`（`toast.rs:369`，其 400 / 200 ms 见 `gpui-base-0.12.0/src/toast.rs:46-55`）；`AUTO_DISMISS_TIMEOUT` 规则按交互规范分语气。
+Keep the `Toast::{info, success, error}` API of `crates/ui/src/design/toast.rs` (`toast.rs:21-113`). Changes: the card becomes `Surface` Floating + a 3 px tone color bar on the left; `ToastMotion` is constructed from `style.motion` (entrance `motion.normal`, exit `motion.fast`, offset `distance_short`), no longer `ToastMotion::sonner()` (`toast.rs:369`, whose 400 / 200 ms are in `gpui-base-0.12.0/src/toast.rs:46-55`); the `AUTO_DISMISS_TIMEOUT` rule is per tone as specified in the interaction guidelines.
 
-#### StatusBadge 与 StatusDot
+#### StatusBadge and StatusDot
 
-| 项 | 内容 |
+| Item | Content |
 | --- | --- |
-| 用途 | 运行、保存、连接、日志级别、模型配置状态 |
-| API | `StatusDot::new(StatusTone)`；`StatusBadge::new(StatusTone, label).variant(StatusBadgeVariant::{Dot, Soft})`；`StatusTone::{Neutral, Info, Success, Warning, Danger, Running}` |
-| 令牌 | 点 6 px；`status.*`；Soft 变体底为语气色 12%；`Tag` 角色；Running 为 `accent.default` 并在 `allows_ambient` 时做 `motion.slow` × 4 周期的不透明度脉冲，空闲窗口停止 |
-| 替代 | `home/home.rs:1067`、`shell/root.rs:241`、`settings/connectors.rs:948`、`workspace/workspace.rs:806,1322` 的状态点；`canvas/node_card.rs:470/479` `status_dot`/`status_dot_with`；`home/projects.rs:900` `subtle_tag`；`workspace/workspace.rs:633` 保存徽标；`settings/logs.rs:439` `level_color` |
+| Purpose | Running, saving, connection, log level, model configuration status |
+| API | `StatusDot::new(StatusTone)`; `StatusBadge::new(StatusTone, label).variant(StatusBadgeVariant::{Dot, Soft})`; `StatusTone::{Neutral, Info, Success, Warning, Danger, Running}` |
+| Tokens | Dot 6 px; `status.*`; the Soft variant background is the tone color at 12%; `Tag` role; Running is `accent.default` and pulses opacity with `motion.slow` × 4 cycles when `allows_ambient`, stopping when the window is idle |
+| Replaces | Status dots in `home/home.rs:1067`, `shell/root.rs:241`, `settings/connectors.rs:948`, `workspace/workspace.rs:806,1322`; `canvas/node_card.rs:470/479` `status_dot`/`status_dot_with`; `home/projects.rs:900` `subtle_tag`; `workspace/workspace.rs:633` save badge; `settings/logs.rs:439` `level_color` |
 
 #### CountBadge
 
-| 项 | 内容 |
+| Item | Content |
 | --- | --- |
-| 用途 | 需要处理的数量：待核对、失败、运行中任务数 |
+| Purpose | Quantities needing attention: to review, failed, running task count |
 | API | `CountBadge::new(count: usize).attention(bool)` |
-| 令牌 | 高 16、最小宽 16、左右 4；`Metadata` 10/14；中性底 `state.pressed`，`attention` 时 `accent.default` 底；> 99 显示"99+" |
-| 规则 | [通用模式 · 徽标](PATTERNS.md#徽标计数与状态点)；与 StatusDot 不同时出现在同一对象上 |
+| Tokens | Height 16, min width 16, horizontal padding 4; `Metadata` 10/14; neutral background `state.pressed`, `accent.default` background when `attention`; > 99 shows "99+" |
+| Rules | [Common Patterns · Badges](PATTERNS.md#徽标计数与状态点); never appears on the same object as StatusDot |
 
 #### TaskCenter
 
-| 项 | 内容 |
+| Item | Content |
 | --- | --- |
-| 用途 | 后台任务入口与任务列表；不做通知中心（[已决定 #18](DESIGN_LANGUAGE.md#已决定)） |
-| API | `TaskCenterButton::new(id)`（状态栏与侧栏底部）；`TaskCenterPopover`（宽 360）读取 `AppState` 中的任务列表 |
-| 行 | 类型图标、名称、来源链接、StageProgress 或已用时、取消 / 重试 / 打开结果 |
-| 规则 | [通用模式 · 长任务与队列](PATTERNS.md#长任务与队列) |
-| 替代 | `workspace/workspace.rs:1328` 的"N 个任务运行中"文字 |
+| Purpose | Background task entry and task list; no notification center ([Decided #18](DESIGN_LANGUAGE.md#已决定)) |
+| API | `TaskCenterButton::new(id)` (status bar and sidebar bottom); `TaskCenterPopover` (width 360) reads the task list from `AppState` |
+| Rows | Type icon, name, source link, StageProgress or elapsed time, cancel / retry / open result |
+| Rules | [Common Patterns · Long Tasks and Queues](PATTERNS.md#长任务与队列) |
+| Replaces | The "N 个任务运行中" (N tasks running) text in `workspace/workspace.rs:1328` |
 
 #### DropZone
 
-| 项 | 内容 |
+| Item | Content |
 | --- | --- |
-| 用途 | 外部文件与应用内拖放的目标高亮 |
+| Purpose | Target highlight for external file and in-app drag and drop |
 | API | `DropZone::new(id).accepts(Vec<AssetType>).label(…).on_drop_paths(…).on_drop_assets(…).child(…)` |
-| 实现 | `drag_over::<ExternalPaths>` + `on_drop`（`home/home.rs:688-691` 现有写法）；外框 `border_dashed`（`gpui-pre-0.3.15/src/styled.rs:500`） |
-| 令牌 | 2 px `accent.default` 虚线、`accent.subtle` 底、居中 `Caption` |
-| 规则 | [媒体呈现 · 拖放](MEDIA.md#拖放)、[通用模式 · 拖放](PATTERNS.md#拖放) |
+| Implementation | `drag_over::<ExternalPaths>` + `on_drop` (the existing form in `home/home.rs:688-691`); outer frame `border_dashed` (`gpui-pre-0.3.15/src/styled.rs:500`) |
+| Tokens | 2 px `accent.default` dashed border, `accent.subtle` background, centered `Caption` |
+| Rules | [Media Presentation · Drag and Drop](MEDIA.md#拖放), [Common Patterns · Drag and Drop](PATTERNS.md#拖放) |
 
 #### StageProgress
 
-| 项 | 内容 |
+| Item | Content |
 | --- | --- |
-| 用途 | 多阶段任务进度 |
+| Purpose | Multi-stage task progress |
 | API | `StageProgress::new(id).stages(Vec<SharedString>).current(usize, Option<f32>).failed(Option<usize>)` |
-| 逻辑与测试 | 各段填充比例由 `(current, progress, failed)` 计算的纯函数单测 |
-| 令牌 | 段高 4、间距 2、`radius.xs`；`accent.default`、`state.pressed`、`status.danger`；`spring_move` |
+| Logic and tests | Unit-test the pure function that computes each segment's fill ratio from `(current, progress, failed)` |
+| Tokens | Segment height 4, gap 2, `radius.xs`; `accent.default`, `state.pressed`, `status.danger`; `spring_move` |
 
-### 浮层
+### Overlays
 
-#### AppDialog 与 DialogActions
+#### AppDialog and DialogActions
 
-| 项 | 内容 |
+| Item | Content |
 | --- | --- |
-| 用途 | 全部 Dialog 与 AlertDialog |
-| API | `AppDialog::new(id).variant(DialogVariant::{Form, Confirm, Destructive}).size(DialogSize::{Small, Medium, Large}).title(…).subtitle(…).child(…).actions(DialogActions::new().cancel(…).primary(…).leading(…)).dirty(bool)`；`window.open_app_dialog(move \|window, cx\| AppDialog::new(…))` |
-| 实现 | `Form` 构建 Kit `Dialog`，`Confirm` / `Destructive` 构建 Kit `AlertDialog`；统一设置 `.width(min(档位, 视口 − 2 × overlay_edge_margin))`、`.margin_top(max(48, 视口高 × 0.15))`、`.entrance(DialogEntrance::FadeSlide)`（`gpui-component-0.12.0/src/dialog/dialog.rs:535,560,596`、`alert_dialog.rs:293`）；`dirty` 时 `.overlay_closable(false)` 并在 Esc 时先确认 |
-| 令牌 | `surface.raised`、`radius.overlay`、`shadow(Elevation::Overlay)` + `floating_shadow`、`surface.scrim`、`ModalTitle`、`Body`、`layout.dialog_*`；Destructive 的 32 px 图标容器 `danger_surface()` |
-| 替代 | `design.rs:359` `dialog_style`、`:365` `dialog_close_button`、`:376` `closable_dialog`、`:387` `alert_dialog_style`、`:393` `dialog_width`、`:399` `dialog_footer`、`:414` `confirm_footer`、`settings.rs:317` `styled_dialog`、`:321` `styled_alert`、`:330` `modal_title`；各处首选宽度字面量 360 / 392 / 420 / 440 / 456 |
+| Purpose | All Dialogs and AlertDialogs |
+| API | `AppDialog::new(id).variant(DialogVariant::{Form, Confirm, Destructive}).size(DialogSize::{Small, Medium, Large}).title(…).subtitle(…).child(…).actions(DialogActions::new().cancel(…).primary(…).leading(…)).dirty(bool)`; `window.open_app_dialog(move \|window, cx\| AppDialog::new(…))` |
+| Implementation | `Form` builds Kit `Dialog`, `Confirm` / `Destructive` build Kit `AlertDialog`; uniformly sets `.width(min(step, viewport − 2 × overlay_edge_margin))`, `.margin_top(max(48, viewport height × 0.15))`, `.entrance(DialogEntrance::FadeSlide)` (`gpui-component-0.12.0/src/dialog/dialog.rs:535,560,596`, `alert_dialog.rs:293`); when `dirty`, `.overlay_closable(false)` and Esc asks for confirmation first |
+| Tokens | `surface.raised`, `radius.overlay`, `shadow(Elevation::Overlay)` + `floating_shadow`, `surface.scrim`, `ModalTitle`, `Body`, `layout.dialog_*`; the 32 px icon container of Destructive is `danger_surface()` |
+| Replaces | `design.rs:359` `dialog_style`, `:365` `dialog_close_button`, `:376` `closable_dialog`, `:387` `alert_dialog_style`, `:393` `dialog_width`, `:399` `dialog_footer`, `:414` `confirm_footer`, `settings.rs:317` `styled_dialog`, `:321` `styled_alert`, `:330` `modal_title`; preferred-width literals 360 / 392 / 420 / 440 / 456 in various places |
 
-### 媒体
+### Media
 
-全部组件位于 **NEW** `crates/ui/src/design/media/`。规则见 [媒体呈现](MEDIA.md)。
+All components live in **NEW** `crates/ui/src/design/media/`. Rules are in [Media Presentation](MEDIA.md).
 
 #### MediaFrame
 
-| 项 | 内容 |
+| Item | Content |
 | --- | --- |
-| 用途 | 一切媒体框：比例、填充方式、中性底、透明棋盘格、加载 / 异常状态、角标 |
-| API | `MediaFrame::new(id, source: MediaSource).fit(MediaFit::{Cover, Contain}).aspect(Option<f32>).focal(Option<Point<f32>>).badge(…).state(MediaState)`；`MediaState::{Loading, Ready, Broken, Missing, Unsupported(ext), TooLarge, NoPermission}` |
-| 令牌 | `media_backdrop()`、`media_checker()`、`radius.sm`；加载淡入 `motion.fast` |
-| 逻辑与测试 | 解码尺寸阶梯、Cover / Contain 目标像素计算、EXIF 方向为纯函数单测 |
-| 替代 | `canvas/node_card.rs:433` `thumbnail`、`home/assets.rs:1160-1176` 图区、`home/projects.rs:800-820` 封面图 |
+| Purpose | Every media frame: ratio, fit, neutral background, transparent checkerboard, loading / error states, badges |
+| API | `MediaFrame::new(id, source: MediaSource).fit(MediaFit::{Cover, Contain}).aspect(Option<f32>).focal(Option<Point<f32>>).badge(…).state(MediaState)`; `MediaState::{Loading, Ready, Broken, Missing, Unsupported(ext), TooLarge, NoPermission}` |
+| Tokens | `media_backdrop()`, `media_checker()`, `radius.sm`; loading fade-in `motion.fast` |
+| Logic and tests | Unit-test the decode size steps, Cover / Contain target pixel calculation, and EXIF orientation as pure functions |
+| Replaces | `canvas/node_card.rs:433` `thumbnail`, the image area in `home/assets.rs:1160-1176`, the cover image in `home/projects.rs:800-820` |
 
-#### MediaCard 与 MediaGrid
+#### MediaCard and MediaGrid
 
-| 项 | 内容 |
+| Item | Content |
 | --- | --- |
-| 用途 | 素材网格、选择器、生成画廊 |
-| API | `MediaCard::new(id, entry).density(Density).selected(bool).selection_mode(bool).on_open(…)`；`MediaGrid::new(id, state).view(MediaView::{Grid, Rows, List}).density(Density::{Compact, Standard, Comfortable}).items(…)` |
-| 实现 | Grid 与 List 用 `uniform_list`；Rows（等高行）用 `list` + `ListState`（`gpui-pre-0.3.15/src/elements/list.rs:24`、`:313`）；选中、焦点按 ID 保存 |
-| 逻辑与测试 | 列数、等高行的分行算法为纯函数单测 |
-| 替代 | `home/assets.rs:1052-1188` 网格行与单元格 |
+| Purpose | Asset grid, picker, generation gallery |
+| API | `MediaCard::new(id, entry).density(Density).selected(bool).selection_mode(bool).on_open(…)`; `MediaGrid::new(id, state).view(MediaView::{Grid, Rows, List}).density(Density::{Compact, Standard, Comfortable}).items(…)` |
+| Implementation | Grid and List use `uniform_list`; Rows (equal-height rows) use `list` + `ListState` (`gpui-pre-0.3.15/src/elements/list.rs:24`, `:313`); selection and focus are saved by ID |
+| Logic and tests | Unit-test the column count and the equal-height row distribution algorithm as pure functions |
+| Replaces | Grid rows and cells in `home/assets.rs:1052-1188` |
 
-#### MediaViewer 与 CompareView
+#### MediaViewer and CompareView
 
-| 项 | 内容 |
+| Item | Content |
 | --- | --- |
-| 用途 | 全屏媒体查看与前后对比 |
-| API | `MediaViewer::open(items: Vec<MediaItem>, index, origin: Option<Bounds<Pixels>>, window, cx)`；`CompareView::new(id, before, after).mode(CompareMode::{SideBySide, Slider})` |
-| 行为 | 打开 / 关闭过渡由查看器自绘移动图像（`origin` → Contain 目标框，`motion.slow`）；缩放、平移、键盘见 [媒体呈现 · 预览与查看器](MEDIA.md#预览与查看器) |
-| 逻辑与测试 | 缩放与平移约束、到首尾停止、滑块裁切宽度为纯函数单测 |
-| 替代 | `home/asset_viewer.rs` 的 `ImageViewer`、`open_image_viewer`、`open_video_viewer` |
+| Purpose | Full-screen media viewing and before/after comparison |
+| API | `MediaViewer::open(items: Vec<MediaItem>, index, origin: Option<Bounds<Pixels>>, window, cx)`; `CompareView::new(id, before, after).mode(CompareMode::{SideBySide, Slider})` |
+| Behavior | Open / close transitions are a moving image drawn by the viewer itself (`origin` → Contain target frame, `motion.slow`); zoom, pan, and keyboard in [Media Presentation · Preview and Viewer](MEDIA.md#预览与查看器) |
+| Logic and tests | Unit-test the zoom and pan constraints, stopping at the ends, and the slider clip width as pure functions |
+| Replaces | `ImageViewer`, `open_image_viewer`, and `open_video_viewer` in `home/asset_viewer.rs` |
 
 #### GenerationFrame
 
-| 项 | 内容 |
+| Item | Content |
 | --- | --- |
-| 用途 | AI 生成结果的占位与七种状态 |
-| API | `GenerationFrame::new(id, aspect).status(GenerationStatus).elapsed(Duration).progress(Option<f32>).on_cancel(…).on_retry(…)`；`GenerationStatus` 与 `crates/app/src/media_generation.rs:40-48` 一一对应 |
-| 令牌 | Kit `Shimmer`；`accent_gradient()` 进度填充；`status.danger_surface`；生成揭示与辉光级庆祝 |
+| Purpose | Placeholder and seven states for AI generation results |
+| API | `GenerationFrame::new(id, aspect).status(GenerationStatus).elapsed(Duration).progress(Option<f32>).on_cancel(…).on_retry(…)`; `GenerationStatus` maps one-to-one to `crates/app/src/media_generation.rs:40-48` |
+| Tokens | Kit `Shimmer`; `accent_gradient()` progress fill; `status.danger_surface`; generation reveal and glow-tier celebration |
 
-#### VideoPlayer、Waveform、AudioPlayer、MiniPlayer
+#### VideoPlayer, Waveform, AudioPlayer, MiniPlayer
 
-| 项 | 内容 |
+| Item | Content |
 | --- | --- |
-| 用途 | 视频与音频的显示、控制和跨页播放（[已决定 #13、#14、#19](DESIGN_LANGUAGE.md#已决定)） |
-| API | `VideoPlayer::new(id, source).autoplay_muted(bool).loop_(bool)`；`Waveform::new(id, peaks: Arc<[f32]>).progress(f32).on_seek(…)`；`AudioPlayer::new(id, source)`；`MiniPlayer`（读取全局 `PlaybackState`） |
-| 实现 | 只依赖 Openflow 播放接口，不直接调用平台媒体 API（[媒体呈现 · 播放后端](MEDIA.md#播放后端)）；macOS 视频帧用 `surface()`（`gpui-pre-0.3.15/src/elements/surface.rs:36`），Linux 与 Windows 用逐帧 `RenderImage` 并以 `window.drop_image`（`window.rs:5697`）释放旧帧；波形用 `canvas()` + `paint_quad` |
-| 位置 | `crates/ui/src/design/media/{video,waveform,audio}.rs`；`PlaybackState` 的归属由播放接口设计任务确定 |
+| Purpose | Video and audio display, control, and cross-page playback ([Decided #13, #14, #19](DESIGN_LANGUAGE.md#已决定)) |
+| API | `VideoPlayer::new(id, source).autoplay_muted(bool).loop_(bool)`; `Waveform::new(id, peaks: Arc<[f32]>).progress(f32).on_seek(…)`; `AudioPlayer::new(id, source)`; `MiniPlayer` (reads the global `PlaybackState`) |
+| Implementation | Depends only on the Openflow playback interface, never calling platform media APIs directly ([Media Presentation · Playback Backends](MEDIA.md#播放后端)); macOS video frames use `surface()` (`gpui-pre-0.3.15/src/elements/surface.rs:36`), Linux and Windows use per-frame `RenderImage` and release old frames with `window.drop_image` (`window.rs:5697`); the waveform uses `canvas()` + `paint_quad` |
+| Location | `crates/ui/src/design/media/{video,waveform,audio}.rs`; ownership of `PlaybackState` is decided by the playback interface design task |
 
-#### AttachmentChip 与 MediaInfo
+#### AttachmentChip and MediaInfo
 
-| 项 | 内容 |
+| Item | Content |
 | --- | --- |
-| 用途 | 输入框与消息中的附件；详情栏与信息栏的元数据 |
-| API | `AttachmentChip::new(id, attachment).on_remove(…)`（图片 56 × 56 缩略图，其他类型图标 + 名称）；`MediaInfo::new(entry).provenance(Option<Provenance>)` |
-| 实现 | MediaInfo 基于 Kit `DescriptionList` |
-| 替代 | `home/home.rs:718-760` 附件标签；`home/assets.rs:1236` `render_detail_body` 与 `:1433` `detail_row` |
+| Purpose | Attachments in inputs and messages; metadata in the details column and info column |
+| API | `AttachmentChip::new(id, attachment).on_remove(…)` (56 × 56 thumbnail for images, icon + name for other types); `MediaInfo::new(entry).provenance(Option<Provenance>)` |
+| Implementation | MediaInfo is based on Kit `DescriptionList` |
+| Replaces | The attachment chips in `home/home.rs:718-760`; `home/assets.rs:1236` `render_detail_body` and `:1433` `detail_row` |
 
-### 表现
+### Expressiveness
 
 #### GenerativeArt
 
-| 项 | 内容 |
+| Item | Content |
 | --- | --- |
-| 用途 | 项目封面占位、页面级空状态、欢迎页、生成排队占位、全页错误 |
-| API | `GenerativeArt::new(seed: u64).tone(ArtTone::{Vivid, Soft, Muted})` + `Styled`（仅尺寸） |
-| 渲染 | `canvas()`（`gpui-pre-0.3.15/src/elements/canvas.rs:10`）中用 `PathBuilder`（`path_builder.rs:185`、`:196`）构造 3–5 个形状，`paint_path` 填充线性渐变（`window.rs:5252`）；颜色全部来自 `cover_gradient(seed)`、`category()` 与 `text.muted`；静态 |
-| 逻辑与测试 | 种子 → 构图参数为纯函数：同一种子结果稳定、不同种子形状与色相分散、所有坐标在 0–1 内 |
-| 规则 | [设计语言 · 生成图形](DESIGN_LANGUAGE.md#生成图形)、[图标与插画 · 插画](ICONOGRAPHY.md#插画) |
+| Purpose | Project cover placeholder, page-level empty states, welcome page, generation queue placeholder, full-page errors |
+| API | `GenerativeArt::new(seed: u64).tone(ArtTone::{Vivid, Soft, Muted})` + `Styled` (size only) |
+| Rendering | Inside `canvas()` (`gpui-pre-0.3.15/src/elements/canvas.rs:10`), uses `PathBuilder` (`path_builder.rs:185`, `:196`) to construct 3–5 shapes, filling linear gradients with `paint_path` (`window.rs:5252`); all colors come from `cover_gradient(seed)`, `category()`, and `text.muted`; static |
+| Logic and tests | Seed → composition parameters as pure functions: the same seed is stable, different seeds distribute shapes and hues, and all coordinates are within 0–1 |
+| Rules | [Design Language · Generative Art](DESIGN_LANGUAGE.md#生成图形), [Icons and Illustrations · Illustrations](ICONOGRAPHY.md#插画) |
 
 #### Celebration
 
-| 项 | 内容 |
+| Item | Content |
 | --- | --- |
-| 用途 | 创作里程碑的辉光级与粒子级庆祝 |
-| API | `Celebration::glow(id)` 包裹目标元素；`Celebration::burst(id, origin)` 在目标上方绘制一次粒子；全局 `CelebrationGate` 负责"每对象一次、10 s 内至多一次" |
-| 实现 | 辉光为 `accent_glow()` 外阴影的不透明度动画；粒子为 `canvas()` 内 8 个 `paint_quad`，用 `with_animation`（`gpui-pre-0.3.15/src/elements/animation.rs:98`）驱动一次；减弱动效时只保留辉光不透明度（`ReducedMotion::Continue`） |
-| 逻辑与测试 | `CelebrationGate` 的节流与去重单测 |
-| 规则 | [设计语言 · 庆祝](DESIGN_LANGUAGE.md#庆祝) |
+| Purpose | Glow-tier and particle-tier celebration of creation milestones |
+| API | `Celebration::glow(id)` wraps the target element; `Celebration::burst(id, origin)` draws particles once above the target; the global `CelebrationGate` enforces "once per object, at most once in 10 s" |
+| Implementation | The glow is an opacity animation of the `accent_glow()` outer shadow; particles are 8 `paint_quad` calls inside `canvas()`, driven once by `with_animation` (`gpui-pre-0.3.15/src/elements/animation.rs:98`); under reduced motion only the glow opacity is kept (`ReducedMotion::Continue`) |
+| Logic and tests | Unit-test `CelebrationGate` throttling and deduplication |
+| Rules | [Design Language · Celebration](DESIGN_LANGUAGE.md#庆祝) |
 
-### 品牌
+### Brand
 
 #### CoverArt
 
-| 项 | 内容 |
+| Item | Content |
 | --- | --- |
-| 用途 | 项目卡封面：有封面图时显示图片；无封面时显示生成封面 |
+| Purpose | Project card cover: shows the image when a cover exists; shows a generated cover otherwise |
 | API | `CoverArt::new(project_id: &str, name: SharedString).image(Option<ImageSource>).status(Option<StatusBadge>)` |
-| 渲染 | `GenerativeArt::new(hash(project_id)).tone(Soft)` 铺满封面区；左下角项目名首字 28 / 32 600，`text.primary` 70%；右上状态徽标；`radius.card` 上两角。同一项目在项目卡、首页"继续创作"、最近打开中种子相同 |
-| 逻辑与测试 | 种子到色相对的映射为纯函数，单测同一 ID 结果稳定、不同 ID 分布到不同色相 |
-| 替代 | `home/projects.rs:800-820` 封面区（`:817` 文件夹图标占位） |
+| Rendering | `GenerativeArt::new(hash(project_id)).tone(Soft)` fills the cover area; the project name's first character 28 / 32 600 at the bottom left, `text.primary` 70%; status badge at the top right; `radius.card` on the top two corners. The same project has the same seed in the project card, home "Continue creating", and recent opened |
+| Logic and tests | Unit-test the seed-to-hue-pair mapping as a pure function: the same ID is stable and different IDs distribute across hues |
+| Replaces | The cover area in `home/projects.rs:800-820` (`:817` folder icon placeholder) |
 
 #### BrandBackdrop
 
-| 项 | 内容 |
+| Item | Content |
 | --- | --- |
-| 用途 | 每屏至多一处的品牌氛围：欢迎页、关于页品牌卡、AI 助手空状态 |
+| Purpose | At most one branded atmosphere per screen: welcome page, About brand card, AI assistant empty state |
 | API | `BrandBackdrop::new().child(…)` |
-| 渲染 | `hero_wash()` 两层线性渐变 + `canvas.grid` 点阵，点阵不透明度自中心向外线性减弱（自定义 `Element` 绘制，静态，不跟随指针） |
+| Rendering | `hero_wash()` two-layer linear gradient + `canvas.grid` dots, with dot opacity decreasing linearly from the center outward (custom `Element` drawing, static, not following the pointer) |
 
-### 基础模块
+### Foundation Modules
 
 #### `crate::format`
 
-| 项 | 内容 |
+| Item | Content |
 | --- | --- |
-| 用途 | 全部数据格式化：数字、百分比、文件大小、尺寸、媒体时长、任务耗时、相对时间、日期、费用、令牌数 |
-| API | `format::size(bytes)`、`format::dimensions(w, h)`、`format::media_duration(d)`、`format::elapsed(d)`、`format::relative_time(then, now)`、`format::date(ts, now)`、`format::cost(amount, currency, estimate)`、`format::tokens(n)` |
-| 逻辑与测试 | 纯函数；中英两种语言的边界值单测（0、1、999、1000、59 s、60 s、23 h、7 d、跨年） |
-| 规则 | [文案与格式 · 数据格式](WRITING.md#数据格式) |
-| 替代 | `home/assets.rs:182` `format_size`、`:199` `format_modified`、`home/projects.rs:939` `relative_time` |
+| Purpose | All data formatting: numbers, percentages, file sizes, dimensions, media durations, task elapsed time, relative time, dates, cost, token counts |
+| API | `format::size(bytes)`, `format::dimensions(w, h)`, `format::media_duration(d)`, `format::elapsed(d)`, `format::relative_time(then, now)`, `format::date(ts, now)`, `format::cost(amount, currency, estimate)`, `format::tokens(n)` |
+| Logic and tests | Pure functions; unit-test boundary values in both Chinese and English (0, 1, 999, 1000, 59 s, 60 s, 23 h, 7 d, across a year boundary) |
+| Rules | [Copy and Formatting · Data Formats](WRITING.md#数据格式) |
+| Replaces | `home/assets.rs:182` `format_size`, `:199` `format_modified`, `home/projects.rs:939` `relative_time` |
 
 #### ConceptIcon
 
-| 项 | 内容 |
+| Item | Content |
 | --- | --- |
-| 用途 | 概念到图标的唯一映射 |
-| API | `crate::design::icons::concept(Concept) -> IconName`；`asset_type(AssetType) -> (IconName, Option<Category>)`；`node_kind(NodeKind) -> (IconName, Category)`；`status(StatusTone) -> IconName` |
-| 规则 | [图标与插画 · 概念与图标](ICONOGRAPHY.md#概念与图标) |
-| 替代 | `home/assets.rs:165` `asset_type_icon`、`canvas/nodes.rs:25` `NodeKind::icon`、`shell/root.rs:82` `SettingsSection::icon` |
+| Purpose | The single mapping from concepts to icons |
+| API | `crate::design::icons::concept(Concept) -> IconName`; `asset_type(AssetType) -> (IconName, Option<Category>)`; `node_kind(NodeKind) -> (IconName, Category)`; `status(StatusTone) -> IconName` |
+| Rules | [Icons and Illustrations · Concepts and Icons](ICONOGRAPHY.md#概念与图标) |
+| Replaces | `home/assets.rs:165` `asset_type_icon`, `canvas/nodes.rs:25` `NodeKind::icon`, `shell/root.rs:82` `SettingsSection::icon` |
 
 #### `crate::layout`
 
-| 项 | 内容 |
+| Item | Content |
 | --- | --- |
-| 用途 | 窗口宽度与高度分级 |
-| API | `WindowClass::from_width(Pixels) -> {Compact, Regular, Wide, Ultra}`；`HeightClass::from_height(Pixels) -> {Short, Regular}` |
-| 规则 | [页面布局 · 窗口尺寸](LAYOUT.md#窗口尺寸)；区域内布局用 `container_query`，不用窗口宽推算 |
-| 替代 | `shell/root.rs:130` `NARROW_WINDOW_WIDTH`、`home/assets.rs:39` 与 `home/projects.rs:30` `PAGE_SIDE_INSET` |
+| Purpose | Window width and height classes |
+| API | `WindowClass::from_width(Pixels) -> {Compact, Regular, Wide, Ultra}`; `HeightClass::from_height(Pixels) -> {Short, Regular}` |
+| Rules | [Page Layout · Window Sizes](LAYOUT.md#窗口尺寸); in-region layout uses `container_query`, not window width estimates |
+| Replaces | `shell/root.rs:130` `NARROW_WINDOW_WIDTH`, `home/assets.rs:39` and `home/projects.rs:30` `PAGE_SIDE_INSET` |
 
-## 新增主题令牌
+## New Theme Tokens
 
-新增令牌全部位于 `library/theme/src/`，不改变配色文件格式（`library/theme/src/registry.rs:192-195` 要求恰好 30 个颜色令牌）。颜色类新增为 `AppTheme` 方法，由现有令牌派生；几何、布局、动效类新增为 `StyleTokens` 字段，Precision 与 Tactile 各一组静态值。
+All new tokens live in `library/theme/src/` and do not change the palette file format (`library/theme/src/registry.rs:192-195` requires exactly 30 color tokens). New color-like values are `AppTheme` methods derived from existing tokens; new geometry, layout, and motion values are `StyleTokens` fields, one static set each for Precision and Tactile.
 
-| 位置 | 新增 | 取值 |
+| Location | New | Values |
 | --- | --- | --- |
-| `style.rs` `StyleTokens` | `motion: MotionTokens` | [设计语言 · 动效令牌](DESIGN_LANGUAGE.md#动效令牌) |
-| `style.rs` | `MotionTokens { instant, fast, normal, emphasis, slow, hold, confirm_hold: Duration; stagger_step: Duration; stagger_max_items: usize; distance_short, distance_medium: Pixels; easing_enter, easing_exit, easing_move: CubicBezier; spring_control, spring_move: SpringTokens }` | `CubicBezier { x1, y1, x2, y2: f32 }` 与 `SpringTokens { response: Duration, damping: f32 }` 为可在 `static` 中构造的普通结构体 |
-| `style.rs` `StyleTokens` | `layout: LayoutTokens` | [设计语言 · 间距节奏](DESIGN_LANGUAGE.md#间距节奏) |
-| `style.rs` `RadiusTokens` | `overlay`、`card` | Precision 10 / 8，Tactile 16 / 14 |
-| `style.rs` `ElevationTokens` | `overlay_blur`、`overlay_y`、`overlay_spread` | Precision 32 / 12 / −8，Tactile 56 / 24 / −12 |
-| `style.rs` `TypographyRole` | `Display`、`Body`、`Hero` | 32/40 600；13/20 400；40/48 600 |
-| `style.rs` `LayoutTokens` 补充 | `page_padding_x_compact`、`page_padding_top_compact`、`browse_max_width`、`grid_columns`、`grid_gutter`、`grid_gutter_compact`、`canvas_edge_margin` | 32、24、1440、12、24、16、12 / 16（[页面布局](LAYOUT.md)） |
-| `app_theme.rs` | `accent_gradient() -> Background` | [设计语言 · 表现工具](DESIGN_LANGUAGE.md#表现工具) |
-| `app_theme.rs` | `media_backdrop(MediaBackdrop) -> Background`、`enum MediaBackdrop { Dark, Light, Gray, Checker }`；`media_checker(size: f32) -> Background` | 固定中性值，不随配色变化（[媒体呈现 · 背景](MEDIA.md#背景透明与色彩)）；棋盘格用 `checkerboard`（`gpui-pre-0.3.15/src/color.rs:841`） |
+| `style.rs` `StyleTokens` | `motion: MotionTokens` | [Design Language · Motion Tokens](DESIGN_LANGUAGE.md#动效令牌) |
+| `style.rs` | `MotionTokens { instant, fast, normal, emphasis, slow, hold, confirm_hold: Duration; stagger_step: Duration; stagger_max_items: usize; distance_short, distance_medium: Pixels; easing_enter, easing_exit, easing_move: CubicBezier; spring_control, spring_move: SpringTokens }` | `CubicBezier { x1, y1, x2, y2: f32 }` and `SpringTokens { response: Duration, damping: f32 }` are ordinary structs constructible in `static` |
+| `style.rs` `StyleTokens` | `layout: LayoutTokens` | [Design Language · Spacing Rhythm](DESIGN_LANGUAGE.md#间距节奏) |
+| `style.rs` `RadiusTokens` | `overlay`, `card` | Precision 10 / 8, Tactile 16 / 14 |
+| `style.rs` `ElevationTokens` | `overlay_blur`, `overlay_y`, `overlay_spread` | Precision 32 / 12 / −8, Tactile 56 / 24 / −12 |
+| `style.rs` `TypographyRole` | `Display`, `Body`, `Hero` | 32/40 600; 13/20 400; 40/48 600 |
+| `style.rs` `LayoutTokens` additions | `page_padding_x_compact`, `page_padding_top_compact`, `browse_max_width`, `grid_columns`, `grid_gutter`, `grid_gutter_compact`, `canvas_edge_margin` | 32, 24, 1440, 12, 24, 16, 12 / 16 ([Page Layout](LAYOUT.md)) |
+| `app_theme.rs` | `accent_gradient() -> Background` | [Design Language · Expressiveness Tools](DESIGN_LANGUAGE.md#表现工具) |
+| `app_theme.rs` | `media_backdrop(MediaBackdrop) -> Background`, `enum MediaBackdrop { Dark, Light, Gray, Checker }`; `media_checker(size: f32) -> Background` | Fixed neutral values, independent of palette ([Media Presentation · Background](MEDIA.md#背景透明与色彩)); the checkerboard uses `checkerboard` (`gpui-pre-0.3.15/src/color.rs:841`) |
 
-| `app_theme.rs` `Elevation` | `Overlay` | 读 `overlay_*` |
-| `app_theme.rs` `AppTheme` | `border_strong()`、`border_hairline()`、`accent_glow()`、`scrim_soft()`、`danger_surface()` | [设计语言 · 派生颜色](DESIGN_LANGUAGE.md#派生颜色) |
-| `app_theme.rs` | `category(Category) -> Hsla`、`enum Category { Text, Language, Image, Video, Audio, Tool }` | 同上 |
-| `app_theme.rs` | `state_layer(base: Hsla, state: Interaction) -> Hsla`、`enum Interaction { Rest, Hover, Pressed, Selected, SelectedHover }` | 用 `composite_over`（`color.rs:4`）把 `state.*` 合成到基底 |
-| `app_theme.rs` | `focus_ring(placement: FocusRingPlacement, gap: Hsla) -> Vec<BoxShadow>`、`enum FocusRingPlacement { Outset, Inset }` | Outset：先一圈 2 px `gap` 色、再一圈 2 px `border.focus`；Inset：一圈 2 px 内阴影 |
-| `app_theme.rs` | `floating_shadow(Elevation) -> Vec<BoxShadow>` | `shadow(elevation)`，Dark 模式下无论风格都追加 1 px `effect.highlight` 内高光 |
-| `app_theme.rs` | `cover_gradient(seed: u64) -> Background`、`hero_wash() -> [Background; 2]` | [设计语言 · 渐变](DESIGN_LANGUAGE.md#渐变) |
+| `app_theme.rs` `Elevation` | `Overlay` | Reads `overlay_*` |
+| `app_theme.rs` `AppTheme` | `border_strong()`, `border_hairline()`, `accent_glow()`, `scrim_soft()`, `danger_surface()` | [Design Language · Derived Colors](DESIGN_LANGUAGE.md#派生颜色) |
+| `app_theme.rs` | `category(Category) -> Hsla`, `enum Category { Text, Language, Image, Video, Audio, Tool }` | Same as above |
+| `app_theme.rs` | `state_layer(base: Hsla, state: Interaction) -> Hsla`, `enum Interaction { Rest, Hover, Pressed, Selected, SelectedHover }` | Composites `state.*` onto the base with `composite_over` (`color.rs:4`) |
+| `app_theme.rs` | `focus_ring(placement: FocusRingPlacement, gap: Hsla) -> Vec<BoxShadow>`, `enum FocusRingPlacement { Outset, Inset }` | Outset: first a 2 px `gap` color ring, then a 2 px `border.focus` ring; Inset: a single 2 px inner shadow |
+| `app_theme.rs` | `floating_shadow(Elevation) -> Vec<BoxShadow>` | `shadow(elevation)`, with a 1 px `effect.highlight` inner highlight appended in Dark mode regardless of style |
+| `app_theme.rs` | `cover_gradient(seed: u64) -> Background`, `hero_wash() -> [Background; 2]` | [Design Language · Gradients](DESIGN_LANGUAGE.md#渐变) |
 
-`StyleTokens` 与 `AppTheme` 的新增字段和方法遵循 `crates/AGENTS.md` 的公开类型规则；`MotionTokens`、`LayoutTokens` 标记 `#[non_exhaustive]`。
+The new fields and methods on `StyleTokens` and `AppTheme` follow the public type rules in `crates/AGENTS.md`; `MotionTokens` and `LayoutTokens` are marked `#[non_exhaustive]`.
 
-### 向 gpui-kit 投影
+### Projection to gpui-kit
 
-`apply_to_kit`（`library/theme/src/kit.rs:63`）已投影颜色、圆角、字体、`shadow`、`focus_ring`，但没有写 `kit.motion`，Kit 组件因此一直使用 `MotionTokens::default()`（`gpui-component-0.12.0/src/theme/motion.rs:23-44`、`theme/mod.rs:825`）。新增：
+`apply_to_kit` (`library/theme/src/kit.rs:63`) already projects colors, radii, fonts, `shadow`, and `focus_ring`, but does not write `kit.motion`, so Kit components always use `MotionTokens::default()` (`gpui-component-0.12.0/src/theme/motion.rs:23-44`, `theme/mod.rs:825`). New:
 
-| Kit 字段 | 来源 |
+| Kit field | Source |
 | --- | --- |
 | `kit.motion.duration_instant` | `motion.instant` |
 | `kit.motion.duration_fast` | `motion.fast` |
-| `kit.motion.duration_normal` | `motion.normal`（Kit Dialog 入场读它，`dialog.rs:613`） |
+| `kit.motion.duration_normal` | `motion.normal` (the Kit Dialog entrance reads it, `dialog.rs:613`) |
 | `kit.motion.duration_slow` | `motion.emphasis` |
-| `kit.motion.easing_enter` / `easing_exit` / `easing_move` | `Easing::cubic_bezier(…)` 由对应 `CubicBezier` 构造；构造失败时保留 Kit 默认值并记录一次 `warn` |
+| `kit.motion.easing_enter` / `easing_exit` / `easing_move` | `Easing::cubic_bezier(…)` constructed from the corresponding `CubicBezier`; on construction failure keep the Kit default and log one `warn` |
 | `kit.motion.spring_control` / `spring_move` | `Spring::new(response).with_damping(damping)` |
 | `kit.motion.distance_short` / `distance_medium` | `distance_* / 16` rems |
 
-`MotionTokens` 是 `#[non_exhaustive]`（`gpui-component-0.12.0/src/theme/motion.rs:7-8`），投影只能逐字段赋值，不能用结构体字面量构造。Kit 的 Switch、Checkbox 读 `motion_tokens().spring_*`（`switch.rs:235`、`checkbox.rs:226`），Dialog、Resizable、GridLayout、InputGroup 读时长与曲线，投影后它们随风格变化。Kit `Sidebar` 的 200 ms 折叠过渡是常量（`sidebar/mod.rs:30`），不受投影影响。
+`MotionTokens` is `#[non_exhaustive]` (`gpui-component-0.12.0/src/theme/motion.rs:7-8`), so the projection can only assign field by field and cannot construct a struct literal. Kit's Switch and Checkbox read `motion_tokens().spring_*` (`switch.rs:235`, `checkbox.rs:226`); Dialog, Resizable, GridLayout, and InputGroup read durations and curves; after projection they follow the style. Kit `Sidebar`'s 200 ms collapse transition is a constant (`sidebar/mod.rs:30`) and is unaffected by the projection.
 
-其余颜色投影保持现状（`kit.rs:63-208` 已覆盖 list、table、sidebar、tab、switch、skeleton、ring、selection 等）；派生颜色不需要进入 Kit。
+The remaining color projections stay as they are (`kit.rs:63-208` already covers list, table, sidebar, tab, switch, skeleton, ring, selection, and more); derived colors do not need to enter Kit.

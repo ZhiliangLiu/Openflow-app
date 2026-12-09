@@ -1,149 +1,149 @@
-# Openflow 文案与格式
+# Openflow Copy and Formatting
 
-本文规定界面文案的语气、术语、各类文案（按钮、错误、空状态、确认、提示、完成）的写法，以及数字、日期、相对时间、时长、文件大小、尺寸、费用等数据的格式和中英文差异。所有可见文案经 `t!("area.component.item")` 提供 `en` 与 `zh-CN` 两份（`crates/ui/AGENTS.md` "Styling, theming, and copy"），按区域放在 `crates/ui/locales/*.yml`。按场景查找见 [设计文档索引](README.md)。
+This document specifies the tone of UI copy, terminology, how to write each kind of copy (buttons, errors, empty states, confirmations, hints, completion), and the formats for numbers, dates, relative time, durations, file sizes, dimensions, and cost, plus Chinese-English differences. All visible copy is provided through `t!("area.component.item")` with both `en` and `zh-CN` (`crates/ui/AGENTS.md` "Styling, theming, and copy"), stored per area in `crates/ui/locales/*.yml`. Scenario lookup is in [the design documentation index](README.md).
 
-## 语气
+## Tone
 
-Openflow 的用户是创作者。文案像一位懂行、尊重人的同伴：说清楚、说具体、不打官腔、不卖萌。
+Openflow's users are creators. Copy reads like a knowledgeable, respectful companion: clear, specific, free of bureaucratic phrasing, and never cutesy.
 
-| 表现力级别 | 语气 | 例子 |
+| Expressiveness tier | Tone | Example |
 | --- | --- | --- |
-| E0 工具 | 简短、中性、准确 | "已保存""连接失败：密钥无效""重新载入" |
-| E1 内容 | 清楚，带一点引导 | "还没有素材。把图片、视频、音频拖到这里，或从电脑导入。" |
-| E2 创作 | 有节奏感，关注作品 | "视频已生成""再来一版" |
-| E3 门面 | 温暖，可以有个性，但不夸张 | "晚上好""今天想创作什么？"（`locales/home.yml`） |
+| E0 Tools | Brief, neutral, accurate | "已保存" (Saved), "连接失败：密钥无效" (Connection failed: invalid key), "重新载入" (Reload) |
+| E1 Content | Clear, with a little guidance | "还没有素材。把图片、视频、音频拖到这里，或从电脑导入。" (No assets yet. Drag images, videos, and audio here, or import from your computer.) |
+| E2 Creation | Rhythmic, focused on the work | "视频已生成" (Video generated), "再来一版" (Another version) |
+| E3 Showcase | Warm, may have personality but not exaggerated | "晚上好" (Good evening), "今天想创作什么？" (What do you want to create today?) (`locales/home.yml`) |
 
-规则：
+Rules:
 
-- 称呼用户为"你"，不用"您"；英文用 "you"。现有文案已如此（`locales/home.yml:121`、`settings_general.yml:199`）。
-- 主语是事物或结果，不是应用："无法连接到供应商"，不写"我们无法连接…"。
-- 不责备用户："名称不能为空"，不写"你没有填写名称"。
-- 不夸张：不用感叹号（庆祝时刻至多一个）、不用"恭喜您""太棒了"、不用 emoji。
-- 不说废话："在这里你可以管理…"这样的说明删掉；页面标题已经说明了的内容不重复。
-- 具体胜于笼统："删除 3 个节点"胜于"删除所选内容"；"已导出到 下载/诊断包.zip"胜于"导出成功"。
+- Address the user as "你" (informal you), not "您" (formal you); English uses "you". Existing copy already does this (`locales/home.yml:121`, `settings_general.yml:199`).
+- The subject is the thing or the result, not the app: "无法连接到供应商" (Can't connect to the provider), not "我们无法连接…" (We can't connect…).
+- Never blame the user: "名称不能为空" (Name can't be empty), not "你没有填写名称" (You didn't fill in a name).
+- Do not exaggerate: no exclamation marks (at most one at celebration moments), no "恭喜您" (Congratulations) or "太棒了" (Awesome), no emoji.
+- Say nothing pointless: delete explanations like "在这里你可以管理…" (Here you can manage…); do not repeat what the page title already says.
+- Specific beats vague: "删除 3 个节点" (Delete 3 nodes) beats "删除所选内容" (Delete selection); "已导出到 下载/诊断包.zip" (Exported to Downloads/diagnostics.zip) beats "导出成功" (Export succeeded).
 
-## 术语
+## Terminology
 
-同一概念全应用只用一个词。新增术语先补充到此表。
+One concept uses only one term across the app. Add new terms to this table first.
 
-| 概念 | 中文 | English | 不要用 |
+| Concept | Chinese | English | Avoid |
 | --- | --- | --- | --- |
-| 项目 | 项目 | Project | 工程、作品集 |
-| 画布 | 画布 | Canvas | 工作流图、流程图 |
-| 文档 | 文档 | Document | 笔记、文件（指文档时） |
-| 素材 / 素材库 | 素材 / 素材库 | Asset / Assets | 资源、媒体库 |
-| 节点 / 连线 / 端口 | 节点 / 连线 / 端口 | Node / Connection / Port | 模块、边 |
-| 生成 | 生成 | Generate | 创建（指 AI 产出时）、渲染 |
-| 运行 | 运行 | Run | 执行、启动 |
-| AI 助手 | AI 助手 | Assistant | 机器人、Agent（界面文案中） |
-| 模型 / 供应商 | 模型 / 供应商 | Model / Provider | 引擎、服务商、厂商 |
-| 连接器 | 连接器 | Connector | MCP（只在技术细节中出现） |
-| 插件 | 插件 | Plugin | 扩展、插件包 |
-| 白模预演 | 白模预演 | Previs | 预览、Truman |
-| 工作区 | 工作区 | Workspace | 空间 |
-| 设置 | 设置 | Settings | 偏好设置、选项 |
+| Project | 项目 | Project | 工程、作品集 |
+| Canvas | 画布 | Canvas | 工作流图、流程图 |
+| Document | 文档 | Document | 笔记、文件（指文档时） |
+| Asset / asset library | 素材 / 素材库 | Asset / Assets | 资源、媒体库 |
+| Node / connection / port | 节点 / 连线 / 端口 | Node / Connection / Port | 模块、边 |
+| Generate | 生成 | Generate | 创建（指 AI 产出时）、渲染 |
+| Run | 运行 | Run | 执行、启动 |
+| AI assistant | AI 助手 | Assistant | 机器人、Agent（界面文案中） |
+| Model / provider | 模型 / 供应商 | Model / Provider | 引擎、服务商、厂商 |
+| Connector | 连接器 | Connector | MCP（只在技术细节中出现） |
+| Plugin | 插件 | Plugin | 扩展、插件包 |
+| Previs | 白模预演 | Previs | 预览、Truman |
+| Workspace | 工作区 | Workspace | 空间 |
+| Settings | 设置 | Settings | 偏好设置、选项 |
 
-## 按钮与操作
+## Buttons and Actions
 
-- 动词开头，写出对象："新建项目""导入素材""删除 3 个节点"。单独一个"确定"只用于纯信息确认。
-- 长度：中文 2–6 字，英文 1–3 个词；Dialog 主按钮不超过 8 字。
-- 需要后续输入的操作（打开对话框或系统选择器）末尾加省略号："导入素材…""另存为…"，与现有文案一致（`locales/assets.yml:9-10`）。
-- 取消按钮统一为"取消"；关闭信息的按钮为"关闭"；不用"算了""不用了"。
-- 主按钮与 Dialog 标题用同一个动词："删除节点？"→"删除"。
-- 进行中状态用"正在…"："正在导出…"；完成状态用"已…"："已导出"。
+- Start with a verb and state the object: "新建项目" (New project), "导入素材" (Import assets), "删除 3 个节点" (Delete 3 nodes). A standalone "确定" (OK) is only for pure information confirmation.
+- Length: Chinese 2–6 characters, English 1–3 words; Dialog primary buttons no more than 8 characters.
+- Actions that need follow-up input (opening a dialog or system picker) end with an ellipsis: "导入素材…" (Import assets…), "另存为…" (Save as…), consistent with existing copy (`locales/assets.yml:9-10`).
+- The cancel button is always "取消" (Cancel); the button that dismisses information is "关闭" (Close); never "算了" (Never mind) or "不用了" (No thanks).
+- The primary button uses the same verb as the Dialog title: "删除节点？" (Delete node?) → "删除" (Delete).
+- In-progress states use "正在…" (Currently…): "正在导出…" (Exporting…); completed states use "已…" (Done): "已导出" (Exported).
 
-## 错误信息
+## Error Messages
 
-结构：**发生了什么 + 原因（已知时）+ 怎么办**。
+Structure: **what happened + cause (when known) + what to do**.
 
-| 场景 | 中文 | English |
+| Scenario | Chinese | English |
 | --- | --- | --- |
-| 字段校验 | 名称不能为空 | Name can't be empty |
-| 鉴权 | 无法连接到 OpenAI：密钥无效。请在供应商设置中更新密钥。 | Couldn't connect to OpenAI: the key is invalid. Update it in provider settings. |
-| 限流 | 请求过于频繁，32 秒后可以重试。 | Too many requests. You can retry in 32 s. |
-| 离线 | 你现在处于离线状态。AI 功能会在网络恢复后可用。 | You're offline. AI features will be available when you reconnect. |
-| 文件缺失 | 找不到文件夹"短片 A"。它可能已被移动或删除。 | Can't find the folder "Short film A". It may have been moved or deleted. |
-| 磁盘 | 无法保存：磁盘空间不足。你的修改仍保留在应用中。 | Couldn't save: the disk is full. Your changes are still in the app. |
+| Field validation | 名称不能为空 | Name can't be empty |
+| Authentication | 无法连接到 OpenAI：密钥无效。请在供应商设置中更新密钥。 | Couldn't connect to OpenAI: the key is invalid. Update it in provider settings. |
+| Rate limit | 请求过于频繁，32 秒后可以重试。 | Too many requests. You can retry in 32 s. |
+| Offline | 你现在处于离线状态。AI 功能会在网络恢复后可用。 | You're offline. AI features will be available when you reconnect. |
+| Missing file | 找不到文件夹"短片 A"。它可能已被移动或删除。 | Can't find the folder "Short film A". It may have been moved or deleted. |
+| Disk | 无法保存：磁盘空间不足。你的修改仍保留在应用中。 | Couldn't save: the disk is full. Your changes are still in the app. |
 
-- 技术细节（错误码、供应商返回的 `external_message`）作为次级文字放在下方，可复制，不替代本地化说明（`crates/ui/AGENTS.md` "Error and stage localization"；错误码到文案的映射为 `error.<code>`，`locales/errors.yml`）。
-- 不写"操作失败""出错了"这类不含信息的句子；`error.unknown` 是最后的兜底（`locales/errors.yml:2-4`）。
-- 不用"非法""错误的"形容用户输入，用"无效""不支持"。
+- Technical details (error codes, `external_message` returned by the provider) are secondary text below, copyable, and never replace the localized explanation (`crates/ui/AGENTS.md` "Error and stage localization"; the error-code-to-copy mapping is `error.<code>`, `locales/errors.yml`).
+- Do not write sentences with no information such as "操作失败" (Operation failed) or "出错了" (Something went wrong); `error.unknown` is the final fallback (`locales/errors.yml:2-4`).
+- Do not describe user input as "非法" (illegal) or "错误的" (wrong); use "无效" (invalid) or "不支持" (unsupported).
 
-## 空状态
+## Empty States
 
-结构：**这里会出现什么 + 怎样开始**，一到两句，配一个动作。
+Structure: **what will appear here + how to start**, one or two sentences, with one action.
 
-| 场景 | 标题 | 说明 | 动作 |
+| Scenario | Title | Description | Action |
 | --- | --- | --- | --- |
-| 没有项目 | 还没有项目 | 新建一个项目，或打开电脑上已有的文件夹。 | 新建项目 |
-| 空素材库 | 还没有素材 | 把图片、视频、音频拖到这里，或从电脑导入。 | 导入素材… |
-| 搜索无结果 | 没有找到"雨夜" | 换个关键词，或清除筛选。 | 清除筛选 |
-| 空画布 | 从一句话开始 | 描述你想做的画面，或选一个起始模板。 | （输入框与模板） |
-| 没有连接器（E0） | 没有连接器 | 连接器让 AI 助手使用外部工具。 | 添加连接器 |
+| No projects | 还没有项目 (No projects yet) | 新建一个项目，或打开电脑上已有的文件夹。(Create a project, or open an existing folder on your computer.) | 新建项目 (New project) |
+| Empty asset library | 还没有素材 (No assets yet) | 把图片、视频、音频拖到这里，或从电脑导入。(Drag images, videos, and audio here, or import from your computer.) | 导入素材… (Import assets…) |
+| Search with no results | 没有找到"雨夜" (No results for "Rainy night") | 换个关键词，或清除筛选。(Try another keyword, or clear the filters.) | 清除筛选 (Clear filters) |
+| Empty canvas | 从一句话开始 (Start with a sentence) | 描述你想做的画面，或选一个起始模板。(Describe the image you want, or pick a starter template.) | （输入框与模板）(Input and templates) |
+| No connectors (E0) | 没有连接器 (No connectors) | 连接器让 AI 助手使用外部工具。(Connectors let the AI assistant use external tools.) | 添加连接器 (Add connector) |
 
-搜索无结果写明搜索词，与"本来就没有数据"区分。
+Search-no-results states state the search term, distinguishing them from "there was no data to begin with".
 
-## 确认
+## Confirmation
 
-| 情况 | 标题 | 正文 | 按钮 |
+| Situation | Title | Body | Buttons |
 | --- | --- | --- | --- |
-| 不可撤销的删除（AlertDialog） | 删除"角色设定.md"？ | 文件会从磁盘删除，此操作无法撤销。 | 取消 / 删除 |
-| 批量不可撤销 | 删除 12 个素材？ | 这些文件会从磁盘删除，此操作无法撤销。 | 取消 / 删除 12 个素材 |
-| 按住确认（可撤销） | — | — | 按钮标签"按住删除 3 个节点"，完成后 Toast"已删除 3 个节点"+"撤销" |
-| 离开前有未保存修改 | 保存对"剧本.md"的修改？ | 不保存的话，修改会丢失。 | 不保存 / 取消 / 保存 |
-| 关闭有运行中任务的项目 | 有 2 个任务正在运行 | 可以让它们在后台继续，或现在取消。 | 取消任务 / 在后台继续 |
+| Non-undoable delete (AlertDialog) | 删除"角色设定.md"？(Delete "Character sheet.md"?) | 文件会从磁盘删除，此操作无法撤销。(The file will be deleted from disk. This can't be undone.) | 取消 / 删除 (Cancel / Delete) |
+| Bulk non-undoable | 删除 12 个素材？(Delete 12 assets?) | 这些文件会从磁盘删除，此操作无法撤销。(These files will be deleted from disk. This can't be undone.) | 取消 / 删除 12 个素材 (Cancel / Delete 12 assets) |
+| Hold to confirm (undoable) | — | — | Button label "按住删除 3 个节点" (Hold to delete 3 nodes), then Toast "已删除 3 个节点" (Deleted 3 nodes) + "撤销" (Undo) |
+| Unsaved changes before leaving | 保存对"剧本.md"的修改？(Save changes to "Script.md"?) | 不保存的话，修改会丢失。(If you don't save, your changes will be lost.) | 不保存 / 取消 / 保存 (Don't save / Cancel / Save) |
+| Closing a project with running tasks | 有 2 个任务正在运行 (2 tasks are running) | 可以让它们在后台继续，或现在取消。(You can let them continue in the background, or cancel them now.) | 取消任务 / 在后台继续 (Cancel tasks / Keep running) |
 
-- 标题是问句，写明对象与范围；正文说后果，不重复标题。
-- 危险按钮的文字与标题动词一致，不用"确定""是"。
-- 永远没有"全部同意""不再询问"这类批量跳过选项（`crates/ui/AGENTS.md` "Explicit destructive confirmation"）。
+- The title is a question stating the object and scope; the body states the consequence without repeating the title.
+- The dangerous button's text matches the title's verb; never "确定" (OK) or "是" (Yes).
+- There is never a bulk-skip option such as "全部同意" (Agree to all) or "不再询问" (Don't ask again) (`crates/ui/AGENTS.md` "Explicit destructive confirmation").
 
-## 提示、Tooltip 与完成
+## Hints, Tooltips, and Completion
 
-- Tooltip：名称 + 快捷键，"运行 ⌘↵"；禁用控件的 Tooltip 写原因："先选择一个节点"。不超过一行。
-- 字段说明：写约束与例子，不复述标签："用于在列表中显示，最多 40 个字"。
-- 完成提示（Toast）：过去时 + 对象 + 可选动作："已添加到画布""诊断包已导出"+"打开所在文件夹"。
-- 庆祝文案：只在里程碑出现，一句话，可以温暖："你的第一个项目已创建，开始创作吧。"（[设计语言 · 庆祝](DESIGN_LANGUAGE.md#庆祝)）
+- Tooltip: name + shortcut, "运行 ⌘↵" (Run ⌘↵); Tooltips on disabled controls state the reason: "先选择一个节点" (Select a node first). No more than one line.
+- Field description: state constraints and examples, do not restate the label: "用于在列表中显示，最多 40 个字" (Shown in the list, up to 40 characters).
+- Completion notice (Toast): past tense + object + optional action: "已添加到画布" (Added to canvas), "诊断包已导出" (Diagnostics bundle exported) + "打开所在文件夹" (Open containing folder).
+- Celebration copy: only at milestones, one sentence, may be warm: "你的第一个项目已创建，开始创作吧。" (Your first project is created. Start creating.) ([Design Language · Celebration](DESIGN_LANGUAGE.md#庆祝))
 
-## 标点与书写
+## Punctuation and Writing
 
-| 项 | 中文 | English |
+| Item | Chinese | English |
 | --- | --- | --- |
-| 标点 | 全角标点；句末用"。"，标签、按钮、标题不加句号 | Sentence case；labels and buttons without period |
-| 引号 | 对象名用中文引号"角色设定"；文件名、路径可不加引号 | Straight double quotes "Character" |
-| 省略号 | "…"（单个字符） | "…" |
-| 中英混排 | 中文与英文、数字之间空一格："导出 3 个文件""使用 GPT-4o 生成"；与全角标点相邻时不加空格 | — |
-| 大小写 | 产品名、模型名保持官方写法：Openflow、OpenAI、GPT-4o | Title Case 不用于按钮 |
-| 分隔符 | 元信息用" · "分隔："图片 · 2.4 MB" | " · " |
-| 数量词 | "3 个节点""12 项" | 单复数用 `localize_count`（`crates/ui/src/i18n.rs:76-86`，`_one` 键） |
+| Punctuation | 全角标点；句末用"。"，标签、按钮、标题不加句号 | Sentence case; labels and buttons without period |
+| Quotes | 对象名用中文引号"角色设定"；文件名、路径可不加引号 | Straight double quotes "Character" |
+| Ellipsis | "…"（单个字符） | "…" |
+| Mixed Chinese and English | 中文与英文、数字之间空一格："导出 3 个文件""使用 GPT-4o 生成"；与全角标点相邻时不加空格 | — |
+| Capitalization | 产品名、模型名保持官方写法：Openflow、OpenAI、GPT-4o | Title Case is not used for buttons |
+| Separator | 元信息用" · "分隔："图片 · 2.4 MB" | " · " |
+| Counters | "3 个节点""12 项" | Plurals use `localize_count` (`crates/ui/src/i18n.rs:76-86`, `_one` key) |
 
-## 数据格式
+## Data Formats
 
-| 类型 | 规则 | 中文 | English |
+| Type | Rule | Chinese | English |
 | --- | --- | --- | --- |
-| 整数 | 千位分隔；≥ 10 000 时中文可用"万" | 1,280 / 3.2 万 | 1,280 / 32K |
-| 百分比 | 整数，紧贴 % | 42% | 42% |
-| 文件大小 | 1024 进制，B / KB / MB / GB，一位小数，< 1 KB 显示字节（现有 `format_size`，`home/assets.rs:182-197`） | 2.4 MB | 2.4 MB |
-| 图像尺寸 | 宽 × 高，乘号"×"两侧空格，单位 px 省略 | 1920 × 1080 | 1920 × 1080 |
-| 画幅比例 | 冒号，无空格 | 16:9 | 16:9 |
-| 时长（媒体） | m:ss；≥ 1 小时 h:mm:ss | 0:12 / 1:02:05 | 0:12 |
-| 时长（任务耗时） | < 60 s 用秒，≥ 60 s 用"分 秒" | 12 秒 / 2 分 5 秒 | 12 s / 2 min 5 s |
-| 相对时间 | < 1 分钟"刚刚"；< 60 分钟"N 分钟前"；< 24 小时"N 小时前"；< 7 天"N 天前"；更早显示日期（现有实现到"天前"为止，`home/projects.rs:939-950`，补充 7 天上限） | 刚刚 / 5 分钟前 | just now / 5 min ago |
-| 日期 | 今年内省略年份 | 3月8日 / 2025年3月8日 | Mar 8 / Mar 8, 2025 |
-| 日期时间 | 24 小时制 | 3月8日 14:05 | Mar 8, 14:05 |
-| 精确时间戳（日志、元数据） | ISO 风格，`Metadata` 字体（现有 `format_modified`，`home/assets.rs:199-207`） | 2026-03-08 14:05 | 2026-03-08 14:05 |
-| 费用 | 供应商币种；估价加"约" | 约 ¥0.12 / $0.02 | ~$0.02 |
-| 令牌数 | 千位分隔；≥ 1000 用 k | 12.4k | 12.4k |
-| 帧率、采样率 | 数值 + 单位 | 24 fps / 48 kHz | 24 fps / 48 kHz |
+| Integer | Thousands separators; Chinese may use "万" at ≥ 10 000 | 1,280 / 3.2 万 | 1,280 / 32K |
+| Percentage | Integer, tight against % | 42% | 42% |
+| File size | Base 1024, B / KB / MB / GB, one decimal place, under 1 KB show bytes (existing `format_size`, `home/assets.rs:182-197`) | 2.4 MB | 2.4 MB |
+| Image dimensions | Width × height, spaces around the multiplication sign "×", unit px omitted | 1920 × 1080 | 1920 × 1080 |
+| Aspect ratio | Colon, no spaces | 16:9 | 16:9 |
+| Duration (media) | m:ss; h:mm:ss at ≥ 1 hour | 0:12 / 1:02:05 | 0:12 |
+| Duration (task elapsed) | Seconds under 60 s, "minutes seconds" at ≥ 60 s | 12 秒 / 2 分 5 秒 | 12 s / 2 min 5 s |
+| Relative time | Under 1 minute "刚刚" (just now); under 60 minutes "N 分钟前"; under 24 hours "N 小时前"; under 7 days "N 天前"; earlier shows the date (the existing implementation stops at "days ago", `home/projects.rs:939-950`; add the 7-day cap) | 刚刚 / 5 分钟前 | just now / 5 min ago |
+| Date | Year omitted within the current year | 3月8日 / 2025年3月8日 | Mar 8 / Mar 8, 2025 |
+| Date and time | 24-hour clock | 3月8日 14:05 | Mar 8, 14:05 |
+| Exact timestamp (logs, metadata) | ISO style, `Metadata` font (existing `format_modified`, `home/assets.rs:199-207`) | 2026-03-08 14:05 | 2026-03-08 14:05 |
+| Cost | Provider currency; estimates prefixed with "约" (about) | 约 ¥0.12 / $0.02 | ~$0.02 |
+| Token count | Thousands separators; k at ≥ 1000 | 12.4k | 12.4k |
+| Frame rate, sample rate | Number + unit | 24 fps / 48 kHz | 24 fps / 48 kHz |
 
-- 会变化的数字使用 `Metadata` 字体（等宽，[设计语言 · 字体](DESIGN_LANGUAGE.md#字体)）。
-- 格式化集中在 **NEW** `crate::format` 模块（[组件接口](COMPONENTS.md#crateformat)），取代分散的 `format_size`、`format_modified`、`relative_time`。
-- 相对时间每分钟刷新一次，只在可见时刷新；悬停显示完整日期时间。
+- Changing numbers use the `Metadata` font (monospace, [Design Language · Typography](DESIGN_LANGUAGE.md#字体)).
+- Formatting is centralized in the **NEW** `crate::format` module ([Component Interfaces](COMPONENTS.md#crateformat)), replacing the scattered `format_size`, `format_modified`, `relative_time`.
+- Relative time refreshes once per minute, only while visible; hovering shows the full date and time.
 
-## 中英文差异与文本扩展
+## Chinese-English Differences and Text Expansion
 
-- 英文通常比中文长 1.5–2.5 倍：按钮、Tab、菜单项、表头按英文长度验收；中文界面不得因此留出大片空白（宽度随内容，不按英文定宽）。
-- 有固定宽度的元素（分段控件、标签条、窄栏）必须允许截断并提供 Tooltip，或允许换行；不靠缩小字号适配。
-- 不拼接句子片段：整句作为一个翻译键，用参数插入变量（"删除 %{count} 个节点"），以便两种语言各自调整语序。
-- 复数只在英文有意义：用 `localize_count` 的 `_one` 键；中文两个键写同一句。
-- 语言跟随设置（"跟随系统 / 中文 / English"，`crates/ui/src/i18n.rs:26-39`）；数据格式跟随界面语言，不单独跟随系统区域。
-- 截图验收时两种语言各截一次（`ui_snapshot --locale en|zh-CN`，`crates/ui/README.md:23`）。
+- English is usually 1.5–2.5× longer than Chinese: validate buttons, Tabs, menu items, and table headers at English length; the Chinese UI must not leave large blank areas because of it (width follows content, not a fixed English width).
+- Elements with fixed widths (segmented controls, tab strips, narrow columns) must allow truncation with a Tooltip, or allow wrapping; never shrink the font to fit.
+- Do not concatenate sentence fragments: use one translation key per sentence and insert variables as parameters ("删除 %{count} 个节点" / "Delete %{count} nodes"), so each language can adjust word order.
+- Plurals only matter in English: use the `_one` key of `localize_count`; Chinese writes the same sentence in both keys.
+- Language follows the setting ("跟随系统 / 中文 / English" (Follow system / Chinese / English), `crates/ui/src/i18n.rs:26-39`); data formats follow the UI language, not the system locale separately.
+- During screenshot acceptance, capture once per language (`ui_snapshot --locale en|zh-CN`, `crates/ui/README.md:23`).
