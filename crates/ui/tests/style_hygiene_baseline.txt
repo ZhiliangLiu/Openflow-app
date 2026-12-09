@@ -69,12 +69,7 @@ src/home/projects.rs state_style 4
 src/home/welcome.rs icon_concept 3
 src/settings.rs clickable 1
 src/settings.rs state_style 2
-src/settings/connectors.rs format 1
-src/settings/connectors.rs icon_concept 1
-src/settings/logs.rs clickable 1
 src/settings/logs.rs duration 5
-src/settings/logs.rs icon_concept 3
-src/settings/logs.rs state_style 1
 src/shell/command_palette.rs clickable 1
 src/shell/command_palette.rs icon_concept 10
 src/shell/root.rs clickable 2

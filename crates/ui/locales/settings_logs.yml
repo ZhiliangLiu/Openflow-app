@@ -53,9 +53,18 @@ logs.empty:
 logs.unavailable.title:
   en: 'Logging is unavailable'
   zh-CN: '日志暂不可用'
+logs.unavailable.hint:
+  en: 'Logging could not be opened. Restart the app to try again.'
+  zh-CN: '无法打开日志。重启应用后重试。'
 logs.export.button:
   en: 'Export diagnostics…'
   zh-CN: '导出诊断包…'
+logs.export.running:
+  en: 'Exporting…'
+  zh-CN: '正在导出…'
+logs.export.retry:
+  en: 'Retry export'
+  zh-CN: '重新导出'
 logs.export.title:
   en: 'Export diagnostics'
   zh-CN: '导出诊断包'
