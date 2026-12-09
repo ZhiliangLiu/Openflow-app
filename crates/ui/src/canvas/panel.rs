@@ -5,12 +5,12 @@ use std::sync::{Arc, OnceLock};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::Size as ComponentSize;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
+use gpui_kit::component::menu::{PopupMenu, PopupMenuItem};
 use gpui_kit::component::popover::Popover;
-use gpui_kit::component::{Icon, Selectable, Sizable};
+use gpui_kit::component::{ActiveTheme as _, Icon, Selectable, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use node_graph::{
@@ -18,10 +18,11 @@ use node_graph::{
     NodeGraph, Selection, Viewport,
 };
 use rust_i18n::t;
+use theme::{Elevation, TypographyRole};
 
 use crate::canvas::node_card::{NodeCardAction, NodeCardRenderer, ThumbnailCache, run_state_color};
 use crate::canvas::projection::{COLOR_BLOCK_MAX_ZOOM, CanvasProjection, ReferenceIndex};
-use crate::shell::root::control_size;
+use crate::design::{action_button, clickable, icon_button, input_style, typography};
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 
 pub struct CanvasPanel {
@@ -41,12 +42,14 @@ pub struct CanvasPanel {
     viewport_moving: bool,
     viewport_task: Option<Task<()>>,
     surface_size: Rc<Cell<Option<(f32, f32)>>>,
+    surface_origin: Rc<Cell<Option<(f32, f32)>>>,
     zoom: Entity<ZoomPercent>,
     add_node_menu: Entity<AddNodeMenu>,
     add_node_at: Option<app::Point>,
     add_node_open: bool,
     tool: GraphTool,
     context_menu: Option<CanvasContextMenu>,
+    _context_menu_subscription: Option<Subscription>,
     highlight_cache: HighlightCache,
     hovered: Option<app::NodeId>,
     selected_edge: Option<app::EdgeId>,
@@ -116,12 +119,14 @@ impl CanvasPanel {
             viewport_moving: false,
             viewport_task: None,
             surface_size: Rc::new(Cell::new(None)),
+            surface_origin: Rc::new(Cell::new(None)),
             zoom,
             add_node_menu: add_node_menu.clone(),
             add_node_at: None,
             add_node_open: false,
             tool: GraphTool::Select,
             context_menu: None,
+            _context_menu_subscription: None,
             highlight_cache: HighlightCache::default(),
             hovered: None,
             selected_edge: None,
@@ -427,8 +432,7 @@ impl CanvasPanel {
                 self.open_add_node_menu(point, window, cx);
             }
             GraphEvent::ContextMenu { target, position } => {
-                self.context_menu = Some(CanvasContextMenu { target, position });
-                cx.notify();
+                self.open_context_menu(target, position, window, cx);
             }
             GraphEvent::Drop { position, payload } => {
                 let point = app::Point::new(position.x as f64, position.y as f64).ok();
@@ -524,13 +528,13 @@ impl CanvasPanel {
         &mut self,
         action: NodeCardAction,
         node: &app::NodeId,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match action {
             NodeCardAction::Refresh => self.run_node(node, cx),
             NodeCardAction::Remove => self.delete_nodes(vec![node.clone()], cx),
-            NodeCardAction::More => self.open_node_context_menu(node, cx),
+            NodeCardAction::More => self.open_node_context_menu(node, window, cx),
         }
     }
 
@@ -545,7 +549,12 @@ impl CanvasPanel {
         cx.notify();
     }
 
-    fn open_node_context_menu(&mut self, node: &app::NodeId, cx: &mut Context<Self>) {
+    fn open_node_context_menu(
+        &mut self,
+        node: &app::NodeId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let position = self
             .app_state
             .read(cx)
@@ -555,11 +564,12 @@ impl CanvasPanel {
             .and_then(|view| view.document().node(node).and_then(|node| node.position()))
             .map(|point| node_graph::Point::new(point.x() as f32, point.y() as f32))
             .unwrap_or_else(|| node_graph::Point::new(0.0, 0.0));
-        self.context_menu = Some(CanvasContextMenu {
-            target: GraphTarget::Node(node_graph::NodeId::new(node.as_str())),
+        self.open_context_menu(
+            GraphTarget::Node(node_graph::NodeId::new(node.as_str())),
             position,
-        });
-        cx.notify();
+            window,
+            cx,
+        );
     }
 
     fn delete_edges(&mut self, ids: Vec<app::EdgeId>, cx: &mut Context<Self>) {
@@ -726,6 +736,7 @@ impl CanvasPanel {
         let presentation = self.edge_presentation(cx);
         let this = cx.weak_entity();
         let surface_size = Rc::clone(&self.surface_size);
+        let surface_origin = Rc::clone(&self.surface_origin);
         let graph = NodeGraph::new(
             ("canvas-graph", self.canvas_id.as_u64()),
             self.graph.clone(),
@@ -768,6 +779,10 @@ impl CanvasPanel {
                     surface_size.set(Some((
                         f32::from(bounds.size.width),
                         f32::from(bounds.size.height),
+                    )));
+                    surface_origin.set(Some((
+                        f32::from(bounds.origin.x),
+                        f32::from(bounds.origin.y),
                     )));
                 }
             })
@@ -815,21 +830,22 @@ impl CanvasPanel {
     }
 
     fn toolbar(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let size = control_size(cx);
-        let panel_color = app_theme(cx).colors.surface.panel;
-        let border_color = app_theme(cx).colors.border.default;
-        let radius = app_theme(cx).style.radius.panel;
-        let shadow = app_theme(cx).shadow(theme::Elevation::Panel);
+        let theme = app_theme(cx);
+        let panel_color = theme.colors.surface.raised;
+        let border_color = theme.colors.border.default;
+        let radius = theme.style.radius.md;
+        let shadow = theme.shadow(Elevation::Panel);
         let input_focus = self.add_node_menu.read(cx).focus_handle(cx);
         let add_menu_view = self.add_node_menu.clone();
         let panel = cx.weak_entity();
         let open = self.add_node_open;
-        let add_button = Button::new("canvas-add-node")
-            .with_size(size)
+        let add_node_label = t!("canvas.toolbar.add_node").into_owned();
+        let add_button = action_button("canvas-add-node", true, cx)
             .ghost()
             .icon(Icon::new(IconName::Plus))
-            .tooltip(t!("canvas.toolbar.add_node").into_owned())
-            .accessibility_label(t!("canvas.toolbar.add_node").into_owned());
+            .label(t!("canvas.node.label_fallback"))
+            .tooltip(add_node_label.clone())
+            .accessibility_label(add_node_label);
         let popover = Popover::new("canvas-add-node-popover")
             .appearance(false)
             .open(open)
@@ -849,25 +865,14 @@ impl CanvasPanel {
                     logging::warn!(reason = ?error, "canvas add-node menu state failed");
                 }
             })
-            .content(move |_, _, cx| {
-                v_flex()
-                    .w(px(280.0))
-                    .p_1()
-                    .gap_1()
-                    .bg(app_theme(cx).colors.surface.panel)
-                    .border_1()
-                    .border_color(app_theme(cx).colors.border.default)
-                    .rounded(app_theme(cx).style.radius.panel)
-                    .shadow(app_theme(cx).shadow(theme::Elevation::Popover))
-                    .child(add_menu_view.clone())
-            });
+            .content(move |_, _, _| add_menu_view.clone());
         let selected_tool = self.tool;
         let search_button = tool_button(
+            cx,
             "canvas-search-nodes",
             IconName::Search,
             t!("canvas.toolbar.search").into_owned(),
             false,
-            size,
         )
         .on_click(cx.listener(|this, _, window, cx| {
             this.open_add_node_menu(None, window, cx);
@@ -877,7 +882,7 @@ impl CanvasPanel {
             .top(px(12.0))
             .left(px(12.0))
             .items_center()
-            .gap_1()
+            .gap_0p5()
             .p_1()
             .bg(panel_color)
             .border_1()
@@ -887,11 +892,11 @@ impl CanvasPanel {
             .child(popover)
             .child(
                 tool_button(
+                    cx,
                     "canvas-tool-select",
                     IconName::MousePointer2,
                     t!("canvas.toolbar.select").into_owned(),
                     selected_tool == GraphTool::Select,
-                    size,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.set_tool(GraphTool::Select, cx);
@@ -899,11 +904,11 @@ impl CanvasPanel {
             )
             .child(
                 tool_button(
+                    cx,
                     "canvas-tool-pan",
                     IconName::Hand,
                     t!("canvas.toolbar.pan").into_owned(),
                     selected_tool == GraphTool::Pan,
-                    size,
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.set_tool(GraphTool::Pan, cx);
@@ -912,11 +917,11 @@ impl CanvasPanel {
             .child(search_button)
             .child(
                 tool_button(
+                    cx,
                     "canvas-tool-arrange",
                     IconName::LayoutGrid,
                     t!("canvas.toolbar.arrange").into_owned(),
                     false,
-                    size,
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.arrange(cx))),
             )
@@ -924,17 +929,20 @@ impl CanvasPanel {
     }
 
     fn zoom_controls(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let size = control_size(cx);
-        let panel_color = app_theme(cx).colors.surface.panel;
-        let border_color = app_theme(cx).colors.border.default;
-        let radius = app_theme(cx).style.radius.panel;
-        let shadow = app_theme(cx).shadow(theme::Elevation::Panel);
+        let theme = app_theme(cx);
+        let panel_color = theme.colors.surface.raised;
+        let border_color = theme.colors.border.default;
+        let radius = theme.style.radius.md;
+        let shadow = theme.shadow(Elevation::Panel);
         h_flex()
             .absolute()
             .bottom(px(12.0))
             .left(px(12.0))
+            .min_h(px(34.0))
+            .min_w(px(166.0))
             .items_center()
-            .gap_1()
+            .justify_between()
+            .gap_0p5()
             .p_1()
             .bg(panel_color)
             .border_1()
@@ -943,143 +951,218 @@ impl CanvasPanel {
             .shadow(shadow)
             .child(
                 tool_button(
+                    cx,
                     "canvas-zoom-out",
                     IconName::Minus,
                     t!("canvas.zoom.out").into_owned(),
                     false,
-                    size,
                 )
                 .on_click(cx.listener(|this, _, window, _cx| this.zoom_by(1.0 / 1.25, window))),
             )
-            .child(div().px_1().child(self.zoom.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .justify_center()
+                    .child(self.zoom.clone()),
+            )
             .child(
                 tool_button(
+                    cx,
                     "canvas-zoom-in",
                     IconName::Plus,
                     t!("canvas.zoom.in").into_owned(),
                     false,
-                    size,
                 )
                 .on_click(cx.listener(|this, _, window, _cx| this.zoom_by(1.25, window))),
             )
             .child(
-                tool_button(
-                    "canvas-zoom-fit",
-                    IconName::Maximize,
-                    t!("canvas.zoom.fit").into_owned(),
-                    false,
-                    size,
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.controller.fit(None, 0.4, window);
-                    cx.notify();
-                })),
+                action_button("canvas-zoom-fit", true, cx)
+                    .ghost()
+                    .label(t!("canvas.zoom.fit"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.controller.fit(None, 0.4, window);
+                        cx.notify();
+                    })),
             )
             .into_any_element()
     }
 
-    fn context_menu_element(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let menu = self.context_menu.as_ref()?;
-        let surface_color = app_theme(cx).colors.surface.raised;
-        let border_color = app_theme(cx).colors.border.default;
-        let radius = app_theme(cx).style.radius.panel;
-        let shadow = app_theme(cx).shadow(theme::Elevation::Popover);
-        let (screen_x, screen_y) = world_to_screen_point(self.viewport, menu.position);
-        let position = (screen_x.max(0.0), screen_y.max(0.0));
-        let target = menu.target.clone();
-        let world = menu.position;
-        let nodes = self.context_menu_nodes(&target);
-        let mut items = v_flex()
-            .absolute()
-            .left(px(position.0))
-            .top(px(position.1))
-            .w(px(180.0))
-            .p_1()
-            .gap_1()
-            .occlude()
-            .bg(surface_color)
-            .border_1()
-            .border_color(border_color)
-            .rounded(radius)
-            .shadow(shadow)
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.context_menu = None;
-                cx.notify();
-            }));
-        match &target {
+    fn open_context_menu(
+        &mut self,
+        target: GraphTarget,
+        position: node_graph::Point,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let panel = cx.weak_entity();
+        let items = self.context_menu_items(&target, position, panel, cx);
+        let focus = self.focus_handle.clone();
+        let menu = PopupMenu::build(window, cx, move |menu, _, _| {
+            items
+                .into_iter()
+                .fold(menu, |menu, item| menu.item(item))
+                .min_w(px(220.0))
+                .action_context(focus)
+        });
+        let subscription = cx.subscribe(&menu, |this, _, _: &DismissEvent, cx| {
+            this.context_menu = None;
+            cx.notify();
+        });
+        menu.read(cx).focus_handle(cx).focus(window, cx);
+        self.context_menu = Some(CanvasContextMenu { position, menu });
+        self._context_menu_subscription = Some(subscription);
+        cx.notify();
+    }
+
+    fn context_menu_items(
+        &self,
+        target: &GraphTarget,
+        world: node_graph::Point,
+        panel: WeakEntity<Self>,
+        cx: &App,
+    ) -> Vec<PopupMenuItem> {
+        let nodes = self.context_menu_nodes(target);
+        match target {
             GraphTarget::Canvas => {
-                items = items
-                    .child(
-                        Button::new("canvas-menu-add-node")
-                            .ghost()
-                            .w_full()
-                            .label(t!("canvas.menu.add_node"))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                let point = app::Point::new(world.x as f64, world.y as f64).ok();
-                                this.open_add_node_menu(point, window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("canvas-menu-undo")
-                            .ghost()
-                            .w_full()
-                            .label(t!("canvas.menu.undo"))
-                            .on_click(cx.listener(|this, _, _, cx| this.undo_recent(cx))),
-                    )
-                    .child(
-                        Button::new("canvas-menu-redo")
-                            .ghost()
-                            .w_full()
-                            .label(t!("canvas.menu.redo"))
-                            .on_click(cx.listener(|this, _, _, cx| this.redo_recent(cx))),
-                    );
+                let add_panel = panel.clone();
+                let undo_panel = panel.clone();
+                let redo_panel = panel;
+                vec![
+                    canvas_menu_item(
+                        IconName::Plus,
+                        t!("canvas.menu.add_node").into(),
+                        None,
+                        false,
+                        true,
+                        cx,
+                        move |_, window, cx| {
+                            if let Some(panel) = add_panel.upgrade() {
+                                panel.update(cx, |panel, cx| {
+                                    panel.context_menu = None;
+                                    let point =
+                                        app::Point::new(world.x as f64, world.y as f64).ok();
+                                    panel.open_add_node_menu(point, window, cx);
+                                });
+                            }
+                        },
+                    ),
+                    PopupMenuItem::separator(),
+                    canvas_menu_item(
+                        IconName::Undo2,
+                        t!("canvas.menu.undo").into(),
+                        Some(canvas_shortcut("z", false)),
+                        false,
+                        true,
+                        cx,
+                        move |_, _, cx| {
+                            if let Some(panel) = undo_panel.upgrade() {
+                                panel.update(cx, |panel, cx| panel.undo_recent(cx));
+                            }
+                        },
+                    ),
+                    canvas_menu_item(
+                        IconName::Redo2,
+                        t!("canvas.menu.redo").into(),
+                        Some(canvas_shortcut("z", true)),
+                        false,
+                        true,
+                        cx,
+                        move |_, _, cx| {
+                            if let Some(panel) = redo_panel.upgrade() {
+                                panel.update(cx, |panel, cx| panel.redo_recent(cx));
+                            }
+                        },
+                    ),
+                ]
             }
             GraphTarget::Node(_) => {
-                if !nodes.is_empty() {
-                    let duplicate_ids = nodes.clone();
-                    let delete_ids = nodes.clone();
-                    items = items
-                        .child(
-                            Button::new("canvas-menu-duplicate")
-                                .ghost()
-                                .w_full()
-                                .label(t!("canvas.selection.duplicate"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.context_menu = None;
-                                    this.duplicate_nodes(duplicate_ids.clone(), cx);
-                                })),
-                        )
-                        .child(
-                            Button::new("canvas-menu-delete")
-                                .ghost()
-                                .w_full()
-                                .label(t!("canvas.menu.delete"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.context_menu = None;
-                                    this.delete_nodes(delete_ids.clone(), cx);
-                                })),
-                        );
+                if nodes.is_empty() {
+                    return Vec::new();
                 }
+                let duplicate_panel = panel.clone();
+                let delete_panel = panel;
+                let duplicate_ids = nodes.clone();
+                let delete_ids = nodes;
+                vec![
+                    canvas_menu_item(
+                        IconName::Copy,
+                        t!("canvas.selection.duplicate").into(),
+                        None,
+                        false,
+                        true,
+                        cx,
+                        move |_, _, cx| {
+                            if let Some(panel) = duplicate_panel.upgrade() {
+                                panel.update(cx, |panel, cx| {
+                                    panel.context_menu = None;
+                                    panel.duplicate_nodes(duplicate_ids.clone(), cx);
+                                });
+                            }
+                        },
+                    ),
+                    PopupMenuItem::separator(),
+                    canvas_menu_item(
+                        IconName::Trash,
+                        t!("canvas.menu.delete").into(),
+                        Some(canvas_shortcut("delete", false)),
+                        true,
+                        true,
+                        cx,
+                        move |_, _, cx| {
+                            if let Some(panel) = delete_panel.upgrade() {
+                                panel.update(cx, |panel, cx| {
+                                    panel.context_menu = None;
+                                    panel.delete_nodes(delete_ids.clone(), cx);
+                                });
+                            }
+                        },
+                    ),
+                ]
             }
             GraphTarget::Edge(edge) => {
-                let edge = app::EdgeId::parse(edge.as_str()).ok();
-                if let Some(edge) = edge {
-                    items = items.child(
-                        Button::new("canvas-menu-disconnect")
-                            .ghost()
-                            .w_full()
-                            .danger()
-                            .label(t!("canvas.edge.disconnect"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.context_menu = None;
-                                this.delete_edges(vec![edge.clone()], cx);
-                            })),
-                    );
-                }
+                let Some(edge) = app::EdgeId::parse(edge.as_str()).ok() else {
+                    return Vec::new();
+                };
+                vec![canvas_menu_item(
+                    IconName::Unplug,
+                    t!("canvas.edge.disconnect").into(),
+                    None,
+                    true,
+                    true,
+                    cx,
+                    move |_, _, cx| {
+                        if let Some(panel) = panel.upgrade() {
+                            panel.update(cx, |panel, cx| {
+                                panel.context_menu = None;
+                                panel.delete_edges(vec![edge.clone()], cx);
+                            });
+                        }
+                    },
+                )]
             }
-            _ => {}
+            _ => Vec::new(),
         }
-        Some(items.into_any_element())
+    }
+
+    fn context_menu_element(&mut self) -> Option<AnyElement> {
+        let menu = self.context_menu.as_ref()?;
+        let (screen_x, screen_y) = world_to_screen_point(self.viewport, menu.position);
+        let (origin_x, origin_y) = self.surface_origin.get().unwrap_or((0.0, 0.0));
+        let position = point(
+            px(origin_x + screen_x.max(0.0)),
+            px(origin_y + screen_y.max(0.0)),
+        );
+        Some(
+            deferred(
+                anchored()
+                    .anchor(Anchor::TopLeft)
+                    .position(position)
+                    .snap_to_window_with_margin(px(8.0))
+                    .child(menu.menu.clone()),
+            )
+            .into_any_element(),
+        )
     }
 
     fn undo_recent(&mut self, cx: &mut Context<Self>) {
@@ -1122,10 +1205,9 @@ impl Render for CanvasPanel {
         let empty = self.projection.borrow().node_count() == 0;
         let toolbar = self.toolbar(cx);
         let zoom_controls = self.zoom_controls(cx);
-        let context_menu = self.context_menu_element(cx);
+        let context_menu = self.context_menu_element();
         let disconnect = self.selected_edge.clone().map(|edge| {
-            Button::new("canvas-disconnect")
-                .with_size(control_size(cx))
+            action_button("canvas-disconnect", true, cx)
                 .danger()
                 .label(t!("canvas.edge.disconnect"))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1181,8 +1263,15 @@ impl ZoomPercent {
 }
 
 impl Render for ZoomPercent {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        Label::new(format!("{}%", self.percent)).text_xs()
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let size = app_theme(cx).style.default_size;
+        typography(
+            Label::new(format!("{}%", self.percent)),
+            TypographyRole::Metadata,
+            size,
+            cx,
+        )
+        .text_color(app_theme(cx).colors.text.secondary)
     }
 }
 
@@ -1344,46 +1433,87 @@ impl EventEmitter<AddNodePicked> for AddNodeMenu {}
 impl EventEmitter<AddNodeCancelled> for AddNodeMenu {}
 
 impl Render for AddNodeMenu {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let muted = app_theme(cx).colors.text.muted;
-        let primary = app_theme(cx).colors.text.primary;
-        let selected_color = app_theme(cx).colors.accent.subtle;
-        let hover_color = app_theme(cx).colors.state.hover;
-        let radius = app_theme(cx).style.radius.sm;
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = app_theme(cx);
+        let colors = &theme.colors;
+        let size = theme.style.default_size;
+        let metrics = theme.style.size_metrics(size);
         let items = self.filtered(cx);
         let selected = self.selected.min(items.len().saturating_sub(1));
-        let mut list = v_flex().w_full().gap_1();
+        let focused = self
+            .focus_handle(cx)
+            .is_some_and(|handle| handle.is_focused(window));
+        let mut list = v_flex().w_full().gap_0p5();
         let mut group = "";
         for (index, item) in items.iter().enumerate() {
             if item.group != group {
                 group = item.group;
-                list = list.child(Label::new(t!(group)).text_xs().text_color(muted));
+                list = list.child(
+                    typography(
+                        div().px_2().pt_2().pb_1(),
+                        TypographyRole::Eyebrow,
+                        size,
+                        cx,
+                    )
+                    .text_color(colors.text.muted)
+                    .child(t!(group)),
+                );
             }
+            let active = index == selected;
             list = list.child(
-                h_flex()
-                    .id(ElementId::Name(
-                        format!("canvas-add-node-{}", item.node_type).into(),
-                    ))
-                    .w_full()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .py_1()
-                    .rounded(radius)
-                    .when(index == selected, move |row| row.bg(selected_color))
-                    .hover(move |row| row.bg(hover_color))
-                    .role(Role::Button)
-                    .aria_label(t!(item.label_key).into_owned())
-                    .on_click(cx.listener(move |this, _, _, cx| this.pick(index, cx)))
-                    .child(Icon::new(item.icon).small().text_color(primary))
-                    .child(Label::new(t!(item.label_key)).text_sm())
-                    .child(div().flex_1())
-                    .child(Label::new(t!(item.type_key)).text_xs().text_color(muted)),
+                clickable(
+                    h_flex()
+                        .id(ElementId::Name(
+                            format!("canvas-add-node-{}", item.node_type).into(),
+                        ))
+                        .w_full()
+                        .min_w_0()
+                        .min_h(scaled_length(metrics.list_row_height, cx))
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .rounded(theme.style.radius.sm),
+                    true,
+                )
+                .when(active, |row| row.bg(colors.state.selected))
+                .when(!active, |row| {
+                    row.hover(|style| style.bg(colors.state.hover))
+                })
+                .active(|row| row.bg(colors.state.pressed))
+                .role(Role::Button)
+                .aria_label(t!(item.label_key).into_owned())
+                .on_click(cx.listener(move |this, _, _, cx| this.pick(index, cx)))
+                .child(Icon::new(item.icon).small().text_color(if active {
+                    colors.accent.text
+                } else {
+                    colors.text.primary
+                }))
+                .child(
+                    typography(div().flex_1().min_w_0(), TypographyRole::Control, size, cx)
+                        .text_color(if active {
+                            colors.accent.text
+                        } else {
+                            colors.text.primary
+                        })
+                        .child(t!(item.label_key)),
+                )
+                .child(
+                    typography(div(), TypographyRole::Caption, size, cx)
+                        .text_color(colors.text.muted)
+                        .flex_shrink_0()
+                        .child(t!(item.type_key)),
+                ),
             );
         }
         v_flex()
-            .w_full()
-            .gap_1()
+            .w(px(420.0))
+            .max_w((window.viewport_size().width - px(48.0)).max(px(280.0)))
+            .bg(colors.surface.raised)
+            .border_1()
+            .border_color(colors.border.default)
+            .rounded(theme.style.radius.md)
+            .shadow(theme.shadow(Elevation::Popover))
+            .overflow_hidden()
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _window, cx| {
                 match event.keystroke.key.as_str() {
                     "up" => {
@@ -1405,23 +1535,59 @@ impl Render for AddNodeMenu {
                     _ => {}
                 }
             }))
-            .when_some(self.input.clone(), |menu, input| {
-                menu.child(Input::new(&input))
-            })
-            .children((!items.is_empty()).then_some(list))
-            .when(items.is_empty(), |menu| {
-                menu.child(
-                    Label::new(t!("canvas.add_node.no_compatible"))
-                        .text_xs()
-                        .text_color(muted),
-                )
-            })
+            .child(
+                v_flex()
+                    .p_1p5()
+                    .gap_2()
+                    .when_some(self.input.clone(), |menu, input| {
+                        menu.child(input_style(
+                            Input::new(&input).prefix(
+                                Icon::new(IconName::Search)
+                                    .small()
+                                    .text_color(colors.text.muted),
+                            ),
+                            size,
+                            true,
+                            focused,
+                            false,
+                            cx,
+                        ))
+                    }),
+            )
+            .child(
+                v_flex()
+                    .px_1p5()
+                    .pb_1p5()
+                    .gap_0p5()
+                    .when(items.is_empty(), |menu| {
+                        menu.child(
+                            typography(div().px_2().py_2(), TypographyRole::Caption, size, cx)
+                                .text_color(colors.text.muted)
+                                .child(t!("canvas.add_node.no_compatible")),
+                        )
+                    })
+                    .children((!items.is_empty()).then_some(list)),
+            )
+            .child(
+                h_flex()
+                    .w_full()
+                    .px_3()
+                    .py_2()
+                    .border_t(theme.style.border.width)
+                    .border_color(colors.border.subtle)
+                    .bg(colors.surface.sunken)
+                    .child(
+                        typography(div(), TypographyRole::Caption, size, cx)
+                            .text_color(colors.text.muted)
+                            .child(t!("command.footer.hints")),
+                    ),
+            )
     }
 }
 
 struct CanvasContextMenu {
-    target: GraphTarget,
     position: node_graph::Point,
+    menu: Entity<PopupMenu>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -1482,19 +1648,95 @@ fn world_to_screen_point(viewport: Viewport, world: node_graph::Point) -> (f32, 
 }
 
 fn tool_button(
+    cx: &App,
     id: &'static str,
     icon: IconName,
     label: String,
     selected: bool,
-    size: ComponentSize,
 ) -> Button {
-    Button::new(id)
-        .with_size(size)
-        .ghost()
-        .selected(selected)
-        .icon(Icon::new(icon))
-        .tooltip(label.clone())
-        .accessibility_label(label)
+    icon_button(id, icon, label, true, cx).selected(selected)
+}
+
+fn canvas_menu_item(
+    icon: IconName,
+    label: SharedString,
+    shortcut: Option<SharedString>,
+    danger: bool,
+    enabled: bool,
+    cx: &App,
+    handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> PopupMenuItem {
+    let size = app_theme(cx).style.default_size;
+    let accessibility_label = label.clone();
+    PopupMenuItem::element(move |_window, cx| {
+        let theme = app_theme(cx);
+        let metrics = theme.style.size_metrics(size);
+        let colors = &theme.colors;
+        let foreground = if danger {
+            colors.status.danger
+        } else {
+            colors.text.primary
+        };
+        clickable(h_flex().id("content"), enabled)
+            .flex_1()
+            .min_w_0()
+            .min_h(scaled_length(metrics.list_row_height, cx))
+            .mx_neg_2()
+            .px_2()
+            .items_center()
+            .gap(metrics.gap)
+            .rounded(theme.style.radius.sm)
+            .when(enabled, |row| {
+                row.hover(|style| style.bg(colors.surface.raised.blend(colors.state.hover)))
+                    .active(|style| style.bg(colors.surface.raised.blend(colors.state.pressed)))
+            })
+            .child(Icon::new(icon).xsmall().text_color(foreground))
+            .child(
+                typography(div().flex_1().min_w_0(), TypographyRole::Control, size, cx)
+                    .text_color(foreground)
+                    .child(label.clone()),
+            )
+            .when_some(shortcut.clone(), |row, shortcut| {
+                row.child(
+                    typography(div(), TypographyRole::Shortcut, size, cx)
+                        .text_color(colors.text.muted)
+                        .flex_shrink_0()
+                        .child(shortcut),
+                )
+            })
+            .when(!enabled, |row| row.opacity(theme.style.disabled_opacity()))
+    })
+    .accessibility_label(accessibility_label)
+    .disabled(!enabled)
+    .on_click(handler)
+}
+
+fn canvas_shortcut(key: &str, shift: bool) -> SharedString {
+    if key == "delete" {
+        return if cfg!(target_os = "macos") {
+            "⌫".into()
+        } else {
+            "Del".into()
+        };
+    }
+    let key = key.to_uppercase();
+    if cfg!(target_os = "macos") {
+        if shift {
+            format!("⇧⌘{key}")
+        } else {
+            format!("⌘{key}")
+        }
+    } else if shift {
+        format!("Ctrl+Shift+{key}")
+    } else {
+        format!("Ctrl+{key}")
+    }
+    .into()
+}
+
+fn scaled_length(length: Pixels, cx: &App) -> Pixels {
+    let base_size = app_theme(cx).style.font.size_md;
+    length * (cx.theme().font_size / base_size)
 }
 
 fn app_theme(cx: &App) -> &theme::AppTheme {
@@ -1525,9 +1767,19 @@ fn parse_color(value: &str) -> Option<Hsla> {
 
 #[cfg(test)]
 mod tests {
-    use super::{HighlightCache, HighlightKey, screen_to_world_point};
+    use super::{HighlightCache, HighlightKey, canvas_menu_item, screen_to_world_point};
     use crate::canvas::projection::ReferenceIndex;
+    use gpui_kit::assets::IconName;
+    use gpui_kit::component::menu::PopupMenu;
+    use gpui_kit::component::v_flex;
+    use gpui_kit::{
+        App, Context, Entity, IntoElement, Modifiers, ParentElement as _, Render, Styled as _,
+        TestAppContext, Window, point, px,
+    };
     use node_graph::{Point, Viewport};
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use theme::{ThemePreference, ThemeRegistry};
 
     fn document() -> app::CanvasDocument {
         app::CanvasDocument::parse(
@@ -1571,5 +1823,92 @@ mod tests {
         };
         let third = cache.edges(changed, &references);
         assert!(!std::sync::Arc::ptr_eq(&first, &third));
+    }
+
+    fn install_theme(cx: &mut App) {
+        gpui_kit::init(cx);
+        theme::install(
+            ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+            cx,
+        );
+    }
+
+    struct MenuProbe(Entity<PopupMenu>);
+
+    impl Render for MenuProbe {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            v_flex()
+                .size_full()
+                .cursor_default()
+                .child(v_flex().w(px(220.)).child(self.0.clone()))
+        }
+    }
+
+    #[gpui_kit::test]
+    fn shortcut_menu_row_uses_pointer_and_activates(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let app = cx.clone();
+        let clicks = Rc::new(Cell::new(0));
+        let (_, window) = cx.add_window_view(|window, cx| {
+            let undo_clicks = clicks.clone();
+            let add_clicks = clicks.clone();
+            let disabled_clicks = clicks.clone();
+            MenuProbe(PopupMenu::build(window, cx, move |menu, _, cx| {
+                menu.item(canvas_menu_item(
+                    IconName::Undo2,
+                    "Undo".into(),
+                    Some("Ctrl+Z".into()),
+                    false,
+                    true,
+                    cx,
+                    move |_, _, _| undo_clicks.set(undo_clicks.get() + 1),
+                ))
+                .item(canvas_menu_item(
+                    IconName::Plus,
+                    "Add node".into(),
+                    None,
+                    false,
+                    true,
+                    cx,
+                    move |_, _, _| add_clicks.set(add_clicks.get() + 1),
+                ))
+                .item(canvas_menu_item(
+                    IconName::Trash,
+                    "Delete".into(),
+                    Some("Del".into()),
+                    true,
+                    false,
+                    cx,
+                    move |_, _, _| disabled_clicks.set(disabled_clicks.get() + 1),
+                ))
+            }))
+        });
+
+        for (x, y, expected) in [
+            (1., 14., "Arrow"),
+            (5., 14., "PointingHand"),
+            (100., 14., "PointingHand"),
+            (215., 14., "PointingHand"),
+            (100., 42., "PointingHand"),
+            (100., 68., "Arrow"),
+        ] {
+            let position = point(px(x), px(y));
+            window.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.simulate_mouse_move(position, cx);
+                window.draw(cx).clear(cx);
+            });
+            app.update(|cx| {
+                let debug_state = cx.debug_state();
+                let cursor = debug_state["windows"][0]["cursor_style"]
+                    .as_str()
+                    .unwrap_or("Arrow");
+                assert_eq!(cursor, expected, "{x}, {y}");
+            });
+        }
+        window.simulate_click(point(px(5.), px(68.)), Modifiers::default());
+        assert_eq!(clicks.get(), 0);
+        window.simulate_click(point(px(5.), px(14.)), Modifiers::default());
+        assert_eq!(clicks.get(), 1);
     }
 }
