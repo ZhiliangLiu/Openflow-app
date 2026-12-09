@@ -1,116 +1,116 @@
-# rich-text 任务拆解
+# rich-text task breakdown
 
-## 1. 概览
+## 1. Overview
 
-`rich-text` 是自研的 GPUI 富文本编辑器控件，`ui` 的文档视图和画布文本节点共用它编辑 Markdown 与旧版混合 HTML。控件只接收已解码的原文，按顶层块记录源范围：未改动的块原样写回，改动过的块重新序列化；它还处理中文输入法、跨块选择、局部撤销、任务列表、查找替换和复杂表格。行为、契约与验收以 [rich-text 规格](../modules/rich-text.md) 为准，持久化与编码边界见 [text](../modules/text.md)，宿主职责见 [ui](../modules/ui.md)，颜色令牌见 [theme](../modules/theme.md)。
+`rich-text` is the in-house GPUI rich-text editor control, shared by the `ui` document view and canvas text nodes to edit Markdown and legacy mixed HTML. The control only accepts already-decoded original text and records source ranges per top-level block: unmodified blocks are written back as-is and modified blocks are re-serialized; it also handles Chinese input methods, cross-block selection, partial undo, task lists, find and replace, and complex tables. Behavior, contracts and acceptance follow the [rich-text spec](../modules/rich-text.md); persistence and encoding boundaries are in [text](../modules/text.md), host responsibilities are in [ui](../modules/ui.md), and color tokens are in [theme](../modules/theme.md).
 
-本文术语：
+Terms used in this document:
 
-| 术语 | 含义 |
+| Term | Meaning |
 |---|---|
-| 块 | `SourceDocument` 的一个顶层单元，对应 Markdown 解析树根节点的一个直接子节点 |
-| 块前间隔（gap） | 上一个块结束到本块开始之间的原文字节，通常是空行；首块的间隔即文档前导文本 |
-| 原始块 | 有源范围且当前内容等于打开时内容（baseline）的块，序列化时直接取原文切片 |
-| 原样块 | `BlockContent::Opaque`：编辑器不编辑、只原样保留并只读显示的块（前置元数据、链接定义、原始 HTML 等） |
-| 叶子 | 一段可放置光标的行内文本（段落、标题、代码块正文、列表项段落、表格单元格段落）；图片在叶子文本里占一个 `U+FFFC` |
-| 叶子键 | `leaf_key(block, leaf)` 得到的 `u64`，交给 GPUI Kit `editor_host` 换取几何信息 |
-| 事务 | `Transaction`：把文档中一段连续的块整体替换为另一组块，带前后选区，可逆 |
-| 组合 | 输入法预编辑（marked text）。组合期间只改显示，不改文档 |
+| Block | A top-level unit of a `SourceDocument`, corresponding to a direct child of the Markdown parse tree root |
+| Gap before a block | The original-text bytes between the end of the previous block and the start of this block, usually a blank line; the gap of the first block is the document leading text |
+| Original block | A block that has a source range and whose current content equals the content at open time (the baseline); serialization takes its original-text slice directly |
+| Opaque block | `BlockContent::Opaque`: a block the editor does not edit but preserves as-is and shows read-only (front matter, link definitions, raw HTML, etc.) |
+| Leaf | A run of inline text that can hold a caret (a paragraph, heading, code block body, list item paragraph or table cell paragraph); an image occupies one `U+FFFC` in the leaf text |
+| Leaf key | The `u64` produced by `leaf_key(block, leaf)`, handed to GPUI Kit `editor_host` to exchange geometry information |
+| Transaction | `Transaction`: replaces a continuous run of blocks in the document as a whole with another set of blocks, carrying before and after selections, and is reversible |
+| Composition | Input method pre-editing (marked text). During composition only the display changes, not the document |
 
-## 2. 实施者规则
+## 2. Implementer rules
 
-- 只修改当前任务“文件”字段列出的路径。代码中不写任何注释（含 `///`、`//!`）；`#[expect(..., reason = "...")]` 等属性不算注释。测试之外不用 `unwrap`、`expect`、`panic!`、`unreachable!`、`todo!`、`unimplemented!`，不写 `unsafe`，不用 `let _ =` 丢弃可失败调用的结果。
-- 不新增依赖。只使用任务 1 写入 `library/rich-text/Cargo.toml` 的依赖；任务 1 之外的任何任务都不改 `library/rich-text/Cargo.toml` 与 `Cargo.lock`；根 `Cargo.toml` 只由 theme 施工单 T1 修改。
-- GPUI 只经 `gpui-kit` 取得：`use gpui_kit::{...}` 即 GPUI 类型，组件在 `gpui_kit::component`，基础层在 `gpui_kit::base`。不要直接依赖或引用 `gpui`、`gpui-pre` 包名。
-- `library/` 包不依赖 `crates/` 下任何 crate，也不依赖 `types`、`logging`。日志直接用 `tracing` 宏，带结构化字段，默认 target 不覆盖。禁止在任何级别记录原文、叶子文本、搜索词、链接地址、图片地址或图片数据；只记录 ID、计数、字节数、耗时和固定类别字符串。逐键、逐帧、逐次组合的事件最多 `trace`。
-- 控件不产生任何界面文案。需要展示给用户的错误由 `ui` 按 `EditError` 变体取本地化文案（键见任务 1）。无障碍标签可以保留英文。
-- 迁移行为前先用 `git -C <主检出路径> show master:<路径>` 阅读各任务列出的 `master` 符号；不要把 TypeScript 粘贴进 Rust。
-- 每个任务结束时 `cargo build -p rich-text` 必须成功。任务 1 至 11 之间，尚未接线的内部函数和枚举变体会产生 `dead_code` 警告（例如任务 10 之前的 `parse_fragment`、任务 11 之前的表格操作），这是允许的中间状态；任务 8、10、11 全部合入后不得再有任何警告。任何时候都不得用 `allow` 抑制警告。
-- 用每个任务“完成条件”中的命令验证，并如实报告结果与跳过项。
+- Modify only the paths listed in the "Files" field of the current task. Write no comments in code (including `///` and `//!`); attributes such as `#[expect(..., reason = "...")]` do not count as comments. Outside tests, do not use `unwrap`, `expect`, `panic!`, `unreachable!`, `todo!` or `unimplemented!`, do not write `unsafe`, and do not discard the result of a fallible call with `let _ =`.
+- Add no dependencies. Use only the dependencies that task 1 writes into `library/rich-text/Cargo.toml`; no task other than task 1 changes `library/rich-text/Cargo.toml` or `Cargo.lock`; the root `Cargo.toml` is modified only by T1 of the theme task sheet.
+- GPUI is obtained only through `gpui-kit`: `use gpui_kit::{...}` gives GPUI types, components are in `gpui_kit::component`, and the base layer is in `gpui_kit::base`. Do not depend on or reference the `gpui` or `gpui-pre` package names directly.
+- `library/` packages do not depend on any crate under `crates/`, nor on `types` or `logging`. Logging uses `tracing` macros directly with structured fields and does not override the default target. Never log original text, leaf text, search terms, link addresses, image addresses or image data at any level; log only IDs, counts, byte counts, durations and fixed category strings. Per-keystroke, per-frame and per-composition events are at most `trace`.
+- The control produces no interface text. Errors shown to users are localized by `ui` per `EditError` variant (keys are in task 1). Accessible labels may stay in English.
+- Before migrating behavior, read the `master` symbols listed for each task with `git -C <main checkout path> show master:<path>`; do not paste TypeScript into Rust.
+- At the end of each task `cargo build -p rich-text` must succeed. Between tasks 1 and 11, internal functions and enum variants not yet wired up produce `dead_code` warnings (such as `parse_fragment` before task 10 and table operations before task 11); this is an allowed intermediate state; after tasks 8, 10 and 11 are all merged there must be no warnings left. Never suppress warnings with `allow`.
+- Validate with the commands in each task's "Done criteria" and report results and skipped items truthfully.
 
-## 3. 依赖图与并行
+## 3. Dependency graph and parallelism
 
-### 3.1 前置（跨施工单）
+### 3.1 Prerequisites (across task sheets)
 
-- **theme 施工单任务 1（脚手架）**：已合入。它在根 `Cargo.toml` 的 `[workspace.dependencies]` 中提供 `gpui-kit = { version = "=0.12.0", default-features = false, features = ["gpui-pre", "component", "x11"] }`、`theme = { path = "library/theme" }`、`rich-text = { path = "library/rich-text" }`、`tracing`，以及 `markdown`、`html5ever`、`markup5ever_rcdom`、`unicode-segmentation` 四个解析依赖，并创建可构建的 `library/theme`。本施工单任务 1 依赖它。
-- **theme 施工单中提供正文、选区令牌的任务**：已合入。即 [theme 施工单](theme.md) 的 T3 风格令牌、T4 内置调色板、T7 主题合成与 T8 注册表。它们提供 `theme::{AppTheme, ResolvedMode, ThemeRegistry, ThemePreference}`，其中 `AppTheme { mode, style, colors }` 实现 `gpui_kit::Global`，含 `colors.text.*`、`colors.accent.text`、`colors.accent.subtle`、`colors.state.selected`、`colors.surface.sunken`、`colors.border.default` 与 `style.font.size_md`（`Pixels`），`ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None)` 返回 `AppTheme`。本施工单任务 7 起依赖它；任务 2 至 6、9 不依赖 theme，可与 theme 施工单并行。
+- **Task 1 of the theme task sheet (scaffolding)**: already merged. It provides `gpui-kit = { version = "=0.12.0", default-features = false, features = ["gpui-pre", "component", "x11"] }`, `theme = { path = "library/theme" }`, `rich-text = { path = "library/rich-text" }` and `tracing` in the root `Cargo.toml`'s `[workspace.dependencies]`, plus the four parsing dependencies `markdown`, `html5ever`, `markup5ever_rcdom` and `unicode-segmentation`, and creates a buildable `library/theme`. Task 1 of this task sheet depends on it.
+- **The theme task sheet tasks that provide body and selection tokens**: already merged. That is T3 style tokens, T4 built-in palettes, T7 theme composition and T8 registry in the [theme task sheet](theme.md). They provide `theme::{AppTheme, ResolvedMode, ThemeRegistry, ThemePreference}`, where `AppTheme { mode, style, colors }` implements `gpui_kit::Global` and contains `colors.text.*`, `colors.accent.text`, `colors.accent.subtle`, `colors.state.selected`, `colors.surface.sunken`, `colors.border.default` and `style.font.size_md` (`Pixels`), and `ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None)` returns an `AppTheme`. Task 7 of this task sheet depends on it; tasks 2 to 6 and 9 do not depend on theme and can proceed in parallel with the theme task sheet.
 
-### 3.2 依赖图
+### 3.2 Dependency graph
 
-任务 1 → 任务 2；任务 2 → {任务 3, 任务 4, 任务 5}；{任务 3, 任务 5} → 任务 6；{任务 5, 任务 6} → 任务 9；{任务 6, theme 令牌任务} → 任务 7；任务 7 → {任务 8, 任务 10}；{任务 4, 任务 7} → 任务 11；{任务 8, 任务 9, 任务 10, 任务 11} → 任务 12。
+Task 1 → task 2; task 2 → {task 3, task 4, task 5}; {task 3, task 5} → task 6; {task 5, task 6} → task 9; {task 6, theme token tasks} → task 7; task 7 → {task 8, task 10}; {task 4, task 7} → task 11; {task 8, task 9, task 10, task 11} → task 12.
 
-建议顺序与理由：先做不依赖 GPUI 的部分（块模型、写回、旧 HTML、编辑操作、会话与撤销、查找），它们风险最低、可用纯单元测试验证，并能与 theme 施工单同时推进；GPUI 视图建立在稳定的会话接口之上；输入法、交互和复杂表格各占独立文件，可在视图之后并行；复杂表格依规格待定问题的结论排在最后，完成前打开含旧 HTML 表格的文档返回 `UnsupportedStructure`，由宿主沿用原文编辑器。“编辑操作”“会话与撤销”“查找替换引擎”“旧版混合 HTML”各为独立任务，使它们按文件归属并行，且都在 GPUI 之前完成测试。
+Recommended order and rationale: first do the parts that do not depend on GPUI (block model, write-back, legacy HTML, editing operations, session and undo, search), which carry the lowest risk, can be verified with pure unit tests and can advance alongside the theme task sheet; the GPUI view is built on the stable session interface; input methods, interaction and complex tables each occupy their own file and can proceed in parallel after the view; complex tables come last, following the conclusion of the spec's open question, and until then opening a document containing a legacy HTML table returns `UnsupportedStructure` and the host falls back to the source editor. "Editing operations", "session and undo", "find and replace engine" and "legacy mixed HTML" are each independent tasks, so they parallelize by file ownership and are all tested before GPUI.
 
-### 3.3 并行分组
+### 3.3 Parallel groups
 
-| 波次 | 同波并行任务 | 需要已完成 |
+| Wave | Tasks in the same wave | Requires completed |
 |---|---|---|
-| 1 | 任务 1 脚手架、契约与共享内部类型 | theme 施工单任务 1 |
-| 2 | 任务 2 块文档模型与源范围 | 任务 1 |
-| 3 | 任务 3 Markdown 写回；任务 4 旧版混合 HTML；任务 5 编辑操作 | 任务 2 |
-| 4 | 任务 6 编辑会话 | 任务 3、5 |
-| 5 | 任务 7 GPUI 编辑视图；任务 9 查找替换引擎 | 任务 7 需要 6 与 theme T3、T4、T7、T8；任务 9 需要 5、6 |
-| 6 | 任务 8 输入法；任务 10 链接、图片、任务列表与粘贴；任务 11 复杂表格 | 任务 7（任务 11 另需任务 4） |
-| 7 | 任务 12 示例、人工验收与最终验收 | 任务 8 至 11 |
+| 1 | Task 1 scaffolding, contracts and shared internal types | Task 1 of the theme task sheet |
+| 2 | Task 2 block document model and source ranges | Task 1 |
+| 3 | Task 3 Markdown write-back; task 4 legacy mixed HTML; task 5 editing operations | Task 2 |
+| 4 | Task 6 editing session | Tasks 3, 5 |
+| 5 | Task 7 GPUI editing view; task 9 find and replace engine | Task 7 needs 6 and theme T3, T4, T7, T8; task 9 needs 5, 6 |
+| 6 | Task 8 input methods; task 10 links, images, task lists and paste; task 11 complex tables | Task 7 (task 11 also needs task 4) |
+| 7 | Task 12 examples, manual acceptance and final acceptance | Tasks 8 to 11 |
 
-### 3.4 文件归属
+### 3.4 File ownership
 
-任务 1 预先创建全部模块文件，并写入所有跨文件共享的类型和函数签名（函数体为桩）。之后每个文件只由下表的“实现任务”修改，同一文件的先后修改者总在不同波次，不会同时编辑。
+Task 1 pre-creates every module file and writes all cross-file shared types and function signatures (with stub bodies). After that, each file is modified only by the "Implemented by" task in the table below, and successive modifiers of the same file are always in different waves, so they never edit at the same time.
 
-| 路径 | 创建 | 实现任务（按顺序） |
+| Path | Created by | Implemented by (in order) |
 |---|---|---|
-| `Cargo.lock` | 已存在 | 任务 1 |
-| `library/rich-text/Cargo.toml`、`src/rich_text.rs`、`src/contracts.rs` | 已存在 | 任务 1 |
-| `src/document.rs`、`src/parse.rs` | 任务 1 | 任务 2 |
-| `src/markdown_writer.rs` | 任务 1 | 任务 3 |
-| `src/html.rs` | 任务 1 | 任务 4 |
-| `src/editing.rs` | 任务 1 | 任务 5 |
-| `src/session.rs` | 任务 1 | 任务 6 |
-| `src/search.rs` | 任务 1 | 任务 9 |
-| `src/editor.rs` | 任务 1（桩） | 任务 7，然后任务 10 |
-| `src/input.rs` | 任务 1（空实现） | 任务 8 |
-| `src/table.rs`、`src/table_view.rs` | 任务 1 | 任务 11 |
-| `tests/fixtures/readme-mixed-html.md`、`docs-readme.md`、`task-list-and-table.md`、`complex-html-table.md` | 任务 2 | 任务 2 |
-| `tests/fixtures/legacy-tiptap-marks.md` | 任务 4 | 任务 4 |
-| `tests/editor.rs` | 任务 7 | 任务 7 |
-| `tests/ime.rs` | 任务 8 | 任务 8 |
-| `tests/interaction.rs` | 任务 10 | 任务 10 |
-| `tests/table.rs` | 任务 11 | 任务 11 |
-| `examples/editor.rs`、`examples/large_document.rs` | 任务 12 | 任务 12 |
+| `Cargo.lock` | Already exists | Task 1 |
+| `library/rich-text/Cargo.toml`, `src/rich_text.rs`, `src/contracts.rs` | Already exist | Task 1 |
+| `src/document.rs`, `src/parse.rs` | Task 1 | Task 2 |
+| `src/markdown_writer.rs` | Task 1 | Task 3 |
+| `src/html.rs` | Task 1 | Task 4 |
+| `src/editing.rs` | Task 1 | Task 5 |
+| `src/session.rs` | Task 1 | Task 6 |
+| `src/search.rs` | Task 1 | Task 9 |
+| `src/editor.rs` | Task 1 (stub) | Task 7, then task 10 |
+| `src/input.rs` | Task 1 (empty implementation) | Task 8 |
+| `src/table.rs`, `src/table_view.rs` | Task 1 | Task 11 |
+| `tests/fixtures/readme-mixed-html.md`, `docs-readme.md`, `task-list-and-table.md`, `complex-html-table.md` | Task 2 | Task 2 |
+| `tests/fixtures/legacy-tiptap-marks.md` | Task 4 | Task 4 |
+| `tests/editor.rs` | Task 7 | Task 7 |
+| `tests/ime.rs` | Task 8 | Task 8 |
+| `tests/interaction.rs` | Task 10 | Task 10 |
+| `tests/table.rs` | Task 11 | Task 11 |
+| `examples/editor.rs`, `examples/large_document.rs` | Task 12 | Task 12 |
 
-`Cargo.lock` 串行规则：任务 1 在 theme 任务 1 合入后执行，并与 `node-graph` 及其他模块中更新 `Cargo.lock` 的步骤串行。后提交的一方先合入已提交的锁文件，再运行 `cargo build -p rich-text` 解析本包依赖；不运行不带 `--precise` 的 `cargo update`。
+`Cargo.lock` serial rule: task 1 runs after theme task 1 is merged and serially with the steps of `node-graph` and other modules that update `Cargo.lock`. The party that commits later first merges the already committed lockfile, then runs `cargo build -p rich-text` to resolve this package's dependencies; do not run `cargo update` without `--precise`.
 
-跨模块：本包没有需要别的模块实现的 Rust 端口。宿主集成（保存、原文模式切换、链接打开、图片授权）由 `ui` 依据本包契约实现并在 `ui` 验收；本包测试只用测试窗口和事件接收器。
+Across modules: this package has no Rust ports that another module must implement. Host integration (saving, source mode switching, link opening, image authorization) is implemented by `ui` per this package's contract and accepted in `ui`; this package's tests use only test windows and event receivers.
 
-合并：每个子 agent 只提交其任务“文件”字段内的路径；任务 12 的执行者运行第 7 节最终验收并汇总结果。
+Merging: each subagent commits only the paths in its task's "Files" field; the executor of task 12 runs the final acceptance in section 7 and summarizes the results.
 
-## 4. 最终文件树
+## 4. Final file tree
 
-| 文件 | 负责内容 |
+| File | Responsibility |
 |---|---|
-| `library/rich-text/Cargo.toml` | 包清单与依赖 |
-| `library/rich-text/src/rich_text.rs` | 模块声明与 `contracts` 的根再导出 |
-| `library/rich-text/src/contracts.rs` | 公共契约：`EditorEvent`、`EditError`，再导出 `RichTextEditor` |
-| `library/rich-text/src/document.rs` | 块、叶子、标记、表格网格、位置、选区等内部数据类型及其基本操作；按块重组原文 |
-| `library/rich-text/src/parse.rs` | Markdown（GFM）解析为带源范围的块；粘贴文本解析为块片段 |
-| `library/rich-text/src/markdown_writer.rs` | `needs_html` 判定、块写回 Markdown、紧凑 GFM 表格、整篇序列化 |
-| `library/rich-text/src/html.rs` | 旧版 Tiptap 段落级 HTML 的读入与写出 |
-| `library/rich-text/src/editing.rs` | 编辑操作规划、事务、光标移动、选区范围与选中文本 |
-| `library/rich-text/src/session.rs` | 编辑会话：撤销重做、输入合并、组合态、只读、`edited_source` |
-| `library/rich-text/src/search.rs` | 查找与替换引擎 |
-| `library/rich-text/src/editor.rs` | `RichTextEditor` 实体：打开、渲染、命中、键盘鼠标、事件 |
-| `library/rich-text/src/input.rs` | `EntityInputHandler` 实现（输入法） |
-| `library/rich-text/src/table.rs` | 表格占位图、旧 HTML 表格读写、单元格选区、Tab 导航、行列与合并拆分 |
-| `library/rich-text/src/table_view.rs` | 需 HTML 表达的表格（跨行跨列）渲染 |
-| `library/rich-text/tests/editor.rs` | 视图、选区、只读、复制的集成测试 |
-| `library/rich-text/tests/ime.rs` | 输入法协议集成测试 |
-| `library/rich-text/tests/interaction.rs` | 链接、图片、任务列表、粘贴的集成测试 |
-| `library/rich-text/tests/table.rs` | 复杂表格的集成测试 |
-| `library/rich-text/tests/fixtures/*.md` | 往返夹具（见任务 2、任务 4） |
-| `library/rich-text/examples/editor.rs` | 人工验收窗口：打开文件、输入法、高 DPI |
-| `library/rich-text/examples/large_document.rs` | 10 万字文档与长表格的性能测量窗口 |
+| `library/rich-text/Cargo.toml` | Package manifest and dependencies |
+| `library/rich-text/src/rich_text.rs` | Module declarations and the root re-export of `contracts` |
+| `library/rich-text/src/contracts.rs` | Public contract: `EditorEvent`, `EditError`, re-exporting `RichTextEditor` |
+| `library/rich-text/src/document.rs` | Internal data types such as blocks, leaves, marks, table grids, positions and selections and their basic operations; reassembles original text by block |
+| `library/rich-text/src/parse.rs` | Parses Markdown (GFM) into blocks with source ranges; parses pasted text into block fragments |
+| `library/rich-text/src/markdown_writer.rs` | `needs_html` decision, block write-back to Markdown, compact GFM tables, whole-document serialization |
+| `library/rich-text/src/html.rs` | Reading and writing paragraph-level legacy Tiptap HTML |
+| `library/rich-text/src/editing.rs` | Edit operation planning, transactions, caret movement, selection ranges and selected text |
+| `library/rich-text/src/session.rs` | Editing session: undo and redo, input coalescing, composition state, read-only, `edited_source` |
+| `library/rich-text/src/search.rs` | Find and replace engine |
+| `library/rich-text/src/editor.rs` | The `RichTextEditor` entity: open, render, hit testing, keyboard and mouse, events |
+| `library/rich-text/src/input.rs` | `EntityInputHandler` implementation (input methods) |
+| `library/rich-text/src/table.rs` | Table placeholder map, legacy HTML table reading and writing, cell selection, Tab navigation, rows and columns, merging and splitting |
+| `library/rich-text/src/table_view.rs` | Rendering of tables that require HTML representation (row and column spans) |
+| `library/rich-text/tests/editor.rs` | Integration tests of views, selection, read-only and copy |
+| `library/rich-text/tests/ime.rs` | Integration tests of the input method protocol |
+| `library/rich-text/tests/interaction.rs` | Integration tests of links, images, task lists and paste |
+| `library/rich-text/tests/table.rs` | Integration tests of complex tables |
+| `library/rich-text/tests/fixtures/*.md` | Round-trip fixtures (see task 2 and task 4) |
+| `library/rich-text/examples/editor.rs` | Manual acceptance window: open a file, input methods, high DPI |
+| `library/rich-text/examples/large_document.rs` | Performance measurement window for a 100,000-character document and a long table |
 
-## 5. 数据流与架构
+## 5. Data flow and architecture
 
 ```
 ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
@@ -118,32 +118,32 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
                                                  trailing, line_ending
                                                         │
                                                         ▼
-                                                 EditSession（选区、UndoHistory<Transaction>、组合、只读、序列化缓存）
-  键盘/鼠标（editor.rs）──EditOperation──▶ editing::plan ──Transaction──▶ editing::apply ──▶ markdown_writer::serialize
-  输入法（input.rs）──compose / commit──────────────┘                                          │
-  表格（table.rs）、查找（search.rs）──Transaction──▶ EditSession::apply_planned                │
+                                                 EditSession（selection, UndoHistory<Transaction>, composition, read-only, serialization cache）
+  keyboard/mouse（editor.rs）──EditOperation──▶ editing::plan ──Transaction──▶ editing::apply ──▶ markdown_writer::serialize
+  input methods（input.rs）──compose / commit──────────────┘                                          │
+  tables（table.rs）, search（search.rs）──Transaction──▶ EditSession::apply_planned                │
                                                         │                                       ▼
-                                                        ▼                          edited_source() → ui → text::TextSource::encode_edit → app 保存
-  editor.rs 渲染：BlockContent → Kit BlockNode（叶子键）→ gpui list → collect_leaf_geometry → 光标、选区装饰、IME 边界
-  事件：Changed / LinkActivated(href) / ImageRequested → ui
+                                                        ▼                          edited_source() → ui → text::TextSource::encode_edit → app saves
+  editor.rs rendering: BlockContent → Kit BlockNode（leaf key）→ gpui list → collect_leaf_geometry → caret, selection decoration, IME bounds
+  events: Changed / LinkActivated(href) / ImageRequested → ui
 ```
 
-序列化规则：首个输出的块写文档首块的块前间隔，其余块写自身的块前间隔；原始块写原文切片，其他块写 `markdown_writer::write_block` 的结果；内容为空的段落块连同其间隔不输出；最后写 `trailing`。无人编辑时所有块都是原始块，输出与输入逐字节相同。撤销把块内容恢复为 baseline 后，块重新成为原始块，`edited_source` 回到 `None`。
+Serialization rules: the first output block writes the block gap of the document's first block, and the remaining blocks write their own gaps; original blocks write their original-text slices, and other blocks write the result of `markdown_writer::write_block`; a paragraph block with empty content is not output, together with its gap; `trailing` is written last. When nobody edited anything, all blocks are original blocks and the output is byte-for-byte identical to the input. After an undo restores a block's content to its baseline, the block becomes an original block again and `edited_source` returns to `None`.
 
-## 6. 任务
+## 6. Tasks
 
-### 任务 1　脚手架、契约与共享内部类型
+### Task 1 Scaffolding, contracts and shared internal types
 
-- **目的**　固定公共契约和全部跨文件内部签名，使后续任务按文件并行实施；确认解析器依赖已登记，并锁定单一 GPUI 来源。缺少它，后续任务会在同一文件上冲突或各自发明接口。
-- **前置**　theme 施工单任务 1（脚手架）已合入：根 `[workspace.dependencies]` 已有 `gpui-kit`、`theme`、`rich-text`、`tracing`、`markdown`、`html5ever`、`markup5ever_rcdom`、`unicode-segmentation`。
-- **文件**
-  - 修改 `Cargo.lock`：由 `cargo build -p rich-text` 生成的增量。
-  - 修改 `library/rich-text/Cargo.toml`：完整内容见步骤 2。
-  - 修改 `library/rich-text/src/rich_text.rs`：完整内容见步骤 3。
-  - 修改 `library/rich-text/src/contracts.rs`：公共契约。
-  - 创建 `library/rich-text/src/{document,parse,markdown_writer,html,editing,session,search,editor,input,table,table_view}.rs`：类型声明与桩函数。
-- **接口**
-  - 公共契约（`contracts.rs`，与规格一致；派生是为了让宿主和测试能比较、复制事件）：
+- **Purpose** Fix the public contract and every cross-file internal signature so later tasks can proceed in parallel by file; confirm the parser dependencies are registered and pin a single GPUI source. Without it, later tasks would conflict on the same file or each invent its own interface.
+- **Prerequisites** Task 1 of the theme task sheet (scaffolding) is merged: the root `[workspace.dependencies]` already has `gpui-kit`, `theme`, `rich-text`, `tracing`, `markdown`, `html5ever`, `markup5ever_rcdom` and `unicode-segmentation`.
+- **Files**
+  - Modify `Cargo.lock`: the increment generated by `cargo build -p rich-text`.
+  - Modify `library/rich-text/Cargo.toml`: full content in step 2.
+  - Modify `library/rich-text/src/rich_text.rs`: full content in step 3.
+  - Modify `library/rich-text/src/contracts.rs`: the public contract.
+  - Create `library/rich-text/src/{document,parse,markdown_writer,html,editing,session,search,editor,input,table,table_view}.rs`: type declarations and stub functions.
+- **Interfaces**
+  - The public contract (`contracts.rs`, consistent with the spec; the derives exist so the host and tests can compare and clone events):
 
     ```rust
     pub use crate::editor::RichTextEditor;
@@ -217,9 +217,9 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
     impl std::error::Error for EditError {}
     ```
 
-    `Display` 依次输出 `unsupported structure`、`invalid edit`、`read only`，只用于日志与调试，不是界面文案。失败到变体的映射：解析失败、源范围不连续、叶子数超过 `LEAF_INDEX_LIMIT`、无法建模的旧 HTML 表格、写回器无法序列化 → `UnsupportedStructure`；位置失效、偏移不在字符边界、操作不适用于当前选区 → `InvalidEdit`；只读时的修改 → `ReadOnly`。
+    `Display` outputs `unsupported structure`, `invalid edit` and `read only` in order; it is only for logging and debugging, not interface text. Failure to variant mapping: parse failure, non-contiguous source ranges, more leaves than `LEAF_INDEX_LIMIT`, a legacy HTML table that cannot be modeled, a writer that cannot serialize → `UnsupportedStructure`; an invalid position, an offset not on a character boundary, an operation not applicable to the current selection → `InvalidEdit`; a modification while read-only → `ReadOnly`.
 
-  - `RichTextEditor`（`editor.rs`，签名与规格一致；`Focusable` 不在规格草图中，见待定问题）：
+  - `RichTextEditor` (`editor.rs`, signatures consistent with the spec; `Focusable` is not in the spec sketch, see open questions):
 
     ```rust
     pub struct RichTextEditor {
@@ -247,11 +247,11 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
     }
     ```
 
-    桩行为：`open` 返回 `Err(EditError::UnsupportedStructure)`；`edited_source` 返回 `None`；`set_read_only` 不做事；`has_opaque_blocks` 返回 `false`；`execute` 返回 `Err(EditError::InvalidEdit)`；三个查找方法返回 `SearchSummary { matches: 0, current: None }` 或 `Ok(0)`；`provide_image` 不做事；`render` 返回 `div()`；`focus_handle` 返回字段克隆。未使用的参数临时加下划线前缀，由实现该函数的任务去掉。
+    Stub behavior: `open` returns `Err(EditError::UnsupportedStructure)`; `edited_source` returns `None`; `set_read_only` does nothing; `has_opaque_blocks` returns `false`; `execute` returns `Err(EditError::InvalidEdit)`; the three find methods return `SearchSummary { matches: 0, current: None }` or `Ok(0)`; `provide_image` does nothing; `render` returns `div()`; `focus_handle` returns a clone of the field. Temporarily prefix unused parameters with underscores, and remove the prefix in the task that implements the function.
 
-  - `input.rs`：`impl EntityInputHandler for RichTextEditor`，八个必需方法全部为空实现（返回 `None` 或什么也不做），供任务 7 安装输入处理器时编译通过。
+  - `input.rs`: `impl EntityInputHandler for RichTextEditor`, with all eight required methods as empty implementations (returning `None` or doing nothing), so that installing the input handler in task 7 compiles.
 
-  - `document.rs`（以下结构体字段一律 `pub(crate)`；除 `BlockId::next` 与 `leaf_key` 外，方法体为桩）：
+  - `document.rs` (all struct fields below are `pub(crate)`; apart from `BlockId::next` and `leaf_key`, method bodies are stubs):
 
     ```rust
     pub(crate) const LEAF_INDEX_LIMIT: u32 = 1 << 20;
@@ -401,14 +401,14 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
     }
     ```
 
-  - `parse.rs`：
+  - `parse.rs`:
 
     ```rust
     pub(crate) fn parse_document(source: &str) -> Result<SourceDocument, EditError>;
     pub(crate) fn parse_fragment(text: &str) -> Result<Vec<BlockContent>, EditError>;
     ```
 
-  - `markdown_writer.rs`：
+  - `markdown_writer.rs`:
 
     ```rust
     pub(crate) fn needs_html(content: &BlockContent) -> bool;
@@ -416,7 +416,7 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
     pub(crate) fn serialize(document: &SourceDocument) -> Result<String, EditError>;
     ```
 
-  - `html.rs`（`Handle` 为 `markup5ever_rcdom::Handle`）：
+  - `html.rs` (`Handle` is `markup5ever_rcdom::Handle`):
 
     ```rust
     pub(crate) fn parse_legacy_block(raw: &str) -> Option<BlockContent>;
@@ -428,7 +428,7 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
     pub(crate) fn escape_attribute(value: &str) -> String;
     ```
 
-  - `editing.rs`（结构体字段 `pub(crate)`）：
+  - `editing.rs` (struct fields are `pub(crate)`):
 
     ```rust
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -473,7 +473,7 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
     pub(crate) fn selected_text(document: &SourceDocument, selection: &Selection) -> String;
     ```
 
-  - `session.rs`：
+  - `session.rs`:
 
     ```rust
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -522,9 +522,9 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
     }
     ```
 
-    桩：`new` 返回 `Err(EditError::InvalidEdit)`，其余返回 `Unchanged`、`None` 或 `Err(EditError::InvalidEdit)`。
+    Stubs: `new` returns `Err(EditError::InvalidEdit)`, and the rest return `Unchanged`, `None` or `Err(EditError::InvalidEdit)`.
 
-  - `search.rs`：
+  - `search.rs`:
 
     ```rust
     #[derive(Clone, Debug, PartialEq, Eq)]
@@ -535,7 +535,7 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
     pub(crate) fn plan_replace(document: &SourceDocument, selection: &Selection, query: &SearchQuery, matches: &[SearchMatch], replacement: &str) -> Result<Transaction, EditError>;
     ```
 
-  - `table.rs`：
+  - `table.rs`:
 
     ```rust
     #[derive(Clone, Debug, PartialEq, Eq)]
@@ -556,15 +556,15 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
     pub(crate) fn plan_table_operation(document: &SourceDocument, selection: &Selection, operation: TableOperation) -> Result<Transaction, EditError>;
     ```
 
-  - `table_view.rs`（`RenderContext` 为 `gpui_kit::base::text::editor_host::RenderContext`）：
+  - `table_view.rs` (`RenderContext` is `gpui_kit::base::text::editor_host::RenderContext`):
 
     ```rust
     pub(crate) fn render_table(grid: &TableGrid, block: BlockId, selected_leaves: &[u32], render_context: &RenderContext, window: &mut Window, cx: &mut App) -> AnyElement;
     ```
 
-    桩返回 `div().into_any_element()`。
-- **步骤**
-  1. 确认根 `Cargo.toml` 的 `[workspace.dependencies]` 已有下列四行（由 theme 施工单 T1 提供，版本与 GPUI Kit 0.12.0 锁文件中的版本一致，不引入新包）。缺少任何一行时停止，上报 theme 模块负责人，不要自行修改根 `Cargo.toml`：
+    The stub returns `div().into_any_element()`.
+- **Steps**
+  1. Confirm that the root `Cargo.toml`'s `[workspace.dependencies]` already has the following four lines (provided by T1 of the theme task sheet, with versions matching those in the GPUI Kit 0.12.0 lockfile, adding no new packages). If any line is missing, stop and report to the theme module owner; do not modify the root `Cargo.toml` yourself:
 
      ```toml
      markdown = { version = "=1.0.0", default-features = false }
@@ -573,7 +573,7 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
      unicode-segmentation = "1.12"
      ```
 
-  2. 把 `library/rich-text/Cargo.toml` 写成：
+  2. Write `library/rich-text/Cargo.toml` as:
 
      ```toml
      [package]
@@ -599,12 +599,12 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
      gpui-kit = { workspace = true, features = ["test-support"] }
      ```
 
-  3. 把 `src/rich_text.rs` 写成依次声明私有模块 `contracts`、`document`、`editing`、`editor`、`html`、`input`、`markdown_writer`、`parse`、`search`、`session`、`table`、`table_view`，最后一行 `pub use contracts::*;`。
-  4. 在 `contracts.rs` 写入公共契约及 `Display`、`Error` 实现。
-  5. 在各模块文件写入上面的类型与桩。`BlockId::next` 用 `static NEXT_BLOCK_ID: AtomicU64 = AtomicU64::new(1)` 与 `fetch_add(1, Ordering::Relaxed)` 实现；`leaf_key` 返回 `(block.0 << 20) | u64::from(leaf)`。`Leaf::len`、`Leaf::is_empty`、`Selection::caret`、`Selection::is_collapsed` 可直接给出真实实现，其余为桩：返回 `Result` 的给 `Err(EditError::InvalidEdit)`（`parse_table_html`、`write_table_html`、`write_html_block` 给 `Err(EditError::UnsupportedStructure)`），返回 `Option` 的给 `None`，返回 `Vec` 的给空集合，返回 `bool` 的给 `false`。
-  6. 运行 `cargo build -p rich-text`，确认 `Cargo.lock` 中只有 `rich-text` 包的依赖列表变化：`git diff Cargo.lock` 不得出现新的 `[[package]]` 条目或任何版本号变化。若出现，撤销并检查版本要求是否与 Kit 锁定的版本一致。
-  7. 把下面的 i18n 键表交给 `ui` 施工单（本任务不修改 `ui` 文件）。
-- **代码草图**　`Display` 的写法：
+  3. Write `src/rich_text.rs` to declare the private modules `contracts`, `document`, `editing`, `editor`, `html`, `input`, `markdown_writer`, `parse`, `search`, `session`, `table` and `table_view` in order, with `pub use contracts::*;` on the last line.
+  4. Write the public contract and the `Display` and `Error` implementations in `contracts.rs`.
+  5. Write the types and stubs above in each module file. Implement `BlockId::next` with `static NEXT_BLOCK_ID: AtomicU64 = AtomicU64::new(1)` and `fetch_add(1, Ordering::Relaxed)`; `leaf_key` returns `(block.0 << 20) | u64::from(leaf)`. `Leaf::len`, `Leaf::is_empty`, `Selection::caret` and `Selection::is_collapsed` may be given real implementations directly, and the rest are stubs: methods returning `Result` return `Err(EditError::InvalidEdit)` (`parse_table_html`, `write_table_html` and `write_html_block` return `Err(EditError::UnsupportedStructure)`), methods returning `Option` return `None`, methods returning `Vec` return an empty collection, and methods returning `bool` return `false`.
+  6. Run `cargo build -p rich-text` and confirm that only the dependency list of the `rich-text` package changed in `Cargo.lock`: `git diff Cargo.lock` must show no new `[[package]]` entry and no version number change. If it does, revert and check whether the version requirements match those pinned by the Kit.
+  7. Hand the following i18n key table to the `ui` task sheet (this task does not modify `ui` files).
+- **Code sketch** How `Display` is written:
 
   ```rust
   impl std::fmt::Display for EditError {
@@ -617,89 +617,89 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
       }
   }
   ```
-- **注意事项与陷阱**
-  - Kit 以 `gpui` 为名依赖 `gpui-pre =0.3.15`；本包只写 `gpui-kit`。`use gpui_kit::*` 在启用 `test-support` 时会带入 GPUI 的 `test` 宏并遮蔽 Rust 的 `#[test]`，所有文件改为显式导入所需类型。
-  - `markdown` 包 1.0.0 的 `Point::offset` 是字节偏移（Kit 的 `gpui-base` 以 `source.get(start.offset..end.offset)` 使用它）；任务 2 的测试会验证这一点。
-  - `html5ever 0.27`、`markup5ever_rcdom 0.3` 是 Kit 渲染 HTML 时已用的版本；写别的版本会造成重复包。
-  - 桩里的 `Display` 匹配不写 `_` 分支；`#[non_exhaustive]` 只影响其他 crate。
-- **日志与 i18n**
-  - 无日志：本任务只有声明与桩。
-  - i18n：交给 `ui` 的键（格式同 [ui 多语言](../modules/ui.md#多语言)）。`master` 没有 `resources/i18n/` 目录，旧词典在 `master:packages/i18n/src/locales/{en,zhCn}.json` 与 `master:packages/nodes/textNode/i18n/{en,zhCn}.json`。
+- **Cautions and pitfalls**
+  - The Kit depends on `gpui-pre =0.3.15` under the name `gpui`; this package writes only `gpui-kit`. `use gpui_kit::*` brings in GPUI's `test` macro when `test-support` is enabled and shadows Rust's `#[test]`, so all files import the needed types explicitly.
+  - `Point::offset` in the `markdown` package 1.0.0 is a byte offset (the Kit's `gpui-base` uses it as `source.get(start.offset..end.offset)`); the tests in task 2 verify this.
+  - `html5ever 0.27` and `markup5ever_rcdom 0.3` are the versions the Kit already uses to render HTML; writing other versions would create duplicate packages.
+  - The `Display` match in the stub has no `_` arm; `#[non_exhaustive]` only affects other crates.
+- **Logging and i18n**
+  - No logging: this task only has declarations and stubs.
+  - i18n: keys handed to `ui` (format as in [ui localization](../modules/ui.md#多语言)). `master` has no `resources/i18n/` directory; the legacy dictionaries are at `master:packages/i18n/src/locales/{en,zhCn}.json` and `master:packages/nodes/textNode/i18n/{en,zhCn}.json`.
 
-    | 键 | en | zh-CN | 旧键 |
+    | Key | en | zh-CN | Legacy key |
     |---|---|---|---|
-    | `error.rich_text.unsupported_structure` | This document contains content that rich text cannot edit faithfully. Switch to source to keep editing. | 文档包含富文本无法忠实编辑的内容，请切换到原文继续编辑。 | 相关：textNode `编辑器加载失败，可切换原文继续编辑`（语义不同，不复用文案） |
-    | `error.rich_text.invalid_edit` | Failed to update text | 正文更新失败 | 复用 textNode `正文更新失败` |
-    | `error.rich_text.read_only` | This document is read-only. | 文档为只读。 | 无 |
+    | `error.rich_text.unsupported_structure` | This document contains content that rich text cannot edit faithfully. Switch to source to keep editing. | 文档包含富文本无法忠实编辑的内容，请切换到原文继续编辑。 | Related: textNode `编辑器加载失败，可切换原文继续编辑` (different semantics, text not reused) |
+    | `error.rich_text.invalid_edit` | Failed to update text | 正文更新失败 | Reuses textNode `正文更新失败` |
+    | `error.rich_text.read_only` | This document is read-only. | 文档为只读。 | None |
 
-    当前公共接口中只有 `open` 的 `UnsupportedStructure` 会到达宿主；另两个键在宿主命令接口确定后启用（见待定问题）。
-- **测试**　无新增测试。运行构建与依赖树检查。
-- **完成条件**
-  - `cargo build -p rich-text` 成功（允许 `dead_code` 警告）。
-  - `cargo tree -p rich-text -e normal -d --locked | grep -E '^(gpui|markdown|html5ever|markup5ever)'` 无输出。
-  - `cargo tree -p rich-text -e normal -i gpui-pre --locked` 只打印一棵以 `gpui-pre v0.3.15` 为根的树。
-  - `git diff --stat Cargo.lock` 只显示 `Cargo.lock` 有少量增行，`git diff Cargo.lock | grep '^+name'` 无输出。
+    In the current public interface only `open`'s `UnsupportedStructure` reaches the host; the other two keys are enabled after the host command interface is fixed (see open questions).
+- **Tests** No new tests. Run the build and dependency tree checks.
+- **Done criteria**
+  - `cargo build -p rich-text` succeeds (`dead_code` warnings are allowed).
+  - `cargo tree -p rich-text -e normal -d --locked | grep -E '^(gpui|markdown|html5ever|markup5ever)'` produces no output.
+  - `cargo tree -p rich-text -e normal -i gpui-pre --locked` prints only one tree rooted at `gpui-pre v0.3.15`.
+  - `git diff --stat Cargo.lock` shows only a few added lines in `Cargo.lock`, and `git diff Cargo.lock | grep '^+name'` produces no output.
 
-### 任务 2　块文档模型与源范围
+### Task 2 Block document model and source ranges
 
-- **目的**　把原文解析为带源范围的顶层块，使未编辑的块能逐字节写回。这是“无人编辑时字节相同”“改一段其他块不变”的基础；它不依赖 GPUI。
-- **前置**　任务 1 的 `document.rs`、`parse.rs` 声明，`html::parse_legacy_block` 与 `table::parse_table_html` 桩。
-- **文件**
-  - 修改 `library/rich-text/src/document.rs`：实现任务 1 声明的全部方法，末尾加 `#[cfg(test)] mod tests`。
-  - 修改 `library/rich-text/src/parse.rs`：实现 `parse_document`、`parse_fragment`，末尾加 `#[cfg(test)] mod tests`。
-  - 创建 `library/rich-text/tests/fixtures/readme-mixed-html.md`：`master:README.md` 的逐字节副本。含 `<div align="center">` 包裹的 HTML 布局表、`<p align="center">` 徽章段、`<details>`、两张 GFM 表格、`./docs/images/...` 相对图片与远程徽章图片。这是公开的项目首页，不含密钥或个人隐私数据，不做删改。
-  - 创建 `library/rich-text/tests/fixtures/docs-readme.md`：`master:docs/readme.md` 的逐字节副本（GFM 表格、相对链接、`text` 代码块；[text 规格](../modules/text.md#验收与测试) 指定的样本）。不做删改。
-  - 创建 `library/rich-text/tests/fixtures/task-list-and-table.md`：`master:packages/skills/workflow/references/methods/assetDesign.md` 的逐字节副本（第 29–37 行起的 GFM 表格，第 160–164 行的任务列表）。不做删改。
-  - 创建 `library/rich-text/tests/fixtures/complex-html-table.md`：按 `master` 的 `serializeBlocks` 输出构造的旧版复杂表格样本，内容见下方代码草图。`master` 中没有含 `rowspan` 的真实 Markdown 文档（`git grep -l rowspan master -- '*.md'` 无结果），因此按 `needsHtml` 的判定条件和 Tiptap 表格扩展的 `renderHTML` 形状构造：整张表在一行内，单元格带 `colspan`/`rowspan`，含跨行、跨列、一个双段落单元格和第 4 行的 `<th>`；其后是 `queueImages` 生成形式的附件图片路径。
-- **接口**　实现任务 1 的 `document.rs` 与 `parse.rs` 签名，行为如下。
-  - `Leaf::plain(text)`：剔除 `U+FFFC` 后的纯文本，无标记、无图片。
-  - `Leaf::marks_at(offset)`：返回覆盖 `offset - 1` 处字符的标记；`offset == 0` 时返回覆盖首字符的标记，但不含 `Link`、`Code`。
-  - `Leaf::slice(range)`：范围越界或不在字符边界返回 `InvalidEdit`；结果的标记范围平移到从 0 开始，`atoms` 只保留范围内 `U+FFFC` 对应的项，`align` 沿用。
-  - `Leaf::splice(range, insert)`：用 `insert` 替换 `range`；按顺序删除被删 `U+FFFC` 对应的 `atoms` 项，插入 `insert.atoms`；平移其后的标记；最后规范化标记（按起点排序，同种且相邻或重叠的合并，空范围删除）。校验失败返回 `InvalidEdit` 且不修改自身。
-  - `Leaf::set_mark(range, mark, enabled)`：在范围内添加或移除标记；添加 `Superscript` 时先移除同范围的 `Subscript`，反之亦然（与 `master` 工具栏 `unsetSubscript().toggleSuperscript()` 一致）。
-  - `BlockContent::leaves()`：按文档顺序列出叶子：段落、标题、代码块各一个；引用、列表项递归；表格按行优先、单元格内段落顺序；`ThematicBreak`、`Opaque` 没有叶子。`leaf_mut(index)` 用同一顺序。
-  - `Block::new` 分配新 `BlockId`，`source`、`baseline` 为 `None`。`with_content` 保留 `id`、`gap_before`、`source`、`baseline`，只换内容。`is_pristine` 为 `source.is_some()` 且 `baseline` 与 `content` 相等。
-  - `SourceDocument::compare` 先比较块下标，再比较叶子号与偏移；`ordered` 返回 `(起点, 终点)`；任一位置失效返回 `None`。
-  - `replace_blocks(at, remove, insert)`：越界返回 `InvalidEdit`；返回被移除的块。若替换发生在下标 0 且插入非空，新首块接管原首块的 `gap_before`，被保留下来的原首块（若仍在文档中）的间隔改为两个换行（按 `line_ending`）。
-  - `reassemble(write_edited)`：按第 5 节的序列化规则拼接；原始块写 `original[source]`，否则调用 `write_edited`；内容为空的 `Paragraph` 块（叶子为空且无图片）连同间隔不输出；无块时只输出 `trailing`。
-  - `has_legacy_table`：任一块为 `Opaque` 且原因是 `LegacyTable` 时为真。
-  - `ensure_editable_leaf`：文档没有任何叶子时，在末尾追加一个空 `Paragraph` 块（按上一条规则它不参与输出）。
-  - `parse_document(source)`：返回块序列；每块的 `source` 为该顶层节点的字节范围，`baseline` 为解析出的内容；`trailing` 为最后一块之后的原文；`line_ending` 在原文含 `\r\n` 时为 `CrLf`，否则 `Lf`。叶子文本中的 `\r\n` 统一为 `\n`。
-  - `parse_fragment(text)`：用同一映射把粘贴文本解析为内容列表，丢弃源范围。
-- **步骤**
-  1. 阅读 `master:packages/ext/md/src/markdownContent.ts` 的 `captureSourceBlocks`、`mergeSourceBlocks`、`joinSourceBlocks`，以及 `master:packages/ext/md/src/markdownExtensions.ts` 的 `parseMarkdownContent`。保留：按顶层块保留原文与块间空白、链接定义随相邻空白保留、原始图片 `src`、旧 `taskItem` 的勾选语义。丢弃：`marked` 词法器与“去掉标记后比对文字”的对齐启发式（本实现直接用源范围，无需对齐）、DOMPurify 与 DOM。有意改变：`master` 先把 `\r\n` 统一为 `\n` 再按块拼回；本实现对原始块直接切原文，CRLF 原样保留。
-  2. 在 `document.rs` 实现 `Leaf`、`BlockContent`、`Block`、`Selection`、`SourceDocument` 的方法。
-  3. 在 `parse.rs` 用 `markdown::to_mdast(source, &options)` 解析，`options` 为 `ParseOptions { constructs: Constructs { frontmatter: true, ..Constructs::gfm() }, ..ParseOptions::gfm() }`；返回 `Err` 时得到 `UnsupportedStructure`。
-  4. 在 `parse.rs` 先收集所有 `Definition` 节点（按 `identifier` 小写）供引用式链接、图片解析；再逐个处理根节点的直接子节点：取 `position` 的起止 `offset`；前一块终点到本块起点之间的原文成为本块 `gap_before`（首块即前导文本）；起点小于前一块终点、或切片不在字符边界时返回 `UnsupportedStructure`。
-  5. 按下表映射节点；任一嵌套节点落到“原样”时，整个顶层块成为 `Opaque`，`raw` 为该块原文切片，原因取第一个遇到的原因。
+- **Purpose** Parse original text into top-level blocks with source ranges, so unedited blocks can be written back byte for byte. This is the basis of "identical bytes when nobody edits" and "changing one place leaves other blocks unchanged"; it does not depend on GPUI.
+- **Prerequisites** The `document.rs` and `parse.rs` declarations from task 1, and the `html::parse_legacy_block` and `table::parse_table_html` stubs.
+- **Files**
+  - Modify `library/rich-text/src/document.rs`: implement every method declared by task 1, adding `#[cfg(test)] mod tests` at the end.
+  - Modify `library/rich-text/src/parse.rs`: implement `parse_document` and `parse_fragment`, adding `#[cfg(test)] mod tests` at the end.
+  - Create `library/rich-text/tests/fixtures/readme-mixed-html.md`: a byte-for-byte copy of `master:README.md`. It contains an HTML layout table wrapped in `<div align="center">`, a badge paragraph in `<p align="center">`, `<details>`, two GFM tables, relative images under `./docs/images/...` and remote badge images. This is the public project home page, contains no secrets or personal data, and is copied unmodified.
+  - Create `library/rich-text/tests/fixtures/docs-readme.md`: a byte-for-byte copy of `master:docs/readme.md` (GFM tables, relative links, a `text` code block; the sample specified by the [text spec](../modules/text.md#验收与测试)). Copied unmodified.
+  - Create `library/rich-text/tests/fixtures/task-list-and-table.md`: a byte-for-byte copy of `master:packages/skills/workflow/references/methods/assetDesign.md` (the GFM table starting at lines 29–37 and the task list at lines 160–164). Copied unmodified.
+  - Create `library/rich-text/tests/fixtures/complex-html-table.md`: a legacy complex table sample built from `master`'s `serializeBlocks` output, with content in the code sketch below. `master` has no real Markdown document with `rowspan` (`git grep -l rowspan master -- '*.md'` returns nothing), so it is constructed per the `needsHtml` decision conditions and the `renderHTML` shape of the Tiptap table extension: the whole table on one line, cells with `colspan`/`rowspan`, including row spans, column spans, a two-paragraph cell and a `<th>` in row 4; it is followed by an attachment image path in the form produced by `queueImages`.
+- **Interfaces** Implement the `document.rs` and `parse.rs` signatures from task 1 with the following behavior.
+  - `Leaf::plain(text)`: plain text after removing `U+FFFC`, with no marks and no images.
+  - `Leaf::marks_at(offset)`: return the marks covering the character at `offset - 1`; when `offset == 0`, return the marks covering the first character but excluding `Link` and `Code`.
+  - `Leaf::slice(range)`: return `InvalidEdit` when the range is out of bounds or not on character boundaries; the resulting mark ranges are shifted to start at 0, `atoms` keeps only the entries for `U+FFFC` inside the range, and `align` is carried over.
+  - `Leaf::splice(range, insert)`: replace `range` with `insert`; delete the `atoms` entries for removed `U+FFFC` characters in order and insert `insert.atoms`; shift the marks after it; finally normalize marks (sort by start, merge marks of the same kind that are adjacent or overlapping, drop empty ranges). Return `InvalidEdit` on validation failure without modifying itself.
+  - `Leaf::set_mark(range, mark, enabled)`: add or remove the mark within the range; when adding `Superscript`, first remove `Subscript` over the same range and vice versa (consistent with the `master` toolbar's `unsetSubscript().toggleSuperscript()`).
+  - `BlockContent::leaves()`: list leaves in document order: paragraphs, headings and code blocks each have one; quotes and list items recurse; tables go row by row and paragraphs within a cell in order; `ThematicBreak` and `Opaque` have no leaves. `leaf_mut(index)` uses the same order.
+  - `Block::new` allocates a new `BlockId` with `source` and `baseline` set to `None`. `with_content` keeps `id`, `gap_before`, `source` and `baseline` and replaces only the content. `is_pristine` is true when `source.is_some()` and `baseline` equals `content`.
+  - `SourceDocument::compare` compares block indices first, then leaf number and offset; `ordered` returns `(start, end)`; an invalid position on either side returns `None`.
+  - `replace_blocks(at, remove, insert)`: out of bounds returns `InvalidEdit`; return the removed blocks. If the replacement happens at index 0 and the insert is non-empty, the new first block takes over the original first block's `gap_before`, and the gap of the retained original first block (if still in the document) becomes two line breaks (per `line_ending`).
+  - `reassemble(write_edited)`: concatenate per the serialization rules in section 5; an original block writes `original[source]`, otherwise `write_edited` is called; an empty `Paragraph` block (empty leaf and no image) is not output, together with its gap; with no blocks, output only `trailing`.
+  - `has_legacy_table`: true when any block is `Opaque` with reason `LegacyTable`.
+  - `ensure_editable_leaf`: when the document has no leaf at all, append an empty `Paragraph` block at the end (per the previous rule it does not take part in output).
+  - `parse_document(source)`: return the block sequence; each block's `source` is the byte range of that top-level node and `baseline` is the parsed content; `trailing` is the original text after the last block; `line_ending` is `CrLf` when the original text contains `\r\n`, otherwise `Lf`. `\r\n` inside leaf text is normalized to `\n`.
+  - `parse_fragment(text)`: parse pasted text into a content list with the same mapping, discarding source ranges.
+- **Steps**
+  1. Read `captureSourceBlocks`, `mergeSourceBlocks` and `joinSourceBlocks` in `master:packages/ext/md/src/markdownContent.ts`, and `parseMarkdownContent` in `master:packages/ext/md/src/markdownExtensions.ts`. Keep: preserving original text per top-level block and the whitespace between blocks, keeping link definitions with the adjacent whitespace, original image `src`, and the checked semantics of the legacy `taskItem`. Discard: the `marked` lexer and the alignment heuristic that "compares text after stripping markers" (this implementation uses source ranges directly and needs no alignment), DOMPurify and the DOM. Intentional change: `master` normalizes `\r\n` to `\n` first and then joins by block; this implementation slices the original text directly for original blocks, preserving CRLF as-is.
+  2. Implement the methods of `Leaf`, `BlockContent`, `Block`, `Selection` and `SourceDocument` in `document.rs`.
+  3. Parse in `parse.rs` with `markdown::to_mdast(source, &options)`, where `options` is `ParseOptions { constructs: Constructs { frontmatter: true, ..Constructs::gfm() }, ..ParseOptions::gfm() }`; when it returns `Err`, produce `UnsupportedStructure`.
+  4. In `parse.rs`, first collect all `Definition` nodes (by lowercased `identifier`) for reference-style links and image resolution; then process the direct children of the root node one by one: take the start and end `offset` of `position`; the original text between the previous block's end and this block's start becomes this block's `gap_before` (for the first block it is the leading text); return `UnsupportedStructure` when the start is less than the previous block's end or the slice is not on character boundaries.
+  5. Map nodes per the table below; when any nested node falls into "opaque", the whole top-level block becomes `Opaque`, with `raw` being that block's original-text slice and the reason being the first one encountered.
 
-     | mdast 节点 | 结果 |
+     | mdast node | Result |
      |---|---|
      | `Paragraph` | `Paragraph(Leaf)` |
      | `Heading { depth }` | `Heading { level: depth, text }` |
-     | `Code { lang, meta, value }` | `CodeBlock`：`info` 为 `lang` 与 `meta` 以空格连接；`fence` 为源切片首行开头连续的 `` ` `` 或 `~`，缩进代码块为 `None`；`text` 为 `value` |
+     | `Code { lang, meta, value }` | `CodeBlock`: `info` is `lang` and `meta` joined by a space; `fence` is the run of `` ` `` or `~` at the start of the first line of the source slice, and `None` for indented code blocks; `text` is `value` |
      | `Blockquote` | `Quote(children)` |
-     | `List { ordered, start, spread }` | `List`：`start` 缺省为 1；`marker` 取首个列表项源切片的第一个非空白字符（无序为 `-`、`*`、`+`），有序为数字后的 `.` 或 `)` |
+     | `List { ordered, start, spread }` | `List`: `start` defaults to 1; `marker` is the first non-whitespace character of the first list item's source slice (`-`, `*` or `+` for unordered; `.` or `)` after the number for ordered) |
      | `ListItem { checked }` | `ListItem { checked, children }` |
-     | `Table { align }` | `Table(TableGrid)`：第 0 行单元格 `header: true`，其余 `false`；跨度均为 1；每格一个段落；单元格 `align` 等于列对齐 |
+     | `Table { align }` | `Table(TableGrid)`: cells in row 0 have `header: true` and the rest `false`; all spans are 1; one paragraph per cell; a cell's `align` equals the column alignment |
      | `ThematicBreak` | `ThematicBreak` |
-     | `Html`（块级），去前导空白后以 `<table`（不区分大小写）开头 | `table::parse_table_html(value)`；成功为 `Table`，失败为原样（`LegacyTable`） |
-     | `Html`（块级），其他 | `html::parse_legacy_block(value)`；`Some` 用其结果，`None` 为原样（`RawHtml`） |
-     | `Yaml`、`Toml` | 原样（`FrontMatter`） |
-     | `Definition` | 原样（`Definition`） |
-     | `FootnoteDefinition` | 原样（`Footnote`） |
-     | 其他块节点 | 原样（`Unsupported`） |
-     | 行内 `Text` | 追加文本 |
-     | `Emphasis`、`Strong`、`Delete`、`InlineCode` | `Italic`、`Bold`、`Strike`、`Code` 标记（`InlineCode` 的文本即其 `value`） |
-     | `Link`、`LinkReference` | `Link { href, title }` 标记；引用找不到定义时为原样（`Unsupported`） |
-     | `Image`、`ImageReference` | 追加 `U+FFFC` 与一个 `Atom`（`src` 为 `url` 原值，宽高为 `None`） |
-     | `Break` | 追加 `\n` |
-     | 行内 `Html` | 原样（`InlineHtml`） |
-     | 其他行内节点 | 原样（`Unsupported`） |
+     | `Html` (block level) starting with `<table` (case-insensitive) after removing leading whitespace | `table::parse_table_html(value)`; `Table` on success, opaque (`LegacyTable`) on failure |
+     | `Html` (block level), others | `html::parse_legacy_block(value)`; `Some` uses its result, `None` is opaque (`RawHtml`) |
+     | `Yaml`, `Toml` | Opaque (`FrontMatter`) |
+     | `Definition` | Opaque (`Definition`) |
+     | `FootnoteDefinition` | Opaque (`Footnote`) |
+     | Other block nodes | Opaque (`Unsupported`) |
+     | Inline `Text` | Append the text |
+     | `Emphasis`, `Strong`, `Delete`, `InlineCode` | `Italic`, `Bold`, `Strike`, `Code` marks (`InlineCode`'s text is its `value`) |
+     | `Link`, `LinkReference` | `Link { href, title }` mark; opaque (`Unsupported`) when the reference definition is not found |
+     | `Image`, `ImageReference` | Append `U+FFFC` and an `Atom` (`src` is the raw `url`, width and height are `None`) |
+     | `Break` | Append `\n` |
+     | Inline `Html` | Opaque (`InlineHtml`) |
+     | Other inline nodes | Opaque (`Unsupported`) |
 
-  6. 在 `parse.rs` 统计叶子数，任一块超过 `LEAF_INDEX_LIMIT` 返回 `UnsupportedStructure`。
-  7. 用 `git -C <主检出路径> show master:<路径> > <夹具路径>` 复制三份真实夹具，按代码草图写入构造夹具。
-- **代码草图**　`complex-html-table.md` 的完整内容（共 7 行，以换行结尾；表格是第 5 行这一整行）：
+  6. Count leaves in `parse.rs` and return `UnsupportedStructure` when any block exceeds `LEAF_INDEX_LIMIT`.
+  7. Copy the three real fixtures with `git -C <main checkout path> show master:<path> > <fixture path>` and write the constructed fixture per the code sketch.
+- **Code sketch** Full content of `complex-html-table.md` (7 lines in total, ending with a newline; the table is the entire 5th line):
 
   ```markdown
   # 镜头清单
@@ -710,90 +710,90 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
 
   ![示意图](../assets/documentAttachments/3f2a9c1e-5b7d-4e8a-9c0f-1a2b3c4d5e6f.png)
   ```
-- **注意事项与陷阱**
-  - 只取根节点直接子节点的范围；嵌套节点的位置只用于读取文本，不切分块。
-  - `ListItem` 的源切片首字符可能是缩进空格，跳过空白再取标记字符。
-  - 夹具必须是字节副本：用 `git show` 重定向，不要用编辑器另存；Windows 检出时确认没有换行转换（CRLF 情形在测试中由 LF 夹具替换生成）。
-  - 不要把 HTML 块内容送进 Markdown 行内解析；块级 `Html` 的 `value` 原样交给 `html` 或 `table` 模块。
-  - 本任务完成时 `html::parse_legacy_block` 与 `table::parse_table_html` 仍是桩，所以 `complex-html-table.md` 的表格是 `LegacyTable` 原样块；测试按此编写，任务 4、11 合入后同样成立（见各测试的断言范围）。
-- **日志与 i18n**
-  - `parse_document` 结束时记录 `tracing::debug!(blocks, opaque_blocks, bytes, duration_ms, "rich text parsed")`；返回 `UnsupportedStructure` 时记录 `tracing::debug!(reason, "rich text parse refused")`，`reason` 取 `"parse_failed"`、`"overlapping_blocks"`、`"leaf_limit"`。不记录文本。
-  - 无 i18n：错误变体沿用任务 1 的键。
-- **测试**（`parse.rs` 与 `document.rs` 的 `mod tests`，夹具用 `include_str!("../tests/fixtures/<名>.md")`）
-  - `unedited_fixtures_reassemble_to_identical_bytes`：四份夹具、把 `docs-readme.md` 的 `\n` 替换为 `\r\n` 的变体、空串、只有空白、以 `U+FEFF` 开头的文本，`reassemble` 的结果与输入逐字节相同（闭包返回 `Err`，证明没有块需要写回器）。
-  - `block_ranges_cover_source_in_order`：每份夹具的块按 `source` 递增且互不重叠，间隔加切片加 `trailing` 等于原文；含中文的切片在字符边界上。
-  - `raw_html_blocks_are_opaque`：`readme-mixed-html.md` 中 `<div align="center">` 与 `<p align="center">` 块是 `RawHtml` 原样块。
-  - `legacy_table_block_is_opaque_until_table_parser_accepts_it`：`complex-html-table.md` 的第 3 块为 `Opaque(LegacyTable)` 或 `Table`，第 4 块的图片 `Atom::src` 等于 `../assets/documentAttachments/3f2a9c1e-5b7d-4e8a-9c0f-1a2b3c4d5e6f.png`。
-  - `gfm_table_becomes_grid`：`task-list-and-table.md` 的首个表格为 `Table`，首行全为表头，列数与源一致。
-  - `task_items_keep_checked_state`：同一夹具的任务列表项 `checked == Some(false)`。
-  - `front_matter_definitions_and_inline_html_are_opaque`：内联文本 `"---\ntitle: a\n---\n\n[x]: https://example.com\n\n文字 <u>下</u>\n"` 依次得到 `FrontMatter`、`Definition`、`InlineHtml`。
-  - `line_ending_is_detected`：含 `\r\n` 时为 `CrLf`，否则 `Lf`。
-  - `leaf_splice_keeps_marks_and_atoms`、`leaf_slice_rejects_non_char_boundaries`、`set_mark_keeps_super_and_subscript_exclusive`：`Leaf` 的基本操作。
-  - `replace_blocks_moves_leading_gap_to_new_first_block`。
-- **完成条件**　`cargo test -p rich-text --lib -- parse::tests document::tests` 报告 12 passed，0 failed；`cargo build -p rich-text` 成功。
+- **Cautions and pitfalls**
+  - Take ranges only from the direct children of the root node; nested node positions are used only to read text and never split blocks.
+  - The first character of a `ListItem` source slice may be an indentation space; skip whitespace before reading the marker character.
+  - Fixtures must be byte copies: use `git show` redirection rather than saving from an editor; on a Windows checkout confirm there is no newline conversion (the CRLF case is produced in tests by replacing newlines in the LF fixture).
+  - Do not feed HTML block content into Markdown inline parsing; the `value` of a block-level `Html` node goes as-is to the `html` or `table` module.
+  - When this task completes, `html::parse_legacy_block` and `table::parse_table_html` are still stubs, so the table in `complex-html-table.md` is an opaque `LegacyTable` block; tests are written accordingly, and this still holds after tasks 4 and 11 are merged (see the assertion scope of each test).
+- **Logging and i18n**
+  - At the end of `parse_document`, log `tracing::debug!(blocks, opaque_blocks, bytes, duration_ms, "rich text parsed")`; when returning `UnsupportedStructure`, log `tracing::debug!(reason, "rich text parse refused")`, where `reason` is `"parse_failed"`, `"overlapping_blocks"` or `"leaf_limit"`. Do not log text.
+  - No i18n: error variants reuse task 1's keys.
+- **Tests** (`mod tests` in `parse.rs` and `document.rs`; fixtures use `include_str!("../tests/fixtures/<name>.md")`)
+  - `unedited_fixtures_reassemble_to_identical_bytes`: for the four fixtures, the variant of `docs-readme.md` with `\n` replaced by `\r\n`, the empty string, whitespace only, and text starting with `U+FEFF`, the result of `reassemble` is byte-for-byte identical to the input (the closure returns `Err`, proving no block needs the writer).
+  - `block_ranges_cover_source_in_order`: each fixture's blocks have increasing, non-overlapping `source` ranges, and gaps plus slices plus `trailing` equal the original text; slices containing Chinese are on character boundaries.
+  - `raw_html_blocks_are_opaque`: the `<div align="center">` and `<p align="center">` blocks in `readme-mixed-html.md` are `RawHtml` opaque blocks.
+  - `legacy_table_block_is_opaque_until_table_parser_accepts_it`: the 3rd block of `complex-html-table.md` is `Opaque(LegacyTable)` or `Table`, and the image `Atom::src` of the 4th block equals `../assets/documentAttachments/3f2a9c1e-5b7d-4e8a-9c0f-1a2b3c4d5e6f.png`.
+  - `gfm_table_becomes_grid`: the first table of `task-list-and-table.md` is a `Table`, the first row is entirely headers, and the column count matches the source.
+  - `task_items_keep_checked_state`: the task list items of the same fixture have `checked == Some(false)`.
+  - `front_matter_definitions_and_inline_html_are_opaque`: the inline text `"---\ntitle: a\n---\n\n[x]: https://example.com\n\n文字 <u>下</u>\n"` yields `FrontMatter`, `Definition` and `InlineHtml` in order.
+  - `line_ending_is_detected`: `CrLf` when the text contains `\r\n`, otherwise `Lf`.
+  - `leaf_splice_keeps_marks_and_atoms`, `leaf_slice_rejects_non_char_boundaries`, `set_mark_keeps_super_and_subscript_exclusive`: basic `Leaf` operations.
+  - `replace_blocks_moves_leading_gap_to_new_first_block`.
+- **Done criteria** `cargo test -p rich-text --lib -- parse::tests document::tests` reports 12 passed, 0 failed; `cargo build -p rich-text` succeeds.
 
-### 任务 3　Markdown 写回与结构判定
+### Task 3 Markdown write-back and structure decisions
 
-- **目的**　把改动过的块写回紧凑、可再解析的 Markdown，并按旧版规则判定哪些块必须写成 HTML。缺少它，编辑后无法保存。
-- **前置**　任务 2 的数据类型方法与 `parse_document`；任务 1 的 `html::write_html_block` 桩。
-- **文件**　修改 `library/rich-text/src/markdown_writer.rs`：实现三个函数，末尾加 `#[cfg(test)] mod tests`。
-- **接口**　实现任务 1 的签名：
-  - `needs_html(content)`：移植 `master` 的 `needsHtml`。表格在以下任一成立时为真：任一行单元格数不等于首行；首行有非表头单元格或其他行有表头单元格；任一单元格跨度大于 1、有 `col_widths`、段落数不为 1、对齐不等于首行同列单元格的对齐；任一单元格或列对齐为 `Justify`；单元格叶子含 `\n`。任意叶子 `align` 为 `Center`、`Right` 或 `Justify`，或含 `Underline`、`Highlight`、`Superscript`、`Subscript` 标记时为真。对引用、列表递归判断。
-  - `write_block(content, line_ending)`：`needs_html` 为真时返回 `html::write_html_block(content)`；否则写 Markdown（规则见步骤 2），最后若 `line_ending` 为 `CrLf` 把 `\n` 替换为 `\r\n`。`Opaque` 原样返回 `raw`。
-  - `serialize(document)`：`document.reassemble(|content| write_block(content, document.line_ending))`。
-- **步骤**
-  1. 阅读 `master:packages/ext/md/src/markdownExtensions.ts` 的 `needsHtml`、`compactTable`、`serializeBlocks`，以及 `master:packages/nodes/textNode/src/markdownExtensions.ts` 的 `serializeMarkdown`。保留：`needsHtml` 的全部条件、紧凑表格、逐块写回。有意改变：`master` 的文本节点用 `serializeMarkdown` 整篇重写；本控件对文档和文本节点都只重写改动过的块，理由是规格要求保留未改原文。
-  2. 在 `markdown_writer.rs` 实现写出规则：
+- **Purpose** Write modified blocks back as compact, re-parsable Markdown, and decide per the legacy rules which blocks must be written as HTML. Without it, edits cannot be saved.
+- **Prerequisites** Task 2's data type methods and `parse_document`; task 1's `html::write_html_block` stub.
+- **Files** Modify `library/rich-text/src/markdown_writer.rs`: implement the three functions, adding `#[cfg(test)] mod tests` at the end.
+- **Interfaces** Implement task 1's signatures:
+  - `needs_html(content)`: port `master`'s `needsHtml`. A table is true when any of the following holds: any row's cell count differs from the first row's; the first row has a non-header cell or another row has a header cell; any cell has a span greater than 1, has `col_widths`, has a paragraph count other than 1, or has alignment differing from the cell in the same column of the first row; any cell or column alignment is `Justify`; a cell leaf contains `\n`. True when any leaf `align` is `Center`, `Right` or `Justify`, or contains an `Underline`, `Highlight`, `Superscript` or `Subscript` mark. Recurse into quotes and lists.
+  - `write_block(content, line_ending)`: when `needs_html` is true, return `html::write_html_block(content)`; otherwise write Markdown (rules in step 2), and finally, if `line_ending` is `CrLf`, replace `\n` with `\r\n`. `Opaque` returns `raw` as-is.
+  - `serialize(document)`: `document.reassemble(|content| write_block(content, document.line_ending))`.
+- **Steps**
+  1. Read `needsHtml`, `compactTable` and `serializeBlocks` in `master:packages/ext/md/src/markdownExtensions.ts`, and `serializeMarkdown` in `master:packages/nodes/textNode/src/markdownExtensions.ts`. Keep: all conditions of `needsHtml`, compact tables, per-block write-back. Intentional change: the `master` text node rewrites the whole document with `serializeMarkdown`; this control rewrites only modified blocks for both documents and text nodes, because the spec requires preserving unmodified original text.
+  2. Implement the write-out rules in `markdown_writer.rs`:
 
-     | 内容 | 写法 |
+     | Content | Written as |
      |---|---|
-     | 段落 | 行内内容 |
-     | 标题 | `#` × 级别 + 空格 + 行内内容 |
-     | 代码块 | 围栏取原 `fence`；为 `None` 或正文含同样长度的同字符行时，取比正文中最长连续 `` ` `` 多 1 且至少 3 个的 `` ` ``；格式为 围栏 + `info` + `\n` + 正文 + `\n` + 围栏 |
-     | 引用 | 子块用 `\n\n` 连接后逐行加 `> `，空行写 `>` |
-     | 列表 | 每项：标记 + 空格 + （`checked` 为 `Some` 时 `[ ] ` 或 `[x] `）+ 首个子块；后续子块与续行缩进“标记宽度 + 1”个空格；`spread` 为真时项与项之间、项内子块之间用空行，否则用单换行。无序标记用 `marker`，有序为 `start + 序号` 加 `marker` |
-     | 表格 | 紧凑 GFM：每行 `"| " + 单元格.join(" | ") + " |"`；第 2 行为分隔行，列对齐无、左、中、右依次写 `---`、`:---`、`:---:`、`---:`；空单元格写成 `| |`；单元格内 `|` 写成 `\|` |
-     | 分隔线 | `---` |
-     | 原样块 | `raw` |
+     | Paragraph | Inline content |
+     | Heading | `#` × level + space + inline content |
+     | Code block | The fence is the original `fence`; when it is `None` or the body contains a line of the same character of that length, use a backtick fence one longer than the longest backtick run in the body and at least 3; format is fence + `info` + `\n` + body + `\n` + fence |
+     | Quote | Child blocks joined with `\n\n`, each line prefixed with `> `, and an empty line written as `>` |
+     | List | Each item: marker + space + (`[ ] ` or `[x] ` when `checked` is `Some`) + the first child block; later child blocks and continuation lines are indented by "marker width + 1" spaces; when `spread` is true, blank lines separate items and child blocks within an item, otherwise single newlines are used. The unordered marker is `marker`, and ordered items use `start + index` followed by `marker` |
+     | Table | Compact GFM: each row `"| " + cells.join(" | ") + " |"`; row 2 is the delimiter row, writing `---`, `:---`, `:---:` and `---:` for no, left, center and right column alignment respectively; an empty cell is written `| |`; a `|` inside a cell is written `\|` |
+     | Thematic break | `---` |
+     | Opaque block | `raw` |
 
-     行内规则：标记从外到内按 `Link`、`Bold`（`**`）、`Italic`（`*`）、`Strike`（`~~`）、`Code` 嵌套写出；`Code` 用比内容中最长连续反引号多 1 个的反引号包裹，内容首尾为反引号时两侧各加一个空格；链接写 `[文本](href)`，有 `title` 写 `[文本](href "title")`；图片写 `![alt](src)` 或带 `title`；`href`、`src` 含空格、`(`、`)`、`<`、`>` 时写成 `<...>`，其中 `<`、`>` 转义为 `\<`、`\>`；地址或标题中的换行写成 `%0A`、回车写成 `%0D`，不做其他百分号编码。非代码文本中的 `\`、`` ` ``、`*`、`_`、`~`、`[`、`]`、`<` 前加 `\`；叶子开头的 `#`、`>`、`-`、`+`、`=`，以及形如“数字后接 `.` 或 `)`”的开头加 `\`；`\n`（硬换行）写成 `\` + 换行，续行在列表与引用中按上级缩进。
-  3. 在 `markdown_writer.rs` 实现 `serialize`。
-- **注意事项与陷阱**
-  - 写回器只服务改动过的块；不要为了“格式统一”改写原始块。
-  - 有序列表序号从 `start` 递增，不要沿用源中的每项原序号。
-  - 写出的 Markdown 必须能被 `parse::parse_fragment` 读回同样的内容（测试 `written_blocks_reparse_to_same_content` 保证）。
-  - CRLF 替换只作用于写回器输出与新块的间隔，不碰原始块切片。
-- **日志与 i18n**　无日志：纯函数、无状态变更，失败由调用方（任务 6）记录。无 i18n：错误沿用任务 1 的变体。
-- **测试**（`markdown_writer.rs` 的 `mod tests`）
-  - `editing_one_paragraph_keeps_other_blocks_byte_identical`：对 `complex-html-table.md` 与 `readme-mixed-html.md`，把首个 `Paragraph` 块换成 `with_content` 的新文字后 `serialize`；结果中除该块外，每个块的原文切片和间隔都按原顺序原样出现，复杂表格那一行和图片路径那一行与原文相同。
-  - `gfm_table_writes_compact_rows`：三列两行、含居中列与空单元格的表格写成精确的期望字符串。
-  - `inline_marks_write_markdown`：粗体、斜体、删除线、行内代码（含反引号）、带标题链接、带空格路径的图片。
-  - `markdown_special_characters_are_escaped`：叶子开头 `# `、`1. `、`- ` 与正文中的 `*_[]` 被转义。
-  - `code_block_fence_grows_past_content`、`lists_keep_marker_start_and_task_state`、`crlf_documents_write_crlf_in_edited_blocks`。
-  - `needs_html_matches_legacy_rules`：逐条覆盖步骤 1 列出的表格条件、四种标记与三种对齐。
-  - `written_blocks_reparse_to_same_content`：对四份夹具中所有非原样块，`write_block` 后经 `parse_fragment` 读回，内容与原内容相等（`needs_html` 为真的块跳过，由任务 4、11 覆盖）。
-- **完成条件**　`cargo test -p rich-text --lib markdown_writer::tests` 报告 11 passed；`cargo build -p rich-text` 成功。
+     Inline rules: marks are written from outside in the nesting order `Link`, `Bold` (`**`), `Italic` (`*`), `Strike` (`~~`), `Code`; `Code` is wrapped in backticks one more than the longest run in the content, with a space on each side when the content starts or ends with a backtick; links are written `[text](href)`, or `[text](href "title")` when a `title` exists; images are written `![alt](src)` or with a title; when `href` or `src` contains spaces, `(`, `)`, `<` or `>`, it is written as `<...>` with `<` and `>` escaped as `\<` and `\>`; a newline in an address or title is written `%0A` and a carriage return `%0D`, with no other percent-encoding. In non-code text, prefix `\`, `` ` ``, `*`, `_`, `~`, `[`, `]` and `<` with `\`; prefix a `#`, `>`, `-`, `+` or `=` at the start of a leaf, and a leading form of "a number followed by `.` or `)`", with `\`; write `\n` (hard break) as `\` + newline, with continuation lines indented per the enclosing list or quote.
+  3. Implement `serialize` in `markdown_writer.rs`.
+- **Cautions and pitfalls**
+  - The writer serves only modified blocks; never rewrite original blocks "for format consistency".
+  - Ordered list numbers increment from `start`; do not reuse the original number of each item in the source.
+  - Written Markdown must be readable back by `parse::parse_fragment` as the same content (the test `written_blocks_reparse_to_same_content` guarantees this).
+  - CRLF replacement applies only to writer output and the gaps of new blocks, never to original block slices.
+- **Logging and i18n** No logging: pure functions with no state change, and failures are logged by the caller (task 6). No i18n: errors reuse task 1's variants.
+- **Tests** (`mod tests` in `markdown_writer.rs`)
+  - `editing_one_paragraph_keeps_other_blocks_byte_identical`: for `complex-html-table.md` and `readme-mixed-html.md`, replace the first `Paragraph` block with new text via `with_content` and then `serialize`; in the result, every other block's original slice and gap appears as-is in the original order, and the complex table line and the image path line are identical to the original.
+  - `gfm_table_writes_compact_rows`: a three-column, two-row table with a centered column and an empty cell is written as the exact expected string.
+  - `inline_marks_write_markdown`: bold, italic, strikethrough, inline code (including backticks), a link with a title, and an image with a path containing spaces.
+  - `markdown_special_characters_are_escaped`: `# `, `1. ` and `- ` at the start of a leaf and `*_[]` in the body are escaped.
+  - `code_block_fence_grows_past_content`, `lists_keep_marker_start_and_task_state`, `crlf_documents_write_crlf_in_edited_blocks`.
+  - `needs_html_matches_legacy_rules`: covers the table conditions listed in step 1, the four marks and the three alignments one by one.
+  - `written_blocks_reparse_to_same_content`: for every non-opaque block in the four fixtures, after `write_block`, `parse_fragment` reads it back with content equal to the original (blocks where `needs_html` is true are skipped and covered by tasks 4 and 11).
+- **Done criteria** `cargo test -p rich-text --lib markdown_writer::tests` reports 11 passed; `cargo build -p rich-text` succeeds.
 
-### 任务 4　旧版混合 HTML 块
+### Task 4 Legacy mixed HTML blocks
 
-- **目的**　旧 Tiptap 文档中带下划线、高亮、上下标或对齐的块以单行 HTML 保存；本任务让这些块可读、可编辑，并按旧格式写回。缺少它，这类块只能作为只读原样块。
-- **前置**　任务 2 的数据类型方法；任务 1 的 `table::write_table_html` 桩。
-- **文件**
-  - 修改 `library/rich-text/src/html.rs`：实现任务 1 的七个函数，末尾加 `#[cfg(test)] mod tests`。
-  - 创建 `library/rich-text/tests/fixtures/legacy-tiptap-marks.md`：按 `serializeBlocks` 输出构造（`master` 中没有此类真实样本），完整内容见代码草图。
-- **接口**　实现任务 1 的签名：
-  - `parse_fragment_nodes(raw)`：用 `html5ever::parse_fragment(RcDom::default(), ParseOpts::default(), QualName::new(None, ns!(html), local_name!("body")), Vec::new()).one(raw)` 解析，返回片段根 `html` 元素下的子节点（去掉只含空白的文本节点）。
-  - `parse_legacy_block(raw)`：片段恰好含一个元素，且为 `p`、`h1`–`h6`、`ul`、`ol`、`blockquote`、`pre`、`hr` 之一，且整棵子树只含白名单标签与属性时，返回对应 `BlockContent`；否则 `None`。白名单：行内 `strong`/`b`→`Bold`，`em`/`i`→`Italic`，`s`/`del`/`strike`→`Strike`，`code`→`Code`，`u`→`Underline`，`mark`→`Highlight`，`sup`→`Superscript`，`sub`→`Subscript`，`a`（`href`、`title`、`target`、`rel`）→`Link`，`img`（`src`、`alt`、`title`、`width`、`height`）→`Atom`，`br`→`\n`；块级 `p`、`h1`–`h6` 只接受 `style`，且其中只能是 `text-align: left|center|right|justify`；`ul` 接受 `data-type="taskList"`；`ol` 接受 `start`；`li` 接受 `data-type="taskItem"` 与 `data-checked`，任务项内的 `label`、`input[type=checkbox]`、`span` 只用于读勾选状态并丢弃，内容取其后的 `div`；`pre` 内必须是一个 `code`，`code` 只接受 `class="language-<名>"`；文本中的 `&#10;` 由解析器还原为 `\n`。
-  - `leaf_from_element(element)`：把一个元素的子节点转换为叶子（供表格单元格段落复用），遇到白名单外的内容返回 `None`。
-  - `write_html_block(content)`：写出单行 HTML，元素与属性名和 Tiptap 一致：`<p>`（有对齐写 `<p style="text-align: center">`）、`<h2>`、`<strong>`、`<em>`、`<s>`、`<code>`、`<u>`、`<mark>`、`<sup>`、`<sub>`、`<a target="_blank" rel="noopener noreferrer nofollow" href="...">`、`<img src="..." alt="..." title="...">`、`<br>`、`<ul>`、`<ol start="3">`（`start` 为 1 时不写）、`<li><p>...</p></li>`、任务列表 `<ul data-type="taskList"><li data-checked="true" data-type="taskItem"><label><input type="checkbox" checked="checked"><span></span></label><div><p>...</p></div></li></ul>`、`<blockquote>`、`<pre><code class="language-x">...</code></pre>`、`<hr>`。`Table` 委托 `table::write_table_html`。最后把输出中的 `\n` 全部替换为 `&#10;`。
-  - `write_leaf_html(leaf)`：只写叶子的行内 HTML（不含外层 `<p>`）。
-  - `escape_text`：`&`→`&amp;`、`<`→`&lt;`、`>`→`&gt;`；`escape_attribute` 另把 `"` 转为 `&quot;`。
-- **步骤**
-  1. 阅读 `master:packages/ext/md/src/markdownExtensions.ts` 的 `parseMarkdownContent`（`pre`、`taskItem`、`taskList` 的规整）、`serializeBlocks`（`replaceAll("\n", "&#10;")`），以及 `master:packages/ext/md/src/markdownContent.ts` 的 `markdownDom`（只保留 `text-align` 样式、多字节百分号序列还原）。保留：可读入的结构、勾选状态、对齐、单行写出与 `&#10;`。丢弃：DOMPurify、`rel`/`target` 的运行时改写（只作为写出属性保留）。
-  2. 在 `html.rs` 实现解析与白名单检查。
-  3. 在 `html.rs` 实现写出与转义。
-  4. 写入夹具。
-- **代码草图**　`legacy-tiptap-marks.md` 的完整内容（以换行结尾）：
+- **Purpose** Blocks with underline, highlight, superscript, subscript or alignment in legacy Tiptap documents are saved as single-line HTML; this task makes those blocks readable and editable and writes them back in the legacy format. Without it, such blocks could only be read-only opaque blocks.
+- **Prerequisites** Task 2's data type methods; task 1's `table::write_table_html` stub.
+- **Files**
+  - Modify `library/rich-text/src/html.rs`: implement task 1's seven functions, adding `#[cfg(test)] mod tests` at the end.
+  - Create `library/rich-text/tests/fixtures/legacy-tiptap-marks.md`: constructed from `serializeBlocks` output (there is no real sample of this kind in `master`), with full content in the code sketch.
+- **Interfaces** Implement task 1's signatures:
+  - `parse_fragment_nodes(raw)`: parse with `html5ever::parse_fragment(RcDom::default(), ParseOpts::default(), QualName::new(None, ns!(html), local_name!("body")), Vec::new()).one(raw)` and return the child nodes under the fragment root `html` element (dropping text nodes that contain only whitespace).
+  - `parse_legacy_block(raw)`: when the fragment contains exactly one element, that element is one of `p`, `h1`–`h6`, `ul`, `ol`, `blockquote`, `pre` or `hr`, and the whole subtree contains only whitelisted tags and attributes, return the corresponding `BlockContent`; otherwise `None`. Whitelist: inline `strong`/`b`→`Bold`, `em`/`i`→`Italic`, `s`/`del`/`strike`→`Strike`, `code`→`Code`, `u`→`Underline`, `mark`→`Highlight`, `sup`→`Superscript`, `sub`→`Subscript`, `a` (`href`, `title`, `target`, `rel`)→`Link`, `img` (`src`, `alt`, `title`, `width`, `height`)→`Atom`, `br`→`\n`; block-level `p` and `h1`–`h6` accept only `style`, and only `text-align: left|center|right|justify` within it; `ul` accepts `data-type="taskList"`; `ol` accepts `start`; `li` accepts `data-type="taskItem"` and `data-checked`, and the `label`, `input[type=checkbox]` and `span` in a task item are used only to read the checked state and then dropped, with content taken from the following `div`; `pre` must contain exactly one `code`, and `code` accepts only `class="language-<name>"`; `&#10;` in text is restored to `\n` by the parser.
+  - `leaf_from_element(element)`: convert an element's child nodes into a leaf (reused for table cell paragraphs), returning `None` on content outside the whitelist.
+  - `write_html_block(content)`: write single-line HTML with the same element and attribute names as Tiptap: `<p>` (`<p style="text-align: center">` when aligned), `<h2>`, `<strong>`, `<em>`, `<s>`, `<code>`, `<u>`, `<mark>`, `<sup>`, `<sub>`, `<a target="_blank" rel="noopener noreferrer nofollow" href="...">`, `<img src="..." alt="..." title="...">`, `<br>`, `<ul>`, `<ol start="3">` (omitted when `start` is 1), `<li><p>...</p></li>`, task lists `<ul data-type="taskList"><li data-checked="true" data-type="taskItem"><label><input type="checkbox" checked="checked"><span></span></label><div><p>...</p></div></li></ul>`, `<blockquote>`, `<pre><code class="language-x">...</code></pre>`, `<hr>`. `Table` delegates to `table::write_table_html`. Finally, replace all `\n` in the output with `&#10;`.
+  - `write_leaf_html(leaf)`: write only the leaf's inline HTML (without the enclosing `<p>`).
+  - `escape_text`: `&`→`&amp;`, `<`→`&lt;`, `>`→`&gt;`; `escape_attribute` additionally turns `"` into `&quot;`.
+- **Steps**
+  1. Read `parseMarkdownContent` in `master:packages/ext/md/src/markdownExtensions.ts` (the normalization of `pre`, `taskItem` and `taskList`) and `serializeBlocks` (`replaceAll("\n", "&#10;")`), and `markdownDom` in `master:packages/ext/md/src/markdownContent.ts` (keeping only the `text-align` style and restoring multi-byte percent sequences). Keep: readable structures, the checked state, alignment, single-line write-out and `&#10;`. Discard: DOMPurify and the runtime rewriting of `rel`/`target` (kept only as written attributes).
+  2. Implement parsing and whitelist checks in `html.rs`.
+  3. Implement write-out and escaping in `html.rs`.
+  4. Write the fixture.
+- **Code sketch** Full content of `legacy-tiptap-marks.md` (ending with a newline):
 
   ```markdown
   # 旧版富文本样本
@@ -808,122 +808,122 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
 
   普通 Markdown 段落。
   ```
-- **注意事项与陷阱**
-  - `html5ever 0.27` 的 `parse_fragment` 是四参数版本（以 `~/.cargo/registry/src/*/html5ever-0.27.0/src/driver.rs` 为准）；`.one()` 需要导入 `html5ever::tendril::TendrilSink`。
-  - 片段解析会补全缺失的结束标签，因此白名单检查要在解析后的树上做，而不是对原文做正则匹配。
-  - 白名单外的任何标签或属性（如 `class`、`style` 中的其他声明、`script`）都让整块保持原样，绝不丢弃未知内容。
-  - 写出的 HTML 只用于改动过的块；属性顺序与 Tiptap 的 `min-width` 样式等细节不要求逐字节一致，但 `master` 的 `parseMarkdownContent` 必须能读回（元素与属性名相同即可）。
-- **日志与 i18n**　无日志：纯函数，结构降级由任务 2 的 `opaque_blocks` 计数体现。无 i18n。
-- **测试**（`html.rs` 的 `mod tests`）
-  - `legacy_paragraph_html_is_editable`：夹具第 3 块解析为段落，标记依次为 `Underline`、`Highlight`、`Superscript`、`Subscript`。
-  - `centered_paragraph_keeps_alignment`：第 2 块 `align == Some(Center)`。
-  - `legacy_task_list_html_is_editable`：第 4 块为两项任务列表，勾选状态为 `true`、`false`。
-  - `unknown_tags_or_attributes_stay_opaque`：`<div class="note">`、`<p style="color: red">`、`<p><script>x</script></p>` 都返回 `None`。
-  - `html_block_writes_single_line_with_escaped_newlines`：含硬换行与代码块的内容写出后不含 `\n`，含 `&#10;`。
-  - `written_html_reparses_to_same_content`：第 2–4 块写出后再经 `parse_legacy_block` 读回，内容相等。
-  - `text_and_attributes_are_escaped`：文本 `a<b&c` 与链接 `x"y` 的转义结果精确相等。
-- **完成条件**　`cargo test -p rich-text --lib html::tests` 报告 7 passed；`cargo build -p rich-text` 成功。
+- **Cautions and pitfalls**
+  - `html5ever 0.27`'s `parse_fragment` has four parameters (see `~/.cargo/registry/src/*/html5ever-0.27.0/src/driver.rs`); `.one()` requires importing `html5ever::tendril::TendrilSink`.
+  - Fragment parsing fills in missing end tags, so whitelist checks must run on the parsed tree rather than by regex matching the original text.
+  - Any tag or attribute outside the whitelist (such as `class`, other declarations in `style`, or `script`) keeps the whole block opaque, and unknown content is never dropped.
+  - Written HTML serves only modified blocks; attribute order and details such as Tiptap's `min-width` style need not be byte-identical, but `master`'s `parseMarkdownContent` must be able to read it back (the same element and attribute names suffice).
+- **Logging and i18n** No logging: pure functions, with structural degradation reflected in task 2's `opaque_blocks` count. No i18n.
+- **Tests** (`mod tests` in `html.rs`)
+  - `legacy_paragraph_html_is_editable`: the fixture's 3rd block parses as a paragraph with marks `Underline`, `Highlight`, `Superscript`, `Subscript` in order.
+  - `centered_paragraph_keeps_alignment`: the 2nd block has `align == Some(Center)`.
+  - `legacy_task_list_html_is_editable`: the 4th block is a two-item task list with checked states `true` and `false`.
+  - `unknown_tags_or_attributes_stay_opaque`: `<div class="note">`, `<p style="color: red">` and `<p><script>x</script></p>` all return `None`.
+  - `html_block_writes_single_line_with_escaped_newlines`: content with a hard break and a code block is written without `\n` and contains `&#10;`.
+  - `written_html_reparses_to_same_content`: blocks 2–4, once written, are read back with `parse_legacy_block` to the same content.
+  - `text_and_attributes_are_escaped`: the escaped results of the text `a<b&c` and the link `x"y` are exactly equal to the expected values.
+- **Done criteria** `cargo test -p rich-text --lib html::tests` reports 7 passed; `cargo build -p rich-text` succeeds.
 
-### 任务 5　编辑操作
+### Task 5 Editing operations
 
-- **目的**　把键盘、输入法、粘贴等意图转换为可逆事务，并提供光标移动与选区计算。它不依赖 GPUI，让编辑语义可以完全用单元测试锁定。
-- **前置**　任务 2 的数据类型方法与 `parse_document`（测试用）。
-- **文件**　修改 `library/rich-text/src/editing.rs`：实现任务 1 的签名，末尾加 `#[cfg(test)] mod tests`。
-- **接口**　实现任务 1 的签名：
-  - `plan(document, selection, stored_marks, operation)`：校验选区（失效返回 `InvalidEdit`），克隆受影响的顶层块并修改，返回事务；`at` 为首个受影响块的下标，`removed` 为原块，`inserted` 为新块（修改的块用 `with_content` 保留身份，新建的块用 `Block::new`，间隔为两个换行），`selection_after` 为操作后的光标。不修改 `document`。
-  - `apply(document, transaction, forward)`：`forward` 时检查 `document.blocks[at..]` 的 ID 与 `removed` 一致后替换为 `inserted`；反向时检查与 `inserted` 一致后替换回 `removed`。ID 不一致返回 `InvalidEdit`。
-  - `move_position(document, position, direction, granularity)`：`Grapheme` 按 `unicode_segmentation` 的字素簇移动，`Word` 按 `split_word_bound_indices` 跳过空白后移动一个词，`Leaf` 移到当前叶子首或尾，`Document` 移到文档首或尾；到达叶子边界时进入相邻叶子（跳过没有叶子的块）。
-  - `word_selection(document, position)`：选中光标所在的词（双击）。
-  - `selection_ranges(document, selection)`：按叶子列出被选中的字节范围，供视图画选区。
-  - `selected_text(document, selection)`：选中的纯文本；同一块内的叶子之间用 `\n`，块之间用 `\n\n`，图片的 `U+FFFC` 去掉。
-- **步骤**
-  1. 阅读 `master:packages/ext/md/src/index.vue` 的 `formatTools`、`listTools`、`blockTools`、`scriptTools`、`alignmentTools`、`setTextStyle`，以及 `master:packages/nodes/textNode/src/markdownEditor.vue` 的 `run`。保留：标题 1–6 与正文切换、三种列表、引用、代码块、六种行内标记、上下标互斥、四种对齐。丢弃：Tiptap 命令链。
-  2. 在 `editing.rs` 实现各操作，语义如下（“选区”指非折叠选区，先按“删除选区”处理再执行后续动作，整体仍是一个事务）：
+- **Purpose** Turn keyboard, input method and paste intent into reversible transactions, and provide caret movement and selection computation. It does not depend on GPUI, so the editing semantics can be fully pinned down by unit tests.
+- **Prerequisites** Task 2's data type methods and `parse_document` (for tests).
+- **Files** Modify `library/rich-text/src/editing.rs`: implement task 1's signatures, adding `#[cfg(test)] mod tests` at the end.
+- **Interfaces** Implement task 1's signatures:
+  - `plan(document, selection, stored_marks, operation)`: validate the selection (an invalid one returns `InvalidEdit`), clone the affected top-level blocks and modify them, and return the transaction; `at` is the index of the first affected block, `removed` the original blocks and `inserted` the new blocks (modified blocks keep their identity via `with_content`, newly created blocks use `Block::new` with a gap of two newlines), and `selection_after` is the caret after the operation. Does not modify `document`.
+  - `apply(document, transaction, forward)`: when `forward`, check that the IDs of `document.blocks[at..]` match `removed`, then replace with `inserted`; in reverse, check that they match `inserted` and replace back with `removed`. Mismatched IDs return `InvalidEdit`.
+  - `move_position(document, position, direction, granularity)`: `Grapheme` moves by grapheme cluster using `unicode_segmentation`, `Word` moves one word using `split_word_bound_indices` after skipping whitespace, `Leaf` moves to the start or end of the current leaf, and `Document` moves to the start or end of the document; reaching a leaf boundary enters the adjacent leaf (skipping blocks with no leaves).
+  - `word_selection(document, position)`: select the word at the caret (double click).
+  - `selection_ranges(document, selection)`: list the selected byte ranges by leaf, for the view to draw the selection.
+  - `selected_text(document, selection)`: the selected plain text; leaves within one block are joined with `\n` and blocks with `\n\n`, and the image `U+FFFC` is removed.
+- **Steps**
+  1. Read `formatTools`, `listTools`, `blockTools`, `scriptTools`, `alignmentTools` and `setTextStyle` in `master:packages/ext/md/src/index.vue`, and `run` in `master:packages/nodes/textNode/src/markdownEditor.vue`. Keep: headings 1–6 and body switching, three list kinds, quotes, code blocks, six inline marks, mutual exclusion of superscript and subscript, and four alignments. Discard: Tiptap command chains.
+  2. Implement each operation in `editing.rs` with the following semantics ("selection" means a non-collapsed selection, which is first handled as "delete the selection" before the following action, still as one transaction):
 
-     | 操作 | 语义 |
+     | Operation | Semantics |
      |---|---|
-     | `InsertText(t)` | 剔除 `U+FFFC`；在代码块内原样插入；在其他叶子中每个 `\n` 等价于一次 `SplitBlock`。插入文本的标记：`stored_marks` 为 `Some` 时用它，否则用 `marks_at(光标)` |
-     | 删除选区 | 同一叶子内删除范围；跨叶子时保留起点叶子前段与终点叶子后段并合并为起点叶子，删除其间全部叶子与块；起点与终点在同一表格的不同单元格时，按矩形单元格选区清空涉及的单元格文本，不合并 |
-     | `Delete(方向, 粒度)` | 折叠选区时按 `move_position` 得到范围后删除；位于叶子开头的向后删除：叶子号大于 0 且当前块不是表格时，把当前叶子并入同一块的前一个叶子末尾（列表项第二段、引用子段据此合并）；列表项首段开头先把该项提升为段落；前一块是原样块或分隔线时删除该块；前一块有叶子且不是表格时把当前叶子并入前一个叶子末尾；前一块是表格时只把光标移到最后一个单元格末尾（不产生事务，返回 `InvalidEdit`，会话据此改为移动光标）。表格内的向后删除只移动光标：叶子开头移到前一个叶子末尾，首叶时移到前一块最后一个叶子末尾。位于叶子末尾的向前删除同理：同一块内并入下一个叶子；表格内只移动光标到下一个叶子开头，末叶时移到下一块第一个叶子开头 |
-     | `SplitBlock` | 段落与标题在光标处拆成两块（标题后半段成为段落）；列表项拆成两项，空项再按一次变回列表后的段落；代码块内插入 `\n`；表格单元格内在单元格中新增段落 |
-     | `InsertHardBreak` | 插入 `\n`（代码块外即硬换行） |
-     | `ToggleMark(m)` | 选区内全部已有 `m` 时移除，否则添加；`Link` 返回 `InvalidEdit`（链接编辑待宿主接口）；折叠选区返回 `InvalidEdit`（由会话改为切换 `stored_marks`） |
-     | `SetBlockType` | 把光标所在顶层段落、标题或代码块改为目标类型，保留文本；代码块转出时丢弃标记 |
-     | `ToggleQuote`、`ToggleList(t)` | 选区覆盖的连续顶层块包进或移出引用、列表；`Task` 列表的项 `checked = Some(false)` |
-     | `SetAlign(a)` | 设置选区涉及叶子的 `align`；`Some(Left)` 视同 `None` |
-     | `ToggleTask { block, leaf }` | 把包含该叶子的列表项 `checked` 取反；该项不是任务项返回 `InvalidEdit` |
-     | `InsertFragment(blocks)` | 只有一个段落时按行内插入（保留其标记与图片）；否则在光标处拆分当前块，把片段作为新块插入其间；光标在代码块内时只插入片段的纯文本 |
-     | `ReplaceRange { .. }` | 把指定叶子的字节范围替换为文本，标记取范围起点的 `marks_at` |
-  3. 在 `editing.rs` 实现移动、选区范围与选中文本。
-- **注意事项与陷阱**
-  - 所有偏移是 UTF-8 字节偏移，必须落在字符边界；字素簇移动不能把 emoji 修饰符或组合符拆开。
-  - 合并、拆分后叶子号会变化；`selection_after` 必须按新块内容重新计算叶子号。
-  - 计划函数不得修改文档；所有失败都在克隆上发生，返回错误时文档与选区不变。
-  - 新建块的间隔用两个换行（`LineEnding::CrLf` 时为 `\r\n\r\n`）。
-- **日志与 i18n**　无日志：纯函数，事务提交的日志在任务 6。无 i18n。
-- **测试**（`editing.rs` 的 `mod tests`，用 `parse_document` 构造内联文档）
-  - `typing_inherits_marks_except_link_and_code_end`、`stored_marks_apply_to_inserted_text`
-  - `backspace_deletes_whole_grapheme_cluster`（家庭 emoji 与组合音标）
-  - `enter_splits_paragraph_heading_and_list_item`、`enter_in_empty_list_item_lifts_to_paragraph`、`enter_in_code_block_inserts_newline`
-  - `backspace_at_block_start_merges_with_previous_text_block`、`backspace_after_opaque_block_removes_it`
+     | `InsertText(t)` | Drop `U+FFFC`; insert as-is inside a code block; in other leaves each `\n` is equivalent to one `SplitBlock`. Marks of inserted text: use `stored_marks` when it is `Some`, otherwise use `marks_at(caret)` |
+     | Delete selection | Within one leaf, delete the range; across leaves, keep the prefix of the start leaf and the suffix of the end leaf and merge them into the start leaf, deleting all leaves and blocks in between; when start and end are in different cells of the same table, clear the text of the cells covered by the rectangular cell selection per that rectangle without merging |
+     | `Delete(direction, granularity)` | With a collapsed selection, delete the range obtained from `move_position`; backward deletion at the start of a leaf: when the leaf number is greater than 0 and the current block is not a table, merge the current leaf into the end of the previous leaf in the same block (this merges the second paragraph of a list item and quoted sub-paragraphs); at the start of a list item's first paragraph, first lift the item to a paragraph; when the previous block is an opaque block or a thematic break, delete that block; when the previous block has leaves and is not a table, merge the current leaf into the end of the previous leaf; when the previous block is a table, only move the caret to the end of the last cell (no transaction; return `InvalidEdit` so the session moves the caret instead). Backward deletion inside a table only moves the caret: at the start of a leaf, move to the end of the previous leaf, and from the first leaf, to the end of the last leaf of the previous block. Forward deletion at the end of a leaf works the same way: merge into the next leaf within the same block; inside a table only move the caret to the start of the next leaf, and from the last leaf to the start of the first leaf of the next block |
+     | `SplitBlock` | A paragraph or heading splits into two blocks at the caret (the heading's second half becomes a paragraph); a list item splits into two items, and an empty item pressed again becomes the paragraph after the list; a code block inserts `\n`; inside a table cell a new paragraph is added to the cell |
+     | `InsertHardBreak` | Insert `\n` (a hard break outside code blocks) |
+     | `ToggleMark(m)` | Remove if every character in the selection already has `m`, otherwise add; `Link` returns `InvalidEdit` (link editing awaits the host interface); a collapsed selection returns `InvalidEdit` (the session switches `stored_marks` instead) |
+     | `SetBlockType` | Change the top-level paragraph, heading or code block at the caret to the target type, keeping the text; marks are dropped when converting out of a code block |
+     | `ToggleQuote`, `ToggleList(t)` | Wrap or unwrap the contiguous top-level blocks covered by the selection in a quote or list; items of a `Task` list get `checked = Some(false)` |
+     | `SetAlign(a)` | Set `align` on the leaves covered by the selection; `Some(Left)` counts as `None` |
+     | `ToggleTask { block, leaf }` | Flip `checked` of the list item containing that leaf; return `InvalidEdit` when the item is not a task item |
+     | `InsertFragment(blocks)` | With only one paragraph, insert inline (keeping its marks and images); otherwise split the current block at the caret and insert the fragment as new blocks in between; when the caret is inside a code block, insert only the plain text of the fragment |
+     | `ReplaceRange { .. }` | Replace the byte range of the given leaf with text, with marks from `marks_at` at the start of the range |
+  3. Implement movement, selection ranges and selected text in `editing.rs`.
+- **Cautions and pitfalls**
+  - All offsets are UTF-8 byte offsets and must fall on character boundaries; grapheme cluster movement must not split emoji modifiers or combining marks.
+  - Leaf numbers change after merges and splits; `selection_after` must recompute leaf numbers from the new block content.
+  - The plan function must not modify the document; all failures happen on the clone, and the document and selection are unchanged when an error is returned.
+  - New blocks use a gap of two newlines (`\r\n\r\n` for `LineEnding::CrLf`).
+- **Logging and i18n** No logging: pure functions, and transaction commit logging is in task 6. No i18n.
+- **Tests** (`mod tests` in `editing.rs`, constructing inline documents with `parse_document`)
+  - `typing_inherits_marks_except_link_and_code_end`, `stored_marks_apply_to_inserted_text`
+  - `backspace_deletes_whole_grapheme_cluster` (family emoji and combining phonetic marks)
+  - `enter_splits_paragraph_heading_and_list_item`, `enter_in_empty_list_item_lifts_to_paragraph`, `enter_in_code_block_inserts_newline`
+  - `backspace_at_block_start_merges_with_previous_text_block`, `backspace_after_opaque_block_removes_it`
   - `cross_block_selection_delete_merges_endpoints`
-  - `toggle_mark_on_selection`、`superscript_and_subscript_are_exclusive`
-  - `set_heading_and_toggle_lists_and_quote`、`toggle_task_flips_checked`
+  - `toggle_mark_on_selection`, `superscript_and_subscript_are_exclusive`
+  - `set_heading_and_toggle_lists_and_quote`, `toggle_task_flips_checked`
   - `insert_fragment_inline_and_multi_block`
-  - `transaction_apply_and_reverse_restore_blocks`、`apply_rejects_mismatched_block_ids`
+  - `transaction_apply_and_reverse_restore_blocks`, `apply_rejects_mismatched_block_ids`
   - `edited_block_keeps_id_gap_source_and_baseline`
-  - `word_and_grapheme_movement_cross_leaves`、`selected_text_joins_leaves_and_blocks`
-- **完成条件**　`cargo test -p rich-text --lib editing::tests` 报告 26 passed；`cargo build -p rich-text` 成功。
+  - `word_and_grapheme_movement_cross_leaves`, `selected_text_joins_leaves_and_blocks`
+- **Done criteria** `cargo test -p rich-text --lib editing::tests` reports 26 passed; `cargo build -p rich-text` succeeds.
 
-### 任务 6　编辑会话：撤销重做与 `edited_source`
+### Task 6 Editing session: undo, redo and `edited_source`
 
-- **目的**　把事务组织成撤销栈、维护序列化结果和“是否已编辑”，并实现组合态只改显示、提交才成为一步撤销。规格的 `Changed` 与 `edited_source` 语义在这里落实。
-- **前置**　任务 3 的 `serialize`；任务 5 的 `plan`、`apply`；任务 1 的 `EditSession` 声明。
-- **文件**　修改 `library/rich-text/src/session.rs`：实现任务 1 的签名，末尾加 `#[cfg(test)] mod tests`。
-- **接口**　实现任务 1 的签名：
-  - `new(document)`：调用 `ensure_editable_leaf`，选区为 `first_position()` 处的光标，`history = UndoHistory::new().max_undos(100)`，`serialized = serialize(&document)?`，`edited = serialized != document.original`。
-  - `edit(operation)`：只读返回 `ReadOnly`；组合进行中先 `commit_composition(None)`；`ToggleMark` 且选区折叠时切换 `stored_marks` 并返回 `Selection`；其他操作 `plan` 后进入 `commit`（见步骤 2）。`Delete` 计划返回 `InvalidEdit` 而光标在叶子开头、前一块为表格时，改为把光标移到表格最后一个单元格末尾并返回 `Selection`。
-  - `apply_planned(transaction)`：只读返回 `ReadOnly`；先丢弃进行中的组合（不提交预编辑文本）；否则进入 `commit`，不参与输入合并。
-  - `undo` / `redo`：先丢弃进行中的组合；取出 `UndoHistory::undo` 或 `redo` 返回的事务组，依次反向或正向 `apply`；选区设为最早事务的 `selection_before`（撤销）或最后事务的 `selection_after`（重做）；重算序列化；返回 `Content`。无可撤销项返回 `Unchanged`（丢弃过组合时返回该组合所在块的 `Display`）。只读返回 `ReadOnly`。
-  - `set_selection`：选区不同则清空 `stored_marks` 与 `typing_end`，返回 `Selection`；组合进行中先提交组合。
-  - `set_read_only(true)`：取消组合；返回 `Selection`（视图据此重绘）。
-  - `compose(text, selected)`：只读返回 `ReadOnly`；`text` 为空等同 `cancel_composition`。没有组合时：选区跨叶子时只把选区折叠到起点（不删除文本），`replaced` 为空范围；同一叶子内的选区把 `replaced` 设为选中的范围。已有组合时只替换 `text` 与 `selected`。不修改文档，返回 `Display(block)`。
-  - `commit_composition(text)`：没有组合返回 `Unchanged`；用 `text`（`None` 时用当前组合文本）规划一次 `ReplaceRange { range: replaced }`，作为独立的撤销步骤提交（结果为空操作时按 `commit` 规则不写历史）；文本与 `replaced` 都为空时只清除组合并返回 `Display`。
-  - `cancel_composition()`：清除组合，返回 `Display(block)`；没有组合时返回 `Unchanged`。
-  - `display_leaf(block, leaf)`：组合所在叶子返回把 `replaced` 替换为组合文本、并在该范围加 `Underline` 标记的副本；其他返回借用。
-  - `edited_source()`：`edited` 为真时返回 `Some(&serialized)`，否则 `None`。
-- **步骤**
-  1. 阅读 `master:packages/ext/md/src/index.vue` 的 `onUpdate`（写回时沿用原文换行）、`master:apps/web/src/pages/workspace/panels/document/documentSession.ts` 的 `updateText`（文本与当前相同时不标脏）。保留：只有实际变化才算已编辑；撤回到原文时不算已编辑。丢弃：保存、修订号与 Vue 状态（属于 `app`）。
-  2. 在 `session.rs` 实现私有 `commit(transaction, coalesce: bool) -> Result<SessionChange, EditError>`：事务的 `removed` 与 `inserted` 在 `content` 和 `gap_before` 上完全一致时视为空操作——不应用、不写历史、不重算序列化、不改 `edited`，只在选区实际变化时更新选区并返回 `Selection`，否则返回 `Unchanged`；否则 `apply` 前向事务；`serialize` 失败时反向 `apply` 并返回该错误（文档与选区不变）；成功后 `coalesce` 为真时用 `start_grouping`/`push`/`end_grouping` 并入上一组，否则直接 `push`；更新选区、`serialized`、`edited`；返回 `Content(vec![Splice { at, removed, inserted }])`。
-  3. 在 `session.rs` 实现输入合并：`InsertText` 的文本是单个字素簇、且光标等于 `typing_end`、且选区折叠时 `coalesce = true`；提交后 `typing_end` 设为新光标；其他操作、撤销、重做、组合提交、`set_selection` 到别处都清空 `typing_end`。
-  4. 在 `session.rs` 实现组合与只读。
-- **注意事项与陷阱**
-  - `UndoHistory` 来自 `gpui_kit::base::UndoHistory`，是纯数据结构，不需要 `App`；不要设置 `group_interval`，合并完全由步骤 3 的确定性规则决定。
-  - 撤销后块的 `content` 回到 baseline，`is_pristine` 自动为真，因此“撤回至原内容”时 `edited` 为假；不需要额外记录“是否原始”。
-  - 组合期间 `edited_source` 只反映已提交的内容；组合不进入撤销栈。
-  - `undo` 返回的事务组是“最新在前”，逐个反向应用；`redo` 是“最早在前”。
-- **日志与 i18n**
-  - 每次提交：`tracing::trace!(operation, blocks_removed, blocks_inserted, "rich text edit applied")`，`operation` 为固定小写类别（`insert_text`、`delete`、`split_block`、`toggle_mark`、`replace_range`、`fragment`、`planned` 等）。撤销重做：`tracing::trace!(transactions, "rich text undo")`、`"rich text redo"`。组合：`tracing::trace!(phase, utf8_len, "rich text composition")`，`phase` 为 `start`、`update`、`cancel`、`commit`。
-  - 提交后序列化失败并回滚：`tracing::warn!(error = %error, "rich text edit rolled back")`，在此处记录一次。
-  - 无 i18n：错误变体沿用任务 1。
-- **测试**（`session.rs` 的 `mod tests`）
-  - `undo_back_to_original_clears_edited_source`、`retyping_original_text_clears_edited_source`
-  - `consecutive_typing_coalesces_into_one_undo_step`、`caret_move_breaks_typing_group`、`redo_is_cleared_by_new_edit`、`history_keeps_one_hundred_steps`
-  - `composition_updates_display_only`（`edited_source` 为 `None`，`display_leaf` 含组合文本）
-  - `composition_commit_is_one_undo_step`、`composition_cancel_leaves_document_untouched`、`composition_over_selection_restores_on_cancel`
+- **Purpose** Organize transactions into an undo stack, maintain the serialization result and the "is edited" flag, and make composition change only the display while committing becomes one undo step. The spec's `Changed` and `edited_source` semantics land here.
+- **Prerequisites** Task 3's `serialize`; task 5's `plan` and `apply`; task 1's `EditSession` declaration.
+- **Files** Modify `library/rich-text/src/session.rs`: implement task 1's signatures, adding `#[cfg(test)] mod tests` at the end.
+- **Interfaces** Implement task 1's signatures:
+  - `new(document)`: call `ensure_editable_leaf`, set the selection to a caret at `first_position()`, set `history = UndoHistory::new().max_undos(100)` and `serialized = serialize(&document)?`, and set `edited = serialized != document.original`.
+  - `edit(operation)`: read-only returns `ReadOnly`; if a composition is in progress, first `commit_composition(None)`; for `ToggleMark` with a collapsed selection, toggle `stored_marks` and return `Selection`; for other operations, `plan` and then go to `commit` (see step 2). When `Delete` planning returns `InvalidEdit` while the caret is at the start of a leaf and the previous block is a table, instead move the caret to the end of the last cell of the table and return `Selection`.
+  - `apply_planned(transaction)`: read-only returns `ReadOnly`; first discard the in-progress composition (without committing the pre-edit text); otherwise go to `commit` without input coalescing.
+  - `undo` / `redo`: first discard the in-progress composition; take the transaction group returned by `UndoHistory::undo` or `redo` and `apply` it in reverse or forward order; set the selection to the earliest transaction's `selection_before` (undo) or the last transaction's `selection_after` (redo); recompute the serialization; return `Content`. With nothing to undo, return `Unchanged` (when a composition was discarded, return the `Display` of the block containing that composition). Read-only returns `ReadOnly`.
+  - `set_selection`: when the selection differs, clear `stored_marks` and `typing_end` and return `Selection`; if a composition is in progress, commit it first.
+  - `set_read_only(true)`: cancel the composition; return `Selection` (so the view redraws).
+  - `compose(text, selected)`: read-only returns `ReadOnly`; an empty `text` is equivalent to `cancel_composition`. With no composition: when the selection spans leaves, only collapse the selection to its start (without deleting text) and set `replaced` to an empty range; a selection within one leaf sets `replaced` to the selected range. With an existing composition, replace only `text` and `selected`. Does not modify the document; returns `Display(block)`.
+  - `commit_composition(text)`: with no composition returns `Unchanged`; plan one `ReplaceRange { range: replaced }` using `text` (or the current composition text when `None`) and commit it as an independent undo step (when the result is a no-op, do not write history per the `commit` rules); when both the text and `replaced` are empty, only clear the composition and return `Display`.
+  - `cancel_composition()`: clear the composition and return `Display(block)`; with no composition returns `Unchanged`.
+  - `display_leaf(block, leaf)`: for the leaf containing the composition, return a copy with `replaced` replaced by the composition text and an `Underline` mark added over that range; otherwise return a borrow.
+  - `edited_source()`: return `Some(&serialized)` when `edited` is true, otherwise `None`.
+- **Steps**
+  1. Read `onUpdate` in `master:packages/ext/md/src/index.vue` (keeping the original line endings when writing back) and `updateText` in `master:apps/web/src/pages/workspace/panels/document/documentSession.ts` (not marking dirty when the text equals the current text). Keep: only an actual change counts as edited; undoing back to the original text does not count as edited. Discard: saving, revision numbers and Vue state (they belong to `app`).
+  2. Implement the private `commit(transaction, coalesce: bool) -> Result<SessionChange, EditError>` in `session.rs`: when the transaction's `removed` and `inserted` are entirely identical in `content` and `gap_before`, treat it as a no-op — do not apply, do not write history, do not recompute serialization and do not change `edited`, and only update the selection when it actually changed and return `Selection`, otherwise return `Unchanged`; otherwise `apply` the forward transaction; when `serialize` fails, `apply` in reverse and return that error (the document and selection are unchanged); after success, when `coalesce` is true, merge into the previous group using `start_grouping`/`push`/`end_grouping`, otherwise `push` directly; update the selection, `serialized` and `edited`; return `Content(vec![Splice { at, removed, inserted }])`.
+  3. Implement input coalescing in `session.rs`: when `InsertText`'s text is a single grapheme cluster, the caret equals `typing_end` and the selection is collapsed, set `coalesce = true`; after committing, set `typing_end` to the new caret; other operations, undo, redo, composition commit and `set_selection` elsewhere all clear `typing_end`.
+  4. Implement composition and read-only in `session.rs`.
+- **Cautions and pitfalls**
+  - `UndoHistory` comes from `gpui_kit::base::UndoHistory` and is a pure data structure that needs no `App`; do not set `group_interval`, as coalescing is fully determined by the deterministic rules in step 3.
+  - After an undo, a block's `content` returns to the baseline and `is_pristine` becomes true automatically, so "undo back to the original content" makes `edited` false; no extra "was it original" flag is needed.
+  - During composition, `edited_source` reflects only committed content; compositions never enter the undo stack.
+  - The transaction group returned by `undo` is "newest first", applied in reverse one by one; `redo` is "oldest first".
+- **Logging and i18n**
+  - Each commit: `tracing::trace!(operation, blocks_removed, blocks_inserted, "rich text edit applied")`, where `operation` is a fixed lowercase category (`insert_text`, `delete`, `split_block`, `toggle_mark`, `replace_range`, `fragment`, `planned`, etc.). Undo and redo: `tracing::trace!(transactions, "rich text undo")` and `"rich text redo"`. Composition: `tracing::trace!(phase, utf8_len, "rich text composition")`, where `phase` is `start`, `update`, `cancel` or `commit`.
+  - A serialization failure after commit with rollback: `tracing::warn!(error = %error, "rich text edit rolled back")`, logged once here.
+  - No i18n: error variants reuse task 1's keys.
+- **Tests** (`mod tests` in `session.rs`)
+  - `undo_back_to_original_clears_edited_source`, `retyping_original_text_clears_edited_source`
+  - `consecutive_typing_coalesces_into_one_undo_step`, `caret_move_breaks_typing_group`, `redo_is_cleared_by_new_edit`, `history_keeps_one_hundred_steps`
+  - `composition_updates_display_only` (`edited_source` is `None` and `display_leaf` contains the composition text)
+  - `composition_commit_is_one_undo_step`, `composition_cancel_leaves_document_untouched`, `composition_over_selection_restores_on_cancel`
   - `read_only_rejects_edits_but_allows_selection`
-  - `failed_serialization_rolls_back`：用 `apply_planned` 提交一个插入 `TableGrid` 的事务，该表格两个单元格的跨度占用同一格位（布局无效）；`write_table_html` 在任务 11 前是返回错误的桩，任务 11 后因 `table_map` 校验失败同样返回错误。断言返回 `UnsupportedStructure`，且文档块、选区、`edited_source` 与提交前相同。
+  - `failed_serialization_rolls_back`: use `apply_planned` to commit a transaction inserting a `TableGrid` whose two cells' spans occupy the same slot (an invalid layout); `write_table_html` is a stub returning an error before task 11, and after task 11 it likewise returns an error because `table_map` validation fails. Assert that `UnsupportedStructure` is returned and that the document blocks, the selection and `edited_source` are the same as before the commit.
   - `backspace_into_table_moves_caret`
-- **完成条件**　`cargo test -p rich-text --lib session::tests` 报告 17 passed；`cargo build -p rich-text` 成功。
+- **Done criteria** `cargo test -p rich-text --lib session::tests` reports 17 passed; `cargo build -p rich-text` succeeds.
 
-### 任务 7　GPUI 编辑视图
+### Task 7 GPUI editing view
 
-- **目的**　把会话呈现为可聚焦、可选择、可键盘编辑的 GPUI 实体，实现规格的公共契约。渲染复用 Kit 的 `editor_host`，不自绘文字排版。
-- **前置**　任务 6 的 `EditSession`；任务 5 的移动与选区函数；theme 施工单中提供正文、选区令牌的任务（`AppTheme`、`ThemeRegistry`、`ThemePreference`）。
-- **文件**
-  - 修改 `library/rich-text/src/editor.rs`：替换任务 1 的桩为完整实现（只调用 `table_view::render_table` 与 `table` 模块的桩，不修改这两个文件）。
-  - 创建 `library/rich-text/tests/editor.rs`：集成测试。
-- **接口**　实现规格契约（签名见任务 1）。`RichTextEditor` 的私有字段与 crate 内部方法：
+- **Purpose** Present the session as a focusable, selectable, keyboard-editable GPUI entity and implement the spec's public contract. Rendering reuses the Kit's `editor_host` and does not draw text layout itself.
+- **Prerequisites** Task 6's `EditSession`; task 5's movement and selection functions; the theme task sheet tasks that provide body and selection tokens (`AppTheme`, `ThemeRegistry`, `ThemePreference`).
+- **Files**
+  - Modify `library/rich-text/src/editor.rs`: replace task 1's stub with the complete implementation (calling only `table_view::render_table` and the stubs of the `table` module, and modifying neither file).
+  - Create `library/rich-text/tests/editor.rs`: integration tests.
+- **Interfaces** Implement the spec contract (signatures in task 1). The private fields and crate-internal methods of `RichTextEditor`:
 
   ```rust
   pub struct RichTextEditor {
@@ -953,38 +953,38 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
   }
   ```
 
-  `after_change`：`Content` 时按每个 `Splice` 重建对应的 `RenderedBlock` 并 `list_state.splice(at..at + removed, inserted)`，发出 `EditorEvent::Changed`，调用 `window.notify_text_input_changed(&focus_handle)`；`Display(block)` 时只重建该块；`Selection` 时调用 `window.notify_text_selection_changed(&focus_handle)`；除 `Unchanged` 外都 `cx.notify()` 并把光标所在块滚入视野（`list_state.scroll_to_reveal_item`）。任务 8、10、11 通过它提交变化。
+  `after_change`: for `Content`, rebuild the corresponding `RenderedBlock` for each `Splice` and `list_state.splice(at..at + removed, inserted)`, emit `EditorEvent::Changed`, and call `window.notify_text_input_changed(&focus_handle)`; for `Display(block)`, rebuild only that block; for `Selection`, call `window.notify_text_selection_changed(&focus_handle)`; for anything other than `Unchanged`, call `cx.notify()` and scroll the caret's block into view (`list_state.scroll_to_reveal_item`). Tasks 8, 10 and 11 submit changes through it.
 
-  `execute` 把公共命令映射到 `EditOperation` 或会话动作：`ToggleMark`、`SetBlockType`、`ToggleQuote`、`ToggleList`、`SetAlignment`、`ToggleTask`、`Undo`、`Redo`、`InsertText`、`InsertMarkdown`、`InsertImage`、`InsertTable`、`Table`。`ToggleTask` 检查光标所在任务列表项；`InsertMarkdown` 用 `parse_fragment` 解析后按 `InsertFragment` 插入；`InsertImage` 插入 `U+FFFC` 与 `Atom`；`InsertTable` 生成 `rows × columns` 的 GFM 表格，`rows` 含表头行；`Table` 调用 `table::plan_table_operation`。`find` 用 `search::find` 重算匹配并选中下一个（`forward` 决定方向），`replace_current` 替换当前匹配，`replace_all` 用 `search::plan_replace` 提交一个事务。`has_opaque_blocks` 委托 `document.has_legacy_table()` 或任一 `BlockContent::Opaque`。`provide_image` 存入 `images` 并 `cx.notify()`。
-- **步骤**
-  1. 阅读 `master:packages/ext/md/src/index.vue` 的 `editorOptions`（`aria` 属性、`handleClick`）、`handleShortcut`、`setMode`，`master:packages/nodes/textNode/src/markdownEditor.vue` 的 `rebuild`、`locked`、`copyText`，以及 `master:packages/nodes/textNode/src/markdownPreview.vue`。保留：只读时可选择与复制、切换模式不改原文、多行文本框角色。丢弃：Vue 组件、模式工具栏与提示文案（属于 `ui`）、`master` 的 50,000 字符或 1,000 行默认原文规则（由 `ui` 决定何时调用 `open`）。
-  2. 在 `editor.rs` 实现 `open`：`parse_document(source)?`；`has_legacy_table()` 为真时返回 `UnsupportedStructure`；`EditSession::new`；`cx.new` 创建实体：`focus_handle = cx.focus_handle()`，`ListState::new(块数, ListAlignment::Top, px(800.))`，构建 `rendered`，订阅 `cx.observe_global::<AppTheme>(|this, cx| { 重建全部 rendered; cx.notify() })`。
-  3. 在 `editor.rs` 实现块到 Kit 节点的映射（`gpui_kit::base::text::editor_host`）：叶子用 `session.display_leaf` 取文本，构造 `Paragraph::default()` 并 `push(InlineNode::new(文本).marks(标记))`，图片位置先 `let mut image = ImageNode::default();`，再分别赋 `image.url`、`image.alt = Some(..)`、`image.title = Some(..)`（`ImageNode` 有私有字段，不能用结构体字面量构造），然后 `push(InlineNode::image(image))`，最后 `.with_leaf_key(leaf_key(id, 叶子号))`；`TextMark` 是带 bool 字段的结构体：从 `TextMark::default()` 出发，`Bold`、`Italic`、`Strike`、`Underline`、`Code`、`Highlight`、`Link` 依次调用 `bold()`、`italic()`、`strikethrough()`、`underline()`、`code()`、`highlight(colors.accent.subtle)`、`link(..)`；`Superscript`、`Subscript` 不加视觉标记（见待定问题）。标题用 `BlockNode::Heading`，代码块用 `CodeBlock::from_code(..).with_leaf_key(..)`，引用和列表用对应 `BlockNode` 变体，`needs_html` 为假的表格用 `Table::new(rows, aligns)`，为真的表格生成 `RenderedBlock::Table`，原样块用 `editor_host::parse_markdown(raw, Arc::default())` 的结果包进 `BlockNode::Root`（不带叶子键，因而只读）；它返回 `Result<Vec<BlockNode>, SharedString>`，`Err` 时把 `raw` 当作一段纯文本 `Paragraph` 显示，并记 `tracing::debug!(reason = "opaque_render_failed", ...)`，不 `unwrap`。`FlowPosition::at` 在重建时计算并存入 `RenderedBlock::Kit`。
-  4. 在 `editor.rs` 构建每帧的 `RenderContext`：从 `cx.try_global::<AppTheme>()` 取主题；没有时用 `ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None)`。`TextViewStyle::from_theme(&gpui_kit::base::Theme::global(cx))` 之后依次 `with_foreground(colors.text.primary)`、`with_muted_foreground(colors.text.muted)`、`with_link(colors.accent.text)`、`with_selection(colors.state.selected)`、`with_code_background(colors.surface.sunken)`、`with_border(colors.border.default)`、`with_dark(match theme.mode { ResolvedMode::Light => false, ResolvedMode::Dark => true })`；`RenderContext::new(style).with_body_font_size(theme.style.font.size_md)`；必须同时设置 `with_image_source`（每个地址都返回 `ImageSource::Custom(Arc::new(|_, _| None))`，即占位、不加载）和 `on_link_click`（本任务为空处理，任务 10 补全），否则 Kit 会自行加载远程图片或调用 `App::open_url`。
-  5. 在 `editor.rs` 实现 `Render`：外层 `div().id("rich-text-editor").key_context("RichTextEditor").track_focus(&self.focus_handle).role(Role::MultilineTextInput).aria_label("Rich text editor").size_full()`，挂 `on_key_down`、`on_mouse_down`、`on_mouse_move`、`on_mouse_up`，链末调用 `.test_support()` 以注册测试观察；子元素为 `EditorElement`（见代码草图），其内容为 `list(list_state, 渲染闭包).size_full()`（列表必须铺满编辑器，否则首帧高度为零、文字不绘制）。渲染闭包捕获 `Rc<Vec<RenderedBlock>>`、`RenderContext` 与 `AppTheme` 的克隆：`Kit` 调用 `node.render_with_id(("rich-text-block", id.0), flow, &render_context, window, cx)`，`Table` 调用 `table_view::render_table`。
-  6. 在 `editor.rs` 实现 `EditorElement`：`prepaint` 中用 `editing::selection_ranges` 与 `table::cell_selection` 计算装饰（颜色 `colors.state.selected`），在 `collect_leaf_geometry(装饰, || 内容.prepaint(window, cx))` 中预绘内容并把几何写回实体；`paint` 中先画内容，再在聚焦、非只读且选区头的叶子有几何时画宽 `px(2.)`、高 `caret_height()`、颜色 `colors.text.primary` 的光标，最后 `window.handle_input(&focus_handle, ElementInputHandler::new(bounds, editor.clone()), cx)`。
-  7. 在 `editor.rs` 实现鼠标：按下时聚焦，找出包含该点的叶子几何（没有时取纵向最近者），`caret_for_position` 得到偏移；单击设光标、Shift 单击扩展、双击 `word_selection`、三击选整叶子；按住移动时扩展选区头；松开结束拖动。
-  8. 在 `editor.rs` 实现 `on_key_down`。`Mod` 在 macOS 为 Cmd，其余平台为 Ctrl（用 `Modifiers::secondary(cx)` 判断）。组合进行中（`session.composition().is_some()`）不处理任何键，也不阻止传播。只在下表命中时调用 `cx.stop_propagation()`；其余键（含可打印字符）不处理、不阻止传播，交给输入处理器。快捷键沿用 `master` 所用 Tiptap 扩展的默认键位：
+  `execute` maps public commands to `EditOperation` or session actions: `ToggleMark`, `SetBlockType`, `ToggleQuote`, `ToggleList`, `SetAlignment`, `ToggleTask`, `Undo`, `Redo`, `InsertText`, `InsertMarkdown`, `InsertImage`, `InsertTable`, `Table`. `ToggleTask` checks the task list item at the caret; `InsertMarkdown` parses with `parse_fragment` and inserts as `InsertFragment`; `InsertImage` inserts `U+FFFC` and an `Atom`; `InsertTable` generates a GFM table of `rows × columns` where `rows` includes the header row; `Table` calls `table::plan_table_operation`. `find` recomputes matches with `search::find` and selects the next (direction decided by `forward`), `replace_current` replaces the current match, and `replace_all` commits one transaction planned by `search::plan_replace`. `has_opaque_blocks` delegates to `document.has_legacy_table()` or any `BlockContent::Opaque`. `provide_image` stores into `images` and calls `cx.notify()`.
+- **Steps**
+  1. Read `editorOptions` (`aria` attributes, `handleClick`), `handleShortcut` and `setMode` in `master:packages/ext/md/src/index.vue`, `rebuild`, `locked` and `copyText` in `master:packages/nodes/textNode/src/markdownEditor.vue`, and `master:packages/nodes/textNode/src/markdownPreview.vue`. Keep: selecting and copying while read-only, switching modes without changing the original text, and the multiline text box role. Discard: Vue components, the mode toolbar and hint text (they belong to `ui`), and `master`'s default source rule of 50,000 characters or 1,000 lines (the `ui` decides when to call `open`).
+  2. Implement `open` in `editor.rs`: `parse_document(source)?`; return `UnsupportedStructure` when `has_legacy_table()` is true; `EditSession::new`; create the entity with `cx.new`: `focus_handle = cx.focus_handle()`, `ListState::new(block count, ListAlignment::Top, px(800.))`, build `rendered`, and subscribe with `cx.observe_global::<AppTheme>(|this, cx| { rebuild all rendered; cx.notify() })`.
+  3. Implement block to Kit node mapping in `editor.rs` (`gpui_kit::base::text::editor_host`): leaves take text through `session.display_leaf`, construct `Paragraph::default()` and `push(InlineNode::new(text).marks(marks))`; for an image position, first `let mut image = ImageNode::default();`, then assign `image.url`, `image.alt = Some(..)` and `image.title = Some(..)` separately (`ImageNode` has private fields and cannot be built with a struct literal), then `push(InlineNode::image(image))`, and finally `.with_leaf_key(leaf_key(id, leaf number))`; `TextMark` is a struct with bool fields: start from `TextMark::default()` and call `bold()`, `italic()`, `strikethrough()`, `underline()`, `code()`, `highlight(colors.accent.subtle)` and `link(..)` for `Bold`, `Italic`, `Strike`, `Underline`, `Code`, `Highlight` and `Link` in order; `Superscript` and `Subscript` add no visual mark (see open questions). Headings use `BlockNode::Heading`, code blocks use `CodeBlock::from_code(..).with_leaf_key(..)`, quotes and lists use the corresponding `BlockNode` variants, a table where `needs_html` is false uses `Table::new(rows, aligns)`, a table where it is true produces `RenderedBlock::Table`, and an opaque block wraps the result of `editor_host::parse_markdown(raw, Arc::default())` in `BlockNode::Root` (without a leaf key, hence read-only); it returns `Result<Vec<BlockNode>, SharedString>`, and on `Err` the `raw` is shown as one plain-text `Paragraph` and `tracing::debug!(reason = "opaque_render_failed", ...)` is logged, without `unwrap`. `FlowPosition::at` is computed during rebuild and stored in `RenderedBlock::Kit`.
+  4. Build the per-frame `RenderContext` in `editor.rs`: take the theme from `cx.try_global::<AppTheme>()`; when absent, use `ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None)`. After `TextViewStyle::from_theme(&gpui_kit::base::Theme::global(cx))`, call `with_foreground(colors.text.primary)`, `with_muted_foreground(colors.text.muted)`, `with_link(colors.accent.text)`, `with_selection(colors.state.selected)`, `with_code_background(colors.surface.sunken)`, `with_border(colors.border.default)` and `with_dark(match theme.mode { ResolvedMode::Light => false, ResolvedMode::Dark => true })` in order; `RenderContext::new(style).with_body_font_size(theme.style.font.size_md)`; you must set both `with_image_source` (returning `ImageSource::Custom(Arc::new(|_, _| None))` for every address, that is, a placeholder that loads nothing) and `on_link_click` (a no-op in this task, completed in task 10), otherwise the Kit would load remote images itself or call `App::open_url`.
+  5. Implement `Render` in `editor.rs`: the outer `div().id("rich-text-editor").key_context("RichTextEditor").track_focus(&self.focus_handle).role(Role::MultilineTextInput).aria_label("Rich text editor").size_full()`, attaching `on_key_down`, `on_mouse_down`, `on_mouse_move` and `on_mouse_up`, with `.test_support()` at the end of the chain to register test observation; the child is `EditorElement` (see the code sketch), whose content is `list(list_state, render closure).size_full()` (the list must fill the editor, otherwise the first frame has zero height and no text is drawn). The render closure captures `Rc<Vec<RenderedBlock>>`, `RenderContext` and a clone of `AppTheme`: `Kit` calls `node.render_with_id(("rich-text-block", id.0), flow, &render_context, window, cx)`, and `Table` calls `table_view::render_table`.
+  6. Implement `EditorElement` in `editor.rs`: in `prepaint`, compute decorations with `editing::selection_ranges` and `table::cell_selection` (color `colors.state.selected`), and in `collect_leaf_geometry(decorations, || content.prepaint(window, cx))` prepaint the content and write the geometry back to the entity; in `paint`, draw the content first, then, when focused, not read-only and the leaf at the selection head has geometry, draw a caret of width `px(2.)`, height `caret_height()` and color `colors.text.primary`, and finally call `window.handle_input(&focus_handle, ElementInputHandler::new(bounds, editor.clone()), cx)`.
+  7. Implement mouse behavior in `editor.rs`: on press, focus and find the leaf geometry containing the point (when none, take the vertically nearest), and get the offset with `caret_for_position`; a single click sets the caret, Shift-click extends, a double click uses `word_selection`, a triple click selects the whole leaf; holding and moving extends the selection head; release ends the drag.
+  8. Implement `on_key_down` in `editor.rs`. `Mod` is Cmd on macOS and Ctrl on other platforms (tested with `Modifiers::secondary(cx)`). During composition (`session.composition().is_some()`) handle no key and do not stop propagation. Call `cx.stop_propagation()` only when a key in the table below matches; other keys (including printable characters) are not handled and do not stop propagation, and go to the input handler. Shortcuts follow the default key bindings of the Tiptap extensions used by `master`:
 
-     | 按键 | 动作 |
+     | Key | Action |
      |---|---|
-     | ←/→，Shift 扩展 | 字素移动；macOS Alt、其他平台 Ctrl 为按词；macOS Cmd 为行首行尾（用几何计算） |
-     | ↑/↓，Shift 扩展 | 按当前光标横坐标在上下一行的几何中取位置；没有几何时退到相邻叶子首尾 |
-     | Home/End；macOS Cmd+↑/↓，其他 Ctrl+Home/End | 行首行尾；文档首尾 |
-     | Backspace/Delete；Alt（macOS）或 Ctrl 加删除 | `Delete(方向, Grapheme)`；按词 |
-     | Enter；Shift+Enter 或 Mod+Enter | `SplitBlock`；`InsertHardBreak` |
-     | Tab/Shift+Tab | `table::tab_target`；`None` 时不处理（焦点可移出） |
-     | Mod+A、Mod+C、Mod+X | 全选；复制 `selected_text` 到剪贴板（只读也可）；剪切（只读时只复制） |
-     | Mod+Z；Mod+Shift+Z 或 Mod+Y | 撤销；重做 |
-     | Mod+B、Mod+I、Mod+U、Mod+Shift+S、Mod+E、Mod+Shift+H、Mod+.、Mod+, | 粗体、斜体、下划线、删除线、行内代码、高亮、上标、下标 |
-     | Mod+Alt+0、Mod+Alt+1–6、Mod+Alt+C | 正文、标题 1–6、代码块 |
-     | Mod+Shift+7、Mod+Shift+8、Mod+Shift+9、Mod+Shift+B | 有序、无序、任务列表；引用 |
-     | Mod+Shift+L、E、R、J | 左、中、右、两端对齐 |
+     | ←/→, Shift extends | Grapheme movement; Alt on macOS and Ctrl on other platforms moves by word; Cmd on macOS moves to line start and end (computed with geometry) |
+     | ↑/↓, Shift extends | Take a position in the geometry of the previous or next line at the current caret x coordinate; without geometry, fall back to the start or end of the adjacent leaf |
+     | Home/End; Cmd+↑/↓ on macOS, Ctrl+Home/End elsewhere | Line start and end; document start and end |
+     | Backspace/Delete; Alt (macOS) or Ctrl plus delete | `Delete(direction, Grapheme)`; by word |
+     | Enter; Shift+Enter or Mod+Enter | `SplitBlock`; `InsertHardBreak` |
+     | Tab/Shift+Tab | `table::tab_target`; when `None`, not handled (focus can leave) |
+     | Mod+A, Mod+C, Mod+X | Select all; copy `selected_text` to the clipboard (also when read-only); cut (copy only when read-only) |
+     | Mod+Z; Mod+Shift+Z or Mod+Y | Undo; redo |
+     | Mod+B, Mod+I, Mod+U, Mod+Shift+S, Mod+E, Mod+Shift+H, Mod+., Mod+, | Bold, italic, underline, strikethrough, inline code, highlight, superscript, subscript |
+     | Mod+Alt+0, Mod+Alt+1–6, Mod+Alt+C | Body, headings 1–6, code block |
+     | Mod+Shift+7, Mod+Shift+8, Mod+Shift+9, Mod+Shift+B | Ordered, unordered, task list; quote |
+     | Mod+Shift+L, E, R, J | Left, center, right, justify alignment |
 
-     修改类按键在只读时直接返回（不报错、不发事件）。`edit` 返回错误时保留缓冲与选区，记录日志，不发事件。
-  9. 在 `editor.rs` 实现 `edited_source`（委托会话）与 `set_read_only`（委托会话后 `after_change`）。
-  10. 编写 `tests/editor.rs`。
-- **代码草图**
+     Modifying keys return directly when read-only (no error, no event). When `edit` returns an error, keep the buffer and selection, log, and emit no event.
+  9. Implement `edited_source` (delegating to the session) and `set_read_only` (delegating to the session and then `after_change`) in `editor.rs`.
+  10. Write `tests/editor.rs`.
+- **Code sketch**
 
   ```rust
   struct EditorElement {
@@ -1003,7 +1003,7 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
   }
   ```
 
-  集成测试的挂载方式（每个测试文件各自写一份，不抽公共模块）：
+  How integration tests mount it (each test file writes its own copy and does not extract a shared module):
 
   ```rust
   extern crate gpui_kit as gpui;
@@ -1028,279 +1028,279 @@ ui ──open(source)──▶ parse::parse_document ──▶ SourceDocument
       })
   }
   ```
-- **注意事项与陷阱**
-  - GPUI 对所有实现 `Element` 的类型自动提供 `IntoElement`；不要再为 `EditorElement` 手写 `impl IntoElement`，否则会与通用实现冲突（E0119）。
-  - `Element::prepaint` 返回 `Self::PrepaintState`，`request_layout` 的状态类型也必须是布局后的子元素；`AnyElement` 不实现 `Clone`，`EditorElement` 用 `Option::take` 取内容，并在 `request_layout` 返回它、`prepaint`/`paint` 继续使用同一份。
-  - `window.find` 来自 `gpui_kit::test::TestWindowExt`，只观察链末调用 `.test_support()` 的元素；没有 `.test_support()` 时注册路径为 `<none>`。
-  - `EditorElement::prepaint` 中更新实体（写回几何）时，编辑器实体并不处于 `update` 中，这是安全的；不要在 `Render::render` 内对自身调用 `update`。
-  - `collect_leaf_geometry` 只返回本帧预绘过的叶子；虚拟列表外的叶子没有几何，光标、上下移动与输入法边界都要处理“没有几何”的情形。
-  - 叶子装饰的范围以叶子文本字节计，图片按一个 `U+FFFC` 计（与本包叶子文本一致）。
-  - 可打印字符与输入法文本经 `EntityInputHandler` 到达（任务 8）；`on_key_down` 若对它们 `stop_propagation`，输入会丢失。
-  - 若 `ui` 的全局快捷键与上表冲突，以 `ui` 为准；编辑器只处理到达它的按键。
-  - 测试文件里不要 `use gpui_kit::*`（会遮蔽 `#[test]`），显式导入类型；`#[gpui_kit::test]` 的展开需要 `extern crate gpui_kit as gpui;`。
-  - 头部测试窗口有文本布局；若某平台的测试文本系统不产生几何，点击类测试改用 `window.find(("rich-text-block", 块号))` 的边界计算坐标，不要放宽断言。
-- **日志与 i18n**
-  - `open` 成功：`tracing::debug!(blocks, bytes, duration_ms, "rich text editor opened")`；拒绝：`tracing::debug!(reason = "legacy_table", "rich text open refused")`（错误交给宿主处理与记录，不在此记 `warn`）。
-  - 编辑失败：`tracing::debug!(error = %error, "rich text edit failed")`，在键盘处理处记录一次。
-  - 无 i18n：控件不显示文字；根元素的无障碍标签为英文 `Rich text editor`。`open` 的错误按任务 1 的键由 `ui` 显示。
-- **测试**（`tests/editor.rs`，`#[gpui_kit::test]`）
-  - `opening_without_edits_reports_no_edited_source`：四份夹具（`readme-mixed-html.md` 与 `complex-html-table.md` 都含 HTML 表格，在任务 11 前预期 `UnsupportedStructure`，测试按 `open` 结果分支：`Ok` 时断言 `edited_source() == None`，`Err` 时断言是 `UnsupportedStructure`）。
-  - `open_refuses_unparseable_html_table`：`"<table><tr><td><table><tr><td>x</td></tr></table></td></tr></table>\n"` 返回 `UnsupportedStructure`（任务 11 后仍成立）。
-  - `backspace_emits_changed_and_updates_edited_source`：订阅事件，点击段落末尾后按 Backspace，收到一次 `Changed`，`edited_source` 为去掉末字的全文。
+- **Cautions and pitfalls**
+  - GPUI automatically provides `IntoElement` for every type that implements `Element`; do not hand-write `impl IntoElement` for `EditorElement`, as it would conflict with the blanket implementation (E0119).
+  - `Element::prepaint` returns `Self::PrepaintState`, and the `request_layout` state type must also be the laid-out child element; `AnyElement` does not implement `Clone`, so `EditorElement` takes the content with `Option::take`, returns it from `request_layout`, and keeps using the same one in `prepaint`/`paint`.
+  - `window.find` comes from `gpui_kit::test::TestWindowExt` and only observes elements with `.test_support()` at the end of their chain; without `.test_support()` the registered path is `<none>`.
+  - Updating the entity (writing geometry back) inside `EditorElement::prepaint` is safe because the editor entity is not inside an `update`; do not call `update` on itself inside `Render::render`.
+  - `collect_leaf_geometry` returns only leaves prepainted in the current frame; leaves outside the virtual list have no geometry, so the caret, vertical movement and input method bounds must all handle the "no geometry" case.
+  - Leaf decoration ranges are counted in leaf text bytes, and an image counts as one `U+FFFC` (consistent with this package's leaf text).
+  - Printable characters and input method text arrive through `EntityInputHandler` (task 8); if `on_key_down` calls `stop_propagation` for them, input is lost.
+  - If the global shortcuts of `ui` conflict with the table above, `ui` wins; the editor handles only the keys that reach it.
+  - Do not write `use gpui_kit::*` in test files (it shadows `#[test]`); import types explicitly. The expansion of `#[gpui_kit::test]` needs `extern crate gpui_kit as gpui;`.
+  - The headless test window has text layout; if a platform's test text system produces no geometry, click tests should compute coordinates from the bounds of `window.find(("rich-text-block", block number))` rather than relax assertions.
+- **Logging and i18n**
+  - Successful `open`: `tracing::debug!(blocks, bytes, duration_ms, "rich text editor opened")`; refusal: `tracing::debug!(reason = "legacy_table", "rich text open refused")` (the error is handled and logged by the host, not logged as `warn` here).
+  - Edit failure: `tracing::debug!(error = %error, "rich text edit failed")`, logged once at the keyboard handler.
+  - No i18n: the control shows no text; the root element's accessible label is the English `Rich text editor`. The `open` error is shown by `ui` per task 1's keys.
+- **Tests** (`tests/editor.rs`, `#[gpui_kit::test]`)
+  - `opening_without_edits_reports_no_edited_source`: for the four fixtures (`readme-mixed-html.md` and `complex-html-table.md` both contain HTML tables and are expected to return `UnsupportedStructure` before task 11), branch on the `open` result: assert `edited_source() == None` on `Ok`, and assert `UnsupportedStructure` on `Err`.
+  - `open_refuses_unparseable_html_table`: `"<table><tr><td><table><tr><td>x</td></tr></table></td></tr></table>\n"` returns `UnsupportedStructure` (still true after task 11).
+  - `backspace_emits_changed_and_updates_edited_source`: subscribe to events, click at the end of a paragraph and press Backspace; receive one `Changed` and `edited_source` is the full text without the last character.
   - `undo_to_original_emits_changed_and_clears_edited_source`
-  - `shift_arrow_extends_selection_across_blocks`：从首段末尾 Shift+→ 两次后 Mod+C，剪贴板为跨块文本。
-  - `read_only_keeps_selection_and_copy`、`typing_keys_are_ignored_in_read_only_mode`
+  - `shift_arrow_extends_selection_across_blocks`: Shift+→ twice from the end of the first paragraph, then Mod+C, and the clipboard holds across-block text.
+  - `read_only_keeps_selection_and_copy`, `typing_keys_are_ignored_in_read_only_mode`
   - `mod_b_toggles_bold_on_selection`
-  - `find_and_replace_all_update_edited_source`：`find` 返回匹配数并选中第一个，`replace_all` 更新 `edited_source`。
-  - `render_without_app_theme_uses_builtin_fallback`：不设置 `AppTheme` 时打开并渲染一帧不崩溃。
-  - `editor_root_exposes_multiline_text_role`：`window.find("rich-text-editor").role() == Some(Role::MultilineTextInput)`。
-- **完成条件**　`cargo test -p rich-text --test editor` 报告 12 passed；`cargo build -p rich-text` 成功，剩余警告只有 `dead_code`。
+  - `find_and_replace_all_update_edited_source`: `find` returns the match count and selects the first, and `replace_all` updates `edited_source`.
+  - `render_without_app_theme_uses_builtin_fallback`: opening and rendering a frame without setting `AppTheme` does not crash.
+  - `editor_root_exposes_multiline_text_role`: `window.find("rich-text-editor").role() == Some(Role::MultilineTextInput)`.
+- **Done criteria** `cargo test -p rich-text --test editor` reports 12 passed; `cargo build -p rich-text` succeeds with only `dead_code` warnings remaining.
 
-### 任务 8　输入法
+### Task 8 Input methods
 
-- **目的**　通过 GPUI 的 `EntityInputHandler` 接入平台输入法：组合只改显示，提交成为一步撤销，候选窗定位在组合文本处。没有它，控件收不到任何文字输入。
-- **前置**　任务 7 的 `RichTextEditor` 内部方法 `session`、`session_mut`、`leaf_geometry`、`after_change`；任务 6 的组合接口。
-- **文件**
-  - 修改 `library/rich-text/src/input.rs`：替换空实现。
-  - 创建 `library/rich-text/tests/ime.rs`。
-- **接口**　`impl EntityInputHandler for RichTextEditor`。输入法看到的“文档”是选区头所在叶子的显示文本（`display_leaf`，含组合），所有范围都是该文本的 UTF-16 下标：
+- **Purpose** Connect to the platform input method through GPUI's `EntityInputHandler`: composition changes only the display, committing becomes one undo step, and the candidate window is positioned at the composition text. Without it, the control receives no text input at all.
+- **Prerequisites** Task 7's `RichTextEditor` internal methods `session`, `session_mut`, `leaf_geometry` and `after_change`; task 6's composition interface.
+- **Files**
+  - Modify `library/rich-text/src/input.rs`: replace the empty implementation.
+  - Create `library/rich-text/tests/ime.rs`.
+- **Interfaces** `impl EntityInputHandler for RichTextEditor`. The "document" an input method sees is the display text of the leaf at the selection head (`display_leaf`, including the composition), and all ranges are UTF-16 indexes into that text:
 
-  | 方法 | 行为 |
+  | Method | Behavior |
   |---|---|
-  | `text_for_range` | 把 UTF-16 范围转换为 UTF-8（按字符边界收缩），返回子串，并写回实际范围到 `adjusted_range` |
-  | `selected_text_range` | 组合中返回组合内的选区（`selected` 为 `None` 时为组合末尾）；否则选区两端在同一叶子时返回该范围及 `reversed`，跨叶子时返回选区头处的空范围 |
-  | `marked_text_range` | 组合范围（`replaced.start` 起、组合文本长度）；没有组合时 `None` |
+  | `text_for_range` | Convert the UTF-16 range to UTF-8 (shrinking to character boundaries), return the substring, and write the actual range back to `adjusted_range` |
+  | `selected_text_range` | During composition, return the selection within the composition (`selected` is `None` means the end of the composition); otherwise, when both ends of the selection are in the same leaf, return that range and `reversed`, and when they span leaves, return an empty range at the selection head |
+  | `marked_text_range` | The composition range (from `replaced.start`, of the composition text length); `None` when there is no composition |
   | `unmark_text` | `commit_composition(None)` |
-  | `replace_text_in_range(range, text)` | 组合中：`range` 为 `None` 或等于组合范围时 `commit_composition(Some(text))`；否则先取消组合再按普通替换处理。非组合：`text` 为 `"\n"` 时 `SplitBlock`；`range` 为 `Some` 时 `ReplaceRange`；为 `None` 时 `InsertText` |
-  | `replace_and_mark_text_in_range(range, text, selected)` | 组合开始时若 `range` 为 `Some`，先把选区设为该范围；然后 `compose(text, selected 换算为 UTF-8)`；`text` 为空即取消 |
-  | `bounds_for_range(range, element_bounds)` | 用叶子几何 `position_for_index` 求起点，宽取到范围终点（同一行时）或 `px(1.)`，高取 `line_height()`；没有几何返回 `None` |
-  | `character_index_for_point(point)` | 几何 `index_for_position` 后换算为 UTF-16 |
+  | `replace_text_in_range(range, text)` | During composition: `commit_composition(Some(text))` when `range` is `None` or equals the composition range; otherwise cancel the composition first and then handle it as an ordinary replacement. Not composing: `SplitBlock` when `text` is `"\n"`; `ReplaceRange` when `range` is `Some`; `InsertText` when it is `None` |
+  | `replace_and_mark_text_in_range(range, text, selected)` | At the start of composition, when `range` is `Some`, first set the selection to that range; then `compose(text, selected converted to UTF-8)`; an empty `text` means cancel |
+  | `bounds_for_range(range, element_bounds)` | Find the start with the leaf geometry `position_for_index`, take the width up to the end of the range (when on the same line) or `px(1.)`, and the height from `line_height()`; return `None` without geometry |
+  | `character_index_for_point(point)` | Convert to UTF-16 after the geometry `index_for_position` |
   | `accepts_text_input` | `!session.read_only()` |
-  | `text_length_utf16` | 当前叶子显示文本的 UTF-16 长度 |
+  | `text_length_utf16` | The UTF-16 length of the current leaf's display text |
 
-  每个修改方法都把会话返回的 `SessionChange` 交给 `after_change`。错误（含 `ReadOnly`）不发事件，按日志规则记录。
-- **步骤**
-  1. 阅读 Kit 的参考实现与测试：`gpui-base-0.12.0/src/input/base/state.rs` 的 `replace_and_mark_text_in_range` 及其测试、`gpui-kit-0.12.0/tests/integration/input/composition.rs`、`gpui-kit-0.12.0/src/test/input.rs` 的 `TestInput`（源码位置：`~/.cargo/registry/src/*/` 下同名目录）。保留：空预编辑即取消、`unmark` 保留文本、UTF-16 范围语义、整次组合一步撤销。
-  2. 在 `input.rs` 写 UTF-16 与 UTF-8 的换算函数（越界钳制到文本长度，落在代理对或多字节字符中间时向前对齐到字符边界）。
-  3. 在 `input.rs` 实现上表各方法。
-  4. 编写 `tests/ime.rs`，用 `gpui_kit::test::TestInput::new(ElementInputHandler::new(bounds, editor.clone()), window)` 驱动 `compose_text`、`commit_text`、`unmark_text`，用 `window.input` 输入普通文字。
-- **注意事项与陷阱**
-  - 组合期间文档不变：不要在 `replace_and_mark_text_in_range` 中调用 `edit`。
-  - `ElementInputHandler` 在每帧 `paint` 安装一次（任务 7），只对聚焦的实体生效；测试先点击编辑区聚焦。
-  - 测试桥只驱动协议，不驱动真实输入法、候选窗或平台事件转换；真实平台验收在任务 12。
-  - 不要从 `EntityInputHandler` 方法里对编辑器实体调用 `update`（方法已在实体更新中执行），直接改 `self`。
-- **日志与 i18n**　组合各阶段的 `trace` 由任务 6 记录；本任务只在换算失败时 `tracing::trace!(reason, "rich text input range adjusted")`。无 i18n：输入法不产生文案。
-- **测试**（`tests/ime.rs`）
-  - `composition_start_and_update_do_not_mark_edited`：`compose_text(None, "n", Some(1..1))`、`compose_text(None, "ni", Some(2..2))` 后 `edited_source() == None`，未收到 `Changed`，`marked_text_range` 正确。
-  - `composition_cancel_restores_original`：`compose_text(None, "", None)` 后无 `Changed`，`edited_source() == None`。
-  - `composition_commit_forms_one_undo_step`：`n`→`ni`→提交“你”后收到一次 `Changed`；Mod+Z 一次回到原文且 `edited_source() == None`。
-  - `composition_ranges_use_utf16`：叶子含 `🦀` 时替换与标记范围按 UTF-16 计。
+  Every modifying method hands the session's returned `SessionChange` to `after_change`. Errors (including `ReadOnly`) emit no events and are logged per the logging rules.
+- **Steps**
+  1. Read the Kit's reference implementation and tests: `replace_and_mark_text_in_range` and its tests in `gpui-base-0.12.0/src/input/base/state.rs`, `gpui-kit-0.12.0/tests/integration/input/composition.rs`, and `TestInput` in `gpui-kit-0.12.0/src/test/input.rs` (source locations: directories of the same name under `~/.cargo/registry/src/*/`). Keep: an empty pre-edit cancels, `unmark` keeps the text, UTF-16 range semantics, and one undo step for a whole composition.
+  2. Write the UTF-16 and UTF-8 conversion functions in `input.rs` (clamping out-of-bounds values to the text length, and aligning forward to character boundaries when landing inside a surrogate pair or a multi-byte character).
+  3. Implement each method in the table in `input.rs`.
+  4. Write `tests/ime.rs`, driving `compose_text`, `commit_text` and `unmark_text` with `gpui_kit::test::TestInput::new(ElementInputHandler::new(bounds, editor.clone()), window)`, and typing ordinary text with `window.input`.
+- **Cautions and pitfalls**
+  - The document does not change during composition: do not call `edit` in `replace_and_mark_text_in_range`.
+  - `ElementInputHandler` is installed once per frame in `paint` (task 7) and only takes effect for the focused entity; tests click the edit area to focus first.
+  - The test bridge drives only the protocol, not real input methods, candidate windows or platform event conversion; real-platform acceptance is in task 12.
+  - Do not call `update` on the editor entity from an `EntityInputHandler` method (methods already run inside an entity update); modify `self` directly.
+- **Logging and i18n** The `trace` for each composition phase is logged by task 6; this task only logs `tracing::trace!(reason, "rich text input range adjusted")` when a conversion fails. No i18n: input methods produce no text.
+- **Tests** (`tests/ime.rs`)
+  - `composition_start_and_update_do_not_mark_edited`: after `compose_text(None, "n", Some(1..1))` and `compose_text(None, "ni", Some(2..2))`, `edited_source() == None`, no `Changed` was received, and `marked_text_range` is correct.
+  - `composition_cancel_restores_original`: after `compose_text(None, "", None)` there is no `Changed` and `edited_source() == None`.
+  - `composition_commit_forms_one_undo_step`: after `n`→`ni`→committing "你" one `Changed` is received; one Mod+Z returns to the original text and `edited_source() == None`.
+  - `composition_ranges_use_utf16`: when the leaf contains `🦀`, replacement and mark ranges are counted in UTF-16.
   - `composition_replacing_selected_text_restores_on_cancel`
   - `unmark_keeps_preedit_text`
-  - `bounds_for_marked_range_returns_window_rect`：返回 `Some` 且位于编辑区边界内。
-  - `text_input_is_refused_in_read_only_mode`：`accepts_text_input` 为假，`window.input("a")` 不改变内容。
+  - `bounds_for_marked_range_returns_window_rect`: returns `Some` and lies within the edit area bounds.
+  - `text_input_is_refused_in_read_only_mode`: `accepts_text_input` is false and `window.input("a")` does not change the content.
   - `newline_commit_splits_block`
-  - `plain_typing_inserts_text_and_coalesces_undo`：`window.input("abc")` 后一次 Mod+Z 撤回三个字符。
-- **完成条件**　`cargo test -p rich-text --test ime` 报告 12 passed；`cargo build -p rich-text` 成功。
+  - `plain_typing_inserts_text_and_coalesces_undo`: after `window.input("abc")` one Mod+Z reverts three characters.
+- **Done criteria** `cargo test -p rich-text --test ime` reports 12 passed; `cargo build -p rich-text` succeeds.
 
-### 任务 9　查找替换引擎
+### Task 9 Find and replace engine
 
-- **目的**　提供不依赖 GPUI 的查找与替换计算，替换形成一个撤销步骤。宿主通过 `RichTextEditor::find`、`replace_current`、`replace_all` 使用它。
-- **前置**　任务 5 的 `Transaction` 与 `plan`；任务 6 的 `EditSession::apply_planned`（测试 `replace_all_is_one_transaction`、`replace_in_read_only_session_fails` 调用它）；任务 2 的数据类型；任务 7 已写好 `editor.rs` 的公共查找方法。
-- **文件**　修改 `library/rich-text/src/search.rs`：实现任务 1 的签名，末尾加 `#[cfg(test)] mod tests`。
-- **接口**　实现任务 1 的签名：
-  - `find(document, query)`：在每个叶子文本内查找（不跨叶子，不查原样块）；`case_sensitive` 为假时按字符的 Unicode 小写序列比较，返回的范围是原文的字节范围；空查询返回空；匹配不重叠，从左到右。
-  - `plan_replace(document, selection, query, matches, replacement)`：先用 `find` 重新计算并确认 `matches` 中每一项仍存在，否则返回 `InvalidEdit`；按块合并为一个事务（每个受影响块一次 `with_content`），替换文本继承匹配起点的标记；`selection_after` 为最后一处替换的末尾。
-- **步骤**
-  1. 阅读 `master:packages/ext/md/src/index.vue` 的 `openSearch`、`searchStatus` 与查找面板模板。保留：默认不区分大小写、上一个/下一个、全部替换。丢弃：Tiptap `FindAndReplace` 扩展的存储形式与面板（属于 `ui`）。
-  2. 在 `search.rs` 实现匹配：为叶子文本建立 `(原字节偏移, 小写字符)` 序列，对查询做同样的小写化，在字符序列上做子串匹配后映射回字节范围。
-  3. 在 `search.rs` 实现替换规划。
-  4. 不写 `dead_code` 抑制；公共方法已在任务 7 接线。
-- **注意事项与陷阱**
-  - 小写化可能改变字节长度（如 `İ`），不能先整体小写再按字节下标切片。
-  - `U+FFFC` 不参与匹配，除非查询本身含有它（查询中的 `U+FFFC` 先剔除）。
-  - 只读会话由 `EditSession::apply_planned` 拒绝；本模块不检查只读。
-- **日志与 i18n**　`find` 结束时 `tracing::trace!(matches, duration_ms, "rich text search")`；绝不记录查询文本。无 i18n：查找面板文案属于 `ui`。
-- **测试**（`search.rs` 的 `mod tests`）
-  - `find_is_case_insensitive_by_default`、`find_respects_case_sensitive_flag`
+- **Purpose** Provide find and replace computation that does not depend on GPUI, with a replacement forming one undo step. The host uses it through `RichTextEditor::find`, `replace_current` and `replace_all`.
+- **Prerequisites** Task 5's `Transaction` and `plan`; task 6's `EditSession::apply_planned` (the tests `replace_all_is_one_transaction` and `replace_in_read_only_session_fails` call it); task 2's data types; task 7 having written the public find methods of `editor.rs`.
+- **Files** Modify `library/rich-text/src/search.rs`: implement task 1's signatures, adding `#[cfg(test)] mod tests` at the end.
+- **Interfaces** Implement task 1's signatures:
+  - `find(document, query)`: search within each leaf's text (never across leaves or in opaque blocks); when `case_sensitive` is false, compare by the Unicode lowercase sequence of characters and return ranges as original byte ranges; an empty query returns nothing; matches do not overlap and go left to right.
+  - `plan_replace(document, selection, query, matches, replacement)`: first recompute with `find` and confirm every entry in `matches` still exists, otherwise return `InvalidEdit`; merge into one transaction by block (one `with_content` per affected block), with replacement text inheriting the marks at the start of the match; `selection_after` is the end of the last replacement.
+- **Steps**
+  1. Read `openSearch`, `searchStatus` and the find panel template in `master:packages/ext/md/src/index.vue`. Keep: case-insensitive by default, previous/next, replace all. Discard: the storage form and panel of the Tiptap `FindAndReplace` extension (they belong to `ui`).
+  2. Implement matching in `search.rs`: build a `(original byte offset, lowercase character)` sequence for the leaf text, lowercase the query the same way, do a substring match on the character sequence and map back to byte ranges.
+  3. Implement replacement planning in `search.rs`.
+  4. Do not write `dead_code` suppressions; the public methods are already wired in task 7.
+- **Cautions and pitfalls**
+  - Lowercasing can change byte length (such as `İ`), so you cannot lowercase the whole text first and then slice by byte index.
+  - `U+FFFC` does not take part in matching unless the query itself contains it (a `U+FFFC` in the query is removed first).
+  - Read-only sessions are rejected by `EditSession::apply_planned`; this module does not check read-only.
+- **Logging and i18n** At the end of `find`, log `tracing::trace!(matches, duration_ms, "rich text search")`; never log the query text. No i18n: find panel text belongs to `ui`.
+- **Tests** (`mod tests` in `search.rs`)
+  - `find_is_case_insensitive_by_default`, `find_respects_case_sensitive_flag`
   - `find_maps_offsets_through_case_folding`
   - `find_skips_opaque_blocks_and_image_atoms`
-  - `replace_all_is_one_transaction`：经 `EditSession::apply_planned` 提交后一次撤销全部还原。
+  - `replace_all_is_one_transaction`: after committing through `EditSession::apply_planned`, one undo restores everything.
   - `replace_rejects_stale_matches`
-  - `replace_in_read_only_session_fails`：`apply_planned` 返回 `ReadOnly`。
-- **完成条件**　`cargo test -p rich-text --lib search::tests` 报告 7 passed；`cargo build -p rich-text 2>&1 | grep 'src/search.rs'` 无输出。
+  - `replace_in_read_only_session_fails`: `apply_planned` returns `ReadOnly`.
+- **Done criteria** `cargo test -p rich-text --lib search::tests` reports 7 passed; `cargo build -p rich-text 2>&1 | grep 'src/search.rs'` produces no output.
 
-### 任务 10　链接、图片、任务列表与粘贴
+### Task 10 Links, images, task lists and paste
 
-- **目的**　把链接激活和图片请求交给宿主授权，让任务列表可点击切换，并支持粘贴 Markdown 文本。这些都是规格“行为与数据”验收项。
-- **前置**　任务 7 的视图（`editor.rs`）；任务 5 的 `ToggleTask`、`InsertFragment`；任务 2 的 `parse_fragment`。
-- **文件**
-  - 修改 `library/rich-text/src/editor.rs`：在任务 7 的实现上增加本任务的行为。
-  - 创建 `library/rich-text/tests/interaction.rs`。
-- **接口**　不新增公共项。`editor.rs` 增加：
-  - `RenderedBlock::TaskList { id: BlockId, list: List }` 变体：任务列表（任一项 `checked` 为 `Some`）由本模块自绘。
-  - 私有字段 `images: HashMap<String, Arc<Image>>` 与 `requested_images: HashSet<String>`。
-  - 根元素挂 `on_drop::<ExternalPaths>`：把光标放到落点，发出 `EditorEvent::PasteRequested { text: None, paths }`；粘贴键发出 `PasteRequested { text, paths }`，不在控件内直接插入，由宿主决定如何处理并调用 `execute(InsertMarkdown)`（代码块内用 `InsertText`）或 `provide_image` + `execute(InsertImage)`。
-- **步骤**
-  1. 阅读 `master:packages/ext/md/src/index.vue` 的 `editorProps.handleClick`、`handlePaste`、`pasteImages`、`queueImages`，`master:packages/ext/md/src/markdownContent.ts` 的 `loadMarkdownImage`、`resolveMarkdownPath`，以及 `master:packages/nodes/textNode/src/markdownPreview.vue` 的 `openLink`。保留：编辑态需 Ctrl/Cmd 点击才打开链接、预览（只读）态单击打开；`text/markdown` 或纯文本按 Markdown 解析后插入；代码块内粘贴纯文本；图片默认不加载、由宿主授权。丢弃：在控件内解析相对路径与读取文件（由宿主用 `text::resolve_relative_path` 与 `app` 完成）、图片落盘（`queueImages` 的写文件属于宿主）。
-  2. 在 `editor.rs` 补全 `on_link_click`：只读或按住 `secondary` 修饰键时，经捕获的 `WeakEntity<RichTextEditor>` 发出 `EditorEvent::LinkActivated(href.to_string())`（`href` 为原文中的地址原值）；否则不做事，由鼠标处理放置光标。`WeakEntity::update` 的错误用 `if let Err(error)` 记录 `trace`，不丢弃。
-  3. 在 `editor.rs` 的块重建中收集图片 `src`；`render` 中若出现未请求过的地址，加入 `requested_images` 并用 `cx.defer_in(window, ...)` 发出一次 `EditorEvent::ImageRequested(source)`（同一帧多张新图片各发一次）。`with_image_source` 先查 `images`，命中返回 `ImageSource::Image`，否则返回占位。
-  4. 在 `editor.rs` 为任务列表自绘：每项一行，左侧 `div().id(("rich-text-task", (块号 << 20) | 项号)).role(Role::CheckBox).aria_toggled(Toggled::True/False)` 复选框（边框 `colors.border.default`，勾选时填充 `colors.accent.default`），点击时 `edit(ToggleTask { block, leaf: 该项首叶子 })` 并 `after_change`；只读时点击不切换；右侧为该项子块的 Kit 渲染（带叶子键）。
-  5. 在 `editor.rs` 的按键表增加 Mod+V：只读时忽略；读取 `cx.read_from_clipboard()`，把文本与文件路径收集为 `PasteRequested { text, paths }` 并发出，不直接修改文档。根元素再挂 `on_drop::<ExternalPaths>`，把落点换算为光标位置后发出 `PasteRequested { text: None, paths }`。`on_drop` 不携带坐标，落点由同时注册的 `on_drag_move::<ExternalPaths>` 记录。宿主负责把文本按 Markdown 解析为块；控件没有插入块的公共命令，本任务的原样块提示（`parse_fragment`）暂不接线。
-  6. 编写 `tests/interaction.rs`。
-- **注意事项与陷阱**
-  - `on_link_click` 与 `with_image_source` 的闭包要求 `Send + Sync`；`WeakEntity` 满足，`Rc` 不满足，不要捕获 `Rc`。
-  - 在 `render` 中直接 `cx.emit` 会让宿主在渲染期间收到事件；用 `defer_in` 推迟到渲染之后。
-  - 宿主在 `open` 返回后才订阅事件，因此不要在 `open` 内发 `ImageRequested`。
-  - 粘贴中的原样块（如 HTML）作为新的原样块插入，保持只读，不要尝试解析为可编辑内容以外的形式。
-- **日志与 i18n**
-  - 链接：`tracing::debug!(kind, "rich text link activated")`，`kind` 为 `"external"`（`http`、`https`、`mailto`）、`"anchor"`（`#` 开头）或 `"relative"`；不记录地址。
-  - 图片：`tracing::debug!(count, "rich text images requested")`。
-  - 粘贴/拖入：`tracing::debug!(kind, bytes, paths, "rich text paste")`，`kind` 为 `"text"`、`"files"` 或 `"mixed"`；不记录文本或路径。
-  - 无 i18n：复选框的无障碍标签为英文 `Task`；其余没有文案。
-- **测试**（`tests/interaction.rs`；宿主在测试内订阅 `PasteRequested`，按事件调用 `execute(InsertMarkdown)`（代码块内 `InsertText`）或 `provide_image` + `execute(InsertImage)`）
-  - `secondary_click_on_link_emits_link_activated`：文档 `"见 [说明](../docs/a.md)\n"`，按住 Mod 点击链接，收到 `LinkActivated("../docs/a.md")`。
-  - `plain_click_on_link_places_caret`：不按修饰键点击后不发事件，随后输入字符插入在链接附近。
+- **Purpose** Hand link activation and image requests to the host for authorization, make task lists clickable, and support pasting Markdown text. These are all acceptance items of the spec's "behavior and data".
+- **Prerequisites** Task 7's view (`editor.rs`); task 5's `ToggleTask` and `InsertFragment`; task 2's `parse_fragment`.
+- **Files**
+  - Modify `library/rich-text/src/editor.rs`: add this task's behavior on top of task 7's implementation.
+  - Create `library/rich-text/tests/interaction.rs`.
+- **Interfaces** No new public items. `editor.rs` adds:
+  - The `RenderedBlock::TaskList { id: BlockId, list: List }` variant: task lists (any item with `checked` as `Some`) are drawn by this module.
+  - The private fields `images: HashMap<String, Arc<Image>>` and `requested_images: HashSet<String>`.
+  - The root element attaches `on_drop::<ExternalPaths>`: place the caret at the drop point and emit `EditorEvent::PasteRequested { text: None, paths }`; the paste key emits `PasteRequested { text, paths }` and does not insert directly inside the control; the host decides how to handle it and calls `execute(InsertMarkdown)` (or `InsertText` inside code blocks) or `provide_image` + `execute(InsertImage)`.
+- **Steps**
+  1. Read `editorProps.handleClick`, `handlePaste`, `pasteImages` and `queueImages` in `master:packages/ext/md/src/index.vue`, `loadMarkdownImage` and `resolveMarkdownPath` in `master:packages/ext/md/src/markdownContent.ts`, and `openLink` in `master:packages/nodes/textNode/src/markdownPreview.vue`. Keep: in edit mode a link opens only with Ctrl/Cmd click and in preview (read-only) mode a single click opens it; `text/markdown` or plain text is parsed as Markdown before insertion; plain text pasted inside a code block; images are not loaded by default and are authorized by the host. Discard: resolving relative paths and reading files inside the control (the host does this with `text::resolve_relative_path` and `app`), and writing images to disk (`queueImages` writing files belongs to the host).
+  2. Complete `on_link_click` in `editor.rs`: when read-only or the `secondary` modifier is held, emit `EditorEvent::LinkActivated(href.to_string())` through the captured `WeakEntity<RichTextEditor>` (`href` is the raw address from the original text); otherwise do nothing and let mouse handling place the caret. Log the error of `WeakEntity::update` with `if let Err(error)` at `trace`, without discarding it.
+  3. Collect image `src` values during block rebuild in `editor.rs`; in `render`, if an address that has not been requested appears, add it to `requested_images` and emit one `EditorEvent::ImageRequested(source)` with `cx.defer_in(window, ...)` (each new image in the same frame emits once). `with_image_source` first looks in `images` and returns `ImageSource::Image` on a hit, otherwise returns the placeholder.
+  4. Draw task lists in-house in `editor.rs`: one row per item, with a checkbox on the left `div().id(("rich-text-task", (block number << 20) | item number)).role(Role::CheckBox).aria_toggled(Toggled::True/False)` (border `colors.border.default`, filling `colors.accent.default` when checked); clicking calls `edit(ToggleTask { block, leaf: the item's first leaf })` and `after_change`; clicking does not toggle when read-only; on the right is the Kit rendering of the item's child blocks (with leaf keys).
+  5. Add Mod+V to the key table in `editor.rs`: ignore when read-only; read `cx.read_from_clipboard()`, collect the text and file paths into `PasteRequested { text, paths }` and emit it, without modifying the document directly. The root element also attaches `on_drop::<ExternalPaths>`, converting the drop point to a caret position and then emitting `PasteRequested { text: None, paths }`. `on_drop` carries no coordinates; the drop point is recorded by a simultaneously registered `on_drag_move::<ExternalPaths>`. The host parses text into blocks as Markdown; the control has no public command for inserting blocks, and the opaque block hint (`parse_fragment`) of this task is not wired yet.
+  6. Write `tests/interaction.rs`.
+- **Cautions and pitfalls**
+  - The closures of `on_link_click` and `with_image_source` require `Send + Sync`; `WeakEntity` satisfies this and `Rc` does not, so do not capture `Rc`.
+  - Calling `cx.emit` directly in `render` would deliver events to the host during rendering; use `defer_in` to postpone until after rendering.
+  - The host subscribes to events only after `open` returns, so do not emit `ImageRequested` inside `open`.
+  - Opaque blocks in a paste (such as HTML) are inserted as new opaque blocks and stay read-only; do not try to parse them into anything other than editable content.
+- **Logging and i18n**
+  - Links: `tracing::debug!(kind, "rich text link activated")`, where `kind` is `"external"` (`http`, `https`, `mailto`), `"anchor"` (starting with `#`) or `"relative"`; do not log the address.
+  - Images: `tracing::debug!(count, "rich text images requested")`.
+  - Paste/drop: `tracing::debug!(kind, bytes, paths, "rich text paste")`, where `kind` is `"text"`, `"files"` or `"mixed"`; do not log text or paths.
+  - No i18n: the checkbox accessible label is the English `Task`; there is no other text.
+- **Tests** (`tests/interaction.rs`; the host subscribes to `PasteRequested` inside the test and either calls `execute(InsertMarkdown)` (`InsertText` inside code blocks) or `provide_image` + `execute(InsertImage)` per event)
+  - `secondary_click_on_link_emits_link_activated`: for the document `"见 [说明](../docs/a.md)\n"`, Mod-clicking the link receives `LinkActivated("../docs/a.md")`.
+  - `plain_click_on_link_places_caret`: without a modifier, clicking emits no event, and typing afterwards inserts near the link.
   - `read_only_click_on_link_emits_link_activated`
-  - `images_render_as_placeholder_and_emit_image_requested_once`：只含图片段落的内联文档首帧后收到一次 `ImageRequested(src)`，再渲染不重复；调用 `provide_image` 后图片源可解析。
-  - `task_checkbox_click_toggles_and_undoes`：点击 `- [ ] 任务` 的首个复选框后 `edited_source` 含 `- [x]`，Mod+Z 后为 `None`。大夹具的任务列表位于虚拟列表首屏之外，点击测试使用最小文档。
-  - `paste_emits_paste_requested_and_host_inserts_blocks`、`paste_in_code_block_host_inserts_plain_text`、`paste_with_image_only_reports_paths`、`paste_is_ignored_in_read_only_mode`、`file_drop_emits_paste_requested_with_paths`
-- **完成条件**　`cargo test -p rich-text --test interaction` 报告 10 passed；`cargo test -p rich-text --test editor` 仍全部通过；`cargo build -p rich-text` 成功。
+  - `images_render_as_placeholder_and_emit_image_requested_once`: for an inline document containing only an image paragraph, one `ImageRequested(src)` is received after the first frame and no repeat on further rendering; after calling `provide_image` the image source resolves.
+  - `task_checkbox_click_toggles_and_undoes`: after clicking the first checkbox of `- [ ] 任务`, `edited_source` contains `- [x]`, and after Mod+Z it is `None`. The task list in the large fixture is outside the first screen of the virtual list, so the click test uses a minimal document.
+  - `paste_emits_paste_requested_and_host_inserts_blocks`, `paste_in_code_block_host_inserts_plain_text`, `paste_with_image_only_reports_paths`, `paste_is_ignored_in_read_only_mode`, `file_drop_emits_paste_requested_with_paths`
+- **Done criteria** `cargo test -p rich-text --test interaction` reports 10 passed; `cargo test -p rich-text --test editor` still all passes; `cargo build -p rich-text` succeeds.
 
-### 任务 11　复杂表格
+### Task 11 Complex tables
 
-- **目的**　读写旧版含跨行、跨列、多段落单元格和非首行表头的 HTML 表格，并支持单元格选区、键盘导航、行列增删、合并拆分与撤销。完成前，打开含此类表格的文档返回 `UnsupportedStructure`，宿主沿用原文编辑器（规格待定问题的结论）。
-- **前置**　任务 4 的 `parse_fragment_nodes`、`leaf_from_element`、`write_leaf_html`、`escape_attribute`；任务 6 的会话；任务 7 的视图与 `table_view::render_table` 调用点。
-- **文件**
-  - 修改 `library/rich-text/src/table.rs`：实现任务 1 的签名，末尾加 `#[cfg(test)] mod tests`。
-  - 修改 `library/rich-text/src/table_view.rs`：实现 `render_table`。
-  - 创建 `library/rich-text/tests/table.rs`。
-- **接口**　实现任务 1 的签名：
-  - `table_map(grid)`：按 HTML 表格布局规则把单元格放入 `width × height` 的格位（行优先，跳过被上方跨行占用的格位）；`slots[行 * width + 列]` 为占用该格位的 `(行号, 行内单元格号)`。格位重叠、行宽不一致或存在空格位时返回 `InvalidEdit`。
-  - `parse_table_html(raw)`：片段必须恰好是一个 `table`，子树只允许 `colgroup`、`col`（`style`）、`thead`、`tbody`、`tr`、`th`、`td`；单元格只允许 `colspan`、`rowspan`、`colwidth`（逗号分隔整数）、`style`（只含 `text-align`），内容只能是若干 `p`（经 `leaf_from_element` 转换）或直接的行内内容（视为一个段落）；`table` 的 `style` 忽略。嵌套表格、其他标签或属性、`table_map` 失败都返回 `UnsupportedStructure`。`column_aligns` 取首行各列单元格的对齐。
-  - `write_table_html(grid)`：先调用 `table_map`，失败时返回 `UnsupportedStructure`；否则写成单行 `<table style="min-width: {25 × 列数}px"><colgroup>{每列 <col style="min-width: 25px">，该列有宽度时为 <col style="width: {宽}px">}</colgroup><tbody>{行}</tbody></table>`；单元格 `<th|td colspan="c" rowspan="r"[ colwidth="w1,w2"][ style="text-align: x"]>`，内容为每个段落 `<p>` + `write_leaf_html` + `</p>`。
-  - `cell_selection(document, selection)`：选区两端在同一表格的不同单元格时，返回覆盖两端单元格的最小矩形（扩展到包含所有被部分覆盖的跨行跨列单元格）内全部叶子号；否则 `None`。
-  - `tab_target(document, selection, forward)`：光标在表格单元格内时返回下一个（或上一个）单元格首个叶子的 `Move`；在最后一个单元格按 Tab 时返回 `Plan(InsertRowAfter 的事务，光标移到新行首格)`；不在表格内返回 `None`。
-  - `plan_table_operation(document, selection, operation)`：
+- **Purpose** Read and write legacy HTML tables with row spans, column spans, multi-paragraph cells and headers not in the first row, and support cell selection, keyboard navigation, row and column insertion and deletion, merging and splitting, and undo. Until it is done, opening a document containing such tables returns `UnsupportedStructure` and the host falls back to the source editor (the conclusion in the spec's open question).
+- **Prerequisites** Task 4's `parse_fragment_nodes`, `leaf_from_element`, `write_leaf_html` and `escape_attribute`; task 6's session; task 7's view and the `table_view::render_table` call site.
+- **Files**
+  - Modify `library/rich-text/src/table.rs`: implement task 1's signatures, adding `#[cfg(test)] mod tests` at the end.
+  - Modify `library/rich-text/src/table_view.rs`: implement `render_table`.
+  - Create `library/rich-text/tests/table.rs`.
+- **Interfaces** Implement task 1's signatures:
+  - `table_map(grid)`: place cells into `width × height` slots per HTML table layout rules (row by row, skipping slots occupied by row spans from above); `slots[row * width + column]` is the `(row number, index of the cell within the row)` occupying that slot. Overlapping slots, inconsistent row widths or empty slots return `InvalidEdit`.
+  - `parse_table_html(raw)`: the fragment must be exactly one `table`, and the subtree may contain only `colgroup`, `col` (`style`), `thead`, `tbody`, `tr`, `th` and `td`; cells allow only `colspan`, `rowspan`, `colwidth` (comma-separated integers) and `style` (containing only `text-align`), and content may be only several `p` elements (converted via `leaf_from_element`) or direct inline content (treated as one paragraph); the `style` of `table` is ignored. Nested tables, other tags or attributes and `table_map` failure all return `UnsupportedStructure`. `column_aligns` takes the alignment of each column's cell in the first row.
+  - `write_table_html(grid)`: call `table_map` first, returning `UnsupportedStructure` on failure; otherwise write a single line `<table style="min-width: {25 × column count}px"><colgroup>{per column <col style="min-width: 25px">, or <col style="width: {width}px"> when the column has a width}</colgroup><tbody>{rows}</tbody></table>`; cells are `<th|td colspan="c" rowspan="r"[ colwidth="w1,w2"][ style="text-align: x"]>`, with content `<p>` + `write_leaf_html` + `</p>` per paragraph.
+  - `cell_selection(document, selection)`: when both ends of the selection are in different cells of the same table, return the leaf numbers of all cells in the smallest rectangle covering the two end cells (expanded to include every partially covered row-span or column-span cell); otherwise `None`.
+  - `tab_target(document, selection, forward)`: when the caret is inside a table cell, return `Move` to the first leaf of the next (or previous) cell; pressing Tab in the last cell returns `Plan` (a transaction inserting a row after, with the caret moved to the first cell of the new row); outside a table returns `None`.
+  - `plan_table_operation(document, selection, operation)`:
 
-    | 操作 | 语义（与 prosemirror-tables 一致） |
+    | Operation | Semantics (consistent with prosemirror-tables) |
     |---|---|
-    | `InsertRowBefore`/`After` | 在光标所在格位行前后插入一行；跨越插入边界的跨行单元格 `row_span + 1`，不新建该列单元格；新单元格的 `header` 取相邻行同列单元格 |
-    | `DeleteRow` | 删除选区涉及的行；从该行开始的跨行单元格下移到下一行并 `row_span - 1`，从上方跨入的 `row_span - 1`；删光所有行等同 `DeleteTable` |
-    | `InsertColumnBefore`/`After`、`DeleteColumn` | 列方向同理，调整 `col_span`、`col_widths` 与 `column_aligns` |
-    | `MergeCells` | 需要 `cell_selection` 矩形且不部分覆盖任何跨格单元格，否则 `InvalidEdit`；合并为左上角单元格，跨度覆盖矩形，段落按行优先拼接（跳过空段落，至少保留一个） |
-    | `SplitCell` | 光标所在单元格跨度大于 1 时拆为 1×1 单元格：原内容留在左上角，其余为一个空段落，`header` 沿用；否则 `InvalidEdit` |
-    | `DeleteTable` | 用一个空段落块替换表格块 |
+    | `InsertRowBefore`/`After` | Insert a row before or after the row of the caret's slot; row-spanning cells crossing the insertion boundary get `row_span + 1` and no cell is created in the new row for that column; the `header` of new cells follows the cell in the same column of the adjacent row |
+    | `DeleteRow` | Delete the rows covered by the selection; row-spanning cells starting in that row move down to the next row with `row_span - 1`, and those crossing in from above get `row_span - 1`; deleting all rows is equivalent to `DeleteTable` |
+    | `InsertColumnBefore`/`After`, `DeleteColumn` | The same in the column direction, adjusting `col_span`, `col_widths` and `column_aligns` |
+    | `MergeCells` | Requires a `cell_selection` rectangle that does not partially cover any spanning cell, otherwise `InvalidEdit`; merge into the top-left cell with spans covering the rectangle, and paragraphs concatenated row by row (skipping empty paragraphs, keeping at least one) |
+    | `SplitCell` | When the caret's cell has a span greater than 1, split it into 1×1 cells: the original content stays in the top-left cell, the others get one empty paragraph each, and `header` is carried over; otherwise `InvalidEdit` |
+    | `DeleteTable` | Replace the table block with one empty paragraph block |
 
-    结果经 `table_map` 校验后形成一个事务。
-- **步骤**
-  1. 阅读 `master:packages/ext/md/src/index.vue` 的 `tableTools`、`editTable`、`insertContent("table")`，以及 `master:packages/ext/md/src/markdownExtensions.ts` 的 `needsHtml`。保留：行列增删、删除表格、表格编辑后按 `needsHtml` 决定 GFM 或 HTML。新增（规格要求，`master` 工具栏未提供）：合并与拆分单元格。
-  2. 在 `table.rs` 实现占位图、解析与写出。解析成功后，任务 2 的 `parse_document` 会把旧表格读为 `Table`，`has_legacy_table` 对可建模的表格不再为真，`open` 不再拒绝。
-  3. 在 `table.rs` 实现单元格选区、Tab 与各操作；`TableOperation` 通过 `EditorCommand::Table` 由宿主调用，不需要 `dead_code` 抑制。
-  4. 在 `table_view.rs` 实现 `render_table`：`div().id(("rich-text-table", 块号)).role(Role::Table).aria_row_count(高).aria_column_count(宽).grid().grid_cols(宽)`，按行优先输出每个单元格：`div().id(("rich-text-cell", 块号, 行, 单元格号)).role(表头 ? (行号为 0 ? Role::ColumnHeader : Role::RowHeader) : Role::Cell).aria_row_index(行).aria_column_index(列).col_span(c).row_span(r)`，边框 `colors.border.default`，表头背景 `colors.surface.sunken`，内容为每个段落叶子的 Kit `Paragraph`（带叶子键）渲染；`selected_leaves` 包含该格叶子时整格叠加 `colors.state.selected`。
-  5. 编写 `table.rs` 单元测试与 `tests/table.rs`。
-- **注意事项与陷阱**
-  - CSS 网格的自动放置与 HTML 表格的格位规则一致（跳过已被跨行占用的格位），所以按源顺序输出单元格即可；不要手动计算 `col_start`。
-  - 网格布局下没有“行”元素，读屏软件可能读不出行；任务 12 的人工验收若发现读不出行列位置，按 `issues/` 规则登记缺口。
-  - 跨行单元格删除行时最容易出错：先用 `table_map` 定位，再改跨度，最后重新 `table_map` 校验。
-  - 表格写回走 `markdown_writer::write_block`：`needs_html` 为假时仍写紧凑 GFM（例如普通 GFM 表格插入一行后），为真时写 HTML。
-- **日志与 i18n**　表格操作：`tracing::trace!(operation, rows, columns, "rich text table edit")`；解析拒绝：`tracing::debug!(reason, "rich text table refused")`，`reason` 为 `"nested_table"`、`"unknown_markup"`、`"invalid_layout"`。无 i18n：表格菜单文案属于 `ui`；单元格无障碍信息用角色与行列号，不需要文案。
-- **测试**
-  - `table.rs` 单元测试：`legacy_table_parses_spans_headers_and_paragraphs`（夹具表格：3 列 4 行，`(1,0)` 跨两行，`(0,1)` 跨两列，`(1,1)` 有两个段落，第 4 行首格为表头）、`table_map_rejects_overlaps`、`nested_or_unknown_table_markup_is_rejected`、`insert_and_delete_rows_and_columns_respect_spans`、`merge_and_split_cells`、`merge_rejects_partial_span_cover`、`gfm_table_stays_compact_until_merge`、`written_table_reparses_to_same_grid`。
-  - `tests/table.rs`：`opens_legacy_table_in_rich_mode`、`unedited_legacy_table_round_trips_bytes`（打开后 `edited_source() == None`）、`editing_cell_rewrites_only_table_block`（改一个单元格后，标题、段落和图片行与原文相同）、`written_table_reopens_with_same_structure`（把 `edited_source` 再 `open` 并比对网格）、`tab_moves_between_cells_and_adds_row_at_end`、`cell_selection_is_rectangular_across_spans`（拖选后复制，剪贴板含矩形内各格文本）、`table_edits_undo_and_redo`。
-- **完成条件**　`cargo test -p rich-text --lib table::tests` 报告 8 passed，`cargo test -p rich-text --test table` 报告 8 passed；`cargo test -p rich-text --test editor` 中 `opening_without_edits_reports_no_edited_source` 对 `complex-html-table.md` 走 `Ok` 分支；`cargo build -p rich-text 2>&1 | grep -E 'src/table(_view)?\.rs'` 无输出。
+    The result is validated through `table_map` and forms one transaction.
+- **Steps**
+  1. Read `tableTools`, `editTable` and `insertContent("table")` in `master:packages/ext/md/src/index.vue`, and `needsHtml` in `master:packages/ext/md/src/markdownExtensions.ts`. Keep: row and column insertion and deletion, deleting a table, and deciding GFM or HTML by `needsHtml` after table edits. Add (required by the spec and not offered by the `master` toolbar): merging and splitting cells.
+  2. Implement the placeholder map, parsing and write-out in `table.rs`. After parsing succeeds, task 2's `parse_document` reads legacy tables as `Table`, `has_legacy_table` is no longer true for modelable tables, and `open` no longer refuses.
+  3. Implement cell selection, Tab and the operations in `table.rs`; `TableOperation` is called by the host through `EditorCommand::Table` and needs no `dead_code` suppression.
+  4. Implement `render_table` in `table_view.rs`: `div().id(("rich-text-table", block number)).role(Role::Table).aria_row_count(height).aria_column_count(width).grid().grid_cols(width)`, outputting each cell row by row: `div().id(("rich-text-cell", block number, row, cell number)).role(header ? (row number == 0 ? Role::ColumnHeader : Role::RowHeader) : Role::Cell).aria_row_index(row).aria_column_index(column).col_span(c).row_span(r)`, with border `colors.border.default`, header background `colors.surface.sunken`, and content being the Kit `Paragraph` rendering (with leaf keys) of each paragraph leaf; when `selected_leaves` contains a leaf of the cell, overlay `colors.state.selected` on the whole cell.
+  5. Write the `table.rs` unit tests and `tests/table.rs`.
+- **Cautions and pitfalls**
+  - CSS grid auto-placement follows the same slot rules as HTML tables (skipping slots occupied by row spans), so cells can be output in source order; do not compute `col_start` by hand.
+  - Grid layout has no "row" element, so screen readers may not announce rows; if manual acceptance in task 12 finds that row and column positions are not announced, register the gap per the `issues/` rules.
+  - Deleting rows with row-spanning cells is where mistakes are most likely: locate with `table_map` first, then change spans, and finally validate with `table_map` again.
+  - Table write-back goes through `markdown_writer::write_block`: when `needs_html` is false it still writes compact GFM (for example after inserting a row into an ordinary GFM table), and when true it writes HTML.
+- **Logging and i18n** Table operations: `tracing::trace!(operation, rows, columns, "rich text table edit")`; parse refusal: `tracing::debug!(reason, "rich text table refused")`, where `reason` is `"nested_table"`, `"unknown_markup"` or `"invalid_layout"`. No i18n: table menu text belongs to `ui`; cell accessibility information uses roles and row and column numbers and needs no text.
+- **Tests**
+  - `table.rs` unit tests: `legacy_table_parses_spans_headers_and_paragraphs` (the fixture table: 3 columns and 4 rows, `(1,0)` spans two rows, `(0,1)` spans two columns, `(1,1)` has two paragraphs, and the first cell of row 4 is a header), `table_map_rejects_overlaps`, `nested_or_unknown_table_markup_is_rejected`, `insert_and_delete_rows_and_columns_respect_spans`, `merge_and_split_cells`, `merge_rejects_partial_span_cover`, `gfm_table_stays_compact_until_merge`, `written_table_reparses_to_same_grid`.
+  - `tests/table.rs`: `opens_legacy_table_in_rich_mode`, `unedited_legacy_table_round_trips_bytes` (`edited_source() == None` after opening), `editing_cell_rewrites_only_table_block` (after changing one cell, the headings, paragraphs and image line are identical to the original), `written_table_reopens_with_same_structure` (open `edited_source` again and compare the grid), `tab_moves_between_cells_and_adds_row_at_end`, `cell_selection_is_rectangular_across_spans` (drag-select and copy, and the clipboard contains the text of each cell in the rectangle), `table_edits_undo_and_redo`.
+- **Done criteria** `cargo test -p rich-text --lib table::tests` reports 8 passed and `cargo test -p rich-text --test table` reports 8 passed; in `cargo test -p rich-text --test editor`, `opening_without_edits_reports_no_edited_source` takes the `Ok` branch for `complex-html-table.md`; `cargo build -p rich-text 2>&1 | grep -E 'src/table(_view)?\.rs'` produces no output.
 
-### 任务 12　示例、人工验收与最终验收
+### Task 12 Examples, manual acceptance and final acceptance
 
-- **目的**　提供真实窗口，人工验收中文拼音输入、候选窗、高 DPI、性能与读屏；汇总自动化结果。这些项目无法在头部测试中证明。
-- **前置**　任务 8、9、10、11。
-- **文件**
-  - 创建 `library/rich-text/examples/editor.rs`：打开命令行参数给出的 Markdown 文件（`std::fs::read_to_string`，只读不写）；参数缺省或读取失败时用 `include_str!("../tests/fixtures/complex-html-table.md")`。窗口标题显示 `edited` 或 `unchanged`、只读状态与最近一次事件名；F5 切换只读。`open` 失败时标题显示 `unsupported structure`。
-  - 创建 `library/rich-text/examples/large_document.rs`：生成不少于 100,000 个字符的文档（重复中英文混排段落、列表与代码块）、一张 1,000 行的 GFM 表格和一张 200 行含跨行跨列的旧 HTML 表格；窗口标题显示测量值。
-- **接口**　无新增。示例只使用公共契约与 `theme` 公共接口。
-- **步骤**
-  1. 两个示例的 `main`：`gpui_kit::application().run(|cx| { gpui_kit::init(cx); theme::install(ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None), cx); 打开窗口 })`；`gpui_kit::open_window` 的错误用 `if let Err(error)` 记录 `tracing::error!` 后 `cx.quit()`，不用 `unwrap`。
-  2. `large_document.rs` 测量：`open_ms`（`RichTextEditor::open` 耗时）；`first_frame_ms`（从启动到首个 `window.on_next_frame` 回调）；帧间隔：在每个 `on_next_frame` 回调中记录时间并重新注册，只统计小于 100 ms 的间隔，标题显示最近 2 秒的 p95；输入延迟：外层 `capture_key_down` 记录按键时间，下一帧回调计算差值，标题显示最近 20 次的 p95。标题每 500 ms 更新一次。不使用 `println!`。
-  3. 按下列人工步骤验收，把结果写入本模块交付 PR 描述的“人工验收”表（列：平台与版本、输入法、显示缩放、步骤、结果、数值）。
-- **人工验收步骤**
+- **Purpose** Provide real windows for manual acceptance of Chinese pinyin input, candidate windows, high DPI, performance and screen readers, and summarize the automated results. These items cannot be proven by headless tests.
+- **Prerequisites** Tasks 8, 9, 10 and 11.
+- **Files**
+  - Create `library/rich-text/examples/editor.rs`: opens the Markdown file given as a command-line argument (`std::fs::read_to_string`, read-only, never written back); when the argument is absent or reading fails, use `include_str!("../tests/fixtures/complex-html-table.md")`. The window title shows `edited` or `unchanged`, the read-only state and the name of the most recent event; F5 toggles read-only. When `open` fails, the title shows `unsupported structure`.
+  - Create `library/rich-text/examples/large_document.rs`: generate a document of at least 100,000 characters (repeated mixed Chinese and English paragraphs, lists and code blocks), a 1,000-row GFM table and a 200-row legacy HTML table with row and column spans; the window title shows the measurements.
+- **Interfaces** No additions. Examples use only the public contract and the public `theme` interface.
+- **Steps**
+  1. `main` of both examples: `gpui_kit::application().run(|cx| { gpui_kit::init(cx); theme::install(ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None), cx); open the window })`; log the error of `gpui_kit::open_window` with `if let Err(error)` and `tracing::error!`, then `cx.quit()`, without `unwrap`.
+  2. Measurements in `large_document.rs`: `open_ms` (the time of `RichTextEditor::open`); `first_frame_ms` (from startup to the first `window.on_next_frame` callback); frame intervals: record the time in every `on_next_frame` callback and re-register, counting only intervals under 100 ms and showing the p95 of the last 2 seconds in the title; input latency: an outer `capture_key_down` records the key time, the next frame callback computes the difference, and the title shows the p95 of the last 20 occurrences. The title updates every 500 ms. Do not use `println!`.
+  3. Perform manual acceptance per the steps below and write the results into the "manual acceptance" table of this module's delivery PR description (columns: platform and version, input method, display scaling, steps, result, values).
+- **Manual acceptance steps**
 
-  | 编号 | 平台 | 步骤 | 记录 |
+  | ID | Platform | Steps | Record |
   |---|---|---|---|
-  | M1 | macOS（系统简体拼音） | `cargo run -p rich-text --example editor`，在段落中输入 `zhongwen`，确认候选窗紧贴组合文本下方；选第一个候选；Mod+Z 一次撤回整个词；再次输入后按 Esc 取消，标题保持 `unchanged` | 候选窗与组合文本的垂直偏移（px）、撤销次数、取消后状态 |
-  | M2 | Windows 11（微软拼音） | 同 M1 | 同 M1 |
-  | M3 | Linux X11（IBus `libpinyin`；Fcitx5 `pinyin`，各一次） | 同 M1；Kit 依赖只启用 `x11`，在 X11 会话中测试 | 同 M1，分别记录两种框架 |
-  | M4 | 三平台 | 显示缩放 200%（macOS Retina；Windows 150% 与 200%；Linux `GDK_SCALE=2`），重复 M1 的输入与跨块拖选，检查光标、选区矩形与候选窗是否对齐 | 偏差描述与截图 |
-  | M5 | 三平台 | `cargo run -p rich-text --example large_document --release`；静置后记录 `open_ms`、`first_frame_ms`；连续滚动 10 秒记录帧间隔 p95；在文末段落连续输入 20 个字符记录输入延迟 p95；滚动到两张长表格并在其中编辑一次 | 设备型号、操作系统、四个数值 |
-  | M6 | 三平台（VoiceOver；Narrator 与 NVDA；Orca） | 用键盘进入编辑器，读出焦点与当前段落；在复杂表格中按 Tab 和方向键移动，确认读出单元格内容与行列位置；选中文本确认读出选区；切换任务复选框确认读出状态 | 每项是否读出，读不出的内容 |
-- **注意事项与陷阱**
-  - 示例是开发工具，不随应用发行；窗口标题中的英文状态字不进入 `ui` 的 i18n 键表。
-  - 性能测量使用 `--release`，这是允许的性能测量场景；其余验证用调试构建。
-  - 人工验收未覆盖的平台在 PR 描述中写明“未验收”及原因，不得写成通过。
-- **日志与 i18n**　示例只在打开窗口失败时记 `tracing::error!`。无 i18n（见上）。
-- **测试**　运行第 7 节全部命令；人工步骤 M1–M6。
-- **完成条件**　`cargo build -p rich-text --examples` 成功；第 7 节命令全部按预期输出；M1–M6 的记录表已填写或注明未验收原因。
+  | M1 | macOS (system Simplified Pinyin) | `cargo run -p rich-text --example editor`, type `zhongwen` in a paragraph, and confirm the candidate window sits tightly below the composition text; choose the first candidate; Mod+Z once reverts the whole word; type again and press Esc to cancel, and the title stays `unchanged` | Vertical offset (px) between the candidate window and the composition text, undo count, state after cancellation |
+  | M2 | Windows 11 (Microsoft Pinyin) | Same as M1 | Same as M1 |
+  | M3 | Linux X11 (IBus `libpinyin`; Fcitx5 `pinyin`, once each) | Same as M1; the Kit dependency enables only `x11`, so test in an X11 session | Same as M1, recording both frameworks separately |
+  | M4 | All three platforms | Display scaling 200% (macOS Retina; Windows 150% and 200%; Linux `GDK_SCALE=2`), repeating M1's input and cross-block drag selection, and check whether the caret, selection rectangle and candidate window align | Description of deviations and screenshots |
+  | M5 | All three platforms | `cargo run -p rich-text --example large_document --release`; after it settles, record `open_ms` and `first_frame_ms`; scroll continuously for 10 seconds and record the frame interval p95; type 20 characters continuously in the last paragraph and record the input latency p95; scroll to both long tables and edit once in each | Device model, operating system, the four values |
+  | M6 | All three platforms (VoiceOver; Narrator and NVDA; Orca) | Enter the editor with the keyboard and read out the focus and current paragraph; move with Tab and arrow keys in a complex table and confirm that cell content and row and column positions are announced; select text and confirm the selection is announced; toggle a task checkbox and confirm the state is announced | Whether each item is announced, and what is not |
+- **Cautions and pitfalls**
+  - Examples are development tools and do not ship with the application; the English status words in the window title do not enter the `ui` i18n key table.
+  - Performance measurement uses `--release`, which is the permitted scenario for performance measurement; other verification uses debug builds.
+  - Platforms not covered by manual acceptance must be stated as "not accepted" with the reason in the PR description, never written as passed.
+- **Logging and i18n** Examples log `tracing::error!` only when opening the window fails. No i18n (see above).
+- **Tests** Run all commands in section 7; manual steps M1–M6.
+- **Done criteria** `cargo build -p rich-text --examples` succeeds; all section 7 commands produce the expected output; the record table of M1–M6 is filled in or the reason for not accepting is noted.
 
-## 7. 最终验收
+## 7. Final acceptance
 
-在仓库根目录运行，预期结果如下：
+Run at the repository root; expected results are below:
 
-| 命令 | 预期 |
+| Command | Expected |
 |---|---|
-| `cargo fmt --check` | 无输出，退出码 0 |
-| `cargo build -p rich-text` | 成功，无警告 |
-| `cargo build -p rich-text --examples` | 成功 |
-| `cargo test -p rich-text` | 全部通过；单元测试与 `editor`、`ime`、`interaction`、`table` 四个集成测试目标均有结果，单元测试 89 passed，集成测试 42 passed（`editor` 12、`ime` 12、`interaction` 10、`table` 8） |
-| `cargo clippy -p rich-text --all-targets -- --deny warnings` | 无警告，不允许任何 `expect(dead_code)` 或 `allow` 抑制 |
-| `cargo metadata --format-version 1 --locked --no-deps \| jq -r '.packages[] \| select(.name == "rich-text") \| .dependencies[] \| select(.path != null) \| .name'` | 只输出 `theme`（证明不依赖 `crates/`、`types`、`logging`） |
-| `cargo tree -p rich-text -e normal --prefix none --locked \| grep -E '^(logging\|types\|canvas\|workspace\|agent\|providers\|media\|local-models\|text\|connectors\|plugins\|scene\|trumanmap\|app\|ui) v'` | 无输出 |
-| `cargo tree -p rich-text -e normal -i gpui-pre --locked` | 只有一棵以 `gpui-pre v0.3.15` 为根的树（多版本时该命令会报错） |
-| `cargo tree -p rich-text -e normal -d --locked \| grep -E '^(gpui\|markdown\|html5ever\|markup5ever)'` | 无输出（GPUI 与解析器各只有一份） |
-| `rg -n '//' library/rich-text/src library/rich-text/tests library/rich-text/examples \| rg -v 'https?://'` | 无输出（代码无注释） |
+| `cargo fmt --check` | No output, exit code 0 |
+| `cargo build -p rich-text` | Succeeds, no warnings |
+| `cargo build -p rich-text --examples` | Succeeds |
+| `cargo test -p rich-text` | All pass; unit tests and the four integration targets `editor`, `ime`, `interaction` and `table` all report results, with 89 passed in unit tests and 42 passed in integration tests (`editor` 12, `ime` 12, `interaction` 10, `table` 8) |
+| `cargo clippy -p rich-text --all-targets -- --deny warnings` | No warnings, and no `expect(dead_code)` or `allow` suppression is permitted |
+| `cargo metadata --format-version 1 --locked --no-deps \| jq -r '.packages[] \| select(.name == "rich-text") \| .dependencies[] \| select(.path != null) \| .name'` | Outputs only `theme` (proving no dependency on `crates/`, `types` or `logging`) |
+| `cargo tree -p rich-text -e normal --prefix none --locked \| grep -E '^(logging\|types\|canvas\|workspace\|agent\|providers\|media\|local-models\|text\|connectors\|plugins\|scene\|trumanmap\|app\|ui) v'` | No output |
+| `cargo tree -p rich-text -e normal -i gpui-pre --locked` | Only one tree rooted at `gpui-pre v0.3.15` (the command errors when there are multiple versions) |
+| `cargo tree -p rich-text -e normal -d --locked \| grep -E '^(gpui\|markdown\|html5ever\|markup5ever)'` | No output (only one GPUI and one of each parser) |
+| `rg -n '//' library/rich-text/src library/rich-text/tests library/rich-text/examples \| rg -v 'https?://'` | No output (code has no comments) |
 
-Markdown 解析器与旧 HTML 解析依赖的选型理由见 [迁移计划 §3](../MIGRATION_PLAN.md#3-模块迁移与依赖选型) 与 [rich-text 模块规格 › 允许的依赖](../modules/rich-text.md#允许的依赖)。
+The rationale for choosing the Markdown parser and the legacy HTML parsing dependency is in [migration plan §3](../MIGRATION_PLAN.md#3-模块迁移与依赖选型) and [rich-text module spec › Allowed dependencies](../modules/rich-text.md#允许的依赖).
 
-## 8. 待定问题
+## 8. Open questions
 
-- **全局主题缺失时的退回**：本包逐帧读取全局 `AppTheme`，全局缺失时退回内置主题；是否需要这一退回由 theme 所有者确认。
-- **行内 HTML 的编辑**：Markdown 段落或 GFM 单元格中的行内 HTML（如 `<br>`、`<u>`）使整个顶层块成为原样块。是否把常见行内标签映射为可编辑标记（并在写回时转为 HTML 块）需要决定；当前由 `has_opaque_blocks` 通知宿主。
-- **上标与下标的显示**：Kit 的 `TextMark` 没有上下标；数据与写回保留，但显示不偏移。是否接受，或在 Kit 增加能力后补齐。
+- **Fallback when the global theme is missing**: this package reads the global `AppTheme` every frame and falls back to the built-in theme when the global is missing; whether this fallback is needed is confirmed by the theme owner.
+- **Editing inline HTML**: inline HTML in a Markdown paragraph or GFM cell (such as `<br>` or `<u>`) makes the whole top-level block opaque. Whether common inline tags should map to editable marks (and be converted to HTML blocks on write-back) needs a decision; currently `has_opaque_blocks` notifies the host.
+- **Display of superscript and subscript**: the Kit's `TextMark` has no superscript or subscript; data and write-back are preserved, but the display is not raised or lowered. Whether that is acceptable, or should be completed once the Kit adds the capability.
 
-## 9. 验收映射
+## 9. Acceptance mapping
 
-### 9.1 规格验收项
+### 9.1 Spec acceptance items
 
-| 规格验收项 | 证明 |
+| Spec acceptance item | Proof |
 |---|---|
-| 表格：编辑含 `rowspan`、`colspan`、多段落单元格、非首行表头的旧 HTML 表格 | `table::tests::legacy_table_parses_spans_headers_and_paragraphs`、`tests/table.rs::opens_legacy_table_in_rich_mode`、`editing_cell_rewrites_only_table_block` |
-| 表格：选区 | `tests/table.rs::cell_selection_is_rectangular_across_spans` |
-| 表格：键盘导航 | `tests/table.rs::tab_moves_between_cells_and_adds_row_at_end`、`tests/editor.rs::shift_arrow_extends_selection_across_blocks`、人工 M6 |
-| 表格：行列增删、合并、拆分 | `table::tests::insert_and_delete_rows_and_columns_respect_spans`、`merge_and_split_cells`、`merge_rejects_partial_span_cover`（宿主入口见待定问题） |
-| 表格：撤销重做 | `tests/table.rs::table_edits_undo_and_redo` |
-| 表格：重新打开后结构 | `tests/table.rs::written_table_reopens_with_same_structure`、`table::tests::written_table_reparses_to_same_grid` |
-| 普通 GFM 表格紧凑输出 | `markdown_writer::tests::gfm_table_writes_compact_rows`、`table::tests::gfm_table_stays_compact_until_merge` |
-| 中文输入法：自动化开始、更新、取消、提交 | `tests/ime.rs` 全部用例；`session::tests::composition_*` |
-| 中文输入法：三平台真实窗口拼音候选、组合光标、提交后撤销、高 DPI | 人工 M1–M4 |
-| 任务列表 | `tests/interaction.rs::task_checkbox_click_toggles_and_undoes`、`editing::tests::toggle_task_flips_checked`、`markdown_writer::tests::lists_keep_marker_start_and_task_state`、`html::tests::legacy_task_list_html_is_editable` |
-| 跨块编辑 | `editing::tests::cross_block_selection_delete_merges_endpoints`、`tests/editor.rs::shift_arrow_extends_selection_across_blocks` |
-| 撤销 | `session::tests::*undo*`、`tests/editor.rs::undo_to_original_emits_changed_and_clears_edited_source`、`tests/ime.rs::composition_commit_forms_one_undo_step` |
-| 查找替换 | `search::tests` 全部用例（宿主入口见待定问题） |
-| 图文粘贴 | `tests/interaction.rs::paste_*`（图片与文件交接见待定问题） |
-| 素材路径授权 | `tests/interaction.rs::images_render_as_placeholder_and_emit_image_requested_once`（控件不加载图片；交回接口见待定问题） |
-| 相对链接 | `tests/interaction.rs::secondary_click_on_link_emits_link_activated`（事件携带原始相对地址，由宿主解析） |
-| 原文模式 | `tests/editor.rs::open_refuses_unparseable_html_table` 与任务 11 前的 `UnsupportedStructure` 分支；宿主切换在 `ui` 验收 |
-| 无人为编辑时原始字节相同 | `parse::tests::unedited_fixtures_reassemble_to_identical_bytes`、`tests/editor.rs::opening_without_edits_reports_no_edited_source`、`tests/table.rs::unedited_legacy_table_round_trips_bytes` |
-| 改动一个普通段落后复杂表格与图片路径不变 | `markdown_writer::tests::editing_one_paragraph_keeps_other_blocks_byte_identical`、`tests/table.rs::editing_cell_rewrites_only_table_block` |
-| 性能：10 万字文档与长表格的首次布局、滚动、输入延迟 | 人工 M5 |
-| 无障碍：键盘与读屏验证表格导航和选区朗读 | 人工 M6；`tests/editor.rs::editor_root_exposes_multiline_text_role` |
+| Tables: edit legacy HTML tables with `rowspan`, `colspan`, multi-paragraph cells and headers not in the first row | `table::tests::legacy_table_parses_spans_headers_and_paragraphs`, `tests/table.rs::opens_legacy_table_in_rich_mode`, `editing_cell_rewrites_only_table_block` |
+| Tables: selection | `tests/table.rs::cell_selection_is_rectangular_across_spans` |
+| Tables: keyboard navigation | `tests/table.rs::tab_moves_between_cells_and_adds_row_at_end`, `tests/editor.rs::shift_arrow_extends_selection_across_blocks`, manual M6 |
+| Tables: row and column insertion and deletion, merging, splitting | `table::tests::insert_and_delete_rows_and_columns_respect_spans`, `merge_and_split_cells`, `merge_rejects_partial_span_cover` (the host entry point is in open questions) |
+| Tables: undo and redo | `tests/table.rs::table_edits_undo_and_redo` |
+| Tables: structure after reopening | `tests/table.rs::written_table_reopens_with_same_structure`, `table::tests::written_table_reparses_to_same_grid` |
+| Compact output of ordinary GFM tables | `markdown_writer::tests::gfm_table_writes_compact_rows`, `table::tests::gfm_table_stays_compact_until_merge` |
+| Chinese input methods: automated start, update, cancel and commit | All cases in `tests/ime.rs`; `session::tests::composition_*` |
+| Chinese input methods: real-window pinyin candidates, composition caret and post-commit undo on three platforms, high DPI | Manual M1–M4 |
+| Task lists | `tests/interaction.rs::task_checkbox_click_toggles_and_undoes`, `editing::tests::toggle_task_flips_checked`, `markdown_writer::tests::lists_keep_marker_start_and_task_state`, `html::tests::legacy_task_list_html_is_editable` |
+| Cross-block editing | `editing::tests::cross_block_selection_delete_merges_endpoints`, `tests/editor.rs::shift_arrow_extends_selection_across_blocks` |
+| Undo | `session::tests::*undo*`, `tests/editor.rs::undo_to_original_emits_changed_and_clears_edited_source`, `tests/ime.rs::composition_commit_forms_one_undo_step` |
+| Find and replace | All cases in `search::tests` (the host entry point is in open questions) |
+| Text and image paste | `tests/interaction.rs::paste_*` (image and file handoff is in open questions) |
+| Asset path authorization | `tests/interaction.rs::images_render_as_placeholder_and_emit_image_requested_once` (the control does not load images; the hand-back interface is in open questions) |
+| Relative links | `tests/interaction.rs::secondary_click_on_link_emits_link_activated` (the event carries the raw relative address, resolved by the host) |
+| Source mode | `tests/editor.rs::open_refuses_unparseable_html_table` and the `UnsupportedStructure` branch before task 11; the host switching is accepted in `ui` |
+| Identical original bytes when nobody edits | `parse::tests::unedited_fixtures_reassemble_to_identical_bytes`, `tests/editor.rs::opening_without_edits_reports_no_edited_source`, `tests/table.rs::unedited_legacy_table_round_trips_bytes` |
+| Complex tables and image paths unchanged after editing an ordinary paragraph | `markdown_writer::tests::editing_one_paragraph_keeps_other_blocks_byte_identical`, `tests/table.rs::editing_cell_rewrites_only_table_block` |
+| Performance: first layout, scrolling and input latency for a 100,000-character document and long tables | Manual M5 |
+| Accessibility: keyboard and screen reader verification of table navigation and selection reading | Manual M6; `tests/editor.rs::editor_root_exposes_multiline_text_role` |
 
-### 9.2 完成条件（[独立交付](../AGENTS.md#完成条件独立交付)）
+### 9.2 Done criteria ([independent delivery](../AGENTS.md#完成条件独立交付))
 
-| 条件 | 证明 |
+| Condition | Proof |
 |---|---|
-| 1. 模块文档中的契约与代码一致 | 审阅 `src/contracts.rs`、`src/editor.rs` 的公共项与 [规格契约](../modules/rich-text.md#契约contracts) 逐项相同；额外的 `Focusable` 见待定问题 |
-| 2. `cargo fmt --check`、`cargo clippy -p rich-text --all-targets -- --deny warnings`、`cargo test -p rich-text` 通过 | 第 7 节对应命令 |
-| 3. 验收项通过，含旧数据往返与 `master` 行为对比 | 9.1 表；夹具为 `master:README.md`、`master:docs/readme.md`、`master:packages/skills/workflow/references/methods/assetDesign.md` 的副本与按 `serializeBlocks` 构造的样本 |
-| 4. 依赖边符合规则 | 第 7 节 `cargo metadata` 与三条 `cargo tree` 命令 |
-| 5. 覆盖取消、失败和进度路径 | 取消：`composition_cancel_*`；失败：`failed_serialization_rolls_back`、`open_refuses_unparseable_html_table`、`replace_rejects_stale_matches`、只读用例；进度：规格声明控件没有长任务，不适用 |
-| 6. 待定问题如实列出，跳过的测试有解释 | 第 8 节；人工 M1–M6 未覆盖的平台在 PR 中注明 |
-| 7. 通过范围检查 | 控件位于桌面应用内、无租户、不访问网络：图片源固定为占位、链接只发事件，由 `images_render_as_placeholder_and_emit_image_requested_once` 与 `secondary_click_on_link_emits_link_activated` 证明 |
+| 1. The contract in the module document matches the code | Review that the public items of `src/contracts.rs` and `src/editor.rs` are identical item by item to the [spec contract](../modules/rich-text.md#契约contracts); the extra `Focusable` is in open questions |
+| 2. `cargo fmt --check`, `cargo clippy -p rich-text --all-targets -- --deny warnings` and `cargo test -p rich-text` pass | The corresponding commands in section 7 |
+| 3. Acceptance items pass, including legacy data round trips and comparison with `master` behavior | The 9.1 table; the fixtures are copies of `master:README.md`, `master:docs/readme.md` and `master:packages/skills/workflow/references/methods/assetDesign.md` plus samples constructed from `serializeBlocks` |
+| 4. Dependency edges follow the rules | The `cargo metadata` command and the three `cargo tree` commands in section 7 |
+| 5. Cancellation, failure and progress paths are covered | Cancellation: `composition_cancel_*`; failure: `failed_serialization_rolls_back`, `open_refuses_unparseable_html_table`, `replace_rejects_stale_matches` and the read-only cases; progress: the spec states the control has no long tasks, so not applicable |
+| 6. Open questions are listed truthfully and skipped tests are explained | Section 8; platforms not covered by manual M1–M6 are noted in the PR |
+| 7. The scope check passes | The control sits inside the desktop application, has no tenants and does not access the network: image sources are fixed to placeholders and links only emit events, as proven by `images_render_as_placeholder_and_emit_image_requested_once` and `secondary_click_on_link_emits_link_activated` |
