@@ -11,6 +11,15 @@ file_tree.tab.assets:
 file_tree.tab.skills:
   en: 'Skills'
   zh-CN: '技能'
+file_tree.skill.workflow:
+  en: "Video production workflow"
+  zh-CN: "视频制作工作流"
+file_tree.skill.canvas:
+  en: "Canvas operations guide"
+  zh-CN: "画布操作手册"
+file_tree.skill.v118workflow:
+  en: "v1.1.8 episode production workflow"
+  zh-CN: "v1.1.8 分集制作流程"
 file_tree.action.new_file:
   en: 'New file…'
   zh-CN: '新建文件…'
