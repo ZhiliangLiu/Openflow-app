@@ -4,6 +4,7 @@ use gpui_kit::component::Size;
 use gpui_kit::px;
 use serde::Deserialize;
 use serde::Serialize;
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -25,6 +26,8 @@ impl StyleTokens {
 
 static PRECISION: StyleTokens = StyleTokens {
     default_size: Size::Small,
+    motion: PRECISION_MOTION,
+    layout: PRECISION_LAYOUT,
     radius: RadiusTokens {
         xs: px(2.),
         sm: px(4.),
@@ -32,6 +35,8 @@ static PRECISION: StyleTokens = StyleTokens {
         lg: px(6.),
         full: px(999.),
         panel: px(0.),
+        overlay: px(10.),
+        card: px(8.),
     },
     border: BorderTokens {
         width: px(1.),
@@ -62,6 +67,9 @@ static PRECISION: StyleTokens = StyleTokens {
         popover_blur: px(16.),
         popover_y: px(4.),
         popover_spread: px(-4.),
+        overlay_blur: px(32.),
+        overlay_y: px(12.),
+        overlay_spread: px(-8.),
         node_blur: px(0.),
         node_y: px(0.),
         control_blur: px(0.),
@@ -81,6 +89,26 @@ static PRECISION: StyleTokens = StyleTokens {
 
 static TACTILE: StyleTokens = StyleTokens {
     default_size: Size::Medium,
+    motion: MotionTokens {
+        fast: Duration::from_millis(120),
+        normal: TACTILE_NORMAL,
+        emphasis: Duration::from_millis(280),
+        slow: TACTILE_SLOW,
+        stagger_step: Duration::from_millis(30),
+        spring_control: SpringTokens {
+            response: TACTILE_NORMAL,
+            ..PRECISION_MOTION.spring_control
+        },
+        spring_move: SpringTokens {
+            response: TACTILE_SLOW,
+            ..PRECISION_MOTION.spring_move
+        },
+        ..PRECISION_MOTION
+    },
+    layout: LayoutTokens {
+        canvas_edge_margin: px(16.),
+        ..PRECISION_LAYOUT
+    },
     radius: RadiusTokens {
         xs: px(6.),
         sm: px(8.),
@@ -88,6 +116,8 @@ static TACTILE: StyleTokens = StyleTokens {
         lg: px(14.),
         full: px(999.),
         panel: px(14.),
+        overlay: px(16.),
+        card: px(14.),
     },
     border: BorderTokens {
         width: px(1.),
@@ -118,6 +148,9 @@ static TACTILE: StyleTokens = StyleTokens {
         popover_blur: px(40.),
         popover_y: px(16.),
         popover_spread: px(-8.),
+        overlay_blur: px(56.),
+        overlay_y: px(24.),
+        overlay_spread: px(-12.),
         node_blur: px(12.),
         node_y: px(4.),
         control_blur: px(2.),
@@ -135,9 +168,84 @@ static TACTILE: StyleTokens = StyleTokens {
     },
 };
 
+const PRECISION_NORMAL: Duration = Duration::from_millis(160);
+const PRECISION_SLOW: Duration = Duration::from_millis(300);
+const TACTILE_NORMAL: Duration = Duration::from_millis(200);
+const TACTILE_SLOW: Duration = Duration::from_millis(340);
+
+const PRECISION_MOTION: MotionTokens = MotionTokens {
+    instant: Duration::ZERO,
+    fast: Duration::from_millis(100),
+    normal: PRECISION_NORMAL,
+    emphasis: Duration::from_millis(240),
+    slow: PRECISION_SLOW,
+    hold: Duration::from_millis(1000),
+    confirm_hold: Duration::from_millis(1600),
+    stagger_step: Duration::from_millis(24),
+    stagger_max_items: 8,
+    distance_short: px(4.),
+    distance_medium: px(8.),
+    easing_enter: CubicBezier {
+        x1: 0.16,
+        y1: 1.,
+        x2: 0.3,
+        y2: 1.,
+    },
+    easing_exit: CubicBezier {
+        x1: 0.4,
+        y1: 0.,
+        x2: 1.,
+        y2: 1.,
+    },
+    easing_move: CubicBezier {
+        x1: 0.2,
+        y1: 0.,
+        x2: 0.,
+        y2: 1.,
+    },
+    spring_control: SpringTokens {
+        response: PRECISION_NORMAL,
+        damping: 1.,
+    },
+    spring_move: SpringTokens {
+        response: PRECISION_SLOW,
+        damping: 0.85,
+    },
+};
+
+const PRECISION_LAYOUT: LayoutTokens = LayoutTokens {
+    page_padding_top: px(48.),
+    page_padding_top_hero: px(56.),
+    page_padding_top_compact: px(24.),
+    page_padding_x: px(48.),
+    page_padding_x_compact: px(32.),
+    page_padding_bottom: px(40.),
+    section_gap: px(28.),
+    reading_width: px(720.),
+    wide_width: px(1080.),
+    browse_max_width: px(1440.),
+    grid_columns: 12,
+    grid_gutter: px(24.),
+    grid_gutter_compact: px(16.),
+    sidebar_width: px(232.),
+    sidebar_min_width: px(180.),
+    sidebar_max_width: px(320.),
+    rail_width: px(52.),
+    activity_width: px(300.),
+    agent_panel_width: px(400.),
+    dialog_sm: px(360.),
+    dialog_md: px(440.),
+    dialog_lg: px(560.),
+    overlay_edge_margin: px(24.),
+    canvas_edge_margin: px(12.),
+};
+
+#[non_exhaustive]
 #[derive(Clone, Debug, PartialEq)]
 pub struct StyleTokens {
     pub default_size: Size,
+    pub motion: MotionTokens,
+    pub layout: LayoutTokens,
     pub radius: RadiusTokens,
     pub border: BorderTokens,
     pub space: SpaceTokens,
@@ -148,6 +256,103 @@ pub struct StyleTokens {
     pub canvas: CanvasStyleTokens,
 }
 
+impl Default for StyleTokens {
+    fn default() -> Self {
+        PRECISION.clone()
+    }
+}
+
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MotionTokens {
+    pub instant: Duration,
+    pub fast: Duration,
+    pub normal: Duration,
+    pub emphasis: Duration,
+    pub slow: Duration,
+    pub hold: Duration,
+    pub confirm_hold: Duration,
+    pub stagger_step: Duration,
+    pub stagger_max_items: usize,
+    pub distance_short: Pixels,
+    pub distance_medium: Pixels,
+    pub easing_enter: CubicBezier,
+    pub easing_exit: CubicBezier,
+    pub easing_move: CubicBezier,
+    pub spring_control: SpringTokens,
+    pub spring_move: SpringTokens,
+}
+
+impl Default for MotionTokens {
+    fn default() -> Self {
+        PRECISION_MOTION
+    }
+}
+
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CubicBezier {
+    pub x1: f32,
+    pub y1: f32,
+    pub x2: f32,
+    pub y2: f32,
+}
+
+impl Default for CubicBezier {
+    fn default() -> Self {
+        PRECISION_MOTION.easing_move
+    }
+}
+
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpringTokens {
+    pub response: Duration,
+    pub damping: f32,
+}
+
+impl Default for SpringTokens {
+    fn default() -> Self {
+        PRECISION_MOTION.spring_control
+    }
+}
+
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayoutTokens {
+    pub page_padding_top: Pixels,
+    pub page_padding_top_hero: Pixels,
+    pub page_padding_top_compact: Pixels,
+    pub page_padding_x: Pixels,
+    pub page_padding_x_compact: Pixels,
+    pub page_padding_bottom: Pixels,
+    pub section_gap: Pixels,
+    pub reading_width: Pixels,
+    pub wide_width: Pixels,
+    pub browse_max_width: Pixels,
+    pub grid_columns: u16,
+    pub grid_gutter: Pixels,
+    pub grid_gutter_compact: Pixels,
+    pub sidebar_width: Pixels,
+    pub sidebar_min_width: Pixels,
+    pub sidebar_max_width: Pixels,
+    pub rail_width: Pixels,
+    pub activity_width: Pixels,
+    pub agent_panel_width: Pixels,
+    pub dialog_sm: Pixels,
+    pub dialog_md: Pixels,
+    pub dialog_lg: Pixels,
+    pub overlay_edge_margin: Pixels,
+    pub canvas_edge_margin: Pixels,
+}
+
+impl Default for LayoutTokens {
+    fn default() -> Self {
+        PRECISION_LAYOUT
+    }
+}
+
+#[non_exhaustive]
 #[derive(Clone, Debug, PartialEq)]
 pub struct RadiusTokens {
     pub xs: Pixels,
@@ -156,6 +361,14 @@ pub struct RadiusTokens {
     pub lg: Pixels,
     pub full: Pixels,
     pub panel: Pixels,
+    pub overlay: Pixels,
+    pub card: Pixels,
+}
+
+impl Default for RadiusTokens {
+    fn default() -> Self {
+        PRECISION.radius.clone()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -186,6 +399,7 @@ pub struct FontTokens {
     pub size_lg: Pixels,
 }
 
+#[non_exhaustive]
 #[derive(Clone, Debug, PartialEq)]
 pub struct ElevationTokens {
     pub panel_blur: Pixels,
@@ -194,10 +408,19 @@ pub struct ElevationTokens {
     pub popover_blur: Pixels,
     pub popover_y: Pixels,
     pub popover_spread: Pixels,
+    pub overlay_blur: Pixels,
+    pub overlay_y: Pixels,
+    pub overlay_spread: Pixels,
     pub node_blur: Pixels,
     pub node_y: Pixels,
     pub control_blur: Pixels,
     pub control_y: Pixels,
+}
+
+impl Default for ElevationTokens {
+    fn default() -> Self {
+        PRECISION.elevation.clone()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -305,6 +528,9 @@ pub enum TypographyRole {
     Shortcut,
     Metadata,
     Code,
+    Display,
+    Body,
+    Hero,
 }
 
 #[non_exhaustive]
@@ -394,6 +620,9 @@ impl StyleTokens {
             Size::Size(_) => metrics.text * 1.4,
         };
         let (font_size, line_height, weight) = match role {
+            Display => (px(32.), px(40.), FontWeight::SEMIBOLD),
+            Body => (px(13.), px(20.), FontWeight::NORMAL),
+            Hero => (px(40.), px(48.), FontWeight::SEMIBOLD),
             PageTitle => (px(26.), px(36.), FontWeight::SEMIBOLD),
             ModalTitle => (px(17.), px(24.), FontWeight::SEMIBOLD),
             SectionTitle => (self.font.size_lg, px(22.), FontWeight::SEMIBOLD),
@@ -436,7 +665,8 @@ impl StyleTokens {
             family: match role {
                 Shortcut | Metadata | Code => "JetBrains Mono",
                 PageTitle | ModalTitle | SectionTitle | PanelTitle | Control | Button
-                | Multiline | Navigation | Caption | FieldLabel | Eyebrow | Tag => "PingFang SC",
+                | Multiline | Navigation | Caption | FieldLabel | Eyebrow | Tag | Display
+                | Body | Hero => "PingFang SC",
             },
             size: font_size,
             line_height,
@@ -521,6 +751,9 @@ mod tests {
 
         let style = StyleTokens::for_style(StyleTheme::Precision);
         for (role, size, weight) in [
+            (Display, [32., 40.], FontWeight::SEMIBOLD),
+            (Body, [13., 20.], FontWeight::NORMAL),
+            (Hero, [40., 48.], FontWeight::SEMIBOLD),
             (PageTitle, [26., 36.], FontWeight::SEMIBOLD),
             (ModalTitle, [17., 24.], FontWeight::SEMIBOLD),
             (SectionTitle, [16., 22.], FontWeight::SEMIBOLD),

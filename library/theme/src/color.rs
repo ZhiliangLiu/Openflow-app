@@ -78,7 +78,7 @@ pub(crate) fn mix_srgb(color: Rgba, other: Rgba, weight: f32) -> Rgba {
         r: color.r * weight + other.r * (1. - weight),
         g: color.g * weight + other.g * (1. - weight),
         b: color.b * weight + other.b * (1. - weight),
-        a: 1.,
+        a: color.a * weight + other.a * (1. - weight),
     }
 }
 
