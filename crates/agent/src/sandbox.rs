@@ -250,6 +250,7 @@ mod tests {
         assert!(!profile.contains("(allow file-write* (subpath"));
     }
 
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn cancellation_terminates_the_process_group() {
         let root = tempfile::tempdir().expect("tempdir");
@@ -283,6 +284,7 @@ mod tests {
         assert!(result.exit_code.is_none());
     }
 
+    #[cfg(target_os = "macos")]
     #[tokio::test]
     async fn sandboxed_shell_reads_stdin() {
         use std::io::Write;
