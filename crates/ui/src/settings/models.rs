@@ -1145,7 +1145,6 @@ impl TextModelsPage {
                                         });
                                     }),
                             )
-                            .child(div().flex_1())
                             .when_some(editing, |footer, (provider_id, name)| {
                                 footer.child(
                                     action_button("text-provider-delete", true, cx)

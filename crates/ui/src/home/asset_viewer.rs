@@ -240,18 +240,11 @@ impl Render for ImageViewer {
         let available_height = (viewport_height - margin * 2.0 - 152.0).max(1.0);
         let base_width = self.base_width.min(available_width);
         let base_height = self.base_height.min(available_height);
-        let total = self.paths.len();
         let filename = self
             .paths
             .get(self.index)
             .map(asset_name)
             .unwrap_or_default();
-        let position = t!(
-            "assets.viewer.position",
-            index = self.index + 1,
-            total = total
-        )
-        .into_owned();
         let zoom_text = format!("{:.0}%", self.zoom * 100.0);
         let image = self.frames.get(&self.index).cloned();
         let has_image = image.is_some();
@@ -263,7 +256,6 @@ impl Render for ImageViewer {
         let next_label = SharedString::from(t!("assets.viewer.next").into_owned());
         let zoom_in_label = SharedString::from(t!("assets.viewer.zoom_in").into_owned());
         let zoom_out_label = SharedString::from(t!("assets.viewer.zoom_out").into_owned());
-        let close_label = SharedString::from(t!("assets.viewer.close").into_owned());
         let fit_label = SharedString::from(t!("assets.viewer.fit").into_owned());
         v_flex()
             .id("asset-image-viewer")
@@ -275,33 +267,6 @@ impl Render for ImageViewer {
             .on_key_down(cx.listener(|viewer, event: &KeyDownEvent, window, cx| {
                 viewer.on_key_down(event, window, cx);
             }))
-            .child(
-                h_flex()
-                    .w_full()
-                    .min_w_0()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        typography(
-                            Label::new(filename).min_w_0().truncate(),
-                            TypographyRole::PanelTitle,
-                            size,
-                            cx,
-                        )
-                        .flex_1(),
-                    )
-                    .child(
-                        typography(Label::new(position), TypographyRole::Caption, size, cx)
-                            .text_color(text_muted)
-                            .flex_shrink_0(),
-                    )
-                    .child(
-                        action_button("asset-viewer-close", true, cx)
-                            .ghost()
-                            .label(close_label)
-                            .on_click(cx.listener(|_, _, window, cx| window.close_dialog(cx))),
-                    ),
-            )
             .child(
                 div()
                     .relative()
@@ -478,6 +443,28 @@ pub fn open_image_viewer(
     let focus = viewer.read(cx).focus_handle.clone();
     let preferred_width = base_width + 42.0;
     window.open_dialog(cx, move |dialog, window, cx| {
+        let viewer = viewer.clone();
+        let (filename, position) = {
+            let state = viewer.read(cx);
+            let filename = state
+                .paths
+                .get(state.index)
+                .map(asset_name)
+                .unwrap_or_default();
+            let position = SharedString::from(
+                t!(
+                    "assets.viewer.position",
+                    index = state.index + 1,
+                    total = state.paths.len()
+                )
+                .into_owned(),
+            );
+            (filename, position)
+        };
+        let theme = cx.global::<AppTheme>();
+        let size = theme.style.default_size;
+        let text_muted = theme.colors.text.muted;
+        let close_label = SharedString::from(t!("assets.viewer.close").into_owned());
         dialog_style(
             dialog.close_button(false),
             dialog_width(px(preferred_width), window),
@@ -485,8 +472,32 @@ pub fn open_image_viewer(
         )
         .p(px(20.0))
         .gap_2()
-        .title(t!("assets.viewer.title").into_owned())
-        .child(viewer.clone())
+        .title(filename)
+        .content(move |content, _, cx| {
+            content.absolute().top_0().left_0().w_full().child(
+                h_flex()
+                    .items_center()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        typography(
+                            Label::new(position.clone()),
+                            TypographyRole::Caption,
+                            size,
+                            cx,
+                        )
+                        .text_color(text_muted)
+                        .flex_shrink_0(),
+                    )
+                    .child(
+                        action_button("asset-viewer-close", true, cx)
+                            .ghost()
+                            .label(close_label.clone())
+                            .on_click(|_, window, cx| window.close_dialog(cx)),
+                    ),
+            )
+        })
+        .child(viewer)
     });
     window.on_next_frame(move |window, cx| focus.focus(window, cx));
 }
