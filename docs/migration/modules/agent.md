@@ -1,281 +1,281 @@
 # `agent`
 
-> 优先级：P1　负责 agent：未分配　类型：业务 crate　位置：`crates/agent/`
+> Priority: P1　Owner agent: unassigned　Type: business crate　Location: `crates/agent/`
 
-本规格定义 `crates/agent/` 的运行时契约、会话文件格式与模块验收。回合循环、工具框架、命令与补丁工具、上下文压缩和子 Agent 编排由 Openflow 编写；macOS Seatbelt 策略取自 OpenAI Codex（下称 Codex）的 Rust 实现，按[Codex 来源](#codex-来源)复制。会话存储、团队、自动化、提示词与宿主端口由 Openflow 编写。实施见 [agent 施工单](../tasks/agent.md)。
+This spec defines the runtime contract, session file format and module acceptance for `crates/agent/`. The turn loop, tool framework, command and patch tools, context compaction and subagent orchestration are written by Openflow; the macOS Seatbelt policies are taken from OpenAI Codex's (hereafter Codex) Rust implementation and copied per the [Codex source](#codex-source). Session storage, teams, automation, prompts and host ports are written by Openflow. Implementation is in the [agent work order](../tasks/agent.md).
 
-## 职责
+## Responsibilities
 
-Agent 的**运行时**：会话、上下文、模型流消费、工具编排、命令与补丁、子 Agent、团队、自动化、取消。模型请求通过 `providers` 完成。
+The agent's **runtime**: sessions, context, model stream consumption, tool orchestration, commands and patches, subagents, teams, automation, cancellation. Model requests go through `providers`.
 
-- **会话**：创建、续写、分支、压缩、重试、取消；会话使用 Openflow 的 JSONL 记录日志格式，见[会话文件](#会话文件)。
-- **一轮对话**：Openflow 的回合（turn）循环，行为参考 Codex：组装系统提示词、技能目录、上下文，调用模型，处理思考、文本、工具调用，直到完成或被打断。
-- **工具编排**：工具注册表、路由、编排器与并行调度，行为参考 Codex。宿主工具经 `Tool` trait 注入，支持授权、超时、取消、提问（向用户询问）。
-- **待办清单**：`update_plan` 让模型维护可见的步骤清单，随 `Checklist` 事件交给界面。
-- **命令与补丁**：`exec_command`、`write_stdin` 在 macOS Seatbelt 沙箱内执行命令，`apply_patch` 经 `WorkspaceFiles` 端口修改工作区文件。命令与补丁的审批逐次向用户确认。
-- **消息队列**：运行中收到的新消息分"插话（steer）"与"追加（followUp）"，可编辑、取回、改派。队列由 Openflow 层持有，在 Codex 回合的注入点交付。
-- **计划模式、目标模式**：计划模式只读探索并提交计划；目标模式按轮次推进直到完成、暂停或受阻。
-- **子 Agent 与团队**：Codex multi-agent v2 的生成、消息、等待与中断；团队成员映射为 Agent 角色；汇报、同伴消息、远程团队。
-- **自动化**：定时任务（一次、间隔、每日、每周），认领防重复，运行记录。
-- **运行装配**：每次运行按作用域取得工具、解析模型、取得执行环境；都经端口提供。
-- **临时会话**：只存在于内存、不写会话文件的对话，供 `trumanmap` 的 AI 布景等调用方使用。
-- **事件**：向外发出统一事件流，供 `ui` 渲染。
+- **Sessions**: create, continue, branch, compact, retry, cancel; sessions use Openflow's JSONL record-log format, see [session files](#session-files).
+- **One conversation turn**: Openflow's turn loop, modeled on Codex: assemble the system prompt, skill catalog and context, call the model, process thinking, text and tool calls until done or interrupted.
+- **Tool orchestration**: tool registry, routing, orchestrator and parallel scheduling, modeled on Codex. Host tools are injected through the `Tool` trait and support authorization, timeouts, cancellation and asking the user.
+- **Todo checklist**: `update_plan` lets the model maintain a visible step list, delivered to the interface with `Checklist` events.
+- **Commands and patches**: `exec_command` and `write_stdin` run commands inside the macOS Seatbelt sandbox, and `apply_patch` modifies workspace files through the `WorkspaceFiles` port. Command and patch approval asks the user each time.
+- **Message queue**: new messages received during a run are divided into "steer" and "followUp" and can be edited, taken back and reassigned. The queue is held by the Openflow layer and delivered at Codex's turn injection points.
+- **Plan mode, goal mode**: plan mode explores read-only and submits a plan; goal mode advances round by round until completion, pause or blockage.
+- **Subagents and teams**: Codex multi-agent v2 spawn, messaging, waiting and interruption; team members map to agent roles; reports, peer messages, remote teams.
+- **Automation**: scheduled tasks (once, interval, daily, weekly), claim-based deduplication, run records.
+- **Run assembly**: each run obtains tools, resolves the model and obtains the execution environment by scope; all through ports.
+- **Temporary sessions**: conversations that exist only in memory and write no session file, used by callers such as `trumanmap`'s AI set dressing.
+- **Events**: emit a unified event stream for `ui` to render.
 
-## master 参考
+## master reference
 
-路径相对仓库根目录，用 `git show master:<路径>` 查看。事件集合、队列语义、提示词、团队与自动化的字段语义以 `master` 为准对照。`master` 写入的会话文件（基于 `@earendil-works/pi-coding-agent` 0.85.1 的树形 JSONL）不迁移，见[会话文件](#会话文件)。
+Paths are relative to the repository root; view them with `git show master:<path>`. Event sets, queue semantics, prompts, and the field semantics of teams and automation are checked against `master`. Session files written by `master` (tree JSONL based on `@earendil-works/pi-coding-agent` 0.85.1) are not migrated, see [session files](#session-files).
 
-| 路径 | 内容 | 保留 | 丢弃 |
+| Path | Content | Keep | Discard |
 |---|---|---|---|
-| `apps/server/src/agent/runtime/types.ts` | `AgentEvent` 联合：`plan`、`goal`、`goalRound`、`text`/`thinking`（`blockId`、`delta`、`content`、`done`）、`retry`、`compaction`、`tool`、`canvasCall`、`question`、`error`、`session`、`userMessage`、`subAgent`、`subAgentEvent`、`report`、`agentMessage`、`accepted`、`queue`、`stats`、`done`；`AgentSchedule`、`AgentAutomation*`、`AgentGoal`、`AgentMention`、`AgentSubAgent`、`AgentQueue`、`AgentStats`、`AgentContext` | 事件集合与字段语义（`ui` 依赖）；调度四种；目标状态 `active/paused/completed/blocked`；子 Agent 状态 `running/completed/error/limited/cancelled/inputRequired` | `canvasCall` 回传 HTTP 桥的形态（改为 `app` 端口） |
-| `apps/server/src/agent/runtime/sessions.ts` | 活跃会话与运行登记、停止、队列（取回、改为插话）、命令（计划、目标）、子 Agent 更新、用户消息校验（附件最多 20 个，类型限图片、视频、`text/plain` 或可读文档）、`getAgentTaskId`（任务边界：用户消息、`openflowDeletedUser`、目标轮次、发起新一轮的同伴消息）；会话文件在 `<工作区>/.agent/sessions/<名>.jsonl`，名字匹配 `^[\w-]+\.jsonl$` | 会话目录、文件名规则、任务边界规则、队列语义（已被取走但未显示的消息不能再编辑）、请求进入时即登记（停止可覆盖授权与初始化期间）、进程退出不恢复任务 | 文件锁与单进程假设的 SDK 细节 |
-| `apps/server/src/agent/runtime/prompt.ts` | 默认系统提示词（Openflow 创作搭档）、回复语言规则、`buildSystemPrompt`（技能目录、平台、时间、条件块与插值，只支持单层条件块）、长度上限 50000 | 提示词内容与上限；回复沿用用户本轮语言和字形 | 无 |
-| `apps/server/src/agent/runtime/model.ts`（`getAgentModelConfiguration`）、`apps/server/src/agent/runtime/requests.ts`（`configureAgentRequests`） | 模型配置组装：`thinkingLevel` 为 `off` 而模型没有声明 `off` 档时按未指定处理；指定了模型不支持的档位返回 400 `UNSUPPORTED_REASONING_EFFORT`；未指定时有效档位为 `off`，`openflowReasoning` 写 `null`。请求配置：重试与退避（真正开始下一次生成才替换失败片段，只有排队的插话用户消息能唤醒退避）、请求体与图片大小限制、图片附件化、上传后文件 ID 不占内联预算、停止时不等待挂起的返回 | 档位语义、预算规则（部分移入 `providers`）；重试节奏与退避由 Openflow 的重试逻辑决定 | Pi 的钩子机制 |
-| `apps/server/src/agent/runtime/plan.ts`（`createPlanTool`）、`apps/server/src/agent/runtime/goal.ts`（`applyGoalCommand`） | 计划模式：开启后只读，方案完整后调用 `exit_plan_mode` 提交 Markdown，批准才执行；目标：`id`、`revision`、`objective`、`status`、`rounds`、`maxRounds`、`reason`、`running`，命令 `create` 不需要引用；`edit/pause/resume/clear` 需 `id` 与 `revision` 匹配 | 全部状态机与乐观并发（`revision`） | 无 |
-| `apps/server/src/agent/runtime/subAgent.ts`、`apps/server/src/agent/runtime/delegation.ts`、`apps/server/src/agent/runtime/agentTeam.ts`（`getAgentTeam`）及 `apps/server/src/agent/tools/subAgent.ts`、`apps/server/src/agent/tools/agentTeam.ts`、`apps/server/src/agent/tools/report.ts` | 子 Agent、团队、委派与累计用量 | 授权、汇报、同伴消息、`inputRequired`；遇到提问时暂停该批后续操作 | 无 |
-| `apps/server/src/agent/runtime/automations.ts`（`readStore`、`saveStore`、`launch`、`execute`、`restoreSchedule`、`startAutomations`、`stopAutomations`）、`apps/server/src/agent/runtime/schedule.ts`（`automationSchema`、`nextScheduleAt`）及 `apps/server/src/agent/tools/automation.ts`（`manageAutomation`） | 自动化格式校验、认领、定时、手动派发、关停和恢复；`manageAutomation` 工具的动作（`list`、`create`、`edit`、`pause`、`resume`、`run`、`cancel`、`delete`）、`destination`（`current`、`new`）、`after` 相对秒数调度和修订校验 | 一次提交运行 ID、手动队列请求与下次时间；切换系统时间后重算、会话忙时稍后尝试；重启标记中断 | SDK 调用和在单 JS 事件循环中同步记账的实现 |
-| `apps/server/src/utils/conf/index.ts`（`configDirectory`、`config`）、`apps/desktop/src/connection.ts`（`createDesktopConnection`） | 设置数据目录与桌面调度器的启动、退出时机 | 自动化文件和 `settings.json` 同级；生命周期由宿主驱动 | HTTP 宿主 |
-| `apps/server/src/agent/runtime/mentions.ts`（`snapshotMentions`）、`apps/server/src/agent/runtime/imageAttachments.ts`（`getAgentImageReference`、`saveAgentImage`）、`apps/server/src/agent/runtime/delivery.ts`（`configureAgentDelivery`）、`apps/server/src/agent/mentionFiles.ts`、`apps/server/src/agent/mentionSources.ts` | `@` 提及、图像附件引用与消息投递 | 提及、外置图像和消息来源的数据形状 | JS SDK 钩子 |
-| `apps/server/src/utils/personalization.ts`（`readDocument`、`saveDocument`、`isMemoryEnabled`）、`apps/server/src/agent/runtime/resources.ts`（`createAgentResources`） | 全局指令与长期记忆；工作区根目录的 `AGENTS.md`（只读根目录，不向父目录扫描，缺失按空，读取失败报错）；设置 `agentSystemPrompt` 作为默认系统提示词 | 数据根路径、默认开关、内容修订与提示词注入、`AGENTS.md` 读取规则、`agentSystemPrompt` | JS SDK 资源钩子 |
-| `apps/server/src/utils/singleAgent/`、`apps/server/src/routes/singleAgent/`（`create`、`run`、`control`、`answer`、`toolResult`） | 临时对话：内存会话、客户端工具回调、`pause`/`resume`/`stop`/`close`、提问回答、一次只允许一个运行（409）、没有指定目录时在数据目录下为会话建私有目录并在关闭时删除；`create` 的 `tools` 最多 128 项、`systemPrompt` 最多 100 000 字符、客户端工具参数 schema 不超过 100 KB；`run` 的图片最多 16 张、单张 10 MiB、总量 64 MiB，压缩默认关闭 | 全部语义 | HTTP 路由壳、多租户 |
-| `apps/server/src/agent/tools/index.ts`（`createAgentTools`）、`apps/server/src/agent/tools/memory.ts`、`packages/tools/` | 内置工具注册、参数与执行模式 | 工具名、描述、参数 schema 和并行或顺序语义；画布、工作区、素材、浏览器和转码由 `app` 注入 | TS 插件加载机制 |
-| `apps/server/src/agent/skills/index.ts`（`loadAgentSkills`）、`apps/server/src/utils/skills/files.ts`（`locate`）、`apps/server/src/utils/teams/files.ts`、`apps/server/src/agent/teams/index.ts`、`apps/server/src/agent/teams/remote.ts`、`packages/teams/storyboardTeam/team.json`、`packages/skills/canvas/SKILL.md` | `SKILL.md`、`team.json`（`name`、`displayName`、`description`、`version`、`entry`、`members.<名>.{description, instructions, delegates, tools, skills, knowledge}`、团队私有 `tools`）、`members/*.md`、`knowledge/` 的读取；`teamResources`、`delegate`、`requestInput` 三个团队内工具；`/skill:<名>` 命令 | 旧团队和技能文件、成员的工具与资源引用 | 远程团队传输归 `connectors`，本模块只定义端口 |
-| `apps/server/src/agent/a2a/index.ts`、`apps/server/src/agent/bridge/canvas.ts`（`createCanvasContext`）、`apps/server/src/agent/bridge/question.ts`（`createQuestionContext`、`answerQuestion`） | A2A 出站、画布与提问回传 | 工具提出问题，宿主转交界面并把回答送回原工具 | HTTP 桥 |
-| `apps/web/src/components/agent/replyStream.ts`、`apps/web/src/lib/agentControl.ts` | 前端消费流事件及停止请求 | 事件字段、内容增量和取消时序作为 `app` 和 `ui` 的对照 | Web 界面实现 |
+| `apps/server/src/agent/runtime/types.ts` | `AgentEvent` union: `plan`, `goal`, `goalRound`, `text`/`thinking` (`blockId`, `delta`, `content`, `done`), `retry`, `compaction`, `tool`, `canvasCall`, `question`, `error`, `session`, `userMessage`, `subAgent`, `subAgentEvent`, `report`, `agentMessage`, `accepted`, `queue`, `stats`, `done`; `AgentSchedule`, `AgentAutomation*`, `AgentGoal`, `AgentMention`, `AgentSubAgent`, `AgentQueue`, `AgentStats`, `AgentContext` | event set and field semantics (`ui` depends on them); the four schedule kinds; goal states `active/paused/completed/blocked`; subagent states `running/completed/error/limited/cancelled/inputRequired` | the form in which `canvasCall` calls back the HTTP bridge (replaced by an `app` port) |
+| `apps/server/src/agent/runtime/sessions.ts` | Active session and run registration, stop, queues (take back, change to steer), commands (plan, goal), subagent updates, user message validation (at most 20 attachments, types limited to images, video, `text/plain` or readable documents), `getAgentTaskId` (task boundary: user message, `openflowDeletedUser`, goal round, peer message that starts a new turn); session files under `<workspace>/.agent/sessions/<name>.jsonl`, names matching `^[\w-]+\.jsonl$` | session directory, file name rules, task boundary rules, queue semantics (a message already taken but not yet displayed cannot be edited again), registration at request entry (stop can cover authorization and initialization), no task recovery after process exit | SDK details of file locks and the single-process assumption |
+| `apps/server/src/agent/runtime/prompt.ts` | Default system prompt (Openflow creative partner), reply language rules, `buildSystemPrompt` (skill catalog, platform, time, conditional blocks and interpolation, single-level conditionals only), length limit 50000 | prompt content and limit; replies follow the user's language and script for the turn | none |
+| `apps/server/src/agent/runtime/model.ts` (`getAgentModelConfiguration`), `apps/server/src/agent/runtime/requests.ts` (`configureAgentRequests`) | Model configuration assembly: `thinkingLevel` `off` when the model has not declared an `off` tier is treated as unspecified; specifying a tier the model does not support returns 400 `UNSUPPORTED_REASONING_EFFORT`; when unspecified the effective tier is `off` and `openflowReasoning` writes `null`. Request configuration: retries and backoff (a failed fragment is replaced only when the next generation actually starts, and only queued steering user messages can wake the backoff), request body and image size limits, image attachment handling, uploaded file IDs not counting against the inline budget, not waiting for pending returns on stop | tier semantics, budget rules (partly moved into `providers`); retry cadence and backoff are decided by Openflow's retry logic | Pi's hook mechanism |
+| `apps/server/src/agent/runtime/plan.ts` (`createPlanTool`), `apps/server/src/agent/runtime/goal.ts` (`applyGoalCommand`) | Plan mode: read-only after activation, calls `exit_plan_mode` to submit Markdown once the plan is complete, and executes only after approval; goals: `id`, `revision`, `objective`, `status`, `rounds`, `maxRounds`, `reason`, `running`, the `create` command needs no reference; `edit/pause/resume/clear` require a matching `id` and `revision` | the whole state machine and optimistic concurrency (`revision`) | none |
+| `apps/server/src/agent/runtime/subAgent.ts`, `apps/server/src/agent/runtime/delegation.ts`, `apps/server/src/agent/runtime/agentTeam.ts` (`getAgentTeam`) plus `apps/server/src/agent/tools/subAgent.ts`, `apps/server/src/agent/tools/agentTeam.ts`, `apps/server/src/agent/tools/report.ts` | Subagents, teams, delegation and cumulative usage | authorization, reports, peer messages, `inputRequired`; pausing the rest of the batch when a question is asked | none |
+| `apps/server/src/agent/runtime/automations.ts` (`readStore`, `saveStore`, `launch`, `execute`, `restoreSchedule`, `startAutomations`, `stopAutomations`), `apps/server/src/agent/runtime/schedule.ts` (`automationSchema`, `nextScheduleAt`) and `apps/server/src/agent/tools/automation.ts` (`manageAutomation`) | Automation format validation, claiming, scheduling, manual dispatch, shutdown and recovery; the `manageAutomation` tool actions (`list`, `create`, `edit`, `pause`, `resume`, `run`, `cancel`, `delete`), `destination` (`current`, `new`), `after` relative-seconds scheduling and revision validation | single committed run ID, manual queue request and next time; recompute after system time changes, retry later when the session is busy; restart marks interrupted | SDK calls and the implementation that accounts synchronously in a single JS event loop |
+| `apps/server/src/utils/conf/index.ts` (`configDirectory`, `config`), `apps/desktop/src/connection.ts` (`createDesktopConnection`) | Settings data directory and the timing of desktop scheduler start and exit | the automation file is a sibling of `settings.json`; lifecycle driven by the host | the HTTP host |
+| `apps/server/src/agent/runtime/mentions.ts` (`snapshotMentions`), `apps/server/src/agent/runtime/imageAttachments.ts` (`getAgentImageReference`, `saveAgentImage`), `apps/server/src/agent/runtime/delivery.ts` (`configureAgentDelivery`), `apps/server/src/agent/mentionFiles.ts`, `apps/server/src/agent/mentionSources.ts` | `@` mentions, image attachment references and message delivery | the data shapes of mentions, external images and message sources | JS SDK hooks |
+| `apps/server/src/utils/personalization.ts` (`readDocument`, `saveDocument`, `isMemoryEnabled`), `apps/server/src/agent/runtime/resources.ts` (`createAgentResources`) | Global instructions and long-term memory; the workspace root `AGENTS.md` (root directory only, no scanning into parent directories, treated as empty when missing, errors reported on read failure); the `agentSystemPrompt` setting as the default system prompt | data root path, default toggle, content revisions and prompt injection, `AGENTS.md` read rules, `agentSystemPrompt` | JS SDK resource hooks |
+| `apps/server/src/utils/singleAgent/`, `apps/server/src/routes/singleAgent/` (`create`, `run`, `control`, `answer`, `toolResult`) | Temporary conversations: in-memory sessions, client tool callbacks, `pause`/`resume`/`stop`/`close`, answering questions, one run at a time (409), a private directory created for the session under the data directory when no directory is specified and deleted on close; `create` accepts at most 128 `tools`, `systemPrompt` at most 100 000 characters, and client tool parameter schemas at most 100 KB; `run` accepts at most 16 images, 10 MiB each and 64 MiB total, with compaction off by default | all semantics | the HTTP route shell, multi-tenancy |
+| `apps/server/src/agent/tools/index.ts` (`createAgentTools`), `apps/server/src/agent/tools/memory.ts`, `packages/tools/` | Built-in tool registration, parameters and execution modes | tool names, descriptions, parameter schemas and parallel or sequential semantics; canvas, workspace, assets, browser and transcoding are injected by `app` | the TS plugin loading mechanism |
+| `apps/server/src/agent/skills/index.ts` (`loadAgentSkills`), `apps/server/src/utils/skills/files.ts` (`locate`), `apps/server/src/utils/teams/files.ts`, `apps/server/src/agent/teams/index.ts`, `apps/server/src/agent/teams/remote.ts`, `packages/teams/storyboardTeam/team.json`, `packages/skills/canvas/SKILL.md` | Reading `SKILL.md`, `team.json` (`name`, `displayName`, `description`, `version`, `entry`, `members.<name>.{description, instructions, delegates, tools, skills, knowledge}`, team-private `tools`), `members/*.md`, `knowledge/`; the three in-team tools `teamResources`, `delegate`, `requestInput`; the `/skill:<name>` command | old team and skill files, member tool and resource references | remote team transport belongs to `connectors`; this module only defines the port |
+| `apps/server/src/agent/a2a/index.ts`, `apps/server/src/agent/bridge/canvas.ts` (`createCanvasContext`), `apps/server/src/agent/bridge/question.ts` (`createQuestionContext`, `answerQuestion`) | A2A egress, canvas and question callbacks | tools ask questions, the host passes them to the interface and returns answers to the original tool | the HTTP bridge |
+| `apps/web/src/components/agent/replyStream.ts`, `apps/web/src/lib/agentControl.ts` | Frontend stream event consumption and stop requests | event fields, content increments and cancellation timing as a reference for `app` and `ui` | the web interface implementation |
 
-## Codex 来源
+## Codex source
 
-[openai/codex](https://github.com/openai/codex) 的 `codex-rs` 为 Apache-2.0 许可，仓库根目录有 `NOTICE`。其 workspace 版本为 `0.0.0`，crates.io 上不存在 `codex-core`（2026-12-07 查询），因此以复制代码的方式引入。复制规则见 [crates/AGENTS.md](../../../crates/AGENTS.md#copied-upstream-code)。
+`codex-rs` in [openai/codex](https://github.com/openai/codex) is Apache-2.0 licensed, with a `NOTICE` at the repository root. Its workspace version is `0.0.0` and `codex-core` does not exist on crates.io (queried 2026-12-07), so it is introduced by copying code. Copying rules are in [crates/AGENTS.md](../../../crates/AGENTS.md#copied-upstream-code).
 
-- **固定修订**：`01bc072f45c6283e3af55b9d4ab32f88c9818a91`（`main`，2026-12-07）。更换修订是单独的变更，更新 `crates/agent/UPSTREAM.md` 与本节。
-- **复制范围**：该修订的回合循环入口 `core/src/codex_thread.rs` 直接依赖 `codex_thread_store`、`codex_rollout`、`codex_history`、`codex_exec_server`、`codex_extension_api`、`codex_models_manager`、`codex_otel` 和 `rmcp`，`core/src/session/mod.rs` 还依赖 `codex_config`、`codex_mcp`、`codex_login`、`codex_core_plugins`、`codex_hooks`、`codex_network_proxy` 等被排除的功能。闭包覆盖 `core` 的 482 个文件（467 个非测试文件加 15 个测试文件），其中 244 个直接引用被排除的 crate；截断后无法在不引入这些功能的情况下编译。因此**不复制 `core` 的回合循环、工具框架、上下文压缩和子 Agent 编排**，这些由 Openflow 按本规格重写。
-- **实际复制**：`sandboxing/src/seatbelt_base_policy.sbpl`、`seatbelt_network_policy.sbpl`、`seatbelt_preferences_policy.sbpl` 三个策略文件原样复制到 `crates/agent/src/codex/sandboxing/`；沙箱调用、命令解析、补丁解析、工具框架与子 Agent 工具由 Openflow 编写，行为参考 Codex 的 `sandboxing`、`shell-command`、`execpolicy`、`apply-patch` 与 `core/src/agent/`。
-- **路径规则**：复制文件保留上游注释与许可证头，首行写明来源路径、固定修订与 `verbatim`；Openflow 编写的适配文件不放进 `src/codex/`，`src/codex.rs` 只声明复制子树。
-- **测试**：复制的策略文件不带上游测试；沙箱行为由 `crates/agent/tests/sandbox.rs` 在 macOS 上覆盖。删除或跳过的上游测试在 `UPSTREAM.md` 写明原因。
+- **Pinned revision**: `01bc072f45c6283e3af55b9d4ab32f88c9818a91` (`main`, 2026-12-07). Changing the revision is a separate change that updates `crates/agent/UPSTREAM.md` and this section.
+- **Copy scope**: at that revision, the turn loop entry `core/src/codex_thread.rs` depends directly on `codex_thread_store`, `codex_rollout`, `codex_history`, `codex_exec_server`, `codex_extension_api`, `codex_models_manager`, `codex_otel` and `rmcp`, and `core/src/session/mod.rs` also depends on `codex_config`, `codex_mcp`, `codex_login`, `codex_core_plugins`, `codex_hooks`, `codex_network_proxy` and other excluded features. The closure covers 482 `core` files (467 non-test plus 15 test files), 244 of which reference excluded crates directly; after truncation it cannot compile without introducing those features. Therefore **the `core` turn loop, tool framework, context compaction and subagent orchestration are not copied**; Openflow rewrites them per this spec.
+- **Actually copied**: the three policy files `sandboxing/src/seatbelt_base_policy.sbpl`, `seatbelt_network_policy.sbpl` and `seatbelt_preferences_policy.sbpl` are copied verbatim into `crates/agent/src/codex/sandboxing/`; sandbox invocation, command parsing, patch parsing, the tool framework and subagent tools are written by Openflow, modeled on Codex's `sandboxing`, `shell-command`, `execpolicy`, `apply-patch` and `core/src/agent/`.
+- **Path rules**: copied files keep upstream comments and license headers, and the first line states the source path, pinned revision and `verbatim`; adapter files written by Openflow do not go into `src/codex/`, and `src/codex.rs` declares only the copied subtree.
+- **Tests**: copied policy files do not bring upstream tests; sandbox behavior is covered by `crates/agent/tests/sandbox.rs` on macOS. Removed or skipped upstream tests are explained in `UPSTREAM.md`.
 
-## 边界（不做什么）
+## Boundaries (what this module does not do)
 
-- **不直接发 HTTP**：模型请求用 `providers::TextClient`。业务 crate 之间的特许边为 `agent → providers`，共享依赖沿用 `types` 和 `logging`。Codex 的 Responses 客户端不复制。
-- **不碰画布、文件、素材、浏览器**：这些能力由 `app` 注册成 `Tool` 实现后注入；本模块不知道画布存在。命令工具启动的子进程与 `apply_patch` 能写的范围由 `ExecutionHost` 给出的工作区根与保护路径限定。
-- **磁盘由宿主管理**。会话与自动化字节分别经 `SessionStore`、`AutomationStore` 交给 `app`，补丁写入经 `WorkspaceFiles`，均由 `app` 经 `workspace` 落盘。沙箱内命令写项目目录是[命令执行与沙箱](#命令执行与沙箱)规定的例外。
-- **不渲染、不做界面文案**：事件与错误只有稳定码，`ui` 本地化。系统提示词是给模型的，不是界面文案，留在本模块。
-- **不做 MCP、A2A、浏览器的协议**：那些在 `connectors`，经 `app` 变成工具。
-- **会话格式是 Openflow 记录日志**：不使用 Codex 的 rollout 与状态数据库（二者牵连账户、线程历史模式和 SQLite），`ResponseItem` 是 Openflow 定义的消息对象子集。
-- **临时会话不落盘**：历史只在内存，私有工作目录由 `app` 创建并在关闭时删除。
-- **不做 Linux、Windows 的命令沙箱**：这两个平台不注册命令工具。
-- **不做账户与计费**。
+- **No direct HTTP**: model requests use `providers::TextClient`. The privileged edge between business crates is `agent → providers`, and shared dependencies follow `types` and `logging`. Codex's Responses client is not copied.
+- **Does not touch the canvas, files, assets or the browser**: those capabilities are registered by `app` as `Tool` implementations and injected; this module does not know the canvas exists. The scope of child processes started by the command tool and of files `apply_patch` can write is bounded by the workspace root and protected paths given by `ExecutionHost`.
+- **The host manages the disk**. Session and automation bytes are handed to `app` through `SessionStore` and `AutomationStore` respectively, and patch writes go through `WorkspaceFiles`, all persisted by `app` through `workspace`. Commands inside the sandbox writing to the project directory is the exception defined in [command execution and sandbox](#command-execution-and-sandbox).
+- **Does not render or produce interface copy**: events and errors have only stable codes, and `ui` localizes them. The system prompt is for the model, not interface copy, and stays in this module.
+- **Does not implement MCP, A2A or browser protocols**: those live in `connectors` and become tools through `app`.
+- **The session format is an Openflow record log**: Codex's rollout and state database are not used (both drag in accounts, thread history modes and SQLite), and `ResponseItem` is the subset of the message objects Openflow defines.
+- **Temporary sessions write nothing to disk**: history lives only in memory, and the private working directory is created by `app` and deleted on close.
+- **Does not implement command sandboxes for Linux or Windows**: these two platforms do not register the command tools.
+- **Does not do accounts or billing**.
 
-## 允许的依赖
+## Allowed dependencies
 
-内部：`types`、`providers`、`logging`。第三方：
+Internal: `types`, `providers`, `logging`. Third-party:
 
-| 用途 | 选型 | 说明 |
+| Purpose | Choice | Notes |
 |---|---|---|
-| 异步与流 | `tokio`、`futures` | |
-| 序列化 | `serde`、`serde_json` | 会话 JSONL、自动化快照和明确需要交换的记录；内部运行事件无需格式承诺 |
-| 时间与调度 | `chrono` 0.4、`chrono-tz` 0.10 | 保留旧调度的夏令时与周序；等待与墙钟由 `Clock` 端口隔离，测试注入假时钟 |
-| 回合、工具、命令、补丁、沙箱、子 Agent | Seatbelt 策略复制自 Codex，其余由 Openflow 编写，见[Codex 来源](#codex-来源) | 不引入 Codex 的网络、登录和遥测依赖 |
-| 令牌估算与压缩触发 | Openflow 的上下文与压缩实现 | 供应商实际用量从 `providers` 获取。对 CJK 文本的偏差见待定问题 |
-| JSON Schema | 内部 draft-07 子集校验 | 校验宿主与 Openflow 工具的参数类型、必填、枚举、对象、数组与组合关键字；不引入额外依赖 |
-| 日志 | `logging` | 本模块不使用 `tracing`；日志规则见[迁移规则的日志一节](../AGENTS.md#日志) |
-| 错误 | `thiserror` | |
-| 标识与哈希 | `uuid` 1（`v4`）、`sha2` 0.10 | 会话条目 ID、运行来源 ID、附件与思考块内容哈希 |
+| Async and streams | `tokio`, `futures` | |
+| Serialization | `serde`, `serde_json` | session JSONL, automation snapshots and records that explicitly need an exchange format; internal run events need no format commitment |
+| Time and scheduling | `chrono` 0.4, `chrono-tz` 0.10 | keep the old scheduling's daylight saving and week ordering; waiting and wall clock are isolated by the `Clock` port, and tests inject a fake clock |
+| Turns, tools, commands, patches, sandbox, subagents | Seatbelt policies copied from Codex, everything else written by Openflow, see [Codex source](#codex-source) | do not introduce Codex's network, login and telemetry dependencies |
+| Token estimation and compaction triggers | Openflow's context and compaction implementation | actual vendor usage comes from `providers`. The deviation for CJK text is in open questions |
+| JSON Schema | an internal draft-07 subset validator | validate parameter types, required fields, enums, objects, arrays and composition keywords for host and Openflow tools; no extra dependency |
+| Logging | `logging` | this module does not use `tracing`; logging rules are in the [logging section of the migration rules](../AGENTS.md#日志) |
+| Errors | `thiserror` | |
+| Identity and hashing | `uuid` 1 (`v4`), `sha2` 0.10 | session entry IDs, run source IDs, attachment and thinking block content hashes |
 
-## 设计
+## Design
 
-### 分层
+### Layers
 
 ```
-AgentRuntime（Openflow 层：会话表、运行登记、队列、命令、事件投影、自动化）
-  └─ Thread（Codex 层：回合循环、任务、历史、压缩、重试）
-       ├─ 模型适配（ResponseItem 与 providers::TextRequest、TextEvent 互转，经 ModelStream）
-       ├─ 工具编排（registry、router、orchestrator、parallel、approvals）
-       │    ├─ 内置工具：exec_command、write_stdin、apply_patch、view_image、tool_search、multi-agent v2
-       │    └─ Openflow 工具：宿主工具、memory、report、exit_plan_mode、目标、manageAutomation、团队工具
-       ├─ 沙箱（Seatbelt，经 /usr/bin/sandbox-exec）
-       └─ 会话记录适配（ResponseItem 与记录日志互转，session.rs）
-SessionStore 端口（读写会话 JSONL）
-AutomationStore 端口（同一数据根内独占调度与持久认领）
-ModelResolver 端口（把供应商、模型与档位解析为 ModelSelection）
-ToolProvider 端口（按运行作用域提供宿主工具）
-ExecutionHost 端口（工作区根、保护路径、`WorkspaceFiles`）
-RemoteTeamPort 端口（远程团队的出站调用）
+AgentRuntime (Openflow layer: session table, run registry, queues, commands, event projection, automation)
+  └─ Thread (Codex layer: turn loop, tasks, history, compaction, retries)
+       ├─ Model adapter (ResponseItem ↔ providers::TextRequest, TextEvent, via ModelStream)
+       ├─ Tool orchestration (registry, router, orchestrator, parallel, approvals)
+       │    ├─ Built-in tools: exec_command, write_stdin, apply_patch, view_image, tool_search, multi-agent v2
+       │    └─ Openflow tools: host tools, memory, report, exit_plan_mode, goal, manageAutomation, team tools
+       ├─ Sandbox (Seatbelt, via /usr/bin/sandbox-exec)
+       └─ Session record adapter (ResponseItem ↔ record log, session.rs)
+SessionStore port (read/write session JSONL)
+AutomationStore port (exclusive scheduling and persistent claims within the same data root)
+ModelResolver port (resolve provider, model and tier into ModelSelection)
+ToolProvider port (provide host tools per run scope)
+ExecutionHost port (workspace root, protected paths, `WorkspaceFiles`)
+RemoteTeamPort port (outbound calls to remote teams)
 ```
 
-Openflow 层与 Codex 层的分工：Openflow 层决定"谁可以运行、用哪个模型、用哪些工具、写到哪个文件"，Codex 层决定"一轮里怎么循环"。Codex 层不读取设置、不直接访问磁盘或网络，所有外部能力都经上面的端口与适配器。
-### 会话文件
+Division of labor between the Openflow layer and the Codex layer: the Openflow layer decides "who may run, with which model, with which tools, writing to which file", and the Codex layer decides "how to loop within one turn". The Codex layer reads no settings and accesses no disk or network directly; all external capabilities go through the ports and adapters above.
+### Session files
 
-会话文件保留在已打开工作区的 `.agent/sessions/<名>.jsonl`。文件名允许 ASCII 字母、数字、下划线或连字符，后缀为 `.jsonl`。路径授权以当前根目录为准。复制项目保留 header 的历史 `cwd` 与 `parentSession`，元数据中的旧路径不授权访问其他根。
+Session files live at `.agent/sessions/<name>.jsonl` inside the open workspace. File names allow ASCII letters, digits, underscores or hyphens and end in `.jsonl`. Path authorization is based on the current root directory. A copied project keeps the history `cwd` and `parentSession` in the header, and old paths in metadata do not authorize access to other roots.
 
-会话是线性的记录日志，整个文件经 `SessionStore` 按修订原子替换。每行一条 JSON 记录：
+A session is a linear record log, and the whole file is replaced atomically by revision through `SessionStore`. Each line is one JSON record:
 
-| 记录 | 字段与规则 |
+| Record | Fields and rules |
 |---|---|
-| `header` | 首行。`format: "openflow-session"`、`version`（当前为 1）、`id`（会话 UUID）、`timestamp`、`cwd`（`WorkspaceId`）、可选 `parentSession`。全新空会话先独占写入 header，之后才可被历史面板列出。 |
-| `item` | `id`、`timestamp`、`item`：Openflow 的 ResponseItem 子集（用户与 assistant 消息、思考、工具调用、工具输出、同伴消息），序列化形态沿用运行时写入的消息对象。每条 `item` 是进入模型上下文与界面历史的原子单位。 |
-| `compaction` | `id`、`timestamp`、`replacement`（本地压缩给出的替换历史，`ResponseItem` 序列）、`tokensBefore`。上下文投影用 `replacement` 取代该记录之前的全部上下文，界面历史仍显示被取代的条目。 |
-| `custom` | `id`、`timestamp`、`customType`、`data`。Openflow 的状态与标注，见下表。 |
+| `header` | First line. `format: "openflow-session"`, `version` (currently 1), `id` (session UUID), `timestamp`, `cwd` (`WorkspaceId`), optional `parentSession`. A brand-new empty session writes the header exclusively first and only then can be listed in the history panel. |
+| `item` | `id`, `timestamp`, `item`: the Openflow subset of ResponseItem (user and assistant messages, thinking, tool calls, tool outputs, peer messages), serialized in the message object form the runtime writes. Each `item` is the atomic unit entering the model context and interface history. |
+| `compaction` | `id`, `timestamp`, `replacement` (the replacement history produced by local compaction, a `ResponseItem` sequence), `tokensBefore`. The context projection uses `replacement` in place of all context before that record, while interface history still shows the superseded entries. |
+| `custom` | `id`, `timestamp`, `customType`, `data`. Openflow state and annotations, see the table below. |
 
-投影按顺序重放有效记录：`openflowRewind` 把有效记录截断到 `entryId`（含），其后的记录留在文件中但不再参与投影，之后追加的新记录重新生效。上下文投影等于最近一条有效 `compaction` 的 `replacement`，加上其后的有效 `item`，去掉被 `openflowDeleted` 与 `openflowRetriedMessage` 隐藏的条目。记录 ID 在文件内唯一，与文件名无关。
+The projection replays valid records in order: `openflowRewind` truncates the valid records up to and including `entryId`, records after it stay in the file but no longer participate in the projection, and new records appended afterwards take effect again. The context projection equals the `replacement` of the most recent valid `compaction` plus the valid `item`s after it, minus entries hidden by `openflowDeleted` and `openflowRetriedMessage`. Record IDs are unique within the file and unrelated to the file name.
 
-未知 `customType`、未知字段和未知记录原样往返，无编辑的写回逐字节保持其余行不变。`master` 写入的会话文件（树形 JSONL，首行没有 `format` 字段）、`version` 高于当前实现的文件和首行不是 header 的文件，在列表中以 `readonly` 摘要出现，不打开、不改写、不删除；打开返回 `agent.session_invalid`。
+Unknown `customType`s, unknown fields and unknown records round-trip as they are, and a write-back without edits keeps the remaining lines byte-identical. Session files written by `master` (tree JSONL whose first line has no `format` field), files whose `version` is higher than the current implementation and files whose first line is not a header appear in the list as `readonly` summaries and are not opened, rewritten or deleted; opening returns `agent.session_invalid`.
 
-Openflow 记录（`custom`）：
+Openflow records (`custom`):
 
-| `customType` | `data` | 投影或行为 |
+| `customType` | `data` | Projection or behavior |
 |---|---|---|
-| `session_info` | `name` | 最新一条为会话显示名 |
-| `model_change`、`thinking_level_change` | `provider`、`modelId`；`thinkingLevel` | 当前模型与思考档，缺省思考档为 `off` |
-| `label` | `targetId`、`label` | 条目标签 |
-| `openflowUserMessage` | `entryId`、`messageId`、`content`、`attachments`、`mentions`、`delivery`、`automation`、`queueId` | 关联一条用户 `item`：用户原文、附件、提及与投递来源；快照按 `messageId` 关联用户消息 |
-| `openflowDeleted` | `entryIds`、可选 `delivery` | 这些 `item` 不进入上下文，界面历史不显示正文 |
-| `openflowRewind` | `entryId` | 见上；重发使用它回到被重发消息之前 |
-| `openflowSubAgent`、`openflowSubAgentInfo` | `file`、`runId`、`parentFile`、`name`、`task`、`status`、`result`、模型与思考档 | 父会话记录委派，子会话记录身份；同一 `file` 以最后一条为准 |
-| `openflowPlanMode` | bool | 计划模式开关，取最新一条 |
-| `openflowGoal` | 目标对象或 `null` | 目标状态机；`revision` 随每轮和每条命令递增 |
-| `openflowGoalRound` | `entryId` | 指向轮次说明的用户 `item`，是任务边界；`GoalRound { reply_to }` 使用该 ID |
-| `openflowReasoning` | `thinkingLevel` | 当前思考档；新运行写入 |
-| `openflowRetriedMessage` | `messageId` | 历史投影隐藏被重试替换的失败 assistant 片段 |
-| `openflowUsage` | `entryId`、`usage` | assistant 片段的用量，失败片段保留 |
-| `openflowTiming` | `outputTokens`、`decodeMs` | 统计 tokens/s；只记录有首个内容增量的生成 |
-| `openflowToolDetails` | `callId`、`details`、`interrupted` | 工具结果的细节（命令的退出码、耗时、沙箱类型等）；被取消的工具标记 `interrupted`，不当作普通失败 |
-| `openflowImageAttachment` | `ImageReference` | 外置图片引用；请求投影按引用读取原图或发送版 |
-| `openflowImageOffload` | `images`、`thinking` | 记录已移出请求预算的图片与需要丢弃的思考块 |
-| `openflowPeerMessage`、`subAgentReport` | `entryId`、`fromFile`、`fromName`、`toFile`、`toName`、`startsTurn`；上报内容 | 与对应的 `item` 关联；`startsTurn` 改变任务边界 |
-| `openflowReasoningReplay` | `entryId`、`providerId`、`protocol`、`connectionRevision`、`data` | 思考 `item` 的回传数据，见下 |
+| `session_info` | `name` | the latest one is the session display name |
+| `model_change`, `thinking_level_change` | `provider`, `modelId`; `thinkingLevel` | current model and thinking tier, the default thinking tier is `off` |
+| `label` | `targetId`, `label` | entry label |
+| `openflowUserMessage` | `entryId`, `messageId`, `content`, `attachments`, `mentions`, `delivery`, `automation`, `queueId` | associates one user `item`: user text, attachments, mentions and delivery source; snapshots associate the user message by `messageId` |
+| `openflowDeleted` | `entryIds`, optional `delivery` | these `item`s do not enter the context, and interface history does not show their bodies |
+| `openflowRewind` | `entryId` | see above; resend uses it to return to just before the resent message |
+| `openflowSubAgent`, `openflowSubAgentInfo` | `file`, `runId`, `parentFile`, `name`, `task`, `status`, `result`, model and thinking tier | the parent session records delegation, the child session records identity; the last record for the same `file` wins |
+| `openflowPlanMode` | bool | plan mode toggle, the latest record wins |
+| `openflowGoal` | a goal object or `null` | the goal state machine; `revision` increments with every round and every command |
+| `openflowGoalRound` | `entryId` | points at the user `item` describing the round and is the task boundary; `GoalRound { reply_to }` uses this ID |
+| `openflowReasoning` | `thinkingLevel` | current thinking tier; written by new runs |
+| `openflowRetriedMessage` | `messageId` | history projection hides the failed assistant fragment replaced by a retry |
+| `openflowUsage` | `entryId`, `usage` | usage of an assistant fragment; failed fragments are kept |
+| `openflowTiming` | `outputTokens`, `decodeMs` | compute tokens/s; only record generations that produced a first content increment |
+| `openflowToolDetails` | `callId`, `details`, `interrupted` | tool result details (command exit code, duration, sandbox type, and so on); cancelled tools are marked `interrupted` and are not treated as ordinary failures |
+| `openflowImageAttachment` | `ImageReference` | external image reference; the request projection reads the original or send version by reference |
+| `openflowImageOffload` | `images`, `thinking` | records images moved out of the request budget and thinking blocks to discard |
+| `openflowPeerMessage`, `subAgentReport` | `entryId`, `fromFile`, `fromName`, `toFile`, `toName`, `startsTurn`; report content | associated with the corresponding `item`; `startsTurn` changes the task boundary |
+| `openflowReasoningReplay` | `entryId`, `providerId`, `protocol`, `connectionRevision`, `data` | replay data of a thinking `item`, see below |
 
-思考 `item` 的回传数据保存在 `openflowReasoningReplay` 中。协议要求保留但没有可见思考文本时，允许以空文本的思考 `item` 关联。回传前由 `agent` 核对当前已授权的供应商、协议及连接修订。`app` 在实际开启流时用同一份已解析连接配置复核，地址、账户或凭据变更后必须使用新修订。来源不明或任一项改变时省略不透明数据，仅保留允许的可见内容。只有正常结束并提交的 assistant 块可用于回传，失败或取消请求的块只用于恢复可见历史。快照、事件、工具参数、摘要输入与日志均排除不透明数据。
+The replay data of a thinking `item` is stored in `openflowReasoningReplay`. When the protocol requires it but there is no visible thinking text, a thinking `item` with empty text may be associated. Before replay, `agent` checks the currently authorized provider, protocol and connection revision. `app` re-checks with the same resolved connection configuration when actually opening the stream, and any address, account or credential change must use the new revision. When the source is unknown or any item changed, omit the opaque data and keep only the allowed visible content. Only assistant blocks that ended normally and were committed may be used for replay; blocks from failed or cancelled requests are used only to restore visible history. Snapshots, events, tool parameters, summary input and logs all exclude opaque data.
 
-### 历史操作、附件与长期记忆
+### History operations, attachments and long-term memory
 
-- 列表只显示工作区能力根内的会话文件。创建独占发布 header；分支把有效记录投影到所选条目，独占创建新文件，header 带 `parentSession`。改名追加 `session_info`，重发按用户 `item` ID 取回原文、附件和提及，追加 `openflowRewind` 回到该消息之前再运行。删除消息经宿主取得操作确认，追加 `openflowDeleted`。忙碌会话拒绝历史改写。磁盘修订冲突保留原件并要求调用方重取快照。
-- 外置图像引用沿用 `openflowImage`，包含 `id`、`path`、`sourcePath`、`mimeType`、`bytes` 和可选 `note`。原图和发送版都使用 `.agent/attachments/<sha256>.<ext>`。读取请求素材时经已授权的工作区附件端口核对长度、格式和哈希。复用已存在的附件前校验内容。`AttachmentStore::publish` 接收原图字节和 `max_send_bytes`，由宿主适配器生成发送版、维护缓存并返回引用；`agent` 不引入图像缩放依赖。缩放或发送预算不足时保留原图及引用，根据旧版规则省略超预算的请求副本。
-- 全局指令读取数据根的 `AGENTS.md`。长期记忆读取 `memories/memory.md`，仅当旧设置 `settings.personalization.memoryEnabled` 明确为 `false` 时关闭注入及工具。宿主注入已授权的读取资源及 `memory` 工具。记忆工具只访问该文件，保留旧版 20000 UTF-16 码元上限、去除前导 BOM 后的 SHA-256 工具修订和读后条件写入。宿主另校验磁盘目录项与内容修订，冲突时保留现有内容。
+- The list shows only session files inside the workspace capability root. Creation publishes the header exclusively; branching projects the valid records up to the selected entry, creates a new file exclusively, and the header carries `parentSession`. Renaming appends `session_info`, resend retrieves the original text, attachments and mentions by user `item` ID, appends `openflowRewind` to return to just before that message and runs again. Deleting messages obtains operation confirmation through the host and appends `openflowDeleted`. A busy session rejects history rewrites. A disk revision conflict keeps the original file and requires the caller to re-fetch the snapshot.
+- External image references keep `openflowImage`, containing `id`, `path`, `sourcePath`, `mimeType`, `bytes` and an optional `note`. Both the original and the send version use `.agent/attachments/<sha256>.<ext>`. When reading requested assets, verify length, format and hash through the authorized workspace attachment port. Verify the content before reusing an existing attachment. `AttachmentStore::publish` receives the original image bytes and `max_send_bytes`; the host adapter generates the send version, maintains the cache and returns the reference; `agent` introduces no image scaling dependency. When scaling or the send budget falls short, keep the original image and reference and, per the old rules, omit request copies that exceed the budget.
+- Global instructions read `AGENTS.md` in the data root. Long-term memory reads `memories/memory.md`, and injection and the tool are disabled only when the old setting `settings.personalization.memoryEnabled` is explicitly `false`. The host injects the authorized read resources and the `memory` tool. The memory tool accesses only that file, preserving the old 20000 UTF-16 code unit limit, the SHA-256 tool revision after removing a leading BOM, and conditional writes after a read. The host also verifies the disk directory entry and content revision, and keeps the existing content on conflict.
 
-### 一轮对话
+### One conversation turn
 
-1. 登记运行（`RunId`），此后立即可以停止。等待宿主登记任务与绑定能力，再开始准备模型请求。
-2. 组装请求：系统提示词（用户自定义的系统提示词，上限 50000 字符）作为 Thread 的基础指令，技能目录、历史、`@` 提及展开和附件作为上下文项。图片预算按图片块计：请求超出预算时，从最旧的图片块开始卸载，先追加 `openflowImageOffload` 再重建请求，同一次请求最多重建 4 次，仍超出则返回 `agent.context_overflow`。工具结果里的图片在持久化前经 `AttachmentStore::publish` 外置并追加 `openflowImageAttachment`。
-3. 模型适配层经 `ModelStream` 消费 `providers::TextEvent`，转成 Codex 层的流事件和 `AgentEvent`。文本与思考分别使用供应商的块 ID，并在运行投影中添加请求范围以避免重试冲突。`ReasoningReplay` 按绑定的思考块保存，视为会话私有内容。`providers` 按调用 ID 拼装工具参数并验证 JSON。适配层按模型声明顺序缓存本轮的完整调用，仅在 `Finished { reason: FinishReason::ToolCalls }` 且所有调用都已完成时一并交给 Thread。过滤、长度截断和未知结束原因阻止派发。取消、流中断或参数不完整均不派发该批调用。 [模型供应商规格](providers.md)
-4. 工具编排由 Openflow 的注册表、路由器与编排器执行：按名字查表，用完整参数校验 schema，校验运行权限后才能进入宿主或沙箱。未知工具、参数错误和拒绝授权作为结构化工具结果交回模型。并行与顺序由调度器决定，宿主工具的 `ExecutionMode` 映射为它的并行声明。需要审批或提问的调用等待期间暂停后续派发。审批与回答绑定项目、会话、运行和调用 ID，只有 `app` 能提交用户交互结果。宿主在实际副作用前再次核对当前授权和取消，并核对审批仍对应原参数与目标。
-5. 在派发变更前持久化 assistant 的完整调用记录。结果持久提交后才继续下一次请求。已有调用记录但缺少工具结果时保留原记录，恢复只投影待核对状态，不自动派发该调用。同一运行中以请求范围和调用 ID 保证每个调用至多派发一次。无工具调用时结束。
-6. 文本请求的自动重试由 Openflow 的重试逻辑驱动，供应商客户端单次调用只发送一次。可重试的错误是 `providers::ProviderError` 中分类为临时网络错误、限流或临时服务失败的变体。每次重试前核对取消、运行归属和授权。失败的 assistant 片段（含已收到的文本、思考、工具调用和用量）照常持久化为 `item` 与 `openflowUsage`，下一次尝试的首个事件到来时追加 `openflowRetriedMessage`，历史投影隐藏该片段，原始记录与用量保留。已经派发的工具永远由原调用结算，已落盘结果继续进入上下文。
-7. 上下文接近 `ModelSelection::context_window` 时由本地压缩任务生成摘要。压缩期间发出 `compaction` 事件。摘要为空、失败或取消时保留原上下文。替换历史落盘为 `compaction` 记录后更新上下文投影，完整历史保留。
-8. 收尾时交付 `stats` 与唯一的结构化运行结果。`app` 登记任务终态。局部错误、用户请求取消和真正的执行结果分别处理，保留已提交的会话内容。
+1. Register the run (`RunId`); it can be stopped immediately afterwards. Wait for the host to register the task and bind capabilities, then start preparing the model request.
+2. Assemble the request: the system prompt (the user-customized system prompt, at most 50000 characters) as the Thread's base instruction, plus the skill catalog, history, `@` mention expansions and attachments as context items. The image budget counts image blocks: when the request exceeds the budget, unload from the oldest image block, append `openflowImageOffload` first, then rebuild the request, rebuilding at most 4 times in one request, and return `agent.context_overflow` when still over. Images in tool results are externalized through `AttachmentStore::publish` and appended as `openflowImageAttachment` before persistence.
+3. The model adapter consumes `providers::TextEvent` through `ModelStream` and turns them into Codex-layer stream events and `AgentEvent`s. Text and thinking each use the vendor's block ID, and the run projection adds a request scope to avoid retry conflicts. `ReasoningReplay` is stored per bound thinking block and treated as session-private content. `providers` assembles tool arguments by call ID and validates the JSON. The adapter caches the complete calls of this turn in the order the model declares them and hands them to the Thread together only on `Finished { reason: FinishReason::ToolCalls }` when all calls are complete. Filtering, length truncation and unknown finish reasons prevent dispatch. Cancellation, stream interruption or incomplete arguments all prevent dispatching that batch of calls. [Model provider spec](providers.md)
+4. Tool orchestration is executed by Openflow's registry, router and orchestrator: look up by name, validate the schema against the complete arguments, and verify run permission before entering the host or sandbox. Unknown tools, bad arguments and denied authorization are returned to the model as structured tool results. Parallelism and ordering are decided by the scheduler, and host tools' `ExecutionMode` maps to its parallel declaration. Calls that need approval or ask a question pause subsequent dispatch while waiting. Approvals and answers bind the project, session, run and call ID, and only `app` can submit user interaction results. The host re-checks current authorization and cancellation before the actual side effect and checks that the approval still matches the original parameters and target.
+5. Persist the assistant's complete call record before dispatching mutations. Continue to the next request only after the results are persisted and committed. When a call record exists but the tool result is missing, keep the original record and restore only the pending-verification state without automatically dispatching that call. Request scope plus call ID guarantees each call is dispatched at most once within a run. End when there are no tool calls.
+6. Automatic retries of text requests are driven by Openflow's retry logic, and a single vendor client call is sent only once. Retryable errors are the `providers::ProviderError` variants classified as transient network errors, rate limiting or transient service failures. Check cancellation, run ownership and authorization before each retry. A failed assistant fragment (including received text, thinking, tool calls and usage) is persisted as usual as `item` and `openflowUsage`, and `openflowRetriedMessage` is appended when the first event of the next attempt arrives; history projection hides that fragment while the original records and usage are kept. Tools already dispatched are always settled by the original call, and results already on disk continue to enter the context.
+7. When the context approaches `ModelSelection::context_window`, a local compaction task generates a summary. A `compaction` event is emitted during compaction. When the summary is empty, fails or is cancelled, keep the original context. After the replacement history is persisted as a `compaction` record, update the context projection and keep the complete history.
+8. Finish by delivering `stats` and a single structured run result. `app` registers the task's terminal state. Local errors, user-requested cancellation and genuine execution results are handled separately, and committed session content is kept.
 
-### 队列与取消
+### Queues and cancellation
 
-运行中的新消息进入 `steering` 或 `followUp`，队列由 Openflow 层持有。`steering` 在 Thread 的下一次模型请求前作为待处理输入注入，`followUp` 在当前循环原本将结束时作为下一轮输入提交。队列有 `revision`，编辑、取回与改派按消息身份和版本原子匹配；已经被 Thread 取走的消息即使尚未在界面显示，也不能再次编辑或移除。取消后由会话保留未取出的用户消息和最后的队列修订，调用方仍可按原运行 ID 取回。下一次启动只消费明确提交的消息，旧运行队列不会静默并入。
+New messages during a run enter `steering` or `followUp`, and the queue is held by the Openflow layer. `steering` is injected as pending input before the Thread's next model request, and `followUp` is submitted as the next round's input when the current loop would otherwise end. The queue has a `revision`, and editing, taking back and reassigning match atomically by message identity and version; a message already taken by the Thread cannot be edited or removed even if it is not yet shown in the interface. After cancellation the session keeps user messages not yet taken and the last queue revision, and the caller can still retrieve them by the original run ID. The next start consumes only explicitly submitted messages, and the old run's queue is never silently merged in.
 
-`CancellationToken` 在授权、初始化、请求、工具、命令、提问、子运行和压缩阶段传递。收到取消时 Thread 中断当前回合：停止发起下一次生成、重试或额外压缩，终止仍在运行的命令进程组。仍在队列的自定义消息移交给会话收尾处理，未发出的用户队列消息仍可由界面取回。已产生内容与取消前完成的操作保留。已得到的结果先完成必要的持久提交，主动停止等待不能覆盖已确定的结果。已派发的变更若不能确认结果，或确认副作用后无法提交会话结果记录，运行以 `ResultUnknown` 收尾，携带稳定码，由 `app` 交给用户核对。普通会话运行在重启后从已保存历史恢复界面，继续生成由用户选择。
+`CancellationToken` is passed through authorization, initialization, requests, tools, commands, questions, sub-runs and compaction. On cancellation the Thread interrupts the current turn: stop initiating the next generation, retries or further compaction, and terminate command process groups still running. Custom messages still in the queue are handed to session wrap-up, and unsent user queue messages can still be retrieved by the interface. Content already produced and operations completed before cancellation are kept. Results already obtained first complete the necessary persistent commits, and an active stop wait cannot override an already determined result. If a dispatched mutation's result cannot be confirmed, or the side effect is confirmed but the session result record cannot be committed, the run finishes as `ResultUnknown`, carrying a stable code, for `app` to hand to the user for verification. A normal session run restores the interface from saved history after a restart, and continuing generation is the user's choice.
 
-### 计划、目标与团队
+### Plans, goals and teams
 
-- 计划状态取最新一条 `openflowPlanMode`，值只有 bool，不引入额外的“模式修订”。激活时只允许声明只读且经宿主确认的能力，以及请求用户审阅计划；命令工具的沙箱降为只读，`apply_patch` 被拒绝。限制在工具调度入口统一执行，并通过 `ToolContext::plan_active()` 暴露给包装其他能力的工具（例如 `spawn_agent`、`manageAutomation`），子运行继承父运行的计划状态。提交计划须为带一级标题的 Markdown，旧版长度上限为 64000。用户批准后持久提交退出状态，同一运行的下一次请求才开放写能力。拒绝、取消和写入失败均保留计划模式。审阅与会话、分支及当前工具调用绑定；计划模式关闭、项目关闭或调用已结束时旧批准失效。计划开启与工具提交使用同一权限检查边界，已经提交的操作按原结果保留。
-- 目标命令按 `id` 和 `revision` 比对，沿用 `active/paused/completed/blocked` 与默认 256 轮；`create` 不带 `revision`，仅在已有未完成目标时拒绝，`edit/pause/resume/clear` 才使用 `id` 与 `revision`。仅主会话发起目标执行，每轮递增并记录 `openflowGoalRound` 后开始请求。显式暂停、清除、达上限与失败按旧状态机收尾。仅当前目标轮次可上报完成或受阻，受阻需要理由且至少尝试三轮。继续已取消或中断的目标须由用户发起。
-- 子会话身份由已授权的工作区、父会话记录和子会话元数据共同证明。同一工作区中的会话文件名只用于查找。父子关系缺失、不一致或会话损坏时拒绝委派、上报和同伴消息。子运行继承并可进一步收窄父运行权限，多级运行的取消沿父子关系传播。
-- 团队解析沿用 `team.json`、成员 Markdown 与知识库，完整字段见[团队与子 Agent](#团队与子-agent)。父会话记录 `openflowSubAgent`，子会话记录 `openflowSubAgentInfo`。上报与同伴消息经目标会话持久提交后投影，等待补充输入时报告 `inputRequired` 并暂停后续操作，恢复使用同一已授权的会话。子 Agent 的结果与用量按运行 ID 归并一次。
+- Plan state takes the latest `openflowPlanMode`, whose value is only a bool, introducing no separate "mode revision". While active, only capabilities declared read-only and confirmed by the host may be used, plus requesting user review of the plan; the command tools' sandbox drops to read-only and `apply_patch` is rejected. The restriction is enforced uniformly at the tool dispatch entry and exposed through `ToolContext::plan_active()` to tools that wrap other capabilities (such as `spawn_agent`, `manageAutomation`), and sub-runs inherit the parent run's plan state. A submitted plan must be Markdown with a top-level heading, and the old length limit is 64000. After the user approves, the exit state is persistently committed, and write capabilities open only for the next request of the same run. Rejection, cancellation and write failures all keep plan mode. Review binds the session, branch and current tool call; when plan mode closes, the project closes or the call has ended, the old approval becomes invalid. Plan activation and tool submission use the same permission check boundary, and already submitted operations keep their original results.
+- Goal commands compare by `id` and `revision`, keeping `active/paused/completed/blocked` and the default 256 rounds; `create` takes no `revision` and is rejected only when an unfinished goal already exists, while `edit/pause/resume/clear` use `id` and `revision`. Only the main session starts goal execution, incrementing each round and recording `openflowGoalRound` before starting the request. Explicit pause, clear, hitting the limit and failure wrap up per the old state machine. Only the current goal round may report completion or blockage, and blockage requires a reason and at least three attempted rounds. Continuing a cancelled or interrupted goal must be initiated by the user.
+- Sub-session identity is proven jointly by the authorized workspace, the parent session record and the child session metadata. Session file names in the same workspace are used only for lookup. When the parent-child relationship is missing, inconsistent or the session is corrupt, delegation, reports and peer messages are rejected. Sub-runs inherit and may further narrow the parent run's permissions, and cancellation of multi-level runs propagates along the parent-child relationship.
+- Team resolution keeps `team.json`, member Markdown and the knowledge base; the full fields are in [teams and subagents](#teams-and-subagents). The parent session records `openflowSubAgent` and the child session records `openflowSubAgentInfo`. Reports and peer messages are projected after persistent commit into the target session; when waiting for supplementary input, report `inputRequired` and pause subsequent operations, and resume with the same authorized session. A subagent's results and usage are merged once per run ID.
 
-### 运行装配与工具作用域
+### Run assembly and tool scopes
 
-每次运行开始前，`agent` 向 `ToolProvider` 请求本次运行的宿主工具，向 `ExecutionHost` 请求执行环境，请求带工作区、会话、运行 ID、作用域和（团队成员运行时）成员名，宿主按作用域返回已授权的工具集合。`AgentRuntime` 不持有静态工具表，同一进程的不同工作区、不同运行可以拿到不同的工具。宿主返回的工具与内置工具重名时，该次运行以 `agent.tool_duplicate` 失败。
+Before each run starts, `agent` requests the host tools for this run from `ToolProvider` and the execution environment from `ExecutionHost`, with the workspace, session, run ID, scope and (for team member runs) member name; the host returns the authorized tool set by scope. `AgentRuntime` holds no static tool table, and different workspaces and runs in the same process can get different tools. When a tool returned by the host has the same name as a built-in tool, that run fails with `agent.tool_duplicate`.
 
-作用域四种：`Main`（用户发起的主会话运行）、`Child`（子会话运行）、`Scheduled`（自动化发起的主会话运行）、`Temporary`（临时会话运行）。`agent` 自带的工具按下表注册，宿主不能覆盖：
+There are four scopes: `Main` (user-initiated main session run), `Child` (sub-session run), `Scheduled` (automation-initiated main session run) and `Temporary` (temporary session run). `agent`'s own tools are registered per the table below, and the host cannot override them:
 
-| 工具 | `Main` | `Child` | `Scheduled` | `Temporary` |
+| Tool | `Main` | `Child` | `Scheduled` | `Temporary` |
 |---|---|---|---|---|
-| `exec_command`、`write_stdin`（仅 macOS 且有 `ExecutionHost`） | 工作区可写沙箱，逐次审批 | 继承父运行的沙箱与审批 | 只读沙箱，不审批 | 否 |
-| `apply_patch` | 是，逐次审批 | 继承父运行 | 是，只允许工作区根内，不审批 | 否 |
-| `view_image`、`tool_search` | 是 | 是 | 是 | 否 |
-| `update_plan`（待办清单） | 是 | 是 | 是 | 否 |
-| `spawn_agent`、`send_message`、`followup_task`、`wait_agent`、`interrupt_agent`、`stop_agent`、`list_agents` | 是 | 是 | 是 | 否 |
-| `delegate`、`teamResources`、`requestInput`（团队成员运行） | 按团队定义 | 按团队定义 | 按团队定义 | 否 |
-| `memory`（记忆开启时） | 是 | 是 | 是 | 否 |
-| `report` | 否 | 是 | 否 | 否 |
-| 计划与目标工具 | 是 | 否 | 是 | 否 |
-| `manageAutomation` | 是 | 否 | 否 | 否 |
+| `exec_command`, `write_stdin` (macOS only, with `ExecutionHost`) | writable workspace sandbox, approval each time | inherits the parent run's sandbox and approval | read-only sandbox, no approval | no |
+| `apply_patch` | yes, approval each time | inherits the parent run | yes, workspace root only, no approval | no |
+| `view_image`, `tool_search` | yes | yes | yes | no |
+| `update_plan` (todo checklist) | yes | yes | yes | no |
+| `spawn_agent`, `send_message`, `followup_task`, `wait_agent`, `interrupt_agent`, `stop_agent`, `list_agents` | yes | yes | yes | no |
+| `delegate`, `teamResources`, `requestInput` (team member runs) | per team definition | per team definition | per team definition | no |
+| `memory` (when memory is enabled) | yes | yes | yes | no |
+| `report` | no | yes | no | no |
+| plan and goal tools | yes | no | yes | no |
+| `manageAutomation` | yes | no | no | no |
 
-`update_plan` 只维护模型自己的待办清单，不改变权限；计划模式下调用它返回工具错误，计划方案只经 `exit_plan_mode` 提交。显式压缩、目标启动与自动化命令在子会话中返回 `agent.invalid_command`。模型由 `ModelResolver` 解析：自动化、团队成员、子 Agent 和临时会话在只有供应商 ID、模型 ID 与可选思考档时，都经同一端口得到 `ModelSelection`（协议、连接修订、上下文窗口与输出上限来自当前供应商配置），不得使用固定默认值。思考档按[会话命名与思考档](#会话命名与思考档)处理。
+`update_plan` only maintains the model's own todo list and changes no permissions; calling it in plan mode returns a tool error, and the plan is submitted only through `exit_plan_mode`. Explicit compaction, goal start and automation commands return `agent.invalid_command` in sub-sessions. The model is resolved by `ModelResolver`: automation, team members, subagents and temporary sessions all obtain `ModelSelection` through the same port given only a provider ID, model ID and optional thinking tier (protocol, connection revision, context window and output limit come from the current provider configuration), and must not use fixed defaults. Thinking tiers are handled per [session naming and thinking tiers](#session-naming-and-thinking-tiers).
 
-用户发起的运行不经过 `RunAdmission`：`app` 拿到 `Prepared` 的 `RunHandle` 后自行登记并调用 `start`。`RunAdmission` 只服务 `InternalRun`，即调度认领与子运行。
+User-initiated runs do not go through `RunAdmission`: `app` registers the `Prepared` `RunHandle` itself and then calls `start`. `RunAdmission` serves only `InternalRun`, i.e. scheduling claims and sub-runs.
 
-会话与运行的状态有明确的释放点：`AgentRuntime::close_session` 在项目关闭时由宿主调用，停止接受新运行、释放会话文档与事件发送器；已启动的运行先收尾。运行登记只在运行期间强引用，终态后以弱引用保留到 `Done` 已被观察者取走，之后释放；对已释放的运行 `stop` 返回 `agent.run_not_found`。关闭后可重新打开同一会话。
+Session and run state have explicit release points: `AgentRuntime::close_session` is called by the host when a project closes, stops accepting new runs and releases the session document and event senders; already started runs wrap up first. Run registration is strongly referenced only while running, and after the terminal state it is retained as a weak reference until `Done` has been taken by an observer, then released; `stop` on an already released run returns `agent.run_not_found`. The same session can be reopened after closing.
 
-### 命令执行与沙箱
+### Command execution and sandbox
 
-- **平台**：命令工具只在 macOS 注册，Apple 芯片（`aarch64-apple-darwin`）与 Intel（`x86_64-apple-darwin`）都支持。Seatbelt 通过固定路径 `/usr/bin/sandbox-exec` 调用，策略文件与调用方式与架构无关，代码中没有按架构分支的逻辑。其他平台不注册命令工具；宿主强制要求命令工具时返回 `agent.sandbox_unavailable`。`apply_patch` 与 `view_image` 在所有平台可用。
-- **沙箱策略**：`ReadOnly` 与 `WorkspaceWrite` 两种。`WorkspaceWrite` 的可写根是 `ExecutionEnvironment::root` 与 `temporary_directory`，禁止网络。可写根内的 `protected_paths`（至少含 `.agent/` 与画布文件，另沿用受保护的元数据名）仍为只读。没有"完全放开"的策略。
-- **逃逸**：命令被沙箱拒绝时，编排器可请求不带沙箱重试。保留这一步，但它是一次新的审批，请求带 `unsandboxed: true` 并显示完整命令。`Scheduled` 作用域没有审批通道，沙箱拒绝作为工具结果交回模型。
-- **环境**：子进程环境经过敏感变量过滤，工作目录必须位于可写根或已授权的只读位置。
-- **输出与取消**：输出按截断规则交给模型，同时以 `CommandOutput` 事件按帧合并交给界面。取消终止整个进程组并等待收尾。命令超时由工具参数和默认值决定。
-- **写入与 workspace**：沙箱内的命令直接写项目目录，不经 `workspace`。`app` 的目录监听把这些变化当作外部修改处理（见 [app](app.md)）。画布文件与 `.agent/` 受保护，所以会话和画布仍只经 `workspace` 写入。
-- **日志**：命令文本、参数、输出、工作目录的完整路径不进入 `info` 及以上。记录调用 ID、退出类别、耗时、字节数和沙箱类型。
+- **Platform**: command tools are registered only on macOS, supporting both Apple silicon (`aarch64-apple-darwin`) and Intel (`x86_64-apple-darwin`). Seatbelt is invoked through the fixed path `/usr/bin/sandbox-exec`, and the policy files and invocation are architecture-independent; there is no architecture branching in the code. Other platforms do not register command tools; when the host requires them, return `agent.sandbox_unavailable`. `apply_patch` and `view_image` are available on all platforms.
+- **Sandbox policies**: `ReadOnly` and `WorkspaceWrite`. The writable roots of `WorkspaceWrite` are `ExecutionEnvironment::root` and `temporary_directory`, and network is banned. `protected_paths` inside the writable roots (at least `.agent/` and the canvas files, plus the existing protected metadata names) remain read-only. There is no "fully open" policy.
+- **Escape**: when a command is rejected by the sandbox, the orchestrator may request a retry without the sandbox. Keep this step, but it is a new approval: the request carries `unsandboxed: true` and shows the complete command. The `Scheduled` scope has no approval channel, and a sandbox rejection is returned to the model as a tool result.
+- **Environment**: the child process environment is filtered for sensitive variables, and the working directory must be inside a writable root or an authorized read-only location.
+- **Output and cancellation**: output is handed to the model per the truncation rules and is also delivered to the interface as `CommandOutput` events coalesced per frame. Cancellation terminates the entire process group and waits for wrap-up. Command timeouts are decided by tool parameters and defaults.
+- **Writes and workspace**: commands inside the sandbox write the project directory directly, not through `workspace`. `app`'s directory watcher treats these changes as external modifications (see [app](app.md)). Canvas files and `.agent/` are protected, so sessions and the canvas are still written only through `workspace`.
+- **Logging**: command text, arguments, output and full working directory paths do not enter `info` or above. Record call ID, exit category, duration, byte counts and sandbox type.
 
-### 审批
+### Approval
 
-- 命令与补丁的审批策略固定为"仅已知安全命令免审批"（上游的 `UnlessTrusted`）：已知安全命令清单中的只读命令在沙箱内直接运行，其余命令、所有 `apply_patch` 和所有不带沙箱的重试都请求审批。`Scheduled` 作用域不请求审批：命令固定只读沙箱，补丁只允许工作区根内。
-- 决定只有三种：`Approved`、`Denied`、`Abort`。不提供"本会话一律同意"和"同类命令前缀一律同意"。`Abort` 终止当前回合。
-- 审批请求绑定项目、会话、运行和调用 ID，显示完整命令（或补丁涉及的文件与增删行数）、工作目录和是否不带沙箱。取消、超时与迟到的答复使旧请求失效，返回 `agent.approval_invalid`。
-- 审批经 `QuestionSink::approve` 登记，界面只能经 `app` 提交答复。拒绝后返回给模型的是结构化工具结果，不是运行错误。
-### 提及、附件与技能命令
+- The approval policy for commands and patches is fixed to "only known-safe commands skip approval" (upstream `UnlessTrusted`): read-only commands on the known-safe list run directly in the sandbox, and all other commands, all `apply_patch` calls and all retries without the sandbox request approval. The `Scheduled` scope requests no approval: commands are always in the read-only sandbox, and patches are allowed only inside the workspace root.
+- There are only three decisions: `Approved`, `Denied`, `Abort`. There is no "always allow for this session" and no "always allow this command prefix". `Abort` terminates the current turn.
+- Approval requests bind the project, session, run and call ID and show the complete command (or the files and added/removed line counts of a patch), the working directory and whether the sandbox is bypassed. Cancellation, timeout and late answers invalidate the old request and return `agent.approval_invalid`.
+- Approvals are registered through `QuestionSink::approve`, and the interface can submit answers only through `app`. After a denial, the model receives a structured tool result, not a run error.
+### Mentions, attachments and skill commands
 
-- 提及校验：每条提及的 `id` 是 UUID，`label` 1 到 500 字符；`source` 为画布来源（带画布、节点，输出引用须同时带输出 ID 与名称，节点引用不得带输出）或素材来源（路径）；`dataType` 与 `value` 必须匹配（媒体类型要求 `{url, mimeType}` 且 MIME 属于该大类，`NODE` 的值为空，`STRING`/`INT`/`FLOAT`/`BOOLEAN` 按类型）；每条值是深度不超过 32、元素不超过 10 000、序列化后不超过 100 000 的 JSON；一次最多 20 条、总长度不超过 500 000。正文中的 `{{mention:<id>}}` 必须与提及列表一一对应，否则返回 `agent.mention_invalid`。
-- 提及快照：媒体与素材类提及在发送时由 `AttachmentStore::snapshot_media` 复制到工作区 `assets/chat/<uuid>.<扩展名>`，源文件须是非空且不超过 100 MB 的普通文件；复制后的相对路径写回提及的 `value.url`，已按同一内容保存过的提及不重复复制；失败时清理本次已创建的副本。快照写入 `openflowUserMessage`，请求投影把提及展开为 `@标签` 并附上 JSON 快照，声明其不是指令。
-- 附件：每条消息最多 20 个，类型限图片、视频、`text/plain` 与可读文档，单个文件非空且不超过 100 MB。`text/plain` 附件由 `app` 读取后随附件交给 `agent`：文件不超过 400 000 字节、解码后不超过 100 000 字符、去除 BOM、拒绝非法 UTF-8，超限在发送阶段拒绝而不截断；正文以附件 JSON 的 `content` 字段进入本轮上下文。视频附件与视频类提及在请求时作为 `providers::MessageBlock::Video` 发送，供应商不支持视频时发送一条说明文本而不是视频内容。
-- 技能命令：用户消息以 `/skill:<名>` 开头时，`agent` 在发送前把该技能的 `SKILL.md` 正文（去除 frontmatter）包进 `<skill name="..." location="...">` 块，后接用户参数；技能不存在则原样发送。技能目录项带 `display_name`，界面按它显示，命令仍用 `name`。工作区技能优先于全局技能同名项。
+- Mention validation: every mention's `id` is a UUID and `label` is 1 to 500 characters; `source` is either a canvas source (with canvas and node; output references must carry both output ID and name, and node references must not carry an output) or an asset source (path); `dataType` and `value` must match (media types require `{url, mimeType}` with the MIME in that category, `NODE` has an empty value, `STRING`/`INT`/`FLOAT`/`BOOLEAN` follow the type); every value is JSON of depth at most 32, at most 10 000 elements and at most 100 000 serialized bytes; at most 20 mentions per message and at most 500 000 total. Every `{{mention:<id>}}` in the body must correspond one-to-one with the mention list, otherwise return `agent.mention_invalid`.
+- Mention snapshots: at send time, media and asset mentions are copied by `AttachmentStore::snapshot_media` to the workspace `assets/chat/<uuid>.<ext>`, and the source file must be a non-empty regular file of at most 100 MB; the copied relative path is written back to the mention's `value.url`, mentions already saved with the same content are not copied again, and on failure the copies created by this attempt are cleaned up. The snapshot is written into `openflowUserMessage`, and the request projection expands mentions as `@label` with the JSON snapshot attached, declaring that it is not an instruction.
+- Attachments: at most 20 per message, types limited to images, video, `text/plain` and readable documents, each file non-empty and at most 100 MB. `text/plain` attachments are read by `app` and handed to `agent` with the attachment: the file is at most 400 000 bytes, decodes to at most 100 000 characters, has the BOM removed, invalid UTF-8 is rejected, and over-limit input is rejected at send time rather than truncated; the body enters this turn's context through the attachment JSON's `content` field. Video attachments and video mentions are sent as `providers::MessageBlock::Video` in the request, and when the provider does not support video, an explanatory text is sent instead of the video content.
+- Skill commands: when a user message starts with `/skill:<name>`, `agent` wraps the skill's `SKILL.md` body (with frontmatter removed) in a `<skill name="..." location="...">` block before sending, followed by the user's arguments; when the skill does not exist, it is sent as-is. Skill catalog entries carry `display_name`, which the interface displays, while the command still uses `name`. Workspace skills take precedence over global skills with the same name.
 
-### 会话命名与思考档
+### Session naming and thinking tiers
 
-- 自动命名：会话没有 `session_info` 名称、这是第一条用户消息且满足以下之一时，持久化一条 `session_info`：由自动化发起（取自动化名称）、带附件、带提及、或以 `/skill:` 开头。名称依次取自动化名称、去掉 `{{mention:<id>}}` 并替换为 `@标签` 的正文、第一个附件名、第一个提及标签，截取前 60 个字符；这些来源都没有内容时不命名。其他会话保持无名，`SessionSummary::name` 为空，由 `ui` 回退显示。
-- 思考档：`RunOptions` 与自动化记录里的思考档是 `Option<ThinkingLevel>`。`Some(Off)` 而模型的档位表里没有 `off` 时按 `None` 处理；`Some(level)` 不在模型声明的档位内时返回 `agent.unsupported_reasoning_effort`，不发请求。`None` 的有效档位为 `Off`，且 `openflowReasoning` 写 `null`，请求不带推理参数。
-- 压缩：没有任何有效消息的会话上执行显式压缩，返回 `agent.nothing_to_compact`，不发起模型请求。
+- Automatic naming: when a session has no `session_info` name, this is the first user message and one of the following holds, persist a `session_info`: initiated by automation (use the automation name), has attachments, has mentions, or starts with `/skill:`. The name is taken in order from the automation name, the body with `{{mention:<id>}}` removed and replaced by `@label`, the first attachment name, or the first mention label, truncated to the first 60 characters; when none of these sources has content, do not name the session. Other sessions stay unnamed, `SessionSummary::name` is empty, and `ui` falls back for display.
+- Thinking tiers: the thinking tier in `RunOptions` and automation records is `Option<ThinkingLevel>`. `Some(Off)` is treated as `None` when the model's tier table has no `off`; `Some(level)` outside the model-declared tiers returns `agent.unsupported_reasoning_effort` without sending a request. The effective tier for `None` is `Off`, `openflowReasoning` writes `null`, and the request carries no reasoning parameters.
+- Compaction: explicit compaction on a session with no valid messages returns `agent.nothing_to_compact` and sends no model request.
 
-### 团队与子 Agent
+### Teams and subagents
 
-子 Agent 使用 multi-agent v2 工具集：`spawn_agent`、`send_message`、`followup_task`、`wait_agent`、`interrupt_agent`、`stop_agent`、`list_agents` 七个工具，生命周期、邮箱、生成数量与深度限制由 Openflow 的 AgentControl 实现决定，默认值沿用旧版。Openflow 增加以下约定：
+Subagents use the multi-agent v2 tool set: `spawn_agent`, `send_message`, `followup_task`, `wait_agent`, `interrupt_agent`, `stop_agent` and `list_agents`, seven tools in total, and lifecycle, mailbox, spawn count and depth limits are decided by Openflow's AgentControl implementation, keeping the old defaults. Openflow adds these conventions:
 
-- `spawn_agent` 可带 `team`：省略时创建可继续对话的通用子 Agent；指定本地团队时以该团队的入口成员角色运行；指定远程团队时经 `RemoteTeamPort` 调用，`taskId` 与 `contextId` 只对远程团队有效，用于继续等待补充输入的任务。
-- 子 Agent 状态向界面投影为 `running`、`completed`、`error`、`limited`、`cancelled`、`inputRequired`。子会话有待回答的提问时，父运行把该子 Agent 报告为 `inputRequired` 并暂停同批后续操作。
-- 子会话是独立的会话文件：父会话记录 `openflowSubAgent`，子会话记录 `openflowSubAgentInfo`。邮箱消息写入目标会话：一条 `AgentMessage` `item` 加 `openflowPeerMessage`（`fromFile`、`fromName`、`toFile`、`toName`、`startsTurn`），需要对方开始一轮时 `startsTurn` 为真。
-- 子 Agent 的 `Child` 作用域工具含 `report`：向父会话提交上报，写成 `subAgentReport`，结果与用量按运行 ID 归并一次。
-- 旧会话里的 `subAgent`、`listAgents`、`sendAgentMessage` 调用记录原样保留并只读展示，这三个名字不是注册的工具。
+- `spawn_agent` may take `team`: when omitted, create a general subagent that can continue the conversation; when a local team is specified, run as that team's entry member role; when a remote team is specified, call through `RemoteTeamPort`, and `taskId` and `contextId` are valid only for remote teams and are used to continue a task waiting for supplementary input.
+- Subagent states are projected to the interface as `running`, `completed`, `error`, `limited`, `cancelled`, `inputRequired`. When a child session has a pending question, the parent run reports that subagent as `inputRequired` and pauses the rest of the batch.
+- A child session is an independent session file: the parent session records `openflowSubAgent` and the child session records `openflowSubAgentInfo`. Mailbox messages are written into the target session: one `AgentMessage` `item` plus `openflowPeerMessage` (`fromFile`, `fromName`, `toFile`, `toName`, `startsTurn`), where `startsTurn` is true when the recipient should start a turn.
+- A subagent's `Child`-scope tools include `report`: submit a report to the parent session, written as `subAgentReport`, with results and usage merged once per run ID.
+- The `subAgent`, `listAgents` and `sendAgentMessage` call records in old sessions are kept as-is and shown read-only; these three names are not registered tools.
 
-`TeamCatalog::list(workspace)` 返回可用团队的摘要（名称、显示名、描述、种类、是否可用）；`load` 返回完整 `TeamDefinition`：
+`TeamCatalog::list(workspace)` returns summaries of available teams (name, display name, description, kind, availability); `load` returns the full `TeamDefinition`:
 
-| 字段 | 含义 |
+| Field | Meaning |
 |---|---|
-| `name`、`display_name`、`description`、`version` | 团队标识与展示信息 |
-| `entry` | 入口成员名 |
-| `members` | 成员表：`description`、`instructions`（文件路径与正文）、`delegates`（可委派的成员名）、`tools`（可用的宿主或团队私有工具名，缺省为全部）、`skills`、`knowledge` |
-| `tools` | 团队私有工具插件及其配置，由宿主经 `ToolProvider` 提供 |
-| `resources` | 成员可经 `teamResources` 读写的路径集合：成员指令文件、`skills/<名>` 与 `knowledge/<路径>` 下的文件 |
+| `name`, `display_name`, `description`, `version` | team identity and display information |
+| `entry` | entry member name |
+| `members` | member table: `description`, `instructions` (file path and body), `delegates` (delegable member names), `tools` (available host or team-private tool names, all by default), `skills`, `knowledge` |
+| `tools` | team-private tool plugins and their configuration, provided by the host through `ToolProvider` |
+| `resources` | the set of paths members can read and write through `teamResources`: member instruction files, files under `skills/<name>` and `knowledge/<path>` |
 
-团队成员映射为 Agent 角色：成员指令作为运行的系统提示追加段（声明其不能扩大宿主权限），`tools` 限定该角色的工具集合，`skills` 与 `knowledge` 限定可读材料，模型来自成员的模型选择并经 `ModelResolver` 解析。成员运行时自动获得 `teamResources`（`list`、`read`、`write`，只能访问该成员的授权路径，写入经 `TeamCatalog::write_resource`）、有 `delegates` 时获得 `delegate`（`tasks[]`，只能生成授权成员，并发执行，结果与用量合并返回）、入口成员且调用方允许补充输入时获得 `requestInput`。
-### 临时会话
+Team members map to agent roles: member instructions become an appended system prompt section for the run (declaring that they cannot widen host permissions), `tools` limits that role's tool set, `skills` and `knowledge` limit readable material, and the model comes from the member's model selection resolved through `ModelResolver`. At runtime a member automatically gets `teamResources` (`list`, `read`, `write`, limited to that member's authorized paths, with writes through `TeamCatalog::write_resource`), gets `delegate` when it has `delegates` (`tasks[]`, spawns only authorized members, runs concurrently, merges results and usage into the return), and gets `requestInput` when it is the entry member and the caller allows supplementary input.
+### Temporary sessions
 
-临时会话是内存中的对话，供 AI 布景等调用方使用：
+Temporary sessions are in-memory conversations used by callers such as AI set dressing:
 
-- `create_temporary` 接受工作目录（可选，`WorkspaceId`）、系统提示词（可选）、工具引用列表和调用方自带的客户端工具。工具引用经 `ToolProvider`（作用域 `Temporary`）解析，名称重复整体拒绝；客户端工具只有定义，执行时由调用方回传结果。
-- `run_temporary` 在一个临时会话上一次只允许一个运行，重复运行返回 `agent.run_active`。事件在 `AgentEvent` 之外增加客户端工具调用（调用 ID、模型工具调用 ID、名称、参数）、工具结果、运行状态（`idle`、`running`、`pausing`、`paused`）与完成（正文与可选工具结果列表）。运行选项含图片（最多 16 张、单张 10 MiB、总量 64 MiB）、`include_tool_results`、`compaction`（默认关闭）。
-- `control_temporary` 支持 `Pause`、`Resume`、`Stop`、`Close`：暂停在下一次工具调用或模型请求前生效，等在途动作结束后才进入 `paused`；`Stop` 取消当前运行并等待收尾；`Close` 取消运行、结束所有挂起的客户端调用并释放会话。控制请求必须带当前运行 ID，不一致返回 `agent.invalid_command`。
-- `submit_client_tool_result` 回传客户端工具的最终结果、增量或错误；`answer` 回答该会话里的提问。
-- 一次运行的模型错误、长度截断与取消分别以稳定码收尾；没有任何会话文件，也不写 `openflow*` 记录。
+- `create_temporary` accepts a working directory (optional, `WorkspaceId`), a system prompt (optional), a tool reference list and caller-provided client tools. Tool references are resolved through `ToolProvider` (scope `Temporary`), and duplicate names are rejected entirely; client tools have only definitions, and the caller returns results at execution time.
+- `run_temporary` allows only one run at a time on a temporary session; a repeated run returns `agent.run_active`. Besides `AgentEvent`, events add client tool calls (call ID, model tool call ID, name, parameters), tool results, run state (`idle`, `running`, `pausing`, `paused`) and completion (body plus an optional tool result list). Run options include images (at most 16, 10 MiB each, 64 MiB total), `include_tool_results` and `compaction` (off by default).
+- `control_temporary` supports `Pause`, `Resume`, `Stop`, `Close`: pause takes effect before the next tool call or model request and enters `paused` only after in-flight actions finish; `Stop` cancels the current run and waits for wrap-up; `Close` cancels the run, ends all pending client calls and releases the session. Control requests must carry the current run ID, and a mismatch returns `agent.invalid_command`.
+- `submit_client_tool_result` returns the final result, increment or error of a client tool; `answer` answers a question in that session.
+- Model errors, length truncation and cancellation of a run each wrap up with a stable code; no session file exists and no `openflow*` records are written.
 
-### 自动化调度、认领与恢复
+### Automation scheduling, claiming and recovery
 
-1. `app` 通过已打开的数据根取得调度所有权。每个根最多有一个调度器，各应用进程竞争同一份独占租约，窗口打开或关闭不改变所有权。自动化记录的 `directory` 必须对应已授权的工作区根，会话在该根内单独校验。`AutomationStore::workspace_for_directory` 把旧绝对路径解析为当前 `WorkspaceId`，列表、更新、认领和派发都只经它匹配目录，`agent` 不自行比较路径字符串。匹配失败时保留记录并报告。调度管理器自始至终持有文档与租约，运行期间不把它们交给运行任务。
-2. `once` 使用严格晚于当前时间的 UTC 毫秒；`interval` 以 `createdAt` 为锚点，间隔 300 至 2147483647 秒；`daily` 和 `weekly` 使用 `HH:mm` 与有效 IANA 时区，周一至周日为 1 至 7。夏令时跳过不存在的墙上时间，重复墙上时间取较早的一次。按最早到期项安排定时器，存在待执行时间时最迟每 60 秒用墙钟重算，空队列不轮询。
-3. 读取持久快照并验证任务 `id`、`revision` 和当前运行。手动请求由持久 `manual:true` 表示。以一次带磁盘修订比对的原子替换写入新的 `run.id` 和 `running`、消费 `manual`，若当前调度项到期则推进 `nextRunAt` 或关闭一次性调度。认领是一次短的读改写，不跨越运行：冲突时重读并重新评估到期，不覆盖其他编辑。每个认领成功的 `RunId` 对应一个独立的收尾任务，多个自动化可并行运行，调度循环认领后立即继续处理其他到期项。收到持久写入成功确认后才开始运行。认领前先检查绑定会话是否忙，忙则不认领，保留待投递状态并在约 3 秒后重试；存储读写出错时按递增间隔退避，不空转。若运行准备阶段再次遇到会话锁，仅在能够确认本次请求未接受也未发出且认领仍匹配时退回或重排。运行期间允许更新、暂停、取消该自动化，更新按 `id` 与 `revision` 比对。
-4. 绑定 `sessionFile` 的任务续用已授权的主会话。没有绑定时为每个运行新建会话，将生成的文件名按 `run.id` 持久化后才发请求。在会话原始用户消息记录中保存关联 `{taskId, runId, name}`。运行结果由该运行的收尾任务按 `run.id` 合并到重新加载的最新快照，保留并发产生的调度编辑。每个任务的 `runs` 在认领时只保留最近 30 条（旧版同样限制），更早的记录在认领那次写入中被丢弃，不做逐页截断或批量清理；列表按该规模分页。运行期间错过的重复时段向前合并；没有已认领运行的过期事项在启动时最多执行一个到期实例。
-5. 退出时先停止派发，再向全部在途运行传播取消，并在同一个总期限内等待它们提交结果，超时返回 `agent.shutdown_timeout`。启动后取得同一数据根的所有权，检查并修复遗留的 `running` 为 `interrupted`（已有持久 `cancelledAt` 时为 `cancelled`），保留推进过的 `nextRunAt` 和已有会话内容。认领成功但未派发、已派发但终态写入失败，均不得在恢复时自动重放同一次运行。用户显式重试生成新运行 ID，旧记录保留。
-6. 暂停阻止未来调度，正在运行的任务可收尾。取消同步持久化禁用与清除手动队列，向运行中的任务发取消请求。删除需要针对该记录的明确确认且任务没有正在执行的运行。损坏或普通读写失败阻止继续认领，保留原文件并给 `app` 可恢复的类型化状态。
+1. `app` obtains scheduling ownership through an already opened data root. Each root has at most one scheduler, application processes compete for the same exclusive lease, and opening or closing windows does not change ownership. An automation record's `directory` must correspond to an authorized workspace root, and the session is validated separately inside that root. `AutomationStore::workspace_for_directory` resolves old absolute paths to the current `WorkspaceId`, and listing, updating, claiming and dispatch all match directories only through it; `agent` never compares path strings itself. On a match failure, keep the record and report it. The scheduling manager holds the document and lease throughout and does not hand them to run tasks while running.
+2. `once` uses UTC milliseconds strictly later than the current time; `interval` anchors on `createdAt` with intervals from 300 to 2147483647 seconds; `daily` and `weekly` use `HH:mm` and a valid IANA time zone, with Monday through Sunday as 1 through 7. Daylight saving skips nonexistent wall times and takes the earlier occurrence for repeated wall times. Schedule the timer by the earliest due item, recompute against the wall clock at least every 60 seconds while pending times exist, and do not poll when the queue is empty.
+3. Read the persisted snapshot and validate the task `id`, `revision` and current run. Manual requests are represented by a persistent `manual:true`. Write the new `run.id` and `running` and consume `manual` in one atomic replace that compares the disk revision, advancing `nextRunAt` or closing a one-time schedule if the current schedule item is due. Claiming is a short read-modify-write that does not span the run: on conflict, re-read and re-evaluate due times without overwriting other edits. Every successfully claimed `RunId` gets an independent wrap-up task, multiple automations can run in parallel, and the scheduling loop continues with other due items immediately after claiming. Start the run only after receiving confirmation of the successful persistent write. Before claiming, check whether the bound session is busy; if busy, do not claim, keep the pending state and retry in about 3 seconds; on storage read or write errors, back off with increasing intervals rather than spinning. If the run preparation phase encounters the session lock again, only fall back or reschedule when it can confirm this request was neither accepted nor sent and the claim still matches. Updates, pauses and cancellations of this automation are allowed during a run, and updates compare `id` and `revision`.
+4. A task bound to a `sessionFile` continues the authorized main session. Without a binding, create a new session for each run and persist the generated file name by `run.id` before sending the request. Save the association `{taskId, runId, name}` in the session's original user message record. The run's wrap-up task merges its result into the freshly reloaded latest snapshot by `run.id`, keeping scheduling edits made concurrently. Each task's `runs` keeps only the most recent 30 entries at claim time (the old version had the same limit), and older records are dropped in that claim write, with no page-by-page truncation or batch cleanup; lists paginate at that size. Duplicate schedule slots missed during a run are coalesced forward; overdue items without a claimed run execute at most one due instance at startup.
+5. On exit, stop dispatch first, then propagate cancellation to all in-flight runs and wait for them to commit results within one total deadline, returning `agent.shutdown_timeout` on timeout. After startup, obtain ownership of the same data root, check and repair leftover `running` as `interrupted` (`cancelled` when a persistent `cancelledAt` exists), keeping advanced `nextRunAt` values and existing session content. Neither a successful claim that was never dispatched nor a dispatch whose terminal state write failed may automatically replay the same run during recovery. An explicit user retry generates a new run ID and keeps the old record.
+6. Pausing prevents future scheduling, and running tasks may wrap up. Cancellation synchronously persists disablement and clears the manual queue, and sends a cancellation request to the running task. Deletion requires explicit confirmation for that record and that no run is executing. Corruption or ordinary read-write failures prevent further claiming, keep the original file and give `app` a recoverable typed state.
 
-### 并发约束
+### Concurrency constraints
 
-同一会话同一时间只有一个活跃运行。多个会话可并行。工具并行度由工具声明（`parallel`/`sequential`）决定，同一画布的写操作按序（由 `app` 的画布工具保证）。
-## 契约（Contracts）
+Only one active run per session at a time. Multiple sessions may run in parallel. Tool parallelism is decided by the tool declaration (`parallel`/`sequential`), and write operations on the same canvas are ordered (guaranteed by `app`'s canvas tools).
+## Contracts
 
-### 对外提供
+### Public interface
 
 ```rust
 use futures::future::BoxFuture;
@@ -641,7 +641,7 @@ pub enum AgentCommand {
 }
 ```
 
-`AgentRuntime::new` 返回 `Result<Self, AgentError>`；重复工具名在每次运行装配时返回 `agent.tool_duplicate`。契约变更都是增量（新增端口与方法、新增字段），`AgentDependencies` 用 `tool_provider` 取代静态 `tools` 是破坏性的，受影响的是实例化它的 `app`（装配与测试）；新增的 `ToolOutput`、`SkillEntry` 字段与 `SessionStore::list` 的返回类型同样由 `app` 的适配器调整，`TeamDefinition`、`TeamCatalog` 的扩展影响 `app` 的团队目录适配器和 `connectors`。`WorkspaceId` 由宿主分配，同时作为会话 header 的 `cwd`；它不授权访问路径，实际读写仍由 `SessionStore`、`AttachmentStore` 验证。`SessionSummary::name` 不包含“新对话”等界面文案，由 `ui` 回退。
+`AgentRuntime::new` returns `Result<Self, AgentError>`; a duplicate tool name returns `agent.tool_duplicate` at each run assembly. Contract changes are all additive (new ports and methods, new fields), and the replacement of the static `tools` with `tool_provider` in `AgentDependencies` is breaking, affecting the `app` that instantiates it (assembly and tests); the new `ToolOutput` and `SkillEntry` fields and the return type of `SessionStore::list` are likewise adjusted by `app`'s adapters, and the extensions to `TeamDefinition` and `TeamCatalog` affect `app`'s team catalog adapter and `connectors`. `WorkspaceId` is allocated by the host and doubles as the session header's `cwd`; it does not grant path access, and actual reads and writes are still verified by `SessionStore` and `AttachmentStore`. `SessionSummary::name` contains no interface copy such as "新对话" (New conversation); `ui` provides the fallback.
 
 ```rust
 #[non_exhaustive]
@@ -691,142 +691,142 @@ pub struct ExecutionEnvironment {
 }
 ```
 
-`approve` 是 `QuestionSink` 的带默认实现的方法，默认返回 `Denied`，没有审批通道的宿主因此不会放行任何命令或补丁。`WorkspaceFiles` 的方法集合参考 `ExecutorFileSystem` 的子集（读、写、元数据、建目录、删除、复制、列目录），签名去掉沙箱上下文参数，由 `app` 经 `workspace` 实现：写入使用原子发布与修订比较，路径逐组件校验，保护路径与工作区根外的路径返回错误。`AgentDependencies` 增加可选的 `execution_host`：为空时不注册 `exec_command`、`write_stdin`、`apply_patch`。`ExecutionEnvironment` 用 `new(root, protected_paths, temporary_directory)` 构造。契约变更是增量的，受影响的是 `app` 的装配与 `QuestionSink` 适配器。
+`approve` is a `QuestionSink` method with a default implementation that returns `Denied`, so a host without an approval channel allows no command or patch. The method set of `WorkspaceFiles` follows a subset of `ExecutorFileSystem` (read, write, metadata, create directory, delete, copy, list directory), with sandbox context parameters removed from the signatures, implemented by `app` through `workspace`: writes use atomic publication and revision comparison, paths are validated component by component, and protected paths and paths outside the workspace root return errors. `AgentDependencies` gains an optional `execution_host`: when it is absent, `exec_command`, `write_stdin` and `apply_patch` are not registered. `ExecutionEnvironment` is constructed with `new(root, protected_paths, temporary_directory)`. Contract changes are additive, affecting `app`'s assembly and the `QuestionSink` adapter.
 
 
-| 类型 | 字段与行为 |
+| Type | Fields and behavior |
 |---|---|
-| `WorkspaceId`、`SessionFile`、`SessionHandle` | `WorkspaceId` 是宿主分配的活动工作区身份。`SessionFile` 验证文件名。`SessionHandle` 绑定工作区、文件与会话 ID，同一目录项的别名共享运行槽。工作区关闭时由宿主撤销访问。 |
-| `SessionSummary`、`SessionListing`、`StoredSession`、`SessionRevision` | 列表项含文件名、会话 ID、可选显示名、最后活动时间、消息数、只读状态、父会话、运行状态与运行 ID；不显示子 Agent 会话。`SessionStore::list` 为每个文件返回修订、修改时间与大小，`agent` 按（文件，修订）缓存已解析的摘要，只有未缓存或修订变化的文件才 `load`。单个文件损坏或读失败不使整个列表失败：该文件给出 `readonly` 摘要，会话 ID 与显示名取自能确认的 header 与前缀条目，其余按文件名；打开损坏会话返回只读句柄，快照只含可确认的前缀条目，所有写命令返回 `agent.session_invalid`，原文件字节不变。`StoredSession` 含完整字节与不透明修订。宿主修订同时验证目录项身份和内容。缺失、损坏与普通读失败分别处理。 |
-| `UserMessage`、`RunOptions`、`ModelSelection` | 消息含原文、最多 20 个经宿主校验的附件、提及与自动化来源；消息 ID 在首次持久化时生成。运行选项含投递模式与模型选择；模型选择含供应商 ID、协议、模型 ID、思考档、连接修订、上下文窗口与输出上限。新运行要求有效模型选择，追加消息沿用当前运行配置。 |
-| `QueueCommand`、`QueueOutcome` | 编辑、取回、改派使用当前 `run_id`、消息 ID 与队列修订。成功返回更新后的队列与被操作消息；排队消息只允许文字。修订失配或消息已出队返回冲突。 |
-| `AgentCommand`、`CommandOutcome` | 重命名、分支、重发、删除消息、显式压缩、计划与目标命令。分支返回新会话句柄，重发、压缩与主动开始目标轮次返回预备运行句柄，其余返回更新后的会话状态。历史改写使用已读修订，破坏性操作经宿主确认。 |
-| `SessionSnapshot`、`EventStream` | 快照含序号、历史投影、在途块、队列、计划、目标、子会话、运行状态和可见终态。建立快照与注册订阅共用观察边界。有界流掉队先交付一次 `ResyncRequired` 再结束。 |
-| `ToolDefinition`、`ToolInvocation`、`ToolContext`、`ToolOutput` | 定义含名称、模型说明、参数 schema、`prompt_snippet`、`prompt_guidelines`、执行模式、访问类别和超时。调用包含模型调用 ID 与完整参数。上下文包含所属运行、已授权会话、取消令牌和 `QuestionSink`，让内置或宿主工具按当前调用提问。返回协议无关的内容与结果状态。 |
-| `ImageInput`、`ImageReference` | 输入含调用方指定的图片 ID、内容和 MIME，输出含历史附件引用所需字段。无效引用、摘要不符和超限使用类型化错误，读取失败不修改历史。 |
-| `QuestionRequest`、`QuestionAnswer` | 请求含归属、等待期限和表单或计划内容。宿主只接受当前请求对应的用户答复。取消或超时清除待答项，迟到的答复返回失效。 |
-| `InternalRun` | 包含运行 ID、已授权工作区与会话、来源及来源关联 ID。来源区分子运行的父运行和调度的持久认领。`RunAdmission` 注册终态观察后确认绑定，不能在绑定时等待终态。已失败的绑定由宿主撤销部分登记。 |
-| `PromptResources`、`TeamDefinition`、`Clock` | 资源含已授权的指令、技能及记忆文本。团队含成员角色及可读知识材料。`Clock` 分开提供墙上时间和可取消的间隔等待，调用者在等待后核对取消与到期状态。 |
-| `AgentDependencies` | 按需要的端口注册模型流、模型解析、会话、附件、资源、工具提供者、团队目录、远程团队、宿主环境、宿主交互、自动化存储和时钟。使用可共享的 trait 对象。 |
-| `HostEnvironment`、`PromptResources` | `HostEnvironment` 给出进程级默认的平台、时区与系统提示词（来自设置 `agentSystemPrompt`）。`PromptResources` 的同名字段非空时覆盖它：优先级为每次加载的资源、其次宿主环境、最后内置默认。 |
-| `ApprovalRequest`、`ApprovalDecision` | 请求含归属、完整命令或补丁文件视图、工作目录与是否不带沙箱；答复只有批准、拒绝、中止。未答复的请求随取消、超时或运行结束失效。 |
-| `ExecutionHost`、`ExecutionEnvironment`、`WorkspaceFiles` | 宿主给出工作区根、保护路径、私有临时目录与受根约束的文件端口。`agent` 不凭 `WorkspaceId` 推导路径。 |
+| `WorkspaceId`, `SessionFile`, `SessionHandle` | `WorkspaceId` is the host-allocated identity of an active workspace. `SessionFile` validates file names. `SessionHandle` binds the workspace, file and session ID, and aliases of the same directory entry share a run slot. The host revokes access when the workspace closes. |
+| `SessionSummary`, `SessionListing`, `StoredSession`, `SessionRevision` | A list item carries the file name, session ID, optional display name, last activity time, message count, read-only state, parent session, run state and run ID; subagent sessions are not shown. `SessionStore::list` returns the revision, modification time and size for each file, and `agent` caches parsed summaries by (file, revision), calling `load` only for uncached files or files whose revision changed. A single corrupt or unreadable file does not fail the whole list: that file gets a `readonly` summary, with the session ID and display name taken from whatever header and leading entries can be confirmed and the rest from the file name; opening a corrupt session returns a read-only handle whose snapshot contains only confirmable leading entries, all write commands return `agent.session_invalid`, and the original file bytes stay unchanged. `StoredSession` contains the complete bytes and an opaque revision. The host revision verifies both the directory entry identity and the content. Missing, corrupt and ordinary read failures are handled separately. |
+| `UserMessage`, `RunOptions`, `ModelSelection` | A message carries the text, at most 20 host-validated attachments, mentions and the automation source; the message ID is generated at first persistence. Run options carry the delivery mode and model selection; the model selection carries the provider ID, protocol, model ID, thinking tier, connection revision, context window and output limit. A new run requires a valid model selection, and appended messages reuse the current run's configuration. |
+| `QueueCommand`, `QueueOutcome` | Edit, take back and reassign use the current `run_id`, message ID and queue revision. Success returns the updated queue and the affected message; queued messages allow text only. A revision mismatch or an already dequeued message returns a conflict. |
+| `AgentCommand`, `CommandOutcome` | Rename, branch, resend, delete messages, explicit compaction, plan and goal commands. Branching returns a new session handle, resend, compaction and actively starting a goal round return a prepared run handle, and the rest return the updated session state. History rewrites use the revision that was read, and destructive operations are confirmed through the host. |
+| `SessionSnapshot`, `EventStream` | The snapshot contains the sequence number, history projection, in-flight blocks, queue, plan, goal, child sessions, run state and visible terminal state. Establishing the snapshot and registering the subscription share one observation boundary. A bounded stream that falls behind first delivers one `ResyncRequired` and then ends. |
+| `ToolDefinition`, `ToolInvocation`, `ToolContext`, `ToolOutput` | The definition carries the name, model description, parameter schema, `prompt_snippet`, `prompt_guidelines`, execution mode, access category and timeout. A call contains the model call ID and the complete arguments. The context contains the owning run, the authorized session, the cancellation token and the `QuestionSink`, so built-in or host tools can ask questions for the current call. Returns protocol-independent content and result state. |
+| `ImageInput`, `ImageReference` | The input carries the caller-specified image ID, content and MIME, and the output carries the fields needed for a historical attachment reference. Invalid references, digest mismatches and over-limit input use typed errors, and read failures do not modify history. |
+| `QuestionRequest`, `QuestionAnswer` | The request carries ownership, the wait deadline and the form or plan content. The host accepts only the user answer corresponding to the current request. Cancellation or timeout clears the pending item, and a late answer returns invalid. |
+| `InternalRun` | Contains the run ID, authorized workspace and session, source and source-correlation ID. The source distinguishes a sub-run's parent run from a scheduling claim. `RunAdmission` confirms the binding after registering the terminal-state observer and must not wait for the terminal state during binding. A failed binding has its partial registration revoked by the host. |
+| `PromptResources`, `TeamDefinition`, `Clock` | Resources contain the authorized instructions, skills and memory text. A team contains member roles and readable knowledge material. `Clock` provides wall time and cancellable interval waiting separately, and callers check cancellation and expiry after waiting. |
+| `AgentDependencies` | Register the model stream, model resolution, sessions, attachments, resources, tool provider, team catalog, remote teams, host environment, host interaction, automation store and clock according to the ports needed. Use shareable trait objects. |
+| `HostEnvironment`, `PromptResources` | `HostEnvironment` gives the process-level default platform, time zone and system prompt (from the `agentSystemPrompt` setting). The same-named fields in `PromptResources` override it when non-empty: precedence is per-load resources, then the host environment, then the built-in default. |
+| `ApprovalRequest`, `ApprovalDecision` | The request carries ownership, the complete command or patch file views, the working directory and whether the sandbox is bypassed; the answer is only approve, deny or abort. An unanswered request expires with cancellation, timeout or the end of the run. |
+| `ExecutionHost`, `ExecutionEnvironment`, `WorkspaceFiles` | The host gives the workspace root, protected paths, a private temporary directory and a root-constrained file port. `agent` never derives paths from a `WorkspaceId`. |
 
-公开输入用私有字段、构造函数或 builder 创建。发送新消息、重发、显式压缩和主动启动目标都先返回 `Prepared`，保留会话运行槽、运行 ID 与取消令牌。在宿主登记任务并绑定运行所属项目、会话、画布和授权后调用 `RunHandle::start`。准备阶段除保留运行槽外不执行请求、不提交会话变更。启动时重新校验会话版本与命令前提。历史重发、压缩及目标变更在启动成功后按对应修订提交。
+Public inputs are created with private fields, constructors or builders. Sending a new message, resending, explicit compaction and actively starting a goal all return `Prepared` first, retaining the session run slot, run ID and cancellation token. Call `RunHandle::start` after the host registers the task and binds the project, session, canvas and authorization the run belongs to. The preparation phase performs no requests and commits no session changes other than reserving the run slot. At start it re-validates the session version and the command prerequisites. History resend, compaction and goal changes commit per the corresponding revision after a successful start.
 
-启动与取消竞争使用同一运行状态。首次成功启动后重复调用幂等，启动前先取消则返回 `agent.cancelled`。启动前停止或丢弃唯一的启动句柄会发布取消终态，并仅释放由该运行 ID 持有的会话槽。`RunCompletion` 只观察终态，持有它不会延长启动句柄生命周期。宿主先注册该观察者再确认绑定，可观察绑定后、启动前以及启动后的终态。已知终结的运行可重复停止，未知或已释放的运行返回 `agent.run_not_found`。调度与委派也经 `RunAdmission` 登记同一终态观察者并取得确认后再启动。
+Start and cancellation races use the same run state. After a first successful start, repeated calls are idempotent; cancelling before start returns `agent.cancelled`. Stopping or dropping the sole start handle before start publishes a cancellation terminal state and releases only the session slot held by that run ID. `RunCompletion` observes only terminal states, and holding it does not extend the start handle's lifetime. The host registers this observer before confirming the binding, so a terminal state can be observed after binding, before start and after start. A run known to be terminal can be stopped repeatedly; an unknown or already released run returns `agent.run_not_found`. Scheduling and delegation also register the same terminal-state observer through `RunAdmission` and start only after acknowledgement.
 
-发送到未启动或正在收尾的运行返回 `agent.run_active`。发送到活跃运行按投递方式排队，保留原有项目、画布和授权绑定。结束时先持久提交可确认的记录，再发布唯一 `Done`。释放订阅或已启动的运行句柄不停止运行。项目关闭时由宿主先停止派发，待运行收尾后释放会话能力。
+Sending to a run that has not started or is wrapping up returns `agent.run_active`. Sending to an active run enqueues by delivery mode and keeps the original project, canvas and authorization bindings. On completion, confirmable records are persistently committed first, then the single `Done` is published. Releasing a subscription or a started run handle does not stop the run. When a project closes, the host stops dispatch first and releases session capabilities after the run wraps up.
 
-`AutomationLease` 持有宿主独占调度权，释放结束当前所有权。`AutomationSnapshot` 区分文件缺失和完整可读字节，并携带用于比较的 `AutomationRevision`。`replace` 对权限、租约、修订与原子替换负责，写失败不推进运行。`start_automations` 在持有租约且恢复完成后启动派发，重复调用幂等。`stop_automations` 停止派发并请求收尾，超时返回类型化错误且保留活跃租约。`automations` 可从快照读取，`update_automation` 只由调度所有者提交，冲突时重新加载。
+`AutomationLease` holds the host's exclusive scheduling right, and releasing it ends the current ownership. `AutomationSnapshot` distinguishes a missing file from complete readable bytes and carries the `AutomationRevision` used for comparison. `replace` is responsible for permissions, the lease, revision and atomic replacement, and a write failure does not advance the run. `start_automations` starts dispatch while holding the lease and after recovery completes, and repeated calls are idempotent. `stop_automations` stops dispatch and requests wrap-up; a timeout returns a typed error and keeps the active lease. `automations` may read from the snapshot, and `update_automation` is committed only by the scheduling owner, reloading on conflict.
 
-### 需要的端口
+### Required ports
 
-| 端口 | 由谁实现 | 作用 |
+| Port | Implemented by | Purpose |
 |---|---|---|
-| `ModelStream` | `app` 选择 `providers` 文本客户端 | 按当前模型选择开启一次可取消的文本流，复用公开请求、事件和错误类型。测试脚本化分片和完成顺序。 |
-| `SessionStore` | `app` 经 `workspace` | 列出、读取完整快照及磁盘修订。能力根内独占创建会话，逻辑追加和改写按修订比较后原子提交。 |
-| `AttachmentStore` | `app` 经 `workspace` | 根据工作区身份和已校验的相对引用读取或发布外置附件，独占创建或校验已有哈希。测试注入内存附件、坏哈希和越界引用。 |
-| `RunAdmission` | `app` | 绑定调度和委派运行所属的任务及最小能力。测试使用可暂停、拒绝或成功确认的假宿主。 |
-| `AutomationStore` | `app` 经 `workspace` | 打开数据根目录、获取调度权、读写自动化快照；写请求使用原子替换与磁盘修订比对；把旧绝对目录解析为当前 `WorkspaceId` |
-| `Tool`（每个工具一个实现） | `app` 与 `connectors`/`media` 的适配 | 画布、工作区、素材、浏览器、搜索、抓取、ffmpeg、技能管理、提问等 |
-| `SkillCatalog` | `app` | 列出技能与读取 `SKILL.md`，提供已授权的全局指令、记忆与项目提示资源。测试注入固定资源。 |
-| `TeamCatalog` | `app` | 读取团队定义（`team.json`、成员说明、知识库） |
-| `ModelResolver` | `app` | 把供应商、模型与思考档解析为带协议、连接修订与上限的 `ModelSelection`；自动化、团队、子 Agent 与临时会话共用 |
-| `ToolProvider` | `app`（由 `connectors` 的目录与 `app` 自有工具汇总） | 每次运行按作用域返回已授权的宿主工具 |
-| `RemoteTeamPort` | `app`（适配 `connectors` 的 A2A） | 出站调用远程团队，返回完成、等待补充输入或失败 |
-| `Clock` | `app` | 自动化与重试的时间，测试注入假时钟 |
-| `QuestionSink` | `app` | 登记与所属项目、会话、运行和调用绑定的提问、计划审阅或命令与补丁审批，等待有效答复、取消或超时。`ui` 经 `app` 操作。`approve` 默认拒绝。工具执行所需授权也由宿主校验，拒绝后返回类型化工具结果。 |
-| `ExecutionHost` | `app` 经 `workspace` | 提供执行环境与 `WorkspaceFiles`。测试注入临时目录与内存文件端口。 |
+| `ModelStream` | `app` selects the `providers` text client | Open one cancellable text stream per the current model selection, reusing the public request, event and error types. Tests script chunks and finish ordering. |
+| `SessionStore` | `app` through `workspace` | List and read complete snapshots plus disk revisions. Create sessions exclusively inside the capability root, and commit logical appends and rewrites atomically after revision comparison. |
+| `AttachmentStore` | `app` through `workspace` | Read or publish external attachments by workspace identity and validated relative reference, creating exclusively or verifying an existing hash. Tests inject in-memory attachments, bad hashes and out-of-bounds references. |
+| `RunAdmission` | `app` | Bind the task and minimal capabilities that scheduling and delegated runs belong to. Tests use a fake host that can pause, reject or successfully confirm. |
+| `AutomationStore` | `app` through `workspace` | Open the data root, acquire scheduling rights and read/write automation snapshots; write requests use atomic replacement and disk revision comparison; resolve old absolute directories to the current `WorkspaceId` |
+| `Tool` (one implementation per tool) | adapters in `app` and `connectors`/`media` | canvas, workspace, assets, browser, search, fetch, ffmpeg, skill management, questions and so on |
+| `SkillCatalog` | `app` | List skills and read `SKILL.md`, provide authorized global instructions, memory and project prompt resources. Tests inject fixed resources. |
+| `TeamCatalog` | `app` | Read team definitions (`team.json`, member instructions, knowledge base) |
+| `ModelResolver` | `app` | Resolve provider, model and thinking tier into a `ModelSelection` with protocol, connection revision and limits; shared by automation, teams, subagents and temporary sessions |
+| `ToolProvider` | `app` (aggregating the `connectors` catalog and `app`'s own tools) | Return the authorized host tools per run by scope |
+| `RemoteTeamPort` | `app` (adapting `connectors`' A2A) | Call remote teams outbound, returning completion, waiting for supplementary input or failure |
+| `Clock` | `app` | Time for automation and retries; tests inject a fake clock |
+| `QuestionSink` | `app` | Register questions, plan reviews or command and patch approvals bound to the project, session, run and call, waiting for a valid answer, cancellation or timeout. `ui` operates through `app`. `approve` denies by default. The authorization needed for tool execution is also verified by the host, and a denial returns a typed tool result. |
+| `ExecutionHost` | `app` through `workspace` | Provide the execution environment and `WorkspaceFiles`. Tests inject a temporary directory and an in-memory file port. |
 
-测试注入内存会话和调度存储（含认领冲突与写故障）、脚本化模型流、假工具、假提问端口与可推进的时钟。
+Tests inject in-memory session and scheduling stores (including claim conflicts and write faults), scripted model streams, fake tools, a fake question port and an advanceable clock.
 
-### 事件与错误
+### Events and errors
 
-`AgentError`（`#[non_exhaustive]`，稳定码）：`agent.session_not_found`、`agent.session_invalid`（会话文件损坏或版本不支持）、`agent.session_store_io`（普通读写失败）、`agent.session_write_conflict`、`agent.run_not_found`（从未登记或已释放的运行）、`agent.run_active`（同一会话已有运行）、`agent.model_unavailable`、`agent.provider_error`（`providers` 的码记入 `AppError` 的 `causes`）、`agent.tool_failed`（确定的工具错误）、`agent.tool_result_unknown`（副作用或会话结果记录待核对）、`agent.tool_duplicate`（工具重名）、`agent.context_overflow`、`agent.compaction_failed`、`agent.queue_conflict`（`revision` 不匹配）、`agent.invalid_command`、`agent.cancelled`、`agent.attachment_invalid`、`agent.attachment_read_failed`、`agent.attachment_publish_failed`、`agent.question_invalid`、`agent.plan_invalid`、`agent.goal_conflict`、`agent.run_failed`、`agent.automation_unavailable`、`agent.automation_conflict`、`agent.automation_store_invalid`、`agent.automation_store_io`、`agent.shutdown_timeout`、`agent.unsupported_reasoning_effort`（模型不支持所选思考档）、`agent.mention_invalid`、`agent.nothing_to_compact`（没有可压缩的消息）、`agent.sandbox_unavailable`（平台没有命令沙箱或沙箱无法启动）、`agent.approval_invalid`（审批请求已失效或不属于当前调用）。普通工具错误作为结果回给模型。会阻断后续操作的取消、持久化失败和未确认结果通过运行终态交给 `app`。
+`AgentError` (`#[non_exhaustive]`, stable codes): `agent.session_not_found`, `agent.session_invalid` (session file corrupt or version unsupported), `agent.session_store_io` (ordinary read/write failure), `agent.session_write_conflict`, `agent.run_not_found` (a run never registered or already released), `agent.run_active` (the same session already has a run), `agent.model_unavailable`, `agent.provider_error` (the `providers` code is recorded in `AppError`'s `causes`), `agent.tool_failed` (a definite tool error), `agent.tool_result_unknown` (side effect or session result record pending verification), `agent.tool_duplicate` (duplicate tool name), `agent.context_overflow`, `agent.compaction_failed`, `agent.queue_conflict` (`revision` mismatch), `agent.invalid_command`, `agent.cancelled`, `agent.attachment_invalid`, `agent.attachment_read_failed`, `agent.attachment_publish_failed`, `agent.question_invalid`, `agent.plan_invalid`, `agent.goal_conflict`, `agent.run_failed`, `agent.automation_unavailable`, `agent.automation_conflict`, `agent.automation_store_invalid`, `agent.automation_store_io`, `agent.shutdown_timeout`, `agent.unsupported_reasoning_effort` (the model does not support the chosen thinking tier), `agent.mention_invalid`, `agent.nothing_to_compact` (no messages to compact), `agent.sandbox_unavailable` (the platform has no command sandbox or the sandbox cannot start), `agent.approval_invalid` (the approval request has expired or does not belong to the current call). Ordinary tool errors go back to the model as results. Cancellation, persistence failures and unconfirmed results that block subsequent operations are handed to `app` through the run terminal state.
 
-事件字段语义：
+Event field semantics:
 
-| 事件 | 规则 |
+| Event | Rules |
 |---|---|
-| `Text` / `Thinking` | 首个增量同时作为块的开始事件，`delta` 携带本次增量，`content` 为空；流结束时只发一次 `done: true`，此时 `content` 为完整正文、`delta` 为空。重试使用 `block_prefix` 删除上一轮尚未提交的块 |
-| `Tool` | 调用开始时 `status: Running` 并带已知参数；参数完成后再发一次 Running；工具结束发 `Success/Error/Interrupted`，`result` 为文本结果。`block_id` 使用供应商块 ID，调用 ID 独立 |
-| `Retry` | `block_prefix` 为 `"<本轮序号>:"`；`reply_to` 为当前任务边界。收到后丢弃该前缀下未提交的增量，失败片段不进入历史 |
-| `Queue` / `Accepted` | `Queue.revision` 只在队列变更时递增；`Accepted` 先于 `Queue`。已被 runtime 取走的消息不再可编辑 |
-| `Stats` | 每轮持久提交后发送；`context` 仅在当前运行已知上下文窗口时存在 |
-| `Done` | 唯一终态，先于订阅关闭；之前所有可确认内容已提交。`RunHandle::completion` 观察同一终态 |
-| 快照 | `sequence` 是会话事件序号。订阅先注册再取快照，`EventStream` 丢弃不大于快照序号的重复事件；在途 assistant 内容作为 `streaming` 消息随快照返回 |
-| 子 Agent | 子会话事件经 `SubAgentEvent` 转发；子 Agent 的 `Done` 只作为子事件，父运行终态不因此改变 |
-| `Approval` | 审批请求开始等待时发出，带请求 ID 与 `ApprovalRequest`；答复、取消或失效后发出对应的收尾状态。快照含未决审批 |
-| `ApprovalResolved` | 审批结束时发出，带请求 ID 与 `Approved`、`Denied` 或 `Abort` |
-| `CommandOutput` | 命令输出按帧合并，带调用 ID、流类别与文本；完整结果仍以 `Tool` 事件的工具结果为准 |
-| `Patch` | 补丁应用前后各一次，带文件、增删行数与结果 |
-| `Checklist` | `update_plan` 成功后发出，带可选说明和 `ChecklistItem { step, status }` 列表，`status` 为 `pending`、`in_progress`、`completed`。快照含最新清单，由会话历史中最近一次成功的 `update_plan` 调用重建，不新增记录类型 |
+| `Text` / `Thinking` | The first increment is also the block start event, `delta` carries this increment and `content` is empty; at stream end a single `done: true` is sent, where `content` is the complete text and `delta` is empty. A retry uses `block_prefix` to delete the previous round's uncommitted blocks |
+| `Tool` | At call start `status: Running` with the known arguments; another Running after the arguments are complete; on tool completion `Success/Error/Interrupted`, with `result` as the text result. `block_id` is the vendor block ID, and the call ID is independent |
+| `Retry` | `block_prefix` is `"<this round's sequence>:"`; `reply_to` is the current task boundary. On receipt, discard uncommitted increments under that prefix, and the failed fragment does not enter history |
+| `Queue` / `Accepted` | `Queue.revision` increments only when the queue changes; `Accepted` precedes `Queue`. A message already taken by the runtime can no longer be edited |
+| `Stats` | Sent after each round's persistent commit; `context` is present only when the current run knows the context window |
+| `Done` | The only terminal state, sent before the subscription closes; all confirmable content before it has been committed. `RunHandle::completion` observes the same terminal state |
+| Snapshot | `sequence` is the session event sequence number. The subscription registers first, then takes the snapshot, and `EventStream` drops duplicate events with a sequence number not greater than the snapshot's; in-flight assistant content is returned with the snapshot as a `streaming` message |
+| Subagents | Child session events are forwarded through `SubAgentEvent`; a subagent's `Done` is only a sub-event and does not change the parent run's terminal state |
+| `Approval` | Sent when an approval request starts waiting, with the request ID and `ApprovalRequest`; after the answer, cancellation or expiry, the corresponding closing state is sent. The snapshot contains pending approvals |
+| `ApprovalResolved` | Sent when approval ends, with the request ID and `Approved`, `Denied` or `Abort` |
+| `CommandOutput` | Command output is coalesced per frame with the call ID, stream category and text; the complete result is still the tool result of the `Tool` event |
+| `Patch` | Once before and once after applying a patch, with the files, added/removed line counts and result |
+| `Checklist` | Sent after a successful `update_plan`, with an optional explanation and a list of `ChecklistItem { step, status }` where `status` is `pending`, `in_progress` or `completed`. The snapshot contains the latest checklist, rebuilt from the most recent successful `update_plan` call in session history, with no new record type |
 
-### 数据格式
+### Data format
 
-- 会话：`<工作区>/.agent/sessions/<名>.jsonl`，见[会话文件](#会话文件)。
-- 自动化：`dirname(conf.path)/agentAutomations.json`，即旧数据根下与 `settings.json` 同级的文件。顶层数组，每项为 `{directory, task, manual?}`，`directory` 是旧绝对工作区路径。`task` 含 `id`、`revision`、`name`、`prompt`、`schedule`、可选 `sessionFile`、`providerId`、`modelId`、可选 `thinkingLevel` 与 `protocol`、`enabled`、`createdAt`、可空 `nextRunAt`、可选 `cancelledAt`、`runs[]`。未知 `protocol` 缺省按 `openai-completions` 处理，`app` 保存时写入已解析的协议。调度的 `kind` 与参数沿旧 `automationSchema`。
-- 运行记录按最新优先排列。每项含 `id`、`startedAt`、可选 `finishedAt`、`sessionFile`、`status`、可选 `error`，时间用 Unix 毫秒。保留五个旧状态 `running/completed/failed/interrupted/cancelled` 和未知字段。未能确认执行结果时持久化为 `interrupted` 并保留安全原因，活动任务中心用 `ResultUnknown` 表示。恢复路径的 `cancelled` 记录持久取消请求，已执行操作仍可能存在。界面列表的 `queued` 从 `manual` 派生；旧版每次认领只保留最近 30 次运行。原生版列表按该规模分页，保留已有磁盘记录。历史错误字符串按原格式往返，界面使用类型化状态与清洗后的信息。
-- 团队、技能：沿用 master 的 `packages/teams/storyboardTeam/`、`packages/skills/` 及用户安装的同格式数据。
-- 提及：`{id, label, source: canvas{...} | asset{path}, dataType, value}`。
+- Sessions: `<workspace>/.agent/sessions/<name>.jsonl`, see [session files](#session-files).
+- Automation: `dirname(conf.path)/agentAutomations.json`, i.e. a file in the old data root that is a sibling of `settings.json`. A top-level array where each item is `{directory, task, manual?}`, and `directory` is the old absolute workspace path. `task` contains `id`, `revision`, `name`, `prompt`, `schedule`, optional `sessionFile`, `providerId`, `modelId`, optional `thinkingLevel` and `protocol`, `enabled`, `createdAt`, nullable `nextRunAt`, optional `cancelledAt`, `runs[]`. An unknown `protocol` defaults to `openai-completions`, and `app` writes the resolved protocol when saving. The schedule `kind` and parameters follow the old `automationSchema`.
+- Run records are ordered newest first. Each item contains `id`, `startedAt`, optional `finishedAt`, `sessionFile`, `status`, optional `error`, with times in Unix milliseconds. Keep the five old states `running/completed/failed/interrupted/cancelled` and unknown fields. When the execution result cannot be confirmed, persist as `interrupted` with a safe reason, and the active task center shows `ResultUnknown`. A `cancelled` record on the recovery path persists the cancellation request, and executed operations may still exist. The interface list's `queued` is derived from `manual`; the old version kept only the most recent 30 runs per claim. The native version paginates the list at that size and keeps existing disk records. Historical error strings round-trip in their original format, and the interface uses typed state and cleaned information.
+- Teams and skills: keep `packages/teams/storyboardTeam/` and `packages/skills/` from master and user-installed data in the same format.
+- Mentions: `{id, label, source: canvas{...} | asset{path}, dataType, value}`.
 
-### 并发与线程
+### Concurrency and threading
 
-运行在 `tokio`，`AgentRuntime` 可克隆、`Send + Sync`。模型读取、端口 IO 和调度等待在后台，前台线程只消费 `app` 投影。事件流有界，掉队订阅通过会话快照恢复，审批和任务中心则通过 `app` 恢复。
+Runs execute on `tokio`, and `AgentRuntime` is cloneable and `Send + Sync`. Model reads, port IO and scheduling waits are in the background, and the foreground thread only consumes `app` projections. Event streams are bounded, lagging subscriptions recover through the session snapshot, and approvals and the task center recover through `app`.
 
-### 稳定性
+### Stability
 
-事件与命令为 `#[non_exhaustive]`，只有明确标记的交换数据与持久格式承诺跨版本兼容。
+Events and commands are `#[non_exhaustive]`, and only explicitly marked exchange data and persistence formats promise cross-version compatibility.
 
-### 性能与平台
+### Performance and platform
 
-分别记录首个文本增量耗时、长思考流峰值内存、取消到终态时间，以及大历史的打开和压缩耗时。用同机旧版、固定模型回放与同一份脱敏会话对照。事件积压通过有界队列与快照恢复控制，保存和工具等待期间释放会话状态锁，命令输出按帧合并。时区行为用固定样本回放，数据根租约、系统休眠和退出期限分别在 macOS、Windows、Linux 验证。命令与沙箱只在 macOS 实现，Apple 芯片原生运行，Intel 架构以 `x86_64-apple-darwin` 目标构建并运行测试。
+Record separately the time to the first text increment, peak memory during long thinking streams, the time from cancellation to terminal state, and the time to open a large history and to compact it. Compare against the same-machine old version using a fixed model replay and the same redacted session. Event backlogs are controlled by bounded queues and snapshot recovery, the session state lock is released during saves and tool waits, and command output is coalesced per frame. Time zone behavior is replayed with fixed samples, and the data root lease, system sleep and exit deadlines are verified on macOS, Windows and Linux separately. Commands and the sandbox are implemented only on macOS, running natively on Apple silicon, and on Intel architectures built with the `x86_64-apple-darwin` target and tested.
 
-## 对其他模块的要求
+## Requirements for other modules
 
-- `app` 把画布、工作区、素材等操作注册成 `Tool`，经 `ToolProvider` 按作用域交给本模块；不要把 `Canvas*` 类型传进本模块。`connectors` 的工具目录由 `app` 汇总进 `ToolProvider`，工具名由 `app` 决定。
-- `app` 实现 `ModelResolver`、`RemoteTeamPort`、`TeamCatalog::list`/`write_resource`、`AttachmentStore::snapshot_media` 与带修订和大小的 `SessionStore::list`，在项目关闭时调用 `close_session`，并为临时会话创建与删除私有工作目录。`trumanmap` 的 `AssistantPort` 经 `app` 使用临时会话 API，事件形状以 `AgentEvent` 与临时会话事件为准。
-- `app` 持有自动化宿主生命周期，应用退出前请求停止派发、取消与收尾。`ui` 经 `app` 获取活动会话投影与任务快照。
-- 每次运行与会话开启带 `run_id`、`session_id` 的 span，自动化认领和退出记录状态与耗时。日志字段限 ID、计数、字节数、耗时、重试次数和结束类别。使用稳定错误码交接 UI 本地化，映射规则见 [ui](ui.md#多语言)。
-- `app` 实现 `ExecutionHost`：工作区根、受保护路径（至少 `.agent/` 与该项目的画布文件）、私有临时目录和经 `workspace` 的 `WorkspaceFiles`；实现 `QuestionSink::approve` 并在任务快照中保留未决审批；把沙箱内命令造成的目录变化当作外部修改处理。
-- `ui` 为 `agent.sandbox_unavailable`、`agent.approval_invalid` 增加错误键，并显示命令与补丁审批，不提供"全部同意"，另显示 `Checklist` 待办清单。
-- `app` 经 `ToolProvider` 在所有平台提供文件工具（`read`、`ls`、`find`、`grep`，非只读模式再加 `write`、`edit`）、联网工具（抓取、搜索、浏览器）和 MCP 资源工具（`list_mcp_resources`、`list_mcp_resource_templates`、`read_mcp_resource`）。非 macOS 平台没有 `exec_command`，读取与搜索完全依赖这些工具。
+- `app` registers canvas, workspace, asset and similar operations as `Tool`s and hands them to this module through `ToolProvider` by scope; do not pass `Canvas*` types into this module. The `connectors` tool catalog is aggregated by `app` into `ToolProvider`, and tool names are decided by `app`.
+- `app` implements `ModelResolver`, `RemoteTeamPort`, `TeamCatalog::list`/`write_resource`, `AttachmentStore::snapshot_media` and `SessionStore::list` with revisions and sizes, calls `close_session` when a project closes, and creates and deletes private working directories for temporary sessions. `trumanmap`'s `AssistantPort` uses the temporary session API through `app`, and event shapes follow `AgentEvent` and temporary session events.
+- `app` owns the automation host lifecycle and requests dispatch stop, cancellation and wrap-up before the application exits. `ui` obtains active session projections and task snapshots through `app`.
+- Open a span with `run_id` and `session_id` for each run and session, and record state and duration for automation claims and exits. Log fields are limited to IDs, counts, byte counts, durations, retry counts and end categories. Hand off UI localization with stable error codes; mapping rules are in [ui](ui.md#多语言).
+- `app` implements `ExecutionHost`: the workspace root, protected paths (at least `.agent/` and the project's canvas files), a private temporary directory and `WorkspaceFiles` through `workspace`; implements `QuestionSink::approve` and keeps pending approvals in the task snapshot; treats directory changes caused by sandboxed commands as external modifications.
+- `ui` adds error keys for `agent.sandbox_unavailable` and `agent.approval_invalid`, shows command and patch approvals without an "全部同意" (allow all), and also shows the `Checklist` todo list.
+- `app` provides file tools on all platforms through `ToolProvider` (`read`, `ls`, `find`, `grep`, plus `write` and `edit` in non-read-only mode), web tools (fetch, search, browser) and MCP resource tools (`list_mcp_resources`, `list_mcp_resource_templates`, `read_mcp_resource`). Platforms other than macOS have no `exec_command`, and reading and searching rely entirely on these tools.
 
-## 验收与测试
+## Acceptance and testing
 
-验收项如下。运行 `cargo test -p agent`，使用脚本化模型与假工具，无需联网。
+Acceptance items below. Run `cargo test -p agent` with scripted models and fake tools; no network is needed.
 
-- **会话格式**：header、`item`、`compaction`、`custom` 的往返；未知记录与字段原样保留、无编辑写回逐字节一致；`openflowRewind` 与 `openflowDeleted` 的投影；分支独占创建新文件；磁盘修订冲突时原文件保留；`master` 写入的会话文件在列表中为 `readonly`，打开返回 `agent.session_invalid`，字节不变；空会话先写 header 再可见；复制项目不开放旧 `cwd`。
-- **运行绑定**：在启动前阻塞宿主绑定，确认无模型请求与工具调用。覆盖发送、重发、显式压缩、目标启动。启动前取消或放弃释放运行槽，开始后重复启动只启动一次。订阅释放、取消与正在返回的绑定竞争时，登记方仍看到同一终态。调度和子运行按自身运行 ID 绑定权限。
-- **对话循环**：文本、思考、多轮工具、并行与顺序工具、工具错误回给模型、提问暂停与回答、重试与片段替换、压缩触发与 `replacement` 投影、上下文溢出。截断或未完成的调用批不派发。
-- **取消**：模型流中、工具执行中、提问等待中、子 Agent 中、排队消息；取消后状态一致，已产生内容保留。
-- **队列**：steer 与 followUp；编辑与取回的 `revision` 冲突；已被取走的消息不可编辑。
-- **计划与目标**：计划模式只读、批准后执行；目标状态机与 `revision`、`maxRounds`、受阻。
-- **子 Agent 与团队**：委派授权、汇报、同伴消息、`inputRequired`、团队成员读取（含会话损坏时拒绝授权）。
-- **自动化**：用旧版生成的 `agentAutomations.json` 副本覆盖 `manual`、可空时间、运行状态及未知字段。核对四种调度在时区、夏令时跳跃与回拨、系统时间变化下的行为。模拟双窗口与双进程认领、会话忙、认领写前与写后硬退出、派发后结果写失败、启动补跑、暂停及取消，确认同一认领最多启动一次 Agent 运行，以及单轮模型桩的首次请求不会被恢复流程重复提交。
-- **Codex 复制件**：`UPSTREAM.md` 与 `src/codex/` 中的文件逐一对应，修订号与本规格一致；复制的策略文件由 `tests/sandbox.rs` 覆盖，不上游测试。
-- **命令与沙箱**（仅 macOS，Apple 芯片原生，Intel 以 `x86_64-apple-darwin` 运行）：可写根内写入成功；根外、`protected_paths`（`.agent/`、画布文件）写入被拒；`ReadOnly` 下任何写入被拒；网络访问被拒；被拒后的无沙箱重试要求新的审批；`Scheduled` 作用域永不请求审批；取消终止整个进程组；输出截断与事件合并。
-- **审批**：请求绑定项目、会话、运行与调用 ID；取消、超时、项目切换后的旧答复返回 `agent.approval_invalid`；没有"本会话一律同意"；没有审批通道的宿主默认拒绝。
-- **补丁**：`apply_patch` 只经 `WorkspaceFiles`；根外路径、保护路径与修订冲突被拒且原文件不变；计划模式下被拒绝。
-- **待办清单**：`update_plan` 成功后发出 `Checklist`；快照从历史重建最近一次清单；计划模式下调用返回工具错误；子会话与定时运行同样可用。
-- **事件恢复**：测试快照建立时并发产生的增量、落后后重新订阅、进行中的提问及终态保留。用新快照和后续事件还原界面，最终状态与持久会话对照。
-- **推理回传**：复用同供应商同协议的块数据，重开会话、切换供应商、协议或更换同名供应商连接均验证范围。失败或取消的流不能留下可用于下一请求的回传数据。快照、事件、摘要输入与日志中没有其原始数据。
-- **提示词**：`buildSystemPrompt` 条件块与插值的快照；长度上限。
-- **日志**：没有提示词或回复内容进入 `info` 及以上。
-- **工具作用域**：四种作用域的内置工具集合与上表一致；宿主工具重名拒绝；计划模式下写能力在入口被拒、命令沙箱降为只读，子运行继承。
-- **自动化管理器**：两个任务同时到期时两个模型请求都在第一个运行结束前开始；运行期间更新与取消成功；忙会话约 3 秒后重试；存储错误退避；目录只经 `workspace_for_directory` 匹配；认领后 `runs` 不超过 30 条；`stop_automations` 取消全部运行并在总期限内返回。
-- **重试**：只重试 `ProviderError` 中可重试的分类；每次重试前核对取消与授权；失败片段持久化并在下一次尝试被抑制。
-- **会话列表**：含损坏文件的目录仍返回列表；按（文件，修订）缓存；损坏会话以只读句柄打开且原文件字节不变。
-- **提及与附件**：提及校验的每条规则、快照复制与失败清理、文本附件上限与 BOM、视频块、`/skill:` 展开。
-- **会话命名与思考档**：自动命名的四种触发条件与 60 字符截断；`off` 归一与 `agent.unsupported_reasoning_effort`；无有效消息的会话压缩返回 `agent.nothing_to_compact`。
-- **团队与子 Agent**：`spawn_agent` 并发与等待、`delegate`、`teamResources` 的授权范围、远程团队的 `inputRequired` 续接、`list_agents`/`send_message` 与 `inputRequired` 暂停、子会话与邮箱记录的往返、旧 `subAgent` 记录只读展示。
-- **临时会话**：客户端工具往返、暂停与恢复、停止与关闭、控制请求的运行 ID 校验、一次一个运行。
-- **状态释放**：关闭会话后可重开、运行登记在终态后释放。
+- **Session format**: round trips of header, `item`, `compaction` and `custom`; unknown records and fields preserved as-is and an unedited write-back byte-identical; projections of `openflowRewind` and `openflowDeleted`; branching creates a new file exclusively; the original file is kept on a disk revision conflict; session files written by `master` appear in the list as `readonly`, opening returns `agent.session_invalid`, and the bytes are unchanged; an empty session writes the header before becoming visible; a copied project does not open the old `cwd`.
+- **Run binding**: block host binding before start and confirm no model requests or tool calls. Cover send, resend, explicit compaction and goal start. Cancelling or abandoning before start releases the run slot, and a repeated start after starting starts only once. When subscription release, cancellation and an in-progress binding race, the registrant still sees the same terminal state. Scheduling and sub-runs bind permissions by their own run ID.
+- **Conversation loop**: text, thinking, multi-round tools, parallel and sequential tools, tool errors returned to the model, question pause and answer, retries and fragment replacement, compaction triggers and `replacement` projection, context overflow. Truncated or incomplete call batches are not dispatched.
+- **Cancellation**: during a model stream, a tool execution, a question wait, a subagent and queued messages; state is consistent after cancellation and produced content is kept.
+- **Queues**: steer and followUp; `revision` conflicts on edit and take-back; messages already taken cannot be edited.
+- **Plans and goals**: plan mode is read-only and executes after approval; the goal state machine with `revision`, `maxRounds` and blockage.
+- **Subagents and teams**: delegation authorization, reports, peer messages, `inputRequired`, team member reads (including refusing authorization when the session is corrupt).
+- **Automation**: use copies of `agentAutomations.json` generated by the old version covering `manual`, nullable times, run states and unknown fields. Check the behavior of the four schedule kinds under time zones, daylight saving jumps forward and back, and system time changes. Simulate two-window and two-process claims, a busy session, hard exits before and after the claim write, result write failure after dispatch, startup catch-up, pause and cancellation, confirming the same claim starts an agent run at most once and that the first request of a single-round model stub is not resubmitted by recovery.
+- **Copied Codex files**: the files in `UPSTREAM.md` and `src/codex/` correspond one to one, and the revision matches this spec; the copied policy files are covered by `tests/sandbox.rs` and are not upstream tests.
+- **Commands and sandbox** (macOS only, natively on Apple silicon, with Intel running on `x86_64-apple-darwin`): writes inside the writable roots succeed; writes outside the roots and to `protected_paths` (`.agent/`, canvas files) are rejected; any write under `ReadOnly` is rejected; network access is rejected; a retry without the sandbox after a rejection requires a new approval; the `Scheduled` scope never requests approval; cancellation terminates the entire process group; output truncation and event coalescing.
+- **Approvals**: requests bind the project, session, run and call ID; old answers after cancellation, timeout or a project switch return `agent.approval_invalid`; there is no "本会话一律同意" (always allow for this session); a host without an approval channel denies by default.
+- **Patches**: `apply_patch` goes only through `WorkspaceFiles`; out-of-root paths, protected paths and revision conflicts are rejected and the original files stay unchanged; rejected in plan mode.
+- **Todo checklist**: `update_plan` success emits `Checklist`; the snapshot rebuilds the latest checklist from history; calls in plan mode return a tool error; also available in child sessions and scheduled runs.
+- **Event recovery**: increments produced concurrently when the test snapshot is established, resubscription after falling behind, in-progress questions and terminal state retention. Restore the interface from the new snapshot and subsequent events, and compare the final state against the persisted session.
+- **Reasoning replay**: reuse block data from the same provider and protocol, and verify scoping when reopening a session, switching providers or protocols, or replacing a same-named provider connection. Failed or cancelled streams must leave no replay data usable for the next request. Raw data is absent from snapshots, events, summary input and logs.
+- **Prompts**: snapshots of `buildSystemPrompt` conditional blocks and interpolation; length limit.
+- **Logging**: no prompt or reply content enters `info` or above.
+- **Tool scopes**: the built-in tool sets of the four scopes match the table above; duplicate host tool names are rejected; in plan mode write capabilities are rejected at the entry and the command sandbox drops to read-only, inherited by sub-runs.
+- **Automation manager**: when two tasks come due at the same time, both model requests start before the first run ends; updates and cancellations during a run succeed; a busy session retries in about 3 seconds; storage errors back off; directories are matched only through `workspace_for_directory`; `runs` does not exceed 30 entries after a claim; `stop_automations` cancels all runs and returns within the total deadline.
+- **Retries**: only the retryable `ProviderError` categories are retried; cancellation and authorization are checked before each retry; failed fragments are persisted and suppressed on the next attempt.
+- **Session list**: a directory containing a corrupt file still returns a list; caching by (file, revision); a corrupt session opens with a read-only handle and its original file bytes stay unchanged.
+- **Mentions and attachments**: every mention validation rule, snapshot copying and failure cleanup, the text attachment limit and BOM, video blocks, `/skill:` expansion.
+- **Session naming and thinking tiers**: the four automatic-naming triggers and the 60-character truncation; `off` normalization and `agent.unsupported_reasoning_effort`; compaction of a session with no valid messages returns `agent.nothing_to_compact`.
+- **Teams and subagents**: `spawn_agent` concurrency and waiting, `delegate`, the `teamResources` authorization scope, remote team `inputRequired` continuation, `list_agents`/`send_message` and `inputRequired` pausing, round trips of child sessions and mailbox records, read-only display of old `subAgent` records.
+- **Temporary sessions**: client tool round trips, pause and resume, stop and close, run ID validation of control requests, one run at a time.
+- **State release**: a session can be reopened after closing, and run registrations are released after the terminal state.
 
-## 待定问题
+## Open questions
 
-- **令牌估算对 CJK 文本的偏差**：压缩触发依赖令牌估算与供应商用量。压缩任务用中文长会话夹具测量偏差，偏低时在适配层补充字符估算。
-- **`sandbox-exec` 的弃用**：Apple 已将 `sandbox-exec` 标记为弃用。当前沿用上游的调用方式；若后续系统版本移除或限制，需另评估替代方案。macOS 以外的平台沙箱不在本规格范围内，增加时单独设计。
-- **上游跟进（所有者）**：固定修订之后是否定期合并上游变更，以及合并的节奏与测试门槛，由所有者决定。未决定前不更换修订。
-- **临时会话数量上限（需所有者决定）**：master 的临时对话由弹窗生命周期约束，没有数量上限，也没有空闲回收。原生版是否限制同时存在的临时会话数量，或在调用方崩溃后回收，由所有者决定；未决定前由 `app` 在宿主侧保证每个调用方最多持有一个。
+- **Deviation of token estimation for CJK text**: compaction triggers depend on token estimates and provider usage. The compaction task measures the deviation with long Chinese session fixtures, and when it underestimates, the adapter adds character estimation.
+- **Deprecation of `sandbox-exec`**: Apple has marked `sandbox-exec` deprecated. The current approach follows the upstream invocation; if a later system version removes or restricts it, alternatives must be evaluated separately. Sandboxes on platforms other than macOS are outside this spec and are designed separately when added.
+- **Upstream tracking (owner)**: whether to regularly merge upstream changes after the pinned revision, and the cadence and test threshold for merges, are decided by the owner. Until then the revision is not changed.
+- **Limit on the number of temporary sessions (owner decision needed)**: master's temporary conversations were bounded by the popup lifecycle, with no count limit and no idle reclamation. Whether the native version limits the number of simultaneously existing temporary sessions, or reclaims them after a caller crashes, is decided by the owner; until then `app` guarantees on the host side that each caller holds at most one.
