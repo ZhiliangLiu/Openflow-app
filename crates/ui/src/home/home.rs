@@ -6,24 +6,28 @@ use app::{AppError, ErrorCode, TaskProgress, TaskSnapshot, TaskState};
 use chrono::{Datelike, Timelike};
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Textarea, TextareaState};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::label::Label;
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
+use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::progress::Progress;
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, Selectable, Sizable};
+use gpui_kit::component::{Icon, Selectable, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
-use theme::AppTheme;
+use theme::{AppTheme, TypographyRole};
 
+use crate::design::{
+    action_button, button_state, clickable, icon_button, link_button, menu_item, textarea_style,
+    typography,
+};
 use crate::home::new_project::show_new_project_dialog;
 use crate::home::projects::{ProjectDetails, load_project_details, project_card};
 use crate::i18n::{localize_error, localize_stage};
 use crate::motion::MotionPolicy;
 use crate::shell::menu_and_window::OpenCommandPalette;
-use crate::shell::root::{Navigate, Route, SettingsSection, control_size};
+use crate::shell::root::{Navigate, Route, SettingsSection};
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 
 const MAX_ATTACHMENTS: usize = 20;
@@ -461,30 +465,43 @@ impl HomeView {
     fn render_header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let palette_label = t!("home.command_palette");
         let greeting = greeting_key(chrono::Local::now().hour());
+        let theme = cx.global::<AppTheme>();
+        let size = theme.style.default_size;
         h_flex()
-            .items_center()
+            .items_start()
             .justify_between()
             .gap_4()
             .child(
                 v_flex()
+                    .min_w_0()
                     .gap_1()
-                    .child(Label::new(t!(greeting)).text_2xl())
+                    .child(typography(
+                        Label::new(t!(greeting)),
+                        TypographyRole::PageTitle,
+                        size,
+                        cx,
+                    ))
                     .child(
-                        Label::new(t!("home.subtitle"))
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground),
+                        typography(
+                            Label::new(t!("home.subtitle")),
+                            TypographyRole::Caption,
+                            size,
+                            cx,
+                        )
+                        .text_color(theme.colors.text.muted),
                     ),
             )
             .child(
-                Button::new("home-command-palette")
+                action_button("home-command-palette", true, cx)
                     .outline()
-                    .with_size(control_size(cx))
                     .icon(Icon::new(IconName::Search))
                     .label(palette_label.clone())
                     .accessibility_label(palette_label)
                     .when_some(
                         Kbd::global_binding_for_action(&OpenCommandPalette, window),
-                        |button, kbd| button.child(kbd),
+                        |button, kbd| {
+                            button.child(typography(kbd, TypographyRole::Shortcut, size, cx))
+                        },
                     )
                     .on_click(|_, window, cx| {
                         window.dispatch_action(Box::new(OpenCommandPalette), cx);
@@ -493,7 +510,10 @@ impl HomeView {
     }
 
     fn render_composer(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let size = control_size(cx);
+        let theme = cx.global::<AppTheme>();
+        let colors = &theme.colors;
+        let style = &theme.style;
+        let size = style.default_size;
         let view = cx.weak_entity();
         let has_model = !self.text_models.is_empty();
         let current_directory = self
@@ -513,23 +533,22 @@ impl HomeView {
             .map(|project| (project.directory().to_path_buf(), project.name().to_owned()))
             .collect::<Vec<_>>();
         let create_new_project = self.create_new_project || current_directory.is_none();
-        let project_picker = Button::new("home-project-picker")
-            .ghost()
-            .with_size(size)
+        let project_picker = action_button("home-project-picker", true, cx)
+            .outline()
             .icon(Icon::new(IconName::Folder))
             .label(project_label)
             .dropdown_caret(true)
             .tooltip(t!("home.composer.project"))
             .dropdown_menu({
                 let view = view.clone();
-                move |menu, _, _| {
+                move |menu, _, cx| {
                     projects
                         .iter()
                         .fold(menu, |menu, (directory, name)| {
                             let view = view.clone();
                             let target = directory.clone();
                             menu.item(
-                                PopupMenuItem::new(name.clone())
+                                menu_item(name.clone(), true, cx)
                                     .icon(Icon::new(IconName::Folder))
                                     .checked(
                                         !create_new_project
@@ -545,7 +564,7 @@ impl HomeView {
                         .separator()
                         .item({
                             let view = view.clone();
-                            PopupMenuItem::new(t!("home.composer.new_project"))
+                            menu_item(t!("home.composer.new_project"), true, cx)
                                 .icon(Icon::new(IconName::Plus))
                                 .checked(create_new_project)
                                 .on_click(move |_, _, cx| {
@@ -566,9 +585,8 @@ impl HomeView {
             .map(|choice| choice.label().to_owned())
             .collect::<Vec<_>>();
         let model_control = if has_model {
-            Button::new("home-model-picker")
-                .ghost()
-                .with_size(size)
+            action_button("home-model-picker", true, cx)
+                .outline()
                 .icon(Icon::new(IconName::Cpu))
                 .label(
                     selected_model
@@ -578,14 +596,14 @@ impl HomeView {
                 )
                 .dropdown_caret(true)
                 .tooltip(t!("home.composer.model"))
-                .dropdown_menu(move |menu, _, _| {
+                .dropdown_menu(move |menu, _, cx| {
                     models
                         .iter()
                         .enumerate()
                         .fold(menu, |menu, (index, model)| {
                             let view = view.clone();
                             menu.item(
-                                PopupMenuItem::new(model.clone())
+                                menu_item(model.clone(), true, cx)
                                     .checked(selected_model == Some(index))
                                     .on_click(move |_, _, cx| {
                                         update_view(&view, cx, |view, cx| {
@@ -598,9 +616,7 @@ impl HomeView {
                 })
                 .into_any_element()
         } else if self.text_models_loaded {
-            Button::new("home-configure-model")
-                .link()
-                .with_size(size)
+            link_button("home-configure-model", true, cx)
                 .icon(Icon::new(IconName::Cpu))
                 .label(t!("home.composer.no_model"))
                 .on_click(cx.listener(|_, _, _, cx| {
@@ -608,27 +624,42 @@ impl HomeView {
                 }))
                 .into_any_element()
         } else {
-            Label::new(t!("home.composer.loading_model"))
-                .text_xs()
-                .text_color(cx.theme().muted_foreground)
-                .into_any_element()
+            typography(
+                Label::new(t!("home.composer.loading_model")),
+                TypographyRole::Caption,
+                size,
+                cx,
+            )
+            .text_color(colors.text.muted)
+            .into_any_element()
         };
         let attach_label = t!("home.composer.attach");
         let remove_label = t!("home.composer.remove_attachment");
         v_flex()
             .id("home-composer")
-            .gap_2()
-            .p_4()
-            .border_1()
-            .border_color(cx.theme().border)
-            .rounded(cx.theme().radius_lg)
+            .gap(style.space.section_gap)
+            .p(style.space.panel_padding)
+            .bg(colors.surface.panel)
+            .border(style.border.width)
+            .border_color(colors.border.default)
+            .rounded(style.radius.lg)
             .drag_over::<ExternalPaths>(|style, _, _, cx| {
-                style.border_color(cx.theme().drag_border)
+                style.border_color(cx.global::<AppTheme>().colors.border.focus)
             })
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
                 this.add_attachment_paths(paths.paths().to_vec(), cx);
             }))
-            .child(Textarea::new(&self.composer))
+            .child(
+                typography(
+                    Textarea::new(&self.composer)
+                        .appearance(false)
+                        .with_size(size),
+                    TypographyRole::Multiline,
+                    size,
+                    cx,
+                )
+                .min_h(px(63.)),
+            )
             .when(!self.attachments.is_empty(), |composer| {
                 composer.child(
                     h_flex()
@@ -639,40 +670,53 @@ impl HomeView {
                                 h_flex()
                                     .gap_1()
                                     .items_center()
-                                    .rounded(cx.theme().radius)
-                                    .bg(cx.theme().secondary)
+                                    .rounded(style.radius.sm)
+                                    .bg(colors.surface.sunken)
                                     .px_2()
                                     .py_1()
                                     .child(Icon::new(IconName::Paperclip).xsmall())
-                                    .child(Label::new(attachment.name().to_owned()).text_xs())
+                                    .child(
+                                        typography(
+                                            Label::new(attachment.name().to_owned()),
+                                            TypographyRole::Caption,
+                                            size,
+                                            cx,
+                                        )
+                                        .truncate(),
+                                    )
                                     .when(attachment.mime_type().starts_with("text/"), |row| {
                                         row.child(
-                                            Button::new(("home-attachment-restore", index))
-                                                .ghost()
-                                                .xsmall()
-                                                .label(t!("home.composer.restore_text"))
-                                                .on_click(cx.listener(
-                                                    move |this, _, window, cx| {
-                                                        this.restore_text_attachment(
-                                                            index, window, cx,
-                                                        );
-                                                    },
-                                                )),
+                                            link_button(
+                                                ("home-attachment-restore", index),
+                                                true,
+                                                cx,
+                                            )
+                                            .xsmall()
+                                            .label(t!("home.composer.restore_text"))
+                                            .on_click(
+                                                cx.listener(move |this, _, window, cx| {
+                                                    this.restore_text_attachment(index, window, cx);
+                                                }),
+                                            ),
                                         )
                                     })
                                     .child(
-                                        Button::new(("home-attachment-remove", index))
-                                            .ghost()
-                                            .xsmall()
-                                            .icon(Icon::new(IconName::Close))
-                                            .accessibility_label(remove_label.clone())
-                                            .tooltip(remove_label.clone())
-                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                        icon_button(
+                                            ("home-attachment-remove", index),
+                                            Icon::new(IconName::Close),
+                                            remove_label.clone(),
+                                            true,
+                                            cx,
+                                        )
+                                        .xsmall()
+                                        .on_click(
+                                            cx.listener(move |this, _, _, cx| {
                                                 if index < this.attachments.len() {
                                                     this.attachments.remove(index);
                                                 }
                                                 cx.notify();
-                                            })),
+                                            }),
+                                        ),
                                     )
                             },
                         )),
@@ -689,44 +733,52 @@ impl HomeView {
                             .items_center()
                             .flex_wrap()
                             .child(
-                                Button::new("home-attach")
-                                    .ghost()
-                                    .with_size(size)
-                                    .icon(Icon::new(IconName::Paperclip))
-                                    .accessibility_label(attach_label.clone())
-                                    .tooltip(attach_label)
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                icon_button(
+                                    "home-attach",
+                                    Icon::new(IconName::Paperclip),
+                                    attach_label,
+                                    true,
+                                    cx,
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
                                         this.pick_attachments(cx);
-                                    })),
+                                    },
+                                )),
                             )
                             .child(project_picker)
                             .child(model_control),
                     )
                     .child(
-                        Button::new("home-start")
-                            .primary()
-                            .with_size(size)
-                            .disabled(!has_model || self.starting)
-                            .loading(self.starting)
-                            .icon(Icon::new(IconName::ArrowRight))
-                            .label(t!("home.composer.start"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.start_creation(window, cx);
-                            })),
+                        button_state(
+                            action_button("home-start", has_model, cx)
+                                .primary()
+                                .icon(Icon::new(IconName::ArrowRight))
+                                .label(t!("home.composer.start")),
+                            has_model,
+                            self.starting,
+                            cx,
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.start_creation(window, cx);
+                        })),
                     ),
             )
     }
 
     fn render_quick_start(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let app_theme = cx.global::<AppTheme>();
-        let surface = app_theme.colors.surface.panel;
-        let border = app_theme.colors.border.default;
-        let hover = app_theme.colors.state.hover;
-        let accent = app_theme.colors.accent.default;
-        let accent_subtle = app_theme.colors.accent.subtle;
-        let muted = app_theme.colors.text.muted;
+        let colors = &app_theme.colors;
+        let surface = colors.surface.panel;
+        let border = colors.border.default;
+        let hover = surface.blend(colors.state.hover);
+        let pressed = surface.blend(colors.state.pressed);
+        let accent = colors.accent.default;
+        let accent_subtle = colors.accent.subtle;
+        let muted = colors.text.muted;
         let tile_radius = app_theme.style.radius.sm;
         let card_radius = app_theme.style.radius.md;
+        let size = app_theme.style.default_size;
         let templates: [(
             &'static str,
             &'static str,
@@ -772,70 +824,80 @@ impl HomeView {
             )
             .child(
                 h_flex()
+                    .items_stretch()
                     .gap_3()
                     .flex_wrap()
                     .children(templates.into_iter().map(
                         |(id, title_key, description_key, icon, prompt_key)| {
                             let title = t!(title_key).into_owned();
-                            h_flex()
-                                .id(id)
-                                .flex_1()
-                                .min_w(px(150.0))
-                                .items_start()
-                                .gap_3()
-                                .p_3()
-                                .border_1()
-                                .border_color(border)
-                                .rounded(card_radius)
-                                .bg(surface)
-                                .hover(move |style| style.bg(hover))
-                                .role(Role::Button)
-                                .aria_label(title.clone())
-                                .on_click(cx.listener(
-                                    move |this, _, window, cx| match prompt_key {
-                                        Some(prompt_key) => {
-                                            this.fill_template(prompt_key, window, cx);
-                                        }
-                                        None => {
-                                            this.open_new_project(None, window, cx);
-                                        }
-                                    },
-                                ))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_shrink_0()
-                                        .items_center()
-                                        .justify_center()
-                                        .size(px(32.0))
-                                        .rounded(tile_radius)
-                                        .bg(accent_subtle)
-                                        .child(Icon::new(icon).small().text_color(accent)),
-                                )
-                                .child(
-                                    v_flex()
-                                        .min_w_0()
-                                        .gap_0p5()
-                                        .child(
-                                            Label::new(title)
-                                                .text_sm()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .truncate(),
+                            clickable(
+                                h_flex()
+                                    .id(id)
+                                    .flex_1()
+                                    .min_w(px(150.0))
+                                    .items_start()
+                                    .gap_2()
+                                    .p_2()
+                                    .border(app_theme.style.border.width)
+                                    .border_color(border)
+                                    .rounded(card_radius)
+                                    .bg(surface)
+                                    .role(Role::Button)
+                                    .aria_label(title.clone()),
+                                true,
+                            )
+                            .hover(move |style| style.bg(hover))
+                            .active(move |style| style.bg(pressed))
+                            .on_click(cx.listener(move |this, _, window, cx| match prompt_key {
+                                Some(prompt_key) => {
+                                    this.fill_template(prompt_key, window, cx);
+                                }
+                                None => {
+                                    this.open_new_project(None, window, cx);
+                                }
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(28.0))
+                                    .rounded(tile_radius)
+                                    .bg(accent_subtle)
+                                    .child(Icon::new(icon).small().text_color(accent)),
+                            )
+                            .child(
+                                v_flex()
+                                    .min_w_0()
+                                    .gap_0p5()
+                                    .child(
+                                        typography(
+                                            Label::new(title),
+                                            TypographyRole::Control,
+                                            size,
+                                            cx,
                                         )
-                                        .child(
-                                            Label::new(t!(description_key))
-                                                .text_xs()
-                                                .text_color(muted)
-                                                .truncate(),
-                                        ),
-                                )
+                                        .font_weight(FontWeight::MEDIUM),
+                                    )
+                                    .child(
+                                        typography(
+                                            Label::new(t!(description_key)),
+                                            TypographyRole::Caption,
+                                            size,
+                                            cx,
+                                        )
+                                        .text_color(muted),
+                                    ),
+                            )
                         },
                     )),
             )
     }
 
     fn render_recent(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let size = control_size(cx);
+        let theme = cx.global::<AppTheme>();
+        let size = theme.style.default_size;
         let current = self
             .app_state
             .read(cx)
@@ -849,7 +911,6 @@ impl HomeView {
             .take(3)
             .cloned()
             .collect::<Vec<_>>();
-        let hover = cx.global::<AppTheme>().colors.state.hover;
         let cards = projects
             .iter()
             .map(|project| {
@@ -861,23 +922,24 @@ impl HomeView {
                     is_current,
                     true,
                     None,
-                    None,
                     cx,
                 );
-                div()
-                    .id(ElementId::Name(
-                        format!("home-recent-{}", project.directory().display()).into(),
-                    ))
-                    .flex_1()
-                    .min_w(px(220.0))
-                    .rounded(cx.theme().radius)
-                    .hover(move |style| style.bg(hover))
-                    .role(Role::Button)
-                    .aria_label(project.name().to_owned())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.open_recent_project(directory.clone(), cx);
-                    }))
-                    .child(card)
+                clickable(
+                    div()
+                        .id(ElementId::Name(
+                            format!("home-recent-{}", project.directory().display()).into(),
+                        ))
+                        .flex_1()
+                        .min_w(px(220.0))
+                        .rounded(theme.style.radius.lg)
+                        .role(Role::Button)
+                        .aria_label(project.name().to_owned()),
+                    true,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_recent_project(directory.clone(), cx);
+                }))
+                .child(card)
             })
             .collect::<Vec<_>>();
         v_flex()
@@ -886,15 +948,14 @@ impl HomeView {
                 h_flex()
                     .items_center()
                     .justify_between()
+                    .child(typography(
+                        Label::new(t!("home.recent.title")),
+                        TypographyRole::PanelTitle,
+                        size,
+                        cx,
+                    ))
                     .child(
-                        Label::new(t!("home.recent.title"))
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD),
-                    )
-                    .child(
-                        Button::new("home-all-projects")
-                            .link()
-                            .with_size(size)
+                        link_button("home-all-projects", true, cx)
                             .label(t!("home.recent.all"))
                             .child(Icon::new(IconName::ArrowRight).xsmall())
                             .on_click(cx.listener(|_, _, _, cx| {
@@ -916,11 +977,13 @@ impl HomeView {
         let accent = app_theme.colors.accent.default;
         let muted = app_theme.colors.text.muted;
         let radius = app_theme.style.radius.md;
+        let size = app_theme.style.default_size;
         let tip = t!(tip_key(chrono::Local::now().ordinal())).into_owned();
         let dismiss = t!("home.tips.dismiss");
         v_flex()
             .gap_2()
             .p_3()
+            .bg(app_theme.colors.surface.raised)
             .border_1()
             .border_color(accent.opacity(0.35))
             .rounded(radius)
@@ -940,28 +1003,31 @@ impl HomeView {
                                     .rounded_full()
                                     .bg(accent),
                             )
-                            .child(
-                                Label::new(t!("home.tips.title"))
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD),
-                            ),
+                            .child(typography(
+                                Label::new(t!("home.tips.title")),
+                                TypographyRole::FieldLabel,
+                                size,
+                                cx,
+                            )),
                     )
                     .child(
-                        Button::new("home-tip-dismiss")
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(IconName::Close))
-                            .accessibility_label(dismiss.clone())
-                            .tooltip(dismiss)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.prefs.update(cx, |prefs, cx| {
-                                    prefs.set_tips_dismissed(true, cx);
-                                });
-                                cx.notify();
-                            })),
+                        icon_button(
+                            "home-tip-dismiss",
+                            Icon::new(IconName::Close),
+                            dismiss,
+                            true,
+                            cx,
+                        )
+                        .xsmall()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.prefs.update(cx, |prefs, cx| {
+                                prefs.set_tips_dismissed(true, cx);
+                            });
+                            cx.notify();
+                        })),
                     ),
             )
-            .child(Label::new(tip).text_xs().text_color(muted))
+            .child(typography(Label::new(tip), TypographyRole::Caption, size, cx).text_color(muted))
     }
 
     fn render_tasks(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -975,28 +1041,40 @@ impl HomeView {
             .collect::<Vec<_>>();
         let running = tasks.iter().filter(|task| is_running(task.state())).count();
         let cancel_label = t!("shell.action.cancel");
+        let theme = cx.global::<AppTheme>();
+        let size = theme.style.default_size;
+        let muted = theme.colors.text.muted;
         v_flex()
             .gap_2()
             .child(
                 h_flex()
                     .items_center()
                     .justify_between()
+                    .child(typography(
+                        Label::new(t!("home.tasks.title")),
+                        TypographyRole::PanelTitle,
+                        size,
+                        cx,
+                    ))
                     .child(
-                        Label::new(t!("home.tasks.title"))
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD),
-                    )
-                    .child(
-                        Label::new(t!("home.tasks.running", count = running))
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground),
+                        typography(
+                            Label::new(t!("home.tasks.running", count = running)),
+                            TypographyRole::Caption,
+                            size,
+                            cx,
+                        )
+                        .text_color(muted),
                     ),
             )
             .when(tasks.is_empty(), |list| {
                 list.child(
-                    Label::new(t!("home.tasks.empty"))
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground),
+                    typography(
+                        Label::new(t!("home.tasks.empty")),
+                        TypographyRole::Caption,
+                        size,
+                        cx,
+                    )
+                    .text_color(muted),
                 )
             })
             .children(tasks.into_iter().map(|task| {
@@ -1010,21 +1088,45 @@ impl HomeView {
                             .items_center()
                             .justify_between()
                             .gap_2()
-                            .child(Label::new(stage.clone()).text_xs())
                             .child(
-                                Button::new(SharedString::from(format!("home-task-cancel-{id}")))
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(Icon::new(IconName::Close))
-                                    .disabled(task.cancellation_requested())
-                                    .accessibility_label(cancel_label.clone())
-                                    .tooltip(cancel_label.clone())
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                typography(
+                                    Label::new(stage.clone()),
+                                    TypographyRole::Caption,
+                                    size,
+                                    cx,
+                                )
+                                .flex_1()
+                                .min_w_0()
+                                .truncate(),
+                            )
+                            .when_some(percent, |row, percent| {
+                                row.child(
+                                    typography(
+                                        Label::new(format!("{percent:.0}%")),
+                                        TypographyRole::Metadata,
+                                        size,
+                                        cx,
+                                    )
+                                    .text_color(muted),
+                                )
+                            })
+                            .child(
+                                icon_button(
+                                    SharedString::from(format!("home-task-cancel-{id}")),
+                                    Icon::new(IconName::Close),
+                                    cancel_label.clone(),
+                                    !task.cancellation_requested(),
+                                    cx,
+                                )
+                                .xsmall()
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
                                         let handle = this.app_state.read(cx).handle().clone();
                                         if let Err(error) = handle.cancel(&id) {
                                             ErrorCenter::report("home.task_cancel", error, cx);
                                         }
-                                    })),
+                                    },
+                                )),
                             ),
                     )
                     .child(
@@ -1032,6 +1134,7 @@ impl HomeView {
                             "home-task-progress-{}",
                             task.id()
                         )))
+                        .small()
                         .loading(percent.is_none())
                         .value(percent.unwrap_or_default())
                         .accessibility_label(stage),
@@ -1064,73 +1167,108 @@ impl HomeView {
             .filter(|entry| !needs_attention_only || entry.needs_attention)
             .take(ACTIVITY_LIMIT)
             .collect::<Vec<_>>();
+        let theme = cx.global::<AppTheme>();
+        let colors = &theme.colors;
+        let size = theme.style.default_size;
+        let segmented = h_flex()
+            .gap_0p5()
+            .p_0p5()
+            .rounded(theme.style.radius.md)
+            .bg(colors.state.hover)
+            .child(
+                action_button("home-activity-all", true, cx)
+                    .ghost()
+                    .xsmall()
+                    .label(t!("home.activity.all"))
+                    .selected(!needs_attention_only)
+                    .when(!needs_attention_only, |button| {
+                        button
+                            .bg(colors.surface.raised)
+                            .text_color(colors.text.primary)
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.activity_filter = ActivityFilter::All;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                action_button("home-activity-attention", true, cx)
+                    .ghost()
+                    .xsmall()
+                    .label(t!("home.activity.needs_attention"))
+                    .selected(needs_attention_only)
+                    .when(needs_attention_only, |button| {
+                        button
+                            .bg(colors.surface.raised)
+                            .text_color(colors.text.primary)
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.activity_filter = ActivityFilter::NeedsAttention;
+                        cx.notify();
+                    })),
+            );
         v_flex()
             .gap_2()
             .child(
                 h_flex()
                     .items_center()
                     .justify_between()
-                    .child(
-                        Label::new(t!("home.activity.title"))
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_1()
-                            .child(
-                                Button::new("home-activity-all")
-                                    .ghost()
-                                    .xsmall()
-                                    .label(t!("home.activity.all"))
-                                    .selected(!needs_attention_only)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.activity_filter = ActivityFilter::All;
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                Button::new("home-activity-attention")
-                                    .ghost()
-                                    .xsmall()
-                                    .label(t!("home.activity.needs_attention"))
-                                    .selected(needs_attention_only)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.activity_filter = ActivityFilter::NeedsAttention;
-                                        cx.notify();
-                                    })),
-                            ),
-                    ),
+                    .gap_2()
+                    .child(typography(
+                        Label::new(t!("home.activity.title")),
+                        TypographyRole::PanelTitle,
+                        size,
+                        cx,
+                    ))
+                    .child(segmented),
             )
             .when(entries.is_empty(), |list| {
                 list.child(
-                    Label::new(t!("home.activity.empty"))
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground),
+                    typography(
+                        Label::new(t!("home.activity.empty")),
+                        TypographyRole::Caption,
+                        size,
+                        cx,
+                    )
+                    .text_color(colors.text.muted),
                 )
             })
             .children(entries.into_iter().map(|entry| {
                 h_flex()
                     .items_start()
                     .gap_2()
+                    .p_3()
+                    .border(theme.style.border.width)
+                    .border_color(colors.border.default)
+                    .rounded(theme.style.radius.md)
                     .child(
                         Icon::new(entry.icon)
                             .small()
                             .text_color(if entry.needs_attention {
-                                cx.theme().warning
+                                colors.status.warning
                             } else {
-                                cx.theme().muted_foreground
+                                colors.text.muted
                             }),
                     )
                     .child(
                         v_flex()
                             .min_w_0()
-                            .child(Label::new(entry.title).text_xs())
+                            .gap_1()
+                            .child(typography(
+                                Label::new(entry.title),
+                                TypographyRole::FieldLabel,
+                                size,
+                                cx,
+                            ))
                             .when(!entry.detail.is_empty(), |column| {
                                 column.child(
-                                    Label::new(entry.detail)
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground),
+                                    typography(
+                                        Label::new(entry.detail),
+                                        TypographyRole::Caption,
+                                        size,
+                                        cx,
+                                    )
+                                    .text_color(colors.text.muted),
                                 )
                             }),
                     )
@@ -1143,42 +1281,53 @@ impl gpui_kit::EventEmitter<Navigate> for HomeView {}
 impl Render for HomeView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let tips_dismissed = self.prefs.read(cx).tips_dismissed();
-        v_flex()
+        let has_projects = !self.app_state.read(cx).projects().is_empty();
+        let panel = cx.global::<AppTheme>().colors.surface.panel;
+        let divider = cx.global::<AppTheme>().colors.border.subtle;
+        h_flex()
             .id("home-page")
             .size_full()
-            .overflow_y_scroll()
             .min_h_0()
-            .p_6()
+            .items_stretch()
             .child(
-                h_flex()
-                    .items_stretch()
-                    .gap_6()
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .id("home-main")
+                    .overflow_y_scroll()
+                    .pt(px(56.))
+                    .px(px(48.))
+                    .pb(px(40.))
                     .child(
                         v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_6()
+                            .gap(px(28.))
                             .child(self.render_header(window, cx))
                             .child(self.render_composer(cx))
                             .child(self.render_quick_start(cx))
-                            .when(!self.app_state.read(cx).projects().is_empty(), |main| {
-                                main.child(self.render_recent(cx))
-                            }),
-                    )
+                            .when(has_projects, |main| main.child(self.render_recent(cx))),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .id("home-activity-panel")
+                    .w(px(300.0))
+                    .flex_none()
+                    .h_full()
+                    .justify_between()
+                    .gap(px(14.))
+                    .bg(panel)
+                    .border_l(px(1.))
+                    .border_color(divider)
+                    .p(px(16.))
+                    .overflow_y_scroll()
                     .child(
                         v_flex()
-                            .w(px(280.0))
-                            .flex_none()
-                            .justify_between()
-                            .gap_6()
-                            .child(
-                                v_flex()
-                                    .gap_6()
-                                    .child(self.render_tasks(cx))
-                                    .child(self.render_activity(cx)),
-                            )
-                            .when(!tips_dismissed, |column| column.child(self.render_tip(cx))),
-                    ),
+                            .gap(px(14.))
+                            .child(self.render_tasks(cx))
+                            .child(self.render_activity(cx)),
+                    )
+                    .when(!tips_dismissed, |column| column.child(self.render_tip(cx))),
             )
     }
 }
@@ -1210,61 +1359,135 @@ impl TrumanMapHomeView {
 impl gpui_kit::EventEmitter<Navigate> for TrumanMapHomeView {}
 
 impl Render for TrumanMapHomeView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let size = control_size(cx);
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<AppTheme>();
+        let colors = &theme.colors;
+        let style = &theme.style;
+        let size = style.default_size;
+        let focused = self
+            .description
+            .read(cx)
+            .focus_handle(cx)
+            .is_focused(window);
+        let ratio_control = h_flex()
+            .gap_0p5()
+            .p_0p5()
+            .flex_wrap()
+            .rounded(style.radius.md)
+            .bg(colors.state.hover)
+            .children(TRUMAN_RATIOS.iter().enumerate().map(|(index, ratio)| {
+                action_button(("truman-ratio", index), true, cx)
+                    .ghost()
+                    .label(*ratio)
+                    .selected(self.ratio == index)
+                    .when(self.ratio == index, |button| {
+                        button
+                            .bg(colors.surface.raised)
+                            .text_color(colors.text.primary)
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.ratio = index;
+                        cx.notify();
+                    }))
+            }));
+        let duration_control = h_flex()
+            .gap_0p5()
+            .p_0p5()
+            .flex_wrap()
+            .rounded(style.radius.md)
+            .bg(colors.state.hover)
+            .children(
+                TRUMAN_DURATIONS
+                    .iter()
+                    .enumerate()
+                    .map(|(index, duration)| {
+                        action_button(("truman-duration", index), true, cx)
+                            .ghost()
+                            .label(duration_label(*duration))
+                            .selected(self.duration == index)
+                            .when(self.duration == index, |button| {
+                                button
+                                    .bg(colors.surface.raised)
+                                    .text_color(colors.text.primary)
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.duration = index;
+                                cx.notify();
+                            }))
+                    }),
+            );
         v_flex()
             .id("truman-page")
             .size_full()
             .overflow_y_scroll()
-            .p_6()
-            .gap_4()
-            .child(Label::new(t!("home.truman.title")).text_2xl())
-            .child(Textarea::new(&self.description))
+            .pt(px(56.))
+            .px(px(48.))
+            .pb(px(40.))
+            .gap(px(20.))
+            .child(typography(
+                Label::new(t!("home.truman.title")),
+                TypographyRole::PageTitle,
+                size,
+                cx,
+            ))
             .child(
                 v_flex()
-                    .gap_2()
-                    .child(Label::new(t!("home.truman.ratio")).text_sm())
-                    .child(h_flex().gap_2().flex_wrap().children(
-                        TRUMAN_RATIOS.iter().enumerate().map(|(index, ratio)| {
-                            Button::new(("truman-ratio", index))
-                                .ghost()
-                                .with_size(size)
-                                .label(*ratio)
-                                .selected(self.ratio == index)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.ratio = index;
-                                    cx.notify();
-                                }))
-                        }),
-                    )),
-            )
-            .child(
-                v_flex()
-                    .gap_2()
-                    .child(Label::new(t!("home.truman.duration")).text_sm())
+                    .w_full()
+                    .max_w(px(560.))
+                    .gap(style.space.section_gap)
+                    .p(style.space.panel_padding)
+                    .bg(colors.surface.panel)
+                    .border(style.border.width)
+                    .border_color(colors.border.default)
+                    .rounded(style.radius.lg)
                     .child(
-                        h_flex().gap_2().flex_wrap().children(
-                            TRUMAN_DURATIONS
-                                .iter()
-                                .enumerate()
-                                .map(|(index, duration)| {
-                                    Button::new(("truman-duration", index))
-                                        .ghost()
-                                        .with_size(size)
-                                        .label(duration_label(*duration))
-                                        .selected(self.duration == index)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.duration = index;
-                                            cx.notify();
-                                        }))
-                                }),
-                        ),
+                        v_flex()
+                            .gap(style.space.control_gap)
+                            .child(typography(
+                                Label::new(t!("home.truman.description")),
+                                TypographyRole::FieldLabel,
+                                size,
+                                cx,
+                            ))
+                            .child(textarea_style(
+                                Textarea::new(&self.description),
+                                true,
+                                focused,
+                                false,
+                                cx,
+                            )),
+                    )
+                    .child(
+                        v_flex()
+                            .gap(style.space.control_gap)
+                            .child(typography(
+                                Label::new(t!("home.truman.ratio")),
+                                TypographyRole::FieldLabel,
+                                size,
+                                cx,
+                            ))
+                            .child(ratio_control),
+                    )
+                    .child(
+                        v_flex()
+                            .gap(style.space.control_gap)
+                            .child(typography(
+                                Label::new(t!("home.truman.duration")),
+                                TypographyRole::FieldLabel,
+                                size,
+                                cx,
+                            ))
+                            .child(duration_control),
+                    )
+                    .child(
+                        typography(
+                            Label::new(t!("home.truman.unavailable")),
+                            TypographyRole::Caption,
+                            size,
+                            cx,
+                        )
+                        .text_color(colors.text.muted),
                     ),
-            )
-            .child(
-                Label::new(t!("home.truman.unavailable"))
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground),
             )
     }
 }
