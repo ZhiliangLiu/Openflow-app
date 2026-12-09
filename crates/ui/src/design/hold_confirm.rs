@@ -696,9 +696,20 @@ fn state_is_holding(state: &gpui_kit::WeakEntity<HoldState>, cx: &App) -> bool {
 
 #[cfg(test)]
 mod tests {
+    extern crate gpui_kit as gpui;
+
+    use std::cell::Cell;
+    use std::rc::Rc;
     use std::time::{Duration, Instant};
 
-    use super::{HoldProgress, HoldSource, wake_times};
+    use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+    use gpui_kit::{
+        Context, IntoElement, MouseButton, ParentElement as _, Render, Styled as _, TestAppContext,
+        Window, div,
+    };
+    use theme::{AppTheme, ThemePreference, ThemeRegistry};
+
+    use super::{HoldProgress, HoldSource, HoldToConfirmButton, wake_times};
 
     #[test]
     fn hold_confirms_once_at_deadline() {
@@ -747,6 +758,83 @@ mod tests {
         assert!(!progress.begin(HoldSource::Enter, start, hold, 2));
         assert_eq!(progress.holding_source(), Some(HoldSource::Space));
         assert!(!progress.begin(HoldSource::Space, start, hold, 3));
+    }
+
+    struct HoldFixture {
+        confirms: Rc<Cell<usize>>,
+        cancels: Rc<Cell<usize>>,
+    }
+
+    impl Render for HoldFixture {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let confirms = self.confirms.clone();
+            let cancels = self.cancels.clone();
+            div().size_full().child(
+                HoldToConfirmButton::new("hold-delete", "Hold to delete 3 nodes")
+                    .on_confirm(move |_, _| confirms.set(confirms.get() + 1))
+                    .on_cancel(move |_, _| cancels.set(cancels.get() + 1)),
+            )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn pointer_hold_confirms_once_and_early_release_cancels(cx: &mut TestAppContext) {
+        let (hold, dwell) = cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+            let motion = cx.global::<AppTheme>().style.motion;
+            (motion.hold, motion.confirm_hold)
+        });
+        let confirms = Rc::new(Cell::new(0));
+        let cancels = Rc::new(Cell::new(0));
+        let (_, window) = cx.add_window_view(|_, _| HoldFixture {
+            confirms: confirms.clone(),
+            cancels: cancels.clone(),
+        });
+        window.update(|window, cx| {
+            window.activate_window();
+            window.render_frame(cx);
+        });
+        cx.run_until_parked();
+        window.update(|window, cx| window.render_frame(cx));
+        let center = window.update(|window, _| window.find("hold-delete").bounds().center());
+
+        window.update(|window, cx| window.pointer_down(center, MouseButton::Left, cx));
+        cx.run_until_parked();
+        cx.background_executor
+            .advance_clock(hold.saturating_sub(Duration::from_millis(60)));
+        cx.run_until_parked();
+        window.update(|window, cx| window.render_frame(cx));
+        assert_eq!(confirms.get(), 0, "a press below the hold must not confirm");
+        assert_eq!(cancels.get(), 0);
+
+        cx.background_executor
+            .advance_clock(Duration::from_millis(120));
+        cx.run_until_parked();
+        window.update(|window, cx| window.render_frame(cx));
+        assert_eq!(confirms.get(), 1, "holding to the deadline confirms once");
+        assert_eq!(cancels.get(), 0);
+
+        window.update(|window, cx| window.pointer_up(center, MouseButton::Left, cx));
+        cx.background_executor
+            .advance_clock(dwell + Duration::from_millis(100));
+        cx.run_until_parked();
+        window.update(|window, cx| window.render_frame(cx));
+
+        window.update(|window, cx| window.pointer_down(center, MouseButton::Left, cx));
+        cx.background_executor
+            .advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+        window.update(|window, cx| window.pointer_up(center, MouseButton::Left, cx));
+        cx.background_executor
+            .advance_clock(hold + dwell + Duration::from_millis(100));
+        cx.run_until_parked();
+        window.update(|window, cx| window.render_frame(cx));
+        assert_eq!(confirms.get(), 1, "an early release never confirms");
+        assert_eq!(cancels.get(), 1, "an early release cancels once");
     }
 
     #[test]

@@ -56,6 +56,24 @@ shell.action.close:
 shell.action.undo:
   en: 'Undo'
   zh-CN: '撤销'
+shell.action.start:
+  en: 'Start'
+  zh-CN: '开始'
+shell.action.running:
+  en: 'Running…'
+  zh-CN: '运行中…'
+shell.action.completed:
+  en: 'Done'
+  zh-CN: '已完成'
+shell.action.failed:
+  en: 'Failed'
+  zh-CN: '失败'
+shell.progress.stage_count:
+  en: '%{current} / %{total}'
+  zh-CN: '%{current} / %{total}'
+shell.progress.hold_percent:
+  en: '%{percent}%'
+  zh-CN: '%{percent}%'
 shell.degraded.title:
   en: 'Limited capabilities'
   zh-CN: '部分能力不可用'
