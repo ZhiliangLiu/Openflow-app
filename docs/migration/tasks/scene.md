@@ -1,79 +1,79 @@
-# scene 施工单
+# scene task sheet
 
-## 1. 概览
+## 1. Overview
 
-`scene` 提供全景、打光和多角度预览，输出 CPU RGBA8 与全景取景 PNG。通过 [app U15](app.md#u15-离屏场景预览与取景) 接入 [UI-25a](ui.md#ui-25a-全景打光与多角度离屏预览)。完整行为见 [scene 规格](../modules/scene.md)。
+`scene` provides panorama, lighting and multi-angle previews, and outputs CPU RGBA8 plus panorama capture PNGs. It is connected through [app U15](app.md#u15-离屏场景预览与取景) to [UI-25a](ui.md#ui-25a-全景打光与多角度离屏预览). Full behavior is in the [scene spec](../modules/scene.md).
 
-## 2. 实施者规则
+## 2. Implementer rules
 
-在独立 `rust` worktree 中按文件归属实施。代码无注释，生产代码无 `unwrap`、`panic!` 或 `unsafe`，每项完成时 crate 可构建。仅用 S1 清单中的依赖，GPU 真机测试的结果与自动化结果分别记录。按 `code-review-skill` 审阅差异。
+Implement in a separate `rust` worktree under the file ownership below. Code has no comments; production code has no `unwrap`, `panic!` or `unsafe`; the crate builds each time an item is complete. Use only the dependencies in the S1 list. Record real-GPU test results and automated results separately. Review the diff with the `code-review-skill`.
 
-## 3. 依赖与并行
+## 3. Dependencies and parallelism
 
-S1 公共契约先合入。S2 实现设备与读回，S3 在 S2 合入后实现渲染器与取景。本 crate 的版本锁文件与其他 crate 的依赖变更串行合入。
+The S1 shared contracts land first. S2 implements the device and readback, and S3 implements the renderers and capture after S2 lands. Version lockfile changes for this crate land serially with other crates' dependency changes.
 
-## 4. 文件归属
+## 4. File ownership
 
-| 文件 | 任务 |
+| File | Task |
 |---|---|
-| `crates/scene/Cargo.toml`、`Cargo.lock`、`crates/scene/src/{scene,contracts,parameters}.rs`、`crates/scene/tests/parameters.rs`、`crates/scene/tests/fixtures/parameters.json` | S1 |
-| `crates/scene/src/device.rs` | S2；S1 只预置空模块与可编译入口 |
-| `crates/scene/src/renderers.rs`、`crates/scene/assets/{panorama,lighting,multi_angle}.wgsl`、`crates/scene/tests/{render,capture}.rs`、`crates/scene/tests/fixtures/{asymmetric-panorama,lighting-reference,multi-angle-reference}.png` | S3；S1 只预置渲染器桩 |
+| `crates/scene/Cargo.toml`, `Cargo.lock`, `crates/scene/src/{scene,contracts,parameters}.rs`, `crates/scene/tests/parameters.rs`, `crates/scene/tests/fixtures/parameters.json` | S1 |
+| `crates/scene/src/device.rs` | S2; S1 only pre-creates an empty module and a compilable entry point |
+| `crates/scene/src/renderers.rs`, `crates/scene/assets/{panorama,lighting,multi_angle}.wgsl`, `crates/scene/tests/{render,capture}.rs`, `crates/scene/tests/fixtures/{asymmetric-panorama,lighting-reference,multi-angle-reference}.png` | S3; S1 only pre-creates renderer stubs |
 
-## 5. 数据流
+## 5. Data flow
 
-经过授权的源图字节和旧版参数 → 渲染器 → 有界离屏请求 → CPU RGBA8；取景把读回按旧序编码为 PNG 后一次返回。落盘和节点命令归 `app`。
+Authorized source image bytes and legacy parameters → renderers → bounded offscreen requests → CPU RGBA8; capture encodes the readback into PNGs in legacy order and returns them in a single call. Writing to disk and node commands belong to `app`.
 
-## 6. 任务
+## 6. Tasks
 
-### S1 参数与契约
+### S1 Parameters and contracts
 
-- **目的**　固定跨模块类型和旧版参数，避免 `app` 与 `ui` 自行解释角度、尺寸或设置字段。
-- **前置**　阅读 `master:packages/nodes/imageNode/src/{imagePanorama.ts,imageLighting.ts,imageMultiAngle.ts}` 的 `getPanoramaViews`、`readLightingSettings`、`readMultiAngleSettings`、各预设和提示词构建函数。
-- **文件**　按 §4 修改清单、crate 根、契约；创建 `parameters.rs`、`device.rs` 和 `renderers.rs`。创建参数集成测试和参数夹具。
-- **接口**　实现 [scene 契约](../modules/scene.md#对外提供) 的参数、构建与校验方法。设备与渲染的桩返回 `scene.gpu_unavailable`；渲染器公开类型及签名置于其拥有的文件并由 `contracts.rs` 重导出。
-- **步骤**
-  1. 声明锁文件中的 `wgpu = "=30.0.2"`、`image = "=0.25.10"` 和工作区 `serde`、`serde_json`；声明 `glam = "=0.34.3"`。仅启用解码需要的格式及 wgpu 原生后端和 WGSL。用定向解析更新锁文件。
-  2. 将旧版几何、归一化、预设和提示词结果记录为脱敏夹具，测试默认值和非法单字段回落。
-  3. 在 `contracts.rs` 实现 `PreviewSize::new` 与 `PreviewFrame::from_rgba8` 检查；零尺寸、乘积超限和字节长度不符返回 `scene.invalid_size`。
-- **注意事项与陷阱**　禁止系数或角度单位脱离旧版。提示词是模型输入，不走界面翻译。
-- **日志**　纯计算不写日志。
-- **i18n**　公开错误使用 `scene.*`，由 UI 映射。
-- **测试**　`parameters.rs` 验证夹具、预设、尺寸与错误分支。
-- **完成条件**　`cargo build -p scene --locked` 和 `cargo test -p scene --test parameters --locked` 均退出 0。
+- **Purpose** Pin down cross-module types and legacy parameters so `app` and `ui` do not interpret angles, sizes or settings fields on their own.
+- **Prerequisites** Read `getPanoramaViews`, `readLightingSettings`, `readMultiAngleSettings` and the preset and prompt-building functions in `master:packages/nodes/imageNode/src/{imagePanorama.ts,imageLighting.ts,imageMultiAngle.ts}`.
+- **Files** Modify the manifest, crate root and contracts listed in §4; create `parameters.rs`, `device.rs` and `renderers.rs`. Create the parameter integration tests and the parameter fixture.
+- **Interfaces** Implement the parameter, construction and validation methods of the [scene contracts](../modules/scene.md#对外提供). Device and rendering stubs return `scene.gpu_unavailable`; renderer public types and signatures sit in the files that own them and are re-exported by `contracts.rs`.
+- **Steps**
+  1. Declare `wgpu = "=30.0.2"`, `image = "=0.25.10"` and the workspace `serde`, `serde_json` in the lockfile; declare `glam = "=0.34.3"`. Enable only the formats decoding needs plus wgpu's native backends and WGSL. Update the lockfile with a targeted resolution.
+  2. Record legacy geometry, normalization, preset and prompt results as sanitized fixtures; test defaults and the fallback for an invalid single field.
+  3. Implement the `PreviewSize::new` and `PreviewFrame::from_rgba8` checks in `contracts.rs`; zero dimensions, a product over the limit and a mismatched byte length return `scene.invalid_size`.
+- **Cautions and pitfalls** Never let coefficients or angle units drift from the legacy version. Prompts are model input and do not go through UI localization.
+- **Logging** Pure computation writes no logs.
+- **i18n** Public errors use `scene.*` and are mapped by the UI.
+- **Tests** `parameters.rs` verifies fixtures, presets, sizes and error branches.
+- **Done criteria** `cargo build -p scene --locked` and `cargo test -p scene --test parameters --locked` both exit 0.
 
-### S2 独立设备与有界异步读回
+### S2 Standalone device and bounded asynchronous readback
 
-- **目的**　建立不阻塞 UI 的 CPU 帧链路，让慢消费者、取消和设备问题不积累暂存资源。
-- **前置**　S1 的 `PreviewSize`、`PreviewFrame` 与场景错误类型。
-- **文件**　修改 `crates/scene/src/device.rs`，在同文件测试私有读回接口；公开渲染的集成测试由 S3 实现。
-- **接口**　实现 `SceneContext::new`。`device.rs` 包内提供 `SceneContext::readback(&self, target: &wgpu::Texture, size: PreviewSize, cancel: CancellationToken) -> impl Future<Output = Result<PreviewFrame, SceneError>>`；目标由同设备创建且为单采样 RGBA8 目标。
-- **步骤**
-  1. 在后台创建适配器和设备。维护 [读回规格](../modules/scene.md#设备与预览读回)的两个租槽和 32 MiB 暂存总限额。
-  2. 管理 GPU 轮询与 map 完成回调。行跨度按 256 字节对齐，复制到紧密帧。
-  3. 取消先结束等待，再在回调完成后回收对应租槽。设备丢失和取消路径均关闭相应的待处理结果通道。
-- **注意事项与陷阱**　BGRA 转换由 UI 完成，GPU 返回的是 RGBA。取消后不得复用 GPU 正在写的缓冲。
-- **日志**　记录设备后端和读回耗时；失败只报稳定码，不记录像素。
-- **i18n**　`scene.gpu_unavailable` 和 `scene.preview_busy` 分别映射不可用与合并重试。
-- **测试**　验证 65 像素宽的填充剥离、槽饱和、取消后资源归还、颜色通道顺序和适配器不可用。无需 GPU 的池/行测试是常规测试；真实读回为名为 `gpu_readback` 的 ignored 用例。
-- **完成条件**　`cargo test -p scene --lib --locked device::tests` 通过；具备软件适配器或 GPU 时运行 `cargo test -p scene --lib --locked gpu_readback -- --ignored` 并记录后端。
+- **Purpose** Establish a CPU frame path that does not block the UI, so slow consumers, cancellation and device problems do not accumulate staging resources.
+- **Prerequisites** S1's `PreviewSize`, `PreviewFrame` and scene error type.
+- **Files** Modify `crates/scene/src/device.rs` and test the private readback interface in the same file; the public rendering integration tests are implemented by S3.
+- **Interfaces** Implement `SceneContext::new`. Within `device.rs`, provide `SceneContext::readback(&self, target: &wgpu::Texture, size: PreviewSize, cancel: CancellationToken) -> impl Future<Output = Result<PreviewFrame, SceneError>>`; the target is created by the same device and is a single-sample RGBA8 target.
+- **Steps**
+  1. Create the adapter and device on a background thread. Maintain the two rental slots and the 32 MiB total staging limit from the [readback spec](../modules/scene.md#设备与预览读回).
+  2. Manage GPU polling and the map completion callback. Align row strides to 256 bytes and copy into tight frames.
+  3. Cancellation ends the wait first, then releases the corresponding rental slot after the callback completes. Both the device-lost and cancellation paths close their pending result channels.
+- **Cautions and pitfalls** BGRA conversion is done by the UI; the GPU returns RGBA. Never reuse a buffer the GPU is writing after cancellation.
+- **Logging** Record the device backend and readback duration; failures report only the stable code and never record pixels.
+- **i18n** `scene.gpu_unavailable` and `scene.preview_busy` map to unavailable and merge-and-retry respectively.
+- **Tests** Verify stripping of a 65-pixel-wide padding, slot saturation, resource return after cancellation, color channel order and adapter unavailability. The pool and row tests that need no GPU are regular tests; the real readback is an ignored case named `gpu_readback`.
+- **Done criteria** `cargo test -p scene --lib --locked device::tests` passes; with a software adapter or GPU available, run `cargo test -p scene --lib --locked gpu_readback -- --ignored` and record the backend.
 
-### S3 离屏渲染与取景
+### S3 Offscreen rendering and capture
 
-- **目的**　交付全景、打光、多角度的真实预览和可写入画布的全景取景结果。
-- **前置**　S2；核对 `master:packages/nodes/imageNode/src/components/{imagePanoramaPreview.vue,imageLightingStage.vue,imageMultiAngleStage.vue}`，以及 `master:packages/nodes/imageNode/src/usePanoramaCapture.ts` 的 `usePanoramaCapture` 和旧版 `capture`。
-- **文件**　修改 `crates/scene/src/renderers.rs`，创建 §4 的 WGSL、渲染和取景测试与图像夹具。
-- **接口**　填充 `PanoramaRenderer`、`LightingRenderer`、`MultiAngleRenderer`，保留 S1 的签名与 `PanoramaLayout`。
-- **步骤**
-  1. 拒绝超限图像头，解码授权源；仅成功后替换全景纹理。
-  2. 分别实现球面和圆柱采样、参考主体与双光、主体与三个相机几何。离屏颜色目标与读回共享设备。
-  3. 按旧顺序逐幅渲染取景 PNG，测试单幅、分别及合成两种布局，取消和超限时丢弃全部尚未交付的内容。
-- **注意事项与陷阱**　预览尺寸限制只施加于 GPU 输出。大宫格在 CPU 上拼接，不提交大纹理；分别导出不保留全部解码像素。
-- **日志**　调试级记录渲染器、取景数量和耗时；错误只记录稳定码。
-- **i18n**　着色器、图像和编码错误交 UI 本地化。
-- **测试**　无需 GPU 的颜色通道、几何和宫格尺寸测试常规执行；固定视角的像素比对在名为 `gpu_render` 的 ignored 用例运行。
-- **完成条件**　`cargo test -p scene --locked` 通过；具备软件适配器或 GPU 时运行 `cargo test -p scene --test render --locked gpu_render -- --ignored` 并记录后端。
+- **Purpose** Deliver real panoramas, lighting and multi-angle previews, plus panorama capture results that can be written to a canvas.
+- **Prerequisites** S2; check `master:packages/nodes/imageNode/src/components/{imagePanoramaPreview.vue,imageLightingStage.vue,imageMultiAngleStage.vue}`, and `usePanoramaCapture` and the legacy `capture` in `master:packages/nodes/imageNode/src/usePanoramaCapture.ts`.
+- **Files** Modify `crates/scene/src/renderers.rs`; create the WGSL, render and capture tests and image fixtures from §4.
+- **Interfaces** Fill in `PanoramaRenderer`, `LightingRenderer` and `MultiAngleRenderer`, keeping S1's signatures and `PanoramaLayout`.
+- **Steps**
+  1. Reject oversized image headers, then decode the authorized source; replace the panorama texture only after success.
+  2. Implement spherical and cylindrical sampling, reference subject with two lights, and subject with three camera geometries respectively. The offscreen color target shares the device with readback.
+  3. Render capture PNGs one by one in legacy order, test the single, the separate and the composite layouts, and discard everything not yet delivered on cancellation or overflow.
+- **Cautions and pitfalls** Preview size limits apply only to GPU output. Large grids are stitched on the CPU and never submitted as a large texture; separate exports do not keep all decoded pixels.
+- **Logging** At debug level, record the renderer, capture count and duration; errors record only stable codes.
+- **i18n** Shader, image and encoding errors are localized by the UI.
+- **Tests** Color channel, geometry and grid size tests that need no GPU run normally; the fixed-viewpoint pixel comparison runs as an ignored case named `gpu_render`.
+- **Done criteria** `cargo test -p scene --locked` passes; with a software adapter or GPU available, run `cargo test -p scene --test render --locked gpu_render -- --ignored` and record the backend.
 
-## 7. 最终验收
+## 7. Final acceptance
 
-运行 `cargo fmt --check`、`cargo build -p scene --locked`、`cargo clippy -p scene --all-targets --locked -- --deny warnings`、`cargo test -p scene --locked`、`cargo metadata --locked --no-deps --format-version 1` 和 `git diff --check`，均退出 0。检查内部直接依赖只有 `types`、`logging`。S1 证明旧设置兼容，S2 证明限制、取消和失败路径，S3 证明输出格式。用 S2/S3 的真实设备用例和 [UI 真实性能验收](../../../issues/ui-real-window-performance.md) 记录平台、后端与读回结果。
+Run `cargo fmt --check`, `cargo build -p scene --locked`, `cargo clippy -p scene --all-targets --locked -- --deny warnings`, `cargo test -p scene --locked`, `cargo metadata --locked --no-deps --format-version 1` and `git diff --check`; all exit 0. Check that the only internal direct dependencies are `types` and `logging`. S1 proves legacy settings compatibility, S2 proves limits, cancellation and failure paths, and S3 proves the output format. Record the platform, backend and readback results with the S2/S3 real-device cases and the [UI real-window performance acceptance](../../../issues/ui-real-window-performance.md).

@@ -1,64 +1,64 @@
 # `theme`
 
-> 优先级：P1　负责 agent：未分配　类型：library（视觉基础设施）　位置：`library/theme/`
+> Priority: P1 · Responsible agent: unassigned · Type: library (visual infrastructure) · Location: `library/theme/`
 
-## 职责
+## Responsibilities
 
-`theme` 是桌面界面唯一的外观来源。`ui`、[node-graph](node-graph.md)、[rich-text](rich-text.md) 及以后的独立窗口都从它取值，不各自定义颜色、圆角或阴影。
+`theme` is the single source of appearance for the desktop interface. `ui`, [node-graph](node-graph.md), [rich-text](rich-text.md) and later standalone windows all take their values from it and do not define their own colors, corner radii or shadows.
 
-- **视觉风格（style）**：`StyleTheme::Precision` 与 `StyleTheme::Tactile`，各自给出一套 `StyleTokens`：圆角、边框、间距、密度、字号、投影、顶部内高光、背景模糊、画布网格。风格不含色值。
-- **调色板（palette）**：`ColorPalette` 只用语义色令牌 `ColorTokens` 表达，每套同时提供 Light 与 Dark。内置 Graphite、Paper、Tide 三套；外部调色板可从 JSON 或 TOML 加载。
-- **明暗模式（appearance）**：`AppearanceMode::{System, Light, Dark}`，结合系统外观解析为 `ResolvedMode::{Light, Dark}`。
-- **合成**：由 `(StyleTokens, ColorPalette, ResolvedMode)` 合成不可变的 `AppTheme`，作为 GPUI 全局状态挂载。
-- **偏好**：可序列化的 `ThemePreference`，供 `ui` 经 `app` 保存。
-- **组件库桥接**：把 `AppTheme` 投影到 GPUI Kit 的 `Theme`，使标准组件与自绘的画布、对话和文档控件一致。
-- **设计稿对齐**：Figma 变量名与令牌字段名一一对应（见[令牌命名](#令牌命名)）。
+- **Visual style (style)**: `StyleTheme::Precision` and `StyleTheme::Tactile`, each providing a set of `StyleTokens`: corner radii, borders, spacing, density, font sizes, shadows, top inner highlight, background blur and canvas grid. A style holds no color values.
+- **Palette (palette)**: `ColorPalette` is expressed only with semantic color tokens `ColorTokens`, and each set provides both Light and Dark. Three built-in sets: Graphite, Paper and Tide; external palettes can be loaded from JSON or TOML.
+- **Appearance (appearance)**: `AppearanceMode::{System, Light, Dark}`, resolved together with the system appearance into `ResolvedMode::{Light, Dark}`.
+- **Composition**: `(StyleTokens, ColorPalette, ResolvedMode)` composes an immutable `AppTheme`, mounted as GPUI global state.
+- **Preference**: the serializable `ThemePreference`, saved by `ui` through `app`.
+- **Component library bridge**: project `AppTheme` onto the GPUI Kit `Theme`, so standard components agree with the self-drawn canvas, conversation and document controls.
+- **Design file alignment**: Figma variable names correspond one to one with token field names (see [Token naming](#token-naming)).
 
-任意风格可与任意调色板、任意明暗模式组合，内置组合数为 2 × 3 × 2 = 12。两套风格共用同一布局骨架：切换风格只改变令牌取值，不改变组件的元素结构。
+Any style can be combined with any palette and any appearance mode, giving 2 × 3 × 2 = 12 built-in combinations. The two styles share one layout skeleton: switching styles only changes token values and never changes the element structure of components.
 
-## master 现状（不迁移，重新设计）
+## master status (not migrated, redesigned)
 
-`master` 没有主题模块，外观由 Element Plus 的 CSS 变量和少量设置项驱动。本模块只继承这些设置项的语义，令牌体系重新设计。
+`master` has no theme module; appearance is driven by Element Plus CSS variables and a few settings items. This module inherits only the semantics of those settings items; the token system is redesigned.
 
-| 路径与符号 | 行为 | 保留 | 丢弃 |
+| Path and symbol | Behavior | Keep | Discard |
 |---|---|---|---|
-| `apps/web/src/stores/settings.ts` 中 `defaultUiSettings`、`uiSettings`（约第 49–58 行） | `ui.theme` 取 `"light"`、`"dark"`、`"system"`，其他值回落为 `"dark"`；`ui.primaryColor` 须匹配 `#rrggbb`，否则回落为 `#409eff`；`ui.radius` 夹在 0–16，默认 8；`ui.fontScale` 夹在 85–125，默认 100 | `ui.theme` → `appearance`，缺省为 `Dark`；`ui.primaryColor` → 强调色覆盖；`ui.fontScale` 由 `ui` 作用于 rem 基准 | `ui.radius`：圆角由风格决定，不再提供单值覆盖；`ui.mobileScale`：移动端不迁移 |
-| `apps/web/src/lib/appearance.ts` 中 `registerAppearance` | `system` 跟随 `prefers-color-scheme` 并监听变化；强调色的浅色阶与深色阶由 `color-mix` 与 `#141414`（暗）或 `#fff`（亮）混合得到；把背景色与文字色同步给宿主窗口 | 系统外观变化时重新解析；覆盖强调色时派生 `accent/hover`、`accent/subtle`、`accent/text` | Element Plus 变量名、Electrobun 宿主消息 |
-| `apps/web/src/stores/settings.ts` 中 `canvasEdgeColorMode`、`canvasEdgeColor`（约第 86–87 行） | 连线着色取 `"theme"`（默认）、`"none"`、`"custom"`，自定义色须为 `#rrggbb` | 语义由 `ui` 与画布视图实现：`"theme"` 使用 `canvas/edge` 与 `canvas/edge_active` | 无 |
-| `apps/web/src/main.ts` 第 18 行 | 启动时按系统外观切换 `dark` 类 | 首帧前解析 `ResolvedMode`，避免闪烁 | DOM 类名 |
-| `apps/web/src/pages/workspace/panels/document/theme.ts` | dockview 面板的亮色主题包装 | 无 | 全部：面板由 GPUI 绘制 |
+| `defaultUiSettings`, `uiSettings` in `apps/web/src/stores/settings.ts` (around lines 49–58) | `ui.theme` takes `"light"`, `"dark"` or `"system"`, and other values fall back to `"dark"`; `ui.primaryColor` must match `#rrggbb`, otherwise it falls back to `#409eff`; `ui.radius` is clamped to 0–16, default 8; `ui.fontScale` is clamped to 85–125, default 100 | `ui.theme` → `appearance`, defaulting to `Dark`; `ui.primaryColor` → accent override; `ui.fontScale` applied by `ui` to the rem base | `ui.radius`: the corner radius is decided by the style and no single-value override is provided anymore; `ui.mobileScale`: mobile is not migrated |
+| `registerAppearance` in `apps/web/src/lib/appearance.ts` | `system` follows `prefers-color-scheme` and listens for changes; the light and dark tints of the accent color are derived by mixing with `#141414` (dark) or `#fff` (light) via `color-mix`; the background and text colors are synced to the host window | Re-resolve when the system appearance changes; when overriding the accent color, derive `accent/hover`, `accent/subtle`, `accent/text` | Element Plus variable names, Electrobun host messages |
+| `canvasEdgeColorMode`, `canvasEdgeColor` in `apps/web/src/stores/settings.ts` (around lines 86–87) | Edge coloring takes `"theme"` (default), `"none"` or `"custom"`; a custom color must be `#rrggbb` | The semantics are implemented by `ui` and the canvas view: `"theme"` uses `canvas/edge` and `canvas/edge_active` | None |
+| `apps/web/src/main.ts` line 18 | Switches the `dark` class according to the system appearance at startup | Resolve `ResolvedMode` before the first frame to avoid flicker | DOM class names |
+| `apps/web/src/pages/workspace/panels/document/theme.ts` | Light-theme wrapper for the dockview panel | None | Everything: panels are drawn by GPUI |
 
-旧设置键的读写归 `ui`，见[对其他模块的要求](#对其他模块的要求)。
+Reading and writing legacy settings keys belongs to `ui`, see [Requirements for other modules](#requirements-for-other-modules).
 
-## 边界（不做什么）
+## Boundaries (what this module does not do)
 
-- 不读写设置文件，不知道 `settings.json` 的键名；`ui` 读取旧键并构造 `ThemePreference`，经 `app` 保存。
-- 不读文件系统：外部调色板以字节或字符串传入，文件发现与读取由 `ui` 经 `app` 完成。
-- 不绘制任何控件，不提供组件。组件来自 GPUI Kit 或各控件包，它们只读取 `AppTheme`。
-- 不管理字体加载、本地化文本或图标。
-- 不包含 Openflow 名称、数据格式或产品概念，符合 [`library/` 规则](../AGENTS.md#工作区布局与依赖规则) 第 6 条。
+- Does not read or write the settings file and does not know the keys of `settings.json`; `ui` reads legacy keys and constructs `ThemePreference`, saved through `app`.
+- Does not read the file system: external palettes are passed in as bytes or strings, and file discovery and reading are done by `ui` through `app`.
+- Does not draw any control and provides no components. Components come from GPUI Kit or the control packages, which only read `AppTheme`.
+- Does not manage font loading, localized text or icons.
+- Contains no Openflow names, data formats or product concepts, conforming to rule 6 of the [`library/` rules](../AGENTS.md#工作区布局与依赖规则).
 
-## 允许的依赖
+## Allowed dependencies
 
-内部：无。`library/node-graph` 与 `library/rich-text` 依赖本包（`library/` 包之间的依赖不受第 6 条限制）。
+Internal: none. `library/node-graph` and `library/rich-text` depend on this package (dependencies between `library/` packages are not subject to rule 6).
 
-| 用途 | 选型 | 说明 |
+| Purpose | Choice | Notes |
 |---|---|---|
-| GPUI 与组件库 | 与 [ui](ui.md) 同源的 GPUI Kit，GPUI 类型经其再导出 | `Hsla`、`Pixels`、`Global` 与 Kit 的 `Theme`、`ThemeMode` 都来自同一源，不另加 `gpui` 依赖 |
-| 序列化 | `serde` | `ThemePreference` |
-| 外部调色板解析 | `serde_json`、`toml` | 仅用于 `ThemeRegistry::load_palette` |
-| 错误派生 | `thiserror` | `PaletteError` 的 `std::error::Error` 实现 |
-| 日志 | `tracing` | 见[设计](#日志与横切要求) |
+| GPUI and component library | The GPUI Kit from the same source as [ui](ui.md); GPUI types are re-exported through it | `Hsla`, `Pixels` and `Global` and the Kit's `Theme` and `ThemeMode` all come from the same source, with no separate `gpui` dependency |
+| Serialization | `serde` | `ThemePreference` |
+| External palette parsing | `serde_json`, `toml` | Only for `ThemeRegistry::load_palette` |
+| Error derivation | `thiserror` | The `std::error::Error` implementation for `PaletteError` |
+| Logging | `tracing` | See [Design](#logging-and-cross-cutting-requirements) |
 
-## 设计
+## Design
 
-### 三层模型
+### Three-layer model
 
 ```mermaid
 flowchart LR
   P[ThemePreference] -->|style| S[StyleTokens]
   P -->|palette| C[ColorPalette]
-  P -->|appearance + 系统外观| M[ResolvedMode]
+  P -->|appearance + system appearance| M[ResolvedMode]
   C --> CT[ColorTokens light/dark]
   S --> T[AppTheme]
   CT --> T
@@ -67,22 +67,22 @@ flowchart LR
   T --> K[GPUI Kit Theme]
 ```
 
-三层互不引用：`StyleTokens` 不含颜色，`ColorTokens` 不含几何或阴影参数。阴影与高光的**参数**（模糊、偏移、扩散）属于风格，**颜色**（`effect/shadow`、`effect/highlight`）属于调色板，因此任意调色板都能套用到两套风格上。
+The three layers do not reference each other: `StyleTokens` holds no colors, and `ColorTokens` holds no geometry or shadow parameters. The **parameters** of shadows and highlights (blur, offset, spread) belong to the style, while the **colors** (`effect/shadow`, `effect/highlight`) belong to the palette, so any palette can be applied to both styles.
 
-`AppTheme` 构造后不可变。偏好变化或系统外观变化时，`ui` 用 `AppTheme::resolve` 生成新值，整体替换全局状态并刷新 Kit 主题，再通知窗口重绘。解析只做查表和少量颜色运算，不分配大对象，可在 UI 线程完成。
+`AppTheme` is immutable after construction. When the preference or the system appearance changes, `ui` uses `AppTheme::resolve` to produce new values, replaces the global state wholesale and refreshes the Kit theme, then asks windows to redraw. Resolution only does table lookups and a little color arithmetic, allocates no large objects, and can run on the UI thread.
 
-### 两套视觉风格
+### Two visual styles
 
-两套风格共用同一套布局骨架，差异只在令牌值：
+The two styles share one layout skeleton and differ only in token values:
 
-- **Precision（精密扁平）**：表面扁平，面板之间无间隙，靠 1px 分隔线和细边框划分层级；圆角 4–6px；只有浮层带投影；控件密度高，状态反馈只改变填充色。
-- **Tactile（轻触觉悬浮）**：去掉硬分隔线，侧栏、浮层、节点表现为悬浮卡片；圆角 8–14px；面板之间留 8px 间隙；用柔和投影与 1px 顶部内高光建立景深，浮层叠加背景模糊；控件带微渐变与按压位移。
+- **Precision (precise flat)**: flat surfaces with no gaps between panels, hierarchy created by 1px dividers and thin borders; corner radii 4–6px; only overlays carry shadows; controls are dense, and state feedback changes only the fill color.
+- **Tactile (light tactile elevation)**: hard dividers are removed and sidebars, overlays and nodes appear as floating cards; corner radii 8–14px; an 8px gap between panels; depth is created by soft shadows and a 1px top inner highlight, and overlays add background blur; controls have subtle gradients and a pressed displacement.
 
-#### 数值对照
+#### Value reference
 
-下表与 `Style` 集合中的变量一一对应。`radius/full` 用于胶囊形标签与开关；`border/divider_width` 为 0 表示不画面板内分隔线；`border/panel_outline` 是面板非相邻边的描边宽度（Precision 面板贴窗口边缘，不描外框）；`radius/panel` 是侧栏、顶栏、对话面板等大面板的圆角；`elevation/*` 与 `highlight/offset_y` 是投影样式的参数。
+The table below corresponds one to one with the variables in the `Style` collection. `radius/full` is used for pill-shaped labels and switches; `border/divider_width` of 0 means no divider is drawn inside a panel; `border/panel_outline` is the stroke width on the non-adjacent edges of a panel (Precision panels hug the window edges and draw no outer frame); `radius/panel` is the corner radius of large panels such as the sidebar, top bar and conversation panel; `elevation/*` and `highlight/offset_y` are parameters of shadow styles.
 
-| Figma 变量（`Style`） | Rust 字段 | Precision | Tactile |
+| Figma variable (`Style`) | Rust field | Precision | Tactile |
 |---|---|---|---|
 | `radius/xs` | `style.radius.xs` | 2 | 6 |
 | `radius/sm` | `style.radius.sm` | 4 | 8 |
@@ -123,70 +123,70 @@ flowchart LR
 | `canvas/edge_width` | `style.canvas.edge_width` | 1.5 | 2 |
 | `canvas/edge_active_width` | `style.canvas.edge_active_width` | 2 | 2.5 |
 
-#### 规则对照
+#### Rule reference
 
-| 项 | Precision | Tactile |
+| Item | Precision | Tactile |
 |---|---|---|
-| 边框 | 面板、输入框、节点均为 1px `border/default`；相邻面板只在相接的一侧画 1px `border/default`，不画外框 | 面板四周 1px `border/default`（`border/panel_outline`），在暗色模式下投影较弱时仍能分辨卡片边缘；次按钮不画边框（`border/control_width` 为 0），面板内不画分隔线 |
-| 投影 | 面板与节点无投影；浮层用 `elevation/popover`（4px 偏移、16px 模糊） | 面板 `elevation/panel`，节点 `elevation/node`，浮层 `elevation/popover`（16px 偏移、40px 模糊） |
-| 顶部内高光 | 无（`highlight/offset_y` 为 0） | 面板、节点、浮层、按钮内侧顶边 1px `effect/highlight` |
-| 材质 | 不透明表面 | 浮层表面不透明度 0.92，叠加 `material/backdrop_blur`（24px）背景模糊；GPU 不支持时退回不透明 |
-| 面板间距与密度 | 面板紧贴（`space/panel_gap` 0），控件取尺寸档 sm（高 24px），行高 24px，正文 14px、辅助文字 12px | 面板间隔 8px 并距窗口边缘 8px，控件取尺寸档 md（高 32px），行高 32px，正文 14px、辅助文字 12px |
-| 画布底纹 | 16px 点阵（`canvas/grid_size`），点径 2px（`canvas/grid_dot`），颜色 `canvas/grid` | 24px 点阵，点径 2px，颜色 `canvas/grid` |
-| 连线 | 1.5px（`canvas/edge_width`）`canvas/edge`，选中或运行中 2px（`canvas/edge_active_width`）`canvas/edge_active` | 2px `canvas/edge`，选中或运行中 2.5px `canvas/edge_active` |
+| Borders | Panels, input fields and nodes are all 1px `border/default`; adjacent panels draw a 1px `border/default` only on the touching side and no outer frame | Panels draw 1px `border/default` on all sides (`border/panel_outline`), so card edges stay discernible when shadows are weak in dark mode; secondary buttons draw no border (`border/control_width` is 0) and panels draw no dividers |
+| Shadows | Panels and nodes have no shadow; overlays use `elevation/popover` (4px offset, 16px blur) | Panels use `elevation/panel`, nodes `elevation/node`, overlays `elevation/popover` (16px offset, 40px blur) |
+| Top inner highlight | None (`highlight/offset_y` is 0) | 1px `effect/highlight` along the inner top edge of panels, nodes, overlays and buttons |
+| Material | Opaque surfaces | Overlay surfaces at 0.92 opacity plus `material/backdrop_blur` (24px) background blur; fall back to opaque when the GPU does not support it |
+| Panel spacing and density | Panels touch (`space/panel_gap` 0), controls use size tier sm (24px high), rows 24px high, body text 14px and secondary text 12px | Panels are separated by 8px and inset 8px from the window edge, controls use size tier md (32px high), rows 32px high, body text 14px and secondary text 12px |
+| Canvas pattern | 16px dot grid (`canvas/grid_size`), dots 2px (`canvas/grid_dot`), color `canvas/grid` | 24px dot grid, dots 2px, color `canvas/grid` |
+| Edges | 1.5px (`canvas/edge_width`) `canvas/edge`; 2px (`canvas/edge_active_width`) `canvas/edge_active` when selected or running | 2px `canvas/edge`; 2.5px `canvas/edge_active` when selected or running |
 
-#### 尺寸档
+#### Size tiers
 
-控件尺寸沿用 GPUI Kit 的 `Size`（`xs`、`sm`、`md`、`lg`），数值在 rem = 16px 下取自 `gpui-component` 0.12 的 `sizing.rs`、`button.rs`、`switch.rs`、`checkbox.rs`、`tag.rs`。尺寸档与风格无关；风格只决定默认档：Precision 为 `sm`，Tactile 为 `md`。`space/control_height` 与 `space/row_height` 等于默认档的高度，供自绘控件对齐。`ui` 创建 Kit 组件时用 `Sizable::with_size(theme.style.default_size)`，不在调用处写死档位。
+Control sizes follow GPUI Kit's `Size` (`xs`, `sm`, `md`, `lg`), with values taken from `sizing.rs`, `button.rs`, `switch.rs`, `checkbox.rs` and `tag.rs` of `gpui-component` 0.12 at rem = 16px. Size tiers are independent of style; the style only decides the default tier: `sm` for Precision and `md` for Tactile. `space/control_height` and `space/row_height` equal the height of the default tier, for self-drawn controls to align with. When `ui` creates Kit components it uses `Sizable::with_size(theme.style.default_size)` and does not hard-code the tier at the call site.
 
-| Figma 变量（`Size`） | xs | sm | md | lg | Kit 来源 |
+| Figma variable (`Size`) | xs | sm | md | lg | Kit source |
 |---|---|---|---|---|---|
-| `<tier>/button_height` | 20 | 24 | 32 | 32 | `Button`：Large 与 Medium 同高，只加大内边距与字号 |
+| `<tier>/button_height` | 20 | 24 | 32 | 32 | `Button`: Large and Medium have the same height and only differ in padding and font size |
 | `<tier>/input_height` | 20 | 24 | 32 | 44 | `StyleSized::input_h` |
-| `<tier>/text`、`<tier>/button_text` | 12 | 14 | 14 | 16 | `input_text_size`、`button_text_size` |
-| `<tier>/button_padding_x` | 4 | 8 | 10 | 12 | `Button` 的 `px_1`…`px_3` |
+| `<tier>/text`, `<tier>/button_text` | 12 | 14 | 14 | 16 | `input_text_size`, `button_text_size` |
+| `<tier>/button_padding_x` | 4 | 8 | 10 | 12 | `Button`'s `px_1`…`px_3` |
 | `<tier>/input_padding_x` | 4 | 8 | 10 | 12 | `Size::input_px` |
-| `<tier>/gap` | 4 | 4 | 8 | 8 | `Button` 内部间距 |
+| `<tier>/gap` | 4 | 4 | 8 | 8 | `Button` internal spacing |
 | `<tier>/switch_width` × `switch_height` | 28 × 16 | 28 × 16 | 36 × 20 | 44 × 24 | `Switch` |
 | `<tier>/checkbox` | 12 | 14 | 16 | 18 | `Checkbox` |
 | `<tier>/tag_text` | 10 | 10 | 12 | 14 | `Tag` |
 | `<tier>/list_row_height` | 20 | 24 | 28 | 40 | `list_size` |
 | `<tier>/table_row_height` | 26 | 30 | 32 | 40 | `Size::table_row_height` |
-| `<tier>/tab_height` | 20 | 24 | 32 | 36 | `TabVariant::height`（Segmented、Pill 等） |
-| `<tier>/tab_underline_height` | 26 | 30 | 36 | 44 | `TabVariant::height`（Underline） |
+| `<tier>/tab_height` | 20 | 24 | 32 | 36 | `TabVariant::height` (Segmented, Pill, etc.) |
+| `<tier>/tab_underline_height` | 26 | 30 | 36 | 44 | `TabVariant::height` (Underline) |
 
-`Size` 集合不带风格或配色前缀，改绑脚本不改动它。Kit 升级时按上述源文件复核这些数值。
+The `Size` collection carries no style or palette prefix, so rebinding scripts do not touch it. Re-verify these values against the source files above when upgrading the Kit.
 
-#### 控件状态
+#### Control states
 
-| 状态 | Precision | Tactile |
+| State | Precision | Tactile |
 |---|---|---|
-| 默认 | 主按钮填充 `accent/default`；次按钮 `surface/panel` 加 1px `border/default` | 主按钮填充 `accent/default` 叠加自上而下的微渐变（顶端混入 `effect/highlight`）、`elevation/control` 与顶部内高光；次按钮 `surface/raised` 加 `elevation/control` |
-| 悬停 | 主按钮 `accent/hover`；次按钮叠加 `state/hover` | 同左，投影不变 |
-| 激活（按下） | 主按钮 `accent/hover` 叠加 `state/pressed` | 同左，去掉投影与高光，内容下移 0.5px |
-| 禁用 | 不透明度 0.45，不响应悬停 | 同左，同时去掉投影与渐变 |
-| 焦点 | 2px `border/focus` 外环，偏移 1px | 3px `border/focus` 外环，偏移 2px，圆角随控件 |
-| 选中（列表、节点） | 填充 `state/selected`，节点边框换为 `canvas/edge_active` | 同左，节点投影保持 |
+| Default | Primary button fills `accent/default`; secondary button `surface/panel` with 1px `border/default` | Primary button fills `accent/default` with a subtle top-to-bottom gradient (mixing `effect/highlight` at the top), `elevation/control` and a top inner highlight; secondary button `surface/raised` with `elevation/control` |
+| Hover | Primary button `accent/hover`; secondary button adds `state/hover` | Same as Precision, shadows unchanged |
+| Active (pressed) | Primary button `accent/hover` with `state/pressed` | Same as Precision, without shadow and highlight, content shifted down 0.5px |
+| Disabled | 0.45 opacity, no hover response | Same as Precision, also without shadow and gradient |
+| Focus | 2px `border/focus` outer ring, 1px offset | 3px `border/focus` outer ring, 2px offset, corner radius follows the control |
+| Selected (lists, nodes) | Fills `state/selected`, node border switches to `canvas/edge_active` | Same as Precision, node shadow is kept |
 
-微渐变、按压位移与半透明浮层由代码根据 `accent/*`、`surface/*`、`effect/highlight` 与 `material/backdrop_blur` 计算；Figma 中以投影样式近似表达。
+Subtle gradients, pressed displacement and translucent overlays are computed in code from `accent/*`, `surface/*`, `effect/highlight` and `material/backdrop_blur`; Figma approximates them with shadow styles.
 
-### 调色板
+### Palettes
 
-三套内置调色板的定位：
+Positioning of the three built-in palettes:
 
-| id | 名称 | 定位 |
+| id | Name | Positioning |
 |---|---|---|
-| `graphite` | Graphite | 零彩度中性灰，用于对色彩敏感的媒体预览与画布；表面与文字不带色偏，强调色为克制的蓝 |
-| `paper` | Paper | 暖调纸感、低眩光，用于长文本阅读与夜间使用；暗色文字为米白而非纯白，强调色为赭红 |
-| `tide` | Tide | 冷调石板灰配靛紫品牌强调色，用于需要品牌感的默认工作区 |
+| `graphite` | Graphite | Zero-chroma neutral gray, for color-sensitive media previews and the canvas; surfaces and text carry no tint, and the accent is a restrained blue |
+| `paper` | Paper | Warm paper feel with low glare, for long-form reading and night use; dark-mode text is off-white rather than pure white, and the accent is ochre red |
+| `tide` | Tide | Cool slate gray with an indigo-violet brand accent, for the default workspace that needs a brand feel |
 
-暗色模式的最深表面为 `#161616`、`#1B1815`、`#0E1320`，不使用纯黑 `#000000`；表面按 `canvas` → `sunken` → `panel` → `node` → `raised` 的次序提亮（浅色下相邻层级可同色），使层级在暗色下依旧可辨。`surface/scrim`、`accent/subtle`、`state/*`、`effect/*` 带透明度，其余为不透明色。
+The deepest surface in dark mode is `#161616`, `#1B1815` or `#0E1320`, never pure black `#000000`; surfaces brighten in the order `canvas` → `sunken` → `panel` → `node` → `raised` (adjacent levels may share a color in light mode), so hierarchy stays discernible in dark mode. `surface/scrim`, `accent/subtle`, `state/*` and `effect/*` carry alpha; the rest are opaque colors.
 
-#### 语义色
+#### Semantic colors
 
 ##### Graphite
 
-| Figma 变量（`Color`） | Rust 字段 | Light | Dark |
+| Figma variable (`Color`) | Rust field | Light | Dark |
 |---|---|---|---|
 | `surface/canvas` | `colors.surface.canvas` | `#F3F3F3` | `#161616` |
 | `surface/panel` | `colors.surface.panel` | `#FFFFFF` | `#1E1E1E` |
@@ -221,7 +221,7 @@ flowchart LR
 
 ##### Paper
 
-| Figma 变量（`Color`） | Rust 字段 | Light | Dark |
+| Figma variable (`Color`) | Rust field | Light | Dark |
 |---|---|---|---|
 | `surface/canvas` | `colors.surface.canvas` | `#F3EEE4` | `#1B1815` |
 | `surface/panel` | `colors.surface.panel` | `#FBF8F2` | `#23201C` |
@@ -256,7 +256,7 @@ flowchart LR
 
 ##### Tide
 
-| Figma 变量（`Color`） | Rust 字段 | Light | Dark |
+| Figma variable (`Color`) | Rust field | Light | Dark |
 |---|---|---|---|
 | `surface/canvas` | `colors.surface.canvas` | `#EEF2F7` | `#0E1320` |
 | `surface/panel` | `colors.surface.panel` | `#F8FAFC` | `#141A29` |
@@ -289,11 +289,11 @@ flowchart LR
 | `effect/shadow` | `colors.effect.shadow` | `#0F172A1F` | `#00000099` |
 | `effect/highlight` | `colors.effect.highlight` | `#FFFFFFB3` | `#C8D2FF14` |
 
-#### 对比度
+#### Contrast
 
-所有调色板须满足[验收](#验收与测试)中的对比度检查。内置调色板的关键比值：
+All palettes must satisfy the contrast checks in [Acceptance and tests](#acceptance-and-tests). Key ratios of the built-in palettes:
 
-| 调色板 | 模式 | `text/primary` 对 `surface/panel` | `text/muted` 最低 | `text/on_accent` 对 `accent/default` | `canvas/edge` 对 `surface/canvas` |
+| Palette | Mode | `text/primary` on `surface/panel` | `text/muted` minimum | `text/on_accent` on `accent/default` | `canvas/edge` on `surface/canvas` |
 |---|---|---|---|---|---|
 | Graphite | Light | 17.40 | 4.80 | 5.17 | 3.11 |
 | Graphite | Dark | 14.24 | 4.68 | 4.57 | 3.55 |
@@ -302,64 +302,64 @@ flowchart LR
 | Tide | Light | 17.06 | 4.62 | 5.77 | 3.01 |
 | Tide | Dark | 14.40 | 5.05 | 5.28 | 3.04 |
 
-### 强调色覆盖
+### Accent override
 
-`ThemePreference::accent_override` 为 `Some(color)` 时，`AppTheme::resolve` 以它替换 `accent/default`，并派生其余强调色：
+When `ThemePreference::accent_override` is `Some(color)`, `AppTheme::resolve` replaces `accent/default` with it and derives the other accent colors:
 
-| 令牌 | 派生规则 |
+| Token | Derivation rule |
 |---|---|
-| `accent/default` | 覆盖色，alpha 设为 1。 |
-| `accent/hover` | Light 下与黑色按 80:20 混合，Dark 下与白色按 80:20 混合。 |
-| `accent/subtle` | 覆盖色的 alpha 0.10（Light）或 0.16（Dark）。 |
-| `accent/text` | 对 `surface/panel`、`surface/canvas`、`surface/node`、`surface/raised`、`surface/sunken` 五个表面都达到 4.5；不足时沿明度方向调整到满足为止。 |
-| `text/on_accent` | 在白色、黑色、`surface/canvas`、`surface/panel` 中取对 `accent/default` 与 `accent/hover` 最小对比度最高者，相等取白色。 |
-| `border/focus` | 对 `surface/panel`、`surface/sunken` 达到 3；不足时沿明度方向调整到满足为止。 |
-| `canvas/edge_active` | 对 `surface/canvas` 达到 3；不足时沿明度方向调整到满足为止。 |
-| `state/selected` | 覆盖色，alpha 保留调色板原 `state/selected` 的 alpha。 |
+| `accent/default` | The override color with alpha set to 1. |
+| `accent/hover` | Mixed with black at 80:20 in Light and with white at 80:20 in Dark. |
+| `accent/subtle` | The override color with alpha 0.10 (Light) or 0.16 (Dark). |
+| `accent/text` | Reaches 4.5 against all five surfaces `surface/panel`, `surface/canvas`, `surface/node`, `surface/raised` and `surface/sunken`; when short, adjust along lightness until it does. |
+| `text/on_accent` | Among white, black, `surface/canvas` and `surface/panel`, take the one with the highest minimum contrast against `accent/default` and `accent/hover`; on a tie take white. |
+| `border/focus` | Reaches 3 against `surface/panel` and `surface/sunken`; when short, adjust along lightness until it does. |
+| `canvas/edge_active` | Reaches 3 against `surface/canvas`; when short, adjust along lightness until it does. |
+| `state/selected` | The override color, with alpha kept from the palette's original `state/selected`. |
 
-`accent/default` 本身不调整，以保留用户选择的品牌色；派生结果必须满足[对比度](#对比度)全表。焦点环与选中连线允许偏离覆盖色本身，以换取可读性。
+`accent/default` itself is not adjusted, to preserve the brand color the user chose; the derived results must satisfy the entire [Contrast](#contrast) table. The focus ring and selected edges may deviate from the override color itself in exchange for readability.
 
-### 外部调色板
+### External palettes
 
-`ThemeRegistry` 持有内置调色板和外部调色板。外部调色板以 JSON 或 TOML 给出 `id`、`name`、`light`、`dark`；`light`、`dark` 是扁平表，键为令牌名，即 Figma 变量名去掉首段前缀（如 `"surface/canvas": "#F3F3F3"`）。`load_palette` 把它解析为 `ColorPalette`。
+`ThemeRegistry` holds the built-in palettes and external palettes. An external palette provides `id`, `name`, `light` and `dark` as JSON or TOML; `light` and `dark` are flat tables whose keys are token names, that is, Figma variable names with the first prefix segment removed (for example `"surface/canvas": "#F3F3F3"`). `load_palette` parses it into a `ColorPalette`.
 
-- 未知字段忽略，以便新版本的调色板文件在旧版本中仍可加载。
-- 缺失令牌或无法解析的颜色返回 `PaletteError`，指明模式与令牌名；不以默认值补齐，避免出现看似可用却不可读的组合。
-- 对比度不达标的调色板**拒绝加载**并返回 `PaletteError::Contrast`，列出不达标的令牌对。理由：外部调色板一旦生效会覆盖全部界面，警告不足以防止用户得到不可读的界面；拒绝让作者在加载时就看到原因。
-- `id` 与内置调色板重名时拒绝；外部调色板之间重名时，后加载者替换先加载者。
+- Unknown fields are ignored, so palette files from a newer version still load in an older version.
+- A missing token or an unparsable color returns `PaletteError` naming the mode and the token; defaults are not filled in, to avoid combinations that look usable but are unreadable.
+- A palette that fails the contrast checks is **refused** with `PaletteError::Contrast`, listing the failing token pairs. Rationale: once an external palette takes effect it covers the entire interface, and a warning is not enough to prevent a user from getting an unreadable interface; refusing lets the author see the reason at load time.
+- An `id` that collides with a built-in palette is refused; between external palettes with the same name, the later load replaces the earlier one.
 
-### 令牌命名
+### Token naming
 
-Figma 变量名与 Rust 字段一一对应：变量名去掉首段（风格或配色模式名）后，其余 `/` 对应结构体层级，名称段即字段名，全部为 `snake_case`。
+Figma variable names correspond one to one with Rust fields: after removing the first segment (the style or color mode name), the remaining `/` correspond to struct levels, and each name segment is the field name, all in `snake_case`.
 
-Openflow 的 Figma 文件所在套餐每个变量集合只允许一个模式，因此风格与配色模式以变量组前缀表达，而不是集合模式：
+The Figma plan Openflow uses allows only one mode per variable collection, so styles and color modes are expressed with variable group prefixes rather than collection modes:
 
 | Figma | Rust |
 |---|---|
-| 集合 `Color`，变量 `<Palette> <Light\|Dark>/<group>/<name>`，如 `Graphite Light/surface/canvas` | 调色板 `graphite` 的 `light` 中 `colors.surface.canvas` |
-| 集合 `Style`，变量 `<Precision\|Tactile>/<group>/<name>`，如 `Tactile/radius/md` | `StyleTokens::for_style(StyleTheme::Tactile).radius.md` |
-| 集合 `Style`，变量 `<Style>/font/size_md` | `style.font.size_md` |
-| 投影样式 `<Style> · <Palette Mode>/elevation/{panel,popover,node,control}` | `AppTheme::shadow(Elevation::Panel)` 等，参数取 `style.elevation.*`，颜色取 `colors.effect.shadow`；每级都叠加顶部内高光，`popover` 另加背景模糊 `style.material.backdrop_blur` |
-| 投影样式 `<Style> · <Palette Mode>/highlight/top` | `AppTheme::top_highlight()`，偏移取 `style.highlight.offset_y`，颜色取 `colors.effect.highlight` |
+| Collection `Color`, variable `<Palette> <Light\|Dark>/<group>/<name>`, e.g. `Graphite Light/surface/canvas` | `colors.surface.canvas` in `light` of palette `graphite` |
+| Collection `Style`, variable `<Precision\|Tactile>/<group>/<name>`, e.g. `Tactile/radius/md` | `StyleTokens::for_style(StyleTheme::Tactile).radius.md` |
+| Collection `Style`, variable `<Style>/font/size_md` | `style.font.size_md` |
+| Shadow style `<Style> · <Palette Mode>/elevation/{panel,popover,node,control}` | `AppTheme::shadow(Elevation::Panel)` and so on; parameters come from `style.elevation.*` and the color from `colors.effect.shadow`; every level adds the top inner highlight, and `popover` additionally adds background blur `style.material.backdrop_blur` |
+| Shadow style `<Style> · <Palette Mode>/highlight/top` | `AppTheme::top_highlight()`; the offset comes from `style.highlight.offset_y` and the color from `colors.effect.highlight` |
 
-投影样式的模糊、偏移、扩散绑定到 `Style` 变量，颜色绑定到 `Color` 变量。每个预览画板只绑定一组前缀；换成其他组合时，把画板内每个绑定替换为同名令牌在目标前缀下的变量（画板 `03 · Workspace Preview` 旁的说明给出脚本）。Figma 套餐支持多模式后，前缀转为集合模式，令牌名不变。
+Shadow blur, offset and spread are bound to `Style` variables, and the color is bound to a `Color` variable. Each preview frame binds only one prefix group; to switch to another combination, replace each binding inside the frame with the variable of the same token name under the target prefix (the note next to the frame `03 · Workspace Preview` gives the script). If the Figma plan supports multiple modes, the prefixes become collection modes and token names stay unchanged.
 
-### 日志与横切要求
+### Logging and cross-cutting requirements
 
-| 项 | 处理 |
+| Item | Handling |
 |---|---|
-| 日志 | `debug`：主题解析完成（`style`、`palette`、`mode`）；`warn`：外部调色板被拒绝（`palette_id`、错误类别、不达标对数）、偏好中的调色板 id 未注册而回落。不记录调色板文件路径或内容 |
-| i18n | 不产生 UI 字符串。`ui` 本地化 `PaletteError` 各变体，以及风格、调色板、明暗模式的显示名；内置调色板的 `name` 仅作外部调色板缺省显示名 |
-| 数据安全 | 不读写用户数据；偏好经 `ui` → `app` → `workspace` 保存 |
-| 取消与进度 | 不适用：所有操作为同步短操作 |
-| 失败与降级 | 外部调色板失败只影响该调色板；偏好指向不存在的调色板时回落为 `graphite`；背景模糊不可用时浮层退回不透明表面 |
-| 性能 | `AppTheme::resolve` 不超过 50µs；`AppTheme` 以 `Arc` 共享，读取不复制；画布逐帧读取令牌不分配 |
-| 平台 | macOS 由系统外观通知驱动 `System`；Windows 与 Linux 依赖 GPUI 提供的窗口外观，取不到时按 `Dark` 解析（与 `master` 缺省一致） |
-| 安全与隐私 | 外部调色板是不可信输入：限制文件大小 64 KiB，颜色只接受 `#rrggbb` 与 `#rrggbbaa` |
+| Logging | `debug`: theme resolution finished (`style`, `palette`, `mode`); `warn`: an external palette was refused (`palette_id`, error category, number of failing pairs), and a palette id in the preference was not registered and fell back. Never record palette file paths or content |
+| i18n | Produces no UI strings. `ui` localizes the `PaletteError` variants and the display names of styles, palettes and appearance modes; the `name` of a built-in palette only serves as the default display name for external palettes |
+| Data safety | Does not read or write user data; the preference is saved by `ui` → `app` → `workspace` |
+| Cancellation and progress | Not applicable: all operations are synchronous and short |
+| Failure and degradation | An external palette failure affects only that palette; when the preference points to a missing palette, fall back to `graphite`; when background blur is unavailable, overlays fall back to opaque surfaces |
+| Performance | `AppTheme::resolve` takes no more than 50µs; `AppTheme` is shared via `Arc` and reads do not copy; reading tokens per frame on the canvas does not allocate |
+| Platform | On macOS `System` is driven by system appearance notifications; Windows and Linux rely on the window appearance GPUI provides and resolve as `Dark` when unavailable (consistent with the `master` default) |
+| Security and privacy | External palettes are untrusted input: file size limited to 64 KiB, colors accept only `#rrggbb` and `#rrggbbaa` |
 
-## 契约（Contracts）
+## Contracts
 
-### 对外提供
+### What this module provides
 
 ```rust
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -492,21 +492,21 @@ pub fn install(theme: AppTheme, cx: &mut gpui_kit::App);
 pub fn apply_to_kit(theme: &AppTheme, kit: &mut gpui_kit::component::Theme);
 ```
 
-| 项 | 说明 |
+| Item | Notes |
 |---|---|
-| `ThemePreference` | 缺省为 `Precision`、`graphite`、`Dark`、无覆盖；缺失字段取缺省值，未知字段忽略。`accent_override` 序列化为 `#rrggbb`；读取非法颜色时回落为 `None`，其余字段照常读取 |
-| `PaletteId` | 内置为 `graphite`、`paper`、`tide` |
-| `AppearanceMode::resolve` | `System` 取 `system`，`system` 为 `None` 时为 `Dark` |
-| `ThemeRegistry::resolve` | 调色板 id 未注册时使用 `graphite` 并记 `warn`，从不失败 |
-| `AppTheme::resolve` | `style` 决定 `StyleTokens::for_style` 与 `style_theme`；`accent_override` 按[强调色覆盖](#强调色覆盖)派生 |
-| `AppTheme::shadow` | 返回该层级的投影序列；值为零的投影（如 Precision 的面板）返回空序列 |
-| `AppTheme::top_highlight` | `highlight.offset_y` 为 0 时返回 `None` |
-| `install` | 依次 `cx.set_global(theme.clone())`、`Theme::change(mode, None, cx)`、`Theme::update(cx, \|kit\| apply_to_kit(&theme, kit))`。调用前须已执行 `gpui_kit::init(cx)`；`ui` 与示例只调用本函数 |
-| `apply_to_kit` | 颜色与几何映射见下表；未列出的图表色与基础色保持 Kit 自带值 |
+| `ThemePreference` | Defaults to `Precision`, `graphite`, `Dark` and no override; missing fields take defaults and unknown fields are ignored. `accent_override` serializes as `#rrggbb`; an invalid color when reading falls back to `None` while other fields are read as usual |
+| `PaletteId` | Built-ins are `graphite`, `paper` and `tide` |
+| `AppearanceMode::resolve` | `System` takes `system`, and `Dark` when `system` is `None` |
+| `ThemeRegistry::resolve` | When the palette id is not registered, uses `graphite` and logs `warn`; never fails |
+| `AppTheme::resolve` | `style` decides `StyleTokens::for_style` and `style_theme`; `accent_override` is derived per [Accent override](#accent-override) |
+| `AppTheme::shadow` | Returns the shadow sequence of that level; shadows with zero values (such as Precision's panels) return an empty sequence |
+| `AppTheme::top_highlight` | Returns `None` when `highlight.offset_y` is 0 |
+| `install` | Calls `cx.set_global(theme.clone())`, then `Theme::change(mode, None, cx)`, then `Theme::update(cx, \|kit\| apply_to_kit(&theme, kit))` in order. `gpui_kit::init(cx)` must already have run before calling it; `ui` and examples only call this function |
+| `apply_to_kit` | Color and geometry mapping is in the table below; chart colors and base colors not listed keep the Kit's own values |
 
-`apply_to_kit` 的完整映射（左列为 Kit 字段，右列为 `AppTheme` 来源）：
+The complete mapping of `apply_to_kit` (the left column is the Kit field, the right column is the `AppTheme` source):
 
-| Kit 字段 | 来源 |
+| Kit field | Source |
 |---|---|
 | `mode` | `mode` |
 | `background` | `surface.canvas` |
@@ -517,7 +517,7 @@ pub fn apply_to_kit(theme: &AppTheme, kit: &mut gpui_kit::component::Theme);
 | `primary` / `primary_hover` / `primary_active` | `accent.default` / `accent.hover` / `accent.hover` |
 | `primary_foreground` | `text.on_accent` |
 | `danger` / `danger_hover` / `danger_active` / `danger_foreground` | `status.danger` / `status.danger` / `status.danger` / `text.on_accent` |
-| `success`、`warning`、`info` 及各自 `_hover`、`_active`、`_foreground` | 对应 `status.*` 与 `text.on_accent` |
+| `success`, `warning`, `info` and their `_hover`, `_active`, `_foreground` | The corresponding `status.*` and `text.on_accent` |
 | `accent` / `accent_foreground` | `accent.subtle` / `text.primary` |
 | `secondary` / `secondary_hover` / `secondary_active` / `secondary_foreground` | `surface.raised` / `state.hover` / `state.pressed` / `text.primary` |
 | `ring` / `drag_border` | `border.focus` |
@@ -538,7 +538,7 @@ pub fn apply_to_kit(theme: &AppTheme, kit: &mut gpui_kit::component::Theme);
 | `button` / `button_hover` / `button_active` / `button_foreground` | `surface.raised` / `state.hover` / `state.pressed` / `text.primary` |
 | `button_primary` / `button_primary_hover` / `button_primary_active` / `button_primary_foreground` | `accent.default` / `accent.hover` / `accent.hover` / `text.on_accent` |
 | `button_secondary` / `button_secondary_hover` / `button_secondary_active` / `button_secondary_foreground` | `surface.raised` / `state.hover` / `state.pressed` / `text.primary` |
-| `button_danger`、`button_success`、`button_warning`、`button_info` 及各自 `_hover`、`_active`、`_foreground` | 对应 `status.*` 与 `text.on_accent` |
+| `button_danger`, `button_success`, `button_warning`, `button_info` and their `_hover`, `_active`, `_foreground` | The corresponding `status.*` and `text.on_accent` |
 | `group_box` / `group_box_foreground` | `surface.panel` / `text.primary` |
 | `description_list_label` / `description_list_label_foreground` | `surface.sunken` / `text.secondary` |
 | `progress_bar` / `slider_thumb` | `accent.default` |
@@ -551,17 +551,17 @@ pub fn apply_to_kit(theme: &AppTheme, kit: &mut gpui_kit::component::Theme);
 | `font_size` | `style.font.size_md` |
 | `shadow` / `focus_ring` | `true` |
 
-`Hsla`、`Rgba`、`BoxShadow` 为经 GPUI Kit 再导出的 GPUI 类型。本包是 `library/` 控件基础设施，契约中的 GPUI 类型只在 `ui` 与 `library/` 控件包之间交换，不进入业务 crate。GPUI 0.3.15 的 `Hsla` 与 `Rgba` 自带 serde（写出 `#rrggbbaa`、接受 `#rgb`）；`ThemePreference::accent_override` 仍用本包的十六进制适配器以 `#rrggbb` 读写，以保证偏好格式稳定。
+`Hsla`, `Rgba` and `BoxShadow` are GPUI types re-exported through GPUI Kit. This package is `library/` control infrastructure, and the GPUI types in the contract are exchanged only between `ui` and the `library/` control packages, never entering business crates. GPUI 0.3.15's `Hsla` and `Rgba` ship with serde (writing `#rrggbbaa` and accepting `#rgb`); `ThemePreference::accent_override` still uses this package's hexadecimal adapter to read and write `#rrggbb`, so the preference format stays stable.
 
-### 令牌结构
+### Token structures
 
-`ColorPalette`、`ColorTokens`、`StyleTokens` 及其子结构是封闭值类型：字段公开、不加 `#[non_exhaustive]`、不实现 `Default`。控件包与测试需要构造假值，结构体字面量是契约的一部分。新增字段按稳定性规则只增不删，并在同一变更中更新所有构造点。
+`ColorPalette`, `ColorTokens`, `StyleTokens` and their substructures are closed value types: fields are public, they are not marked `#[non_exhaustive]`, and they do not implement `Default`. Control packages and tests need to construct fake values, and struct literals are part of the contract. New fields only grow per the stability rules and must update every construction site in the same change.
 
-### 需要的端口
+### Required ports
 
-无。系统外观由调用方读取后以 `Option<ResolvedMode>` 传入，外部调色板以字符串传入。
+None. The system appearance is read by the caller and passed in as `Option<ResolvedMode>`, and external palettes are passed in as strings.
 
-### 事件与错误
+### Events and errors
 
 ```rust
 #[derive(Debug, thiserror::Error)]
@@ -584,57 +584,57 @@ pub enum PaletteError {
 pub struct ContrastFailure { pub mode: ResolvedMode, pub foreground: &'static str, pub background: &'static str, pub ratio: f32, pub minimum: f32 }
 ```
 
-`token`、`foreground`、`background` 取令牌名（如 `text/muted`）。`ui` 把每个变体映射为本地化消息。无事件。
+`token`, `foreground` and `background` take token names (such as `text/muted`). `ui` maps each variant to a localized message. No events.
 
-### 数据格式
+### Data formats
 
-- **`ThemePreference`**：由 `ui` 写入设置，见[对其他模块的要求](#对其他模块的要求)。字段只增；删除或改名的字段须继续接受旧名。
-- **外部调色板**：JSON 或 TOML，字段为 `id`、`name`、`light`、`dark`；`light`、`dark` 是令牌名到颜色的扁平表，颜色为 `#rrggbb` 或 `#rrggbbaa`。规则见[外部调色板](#外部调色板)。
+- **`ThemePreference`**: written to settings by `ui`, see [Requirements for other modules](#requirements-for-other-modules). Fields only grow; removed or renamed fields must still accept the old name.
+- **External palettes**: JSON or TOML with fields `id`, `name`, `light` and `dark`; `light` and `dark` are flat tables mapping token names to colors, and colors are `#rrggbb` or `#rrggbbaa`. Rules are in [External palettes](#external-palettes).
 
-### 并发与线程
+### Concurrency and threading
 
-全部函数同步、不阻塞。`AppTheme`、`ColorPalette`、`ThemeRegistry` 为 `Send + Sync`；`apply_to_kit` 与设置全局状态在 UI 线程调用。
+All functions are synchronous and non-blocking. `AppTheme`, `ColorPalette` and `ThemeRegistry` are `Send + Sync`; `apply_to_kit` and setting global state are called on the UI thread.
 
-### 稳定性
+### Stability
 
-令牌只增不删；新增令牌对外部调色板为必填项时，须同时提供由已有令牌派生的缺省值，使旧调色板文件继续可加载。`StyleTheme` 与 `Elevation` 为 `#[non_exhaustive]`。
+Tokens only grow; when a new token is mandatory for external palettes, a default derived from existing tokens must also be provided so old palette files keep loading. `StyleTheme` and `Elevation` are `#[non_exhaustive]`.
 
-## 对其他模块的要求
+## Requirements for other modules
 
-- **`ui`**：
-  - 启动时、首帧前用 `ThemeRegistry::resolve` 生成 `AppTheme`，调用 `theme::install` 挂载并投影到 Kit；偏好或系统外观变化时整体重新解析并再次调用 `install`。
-  - 读取旧键 `ui.theme` → `appearance`（非法值按 `Dark`），`ui.primaryColor` → `accent_override`（值等于旧缺省 `#409eff` 时视为未覆盖）；新键使用 `ui.theme_style`、`ui.theme_palette`，按 [ui 数据格式](ui.md#数据格式) 规则保留未知键。`ui.radius` 不再读取但保留原值。
-  - 连线着色设置 `canvasEdgeColorMode` 为 `"theme"` 时使用 `canvas/edge` 与 `canvas/edge_active`。
-  - 不硬编码颜色、圆角与阴影，见 [ui 验收](ui.md#验收与测试)。
-- **`node-graph`**：网格间距、点径与连线宽度取 `style.canvas.grid_size`、`style.canvas.grid_dot`、`style.canvas.edge_width`、`style.canvas.edge_active_width`，颜色取 `colors.canvas.*`；节点外观取 `surface.node`、`border.*`、`style.space.node_padding`、`AppTheme::shadow(Elevation::Node)`。逐帧读取全局主题，不缓存副本。
-- **`rich-text`**：正文、链接、选区、代码块分别取 `text.*`、`accent.text`、`state.selected`、`surface.sunken`。
-- **设计稿**：Figma 文件中的 `Style`、`Color` 集合与投影样式按[令牌命名](#令牌命名)维护；新增令牌时设计稿与代码在同一变更中更新。
+- **`ui`**:
+  - At startup, before the first frame, use `ThemeRegistry::resolve` to produce `AppTheme`, call `theme::install` to mount it and project it onto the Kit; when the preference or the system appearance changes, resolve everything again and call `install` again.
+  - Read the legacy keys `ui.theme` → `appearance` (invalid values treated as `Dark`), `ui.primaryColor` → `accent_override` (a value equal to the legacy default `#409eff` counts as no override); new keys use `ui.theme_style` and `ui.theme_palette`, preserving unknown keys per the [ui data formats](ui.md#数据格式) rules. `ui.radius` is no longer read but its original value is preserved.
+  - When the edge coloring setting `canvasEdgeColorMode` is `"theme"`, use `canvas/edge` and `canvas/edge_active`.
+  - Do not hard-code colors, corner radii or shadows, see [ui acceptance](ui.md#验收与测试).
+- **`node-graph`**: grid spacing, dot size and edge widths come from `style.canvas.grid_size`, `style.canvas.grid_dot`, `style.canvas.edge_width` and `style.canvas.edge_active_width`, and colors from `colors.canvas.*`; node appearance uses `surface.node`, `border.*`, `style.space.node_padding` and `AppTheme::shadow(Elevation::Node)`. Read the global theme per frame and cache no copies.
+- **`rich-text`**: body text, links, selection and code blocks use `text.*`, `accent.text`, `state.selected` and `surface.sunken` respectively.
+- **Design file**: the `Style` and `Color` collections and shadow styles in the Figma file are maintained per [Token naming](#token-naming); when adding a token, the design file and the code are updated in the same change.
 
-## 验收与测试
+## Acceptance and tests
 
-- **令牌完整性**：6 个调色板模式的令牌数一致，且等于 `ColorTokens` 字段数；`StyleTokens::for_style` 两种风格字段齐全。
-- **对比度**：内置调色板与每个外部调色板在两种模式下满足下表；透明前景先与背景合成再计算。
+- **Token completeness**: the 6 palette modes have the same number of tokens, equal to the number of `ColorTokens` fields; `StyleTokens::for_style` has all fields for both styles.
+- **Contrast**: the built-in palettes and every external palette satisfy the table below in both modes; translucent foregrounds are first composited with the background and then computed.
 
-  | 前景 | 背景 | 最低比值 |
+  | Foreground | Background | Minimum ratio |
   |---|---|---|
-  | `text/primary`、`text/secondary`、`text/muted`、`accent/text`、`status/*` | `surface/panel`、`surface/canvas`、`surface/node`、`surface/raised`、`surface/sunken` | 4.5 |
-  | `text/on_accent` | `accent/default`、`accent/hover` | 4.5 |
-  | `canvas/edge`、`canvas/edge_active` | `surface/canvas` | 3 |
+  | `text/primary`, `text/secondary`, `text/muted`, `accent/text`, `status/*` | `surface/panel`, `surface/canvas`, `surface/node`, `surface/raised`, `surface/sunken` | 4.5 |
+  | `text/on_accent` | `accent/default`, `accent/hover` | 4.5 |
+  | `canvas/edge`, `canvas/edge_active` | `surface/canvas` | 3 |
   | `canvas/port` | `surface/node` | 3 |
-  | `border/focus` | `surface/panel`、`surface/sunken` | 3 |
+  | `border/focus` | `surface/panel`, `surface.sunken` | 3 |
 
-- **暗色无纯黑**：Dark 模式下所有不透明 `surface/*` 不为 `#000000`。
-- **强调色覆盖**：任取 `#409eff`、`#ffff00`、`#000080` 等覆盖色，派生结果满足上表。
-- **偏好兼容**：`ThemePreference` 能反序列化空对象、缺字段对象和带未知字段的对象；未知调色板 id 回落为 `graphite`。
-- **外部调色板**：缺令牌、非法颜色、超限大小、保留 id、对比度不达标各返回对应 `PaletteError`；未知字段被忽略。
-- **Kit 桥接**：`apply_to_kit` 后 Kit 主题的已映射字段与 `AppTheme` 一致（GPUI `TestAppContext`）。
-- **设计稿对齐**：导出 Figma `Style`、`Color` 变量与投影样式名称，按前缀分组并去掉前缀后，每组都与 Rust 字段路径做集合比较，无差异。导出需要连接 Figma，CI 中改为比较仓库内导出的变量清单。
-- **旧设置**（`ui` 验收）：`master` 的 `settings.json` 样本中 `ui.theme` 三种取值与 `ui.primaryColor` 正确映射，保存后 `ui.radius` 等旧键原样保留。
+- **No pure black in dark mode**: in Dark mode no opaque `surface/*` is `#000000`.
+- **Accent override**: with arbitrary override colors such as `#409eff`, `#ffff00` and `#000080`, the derived results satisfy the table above.
+- **Preference compatibility**: `ThemePreference` can deserialize an empty object, an object with missing fields and an object with unknown fields; an unknown palette id falls back to `graphite`.
+- **External palettes**: a missing token, an invalid color, an oversized file, a reserved id and failing contrast each return the corresponding `PaletteError`; unknown fields are ignored.
+- **Kit bridge**: after `apply_to_kit`, the mapped fields of the Kit theme match `AppTheme` (GPUI `TestAppContext`).
+- **Design file alignment**: export the Figma `Style` and `Color` variables and shadow style names, group them by prefix and remove the prefix, then compare each group as a set with the Rust field paths, with no differences. The export needs a Figma connection, so CI compares against a variable list exported into the repository instead.
+- **Legacy settings** (`ui` acceptance): in `master`'s `settings.json` samples, the three values of `ui.theme` and `ui.primaryColor` map correctly, and legacy keys such as `ui.radius` are preserved as-is after saving.
 
-## 待定问题
+## Open questions
 
-- **外部调色板的位置与发现**（所有者问题）：外部调色板文件放在应用数据目录的哪个子目录、是否在设置界面提供导入。依赖 `ui` 与 `workspace` 的设置布局。建议放在应用数据目录 `themes/`，由 `ui` 经 `app` 列出。
-- **字号与 `fontScale`**：`font/size_*` 是否在 `fontScale` 之上再乘以缩放，或改为以 rem 表示。建议令牌以 rem 基准下的像素给出，`ui` 统一缩放 rem 基准。
-- **规则值没有令牌**：焦点环宽度与偏移、禁用不透明度、按压位移、浮层不透明度都没有 `StyleTokens` 字段，`ui` 需要它们。是否作为新令牌加入契约待定；令牌只增不删。
-- **设计稿对齐输入**：仓库内还没有导出的 Figma 变量清单及约定格式，设计稿对齐测试暂不实现。
-- **`System` 取不到系统外观**：GPUI 0.3.15 的窗口外观总是有值，`ui` 何时传 `None` 由 `ui` 施工单确定。
+- **Location and discovery of external palettes** (owner question): which subdirectory of the application data directory holds external palette files, and whether the settings interface offers import. Depends on the settings layout of `ui` and `workspace`. The recommendation is `themes/` under the application data directory, listed by `ui` through `app`.
+- **Font size and `fontScale`**: whether `font/size_*` should additionally be multiplied by the scale on top of `fontScale`, or expressed in rem. The recommendation is to give tokens as pixels against a rem base, with `ui` scaling the rem base uniformly.
+- **Rule values without tokens**: focus ring width and offset, disabled opacity, pressed displacement and overlay opacity have no `StyleTokens` fields, and `ui` needs them. Whether to add them as new tokens is undecided; tokens only grow.
+- **Design file alignment input**: the repository does not yet have an exported Figma variable list or an agreed format, so the design file alignment test is not implemented yet.
+- **`System` without a system appearance**: GPUI 0.3.15's window appearance always has a value, so when `ui` passes `None` is decided by the `ui` task sheet.

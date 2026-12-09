@@ -1,96 +1,96 @@
 # `types`
 
-> 优先级：P0（与 `logging` 同批验证）　负责 agent：未分配　类型：业务 crate　位置：`crates/types/`
+> Priority: P0 (validated together with `logging`) · Responsible agent: unassigned · Type: business crate · Location: `crates/types/`
 
-## 职责
+## Responsibilities
 
-整个工作区共享的极小契约，让互不依赖的模块能用同一套"词"交换数据。**只放数据形状和保证这些形状合法的校验，不放业务行为。**
+The minimal shared contract for the whole workspace, so that modules that do not depend on each other can exchange data with the same set of "words". **It holds only data shapes and the validation that guarantees those shapes are valid, never business behavior.**
 
-- **标识符**：任务、会话、运行和错误的 ID 新类型。字符集保证可安全用作文件名片段和日志字段，写入交换或持久化格式时按字符串编码。
-- **稳定码**：`ErrorCode` 与 `StageCode` 共用一套 `<crate>.<name>` 语法，是 `ui` 查找本地化文案的唯一依据。
-- **任务协议**：长任务统一的进度与事件（开始、进度、成功、失败、取消、中断、结果未知），所有模块的长任务都按这一形状返回，`ui` 因此能用同一套进度与取消组件。
-- **取消令牌**：协作式取消的统一句柄，跨 crate 传递。
-- **通用错误**：`AppError` 是越过模块边界后到达 `ui`、任务事件、持久化检查点或插件的唯一错误形态。它携带稳定错误码、可重试标记、本地化参数、可序列化的原因码链和用于关联日志的错误编号。各 crate 内部仍使用自己的类型化错误枚举，在边界处转换为 `AppError`。
+- **Identifiers**: newtypes for task, session, run and error IDs. The character set is guaranteed safe as a file name fragment and a log field, and values are encoded as strings when written to an exchange or persistence format.
+- **Stable codes**: `ErrorCode` and `StageCode` share one `<crate>.<name>` syntax, which is the only basis on which `ui` looks up localized text.
+- **Task protocol**: uniform progress and events for long tasks (started, progress, succeeded, failed, cancelled, interrupted, result unknown). Long tasks in every module return this shape, so `ui` can use one set of progress and cancellation components.
+- **Cancellation token**: the uniform handle for cooperative cancellation, passed across crates.
+- **Generic error**: `AppError` is the only error shape that reaches `ui`, task events, persistent checkpoints or plugins after crossing a module boundary. It carries a stable error code, a retryable flag, localization parameters, a serializable chain of cause codes and an error number for correlating logs. Each crate still uses its own typed error enum internally and converts to `AppError` at the boundary.
 
-## master 参考
+## master reference
 
-无直接对应，旧版任务与事件散落在各处，各用各的形状。读它们是为了知道新协议要覆盖哪些状态和 ID 形状：
+There is no direct counterpart; in the legacy version tasks and events were scattered and each used its own shape. They are read to learn which states and ID shapes the new protocol must cover:
 
-| 路径 | 内容 | 保留 | 丢弃 |
+| Path | Content | Keep | Discard |
 |---|---|---|---|
-| `apps/server/src/utils/media/tasks.ts` | `recordSchema` 的 `taskId: z.uuid()`、`state: running \| interrupted \| succeeded \| failed \| cancelled`；`taskPath` 先校验 UUID，再去掉连字符并转成小写；取消经 `AbortController`；`snapshot` 与 `status` 对 `interrupted` 同时返回 `resumable` 与带原因的 `result`（任务记录不存在时 `resumable: false`、404；缺少恢复凭据时 409） | `interrupted` 结束当次执行、任务记录可另起恢复，并带“能否恢复”和原因；取消幂等；`TaskId::parse` 原样接受旧 UUID。所属模块查找既有记录时沿用完整的 `taskPath` 校验与转换。 | 扣费状态（`chargeId`、`chargeStatus`）、多租户身份（`AuthIdentity`、`ownerUserId`）、`result.message` 的中文句子 |
-| `apps/server/src/utils/localModel/events.ts`、`packages/pluginServer/src/localModels.ts` | 模型变更推送 `id` 加可选 `progress: { phase: downloading \| importing \| verifying; received; total }`，用 `AbortSignal` 结束订阅 | 阶段加完成量与总量的进度形状，对应 `StageCode` 与 `completed`/`total` | `EventEmitter` 订阅机制 |
-| `apps/server/src/utils/localModel/video/processing.ts`（`upscaleFrame`）、`apps/server/src/utils/localModel/image/parts.ts` | 只报 0 到 1 比例或 `(completed, total)` 的两种进度上报 | 两种进度都要能表达 | 无 |
-| `apps/server/src/lib/responseFormat.ts` | `ApiResponse { code, data, message }`：`code` 是 HTTP 风格数字（成功 200，默认失败 400）；`errorFromCause` 把 zod 校验失败映射为 400，把 `ENOENT`、`ENOTDIR` 映射为 404，`EEXIST`、`ENOTEMPTY` 为 409，`EACCES`、`EPERM` 为 403，其余为 500，并给出中文句子 | 无。HTTP 状态分类是有意丢弃的：失败类别由 `<crate>.<name>` 稳定码表达，是否重试由 `retryable` 表达，界面动作由 `ui` 按码决定，没有第二套数字分类，也没有服务端写好的中文句子。`errno` 到稳定码的映射归 `workspace` 等拥有该 IO 的 crate。 | 状态码、`data` 载荷、本地化句子 |
-| `apps/server/src/agent/runtime/types.ts`、`apps/server/src/agent/runtime/delegation.ts` | `AgentAutomationRun.status` 含 `interrupted`、`cancelled`；委派失败可先发 `error` 再发流结束的 `done` | 发布方按执行结果确定一个终态 | `accepted` 是消息确认，`error` 和 `done` 是 agent 事件，留在 `agent` |
-| `apps/server/src/agent/runtime/sessions.ts`、`apps/server/src/agent/runtime/agentTeam.ts`、`apps/server/src/agent/runtime/schedule.ts` | 会话文件名匹配 `^[\w-]+\.jsonl$`；自动化来源的 `taskId`、`runId` 用 `z.uuid()` 校验 | 会话标识是文件名去掉 `.jsonl` 后的部分，字符集为 ASCII `[A-Za-z0-9_-]`，旧规则无长度上限；运行 ID 是 UUID | `.jsonl` 后缀与目录拼接（归 `agent`、`workspace`） |
+| `apps/server/src/utils/media/tasks.ts` | `recordSchema`'s `taskId: z.uuid()`, `state: running \| interrupted \| succeeded \| failed \| cancelled`; `taskPath` validates the UUID first, then removes hyphens and lowercases it; cancellation goes through `AbortController`; `snapshot` and `status` return both `resumable` and a `result` with a cause for `interrupted` (when the task record does not exist: `resumable: false`, 404; when resume credentials are missing: 409) | `interrupted` ends the current execution and the task record can be resumed separately, carrying "can it resume" and a cause; cancellation is idempotent; `TaskId::parse` accepts legacy UUIDs as-is. Owning modules follow the full `taskPath` validation and conversion when looking up existing records. | Billing state (`chargeId`, `chargeStatus`), multi-tenant identity (`AuthIdentity`, `ownerUserId`), the Chinese sentences in `result.message` |
+| `apps/server/src/utils/localModel/events.ts`, `packages/pluginServer/src/localModels.ts` | Model change pushes carry `id` plus an optional `progress: { phase: downloading \| importing \| verifying; received; total }`, and end the subscription with `AbortSignal` | The progress shape of a phase plus completed and total, corresponding to `StageCode` and `completed`/`total` | The `EventEmitter` subscription mechanism |
+| `apps/server/src/utils/localModel/video/processing.ts` (`upscaleFrame`), `apps/server/src/utils/localModel/image/parts.ts` | Two kinds of progress reporting only: a 0 to 1 fraction, or `(completed, total)` | Both progress forms must be expressible | None |
+| `apps/server/src/lib/responseFormat.ts` | `ApiResponse { code, data, message }`: `code` is an HTTP-style number (200 for success, 400 for a default failure); `errorFromCause` maps zod validation failures to 400, `ENOENT` and `ENOTDIR` to 404, `EEXIST` and `ENOTEMPTY` to 409, `EACCES` and `EPERM` to 403, and everything else to 500, and supplies Chinese sentences | None. The HTTP status classification is deliberately discarded: failure categories are expressed by `<crate>.<name>` stable codes, retryability by `retryable`, and interface actions are decided by `ui` per code; there is no second numeric classification and no server-written Chinese sentences. The `errno` to stable code mapping belongs to the crate that owns that IO, such as `workspace`. | Status codes, `data` payloads, localized sentences |
+| `apps/server/src/agent/runtime/types.ts`, `apps/server/src/agent/runtime/delegation.ts` | `AgentAutomationRun.status` includes `interrupted` and `cancelled`; a delegation failure may send `error` first and then the stream-ending `done` | The publisher determines exactly one terminal state from the execution result | `accepted` is a message acknowledgement, `error` and `done` are agent events and stay in `agent` |
+| `apps/server/src/agent/runtime/sessions.ts`, `apps/server/src/agent/runtime/agentTeam.ts`, `apps/server/src/agent/runtime/schedule.ts` | Session file names match `^[\w-]+\.jsonl$`; the `taskId` and `runId` of automation sources are validated with `z.uuid()` | The session identifier is the file name without `.jsonl`, with the ASCII character set `[A-Za-z0-9_-]`; the legacy rule had no length limit; the run ID is a UUID | The `.jsonl` suffix and directory joining (belong to `agent` and `workspace`) |
 
-## 边界（不做什么）
+## Boundaries (what this module does not do)
 
-- 不放业务类型和业务 ID：画布节点、消息、供应商配置、`CanvasId`、`ModelId`、`WorkspacePath` 各自留在所属 crate，需要共享时先走端口，由 `app` 转换。`TaskSnapshot`、`TaskState` 属于 `app`。
-- 不放行为：没有任务调度、重试、超时、事件通道或流类型；任务如何执行、如何投递事件由各模块决定。
-- 不放界面文案，也不放 GPUI 类型。`AppError` 不携带本地化句子，唯一不参与本地化模板的原始文本是来自外部、无法本地化的 `ExternalMessage`。
-- 不集中登记错误码与阶段码：每个业务 crate 在自己的 crate 里以 `pub const` 定义，本 crate 只提供类型和语法校验。
-- `ExternalMessage` 与 `params` 的文本值去控制字符、格式字符和行分隔符后截断。构造它们的 crate 必须先清洗密钥、请求头、URL 查询参数和路径。
-- 内部依赖和日志均无。
-- 不读写磁盘，不创建线程或异步运行时。
+- Does not hold business types or business IDs: canvas nodes, messages, provider configuration, `CanvasId`, `ModelId` and `WorkspacePath` each stay in their owning crate and go through a port when they need to be shared, converted by `app`. `TaskSnapshot` and `TaskState` belong to `app`.
+- Does not hold behavior: there is no task scheduling, retry, timeout, event channel or stream type; how a task runs and how it delivers events is decided by each module.
+- Does not hold interface text or GPUI types. `AppError` carries no localized sentences; the only raw text that does not take part in a localization template is the `ExternalMessage` that comes from outside and cannot be localized.
+- Does not centrally register error codes and stage codes: each business crate defines them with `pub const` in its own crate, and this crate only provides the types and syntax validation.
+- `ExternalMessage` text values and `params` text values are stripped of control characters, format characters and line separators, then truncated. The crate that constructs them must first sanitize secrets, request headers, URL query parameters and paths.
+- No internal dependencies and no logging.
+- Does not read or write disk, and creates no threads or async runtime.
 
-## 允许的依赖
+## Allowed dependencies
 
-内部：无。第三方（版本为 2026-12-05 的 crates.io 主版本，引入时以 `cargo build` 解析结果为准）：
+Internal: none. Third-party (versions are the 2026-12-05 crates.io major versions; when added, the version `cargo build` resolves is authoritative):
 
-| 用途 | 选型 | 说明 |
+| Purpose | Choice | Notes |
 |---|---|---|
-| 序列化 | `serde` 1（`derive`） | 标识符、稳定码与 `AppError` 的稳定线上形状。反序列化的规整逻辑用 `serde` 的 `Visitor` 写成，不依赖 `serde_json` |
-| 标识生成 | `uuid` 1（`v4`） | 新任务、会话、运行和错误的随机 ID，与旧媒体任务和运行 ID 形状一致 |
-| 错误派生 | `thiserror` 2 | `IdentifierError`、`CodeError` 的 `std::error::Error` 实现，与 `logging` 同一主版本 |
-| 取消令牌 | `tokio-util` 0.7（`default-features = false`） | 只使用 `tokio_util::sync::CancellationToken`，不需要可选特性，不创建运行时 |
-| 测试 | `serde_json` 1、`insta` 1（`json`、`redactions`），仅 `dev-dependencies` | 线上形状往返与快照，`redactions` 屏蔽随机的 `id` |
+| Serialization | `serde` 1 (`derive`) | The stable wire shape of identifiers, stable codes and `AppError`. Deserialization normalization is written with `serde`'s `Visitor` and does not depend on `serde_json` |
+| ID generation | `uuid` 1 (`v4`) | Random IDs for new tasks, sessions, runs and errors, with the same shape as legacy media task and run IDs |
+| Error derivation | `thiserror` 2 | The `std::error::Error` implementations for `IdentifierError` and `CodeError`, in the same major version as `logging` |
+| Cancellation token | `tokio-util` 0.7 (`default-features = false`) | Only `tokio_util::sync::CancellationToken` is used; no optional features are needed and no runtime is created |
+| Testing | `serde_json` 1, `insta` 1 (`json`, `redactions`), `dev-dependencies` only | Wire shape round trips and snapshots; `redactions` masks the random `id` |
 
-依赖规则见 [`../AGENTS.md`](../AGENTS.md)。
+Dependency rules are in [`../AGENTS.md`](../AGENTS.md).
 
-## 设计
+## Design
 
-### 为什么校验放在类型里
+### Why validation lives in the types
 
-ID 和码会经过多个 crate，用于文件名、日志字段或本地化键。`parse` 与反序列化共用校验，保证外部输入在各入口得到同一结论。业务 crate 的码常量遵循[稳定码](#稳定码)的验证规则。
+IDs and codes pass through multiple crates and are used for file names, log fields or localization keys. `parse` and deserialization share the validation, guaranteeing that external input reaches the same conclusion at every entry point. Business crates' code constants follow the validation rules of [Stable codes](#stable-codes).
 
-### 标识符
+### Identifiers
 
-| 类型 | `new()` | `parse` 与反序列化接受 | 用途 |
+| Type | `new()` | Accepted by `parse` and deserialization | Purpose |
 |---|---|---|---|
-| `TaskId` | 小写带连字符 UUID v4 | 仅 36 字节带连字符 UUID | 一次长任务，跨恢复保持不变 |
-| `SessionId` | 小写带连字符 UUID v4 | 非空安全标识，沿用旧会话文件名的字符规则 | 一个 agent 会话，旧会话是文件名去掉 `.jsonl` 的部分 |
-| `RunId` | 小写带连字符 UUID v4 | 仅 36 字节带连字符 UUID | 会话中的一次运行 |
-| `ErrorId` | 小写带连字符 UUID v4 | 仅 36 字节带连字符 UUID | 一次错误实例，与日志关联 |
+| `TaskId` | Lowercase hyphenated UUID v4 | Only 36-byte hyphenated UUIDs | One long task, unchanged across resumption |
+| `SessionId` | Lowercase hyphenated UUID v4 | A non-empty safe identifier, following the legacy session file name character rule | One agent session; a legacy session is the file name without `.jsonl` |
+| `RunId` | Lowercase hyphenated UUID v4 | Only 36-byte hyphenated UUIDs | One run within a session |
+| `ErrorId` | Lowercase hyphenated UUID v4 | Only 36-byte hyphenated UUIDs | One error instance, correlated with logs |
 
-**安全标识**只含 ASCII `A-Z a-z 0-9 _ -`，字符集排除路径分隔符和点组件。`SessionId` 沿用旧会话文件名的字符规则，不额外限制长度。任务、运行和错误 ID 只接受带连字符的 UUID，与旧任务、运行和日志 ID 的形状一致；UUID 的 36 字节固定长度满足文件名和检查点要求。
+A **safe identifier** contains only ASCII `A-Z a-z 0-9 _ -`, and the character set excludes path separators and dot components. `SessionId` follows the legacy session file name character rule and adds no length limit. Task, run and error IDs accept only hyphenated UUIDs, consistent with the shape of legacy task, run and log IDs; the UUID's fixed 36-byte length satisfies file name and checkpoint requirements.
 
-四类 ID 都保留原始大小写并按字节比较。文件名的设备名、长度、大小写别名和路径授权由实际访问文件的模块处理，见[对其他模块的要求](#对其他模块的要求)。
+All four ID types preserve the original case and compare by bytes. Device names, lengths, case aliases and path authorization for file names are handled by the module that actually accesses the files, see [Requirements for other modules](#requirements-for-other-modules).
 
-`ErrorId` 只接受 UUID，因为 `logging` 的 `error.id` 字段白名单只放行 36 字节带连字符的十六进制 UUID（`crates/logging/src/redact.rs` 的 `uuid`）。接受其他形状会让错误编号在日志中静默丢失，用户报告的编号就无法定位。十六进制字母大小写均接受并原样保留。
+`ErrorId` accepts only UUIDs because `logging`'s `error.id` field whitelist only admits 36-byte hyphenated hexadecimal UUIDs (`uuid` in `crates/logging/src/redact.rs`). Accepting other shapes would cause the error number to be silently lost from logs, and the number a user reports could not be located. Either case of hexadecimal letters is accepted and preserved as-is.
 
-外部系统的标识（A2A 远端任务 ID、供应商任务 ID）不是本 crate 的 ID，由所属模块以自己的字段保存。
+Identifiers of external systems (A2A remote task IDs, provider task IDs) are not IDs of this crate and are stored by the owning module in its own fields.
 
-### 稳定码
+### Stable codes
 
-`ErrorCode` 与 `StageCode` 共用同一语法：恰为两段 `<crate>.<name>`，两段都匹配 `[a-z][a-z0-9_]*`，总长不超过 96 字节；crate 段把包名中的 `-` 写成 `_`（`local-models` 的码以 `local_models.` 开头）。这与 `logging` 对 `error.code`、`error.causes` 的校验完全一致（`crates/logging/src/redact.rs` 的 `error_code`）。两段式保证码按 crate 分区，不会在模块之间撞名。
+`ErrorCode` and `StageCode` share one syntax: exactly two segments `<crate>.<name>`, both matching `[a-z][a-z0-9_]*`, with a total length of at most 96 bytes; the crate segment writes `-` in the package name as `_` (codes of `local-models` start with `local_models.`). This is exactly consistent with `logging`'s validation of `error.code` and `error.causes` (`error_code` in `crates/logging/src/redact.rs`). The two-segment form guarantees that codes are partitioned by crate and cannot collide between modules.
 
-| 类型 | `ui` 本地化键 | 示例 |
+| Type | `ui` localization key | Example |
 |---|---|---|
 | `ErrorCode` | `error.<code>` | `workspace.path_outside_root` |
 | `StageCode` | `task.stage.<code>` | `local_models.downloading` |
 
-两个类型分开是为了让编译器阻止把阶段码当作错误码传递。码一旦发布不得改名或改变含义，废弃的码继续保留在 `ui` 的映射里以便显示旧检查点。
+The two types are separate so the compiler prevents passing a stage code where an error code is expected. Once published, a code must not be renamed or change meaning; deprecated codes stay in the `ui` mapping so old checkpoints still display.
 
-`from_static` 是供业务 crate 声明码常量使用的无校验构造函数。动态或外部输入必须走 `parse` 或反序列化。每个定义码的 crate 必须有测试对自己的全部 `pub const` 码调用 `parse` 并断言成功。
+`from_static` is the unchecked constructor used by business crates to declare code constants. Dynamic or external input must go through `parse` or deserialization. Every crate that defines codes must have a test that calls `parse` on all of its own `pub const` codes and asserts success.
 
-### 任务协议
+### Task protocol
 
 ```mermaid
 stateDiagram-v2
     [*] --> Started
-    [*] --> Cancelled: 排队中已确认取消
+    [*] --> Cancelled: cancellation confirmed while queued
     Started --> Progress
     Progress --> Progress
     Started --> Succeeded
@@ -105,80 +105,80 @@ stateDiagram-v2
     Progress --> ResultUnknown
 ```
 
-- 生产者为每次执行发布且仅发布一个终态。已开始执行时，先发一次 `Started`，再发零或多次 `Progress`，最后发终态。排队中已确认取消时，只发 `Cancelled`。终态后不再发送事件。
-- `Succeeded` 与 `Failed` 是确定结果，取消请求到达时若已有确定结果，保留该结果。`Cancelled` 表示操作已确认取消。`Interrupted` 表示执行被打断。`resumable` 为真表示所属模块现在可以经自己的恢复入口继续这个任务（恢复凭据齐全），为假表示只能由用户确认外部状态后另行处理；可选的 `error` 说明打断或不可恢复的原因，`resumable` 为假时生产者应给出它。`ResultUnknown` 表示可能发生外部副作用但无法确认结果，用 `AppError` 描述原因。仅停止本地等待时，仍按实际可确认的结果选取终态。
-- 恢复是一次新的执行，重用同一个 `TaskId`，发出新的 `Started`。`Interrupted` 之后是否恢复由 `app` 按 `resumable` 决定，本 crate 不调度恢复。
-- 本 crate 不定义事件流类型。各模块以 `impl Stream<Item = TaskEvent<Output>>` 或自有通道返回，以免本 crate 绑定异步运行时。
+- The producer publishes exactly one terminal state per execution. Once execution has started, send one `Started`, then zero or more `Progress`, and finally the terminal state. When cancellation is confirmed while the task is queued, send only `Cancelled`. No events are sent after the terminal state.
+- `Succeeded` and `Failed` are definite results; if a cancellation request arrives when a definite result already exists, keep that result. `Cancelled` means the operation has confirmed cancellation. `Interrupted` means the execution was disrupted. `resumable` true means the owning module can now continue this task through its own resume entry point (resume credentials are complete); false means only the user can handle it after confirming the external state; the optional `error` explains the disruption or the reason it cannot resume, and the producer should provide it when `resumable` is false. `ResultUnknown` means an external side effect may have occurred but the result cannot be confirmed, and `AppError` describes the cause. When only the local wait is stopped, still choose the terminal state according to the result that can actually be confirmed.
+- Resuming is a new execution that reuses the same `TaskId` and sends a new `Started`. Whether to resume after `Interrupted` is decided by `app` according to `resumable`; this crate does not schedule resumption.
+- This crate does not define a stream type for events. Modules return `impl Stream<Item = TaskEvent<Output>>` or their own channel, so this crate does not bind an async runtime.
 
-`TaskProgress` 由生产者用无失败的构建器生成。生产者常在热路径里以浮点或计数上报，构建失败会迫使每个调用点处理一个对用户毫无意义的错误，所以非法值存为 `None`（会清空之前设置的有效比例），而不是报错：
+`TaskProgress` is produced by the producer with a builder that cannot fail. Producers often report on the hot path with floats or counts, and a failing builder would force every call site to handle an error that means nothing to users, so invalid values are stored as `None` (clearing any previously set valid fraction) instead of reporting an error:
 
-| 字段 | 设置 | 规整 |
+| Field | Setter | Normalization |
 |---|---|---|
-| `stage` | `with_stage(StageCode)` | 类型已保证合法 |
-| `completed` | `with_completed(u64)` | 原样保存 |
-| `total` | `with_total(u64)` | `0` 视为总量未知，存为 `None` |
-| `fraction` | `with_fraction(f64)` | 非有限值和区间 `[0, 1]` 之外的值存为 `None`；`-0.0` 存为 `0.0` |
+| `stage` | `with_stage(StageCode)` | The type already guarantees validity |
+| `completed` | `with_completed(u64)` | Stored as-is |
+| `total` | `with_total(u64)` | `0` is treated as an unknown total and stored as `None` |
+| `fraction` | `with_fraction(f64)` | Non-finite values and values outside `[0, 1]` are stored as `None`; `-0.0` is stored as `0.0` |
 
-读取端调用 `fraction()`：显式设置过有效比例时返回它；否则 `completed` 与 `total` 都已知时返回 `min(completed / total, 1.0)`；否则返回 `None`，`ui` 显示不确定进度。`completed` 大于 `total` 时 `completed()` 与 `total()` 仍返回原值，只有派生比例被夹到 `1.0`，因为下载等场景的总量来自不可信的远端声明，丢掉原值会掩盖问题。真正零工作量的任务把 `total` 设为 `0` 后只会显示不确定进度，生产者应改为显式设置 `fraction(1.0)`。
+The reader calls `fraction()`: it returns the explicitly set valid fraction when there is one; otherwise it returns `min(completed / total, 1.0)` when both `completed` and `total` are known; otherwise it returns `None` and `ui` shows indeterminate progress. When `completed` is greater than `total`, `completed()` and `total()` still return the original values and only the derived fraction is clamped to `1.0`, because in cases such as downloads the total comes from an untrusted remote claim and discarding the original value would hide the problem. A task that genuinely has zero work sets `total` to `0` and then only shows indeterminate progress, so the producer should set `fraction(1.0)` explicitly instead.
 
-### 通用错误
+### Generic errors
 
-`AppError` 内部是一个 `Arc` 指向的私有结构，自身只占一个指针：`Result<_, AppError>` 不触发 clippy 的 `result_large_err`，克隆不复制字段并共享 `source`。字段含义：
+`AppError` is internally a private structure behind an `Arc`, so it is a single pointer: `Result<_, AppError>` does not trip clippy's `result_large_err`, and cloning does not copy fields and shares `source`. Field meanings:
 
-| 字段 | 含义与约束 |
+| Field | Meaning and constraints |
 |---|---|
-| `id` | 构造时生成的 `ErrorId`，`app` 记日志时写入，`ui` 显示为错误编号，用户反馈时据此在日志和诊断包中定位。 |
-| `code` | 稳定错误码，`ui` 据此选择本地化文案和用户可执行的动作。 |
-| `retryable` | 操作所属模块给出的重试提示，默认 `false`。执行前仍须检查幂等与恢复条件。`ResultUnknown` 必须按所属模块的恢复协议处理。 |
-| `params` | 本地化模板的参数，键匹配 `[a-z][a-z0-9_]*` 且不超过 48 字节，至多 16 项，`Text` 值至多 256 个 Unicode 标量值。只放状态、数量、上限、耗时等标量，不放路径、密钥、用户内容。 |
-| `external_message` | 外部系统（供应商接口、用户脚本）返回的、无法本地化的原文，见 `ExternalMessage`。只在 `ui` 中作为引文显示在本地化句子下方，不进入日志、诊断包和 `Debug` 输出。业务 crate 不得用它放自己写的提示句。 |
-| `causes` | 从直接原因到根因的错误码链，至多 8 项。只放错误码，因此可安全序列化和记录。 |
-| `source` | 原始错误，供进程内检查原因链，克隆时共享。序列化与应用日志均只使用各自允许的字段。反序列化得到的错误没有 `source`。 |
+| `id` | The `ErrorId` generated at construction; `app` writes it when logging, `ui` shows it as the error number, and user reports use it to locate the error in logs and diagnostic bundles. |
+| `code` | The stable error code; `ui` uses it to choose localized text and an action the user can take. |
+| `retryable` | The retry hint from the module that owns the operation; defaults to `false`. Idempotency and resumption conditions must still be checked before executing. `ResultUnknown` must be handled according to the owning module's recovery protocol. |
+| `params` | Parameters for the localization template; keys match `[a-z][a-z0-9_]*` and are at most 48 bytes, at most 16 entries, and `Text` values at most 256 Unicode scalar values. Holds only scalars such as states, counts, limits and durations, never paths, secrets or user content. |
+| `external_message` | Raw text returned by an external system (provider API, user script) that cannot be localized, see `ExternalMessage`. It is shown in `ui` only as a quotation below the localized sentence and never enters logs, diagnostic bundles or `Debug` output. Business crates must not use it for their own prompt sentences. |
+| `causes` | The chain of error codes from the immediate cause to the root cause, at most 8 entries. It holds only error codes, so it is safe to serialize and log. |
+| `source` | The original error, for in-process inspection of the cause chain; shared when cloning. Serialization and application logs use only their own allowed fields. An error obtained from deserialization has no `source`. |
 
-`AppError` 不携带任务、会话 ID 和发生时间：任务与会话由承载它的 `TaskEvent`、`AgentEvent`、检查点和日志 span 给出，时间由日志按 `id` 关联得到，需要持久化时间的格式自己记录（见 [app](app.md) 的数据格式）。
+`AppError` does not carry the task or session ID or the time of occurrence: the task and session are given by the `TaskEvent`, `AgentEvent`, checkpoint or log span that carries it, the time is obtained by correlating logs by `id`, and formats that need to persist a time record it themselves (see the data formats in [app](app.md)).
 
-**规整规则**由构建器与反序列化共用，构造错误永不因输入非法而失败：
+**Normalization rules** are shared by the builder and deserialization, and constructing an error never fails because of invalid input:
 
-1. 参数键不合法时丢弃该项。同一键重复设置时后者覆盖前者，不占新名额。已有 16 个键时丢弃新键。
-2. `Text` 值先删除[文本清洗](#文本清洗)列出的全部字符（含 `\n`），再按 Unicode 标量值截断到 256 个，不会切断 UTF-8 字符。
-3. `ExternalMessage` 先删除除 `\n` 以外的[文本清洗](#文本清洗)字符，再截断到 1024 个 Unicode 标量值。空结果视为没有外部消息。
-4. `causes` 超过 8 项时保留前 8 项。反序列化必须校验数组中的每一项。
-5. 反序列化时，`params` 保留字符串、布尔值及 JSON 解析器解码为 `i64` 范围内整数的数字。其余成功解析的值被丢弃。合法重复参数键保留最后一个有效值。`id`、`code` 或任一 `causes` 项不合法时整体失败，避免错误编号失联或匹配错误文案。
+1. When a parameter key is invalid, drop that entry. When the same key is set repeatedly, the later value overrides the earlier one and does not use a new slot. When 16 keys already exist, drop new keys.
+2. A `Text` value first removes all characters listed in [Text sanitization](#text-sanitization) (including `\n`), then truncates to 256 Unicode scalar values without splitting a UTF-8 character.
+3. `ExternalMessage` first removes the [Text sanitization](#text-sanitization) characters other than `\n`, then truncates to 1024 Unicode scalar values. An empty result is treated as no external message.
+4. When `causes` exceeds 8 entries, keep the first 8. Deserialization must validate every entry in the array.
+5. During deserialization, `params` keeps strings, booleans and numbers that the JSON parser decodes as integers within the `i64` range. Other successfully parsed values are dropped. For valid duplicate parameter keys, keep the last valid value. An invalid `id`, `code` or any `causes` entry fails the whole deserialization, so an error number is not lost and the wrong text is not matched.
 
-`Display` 只输出 `<code> (<id>)`，`Debug` 只输出 `id`、`code`、`retryable`、`causes`。`source()` 返回原始错误。
+`Display` outputs only `<code> (<id>)`, and `Debug` outputs only `id`, `code`, `retryable` and `causes`. `source()` returns the original error.
 
-#### 文本清洗
+#### Text sanitization
 
-`ExternalMessage` 与 `params` 的 `Text` 值显示在本地化句子里，来源可能是不可信的外部系统。控制字符、双向控制字符和不可见格式字符可以让文本在界面上被重排、隐藏或伪装成另一段文字，因此删除下列字符：
+`ExternalMessage` and `params` `Text` values are displayed inside localized sentences and may come from untrusted external systems. Control characters, bidirectional control characters and invisible format characters can reorder text in the interface, hide it, or make it masquerade as another piece of text, so the following characters are removed:
 
-| 类别 | 字符 |
+| Category | Characters |
 |---|---|
-| Unicode `Cc` | `char::is_control` 为真的全部字符，含 `\r`、`\t`、`\0`、U+0085。`ExternalMessage` 保留 `\n`，`params` 不保留 |
-| 行、段分隔符 | U+2028、U+2029 |
-| 双向控制 | U+061C、U+200E、U+200F、U+202A 至 U+202E、U+2066 至 U+2069 |
-| 零宽与不可见格式 | U+00AD、U+180E、U+200B 至 U+200D、U+2060 至 U+2064、U+206A 至 U+206F、U+FEFF、U+FFF9 至 U+FFFB |
-| 标签字符 | U+E0001、U+E0020 至 U+E007F |
+| Unicode `Cc` | All characters for which `char::is_control` is true, including `\r`, `\t`, `\0`, U+0085. `ExternalMessage` keeps `\n`; `params` does not |
+| Line and paragraph separators | U+2028, U+2029 |
+| Bidirectional controls | U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069 |
+| Zero-width and invisible formatting | U+00AD, U+180E, U+200B to U+200D, U+2060 to U+2064, U+206A to U+206F, U+FEFF, U+FFF9 to U+FFFB |
+| Tag characters | U+E0001, U+E0020 to U+E007F |
 
-清洗发生在构造与反序列化两处，读取旧检查点时同样生效。U+200C、U+200D 也在删除之列，代价是波斯语等书写系统的连字控制和 emoji 的 ZWJ 序列被拆开。
+Sanitization happens both at construction and during deserialization, and also applies when reading old checkpoints. U+200C and U+200D are also removed; the cost is that ligature control in writing systems such as Persian and emoji ZWJ sequences are split.
 
-类型化错误到 `AppError` 的转换由拥有该错误的 crate 以 `impl From<XError> for AppError` 实现，调用方可直接用 `?`；转换把原错误放入 `source`。`logging` 没有内部依赖，`LogError` 与 `AppError` 对 `app` 都是外部类型，受孤儿规则限制不能实现 `From`，由 `app` 用普通函数转换。转换时不得复制外部错误的 `to_string()`，因为它常含路径；用固定错误码和 `params` 表达。
+Conversion from a typed error to `AppError` is implemented by the crate that owns the error with `impl From<XError> for AppError`, so callers can use `?` directly; the conversion puts the original error into `source`. `logging` has no internal dependencies, and both `LogError` and `AppError` are external types to `app`, which the orphan rule prevents from implementing `From`; `app` converts with a plain function. The conversion must not copy the external error's `to_string()`, because it often contains paths; express it with a fixed error code and `params`.
 
-### 横切要求
+### Cross-cutting requirements
 
-| 项 | 处理 |
+| Item | Handling |
 |---|---|
-| 日志 | 不适用。本 crate 不依赖 `logging`，不打日志。`AppError` 的记录方式见"对其他模块的要求"。 |
-| i18n | 本 crate 不产生文案，也不定义任何错误码或阶段码。`IdentifierError` 与 `CodeError` 只在消费方解析输入时出现，由消费方转换为自己的错误码后再到达 `ui`。`ui` 的键规则见上方"稳定码"。 |
-| 数据安全 | `SessionId` 的字符集排除路径分隔符和点组件；任务、运行和错误 ID 只接受 UUID。实际访问仍须经 `workspace` 验证路径和权限。 |
-| 取消与进度 | 本 crate 定义形状，见"任务协议"。 |
-| 失败与降级 | 构建器与 `TaskProgress` 无失败，非法输入存为 `None` 或丢弃。只有解析与反序列化返回错误。 |
-| 性能 | `AppError` 克隆共享同一份数据；ID 与码的校验是线性扫描，除保存结果的字符串外不分配内存。`TaskProgress` 构建时移入 ID，节流由生产者负责。 |
-| 平台 | 三平台共用校验规则，文件系统限制由访问文件的模块处理。 |
-| 安全与隐私 | ID 和码的格式化会输出原字符串，只有通过日志白名单的 ID 能入库。`IdentifierError` 与 `CodeError` 的文本不回显待校验的字符串。`AppError` 与 `ExternalMessage` 的格式化遵循各自字段规则。 |
+| Logging | Not applicable. This crate does not depend on `logging` and does not log. How `AppError` is recorded is described in "Requirements for other modules". |
+| i18n | This crate produces no text and defines no error code or stage code. `IdentifierError` and `CodeError` appear only when a consumer parses input, and the consumer converts them to its own error codes before they reach `ui`. The `ui` key rules are in "Stable codes" above. |
+| Data safety | The `SessionId` character set excludes path separators and dot components; task, run and error IDs accept only UUIDs. Actual access must still validate paths and permissions through `workspace`. |
+| Cancellation and progress | This crate defines the shapes, see "Task protocol". |
+| Failure and degradation | The builder and `TaskProgress` cannot fail; invalid input is stored as `None` or dropped. Only parsing and deserialization return errors. |
+| Performance | Cloning `AppError` shares the same data; ID and code validation are linear scans that allocate nothing beyond the string holding the result. `TaskProgress` moves in the ID at construction; throttling is the producer's responsibility. |
+| Platform | All three platforms share the validation rules; file system restrictions are handled by the module that accesses files. |
+| Security and privacy | Formatting IDs and codes outputs the original string; only IDs that pass the log whitelist can be stored. The text of `IdentifierError` and `CodeError` does not echo the string being validated. Formatting of `AppError` and `ExternalMessage` follows their respective field rules. |
 
-## 契约（Contracts）
+## Contracts
 
-### 对外提供
+### What this module provides
 
 ```rust
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -311,88 +311,88 @@ impl AppErrorBuilder {
 }
 ```
 
-| 项 | 说明与失败行为 |
+| Item | Notes and failure behavior |
 |---|---|
-| `TaskId`、`SessionId`、`RunId`、`ErrorId` | 四者方法相同（上面只写出 `TaskId`）。另实现 `Default`（等同 `new()`）、`Display`（输出内部字符串）、`AsRef<str>`、`FromStr`（等同 `parse`）、`Serialize`（字符串）与 `Deserialize`（经 `parse`，失败时返回 `serde` 自定义错误）。规则见"设计 › 标识符"。 |
-| `IdentifierError` | `Empty` 空串；`InvalidCharacter` 含安全字符集外的字节，只由 `SessionId` 返回；`InvalidUuid` 表示非空值不符合 36 字节带连字符 UUID 形状，由 `TaskId`、`RunId`、`ErrorId` 返回。`Display` 为固定英文描述，不含输入。 |
-| `ErrorCode`、`StageCode` | 另实现 `Display`、`AsRef<str>`、`FromStr`、`Serialize`、`Deserialize`。`from_static` 不校验，传入非法值会在日志中被丢弃并在 `ui` 显示通用文案，由各 crate 的码测试拦截。不实现 `Ord`，避免消费方依赖字典序。 |
-| `CodeError` | `Empty` 空串；`TooLong` 超过 96 字节；`SegmentCount` 不是恰好两段；`InvalidSegment` 某段为空或不匹配 `[a-z][a-z0-9_]*`。 |
-| `CancellationToken` | `tokio-util` 的类型原样再导出，消费方不必直接依赖 `tokio-util`。 |
-| `TaskProgress` | 规则见"设计 › 任务协议"。不实现 `Serialize`。 |
-| `TaskEvent` | `Interrupted` 的 `resumable` 与 `error` 含义见[任务协议](#任务协议)。`task_id()` 返回任一变体携带的任务 ID（`Progress` 取自其 `TaskProgress`）。`is_terminal()` 对 `Started`、`Progress` 返回 `false`，其余返回 `true`。`map_output` 只变换 `Succeeded` 的 `output`，其余变体原样搬移，供 `app` 把模块输出包装成自己的输出类型。不实现 `Serialize`。 |
-| `ParamValue` | 序列化为不带标签的 JSON 字符串、整数或布尔值。不实现 `Eq`，以便将来增加浮点变体。 |
-| `ExternalMessage` | `new` 按"规整规则"第 3 条和[文本清洗](#文本清洗)清洗，清洗后为空返回 `None`。`Debug` 输出 `ExternalMessage([redacted])`，实现字符串序列化。 |
-| `AppError` | 另实现 `Display`、`Debug`、`Serialize`、`Deserialize`，规则见"设计 › 通用错误"。`new(code)` 等同 `builder(code).build()`。 |
-| `AppErrorBuilder` | 每个方法都无失败，按规整规则处理非法值。`cause` 按调用顺序追加。`source` 重复调用时后者覆盖前者。`Debug` 只输出 `code`。 |
+| `TaskId`, `SessionId`, `RunId`, `ErrorId` | All four have the same methods (only `TaskId` is shown above). They also implement `Default` (same as `new()`), `Display` (outputs the inner string), `AsRef<str>`, `FromStr` (same as `parse`), `Serialize` (string) and `Deserialize` (through `parse`, returning a custom `serde` error on failure). Rules are in "Design › Identifiers". |
+| `IdentifierError` | `Empty` for an empty string; `InvalidCharacter` for bytes outside the safe character set, returned only by `SessionId`; `InvalidUuid` means a non-empty value does not match the 36-byte hyphenated UUID shape, returned by `TaskId`, `RunId` and `ErrorId`. `Display` is a fixed English description that does not include the input. |
+| `ErrorCode`, `StageCode` | They also implement `Display`, `AsRef<str>`, `FromStr`, `Serialize` and `Deserialize`. `from_static` does not validate; an invalid value passed to it is dropped from logs and shows generic text in `ui`, and each crate's code test catches it. They do not implement `Ord`, to prevent consumers from depending on lexicographic order. |
+| `CodeError` | `Empty` for an empty string; `TooLong` when over 96 bytes; `SegmentCount` when it is not exactly two segments; `InvalidSegment` when a segment is empty or does not match `[a-z][a-z0-9_]*`. |
+| `CancellationToken` | Re-exported as-is from `tokio-util` so consumers need not depend on `tokio-util` directly. |
+| `TaskProgress` | Rules are in "Design › Task protocol". Does not implement `Serialize`. |
+| `TaskEvent` | The meaning of `Interrupted`'s `resumable` and `error` is in [Task protocol](#task-protocol). `task_id()` returns the task ID carried by any variant (`Progress` takes it from its `TaskProgress`). `is_terminal()` returns `false` for `Started` and `Progress` and `true` for the rest. `map_output` transforms only the `output` of `Succeeded` and moves other variants as-is, so `app` can wrap module output in its own output type. Does not implement `Serialize`. |
+| `ParamValue` | Serializes to an untagged JSON string, integer or boolean. Does not implement `Eq`, so a floating-point variant can be added later. |
+| `ExternalMessage` | `new` sanitizes according to rule 3 of "Normalization rules" and [Text sanitization](#text-sanitization); an empty result after sanitization returns `None`. `Debug` outputs `ExternalMessage([redacted])`, and it implements string serialization. |
+| `AppError` | Also implements `Display`, `Debug`, `Serialize` and `Deserialize`; rules are in "Design › Generic errors". `new(code)` is the same as `builder(code).build()`. |
+| `AppErrorBuilder` | Every method cannot fail and handles invalid values per the normalization rules. `cause` appends in call order. Repeated `source` calls let the later one override the earlier. `Debug` outputs only `code`. |
 
-### 需要的端口
+### Required ports
 
-无。
+None.
 
-### 事件与错误
+### Events and errors
 
-- `IdentifierError`、`CodeError` 是本 crate 仅有的错误类型，只由 `parse`、`FromStr` 与反序列化返回。
-- 每个长任务使用同一个 `TaskId`、一个执行事件流和一个取消令牌。各模块契约明确 ID 和令牌的提供方。模块分配 ID 时，先返回 ID 与尚未启动工作的事件流，由 `app` 登记后再开始轮询。进程异常退出或流提前断开时，由 `app` 根据检查点归档状态。终态发布后由 `app` 保持可重取。事件序列见 [任务协议](#任务协议)。
+- `IdentifierError` and `CodeError` are the only error types in this crate and are returned only by `parse`, `FromStr` and deserialization.
+- Every long task uses the same `TaskId`, one execution event stream and one cancellation token. Module contracts specify who provides the ID and the token. When a module allocates the ID, it first returns the ID and an event stream on which no work has started, and polling begins after `app` registers it. If the process exits abnormally or the stream disconnects early, `app` archives the state according to checkpoints. After the terminal state is published, `app` keeps it retrievable. The event sequence is in [Task protocol](#task-protocol).
 
-### 数据格式
+### Data formats
 
-- ID 与码序列化为 JSON 字符串，内容即内部字符串。读取用同一校验，往返逐字节一致。
-- `TaskEvent<Output>`、`TaskProgress` 及 `CancellationToken` 是进程内接口，不序列化。`app` 需要跨重启恢复时，以自有持久化结构记录所需状态。
-- `AppError` 的 JSON 线上形状用于应用写入的检查点及明确采用它的交换协议。诊断包沿用 [logging 的字段白名单](logging.md#对其他模块的要求)。
+- IDs and codes serialize as JSON strings whose content is the inner string. Reading uses the same validation, and round trips are byte-for-byte identical.
+- `TaskEvent<Output>`, `TaskProgress` and `CancellationToken` are in-process interfaces and are not serialized. When `app` needs to recover across restarts, it records the required state in its own persistence structure.
+- The JSON wire shape of `AppError` is used for checkpoints written by the application and for exchange protocols that explicitly adopt it. Diagnostic bundles follow [logging's field whitelist](logging.md#对其他模块的要求).
 
-| 字段 | JSON 类型 | 缺省时 |
+| Field | JSON type | When absent |
 |---|---|---|
-| `id` | 字符串，UUID | 必填 |
-| `code` | 字符串，`<crate>.<name>` | 必填 |
-| `retryable` | 布尔 | 为 `false` 时不输出，读取缺失为 `false` |
-| `params` | 对象，值为字符串、整数或布尔 | 为空时不输出，读取缺失为空 |
-| `external_message` | 字符串 | 无时不输出，读取缺失为 `None` |
-| `causes` | 字符串数组 | 为空时不输出，读取缺失为空 |
+| `id` | String, UUID | Required |
+| `code` | String, `<crate>.<name>` | Required |
+| `retryable` | Boolean | Not output when `false`; reading a missing field yields `false` |
+| `params` | Object whose values are strings, integers or booleans | Not output when empty; reading a missing field yields empty |
+| `external_message` | String | Not output when absent; reading a missing field yields `None` |
+| `causes` | Array of strings | Not output when empty; reading a missing field yields empty |
 
-  `params` 按键的字节序输出（`BTreeMap`）。顶层必须为 JSON 对象。读取时忽略未知字段，拒绝缺失必填字段、重复的已知顶层字段、类型错误的已知顶层字段（含显式 `null`）及无效 JSON。从原始 JSON 直接反序列化，以保留字段出现顺序并检出重复字段。参数对象内部的规整遵循[通用错误](#通用错误)。新增字段只能是可选字段，改名或改变含义须新建类型。模块自有格式里的 `error?: string` 一类旧字段仍是字符串，由所属模块在读取时转为 `AppError`。
+  `params` is output in key byte order (`BTreeMap`). The top level must be a JSON object. Reading ignores unknown fields and rejects missing required fields, duplicate known top-level fields, known top-level fields of the wrong type (including an explicit `null`) and invalid JSON. Deserialize directly from the raw JSON to preserve field order and detect duplicate fields. Normalization inside the parameter object follows [Generic errors](#generic-errors). New fields can only be optional fields; renaming or changing the meaning requires a new type. Legacy fields such as `error?: string` in module-owned formats remain strings and are converted to `AppError` by the owning module when read.
 
-### 并发与线程
+### Concurrency and threading
 
-全部类型 `Send + Sync + 'static`（`TaskEvent<Output>` 在 `Output` 满足同样约束时）。本 crate 不做文件或网络 IO。`CancellationToken` 可克隆并跨线程，内部同步由 `tokio-util` 提供。`cancel()` 发出请求，接收方在检查点协作停止。 [取消令牌接口](https://docs.rs/tokio-util/0.7.18/tokio_util/sync/struct.CancellationToken.html)
+All types are `Send + Sync + 'static` (`TaskEvent<Output>` when `Output` satisfies the same bounds). This crate does no file or network IO. `CancellationToken` is cloneable and crosses threads, with internal synchronization provided by `tokio-util`. `cancel()` sends a request, and the receiver stops cooperatively at checkpoints. [CancellationToken interface](https://docs.rs/tokio-util/0.7.18/tokio_util/sync/struct.CancellationToken.html)
 
-### 稳定性
+### Stability
 
-- 枚举与 `AppError` 字段只增不改。`IdentifierError`、`CodeError`、`TaskEvent`、`ParamValue` 为 `#[non_exhaustive]`。
-- `Interrupted` 增加 `resumable` 与 `error` 后，按 `Interrupted { task_id }` 构造或穷尽解构的代码须补全字段或加 `..`。受影响的生产方与消费方是 [providers](providers.md)（媒体恢复）、[local-models](local-models.md)、[media](media.md)、[trumanmap](trumanmap.md) 的任务流，以及 [app](app.md) 的任务中心投影。
-- 给 `ParamValue` 增加变体会改变反序列化结果（原先被丢弃的值开始保留），属于线上形状变更，需同时更新本文档的规整规则和 `ui` 的参数格式化。
-- `SessionId` 的安全标识字符集与稳定码语法不得放宽或收紧：放宽会让新数据无法被已发布版本读取，收紧会让旧数据无法打开。
+- Enums and `AppError` fields only grow. `IdentifierError`, `CodeError`, `TaskEvent` and `ParamValue` are `#[non_exhaustive]`.
+- After `Interrupted` gained `resumable` and `error`, code that constructs `Interrupted { task_id }` or destructures it exhaustively must add the fields or `..`. The affected producers and consumers are the task streams of [providers](providers.md) (media recovery), [local-models](local-models.md), [media](media.md) and [trumanmap](trumanmap.md), and the task center projection of [app](app.md).
+- Adding a variant to `ParamValue` changes deserialization results (previously dropped values start being kept), which is a wire shape change and requires updating the normalization rules in this document and the parameter formatting in `ui` at the same time.
+- The safe identifier character set of `SessionId` and the stable code syntax must not be widened or narrowed: widening makes new data unreadable by released versions, and narrowing makes old data impossible to open.
 
-## 对其他模块的要求
+## Requirements for other modules
 
-- 长任务流用 `TaskEvent::Progress` 上报进度，阶段用所属 crate 的 `pub const` `StageCode` 表达。模型目录等长期可查询的业务快照由所属模块定义。`TaskEvent` 的 `Debug` 会输出成功结果 `Output`，只用于测试和进程内诊断，不得写入日志；记录任务时使用 `TaskId` 和状态。
-- 越过模块边界、到达 `ui`、任务事件或持久化的失败必须是 `AppError`，带稳定的 `ErrorCode`，`ui` 才能本地化。业务 crate 不得把自己写的句子放进 `external_message`。
-- 每个定义 `ErrorCode` 或 `StageCode` 常量的 crate，测试中必须对全部常量调用 `parse` 并断言成功，模块文档的"事件与错误"列出全部码。
-- 外部响应或插件回传的错误由所属适配器转换为宿主 `AppError`。使用宿主生成的 `ErrorId`、适配器定义的码与重试策略，只带入协议允许的参数及已清洗的外部消息。`Deserialize` 只校验形状与限值。输入解析失败时记录宿主错误码与编号，Serde 错误原文只在进程内检查。
-- 错误在处理处只记一次日志，使用 `"error.code" = %error.code()`、`"error.id" = %error.id()`、`"error.causes"`（`causes()` 用逗号连接）。日志只记录允许的字段，原始错误通过 `source()` 在进程内检查。
-- ID 记入日志时用 `task_id = %id`、`session_id = %id`。`logging` 只放行 1 至 20 位十进制数字、相应前缀加这些数字和 UUID 形状的值。其余旧会话名会被过滤。存在关联任务时可用通过白名单的 `task_id` 关联记录。`logging` 自带的 `run_id` 标识应用进程运行；`RunId` 记为 `agent_run_id = %id`，见 [logging 事件词表](logging.md#事件词表)。
-- 必须按所属模块的持久化规则访问既有文件，保留文件名。用 `SessionId` 拼接新文件名时加固定前缀；任务、运行和错误 ID 是 UUID，自身符合命名要求。Windows 的保留设备名加扩展名后仍受保留规则约束。 [Windows 文件命名规则](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file)
-- 任务被打断时发布 `Interrupted`：能经自己的恢复入口继续时 `resumable` 为真，否则为假并附带 `error`（缺少恢复凭据、任务记录不存在等）。
-- 取消必须传播给子任务（用 `child_token()`），并释放占用的资源（文件、子进程、网络请求）。
-- 外部系统的标识用所属模块自己的字段保存，不强塞进 `TaskId`。
+- Long task streams report progress with `TaskEvent::Progress`, and stages are expressed with the owning crate's `pub const` `StageCode`. Long-lived queryable business snapshots, such as the model catalog, are defined by the owning module. `Debug` on `TaskEvent` outputs the successful `Output`, so it is only for tests and in-process diagnostics and must not be written to logs; when logging a task, use the `TaskId` and the state.
+- A failure that crosses a module boundary and reaches `ui`, a task event or persistence must be an `AppError` with a stable `ErrorCode`, so `ui` can localize it. Business crates must not put their own sentences into `external_message`.
+- Every crate that defines `ErrorCode` or `StageCode` constants must, in tests, call `parse` on all constants and assert success, and the module document's "Events and errors" must list all codes.
+- Errors returned by external responses or plugins are converted to the host `AppError` by the owning adapter. Use the host-generated `ErrorId`, the adapter-defined code and retry policy, and bring in only the parameters the protocol allows and the sanitized external message. `Deserialize` only validates shape and limits. When input parsing fails, record the host error code and number; the original Serde error text is only inspected in-process.
+- Errors are logged once where they are handled, using `"error.code" = %error.code()`, `"error.id" = %error.id()` and `"error.causes"` (with `causes()` joined by commas). Logs record only allowed fields; the original error is inspected in-process through `source()`.
+- IDs are logged with `task_id = %id` and `session_id = %id`. `logging` only admits values that are 1 to 20 decimal digits, those digits with the corresponding prefix, and UUID shapes. Other legacy session names are filtered out. When a related task exists, records can be correlated with the whitelisted `task_id`. `logging`'s own `run_id` identifies the application process run; `RunId` is logged as `agent_run_id = %id`, see the [logging event vocabulary](logging.md#事件词表).
+- Existing files must be accessed according to the owning module's persistence rules and file names preserved. When composing new file names with `SessionId`, add a fixed prefix; task, run and error IDs are UUIDs and satisfy naming requirements themselves. Windows reserved device names remain subject to the reserved rule after adding an extension. [Windows file naming rules](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file)
+- When a task is interrupted, publish `Interrupted`: `resumable` is true when it can continue through its own resume entry point, otherwise false with `error` attached (missing resume credentials, task record missing, etc.).
+- Cancellation must propagate to child tasks (using `child_token()`) and release held resources (files, child processes, network requests).
+- Identifiers of external systems are stored in the owning module's own fields and are not forced into `TaskId`.
 
-## 验收与测试
+## Acceptance and tests
 
-运行 `cargo test -p types`，不依赖其他模块。单元测试在各源文件末尾，线上形状的往返与快照在 `crates/types/tests/types.rs`，快照用 `insta` 的 JSON 快照并屏蔽 `id`。施工单见 [`../tasks/types.md`](../tasks/types.md)。
+Run `cargo test -p types`; no other module is needed. Unit tests are at the end of each source file; wire shape round trips and snapshots are in `crates/types/tests/types.rs`, with snapshots using `insta` JSON snapshots and masking `id`. The task sheet is [`../tasks/types.md`](../tasks/types.md).
 
-| 覆盖项 | 通过条件 |
+| Coverage | Pass condition |
 |---|---|
-| 标识符 | 四种 ID 的 `new()` 生成小写 UUID v4 且可被 `parse` 接受。混合大小写 UUID 原样往返；旧会话名样本和超过 128 字节的合法会话名可由 `SessionId` 原样往返。`TaskId`、`RunId`、`ErrorId` 拒绝非 UUID 字符串，`SessionId` 拒绝空值及字符集外输入。错误的 `Display` 不含输入。 |
-| 稳定码 | `workspace.path_outside_root`、`local_models.downloading` 等合法样本被接受；`a.b.c`、`Agent.x`、`agent.`、`.agent`、`agent.x y`、`agent-x.y`、97 字节样本各返回对应 `CodeError`；与 `logging` 的码校验样本结论一致。 |
-| 进度 | 未设置时 `fraction()` 为 `None`；`0.0`、`1.0` 被接受，`-0.0` 规整为 `0.0`；`NaN`、`±inf`、`-0.1`、`1.1` 存为 `None`，设置无效值会清空旧比例；`total == 0` 存为 `None`；`completed > total` 时派生比例为 `1.0` 且原值保留；显式比例优先于派生比例；`with_stage` 保存阶段码。 |
-| 任务事件 | 七个变体的 `task_id()` 与 `is_terminal()`；`map_output` 只变换 `Succeeded`，`Interrupted` 的 `resumable` 与 `error` 原样保留。 |
-| 取消令牌 | 子令牌随父令牌取消，取消子令牌不影响父令牌。 |
-| `AppError` | JSON 往返与快照；`size_of::<AppError>()` 等于一个指针；缺省字段不输出；非法 `id`、`code`、任一 `causes` 项使反序列化失败；浮点、`null`、超出 `i64` 的整数参数被丢弃而整体成功；超限的参数个数、参数文本、原因链和外部消息被截断且不使构建失败，多字节字符不被切断；`ExternalMessage` 的控制字符被删除且保留换行，`params` 文本连换行一并删除；文本清洗表中的双向控制、零宽与不可见格式、行段分隔和标签字符在构造与反序列化中均被删除；`ExternalMessage` 的 `Debug` 固定输出 `ExternalMessage([redacted])`；`Display`、`Debug` 不含参数、外部消息和 `source` 的文本；克隆共享 `source`；反序列化结果无 `source`。 |
-| 线程与依赖 | 全部公共类型满足 `Send + Sync + 'static`；`cargo metadata` 显示 `types` 无工作区内部依赖。 |
+| Identifiers | `new()` for all four ID types generates a lowercase UUID v4 that `parse` accepts. Mixed-case UUIDs round trip as-is; legacy session name samples and valid session names longer than 128 bytes round trip through `SessionId` as-is. `TaskId`, `RunId` and `ErrorId` reject non-UUID strings, and `SessionId` rejects empty values and input outside the character set. `Display` of an error does not contain the input. |
+| Stable codes | Legal samples such as `workspace.path_outside_root` and `local_models.downloading` are accepted; `a.b.c`, `Agent.x`, `agent.`, `.agent`, `agent.x y`, `agent-x.y` and a 97-byte sample each return the corresponding `CodeError`; conclusions match `logging`'s code validation samples. |
+| Progress | `fraction()` is `None` when unset; `0.0` and `1.0` are accepted and `-0.0` normalizes to `0.0`; `NaN`, `±inf`, `-0.1` and `1.1` are stored as `None`, and setting an invalid value clears the previous fraction; `total == 0` is stored as `None`; when `completed > total` the derived fraction is `1.0` and the original values are preserved; an explicit fraction takes precedence over the derived one; `with_stage` stores the stage code. |
+| Task events | `task_id()` and `is_terminal()` for all seven variants; `map_output` transforms only `Succeeded`, and `Interrupted`'s `resumable` and `error` are preserved as-is. |
+| Cancellation token | A child token is cancelled with the parent token, and cancelling a child token does not affect the parent. |
+| `AppError` | JSON round trips and snapshots; `size_of::<AppError>()` equals one pointer; absent fields are not output; an invalid `id`, `code` or any `causes` entry makes deserialization fail; floating-point, `null` and out-of-`i64`-range integer parameters are dropped while the whole still succeeds; values over the limits on parameter count, parameter text, cause chain and external message are truncated without failing construction, and multi-byte characters are not split; control characters in `ExternalMessage` are removed and line feeds kept, while `params` text drops line feeds too; the bidirectional controls, zero-width and invisible formats, line and paragraph separators and tag characters in the text sanitization table are removed in both construction and deserialization; `Debug` on `ExternalMessage` always outputs `ExternalMessage([redacted])`; `Display` and `Debug` contain no parameter, external message or `source` text; clones share `source`; a deserialization result has no `source`. |
+| Threads and dependencies | All public types satisfy `Send + Sync + 'static`; `cargo metadata` shows `types` has no workspace-internal dependencies. |
 
-全部为平台无关测试，CI 的任一平台即可覆盖。`app` 的集成测试负责排队取消只发布一次 `Cancelled`、提前断流、取消与完成竞争、结果未知和终态重取。
+All tests are platform-independent and any CI platform can cover them. `app`'s integration tests cover publishing `Cancelled` only once for a queued cancellation, early stream disconnection, a cancellation racing with completion, result unknown, and re-fetching the terminal state.
 
-## 待定问题
+## Open questions
 
-- **完整 `Cf` 判定（所有者问题）**：[文本清洗](#文本清洗)只列出可用于伪装显示的字符，未覆盖 Unicode `Cf` 类的全部成员（如阿拉伯数字标记 U+0600 至 U+0605）。选项：保持现有名单，无新依赖；或改用 `unicode-general-category` 判定整个 `Cf` 类，该 crate 已在 `Cargo.lock` 中由 `rmcp` 引入，许可证 Apache-2.0，引入前须按 [迁移计划 §3](../MIGRATION_PLAN.md#3-模块迁移与依赖选型) 复核。建议保持名单。
-- **保留 U+200C、U+200D（所有者问题）**：保留可避免波斯语等书写系统的文本损坏，代价是 ZWJ 可用于拼接不可见序列。建议删除，与当前规则一致。
-- **`Output` 大对象**：成功结果若是大字节块，是否改为返回句柄而不是值，留给 `media` 与 `providers` 的文档决定。本 crate 对 `Output` 无约束，两种做法都不需要改动这里。
+- **Complete `Cf` detection (owner question)**: [Text sanitization](#text-sanitization) lists only the characters usable for masquerading displays and does not cover every member of the Unicode `Cf` class (such as the Arabic number signs U+0600 to U+0605). Options: keep the current list, which adds no dependencies; or switch to `unicode-general-category` to detect the whole `Cf` class; that crate is already in `Cargo.lock`, brought in by `rmcp`, with an Apache-2.0 license, and must be reviewed per [migration plan §3](../MIGRATION_PLAN.md#3-模块迁移与依赖选型) before being added. The recommendation is to keep the list.
+- **Keep U+200C and U+200D (owner question)**: keeping them avoids corrupting text in writing systems such as Persian, at the cost that ZWJ can be used to join invisible sequences. The recommendation is to remove them, consistent with the current rules.
+- **Large `Output` objects**: when a successful result is a large block of bytes, whether to return a handle instead of a value is left to the `media` and `providers` documents. This crate imposes no constraint on `Output`, and neither approach requires changes here.
