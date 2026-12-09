@@ -2,6 +2,16 @@
 
 This file provides **recommended values and field descriptions**, not preferences already in effect; a specific project's habits are written into the project directory's `AGENTS.md` only after the user confirms them item by item. General rules are in `SKILL.md` and `references/sop/`.
 
+## Confirming preferences at project entry
+
+1. Read the project directory's `AGENTS.md`. If none exists, create the template below and leave suggested values unset. In the same round, read the current canvas overview once and note whether nodes can be written.
+2. Confirm one item per turn in this order: image and video models, orientation and main ratio, then [asset and canvas organization](#1-assets-and-canvases). Restate choices already clear and count that as asking. Record each confirmed value immediately and mark undecided values as pending confirmation (`TBD` in the template). Other preferences such as the library, naming, or review stay pending if never asked.
+3. When the user says "你看着办" ("you decide"), apply the suggested value only for the current item and explain the choice and that it can be overridden. Ask the next item as usual.
+4. After the three items are confirmed, tell the user that preferences are set and art style is next.
+
+- When this piece generates no imagery at all (only editing real footage, with generation used solely for title cards and packaging), record the model as "this film does not generate", and still place one canvas as default.
+- When the user says "这次先别生成" ("don't generate this time"), it means no generation in this round, not that this piece has no generation: ask about the model in order as usual; if they do not want to decide, record "pending confirmation" and ask again before writing the first generation prompt.
+
 ## Where they live
 
 This file contains **recommended values and field descriptions**. A specific project's preferences are written into the **project directory's `AGENTS.md`** (at the same level as the canvas), not back into this file.
@@ -12,7 +22,7 @@ AGENTS.md has four fixed sections: Art style, Model, Aspect ratio, Production pr
 # AGENTS
 
 ## Art style
-(finalized art-style text, in Chinese, pasted verbatim; do not include confirmation images)
+(finalized art-style text, in the user's language, pasted verbatim; do not include confirmation images)
 
 ## Model
 - Image: (TBD)
@@ -61,9 +71,6 @@ Common formats (starting values, not rules): vertical 9:16 and 6:7, horizontal 1
 
 ## How to use
 
-- Before starting, read the project AGENTS.md; if there is none, create a **TBD** template and do not prefill defaults.
-- **No silent defaults.** Ask about model, aspect ratio, and assets and canvas one item at a time, one per turn; if the user has already made something clear, repeat it for confirmation and count that as asked; write each item as soon as it is confirmed, and write "TBD" for unconfirmed items. Only when the user says "use your judgment" do you apply the recommended value, and state what you chose and that it can be overridden; that sentence applies only to the item being asked, and the next item is still asked normally.
-- Ask one missing or uncertain item at a time, not five at once.
 - Priority: what the user explicitly says on the spot > this preference file > methodology defaults.
 - When the user changes practice: follow the new practice first, then change this entry after finishing, and record the date.
 - Do not write project content, story, or one-off decisions here. Record only habits that will be reused.
@@ -82,9 +89,9 @@ Asset library: put assets into the library first and keep one copy; the canvas k
 ## 2. Canvas layout
 
 - The art-style text node at the top, the asset area below it; one area per episode, arranged from left to right by episode number, with shot cards on the left and video nodes on the right inside the area. When split across multiple canvases, the episode canvas likewise has shot cards on the left and video nodes on the right.
-- Connections: connect shot cards to video nodes in order; keep the style node separate and unconnected.
+- Place each shot card beside its video node in sequence. Keep shot cards and the style node available for review. Wire only inputs the generation actually uses, since connected text can be appended to the generation prompt.
 - When content grows, separate it by area and zoom out to view; do not split the canvas yourself; split only when the user says so.
-- When to put things on the canvas: create the art-style text node when the style is finalized; create the corresponding text nodes when the script and asset table are finalized; create one shot-card text node for each finalized prompt. Only when the canvas cannot be written (tool error, no canvas tools) write only the working draft and say so in the reply; "not at that step yet" and "save the text first" do not count as unable to write. Move it up when possible.
+- Create one shot-card text node for each finalized prompt. Follow [saving finalized work](methods/canvasAndDelivery.md#6-saving-finalized-work) for saving, timing, and verification.
 
 ## 3. Naming
 
@@ -102,7 +109,7 @@ Asset library: put assets into the library first and keep one copy; the canvas k
 
 ## 5. Prompts and generation
 
-- Art style: `## Art style` in `AGENTS.md` is the single source, taken verbatim, not rewritten and not from memory. The art-style text node on the canvas is a verbatim copy of it; when the two disagree, `AGENTS.md` wins, and the node is synchronized to it. Paste this passage verbatim at the start of asset image prompts; video prompts do not paste the style, because the visual style is brought in by the already-fixed reference images; only when a single video has no reference images at all paste the art-style text at the start.
+- The project `AGENTS.md` is the source for the canvas art-style node. If they differ, synchronize the node to that section. Read [global style](globalStyle.md#10-landing-it-write-into-the-project-directorys-agentsmd) before copying the paragraph into prompts.
 - Assets: take them by reference; do not re-describe appearance.
 - Generation model: per "Model and prompt rules"; TTS voice and music source: TBD, write them when decided.
 - **Generate audio for video: on by default** (generate sound in the same pass when the model supports it). In prompts, still write background noise, timed sound events, and "do not write music"; do not omit the sound block just because it is on by default. Turn it off only temporarily for singing shots, and that is failure handling, not the default: record the track first, then lock lip sync — see `references/methods/sound.md` section 1.

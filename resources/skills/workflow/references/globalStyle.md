@@ -106,7 +106,7 @@ Neither needs a special methodology; both are direct consequences of the axis-sp
 
 Once "Disney" is translated, it comes out roughly like the paragraph below. Every item lands on a value, with no pointer and no negative sentence (tone, period feel, realism and information density are not written here; add them per film in actual delivery):
 
-**Chinese only.** The final text is written in Chinese only: no mixed English terminology, English prompts, model names or platform names. Titles have already been deleted during translation; every picture requirement is stated clearly in Chinese.
+Write the final paragraph in the user's language. Use plain, observable descriptions without model names, platform names, or source titles. For Chinese output, express style terms in Chinese and avoid mixing in English prose. Keep any required model syntax in model prompts as specified by the selected format.
 
 ```
 经典二维手绘动画，赛璐璐上色。闭合的黑色描边，粗细均匀，转角圆润，线条连续。
@@ -127,6 +127,8 @@ This paragraph corresponds only to the hand-drawn route. For 3D, replace the who
 
 ## 8. Verification
 
+Before each style image or rerun, follow [generation authorization](methods/canvasAndDelivery.md#3-keep-confirmation-authorization-and-adoption-separate). For a text-only confirmation, skip generating the image.
+
 **Stability (optional).** Run the same block of text two or three times and see whether it is the same point; if unstable, go back and change the text instead of rolling more times and hoping.
 
 **One image for confirmation.** After the text is final, produce only one image to show them. If they are not satisfied, change the text and regenerate this one image until they say it is fine; do not produce several at once for them to choose from, and do not change the reference image.
@@ -135,35 +137,36 @@ This paragraph corresponds only to the hand-drawn route. For 3D, replace the who
 
 **They look at the image.** If they approve, freeze it; if they point out what does not look right, **change the text and regenerate this image, do not change the image**; if they cannot say, ask them to point at one thing that is wrong, then change one sentence.
 
-**It can be skipped.** If they say they do not need to see it, are short of time, or trust you, proceed with the text version, state clearly "tell me at any time later if the images look wrong", and note "画风：用户未看图确认" (style: user has not confirmed visually) in `## 生产偏好` (production preferences) of AGENTS.md or in the project working draft; do not write it into `## 画风` (style), because that section is pasted verbatim into every prompt.
+**It can be skipped.** If the user says they do not need to see the image, are short of time, or trust you, confirm the text version and tell them they can flag anything that looks wrong later. In the same round, record "Art style: user confirmed without viewing an image" in the existing `## Production preferences` or `## 生产偏好` section of AGENTS.md. For Chinese output, use "画风：用户未看图确认". If the section cannot be written, use the project working draft. Keep the note out of the style paragraph because asset prompts copy that paragraph verbatim.
 
 **Rule out interference before judging.** First equalise scene complexity and randomness, then judge whether the prompt is the problem.
 
 ## 9. Freezing
 
-Once final, this text is a constant for the whole film. Paste it verbatim at the front every time an asset image is generated, without changing a single character; do not paste it into video prompts, where the style comes in through the already fixed reference images.
+Once final, this text is a constant for the whole film. Copy it into prompts as described in section 10.
 
 Rewriting with synonyms makes constraints drift, and it is not worth gambling a whole film on it.
 
 **"The same block" guarantees that nothing changes; it cannot guarantee that the block itself is single-valued.**
 Two answers inside one block still wobble when you paste the same block, and it wobbles at the whole-shot level. Single value is guaranteed by the single-value rule, not by freezing.
 
-Use only one language of the two. Pasting both side by side means rewriting in every shot.
+Use one language for the frozen style paragraph. Pasting both side by side means rewriting in every shot.
 
 ## 10. Landing it: write into the project directory's AGENTS.md
 
 Once final, the style text is written permanently into **the project directory's AGENTS.md** (at the same level as the canvas), not scattered through prompts or storyboard cards.
 
-- Open a `## 画风` (style) section in AGENTS.md and put only this final text in its body; do not write story, dialogue, storyboards or assets, or explanations, nor notes such as the confirmation date, the user's exact words or "confirmed as text" (文字确认).
+- Use the existing style section, `## Art style` or `## 画风`. In a new project use the heading in [preferences](preferences.md). Put only the final paragraph in its body; do not write story, dialogue, storyboards or assets, or explanations, nor notes such as the confirmation date, the user's exact words or "confirmed as text" (文字确认).
 - The style section stores text only: the confirmation image is not written into AGENTS.md, not attached to the canvas, not used as a reference image and not added to the asset library.
-- One place per project. If `## 画风` already exists, replace that section; do not open a duplicate.
-- What lands on disk is the paragraph they saw and approved, unchanged. If you want to change one sentence before writing, show them the full revised text first and write only after they agree. After writing, read `## 画风` back and compare it character by character with the approved paragraph; rewrite if a single character differs.
+- What lands on disk is the paragraph they saw and approved, unchanged. If you want to change one sentence before writing, show them the full revised text first and write only after they agree. After writing, read the section back and compare it character by character with the approved paragraph; rewrite if a single character differs.
 - For a film that generates no images at all, this section records the style of text cards, subtitles and packaging (typeface, size, colour, position), and no confirmation image is produced.
 - For a film that is mainly live action with generation only filling insert shots, write this text from the existing live-action footage (light, colour tone, grain, lens character), and at confirmation compare the generated image side by side with a live-action screenshot.
 - Keep the rest of AGENTS.md (model, aspect ratio, production preferences and anything the user wrote); change only the style section.
 - It is the film's single source: every asset image prompt copies verbatim from this section, without a separate copy or rewrite. Video prompts do not paste the style text; the visual style comes in through the already fixed reference images. Only when one video has no reference images at all is the style text pasted at the start.
 - To change the style, change only this section and then redo what is affected; do not go through dozens of prompts changing words one by one.
 - Before writing to disk, check six things: is it the final version; are there leftover pointers (titles, director names, reference images, words like "Chinese-animation feel"); have storyboards or dialogue leaked in; are there negative sentences (those beginning with 不, 无, 别, 避免, 不要 — "no", "without", "don't", "avoid", "not" — rewrite them positively); are there ambiguous values or words that cannot be pictured ("seven or eight heads tall", "cinematic feel"); does it name this film's locations, props or characters ("roller shutter door", "electric scooter", "cat hair") — the style section says how to draw, not what to draw, so write materials in general terms such as "metal with rust and scratches"; weather (rain, snow), location types (street scene, street-front shop) and specific objects (cardboard box, phone screen, light box) also count as "what to draw" and belong in scenes and prompts, not in the style section.
+
+In the same round, create an art style text node on the current canvas and verify the saved text as described in [saving finalized work](methods/canvasAndDelivery.md#6-saving-finalized-work). If creation is unavailable, tell the user once that the art style is stored in AGENTS.md for now.
 
 ## 11. What not to do
 
@@ -177,5 +180,5 @@ Once final, the style text is written permanently into **the project directory's
 - Do not run two languages side by side
 - Do not rely on rolling several times and hoping
 - Do not scatter the style into each storyboard card (store a single copy on the canvas and copy from the style node when producing asset images)
-- Do not write English style words or English prompts (they must be expressible in Chinese); fixed English syntax required by a model (such as MiniMax H3 key names, tags and vocabulary lists) does not count as a style word and is written as the model requires
+- Follow the language rule in section 7. MiniMax H3 key names, tags, and vocabulary lists are model syntax.
 - Do not promise 100% consistency

@@ -30,8 +30,8 @@ Entry condition: preparation has been approved, and a generation instruction has
 
 1. Read back the preparation result to ensure the generation target and authorization scope are still consistent; parameter changes must not take effect silently.
 2. Start the confirmed scope through the real-time discovered node tools, and keep old candidates and existing adopted versions.
-3. Record the actual node/task identifiers and 「生成中」 (generating), and query the terminal state with the currently available status tools.
-4. After switching canvases, continue querying according to the real identifiers; do not interpret leaving the page as task cancellation and place the order again.
+3. Record the actual node/task identifiers and 「生成中」 (generating). Follow the [status check timing](../../workflow/references/methods/canvasAndDelivery.md#7-checking-generation-status).
+4. After switching canvases, use the recorded identifiers at the next applicable check. Verify the result before any retry.
 5. On success, read back the video output and open it for verification; on failure, record the corresponding unit and reason; a successful request does not equal a successful video.
 6. Write success, failure and still-in-progress back to this episode separately; incomplete items do not count as delivered.
 

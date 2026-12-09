@@ -1,8 +1,8 @@
 ---
 name: v118workflow
-description: Combines Openflow v1.1.8 screenwriting methods, 12 narrative techniques, 11 art styles, and asset, storyboard, image, and video prompt knowledge to produce a novel or script stage by stage with confirmation. Maintains one script canvas, one asset canvas, and one production canvas per episode; used to reproduce the legacy workflow, produce episodes, or continue an existing production, and does not start production when discussing or editing the skill itself.
+description: 'Use the Openflow v1.1.8 workflow whenever the user asks to reproduce that version, continue a v1.1.8 project, or produce episodes with separate script, asset, and episode canvases: "continue episode 3 in our v1.1.8 project", "use the v1.1.8 pipeline", "按 v1.1.8 流程做", "继续做下一集，剧本和资产分画布". Take a novel or script through adaptation, assets, storyboard, and either video route with stage confirmation. Skill consultation and editing do not start production.'
 metadata:
-  version: "1.1.0"
+  version: "1.2.0"
   displayName: v1.1.8 episode production workflow
   author: Openflow
   github: https://github.com/ZhiliangLiu/Openflow-app
@@ -16,32 +16,12 @@ This skill contains both sub-workflows and the professional knowledge needed to 
 
 Check stage acceptance against the [output contract comparison](references/sourceMap.md#阶段产出契约对照) for content, count, source mapping, and status. Keep the legacy core outputs and the two production routes here; canvas storage, step-by-step confirmation, and generation acceptance are migration requirements. Do not treat identical stage names or created files as identical output, and do not promise that two AI generations will be word-for-word or frame-for-frame identical.
 
+Reply in the user's language. Keep confirmed source dialogue and model-specific prompt formats as provided by the applicable reference.
+
 ## Locate progress and canvases first
 
 1. Confirm the current project, the user's goal for this session, existing inputs, and confirmed results. When a complete final script already exists, first store it verbatim in the formal nodes of the main script canvas according to the initialization steps, then proceed to base assets or the target episode production; do not reverse-engineer a fictional novel, event table, or skeleton. For a continuation, resume from the first unconfirmed stage.
 2. Read [project initialization and archiving](references/projectSetup.md) and [canvas execution](references/canvasOperations.md) first, and verify tools, file locations, and current nodes. Reuse confirmed configuration and add only the gaps that affect the current step.
-3. All canvases live in the **project workspace chosen by the user**, not in the skill installation directory. The default structure is below; an existing project may reuse folders and names the user has confirmed, but still keeps one main script canvas, one main asset canvas, and one production canvas per episode.
-
-```text
-项目工作区/
-└─ 画布/
-   ├─ 剧本.json
-   ├─ 资产.json
-   └─ 分集/
-      ├─ 第001集.json
-      ├─ 第002集.json
-      └─ …
-```
-
-| Canvas | Sole formal content |
-| --- | --- |
-| Script | Project configuration, source index, chapter events, story skeleton and per-episode outline, adaptation strategy, formal scripts for each episode, canvas path index |
-| Assets | Series-wide base and derived assets, parent-child relationships, visual settings, prompts, selected images, episodes used |
-| Episode N | Script source/working snapshot for this episode, director plan, storyboard table, reference media nodes, storyboard images, video, selection and delivery records |
-
-Images in an episode canvas are local references to the same asset files, not a second formal asset library. Cross-canvas edges are not allowed; switch to read the real asset output first, then create reference nodes in this episode. Media files keep their host-returned locations; do not move generation results under `assets/` just to tidy the canvas folder.
-
-The current `addCanvas` has no directory parameter. You must complete file-tree placement and rediscover real paths/IDs through the [canvas archiving method](references/canvasOperations.md#画布创建与归档) before filling in outputs; do not leave all canvases in the root directory and declare archiving complete.
 
 ## Main flow and confirmation gates
 
@@ -84,19 +64,6 @@ When general methods, genre exceptions, and legacy model templates conflict, sat
 
 Each time, write only the **methods and results actually used by this project** into the corresponding canvas: for example, which clue is hidden in this scene, why a character stays turned sideways, where the key light in a scene comes from, which features of the parent image remain unchanged. Do not copy an entire knowledge document into nodes, and do not record only "referenced a certain skill" without a reviewable production decision.
 
-## How to confirm each step
+## Confirm, resume, or revise
 
-- First write this stage's complete, reviewable result into the canvas, and read it back through tools to confirm it was saved; long text may be split into nodes by chapter, episode, or scene, but formal content must not be truncated. Use `fitCanvas` to show this result.
-- In the current canvas's "Stage record" text node, write the stage/episode number, input version, output node IDs, check results, status, and pending decisions. Status distinguishes `draft`, `pending confirmation`, `confirmed`, `generating`, `failed`, `pending review`, and `skipped`.
-- Show the canvas name and relative path, output summary, specific issues, and next-step content. Use the available `askUser` to let the user choose "confirm and move to the next step / modify specified items / redo the current step"; when there is no question tool, ask in the conversation and wait. End this stage before the user replies; do not create next-stage production nodes or trigger media generation early.
-- After the user answers, record their decision. Modify only the items the user specified, read back the revised result, and confirm again; do not treat a passed check, a cancelled question, a skipped Q&A, a timeout, or silence as approval. "Continue" advances only the next stage currently awaiting confirmation.
-- Configuration, assets, or specific generation batches the user has explicitly confirmed remain valid; do not ask for the same authorization again. If the user explicitly authorizes batching the same stage across multiple episodes, execute within that scope and present the results together; without such authorization, still confirm episode by episode, and do not treat the whole-project goal as approval for the entire flow.
-- A generation plan should include the actual model/mode, objects and counts, prompts, references, duration/aspect ratio/resolution, and known costs; mark unknown costs as unknown. Call generation only after the current batch scope is confirmed. After a failure, verify the real status first; extra candidates, model changes, or billable retries must not exceed the confirmed scope.
-
-## Continuations, revisions, and failures
-
-For every continuation, rely on canvas content and the user's confirmation records, not chat memory alone. When existing results lack confirmation, show the existing results and obtain confirmation first; do not regenerate.
-
-After changing upstream content, mark the actually affected downstream work: script changes call for checking this episode's director plan/storyboard/video, and asset version changes call for checking storyboards/videos that reference that asset. Mark them as pending review, keep the original output and selection records, and do not automatically redo the whole series. Confirmations that are unaffected remain valid.
-
-When sources are missing, directories are not placed, tools are missing, or writes fail, state the specific unfinished items and recovery steps. Do not package chat text, empty nodes, fake file paths, old outputs, or started tasks as a completed stage. Handle only the scope the user requested this time; when only consulting or editing the skill, do not create a production project.
+Read [stage review](references/stageReview.md) before presenting a stage, requesting generation authorization, resuming after a pause, or changing approved upstream work. Save each stage to its designated canvas and verify it before requesting confirmation. A generation submission remains pending until real media can be verified.
