@@ -22,6 +22,10 @@ use crate::access::Coordinator;
 use crate::access::coordinator_for;
 use crate::error::WorkspaceError;
 
+pub(crate) fn raw_mode(mode: u16) -> Mode {
+    Mode::from_bits_truncate(mode as _)
+}
+
 fn open_error(operation: &'static str, error: rustix::io::Errno) -> WorkspaceError {
     if error == rustix::io::Errno::LOOP {
         WorkspaceError::Symlink
@@ -191,7 +195,7 @@ impl DirectoryHandle {
     }
 
     pub(crate) fn create_dir_mode(&self, name: &str, mode: u16) -> Result<(), WorkspaceError> {
-        rustix::fs::mkdirat(self, name, Mode::from_bits_truncate(mode))
+        rustix::fs::mkdirat(self, name, raw_mode(mode))
             .map_err(|error| WorkspaceError::io("create directory", None, error.into()))
     }
 
@@ -298,8 +302,20 @@ impl DirectoryHandle {
             .map_err(|error| WorkspaceError::io("remove directory tree", None, error))
     }
 
+    pub(crate) fn set_mode(&self, mode: u16) -> Result<(), WorkspaceError> {
+        rustix::fs::chmodat(self, ".", raw_mode(mode), AtFlags::empty())
+            .map_err(|error| WorkspaceError::io("set directory permissions", None, error.into()))
+    }
+
     pub(crate) fn sync(&self) -> Result<(), WorkspaceError> {
-        rustix::fs::fsync(&self.dir)
+        let directory = rustix::fs::openat(
+            self,
+            ".",
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|error| WorkspaceError::io("open directory", None, error.into()))?;
+        rustix::fs::fsync(&directory)
             .map_err(|error| WorkspaceError::io("sync directory", None, error.into()))
     }
 

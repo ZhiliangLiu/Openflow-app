@@ -321,8 +321,10 @@ async fn prepare_deletion_expecting_rejects_replaced_directory() {
         .prepare_deletion_expecting(&path("target"), true, &identity)
         .await
         .expect("prepare");
+    let replacement = directory.path().join("replacement");
+    std::fs::create_dir(&replacement).expect("replacement");
     std::fs::remove_dir(&target).expect("remove");
-    std::fs::create_dir(&target).expect("recreate");
+    std::fs::rename(&replacement, &target).expect("rename");
     assert!(matches!(
         workspace
             .prepare_deletion_expecting(&path("target"), true, &identity)
