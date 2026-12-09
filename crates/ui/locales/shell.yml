@@ -53,6 +53,15 @@ shell.action.cancel:
 shell.action.close:
   en: 'Close'
   zh-CN: '关闭'
+shell.dialog.discard_title:
+  en: 'Discard changes?'
+  zh-CN: '放弃更改？'
+shell.dialog.discard_description:
+  en: 'Your changes will be lost.'
+  zh-CN: '未保存的更改将丢失。'
+shell.dialog.discard_action:
+  en: 'Discard changes'
+  zh-CN: '放弃更改'
 shell.action.undo:
   en: 'Undo'
   zh-CN: '撤销'

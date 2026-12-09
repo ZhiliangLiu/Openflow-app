@@ -1,1 +1,521 @@
+use std::rc::Rc;
 
+use gpui_kit::component::{Disableable, Selectable, Sizable, Size};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    AccessibleAction, AnyElement, App, ClickEvent, ElementId, FocusHandle, FontWeight, Hsla,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, RenderOnce, Role,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
+};
+use theme::{AppTheme, FocusRingPlacement, Interaction, StyleTheme, TypographyRole};
+
+use crate::motion::{MotionChannel, MotionDuration, MotionEasing};
+
+const MAX_INDENT_DEPTH: usize = 12;
+
+type RowClick = dyn Fn(&ClickEvent, &mut Window, &mut App);
+
+#[derive(IntoElement)]
+pub struct Row {
+    id: ElementId,
+    leading: Option<AnyElement>,
+    children: Vec<AnyElement>,
+    trailing: Option<AnyElement>,
+    trailing_actions: Option<AnyElement>,
+    depth: usize,
+    region_focused: bool,
+    focus_handle: Option<FocusHandle>,
+    label: Option<SharedString>,
+    label_hidden: bool,
+    on_click: Option<Rc<RowClick>>,
+    selected: bool,
+    disabled: bool,
+    size: Option<Size>,
+}
+
+impl Row {
+    pub fn new(id: impl Into<ElementId>) -> Self {
+        Self {
+            id: id.into(),
+            leading: None,
+            children: Vec::new(),
+            trailing: None,
+            trailing_actions: None,
+            depth: 0,
+            region_focused: false,
+            focus_handle: None,
+            label: None,
+            label_hidden: false,
+            on_click: None,
+            selected: false,
+            disabled: false,
+            size: None,
+        }
+    }
+
+    pub fn leading(mut self, element: impl IntoElement) -> Self {
+        self.leading = Some(element.into_any_element());
+        self
+    }
+
+    pub fn trailing(mut self, element: impl IntoElement) -> Self {
+        self.trailing = Some(element.into_any_element());
+        self
+    }
+
+    pub fn trailing_actions(mut self, element: impl IntoElement) -> Self {
+        self.trailing_actions = Some(element.into_any_element());
+        self
+    }
+
+    pub fn depth(mut self, depth: usize) -> Self {
+        self.depth = depth;
+        self
+    }
+
+    pub fn region_focused(mut self, focused: bool) -> Self {
+        self.region_focused = focused;
+        self
+    }
+
+    pub fn focus_handle(mut self, handle: &FocusHandle) -> Self {
+        self.focus_handle = Some(handle.clone());
+        self
+    }
+
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    pub fn on_click(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+
+    pub(super) fn hide_label(mut self) -> Self {
+        self.label_hidden = true;
+        self
+    }
+
+    pub(super) fn render_profile(
+        self,
+        profile: RowProfile,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        render_row(self, profile, window, cx)
+    }
+}
+
+impl ParentElement for Row {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+impl Sizable for Row {
+    fn with_size(mut self, size: impl Into<Size>) -> Self {
+        self.size = Some(size.into());
+        self
+    }
+}
+
+impl Selectable for Row {
+    fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    fn is_selected(&self) -> bool {
+        self.selected
+    }
+}
+
+impl Disableable for Row {
+    fn disabled(mut self, disabled: bool) -> Self {
+        self.disabled = disabled;
+        self
+    }
+}
+
+impl RenderOnce for Row {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = cx.global::<AppTheme>().clone();
+        let size = self.size.unwrap_or(theme.style.default_size);
+        let profile = list_profile(&theme, size);
+        render_row(self, profile, window, cx)
+    }
+}
+
+pub(super) struct RowProfile {
+    height: Pixels,
+    padding_x: Pixels,
+    gap: Pixels,
+    radius: Pixels,
+    typography: TypographyRole,
+    text_color: Hsla,
+    selected_weight: Option<FontWeight>,
+    animate_selection: bool,
+    role: Role,
+    icon_size: Pixels,
+    text_size: Size,
+}
+
+pub(super) fn list_profile(theme: &AppTheme, size: Size) -> RowProfile {
+    let metrics = theme.style.size_metrics(size);
+    RowProfile {
+        height: metrics.list_row_height,
+        padding_x: theme.style.space.control_padding_x,
+        gap: metrics.gap,
+        radius: theme.style.radius.sm,
+        typography: TypographyRole::Control,
+        text_color: theme.colors.text.primary,
+        selected_weight: None,
+        animate_selection: true,
+        role: Role::Button,
+        icon_size: metrics.icon,
+        text_size: size,
+    }
+}
+
+pub(super) fn table_profile(theme: &AppTheme, size: Size) -> RowProfile {
+    let metrics = theme.style.size_metrics(size);
+    RowProfile {
+        height: metrics.table_row_height,
+        padding_x: Pixels::ZERO,
+        gap: metrics.gap,
+        radius: Pixels::ZERO,
+        typography: TypographyRole::Body,
+        text_color: theme.colors.text.primary,
+        selected_weight: None,
+        animate_selection: false,
+        role: Role::Row,
+        icon_size: metrics.icon,
+        text_size: size,
+    }
+}
+
+pub(super) fn navigation_profile(theme: &AppTheme, rail: bool) -> RowProfile {
+    let metrics = theme.style.size_metrics(Size::Medium);
+    let ring = theme.style.focus_ring_width();
+    let height = match theme.style_theme {
+        StyleTheme::Precision => metrics.button_height - ring,
+        StyleTheme::Tactile => metrics.button_height + ring,
+    };
+    RowProfile {
+        height,
+        padding_x: if rail {
+            Pixels::ZERO
+        } else {
+            metrics.button_padding_x
+        },
+        gap: metrics.gap,
+        radius: theme.style.radius.md,
+        typography: TypographyRole::Navigation,
+        text_color: theme.colors.text.secondary,
+        selected_weight: Some(FontWeight::MEDIUM),
+        animate_selection: false,
+        role: Role::Button,
+        icon_size: metrics.icon,
+        text_size: theme.style.default_size,
+    }
+}
+
+pub(super) fn styled_text<T: Styled>(element: T, role: TypographyRole, size: Size, cx: &App) -> T {
+    let metrics = cx.global::<AppTheme>().style.typography(role, size);
+    element
+        .font_family(metrics.family)
+        .text_size(super::scaled(metrics.size, cx))
+        .line_height(super::scaled(metrics.line_height, cx))
+        .font_weight(metrics.weight)
+}
+
+pub(super) fn selected_foreground(theme: &AppTheme, region_focused: bool) -> Hsla {
+    if region_focused {
+        theme.colors.accent.text
+    } else {
+        theme.colors.text.primary
+    }
+}
+
+fn render_row(row: Row, profile: RowProfile, window: &mut Window, cx: &mut App) -> AnyElement {
+    let theme = cx.global::<AppTheme>().clone();
+    let disabled = row.disabled;
+    let selected = row.selected && !disabled;
+    let interactive = !disabled && row.on_click.is_some();
+    let handle = row.focus_handle.clone().unwrap_or_else(|| {
+        let key = ElementId::Name(format!("{}-row-focus", row.id).into());
+        window
+            .use_keyed_state(key, cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone()
+    });
+    let handle = if interactive {
+        handle.tab_stop(true)
+    } else {
+        handle
+    };
+    let actions_handle = row.trailing_actions.as_ref().and_then(|_| {
+        let key = ElementId::Name(format!("{}-actions-focus", row.id).into());
+        let handle = window
+            .use_keyed_state(key, cx, |_, cx| cx.focus_handle())
+            .read(cx)
+            .clone();
+        (!disabled).then_some(handle)
+    });
+    let group = SharedString::from(format!("{}-group", row.id));
+    let base = theme.colors.surface.panel;
+    let selected_base = theme.state_layer(base, Interaction::Selected);
+    let factor = if profile.animate_selection {
+        crate::motion::transition(
+            (row.id.clone(), SharedString::from("row-selected")),
+            if selected { 1. } else { 0. },
+            MotionDuration::Normal,
+            MotionEasing::Move,
+            MotionChannel::Spatial,
+            window,
+            cx,
+        )
+    } else if selected {
+        1.
+    } else {
+        0.
+    };
+    let background = crate::motion::mix(&theme, base, selected_base, factor);
+    let hover = if selected {
+        theme.state_layer(selected_base, Interaction::Hover)
+    } else {
+        theme.state_layer(base, Interaction::Hover)
+    };
+    let pressed = if selected {
+        theme.state_layer(selected_base, Interaction::Pressed)
+    } else {
+        theme.state_layer(base, Interaction::Pressed)
+    };
+    let text_color = if disabled {
+        theme.colors.text.muted
+    } else if selected {
+        selected_foreground(&theme, row.region_focused)
+    } else {
+        profile.text_color
+    };
+    let indent = (profile.icon_size + profile.gap) * row.depth.min(MAX_INDENT_DEPTH) as f32;
+    let label = row.label.clone();
+
+    let mut element = div()
+        .id(row.id.clone())
+        .group(group.clone())
+        .flex()
+        .flex_row()
+        .items_center()
+        .h(profile.height)
+        .gap(profile.gap)
+        .pl(profile.padding_x + indent)
+        .pr(profile.padding_x)
+        .rounded(profile.radius)
+        .bg(background)
+        .text_color(text_color)
+        .aria_selected(selected)
+        .role(profile.role)
+        .when_some(label.clone(), |this, label| this.aria_label(label))
+        .when(!disabled, |this| {
+            this.hover(move |style| style.bg(hover))
+                .active(move |style| style.bg(pressed))
+        });
+
+    if interactive {
+        let ring = theme.focus_ring(FocusRingPlacement::Inset, background);
+        element = element
+            .track_focus(&handle)
+            .tab_stop(true)
+            .focus_visible(move |style| style.shadow(ring.clone()));
+    }
+
+    if let Some(click) = row.on_click.clone().filter(|_| !disabled) {
+        let pointer = click.clone();
+        let keyboard = click.clone();
+        let keyboard_handle = handle.clone();
+        let assistive = click;
+        let assistive_handle = handle.clone();
+        element = element
+            .on_click(move |event, window, cx| (pointer.as_ref())(event, window, cx))
+            .on_key_down(move |event, window, cx| {
+                if keyboard_handle.is_focused(window)
+                    && matches!(event.keystroke.key.as_str(), "enter" | "space")
+                {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    (keyboard.as_ref())(&ClickEvent::default(), window, cx);
+                }
+            })
+            .on_a11y_action(AccessibleAction::Click, move |_, window, cx| {
+                if assistive_handle.is_focused(window) {
+                    (assistive.as_ref())(&ClickEvent::default(), window, cx);
+                }
+            });
+    }
+
+    element = element
+        .when_some(row.leading, |this, leading| {
+            this.child(div().flex_shrink_0().child(leading))
+        })
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .gap(profile.gap)
+                .when_some(label.filter(|_| !row.label_hidden), |body, label| {
+                    let text = styled_text(div(), profile.typography, profile.text_size, cx)
+                        .when_some(
+                            profile.selected_weight.filter(|_| selected),
+                            |text, weight| text.font_weight(weight),
+                        )
+                        .child(label);
+                    body.child(text)
+                })
+                .children(row.children),
+        )
+        .when_some(row.trailing, |this, trailing| {
+            this.child(div().flex_shrink_0().child(trailing))
+        })
+        .when_some(row.trailing_actions, |this, actions| {
+            this.child(
+                div()
+                    .id(ElementId::Name(format!("{}-actions", row.id).into()))
+                    .flex_shrink_0()
+                    .opacity(0.)
+                    .group_hover(group, |style| style.opacity(1.))
+                    .when_some(actions_handle, |this, handle| {
+                        this.track_focus(&handle)
+                            .in_focus(|style| style.opacity(1.))
+                    })
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(actions),
+            )
+        });
+
+    element.into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate gpui_kit as gpui;
+
+    use super::Row;
+    use super::selected_foreground;
+    use gpui_kit::component::Disableable as _;
+    use gpui_kit::component::button::Button;
+    use gpui_kit::component::v_flex;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{App, Context, IntoElement, ParentElement as _, Render, TestAppContext, Window};
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use theme::{AppTheme, StyleTheme, ThemePreference, ThemeRegistry};
+
+    fn theme() -> AppTheme {
+        ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None)
+    }
+
+    fn install_theme(cx: &mut App) {
+        gpui_kit::init(cx);
+        theme::install(theme(), cx);
+    }
+
+    struct RowHost {
+        row_clicks: Rc<Cell<usize>>,
+        action_clicks: Rc<Cell<usize>>,
+        with_action: bool,
+    }
+
+    impl Render for RowHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let row_clicks = self.row_clicks.clone();
+            let row = Row::new("row")
+                .label("Row")
+                .on_click(move |_, _, _| row_clicks.set(row_clicks.get() + 1));
+            let row = if self.with_action {
+                let action_clicks = self.action_clicks.clone();
+                row.trailing_actions(
+                    Button::new("row-action")
+                        .label("Act")
+                        .on_click(move |_, _, _| action_clicks.set(action_clicks.get() + 1)),
+                )
+            } else {
+                row
+            };
+            v_flex().size_full().child(row)
+        }
+    }
+
+    #[test]
+    fn selection_foreground_follows_region_focus() {
+        let theme = theme();
+        assert_eq!(
+            selected_foreground(&theme, true),
+            theme.colors.accent.text,
+            "focused regions paint selected rows with the accent text color"
+        );
+        assert_eq!(
+            selected_foreground(&theme, false),
+            theme.colors.text.primary,
+            "unfocused regions keep the inactive selection readable"
+        );
+    }
+
+    #[test]
+    fn disabled_row_drops_interaction() {
+        let row = Row::new("row").disabled(true);
+        assert!(row.disabled);
+        assert!(row.on_click.is_none());
+        assert!(row.focus_handle.is_none());
+        assert_eq!(theme().style_theme, StyleTheme::Precision);
+    }
+
+    #[gpui_kit::test]
+    fn row_keyboard_activation_fires_once(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let clicks = Rc::new(Cell::new(0));
+        let (_, window) = cx.add_window_view(|_, _| RowHost {
+            row_clicks: clicks.clone(),
+            action_clicks: Rc::new(Cell::new(0)),
+            with_action: false,
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.focus_next(cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("row").focused(), Some(true));
+            window.press("enter", cx);
+            window.press("space", cx);
+        });
+        assert_eq!(clicks.get(), 2);
+    }
+
+    #[gpui_kit::test]
+    fn trailing_action_click_stays_out_of_the_row(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let row_clicks = Rc::new(Cell::new(0));
+        let action_clicks = Rc::new(Cell::new(0));
+        let (_, window) = cx.add_window_view(|_, _| RowHost {
+            row_clicks: row_clicks.clone(),
+            action_clicks: action_clicks.clone(),
+            with_action: true,
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            window.hover("row", cx);
+            window.render_frame(cx);
+            window.click("row-action", cx);
+        });
+        assert_eq!(action_clicks.get(), 1);
+        assert_eq!(row_clicks.get(), 0);
+    }
+}

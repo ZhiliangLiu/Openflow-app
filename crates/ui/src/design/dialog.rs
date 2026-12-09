@@ -1,1 +1,720 @@
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
+use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
+use gpui_kit::component::dialog::{AlertDialog, Cancel, Confirm, Dialog, DialogEntrance};
+use gpui_kit::component::{Icon, IconName, Sizable as _, Size, WindowExt as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    AnyElement, App, ClickEvent, Div, ElementId, ParentElement as _, Pixels, SharedString,
+    Styled as _, Window, div, px,
+};
+use rust_i18n::t;
+use theme::{AppTheme, Elevation, TypographyRole};
+
+use super::row::styled_text;
+
+const SHORT_VIEWPORT: Pixels = px(760.);
+
+type DialogConfirm = dyn Fn(&ClickEvent, &mut Window, &mut App) -> bool;
+type DialogCancel = dyn Fn(&ClickEvent, &mut Window, &mut App);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DialogVariant {
+    #[default]
+    Form,
+    Confirm,
+    Destructive,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DialogSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+#[derive(Default)]
+pub struct DialogActions {
+    cancel: Option<SharedString>,
+    primary: Option<SharedString>,
+    leading: Option<Button>,
+    primary_disabled: bool,
+}
+
+impl DialogActions {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn cancel(mut self, label: impl Into<SharedString>) -> Self {
+        self.cancel = Some(label.into());
+        self
+    }
+
+    pub fn primary(mut self, label: impl Into<SharedString>) -> Self {
+        self.primary = Some(label.into());
+        self
+    }
+
+    pub fn leading(mut self, button: Button) -> Self {
+        self.leading = Some(button);
+        self
+    }
+
+    pub fn primary_disabled(mut self, disabled: bool) -> Self {
+        self.primary_disabled = disabled;
+        self
+    }
+
+    fn primary_enabled(&self) -> bool {
+        self.primary.is_some() && !self.primary_disabled
+    }
+
+    fn cancel_label(&self) -> SharedString {
+        self.cancel
+            .clone()
+            .unwrap_or_else(|| SharedString::from(t!("shell.action.cancel").into_owned()))
+    }
+
+    fn element(self, id: &ElementId, destructive: bool, cx: &App) -> Div {
+        let theme = cx.global::<AppTheme>();
+        let metrics = theme.style.size_metrics(Size::Medium);
+        let horizontal = theme
+            .style
+            .size_metrics(theme.style.default_size)
+            .button_padding_x
+            * 2.;
+        let primary_disabled = self.primary_disabled;
+        let cancel = super::action_button(format!("{id}-cancel"), true, cx)
+            .outline()
+            .label(self.cancel_label())
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(Cancel), cx));
+        let primary = self.primary.map(|label| {
+            let button = super::action_button(format!("{id}-primary"), !primary_disabled, cx)
+                .label(label)
+                .on_click(|_, window, cx| {
+                    window.dispatch_action(Box::new(Confirm { secondary: false }), cx)
+                });
+            if destructive {
+                button.danger()
+            } else {
+                button.primary()
+            }
+        });
+        let leading = self.leading.map(|button| {
+            if destructive {
+                button.outline().danger()
+            } else {
+                button
+            }
+        });
+        h_flex()
+            .w_full()
+            .flex_none()
+            .flex_wrap()
+            .items_center()
+            .gap(metrics.gap)
+            .py(theme.style.space.panel_padding)
+            .px(horizontal)
+            .bg(theme.colors.surface.sunken)
+            .border_t(theme.style.border.width)
+            .border_color(theme.colors.border.subtle)
+            .when(leading.is_some(), |footer| footer.justify_between())
+            .when(leading.is_none(), |footer| footer.justify_end())
+            .when_some(leading, |footer, leading| footer.child(leading))
+            .child(
+                h_flex()
+                    .gap(metrics.gap)
+                    .flex_wrap()
+                    .child(cancel)
+                    .when_some(primary, |actions, primary| actions.child(primary)),
+            )
+    }
+}
+
+pub struct AppDialog {
+    id: ElementId,
+    variant: DialogVariant,
+    size: DialogSize,
+    title: Option<SharedString>,
+    subtitle: Option<SharedString>,
+    actions: DialogActions,
+    dirty: bool,
+    children: Vec<AnyElement>,
+    on_confirm: Option<Rc<DialogConfirm>>,
+    on_cancel: Option<Rc<DialogCancel>>,
+}
+
+impl AppDialog {
+    pub fn new(id: impl Into<ElementId>) -> Self {
+        Self {
+            id: id.into(),
+            variant: DialogVariant::Form,
+            size: DialogSize::Medium,
+            title: None,
+            subtitle: None,
+            actions: DialogActions::new(),
+            dirty: false,
+            children: Vec::new(),
+            on_confirm: None,
+            on_cancel: None,
+        }
+    }
+
+    pub fn variant(mut self, variant: DialogVariant) -> Self {
+        self.variant = variant;
+        self
+    }
+
+    pub fn size(mut self, size: DialogSize) -> Self {
+        self.size = size;
+        self
+    }
+
+    pub fn title(mut self, title: impl Into<SharedString>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    pub fn subtitle(mut self, subtitle: impl Into<SharedString>) -> Self {
+        self.subtitle = Some(subtitle.into());
+        self
+    }
+
+    pub fn actions(mut self, actions: DialogActions) -> Self {
+        self.actions = actions;
+        self
+    }
+
+    pub fn dirty(mut self, dirty: bool) -> Self {
+        self.dirty = dirty;
+        self
+    }
+
+    pub fn on_confirm(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) -> bool + 'static,
+    ) -> Self {
+        self.on_confirm = Some(Rc::new(handler));
+        self
+    }
+
+    pub fn on_cancel(
+        mut self,
+        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_cancel = Some(Rc::new(handler));
+        self
+    }
+
+    fn build_form(
+        self,
+        dialog: Dialog,
+        window: &mut Window,
+        cx: &mut App,
+        discard_pending: Rc<Cell<bool>>,
+    ) -> Dialog {
+        let theme = cx.global::<AppTheme>().clone();
+        let Self {
+            id,
+            variant: _,
+            size,
+            title,
+            subtitle,
+            actions,
+            dirty,
+            children,
+            on_confirm,
+            on_cancel,
+        } = self;
+        let primary_enabled = actions.primary_enabled();
+        let footer = actions.element(&id, false, cx);
+        let viewport = window.viewport_size();
+        let has_body = subtitle.is_some() || !children.is_empty();
+        let body = has_body.then(|| {
+            v_flex()
+                .w_full()
+                .gap(theme.style.space.section_gap)
+                .px(theme.style.layout.page_padding_top_compact)
+                .py(theme.style.size_metrics(Size::XSmall).button_height)
+                .when_some(subtitle, |body, subtitle| {
+                    body.child(
+                        styled_text(div(), TypographyRole::Body, theme.style.default_size, cx)
+                            .text_color(theme.colors.text.secondary)
+                            .child(subtitle),
+                    )
+                })
+                .children(children)
+        });
+        let dialog = dialog
+            .width(clamp_dialog_width(&theme, size, viewport.width))
+            .margin_top(dialog_top_margin(&theme, viewport.height))
+            .entrance(DialogEntrance::FadeSlide)
+            .overlay_closable(!dirty)
+            .bg(theme.colors.surface.raised)
+            .rounded(theme.style.radius.overlay)
+            .shadow(theme.floating_shadow(Elevation::Overlay))
+            .px(Pixels::ZERO)
+            .footer(footer)
+            .when_some(title, |dialog, title| dialog.title(title))
+            .when_some(body, |dialog, body| dialog.child(body))
+            .when(viewport.height < SHORT_VIEWPORT && has_body, |dialog| {
+                dialog.h(short_dialog_capacity(&theme, viewport.height))
+            });
+        let clean_cancel = on_cancel.clone();
+        let pending = discard_pending.clone();
+        dialog
+            .on_ok(move |event, window, cx| {
+                if !primary_enabled {
+                    return false;
+                }
+                match &on_confirm {
+                    Some(handler) => (handler.as_ref())(event, window, cx),
+                    None => true,
+                }
+            })
+            .on_cancel(
+                move |event, window, cx| match cancel_outcome(dirty, pending.get()) {
+                    CancelOutcome::Close => {
+                        if let Some(handler) = &clean_cancel {
+                            (handler.as_ref())(event, window, cx);
+                        }
+                        true
+                    }
+                    CancelOutcome::VetoToDiscard => {
+                        pending.set(true);
+                        let cancel = clean_cancel.clone();
+                        let pending = pending.clone();
+                        window.defer(cx, move |window, cx| {
+                            open_discard_dialog(window, cx, pending, cancel);
+                        });
+                        false
+                    }
+                    CancelOutcome::VetoWhileDiscardPending => false,
+                },
+            )
+    }
+
+    fn build_alert(self, alert: AlertDialog, window: &mut Window, cx: &mut App) -> AlertDialog {
+        let theme = cx.global::<AppTheme>().clone();
+        let Self {
+            id,
+            variant,
+            size,
+            title,
+            subtitle,
+            actions,
+            dirty: _,
+            children,
+            on_confirm,
+            on_cancel,
+        } = self;
+        let destructive = variant == DialogVariant::Destructive;
+        let primary_enabled = actions.primary_enabled();
+        let footer = actions.element(&id, destructive, cx);
+        let viewport = window.viewport_size();
+        let icon = destructive.then(|| {
+            let size = theme.style.size_metrics(Size::Medium).button_height;
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size(size)
+                .rounded(theme.style.radius.full)
+                .bg(theme.danger_surface())
+                .child(
+                    Icon::new(IconName::CircleAlert)
+                        .with_size(Size::Medium)
+                        .text_color(theme.colors.status.danger),
+                )
+        });
+        alert
+            .width(clamp_dialog_width(&theme, size, viewport.width))
+            .margin_top(dialog_top_margin(&theme, viewport.height))
+            .entrance(DialogEntrance::FadeSlide)
+            .bg(theme.colors.surface.raised)
+            .rounded(theme.style.radius.overlay)
+            .shadow(theme.floating_shadow(Elevation::Overlay))
+            .px(Pixels::ZERO)
+            .footer(footer)
+            .when_some(title, |alert, title| alert.title(title))
+            .when_some(subtitle, |alert, subtitle| alert.description(subtitle))
+            .when_some(icon, |alert, icon| alert.icon(icon))
+            .children(children)
+            .on_ok(move |event, window, cx| {
+                if !primary_enabled {
+                    return false;
+                }
+                match &on_confirm {
+                    Some(handler) => (handler.as_ref())(event, window, cx),
+                    None => true,
+                }
+            })
+            .on_cancel(move |event, window, cx| {
+                if let Some(handler) = &on_cancel {
+                    (handler.as_ref())(event, window, cx);
+                }
+                true
+            })
+    }
+}
+
+impl ParentElement for AppDialog {
+    fn extend(&mut self, elements: impl IntoIterator<Item = AnyElement>) {
+        self.children.extend(elements);
+    }
+}
+
+pub trait AppDialogWindowExt {
+    fn open_app_dialog(
+        &mut self,
+        cx: &mut App,
+        build: impl Fn(&mut Window, &mut App) -> AppDialog + 'static,
+    );
+}
+
+impl AppDialogWindowExt for Window {
+    fn open_app_dialog(
+        &mut self,
+        cx: &mut App,
+        build: impl Fn(&mut Window, &mut App) -> AppDialog + 'static,
+    ) {
+        let first = build(self, cx);
+        let variant = first.variant;
+        let id = first.id.clone();
+        let factory = Rc::new(build);
+        let slot = Rc::new(RefCell::new(Some(first)));
+        let discard = Rc::new(Cell::new(false));
+        let next = move |window: &mut Window, cx: &mut App| {
+            let mut slot = slot.borrow_mut();
+            let dialog = slot.take().unwrap_or_else(|| factory.as_ref()(window, cx));
+            debug_assert_eq!(dialog.variant, variant);
+            debug_assert_eq!(dialog.id, id);
+            dialog
+        };
+        match variant {
+            DialogVariant::Form => {
+                self.open_dialog(cx, move |dialog, window, cx| {
+                    next(window, cx).build_form(dialog, window, cx, discard.clone())
+                });
+            }
+            DialogVariant::Confirm | DialogVariant::Destructive => {
+                self.open_alert_dialog(cx, move |alert, window, cx| {
+                    next(window, cx).build_alert(alert, window, cx)
+                });
+            }
+        }
+    }
+}
+
+fn save_discard_action() -> SharedString {
+    SharedString::from(t!("shell.dialog.discard_action").into_owned())
+}
+
+fn open_discard_dialog(
+    window: &mut Window,
+    cx: &mut App,
+    pending: Rc<Cell<bool>>,
+    cancel: Option<Rc<DialogCancel>>,
+) {
+    window.open_alert_dialog(cx, move |alert, _, _| {
+        let cancel = cancel.clone();
+        let cancel_pending = pending.clone();
+        let close_pending = pending.clone();
+        let confirm_pending = pending.clone();
+        alert
+            .title(SharedString::from(
+                t!("shell.dialog.discard_title").into_owned(),
+            ))
+            .description(SharedString::from(
+                t!("shell.dialog.discard_description").into_owned(),
+            ))
+            .show_cancel(true)
+            .ok_text(save_discard_action())
+            .cancel_text(SharedString::from(t!("shell.action.cancel").into_owned()))
+            .ok_variant(ButtonVariant::Danger)
+            .on_cancel(move |_, _, _| {
+                cancel_pending.set(false);
+                true
+            })
+            .on_close(move |_, _, _| {
+                close_pending.set(false);
+            })
+            .on_ok(move |event, window, cx| {
+                confirm_pending.set(false);
+                if let Some(handler) = &cancel {
+                    (handler.as_ref())(event, window, cx);
+                }
+                let pending = confirm_pending.clone();
+                window.defer(cx, move |window, cx| {
+                    pending.set(false);
+                    window.close_dialog(cx);
+                    window.close_dialog(cx);
+                });
+                false
+            })
+    });
+}
+
+fn clamp_dialog_width(theme: &AppTheme, size: DialogSize, viewport_width: Pixels) -> Pixels {
+    let layout = &theme.style.layout;
+    let preferred = match size {
+        DialogSize::Small => layout.dialog_sm,
+        DialogSize::Medium => layout.dialog_md,
+        DialogSize::Large => layout.dialog_lg,
+    };
+    let available = (viewport_width - layout.overlay_edge_margin * 2.).max(Pixels::ZERO);
+    preferred.min(available)
+}
+
+fn dialog_top_margin(theme: &AppTheme, viewport_height: Pixels) -> Pixels {
+    theme
+        .style
+        .layout
+        .page_padding_top
+        .max(viewport_height * 0.15)
+}
+
+fn short_dialog_capacity(theme: &AppTheme, viewport_height: Pixels) -> Pixels {
+    (viewport_height - theme.style.layout.page_padding_x_compact * 2.).max(Pixels::ZERO)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CancelOutcome {
+    Close,
+    VetoToDiscard,
+    VetoWhileDiscardPending,
+}
+
+fn cancel_outcome(dirty: bool, discard_pending: bool) -> CancelOutcome {
+    match (dirty, discard_pending) {
+        (false, _) => CancelOutcome::Close,
+        (true, false) => CancelOutcome::VetoToDiscard,
+        (true, true) => CancelOutcome::VetoWhileDiscardPending,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate gpui_kit as gpui;
+
+    use super::{
+        AppDialog, AppDialogWindowExt, CancelOutcome, DialogActions, DialogSize, cancel_outcome,
+        clamp_dialog_width, short_dialog_capacity,
+    };
+    use gpui_kit::component::{Root, WindowExt as _};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        App, AppContext as _, Context, IntoElement, Modifiers, ParentElement as _, Render,
+        TestAppContext, Window, div, point, px,
+    };
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use theme::{AppTheme, ThemePreference, ThemeRegistry};
+
+    fn theme() -> AppTheme {
+        ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None)
+    }
+
+    fn install_theme(cx: &mut App) {
+        gpui_kit::init(cx);
+        theme::install(theme(), cx);
+    }
+
+    struct DialogHost;
+
+    impl Render for DialogHost {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full()
+        }
+    }
+
+    #[test]
+    fn width_clamps_to_margins() {
+        let theme = theme();
+        let margin = theme.style.layout.overlay_edge_margin;
+        assert_eq!(
+            clamp_dialog_width(&theme, DialogSize::Small, px(960.)),
+            theme.style.layout.dialog_sm.min(px(960.) - margin * 2.)
+        );
+        assert_eq!(
+            clamp_dialog_width(&theme, DialogSize::Large, px(400.)),
+            px(400.) - margin * 2.
+        );
+    }
+
+    #[test]
+    fn short_dialog_budget_is_viewport_minus_sixty_four() {
+        let theme = theme();
+        let margin = theme.style.layout.page_padding_x_compact * 2.;
+        assert_eq!(short_dialog_capacity(&theme, px(700.)), px(700.) - margin);
+        assert_eq!(short_dialog_capacity(&theme, px(600.)), px(600.) - margin);
+    }
+
+    #[test]
+    fn dirty_cancel_requires_affirmative_discard() {
+        assert_eq!(cancel_outcome(false, false), CancelOutcome::Close);
+        assert_eq!(cancel_outcome(true, false), CancelOutcome::VetoToDiscard);
+        assert_eq!(
+            cancel_outcome(true, true),
+            CancelOutcome::VetoWhileDiscardPending
+        );
+    }
+
+    #[test]
+    fn destructive_cancel_never_submits() {
+        for pending in [false, true] {
+            assert_ne!(
+                cancel_outcome(true, pending),
+                CancelOutcome::Close,
+                "a dirty destructive dialog must veto close"
+            );
+        }
+        assert_eq!(cancel_outcome(false, false), CancelOutcome::Close);
+    }
+
+    #[gpui_kit::test]
+    fn dirty_cancel_vetoes_until_affirmative_discard(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let (_, window) =
+            cx.add_window_view(|window, cx| Root::new(cx.new(|_| DialogHost), window, cx));
+        let cancelled = Rc::new(Cell::new(0));
+        let confirmed = Rc::new(Cell::new(0));
+        let cancel_build = cancelled.clone();
+        let confirm_build = confirmed.clone();
+        window.update(|window, cx| {
+            window.open_app_dialog(cx, move |_, _| {
+                AppDialog::new("dirty-form")
+                    .title("Edit")
+                    .dirty(true)
+                    .actions(DialogActions::new().cancel("Cancel").primary("Save"))
+                    .child(div().child("body"))
+                    .on_confirm({
+                        let confirmed = confirm_build.clone();
+                        move |_, _, _| {
+                            confirmed.set(confirmed.get() + 1);
+                            true
+                        }
+                    })
+                    .on_cancel({
+                        let cancelled = cancel_build.clone();
+                        move |_, _, _| cancelled.set(cancelled.get() + 1)
+                    })
+            });
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.press("escape", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            assert!(window.has_active_dialog(cx));
+            window.draw(cx).clear(cx);
+            window.press("enter", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+        window.update(|window, cx| assert!(!window.has_active_dialog(cx)));
+        assert_eq!(cancelled.get(), 1);
+        assert_eq!(confirmed.get(), 0);
+    }
+
+    #[gpui_kit::test]
+    fn clean_cancel_dispatches_once_and_closes(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let (_, window) =
+            cx.add_window_view(|window, cx| Root::new(cx.new(|_| DialogHost), window, cx));
+        let cancelled = Rc::new(Cell::new(0));
+        let cancelled_build = cancelled.clone();
+        window.update(|window, cx| {
+            window.open_app_dialog(cx, move |_, _| {
+                AppDialog::new("clean-form")
+                    .title("Edit")
+                    .actions(DialogActions::new().cancel("Cancel"))
+                    .on_cancel({
+                        let cancelled = cancelled_build.clone();
+                        move |_, _, _| cancelled.set(cancelled.get() + 1)
+                    })
+            });
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.press("escape", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+        window.update(|window, cx| assert!(!window.has_active_dialog(cx)));
+        assert_eq!(cancelled.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn clean_scrim_click_closes_once(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let (_, window) =
+            cx.add_window_view(|window, cx| Root::new(cx.new(|_| DialogHost), window, cx));
+        let cancelled = Rc::new(Cell::new(0));
+        let cancelled_build = cancelled.clone();
+        window.update(|window, cx| {
+            window.open_app_dialog(cx, move |_, _| {
+                AppDialog::new("scrim-form")
+                    .title("Edit")
+                    .actions(DialogActions::new().cancel("Cancel"))
+                    .on_cancel({
+                        let cancelled = cancelled_build.clone();
+                        move |_, _, _| cancelled.set(cancelled.get() + 1)
+                    })
+            });
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        window.simulate_click(point(px(4.), px(300.)), Modifiers::default());
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+        window.update(|window, cx| assert!(!window.has_active_dialog(cx)));
+        assert_eq!(cancelled.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn confirm_runs_once_and_closes(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let (_, window) =
+            cx.add_window_view(|window, cx| Root::new(cx.new(|_| DialogHost), window, cx));
+        let confirmed = Rc::new(Cell::new(0));
+        let confirmed_build = confirmed.clone();
+        window.update(|window, cx| {
+            window.open_app_dialog(cx, move |_, _| {
+                AppDialog::new("confirm-form")
+                    .title("Edit")
+                    .actions(DialogActions::new().cancel("Cancel").primary("Save"))
+                    .on_confirm({
+                        let confirmed = confirmed_build.clone();
+                        move |_, _, _| {
+                            confirmed.set(confirmed.get() + 1);
+                            true
+                        }
+                    })
+            });
+        });
+        window.run_until_parked();
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.press("enter", cx);
+        });
+        window.run_until_parked();
+        window.update(|window, cx| window.draw(cx).clear(cx));
+        window.run_until_parked();
+        window.update(|window, cx| assert!(!window.has_active_dialog(cx)));
+        assert_eq!(confirmed.get(), 1);
+    }
+}
