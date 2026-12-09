@@ -1,18 +1,18 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::Icon;
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::label::Label;
-use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
-use gpui_kit::component::{Icon, Sizable};
+use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
+use theme::{AppTheme, TypographyRole};
 
-use crate::assets::logo_mark;
+use crate::design::{action_button, link_button, menu_item, typography};
 use crate::home::new_project::{pick_and_open_project, show_new_project_dialog};
 use crate::i18n::LocalePreference;
-use crate::shell::root::{Navigate, Route, SettingsSection, control_size};
+use crate::shell::root::{Navigate, Route, SettingsSection};
 use crate::state::{AppState, AppStateEvent, UiPreferences};
 
 const LOCALES: [LocalePreference; 3] = [
@@ -111,19 +111,24 @@ impl WelcomeView {
         let prefs = self.prefs.clone();
         let view = cx.weak_entity();
         let label = t!("projects.welcome.language");
-        Button::new("welcome-language")
+        let size = cx.global::<AppTheme>().style.default_size;
+        action_button("welcome-language", true, cx)
             .ghost()
-            .with_size(control_size(cx))
             .icon(Icon::new(IconName::Languages))
-            .label(locale_label(current))
+            .child(typography(
+                Label::new(locale_label(current)),
+                TypographyRole::Control,
+                size,
+                cx,
+            ))
             .accessibility_label(label.clone())
             .tooltip(label)
-            .dropdown_menu(move |menu, _, _| {
+            .dropdown_menu(move |menu, _, cx| {
                 LOCALES.into_iter().fold(menu, |menu, locale| {
                     let prefs = prefs.clone();
                     let view = view.clone();
                     menu.item(
-                        PopupMenuItem::new(locale_label(locale))
+                        menu_item(locale_label(locale), true, cx)
                             .checked(locale == current)
                             .on_click(move |_, _, cx| {
                                 prefs.update(cx, |prefs, cx| prefs.set_locale(locale, cx));
@@ -138,16 +143,21 @@ impl WelcomeView {
 }
 
 impl Render for WelcomeView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<AppTheme>();
+        let colors = &theme.colors;
+        let style = &theme.style;
+        let size = style.default_size;
         v_flex()
             .id("welcome-page")
             .size_full()
             .overflow_y_scroll()
-            .p_6()
             .child(
                 h_flex()
                     .w_full()
                     .justify_end()
+                    .pt(px(16.))
+                    .px(px(16.))
                     .child(self.language_menu(cx)),
             )
             .child(
@@ -155,50 +165,67 @@ impl Render for WelcomeView {
                     .flex_1()
                     .items_center()
                     .justify_center()
-                    .gap_4()
-                    .child(logo_mark(64.0, window, cx))
-                    .child(Label::new(t!("projects.welcome.title")).text_2xl())
+                    .p(px(48.))
                     .child(
-                        Label::new(t!("projects.welcome.body"))
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground),
-                    )
-                    .child(
-                        h_flex()
-                            .gap_2()
+                        v_flex()
+                            .w(px(460.))
+                            .p(px(24.))
+                            .gap(px(12.))
+                            .bg(colors.surface.panel)
+                            .border(style.border.width)
+                            .border_color(colors.border.default)
+                            .rounded(style.radius.lg)
+                            .child(typography(
+                                Label::new(t!("projects.welcome.title")),
+                                TypographyRole::PageTitle,
+                                size,
+                                cx,
+                            ))
                             .child(
-                                Button::new("welcome-open")
-                                    .outline()
-                                    .with_size(control_size(cx))
-                                    .icon(Icon::new(IconName::FolderOpen))
-                                    .label(t!("projects.action.open"))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        pick_and_open_project(&this.app_state, cx);
-                                    })),
+                                typography(
+                                    Label::new(t!("projects.welcome.body")),
+                                    TypographyRole::Caption,
+                                    size,
+                                    cx,
+                                )
+                                .text_color(colors.text.muted),
                             )
                             .child(
-                                Button::new("welcome-new")
-                                    .primary()
-                                    .with_size(control_size(cx))
-                                    .icon(Icon::new(IconName::Plus))
-                                    .label(t!("projects.action.new"))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.new_project(window, cx);
-                                    })),
-                            ),
-                    )
-                    .when(!self.has_text_model, |column| {
-                        column.child(
-                            Button::new("welcome-configure-model")
-                                .ghost()
-                                .with_size(control_size(cx))
-                                .icon(Icon::new(IconName::Bot))
-                                .label(t!("projects.welcome.configure_model"))
-                                .on_click(cx.listener(|_, _, _, cx| {
-                                    cx.emit(Navigate(Route::Settings(SettingsSection::TextModels)));
-                                })),
-                        )
-                    }),
+                                h_flex()
+                                    .gap_2()
+                                    .pt_1()
+                                    .child(
+                                        action_button("welcome-new", true, cx)
+                                            .primary()
+                                            .icon(Icon::new(IconName::Plus))
+                                            .label(t!("projects.action.new"))
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.new_project(window, cx);
+                                            })),
+                                    )
+                                    .child(
+                                        action_button("welcome-open", true, cx)
+                                            .outline()
+                                            .icon(Icon::new(IconName::FolderOpen))
+                                            .label(t!("projects.action.open"))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                pick_and_open_project(&this.app_state, cx);
+                                            })),
+                                    ),
+                            )
+                            .when(!self.has_text_model, |card| {
+                                card.child(
+                                    link_button("welcome-configure-model", true, cx)
+                                        .icon(Icon::new(IconName::Bot))
+                                        .label(t!("projects.welcome.configure_model"))
+                                        .on_click(cx.listener(|_, _, _, cx| {
+                                            cx.emit(Navigate(Route::Settings(
+                                                SettingsSection::TextModels,
+                                            )));
+                                        })),
+                                )
+                            }),
+                    ),
             )
     }
 }
