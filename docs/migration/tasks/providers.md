@@ -1,125 +1,125 @@
-# providers 施工单
+# providers work order
 
-## 1. 概览
+## 1. Overview
 
-实现文本与媒体供应商的协议边界：三协议文本流供 `agent` 消费，媒体任务、检查点与适配端口供 `app` 装配。公开契约以 [providers 规格](../modules/providers.md) 和 `crates/providers/src/contracts.rs` 为准。
+Implement the protocol boundary for text and media providers: three-protocol text streams for `agent` to consume, and media tasks, checkpoints and adapter ports for `app` to assemble. The public contract is defined by the [providers specification](../modules/providers.md) and `crates/providers/src/contracts.rs`.
 
-## 2. 实现约定
+## 2. Implementation conventions
 
-- 在独立 worktree 执行。只修改本施工单列出的文件。
-- 实现与接口代码不写注释，测试以外避免 `unwrap`、`panic!` 和 `unsafe`。
-- 只使用已登记在模块规格的依赖；由 T2 修改清单和根锁文件。
-- 使用既有的 `types` 任务事件、`logging::Secret` 与结构化日志。媒体产物和检查点由 `app` 经 `workspace` 保存。
-- 测试服务器只在回环地址监听；不发送真实供应商请求；夹具不含密钥。
-- 使用 [Rust 约定](../../../crates/AGENTS.md)，最终按 code-review-skill 复核并执行第 7 节。
+- Work in a separate worktree. Modify only the files listed in this work order.
+- Implementation and interface code contains no comments; outside tests, avoid `unwrap`, `panic!` and `unsafe`.
+- Use only dependencies already registered in the module specification; T2 modifies the manifest and the root lock file.
+- Use the existing `types` task events, `logging::Secret` and structured logging. Media artifacts and checkpoints are saved by `app` through `workspace`.
+- The test server listens only on the loopback address; do not send real provider requests; fixtures contain no secrets.
+- Follow the [Rust conventions](../../../crates/AGENTS.md); finally review with code-review-skill and run section 7.
 
-## 3. 依赖图与并行顺序
+## 3. Dependency graph and parallel order
 
-| 波次 | 任务 | 前置与所有权 |
+| Wave | Task | Prerequisites and ownership |
 |---|---|---|
-| 1 | T1 协议样本与模型目录 | 可与 T2 并行；只创建目录数据和测试夹具。 |
-| 2 | T2 契约与 crate 装配 | 依赖规格；单独负责 `contracts.rs`、模块声明、`Cargo.toml` 和根 `Cargo.lock`。 |
-| 3 | T3 文本、T4 媒体流程、T5 适配来源 | T2 后按文件并行；T5 使用 T2 固定的 `MediaProviderPlugin` 端口。 |
-| 4 | T6 独立验收 | T3–T5 完成；由 `providers` 所有者合并并执行发布检查。 |
+| 1 | T1 protocol samples and model catalog | Can run in parallel with T2; only creates catalog data and test fixtures. |
+| 2 | T2 contracts and crate assembly | Depends on the specification; solely owns `contracts.rs`, module declarations, `Cargo.toml` and the root `Cargo.lock`. |
+| 3 | T3 text, T4 media flow, T5 adapter sources | Parallel by file after T2; T5 uses the `MediaProviderPlugin` port fixed by T2. |
+| 4 | T6 independent acceptance | T3–T5 complete; merged by the `providers` owner, who runs the release checks. |
 
-`agent` 在文本契约稳定后可用脚本化模型流实现测试；真实接入由 `app` 集成验收。
+Once the text contract is stable, `agent` can implement tests with a scripted model stream; real integration is accepted through `app` integration.
 
-## 4. 文件
+## 4. Files
 
-| 路径 | 职责 |
+| Path | Responsibility |
 |---|---|
-| `crates/providers/Cargo.toml`、`Cargo.lock` | 依赖与锁文件 |
-| `crates/providers/src/providers.rs` | crate 根与模块声明 |
-| `crates/providers/src/contracts.rs` | 公共 API、错误、媒体端口与稳定码 |
-| `crates/providers/src/text.rs` | 三协议请求、SSE 流、工具分片、模型列表 |
-| `crates/providers/src/text_config.rs` | 旧配置规则、模型上限与推理档位 |
-| `crates/providers/src/model_catalog.json` | 从 pi-ai 0.85.1 提取的文本模型能力 |
-| `crates/providers/src/model_limits.json` | 旧版上下文与输出上限表 |
-| `crates/providers/THIRD_PARTY_NOTICES.md` | 目录数据来源与许可证 |
-| `crates/providers/src/media.rs` | 媒体流程、下载、取消、进度与终态 |
-| `crates/providers/src/template.rs` | 声明式模板解析、映射、轮询与只读操作 |
-| `crates/providers/src/builtin.rs` | `volcengine` Seedream/Seedance 适配器 |
-| `crates/providers/tests/{text_protocols,text_config,media_recovery,media_adapters}.rs` | 协议、配置、恢复和适配器验收 |
+| `crates/providers/Cargo.toml`, `Cargo.lock` | Dependencies and lock file |
+| `crates/providers/src/providers.rs` | Crate root and module declarations |
+| `crates/providers/src/contracts.rs` | Public API, errors, media ports and stable codes |
+| `crates/providers/src/text.rs` | Three-protocol requests, SSE streams, tool fragments, model lists |
+| `crates/providers/src/text_config.rs` | Legacy configuration rules, model limits and reasoning levels |
+| `crates/providers/src/model_catalog.json` | Text model capabilities extracted from pi-ai 0.85.1 |
+| `crates/providers/src/model_limits.json` | Legacy context and output limit table |
+| `crates/providers/THIRD_PARTY_NOTICES.md` | Catalog data sources and licenses |
+| `crates/providers/src/media.rs` | Media flow, download, cancellation, progress and terminal states |
+| `crates/providers/src/template.rs` | Declarative template parsing, mapping, polling and read-only operations |
+| `crates/providers/src/builtin.rs` | `volcengine` Seedream/Seedance adapter |
+| `crates/providers/tests/{text_protocols,text_config,media_recovery,media_adapters}.rs` | Protocol, configuration, recovery and adapter acceptance |
 
-表中 `src/` 缩写均指 `crates/providers/src/`。
+In the table, the `src/` shorthand refers to `crates/providers/src/`.
 
-## 5. 数据流
+## 5. Data flow
 
 ```text
-TextRequest → TextClient → 三协议 → TextEvent → agent
-MediaRequest → MediaClient → 适配器提交与查询 → TaskEvent → app
+TextRequest → TextClient → three protocols → TextEvent → agent
+MediaRequest → MediaClient → adapter submit and query → TaskEvent → app
                        ↕
              TaskCheckpointSink ← app → workspace
 ```
 
-## 6. 任务
+## 6. Tasks
 
-### T1 协议样本与模型目录
+### T1 Protocol samples and model catalog
 
-- **目的**　把三协议事件映射和模型能力判断建立在可复现样本上。
-- **前置**　读取 `master:apps/server/src/utils/ai/provider.ts`、`modelContextLimits.ts`、`models.ts`，以及 `master:apps/server/src/lib/modelReasoning.ts`。读取 `@earendil-works/pi-ai@0.85.1` 的 `dist/providers/data/*.json`。
-- **文件**　创建 `src/model_catalog.json`、`src/model_limits.json`、`THIRD_PARTY_NOTICES.md`；测试夹具直接内联在 `tests/text_protocols.rs`。
-- **接口**　以 `TextClient::stream`、`list_models`、`model_limits`、`model_reasoning` 为验证入口。
-- **步骤**　按官方文档构造 OpenAI Chat、OpenAI Responses、Anthropic 的脱敏 SSE；覆盖文本、思考、交错工具分片、并行调用、用量、结束原因、错误与取消。从 pi-ai 0.85.1 提取 `id`、`provider`、`api`、`reasoning`、`contextWindow`、`maxTokens`、`thinkingLevelMap`、`thinkingFormat` 与 `compat` 中的推理字段。从旧版上限表提取完整 ID 与上限，保留规范化、后缀、日期别名和蒸馏名排除规则。
-- **注意事项**　不把真实密钥、签名 URL、提示词或回复写入夹具。目录数据只保留本模块使用的字段；记录来源与 MIT 许可证。
-- **日志与本地化**　无日志、无 i18n；本任务只产出静态数据和夹具。
-- **测试与完成条件**　`cargo test -p providers --test text_protocols --test text_config` 通过；`jq empty src/model_catalog.json src/model_limits.json` 通过。
+- **Purpose**　Base the three-protocol event mapping and model capability decisions on reproducible samples.
+- **Prerequisites**　Read `master:apps/server/src/utils/ai/provider.ts`, `modelContextLimits.ts`, `models.ts`, and `master:apps/server/src/lib/modelReasoning.ts`. Read `dist/providers/data/*.json` of `@earendil-works/pi-ai@0.85.1`.
+- **Files**　Create `src/model_catalog.json`, `src/model_limits.json`, `THIRD_PARTY_NOTICES.md`; test fixtures are inlined directly in `tests/text_protocols.rs`.
+- **Interfaces**　Use `TextClient::stream`, `list_models`, `model_limits` and `model_reasoning` as verification entry points.
+- **Steps**　Build sanitized SSE samples for OpenAI Chat, OpenAI Responses and Anthropic per the official documentation; cover text, thinking, interleaved tool fragments, parallel calls, usage, finish reasons, errors and cancellation. From pi-ai 0.85.1 extract `id`, `provider`, `api`, `reasoning`, `contextWindow`, `maxTokens`, `thinkingLevelMap`, `thinkingFormat` and the reasoning fields in `compat`. From the legacy limit table extract complete IDs and limits, preserving normalization, suffixes, date aliases and distilled-name exclusion rules.
+- **Caveats**　Do not write real secrets, signed URLs, prompts or replies into fixtures. Catalog data keeps only fields used by this module; record the source and the MIT license.
+- **Logging and localization**　No logging, no i18n; this task produces only static data and fixtures.
+- **Tests and completion criteria**　`cargo test -p providers --test text_protocols --test text_config` passes; `jq empty src/model_catalog.json src/model_limits.json` passes.
 
-### T2 固定接口与 crate 装配
+### T2 Fix interfaces and crate assembly
 
-- **目的**　为并行实现和调用方提供同一份类型、错误与文件边界。
-- **前置**　T1 的协议与目录结论；模块规格的公开契约。
-- **文件**　修改 `src/contracts.rs`、`src/providers.rs`、`crates/providers/Cargo.toml`、根 `Cargo.lock`；建立 `src/{text,text_config,media,template,builtin}.rs` 可编译桩。
-- **接口**　按模块规格定义 `TextClient`、`ProviderConfig`、`ModelConfig`、`TextRequest`、`TextEvent`、`MediaClient`、`MediaProviderPlugin`、`TaskCheckpointSink`、`MediaCheckpoint`、`ProviderError` 与 `AppError` 转换。`MediaProviderPlugin` 包含 `descriptor`、`adapter_identity`、`generate`、`resume`、`cancel`、`price`、`balance`。
-- **步骤**　锁定 `reqwest`（rustls、stream）、`eventsource-stream`、`futures`、`tokio`、`async-stream`、`url`、`sha2`、`base64`、`regex`、`unicode-normalization`、`serde`、`serde_json`、`thiserror`；测试依赖 `wiremock`。实现稳定错误码、`ProviderError -> AppError` 的参数映射、阶段码 `providers.submitting/polling/downloading`。`ProviderRegistry` 按 ID 拒绝重复注册。
-- **注意事项**　阶段码必须恰好两段；公开数据结构 `#[non_exhaustive]`；`MediaType` 不使用 `Kind` 后缀；`CancellationToken` 从 `types` 重导出。
-- **日志与本地化**　无业务日志；错误码与阶段码供 `ui` 映射，键形如 `error.providers.*`。
-- **测试与完成条件**　`cargo build -p providers` 生成锁文件后，`cargo build -p providers --locked` 与 `cargo metadata --locked --no-deps --format-version 1` 通过。
+- **Purpose**　Give parallel implementations and callers the same types, errors and file boundaries.
+- **Prerequisites**　T1's protocol and catalog conclusions; the module specification's public contract.
+- **Files**　Modify `src/contracts.rs`, `src/providers.rs`, `crates/providers/Cargo.toml`, the root `Cargo.lock`; create compilable stubs for `src/{text,text_config,media,template,builtin}.rs`.
+- **Interfaces**　Define `TextClient`, `ProviderConfig`, `ModelConfig`, `TextRequest`, `TextEvent`, `MediaClient`, `MediaProviderPlugin`, `TaskCheckpointSink`, `MediaCheckpoint`, `ProviderError` and `AppError` conversions per the module specification. `MediaProviderPlugin` includes `descriptor`, `adapter_identity`, `generate`, `resume`, `cancel`, `price`, `balance`.
+- **Steps**　Pin `reqwest` (rustls, stream), `eventsource-stream`, `futures`, `tokio`, `async-stream`, `url`, `sha2`, `base64`, `regex`, `unicode-normalization`, `serde`, `serde_json`, `thiserror`; test dependency `wiremock`. Implement stable error codes, the argument mapping for `ProviderError -> AppError`, and stage codes `providers.submitting/polling/downloading`. `ProviderRegistry` rejects duplicate registrations by ID.
+- **Caveats**　Stage codes must have exactly two segments; public data structures are `#[non_exhaustive]`; `MediaType` does not use a `Kind` suffix; `CancellationToken` is re-exported from `types`.
+- **Logging and localization**　No business logging; error and stage codes are mapped by `ui`, with keys shaped like `error.providers.*`.
+- **Tests and completion criteria**　After `cargo build -p providers` generates the lock file, `cargo build -p providers --locked` and `cargo metadata --locked --no-deps --format-version 1` pass.
 
-### T3 文本流与模型目录
+### T3 Text streams and model catalog
 
-- **目的**　保留旧供应商配置，向 Agent 提供跨协议一致的文本事件。
-- **前置**　T2；T1 的三协议样本与目录数据。
-- **文件**　修改 `src/text.rs`、`src/text_config.rs`；创建 `tests/text_protocols.rs`、`tests/text_config.rs`。
-- **接口**　实现 `TextClient::{new,stream,list_models}`、`model_limits`、`model_reasoning`、`quote_total`、`video_ratios`。
-- **步骤**　实现 `getProviderBaseUrl` 的地址规范化、认证头与自定义头覆盖、文本与图片预算、SSE 解析与取消。Chat 按工具索引拼装，Responses 保留输出项 ID 与调用 ID，Anthropic 按内容块与签名闭合。模型列表处理 Anthropic 游标分页和 30 秒超时。`model_limits` 按旧表、目录、用户配置和兜底的顺序；`model_reasoning` 保留中转站交集与 Anthropic adaptive 开关。
-- **注意事项**　不把提示词、回复或请求正文写入日志；错误信息中的密钥与 URL 查询参数先清洗。预取消返回 `Cancelled`；断流缺少结束标记返回 `BadResponse`。
-- **日志与本地化**　`debug` 记录协议、模型 ID、字节数和耗时；增量与分片最多 `trace`。错误码供 `ui` 本地化，不返回 UI 文案。
-- **测试与完成条件**　`cargo test -p providers --test text_protocols --test text_config` 通过。覆盖三协议事件序列、交错工具、思考、用量、结束原因、取消、预算、分页和模型能力。
+- **Purpose**　Preserve the legacy provider configuration and give the Agent text events that are consistent across protocols.
+- **Prerequisites**　T2; T1's three-protocol samples and catalog data.
+- **Files**　Modify `src/text.rs`, `src/text_config.rs`; create `tests/text_protocols.rs`, `tests/text_config.rs`.
+- **Interfaces**　Implement `TextClient::{new,stream,list_models}`, `model_limits`, `model_reasoning`, `quote_total`, `video_ratios`.
+- **Steps**　Implement `getProviderBaseUrl` address normalization, auth headers and custom header overrides, text and image budgets, SSE parsing and cancellation. For Chat, assemble by tool index; for Responses, keep output item IDs and call IDs; for Anthropic, close blocks by content block and signature. Model lists handle Anthropic cursor pagination and a 30-second timeout. `model_limits` follows the order: legacy table, catalog, user configuration, fallback; `model_reasoning` preserves the relay-station intersection and the Anthropic adaptive switch.
+- **Caveats**　Do not write prompts, replies or request bodies to logs; sanitize secrets and URL query parameters in error messages first. A pre-cancel returns `Cancelled`; a broken stream missing the finish marker returns `BadResponse`.
+- **Logging and localization**　`debug` records protocol, model ID, byte count and duration; deltas and fragments are at most `trace`. Error codes are localized by `ui`; no UI copy is returned.
+- **Tests and completion criteria**　`cargo test -p providers --test text_protocols --test text_config` passes. Cover three-protocol event sequences, interleaved tools, thinking, usage, finish reasons, cancellation, budgets, pagination and model capabilities.
 
-### T4 媒体流程与检查点
+### T4 Media flow and checkpoints
 
-- **目的**　把提交边界、远端 ID、取消和最终结果纳入同一任务，避免未知状态造成重复付费。
-- **前置**　T2 媒体契约。
-- **文件**　修改 `src/media.rs`；创建 `tests/media_recovery.rs`。
-- **接口**　实现 `MediaClient::{new,generate,resume,price,balance}`、`ProviderRegistry` 的注册与查找、`MediaCheckpoint::effective_stage`。
-- **步骤**　`Started` 后先保存 `Prepared`；发送前保存失败返回 `NotSubmitted`。接单后保存 `Accepted`，保存失败时保留内存远端 ID、继续轮询与下载并发出 `providers.checkpoint_unsaved`，不尝试远端取消；结果列表保存失败返回 `ResultUnknown`。按适配器声明的三个期限（提交、任务、下载）计时，结果先保存数量与可持久化 URL（全部为 URL 时才写 `assets`），再把 URL 下载为字节；下载失败返回 `ResultUnknown`，401/403/404/410 先刷新一次地址。恢复优先使用已验证索引与已保存资源，不重放提交；`Prepared` 且无远端 ID 返回 `ResultUnknown`。校验重复/越界索引，身份或连接修订变化时仍允许恢复，只禁止重新提交。
-- **注意事项**　签名 URL 可进本地检查点但不得进日志；`Verified` 集合只跳过下载，不删除检查点证据；单件媒体上限 100 MiB；取消本地等待时远端未确认用 `ResultUnknown`。
-- **日志与本地化**　`task_id` 字段记录开始、提交、轮询、下载、终态；检查点失败与结果未知记 `warn`；不记录提示词或文件内容。
-- **测试与完成条件**　`cargo test -p providers --test media_recovery` 通过。覆盖发送前失败、接单后保存失败继续、结果保存失败、身份变更后仍可恢复、下载超时与刷新、已验证索引、重复索引和旧资产字段往返。
+- **Purpose**　Bring the submission boundary, remote ID, cancellation and final result into one task to prevent duplicate payment caused by unknown states.
+- **Prerequisites**　T2 media contracts.
+- **Files**　Modify `src/media.rs`; create `tests/media_recovery.rs`.
+- **Interfaces**　Implement `MediaClient::{new,generate,resume,price,balance}`, `ProviderRegistry` registration and lookup, and `MediaCheckpoint::effective_stage`.
+- **Steps**　After `Started`, save `Prepared` first; a save failure before sending returns `NotSubmitted`. After acceptance, save `Accepted`; if saving fails, keep the remote ID in memory, continue polling and downloading, and emit `providers.checkpoint_unsaved`, without attempting remote cancellation; a failure saving the result list returns `ResultUnknown`. Time each of the three deadlines declared by the adapter (submit, task, download). Save the result count and persistable URLs first (write `assets` only when all are URLs), then download the URLs as bytes; a download failure returns `ResultUnknown`, and 401/403/404/410 first refreshes the address once. Recovery prefers verified indices and saved assets, without replaying the submission; `Prepared` with no remote ID returns `ResultUnknown`. Validate duplicate/out-of-range indices. When the identity or connection revision changes, recovery is still allowed; only re-submission is prohibited.
+- **Caveats**　Signed URLs may enter the local checkpoint but must not enter logs; the `Verified` set only skips downloads and does not delete checkpoint evidence; the per-item media limit is 100 MiB; when cancelling a local wait without remote confirmation, use `ResultUnknown`.
+- **Logging and localization**　The `task_id` field records start, submit, poll, download and terminal state; checkpoint failures and unknown results are logged at `warn`; prompts and file contents are not recorded.
+- **Tests and completion criteria**　`cargo test -p providers --test media_recovery` passes. Cover pre-send failure, continuing after a save failure post-acceptance, result-save failure, recovery after an identity change, download timeout and refresh, verified indices, duplicate indices and round-tripping of legacy asset fields.
 
-### T5 适配来源
+### T5 Adapter sources
 
-- **目的**　让内置 Rust 与声明式模板走同一提交、恢复和取消边界。
-- **前置**　T2 端口、T4 流程。
-- **文件**　修改 `src/template.rs`、`src/builtin.rs`；创建 `tests/media_adapters.rs`。
-- **接口**　实现 `TemplateAdapter::parse`、`ProviderRegistry::register_template`、`volcengine` 的 `MediaProviderPlugin`。
-- **步骤**　模板完整校验后才注册：版本、ID、label/icon/rules、基地址、认证冲突、模型唯一性、路径、请求方法、状态分类、JSON Pointer 和 `assetOrigins`。实现同步资源、异步远端 ID/轮询、报价和余额。`volcengine` 使用一个供应商暴露 Seedream 与 Seedance，支持 `baseUrl`、`videoModel`、`imageModel` 覆盖；图片同步、视频异步、DELETE 取消；不支持报价与余额。
-- **注意事项**　模板 GET 不带 JSON 体；异步轮询只 GET；远端 ID 作为单段百分号编码；不把凭据或 URL 查询参数写入错误。
-- **日志与本地化**　复用 T4 的 `task_id` 日志；模板未知字段记 `debug`。错误码沿用 `providers.*`。
-- **测试与完成条件**　`cargo test -p providers --test media_adapters` 通过。覆盖模板同步、异步、报价、余额、重复模型、非法路径、认证冲突；火山图片、视频、取消和接单后保存失败继续。
+- **Purpose**　Make built-in Rust and declarative templates share the same submission, recovery and cancellation boundary.
+- **Prerequisites**　T2 ports, T4 flow.
+- **Files**　Modify `src/template.rs`, `src/builtin.rs`; create `tests/media_adapters.rs`.
+- **Interfaces**　Implement `TemplateAdapter::parse`, `ProviderRegistry::register_template`, and the `volcengine` `MediaProviderPlugin`.
+- **Steps**　Register a template only after full validation: version, ID, label/icon/rules, base URL, authentication conflicts, model uniqueness, paths, request methods, status classification, JSON Pointers and `assetOrigins`. Implement synchronous assets, asynchronous remote ID/polling, price and balance. `volcengine` exposes Seedream and Seedance through one provider and supports `baseUrl`, `videoModel` and `imageModel` overrides; images are synchronous, videos asynchronous, cancellation uses DELETE; price and balance are unsupported.
+- **Caveats**　Template GETs carry no JSON body; asynchronous polling is GET only; remote IDs are single-segment percent-encoded; do not write credentials or URL query parameters into errors.
+- **Logging and localization**　Reuse T4's `task_id` logging; unknown template fields are logged at `debug`. Error codes reuse `providers.*`.
+- **Tests and completion criteria**　`cargo test -p providers --test media_adapters` passes. Cover template sync, async, price, balance, duplicate models, invalid paths and authentication conflicts; Volcengine images, videos, cancellation and continuing after a save failure post-acceptance.
 
-### T6 复核与交接
+### T6 Review and handoff
 
-- **目的**　验证实现与契约一致，供 `agent` 与 `app` 使用。
-- **前置**　T3–T5。
-- **文件**　更新模块规格的验收点和有证据的未通过项。
-- **接口**　比较 `src/contracts.rs` 与规格，核对调用方导入和稳定码。
-- **步骤**　运行 code-review-skill，核对凭据清洗、SSE 完成边界、取消、检查点恢复与依赖图。记录文本首事件、下载峰值内存和取消收尾。
-- **日志与本地化**　确认无提示词、回复、文件内容进入 `info` 及以上；交付错误码与阶段码表。
-- **测试与完成条件**　执行第 7 节并记录平台与结果。
+- **Purpose**　Verify that the implementation matches the contract, for `agent` and `app` to use.
+- **Prerequisites**　T3–T5.
+- **Files**　Update the module specification's acceptance points and evidenced failures.
+- **Interfaces**　Compare `src/contracts.rs` with the specification; check caller imports and stable codes.
+- **Steps**　Run code-review-skill and check credential sanitization, SSE completion boundaries, cancellation, checkpoint recovery and the dependency graph. Record text first-event latency, download peak memory and cancellation drain.
+- **Logging and localization**　Confirm that no prompts, replies or file contents reach `info` or above; deliver the error code and stage code tables.
+- **Tests and completion criteria**　Run section 7 and record platform and results.
 
-## 7. 最终验收
+## 7. Final acceptance
 
 ```sh
 cargo fmt --check
@@ -130,4 +130,4 @@ cargo metadata --locked --no-deps --format-version 1
 git diff --check
 ```
 
-命令均退出 0。验收以模块规格为准。
+All commands exit 0. Acceptance follows the module specification.

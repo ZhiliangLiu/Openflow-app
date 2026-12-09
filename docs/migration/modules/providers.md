@@ -1,118 +1,118 @@
 # `providers`
 
-> 优先级：P1　负责 agent：未分配　类型：业务 crate　位置：`crates/providers/`
+> Priority: P1　Owner agent: unassigned　Type: business crate　Location: `crates/providers/`
 
-## 职责
+## Responsibilities
 
-和模型供应商打交道的全部网络层，不含会话与界面。
+The entire network layer that talks to model providers, excluding sessions and the interface.
 
-- **文本模型**：按协议（`openai-completions`、`openai-responses`、`anthropic-messages`）发请求、流式返回、工具调用分片的拼装、思考增量、用量统计、取消。
-- **图片、视频、音频生成**：统一请求形状，提交、轮询、下载、恢复、取消，每个任务独立进度与结果。媒体适配来源包括内置 Rust、声明式模板与 Wasm 插件。
-- **供应商配置**：自定义供应商（地址、密钥、请求头、协议、模型清单、推理档位映射、上下文上限），文本模型列表拉取。
-- **报价与余额**：生成前的只读估价、账户余额查询。
-- **模型能力**：上下文窗口、最大输出、推理档位，以及内置模型目录的推断规则。
-- **供应商扩展端口**：第三方供应商适配以 Wasm 插件提供时，通过本模块定义的 trait 接入（实现由 `app` 适配 `plugins`）。
+- **Text models**: send requests per protocol (`openai-completions`, `openai-responses`, `anthropic-messages`), stream responses, assemble tool-call fragments, thinking deltas, usage statistics, cancellation.
+- **Image, video and audio generation**: a unified request shape; submit, poll, download, resume, cancel; each task has independent progress and results. Media adapter sources include built-in Rust, declarative templates and Wasm plugins.
+- **Provider configuration**: custom providers (address, key, headers, protocol, model list, reasoning level mapping, context limits), text model list fetching.
+- **Price and balance**: read-only pre-generation estimates, account balance queries.
+- **Model capabilities**: context window, maximum output, reasoning levels, and the inference rules of the built-in model catalog.
+- **Provider extension port**: when third-party provider adapters are supplied as Wasm plugins, they connect through the trait defined by this module (implemented by `app` adapting `plugins`).
 
-## master 参考
+## master reference
 
-路径相对仓库根目录，用 `git show master:<路径>` 查看。
+Paths are relative to the repository root; view them with `git show master:<path>`.
 
-| 路径 | 内容 | 保留 | 丢弃 |
+| Path | Content | Keep | Discard |
 |---|---|---|---|
-| `apps/server/src/utils/ai/provider.ts` | 文本供应商配置结构 `providerSchema`、`getProviderBaseUrl`、推理档位、模型限制 | 配置字段（`apiUrl`、`apiKey`、`headers`、`protocol`、`maxRequestImageBytes`、`maxRequestBytes`、`models[]` 含 `id`、`label`、`contextWindow`、`maxOutputTokens`、`reasoningEfforts`）；请求头校验（名称合法且不区分大小写不重复）；`getProviderBaseUrl` 的规范化（去尾斜杠；Anthropic 去掉末尾 `/v1`，其余根路径补 `/v1`）；推理档位 `off/minimal/low/medium/high/xhigh/max`，缺省为低中高；显式声明的接口值，仅 `off` 可省略；"中转站只继承同 ID 模型共同支持且接口值一致的档位，不猜别名"；`getModelLimits` 的优先级（内置上限表，其次用户配置，其次内置目录同名一致值，兜底 262144 与 32768） | 依赖 `@earendil-works/pi-ai` 的内置模型目录实现（改为自己维护的目录数据） |
-| `apps/server/src/utils/ai/modelContextLimits.ts` | 模型上下文与输出上限表，按完整 ID、规范化名与有限别名匹配，具体型号与日期版本优先 | 匹配规则与数据 | 无 |
-| `apps/server/src/utils/ai/models.ts` | 拉取供应商模型列表 | 请求头与错误处理 | 无 |
-| `apps/server/src/utils/ai/requestFiles.ts`、`billingUsage.ts` | 请求内文件（图片）大小控制、用量 | 图片与请求体大小限制逻辑；用量字段（输入、输出、缓存读、缓存写）；默认预算：单次请求图片总量 20 MiB、请求体 32 MiB，可由供应商配置覆盖 | 扣费 |
-| `apps/server/src/utils/ai/files.ts` | 文本请求的文件上传适配：仅 DeepSeek（来源 `https://api.deepseek.com`，路径为空、`/v1`、`/anthropic`、`/anthropic/v1`，三种协议）；图片上传后以文件 ID 引用；上传带 7 天过期，返回的过期时间须晚于当前一小时以后；单文件 64 MiB、总量 200 MiB、600 张；按内容哈希缓存文件 ID；供应商以 400/404/422 并在错误体中指明文件过期、删除或不存在时，替换失效 ID 并重试一次；上传请求带 `Connection: close`；DeepSeek 不接收视频，返回说明文本 | 适配器范围、限额、过期与重试规则、缓存键 | 进程内待上传表；没有 Anthropic Files 适配器，不新增 |
-| `apps/server/src/utils/ai/index.ts`（`portableTools`） | 发给供应商前的工具参数处理：剥离 `$defs` 与 `definitions` 引用，展开为自包含 schema | 剥离规则 | 无 |
-| `apps/server/src/routes/ai/generate.ts` | 非 agent 的单次文本生成：校验上限（消息 2000 条、单条内容块 1000 个、工具 32 个、工具参数 JSON 100 KB、系统提示 100 000 字符、引用 32 个、整个上下文 8 MB），按 `references` 读取工作区素材后发送 | 上限与校验 | 计费、SSE 壳、多租户路由 |
-| `apps/server/src/utils/media/billing.ts` | 报价与余额的调用方式：报价 8 秒、余额 20 秒的单次期限；报价结果最多 500 项、30 秒缓存（失败结果 5 秒），`fresh` 绕过缓存；余额按账户保存快照并在刷新时合并 | 期限与缓存数值 | 扣费 |
-| `apps/server/src/routes/providers/debug/*`、`utils/media/provider.ts`（`processMedia`） | 调试面板对 TS 源码的检视与试运行；供应商在提交前改写请求的 `processMedia` 钩子 | 无 | 全部不迁移：二者都依附于 TS 源码机制。请求预处理由各适配器在自己的 `generate` 内完成 |
-| `apps/server/src/lib/modelReasoning.ts`、`mediaModelRequest.ts` | 推理档位常量、媒体模型请求构造 | 档位常量 | 无 |
-| `packages/providers/types.d.ts`、`index.ts` | **媒体供应商的公共接口**（TS 类型声明）：`ProviderDefinition`（`generateImage/Video/Audio`、`resumeTask`、`processMedia`、`getPrice`、`getBalance`）、`ImageRequest`、`VideoRequest`、`AudioRequest`、`MediaInput`（`url`、`base64`、`binary`）、`ProviderModel`（模式、尺寸、比例、时长与分辨率映射、音色、`rules` 表单规则）、`ProviderTaskData`（可持久化的恢复数据，禁止含密钥与二进制）、`ProviderPrice`、`ProviderPriceRequest`（参考素材只传元信息）、`ProviderBalance`；`getVideoRatios`（按时长与分辨率合并比例，缺省 16:9、9:16、1:1、4:3、3:4）、`getQuoteTotal`（解析展示价为总额，明确区分"单价"与"总价"） | 请求字段与语义、模式枚举、报价解析规则、恢复语义（接单后立即保存恢复数据，恢复时不重复提交） | 供应商以 TS 源码写成并在 VM 里运行的机制；`this.tool` 里的 `Bun` 与 `fluent-ffmpeg` 工具 |
-| `apps/server/src/utils/media/provider.ts` | 媒体供应商文件管理：用户安装的 `.ts` 源码在数据目录 `providers/`，在 VM 里加载；模型清单可替换而保留函数；密钥放在 `settings.mediaProviderConfigs.<id>.apiKey`；强提醒使用 `terminal` 的源码 | 供应商配置存放位置与字段（见数据格式）；模型清单 `mediaModelsSchema`（ID 唯一、最多 2000 个、`type` 为 `text/image/video/audio`、未知字段保留） | **整个"用户 TS 源码供应商"机制**（替代方式见[供应商迁移](#供应商迁移)） |
-| `apps/server/src/utils/media/generation.ts`、`tasks.ts`、`schemas.ts` | 生成流程与任务：检查点 `MediaGenerationCheckpoint`（供应商数据、已得到的 URL 资源、数量、已落盘文件含哈希）；状态 `running/interrupted/succeeded/failed/cancelled`；`isMediaNotSubmitted`（只有宿主确认"尚未调用供应商"才算未提交）；引用媒体顺序处理；只持久化下载地址，二进制直接落盘；失败只回滚本次创建的文件；`resume` 不重复提交；取消幂等 | 检查点语义、恢复、未提交判定、落盘与回滚规则 | 扣费（`billing.ts`、`chargeStatus`、`held`）、多租户身份 |
-| `apps/server/src/utils/media/priceReference.ts`、`billing.ts` | 参考素材元信息提取、报价与扣费 | 报价所需元信息 | 扣费 |
-| `apps/server/src/routes/ai/`、`routes/providers/`（`media/*`、`models.ts`、`debug/*`） | 路由壳：供应商增删改查、模型列表、调试运行 | 业务行为：保存要带 `revision` 做冲突检测；调试面板入口 | 路由壳 |
-| `packages/providerWeb/`、`packages/nodeShared/src/useNodeGeneration.ts`、`mediaModelJob.ts`、`useMediaPrice.ts` | 配置界面数据与节点侧的生成流程 | 参考表单规则与价格提醒的触发条件 | 属于 `ui` / `app` |
+| `apps/server/src/utils/ai/provider.ts` | Text provider configuration structures `providerSchema`, `getProviderBaseUrl`, reasoning levels, model limits | Configuration fields (`apiUrl`, `apiKey`, `headers`, `protocol`, `maxRequestImageBytes`, `maxRequestBytes`, `models[]` with `id`, `label`, `contextWindow`, `maxOutputTokens`, `reasoningEfforts`); header validation (valid names, no case-insensitive duplicates); `getProviderBaseUrl` normalization (strip the trailing slash; for Anthropic strip a trailing `/v1`, for others append `/v1` to a root path); reasoning levels `off/minimal/low/medium/high/xhigh/max`, defaulting to low, medium and high; explicitly declared interface values, with only `off` omittable; "a relay station inherits only levels commonly supported by models with the same ID whose interface values also match; aliases are not guessed"; `getModelLimits` priority (built-in limit table, then user configuration, then consistent values for the same name in the built-in catalog, falling back to 262144 and 32768) | The built-in model catalog implementation that depends on `@earendil-works/pi-ai` (replaced by self-maintained catalog data) |
+| `apps/server/src/utils/ai/modelContextLimits.ts` | Model context and output limit table, matched by complete ID, normalized name and limited aliases, with specific model variants and dated versions taking priority | Matching rules and data | None |
+| `apps/server/src/utils/ai/models.ts` | Fetch provider model lists | Headers and error handling | None |
+| `apps/server/src/utils/ai/requestFiles.ts`, `billingUsage.ts` | In-request file (image) size control, usage | Image and request body size limit logic; usage fields (input, output, cache read, cache write); default budgets: 20 MiB of images per request and 32 MiB request body, overridable by provider configuration | Billing |
+| `apps/server/src/utils/ai/files.ts` | File upload adaptation for text requests: DeepSeek only (source `https://api.deepseek.com`, paths empty, `/v1`, `/anthropic`, `/anthropic/v1`, all three protocols); uploaded images are referenced by file ID; uploads expire after 7 days, and the returned expiry must be later than one hour from now; 64 MiB per file, 200 MiB in total, 600 images; file IDs cached by content hash; when the provider responds 400/404/422 with a body stating the file expired, was deleted or does not exist, replace the invalid ID and retry once; upload requests carry `Connection: close`; DeepSeek does not accept video, so return an explanatory text | Adapter scope, limits, expiry and retry rules, cache key | The in-process pending-upload table; no Anthropic Files adapter is added |
+| `apps/server/src/utils/ai/index.ts` (`portableTools`) | Tool argument processing before sending to the provider: strip `$defs` and `definitions` references, expanding them into a self-contained schema | Stripping rules | None |
+| `apps/server/src/routes/ai/generate.ts` | Single text generation outside the agent: validate limits (2000 messages, 1000 content blocks per message, 32 tools, 100 KB tool argument JSON, 100 000 characters of system prompt, 32 references, 8 MB whole context), read workspace assets per `references`, then send | Limits and validation | Billing, SSE shell, multi-tenant routes |
+| `apps/server/src/utils/media/billing.ts` | How price and balance are called: single-request deadlines of 8 seconds for price and 20 seconds for balance; price results capped at 500 entries with a 30-second cache (5 seconds for failures), `fresh` bypasses the cache; balances are stored per account as snapshots and merged on refresh | Deadlines and cache values | Billing |
+| `apps/server/src/routes/providers/debug/*`, `utils/media/provider.ts` (`processMedia`) | Inspection and trial runs of TS source in the debug panel; the `processMedia` hook by which providers rewrite requests before submission | None | Nothing is migrated: both are tied to the TS source mechanism. Request preprocessing is done by each adapter inside its own `generate` |
+| `apps/server/src/lib/modelReasoning.ts`, `mediaModelRequest.ts` | Reasoning level constants, media model request construction | Level constants | None |
+| `packages/providers/types.d.ts`, `index.ts` | **Public interface of media providers** (TS type declarations): `ProviderDefinition` (`generateImage/Video/Audio`, `resumeTask`, `processMedia`, `getPrice`, `getBalance`), `ImageRequest`, `VideoRequest`, `AudioRequest`, `MediaInput` (`url`, `base64`, `binary`), `ProviderModel` (mode, size, ratio, duration and resolution mappings, voices, `rules` form rules), `ProviderTaskData` (persistable recovery data, which must not contain secrets or binaries), `ProviderPrice`, `ProviderPriceRequest` (reference assets pass metadata only), `ProviderBalance`; `getVideoRatios` (merge ratios by duration and resolution, defaulting to 16:9, 9:16, 1:1, 4:3, 3:4), `getQuoteTotal` (parse the displayed price as the total, clearly distinguishing "unit price" from "total price") | Request fields and semantics, mode enumerations, price parsing rules, recovery semantics (save recovery data immediately after acceptance; do not resubmit on recovery) | The mechanism by which providers are written as TS source and run in a VM; the `Bun` and `fluent-ffmpeg` tools in `this.tool` |
+| `apps/server/src/utils/media/provider.ts` | Media provider file management: user-installed `.ts` source in the data directory `providers/`, loaded in a VM; model lists replaceable while functions are retained; keys in `settings.mediaProviderConfigs.<id>.apiKey`; strong warnings use the `terminal` source | Where provider configuration is stored and its fields (see data format); model list `mediaModelsSchema` (unique IDs, at most 2000, `type` is `text/image/video/audio`, unknown fields preserved) | **The entire "user TS source provider" mechanism** (for the replacement, see [provider migration](#provider-migration)) |
+| `apps/server/src/utils/media/generation.ts`, `tasks.ts`, `schemas.ts` | Generation flow and tasks: checkpoint `MediaGenerationCheckpoint` (provider data, URL assets already obtained, count, files already written to disk with hashes); states `running/interrupted/succeeded/failed/cancelled`; `isMediaNotSubmitted` (counts as not submitted only when the host confirmed "the provider was not called"); reference media processed in order; only download addresses persisted, binaries written straight to disk; a failure rolls back only the files created by this run; `resume` does not resubmit; cancellation is idempotent | Checkpoint semantics, recovery, not-submitted determination, persistence and rollback rules | Billing (`billing.ts`, `chargeStatus`, `held`), multi-tenant identity |
+| `apps/server/src/utils/media/priceReference.ts`, `billing.ts` | Reference asset metadata extraction, price and billing | Metadata required for price | Billing |
+| `apps/server/src/routes/ai/`, `routes/providers/` (`media/*`, `models.ts`, `debug/*`) | Route shells: provider create/read/update/delete, model lists, debug runs | Business behavior: saves must carry `revision` for conflict detection; debug panel entry | Route shells |
+| `packages/providerWeb/`, `packages/nodeShared/src/useNodeGeneration.ts`, `mediaModelJob.ts`, `useMediaPrice.ts` | Configuration interface data and node-side generation flows | Reference form rules and the trigger conditions for price reminders | Belongs to `ui` / `app` |
 
-## 边界（不做什么）
+## Boundaries (what this module does not do)
 
-- **不做会话与 Agent 循环**：消息历史、工具调度、压缩、子 Agent 在 `agent`。本模块只提供"发一次请求、得到流"。
-- **不落盘**：生成的字节返回给调用方（`app` 交给 `workspace`）。任务检查点同样以值的形式交给 `app` 持久化。
-- **不做界面**：配置表单、价格提醒文案、进度条在 `ui`。
-- **不扣费**：账户、网关、计费是多租户范围，不迁移；只保留"报价与余额查询"这类供应商自己的只读能力。
-- **不运行供应商脚本**：不嵌入 JS 运行时。第三方供应商适配只能是内置 Rust 适配器、声明式配置，或经端口接入的 Wasm 插件。
-- **不保存查询缓存**：报价缓存与余额快照由 `app` 持有；本模块的 `price` 与 `balance` 每次都发起一次真实查询。
-- 不依赖 `agent`（反过来 `agent` 可依赖本模块）。
+- **No sessions or Agent loop**: message history, tool scheduling, compaction and sub-agents live in `agent`. This module only provides "send one request, get a stream".
+- **No disk writes**: generated bytes are returned to the caller (`app` hands them to `workspace`). Task checkpoints are likewise handed to `app` as values to persist.
+- **No interface**: configuration forms, price reminder copy and progress bars live in `ui`.
+- **No billing**: accounts, gateways and billing are multi-tenant scope and are not migrated; only read-only provider capabilities such as "price and balance queries" are kept.
+- **No provider scripts**: no JS runtime is embedded. Third-party provider adapters can only be built-in Rust adapters, declarative configuration, or Wasm plugins connected through the port.
+- **No query caching**: price caches and balance snapshots are held by `app`; this module's `price` and `balance` make one real query each time.
+- Does not depend on `agent` (conversely, `agent` may depend on this module).
 
-## 允许的依赖
+## Allowed dependencies
 
-内部：`types`、`logging`。第三方：
+Internal: `types`, `logging`. Third-party:
 
-| 用途 | 选型 | 说明 |
+| Purpose | Choice | Notes |
 |---|---|---|
-| HTTP | `reqwest`（`rustls`，`stream`） | 与 `MIGRATION_PLAN.md` §3 一致 |
-| SSE | `eventsource-stream` | 逐事件解析，禁用自动重连；三协议直接映射到 `TextEvent` |
-| 模板与校验 | `url`、`sha2`、`base64`、`regex`、`unicode-normalization` | 路径与来源校验、模板摘要、媒体编码、模型限制规则 |
-| 媒体流 | `async-stream` | 组合检查点与轮询步骤 |
-| 序列化 | `serde`、`serde_json` | |
-| 异步 | `tokio`、`futures` | |
-| 时间 | 标准库 `Duration` + `tokio::time` | 超时与轮询退避 |
+| HTTP | `reqwest` (`rustls`, `stream`) | Consistent with `MIGRATION_PLAN.md` §3 |
+| SSE | `eventsource-stream` | Per-event parsing with automatic reconnection disabled; the three protocols map directly to `TextEvent` |
+| Templates and validation | `url`, `sha2`, `base64`, `regex`, `unicode-normalization` | Path and origin validation, template digests, media encoding, model limit rules |
+| Media streams | `async-stream` | Compose checkpoint and polling steps |
+| Serialization | `serde`, `serde_json` | |
+| Async | `tokio`, `futures` | |
+| Time | standard library `Duration` + `tokio::time` | Timeouts and polling backoff |
 
-依赖规则见 [`../AGENTS.md`](../AGENTS.md)。
+For dependency rules see [`../AGENTS.md`](../AGENTS.md).
 
-## 设计
+## Design
 
-### 三条请求路径
+### Three request paths
 
-1. **文本**：`TextClient::stream(request, cancel)` 返回事件流。事件包括文本增量、思考增量、工具调用开始、工具参数增量、工具调用完成、用量、结束原因、错误。三种协议映射到同一事件类型；工具参数分片按供应商差异拼装后再对外给出完整 JSON。
-2. **媒体生成**：`app` 分配任务 ID 后，`MediaClient::generate` 返回 `TaskEvent` 流。同步供应商返回结果，异步供应商提交、保存远端任务标识、轮询、下载。检查点经 `TaskCheckpointSink` 等待确认，恢复从 `resume` 进入。
-3. **查询类**：报价、余额、文本模型列表，都是一次请求加结果，可取消。
+1. **Text**: `TextClient::stream(request, cancel)` returns an event stream. Events include text deltas, thinking deltas, tool call started, tool argument deltas, tool call finished, usage, finish reason, errors. The three protocols map to the same event type; tool argument fragments are assembled according to provider differences before the complete JSON is exposed.
+2. **Media generation**: after `app` assigns a task ID, `MediaClient::generate` returns a `TaskEvent` stream. Synchronous providers return results directly; asynchronous providers submit, save the remote task identifier, poll and download. Checkpoints wait for confirmation through `TaskCheckpointSink`; recovery enters through `resume`.
+3. **Query-style**: price, balance and text model lists are all one request plus a result, and are cancellable.
 
-### 文本协议验收门槛
+### Text protocol acceptance thresholds
 
-| 协议 | 请求和模型发现 | 流式差异 |
+| Protocol | Requests and model discovery | Streaming differences |
 |---|---|---|
-| OpenAI Chat Completions | `/chat/completions`、`/models` | 按选择和工具索引关联调用 ID，合并文本、思考和工具参数增量，接收结束原因后的最终用量。 |
-| OpenAI Responses | `/responses`、`/models` | 区分输出项 ID 和供工具结果回传的调用 ID。按输出项合并参数，完整参数事件用于核对已有分片。 |
-| Anthropic Messages | `/v1/messages`、`/v1/models` | 按内容块索引关联调用 ID，按起止事件闭合块。模型列表支持游标分页，拒绝缺失或重复游标。 |
+| OpenAI Chat Completions | `/chat/completions`, `/models` | Associate call IDs by choice and tool index; merge text, thinking and tool argument deltas; receive final usage after the finish reason. |
+| OpenAI Responses | `/responses`, `/models` | Distinguish output item IDs from call IDs used to return tool results. Merge arguments per output item; complete argument events are used to verify existing fragments. |
+| Anthropic Messages | `/v1/messages`, `/v1/models` | Associate call IDs by content block index and close blocks by start and stop events. Model lists support cursor pagination; missing or duplicate cursors are rejected. |
 
-协议事件、字段与请求示例参照供应商文档。 [OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) · [OpenAI Responses 流事件](https://developers.openai.com/api/reference/resources/responses/streaming-events) · [Anthropic Messages 流事件](https://platform.claude.com/docs/en/build-with-claude/streaming) · [Anthropic 模型列表](https://platform.claude.com/docs/en/api/models/list)
+For protocol events, fields and request examples, see the provider documentation. [OpenAI Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) · [OpenAI Responses stream events](https://developers.openai.com/api/reference/resources/responses/streaming-events) · [Anthropic Messages stream events](https://platform.claude.com/docs/en/build-with-claude/streaming) · [Anthropic model list](https://platform.claude.com/docs/en/api/models/list)
 
-路径拼接沿用 `getProviderBaseUrl` 的旧网关前缀规则。模型查询对旧版 `fetchProviderModels` 验证默认认证及自定义请求头、标签与模型上限映射、去重、取消和 30 秒的总超时。禁用自动重定向。
+Path joining follows the legacy gateway prefix rules of `getProviderBaseUrl`. Model queries follow the legacy `fetchProviderModels` behavior: default authentication and custom headers, label and model limit mapping, deduplication, cancellation and a 30-second total timeout. Automatic redirects are disabled.
 
-每个文本请求使用单个输出选择。独立缓冲交错调用的分片，仅对收到协议完成边界且可解析为 JSON 对象的调用发布 `ToolCallFinished`。空参数必须由协议明确表示为空对象。无调用 ID、冲突的完成内容、未闭合的调用、非法 JSON 或缺少结束标记的断流以 `BadResponse` 终止。先归一化最终用量，再发唯一的 `Finished`。失败和取消由错误结束流，保留此前已交付的增量。协议要求后续请求回传的签名或加密推理数据用 `ReasoningReplay` 原样交给调用方，与相应思考块关联，只回传给原协议与供应商，且按会话内容处理。`providers` 管工具参数的线协议解析，`agent` 验证工具 schema 并决定执行时机。
+Each text request uses a single output selection. Buffer fragments of interleaved calls independently, and publish `ToolCallFinished` only for calls that have received the protocol completion boundary and can be parsed as a JSON object. Empty arguments must be explicitly represented as an empty object by the protocol. Calls without a call ID, conflicting completion content, unclosed calls, invalid JSON, or a broken stream missing the finish marker terminate with `BadResponse`. Normalize final usage before emitting a single `Finished`. Failures and cancellation end the stream with an error, preserving deltas already delivered. Signature or encrypted reasoning data that the protocol requires to be returned in later requests is handed to the caller verbatim as `ReasoningReplay`, associated with the corresponding thinking block, returned only to the original protocol and provider, and handled as session content. `providers` handles wire-protocol parsing of tool arguments; `agent` validates tool schemas and decides when to execute.
 
-三协议直接建立在 `reqwest` 与 `eventsource-stream` 上，保证请求头、地址规范化、图片预算、思考增量、交错工具分片、用量、结束原因和取消都有同一套测试。夹具按官方文档构造并脱敏。
+The three protocols are built directly on `reqwest` and `eventsource-stream`, ensuring that headers, address normalization, image budgets, thinking deltas, interleaved tool fragments, usage, finish reasons and cancellation are covered by the same set of tests. Fixtures are constructed from the official documentation and sanitized.
 
-### 供应商迁移
+### Provider migration
 
-| 来源 | 用途 |
+| Source | Purpose |
 |---|---|
-| 内置 Rust 适配器 | 火山方舟 `volcengine`：Seedream 图片与 Seedance 视频，包含端点覆盖、异步轮询与取消。 |
-| 声明式模板 | 用固定 HTTP 操作和 JSON 字段映射覆盖简单媒体协议。 |
-| Wasm 插件 | 通过 `MediaProviderPlugin` 提供模板无法表达的协议。Colab 供应商按此方式由 `app` 适配 `plugins`；本 crate 只定义端口并用 fake 验收。 |
+| Built-in Rust adapters | Volcengine Ark `volcengine`: Seedream images and Seedance video, including endpoint overrides, asynchronous polling and cancellation. |
+| Declarative templates | Cover simple media protocols with fixed HTTP operations and JSON field mappings. |
+| Wasm plugins | Provide protocols that templates cannot express through `MediaProviderPlugin`. The Colab provider is adapted this way by `app` integrating `plugins`; this crate only defines the port and accepts it with a fake. |
 
-旧 `providers/*.ts` 只做清单：`app` 列出有效文件名、供应商 ID、文件 SHA-256 与 `settings.mediaProviderConfigs.<id>` 中出现的配置键，不解析源码，不执行脚本，也不从源码中读取模型清单或表单。没有 TS 解析器，JS 运行时又不在范围内，所以旧 TS 里的模型与表单不能复用；用户为每个 ID 选定新的适配来源（内置、模板或 Wasm 插件）后，模型清单与表单规则以新来源为准，凭据仍沿用 `settings.mediaProviderConfigs.<id>.apiKey`。旧文件原样保留，只有用户逐文件确认后才由 `app` 删除。每个 ID 只允许一个活动适配来源。
+Legacy `providers/*.ts` is inventoried only: `app` lists effective file names, provider IDs, file SHA-256 values and configuration keys present in `settings.mediaProviderConfigs.<id>`; it does not parse source, execute scripts, or read model lists or forms from source. Since there is no TS parser and a JS runtime is out of scope, models and forms in legacy TS cannot be reused; after the user picks a new adapter source (built-in, template or Wasm plugin) for each ID, the model list and form rules follow the new source, while credentials keep using `settings.mediaProviderConfigs.<id>.apiKey`. Legacy files are kept as is and are deleted by `app` only after the user confirms each file. Only one active adapter source is allowed per ID.
 
-旧检查点先核对已发布产物，再由声明支持该旧格式的同 ID 适配器解析恢复数据：适配器实现可选方法 `legacy_task_data`，把旧 `providerData` 映射为 `ProviderTaskData`，缺省返回 `None`。仅同名或只保留旧配置不足以证明可以恢复。旧版把检查点存成 `media<sha>.bin` 的情形（不超过 140 MiB）由 `app` 在恢复前还原为检查点 JSON 与已发布文件，再交给 `resume`；本模块不读取旧 blob。
+For a legacy checkpoint, published artifacts are checked first, and then an adapter with the same ID that declares support for the legacy format parses the recovery data: the adapter implements the optional method `legacy_task_data`, mapping legacy `providerData` to `ProviderTaskData`, returning `None` by default. Having the same name, or only preserving legacy configuration, is not enough evidence that recovery is possible. When the legacy version stored a checkpoint as `media<sha>.bin` (at most 140 MiB), `app` restores it into checkpoint JSON and published files before recovery and then hands it to `resume`; this module does not read legacy blobs.
 
-### 声明式媒体模板
+### Declarative media templates
 
-版本 1 为 UTF-8 JSON。由 `app` 读取和保存，通过 `ProviderRegistry::register_template` 传入字节及独立凭据。解析和完整校验成功后才允许发送请求。模板文档的形状如下。同一媒体类型在 `operations` 内使用其小写类型名。
+Version 1 is UTF-8 JSON. `app` reads and saves it, and passes bytes plus separate credentials through `ProviderRegistry::register_template`. Requests may be sent only after parsing and full validation succeed. The shape of a template document follows. Within `operations`, the same media type uses its lowercase type name.
 
-| 字段 | 契约 |
+| Field | Contract |
 |---|---|
-| `version`、`id`、`label`、`icon`、`readme`、`rules`、`models` | `version` 为 1，ID 与注册项相同；`label` 缺省为 ID。`icon`、`readme` 与 `rules` 是界面元数据，`providers` 原样交给宿主。模型沿用媒体模型清单，ID 必须唯一。 |
-| `baseUrl`、`headers`、`authentication`、`assetOrigins` | 固定 HTTP(S) 基地址，禁止用户信息、查询和片段。自定义请求头按大小写无关校验。认证支持无凭据、Bearer 或固定名称请求头，凭据由宿主注入，认证头和自定义头重名时拒绝注册。`assetOrigins` 额外授权的产物来源；未声明时只允许基地址同源。 |
-| `operations` | 按图片、视频、音频分别声明 `generate` 和可选的 `price`。至少有一项生成能力，余额使用顶层可选 `balance`，同一供应商只有一个查询定义。 |
-| 请求模板 | 生成提交固定为 `POST`，其他操作固定 `GET` 或 `POST`。请求使用固定相对路径，`GET` 只能有查询参数。任务查询的路径可含单独的 `{remoteId}` 段，参数作为单段百分号编码。查询及 JSON 请求体的字段值是常量或来自受支持请求字段的 JSON Pointer。保留值类型，缺失的必需字段报错。 |
-| 同步响应映射 | 从 JSON 响应选取有序资源数组；每项映射 URL 与 MIME 类型。 |
-| 异步响应映射 | 提交响应映射非空远端任务 ID。固定 `GET` 轮询配置映射状态、可选进度和最终资源。等待、成功和失败状态值均显式且互斥。未知状态及缺失必要字段为响应错误。 |
-| 只读响应映射 | 报价映射 `ProviderPrice`，余额映射 `ProviderBalance`。素材引用只允许报价所需的元信息。 |
+| `version`, `id`, `label`, `icon`, `readme`, `rules`, `models` | `version` is 1, and the ID matches the registration entry; `label` defaults to the ID. `icon`, `readme` and `rules` are interface metadata that `providers` hands to the host verbatim. Models follow the media model list, and IDs must be unique. |
+| `baseUrl`, `headers`, `authentication`, `assetOrigins` | A fixed HTTP(S) base address; user information, query and fragment are forbidden. Custom headers are validated case-insensitively. Authentication supports no credentials, Bearer, or a fixed-name header; credentials are injected by the host, and a name collision between the auth header and a custom header rejects registration. `assetOrigins` additionally authorizes artifact origins; when not declared, only the same origin as the base address is allowed. |
+| `operations` | Declares `generate` and optionally `price` for image, video and audio separately. There is at least one generation capability; balance uses the top-level optional `balance`, and one provider has only one query definition. |
+| Request template | Generation submission is fixed to `POST`; other operations are fixed to `GET` or `POST`. Requests use fixed relative paths; `GET` may only have query parameters. Task query paths may contain a standalone `{remoteId}` segment, and the parameter is percent-encoded as a single segment. Query and JSON body field values are constants or JSON Pointers into supported request fields. Value types are preserved; a missing required field is an error. |
+| Synchronous response mapping | Select an ordered asset array from the JSON response; map each item's URL and MIME type. |
+| Asynchronous response mapping | Map the submission response to a non-empty remote task ID. The fixed `GET` polling configuration maps status, optional progress and final assets. Waiting, success and failure status values are all explicit and mutually exclusive. Unknown statuses and missing required fields are response errors. |
+| Read-only response mapping | Price maps to `ProviderPrice`, balance to `ProviderBalance`. Asset references allow only the metadata required for pricing. |
 
-同步图片模板示例使用占位域名。响应 `{"output":[{"url":"https://example.invalid/image.png","mime":"image/png"}]}` 映射为一项 PNG 产物。
+The synchronous image template example uses a placeholder domain. The response `{"output":[{"url":"https://example.invalid/image.png","mime":"image/png"}]}` maps to one PNG artifact.
 
 ```json
 {
@@ -144,77 +144,77 @@
 }
 ```
 
-映射值用 `{"from":"/field"}` 引用输入或用 `{"const":value}` 表达常量。允许省略的输入在引用中标 `"optional":true`。轮询型 `generate.response` 使用 `"type":"async"`、`remoteId` 与 `poll`。其中 `poll` 含 `request`、`status`、`pending`、`succeeded`、`failed`，可选 `progress`，以及相同的资源选择字段。状态映射的三个分类各用互斥的非空字符串数组。报价和余额使用相同的 `request` 结构，`response` 的各成员以相应响应字段名映射单个 JSON Pointer。请求相对路径拼接保留基地址前缀，拒绝绝对路径、协议相对路径和解码后可改变路径层次的分隔符或点段。产物下载只接受与基地址同源或 `assetOrigins` 声明的固定 HTTPS 来源（回环地址可使用 HTTP），逐次校验规范化后的协议、主机和端口，拒绝用户信息及片段。模板导入后由宿主确认该来源，响应内容不能新增网络授权。
+Mapping values reference inputs with `{"from":"/field"}` or express constants with `{"const":value}`. Omissible inputs are marked `"optional":true` in the reference. Polling-type `generate.response` uses `"type":"async"`, `remoteId` and `poll`. Here `poll` contains `request`, `status`, `pending`, `succeeded`, `failed`, an optional `progress`, and the same asset selection fields. The three categories of the status mapping each use a mutually exclusive non-empty string array. Price and balance use the same `request` structure, and each `response` member maps a single JSON Pointer by the corresponding response field name. Relative request path joining preserves the base address prefix and rejects absolute paths, protocol-relative paths, and separators or dot segments that could change the path hierarchy after decoding. Artifact downloads accept only fixed HTTPS origins that are the same origin as the base address or declared in `assetOrigins` (loopback addresses may use HTTP), validating the normalized protocol, host and port on each use and rejecting user information and fragments. After import, the host confirms this origin; response content cannot add network authorization.
 
-版本 1 将字段引用限定为 JSON Pointer 的对象键与数组索引，脚本、表达式、流程跳转以及动态网络目的地均不属于模板格式。提交、轮询和只读请求仅发往配置的基地址，不跟随重定向。产物 URL 以无供应商认证的 GET 下载，遵守相同的响应大小约束与取消信号；下载按[下载](#下载)一节的规则处理重定向。输入中的远端媒体 URL 可按映射原值交给供应商。模板执行器使用共用媒体流程，远端任务 ID 落盘后才能轮询，超时和未知状态保留检查点。模板版本 1 没有提交幂等能力声明，因此它的结果未知任务只查询或转交用户核对。更换模板、目标地址或凭据后，检查点身份不匹配即停止网络恢复。模板取消只返回 `NotCancellable`。
+Version 1 limits field references to object keys and array indices of JSON Pointers; scripts, expressions, flow jumps and dynamic network destinations are not part of the template format. Submission, polling and read-only requests go only to the configured base address and do not follow redirects. Asset URLs are downloaded with a GET without provider authentication, obeying the same response size constraints and cancellation signals; downloads handle redirects per the rules in [Download](#download). Remote media URLs in inputs may be passed to the provider by mapping the original value. The template executor uses the shared media flow; polling may begin only after the remote task ID has been persisted, and timeouts and unknown statuses preserve the checkpoint. Template version 1 has no submission idempotency declaration, so a task with an unknown result is only queried or handed to the user for verification. After changing the template, target address or credentials, a checkpoint identity mismatch stops network recovery. Template cancellation only returns `NotCancellable`.
 
-版本 1 冻结，能力边界如下；超出边界的协议用 Wasm 插件实现：
+Version 1 is frozen with the capability boundaries below; protocols beyond the boundary are implemented as Wasm plugins:
 
-| 能力 | 版本 1 |
+| Capability | Version 1 |
 |---|---|
-| 提交方式 | 单次 JSON `POST`；不支持 multipart 与先上传文件再引用的两步流程 |
-| 认证 | 无凭据、Bearer 或固定名称请求头；不支持令牌刷新、签名计算或按请求动态认证 |
-| 请求字段 | 常量或 JSON Pointer 取值；不支持表达式、拼接、条件与循环 |
-| 轮询 | 单个固定 `GET`，状态映射三分类；不支持多步轮询与分页结果 |
-| 幂等 | 没有提交幂等声明，结果未知任务只查询或转交用户核对 |
-| 模型清单 | 内联在模板里；不支持远程拉取 |
+| Submission method | A single JSON `POST`; multipart and two-step flows that upload a file and then reference it are unsupported |
+| Authentication | No credentials, Bearer, or a fixed-name header; token refresh, signature computation or per-request dynamic authentication are unsupported |
+| Request fields | Constants or JSON Pointer lookups; expressions, concatenation, conditionals and loops are unsupported |
+| Polling | A single fixed `GET` with a three-category status mapping; multi-step polling and paginated results are unsupported |
+| Idempotency | No submission idempotency declaration; tasks with unknown results are only queried or handed to the user for verification |
+| Model list | Inline in the template; remote fetching is unsupported |
 
-不兼容的新能力以新的 `version` 提供，版本 1 的解析规则不再变化。
+Incompatible new capabilities are provided as a new `version`, and the parsing rules of version 1 no longer change.
 
-### 密钥
+### Secrets
 
-密钥只在内存中以 `logging::Secret` 保存与传递，不写日志；设置里的位置与旧版相同（`settings.json`），写入走 `workspace`。错误信息里的密钥与 URL 查询参数在返回前清洗（旧版 `errorMessage` 做同样的事）。
+Secrets are held and passed in memory only as `logging::Secret` and are never written to logs; their location in settings is the same as the legacy version (`settings.json`), and writes go through `workspace`. Secrets and URL query parameters in error messages are sanitized before being returned (the legacy `errorMessage` does the same).
 
-### 取消与超时
+### Cancellation and timeouts
 
-所有请求带 `CancellationToken`，取消时中止本地请求并停止轮询。取消前已发送的生成请求仍可能在远端执行。只有送出前确知未提交，或有远端明确取消终态时，才报告确定的取消。读取错误正文最多 16 KiB、3 秒。模型列表和媒体元数据响应按 8 MiB 上限读取，单件媒体的下载或解码上限是旧版的 100 MiB。轮询间隔起始 1 秒、最大 30 秒；提交、任务与下载三个期限由适配器的 `MediaTimeouts` 声明并全部生效，火山视频与 Colab 视频的任务期限为 45 分钟，模板默认 30 分钟，超过则保留检查点。
+All requests carry a `CancellationToken`; cancellation aborts the local request and stops polling. A generation request already sent before cancellation may still be executing remotely. A definitive cancellation is reported only when it is known before sending that nothing was submitted, or when the remote side has an explicit cancelled terminal state. Error bodies are read for at most 16 KiB and 3 seconds. Model list and media metadata responses are read up to 8 MiB; the download or decode limit for a single media item is the legacy 100 MiB. Polling starts at 1 second and caps at 30 seconds; the three deadlines for submit, task and download are declared by the adapter's `MediaTimeouts` and all take effect; the task deadline is 45 minutes for Volcengine video and Colab video, and 30 minutes by default for templates, beyond which the checkpoint is preserved.
 
-只读请求对临时网络错误、429 或 5xx 最多重试两次。每次操作有总期限：模型列表 30 秒，报价 8 秒，余额 20 秒，期限覆盖全部重试与等待。重试间隔取 `Retry-After` 与退避中较大者，但超过剩余期限的等待不发生，此时直接返回最近一次错误，`RateLimited` 的建议秒数原样给出。取消随时终止等待。
+Read-only requests retry at most twice on transient network errors, 429 or 5xx. Each operation has a total deadline: 30 seconds for model lists, 8 seconds for price and 20 seconds for balance, covering all retries and waits. The retry interval is the larger of `Retry-After` and the backoff, but a wait exceeding the remaining deadline does not happen; in that case the most recent error is returned directly, with the `RateLimited` suggested seconds passed through as is. Cancellation terminates a wait at any time.
 
-### 下载
+### Download
 
-适配器返回的产物地址由 `MediaClient` 统一下载，适配器不自行下载。
+Artifact addresses returned by adapters are downloaded uniformly by `MediaClient`; adapters do not download on their own.
 
-- 每件产物的下载（含重定向与重试）受 `MediaTimeouts.download` 限制，超时后按下文规则处理。
-- 最多跟随 5 次重定向。初始地址必须通过适配器的来源校验；重定向目标须为 HTTPS（回环地址可用 HTTP），不得含用户信息，不得指向私网、链路本地或回环地址（初始地址本身为回环的测试配置除外）。重定向目标不要求出现在 `assetOrigins` 中，因为 CDN 跳转由源站决定；跨主机跳转后不再发送任何供应商认证头。
-- 体积上限 100 MiB，响应头声明超限或实际累计超限都中止。
-- MIME 类型以内容魔数检测为准；检测不出时才采用响应头，其次采用适配器声明。结果必须属于请求的媒体类型，且 MIME 在扩展名白名单内：`image/png`、`image/jpeg`、`image/webp`、`image/gif`、`image/avif`、`image/bmp`、`image/tiff`、`video/mp4`、`video/webm`、`video/quicktime`、`video/ogg`、`audio/mpeg`、`audio/wav`、`audio/ogg`、`audio/webm`、`audio/flac`、`audio/aac`、`audio/mp4`、`audio/opus`、`audio/pcm`。其余返回 `BadResponse`。
-- 返回 401、403、404、410 视为签名地址过期。检查点带 `provider_data` 时，`MediaClient` 调用适配器的恢复端口重新取回资源列表，按原索引替换地址并保存，再继续下载；一次任务内只刷新一次，刷新后数量变化即中止。没有远端 ID 的同步结果（如 Seedream）无法刷新，返回 `ResultUnknown`，保留已保存的资产记录。
-- 其他下载失败（网络、5xx、超时）在重试用尽后返回 `ResultUnknown`，检查点保持 `ResultsAvailable`；远端已产出结果，不得报告为普通失败。已下载并通过 `verified_indices` 的项不重复下载。
+- The download of each artifact (including redirects and retries) is limited by `MediaTimeouts.download`, and timeouts are handled per the rules below.
+- At most 5 redirects are followed. The initial address must pass the adapter's origin validation; the redirect target must be HTTPS (loopback addresses may use HTTP), must not contain user information, and must not point to private, link-local or loopback addresses (except in test configurations where the initial address itself is loopback). The redirect target does not have to appear in `assetOrigins`, because CDN hops are decided by the origin server; after a cross-host hop, no provider authentication headers are sent.
+- The size limit is 100 MiB; both a header-declared over-limit and an actual cumulative over-limit abort.
+- The MIME type is determined by content magic bytes; only when detection fails is the response header used, then the adapter declaration. The result must belong to the requested media type, and the MIME must be in the extension whitelist: `image/png`, `image/jpeg`, `image/webp`, `image/gif`, `image/avif`, `image/bmp`, `image/tiff`, `video/mp4`, `video/webm`, `video/quicktime`, `video/ogg`, `audio/mpeg`, `audio/wav`, `audio/ogg`, `audio/webm`, `audio/flac`, `audio/aac`, `audio/mp4`, `audio/opus`, `audio/pcm`. Anything else returns `BadResponse`.
+- A 401, 403, 404 or 410 response is treated as an expired signed address. When the checkpoint carries `provider_data`, `MediaClient` calls the adapter's recovery port to fetch the asset list again, replaces addresses by original index and saves them, then continues downloading; this refresh happens at most once per task, and a change in count after the refresh aborts. Synchronous results without a remote ID (such as Seedream) cannot be refreshed and return `ResultUnknown`, preserving the saved asset records.
+- Other download failures (network, 5xx, timeout) return `ResultUnknown` after retries are exhausted, with the checkpoint staying at `ResultsAvailable`; the remote side has produced results, so they must not be reported as an ordinary failure. Items already downloaded and passing `verified_indices` are not downloaded again.
 
-### 恢复
+### Recovery
 
-`MediaCheckpoint` 是由应用保存的版本化恢复记录。保留旧版 `MediaGenerationCheckpoint` 中的供应商数据、产物地址、数量、相对文件路径与哈希，另带提交阶段和签名产物地址的过期时间。凭据、原始请求或响应正文和二进制不写入检查点；签名 URL 可以保存在本地任务记录中，但不得进入日志。无法安全持久化的下载地址由支持的适配器重新取回。
+`MediaCheckpoint` is a versioned recovery record saved by the application. It preserves the provider data, artifact addresses, count, relative file paths and hashes from the legacy `MediaGenerationCheckpoint`, plus the submission stage and the expiry time of signed artifact addresses. Credentials, raw request or response bodies and binaries are not written to the checkpoint; signed URLs may be stored in the local task record but must not enter logs. Download addresses that cannot be safely persisted are fetched again by a supporting adapter.
 
-1. `app` 在加载检查点前确认持有任务所属工作区的独占编辑租约，并按 `TaskId` 取得进程内执行权，覆盖首次提交和恢复，直到在途请求完成且本次状态写入结束。首次检查点按全局任务 ID 独占创建，已有检查点使用修订比较，冲突先重读。发送前持久保存准备提交的记录，保存失败时可证明未提交。重启时无持久证据证明未发送的准备记录按结果未知处理。
-2. 发送后超时、连接中断、5xx 或无法解析确认响应，将任务置为 `ResultUnknown`。接单后优先把远端任务 ID 持久化，再开始轮询。得到最终资源列表后先保存结果数量、索引及可持久化的资源定位，再下载。已明确的远端失败或取消按对应终态收尾。取消或超时只停止本地等待时保留已知结果证据。
+1. Before loading a checkpoint, `app` confirms it holds the exclusive editing lease of the workspace the task belongs to, and acquires in-process execution rights by `TaskId`, covering both first submission and recovery until the in-flight request completes and the current state write finishes. The first checkpoint is created exclusively by global task ID; existing checkpoints use revision comparison, and conflicts are re-read first. The record to be submitted is persisted before sending; if saving fails, it is provable that nothing was submitted. On restart, a prepared record with no persisted evidence that it was not sent is treated as an unknown result.
+2. A timeout after sending, a dropped connection, a 5xx, or an unparseable confirmation response sets the task to `ResultUnknown`. Prefer persisting the remote task ID immediately after acceptance, then start polling. After obtaining the final asset list, first save the result count, indices and persistable asset locations, then download. Explicit remote failures or cancellations are closed with their corresponding terminal states. Cancellation or a timeout that only stops a local wait preserves the known result evidence.
 
-   检查点保存失败只有三种处理，按失败发生的时机区分：
+    A checkpoint save failure has only three handling paths, distinguished by when the failure occurs:
 
-   | 时机 | 处理 |
+   | Timing | Handling |
    |---|---|
-   | 发送前（`Prepared`） | 返回 `NotSubmitted`，不发送请求，可安全重试 |
-   | 接单后（`Accepted`） | 把远端 ID 保留在本次运行的内存里，继续轮询与下载，不尝试远端取消；通过进度码 `providers.checkpoint_unsaved` 向宿主暴露持久化失败，终态事件仍照常发出 |
-   | 结果列表（`ResultsAvailable`） | 返回 `ResultUnknown` 并带上远端 ID，不再下载 |
+   | Before sending (`Prepared`) | Return `NotSubmitted`; the request is not sent and retrying is safe |
+   | After acceptance (`Accepted`) | Keep the remote ID in memory for this run, continue polling and downloading, and do not attempt remote cancellation; expose the persistence failure to the host through the progress code `providers.checkpoint_unsaved`, and still emit terminal events as usual |
+   | Result list (`ResultsAvailable`) | Return `ResultUnknown` with the remote ID, and stop downloading |
 
-   资源列表同时含 URL 与字节时，只有全部为 URL 才写入检查点的 `assets`；含字节时只写 `asset_count`，字节结果直接下载或交给宿主发布，不进入检查点。
+    When the asset list contains both URLs and bytes, write `assets` to the checkpoint only if all entries are URLs; when it contains bytes, write only `asset_count`, and download the byte results directly or hand them to the host for publication without putting them in the checkpoint.
 
-   检查点字段由两方共同维护，合并规则如下：
+    Checkpoint fields are maintained by both sides, with the merge rules below:
 
-   | 字段 | 写入方 | 合并 |
+   | Field | Writer | Merge |
    |---|---|---|
-   | `version`、`provider_id`、`adapter_identity`、`connection_revision` | `MediaClient` 首次保存时写入 | 宿主原样保存，不改写 |
-   | `stage`、`provider_data`、`assets`、`asset_count` | `MediaClient` | `TaskCheckpointSink::save` 以传入值整体替换 |
-   | `files` | 宿主，在产物发布并验哈希后写入 | 保存 `MediaClient` 的检查点时保留已存的 `files`，不得被覆盖或清空 |
-   | `extra` | 双方各有自己的键 | 按键合并，未知键保留
-3. `app` 通过工作区核对任务归属和已发布产物的文件身份、相对路径、大小与哈希。已知预期数量且完整覆盖其索引时，`app` 直接复用产物。部分成功时传入已验证索引，`providers` 只返回缺失项，保留从 0 开始的原始索引。恢复得到的结果列表如数量变化、索引重复或越界即中止，保留所有已发布文件。适配器在重新查询或刷新下载地址时必须保持同一任务的产物顺序。
-4. 恢复先核对 `provider_id`。`adapter_identity` 或 `connection_revision` 与当前不同时仍允许恢复：优先使用同一任务的已保存资源，再用已知远端 ID 查询或刷新资源；身份变化只禁止重新提交。旧检查点没有 `adapter_identity` 时按空值读取，空值跳过身份比较。已知远端 ID 但查询失败、过期或被拒绝时仍保留该证据。阶段为 `Prepared` 且从未取得远端 ID 时不重放提交，`resume` 返回 `ResultUnknown`，宿主只能引导用户重新发起新的操作；`ResultUnknown` 的远端标识始终保留在任务记录中。
+   | `version`, `provider_id`, `adapter_identity`, `connection_revision` | Written by `MediaClient` on first save | The host saves them as is, without rewriting |
+   | `stage`, `provider_data`, `assets`, `asset_count` | `MediaClient` | `TaskCheckpointSink::save` replaces them wholesale with the passed values |
+   | `files` | The host, after artifacts are published and hashes verified | When saving `MediaClient`'s checkpoint, the existing `files` are preserved and must not be overwritten or cleared |
+   | `extra` | Both sides have their own keys | Merged by key; unknown keys are preserved
+3. `app` verifies task ownership and the file identity, relative paths, sizes and hashes of published artifacts through the workspace. When the expected count is known and fully covers its indices, `app` reuses the artifacts directly. On partial success it passes verified indices, and `providers` returns only the missing items, preserving the original indices starting at 0. If the recovered result list changes count, has duplicate or out-of-range indices, it aborts, preserving all published files. When re-querying or refreshing download addresses, the adapter must preserve the artifact order of the same task.
+4. Recovery checks `provider_id` first. When `adapter_identity` or `connection_revision` differs from the current values, recovery is still allowed: prefer the saved assets of the same task, then query or refresh assets with the known remote ID; an identity change only prohibits re-submission. A legacy checkpoint without `adapter_identity` is read as an empty value, and an empty value skips the identity comparison. When the remote ID is known but the query fails, expires or is rejected, that evidence is still preserved. When the stage is `Prepared` and no remote ID was ever obtained, the submission is not replayed; `resume` returns `ResultUnknown`, and the host can only guide the user to start a new operation; the remote identifier of a `ResultUnknown` is always preserved in the task record.
 
-## 契约（Contracts）
+## Contracts
 
-### 对外提供
+### Public interface
 
-公开契约以 `crates/providers/src/contracts.rs` 为准。以下列出调用方依赖的签名与稳定语义；字段、默认值与 builder 以该文件为准。
+The public contract is defined by `crates/providers/src/contracts.rs`. The signatures and stable semantics that callers depend on are listed below; fields, defaults and builders follow that file.
 
 ```rust
 pub struct TextClient;
@@ -430,7 +430,7 @@ pub struct ReasoningReplay { pub provider_id: String, pub protocol: Protocol, pu
 pub struct ToolDefinition { pub name: String, pub description: String, pub parameters: Value }
 ```
 
-`MessageBlock` 为 `#[non_exhaustive]`，外部 crate 通过 `text`、`image`、`video`、`document`、`thinking`、`tool_call`、`tool_result` 构造器创建块；`Video` 与 `Document` 的 `mime_type` 必须属于相应类别，协议不支持该类别的供应商在发送前返回 `Unsupported`；块结束事件由调用方在 `Finished` 前统一收尾。
+`MessageBlock` is `#[non_exhaustive]`; external crates create blocks through the `text`, `image`, `video`, `document`, `thinking`, `tool_call` and `tool_result` constructors; the `mime_type` of `Video` and `Document` must belong to the corresponding category, and a provider whose protocol does not support the category returns `Unsupported` before sending; block-ending events are finalized uniformly by the caller before `Finished`.
 
 ```rust
 
@@ -515,16 +515,16 @@ pub enum MediaPoll { Pending(Option<f32>), Complete(Vec<GeneratedMedia>), Failed
 pub enum MediaCancel { Confirmed, NotCancellable }
 ```
 
-- `TextRequest::new` 接收已选模型 ID 与消息；系统提示、工具、思考档位与输出上限由 builder 补全。`TextClient::new` 验证配置，`stream` 在发送前验证模型、工具、消息与预算。
-- `ToolCallStarted` 同时给出协议块 ID 与调用 ID。块 ID 只用于关联同一流内的增量；调用 ID 用于回传工具结果。OpenAI Responses 的两者分别对应输出项 ID 与 `call_id`，其余协议可相同。
-- `MediaInput` 的 `mime_type` 是必填的媒体类型；`name` 只用于展示或上传命名。`Bytes` 只在进程内传递，模板会把受限额检查的字节编码为 Base64。
-- `ProviderConfig.label` 与 `ModelConfig.extra` 保留旧设置中的显示名和未知字段；自定义请求头可能含凭据，不得写入日志。
-- `MediaCheckpoint` 使用 camelCase 持久化；旧版无 `version` 的记录按 `effective_stage` 推断阶段。`CheckpointAsset` 允许保存带过期时间的签名 URL，但不得包含供应商凭据。
-- `MediaClient::generate` 与 `resume` 返回的流以 `Started` 开始、以唯一终态结束；`Succeeded` 的产物已下载为字节，`Url` 只存在于检查点和适配器内部。
-- `ProviderDescriptor.rules`、`icon` 与 `readme` 由适配器提供给界面；`providers` 不解释表单规则。更新检查不在本模块；适配器更新随应用或插件分发。内置适配器的 `rules` 只含本地化键（规则标题用 `titleKey`，校验消息用 `messageKey`，键名带供应商 ID 前缀），不含任何自然语言文案，由 `ui` 按键解析；模板与插件提供的 `rules` 保持不透明，原样交给界面，不参与宿主本地化。
-- `MediaTimeouts` 由适配器声明提交、任务与下载上限；`colab` 的视频任务上限为 45 分钟，模板默认 30 分钟。
+- `TextRequest::new` takes the selected model ID and messages; the system prompt, tools, thinking level and output limit are supplied by builders. `TextClient::new` validates the configuration, and `stream` validates the model, tools, messages and budgets before sending.
+- `ToolCallStarted` provides both the protocol block ID and the call ID. The block ID only associates deltas within the same stream; the call ID is used to return tool results. For OpenAI Responses the two correspond to the output item ID and the `call_id` respectively; other protocols may use the same value.
+- The `mime_type` of `MediaInput` is the required media type; `name` is only used for display or upload naming. `Bytes` is passed in-process only, and templates encode size-checked bytes as Base64.
+- `ProviderConfig.label` and `ModelConfig.extra` preserve display names and unknown fields from legacy settings; custom headers may contain credentials and must not be written to logs.
+- `MediaCheckpoint` is persisted in camelCase; legacy records without `version` infer the stage from `effective_stage`. `CheckpointAsset` may store a signed URL with an expiry, but must not contain provider credentials.
+- The streams returned by `MediaClient::generate` and `resume` start with `Started` and end with a unique terminal state; the artifacts of `Succeeded` have already been downloaded as bytes, and `Url` exists only inside checkpoints and adapters.
+- `ProviderDescriptor.rules`, `icon` and `readme` are supplied by the adapter to the interface; `providers` does not interpret form rules. Update checks are outside this module; adapter updates ship with the application or the plugin. The `rules` of built-in adapters contain only localization keys (rule titles use `titleKey`, validation messages use `messageKey`, and key names are prefixed with the provider ID) and no natural-language copy; `ui` resolves them by key; `rules` provided by templates and plugins stay opaque and are handed to the interface as is, without host localization.
+- `MediaTimeouts` declares the submit, task and download limits per adapter; the `colab` video task limit is 45 minutes, and the template default is 30 minutes.
 
-### 需要的端口
+### Required ports
 
 ```rust
 pub trait MediaProviderPlugin: Send + Sync {
@@ -571,93 +571,93 @@ pub trait TaskCheckpointSink: Send + Sync {
 }
 ```
 
-- `MediaProviderPlugin` 由内置适配器、声明式模板和 `app` 适配的 Wasm 组件实现。生成端口只发起一次提交并返回结果或远端 ID，恢复端口只查询已接单的任务。生成或恢复端口返回 `Cancelled` 前必须确认远端已取消，或确认提交从未离开本机；否则返回 `ResultUnknown`。
-- `adapter_identity` 标识适配器定义：内置 Rust 使用版本，模板使用定义内容的 SHA-256，Wasm 使用插件版本与组件哈希。`connection_revision` 由宿主保存在 `MediaProviderConfig`，表示供应商地址、账户和凭据配置，与 `adapter_identity` 相互独立，注册时不得由其中一项推导另一项。两项的用途是检查点身份记录与重新提交的守卫：身份不同时禁止重新提交，不阻止用已保存资源或远端 ID 恢复。
-- 插件实例在构建时绑定自己的配置与密钥，`register_plugin` 只登记已绑定的实例及其 `MediaProviderConfig`，注册表只提供带配置的登记方式。设置变更后由 `app` 重新构建实例并构造新的注册表。
-- `legacy_task_data` 默认返回 `None`；适配器声明支持旧 `MediaGenerationCheckpoint.providerData` 时返回映射结果。`ProviderTaskData.remote_id` 为空表示适配器没有远端任务标识（例如同步结果），此时恢复只能依赖已保存的 `assets`。
-- `TaskCheckpointSink` 由 `app` 实现，经 `workspace` 写入并以任务为单位串行合并产物记录，合并规则见[恢复](#恢复)。保存失败的三种处理见同一节的表格：发送前返回 `NotSubmitted`，接单后保留内存中的远端 ID 并继续，结果列表保存失败返回 `ResultUnknown`。
-- `ProviderRegistry` 按 ID 校验注册，冲突返回 `InvalidConfig`。内置清单不存在的 ID 返回 `Unsupported`。注册完成后的 `MediaClient` 持有不可变注册表；设置变更构造新客户端，在途任务保留原适配身份。
-- `resume` 只使用检查点里的远端 ID、可重下载的产物地址或已验证索引，不重放提交。`verified_indices` 由宿主从当前验证结果取得；集合非空时验证数量和索引边界，已通过的索引不返回。为空时允许恢复尚未取得结果列表的任务。
-- 检查点 `files` 由宿主更新和校验；本模块只使用显式传入的 `verified_indices` 跳过已验证项。所有适配器只提供远端 URL 或字节。
-- `TaskEvent::Started` 表示本地流程开始，提交、轮询和下载分别用 `providers.submitting`、`providers.polling` 和 `providers.downloading` 报告进度，接单后检查点保存失败用 `providers.checkpoint_unsaved` 报告。每次调用只发一个终态。远端未确认终止时使用 `ResultUnknown`。
-- 视频请求的 `reference_order` 只传给在描述符中声明支持引用顺序的适配器；传入时校验每个槽位指向的素材存在，且提示词里每个 `{{ref N}}` 都有对应槽位（`reference_order[0]` 对应 `{{ref 1}}`）。请求上限：提示词 100 000 字符，图片、视频、音频各 64 个，时长不超过 3600 秒，`reference_order` 不超过 256 项，`ReferenceMode.count` 取 1 到 256，供应商 ID 匹配 `^[a-z][a-zA-Z0-9]{0,95}$`，模型 ID 不超过 256 字符。
-- 文本请求默认预算：单次请求内图片总量 20 MiB、请求体 32 MiB，可由 `ProviderConfig` 的两项限额覆盖。`FileCache` 由 `app` 实现并落盘到应用数据目录；`TextClient` 在未设置缓存时仍可上传，只是不复用。DeepSeek 文件上传的范围、限额与重试见[master 参考](#master-参考)，调用顺序为：查缓存、上传、替换请求中的文件引用；供应商指明文件失效时，移除缓存项、重新上传并重试一次，仍失败按供应商错误返回。
-- 文本请求发送前剥离工具参数 schema 中的 `$defs` 与 `definitions` 引用。`TextRequestLimits::node_generation()` 给出 master 单次文本生成路径的上限（消息 2000、每条内容块 1000、工具 32、单个工具参数 100 KB、系统提示 100 000 字符、整个请求 8 MB），由走该路径的调用方显式校验，`agent` 的会话请求不套用。
+- `MediaProviderPlugin` is implemented by built-in adapters, declarative templates and Wasm components adapted by `app`. The generation port submits once and returns a result or a remote ID; the recovery port only queries tasks that have been accepted. Before the generation or recovery port returns `Cancelled`, it must confirm that the remote side has cancelled, or that the submission never left this machine; otherwise it returns `ResultUnknown`.
+- `adapter_identity` identifies the adapter definition: built-in Rust uses the version, templates use the SHA-256 of the definition content, and Wasm uses the plugin version and component hash. `connection_revision` is saved by the host in `MediaProviderConfig` and represents the provider address, account and credential configuration; it is independent of `adapter_identity`, and neither may be derived from the other at registration. Both are used as checkpoint identity records and as guards against re-submission: re-submission is prohibited when identities differ, but recovery with saved assets or a remote ID is not blocked.
+- A plugin instance binds its own configuration and secrets at construction; `register_plugin` registers only the already bound instance and its `MediaProviderConfig`, and the registry offers only registration with configuration. After settings change, `app` rebuilds instances and constructs a new registry.
+- `legacy_task_data` returns `None` by default; when an adapter declares support for the legacy `MediaGenerationCheckpoint.providerData`, it returns the mapped result. An empty `ProviderTaskData.remote_id` means the adapter has no remote task identifier (for example, a synchronous result), in which case recovery can only rely on saved `assets`.
+- `TaskCheckpointSink` is implemented by `app`, writes through `workspace` and merges artifact records serially per task; for merge rules see [Recovery](#recovery). The three handling paths for save failures are in the same section's table: before sending return `NotSubmitted`; after acceptance keep the remote ID in memory and continue; a result-list save failure returns `ResultUnknown`.
+- `ProviderRegistry` validates registrations by ID; a conflict returns `InvalidConfig`. An ID absent from the built-in list returns `Unsupported`. After registration, `MediaClient` holds an immutable registry; a settings change constructs a new client, and in-flight tasks keep their original adapter identity.
+- `resume` uses only the remote ID in the checkpoint, re-downloadable artifact addresses or verified indices, and does not replay the submission. `verified_indices` comes from the host's current verification results; when the set is non-empty, validate the count and index bounds, and do not return indices that already passed. When it is empty, recovering a task that has not yet obtained a result list is allowed.
+- The checkpoint `files` are updated and verified by the host; this module only uses the explicitly passed `verified_indices` to skip verified items. All adapters provide only remote URLs or bytes.
+- `TaskEvent::Started` means the local flow has begun; submission, polling and download report progress with `providers.submitting`, `providers.polling` and `providers.downloading` respectively, and a checkpoint save failure after acceptance is reported with `providers.checkpoint_unsaved`. Each call emits only one terminal state. When the remote side has not confirmed termination, use `ResultUnknown`.
+- The `reference_order` of a video request is passed only to adapters that declare support for reference order in their descriptor; when passed, validate that each slot points to an existing asset and that every `{{ref N}}` in the prompt has a corresponding slot (`reference_order[0]` corresponds to `{{ref 1}}`). Request limits: 100 000 characters of prompt, 64 images, videos and audios each, duration at most 3600 seconds, `reference_order` at most 256 entries, `ReferenceMode.count` from 1 to 256, provider ID matching `^[a-z][a-zA-Z0-9]{0,95}$`, and model ID at most 256 characters.
+- Default text request budgets: 20 MiB of images per request and 32 MiB request body, overridable by the two limits in `ProviderConfig`. `FileCache` is implemented by `app` and persisted to the application data directory; `TextClient` can still upload when no cache is set, it just does not reuse. The scope, limits and retries of DeepSeek file uploads are described in [master reference](#master-reference); the call order is: check the cache, upload, replace file references in the request; when the provider states the file is invalid, remove the cache entry, upload again and retry once, and return the provider error if it still fails.
+- Before a text request is sent, strip `$defs` and `definitions` references from the tool argument schema. `TextRequestLimits::node_generation()` gives the limits of the master single text generation path (2000 messages, 1000 content blocks per message, 32 tools, 100 KB per tool argument, 100 000 characters of system prompt, 8 MB whole request), validated explicitly by callers that use that path; `agent` session requests do not apply them.
 
-### 事件与错误
+### Events and errors
 
-`ProviderError`（`#[non_exhaustive]`，稳定码）：
+`ProviderError` (`#[non_exhaustive]`, stable codes):
 
-| 变体 | 稳定码 | 含义 |
+| Variant | Stable code | Meaning |
 |---|---|---|
-| `InvalidConfig` | `providers.invalid_config` | 地址、请求头、协议、模型配置无效 |
-| `Unauthorized` | `providers.unauthorized` | 密钥无效或权限不足（401、403） |
-| `RateLimited` | `providers.rate_limited` | 限流，带建议重试秒数 |
-| `InsufficientBalance` | `providers.insufficient_balance` | 额度不足（402 等） |
-| `Network` | `providers.network` | 连接失败、超时 |
-| `Server` | `providers.server_error` | 只读或文本操作的 5xx。媒体提交阶段的 5xx 归入 `ResultUnknown` |
-| `BadResponse` | `providers.bad_response` | 响应无法解析 |
-| `Unsupported` | `providers.unsupported` | 模型或模式不支持，如没有视频生成能力 |
-| `RequestTooLarge` | `providers.request_too_large` | 超过请求预算。带 `budget`（请求体、图片总量、文件上传或上游 413 四种之一）、预算上限、实际字节数（上游 413 时未知）和超限的图片索引，界面据此提示减少哪一部分 |
-| `NotSubmitted` | `providers.not_submitted` | 宿主确认尚未调用供应商（可安全重试） |
-| `ResultUnknown` | `providers.result_unknown` | 请求可能已被接单，含安全的恢复标识（如已知远端任务 ID）。界面提供核对或继续恢复的入口 |
-| `TaskFailed` | `providers.task_failed` | 供应商给出明确失败终态 |
-| `Cancelled` | `providers.cancelled` | 被取消 |
+| `InvalidConfig` | `providers.invalid_config` | Invalid address, headers, protocol or model configuration |
+| `Unauthorized` | `providers.unauthorized` | Invalid key or insufficient permission (401, 403) |
+| `RateLimited` | `providers.rate_limited` | Rate limited, with suggested retry seconds |
+| `InsufficientBalance` | `providers.insufficient_balance` | Insufficient quota (402 etc.) |
+| `Network` | `providers.network` | Connection failure, timeout |
+| `Server` | `providers.server_error` | 5xx for read-only or text operations. A 5xx during media submission is classified as `ResultUnknown` |
+| `BadResponse` | `providers.bad_response` | The response cannot be parsed |
+| `Unsupported` | `providers.unsupported` | The model or mode is unsupported, for example no video generation capability |
+| `RequestTooLarge` | `providers.request_too_large` | Over the request budget. Carries `budget` (one of request body, total images, file upload or upstream 413), the budget limit, the actual byte count (unknown for upstream 413) and the index of the image that exceeded the limit, so the interface can prompt which part to reduce |
+| `NotSubmitted` | `providers.not_submitted` | The host confirmed the provider was not called (retrying is safe) |
+| `ResultUnknown` | `providers.result_unknown` | The request may have been accepted, with a safe recovery identifier (such as a known remote task ID). The interface offers an entry point to verify or continue recovery |
+| `TaskFailed` | `providers.task_failed` | The provider gave an explicit failed terminal state |
+| `Cancelled` | `providers.cancelled` | Cancelled |
 
-`RequestTooLarge` 为 `#[non_exhaustive]` 结构变体，新增的字段是增量变化；上游返回 413 时映射到它而不是 `BadResponse`。重试资格由操作阶段及供应商能力共同确定。错误进入日志前清洗凭据和 URL 查询参数。
+`RequestTooLarge` is a `#[non_exhaustive]` struct variant; added fields are incremental changes. An upstream 413 maps to it rather than to `BadResponse`. Retry eligibility is determined by the operation stage and provider capabilities together. Credentials and URL query parameters are sanitized before errors enter logs.
 
-### 数据格式
+### Data format
 
-- **文本供应商**：`settings.json` 的 `settings.customProviders[]`，字段见 master 参考；未知字段保留；`apiKey` 明文存放（沿用旧格式，是否迁移到系统钥匙串见待定问题）。
-- **媒体供应商配置**：`settings.mediaProviderConfigs.<id>`（含 `apiKey` 与供应商规则字段）。
-- **媒体供应商源码**（旧版 `<数据目录>/providers/*.ts`）：只做清单（文件名、供应商 ID、SHA-256、配置键）并保留原文件，见[供应商迁移](#供应商迁移)。
-- **任务检查点**：camelCase 持久化，字段与旧 `MediaGenerationCheckpoint` 同名，保留未知字段。新写入使用 `version: 1`；无 `version` 的记录按旧格式读取，并由 `effective_stage` 从 `providerData`、`assets`、`files` 推断阶段。旧 `files` 缺少 `bytes` 时按 0 读取，旧 `assets` 缺少索引时按数组顺序补齐；高于 1 的版本拒绝恢复；无 `adapterIdentity` 的旧记录按空值读取。`remote_id` 缺失合法。签名产物 URL 可保存在任务记录中，并带 `expiresAt`；凭据、请求正文和二进制不写入检查点。无法解析、无可验证产物且无远端标识的旧在途任务进入结果未知。
-- **声明式模板**：`app` 通过工作区读取和保存。兼容格式及验证规则见[声明式媒体模板](#声明式媒体模板)。模板可声明 `label`、`icon`、`readme`、`rules` 与 `assetOrigins`；`rules` 对 `providers` 是不透明 JSON。
-- 模型清单 `models[]`：`id`、`label`、`type`（`text/image/video/audio`）、`rules`、`imageSizes`、`imageRatios`、`durationResolutionMap`、`voices`、其余未知字段保留，ID 唯一，最多 2000 个。媒体请求只接受 `image/video/audio` 模型，`text` 条目保留在清单中但不参与媒体路由。
+- **Text providers**: `settings.customProviders[]` in `settings.json`, with fields as in the master reference; unknown fields are preserved; `apiKey` is stored in plaintext (following the legacy format; whether to migrate to the system keychain is an open question).
+- **Media provider configuration**: `settings.mediaProviderConfigs.<id>` (including `apiKey` and provider rule fields).
+- **Media provider source** (legacy `<data directory>/providers/*.ts`): inventoried only (file name, provider ID, SHA-256, configuration keys), with the original files preserved; see [provider migration](#provider-migration).
+- **Task checkpoints**: persisted in camelCase, with field names matching the legacy `MediaGenerationCheckpoint` and unknown fields preserved. New writes use `version: 1`; records without `version` are read as the legacy format, and `effective_stage` infers the stage from `providerData`, `assets` and `files`. Legacy `files` missing `bytes` are read as 0, and legacy `assets` missing an index are filled in array order; versions above 1 are refused for recovery; legacy records without `adapterIdentity` are read as an empty value. A missing `remote_id` is valid. Signed artifact URLs may be stored in the task record with `expiresAt`; credentials, request bodies and binaries are not written to the checkpoint. A legacy in-flight task that cannot be parsed, has no verifiable artifacts and has no remote identifier enters result-unknown.
+- **Declarative templates**: read and saved by `app` through the workspace. For the compatible format and validation rules see [declarative media templates](#declarative-media-templates). Templates may declare `label`, `icon`, `readme`, `rules` and `assetOrigins`; `rules` is opaque JSON to `providers`.
+- Model list `models[]`: `id`, `label`, `type` (`text/image/video/audio`), `rules`, `imageSizes`, `imageRatios`, `durationResolutionMap`, `voices`, and all other unknown fields are preserved; IDs are unique, at most 2000. Media requests accept only `image/video/audio` models; `text` entries stay in the list but do not participate in media routing.
 
-### 并发与线程
+### Concurrency and threading
 
-全部 `async`，运行在 `tokio` 运行时上；调用方不在 UI 线程等待。`TextClient` 与 `MediaClient` 可克隆（内部共享连接池）。`app` 在后台持续消费流并登记终态，界面订阅的释放不改变任务生命周期。取消用令牌并等待可核对的结果。媒体任务并发由调用方控制；本模块对同一供应商的并发请求不做全局限制，但遵守限流响应。
+Everything is `async` and runs on the `tokio` runtime; callers do not wait on the UI thread. `TextClient` and `MediaClient` are cloneable (sharing a connection pool internally). `app` consumes streams continuously in the background and registers terminal states; dropping an interface subscription does not change the task lifecycle. Cancellation uses a token and waits for a verifiable result. Media task concurrency is controlled by the caller; this module imposes no global limit on concurrent requests to the same provider, but honors rate-limit responses.
 
-### 稳定性
+### Stability
 
-所有跨 crate 的公开数据结构为 `#[non_exhaustive]`；新增事件、错误、媒体字段和供应商是增量变化。删除字段或改变稳定错误码是破坏性变更。
+All public data structures crossing crate boundaries are `#[non_exhaustive]`; new events, errors, media fields and providers are incremental changes. Removing fields or changing stable error codes is a breaking change.
 
-## 对其他模块的要求
+## Requirements for other modules
 
-- `agent` 消费 `TextClient`、`TextRequest`、`TextEvent` 及相关文本类型，媒体能力经 `app` 工具端口交付。
-- `app` 分配任务 ID，持久化检查点和终态，把生成结果经 `workspace` 保存与验哈希。供应商的流式成功只表示结果已获得。工作区发布成功后，`app` 才登记任务成功。发布失败后从已有产物或远端任务恢复，保持原提交不变。
-- `app` 持有报价缓存（最多 500 项、30 秒，失败结果 5 秒，`fresh` 绕过）与余额快照；`price` 与 `balance` 不缓存。`app` 实现 `FileCache`、检查点合并（`files` 以已存值为准）、旧 `media<sha>.bin` 的还原和旧 TS 供应商清单，并在身份或连接修订变化时仍把检查点交给 `resume`。
-- 连接器、插件与日志词表的相应改动由对应文档说明：`plugins` 的 Wasm 适配需按 `remote_id: Option<String>`、`legacy_task_data` 与按实例绑定配置调整；`logging` 词表需收录 `providers.checkpoint_unsaved`；`types` 的 `TaskProgress` 阶段码沿用既有结构，无需变更。
-- 文本请求以 `debug` 记录 provider、模型与协议；媒体以 `task_id` 记录开始、轮询、检查点失败、取消与终态。结果未知及检查点失败记 `warn`，不记录凭据、提示词、回复或文件内容。
-- 首事件延迟、媒体下载峰值内存和取消收尾耗时列入手动验收。界面通过稳定码本地化。
+- `agent` consumes `TextClient`, `TextRequest`, `TextEvent` and related text types; media capabilities are delivered through `app`'s tool port.
+- `app` assigns task IDs, persists checkpoints and terminal states, and saves generated results through `workspace` with hash verification. A streaming success from the provider only means the result has been obtained. `app` registers a task as successful only after the workspace publication succeeds. After a publication failure, recover from existing artifacts or the remote task, leaving the original submission unchanged.
+- `app` holds the price cache (at most 500 entries, 30 seconds, 5 seconds for failures, `fresh` bypasses it) and balance snapshots; `price` and `balance` do not cache. `app` implements `FileCache`, checkpoint merging (`files` follow the stored value), restoration of legacy `media<sha>.bin`, and the legacy TS provider inventory, and still hands the checkpoint to `resume` when the identity or connection revision changes.
+- Corresponding changes to connectors, plugins and the log vocabulary are described in their own documents: the Wasm adaptation of `plugins` must adjust to `remote_id: Option<String>`, `legacy_task_data` and per-instance configuration binding; the `logging` vocabulary must include `providers.checkpoint_unsaved`; the stage codes of `types`' `TaskProgress` follow the existing structure and need no change.
+- Text requests log provider, model and protocol at `debug`; media logs start, polling, checkpoint failures, cancellation and terminal states with `task_id`. Unknown results and checkpoint failures are logged at `warn`, and credentials, prompts, replies or file contents are not recorded.
+- First-event latency, media download peak memory and cancellation drain time are listed in manual acceptance. The interface localizes through stable codes.
 
-## 验收与测试
+## Acceptance and testing
 
-验收项如下。运行 `cargo test -p providers`，所有 HTTP 用本地 `wiremock`，不访问真实供应商。下列用例为实现验收目标。
+The acceptance items follow. Run `cargo test -p providers`; all HTTP uses a local `wiremock`, and no real provider is accessed. The cases below are implementation acceptance targets.
 
-- **文本流**：三种协议按官方文档构造的脱敏 SSE 回放；覆盖文本、思考增量、交错工具分片拼装、并行工具调用、用量统计、结束原因与断流错误。
-- **推理档位**：`model_reasoning` 对照 master 的用例：未知模型缺省低中高、显式 `false` 关闭、显式接口值、中转站取交集且接口值一致；Anthropic 显式 effort 的兼容开关。
-- **模型限制**：`model_limits` 的优先级与兜底值。
-- **请求头与地址**：非法请求头、重复（大小写）、基地址规范化、图片与请求体预算、取消。
-- **取消与超时**：预取消的文本请求返回 `Cancelled`；流进行中取消停止读取；媒体接单后本地取消进入 `ResultUnknown`；适配器超时保留检查点。
-- **媒体任务**：假适配器记录提交、查询与取消次数。覆盖发送前检查点失败、接单后保存失败并取消远端、适配器身份或连接变更、任务超时、重复结果索引、已验证产物跳过下载，以及检查点产物字段的旧 camelCase 读取。
-- **适配来源**：内置 `volcengine` 覆盖 Seedream 同步出图、Seedance 异步提交/轮询/取消；模板覆盖同步、异步轮询、报价、余额、重复模型、无效路径与认证冲突；Wasm 端口用脚本化 fake 覆盖提交、恢复、取消和缺失只读能力。
-- **报价与比例**：`quote_total` 的总价、单价、区间、货币符号和过长小数用例；`video_ratios` 的时长/分辨率合并与缺省比例。
-- **文本配置**：`model_reasoning` 的未知模型缺省低中高、显式关闭、显式接口值、中转站交集与 Anthropic adaptive 开关；`model_limits` 的上限表、目录、用户配置和兜底优先级；三协议请求头的重复与非法值校验。
-- **旧检查点**：`CheckpointAsset` 的 camelCase 字段往返；无 `adapterIdentity`、无 `version`、`remote_id` 缺失的记录可读；`legacy_task_data` 的映射。
-- **恢复语义**：`Prepared` 且无远端 ID 的 `resume` 返回 `ResultUnknown`；身份或连接修订变化时仍用已保存资源恢复且不提交；保存失败三种时机各得到表中结果；混有字节的结果不写 `assets`；`files` 不被后续保存覆盖。
-- **下载**：`MediaTimeouts.download` 生效；重定向跟随、跨主机不带认证、私网目标拒绝；魔数检测与扩展名白名单；401/403/404/410 触发一次刷新；下载失败返回 `ResultUnknown`。
-- **请求**：`VideoMode` 数组、`reference_order` 与 `{{ref N}}` 校验、各项上限；`RequestTooLarge` 的预算种类与图片索引、上游 413 映射；`MessageBlock` 的视频与文档块；工具 schema 的 `$defs` 剥离；`node_generation` 上限。
-- **文件上传**：DeepSeek 三种协议的上传、缓存命中、过期时间校验、失效 ID 重试一次、64 MiB/200 MiB/600 张上限。
-- **只读期限**：模型列表 30 秒、报价 8 秒、余额 20 秒；`Retry-After` 超过剩余期限不重试。
-- **真实协议**：对真实供应商的验证不进入默认测试，见 `issues/providers-real-protocol-fixtures.md`。
+- **Text streams**: sanitized SSE replays for the three protocols constructed from the official documentation; cover text, thinking deltas, interleaved tool fragment assembly, parallel tool calls, usage statistics, finish reasons and broken-stream errors.
+- **Reasoning levels**: `model_reasoning` against the master cases: unknown models default to low, medium and high, an explicit `false` disables, explicit interface values, relay stations take the intersection with consistent interface values; the compatibility switch for explicit Anthropic effort.
+- **Model limits**: the priority and fallback values of `model_limits`.
+- **Headers and addresses**: invalid headers, case-insensitive duplicates, base address normalization, image and request body budgets, cancellation.
+- **Cancellation and timeouts**: a pre-cancelled text request returns `Cancelled`; cancelling a stream in progress stops reading; a local cancellation after media acceptance enters `ResultUnknown`; an adapter timeout preserves the checkpoint.
+- **Media tasks**: a fake adapter records submission, query and cancellation counts. Cover a checkpoint failure before sending, a save failure after acceptance with remote cancellation, adapter identity or connection changes, task timeouts, duplicate result indices, skipping downloads for verified artifacts, and reading legacy camelCase checkpoint artifact fields.
+- **Adapter sources**: built-in `volcengine` covers Seedream synchronous image generation and Seedance asynchronous submit/poll/cancel; templates cover sync, async polling, price, balance, duplicate models, invalid paths and authentication conflicts; the Wasm port is covered with a scripted fake for submit, resume, cancel and missing read-only capabilities.
+- **Price and ratios**: `quote_total` cases for total price, unit price, ranges, currency symbols and overly long decimals; `video_ratios` merging by duration/resolution and default ratios.
+- **Text configuration**: `model_reasoning` for unknown models defaulting to low, medium and high, explicit disabling, explicit interface values, relay station intersection and the Anthropic adaptive switch; `model_limits` priority across the limit table, catalog, user configuration and fallback; duplicate and invalid header validation for the three protocols.
+- **Legacy checkpoints**: camelCase field round-trip of `CheckpointAsset`; records without `adapterIdentity`, without `version`, and with a missing `remote_id` are readable; `legacy_task_data` mapping.
+- **Recovery semantics**: `resume` on `Prepared` without a remote ID returns `ResultUnknown`; when the identity or connection revision changes, recovery still uses saved assets and does not submit; each of the three save-failure timings yields the result in the table; results mixed with bytes do not write `assets`; `files` are not overwritten by later saves.
+- **Download**: `MediaTimeouts.download` takes effect; redirect following, no authentication across hosts, private target rejection; magic byte detection and the extension whitelist; 401/403/404/410 trigger one refresh; a download failure returns `ResultUnknown`.
+- **Requests**: `VideoMode` arrays, `reference_order` and `{{ref N}}` validation, per-item limits; `RequestTooLarge` budget kinds and image index, upstream 413 mapping; `MessageBlock` video and document blocks; `$defs` stripping from tool schemas; `node_generation` limits.
+- **File uploads**: DeepSeek uploads for the three protocols, cache hits, expiry validation, one retry for invalid IDs, the 64 MiB/200 MiB/600 image limits.
+- **Read-only deadlines**: 30 seconds for model lists, 8 seconds for price, 20 seconds for balance; a `Retry-After` exceeding the remaining deadline is not retried.
+- **Real protocols**: verification against real providers is not part of the default tests; see `issues/providers-real-protocol-fixtures.md`.
 
-## 待定问题
+## Open questions
 
-- **密钥存放**：`settings.json` 沿用旧格式。本次迁移使用该存储，系统钥匙串是否提供另行决定；接口继续接收独立凭据。
-- **火山首批模型范围（需所有者决定）**：首批内置 `volcengine` 只带 Seedance 2.5 与 Seedream 5.5，是否补充旧项目用到的其他型号与 Endpoint，取决于所有者实际开通的清单；清单保持可覆盖，不写死账号相关的 Endpoint ID。
-- **模板远程模型清单（需所有者决定）**：master 的 TS 供应商可声明 `modelsUrl` 拉取模型。模板版本 1 已冻结且只含内联清单，是否以不兼容的新版本增加 `models` 的 GET 映射，或只让 Wasm 插件提供，由所有者决定。
-- **重定向目标范围**：下载重定向拒绝私网目标的判定是否与 `connectors` 的网页抓取共用同一套规则，由两个模块的所有者确认；确认前各自实现，规则取严。
-- **TLS 信任根（需所有者决定）**：`reqwest` 的 `rustls-tls` 只使用内置的 webpki 根证书，企业根证书或系统信任库里的自签根不会被采用；改用系统信任库需要启用 `rustls-tls-native-roots`，会改变各平台的证书行为。是否切换，由所有者结合 Windows/Linux 的验证结果决定。
-- **内置模型目录**：`model_catalog.json` 与 `model_limits.json` 从 `@earendil-works/pi-ai@0.85.1`（MIT）和旧版上限表提取，保留来源说明；随发行包更新或独立更新由使用反馈决定，本批采用随版本发布的静态数据。
+- **Secret storage**: `settings.json` follows the legacy format. This migration uses that storage; whether the system keychain is offered is decided separately; the interface continues to accept separate credentials.
+- **Volcengine first-batch model scope (owner decision required)**: the first built-in `volcengine` ships only Seedance 2.5 and Seedream 5.5; whether to add other models and Endpoints used by legacy projects depends on the list the owner actually has access to; the list remains overridable, and account-specific Endpoint IDs are not hard-coded.
+- **Template remote model lists (owner decision required)**: master's TS providers could declare `modelsUrl` to fetch models. Template version 1 is frozen and contains only inline lists; whether to add a GET mapping for `models` in an incompatible new version, or only let Wasm plugins provide it, is decided by the owner.
+- **Redirect target scope**: whether the private-target rejection rule for download redirects should share the same rules as `connectors` web fetching is confirmed by the owners of both modules; until confirmed, each implements it separately, with the stricter rule.
+- **TLS trust roots (owner decision required)**: `reqwest`'s `rustls-tls` uses only the bundled webpki root certificates; enterprise root certificates and self-signed roots in the system trust store are not adopted; switching to the system trust store requires enabling `rustls-tls-native-roots` and changes certificate behavior on each platform. Whether to switch is decided by the owner based on Windows/Linux verification results.
+- **Built-in model catalog**: `model_catalog.json` and `model_limits.json` are extracted from `@earendil-works/pi-ai@0.85.1` (MIT) and the legacy limit table, with source notes preserved; whether to update them with releases or independently is decided by usage feedback; this batch uses static data shipped with the release.

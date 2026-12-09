@@ -1,143 +1,143 @@
-# 设计修订施工单
+# Design revision work order
 
-## 1. 概览
+## 1. Overview
 
-本施工单把已交付模块（logging、types、workspace、canvas、providers、agent、connectors、app）在设计修订后的代码改动拆成可独立执行的任务。每个任务落实对应模块规格中的一段设计，并关闭 `issues/` 中的一个或多个缺口。各模块原施工单（[logging](logging.md)、[types](types.md)、[workspace](workspace.md)、[canvas](canvas.md)、[providers](providers.md)、[agent](agent.md)、[connectors](connectors.md)、[app](app.md)）仍描述首次交付的构建步骤；两者冲突时以模块规格和本施工单为准。
+This work order splits the code changes of the design revision to already delivered modules (logging, types, workspace, canvas, providers, agent, connectors, app) into independently executable tasks. Each task applies one section of a module specification and closes one or more gaps in `issues/`. Each module's original work order ([logging](logging.md), [types](types.md), [workspace](workspace.md), [canvas](canvas.md), [providers](providers.md), [agent](agent.md), [connectors](connectors.md), [app](app.md)) still describes the first-delivery build steps; where the two conflict, the module specification and this work order take precedence.
 
-设计来源：[logging](../modules/logging.md)、[types](../modules/types.md)、[workspace](../modules/workspace.md)、[canvas](../modules/canvas.md)、[providers](../modules/providers.md)、[agent](../modules/agent.md)、[connectors](../modules/connectors.md)、[app](../modules/app.md)。缺口清单见 [issues/README.md](../../../issues/README.md)，本文件不重复缺口描述。
+Design sources: [logging](../modules/logging.md), [types](../modules/types.md), [workspace](../modules/workspace.md), [canvas](../modules/canvas.md), [providers](../modules/providers.md), [agent](../modules/agent.md), [connectors](../modules/connectors.md), [app](../modules/app.md). For the gap list see [issues/README.md](../../../issues/README.md); this file does not repeat gap descriptions.
 
-## 2. 实施者规则
+## 2. Implementer rules
 
-- 在独立 worktree（基于 `rust`）里实施，只修改任务“文件”栏列出的路径。
-- 代码、示例签名和测试中不写任何注释；生产代码不用 `unwrap`、`expect`、`panic!`、`todo!`、`unreachable!`、`unsafe`。
-- 不新增依赖。需要新增的依赖已在对应任务中点名（CN-4 的 `async-trait`、CN-10 的 dev-dependencies），其余一律不加；确需新依赖时停止并说明。
-- 日志只用 `logging::{error,warn,info,debug,trace}!`，消息写作已登记的事件名；绝不记录密钥或用户内容。业务 crate 不产生 UI 字符串，错误用稳定码，`ui` 负责本地化。
-- 修复完成时，同一变更里把对应 issue 文件移入 `archive/issues/`、从 `issues/README.md` 删除对应行，并确认模块规格与代码一致（见 [issues/AGENTS.md](../../../issues/AGENTS.md#修复规则)）。不新增 issue、TODO 或 `shortcut:` 注释。
-- 用本文件列出的命令验证；命令失败时修复，不要放宽检查。
+- Work in a separate worktree (based on `rust`) and modify only the paths listed in a task's "Files" section.
+- Write no comments in code, example signatures or tests; production code does not use `unwrap`, `expect`, `panic!`, `todo!`, `unreachable!` or `unsafe`.
+- Add no dependencies. Any dependency that needs adding is named in the corresponding task (CN-4's `async-trait`, CN-10's dev-dependencies); add nothing else, and stop and explain when a new dependency is genuinely required.
+- Use only `logging::{error,warn,info,debug,trace}!` for logging, with messages written as registered event names; never log secrets or user content. Business crates do not produce UI strings; errors use stable codes, and `ui` handles localization.
+- When a fix is complete, move the corresponding issue file into `archive/issues/` in the same change, remove the corresponding row from `issues/README.md`, and confirm the module specification matches the code (see [issues/AGENTS.md](../../../issues/AGENTS.md#修复规则)). Add no new issues, TODOs or `shortcut:` comments.
+- Verify with the commands listed in this file; fix failures instead of loosening checks.
 
-## 3. 依赖图与并行
+## 3. Dependency graph and parallel order
 
-波次：1 契约与脚手架，2 模块内修复，3 app 装配，4 验证与收口。同一波次内，前置栏列出的任务必须先完成；没有前置关系且文件互不相交的任务可并行。共享文件（`Cargo.toml`、`Cargo.lock`、crate 根模块）只由脚手架任务编辑。
+Waves: 1 contracts and scaffolding, 2 in-module fixes, 3 app assembly, 4 verification and closure. Within a wave, tasks listed in the prerequisites column must finish first; tasks without a prerequisite relationship and with disjoint files can run in parallel. Shared files (`Cargo.toml`, `Cargo.lock`, crate root modules) are edited only by scaffolding tasks.
 
-| 波次 | 内容 | 任务 |
+| Wave | Content | Tasks |
 |---|---|---|
-| 1 | 契约与脚手架 | TYP-1、TYP-2、LOG-1、WS-1、CV-1、PRV-1、AG-1、AG-2、CN-1、CN-2、CN-3、APP-1 |
-| 2 | 模块内修复 | LOG-2、LOG-3、LOG-4、LOG-5、WS-2、WS-3、WS-4、WS-5、WS-6、WS-7、WS-8、CV-2、CV-3、CV-4、CV-5、CV-6、PRV-2、PRV-3、PRV-4、PRV-5、AG-3、AG-4、AG-5、AG-6、AG-7、AG-8、AG-9、CN-4、CN-5、CN-6、CN-7、APP-2、APP-3 |
-| 3 | app 装配 | APP-4、APP-5、APP-6、APP-7、APP-8、APP-9、APP-11 |
-| 4 | 验证与收口 | LOG-6、LOG-7、LOG-8、LOG-9、WS-9、WS-10、WS-11、CV-7、CV-8、CV-9、PRV-6、PRV-7、PRV-8、PRV-9、CN-8、CN-9、CN-10、APP-10 |
+| 1 | Contracts and scaffolding | TYP-1, TYP-2, LOG-1, WS-1, CV-1, PRV-1, AG-1, AG-2, CN-1, CN-2, CN-3, APP-1 |
+| 2 | In-module fixes | LOG-2, LOG-3, LOG-4, LOG-5, WS-2, WS-3, WS-4, WS-5, WS-6, WS-7, WS-8, CV-2, CV-3, CV-4, CV-5, CV-6, PRV-2, PRV-3, PRV-4, PRV-5, AG-3, AG-4, AG-5, AG-6, AG-7, AG-8, AG-9, CN-4, CN-5, CN-6, CN-7, APP-2, APP-3 |
+| 3 | app assembly | APP-4, APP-5, APP-6, APP-7, APP-8, APP-9, APP-11 |
+| 4 | Verification and closure | LOG-6, LOG-7, LOG-8, LOG-9, WS-9, WS-10, WS-11, CV-7, CV-8, CV-9, PRV-6, PRV-7, PRV-8, PRV-9, CN-8, CN-9, CN-10, APP-10 |
 
-| 任务 | 模块 | 波次 | 前置 | 触及的 crates 文件 |
+| Task | Module | Wave | Prerequisites | Crate files touched |
 |---|---|---|---|---|
-| TYP-1 | types | 1 | 无 | `crates/types/src/task.rs` |
-| TYP-2 | types | 1 | 无 | `crates/types/src/error.rs`、`crates/types/tests/types.rs` |
-| LOG-1 | logging | 1 | 无 | `crates/logging/src/contracts.rs`、`crates/logging/src/handle.rs`、`crates/logging/src/diagnostics.rs`（仅编译适配）、`crates/logging/src/database.rs`（仅编译适配）、`crates/logging/tests/logging.rs`（仅编译适配） |
-| LOG-2 | logging | 2 | LOG-1 | `crates/logging/src/redact.rs`、`crates/logging/src/layer.rs` |
-| LOG-3 | logging | 2 | LOG-1、LOG-2、LOG-4、LOG-5 | `crates/logging/src/handle.rs`、`crates/logging/tests/logging.rs` |
-| LOG-4 | logging | 2 | LOG-1 | `crates/logging/src/database.rs`、`crates/logging/src/writer.rs` |
-| LOG-5 | logging | 2 | LOG-1、LOG-4 | `crates/logging/src/diagnostics.rs` |
-| LOG-6 | logging | 4 | LOG-3、LOG-5 | `crates/logging/src/diagnostics.rs`（仅 `#[cfg(test)]` 模块） |
-| LOG-7 | logging | 4 | LOG-2、LOG-3、LOG-4 | `crates/logging/tests/load.rs`（创建）、`crates/logging/src/database.rs`（仅 `#[cfg(test)]` 模块） |
-| LOG-8 | logging | 4 | LOG-3 | `crates/logging/tests/platform.rs`（创建）、`crates/logging/tests/power_loss.rs`（创建） |
-| LOG-9 | logging | 4 | LOG-3、WS-8、CV-6、PRV-5、AG-9、CN-7、APP-9 | 各 crate 的 `src/*.rs` 中含 `logging::{trace,debug,info,warn,error}!` 的文件、各 crate 根模块文件、`crates/<crate>/tests/log_events.rs`（创建）、`crates/app/src/startup.rs` |
-| WS-1 | workspace | 1 | 无 | `crates/workspace/Cargo.toml`、`src/workspace.rs`、`src/contracts.rs`、`src/error.rs`、创建 `src/private_temporary.rs`、`src/directories.rs`、`src/export.rs`、`src/settings_watch.rs`；修改 `src/files.rs`、`src/operations.rs`、`src/archive.rs`、`src/settings.rs` 的占位签名 |
-| WS-2 | workspace | 2 | WS-1 | `src/files.rs`、`src/operations.rs`、`src/watch.rs`、`tests/files.rs`、`tests/operations.rs`、`tests/watch.rs`、`tests/archive.rs` |
-| WS-3 | workspace | 2 | WS-2 | `src/access.rs`、`src/files.rs`、`tests/operations.rs` |
-| WS-4 | workspace | 2 | WS-2、WS-3、WS-6 | `src/directories.rs`、`src/private_temporary.rs`、`src/operations.rs`、创建 `tests/directories.rs`、`tests/private_temporary.rs` |
-| WS-5 | workspace | 2 | WS-4 | `src/archive.rs`、`tests/archive.rs` |
-| WS-6 | workspace | 2 | WS-3 | `src/platform.rs`、`src/files.rs`、`tests/paths.rs`、`tests/files.rs` |
-| WS-7 | workspace | 2 | WS-1 | `src/settings.rs`、`src/settings_watch.rs`、`tests/settings.rs` |
-| WS-8 | workspace | 2 | WS-2、WS-4 | `src/export.rs`、创建 `tests/export.rs` |
-| WS-9 | workspace | 4 | WS-1 至 WS-8 | 创建 `.github/workflows/workspace-platform.yml`；必要时修改 `crates/workspace/src/*.rs` 中的平台分支与 `tests/*.rs` |
-| WS-10 | workspace | 4 | WS-7、WS-5 | `crates/workspace/tests/fixtures/` 新增文件、`tests/settings.rs`、`tests/archive.rs` |
-| WS-11 | workspace | 4 | WS-4 | 创建 `crates/workspace/tests/performance.rs` |
-| CV-1 | canvas | 1 | 无 | `crates/canvas/src/session.rs`、`src/error.rs`、`src/contracts.rs`、`tests/session.rs`、`crates/app/src/save.rs` |
-| CV-2 | canvas | 2 | 无 | `crates/canvas/Cargo.toml`、`Cargo.lock`、创建 `crates/canvas/tests/number_forms.rs`、`tests/fixtures/number-forms.json` |
-| CV-3 | canvas | 2 | CV-1 | `crates/canvas/src/session.rs`、`tests/session.rs`、`tests/structure.rs` |
-| CV-4 | canvas | 2 | CV-1 | `crates/canvas/src/clipboard.rs`、`tests/clipboard.rs`、`crates/app/src/` 中调用 `ClipboardPayload::copy` 与 `has_workspace_references` 的位置 |
-| CV-5 | canvas | 2 | CV-1、CV-3 | `crates/canvas/src/session.rs`、`src/contracts.rs`、`tests/session.rs` |
-| CV-6 | canvas | 2 | CV-4、CV-5 | `crates/canvas/src/document.rs`、`src/session.rs`、`src/query.rs`、`src/structure.rs`、`src/clipboard.rs`、`tests/document.rs`、`tests/session.rs` |
-| CV-7 | canvas | 4 | CV-3 | `crates/canvas/tests/layout.rs`、`tests/fixtures/layout-multirow.json`、`crates/canvas/src/layout.rs`（仅当测试暴露缺陷） |
-| CV-8 | canvas | 4 | CV-2 | `crates/canvas/tests/fixtures/` 新增文件、`tests/document.rs`、`tests/query.rs` |
-| CV-9 | canvas | 4 | CV-6 | 创建 `crates/canvas/tests/performance.rs` |
-| PRV-1 | providers | 1 | 无 | `crates/providers/src/contracts.rs`、`crates/providers/src/providers.rs`、`crates/providers/src/readonly.rs`（新）；为通过编译对 `media.rs`、`template.rs`、`builtin.rs`、`text.rs` 与现有 `tests/*.rs` 做仅限签名的机械改动 |
-| PRV-2 | providers | 2 | PRV-1 | `crates/providers/src/media.rs`、`crates/providers/tests/media_recovery.rs`、`crates/providers/tests/media_download.rs`（新） |
-| PRV-3 | providers | 2 | PRV-1 | `crates/providers/src/text.rs`、`crates/providers/tests/text_protocols.rs`、`crates/providers/tests/text_files.rs`（新） |
-| PRV-4 | providers | 2 | PRV-1 | `crates/providers/src/template.rs`、`crates/providers/tests/template_adapter.rs`（新） |
-| PRV-5 | providers | 2 | PRV-1 | `crates/providers/src/builtin.rs`、`crates/providers/tests/builtin_adapter.rs`（新） |
-| PRV-6 | providers | 4 | PRV-2 | `crates/providers/tests/legacy_checkpoint.rs`（新）、`crates/providers/tests/fixtures/legacy/`（新） |
-| PRV-7 | providers | 4 | PRV-2、PRV-3 | `crates/providers/tests/platform_network.rs`（新） |
-| PRV-8 | providers | 4 | PRV-3 | `crates/providers/tests/real_replay.rs`（新）、`crates/providers/tests/fixtures/real/`（新） |
-| PRV-9 | providers | 4 | PRV-1、PRV-2 | `crates/providers/tests/plugin_port.rs`（新） |
-| AG-1 | agent | 1 | 无 | `crates/agent/src/contracts.rs`、`crates/agent/src/agent.rs`；为通过编译对 `runtime.rs`、`automation.rs` 与现有 `tests/*.rs` 做仅限签名的机械改动 |
-| AG-2 | agent | 1 | AG-1 | `crates/agent/src/runtime.rs`（拆分）、`crates/agent/src/agent.rs`、新建 `turn.rs`、`context.rs`、`builtin_tools.rs`、`session_list.rs`、`attachments.rs`、`mentions.rs`、`team.rs`、`temporary.rs`、`automation_tool.rs` |
-| AG-3 | agent | 2 | AG-1、AG-2 | `crates/agent/src/automation.rs`、`crates/agent/src/schedule.rs`、`crates/agent/src/automation_tool.rs`、`crates/agent/tests/automation.rs` |
-| AG-4 | agent | 2 | AG-1、AG-2 | `crates/agent/src/session.rs`、`crates/agent/src/session_list.rs`、`crates/agent/tests/session_files.rs`（新） |
-| AG-5 | agent | 2 | AG-2 | `crates/agent/src/turn.rs`、`crates/agent/tests/retry.rs`（新） |
-| AG-6 | agent | 2 | AG-1、AG-2、PRV-1 | `crates/agent/src/context.rs`、`crates/agent/src/attachments.rs`、`crates/agent/src/mentions.rs`、`crates/agent/tests/context.rs`（新） |
-| AG-7 | agent | 2 | AG-1、AG-2 | `crates/agent/src/runtime.rs`、`crates/agent/src/modes.rs`、`crates/agent/tests/lifecycle.rs`（新） |
-| AG-8 | agent | 2 | AG-1、AG-2 | `crates/agent/src/builtin_tools.rs`、`crates/agent/src/team.rs`、`crates/agent/tests/team.rs`（新）、`crates/agent/tests/fixtures/storyboard-team/`（新） |
-| AG-9 | agent | 2 | AG-1、AG-2 | `crates/agent/src/temporary.rs`、`crates/agent/tests/temporary.rs`（新） |
-| CN-1 | connectors | 1 | 无 | `crates/connectors/src/browser.rs`、`crates/connectors/tests/browser.rs` |
-| CN-2 | connectors | 1 | 无 | `crates/connectors/src/mcp.rs`、`crates/connectors/tests/mcp.rs`、`crates/connectors/tests/fixtures/mcp/` |
-| CN-3 | connectors | 1 | 无 | `crates/connectors/src/mcp_bundle.rs`、`crates/connectors/tests/mcp_bundle.rs`、`crates/connectors/tests/fixtures/mcp_bundle/` |
-| CN-4 | connectors | 2 | CN-3 | `crates/connectors/src/a2a.rs`、`crates/connectors/tests/a2a.rs`、`crates/connectors/Cargo.toml`、根 `Cargo.lock` |
-| CN-5 | connectors | 2 | CN-2 | `crates/connectors/src/web.rs`、`crates/connectors/tests/web.rs` |
-| CN-6 | connectors | 2 | CN-2 | `crates/connectors/src/mcp.rs`、`crates/connectors/tests/mcp.rs` |
-| CN-7 | connectors | 2 | CN-1 | `crates/connectors/src/browser.rs`、`crates/connectors/tests/browser.rs` |
-| CN-8 | connectors | 4 | CN-2、CN-7 | `crates/connectors/tests/mcp.rs`、`crates/connectors/tests/browser.rs` |
-| CN-9 | connectors | 4 | CN-4、CN-5 | `crates/connectors/tests/{mcp,a2a,web}_replay.rs`、`crates/connectors/tests/fixtures/live/` |
-| CN-10 | connectors | 4 | CN-5 | `crates/connectors/tests/web_tls.rs`、`crates/connectors/tests/fixtures/tls/`、`crates/connectors/Cargo.toml`、根 `Cargo.lock` |
-| APP-1 | app | 1 | 无 | `crates/app/src/{app,contracts,adapters}.rs`、`crates/app/src/adapters/*.rs`（桩）、`crates/app/src/{startup,directories,watcher,project_checks,operations,project_library,platform_entry,runtime,canvas_slot}.rs`（桩）、`crates/app/Cargo.toml`、根 `Cargo.lock` |
-| APP-2 | app | 2 | APP-1、CV-1、CV-6 | `crates/app/src/{runtime,canvas_slot,project,save}.rs`、`crates/app/tests/runtime_bridge.rs` |
-| APP-3 | app | 2 | APP-1 | `crates/app/src/{startup,directories}.rs`、`crates/app/tests/{startup,directories}.rs` |
-| APP-4 | app | 3 | APP-2 | `crates/app/src/{watcher,project_checks}.rs`、`crates/app/tests/project_scope.rs` |
-| APP-5 | app | 3 | APP-2 | `crates/app/src/{project_library,operations}.rs`、`crates/app/tests/project_lifecycle.rs` |
-| APP-6 | app | 3 | APP-2、CN-5 | `crates/app/src/platform_entry.rs`、`crates/app/src/adapters/{dialogs,file_manager,url_opener,project_export,project_clone,chat_image}.rs`、`crates/app/tests/route_entrypoints.rs` |
-| APP-7 | app | 3 | APP-2、CN-2、CN-3 | `crates/app/src/adapters/{connector_settings,connector_approvals}.rs`、`crates/app/tests/connectors_integration.rs` |
-| APP-8 | app | 3 | APP-7、CN-5、CN-6、CN-7 | `crates/app/src/adapters/{connector_tools,remote_team,browser_view,plugin_http}.rs`、`crates/app/tests/connectors_tools.rs` |
-| APP-9 | app | 3 | APP-7、CN-2 | `crates/app/src/adapters/legacy_import.rs`、`crates/app/tests/legacy_import.rs`、`crates/app/tests/fixtures/legacy-connectors.json` |
-| APP-10 | app | 4 | APP-3、APP-5 | `crates/app/tests/lock_contention.rs` |
-| APP-11 | app | 3 | APP-1、APP-2、AG-9、PRV-2、PRV-3 | `crates/app/src/adapters/{model_resolver,tool_provider,remote_team,session_store,attachment_store,team_catalog,file_cache,temporary_session,legacy_providers,media_checkpoint}.rs`、`crates/app/tests/agent_providers_ports.rs` |
+| TYP-1 | types | 1 | None | `crates/types/src/task.rs` |
+| TYP-2 | types | 1 | None | `crates/types/src/error.rs`, `crates/types/tests/types.rs` |
+| LOG-1 | logging | 1 | None | `crates/logging/src/contracts.rs`, `crates/logging/src/handle.rs`, `crates/logging/src/diagnostics.rs` (compile adaptation only), `crates/logging/src/database.rs` (compile adaptation only), `crates/logging/tests/logging.rs` (compile adaptation only) |
+| LOG-2 | logging | 2 | LOG-1 | `crates/logging/src/redact.rs`, `crates/logging/src/layer.rs` |
+| LOG-3 | logging | 2 | LOG-1, LOG-2, LOG-4, LOG-5 | `crates/logging/src/handle.rs`, `crates/logging/tests/logging.rs` |
+| LOG-4 | logging | 2 | LOG-1 | `crates/logging/src/database.rs`, `crates/logging/src/writer.rs` |
+| LOG-5 | logging | 2 | LOG-1, LOG-4 | `crates/logging/src/diagnostics.rs` |
+| LOG-6 | logging | 4 | LOG-3, LOG-5 | `crates/logging/src/diagnostics.rs` (`#[cfg(test)]` modules only) |
+| LOG-7 | logging | 4 | LOG-2, LOG-3, LOG-4 | `crates/logging/tests/load.rs` (created), `crates/logging/src/database.rs` (`#[cfg(test)]` module only) |
+| LOG-8 | logging | 4 | LOG-3 | `crates/logging/tests/platform.rs` (created), `crates/logging/tests/power_loss.rs` (created) |
+| LOG-9 | logging | 4 | LOG-3, WS-8, CV-6, PRV-5, AG-9, CN-7, APP-9 | Files under each crate's `src/*.rs` containing `logging::{trace,debug,info,warn,error}!`, each crate's root module file, `crates/<crate>/tests/log_events.rs` (created), `crates/app/src/startup.rs` |
+| WS-1 | workspace | 1 | None | `crates/workspace/Cargo.toml`, `src/workspace.rs`, `src/contracts.rs`, `src/error.rs`, create `src/private_temporary.rs`, `src/directories.rs`, `src/export.rs`, `src/settings_watch.rs`; modify placeholder signatures in `src/files.rs`, `src/operations.rs`, `src/archive.rs`, `src/settings.rs` |
+| WS-2 | workspace | 2 | WS-1 | `src/files.rs`, `src/operations.rs`, `src/watch.rs`, `tests/files.rs`, `tests/operations.rs`, `tests/watch.rs`, `tests/archive.rs` |
+| WS-3 | workspace | 2 | WS-2 | `src/access.rs`, `src/files.rs`, `tests/operations.rs` |
+| WS-4 | workspace | 2 | WS-2, WS-3, WS-6 | `src/directories.rs`, `src/private_temporary.rs`, `src/operations.rs`, create `tests/directories.rs`, `tests/private_temporary.rs` |
+| WS-5 | workspace | 2 | WS-4 | `src/archive.rs`, `tests/archive.rs` |
+| WS-6 | workspace | 2 | WS-3 | `src/platform.rs`, `src/files.rs`, `tests/paths.rs`, `tests/files.rs` |
+| WS-7 | workspace | 2 | WS-1 | `src/settings.rs`, `src/settings_watch.rs`, `tests/settings.rs` |
+| WS-8 | workspace | 2 | WS-2, WS-4 | `src/export.rs`, create `tests/export.rs` |
+| WS-9 | workspace | 4 | WS-1 to WS-8 | Create `.github/workflows/workspace-platform.yml`; modify platform branches in `crates/workspace/src/*.rs` and `tests/*.rs` when necessary |
+| WS-10 | workspace | 4 | WS-7, WS-5 | New files in `crates/workspace/tests/fixtures/`, `tests/settings.rs`, `tests/archive.rs` |
+| WS-11 | workspace | 4 | WS-4 | Create `crates/workspace/tests/performance.rs` |
+| CV-1 | canvas | 1 | None | `crates/canvas/src/session.rs`, `src/error.rs`, `src/contracts.rs`, `tests/session.rs`, `crates/app/src/save.rs` |
+| CV-2 | canvas | 2 | None | `crates/canvas/Cargo.toml`, `Cargo.lock`, create `crates/canvas/tests/number_forms.rs`, `tests/fixtures/number-forms.json` |
+| CV-3 | canvas | 2 | CV-1 | `crates/canvas/src/session.rs`, `tests/session.rs`, `tests/structure.rs` |
+| CV-4 | canvas | 2 | CV-1 | `crates/canvas/src/clipboard.rs`, `tests/clipboard.rs`, the places in `crates/app/src/` that call `ClipboardPayload::copy` and `has_workspace_references` |
+| CV-5 | canvas | 2 | CV-1, CV-3 | `crates/canvas/src/session.rs`, `src/contracts.rs`, `tests/session.rs` |
+| CV-6 | canvas | 2 | CV-4, CV-5 | `crates/canvas/src/document.rs`, `src/session.rs`, `src/query.rs`, `src/structure.rs`, `src/clipboard.rs`, `tests/document.rs`, `tests/session.rs` |
+| CV-7 | canvas | 4 | CV-3 | `crates/canvas/tests/layout.rs`, `tests/fixtures/layout-multirow.json`, `crates/canvas/src/layout.rs` (only if tests expose defects) |
+| CV-8 | canvas | 4 | CV-2 | New files in `crates/canvas/tests/fixtures/`, `tests/document.rs`, `tests/query.rs` |
+| CV-9 | canvas | 4 | CV-6 | Create `crates/canvas/tests/performance.rs` |
+| PRV-1 | providers | 1 | None | `crates/providers/src/contracts.rs`, `crates/providers/src/providers.rs`, `crates/providers/src/readonly.rs` (new); signature-only mechanical changes to `media.rs`, `template.rs`, `builtin.rs`, `text.rs` and existing `tests/*.rs` needed to compile |
+| PRV-2 | providers | 2 | PRV-1 | `crates/providers/src/media.rs`, `crates/providers/tests/media_recovery.rs`, `crates/providers/tests/media_download.rs` (new) |
+| PRV-3 | providers | 2 | PRV-1 | `crates/providers/src/text.rs`, `crates/providers/tests/text_protocols.rs`, `crates/providers/tests/text_files.rs` (new) |
+| PRV-4 | providers | 2 | PRV-1 | `crates/providers/src/template.rs`, `crates/providers/tests/template_adapter.rs` (new) |
+| PRV-5 | providers | 2 | PRV-1 | `crates/providers/src/builtin.rs`, `crates/providers/tests/builtin_adapter.rs` (new) |
+| PRV-6 | providers | 4 | PRV-2 | `crates/providers/tests/legacy_checkpoint.rs` (new), `crates/providers/tests/fixtures/legacy/` (new) |
+| PRV-7 | providers | 4 | PRV-2, PRV-3 | `crates/providers/tests/platform_network.rs` (new) |
+| PRV-8 | providers | 4 | PRV-3 | `crates/providers/tests/real_replay.rs` (new), `crates/providers/tests/fixtures/real/` (new) |
+| PRV-9 | providers | 4 | PRV-1, PRV-2 | `crates/providers/tests/plugin_port.rs` (new) |
+| AG-1 | agent | 1 | None | `crates/agent/src/contracts.rs`, `crates/agent/src/agent.rs`; signature-only mechanical changes to `runtime.rs`, `automation.rs` and existing `tests/*.rs` needed to compile |
+| AG-2 | agent | 1 | AG-1 | `crates/agent/src/runtime.rs` (split), `crates/agent/src/agent.rs`, new `turn.rs`, `context.rs`, `builtin_tools.rs`, `session_list.rs`, `attachments.rs`, `mentions.rs`, `team.rs`, `temporary.rs`, `automation_tool.rs` |
+| AG-3 | agent | 2 | AG-1, AG-2 | `crates/agent/src/automation.rs`, `crates/agent/src/schedule.rs`, `crates/agent/src/automation_tool.rs`, `crates/agent/tests/automation.rs` |
+| AG-4 | agent | 2 | AG-1, AG-2 | `crates/agent/src/session.rs`, `crates/agent/src/session_list.rs`, `crates/agent/tests/session_files.rs` (new) |
+| AG-5 | agent | 2 | AG-2 | `crates/agent/src/turn.rs`, `crates/agent/tests/retry.rs` (new) |
+| AG-6 | agent | 2 | AG-1, AG-2, PRV-1 | `crates/agent/src/context.rs`, `crates/agent/src/attachments.rs`, `crates/agent/src/mentions.rs`, `crates/agent/tests/context.rs` (new) |
+| AG-7 | agent | 2 | AG-1, AG-2 | `crates/agent/src/runtime.rs`, `crates/agent/src/modes.rs`, `crates/agent/tests/lifecycle.rs` (new) |
+| AG-8 | agent | 2 | AG-1, AG-2 | `crates/agent/src/builtin_tools.rs`, `crates/agent/src/team.rs`, `crates/agent/tests/team.rs` (new), `crates/agent/tests/fixtures/storyboard-team/` (new) |
+| AG-9 | agent | 2 | AG-1, AG-2 | `crates/agent/src/temporary.rs`, `crates/agent/tests/temporary.rs` (new) |
+| CN-1 | connectors | 1 | None | `crates/connectors/src/browser.rs`, `crates/connectors/tests/browser.rs` |
+| CN-2 | connectors | 1 | None | `crates/connectors/src/mcp.rs`, `crates/connectors/tests/mcp.rs`, `crates/connectors/tests/fixtures/mcp/` |
+| CN-3 | connectors | 1 | None | `crates/connectors/src/mcp_bundle.rs`, `crates/connectors/tests/mcp_bundle.rs`, `crates/connectors/tests/fixtures/mcp_bundle/` |
+| CN-4 | connectors | 2 | CN-3 | `crates/connectors/src/a2a.rs`, `crates/connectors/tests/a2a.rs`, `crates/connectors/Cargo.toml`, root `Cargo.lock` |
+| CN-5 | connectors | 2 | CN-2 | `crates/connectors/src/web.rs`, `crates/connectors/tests/web.rs` |
+| CN-6 | connectors | 2 | CN-2 | `crates/connectors/src/mcp.rs`, `crates/connectors/tests/mcp.rs` |
+| CN-7 | connectors | 2 | CN-1 | `crates/connectors/src/browser.rs`, `crates/connectors/tests/browser.rs` |
+| CN-8 | connectors | 4 | CN-2, CN-7 | `crates/connectors/tests/mcp.rs`, `crates/connectors/tests/browser.rs` |
+| CN-9 | connectors | 4 | CN-4, CN-5 | `crates/connectors/tests/{mcp,a2a,web}_replay.rs`, `crates/connectors/tests/fixtures/live/` |
+| CN-10 | connectors | 4 | CN-5 | `crates/connectors/tests/web_tls.rs`, `crates/connectors/tests/fixtures/tls/`, `crates/connectors/Cargo.toml`, root `Cargo.lock` |
+| APP-1 | app | 1 | None | `crates/app/src/{app,contracts,adapters}.rs`, `crates/app/src/adapters/*.rs` (stubs), `crates/app/src/{startup,directories,watcher,project_checks,operations,project_library,platform_entry,runtime,canvas_slot}.rs` (stubs), `crates/app/Cargo.toml`, root `Cargo.lock` |
+| APP-2 | app | 2 | APP-1, CV-1, CV-6 | `crates/app/src/{runtime,canvas_slot,project,save}.rs`, `crates/app/tests/runtime_bridge.rs` |
+| APP-3 | app | 2 | APP-1 | `crates/app/src/{startup,directories}.rs`, `crates/app/tests/{startup,directories}.rs` |
+| APP-4 | app | 3 | APP-2 | `crates/app/src/{watcher,project_checks}.rs`, `crates/app/tests/project_scope.rs` |
+| APP-5 | app | 3 | APP-2 | `crates/app/src/{project_library,operations}.rs`, `crates/app/tests/project_lifecycle.rs` |
+| APP-6 | app | 3 | APP-2, CN-5 | `crates/app/src/platform_entry.rs`, `crates/app/src/adapters/{dialogs,file_manager,url_opener,project_export,project_clone,chat_image}.rs`, `crates/app/tests/route_entrypoints.rs` |
+| APP-7 | app | 3 | APP-2, CN-2, CN-3 | `crates/app/src/adapters/{connector_settings,connector_approvals}.rs`, `crates/app/tests/connectors_integration.rs` |
+| APP-8 | app | 3 | APP-7, CN-5, CN-6, CN-7 | `crates/app/src/adapters/{connector_tools,remote_team,browser_view,plugin_http}.rs`, `crates/app/tests/connectors_tools.rs` |
+| APP-9 | app | 3 | APP-7, CN-2 | `crates/app/src/adapters/legacy_import.rs`, `crates/app/tests/legacy_import.rs`, `crates/app/tests/fixtures/legacy-connectors.json` |
+| APP-10 | app | 4 | APP-3, APP-5 | `crates/app/tests/lock_contention.rs` |
+| APP-11 | app | 3 | APP-1, APP-2, AG-9, PRV-2, PRV-3 | `crates/app/src/adapters/{model_resolver,tool_provider,remote_team,session_store,attachment_store,team_catalog,file_cache,temporary_session,legacy_providers,media_checkpoint}.rs`, `crates/app/tests/agent_providers_ports.rs` |
 
-跨模块顺序：
+Cross-module ordering:
 
-- `workspace`（WS-1 起）、`canvas`（CV-1、CV-6）和 `agent`/`providers` 的契约任务先于 `app` 的 APP-2 及之后的装配任务。
-- `connectors` 的 CN-5 提供 `WebClient::download`/`request`，先于 APP-6、APP-8。
-- LOG-9 在各 crate 的模块内修复和 app 装配之后统一改写日志调用点，避免与其他任务争用同一文件。
-- 根 `Cargo.lock` 由 APP-1、CV-2、CN-4、CN-10 更新，按此顺序串行合并，后一方先同步前一方的锁文件。
+- The contract tasks of `workspace` (from WS-1), `canvas` (CV-1, CV-6) and `agent`/`providers` precede `app`'s APP-2 and later assembly tasks.
+- CN-5 of `connectors` provides `WebClient::download`/`request` and precedes APP-6 and APP-8.
+- LOG-9 rewrites logging call sites uniformly after in-module fixes and app assembly in each crate, avoiding contention over the same files with other tasks.
+- The root `Cargo.lock` is updated by APP-1, CV-2, CN-4 and CN-10, merged serially in that order, with the later side syncing the earlier side's lock file first.
 
-## 4. 最终文件树
+## 4. Final file tree
 
-新增或拆分的源文件（其余为既有文件的修改）：
-
-~~~
-crates/types/       task.rs、error.rs（修改）
-crates/logging/     contracts.rs、handle.rs、redact.rs、layer.rs、database.rs、diagnostics.rs（修改）；tests/load.rs、platform.rs、power_loss.rs（创建）
-crates/workspace/   private_temporary.rs、directories.rs、export.rs、settings_watch.rs（创建）；files.rs、operations.rs、archive.rs、settings.rs、access.rs、platform.rs（修改）
-crates/canvas/      session.rs、clipboard.rs、document.rs、query.rs、structure.rs（修改）；tests/number_forms.rs、performance.rs（创建）
-crates/providers/   readonly.rs（创建）；contracts.rs、media.rs、text.rs、template.rs、builtin.rs（修改）
-crates/agent/       turn.rs、context.rs、builtin_tools.rs、session_list.rs、attachments.rs、mentions.rs、team.rs、temporary.rs、automation_tool.rs（从 runtime.rs 拆分创建）；contracts.rs、automation.rs、session.rs（修改）
-crates/connectors/  browser.rs、mcp.rs、mcp_bundle.rs、a2a.rs、web.rs（修改）
-crates/app/         runtime.rs、canvas_slot.rs、startup.rs、directories.rs、watcher.rs、project_checks.rs、operations.rs、project_library.rs、platform_entry.rs、adapters/*.rs（创建）；app.rs、project.rs、save.rs（修改）
-.github/workflows/  workspace-platform.yml（创建）
-~~~
-
-## 5. 数据流
+New or split source files (the rest are modifications to existing files):
 
 ~~~
-契约任务（波次 1）      types / workspace / canvas / providers / agent / connectors 的公开类型与端口
+crates/types/       task.rs, error.rs (modified)
+crates/logging/     contracts.rs, handle.rs, redact.rs, layer.rs, database.rs, diagnostics.rs (modified); tests/load.rs, platform.rs, power_loss.rs (created)
+crates/workspace/   private_temporary.rs, directories.rs, export.rs, settings_watch.rs (created); files.rs, operations.rs, archive.rs, settings.rs, access.rs, platform.rs (modified)
+crates/canvas/      session.rs, clipboard.rs, document.rs, query.rs, structure.rs (modified); tests/number_forms.rs, performance.rs (created)
+crates/providers/   readonly.rs (created); contracts.rs, media.rs, text.rs, template.rs, builtin.rs (modified)
+crates/agent/       turn.rs, context.rs, builtin_tools.rs, session_list.rs, attachments.rs, mentions.rs, team.rs, temporary.rs, automation_tool.rs (created by splitting runtime.rs); contracts.rs, automation.rs, session.rs (modified)
+crates/connectors/  browser.rs, mcp.rs, mcp_bundle.rs, a2a.rs, web.rs (modified)
+crates/app/         runtime.rs, canvas_slot.rs, startup.rs, directories.rs, watcher.rs, project_checks.rs, operations.rs, project_library.rs, platform_entry.rs, adapters/*.rs (created); app.rs, project.rs, save.rs (modified)
+.github/workflows/  workspace-platform.yml (created)
+~~~
+
+## 5. Data flow
+
+~~~
+Contract tasks (wave 1)   public types and ports of types / workspace / canvas / providers / agent / connectors
         │
-模块内修复（波次 2）    各 crate 在自己的文件内实现新语义，用假实现测试
+In-module fixes (wave 2)  each crate implements the new semantics in its own files, tested with fakes
         │
-app 装配（波次 3）      app 实现 ModelResolver、ToolProvider、RemoteTeamPort、FileCache、审批与授权，
-        │               运行时桥接与按画布加锁，启动降级与目录解析
+app assembly (wave 3)     app implements ModelResolver, ToolProvider, RemoteTeamPort, FileCache, approvals and grants,
+        │                 runtime bridging and per-canvas locking, startup degradation and directory resolution
         │
-验证与收口（波次 4）    夹具、跨平台、性能、真实服务回放；LOG-9 统一事件词表
+Verification and closure (wave 4)  fixtures, cross-platform, performance, real service replay; LOG-9 unifies the event vocabulary
 ~~~
 
-## 6. 任务
+## 6. Tasks
 
-每个任务的“关闭的 issue”只在对应修复全部完成并通过完成条件时归档。通用验收命令：
+A task's "closed issue" is archived only when the corresponding fix is fully complete and passes the completion criteria. Common acceptance commands:
 
 ~~~sh
 cargo fmt --check
@@ -146,263 +146,263 @@ cargo test -p <crate> --locked
 cargo metadata --locked --no-deps --format-version 1
 ~~~
 
-各 crate 的依赖边必须符合 [迁移规则](../AGENTS.md#工作区布局与依赖规则)：业务 crate 之间无直接依赖，唯一例外是 `agent → providers`。
+Dependency edges between crates must follow the [migration rules](../AGENTS.md#工作区布局与依赖规则): no direct dependencies between business crates, with the single exception of `agent → providers`.
 
 
 ## types
 
 ### TYP-1
-**标题**　TaskEvent::Interrupted 增加 resumable 与 error
+**Title**　Add resumable and error to TaskEvent::Interrupted
 
-- **目的**　让 `app` 能区分可恢复与需用户确认的中断并展示原因。缺少它任务中心无法表达旧版 `interrupted` 的 `resumable` 与原因。
-- **前置**　无。
-- **文件**　修改 `crates/types/src/task.rs`（含该文件末尾的单元测试）。
-- **接口**　`Interrupted { task_id: TaskId, resumable: bool, error: Option<AppError> }`。`task_id()`、`is_terminal()`（仍为真）、`map_output`（原样搬移两个新字段）。
-- **步骤**
-  1. 读 [模块规格 › 任务协议](../modules/types.md#任务协议) 与 `git show master:apps/server/src/utils/media/tasks.ts` 的 `status`、`resumable`。
-  2. 改枚举定义与三个方法中对 `Interrupted` 的匹配（保持穷尽匹配，不加通配）。
-  3. 更新现有测试 `task_event_reports_identity_and_terminal_state`、`map_output_changes_only_success` 中的构造与匹配。
-  4. 新增测试。
-- **注意事项与陷阱**　工作区中除 `types` 外没有构造或解构 `Interrupted` 的代码（`grep -rn "Interrupted" crates --include='*.rs'` 的命中均为 agent 自己的枚举）；若实施时发现新增调用点，按新字段补全。不要给变体加默认值或 `Option` 之外的包装。
-- **测试**　`interrupted_carries_resumability_and_reason`（`task.rs`）：构造 `resumable: true, error: None` 与 `resumable: false, error: Some(AppError::new(ErrorCode::from_static("types.test")))`，断言 `task_id()`、`is_terminal()`，`map_output` 后 `resumable` 与错误编号不变。
-- **日志**　无日志（`types` 不依赖 `logging`）。**i18n**　无。
-- **来源 master**　`master:apps/server/src/utils/media/tasks.ts` 的 `status`（`resumable: false`、404、409 文本）与 `snapshot`。保留：`resumable` 标记与原因；丢弃：HTTP 状态码与中文句子。
-- **完成条件**　通用验收（`<crate>` = `types`）通过；`cargo test -p types --locked --lib task::tests` 报告 8 passed；依赖图检查（`types`）输出 `0`；`cargo build --workspace --locked` 退出 0。
-- **关闭的 issue**　`types-interrupted-resumability`。
+- **Purpose**　Let `app` distinguish resumable interruptions from those needing user confirmation, and show the reason. Without it the task center cannot express the legacy `interrupted` `resumable` flag and reason.
+- **Prerequisites**　None.
+- **Files**　Modify `crates/types/src/task.rs` (including the unit tests at the end of the file).
+- **Interfaces**　`Interrupted { task_id: TaskId, resumable: bool, error: Option<AppError> }`. `task_id()`, `is_terminal()` (still true), `map_output` (moves both new fields as is).
+- **Steps**
+  1. Read [module specification › task protocol](../modules/types.md#任务协议) and `status`, `resumable` in `git show master:apps/server/src/utils/media/tasks.ts`.
+  2. Change the enum definition and the `Interrupted` matches in the three methods (keep exhaustive matches, add no wildcard).
+  3. Update the constructions and matches in the existing tests `task_event_reports_identity_and_terminal_state` and `map_output_changes_only_success`.
+  4. Add the new tests.
+- **Caveats and pitfalls**　Apart from `types`, no code in the workspace constructs or destructures `Interrupted` (all hits of `grep -rn "Interrupted" crates --include='*.rs'` are agent's own enum); if a new call site is found during implementation, fill it in with the new fields. Do not give the variant default values or wrapping beyond `Option`.
+- **Tests**　`interrupted_carries_resumability_and_reason` (`task.rs`): construct `resumable: true, error: None` and `resumable: false, error: Some(AppError::new(ErrorCode::from_static("types.test")))`, assert `task_id()`, `is_terminal()`, and that `resumable` and the error number are unchanged after `map_output`.
+- **Logging**　No logging (`types` does not depend on `logging`). **i18n**　None.
+- **master source**　`status` (`resumable: false`, 404, 409 text) and `snapshot` in `master:apps/server/src/utils/media/tasks.ts`. Keep: the `resumable` flag and the reason; discard: HTTP status codes and Chinese sentences.
+- **Completion criteria**　Common acceptance (`<crate>` = `types`) passes; `cargo test -p types --locked --lib task::tests` reports 8 passed; the dependency graph check (`types`) outputs `0`; `cargo build --workspace --locked` exits 0.
+- **Closed issue**　`types-interrupted-resumability`.
 
 ### TYP-2
-**标题**　ExternalMessage 与参数文本清洗双向控制和不可见格式字符
+**Title**　Two-way control of ExternalMessage and argument text sanitization, and invisible format characters
 
-- **目的**　防止外部文本在界面里重排、隐藏或伪装。缺少它外部消息可携带 U+202E 等字符。
-- **前置**　无。
-- **文件**
-  - 修改 `crates/types/src/error.rs`（含单元测试）。
-  - 修改 `crates/types/tests/types.rs`（新增一个集成测试，快照文件不变）。
-- **接口**
-  - 私有函数 `fn removable(character: char) -> bool`：`character.is_control()`，或 U+2028、U+2029、U+061C、U+200E、U+200F、U+202A 至 U+202E、U+2066 至 U+2069、U+00AD、U+180E、U+200B 至 U+200D、U+2060 至 U+2064、U+206A 至 U+206F、U+FEFF、U+FFF9 至 U+FFFB、U+E0001、U+E0020 至 U+E007F。
-  - `ExternalMessage::new`：过滤掉 `removable(c) && c != '\n'` 的字符，再取前 1024 个 `char`。
-  - `insert_param`：`Text` 值先过滤掉全部 `removable` 字符，再截断到 256 个 `char`。
-- **步骤**
-  1. 读 [模块规格 › 文本清洗](../modules/types.md#文本清洗)。
-  2. 在 `error.rs` 加 `removable`，改 `ExternalMessage::new` 与 `insert_param`。反序列化走同一函数：核对 `ParamValueVisitor::visit_str`、`visit_string` 已经通过 `insert_param` 最终入库，截断逻辑保持在 `insert_param` 内，不在两处重复。
-  3. 新增单元测试与集成测试。
-- **注意事项与陷阱**
-  - 先过滤再截断，使被删除字符不占上限。
-  - 参数文本连 `\n` 也删除，`ExternalMessage` 保留 `\n`。
-  - 不新增依赖，`removable` 用 `matches!` 写区间。
-- **测试**
-  - `error.rs`：`param_text_strips_controls_and_format_characters`、`external_message_strips_format_and_separator_characters`（输入输出见 `docs/migration/tasks/types.md` T4 的测试表）。
-  - `tests/types.rs`：`deserialization_strips_format_characters`（见 T6 测试表）。
-- **日志**　无。**i18n**　无。
-- **来源 master**　`master:apps/server/src/lib/responseFormat.ts`（`errorFromCause` 直接把消息交给界面）；本任务是有意新增的防护，没有旧行为需要保留。
-- **完成条件**　通用验收（`<crate>` = `types`）通过；`cargo test -p types --locked --lib error::tests` 报告 16 passed；`cargo test -p types --locked --test types` 报告 7 passed；依赖图检查（`types`）输出 `0`。
-- **关闭的 issue**　`types-text-format-characters`。
+- **Purpose**　Prevent external text from reordering, hiding or disguising content in the interface. Without it, external messages could carry characters such as U+202E.
+- **Prerequisites**　None.
+- **Files**
+  - Modify `crates/types/src/error.rs` (including unit tests).
+  - Modify `crates/types/tests/types.rs` (add one integration test; snapshot files are unchanged).
+- **Interfaces**
+  - Private function `fn removable(character: char) -> bool`: `character.is_control()`, or U+2028, U+2029, U+061C, U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069, U+00AD, U+180E, U+200B to U+200D, U+2060 to U+2064, U+206A to U+206F, U+FEFF, U+FFF9 to U+FFFB, U+E0001, U+E0020 to U+E007F.
+  - `ExternalMessage::new`: filter out characters where `removable(c) && c != '\n'`, then take the first 1024 `char`s.
+  - `insert_param`: for `Text` values, first filter out all `removable` characters, then truncate to 256 `char`s.
+- **Steps**
+  1. Read [module specification › text sanitization](../modules/types.md#文本清洗).
+  2. Add `removable` in `error.rs`, change `ExternalMessage::new` and `insert_param`. Deserialization goes through the same function: verify that `ParamValueVisitor::visit_str` and `visit_string` already reach storage through `insert_param`, keep the truncation logic inside `insert_param`, and do not duplicate it in two places.
+  3. Add the unit tests and the integration test.
+- **Caveats and pitfalls**
+  - Filter before truncating, so removed characters do not count against the limit.
+  - Argument text removes even `\n`; `ExternalMessage` keeps `\n`.
+  - Add no dependencies; write `removable` with `matches!` over ranges.
+- **Tests**
+  - `error.rs`: `param_text_strips_controls_and_format_characters`, `external_message_strips_format_and_separator_characters` (for inputs and outputs see the test table of T4 in `docs/migration/tasks/types.md`).
+  - `tests/types.rs`: `deserialization_strips_format_characters` (see the T6 test table).
+- **Logging**　None. **i18n**　None.
+- **master source**　`master:apps/server/src/lib/responseFormat.ts` (`errorFromCause` passed messages to the interface directly); this task is an intentionally added protection with no legacy behavior to preserve.
+- **Completion criteria**　Common acceptance (`<crate>` = `types`) passes; `cargo test -p types --locked --lib error::tests` reports 16 passed; `cargo test -p types --locked --test types` reports 7 passed; the dependency graph check (`types`) outputs `0`.
+- **Closed issue**　`types-text-format-characters`.
 
 ## logging
 
 ### LOG-1
-**标题**　契约脚手架：词表、导出、过滤来源、运行证据与启动失败的公共签名
+**Title**　Contract scaffolding: public signatures for the vocabulary, export, filter source, run evidence and startup failure
 
-- **目的**　一次性固定其余 LOG 任务共享的公共类型与签名，使第 2 波任务只改各自文件即可编译。缺少它，LOG-2、LOG-3、LOG-4、LOG-5 会同时修改 `contracts.rs`。
-- **前置**　无。
-- **文件**
-  - 修改 `crates/logging/src/contracts.rs`：新增类型与方法，见下。
-  - 修改 `crates/logging/src/handle.rs`：新增 `set_gpu_backend` 与 `record_startup_failure` 的占位实现，改 `export_diagnostics` 签名。
-  - 修改 `crates/logging/src/diagnostics.rs`：把对 `ExportRange` 变体的匹配改为读取访问器，行为不变。
-  - 修改 `crates/logging/src/database.rs`：同上，只改 `runs` 函数中对 `ExportRange` 的匹配。
-- **接口**（全部在 `contracts.rs`，经 `pub use contracts::*` 导出，与 [模块规格 › 对外提供](../modules/logging.md#对外提供) 一致）
-  - `LogEvents`：`#[derive(Clone, Copy, Debug)]` 结构体，私有字段 `events: &'static [&'static str]`、`numeric_fields: &'static [&'static str]`；`pub const fn new(events: &'static [&'static str]) -> Self`；`pub const fn with_numeric_fields(self, fields: &'static [&'static str]) -> Self`；crate 内访问器 `pub(crate) fn events(&self)`、`pub(crate) fn numeric_fields(&self)`。
-  - `LogConfig` 新字段 `pub(crate) events: Vec<LogEvents>`（`new` 中为空），`pub fn with_events(mut self, events: LogEvents) -> Self` 追加。
-  - `LogError` 新增变体 `InvalidEvents`、`FilterPinned`、`ExportCancelled`，`#[error]` 文本分别为 `Invalid log events`、`Log filter fixed by environment`、`Diagnostic export cancelled`，不含路径。
-  - `FilterSource`：`#[derive(Debug, Clone, Copy, PartialEq, Eq)] #[non_exhaustive]`，变体 `Configuration`、`Environment`、`EnvironmentRejected`；`LogStatus` 新字段 `pub(crate) filter_source: FilterSource` 与访问器 `filter_source(&self) -> FilterSource`。`writer.rs` 里构造 `LogStatus` 的位置暂时填 `FilterSource::Configuration`。
-  - `GpuBackend`：同样派生，变体 `Metal`、`Vulkan`、`Dx12`；`pub(crate) fn as_str(self) -> &'static str` 返回 `metal`、`vulkan`、`dx12`。
-  - `PreviousRun::panic_observed(&self) -> bool`：`self.run.panic_observed_at.is_some()`。
-  - `LogQuery` 新字段 `project_id: Option<String>`、`pub fn with_project_id(mut self, project_id: impl Into<String>) -> Self`；`Default` 为 `None`。
-  - `ExportRange`：改为 `#[derive(Debug, Clone, Default)] #[non_exhaustive] pub struct`，私有字段 `from: Option<SystemTime>`、`to: Option<SystemTime>`、`run: Option<String>`、`max_records: u64`；`Default` 的 `max_records` 为 `100_000`；`new()`、`with_from`、`with_to`、`with_run`、`with_max_records(self, n: u64)`（夹到 `1..=1_000_000`）；crate 内访问器 `from()`、`to()`、`run()`、`max_records()`。
-  - `DiagnosticsReport` 新字段 `truncated: bool` 与访问器 `truncated(&self) -> bool`。
-  - `handle.rs`：`pub fn export_diagnostics(&self, range: ExportRange, should_cancel: &dyn Fn() -> bool) -> Result<DiagnosticsReport, LogError>`；`pub fn set_gpu_backend(&self, backend: GpuBackend) -> Result<(), LogError>` 占位返回 `Err(LogError::Worker)`；`pub fn record_startup_failure(directory: &Path, app_version: &str, failure: LogError) -> Result<PathBuf, LogError>` 占位返回 `Err(LogError::Directory)`，并在 `contracts.rs` 里 `pub use crate::handle::record_startup_failure`。
-- **步骤**
-  1. 读 [模块规格 › 对外提供](../modules/logging.md#对外提供) 的代码块与表格。
-  2. 在 `contracts.rs` 按“接口”加类型与方法。
-  3. 在 `diagnostics.rs`、`database.rs` 把 `ExportRange::Since(s)` 改为：`from()` 有值时用原“自 s 起”条件，`run()` 有值时用原“运行 ID”条件；两者都无时返回空结果。保持现有测试通过。
-  4. 在 `handle.rs` 改 `export_diagnostics`：忽略 `should_cancel`，把目的地设为 `<日志目录>/exports`（若不存在，用 `DirBuilder` 0700 创建，Unix 之外用默认权限），其余沿用现有导出调用。加 `set_gpu_backend`、`record_startup_failure` 占位。
-  5. 更新 `crates/logging/tests/logging.rs` 中使用 `ExportRange::Since`、`ExportRange::Run`、`export_diagnostics(range, dir)` 的调用点为新签名（该文件在本任务内只做编译适配，LOG-3 之后再扩展）。
-- **注意事项与陷阱**
-  - 代码中不写注释，不用 `unwrap`、`panic!`、`unsafe`。
-  - `#[non_exhaustive]` 结构体在 crate 内仍可直接构造；crate 外只能用构建器。
-  - `LogEvents` 的方法必须是 `const fn`，否则下游无法写 `pub const LOG_EVENTS`。
-  - 不要在本任务实现词表放行、过滤优先级、gpu 写入、范围上界、记录上限、取消、启动失败文件，那是 LOG-2 至 LOG-5 的内容。占位值不得 `panic!`。
-  - 破坏面：`ExportRange` 由枚举改为结构体，`export_diagnostics` 删除 `destination` 参数。工作区中当前没有 `logging` 之外的调用点（`grep -rn "export_diagnostics\|ExportRange" crates --include='*.rs'` 只命中 `crates/logging`），`app` 尚未接入导出。
-- **测试**　在 `contracts.rs` 的 `tests` 模块新增：`export_range_defaults_and_clamps`（默认 `max_records == 100_000`，`with_max_records(0)` 为 1，`with_max_records(2_000_000)` 为 1_000_000）；`previous_run_reports_panic_after_clean_exit`（构造 `ended_at` 与 `panic_observed_at` 都有值的 `PreviousRun`，`exit() == Clean` 且 `panic_observed()` 为真）；`log_events_are_const_constructible`（`const EVENTS: LogEvents = LogEvents::new(&["logging.sample"]).with_numeric_fields(&["models"]);` 并读取访问器）。
-- **日志**　无新增日志。**i18n**　新增错误变体的键见 `docs/migration/tasks/logging.md` 的 UI 本地化交接表（`log.error.invalid_events`、`log.error.filter_pinned`、`log.error.export_cancelled`），本任务不改 `ui`。
-- **来源 master**　无（新契约）。
-- **完成条件**　通用验收（`<crate>` = `logging`）通过；依赖图检查输出 `0`；`cargo test -p logging --locked --lib contracts::tests` 报告 4 passed（原 1 项加 3 项新增）。
-- **关闭的 issue**　部分推进 `logging-event-vocabulary`、`logging-export-contract`、`logging-startup-failure-file`、`logging-filter-precedence`、`logging-run-evidence-api`、`logging-query-project-filter`；这些 issue 在各自列出的全部任务完成后才收口。
+- **Purpose**　Fix once the public types and signatures shared by the remaining LOG tasks, so wave 2 tasks only change their own files to compile. Without it, LOG-2, LOG-3, LOG-4 and LOG-5 would all modify `contracts.rs`.
+- **Prerequisites**　None.
+- **Files**
+  - Modify `crates/logging/src/contracts.rs`: add types and methods as below.
+  - Modify `crates/logging/src/handle.rs`: add placeholder implementations of `set_gpu_backend` and `record_startup_failure`, and change the `export_diagnostics` signature.
+  - Modify `crates/logging/src/diagnostics.rs`: change matches on `ExportRange` variants to read accessors, with unchanged behavior.
+  - Modify `crates/logging/src/database.rs`: likewise, only the `ExportRange` match in the `runs` function.
+- **Interfaces** (all in `contracts.rs`, exported through `pub use contracts::*`, consistent with [module specification › public interface](../modules/logging.md#对外提供))
+  - `LogEvents`: a `#[derive(Clone, Copy, Debug)]` struct with private fields `events: &'static [&'static str]`, `numeric_fields: &'static [&'static str]`; `pub const fn new(events: &'static [&'static str]) -> Self`; `pub const fn with_numeric_fields(self, fields: &'static [&'static str]) -> Self`; crate-internal accessors `pub(crate) fn events(&self)`, `pub(crate) fn numeric_fields(&self)`.
+  - `LogConfig` new field `pub(crate) events: Vec<LogEvents>` (empty in `new`), and `pub fn with_events(mut self, events: LogEvents) -> Self` appends.
+  - `LogError` new variants `InvalidEvents`, `FilterPinned`, `ExportCancelled`, with `#[error]` texts `Invalid log events`, `Log filter fixed by environment`, `Diagnostic export cancelled`, containing no paths.
+  - `FilterSource`: `#[derive(Debug, Clone, Copy, PartialEq, Eq)] #[non_exhaustive]`, variants `Configuration`, `Environment`, `EnvironmentRejected`; `LogStatus` new field `pub(crate) filter_source: FilterSource` and accessor `filter_source(&self) -> FilterSource`. Where `writer.rs` constructs `LogStatus`, fill `FilterSource::Configuration` for now.
+  - `GpuBackend`: same derives, variants `Metal`, `Vulkan`, `Dx12`; `pub(crate) fn as_str(self) -> &'static str` returning `metal`, `vulkan`, `dx12`.
+  - `PreviousRun::panic_observed(&self) -> bool`: `self.run.panic_observed_at.is_some()`.
+  - `LogQuery` new fields `project_id: Option<String>`, `pub fn with_project_id(mut self, project_id: impl Into<String>) -> Self`; `Default` is `None`.
+  - `ExportRange`: change to `#[derive(Debug, Clone, Default)] #[non_exhaustive] pub struct` with private fields `from: Option<SystemTime>`, `to: Option<SystemTime>`, `run: Option<String>`, `max_records: u64`; `Default`'s `max_records` is `100_000`; `new()`, `with_from`, `with_to`, `with_run`, `with_max_records(self, n: u64)` (clamped to `1..=1_000_000`); crate-internal accessors `from()`, `to()`, `run()`, `max_records()`.
+  - `DiagnosticsReport` new field `truncated: bool` and accessor `truncated(&self) -> bool`.
+  - `handle.rs`: `pub fn export_diagnostics(&self, range: ExportRange, should_cancel: &dyn Fn() -> bool) -> Result<DiagnosticsReport, LogError>`; `pub fn set_gpu_backend(&self, backend: GpuBackend) -> Result<(), LogError>` placeholder returning `Err(LogError::Worker)`; `pub fn record_startup_failure(directory: &Path, app_version: &str, failure: LogError) -> Result<PathBuf, LogError>` placeholder returning `Err(LogError::Directory)`, and `pub use crate::handle::record_startup_failure` in `contracts.rs`.
+- **Steps**
+  1. Read the code block and table in [module specification › public interface](../modules/logging.md#对外提供).
+  2. Add types and methods in `contracts.rs` per "Interfaces".
+  3. In `diagnostics.rs` and `database.rs`, change `ExportRange::Since(s)` to: when `from()` has a value, use the original "since s" condition; when `run()` has a value, use the original "run ID" condition; when neither has a value, return an empty result. Keep existing tests passing.
+  4. In `handle.rs`, change `export_diagnostics`: ignore `should_cancel`, set the destination to `<log directory>/exports` (create it with `DirBuilder` 0700 if missing, default permissions outside Unix), and keep the rest of the existing export call. Add the `set_gpu_backend` and `record_startup_failure` placeholders.
+  5. Update call sites in `crates/logging/tests/logging.rs` that use `ExportRange::Since`, `ExportRange::Run` and `export_diagnostics(range, dir)` to the new signatures (this file only gets compile adaptation in this task; it is extended after LOG-3).
+- **Caveats and pitfalls**
+  - Write no comments in code and use no `unwrap`, `panic!` or `unsafe`.
+  - `#[non_exhaustive]` structs can still be constructed directly inside the crate; outside the crate only builders work.
+  - The methods of `LogEvents` must be `const fn`, otherwise downstream code cannot write `pub const LOG_EVENTS`.
+  - Do not implement vocabulary admission, filter precedence, gpu writes, range upper bounds, record limits, cancellation or the startup failure file in this task; those belong to LOG-2 to LOG-5. Placeholders must not `panic!`.
+  - Breakage surface: `ExportRange` changes from an enum to a struct, and `export_diagnostics` loses its `destination` parameter. The workspace currently has no call sites outside `logging` (`grep -rn "export_diagnostics\|ExportRange" crates --include='*.rs'` only matches `crates/logging`), and `app` has not yet wired up export.
+- **Tests**　Add to the `tests` module of `contracts.rs`: `export_range_defaults_and_clamps` (default `max_records == 100_000`, `with_max_records(0)` is 1, `with_max_records(2_000_000)` is 1_000_000); `previous_run_reports_panic_after_clean_exit` (construct a `PreviousRun` where both `ended_at` and `panic_observed_at` have values, `exit() == Clean` and `panic_observed()` is true); `log_events_are_const_constructible` (`const EVENTS: LogEvents = LogEvents::new(&["logging.sample"]).with_numeric_fields(&["models"]);` and read the accessors).
+- **Logging**　No new logging. **i18n**　Keys for the new error variants are in the UI localization handoff table of `docs/migration/tasks/logging.md` (`log.error.invalid_events`, `log.error.filter_pinned`, `log.error.export_cancelled`); this task does not change `ui`.
+- **master source**　None (new contracts).
+- **Completion criteria**　Common acceptance (`<crate>` = `logging`) passes; the dependency graph check outputs `0`; `cargo test -p logging --locked --lib contracts::tests` reports 4 passed (1 original plus 3 new).
+- **Closed issue**　Partially advances `logging-event-vocabulary`, `logging-export-contract`, `logging-startup-failure-file`, `logging-filter-precedence`, `logging-run-evidence-api`, `logging-query-project-filter`; these issues close only after all tasks listed for each are complete.
 
 ### LOG-2
-**标题**　采集层按事件词表放行消息与数值字段，新增 agent_run_id
+**Title**　Collection layer admits messages and numeric fields per the event vocabulary, and adds agent_run_id
 
-- **目的**　让业务 crate 登记的事件名和数值字段入库，同时保持“未登记即丢弃”，缺少它业务日志仍全部显示为 `log event`。
-- **前置**　LOG-1 的 `LogEvents`、`LogConfig::events`。
-- **文件**
-  - 修改 `crates/logging/src/redact.rs`：词表数据结构与放行函数。
-  - 修改 `crates/logging/src/layer.rs`：`StoreLayer` 与 `FieldVisitor` 使用词表。
-- **接口**
-  - `redact.rs`：`pub(crate) struct Vocabulary`，字段 `events: HashSet<String>`、`numeric_fields: HashSet<String>`；`pub(crate) fn Vocabulary::build(events: &[LogEvents]) -> Result<Self, LogError>`：事件名须满足 `<crate>.<event>` 语法（两段、各段 `[a-z][a-z0-9_]*`、总长 ≤ 96），数值字段名须匹配 `[a-z][a-z0-9_]*`、≤ 48 字节且不等于任一文本字段名（`task_id`、`session_id`、`project_id`、`agent_run_id`、`state`、`status`、`error.code`、`error.id`、`error.causes`、`message`、`run_id`），否则返回 `LogError::InvalidEvents`；重复项合并。`pub(crate) fn Vocabulary::message<'a>(&self, value: &'a str, module: &str) -> Option<&'a str>`：`value` 已登记且 `<crate>` 段等于 `module`（`module` 中的 `-` 已按 `_` 处理）时返回它。`pub(crate) fn Vocabulary::numeric_field(&self, name: &str) -> bool`：内置 11 个字段或已登记。
-  - `agent_run_id`：加入 `text_field_name` 与 `safe_text_field`（值必须是 36 字节带连字符 UUID，复用现有 `uuid` 函数）。不是 `identifier_field`，不写数据库列。
-  - 删除 `safe_message`（9 条固定短语）与 `safe_number_field` 的固定匹配，改走 `Vocabulary`。保留 `safe_span_name` 与 `safe_module`。
-  - `StoreLayer::new` 增加参数 `vocabulary: Arc<Vocabulary>`；`FieldVisitor` 持有 `&Vocabulary` 与当前目标模块。
-- **步骤**
-  1. 读 [模块规格 › 事件词表](../modules/logging.md#事件词表)。
-  2. 在 `redact.rs` 加 `Vocabulary` 与 `agent_run_id`，调整 `text_field_name`、`safe_text_field`，更新该文件测试。
-  3. 在 `layer.rs` 的 `FieldVisitor::record_str`：`message` 字段经 `vocabulary.message(value, module)`，未通过则 `visitor.message` 为 `None`（现有回退为 `log event`）。`FieldVisitor::number` 改用 `vocabulary.numeric_field`。
-  4. 在 `on_event` 里把 `module`（`safe_module` 的结果）传给访问器；`event.is_log()` 与第三方路径保持固定文本 `third-party log event`。
-  5. 更新 `layer.rs` 现有测试：把 `message = "task started"` 一类的断言改成登记的事件名（测试里用 `Vocabulary::build(&[LogEvents::new(&["agent.task_started"]).with_numeric_fields(&["models"])])`）。
-- **注意事项与陷阱**
-  - 事件名比较必须精确相等，不做前缀或大小写归一。
-  - `LogEvents` 只在 `init` 时构建一次词表，运行时无锁读取（`Arc<Vocabulary>`）。
-  - 数值字段仍要求非负整数或有限非负浮点，现有 `record_*` 逻辑保持。
-  - `MAX_FIELDS`（12）、`MAX_SPANS`（8）、`MAX_TEXT_BYTES`（1024）不变。
-  - `Vocabulary::build` 的调用在 LOG-3 的 `init` 里，本任务测试直接调用它。
-- **测试**（`redact.rs`、`layer.rs` 的 `tests`）
-  - `vocabulary_rejects_invalid_names`：`Bad.name`、`agent.`、`a.b.c`、97 字节名、数值字段 `task_id` 各返回 `InvalidEvents`。
-  - `registered_event_and_numeric_field_are_kept`：登记 `agent.task_started` 与 `models`，`target: "agent"` 的事件保留消息与 `models = 3_u64`。
-  - `event_from_other_crate_is_replaced`：消息 `agent.task_started` 来自 `target: "connectors"` 时变为 `log event`。
-  - `unregistered_message_and_field_are_dropped`：未登记消息变为 `log event`，未登记数值字段 `phase_count` 被丢弃。
-  - `agent_run_id_accepts_only_uuid`：UUID 保留；`run-1`、路径、`task-1` 被丢弃；调用方写入的 `run_id` 被丢弃。
-- **日志**　无新增日志（本模块不记录自己的采集决定）。**i18n**　无。
-- **来源 master**　无。
-- **完成条件**　通用验收通过；`cargo test -p logging --locked --lib redact::tests layer::tests` 报告全部通过（至少 8 项）；依赖图检查输出 `0`。
-- **关闭的 issue**　与 LOG-1、LOG-4 一起关闭 `logging-event-vocabulary`（另需各业务 crate 的发布与改写任务，见 [app 模块规格](../modules/app.md)）。
+- **Purpose**　Let event names and numeric fields registered by business crates into the database while keeping "unregistered means dropped". Without it, business logs all still show as `log event`.
+- **Prerequisites**　LOG-1's `LogEvents`, `LogConfig::events`.
+- **Files**
+  - Modify `crates/logging/src/redact.rs`: vocabulary data structure and admission functions.
+  - Modify `crates/logging/src/layer.rs`: `StoreLayer` and `FieldVisitor` use the vocabulary.
+- **Interfaces**
+  - `redact.rs`: `pub(crate) struct Vocabulary` with fields `events: HashSet<String>`, `numeric_fields: HashSet<String>`; `pub(crate) fn Vocabulary::build(events: &[LogEvents]) -> Result<Self, LogError>`: event names must satisfy the `<crate>.<event>` syntax (two segments, each `[a-z][a-z0-9_]*`, total length ≤ 96), and numeric field names must match `[a-z][a-z0-9_]*`, be ≤ 48 bytes and differ from any text field name (`task_id`, `session_id`, `project_id`, `agent_run_id`, `state`, `status`, `error.code`, `error.id`, `error.causes`, `message`, `run_id`), otherwise return `LogError::InvalidEvents`; duplicates are merged. `pub(crate) fn Vocabulary::message<'a>(&self, value: &'a str, module: &str) -> Option<&'a str>`: returns `value` when it is registered and its `<crate>` segment equals `module` (`-` in `module` is treated as `_`). `pub(crate) fn Vocabulary::numeric_field(&self, name: &str) -> bool`: one of the 11 built-in fields or registered.
+  - `agent_run_id`: add to `text_field_name` and `safe_text_field` (the value must be a 36-byte hyphenated UUID, reusing the existing `uuid` function). It is not an `identifier_field` and does not write a database column.
+  - Delete `safe_message` (9 fixed phrases) and the fixed matching of `safe_number_field`, switching to `Vocabulary`. Keep `safe_span_name` and `safe_module`.
+  - `StoreLayer::new` gains the parameter `vocabulary: Arc<Vocabulary>`; `FieldVisitor` holds `&Vocabulary` and the current target module.
+- **Steps**
+  1. Read [module specification › event vocabulary](../modules/logging.md#事件词表).
+  2. Add `Vocabulary` and `agent_run_id` in `redact.rs`, adjust `text_field_name` and `safe_text_field`, and update the tests in that file.
+  3. In `FieldVisitor::record_str` in `layer.rs`: the `message` field goes through `vocabulary.message(value, module)`, and when it fails `visitor.message` is `None` (the existing fallback is `log event`). `FieldVisitor::number` uses `vocabulary.numeric_field`.
+  4. In `on_event`, pass `module` (the result of `safe_module`) to the visitor; `event.is_log()` and the third-party path keep the fixed text `third-party log event`.
+  5. Update existing tests in `layer.rs`: change assertions such as `message = "task started"` to registered event names (in tests use `Vocabulary::build(&[LogEvents::new(&["agent.task_started"]).with_numeric_fields(&["models"])])`).
+- **Caveats and pitfalls**
+  - Event name comparison must be exact equality, with no prefix or case normalization.
+  - `LogEvents` builds the vocabulary only once in `init`, and reads are lock-free at runtime (`Arc<Vocabulary>`).
+  - Numeric fields still require non-negative integers or finite non-negative floats; the existing `record_*` logic stays.
+  - `MAX_FIELDS` (12), `MAX_SPANS` (8) and `MAX_TEXT_BYTES` (1024) are unchanged.
+  - `Vocabulary::build` is called in LOG-3's `init`; tests in this task call it directly.
+- **Tests** (the `tests` module of `redact.rs` and `layer.rs`)
+  - `vocabulary_rejects_invalid_names`: `Bad.name`, `agent.`, `a.b.c`, a 97-byte name and the numeric field `task_id` each return `InvalidEvents`.
+  - `registered_event_and_numeric_field_are_kept`: register `agent.task_started` and `models`; an event with `target: "agent"` keeps the message and `models = 3_u64`.
+  - `event_from_other_crate_is_replaced`: the message `agent.task_started` with `target: "connectors"` becomes `log event`.
+  - `unregistered_message_and_field_are_dropped`: an unregistered message becomes `log event`, and the unregistered numeric field `phase_count` is dropped.
+  - `agent_run_id_accepts_only_uuid`: a UUID is kept; `run-1`, a path and `task-1` are dropped; a caller-written `run_id` is dropped.
+- **Logging**　No new logging (this module does not log its own collection decisions). **i18n**　None.
+- **master source**　None.
+- **Completion criteria**　Common acceptance passes; `cargo test -p logging --locked --lib redact::tests layer::tests` reports all passing (at least 8); the dependency graph check outputs `0`.
+- **Closed issue**　Closes `logging-event-vocabulary` together with LOG-1 and LOG-4 (also requiring the publish and rewrite tasks of each business crate, see the [app module specification](../modules/app.md)).
 
 ### LOG-4
-**标题**　存储侧：项目筛选、图形后端写入、导出范围上界与汇总事件名
+**Title**　Storage side: project filtering, graphics backend writes, export range upper bounds and summary event names
 
-- **目的**　补齐数据库与写线程对新契约的支持：`project_id` 筛选、`runs.gpu_backend` 更新、导出范围的 `to` 上界，以及汇总记录使用内置事件名。
-- **前置**　LOG-1。
-- **文件**
-  - 修改 `crates/logging/src/database.rs`：`query`、`runs`、新增 `set_gpu_backend`。
-  - 修改 `crates/logging/src/writer.rs`：新增写线程命令与 `Shared` 方法，汇总记录消息改名。
-- **接口**
-  - `Database::query`：当 `query.project_id` 有值时追加 `project_id = ?` 条件（参数绑定）。
-  - `Database::runs`：`range.from()`、`range.to()`、`range.run()` 都有值时取交集。时间条件沿用原条件（运行开始、panic 观测或有日志落在范围内），上界为 `runs.started_at <= to`；`run()` 条件为 `runs.run_id = ?`。三者都空时返回空结果。
-  - `Database::update_gpu_backend(&mut self, run_id: &str, backend: &str) -> Result<(), StorageFailure>`：`UPDATE runs SET gpu_backend = ?2 WHERE run_id = ?1`，影响行数不为 1 返回 `StorageFailure::Database`。
-  - `Shared::set_gpu_backend(&self, backend: GpuBackend) -> Result<(), LogError>`（`pub(crate)`）：通过现有控制通道向写线程发送命令并等待确认（带期限，沿用 `flush` 的屏障机制的等待方式）；写线程已停止返回 `LogError::Worker`；写库失败时返回 `LogError::Database`。
-  - 汇总记录：`writer.rs` 中 `message: "log delivery losses"` 改为 `"logging.delivery_losses"`，字段名不变（`dropped_<level>`、`write_failed_<level>`）。
-- **步骤**
-  1. 读 `writer.rs` 里 `flush` 的控制消息枚举与 `Worker` 主循环，照其方式增加 `SetGpuBackend` 命令，由写线程用自己的写连接执行 `update_gpu_backend`。
-  2. 在 `database.rs` 加 `project_id` 条件与 `update_gpu_backend`，改 `runs`。
-  3. 改汇总记录消息，更新 `writer.rs` 中断言 `"log delivery losses"` 的测试。
-  4. 写测试。
-- **注意事项与陷阱**
-  - 只有写线程持有写连接，不要在调用线程另开写连接。
-  - `gpu_backend` 只来自 `GpuBackend::as_str`，数据库层不接受任意字符串之外的校验由调用方保证。
-  - `LIKE` 与既有 `escape_like` 不变；`project_id` 用等值，不用 `LIKE`。
-  - `runs` 的 `to` 条件按 `started_at <= to` 过滤运行，日志行的上界仍由 `LogQuery::with_to` 在 LOG-5 里传入。
-- **测试**（`database.rs`、`writer.rs` 的 `tests`）
-  - `project_filter_selects_only_matching_records`：两个项目各写入记录，`with_project_id` 只返回对应项目，与 `with_limit(1)` 分页组合时 `next_cursor` 正确。
-  - `runs_respect_from_to_and_run_intersection`：三个运行，按 `from`、`to`、`run` 的组合返回预期运行；三者都空返回空。
-  - `gpu_backend_update_is_visible_to_readers`：`set_gpu_backend(GpuBackend::Metal)` 后读连接的 `runs` 含 `metal`；写线程停止后返回 `Worker`。
-  - `delivery_losses_use_builtin_event_name`：修改后的汇总记录消息为 `logging.delivery_losses`。
-- **日志**　无新增。**i18n**　无。
-- **来源 master**　无。
-- **完成条件**　通用验收通过；`cargo test -p logging --locked --lib database::tests writer::tests` 全部通过；依赖图检查输出 `0`。
-- **关闭的 issue**　`logging-query-project-filter`（含 LOG-1）；与 LOG-1、LOG-3 一起关闭 `logging-run-evidence-api`。
+- **Purpose**　Complete database and writer-thread support for the new contracts: `project_id` filtering, `runs.gpu_backend` updates, the `to` upper bound of export ranges, and built-in event names for summary records.
+- **Prerequisites**　LOG-1.
+- **Files**
+  - Modify `crates/logging/src/database.rs`: `query`, `runs`, new `set_gpu_backend`.
+  - Modify `crates/logging/src/writer.rs`: new writer-thread commands and `Shared` methods, rename the summary record message.
+- **Interfaces**
+  - `Database::query`: when `query.project_id` has a value, append the condition `project_id = ?` (parameter binding).
+  - `Database::runs`: take the intersection when `range.from()`, `range.to()` and `range.run()` all have values. Time conditions keep the original conditions (run started, panic observed, or a log falling inside the range), with the upper bound `runs.started_at <= to`; the `run()` condition is `runs.run_id = ?`. When all three are empty, return an empty result.
+  - `Database::update_gpu_backend(&mut self, run_id: &str, backend: &str) -> Result<(), StorageFailure>`: `UPDATE runs SET gpu_backend = ?2 WHERE run_id = ?1`; return `StorageFailure::Database` when the affected row count is not 1.
+  - `Shared::set_gpu_backend(&self, backend: GpuBackend) -> Result<(), LogError>` (`pub(crate)`): send a command to the writer thread through the existing control channel and wait for confirmation (with a deadline, following the wait style of `flush`'s barrier mechanism); return `LogError::Worker` when the writer thread has stopped, and `LogError::Database` when the write fails.
+  - Summary record: in `writer.rs`, change `message: "log delivery losses"` to `"logging.delivery_losses"`, with unchanged field names (`dropped_<level>`, `write_failed_<level>`).
+- **Steps**
+  1. Read the control-message enum of `flush` and the `Worker` main loop in `writer.rs`, add a `SetGpuBackend` command the same way, and have the writer thread execute `update_gpu_backend` with its own write connection.
+  2. Add the `project_id` condition and `update_gpu_backend` in `database.rs`, and change `runs`.
+  3. Change the summary record message and update the test in `writer.rs` that asserts `"log delivery losses"`.
+  4. Write the tests.
+- **Caveats and pitfalls**
+  - Only the writer thread holds the write connection; do not open another write connection on the calling thread.
+  - `gpu_backend` only comes from `GpuBackend::as_str`; the database layer accepts no arbitrary strings, and the caller guarantees validation.
+  - `LIKE` and the existing `escape_like` are unchanged; `project_id` uses equality, not `LIKE`.
+  - The `to` condition of `runs` filters runs by `started_at <= to`; the upper bound for log rows is still passed by `LogQuery::with_to` in LOG-5.
+- **Tests** (the `tests` module of `database.rs` and `writer.rs`)
+  - `project_filter_selects_only_matching_records`: write records for two projects; `with_project_id` returns only the matching project, and `next_cursor` is correct when combined with `with_limit(1)` pagination.
+  - `runs_respect_from_to_and_run_intersection`: with three runs, combinations of `from`, `to` and `run` return the expected runs; all three empty returns empty.
+  - `gpu_backend_update_is_visible_to_readers`: after `set_gpu_backend(GpuBackend::Metal)`, the read connection's `runs` contain `metal`; after the writer thread stops, return `Worker`.
+  - `delivery_losses_use_builtin_event_name`: the changed summary record message is `logging.delivery_losses`.
+- **Logging**　No additions. **i18n**　None.
+- **master source**　None.
+- **Completion criteria**　Common acceptance passes; `cargo test -p logging --locked --lib database::tests writer::tests` all pass; the dependency graph check outputs `0`.
+- **Closed issue**　`logging-query-project-filter` (including LOG-1); closes `logging-run-evidence-api` together with LOG-1 and LOG-3.
 
 ### LOG-5
-**标题**　诊断导出：固定 exports 目录、范围交集、记录上限与批间取消
+**Title**　Diagnostic export: fixed exports directory, range intersection, record limit and between-batch cancellation
 
-- **目的**　让导出只写日志目录内，并对大日志库有上限与取消，缺少它导出可写到任意目录且无法中止。
-- **前置**　LOG-1、LOG-4（`Database::runs` 的新范围语义）。
-- **文件**　修改 `crates/logging/src/diagnostics.rs`。
-- **接口**
-  - `pub(crate) fn export(reader: &Database, log_directory: &Path, range: &ExportRange, should_cancel: &dyn Fn() -> bool, id: &str) -> Result<DiagnosticsReport, LogError>`：目的地固定为 `log_directory.join("exports")`，函数内用 `DirBuilder`（Unix 0700）创建（已存在则校验为非符号链接目录，Unix 校验权限无 `0o077` 位）；导出目录 `openflow-diagnostics-<id>` 沿用现有独占创建与身份校验。
-  - `range` 三项都空返回 `LogError::Export`。
-  - 取消：每批查询前和每个文件 `create` 前调用 `should_cancel()`，为真则 `cleanup()` 后返回 `LogError::ExportCancelled`；`cleanup()` 失败时仍返回 `ExportCancelled`（保留被替换的项，沿用现有清理核对）。
-  - 记录上限：先用与分页相同的筛选取范围内 `id <= highest_id` 的记录总数；超过 `range.max_records()` 时取第 `max_records` 新的记录的 `id` 作为下界（`SELECT id ... ORDER BY id DESC LIMIT 1 OFFSET max_records-1`），把该下界并入查询的 `cursor`（升序，`id >= 下界`），`DiagnosticsReport.truncated = true`。
-  - 日志查询：`with_from`、`with_to`、`with_run_id` 取自范围，`with_limit(256)`、升序，`to_id` 为快照上界，同现有实现。
-  - `matches_range`：panic 报告按 `from`、`to` 判断观测时间，`run` 不为空时仅包含该运行。
-- **步骤**
-  1. 读 [模块规格 › 诊断导出](../modules/logging.md#诊断导出)。
-  2. 改 `Export::new`：目的地参数改为日志目录，先建 `exports/`。
-  3. 改 `write_bundle`：空范围检查、截断下界、批间取消。
-  4. 更新原有两个测试，新增下列测试。
-- **注意事项与陷阱**
-  - `Database` 查询需要 `LogQuery` 的内部字段 `to_id` 与 `cursor`；游标含义是“`id >` 游标”，下界要用 `下界 - 1` 作为起始游标。
-  - 取消必须在一个批次写完后、下一次查询前检查，不要在 `BufWriter` 缓冲中途返回导致半行。清理会删除本次创建的全部文件。
-  - 截断时 `record_count` 等于实际写出行数，不是总数。
-  - 不要接受任何调用方路径。
-- **测试**（`diagnostics.rs` 的 `tests`，用临时目录，沿用现有测试的构造方式）
-  - `export_is_created_under_exports_directory`：返回的 `directory()` 的父目录为 `<日志目录>/exports`，Unix 权限为 0700。
-  - `empty_range_is_rejected`：`ExportRange::new()` 返回 `Export`，目录下无新文件。
-  - `max_records_keeps_newest_and_marks_truncated`：写 10 条，上限 3，`record_count == 3`、`truncated()` 为真，写出的是 id 最大的 3 条且升序。
-  - `from_to_and_run_intersect`：时间区间与运行 ID 同时给出时只导出交集。
-  - `cancel_between_batches_cleans_up`：`should_cancel` 在第二次调用返回真，结果为 `ExportCancelled`，导出目录与文件已删除；替换文件的既有测试保持。
-  - `existing_directory_is_not_overwritten`：同名导出目录存在时返回 `Export`。
-- **日志**　无新增日志（失败由调用方记录）。**i18n**　键 `log.error.export`、`log.error.export_cancelled`、`log.export.truncated` 已列在 `docs/migration/tasks/logging.md` 的交接表。
-- **来源 master**　无。
-- **完成条件**　通用验收通过；`cargo test -p logging --locked --lib diagnostics::tests` 报告全部通过（至少 8 项）；依赖图检查输出 `0`。
-- **关闭的 issue**　与 LOG-1、LOG-3 一起关闭 `logging-export-contract`。
+- **Purpose**　Make export write only inside the log directory, with limits and cancellation for large log databases. Without it, export could write to any directory and could not be aborted.
+- **Prerequisites**　LOG-1, LOG-4 (the new range semantics of `Database::runs`).
+- **Files**　Modify `crates/logging/src/diagnostics.rs`.
+- **Interfaces**
+  - `pub(crate) fn export(reader: &Database, log_directory: &Path, range: &ExportRange, should_cancel: &dyn Fn() -> bool, id: &str) -> Result<DiagnosticsReport, LogError>`: the destination is fixed to `log_directory.join("exports")`, created inside the function with `DirBuilder` (Unix 0700; if it exists, validate that it is a non-symlink directory and that Unix permissions have no `0o077` bits); the export directory `openflow-diagnostics-<id>` keeps the existing exclusive creation and identity checks.
+  - When all three parts of `range` are empty, return `LogError::Export`.
+  - Cancellation: call `should_cancel()` before each batch query and before each file `create`; when true, run `cleanup()` and return `LogError::ExportCancelled`; when `cleanup()` fails, still return `ExportCancelled` (keep the replaced entries, following the existing cleanup checks).
+  - Record limit: first count records in the range with `id <= highest_id` using the same filter as pagination; when it exceeds `range.max_records()`, take the `id` of the `max_records`-th newest record as the lower bound (`SELECT id ... ORDER BY id DESC LIMIT 1 OFFSET max_records-1`), merge that lower bound into the query's `cursor` (ascending, `id >= lower bound`), and set `DiagnosticsReport.truncated = true`.
+  - Log query: `with_from`, `with_to` and `with_run_id` come from the range, with `with_limit(256)` and ascending order; `to_id` is the snapshot upper bound, as in the existing implementation.
+  - `matches_range`: panic reports judge observation time by `from` and `to`; when `run` is non-empty, include only that run.
+- **Steps**
+  1. Read [module specification › diagnostic export](../modules/logging.md#诊断导出).
+  2. Change `Export::new`: the destination parameter becomes the log directory, and `exports/` is created first.
+  3. Change `write_bundle`: empty range check, truncation lower bound, between-batch cancellation.
+  4. Update the two existing tests and add the following tests.
+- **Caveats and pitfalls**
+  - `Database` queries need the internal fields `to_id` and `cursor` of `LogQuery`; the cursor means "`id >` cursor", so the lower bound uses `lower bound - 1` as the starting cursor.
+  - Cancellation must be checked after a batch is fully written and before the next query; do not return in the middle of a `BufWriter` buffer, which would leave a partial line. Cleanup deletes all files created by this export.
+  - When truncated, `record_count` equals the number of rows actually written, not the total.
+  - Do not accept any caller path.
+- **Tests** (the `tests` module of `diagnostics.rs`, using temporary directories and following the construction style of existing tests)
+  - `export_is_created_under_exports_directory`: the parent of the returned `directory()` is `<log directory>/exports`, with Unix permissions 0700.
+  - `empty_range_is_rejected`: `ExportRange::new()` returns `Export`, and no new files appear in the directory.
+  - `max_records_keeps_newest_and_marks_truncated`: write 10 records with a limit of 3; `record_count == 3`, `truncated()` is true, and the written records are the 3 with the largest IDs in ascending order.
+  - `from_to_and_run_intersect`: when a time range and a run ID are both given, only the intersection is exported.
+  - `cancel_between_batches_cleans_up`: `should_cancel` returns true on its second call, the result is `ExportCancelled`, and the export directory and files are deleted; the existing test for replacing files stays.
+  - `existing_directory_is_not_overwritten`: when a same-named export directory exists, return `Export`.
+- **Logging**　No new logging (failures are logged by the caller). **i18n**　Keys `log.error.export`, `log.error.export_cancelled` and `log.export.truncated` are already listed in the handoff table of `docs/migration/tasks/logging.md`.
+- **master source**　None.
+- **Completion criteria**　Common acceptance passes; `cargo test -p logging --locked --lib diagnostics::tests` reports all passing (at least 8); the dependency graph check outputs `0`.
+- **Closed issue**　Closes `logging-export-contract` together with LOG-1 and LOG-3.
 
 ### LOG-3
-**标题**　装配：过滤规则优先级、词表校验、启动失败文件、gpu 与导出接线
+**Title**　Assembly: filter rule precedence, vocabulary validation, startup failure file, gpu and export wiring
 
-- **目的**　把 LOG-2、LOG-4、LOG-5 的内部接口接到公共入口，并实现 `init` 与启动失败文件。缺少它，公共接口仍是占位。
-- **前置**　LOG-1、LOG-2、LOG-4、LOG-5。
-- **文件**
-  - 修改 `crates/logging/src/handle.rs`。
-  - 修改 `crates/logging/tests/logging.rs`（独占，新增下列子进程测试）。
-- **接口**
-  - `init`：初始过滤规则取第一个可用值：非空且 `filter()` 解析成功的 `OPENFLOW_LOG`、`config.filter`。`OPENFLOW_LOG` 非空但解析失败时忽略它，来源为 `FilterSource::EnvironmentRejected`；有效时为 `Environment`；否则 `Configuration`。`Inner` 保存 `filter_source`。词表：`Vocabulary::build(&config.events)?`，失败返回 `InvalidEvents`，并传给 `StoreLayer::new`。`LogStatus.filter_source` 由 `Inner` 提供。
-  - `set_filter`：`filter_source == Environment` 时返回 `LogError::FilterPinned`，不重载；否则沿用现有行为。
-  - `set_gpu_backend`：调用 `Shared::set_gpu_backend`。
-  - `export_diagnostics(range, should_cancel)`：调用 `diagnostics::export(&reader, &self.0.directory, &range, should_cancel, &new_run("").run_id)`。
-  - `record_startup_failure(directory, app_version, failure)`：见下“步骤 4”。
-- **步骤**
-  1. 读 [模块规格 › 过滤规则优先级](../modules/logging.md#过滤规则优先级) 与 [启动失败文件](../modules/logging.md#启动失败文件)。
-  2. 改 `init` 与 `Inner`。保证 `init` 失败时没有安装订阅器：所有可能失败的步骤（过滤、词表、目录、`writer::spawn`）先于 `set_global_default`，现有顺序保持。
-  3. 改 `set_filter`、`set_gpu_backend`、`export_diagnostics`、`status` 的来源字段。
-  4. 实现 `record_startup_failure`：校验 `app_version` 经 `safe_version`；用 `DirBuilder` 0700（`recursive(true)`）创建 `directory`；目标路径 `directory/openflow-startup-failure.txt` 用 `symlink_metadata` 检查，存在且不是普通文件或 Unix 链接数不为 1 时返回 `LogError::Directory`；以 `create_new` 写 `directory/openflow-startup-failure.txt.tmp`（Unix 0600，先删除遗留同名临时文件），内容固定五行 `version=`、`os=`、`arch=`、`failure=`（`failure.to_string()`）、`at=`（`now_micros()`），`sync_data` 后 `rename` 到目标；任一步失败返回 `LogError::Directory`，并尽力删除临时文件。`os`、`arch` 用 `std::env::consts` 并限定在 `macos|windows|linux`、`x86|x86_64|arm|aarch64`，否则 `unknown`。
-  5. 在 `tests/logging.rs` 加测试。
-- **注意事项与陷阱**
-  - 全局状态只能在子进程测试中安装，沿用该文件现有 `CHILD_MODE` 机制。
-  - `OPENFLOW_LOG` 在子进程里用 `Command::env` 设置，不要在测试进程里改环境变量。
-  - 启动失败文件内容不得含路径、环境变量或底层错误文本。
-  - 一般不要为 `LogGuard` 增加新的等待。
-- **测试**（`tests/logging.rs`，子进程）
-  - `environment_filter_wins_and_pins_set_filter`：`OPENFLOW_LOG=warn` 且 `with_filter("debug")`，`status().filter_source()` 为 `Environment`，`set_filter("info")` 返回 `FilterPinned`，`debug` 事件不入库。
-  - `invalid_environment_filter_is_ignored`：`OPENFLOW_LOG=bad!!`，`init` 成功，来源为 `EnvironmentRejected`，`set_filter("info")` 成功。
-  - `set_filter_applies_without_environment`：无环境变量时 `set_filter("error")` 生效，非法输入返回 `InvalidFilter` 并保留旧规则。
-  - `invalid_events_fail_init`：`LogEvents::new(&["Bad.name"])` 使 `init` 返回 `InvalidEvents`，随后同一进程可再次 `init`（无全局状态残留）。
-  - `startup_failure_file_has_fixed_content`：对 `LogError::Directory` 调用，文件五行齐全、不含临时目录路径，Unix 权限 0600；再次调用以新内容替换。
-  - `startup_failure_rejects_links`（Unix）：目标是符号链接或硬链接数为 2 时返回 `Directory` 且原文件不变。
-  - `gpu_backend_reaches_diagnostics`：`set_gpu_backend(Dx12)` 后导出的 `runs.json` 含 `"gpu_backend":"dx12"`。
-  - `panic_then_clean_shutdown_reports_panic_observed`：沿用现有 `clean_shutdown_takes_precedence_over_a_recorded_panic` 的构造，增加 `previous_run().panic_observed()` 为真且 `exit() == Clean`。
-  - `export_goes_to_exports_directory_and_can_cancel`：导出目录位于 `<日志目录>/exports`；取消回调返回真时得到 `ExportCancelled` 且无残留。
-  - 现有 7 个集成测试保持通过。
-- **日志**　无新增事件。**i18n**　键见交接表：`log.error.filter_pinned`、`log.error.invalid_events`、`log.status.filter_environment_rejected`、`log.startup.unavailable`、`log.previous_run.panic_recorded`。
-- **来源 master**　启动失败的记录思路来自 `master:apps/desktop/native/startupLauncher.cs`（`File.AppendAllText(app.log)`，写入失败只附加到提示，更新事务期间不弹提示）。保留：失败写固定位置、写入失败不影响结果；丢弃：弹消息框（归 `ui`）、中文句子、运行时下载逻辑。无夹具。
-- **完成条件**　通用验收通过；`cargo test -p logging --locked --test logging` 全部通过（原 7 项加至少 9 项）；依赖图检查输出 `0`。
-- **关闭的 issue**　`logging-filter-precedence`、`logging-startup-failure-file`（`app` 侧调用另由 app 的修复任务承担，该任务完成后才可归档）；与 LOG-1、LOG-4 一起关闭 `logging-run-evidence-api`；与 LOG-1、LOG-5 一起关闭 `logging-export-contract`。
+- **Purpose**　Connect the internal interfaces of LOG-2, LOG-4 and LOG-5 to the public entry points, and implement `init` and the startup failure file. Without it, the public interfaces remain placeholders.
+- **Prerequisites**　LOG-1, LOG-2, LOG-4, LOG-5.
+- **Files**
+  - Modify `crates/logging/src/handle.rs`.
+  - Modify `crates/logging/tests/logging.rs` (exclusively; add the subprocess tests below).
+- **Interfaces**
+  - `init`: the initial filter rule takes the first usable value: a non-empty `OPENFLOW_LOG` that parses successfully via `filter()`, then `config.filter`. When `OPENFLOW_LOG` is non-empty but fails to parse, ignore it and use `FilterSource::EnvironmentRejected`; when valid, use `Environment`; otherwise `Configuration`. `Inner` stores `filter_source`. Vocabulary: `Vocabulary::build(&config.events)?`; on failure return `InvalidEvents`, and pass it to `StoreLayer::new`. `LogStatus.filter_source` is provided by `Inner`.
+  - `set_filter`: when `filter_source == Environment`, return `LogError::FilterPinned` and do not reload; otherwise keep the existing behavior.
+  - `set_gpu_backend`: call `Shared::set_gpu_backend`.
+  - `export_diagnostics(range, should_cancel)`: call `diagnostics::export(&reader, &self.0.directory, &range, should_cancel, &new_run("").run_id)`.
+  - `record_startup_failure(directory, app_version, failure)`: see "step 4" below.
+- **Steps**
+  1. Read [module specification › filter rule precedence](../modules/logging.md#过滤规则优先级) and [startup failure file](../modules/logging.md#启动失败文件).
+  2. Change `init` and `Inner`. Ensure no subscriber is installed when `init` fails: all steps that can fail (filter, vocabulary, directory, `writer::spawn`) come before `set_global_default`, keeping the existing order.
+  3. Change `set_filter`, `set_gpu_backend`, `export_diagnostics` and the source field of `status`.
+  4. Implement `record_startup_failure`: validate `app_version` with `safe_version`; create `directory` with `DirBuilder` 0700 (`recursive(true)`); check the target path `directory/openflow-startup-failure.txt` with `symlink_metadata`, returning `LogError::Directory` if it exists and is not a regular file or has a Unix link count other than 1; write `directory/openflow-startup-failure.txt.tmp` with `create_new` (Unix 0600, first deleting a leftover same-named temporary file), with five fixed lines `version=`, `os=`, `arch=`, `failure=` (`failure.to_string()`), `at=` (`now_micros()`), then `sync_data` and `rename` to the target; any failing step returns `LogError::Directory` and best-effort deletes the temporary file. Use `std::env::consts` for `os` and `arch`, restricted to `macos|windows|linux` and `x86|x86_64|arm|aarch64`, otherwise `unknown`.
+  5. Add tests in `tests/logging.rs`.
+- **Caveats and pitfalls**
+  - Global state can only be installed in subprocess tests; follow the existing `CHILD_MODE` mechanism in that file.
+  - Set `OPENFLOW_LOG` in the subprocess with `Command::env`; do not change environment variables in the test process.
+  - The startup failure file content must not contain paths, environment variables or underlying error text.
+  - Generally do not add new waits to `LogGuard`.
+- **Tests** (`tests/logging.rs`, subprocess)
+  - `environment_filter_wins_and_pins_set_filter`: `OPENFLOW_LOG=warn` and `with_filter("debug")`; `status().filter_source()` is `Environment`, `set_filter("info")` returns `FilterPinned`, and `debug` events do not enter the database.
+  - `invalid_environment_filter_is_ignored`: `OPENFLOW_LOG=bad!!`; `init` succeeds with source `EnvironmentRejected`, and `set_filter("info")` succeeds.
+  - `set_filter_applies_without_environment`: without the environment variable, `set_filter("error")` takes effect; invalid input returns `InvalidFilter` and keeps the old rule.
+  - `invalid_events_fail_init`: `LogEvents::new(&["Bad.name"])` makes `init` return `InvalidEvents`, after which the same process can call `init` again (no global state is left behind).
+  - `startup_failure_file_has_fixed_content`: called with `LogError::Directory`, the file has all five lines, contains no temporary directory path, and has Unix permissions 0600; a second call replaces it with new content.
+  - `startup_failure_rejects_links` (Unix): when the target is a symlink or has a hard link count of 2, return `Directory` and leave the original file unchanged.
+  - `gpu_backend_reaches_diagnostics`: after `set_gpu_backend(Dx12)`, the exported `runs.json` contains `"gpu_backend":"dx12"`.
+  - `panic_then_clean_shutdown_reports_panic_observed`: follow the construction of the existing `clean_shutdown_takes_precedence_over_a_recorded_panic`, adding that `previous_run().panic_observed()` is true and `exit() == Clean`.
+  - `export_goes_to_exports_directory_and_can_cancel`: the export directory is under `<log directory>/exports`; when the cancel callback returns true, the result is `ExportCancelled` with no leftovers.
+  - The existing 7 integration tests keep passing.
+- **Logging**　No new events. **i18n**　Keys per the handoff table: `log.error.filter_pinned`, `log.error.invalid_events`, `log.status.filter_environment_rejected`, `log.startup.unavailable`, `log.previous_run.panic_recorded`.
+- **master source**　The startup failure recording idea comes from `master:apps/desktop/native/startupLauncher.cs` (`File.AppendAllText(app.log)`; write failures only append to the notice, and no notice is shown during update transactions). Keep: writing failures to a fixed location, and write failures not affecting the result; discard: message boxes (belong to `ui`), Chinese sentences, runtime download logic. No fixtures.
+- **Completion criteria**　Common acceptance passes; `cargo test -p logging --locked --test logging` all pass (the original 7 plus at least 9); the dependency graph check outputs `0`.
+- **Closed issue**　`logging-filter-precedence`, `logging-startup-failure-file` (the `app`-side call is handled separately by app's fix task, and the issue can be archived only after that task completes); closes `logging-run-evidence-api` together with LOG-1 and LOG-4; closes `logging-export-contract` together with LOG-1 and LOG-5.
 
 ### LOG-6
-**标题**　验证：接近 500 MB 日志库的诊断导出耗时、峰值内存与取消响应
+**Title**　Verification: diagnostic export duration, peak memory and cancellation response on a log database near 500 MB
 
-- **目的**　确认记录上限默认值和批间取消在真实容量下可用。
-- **前置**　LOG-3、LOG-5。
-- **文件**　修改 `crates/logging/src/diagnostics.rs`，只在文件末尾 `#[cfg(test)] mod tests` 内新增 `#[ignore]` 测试。
-- **接口**　新增测试 `threshold_export_phase`，由环境变量控制：`OPENFLOW_LOG_THRESHOLD_DIR`（工作目录，必填）、`OPENFLOW_LOG_THRESHOLD_PHASE`（`build`、`export`、`cancel`）、`OPENFLOW_LOG_THRESHOLD_MAX`（可选，传给 `with_max_records`）。
-- **步骤**
-  1. `build` 阶段：用 `database::open_writer` 在 `<DIR>/logs.db` 建库，插入一个运行，再以每批 500 条调用 `write_batch` 写入合成记录（消息 `logging.threshold`，每条 `fields` 含 8 个数值字段，约 300 字节），直到 `logs.db` 加 WAL 达到 480,000,000 字节以上，随后 `maintain` 之外不做其他操作，打印行数与文件大小。
-  2. `export` 阶段：`database::open_reader` 打开同一库，调用 `export`，范围为该运行，`should_cancel` 恒为假，打印耗时、`record_count`、`truncated`、导出目录大小。
-  3. `cancel` 阶段：同上，`should_cancel` 在启动 1 秒后返回真，打印从置位到函数返回的耗时。
-  4. 在每个阶段结束后断言原库字节数与 `build` 阶段结束时一致。
-- **注意事项与陷阱**
-  - 测试必须 `#[ignore]`，常规 `cargo test` 不运行。
-  - 测量峰值内存要在运行测试二进制的进程外用 `time`，不要在 `cargo` 外层测，否则含编译器。
-  - 只用 debug 构建（根 `AGENTS.md` 规定）；若耗时超出目标，按“仅为复现性能问题”可改用 `--release` 并在记录中说明。
-  - 数据全部合成，不含真实内容。
-- **测试 / 执行命令**（macOS 与 Linux；Windows 不要求）
+- **Purpose**　Confirm that the default record limit and between-batch cancellation work at real capacity.
+- **Prerequisites**　LOG-3, LOG-5.
+- **Files**　Modify `crates/logging/src/diagnostics.rs`, adding an `#[ignore]` test only inside the `#[cfg(test)] mod tests` at the end of the file.
+- **Interfaces**　Add the test `threshold_export_phase`, controlled by environment variables: `OPENFLOW_LOG_THRESHOLD_DIR` (working directory, required), `OPENFLOW_LOG_THRESHOLD_PHASE` (`build`, `export`, `cancel`), `OPENFLOW_LOG_THRESHOLD_MAX` (optional, passed to `with_max_records`).
+- **Steps**
+  1. `build` phase: create the database at `<DIR>/logs.db` with `database::open_writer`, insert one run, then write synthetic records in batches of 500 with `write_batch` (message `logging.threshold`, each with 8 numeric fields in `fields`, about 300 bytes) until `logs.db` plus the WAL reaches at least 480,000,000 bytes; then do nothing besides `maintain`, and print the row count and file sizes.
+  2. `export` phase: open the same database with `database::open_reader`, call `export` with the range of that run and `should_cancel` always false, and print the duration, `record_count`, `truncated` and the export directory size.
+  3. `cancel` phase: same, with `should_cancel` returning true 1 second after start, and print the time from setting the flag to the function returning.
+  4. After each phase, assert that the original database byte count matches the value at the end of the `build` phase.
+- **Caveats and pitfalls**
+  - The test must be `#[ignore]`; regular `cargo test` does not run it.
+  - Measure peak memory with `time` outside the process running the test binary, not outside `cargo`, which would include the compiler.
+  - Use debug builds only (required by the root `AGENTS.md`); if the duration exceeds the target, `--release` may be used "solely to reproduce a performance problem", with the choice noted in the record.
+  - All data is synthetic and contains no real content.
+- **Tests / run commands** (macOS and Linux; Windows not required)
   ```sh
   DIR=$(mktemp -d)
   BIN=$(cargo test -p logging --locked --lib --no-run --message-format=json | jq -r 'select(.executable != null and .target.name == "logging") | .executable')
@@ -411,1594 +411,1594 @@ cargo metadata --locked --no-deps --format-version 1
   OPENFLOW_LOG_THRESHOLD_DIR=$DIR OPENFLOW_LOG_THRESHOLD_PHASE=export OPENFLOW_LOG_THRESHOLD_MAX=1000000 /usr/bin/time -l "$BIN" diagnostics::tests::threshold_export_phase --ignored --nocapture
   OPENFLOW_LOG_THRESHOLD_DIR=$DIR OPENFLOW_LOG_THRESHOLD_PHASE=cancel "$BIN" diagnostics::tests::threshold_export_phase --ignored --nocapture
   ```
-  Linux 把 `/usr/bin/time -l` 换成 `/usr/bin/time -v`，读取 “Maximum resident set size”。
-- **预期结果（目标，实施者按实测确认并更新模块规格验收的性能行）**　默认上限（100,000）导出耗时 ≤ 60 秒、峰值常驻内存 ≤ 256 MiB；上限 1,000,000 时耗时 ≤ 300 秒、峰值常驻内存 ≤ 256 MiB；取消响应 ≤ 2 秒；各阶段后原库字节数不变。超出目标时调整 `ExportRange` 的默认与最大上限并同步 [模块规格 › 诊断导出](../modules/logging.md#诊断导出)。
-- **日志**　无。**i18n**　无。
-- **来源 master**　无。
-- **完成条件**　通用验收（`cargo test -p logging --locked` 不运行 `#[ignore]` 测试，仍通过）；上面的命令在 macOS 与 Linux 各运行一次，数据写入模块规格验收的性能行。
-- **关闭的 issue**　`logging-diagnostics-export`。
+  On Linux replace `/usr/bin/time -l` with `/usr/bin/time -v` and read "Maximum resident set size".
+- **Expected results (targets; the implementer confirms against measurements and updates the performance row of the module specification acceptance)**　At the default limit (100,000), export takes ≤ 60 seconds with peak resident memory ≤ 256 MiB; at a limit of 1,000,000 it takes ≤ 300 seconds with peak resident memory ≤ 256 MiB; cancellation responds within ≤ 2 seconds; the original database byte count is unchanged after each phase. When targets are exceeded, adjust the default and maximum limits of `ExportRange` and update [module specification › diagnostic export](../modules/logging.md#诊断导出).
+- **Logging**　None. **i18n**　None.
+- **master source**　None.
+- **Completion criteria**　Common acceptance (`cargo test -p logging --locked` does not run `#[ignore]` tests and still passes); the commands above run once each on macOS and Linux, and the data is written into the performance row of the module specification acceptance.
+- **Closed issue**　`logging-diagnostics-export`.
 
 ### LOG-7
-**标题**　验证：生产调用延迟、队列饱和、写线程阻塞与 7 天留存查询延迟
+**Title**　Verification: production call latency, queue saturation, writer-thread blocking and 7-day retention query latency
 
-- **目的**　为“日志不阻塞调用方”提供数据，缺少它无法判断有界队列与丢弃策略是否满足性能门槛。
-- **前置**　LOG-2、LOG-3、LOG-4。
-- **文件**
-  - 创建 `crates/logging/tests/load.rs`：子进程负载测试，全部 `#[ignore]`。
-  - 修改 `crates/logging/src/database.rs`：只在末尾 `tests` 模块新增 `#[ignore]` 测试 `seven_day_query_latency`。
-- **接口**　`tests/load.rs` 沿用 `tests/logging.rs` 的子进程模式（环境变量 `OPENFLOW_LOG_TEST_MODE` 选择档位），档位：`off`（过滤规则为 `error`，调用 `info!` 100 万次）、`steady`（20 万次 `info!`，登记事件 `logging.load`，每次间隔 ≤ 50 微秒）、`saturated`（200 万次 `info!` 不间隔）、`blocked`（另一线程用 `rusqlite` 打开同一 `logs.db` 并 `BEGIN IMMEDIATE` 持有 5 秒，期间生产 20 万次，释放后 `flush(10 秒)`，再 drop guard）。每个档位记录每次调用耗时（`Instant`），输出 p50、p99、最大值，`status()` 的各级丢弃数与写入失败数，flush 结果，drop guard 耗时。
-- **步骤**
-  1. 创建 `tests/load.rs`，每个档位一个 `#[ignore]` 测试，在子进程里 `init`（`with_stderr(false)`，`with_events` 登记 `logging.load`）。
-  2. 在 `database.rs` 的测试里用 `Database::write_batch` 合成 7 天数据（200 万行，时间均匀分布在 7 天内，`project_id` 取 20 个值，消息含少量稀有关键词），测下列查询的耗时：`with_text("RARE_KEYWORD")`、`with_project_id(p)`、`with_task_id(t)`，各 10 次取 p95，打印；`/usr/bin/time` 读取峰值内存。
-  3. 把测得数据写入模块规格验收的性能行。
-- **注意事项与陷阱**
-  - 全局订阅器只能在子进程里装；父测试只负责拉起并读取子进程的标准输出。
-  - `blocked` 档用 `rusqlite` 直接开库，库路径是日志目录下的 `logs.db`；持锁线程要 `busy_timeout` 为 0，并在 5 秒后 `COMMIT`。
-  - 不要把任何内容写入真实用户目录，全部用临时目录。
-  - GPUI 输入到绘制延迟不在本任务内，由 `app`、`ui` 接入后的验证任务测量（见 [app 模块规格](../modules/app.md)），`logging-performance` 在该数据写入验收之后才可归档。
-- **测试 / 执行命令**
+- **Purpose**　Provide data for "logging does not block callers". Without it there is no way to judge whether the bounded queue and drop policy meet the performance thresholds.
+- **Prerequisites**　LOG-2, LOG-3, LOG-4.
+- **Files**
+  - Create `crates/logging/tests/load.rs`: subprocess load tests, all `#[ignore]`.
+  - Modify `crates/logging/src/database.rs`: add only the `#[ignore]` test `seven_day_query_latency` in the `tests` module at the end.
+- **Interfaces**　`tests/load.rs` follows the subprocess pattern of `tests/logging.rs` (the environment variable `OPENFLOW_LOG_TEST_MODE` selects a profile): `off` (filter rule `error`, calling `info!` 1 million times), `steady` (200,000 `info!` calls with the registered event `logging.load`, with intervals ≤ 50 microseconds), `saturated` (2 million `info!` calls with no interval), `blocked` (another thread opens the same `logs.db` with `rusqlite` and holds `BEGIN IMMEDIATE` for 5 seconds, during which 200,000 calls are produced; after release `flush(10 seconds)`, then drop the guard). Each profile records the duration of each call (`Instant`), outputs p50, p99 and the maximum, the per-level drop counts and write-failure counts from `status()`, the flush result and the guard drop duration.
+- **Steps**
+  1. Create `tests/load.rs` with one `#[ignore]` test per profile, calling `init` in a subprocess (`with_stderr(false)`, `with_events` registering `logging.load`).
+  2. In the tests of `database.rs`, synthesize 7 days of data with `Database::write_batch` (2 million rows, times evenly distributed over 7 days, `project_id` taking 20 values, messages containing a few rare keywords), and measure the duration of these queries: `with_text("RARE_KEYWORD")`, `with_project_id(p)`, `with_task_id(t)`, 10 runs each taking p95, printed; read peak memory with `/usr/bin/time`.
+  3. Write the measured data into the performance row of the module specification acceptance.
+- **Caveats and pitfalls**
+  - The global subscriber can only be installed in a subprocess; the parent test only launches the subprocess and reads its standard output.
+  - The `blocked` profile opens the database directly with `rusqlite` at `logs.db` in the log directory; the locking thread uses `busy_timeout` 0 and `COMMIT`s after 5 seconds.
+  - Do not write anything to real user directories; use temporary directories throughout.
+  - GPUI input-to-paint latency is not part of this task; it is measured by the verification task after `app` and `ui` are connected (see the [app module specification](../modules/app.md)), and `logging-performance` can be archived only after that data is written into acceptance.
+- **Tests / run commands**
   ```sh
   cargo test -p logging --locked --test load -- --ignored --nocapture --test-threads=1
   BIN=$(cargo test -p logging --locked --lib --no-run --message-format=json | jq -r 'select(.executable != null and .target.name == "logging") | .executable')
   /usr/bin/time -l "$BIN" database::tests::seven_day_query_latency --ignored --nocapture
   ```
-- **预期结果（目标，实施者按迁移计划基线确认）**　`off` 档每次调用 p99 ≤ 5 微秒；`steady` 与 `saturated` 档 p99 ≤ 1 毫秒、最大值 ≤ 50 毫秒；`saturated` 与 `blocked` 档丢弃数大于 0 而进程不崩溃，状态可查询；`blocked` 档释放锁后 `flush` 返回 `Written` 或 `Degraded`，不返回挂起，drop guard ≤ 3.5 秒；关键词查询 p95 ≤ 2 秒，`project_id` 与 `task_id` 筛选 p95 ≤ 500 毫秒。超出时按顺序调整队列容量、批量提交，仍不满足再评估 FTS5 或 `project_id`、`task_id` 索引。
-- **日志**　无。**i18n**　无。
-- **来源 master**　无。
-- **完成条件**　上面的命令在 macOS 与 Linux 各运行一次，数据写入模块规格验收；`cargo test -p logging --locked` 不含 `#[ignore]` 测试仍通过。
-- **关闭的 issue**　`logging-performance`（含 GPUI 输入延迟数据）；为 `logging-query-project-filter` 提供查询耗时。
+- **Expected results (targets; the implementer confirms against the migration plan baseline)**　For `off`, p99 per call ≤ 5 microseconds; for `steady` and `saturated`, p99 ≤ 1 millisecond and maximum ≤ 50 milliseconds; for `saturated` and `blocked`, drop counts are greater than 0 while the process does not crash and status is queryable; for `blocked`, `flush` after the lock is released returns `Written` or `Degraded` rather than hanging, and dropping the guard takes ≤ 3.5 seconds; keyword queries have p95 ≤ 2 seconds, and `project_id` and `task_id` filters p95 ≤ 500 milliseconds. When exceeded, adjust queue capacity and batch commits in that order, and only then evaluate FTS5 or `project_id`/`task_id` indexes.
+- **Logging**　None. **i18n**　None.
+- **master source**　None.
+- **Completion criteria**　The commands above run once each on macOS and Linux, and the data is written into the module specification acceptance; `cargo test -p logging --locked` still passes without `#[ignore]` tests.
+- **Closed issue**　`logging-performance` (including GPUI input latency data); provides query durations for `logging-query-project-filter`.
 
 ### LOG-8
-**标题**　验证：Windows 与 Linux 的权限、文件占用与 WAL，以及进程强杀和断电后的恢复
+**Title**　Verification: Windows and Linux permissions, file locking and WAL, plus recovery after forced process kill and power loss
 
-- **目的**　取得非 macOS 平台和断电场景的证据，缺少它不能声称日志在这些场景可靠。
-- **前置**　LOG-3。
-- **文件**
-  - 创建 `crates/logging/tests/platform.rs`：`#[cfg(windows)]` 与 `#[cfg(target_os = "linux")]` 平台测试。
-  - 创建 `crates/logging/tests/power_loss.rs`：两阶段 `#[ignore]` 测试。
-- **接口**
-  - `platform.rs`：`windows_log_directory_acl_excludes_other_principals`（仅 Windows）：创建临时日志目录，`init` 后用 `Command::new("icacls")` 取目录与 `logs.db`、`exports` 的 ACL 文本，断言不含 `Everyone`、`BUILTIN\Users`、`Authenticated Users`。`log_file_held_open_does_not_block_shutdown`：另一进程以独占方式打开 `fallback.log`（Windows 用 `OpenOptions::share_mode(0)`，Linux 用 `File::try_lock`），写入若干事件后 drop guard，`LogGuard` 清理在 4 秒内返回。`read_only_directory_degrades_without_panicking`：只读目录上 `init` 返回 `Directory` 或降级成功，调用 `record_startup_failure` 到另一可写目录得到文件。
-  - `power_loss.rs`：环境变量 `OPENFLOW_LOG_POWER_DIR`、`OPENFLOW_LOG_POWER_PHASE`（`write` 或 `verify`）。`write` 阶段 `init`，以固定节奏写入带递增序号 `count` 的 `logging.power` 事件并每秒 `flush(2 秒)`，把最近一次 `Written` 的序号追加到目录外的 `acknowledged.txt`（`sync_all`），无限循环直到被终止。`verify` 阶段只读打开 `logs.db`，执行 `PRAGMA integrity_check`，读最大 `count`，对照 `acknowledged.txt` 最后一行，打印丢失条数。
-- **步骤**
-  1. 创建两个测试文件，事件登记 `logging.power` 与数值字段 `count`。
-  2. 在 Windows 与 Linux 的 CI（`windows-latest`、`ubuntu-latest`）加入命令（CI 配置由 WS-9 建立）。
-  3. 执行进程强杀与断电流程并把结果写入模块规格验收。
-- **注意事项与陷阱**
-  - ACL 测试的临时目录必须在 `%LOCALAPPDATA%\Temp` 下（默认 `std::env::temp_dir()`），否则继承的 ACL 不同。
-  - 断电只能在虚拟机上做硬断电（如 `virsh destroy`、VirtualBox “关闭电源”），不要用干净关机。
-  - 进程强杀：Unix `kill -9`，Windows `taskkill /F /PID`。
-  - 不使用 `unsafe`，不写入真实用户目录。
-- **测试 / 执行命令**
+- **Purpose**　Obtain evidence for non-macOS platforms and power-loss scenarios. Without it, reliability claims for logging in these scenarios cannot be made.
+- **Prerequisites**　LOG-3.
+- **Files**
+  - Create `crates/logging/tests/platform.rs`: `#[cfg(windows)]` and `#[cfg(target_os = "linux")]` platform tests.
+  - Create `crates/logging/tests/power_loss.rs`: a two-phase `#[ignore]` test.
+- **Interfaces**
+  - `platform.rs`: `windows_log_directory_acl_excludes_other_principals` (Windows only): create a temporary log directory, call `init`, then use `Command::new("icacls")` to get the ACL text of the directory, `logs.db` and `exports`, and assert that it contains no `Everyone`, `BUILTIN\Users` or `Authenticated Users`. `log_file_held_open_does_not_block_shutdown`: another process opens `fallback.log` exclusively (on Windows with `OpenOptions::share_mode(0)`, on Linux with `File::try_lock`); after writing a few events, drop the guard, and `LogGuard` cleanup returns within 4 seconds. `read_only_directory_degrades_without_panicking`: `init` on a read-only directory returns `Directory` or degrades successfully; calling `record_startup_failure` to another writable directory produces a file.
+  - `power_loss.rs`: environment variables `OPENFLOW_LOG_POWER_DIR`, `OPENFLOW_LOG_POWER_PHASE` (`write` or `verify`). In the `write` phase, call `init`, write `logging.power` events with an increasing sequence number `count` at a fixed cadence, calling `flush(2 seconds)` every second, append the most recent `Written` sequence number to `acknowledged.txt` outside the directory (`sync_all`), and loop indefinitely until terminated. In the `verify` phase, open `logs.db` read-only, run `PRAGMA integrity_check`, read the maximum `count`, compare it with the last line of `acknowledged.txt`, and print the number of lost records.
+- **Steps**
+  1. Create the two test files, registering the event `logging.power` and the numeric field `count`.
+  2. Add the commands to Windows and Linux CI (`windows-latest`, `ubuntu-latest`) (CI configuration is established by WS-9).
+  3. Run the forced-kill and power-loss procedures and write the results into the module specification acceptance.
+- **Caveats and pitfalls**
+  - The temporary directory for the ACL test must be under `%LOCALAPPDATA%\Temp` (the default `std::env::temp_dir()`), otherwise inherited ACLs differ.
+  - Power loss can only be simulated with a hard power-off on a virtual machine (such as `virsh destroy` or VirtualBox "power off"); do not use a clean shutdown.
+  - Forced process kill: `kill -9` on Unix, `taskkill /F /PID` on Windows.
+  - Do not use `unsafe` and do not write to real user directories.
+- **Tests / run commands**
   ```sh
   cargo test -p logging --locked --test platform
   OPENFLOW_LOG_POWER_DIR=$DIR OPENFLOW_LOG_POWER_PHASE=write cargo test -p logging --locked --test power_loss -- --ignored --nocapture
   OPENFLOW_LOG_POWER_DIR=$DIR OPENFLOW_LOG_POWER_PHASE=verify cargo test -p logging --locked --test power_loss -- --ignored --nocapture
   ```
-  第一条在 `windows-latest` 与 `ubuntu-latest` 上运行。第二、三条之间先终止第二条的进程（强杀），再分别在虚拟机断电重启后重复一次。
-- **预期结果**　`platform` 测试全部通过。`verify` 阶段 `integrity_check` 输出 `ok`，强杀后丢失条数不超过一个 flush 周期内的记录，断电后记录丢失范围并写入模块规格（`synchronous=NORMAL` 允许丢失最近提交，但库不得损坏）。
-- **日志**　无。**i18n**　无。
-- **来源 master**　无。
-- **完成条件**　上面命令在三个平台运行并把结果写入模块规格验收；未通过的平台在模块规格中明确标注不支持。
-- **关闭的 issue**　`logging-platform-coverage`。
+  The first line runs on `windows-latest` and `ubuntu-latest`. Between the second and third lines, terminate the second process first (forced kill), then repeat once each after a virtual machine power-off and restart.
+- **Expected results**　All `platform` tests pass. In the `verify` phase `integrity_check` outputs `ok`; after a forced kill, lost records do not exceed those within one flush period; after power loss, record the loss range and write it into the module specification (`synchronous=NORMAL` may lose recent commits, but the database must not be corrupted).
+- **Logging**　None. **i18n**　None.
+- **master source**　None.
+- **Completion criteria**　The commands above run on three platforms and the results are written into the module specification acceptance; platforms that fail are explicitly marked unsupported in the module specification.
+- **Closed issue**　`logging-platform-coverage`.
 
 ### LOG-9
-**各业务 crate 发布 `LOG_EVENTS` 并改写日志调用点**
+**Each business crate publishes `LOG_EVENTS` and rewrites logging call sites**
 
-- **目的**　事件词表是封闭集合，调用点的消息不是已登记的事件名时整条记录被替换为 `log event`，业务事件几乎全部丢失；本任务让每个 crate 登记词表并改写调用点。
-- **前置**　LOG-3，以及各 crate 的模块内修复全部合并：WS-8、CV-6、PRV-5、AG-9、CN-7、APP-9。
-- **文件**　对 `workspace`、`canvas`、`providers`、`agent`、`connectors`、`app` 各一次提交：
-  - 在 crate 根模块（`crates/<crate>/src/<crate>.rs`）发布 `pub const LOG_EVENTS: LogEvents`。
-  - 修改 `crates/<crate>/src/*.rs` 中含 `logging::{trace,debug,info,warn,error}!` 的文件（用 `grep -rln 'logging::\(trace\|debug\|info\|warn\|error\)!' crates/<crate>/src` 列出）。
-  - 创建 `crates/<crate>/tests/log_events.rs`。
-  - 修改 `crates/app/src/startup.rs`，在 `logging::init` 之前对每个 crate 的 `LOG_EVENTS` 调用 `LogConfig::with_events`。
-- **接口**　`LogEvents::new(&[...])` 与 `with_numeric_fields(&[...])`，见 [logging 事件词表](../modules/logging.md#事件词表)。事件名为 `<crate>.<event>`，`<crate>` 段等于发出事件的 crate 名。
-- **步骤**
-  1. 列出该 crate 全部日志调用，给每个调用起一个事件名（动词过去式或名词，小写加下划线），登记到 `LOG_EVENTS`。
-  2. 把调用的消息字符串改为事件名本身；字段只用词表允许的名称：`task_id`、`session_id`、`project_id`、`agent_run_id`、`state`、`status`、`error.code`、`error.id`、`error.causes` 与内置及登记的数值字段。需要区分情形时用不同事件名，不要放宽字段白名单。
-  3. `agent` 中的 `run_id` 改为 `agent_run_id`。
-  4. 在 `tests/log_events.rs` 里初始化日志到临时目录，触发该 crate 的每个事件（用其公开 API 的最小成功或失败路径），断言实时环里没有 `log event` 替换记录，且每个登记的事件名都出现过至少一次。
-- **注意事项与陷阱**　不要在 `info` 及以上记录提示词、回复、路径、URL 或密钥；`library/` 包不依赖 `logging`，其事件由 `app` 用 `LogEvents::new` 代为登记；不要新增字段名绕过白名单。
-- **测试**　各 crate 的 `tests/log_events.rs`；`logging` 已有的词表语法测试保持通过。
-- **完成条件**　对每个 crate：`cargo test -p <crate> --locked --test log_events`、`cargo clippy -p <crate> --all-targets --locked -- --deny warnings`、`cargo fmt --check` 全部通过。
-- **日志**　本任务本身就是日志改写；无新增事件之外的日志。**i18n**　无。
-- **来源 master**　无。
-- **关闭的 issue**　[logging-event-vocabulary](../../../issues/logging-event-vocabulary.md)（与 LOG-1、LOG-2 一起）。
+- **Purpose**　The event vocabulary is a closed set: when a call site's message is not a registered event name, the whole record is replaced with `log event`, losing almost all business events. This task registers the vocabulary in each crate and rewrites call sites.
+- **Prerequisites**　LOG-3, and all in-module fixes of each crate merged: WS-8, CV-6, PRV-5, AG-9, CN-7, APP-9.
+- **Files**　One commit each for `workspace`, `canvas`, `providers`, `agent`, `connectors` and `app`:
+  - Publish `pub const LOG_EVENTS: LogEvents` in the crate root module (`crates/<crate>/src/<crate>.rs`).
+  - Modify files under `crates/<crate>/src/*.rs` containing `logging::{trace,debug,info,warn,error}!` (list them with `grep -rln 'logging::\(trace\|debug\|info\|warn\|error\)!' crates/<crate>/src`).
+  - Create `crates/<crate>/tests/log_events.rs`.
+  - Modify `crates/app/src/startup.rs` to call `LogConfig::with_events` for each crate's `LOG_EVENTS` before `logging::init`.
+- **Interfaces**　`LogEvents::new(&[...])` and `with_numeric_fields(&[...])`, see the [logging event vocabulary](../modules/logging.md#事件词表). Event names are `<crate>.<event>`, and the `<crate>` segment equals the name of the crate emitting the event.
+- **Steps**
+  1. List all logging calls in the crate and give each call an event name (a past-tense verb or a noun, lowercase with underscores), registering it in `LOG_EVENTS`.
+  2. Change the call's message string to the event name itself; use only field names allowed by the vocabulary: `task_id`, `session_id`, `project_id`, `agent_run_id`, `state`, `status`, `error.code`, `error.id`, `error.causes`, and built-in or registered numeric fields. Use different event names to distinguish situations; do not widen the field whitelist.
+  3. Change `run_id` in `agent` to `agent_run_id`.
+  4. In `tests/log_events.rs`, initialize logging to a temporary directory, trigger each event of the crate (through the minimal success or failure path of its public API), and assert that the live ring contains no records replaced by `log event` and that every registered event name appears at least once.
+- **Caveats and pitfalls**　Do not log prompts, replies, paths, URLs or secrets at `info` or above; `library/` packages do not depend on `logging`, and their events are registered on their behalf by `app` with `LogEvents::new`; do not add field names to bypass the whitelist.
+- **Tests**　Each crate's `tests/log_events.rs`; the existing vocabulary syntax tests in `logging` keep passing.
+- **Completion criteria**　For each crate: `cargo test -p <crate> --locked --test log_events`, `cargo clippy -p <crate> --all-targets --locked -- --deny warnings` and `cargo fmt --check` all pass.
+- **Logging**　This task is itself the logging rewrite; no logging beyond the new events. **i18n**　None.
+- **master source**　None.
+- **Closed issue**　[logging-event-vocabulary](../../../issues/logging-event-vocabulary.md) (together with LOG-1 and LOG-2).
 
 ## workspace
 
 ### WS-1
 
-**标题**　声明 workspace 的新增公开类型、错误变体与占位签名
+**Title**　Declare the new public types, error variants and placeholder signatures of workspace
 
-- **目的**　先把模块规格新增的全部公开项一次性放进 crate，使 WS-2 至 WS-8 只替换实现、不再改 `contracts.rs`、`workspace.rs`、`error.rs` 与清单，避免并行冲突。
-- **前置**　无。先读 [workspace 模块规格“对外提供”](../modules/workspace.md#对外提供)和“事件与错误”。
-- **文件**
-  - 修改 `crates/workspace/Cargo.toml`：把 `serde_json = "1"` 改为 `serde_json = { version = "1", features = ["preserve_order"] }`。`notify`、`zip`、`rustix`、`uuid` 已在清单中，不改。
-  - 修改 `crates/workspace/src/error.rs`：增加变体 `AmbiguousAlias`、`InvalidName`、`StaleCursor`，稳定码依次为 `workspace.ambiguous_alias`、`workspace.invalid_name`、`workspace.stale_cursor`。
-  - 修改 `crates/workspace/src/workspace.rs`：为下面四个新文件增加 `mod` 行。
-  - 修改 `crates/workspace/src/contracts.rs`：再导出本任务新增的全部公开类型。
-  - 创建 `crates/workspace/src/private_temporary.rs`（`PrivateTemporaryRoot`、`PrivateTemporaryDirectory`）、`crates/workspace/src/directories.rs`（`DirectoryPageRequest`、`DirectoryPage`、`DirectoryCursor`、`open_or_create` 等方法所在的 `impl` 块）、`crates/workspace/src/export.rs`（`ExportOptions`、`ExportSummary`、`ArchiveProgress`、`ArchiveProgressSink`、`project_directory_name`）、`crates/workspace/src/settings_watch.rs`（`SettingsWatcher`、`SettingsChange`）。
-  - 修改 `crates/workspace/src/files.rs`、`operations.rs`、`archive.rs`、`settings.rs`：只增加占位方法，不改既有代码。
-- **接口**　全部签名以模块规格“契约”的 Rust 代码块为准，逐项照抄，不得增删。要点：
-  - 值类型（可直接完整实现）：`WriteOptions`（`#[non_exhaustive]`、`Default`，方法 `owner_only`、`with_cancel`、`with_expected_entry`）、`DirectoryIdentity`（`as_str`、`parse`，`parse` 只验证文本形状）、`ArchiveTreeEntry`、`ArchiveTreeInspection`、`ExportOptions`、`ExportSummary`、`ArchiveProgress`、`DirectoryPageRequest`（`new(limit)` 把 `limit` 限制在 1 到 50）、`DirectoryPage`、`DirectoryCursor`、`SettingsRevision`、`SettingsChange`（`#[non_exhaustive]`）。
-  - 句柄类型：`PrivateTemporaryRoot`、`PrivateTemporaryDirectory`、`SettingsWatcher` 只定义含私有字段的结构体。
-  - 占位方法（返回 `Result` 的一律让占位体返回 `Err(WorkspaceError::UnsupportedFilesystem)`）：`WorkspaceRoot::open_or_create`、`Workspace::{read_limited, list_page, write_with_options, create_private_directory, open_directory_root, prepare_deletion_expecting, remove_stale_temporaries, stage_executable_archive, inspect_executable_archive, export_project_archive}`、`SettingsStore::{set_if, watch}`、`ProjectRegistry::{rename, scenes, register_scene, rename_scene, forget_scene}`、`PrivateTemporaryRoot::{open, sweep_abandoned, create_directory}`、`PrivateTemporaryDirectory::remove`、`project_directory_name` 的占位体除外（见下）。
-  - 不返回 `Result` 的方法：`SettingsStore::revision` 占位体返回 `SettingsRevision(None)`；`PrivateTemporaryDirectory::path` 返回结构体中保存的 `PathBuf` 的引用；`SettingsWatcher::next` 占位体返回 `None`；`project_directory_name` 在 WS-1 不是占位，由 WS-8 实现，WS-1 只在 `export.rs` 里声明函数并返回 `WorkspacePath::parse("Openflow")` 的结果（解析成功是已知的，用 `match` 处理失败分支时返回该函数能构造的最小合法路径，不用 `unwrap`）。
-- **步骤**
-  1. 改清单，运行 `cargo build -p workspace`（不带 `--locked`）更新锁文件，审查 `Cargo.lock` 差异只含 `serde_json` 特性变化。
-  2. 在 `error.rs` 增加三个变体，并补全稳定码映射和现有错误码表测试的期望。
-  3. 创建四个新文件，写入类型与占位方法；`workspace.rs` 加 `mod`；`contracts.rs` 加 `pub use`。
-  4. 在 `files.rs`、`operations.rs`、`archive.rs`、`settings.rs` 末尾（现有 `impl` 块之后、`#[cfg(test)]` 之前）追加占位方法。
-  5. 为 `WriteOptions`、`DirectoryPageRequest`、`DirectoryIdentity::parse`、`DirectoryCursor::parse` 写单元测试。
-- **注意事项与陷阱**
-  - 新增枚举、选项结构体必须 `#[non_exhaustive]`，公开数据类型字段私有，用构建器访问，这是仓库的公共数据类型规则。
-  - `DirectoryIdentity::parse` 与 `DirectoryCursor::parse` 对形状错误的输入返回 `InvalidPath` 与 `StaleCursor`，不 panic。
-  - `serde_json` 特性在整个 cargo workspace 内统一生效；改完后运行 `cargo build --workspace --locked`，确认其他 crate 仍编译。
-  - 占位方法在 WS-2 至 WS-8 被替换，替换者必须删除占位体。
-- **日志与 i18n**　无日志，脚手架不执行 IO。i18n：三个新错误码需要 `ui` 键 `error.workspace.ambiguous_alias`、`error.workspace.invalid_name`、`error.workspace.stale_cursor`（默认 `en` 与 `zh-CN` 文本由 `ui` 施工单填写）；旧版没有对应键。
-- **master 来源**　无，纯契约。
-- **关闭的 issue**　无；为 `workspace-contract-gaps.md`、`workspace-settings-external-change.md`、`workspace-published-file-mode.md`、`workspace-hard-link-alias.md` 提供类型前提。
-- **测试**　`crates/workspace/src/contracts.rs` 的单元测试：`write_options_default_is_not_owner_only`、`directory_page_limit_is_clamped_to_fifty`、`directory_identity_rejects_malformed_text`、`directory_cursor_rejects_malformed_text`、`error_codes_are_stable`（断言三个新码字符串）。
-- **完成条件**
-  - `cargo fmt --check` 退出 0。
-  - `cargo clippy -p workspace --all-targets --locked -- --deny warnings` 退出 0。
-  - `cargo test -p workspace --locked` 全部通过且包含上列五个新测试。
-  - `cargo build --workspace --locked` 退出 0。
-  - 依赖图检查输出 `logging,types`。
+- **Purpose**　Put all public items added by the module specification into the crate at once, so WS-2 to WS-8 only replace implementations and no longer edit `contracts.rs`, `workspace.rs`, `error.rs` or the manifest, avoiding parallel conflicts.
+- **Prerequisites**　None. First read [workspace module specification "public interface"](../modules/workspace.md#对外提供) and "events and errors".
+- **Files**
+  - Modify `crates/workspace/Cargo.toml`: change `serde_json = "1"` to `serde_json = { version = "1", features = ["preserve_order"] }`. `notify`, `zip`, `rustix` and `uuid` are already in the manifest and are unchanged.
+  - Modify `crates/workspace/src/error.rs`: add variants `AmbiguousAlias`, `InvalidName`, `StaleCursor`, with stable codes `workspace.ambiguous_alias`, `workspace.invalid_name`, `workspace.stale_cursor` respectively.
+  - Modify `crates/workspace/src/workspace.rs`: add `mod` lines for the four new files below.
+  - Modify `crates/workspace/src/contracts.rs`: re-export all public types added by this task.
+  - Create `crates/workspace/src/private_temporary.rs` (`PrivateTemporaryRoot`, `PrivateTemporaryDirectory`), `crates/workspace/src/directories.rs` (the `impl` block containing `DirectoryPageRequest`, `DirectoryPage`, `DirectoryCursor`, `open_or_create` and other methods), `crates/workspace/src/export.rs` (`ExportOptions`, `ExportSummary`, `ArchiveProgress`, `ArchiveProgressSink`, `project_directory_name`), `crates/workspace/src/settings_watch.rs` (`SettingsWatcher`, `SettingsChange`).
+  - Modify `crates/workspace/src/files.rs`, `operations.rs`, `archive.rs`, `settings.rs`: only add placeholder methods, without changing existing code.
+- **Interfaces**　All signatures follow the Rust code blocks of the module specification "Contracts" and are copied item by item, with nothing added or removed. Key points:
+  - Value types (which can be fully implemented now): `WriteOptions` (`#[non_exhaustive]`, `Default`, methods `owner_only`, `with_cancel`, `with_expected_entry`), `DirectoryIdentity` (`as_str`, `parse`, where `parse` only validates the text shape), `ArchiveTreeEntry`, `ArchiveTreeInspection`, `ExportOptions`, `ExportSummary`, `ArchiveProgress`, `DirectoryPageRequest` (`new(limit)` clamps `limit` to 1 through 50), `DirectoryPage`, `DirectoryCursor`, `SettingsRevision`, `SettingsChange` (`#[non_exhaustive]`).
+  - Handle types: `PrivateTemporaryRoot`, `PrivateTemporaryDirectory` and `SettingsWatcher` only define structs with private fields.
+  - Placeholder methods (any returning `Result` has a placeholder body returning `Err(WorkspaceError::UnsupportedFilesystem)`): `WorkspaceRoot::open_or_create`, `Workspace::{read_limited, list_page, write_with_options, create_private_directory, open_directory_root, prepare_deletion_expecting, remove_stale_temporaries, stage_executable_archive, inspect_executable_archive, export_project_archive}`, `SettingsStore::{set_if, watch}`, `ProjectRegistry::{rename, scenes, register_scene, rename_scene, forget_scene}`, `PrivateTemporaryRoot::{open, sweep_abandoned, create_directory}`, `PrivateTemporaryDirectory::remove`, except the placeholder body of `project_directory_name` (see below).
+  - Methods not returning `Result`: the `SettingsStore::revision` placeholder returns `SettingsRevision(None)`; `PrivateTemporaryDirectory::path` returns a reference to the `PathBuf` stored in the struct; the `SettingsWatcher::next` placeholder returns `None`; `project_directory_name` is not a placeholder in WS-1 but is implemented by WS-8, so WS-1 only declares the function in `export.rs` and returns the result of `WorkspacePath::parse("Openflow")` (success is known; handle the failure branch with `match` by returning the smallest valid path the function can construct, without `unwrap`).
+- **Steps**
+  1. Change the manifest, run `cargo build -p workspace` (without `--locked`) to update the lock file, and review that the `Cargo.lock` diff contains only the `serde_json` feature change.
+  2. Add the three variants in `error.rs`, complete the stable code mapping and the expectations of the existing error code table tests.
+  3. Create the four new files with types and placeholder methods; add `mod` in `workspace.rs`; add `pub use` in `contracts.rs`.
+  4. Append placeholder methods at the end of `files.rs`, `operations.rs`, `archive.rs` and `settings.rs` (after the existing `impl` blocks and before `#[cfg(test)]`).
+  5. Write unit tests for `WriteOptions`, `DirectoryPageRequest`, `DirectoryIdentity::parse` and `DirectoryCursor::parse`.
+- **Caveats and pitfalls**
+  - New enums and option structs must be `#[non_exhaustive]`, and public data types have private fields accessed through builders; this is the repository's public data type rule.
+  - `DirectoryIdentity::parse` and `DirectoryCursor::parse` return `InvalidPath` and `StaleCursor` for shape errors, without panicking.
+  - The `serde_json` feature takes effect uniformly across the whole cargo workspace; after the change run `cargo build --workspace --locked` to confirm other crates still compile.
+  - Placeholder methods are replaced by WS-2 to WS-8, and the replacer must delete the placeholder body.
+- **Logging and i18n**　No logging; the scaffolding performs no IO. i18n: the three new error codes need the `ui` keys `error.workspace.ambiguous_alias`, `error.workspace.invalid_name` and `error.workspace.stale_cursor` (default `en` and `zh-CN` texts are filled in by the `ui` work order); the legacy version has no corresponding keys.
+- **master source**　None; pure contracts.
+- **Closed issue**　None; provides type prerequisites for `workspace-contract-gaps.md`, `workspace-settings-external-change.md`, `workspace-published-file-mode.md` and `workspace-hard-link-alias.md`.
+- **Tests**　Unit tests in `crates/workspace/src/contracts.rs`: `write_options_default_is_not_owner_only`, `directory_page_limit_is_clamped_to_fifty`, `directory_identity_rejects_malformed_text`, `directory_cursor_rejects_malformed_text`, `error_codes_are_stable` (assert the three new code strings).
+- **Completion criteria**
+  - `cargo fmt --check` exits 0.
+  - `cargo clippy -p workspace --all-targets --locked -- --deny warnings` exits 0.
+  - `cargo test -p workspace --locked` all pass and include the five new tests above.
+  - `cargo build --workspace --locked` exits 0.
+  - The dependency graph check outputs `logging,types`.
 
 ### WS-2
 
-**标题**　隐藏暂存名、清理遗留暂存物并统一发布文件权限
+**Title**　Hide staging names, clean up leftover staging artifacts and unify published file permissions
 
-- **目的**　暂存文件和目录不属于用户数据，必须对枚举、监听、复制不可见，崩溃遗留物要有安全的清理入口；同时让写入选项（`owner_only`）可用，并用测试固定 Unix 上发布文件一律 `0600`。
-- **前置**　WS-1。
-- **文件**
-  - 修改 `crates/workspace/src/files.rs`：`list` 过滤；`write_with_options` 实现；`write` 与 `write_checked` 内部改为经默认 `WriteOptions` 调用。
-  - 修改 `crates/workspace/src/operations.rs`：复制遍历过滤；`remove_stale_temporaries` 实现；创建一个 `pub(crate) fn is_temporary_name(name: &str) -> bool`，供各处共用。
-  - 修改 `crates/workspace/src/watch.rs`：监听事件过滤。
-  - 修改 `crates/workspace/tests/{files,operations,watch,archive}.rs`。
-- **接口**
-  - `pub(crate) fn is_temporary_name(name: &str) -> bool`：对 `.openflow-<UUID>.tmp`、`.openflow-<UUID>.stage`、`.write-<UUID>.tmp` 返回真，`<UUID>` 是小写带连字符的 36 字符 UUID；其他名称（包括以 `.openflow-` 开头但格式不符的）返回假。调用者：`list`、`list_page`（WS-4）、`watch`、`export_project_archive`（WS-8）、项目复制。
-  - `Workspace::remove_stale_temporaries(&self, older_than: Duration, cancel: &CancellationToken) -> Result<u64, WorkspaceError>`：遍历项目树，删除名称满足 `is_temporary_name`、最后修改时间早于 `now - older_than` 的普通文件和 `.stage` 目录，返回删除条目数。调用者：`app` 在取得编辑租约后调用，保留时长 24 小时。
-  - `Workspace::write_with_options(&self, path, bytes, mode, options: WriteOptions) -> Result<FileRevision, WorkspaceError>`。
-- **步骤**
-  1. 阅读 `files.rs` 的 `write_prepared`（现有 `permissions: Option<u32>` 内部参数，缺省 `0o600`）。让 `write_with_options` 调用同一内部路径，`owner_only` 在 Unix 上使用 `0o600`（已是缺省）；`with_cancel` 的令牌替换调用方传入的令牌；`with_expected_entry` 等同 `write_checked`。
-  2. 在 `operations.rs` 增加 `is_temporary_name`。写成手工解析：前缀与后缀匹配后，中间部分用 `uuid::Uuid::parse_str` 解析并要求其小写连字符形式等于原文本。
-  3. 在 `list`（`files.rs`）的逐条目循环里，对 `is_temporary_name(name)` 为真的条目 `continue`，位置紧接现有跳过不可表示条目之后。
-  4. 在 `watch.rs` 的事件路径上，对最后一段名称满足 `is_temporary_name` 的事件丢弃；不改变其他事件。
-  5. 在 `operations.rs` 的递归复制遍历里同样跳过这些名称。
-  6. 实现 `remove_stale_temporaries`：用已打开的项目根句柄逐目录遍历（不跟随链接）；对每个满足名称与年龄条件的条目，先用 `symlink_metadata` 风格的句柄元数据确认是普通文件或目录，再删除；`.stage` 目录用不跟随链接的递归删除（目录内无论何种类型一并移除，不进入符号链接）；每次迭代检查取消。
-  7. 为下列测试写代码，运行并修正。
-- **注意事项与陷阱**
-  - 暂存和析构路径本身不得凭名称回收目录，只有 `remove_stale_temporaries` 可以，且调用方保证已持有该项目编辑租约；本函数不检查租约（租约由 `app` 持有），文档注释写在规格里，代码里不加注释。
-  - 年龄用文件的最后修改时间；时钟回拨导致的未来时间视为“不够老”，不删除。
-  - 不要把 `.openflow-` 前缀的所有名称都当临时名：用户可能有同前缀的文件。必须匹配完整的 UUID 形状。
-  - Windows 分支不在本任务范围；平台调用保持 `cfg(unix)` 既有结构。
-  - 写入选项的 `owner_only` 在 Windows 上返回 `UnsupportedFilesystem` 的实现属于 Windows 方案决定之后（见模块规格“待定问题”），本任务只实现 Unix 路径，Windows 路径留现有的缺省行为不变。
-- **日志与 i18n**　`remove_stale_temporaries` 在结束时记录一条 `info`：消息 `stale temporaries removed`，字段 `count`、`duration_ms`，继承调用方的项目会话 span；单个条目删除失败记录 `warn`，字段 `error.code`，不含路径。i18n：无新增用户可见文本。
-- **master 来源**　`master:packages/file/src/index.ts` 的 `writeAtomic`（临时名 `.write-<UUID>.tmp`、默认模式 `0600`）。保留：默认 `0600`、临时名约定。丢弃：Node 与 Bun 的转发层。
-- **关闭的 issue**　`workspace-temporary-file-visibility.md`、`workspace-published-file-mode.md`（Unix 部分）。
-- **测试**
-  - `crates/workspace/tests/operations.rs`：`list_hides_temporary_names`、`copy_skips_temporary_names`、`stale_temporaries_older_than_threshold_are_removed`、`stale_temporaries_newer_than_threshold_are_kept`、`stale_cleanup_does_not_follow_symlinks_inside_stage_directory`（在 `.stage` 目录里放指向项目外临时目录的符号链接，断言外部目录内容保留）、`names_with_openflow_prefix_but_bad_uuid_are_kept`。
-  - `crates/workspace/tests/watch.rs`：`temporary_names_do_not_emit_events`。
-  - `crates/workspace/tests/files.rs`：`written_file_mode_is_owner_only`、`overwrite_resets_mode_to_owner_only`（先建 `0644` 文件再覆盖，断言 `0600`）、`write_with_options_cancel_before_publish_leaves_old_content`。
-  - `crates/workspace/tests/archive.rs`：`unpacked_files_are_owner_only`。
-- **完成条件**
-  - `cargo fmt --check`、`cargo clippy -p workspace --all-targets --locked -- --deny warnings` 退出 0。
-  - `cargo test -p workspace --locked` 通过，新增测试全部出现在输出的 `ok` 列表里。
-  - 依赖图检查输出 `logging,types`。
+- **Purpose**　Staging files and directories are not user data and must be invisible to enumeration, watching and copying; crash leftovers need a safe cleanup entry point. At the same time, make the write option (`owner_only`) usable and pin down with tests that published files are always `0600` on Unix.
+- **Prerequisites**　WS-1.
+- **Files**
+  - Modify `crates/workspace/src/files.rs`: `list` filtering; implement `write_with_options`; make `write` and `write_checked` call through default `WriteOptions` internally.
+  - Modify `crates/workspace/src/operations.rs`: copy traversal filtering; implement `remove_stale_temporaries`; create a `pub(crate) fn is_temporary_name(name: &str) -> bool` shared by all sites.
+  - Modify `crates/workspace/src/watch.rs`: watch event filtering.
+  - Modify `crates/workspace/tests/{files,operations,watch,archive}.rs`.
+- **Interfaces**
+  - `pub(crate) fn is_temporary_name(name: &str) -> bool`: returns true for `.openflow-<UUID>.tmp`, `.openflow-<UUID>.stage` and `.write-<UUID>.tmp`, where `<UUID>` is a 36-character lowercase hyphenated UUID; returns false for other names (including names starting with `.openflow-` but with the wrong shape). Callers: `list`, `list_page` (WS-4), `watch`, `export_project_archive` (WS-8) and project copy.
+  - `Workspace::remove_stale_temporaries(&self, older_than: Duration, cancel: &CancellationToken) -> Result<u64, WorkspaceError>`: traverse the project tree and delete regular files and `.stage` directories whose names satisfy `is_temporary_name` and whose last modification time is earlier than `now - older_than`, returning the number of deleted entries. Caller: `app` calls it after acquiring the editing lease, with a retention of 24 hours.
+  - `Workspace::write_with_options(&self, path, bytes, mode, options: WriteOptions) -> Result<FileRevision, WorkspaceError>`.
+- **Steps**
+  1. Read `write_prepared` in `files.rs` (with the existing internal `permissions: Option<u32>` parameter, defaulting to `0o600`). Make `write_with_options` call the same internal path; `owner_only` uses `0o600` on Unix (already the default); `with_cancel` replaces the caller's token with its own; `with_expected_entry` is equivalent to `write_checked`.
+  2. Add `is_temporary_name` in `operations.rs`. Write it as manual parsing: after matching the prefix and suffix, parse the middle part with `uuid::Uuid::parse_str` and require that its lowercase hyphenated form equals the original text.
+  3. In the per-entry loop of `list` (`files.rs`), `continue` for entries where `is_temporary_name(name)` is true, immediately after the existing skip for unrepresentable entries.
+  4. On event paths in `watch.rs`, drop events whose last name segment satisfies `is_temporary_name`; do not change other events.
+  5. In the recursive copy traversal of `operations.rs`, skip these names likewise.
+  6. Implement `remove_stale_temporaries`: traverse directory by directory with the already opened project root handle (not following links); for each entry satisfying the name and age conditions, first confirm with `symlink_metadata`-style handle metadata that it is a regular file or directory, then delete it; `.stage` directories are removed with a recursive delete that does not follow links (removing anything inside regardless of type, never entering symlinks); check cancellation on every iteration.
+  7. Write code for the following tests, run them and fix issues.
+- **Caveats and pitfalls**
+  - Staging and destruction paths themselves must not reclaim directories by name; only `remove_stale_temporaries` may, and the caller guarantees it already holds the project's editing lease; this function does not check the lease (the lease is held by `app`), and documentation comments go in the specification, not the code.
+  - Age uses the file's last modification time; future times caused by clock rollback are treated as "not old enough" and are not deleted.
+  - Do not treat every name with the `.openflow-` prefix as temporary: users may have files with the same prefix. The full UUID shape must match.
+  - The Windows branch is outside this task's scope; platform calls keep the existing `cfg(unix)` structure.
+  - The Windows implementation of the `owner_only` write option returning `UnsupportedFilesystem` comes after the Windows approach is decided (see the module specification's "open questions"); this task implements only the Unix path and leaves the Windows path at the existing default behavior.
+- **Logging and i18n**　`remove_stale_temporaries` logs one `info` when it ends: message `stale temporaries removed`, fields `count`, `duration_ms`, inheriting the caller's project session span; a single entry deletion failure is logged at `warn` with the field `error.code`, without paths. i18n: no new user-visible text.
+- **master source**　`writeAtomic` in `master:packages/file/src/index.ts` (temporary name `.write-<UUID>.tmp`, default mode `0600`). Keep: the default `0600` and the temporary name convention. Discard: the Node and Bun forwarding layer.
+- **Closed issue**　`workspace-temporary-file-visibility.md`, `workspace-published-file-mode.md` (Unix part).
+- **Tests**
+  - `crates/workspace/tests/operations.rs`: `list_hides_temporary_names`, `copy_skips_temporary_names`, `stale_temporaries_older_than_threshold_are_removed`, `stale_temporaries_newer_than_threshold_are_kept`, `stale_cleanup_does_not_follow_symlinks_inside_stage_directory` (place a symlink to a temporary directory outside the project inside a `.stage` directory and assert the outside directory's content is preserved), `names_with_openflow_prefix_but_bad_uuid_are_kept`.
+  - `crates/workspace/tests/watch.rs`: `temporary_names_do_not_emit_events`.
+  - `crates/workspace/tests/files.rs`: `written_file_mode_is_owner_only`, `overwrite_resets_mode_to_owner_only` (create a `0644` file first, then overwrite and assert `0600`), `write_with_options_cancel_before_publish_leaves_old_content`.
+  - `crates/workspace/tests/archive.rs`: `unpacked_files_are_owner_only`.
+- **Completion criteria**
+  - `cargo fmt --check` and `cargo clippy -p workspace --all-targets --locked -- --deny warnings` exit 0.
+  - `cargo test -p workspace --locked` passes, and all new tests appear in the `ok` list of the output.
+  - The dependency graph check outputs `logging,types`.
 
 ### WS-3
 
-**标题**　不存在叶子的结构许可按最深已存在祖先目录身份登记
+**Title**　Register structural permits for missing leaves under the deepest existing ancestor directory identity
 
-- **目的**　`Assets/New.txt` 与 `assets/new.txt` 在大小写不敏感卷上是同一目标，却因拼写不同得到两张结构许可，可并发执行并破坏互斥。
-- **前置**　WS-2（同改 `files.rs`）。
-- **文件**　修改 `crates/workspace/src/access.rs`（结构许可键）、`crates/workspace/src/files.rs`（`resolve_lock_path` 返回祖先身份）、`crates/workspace/tests/operations.rs`。
-- **接口**　`access.rs` 的结构许可键由规范化字符串改为枚举 `StructuralKey::Existing(String)` 与 `StructuralKey::Missing { ancestor: WorkspaceEntryKey }`，其中 `ancestor` 是最深已存在祖先目录的目录项键（来自 `platform.rs` 的身份）。同一 `ancestor` 下，任意两个含不存在路径段的结构操作互斥，后到者返回 `WorkspaceError::Busy`。该类型为 crate 内部，不进入公开契约。
-- **步骤**
-  1. 读 `files.rs` 的 `resolve_lock_path`：逐段解析已有路径段为磁盘真实名称，遇到不存在的段停止。
-  2. 让它同时返回“已解析的磁盘名称前缀”和“最深已存在祖先目录的目录项键”，并标明剩余的不存在段数。
-  3. 在 `access.rs` 的结构许可注册表里：剩余段数为 0 用 `Existing(磁盘名称路径)`；大于 0 用 `Missing { ancestor }`。相交判断：`Missing` 与同 `ancestor` 的任何 `Missing` 相交；`Missing` 与其子树内的 `Existing` 不会同时出现（因为 `Existing` 的祖先已存在，路径更深时其前缀是该 `ancestor`，规则：若 `Existing` 路径以该祖先路径为前缀，则相交）。
-  4. 更新所有调用点，写测试。
-- **注意事项与陷阱**
-  - 目录项键来自文件系统身份，不得用小写路径或 inode 数字拼接。
-  - 返回 `Busy` 而不是等待：结构操作的现有语义是遇到相交立即 `Busy`。
-  - 不要让不存在叶子的许可越过符号链接：`resolve_lock_path` 在遇到链接时已经返回错误，保持这一点。
-  - 大小写敏感卷上 `Assets/New.txt` 与 `assets/new.txt` 是不同目标，但按本规则同祖先下仍互斥，这是设计接受的保守结果，测试在两种卷上都应该得到 `Busy`。
-- **日志与 i18n**　无日志（`Busy` 由调用方处理时记录）；i18n 无新增（`workspace.busy` 已存在）。
-- **master 来源**　`master:apps/server/src/utils/workspace/files.ts` 的 `lockWorkspaceFiles`（相交路径加锁）。保留：相交即互斥。丢弃：按字符串前缀判断（大小写不敏感卷上不成立）。
-- **关闭的 issue**　`workspace-structural-alias-intersection.md`。
-- **测试**　`crates/workspace/tests/operations.rs`：`alias_spelled_missing_leaf_conflicts`（两个任务分别对 `Assets/New.txt`、`assets/new.txt` 做 `create_directory`，用屏障让第一个持有许可，第二个返回 `Busy`）、`missing_leaves_in_different_parents_do_not_conflict`、`existing_target_alias_still_resolves_to_disk_spelling`。
-- **完成条件**
-  - `cargo fmt --check`、`cargo clippy -p workspace --all-targets --locked -- --deny warnings` 退出 0。
-  - `cargo test -p workspace --locked` 通过。
-  - 依赖图检查输出 `logging,types`。
+- **Purpose**　`Assets/New.txt` and `assets/new.txt` are the same target on a case-insensitive volume, yet different spellings get two structural permits and can run concurrently, breaking mutual exclusion.
+- **Prerequisites**　WS-2 (also modifies `files.rs`).
+- **Files**　Modify `crates/workspace/src/access.rs` (structural permit keys), `crates/workspace/src/files.rs` (`resolve_lock_path` returns the ancestor identity), `crates/workspace/tests/operations.rs`.
+- **Interfaces**　The structural permit key in `access.rs` changes from a normalized string to the enum `StructuralKey::Existing(String)` and `StructuralKey::Missing { ancestor: WorkspaceEntryKey }`, where `ancestor` is the directory entry key of the deepest existing ancestor directory (the identity from `platform.rs`). Under the same `ancestor`, any two structural operations containing missing path segments exclude each other, and the later one returns `WorkspaceError::Busy`. This type is crate-internal and does not enter the public contract.
+- **Steps**
+  1. Read `resolve_lock_path` in `files.rs`: it resolves existing path segments to the real on-disk name one by one, stopping at the first missing segment.
+  2. Make it return both the "resolved on-disk name prefix" and the "directory entry key of the deepest existing ancestor directory", and indicate the number of remaining missing segments.
+  3. In the structural permit registry of `access.rs`: when the remaining segment count is 0 use `Existing(on-disk name path)`; when greater than 0 use `Missing { ancestor }`. Intersection rules: `Missing` intersects any `Missing` with the same `ancestor`; `Missing` and an `Existing` within its subtree cannot appear at the same time (because the ancestor of `Existing` already exists, and in deeper paths its prefix is that `ancestor`; the rule is: intersect if the `Existing` path has that ancestor path as a prefix).
+  4. Update all call sites and write the tests.
+- **Caveats and pitfalls**
+  - Directory entry keys come from filesystem identity; do not concatenate lowercase paths or inode numbers.
+  - Return `Busy` rather than waiting: the existing semantics of structural operations are to return `Busy` immediately on intersection.
+  - Do not let a permit for a missing leaf cross a symbolic link: `resolve_lock_path` already returns an error on links, and that must stay.
+  - On case-sensitive volumes `Assets/New.txt` and `assets/new.txt` are different targets, but by this rule they still exclude each other under the same ancestor; this is a conservative outcome accepted by the design, and tests should get `Busy` on both kinds of volume.
+- **Logging and i18n**　No logging (`Busy` is logged when the caller handles it); no new i18n (`workspace.busy` already exists).
+- **master source**　`lockWorkspaceFiles` in `master:apps/server/src/utils/workspace/files.ts` (locking intersecting paths). Keep: intersection means mutual exclusion. Discard: judging by string prefix (does not hold on case-insensitive volumes).
+- **Closed issue**　`workspace-structural-alias-intersection.md`.
+- **Tests**　`crates/workspace/tests/operations.rs`: `alias_spelled_missing_leaf_conflicts` (two tasks call `create_directory` on `Assets/New.txt` and `assets/new.txt` respectively; use a barrier so the first holds the permit and the second returns `Busy`), `missing_leaves_in_different_parents_do_not_conflict`, `existing_target_alias_still_resolves_to_disk_spelling`.
+- **Completion criteria**
+  - `cargo fmt --check` and `cargo clippy -p workspace --all-targets --locked -- --deny warnings` exit 0.
+  - `cargo test -p workspace --locked` passes.
+  - The dependency graph check outputs `logging,types`.
 
 ### WS-4
 
-**标题**　数据目录创建、素材库根、分页检索、私有临时根与删除身份比对
+**Title**　Data directory creation, asset library root, paginated search, private temporary root and deletion identity comparison
 
-- **目的**　`app` 与 `connectors` 需要创建数据目录、把 `assets/` 当作独立根使用、分页检索素材、为浏览器资料建私有目录并在启动时清扫，以及按已记录身份删除目录。
-- **前置**　WS-2（`is_temporary_name`、`operations.rs`）、WS-3（许可模型）、WS-6（`platform.rs` 的 `directory_identity`）。
-- **文件**　修改 `crates/workspace/src/directories.rs`、`src/private_temporary.rs`、`src/operations.rs`（`prepare_deletion_expecting`）；创建 `crates/workspace/tests/directories.rs`、`tests/private_temporary.rs`。
-- **接口**　全部沿用 WS-1 的签名；规则见 [模块规格“数据目录、素材库与私有临时根”](../modules/workspace.md#数据目录素材库与私有临时根)。要点：
-  - `WorkspaceRoot::open_or_create(path)`：路径必须绝对（否则 `InvalidPath`）；逐级创建缺失目录，新建目录 `0700`，已存在的目录权限不变；最终目标已存在但不是目录返回 `AlreadyExists`，是链接返回 `Symlink`。
-  - `Workspace::create_private_directory(path)`：在根内按同样规则逐层创建 `0700` 目录。
-  - `Workspace::open_directory_root(path)`：句柄相对打开子目录，返回与父根共享协调器的 `WorkspaceRoot`。
-  - `Workspace::read_limited(path, max_bytes, cancel)`：元数据与分段读取两个阶段都检查上限，超限返回 `FileTooLarge`（该变体已存在）。
-  - `Workspace::list_page(path, request, cancel)`：`limit` 1 到 50；每页最多扫描 2000 个条目；带检索词时递归（深度不超过 64），仅返回名称与路径小写后包含检索词的文件；条目按路径字节序深度优先；游标绑定根身份、起始目录和检索词，记录最后返回的路径。
-  - `Workspace::prepare_deletion_expecting(target, recursive, expected: &DirectoryIdentity)`：当前目录身份与 `expected` 不同返回 `Conflict`。
-  - `PrivateTemporaryRoot::open(data_directory: &WorkspaceRoot)`：创建或打开 `tmp/`（`0700`）。
-  - `PrivateTemporaryRoot::create_directory(prefix)`：创建 `<prefix>-<UUID>/`，其中创建 `.owner` 文件并对其持有 `File::try_lock` 独占锁，直到 `PrivateTemporaryDirectory` 被移除或丢弃。`prefix` 必须是单个合法路径段。
-  - `PrivateTemporaryRoot::sweep_abandoned(cancel)`：只删除能取得 `.owner` 锁的目录（属主已退出），以及缺少 `.owner` 且创建超过 60 秒的目录；删除不跟随链接，目录内的链接、套接字等直接移除；返回删除数。
-  - `PrivateTemporaryDirectory::{path, remove}`：`remove` 显式清理并报告失败；丢弃时安排后台清理。
-- **步骤**
-  1. `open_or_create`：对绝对路径逐段处理，已存在则以不跟随链接方式确认是目录，缺失则 `mkdir`（`0700`）；最后以现有 `open` 的句柄方式打开。
-  2. `create_private_directory`、`open_directory_root`：复用 WS-3 的结构许可，创建后再句柄相对打开。
-  3. `read_limited`：先读元数据，大于 `max_bytes` 立即返回超限；再分段读取并累计，超限即停。
-  4. `list_page`：用深度优先迭代器，游标内容编码“根身份、起始目录、检索词、最后路径”，用 URL 安全 base64 或十六进制文本；解析失败、根身份不符、目录或检索词不符都返回 `StaleCursor`。续页从最后路径之后（路径字节序大于它的第一个条目）继续。跳过 `is_temporary_name` 的名称。
-  5. `prepare_deletion_expecting`：先用 WS-6 的 `directory_identity` 取目标当前身份，与 `expected` 比较，一致才走现有 `prepare_deletion` 路径。
-  6. `PrivateTemporaryRoot`：`create_directory` 先创建目录再创建 `.owner` 并加锁（`std::fs::File::try_lock`，稳定于 Rust 1.89），锁文件句柄存入 `PrivateTemporaryDirectory`。`sweep_abandoned` 对每个子目录尝试打开 `.owner` 并 `try_lock`：拿到锁说明属主已退出，删除；拿不到锁跳过；没有 `.owner` 时检查目录修改时间是否超过 60 秒。
-  7. 写测试。
-- **注意事项与陷阱**
-  - 多个 Openflow 进程可同时运行，所以不能在启动时无条件清空 `tmp/`，否则会删除另一个进程仍在使用的浏览器资料目录；必须靠 `.owner` 锁判断存活。
-  - `.owner` 锁文件不要用 `lock()`（阻塞），只用 `try_lock`。
-  - 删除不得跟随符号链接：浏览器资料目录内可能含指向外部的链接或套接字；使用不跟随链接的递归删除，遇到非普通条目直接 `unlink`。
-  - 分页的“最后路径之后”要按与排序相同的比较规则，否则翻页重复或遗漏。
-  - 游标不透明，调用方不得解析；不得包含绝对路径。
-  - Windows 上相关调用在方案决定前返回 `UnsupportedFilesystem`。
-- **日志与 i18n**　`sweep_abandoned` 记录一条 `info`：消息 `private temporary directories swept`，字段 `count`、`duration_ms`；单个删除失败 `warn`，字段 `error.code`。其余无日志。i18n：`StaleCursor` 已由 WS-1 登记，无新增。
-- **master 来源**　`master:apps/server/src/utils/workspace/index.ts`（`getWorkspaceRoot`，`0700`）；`master:apps/server/src/utils/assets/index.ts`（`getAssetsDirectory`、`readAssetFile`、`queryAssets`：每页最多 50、默认 20、扫描最多 2000、递归深度 64、名称与路径小写子串、游标绑定目录与检索词）。保留：这些上限与语义。丢弃：进程内迭代器缓存与 HTTP 外壳；浏览器资料目录是新增需求，旧版无对应物。
-- **关闭的 issue**　`workspace-contract-gaps.md`、`workspace-executable-archive.md`（删除身份部分，剩余由 WS-5 完成）。
-- **测试**
-  - `crates/workspace/tests/directories.rs`：`open_or_create_builds_missing_parents_with_owner_only_mode`、`open_or_create_rejects_symlink_leaf`、`open_directory_root_shares_coordinator`、`read_limited_rejects_by_metadata`、`read_limited_rejects_while_streaming`、`list_page_caps_limit_at_fifty`、`list_page_scan_cap_returns_cursor`、`list_page_search_is_recursive_and_case_insensitive`、`list_page_depth_cap_is_sixty_four`、`list_page_cursor_survives_insertions_without_duplicates`、`list_page_cursor_with_other_query_is_stale`、`prepare_deletion_expecting_rejects_replaced_directory`。
-  - `crates/workspace/tests/private_temporary.rs`：`create_directory_holds_owner_lock`、`sweep_skips_directory_locked_by_live_holder`（同一测试里再开一个句柄持锁）、`sweep_removes_directory_of_exited_holder`（子进程创建后被 `kill -9`，用 `std::process::Command` 启动测试自身的辅助模式）、`sweep_removes_symlinks_and_sockets_inside`、`sweep_keeps_young_directory_without_owner_file`。
-- **完成条件**
-  - `cargo fmt --check`、`cargo clippy -p workspace --all-targets --locked -- --deny warnings` 退出 0。
-  - `cargo test -p workspace --locked --test directories --test private_temporary` 报告全部通过；随后 `cargo test -p workspace --locked` 通过。
-  - 依赖图检查输出 `logging,types`。
+- **Purpose**　`app` and `connectors` need to create data directories, use `assets/` as an independent root, paginate asset searches, create private directories for browser profiles and sweep them at startup, and delete directories by recorded identity.
+- **Prerequisites**　WS-2 (`is_temporary_name`, `operations.rs`), WS-3 (permit model), WS-6 (`directory_identity` in `platform.rs`).
+- **Files**　Modify `crates/workspace/src/directories.rs`, `src/private_temporary.rs`, `src/operations.rs` (`prepare_deletion_expecting`); create `crates/workspace/tests/directories.rs`, `tests/private_temporary.rs`.
+- **Interfaces**　All signatures follow WS-1; rules are in [module specification "data directories, asset library and private temporary root"](../modules/workspace.md#数据目录素材库与私有临时根). Key points:
+  - `WorkspaceRoot::open_or_create(path)`: the path must be absolute (otherwise `InvalidPath`); create missing directories level by level with new directories at `0700`, leaving existing directory permissions unchanged; when the final target exists but is not a directory return `AlreadyExists`, and when it is a link return `Symlink`.
+  - `Workspace::create_private_directory(path)`: create `0700` directories level by level inside the root by the same rules.
+  - `Workspace::open_directory_root(path)`: open a subdirectory relative to the handle, returning a `WorkspaceRoot` that shares the coordinator with the parent root.
+  - `Workspace::read_limited(path, max_bytes, cancel)`: check the limit in both the metadata phase and the chunked read phase, returning `FileTooLarge` (the variant already exists) when exceeded.
+  - `Workspace::list_page(path, request, cancel)`: `limit` 1 through 50; scan at most 2000 entries per page; recurse when a search term is present (depth at most 64), returning only files whose lowercase name and path contain the term; entries are depth-first by path byte order; the cursor binds the root identity, the starting directory and the search term, and records the last returned path.
+  - `Workspace::prepare_deletion_expecting(target, recursive, expected: &DirectoryIdentity)`: return `Conflict` when the current directory identity differs from `expected`.
+  - `PrivateTemporaryRoot::open(data_directory: &WorkspaceRoot)`: create or open `tmp/` (`0700`).
+  - `PrivateTemporaryRoot::create_directory(prefix)`: create `<prefix>-<UUID>/`, creating an `.owner` file inside and holding an exclusive `File::try_lock` on it until the `PrivateTemporaryDirectory` is removed or dropped. `prefix` must be a single valid path segment.
+  - `PrivateTemporaryRoot::sweep_abandoned(cancel)`: delete only directories whose `.owner` lock can be acquired (the owner has exited) and directories missing `.owner` that were created more than 60 seconds ago; deletion does not follow links, and links, sockets and so on inside a directory are removed directly; returns the deletion count.
+  - `PrivateTemporaryDirectory::{path, remove}`: `remove` cleans up explicitly and reports failures; dropping schedules background cleanup.
+- **Steps**
+  1. `open_or_create`: process the absolute path segment by segment, confirming that existing segments are directories without following links, and calling `mkdir` (`0700`) for missing ones; finally open it the same way as the existing `open` handle.
+  2. `create_private_directory`, `open_directory_root`: reuse the WS-3 structural permits, then open relative to the handle after creation.
+  3. `read_limited`: read metadata first and return over-limit immediately when larger than `max_bytes`; then read in chunks accumulating the total, stopping when over the limit.
+  4. `list_page`: use a depth-first iterator; the cursor content encodes "root identity, starting directory, search term, last path" using URL-safe base64 or hex text; a parse failure, root identity mismatch, or directory or search term mismatch returns `StaleCursor`. Continuation starts after the last path (from the first entry whose path byte order is greater). Skip names where `is_temporary_name` is true.
+  5. `prepare_deletion_expecting`: first obtain the target's current identity with WS-6's `directory_identity`, compare it with `expected`, and only on a match follow the existing `prepare_deletion` path.
+  6. `PrivateTemporaryRoot`: `create_directory` first creates the directory, then creates and locks `.owner` (`std::fs::File::try_lock`, stable in Rust 1.89), storing the lock file handle in `PrivateTemporaryDirectory`. `sweep_abandoned` tries to open and `try_lock` `.owner` for each subdirectory: acquiring the lock means the owner has exited, so delete it; failing to acquire it skips it; when `.owner` is missing, check whether the directory's modification time is older than 60 seconds.
+  7. Write the tests.
+- **Caveats and pitfalls**
+  - Multiple Openflow processes can run at the same time, so `tmp/` must not be cleared unconditionally at startup, which would delete browser profile directories still in use by another process; liveness must be determined by the `.owner` lock.
+  - Do not use `lock()` (blocking) on the `.owner` lock file; use only `try_lock`.
+  - Deletion must not follow symbolic links: browser profile directories may contain links to the outside or sockets; use a recursive delete that does not follow links, and `unlink` non-regular entries directly.
+  - Pagination's "after the last path" must use the same comparison rule as sorting, otherwise pages repeat or skip entries.
+  - The cursor is opaque and callers must not parse it; it must not contain absolute paths.
+  - On Windows, related calls return `UnsupportedFilesystem` until the approach is decided.
+- **Logging and i18n**　`sweep_abandoned` logs one `info`: message `private temporary directories swept`, fields `count`, `duration_ms`; a single deletion failure is logged at `warn` with the field `error.code`. Otherwise no logging. i18n: `StaleCursor` is already registered by WS-1; no additions.
+- **master source**　`master:apps/server/src/utils/workspace/index.ts` (`getWorkspaceRoot`, `0700`); `master:apps/server/src/utils/assets/index.ts` (`getAssetsDirectory`, `readAssetFile`, `queryAssets`: at most 50 per page, default 20, at most 2000 scanned, recursion depth 64, lowercase name and path substring, cursor binding directory and search term). Keep: these limits and semantics. Discard: the in-process iterator cache and the HTTP shell; browser profile directories are a new requirement with no legacy counterpart.
+- **Closed issue**　`workspace-contract-gaps.md`, `workspace-executable-archive.md` (deletion identity part; the rest is completed by WS-5).
+- **Tests**
+  - `crates/workspace/tests/directories.rs`: `open_or_create_builds_missing_parents_with_owner_only_mode`, `open_or_create_rejects_symlink_leaf`, `open_directory_root_shares_coordinator`, `read_limited_rejects_by_metadata`, `read_limited_rejects_while_streaming`, `list_page_caps_limit_at_fifty`, `list_page_scan_cap_returns_cursor`, `list_page_search_is_recursive_and_case_insensitive`, `list_page_depth_cap_is_sixty_four`, `list_page_cursor_survives_insertions_without_duplicates`, `list_page_cursor_with_other_query_is_stale`, `prepare_deletion_expecting_rejects_replaced_directory`.
+  - `crates/workspace/tests/private_temporary.rs`: `create_directory_holds_owner_lock`, `sweep_skips_directory_locked_by_live_holder` (holding the lock through another handle in the same test), `sweep_removes_directory_of_exited_holder` (created by a subprocess that is then `kill -9`ed, launching the test's own helper mode with `std::process::Command`), `sweep_removes_symlinks_and_sockets_inside`, `sweep_keeps_young_directory_without_owner_file`.
+- **Completion criteria**
+  - `cargo fmt --check` and `cargo clippy -p workspace --all-targets --locked -- --deny warnings` exit 0.
+  - `cargo test -p workspace --locked --test directories --test private_temporary` reports all passing; then `cargo test -p workspace --locked` passes.
+  - The dependency graph check outputs `logging,types`.
 
 ### WS-5
 
-**标题**　可执行包的暂存与目录树检查
+**Title**　Staging and directory tree inspection of executable bundles
 
-- **目的**　`connectors` 的 MCPB 安装需要发布一个可执行目录树，并在启动前确认磁盘上的树仍是安装时的树。
-- **前置**　WS-4（含其传递前置 WS-6 提供的 `directory_identity`）。
-- **文件**　修改 `crates/workspace/src/archive.rs`、`crates/workspace/tests/archive.rs`。
-- **接口**　`stage_executable_archive(&self, archive: &[u8], target: &WorkspacePath, limits: ArchiveLimits, executable_entries: &[WorkspacePath], cancel) -> Result<StagedProject, WorkspaceError>` 与 `inspect_executable_archive(&self, target, limits, executable_entries, cancel) -> Result<ArchiveTreeInspection, WorkspaceError>`，规则见 [模块规格“可执行包”](../modules/workspace.md#可执行包)。
-- **步骤**
-  1. 阅读 `archive.rs` 现有的项目归档暂存（逐条目校验、逐段写入同步、独占发布）。让可执行包复用同一暂存与 `StagedProject::publish`，增加参数 `executable_entries`。
-  2. 校验 `executable_entries`：每项必须出现在归档内、是普通文件（不是目录、链接或重解析点），且在大小写折叠后不重复；违反返回 `InvalidPath`（不在归档内或重复）或 `UnsupportedEntry`（目录或链接）。
-  3. Unix 权限：暂存目录及所有子目录 `0700`，普通文件 `0600`，白名单文件 `0700`；用显式 `fchmod`，不依赖 umask。
-  4. `inspect_executable_archive`：用能力句柄遍历已发布目录，对每个普通文件计算 SHA-256，记录相对路径、哈希、可执行位（执行位是否存在，且只当它在白名单里时为真，不读取归档里的模式），按路径字节序排序；拒绝链接，拒绝权限异常（目录非 `0700`、文件非 `0600`/`0700`），超出 `ArchiveLimits` 返回 `ArchiveLimit`；遍历期间目录身份变化返回 `Conflict`。返回 `ArchiveTreeInspection::identity` 为遍历前后一致的 `DirectoryIdentity`。
-  5. 写测试。
-- **注意事项与陷阱**
-  - 可执行位不能来自 ZIP 条目自带的 Unix 模式，那是不可信输入；只依据 `executable_entries`。
-  - 树摘要的编码和比较归 `connectors`，本任务不解释条目含义，也不实现摘要拼接。
-  - 暂存目录的遗留物只由 `remove_stale_temporaries` 清理（WS-2），失败路径只清理本次确认归属的暂存目录。
-  - Windows 上校验“仅当前用户”的方案属于模块规格“待定问题”，决定前返回 `UnsupportedFilesystem`。
-  - 大小写不敏感卷上两个仅大小写不同的条目会互相覆盖，必须在暂存阶段按折叠后的名称检测重复并拒绝。
-- **日志与 i18n**　复用项目归档的 `info`（成功条目数、字节数、`duration_ms`）；无新增 i18n（使用已有错误码）。
-- **master 来源**　无旧版对应物（MCPB 是新功能）；保留项目归档的 ZIP 规则：`master:apps/server/src/routes/workspaces/clone.ts`（上限 512 MiB、20 000 条目）。可执行包的上限由 `connectors` 通过 `ArchiveLimits` 传入（50 MiB 压缩、200 MiB 解压、20 000 条目）。
-- **关闭的 issue**　`workspace-executable-archive.md`。
-- **测试**　`crates/workspace/tests/archive.rs`：`executable_archive_sets_expected_modes`、`executable_entry_missing_from_archive_is_rejected`、`executable_entry_that_is_directory_is_rejected`、`executable_entry_that_is_symlink_is_rejected`、`case_duplicate_executable_entries_are_rejected`、`inspect_reports_sorted_digests_and_executable_bits`、`inspect_detects_replaced_file_content`、`inspect_detects_changed_directory_identity`、`inspect_rejects_symlink_and_bad_mode`、`stage_cancel_leaves_no_target`。
-- **完成条件**
-  - `cargo fmt --check`、`cargo clippy -p workspace --all-targets --locked -- --deny warnings` 退出 0。
-  - `cargo test -p workspace --locked --test archive` 通过。
-  - 依赖图检查输出 `logging,types`。
+- **Purpose**　`connectors`' MCPB installation needs to publish an executable directory tree and confirm before launch that the tree on disk is still the tree as installed.
+- **Prerequisites**　WS-4 (including the `directory_identity` provided by its transitive prerequisite WS-6).
+- **Files**　Modify `crates/workspace/src/archive.rs`, `crates/workspace/tests/archive.rs`.
+- **Interfaces**　`stage_executable_archive(&self, archive: &[u8], target: &WorkspacePath, limits: ArchiveLimits, executable_entries: &[WorkspacePath], cancel) -> Result<StagedProject, WorkspaceError>` and `inspect_executable_archive(&self, target, limits, executable_entries, cancel) -> Result<ArchiveTreeInspection, WorkspaceError>`; rules are in [module specification "executable bundles"](../modules/workspace.md#可执行包).
+- **Steps**
+  1. Read the existing project archive staging in `archive.rs` (per-entry validation, per-segment write synchronization, exclusive publication). Make executable bundles reuse the same staging and `StagedProject::publish`, adding the parameter `executable_entries`.
+  2. Validate `executable_entries`: each must appear in the archive, be a regular file (not a directory, link or reparse point), and not duplicate another after case folding; violations return `InvalidPath` (not in the archive or duplicate) or `UnsupportedEntry` (directory or link).
+  3. Unix permissions: the staging directory and all subdirectories `0700`, regular files `0600`, whitelisted files `0700`; use explicit `fchmod` and do not rely on umask.
+  4. `inspect_executable_archive`: traverse the published directory with capability handles, computing SHA-256 for each regular file and recording the relative path, hash and execute bit (whether the execute bit is present, and true only when it is in the whitelist; do not read modes from the archive), sorted by path byte order; reject links, reject abnormal permissions (directories not `0700`, files not `0600`/`0700`), return `ArchiveLimit` when `ArchiveLimits` are exceeded, and return `Conflict` when the directory identity changes during traversal. Return `ArchiveTreeInspection::identity` as the `DirectoryIdentity` consistent before and after traversal.
+  5. Write the tests.
+- **Caveats and pitfalls**
+  - The execute bit must not come from the Unix mode carried by ZIP entries, which is untrusted input; use only `executable_entries`.
+  - Tree digest encoding and comparison belong to `connectors`; this task does not interpret entry meanings or implement digest concatenation.
+  - Leftovers in the staging directory are cleaned only by `remove_stale_temporaries` (WS-2), and failure paths clean only the staging directory that this run confirms it owns.
+  - On Windows the approach for validating "current user only" belongs to the module specification's "open questions"; return `UnsupportedFilesystem` before it is decided.
+  - On case-insensitive volumes two entries differing only in case would overwrite each other, so duplicates must be detected by folded name during staging and rejected.
+- **Logging and i18n**　Reuse the project archive's `info` (successful entry count, bytes, `duration_ms`); no new i18n (existing error codes are used).
+- **master source**　No legacy counterpart (MCPB is a new feature); the project archive ZIP rules are kept: `master:apps/server/src/routes/workspaces/clone.ts` (limit 512 MiB, 20,000 entries). The executable bundle limits are passed by `connectors` through `ArchiveLimits` (50 MiB compressed, 200 MiB expanded, 20,000 entries).
+- **Closed issue**　`workspace-executable-archive.md`.
+- **Tests**　`crates/workspace/tests/archive.rs`: `executable_archive_sets_expected_modes`, `executable_entry_missing_from_archive_is_rejected`, `executable_entry_that_is_directory_is_rejected`, `executable_entry_that_is_symlink_is_rejected`, `case_duplicate_executable_entries_are_rejected`, `inspect_reports_sorted_digests_and_executable_bits`, `inspect_detects_replaced_file_content`, `inspect_detects_changed_directory_identity`, `inspect_rejects_symlink_and_bad_mode`, `stage_cancel_leaves_no_target`.
+- **Completion criteria**
+  - `cargo fmt --check` and `cargo clippy -p workspace --all-targets --locked -- --deny warnings` exit 0.
+  - `cargo test -p workspace --locked --test archive` passes.
+  - The dependency graph check outputs `logging,types`.
 
 ### WS-6
 
-**标题**　硬链接别名拼写返回 AmbiguousAlias
+**Title**　Hard link alias spellings return AmbiguousAlias
 
-- **目的**　同一 inode 有多个硬链接且请求名称不是磁盘拼写时，当前返回含糊的 `UnsupportedFilesystem`，调用方无法区分并重试。
-- **前置**　WS-3（同改 `files.rs`）。
-- **文件**　修改 `crates/workspace/src/platform.rs`、`crates/workspace/src/files.rs`、`crates/workspace/tests/paths.rs`、`crates/workspace/tests/files.rs`。
-- **接口**　`platform.rs` 的真实名称解析（`actual_name_for_identity`）在多候选时返回 `WorkspaceError::AmbiguousAlias`；磁盘拼写的请求总能成功。同时在 `platform.rs` 增加 `pub(crate) fn directory_identity(handle) -> DirectoryIdentity`（由设备号与对象编号生成文本形式），供 WS-4 与 WS-5 使用；所以 WS-4 以 WS-6 为前置。
-- **步骤**
-  1. 读 `platform.rs` 中 `candidate.is_some()` 的分支：把返回的错误改为 `AmbiguousAlias`。
-  2. 确认请求名称恰等于某个候选的磁盘拼写时直接返回该名称，不进入歧义分支。
-  3. 增加 `directory_identity` 辅助（`DirectoryIdentity` 的内部文本为 `<设备号十六进制>:<对象编号十六进制>`）。
-  4. 写测试。
-- **注意事项与陷阱**
-  - 只在“请求名称不是磁盘拼写”时才有歧义；精确拼写必须成功，否则所有硬链接文件都打不开。
-  - `AmbiguousAlias` 不得被其他分支吞成 `NotFound`。
-  - 大小写不敏感卷与敏感卷上行为一致：以磁盘拼写为准的精确比较优先。
-  - `app` 的“用 `list` 返回的拼写重试”属于 `app`，本任务不实现。
-- **日志与 i18n**　无日志（错误交给调用方）。i18n：键 `error.workspace.ambiguous_alias` 已由 WS-1 登记。
-- **master 来源**　无旧版对应物（旧版按路径字符串工作）。
-- **关闭的 issue**　`workspace-hard-link-alias.md`。
-- **测试**　`crates/workspace/tests/files.rs`：`hard_link_exact_spelling_reads_and_writes`、`hard_link_alias_spelling_is_ambiguous`（大小写不同的请求名称，在大小写不敏感卷上有两个硬链接时）、`ambiguous_alias_is_not_not_found`；`crates/workspace/tests/paths.rs`：`ambiguous_alias_error_code_is_stable`。在大小写敏感卷上，别名拼写本来就是不同名称，相关测试以 `cfg` 或运行时探测跳过并打印原因。
-- **完成条件**
-  - `cargo fmt --check`、`cargo clippy -p workspace --all-targets --locked -- --deny warnings` 退出 0。
-  - `cargo test -p workspace --locked --test paths --test files` 通过。
-  - 依赖图检查输出 `logging,types`。
+- **Purpose**　When the same inode has multiple hard links and the requested name is not the on-disk spelling, the current code returns an ambiguous `UnsupportedFilesystem` that callers cannot distinguish and retry.
+- **Prerequisites**　WS-3 (also modifies `files.rs`).
+- **Files**　Modify `crates/workspace/src/platform.rs`, `crates/workspace/src/files.rs`, `crates/workspace/tests/paths.rs`, `crates/workspace/tests/files.rs`.
+- **Interfaces**　Real name resolution in `platform.rs` (`actual_name_for_identity`) returns `WorkspaceError::AmbiguousAlias` when there are multiple candidates; requests using the on-disk spelling always succeed. Also add `pub(crate) fn directory_identity(handle) -> DirectoryIdentity` in `platform.rs` (generating a text form from the device number and object number) for WS-4 and WS-5, which is why WS-4 has WS-6 as a prerequisite.
+- **Steps**
+  1. Read the `candidate.is_some()` branch in `platform.rs`: change the returned error to `AmbiguousAlias`.
+  2. Confirm that when the requested name exactly equals one candidate's on-disk spelling it is returned directly, without entering the ambiguity branch.
+  3. Add the `directory_identity` helper (the internal text of `DirectoryIdentity` is `<device number hex>:<object number hex>`).
+  4. Write the tests.
+- **Caveats and pitfalls**
+  - Ambiguity exists only when "the requested name is not the on-disk spelling"; an exact spelling must succeed, otherwise all hard-linked files would be unopenable.
+  - `AmbiguousAlias` must not be swallowed into `NotFound` by other branches.
+  - Behavior is the same on case-insensitive and case-sensitive volumes: exact comparison against the on-disk spelling takes priority.
+  - `app`'s "retry with the spelling returned by `list`" belongs to `app`; this task does not implement it.
+- **Logging and i18n**　No logging (errors go to the caller). i18n: the key `error.workspace.ambiguous_alias` is already registered by WS-1.
+- **master source**　No legacy counterpart (the legacy version worked by path strings).
+- **Closed issue**　`workspace-hard-link-alias.md`.
+- **Tests**　`crates/workspace/tests/files.rs`: `hard_link_exact_spelling_reads_and_writes`, `hard_link_alias_spelling_is_ambiguous` (request names differing in case when there are two hard links on a case-insensitive volume), `ambiguous_alias_is_not_not_found`; `crates/workspace/tests/paths.rs`: `ambiguous_alias_error_code_is_stable`. On case-sensitive volumes alias spellings are genuine different names, so the related tests are skipped with `cfg` or runtime detection and print the reason.
+- **Completion criteria**
+  - `cargo fmt --check` and `cargo clippy -p workspace --all-targets --locked -- --deny warnings` exit 0.
+  - `cargo test -p workspace --locked --test paths --test files` passes.
+  - The dependency graph check outputs `logging,types`.
 
 ### WS-7
 
-**标题**　设置修订号、条件写入、外部修改监听与项目和场景登记
+**Title**　Settings revisions, conditional writes, external modification watching, and project and scene registration
 
-- **目的**　`connectors` 的审批摘要和 `app` 的设置队列需要乐观并发检查；用户在外部编辑设置要立即可见；项目改名和最近场景需要登记接口。
-- **前置**　WS-1。
-- **文件**　修改 `crates/workspace/src/settings.rs`（`revision`、`set_if`、`ProjectRegistry` 新方法）、`crates/workspace/src/settings_watch.rs`（`SettingsWatcher`）、`crates/workspace/tests/settings.rs`。
-- **接口**　全部沿用 WS-1 签名，规则见 [模块规格“设置文件与项目列表”](../modules/workspace.md#设置文件与项目列表)。要点：
-  - `SettingsStore::revision()`：返回缓存对应的 `SettingsRevision`；文件不存在为空。
-  - `set_if(expected, path, value)`：先比较 `expected` 与缓存修订，不同返回 `Conflict`，不写盘；相同再按 `set` 的规则校验磁盘修订并写入。
-  - `SettingsStore::watch()`：监听数据目录里的 `settings.json`（目录级、非递归、只关注该名称，忽略自身写入引起的事件），去抖后自动 `reload`，成功发 `SettingsChange::Reloaded(revision)`，读取或解析失败保留上一份缓存并发 `ReloadFailed(error)`；后端不可用时 `watch` 返回错误。
-  - `ProjectRegistry::rename(directory, name)`：去首尾空白，空名称 `InvalidName`，未登记目录 `NotFound`，同目录的当前项目同步更新，返回更新后的 `ProjectEntry`。
-  - `scenes()`、`register_scene(root)`、`rename_scene`、`forget_scene`：`sceneList` 条目与项目条目同形（`directory`、`name`、`lastOpenedAt`）；`register_scene` 以规范目录去重并置首，保留已有名称，缺省名称取目录名；各操作保留未知字段和另一份列表。
-- **步骤**
-  1. 在 `settings.rs` 读现有的 `set`：它已在写入时校验磁盘修订，`SettingsRevision` 只是对该修订的包装。实现 `revision` 与 `set_if`，复用 `set` 的内部写入函数。
-  2. 在 `settings_watch.rs` 用 `notify`（清单已有）建立监听；事件到达后等待 200 毫秒（去抖），再调用内部的 `reload`；用 `tokio::sync::mpsc` 通道把结果交给 `SettingsWatcher::next`；丢弃 `SettingsWatcher` 即取消监听任务。
-  3. 对自身写入引起的事件：记录最近一次自己写入的修订，事件触发后的 `reload` 若得到的修订与缓存相同则不发 `Reloaded`。
-  4. 在 `ProjectRegistry` 增加五个方法；沿用 `register` 内部的读改写与去重辅助，不要复制规范化逻辑。
-  5. 写测试。
-- **注意事项与陷阱**
-  - `serde_json` 必须启用 `preserve_order`（WS-1 已声明）；单独运行 `cargo test -p workspace` 也要保序，测试里用键序断言覆盖。
-  - 监听任务不得持有设置写锁；`reload` 与 `set` 串行，沿用现有互斥。
-  - `settings.json` 内容损坏时 `reload` 失败，缓存必须保留，原文件不得被改写。
-  - `watch` 的去抖间隔是内部常量，不暴露为公共选项。
-  - 日志中不记录设置值或完整路径。
-- **日志与 i18n**　`watch` 建立与结束各一条 `debug`；自动重载成功 `info`（消息 `settings reloaded`，字段 `duration_ms`）；失败 `warn`（字段 `error.code`）。i18n：`InvalidName` 键已登记；`SettingsChange::ReloadFailed` 的界面提示键 `settings.reload_failed`（默认 `en` 文本与 `zh-CN` 文本由 `ui` 施工单填写，旧版无对应键）。
-- **master 来源**　`master:apps/server/src/utils/conf/index.ts`（`conf` 每次读取重读磁盘，`watch: true`）；`master:apps/web/src/stores/workspace.ts` 的 `renameProject`、`addScene`、`renameScene`、`removeScene`；`master:apps/web/src/stores/settings.ts`。保留：重读与监听语义，改名去空白不得为空，场景与项目分开存放。丢弃：浏览器 `localStorage` 适配。
-- **关闭的 issue**　`workspace-settings-external-change.md`、`workspace-registry-rename-scenes.md`。
-- **测试**　`crates/workspace/tests/settings.rs`：`revision_changes_after_set`、`set_if_with_stale_revision_conflicts_without_writing`、`set_if_with_current_revision_writes`、`external_edit_emits_reloaded`、`corrupt_external_edit_emits_reload_failed_and_keeps_cache`、`own_write_does_not_emit_reloaded`、`key_order_is_preserved_when_only_workspace_is_built`、`rename_trims_and_rejects_blank_name`、`rename_unknown_directory_is_not_found`、`rename_updates_current_project`、`scene_register_dedupes_and_moves_to_front`、`scene_rename_and_forget_keep_other_lists`、`scene_operations_preserve_unknown_fields`。
-- **完成条件**
-  - `cargo fmt --check`、`cargo clippy -p workspace --all-targets --locked -- --deny warnings` 退出 0。
-  - `cargo test -p workspace --locked --test settings` 通过。
-  - `cargo tree -p workspace -e features -i serde_json` 输出含 `preserve_order`。
-  - 依赖图检查输出 `logging,types`。
+- **Purpose**　`connectors`' approval digests and `app`'s settings queue need optimistic concurrency checks; user edits to settings outside the application must become visible immediately; project renaming and recent scenes need registration interfaces.
+- **Prerequisites**　WS-1.
+- **Files**　Modify `crates/workspace/src/settings.rs` (`revision`, `set_if`, new `ProjectRegistry` methods), `crates/workspace/src/settings_watch.rs` (`SettingsWatcher`), `crates/workspace/tests/settings.rs`.
+- **Interfaces**　All follow the WS-1 signatures; rules are in [module specification "settings file and project list"](../modules/workspace.md#设置文件与项目列表). Key points:
+  - `SettingsStore::revision()`: returns the `SettingsRevision` corresponding to the cache; empty when the file does not exist.
+  - `set_if(expected, path, value)`: first compare `expected` with the cached revision; if different return `Conflict` without writing to disk; if equal, validate the disk revision per the `set` rules and write.
+  - `SettingsStore::watch()`: watch `settings.json` in the data directory (directory level, non-recursive, only this name, ignoring events caused by its own writes), auto-`reload` after debouncing, send `SettingsChange::Reloaded(revision)` on success, keep the previous cache and send `ReloadFailed(error)` on read or parse failure; `watch` returns an error when the backend is unavailable.
+  - `ProjectRegistry::rename(directory, name)`: trim whitespace, `InvalidName` for empty names, `NotFound` for unregistered directories, update the current project in the same directory in sync, and return the updated `ProjectEntry`.
+  - `scenes()`, `register_scene(root)`, `rename_scene`, `forget_scene`: `sceneList` entries have the same shape as project entries (`directory`, `name`, `lastOpenedAt`); `register_scene` deduplicates by canonical directory and moves the entry to the front, preserving an existing name and defaulting to the directory name; each operation preserves unknown fields and the other list.
+- **Steps**
+  1. Read the existing `set` in `settings.rs`: it already validates the disk revision on write, and `SettingsRevision` only wraps that revision. Implement `revision` and `set_if`, reusing the internal write function of `set`.
+  2. In `settings_watch.rs`, set up watching with `notify` (already in the manifest); after an event arrives, wait 200 milliseconds (debounce) and then call the internal `reload`; hand results to `SettingsWatcher::next` through a `tokio::sync::mpsc` channel; dropping `SettingsWatcher` cancels the watch task.
+  3. For events caused by its own writes: record the revision of the most recent own write, and after the event-triggered `reload`, do not send `Reloaded` when the resulting revision equals the cache.
+  4. Add the five methods to `ProjectRegistry`; reuse the read-modify-write and deduplication helpers inside `register`, and do not copy the normalization logic.
+  5. Write the tests.
+- **Caveats and pitfalls**
+  - `serde_json` must enable `preserve_order` (declared by WS-1); order must also be preserved when running `cargo test -p workspace` alone, and tests should cover it with key-order assertions.
+  - The watch task must not hold the settings write lock; `reload` and `set` are serialized by the existing mutex.
+  - When `settings.json` content is corrupt, `reload` fails, the cache must be preserved and the original file must not be rewritten.
+  - The `watch` debounce interval is an internal constant and is not exposed as a public option.
+  - Do not log settings values or full paths.
+- **Logging and i18n**　`watch` logs one `debug` each on setup and teardown; a successful automatic reload logs `info` (message `settings reloaded`, field `duration_ms`); failures log `warn` (field `error.code`). i18n: the `InvalidName` key is already registered; the interface notice key for `SettingsChange::ReloadFailed` is `settings.reload_failed` (default `en` and `zh-CN` texts are filled in by the `ui` work order; the legacy version has no corresponding key).
+- **master source**　`master:apps/server/src/utils/conf/index.ts` (`conf` re-reads disk on every read, `watch: true`); `renameProject`, `addScene`, `renameScene`, `removeScene` in `master:apps/web/src/stores/workspace.ts`; `master:apps/web/src/stores/settings.ts`. Keep: re-read and watch semantics, names trimmed and not empty, scenes and projects stored separately. Discard: the browser `localStorage` adapter.
+- **Closed issue**　`workspace-settings-external-change.md`, `workspace-registry-rename-scenes.md`.
+- **Tests**　`crates/workspace/tests/settings.rs`: `revision_changes_after_set`, `set_if_with_stale_revision_conflicts_without_writing`, `set_if_with_current_revision_writes`, `external_edit_emits_reloaded`, `corrupt_external_edit_emits_reload_failed_and_keeps_cache`, `own_write_does_not_emit_reloaded`, `key_order_is_preserved_when_only_workspace_is_built`, `rename_trims_and_rejects_blank_name`, `rename_unknown_directory_is_not_found`, `rename_updates_current_project`, `scene_register_dedupes_and_moves_to_front`, `scene_rename_and_forget_keep_other_lists`, `scene_operations_preserve_unknown_fields`.
+- **Completion criteria**
+  - `cargo fmt --check` and `cargo clippy -p workspace --all-targets --locked -- --deny warnings` exit 0.
+  - `cargo test -p workspace --locked --test settings` passes.
+  - `cargo tree -p workspace -e features -i serde_json` output contains `preserve_order`.
+  - The dependency graph check outputs `logging,types`.
 
 ### WS-8
 
-**标题**　项目导出 ZIP 与克隆目录命名
+**Title**　Project export ZIP and clone directory naming
 
-- **目的**　用户需要把项目导出为 ZIP；克隆项目需要安全、可预测的目标目录名。
-- **前置**　WS-2（`is_temporary_name`）、WS-4（打开目标目录根的方法与许可模型）。
-- **文件**　修改 `crates/workspace/src/export.rs`；创建 `crates/workspace/tests/export.rs`。
-- **接口**　沿用 WS-1 签名，规则见 [模块规格“项目导出”](../modules/workspace.md#项目导出)与“ZIP 项目发布”。要点：
-  - `Workspace::export_project_archive(&self, destination: &WorkspaceRoot, file_name: &WorkspacePath, options: ExportOptions, cancel) -> Result<ExportSummary, WorkspaceError>`：目标目录的规范路径位于项目根之内（含相等）返回 `InvalidPath`；默认上限且最大：条目 10 000、文件字节总数 1 GiB、产出 ZIP 1 GiB，`ExportOptions::with_limits` 只能收紧；逐目录枚举，拒绝含 `\` 或 `:` 的名称（`InvalidPath`）、符号链接（`Symlink`）、特殊文件（`UnsupportedEntry`），跳过 `is_temporary_name`；文件以不跟随链接的句柄打开，打开后比对设备号与对象编号与枚举时一致，否则 `Conflict`；读取字节计入上限，超限 `ArchiveLimit`；ZIP 按流写入暂存文件（Deflate 快速级别），每个条目和至少每 1 MiB 读取后检查取消并回调 `ArchiveProgress`；同步后发布，`overwrite` 为假时目标存在返回 `AlreadyExists`，为真则原子替换；失败或取消清理暂存且不留目标；导出文件使用 Unix 默认新文件权限（`0666` 去 umask）。
-  - `project_directory_name(display_name: &str) -> WorkspacePath`：把 `<>:"/\|?*` 与控制字符替换为 `_`，去掉结尾的点和空格，截为 80 个字符；结果为空或其主干（首个 `.` 之前）是 Windows 保留设备名（`CON`、`PRN`、`AUX`、`NUL`、`COM1` 至 `COM9`、`LPT1` 至 `LPT9`，不区分大小写）时改用 `Openflow`；再追加 `-` 与 8 位小写十六进制随机后缀；返回值总能通过 `WorkspacePath::parse`。
-- **步骤**
-  1. 实现 `project_directory_name`：先逐字符替换，再裁剪结尾，再按字符（不是字节）截断到 80，再判断空与保留名，最后追加随机后缀（用 `uuid::Uuid::new_v4` 的前 8 个十六进制字符）。
-  2. 实现导出：先校验目标不在项目内；打开暂存文件（目标目录内的 `.openflow-<UUID>.tmp`，`0666` 去 umask 的模式）；用 `zip` 的流式写入器；遍历时检查条目数与字节数；ZIP 完成后同步，再按 `overwrite` 选择独占发布或覆盖发布。
-  3. 取消与失败时删除暂存文件。
-  4. 写测试。
-- **注意事项与陷阱**
-  - 80 个字符按 `char` 计，不要在多字节字符中间截断。
-  - 目录项在枚举与打开之间可能被替换为链接或另一文件：必须用打开后的句柄元数据比对设备号与对象编号，不要信任枚举结果。
-  - 进度回调在阻塞线程上执行，不得持有内部锁时调用。
-  - 导出的 ZIP 文件由用户保管，不要设为 `0600`。
-  - 项目目录里的 `.agent/` 会话目录与 `assets/` 一并导出，沿用旧版（旧版导出整棵项目目录）。
-  - 目标名称（`file_name`）必须是单段合法 `WorkspacePath`。
-- **日志与 i18n**　导出完成 `info`：消息 `project exported`，字段 `entries`、`bytes`、`archive_bytes`、`duration_ms`；失败由调用方记录。i18n：导出相关提示（进度、完成、失败）由 `ui` 施工单登记；`ArchiveLimit`、`AlreadyExists` 等错误码已存在。
-- **master 来源**　`master:apps/server/src/routes/workspaces/files/export.ts`（导出，上限、拒绝规则、设备号与 inode 比对、可取消）；`master:apps/server/src/routes/workspaces/clone.ts`（目录名净化、保留设备名、80 字符、随机后缀、300 秒期限）。保留：全部上限与拒绝规则、命名规则。丢弃：整包内存缓冲、HTTP 响应与下载文件名；300 秒期限由 `app` 通过取消令牌实现，不在本模块内部计时。
-- **关闭的 issue**　`workspace-project-export.md`。
-- **测试**　`crates/workspace/tests/export.rs`：`exported_archive_round_trips_project_bytes`、`export_rejects_entry_count_over_limit`、`export_rejects_byte_total_over_limit`、`export_rejects_backslash_and_colon_names`、`export_rejects_symlink_and_special_files`、`export_rejects_file_replaced_after_enumeration`（用测试钩子在打开前替换文件）、`export_rejects_destination_inside_project`、`export_cancel_leaves_no_target`、`export_existing_target_requires_overwrite`、`export_skips_temporary_names`、`export_reports_progress`；`project_directory_name` 单元测试放在 `export.rs`：`illegal_characters_become_underscores`、`trailing_dots_and_spaces_are_trimmed`、`long_names_are_truncated_by_chars`、`reserved_device_names_fall_back`、`empty_name_falls_back`、`result_always_parses_as_workspace_path`。
-- **完成条件**
-  - `cargo fmt --check`、`cargo clippy -p workspace --all-targets --locked -- --deny warnings` 退出 0。
-  - `cargo test -p workspace --locked --test export` 通过，`cargo test -p workspace --locked --lib` 通过。
-  - 依赖图检查输出 `logging,types`。
+- **Purpose**　Users need to export projects as ZIP; cloning a project needs a safe, predictable target directory name.
+- **Prerequisites**　WS-2 (`is_temporary_name`), WS-4 (the method to open a target directory root and the permit model).
+- **Files**　Modify `crates/workspace/src/export.rs`; create `crates/workspace/tests/export.rs`.
+- **Interfaces**　Follow the WS-1 signatures; rules are in [module specification "project export"](../modules/workspace.md#项目导出) and "ZIP project publication". Key points:
+  - `Workspace::export_project_archive(&self, destination: &WorkspaceRoot, file_name: &WorkspacePath, options: ExportOptions, cancel) -> Result<ExportSummary, WorkspaceError>`: return `InvalidPath` when the canonical path of the destination directory is inside the project root (including equality); default limits, which are also the maximum: 10,000 entries, 1 GiB total file bytes and 1 GiB produced ZIP, and `ExportOptions::with_limits` can only tighten them; enumerate directory by directory, rejecting names containing `\` or `:` (`InvalidPath`), symlinks (`Symlink`) and special files (`UnsupportedEntry`), and skipping `is_temporary_name`; open files with handles that do not follow links, and after opening compare the device number and object number with those at enumeration time, otherwise `Conflict`; count read bytes against the limit, returning `ArchiveLimit` when exceeded; write the ZIP as a stream into a staging file (Deflate fast level), checking cancellation and calling `ArchiveProgress` for every entry and after at least every 1 MiB read; publish after sync, returning `AlreadyExists` when the target exists and `overwrite` is false, and atomically replacing when true; on failure or cancellation clean up the staging file and leave no target; the exported file uses the default new-file permissions on Unix (`0666` minus umask).
+  - `project_directory_name(display_name: &str) -> WorkspacePath`: replace `<>:"/\|?*` and control characters with `_`, trim trailing dots and spaces, truncate to 80 characters; when the result is empty or its stem (before the first `.`) is a Windows reserved device name (`CON`, `PRN`, `AUX`, `NUL`, `COM1` to `COM9`, `LPT1` to `LPT9`, case-insensitive), use `Openflow` instead; then append `-` and an 8-character lowercase hex random suffix; the return value always passes `WorkspacePath::parse`.
+- **Steps**
+  1. Implement `project_directory_name`: replace character by character, trim the end, truncate to 80 by character (not byte), then check for empty and reserved names, and finally append the random suffix (the first 8 hex characters of `uuid::Uuid::new_v4`).
+  2. Implement export: first validate that the destination is not inside the project; open the staging file (`.openflow-<UUID>.tmp` inside the destination directory, mode `0666` minus umask); use the streaming writer of `zip`; check entry and byte counts during traversal; after the ZIP is complete, sync, then choose exclusive or overwrite publication per `overwrite`.
+  3. Delete the staging file on cancellation and failure.
+  4. Write the tests.
+- **Caveats and pitfalls**
+  - The 80 characters are counted by `char`; do not truncate in the middle of a multi-byte character.
+  - A directory entry may be replaced by a link or another file between enumeration and opening: compare device and object numbers using metadata from the opened handle, and do not trust enumeration results.
+  - The progress callback runs on a blocking thread and must not be called while holding internal locks.
+  - Exported ZIP files are kept by the user; do not set them to `0600`.
+  - The `.agent/` session directory and `assets/` inside the project are exported too, following the legacy version (the legacy version exported the whole project directory).
+  - The target name (`file_name`) must be a single valid `WorkspacePath` segment.
+- **Logging and i18n**　Export completion logs `info`: message `project exported`, fields `entries`, `bytes`, `archive_bytes`, `duration_ms`; failures are logged by the caller. i18n: export-related notices (progress, completion, failure) are registered by the `ui` work order; error codes such as `ArchiveLimit` and `AlreadyExists` already exist.
+- **master source**　`master:apps/server/src/routes/workspaces/files/export.ts` (export: limits, rejection rules, device and inode comparison, cancellability); `master:apps/server/src/routes/workspaces/clone.ts` (directory name sanitization, reserved device names, 80 characters, random suffix, 300-second deadline). Keep: all limits and rejection rules, and the naming rules. Discard: whole-archive in-memory buffering, the HTTP response and the download file name; the 300-second deadline is implemented by `app` through a cancellation token and is not timed inside this module.
+- **Closed issue**　`workspace-project-export.md`.
+- **Tests**　`crates/workspace/tests/export.rs`: `exported_archive_round_trips_project_bytes`, `export_rejects_entry_count_over_limit`, `export_rejects_byte_total_over_limit`, `export_rejects_backslash_and_colon_names`, `export_rejects_symlink_and_special_files`, `export_rejects_file_replaced_after_enumeration` (use a test hook to replace the file before opening), `export_rejects_destination_inside_project`, `export_cancel_leaves_no_target`, `export_existing_target_requires_overwrite`, `export_skips_temporary_names`, `export_reports_progress`; unit tests for `project_directory_name` live in `export.rs`: `illegal_characters_become_underscores`, `trailing_dots_and_spaces_are_trimmed`, `long_names_are_truncated_by_chars`, `reserved_device_names_fall_back`, `empty_name_falls_back`, `result_always_parses_as_workspace_path`.
+- **Completion criteria**
+  - `cargo fmt --check` and `cargo clippy -p workspace --all-targets --locked -- --deny warnings` exit 0.
+  - `cargo test -p workspace --locked --test export` passes, and `cargo test -p workspace --locked --lib` passes.
+  - The dependency graph check outputs `logging,types`.
 
 ### WS-9
 
-**标题**　在 Linux、大小写敏感 APFS 与断电模拟下验证 workspace
+**Title**　Verify workspace on Linux, case-sensitive APFS and power-loss simulation
 
-- **目的**　当前只在 macOS 默认（大小写不敏感）APFS 运行过测试；路径别名、独占发布和租约在其他文件系统上的行为必须被实际验证。
-- **前置**　WS-1 至 WS-8 合并。
-- **文件**　创建 `.github/workflows/workspace-platform.yml`；若测试失败，修改对应的 `crates/workspace/src/*.rs` 与 `tests/*.rs`。
-- **接口**　无新增公共接口。
-- **步骤**
-  1. 创建 GitHub Actions 工作流：触发于 `pull_request` 与 `push` 到 `rust`；两个任务：`ubuntu-latest` 与 `macos-latest`；步骤为 `actions/checkout`、`dtolnay/rust-toolchain@stable`、运行 `cargo test -p workspace --locked`。Linux 任务额外运行 `cargo clippy -p workspace --all-targets --locked -- --deny warnings`。
-  2. 在 macOS 开发机创建大小写敏感 APFS 卷并运行同一套测试：
+- **Purpose**　Tests so far have run only on the macOS default (case-insensitive) APFS; path aliasing, exclusive publication and leases must be actually verified on other filesystems.
+- **Prerequisites**　WS-1 to WS-8 merged.
+- **Files**　Create `.github/workflows/workspace-platform.yml`; when tests fail, modify the corresponding `crates/workspace/src/*.rs` and `tests/*.rs`.
+- **Interfaces**　No new public interfaces.
+- **Steps**
+  1. Create the GitHub Actions workflow: triggered on `pull_request` and `push` to `rust`; two jobs, `ubuntu-latest` and `macos-latest`; steps are `actions/checkout`, `dtolnay/rust-toolchain@stable`, and running `cargo test -p workspace --locked`. The Linux job additionally runs `cargo clippy -p workspace --all-targets --locked -- --deny warnings`.
+  2. On a macOS development machine, create a case-sensitive APFS volume and run the same test suite:
      - `hdiutil create -size 1g -fs "Case-sensitive APFS" -volname OFCS "$TMPDIR/ofcs.dmg"`
      - `hdiutil attach "$TMPDIR/ofcs.dmg"`
      - `TMPDIR=/Volumes/OFCS cargo test -p workspace --locked`
-     - 结束后 `hdiutil detach /Volumes/OFCS`。
-  3. 对每个失败项判断：测试假设了大小写不敏感（改为运行时探测并跳过，打印原因），或实现有缺陷（修复）。
-  4. 增加强杀测试：`crates/workspace/tests/files.rs` 的 `killed_writer_leaves_target_intact`：启动子进程写入一个大文件，在发布前 `kill -9`，断言目标要么是旧内容要么完整新内容，暂存名不出现在 `list` 结果里，`remove_stale_temporaries` 用 `Duration::ZERO` 可以清理。
-  5. 在 PR 说明里记录：运行的文件系统、挂载选项、通过与跳过的测试数量、Windows 状态（见模块规格“待定问题”）。
-- **注意事项与陷阱**
-  - 不要把测试中的路径硬编码为 `/tmp`；使用 `tempfile`，它遵循 `TMPDIR`。
-  - Windows 不在本任务范围：Windows 方案（ACL 与独占发布原语）由所有者问题决定；不要添加 `windows-latest` 任务，否则会因没有 Windows 实现而失败。
-  - 断电持久性无法在 CI 模拟，只验证强杀。
-- **日志与 i18n**　无日志；无 i18n（仅测试与 CI）。
-- **master 来源**　无。
-- **关闭的 issue**　`workspace-platform-coverage.md`（Linux、大小写敏感 APFS 与强杀部分；Windows 部分保持打开，由所有者问题决定后另立任务）。
-- **测试**　上述 CI 任务与强杀测试。
-- **完成条件**
-  - GitHub Actions 的 `ubuntu-latest` 与 `macos-latest` 两个任务显示通过。
-  - 在大小写敏感 APFS 卷上 `TMPDIR=/Volumes/OFCS cargo test -p workspace --locked` 退出 0。
-  - `cargo fmt --check` 退出 0。
+     - after finishing, `hdiutil detach /Volumes/OFCS`.
+  3. For each failure, judge whether the test assumed case insensitivity (change it to detect at runtime and skip, printing the reason) or the implementation is defective (fix it).
+  4. Add a forced-kill test: `killed_writer_leaves_target_intact` in `crates/workspace/tests/files.rs`: start a subprocess writing a large file, `kill -9` it before publication, and assert that the target is either the old content or the complete new content, that the staging name does not appear in `list` results, and that `remove_stale_temporaries` with `Duration::ZERO` can clean it up.
+  5. Record in the PR description: the filesystem used, mount options, the number of passed and skipped tests, and the Windows status (see the module specification's "open questions").
+- **Caveats and pitfalls**
+  - Do not hard-code `/tmp` in test paths; use `tempfile`, which honors `TMPDIR`.
+  - Windows is outside this task's scope: the Windows approach (ACL and exclusive publication primitives) is decided by an owner question; do not add a `windows-latest` job, which would fail without a Windows implementation.
+  - Power-loss durability cannot be simulated in CI; verify forced kill only.
+- **Logging and i18n**　No logging; no i18n (tests and CI only).
+- **master source**　None.
+- **Closed issue**　`workspace-platform-coverage.md` (the Linux, case-sensitive APFS and forced-kill parts; the Windows part stays open and becomes a separate task after the owner question is decided).
+- **Tests**　The CI jobs and the forced-kill test above.
+- **Completion criteria**
+  - The `ubuntu-latest` and `macos-latest` GitHub Actions jobs show as passing.
+  - On the case-sensitive APFS volume, `TMPDIR=/Volumes/OFCS cargo test -p workspace --locked` exits 0.
+  - `cargo fmt --check` exits 0.
 
 ### WS-10
 
-**标题**　用旧版代码生成设置与项目包夹具并重跑兼容测试
+**Title**　Generate settings and project bundle fixtures with the legacy code and rerun compatibility tests
 
-- **目的**　合成夹具来自对旧格式的推断；用旧版代码真实写出的字节核对未知字段、键序和 ZIP 边界条目。
-- **前置**　WS-5、WS-7。
-- **文件**　创建 `crates/workspace/tests/fixtures/legacy-settings-written.json`、`crates/workspace/tests/fixtures/legacy-project-written.zip`；修改 `crates/workspace/tests/settings.rs`、`tests/archive.rs`。生成脚本放在 `/private/tmp/claude-501/s/723532236768/scratchpad/` 之外的临时目录，不进入仓库。
-- **接口**　无。
-- **步骤**
-  1. 取旧代码：`git worktree add ../Openflow-app-master-fixtures master`（在仓库同级，完成后 `git worktree remove ../Openflow-app-master-fixtures`）。
-  2. 在 `master` 工作树的 `apps/server` 里安装依赖（`pnpm install --frozen-lockfile`），写一个一次性 Node 脚本：用 `conf@15.1.0`（与 `master:apps/server/package.json` 一致）创建 `settings.json`，写入虚构值，覆盖：未知顶层键、`stores["openflow.projectList"]` 的 `project`、`projectList`、`sceneList` 与额外字段、嵌套未知值、非 ASCII 键；用 `fflate@0.8.3` 的 `zipSync` 生成项目 ZIP，包含画布 JSON、`assets/` 子目录、空目录条目、非 ASCII 文件名、一个大于 20 MiB 的非画布文件。所有路径与内容使用 `/example/` 之类的虚构值。
-  3. 把生成的两个文件复制到仓库夹具目录。
-  4. 在 `tests/settings.rs` 增加 `written_settings_round_trip_preserves_unknown_fields_and_key_order`：读入夹具，`set` 一个无关键后回读，断言除目标键外字节等价（按解析后的有序结构比较）。
-  5. 在 `tests/archive.rs` 增加 `written_project_archive_unpacks_byte_for_byte`：解包后逐文件比较内容哈希与脚本记录的清单。
-  6. PR 说明写明生成命令、脱敏方式与未覆盖的旧字段。
-- **注意事项与陷阱**
-  - 夹具不得含真实路径、凭据、用户内容；脚本里所有值手写。
-  - `conf` 的序列化缩进是 `\t`；测试不比对缩进，只比对解析后的有序结构。
-  - 夹具文件名与旧合成夹具不同，保留旧夹具。
-  - 完成后确认 `git worktree list` 不再包含临时 worktree。
-- **日志与 i18n**　无日志；无 i18n。
-- **master 来源**　`master:apps/server/src/utils/conf/index.ts`、`master:apps/server/package.json`（`conf ^15.1.0`、`fflate ^0.8.3`）、`master:apps/server/src/routes/workspaces/clone.ts`、`master:apps/server/src/routes/workspaces/files/export.ts`（旧版 ZIP 的写出形状）。
-- **关闭的 issue**　`workspace-legacy-fixtures.md`。
-- **测试**　上述两个测试。
-- **完成条件**
-  - `cargo test -p workspace --locked --test settings --test archive` 通过，输出包含两个新测试名。
-  - `git worktree list` 不含临时 worktree。
-  - `cargo fmt --check` 退出 0。
+- **Purpose**　Synthetic fixtures come from inferences about the legacy format; real bytes written by legacy code verify unknown fields, key order and ZIP boundary entries.
+- **Prerequisites**　WS-5, WS-7.
+- **Files**　Create `crates/workspace/tests/fixtures/legacy-settings-written.json` and `crates/workspace/tests/fixtures/legacy-project-written.zip`; modify `crates/workspace/tests/settings.rs` and `tests/archive.rs`. Generation scripts go in a temporary directory outside `/private/tmp/claude-501/s/723532236768/scratchpad/` and do not enter the repository.
+- **Interfaces**　None.
+- **Steps**
+  1. Obtain the legacy code: `git worktree add ../Openflow-app-master-fixtures master` (next to the repository; `git worktree remove ../Openflow-app-master-fixtures` when done).
+  2. In `apps/server` of the `master` worktree, install dependencies (`pnpm install --frozen-lockfile`) and write a one-off Node script: use `conf@15.1.0` (matching `master:apps/server/package.json`) to create `settings.json` with fictional values, covering: unknown top-level keys, `project`, `projectList`, `sceneList` and extra fields under `stores["openflow.projectList"]`, nested unknown values and non-ASCII keys; use `fflate@0.8.3`'s `zipSync` to produce a project ZIP containing canvas JSON, an `assets/` subdirectory, empty directory entries, non-ASCII file names and one non-canvas file larger than 20 MiB. Use fictional values such as `/example/` for all paths and content.
+  3. Copy the two generated files into the repository fixture directory.
+  4. Add `written_settings_round_trip_preserves_unknown_fields_and_key_order` in `tests/settings.rs`: read the fixture, `set` an unrelated key, read it back, and assert byte equivalence except for the target key (comparing the parsed ordered structure).
+  5. Add `written_project_archive_unpacks_byte_for_byte` in `tests/archive.rs`: after unpacking, compare each file's content hash against the manifest recorded by the script.
+  6. State the generation command, the sanitization method and the legacy fields not covered in the PR description.
+- **Caveats and pitfalls**
+  - Fixtures must contain no real paths, credentials or user content; all values in the script are hand-written.
+  - `conf` serializes with `\t` indentation; tests do not compare indentation, only the parsed ordered structure.
+  - The fixture file names differ from the legacy synthetic fixtures; keep the legacy fixtures.
+  - When done, confirm that `git worktree list` no longer contains the temporary worktree.
+- **Logging and i18n**　No logging; no i18n.
+- **master source**　`master:apps/server/src/utils/conf/index.ts`, `master:apps/server/package.json` (`conf ^15.1.0`, `fflate ^0.8.3`), `master:apps/server/src/routes/workspaces/clone.ts`, `master:apps/server/src/routes/workspaces/files/export.ts` (the written shape of legacy ZIPs).
+- **Closed issue**　`workspace-legacy-fixtures.md`.
+- **Tests**　The two tests above.
+- **Completion criteria**
+  - `cargo test -p workspace --locked --test settings --test archive` passes, and the output contains both new test names.
+  - `git worktree list` does not contain the temporary worktree.
+  - `cargo fmt --check` exits 0.
 
 ### WS-11
 
-**标题**　测量 10 万条目录、1 GB 区间读取与分页检索的耗时和内存
+**Title**　Measure duration and memory for 100,000 directory entries, 1 GB range reads and paginated search
 
-- **目的**　迁移计划要求先测基线再定目标；当前没有 workspace 的任何性能数据。
-- **前置**　WS-4。
-- **文件**　创建 `crates/workspace/tests/performance.rs`。
-- **接口**　无公共接口；测试用 `#[ignore]` 标记。
-- **步骤**
-  1. 在测试里用 `tempfile` 在 `TMPDIR` 生成：一个含 100 000 个小文件的目录（`std::fs::File::create`，写 1 字节）；一个 1 GiB 稀疏文件（`File::set_len`）。
-  2. 对下列操作各运行 5 次取中位数，打印 `name=<操作> median_ms=<毫秒> peak_rss_kb=<峰值>`：`list`（整目录）、精确名称 `read`、别名拼写 `read`（大小写不敏感卷）、`read_range` 读 4 KiB（文件中部）、`list_page` 逐页翻完 100 000 条（`limit=50`）、带检索词的 `list_page`、`remove_stale_temporaries`（目录中放 1 000 个过期暂存文件）。
-  3. 峰值内存用 `getrusage(RUSAGE_SELF).ru_maxrss`（通过 `rustix::process::getrusage`，`rustix` 已是依赖；macOS 单位字节，Linux 千字节，输出里注明）。
-  4. 基线对照：在 `master` 工作树用 Node 对同一目录运行 `fs.readdir` 与 `queryAssets` 等价逻辑，记录耗时，写入 PR 说明。
-  5. 结果超过迁移计划门槛（[迁移计划 §1.2](../MIGRATION_PLAN.md#12-指标先测基线再定目标)）时，评估按父目录身份缓存真实名称，记录结论，不在本任务内实现。
-- **注意事项与陷阱**
-  - 必须 `--release`，调试构建的数据无意义。
-  - 测试不在默认 `cargo test` 中运行，避免拖慢 CI；用 `-- --ignored` 触发。
-  - 不要读取整个 1 GiB 文件进内存；只读区间。
-  - 每次测量前后清理，避免文件系统缓存状态混入；记录“热缓存”的前提。
-- **日志与 i18n**　无日志；无 i18n。
-- **master 来源**　`master:apps/server/src/utils/assets/index.ts`（`queryAssets`）作为对照基线。
-- **关闭的 issue**　`workspace-performance.md`。
-- **测试**　`crates/workspace/tests/performance.rs`：`measure_directory_listing`、`measure_range_read_in_large_file`、`measure_alias_lookup`、`measure_paged_search`、`measure_stale_cleanup`。
-- **完成条件**
-  - `cargo test -p workspace --release --test performance -- --ignored --nocapture` 在 macOS 退出 0 并输出五行 `median_ms`。
-  - 数字写入 PR 说明。
-  - `cargo fmt --check`、`cargo clippy -p workspace --all-targets --locked -- --deny warnings` 退出 0。
+- **Purpose**　The migration plan requires measuring a baseline before setting targets; there is currently no workspace performance data at all.
+- **Prerequisites**　WS-4.
+- **Files**　Create `crates/workspace/tests/performance.rs`.
+- **Interfaces**　No public interfaces; tests are marked `#[ignore]`.
+- **Steps**
+  1. In the test, use `tempfile` under `TMPDIR` to generate: a directory with 100,000 small files (`std::fs::File::create`, writing 1 byte) and a 1 GiB sparse file (`File::set_len`).
+  2. Run each operation 5 times and take the median, printing `name=<operation> median_ms=<milliseconds> peak_rss_kb=<peak>`: `list` (whole directory), exact-name `read`, alias-spelling `read` (case-insensitive volumes), `read_range` reading 4 KiB (middle of the file), `list_page` paging through all 100,000 entries (`limit=50`), `list_page` with a search term, and `remove_stale_temporaries` (with 1,000 expired staging files in the directory).
+  3. Use `getrusage(RUSAGE_SELF).ru_maxrss` for peak memory (`rustix::process::getrusage`; `rustix` is already a dependency; macOS reports bytes and Linux kilobytes, which the output must state).
+  4. Baseline comparison: in the `master` worktree, run `fs.readdir` and the equivalent of `queryAssets` over the same directory with Node, record durations and write them into the PR description.
+  5. When results exceed the migration plan thresholds ([migration plan §1.2](../MIGRATION_PLAN.md#12-指标先测基线再定目标)), evaluate caching real names by parent directory identity and record the conclusion; do not implement it in this task.
+- **Caveats and pitfalls**
+  - `--release` is required; debug build numbers are meaningless.
+  - Tests do not run in the default `cargo test`, to avoid slowing CI; trigger with `-- --ignored`.
+  - Do not read the whole 1 GiB file into memory; read only the range.
+  - Clean up before and after each measurement to avoid mixing in filesystem cache state; record the "warm cache" premise.
+- **Logging and i18n**　No logging; no i18n.
+- **master source**　`master:apps/server/src/utils/assets/index.ts` (`queryAssets`) as the comparison baseline.
+- **Closed issue**　`workspace-performance.md`.
+- **Tests**　`crates/workspace/tests/performance.rs`: `measure_directory_listing`, `measure_range_read_in_large_file`, `measure_alias_lookup`, `measure_paged_search`, `measure_stale_cleanup`.
+- **Completion criteria**
+  - `cargo test -p workspace --release --test performance -- --ignored --nocapture` exits 0 on macOS and prints five lines of `median_ms`.
+  - The numbers are written into the PR description.
+  - `cargo fmt --check` and `cargo clippy -p workspace --all-targets --locked -- --deny warnings` exit 0.
 
 ## canvas
 
 ### CV-1
 
-**标题**　撤销与重做改为原子预检并公开内容修订号
+**Title**　Make undo and redo atomic preflights and expose the content revision
 
-- **目的**　记录与文档不一致时（例如外部重载后残留的历史），撤销可能部分应用后失败，破坏画布；`app` 也需要读取内容修订号。
-- **前置**　无。读 [canvas 模块规格“命令与撤销”](../modules/canvas.md#命令与撤销)。
-- **文件**
-  - 修改 `crates/canvas/src/session.rs`：`undo`、`redo`、`content_revision`、预检。
-  - 修改 `crates/canvas/src/error.rs`：增加 `HistoryConflict`（码 `canvas.history_conflict`）与 `SourceChanged`（码 `canvas.source_changed`）。`SourceChanged` 由 CV-5 使用，本任务只声明。
-  - 修改 `crates/canvas/src/contracts.rs`：再导出（如需）。
-  - 修改 `crates/canvas/tests/session.rs`；单元测试写在 `session.rs` 底部的测试模块。
-  - 修改 `crates/app/src/save.rs`：第 20 至 21 行 `undo`，以及同函数组里的 `redo`，适配新签名。这是跨 crate 的最小改动，因为签名变更使 `app` 无法编译。
-- **接口**
-  - `pub fn undo(&mut self) -> Result<Option<CanvasChange>, CanvasError>`，`pub fn redo(&mut self) -> Result<Option<CanvasChange>, CanvasError>`：栈空 `Ok(None)`；预检失败 `Err(HistoryConflict)`，文档、两个栈和修订号保持不变。
-  - `pub fn content_revision(&self) -> u64`（由 `pub(crate)` 改为公开）。
-- **步骤**
-  1. 读 `session.rs` 的 `Edit`、`EditOperation`、`apply`：撤销是对栈顶记录的反向应用，重做是前向应用。
-  2. 新增私有函数 `preflight(document: &CanvasDocument, edit: &Edit, direction) -> Result<(), CanvasError>`：对记录里每个操作检查（节点或连线存在、列表位置有效、字段路径可写）；任何一项不满足返回 `HistoryConflict`；不修改文档。
-  3. 把 `undo`、`redo` 改为先 `preflight`，通过才弹出记录并应用；应用在预检通过后不再返回错误（现有 `apply` 若可能失败，把失败检查全部前移到 `preflight`）。
-  4. 把 `content_revision` 设为公开。
-  5. 更新 `crates/app/src/save.rs`：把 `Ok(session.undo())` 改为 `session.undo().map_err(...)` 并映射到 `AppError`（沿用该文件现有的 `CanvasError` 到 `AppError` 转换；若不存在，使用 `?` 和 `From`）。
-  6. 写测试。
-- **注意事项与陷阱**
-  - 预检必须与应用使用同一套判断，否则预检通过而应用失败；做法是让应用过程复用预检的定位结果，或者在应用前先克隆文档应用一次验证（大文档不宜）；优先复用定位逻辑。
-  - 预检失败时不得改变 `content_revision`、`edit_revision` 或保存标记。
-  - 栈顶记录保留，用户可以继续其他编辑；不要因为冲突清空历史（这样会丢失可撤销的其他记录）。
-  - `app` 对 `HistoryConflict` 的界面处理由 `app`/`ui` 施工单承接。
-- **日志与 i18n**　`HistoryConflict` 由调用方处理，`canvas` 不记录；无日志。i18n：键 `error.canvas.history_conflict` 与 `error.canvas.source_changed`（默认 `en` 与 `zh-CN` 文本由 `ui` 施工单填写；旧版无对应键）。
-- **master 来源**　`master:apps/web/src/pages/workspace/panels/canvas/useCanvasHistory.ts` 的 `restore`（旧版快照式历史，无冲突概念）。保留：撤销栈 100 步、视口不入历史。改变：撤销与重做为带预检的记录式，原因是原生版用字段级记录而非整图快照。
-- **关闭的 issue**　`canvas-undo-atomicity.md`。
-- **测试**　`crates/canvas/src/session.rs` 单元测试：`undo_with_inconsistent_record_returns_history_conflict_and_changes_nothing`、`redo_with_inconsistent_record_returns_history_conflict_and_changes_nothing`、`conflict_keeps_both_stacks`；`crates/canvas/tests/session.rs`：`empty_stacks_return_ok_none`、`content_revision_is_public_and_ignores_viewport`。这些测试写在 `session.rs` 底部的 `#[cfg(test)]` 模块里（可访问私有栈）：构造不一致记录的方法是向撤销栈直接压入一条移除不存在节点的 `Edit`，或把栈顶记录对应的节点从 `session.document` 里删掉后再撤销。`crates/canvas/tests/session.rs` 只保留 `empty_stacks_return_ok_none` 与 `content_revision_is_public_and_ignores_viewport` 两个公共接口测试。
-- **完成条件**
-  - `cargo fmt --check`、`cargo clippy -p canvas --all-targets --locked -- --deny warnings` 退出 0。
-  - `cargo test -p canvas --locked` 与 `cargo test -p app --locked` 通过。
-  - 依赖图检查输出 `logging,types`。
+- **Purpose**　When records and the document disagree (for example, history left over after an external reload), undo may apply partially and then fail, corrupting the canvas; `app` also needs to read the content revision.
+- **Prerequisites**　None. Read [canvas module specification "commands and undo"](../modules/canvas.md#命令与撤销).
+- **Files**
+  - Modify `crates/canvas/src/session.rs`: `undo`, `redo`, `content_revision`, preflight.
+  - Modify `crates/canvas/src/error.rs`: add `HistoryConflict` (code `canvas.history_conflict`) and `SourceChanged` (code `canvas.source_changed`). `SourceChanged` is used by CV-5; this task only declares it.
+  - Modify `crates/canvas/src/contracts.rs`: re-export if needed.
+  - Modify `crates/canvas/tests/session.rs`; unit tests go in the test module at the bottom of `session.rs`.
+  - Modify `crates/app/src/save.rs`: `undo` on lines 20 to 21, and `redo` in the same function group, adapting to the new signatures. This is the minimal cross-crate change, because the signature change prevents `app` from compiling.
+- **Interfaces**
+  - `pub fn undo(&mut self) -> Result<Option<CanvasChange>, CanvasError>`, `pub fn redo(&mut self) -> Result<Option<CanvasChange>, CanvasError>`: an empty stack returns `Ok(None)`; a failed preflight returns `Err(HistoryConflict)`, with the document, both stacks and the revision unchanged.
+  - `pub fn content_revision(&self) -> u64` (changed from `pub(crate)` to public).
+- **Steps**
+  1. Read `Edit`, `EditOperation` and `apply` in `session.rs`: undo applies the top record in reverse, and redo applies it forward.
+  2. Add the private function `preflight(document: &CanvasDocument, edit: &Edit, direction) -> Result<(), CanvasError>`: check every operation in the record (the node or connection exists, list positions are valid, the field path is writable); return `HistoryConflict` if any check fails; do not modify the document.
+  3. Change `undo` and `redo` to `preflight` first and only pop and apply the record when it passes; application after a passed preflight must not return an error (if the existing `apply` can fail, move all failure checks into `preflight`).
+  4. Make `content_revision` public.
+  5. Update `crates/app/src/save.rs`: change `Ok(session.undo())` to `session.undo().map_err(...)` mapped to `AppError` (following the file's existing `CanvasError` to `AppError` conversion; if none exists, use `?` and `From`).
+  6. Write the tests.
+- **Caveats and pitfalls**
+  - The preflight must use the same checks as application, otherwise it could pass while application fails; do so by reusing the preflight's location results during application, or by cloning the document and applying once before the real application (not advisable for large documents); prefer reusing the location logic.
+  - On a failed preflight, `content_revision`, `edit_revision` and the save marker must not change.
+  - Keep the top record so the user can continue other edits; do not clear history because of a conflict (that would lose other undoable records).
+  - `app`'s interface handling of `HistoryConflict` is handled by the `app`/`ui` work orders.
+- **Logging and i18n**　`HistoryConflict` is handled by the caller and not logged by `canvas`; no logging. i18n: keys `error.canvas.history_conflict` and `error.canvas.source_changed` (default `en` and `zh-CN` texts are filled in by the `ui` work order; the legacy version has no corresponding keys).
+- **master source**　`restore` in `master:apps/web/src/pages/workspace/panels/canvas/useCanvasHistory.ts` (the legacy snapshot-style history had no conflict concept). Keep: the 100-step undo stack and the viewport not being part of history. Change: undo and redo become record-style with preflights, because the native version uses field-level records rather than whole-image snapshots.
+- **Closed issue**　`canvas-undo-atomicity.md`.
+- **Tests**　Unit tests in `crates/canvas/src/session.rs`: `undo_with_inconsistent_record_returns_history_conflict_and_changes_nothing`, `redo_with_inconsistent_record_returns_history_conflict_and_changes_nothing`, `conflict_keeps_both_stacks`; `crates/canvas/tests/session.rs`: `empty_stacks_return_ok_none`, `content_revision_is_public_and_ignores_viewport`. These tests go in the `#[cfg(test)]` module at the bottom of `session.rs` (which can access private stacks): to build an inconsistent record, push an `Edit` that removes a nonexistent node directly onto the undo stack, or delete the node corresponding to the top record from `session.document` and then undo. `crates/canvas/tests/session.rs` keeps only the two public-interface tests `empty_stacks_return_ok_none` and `content_revision_is_public_and_ignores_viewport`.
+- **Completion criteria**
+  - `cargo fmt --check` and `cargo clippy -p canvas --all-targets --locked -- --deny warnings` exit 0.
+  - `cargo test -p canvas --locked` and `cargo test -p app --locked` pass.
+  - The dependency graph check outputs `logging,types`.
 
 ### CV-2
 
-**标题**　启用 float_roundtrip 并按规格表固定数字写出
+**Title**　Enable float_roundtrip and fix number writing per the specification table
 
-- **目的**　旧画布数字在编辑后必须与 JavaScript 读到的值一致；默认 `serde_json` 小数解析可能差一位，溢出字面量必须被拒绝。
-- **前置**　无。读 [canvas 模块规格“数字表示”](../modules/canvas.md#数字表示)。
-- **文件**　修改 `crates/canvas/Cargo.toml`、根 `Cargo.lock`；创建 `crates/canvas/tests/number_forms.rs`、`crates/canvas/tests/fixtures/number-forms.json`。
-- **接口**　无公共接口变化。
-- **步骤**
-  1. 在 `crates/canvas/Cargo.toml` 把 `serde_json` 特性改为 `["preserve_order", "float_roundtrip"]`，不得启用 `arbitrary_precision`。
-  2. 运行 `cargo build --workspace`（不带 `--locked`）更新锁文件，审查差异只含特性变化。
-  3. 生成 JavaScript 参照值：在仓库外临时目录运行 `node -e` 对每个字面量输出 `JSON.stringify(JSON.parse(literal))`，记录结果。字面量：`9007199254740993`、`18446744073709551615`、`18446744073709551616`、`123456789012345678901234567890`、`0.1`、`1.7976931348623157e308`、`0.30000000000000004`、`1E2`、`2.5e-3`、`-0`、`-0.0`、`1e-400`。
-  4. 把这些字面量作为一个画布的节点 `data` 字段值写入 `number-forms.json`。
-  5. 写测试：解析 → 编辑一个无关字段（`rename` 节点）→ `to_bytes` → 把输出用 `serde_json` 重新解析，按规格表断言每个字段：不超出 `i64`/`u64` 的整数保持整数；超出的整数解析为 `f64` 且写出最短往返形式；小数往返相等；`-0` 写出 `-0.0`；`1e-400` 为 `0.0`。
-  6. 单独测试 `1e400`：构造含 `1e400` 的画布字节，`CanvasDocument::parse` 返回 `CanvasError::Json`。
-  7. 未编辑时 `to_bytes` 返回原字节。
-- **注意事项与陷阱**
-  - `serde_json` 特性在整个 cargo workspace 统一生效；`float_roundtrip` 只改变解析精度与速度，不改变序列化，但要运行 `cargo test --workspace --locked` 确认无回归。
-  - 不要启用 `arbitrary_precision`：它会让 `serde_json::to_value` 把整数变成私有数字对象，破坏 `types::AppError` 的参数。
-  - `-0` 写为 `-0.0` 而不是 `-0`：这是 `serde_json` 对 `F64(-0.0)` 的输出，JavaScript 读到的是同一个负零。
-  - 断言值必须来自 Node 的参照输出，不要凭记忆写。
-- **日志与 i18n**　无日志；无 i18n。
-- **master 来源**　`master:apps/web/src/pages/workspace/canvasFile.ts`（旧版 `JSON.stringify` 写文件，非有限数写为 `null`）。保留：JavaScript 读到的值作为兼容基线。
-- **关闭的 issue**　`canvas-legacy-number-precision.md`。
-- **测试**　`crates/canvas/tests/number_forms.rs`：`integers_within_u64_stay_integers`、`integers_beyond_u64_round_like_javascript`、`decimals_round_trip_like_javascript`、`negative_zero_is_written_as_negative_zero`、`underflow_becomes_zero`、`overflow_literal_fails_to_open`、`unedited_document_returns_original_bytes_with_odd_numbers`。
-- **完成条件**
-  - `cargo fmt --check`、`cargo clippy -p canvas --all-targets --locked -- --deny warnings` 退出 0。
-  - `cargo test -p canvas --locked --test number_forms` 报告 7 个测试通过。
-  - `cargo test --workspace --locked` 通过。
-  - 依赖图检查输出 `logging,types`。
+- **Purpose**　Legacy canvas numbers must match the values JavaScript reads after editing; the default `serde_json` decimal parsing may be off by one digit, and overflow literals must be rejected.
+- **Prerequisites**　None. Read [canvas module specification "number representation"](../modules/canvas.md#数字表示).
+- **Files**　Modify `crates/canvas/Cargo.toml`, the root `Cargo.lock`; create `crates/canvas/tests/number_forms.rs`, `crates/canvas/tests/fixtures/number-forms.json`.
+- **Interfaces**　No public interface changes.
+- **Steps**
+  1. In `crates/canvas/Cargo.toml`, change the `serde_json` features to `["preserve_order", "float_roundtrip"]`; do not enable `arbitrary_precision`.
+  2. Run `cargo build --workspace` (without `--locked`) to update the lock file, and review that the diff contains only feature changes.
+  3. Generate JavaScript reference values: in a temporary directory outside the repository, run `node -e` to output `JSON.stringify(JSON.parse(literal))` for each literal, and record the results. Literals: `9007199254740993`, `18446744073709551615`, `18446744073709551616`, `123456789012345678901234567890`, `0.1`, `1.7976931348623157e308`, `0.30000000000000004`, `1E2`, `2.5e-3`, `-0`, `-0.0`, `1e-400`.
+  4. Write these literals as node `data` field values of a canvas into `number-forms.json`.
+  5. Write the test: parse → edit an unrelated field (`rename` a node) → `to_bytes` → re-parse the output with `serde_json`, and assert per field according to the specification table: integers within `i64`/`u64` stay integers; integers beyond are parsed as `f64` and written in the shortest round-trip form; decimals round-trip equal; `-0` is written as `-0.0`; `1e-400` becomes `0.0`.
+  6. Test `1e400` separately: construct canvas bytes containing `1e400`, and `CanvasDocument::parse` returns `CanvasError::Json`.
+  7. When unedited, `to_bytes` returns the original bytes.
+- **Caveats and pitfalls**
+  - The `serde_json` feature takes effect uniformly across the whole cargo workspace; `float_roundtrip` only changes parsing precision and speed, not serialization, but run `cargo test --workspace --locked` to confirm no regressions.
+  - Do not enable `arbitrary_precision`: it makes `serde_json::to_value` turn integers into private number objects, breaking the parameters of `types::AppError`.
+  - `-0` is written as `-0.0` rather than `-0`: that is `serde_json`'s output for `F64(-0.0)`, and JavaScript reads it as the same negative zero.
+  - Assertion values must come from Node's reference output; do not write them from memory.
+- **Logging and i18n**　No logging; no i18n.
+- **master source**　`master:apps/web/src/pages/workspace/canvasFile.ts` (the legacy version wrote files with `JSON.stringify`, writing non-finite numbers as `null`). Keep: values read by JavaScript as the compatibility baseline.
+- **Closed issue**　`canvas-legacy-number-precision.md`.
+- **Tests**　`crates/canvas/tests/number_forms.rs`: `integers_within_u64_stay_integers`, `integers_beyond_u64_round_like_javascript`, `decimals_round_trip_like_javascript`, `negative_zero_is_written_as_negative_zero`, `underflow_becomes_zero`, `overflow_literal_fails_to_open`, `unedited_document_returns_original_bytes_with_odd_numbers`.
+- **Completion criteria**
+  - `cargo fmt --check` and `cargo clippy -p canvas --all-targets --locked -- --deny warnings` exit 0.
+  - `cargo test -p canvas --locked --test number_forms` reports 7 tests passing.
+  - `cargo test --workspace --locked` passes.
+  - The dependency graph check outputs `logging,types`.
 
 ### CV-3
 
-**标题**　FinishGroupDrag 换父后重排节点列表并固定 MergeGroups 位置
+**Title**　FinishGroupDrag reorders the node list after a reparent and MergeGroups fixes its position
 
-- **目的**　旧版依赖扁平数组的“父先于子、深度优先”顺序；不重排会改变绘制层级和序列化顺序。
-- **前置**　CV-1（同改 `session.rs`）。读 [canvas 模块规格“命令与撤销”](../modules/canvas.md#命令与撤销)。
-- **文件**　修改 `crates/canvas/src/session.rs`、`crates/canvas/tests/session.rs`、`crates/canvas/tests/structure.rs`。
-- **接口**　无公共签名变化；`FinishGroupDrag` 与 `MergeGroups` 的行为变化。
-- **步骤**
-  1. 读 `master:apps/web/src/pages/workspace/panels/canvas/useCanvasTools.ts` 与 `selectionNodes.ts` 的 `finishGroupDrag`、`getSelectionTree`、`mergeGroups`。
-  2. 在 `session.rs` 的 `FinishGroupDrag` 规划中：若至少一个节点换了父级，计算重排后的顺序：顶层节点按原相对顺序，每个节点之后紧跟其后代（深度优先，同级保持原相对顺序）；把“从原顺序到新顺序”表达为同一条 `Edit` 的列表操作（沿用现有批次内“按文档顺序生成列表操作”的方式）。
-  3. 没有换父时不生成重排操作。
-  4. 在 `MergeGroups` 规划中，把合并后的组插入其第一个子节点之前；没有子节点时放在列表末尾。
-  5. 撤销必须恢复原列表顺序。
-  6. 写测试。
-- **注意事项与陷阱**
-  - 重排必须与换父、贴合同属一条历史记录，否则撤销会分两步。
-  - 未涉及节点的相对顺序保持不变。
-  - 列表操作的下标在应用时按当前列表校正（现有机制）；不要保存原始下标。
-  - 不要把“深度优先”实现成按 ID 排序。
-- **日志与 i18n**　无日志；无 i18n。
-- **master 来源**　`master:apps/web/src/pages/workspace/panels/canvas/useCanvasTools.ts`（`finishGroupDrag`）、`master:apps/web/src/pages/workspace/panels/canvas/selectionNodes.ts`（`getSelectionTree`、`groupNodes`、`mergeGroups`）。保留：重排结果与旧版一致。
-- **关闭的 issue**　`canvas-group-order.md`。
-- **测试**　`crates/canvas/tests/session.rs`：`finish_group_drag_reorders_parent_before_children`、`finish_group_drag_without_reparent_keeps_order`、`finish_group_drag_reorder_is_one_undo_step`、`finish_group_drag_cross_group_reorders`、`finish_group_drag_leave_group_reorders`；`crates/canvas/tests/structure.rs`：`merge_groups_inserts_before_first_child`、`merge_groups_without_children_appends`。每个测试的期望顺序由对 `master` 同一输入的手工推导得出，写在测试的断言里。
-- **完成条件**
-  - `cargo fmt --check`、`cargo clippy -p canvas --all-targets --locked -- --deny warnings` 退出 0。
-  - `cargo test -p canvas --locked --test session --test structure` 通过。
-  - 依赖图检查输出 `logging,types`。
+- **Purpose**　The legacy version relies on the flat array's "parent before child, depth first" order; not reordering would change drawing layers and serialization order.
+- **Prerequisites**　CV-1 (also modifies `session.rs`). Read [canvas module specification "commands and undo"](../modules/canvas.md#命令与撤销).
+- **Files**　Modify `crates/canvas/src/session.rs`, `crates/canvas/tests/session.rs`, `crates/canvas/tests/structure.rs`.
+- **Interfaces**　No public signature changes; behavior changes for `FinishGroupDrag` and `MergeGroups`.
+- **Steps**
+  1. Read `finishGroupDrag`, `getSelectionTree` and `mergeGroups` in `master:apps/web/src/pages/workspace/panels/canvas/useCanvasTools.ts` and `selectionNodes.ts`.
+  2. In the `FinishGroupDrag` planning in `session.rs`: if at least one node changed parent, compute the reordered sequence: top-level nodes keep their original relative order, and each node is immediately followed by its descendants (depth first, with siblings keeping their original relative order); express "from the original order to the new order" as list operations in the same `Edit` (following the existing approach of generating list operations in document order within a batch).
+  3. When no parent changed, generate no reordering operations.
+  4. In `MergeGroups` planning, insert the merged group before its first child node; when it has no children, place it at the end of the list.
+  5. Undo must restore the original list order.
+  6. Write the tests.
+- **Caveats and pitfalls**
+  - Reordering must be part of the same history record as the reparenting and snapping, otherwise undo takes two steps.
+  - The relative order of uninvolved nodes stays unchanged.
+  - List operation indices are corrected against the current list at application time (existing mechanism); do not store original indices.
+  - Do not implement "depth first" as sorting by ID.
+- **Logging and i18n**　No logging; no i18n.
+- **master source**　`master:apps/web/src/pages/workspace/panels/canvas/useCanvasTools.ts` (`finishGroupDrag`), `master:apps/web/src/pages/workspace/panels/canvas/selectionNodes.ts` (`getSelectionTree`, `groupNodes`, `mergeGroups`). Keep: reordering results matching the legacy version.
+- **Closed issue**　`canvas-group-order.md`.
+- **Tests**　`crates/canvas/tests/session.rs`: `finish_group_drag_reorders_parent_before_children`, `finish_group_drag_without_reparent_keeps_order`, `finish_group_drag_reorder_is_one_undo_step`, `finish_group_drag_cross_group_reorders`, `finish_group_drag_leave_group_reorders`; `crates/canvas/tests/structure.rs`: `merge_groups_inserts_before_first_child`, `merge_groups_without_children_appends`. The expected order of each test is derived by hand from the same input in `master` and written into the test assertions.
+- **Completion criteria**
+  - `cargo fmt --check` and `cargo clippy -p canvas --all-targets --locked -- --deny warnings` exit 0.
+  - `cargo test -p canvas --locked --test session --test structure` passes.
+  - The dependency graph check outputs `logging,types`.
 
 ### CV-4
 
-**标题**　剪贴板改用数据补丁与引用键
+**Title**　Switch the clipboard to data patches and reference keys
 
-- **目的**　旧版节点复制钩子返回数据补丁，覆盖文本、TrumanMap、镜头分析；当前只有文本快照，跨项目引用检查写死文本键。
-- **前置**　CV-1。读 [canvas 模块规格“剪贴板”](../modules/canvas.md#剪贴板)。
-- **文件**　修改 `crates/canvas/src/clipboard.rs`、`crates/canvas/tests/clipboard.rs`，以及 `crates/app/src/` 中调用 `ClipboardPayload::copy` 与 `has_workspace_references` 的位置（先 `grep -rn "ClipboardPayload::copy\|has_workspace_references" crates/app/src`，当前没有调用点则不改）。
-- **接口**
-  - `ClipboardPayload::copy(..., data_patches: &HashMap<NodeId, serde_json::Map<String, serde_json::Value>>) -> Result<Self, CanvasError>`：替换原 `text_snapshots: &HashMap<NodeId, String>`；补丁是浅合并进该节点副本的 `data` 的对象，值为 `null` 的键从副本中删除；补丁的目标节点不在选区树内返回 `ClipboardInvalid`。
-  - `has_workspace_references(&self, reference_keys: &[&str]) -> bool`：副本含相对媒体输出，或任一节点的 `data` 含所列键且值为非空字符串时返回真；被补丁删除的键不再计入。
-- **步骤**
-  1. 读 `clipboard.rs` 现有 `copy` 对 `text_snapshots` 的处理（写入 `textSnapshot` 并删除 `textPath`）。
-  2. 替换为通用补丁合并：对每个有补丁的节点，逐键写入，`null` 删除。
-  3. 校验补丁目标属于选区树（含后代），否则 `ClipboardInvalid`。
-  4. 改 `has_workspace_references` 为参数化版本，其他逻辑（相对媒体输出判定沿用 `isNodeOutput` 与非协议、非 `//` URL）不变。
-  5. 更新调用点与测试。
-- **注意事项与陷阱**
-  - `null` 在补丁里表示“删除该键”，对应旧版钩子返回的 `undefined`；不要把 `null` 写入副本。
-  - 键名由节点自己定义，`canvas` 不解释；不要在 `canvas` 里写死 `textSnapshot`、`trumanMapSnapshot`、`frameAnalysis`。
-  - 浅合并只覆盖顶层键，不递归。
-  - 此签名变更是破坏性的，调用点必须在同一变更中改完。
-- **日志与 i18n**　无日志；无 i18n（`ClipboardInvalid` 已存在）。
-- **master 来源**　`master:apps/web/src/pages/workspace/panels/canvas/nodeClipboard.ts`、`master:packages/nodeScaffold/src/nodeEvent.ts`、`master:packages/nodes/textNode/src/index.vue`、`master:packages/nodes/trumanMap/src/index.vue`、`master:packages/nodes/frameAnalysisNode/src/index.vue`。保留：三类节点的补丁形状与删除语义。丢弃：Vue 事件系统。
-- **关闭的 issue**　`canvas-clipboard-data-patches.md`；与 `canvas-app-ui-integration.md` 的复制钩子部分。
-- **测试**　`crates/canvas/tests/clipboard.rs`：`text_patch_sets_snapshot_and_removes_path`、`truman_map_patch_sets_snapshot_and_removes_path`、`frame_analysis_patch_sets_value`、`null_patch_value_removes_key`、`patch_for_node_outside_selection_is_rejected`、`reference_keys_block_cross_project_paste`、`removed_reference_key_is_not_counted`。
-- **完成条件**
-  - `cargo fmt --check`、`cargo clippy -p canvas --all-targets --locked -- --deny warnings` 退出 0。
-  - `cargo test -p canvas --locked --test clipboard` 通过，`cargo test -p app --locked` 通过。
-  - 依赖图检查输出 `logging,types`。
+- **Purpose**　Legacy node copy hooks return data patches covering text, TrumanMap and frame analysis; the current code has only text snapshots, and the cross-project reference check hard-codes the text key.
+- **Prerequisites**　CV-1. Read [canvas module specification "clipboard"](../modules/canvas.md#剪贴板).
+- **Files**　Modify `crates/canvas/src/clipboard.rs`, `crates/canvas/tests/clipboard.rs`, and the places in `crates/app/src/` that call `ClipboardPayload::copy` and `has_workspace_references` (first run `grep -rn "ClipboardPayload::copy\|has_workspace_references" crates/app/src`; if there are no call sites, do not change it).
+- **Interfaces**
+  - `ClipboardPayload::copy(..., data_patches: &HashMap<NodeId, serde_json::Map<String, serde_json::Value>>) -> Result<Self, CanvasError>`: replaces the former `text_snapshots: &HashMap<NodeId, String>`; patches are objects shallow-merged into the `data` of that node's copy, with keys whose value is `null` removed from the copy; if a patch targets a node outside the selection tree, return `ClipboardInvalid`.
+  - `has_workspace_references(&self, reference_keys: &[&str]) -> bool`: returns true when the copy contains relative media output, or when the `data` of any node contains the listed keys with a non-empty string value; keys removed by a patch no longer count.
+- **Steps**
+  1. Read the existing `copy` handling of `text_snapshots` in `clipboard.rs` (writing `textSnapshot` and deleting `textPath`).
+  2. Replace it with generic patch merging: for each node with a patch, write key by key, deleting on `null`.
+  3. Validate that patch targets belong to the selection tree (including descendants), otherwise `ClipboardInvalid`.
+  4. Change `has_workspace_references` to the parameterized version; other logic (the relative media output check keeps using `isNodeOutput` and non-protocol, non-`//` URLs) is unchanged.
+  5. Update call sites and tests.
+- **Caveats and pitfalls**
+  - `null` in a patch means "delete this key", corresponding to `undefined` returned by legacy hooks; do not write `null` into the copy.
+  - Key names are defined by the nodes themselves and not interpreted by `canvas`; do not hard-code `textSnapshot`, `trumanMapSnapshot` or `frameAnalysis` in `canvas`.
+  - Shallow merging covers only top-level keys, not recursively.
+  - This signature change is breaking, and all call sites must be updated in the same change.
+- **Logging and i18n**　No logging; no i18n (`ClipboardInvalid` already exists).
+- **master source**　`master:apps/web/src/pages/workspace/panels/canvas/nodeClipboard.ts`, `master:packages/nodeScaffold/src/nodeEvent.ts`, `master:packages/nodes/textNode/src/index.vue`, `master:packages/nodes/trumanMap/src/index.vue`, `master:packages/nodes/frameAnalysisNode/src/index.vue`. Keep: the patch shapes and deletion semantics of the three node types. Discard: the Vue event system.
+- **Closed issue**　`canvas-clipboard-data-patches.md`; together with the copy hook part of `canvas-app-ui-integration.md`.
+- **Tests**　`crates/canvas/tests/clipboard.rs`: `text_patch_sets_snapshot_and_removes_path`, `truman_map_patch_sets_snapshot_and_removes_path`, `frame_analysis_patch_sets_value`, `null_patch_value_removes_key`, `patch_for_node_outside_selection_is_rejected`, `reference_keys_block_cross_project_paste`, `removed_reference_key_is_not_counted`.
+- **Completion criteria**
+  - `cargo fmt --check` and `cargo clippy -p canvas --all-targets --locked -- --deny warnings` exit 0.
+  - `cargo test -p canvas --locked --test clipboard` passes, and `cargo test -p app --locked` passes.
+  - The dependency graph check outputs `logging,types`.
 
 ### CV-5
 
-**标题**　增加 DuplicateNodes、PatchNodeData 与 SetNodeStyle 命令
+**Title**　Add DuplicateNodes, PatchNodeData and SetNodeStyle commands
 
-- **目的**　创建副本、局部更新节点数据和组颜色必须是一步可撤销的命令，拖动复制要能与 `FinishGroupDrag` 同批提交。
-- **前置**　CV-1（`SourceChanged`、`content_revision`）、CV-3（同改 `session.rs`，且 `FinishGroupDrag` 的重排已就位）。
-- **文件**　修改 `crates/canvas/src/session.rs`、`crates/canvas/src/contracts.rs`、`crates/canvas/tests/session.rs`。
-- **接口**　规则见 [模块规格“命令与撤销”](../modules/canvas.md#命令与撤销)；签名以模块规格“契约”代码块为准：
+- **Purpose**　Creating copies, partially updating node data and setting group colors must each be a single undoable command, and drag-copying must be commit-able in the same batch as `FinishGroupDrag`.
+- **Prerequisites**　CV-1 (`SourceChanged`, `content_revision`), CV-3 (also modifies `session.rs`, and the `FinishGroupDrag` reordering is in place).
+- **Files**　Modify `crates/canvas/src/session.rs`, `crates/canvas/src/contracts.rs`, `crates/canvas/tests/session.rs`.
+- **Interfaces**　Rules are in [module specification "commands and undo"](../modules/canvas.md#命令与撤销); signatures follow the "Contracts" code block of the module specification:
   - `CanvasCommand::DuplicateNodes { ids, copy_ids, data_patches, measured, copy_incoming_edges, label_suffix, fallback_label, expected_content_revision }`
   - `CanvasCommand::PatchNodeData { id, set, remove }`
   - `CanvasCommand::SetNodeStyle { styles: Vec<(NodeId, NodeStyle)> }`
-  - `NodeStyle`（`#[non_exhaustive]`，`new`、`with_group_color`、`with_group_opacity`）
-- **步骤**
-  1. 读 `master:apps/web/src/pages/workspace/panels/canvas/useCanvasTools.ts` 的 `duplicateNodes`、`startDragCopy`，以及 `selectionNodes.ts` 的 `changeGroupColor`、`getSelectionTree`。
-  2. 增加 `NodeStyle`：`with_group_color` 只接受 `#` 加六位十六进制，`with_group_opacity` 只接受 0 到 100，否则 `InvalidCommand`；至少设置一项。
-  3. 实现 `PatchNodeData`：`set` 的键写入或替换，`remove` 的键删除，同一键同时出现在两者返回 `InvalidCommand`；节点的 `data` 缺失时创建对象，非对象时 `InvalidCommand`；涉及 `label` 的变化进入结构历史，与 `UpdateNodeData` 一致，其余键不进入。
-  4. 实现 `SetNodeStyle`：只对 `canvasGroup` 节点修改 `style["--groupColor"]` 与 `style["--groupOpacity"]`（`25%` 形式），其余样式键保留；非组节点 `InvalidCommand`；可撤销。
-  5. 实现 `DuplicateNodes`：先比较 `expected_content_revision` 与当前内容修订号，不同返回 `SourceChanged`，不产生变更；校验 `copy_ids` 与选区树节点一一对应、新 ID 合法且不与现有 ID 或彼此重复（`InvalidCommand`），`measured` 覆盖选区树全部节点（`MissingDimensions`），`data_patches` 的键属于选区树（`InvalidCommand`）；每个副本的 `data` 先浅合并补丁（`null` 删除），再清除 `mediaTask`、重映射 `referenceOrder` 与 `promptModel` 的引用，运行态字段按剪贴板规则清除；选区根的位置在父坐标系内向右平移“选区树包围盒宽度 + 64”，后代保持相对位置；副本沿用原节点的父级；`data.label` 为原名称（缺失或为空取 `fallback_label`）加 `label_suffix`；`copy_incoming_edges` 为真时复制目标在选区树内的连线（来源在树内的改指副本，来源在树外但存在的保持原来源，新连线 ID 生成），为假时不复制任何连线。
-  6. 确认 `Batch` 内 `DuplicateNodes` 后的 `FinishGroupDrag` 可以引用 `copy_ids` 里的新 ID，整批为一步历史。
-  7. 写测试。
-- **注意事项与陷阱**
-  - 副本 ID 由调用方给出，不是内部生成，这样同批的后续命令才能引用它们。
-  - 包围盒宽度来自 `measured` 与节点位置，不是节点的原始宽度字段。
-  - `copy_incoming_edges` 为假时，选区内部的连线也不复制（与旧版一致）。
-  - 偏移是父坐标系内的，不要换算为画布绝对坐标。
-  - 新增命令变体和类型是增量变更（`CanvasCommand` 为 `#[non_exhaustive]`）；对 `app`/`node-graph`/`ui` 的影响见模块规格“对其他模块的要求”，本任务不修改它们的文档。
-- **日志与 i18n**　无日志；i18n：`SourceChanged` 键已由 CV-1 登记。
-- **master 来源**　`master:apps/web/src/pages/workspace/panels/canvas/useCanvasTools.ts`（`duplicateNodes`、`startDragCopy`）、`master:apps/web/src/pages/workspace/panels/canvas/selectionNodes.ts`（`changeGroupColor`）。保留：偏移公式（包围盒宽度加 64）、副本沿用父级、标签后缀、入边规则。
-- **关闭的 issue**　`canvas-missing-commands.md`。
-- **测试**　`crates/canvas/tests/session.rs`：`duplicate_offsets_roots_by_bounds_plus_sixty_four`、`duplicate_uses_caller_supplied_ids`、`duplicate_appends_label_suffix_with_fallback`、`duplicate_copies_internal_and_external_incoming_edges_when_requested`、`duplicate_copies_no_edges_when_not_requested`、`duplicate_merges_patches_and_removes_null_keys`、`duplicate_with_stale_content_revision_returns_source_changed`、`duplicate_rejects_duplicate_ids`、`duplicate_then_finish_group_drag_is_one_undo_step`、`patch_node_data_changes_only_listed_keys`、`patch_node_data_rejects_overlapping_keys`、`set_node_style_changes_only_group_style_keys`、`set_node_style_rejects_non_group`、`set_node_style_is_undoable`。
-- **完成条件**
-  - `cargo fmt --check`、`cargo clippy -p canvas --all-targets --locked -- --deny warnings` 退出 0。
-  - `cargo test -p canvas --locked --test session` 通过。
-  - 依赖图检查输出 `logging,types`。
+  - `NodeStyle` (`#[non_exhaustive]`, `new`, `with_group_color`, `with_group_opacity`)
+- **Steps**
+  1. Read `duplicateNodes` and `startDragCopy` in `master:apps/web/src/pages/workspace/panels/canvas/useCanvasTools.ts`, and `changeGroupColor` and `getSelectionTree` in `selectionNodes.ts`.
+  2. Add `NodeStyle`: `with_group_color` accepts only `#` plus six hex digits, and `with_group_opacity` only 0 to 100, otherwise `InvalidCommand`; at least one must be set.
+  3. Implement `PatchNodeData`: `set` keys are written or replaced, `remove` keys are deleted, and a key appearing in both returns `InvalidCommand`; create the object when the node's `data` is missing, and return `InvalidCommand` when it is not an object; changes involving `label` enter structural history, consistent with `UpdateNodeData`, while other keys do not.
+  4. Implement `SetNodeStyle`: modify `style["--groupColor"]` and `style["--groupOpacity"]` (in `25%` form) only for `canvasGroup` nodes, preserving other style keys; non-group nodes return `InvalidCommand`; undoable.
+  5. Implement `DuplicateNodes`: first compare `expected_content_revision` with the current content revision, returning `SourceChanged` when different without producing changes; validate that `copy_ids` correspond one-to-one with selection tree nodes, that new IDs are valid and do not duplicate existing IDs or one another (`InvalidCommand`), that `measured` covers all selection tree nodes (`MissingDimensions`), and that `data_patches` keys belong to the selection tree (`InvalidCommand`); each copy's `data` is first shallow-merged with patches (`null` deletes), then `mediaTask` is cleared, references in `referenceOrder` and `promptModel` are remapped, and runtime state fields are cleared per the clipboard rules; the roots of the selection are shifted right within the parent coordinate system by "selection tree bounding box width + 64", with descendants keeping their relative positions; copies keep the original node's parent; `data.label` is the original name (or `fallback_label` when missing or empty) plus `label_suffix`; when `copy_incoming_edges` is true, copy connections whose target is in the selection tree (sources inside the tree are redirected to copies, sources outside the tree but existing keep the original source, and new connection IDs are generated), and when false, copy no connections.
+  6. Confirm that a `FinishGroupDrag` after `DuplicateNodes` in the same `Batch` can reference the new IDs in `copy_ids`, making the whole batch one history step.
+  7. Write the tests.
+- **Caveats and pitfalls**
+  - Copy IDs are supplied by the caller rather than generated internally, so subsequent commands in the same batch can reference them.
+  - The bounding box width comes from `measured` and node positions, not the node's original width field.
+  - When `copy_incoming_edges` is false, connections inside the selection are not copied either (consistent with the legacy version).
+  - The offset is within the parent coordinate system; do not convert it to absolute canvas coordinates.
+  - New command variants and types are incremental changes (`CanvasCommand` is `#[non_exhaustive]`); for the impact on `app`/`node-graph`/`ui` see the module specification's "requirements for other modules"; this task does not modify their documents.
+- **Logging and i18n**　No logging; i18n: the `SourceChanged` key is already registered by CV-1.
+- **master source**　`master:apps/web/src/pages/workspace/panels/canvas/useCanvasTools.ts` (`duplicateNodes`, `startDragCopy`), `master:apps/web/src/pages/workspace/panels/canvas/selectionNodes.ts` (`changeGroupColor`). Keep: the offset formula (bounding box width plus 64), copies keeping the parent, the label suffix and the incoming edge rules.
+- **Closed issue**　`canvas-missing-commands.md`.
+- **Tests**　`crates/canvas/tests/session.rs`: `duplicate_offsets_roots_by_bounds_plus_sixty_four`, `duplicate_uses_caller_supplied_ids`, `duplicate_appends_label_suffix_with_fallback`, `duplicate_copies_internal_and_external_incoming_edges_when_requested`, `duplicate_copies_no_edges_when_not_requested`, `duplicate_merges_patches_and_removes_null_keys`, `duplicate_with_stale_content_revision_returns_source_changed`, `duplicate_rejects_duplicate_ids`, `duplicate_then_finish_group_drag_is_one_undo_step`, `patch_node_data_changes_only_listed_keys`, `patch_node_data_rejects_overlapping_keys`, `set_node_style_changes_only_group_style_keys`, `set_node_style_rejects_non_group`, `set_node_style_is_undoable`.
+- **Completion criteria**
+  - `cargo fmt --check` and `cargo clippy -p canvas --all-targets --locked -- --deny warnings` exit 0.
+  - `cargo test -p canvas --locked --test session` passes.
+  - The dependency graph check outputs `logging,types`.
 
 ### CV-6
 
-**标题**　以共享所有权实现文档快照并提供 shared_document
+**Title**　Implement document snapshots with shared ownership and provide shared_document
 
-- **目的**　`app` 为刷新视图和保存深拷贝整份文档，成本随节点数线性增长且发生在状态锁内。
-- **前置**　CV-5（避免与新命令的 `session.rs` 改动冲突）、CV-4（同样修改 `clipboard.rs`）。读 [模块规格“共享快照”](../modules/canvas.md#共享快照)。
-- **文件**　修改 `crates/canvas/src/document.rs`、`session.rs`、`query.rs`、`structure.rs`、`clipboard.rs`、`tests/document.rs`、`tests/session.rs`。
-- **接口**
-  - `CanvasSession::shared_document(&self) -> std::sync::Arc<CanvasDocument>`：O(1)，返回当前文档的共享快照；已发出的快照永不改变。
-  - `CanvasDocument` 的节点与连线字段为共享所有权（`Arc`），克隆只复制指针和索引；原始字节为 `Arc<[u8]>`。
-  - 会话内部持有 `Arc<CanvasDocument>`，改动经 `Arc::make_mut`。
-- **步骤**
-  1. 读 `document.rs` 里 `original_bytes: Option<Vec<u8>>` 与节点、连线容器；列出所有读取与修改它们的位置。
-  2. 把 `original_bytes` 改为 `Option<Arc<[u8]>>`；节点与连线的存储改为 `Arc<Node>`、`Arc<Connection>`（或等价的共享容器），修改处使用 `Arc::make_mut` 复制被改动的节点。
-  3. 会话持有 `Arc<CanvasDocument>`；所有可变入口通过 `Arc::make_mut`。当有快照存活时，首次编辑复制文档外壳（指针级），只复制被改动的节点或连线。
-  4. 增加 `shared_document`；保留 `document()`（返回引用），避免破坏调用方。
-  5. 保证 `to_bytes` 对未编辑文档仍返回原字节（`Arc<[u8]>` 的内容）。
-  6. 更新测试，增加快照语义测试。
-- **注意事项与陷阱**
-  - 不要对每个节点的内部 JSON 值再包一层 `Arc`；共享粒度是节点与连线。
-  - `Arc::make_mut` 在引用计数大于 1 时才复制，快照存活期间编辑不应复制未被改动的节点。
-  - 序列化顺序与 `preserve_order` 行为不得改变。
-  - `app` 改用 `shared_document` 属于 `app` 施工单；本任务不修改 `app`。
-  - 指针相等断言用 `Arc::ptr_eq`。
-- **日志与 i18n**　无日志；无 i18n。
-- **master 来源**　无（性能设计，旧版为浏览器内存对象）。
-- **关闭的 issue**　`canvas-snapshot-sharing.md`。
-- **测试**　`crates/canvas/tests/document.rs`：`clone_shares_node_storage`、`unedited_bytes_are_shared_not_copied`；`crates/canvas/tests/session.rs`：`snapshot_is_unchanged_by_later_edits`、`snapshot_is_unchanged_by_undo`、`edit_with_live_snapshot_copies_only_touched_node`（用 `Arc::ptr_eq` 比较未改动节点）、`shared_document_is_constant_time_shape`（节点数 5 000 时调用不克隆节点：断言返回后节点 `Arc` 强引用计数增加 0）。
-- **完成条件**
-  - `cargo fmt --check`、`cargo clippy -p canvas --all-targets --locked -- --deny warnings` 退出 0。
-  - `cargo test -p canvas --locked` 通过（既有测试全部保持通过）。
-  - 依赖图检查输出 `logging,types`。
+- **Purpose**　`app` deep-copies the whole document to refresh views and save, with cost growing linearly with node count and happening inside the state lock.
+- **Prerequisites**　CV-5 (to avoid conflicts with new commands' `session.rs` changes), CV-4 (also modifies `clipboard.rs`). Read [module specification "shared snapshots"](../modules/canvas.md#共享快照).
+- **Files**　Modify `crates/canvas/src/document.rs`, `session.rs`, `query.rs`, `structure.rs`, `clipboard.rs`, `tests/document.rs`, `tests/session.rs`.
+- **Interfaces**
+  - `CanvasSession::shared_document(&self) -> std::sync::Arc<CanvasDocument>`: O(1), returning a shared snapshot of the current document; snapshots already handed out never change.
+  - The node and connection fields of `CanvasDocument` use shared ownership (`Arc`), so cloning copies only pointers and indices; original bytes are `Arc<[u8]>`.
+  - The session holds `Arc<CanvasDocument>` internally, and changes go through `Arc::make_mut`.
+- **Steps**
+  1. Read `original_bytes: Option<Vec<u8>>` and the node and connection containers in `document.rs`; list every place that reads or modifies them.
+  2. Change `original_bytes` to `Option<Arc<[u8]>>`; change node and connection storage to `Arc<Node>` and `Arc<Connection>` (or an equivalent shared container), using `Arc::make_mut` at modification sites to copy the changed node.
+  3. The session holds `Arc<CanvasDocument>`; all mutable entry points go through `Arc::make_mut`. While a snapshot is alive, the first edit copies the document shell (pointer level), copying only changed nodes or connections.
+  4. Add `shared_document`; keep `document()` (returning a reference) to avoid breaking callers.
+  5. Ensure `to_bytes` still returns the original bytes for an unedited document (the content of `Arc<[u8]>`).
+  6. Update tests and add snapshot semantics tests.
+- **Caveats and pitfalls**
+  - Do not wrap each node's internal JSON value in another `Arc`; the sharing granularity is nodes and connections.
+  - `Arc::make_mut` copies only when the reference count is greater than 1; edits while a snapshot is alive must not copy unchanged nodes.
+  - Serialization order and `preserve_order` behavior must not change.
+  - `app` switching to `shared_document` belongs to the `app` work order; this task does not modify `app`.
+  - Use `Arc::ptr_eq` for pointer equality assertions.
+- **Logging and i18n**　No logging; no i18n.
+- **master source**　None (a performance design; the legacy version used browser in-memory objects).
+- **Closed issue**　`canvas-snapshot-sharing.md`.
+- **Tests**　`crates/canvas/tests/document.rs`: `clone_shares_node_storage`, `unedited_bytes_are_shared_not_copied`; `crates/canvas/tests/session.rs`: `snapshot_is_unchanged_by_later_edits`, `snapshot_is_unchanged_by_undo`, `edit_with_live_snapshot_copies_only_touched_node` (compare unchanged nodes with `Arc::ptr_eq`), `shared_document_is_constant_time_shape` (with 5,000 nodes the call clones no nodes: assert that node `Arc` strong counts do not increase after the call).
+- **Completion criteria**
+  - `cargo fmt --check` and `cargo clippy -p canvas --all-targets --locked -- --deny warnings` exit 0.
+  - `cargo test -p canvas --locked` passes (all existing tests keep passing).
+  - The dependency graph check outputs `logging,types`.
 
 ### CV-7
 
-**标题**　多行、多分量与高节点的排版几何验证
+**Title**　Layout geometry verification for multi-row, multi-component and tall nodes
 
-- **目的**　现有布局测试只覆盖单行小图；规格要求按层级、间距下限和无重叠验收。
-- **前置**　CV-3（`session.rs` 的排版与组命令行为稳定后再验证）。
-- **文件**　修改 `crates/canvas/tests/layout.rs`；创建 `crates/canvas/tests/fixtures/layout-multirow.json`；若测试暴露缺陷，修改 `crates/canvas/src/layout.rs`。
-- **接口**　无。
-- **步骤**
-  1. 创建夹具：至少 3 个互不连通的分量，其中一个分量有 4 层、每层 2 至 3 个节点；节点高度从 80 到 600 不等；含一个组及其子节点。节点尺寸写入夹具。
-  2. 在 `tests/layout.rs` 增加测试：运行全图排版，断言：所有节点两两矩形不重叠；同一 rank 内相邻节点的间距不小于 `nodeGap`；rank 之间的间距不小于 `rankGap`；每个分量的外框互不相交；同 rank 节点顶部对齐（`rankalign: top`）。
-  3. 生成旧 Dagre 的参照：在仓库外临时目录 `npm init -y && npm install @dagrejs/dagre@3.1.1`，写 Node 脚本读取同一夹具，按 `master:apps/web/src/pages/workspace/panels/canvas/arrangeCanvas.ts` 的参数（`rankdir: "LR"`、`rankalign: "top"`、`nodesep`、`ranksep`、`edgesep: 32`；`nodeGap`、`rankGap` 的数值读取该文件）运行布局，输出每个节点的 rank 与顺序。
-  4. 在测试里断言 Rust 布局的 rank 分配与参照一致（只比较层级与同层相对顺序，不比较坐标）；差异写入 PR 说明。
-  5. 在 macOS 本机运行；Linux 由 WS-9 建立的 CI 之外，canvas 需要同类 CI 时在 PR 说明里在 CV-9 的 PR 说明里请求追加 canvas CI 任务（本任务不修改 `.github/`，避免与 WS-9 冲突）。
-- **注意事项与陷阱**
-  - `rust-sugiyama` 只有统一的 `vertex_spacing`，无法分别表达旧版的 `nodesep`、`ranksep`、`edgesep`；测试断言“不小于”，不比较精确间距。
-  - 不要比较逐点坐标；布局库不同，坐标本就允许变化。
-  - Node 脚本和 `node_modules` 不进入仓库。
-  - 若无法满足旧图约束，在同一变更中记录并评估 Dagre 移植，并更新模块规格“待定问题”（本任务不改模块文档）。
-- **日志与 i18n**　无日志；无 i18n。
-- **master 来源**　`master:apps/web/src/pages/workspace/panels/canvas/arrangeCanvas.ts`、`master:apps/web/src/pages/workspace/panels/canvas/arrangeSelection.ts`、`master:apps/web/package.json`（`@dagrejs/dagre ^3.1.1`）。保留：几何规则。丢弃：精确坐标。
-- **关闭的 issue**　`canvas-layout-verification.md`（macOS 部分；Windows 与 Linux 需对应 CI）。
-- **测试**　`crates/canvas/tests/layout.rs`：`multirow_layout_has_no_overlaps`、`multirow_layout_respects_gap_floors`、`components_do_not_cross`、`tall_nodes_are_top_aligned_per_rank`、`rank_assignment_matches_dagre_reference`。
-- **完成条件**
-  - `cargo fmt --check`、`cargo clippy -p canvas --all-targets --locked -- --deny warnings` 退出 0。
-  - `cargo test -p canvas --locked --test layout` 在 macOS 通过，输出含上列五个测试名。
-  - PR 说明列出 Dagre 参照与 Rust 布局的 rank 差异。
+- **Purpose**　Existing layout tests cover only small single-row graphs; the specification requires acceptance by hierarchy, gap floors and no overlap.
+- **Prerequisites**　CV-3 (verify after the layout and group command behavior in `session.rs` is stable).
+- **Files**　Modify `crates/canvas/tests/layout.rs`; create `crates/canvas/tests/fixtures/layout-multirow.json`; if tests expose defects, modify `crates/canvas/src/layout.rs`.
+- **Interfaces**　None.
+- **Steps**
+  1. Create the fixture: at least 3 disconnected components, one of which has 4 layers with 2 to 3 nodes per layer; node heights ranging from 80 to 600; include one group and its child nodes. Node sizes are written into the fixture.
+  2. Add tests in `tests/layout.rs`: run whole-graph layout and assert: all node rectangles are pairwise non-overlapping; the gap between adjacent nodes in the same rank is at least `nodeGap`; the gap between ranks is at least `rankGap`; the bounding boxes of components do not intersect; nodes in the same rank are top-aligned (`rankalign: top`).
+  3. Generate the legacy Dagre reference: in a temporary directory outside the repository run `npm init -y && npm install @dagrejs/dagre@3.1.1`, write a Node script that reads the same fixture and runs layout with the parameters of `master:apps/web/src/pages/workspace/panels/canvas/arrangeCanvas.ts` (`rankdir: "LR"`, `rankalign: "top"`, `nodesep`, `ranksep`, `edgesep: 32`; read the values of `nodeGap` and `rankGap` from that file), printing each node's rank and order.
+  4. In the tests, assert that the rank assignment of the Rust layout matches the reference (comparing only levels and relative order within a level, not coordinates); write differences into the PR description.
+  5. Run on a local macOS machine; for Linux, beyond the CI established by WS-9, when canvas needs similar CI, request an additional canvas CI job in the PR description of CV-9 (this task does not modify `.github/`, to avoid conflicts with WS-9).
+- **Caveats and pitfalls**
+  - `rust-sugiyama` has only a uniform `vertex_spacing` and cannot express the legacy `nodesep`, `ranksep` and `edgesep` separately; tests assert "not less than" rather than comparing exact gaps.
+  - Do not compare point-by-point coordinates; layout libraries differ, and coordinates are allowed to vary.
+  - Node scripts and `node_modules` do not enter the repository.
+  - If the legacy graph constraints cannot be met, record it in the same change, evaluate porting Dagre, and update the module specification's "open questions" (this task does not modify the module document).
+- **Logging and i18n**　No logging; no i18n.
+- **master source**　`master:apps/web/src/pages/workspace/panels/canvas/arrangeCanvas.ts`, `master:apps/web/src/pages/workspace/panels/canvas/arrangeSelection.ts`, `master:apps/web/package.json` (`@dagrejs/dagre ^3.1.1`). Keep: geometry rules. Discard: exact coordinates.
+- **Closed issue**　`canvas-layout-verification.md` (macOS part; Windows and Linux need corresponding CI).
+- **Tests**　`crates/canvas/tests/layout.rs`: `multirow_layout_has_no_overlaps`, `multirow_layout_respects_gap_floors`, `components_do_not_cross`, `tall_nodes_are_top_aligned_per_rank`, `rank_assignment_matches_dagre_reference`.
+- **Completion criteria**
+  - `cargo fmt --check` and `cargo clippy -p canvas --all-targets --locked -- --deny warnings` exit 0.
+  - `cargo test -p canvas --locked --test layout` passes on macOS, and the output contains the five test names above.
+  - The PR description lists rank differences between the Dagre reference and the Rust layout.
 
 ### CV-8
 
-**标题**　用旧版代码生成画布夹具并重跑兼容与查询测试
+**Title**　Generate canvas fixtures with the legacy code and rerun compatibility and query tests
 
-- **目的**　合成夹具不覆盖真实旧项目的字段形状；用旧版代码写出的画布核对往返、未知字段与查询字段。
-- **前置**　CV-2。
-- **文件**　创建 `crates/canvas/tests/fixtures/legacy-canvas-written.json`、`legacy-layout-reference.json`；修改 `crates/canvas/tests/document.rs`、`tests/query.rs`。
-- **接口**　无。
-- **步骤**
-  1. 若项目负责人提供了脱敏旧画布，直接放入夹具目录并跳到第 4 步；否则：`git worktree add ../Openflow-app-master-canvas master`。
-  2. 阅读 `master:apps/web/src/pages/workspace/canvasFile.ts` 与 `canvasFiles.ts` 的写出路径；写一个一次性 Node 脚本，用虚构内容构造包含分组、端口、`referenceOrder`、`promptModel`、`mediaTask`、旧式连线 ID、嵌套未知值的画布，经与旧版相同的序列化路径（`JSON.stringify`，缩进与旧版一致）写出。
-  3. 用同一内容调用 `master:apps/web/src/pages/workspace/panels/canvas/canvasQueries.ts` 的 `getCanvas`、`findCanvasNodes`、`getCanvasNodes`、`getCanvasEdges`，输出到 `legacy-layout-reference.json` 或旁路快照文件；完成后 `git worktree remove ../Openflow-app-master-canvas`。
-  4. 在 `tests/document.rs` 用新夹具重跑 `legacy_canvas_round_trips`、`legacy_edge_identifiers_round_trip`、`unedited_document_returns_original_bytes`（对新夹具的版本）；在 `tests/query.rs` 对照旧版查询输出字段，记录逐项差异。
-  5. PR 说明写明样本来源、脱敏方式和与旧版响应的差异。
-- **注意事项与陷阱**
-  - 夹具内容全部手写虚构，不含真实路径、凭据、用户内容。
-  - 旧夹具保留，新夹具用新文件名。
-  - 查询差异是预期内的（如分页游标形式），记录而不抹平，除非差异违反模块规格。
-  - 完成后确认 `git worktree list` 不含临时 worktree。
-- **日志与 i18n**　无日志；无 i18n。
-- **master 来源**　`master:apps/web/src/pages/workspace/canvasFile.ts`、`canvasFiles.ts`、`master:apps/web/src/pages/workspace/panels/canvas/canvasQueries.ts`。
-- **关闭的 issue**　`canvas-legacy-fixtures.md`。
-- **测试**　新夹具上的三个往返测试加 `query_fields_match_legacy_reference`。
-- **完成条件**
-  - `cargo test -p canvas --locked --test document --test query` 通过，输出含上述测试名。
-  - `git worktree list` 不含临时 worktree。
-  - `cargo fmt --check` 退出 0。
+- **Purpose**　Synthetic fixtures do not cover the field shapes of real legacy projects; canvases written by legacy code verify round-trips, unknown fields and query fields.
+- **Prerequisites**　CV-2.
+- **Files**　Create `crates/canvas/tests/fixtures/legacy-canvas-written.json` and `legacy-layout-reference.json`; modify `crates/canvas/tests/document.rs` and `tests/query.rs`.
+- **Interfaces**　None.
+- **Steps**
+  1. If the project owner supplies a sanitized legacy canvas, put it in the fixture directory and skip to step 4; otherwise: `git worktree add ../Openflow-app-master-canvas master`.
+  2. Read the writing paths of `master:apps/web/src/pages/workspace/canvasFile.ts` and `canvasFiles.ts`; write a one-off Node script that constructs, with fictional content, a canvas containing groups, ports, `referenceOrder`, `promptModel`, `mediaTask`, legacy-style connection IDs and nested unknown values, and writes it through the same serialization path as the legacy version (`JSON.stringify`, with indentation matching the legacy version).
+  3. Call `getCanvas`, `findCanvasNodes`, `getCanvasNodes` and `getCanvasEdges` of `master:apps/web/src/pages/workspace/panels/canvas/canvasQueries.ts` with the same content, outputting to `legacy-layout-reference.json` or a side snapshot file; when done, `git worktree remove ../Openflow-app-master-canvas`.
+  4. In `tests/document.rs`, rerun `legacy_canvas_round_trips`, `legacy_edge_identifiers_round_trip` and `unedited_document_returns_original_bytes` (the version for the new fixture); in `tests/query.rs`, compare the query output fields against the legacy version and record differences item by item.
+  5. State the sample source, sanitization method and differences from legacy responses in the PR description.
+- **Caveats and pitfalls**
+  - Fixture content is entirely hand-written fiction and contains no real paths, credentials or user content.
+  - Keep legacy fixtures; new fixtures use new file names.
+  - Query differences are expected (such as pagination cursor forms); record them rather than smoothing them over, unless a difference violates the module specification.
+  - When done, confirm that `git worktree list` does not contain the temporary worktree.
+- **Logging and i18n**　No logging; no i18n.
+- **master source**　`master:apps/web/src/pages/workspace/canvasFile.ts`, `canvasFiles.ts`, `master:apps/web/src/pages/workspace/panels/canvas/canvasQueries.ts`.
+- **Closed issue**　`canvas-legacy-fixtures.md`.
+- **Tests**　The three round-trip tests on the new fixture plus `query_fields_match_legacy_reference`.
+- **Completion criteria**
+  - `cargo test -p canvas --locked --test document --test query` passes, and the output contains the test names above.
+  - `git worktree list` does not contain the temporary worktree.
+  - `cargo fmt --check` exits 0.
 
 ### CV-9
 
-**标题**　测量 2k 与 5k 节点画布的解析、编辑与快照耗时
+**Title**　Measure parse, edit and snapshot durations for 2k and 5k node canvases
 
-- **目的**　迁移计划要求有基线；共享快照后需要证明成本。
-- **前置**　CV-6。
-- **文件**　创建 `crates/canvas/tests/performance.rs`。
-- **接口**　无；测试用 `#[ignore]` 标记。
-- **步骤**
-  1. 在测试里程序化生成 2 000 与 5 000 节点的画布 JSON（每节点含 2 KiB 左右的 `data`，每 5 个节点一条连线）。
-  2. 对每个规模各运行 5 次取中位数，打印 `name=<操作> nodes=<n> median_ms=<毫秒>`：`parse`、`move_one_node`、`move_one_hundred_nodes`、`undo_then_redo`、`to_bytes`、`shared_document`、`edit_with_live_snapshot`。
-  3. 峰值内存用 `rustix::process::getrusage` 的 `ru_maxrss`（若 `canvas` 清单没有 `rustix`，改用 `/usr/bin/time -l cargo test ...` 的外部测量并写入 PR 说明，不新增依赖）。
-  4. 与旧版基线对照：在 `master` 工作树用 Node 对同样的 JSON 做 `JSON.parse` 与 `JSON.stringify`，记录耗时，写入 PR 说明。
-  5. 超过迁移计划门槛时，在同一次修复中优化并重测。
-- **注意事项与陷阱**
-  - 必须 `--release`。
-  - 不在默认 `cargo test` 运行，用 `-- --ignored`。
-  - 记录设备型号、系统版本、Rust 版本。
-  - `shared_document` 应当与节点数无关；若随规模增长，说明 CV-6 有深拷贝缺陷。
-- **日志与 i18n**　无日志；无 i18n。
-- **master 来源**　无逐项来源；基线用 `JSON.parse`/`JSON.stringify` 对照。
-- **关闭的 issue**　`canvas-performance.md`。
-- **测试**　`crates/canvas/tests/performance.rs`：`measure_parse_and_serialize`、`measure_moves_and_history`、`measure_shared_snapshot`。
-- **完成条件**
-  - `cargo test -p canvas --release --test performance -- --ignored --nocapture` 在 macOS 退出 0 并输出每个规模的七行 `median_ms`。
-  - 数字写入 PR 说明。
-  - `cargo fmt --check`、`cargo clippy -p canvas --all-targets --locked -- --deny warnings` 退出 0。
+- **Purpose**　The migration plan requires a baseline; after shared snapshots, the cost needs to be demonstrated.
+- **Prerequisites**　CV-6.
+- **Files**　Create `crates/canvas/tests/performance.rs`.
+- **Interfaces**　None; tests are marked `#[ignore]`.
+- **Steps**
+  1. In the test, programmatically generate canvas JSON with 2,000 and 5,000 nodes (each node with about 2 KiB of `data`, one connection every 5 nodes).
+  2. For each scale, run 5 times and take the median, printing `name=<operation> nodes=<n> median_ms=<milliseconds>`: `parse`, `move_one_node`, `move_one_hundred_nodes`, `undo_then_redo`, `to_bytes`, `shared_document`, `edit_with_live_snapshot`.
+  3. Use `ru_maxrss` of `rustix::process::getrusage` for peak memory (if `rustix` is not in the `canvas` manifest, use external measurement with `/usr/bin/time -l cargo test ...` and write it into the PR description, without adding a dependency).
+  4. Compare against the legacy baseline: in the `master` worktree, use Node to `JSON.parse` and `JSON.stringify` the same JSON, record durations and write them into the PR description.
+  5. When the migration plan thresholds are exceeded, optimize and re-measure in the same fix.
+- **Caveats and pitfalls**
+  - `--release` is required.
+  - Not run in the default `cargo test`; use `-- --ignored`.
+  - Record the device model, system version and Rust version.
+  - `shared_document` should be independent of node count; if it grows with scale, CV-6 has a deep-copy defect.
+- **Logging and i18n**　No logging; no i18n.
+- **master source**　No item-by-item source; the baseline uses `JSON.parse`/`JSON.stringify` for comparison.
+- **Closed issue**　`canvas-performance.md`.
+- **Tests**　`crates/canvas/tests/performance.rs`: `measure_parse_and_serialize`, `measure_moves_and_history`, `measure_shared_snapshot`.
+- **Completion criteria**
+  - `cargo test -p canvas --release --test performance -- --ignored --nocapture` exits 0 on macOS and prints seven `median_ms` lines per scale.
+  - The numbers are written into the PR description.
+  - `cargo fmt --check` and `cargo clippy -p canvas --all-targets --locked -- --deny warnings` exit 0.
 
 ## providers
 
 ### PRV-1
 
-**契约层：恢复、请求、文件缓存与只读重试的类型**
+**Contract layer: types for recovery, requests, file caching and read-only retries**
 
-- **目的**：先固定所有后续任务共用的类型与端口，让 PRV-2 至 PRV-5 在不同文件里并行实现。缺少它们，恢复语义、下载、文本上传与适配器无法独立编译。
-- **前置**：无。读 [providers 模块规格](../modules/providers.md) 的[恢复](../modules/providers.md#恢复)、[契约](../modules/providers.md#契约contracts)与[事件与错误](../modules/providers.md#事件与错误)。
-- **文件**：
-  - 修改 `crates/providers/src/contracts.rs`：类型与 trait。
-  - 修改 `crates/providers/src/providers.rs`：新增 `mod readonly;`。
-  - 创建 `crates/providers/src/readonly.rs`：只读重试辅助。
-  - 修改 `crates/providers/src/media.rs`、`template.rs`、`builtin.rs`、`text.rs` 和 `crates/providers/tests/*.rs`：只改因签名变化而无法编译的调用点，不改行为。
-- **接口**：
-  - `ProviderTaskData.remote_id: Option<String>`。
-  - `MediaProviderPlugin::legacy_task_data(&self, &Map<String, Value>) -> Option<ProviderTaskData>`，默认返回 `None`。
-  - `ProviderRegistry::register_plugin(&mut self, config: MediaProviderConfig, plugin: Arc<dyn MediaProviderPlugin>)`；删除原不带配置的 `register_plugin`，原 `register_plugin_with_config` 改名为 `register_plugin`；`connection_revision` 取 `config.connection_revision`，不再等于 `adapter_identity`。
-  - `VideoMode { Named(String), References(Vec<ReferenceMode>) }`、`ReferenceMode { media_type, count }`、`ReferenceSlot { Media { media_type, index }, FirstFrame, LastFrame, Text }`；`VideoRequest.mode: Option<VideoMode>`、`VideoRequest.reference_order: Vec<ReferenceSlot>`。
-  - `MessageBlock::Video { input }`、`MessageBlock::Document { input }` 及构造器 `video`、`document`。
-  - `ProviderError::RequestTooLarge` 增加 `budget: RequestBudget`（`Request`、`Images`、`Upload`、`Upstream`）、`image_index: Option<usize>`，`size` 改为 `Option<u64>`；稳定码不变。
-  - `FileCache`、`FileCacheKey`、`CachedFile`、`TextClient::with_file_cache`、`TextRequestLimits`、`TextRequestLimits::node_generation()`、`TextRequest::validate_limits`（只声明与默认值，实现留给 PRV-3）。
-  - `readonly::retry<T>(deadline: Duration, cancel: &CancellationToken, operation: impl FnMut() -> BoxFuture<Result<T, ProviderError>>) -> Result<T, ProviderError>`：最多重试两次，退避起点 500 毫秒翻倍，429 的 `retry_after_seconds` 与退避取较大者，超出剩余期限的等待不发生并返回最近一次错误。
-  - 进度码常量 `providers.submitting`、`providers.downloading`、`providers.checkpoint_unsaved`。
-- **步骤**：
-  1. 在 `contracts.rs` 按上列修改类型，所有新增结构体与枚举加 `#[non_exhaustive]` 与构造器。
-  2. 创建 `readonly.rs`，实现 `retry` 和 `DEFAULT_*` 期限常量（模型列表 30 秒、报价 8 秒、余额 20 秒）。
-  3. 修复编译：`remote_id` 的读写处用 `Option`，`register_plugin` 的调用点补 `MediaProviderConfig`，`RequestTooLarge` 的构造点补新字段（`budget` 按现有语义填写）。
-  4. 在 `contracts.rs` 的单元测试覆盖：新类型的 serde 往返（`remote_id` 缺失、`VideoMode` 两种形式）、`ProviderError::RequestTooLarge` 的稳定码与 `AppError` 参数。
-  5. 在 `readonly.rs` 的单元测试用 `tokio::time::pause` 覆盖：一次成功、两次后成功、期限耗尽、取消、`Retry-After` 超出剩余期限。
-- **注意事项与陷阱**：
-  - 行为改动留给 PRV-2 至 PRV-5；本任务只让它们有类型可用。
-  - 序列化字段名保持 camelCase 与旧检查点兼容，`remote_id` 缺失不能当作错误。
-  - `register_plugin` 改名是破坏性变更，`crates/app` 若已调用需由 app 任务同步；本任务不修改 `crates/app`，只在 PR 描述列出受影响调用点。
-- **测试**：上述单元测试；现有 `tests/media_recovery.rs`、`media_adapters.rs`、`text_protocols.rs`、`text_config.rs` 仅改签名后全部仍通过。
-- **日志**：`readonly::retry` 每次重试记 `debug`（字段 `attempt`、`wait_ms`、`error.code`），不记 URL 与正文。
-- **i18n**：新增 `RequestTooLarge` 的参数 `budget`、`limit`、`size`、`image_index` 与进度码 `providers.checkpoint_unsaved`、`providers.submitting`、`providers.downloading`，由 `ui` 增加对应键。
-- **来源 master**：`apps/server/src/utils/media/schemas.ts`、`utils/ai/files.ts`、`utils/ai/models.ts`、`utils/media/billing.ts`、`packages/providers/types.d.ts`。
-- **完成条件**：通用命令（providers）全部退出 0；`cargo test -p providers --locked --lib` 报告新增的 contracts 与 readonly 用例通过；在 `rg "register_plugin_with_config" crates/providers` 无输出。
-- **关闭的 issue**：`providers-plugin-config-binding`（契约部分）、`providers-read-only-retries`（辅助部分）、`providers-recovery-semantics`（契约部分）、`providers-request-coverage`（契约部分）、`providers-files-upload`（契约部分）。
+- **Purpose**: Fix the types and ports shared by all subsequent tasks first, so PRV-2 to PRV-5 can be implemented in parallel in different files. Without them, recovery semantics, downloads, text uploads and adapters cannot compile independently.
+- **Prerequisites**: None. Read [recovery](../modules/providers.md#恢复), [contracts](../modules/providers.md#契约contracts) and [events and errors](../modules/providers.md#事件与错误) of the [providers module specification](../modules/providers.md).
+- **Files**:
+  - Modify `crates/providers/src/contracts.rs`: types and traits.
+  - Modify `crates/providers/src/providers.rs`: add `mod readonly;`.
+  - Create `crates/providers/src/readonly.rs`: read-only retry helper.
+  - Modify `crates/providers/src/media.rs`, `template.rs`, `builtin.rs`, `text.rs` and `crates/providers/tests/*.rs`: change only call sites that fail to compile due to signature changes, without changing behavior.
+- **Interfaces**:
+  - `ProviderTaskData.remote_id: Option<String>`.
+  - `MediaProviderPlugin::legacy_task_data(&self, &Map<String, Value>) -> Option<ProviderTaskData>`, defaulting to `None`.
+  - `ProviderRegistry::register_plugin(&mut self, config: MediaProviderConfig, plugin: Arc<dyn MediaProviderPlugin>)`; delete the original `register_plugin` without configuration, rename the original `register_plugin_with_config` to `register_plugin`; `connection_revision` takes `config.connection_revision` and no longer equals `adapter_identity`.
+  - `VideoMode { Named(String), References(Vec<ReferenceMode>) }`, `ReferenceMode { media_type, count }`, `ReferenceSlot { Media { media_type, index }, FirstFrame, LastFrame, Text }`; `VideoRequest.mode: Option<VideoMode>`, `VideoRequest.reference_order: Vec<ReferenceSlot>`.
+  - `MessageBlock::Video { input }`, `MessageBlock::Document { input }` and the constructors `video`, `document`.
+  - `ProviderError::RequestTooLarge` gains `budget: RequestBudget` (`Request`, `Images`, `Upload`, `Upstream`) and `image_index: Option<usize>`, and `size` becomes `Option<u64>`; stable codes are unchanged.
+  - `FileCache`, `FileCacheKey`, `CachedFile`, `TextClient::with_file_cache`, `TextRequestLimits`, `TextRequestLimits::node_generation()`, `TextRequest::validate_limits` (declarations and defaults only; implementation is left to PRV-3).
+  - `readonly::retry<T>(deadline: Duration, cancel: &CancellationToken, operation: impl FnMut() -> BoxFuture<Result<T, ProviderError>>) -> Result<T, ProviderError>`: retries at most twice, with backoff starting at 500 milliseconds and doubling, the larger of a 429's `retry_after_seconds` and the backoff, and a wait exceeding the remaining deadline not happening while the most recent error is returned.
+  - Progress code constants `providers.submitting`, `providers.downloading`, `providers.checkpoint_unsaved`.
+- **Steps**:
+  1. In `contracts.rs`, modify types per the list above, adding `#[non_exhaustive]` and constructors to all new structs and enums.
+  2. Create `readonly.rs`, implementing `retry` and `DEFAULT_*` deadline constants (30 seconds for model lists, 8 seconds for price, 20 seconds for balance).
+  3. Fix compilation: use `Option` where `remote_id` is read and written, add `MediaProviderConfig` at `register_plugin` call sites, and add the new fields at `RequestTooLarge` construction sites (`budget` per existing semantics).
+  4. Cover in `contracts.rs` unit tests: serde round-trips of new types (missing `remote_id`, both `VideoMode` forms), the stable code of `ProviderError::RequestTooLarge` and its `AppError` parameters.
+  5. Cover in `readonly.rs` unit tests with `tokio::time::pause`: one success, success after two failures, deadline exhaustion, cancellation, and `Retry-After` exceeding the remaining deadline.
+- **Caveats and pitfalls**:
+  - Behavior changes are left to PRV-2 to PRV-5; this task only makes types available.
+  - Serialized field names stay camelCase for compatibility with legacy checkpoints, and a missing `remote_id` must not be treated as an error.
+  - The `register_plugin` rename is a breaking change; if `crates/app` already calls it, the app task must sync; this task does not modify `crates/app` and only lists affected call sites in the PR description.
+- **Tests**: The unit tests above; the existing `tests/media_recovery.rs`, `media_adapters.rs`, `text_protocols.rs` and `text_config.rs` all still pass after signature-only changes.
+- **Logging**: `readonly::retry` logs each retry at `debug` (fields `attempt`, `wait_ms`, `error.code`), without URLs or bodies.
+- **i18n**: For the new `RequestTooLarge` parameters `budget`, `limit`, `size` and `image_index`, and the progress codes `providers.checkpoint_unsaved`, `providers.submitting` and `providers.downloading`, `ui` adds the corresponding keys.
+- **master source**: `apps/server/src/utils/media/schemas.ts`, `utils/ai/files.ts`, `utils/ai/models.ts`, `utils/media/billing.ts`, `packages/providers/types.d.ts`.
+- **Completion criteria**: The common commands (providers) all exit 0; `cargo test -p providers --locked --lib` reports the new contracts and readonly cases passing; `rg "register_plugin_with_config" crates/providers` has no output.
+- **Closed issue**: `providers-plugin-config-binding` (contract part), `providers-read-only-retries` (helper part), `providers-recovery-semantics` (contract part), `providers-request-coverage` (contract part), `providers-files-upload` (contract part).
 
 ### PRV-2
 
-**恢复状态机与下载规则**
+**Recovery state machine and download rules**
 
-- **目的**：让 `MediaClient` 的恢复、保存失败、下载与刷新与规格一致，避免重复付费和丢失已产出的结果。
-- **前置**：PRV-1。
-- **文件**：修改 `crates/providers/src/media.rs`；修改 `crates/providers/tests/media_recovery.rs`；创建 `crates/providers/tests/media_download.rs`。
-- **接口**：
-  - 无新增公开签名；行为按规格的[下载](../modules/providers.md#下载)与[恢复](../modules/providers.md#恢复)。
-  - 内部：`download_asset(client, task_id, asset, timeouts, cancel)`、`refresh_assets`（经适配器恢复端口）、`detect_mime(bytes, hint)`、`MEDIA_EXTENSIONS` 白名单。
-- **步骤**：
-  1. `resume`：核对 `provider_id`；`adapter_identity`、`connection_revision` 不同时不再返回 `InvalidConfig`，改为记录 `debug` 并继续；空 `adapter_identity` 跳过比较；`Prepared` 且无远端 ID、无资产时返回 `ResultUnknown`，不是 `NotSubmitted`。
-  2. 保存失败按规格表统一：`Prepared` 保存失败返回 `NotSubmitted`；`Accepted` 保存失败保留内存远端 ID、不调用 `cancel`、发出进度码 `providers.checkpoint_unsaved` 并继续轮询；同步结果与 `ResultsAvailable` 保存失败返回 `ResultUnknown`，不下载。
-  3. 提交前发 `providers.submitting` 进度，下载前发 `providers.downloading` 进度。
-  4. 资源列表同时含 URL 与字节时，只在全部为 URL 时写 `assets`，否则只写 `asset_count`。
-  5. 下载：共享 `reqwest` 客户端改为自定义重定向策略（最多 5 次、目标必须 HTTPS 或回环 HTTP、无用户信息、拒绝私网/链路本地/回环目标除非初始地址本身是回环，跨主机后移除认证头）；整次下载受 `MediaTimeouts.download` 限制；累计超过 100 MiB 中止；魔数检测 MIME，类型须属于请求的媒体类型且在白名单内，否则 `BadResponse`。
-  6. 401/403/404/410：有 `provider_data` 时经适配器恢复端口刷新一次并按原索引替换，刷新后数量变化即中止；没有远端 ID 返回 `ResultUnknown`；其他下载失败在重试用尽后返回 `ResultUnknown` 并保持 `ResultsAvailable`。
-  7. 旧检查点：`provider_data` 缺失但存在旧 `providerData` 的 `extra` 时调用 `legacy_task_data`。
-  8. 同步更新 `tests/media_recovery.rs` 中与旧行为相反的用例，补新用例。
-- **注意事项与陷阱**：
-  - 下载不得对供应商认证头做跨主机转发；自定义重定向策略要在每一跳重新检查，不能只检查最终地址。
-  - 刷新只做一次，同一任务内第二次失败直接 `ResultUnknown`。
-  - 所有 `wiremock` 服务只监听回环；私网拒绝测试用单元测试直接调用判定函数，不去访问真实私网地址。
-  - 不得把签名 URL 写入日志与错误文本。
-- **测试**：
-  - `media_recovery.rs`：`Prepared` 无远端 ID 的 `resume`；身份变化与空身份仍恢复且调用提交次数为 0；三种保存失败；混有字节的结果不写 `assets`；`files` 不被覆盖（用内存 sink 实现合并语义）；`legacy_task_data` 路径。
-  - `media_download.rs`：重定向成功、跨主机不带认证、超过 5 次、重定向到私网被拒、下载期限超时、伪装 MIME、超过 100 MiB、白名单外 MIME、过期后刷新成功、刷新后数量变化、无远端 ID 返回 `ResultUnknown`、进度码顺序。
-- **日志**：`task_id` span 内记录提交、轮询、下载、刷新、终态；`checkpoint_unsaved` 与 `ResultUnknown` 记 `warn`；不记录 URL、提示词与正文；错误只在处理它的这里记一次。
-- **i18n**：沿用 `providers.*` 稳定码；新增进度码键见 PRV-1。
-- **来源 master**：`apps/server/src/utils/media/generation.ts`（`downloadAsset`、`assetBytes`、`resumableAssets`）、`utils/media/priceReference.ts`（`detectMimeType`）、`utils/media/tasks.ts`。
-- **完成条件**：通用命令（providers）退出 0；`cargo test -p providers --locked --test media_recovery --test media_download` 报告全部用例通过。
-- **关闭的 issue**：`providers-recovery-semantics`、`providers-download-validation`、`providers-signed-url-refresh`、`providers-legacy-checkpoint`（解析与恢复部分）、`providers-plugin-config-binding`。
+- **Purpose**: Make `MediaClient` recovery, save failures, downloads and refreshes match the specification, avoiding duplicate payment and loss of already produced results.
+- **Prerequisites**: PRV-1.
+- **Files**: Modify `crates/providers/src/media.rs`; modify `crates/providers/tests/media_recovery.rs`; create `crates/providers/tests/media_download.rs`.
+- **Interfaces**:
+  - No new public signatures; behavior follows the specification's [download](../modules/providers.md#下载) and [recovery](../modules/providers.md#恢复).
+  - Internal: `download_asset(client, task_id, asset, timeouts, cancel)`, `refresh_assets` (through the adapter recovery port), `detect_mime(bytes, hint)`, the `MEDIA_EXTENSIONS` whitelist.
+- **Steps**:
+  1. `resume`: check `provider_id`; when `adapter_identity` or `connection_revision` differ, no longer return `InvalidConfig`, instead log `debug` and continue; an empty `adapter_identity` skips the comparison; `Prepared` with no remote ID and no assets returns `ResultUnknown`, not `NotSubmitted`.
+  2. Save failures follow the specification table uniformly: a `Prepared` save failure returns `NotSubmitted`; an `Accepted` save failure keeps the remote ID in memory, does not call `cancel`, emits the progress code `providers.checkpoint_unsaved` and continues polling; a save failure for a synchronous result or `ResultsAvailable` returns `ResultUnknown` without downloading.
+  3. Emit the `providers.submitting` progress before submission and `providers.downloading` before download.
+  4. When the asset list contains both URLs and bytes, write `assets` only when all are URLs; otherwise write only `asset_count`.
+  5. Download: change the shared `reqwest` client to a custom redirect policy (at most 5, targets must be HTTPS or loopback HTTP, no user information, reject private/link-local/loopback targets unless the initial address itself is loopback, remove authentication headers after a cross-host hop); the whole download is limited by `MediaTimeouts.download`; abort when the cumulative total exceeds 100 MiB; detect MIME by magic bytes, and the type must belong to the requested media type and be in the whitelist, otherwise `BadResponse`.
+  6. 401/403/404/410: when `provider_data` exists, refresh once through the adapter recovery port and replace by original index, aborting if the count changes after the refresh; without a remote ID return `ResultUnknown`; other download failures return `ResultUnknown` after retries are exhausted while staying at `ResultsAvailable`.
+  7. Legacy checkpoints: when `provider_data` is missing but the legacy `providerData` exists in `extra`, call `legacy_task_data`.
+  8. Synchronously update the cases in `tests/media_recovery.rs` that contradict the old behavior, and add new cases.
+- **Caveats and pitfalls**:
+  - Downloads must not forward provider authentication headers across hosts; the custom redirect policy must re-check on every hop, not only the final address.
+  - Refresh happens only once; a second failure within the same task goes straight to `ResultUnknown`.
+  - All `wiremock` services listen only on loopback; private-target rejection tests call the decision function directly in unit tests instead of accessing real private addresses.
+  - Do not write signed URLs into logs or error text.
+- **Tests**:
+  - `media_recovery.rs`: `resume` of `Prepared` with no remote ID; identity changes and empty identities still recover with zero submission calls; the three save failures; results mixed with bytes do not write `assets`; `files` are not overwritten (use an in-memory sink to implement merge semantics); the `legacy_task_data` path.
+  - `media_download.rs`: successful redirects, no authentication across hosts, more than 5 redirects, redirects to private addresses rejected, download deadline timeouts, disguised MIME, more than 100 MiB, MIME outside the whitelist, successful refresh after expiry, count changes after refresh, `ResultUnknown` without a remote ID, progress code order.
+- **Logging**: Record submission, polling, download, refresh and terminal states inside the `task_id` span; `checkpoint_unsaved` and `ResultUnknown` are logged at `warn`; do not record URLs, prompts or bodies; errors are logged once, here, where they are handled.
+- **i18n**: Follow the `providers.*` stable codes; see PRV-1 for new progress code keys.
+- **master source**: `apps/server/src/utils/media/generation.ts` (`downloadAsset`, `assetBytes`, `resumableAssets`), `utils/media/priceReference.ts` (`detectMimeType`), `utils/media/tasks.ts`.
+- **Completion criteria**: The common commands (providers) exit 0; `cargo test -p providers --locked --test media_recovery --test media_download` reports all cases passing.
+- **Closed issue**: `providers-recovery-semantics`, `providers-download-validation`, `providers-signed-url-refresh`, `providers-legacy-checkpoint` (parsing and recovery parts), `providers-plugin-config-binding`.
 
 ### PRV-3
 
-**文本路径：文件上传、请求上限与只读重试**
+**Text path: file uploads, request limits and read-only retries**
 
-- **目的**：补齐旧版 DeepSeek 文件上传、请求预算细节、工具 schema 处理与模型列表重试。
-- **前置**：PRV-1。
-- **文件**：修改 `crates/providers/src/text.rs`；修改 `crates/providers/tests/text_protocols.rs`；创建 `crates/providers/tests/text_files.rs`。
-- **接口**：实现 PRV-1 声明的 `TextClient::with_file_cache`、`TextRequestLimits::node_generation()`、`TextRequest::validate_limits`；内部 `DeepSeekFiles`（来源识别、上传、替换引用）。
-- **步骤**：
-  1. 来源识别：`api_url` 为 `https://api.deepseek.com`，路径为空、`/v1`、`/anthropic`、`/anthropic/v1`，无用户信息、查询与片段，协议为三协议之一。
-  2. 上传：图片（jpeg/png/gif/webp）单文件 ≤64 MiB、总量 ≤200 MiB、≤600 张；`POST https://api.deepseek.com/files`，表单字段 `purpose=user_data`、`expires_after[anchor]=created_at`、`expires_after[seconds]=604800`、文件名 `openflow-<内容 SHA-256 前 16 位>.<扩展名>`，请求头 `Connection: close`；响应须含非空 `id` 与 `expires_at`（秒），且晚于当前时间一小时以上，否则 `BadResponse`；Anthropic 协议加 `anthropic-beta: files-api-2025-04-14`（与已有值合并去重）。
-  3. 引用：OpenAI Chat 用 `{type:"file", file_id}`，Responses 用 `{type:"input_image", file_id}`，Anthropic 用 `{type:"image", source:{type:"file", file_id}}`；上传后的文件不再占内联图片预算。
-  4. 缓存：键为（provider_id, 内容 SHA-256），命中且过期时间晚于当前一小时以上才复用；失效响应（HTTP 400/404/422 且错误体指明文件过期、删除、不存在或不属于该账户）时移除缓存项、重传并重试一次，仍失败按供应商错误返回。视频输入返回说明文本（"当前 DeepSeek 接口不接收视频输入"之类，作为稳定的内部文本块，不是 UI 文案）。
-  5. 请求预算：默认图片 20 MiB、请求体 32 MiB；超限返回 `RequestTooLarge`，带预算种类、上限、实际字节数与首个超限图片索引；上游 413 映射到 `RequestBudget::Upstream`。
-  6. 工具 schema：发送前剥离 `$defs` 与 `definitions` 引用并内联为自包含 schema。
-  7. 实现 `validate_limits` 与 `node_generation()`（消息 2000、每条块 1000、工具 32、工具参数 100 KB、系统提示 100 000 字符、整体 8 MB）。
-  8. 序列化 `MessageBlock::Video` 与 `Document`：协议不支持时返回 `Unsupported`。
-  9. `list_models` 经 `readonly::retry`，期限 30 秒。
-- **注意事项与陷阱**：
-  - 上传失败不能静默回退为内联，否则会触碰预算且掩盖错误。
-  - 缓存键只含内容哈希与供应商 ID，不含密钥。
-  - `agent` 的会话请求不套用 `node_generation()` 上限。
-  - 文件内容与文件名中的哈希不得写入日志。
-- **测试**：`text_files.rs` 用 `wiremock` 覆盖三协议的上传与引用、缓存命中、过期、失效 ID 重试一次、超限、`FileCache` 内存假实现；`text_protocols.rs` 补 `$defs` 剥离、413 映射、预算字段、`list_models` 重试（一次成功、两次后成功、期限耗尽）、视频块 `Unsupported`。
-- **日志**：`debug` 记录来源识别结果、上传字节数、缓存命中；失效重试记 `debug`；不记请求正文。
-- **i18n**：`providers.request_too_large` 参数键见 PRV-1；无其他用户可见文本。
-- **来源 master**：`apps/server/src/utils/ai/files.ts`、`requestFiles.ts`、`utils/ai/index.ts`（`portableTools`）、`routes/ai/generate.ts`、`utils/ai/models.ts`。
-- **完成条件**：通用命令（providers）退出 0；`cargo test -p providers --locked --test text_protocols --test text_files` 全部通过。
-- **关闭的 issue**：`providers-files-upload`、`providers-request-coverage`（文本部分）、`providers-read-only-retries`（模型列表）。
+- **Purpose**: Complete the legacy DeepSeek file upload, request budget details, tool schema handling and model list retries.
+- **Prerequisites**: PRV-1.
+- **Files**: Modify `crates/providers/src/text.rs`; modify `crates/providers/tests/text_protocols.rs`; create `crates/providers/tests/text_files.rs`.
+- **Interfaces**: Implement `TextClient::with_file_cache`, `TextRequestLimits::node_generation()` and `TextRequest::validate_limits` declared by PRV-1; internal `DeepSeekFiles` (source recognition, upload, reference replacement).
+- **Steps**:
+  1. Source recognition: `api_url` is `https://api.deepseek.com`, with paths empty, `/v1`, `/anthropic` or `/anthropic/v1`, no user information, query or fragment, and the protocol is one of the three.
+  2. Upload: images (jpeg/png/gif/webp) at most 64 MiB per file, at most 200 MiB in total and at most 600 images; `POST https://api.deepseek.com/files` with form fields `purpose=user_data`, `expires_after[anchor]=created_at`, `expires_after[seconds]=604800`, file name `openflow-<first 16 characters of the content SHA-256>.<extension>`, and the header `Connection: close`; the response must contain a non-empty `id` and `expires_at` (seconds) later than one hour from now, otherwise `BadResponse`; for the Anthropic protocol add `anthropic-beta: files-api-2025-04-14` (merging with existing values and deduplicating).
+  3. References: OpenAI Chat uses `{type:"file", file_id}`, Responses uses `{type:"input_image", file_id}`, Anthropic uses `{type:"image", source:{type:"file", file_id}}`; uploaded files no longer count against the inline image budget.
+  4. Cache: the key is (provider_id, content SHA-256), reused only when present and expiring later than one hour from now; on an invalid response (HTTP 400/404/422 with a body stating the file is expired, deleted, missing or not owned by this account), remove the cache entry, re-upload and retry once, returning the provider error if it still fails. Video input returns an explanatory text (such as "the current DeepSeek API does not accept video input", as a stable internal text block, not UI copy).
+  5. Request budget: 20 MiB of images and 32 MiB request body by default; exceeding returns `RequestTooLarge` with the budget kind, limit, actual byte count and the index of the first over-limit image; an upstream 413 maps to `RequestBudget::Upstream`.
+  6. Tool schema: strip `$defs` and `definitions` references before sending and inline them into a self-contained schema.
+  7. Implement `validate_limits` and `node_generation()` (2000 messages, 1000 blocks per message, 32 tools, 100 KB tool arguments, 100 000 characters of system prompt, 8 MB overall).
+  8. Serialize `MessageBlock::Video` and `Document`: return `Unsupported` when the protocol does not support them.
+  9. `list_models` goes through `readonly::retry` with a 30-second deadline.
+- **Caveats and pitfalls**:
+  - Upload failures must not silently fall back to inline, which would hit budgets and mask errors.
+  - Cache keys contain only content hashes and provider IDs, not keys.
+  - `agent` session requests do not apply the `node_generation()` limits.
+  - File content and hashes in file names must not be logged.
+- **Tests**: `text_files.rs` uses `wiremock` to cover uploads and references for the three protocols, cache hits, expiry, one retry for invalid IDs, overruns and the in-memory `FileCache` fake; `text_protocols.rs` adds `$defs` stripping, 413 mapping, budget fields, `list_models` retries (one success, success after two failures, deadline exhaustion) and video block `Unsupported`.
+- **Logging**: `debug` records source recognition results, uploaded byte counts and cache hits; invalid-ID retries are logged at `debug`; no request bodies.
+- **i18n**: For `providers.request_too_large` parameter keys see PRV-1; no other user-visible text.
+- **master source**: `apps/server/src/utils/ai/files.ts`, `requestFiles.ts`, `utils/ai/index.ts` (`portableTools`), `routes/ai/generate.ts`, `utils/ai/models.ts`.
+- **Completion criteria**: The common commands (providers) exit 0; `cargo test -p providers --locked --test text_protocols --test text_files` all pass.
+- **Closed issue**: `providers-files-upload`, `providers-request-coverage` (text part), `providers-read-only-retries` (model lists).
 
 ### PRV-4
 
-**声明式模板：边界执行与只读重试**
+**Declarative templates: boundary enforcement and read-only retries**
 
-- **目的**：让版本 1 的能力边界被测试证明，并让报价与余额遵守只读期限与重试。
-- **前置**：PRV-1。
-- **文件**：修改 `crates/providers/src/template.rs`；创建 `crates/providers/tests/template_adapter.rs`。
-- **接口**：无新公开签名；模板解析对边界外字段返回 `InvalidConfig`。
-- **步骤**：
-  1. 报价与余额请求经 `readonly::retry`（报价 8 秒、余额 20 秒）。
-  2. 解析时拒绝边界外内容：multipart 或非 JSON 提交体、表达式与拼接、POST 轮询、远程 `models` 映射、令牌刷新字段、未知的认证类型；错误消息只含字段名。
-  3. 提交、轮询与只读请求保持不跟随重定向；下载由 `MediaClient` 统一处理（PRV-2），模板只返回 URL。
-  4. 保持 `adapter_identity` 为定义内容的 SHA-256，`connection_revision` 来自注册配置。
-- **注意事项与陷阱**：
-  - 不得放宽版本 1 的任何解析规则；新增能力必须走新版本，且需所有者决定（见模块规格待定问题）。
-  - 拒绝用例要断言错误变体与字段名，而不是只断言"失败"。
-- **测试**：`template_adapter.rs`：边界表每一行一个拒绝用例；报价一次成功、两次后成功、期限耗尽、取消；余额同上；`Retry-After` 超出剩余期限不重试。
-- **日志**：模板未知字段记 `debug`；重试记 `debug`；不记 URL 查询与凭据。
-- **i18n**：沿用 `providers.invalid_config`；无新增。
-- **来源 master**：`packages/providers/types.d.ts`（`modelsUrl`、`processMedia` 为不迁移项）、`utils/media/billing.ts`。
-- **完成条件**：通用命令（providers）退出 0；`cargo test -p providers --locked --test template_adapter --test media_adapters` 通过。
-- **关闭的 issue**：`providers-template-v1-limits`、`providers-read-only-retries`（模板部分）。
+- **Purpose**: Have tests prove the capability boundaries of version 1, and make price and balance follow read-only deadlines and retries.
+- **Prerequisites**: PRV-1.
+- **Files**: Modify `crates/providers/src/template.rs`; create `crates/providers/tests/template_adapter.rs`.
+- **Interfaces**: No new public signatures; template parsing returns `InvalidConfig` for out-of-boundary fields.
+- **Steps**:
+  1. Price and balance requests go through `readonly::retry` (8 seconds for price, 20 seconds for balance).
+  2. Reject out-of-boundary content during parsing: multipart or non-JSON submission bodies, expressions and concatenation, POST polling, remote `models` mappings, token refresh fields, unknown authentication types; error messages contain only field names.
+  3. Submission, polling and read-only requests keep not following redirects; downloads are handled uniformly by `MediaClient` (PRV-2), and templates return only URLs.
+  4. Keep `adapter_identity` as the SHA-256 of the definition content, and `connection_revision` from the registration configuration.
+- **Caveats and pitfalls**:
+  - Do not loosen any parsing rule of version 1; new capabilities must go through a new version and require an owner decision (see the module specification's open questions).
+  - Rejection cases must assert the error variant and field name, not merely "failure".
+- **Tests**: `template_adapter.rs`: one rejection case per row of the boundary table; price with one success, success after two failures, deadline exhaustion and cancellation; balance likewise; `Retry-After` exceeding the remaining deadline is not retried.
+- **Logging**: Unknown template fields at `debug`; retries at `debug`; no URL queries or credentials.
+- **i18n**: Follow `providers.invalid_config`; no additions.
+- **master source**: `packages/providers/types.d.ts` (`modelsUrl` and `processMedia` are non-migrated), `utils/media/billing.ts`.
+- **Completion criteria**: The common commands (providers) exit 0; `cargo test -p providers --locked --test template_adapter --test media_adapters` passes.
+- **Closed issue**: `providers-template-v1-limits`, `providers-read-only-retries` (template part).
 
 ### PRV-5
 
-**内置火山适配器：本地化键、模式与引用顺序**
+**Built-in Volcengine adapter: localization keys, modes and reference order**
 
-- **目的**：移除业务 crate 中的界面文案，并让内置适配器处理新的请求字段。
-- **前置**：PRV-1。
-- **文件**：修改 `crates/providers/src/builtin.rs`；创建 `crates/providers/tests/builtin_adapter.rs`。
-- **接口**：描述符 `rules` 中的字符串全部是本地化键，字段名 `titleKey`、`messageKey`，键名以 `providers.rules.volcengine.` 开头。
-- **步骤**：
-  1. 把 `builtin.rs` 中中文规则标题、校验消息和说明改为键，descriptor 内不留 CJK 字符。
-  2. 适配器按 `VideoMode` 数组与 `reference_order` 处理 Seedance 的多参考；描述符声明是否支持引用顺序，不支持时忽略该字段。
-  3. 提交、任务、下载期限继续由 `MediaTimeouts` 声明（提交 300 秒、任务 45 分钟、下载 120 秒）。
-  4. 模型清单保持可被设置覆盖；是否补充其他型号待所有者决定（见模块规格待定问题），本任务不新增型号。
-- **注意事项与陷阱**：供应商名称等专有名词的 `label` 可保留原文；规则标题、校验消息和说明一律用键，不得残留 CJK 字符。
-- **测试**：`builtin_adapter.rs`：遍历描述符的所有字符串断言不含 CJK；`VideoMode::References` 映射；`reference_order` 不支持时被忽略；模型覆盖设置生效。
-- **日志**：无新增日志。
-- **i18n**：向 `ui` 提供键、`en` 与 `zh-CN` 文本；旧文案对应的旧键从 `resources/i18n/` 查出并在新键旁列出。
-- **来源 master**：旧 TS 火山供应商的规则表单（已不可复用，仅作文案来源）、`packages/providers/types.d.ts`（`rules`）。
-- **完成条件**：通用命令（providers）退出 0；`cargo test -p providers --locked --test builtin_adapter --test media_adapters` 通过。
-- **关闭的 issue**：`providers-builtin-ui-localization`；`providers-builtin-model-scope` 在所有者给出清单并补条目后关闭；`providers-request-coverage`（内置适配器部分）。
+- **Purpose**: Remove interface copy from the business crate and make the built-in adapter handle the new request fields.
+- **Prerequisites**: PRV-1.
+- **Files**: Modify `crates/providers/src/builtin.rs`; create `crates/providers/tests/builtin_adapter.rs`.
+- **Interfaces**: All strings in the descriptor's `rules` are localization keys, with field names `titleKey` and `messageKey`, and key names prefixed with `providers.rules.volcengine.`.
+- **Steps**:
+  1. Change the Chinese rule titles, validation messages and descriptions in `builtin.rs` to keys, leaving no CJK characters in the descriptor.
+  2. The adapter handles Seedance multi-reference input per the `VideoMode` array and `reference_order`; the descriptor declares whether reference order is supported, and ignores the field when unsupported.
+  3. Submit, task and download deadlines continue to be declared by `MediaTimeouts` (300 seconds for submission, 45 minutes for tasks, 120 seconds for downloads).
+  4. The model list stays overridable by settings; whether to add other model variants is decided by the owner (see the module specification's open questions), and this task adds no models.
+- **Caveats and pitfalls**: The `label` of proprietary names such as the provider name may keep the original text; rule titles, validation messages and descriptions must all use keys, with no CJK characters left behind.
+- **Tests**: `builtin_adapter.rs`: iterate all descriptor strings and assert no CJK; `VideoMode::References` mapping; `reference_order` ignored when unsupported; model override settings take effect.
+- **Logging**: No new logging.
+- **i18n**: Provide keys and `en` and `zh-CN` texts to `ui`; look up the old keys corresponding to the old copy in `resources/i18n/` and list them next to the new keys.
+- **master source**: The rule forms of the legacy TS Volcengine provider (no longer reusable; copy source only), `packages/providers/types.d.ts` (`rules`).
+- **Completion criteria**: The common commands (providers) exit 0; `cargo test -p providers --locked --test builtin_adapter --test media_adapters` passes.
+- **Closed issue**: `providers-builtin-ui-localization`; `providers-builtin-model-scope` closes after the owner provides the list and entries are added; `providers-request-coverage` (built-in adapter part).
 
 ### PRV-6
 
-**旧检查点夹具与恢复验证**
+**Legacy checkpoint fixtures and recovery verification**
 
-- **目的**：用脱敏的真实旧数据证明旧任务能恢复，并证明每个 ID 只有一个活动来源。
-- **前置**：PRV-2。
-- **文件**：创建 `crates/providers/tests/legacy_checkpoint.rs`；创建 `crates/providers/tests/fixtures/legacy/*.json`。
-- **接口**：无。
-- **步骤**：
-  1. 夹具来源：维护者从旧版数据目录复制真实的 `MediaGenerationCheckpoint` JSON（含 `providerData`、`assets`、`assetCount`、`files`），去除密钥、签名 URL 查询参数、路径与提示词，保留字段顺序与未知字段；在 `crates/providers/tests/fixtures/legacy/README.md` 记录样本来源与脱敏规则，不记录个人信息。
-  2. 覆盖：完整产物、部分产物、URL 过期、适配器身份缺失、无远端标识、只有 `providerData` 的 Colab 样式（`jobId + kind`）。
-  3. 用假适配器实现 `legacy_task_data`，断言恢复不提交；同一 ID 注册第二个来源返回 `InvalidConfig`。
-- **注意事项与陷阱**：夹具不得含真实签名 URL；README 之外不写样本路径。
-- **测试**：`legacy_checkpoint.rs`：每个夹具一个用例，断言终态、提交次数为 0、已验证索引被跳过。
-- **日志**：无。
-- **i18n**：无。
-- **来源 master**：`apps/server/src/utils/media/generation.ts`、`tasks.ts`。
-- **完成条件**：通用命令（providers）退出 0；`cargo test -p providers --locked --test legacy_checkpoint` 报告全部通过；`app` 的集成测试用同一批夹具通过（由 app 任务验证）。
-- **关闭的 issue**：`providers-legacy-checkpoint`（与 app 集成测试一起）、`providers-legacy-typescript-migration`（单活动来源部分；清单与界面由 app 任务）。
+- **Purpose**: Use sanitized real legacy data to prove that legacy tasks can recover, and that each ID has only one active source.
+- **Prerequisites**: PRV-2.
+- **Files**: Create `crates/providers/tests/legacy_checkpoint.rs`; create `crates/providers/tests/fixtures/legacy/*.json`.
+- **Interfaces**: None.
+- **Steps**:
+  1. Fixture source: the maintainer copies real `MediaGenerationCheckpoint` JSON (with `providerData`, `assets`, `assetCount`, `files`) from the legacy data directory, removing secrets, signed URL query parameters, paths and prompts, while preserving field order and unknown fields; record the sample source and sanitization rules in `crates/providers/tests/fixtures/legacy/README.md`, without personal information.
+  2. Coverage: complete artifacts, partial artifacts, expired URLs, missing adapter identity, no remote identifier, and Colab-style records with only `providerData` (`jobId + kind`).
+  3. Implement `legacy_task_data` with a fake adapter and assert that recovery does not submit; registering a second source with the same ID returns `InvalidConfig`.
+- **Caveats and pitfalls**: Fixtures must not contain real signed URLs; do not write sample paths outside the README.
+- **Tests**: `legacy_checkpoint.rs`: one case per fixture, asserting terminal states, zero submissions and verified indices being skipped.
+- **Logging**: None.
+- **i18n**: None.
+- **master source**: `apps/server/src/utils/media/generation.ts`, `tasks.ts`.
+- **Completion criteria**: The common commands (providers) exit 0; `cargo test -p providers --locked --test legacy_checkpoint` reports all passing; `app`'s integration tests pass with the same fixtures (verified by the app task).
+- **Closed issue**: `providers-legacy-checkpoint` (together with app integration tests), `providers-legacy-typescript-migration` (single active source part; inventory and interface are app tasks).
 
 ### PRV-7
 
-**跨平台网络、取消与性能测量**
+**Cross-platform network, cancellation and performance measurement**
 
-- **目的**：在三平台记录 TLS 根证书来源、环境代理、取消收尾与性能数字，为是否切换系统信任库提供证据。
-- **前置**：PRV-2、PRV-3。
-- **文件**：创建 `crates/providers/tests/platform_network.rs`。
-- **接口**：无。
-- **步骤**：
-  1. 用 `wiremock` 与测试内的本地 TCP 代理（`tokio::net::TcpListener`；若该特性在 dev-dependencies 中不可见，在 `crates/providers/Cargo.toml` 的 `tokio` dev 依赖增加 `net` 特性，不新增依赖）覆盖：环境变量代理下的文本流、轮询与下载；长 SSE 的取消；100 MiB 下载的取消。
-  2. 增加 `#[ignore]` 的 `measure_*` 测试，输出首事件延迟、下载峰值内存（读取进程 RSS）和取消到流结束的耗时，不做断言。
-  3. 在 Windows、Linux、macOS 各运行一次，把结果与差异写入 `issues/providers-cross-platform-network.md` 与 `issues/providers-performance-metrics.md` 的正文（保留文件结构）。
-- **注意事项与陷阱**：不访问外网；TLS 根证书行为（`rustls-tls` 只用内置 webpki 根）只记录，不在本任务改变。
-- **测试**：同上。
-- **日志**：无新增。
-- **i18n**：无。
-- **来源 master**：无（新增验证）。
-- **完成条件**：三个平台上 `cargo test -p providers --locked --test platform_network` 通过；`cargo test -p providers --locked --test platform_network -- --ignored --nocapture measure` 在三个平台运行成功并记录输出。仓库内没有 CI 配置，平台结果记录在 PR 描述与上述 issue 文件。
-- **关闭的 issue**：`providers-cross-platform-network`、`providers-performance-metrics`。
+- **Purpose**: Record TLS root certificate sources, environment proxies, cancellation drain and performance numbers on three platforms, providing evidence for whether to switch the system trust store.
+- **Prerequisites**: PRV-2, PRV-3.
+- **Files**: Create `crates/providers/tests/platform_network.rs`.
+- **Interfaces**: None.
+- **Steps**:
+  1. Use `wiremock` and a local TCP proxy in the test (`tokio::net::TcpListener`; if that feature is not visible in dev-dependencies, add the `net` feature to the `tokio` dev dependency in `crates/providers/Cargo.toml`, without adding a dependency) to cover: text streams, polling and downloads behind an environment-variable proxy; cancellation of a long SSE; cancellation of a 100 MiB download.
+  2. Add `#[ignore]` `measure_*` tests that output first-event latency, download peak memory (reading process RSS) and the time from cancellation to stream end, without assertions.
+  3. Run once each on Windows, Linux and macOS, and write results and differences into the body of `issues/providers-cross-platform-network.md` and `issues/providers-performance-metrics.md` (preserving file structure).
+- **Caveats and pitfalls**: Do not access the external network; TLS root behavior (`rustls-tls` uses only bundled webpki roots) is only recorded, not changed in this task.
+- **Tests**: As above.
+- **Logging**: No additions.
+- **i18n**: None.
+- **master source**: None (new verification).
+- **Completion criteria**: `cargo test -p providers --locked --test platform_network` passes on three platforms; `cargo test -p providers --locked --test platform_network -- --ignored --nocapture measure` runs successfully on three platforms with output recorded. There is no CI configuration in the repository; platform results are recorded in the PR description and the issue files above.
+- **Closed issue**: `providers-cross-platform-network`, `providers-performance-metrics`.
 
 ### PRV-8
 
-**真实供应商协议录像回放**
+**Replay of real provider protocol recordings**
 
-- **目的**：用真实脱敏录像检验三协议解析，补齐只靠合成夹具的盲区。
-- **前置**：PRV-3。
-- **文件**：创建 `crates/providers/tests/real_replay.rs`；创建 `crates/providers/tests/fixtures/real/<协议>-<供应商>.sse`。
-- **接口**：无。
-- **步骤**：
-  1. 夹具来源：持有真实密钥的维护者对每个实际使用的供应商、每种协议各录一次流式响应（含一次工具调用与一次思考），删除密钥、账户、请求 ID，回复与提示词正文替换为占位文本，保留事件顺序与字段结构，并在同目录 `README.md` 记录录制命令的形式（不含密钥）。
-  2. `real_replay.rs` 用 `wiremock` 回放，断言 `TextEvent` 序列、用量与结束原因。
-- **注意事项与陷阱**：录像不进入默认的联网测试；真实联调留在手动清单。
-- **测试**：每个录像一个回放用例。
-- **日志**：无。
-- **i18n**：无。
-- **来源 master**：无。
-- **完成条件**：`cargo test -p providers --locked --test real_replay` 通过，且 `crates/providers/tests/fixtures/real/` 下每种协议至少一份真实录像。
-- **关闭的 issue**：`providers-real-protocol-fixtures`。
+- **Purpose**: Verify three-protocol parsing with real sanitized recordings, covering blind spots that synthetic fixtures alone leave.
+- **Prerequisites**: PRV-3.
+- **Files**: Create `crates/providers/tests/real_replay.rs`; create `crates/providers/tests/fixtures/real/<protocol>-<provider>.sse`.
+- **Interfaces**: None.
+- **Steps**:
+  1. Fixture source: a maintainer holding real keys records one streaming response for each provider actually used and each protocol (including one tool call and one thinking block), deletes keys, accounts and request IDs, replaces reply and prompt bodies with placeholder text, preserves event order and field structure, and records the form of the recording command (without keys) in a `README.md` in the same directory.
+  2. `real_replay.rs` replays with `wiremock` and asserts the `TextEvent` sequence, usage and finish reasons.
+- **Caveats and pitfalls**: Recordings do not enter the default networked tests; real integration stays in the manual checklist.
+- **Tests**: One replay case per recording.
+- **Logging**: None.
+- **i18n**: None.
+- **master source**: None.
+- **Completion criteria**: `cargo test -p providers --locked --test real_replay` passes, and `crates/providers/tests/fixtures/real/` contains at least one real recording per protocol.
+- **Closed issue**: `providers-real-protocol-fixtures`.
 
 ### PRV-9
 
-**Wasm 插件端口的脚本化验证**
+**Scripted verification of the Wasm plugin port**
 
-- **目的**：在真实 Colab 组件存在前，用脚本化 fake 固定插件端口的行为基线。
-- **前置**：PRV-1、PRV-2。
-- **文件**：创建 `crates/providers/tests/plugin_port.rs`。
-- **接口**：无。
-- **步骤**：
-  1. 实现脚本化 `MediaProviderPlugin`：构造时绑定配置与密钥，`remote_id` 形如 `jobId`，`provider_data.extra` 带 `kind`。
-  2. 覆盖旧 `providers.test.mjs` 的场景：提交、轮询、恢复、接单后保存失败继续（不取消远端）、取消不取消远端、重试、`legacy_task_data`。
-- **注意事项与陷阱**：真实 Colab 组件与 plugins 的 provider 世界不在本任务。
-- **测试**：同上。
-- **日志**：无。
-- **i18n**：无。
-- **来源 master**：旧 Colab 适配仓库的 `providers/colab.ts` 与 `providers.test.mjs`（外部仓库，见 issue 来龙去脉）。
-- **完成条件**：通用命令（providers）退出 0；`cargo test -p providers --locked --test plugin_port` 通过；真实组件在 `app` 集成测试中通过同一组场景（由 plugins 与 app 任务承接）。
-- **关闭的 issue**：`providers-colab-wasm-host`（providers 一侧的基线；组件与宿主由 plugins/app 承接，在两处完成前该 issue 不移出）。
+- **Purpose**: Pin down a behavior baseline for the plugin port with a scripted fake before the real Colab component exists.
+- **Prerequisites**: PRV-1, PRV-2.
+- **Files**: Create `crates/providers/tests/plugin_port.rs`.
+- **Interfaces**: None.
+- **Steps**:
+  1. Implement a scripted `MediaProviderPlugin`: bind configuration and secrets at construction, with `remote_id` shaped like `jobId` and `provider_data.extra` carrying `kind`.
+  2. Cover the scenarios of the legacy `providers.test.mjs`: submission, polling, recovery, continuing after a save failure post-acceptance (without cancelling remotely), cancellation not cancelling remotely, retries, and `legacy_task_data`.
+- **Caveats and pitfalls**: The real Colab component and the provider world of plugins are not part of this task.
+- **Tests**: As above.
+- **Logging**: None.
+- **i18n**: None.
+- **master source**: `providers/colab.ts` and `providers.test.mjs` of the legacy Colab adaptation repository (an external repository; see the issue history).
+- **Completion criteria**: The common commands (providers) exit 0; `cargo test -p providers --locked --test plugin_port` passes; the real component passes the same scenarios in `app` integration tests (handled by the plugins and app tasks).
+- **Closed issue**: `providers-colab-wasm-host` (the providers-side baseline; the component and host are handled by plugins/app, and the issue is not moved out before both complete).
 
 ## agent
 
 ### AG-1
 
-**契约层：端口、作用域、团队模型与错误码**
+**Contract layer: ports, scopes, team model and error codes**
 
-- **目的**：固定 `ModelResolver`、`ToolProvider`、`RemoteTeamPort`、`close_session`、临时会话 API 等契约，让 AG-3 至 AG-9 各自独立实现。
-- **前置**：无。读 [agent 模块规格](../modules/agent.md) 的[契约](../modules/agent.md#契约contracts)与[运行装配与工具作用域](../modules/agent.md#运行装配与工具作用域)。
-- **文件**：修改 `crates/agent/src/contracts.rs`；修改 `crates/agent/src/agent.rs`（重导出）。
-- **接口**：按规格契约节声明：`ModelResolver`、`ModelResolveRequest`、`ToolProvider`、`ToolRequest`、`ToolScope`、`RemoteTeamPort`、`RemoteTeamRequest`、`RemoteTeamReply`、`TeamSummary`、`TeamCatalog::{list, write_resource}`、扩展后的 `TeamDefinition`（入口、成员的委派/工具/技能/知识、团队私有工具、资源范围）、`SessionListing`、`SessionStore::list` 新返回类型、`AttachmentStore::snapshot_media`、`MentionMedia`、`ToolContext::{plan_active, progress}`、`ToolUpdate`、`ToolOutput::{details, usage}`、`SkillEntry::display_name`、`AgentRuntime::close_session`、临时会话 API（`create_temporary`、`run_temporary`、`control_temporary`、`submit_client_tool_result`）及其类型，新增错误码 `agent.unsupported_reasoning_effort`、`agent.mention_invalid`、`agent.nothing_to_compact`；`AgentDependencies` 用 `tool_provider`、`model_resolver`、`remote_teams` 取代静态 `tools`；`RunOutcome` 只保留一处定义。
-- **步骤**：
-  1. 在 `contracts.rs` 按接口列表添加类型与 trait，新增公开类型加 `#[non_exhaustive]` 与构造器，`AgentError` 新变体加稳定码与 `AppError` 映射。
-  2. 新方法的实现先返回 `AgentError::InvalidCommand`（临时会话与 `close_session`）或空实现，使 crate 可编译；行为由后续任务填入。
-  3. 修改现有测试与 `runtime.rs`、`automation.rs` 中因 `tools` 字段、`SessionStore::list` 返回类型变化而无法编译的调用点，只做机械改动；`tests/runtime.rs` 中构造依赖的辅助函数改为使用一个返回固定工具集的假 `ToolProvider`。
-  4. 在 `contracts.rs` 单元测试覆盖：新错误码的稳定码字符串、`ToolScope` 与 `ToolRequest` 构造器、`TeamDefinition` 的 serde 往返（用 `storyboardTeam` 的 `team.json` 形状）。
-- **注意事项与陷阱**：
-  - 不改行为；`AgentDependencies` 变更是破坏性的，受影响的只有实例化它的代码（`crates/app` 与测试），PR 描述列出调用点。
-  - `ToolOutput` 新字段必须有 `Default`，旧构造器 `text`/`failure` 保持可用。
-  - 不要在契约里写任何界面文案。
-- **测试**：上述单元测试；现有 `cargo test -p agent --locked` 全部通过。
-- **日志**：契约声明无 IO，无日志。
-- **i18n**：新增三个错误码键（`agent.unsupported_reasoning_effort`、`agent.mention_invalid`、`agent.nothing_to_compact`），由 `ui` 增加。
-- **来源 master**：`apps/server/src/agent/runtime/types.ts`、`teams/index.ts`、`tools/subAgent.ts`、`utils/singleAgent/index.ts`。
-- **完成条件**：通用命令（agent）退出 0；`cargo test -p agent --locked --lib contracts` 通过。
-- **关闭的 issue**：契约部分——`agent-tool-scope-and-provider`、`agent-automation-model-config`、`agent-runtime-state-release`、`agent-session-list-full-loads`、`agent-team-definition`、`agent-temporary-session`、`agent-mentions-snapshot`、`agent-run-preparation`。
+- **Purpose**: Fix the contracts for `ModelResolver`, `ToolProvider`, `RemoteTeamPort`, `close_session`, the temporary session API and so on, so AG-3 to AG-9 can each be implemented independently.
+- **Prerequisites**: None. Read [contracts](../modules/agent.md#契约contracts) and [run assembly and tool scope](../modules/agent.md#运行装配与工具作用域) of the [agent module specification](../modules/agent.md).
+- **Files**: Modify `crates/agent/src/contracts.rs`; modify `crates/agent/src/agent.rs` (re-exports).
+- **Interfaces**: Declare per the specification's contracts section: `ModelResolver`, `ModelResolveRequest`, `ToolProvider`, `ToolRequest`, `ToolScope`, `RemoteTeamPort`, `RemoteTeamRequest`, `RemoteTeamReply`, `TeamSummary`, `TeamCatalog::{list, write_resource}`, the extended `TeamDefinition` (entry point, members' delegation/tools/skills/knowledge, team-private tools, resource scope), `SessionListing`, the new return type of `SessionStore::list`, `AttachmentStore::snapshot_media`, `MentionMedia`, `ToolContext::{plan_active, progress}`, `ToolUpdate`, `ToolOutput::{details, usage}`, `SkillEntry::display_name`, `AgentRuntime::close_session`, the temporary session API (`create_temporary`, `run_temporary`, `control_temporary`, `submit_client_tool_result`) and its types, and the new error codes `agent.unsupported_reasoning_effort`, `agent.mention_invalid`, `agent.nothing_to_compact`; `AgentDependencies` replaces the static `tools` with `tool_provider`, `model_resolver` and `remote_teams`; `RunOutcome` has only one definition.
+- **Steps**:
+  1. Add types and traits in `contracts.rs` per the interface list, adding `#[non_exhaustive]` and constructors to new public types, and stable codes and `AppError` mappings to new `AgentError` variants.
+  2. Have the implementations of new methods return `AgentError::InvalidCommand` (temporary sessions and `close_session`) or empty implementations first, so the crate compiles; behavior is filled in by later tasks.
+  3. Mechanically change existing tests and call sites in `runtime.rs` and `automation.rs` that fail to compile due to the `tools` field and the `SessionStore::list` return type; change the helper in `tests/runtime.rs` that constructs dependencies to use a fake `ToolProvider` returning a fixed tool set.
+  4. Cover in `contracts.rs` unit tests: stable code strings of new error codes, constructors of `ToolScope` and `ToolRequest`, and serde round-trip of `TeamDefinition` (using the `team.json` shape of `storyboardTeam`).
+- **Caveats and pitfalls**:
+  - Do not change behavior; the `AgentDependencies` change is breaking, affecting only code that instantiates it (`crates/app` and tests), and the PR description lists call sites.
+  - New fields of `ToolOutput` must have `Default`, and the old constructors `text`/`failure` stay usable.
+  - Do not write any interface copy in contracts.
+- **Tests**: The unit tests above; the existing `cargo test -p agent --locked` all pass.
+- **Logging**: Contract declarations perform no IO and log nothing.
+- **i18n**: Three new error code keys (`agent.unsupported_reasoning_effort`, `agent.mention_invalid`, `agent.nothing_to_compact`), added by `ui`.
+- **master source**: `apps/server/src/agent/runtime/types.ts`, `teams/index.ts`, `tools/subAgent.ts`, `utils/singleAgent/index.ts`.
+- **Completion criteria**: The common commands (agent) exit 0; `cargo test -p agent --locked --lib contracts` passes.
+- **Closed issue**: Contract parts of `agent-tool-scope-and-provider`, `agent-automation-model-config`, `agent-runtime-state-release`, `agent-session-list-full-loads`, `agent-team-definition`, `agent-temporary-session`, `agent-mentions-snapshot`, `agent-run-preparation`.
 
 ### AG-2
 
-**拆分 runtime.rs（不改行为）**
+**Split runtime.rs (without changing behavior)**
 
-- **目的**：`runtime.rs` 近 5000 行，后续任务无法并行。先按职责拆文件，使 AG-3 至 AG-9 的文件互不相交。
-- **前置**：AG-1。
-- **文件**：修改 `crates/agent/src/runtime.rs`、`crates/agent/src/agent.rs`；创建 `crates/agent/src/turn.rs`、`context.rs`、`builtin_tools.rs`、`session_list.rs`、`attachments.rs`、`mentions.rs`、`team.rs`、`temporary.rs`、`automation_tool.rs`。
-- **接口**：无新增；所有移动的函数保持原签名，可见性改为 `pub(crate)`。
-- **步骤**：
-  1. 把 `model_turn`、`publish_retry`、`retry_wait`、`consume_turn`、流式文本更新函数与 `persist_assistant` 移到 `turn.rs`。
-  2. 把 `build_request`、`build_context`、`image_blocks`、`apply_mentions`、`reasoning_replay`、`build_system_prompt` 及其辅助函数移到 `context.rs`。
-  3. 把 `PlanTool`、`GoalGetTool`、`GoalUpdateTool`、`SubAgentTool`、`ReportTool`、`SessionQuestionSink` 及子 Agent 辅助函数移到 `builtin_tools.rs`。
-  4. 把 `list_sessions` 的主体移到 `session_list.rs`，`AgentRuntime::list_sessions` 只调用它。
-  5. 把 `persist_tool_result` 移到 `attachments.rs`。
-  6. 创建 `mentions.rs`、`team.rs`、`temporary.rs`、`automation_tool.rs` 为只含模块文档句的空文件，并在 `agent.rs` 声明。
-  7. 运行全部现有测试，确认全部通过且没有断言被修改。
-- **注意事项与陷阱**：不得合并或重排逻辑；`use` 路径调整以编译通过为准；测试文件不改。
-- **测试**：现有 `cargo test -p agent --locked` 全部通过，用例数量与拆分前一致（在 PR 描述中给出前后数字）。
-- **日志**：不改任何日志语句。
-- **i18n**：无。
-- **来源 master**：无。
-- **完成条件**：通用命令（agent）退出 0；`git diff --stat` 显示 `runtime.rs` 行数下降，移动的代码未改动（用 `git diff --color-moved` 复核）。
-- **关闭的 issue**：无（为后续任务的前置）。
+- **Purpose**: `runtime.rs` is nearly 5000 lines, so later tasks cannot run in parallel. Split files by responsibility first, so the files of AG-3 to AG-9 are disjoint.
+- **Prerequisites**: AG-1.
+- **Files**: Modify `crates/agent/src/runtime.rs`, `crates/agent/src/agent.rs`; create `crates/agent/src/turn.rs`, `context.rs`, `builtin_tools.rs`, `session_list.rs`, `attachments.rs`, `mentions.rs`, `team.rs`, `temporary.rs`, `automation_tool.rs`.
+- **Interfaces**: No additions; every moved function keeps its signature, with visibility changed to `pub(crate)`.
+- **Steps**:
+  1. Move `model_turn`, `publish_retry`, `retry_wait`, `consume_turn`, the streaming text update functions and `persist_assistant` to `turn.rs`.
+  2. Move `build_request`, `build_context`, `image_blocks`, `apply_mentions`, `reasoning_replay`, `build_system_prompt` and their helpers to `context.rs`.
+  3. Move `PlanTool`, `GoalGetTool`, `GoalUpdateTool`, `SubAgentTool`, `ReportTool`, `SessionQuestionSink` and the sub-agent helpers to `builtin_tools.rs`.
+  4. Move the body of `list_sessions` to `session_list.rs`, with `AgentRuntime::list_sessions` only calling it.
+  5. Move `persist_tool_result` to `attachments.rs`.
+  6. Create `mentions.rs`, `team.rs`, `temporary.rs` and `automation_tool.rs` as empty files containing only module documentation comments, and declare them in `agent.rs`.
+  7. Run all existing tests and confirm they all pass without any assertion being modified.
+- **Caveats and pitfalls**: Do not merge or reorder logic; adjust `use` paths only as needed to compile; do not change test files.
+- **Tests**: The existing `cargo test -p agent --locked` all pass, with the same number of cases as before the split (give the before and after numbers in the PR description).
+- **Logging**: Do not change any logging statements.
+- **i18n**: None.
+- **master source**: None.
+- **Completion criteria**: The common commands (agent) exit 0; `git diff --stat` shows fewer lines in `runtime.rs`, and moved code is unchanged (verify with `git diff --color-moved`).
+- **Closed issue**: None (a prerequisite for later tasks).
 
 ### AG-3
 
-**自动化管理器重构与 manageAutomation 工具**
+**Automation manager rework and the manageAutomation tool**
 
-- **目的**：让多个自动化并行运行、运行期间可更新与取消、按解析出的模型运行，并让模型能管理自动化。
-- **前置**：AG-1、AG-2。
-- **文件**：修改 `crates/agent/src/automation.rs`、`schedule.rs`；修改 `crates/agent/src/automation_tool.rs`；修改 `crates/agent/tests/automation.rs`。
-- **接口**：
-  - `manageAutomation` 工具（`ToolDefinition` 名称同旧版），参数 `command` 为带 `action` 的联合：`list`、`create`、`edit`、`pause`、`resume`、`run`、`cancel`、`delete`。
-  - 内部 `AutomationManager`：持有文档与租约、`active: HashMap<RunId, JoinHandle>`。
-- **步骤**：
-  1. 管理器始终持有文档与租约；认领是一次短读改写，冲突时重读；认领时把该任务 `runs` 截为最近 30 条。
-  2. 每个 `RunId` 一个收尾任务，完成后把结果合并进重新加载的快照；调度循环认领后不等待运行完成。
-  3. 认领前检查绑定会话是否忙，忙则约 3 秒后重试；存储读写错误按递增间隔退避（起点 1 秒，上限 30 秒）。
-  4. `run_options` 经 `ModelResolver` 解析模型，删除固定的 `openai-completions`、`262144`、`32768`；无法解析时保留记录并以 `agent.automation_unavailable` 之类的类型化状态报告。
-  5. 目录匹配统一走 `AutomationStore::workspace_for_directory`，删除其他路径比较。
-  6. 运行期间 `update_automation` 的更新、暂停与取消按 `id` 与 `revision` 生效；取消向对应运行传播。
-  7. `stop_automations` 向全部在途运行传播取消，在同一个总期限内等待，超时返回 `agent.shutdown_timeout`。
-  8. 在 `automation_tool.rs` 实现 `manageAutomation`：`after` 秒数转为 `once`，`once` 取带偏移的 ISO 时间，`interval` 至少 300 秒，`destination` 为 `current` 或 `new`，变更需 `id` 与 `revision`，计划模式下（`ToolContext::plan_active`）拒绝变更，输出含时区、本地时间与任务列表。
-- **注意事项与陷阱**：
-  - 租约只在管理器内部，运行任务拿不到；运行收尾不得持有文档超过一次读改写。
-  - 重启时遗留的 `running` 按规格修复，不得自动重放。
-  - 该工具只在 `Main` 作用域注册（AG-7 接入），本任务只提供工具实现。
-- **测试**：`tests/automation.rs`：两个任务同时到期且两个模型请求都在第一个结束前开始；运行期间更新与取消；忙会话 3 秒后重试；存储错误退避；认领后 `runs` ≤30；`stop_automations` 全部取消并在期限内返回；`manageAutomation` 各动作、修订冲突、`after`、`destination`、计划模式拒绝；`ModelResolver` 返回的协议与上限被使用。
-- **日志**：认领、取消、结束在同一运行 span 记 `info`（字段 `run_id`、`task_id`、耗时、稳定码）；恢复发现的故障记 `warn`；不记提示词与回复。
-- **i18n**：沿用 `agent.automation_*` 与 `agent.shutdown_timeout`；无新增。
-- **来源 master**：`apps/server/src/agent/runtime/automations.ts`、`schedule.ts`、`tools/automation.ts`。
-- **完成条件**：通用命令（agent）退出 0；`cargo test -p agent --locked --test automation` 通过。
-- **关闭的 issue**：`agent-automation-serial-dispatch`、`agent-automation-model-config`、`agent-automation-tool`。
+- **Purpose**: Let multiple automations run in parallel, be updated and cancelled while running, run with the resolved model, and let the model manage automations.
+- **Prerequisites**: AG-1, AG-2.
+- **Files**: Modify `crates/agent/src/automation.rs`, `schedule.rs`; modify `crates/agent/src/automation_tool.rs`; modify `crates/agent/tests/automation.rs`.
+- **Interfaces**:
+  - The `manageAutomation` tool (the `ToolDefinition` name matches the legacy version), with a `command` parameter that is a union carrying `action`: `list`, `create`, `edit`, `pause`, `resume`, `run`, `cancel`, `delete`.
+  - Internal `AutomationManager`: holds the document and lease, with `active: HashMap<RunId, JoinHandle>`.
+- **Steps**:
+  1. The manager always holds the document and lease; claiming is one short read-modify-write with a re-read on conflict; on claim, truncate that task's `runs` to the latest 30.
+  2. One finishing task per `RunId`, merging results into the freshly reloaded snapshot when done; the scheduling loop does not wait for run completion after claiming.
+  3. Check whether the bound session is busy before claiming, retrying after about 3 seconds if so; storage read/write errors back off with increasing intervals (starting at 1 second, capped at 30 seconds).
+  4. `run_options` resolves the model through `ModelResolver`, removing the fixed `openai-completions`, `262144` and `32768`; when resolution fails, keep the record and report a typed state such as `agent.automation_unavailable`.
+  5. Directory matching goes uniformly through `AutomationStore::workspace_for_directory`, removing other path comparisons.
+  6. During a run, `update_automation` updates, pauses and cancellations take effect by `id` and `revision`; cancellation propagates to the corresponding run.
+  7. `stop_automations` propagates cancellation to all in-flight runs, waits within one total deadline, and returns `agent.shutdown_timeout` on timeout.
+  8. Implement `manageAutomation` in `automation_tool.rs`: `after` seconds become `once`, `once` takes an ISO time with offset, `interval` is at least 300 seconds, `destination` is `current` or `new`, changes require `id` and `revision`, changes are rejected in plan mode (`ToolContext::plan_active`), and output includes the time zone, local time and task list.
+- **Caveats and pitfalls**:
+  - The lease exists only inside the manager and is not available to run tasks; run finishing must not hold the document for more than one read-modify-write.
+  - On restart, leftover `running` states are repaired per the specification and must not be replayed automatically.
+  - The tool is registered only in the `Main` scope (wired by AG-7); this task only provides the tool implementation.
+- **Tests**: `tests/automation.rs`: two tasks become due at the same time and both model requests start before the first finishes; updates and cancellation during a run; a busy session retried after 3 seconds; storage error backoff; `runs` ≤30 after claiming; `stop_automations` cancels everything and returns within the deadline; each `manageAutomation` action, revision conflicts, `after`, `destination` and plan-mode rejection; the protocol and limits returned by `ModelResolver` are used.
+- **Logging**: Claiming, cancellation and finishing log `info` in the same run span (fields `run_id`, `task_id`, duration, stable code); faults found during recovery log `warn`; do not log prompts or replies.
+- **i18n**: Follow `agent.automation_*` and `agent.shutdown_timeout`; no additions.
+- **master source**: `apps/server/src/agent/runtime/automations.ts`, `schedule.ts`, `tools/automation.ts`.
+- **Completion criteria**: The common commands (agent) exit 0; `cargo test -p agent --locked --test automation` passes.
+- **Closed issue**: `agent-automation-serial-dispatch`, `agent-automation-model-config`, `agent-automation-tool`.
 
 ### AG-4
 
-**会话文件：损坏会话的只读投影与列表缓存**
+**Session files: read-only projection of corrupt sessions and list caching**
 
-- **目的**：一个坏文件不再使整个列表失败；列表不再逐个重复解析未变化的文件。
-- **前置**：AG-1、AG-2。
-- **文件**：修改 `crates/agent/src/session.rs`、`crates/agent/src/session_list.rs`；创建 `crates/agent/tests/session_files.rs`。
-- **接口**：`SessionDocument::parse_confirmed_prefix(bytes: &[u8]) -> ConfirmedSession`（含确认条目、原始字节、错误位置）；`session_list::list(...)` 按（文件，修订）缓存 `SessionSummary`。
-- **步骤**：
-  1. 实现只读部分解析：逐行解析，收集结构、ID 与父节点都可确认的前缀条目，遇到首个无法确认的行停止。
-  2. `session_list::list`：调用 `SessionStore::list` 取 `SessionListing`；修订未变化的文件用缓存摘要；变化或未缓存的才 `load` 并解析。解析失败或读失败的文件给出 `readonly: true` 的摘要，会话 ID 与名称取自能确认的 header 与前缀条目，header 不可确认时用文件名。
-  3. 打开损坏会话返回只读文档（由 AG-7 接入 `open_session`）。
-- **注意事项与陷阱**：不得因部分解析而允许重写；只读文档的所有写命令返回 `agent.session_invalid`，原文件字节不变。
-- **测试**：`session_files.rs`：目录里含截断行、坏 JSON、重复 ID、未来版本、重复父节点文件与多个好文件，列表返回全部好文件并含只读条目；二次列表不再调用 `load`（用计数的假 `SessionStore`）；修订变化后只重读该文件；原字节不变。
-- **日志**：`debug` 记录缓存命中数与重读数；损坏文件记 `warn`（字段 `file`、`error.code`），不记内容。
-- **i18n**：沿用 `agent.session_invalid`。
-- **来源 master**：`apps/server/src/agent/runtime/sessions.ts`（`listAgentSessions`、`getAgentSession`）。
-- **完成条件**：通用命令（agent）退出 0；`cargo test -p agent --locked --test session_files` 通过。
-- **关闭的 issue**：`agent-corrupted-session-projection`（与 AG-7 一起）、`agent-session-list-full-loads`。
+- **Purpose**: One bad file no longer fails the whole list; listing no longer repeatedly parses unchanged files one by one.
+- **Prerequisites**: AG-1, AG-2.
+- **Files**: Modify `crates/agent/src/session.rs`, `crates/agent/src/session_list.rs`; create `crates/agent/tests/session_files.rs`.
+- **Interfaces**: `SessionDocument::parse_confirmed_prefix(bytes: &[u8]) -> ConfirmedSession` (including confirmed entries, original bytes and error position); `session_list::list(...)` caches `SessionSummary` by (file, revision).
+- **Steps**:
+  1. Implement partial read-only parsing: parse line by line, collecting prefix entries whose structure, ID and parent are all confirmable, and stop at the first unconfirmable line.
+  2. `session_list::list`: call `SessionStore::list` to obtain a `SessionListing`; use cached summaries for files whose revision is unchanged; only `load` and parse changed or uncached files. Files that fail to parse or read get a summary with `readonly: true`, taking the session ID and name from the confirmable header and prefix entries, and using the file name when the header is unconfirmable.
+  3. Opening a corrupt session returns a read-only document (wired into `open_session` by AG-7).
+- **Caveats and pitfalls**: Partial parsing must not allow rewriting; all write commands on a read-only document return `agent.session_invalid`, and the original file bytes stay unchanged.
+- **Tests**: `session_files.rs`: a directory containing truncated lines, bad JSON, duplicate IDs, a future version, duplicate parent files and several good files; the listing returns all good files and includes read-only entries; a second listing does not call `load` (use a counting fake `SessionStore`); after a revision change only that file is re-read; original bytes are unchanged.
+- **Logging**: `debug` records cache hit and re-read counts; corrupt files log `warn` (fields `file`, `error.code`), without content.
+- **i18n**: Follow `agent.session_invalid`.
+- **master source**: `apps/server/src/agent/runtime/sessions.ts` (`listAgentSessions`, `getAgentSession`).
+- **Completion criteria**: The common commands (agent) exit 0; `cargo test -p agent --locked --test session_files` passes.
+- **Closed issue**: `agent-corrupted-session-projection` (together with AG-7), `agent-session-list-full-loads`.
 
 ### AG-5
 
-**回合：重试上限、插话重建、失败片段持久化与解码计时**
+**Turn: retry limits, steering rebuild, failed fragment persistence and decode timing**
 
-- **目的**：重试等待有上限、插话进入下一次请求，失败片段按旧版持久化并抑制，生成速度统计可用。
-- **前置**：AG-2。
-- **文件**：修改 `crates/agent/src/turn.rs`；创建 `crates/agent/tests/retry.rs`。
-- **接口**：内部：`retry_wait` 返回 `RetryWake { Elapsed, Steered, Cancelled }`；`model_turn` 在 `Steered` 时重建请求。
-- **步骤**：
-  1. `retry_wait`：供应商建议等待超过 60 秒时不等待，直接返回该次错误；否则按建议值或 2、4、8 秒退避。
-  2. 只有队列中新增 `steering` 用户消息才唤醒退避；`followUp` 不唤醒。唤醒后调用上下文重建，用最新上下文生成新请求，不复用等待前的请求。
-  3. `consume_turn` 遇到可恢复的流错误时保留已收集的 `Turn`，经 `persist_assistant` 写入 `stopReason: "error"` 的 assistant 消息与用量；下一次尝试的首个事件到来时追加 `openflowRetriedMessage { messageId }`。
-  4. 记录首个内容增量的单调时间，流结束计算 `decode_ms`；`persist_assistant` 仅在输出 token >0 且 `decode_ms` >0 时追加 `openflowTiming`。
-- **注意事项与陷阱**：
-  - 取消时不写 `openflowRetriedMessage`；已提交记录保留。
-  - 失败片段的用量要计入统计，但不显示在历史投影里。
-- **测试**：`tests/retry.rs`：`Retry-After` 为 59、60、61 秒；`followUp` 不唤醒；`steering` 唤醒后请求包含插话；首事件失败、中途失败、退避中取消、重试成功后重开快照不显示被抑制片段；计时用例（首 token 延迟、长流、取消、空输出、只有工具调用）断言快照 `tokens_per_second` 非空。
-- **日志**：重试记 `debug`（字段 `attempt`、`wait_ms`、`error.code`）；放弃重试记 `warn`；不记请求与回复内容。
-- **i18n**：沿用 `agent.provider_error`；无新增。
-- **来源 master**：`apps/server/src/agent/runtime/requests.ts`、`sessions.ts`（`getAgentStats`）、`index.ts`（`openflowTiming`）；重试最大等待默认 60000 ms。
-- **完成条件**：通用命令（agent）退出 0；`cargo test -p agent --locked --test retry` 通过。
-- **关闭的 issue**：`agent-retry-fragment-persistence`、`agent-retry-deadline`、`agent-token-rate-timing`。
+- **Purpose**: Give retry waits a limit, get steering into the next request, persist and suppress failed fragments like the legacy version, and make generation speed statistics available.
+- **Prerequisites**: AG-2.
+- **Files**: Modify `crates/agent/src/turn.rs`; create `crates/agent/tests/retry.rs`.
+- **Interfaces**: Internal: `retry_wait` returns `RetryWake { Elapsed, Steered, Cancelled }`; `model_turn` rebuilds the request on `Steered`.
+- **Steps**:
+  1. `retry_wait`: when the provider suggests a wait over 60 seconds, do not wait and return that error directly; otherwise back off per the suggested value or 2, 4 and 8 seconds.
+  2. Only a newly queued `steering` user message wakes the backoff; `followUp` does not. After waking, rebuild the context and generate a new request with the latest context, not reusing the request from before the wait.
+  3. When `consume_turn` hits a recoverable stream error, keep the collected `Turn` and write an assistant message with `stopReason: "error"` and usage through `persist_assistant`; when the first event of the next attempt arrives, append `openflowRetriedMessage { messageId }`.
+  4. Record the monotonic time of the first content delta and compute `decode_ms` when the stream ends; `persist_assistant` appends `openflowTiming` only when output tokens are >0 and `decode_ms` is >0.
+- **Caveats and pitfalls**:
+  - Do not write `openflowRetriedMessage` on cancellation; committed records are kept.
+  - Failed fragment usage counts toward statistics but is not shown in the history projection.
+- **Tests**: `tests/retry.rs`: `Retry-After` of 59, 60 and 61 seconds; `followUp` does not wake; `steering` wakes and the request contains the steering message; failure at the first event, failure mid-stream, cancellation during backoff, successful retry then reopening the snapshot does not show suppressed fragments; timing cases (first token latency, long stream, cancellation, empty output, tool calls only) assert that the snapshot's `tokens_per_second` is non-empty.
+- **Logging**: Retries log `debug` (fields `attempt`, `wait_ms`, `error.code`); giving up logs `warn`; do not log requests or reply content.
+- **i18n**: Follow `agent.provider_error`; no additions.
+- **master source**: `apps/server/src/agent/runtime/requests.ts`, `sessions.ts` (`getAgentStats`), `index.ts` (`openflowTiming`); the default maximum retry wait is 60000 ms.
+- **Completion criteria**: The common commands (agent) exit 0; `cargo test -p agent --locked --test retry` passes.
+- **Closed issue**: `agent-retry-fragment-persistence`, `agent-retry-deadline`, `agent-token-rate-timing`.
 
 ### AG-6
 
-**上下文：附件、图片预算、提及快照与技能命令**
+**Context: attachments, image budgets, mention snapshots and skill commands**
 
-- **目的**：恢复旧版发送阶段的附件与提及处理，并让图片引用可持久、可重开。
-- **前置**：AG-1、AG-2、PRV-1（`MessageBlock` 的视频与文档块）。
-- **文件**：修改 `crates/agent/src/context.rs`、`attachments.rs`、`mentions.rs`；创建 `crates/agent/tests/context.rs`。
-- **接口**：`mentions::validate(prompt, mentions) -> Result<(), AgentError>`、`mentions::snapshot(store, workspace, mentions, saved) -> Result<SnapshotResult, AgentError>`；`Attachment` 增加 `content: Option<String>`（只对 `text/plain`）。
-- **步骤**：
-  1. 提及校验按规格逐条实现（UUID、来源、`dataType` 与值匹配、深度≤32、元素≤10 000、序列化≤100 000、最多 20 条、总长度≤500 000、正文标记与列表一一对应），失败返回 `agent.mention_invalid`。
-  2. 提及快照：经 `AttachmentStore::snapshot_media` 复制媒体与素材提及，已按同一内容保存的不重复复制，失败时清理本次副本；结果写入 `openflowUserMessage`。
-  3. 文本附件：`build_context` 把 `content` 放进附件 JSON；超限与非法 UTF-8 在发送阶段由 `app` 拒绝，`agent` 对超限 `content` 返回 `agent.attachment_invalid`。
-  4. 视频附件与视频提及投影为 `MessageBlock::Video`；供应商不支持时发说明文本。
-  5. `persist_tool_result` 经 `AttachmentStore::publish` 外置图片并追加 `openflowImageAttachment`。
-  6. 图片预算：按图片块计，超预算时最旧的先卸载，先追加 `openflowImageOffload { images, thinking }` 再重建请求，最多重建 4 次，仍超出返回 `agent.context_overflow`；思考哈希与 assistant 消息内容哈希一致。
-  7. `/skill:<名>` 展开为 `<skill name location>` 块并后接参数；技能不存在则原样发送；`SkillEntry::display_name` 用于界面。
-  8. 资源优先级：`PromptResources` 非空字段覆盖 `HostEnvironment`，其次宿主环境，最后内置默认。
-- **注意事项与陷阱**：非文本附件不得读入内存；`openflowImageOffload` 记录必须先于重建的请求落盘；提及快照失败必须清理已复制的文件。
-- **测试**：`tests/context.rs`：提及每条规则、快照与清理、文本附件（BOM、超限、无效 UTF-8）、视频块与不支持说明、图片首次保存与缓存复用、预算卸载与 4 次上限、重开恢复、哈希不符与越界引用、`/skill:` 展开、资源优先级。
-- **日志**：`debug` 记录卸载的图片数与重建次数；不记附件正文与路径之外的内容。
-- **i18n**：`agent.mention_invalid`、`agent.attachment_invalid`、`agent.context_overflow` 沿用或新增键。
-- **来源 master**：`apps/server/src/agent/runtime/mentions.ts`、`index.ts`、`requests.ts`、`imageAttachments.ts`、`resources.ts`、`skills/index.ts`。
-- **完成条件**：通用命令（agent）退出 0；`cargo test -p agent --locked --test context` 通过。
-- **关闭的 issue**：`agent-text-attachment-inlining`、`agent-image-attachment-persistence`、`agent-mentions-snapshot`、`agent-run-preparation`（技能与资源部分）。
+- **Purpose**: Restore the legacy attachment and mention handling at send time, and make image references persistable and reopenable.
+- **Prerequisites**: AG-1, AG-2, PRV-1 (the video and document blocks of `MessageBlock`).
+- **Files**: Modify `crates/agent/src/context.rs`, `attachments.rs`, `mentions.rs`; create `crates/agent/tests/context.rs`.
+- **Interfaces**: `mentions::validate(prompt, mentions) -> Result<(), AgentError>`, `mentions::snapshot(store, workspace, mentions, saved) -> Result<SnapshotResult, AgentError>`; `Attachment` gains `content: Option<String>` (only for `text/plain`).
+- **Steps**:
+  1. Implement mention validation rule by rule per the specification (UUID, source, `dataType` matching the value, depth ≤32, ≤10 000 elements, serialization ≤100 000, at most 20 mentions, total length ≤500 000, body markers corresponding one-to-one with the list), returning `agent.mention_invalid` on failure.
+  2. Mention snapshots: copy media and asset mentions through `AttachmentStore::snapshot_media`, not copying content already saved under the same content, and cleaning up this run's copies on failure; write the result into `openflowUserMessage`.
+  3. Text attachments: `build_context` puts `content` into the attachment JSON; overruns and invalid UTF-8 are rejected by `app` at send time, and `agent` returns `agent.attachment_invalid` for over-limit `content`.
+  4. Video attachments and video mentions are projected as `MessageBlock::Video`; when the provider does not support them, send an explanatory text.
+  5. `persist_tool_result` externalizes images through `AttachmentStore::publish` and appends `openflowImageAttachment`.
+  6. Image budget: counted by image blocks; when over budget, the oldest are offloaded first, `openflowImageOffload { images, thinking }` is appended before the request is rebuilt, rebuilding at most 4 times, and still over returns `agent.context_overflow`; the thinking hash equals the assistant message content hash.
+  7. `/skill:<name>` expands into a `<skill name location>` block followed by the arguments; when the skill does not exist, send as is; `SkillEntry::display_name` is used by the interface.
+  8. Resource precedence: non-empty fields of `PromptResources` override `HostEnvironment`, then the host environment, then built-in defaults.
+- **Caveats and pitfalls**: Non-text attachments must not be read into memory; `openflowImageOffload` records must be persisted before the rebuilt request; a failed mention snapshot must clean up copied files.
+- **Tests**: `tests/context.rs`: each mention rule, snapshots and cleanup, text attachments (BOM, overrun, invalid UTF-8), video blocks and unsupported notices, first image save and cache reuse, budget offload and the 4-time limit, reopen recovery, hash mismatches and out-of-range references, `/skill:` expansion, resource precedence.
+- **Logging**: `debug` records the number of offloaded images and rebuild count; do not log attachment bodies or content beyond paths.
+- **i18n**: `agent.mention_invalid`, `agent.attachment_invalid` and `agent.context_overflow` follow existing or new keys.
+- **master source**: `apps/server/src/agent/runtime/mentions.ts`, `index.ts`, `requests.ts`, `imageAttachments.ts`, `resources.ts`, `skills/index.ts`.
+- **Completion criteria**: The common commands (agent) exit 0; `cargo test -p agent --locked --test context` passes.
+- **Closed issue**: `agent-text-attachment-inlining`, `agent-image-attachment-persistence`, `agent-mentions-snapshot`, `agent-run-preparation` (skills and resources parts).
 
 ### AG-7
 
-**运行装配、作用域、生命周期与运行准备**
+**Run assembly, scopes, lifecycle and run preparation**
 
-- **目的**：按作用域注册工具、释放会话与运行状态、实现准备阶段的命名与思考档规则。
-- **前置**：AG-1、AG-2。
-- **文件**：修改 `crates/agent/src/runtime.rs`、`crates/agent/src/modes.rs`；创建 `crates/agent/tests/lifecycle.rs`。
-- **接口**：实现 `AgentRuntime::close_session`；`run_tools` 通过 `ToolProvider` 取得宿主工具并按规格作用域表注册内置工具。
-- **步骤**：
-  1. `run_tools` 向 `ToolProvider` 发 `ToolRequest`；宿主工具与内置工具重名时返回 `agent.tool_duplicate`。
-  2. 内置工具按作用域表注册；子会话上的压缩、目标启动与自动化命令返回 `agent.invalid_command`。
-  3. 计划模式限制在调度入口统一执行，`ToolContext::plan_active` 返回当前分支状态，子运行继承。
-  4. 用户运行不经 `RunAdmission`（只有 `InternalRun`），保持现有行为并在文档中已写明。
-  5. `close_session`：停止接受新运行，等待在途运行收尾后释放会话状态；运行登记终态后以弱引用保留到 `Done` 被取走再释放；`stop` 对已释放运行返回 `agent.run_not_found`；`open_session` 对损坏文件返回只读句柄（接 AG-4）。
-  6. 首条消息自动命名（由自动化发起、带附件、带提及或以 `/skill:` 开头时持久化 `session_info`，60 字符截断，名称来源顺序见规格）。
-  7. 思考档：`Some(Off)` 而模型没有 `off` 档按 `None`；不在模型档位内返回 `agent.unsupported_reasoning_effort`；`None` 时有效档位 `Off` 且 `openflowReasoning` 写 `null`。
-  8. 空分支的显式压缩返回 `agent.nothing_to_compact`。
-- **注意事项与陷阱**：关闭会话必须先让运行收尾再释放，否则收尾写入会失败；弱引用释放不能让 `RunCompletion` 丢失终态。
-- **测试**：`tests/lifecycle.rs`：`tool_scope`（四种作用域的内置工具集合、宿主工具重名、子会话命令拒绝、计划模式在子运行继承）；打开/关闭/重开、终态重取、关闭后发送、运行中关闭、大量运行清理；`naming`（四种触发与截断）；思考档归一与错误；空分支压缩。
-- **日志**：会话打开与关闭记 `info`（字段 `session_id`、耗时）；释放数量记 `debug`；不记消息内容。
-- **i18n**：`agent.unsupported_reasoning_effort`、`agent.nothing_to_compact` 等键见 AG-1。
-- **来源 master**：`apps/server/src/agent/runtime/index.ts`、`sessions.ts`、`model.ts`。
-- **完成条件**：通用命令（agent）退出 0；`cargo test -p agent --locked --test lifecycle` 通过。
-- **关闭的 issue**：`agent-tool-scope-and-provider`、`agent-runtime-state-release`、`agent-corrupted-session-projection`（与 AG-4）、`agent-run-preparation`。
+- **Purpose**: Register tools per scope, release session and run state, and implement the naming and thinking-level rules of the preparation phase.
+- **Prerequisites**: AG-1, AG-2.
+- **Files**: Modify `crates/agent/src/runtime.rs`, `crates/agent/src/modes.rs`; create `crates/agent/tests/lifecycle.rs`.
+- **Interfaces**: Implement `AgentRuntime::close_session`; `run_tools` obtains host tools through `ToolProvider` and registers built-in tools per the specification's scope table.
+- **Steps**:
+  1. `run_tools` sends a `ToolRequest` to `ToolProvider`; when a host tool and a built-in tool share a name, return `agent.tool_duplicate`.
+  2. Built-in tools are registered per the scope table; compaction, goal starts and automation commands on child sessions return `agent.invalid_command`.
+  3. Plan-mode restrictions are enforced uniformly at the scheduling entry point; `ToolContext::plan_active` returns the current branch state, inherited by child runs.
+  4. User runs do not go through `RunAdmission` (only `InternalRun` does), keeping existing behavior as already documented.
+  5. `close_session`: stop accepting new runs, wait for in-flight runs to finish and then release session state; after a run registers its terminal state, keep it by weak reference until `Done` is taken and then release it; `stop` on a released run returns `agent.run_not_found`; `open_session` returns a read-only handle for corrupt files (integrates AG-4).
+  6. Automatic naming of the first message (when initiated by automation, with attachments, with mentions or starting with `/skill:`, persist `session_info`, truncated to 60 characters, with name sources in the specification's order).
+  7. Thinking level: `Some(Off)` when the model has no `off` level becomes `None`; a level outside the model's levels returns `agent.unsupported_reasoning_effort`; when `None`, the effective level is `Off` and `openflowReasoning` writes `null`.
+  8. Explicit compaction of an empty branch returns `agent.nothing_to_compact`.
+- **Caveats and pitfalls**: Closing a session must let runs finish before releasing, otherwise finishing writes fail; releasing by weak reference must not lose the terminal state of `RunCompletion`.
+- **Tests**: `tests/lifecycle.rs`: `tool_scope` (built-in tool sets of the four scopes, duplicate host tool names, child session command rejection, plan mode inherited by child runs); open/close/reopen, terminal state re-fetch, sending after close, closing during a run, cleanup of many runs; `naming` (the four triggers and truncation); thinking level normalization and errors; empty branch compaction.
+- **Logging**: Session open and close log `info` (fields `session_id`, duration); release counts log `debug`; do not log message content.
+- **i18n**: For keys such as `agent.unsupported_reasoning_effort` and `agent.nothing_to_compact` see AG-1.
+- **master source**: `apps/server/src/agent/runtime/index.ts`, `sessions.ts`, `model.ts`.
+- **Completion criteria**: The common commands (agent) exit 0; `cargo test -p agent --locked --test lifecycle` passes.
+- **Closed issue**: `agent-tool-scope-and-provider`, `agent-runtime-state-release`, `agent-corrupted-session-projection` (together with AG-4), `agent-run-preparation`.
 
 ### AG-8
 
-**团队与子 Agent**
+**Teams and sub-agents**
 
-- **目的**：实现完整团队模型、`subAgent` 的 `tasks[]` 形态、成员工具、同伴消息与 `inputRequired`。
-- **前置**：AG-1、AG-2。
-- **文件**：修改 `crates/agent/src/builtin_tools.rs`、`crates/agent/src/team.rs`；创建 `crates/agent/tests/team.rs` 与 `crates/agent/tests/fixtures/storyboard-team/`（复制 `packages/teams/storyboardTeam` 的 `team.json` 与成员文件的脱敏副本）。
-- **接口**：`subAgent` 参数 `tasks[]`（`name`≤80、`task`≤24 000、可选 `team`、`taskId`、`contextId`）；`delegate`、`teamResources`、`requestInput`、`listAgents`、`sendAgentMessage` 工具。
-- **步骤**：
-  1. `SubAgentTool` 改为 `tasks[]`，同批并发执行，经 `ToolContext::progress` 发出每项的最新进展，返回状态与累计用量（按运行 ID 归并一次）。
-  2. 本地团队：经 `TeamCatalog::load` 解析入口成员，成员运行获得 `teamResources`（仅授权路径，写入经 `write_resource`）、有 `delegates` 时获得 `delegate`、允许补充输入时获得 `requestInput`；成员指令作为系统提示追加段。
-  3. 远程团队：`team` 指向远程团队时经 `RemoteTeamPort`，`taskId`、`contextId` 只对远程团队有效；`InputRequired` 映射为 `inputRequired` 并保留 ID。
-  4. `listAgents` 与 `sendAgentMessage`：复用 `modes.rs` 的父子身份校验，写入目标会话的 `agentMessage`，`startsTurn` 为真时发起一轮。
-  5. 子会话有待回答提问时，父运行报告 `inputRequired` 并暂停同批后续操作。
-- **注意事项与陷阱**：成员工具不得扩大宿主权限；伪造或损坏的父子关系拒绝授权；并行任务不得修改同一文件由模型约束，不是本任务强制。
-- **测试**：`tests/team.rs`：`storyboard-team` 夹具的入口委派、授权范围外资料访问被拒、`tasks[]` 并发与进展、远程 `inputRequired` 续接、同伴消息往返、伪造父子关系拒绝、用量归并；`tests/runtime.rs` 的 `subagent_delegates_and_records_result` 不回归。
-- **日志**：记录父子运行 ID、状态与耗时（`info`），拒绝授权记稳定码；不记任务正文。
-- **i18n**：沿用 `agent.*`；无新增文本。
-- **来源 master**：`apps/server/src/agent/teams/index.ts`、`teams/remote.ts`、`tools/subAgent.ts`、`tools/agentTeam.ts`、`runtime/agentTeam.ts`、`runtime/subAgent.ts`、`runtime/delegation.ts`、`packages/teams/storyboardTeam/team.json`。
-- **完成条件**：通用命令（agent）退出 0；`cargo test -p agent --locked --test team --test runtime` 通过。
-- **关闭的 issue**：`agent-team-peer-messaging`、`agent-team-definition`。
+- **Purpose**: Implement the complete team model, the `tasks[]` form of `subAgent`, member tools, peer messages and `inputRequired`.
+- **Prerequisites**: AG-1, AG-2.
+- **Files**: Modify `crates/agent/src/builtin_tools.rs`, `crates/agent/src/team.rs`; create `crates/agent/tests/team.rs` and `crates/agent/tests/fixtures/storyboard-team/` (sanitized copies of `team.json` and member files from `packages/teams/storyboardTeam`).
+- **Interfaces**: `subAgent` parameters `tasks[]` (`name`≤80, `task`≤24 000, optional `team`, `taskId`, `contextId`); `delegate`, `teamResources`, `requestInput`, `listAgents` and `sendAgentMessage` tools.
+- **Steps**:
+  1. Change `SubAgentTool` to `tasks[]`, executed concurrently within the batch, emitting the latest progress of each item through `ToolContext::progress`, returning states and accumulated usage (merged once per run ID).
+  2. Local teams: resolve the entry member through `TeamCatalog::load`; member runs get `teamResources` (authorized paths only, with writes through `write_resource`), `delegate` when there are `delegates`, and `requestInput` when supplementary input is allowed; member instructions are appended as a system prompt section.
+  3. Remote teams: when `team` points to a remote team, go through `RemoteTeamPort`; `taskId` and `contextId` are valid only for remote teams; `InputRequired` maps to `inputRequired` and preserves IDs.
+  4. `listAgents` and `sendAgentMessage`: reuse the parent-child identity checks in `modes.rs`, write `agentMessage` into the target session, and start a turn when `startsTurn` is true.
+  5. When a child session has pending questions, the parent run reports `inputRequired` and pauses subsequent operations in the same batch.
+- **Caveats and pitfalls**: Member tools must not widen host permissions; forged or corrupt parent-child relationships are denied authorization; parallel tasks not modifying the same file is a model constraint, not enforced by this task.
+- **Tests**: `tests/team.rs`: entry delegation with the `storyboard-team` fixture, access to resources outside the authorized scope being rejected, `tasks[]` concurrency and progress, remote `inputRequired` continuation, peer message round-trips, forged parent-child relationships rejected, usage merging; `subagent_delegates_and_records_result` in `tests/runtime.rs` does not regress.
+- **Logging**: Record parent and child run IDs, states and durations (`info`); authorization denials log stable codes; do not log task bodies.
+- **i18n**: Follow `agent.*`; no new text.
+- **master source**: `apps/server/src/agent/teams/index.ts`, `teams/remote.ts`, `tools/subAgent.ts`, `tools/agentTeam.ts`, `runtime/agentTeam.ts`, `runtime/subAgent.ts`, `runtime/delegation.ts`, `packages/teams/storyboardTeam/team.json`.
+- **Completion criteria**: The common commands (agent) exit 0; `cargo test -p agent --locked --test team --test runtime` passes.
+- **Closed issue**: `agent-team-peer-messaging`, `agent-team-definition`.
 
 ### AG-9
 
-**临时会话**
+**Temporary sessions**
 
-- **目的**：提供供 `trumanmap` 的 `AssistantPort` 经 `app` 使用的内存临时会话。
-- **前置**：AG-1、AG-2。
-- **文件**：修改 `crates/agent/src/temporary.rs`；创建 `crates/agent/tests/temporary.rs`。
-- **接口**：`create_temporary`、`run_temporary`、`control_temporary`、`submit_client_tool_result`（见规格[临时会话](../modules/agent.md#临时会话)）。
-- **步骤**：
-  1. 会话表（仅内存）；一次只允许一个运行，重复返回 `agent.run_active`。
-  2. 工具引用经 `ToolProvider`（`Temporary` 作用域）解析，名称重复整体拒绝；客户端工具只有定义，执行时发 `ClientTool` 事件并等待 `submit_client_tool_result`。
-  3. 状态机 `Idle`、`Running`、`Pausing`、`Paused`；暂停在下一次工具调用或模型请求前生效，等在途动作结束才进入 `Paused`。
-  4. `Stop` 取消当前运行并等待收尾；`Close` 取消运行、结束挂起的客户端调用并释放会话；控制请求运行 ID 不一致返回 `agent.invalid_command`。
-  5. 运行选项：图片≤16 张、单张≤10 MiB、总量≤64 MiB，`include_tool_results`，`compaction` 默认关闭；模型错误、长度截断与取消以稳定码收尾。
-- **注意事项与陷阱**：不写会话文件与 `openflow*` 记录；私有工作目录由 `app` 创建与删除。
-- **测试**：`tests/temporary.rs`：客户端工具往返、增量结果、暂停与恢复、停止、关闭时挂起调用被结束、运行 ID 不一致、重复运行、名称重复、图片上限。
-- **日志**：会话创建与关闭记 `info`，不记提示词与工具参数。
-- **i18n**：沿用 `agent.*`。
-- **来源 master**：`apps/server/src/utils/singleAgent/index.ts`、`routes/singleAgent/*`。
-- **完成条件**：通用命令（agent）退出 0；`cargo test -p agent --locked --test temporary` 通过。
-- **关闭的 issue**：`agent-temporary-session`。
+- **Purpose**: Provide in-memory temporary sessions for the `AssistantPort` of `trumanmap` to use through `app`.
+- **Prerequisites**: AG-1, AG-2.
+- **Files**: Modify `crates/agent/src/temporary.rs`; create `crates/agent/tests/temporary.rs`.
+- **Interfaces**: `create_temporary`, `run_temporary`, `control_temporary`, `submit_client_tool_result` (see the specification's [temporary sessions](../modules/agent.md#临时会话)).
+- **Steps**:
+  1. Session table (memory only); only one run is allowed at a time, and repeats return `agent.run_active`.
+  2. Tool references are resolved through `ToolProvider` (the `Temporary` scope), rejecting duplicates wholesale; client tools have only definitions and, when executed, emit a `ClientTool` event and wait for `submit_client_tool_result`.
+  3. State machine `Idle`, `Running`, `Pausing`, `Paused`; pausing takes effect before the next tool call or model request, and `Paused` is entered only after in-flight actions finish.
+  4. `Stop` cancels the current run and waits for cleanup; `Close` cancels the run, ends pending client calls and releases the session; a control request with a mismatched run ID returns `agent.invalid_command`.
+  5. Run options: at most 16 images, at most 10 MiB each, at most 64 MiB in total, `include_tool_results`, `compaction` off by default; model errors, length truncation and cancellation finish with stable codes.
+- **Caveats and pitfalls**: Do not write session files or `openflow*` records; the private working directory is created and deleted by `app`.
+- **Tests**: `tests/temporary.rs`: client tool round-trips, incremental results, pause and resume, stop, pending calls ended on close, run ID mismatches, repeated runs, duplicate names, image limits.
+- **Logging**: Session creation and close log `info`, without prompts or tool parameters.
+- **i18n**: Follow `agent.*`.
+- **master source**: `apps/server/src/utils/singleAgent/index.ts`, `routes/singleAgent/*`.
+- **Completion criteria**: The common commands (agent) exit 0; `cargo test -p agent --locked --test temporary` passes.
+- **Closed issue**: `agent-temporary-session`.
 
 ## connectors
 
 ### CN-1
-**浏览器验证 HTTPS 证书**
+**Browser verifies HTTPS certificates**
 
-- **目的**：`chromiumoxide` 0.9.1 的默认配置忽略证书错误，改为显式验证。
-- **前置**：无。
-- **文件**：修改 `crates/connectors/src/browser.rs`、`crates/connectors/tests/browser.rs`。
-- **接口**：不新增公开项；证书失败映射为既有 `connectors.browser_navigation_failed`。
-- **步骤**：
-  1. 在 `RealBackend` 连接处把 `Browser::connect(&websocket)` 换成 `Browser::connect_with_config(&websocket, HandlerConfig { ignore_https_errors: false, ..HandlerConfig::default() })`。
-  2. 导航结果里把证书错误文本归入 `browser_navigation_failed`，公共错误不含 URL。
-  3. 用测试构造的自签名 HTTPS 站点（CN-10 的证书夹具之前，本任务在伪后端层断言配置值）验证配置被传入。
-- **注意事项与陷阱**：`HandlerConfig` 字段在 0.9.1 中公开，不要用 `..Default::default()` 之外的私有字段；`Browser::connect` 保留给不再使用的路径，不能再被调用。
-- **测试**：`tls_errors_fail_navigation`（伪后端断言配置 `ignore_https_errors == false`，导航错误映射为稳定码）；真实浏览器版本放在 `-- --ignored` 用例，用回环自签名 HTTPS 服务。
-- **完成条件**：`cargo test -p connectors --locked --test browser tls_errors_fail_navigation` 通过；`cargo test -p connectors --locked --test browser -- --ignored tls_errors_fail_navigation` 在 macOS 通过。通用完成条件（crate `connectors`）。
-- **日志**：沿用模块默认 target，导航失败记录稳定码，不记录 URL。
-- **i18n**：沿用 `error.connectors.browser_navigation_failed`，无新键。
-- **master 来源**：`apps/server/src/agent/tools/browser/`（旧浏览器启动与导航处理，未使用忽略证书参数）。
-- **关闭的 issue**：[connectors-browser-tls-ignored](../../../archive/issues/connectors-browser-tls-ignored.md)。
+- **Purpose**: `chromiumoxide` 0.9.1's default configuration ignores certificate errors; change it to explicit verification.
+- **Prerequisites**: None.
+- **Files**: Modify `crates/connectors/src/browser.rs`, `crates/connectors/tests/browser.rs`.
+- **Interfaces**: No new public items; certificate failures map to the existing `connectors.browser_navigation_failed`.
+- **Steps**:
+  1. At the `RealBackend` connection site, change `Browser::connect(&websocket)` to `Browser::connect_with_config(&websocket, HandlerConfig { ignore_https_errors: false, ..HandlerConfig::default() })`.
+  2. In navigation results, classify certificate error text as `browser_navigation_failed`, with public errors containing no URL.
+  3. Verify the configuration is passed through with a test-constructed self-signed HTTPS site (before the CN-10 certificate fixture, this task asserts the configuration value at the fake backend layer).
+- **Caveats and pitfalls**: `HandlerConfig` fields are public in 0.9.1; do not use private fields beyond `..Default::default()`; `Browser::connect` is kept for paths no longer used and must not be called again.
+- **Tests**: `tls_errors_fail_navigation` (the fake backend asserts the configuration `ignore_https_errors == false` and that navigation errors map to the stable code); the real browser version is an `-- --ignored` case using a loopback self-signed HTTPS service.
+- **Completion criteria**: `cargo test -p connectors --locked --test browser tls_errors_fail_navigation` passes; `cargo test -p connectors --locked --test browser -- --ignored tls_errors_fail_navigation` passes on macOS. Common completion criteria (crate `connectors`).
+- **Logging**: Follow the module default target; navigation failures log the stable code without URLs.
+- **i18n**: Follow `error.connectors.browser_navigation_failed`; no new keys.
+- **master source**: `apps/server/src/agent/tools/browser/` (legacy browser launch and navigation handling, without ignoring certificate parameters).
+- **Closed issue**: [connectors-browser-tls-ignored](../../../archive/issues/connectors-browser-tls-ignored.md).
 
 ### CN-2
-**MCP 凭据、导入结果与持久授权摘要**
+**MCP credentials, import results and durable approval digests**
 
-- **目的**：统一凭据入口，让 `parse_import` 报告被跳过的 `sse` 条目，移除 `agent_name`，提供授权摘要。
-- **前置**：无。
-- **文件**：修改 `crates/connectors/src/mcp.rs`、`crates/connectors/tests/mcp.rs`，创建或修改 `crates/connectors/tests/fixtures/mcp/`。
-- **接口**（新增 `McpImportOutcome`、`McpImportSkipped`、`McpImportSkipReason`、`ApprovalDigest`、`McpServerRecord::approval_digest`、`McpConnectConfig::with_secret_header`；删除 `McpConnectConfig::with_bearer_token`、`McpTool::agent_name`）：
-  - 破坏：`parse_import` 返回类型由 `Vec<McpServerDraft>` 改为 `McpImportOutcome`；`McpTool` 少一个字段。消费方：`app`（[connectors 装配施工单 T7](../tasks/connectors.md#t7-应用装配与无界面验收)、APP-7、APP-8、APP-9）。
-- **步骤**：
-  1. `McpTransport::StreamableHttp` 的 `headers` 只保存头名称；头值只经 `with_secret_header(name, Secret)` 进入连接。
-  2. `parse_import` 对 `sse` 条目生成 `McpImportSkipped`，其余照常导入。
-  3. 删除 `agent_name` 与 `agent_tool_name`，其命名测试在 APP-8 迁入 `connector_tools.rs`。
-  4. `approval_digest`：对规范化的传输配置（命令、参数、环境名与值哈希、工作目录、URL、头名称）与 bundle 树摘要计算 SHA-256；名称、启用标志与头值不进入摘要。
-- **注意事项与陷阱**：规范化必须稳定（排序、`BTreeMap`）；不要把 `Secret` 的值写入摘要输入的日志；删除 `with_bearer_token` 前 grep 全部调用方。
-- **测试**：`json_import_is_validated_as_one_batch`（改为 `sse` 条目被跳过）、`diagnostics_do_not_expose_credentials`、`approval_digest_tracks_configuration`。
-- **完成条件**：上述三个用例在 `cargo test -p connectors --locked --test mcp` 中通过，通用完成条件。
-- **日志**：不新增日志；摘要与凭据不记录。
-- **i18n**：无。
-- **master 来源**：`apps/server/src/mcp/` 的 `mcpServerSchema`、旧导入解析。
-- **关闭的 issue**：[connectors-credential-model](../../../archive/issues/connectors-credential-model.md)、[connectors-durable-approval](../../../archive/issues/connectors-durable-approval.md)（连接器侧）、[connectors-mcp-host-contract](../../../archive/issues/connectors-mcp-host-contract.md)。
+- **Purpose**: Unify the credential entry point, make `parse_import` report skipped `sse` entries, remove `agent_name`, and provide approval digests.
+- **Prerequisites**: None.
+- **Files**: Modify `crates/connectors/src/mcp.rs`, `crates/connectors/tests/mcp.rs`, create or modify `crates/connectors/tests/fixtures/mcp/`.
+- **Interfaces** (add `McpImportOutcome`, `McpImportSkipped`, `McpImportSkipReason`, `ApprovalDigest`, `McpServerRecord::approval_digest`, `McpConnectConfig::with_secret_header`; delete `McpConnectConfig::with_bearer_token` and `McpTool::agent_name`):
+  - Breaking: the `parse_import` return type changes from `Vec<McpServerDraft>` to `McpImportOutcome`; `McpTool` loses one field. Consumers: `app` ([connectors assembly work order T7](../tasks/connectors.md#t7-应用装配与无界面验收), APP-7, APP-8, APP-9).
+- **Steps**:
+  1. `headers` of `McpTransport::StreamableHttp` stores only header names; header values enter connections only through `with_secret_header(name, Secret)`.
+  2. `parse_import` produces `McpImportSkipped` for `sse` entries and imports the rest as usual.
+  3. Delete `agent_name` and `agent_tool_name`; their naming tests move into `connector_tools.rs` in APP-8.
+  4. `approval_digest`: compute SHA-256 over the normalized transport configuration (command, arguments, environment names and value hashes, working directory, URL, header names) and the bundle tree digest; names, enabled flags and header values do not enter the digest.
+- **Caveats and pitfalls**: Normalization must be stable (sorting, `BTreeMap`); do not log the digest input containing `Secret` values; grep all callers before deleting `with_bearer_token`.
+- **Tests**: `json_import_is_validated_as_one_batch` (changed so `sse` entries are skipped), `diagnostics_do_not_expose_credentials`, `approval_digest_tracks_configuration`.
+- **Completion criteria**: The three cases above pass in `cargo test -p connectors --locked --test mcp`, plus the common completion criteria.
+- **Logging**: No new logging; digests and credentials are not logged.
+- **i18n**: None.
+- **master source**: `mcpServerSchema` in `apps/server/src/mcp/`, and the legacy import parsing.
+- **Closed issue**: [connectors-credential-model](../../../archive/issues/connectors-credential-model.md), [connectors-durable-approval](../../../archive/issues/connectors-durable-approval.md) (connector side), [connectors-mcp-host-contract](../../../archive/issues/connectors-mcp-host-contract.md).
 
 ### CN-3
-**MCPB 清单 0.1 至 0.4、签名状态与运行时探测**
+**MCPB manifests 0.1 to 0.4, signature status and runtime probing**
 
-- **目的**：接受全部官方清单版本，报告签名状态，提供不属于预检的运行时探测。
-- **前置**：无。
-- **文件**：修改 `crates/connectors/src/mcp_bundle.rs`、`crates/connectors/tests/mcp_bundle.rs`，创建 `crates/connectors/tests/fixtures/mcp_bundle/`。
-- **接口**（新增 `McpBundleSignatureStatus`、`McpBundleRuntime::probe`；`McpBundlePreview`、`McpBundleInstallPlan`、`McpBundleRecord` 增加签名状态字段，属增量变更，调用方为 `app`）。
-- **步骤**：
-  1. `manifest_format_version` 接受 0.1、0.2、0.3、0.4，`manifest_version` 与 `dxt_version` 同时存在须相等。
-  2. 在原始字节尾部识别 `MCPB_SIG_V1`、4 字节小端长度、PKCS#7、`MCPB_SIG_END`，得到 `Unsigned`、`PresentUnverified { block_sha256 }` 或 `Malformed`，不做密码学校验。
-  3. 在含签名块的原始字节上解析 ZIP，不得截去签名块（`zip` 9.9 在结束记录注释长度超出文件时报错）。
-  4. `McpBundleRuntime::probe(kind, path)`：最小环境运行 `<path> --version`，5 秒，输出至多 256 字节；`inspect` 与 `plan_install` 只读取已探测运行时，且是同步函数。
-- **注意事项与陷阱**：签名块不被视为信任依据，界面必须显示“未验证”；官方 `mcpb sign` 会把块长度加进结束记录注释长度，样本里须同时覆盖已调整与未调整两种。
-- **测试**：`static_mcpb_manifests_preview_without_execution`（四版本与 `dxt_version`）、`mcpb_signature_block_is_reported_without_trust`、`runtime_probe_reads_version_with_minimal_environment`（假可执行文件）。
-- **完成条件**：三个用例在 `cargo test -p connectors --locked --test mcp_bundle` 通过，通用完成条件。
-- **日志**：`probe` 只记录运行时类型、耗时、稳定码；不记录路径。
-- **i18n**：沿用 `error.connectors.*`；签名状态文案键由 `ui` 定义，不属本任务。
-- **master 来源**：`apps/server/src/mcp/bundle/` 的 `readDxt`（接受 0.1 至 0.3）。
-- **关闭的 issue**：[connectors-mcpb-signature-status](../../../archive/issues/connectors-mcpb-signature-status.md)、[connectors-mcpb-compat](../../../archive/issues/connectors-mcpb-compat.md)。
+- **Purpose**: Accept all official manifest versions, report signature status, and provide runtime probing that is not part of preflight.
+- **Prerequisites**: None.
+- **Files**: Modify `crates/connectors/src/mcp_bundle.rs`, `crates/connectors/tests/mcp_bundle.rs`, create `crates/connectors/tests/fixtures/mcp_bundle/`.
+- **Interfaces** (add `McpBundleSignatureStatus`, `McpBundleRuntime::probe`; `McpBundlePreview`, `McpBundleInstallPlan` and `McpBundleRecord` gain signature status fields, an incremental change whose consumer is `app`).
+- **Steps**:
+  1. `manifest_format_version` accepts 0.1, 0.2, 0.3 and 0.4, and `manifest_version` and `dxt_version` must be equal when both exist.
+  2. Recognize `MCPB_SIG_V1`, a 4-byte little-endian length, PKCS#7 and `MCPB_SIG_END` at the end of the raw bytes, yielding `Unsigned`, `PresentUnverified { block_sha256 }` or `Malformed`, without cryptographic verification.
+  3. Parse the ZIP on the raw bytes including the signature block, without stripping it (`zip` 9.9 errors when the end record comment length exceeds the file).
+  4. `McpBundleRuntime::probe(kind, path)`: run `<path> --version` in a minimal environment, 5 seconds, at most 256 bytes of output; `inspect` and `plan_install` read only probed runtimes and are synchronous functions.
+- **Caveats and pitfalls**: The signature block is not treated as a trust basis, and the interface must show "unverified"; the official `mcpb sign` adds the block length to the end record comment length, so samples must cover both adjusted and unadjusted forms.
+- **Tests**: `static_mcpb_manifests_preview_without_execution` (four versions and `dxt_version`), `mcpb_signature_block_is_reported_without_trust`, `runtime_probe_reads_version_with_minimal_environment` (fake executable).
+- **Completion criteria**: The three cases pass in `cargo test -p connectors --locked --test mcp_bundle`, plus the common completion criteria.
+- **Logging**: `probe` records only runtime type, duration and stable code; no paths.
+- **i18n**: Follow `error.connectors.*`; signature status copy keys are defined by `ui` and are not part of this task.
+- **master source**: `readDxt` in `apps/server/src/mcp/bundle/` (accepts 0.1 to 0.3).
+- **Closed issue**: [connectors-mcpb-signature-status](../../../archive/issues/connectors-mcpb-signature-status.md), [connectors-mcpb-compat](../../../archive/issues/connectors-mcpb-compat.md).
 
 ### CN-4
-**A2A 有界传输**
+**A2A bounded transport**
 
-- **目的**：单次响应与 SSE 单事件解压后不超过 8 MiB。
-- **前置**：CN-3（`Cargo.lock` 与 `mcp_bundle.rs` 已稳定，避免锁文件冲突）。
-- **文件**：修改 `crates/connectors/src/a2a.rs`、`crates/connectors/tests/a2a.rs`、`crates/connectors/Cargo.toml`、根 `Cargo.lock`。
-- **接口**：新增 `BoundedA2aTransport`，实现公开的 `a2a_client::Transport`（`a2a-client-lf` 0.3.0）；`Transport` 与 `ServiceParams` 公开，SDK 的 `wire` 模块私有，两种绑定的线格式必须自行构造。新增依赖 `async-trait`（版本与 `Cargo.lock` 已有的 0.1.92 一致）。
-- **步骤**：
-  1. 用 `a2a-lf` 的请求与响应类型自行序列化 JSON-RPC 与 REST 请求；响应按流读取，解压后累计超过 8 MiB 即停止读取。
-  2. SSE 按事件边界读取，单事件超限即终止流。
-  3. 超限处理：已知任务 ID 时查询一次 `GetTask`，未知则 `ResultUnknown`，用户消息只发送一次。
-  4. 保留禁止重定向、禁用系统代理、不自动重试的 `reqwest::Client`。
-  5. 用 SDK 的 `JsonRpcTransport`、`RestTransport` 对同一假端点的请求作为线格式对照夹具。
-- **注意事项与陷阱**：压缩炸弹必须以解压后字节计数；`Cargo.toml` 变更须同步 `Cargo.lock` 的 `connectors` 依赖列表，用 `cargo metadata --no-deps --format-version 1` 生成后再以 `--locked` 复核；不要在传输层重试。
-- **测试**：`rejects_oversized_response_and_event`（超限响应、超限事件、压缩炸弹、已知与未知任务 ID、仅一次 `GetTask`、用户消息只发送一次）、`wire_format_matches_sdk_transports`。
-- **完成条件**：两个用例在 `cargo test -p connectors --locked --test a2a` 通过，`cargo metadata --locked --no-deps --format-version 1` 退出 0，通用完成条件。
-- **日志**：超限记录 `warn`（稳定码、事件序号、字节数），不含内容。
-- **i18n**：沿用既有 A2A 错误键，无新键。
-- **master 来源**：`apps/server/src/agent/remote/` 与 `packages/a2a` 的客户端读取逻辑（旧实现无上限）。
-- **关闭的 issue**：[connectors-a2a-run-response-limit](../../../archive/issues/connectors-a2a-run-response-limit.md)。
+- **Purpose**: A single response and a single SSE event must not exceed 8 MiB decompressed.
+- **Prerequisites**: CN-3 (`Cargo.lock` and `mcp_bundle.rs` are stable, avoiding lock file conflicts).
+- **Files**: Modify `crates/connectors/src/a2a.rs`, `crates/connectors/tests/a2a.rs`, `crates/connectors/Cargo.toml`, root `Cargo.lock`.
+- **Interfaces**: Add `BoundedA2aTransport`, implementing the public `a2a_client::Transport` (`a2a-client-lf` 0.3.0); `Transport` and `ServiceParams` are public, the SDK's `wire` module is private, and the wire formats of both bindings must be constructed locally. Add the `async-trait` dependency (version 0.1.92, matching the existing entry in `Cargo.lock`).
+- **Steps**:
+  1. Serialize JSON-RPC and REST requests locally using `a2a-lf` request and response types; read responses as streams, stopping reading as soon as the decompressed cumulative total exceeds 8 MiB.
+  2. Read SSE by event boundaries, terminating the stream when a single event exceeds the limit.
+  3. Overrun handling: when the task ID is known, query `GetTask` once; otherwise `ResultUnknown`, and send the user message only once.
+  4. Keep the `reqwest::Client` that forbids redirects, disables the system proxy and does not retry automatically.
+  5. Use the SDK's `JsonRpcTransport` and `RestTransport` requests to the same fake endpoint as wire-format comparison fixtures.
+- **Caveats and pitfalls**: Compression bombs must be counted by decompressed bytes; `Cargo.toml` changes must sync the `connectors` dependency list in `Cargo.lock`, generated with `cargo metadata --no-deps --format-version 1` and re-checked with `--locked`; do not retry in the transport layer.
+- **Tests**: `rejects_oversized_response_and_event` (oversized responses, oversized events, compression bombs, known and unknown task IDs, exactly one `GetTask`, the user message sent only once), `wire_format_matches_sdk_transports`.
+- **Completion criteria**: The two cases pass in `cargo test -p connectors --locked --test a2a`, `cargo metadata --locked --no-deps --format-version 1` exits 0, plus the common completion criteria.
+- **Logging**: Overruns log `warn` (stable code, event sequence number, byte count), without content.
+- **i18n**: Follow existing A2A error keys; no new keys.
+- **master source**: The client reading logic in `apps/server/src/agent/remote/` and `packages/a2a` (the legacy implementation had no limits).
+- **Closed issue**: [connectors-a2a-run-response-limit](../../../archive/issues/connectors-a2a-run-response-limit.md).
 
 ### CN-5
-**网页出口：网络模式、受限下载与插件 HTTP**
+**Web egress: network modes, restricted downloads and plugin HTTP**
 
-- **目的**：实现 `web_fetch.network`、`WebClient::download`、`WebClient::request`。
-- **前置**：CN-2（请求头值统一为 `Secret`）。
-- **文件**：修改 `crates/connectors/src/web.rs`、`crates/connectors/tests/web.rs`。
-- **接口**（新增 `WebNetwork`、`FetchOptions::with_network`、`DownloadLimits`、`DownloadedFile`、`HttpRequest`、`HttpPolicy`、`HttpResponse`、`WebClient::{download, request}`；增量变更，消费方为 `app` 的 APP-6、APP-8、APP-9）。
-- **步骤**：
-  1. `WebNetwork::Direct`（默认）沿用禁用代理与连接后对端校验；`SystemProxy` 使用系统代理，只做字面 IP 与主机名规则（规格列出的后缀与单标签），文档化较弱保证。
-  2. `download`：`DownloadLimits { max_bytes, https_only, accept }`，最多 5 次重定向且每跳重复校验，`Content-Length` 与流式累计都限额。
-  3. `request`：`HttpPolicy` 的主机列表逐跳核对，重定向出列表即失败，请求与响应体限额，目标必须解析到公网地址。
-  4. 三者共用地址校验和 `network` 设置。
-  5. DeepSeek Search 端点路径、主机名、鉴权头、字段在实现前对照官方文档核对，结果写入模块待定问题；不一致则不写夹具。
-- **注意事项与陷阱**：`198.18.0.0/15`（Fake-IP）在 `direct` 模式下被拒绝；`system_proxy` 下不能再声称防 DNS 重绑定；`request` 不得跟随到列表外主机。
-- **测试**：`direct_mode_never_uses_system_proxy`、`system_proxy_mode_applies_literal_ip_and_hostname_rules`、`download_enforces_limits_and_https_only`、`request_enforces_host_list_and_redirect_exit`、既有 `fetch` 用例。
-- **完成条件**：用例在 `cargo test -p connectors --locked --test web` 通过，通用完成条件。
-- **日志**：记录模式、阶段、耗时、稳定码，不记录 URL 与响应内容。
-- **i18n**：新增 `error.connectors.web_*` 稳定码文案由 `ui`/`app` 定义；本任务只新增稳定码。
-- **master 来源**：`apps/server/src/utils/workspace/download.ts`（`downloadPublicFile`，含 `198.18.0.0/15` 的 DoH 回退，原生版不保留 DoH）、`apps/server/src/agent/tools/web/`。
-- **关闭的 issue**：[connectors-web-egress](../../../archive/issues/connectors-web-egress.md)。
+- **Purpose**: Implement `web_fetch.network`, `WebClient::download` and `WebClient::request`.
+- **Prerequisites**: CN-2 (header values are uniformly `Secret`).
+- **Files**: Modify `crates/connectors/src/web.rs`, `crates/connectors/tests/web.rs`.
+- **Interfaces** (add `WebNetwork`, `FetchOptions::with_network`, `DownloadLimits`, `DownloadedFile`, `HttpRequest`, `HttpPolicy`, `HttpResponse`, `WebClient::{download, request}`; an incremental change whose consumers are APP-6, APP-8 and APP-9 of `app`).
+- **Steps**:
+  1. `WebNetwork::Direct` (default) keeps the proxy disabled and peer verification after connecting; `SystemProxy` uses the system proxy and applies only literal IP and host name rules (the suffixes and single labels listed in the specification), with the weaker guarantee documented.
+  2. `download`: `DownloadLimits { max_bytes, https_only, accept }`, at most 5 redirects with validation repeated on every hop, and both `Content-Length` and streaming cumulative totals limited.
+  3. `request`: the host list of `HttpPolicy` is checked on every hop, a redirect leaving the list fails, request and response bodies are limited, and the target must resolve to a public address.
+  4. All three share address validation and the `network` setting.
+  5. Verify the DeepSeek Search endpoint path, host name, authentication header and fields against the official documentation before implementation, and write the result into the module's open questions; do not write fixtures when they are inconsistent.
+- **Caveats and pitfalls**: `198.18.0.0/15` (Fake-IP) is rejected in `direct` mode; `system_proxy` mode must not claim to prevent DNS rebinding; `request` must not follow hosts outside the list.
+- **Tests**: `direct_mode_never_uses_system_proxy`, `system_proxy_mode_applies_literal_ip_and_hostname_rules`, `download_enforces_limits_and_https_only`, `request_enforces_host_list_and_redirect_exit`, plus the existing `fetch` cases.
+- **Completion criteria**: The cases pass in `cargo test -p connectors --locked --test web`, plus the common completion criteria.
+- **Logging**: Record mode, stage, duration and stable code, without URLs or response content.
+- **i18n**: Copy for the new `error.connectors.web_*` stable codes is defined by `ui`/`app`; this task only adds the stable codes.
+- **master source**: `apps/server/src/utils/workspace/download.ts` (`downloadPublicFile`, including the DoH fallback for `198.18.0.0/15`, which the native version drops), `apps/server/src/agent/tools/web/`.
+- **Closed issue**: [connectors-web-egress](../../../archive/issues/connectors-web-egress.md).
 
 ### CN-6
-**MCP 并发关闭与期限**
+**MCP concurrent close and deadlines**
 
-- **目的**：`McpClient::close` 并发关闭，总期限取上下文期限与 5 秒中较早者。
-- **前置**：CN-2。
-- **文件**：修改 `crates/connectors/src/mcp.rs`、`crates/connectors/tests/mcp.rs`。
-- **接口**：`close` 与 `disconnect` 开始使用 `RequestContext`；无签名变化。
-- **步骤**：
-  1. 用 `FuturesUnordered` 或 `join_all` 并发 `shutdown` 全部连接。
-  2. 在 `tokio::time::timeout_at` 内等待；超时后对仍存活的连接强制结束进程树。
-  3. 单个连接的 `CLEANUP_TIMEOUT` 不再顺序累加。
-- **注意事项与陷阱**：强制结束后仍要等待进程退出以免僵尸进程；超时不得 panic。
-- **测试**：`close_runs_connections_concurrently_within_deadline`（用忽略终止信号的假子进程，总耗时不超过期限）。
-- **完成条件**：用例通过，通用完成条件。
-- **日志**：超时强制结束记录 `warn`（连接数、耗时）。
-- **i18n**：无。
-- **master 来源**：`apps/server/src/mcp/` 的客户端关闭逻辑。
-- **关闭的 issue**：[connectors-close-deadline](../../../archive/issues/connectors-close-deadline.md)。
+- **Purpose**: `McpClient::close` closes concurrently, with a total deadline equal to the earlier of the context deadline and 5 seconds.
+- **Prerequisites**: CN-2.
+- **Files**: Modify `crates/connectors/src/mcp.rs`, `crates/connectors/tests/mcp.rs`.
+- **Interfaces**: `close` and `disconnect` start using `RequestContext`; no signature changes.
+- **Steps**:
+  1. Concurrently `shutdown` all connections with `FuturesUnordered` or `join_all`.
+  2. Wait inside `tokio::time::timeout_at`; after the timeout, forcibly terminate the process trees of still-live connections.
+  3. `CLEANUP_TIMEOUT` of a single connection no longer accumulates sequentially.
+- **Caveats and pitfalls**: After forced termination, still wait for processes to exit to avoid zombies; timeouts must not panic.
+- **Tests**: `close_runs_connections_concurrently_within_deadline` (using fake child processes that ignore termination signals, with a total duration within the deadline).
+- **Completion criteria**: The cases pass, plus the common completion criteria.
+- **Logging**: Timeout-forced termination logs `warn` (connection count, duration).
+- **i18n**: None.
+- **master source**: The client close logic in `apps/server/src/mcp/`.
+- **Closed issue**: [connectors-close-deadline](../../../archive/issues/connectors-close-deadline.md).
 
 ### CN-7
-**浏览器：每所有者一进程、事件级弹出页策略、私有资料目录**
+**Browser: one process per owner, event-level popup policy, private profile directories**
 
-- **目的**：落实 CDP 限额的缓解措施和弹出页策略。
-- **前置**：CN-1。
-- **文件**：修改 `crates/connectors/src/browser.rs`、`crates/connectors/tests/browser.rs`。
-- **接口**：`BrowserClient` 公开方法不变；新增稳定错误场景 `connectors.browser_busy`（进程数）；`BrowserClient::close_owner` 回收对应进程。
-- **步骤**：
-  1. `RealBackend` 由单个 `BrowserSlot` 改为按所有者的进程表，同时存在至多 4 个，超出返回 `connectors.browser_busy`。
-  2. 资料目录用 `DirBuilder` 以 0700 原子创建于注入的私有临时根下，创建后核对。
-  3. 每个进程订阅 `Browser::event_listener::<EventTargetCreated>()`，事件到达立即对弹出页启用 `Fetch` 检查；保留标签页轮询作为补偿。
-  4. 残余窗口（目标创建与 `Fetch` 启用之间）和 CDP 单消息无上限作为已接受的风险，保持在规格中。
-- **注意事项与陷阱**：事件处理任务随进程回收而停止；一个所有者进程崩溃不得影响他人；进程数上限 4 是待定值，改动前先确认。
-- **测试**：`owners_use_separate_processes`、`popup_policy_installs_on_target_created`、`profile_directory_is_private`；真实浏览器用例标 `#[ignore]`。
-- **完成条件**：非忽略用例在 `cargo test -p connectors --locked --test browser` 通过，通用完成条件。
-- **日志**：进程启动、回收、数量上限命中记录状态、所有者作用域 ID、耗时，不记录路径与 URL。
-- **i18n**：沿用 `error.connectors.browser_busy`。
-- **master 来源**：`apps/server/src/agent/tools/browser/` 的浏览器会话管理（旧版单浏览器），弹出页处理为新增行为。
-- **关闭的 issue**：[connectors-browser-cdp-message-limit](../../../archive/issues/connectors-browser-cdp-message-limit.md)、[connectors-browser-popup-first-navigation](../../../issues/connectors-browser-popup-first-navigation.md)、[connectors-browser-profile-temp](../../../issues/connectors-browser-profile-temp.md)（connectors 侧）。
+- **Purpose**: Implement the mitigations for the CDP limit and the popup policy.
+- **Prerequisites**: CN-1.
+- **Files**: Modify `crates/connectors/src/browser.rs`, `crates/connectors/tests/browser.rs`.
+- **Interfaces**: The public methods of `BrowserClient` are unchanged; add the stable error scenario `connectors.browser_busy` (process count); `BrowserClient::close_owner` reclaims the corresponding process.
+- **Steps**:
+  1. Change `RealBackend` from a single `BrowserSlot` to a per-owner process table, with at most 4 at once, returning `connectors.browser_busy` beyond that.
+  2. Profile directories are created atomically with `DirBuilder` at 0700 under the injected private temporary root, and verified after creation.
+  3. Each process subscribes to `Browser::event_listener::<EventTargetCreated>()` and enables `Fetch` checks on the popup as soon as the event arrives; keep tab polling as a compensating measure.
+  4. The residual window (between target creation and `Fetch` enablement) and the lack of a CDP single-message limit are accepted risks kept in the specification.
+- **Caveats and pitfalls**: Event handling tasks stop when the process is reclaimed; one owner's process crash must not affect others; the process limit of 4 is a pending value and must be confirmed before changing it.
+- **Tests**: `owners_use_separate_processes`, `popup_policy_installs_on_target_created`, `profile_directory_is_private`; real browser cases are marked `#[ignore]`.
+- **Completion criteria**: Non-ignored cases pass in `cargo test -p connectors --locked --test browser`, plus the common completion criteria.
+- **Logging**: Process startup, reclamation and limit hits log state, owner scope ID and duration, without paths or URLs.
+- **i18n**: Follow `error.connectors.browser_busy`.
+- **master source**: Browser session management in `apps/server/src/agent/tools/browser/` (the legacy version used a single browser); popup handling is new behavior.
+- **Closed issue**: [connectors-browser-cdp-message-limit](../../../archive/issues/connectors-browser-cdp-message-limit.md), [connectors-browser-popup-first-navigation](../../../issues/connectors-browser-popup-first-navigation.md), [connectors-browser-profile-temp](../../../issues/connectors-browser-profile-temp.md) (connectors side).
 
 ### CN-8
-**stdio 假服务可移植化与三平台验证**
+**Portable stdio fake server and three-platform verification**
 
-- **目的**：去掉 POSIX shell 假服务，在三平台验证 MCP 子进程树与浏览器清理。
-- **前置**：CN-2、CN-7。
-- **文件**：修改 `crates/connectors/tests/mcp.rs`、`crates/connectors/tests/browser.rs`。
-- **接口**：无。
-- **步骤**：
-  1. 在 `tests/mcp.rs` 增加 `stdio_server_mode` 测试：环境变量 `CONNECTORS_STDIO_SERVER=1` 时进入最小 JSON-RPC 回显服务循环；其他测试经 `std::env::current_exe()` 加参数 `--exact stdio_server_mode --nocapture` 启动自身作为假 MCP 服务。
-  2. 替换全部 `/bin/sh` 假服务；覆盖特殊字符 argv、显式环境、非法工作目录、stderr 限额、取消后进程树清理。
-  3. 在 macOS、Windows、Linux 各运行验收命令并记录结果表。
-- **注意事项与陷阱**：测试二进制模式必须在非服务模式下立即返回；Windows 路径含空格；浏览器验证需要本机安装 Chrome/Chromium/Edge。
-- **测试 / 执行**（夹具来源：测试二进制自身与本地回环页面）：
-  - 命令：`cargo test -p connectors --locked --test mcp`；`cargo test -p connectors --locked --test browser -- --ignored`。
-  - 预期：全部通过；运行后 `ps`/任务管理器中遗留的 `connectors` 测试子进程与 Chromium 子进程数为 0。
-  - 平台：macOS、Windows、Linux 各一次，结果表（系统版本、浏览器版本、遗留进程数）写入变更说明。
-- **完成条件**：上述命令三平台退出 0；`grep -n '/bin/sh' crates/connectors/tests/mcp.rs` 无输出。通用完成条件。
-- **日志**：无。
-- **i18n**：无。
-- **master 来源**：无（新增验证）。
-- **关闭的 issue**：[connectors-mcp-stdio-test-server](../../../archive/issues/connectors-mcp-stdio-test-server.md)、[connectors-cross-platform-verification](../../../issues/connectors-cross-platform-verification.md)。
+- **Purpose**: Remove the POSIX shell fake server and verify MCP child process trees and browser cleanup on three platforms.
+- **Prerequisites**: CN-2, CN-7.
+- **Files**: Modify `crates/connectors/tests/mcp.rs`, `crates/connectors/tests/browser.rs`.
+- **Interfaces**: None.
+- **Steps**:
+  1. Add a `stdio_server_mode` test to `tests/mcp.rs`: when the environment variable `CONNECTORS_STDIO_SERVER=1` is set, enter a minimal JSON-RPC echo service loop; other tests start themselves as the fake MCP service with `std::env::current_exe()` plus the arguments `--exact stdio_server_mode --nocapture`.
+  2. Replace all `/bin/sh` fake services; cover special-character argv, explicit environments, invalid working directories, stderr limits and process tree cleanup after cancellation.
+  3. Run the acceptance commands on macOS, Windows and Linux and record a results table.
+- **Caveats and pitfalls**: Test binary mode must return immediately when not in service mode; Windows paths contain spaces; browser verification requires locally installed Chrome/Chromium/Edge.
+- **Tests / run** (fixture sources: the test binary itself and a local loopback page):
+  - Commands: `cargo test -p connectors --locked --test mcp`; `cargo test -p connectors --locked --test browser -- --ignored`.
+  - Expected: all pass; after running, `ps`/Task Manager shows 0 leftover `connectors` test child processes and Chromium child processes.
+  - Platforms: once each on macOS, Windows and Linux; write the results table (OS version, browser version, leftover process count) into the change description.
+- **Completion criteria**: The commands above exit 0 on three platforms; `grep -n '/bin/sh' crates/connectors/tests/mcp.rs` has no output. Common completion criteria.
+- **Logging**: None.
+- **i18n**: None.
+- **master source**: None (new verification).
+- **Closed issue**: [connectors-mcp-stdio-test-server](../../../archive/issues/connectors-mcp-stdio-test-server.md), [connectors-cross-platform-verification](../../../issues/connectors-cross-platform-verification.md).
 
 ### CN-9
-**真实服务脱敏联调与回放夹具**
+**Sanitized live service integration and replay fixtures**
 
-- **目的**：用真实 MCP、A2A、搜索服务的脱敏录像建立回放测试。
-- **前置**：CN-4、CN-5。
-- **文件**：创建 `crates/connectors/tests/{mcp,a2a,web}_replay.rs`、`crates/connectors/tests/fixtures/live/`。
-- **接口**：无。
-- **步骤**：
-  1. 在授权的隔离环境用自备账号分别录制：一个公开的流式 HTTP MCP 服务、一个公开 A2A 团队 Card 与流、DuckDuckGo HTML 页、DeepSeek Search 与 Tavily（需用户提供 API 密钥，录制后立即作废或删除）。
-  2. 脱敏：去掉密钥、账号、个人数据与可识别主机，保留结构与状态码。
-  3. 编写回放测试，从夹具提供本地假端点。
-  4. 回写 DeepSeek 待定问题为已核实或已回退。
-- **注意事项与陷阱**：密钥只经环境变量提供，不进仓库；录像文件不得含 `Authorization`、Cookie。
-- **测试 / 执行**（夹具来源：`tests/fixtures/live/`；平台：macOS）：
-  - 命令：`cargo test -p connectors --locked --test mcp_replay --test a2a_replay --test web_replay`。
-  - 预期：全部通过，429、空结果、挑战页各有一个用例。
-- **完成条件**：命令退出 0；手工联调记录附变更说明；通用完成条件。
-- **日志**：无。
-- **i18n**：无。
-- **master 来源**：`apps/server/src/agent/tools/web/`（搜索服务的请求与解析）。
-- **关闭的 issue**：[connectors-live-service-verification](../../../issues/connectors-live-service-verification.md)。
+- **Purpose**: Build replay tests from sanitized recordings of real MCP, A2A and search services.
+- **Prerequisites**: CN-4, CN-5.
+- **Files**: Create `crates/connectors/tests/{mcp,a2a,web}_replay.rs`, `crates/connectors/tests/fixtures/live/`.
+- **Interfaces**: None.
+- **Steps**:
+  1. In an authorized isolated environment, use owned accounts to record separately: one public streaming HTTP MCP service, one public A2A team Card and stream, the DuckDuckGo HTML page, DeepSeek Search and Tavily (requiring user-provided API keys, invalidated or deleted immediately after recording).
+  2. Sanitize: remove keys, accounts, personal data and identifiable hosts, preserving structure and status codes.
+  3. Write replay tests providing local fake endpoints from the fixtures.
+  4. Write back the DeepSeek open question as verified or reverted.
+- **Caveats and pitfalls**: Keys are provided only through environment variables and never enter the repository; recordings must not contain `Authorization` or cookies.
+- **Tests / run** (fixtures: `tests/fixtures/live/`; platform: macOS):
+  - Commands: `cargo test -p connectors --locked --test mcp_replay --test a2a_replay --test web_replay`.
+  - Expected: all pass, with one case each for 429, empty results and a challenge page.
+- **Completion criteria**: The commands exit 0; manual integration records are attached to the change description; common completion criteria.
+- **Logging**: None.
+- **i18n**: None.
+- **master source**: `apps/server/src/agent/tools/web/` (search service requests and parsing).
+- **Closed issue**: [connectors-live-service-verification](../../../issues/connectors-live-service-verification.md).
 
 ### CN-10
-**网页抓取 TLS 夹具**
+**Page fetch TLS fixtures**
 
-- **目的**：在 TLS 连接上端到端验证对端地址与证书校验。
-- **前置**：CN-5。
-- **文件**：创建 `crates/connectors/tests/web_tls.rs`、`crates/connectors/tests/fixtures/tls/`（提交的本地 CA 与服务端证书 PEM），修改 `crates/connectors/Cargo.toml`（dev-dependencies 加入 `tokio-rustls`、`rustls-pki-types`，版本与根 `Cargo.lock` 中已有的 0.26.6、1.16.0 一致）、根 `Cargo.lock`。
-- **接口**：无。
-- **步骤**：
-  1. 用 `tokio-rustls` 起回环 TLS 服务，证书由提交的本地 CA 签发。
-  2. 通过测试构造的 `WebClient` 信任该 CA，验证允许对端、错误对端、证书失败、`direct` 与 `system_proxy` 路径、取消收尾。
-  3. 在三平台运行。
-- **注意事项与陷阱**：PEM 必须是长期有效的测试证书（有效期足够长），私钥仅用于测试且在文件名与说明中标明；不得提交真实密钥。
-- **测试 / 执行**（夹具：`tests/fixtures/tls/`）：
-  - 命令：`cargo test -p connectors --locked --test web_tls`。
-  - 预期：全部通过；平台：macOS、Windows、Linux。
-- **完成条件**：三平台命令退出 0，`cargo metadata --locked --no-deps --format-version 1` 退出 0，通用完成条件。
-- **日志**：无。
-- **i18n**：无。
-- **master 来源**：无。
-- **关闭的 issue**：[connectors-web-tls-verification](../../../issues/connectors-web-tls-verification.md)。
+- **Purpose**: Verify peer addresses and certificate validation end to end over TLS connections.
+- **Prerequisites**: CN-5.
+- **Files**: Create `crates/connectors/tests/web_tls.rs`, `crates/connectors/tests/fixtures/tls/` (committed local CA and server certificate PEM), modify `crates/connectors/Cargo.toml` (add `tokio-rustls` and `rustls-pki-types` to dev-dependencies, with versions 0.26.6 and 1.16.0 matching existing entries in the root `Cargo.lock`), root `Cargo.lock`.
+- **Interfaces**: None.
+- **Steps**:
+  1. Start a loopback TLS service with `tokio-rustls`, with certificates issued by the committed local CA.
+  2. Make the test-constructed `WebClient` trust that CA, verifying allowed peers, wrong peers, certificate failures, the `direct` and `system_proxy` paths, and cancellation drain.
+  3. Run on three platforms.
+- **Caveats and pitfalls**: PEMs must be long-lived test certificates (with a sufficiently long validity), private keys are for testing only and must be marked in file names and descriptions; never commit real keys.
+- **Tests / run** (fixtures: `tests/fixtures/tls/`):
+  - Command: `cargo test -p connectors --locked --test web_tls`.
+  - Expected: all pass; platforms: macOS, Windows, Linux.
+- **Completion criteria**: The command exits 0 on three platforms, `cargo metadata --locked --no-deps --format-version 1` exits 0, plus the common completion criteria.
+- **Logging**: None.
+- **i18n**: None.
+- **master source**: None.
+- **Closed issue**: [connectors-web-tls-verification](../../../issues/connectors-web-tls-verification.md).
 
 ## app
 
 ### APP-1
-**app 脚手架与契约对齐**
+**app scaffolding and contract alignment**
 
-- **目的**：一次性声明全部公开类型、方法桩、适配器桩与依赖，使后续任务不再修改共享文件。
-- **前置**：无。
-- **文件**：修改 `crates/app/src/app.rs`、`crates/app/src/contracts.rs`、`crates/app/Cargo.toml`、根 `Cargo.lock`；创建 `crates/app/src/{adapters,startup,directories,watcher,project_checks,operations,project_library,platform_entry,runtime,canvas_slot}.rs` 与 `crates/app/src/adapters/{connector_settings,connector_approvals,connector_tools,remote_team,browser_view,plugin_http,legacy_import,dialogs,file_manager,url_opener,project_export,project_clone,chat_image,session_store,attachment_store,skill_catalog,team_catalog,automation_store,clock,question_sink,execution_host,model_resolver,model_stream,run_admission,canvas_tools,tool_provider,task_checkpoint_sink,media_provider_plugin,file_cache,temporary_session,legacy_providers,media_checkpoint}.rs`（可编译桩）。
-- **接口**：规格[对外提供](../modules/app.md#契约contracts)列出的全部新增类型与方法，包括 `AppConfig::with_runtime`、`TaskHandle<T>`、`ApprovalRequest`（含 `AgentCommand`、`AgentPatch` 变体）、`PendingApproval`、`ConnectorGrant`、`PlatformPorts` 的五个端口、`create_project` 等项目库方法、旧路由入口方法、连接器五方法、`update_settings(expected, patch)`。均为新增或加参，`update_settings` 的签名变化破坏现有调用方（`tests/save_chain.rs` 与 `ui`）。
-- **步骤**：
-  1. 把 `app.rs` 中的状态、启动、监听代码按桩文件划分搬出，`app.rs` 只保留声明与重导出；行为不变。
-  2. 声明所有公开类型；方法体在桩中返回 `app.unavailable` 类错误，不加注释。
-  3. `Cargo.toml` 加入 `connectors.workspace = true`，dev-dependencies 加入 `futures`（版本与根 `Cargo.lock` 已有 0.3.34 一致）。
-  4. 保证 `app` 仍不依赖 `gpui`、`ui`、`library/*`。
-- **注意事项与陷阱**：只搬移，不改行为；`tests/save_chain.rs` 在本任务内更新为新签名；`tokio` 的 feature 在 `app` 的 `Cargo.toml` 一并补齐（`rt-multi-thread` 用于 dev）。
-- **测试**：既有 `save_chain` 全部通过；增加编译期检查 `contracts_compile`（引用所有新增类型）。
-- **完成条件**：`cargo test -p app --locked --test save_chain` 通过；`cargo metadata --locked --no-deps --format-version 1` 退出 0；通用完成条件（crate `app`）。
-- **日志**：无新增。
-- **i18n**：无。
-- **master 来源**：`apps/server/src/routes/` 全部路由（用于方法清单，见 app 规格旧路由入口表）。
-- **关闭的 issue**：[app-contract-alignment](../../../archive/issues/app-contract-alignment.md)。
+- **Purpose**: Declare all public types, method stubs, adapter stubs and dependencies at once, so later tasks no longer modify shared files.
+- **Prerequisites**: None.
+- **Files**: Modify `crates/app/src/app.rs`, `crates/app/src/contracts.rs`, `crates/app/Cargo.toml`, root `Cargo.lock`; create `crates/app/src/{adapters,startup,directories,watcher,project_checks,operations,project_library,platform_entry,runtime,canvas_slot}.rs` and `crates/app/src/adapters/{connector_settings,connector_approvals,connector_tools,remote_team,browser_view,plugin_http,legacy_import,dialogs,file_manager,url_opener,project_export,project_clone,chat_image,session_store,attachment_store,skill_catalog,team_catalog,automation_store,clock,question_sink,execution_host,model_resolver,model_stream,run_admission,canvas_tools,tool_provider,task_checkpoint_sink,media_provider_plugin,file_cache,temporary_session,legacy_providers,media_checkpoint}.rs` (compilable stubs).
+- **Interfaces**: All new types and methods listed in the specification's [public interface](../modules/app.md#契约contracts), including `AppConfig::with_runtime`, `TaskHandle<T>`, `ApprovalRequest` (with `AgentCommand` and `AgentPatch` variants), `PendingApproval`, `ConnectorGrant`, the five ports of `PlatformPorts`, project library methods such as `create_project`, legacy route entry methods, the five connector methods, and `update_settings(expected, patch)`. All are additions or added parameters; the signature change of `update_settings` breaks existing callers (`tests/save_chain.rs` and `ui`).
+- **Steps**:
+  1. Move the state, startup and watching code out of `app.rs` into the stub files by responsibility, leaving only declarations and re-exports in `app.rs`; behavior is unchanged.
+  2. Declare all public types; method bodies in stubs return `app.unavailable`-style errors, without comments.
+  3. Add `connectors.workspace = true` to `Cargo.toml`, and add `futures` to dev-dependencies (version 0.3.34, matching the existing entry in the root `Cargo.lock`).
+  4. Ensure `app` still does not depend on `gpui`, `ui` or `library/*`.
+- **Caveats and pitfalls**: Move only, do not change behavior; update `tests/save_chain.rs` to the new signature within this task; complete the `tokio` features in `app`'s `Cargo.toml` as well (`rt-multi-thread` is used for dev).
+- **Tests**: All existing `save_chain` tests pass; add the compile-time check `contracts_compile` (referencing all new types).
+- **Completion criteria**: `cargo test -p app --locked --test save_chain` passes; `cargo metadata --locked --no-deps --format-version 1` exits 0; common completion criteria (crate `app`).
+- **Logging**: No additions.
+- **i18n**: None.
+- **master source**: All routes in `apps/server/src/routes/` (for the method inventory, see the legacy route entry table of the app specification).
+- **Closed issue**: [app-contract-alignment](../../../archive/issues/app-contract-alignment.md).
 
 ### APP-2
-**运行时桥接、画布槽位与快照**
+**Runtime bridging, canvas slots and snapshots**
 
-- **目的**：让 `AppHandle` 在非 Tokio 执行器上可调用，画布命令不再持有全局状态锁。
-- **前置**：APP-1。
-- **文件**：修改 `crates/app/src/{runtime,canvas_slot,project,save}.rs`，创建 `crates/app/tests/runtime_bridge.rs`。
-- **接口**：`AppConfig::with_runtime`（APP-1 已声明）；`app.runtime_unavailable`；`CanvasSlot` 为内部类型。
-- **步骤**：
-  1. `Shared` 持有 `Handle`；`App::start` 取 `Handle::try_current()` 失败返回 `app.runtime_unavailable`。
-  2. 异步方法 `runtime.spawn` 后等待 `JoinHandle`；同步方法 O(1)，不启动任务；防抖定时器在运行时任务内创建。
-  3. 每个已打开画布一个 `Arc<CanvasSlot>`：`session`（`tokio::sync::Mutex`）、`published`（`std::sync::Mutex<Arc<快照>>`）、保存通道；锁顺序先槽位后全局。
-  4. `canvas_view` 与保存快照读取 `published`，依赖 canvas 的 `Arc<CanvasDocument>` 快照。
-- **注意事项与陷阱**：`tokio::fs`、`spawn_blocking`、`tokio::time` 在运行时外同样 panic；全局状态锁内不得 `await`、不得调用画布命令；canvas 快照契约未交付时本任务不能开工。
-- **测试**：`async_methods_work_outside_tokio`（`futures::executor::block_on`）、`long_command_does_not_block_other_slots_or_subscribe`、`canvas_view_shares_published_snapshot`（`Arc::ptr_eq`）；记录 2k、5k 节点画布的命令与视图耗时。
-- **完成条件**：`cargo test -p app --locked --test runtime_bridge` 通过，通用完成条件。
-- **日志**：运行时缺失只记录稳定码。
-- **i18n**：新增稳定码 `app.runtime_unavailable`，文案由 `ui` 定义。
-- **master 来源**：无（原生运行时约束）。
-- **关闭的 issue**：[app-runtime-bridge](../../../archive/issues/app-runtime-bridge.md)、[app-canvas-lock-latency](../../../archive/issues/app-canvas-lock-latency.md)。
+- **Purpose**: Make `AppHandle` callable from non-Tokio executors, and make canvas commands no longer hold the global state lock.
+- **Prerequisites**: APP-1.
+- **Files**: Modify `crates/app/src/{runtime,canvas_slot,project,save}.rs`, create `crates/app/tests/runtime_bridge.rs`.
+- **Interfaces**: `AppConfig::with_runtime` (declared by APP-1); `app.runtime_unavailable`; `CanvasSlot` is internal.
+- **Steps**:
+  1. `Shared` holds a `Handle`; `App::start` obtains `Handle::try_current()` and returns `app.runtime_unavailable` on failure.
+  2. Async methods `runtime.spawn` and then wait on the `JoinHandle`; sync methods are O(1) and start no tasks; debounce timers are created inside runtime tasks.
+  3. One `Arc<CanvasSlot>` per open canvas: `session` (`tokio::sync::Mutex`), `published` (`std::sync::Mutex<Arc<snapshot>>`), save channel; the lock order is slot first, then global.
+  4. `canvas_view` and save snapshot reads use `published`, relying on the canvas `Arc<CanvasDocument>` snapshot.
+- **Caveats and pitfalls**: `tokio::fs`, `spawn_blocking` and `tokio::time` panics outside the runtime too; do not `await` inside the global state lock or call canvas commands; this task cannot start before the canvas snapshot contract is delivered.
+- **Tests**: `async_methods_work_outside_tokio` (`futures::executor::block_on`), `long_command_does_not_block_other_slots_or_subscribe`, `canvas_view_shares_published_snapshot` (`Arc::ptr_eq`); record command and view durations for 2k and 5k node canvases.
+- **Completion criteria**: `cargo test -p app --locked --test runtime_bridge` passes, plus the common completion criteria.
+- **Logging**: A missing runtime logs only the stable code.
+- **i18n**: New stable code `app.runtime_unavailable`, with copy defined by `ui`.
+- **master source**: None (native runtime constraints).
+- **Closed issue**: [app-runtime-bridge](../../../archive/issues/app-runtime-bridge.md), [app-canvas-lock-latency](../../../archive/issues/app-canvas-lock-latency.md).
 
 ### APP-3
-**启动顺序、目录解析与日志降级**
+**Startup order, directory resolution and logging degradation**
 
-- **目的**：日志失败不阻止启动；锁目录在日志启动后解析；提供可测试的目录函数。
-- **前置**：APP-1。
-- **文件**：修改 `crates/app/src/{startup,directories}.rs`，创建 `crates/app/tests/{startup,directories}.rs`。
-- **接口**：`lock_directory(&DirectoryEnvironment)`、`startup_directory(&DirectoryEnvironment)`、`DirectoryEnvironment` 为内部类型；错误码 `app.lock_directory_unavailable`、`app.logging_unavailable`。
-- **步骤**：
-  1. 启动顺序：解析启动记录目录、打开安装目录、`logging::init`、解析锁目录、读设置并恢复项目、装配模块。
-  2. 日志失败：登记能力快照 `app.logging_unavailable`，调用 `logging::record_startup_failure(startup_directory, app_version, error)`（文件名与内容由 logging 规定，写失败只记入快照）。
-  3. 锁目录失败只让 `open_project` 返回错误。
-  4. 三平台路径规则见[项目打开与锁](../modules/app.md#项目打开与锁)。
-- **注意事项与陷阱**：`DirectoryEnvironment` 是值快照，函数不读 `std::env`；变量缺失、空、相对路径都返回错误；文件内容不含路径。
-- **测试**：`lock_directory_per_platform`、`startup_directory_per_platform`、`logging_failure_degrades_and_writes_startup_file`、`lock_directory_failure_only_fails_open_project`。
-- **完成条件**：`cargo test -p app --locked --test startup --test directories` 通过，通用完成条件。
-- **日志**：日志可用后记录降级信息；日志不可用时只写启动失败文件。
-- **i18n**：沿用稳定码。
-- **master 来源**：`apps/desktop/src/index.ts`（数据目录与启动流程）。
-- **关闭的 issue**：[app-startup-degrade](../../../archive/issues/app-startup-degrade.md)、[app-lock-directory-platforms](../../../issues/app-lock-directory-platforms.md)（目录函数部分，三平台竞争见 APP-10）。
+- **Purpose**: Logging failure does not block startup; the lock directory is resolved after logging starts; provide testable directory functions.
+- **Prerequisites**: APP-1.
+- **Files**: Modify `crates/app/src/{startup,directories}.rs`, create `crates/app/tests/{startup,directories}.rs`.
+- **Interfaces**: `lock_directory(&DirectoryEnvironment)`, `startup_directory(&DirectoryEnvironment)`, with `DirectoryEnvironment` internal; error codes `app.lock_directory_unavailable`, `app.logging_unavailable`.
+- **Steps**:
+  1. Startup order: resolve the startup record directory, open the installation directory, `logging::init`, resolve the lock directory, read settings and restore projects, assemble modules.
+  2. Logging failure: register the capability snapshot `app.logging_unavailable`, call `logging::record_startup_failure(startup_directory, app_version, error)` (file name and content specified by logging; write failures are only recorded in the snapshot).
+  3. A lock directory failure only makes `open_project` return an error.
+  4. For the three-platform path rules see [project opening and locking](../modules/app.md#项目打开与锁).
+- **Caveats and pitfalls**: `DirectoryEnvironment` is a value snapshot and functions do not read `std::env`; missing variables, empty values and relative paths all return errors; file content contains no paths.
+- **Tests**: `lock_directory_per_platform`, `startup_directory_per_platform`, `logging_failure_degrades_and_writes_startup_file`, `lock_directory_failure_only_fails_open_project`.
+- **Completion criteria**: `cargo test -p app --locked --test startup --test directories` passes, plus the common completion criteria.
+- **Logging**: Record degradation information once logging is available; when logging is unavailable, write only the startup failure file.
+- **i18n**: Follow the stable codes.
+- **master source**: `apps/desktop/src/index.ts` (data directory and startup flow).
+- **Closed issue**: [app-startup-degrade](../../../archive/issues/app-startup-degrade.md), [app-lock-directory-platforms](../../../issues/app-lock-directory-platforms.md) (directory function part; three-platform contention is covered by APP-10).
 
 ### APP-4
-**监听范围与项目根祖先检查**
+**Watch scope and project root ancestor checks**
 
-- **目的**：路径变更只刷新匹配画布；拒绝包含应用目录的项目根。
-- **前置**：APP-2。
-- **文件**：修改 `crates/app/src/{watcher,project_checks}.rs`，创建 `crates/app/tests/project_scope.rs`。
-- **接口**：`app.project_contains_application_directory`、`app.project_in_installation`。
-- **步骤**：
-  1. `PathChanged` 只作用于路径相等或位于其下的已打开画布；`.agent`、`assets` 目录段下的变更被忽略（有已打开画布在其中除外）。
-  2. 没有匹配画布的通知不触发读取；只有重扫通知检查全部。
-  3. 路径比较遵循文件系统大小写规则（使用 `WorkspaceRoot` 的身份与路径）。
-  4. 项目根是安装、数据、锁、启动记录目录的祖先或同一目录时拒绝。
-- **注意事项与陷阱**：符号链接以规范路径比较；macOS 默认不区分大小写。
-- **测试**：`agent_directory_changes_do_not_refresh_canvases`、`case_insensitive_paths_match`、`rescan_refreshes_all`、`ancestors_of_application_directories_are_rejected`。
-- **完成条件**：`cargo test -p app --locked --test project_scope` 通过，通用完成条件。
-- **日志**：忽略与拒绝只记录计数与稳定码。
-- **i18n**：新稳定码。
-- **master 来源**：`apps/server/src/utils/workspace/index.ts`（拒绝安装目录）。
-- **关闭的 issue**：[app-watcher-refresh-scope](../../../archive/issues/app-watcher-refresh-scope.md)、[app-project-location-ancestors](../../../archive/issues/app-project-location-ancestors.md)。
+- **Purpose**: Path changes refresh only matching canvases; reject project roots that contain application directories.
+- **Prerequisites**: APP-2.
+- **Files**: Modify `crates/app/src/{watcher,project_checks}.rs`, create `crates/app/tests/project_scope.rs`.
+- **Interfaces**: `app.project_contains_application_directory`, `app.project_in_installation`.
+- **Steps**:
+  1. `PathChanged` applies only to open canvases whose path is equal or below; changes under `.agent` and `assets` directory segments are ignored (except when an open canvas is inside them).
+  2. Notifications with no matching canvas do not trigger reads; only rescan notifications check all.
+  3. Path comparison follows filesystem case rules (using the identity and path of `WorkspaceRoot`).
+  4. Reject when a project root is an ancestor of, or the same as, the installation, data, lock or startup record directories.
+- **Caveats and pitfalls**: Compare symlinks by canonical path; macOS is case-insensitive by default.
+- **Tests**: `agent_directory_changes_do_not_refresh_canvases`, `case_insensitive_paths_match`, `rescan_refreshes_all`, `ancestors_of_application_directories_are_rejected`.
+- **Completion criteria**: `cargo test -p app --locked --test project_scope` passes, plus the common completion criteria.
+- **Logging**: Ignored and rejected cases log only counts and stable codes.
+- **i18n**: New stable codes.
+- **master source**: `apps/server/src/utils/workspace/index.ts` (rejecting installation directories).
+- **Closed issue**: [app-watcher-refresh-scope](../../../archive/issues/app-watcher-refresh-scope.md), [app-project-location-ancestors](../../../archive/issues/app-project-location-ancestors.md).
 
 ### APP-5
-**项目库操作与离开项目**
+**Project library operations and leaving projects**
 
-- **目的**：新建、重定位、移出最近列表，离开项目时协调在途操作。
-- **前置**：APP-2。
-- **文件**：修改 `crates/app/src/{project_library,operations}.rs`，创建 `crates/app/tests/project_lifecycle.rs`。
-- **接口**：`create_project`、`relocate_project`、`forget_project`、`close_project_discarding_unsaved`、`take_pending_agent_message`；错误码 `app.project_not_empty`、`app.project_is_open`、`app.operation_in_progress`。
-- **步骤**：按[项目库操作](../modules/app.md#项目库操作)实现；在途操作登记表支持取消；关闭等待最多 10 秒，不可取消写入继续等待。
-- **注意事项与陷阱**：新建时空画布独占创建，失败不留文件；`forget` 不删文件；丢弃后关闭前仍须停止受理新操作。
-- **测试**：`create_empty_non_empty_and_with_message`、`relocate_replaces_recent_entry`、`forget_keeps_files_and_rejects_open_project`、`leave_waits_and_cancels_in_flight_operations`、`discard_then_close`。
-- **完成条件**：`cargo test -p app --locked --test project_lifecycle` 通过，通用完成条件。
-- **日志**：创建、重定位、移除、关闭记录 `info`（项目作用域 ID），不记录路径。
-- **i18n**：新增稳定码文案由 `ui` 定义。
-- **master 来源**：`apps/web/src/pages/home/index.vue`、`apps/web/src/stores/workspace.ts`、`apps/web/src/pages/workspace/index.vue`。
-- **关闭的 issue**：[app-project-lifecycle-coverage](../../../archive/issues/app-project-lifecycle-coverage.md)。
+- **Purpose**: Create, relocate and remove from the recent list, and coordinate in-flight operations when leaving a project.
+- **Prerequisites**: APP-2.
+- **Files**: Modify `crates/app/src/{project_library,operations}.rs`, create `crates/app/tests/project_lifecycle.rs`.
+- **Interfaces**: `create_project`, `relocate_project`, `forget_project`, `close_project_discarding_unsaved`, `take_pending_agent_message`; error codes `app.project_not_empty`, `app.project_is_open`, `app.operation_in_progress`.
+- **Steps**: Implement per [project library operations](../modules/app.md#项目库操作); the in-flight operation registry supports cancellation; closing waits up to 10 seconds, and non-cancellable writes continue to be awaited.
+- **Caveats and pitfalls**: A new empty canvas is created exclusively and leaves no file on failure; `forget` does not delete files; after discarding, new operations must still be refused until closed.
+- **Tests**: `create_empty_non_empty_and_with_message`, `relocate_replaces_recent_entry`, `forget_keeps_files_and_rejects_open_project`, `leave_waits_and_cancels_in_flight_operations`, `discard_then_close`.
+- **Completion criteria**: `cargo test -p app --locked --test project_lifecycle` passes, plus the common completion criteria.
+- **Logging**: Creating, relocating, removing and closing log `info` (project scope ID), without paths.
+- **i18n**: Copy for new stable codes is defined by `ui`.
+- **master source**: `apps/web/src/pages/home/index.vue`, `apps/web/src/stores/workspace.ts`, `apps/web/src/pages/workspace/index.vue`.
+- **Closed issue**: [app-project-lifecycle-coverage](../../../archive/issues/app-project-lifecycle-coverage.md).
 
 ### APP-6
-**旧路由入口与平台端口**
+**Legacy route entry points and platform ports**
 
-- **目的**：把 master 的文件、导出、下载与桌面入口实现为 `AppHandle` 方法和 `PlatformPorts` 端口。
-- **前置**：APP-2、CN-5，以及 workspace 的项目导出 ZIP 与文件操作接口。
-- **文件**：修改 `crates/app/src/platform_entry.rs`、`crates/app/src/adapters/{dialogs,file_manager,url_opener,project_export,project_clone,chat_image}.rs`，创建 `crates/app/tests/route_entrypoints.rs`。
-- **接口**：见 app 规格[旧路由入口](../modules/app.md#旧路由入口)表，含 `SaveTarget`。
-- **步骤**：逐行实现映射表；克隆与聊天图片经 `WebClient::download`，导出经 `workspace`；保存位置只授权一次写入。
-- **注意事项与陷阱**：所有路径先经 `WorkspacePath`；聊天图片按魔数识别并拒绝 SVG；克隆目录名规则以 workspace 规格为准。
-- **测试**：每个入口的成功、越界路径、取消、失败；用本地假服务与临时目录。
-- **完成条件**：`cargo test -p app --locked --test route_entrypoints` 通过，通用完成条件。
-- **日志**：任务级记录开始与终态，不记录路径与 URL。
-- **i18n**：沿用稳定码。
-- **master 来源**：`apps/server/src/routes/workspaces/**`、`apps/server/src/routes/desktop/**`、`apps/server/src/utils/workspace/{download,chatImages}.ts`。
-- **关闭的 issue**：[app-master-route-entrypoints](../../../archive/issues/app-master-route-entrypoints.md)、[app-connectors-boundary](../../../issues/app-connectors-boundary.md)（下载部分，插件 HTTP 见 APP-8）。
+- **Purpose**: Implement master's file, export, download and desktop entry points as `AppHandle` methods and `PlatformPorts` ports.
+- **Prerequisites**: APP-2, CN-5, and the project export ZIP and file operation interfaces of workspace.
+- **Files**: Modify `crates/app/src/platform_entry.rs`, `crates/app/src/adapters/{dialogs,file_manager,url_opener,project_export,project_clone,chat_image}.rs`, create `crates/app/tests/route_entrypoints.rs`.
+- **Interfaces**: See the [legacy route entry](../modules/app.md#旧路由入口) table of the app specification, including `SaveTarget`.
+- **Steps**: Implement the mapping table row by row; cloning and chat images go through `WebClient::download`, and export goes through `workspace`; the save location authorizes one write only.
+- **Caveats and pitfalls**: All paths go through `WorkspacePath` first; chat images are identified by magic bytes and SVG is rejected; clone directory naming follows the workspace specification.
+- **Tests**: Success, out-of-bounds paths, cancellation and failure for each entry point; use local fake services and temporary directories.
+- **Completion criteria**: `cargo test -p app --locked --test route_entrypoints` passes, plus the common completion criteria.
+- **Logging**: Task-level start and terminal states, without paths or URLs.
+- **i18n**: Follow the stable codes.
+- **master source**: `apps/server/src/routes/workspaces/**`, `apps/server/src/routes/desktop/**`, `apps/server/src/utils/workspace/{download,chatImages}.ts`.
+- **Closed issue**: [app-master-route-entrypoints](../../../archive/issues/app-master-route-entrypoints.md), [app-connectors-boundary](../../../issues/app-connectors-boundary.md) (download part; plugin HTTP is covered by APP-8).
 
 ### APP-7
-**连接器设置与持久授权**
+**Connector settings and durable approval**
 
-- **目的**：连接器设置的读取、带修订更新、持久授权与审批登记。
-- **前置**：APP-2、CN-2、CN-3，以及 workspace 的 `SettingsStore::revision` 与 `set_if`。
-- **文件**：修改 `crates/app/src/adapters/{connector_settings,connector_approvals}.rs`，创建 `crates/app/tests/connectors_integration.rs`。
-- **接口**：`connector_settings`、`apply_connector_settings`、`start_connector_operation`、`connector_operation_result`；`ConnectorGrant`、`ApprovalRequest`、`PendingApproval`。
-- **步骤**：按[连接器授权与审批](../modules/app.md#连接器授权与审批)实现；授权记录按 `ApprovalDigest` 保存，派发前重算并核对进程内修订；服务删除时同时删授权。
-- **注意事项与陷阱**：设置读取与描述注册不联网、不启动进程；冲突时重读而不覆盖；`inspect`/`plan_install` 在 `spawn_blocking` 中调用。
-- **测试**：`starts_offline_with_inert_legacy_settings`、`rejects_stale_configuration_and_approval`、`persists_grant_by_digest_and_invalidates_on_change`、`round_trips_opaque_settings_without_connecting`。
-- **完成条件**：`cargo test -p app --locked --test connectors_integration` 通过，通用完成条件。
-- **日志**：成功激活、禁用记录 `info`，冲突 `warn`，只含本地 ID、计数、耗时。
-- **i18n**：审批文案由 `ui` 定义。
-- **master 来源**：`apps/server/src/mcp/`、`apps/server/src/routes/settings/`。
-- **关闭的 issue**：[app-connectors-integration](../../../issues/app-connectors-integration.md)（设置与授权部分）、[connectors-durable-approval](../../../archive/issues/connectors-durable-approval.md)（app 侧）。
+- **Purpose**: Reading connector settings, revisioned updates, durable approvals and approval registration.
+- **Prerequisites**: APP-2, CN-2, CN-3, and `SettingsStore::revision` and `set_if` of workspace.
+- **Files**: Modify `crates/app/src/adapters/{connector_settings,connector_approvals}.rs`, create `crates/app/tests/connectors_integration.rs`.
+- **Interfaces**: `connector_settings`, `apply_connector_settings`, `start_connector_operation`, `connector_operation_result`; `ConnectorGrant`, `ApprovalRequest`, `PendingApproval`.
+- **Steps**: Implement per [connector authorization and approval](../modules/app.md#连接器授权与审批); grant records are saved by `ApprovalDigest`, recomputed before dispatch and checked against the in-process revision; deleting a service deletes its grants too.
+- **Caveats and pitfalls**: Reading settings and registering descriptions do not access the network or start processes; on conflict re-read instead of overwriting; `inspect`/`plan_install` are called in `spawn_blocking`.
+- **Tests**: `starts_offline_with_inert_legacy_settings`, `rejects_stale_configuration_and_approval`, `persists_grant_by_digest_and_invalidates_on_change`, `round_trips_opaque_settings_without_connecting`.
+- **Completion criteria**: `cargo test -p app --locked --test connectors_integration` passes, plus the common completion criteria.
+- **Logging**: Successful activation and disabling log `info`, conflicts log `warn`, containing only local IDs, counts and durations.
+- **i18n**: Approval copy is defined by `ui`.
+- **master source**: `apps/server/src/mcp/`, `apps/server/src/routes/settings/`.
+- **Closed issue**: [app-connectors-integration](../../../issues/app-connectors-integration.md) (settings and approval parts), [connectors-durable-approval](../../../archive/issues/connectors-durable-approval.md) (app side).
 
 ### APP-8
-**连接器工具、远程团队、浏览器视图与关闭**
+**Connector tools, remote teams, browser views and shutdown**
 
-- **目的**：把连接器接入 Agent 工具、远程团队端口、浏览器视图、项目切换与退出。
-- **前置**：APP-7、CN-5、CN-6、CN-7，以及 `agent` 的按运行 `ToolProvider` 与远程团队端口。
-- **文件**：修改 `crates/app/src/adapters/{connector_tools,remote_team,browser_view,plugin_http}.rs`，创建 `crates/app/tests/connectors_tools.rs`。
-- **接口**：`watch_connector_browser`、`ToolProvider` 的连接器部分、插件 `HostServices` HTTP。
-- **步骤**：生成 `mcp_` 工具名；增加 `list_mcp_resources`、`list_mcp_resource_templates`、`read_mcp_resource` 三个资源工具，经 `McpConnection::{list_resources,list_resource_templates,read_resource}` 调用，只对已启用且已授权的服务可见；每次运行固定授权与连接修订；`agent.tool_result_unknown` 后停止派发；浏览器视图撤销先于排队帧投递；项目切换调用 `close_owner`，退出调用 `McpClient::close` 与 `BrowserClient::shutdown`；浏览器资料目录使用 `workspace` 私有临时根；插件 HTTP 经 `WebClient::request`，主机来自清单 `network`。
-- **注意事项与陷阱**：一个服务失败不得注销其他服务；延迟回传前复核项目、运行与连接修订。
-- **测试**：`registers_only_authorized_current_revision_tools`、`projects_agent_results_without_credentials`、`closes_project_scoped_browser_on_switch`、`revokes_browser_view_before_delivering_queued_frames`、`stops_tool_dispatch_on_unknown_remote_result`、`plugin_http_restricted_to_manifest_hosts`。
-- **完成条件**：`cargo test -p app --locked --test connectors_tools --test connectors_integration --test save_chain` 通过，通用完成条件。
-- **日志**：浏览器与连接的状态变化记录 `info`，降级 `warn`。
-- **i18n**：沿用 `state.connectors.browser.<state>`。
-- **master 来源**：`apps/server/src/agent/tools/`、`apps/server/src/agent/remote/`。
-- **关闭的 issue**：[app-connectors-integration](../../../issues/app-connectors-integration.md)（工具部分）、[app-connectors-boundary](../../../issues/app-connectors-boundary.md)（插件 HTTP 部分）、[connectors-browser-profile-temp](../../../issues/connectors-browser-profile-temp.md)（app 侧）、[app-agent-port-integration](../../../archive/issues/app-agent-port-integration.md)（连接器部分以外的端口由 [app 施工单 I2](../tasks/app.md#i2-装配-agent-会话与工具) 完成）。
+- **Purpose**: Connect connectors to Agent tools, the remote team port, browser views, project switching and exit.
+- **Prerequisites**: APP-7, CN-5, CN-6, CN-7, and the per-run `ToolProvider` and remote team port of `agent`.
+- **Files**: Modify `crates/app/src/adapters/{connector_tools,remote_team,browser_view,plugin_http}.rs`, create `crates/app/tests/connectors_tools.rs`.
+- **Interfaces**: `watch_connector_browser`, the connector part of `ToolProvider`, plugin `HostServices` HTTP.
+- **Steps**: Generate `mcp_` tool names; add the three resource tools `list_mcp_resources`, `list_mcp_resource_templates` and `read_mcp_resource`, called through `McpConnection::{list_resources,list_resource_templates,read_resource}`, visible only for enabled and approved services; fix approvals and connection revisions per run; stop dispatch after `agent.tool_result_unknown`; revoke the browser view before delivering queued frames; project switching calls `close_owner`, and exit calls `McpClient::close` and `BrowserClient::shutdown`; browser profile directories use the `workspace` private temporary root; plugin HTTP goes through `WebClient::request` with hosts from the manifest `network`.
+- **Caveats and pitfalls**: A single service failure must not unregister other services; re-check the project, run and connection revision before delayed delivery.
+- **Tests**: `registers_only_authorized_current_revision_tools`, `projects_agent_results_without_credentials`, `closes_project_scoped_browser_on_switch`, `revokes_browser_view_before_delivering_queued_frames`, `stops_tool_dispatch_on_unknown_remote_result`, `plugin_http_restricted_to_manifest_hosts`.
+- **Completion criteria**: `cargo test -p app --locked --test connectors_tools --test connectors_integration --test save_chain` passes, plus the common completion criteria.
+- **Logging**: State changes of the browser and connections log `info`, degradations log `warn`.
+- **i18n**: Follow `state.connectors.browser.<state>`.
+- **master source**: `apps/server/src/agent/tools/`, `apps/server/src/agent/remote/`.
+- **Closed issue**: [app-connectors-integration](../../../issues/app-connectors-integration.md) (tool part), [app-connectors-boundary](../../../issues/app-connectors-boundary.md) (plugin HTTP part), [connectors-browser-profile-temp](../../../issues/connectors-browser-profile-temp.md) (app side), [app-agent-port-integration](../../../archive/issues/app-agent-port-integration.md) (ports outside the connector part are completed by [app work order I2](../tasks/app.md#i2-装配-agent-会话与工具)).
 
 ### APP-9
-**旧连接器设置导入**
+**Legacy connector settings import**
 
-- **目的**：用户确认后一次性导入旧连接器设置。
-- **前置**：APP-7、CN-2。
-- **文件**：修改 `crates/app/src/adapters/legacy_import.rs`，创建 `crates/app/tests/legacy_import.rs`、`crates/app/tests/fixtures/legacy-connectors.json`（脱敏）。
-- **接口**：`ConnectorOperation::ImportLegacySettings`、`LegacyImportReport`、`RemoveLegacyBundleDirectory`。
-- **步骤**：按[旧连接器设置导入](../modules/app.md#旧连接器设置导入)映射表实现；一次 `set_if` 提交，旧键保留，完成标记最后写入，重复执行去重。
-- **注意事项与陷阱**：全部服务以停用状态导入，授权为空；`sse` 条目跳过并报告；远程团队重新取得 Agent Card，失败的保持停用。
-- **测试**：`imports_legacy_settings_with_report`（映射表逐行断言、旧键保留、重复导入去重）。
-- **完成条件**：`cargo test -p app --locked --test legacy_import` 通过，通用完成条件。
-- **日志**：记录导入与跳过的计数。
-- **i18n**：报告原因的文案键由 `ui` 定义。
-- **master 来源**：`apps/server/src/utils/conf/index.ts`（设置根键）、`apps/server/src/mcp/`。
-- **关闭的 issue**：[app-legacy-connector-import](../../../archive/issues/app-legacy-connector-import.md)。
+- **Purpose**: Import legacy connector settings once after user confirmation.
+- **Prerequisites**: APP-7, CN-2.
+- **Files**: Modify `crates/app/src/adapters/legacy_import.rs`, create `crates/app/tests/legacy_import.rs` and `crates/app/tests/fixtures/legacy-connectors.json` (sanitized).
+- **Interfaces**: `ConnectorOperation::ImportLegacySettings`, `LegacyImportReport`, `RemoveLegacyBundleDirectory`.
+- **Steps**: Implement per the mapping table in [legacy connector settings import](../modules/app.md#旧连接器设置导入); submit with a single `set_if`, keep legacy keys, write the completion marker last, and deduplicate repeated executions.
+- **Caveats and pitfalls**: All services are imported disabled, with empty approvals; `sse` entries are skipped and reported; remote teams re-fetch the Agent Card, and failures stay disabled.
+- **Tests**: `imports_legacy_settings_with_report` (assert the mapping table row by row, legacy keys preserved, repeated imports deduplicated).
+- **Completion criteria**: `cargo test -p app --locked --test legacy_import` passes, plus the common completion criteria.
+- **Logging**: Record imported and skipped counts.
+- **i18n**: Copy keys for report reasons are defined by `ui`.
+- **master source**: `apps/server/src/utils/conf/index.ts` (settings root keys), `apps/server/src/mcp/`.
+- **Closed issue**: [app-legacy-connector-import](../../../archive/issues/app-legacy-connector-import.md).
 
 ### APP-10
-**项目锁三平台竞争验证**
+**Three-platform project lock contention verification**
 
-- **目的**：在 macOS、Windows、Linux 验证两个进程竞争同一项目。
-- **前置**：APP-3、APP-5，以及 workspace 的租约实现。
-- **文件**：创建 `crates/app/tests/lock_contention.rs`。
-- **接口**：无。
-- **步骤**：测试经 `std::env::current_exe()` 启动自身为子进程，两个进程同时 `open_project` 同一临时项目，一个成功，另一个得到租约冲突错误，结束后锁可再次获取。
-- **注意事项与陷阱**：用唯一临时目录与独立 `HOME`/`LOCALAPPDATA`/`XDG_STATE_HOME`，避免污染真实锁目录。
-- **测试 / 执行**（夹具：临时项目目录；平台：三平台各一次）：
-  - 命令：`cargo test -p app --locked --test lock_contention`。
-  - 预期：恰好一个进程成功；退出后锁目录无遗留持有。
-- **完成条件**：三平台命令退出 0，结果记入变更说明；通用完成条件。
-- **日志**：无。
-- **i18n**：无。
-- **master 来源**：无（新增验证）。
-- **关闭的 issue**：[app-lock-directory-platforms](../../../issues/app-lock-directory-platforms.md)（竞争验证部分）。
+- **Purpose**: Verify two processes contending for the same project on macOS, Windows and Linux.
+- **Prerequisites**: APP-3, APP-5, and the workspace lease implementation.
+- **Files**: Create `crates/app/tests/lock_contention.rs`.
+- **Interfaces**: None.
+- **Steps**: The test starts itself as a subprocess with `std::env::current_exe()`; two processes `open_project` the same temporary project at the same time, one succeeds and the other gets a lease conflict error, and after finishing the lock can be acquired again.
+- **Caveats and pitfalls**: Use unique temporary directories and independent `HOME`/`LOCALAPPDATA`/`XDG_STATE_HOME` to avoid polluting real lock directories.
+- **Tests / run** (fixtures: temporary project directories; platforms: three platforms, once each):
+  - Command: `cargo test -p app --locked --test lock_contention`.
+  - Expected: exactly one process succeeds; after exit the lock directory has no leftover holders.
+- **Completion criteria**: The command exits 0 on three platforms and results are recorded in the change description; common completion criteria.
+- **Logging**: None.
+- **i18n**: None.
+- **master source**: None (new verification).
+- **Closed issue**: [app-lock-directory-platforms](../../../issues/app-lock-directory-platforms.md) (contention verification part).
 
 ### APP-11
-**供应商与 Agent 新端口的 app 侧补充适配**
+**App-side supplemental adaptation for the new ports of providers and Agent**
 
-- **目的**　`app` 施工单的 I2、I3 已装配会话、工具和媒体任务；本任务补上修订设计新增、I2/I3 未覆盖的适配：文件上传缓存、临时会话、旧供应商清单、旧检查点 blob 还原、报价与余额缓存。
-- **前置**　APP-1（桩文件）、APP-2、AG-9、PRV-2、PRV-3。
-- **文件**　填充脚手架桩 `crates/app/src/adapters/{file_cache,temporary_session,legacy_providers,media_checkpoint}.rs`，创建 `crates/app/tests/agent_providers_ports.rs`。不修改共享文件。
-- **接口**　实现 `providers::FileCache`（落盘缓存，键与过期见 [providers 规格](../modules/providers.md)）；`agent` 的 `create_temporary`、`run_temporary`、`control_temporary`、`submit_client_tool_result` 所需的私有目录与 `AssistantPort` 适配；旧 TS 供应商清单（文件名、ID、SHA-256、配置键，逐文件确认才可删除）；恢复前把旧 `media<sha>.bin`（不超过 140 MiB）还原到任务数据；报价缓存（500 项、30 秒，失败结果 5 秒）与余额快照。
-- **步骤**
-  1. `file_cache.rs`：把上传得到的文件 ID 写入应用数据目录下由 `workspace` 管理的缓存文件，过期按 providers 规格。
-  2. `temporary_session.rs`：为临时会话创建与删除私有目录（经 `workspace` 的私有临时根），调用 `agent` 的临时会话 API。
-  3. `legacy_providers.rs`：只列清单并给出删除入口，删除前需要调用方的逐文件确认；不解析 TypeScript 源码。
-  4. `media_checkpoint.rs`：检查点合并时 `files` 以已存值为准；身份变化时仍把检查点交给 `resume`；还原旧 blob。
-- **注意事项与陷阱**　所有磁盘写入经 `workspace`；缓存不保存密钥；删除用户文件必须有针对该文件的明确确认。
-- **测试**　`tests/agent_providers_ports.rs`：用假供应商验证缓存命中与过期、临时会话目录创建与清理、清单不含源码内容、blob 还原与大小上限、报价缓存命中和失败缓存。
-- **完成条件**　`cargo test -p app --locked --test agent_providers_ports` 通过，加通用验收命令。
-- **日志**　事件登记在 LOG-9：缓存命中与未命中、blob 还原、清单生成，字段只含 ID、大小、计数；不记录文件名以外的路径与内容。**i18n**　`ui` 为清单与删除确认提供键。
-- **来源 master**　`master:apps/server/src/utils/ai/files.ts`、`master:apps/server/src/utils/media/tasks.ts`（`prepareBlobs`/`restoreBlobs`）、`master:apps/server/src/utils/singleAgent/index.ts`。
-- **关闭的 issue**　[providers-files-upload](../../../archive/issues/providers-files-upload.md)、[agent-temporary-session](../../../issues/agent-temporary-session.md)、[providers-legacy-typescript-migration](../../../issues/providers-legacy-typescript-migration.md)（app 侧部分）、[providers-legacy-checkpoint](../../../issues/providers-legacy-checkpoint.md)（app 侧部分）。
+- **Purpose**　I2 and I3 of the `app` work order already assemble sessions, tools and media tasks; this task adds the adaptations introduced by the revised design that I2/I3 do not cover: file upload caching, temporary sessions, legacy provider inventory, legacy checkpoint blob restoration, and price and balance caching.
+- **Prerequisites**　APP-1 (stub files), APP-2, AG-9, PRV-2, PRV-3.
+- **Files**　Fill the scaffolding stubs `crates/app/src/adapters/{file_cache,temporary_session,legacy_providers,media_checkpoint}.rs`, create `crates/app/tests/agent_providers_ports.rs`. Do not modify shared files.
+- **Interfaces**　Implement `providers::FileCache` (a persisted cache; for keys and expiry see the [providers specification](../modules/providers.md)); the private directory and `AssistantPort` adaptation needed by `agent`'s `create_temporary`, `run_temporary`, `control_temporary` and `submit_client_tool_result`; the legacy TS provider inventory (file names, IDs, SHA-256s, configuration keys; deletion requires per-file confirmation); restoring legacy `media<sha>.bin` (at most 140 MiB) into task data before recovery; the price cache (500 entries, 30 seconds, 5 seconds for failures) and balance snapshots.
+- **Steps**
+  1. `file_cache.rs`: write uploaded file IDs into a cache file managed by `workspace` under the application data directory, with expiry per the providers specification.
+  2. `temporary_session.rs`: create and delete private directories for temporary sessions (through the `workspace` private temporary root), calling `agent`'s temporary session API.
+  3. `legacy_providers.rs`: list only, with a deletion entry point; deletion requires the caller's per-file confirmation; do not parse TypeScript source.
+  4. `media_checkpoint.rs`: when merging checkpoints, `files` follow the stored value; when the identity changes, still hand the checkpoint to `resume`; restore legacy blobs.
+- **Caveats and pitfalls**　All disk writes go through `workspace`; caches store no secrets; deleting user files requires explicit confirmation for that file.
+- **Tests**　`tests/agent_providers_ports.rs`: use fake providers to verify cache hits and expiry, temporary session directory creation and cleanup, the inventory containing no source content, blob restoration and the size limit, and price cache hits and failure caching.
+- **Completion criteria**　`cargo test -p app --locked --test agent_providers_ports` passes, plus the common acceptance commands.
+- **Logging**　Events are registered in LOG-9: cache hits and misses, blob restoration, inventory generation, with fields containing only IDs, sizes and counts; do not log paths beyond file names or content. **i18n**　`ui` provides keys for the inventory and deletion confirmation.
+- **master source**　`master:apps/server/src/utils/ai/files.ts`, `master:apps/server/src/utils/media/tasks.ts` (`prepareBlobs`/`restoreBlobs`), `master:apps/server/src/utils/singleAgent/index.ts`.
+- **Closed issue**　[providers-files-upload](../../../archive/issues/providers-files-upload.md), [agent-temporary-session](../../../issues/agent-temporary-session.md), [providers-legacy-typescript-migration](../../../issues/providers-legacy-typescript-migration.md) (app-side part), [providers-legacy-checkpoint](../../../issues/providers-legacy-checkpoint.md) (app-side part).
 
-## 7. 最终验收
+## 7. Final acceptance
 
 ~~~sh
 cargo fmt --check
@@ -2009,21 +2009,21 @@ cargo metadata --locked --no-deps --format-version 1
 git diff --check
 ~~~
 
-所有命令退出 0。依赖图检查：业务 crate 之间只有 `agent → providers`，`app` 不依赖 `gpui`、`ui`、`library/*`，`providers`、`workspace`、`canvas`、`connectors`、`logging` 的内部依赖只有 `logging`、`types`。
+All commands exit 0. Dependency graph check: the only edge between business crates is `agent → providers`; `app` does not depend on `gpui`, `ui` or `library/*`; the internal dependencies of `providers`, `workspace`, `canvas`, `connectors` and `logging` are only `logging` and `types`.
 
-完成条件映射（见 [迁移规则](../AGENTS.md#完成条件独立交付)）：
+Completion criteria mapping (see [migration rules](../AGENTS.md#完成条件独立交付)):
 
-| 完成条件 | 证明 |
+| Completion criterion | Proof |
 |---|---|
-| 契约与代码一致 | 各模块波次 1 任务的接口栏与模块规格逐项对照；LOG-9 的词表测试 |
-| fmt、clippy、test | 各任务完成条件中的命令 |
-| 验收项与旧数据往返 | 波次 4 的夹具任务：WS-10、CV-8、PRV-6、PRV-8、CN-9、APP-9 |
-| 依赖边 | 本节依赖图检查 |
-| 取消、失败、进度路径 | 各任务测试栏中的取消与失败用例，CN-8 |
-| 待定问题如实列出 | 模块规格的待定问题章节 |
-| 范围检查 | 任务不引入服务器、租户或必需的外部服务 |
+| Contracts match the code | The interface section of each module's wave 1 task compared item by item with the module specification; the vocabulary tests of LOG-9 |
+| fmt, clippy, test | The commands in each task's completion criteria |
+| Acceptance items and legacy data round-trips | The wave 4 fixture tasks: WS-10, CV-8, PRV-6, PRV-8, CN-9, APP-9 |
+| Dependency edges | The dependency graph check in this section |
+| Cancellation, failure and progress paths | The cancellation and failure cases in each task's tests section, CN-8 |
+| Open questions listed truthfully | The open questions sections of the module specifications |
+| Scope check | Tasks introduce no servers, tenants or required external services |
 
-## 8. 待定问题
+## 8. Open questions
 
-- GPUI 输入到绘制延迟需要 `ui` 的施工单提供测量任务；`logging-performance` 的该部分数据由它写入模块规格验收后才可归档（见 LOG-7）。
-- 其余设计问题（Windows ACL 与独占发布原语、插件能否访问本机或内网地址、浏览器进程数上限、默认数据目录位置、临时会话归属标识、恢复副本位置、首批内置供应商模型范围、`types` 的 Cf 字符范围）在各模块规格的“待定问题”章节，由项目所有者决定，实施者不代为决定。
+- GPUI input-to-paint latency needs a measurement task provided by the `ui` work order; the corresponding part of `logging-performance` data can be archived only after it is written into module specification acceptance (see LOG-7).
+- The remaining design questions (Windows ACL and exclusive publication primitives, whether plugins can access local or internal addresses, the browser process limit, the default data directory location, the temporary session owner identifier, the location of recovery copies, the first-batch built-in provider model scope, and the Cf character ranges of `types`) are in the "open questions" sections of each module specification, are decided by the project owner, and are not decided by implementers.
