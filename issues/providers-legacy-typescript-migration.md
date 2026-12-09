@@ -1,28 +1,28 @@
-# 旧 TypeScript 供应商的清单与迁移入口
+# Inventory and migration entry point for legacy TypeScript providers
 
-模块：providers
+Module: providers
 
-## 来龙去脉
+## Background
 
-旧版媒体供应商是数据目录里的 `.ts` 源码，由 JS VM 加载（`master:apps/server/src/utils/media/provider.ts`）；新应用不运行 JS，也没有 TS 解析器，`checkForUpdates`/`updateVendor` 已从契约删除。模块规格规定旧 TS 只做清单（文件名、供应商 ID、SHA-256、配置键）；不复用其中的模型与表单，用户为每个 ID 选定新的适配来源，旧文件保留，逐文件确认后才删除。
+In the old version, media providers are `.ts` sources in the data directory, loaded by a JS VM (`master:apps/server/src/utils/media/provider.ts`); the new application runs no JS and has no TS parser, and `checkForUpdates`/`updateVendor` have been removed from the contract. The module specification states that old TS is only inventoried (file name, provider ID, SHA-256, configuration key); its models and forms are not reused, the user selects a new adapter source for each ID, old files are kept, and they are deleted only after per-file confirmation.
 
-## 当前缺口
+## Current gap
 
-`app` 没有旧供应商清单与迁移入口：没有列出有效文件名、ID、SHA-256 和 `settings.mediaProviderConfigs.<id>` 配置键，没有按 ID 选定内置、模板或 Wasm 来源的界面，也没有"逐文件确认后删除"的流程。`ProviderRegistry` 对同一 ID 的冲突已返回 `InvalidConfig`，但没有针对"每个 ID 只有一个活动来源"的迁移用例测试。
+`app` has no legacy provider inventory or migration entry point: it does not list valid file names, IDs, SHA-256 values and `settings.mediaProviderConfigs.<id>` configuration keys, has no UI for selecting a built-in, template or Wasm source per ID, and has no "delete only after per-file confirmation" flow. `ProviderRegistry` already returns `InvalidConfig` for a conflict on the same ID, but there is no migration test for "each ID has exactly one active source".
 
-## 影响
+## Impact
 
-未迁移的自定义供应商在新应用中不可用；旧的在线更新检查没有替代流程；用户侧缺少迁移入口和"保留原文件"的确认界面。
+Unmigrated custom providers are unavailable in the new application; there is no replacement flow for the old online update check; and users lack a migration entry point and a confirmation UI for "keep the original file".
 
-## 建议下一步
+## Suggested next steps
 
-1. `app` 实现清单（不读取、不执行源码），并提供按 ID 选择来源与逐文件删除确认的界面。
-2. 按 [PRV-6](../docs/migration/tasks/remediation.md#prv-6) 在 `providers` 增加单活动来源的注册测试。
-3. 收口条件：`cargo test -p providers --locked --test legacy_checkpoint` 中的单活动来源用例通过；`app` 的清单测试对包含 TS 源码的夹具目录得到文件名、ID、SHA-256 和配置键，且不执行任何脚本。
+1. `app` implements the inventory (without reading or executing source code) and provides UI for selecting a source per ID and confirming deletion file by file.
+2. Per [PRV-6](../docs/migration/tasks/remediation.md#prv-6), add a single-active-source registration test in `providers`.
+3. Closing condition: the single-active-source case in `cargo test -p providers --locked --test legacy_checkpoint` passes; the `app` inventory test on a fixture directory containing TS sources obtains file names, IDs, SHA-256 values and configuration keys without executing any script.
 
-## 相关
+## Related
 
-- [providers 模块规格](../docs/migration/modules/providers.md)
-- [providers 施工单](../docs/migration/tasks/providers.md)
-- [修复施工单 PRV-6](../docs/migration/tasks/remediation.md#prv-6)
-- [app 模块规格](../docs/migration/modules/app.md)
+- [providers module specification](../docs/migration/modules/providers.md)
+- [providers work order](../docs/migration/tasks/providers.md)
+- [remediation work order PRV-6](../docs/migration/tasks/remediation.md#prv-6)
+- [app module specification](../docs/migration/modules/app.md)

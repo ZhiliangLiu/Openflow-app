@@ -1,37 +1,37 @@
-# 团队同伴消息与补充输入尚未接入
+# Team peer messaging and supplemental input are not yet wired up
 
-模块：agent
+Module: agent
 
-## 来龙去脉
+## Background
 
-旧版在 `master:apps/server/src/agent/runtime/agentTeam.ts`、`master:apps/server/src/agent/tools/agentTeam.ts` 和 `master:apps/server/src/agent/runtime/sessions.ts` 中实现团队成员列举、同伴消息、`agentMessage` 持久化和 `hasPendingAgentQuestion`。子 Agent 等待用户回答时，父会话通过 `inputRequired` 暂停后续派发。
+The old version implements team member listing, peer messages, `agentMessage` persistence and `hasPendingAgentQuestion` in `master:apps/server/src/agent/runtime/agentTeam.ts`, `master:apps/server/src/agent/tools/agentTeam.ts` and `master:apps/server/src/agent/runtime/sessions.ts`. When a child agent waits for a user answer, the parent session pauses further dispatch through `inputRequired`.
 
-当前 `crates/agent` 已提供 `TeamCatalog` 端口、`subAgent` 工具、`report` 工具、`openflowSubAgent`/`openflowSubAgentInfo` 和子事件转发；`runtime.rs` 尚未注册 multi-agent v2 的 `list_agents`、`send_message`、`followup_task`，也没有写入 `AgentMessage` 与 `openflowPeerMessage` 或设置 `inputRequired`。
+Today `crates/agent` already provides the `TeamCatalog` port, the `subAgent` tool, the `report` tool, `openflowSubAgent`/`openflowSubAgentInfo` and child event forwarding; `runtime.rs` has not registered multi-agent v2's `list_agents`, `send_message` and `followup_task`, and does not write `AgentMessage` and `openflowPeerMessage` or set `inputRequired`.
 
-## 当前缺口
+## Current gap
 
-- `AgentRuntime::run_tools` 只注册 `exit_plan_mode`、`getGoal`、`updateGoal`、`subAgent`、`report`，没有团队通讯工具。
-- `AgentEvent::PeerMessage` 从未产生；同伴消息记录只被读取，没有写入路径。
-- `TeamCatalog::load` 未被调用，团队知识库与成员工具/资源没有进入子运行。
-- 子 Agent 的提问只转发事件，父会话不会把状态改为 `inputRequired`，也不会暂停后续工具派发。
+- `AgentRuntime::run_tools` registers only `exit_plan_mode`, `getGoal`, `updateGoal`, `subAgent` and `report`; it has no team communication tools.
+- `AgentEvent::PeerMessage` is never produced; peer message records are only read, with no write path.
+- `TeamCatalog::load` is never called, so team knowledge and member tools/resources do not enter child runs.
+- A child agent's question only forwards an event; the parent session does not change its state to `inputRequired` or pause subsequent tool dispatch.
 
-## 影响
+## Impact
 
-团队会话无法让成员之间直接沟通，只能由用户逐个转发；子 Agent 等待补充输入时，父 Agent 可能继续执行后续操作。依赖同伴消息的团队工作流不可用，`inputRequired` 状态也不会出现在快照或任务中心。
+Team sessions cannot let members communicate directly, so the user must relay messages one by one; while a child agent waits for supplemental input, the parent agent may continue executing subsequent operations. Team workflows that depend on peer messages are unavailable, and the `inputRequired` state does not appear in snapshots or the task center.
 
-## 建议下一步
+## Suggested next steps
 
-1. 在 [agent 施工单](../docs/migration/tasks/agent.md)的 AGX-10 注册复制的 `list_agents`、`send_message`、`followup_task`，按规格的[作用域表](../docs/migration/modules/agent.md#运行装配与工具作用域)出现在主会话、子会话和定时运行中，并保留父子会话身份校验。
-2. 在目标会话写入一条 `AgentMessage` `item` 与 `openflowPeerMessage`（`entryId`、`fromFile`、`fromName`、`toFile`、`toName`、`startsTurn`），见[团队与子 Agent](../docs/migration/modules/agent.md#团队与子-agent)。
-3. 子会话有待回答的提问时，父运行把该子 Agent 报告为 `inputRequired` 并暂停同批后续操作；复用旧版 `hasPendingAgentQuestion` 语义。
-4. 团队定义与成员资料的读取见 [agent-team-definition](agent-team-definition.md)。
-5. 用假团队目录、假提问端口和脚本模型覆盖成员列举、同伴消息往返、`inputRequired` 恢复与伪造父子关系拒绝。
-6. 收口条件：`cargo test -p agent --locked --test team` 通过。
+1. In AGX-10 of the [agent work order](../docs/migration/tasks/agent.md), register the copied `list_agents`, `send_message` and `followup_task`, appearing in the main session, child sessions and scheduled runs per the specification's [scope table](../docs/migration/modules/agent.md#运行装配与工具作用域), and keep parent-child session identity checks.
+2. Write one `AgentMessage` `item` and an `openflowPeerMessage` (`entryId`, `fromFile`, `fromName`, `toFile`, `toName`, `startsTurn`) in the target session, see [teams and subagents](../docs/migration/modules/agent.md#团队与子-agent).
+3. When a child session has a pending question, the parent run reports that child agent as `inputRequired` and pauses the rest of the batch; reuse the semantics of the old `hasPendingAgentQuestion`.
+4. For reading team definitions and member materials, see [agent-team-definition](agent-team-definition.md).
+5. Use a fake team directory, a fake question port and a scripted model to cover member listing, peer message round trips, `inputRequired` recovery and rejection of forged parent-child relationships.
+6. Closing condition: `cargo test -p agent --locked --test team` passes.
 
-## 相关
+## Related
 
-- [agent 模块规格](../docs/migration/modules/agent.md)
-- [agent 施工单](../docs/migration/tasks/agent.md)
+- [agent module specification](../docs/migration/modules/agent.md)
+- [agent work order](../docs/migration/tasks/agent.md)
 - `master:apps/server/src/agent/runtime/agentTeam.ts`
 - `master:apps/server/src/agent/tools/agentTeam.ts`
 - `crates/agent/src/runtime.rs`

@@ -1,43 +1,43 @@
-# 浏览器资料目录的遗留清扫未接入，删除失败只记日志，Windows 未核对 ACL
+# Legacy cleanup of browser profile directories is not wired up, deletion failures are logged only, and Windows ACLs are unchecked
 
-模块：connectors
+Module: connectors
 
-## 来龙去脉
+## Background
 
-规格要求浏览器资料目录位于 `workspace` 的私有临时根（0700，启动时清扫），并以仅所有者权限原子创建；`connectors` 不依赖 `workspace`，只通过 `BrowserOptions::with_profile_root` 接收由 `app` 注入的目录，在其下自行创建和删除每进程资料目录，进程退出或回收时删除，崩溃遗留由 `workspace` 启动清扫。
+The specification requires browser profile directories to live under `workspace`'s private temporary root (0700, swept at startup) and to be created atomically with owner-only permissions; `connectors` does not depend on `workspace`, and receives the directory injected by `app` only through `BrowserOptions::with_profile_root`, creates and deletes each process's profile directory under it, deletes it on process exit or reclamation, and leaves crash leftovers to the `workspace` startup sweep.
 
-当前实现：
+Current implementation:
 
-- 创建：`crates/connectors/src/browser.rs` 的 `create_profile_directory` 在注入根下用 `DirBuilder`（Unix 上 `mode(0o700)`）原子创建 `openflow-browser-<uuid>`，再由 `profile_directory_is_private` 核对类型与权限；`crates/connectors/tests/browser.rs` 的 `profile_directory_is_private` 覆盖了这一点。
-- 注入：`crates/app/src/adapters/browser_view.rs` 用 `PrivateTemporaryRoot::create_directory("connector-browser")` 创建目录并传给 `with_profile_root`。
-- 删除有两条路径，都按路径操作，不经过 `workspace` 的句柄相对删除：
-  - 创建后核对失败时，`create_profile_directory` 在异步的 `launch` 中同步调用 `std::fs::remove_dir_all`。
-  - 启动失败、`discard_process` 以及回收进程时，`remove_profile_directory` 调用 `tokio::fs::remove_dir_all`。
-  - 两者失败时都只记一条 `debug` 日志，不重试，也不向调用方报告。
+- Creation: `create_profile_directory` in `crates/connectors/src/browser.rs` atomically creates `openflow-browser-<uuid>` under the injected root with `DirBuilder` (`mode(0o700)` on Unix), then `profile_directory_is_private` checks the type and permissions; the `profile_directory_is_private` test in `crates/connectors/tests/browser.rs` covers this.
+- Injection: `crates/app/src/adapters/browser_view.rs` creates the directory with `PrivateTemporaryRoot::create_directory("connector-browser")` and passes it to `with_profile_root`.
+- There are two deletion paths, both operating by path and not through `workspace`'s handle-relative deletion:
+  - When the post-creation check fails, `create_profile_directory` calls `std::fs::remove_dir_all` synchronously inside the asynchronous `launch`.
+  - On launch failure, in `discard_process` and when reclaiming the process, `remove_profile_directory` calls `tokio::fs::remove_dir_all`.
+  - Both log only a single `debug` entry on failure, without retrying or reporting to the caller.
 
-## 当前缺口
+## Current gap
 
-- `app` 没有在启动时调用 `PrivateTemporaryRoot::sweep_abandoned`（`crates/app/src` 中没有调用点），崩溃遗留和删除失败留下的资料目录没有清扫路径。
-- 资料目录删除失败只有 `debug` 日志，默认日志级别下不可见，也没有在后续回收或退出时再试。
-- Windows 上 `profile_directory_is_private` 恒为真，没有核对资料目录 ACL。
+- `app` does not call `PrivateTemporaryRoot::sweep_abandoned` at startup (there is no call site under `crates/app/src`), so profile directories left by crashes and failed deletions have no cleanup path.
+- A failed profile directory deletion produces only a `debug` log, invisible at the default log level, and is not retried on later reclamation or exit.
+- On Windows, `profile_directory_is_private` is always true, and the profile directory ACL is not checked.
 
-## 影响
+## Impact
 
-资料目录中保存了隔离浏览器会话的 Cookie 与站点存储。每进程目录删除失败时，要等 `app` 移除外层 `connector-browser-*` 目录时才一并清除；应用崩溃或外层清理也失败时，这些目录会长期留在数据目录的 `tmp/` 下，直到用户手动清理；目录本身仍是 0700，同机其他用户无法读取。Windows 上资料目录沿用父目录继承的 ACL，没有核对。影响限于浏览器功能。
+Profile directories hold the cookies and site storage of isolated browser sessions. When a per-process directory cannot be deleted, it is cleared only when `app` removes the outer `connector-browser-*` directory; if the application crashes or the outer cleanup also fails, these directories remain under the data directory's `tmp/` until the user removes them by hand; the directories themselves are still 0700, so other users on the same machine cannot read them. On Windows, profile directories inherit the parent directory's ACL, which is not checked. The impact is limited to browser features.
 
-## 建议下一步
+## Suggested next steps
 
-1. `app` 在启动时对私有临时根调用一次 `sweep_abandoned`，退出时对仍持有的 `PrivateTemporaryDirectory` 调用 `remove`，由 [remediation `APP-8`](../docs/migration/tasks/remediation.md#app-8) 施工。
-2. `connectors` 把资料目录删除失败提升为 `warn`，记录阶段与稳定码、不记录路径；`create_profile_directory` 的清理改为不在异步上下文中同步阻塞（交给 `tokio::fs` 或阻塞线程池）。
-3. Windows 的 ACL 核对随 [`workspace` 的 `owner_only` 方案](workspace-published-file-mode.md) 决定后实现。
-4. 收口条件：`cargo test -p connectors --locked --test browser profile_directory_is_private` 继续通过；`app` 新增 `startup_sweeps_abandoned_browser_profiles`，在 `cargo test -p app --locked --test startup` 中断言崩溃遗留的 `connector-browser-*` 目录在下次启动后被删除。
+1. `app` calls `sweep_abandoned` once on the private temporary root at startup and calls `remove` on a `PrivateTemporaryDirectory` it still holds at exit, implemented by [remediation `APP-8`](../docs/migration/tasks/remediation.md#app-8).
+2. `connectors` raises profile directory deletion failures to `warn`, recording the stage and a stable code but not the path; change the cleanup in `create_profile_directory` so it does not block synchronously inside an async context (hand it to `tokio::fs` or the blocking thread pool).
+3. Implement the Windows ACL check after the [`workspace` `owner_only` design](workspace-published-file-mode.md) is decided.
+4. Closing condition: `cargo test -p connectors --locked --test browser profile_directory_is_private` still passes; `app` gains `startup_sweeps_abandoned_browser_profiles`, and `cargo test -p app --locked --test startup` asserts that a `connector-browser-*` directory left by a crash is deleted on the next startup.
 
-## 相关
+## Related
 
-- [connectors 模块规格](../docs/migration/modules/connectors.md#浏览器契约)
-- [connectors 施工单](../docs/migration/tasks/connectors.md#t5-浏览器工具与实时画面)
+- [connectors module specification](../docs/migration/modules/connectors.md#浏览器契约)
+- [connectors work order](../docs/migration/tasks/connectors.md#t5-浏览器工具与实时画面)
 - [remediation CN-7](../docs/migration/tasks/remediation.md#cn-7)
 - [remediation APP-8](../docs/migration/tasks/remediation.md#app-8)
-- [workspace 模块规格：数据目录、素材库与私有临时根](../docs/migration/modules/workspace.md#数据目录素材库与私有临时根)
+- [workspace module specification: data directory, asset library and private temporary root](../docs/migration/modules/workspace.md#数据目录素材库与私有临时根)
 - `crates/connectors/src/browser.rs`
 - `crates/app/src/adapters/browser_view.rs`

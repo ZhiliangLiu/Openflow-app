@@ -1,31 +1,31 @@
-# 系统提示词没有快照验收
+# System prompts have no snapshot acceptance
 
-模块：agent
+Module: agent
 
-## 来龙去脉
+## Background
 
-`master:apps/server/src/agent/runtime/prompt.ts` 的 `buildSystemPrompt` 与默认提示词；`crates/agent/src/runtime.rs` 的 `build_system_prompt` 复制旧版默认提示词，支持单层条件块、技能目录、工具摘要、guideline、环境 JSON 和 50000 字符上限。模块规格要求提示词条件块与插值的快照。
+`buildSystemPrompt` and the default prompts in `master:apps/server/src/agent/runtime/prompt.ts`; `build_system_prompt` in `crates/agent/src/runtime.rs` copies the old default prompts and supports one-level conditional blocks, the skill catalog, tool summaries, guidelines, environment JSON and a 50,000-character limit. The module specification requires snapshots of prompt conditional blocks and interpolation.
 
-当前测试只覆盖运行行为，没有固定提示词输出；默认模板、技能条件、工具分组、平台/时区插值和截断只能人工检查。
+Current tests cover only run behavior, not fixed prompt output; the default template, skill conditions, tool groups, platform/time-zone interpolation and truncation can only be checked by hand.
 
-## 当前缺口
+## Current gap
 
-- 没有 `insta` 快照固定默认提示词、条件块、技能/工具/guideline 插值和长度上限。
-- 没有覆盖自定义系统提示词、空工具列表、`skillOperator` 分支和 `resources.instructions` 追加顺序。
-- 没有覆盖超过 50000 字符时的截断边界。
+- There is no `insta` snapshot fixing the default prompt, conditional blocks, skill/tool/guideline interpolation and the length limit.
+- Custom system prompts, an empty tool list, the `skillOperator` branch and the append order of `resources.instructions` are not covered.
+- The truncation boundary above 50,000 characters is not covered.
 
-## 影响
+## Impact
 
-提示词内容漂移或模板条件错误不会被 CI 发现，可能改变模型行为或超过上限。
+Prompt drift or wrong template conditions will not be caught by CI, and may change model behavior or exceed the limit.
 
-## 建议下一步
+## Suggested next steps
 
-1. 在 [agent 施工单](../docs/migration/tasks/agent.md)完成后，在 `crates/agent/tests/prompt.rs` 调用 `build_system_prompt`（拆分后在 `crates/agent/src/context.rs`），用 `insta` 快照固定默认、无工具、有技能、计划模式、定时任务和宿主环境优先级的输出。
-2. 覆盖 50000 字符上限、空自定义提示词和资源追加顺序。
-3. 收口条件：`cargo test -p agent --locked --test prompt` 通过，新增快照经人工审阅。
+1. After the [agent work order](../docs/migration/tasks/agent.md) is complete, call `build_system_prompt` (which lives in `crates/agent/src/context.rs` after the split) in `crates/agent/tests/prompt.rs`, and use `insta` snapshots to fix the output for default, no tools, with skills, plan mode, scheduled tasks and host-environment priority.
+2. Cover the 50,000-character limit, an empty custom prompt and the resource append order.
+3. Closing condition: `cargo test -p agent --locked --test prompt` passes, and the new snapshots are reviewed by hand.
 
-## 相关
+## Related
 
-- [agent 模块规格](../docs/migration/modules/agent.md)
-- [agent 施工单](../docs/migration/tasks/agent.md)
+- [agent module specification](../docs/migration/modules/agent.md)
+- [agent work order](../docs/migration/tasks/agent.md)
 - `crates/agent/src/runtime.rs`

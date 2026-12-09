@@ -1,31 +1,31 @@
-# 快照与事件重订阅没有并发用例
+# Snapshot and event resubscription have no concurrency cases
 
-模块：agent
+Module: agent
 
-## 来龙去脉
+## Background
 
-旧版 `master:apps/web/src/components/agent/replyStream.ts` 依赖增量事件恢复界面；当前 `AgentRuntime::subscribe` 先注册广播接收器再构建 `SessionSnapshot`，`EventStream` 用快照序号丢弃重复事件，落后时返回 `ResyncRequired`。当前测试只覆盖线性运行和完成后订阅，没有覆盖快照建立时并发产生增量、慢订阅者掉队、在途提问和终态保留。
+The old version, `master:apps/web/src/components/agent/replyStream.ts`, relied on incremental events to restore the interface; today `AgentRuntime::subscribe` registers the broadcast receiver first and then builds the `SessionSnapshot`, and `EventStream` uses the snapshot sequence number to drop duplicate events and returns `ResyncRequired` when lagging. Current tests cover only linear runs and subscribing after completion, not concurrent increments produced while the snapshot is being built, slow subscribers falling behind, in-flight questions or terminal-state retention.
 
-## 当前缺口
+## Current gap
 
-- 没有测试“快照建立期间产生事件”时既不丢增量也不重复。
-- 没有测试广播通道满后的 `ResyncRequired` 和重新订阅。
-- 没有测试在途 assistant 的 `streaming` 消息、待答提问和 `Done` 终态在快照中的一致性。
-- 没有把新快照加后续事件还原出的界面状态与持久会话对照。
+- There is no test that events produced while the snapshot is being built are neither lost nor duplicated.
+- There is no test of `ResyncRequired` after the broadcast channel fills, or of resubscribing.
+- There is no test of consistency between the in-flight assistant's `streaming` message, a pending question and the `Done` terminal state in the snapshot.
+- The interface state reconstructed from a new snapshot plus subsequent events has not been compared with the persisted session.
 
-## 影响
+## Impact
 
-UI 可能在重订阅时重复显示文本、漏掉最终增量或丢失终态；慢消费者可能一直收到 `ResyncRequired` 而无法恢复到一致快照。当前回归无法发现这些时序问题。
+The UI may show duplicate text on resubscription, miss the final increment or lose the terminal state; a slow consumer may keep receiving `ResyncRequired` and never recover to a consistent snapshot. Current regressions cannot detect these timing problems.
 
-## 建议下一步
+## Suggested next steps
 
-1. 在 [agent 施工单](../docs/migration/tasks/agent.md)完成后，在 `crates/agent/tests/resubscribe.rs` 用阻塞模型和可控广播容量构造快照与增量并发，断言序号单调、无重复块。
-2. 让订阅者暂停后继续，断言收到一次 `ResyncRequired` 并结束，再用新快照恢复。
-3. 覆盖工具提问挂起、取消、失败终态和子 Agent 事件转发。
-4. 收口条件：`cargo test -p agent --locked --test resubscribe` 通过，并断言最终快照与持久会话记录日志的投影一致。
+1. After the [agent work order](../docs/migration/tasks/agent.md) is complete, use blocking models and controllable broadcast capacity in `crates/agent/tests/resubscribe.rs` to construct concurrent snapshot and increment cases, and assert monotonic sequence numbers with no duplicate blocks.
+2. Pause a subscriber, then resume it; assert that it receives `ResyncRequired` once, ends the stream, and recovers from a new snapshot.
+3. Cover a suspended tool question, cancellation, failure terminal states and subagent event forwarding.
+4. Closing condition: `cargo test -p agent --locked --test resubscribe` passes and asserts that the final snapshot matches the projection of the persisted session record log.
 
-## 相关
+## Related
 
-- [agent 模块规格](../docs/migration/modules/agent.md)
-- [agent 施工单](../docs/migration/tasks/agent.md)
+- [agent module specification](../docs/migration/modules/agent.md)
+- [agent work order](../docs/migration/tasks/agent.md)
 - `crates/agent/src/runtime.rs`

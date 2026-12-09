@@ -1,31 +1,31 @@
-# logging 未测 GPUI 生产负载、队列饱和和慢盘延迟
+# logging has not measured GPUI production load, queue saturation or slow-disk latency
 
-模块：logging
+Module: logging
 
-## 来龙去脉
+## Background
 
-日志写入不能阻塞 UI，也不能让被记录的操作失败。模块规格要求在日志关闭、正常高频、队列饱和和写线程阻塞四档下测生产调用延迟、队列峰值和 GPUI 输入延迟，并在 7 天留存数据上测关键词和项目筛选查询。
+Log writing must not block the UI or make the operation it records fail. The module specification requires measuring production call latency, peak queue size and GPUI input latency in four modes — logging disabled, normal high frequency, queue saturation and writer thread blocked — and measuring keyword and project filter queries on 7-day-retained data.
 
-## 当前缺口
+## Current gap
 
-没有 `app`/GPUI 接入后的生产负载数据，也没有队列饱和、慢磁盘、关闭等待和订阅者落后时的延迟与内存记录。7 天留存数据上的关键词 `LIKE` 查询延迟也没有测量，无法判断是否需要 FTS5。现有测试验证行为，不验证性能。
+There is no production load data after `app`/GPUI integration, and no latency or memory records for queue saturation, slow disks, shutdown waits or lagging subscribers. Keyword `LIKE` query latency on 7-day-retained data is also unmeasured, so whether FTS5 is needed cannot be judged. Existing tests verify behavior, not performance.
 
-## 影响
+## Impact
 
-高频日志或慢磁盘可能让 UI 掉帧、队列无限增长或关闭超时；无法判断有界队列和丢弃策略是否满足迁移计划的性能门槛。
+High-frequency logging or a slow disk may drop UI frames, grow the queue without bound or time out shutdown; whether the bounded queue and drop policy meet the migration plan's performance threshold cannot be judged.
 
-## 建议下一步
+## Suggested next steps
 
-1. 按 LOG-7 的命令在 `logging` 自身测试里测前三档和写线程阻塞档的生产调用延迟、队列峰值、丢弃计数、flush 与关闭期限。
-2. GPUI 输入到绘制延迟由 `app`、`ui` 接入后的验证任务测量，本 issue 在其结果写入验收后才收口。
-3. 在 7 天留存数据上测关键词 `LIKE` 与 `project_id` 筛选的延迟和内存，超出查询预算时评估 FTS5 或索引。
-4. 对照迁移计划基线，超过门槛时调整队列、批量提交或丢弃策略。
-5. 收口条件：LOG-7 的命令通过并把数据写入验收；GPUI 输入延迟数据写入验收。
+1. Per the LOG-7 command, measure production call latency, peak queue size, drop count, flush and shutdown deadline in the first three modes and the writer-blocked mode in `logging`'s own tests.
+2. GPUI input-to-paint latency is measured by the verification task after `app` and `ui` integration; this issue closes only after its results are written into acceptance.
+3. Measure latency and memory for keyword `LIKE` and `project_id` filtering on 7-day-retained data, and evaluate FTS5 or an index when the query budget is exceeded.
+4. Compare with the migration plan baseline, and adjust the queue, batch commit or drop policy when a threshold is exceeded.
+5. Closing condition: the LOG-7 command passes and its data is written into acceptance; GPUI input latency data is written into acceptance.
 
-## 相关
+## Related
 
-- [logging 模块规格](../docs/migration/modules/logging.md#验收与测试)
-- [logging 施工单](../docs/migration/tasks/logging.md)
-- 修复任务：[LOG-7](../docs/migration/tasks/remediation.md#log-7)
-- [写线程实现](../crates/logging/src/writer.rs)
-- [迁移计划性能门槛](../docs/migration/MIGRATION_PLAN.md#12-指标先测基线再定目标)
+- [logging module specification](../docs/migration/modules/logging.md#验收与测试)
+- [logging work order](../docs/migration/tasks/logging.md)
+- Fix task: [LOG-7](../docs/migration/tasks/remediation.md#log-7)
+- [Writer thread implementation](../crates/logging/src/writer.rs)
+- [Migration plan performance thresholds](../docs/migration/MIGRATION_PLAN.md#12-指标先测基线再定目标)

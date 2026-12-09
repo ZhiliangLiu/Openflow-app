@@ -1,66 +1,66 @@
-# AGENTS.md — 编写 `docs/` 下的文档
+# AGENTS.md — Writing documentation under `docs/`
 
-适用于 `docs/` 下的每一份文档。仓库根目录的 `AGENTS.md` 同样适用。嵌套的 `AGENTS.md` 为所在目录追加规则，但不得与本文件矛盾。
+Applies to every document under `docs/`. The repository root `AGENTS.md` applies as well. A nested `AGENTS.md` adds rules for its own directory but must not contradict this file.
 
-文档描述其主题当前的真实情况。它没有版次、没有过去，也没有可见的生命周期。今天开始阅读的读者应了解现在什么是真的，而不是文档写作期间发生了什么。
+A document describes what is currently true about its subject. It has no edition, no past and no visible lifecycle. A reader who starts today should learn what is true now, not what happened while the document was being written.
 
-## 禁止的元数据
+## Forbidden metadata
 
-以下内容不得以任何形式出现在文档中：
+The following must not appear in a document in any form:
 
-* 文档本身的日期、版本、版次、就绪或审阅状态，或描述文档本身而非其主题的状态标签。
-* 变更日志、修订历史，或两种设计的前后对比。
-* 占位符、被注释掉的文本，或作为承诺保留的空章节。
+* The document's own date, version, edition, readiness or review status, or a status label that describes the document itself rather than its subject.
+* A changelog, revision history, or a before-and-after comparison of two designs.
+* Placeholders, commented-out text, or empty sections kept as promises.
 
-Git 就是历史。读者若需要知道某事如何变化，`git log` 会回答；文档回答当前什么是真的。
+Git is the history. If a reader needs to know how something changed, `git log` answers; the document answers what is true now.
 
-仅当日期本身是读者需要的事实时才允许出现日期：易变外部事实的观测日期，或属于数据格式的日期。把它放在该事实旁边。绝不要用日期告诉读者文档有多新。
+A date is allowed only when the date itself is a fact the reader needs: the observation date of a volatile external fact, or a date that is part of a data format. Put it next to that fact. Never use a date to tell the reader how new the document is.
 
-## 看似历史的内容
+## Content that looks like history
 
-有些主题本身就是历史性的，文档必须描述它们：
+Some subjects are themselves historical, and the document must describe them:
 
-* **旧数据格式与兼容性。** 写当前规则。不要叙述迁移顺序，或每次迁移何时落地。
-* **从 `master` 保留的行为。** 迁移文档必须写明旧应用的行为和数据格式，因为新代码要对照这个契约检查。这是主题内容，不是文档历史。允许对照 `master`，前提是它陈述兼容要求；不得叙述设计如何演变。
-* **已发布的 API 版本。** 类型、文件格式或协议上的版本标识是内容。文档本身的版本号是禁止的。
-* **弃用。** 说明调用方现在必须做什么，以及旧形式仍须支持什么。不要说明何时弃用或由谁决定。
+* **Old data formats and compatibility.** Write the current rules. Do not narrate the migration order or when each migration landed.
+* **Behavior retained from `master`.** Migration documents must state the old application's behavior and data formats, because new code is checked against that contract. This is subject content, not document history. Reference to `master` is allowed when it states a compatibility requirement; do not narrate how the design evolved.
+* **Released API versions.** Version identifiers on types, file formats or protocols are content. The document's own version number is forbidden.
+* **Deprecation.** State what callers must do now and what the old form must still support. Do not state when something was deprecated or who decided it.
 
-## 单一事实来源
+## Single source of truth
 
-* 一个主题只由一个文档拥有。其他文档链接过去，而不是复制。只有当读者可能仅看到一个文件且必须能据此行动时，才重复一条规则。
-* 不要保留同一内容的两个副本、描述同一接口的两份文档，或别处可能漂移的摘要。
-* 文档被替换时，在同一变更中删除它并更新所有链接。绝不保留被替换文档的副本。
-* 优先使用指向 `docs/` 下另一份文档的相对链接。链接到能证明论断的代码、测试或外部来源，而不是粘贴它。
+* One subject is owned by exactly one document. Other documents link to it instead of copying it. Repeat a rule only when a reader might see just one file and must be able to act on it.
+* Do not keep two copies of the same content, two documents describing the same interface, or a summary elsewhere that can drift.
+* When a document is replaced, delete it in the same change and update every link. Never keep a copy of the replaced document.
+* Prefer a relative link to another document under `docs/`. Link to the code, test or external source that proves a claim instead of pasting it.
 
-## 结构
+## Structure
 
-* 标题命名主题，而不是动作或日期。
-* 开头段落说明读者能用文档做什么，以及文档覆盖什么。不要解释文档为何存在或如何产生。
-* 说清文档规定的是什么：当前行为、必需目标、参考，还是流程规则。不要用现在时描述计划，也不要用将来时描述当前行为。
-* 在拥有该要求的章节中只陈述一次，并用措辞让读者能区分要求、当前行为和允许的选择。未定的点放入明确的待定问题章节，附选项和所有者。
-* 读者可能怀疑的每个论断都需要可核查的来源：路径与符号、命令、测试或链接。标明易变的外部事实，并说明如何复查。
-* 可枚举的事实用表格；推理用短段落；只有图比文字表达更多时才用图。代码块保持精确、无注释且最小。
-* 删除过时章节，而不是绕着它改写。不再适用的章节应移除，而不是标记为过时。
+* Headings name subjects, not actions or dates.
+* The opening paragraph states what the reader can do with the document and what the document covers. Do not explain why the document exists or how it came about.
+* State what the document prescribes: current behavior, a required goal, a reference, or a process rule. Do not describe plans in the present tense or current behavior in the future tense.
+* State a requirement once, in the section that owns it, and phrase it so the reader can distinguish requirements, current behavior and permitted choices. Put open points in an explicit open questions section with options and an owner.
+* Every claim a reader might doubt needs a verifiable source: a path and symbol, a command, a test or a link. Mark volatile external facts and say how to recheck them.
+* Use tables for enumerable facts, short paragraphs for reasoning, and diagrams only when a diagram conveys more than text. Keep code blocks precise, comment-free and minimal.
+* Delete an outdated section instead of rewriting around it. Remove a section that no longer applies rather than marking it outdated.
 
-## 语言
+## Language
 
-* 文档内容使用中文叙述和英文标识符，与现有文档一致。只有标题和标签本身是主题时才引用它们。同一事物处处同名；术语首次出现时定义。
-* 为拥有仓库但未参与文档背后讨论的读者写作：不用第一人称，不引用之前说过或达成一致的内容。
-* 按事物本身命名，而不是按新旧命名。若兼容性需要引用旧版本或旧格式，只定义一次并在全篇使用同一名称。
-* 优先使用具体名词和数字。清单不完整时，说明它覆盖什么。
+* Document content uses English prose and English identifiers, consistent with the existing documents. Quote headings and labels only when they are themselves the subject. Use the same name for the same thing everywhere; define a term at first use.
+* Write for a reader who owns the repository but did not take part in the discussions behind the document: no first person, no references to what was said or agreed earlier.
+* Name things after what they are, not after new or old. If compatibility requires referring to an old version or format, define it once and use the same name throughout.
+* Prefer concrete nouns and numbers. When a list is incomplete, state what it covers.
 
-## 编辑现有文档
+## Editing existing documents
 
-1. 阅读整份文档，以及每个链接到它的文档。
-2. 原地修改文本。删除不再为真的内容；不要把它停放在文档的其他位置。
-3. 在仓库中搜索旧术语、路径或数字，修正每一处。
-4. 复查你改动的链接，以及指向已删除章节的链接。
-5. 若主题已移到另一份文档，移动内容、更新所有者，然后从这里删除。
+1. Read the whole document, and every document that links to it.
+2. Change the text in place. Delete content that is no longer true; do not park it elsewhere in the document.
+3. Search the repository for old terms, paths or numbers and fix every occurrence.
+4. Recheck the links you changed, and links to deleted sections.
+5. If a subject has moved to another document, move the content, update the owner, then delete it here.
 
-## 审阅清单
+## Review checklist
 
-* 没有文档日期、版本、状态或审阅行。
-* 没有变更日志、前后叙述，或遗留在仓库中的过时副本。
-* 每个陈述现在都为真；未知项是明确的问题，而不是占位符或空章节。
-* 每个事实只有一个所有者；链接可解析；被删除的章节没有入站链接。
-* 在本文件之外的 diff 中搜索残留的元数据、状态和历史措辞，并逐处审阅。
+* No document date, version, status or review line.
+* No changelog, before-and-after narrative, or outdated copy left in the repository.
+* Every statement is true now; unknown items are explicit questions, not placeholders or empty sections.
+* Every fact has exactly one owner; links resolve; deleted sections have no inbound links.
+* Search the diff outside this file for leftover metadata, status and historical phrasing, and review each occurrence.

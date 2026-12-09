@@ -1,36 +1,36 @@
-# 自动化运行使用固定协议与上下文上限
+# Automation runs use a fixed protocol and context limit
 
-模块：agent
+Module: agent
 
-## 来龙去脉
+## Background
 
-旧版 `master:apps/server/src/agent/runtime/automations.ts` 的 `execute` 通过 `getAgentModelConfiguration(providerId, modelId, thinkingLevel)` 解析当次运行的供应商连接、协议、上下文窗口和输出上限；自动化记录只保存 `providerId`、`modelId` 和可选 `thinkingLevel`。
+In the old version, `execute` in `master:apps/server/src/agent/runtime/automations.ts` resolves the provider connection, protocol, context window and output limit for that run through `getAgentModelConfiguration(providerId, modelId, thinkingLevel)`; the automation record stores only `providerId`, `modelId` and an optional `thinkingLevel`.
 
-当前 `crates/agent/src/automation.rs` 的 `run_options` 在记录缺少 `protocol` 时固定使用 `openai-completions`，并把上下文窗口和最大输出分别写死为 `262144` 和 `32768`。`AutomationInput` 新增了可选 `protocol`，但没有接入真实的模型上限解析。
+`run_options` in `crates/agent/src/automation.rs` currently always uses `openai-completions` when the record lacks `protocol`, and hardcodes the context window and maximum output to `262144` and `32768` respectively. `AutomationInput` gained an optional `protocol`, but it is not wired to real model-limit resolution.
 
-## 当前缺口
+## Current gap
 
-- Anthropic Messages 和 OpenAI Responses 供应商的自动化会按错误的协议请求。
-- 上下文窗口和输出上限不使用供应商配置或内置模型目录，压缩和截断行为与旧版不一致。
-- `app` 保存自动化时没有强制写入已解析协议，旧记录仍走默认值。
+- Automations on Anthropic Messages and OpenAI Responses providers request with the wrong protocol.
+- The context window and output limit do not use provider configuration or the built-in model catalog, and compaction and truncation behavior differs from the old version.
+- `app` does not force the resolved protocol when saving an automation, and old records still use the default.
 
-## 影响
+## Impact
 
-使用非 OpenAI Chat Completions 协议的定时任务会请求失败或行为异常；长上下文模型可能被过早压缩，短上下文模型可能溢出。旧自动化记录升级后不会自动修正协议。
+Scheduled tasks using a protocol other than OpenAI Chat Completions fail or behave incorrectly; long-context models may be compacted too early, and short-context models may overflow. Old automation records do not get their protocol corrected on upgrade.
 
-## 建议下一步
+## Suggested next steps
 
-1. [AG-1](../docs/migration/tasks/remediation.md#ag-1) 增加 `ModelResolver` 端口与 `ModelResolveRequest`；规格的[运行装配与工具作用域](../docs/migration/modules/agent.md#运行装配与工具作用域)规定自动化、团队、子 Agent 与临时会话共用它。
-2. [AG-3](../docs/migration/tasks/remediation.md#ag-3) 让 `crates/agent/src/automation.rs` 的 `run_options` 经 `ModelResolver` 得到协议、连接修订和上下文上限，删除固定的 `openai-completions`、`262144`、`32768`；无法解析时保留记录并以类型化状态报告。
-3. `app` 保存自动化时写入已解析的协议；旧记录在加载时由 `app` 补全。
-4. 用假 `ModelResolver` 覆盖三种协议、缺失供应商、上下文上限和输出上限。
-5. 收口条件：`cargo test -p agent --locked --test automation` 通过，并断言脚本模型收到的 `ModelSelection` 与记录对应的协议和上限一致。
+1. [AG-1](../docs/migration/tasks/remediation.md#ag-1) adds the `ModelResolver` port and `ModelResolveRequest`; the specification's [run assembly and tool scope](../docs/migration/modules/agent.md#运行装配与工具作用域) states that automations, teams, subagents and temporary sessions share it.
+2. [AG-3](../docs/migration/tasks/remediation.md#ag-3) makes `run_options` in `crates/agent/src/automation.rs` obtain the protocol, connection revision and context limit through `ModelResolver`, and removes the fixed `openai-completions`, `262144` and `32768`; when resolution fails, keep the record and report a typed status.
+3. `app` writes the resolved protocol when saving an automation; old records are filled in by `app` on load.
+4. Cover the three protocols, a missing provider, the context limit and the output limit with a fake `ModelResolver`.
+5. Closing condition: `cargo test -p agent --locked --test automation` passes and asserts that the `ModelSelection` the scripted model receives matches the protocol and limits corresponding to the record.
 
-## 相关
+## Related
 
-- [agent 模块规格](../docs/migration/modules/agent.md)
-- [agent 施工单](../docs/migration/tasks/agent.md)
-- [修复施工单 AG-1](../docs/migration/tasks/remediation.md#ag-1)
-- [修复施工单 AG-3](../docs/migration/tasks/remediation.md#ag-3)
+- [agent module specification](../docs/migration/modules/agent.md)
+- [agent work order](../docs/migration/tasks/agent.md)
+- [remediation work order AG-1](../docs/migration/tasks/remediation.md#ag-1)
+- [remediation work order AG-3](../docs/migration/tasks/remediation.md#ag-3)
 - `master:apps/server/src/agent/runtime/automations.ts`
 - `crates/agent/src/automation.rs`

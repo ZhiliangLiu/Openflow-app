@@ -1,51 +1,51 @@
-# AGENTS.md — issues 目录
+# AGENTS.md — issues directory
 
-本目录记录迁移中尚未实现、尚未验证或有意推迟的能力，每个文件只放一个缺口。本文件规定如何编写和修复这些文件；模块规格、施工单和 `docs/migration/` 的规则仍然适用。
+This directory records capabilities in the migration that are not yet implemented, not yet verified, or deliberately deferred; each file holds exactly one gap. This file defines how to write and fix those files; the rules for module specifications, work orders and `docs/migration/` still apply.
 
-## 一个缺口一个文件
+## One gap per file
 
-- 文件名使用 `<module>-<slug>.md`，`module` 与 `crates/<module>` 一致，`slug` 用 kebab-case 描述缺口本身。
-- 同一根因引起的多个症状放在一个文件；不同根因不合并，即使它们来自同一个模块。
-- 本目录只放未解决的缺口。不要写 `status`、优先级、日期或“已修复”标记；修复后把文件原样移到仓库根的 `archive/issues/`，而不是改状态或留在本目录。
-- 本目录只记录缺口，不写模块设计、任务步骤或变更历史；设计归 `docs/migration/modules/<module>.md`，执行步骤归 `docs/migration/tasks/<module>.md`。
+- File names use `<module>-<slug>.md`, where `module` matches `crates/<module>` and `slug` describes the gap itself in kebab-case.
+- Multiple symptoms caused by the same root cause go in one file; different root causes are not merged, even when they come from the same module.
+- This directory holds unresolved gaps only. Do not write `status`, priority, dates or "fixed" markers; after a fix, move the file unchanged to `archive/issues/` at the repository root instead of changing its status or leaving it here.
+- This directory records gaps only; it does not contain module designs, task steps or change history. Design belongs in `docs/migration/modules/<module>.md`, and execution steps belong in `docs/migration/tasks/<module>.md`.
 
-## 文件结构
+## File structure
 
-每个文件按以下顺序包含：
+Every file contains, in this order:
 
-1. **标题**：一句话说清缺什么，不写“待办”“问题”这类空泛标题。
-2. **模块**：一行 `模块：<crate>`。
-3. **来龙去脉**：缺口为什么存在。写清旧版行为（给出 `master:<路径>` 或旧仓库/文件）、已做的决策、当前实现停在哪一步，以及为什么没有在上一批完成。
-4. **当前缺口**：现在缺的具体能力，引用确切类型、trait、文件、命令或数据格式。不要只写“未实现”。
-5. **影响**：哪些用户路径或调用方受影响，失败时看到什么，是否存在数据丢失、重复付费或无法恢复的风险。
-6. **建议下一步**：按顺序的可执行方案，包含归属模块、需要新增或修改的文件、要复用的旧用例，以及末尾一条可验证的收口条件（测试、命令或人工验收）。
-7. **相关**：必须链接对应模块规格和施工单，并按需链接相关 issue、代码或夹具；不要复制它们的正文。
+1. **Title**: one sentence stating what is missing; do not use vague titles such as "TODO" or "Problem".
+2. **Module**: one line, `Module: <crate>`.
+3. **Background**: why the gap exists. State the old behavior (with a `master:<path>` or the old repository/file), the decisions already made, where the current implementation stopped, and why it was not completed in the previous batch.
+4. **Current gap**: the specific capability missing now, citing exact types, traits, files, commands or data formats. Do not just write "not implemented".
+5. **Impact**: which user paths or callers are affected, what they see on failure, and whether there is a risk of data loss, duplicate payment or unrecoverable state.
+6. **Suggested next steps**: an ordered, executable plan, including the owning module, the files to add or modify, the old cases to reuse, and a verifiable closing condition at the end (a test, command or manual acceptance).
+7. **Related**: must link the corresponding module specification and work order, and link related issues, code or fixtures as needed; do not copy their body text.
 
-写作要求：
+Writing requirements:
 
-- 用当前事实，不写“之前讨论过”“本次迁移决定”等会话痕迹。
-- 路径用仓库相对路径；仓库外来源写名称和文件，不写本机绝对路径。
-- 不写密钥、真实用户内容、签名 URL 或可直接执行的外部命令输出。
-- 能引用代码符号或测试就引用，不粘贴大段实现。
-- 更新 `README.md` 的索引表，写一句该文件记录什么缺口。
+- Use current facts; do not write session traces such as "discussed earlier" or "decided in this migration".
+- Use repository-relative paths; for sources outside the repository, write the name and file, not a local absolute path.
+- Do not write secrets, real user content, signed URLs, or output of external commands that can be executed directly.
+- Cite code symbols or tests where possible; do not paste large implementation fragments.
+- Update the index table in `README.md` with one sentence stating which gap the file records.
 
-## 修复规则
+## Fix rules
 
-修复 issue 时，必须一次修好、修全；**禁止新增 issue 文件**。
+When fixing an issue, fix it completely in one pass; **adding new issue files is forbidden**.
 
-- 不允许把同一问题拆成“先修复一部分、剩余另开 issue”或只做症状缓解。根因、所有调用方、数据迁移、错误处理、取消路径、测试和文档必须在同一次修复中完成。
-- 修复过程中发现同一问题牵出的关联缺口，纳入本次修复；不得新建 issue、TODO、`shortcut:` 注释或后续批次占位来推迟。
-- 未完成、未验证或测试未通过的修复不得合并，也不得移动或删除原 issue 文件。确实无法一次完成时，不要开始修改；在现有 issue 中说明阻塞点和所需决策，等待答复，而不是另开文件。
-- 修复验证至少包括模块规格要求的构建、测试、clippy、格式和依赖检查；涉及旧数据的，补脱敏夹具和往返测试；涉及外部协议的，补假服务器回放。
-- 修复完成后，在同一变更中把该 issue 文件移到 `archive/issues/`、从 `README.md` 索引中删掉对应行，并把仍然有效的设计结论写回模块规格或施工单；不要留下过期链接、状态标记或“已修复”副本。
-- 移动文件的同一变更必须修复所有指向它的链接：施工单、模块规格、`issues/` 里其他文件和 `archive/issues/` 里其他文件，一律改成指向新位置（例如 `../../archive/issues/<file>.md`），不要靠删除链接掩盖。被移动的文件自身的相对链接按 `archive/issues/` 重新计算（指向 `docs/` 写 `../../docs/...`，指向仍在 `issues/` 的文件写 `../../issues/...`，指向同在 `archive/issues/` 的文件保持同目录写法）。
-- 施工单任务被删除或改名时，同一变更里修掉所有指向它的 issue 链接和锚点；issue 仍有效时，把它的“建议下一步”改为指向接替它的任务，而不是留下失效的任务编号。
-- 只修改本模块的 crate、模块文档、施工单和 fixtures；需要改动其他模块时，先提出契约变更，由对应模块所有者处理，不得顺手改别人的文件。
+- Do not split the same problem into "fix part now, open another issue for the rest", and do not only mitigate symptoms. The root cause, all callers, data migration, error handling, cancellation paths, tests and documentation must be completed in the same fix.
+- Related gaps uncovered while fixing the same problem are included in this fix; do not defer them with new issues, TODOs, `shortcut:` comments or placeholders for a later batch.
+- A fix that is incomplete, unverified or has failing tests must not be merged, and the original issue file must not be moved or deleted. When a complete fix is genuinely impossible, do not start changing code; state the blocker and the needed decision in the existing issue and wait for an answer instead of opening another file.
+- Fix verification includes at least the build, test, clippy, format and dependency checks required by the module specification; for old data, add redacted fixtures and round-trip tests; for external protocols, add fake-server replays.
+- After the fix, in the same change, move the issue file to `archive/issues/`, remove its row from the `README.md` index, and write still-valid design conclusions back into the module specification or work order; do not leave stale links, status markers or "fixed" copies.
+- The same change that moves a file must fix every link to it: work orders, module specifications, other files in `issues/` and other files in `archive/issues/` all point to the new location (for example `../../archive/issues/<file>.md`); do not hide the move by deleting links. Recompute the moved file's own relative links for `archive/issues/` (links to `docs/` become `../../docs/...`, links to files still in `issues/` become `../../issues/...`, and links to files also in `archive/issues/` keep the same-directory form).
+- When a work-order task is deleted or renamed, fix every issue link and anchor that points to it in the same change; if the issue is still valid, point its "Suggested next steps" at the task that replaces it instead of leaving a dead task number.
+- Modify only your module's crate, module document, work order and fixtures; when another module must change, propose a contract change for that module's owner to handle, and do not edit other people's files along the way.
 
-## 完成检查
+## Completion check
 
-- 索引中的每个文件都存在，每个缺口文件都在索引中登记。
-- 文件只描述一个缺口，来龙去脉、影响、建议下一步和收口条件齐全。
-- 没有状态、日期、会话记录、密钥或重复的模块设计内容。
-- 修复类变更没有新增 issue 文件，且原 issue 已在同一变更中移入 `archive/issues/` 并从索引移除。
-- 仓库内所有 Markdown 的相对链接和锚点都能解析：对 `docs/`、`issues/`、`archive/`、`crates/` 下改动过的文件及其被引用方逐个核对，没有指向已移动或已删除文件、任务和章节的链接。
+- Every file in the index exists, and every gap file is registered in the index.
+- A file describes exactly one gap, with background, impact, suggested next steps and a closing condition.
+- No status, dates, session notes, secrets or duplicated module design content.
+- A fix change adds no issue files, and the original issue has been moved into `archive/issues/` and removed from the index in the same change.
+- Every relative link and anchor in the repository's Markdown resolves: check each changed file under `docs/`, `issues/`, `archive/` and `crates/` and each file that references it, with no links to moved or deleted files, tasks or sections.

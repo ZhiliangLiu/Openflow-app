@@ -1,31 +1,31 @@
-# 会话状态锁中毒时 agent 运行时直接 panic
+# Agent runtime panics outright when a session state lock is poisoned
 
-模块：agent
+Module: agent
 
-## 来龙去脉
+## Background
 
-[Rust 约定](../crates/AGENTS.md#rust-coding-guidelines)禁止在 Openflow 编写的代码中使用会 panic 的写法，[agent 施工单](../docs/migration/tasks/agent.md#2-实施者规则)也要求测试之外不用 `unwrap`、`panic!`。`crates/agent/src/runtime.rs` 的 `SessionState` 用多把 `std::sync::Mutex` 保存会话文档、活动运行、队列、终态和流式块。同一文件中 `has_steering`、`wait_for_idle`、`close_session` 等处已经用 `unwrap_or_else(|poisoned| poisoned.into_inner())` 容忍中毒，`temporary.rs`、`session_list.rs`、`automation.rs` 和 `builtin_tools.rs` 也是同样写法；但拆分 `runtime.rs` 时迁出的其余调用仍保留 `.lock().expect("agent ... lock")`，没有统一。
+The [Rust conventions](../crates/AGENTS.md#rust-coding-guidelines) forbid panic-prone constructs in Openflow-written code, and the [agent work order](../docs/migration/tasks/agent.md#2-实施者规则) also requires no `unwrap` or `panic!` outside tests. `SessionState` in `crates/agent/src/runtime.rs` uses several `std::sync::Mutex` values to hold the session document, active run, queue, terminal state and streaming blocks. In the same file, `has_steering`, `wait_for_idle`, `close_session` and others already tolerate poisoning with `unwrap_or_else(|poisoned| poisoned.into_inner())`, and `temporary.rs`, `session_list.rs`, `automation.rs` and `builtin_tools.rs` use the same pattern; but the remaining calls moved out when `runtime.rs` was split still keep `.lock().expect("agent ... lock")`, without consistency.
 
-## 当前缺口
+## Current gap
 
-- `crates/agent/src/runtime.rs` 有 42 处、`crates/agent/src/context.rs` 有 4 处、`crates/agent/src/turn.rs` 有 3 处（第 194、509、585 行附近的 `streaming` 锁）在生产代码中对锁调用 `expect`。涉及 `document`、`active`、`queue`、`terminal`、`streaming` 五把锁，覆盖 `clear_active`、`active_run_id`、`is_running`、`RunControl::finish`、`send`、`queue`、`edit_queued`、`apply`、`commit_checked`、`run_loop` 和 `drain_queue`。
-- 没有用例断言锁中毒后会话仍可读取快照、停止运行或关闭。
+- `crates/agent/src/runtime.rs` has 42, `crates/agent/src/context.rs` has 4, and `crates/agent/src/turn.rs` has 3 (the `streaming` locks near lines 194, 509 and 585) `expect` calls on locks in production code. They involve the five locks `document`, `active`, `queue`, `terminal` and `streaming`, covering `clear_active`, `active_run_id`, `is_running`, `RunControl::finish`, `send`, `queue`, `edit_queued`, `apply`, `commit_checked`, `run_loop` and `drain_queue`.
+- There is no case asserting that after a lock is poisoned the session can still read a snapshot, stop a run or close.
 
-## 影响
+## Impact
 
-任何持有这些锁的代码一旦 panic（包括复制进来的上游代码或工具实现中的缺陷），锁即中毒；之后同一会话的每次 `send`、`queue`、`subscribe`、`stop` 以及运行收尾里的 `RunControl::finish` 都会再次 panic。运行可能永远得不到终态，`close_session` 等待空闲时可能卡住或再次 panic，界面上的会话无法恢复，只能重启应用。已提交的会话文件不会因此损坏。
+If any code holding these locks panics (including copied upstream code or a defect in a tool implementation), the lock is poisoned; afterward every `send`, `queue`, `subscribe`, `stop` and the `RunControl::finish` in run teardown for the same session panics again. The run may never reach a terminal state, `close_session` may hang or panic again while waiting for idle, and the session in the interface cannot recover without restarting the application. Committed session files are not corrupted by this.
 
-## 建议下一步
+## Suggested next steps
 
-1. 归属 `agent`。在 [AGX-9](../docs/migration/tasks/agent.md#agx-9-回合循环与运行时) 改写 `runtime.rs`、`turn.rs`、`context.rs` 时，把这 49 处统一改成文件内已有的 `unwrap_or_else(|poisoned| poisoned.into_inner())` 写法，或提取一个共用的加锁辅助函数；不得改用其他会 panic 的写法。
-2. 对 `document` 锁中毒后的数据一致性单独判断：中毒时文档可能处于 `mutate` 半途，`commit_checked` 应返回 `AgentError::SessionInvalid` 等稳定错误而不是继续写盘，其余锁可直接取回内部值。
-3. 收口条件：`rg 'expect\("agent [a-z ]*lock"\)' crates/agent/src` 无输出；`cargo test -p agent --locked --lib` 新增 `poisoned_session_locks_do_not_panic`（在 `#[cfg(test)]` 中让一个线程持锁 panic，随后调用快照、`send`、`stop` 与 `close_session`，断言返回结果或稳定错误而不 panic），`cargo test -p agent --locked --test runtime --test lifecycle` 通过。
+1. Owned by `agent`. While rewriting `runtime.rs`, `turn.rs` and `context.rs` in [AGX-9](../docs/migration/tasks/agent.md#agx-9-回合循环与运行时), change these 49 sites uniformly to the existing `unwrap_or_else(|poisoned| poisoned.into_inner())` pattern in the file, or extract a shared locking helper; do not switch to another panic-prone pattern.
+2. Judge data consistency separately after the `document` lock is poisoned: during poisoning the document may be halfway through `mutate`, so `commit_checked` should return a stable error such as `AgentError::SessionInvalid` instead of continuing to write to disk; the other locks can take their inner value directly.
+3. Closing condition: `rg 'expect\("agent [a-z ]*lock"\)' crates/agent/src` produces no output; `cargo test -p agent --locked --lib` gains `poisoned_session_locks_do_not_panic` (in `#[cfg(test)]`, have one thread panic while holding a lock, then call snapshot, `send`, `stop` and `close_session`, asserting that they return a result or a stable error without panicking), and `cargo test -p agent --locked --test runtime --test lifecycle` passes.
 
-## 相关
+## Related
 
-- [agent 模块规格](../docs/migration/modules/agent.md#并发约束)
-- [agent 施工单 AGX-9](../docs/migration/tasks/agent.md#agx-9-回合循环与运行时)
-- [Rust 约定](../crates/AGENTS.md#rust-coding-guidelines)
+- [agent module specification](../docs/migration/modules/agent.md#并发约束)
+- [agent work order AGX-9](../docs/migration/tasks/agent.md#agx-9-回合循环与运行时)
+- [Rust conventions](../crates/AGENTS.md#rust-coding-guidelines)
 - `crates/agent/src/runtime.rs`
 - `crates/agent/src/turn.rs`
 - `crates/agent/src/context.rs`

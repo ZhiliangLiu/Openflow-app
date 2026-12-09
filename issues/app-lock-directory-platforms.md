@@ -1,31 +1,31 @@
-# 项目锁目录已按三平台解析，Windows/Linux 的项目锁竞争尚未验证
+# Project lock directories are resolved on all three platforms; Windows/Linux project-lock contention is unverified
 
-模块：app
+Module: app
 
-## 来龙去脉
+## Background
 
-`app` 用固定应用锁目录协调同机多个 Openflow 实例编辑同一项目。规格以纯函数 `lock_directory(environment)` 解析：macOS `$HOME/Library/Application Support/Openflow Locks/projects`、Windows `%LOCALAPPDATA%\Openflow\locks\projects`、Linux `$XDG_STATE_HOME/openflow/locks/projects`（回退 `$HOME/.local/state/...`），在日志启动后解析，失败只让 `open_project` 返回 `app.lock_directory_unavailable`，锁只排除同一 OS 用户。三平台解析与启动顺序已由 [APP-3](../docs/migration/tasks/remediation.md#app-3) 实现。
+`app` uses a fixed application lock directory to coordinate multiple Openflow instances on the same machine editing the same project. The specification resolves it with a pure function `lock_directory(environment)`: macOS `$HOME/Library/Application Support/Openflow Locks/projects`, Windows `%LOCALAPPDATA%\Openflow\locks\projects`, Linux `$XDG_STATE_HOME/openflow/locks/projects` (falling back to `$HOME/.local/state/...`), resolved after logging starts; on failure only `open_project` returns `app.lock_directory_unavailable`, and locks exclude only the same OS user. Resolution on all three platforms and the startup order are implemented by [APP-3](../docs/migration/tasks/remediation.md#app-3).
 
-## 当前缺口
+## Current gap
 
-- `crates/workspace/src/lease.rs` 仍使用 Unix-only 的 `std::os::fd` 与 `rustix` API，Windows 的项目租约尚未实现。
-- `crates/app/tests/lock_contention.rs` 只在 macOS 运行过；Windows 与 Linux 的同等竞争结果没有记录。
-- Linux CI 工作流只覆盖 `workspace`，没有运行 `app` 的锁竞争测试。
+- `crates/workspace/src/lease.rs` still uses Unix-only `std::os::fd` and `rustix` APIs; the Windows project lease is not implemented.
+- `crates/app/tests/lock_contention.rs` has run only on macOS; equivalent contention results on Windows and Linux are not recorded.
+- The Linux CI workflow covers only `workspace` and does not run the `app` lock contention test.
 
-## 影响
+## Impact
 
-Windows 上项目租约不可用或行为未定义，两个实例可能同时编辑同一项目；Linux 的租约与锁目录组合尚未实测。
+On Windows the project lease is unavailable or its behavior undefined, so two instances may edit the same project at once; the combination of lease and lock directory on Linux is untested.
 
-## 建议下一步
+## Suggested next steps
 
-1. 按 [remediation `APP-10`](../docs/migration/tasks/remediation.md#app-10)，先为 `workspace` 租约实现 Windows 的文件锁与身份核对，再在 macOS、Windows、Linux 各运行一次 `cargo test -p app --locked --test lock_contention`。
-2. 收口条件：三平台的两个进程竞争同一项目只成功一个，结果记入变更说明；Windows 仍无法实现时，在模块规格“待定问题”中明确标注不支持。
+1. Per [remediation `APP-10`](../docs/migration/tasks/remediation.md#app-10), first implement the Windows file lock and identity check for the `workspace` lease, then run `cargo test -p app --locked --test lock_contention` once each on macOS, Windows and Linux.
+2. Closing condition: when two processes compete for the same project on all three platforms, only one succeeds, and the result is recorded in the change description; if Windows still cannot implement it, mark it explicitly as unsupported in the module specification's "Open questions".
 
-## 相关
+## Related
 
-- [app 模块规格](../docs/migration/modules/app.md#项目打开与锁)
-- [app 施工单](../docs/migration/tasks/app.md)
+- [app module specification](../docs/migration/modules/app.md#项目打开与锁)
+- [app work order](../docs/migration/tasks/app.md)
 - [remediation APP-10](../docs/migration/tasks/remediation.md#app-10)
-- [锁目录实现](../crates/app/src/directories.rs)
-- [workspace 租约实现](../crates/workspace/src/lease.rs)
-- [workspace 平台问题](workspace-platform-coverage.md)
+- [lock directory implementation](../crates/app/src/directories.rs)
+- [workspace lease implementation](../crates/workspace/src/lease.rs)
+- [workspace platform issue](workspace-platform-coverage.md)

@@ -1,32 +1,32 @@
-# 运行准备阶段缺少会话命名、思考档语义、技能命令与资源优先级
+# Run preparation lacks session naming, thinking-level semantics, skill commands and resource priority
 
-模块：agent
+Module: agent
 
-## 来龙去脉
+## Background
 
-旧版运行准备阶段做了几件事（`master:apps/server/src/agent/runtime/index.ts`、`model.ts`、`resources.ts`）：首条消息满足条件时持久化会话名；校验思考档并处理 `off`/未指定；对没有消息的分支返回"暂无可压缩的上下文"；把 `/skill:<名>` 展开成技能块；只读取工作区根目录的 `AGENTS.md`；以设置 `agentSystemPrompt` 作为默认系统提示词。规格的[会话命名与思考档](../docs/migration/modules/agent.md#会话命名与思考档)和[提及、附件与技能命令](../docs/migration/modules/agent.md#提及附件与技能命令)写明了原生版规则。
+The old version's run preparation did several things (`master:apps/server/src/agent/runtime/index.ts`, `model.ts`, `resources.ts`): persist a session name when the first message meets the conditions; validate the thinking level and handle `off`/unspecified; return "no context to compact" for a branch with no messages; expand `/skill:<name>` into skill blocks; read only `AGENTS.md` in the workspace root; use the `agentSystemPrompt` setting as the default system prompt. The specification's [session naming and thinking levels](../docs/migration/modules/agent.md#会话命名与思考档) and [mentions, attachments and skill commands](../docs/migration/modules/agent.md#提及附件与技能命令) state the native rules.
 
-## 当前缺口
+## Current gap
 
-- `crates/agent` 只在重命名命令里写 `session_info`，首条消息不会持久化名称；`SessionSummary` 靠 `summary_name` 即时推导。
-- 没有思考档校验：`off` 不归一，模型不支持的档位不会返回 `agent.unsupported_reasoning_effort`，未指定时也不写 `openflowReasoning: null`。
-- 显式压缩在没有消息的分支上不会返回 `agent.nothing_to_compact`；`/skill:` 命令不展开，`SkillEntry` 没有 `display_name`。
-- `HostEnvironment` 与 `PromptResources` 的优先级没有写进契约；工作区根目录 `AGENTS.md` 的读取规则（只读根目录、缺失按空、读取失败报错）没有在 `SkillCatalog` 契约里约定。
+- `crates/agent` writes `session_info` only in the rename command; the first message does not persist a name, and `SessionSummary` derives the name on the fly through `summary_name`.
+- There is no thinking-level validation: `off` is not normalized, a level the model does not support does not return `agent.unsupported_reasoning_effort`, and an unspecified level does not write `openflowReasoning: null`.
+- Explicit compaction on a branch with no messages does not return `agent.nothing_to_compact`; `/skill:` commands are not expanded, and `SkillEntry` has no `display_name`.
+- The priority of `HostEnvironment` and `PromptResources` is not written into the contract; the rules for reading `AGENTS.md` in the workspace root (read only the root, treat missing as empty, error on read failure) are not agreed in the `SkillCatalog` contract.
 
-## 影响
+## Impact
 
-首条消息带附件或技能的会话在历史面板里没有稳定名称；不支持的思考档会被供应商拒绝而不是在发送前给出明确提示；技能命令被当成普通文本。
+A session whose first message carries an attachment or skill has no stable name in the history panel; an unsupported thinking level is rejected by the provider instead of producing a clear message before sending; skill commands are treated as ordinary text.
 
-## 建议下一步
+## Suggested next steps
 
-1. [AG-1](../docs/migration/tasks/remediation.md#ag-1) 增加错误码、`SkillEntry::display_name` 与优先级契约；[AG-7](../docs/migration/tasks/remediation.md#ag-7) 实现自动命名、思考档校验与空分支压缩错误；[AG-6](../docs/migration/tasks/remediation.md#ag-6) 实现 `/skill:` 展开与资源优先级。
-2. `app` 的 `SkillCatalog` 按规格读取工作区根目录 `AGENTS.md`，把设置 `agentSystemPrompt` 放进 `HostEnvironment`。
-3. 收口条件：`cargo test -p agent --locked --test lifecycle naming` 与 `cargo test -p agent --locked --test context skill` 通过，覆盖四种自动命名触发、60 字符截断、`off` 归一、不支持档位、空分支压缩和技能展开。
+1. [AG-1](../docs/migration/tasks/remediation.md#ag-1) adds error codes, `SkillEntry::display_name` and the priority contract; [AG-7](../docs/migration/tasks/remediation.md#ag-7) implements automatic naming, thinking-level validation and the empty-branch compaction error; [AG-6](../docs/migration/tasks/remediation.md#ag-6) implements `/skill:` expansion and resource priority.
+2. `SkillCatalog` in `app` reads `AGENTS.md` in the workspace root per the specification, and places the `agentSystemPrompt` setting in `HostEnvironment`.
+3. Closing condition: `cargo test -p agent --locked --test lifecycle naming` and `cargo test -p agent --locked --test context skill` pass, covering the four automatic-naming triggers, 60-character truncation, `off` normalization, unsupported levels, empty-branch compaction and skill expansion.
 
-## 相关
+## Related
 
-- [agent 模块规格](../docs/migration/modules/agent.md)
-- [agent 施工单](../docs/migration/tasks/agent.md)
-- [修复施工单 AG-1](../docs/migration/tasks/remediation.md#ag-1)
-- [修复施工单 AG-6](../docs/migration/tasks/remediation.md#ag-6)
-- [修复施工单 AG-7](../docs/migration/tasks/remediation.md#ag-7)
+- [agent module specification](../docs/migration/modules/agent.md)
+- [agent work order](../docs/migration/tasks/agent.md)
+- [remediation work order AG-1](../docs/migration/tasks/remediation.md#ag-1)
+- [remediation work order AG-6](../docs/migration/tasks/remediation.md#ag-6)
+- [remediation work order AG-7](../docs/migration/tasks/remediation.md#ag-7)

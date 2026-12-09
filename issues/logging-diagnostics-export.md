@@ -1,29 +1,29 @@
-# 诊断导出接近容量阈值时的耗时、内存和取消未验证
+# Diagnostic export cost, memory and cancellation near the capacity threshold are unverified
 
-模块：logging
+Module: logging
 
-## 来龙去脉
+## Background
 
-诊断导出按批读取日志和数据库状态，输出为目录，不压缩。模块规格已决定导出位置、记录上限（默认 100,000，最大 1,000,000）、批间取消和无进度流，见 [诊断导出](../docs/migration/modules/logging.md#诊断导出)；代码与该设计的差距记在 [logging-export-contract](../archive/issues/logging-export-contract.md)。上限默认值是否合适取决于实测。
+Diagnostic export reads logs and database state in batches and outputs a directory without compression. The module specification has decided the export location, record limit (default 100,000, maximum 1,000,000), cancellation between batches and absence of a progress stream, see [diagnostic export](../docs/migration/modules/logging.md#诊断导出); the gap between the code and that design is recorded in [logging-export-contract](../archive/issues/logging-export-contract.md). Whether the default limit is appropriate depends on measurement.
 
-## 当前缺口
+## Current gap
 
-接近容量阈值（约 500 MB）的日志库没有测过导出的耗时和峰值内存，也没有测过记录上限与取消在该规模下的行为。
+For a log database near the capacity threshold (about 500 MB), export time and peak memory have not been measured, nor has the behavior of the record limit and cancellation at that scale.
 
-## 影响
+## Impact
 
-大日志导出可能占用过多内存或耗时过长；没有数据就无法确认记录上限默认值和取消响应时间。
+Exporting a large log may use too much memory or take too long; without data, the default record limit and cancellation response time cannot be confirmed.
 
-## 建议下一步
+## Suggested next steps
 
-1. 按 LOG-6 的命令构造约 500 MB 的日志库，测默认上限与最大上限下导出的耗时、峰值内存和输出大小。
-2. 测导出中途取消的响应时间，以及磁盘满和中断后原日志库不变。
-3. 结果不满足 LOG-6 的目标时调整记录上限默认值，并同步模块规格。
-4. 收口条件：LOG-6 的命令在 macOS 与 Linux 上通过，实测数据写入模块规格验收的性能行。
+1. Build a log database of about 500 MB per the LOG-6 command, and measure export time, peak memory and output size at the default and maximum limits.
+2. Measure the response time of cancelling mid-export, and verify that the original log database is unchanged after a full disk or interruption.
+3. When the results miss the LOG-6 targets, adjust the default record limit and update the module specification.
+4. Closing condition: the LOG-6 command passes on macOS and Linux, and the measurements are written into the performance row of the module specification's acceptance.
 
-## 相关
+## Related
 
-- [logging 模块规格](../docs/migration/modules/logging.md#待定问题)
-- [logging 施工单](../docs/migration/tasks/logging.md)
-- 修复任务：[LOG-6](../docs/migration/tasks/remediation.md#log-6)
-- [诊断导出实现](../crates/logging/src/diagnostics.rs)
+- [logging module specification](../docs/migration/modules/logging.md#待定问题)
+- [logging work order](../docs/migration/tasks/logging.md)
+- Fix task: [LOG-6](../docs/migration/tasks/remediation.md#log-6)
+- [Diagnostic export implementation](../crates/logging/src/diagnostics.rs)

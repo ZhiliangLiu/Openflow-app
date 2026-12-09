@@ -1,35 +1,35 @@
-# 会话列表逐文件读取完整 JSONL
+# The session list reads complete JSONL files one by one
 
-模块：agent
+Module: agent
 
-## 来龙去脉
+## Background
 
-`SessionStore::list` 只返回 `SessionFile` 列表；`AgentRuntime::list_sessions` 对每个文件调用 `SessionStore::load`，解析完整 JSONL 后再构建 `SessionSummary`。旧版 `master:apps/server/src/agent/runtime/sessions.ts` 的 `listAgentSessions` 同样逐个读取并解析完整文件，无名会话还会再取一次完整会话来推导名称。因此旧版没有 header-only 的快速路径，本缺口是新实现的改进目标而不是回归。
+`SessionStore::list` returns only a list of `SessionFile`; `AgentRuntime::list_sessions` calls `SessionStore::load` for each file and builds a `SessionSummary` after parsing the complete JSONL. The old `listAgentSessions` in `master:apps/server/src/agent/runtime/sessions.ts` also reads and parses each complete file one by one, and for unnamed sessions loads the complete session again to derive the name. The old version therefore had no header-only fast path, and this gap is an improvement goal for the new implementation rather than a regression.
 
-模块规格要求列表隐藏子 Agent，把 `master` 写入或格式不受支持的会话以 `readonly` 摘要列出，并按（文件，修订）缓存摘要，见[会话文件](../docs/migration/modules/agent.md#会话文件)；当前 `SessionStore::list` 只返回文件名，没有修订、修改时间与大小，也没有缓存。
+The module specification requires the list to hide subagents, list sessions written by `master` or in unsupported formats as `readonly` summaries, and cache summaries by (file, revision), see [session files](../docs/migration/modules/agent.md#会话文件); today `SessionStore::list` returns only file names, without revision, modification time or size, and without a cache.
 
-## 当前缺口
+## Current gap
 
-- 每次打开历史面板都会读取所有会话的完整字节，文件越多、历史越长成本越高。
-- `SessionSummary` 的显示名、消息数和修改时间只能靠完整解析得到。
-- 没有索引或 header-only 读取路径，也没有针对 10 万条目录/大会话的性能记录。
+- Every time the history panel opens, it reads the complete bytes of every session; the more files and the longer the history, the higher the cost.
+- The display name, message count and modification time of a `SessionSummary` can only be obtained by full parsing.
+- There is no index or header-only read path, and no performance record for a 100,000-entry directory or a large session.
 
-## 影响
+## Impact
 
-大型工作区的历史面板会出现明显延迟和内存峰值；随后打开单个会话时又会重复读取同一文件。列表失败会放大为整个面板失败。
+The history panel in a large workspace shows noticeable latency and memory spikes; opening a single session afterward reads the same file again. A list failure is amplified into a failure of the whole panel.
 
-## 建议下一步
+## Suggested next steps
 
-1. [AG-1](../docs/migration/tasks/remediation.md#ag-1) 让 `SessionStore::list` 返回 `SessionListing`（文件、修订、修改时间、大小）；[AG-4](../docs/migration/tasks/remediation.md#ag-4) 让 `list_sessions` 按（文件，修订）缓存已解析的摘要，只有未缓存或修订变化的文件才 `load`，打开会话时复用已读的修订。
-2. 保留 `SessionFile` 验证和子 Agent 过滤；损坏文件的处理见 [agent-corrupted-session-projection](../archive/issues/agent-corrupted-session-projection.md)。
-3. 在含大历史、损坏文件和子会话的临时目录测量首次与缓存命中的列表耗时与内存，记录与旧版同规模样本的对照；旧版只做同样的全文件解析，目标是不劣于它；`readonly` 摘要同样走缓存。
-4. 收口条件：`cargo test -p agent --locked --test session_files` 通过，断言第二次列表不再调用 `load`，修订变化后只重读该文件。
+1. [AG-1](../docs/migration/tasks/remediation.md#ag-1) makes `SessionStore::list` return `SessionListing` (file, revision, modification time, size); [AG-4](../docs/migration/tasks/remediation.md#ag-4) makes `list_sessions` cache parsed summaries by (file, revision), call `load` only for files that are not cached or whose revision changed, and reuse the revision already read when opening a session.
+2. Keep `SessionFile` validation and subagent filtering; for corrupted files see [agent-corrupted-session-projection](../archive/issues/agent-corrupted-session-projection.md).
+3. In a temporary directory with a large history, corrupted files and child sessions, measure list time and memory on the first call and on a cache hit, and record a comparison with an old-version sample of the same scale; the old version also does full-file parsing, so the target is to be no worse than it; `readonly` summaries also use the cache.
+4. Closing condition: `cargo test -p agent --locked --test session_files` passes, asserting that the second list does not call `load` and that only the changed file is re-read after a revision change.
 
-## 相关
+## Related
 
-- [agent 模块规格](../docs/migration/modules/agent.md)
-- [agent 施工单](../docs/migration/tasks/agent.md)
-- [修复施工单 AG-1](../docs/migration/tasks/remediation.md#ag-1)
-- [修复施工单 AG-4](../docs/migration/tasks/remediation.md#ag-4)
+- [agent module specification](../docs/migration/modules/agent.md)
+- [agent work order](../docs/migration/tasks/agent.md)
+- [remediation work order AG-1](../docs/migration/tasks/remediation.md#ag-1)
+- [remediation work order AG-4](../docs/migration/tasks/remediation.md#ag-4)
 - `crates/agent/src/runtime.rs`
 - `crates/agent/src/contracts.rs`

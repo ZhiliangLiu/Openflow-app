@@ -1,29 +1,29 @@
-# node-graph 的 Windows 与 Linux 真实窗口输入和渲染未验收
+# node-graph real-window input and rendering on Windows and Linux are not accepted
 
-模块：node-graph
+Module: node-graph
 
-## 来龙去脉
+## Background
 
-`node-graph` 的自动化测试在 GPUI 测试窗口里验证视口、索引、绘制、交互与虚拟化，但真实平台的指针、滚轮、触控板捏合、文件拖放和 DPI 行为仍依赖窗口系统。旧版 Vue Flow 的行为在 `master:apps/web/src/pages/workspace/panels/canvas/index.vue` 与 `master:apps/web/src/lib/canvasShortcuts.ts`；当前实现只在 macOS 上运行过 `examples/large_graph.rs`，Windows 与 Linux 没有记录。
+`node-graph`'s automated tests verify viewport, indexing, drawing, interaction and virtualization in GPUI test windows, but pointer, wheel, trackpad pinch, file drag and drop and DPI behavior on real platforms still depend on the window system. The old Vue Flow behavior is in `master:apps/web/src/pages/workspace/panels/canvas/index.vue` and `master:apps/web/src/lib/canvasShortcuts.ts`; the current implementation has run `examples/large_graph.rs` only on macOS, with no records for Windows or Linux.
 
-## 当前缺口
+## Current gap
 
-- Windows 与 Linux（X11；有 Wayland 时另测）没有运行 2k/5k 节点示例，未检查拖动、框选、单击/双击、右键、中键平移、滚轮平移、`Ctrl` + 滚轮缩放、捏合、连线吸附、缩放手柄与文件拖放。
-- 在 1× 与 2× 缩放显示器之间移动窗口后，点阵与连线是否清晰没有记录。
-- 指针捕获、滚轮方向与捏合事件在三平台是否一致，只由 macOS 推断。
+- Windows and Linux (X11; test Wayland separately when present) have not run the 2k/5k node example, and drag, marquee selection, single/double click, right click, middle-button pan, wheel pan, `Ctrl` + wheel zoom, pinch, connection snapping, resize handles and file drag and drop are unchecked.
+- Whether dots and edges stay crisp after moving the window between 1× and 2× scaled displays is not recorded.
+- Whether pointer capture, wheel direction and pinch events agree across all three platforms is only inferred from macOS.
 
-## 影响
+## Impact
 
-Windows/Linux 用户可能遇到滚轮方向相反、捏合不生效、拖放位置偏移或高 DPI 下点阵模糊。问题不影响数据持久化，但画布交互不可用会阻塞编辑。
+Windows/Linux users may encounter reversed wheel direction, ineffective pinch, offset drag and drop, or blurry dots at high DPI. The problems do not affect data persistence, but an unusable canvas interaction blocks editing.
 
-## 建议下一步
+## Suggested next steps
 
-1. 按 [node-graph 施工单 T9](../docs/migration/tasks/node-graph.md#t9-大图示例与人工验收) 在 Windows 与 Linux 运行 `cargo run -p node-graph --example large_graph --locked -- --nodes 2000`。
-2. 逐项执行 T9 步骤 1 的输入清单，记录平台、窗口系统、显示器缩放与结果。
-3. 收口条件：三平台清单全部通过或列出失败项并修复；修复后重跑 `cargo test -p node-graph --locked` 与 `cargo clippy -p node-graph --all-targets --locked -- --deny warnings`。
+1. Per [node-graph work order T9](../docs/migration/tasks/node-graph.md#t9-大图示例与人工验收), run `cargo run -p node-graph --example large_graph --locked -- --nodes 2000` on Windows and Linux.
+2. Execute the input checklist in T9 step 1 item by item, recording platform, window system, display scaling and result.
+3. Closing condition: the checklist passes on all three platforms, or failing items are listed and fixed; after fixing, rerun `cargo test -p node-graph --locked` and `cargo clippy -p node-graph --all-targets --locked -- --deny warnings`.
 
-## 相关
+## Related
 
-- [node-graph 模块规格](../docs/migration/modules/node-graph.md)
-- [node-graph 施工单](../docs/migration/tasks/node-graph.md#t9-大图示例与人工验收)
-- [大图示例](../library/node-graph/examples/large_graph.rs)
+- [node-graph module specification](../docs/migration/modules/node-graph.md)
+- [node-graph work order](../docs/migration/tasks/node-graph.md#t9-大图示例与人工验收)
+- [Large graph example](../library/node-graph/examples/large_graph.rs)
