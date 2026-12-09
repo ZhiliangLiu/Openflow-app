@@ -1,0 +1,598 @@
+use std::any::TypeId;
+use std::rc::Rc;
+use std::time::Duration;
+
+use gpui_kit::base::{
+    Root, RootPlugin, Toast as BaseToast, ToastManager, ToastMotion, ToastOptions, ToastStack,
+    ToastStackState, ToastTransitionStatus, active_focus_trap, h_flex, v_flex,
+};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Size, WindowExt as _};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::{
+    Animation, AnimationExt as _, AnyElement, App, Context, ElementId, FocusHandle,
+    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, deferred, div,
+};
+use rust_i18n::t;
+use theme::{AppTheme, TypographyRole};
+
+use super::{action_button, icon_button, raised_surface, typography};
+
+const AUTO_DISMISS_TIMEOUT: Duration = Duration::from_secs(5);
+const CLOCK_INTERVAL: Duration = Duration::from_millis(50);
+const OVERLAY_PRIORITY: usize = gpui_kit::base::POPUP_PRIORITY - 1;
+
+type ToastCallback = dyn Fn(&mut Window, &mut App);
+type ToastContent = Box<dyn Fn(&App) -> AnyElement>;
+
+#[derive(Clone, PartialEq, Eq)]
+enum ToastId {
+    Key(TypeId, ElementId),
+    Sequence(u64),
+}
+
+enum ToastStatus {
+    Info,
+    Success,
+    Error,
+}
+
+struct ToastAction {
+    label: SharedString,
+    run: Rc<ToastCallback>,
+}
+
+pub(crate) struct Toast {
+    message: SharedString,
+    status: ToastStatus,
+    id: Option<ToastId>,
+    action: Option<ToastAction>,
+    content: Option<ToastContent>,
+    on_close: Option<Box<ToastCallback>>,
+    autohide: bool,
+}
+
+impl Toast {
+    fn new(message: impl Into<SharedString>, status: ToastStatus) -> Self {
+        Self {
+            message: message.into(),
+            status,
+            id: None,
+            action: None,
+            content: None,
+            on_close: None,
+            autohide: true,
+        }
+    }
+
+    pub(crate) fn info(message: impl Into<SharedString>) -> Self {
+        Self::new(message, ToastStatus::Info)
+    }
+
+    pub(crate) fn success(message: impl Into<SharedString>) -> Self {
+        Self::new(message, ToastStatus::Success)
+    }
+
+    pub(crate) fn error(message: impl Into<SharedString>) -> Self {
+        Self::new(message, ToastStatus::Error)
+    }
+
+    pub(crate) fn id1<T: 'static>(mut self, id: impl Into<ElementId>) -> Self {
+        self.id = Some(ToastId::Key(TypeId::of::<T>(), id.into()));
+        self
+    }
+
+    pub(crate) fn autohide(mut self, autohide: bool) -> Self {
+        self.autohide = autohide;
+        self
+    }
+
+    pub(crate) fn action(
+        mut self,
+        label: impl Into<SharedString>,
+        run: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.action = Some(ToastAction {
+            label: label.into(),
+            run: Rc::new(run),
+        });
+        self.autohide = false;
+        self
+    }
+
+    pub(crate) fn content(mut self, content: impl Fn(&App) -> AnyElement + 'static) -> Self {
+        self.content = Some(Box::new(content));
+        self
+    }
+
+    pub(crate) fn on_close(mut self, on_close: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_close = Some(Box::new(on_close));
+        self
+    }
+
+    pub(crate) fn push(self, window: &mut Window, cx: &mut App) {
+        let Some(stack) = window
+            .root::<Root>()
+            .flatten()
+            .and_then(|root| root.read(cx).plugin::<ToastLayer>())
+        else {
+            logging::warn!("toast layer unavailable");
+            return;
+        };
+        stack.update(cx, |stack, cx| stack.push(self, window, cx));
+    }
+}
+
+struct ToastEntry {
+    toast: Toast,
+    element_id: ElementId,
+    focus: FocusHandle,
+    trigger: Option<FocusHandle>,
+}
+
+pub(crate) struct ToastLayer {
+    entries: ToastManager<ToastId, ToastEntry>,
+    stack: ToastStackState,
+    focus: FocusHandle,
+    next_sequence: u64,
+    advancing: bool,
+    _escape: Subscription,
+}
+
+impl ToastLayer {
+    pub(crate) fn register(cx: &mut App) {
+        Root::register_plugin(cx, Self::new);
+    }
+
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let handle = window.window_handle();
+        let layer = cx.weak_entity();
+        let escape = App::observe_keystrokes(cx, move |event, window, cx| {
+            if window.window_handle() == handle
+                && event.action.is_none()
+                && event.keystroke.key == "escape"
+                && !window.has_active_dialog(cx)
+                && !window.has_active_sheet(cx)
+                && active_focus_trap(window, cx).is_none()
+                && let Some(layer) = layer.upgrade()
+            {
+                layer.update(cx, |layer, cx| layer.dismiss_top(window, cx));
+            }
+        });
+        Self {
+            entries: ToastManager::new(ToastMotion::sonner()),
+            stack: ToastStackState::default(),
+            focus: cx.focus_handle(),
+            next_sequence: 0,
+            advancing: false,
+            _escape: escape,
+        }
+    }
+
+    fn push(&mut self, mut toast: Toast, window: &mut Window, cx: &mut Context<Self>) {
+        let sequence = self.next_sequence;
+        self.next_sequence += 1;
+        let id = toast.id.take().unwrap_or(ToastId::Sequence(sequence));
+        let trigger = window
+            .focused(cx)
+            .filter(|focus| !self.focus.contains(focus, window));
+        let (element_id, focus, trigger) = self.entries.get(&id).map_or_else(
+            || {
+                (
+                    ElementId::NamedInteger("toast".into(), sequence),
+                    cx.focus_handle(),
+                    trigger.clone(),
+                )
+            },
+            |entry| {
+                (
+                    entry.element_id.clone(),
+                    entry.focus.clone(),
+                    trigger.clone().or_else(|| entry.trigger.clone()),
+                )
+            },
+        );
+        let timeout = toast.autohide.then_some(AUTO_DISMISS_TIMEOUT);
+        self.entries.push(
+            id,
+            ToastEntry {
+                toast,
+                element_id,
+                focus,
+                trigger,
+            },
+            ToastOptions { timeout },
+            cx.background_executor().now(),
+        );
+        self.start_clock(window, cx);
+        cx.notify();
+    }
+
+    fn dismiss_top(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let active = || {
+            self.entries
+                .iter()
+                .rev()
+                .filter(|(_, _, phase)| *phase != ToastTransitionStatus::Ending)
+        };
+        let id = active()
+            .find(|(_, entry, _)| entry.focus.contains_focused(window, cx))
+            .or_else(|| active().next())
+            .map(|(id, _, _)| id.clone());
+        if let Some(id) = id {
+            self.dismiss(&id, window, cx);
+        }
+    }
+
+    fn dismiss(&mut self, id: &ToastId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.entries.dismiss(id, cx.background_executor().now()) {
+            if let Some(entry) = self.entries.get(id)
+                && entry.focus.contains_focused(window, cx)
+            {
+                if let Some(trigger) = &entry.trigger
+                    && trigger.is_rendered(window)
+                {
+                    trigger.focus(window, cx);
+                } else {
+                    window.blur(cx);
+                }
+            }
+            self.start_clock(window, cx);
+            cx.notify();
+        }
+    }
+
+    fn start_clock(&mut self, window: &Window, cx: &mut Context<Self>) {
+        if self.advancing {
+            return;
+        }
+        self.advancing = true;
+        cx.spawn_in(window, async move |layer, cx| {
+            loop {
+                cx.background_executor().timer(CLOCK_INTERVAL).await;
+                let advancing = layer.update_in(cx, |layer, window, cx| {
+                    layer.advance(window, cx);
+                    layer.advancing = layer.entries.iter().any(|(_, entry, phase)| {
+                        phase != ToastTransitionStatus::Present || entry.toast.autohide
+                    });
+                    layer.advancing
+                });
+                if !matches!(advancing, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn advance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let paused = self.stack.is_expanded() || self.focus.contains_focused(window, cx);
+        let changes = self.entries.advance(cx.background_executor().now(), paused);
+        if changes.changed {
+            cx.notify();
+        }
+        if self.entries.is_empty() {
+            self.stack = ToastStackState::default();
+        }
+        for (_, entry) in changes.removed {
+            if let Some(on_close) = entry.toast.on_close {
+                window.defer(cx, on_close);
+            }
+        }
+    }
+
+    fn card(
+        id: &ToastId,
+        entry: &ToastEntry,
+        phase: ToastTransitionStatus,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.global::<AppTheme>();
+        let status = &theme.colors.status;
+        let (icon, color) = match entry.toast.status {
+            ToastStatus::Info => (IconName::Info, status.info),
+            ToastStatus::Success => (IconName::CircleCheck, status.success),
+            ToastStatus::Error => (IconName::CircleX, status.danger),
+        };
+        let closing = phase == ToastTransitionStatus::Ending;
+        let close = {
+            let id = id.clone();
+            cx.listener(move |layer, _, window, cx| {
+                cx.stop_propagation();
+                layer.dismiss(&id, window, cx);
+            })
+        };
+        let card = raised_surface(BaseToast::new("toast-card"), cx)
+            .transition_status(phase)
+            .aria_label(entry.toast.message.clone())
+            .track_focus(&entry.focus)
+            .occlude()
+            .flex()
+            .items_start()
+            .w_full()
+            .gap_2()
+            .px_3p5()
+            .py_3()
+            .child(
+                h_flex()
+                    .h_5()
+                    .flex_shrink_0()
+                    .child(Icon::new(icon).small().text_color(color)),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .child(
+                        typography(div(), TypographyRole::Control, Size::Small, cx)
+                            .child(entry.toast.message.clone()),
+                    )
+                    .children(entry.toast.content.as_ref().map(|content| content(cx)))
+                    .when_some(entry.toast.action.as_ref(), |body, action| {
+                        let run = action.run.clone();
+                        body.child(
+                            action_button("toast-action", !closing, cx)
+                                .outline()
+                                .small()
+                                .self_start()
+                                .label(action.label.clone())
+                                .on_click(move |_, window, cx| run(window, cx)),
+                        )
+                    }),
+            )
+            .child(
+                icon_button(
+                    "toast-close",
+                    IconName::Close,
+                    t!("shell.action.close"),
+                    !closing,
+                    cx,
+                )
+                .xsmall()
+                .flex_shrink_0()
+                .on_click(close),
+            )
+            .on_aux_click(cx.listener({
+                let id = id.clone();
+                move |layer, event: &gpui_kit::ClickEvent, window, cx| {
+                    if event.is_middle_click() {
+                        layer.dismiss(&id, window, cx);
+                    }
+                }
+            }));
+
+        if cx.reduce_motion() {
+            return card.into_any_element();
+        }
+
+        let motion = ToastMotion::sonner();
+        let duration = if closing {
+            motion.exit_duration
+        } else {
+            motion.duration
+        };
+        card.with_animation(
+            ("toast-fade", usize::from(closing)),
+            Animation::new(duration),
+            move |card, progress| {
+                let opacity = match phase {
+                    ToastTransitionStatus::Starting => progress,
+                    ToastTransitionStatus::Present => 1.,
+                    ToastTransitionStatus::Ending => 1. - progress,
+                };
+                card.opacity(opacity)
+            },
+        )
+        .into_any_element()
+    }
+}
+
+impl RootPlugin for ToastLayer {
+    fn has_open_layers(&self, _: &App) -> bool {
+        !self.entries.is_empty()
+    }
+}
+
+impl Render for ToastLayer {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let settings = &cx.theme().notification;
+        let visible = window.fully_visible_bounds();
+        let right_inset = window.viewport_size().width - visible.right();
+        let width = settings.width.min(
+            (visible.size.width - settings.margins.left - settings.margins.right).max(Pixels::ZERO),
+        );
+        let stack = self.entries.visible(settings.max_items).fold(
+            ToastStack::new("toast-stack", self.stack.clone())
+                .focus_handle(self.focus.clone())
+                .w(width),
+            |stack, (id, entry, phase)| {
+                stack.item(entry.element_id.clone(), Self::card(id, entry, phase, cx))
+            },
+        );
+
+        div().size_full().when(!self.entries.is_empty(), |layer| {
+            layer.child(
+                deferred(
+                    div()
+                        .absolute()
+                        .top(visible.origin.y + settings.margins.top)
+                        .right(right_inset + settings.margins.right)
+                        .child(stack),
+                )
+                .with_priority(OVERLAY_PRIORITY),
+            )
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate gpui_kit as gpui;
+
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        AnyWindowHandle, AppContext as _, Bounds, Context, FocusHandle, InteractiveElement as _,
+        IntoElement, Render, Role, Styled as _, TestAppContext, Window, WindowBounds,
+        WindowOptions, div, px, size,
+    };
+    use theme::{ThemePreference, ThemeRegistry};
+
+    use super::{Toast, ToastLayer};
+
+    struct Trigger(FocusHandle);
+
+    impl Render for Trigger {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().track_focus(&self.0)
+        }
+    }
+
+    fn open_window(cx: &mut TestAppContext) -> (AnyWindowHandle, FocusHandle) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+                cx,
+            );
+            ToastLayer::register(cx);
+            let (window, view) = gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        Default::default(),
+                        size(px(960.), px(700.)),
+                    ))),
+                    ..Default::default()
+                },
+                cx,
+                |_, cx| cx.new(|cx| Trigger(cx.focus_handle())),
+            )
+            .expect("open toast test window");
+            (window, view.read(cx).0.clone())
+        })
+    }
+
+    fn elapse(cx: &mut TestAppContext, duration: Duration) {
+        cx.run_until_parked();
+        cx.background_executor.advance_clock(duration);
+        cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn controls_use_the_pointer_and_close_restores_focus(cx: &mut TestAppContext) {
+        let (window, trigger) = open_window(cx);
+        let actions = Rc::new(Cell::new(0));
+        let closes = Rc::new(Cell::new(0));
+        window
+            .update(cx, |_, window, cx| {
+                window.render_frame(cx);
+                trigger.focus(window, cx);
+                let actions = actions.clone();
+                let closes = closes.clone();
+                Toast::success("Added to canvas")
+                    .action("Undo", move |_, _| actions.set(actions.get() + 1))
+                    .on_close(move |_, _| closes.set(closes.get() + 1))
+                    .push(window, cx);
+                window.render_frame(cx);
+                assert!(trigger.is_focused(window));
+            })
+            .expect("push the toast");
+        elapse(cx, Duration::from_millis(450));
+        window
+            .update(cx, |_, window, cx| {
+                window.render_frame(cx);
+                let card = window.find("toast-card");
+                assert_eq!(card.role(), Some(Role::Alert));
+                assert_eq!(card.label(), Some("Added to canvas"));
+            })
+            .expect("verify the toast's semantics");
+        for control in ["toast-action", "toast-close"] {
+            window
+                .update(cx, |_, window, cx| {
+                    window.hover(control, cx);
+                    assert_eq!(window.find(control).role(), Some(Role::Button));
+                })
+                .expect("hover a toast control");
+            cx.update(|cx| {
+                assert_eq!(
+                    cx.debug_state()["windows"][0]["cursor_style"],
+                    "PointingHand",
+                    "{control}"
+                );
+            });
+        }
+        window
+            .update(cx, |_, window, cx| {
+                window.click("toast-action", cx);
+                assert_eq!(actions.get(), 1);
+                assert!(window.try_find("toast-card").is_some());
+                trigger.focus(window, cx);
+                window.render_frame(cx);
+                window.press("tab", cx);
+                assert_eq!(window.find("toast-action").focused(), Some(true));
+                window.press("escape", cx);
+                assert!(trigger.is_focused(window));
+            })
+            .expect("interact with the toast");
+        elapse(cx, Duration::from_millis(250));
+        window
+            .update(cx, |_, window, cx| {
+                window.render_frame(cx);
+                assert!(window.try_find("toast-card").is_none());
+                assert_eq!(closes.get(), 1);
+            })
+            .expect("verify dismissal");
+    }
+
+    #[gpui_kit::test]
+    fn keyed_toasts_replace_and_unkeyed_toasts_expire(cx: &mut TestAppContext) {
+        let (window, _) = open_window(cx);
+        window
+            .update(cx, |_, window, cx| {
+                Toast::error("First").id1::<ErrorKey>(1).push(window, cx);
+                Toast::info("Temporary").push(window, cx);
+                Toast::error("Updated")
+                    .id1::<ErrorKey>(1)
+                    .autohide(false)
+                    .push(window, cx);
+                window.render_frame(cx);
+            })
+            .expect("push keyed and unkeyed toasts");
+        elapse(cx, Duration::from_millis(450));
+        window
+            .update(cx, |_, window, cx| {
+                window.render_frame(cx);
+                let cards = window.find_all("toast-card");
+                assert_eq!(cards.len(), 2);
+                assert_eq!(cards.first().and_then(|card| card.label()), Some("Updated"));
+                assert_eq!(
+                    cards.last().and_then(|card| card.label()),
+                    Some("Temporary")
+                );
+            })
+            .expect("verify stack order and replacement");
+
+        elapse(cx, Duration::from_secs(5));
+        elapse(cx, Duration::from_millis(250));
+        window
+            .update(cx, |_, window, cx| {
+                window.render_frame(cx);
+                assert_eq!(window.find("toast-card").label(), Some("Updated"));
+                window.click("toast-close", cx);
+            })
+            .expect("close the persistent toast");
+        elapse(cx, Duration::from_millis(250));
+        window
+            .update(cx, |_, window, cx| {
+                window.render_frame(cx);
+                assert!(window.try_find("toast-card").is_none());
+            })
+            .expect("verify close button dismissal");
+    }
+
+    struct ErrorKey;
+}

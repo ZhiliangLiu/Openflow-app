@@ -15,7 +15,6 @@ use gpui_kit::component::empty::{
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
 use gpui_kit::component::menu::DropdownMenu;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{Icon, Sizable, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -24,9 +23,10 @@ use theme::{AppTheme, TypographyRole};
 
 use crate::canvas::node_card::{ThumbnailCache, ThumbnailKey};
 use crate::design::check_menu_item;
+use crate::design::toast::Toast;
 use crate::design::{
     action_button, alert_dialog_style, clickable, danger_menu_item, dialog_width, icon_button,
-    input_style, menu_item, notification_style, typography,
+    input_style, menu_item, typography,
 };
 use crate::i18n::localize_count;
 use crate::shell::root::Navigate;
@@ -650,31 +650,22 @@ impl AssetLibraryView {
                 .await;
             match result {
                 Ok(_) => {
-                    let added = SharedString::from(t!("assets.notice.added").into_owned());
-                    let undo_label = SharedString::from(t!("assets.action.undo").into_owned());
-                    let undo_handle = handle.clone();
-                    let notification = Notification::success(added).action(move |_, _, cx| {
-                        let undo_handle = undo_handle.clone();
-                        let undo_label = undo_label.clone();
-                        action_button("assets-undo-add", true, cx)
-                            .outline()
-                            .label(undo_label)
-                            .on_click(move |_, _, cx| {
-                                let undo_handle = undo_handle.clone();
-                                cx.spawn(async move |_cx| {
-                                    if let Err(error) = undo_handle.undo(&canvas).await {
-                                        logging::warn!(
-                                            reason = ?error,
-                                            "canvas undo after adding an asset failed"
-                                        );
-                                    }
-                                })
-                                .detach();
+                    let toast = Toast::success(t!("assets.notice.added")).action(
+                        t!("assets.action.undo"),
+                        move |_, cx| {
+                            let handle = handle.clone();
+                            cx.spawn(async move |_cx| {
+                                if let Err(error) = handle.undo(&canvas).await {
+                                    logging::warn!(
+                                        reason = ?error,
+                                        "canvas undo after adding an asset failed"
+                                    );
+                                }
                             })
-                    });
-                    if let Err(error) = cx.update(|window, cx| {
-                        window.push_notification(notification_style(notification, cx), cx);
-                    }) {
+                            .detach();
+                        },
+                    );
+                    if let Err(error) = cx.update(|window, cx| toast.push(window, cx)) {
                         logging::warn!(
                             reason = ?error,
                             "asset notification window unavailable"
