@@ -1,61 +1,61 @@
 # `rich-text`
 
-> 优先级：P2（轨道 D）　负责 agent：未分配　类型：library（自研控件）　位置：`library/rich-text/`
+> Priority: P2 (track D)　Owning agent: unassigned　Type: library (custom control)　Location: `library/rich-text/`
 
-## 职责
+## Responsibilities
 
-为文档和文本节点提供富文本编辑交互，包括输入法、跨块选择、局部撤销、任务列表、查找替换、一般表格和复杂表格。本包是自研的 GPUI 富文本编辑器控件，由 `ui` 的文档视图与画布文本节点共用。
+Provide rich text editing interactions for documents and text nodes, including input methods, cross-block selection, local undo, task lists, find and replace, plain tables and complex tables. This package is the custom-built GPUI rich text editor control, shared by the `ui` document view and canvas text nodes.
 
-## master 参考
+## master reference
 
-路径相对仓库根目录，用 `git show master:<路径>` 查看。
+Paths are relative to the repository root; view them with `git show master:<path>`.
 
-| 路径 | 内容 | 保留 | 丢弃 |
+| Path | Content | Keep | Drop |
 |---|---|---|---|
-| `packages/ext/md/src/markdownExtensions.ts` 的 `markdownExtensions`、`needsHtml`、`serializeBlocks` | Tiptap 扩展及混合 HTML 回写 | 任务列表、查找替换、跨行／跨列、单元格多段落、非首行表头，以及下划线、高亮、上下标与对齐 | Tiptap、ProseMirror |
-| `packages/ext/md/src/index.vue` 的 `setMode`、`editTable`、`openSearch`、`queueImages` | 工具栏、原文与富文本切换、表格编辑、图片粘贴与拖入 | 编辑行为、切换时保留编辑缓冲、图片落盘由宿主授权 | Vue 与 DOM 事件 |
-| `packages/nodes/textNode/src/markdownEditor.vue` 的 `rebuild`、`run`、`updateSource`；`packages/nodes/textNode/src/markdownPreview.vue` | 画布文本节点编辑和预览 | 文本节点的工具栏、只读状态、原文模式、相对引用 | Vue 节点视图 |
-| `apps/web/src/pages/workspace/panels/document/documentSession.ts` 的 `createDocumentSession` | 文档会话、草稿和磁盘修订号 | 保存绑定打开时的文件，脏状态、错误与冲突交给 `app` | 旧扩展加载与 Vue 状态 |
+| `markdownExtensions`, `needsHtml`, `serializeBlocks` in `packages/ext/md/src/markdownExtensions.ts` | Tiptap extensions and hybrid HTML write-back | Task lists, find and replace, row/column spanning, multiple paragraphs per cell, header rows other than the first, and underline, highlight, superscript/subscript and alignment | Tiptap, ProseMirror |
+| `setMode`, `editTable`, `openSearch`, `queueImages` in `packages/ext/md/src/index.vue` | Toolbar, source and rich text switching, table editing, image paste and drop | Editing behavior, keeping the edit buffer across switches, image persistence authorized by the host | Vue and DOM events |
+| `rebuild`, `run`, `updateSource` in `packages/nodes/textNode/src/markdownEditor.vue`; `packages/nodes/textNode/src/markdownPreview.vue` | Canvas text node editing and preview | Text node toolbar, read-only state, source mode, relative references | Vue node views |
+| `createDocumentSession` in `apps/web/src/pages/workspace/panels/document/documentSession.ts` | Document session, drafts and disk revision numbers | Saving is bound to the file opened at open time; dirty state, errors and conflicts go to `app` | Legacy extension loading and Vue state |
 
-## 边界（不做什么）
+## Boundaries (what this does not do)
 
-- 磁盘修订、存储路径、原始字节和编码由 [text](text.md)、`app` 与 `workspace` 负责。
-- GPUI Kit `Editor` 用于原文，`TextView` 用于预览，见 [ui](ui.md)。工具栏、状态提示和文案由 `ui` 提供。
-- 富文本撤销只作用于当前文档编辑缓冲。画布命令与撤销由 [canvas](canvas.md) 持有。
-- 控件将链接、图片和粘贴文件交给宿主授权；库只接收宿主给的数据，不直接读取工作区或加载远程资源。
+- Disk revisions, storage paths, raw bytes and encodings belong to [text](text.md), `app` and `workspace`.
+- GPUI Kit `Editor` is used for source and `TextView` for preview, see [ui](ui.md). The toolbar, status hints and copy are provided by `ui`.
+- Rich text undo applies only to the current document edit buffer. Canvas commands and undo are owned by [canvas](canvas.md).
+- The control hands links, images and pasted files to the host for authorization; the library receives only data given by the host and never reads the workspace or loads remote resources directly.
 
-## 允许的依赖
+## Allowed dependencies
 
-内部依赖为 [theme](theme.md)，提供正文、链接、选区与代码块的令牌。不依赖第三方富文本编辑器；参考项目与许可证规则见 [迁移计划 §3.3](../MIGRATION_PLAN.md#33-自研控件的参考项目)。
+The internal dependency is [theme](theme.md), which provides tokens for body text, links, selections and code blocks. No third-party rich text editor is used; see [migration plan §3.3](../MIGRATION_PLAN.md#33-自研控件的参考项目) for the reference-project and license rules.
 
-| 用途 | 选型 | 说明 |
+| Purpose | Choice | Notes |
 |---|---|---|
-| GPUI 与组件 | 与 [ui](ui.md) 统一 GPUI Kit 与 GPUI 来源 | 控件与 `ui` 交换同源 `Entity`、`Window`、`App` 类型 |
-| 日志 | `tracing` | 仅记录结构降级和操作类别 |
-| Markdown 解析 | `markdown` 1.0.0 | 带字节偏移的 mdast，支持 GFM 表格与任务列表；已是 `gpui-base` 依赖，与 `TextView` 预览的块边界一致。选型见 [迁移计划 §3](../MIGRATION_PLAN.md#3-模块迁移与依赖选型) |
-| 旧 HTML 解析 | `html5ever` 0.27 | 解析旧版混合 HTML 块与表格；已是 `gpui-base` 依赖 |
-| HTML DOM | `markup5ever_rcdom` 0.3 | `html5ever` 的 DOM 树；已是 `gpui-base` 依赖 |
-| 字素与词边界 | `unicode-segmentation` | 光标移动、删除与选词；已是 `gpui-base` 依赖 |
+| GPUI and components | Share the GPUI Kit and GPUI source with [ui](ui.md) | The control and `ui` exchange `Entity`, `Window` and `App` types from the same source |
+| Logging | `tracing` | Logs only structural degradation and operation categories |
+| Markdown parsing | `markdown` 1.0.0 | mdast with byte offsets, supports GFM tables and task lists; already a `gpui-base` dependency, and block boundaries match `TextView` preview. See [migration plan §3](../MIGRATION_PLAN.md#3-模块迁移与依赖选型) for the choice |
+| Legacy HTML parsing | `html5ever` 0.27 | Parses legacy hybrid HTML blocks and tables; already a `gpui-base` dependency |
+| HTML DOM | `markup5ever_rcdom` 0.3 | DOM tree for `html5ever`; already a `gpui-base` dependency |
+| Grapheme and word boundaries | `unicode-segmentation` | Cursor movement, deletion and word selection; already a `gpui-base` dependency |
 
-## 设计
+## Design
 
-### 实现参考
+### Implementation reference
 
-编辑器自研。块编辑、跨块选择与输入法可参考基于 GPUI Kit 编辑器宿主接口的实现，Tiptap JSON 的无损块模型可参考不依赖 GPUI 的文档核心，见 [迁移计划 §3.3](../MIGRATION_PLAN.md#33-自研控件的参考项目)。普通 Markdown 表格只证明普通表格路径；复杂 HTML 表格、源范围保留与长表格性能是独立的验收项。
+The editor is custom-built. Block editing, cross-block selection and input methods can reference an implementation built on the GPUI Kit editor host interface, and the lossless block model of Tiptap JSON can reference a document core that does not depend on GPUI, see [migration plan §3.3](../MIGRATION_PLAN.md#33-自研控件的参考项目). Plain Markdown tables only prove the plain table path; complex HTML tables, source range preservation and long table performance are separate acceptance items.
 
-### 原文与编辑状态
+### Source and edit state
 
-编辑器只接收已解码的原文。保存由 `text` 按原编码生成字节，`app` 按磁盘修订号保存。打开、预览、切换模式及 IME 预编辑均不标记文档已改。实际编辑后以可确认的源块范围写回，保留未改的混合 HTML、图片地址和换行。不能忠实编辑的结构保留原文，由 UI 提示切到原文；此回退仍须记录为富文本兼容缺口。图片默认显示占位，宿主提供授权后的资源后再显示。
+The editor accepts only already-decoded source text. Saving produces bytes in the original encoding in `text`, and `app` saves by disk revision number. Opening, previewing, switching modes and IME pre-editing do not mark the document as changed. After an actual edit, the result is written back as a confirmable source block range, preserving unchanged hybrid HTML, image addresses and line breaks. Structures that cannot be edited faithfully keep their original text and the UI prompts to switch to source; this fallback still counts as a rich text compatibility gap. Images show a placeholder by default and are displayed after the host provides an authorized resource.
 
-### IME、布局与可访问性
+### IME, layout and accessibility
 
-平台验收覆盖输入组合、候选窗位置、取消、替换与提交；组合过程只更新显示，实际提交形成一步撤销。测长文档、长表格的首次布局、滚动帧耗时及输入到绘制的延时。验证键盘可访问表格单元格，屏幕阅读器能读焦点和内容。嵌套元素与表格单元格须向辅助技术暴露角色和内容，三平台实测。
+Platform acceptance covers input composition, candidate window placement, cancel, replace and commit; the composition process only updates the display, and the actual commit forms one undo step. Measure first layout of long documents and long tables, scroll frame time and input-to-paint latency. Verify that table cells are keyboard accessible and that screen readers can read focus and content. Nested elements and table cells must expose roles and content to assistive technologies, measured on all three platforms.
 
-## 契约（Contracts）
+## Contracts
 
-下列为控件的最小接口草图。
+The following is the minimal interface sketch of the control.
 
-### 对外提供
+### Provided
 
 ```rust
 pub struct RichTextEditor { }
@@ -119,45 +119,45 @@ pub enum TableCommand {
 pub struct SearchSummary { pub matches: usize, pub current: Option<usize> }
 ```
 
-`open` 遇到编辑器不能忠实编辑的结构时返回 `UnsupportedStructure`，由宿主沿用原文编辑器。`Changed` 表示已提交的编辑变化；`edited_source` 仅提供成功结束的编辑结果，编辑被撤回至原内容时为空。只读状态保留选择、浏览和复制。
+`open` returns `UnsupportedStructure` when the editor encounters a structure it cannot edit faithfully, and the host then uses the source editor. `Changed` means an edit change has been committed; `edited_source` provides only the result of a successfully finished edit and is empty when the edit has been reverted to the original content. The read-only state preserves selection, browsing and copying.
 
-`has_opaque_blocks` 在文档含只读原样块时为真，宿主据此提示可切换原文。`execute` 是工具栏、菜单与快捷键共用的命令入口；`Table` 命令作用于光标所在表格。查找与替换命令由宿主驱动：`find` 选中下一个匹配并返回总数与当前序号，`replace_current` 替换当前匹配，`replace_all` 替换全部，三者都形成一个撤销步骤。`provide_image` 把宿主授权后的图片交回控件，`source` 与 `ImageRequested` 携带的地址一致。
+`has_opaque_blocks` is true when the document contains read-only verbatim blocks, and the host uses it to prompt that source can be switched to. `execute` is the command entry shared by the toolbar, menus and shortcuts; a `Table` command applies to the table at the cursor. Find and replace commands are driven by the host: `find` selects the next match and returns the total and the current index, `replace_current` replaces the current match, and `replace_all` replaces all, each forming a single undo step. `provide_image` returns an image authorized by the host to the control, and `source` matches the address carried by `ImageRequested`.
 
-### 需要的端口
+### Required ports
 
-无跨模块 Rust 端口。宿主解释链接、图片与粘贴/拖入事件，并通过 `provide_image` 交回已授权的图片、通过 `execute(InsertText/InsertMarkdown/InsertImage)` 完成插入。
+No cross-module Rust ports. The host interprets links, images and paste/drop events, and returns authorized images through `provide_image` and completes insertion through `execute(InsertText/InsertMarkdown/InsertImage)`.
 
-### 事件与错误
+### Events and errors
 
-控件返回 `UnsupportedStructure`、`InvalidEdit` 与 `ReadOnly`。失败命令保留编辑缓冲与选区；`ui` 把需显示的错误映射到本地化文案。图片加载结果由宿主经 `provide_image` 交回。控件无独立的长任务。
+The control returns `UnsupportedStructure`, `InvalidEdit` and `ReadOnly`. A failed command keeps the edit buffer and selection; `ui` maps errors that must be shown to localized copy. The host returns image loading results through `provide_image`. The control has no long-running tasks of its own.
 
-### 数据格式
+### Data formats
 
-持久化格式见 [text](text.md)。编辑器的块树、选择和撤销栈是临时状态。
+The persistence format is defined in [text](text.md). The editor's block tree, selection and undo stack are transient state.
 
-### 并发与线程
+### Concurrency and threading
 
-GPUI 编辑状态和事件在前台使用。宿主在后台读取或解码图片、准备大文档，完成后将资源交回前台；关闭编辑器时撤销订阅和无用资源请求。
+GPUI edit state and events are used on the foreground thread. The host reads or decodes images and prepares large documents in the background and returns the resources to the foreground when done; closing the editor cancels subscriptions and requests for unused resources.
 
-### 稳定性
+### Stability
 
-事件和错误取非穷尽枚举。契约随宿主集成验证确定。
+Events and errors are non-exhaustive enums. The contract is finalized through host integration verification.
 
-## 对其他模块的要求
+## Requirements for other modules
 
-- `ui` 安装快捷键、记录输入状态、实现工具栏和查找界面，调用 `app` 保存和打开资源。
-- `text` 负责原始字节与编码规则；宿主只用实际编辑后的结果更新文档。
-- 日志保留结构降级或操作类别，高频计数用 `trace`。禁止记录原文、搜索文本、链接和图片数据。
+- `ui` installs shortcuts, records input state, implements the toolbar and find interface, and calls `app` to save and open resources.
+- `text` owns raw bytes and encoding rules; the host updates documents only with results of actual edits.
+- Logs keep structural degradation or operation categories, and high-frequency counts use `trace`. Logging original text, search text, links and image data is forbidden.
 
-## 验收与测试
+## Acceptance and tests
 
-验收项如下。运行 `cargo test -p rich-text`，宿主集成在 `ui` 验收，数据往返在 [text](text.md) 验收。
+The acceptance items follow. Run `cargo test -p rich-text`; host integration is accepted in `ui` and data round trips are accepted in [text](text.md).
 
-- **表格**：编辑含 `rowspan`、`colspan`、单元格多段落与非首行表头的旧 HTML 表格。检查选区、键盘导航、行列增删、合并、拆分、撤销重做与重新打开后结构。普通 GFM 表格单独验证紧凑输出。
-- **中文输入法**：自动化验证开始、更新、取消和提交，然后在 macOS、Windows、Linux（IBus 或 Fcitx）的真实窗口验证拼音候选、组合光标、提交后的撤销和高 DPI。
-- **行为与数据**：任务列表、跨块编辑、撤销、查找替换、图文粘贴、素材路径授权、相对链接与原文模式。无人为编辑时原始字节相同，改动一个普通段落后原有复杂表格与图片路径仍相同。
-- **性能与无障碍**：真实窗口测 10 万字文档与长表格的首次布局、滚动、输入延迟。键盘与系统屏幕阅读器手工验证表格导航和选区朗读。
+- **Tables**: Edit legacy HTML tables containing `rowspan`, `colspan`, multiple paragraphs per cell and header rows other than the first. Check selection, keyboard navigation, row and column insertion and removal, merge, split, undo and redo, and the structure after reopening. Verify compact output for plain GFM tables separately.
+- **Chinese input methods**: Automated verification of start, update, cancel and commit, then verification in real windows on macOS, Windows and Linux (IBus or Fcitx) of Pinyin candidates, composition cursor, undo after commit and high DPI.
+- **Behavior and data**: Task lists, cross-block editing, undo, find and replace, image and text paste, asset path authorization, relative links and source mode. Without manual edits the original bytes are identical; after changing one plain paragraph the existing complex tables and image paths remain identical.
+- **Performance and accessibility**: Measure first layout, scrolling and input latency for a 100,000-character document and long tables in a real window. Manually verify table navigation and selection reading with the keyboard and the system screen reader.
 
-## 待定问题
+## Open questions
 
-- **行内 HTML 的编辑**：Markdown 段落或 GFM 单元格中的行内 HTML（如 `<br>`、`<u>`）使整个顶层块成为原样块。是否把常见行内标签映射为可编辑标记并在写回时转为 HTML 块，待定；当前行为由 `has_opaque_blocks` 告知宿主。
+- **Editing inline HTML**: Inline HTML in a Markdown paragraph or GFM cell (such as `<br>` or `<u>`) makes the whole top-level block a verbatim block. Whether common inline tags should map to editable marks and be converted to HTML blocks on write-back is undecided; current behavior is reported to the host through `has_opaque_blocks`.

@@ -1,110 +1,110 @@
 # `media`
 
-> 优先级：P2　负责 agent：未分配　类型：业务 crate　位置：`crates/media/`
+> Priority: P2　Owning agent: unassigned　Type: business crate　Location: `crates/media/`
 
-## 职责
+## Responsibilities
 
-本机媒体的"处理"，不含生成（生成在 `providers`）、不含 AI 推理（在 `local-models`）。输入输出都是字节、文件路径（由 `app` 提供的已授权路径）或值，**不决定把结果放在哪里**。
+"Processing" of local media, excluding generation (in `providers`) and AI inference (in `local-models`). Inputs and outputs are bytes, file paths (authorized paths provided by `app`) or values, and it **does not decide where results are stored**.
 
-- **探测**：读取图片、视频、音频的格式、尺寸、时长、帧率、编码信息。
-- **预览与缩略图**：生成兼容预览（视频转 H.264/AAC MP4、图片转 PNG、音频转 MP3）、缩略图、首帧、波形数据。
-- **转码与导出**：按参数转码、裁剪、合并、导出，每个任务独立进度、取消与结果。
-- **播放**：解码音视频帧与音频样本，向 `ui` 提供可呈现的帧与可播放的音频流，同步与定位。
-- **录音**：麦克风采集、电平、保存为 WAV。
-- **音频处理**：WAV 裁剪、重采样、编码为 MP3；PCM 转 WAV。
-- **FFmpeg 管理**：检测系统或下载版本、下载安装（带进度与校验）、状态查询。
+- **Probing**: read the format, dimensions, duration, frame rate and codec information of images, videos and audio.
+- **Preview and thumbnails**: generate compatible previews (video to H.264/AAC MP4, images to PNG, audio to MP3), thumbnails, first frames and waveform data.
+- **Transcoding and export**: transcode, trim, concatenate and export by parameter, with independent progress, cancellation and result per task.
+- **Playback**: decode audio and video frames and audio samples, provide presentable frames and playable audio streams to `ui`, with synchronization and seeking.
+- **Recording**: microphone capture, level metering, saving as WAV.
+- **Audio processing**: WAV trimming, resampling, encoding to MP3; PCM to WAV.
+- **FFmpeg management**: detect system or downloaded versions, download and install (with progress and verification), status queries.
 
-## master 参考
+## master reference
 
-路径相对仓库根目录，用 `git show master:<路径>` 查看。
+Paths are relative to the repository root; view them with `git show master:<path>`.
 
-| 路径 | 内容 | 保留 | 丢弃 |
+| Path | Content | Keep | Drop |
 |---|---|---|---|
-| `apps/server/src/utils/media/preview.ts` | 兼容预览：同一进程最多并行 2 个转换，等待最多 2 分钟，取消即出队；总时限 120 秒；输入只接受自包含媒体，禁止播放列表、文件序列、网络协议（`-protocol_whitelist file`），按格式白名单；MOV 额外禁外部轨道引用；输出上限 100 MB，达到上限视为失败而不是返回截断结果；视频转 H.264（`preset fast`、`crf 18`、偶数尺寸、`yuv420p`）加 AAC 192k 立体声与 `faststart`；图片取首帧转 PNG（可限制最大像素）；音频转 MP3 192k 48kHz 立体声；去除元数据；使用 `mkdtemp` 的临时目录，清理前确认目录确实在系统临时目录下 | 以上全部限制与参数（它们是安全与兼容的约定）；错误分类：格式不支持 422、超限 413、超时 504 | `Bun.spawn`、HTTP 状态码（改为错误码） |
-| `apps/server/src/utils/media/audioProcessor.ts` | 音频转换：只接受 WAV，转 WAV 或 MP3；裁剪起止秒、采样率、比特率（默认 128）；最大长度按 48kHz 立体声 30 分钟估算以防畸形 WAV 头 | 参数语义、30 分钟估算上限 | `wavefile`、`lamejs` |
-| `apps/server/src/utils/ffmpeg/index.ts`、`routes/ffmpeg/`（`cancel`、`download`、`events`、`execute`、`progress`、`status`）、`packages/ffmpeg/src/` | FFmpeg 管理：模式 `auto/download/system`；下载状态 `idle/downloading/verifying/installing/completed/error/cancelled`（`received`、`total`）；平台目标 `<平台>-<架构>`，Windows ARM64 复用 x64；`ffmpeg` 与 `ffprobe` 状态与版本；执行、取消、进度、事件流 | 模式与状态机；下载校验与取消；平台表 | 浏览器端 FFmpeg（`browserTypes`、`remote`、`workerClient`）、HTTP 路由壳 |
-| `packages/nodeShared/src/mediaPreview.ts`、`mediaCommands.ts`、`mediaTools.ts`、`pcmPreview.ts` | 节点侧预览与"媒体工具"（`MediaTool`、`ToolField`、`MediaToolContext`、`MediaToolRunner`）：把 FFmpeg 命令封成可配置工具；PCM 格式 `u8`、`s16le`、`s24le`、`s32le`、`f32le` 及大端；PCM 转 WAV（u8/s16le 直接封装，其余降为 16 位） | 工具字段与结果形状（`ui` 的工具面板依赖）；PCM 格式表 | Vue 组合式函数 |
-| `packages/nodes/audioNode/`、`videoNode/`、`imageNode/`（`texturePixels.ts`、`upscaleTiles.ts`、`imageCanvas.ts` 等） | 节点内的媒体算法：缩放分块、纹理像素、画布合成 | 算法的输入输出与分块规则；与模型推理有关的部分归 `local-models` | 与 Vue 组件耦合的部分 |
-| `apps/web/src/components/videoPlayer.vue`、`packages/nodes/videoNode/src/components/videoPlayer.vue` | 播放器行为：播放、暂停、定位、音量、倍速、静音 | 行为清单（定位后音画同步、循环、结束事件） | 属于 `ui` 渲染 |
-| `packages/nodes/audioNode/src/audioWaveform.ts`、`components/audioPlayer.vue` | `getWaveformPeaks`、`toggleMute`、`setVolume` | 按区间合并各声道峰值、静音保留音量、进度与键盘操作 | 浏览器音频解码 |
-| `packages/nodes/videoNode/src/components/videoActions.vue`、`videoPicture.ts`、`videoProductionTools.ts` | `run`、`createVideoChild`、`runPicture` 的 `adjust-video`、`runProductionTool` 的 `alignSubtitleTiming` | 派生节点与源边，抽音、拆分、剪辑、调色范围、单/双锚点校时与 WebVTT 输出 | Vue Flow 与浏览器 FFmpeg |
-| `packages/nodes/frameAnalysisNode/src/videoAnalysis.ts`、`sceneDetector.ts`、`resultNodes.ts` | `analyzeVideo`、`createSceneDetector`、`useResultNodes` | 真实帧 PTS、adaptive/content 检测、分镜采样、产物命名与分组；AI 描述由 `app` 调用供应商 | 临时分段 RGB 文件、浏览器 FFmpeg 与 Vue Flow |
-| `packages/asr/` | 浏览器原生语音识别 | **不迁移**：WebView 能力，原生版没有等价物；语音转文字改走 `local-models` 的 Whisper | 全部 |
+| `apps/server/src/utils/media/preview.ts` | Compatible preview: at most 2 conversions in parallel per process, waiting at most 2 minutes, cancelling dequeues immediately; total limit 120 seconds; input accepts only self-contained media, forbidding playlists, image sequences and network protocols (`-protocol_whitelist file`), using a format allowlist; MOV additionally forbids external track references; output cap 100 MB, reaching the cap counts as failure rather than returning a truncated result; video to H.264 (`preset fast`, `crf 18`, even dimensions, `yuv420p`) with AAC 192k stereo and `faststart`; images take the first frame to PNG (optionally limiting maximum pixels); audio to MP3 192k 48kHz stereo; metadata stripped; `mkdtemp` temporary directory, confirming the directory really is under the system temporary directory before cleanup | All the limits and parameters above (they are safety and compatibility agreements); error classification: unsupported format 422, over limit 413, timeout 504 | `Bun.spawn`, HTTP status codes (changed to error codes) |
+| `apps/server/src/utils/media/audioProcessor.ts` | Audio conversion: accepts WAV only, converts to WAV or MP3; trim start and end seconds, sample rate, bit rate (default 128); maximum length estimated as 48kHz stereo 30 minutes to guard against malformed WAV headers | Parameter semantics, the 30-minute estimated cap | `wavefile`, `lamejs` |
+| `apps/server/src/utils/ffmpeg/index.ts`, `routes/ffmpeg/` (`cancel`, `download`, `events`, `execute`, `progress`, `status`), `packages/ffmpeg/src/` | FFmpeg management: modes `auto/download/system`; download states `idle/downloading/verifying/installing/completed/error/cancelled` (`received`, `total`); platform targets `<platform>-<arch>`, Windows ARM64 reuses x64; `ffmpeg` and `ffprobe` status and versions; execution, cancellation, progress, event stream | Modes and state machine; download verification and cancellation; platform table | Browser-side FFmpeg (`browserTypes`, `remote`, `workerClient`), HTTP route shells |
+| `packages/nodeShared/src/mediaPreview.ts`, `mediaCommands.ts`, `mediaTools.ts`, `pcmPreview.ts` | Node-side preview and "media tools" (`MediaTool`, `ToolField`, `MediaToolContext`, `MediaToolRunner`): wrapping FFmpeg commands as configurable tools; PCM formats `u8`, `s16le`, `s24le`, `s32le`, `f32le` plus big-endian; PCM to WAV (u8/s16le wrapped directly, the rest reduced to 16-bit) | Tool fields and result shapes (the `ui` tool panel depends on them); the PCM format table | Vue composables |
+| `packages/nodes/audioNode/`, `videoNode/`, `imageNode/` (`texturePixels.ts`, `upscaleTiles.ts`, `imageCanvas.ts` and others) | Media algorithms inside nodes: tiled scaling, texture pixels, canvas compositing | The input and output and tiling rules of the algorithms; parts related to model inference go to `local-models` | Parts coupled to Vue components |
+| `apps/web/src/components/videoPlayer.vue`, `packages/nodes/videoNode/src/components/videoPlayer.vue` | Player behavior: play, pause, seek, volume, speed, mute | The behavior list (audio/video sync after seeking, looping, end events) | Rendering, which belongs to `ui` |
+| `packages/nodes/audioNode/src/audioWaveform.ts`, `components/audioPlayer.vue` | `getWaveformPeaks`, `toggleMute`, `setVolume` | Per-channel peak merging by interval, mute preserving volume, progress and keyboard operations | Browser audio decoding |
+| `packages/nodes/videoNode/src/components/videoActions.vue`, `videoPicture.ts`, `videoProductionTools.ts` | `run`, `createVideoChild`, `adjust-video` of `runPicture`, `alignSubtitleTiming` of `runProductionTool` | Derived nodes and source edges, audio extraction, splitting, trimming, color adjustment ranges, single/dual anchor timing correction and WebVTT output | Vue Flow and browser FFmpeg |
+| `packages/nodes/frameAnalysisNode/src/videoAnalysis.ts`, `sceneDetector.ts`, `resultNodes.ts` | `analyzeVideo`, `createSceneDetector`, `useResultNodes` | Real frame PTS, adaptive/content detection, storyboard sampling, artifact naming and grouping; AI descriptions are provided by `app` calling providers | Temporary segmented RGB files, browser FFmpeg and Vue Flow |
+| `packages/asr/` | Browser-native speech recognition | **Not migrated**: a WebView capability with no native equivalent; speech-to-text moves to Whisper in `local-models` | All |
 
-## 边界（不做什么）
+## Boundaries (what this does not do)
 
-- **不调用供应商 API**，不做 AI 推理；去噪、人声分离、抠图、补帧、超分归 `local-models`。
-- **不决定存放位置**：不写工作区文件；输出写到 `app` 指定的临时位置或返回字节，之后由 `workspace` 落盘。
-- **不渲染**：解码出的帧交给 `ui`（由 `ui` 上传 GPU 纹理）；播放控件在 `ui`。
-- **不管理素材目录**（`workspace` 的职责）。
-- **不依赖**除 `types`、`logging` 之外的业务 crate。
+- **Does not call provider APIs** and does not do AI inference; denoising, vocal separation, matting, frame interpolation and upscaling go to `local-models`.
+- **Does not decide storage locations**: it does not write workspace files; output goes to a temporary location specified by `app` or is returned as bytes, and `workspace` then writes it to disk.
+- **Does not render**: decoded frames are handed to `ui` (`ui` uploads GPU textures); playback controls are in `ui`.
+- **Does not manage the asset directory** (`workspace`'s responsibility).
+- **Does not depend on** any business crate other than `types` and `logging`.
 
-## 允许的依赖
+## Allowed dependencies
 
-内部：`types`、`logging`。第三方：
+Internal: `types`, `logging`. Third-party:
 
-| 用途 | 选型 | 说明 |
+| Purpose | Choice | Notes |
 |---|---|---|
-| 解码、转码、探测 | 首阶段 `ffmpeg` / `ffprobe` 子进程 | 探测、预览、导出沿用旧命令约束。进程内绑定的选用条件见 [迁移方案 §3](../MIGRATION_PLAN.md#3-模块迁移与依赖选型) |
-| 音频 I/O | `cpal 0.18.2`（录音、输出）、`symphonia`（解码）、`rubato`（重采样）、`hound`（WAV）、`mp3lame-encoder` 或经 FFmpeg 编码 MP3 | 纯 Rust 路径优先 |
-| 图像 | `image`、`fast_image_resize`、`imageproc` | 缩略图、分块缩放 |
-| 异步与进程 | `tokio`（`process`）、`process-wrap 11.0.0`、`crossbeam-queue 0.3.14` | 复用锁定版进程包装器与无分配有界队列。Windows 用 Job Object，Unix 用进程组 |
-| 下载与校验 | `reqwest`、`sha2` | FFmpeg 下载 |
-| 临时目录 | `tempfile` | |
+| Decoding, transcoding, probing | `ffmpeg` / `ffprobe` child processes in the first phase | Probing, preview and export keep the legacy command constraints. Conditions for choosing in-process bindings are in [migration plan §3](../MIGRATION_PLAN.md#3-模块迁移与依赖选型) |
+| Audio I/O | `cpal 0.18.2` (recording, output), `symphonia` (decoding), `rubato` (resampling), `hound` (WAV), `mp3lame-encoder` or MP3 encoding through FFmpeg | Prefer the pure Rust path |
+| Images | `image`, `fast_image_resize`, `imageproc` | Thumbnails, tiled scaling |
+| Async and processes | `tokio` (`process`), `process-wrap 11.0.0`, `crossbeam-queue 0.3.14` | Reuse the locked process wrapper and the allocation-free bounded queue. Job Objects on Windows, process groups on Unix |
+| Download and verification | `reqwest`, `sha2` | FFmpeg download |
+| Temporary directories | `tempfile` | |
 
-CPAL 0.18.2 为 Apache-2.0，Rust 最低版本 1.85，使用 macOS CoreAudio、Windows WASAPI、Linux ALSA 默认后端。Linux 构建需 ALSA 开发包 `libasound2-dev` 或发行版等价物。 [CPAL 0.18.2](https://docs.rs/crate/cpal/0.18.2)
+CPAL 0.18.2 is Apache-2.0, requires Rust 1.85 or later, and uses macOS CoreAudio, Windows WASAPI and Linux ALSA as default backends. Linux builds need the ALSA development package `libasound2-dev` or the distribution equivalent. [CPAL 0.18.2](https://docs.rs/crate/cpal/0.18.2)
 
-FFmpeg 可执行文件的许可按具体构建的配置和编解码器核对。渠道保留 `auto/download/system`，发布需记录构建来源、校验、许可与第三方告知。 [FFmpeg 许可说明](https://ffmpeg.org/legal.html)
+The license of the FFmpeg executable is checked against the configuration and codecs of the specific build. Channels keep `auto/download/system`; releases must record the build source, verification, license and third-party notices. [FFmpeg license notes](https://ffmpeg.org/legal.html)
 
-## 设计
+## Design
 
-### 任务模型
+### Task model
 
-长操作使用一个 `TaskId`、`types::TaskEvent` 事件流与调用方传入的取消令牌。调度规则如下。
+Long operations use one `TaskId`, a `types::TaskEvent` event stream and a cancellation token passed by the caller. Scheduling rules follow.
 
-- **全局并发上限**：预览转换同时最多 2 个，其余转码按 CPU 核数限制；排队中取消即出队，不占用 FFmpeg 进程与临时磁盘。
-- **子进程**：命令用参数数组启动（不经过 shell），不继承 `FFREPORT` 等环境变量；取消时终止整个进程树，等待管道关闭。
-- **临时文件**：由 `app` 经 `workspace` 提供每个任务独占的临时目录和收尾句柄，Unix 权限 0700，Windows 限定当前用户。子进程在此暂存，结束后只清理本任务创建的文件。
-- **输出限制**：输出超过上限视为失败，不返回截断结果。
+- **Global concurrency caps**: at most 2 preview conversions at once; other transcodes are limited by CPU core count; cancelling while queued dequeues immediately without occupying an FFmpeg process or temporary disk.
+- **Child processes**: commands are started from argument arrays (not through a shell) and do not inherit environment variables such as `FFREPORT`; cancellation terminates the whole process tree and waits for pipes to close.
+- **Temporary files**: `app` provides, through `workspace`, an exclusive temporary directory and cleanup handle per task, with Unix permissions 0700 and Windows restricted to the current user. The child stages files there, and after finishing only files created by this task are cleaned up.
+- **Output limits**: output exceeding the cap counts as failure and no truncated result is returned.
 
-### 播放
+### Playback
 
-`MediaConfig` 接受由 `app` 创建的私有暂存根。工具运行只使用授权的系统 FFmpeg / ffprobe，可配置绝对路径；未配置时在系统搜索路径解析，缺失即返回 `media.ffmpeg_missing`。兼容预览和字节输入在私有暂存根中使用独占子目录；宿主提供的用户项目由 `workspace` 持有，FFmpeg 不使用其原路径。
+`MediaConfig` accepts a private staging root created by `app`. Tool runs use only authorized system FFmpeg / ffprobe, with a configurable absolute path; when not configured, they are resolved on the system search path, and a missing binary returns `media.ffmpeg_missing`. Compatible previews and byte inputs use an exclusive subdirectory in the private staging root; user projects provided by the host are owned by `workspace`, and FFmpeg does not use their original paths.
 
-播放器接受 `app` 授权且在会话期间稳定的本地输入。初始为暂停，解码第一张可呈现帧。视频按宽高比缩放到 `PlayerOptions` 的尺寸上限，默认 1920×1080，宽和高均不得超过 1920，总像素不得超过 1920×1080。帧为紧密排列的 RGBA8，先用受检查乘法验证 `width * height * 4`、上限和字节长度。帧以不可变共享字节持有；`shared_rgba` 克隆共享引用，不复制像素。音频专用源不产生图像帧。
+The player accepts a local input authorized by `app` and stable for the session. It starts paused and decodes the first presentable frame. Video is scaled by aspect ratio to the size caps in `PlayerOptions`, default 1920×1080, with width and height both at most 1920 and total pixels at most 1920×1080. Frames are tightly packed RGBA8; validate `width * height * 4`, the caps and the byte length with checked multiplication first. Frames are held as immutable shared bytes; `shared_rgba` clones the shared reference without copying pixels. Audio-only sources produce no image frames.
 
-- 用 FFmpeg 安全输入参数探测并选择实际视频流（排除附带封面）和第一条音频流。视频输出走 RGB(A) 原始帧管道，固定滤镜 `showinfo=checksum=0` 在 stderr 给出帧序号、尺寸与 PTS，`-fps_mode passthrough` 保留可变帧率。按序号将时间戳和完整帧配对，使用同一个媒体时间原点归一化音视频时钟，保留流起始偏移。配对丢失、尺寸动态异常、非法/倒退时间戳或半帧均停止并报 `media.decode_failed`。时间戳与帧匹配队列各最多两项，溢出时以受取消控制的流控暂停读取，避免从 stderr 解析通道把工作积压到 UI；非结构化诊断仅保留经脱敏的最后 2000 字符。
-- FFmpeg 输出固定格式 PCM，按 CPAL 设备配置在解码侧重采样，音频队列容量最多 250 ms。回调仅取预分配队列中的样本，调整音量或静音，供给不足输出静音。用已播放的媒体样本数和音频回调时钟驱动播放进度；欠载时暂停媒体时钟。视频以音频时钟为准，播放超前的帧等到时刻再展示，迟到帧只取最新可展示帧。无音轨时用单调时钟。没有输出设备时有声源返回 `media.device_unavailable`，静音视频仍可播放。
-- 播放速率接受有限的 0.5–2.0，实时播放的音频用 FFmpeg `atempo` 保持音高；变速从当前位置重建同步队列。音量接受有限的 0–1，静音单独保存。定位立即分配单调递增的代号，通过 `Player::seek` 返回；已关闭时返回 `None`。连续请求合并到最新代号，取消并等待旧管道退出后从关键帧解码到目标。视频只发布在目标处或目标之后的首帧。旧一代帧或音频不得进入新队列。后台变速和循环也可推进代号，接受方将已请求代号作为快照的最低可接收值。播放结束冻结时间与画面；开启循环时按同一定位规则回到起点。
-- 播放状态与最新帧使用单值通知，订阅慢时合并，不堆积中间状态。状态通知序号随更新递增，同一帧重复出现时保持帧序号；暂停只为定位或首帧解码，达到目标后停止生产。关闭、取消或销毁播放器请求停止，释放子进程、喂给设备的队列和受控文件，最终确认一次 `Closed`。仅 `Player` 持有后台会话；订阅者可观察终态，但不得使会话保活。
-- 当前播放器遇到解码不兼容时，`app` 可启动一次有界兼容预览并替换来源，沿用 [master 的转换限制](#master-参考)。缺失 FFmpeg、取消、超限、格式或来源被策略拒绝时直接返回对应错误，禁止换路径重试绕过策略。
-- 波形独立异步计算。按 `bars` 个等时长区间取所有声道绝对峰值归一化到 0–1，默认由 UI 请求 128 桶，允许 1–512。无有效时长、无音轨或无有限样本时返回稳定错误，不发布空的成功结果。流式消费小块 PCM，不把完整音频读入内存。
+- Probe with safe FFmpeg input parameters and select the actual video stream (excluding attached covers) and the first audio stream. Video output goes through an RGB(A) raw frame pipe, with the fixed filter `showinfo=checksum=0` reporting frame number, dimensions and PTS on stderr, and `-fps_mode passthrough` preserving variable frame rate. Pair timestamps with complete frames by sequence number, normalize the audio and video clocks using the same media time origin, and preserve the stream start offset. Lost pairs, dynamically abnormal dimensions, invalid or backward timestamps, or partial frames stop playback and report `media.decode_failed`. The timestamp and frame matching queues hold at most two items each; on overflow, reading pauses under cancellation-aware flow control so that the stderr parsing channel does not build up work on the UI; unstructured diagnostics keep only the last 2000 characters after redaction.
+- FFmpeg outputs a fixed PCM format, resampled on the decode side according to the CPAL device configuration, with an audio queue capacity of at most 250 ms. The callback takes only samples from pre-allocated queues, applies volume changes or mute, and outputs silence when supply is insufficient. Playback progress is driven by the number of media samples played and the audio callback clock; the media clock pauses on underrun. Video follows the audio clock: frames ahead of playback wait until their time, and late frames use only the latest presentable frame. Without an audio track a monotonic clock is used. With no output device, sources with audio return `media.device_unavailable`; muted video still plays.
+- Playback rate accepts finite values from 0.5 to 2.0, and audio played in real time uses FFmpeg `atempo` to preserve pitch; a rate change rebuilds the synchronization queue from the current position. Volume accepts finite values from 0 to 1, and mute is stored separately. A seek immediately allocates a monotonically increasing generation and returns it through `Player::seek`; when closed it returns `None`. Consecutive requests coalesce into the latest generation, cancelling and waiting for the old pipeline to exit before decoding from a keyframe to the target. Video publishes only the first frame at or after the target. Frames or audio from an older generation must not enter the new queue. Background rate changes and looping can also advance the generation, and the receiver treats the requested generation as the minimum acceptable snapshot value. Playback end freezes time and picture; with looping enabled it returns to the start using the same seek rules.
+- Playback state and the latest frame use single-value notifications, coalescing when a subscriber is slow so intermediate states do not pile up. The state notification sequence increases with updates, and repeated occurrences of the same frame keep the frame number; pausing only decodes for a seek or the first frame, and production stops once the target is reached. Closing, cancelling or dropping the player requests a stop, releases child processes, device-bound queues and controlled files, and finally confirms `Closed` once. Only `Player` holds the background session; subscribers can observe the terminal state but must not keep the session alive.
+- When the current player encounters decoding incompatibility, `app` may start one bounded compatible preview and replace the source, reusing [master's conversion limits](#master-reference). Missing FFmpeg, cancellation, over-limit, or a format or source rejected by policy returns the corresponding error directly, and retrying through another path to bypass policy is forbidden.
+- Waveforms are computed independently and asynchronously. Take the absolute peak of all channels over `bars` equal-duration intervals, normalized to 0–1; the UI requests 128 buckets by default and 1–512 is allowed. With no valid duration, no audio track or no finite samples, return a stable error and do not publish an empty success result. Consume small PCM chunks in a streaming way and do not read the complete audio into memory.
 
-### 媒体工具与帧分析
+### Media tools and frame analysis
 
-工具请求仅含类型化参数。移植 UI-22 的当前/首/尾帧截图、提取音轨、拆分音视频、音频/视频剪辑与变速、视频调色、字幕校时和帧分析。定位截图使用当前显示帧的媒体时间，工具重新解码并写出图片。首尾帧指第一张和最后一张真正解码出的帧；尾帧不得从标称结束时刻直接截取。剪辑要求 `start < end <= duration`，音频可按给定顺序拼接选中的区间并输出 WAV。导出变速保留 0.1–4.0 范围，FFmpeg `atempo` 按需组合；实时播放速率不受导出设置影响。截图输出 `frame.png`，抽音和拆分分别使用 `audio.mp3`、`video.mp4`。调色保留 `adjust-video` 的亮度 −1–1、对比度与饱和度 0–3、冷暖 −1–1、锐化 0–3。所有浮点参数要求有限。字幕校时只接受 ≤ 8 MiB 的 SRT/WebVTT，按单锚点平移或双锚点线性校时，裁剪到有效视频时长并导出 WebVTT。字幕文字不传给滤镜解释器。
+Tool requests contain typed parameters only. Port UI-22's current/first/last frame capture, audio extraction, audio/video splitting, audio/video trimming and speed change, video color adjustment, subtitle timing correction and frame analysis. Capture at a position uses the media time of the currently displayed frame, and the tool re-decodes and writes out the image. First and last frame mean the first and last frame that is actually decoded; the last frame must not be taken directly from the nominal end time. Trimming requires `start < end <= duration`, and audio can concatenate selected ranges in the given order and output WAV. Export speed changes keep the 0.1–4.0 range, combining FFmpeg `atempo` as needed; the real-time playback rate is not affected by export settings. Frame capture outputs `frame.png`, audio extraction and splitting use `audio.mp3` and `video.mp4` respectively. Color adjustment preserves `adjust-video`'s brightness −1–1, contrast and saturation 0–3, temperature −1–1, sharpness 0–3. All floating-point parameters must be finite. Subtitle timing correction accepts only SRT/WebVTT up to 8 MiB, applies single-anchor shift or dual-anchor linear correction, trims to the valid video duration and exports WebVTT. Subtitle text is never passed to the filter interpreter.
 
-帧分析输入为 `adaptive` / `content`、阈值、最短分镜时长及图片/片段/音轨复选框。默认 adaptive 阈值 3，切换到 content 默认 27；阈值 0 < x ≤ 255，最短时长 0–60 秒，默认 0.6 秒。至少勾选一项。按 `createSceneDetector` 的流式算法在最长边 256 px 的 RGB 上检测分镜，保留旧采样规则、起止、顺序和 `sceneManifest.json` 结构。在有真实帧的分镜中，按旧版 10% / 50% / 90% 选择三个实际帧 PTS 并去重；导出媒体按勾选项生成 `shotNNN.jpg`、`shotNNN.mp4` 与 `originalAudio.mp3`。关键帧取不晚于分镜中点的最近有效帧，片段按实际帧边界重编码。仅音轨时不跑画面检测；请求音轨但源无音轨时保留可用的画面产物和稳定的缺轨标记，无任何产物则返回 `media.unsupported_format`。
+Frame analysis input is `adaptive` / `content`, a threshold, a minimum storyboard duration and image/clip/audio checkboxes. The default adaptive threshold is 3, and switching to content defaults to 27; the threshold is 0 < x ≤ 255, the minimum duration is 0–60 seconds with a default of 0.6 seconds. At least one item must be checked. Detect storyboards with `createSceneDetector`'s streaming algorithm on RGB scaled to a 256 px longest edge, preserving the legacy sampling rules, start and end, order and `sceneManifest.json` structure. For storyboards with real frames, select three actual frame PTS values at 10% / 50% / 90% per the legacy behavior and deduplicate them; exported media produce `shotNNN.jpg`, `shotNNN.mp4` and `originalAudio.mp3` per the checked items. Key frames take the nearest valid frame no later than the storyboard midpoint, and clips are re-encoded at actual frame boundaries. With audio only, no picture detection runs; when audio is requested but the source has no audio track, keep the available picture artifacts and a stable missing-track marker, and if there are no artifacts at all return `media.unsupported_format`.
 
-工具将产物限制在 `app` 提供的独占空暂存目录，总大小 512 MiB，单次运行最长 30 分钟，分析最多 4096 个分镜和 100 万条帧时间戳。大小、数量或时间达到上限时整体失败，不能将截断文件或报告作为成功返回。成功结果只携带单层相对文件名、媒体角色和报告，`app` 重新校验产物并负责发布、分组、创建连线、撤销和清理。片段重拍构建已连线的视频生成节点，不属于 FFmpeg 工具；文件转写经 `local-models`，分镜 AI 描述由 `app` 经供应商编排，须在用户触发时才读取并发送样本及关注提示。FFmpeg 可使用已配置的系统版本，播放器和工具不依赖 UI-24 的安装页面。
+Tools confine artifacts to an exclusive empty staging directory provided by `app`, with a total size of 512 MiB, a maximum single run of 30 minutes, and analysis of at most 4096 storyboards and 1,000,000 frame timestamps. When size, count or time reaches a cap the whole run fails, and truncated files or reports cannot be returned as success. A successful result carries only single-level relative file names, media roles and the report; `app` re-verifies artifacts and handles publication, grouping, edge creation, undo and cleanup. Clip retakes build already-connected video generation nodes and are not part of the FFmpeg tool; file transcription goes through `local-models`, and AI storyboard descriptions are orchestrated by `app` through providers and must read and send samples and focus prompts only when the user triggers them. FFmpeg may use a configured system version, and the player and tools do not depend on UI-24's installation page.
 
-### 白模预演视频编码
+### Blockout previs video encoding
 
-`app` 把选定画幅的预演 RGBA8 帧流交给 `MediaEngine::encode_rgba_video`。宽和高必须为正偶数，长边为 1280 或 1920，总像素不超过 1920×1440，覆盖横屏、竖屏与 4:3。每帧尺寸和 `width * height * 4` 必须一致，帧号从 0 连续递增。编码器逐帧写 FFmpeg stdin，在当前帧写完前不读取下一帧；生产端必须显式发送成功终态，断流不是正常结束。取消、丢帧、缺帧、写管道失败或编码超限时终止整个进程树并返回错误。
+`app` hands the previs RGBA8 frame stream of the selected aspect ratio to `MediaEngine::encode_rgba_video`. Width and height must be positive even numbers, the longest edge must be 1280 or 1920, total pixels must not exceed 1920×1440, covering landscape, portrait and 4:3. Each frame's dimensions and `width * height * 4` must agree, and frame numbers increase consecutively from 0. The encoder writes each frame to FFmpeg stdin and does not read the next frame until the current one is written; the producer must explicitly send a successful terminal state, and a broken stream is not a normal end. Cancellation, dropped or missing frames, a failed pipe write or an encoding limit terminates the whole process tree and returns an error.
 
-编码用 24 fps、H.264、`yuv420p`、`faststart` 的无音轨 MP4，在仅供该操作使用的目录独占写入 `previs.mp4`。保留帧内容和顺序；音频及片头字幕由上游渲染契约决定，编码器只接受合成后的像素。编码最长 30 分钟、最多 43 200 帧，结果须小于 512 MiB。成功需得到至少一帧、FFmpeg 成功退出、FFprobe 核对尺寸、帧数、帧率与预期一致；只交还类型化暂存产物，由 `app` 发布。
+Encoding uses a 24 fps H.264 `yuv420p` `faststart` MP4 with no audio track, written exclusively to `previs.mp4` in a directory used only for this operation. Frame content and order are preserved; audio and opening titles are decided by the upstream rendering contract, and the encoder accepts only composited pixels. Encoding lasts at most 30 minutes and at most 43,200 frames, and the result must be smaller than 512 MiB. Success requires at least one frame, a successful FFmpeg exit, and FFprobe confirming that dimensions, frame count and frame rate match expectations; only typed staging artifacts are returned, and `app` publishes them.
 
-### 录音
+### Recording
 
-`cpal` 输入流写入有界环形缓冲，后台线程写 WAV（经 `app` 提供的接收器，不自行落盘），回调线程不分配、不加锁阻塞。电平通过事件周期性上报。
+The `cpal` input stream writes into a bounded ring buffer, a background thread writes WAV (through a receiver provided by `app`, never writing to disk itself), and the callback thread does not allocate or block on locks. Levels are reported periodically through events.
 
-### 探测
+### Probing
 
-用有界的 `ffprobe` 子进程读取结构化元数据，统一为 `MediaInfo`。探测与 FFmpeg 预览使用同一输入授权与自包含格式限制，限制运行时间、内存和返回大小。
+Read structured metadata with a bounded `ffprobe` child process and normalize it to `MediaInfo`. Probing and FFmpeg preview share the same input authorization and self-contained format restrictions, limiting runtime, memory and returned size.
 
-## 契约（Contracts）
+## Contracts
 
-### 对外提供
+### Provided
 
 ```rust
 pub struct MediaConfig { }
@@ -312,66 +312,66 @@ impl MediaError {
 }
 ```
 
-`MediaSource::Path` 仅用于调用方租约覆盖的经授权文件。通过路径启动子进程时，`app` 必须用 `Workspace::read_limited` 通过相对路径读出受限文件内容，再独占写入任务私有的输入快照。输入快照最多 100 MiB，与应用导入上限一致；已在项目内的更大文件返回 `media.too_large`。禁止只对原路径 `stat` 后交给 FFmpeg 再打开。使用文件路径的第二份输入也走同一路径；`MediaSource::Bytes` 仍要经过相同格式、尺寸和体积限制，使用 `MediaConfig` 私有根下的独占输入快照。输入采用原版自包含白名单、`-protocol_whitelist file`、最多 32 流，MOV 禁用外部引用。进程固定 argv、工作目录和环境，FFmpeg 不接触工作区原路径、网络或操作者输入的滤镜。输入源租约必须保留到全部管道退出。
+`MediaSource::Path` is used only for authorized files covered by the caller's lease. When starting a child process from a path, `app` must read the limited file content through a relative path with `Workspace::read_limited`, then write it exclusively into a task-private input snapshot. Input snapshots are at most 100 MiB, matching the application import cap; larger files already inside the project return `media.too_large`. `stat` on the original path followed by handing it to FFmpeg to reopen is forbidden. A second input using a file path follows the same path; `MediaSource::Bytes` still goes through the same format, dimension and size limits, using an exclusive input snapshot under the `MediaConfig` private root. Inputs use the original self-contained allowlist, `-protocol_whitelist file`, at most 32 streams, and MOV disables external references. The process has fixed argv, working directory and environment, and FFmpeg never touches workspace original paths, the network or operator-supplied filters. The input source lease must be held until all pipes exit.
 
-`PlayerEvents::next` 第一次返回订阅时最新快照，再仅返回新的快照序号；终态发完后返回 `None`。新定位清空当前快照的帧，订阅者可等新序号首帧再替换原图。播放器控制非阻塞；对非法浮点控制值保持上次有效值，合法位置夹在 0 与已知时长之间。无效 `PlayerOptions`、工具参数、字幕和检测设置返回 `media.invalid_input`。工具报告持久化的字段与旧 manifest 一致，相对路径由 `app` 解析与重写；对已存在报告 UI 只读展示，未知字段原样保留。`PlayerOptions::default()` 使用 1920×1080 预览限制；`FrameAnalysisOptions::default()` 等价 `FrameAnalysisOptions::new(SceneDetection::Adaptive)`。进度码 `media.probing`、`media.analyzing`、`media.exporting`、`media.transcoding` 仅记录阶段，实数比例在 0–1 内单调且在成功时到 1。分镜输出默认勾选图片、片段和音轨，`SceneDetection::Content` 通过 `FrameAnalysisOptions::new` 选用对应阈值。
+`PlayerEvents::next` first returns the latest snapshot at subscription time, then returns only new snapshot sequence numbers; after the terminal state is delivered it returns `None`. A new seek clears the frame in the current snapshot, so subscribers can wait for the first frame of the new sequence before replacing the previous picture. Player controls are non-blocking; invalid floating-point control values keep the last valid value, and valid positions are clamped between 0 and the known duration. Invalid `PlayerOptions`, tool parameters, subtitles and detection settings return `media.invalid_input`. Fields persisted by the tool report match the legacy manifest, and relative paths are resolved and rewritten by `app`; existing reports are shown read-only in the UI, and unknown fields are preserved verbatim. `PlayerOptions::default()` uses the 1920×1080 preview limit; `FrameAnalysisOptions::default()` is equivalent to `FrameAnalysisOptions::new(SceneDetection::Adaptive)`. Progress codes `media.probing`, `media.analyzing`, `media.exporting` and `media.transcoding` record only the stage, and the real fraction is monotonic within 0–1 and reaches 1 on success. Storyboard output checks images, clips and audio by default, and `SceneDetection::Content` uses the corresponding threshold when selected through `FrameAnalysisOptions::new`.
 
-`TranscodeJob` 以数据形式描述（输入、输出路径或字节、编码器、码率、裁剪、滤镜），**不暴露任意命令行**；需要自定义的"媒体工具"通过受限的参数模板实现，参数经白名单校验，禁止间接 I/O（`concat` 清单、网络协议）。
+`TranscodeJob` is described as data (input, output path or bytes, encoder, bit rate, trimming, filters) and **does not expose arbitrary command lines**; custom "media tools" are implemented through restricted parameter templates, with parameters validated against an allowlist, forbidding indirect I/O (`concat` lists, network protocols).
 
-### 需要的端口
+### Required ports
 
-| 端口 | 由谁实现 | 作用 |
+| Port | Implemented by | Purpose |
 |---|---|---|
-| `RecordingSink` | `app` | 接收录音数据块，由 `app` 通过 `workspace` 落盘 |
-| `OutputLocation`（由 `app` 经 `workspace` 分配） | `app` | 转码私有暂存位置。调用方验证产物后经 `workspace` 发布到用户目标 |
+| `RecordingSink` | `app` | Receives recording data chunks; `app` writes them to disk through `workspace` |
+| `OutputLocation` (allocated by `app` through `workspace`) | `app` | Private transcode staging location. The caller verifies artifacts and publishes them to the user target through `workspace` |
 
-### 事件与错误
+### Events and errors
 
-`MediaError`（稳定码）：`media.ffmpeg_missing`（`FfmpegRequired`，`ui` 询问是否下载）、`media.unsupported_format`（对应 422）、`media.too_large`（413）、`media.timeout`（504）、`media.invalid_input`（工具请求不合法）、`media.decode_failed`、`media.encode_failed`、`media.device_unavailable`（录音或播放设备不可用）、`media.permission_denied`（麦克风权限）、`media.download_failed`、`media.checksum_mismatch`、`media.cancelled`。进度的 `stage` 为稳定阶段码（`media.probing`、`media.transcoding`、`media.analyzing`、`media.exporting`、`downloading`、`verifying`、`installing`）。
+`MediaError` (stable codes): `media.ffmpeg_missing` (`FfmpegRequired`, `ui` asks whether to download), `media.unsupported_format` (corresponds to 422), `media.too_large` (413), `media.timeout` (504), `media.invalid_input` (invalid tool request), `media.decode_failed`, `media.encode_failed`, `media.device_unavailable` (recording or playback device unavailable), `media.permission_denied` (microphone permission), `media.download_failed`, `media.checksum_mismatch`, `media.cancelled`. The progress `stage` is a stable stage code (`media.probing`, `media.transcoding`, `media.analyzing`, `media.exporting`, `downloading`, `verifying`, `installing`).
 
-### 数据格式
+### Data formats
 
-模块不直接持久化用户数据。`sceneManifest.json` 是既有帧分析交换产物，发布时保持旧字段名、相对引用、时长单位（秒）与未知字段。FFmpeg 下载目录与模式设置由 `app` 提供与存取（设置在 `workspace` 的 `settings.json` 中，沿用旧键）。
+The module does not persist user data directly. `sceneManifest.json` is an existing frame analysis exchange artifact; publication keeps the legacy field names, relative references, duration unit (seconds) and unknown fields. The FFmpeg download directory and mode settings are provided and stored by `app` (settings live in `workspace`'s `settings.json`, keeping the legacy keys).
 
-### 并发与线程
+### Concurrency and threading
 
-任务在后台线程池，不阻塞调用线程；`Player` 内部有解码线程与音频回调线程，对外方法线程安全、非阻塞；`PlayerSnapshot::frame` 借用共享像素句柄。录音回调线程不得分配或等待锁。
+Tasks run on a background thread pool and do not block the calling thread; `Player` has an internal decode thread and audio callback thread, its public methods are thread-safe and non-blocking; `PlayerSnapshot::frame` borrows a shared pixel handle. The recording callback thread must not allocate or wait on locks.
 
-### 稳定性
+### Stability
 
-`MediaError`、`MediaSource`、事件阶段码为 `#[non_exhaustive]`；新增格式与工具不改契约。
+`MediaError`, `MediaSource` and the event stage codes are `#[non_exhaustive]`; new formats and tools do not change the contract.
 
-## 对其他模块的要求
+## Requirements for other modules
 
-- `ui` 经 [app 装配](app.md) 观察播放器状态和帧。音画时钟由 `media` 管理，UI 合成与渲染遵循 [UI 规格](ui.md)。
-- `app` 为每个任务给出输出位置，并在成功后交给 `workspace` 保存；失败时清理临时文件。
-- 日志：记录格式、尺寸、时长、耗时、退出码；不记录文件内容与工作区外的完整路径；FFmpeg 的 stderr 只保留末尾 2000 字符放入 `debug`。
+- `ui` observes player state and frames through [app assembly](app.md). The audio/video clock is managed by `media`, and UI compositing and rendering follow the [UI specification](ui.md).
+- `app` gives each task an output location and hands it to `workspace` for saving on success; on failure it cleans up temporary files.
+- Logging: record format, dimensions, duration, elapsed time and exit code; never log file content or complete paths outside the workspace; keep only the last 2000 characters of FFmpeg stderr at `debug`.
 
-## 验收与测试
+## Acceptance and tests
 
-验收项如下。运行 `cargo test -p media`，使用 `tests/fixtures/` 里的小样本（几 KB 的音视频、图片，生成脚本放在 fixtures 里）：
+The acceptance items follow. Run `cargo test -p media`, using small samples in `tests/fixtures/` (audio, video and images of a few KB, with generation scripts stored in fixtures):
 
-- **探测**：各常见容器与编码；损坏文件返回错误而不是 panic；畸形 WAV 头声称超长被拒绝。
-- **预览**：视频、图片、音频各一例，输出格式、尺寸（偶数）、元数据已去除；输出超过上限返回 `too_large` 而不是截断；播放列表、网络协议、MOV 外部引用被拒绝；并行超过 2 个排队，排队中取消不启动进程；超时返回 `timeout`。
-- **转码与导出**：参数映射；进度单调；取消终止整个进程树，没有残留进程与临时文件（用进程列表检查）。
-- **音频**：WAV 裁剪、重采样、MP3 编码；与 master 同一输入的输出时长、采样率一致（样本级差异允许）；PCM 各格式转 WAV。
-- **播放**：带可变帧间距和起始偏移的小样本中，定位到目标后的第一张有效帧，音视频对齐误差不超过单帧间距或 40 ms 中较大者。虚拟时钟覆盖耳机不可用、仅音频、仅视频、播放结束、暂停、快速二次定位、变速与循环。订阅合并只保留末帧，关闭后管道和租约归零。
-- **编解码闭环**：白模预演流能生成顺序正确的 24 fps MP4；竖屏与 4:3 尺寸受支持，断流、跳序、非法字节数和取消不返回有效文件。
-- **工具与帧分析**：安全 argv、裁剪/调色边界、波形峰值、两锚点校时、VFR 分镜键帧和清单兼容；批量取消、超限、非法参数和失败后不发布任何产物。
-- **录音**：用虚拟设备或回放源；回调线程无分配（用 `assert_no_alloc` 或自检）；停止后数据完整。
-- **FFmpeg 管理**：模式 `auto/download/system` 的状态；下载进度、取消、校验失败、安装失败（用本地假服务器与假包）。
-- **安全**：命令不经过 shell；路径含空格与特殊字符；环境变量过滤；`TranscodeJob` 无法注入参数。
-- **预览性能门槛**：在三平台用相同素材测拖动定位的画面首帧延迟、长时间播放音画偏差、多个节点同时预览的掉帧、CPU 与峰值内存。按 §1.2 的对照基线判定，子进程路径有明确缺口时才对相同用例比较绑定。
-- **平台**：Windows 子进程树终止、路径编码；macOS 麦克风权限；Linux 音频后端；需要在对应平台手动或 CI 验证。
-- **性能**：1080p 视频定位延迟、缩略图吞吐、播放时 CPU 占用（对照 `MIGRATION_PLAN.md` §1 的指标）。
+- **Probing**: common containers and codecs; corrupt files return errors instead of panicking; malformed WAV headers claiming excessive length are rejected.
+- **Preview**: one each of video, image and audio; output format, dimensions (even), metadata stripped; output over the cap returns `too_large` rather than being truncated; playlists, network protocols and MOV external references are rejected; more than 2 parallel requests queue, and cancelling while queued starts no process; timeout returns `timeout`.
+- **Transcoding and export**: parameter mapping; monotonic progress; cancellation terminates the whole process tree with no leftover processes or temporary files (checked with a process list).
+- **Audio**: WAV trimming, resampling, MP3 encoding; output duration and sample rate match master for the same input (sample-level differences allowed); PCM in each format converted to WAV.
+- **Playback**: in a small sample with variable frame spacing and a start offset, the first valid frame after seeking to the target, with audio/video alignment error no greater than the larger of one frame interval or 40 ms. The virtual clock covers unavailable headphones, audio-only, video-only, playback end, pause, rapid double seek, rate change and looping. Subscription coalescing keeps only the last frame, and after closing, pipes and leases return to zero.
+- **Encode/decode loop**: the blockout previs stream produces an ordered 24 fps MP4; portrait and 4:3 dimensions are supported, and broken streams, skipped sequence numbers, invalid byte counts and cancellation return no valid file.
+- **Tools and frame analysis**: safe argv, trim/color adjustment bounds, waveform peaks, dual-anchor timing correction, VFR storyboard key frames and manifest compatibility; batch cancellation, over-limit, invalid parameters and failures publish no artifacts.
+- **Recording**: use a virtual device or playback source; the callback thread does not allocate (with `assert_no_alloc` or a self-check); data is complete after stopping.
+- **FFmpeg management**: states for modes `auto/download/system`; download progress, cancellation, verification failure and installation failure (with a local fake server and fake packages).
+- **Security**: commands do not go through a shell; paths with spaces and special characters; environment variable filtering; `TranscodeJob` cannot inject parameters.
+- **Preview performance thresholds**: on all three platforms, use the same material to measure first-frame latency when dragging to seek, audio/video drift during long playback, dropped frames with multiple nodes previewing at once, CPU and peak memory. Judge against the §1.2 baseline, and compare bindings for the same cases only when the child-process path has a clear gap.
+- **Platforms**: Windows child process tree termination and path encoding; macOS microphone permission; Linux audio backends; these require manual or CI verification on the corresponding platform.
+- **Performance**: 1080p video seek latency, thumbnail throughput and CPU usage during playback (against the metrics in `MIGRATION_PLAN.md` §1).
 
-UI-22 所需实现与验收命令见 [media 施工单](../tasks/media.md)。
+The implementation and acceptance commands required by UI-22 are in the [media task specification](../tasks/media.md).
 
-## 待定问题
+## Open questions
 
-- **FFmpeg 分发**（仅所有者可决定）：按发布渠道核定可随包携带的 FFmpeg 构建及其许可，或保留系统查找和下载。
-- **可选优化**：子进程基线未达到定位、同步或多节点目标时，比较硬件解码和绑定的性能、进程隔离及分发成本。
-- **MP3 编码器**：`mp3lame-encoder`（LAME，LGPL）还是经 FFmpeg。
-- **录音格式与采样率**：旧版浏览器录音的参数；原生版默认值。
-- **"媒体工具"的参数模板**：旧版 `MediaTool` 允许的字段范围与安全边界，需要在读完 `mediaTools.ts` 与 `routes/ffmpeg/execute.ts` 后确定。
-- **语音识别**：旧版 `@openflow/asr` 依赖浏览器；原生版是否提供麦克风实时识别（需要流式 Whisper）还是只做文件转写。
+- **FFmpeg distribution** (owner-only decision): determine the FFmpeg builds that may be bundled with the release, and their licenses, per release channel, or keep system lookup and download.
+- **Optional optimization**: when the child-process baseline misses seek, synchronization or multi-node targets, compare hardware decoding and binding performance, process isolation and distribution cost.
+- **MP3 encoder**: `mp3lame-encoder` (LAME, LGPL) or through FFmpeg.
+- **Recording format and sample rate**: the parameters of legacy browser recording; native defaults.
+- **Parameter templates for "media tools"**: the field ranges and safety boundaries allowed by the legacy `MediaTool` need to be determined after reading `mediaTools.ts` and `routes/ffmpeg/execute.ts`.
+- **Speech recognition**: the legacy `@openflow/asr` depends on the browser; whether the native version provides real-time microphone recognition (requiring streaming Whisper) or only file transcription.
