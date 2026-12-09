@@ -51,6 +51,11 @@ fn asset_name(path: &app::AssetPath) -> SharedString {
         .into()
 }
 
+fn normal_text_flow<E: Styled>(mut element: E) -> E {
+    element.text_style().line_clamp = Some(usize::MAX);
+    element.whitespace_normal()
+}
+
 fn reveal_asset(handle: app::AppHandle, path: std::path::PathBuf, cx: &mut App) {
     cx.spawn(async move |cx| {
         if let Err(error) = handle.reveal_storage_path(path).await {
@@ -508,7 +513,11 @@ pub fn open_image_viewer(
                         ),
                 )
         })
-        .child(viewer)
+        .child(
+            normal_text_flow(div())
+                .mr(-px(TITLE_OVERLAY_RESERVE))
+                .child(viewer),
+        )
     });
     window.on_next_frame(move |window, cx| focus.focus(window, cx));
 }
