@@ -12,7 +12,7 @@ use gpui_kit::component::text::TextView;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
-use theme::{AppTheme, TypographyRole};
+use theme::{AppTheme, StyleTokens, TypographyRole};
 
 use crate::design::dialog::AppDialogWindowExt;
 use crate::design::icons::{Concept, concept};
@@ -23,7 +23,9 @@ use crate::design::{
 };
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 
-const DOCUMENT_TOOLBAR_HEIGHT: Pixels = px(40.);
+fn toolbar_height(style: &StyleTokens) -> Pixels {
+    style.space.control_height + style.font.size_lg
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DocumentViewMode {
@@ -592,14 +594,17 @@ impl DocumentPanel {
         );
         let available = measured.read(cx).0.unwrap_or(reading_width);
         let overflow = overflowing_groups(available, reading_width);
-        let panel = cx.entity();
         let probe_state = measured.clone();
         let probe = container_query(move |size, window, cx| {
-            if probe_state.read(cx).0 != Some(size.width) {
+            if available != size.width && probe_state.read(cx).0 != Some(size.width) {
                 let width = size.width;
                 window.defer(cx, move |_, cx| {
-                    probe_state.update(cx, |state, _| state.0 = Some(width));
-                    panel.update(cx, |_, cx| cx.notify());
+                    probe_state.update(cx, |state, cx| {
+                        if state.0 != Some(width) {
+                            state.0 = Some(width);
+                            cx.notify();
+                        }
+                    });
                 });
             }
             div()
@@ -612,7 +617,7 @@ impl DocumentPanel {
 
         h_flex()
             .relative()
-            .h(DOCUMENT_TOOLBAR_HEIGHT)
+            .h(toolbar_height(&theme.style))
             .flex_shrink_0()
             .items_center()
             .px(theme.style.space.panel_padding)
@@ -635,7 +640,7 @@ fn status_text(text: impl Into<SharedString>, color: Hsla, cx: &App) -> Div {
         cx,
     )
     .text_color(color)
-    .child(text)
+    .child(text.into())
 }
 
 fn changes_text(event: &InputEvent) -> bool {
@@ -785,7 +790,7 @@ impl Render for DocumentPanel {
             .min_h_0()
             .w_full()
             .px(style.layout.page_padding_x_compact)
-            .pt(style.layout.page_padding_top)
+            .pt(toolbar_height(style))
             .child(
                 v_flex()
                     .flex_1()
@@ -825,7 +830,7 @@ impl Render for DocumentPanel {
                         row.child(status_text("·", colors.text.muted, cx))
                             .child(StatusDot::new(StatusTone::Warning))
                             .child(status_text(
-                                t!("doc.status.unsaved"),
+                                t!("doc.status.unsaved").into_owned(),
                                 colors.status.warning,
                                 cx,
                             ))
