@@ -140,11 +140,19 @@ enum ShellRegion {
 const SIDEBAR_COLLAPSED_SETTING: [&str; 3] = ["settings", "ui", "sidebar_collapsed"];
 const REDUCE_MOTION_SETTING: [&str; 3] = ["settings", "ui", "reduce_motion"];
 
-fn stored_reduce_motion(value: Option<&str>) -> ReduceMotionPreference {
+pub(crate) fn stored_reduce_motion(value: Option<&str>) -> ReduceMotionPreference {
     match value {
         Some("reduce") => ReduceMotionPreference::Reduce,
         Some("allow") => ReduceMotionPreference::Allow,
         _ => ReduceMotionPreference::System,
+    }
+}
+
+pub(crate) fn reduce_motion_value(preference: ReduceMotionPreference) -> &'static str {
+    match preference {
+        ReduceMotionPreference::Reduce => "reduce",
+        ReduceMotionPreference::Allow => "allow",
+        ReduceMotionPreference::System => "system",
     }
 }
 

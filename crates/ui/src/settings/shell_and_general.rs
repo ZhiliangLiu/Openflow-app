@@ -29,7 +29,10 @@ use crate::format;
 use crate::i18n::{LocalePreference, LocalizedError, localize_error};
 use crate::layout::WindowClass;
 use crate::settings::{input_field, textarea_field};
-use crate::shell::root::{Navigate, NavigateBack, SettingsSection, brand_header, control_size};
+use crate::shell::root::{
+    Navigate, NavigateBack, SettingsSection, brand_header, control_size, reduce_motion_value,
+    stored_reduce_motion,
+};
 use crate::snapshot::SnapshotOverlay;
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 
@@ -160,22 +163,6 @@ fn motion_slug(preference: ReduceMotionPreference) -> &'static str {
         ReduceMotionPreference::Reduce => "on",
         ReduceMotionPreference::Allow => "off",
         ReduceMotionPreference::System => "system",
-    }
-}
-
-fn reduce_motion_value(preference: ReduceMotionPreference) -> &'static str {
-    match preference {
-        ReduceMotionPreference::Reduce => "reduce",
-        ReduceMotionPreference::Allow => "allow",
-        ReduceMotionPreference::System => "system",
-    }
-}
-
-fn reduce_motion_preference(value: &str) -> ReduceMotionPreference {
-    match value {
-        "reduce" => ReduceMotionPreference::Reduce,
-        "allow" => ReduceMotionPreference::Allow,
-        _ => ReduceMotionPreference::System,
     }
 }
 
@@ -755,9 +742,8 @@ impl SettingsShell {
                 .value("settings")
                 .and_then(|value| value.get("ui"))
                 .and_then(|value| value.get("reduce_motion"))
-                .and_then(Value::as_str)
-                .map(reduce_motion_preference)
-                .unwrap_or(ReduceMotionPreference::System);
+                .and_then(Value::as_str);
+            let stored = stored_reduce_motion(stored);
             if let Some(this) = this.upgrade() {
                 this.update(cx, |view, cx| {
                     if view.reduce_motion_touched {
@@ -1751,7 +1737,9 @@ impl SettingsShell {
                     preference.palette = PaletteId::default();
                     preference.appearance = AppearanceMode::System;
                     prefs.set_theme_preference(preference, cx);
-                    prefs.set_font_scale(100, cx);
+                    if prefs.font_scale() != 100 {
+                        prefs.set_font_scale(100, cx);
+                    }
                 });
                 this.reduce_motion = ReduceMotionPreference::System;
                 this.reduce_motion_touched = true;
@@ -1925,7 +1913,7 @@ impl SettingsShell {
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.memory_editing = true;
                             let focus = this.memory.read(cx).focus_handle(cx);
-                            focus.focus(window);
+                            focus.focus(window, cx);
                             cx.notify();
                         })),
                 ),
@@ -2028,7 +2016,7 @@ impl SettingsShell {
                                     prefs.set_developer_unlocked(true, cx);
                                 });
                                 this.load_developer(cx);
-                                this.page_focus.focus(window);
+                                this.page_focus.focus(window, cx);
                                 cx.notify();
                             })),
                     ),
@@ -2044,8 +2032,9 @@ impl SettingsShell {
             .child(
                 Field::new(t!("settings.developer.prompt_field"))
                     .description(format!(
-                        "{} {{tools}}, {{guidelines}}, {{environment}}",
-                        t!("settings.developer.prompt_description")
+                        "{} {}",
+                        t!("settings.developer.prompt_description"),
+                        "{{tools}}, {{guidelines}}, {{environment}}"
                     ))
                     .error(invalid.then(|| {
                         SharedString::from(
@@ -2456,14 +2445,179 @@ impl Render for SettingsShell {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        DocumentState, UpdateControl, UpdateStatus, can_delete_memory, can_save_developer,
-        can_save_document, downloading_summary_in, normalize_accent_hex, palette_candidate,
-        scale_from_slider, style_candidate, system_prompt_valid, update_control,
+    extern crate gpui_kit as gpui;
+
+    use std::time::Duration;
+
+    use app::test_support::TestAppHarness;
+    use app::{AppHandle, PersonalizationDocument};
+    use gpui_kit::component::{Root, WindowExt as _};
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        App, AppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext, px, size,
     };
+    use serde_json::{Value, json};
     use theme::{
-        AppearanceMode, PaletteId, ResolvedMode, StyleTheme, ThemePreference, ThemeRegistry,
+        AppTheme, AppearanceMode, PaletteId, ResolvedMode, StyleTheme, ThemePreference,
+        ThemeRegistry,
     };
+
+    use super::{
+        DocumentState, EditorTarget, REPOSITORY_URL, SettingsShell, UpdateControl, UpdateStatus,
+        can_delete_memory, can_save_developer, can_save_document, downloading_summary_in,
+        normalize_accent_hex, palette_candidate, scale_from_slider, style_candidate,
+        system_prompt_valid, update_control,
+    };
+    use crate::i18n::LocalePreference;
+    use crate::shell::root::{SettingsSection, reduce_motion_value, stored_reduce_motion};
+    use crate::state::{AppState, UiPreferences};
+
+    fn install_theme(cx: &mut App) {
+        gpui_kit::init(cx);
+        theme::install(
+            ThemeRegistry::with_builtins().resolve(&ThemePreference::default(), None),
+            cx,
+        );
+    }
+
+    fn start_app() -> (tokio::runtime::Runtime, TestAppHarness) {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .expect("test runtime");
+        let harness = runtime.block_on(TestAppHarness::start()).expect("test app");
+        (runtime, harness)
+    }
+
+    fn open_shell(
+        cx: &mut TestAppContext,
+        handle: AppHandle,
+        settings: app::Settings,
+        section: SettingsSection,
+    ) -> (
+        Entity<SettingsShell>,
+        Entity<UiPreferences>,
+        &mut VisualTestContext,
+    ) {
+        let mut shell_slot = None;
+        let mut prefs_slot = None;
+        let (_, window) = cx.add_window_view(|window, cx| {
+            window.resize(size(px(1280.), px(900.)));
+            let app_state = cx.new(|cx| AppState::new(handle.clone(), cx));
+            let prefs = cx.new(|cx| UiPreferences::new(handle.clone(), Some(settings.clone()), cx));
+            let shell =
+                cx.new(|cx| SettingsShell::new(section, app_state, prefs.clone(), window, cx));
+            shell_slot = Some(shell.clone());
+            prefs_slot = Some(prefs);
+            Root::new(shell, window, cx)
+        });
+        (
+            shell_slot.expect("settings shell"),
+            prefs_slot.expect("ui preferences"),
+            window,
+        )
+    }
+
+    fn pump(runtime: &tokio::runtime::Runtime, window: &mut VisualTestContext, rounds: usize) {
+        for _ in 0..rounds {
+            window.run_until_parked();
+            runtime.block_on(async {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            });
+        }
+    }
+
+    fn focus_and_activate(window: &mut VisualTestContext, id: &'static str) {
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            for _ in 0..120 {
+                window.focus_next(cx);
+                window.render_frame(cx);
+                if window.try_find(id).and_then(|snapshot| snapshot.focused()) == Some(true) {
+                    window.press("space", cx);
+                    return;
+                }
+            }
+            panic!("could not focus {id}");
+        });
+    }
+
+    fn setting_value(settings: &app::Settings, keys: &[&str]) -> Option<Value> {
+        let (first, rest) = keys.split_first()?;
+        let mut value = settings.value(first)?;
+        for key in rest {
+            value = value.get(*key)?;
+        }
+        Some(value.clone())
+    }
+
+    fn revision_id(settings: &app::Settings) -> Option<String> {
+        settings
+            .revision()
+            .file()
+            .map(|revision| revision.as_str().to_owned())
+    }
+
+    fn wait_for_setting(
+        runtime: &tokio::runtime::Runtime,
+        window: &mut VisualTestContext,
+        handle: &AppHandle,
+        keys: &[&str],
+        expected: Value,
+    ) -> app::Settings {
+        for _ in 0..200 {
+            let settings = runtime.block_on(handle.settings()).expect("read settings");
+            if setting_value(&settings, keys) == Some(expected.clone()) {
+                return settings;
+            }
+            pump(runtime, window, 1);
+        }
+        panic!("setting {keys:?} never became {expected}");
+    }
+
+    fn wait_for_shell(
+        runtime: &tokio::runtime::Runtime,
+        window: &mut VisualTestContext,
+        shell: &Entity<SettingsShell>,
+        ready: impl Fn(&SettingsShell, &App) -> bool,
+    ) {
+        for _ in 0..200 {
+            if window.update(|_, cx| ready(shell.read(cx), cx)) {
+                return;
+            }
+            pump(runtime, window, 1);
+        }
+        panic!("settings shell state never settled");
+    }
+
+    fn set_textarea(
+        window: &mut VisualTestContext,
+        shell: &Entity<SettingsShell>,
+        target: EditorTarget,
+        value: &str,
+    ) {
+        window.update(|window, cx| {
+            let input = shell.read(cx).target_input(target);
+            input.update(cx, |input, cx| {
+                input.set_value(value.to_owned(), window, cx)
+            });
+            shell.update(cx, |_, cx| cx.notify());
+        });
+    }
+
+    fn set_developer_prompt(
+        window: &mut VisualTestContext,
+        shell: &Entity<SettingsShell>,
+        value: &str,
+    ) {
+        window.update(|window, cx| {
+            let input = shell.read(cx).developer_prompt.clone();
+            input.update(cx, |input, cx| {
+                input.set_value(value.to_owned(), window, cx)
+            });
+            shell.update(cx, |_, cx| cx.notify());
+        });
+    }
 
     fn hex(digits: &str) -> String {
         format!("#{digits}")
@@ -2700,5 +2854,594 @@ mod tests {
         assert!(!can_save_developer(true, true, false, false));
         assert!(!can_save_developer(true, true, true, true));
         assert!(can_save_developer(true, true, true, false));
+    }
+
+    #[test]
+    fn reduce_motion_setting_values_round_trip() {
+        use gpui_kit::base::ReduceMotionPreference;
+
+        for preference in [
+            ReduceMotionPreference::System,
+            ReduceMotionPreference::Reduce,
+            ReduceMotionPreference::Allow,
+        ] {
+            assert_eq!(
+                stored_reduce_motion(Some(reduce_motion_value(preference))),
+                preference
+            );
+        }
+        assert_eq!(stored_reduce_motion(None), ReduceMotionPreference::System);
+        assert_eq!(
+            stored_reduce_motion(Some("unknown")),
+            ReduceMotionPreference::System
+        );
+    }
+
+    #[gpui_kit::test]
+    fn appearance_preview_renders_without_touching_global_theme(cx: &mut TestAppContext) {
+        let (runtime, harness) = start_app();
+        let handle = harness.handle();
+        let settings = runtime.block_on(handle.settings()).expect("read settings");
+        cx.update(install_theme);
+        let (_shell, prefs, window) =
+            open_shell(cx, handle.clone(), settings, SettingsSection::Appearance);
+        let before_theme = window.update(|_, cx| cx.global::<AppTheme>().clone());
+        let before_preference = window.update(|_, cx| prefs.read(cx).theme_preference().clone());
+        for _ in 0..3 {
+            window.update(|window, cx| window.render_frame(cx));
+        }
+        assert_eq!(
+            window.update(|_, cx| cx.global::<AppTheme>().clone()),
+            before_theme
+        );
+        assert_eq!(
+            window.update(|_, cx| prefs.read(cx).theme_preference().clone()),
+            before_preference
+        );
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn keyboard_changes_language_and_appearance_with_one_write_per_action(cx: &mut TestAppContext) {
+        let (runtime, harness) = start_app();
+        let handle = harness.handle();
+        let settings = runtime.block_on(handle.settings()).expect("read settings");
+        let before_revision = revision_id(&settings);
+        cx.update(install_theme);
+        let (shell, prefs, window) =
+            open_shell(cx, handle.clone(), settings, SettingsSection::General);
+        window.update(|window, cx| window.render_frame(cx));
+
+        focus_and_activate(window, "general-language-en");
+        let language_settings = wait_for_setting(
+            &runtime,
+            window,
+            &handle,
+            &["settings", "ui", "language"],
+            json!("en"),
+        );
+        assert_eq!(
+            window.update(|_, cx| prefs.read(cx).locale()),
+            LocalePreference::En
+        );
+        let language_revision = revision_id(&language_settings);
+        assert_ne!(language_revision, before_revision);
+
+        focus_and_activate(window, "general-appearance-dark");
+        let appearance_settings = wait_for_setting(
+            &runtime,
+            window,
+            &handle,
+            &["settings", "ui", "theme"],
+            json!("dark"),
+        );
+        assert_eq!(
+            window.update(|_, cx| prefs.read(cx).theme_preference().appearance),
+            AppearanceMode::Dark
+        );
+        let appearance_revision = revision_id(&appearance_settings);
+        assert_ne!(appearance_revision, language_revision);
+
+        pump(&runtime, window, 3);
+        let settled = runtime.block_on(handle.settings()).expect("read settings");
+        assert_eq!(
+            revision_id(&settled),
+            appearance_revision,
+            "a single action must produce a single preference write"
+        );
+        assert_eq!(
+            window.update(|_, cx| shell.read(cx).current_section()),
+            SettingsSection::General
+        );
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn reduce_motion_hydrates_and_persists_each_state_surviving_activation(
+        cx: &mut TestAppContext,
+    ) {
+        use gpui_kit::base::{ReduceMotionPreference, apply_system_reduce_motion};
+
+        let (runtime, harness) = start_app();
+        let handle = harness.handle();
+        let settings = runtime.block_on(handle.settings()).expect("read settings");
+        let seeded = runtime
+            .block_on(handle.update_settings(
+                settings.revision().clone(),
+                app::SettingsPatch::default().with_path(
+                    vec![
+                        "settings".to_owned(),
+                        "ui".to_owned(),
+                        "reduce_motion".to_owned(),
+                    ],
+                    json!("allow"),
+                ),
+            ))
+            .expect("seed reduce motion");
+        cx.update(install_theme);
+        let (shell, _prefs, window) =
+            open_shell(cx, handle.clone(), seeded, SettingsSection::Appearance);
+        wait_for_shell(&runtime, window, &shell, |shell, _| {
+            shell.reduce_motion == ReduceMotionPreference::Allow
+        });
+        assert!(!window.update(|_, cx| cx.reduce_motion()));
+
+        focus_and_activate(window, "appearance-motion-on");
+        wait_for_setting(
+            &runtime,
+            window,
+            &handle,
+            &["settings", "ui", "reduce_motion"],
+            json!("reduce"),
+        );
+        assert_eq!(
+            window.update(|_, cx| shell.read(cx).reduce_motion),
+            ReduceMotionPreference::Reduce
+        );
+        assert!(window.update(|_, cx| cx.reduce_motion()));
+        window.update(|window, cx| {
+            apply_system_reduce_motion(cx);
+            window.render_frame(cx);
+        });
+        assert!(
+            window.update(|_, cx| cx.reduce_motion()),
+            "an explicit On survives the activation refresh"
+        );
+
+        focus_and_activate(window, "appearance-motion-off");
+        wait_for_setting(
+            &runtime,
+            window,
+            &handle,
+            &["settings", "ui", "reduce_motion"],
+            json!("allow"),
+        );
+        assert!(!window.update(|_, cx| cx.reduce_motion()));
+        window.update(|window, cx| {
+            apply_system_reduce_motion(cx);
+            window.render_frame(cx);
+        });
+        assert!(
+            !window.update(|_, cx| cx.reduce_motion()),
+            "an explicit Off survives the activation refresh"
+        );
+
+        focus_and_activate(window, "appearance-motion-system");
+        wait_for_setting(
+            &runtime,
+            window,
+            &handle,
+            &["settings", "ui", "reduce_motion"],
+            json!("system"),
+        );
+        assert_eq!(
+            window.update(|_, cx| shell.read(cx).reduce_motion),
+            ReduceMotionPreference::System
+        );
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn accent_input_keeps_effective_accent_until_preset_or_reset(cx: &mut TestAppContext) {
+        let (runtime, harness) = start_app();
+        let handle = harness.handle();
+        let settings = runtime.block_on(handle.settings()).expect("read settings");
+        cx.update(install_theme);
+        let (shell, prefs, window) =
+            open_shell(cx, handle.clone(), settings, SettingsSection::Appearance);
+        window.update(|window, cx| window.render_frame(cx));
+        let effective = window.update(|_, cx| cx.global::<AppTheme>().colors.accent.default);
+
+        window.update(|window, cx| {
+            let input = shell.read(cx).accent_hex.read(cx).focus_handle(cx);
+            input.focus(window, cx);
+            window.render_frame(cx);
+            window.input("#12", cx);
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(shell.read(cx).accent_invalid);
+        });
+        assert_eq!(
+            window.update(|_, cx| prefs.read(cx).theme_preference().accent_override),
+            None
+        );
+        assert_eq!(
+            window.update(|_, cx| cx.global::<AppTheme>().colors.accent.default),
+            effective,
+            "an invalid draft must keep the last effective accent"
+        );
+
+        focus_and_activate(window, "appearance-accent-0ea5e9");
+        wait_for_setting(
+            &runtime,
+            window,
+            &handle,
+            &["settings", "ui", "primaryColor"],
+            json!("#0ea5e9"),
+        );
+        assert_eq!(
+            window.update(|_, cx| shell.read(cx).accent_hex.read(cx).value().to_string()),
+            "#0ea5e9"
+        );
+        assert_eq!(
+            window.update(|_, cx| shell.read(cx).accent_shown.clone()),
+            "#0ea5e9"
+        );
+        assert!(!window.update(|_, cx| shell.read(cx).accent_invalid));
+        assert!(window.update(|_, cx| prefs.read(cx).theme_preference().accent_override.is_some()));
+
+        focus_and_activate(window, "appearance-reset");
+        wait_for_setting(
+            &runtime,
+            window,
+            &handle,
+            &["settings", "ui", "primaryColor"],
+            Value::Null,
+        );
+        assert_eq!(
+            window.update(|_, cx| shell.read(cx).accent_hex.read(cx).value().to_string()),
+            ""
+        );
+        assert!(!window.update(|_, cx| shell.read(cx).accent_invalid));
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn memory_empty_state_reveals_editor_on_edit(cx: &mut TestAppContext) {
+        let (runtime, harness) = start_app();
+        let handle = harness.handle();
+        let settings = runtime.block_on(handle.settings()).expect("read settings");
+        cx.update(install_theme);
+        let (shell, _prefs, window) = open_shell(
+            cx,
+            handle.clone(),
+            settings,
+            SettingsSection::Personalization,
+        );
+        wait_for_shell(&runtime, window, &shell, |shell, _| {
+            shell.memory_state.ready() && shell.personalization_state.ready()
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("personalization-memory-empty").is_some());
+            assert!(window.try_find("personalization-edit-memory").is_some());
+            assert!(!shell.read(cx).memory_editing);
+        });
+
+        focus_and_activate(window, "personalization-edit-memory");
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("personalization-memory-empty").is_none());
+            assert!(shell.read(cx).memory_editing);
+            assert!(
+                shell
+                    .read(cx)
+                    .memory
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window)
+            );
+        });
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn personalization_cancel_paths_keep_drafts_and_confirmation_deletes_once(
+        cx: &mut TestAppContext,
+    ) {
+        let (runtime, harness) = start_app();
+        let handle = harness.handle();
+        let settings = runtime.block_on(handle.settings()).expect("read settings");
+        let memory = runtime
+            .block_on(handle.personalization_document(PersonalizationDocument::Memory))
+            .expect("read memory");
+        runtime
+            .block_on(handle.save_personalization_document(
+                PersonalizationDocument::Memory,
+                memory.revision(),
+                "remembered".to_owned(),
+            ))
+            .expect("seed memory");
+        let agents = runtime
+            .block_on(handle.personalization_document(PersonalizationDocument::Agents))
+            .expect("read instructions");
+        runtime
+            .block_on(handle.save_personalization_document(
+                PersonalizationDocument::Agents,
+                agents.revision(),
+                "guide".to_owned(),
+            ))
+            .expect("seed instructions");
+        cx.update(install_theme);
+        let (shell, _prefs, window) = open_shell(
+            cx,
+            handle.clone(),
+            settings,
+            SettingsSection::Personalization,
+        );
+        wait_for_shell(&runtime, window, &shell, |shell, _| {
+            shell.memory_state.ready() && shell.personalization_state.ready()
+        });
+        window.update(|window, cx| window.render_frame(cx));
+
+        set_textarea(
+            window,
+            &shell,
+            EditorTarget::Memory,
+            &"a".repeat(super::MAX_PERSONALIZATION_CHARACTERS + 1),
+        );
+        window.update(|window, cx| window.render_frame(cx));
+        assert!(
+            window.update(|window, _| {
+                window.find("personalization-save-memory").disabled() == Some(true)
+            }),
+            "an over-limit draft cannot be saved"
+        );
+
+        set_textarea(window, &shell, EditorTarget::Memory, "draft");
+        set_textarea(window, &shell, EditorTarget::Instructions, "guide edited");
+        window.update(|window, cx| window.render_frame(cx));
+
+        focus_and_activate(window, "personalization-reload-memory");
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.has_active_dialog(cx));
+            window.press("escape", cx);
+        });
+        pump(&runtime, window, 2);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(!window.has_active_dialog(cx));
+        });
+        assert_eq!(
+            window.update(|_, cx| shell.read(cx).document_text(EditorTarget::Memory, cx)),
+            "draft"
+        );
+        assert_eq!(
+            window.update(|_, cx| shell.read(cx).document_text(EditorTarget::Instructions, cx)),
+            "guide edited"
+        );
+        assert_eq!(
+            runtime
+                .block_on(handle.personalization_document(PersonalizationDocument::Memory))
+                .expect("read memory")
+                .content(),
+            "remembered"
+        );
+
+        let memory = runtime
+            .block_on(handle.personalization_document(PersonalizationDocument::Memory))
+            .expect("read memory");
+        runtime
+            .block_on(handle.save_personalization_document(
+                PersonalizationDocument::Memory,
+                memory.revision(),
+                "external".to_owned(),
+            ))
+            .expect("external change");
+        focus_and_activate(window, "personalization-save-memory");
+        wait_for_shell(&runtime, window, &shell, |shell, _| {
+            shell.memory_state.error.is_some() && !shell.memory_state.saving
+        });
+        assert_eq!(
+            window.update(|_, cx| shell.read(cx).document_text(EditorTarget::Memory, cx)),
+            "draft",
+            "a failed save keeps the draft"
+        );
+        assert_eq!(
+            window.update(|_, cx| shell.read(cx).memory_state.saved.clone()),
+            "remembered"
+        );
+        assert_eq!(
+            runtime
+                .block_on(handle.personalization_document(PersonalizationDocument::Agents))
+                .expect("read instructions")
+                .content(),
+            "guide"
+        );
+
+        focus_and_activate(window, "personalization-delete-memory");
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.has_active_dialog(cx));
+            window.press("escape", cx);
+        });
+        pump(&runtime, window, 2);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(!window.has_active_dialog(cx));
+        });
+        let cancelled = runtime
+            .block_on(handle.personalization_document(PersonalizationDocument::Memory))
+            .expect("read memory");
+        assert!(cancelled.exists());
+        assert_eq!(cancelled.content(), "external");
+
+        focus_and_activate(window, "personalization-delete-memory");
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(window.has_active_dialog(cx));
+            window.click("personalization-delete-memory-primary", cx);
+        });
+        let mut deleted = false;
+        for _ in 0..200 {
+            if !runtime
+                .block_on(handle.personalization_document(PersonalizationDocument::Memory))
+                .expect("read memory")
+                .exists()
+            {
+                deleted = true;
+                break;
+            }
+            pump(&runtime, window, 1);
+        }
+        assert!(deleted, "confirming must delete local memory");
+        wait_for_shell(&runtime, window, &shell, |shell, _| {
+            !shell.memory_state.exists
+        });
+        assert!(window.update(|_, cx| shell.read(cx).memory_state.saved.is_empty()));
+        assert!(!window.update(|_, cx| shell.read(cx).memory_editing));
+        assert!(
+            !runtime
+                .block_on(handle.personalization_document(PersonalizationDocument::Agents))
+                .expect("read instructions")
+                .exists(),
+            "deleting memory must leave Openflow instructions untouched"
+        );
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn developer_unlock_opens_no_dialog_and_save_follows_dirty_valid_prompt(
+        cx: &mut TestAppContext,
+    ) {
+        let (runtime, harness) = start_app();
+        let handle = harness.handle();
+        let settings = runtime.block_on(handle.settings()).expect("read settings");
+        cx.update(install_theme);
+        let (shell, prefs, window) =
+            open_shell(cx, handle.clone(), settings, SettingsSection::Developer);
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(!window.has_active_dialog(cx));
+        });
+        assert!(!window.update(|_, cx| prefs.read(cx).developer_unlocked()));
+
+        focus_and_activate(window, "developer-unlock");
+        wait_for_shell(&runtime, window, &shell, |shell, _| {
+            shell.developer_revision.is_some()
+        });
+        window.update(|window, cx| {
+            window.render_frame(cx);
+            assert!(!window.has_active_dialog(cx));
+        });
+        assert!(window.update(|_, cx| prefs.read(cx).developer_unlocked()));
+        assert!(
+            window.update(|window, _| {
+                window.find("developer-save-prompt").disabled() == Some(true)
+            })
+        );
+
+        set_developer_prompt(window, &shell, "custom prompt");
+        window.update(|window, cx| window.render_frame(cx));
+        assert!(
+            window.update(|window, _| {
+                window.find("developer-save-prompt").disabled() == Some(true)
+            })
+        );
+
+        let valid = "{{tools}} {{guidelines}} {{environment}}";
+        set_developer_prompt(window, &shell, valid);
+        window.update(|window, cx| window.render_frame(cx));
+        assert!(window.update(|window, _| {
+            window.find("developer-save-prompt").disabled() == Some(false)
+        }));
+        focus_and_activate(window, "developer-save-prompt");
+        wait_for_setting(
+            &runtime,
+            window,
+            &handle,
+            &["settings", "agentSystemPrompt"],
+            json!(valid),
+        );
+        wait_for_shell(&runtime, window, &shell, |shell, _| {
+            shell.developer_loaded == valid && !shell.developer_saving
+        });
+        assert_eq!(
+            window.update(|_, cx| shell.read(cx).developer_loaded.clone()),
+            valid
+        );
+
+        let next = "{{tools}} {{guidelines}} {{environment}} updated";
+        set_developer_prompt(window, &shell, next);
+        window.update(|window, cx| window.render_frame(cx));
+        pump(&runtime, window, 3);
+        let current = runtime.block_on(handle.settings()).expect("read settings");
+        runtime
+            .block_on(handle.update_settings(
+                current.revision().clone(),
+                app::SettingsPatch::default().with_path(
+                    vec!["settings".to_owned(), "agentSystemPrompt".to_owned()],
+                    json!("external prompt"),
+                ),
+            ))
+            .expect("external change");
+        focus_and_activate(window, "developer-save-prompt");
+        wait_for_shell(&runtime, window, &shell, |shell, _| {
+            shell.developer_error.is_some() && !shell.developer_saving
+        });
+        assert_eq!(
+            window.update(|_, cx| shell.read(cx).developer_prompt.read(cx).value().to_string()),
+            next
+        );
+        assert_eq!(
+            window.update(|_, cx| shell.read(cx).developer_loaded.clone()),
+            valid
+        );
+        runtime.block_on(harness.shutdown()).expect("shutdown");
+    }
+
+    #[gpui_kit::test]
+    fn about_disables_update_and_targets_only_validated_actions(cx: &mut TestAppContext) {
+        let (runtime, harness) = start_app();
+        let handle = harness.handle();
+        let settings = runtime.block_on(handle.settings()).expect("read settings");
+        let data_directory = handle.storage_paths().data().to_path_buf();
+        cx.update(install_theme);
+        let (shell, _prefs, window) =
+            open_shell(cx, handle.clone(), settings, SettingsSection::About);
+        window.update(|window, cx| window.render_frame(cx));
+        assert!(window.update(|_, cx| matches!(
+            shell.read(cx).app_state.read(cx).update_status(),
+            UpdateStatus::Unavailable { .. }
+        )));
+        assert!(
+            window
+                .update(|window, _| { window.find("about-check-update").disabled() == Some(true) })
+        );
+        assert!(!window.update(|_, cx| shell.read(cx).update_busy));
+
+        focus_and_activate(window, "about-github");
+        for _ in 0..100 {
+            if !harness.ports().opened_urls().is_empty() {
+                break;
+            }
+            pump(&runtime, window, 1);
+        }
+        assert_eq!(
+            harness.ports().opened_urls(),
+            vec![REPOSITORY_URL.to_owned()]
+        );
+
+        focus_and_activate(window, "about-reveal");
+        for _ in 0..100 {
+            if !harness.ports().revealed_paths().is_empty() {
+                break;
+            }
+            pump(&runtime, window, 1);
+        }
+        assert_eq!(harness.ports().revealed_paths(), vec![data_directory]);
+        runtime.block_on(harness.shutdown()).expect("shutdown");
     }
 }
