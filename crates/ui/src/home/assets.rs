@@ -6,28 +6,38 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex, v_virtual_list};
-use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::breadcrumb::{Breadcrumb, BreadcrumbItem};
-use gpui_kit::component::button::{Button, ButtonVariants, DropdownButton};
+use gpui_kit::component::button::ButtonVariants;
+use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::empty::{
     Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyMediaVariant,
 };
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::menu::PopupMenuItem;
+use gpui_kit::component::menu::DropdownMenu;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::{Icon, Sizable, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
+use theme::{AppTheme, TypographyRole};
 
 use crate::canvas::node_card::{ThumbnailCache, ThumbnailKey};
-use crate::shell::root::{Navigate, control_size};
+use crate::design::{
+    action_button, alert_dialog_style, clickable, danger_menu_item, dialog_width, icon_button,
+    input_style, menu_item, notification_style, typography,
+};
+use crate::shell::root::Navigate;
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 
 const QUERY_DEBOUNCE: Duration = Duration::from_millis(180);
-const GRID_COLUMNS: usize = 4;
-const GRID_ROW_HEIGHT: f32 = 148.0;
+const GRID_ROW_HEIGHT: f32 = 174.0;
+const GRID_MIN_CELL_WIDTH: f32 = 190.0;
+const GRID_GAP: f32 = 8.0;
+const PAGE_SIDE_INSET: f32 = 328.0;
+const FOLDER_PANEL_WIDTH: f32 = 216.0;
+const DETAIL_PANEL_WIDTH: f32 = 260.0;
+const PANEL_GAP: f32 = 16.0;
 const THUMBNAIL_BUCKET_PX: u16 = 160;
 
 const FILTERS: [Option<app::AssetType>; 7] = [
@@ -109,6 +119,12 @@ fn thumbnail_rows(visible: Range<usize>, row_count: usize) -> Range<usize> {
     let start = visible.start.saturating_sub(screen);
     let end = visible.end.saturating_add(screen).min(row_count);
     start..end
+}
+
+fn available_columns(width: Pixels) -> usize {
+    let width = f32::from(width);
+    let per_column = GRID_MIN_CELL_WIDTH + GRID_GAP;
+    (((width + GRID_GAP) / per_column).floor() as usize).clamp(1, 6)
 }
 
 fn double_clicked(event: &ClickEvent) -> bool {
@@ -215,6 +231,8 @@ pub struct AssetLibraryView {
     filter: Option<app::AssetType>,
     sort: app::AssetSort,
     selected: Option<app::AssetPath>,
+    content_width: Pixels,
+    columns: usize,
     generation: u64,
     _subscriptions: Vec<Subscription>,
 }
@@ -260,6 +278,8 @@ impl AssetLibraryView {
                 this.schedule_query(window, cx);
             }
         });
+        let bounds_subscription =
+            cx.observe_window_bounds(window, |this, window, cx| this.update_layout(window, cx));
         let mut view = Self {
             app_state: app_state.clone(),
             thumbnails,
@@ -278,8 +298,10 @@ impl AssetLibraryView {
             filter: None,
             sort: app::AssetSort::default(),
             selected: None,
+            content_width: px(0.),
+            columns: if sidebar { 2 } else { 4 },
             generation: 0,
-            _subscriptions: vec![query_subscription],
+            _subscriptions: vec![query_subscription, bounds_subscription],
         };
         let state_subscription = cx.subscribe(&app_state, |this, _, event: &AppStateEvent, cx| {
             if matches!(event, AppStateEvent::ProjectChanged) {
@@ -287,6 +309,7 @@ impl AssetLibraryView {
             }
         });
         view._subscriptions.push(state_subscription);
+        view.update_layout(window, cx);
         view.reload(cx);
         view
     }
@@ -400,6 +423,43 @@ impl AssetLibraryView {
         }));
     }
 
+    fn update_layout(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let viewport_width = window.viewport_size().width;
+        let content_width = if self.sidebar {
+            viewport_width
+        } else {
+            (viewport_width - px(PAGE_SIDE_INSET)).max(px(0.))
+        };
+        if self.content_width != content_width {
+            self.content_width = content_width;
+            self.refresh_visible();
+            cx.notify();
+        }
+    }
+
+    fn show_folder_panel(&self) -> bool {
+        !self.sidebar && self.content_width >= px(900.)
+    }
+
+    fn show_detail_panel(&self) -> bool {
+        !self.sidebar && self.selected.is_some() && self.content_width >= px(560.)
+    }
+
+    fn sync_columns(&mut self) {
+        self.columns = if self.sidebar {
+            2
+        } else {
+            let mut width = self.content_width;
+            if self.show_folder_panel() {
+                width -= px(FOLDER_PANEL_WIDTH + PANEL_GAP);
+            }
+            if self.show_detail_panel() {
+                width -= px(DETAIL_PANEL_WIDTH + PANEL_GAP);
+            }
+            available_columns(width)
+        };
+    }
+
     fn refresh_visible(&mut self) {
         self.visible = self
             .entries
@@ -408,13 +468,14 @@ impl AssetLibraryView {
             .filter(|(_, entry)| self.matches_filter(entry))
             .map(|(index, _)| index)
             .collect();
-        let row_count = self.row_count();
-        self.rows = Rc::new(vec![Size::new(px(0.0), px(GRID_ROW_HEIGHT)); row_count]);
         if let Some(selected) = &self.selected
             && !self.entries.iter().any(|entry| entry.path() == selected)
         {
             self.selected = None;
         }
+        self.sync_columns();
+        let row_count = self.row_count();
+        self.rows = Rc::new(vec![Size::new(px(0.0), px(GRID_ROW_HEIGHT)); row_count]);
     }
 
     fn matches_filter(&self, entry: &app::AssetEntry) -> bool {
@@ -428,7 +489,7 @@ impl AssetLibraryView {
     }
 
     fn columns(&self) -> usize {
-        if self.sidebar { 2 } else { GRID_COLUMNS }
+        self.columns
     }
 
     fn row_count(&self) -> usize {
@@ -469,7 +530,11 @@ impl AssetLibraryView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let changed = self.selected.as_ref() != Some(entry.path());
         self.selected = Some(entry.path().clone());
+        if changed {
+            self.refresh_visible();
+        }
         if open {
             if matches!(entry.asset_type(), app::AssetType::Directory) {
                 self.enter_directory(entry.path().clone(), cx);
@@ -589,9 +654,8 @@ impl AssetLibraryView {
                     let notification = Notification::success(added).action(move |_, _, cx| {
                         let undo_handle = undo_handle.clone();
                         let undo_label = undo_label.clone();
-                        Button::new("assets-undo-add")
+                        action_button("assets-undo-add", true, cx)
                             .outline()
-                            .with_size(control_size(cx))
                             .label(undo_label)
                             .on_click(move |_, _, cx| {
                                 let undo_handle = undo_handle.clone();
@@ -607,7 +671,7 @@ impl AssetLibraryView {
                             })
                     });
                     if let Err(error) = cx.update(|window, cx| {
-                        window.push_notification(notification, cx);
+                        window.push_notification(notification_style(notification, cx), cx);
                     }) {
                         logging::warn!(
                             reason = ?error,
@@ -722,11 +786,15 @@ impl AssetLibraryView {
         let recursive = matches!(entry.asset_type(), app::AssetType::Directory);
         let name = entry.name().to_owned();
         let view = cx.weak_entity();
-        window.open_alert_dialog(cx, move |alert, _, _| {
-            let handle = handle.clone();
-            let path = path.clone();
-            let view = view.clone();
-            alert
+        window.open_alert_dialog(cx, move |alert, window, cx| {
+            let width = dialog_width(px(440.), window);
+            let ok_handle = handle.clone();
+            let ok_path = path.clone();
+            let ok_view = view.clone();
+            let delete_handle = handle.clone();
+            let delete_path = path.clone();
+            let delete_view = view.clone();
+            alert_dialog_style(alert, width, cx)
                 .title(t!("assets.delete.title", name = name).into_owned())
                 .description(if recursive {
                     t!("assets.delete.folder_body").into_owned()
@@ -734,38 +802,40 @@ impl AssetLibraryView {
                     t!("assets.delete.body").into_owned()
                 })
                 .confirm()
-                .ok_text(t!("assets.action.delete"))
                 .on_ok(move |_, _, cx| {
-                    let handle = handle.clone();
-                    let path = path.clone();
-                    let view = view.clone();
-                    cx.spawn(
-                        async move |cx| match handle.delete_asset(&path, recursive).await {
-                            Ok(()) => {
-                                if let Some(view) = view.upgrade() {
-                                    cx.update(|cx| {
-                                        view.update(cx, |view, cx| {
-                                            view.selected = None;
-                                            view.reload(cx);
-                                            cx.notify();
-                                        });
-                                    });
-                                }
-                            }
-                            Err(error) => {
-                                logging::warn!(
-                                    error.code = %error.code(),
-                                    "asset deletion failed"
-                                );
-                                cx.update(|cx| {
-                                    ErrorCenter::report("assets.delete", error, cx);
-                                });
-                            }
-                        },
-                    )
-                    .detach();
+                    delete_asset_async(
+                        ok_handle.clone(),
+                        ok_path.clone(),
+                        recursive,
+                        ok_view.clone(),
+                        cx,
+                    );
                     true
                 })
+                .footer(
+                    DialogFooter::new()
+                        .child(
+                            action_button("assets-delete-cancel", true, cx)
+                                .outline()
+                                .label(t!("shell.action.cancel"))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            action_button("assets-delete-confirm", true, cx)
+                                .danger()
+                                .label(t!("assets.action.delete"))
+                                .on_click(move |_, window, cx| {
+                                    delete_asset_async(
+                                        delete_handle.clone(),
+                                        delete_path.clone(),
+                                        recursive,
+                                        delete_view.clone(),
+                                        cx,
+                                    );
+                                    window.close_dialog(cx);
+                                }),
+                        ),
+                )
         });
     }
 
@@ -797,52 +867,162 @@ impl AssetLibraryView {
         breadcrumb.into_any_element()
     }
 
-    fn render_toolbar(&self, cx: &mut Context<Self>) -> AnyElement {
-        h_flex()
-            .w_full()
+    fn render_folder_panel(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.global::<AppTheme>();
+        let colors = &theme.colors;
+        let style = &theme.style;
+        let size = style.default_size;
+        let root_selected = self.current.as_str().is_empty();
+        let root = clickable(
+            h_flex()
+                .id("assets-folder-root")
+                .w_full()
+                .h(px(28.))
+                .gap_2()
+                .items_center()
+                .px_2()
+                .rounded(style.radius.sm)
+                .text_color(if root_selected {
+                    colors.accent.text
+                } else {
+                    colors.text.primary
+                })
+                .when(root_selected, |row| row.bg(colors.state.selected)),
+            true,
+        )
+        .hover(move |row| row.bg(colors.state.hover))
+        .active(move |row| row.bg(colors.state.pressed))
+        .child(Icon::new(IconName::Folder).small())
+        .child(
+            typography(
+                Label::new(t!("assets.title")),
+                TypographyRole::Control,
+                size,
+                cx,
+            )
+            .truncate(),
+        )
+        .on_click(cx.listener(|view, _, _, cx| {
+            view.enter_directory(app::AssetPath::root(), cx);
+        }));
+        let mut rows = v_flex().w_full().gap_0p5().child(root);
+        for (index, entry) in self
+            .entries
+            .iter()
+            .filter(|entry| matches!(entry.asset_type(), app::AssetType::Directory))
+            .enumerate()
+        {
+            let selected = self.current == *entry.path();
+            let target = entry.path().clone();
+            rows = rows.child(
+                clickable(
+                    h_flex()
+                        .id(("assets-folder", index))
+                        .w_full()
+                        .h(px(28.))
+                        .gap_2()
+                        .items_center()
+                        .px_2()
+                        .rounded(style.radius.sm)
+                        .text_color(if selected {
+                            colors.accent.text
+                        } else {
+                            colors.text.primary
+                        })
+                        .when(selected, |row| row.bg(colors.state.selected)),
+                    true,
+                )
+                .hover(move |row| row.bg(colors.state.hover))
+                .active(move |row| row.bg(colors.state.pressed))
+                .child(Icon::new(IconName::Folder).small())
+                .child(
+                    typography(
+                        Label::new(entry.name().to_owned()),
+                        TypographyRole::Control,
+                        size,
+                        cx,
+                    )
+                    .truncate(),
+                )
+                .on_click(cx.listener(move |view, _, _, cx| {
+                    view.enter_directory(target.clone(), cx);
+                })),
+            );
+        }
+        v_flex()
+            .id("asset-folders")
+            .w(px(216.0))
+            .flex_shrink_0()
+            .h_full()
+            .min_h_0()
             .gap_2()
-            .items_center()
-            .child(Input::new(&self.query).flex_1())
-            .child(
-                Button::new("assets-new-folder")
-                    .ghost()
-                    .with_size(control_size(cx))
-                    .icon(Icon::new(IconName::FolderPlus))
-                    .label(t!("assets.action.new_folder"))
-                    .on_click(cx.listener(|this, _, _, cx| this.create_folder(cx))),
-            )
-            .child(
-                Button::new("assets-import")
-                    .primary()
-                    .with_size(control_size(cx))
-                    .icon(Icon::new(IconName::FilePlus))
-                    .label(t!("assets.action.import"))
-                    .on_click(cx.listener(|this, _, _, cx| this.import(cx))),
-            )
-            .child(self.render_sort(cx))
+            .p_3()
+            .bg(colors.surface.panel)
+            .border(style.border.width)
+            .border_color(colors.border.default)
+            .rounded(style.radius.md)
+            .overflow_y_scroll()
+            .child(typography(
+                Label::new(t!("assets.filter.folder")),
+                TypographyRole::FieldLabel,
+                size,
+                cx,
+            ))
+            .child(rows)
             .into_any_element()
     }
 
-    fn render_sort(&self, cx: &mut Context<Self>) -> AnyElement {
-        let label = SharedString::from(sort_label(self.sort));
-        let selected = self.sort;
+    fn render_toolbar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.global::<AppTheme>();
+        let size = theme.style.default_size;
+        let focused = self.query.read(cx).focus_handle(cx).is_focused(window);
         let view = cx.weak_entity();
-        DropdownButton::new("assets-sort")
-            .button(Button::new("assets-sort-label").ghost().label(label))
-            .with_size(control_size(cx))
-            .dropdown_menu(move |menu, _, _| {
+        let counts = self.counts;
+        let current_filter = self.filter;
+        let filter_menu = {
+            let view = view.clone();
+            move |menu: gpui_kit::component::menu::PopupMenu,
+                  _: &mut Window,
+                  cx: &mut Context<gpui_kit::component::menu::PopupMenu>| {
+                FILTERS.iter().copied().fold(menu, |menu, filter| {
+                    let view = view.clone();
+                    let label = SharedString::from(
+                        t!(
+                            "assets.filter.with_count",
+                            label = filter_label(filter),
+                            count = counts.count(filter)
+                        )
+                        .into_owned(),
+                    );
+                    menu.item(
+                        menu_item(label, true, cx)
+                            .checked(current_filter == filter)
+                            .on_click(move |_, _, cx| {
+                                if let Some(view) = view.upgrade() {
+                                    view.update(cx, |view, cx| view.set_filter(filter, cx));
+                                }
+                            }),
+                    )
+                })
+            }
+        };
+        let sort_menu = {
+            let view = view.clone();
+            let selected = self.sort;
+            move |menu: gpui_kit::component::menu::PopupMenu,
+                  _: &mut Window,
+                  cx: &mut Context<gpui_kit::component::menu::PopupMenu>| {
                 [
                     app::AssetSort::Name,
                     app::AssetSort::ModifiedNewest,
                     app::AssetSort::Size,
                 ]
-                .iter()
+                .into_iter()
                 .fold(menu, |menu, sort| {
-                    let sort = *sort;
                     let view = view.clone();
-                    let option_label = SharedString::from(sort_label(sort));
+                    let label = SharedString::from(sort_label(sort));
                     menu.item(
-                        PopupMenuItem::new(option_label)
+                        menu_item(label, true, cx)
                             .checked(selected == sort)
                             .on_click(move |_, _, cx| {
                                 if let Some(view) = view.upgrade() {
@@ -851,37 +1031,31 @@ impl AssetLibraryView {
                             }),
                     )
                 })
-            })
+            }
+        };
+        h_flex()
+            .w_full()
+            .gap_2()
+            .items_center()
+            .child(
+                input_style(Input::new(&self.query), size, true, focused, false, cx).w(px(240.0)),
+            )
+            .child(
+                action_button("assets-filter", true, cx)
+                    .outline()
+                    .label(filter_label(current_filter))
+                    .dropdown_caret(true)
+                    .dropdown_menu(filter_menu),
+            )
+            .child(div().flex_1())
+            .child(
+                action_button("assets-sort", true, cx)
+                    .outline()
+                    .label(sort_label(self.sort))
+                    .dropdown_caret(true)
+                    .dropdown_menu(sort_menu),
+            )
             .into_any_element()
-    }
-
-    fn render_filters(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mut row = h_flex().flex_wrap().gap_1();
-        for (index, filter) in FILTERS.iter().copied().enumerate() {
-            let label = SharedString::from(
-                t!(
-                    "assets.filter.with_count",
-                    label = filter_label(filter),
-                    count = self.counts.count(filter)
-                )
-                .into_owned(),
-            );
-            let selected = self.filter == filter;
-            row = row.child(
-                Button::new(SharedString::from(format!("assets-filter-{index}")))
-                    .map(|button| {
-                        if selected {
-                            button.primary()
-                        } else {
-                            button.ghost()
-                        }
-                    })
-                    .with_size(control_size(cx))
-                    .label(label)
-                    .on_click(cx.listener(move |view, _, _, cx| view.set_filter(filter, cx))),
-            );
-        }
-        row.into_any_element()
     }
 
     fn render_grid_rows(&mut self, range: Range<usize>, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -921,7 +1095,7 @@ impl AssetLibraryView {
             if slot < end {
                 cells.push(self.render_cell(slot, cx));
             } else {
-                cells.push(div().flex_1().into_any_element());
+                cells.push(filler_cell());
             }
         }
         Some(
@@ -940,7 +1114,7 @@ impl AssetLibraryView {
             .get(slot)
             .and_then(|index| self.entries.get(*index))
         else {
-            return div().flex_1().into_any_element();
+            return filler_cell();
         };
         let path = entry.path().clone();
         let name = SharedString::from(entry.name().to_owned());
@@ -963,57 +1137,62 @@ impl AssetLibraryView {
             }
         };
         let open_entry = entry.clone();
-        v_flex()
-            .id(SharedString::from(format!("asset-cell-{}", path.as_str())))
-            .flex_1()
-            .min_w_0()
-            .gap_1()
-            .p_2()
-            .h(px(GRID_ROW_HEIGHT))
-            .rounded(cx.theme().radius)
-            .border_1()
-            .border_color(if selected {
-                cx.theme().primary
-            } else {
-                cx.theme().border
-            })
-            .map(|cell| {
-                if selected {
-                    cell.bg(cx.theme().accent)
+        let theme = cx.global::<AppTheme>();
+        let colors = &theme.colors;
+        let style = &theme.style;
+        let size = style.default_size;
+        clickable(
+            v_flex()
+                .id(SharedString::from(format!("asset-cell-{}", path.as_str())))
+                .flex_1()
+                .min_w_0()
+                .gap_1p5()
+                .p_2()
+                .h(px(GRID_ROW_HEIGHT))
+                .bg(colors.surface.panel)
+                .rounded(style.radius.md)
+                .border(style.border.width)
+                .border_color(if selected {
+                    colors.border.focus
                 } else {
-                    cell
-                }
-            })
-            .on_click(cx.listener(move |view, event, window, cx| {
-                view.activate(open_entry.clone(), double_clicked(event), window, cx);
-            }))
-            .child(
-                div()
-                    .w_full()
-                    .h(px(84.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(cx.theme().radius)
-                    .bg(cx.theme().secondary)
-                    .overflow_hidden()
-                    .when_some(thumbnail, |frame, image| {
-                        frame.child(img(image).size_full().object_fit(ObjectFit::Contain))
-                    })
-                    .when(!has_thumbnail, |frame| {
-                        frame.child(
-                            Icon::new(asset_type_icon(asset_type))
-                                .with_size(gpui_kit::component::Size::Large),
-                        )
-                    }),
-            )
-            .child(Label::new(name).text_sm())
-            .child(
-                Label::new(meta)
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground),
-            )
-            .into_any_element()
+                    colors.border.default
+                }),
+            true,
+        )
+        .hover(move |cell| cell.bg(colors.surface.panel.blend(colors.state.hover)))
+        .active(move |cell| cell.bg(colors.surface.panel.blend(colors.state.pressed)))
+        .on_click(cx.listener(move |view, event, window, cx| {
+            view.activate(open_entry.clone(), double_clicked(event), window, cx);
+        }))
+        .child(
+            div()
+                .w_full()
+                .h(px(110.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(style.radius.sm)
+                .bg(colors.surface.sunken)
+                .text_color(colors.text.muted)
+                .overflow_hidden()
+                .when_some(thumbnail, |frame, image| {
+                    frame.child(img(image).size_full().object_fit(ObjectFit::Cover))
+                })
+                .when(!has_thumbnail, |frame| {
+                    frame.child(Icon::new(asset_type_icon(asset_type)).small())
+                }),
+        )
+        .child(
+            typography(Label::new(name), TypographyRole::Caption, size, cx)
+                .font_weight(FontWeight::MEDIUM)
+                .truncate(),
+        )
+        .child(
+            typography(Label::new(meta), TypographyRole::Caption, size, cx)
+                .text_color(colors.text.muted)
+                .truncate(),
+        )
+        .into_any_element()
     }
 
     fn render_detail(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1023,25 +1202,41 @@ impl AssetLibraryView {
             .and_then(|path| self.entries.iter().find(|entry| entry.path() == path))
             .cloned();
         let has_selection = selected.is_some();
+        let theme = cx.global::<AppTheme>();
+        let colors = &theme.colors;
+        let style = &theme.style;
+        let size = style.default_size;
+        let panel = colors.surface.panel;
+        let border = colors.border.default;
+        let muted = colors.text.muted;
+        let radius = style.radius.md;
+        let border_width = style.border.width;
+        let padding = style.space.panel_padding;
         v_flex()
             .id("asset-detail")
             .w(px(260.0))
             .flex_shrink_0()
             .h_full()
             .min_h_0()
-            .gap_2()
-            .p_3()
-            .border_l_1()
-            .border_color(cx.theme().border)
+            .gap(px(12.))
+            .p(padding)
+            .bg(panel)
+            .border(border_width)
+            .border_color(border)
+            .rounded(radius)
             .overflow_y_scroll()
             .when_some(selected, |panel, entry| {
                 panel.child(self.render_detail_body(&entry, cx))
             })
             .when(!has_selection, |panel| {
                 panel.child(
-                    Label::new(t!("assets.detail.empty"))
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground),
+                    typography(
+                        Label::new(t!("assets.detail.empty")),
+                        TypographyRole::Caption,
+                        size,
+                        cx,
+                    )
+                    .text_color(muted),
                 )
             })
             .into_any_element()
@@ -1054,16 +1249,78 @@ impl AssetLibraryView {
         } else {
             None
         };
+        let theme = cx.global::<AppTheme>();
+        let colors = &theme.colors;
+        let style = &theme.style;
+        let size = style.default_size;
         let has_thumbnail = thumbnail.is_some();
         let previewable = matches!(asset_type, app::AssetType::Image | app::AssetType::Video);
         let directory = matches!(asset_type, app::AssetType::Directory);
         let open_entry = entry.clone();
         let add_entry = entry.clone();
+        let enter_entry = entry.clone();
         let reveal_entry = entry.clone();
         let delete_entry = entry.clone();
-        let enter_entry = entry.clone();
+        let view = cx.weak_entity();
+        let menu = icon_button(
+            "assets-detail-menu",
+            Icon::new(IconName::Ellipsis),
+            t!("projects.card.more"),
+            true,
+            cx,
+        )
+        .xsmall()
+        .dropdown_menu({
+            let view = view.clone();
+            let reveal_entry = reveal_entry.clone();
+            let delete_entry = delete_entry.clone();
+            move |menu, _, cx| {
+                let reveal_view = view.clone();
+                let reveal_target = reveal_entry.clone();
+                let delete_view = view.clone();
+                let delete_target = delete_entry.clone();
+                menu.item(menu_item(t!("assets.action.reveal"), true, cx).on_click(
+                    move |_, _, cx| {
+                        if let Some(view) = reveal_view.upgrade() {
+                            view.update(cx, |view, cx| {
+                                view.reveal(reveal_target.clone(), cx);
+                            });
+                        }
+                    },
+                ))
+                .item(
+                    danger_menu_item(t!("assets.action.delete"), true, cx).on_click(
+                        move |_, window, cx| {
+                            if let Some(view) = delete_view.upgrade() {
+                                view.update(cx, |view, cx| {
+                                    view.delete(delete_target.clone(), window, cx);
+                                });
+                            }
+                        },
+                    ),
+                )
+            }
+        });
         v_flex()
             .gap_2()
+            .child(
+                h_flex()
+                    .min_w_0()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        typography(
+                            Label::new(entry.name().to_owned()),
+                            TypographyRole::Control,
+                            size,
+                            cx,
+                        )
+                        .font_weight(FontWeight::MEDIUM)
+                        .truncate(),
+                    )
+                    .child(menu),
+            )
             .child(
                 div()
                     .w_full()
@@ -1071,17 +1328,17 @@ impl AssetLibraryView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(cx.theme().radius)
-                    .bg(cx.theme().secondary)
+                    .rounded(style.radius.sm)
+                    .bg(colors.surface.sunken)
+                    .text_color(colors.text.muted)
                     .overflow_hidden()
                     .when_some(thumbnail, |frame, image| {
-                        frame.child(img(image).size_full().object_fit(ObjectFit::Contain))
+                        frame.child(img(image).size_full().object_fit(ObjectFit::Cover))
                     })
                     .when(!has_thumbnail, |frame| {
-                        frame.child(Icon::new(asset_type_icon(asset_type)))
+                        frame.child(Icon::new(asset_type_icon(asset_type)).small())
                     }),
             )
-            .child(Label::new(entry.name().to_owned()).text_sm())
             .child(detail_row(
                 t!("assets.detail.type").into_owned(),
                 type_label(asset_type),
@@ -1112,9 +1369,8 @@ impl AssetLibraryView {
                     .gap_2()
                     .when(previewable, |row| {
                         row.child(
-                            Button::new("assets-detail-preview")
-                                .ghost()
-                                .with_size(control_size(cx))
+                            action_button("assets-detail-preview", true, cx)
+                                .outline()
                                 .label(t!("assets.action.preview"))
                                 .on_click(cx.listener(move |view, _, window, cx| {
                                     view.open_entry(open_entry.clone(), window, cx);
@@ -1123,9 +1379,8 @@ impl AssetLibraryView {
                     })
                     .when(directory, |row| {
                         row.child(
-                            Button::new("assets-detail-open")
-                                .ghost()
-                                .with_size(control_size(cx))
+                            action_button("assets-detail-open", true, cx)
+                                .outline()
                                 .label(t!("assets.action.open"))
                                 .on_click(cx.listener(move |view, _, window, cx| {
                                     view.activate(enter_entry.clone(), true, window, cx);
@@ -1133,30 +1388,11 @@ impl AssetLibraryView {
                         )
                     })
                     .child(
-                        Button::new("assets-detail-add")
-                            .primary()
-                            .with_size(control_size(cx))
+                        action_button("assets-detail-add", true, cx)
+                            .ghost()
                             .label(t!("assets.action.add_to_canvas"))
                             .on_click(cx.listener(move |view, _, window, cx| {
                                 view.add_to_canvas(add_entry.clone(), window, cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("assets-detail-reveal")
-                            .ghost()
-                            .with_size(control_size(cx))
-                            .label(t!("assets.action.reveal"))
-                            .on_click(cx.listener(move |view, _, _, cx| {
-                                view.reveal(reveal_entry.clone(), cx);
-                            })),
-                    )
-                    .child(
-                        Button::new("assets-detail-delete")
-                            .ghost()
-                            .with_size(control_size(cx))
-                            .label(t!("assets.action.delete"))
-                            .on_click(cx.listener(move |view, _, window, cx| {
-                                view.delete(delete_entry.clone(), window, cx);
                             })),
                     ),
             )
@@ -1164,33 +1400,116 @@ impl AssetLibraryView {
     }
 }
 
+fn delete_asset_async(
+    handle: app::AppHandle,
+    path: app::AssetPath,
+    recursive: bool,
+    view: WeakEntity<AssetLibraryView>,
+    cx: &mut App,
+) {
+    cx.spawn(
+        async move |cx| match handle.delete_asset(&path, recursive).await {
+            Ok(()) => {
+                if let Some(view) = view.upgrade() {
+                    cx.update(|cx| {
+                        view.update(cx, |view, cx| {
+                            view.selected = None;
+                            view.reload(cx);
+                            cx.notify();
+                        });
+                    });
+                }
+            }
+            Err(error) => {
+                logging::warn!(error.code = %error.code(), "asset deletion failed");
+                cx.update(|cx| ErrorCenter::report("assets.delete", error, cx));
+            }
+        },
+    )
+    .detach();
+}
+
+fn filler_cell() -> AnyElement {
+    div()
+        .flex_1()
+        .min_w_0()
+        .p_2()
+        .border(px(1.))
+        .border_color(gpui_kit::transparent_white())
+        .into_any_element()
+}
+
 fn detail_row(label: String, value: String, cx: &App) -> AnyElement {
-    v_flex()
-        .gap_1()
+    let theme = cx.global::<AppTheme>();
+    let size = theme.style.default_size;
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .gap_4()
+        .justify_between()
         .child(
-            Label::new(label)
-                .text_xs()
-                .text_color(cx.theme().muted_foreground),
+            typography(Label::new(label), TypographyRole::Eyebrow, size, cx)
+                .text_color(theme.colors.text.muted)
+                .flex_shrink_0(),
         )
-        .child(Label::new(value).text_sm())
+        .child(
+            typography(Label::new(value), TypographyRole::Caption, size, cx)
+                .min_w_0()
+                .truncate(),
+        )
         .into_any_element()
 }
 
 impl gpui_kit::EventEmitter<Navigate> for AssetLibraryView {}
 
 impl Render for AssetLibraryView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<AppTheme>();
+        let size = theme.style.default_size;
+        let panel = theme.colors.surface.panel;
+        let border = theme.colors.border.default;
+        let border_width = theme.style.border.width;
+        let radius = theme.style.radius.lg;
+        let muted = theme.colors.text.muted;
+        let empty = Empty::new()
+            .border_0()
+            .header(
+                EmptyHeader::new()
+                    .media(
+                        EmptyMedia::new()
+                            .with_variant(EmptyMediaVariant::Icon)
+                            .child(Icon::new(IconName::Images).small()),
+                    )
+                    .description(
+                        EmptyDescription::new().child(
+                            typography(
+                                Label::new(t!("assets.empty")),
+                                TypographyRole::Caption,
+                                size,
+                                cx,
+                            )
+                            .text_color(muted),
+                        ),
+                    ),
+            )
+            .child(
+                action_button("assets-empty-import", true, cx)
+                    .primary()
+                    .icon(Icon::new(IconName::FilePlus))
+                    .label(t!("assets.action.import"))
+                    .on_click(cx.listener(|this, _, _, cx| this.import(cx))),
+            );
         let content = if self.visible.is_empty() {
-            Empty::new()
-                .header(
-                    EmptyHeader::new()
-                        .media(
-                            EmptyMedia::new()
-                                .with_variant(EmptyMediaVariant::Icon)
-                                .child(Icon::new(IconName::Images)),
-                        )
-                        .description(EmptyDescription::new().child(Label::new(t!("assets.empty")))),
-                )
+            v_flex()
+                .w_full()
+                .h(px(402.))
+                .items_center()
+                .justify_center()
+                .bg(panel)
+                .border(border_width)
+                .border_color(border)
+                .rounded(radius)
+                .child(empty)
                 .into_any_element()
         } else {
             v_virtual_list(
@@ -1205,17 +1524,41 @@ impl Render for AssetLibraryView {
             .gap_2()
             .into_any_element()
         };
-        v_flex()
-            .id("assets-page")
-            .size_full()
+        let header = h_flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap_4()
+            .child(typography(
+                Label::new(t!("assets.title")),
+                TypographyRole::PageTitle,
+                size,
+                cx,
+            ))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        action_button("assets-new-folder", true, cx)
+                            .outline()
+                            .icon(Icon::new(IconName::FolderPlus))
+                            .label(t!("assets.action.new_folder"))
+                            .on_click(cx.listener(|this, _, _, cx| this.create_folder(cx))),
+                    )
+                    .child(
+                        action_button("assets-import", true, cx)
+                            .primary()
+                            .icon(Icon::new(IconName::FilePlus))
+                            .label(t!("assets.action.import"))
+                            .on_click(cx.listener(|this, _, _, cx| this.import(cx))),
+                    ),
+            );
+        let content_column = v_flex()
+            .flex_1()
+            .min_w_0()
             .min_h_0()
             .gap_3()
-            .when(self.sidebar, |page| page.p_2())
-            .when(!self.sidebar, |page| page.p_4())
-            .when(!self.sidebar, |page| {
-                page.child(Label::new(t!("assets.title")).text_2xl())
-            })
-            .child(self.render_toolbar(cx))
+            .child(self.render_toolbar(window, cx))
             .child(
                 h_flex()
                     .w_full()
@@ -1223,39 +1566,76 @@ impl Render for AssetLibraryView {
                     .items_center()
                     .child(self.render_breadcrumb(cx))
                     .child(
-                        Label::new(t!("assets.count.items", count = self.visible.len()))
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground),
+                        typography(
+                            Label::new(t!("assets.count.items", count = self.visible.len())),
+                            TypographyRole::Caption,
+                            size,
+                            cx,
+                        )
+                        .text_color(muted),
                     ),
             )
-            .child(self.render_filters(cx))
             .child(
                 h_flex()
                     .flex_1()
                     .min_h_0()
                     .w_full()
                     .items_stretch()
+                    .gap(px(16.))
                     .child(content)
-                    .when(self.selected.is_some(), |row| {
+                    .when(self.show_detail_panel(), |row| {
                         row.child(self.render_detail(cx))
                     }),
             )
-            .when(self.cursor.is_some(), |page| {
-                page.child(
-                    Button::new("assets-load-more")
+            .when(self.cursor.is_some(), |column| {
+                column.child(
+                    action_button("assets-load-more", true, cx)
                         .ghost()
-                        .with_size(control_size(cx))
                         .label(t!("assets.action.load_more"))
                         .on_click(cx.listener(|this, _, _, cx| this.load_more(cx))),
                 )
             })
-            .when(!self.sidebar, |page| {
-                page.child(
-                    Label::new(t!("assets.detail.drag_hint"))
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground),
+            .when(!self.sidebar, |column| {
+                column.child(
+                    typography(
+                        Label::new(t!("assets.detail.drag_hint")),
+                        TypographyRole::Caption,
+                        size,
+                        cx,
+                    )
+                    .text_color(muted),
                 )
-            })
+            });
+        if self.sidebar {
+            v_flex()
+                .id("assets-page")
+                .size_full()
+                .min_h_0()
+                .p_2()
+                .child(content_column)
+        } else {
+            v_flex()
+                .id("assets-page")
+                .size_full()
+                .min_h_0()
+                .pt(px(48.))
+                .px(px(48.))
+                .pb(px(40.))
+                .gap(px(20.))
+                .child(header)
+                .child(
+                    h_flex()
+                        .w_full()
+                        .flex_1()
+                        .min_h_0()
+                        .items_stretch()
+                        .gap(px(16.))
+                        .when(self.show_folder_panel(), |row| {
+                            row.child(self.render_folder_panel(cx))
+                        })
+                        .child(content_column),
+                )
+        }
     }
 }
 
