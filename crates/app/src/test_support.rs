@@ -624,22 +624,45 @@ impl TestAppHarness {
     }
 
     pub fn seed_snapshot_logs(&self) -> Result<(), AppError> {
-        logging::debug!(target: "app::snapshot_fixture", count = 6, "app.workspace_indexed");
-        logging::info!(target: "app::snapshot_fixture", count = 1, "app.project_registered");
-        logging::info!(target: "app::snapshot_fixture", count = 4, "app.settings_loaded");
-        logging::info!(target: "app::snapshot_fixture", count = 2, "app.media_providers_ready");
-        logging::warn!(target: "app::snapshot_fixture", count = 1, "app.plugin_skipped");
         let handle = self
             .handle
             .logs()
             .handle()
             .cloned()
             .ok_or_else(|| app_error("app.logging_unavailable"))?;
-        if handle.flush(Duration::from_secs(2)) == FlushOutcome::Written {
-            Ok(())
-        } else {
-            Err(app_error("app.logging_unavailable"))
+        let emit = |record: &dyn Fn()| {
+            record();
+            handle.flush(Duration::from_secs(2));
+        };
+        emit(
+            &|| logging::debug!(target: "app::snapshot_fixture", count = 6, "app.workspace_indexed"),
+        );
+        emit(
+            &|| logging::info!(target: "app::snapshot_fixture", count = 1, "app.project_registered"),
+        );
+        emit(&|| logging::info!(target: "app::snapshot_fixture", count = 4, "app.settings_loaded"));
+        emit(
+            &|| logging::info!(target: "app::snapshot_fixture", count = 2, "app.media_providers_ready"),
+        );
+        emit(&|| logging::warn!(target: "app::snapshot_fixture", count = 1, "app.plugin_skipped"));
+        let query = logging::LogQuery::new()
+            .with_min_level(logging::Level::TRACE)
+            .with_newest_first(true)
+            .with_limit(32);
+        for _ in 0..40 {
+            if let Ok(page) = handle.query(query.clone())
+                && page
+                    .records()
+                    .iter()
+                    .filter(|record| record.fields().iter().any(|(name, _)| name == "count"))
+                    .count()
+                    == 5
+            {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(50));
         }
+        Err(app_error("app.logging_unavailable"))
     }
 
     pub async fn shutdown(mut self) -> Result<FlushOutcome, AppError> {

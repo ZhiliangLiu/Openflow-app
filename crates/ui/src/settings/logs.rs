@@ -275,17 +275,17 @@ impl TableDelegate for LogsDelegate {
     ) -> Stateful<Div> {
         let theme = cx.global::<AppTheme>();
         clickable(div().id(("log-row", row_ix)), true)
-            .when(!crate::snapshot::snapshot_clock_pinned(), |row| {
+            .when(!crate::snapshot::snapshot_row_hover_suppressed(), |row| {
                 row.hover(|style| {
                     style.bg(theme.colors.surface.canvas.blend(theme.colors.state.hover))
                 })
-                .active(|style| {
-                    style.bg(theme
-                        .colors
-                        .surface
-                        .canvas
-                        .blend(theme.colors.state.pressed))
-                })
+            })
+            .active(|style| {
+                style.bg(theme
+                    .colors
+                    .surface
+                    .canvas
+                    .blend(theme.colors.state.pressed))
             })
             .on_click(cx.listener(move |state, _, _, cx| {
                 state.delegate_mut().toggle_row(row_ix);

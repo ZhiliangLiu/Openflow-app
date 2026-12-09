@@ -621,6 +621,11 @@ async fn prepare_sample_project(handle: &AppHandle, directory: &Path) -> Result<
         .await?;
     populate_sample_canvas(handle).await?;
     write_sample_document(handle).await?;
+    std::fs::create_dir_all(directory.join(".agent")).map_err(|error| {
+        AppError::builder(app::ErrorCode::from_static("app.io"))
+            .source(error)
+            .build()
+    })?;
     Ok(())
 }
 
@@ -1100,6 +1105,7 @@ fn open_snapshot_window(
 fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
     ui::snapshot::snapshot_pin_clock();
     ui::snapshot::snapshot_pin_storage_path("/home/openflow/.local/share/openflow");
+    ui::snapshot::snapshot_suppress_row_hover();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
