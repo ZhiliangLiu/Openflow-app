@@ -11,12 +11,11 @@ use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
-use crate::design::{action_button, clickable, dialog_footer, typography};
+use crate::design::{action_button, clickable, dialog_footer, settings_card, typography};
 use crate::settings::{
-    caption, card_header, card_row, card_rows, detail_pane, detail_pane_stacked, detail_row,
-    field_label, input_field, modal_title, narrow_card, page_header, settings_card, styled_alert,
-    styled_dialog, table_head, table_head_cell, table_row, table_surface, textarea_field,
-    two_column_field,
+    caption, card_header, card_row, card_rows, detail_pane_stacked, detail_row, field_label,
+    input_field, modal_title, page_header, styled_alert, styled_dialog, table_head,
+    table_head_cell, table_row, table_surface, textarea_field, two_column_field,
 };
 use crate::state::{AppState, ErrorCenter};
 
@@ -27,15 +26,6 @@ const TEXT_REASONING_COLUMN: Pixels = px(130.);
 const MEDIA_PROVIDER_COLUMN: Pixels = px(120.);
 const MEDIA_TYPE_COLUMN: Pixels = px(100.);
 const MEDIA_STATUS_COLUMN: Pixels = px(100.);
-const TABLE_DETAIL_MIN_WINDOW: Pixels = px(1240.);
-
-fn detail_container(cx: &App, stacked: bool) -> Div {
-    if stacked {
-        detail_pane_stacked(cx)
-    } else {
-        detail_pane(cx)
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum HeaderProblem {
@@ -1417,13 +1407,13 @@ impl TextModelsPage {
             .into_any_element()
     }
 
-    fn render_detail(&self, stacked: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn render_detail(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some((entry, model)) = self.selected_model_config() else {
-            return detail_container(cx, stacked)
+            return detail_pane_stacked(cx)
                 .child(caption(t!("models.text.detail"), cx))
                 .into_any_element();
         };
-        detail_container(cx, stacked)
+        detail_pane_stacked(cx)
             .child(
                 typography(
                     div(),
@@ -1469,8 +1459,7 @@ impl TextModelsPage {
             .into_any_element()
     }
 
-    fn render_page(&mut self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let stacked = window.viewport_size().width < TABLE_DETAIL_MIN_WINDOW;
+    fn render_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let model_count = self
             .settings
             .as_ref()
@@ -1544,27 +1533,14 @@ impl TextModelsPage {
                 )
             });
         let body = match self.selected_entry() {
-            Some(entry) if stacked => v_flex()
+            Some(entry) => v_flex()
                 .w_full()
                 .min_w_0()
                 .gap_5()
                 .child(self.render_table(entry, cx))
-                .child(self.render_detail(true, cx))
+                .child(self.render_detail(cx))
                 .into_any_element(),
-            Some(entry) => h_flex()
-                .w_full()
-                .min_w_0()
-                .gap_5()
-                .items_start()
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(self.render_table(entry, cx)),
-                )
-                .child(self.render_detail(false, cx))
-                .into_any_element(),
-            None => narrow_card(cx)
+            None => settings_card(cx)
                 .items_start()
                 .child(caption(t!("models.text.empty"), cx))
                 .into_any_element(),
@@ -1609,8 +1585,8 @@ impl TextModelsPage {
 }
 
 impl Render for TextModelsPage {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.render_page(window, cx)
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.render_page(cx)
     }
 }
 
@@ -2209,12 +2185,12 @@ impl MediaModelsPage {
             .into_any_element()
     }
 
-    fn render_detail(&self, stacked: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn render_detail(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(settings) = self.settings.as_ref() else {
             return v_flex().into_any_element();
         };
         let Some((provider, model_id)) = self.selected_model.as_ref() else {
-            return detail_container(cx, stacked)
+            return detail_pane_stacked(cx)
                 .child(caption(t!("models.media.select_model"), cx))
                 .into_any_element();
         };
@@ -2240,7 +2216,7 @@ impl MediaModelsPage {
             .as_ref()
             .filter(|(balance_provider, _)| balance_provider == provider)
             .map(|(_, balance)| format!("{} {}", balance.balance, balance.unit));
-        detail_container(cx, stacked)
+        detail_pane_stacked(cx)
             .child(
                 typography(
                     div(),
@@ -2406,23 +2382,12 @@ impl MediaModelsPage {
                     }))
             });
         }
-        let stacked = window.viewport_size().width < TABLE_DETAIL_MIN_WINDOW;
-        let body = if stacked {
-            v_flex()
-                .w_full()
-                .min_w_0()
-                .gap_5()
-                .child(self.render_table(cx))
-                .child(self.render_detail(true, cx))
-        } else {
-            h_flex()
-                .w_full()
-                .min_w_0()
-                .gap_5()
-                .items_start()
-                .child(v_flex().flex_1().min_w_0().child(self.render_table(cx)))
-                .child(self.render_detail(false, cx))
-        };
+        let body = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap_5()
+            .child(self.render_table(cx))
+            .child(self.render_detail(cx));
         let legacy_card = self
             .settings
             .as_ref()

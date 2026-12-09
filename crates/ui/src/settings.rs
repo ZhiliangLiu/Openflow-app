@@ -14,9 +14,11 @@ use gpui_kit::*;
 use theme::{AppTheme, TypographyRole};
 
 use crate::design::{
-    alert_dialog_style, clickable, dialog_style, dialog_width, input_style, settings_card,
-    settings_field, textarea_style, typography,
+    alert_dialog_style, clickable, dialog_style, dialog_width, input_style, settings_field,
+    textarea_style, typography,
 };
+
+pub const SETTINGS_COLUMN_MAX_WIDTH: Pixels = px(720.);
 
 pub fn page_header(title: impl Into<SharedString>, action: Option<AnyElement>, cx: &App) -> Div {
     let theme = cx.global::<AppTheme>();
@@ -179,14 +181,6 @@ pub fn form_actions(cx: &App) -> Div {
         .gap(cx.global::<AppTheme>().style.space.control_gap)
 }
 
-pub fn narrow_card(cx: &App) -> Div {
-    settings_card(cx).max_w(px(520.))
-}
-
-pub fn form_card(cx: &App) -> Div {
-    settings_card(cx).max_w(px(420.))
-}
-
 pub fn table_surface(cx: &App) -> Div {
     let theme = cx.global::<AppTheme>();
     v_flex()
@@ -234,18 +228,6 @@ pub fn table_row(id: impl Into<ElementId>, selected: bool, cx: &App) -> gpui_kit
         row.hover(|style| style.bg(colors.surface.canvas.blend(colors.state.hover)))
             .active(|style| style.bg(colors.surface.canvas.blend(colors.state.pressed)))
     })
-}
-
-pub fn detail_pane(cx: &App) -> Div {
-    let theme = cx.global::<AppTheme>();
-    v_flex()
-        .w(px(288.))
-        .flex_shrink_0()
-        .min_w_0()
-        .gap(theme.style.space.section_gap)
-        .pl_6()
-        .border_l(theme.style.border.width)
-        .border_color(theme.colors.border.subtle)
 }
 
 pub fn detail_pane_stacked(cx: &App) -> Div {

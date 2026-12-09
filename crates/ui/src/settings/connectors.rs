@@ -19,7 +19,7 @@ use crate::design::{
 };
 use crate::settings::{
     SettingsChoice, caption, card_header, card_row, card_rows, choice_select, detail_row, field,
-    field_label, form_actions, form_card, input_field, is_select_confirm, modal_title, page_header,
+    field_label, form_actions, input_field, is_select_confirm, modal_title, page_header,
     styled_alert, styled_dialog, table_head, table_head_cell, table_row, textarea_field,
     two_column_field,
 };
@@ -983,7 +983,7 @@ impl Render for ConnectorsPage {
         let teams_card = settings_card(cx)
             .child(card_header(t!("connectors.a2a.title"), None, None, cx))
             .child(self.render_teams(&view.remote_teams, cx));
-        let browser_card = form_card(cx)
+        let browser_card = settings_card(cx)
             .child(card_header(t!("connectors.browser.title"), None, None, cx))
             .child(field(
                 t!("connectors.browser.path"),
@@ -1014,7 +1014,7 @@ impl Render for ConnectorsPage {
                         })),
                 ),
             );
-        let search_card = form_card(cx)
+        let search_card = settings_card(cx)
             .child(card_header(
                 t!("connectors.web_search.title"),
                 None,
@@ -1039,7 +1039,7 @@ impl Render for ConnectorsPage {
                     .flex_wrap()
                     .gap_3()
                     .child(
-                        div().w(rems(10.)).flex_shrink_0().child(field(
+                        div().flex_1().min_w_0().child(field(
                             t!("connectors.web_search.max_results"),
                             input_field(&self.search_max, true, false, window, cx)
                                 .aria_label(t!("connectors.web_search.max_results").into_owned()),
@@ -1047,7 +1047,7 @@ impl Render for ConnectorsPage {
                         )),
                     )
                     .child(
-                        div().w(rems(10.)).flex_shrink_0().child(field(
+                        div().flex_1().min_w_0().child(field(
                             t!("connectors.web_search.timeout"),
                             input_field(&self.search_timeout, true, false, window, cx)
                                 .aria_label(t!("connectors.web_search.timeout").into_owned()),
@@ -1120,7 +1120,7 @@ impl Render for ConnectorsPage {
                         })),
                 ),
             );
-        let fetch_card = form_card(cx)
+        let fetch_card = settings_card(cx)
             .child(card_header(
                 t!("connectors.web_fetch.title"),
                 None,
@@ -1133,7 +1133,7 @@ impl Render for ConnectorsPage {
                     .flex_wrap()
                     .gap_3()
                     .child(
-                        div().w(rems(10.)).flex_shrink_0().child(field(
+                        div().flex_1().min_w_0().child(field(
                             t!("connectors.web_fetch.max_chars"),
                             input_field(&self.fetch_chars, true, false, window, cx)
                                 .aria_label(t!("connectors.web_fetch.max_chars").into_owned()),
@@ -1141,7 +1141,7 @@ impl Render for ConnectorsPage {
                         )),
                     )
                     .child(
-                        div().w(rems(10.)).flex_shrink_0().child(field(
+                        div().flex_1().min_w_0().child(field(
                             t!("connectors.web_fetch.timeout"),
                             input_field(&self.fetch_timeout, true, false, window, cx)
                                 .aria_label(t!("connectors.web_fetch.timeout").into_owned()),

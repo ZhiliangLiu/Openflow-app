@@ -12,11 +12,13 @@ use serde_json::Value;
 use theme::{AppTheme, TypographyRole};
 
 use crate::design::{
-    action_button, list_row, selection_switch, settings_field, settings_row, typography,
+    action_button, list_row, selection_switch, settings_card, settings_field, settings_row,
+    typography,
 };
 use crate::i18n::LocalePreference;
 use crate::settings::{
-    caption, card_header, card_row, card_rows, form_actions, narrow_card, page_header, segmented,
+    SETTINGS_COLUMN_MAX_WIDTH, caption, card_header, card_row, card_rows, form_actions,
+    page_header, segmented,
 };
 use crate::settings::{modal_title, styled_alert};
 use crate::shell::root::{
@@ -836,7 +838,7 @@ impl SettingsShell {
                 cx.notify();
             },
         );
-        narrow_card(cx)
+        settings_card(cx)
             .child(
                 card_rows()
                     .child(card_row(
@@ -1022,7 +1024,7 @@ impl SettingsShell {
                         cx.notify();
                     })),
             );
-        narrow_card(cx)
+        settings_card(cx)
             .child(
                 card_rows()
                     .child(card_row(
@@ -1080,7 +1082,7 @@ impl SettingsShell {
             .w_full()
             .gap_5()
             .child(
-                narrow_card(cx)
+                settings_card(cx)
                     .child(card_header(
                         t!("settings.personalization.agents_title"),
                         Some(t!("settings.personalization.agents_description").into_owned()),
@@ -1178,7 +1180,7 @@ impl SettingsShell {
                     ),
             )
             .child(
-                narrow_card(cx)
+                settings_card(cx)
                     .child(card_header(
                         t!("settings.personalization.memory_title"),
                         Some(t!("settings.personalization.memory_description").into_owned()),
@@ -1329,7 +1331,7 @@ impl SettingsShell {
             return v_flex()
                 .w_full()
                 .child(
-                    narrow_card(cx)
+                    settings_card(cx)
                         .items_start()
                         .child(card_header(
                             t!("settings.developer.gate_title"),
@@ -1357,7 +1359,7 @@ impl SettingsShell {
         let valid = system_prompt_valid(&prompt);
         let count = prompt.chars().count();
         let dirty = &*prompt != self.developer_loaded.as_str();
-        narrow_card(cx)
+        settings_card(cx)
             .child(card_header(
                 t!("settings.developer.system_prompt"),
                 Some(t!("settings.developer.prompt_hint").into_owned()),
@@ -1612,7 +1614,7 @@ impl SettingsShell {
                     ),
             )
             .child(
-                narrow_card(cx).child(
+                settings_card(cx).child(
                     card_rows()
                         .child(card_row(
                             setting_row(
@@ -1682,7 +1684,7 @@ impl SettingsShell {
                 show_header = false;
                 self.connectors.clone().into_any_element()
             }
-            SettingsSection::Plugins => narrow_card(cx)
+            SettingsSection::Plugins => settings_card(cx)
                 .items_start()
                 .child(caption(t!("plugins.unavailable"), cx))
                 .child(
@@ -1699,17 +1701,23 @@ impl SettingsShell {
                 self.logs.clone().into_any_element()
             }
         };
-        v_flex()
+        div()
             .w_full()
             .min_w_0()
-            .gap_5()
             .pt(px(48.))
             .px(px(48.))
             .pb(px(40.))
-            .when(show_header, |page| {
-                page.child(page_header(t!(section.title()), None, cx))
-            })
-            .child(body)
+            .child(
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .max_w(SETTINGS_COLUMN_MAX_WIDTH)
+                    .gap_5()
+                    .when(show_header, |page| {
+                        page.child(page_header(t!(section.title()), None, cx))
+                    })
+                    .child(body),
+            )
             .into_any_element()
     }
 }
