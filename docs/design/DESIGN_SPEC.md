@@ -2,6 +2,8 @@
 
 设计源为 [Openflow · Theme](https://www.figma.com/design/DoruiFxLIlXrBfCn0tEFkG/Openflow?node-id=12-665) 和 [Openflow · Components](https://www.figma.com/design/DoruiFxLIlXrBfCn0tEFkG/Openflow?node-id=13-4116)。屏幕示例以 Graphite 和 Precision 为基准，组件页额外展示 Tactile。实现保持 `StyleTheme × ColorPalette × Appearance` 三个独立维度，跟随系统模式及自定义配色继续由 `ThemeRegistry` 解析。尺寸为 GPUI 逻辑 px，Figma 尺寸比较以 16 px/rem 为基准。
 
+本文拥有令牌取值与控件量测。原则、派生颜色、动效令牌见 [设计语言](DESIGN_LANGUAGE.md)；组件选择与交互状态见 [交互规范](UX_GUIDELINES.md)；共享组件接口见 [组件接口](COMPONENTS.md)；各界面目标见 [界面目标](SCREENS.md)。
+
 [令牌与色板](figma/themeTokens.png) · [核心组件与状态](figma/themeCore.png) · [工作区组合预览](figma/themeWorkspace.png) · [工作包](WORK_PLAN.md)
 
 ## 颜色令牌与 Rust 映射
@@ -43,7 +45,7 @@ Figma 完整变量名为 `<配色及模式>/<下表路径>`，例如 `Graphite D
 
 - **表面落位**：应用窗口、页面和画布为 `surface.canvas`。普通侧栏、AI 侧栏、顶栏、状态栏、卡片同用 `surface.panel`。弹窗、浮动工具条和菜单为 `surface.raised`。输入为 `surface.sunken`，画布节点为 `surface.node`。Light 的 panel、raised 与 node 可同色，层次由边框、间距、遮罩和投影表达。
 - **合成状态**：Figma 中主按钮按下态叠放 `accent.hover` 和 `state.pressed`，按上表顺序得到 `#1B48C7`、`#3B73DD`、`#914221`、`#E6A57F`、`#453CBF`、`#5E56DF`。默认描边按钮的悬停／按下也在 `surface.raised` 上叠加对应状态色。把上层 RGBA 合成到基色。
-- **禁用**：Figma 按钮与输入示例的整个组件透明度为 45%，文字沿用其所在状态的前景，禁用占位符用 `text.muted`。没有独立的 `text/disabled` 颜色变量。禁用排在选中、按下、悬停之前。
+- **禁用**：按钮使用 Kit 的禁用样式（实心变体底色降到 15%，文字 `muted_foreground` 50%，`gpui-component-0.12.0/src/button/button.rs:1396-1420`），不再叠加整体透明度；输入为 `state.hover` 底、`text.muted` 文字、无描边；其余自绘控件整体透明度 45%（`disabled_opacity()`）。没有独立的 `text/disabled` 颜色变量。禁用排在选中、按下、悬停之前。
 - **焦点**：`border.focus` 使用下表 2 px 描边，保持原有尺寸并保留键盘焦点可见性。图稿中主按钮焦点描边与填充同色时，以贴邻表面对比的可见环表示，使用对比检查所需的外环位置。
 - **语义色**：危险实底按钮的字为 `surface.canvas`，主按钮的字为 `text.on_accent`。状态文本、边框和图标按 `status.*` 着色，状态含义同时通过图标或文字表达。
 - **补充读值 API**：按下主色映射为 **NEW: `AppTheme::accent_pressed()`**，45% 禁用透明度为 **NEW: `StyleTokens::disabled_opacity()`**，2 px 焦点宽度为 **NEW: `StyleTokens::focus_ring_width()`**。这些来自组件画法，继续允许按现有 30 项格式导入自定义配色。
@@ -162,7 +164,7 @@ Figma 没有本地文字样式，以下角色由可见文字层量得。AUTO 列
 
 ## 控件规范
 
-状态优先级为禁用、按下、悬停、默认，选中是持久状态，键盘焦点独立可见。图稿未绘出的悬停／按下态按通用覆层处理，选中态只用于有持久选择语义的控件。可操作的按钮、链接、标签、菜单项、可选列表行和可展开标题在实际命中区域使用 `cursor_pointer()`。禁用、加载中的不可操作按钮、分隔线和只读状态标识用箭头。可编辑文字用 I-beam，画布移动和拖拽区域保留相应操作光标。图标按钮保留可访问名称及工具提示。
+状态优先级为禁用、按下、悬停、默认，选中是持久状态，键盘焦点独立可见。图稿未绘出的悬停／按下态按通用覆层处理，选中态只用于有持久选择语义的控件。光标遵循 [设计语言 · 光标](DESIGN_LANGUAGE.md#光标)：按钮、菜单项、标签页、可选列表行和卡片用箭头，只有链接与类链接文字用手形；可编辑文字用 I-beam，画布移动和拖拽区域保留相应操作光标。图标按钮保留可访问名称及工具提示。
 
 ### 按钮
 
@@ -176,11 +178,11 @@ Figma 没有本地文字样式，以下角色由可见文字层量得。AUTO 列
 | Danger | `status.danger` / `surface.canvas` | 基色 + `state.hover` | 基色 + `state.pressed` | 单次命令无选中态 |
 | Link | 透明 / `accent.text` | 保持可辨读的强调色，显示下划线 | `accent.text` + `state.pressed` 作用于命中区域 | 导航选中交给所属导航组件 |
 
-字号、高度、横向内距、图标和间距读取 Size 表。Precision xs 圆角 4，其余为 6。Tactile xs 为 8，其余为 10。焦点环用 2 px `border.focus`，禁用按原变体整体降到 45%。Primary、Default、Danger 在图稿中使用 Control elevation，按下去除该层。图标和文字使用同一前景色，分段按钮之间共用边界，外缘保持圆角。Secondary、Danger、Link 的扩展交互来自通用状态规则。页面实例中有用 `Default/Outline` 外观表现的次操作，按所在屏幕匹配。 [尺寸与变体](figma/familyButtons.png) · [按钮状态](figma/familyButtonStates.png) · [组件集](figma/variantsButton.png) · [补充样式](figma/variantsButtonStyles.png)
+字号、高度、横向内距、图标和间距读取 Size 表。Precision xs 圆角 4，其余为 6。Tactile xs 为 8，其余为 10。焦点环用 2 px `border.focus`，禁用规则见上文颜色说明。Primary、Default、Danger 在图稿中使用 Control elevation，按下去除该层。图标和文字使用同一前景色，分段按钮之间共用边界，外缘保持圆角。Secondary、Danger、Link 的扩展交互来自通用状态规则。页面实例中有用 `Default/Outline` 外观表现的次操作，按所在屏幕匹配。 [尺寸与变体](figma/familyButtons.png) · [按钮状态](figma/familyButtonStates.png) · [组件集](figma/variantsButton.png) · [补充样式](figma/variantsButtonStyles.png)
 
 ### 输入、选择与文件夹
 
-- **Input**：高度 20/24/32/44，横向内距 4/8/10/12，圆角同按钮，默认 `surface.sunken`、`border.default` 和 1 px Precision 描边。Tactile 普通控件按 `control_width` 使用 0 px；需要表达错误、焦点或实例明确描边时保留对应描边。占位 `text.muted`，值 `text.primary`。悬停保留原色，焦点 2 px `border.focus`，错误 1 px `status.danger` 加下方错误文字，禁用 45%。只读字段允许与禁用状态有明确区别。
+- **Input**：高度 20/24/32/44，横向内距 4/8/10/12，圆角同按钮，默认 `surface.sunken`、`border.default` 和 1 px Precision 描边。Tactile 普通控件按 `control_width` 使用 0 px；需要表达错误、焦点或实例明确描边时保留对应描边。占位 `text.muted`，值 `text.primary`。悬停描边换为 `border.strong()`，焦点 2 px `border.focus`，错误 1 px `status.danger` 加下方错误文字，禁用见上文。只读字段允许与禁用状态有明确区别。
 - **Textarea**：组件示例 320×88，纵向 padding 8，横向 Precision 8 / Tactile 10，圆角 6 / 10，正文 14/21，可换行。容器宽度由表单提供。A4 使用 68 高、10 内距、4 圆角和 12/17 正文，细节以对应屏幕为准。
 - **Select / Combobox**：与 Input 同尺寸，尾部为 chevron，打开后方向翻转并保留焦点描边。下拉层对齐触发器的可用宽度，`surface.raised`、1 px `border.default`、Popover elevation、圆角 6/10，内距 4、行间距 2。列表按档取行高，横内距 8，分组标题 11/15 muted，选中用 `state.selected` 和勾选标记。NumberInput 尾部增减按钮、InputTag 内部标签及移除按钮使用对应共享组件，允许内容收缩和换行。
 - **Folder picker**：上置标签、下置说明，文件夹路径和 Choose 为同高的一行。路径槽弹性填充且最小宽为 0，可视觉省略长路径，完整值仍可读取。Choose 按钮保持自身宽度并放到下一行当窄宽不足，提交期间操作禁用。调用现有系统文件夹选择器。
@@ -189,7 +191,7 @@ Figma 没有本地文字样式，以下角色由可见文字层量得。AUTO 列
 
 ### Dialog / AlertDialog
 
-- **通用 Dialog**：组件示例外宽 392，1 px `border.default`、圆角 `radius.lg`（6/14）、`surface.raised` 和 Popover elevation。使用 `surface.scrim` 遮罩。Header 内距 12/16，左 16/22 半粗标题，右关闭按钮。正文 16，字段间隔 12，标签与输入相距 4。底部示例为 `surface.sunken`、上下 12／左右 16，操作右对齐且相距 8，取消在前、主操作在后。
+- **通用 Dialog**：组件示例外宽 392，实际宽度取 `layout.dialog_sm/md/lg` 三档；1 px `border.default`、圆角 `radius.overlay`（10/16）、`surface.raised` 和 `Elevation::Overlay`；顶边位于视口高 15%（最小 48）。使用 `surface.scrim` 遮罩。Header 内距 12/16，左 16/22 半粗标题，右关闭按钮。正文 16，字段间隔 12，标签与输入相距 4。底部示例为 `surface.sunken`、上下 12／左右 16，操作右对齐且相距 8，取消在前、主操作在后。
 - **AlertDialog**：组件示例外宽 440，统一 padding 20、区块间距 12，标题 16/22、说明正文可换行。破坏性确认保留明确目标与危险按钮。屏幕实例 C3 宽 456，D9 宽 460，均为 20 内距、14 区块间距。
 - **新建项目 A4**：外宽 440，边框 1，内距 20，区域间距 14，16/20 标题。内宽 398 = 440 − 2×(20+1)。Folder 行 398，示例为 288 路径 + 8 间隔 + 102 Choose。标签和说明为 12/17，区内间距 6。初始指令输入宽 398、高 68；底部 1 px `border.subtle`，取消和创建右对齐，间距 8。A8 已有内容提示保持同套层级及可选操作。
 - **实现规则**：优先宽度来自对应画板，实际外宽限制为 `min(优先宽度, 可用视口宽度 − 48px)`，视口极窄时按可用区缩减安全边距。内容和字段用 `w_full().min_w_0()` 放在已扣除 padding 的内层。输入行用可收缩的路径槽搭配保留自然宽度的按钮。长提示和标签正常换行，操作区不足时整组换行或堆叠。弹窗过高时滚动正文，标题及操作保留在视口内。焦点陷阱、关闭后焦点恢复、取消、报错和提交状态沿用 Kit。
@@ -207,9 +209,9 @@ Figma 没有本地文字样式，以下角色由可见文字层量得。AUTO 列
 ### 切换、导航与工具栏
 
 - **Checkbox / Radio**：图标方／圆尺寸 12/14/16/18，尺寸间距 4/4/8/8；复选框圆角为 2/6。Off 用 `surface.sunken`、`border.default`。On / Mixed 用强调色，白勾或短横按 `text.on_accent`，Radio 以中心点区分。Switch 分别为 28×16、28×16、36×20、44×24，轨道 pill，内距 2，Off 为 `state.pressed` 加 `surface.raised` 拇指，On 为 `accent.default` 加 on-accent thumb。可操作标签与控件同属命中区。
-- **Segmented**：外壳圆角 `radius.md`，底色 `state.hover`，垫边及项间距各 2，项高 20/24/32/36、项圆角 `radius.sm`。选中项为 `surface.raised` 正文主色，非选中用次级色；悬停／按下覆层共用，选中在失焦后仍可见。
+- **Segmented**：外壳圆角 `radius.md`，底色 `surface.sunken` 加 1 px `border.hairline()`，垫边及项间距各 2，项高 20/24/32/36、项圆角 `radius.sm`。选中项为 `surface.raised` + `Elevation::Control`、正文主色 500，非选中用次级色；悬停／按下覆层共用，选中在失焦后仍可见。
 - **Tabs**：Underline 高 26/30/36/44，底部有 1 px 线，选中以 2 px `accent.default` 下划线和中等字重 `text.primary` 表达，其余为 `text.secondary`。示例 sm 选项左右 8，项间 4。工作区文档 Tab 使用 B1 的实底选中变体：26 高、左右 10、图标间距 6、圆角 5，选中 `surface.raised`，关闭按钮具有独立命中区。
-- **Sidebar / Tree**：全局导航宽 232、内距上/下 12、左右 10，导航项 30 高、左右 10、间距 4、圆角 6。文件侧栏宽 232、内距 10×8，Files/Outline/Assets/Skills 采用 Underline；树容器内距 4、1 px 描边，行高 sm 24、左右起始 8、圆角 4，每层缩进 14。普通 `text.primary`，选中 `state.selected` + `accent.text`，展开状态显示 chevron，焦点保留。Outline 示例行高 26、圆角 5、状态点 6 px。可展开行及可选区域用手形。
+- **Sidebar / Tree**：全局导航宽 232、内距上/下 12、左右 10，导航项 30 高、左右 10、间距 4、圆角 6。文件侧栏宽 232、内距 10×8，Files/Outline/Assets/Skills 采用 Underline；树容器内距 4、1 px 描边，行高 sm 24、左右起始 8、圆角 4，每层缩进 14。普通 `text.primary`，选中 `state.selected` + `accent.text`，展开状态显示 chevron，焦点保留。Outline 示例行高 26、圆角 5、状态点 6 px。
 - **工作区工具层**：B1 顶栏 44 高、横距 14、项距 12；文档标签条 34 高、横距 8；底栏 24 高、横距 10、项距 16。三者 `surface.panel`，1 px `border.subtle` 分层。CanvasToolbar / RunBar 34 高、1 px 边、圆角 8、`surface.raised`，前者内距 4、项距 2，后者左侧加到 10、项距 8。ZoomBar 166×34、4 内距、圆角 6，Minimap 168×104、圆角 6。工具切换态用选中标记，主运行操作使用强调色。Tactile 工作区组合遵循 style 的 panel inset/gap/elevation。
 - **AI 侧栏**：B1 宽 400，面板底色，Header 44 高／横内距 12，消息区域内距与项距 12，Composer 使用 sunken 及 1 px 描边。底部模型选择和上下文读数与正文分区，正文卡片按消息规范。窄窗可保留当前折叠和拖拽分栏行为。
 
@@ -217,7 +219,7 @@ Figma 没有本地文字样式，以下角色由可见文字层量得。AUTO 列
 
 ### 卡片、表格与设置
 
-- **Card / GroupBox**：通用卡片底 `surface.panel`，1 px 边框。GroupBox 例宽 420，内距及区间距 12/16、圆角 6/14，标题 16/22。交互卡悬停、按下和选中应用对应覆层，并使用手形。Project/Card 原件 262×186、圆角 8，封面区高 118，元信息横距 12，标题 13/18 medium、元信息 11/15、进度线 3 px。网格列宽随可用空间适配。Asset/GridItem 为 190×174、8 内距、项距 6、圆角 6，缩略区 172×110、圆角 4，12/17 元信息。
+- **Card / GroupBox**：通用卡片底 `surface.panel`，1 px 边框。GroupBox 例宽 420，内距及区间距 12/16、圆角 6/14，标题 16/22。交互卡悬停、按下和选中按 [交互规范 · 交互状态](UX_GUIDELINES.md#交互状态)。Project/Card 原件 262×186、圆角 8，封面区高 118，元信息横距 12，标题 13/18 medium、元信息 11/15、进度线 3 px。网格列宽随可用空间适配。Asset/GridItem 为 190×174、8 内距、项距 6、圆角 6，缩略区 172×110、圆角 4，12/17 元信息。
 - **表格**：按档行高 26/30/32/40，表头次级字、`surface.sunken`，普通行随面板、分隔线用 `border.subtle`。可选／可打开行展示 `state.hover`、`state.pressed`、`state.selected` 及键盘焦点。Project/TableRow 44 高，MCP 表 30 高（状态点 6），日志行 40，模型概览／详情用各自组件，文字与媒体模型新列表行 48。文字列可缩短显示，动作列保留余量，数字与技术标识可用等宽。
 - **设置外壳**：D 系列基准 1440×900。左导航 232，1 px 分隔，内容上 48／左右 48／下 40，节间距 20。页标题 26/36，页面动作和标题同排且靠右；不足宽时动作换行。页面主体纵向滚动，列表/详情布局按各屏样例。
 - **偏好组**：设置页内容列宽上限 720（`SETTINGS_COLUMN_MAX_WIDTH`，窄窗时为可用宽），在页标题下左对齐；同页所有卡片、组框、表格面和列表／详情区都占满该列（详情排在表格下方），共用左右边缘，页标题右侧操作与列右缘对齐。卡内距／组距 12/16，组行内距 10×12、左右间距 12，左边主标签和说明相隔 2，右边放即时设置（示例 Select 150、数值 80、Switch 自然宽）。较窄时说明换行，控件可移到文字下方。
@@ -231,7 +233,7 @@ Figma 没有本地文字样式，以下角色由可见文字层量得。AUTO 列
 | --- | --- |
 | Alert / Notification | Alert 示例宽 380，内距 10×12、图标距 10、圆角 6/10。基色 panel + hover，边框和图标按语义色。Notification 示例宽 340、内距 12×14、圆角 6/14、raised + border.default + Popover elevation，右上堆叠，14/20 文本、语义图标和可操作的关闭按钮。 [反馈](figma/familyFeedback.png) · [Alert](figma/variantsAlert.png) |
 | Tag / Badge / Kbd | Tag 纵距 2、横距按 Size、圆角 2/6。中性底 pressed + secondary 字，强调底 panel + accent.subtle / accent.text，语义变体沿用轻强调底，边框与文字取对应状态色。Badge 数字示例最小 14×14、圆角 999、横距 4，danger 底、`surface.canvas` 字。Kbd 独立键帽 raised、圆角 2、内距 1×5、键间 2，xs/sm 字 10/13 Mono。被动状态项保持箭头。 [标签族](figma/familyTags.png) · [Tag](figma/variantsTag.png) · [Kbd](figma/variantsKbd.png) |
-| Tree 辅件 / Empty / Pagination | Empty 样例宽 320、内距 24、项距 8、圆角 6/14，40×40 hover 色图标容器，标题 14/20 medium，说明 12/17 secondary。页面级 A6 为 panel + 1 px 边框、高 402 的居中区域。分页按钮项距 4，边长取按钮尺寸，当前项用 Secondary，禁用遵循通用规则。滚动条轨道低对比，拖动柄按 border.default / text.muted 悬停，保持现有滚动。 [树、分页、空状态及滚动条](figma/familyTree.png) · [项目空状态](figma/screenA6EmptyProjectsLight.png) |
+| Tree 辅件 / Empty / Pagination | Empty 样例宽 320、内距 24、项距 8、圆角 6/14，40×40 hover 色图标容器，标题 14/20 medium，说明 12/17 secondary。页面级空状态的高度由父级决定，构图见 [交互规范 · 空、加载、错误与成功](UX_GUIDELINES.md#空加载错误与成功)。分页按钮项距 4，边长取按钮尺寸，当前项用 Secondary，禁用遵循通用规则。滚动条轨道低对比，拖动柄按 border.default / text.muted 悬停，保持现有滚动。 [树、分页、空状态及滚动条](figma/familyTree.png) · [项目空状态](figma/screenA6EmptyProjectsLight.png) |
 | Slider / Progress / Spinner / Skeleton | Slider 4 高轨道、圆角 2、pressed 轨道、主色进度，14 px 拇指用 raised 基面加 2 px 强调边。Progress 条高 6、圆角 3，正常主色／错误 danger，标签间距 6。Spinner 样例直径 16/24，ProgressCircle 40。Skeleton 10 高、圆角 2、间距 8，底用 state.pressed。 [进度与加载](figma/familyProgress.png) |
 | Accordion / Separator | Accordion 收合标题有 chevron，边框 1、圆角 6/10，分组内展开内容沿用 Form 内距。Divider 用 border.subtle 或 GroupBox 内的 border.default，厚度由 divider_width 或屏幕显式定义，禁用命中。 [表单族](figma/familyForms.png) |
 | ColorPicker / ImageViewer | 调色框示例 200 宽、10 内距／项距、raised 和描边，有色块和 Hex 输入。图片查看器用 scrim，示例工具条高 32、4 内距、2 间隔、圆角 6、raised，缩放和关闭有独立命中区。 [颜色与图片](figma/familyMediaTools.png) |
