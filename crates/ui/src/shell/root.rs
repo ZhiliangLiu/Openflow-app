@@ -1,7 +1,10 @@
 use std::path::PathBuf;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::{apply_system_reduce_motion, h_flex, v_flex};
+use gpui_kit::base::{
+    ReduceMotionPreference, apply_system_reduce_motion, h_flex, set_reduce_motion_preference,
+    v_flex,
+};
 use gpui_kit::component::Size as ControlSize;
 use gpui_kit::component::avatar::Avatar;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -135,6 +138,15 @@ enum ShellRegion {
 }
 
 const SIDEBAR_COLLAPSED_SETTING: [&str; 3] = ["settings", "ui", "sidebar_collapsed"];
+const REDUCE_MOTION_SETTING: [&str; 3] = ["settings", "ui", "reduce_motion"];
+
+fn stored_reduce_motion(value: Option<&str>) -> ReduceMotionPreference {
+    match value {
+        Some("reduce") => ReduceMotionPreference::Reduce,
+        Some("allow") => ReduceMotionPreference::Allow,
+        _ => ReduceMotionPreference::System,
+    }
+}
 
 fn adjacent_region(current: ShellRegion, forward: bool, has_sidebar: bool) -> ShellRegion {
     if !has_sidebar {
@@ -210,6 +222,7 @@ pub struct AppShell {
     region: ShellRegion,
     sidebar_focus: FocusHandle,
     main_focus: FocusHandle,
+    reduce_motion_hydrated: bool,
     palette: Entity<CommandPalette>,
     tasks: Entity<TaskCenterPopover>,
     single: Option<tokio::sync::mpsc::Receiver<crate::shell::single_instance::LaunchRequest>>,
@@ -291,9 +304,12 @@ impl AppShell {
             cx.observe_window_bounds(window, |this, window, cx| {
                 this.window_bounds_changed(window, cx);
             }),
-            cx.observe_window_activation(window, |_, window, cx| {
+            cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     apply_system_reduce_motion(cx);
+                    if !this.reduce_motion_hydrated {
+                        this.load_reduce_motion_preference(cx);
+                    }
                 }
             }),
         ];
@@ -348,6 +364,7 @@ impl AppShell {
             },
             sidebar_focus,
             main_focus,
+            reduce_motion_hydrated: false,
             palette,
             tasks,
             single,
@@ -376,6 +393,7 @@ impl AppShell {
         crate::shell::menu_and_window::install_close_guard(window, close_state, cx);
         shell.subscribe_single_instance(cx);
         shell.load_sidebar_preference(cx);
+        shell.load_reduce_motion_preference(cx);
         install_shell_actions(cx.weak_entity(), window.window_handle(), cx);
         if let Some(workspace) = workspace_argument {
             shell.open_project_directory(workspace, cx);
@@ -544,6 +562,36 @@ impl AppShell {
                     shell.sidebar_collapsed = collapsed;
                     cx.notify();
                 }
+            });
+        })
+        .detach();
+    }
+
+    fn load_reduce_motion_preference(&mut self, cx: &mut Context<Self>) {
+        let handle = self.app_state.read(cx).handle().clone();
+        cx.spawn(async move |this, cx| {
+            let settings = match handle.settings().await {
+                Ok(settings) => settings,
+                Err(error) => {
+                    logging::warn!(
+                        error.code = %error.code(),
+                        "reduce motion preference unavailable"
+                    );
+                    return;
+                }
+            };
+            let stored = settings
+                .value("settings")
+                .and_then(|value| value.get(REDUCE_MOTION_SETTING[1]))
+                .and_then(|value| value.get(REDUCE_MOTION_SETTING[2]))
+                .and_then(serde_json::Value::as_str);
+            let preference = stored_reduce_motion(stored);
+            let Some(this) = this.upgrade() else {
+                return;
+            };
+            this.update(cx, |shell, cx| {
+                shell.reduce_motion_hydrated = true;
+                set_reduce_motion_preference(preference, cx);
             });
         })
         .detach();
