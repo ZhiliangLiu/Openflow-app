@@ -1,0 +1,45 @@
+---
+source: library/theme/src/app_theme.rs
+expression: "sections.join(\"\\n\\n\")"
+---
+Precision light
+border_strong: #b7b7b7
+border_hairline: #1a1a1a12
+accent_glow: #2563eb24
+scrim_soft: #00000031
+danger_surface: #c81e1e1a
+Text: #525252
+Language: #3e34b2
+Image: #b27f34
+Video: #b23453
+Audio: #34b2a9
+Tool: #7d34b2
+cover: LinearGradient(135, LinearColorStop { color: Hsla { h: 0.62777776, s: 0.45, l: 0.82, a: 1.0 }, percentage: 0.0 }, LinearColorStop { color: Hsla { h: 0.71944445, s: 0.45, l: 0.72, a: 1.0 }, percentage: 1.0 })
+accent: LinearGradient(135, LinearColorStop { color: Hsla { h: 0.6144781, s: 0.83193284, l: 0.53333336, a: 1.0 }, percentage: 0.0 }, LinearColorStop { color: Hsla { h: 0.63931555, s: 0.6175548, l: 0.5019792, a: 1.0 }, percentage: 1.0 })
+checker: Checkerboard(Hsla { h: 0.0, s: 0.0, l: 0.86, a: 1.0 }, 8)
+checker_base: Solid(Hsla { h: 0.0, s: 0.0, l: 0.96, a: 1.0 })
+hero: [LinearGradient(160, LinearColorStop { color: Hsla { h: 0.6144781, s: 0.83193284, l: 0.53333336, a: 0.08 }, percentage: 0.0 }, LinearColorStop { color: Hsla { h: 0.6144781, s: 0.83193284, l: 0.53333336, a: 0.0 }, percentage: 1.0 }), LinearGradient(220, LinearColorStop { color: Hsla { h: 0.6805556, s: 0.55, l: 0.45, a: 0.06 }, percentage: 0.0 }, LinearColorStop { color: Hsla { h: 0.6805556, s: 0.55, l: 0.45, a: 0.0 }, percentage: 1.0 })]
+floating: [BoxShadow { color: Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.12156863 }, offset: Point { x: 0px, y: 12px }, blur_radius: 32px, spread_radius: -8px, inset: false }]
+outset: [BoxShadow { color: Hsla { h: 0.6144781, s: 0.83193284, l: 0.53333336, a: 1.0 }, offset: Point { x: 0px, y: 0px }, blur_radius: 0px, spread_radius: 4px, inset: false }, BoxShadow { color: Hsla { h: 0.0, s: 0.0, l: 1.0, a: 1.0 }, offset: Point { x: 0px, y: 0px }, blur_radius: 0px, spread_radius: 2px, inset: false }]
+inset: [BoxShadow { color: Hsla { h: 0.6144781, s: 0.83193284, l: 0.53333336, a: 1.0 }, offset: Point { x: 0px, y: 0px }, blur_radius: 0px, spread_radius: 2px, inset: true }]
+
+Tactile dark
+border_strong: #535353
+border_hairline: #ededed14
+accent_glow: #2f6feb24
+scrim_soft: #0000004d
+danger_surface: #f8717129
+Text: #a8a8a8
+Language: #857cde
+Image: #deb77c
+Video: #de7c95
+Audio: #7cded8
+Tool: #b67cde
+cover: LinearGradient(135, LinearColorStop { color: Hsla { h: 0.62777776, s: 0.4, l: 0.3, a: 1.0 }, percentage: 0.0 }, LinearColorStop { color: Hsla { h: 0.71944445, s: 0.4, l: 0.22, a: 1.0 }, percentage: 1.0 })
+accent: LinearGradient(135, LinearColorStop { color: Hsla { h: 0.6099291, s: 0.8245615, l: 0.5529412, a: 1.0 }, percentage: 0.0 }, LinearColorStop { color: Hsla { h: 0.63316053, s: 0.7251462, l: 0.6244706, a: 1.0 }, percentage: 1.0 })
+checker: Checkerboard(Hsla { h: 0.0, s: 0.0, l: 0.26, a: 1.0 }, 8)
+checker_base: Solid(Hsla { h: 0.0, s: 0.0, l: 0.2, a: 1.0 })
+hero: [LinearGradient(160, LinearColorStop { color: Hsla { h: 0.6099291, s: 0.8245615, l: 0.5529412, a: 0.08 }, percentage: 0.0 }, LinearColorStop { color: Hsla { h: 0.6099291, s: 0.8245615, l: 0.5529412, a: 0.0 }, percentage: 1.0 }), LinearGradient(220, LinearColorStop { color: Hsla { h: 0.6805556, s: 0.6, l: 0.68, a: 0.06 }, percentage: 0.0 }, LinearColorStop { color: Hsla { h: 0.6805556, s: 0.6, l: 0.68, a: 0.0 }, percentage: 1.0 })]
+floating: [BoxShadow { color: Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.6 }, offset: Point { x: 0px, y: 24px }, blur_radius: 56px, spread_radius: -12px, inset: false }, BoxShadow { color: Hsla { h: 0.0, s: 0.0, l: 1.0, a: 0.078431375 }, offset: Point { x: 0px, y: 1px }, blur_radius: 0px, spread_radius: 0px, inset: true }]
+outset: [BoxShadow { color: Hsla { h: 0.601626, s: 1.0, l: 0.6784314, a: 1.0 }, offset: Point { x: 0px, y: 0px }, blur_radius: 0px, spread_radius: 4px, inset: false }, BoxShadow { color: Hsla { h: 0.0, s: 0.0, l: 0.14901961, a: 1.0 }, offset: Point { x: 0px, y: 0px }, blur_radius: 0px, spread_radius: 2px, inset: false }]
+inset: [BoxShadow { color: Hsla { h: 0.601626, s: 1.0, l: 0.6784314, a: 1.0 }, offset: Point { x: 0px, y: 0px }, blur_radius: 0px, spread_radius: 2px, inset: true }]

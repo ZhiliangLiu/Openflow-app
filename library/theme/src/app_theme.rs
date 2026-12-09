@@ -7,11 +7,16 @@ use crate::color::composite_over;
 use crate::color::mix_srgb;
 use crate::color::raise_contrast;
 use crate::palette::ColorPalette;
+use gpui_kit::Background;
 use gpui_kit::BoxShadow;
 use gpui_kit::Global;
 use gpui_kit::Hsla;
+use gpui_kit::Pixels;
 use gpui_kit::Rgba;
-use gpui_kit::point;
+use gpui_kit::checkerboard;
+use gpui_kit::hsla;
+use gpui_kit::linear_color_stop;
+use gpui_kit::linear_gradient;
 use gpui_kit::px;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -21,7 +26,43 @@ pub enum Elevation {
     Node,
     Panel,
     Popover,
+    Overlay,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Category {
+    Text,
+    Language,
+    Image,
+    Video,
+    Audio,
+    Tool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Interaction {
+    Rest,
+    Hover,
+    Pressed,
+    Selected,
+    SelectedHover,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FocusRingPlacement {
+    Outset,
+    Inset,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaBackdrop {
+    Dark,
+    Light,
+    Gray,
+    Checker,
+}
+
+const MEDIA_LIGHT: Hsla = hsla(0., 0., 0.96, 1.);
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AppTheme {
@@ -65,46 +106,188 @@ impl AppTheme {
     }
 
     pub fn accent_pressed(&self) -> Hsla {
-        composite_over(self.colors.accent.hover, self.colors.state.pressed)
+        self.state_layer(self.colors.accent.hover, Interaction::Pressed)
+    }
+
+    pub fn border_strong(&self) -> Hsla {
+        mix_srgb(
+            self.colors.border.default.into(),
+            self.colors.text.muted.into(),
+            0.65,
+        )
+        .into()
+    }
+
+    pub fn border_hairline(&self) -> Hsla {
+        self.colors.text.primary.alpha(match self.mode {
+            ResolvedMode::Light => 0.07,
+            ResolvedMode::Dark => 0.08,
+        })
+    }
+
+    pub fn accent_glow(&self) -> Hsla {
+        self.colors.accent.default.alpha(0.14)
+    }
+
+    pub fn scrim_soft(&self) -> Hsla {
+        self.colors.surface.scrim.opacity(0.6)
+    }
+
+    pub fn danger_surface(&self) -> Hsla {
+        self.colors.status.danger.alpha(match self.mode {
+            ResolvedMode::Light => 0.10,
+            ResolvedMode::Dark => 0.16,
+        })
+    }
+
+    pub fn category(&self, category: Category) -> Hsla {
+        let hue = match category {
+            Category::Text => return self.colors.text.secondary,
+            Category::Language => 245.,
+            Category::Image => 36.,
+            Category::Video => 345.,
+            Category::Audio => 176.,
+            Category::Tool => 275.,
+        };
+        let (saturation, lightness) = match self.mode {
+            ResolvedMode::Light => (0.55, 0.45),
+            ResolvedMode::Dark => (0.60, 0.68),
+        };
+        hsla(hue / 360., saturation, lightness, 1.)
+    }
+
+    pub fn state_layer(&self, base: Hsla, state: Interaction) -> Hsla {
+        let tokens = &self.colors.state;
+        match state {
+            Interaction::Rest => base,
+            Interaction::Hover => composite_over(base, tokens.hover),
+            Interaction::Pressed => composite_over(base, tokens.pressed),
+            Interaction::Selected => composite_over(base, tokens.selected),
+            Interaction::SelectedHover => {
+                composite_over(composite_over(base, tokens.selected), tokens.hover)
+            }
+        }
+    }
+
+    pub fn focus_ring(&self, placement: FocusRingPlacement, gap: Hsla) -> Vec<BoxShadow> {
+        let width = self.style.focus_ring_width();
+        let focus = BoxShadow::new(px(0.), px(0.), self.colors.border.focus);
+        match placement {
+            FocusRingPlacement::Outset => vec![
+                focus.spread_radius(width * 2.),
+                BoxShadow::new(px(0.), px(0.), gap).spread_radius(width),
+            ],
+            FocusRingPlacement::Inset => vec![focus.spread_radius(width).inset()],
+        }
     }
 
     pub fn shadow(&self, elevation: Elevation) -> Vec<BoxShadow> {
+        self.elevation_shadow(elevation)
+            .into_iter()
+            .chain(self.top_highlight())
+            .collect()
+    }
+
+    pub fn floating_shadow(&self, elevation: Elevation) -> Vec<BoxShadow> {
+        let highlight = match self.mode {
+            ResolvedMode::Light => self.top_highlight(),
+            ResolvedMode::Dark => Some(self.highlight(px(1.))),
+        };
+        self.elevation_shadow(elevation)
+            .into_iter()
+            .chain(highlight)
+            .collect()
+    }
+
+    fn elevation_shadow(&self, elevation: Elevation) -> Option<BoxShadow> {
         let tokens = &self.style.elevation;
         let (blur, offset_y, spread) = match elevation {
             Elevation::Control => (tokens.control_blur, tokens.control_y, px(0.)),
             Elevation::Node => (tokens.node_blur, tokens.node_y, px(0.)),
             Elevation::Panel => (tokens.panel_blur, tokens.panel_y, tokens.panel_spread),
             Elevation::Popover => (tokens.popover_blur, tokens.popover_y, tokens.popover_spread),
+            Elevation::Overlay => (tokens.overlay_blur, tokens.overlay_y, tokens.overlay_spread),
         };
-        let mut shadows = Vec::new();
-        if blur != px(0.) || offset_y != px(0.) || spread != px(0.) {
-            shadows.push(BoxShadow {
-                color: self.colors.effect.shadow,
-                offset: point(px(0.), offset_y),
-                blur_radius: blur,
-                spread_radius: spread,
-                inset: false,
-            });
-        }
-        if let Some(highlight) = self.top_highlight() {
-            shadows.push(highlight);
-        }
-        shadows
+        (blur != px(0.) || offset_y != px(0.) || spread != px(0.)).then(|| {
+            BoxShadow::new(px(0.), offset_y, self.colors.effect.shadow)
+                .blur_radius(blur)
+                .spread_radius(spread)
+        })
     }
 
     pub fn top_highlight(&self) -> Option<BoxShadow> {
         let offset_y = self.style.highlight.offset_y;
-        if offset_y == px(0.) {
-            return None;
-        }
-        Some(BoxShadow {
-            color: self.colors.effect.highlight,
-            offset: point(px(0.), offset_y),
-            blur_radius: px(0.),
-            spread_radius: px(0.),
-            inset: true,
-        })
+        (offset_y != px(0.)).then(|| self.highlight(offset_y))
     }
+
+    fn highlight(&self, offset_y: Pixels) -> BoxShadow {
+        BoxShadow::new(px(0.), offset_y, self.colors.effect.highlight).inset()
+    }
+
+    pub fn cover_gradient(&self, seed: u64) -> Background {
+        let hue = (seed % 360) as f32;
+        let separation = (28 + (seed / 360) % 17) as f32;
+        let (saturation, from_lightness, to_lightness) = match self.mode {
+            ResolvedMode::Light => (0.45, 0.82, 0.72),
+            ResolvedMode::Dark => (0.40, 0.30, 0.22),
+        };
+        let from = hsla(hue / 360., saturation, from_lightness, 1.);
+        let to = hsla(
+            (hue + separation) % 360. / 360.,
+            saturation,
+            to_lightness,
+            1.,
+        );
+        gradient(135., from, to)
+    }
+
+    pub fn hero_wash(&self) -> [Background; 2] {
+        let accent = self.colors.accent.default;
+        let language = self.category(Category::Language);
+        [
+            gradient(160., accent.alpha(0.08), accent.alpha(0.)),
+            gradient(220., language.alpha(0.06), language.alpha(0.)),
+        ]
+    }
+
+    pub fn accent_gradient(&self) -> Background {
+        let accent = self.colors.accent.default;
+        let end = mix_srgb(accent.into(), self.category(Category::Language).into(), 0.5);
+        gradient(135., accent, end.into())
+    }
+
+    pub fn media_backdrop(&self, backdrop: MediaBackdrop) -> Background {
+        match backdrop {
+            MediaBackdrop::Dark => hsla(0., 0., 0.08, 1.).into(),
+            MediaBackdrop::Light => MEDIA_LIGHT.into(),
+            MediaBackdrop::Gray => hsla(0., 0., 0.46, 1.).into(),
+            MediaBackdrop::Checker => self.media_checker(12.),
+        }
+    }
+
+    pub fn media_checker(&self, size: f32) -> Background {
+        let lightness = match self.mode {
+            ResolvedMode::Light => 0.86,
+            ResolvedMode::Dark => 0.26,
+        };
+        checkerboard(hsla(0., 0., lightness, 1.), size)
+    }
+
+    pub fn media_checker_base(&self) -> Background {
+        match self.mode {
+            ResolvedMode::Light => MEDIA_LIGHT,
+            ResolvedMode::Dark => hsla(0., 0., 0.20, 1.),
+        }
+        .into()
+    }
+}
+
+fn gradient(angle: f32, from: Hsla, to: Hsla) -> Background {
+    linear_gradient(
+        angle,
+        linear_color_stop(from, 0.),
+        linear_color_stop(to, 1.),
+    )
 }
 
 fn apply_accent_override(colors: &mut ColorTokens, color: Rgba, mode: ResolvedMode) {
@@ -177,16 +360,36 @@ fn on_accent(default: Hsla, hover: Hsla, surfaces: &crate::SurfaceColors) -> Hsl
 #[cfg(test)]
 mod tests {
     use super::AppTheme;
+    use super::Category;
     use super::Elevation;
+    use super::FocusRingPlacement;
+    use super::Interaction;
+    use super::MediaBackdrop;
     use super::ResolvedMode;
     use super::StyleTheme;
     use super::StyleTokens;
+    use super::gradient;
+    use crate::color::composite_over;
     use crate::color::contrast_ratio;
     use crate::color::hex_string;
     use crate::color::parse_hex_color;
     use crate::contrast::contrast_failures;
     use crate::palette::ColorPalette;
     use crate::palette::builtin_palettes;
+    use gpui_kit::BoxShadow;
+    use gpui_kit::Rgba;
+    use gpui_kit::checkerboard;
+    use gpui_kit::hsla;
+    use gpui_kit::px;
+
+    const CATEGORIES: [Category; 6] = [
+        Category::Text,
+        Category::Language,
+        Category::Image,
+        Category::Video,
+        Category::Audio,
+        Category::Tool,
+    ];
 
     fn palette_by_id(id: &str) -> ColorPalette {
         builtin_palettes()
@@ -386,6 +589,200 @@ mod tests {
         assert!(highlight.inset);
         assert_eq!(highlight.offset.y, gpui_kit::px(1.));
         assert_eq!(highlight.color, tactile.colors.effect.highlight);
+    }
+
+    #[test]
+    fn floating_shadows_have_one_dark_highlight_in_each_style() {
+        let palette = palette_by_id("graphite");
+        for style in [StyleTheme::Precision, StyleTheme::Tactile] {
+            let dark = AppTheme::resolve(style, &palette, ResolvedMode::Dark, None);
+            let light = AppTheme::resolve(style, &palette, ResolvedMode::Light, None);
+            for elevation in [Elevation::Popover, Elevation::Overlay] {
+                let floating = dark.floating_shadow(elevation);
+                let expected_highlight =
+                    BoxShadow::new(px(0.), px(1.), dark.colors.effect.highlight).inset();
+                assert_eq!(floating.len(), 2);
+                assert_eq!(floating.last(), Some(&expected_highlight));
+                assert_eq!(light.floating_shadow(elevation), light.shadow(elevation));
+            }
+        }
+    }
+
+    #[test]
+    fn category_colors_are_stable_and_distinct() {
+        for mode in [ResolvedMode::Light, ResolvedMode::Dark] {
+            let reference = AppTheme::resolve(
+                StyleTheme::Precision,
+                &palette_by_id("graphite"),
+                mode,
+                None,
+            );
+            for palette in builtin_palettes() {
+                let theme = AppTheme::resolve(StyleTheme::Tactile, &palette, mode, None);
+                assert_eq!(theme.category(Category::Text), theme.colors.text.secondary);
+                for (index, category) in CATEGORIES.into_iter().enumerate() {
+                    let color = theme.category(category);
+                    if category != Category::Text {
+                        assert_eq!(color, reference.category(category));
+                    }
+                    assert!(
+                        CATEGORIES[..index]
+                            .iter()
+                            .all(|previous| color != theme.category(*previous))
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cover_gradient_depends_on_seed_and_appearance() {
+        let graphite = palette_by_id("graphite");
+        let tide = palette_by_id("tide");
+        let light = AppTheme::resolve(StyleTheme::Precision, &graphite, ResolvedMode::Light, None);
+        let other = AppTheme::resolve(StyleTheme::Tactile, &tide, ResolvedMode::Light, None);
+        let dark = AppTheme::resolve(StyleTheme::Precision, &graphite, ResolvedMode::Dark, None);
+        let cover = light.cover_gradient(u64::MAX);
+        assert_eq!(cover, other.cover_gradient(u64::MAX));
+        assert_ne!(cover, light.cover_gradient(u64::MAX - 1));
+        assert_ne!(cover, dark.cover_gradient(u64::MAX));
+        assert_eq!(
+            light.cover_gradient(360 * 16 + 350),
+            gradient(
+                135.,
+                hsla(350. / 360., 0.45, 0.82, 1.),
+                hsla(34. / 360., 0.45, 0.72, 1.),
+            )
+        );
+    }
+
+    #[test]
+    fn state_layers_composite_over_translucent_base() {
+        let mut theme = AppTheme::resolve(
+            StyleTheme::Precision,
+            &palette_by_id("tide"),
+            ResolvedMode::Dark,
+            None,
+        );
+        theme.colors.state.selected = hsla(0.5, 1., 0.5, 0.25);
+        theme.colors.state.hover = hsla(0.25, 1., 0.5, 0.5);
+        let base = hsla(0.75, 1., 0.5, 0.75);
+        let state = &theme.colors.state;
+        let selected = composite_over(base, state.selected);
+        for (interaction, expected) in [
+            (Interaction::Rest, base),
+            (Interaction::Hover, composite_over(base, state.hover)),
+            (Interaction::Pressed, composite_over(base, state.pressed)),
+            (Interaction::Selected, selected),
+            (
+                Interaction::SelectedHover,
+                composite_over(selected, state.hover),
+            ),
+        ] {
+            assert_eq!(theme.state_layer(base, interaction), expected);
+        }
+    }
+
+    #[test]
+    fn media_backdrops_are_neutral_for_every_palette() {
+        for palette in builtin_palettes() {
+            for mode in [ResolvedMode::Light, ResolvedMode::Dark] {
+                let theme = AppTheme::resolve(StyleTheme::Precision, &palette, mode, None);
+                for (backdrop, lightness) in [
+                    (MediaBackdrop::Dark, 0.08),
+                    (MediaBackdrop::Light, 0.96),
+                    (MediaBackdrop::Gray, 0.46),
+                ] {
+                    assert_eq!(
+                        theme.media_backdrop(backdrop),
+                        hsla(0., 0., lightness, 1.).into()
+                    );
+                }
+                let (square, base) = match mode {
+                    ResolvedMode::Light => (0.86, 0.96),
+                    ResolvedMode::Dark => (0.26, 0.20),
+                };
+                let square = hsla(0., 0., square, 1.);
+                assert_eq!(
+                    theme.media_backdrop(MediaBackdrop::Checker),
+                    checkerboard(square, 12.)
+                );
+                assert_eq!(theme.media_checker(8.), checkerboard(square, 8.));
+                assert_eq!(theme.media_checker_base(), hsla(0., 0., base, 1.).into());
+            }
+        }
+    }
+
+    #[test]
+    fn accent_gradient_uses_the_resolved_accent() {
+        let override_accent = Rgba {
+            r: 0.2,
+            g: 0.4,
+            b: 0.6,
+            a: 1.,
+        };
+        for mode in [ResolvedMode::Light, ResolvedMode::Dark] {
+            let theme = AppTheme::resolve(
+                StyleTheme::Precision,
+                &palette_by_id("graphite"),
+                mode,
+                Some(override_accent),
+            );
+            let start = theme.colors.accent.default;
+            assert_eq!(start, override_accent.into());
+            let accent: Rgba = start.into();
+            let language: Rgba = theme.category(Category::Language).into();
+            let midpoint = Rgba {
+                r: (accent.r + language.r) / 2.,
+                g: (accent.g + language.g) / 2.,
+                b: (accent.b + language.b) / 2.,
+                a: 1.,
+            };
+            assert_eq!(
+                theme.accent_gradient(),
+                gradient(135., start, midpoint.into())
+            );
+        }
+    }
+
+    #[test]
+    fn derived_theme_tokens_match_spec() {
+        let palette = palette_by_id("graphite");
+        let mut sections = Vec::new();
+        for (style, mode) in [
+            (StyleTheme::Precision, ResolvedMode::Light),
+            (StyleTheme::Tactile, ResolvedMode::Dark),
+        ] {
+            let theme = AppTheme::resolve(style, &palette, mode, None);
+            let colors = [
+                ("border_strong", theme.border_strong()),
+                ("border_hairline", theme.border_hairline()),
+                ("accent_glow", theme.accent_glow()),
+                ("scrim_soft", theme.scrim_soft()),
+                ("danger_surface", theme.danger_surface()),
+            ]
+            .map(|(name, color)| format!("{name}: {}", hex_string(color)));
+            let categories = CATEGORIES
+                .map(|category| format!("{category:?}: {}", hex_string(theme.category(category))));
+            let backgrounds = [
+                ("cover", theme.cover_gradient(2026)),
+                ("accent", theme.accent_gradient()),
+                ("checker", theme.media_checker(8.)),
+                ("checker_base", theme.media_checker_base()),
+            ]
+            .map(|(name, background)| format!("{name}: {background:?}"));
+            sections.push(format!(
+                "{style:?} {mode}\n{}\n{}\n{}\nhero: {:?}\nfloating: {:?}\noutset: {:?}\ninset: {:?}",
+                colors.join("\n"),
+                categories.join("\n"),
+                backgrounds.join("\n"),
+                theme.hero_wash(),
+                theme.floating_shadow(Elevation::Overlay),
+                theme.focus_ring(FocusRingPlacement::Outset, theme.colors.surface.raised),
+                theme.focus_ring(FocusRingPlacement::Inset, theme.colors.surface.raised),
+            ));
+        }
+        insta::assert_snapshot!(sections.join("\n\n"));
     }
 
     #[test]

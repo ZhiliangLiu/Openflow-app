@@ -1,12 +1,20 @@
 use crate::AppTheme;
+use crate::CubicBezier;
+use crate::Interaction;
+use crate::MotionTokens;
 use crate::ResolvedMode;
+use crate::SpringTokens;
 use crate::TypographyRole;
-use crate::color::composite_over;
 use gpui_kit::App;
 use gpui_kit::SharedString;
+use gpui_kit::base::Easing;
+use gpui_kit::base::Spring;
+use gpui_kit::component::MotionTokens as KitMotionTokens;
 use gpui_kit::component::Theme;
 use gpui_kit::component::ThemeMode;
 use gpui_kit::px;
+use gpui_kit::rems;
+use std::sync::Once;
 
 pub fn install(theme: AppTheme, cx: &mut App) {
     cx.set_global(theme.clone());
@@ -65,9 +73,9 @@ pub fn apply_to_kit(theme: &AppTheme, kit: &mut Theme) {
     let style = &theme.style;
     let on_accent = colors.text.on_accent;
     let accent_pressed = theme.accent_pressed();
-    let danger_hover = composite_over(colors.status.danger, colors.state.hover);
-    let danger_pressed = composite_over(colors.status.danger, colors.state.pressed);
-    let secondary_pressed = composite_over(colors.state.pressed, colors.state.hover);
+    let danger_hover = theme.state_layer(colors.status.danger, Interaction::Hover);
+    let danger_pressed = theme.state_layer(colors.status.danger, Interaction::Pressed);
+    let secondary_pressed = theme.state_layer(colors.state.pressed, Interaction::Hover);
 
     kit.mode = match theme.mode {
         ResolvedMode::Light => ThemeMode::Light,
@@ -150,8 +158,8 @@ pub fn apply_to_kit(theme: &AppTheme, kit: &mut Theme) {
     kit.scrollbar_thumb = colors.border.default;
     kit.scrollbar_thumb_hover = colors.text.muted;
     kit.button = colors.surface.raised;
-    kit.button_hover = composite_over(colors.surface.raised, colors.state.hover);
-    kit.button_active = composite_over(colors.surface.raised, colors.state.pressed);
+    kit.button_hover = theme.state_layer(colors.surface.raised, Interaction::Hover);
+    kit.button_active = theme.state_layer(colors.surface.raised, Interaction::Pressed);
     kit.button_foreground = colors.text.primary;
     kit.button_primary = colors.accent.default;
     kit.button_primary_hover = colors.accent.hover;
@@ -206,21 +214,66 @@ pub fn apply_to_kit(theme: &AppTheme, kit: &mut Theme) {
         .into();
     kit.shadow = true;
     kit.focus_ring = true;
+    apply_motion(&style.motion, &mut kit.motion);
+}
+
+fn apply_motion(motion: &MotionTokens, kit: &mut KitMotionTokens) {
+    let defaults = KitMotionTokens::default();
+    kit.duration_instant = motion.instant;
+    kit.duration_fast = motion.fast;
+    kit.duration_normal = motion.normal;
+    kit.duration_slow = motion.emphasis;
+    kit.easing_enter = kit_easing(motion.easing_enter, defaults.easing_enter);
+    kit.easing_exit = kit_easing(motion.easing_exit, defaults.easing_exit);
+    kit.easing_move = kit_easing(motion.easing_move, defaults.easing_move);
+    kit.spring_control = kit_spring(motion.spring_control, defaults.spring_control);
+    kit.spring_move = kit_spring(motion.spring_move, defaults.spring_move);
+    kit.distance_short = rems(f32::from(motion.distance_short) / 16.);
+    kit.distance_medium = rems(f32::from(motion.distance_medium) / 16.);
+}
+
+fn kit_easing(curve: CubicBezier, fallback: Easing) -> Easing {
+    static WARNED: Once = Once::new();
+    match Easing::cubic_bezier(curve.x1, curve.y1, curve.x2, curve.y2) {
+        Ok(easing) => easing,
+        Err(error) => {
+            WARNED.call_once(|| tracing::warn!(%error, "invalid theme easing; using Kit default"));
+            fallback
+        }
+    }
+}
+
+fn kit_spring(tokens: SpringTokens, fallback: Spring) -> Spring {
+    static WARNED: Once = Once::new();
+    match Spring::new(tokens.response).try_with_damping(tokens.damping) {
+        Ok(spring) => spring,
+        Err(error) => {
+            WARNED.call_once(|| tracing::warn!(%error, "invalid theme spring; using Kit default"));
+            fallback
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     extern crate gpui_kit as gpui;
 
+    use super::apply_motion;
     use super::install;
     use crate::AppTheme;
+    use crate::MotionTokens;
     use crate::ResolvedMode;
     use crate::StyleTheme;
     use crate::palette::builtin_palettes;
     use gpui_kit::TestAppContext;
+    use gpui_kit::base::Easing;
+    use gpui_kit::base::Spring;
     use gpui_kit::base::ThemeAppearance;
+    use gpui_kit::component::MotionTokens as KitMotionTokens;
     use gpui_kit::component::Theme;
     use gpui_kit::component::ThemeMode;
+    use gpui_kit::rems;
+    use std::time::Duration;
 
     fn app_theme(style: StyleTheme, palette_id: &str, mode: ResolvedMode) -> AppTheme {
         let palette = builtin_palettes()
@@ -305,5 +358,56 @@ mod tests {
             assert_eq!(kit.background, dark.colors.surface.canvas);
             assert_eq!(kit.mode, ThemeMode::Dark);
         });
+    }
+
+    #[gpui_kit::test]
+    fn kit_motion_follows_style_switch_in_the_same_mode(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            let defaults = KitMotionTokens::default();
+            for (style, fast, normal, emphasis, slow) in [
+                (StyleTheme::Tactile, 120, 200, 280, 340),
+                (StyleTheme::Precision, 100, 160, 240, 300),
+            ] {
+                let [fast, normal, emphasis, slow] =
+                    [fast, normal, emphasis, slow].map(Duration::from_millis);
+                install(app_theme(style, "graphite", ResolvedMode::Dark), cx);
+                let motion = &Theme::global(cx).motion;
+                assert_eq!(motion.duration_instant, Duration::ZERO);
+                assert_eq!(motion.duration_fast, fast);
+                assert_eq!(motion.duration_normal, normal);
+                assert_eq!(motion.duration_slow, emphasis);
+                assert_eq!(motion.distance_short, rems(0.25));
+                assert_eq!(motion.distance_medium, rems(0.5));
+                for (easing, expected) in [
+                    (&motion.easing_enter, &defaults.easing_enter),
+                    (&motion.easing_exit, &defaults.easing_exit),
+                    (&motion.easing_move, &defaults.easing_move),
+                ] {
+                    assert_eq!(format!("{easing:?}"), format!("{expected:?}"));
+                }
+                assert_eq!(
+                    format!("{:?}", motion.spring_control),
+                    format!("{:?}", Spring::new(normal))
+                );
+                assert_eq!(
+                    format!("{:?}", motion.spring_move),
+                    format!("{:?}", Spring::new(slow).with_damping(0.85))
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn invalid_easing_uses_kit_default_even_after_previous_projection() {
+        let mut kit = KitMotionTokens::default();
+        kit.easing_enter = Easing::Linear;
+        let mut motion = MotionTokens::default();
+        motion.easing_enter.x1 = -1.;
+        apply_motion(&motion, &mut kit);
+        assert_eq!(
+            format!("{:?}", kit.easing_enter),
+            format!("{:?}", KitMotionTokens::default().easing_enter)
+        );
     }
 }
