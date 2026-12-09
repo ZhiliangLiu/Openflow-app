@@ -17,6 +17,7 @@
 | [组件接口](COMPONENTS.md) | 共享组件的统一接口、每个组件的 API 与替代的旧代码、新增主题令牌及其向 gpui-kit 的投影 | 写代码之前确认该用哪个共享组件 |
 | [界面目标](SCREENS.md) | 每个路由与浮层的验收目标、原型与表现力定位 | 改某个具体界面、做截图验收 |
 | [工作包](WORK_PLAN.md) | 设计落地的工作包与验收 | 安排工作 |
+| [评审清单](REVIEW_CHECKLIST.md) | 评审任何界面 diff 时逐项检查的清单，每项链接到它检查的规则；标出可机检的条目 | 每次界面改动后的代码评审 |
 
 文档之间的优先级：数值以 [设计规范](DESIGN_SPEC.md) 为准；规则以拥有该主题的文档为准，其他文档只引用。截图验收使用 `ui_snapshot`（`crates/ui/README.md`），界面名与路由、浮层 slug 一致。
 
@@ -146,3 +147,11 @@
 | 格式化大小、时长、日期、相对时间、费用 | [文案与格式 · 数据格式](WRITING.md#数据格式) | `crate::format` |
 | 英文版按钮放不下 | [文案与格式 · 中英文差异与文本扩展](WRITING.md#中英文差异与文本扩展) | — |
 | 语气该正式还是温暖 | [文案与格式 · 语气](WRITING.md#语气) | — |
+
+### 评审与约束
+
+| 我要… / 我遇到… | 规则 | 组件 |
+| --- | --- | --- |
+| 评审一个界面改动 | [评审清单](REVIEW_CHECKLIST.md) | — |
+| 编码代理写界面代码前该读什么 | `crates/ui/AGENTS.md`、`.agents/skills/openflow-ui/SKILL.md` | — |
+| 风格检查测试报错 | [评审清单](REVIEW_CHECKLIST.md)（标 [机检] 的条目） | `crates/ui/tests/style_hygiene.rs` |
