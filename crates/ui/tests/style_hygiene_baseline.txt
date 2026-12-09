@@ -75,8 +75,6 @@ src/settings/logs.rs clickable 1
 src/settings/logs.rs duration 5
 src/settings/logs.rs icon_concept 3
 src/settings/logs.rs state_style 1
-src/settings/models.rs clickable 3
-src/settings/models.rs state_style 1
 src/shell/command_palette.rs clickable 1
 src/shell/command_palette.rs icon_concept 10
 src/shell/root.rs clickable 2
