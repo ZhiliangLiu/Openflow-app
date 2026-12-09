@@ -558,7 +558,11 @@ impl AppShell {
                     PaletteAction::OpenProject(directory) => {
                         this.open_project_directory(directory.clone(), cx);
                     }
-                    PaletteAction::OpenFile(target) => {
+                    PaletteAction::OpenFile { target, .. } => {
+                        let (snapshot, _) = this.app_state.read(cx).handle().subscribe();
+                        if !action.applies_to_project(snapshot.project()) {
+                            return;
+                        }
                         this.navigate(Route::Workspace, cx);
                         this.route_view(window, cx);
                         if let Some(workspace) = &this.workspace {
