@@ -50,6 +50,8 @@ pub enum Concept {
     Appearance,
     Personalization,
     About,
+    Sidebar,
+    Focus,
 }
 
 pub fn concept(concept: Concept) -> IconName {
@@ -97,6 +99,8 @@ pub fn concept(concept: Concept) -> IconName {
         Concept::Appearance => IconName::Palette,
         Concept::Personalization => IconName::UserPen,
         Concept::About => IconName::Info,
+        Concept::Sidebar => IconName::PanelLeft,
+        Concept::Focus => IconName::Focus,
     }
 }
 
@@ -217,6 +221,8 @@ mod tests {
         assert_eq!(concept(Concept::Reveal), IconName::FolderOpen);
         assert_eq!(concept(Concept::Personalization), IconName::UserPen);
         assert_eq!(concept(Concept::About), IconName::Info);
+        assert_eq!(concept(Concept::Sidebar), IconName::PanelLeft);
+        assert_eq!(concept(Concept::Focus), IconName::Focus);
     }
 
     #[test]

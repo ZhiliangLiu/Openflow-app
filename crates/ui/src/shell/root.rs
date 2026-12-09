@@ -1124,8 +1124,7 @@ impl Render for AppShell {
                     }
                 }),
             )
-            .child(route_view.cached(StyleRefinement::default().size_full()))
-            .child(self.palette.clone());
+            .child(route_view.cached(StyleRefinement::default().size_full()));
         let mut shell = h_flex()
             .items_stretch()
             .size_full()
@@ -1147,9 +1146,9 @@ impl Render for AppShell {
             );
         }
         shell = shell.child(content);
-        let root = div().relative().size_full().child(shell);
+        let mut root = div().relative().size_full().child(shell);
         if overlay_sidebar {
-            root.child(
+            root = root.child(
                 div()
                     .absolute()
                     .top_0()
@@ -1173,10 +1172,9 @@ impl Render for AppShell {
                         cx.notify();
                     }))
                     .child(self.sidebar(window, cx)),
-            )
-        } else {
-            root
+            );
         }
+        root.child(self.palette.clone())
     }
 }
 

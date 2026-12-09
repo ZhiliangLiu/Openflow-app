@@ -8,6 +8,7 @@ use app::{
     AppError, AppEvent, AppEventDelivery, AppHandle, ProjectEntry, ProjectSummary, WorkspacePath,
 };
 use gpui_kit::assets::IconName;
+use gpui_kit::base::motion::Presence;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
 use gpui_kit::component::kbd::Kbd;
@@ -19,13 +20,16 @@ use theme::{AppTheme, TypographyRole};
 
 use crate::design::icons::{Concept, concept};
 use crate::design::{Surface, SurfaceVariant, typography};
+use crate::motion::{MotionChannel, MotionDuration, MotionEasing, transition_policy};
 use crate::shell::menu_and_window::{
-    NewProject, OpenProject, OpenSettings, QuickOpen, ToggleSidebar,
+    CycleRegionBackward, CycleRegionForward, NewProject, OpenProject, OpenSettings, QuickOpen,
+    ToggleSidebar,
 };
 use crate::shell::root::{Route, SettingsSection};
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 use crate::workspace::file_tree::{is_canvas_path, is_document_path};
 use crate::workspace::tabs::WorkspaceTabTarget;
+use crate::workspace::workspace::{ToggleLeftPanel, ToggleRightPanel};
 
 const RECENT_LIMIT: usize = 5;
 const SECTION_LIMIT: usize = 100;
@@ -81,6 +85,10 @@ enum PaletteCommand {
     PickProjectDirectory,
     OpenSettings,
     ToggleSidebar,
+    ToggleLeftPanel,
+    ToggleRightPanel,
+    CycleRegionForward,
+    CycleRegionBackward,
     SearchProjectFiles,
 }
 
@@ -92,13 +100,22 @@ impl PaletteCommand {
             PaletteCommand::PickProjectDirectory => Some(Box::new(OpenProject)),
             PaletteCommand::OpenSettings => Some(Box::new(OpenSettings)),
             PaletteCommand::ToggleSidebar => Some(Box::new(ToggleSidebar)),
+            PaletteCommand::ToggleLeftPanel => Some(Box::new(ToggleLeftPanel)),
+            PaletteCommand::ToggleRightPanel => Some(Box::new(ToggleRightPanel)),
+            PaletteCommand::CycleRegionForward => Some(Box::new(CycleRegionForward)),
+            PaletteCommand::CycleRegionBackward => Some(Box::new(CycleRegionBackward)),
             PaletteCommand::SearchProjectFiles => Some(Box::new(QuickOpen)),
         }
     }
 
     fn dispatched_action(&self) -> Option<Box<dyn Action>> {
         match self {
-            PaletteCommand::Emit(_) | PaletteCommand::SearchProjectFiles => None,
+            PaletteCommand::Emit(_)
+            | PaletteCommand::ToggleLeftPanel
+            | PaletteCommand::ToggleRightPanel
+            | PaletteCommand::CycleRegionForward
+            | PaletteCommand::CycleRegionBackward
+            | PaletteCommand::SearchProjectFiles => None,
             PaletteCommand::CreateProject => Some(Box::new(NewProject)),
             PaletteCommand::PickProjectDirectory => Some(Box::new(OpenProject)),
             PaletteCommand::OpenSettings => Some(Box::new(OpenSettings)),
@@ -117,6 +134,10 @@ fn disabled_reason(command: &PaletteCommand, project_open: bool) -> Option<Share
         | PaletteCommand::PickProjectDirectory
         | PaletteCommand::OpenSettings
         | PaletteCommand::ToggleSidebar
+        | PaletteCommand::ToggleLeftPanel
+        | PaletteCommand::ToggleRightPanel
+        | PaletteCommand::CycleRegionForward
+        | PaletteCommand::CycleRegionBackward
         | PaletteCommand::SearchProjectFiles => None,
     }
 }
@@ -192,7 +213,10 @@ impl PaletteEntry {
         let path_text = path.as_str();
         let (directory, name) = path_text.rsplit_once('/').unwrap_or(("", path_text));
         let (icon, target) = if is_canvas_path(path_text) {
-            (concept(Concept::Canvas), WorkspaceTabTarget::Canvas(path.clone()))
+            (
+                concept(Concept::Canvas),
+                WorkspaceTabTarget::Canvas(path.clone()),
+            )
         } else if is_document_path(path_text) {
             (
                 concept(Concept::Document),
@@ -234,11 +258,7 @@ impl PaletteEntry {
                     .as_deref()
                     .filter(|_| !disabled)
                     .and_then(|action| Kbd::global_binding_for_action(action, window));
-                let label_color = if disabled {
-                    Some(muted)
-                } else {
-                    None
-                };
+                let label_color = if disabled { Some(muted) } else { None };
                 h_flex()
                     .w_full()
                     .min_w_0()
@@ -251,10 +271,7 @@ impl PaletteEntry {
                             .min_w_0()
                             .child(
                                 typography(
-                                    div()
-                                        .overflow_hidden()
-                                        .whitespace_nowrap()
-                                        .text_ellipsis(),
+                                    div().overflow_hidden().whitespace_nowrap().text_ellipsis(),
                                     TypographyRole::Control,
                                     size,
                                     cx,
@@ -265,10 +282,7 @@ impl PaletteEntry {
                             .when_some(reason.clone(), |column, reason| {
                                 column.child(
                                     typography(
-                                        div()
-                                            .overflow_hidden()
-                                            .whitespace_nowrap()
-                                            .text_ellipsis(),
+                                        div().overflow_hidden().whitespace_nowrap().text_ellipsis(),
                                         TypographyRole::Caption,
                                         size,
                                         cx,
@@ -588,21 +602,32 @@ impl CommandPalette {
         self.recent.insert(0, command.clone());
         self.recent.truncate(RECENT_LIMIT);
         self.file_results = None;
-        match &command {
-            PaletteCommand::SearchProjectFiles => self.open(PaletteMode::Files, window, cx),
-            PaletteCommand::Emit(_)
-            | PaletteCommand::CreateProject
-            | PaletteCommand::PickProjectDirectory
-            | PaletteCommand::OpenSettings
-            | PaletteCommand::ToggleSidebar => self.close(window, cx),
-        }
         match command {
-            PaletteCommand::Emit(action) => cx.emit(action),
+            PaletteCommand::SearchProjectFiles => self.open(PaletteMode::Files, window, cx),
+            PaletteCommand::Emit(action) => {
+                self.close(window, cx);
+                cx.emit(action);
+            }
+            PaletteCommand::ToggleLeftPanel => {
+                self.close(window, cx);
+                window.dispatch_action(Box::new(ToggleLeftPanel), cx);
+            }
+            PaletteCommand::ToggleRightPanel => {
+                self.close(window, cx);
+                window.dispatch_action(Box::new(ToggleRightPanel), cx);
+            }
+            PaletteCommand::CycleRegionForward => {
+                self.close(window, cx);
+                window.dispatch_action(Box::new(CycleRegionForward), cx);
+            }
+            PaletteCommand::CycleRegionBackward => {
+                self.close(window, cx);
+                window.dispatch_action(Box::new(CycleRegionBackward), cx);
+            }
             PaletteCommand::CreateProject
             | PaletteCommand::PickProjectDirectory
             | PaletteCommand::OpenSettings
-            | PaletteCommand::ToggleSidebar
-            | PaletteCommand::SearchProjectFiles => {}
+            | PaletteCommand::ToggleSidebar => self.close(window, cx),
         }
     }
 }
@@ -731,16 +756,69 @@ fn build_entries(app_state: &AppState) -> Vec<PaletteEntry> {
             concept(Concept::Search),
             PaletteCommand::SearchProjectFiles,
         )
-        .aliases(["quick open", "files", "file", "文件", "快速打开", "项目文件"]),
+        .aliases([
+            "quick open",
+            "files",
+            "file",
+            "文件",
+            "快速打开",
+            "项目文件",
+        ]),
         PaletteEntry::new(
             PaletteSection::Commands,
             t!("command.item.toggle_sidebar").into_owned(),
-            IconName::PanelLeft,
+            concept(Concept::Sidebar),
             PaletteCommand::ToggleSidebar,
         )
         .aliases([
             "sidebar", "panel", "collapse", "expand", "侧栏", "面板", "收起", "展开",
         ]),
+        PaletteEntry::new(
+            PaletteSection::Commands,
+            t!("command.item.toggle_left_panel").into_owned(),
+            concept(Concept::Sidebar),
+            PaletteCommand::ToggleLeftPanel,
+        )
+        .aliases([
+            "left panel",
+            "panel",
+            "collapse",
+            "expand",
+            "左侧面板",
+            "面板",
+            "收起",
+            "展开",
+        ]),
+        PaletteEntry::new(
+            PaletteSection::Commands,
+            t!("command.item.toggle_right_panel").into_owned(),
+            concept(Concept::Sidebar),
+            PaletteCommand::ToggleRightPanel,
+        )
+        .aliases([
+            "right panel",
+            "panel",
+            "collapse",
+            "expand",
+            "右侧面板",
+            "面板",
+            "收起",
+            "展开",
+        ]),
+        PaletteEntry::new(
+            PaletteSection::Commands,
+            t!("command.item.focus_next_region").into_owned(),
+            concept(Concept::Focus),
+            PaletteCommand::CycleRegionForward,
+        )
+        .aliases(["region", "focus", "next", "区域", "聚焦", "下一个"]),
+        PaletteEntry::new(
+            PaletteSection::Commands,
+            t!("command.item.focus_previous_region").into_owned(),
+            concept(Concept::Focus),
+            PaletteCommand::CycleRegionBackward,
+        )
+        .aliases(["region", "focus", "previous", "区域", "聚焦", "上一个"]),
         PaletteEntry::new(
             PaletteSection::Commands,
             t!("command.item.open_settings").into_owned(),
@@ -951,10 +1029,24 @@ fn visible_sections(
 }
 
 impl Render for CommandPalette {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if !self.visible {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let present = self.visible;
+        let presence = Presence::new("command-palette", present)
+            .transition(transition_policy(
+                if present {
+                    MotionDuration::Instant
+                } else {
+                    MotionDuration::Fast
+                },
+                MotionEasing::Exit,
+                MotionChannel::Opacity,
+                cx,
+            ))
+            .sample(window, cx);
+        if !presence.should_render() {
             return div().into_any_element();
         }
+        let opacity = presence.progress.clamp(0., 1.);
         let theme = cx.global::<AppTheme>();
         let size = theme.style.default_size;
         let muted = theme.colors.text.muted;
@@ -1081,6 +1173,7 @@ impl Render for CommandPalette {
             .left_0()
             .right_0()
             .occlude()
+            .opacity(opacity)
             .bg(theme.scrim_soft())
             .child(
                 div()

@@ -115,6 +115,8 @@ One concept maps to exactly one icon, consistently across the app. The "Current 
 | Show in Finder | `FolderOpen` | — |
 | Terminal, developer | `SquareTerminal` | — |
 | Logs | `Logs` | — |
+| Sidebar | `PanelLeft` | — |
+| Focus region | `Focus` | — |
 | Appearance | `Palette` | — |
 | Personalization | `UserPen` | — |
 | About | `Info` | — |
