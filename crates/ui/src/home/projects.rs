@@ -27,6 +27,11 @@ use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 const PAGE_SIZE: usize = 12;
 const GRID_VIEW: &str = "grid";
 const LIST_VIEW: &str = "list";
+const PAGE_SIDE_INSET: f32 = 328.0;
+const GRID_CARD_MIN_WIDTH: f32 = 262.0;
+const GRID_GAP: f32 = 12.0;
+const CANVAS_COLUMN_MIN_WIDTH: f32 = 520.0;
+const LAST_OPENED_COLUMN_MIN_WIDTH: f32 = 680.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProjectSort {
@@ -82,6 +87,7 @@ pub struct ProjectsView {
     page: usize,
     arranged: Vec<usize>,
     details: HashMap<PathBuf, ProjectDetails>,
+    content_width: Pixels,
     new_project_dialog: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
 }
@@ -96,7 +102,10 @@ impl ProjectsView {
         let search = cx.new(|cx| {
             InputState::new(window, cx).placeholder(t!("projects.search.placeholder").into_owned())
         });
+        let bounds_subscription =
+            cx.observe_window_bounds(window, |this, window, cx| this.update_layout(window, cx));
         let subscriptions = vec![
+            bounds_subscription,
             cx.subscribe_in(&search, window, |this, _, event, _, cx| match event {
                 InputEvent::Change => {
                     this.page = 0;
@@ -135,11 +144,34 @@ impl ProjectsView {
             page: 0,
             arranged: Vec::new(),
             details: HashMap::new(),
+            content_width: px(0.),
             new_project_dialog: None,
             _subscriptions: subscriptions,
         };
+        view.update_layout(window, cx);
         view.rearrange(cx);
         view
+    }
+
+    fn update_layout(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let content_width = (window.viewport_size().width - px(PAGE_SIDE_INSET)).max(px(0.));
+        if self.content_width != content_width {
+            self.content_width = content_width;
+            cx.notify();
+        }
+    }
+
+    fn grid_columns(&self) -> usize {
+        let width = f32::from(self.content_width);
+        (((width + GRID_GAP) / (GRID_CARD_MIN_WIDTH + GRID_GAP)).floor() as usize).clamp(1, 4)
+    }
+
+    fn shows_canvases_column(&self) -> bool {
+        self.content_width >= px(CANVAS_COLUMN_MIN_WIDTH)
+    }
+
+    fn shows_last_opened_column(&self) -> bool {
+        self.content_width >= px(LAST_OPENED_COLUMN_MIN_WIDTH)
     }
 
     fn page_count(&self) -> usize {
@@ -491,12 +523,18 @@ impl ProjectsView {
             ProjectAction::Open
         };
         let target = project.clone();
-        let colors = &cx.global::<AppTheme>().colors;
+        let keyboard_target = project.clone();
+        let theme = cx.global::<AppTheme>();
+        let colors = &theme.colors;
         let card = project_card(
             project,
             details,
             is_current,
-            grid,
+            ProjectCardLayout {
+                grid,
+                show_canvases: self.shows_canvases_column(),
+                show_last_opened: self.shows_last_opened_column(),
+            },
             Some(
                 self.project_menu(project, is_current, cx)
                     .into_any_element(),
@@ -510,20 +548,31 @@ impl ProjectsView {
                 ))
                 .w_full()
                 .min_w_0()
+                .tab_index(0)
                 .role(Role::Button)
-                .aria_label(project.name().to_owned()),
+                .aria_label(project.name().to_owned())
+                .when(grid, |card| card.rounded(theme.style.radius.lg)),
             true,
         )
-        .hover(move |row| row.bg(colors.state.hover))
-        .active(move |row| row.bg(colors.state.pressed))
+        .when(!grid, |row| {
+            row.hover(move |row| row.bg(colors.state.hover))
+                .active(move |row| row.bg(colors.state.pressed))
+        })
+        .focus_visible(|style| style.shadow(vec![project_focus_ring(colors.border.focus)]))
         .on_click(cx.listener(move |this, _, window, cx| {
             this.run_action(action, target.clone(), window, cx);
+        }))
+        .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                cx.stop_propagation();
+                this.run_action(action, keyboard_target.clone(), window, cx);
+            }
         }))
         .child(card);
         if grid {
             div()
-                .w(px(300.0))
-                .flex_shrink_0()
+                .flex_1()
+                .min_w(px(262.0))
                 .child(element)
                 .into_any_element()
         } else {
@@ -644,11 +693,28 @@ pub(crate) async fn load_project_details(
     }
 }
 
+fn project_focus_ring(color: Hsla) -> BoxShadow {
+    BoxShadow {
+        color,
+        offset: point(px(0.), px(0.)),
+        blur_radius: px(0.),
+        spread_radius: px(2.),
+        inset: false,
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ProjectCardLayout {
+    pub grid: bool,
+    pub show_canvases: bool,
+    pub show_last_opened: bool,
+}
+
 pub(crate) fn project_card(
     project: &app::ProjectSummary,
     details: Option<&ProjectDetails>,
     is_current: bool,
-    grid: bool,
+    layout: ProjectCardLayout,
     menu: Option<AnyElement>,
     cx: &App,
 ) -> AnyElement {
@@ -700,7 +766,7 @@ pub(crate) fn project_card(
     )
     .font_weight(FontWeight::MEDIUM)
     .truncate();
-    if grid {
+    if layout.grid {
         v_flex()
             .id(ElementId::Name(
                 format!("project-card-body-{}", project.directory().display()).into(),
@@ -804,13 +870,15 @@ pub(crate) fn project_card(
                     .truncate(),
                 ),
             )
-            .child(
-                div().w(px(150.)).flex_shrink_0().child(
-                    typography(Label::new(canvases), TypographyRole::Caption, size, cx)
-                        .text_color(colors.text.secondary)
-                        .truncate(),
-                ),
-            )
+            .when(layout.show_canvases, |row| {
+                row.child(
+                    div().w(px(150.)).flex_shrink_0().child(
+                        typography(Label::new(canvases), TypographyRole::Caption, size, cx)
+                            .text_color(colors.text.secondary)
+                            .truncate(),
+                    ),
+                )
+            })
             .child(
                 h_flex()
                     .w(px(140.))
@@ -823,13 +891,15 @@ pub(crate) fn project_card(
                         )
                     }),
             )
-            .child(
-                div().w(px(110.)).flex_shrink_0().child(
-                    typography(Label::new(last_opened), TypographyRole::Caption, size, cx)
-                        .text_color(colors.text.muted)
-                        .truncate(),
-                ),
-            )
+            .when(layout.show_last_opened, |row| {
+                row.child(
+                    div().w(px(110.)).flex_shrink_0().child(
+                        typography(Label::new(last_opened), TypographyRole::Caption, size, cx)
+                            .text_color(colors.text.muted)
+                            .truncate(),
+                    ),
+                )
+            })
             .when_some(menu, |row, menu| row.child(menu))
             .into_any_element()
     }
@@ -959,6 +1029,14 @@ impl Render for ProjectsView {
                 })
             }
         };
+        let show_canvases = self.shows_canvases_column();
+        let show_last_opened = self.shows_last_opened_column();
+        let grid_columns = self.grid_columns();
+        let grid_fillers = if grid && !projects.is_empty() {
+            (grid_columns - projects.len() % grid_columns) % grid_columns
+        } else {
+            0
+        };
         let toolbar = h_flex()
             .w_full()
             .gap_2()
@@ -1080,29 +1158,33 @@ impl Render for ProjectsView {
                         .bg(colors.surface.sunken)
                         .text_color(colors.text.secondary)
                         .child(div().flex_1().min_w(px(160.)).child(typography(
-                            Label::new(t!("home.composer.project")),
+                            Label::new(t!("projects.table.project")),
                             TypographyRole::Eyebrow,
                             size,
                             cx,
                         )))
-                        .child(div().w(px(150.)).flex_shrink_0().child(typography(
-                            Label::new(t!("workspace.mode.canvas")),
-                            TypographyRole::Eyebrow,
-                            size,
-                            cx,
-                        )))
+                        .when(show_canvases, |header| {
+                            header.child(div().w(px(150.)).flex_shrink_0().child(typography(
+                                Label::new(t!("projects.table.canvases")),
+                                TypographyRole::Eyebrow,
+                                size,
+                                cx,
+                            )))
+                        })
                         .child(div().w(px(140.)).flex_shrink_0().child(typography(
-                            Label::new(t!("models.media.status")),
+                            Label::new(t!("projects.table.status")),
                             TypographyRole::Eyebrow,
                             size,
                             cx,
                         )))
-                        .child(div().w(px(110.)).flex_shrink_0().child(typography(
-                            Label::new(t!("projects.sort.recent")),
-                            TypographyRole::Eyebrow,
-                            size,
-                            cx,
-                        )))
+                        .when(show_last_opened, |header| {
+                            header.child(div().w(px(110.)).flex_shrink_0().child(typography(
+                                Label::new(t!("projects.table.last_opened")),
+                                TypographyRole::Eyebrow,
+                                size,
+                                cx,
+                            )))
+                        })
                         .child(div().w(px(24.)).flex_shrink_0()),
                 )
                 .children(rows.into_iter().enumerate().map(|(index, row)| {
@@ -1151,6 +1233,11 @@ impl Render for ProjectsView {
                                         .items_start()
                                         .gap_3()
                                         .children(projects)
+                                        .children(
+                                            (0..grid_fillers).map(|_| {
+                                                div().flex_1().min_w(px(GRID_CARD_MIN_WIDTH))
+                                            }),
+                                        )
                                 } else {
                                     table(projects, cx)
                                 })

@@ -23,7 +23,9 @@ use crate::design::{
     typography,
 };
 use crate::home::new_project::show_new_project_dialog;
-use crate::home::projects::{ProjectDetails, load_project_details, project_card};
+use crate::home::projects::{
+    ProjectCardLayout, ProjectDetails, load_project_details, project_card,
+};
 use crate::i18n::{localize_error, localize_stage};
 use crate::motion::MotionPolicy;
 use crate::shell::menu_and_window::OpenCommandPalette;
@@ -817,11 +819,12 @@ impl HomeView {
         ];
         v_flex()
             .gap_2()
-            .child(
-                Label::new(t!("home.quickstart.title"))
-                    .text_sm()
-                    .font_weight(FontWeight::SEMIBOLD),
-            )
+            .child(typography(
+                Label::new(t!("home.quickstart.title")),
+                TypographyRole::PanelTitle,
+                size,
+                cx,
+            ))
             .child(
                 h_flex()
                     .items_stretch()
@@ -920,7 +923,11 @@ impl HomeView {
                     project,
                     self.recent_details.get(project.directory()),
                     is_current,
-                    true,
+                    ProjectCardLayout {
+                        grid: true,
+                        show_canvases: true,
+                        show_last_opened: true,
+                    },
                     None,
                     cx,
                 );

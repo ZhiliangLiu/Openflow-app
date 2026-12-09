@@ -7,9 +7,7 @@ use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::label::Label;
 use gpui_kit::component::notification::Notification;
-use gpui_kit::component::sidebar::{
-    Sidebar, SidebarGroup, SidebarItem, SidebarMenu, SidebarMenuItem,
-};
+use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarItem};
 use gpui_kit::component::{ActiveTheme, Collapsible, Icon, Sizable, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -267,6 +265,111 @@ impl SidebarItem for RecentProjectItem {
 }
 
 #[derive(Clone)]
+struct HomeNavItem {
+    route: Route,
+    label: SharedString,
+    icon: IconName,
+    count: Option<usize>,
+    active: bool,
+    collapsed: bool,
+    shell: WeakEntity<AppShell>,
+}
+
+impl Collapsible for HomeNavItem {
+    fn is_collapsed(&self) -> bool {
+        self.collapsed
+    }
+
+    fn collapsed(mut self, collapsed: bool) -> Self {
+        self.collapsed = collapsed;
+        self
+    }
+}
+
+impl SidebarItem for HomeNavItem {
+    fn render(
+        self,
+        id: impl Into<ElementId>,
+        _window: &mut Window,
+        cx: &mut App,
+    ) -> impl IntoElement {
+        let theme = cx.global::<AppTheme>();
+        let colors = &theme.colors;
+        let size = theme.style.default_size;
+        let label = self.label.clone();
+        let shell = self.shell.clone();
+        let route = self.route;
+        let collapsed = self.collapsed;
+        let active = self.active;
+        let count = self.count;
+        clickable(
+            typography(
+                h_flex()
+                    .id(id)
+                    .w_full()
+                    .h(px(30.))
+                    .gap_2()
+                    .items_center()
+                    .px(px(10.))
+                    .rounded(theme.style.radius.md)
+                    .role(Role::TreeItem)
+                    .aria_label(label.clone())
+                    .when(active, |row| {
+                        row.bg(colors.state.selected).text_color(colors.accent.text)
+                    })
+                    .when(!active, |row| row.text_color(colors.text.secondary)),
+                TypographyRole::Navigation,
+                size,
+                cx,
+            ),
+            true,
+        )
+        .when(!active, |row| {
+            row.hover(|row| row.bg(colors.state.hover).text_color(colors.text.primary))
+                .active(|row| row.bg(colors.state.pressed).text_color(colors.text.primary))
+        })
+        .when(collapsed, |row| row.justify_center())
+        .child(Icon::new(self.icon).small())
+        .when(!collapsed, |row| {
+            row.child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(label),
+                    )
+                    .when_some(count, |row, count| {
+                        row.child(
+                            typography(
+                                Label::new(count.to_string()),
+                                TypographyRole::Caption,
+                                size,
+                                cx,
+                            )
+                            .text_color(colors.text.muted),
+                        )
+                    }),
+            )
+        })
+        .on_click(move |_, _, cx| {
+            let Some(shell) = shell.upgrade() else {
+                logging::warn!("navigation item clicked after shell released");
+                return;
+            };
+            shell.update(cx, |shell, cx| shell.navigate(route, cx));
+        })
+    }
+}
+
+#[derive(Clone)]
 struct RecentProjectMenu {
     items: Vec<RecentProjectItem>,
     collapsed: bool,
@@ -311,8 +414,52 @@ impl SidebarItem for RecentProjectMenu {
 }
 
 #[derive(Clone)]
+struct HomeNavMenu {
+    items: Vec<HomeNavItem>,
+    collapsed: bool,
+}
+
+impl HomeNavMenu {
+    fn new(items: Vec<HomeNavItem>) -> Self {
+        Self {
+            items,
+            collapsed: false,
+        }
+    }
+}
+
+impl Collapsible for HomeNavMenu {
+    fn is_collapsed(&self) -> bool {
+        self.collapsed
+    }
+
+    fn collapsed(mut self, collapsed: bool) -> Self {
+        self.collapsed = collapsed;
+        self
+    }
+}
+
+impl SidebarItem for HomeNavMenu {
+    fn render(
+        self,
+        id: impl Into<ElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> impl IntoElement {
+        let id = id.into();
+        v_flex().id(id.clone()).role(Role::Tree).gap_1().children(
+            self.items.into_iter().enumerate().map(|(index, item)| {
+                item.collapsed(self.collapsed)
+                    .render(format!("{}-{}", id, index), window, cx)
+                    .into_any_element()
+            }),
+        )
+    }
+}
+
+#[derive(Clone)]
 enum HomeSidebarSection {
-    Navigation(Box<SidebarMenu>),
+    Navigation(Box<HomeNavMenu>),
     Recent(SidebarGroup<RecentProjectMenu>),
 }
 
@@ -888,29 +1035,21 @@ impl AppShell {
                 None,
             ),
         ];
-        let navigation = SidebarMenu::new().children(nav_items.into_iter().map(
-            |(route, label, icon, count)| {
-                clickable(
-                    SidebarMenuItem::new(t!(label).into_owned())
-                        .icon(Icon::new(icon))
-                        .active(current == route)
-                        .text_size(px(13.))
-                        .when_some(count, |item, count| {
-                            item.suffix(move |_, cx| {
-                                typography(
-                                    Label::new(count.to_string()),
-                                    TypographyRole::Caption,
-                                    ControlSize::Small,
-                                    cx,
-                                )
-                                .text_color(cx.theme().muted_foreground)
-                            })
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| this.navigate(route, cx))),
-                    true,
-                )
-            },
-        ));
+        let shell = cx.weak_entity();
+        let navigation = HomeNavMenu::new(
+            nav_items
+                .into_iter()
+                .map(|(route, label, icon, count)| HomeNavItem {
+                    route,
+                    label: t!(label).into(),
+                    icon,
+                    count,
+                    active: current == route || (route == Route::Home && current == Route::Welcome),
+                    collapsed: false,
+                    shell: shell.clone(),
+                })
+                .collect(),
+        );
         let mut sections = vec![HomeSidebarSection::Navigation(Box::new(navigation))];
         if !recent.is_empty() {
             let shell = cx.weak_entity();

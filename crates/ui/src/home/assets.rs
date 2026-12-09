@@ -31,8 +31,13 @@ use crate::shell::root::Navigate;
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 
 const QUERY_DEBOUNCE: Duration = Duration::from_millis(180);
-const GRID_COLUMNS: usize = 4;
 const GRID_ROW_HEIGHT: f32 = 174.0;
+const GRID_MIN_CELL_WIDTH: f32 = 190.0;
+const GRID_GAP: f32 = 8.0;
+const PAGE_SIDE_INSET: f32 = 328.0;
+const FOLDER_PANEL_WIDTH: f32 = 216.0;
+const DETAIL_PANEL_WIDTH: f32 = 260.0;
+const PANEL_GAP: f32 = 16.0;
 const THUMBNAIL_BUCKET_PX: u16 = 160;
 
 const FILTERS: [Option<app::AssetType>; 7] = [
@@ -114,6 +119,12 @@ fn thumbnail_rows(visible: Range<usize>, row_count: usize) -> Range<usize> {
     let start = visible.start.saturating_sub(screen);
     let end = visible.end.saturating_add(screen).min(row_count);
     start..end
+}
+
+fn available_columns(width: Pixels) -> usize {
+    let width = f32::from(width);
+    let per_column = GRID_MIN_CELL_WIDTH + GRID_GAP;
+    (((width + GRID_GAP) / per_column).floor() as usize).clamp(1, 6)
 }
 
 fn double_clicked(event: &ClickEvent) -> bool {
@@ -220,6 +231,8 @@ pub struct AssetLibraryView {
     filter: Option<app::AssetType>,
     sort: app::AssetSort,
     selected: Option<app::AssetPath>,
+    content_width: Pixels,
+    columns: usize,
     generation: u64,
     _subscriptions: Vec<Subscription>,
 }
@@ -265,6 +278,8 @@ impl AssetLibraryView {
                 this.schedule_query(window, cx);
             }
         });
+        let bounds_subscription =
+            cx.observe_window_bounds(window, |this, window, cx| this.update_layout(window, cx));
         let mut view = Self {
             app_state: app_state.clone(),
             thumbnails,
@@ -283,8 +298,10 @@ impl AssetLibraryView {
             filter: None,
             sort: app::AssetSort::default(),
             selected: None,
+            content_width: px(0.),
+            columns: if sidebar { 2 } else { 4 },
             generation: 0,
-            _subscriptions: vec![query_subscription],
+            _subscriptions: vec![query_subscription, bounds_subscription],
         };
         let state_subscription = cx.subscribe(&app_state, |this, _, event: &AppStateEvent, cx| {
             if matches!(event, AppStateEvent::ProjectChanged) {
@@ -292,6 +309,7 @@ impl AssetLibraryView {
             }
         });
         view._subscriptions.push(state_subscription);
+        view.update_layout(window, cx);
         view.reload(cx);
         view
     }
@@ -405,6 +423,43 @@ impl AssetLibraryView {
         }));
     }
 
+    fn update_layout(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let viewport_width = window.viewport_size().width;
+        let content_width = if self.sidebar {
+            viewport_width
+        } else {
+            (viewport_width - px(PAGE_SIDE_INSET)).max(px(0.))
+        };
+        if self.content_width != content_width {
+            self.content_width = content_width;
+            self.refresh_visible();
+            cx.notify();
+        }
+    }
+
+    fn show_folder_panel(&self) -> bool {
+        !self.sidebar && self.content_width >= px(900.)
+    }
+
+    fn show_detail_panel(&self) -> bool {
+        !self.sidebar && self.selected.is_some() && self.content_width >= px(560.)
+    }
+
+    fn sync_columns(&mut self) {
+        self.columns = if self.sidebar {
+            2
+        } else {
+            let mut width = self.content_width;
+            if self.show_folder_panel() {
+                width -= px(FOLDER_PANEL_WIDTH + PANEL_GAP);
+            }
+            if self.show_detail_panel() {
+                width -= px(DETAIL_PANEL_WIDTH + PANEL_GAP);
+            }
+            available_columns(width)
+        };
+    }
+
     fn refresh_visible(&mut self) {
         self.visible = self
             .entries
@@ -418,6 +473,7 @@ impl AssetLibraryView {
         {
             self.selected = None;
         }
+        self.sync_columns();
         let row_count = self.row_count();
         self.rows = Rc::new(vec![Size::new(px(0.0), px(GRID_ROW_HEIGHT)); row_count]);
     }
@@ -433,13 +489,7 @@ impl AssetLibraryView {
     }
 
     fn columns(&self) -> usize {
-        if self.sidebar {
-            2
-        } else if self.selected.is_some() {
-            GRID_COLUMNS.saturating_sub(1)
-        } else {
-            GRID_COLUMNS
-        }
+        self.columns
     }
 
     fn row_count(&self) -> usize {
@@ -1045,7 +1095,7 @@ impl AssetLibraryView {
             if slot < end {
                 cells.push(self.render_cell(slot, cx));
             } else {
-                cells.push(div().flex_1().into_any_element());
+                cells.push(filler_cell());
             }
         }
         Some(
@@ -1064,7 +1114,7 @@ impl AssetLibraryView {
             .get(slot)
             .and_then(|index| self.entries.get(*index))
         else {
-            return div().flex_1().into_any_element();
+            return filler_cell();
         };
         let path = entry.path().clone();
         let name = SharedString::from(entry.name().to_owned());
@@ -1379,6 +1429,16 @@ fn delete_asset_async(
     .detach();
 }
 
+fn filler_cell() -> AnyElement {
+    div()
+        .flex_1()
+        .min_w_0()
+        .p_2()
+        .border(px(1.))
+        .border_color(gpui_kit::transparent_white())
+        .into_any_element()
+}
+
 fn detail_row(label: String, value: String, cx: &App) -> AnyElement {
     let theme = cx.global::<AppTheme>();
     let size = theme.style.default_size;
@@ -1411,25 +1471,34 @@ impl Render for AssetLibraryView {
         let border_width = theme.style.border.width;
         let radius = theme.style.radius.lg;
         let muted = theme.colors.text.muted;
-        let empty = Empty::new().border_0().header(
-            EmptyHeader::new()
-                .media(
-                    EmptyMedia::new()
-                        .with_variant(EmptyMediaVariant::Icon)
-                        .child(Icon::new(IconName::Images).small()),
-                )
-                .description(
-                    EmptyDescription::new().child(
-                        typography(
-                            Label::new(t!("assets.empty")),
-                            TypographyRole::Caption,
-                            size,
-                            cx,
-                        )
-                        .text_color(muted),
+        let empty = Empty::new()
+            .border_0()
+            .header(
+                EmptyHeader::new()
+                    .media(
+                        EmptyMedia::new()
+                            .with_variant(EmptyMediaVariant::Icon)
+                            .child(Icon::new(IconName::Images).small()),
+                    )
+                    .description(
+                        EmptyDescription::new().child(
+                            typography(
+                                Label::new(t!("assets.empty")),
+                                TypographyRole::Caption,
+                                size,
+                                cx,
+                            )
+                            .text_color(muted),
+                        ),
                     ),
-                ),
-        );
+            )
+            .child(
+                action_button("assets-empty-import", true, cx)
+                    .primary()
+                    .icon(Icon::new(IconName::FilePlus))
+                    .label(t!("assets.action.import"))
+                    .on_click(cx.listener(|this, _, _, cx| this.import(cx))),
+            );
         let content = if self.visible.is_empty() {
             v_flex()
                 .w_full()
@@ -1514,7 +1583,7 @@ impl Render for AssetLibraryView {
                     .items_stretch()
                     .gap(px(16.))
                     .child(content)
-                    .when(self.selected.is_some(), |row| {
+                    .when(self.show_detail_panel(), |row| {
                         row.child(self.render_detail(cx))
                     }),
             )
@@ -1561,7 +1630,9 @@ impl Render for AssetLibraryView {
                         .min_h_0()
                         .items_stretch()
                         .gap(px(16.))
-                        .child(self.render_folder_panel(cx))
+                        .when(self.show_folder_panel(), |row| {
+                            row.child(self.render_folder_panel(cx))
+                        })
                         .child(content_column),
                 )
         }

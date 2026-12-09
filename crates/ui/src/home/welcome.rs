@@ -215,14 +215,16 @@ impl Render for WelcomeView {
                             )
                             .when(!self.has_text_model, |card| {
                                 card.child(
-                                    link_button("welcome-configure-model", true, cx)
-                                        .icon(Icon::new(IconName::Bot))
-                                        .label(t!("projects.welcome.configure_model"))
-                                        .on_click(cx.listener(|_, _, _, cx| {
-                                            cx.emit(Navigate(Route::Settings(
-                                                SettingsSection::TextModels,
-                                            )));
-                                        })),
+                                    h_flex().child(
+                                        link_button("welcome-configure-model", true, cx)
+                                            .icon(Icon::new(IconName::Bot))
+                                            .label(t!("projects.welcome.configure_model"))
+                                            .on_click(cx.listener(|_, _, _, cx| {
+                                                cx.emit(Navigate(Route::Settings(
+                                                    SettingsSection::TextModels,
+                                                )));
+                                            })),
+                                    ),
                                 )
                             }),
                     ),
