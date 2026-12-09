@@ -1,12 +1,12 @@
 ---
 name: storyboard
-description: 将已明确的故事与约束转化为可审阅的文字分镜，并保持镜头之间的叙事连续性。
+description: Turn an established story and constraints into a reviewable text storyboard while preserving narrative continuity between shots.
 ---
 
-先识别故事来源、角色、场景、目标时长和明确限制。关键条件缺失时记录问题交给导演，不把猜测写成既定事实。
+First identify the story source, characters, scenes, target duration and explicit limits. When key conditions are missing, record the question for the director instead of writing guesses as established facts.
 
-按剧情节拍组织镜头，每镜描述主体、可见动作、景别、必要运动、声音和预计时长。镜头数量由故事需要决定，不套用固定数量。让每镜的画面信息推进故事，避免同一镜头堆叠无法连续完成的动作。
+Organize shots by story beats; for each shot describe the subject, visible action, shot size, necessary movement, sound and estimated duration. The number of shots follows what the story needs; do not apply a fixed count. Let each shot's visual information advance the story, and avoid piling actions that cannot be completed continuously into one shot.
 
-需要检查角色、动作和场景衔接时，再读取团队知识中的 continuity.md；不要一次性读取无关资料。
+When character, action and scene continuity need checking, read `continuity.md` in the team knowledge; do not read unrelated material all at once.
 
-交付时区分用户原始设定、创作补充和待确认项。文字分镜不等于媒体产物，不能声称已经调用或完成图片、视频生成。
+In the deliverable, distinguish the user's original settings, creative additions and items to be confirmed. A text storyboard is not a media product; do not claim to have called or completed image or video generation.

@@ -1,34 +1,34 @@
-# 纯文本附件正文没有进入上下文
+# Plain-text attachment bodies do not enter the context
 
-模块：agent
+Module: agent
 
-## 来龙去脉
+## Background
 
-旧版 `master:apps/server/src/agent/runtime/index.ts` 在发送消息时读取 `text/plain` 附件：文件必须非空且不超过 400000 字节，解码后正文不超过 100000 字符；正文加入本轮上下文，超限直接拒绝。其他附件只保留名称、路径和 MIME，由模型按需读取。
+In the old version, `master:apps/server/src/agent/runtime/index.ts` reads `text/plain` attachments when sending a message: the file must be non-empty and no larger than 400,000 bytes, and the decoded body must be no larger than 100,000 characters; the body is added to the current turn's context, and an over-limit input is rejected outright. Other attachments keep only name, path and MIME type, and the model reads them on demand.
 
-当前 `UserMessage::attachments` 只有 `name`、`path` 和 `mime_type`，`build_context` 把附件列表序列化为 JSON 注脚；没有读取文本文件，也没有正文长度校验。
+Today `UserMessage::attachments` has only `name`, `path` and `mime_type`, and `build_context` serializes the attachment list into a JSON footnote; it does not read text files or validate body length.
 
-## 当前缺口
+## Current gap
 
-- 纯文本附件正文不会自动进入模型上下文，模型必须额外调用 `read` 才能看到内容。
-- 没有旧版的 400000 字节/100000 字符上限和编码错误处理。
-- 附件内容可能被重复读取，且无法按旧版在发送阶段拒绝超限输入。
+- A plain-text attachment body does not automatically enter the model context; the model must make an extra `read` call to see the content.
+- The old version's 400,000-byte/100,000-character limits and encoding error handling are missing.
+- Attachment content may be read repeatedly, and over-limit input cannot be rejected at send time as in the old version.
 
-## 影响
+## Impact
 
-用户发送纯文本附件时期望模型直接基于正文回答；当前模型可能只看到路径而忽略内容。超长文本没有在发送阶段拒绝，可能造成上下文膨胀或工具读取失败。
+When a user sends a plain-text attachment, they expect the model to answer directly from the body; today the model may see only the path and ignore the content. Over-long text is not rejected at send time, which may inflate the context or make the tool read fail.
 
-## 建议下一步
+## Suggested next steps
 
-1. 在 [AG-6](../docs/migration/tasks/remediation.md#ag-6) 按规格的[提及、附件与技能命令](../docs/migration/modules/agent.md#提及附件与技能命令)：`app` 读取 `text/plain` 附件正文（不超过 400 000 字节、解码后不超过 100 000 字符、去除 BOM、拒绝非法 UTF-8），随附件交给 `agent`；超限在发送阶段拒绝而不截断。
-2. 为 `Attachment` 增加受控的 `content` 承载字段，`build_context` 把它放进附件 JSON 的 `content`；非文本附件保持只有路径。
-3. 用固定编码、BOM、超限和无效 UTF-8 夹具覆盖。
-4. 收口条件：`cargo test -p agent --locked --test context` 通过，并断言请求中的文本块与旧版正文一致。
+1. In [AG-6](../docs/migration/tasks/remediation.md#ag-6), follow the specification's [mentions, attachments and skill commands](../docs/migration/modules/agent.md#提及附件与技能命令): `app` reads the `text/plain` attachment body (no larger than 400,000 bytes, no larger than 100,000 characters after decoding, strips the BOM, rejects invalid UTF-8) and hands it to `agent` with the attachment; over-limit input is rejected at send time rather than truncated.
+2. Add a controlled `content` carrier field to `Attachment`, and have `build_context` put it into the attachment JSON as `content`; non-text attachments keep only a path.
+3. Cover fixed encodings, BOM, over-limit and invalid UTF-8 fixtures.
+4. Closing condition: `cargo test -p agent --locked --test context` passes and asserts that the text block in the request matches the old version's body.
 
-## 相关
+## Related
 
-- [agent 模块规格](../docs/migration/modules/agent.md)
-- [agent 施工单](../docs/migration/tasks/agent.md)
-- [修复施工单 AG-6](../docs/migration/tasks/remediation.md#ag-6)
+- [agent module specification](../docs/migration/modules/agent.md)
+- [agent work order](../docs/migration/tasks/agent.md)
+- [remediation work order AG-6](../docs/migration/tasks/remediation.md#ag-6)
 - `master:apps/server/src/agent/runtime/index.ts`
 - `crates/agent/src/contracts.rs`

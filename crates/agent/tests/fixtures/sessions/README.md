@@ -1,5 +1,5 @@
-# 会话夹具
+# Session fixtures
 
-`openflow-v1.jsonl` 是 Openflow 线性记录日志的参考样本：header、用户与 assistant `item`、`openflowUserMessage` 自定义记录和 `session_info` 改名。它必须逐字节往返。
+`openflow-v1.jsonl` is the reference sample of Openflow's linear record log: header, user and assistant `item` records, the `openflowUserMessage` custom record and a `session_info` rename. It must round-trip byte for byte.
 
-`pi-tree-v3.jsonl` 是旧版 `master` 树形 JSONL（Pi 0.85.1，version 3）的合成副本。它只用于证明外来会话文件在列表中为只读、打开返回 `agent.session_invalid`，且不被升级或改写。
+`pi-tree-v3.jsonl` is a synthetic copy of the old `master` tree-shaped JSONL (Pi 0.85.1, version 3). It exists only to prove that a foreign session file is read-only in the list, that opening it returns `agent.session_invalid`, and that it is not upgraded or rewritten.

@@ -1,29 +1,29 @@
-# rich-text 没有在真实中文输入法候选窗下验证
+# rich-text is not verified with real Chinese IME candidate windows
 
-模块：rich-text
+Module: rich-text
 
-## 来龙去脉
+## Background
 
-`EntityInputHandler` 的协议测试用 GPUI `TestInput` 驱动组合、提交与取消，能证明 UTF-16 范围、组合态只改显示和一步撤销，但不能证明平台候选窗的位置与生命周期。规格要求在 macOS 系统简体拼音、Windows 微软拼音和 Linux IBus/Fcitx5 的真实窗口中输入中文并观察候选窗。当前没有这些记录；旧版 `master:packages/ext/md/src/index.vue` 的 Tiptap 运行在 WebView 中，候选窗由浏览器处理，不能作为新版基线。
+The protocol tests for `EntityInputHandler` drive composition, commit and cancellation with GPUI `TestInput`, which can prove UTF-16 ranges, that the composing state only changes the display and that undo is one step, but cannot prove the position and lifecycle of platform candidate windows. The specification requires typing Chinese in real windows with macOS Simplified Pinyin, Windows Microsoft Pinyin and Linux IBus/Fcitx5, and observing the candidate window. There are no such records; the old version's Tiptap in `master:packages/ext/md/src/index.vue` runs inside a WebView, where the browser handles candidate windows, so it cannot serve as a baseline for the new version.
 
-## 当前缺口
+## Current gap
 
-- 候选窗是否紧贴组合文本下方、组合过程中是否随光标移动，没有三平台记录。
-- `replace_and_mark_text_in_range` 与 `bounds_for_range` 在真实输入法下的调用顺序和返回范围没有观察。
-- 按 Esc 取消、选第一个候选、提交后一次撤销的完整链路没有人工验证。
+- There are no records on any of the three platforms of whether the candidate window sits directly below the composing text and moves with the cursor during composition.
+- The call order and returned ranges of `replace_and_mark_text_in_range` and `bounds_for_range` under a real input method have not been observed.
+- The full chain of cancelling with Esc, selecting the first candidate and undoing once after commit has not been verified by hand.
 
-## 影响
+## Impact
 
-中文用户可能看到候选窗漂移或在错误位置弹出，组合文本被误提交或无法取消。问题不损坏文档，但直接影响中文输入体验。
+Chinese users may see the candidate window drift or appear in the wrong place, and composing text may be committed by mistake or fail to cancel. The problem does not corrupt documents, but directly affects the Chinese input experience.
 
-## 建议下一步
+## Suggested next steps
 
-1. 按 [rich-text 施工单任务 12](../docs/migration/tasks/rich-text.md#任务-12示例人工验收与最终验收) 的 M1–M3 在 macOS、Windows、Linux 运行 `cargo run -p rich-text --example editor`。
-2. 输入 `zhongwen`，记录候选窗与组合文本的垂直/水平偏移、选择候选后的文本、Mod+Z 次数、Esc 取消后的标题状态。
-3. 收口条件：三平台记录齐全；偏移超过一行或取消/撤销失败时，修复 `bounds_for_range`、`marked_text_range` 或组合提交路径并重跑 `cargo test -p rich-text --test ime`。
+1. Per M1–M3 in [rich-text work order task 12](../docs/migration/tasks/rich-text.md#任务-12示例人工验收与最终验收), run `cargo run -p rich-text --example editor` on macOS, Windows and Linux.
+2. Type `zhongwen`, recording the vertical/horizontal offset of the candidate window from the composing text, the text after selecting a candidate, the number of Mod+Z presses, and the title state after cancelling with Esc.
+3. Closing condition: records are complete on all three platforms; when the offset exceeds one line or cancel/undo fails, fix `bounds_for_range`, `marked_text_range` or the composition commit path and rerun `cargo test -p rich-text --test ime`.
 
-## 相关
+## Related
 
-- [rich-text 模块规格 › IME、布局与可访问性](../docs/migration/modules/rich-text.md#ime布局与可访问性)
-- [rich-text 施工单任务 8](../docs/migration/tasks/rich-text.md#任务-8输入法)
-- [rich-text 施工单任务 12](../docs/migration/tasks/rich-text.md#任务-12示例人工验收与最终验收)
+- [rich-text module specification › IME, layout and accessibility](../docs/migration/modules/rich-text.md#ime布局与可访问性)
+- [rich-text work order task 8](../docs/migration/tasks/rich-text.md#任务-8输入法)
+- [rich-text work order task 12](../docs/migration/tasks/rich-text.md#任务-12示例人工验收与最终验收)

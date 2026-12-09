@@ -1,33 +1,33 @@
-# Chat Completions 流中缺少 `index` 的并行工具调用被合并成一个
+# Parallel tool calls without `index` in the Chat Completions stream are merged into one
 
-模块：providers
+Module: providers
 
-## 来龙去脉
+## Background
 
-旧版文本请求由 `@earendil-works/pi-ai` 0.85.1 处理（`master:apps/server/package.json`）。它的 OpenAI Chat Completions 流（该包的 `dist/api/openai-completions.js`，`ensureToolCallBlock`）先按 `index` 查找调用，`index` 缺失时按调用 `id` 查找，都找不到才新建调用。[providers 模块规格](../docs/migration/modules/providers.md#文本协议验收门槛)要求 Chat Completions “按选择和工具索引关联调用 ID”，并“独立缓冲交错调用的分片”。
+The old version handles text requests with `@earendil-works/pi-ai` 0.85.1 (`master:apps/server/package.json`). Its OpenAI Chat Completions stream (`dist/api/openai-completions.js`, `ensureToolCallBlock`) looks up a call by `index` first, then by call `id` when `index` is missing, and creates a new call only when neither is found. The [providers module specification](../docs/migration/modules/providers.md#文本协议验收门槛) requires Chat Completions to "associate call IDs by choice and tool index" and to "buffer chunks of interleaved calls independently".
 
-`crates/providers/src/text.rs` 的 `chat_stream` 用 `call.get("index").and_then(Value::as_u64).unwrap_or(0)` 作为 `ChatState::tools` 的键。`crates/providers/tests/text_protocols.rs` 的 `chat_completions_assembles_interleaved_tool_arguments` 只覆盖每个分片都带 `index` 的流，所以缺省为 0 的分支没有用例。
+`chat_stream` in `crates/providers/src/text.rs` uses `call.get("index").and_then(Value::as_u64).unwrap_or(0)` as the key into `ChatState::tools`. `chat_completions_assembles_interleaved_tool_arguments` in `crates/providers/tests/text_protocols.rs` covers only streams where every chunk carries `index`, so the branch that defaults to 0 has no case.
 
-## 当前缺口
+## Current gap
 
-- 分片缺少 `index` 时一律归入索引 0。同一响应中第二个调用的分片会改写同一个 `ChatTool` 的 `call_id` 和 `name`，参数接在第一个调用后面。
-- 已为第一个调用发出 `ToolCallStarted` 后，后续 `ToolCallArguments` 和收尾时的 `ToolCallFinished` 使用第二个调用的 ID，事件与已开始的块对不上；拼接后的参数通常不是合法 JSON，`parse_tool_arguments` 以 `BadResponse` 结束整个流。
-- 没有按调用 ID 区分无索引分片的逻辑，也没有“无索引且 ID 冲突”时的明确错误。
+- When a chunk lacks `index`, it is always assigned to index 0. Chunks of a second call in the same response overwrite the same `ChatTool`'s `call_id` and `name`, and arguments are appended after the first call's.
+- After `ToolCallStarted` has been emitted for the first call, subsequent `ToolCallArguments` and the `ToolCallFinished` at the end use the second call's ID, so events no longer match the block that was started; the concatenated arguments are usually invalid JSON, and `parse_tool_arguments` ends the whole stream with `BadResponse`.
+- There is no logic that distinguishes index-less chunks by call ID, and no explicit error for "no index and conflicting IDs".
 
-## 影响
+## Impact
 
-只影响省略 `index` 的 OpenAI 兼容服务或网关。模型一次发起多个并行工具调用时，整轮回答以 `providers.bad_response` 失败，Agent 运行随之失败，用户只能重试；已流出的文本保留。单个调用且只在首个分片带 `id` 的流不受影响。不会执行错误的工具参数，没有数据丢失；失败重试会再次消耗该轮请求的用量。
+Only OpenAI-compatible services or gateways that omit `index` are affected. When the model issues several parallel tool calls at once, the whole turn fails with `providers.bad_response`, the agent run fails with it, and the user can only retry; text already streamed is kept. Streams with a single call where only the first chunk carries `id` are unaffected. Wrong tool arguments are never executed, and no data is lost; retrying after failure consumes the usage of that request again.
 
-## 建议下一步
+## Suggested next steps
 
-1. 归属 `providers`，修改 `crates/providers/src/text.rs` 的 `chat_stream` 与 `ChatState`：有 `index` 时按索引关联；没有 `index` 但带非空 `id` 时按 `id` 查找或新建调用；两者都没有时归入最近开始的调用；同一索引出现不同 `id` 时以 `BadResponse` 终止，不再静默改写。
-2. 对照旧版 `ensureToolCallBlock` 的查找顺序，补充按规格构造的合成 SSE 样本，不联网。
-3. 收口条件：`cargo test -p providers --locked --test text_protocols` 通过，新增 `chat_completions_separates_tool_calls_without_index`（两个无 `index`、不同 `id` 的调用交错到达，断言两次 `ToolCallStarted` 与两次参数正确的 `ToolCallFinished`），以及 `chat_completions_rejects_conflicting_ids_on_one_index`。
+1. Owned by `providers`; change `chat_stream` and `ChatState` in `crates/providers/src/text.rs`: when `index` is present, associate by index; when `index` is absent but a non-empty `id` is present, find or create the call by `id`; when neither is present, assign to the most recently started call; when different `id`s appear on one index, terminate with `BadResponse` instead of silently rewriting.
+2. Match the lookup order of the old `ensureToolCallBlock`, and add synthetic SSE samples constructed from the specification without network access.
+3. Closing condition: `cargo test -p providers --locked --test text_protocols` passes, with new `chat_completions_separates_tool_calls_without_index` (two calls without `index` and with different `id`s arrive interleaved; assert two `ToolCallStarted` events and two `ToolCallFinished` events with correct arguments), and `chat_completions_rejects_conflicting_ids_on_one_index`.
 
-## 相关
+## Related
 
-- [providers 模块规格：文本协议验收门槛](../docs/migration/modules/providers.md#文本协议验收门槛)
-- [providers 施工单 T3](../docs/migration/tasks/providers.md#t3-文本流与模型目录)
-- [真实供应商协议录像与手动联调](providers-real-protocol-fixtures.md)
+- [providers module specification: text protocol acceptance threshold](../docs/migration/modules/providers.md#文本协议验收门槛)
+- [providers work order T3](../docs/migration/tasks/providers.md#t3-文本流与模型目录)
+- [Real provider protocol recordings and manual integration testing](providers-real-protocol-fixtures.md)
 - `crates/providers/src/text.rs`
 - `crates/providers/tests/text_protocols.rs`

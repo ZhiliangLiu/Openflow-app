@@ -1,32 +1,32 @@
-# `apply_patch` 只支持 Codex 补丁语法的核心子集
+# `apply_patch` supports only a core subset of Codex patch syntax
 
-模块：agent
+Module: agent
 
-## 来龙去脉
+## Background
 
-Codex 的 `apply-patch/src/parser.rs` 接受 `*** Begin Patch`、`*** Add File:`、`*** Update File:`、`*** Delete File:`、`*** Move to:`、`@@` 上下文和 `*** End of File`，并允许一定的前导/尾随空白和模糊上下文匹配。`master:apps/server/src/agent/tools/` 的补丁工具也依赖完整语法。当前 `crates/agent/src/patch.rs` 按核心子集重写：支持新增、修改、删除、移动与 `@@` 分块，但不支持 `*** End of File`、`*** Environment ID:`、带行号的 `@@ -a,b +c,d @@` 以及模糊上下文匹配。
+Codex's `apply-patch/src/parser.rs` accepts `*** Begin Patch`, `*** Add File:`, `*** Update File:`, `*** Delete File:`, `*** Move to:`, `@@` context and `*** End of File`, and allows some leading and trailing whitespace and fuzzy context matching. The patch tool in `master:apps/server/src/agent/tools/` also relies on the full syntax. Today `crates/agent/src/patch.rs` is rewritten against the core subset: it supports adding, modifying, deleting, moving and `@@` hunks, but not `*** End of File`, `*** Environment ID:`, line-numbered `@@ -a,b +c,d @@` headers or fuzzy context matching.
 
-## 当前缺口
+## Current gap
 
-- 带 `*** End of File` 的补丁在解析时返回 `agent.invalid_command`。
-- 带环境 ID 的补丁无法解析。
-- 上下文不完全匹配时直接失败，没有 Codex 的顺序搜索与容错。
-- 新增文件不自动创建父目录。
+- A patch with `*** End of File` returns `agent.invalid_command` during parsing.
+- A patch with an environment ID cannot be parsed.
+- When the context does not match exactly it fails immediately, without Codex's sequential search and tolerance.
+- Adding a file does not create parent directories automatically.
 
-## 影响
+## Impact
 
-模型按 Codex 文档生成完整语法时可能被拒绝；大文件尾部修改和上下文漂移的补丁需要重写。失败时原文件不变，不会产生半个补丁，但用户会看到工具错误。
+A model generating the full syntax per the Codex documentation may be rejected; edits at the end of large files and patches with drifted context must be rewritten. On failure the original file is unchanged and no half-applied patch is produced, but the user sees a tool error.
 
-## 建议下一步
+## Suggested next steps
 
-1. 在 `crates/agent/src/patch.rs` 增加 `*** End of File`、环境 ID 和带行号分块头的解析。
-2. 为上下文匹配增加与 `apply-patch/src/seek_sequence.rs` 等价的前向搜索，保持顺序应用语义。
-3. 在 `crates/agent/tests/patch.rs` 增加对应用例，并用真实文件夹具验证失败时原文件不变。
-4. 收口条件：`cargo test -p agent --locked --test patch` 覆盖上述语法并通过。
+1. In `crates/agent/src/patch.rs`, add parsing for `*** End of File`, environment IDs and line-numbered hunk headers.
+2. Add forward searching equivalent to `apply-patch/src/seek_sequence.rs` for context matching, preserving in-order application semantics.
+3. Add corresponding cases in `crates/agent/tests/patch.rs`, and use real file fixtures to verify that the original file is unchanged on failure.
+4. Closing condition: `cargo test -p agent --locked --test patch` covers the syntax above and passes.
 
-## 相关
+## Related
 
-- [agent 模块规格](../docs/migration/modules/agent.md)
-- [agent 施工单](../docs/migration/tasks/agent.md)
+- [agent module specification](../docs/migration/modules/agent.md)
+- [agent work order](../docs/migration/tasks/agent.md)
 - `crates/agent/src/patch.rs`
 - `crates/agent/tests/patch.rs`

@@ -1,27 +1,27 @@
-# 首批内置供应商的模型范围
+# Model scope of the first built-in providers
 
-模块：providers
+Module: providers
 
-## 来龙去脉
+## Background
 
-旧版把火山模型写在用户可改的 TS 供应商里，用户可以自行增删型号。首批只实现一个 `volcengine` 内置适配器，默认模型为 Seedance 2.5 和 Seedream 5.5，允许通过设置覆盖模型 ID 或 Endpoint ID（`crates/providers/src/builtin.rs`）。模块规格把"是否补充其他型号"列为待定问题，因为它取决于所有者实际开通的清单。
+The old version wrote Volcengine models into user-editable TS providers, so users could add or remove models themselves. The first batch implements only one built-in `volcengine` adapter, with default models Seedance 2.5 and Seedream 5.5, and allows the model ID or endpoint ID to be overridden in settings (`crates/providers/src/builtin.rs`). The module specification lists "whether to add other models" as an open question, because it depends on the list the owner has actually provisioned.
 
-## 当前缺口
+## Current gap
 
-内置清单没有 Seedance 2.0、Seedream 5.0/4.0，也没有报价、余额或更新检查；所有者尚未给出需要覆盖的型号与 Endpoint 清单，所以无法判断缺哪些条目。
+The built-in list has no Seedance 2.0 or Seedream 5.0/4.0, and no pricing, balance or update checks; the owner has not yet provided the model and endpoint list that must be covered, so which entries are missing cannot be determined.
 
-## 影响
+## Impact
 
-旧项目如果使用其他模型 ID，需要用户手动覆盖；没有对应模型能力字段时，界面可能只显示默认型号。报价和余额对火山不可用。
+Old projects using other model IDs require the user to override them manually; without the corresponding model capability fields, the interface may show only the default model. Pricing and balance are unavailable for Volcengine.
 
-## 建议下一步
+## Suggested next steps
 
-1. 由项目所有者确认实际开通的模型和 Endpoint 清单，把结论写入模块规格的待定问题（转为设计）。
-2. 按清单在 `builtin.rs` 补模型条目及能力字段，保持清单可被设置覆盖，不把某个账号的 Endpoint ID 写死。
-3. 收口条件：`cargo test -p providers --locked --test builtin_adapter` 通过，其中覆盖每个新增型号的描述符字段与覆盖设置；所有者在模块规格中确认清单。
+1. Have the project owner confirm the actually provisioned models and endpoint list, and write the conclusion into the module specification's open questions (turning it into design).
+2. Per the list, add model entries and capability fields in `builtin.rs`, keep the list overridable in settings, and do not hardcode one account's endpoint ID.
+3. Closing condition: `cargo test -p providers --locked --test builtin_adapter` passes, covering the descriptor fields of each new model and the override settings; the owner confirms the list in the module specification.
 
-## 相关
+## Related
 
-- [providers 模块规格](../docs/migration/modules/providers.md)
-- [providers 施工单](../docs/migration/tasks/providers.md)
-- [修复施工单 PRV-5](../docs/migration/tasks/remediation.md#prv-5)
+- [providers module specification](../docs/migration/modules/providers.md)
+- [providers work order](../docs/migration/tasks/providers.md)
+- [remediation work order PRV-5](../docs/migration/tasks/remediation.md#prv-5)

@@ -1,37 +1,37 @@
-# 外置图片引用与卸载记录没有写入路径
+# External image references and offload records have no write path
 
-模块：agent
+Module: agent
 
-## 来龙去脉
+## Background
 
-旧版 `master:apps/server/src/agent/runtime/imageAttachments.ts` 的 `saveAgentImage` 会保存原图、生成 2048 边长发送版、维护缓存，并写入 `openflowImageAttachment`；请求预算不足时在 `master:apps/server/src/agent/runtime/requests.ts` 写入 `openflowImageOffload`，同时记录需要丢弃的思考块哈希。
+In the old version, `saveAgentImage` in `master:apps/server/src/agent/runtime/imageAttachments.ts` saves the original image, generates a 2048-long-edge send version, maintains the cache and writes `openflowImageAttachment`; when the request budget is insufficient, `master:apps/server/src/agent/runtime/requests.ts` writes `openflowImageOffload` and records the hashes of thinking blocks that must be discarded.
 
-当前 `crates/agent` 已通过 `AttachmentStore::publish`/`read` 读取和构造图片块，`build_context` 也读取这两类记录；但 `runtime.rs` 和 `session.rs` 没有在新图片产生时写入 `openflowImageAttachment`，也没有在预算不足时写 `openflowImageOffload`。
+Today `crates/agent` already reads and builds image blocks through `AttachmentStore::publish`/`read`, and `build_context` reads both kinds of record; but `runtime.rs` and `session.rs` do not write `openflowImageAttachment` when a new image is produced, and do not write `openflowImageOffload` when the budget is insufficient.
 
-## 当前缺口
+## Current gap
 
-- `persist_tool_result` 只把图片发布成文本占位并附加引用，没有追加 `openflowImageAttachment` 自定义记录。
-- 请求预算不足时没有卸载路径，也没有记录已卸载的图片 ID 和思考块哈希。
-- 重新打开会话时，未落盘的图片引用无法恢复；已卸载决策无法跨请求保持。
-- 图片缓存和原图/发送版关系由宿主 `AttachmentStore` 负责，但 agent 没有把返回的引用写回历史。
+- `persist_tool_result` only publishes the image as a text placeholder with a reference, and does not append an `openflowImageAttachment` custom record.
+- There is no offload path when the request budget is insufficient, and no record of offloaded image IDs and thinking-block hashes.
+- When a session is reopened, image references that were not persisted cannot be restored, and offload decisions cannot persist across requests.
+- The host `AttachmentStore` owns the image cache and the original/send-version relationship, but the agent does not write the returned reference back into history.
 
-## 影响
+## Impact
 
-包含工具图片或用户图片的会话在重开后可能重复加载、重复计费或失去图片内容；预算不足的请求不会稳定省略图片，可能再次超过上下文或请求体上限。思考块失效信息丢失后，带签名的推理数据可能被错误回传。
+Sessions containing tool images or user images may reload duplicates, be billed twice or lose image content after reopening; requests over budget will not reliably omit images and may again exceed the context or request-body limit. If thinking-block invalidation information is lost, signed reasoning data may be sent back incorrectly.
 
-## 建议下一步
+## Suggested next steps
 
-1. 在 [AG-6](../docs/migration/tasks/remediation.md#ag-6) 把 `persist_tool_result`（拆分后位于 `crates/agent/src/attachments.rs`）里 `AttachmentStore::publish` 返回的 `ImageReference` 追加为 `openflowImageAttachment`。
-2. 按规格的图片预算规则：请求超出预算时从最旧的图片块开始卸载，先追加 `openflowImageOffload { images, thinking }` 再重建请求，同一次请求最多重建 4 次，仍超出返回 `agent.context_overflow`。
-3. 让 `openflowImageOffload` 的思考哈希与 assistant 消息内容哈希一致，并在 `build_context` 中继续过滤。
-4. 用内存附件端口和脚本模型覆盖首次保存、缓存复用、预算卸载、重建上限、重开恢复、哈希不符和越界引用。
-5. 收口条件：`cargo test -p agent --locked --test context` 通过，且重开前后引用一致。
+1. In [AG-6](../docs/migration/tasks/remediation.md#ag-6), append the `ImageReference` returned by `AttachmentStore::publish` in `persist_tool_result` (which after the split lives in `crates/agent/src/attachments.rs`) as `openflowImageAttachment`.
+2. Follow the image budget rules in the specification: when a request exceeds the budget, offload starting from the oldest image block, append `openflowImageOffload { images, thinking }` before rebuilding the request, rebuild at most 4 times for the same request, and still return `agent.context_overflow` if the budget is still exceeded.
+3. Make the thinking hashes in `openflowImageOffload` match the assistant message content hashes, and keep filtering them in `build_context`.
+4. Cover first save, cache reuse, budget offload, rebuild limit, reopen recovery, hash mismatch and out-of-range references with an in-memory attachment port and a scripted model.
+5. Closing condition: `cargo test -p agent --locked --test context` passes, and references are identical before and after reopening.
 
-## 相关
+## Related
 
-- [agent 模块规格](../docs/migration/modules/agent.md)
-- [agent 施工单](../docs/migration/tasks/agent.md)
-- [修复施工单 AG-6](../docs/migration/tasks/remediation.md#ag-6)
+- [agent module specification](../docs/migration/modules/agent.md)
+- [agent work order](../docs/migration/tasks/agent.md)
+- [remediation work order AG-6](../docs/migration/tasks/remediation.md#ag-6)
 - `master:apps/server/src/agent/runtime/imageAttachments.ts`
 - `master:apps/server/src/agent/runtime/requests.ts`
 - `crates/agent/src/runtime.rs`

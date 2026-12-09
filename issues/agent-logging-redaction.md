@@ -1,31 +1,31 @@
-# 日志字段没有内容泄露回归测试
+# Log fields have no content-leak regression tests
 
-模块：agent
+Module: agent
 
-## 来龙去脉
+## Background
 
-旧版 `master:apps/server/src/agent/runtime/index.ts` 的运行日志只记录任务与工具状态；当前运行日志使用 `logging::info!`/`warn!`/`error!` 记录会话 ID、运行 ID、耗时和稳定码。模块规格要求提示词、回复内容、附件正文和工具参数不进入 `info` 及以上。
+The old version's run log in `master:apps/server/src/agent/runtime/index.ts` records only task and tool status; the current run log uses `logging::info!`/`warn!`/`error!` to record session ID, run ID, duration and stable codes. The module specification requires that prompts, reply content, attachment bodies and tool arguments do not enter `info` or above.
 
-当前没有捕获日志 sink 的测试；只能人工检查 `execute_run`、`model_turn`、`execute_tools` 和自动化路径的日志字段。
+There is currently no test that captures the log sink; the log fields in `execute_run`, `model_turn`, `execute_tools` and the automation path can only be checked by hand.
 
-## 当前缺口
+## Current gap
 
-- 没有断言 `info`/`warn`/`error` 不含提示词、回复、附件正文和工具参数。
-- 没有覆盖工具错误、模型错误、重试、压缩和自动化认领的日志字段。
-- 没有验证错误码链和 `error.id` 的关联字段。
+- Nothing asserts that `info`/`warn`/`error` contain no prompts, replies, attachment bodies or tool arguments.
+- The log fields for tool errors, model errors, retries, compaction and automation claiming are not covered.
+- There is no verification of error-code chains and the associated `error.id` field.
 
-## 影响
+## Impact
 
-后续改动可能把用户内容或密钥写入日志，造成隐私泄露；缺少结构化字段也会降低故障定位能力。
+Later changes may write user content or secrets to logs, causing privacy leaks; missing structured fields also reduce the ability to diagnose failures.
 
-## 建议下一步
+## Suggested next steps
 
-1. 在 [agent 施工单](../docs/migration/tasks/agent.md)完成后，在 `crates/agent/tests/logging.rs` 用 `tracing` 捕获器记录运行日志，覆盖正常、工具失败、模型失败、重试、压缩、取消和自动化认领路径。
-2. 断言 `info` 及以上只含 ID、计数、字节数、耗时和稳定码，`debug` 不含外部消息原文。
-3. 收口条件：`cargo test -p agent --locked --test logging` 通过。
+1. After the [agent work order](../docs/migration/tasks/agent.md) is complete, record run logs with a `tracing` capturer in `crates/agent/tests/logging.rs`, covering normal, tool failure, model failure, retry, compaction, cancellation and automation-claim paths.
+2. Assert that `info` and above contain only IDs, counts, byte sizes, durations and stable codes, and that `debug` does not contain the original external message.
+3. Closing condition: `cargo test -p agent --locked --test logging` passes.
 
-## 相关
+## Related
 
-- [agent 模块规格](../docs/migration/modules/agent.md)
-- [agent 施工单](../docs/migration/tasks/agent.md)
+- [agent module specification](../docs/migration/modules/agent.md)
+- [agent work order](../docs/migration/tasks/agent.md)
 - `crates/agent/src/runtime.rs`

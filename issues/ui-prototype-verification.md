@@ -1,24 +1,24 @@
-# UI 亮暗截图尚缺逐帧原型对照
+# UI light/dark screenshots still lack frame-by-frame prototype comparison
 
-模块：ui
+Module: ui
 
-## 来龙去脉
+## Background
 
-Figma 帧 ID 见 UI 规格「原型与设计源」。旧桌面行为可对照 `master:apps/web/src/pages/workspace/index.vue`，界面布局与状态以规格中的原型映射为准。
+Figma frame IDs are in the UI specification "prototypes and design sources". Old desktop behavior can be compared with `master:apps/web/src/pages/workspace/index.vue`; interface layout and states follow the prototype mapping in the specification.
 
-## 当前缺口
+## Current gap
 
-缺少首轮 114 帧的亮暗截图记录，C6 的两帧需要接入真实视频播放后核对。
+Light/dark screenshot records for the first round of 114 frames are missing, and the two C6 frames must be checked after real video playback is wired up.
 
-## 影响
+## Impact
 
-主题、界面缩放、布局溢出和错误状态可能与原型要求不一致。无头交互测试只能覆盖其中一部分。
+Theme, interface scaling, layout overflow and error states may not match the prototype requirements. Headless interaction tests cover only part of this.
 
-## 建议下一步
+## Suggested next steps
 
-按 UI 施工单 §7 截取每帧，记录差异和处理，保留 D5/D9 不可用操作的预期差异。收口条件为全部 116 帧都有核对记录，确认的差异已处理或说明。
+Capture each frame per UI work order §7, record differences and their disposition, and keep the expected differences for the unavailable D5/D9 operations. The closing condition is a check record for all 116 frames, with confirmed differences resolved or explained.
 
-## 相关
+## Related
 
-- [UI 模块规格](../docs/migration/modules/ui.md#验收与测试)
-- [UI 施工单](../docs/migration/tasks/ui.md#7-最终验收)
+- [UI module specification](../docs/migration/modules/ui.md#验收与测试)
+- [UI work order](../docs/migration/tasks/ui.md#7-最终验收)

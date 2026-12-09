@@ -1,30 +1,30 @@
-# 提及没有校验与快照，视频附件没有请求投影
+# Mentions have no validation or snapshot, and video attachments have no request projection
 
-模块：agent
+Module: agent
 
-## 来龙去脉
+## Background
 
-旧版 `master:apps/server/src/agent/runtime/mentions.ts` 校验提及的结构、类型与值、正文里的 `{{mention:<id>}}` 标记，并把媒体与素材类提及复制到工作区 `assets/chat/` 后写入快照；视频附件与视频提及在请求时被加载为视频输入（`master:apps/server/src/agent/runtime/index.ts`）。模块规格的[提及、附件与技能命令](../docs/migration/modules/agent.md#提及附件与技能命令)规定了原生版。
+The old version, `master:apps/server/src/agent/runtime/mentions.ts`, validates mention structure, type and value, the `{{mention:<id>}}` markers in the body, and copies media and asset mentions into the workspace `assets/chat/` before writing a snapshot; video attachments and video mentions are loaded as video input at request time (`master:apps/server/src/agent/runtime/index.ts`). The [mentions, attachments and skill commands](../docs/migration/modules/agent.md#提及附件与技能命令) section of the module specification defines the native version.
 
-## 当前缺口
+## Current gap
 
-`crates/agent` 的 `apply_mentions` 只把标记替换成 `@标签`，没有校验（UUID、来源、`dataType` 与值的匹配、深度与长度上限、数量上限、标记与列表一一对应），没有快照复制与失败清理，`AttachmentStore` 没有 `snapshot_media`；`providers::MessageBlock` 没有视频块，`build_context` 也不会把视频附件或视频提及投影为视频输入。
+`apply_mentions` in `crates/agent` only replaces markers with `@label`; it does not validate (UUID, source, match between `dataType` and value, depth and length limits, count limits, one-to-one match between markers and list), does not snapshot-copy with failure cleanup, and `AttachmentStore` has no `snapshot_media`; `providers::MessageBlock` has no video block, and `build_context` does not project video attachments or video mentions as video input.
 
-## 影响
+## Impact
 
-失效或伪造的提及会进入模型上下文；媒体提及引用的文件被改动或删除后，历史会话里的引用失效；视频附件只剩路径，模型无法看到画面。
+Invalid or forged mentions enter the model context; files referenced by media mentions stop resolving in historical sessions after they are changed or deleted; video attachments keep only a path, so the model cannot see the frames.
 
-## 建议下一步
+## Suggested next steps
 
-1. [AG-1](../docs/migration/tasks/remediation.md#ag-1) 增加 `AttachmentStore::snapshot_media`、`MentionMedia` 与 `agent.mention_invalid`；`providers` 的视频与文档块由 [PRV-1](../docs/migration/tasks/remediation.md#prv-1) 提供。
-2. [AG-6](../docs/migration/tasks/remediation.md#ag-6) 实现 `mentions.rs` 的校验与快照、`context.rs` 的视频投影；`app` 实现 `snapshot_media`（非空且不超过 100 MB、复制后复核、失败清理本次副本）。
-3. 收口条件：`cargo test -p agent --locked --test context mention` 通过，覆盖规格列出的每条校验规则、快照复制与清理、视频块与不支持视频时的说明文本。
+1. [AG-1](../docs/migration/tasks/remediation.md#ag-1) adds `AttachmentStore::snapshot_media`, `MentionMedia` and `agent.mention_invalid`; the video and document blocks in `providers` are provided by [PRV-1](../docs/migration/tasks/remediation.md#prv-1).
+2. [AG-6](../docs/migration/tasks/remediation.md#ag-6) implements validation and snapshotting in `mentions.rs` and video projection in `context.rs`; `app` implements `snapshot_media` (non-empty and no larger than 100 MB, verify after copying, clean up this copy on failure).
+3. Closing condition: `cargo test -p agent --locked --test context mention` passes, covering every validation rule listed in the specification, snapshot copying and cleanup, video blocks, and the explanatory text when video is unsupported.
 
-## 相关
+## Related
 
-- [agent 模块规格](../docs/migration/modules/agent.md)
-- [agent 施工单](../docs/migration/tasks/agent.md)
-- [修复施工单 AG-1](../docs/migration/tasks/remediation.md#ag-1)
-- [修复施工单 AG-6](../docs/migration/tasks/remediation.md#ag-6)
-- [修复施工单 PRV-1](../docs/migration/tasks/remediation.md#prv-1)
-- [providers 模块规格](../docs/migration/modules/providers.md)
+- [agent module specification](../docs/migration/modules/agent.md)
+- [agent work order](../docs/migration/tasks/agent.md)
+- [remediation work order AG-1](../docs/migration/tasks/remediation.md#ag-1)
+- [remediation work order AG-6](../docs/migration/tasks/remediation.md#ag-6)
+- [remediation work order PRV-1](../docs/migration/tasks/remediation.md#prv-1)
+- [providers module specification](../docs/migration/modules/providers.md)

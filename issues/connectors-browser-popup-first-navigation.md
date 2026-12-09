@@ -1,28 +1,28 @@
-# 弹出页策略在标签页轮询时才安装，首个顶层请求窗口过大
+# Popup page policy is installed only during tab polling, so the first top-level request window is too large
 
-模块：connectors
+Module: connectors
 
-## 来龙去脉
+## Background
 
-模块规格要求在浏览器级 `EventTargetCreated` 事件到达时立即给弹出页安装 `Fetch` 检查，并明确接受目标创建与 `Fetch` 启用之间的残余窗口。`chromiumoxide` 的 `Browser::event_listener::<EventTargetCreated>()` 是公开的。当前 `crates/connectors/src/browser.rs` 的 `sync_tabs` 调用 `context_pages` 轮询目标，到发现时才经 `install_page` 启用 `Fetch`，弹出页可能在轮询前已完成多个请求。
+The module specification requires installing a `Fetch` check for a popup page immediately when the browser-level `EventTargetCreated` event arrives, and explicitly accepts the residual window between target creation and `Fetch` activation. `chromiumoxide`'s `Browser::event_listener::<EventTargetCreated>()` is public. Today `sync_tabs` in `crates/connectors/src/browser.rs` calls `context_pages` to poll targets and enables `Fetch` through `install_page` only when one is discovered, so a popup page may have completed several requests before polling.
 
-## 当前缺口
+## Current gap
 
-- 没有订阅 `EventTargetCreated` 并在事件处理中立即安装策略。
-- 没有断言非法弹出页首个请求最多只有规格接受的窗口的用例。
+- There is no subscription to `EventTargetCreated` that installs the policy immediately in the event handler.
+- There is no case asserting that an illegal popup page's first request has at most the window the specification accepts.
 
-## 影响
+## Impact
 
-页面可以让弹出页发起策略外的顶层请求，窗口取决于轮询时机；影响限于浏览器功能，不涉及本地文件写入或其他连接器。
+A page can make a popup issue a top-level request outside the policy, with a window that depends on polling timing; the impact is limited to browser features and does not involve local file writes or other connectors.
 
-## 建议下一步
+## Suggested next steps
 
-1. 在 `browser.rs` 订阅 `EventTargetCreated` 并立即安装检查，由 [remediation `CN-7`](../docs/migration/tasks/remediation.md#cn-7) 施工；残余窗口作为明确决策保留在规格中。
-2. 收口条件：`cargo test -p connectors --locked --test browser` 的伪后端用例断言事件到达即安装；`cargo test -p connectors --locked --test browser -- --ignored` 在 macOS 通过，本地服务器日志里非法弹出页的请求数符合规格。
+1. Subscribe to `EventTargetCreated` in `browser.rs` and install the check immediately, implemented by [remediation `CN-7`](../docs/migration/tasks/remediation.md#cn-7); keep the residual window as an explicit decision in the specification.
+2. Closing condition: the fake-backend case in `cargo test -p connectors --locked --test browser` asserts installation as soon as the event arrives; `cargo test -p connectors --locked --test browser -- --ignored` passes on macOS, and the number of requests from the illegal popup page in the local server log matches the specification.
 
-## 相关
+## Related
 
-- [connectors 模块规格](../docs/migration/modules/connectors.md#浏览器与实时画面)
-- [connectors 施工单](../docs/migration/tasks/connectors.md#t5-浏览器工具与实时画面)
+- [connectors module specification](../docs/migration/modules/connectors.md#浏览器与实时画面)
+- [connectors work order](../docs/migration/tasks/connectors.md#t5-浏览器工具与实时画面)
 - [remediation CN-7](../docs/migration/tasks/remediation.md#cn-7)
 - `crates/connectors/src/browser.rs`

@@ -1,30 +1,30 @@
-# node-graph 的 2k/5k 帧耗时与端口查询没有和旧版基线对照
+# node-graph 2k/5k frame time and port queries are not compared with the old baseline
 
-模块：node-graph
+Module: node-graph
 
-## 来龙去脉
+## Background
 
-模块规格要求在同一设备上记录 2k、5k 节点画布的平移与缩放帧耗时及端口查询耗时，并与阶段 0 的旧版基线比较。`examples/large_graph.rs --bench` 与 `spatial::tests::port_query_timing_report` 已提供测量入口，但迁移计划的阶段 0 基线在当前仓库中没有记录，旧版 Electrobun 环境也未在同一台机器上运行。
+The module specification requires recording pan and zoom frame time and port query time for 2k and 5k node canvases on the same device, and comparing them with the phase 0 old baseline. `examples/large_graph.rs --bench` and `spatial::tests::port_query_timing_report` already provide measurement entry points, but the migration plan's phase 0 baseline is not recorded in the current repository, and the old Electrobun environment has not been run on the same machine.
 
-## 当前缺口
+## Current gap
 
-- 没有 macOS、Windows、Linux 上 2k/5k 节点的平移与缩放 p50/p95/最大值记录。
-- 没有 5000 节点 × 4 端口、10000 次查询的平均与 p95 微秒数。
-- 没有同机旧版 2k/5k 画布的拖动与缩放帧耗时；无法判断是否达到迁移计划的性能目标。
+- There are no p50/p95/max records for pan and zoom with 2k/5k nodes on macOS, Windows or Linux.
+- There are no average and p95 microsecond numbers for 5000 nodes × 4 ports and 10,000 queries.
+- There is no same-machine drag and zoom frame time for the old version's 2k/5k canvases, so whether the migration plan's performance target is met cannot be judged.
 
-## 影响
+## Impact
 
-大画布可能在新版中明显慢于旧版，或低缩放下点阵与连线绘制拖慢帧率；没有基线也无法决定是否需要合并路径、降低采样或调整 `OVERSCAN_PX`。不影响数据正确性。
+A large canvas may be noticeably slower in the new version than the old one, or dot and edge drawing at low zoom may lower the frame rate; without a baseline, there is no way to decide whether to merge paths, reduce sampling or adjust `OVERSCAN_PX`. Data correctness is unaffected.
 
-## 建议下一步
+## Suggested next steps
 
-1. 在 macOS、Windows、Linux 分别运行 `cargo run -p node-graph --example large_graph --release --locked -- --nodes 2000 --bench` 与 `--nodes 5000 --edges 20000 --bench`，各 3 次。
-2. 运行 `cargo test -p node-graph --lib --release --locked spatial::tests::port_query_timing_report -- --ignored --nocapture`。
-3. 在同一设备上按 [迁移计划 §1.2](../docs/migration/MIGRATION_PLAN.md#12-指标先测基线再定目标) 测量旧版同场景；旧版基线缺失时在记录中写明。
-4. 收口条件：三平台数据填入 [node-graph 施工单 §7.3](../docs/migration/tasks/node-graph.md#73-人工验收记录)，超过目标时在同一变更中优化并重测。
+1. Run `cargo run -p node-graph --example large_graph --release --locked -- --nodes 2000 --bench` and `--nodes 5000 --edges 20000 --bench` three times each on macOS, Windows and Linux.
+2. Run `cargo test -p node-graph --lib --release --locked spatial::tests::port_query_timing_report -- --ignored --nocapture`.
+3. On the same device, measure the same scenario in the old version per [migration plan §1.2](../docs/migration/MIGRATION_PLAN.md#12-指标先测基线再定目标); when the old baseline is missing, state that in the record.
+4. Closing condition: the data from all three platforms is entered in [node-graph work order §7.3](../docs/migration/tasks/node-graph.md#73-人工验收记录); when a target is exceeded, optimize and re-measure in the same change.
 
-## 相关
+## Related
 
-- [node-graph 模块规格 › 性能预算](../docs/migration/modules/node-graph.md#性能预算)
-- [node-graph 施工单 T9](../docs/migration/tasks/node-graph.md#t9-大图示例与人工验收)
-- [迁移计划 §1.2](../docs/migration/MIGRATION_PLAN.md#12-指标先测基线再定目标)
+- [node-graph module specification › performance budget](../docs/migration/modules/node-graph.md#性能预算)
+- [node-graph work order T9](../docs/migration/tasks/node-graph.md#t9-大图示例与人工验收)
+- [Migration plan §1.2](../docs/migration/MIGRATION_PLAN.md#12-指标先测基线再定目标)

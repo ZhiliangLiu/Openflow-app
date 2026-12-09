@@ -1,11 +1,11 @@
-# 旧版富文本样本
+# Legacy rich-text sample
 
-<p style="text-align: center">居中段落</p>
+<p style="text-align: center">Centered paragraph</p>
 
-<p>这是<u>下划线</u>、<mark>高亮</mark>、x<sup>2</sup> 与 H<sub>2</sub>O。</p>
+<p>This is <u>underline</u>, <mark>highlight</mark>, x<sup>2</sup> and H<sub>2</sub>O.</p>
 
-<ul data-type="taskList"><li data-checked="true" data-type="taskItem"><label><input type="checkbox" checked="checked"><span></span></label><div><p><u>已完成</u></p></div></li><li data-checked="false" data-type="taskItem"><label><input type="checkbox"><span></span></label><div><p>未完成</p></div></li></ul>
+<ul data-type="taskList"><li data-checked="true" data-type="taskItem"><label><input type="checkbox" checked="checked"><span></span></label><div><p><u>Completed</u></p></div></li><li data-checked="false" data-type="taskItem"><label><input type="checkbox"><span></span></label><div><p>Not completed</p></div></li></ul>
 
-<div class="note">保持原样的 HTML</div>
+<div class="note">HTML preserved as-is</div>
 
-普通 Markdown 段落。
+A plain Markdown paragraph.

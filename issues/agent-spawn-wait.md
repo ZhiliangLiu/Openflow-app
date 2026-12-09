@@ -1,31 +1,31 @@
-# `spawn_agent` 等待子 Agent 结束才返回
+# `spawn_agent` waits for the child agent to finish before returning
 
-模块：agent
+Module: agent
 
-## 来龙去脉
+## Background
 
-multi-agent v2 的 `spawn_agent` 应创建一个子 Agent 后立即返回可识别的目标，`wait_agent` 负责等待；旧版 `master:apps/server/src/agent/runtime/subAgent.ts` 的任务工具会并行启动任务并汇总结果。当前 `crates/agent/src/builtin_tools.rs` 的 `SpawnAgentTool` 复用旧的 `run_child` 路径，在工具调用内等待子会话终态后才返回，因此连续两次 `spawn_agent` 是串行执行的。
+multi-agent v2's `spawn_agent` should create a child agent and immediately return an identifiable target, with `wait_agent` responsible for waiting; the task tool in the old `master:apps/server/src/agent/runtime/subAgent.ts` starts tasks in parallel and aggregates results. Today `SpawnAgentTool` in `crates/agent/src/builtin_tools.rs` reuses the old `run_child` path and waits inside the tool call for the child session's terminal state before returning, so two consecutive `spawn_agent` calls run serially.
 
-## 当前缺口
+## Current gap
 
-- `spawn_agent` 的返回结果包含最终 `status` 和 `result`，调用方无法在子 Agent 运行时继续工作。
-- `wait_agent` 只能等待已经完成的子 Agent，无法覆盖“生成后并行工作”的主路径。
-- `tests/team.rs` 的并发生成用例已改成两次顺序 `spawn_agent`，没有并行覆盖。
+- The result of `spawn_agent` contains the final `status` and `result`, so the caller cannot continue working while the child agent runs.
+- `wait_agent` can only wait for an already-finished child agent and cannot cover the main path of "start in parallel, then work".
+- The concurrent generation case in `tests/team.rs` has been changed to two sequential `spawn_agent` calls and no longer covers parallelism.
 
-## 影响
+## Impact
 
-需要多个子 Agent 并行探索或修改不同文件时，父运行会阻塞到第一个子 Agent 结束，失去 multi-agent v2 的并行能力；`interrupt_agent` 在 `spawn_agent` 返回前无法使用。
+When several child agents must explore in parallel or modify different files, the parent run blocks until the first child agent finishes, losing multi-agent v2's parallelism; `interrupt_agent` cannot be used before `spawn_agent` returns.
 
-## 建议下一步
+## Suggested next steps
 
-1. 在 `crates/agent/src/builtin_tools.rs` 把 `SpawnAgentTool` 的执行改为创建子会话、登记运行并立即返回 `{file, status: running}`，终态和用量由子会话记录与事件投影。
-2. 让 `wait_agent` 同时接受运行中的目标，复用现有 `peer_running` 轮询与取消逻辑。
-3. 恢复 `tests/team.rs` 的并发生成用例，断言两个子运行的模型请求在第一个结束前都已开始，并保留 `interrupt_agent`/`stop_agent` 的收口用例。
-4. 收口条件：`cargo test -p agent --locked --test team` 中并发生成、等待、中断和用量归并全部通过。
+1. In `crates/agent/src/builtin_tools.rs`, change `SpawnAgentTool` execution to create the child session, register the run and immediately return `{file, status: running}`, with the terminal state and usage projected from child session records and events.
+2. Make `wait_agent` also accept running targets, reusing the existing `peer_running` polling and cancellation logic.
+3. Restore the concurrent generation case in `tests/team.rs`, assert that the model requests of both child runs have started before the first one finishes, and keep the `interrupt_agent`/`stop_agent` closing cases.
+4. Closing condition: concurrent generation, waiting, interruption and usage aggregation all pass in `cargo test -p agent --locked --test team`.
 
-## 相关
+## Related
 
-- [agent 模块规格](../docs/migration/modules/agent.md)
-- [agent 施工单](../docs/migration/tasks/agent.md)
+- [agent module specification](../docs/migration/modules/agent.md)
+- [agent work order](../docs/migration/tasks/agent.md)
 - `crates/agent/src/builtin_tools.rs`
 - `crates/agent/tests/team.rs`

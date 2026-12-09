@@ -1,31 +1,31 @@
-# workspace 只在 macOS 验证，Linux、Windows 和断电行为未验证
+# workspace is verified only on macOS; Linux, Windows and power-loss behavior are unverified
 
-模块：workspace
+Module: workspace
 
-## 来龙去脉
+## Background
 
-`workspace` 的路径、独占发布、租约和 ACL 依赖平台原语。[平台原语](../docs/migration/modules/workspace.md#平台原语)表列出了三个平台的选型与已核对的来源。当前代码只有 Unix 实现（`platform.rs`、`lease.rs` 使用 `rustix`，没有 `cfg(windows)` 分支），测试只在 macOS 默认大小写不敏感 APFS 上运行。
+`workspace`'s paths, exclusive publication, leases and ACLs depend on platform primitives. The [platform primitives](../docs/migration/modules/workspace.md#平台原语) table lists the choices and verified sources for the three platforms. Current code has only a Unix implementation (`platform.rs` and `lease.rs` use `rustix`, with no `cfg(windows)` branch), and tests run only on macOS's default case-insensitive APFS.
 
-## 当前缺口
+## Current gap
 
-- Linux 本地文件系统和大小写敏感 APFS 没有运行过现有路径、文件、租约、监听测试。
-- Windows 分支未实现：句柄相对打开与 reparse point 拒绝、独占发布、`File::try_lock` 租约、属主 SID 与 ACL、覆盖式重命名的 5 秒重试（模块规格的“原子写”一节）。独占发布原语与 ACL 的安全封装属于模块规格“待定问题”中的所有者问题，决定前这些调用在 Windows 上应返回 `UnsupportedFilesystem`。
-- 断电、目录同步、外部替换和最终比较后的竞态窗口没有实测记录。
+- Linux local filesystems and case-sensitive APFS have not run the existing path, file, lease and watch tests.
+- The Windows branch is not implemented: handle-relative open and reparse point rejection, exclusive publication, `File::try_lock` leases, owner SID and ACL, and the 5-second retry for overwrite renames (the module specification's "atomic writes" section). The exclusive publication primitive and the safe ACL wrapper are owner questions in the module specification's "Open questions"; until they are decided, these calls should return `UnsupportedFilesystem` on Windows.
+- There are no measured records for power loss, directory sync, external replacement or the race window after the final comparison.
 
-## 影响
+## Impact
 
-在 Windows 上无法打开项目或保存；在不支持的原语上可能退化为不安全操作，或把外部修改误判为可覆盖。断电后可能丢失最近发布或留下临时文件。
+On Windows, projects cannot be opened or saved; on unsupported primitives, operations may degrade to unsafe behavior or mistake an external modification for something that can be overwritten. After power loss, the most recent publication may be lost or temporary files may be left behind.
 
-## 建议下一步
+## Suggested next steps
 
-1. [WS-9](../docs/migration/tasks/remediation.md#ws-9)：在 Linux（CI 容器）与大小写敏感 APFS 卷运行 `cargo test -p workspace --locked`，补齐失败项；增加强杀后暂存名与目标完整性测试。
-2. Windows：所有者先决定模块规格“待定问题”中的 ACL 与独占发布方案，再为 `platform.rs` 与 `lease.rs` 增加 `cfg(windows)` 分支并在 NTFS 上运行同一套测试。
-3. 收口条件：Linux、大小写敏感 APFS、NTFS 三处 `cargo test -p workspace --locked` 通过，PR 说明列出文件系统、挂载选项和未支持边界。
+1. [WS-9](../docs/migration/tasks/remediation.md#ws-9): run `cargo test -p workspace --locked` on Linux (CI container) and a case-sensitive APFS volume, fix the failing items; add tests for temporary names and target integrity after a forced kill.
+2. Windows: the owner first decides the ACL and exclusive publication approach in the module specification's "Open questions", then add `cfg(windows)` branches to `platform.rs` and `lease.rs` and run the same test suite on NTFS.
+3. Closing condition: `cargo test -p workspace --locked` passes on Linux, case-sensitive APFS and NTFS, and the PR description lists the filesystems, mount options and unsupported boundaries.
 
-## 相关
+## Related
 
-- [workspace 模块规格](../docs/migration/modules/workspace.md#平台原语)
-- [workspace 施工单](../docs/migration/tasks/workspace.md)
-- [修复施工单 WS-9](../docs/migration/tasks/remediation.md#ws-9)
-- [平台实现](../crates/workspace/src/platform.rs)
-- [租约实现](../crates/workspace/src/lease.rs)
+- [workspace module specification](../docs/migration/modules/workspace.md#平台原语)
+- [workspace work order](../docs/migration/tasks/workspace.md)
+- [remediation work order WS-9](../docs/migration/tasks/remediation.md#ws-9)
+- [Platform implementation](../crates/workspace/src/platform.rs)
+- [Lease implementation](../crates/workspace/src/lease.rs)

@@ -1,29 +1,29 @@
-# workspace 的 10 万条枚举、1 GB 读取和别名查找未测
+# workspace 100,000-entry enumeration, 1 GB reads and alias lookup are unmeasured
 
-模块：workspace
+Module: workspace
 
-## 来龙去脉
+## Background
 
-模块规格要求测量 10 万条目录枚举和 1 GB 文件少量区间读取的耗时与峰值内存。目录项真实名称通过父目录枚举和句柄身份匹配取得，大小写或 Unicode 别名需要多次枚举，成本随目录规模线性增长。新增的分页检索（`list_page`）和遗留暂存物清扫（`remove_stale_temporaries`）同样会遍历大目录。
+The module specification requires measuring time and peak memory for enumerating 100,000 directory entries and reading a few ranges of a 1 GB file. Real entry names are obtained through parent directory enumeration and handle identity matching; case or Unicode aliases require multiple enumerations, with cost growing linearly with directory size. The new paginated listing (`list_page`) and stale temporary cleanup (`remove_stale_temporaries`) also traverse large directories.
 
-## 当前缺口
+## Current gap
 
-macOS 上已有 10 万条枚举、精确与别名读取、区间读取、分页检索和遗留暂存物清扫的耗时记录，旧实现基线仍未测。`list_page` 每页重新枚举整个目录并从游标位置之前重扫，翻完 10 万条是 O(n²)：20 页采样中位约 3.4 秒，外推单次全量翻页约 5.6 分钟。是否按父目录身份缓存真实名称或目录索引尚未决定。
+On macOS there are timing records for 100,000-entry enumeration, exact and alias reads, range reads, paginated listing and stale temporary cleanup, but the old implementation baseline is still unmeasured. `list_page` re-enumerates the entire directory for each page and rescans from before the cursor position, so paging through 100,000 entries is O(n²): a 20-page sample had a median of about 3.4 seconds, extrapolating to about 5.6 minutes for one full paging pass. Whether to cache real names or a directory index by parent directory identity has not been decided.
 
-## 影响
+## Impact
 
-超大素材目录或项目可能让打开、保存、枚举和文件监听明显变慢；若超过迁移计划门槛，需要缓存真实名称或引入平台原语，目前没有证据决定。
+A very large asset directory or project may noticeably slow opening, saving, enumeration and file watching; if the migration plan threshold is exceeded, caching real names or introducing platform primitives is needed, and there is currently no evidence to decide.
 
-## 建议下一步
+## Suggested next steps
 
-1. 按 [WS-11](../docs/migration/tasks/remediation.md#ws-11) 添加被 `#[ignore]` 标记的基准测试 `crates/workspace/tests/performance.rs`，在 macOS 同一设备生成 10 万条目录和 1 GB 稀疏文件，测枚举、精确名称读取、别名读取、区间读取、`list_page` 翻页和 `remove_stale_temporaries` 的耗时与峰值内存。
-2. 与旧版基线对照（见[迁移计划](../docs/migration/MIGRATION_PLAN.md#12-指标先测基线再定目标)）；超过门槛时评估按父目录身份缓存真实名称，并补缓存失效测试。
-3. 收口条件：`cargo test -p workspace --release --test performance -- --ignored --nocapture` 在 macOS 通过并输出各项指标，数字记入 PR 说明。
+1. Per [WS-11](../docs/migration/tasks/remediation.md#ws-11), add the `#[ignore]`-marked benchmark `crates/workspace/tests/performance.rs`, generate a 100,000-entry directory and a 1 GB sparse file on the same macOS device, and measure time and peak memory for enumeration, exact-name read, alias read, range read, `list_page` paging and `remove_stale_temporaries`.
+2. Compare with the old baseline (see [migration plan](../docs/migration/MIGRATION_PLAN.md#12-指标先测基线再定目标)); when a threshold is exceeded, evaluate caching real names by parent directory identity and add cache invalidation tests.
+3. Closing condition: `cargo test -p workspace --release --test performance -- --ignored --nocapture` passes on macOS and outputs each metric, with the numbers recorded in the PR description.
 
-## 相关
+## Related
 
-- [workspace 模块规格](../docs/migration/modules/workspace.md#验收与测试)
-- [workspace 施工单](../docs/migration/tasks/workspace.md)
-- [修复施工单 WS-11](../docs/migration/tasks/remediation.md#ws-11)
-- [名称解析实现](../crates/workspace/src/platform.rs)
-- [目录枚举测试](../crates/workspace/tests/operations.rs)
+- [workspace module specification](../docs/migration/modules/workspace.md#验收与测试)
+- [workspace work order](../docs/migration/tasks/workspace.md)
+- [remediation work order WS-11](../docs/migration/tasks/remediation.md#ws-11)
+- [Name resolution implementation](../crates/workspace/src/platform.rs)
+- [Directory enumeration tests](../crates/workspace/tests/operations.rs)

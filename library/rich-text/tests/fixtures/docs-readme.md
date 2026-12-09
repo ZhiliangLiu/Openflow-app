@@ -1,29 +1,29 @@
-# Openflow 文档目录
+# Openflow documentation directory
 
-[返回项目首页](../README.md)
+[Back to project home](../README.md)
 
-## 项目介绍
+## Project introduction
 
-| README 语言 | 入口 |
+| README language | Entry |
 | --- | --- |
-| 简体中文 | [README](../README.md) |
+| 简体中文 (Simplified Chinese) | [README](../README.md) |
 | English | [README](./readme/readmeEn.md) |
 
-应用只保留简体中文和英文界面。
+The application provides only Simplified Chinese and English interfaces.
 
-## 使用与开发
+## Usage and development
 
-- [开发与扩展指南](./development.md)：源码运行、插件扩展与桌面打包。
-- [贡献指南](../CONTRIBUTING.md)与[开发规范](../AGENTS.md)：参与项目的约定。
-- [多语言维护说明](../packages/i18n/readme.md)：字典抽取、动态文案、前后端接入和语言回退。
-- [MCP 接入说明](../packages/mcp/README.md)：外部客户端连接与工具能力。
+- [Development and extension guide](./development.md): running from source, plugin extension and desktop packaging.
+- [Contribution guide](../CONTRIBUTING.md) and [development conventions](../AGENTS.md): the agreements for participating in the project.
+- [Multilingual maintenance guide](../packages/i18n/readme.md): dictionary extraction, dynamic copy, frontend and backend integration and language fallback.
+- [MCP integration guide](../packages/mcp/README.md): external client connections and tool capabilities.
 
-## 目录约定
+## Directory conventions
 
 ```text
 apps/
-  desktop/     桌面客户端
-  server/      桌面内置后端
-  web/         桌面界面源码
-packages/      节点、工具、技能、扩展与共享库
+  desktop/     desktop client
+  server/      built-in desktop backend
+  web/         desktop interface source
+packages/      nodes, tools, skills, extensions and shared libraries
 ```

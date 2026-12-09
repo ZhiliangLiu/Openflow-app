@@ -1,31 +1,31 @@
-# MCP 与浏览器子进程只在 macOS 验证
+# MCP and browser child processes are verified only on macOS
 
-模块：connectors
+Module: connectors
 
-## 来龙去脉
+## Background
 
-T2 的 stdio 测试和 T5 的真实浏览器测试目前只在 macOS 运行。代码为 Unix 使用 `process-wrap` 的进程组、Windows 使用 `JobObject`，浏览器按三平台候选顺序发现可执行文件；这些平台分支没有运行记录。
+T2's stdio tests and T5's real browser tests currently run only on macOS. The code uses `process-wrap` process groups on Unix and `JobObject` on Windows, and discovers browser executables in a per-platform candidate order; these platform branches have no run records.
 
-## 当前缺口
+## Current gap
 
-- 没有 Windows/Linux 的 MCP stdio 子进程树清理、取消和 stderr 限额结果。
-- 没有 Windows/Linux 的浏览器发现、启动、上下文隔离、关闭和遗留进程结果。
-- 没有三平台的路径、权限、字节流和帧尺寸记录。
+- There are no Windows/Linux results for MCP stdio child process tree cleanup, cancellation and stderr limits.
+- There are no Windows/Linux results for browser discovery, launch, context isolation, shutdown and leftover processes.
+- There are no records of paths, permissions, byte streams and frame sizes on the three platforms.
 
-## 影响
+## Impact
 
-平台相关的子进程泄漏、启动失败或路径错误没有证据；影响限于 MCP 和浏览器功能，不影响本地编辑。
+There is no evidence about platform-specific child process leaks, launch failures or path errors; the impact is limited to MCP and browser features and does not affect local editing.
 
-## 建议下一步
+## Suggested next steps
 
-1. 与 [`connectors-mcp-stdio-test-server`](../archive/issues/connectors-mcp-stdio-test-server.md) 共用 [remediation `CN-8`](../docs/migration/tasks/remediation.md#cn-8)：先完成可移植测试二进制，再在三平台运行。
-2. 收口条件：`cargo test -p connectors --locked --test mcp` 与 `cargo test -p connectors --locked --test browser -- --ignored` 在 macOS、Windows、Linux 各自通过，结果表（系统版本、浏览器版本、遗留进程数为 0）附在变更说明中；未通过项修复后重跑，不留未登记的差异。
+1. Share [remediation `CN-8`](../docs/migration/tasks/remediation.md#cn-8) with [`connectors-mcp-stdio-test-server`](../archive/issues/connectors-mcp-stdio-test-server.md): first complete the portable test binary, then run it on all three platforms.
+2. Closing condition: `cargo test -p connectors --locked --test mcp` and `cargo test -p connectors --locked --test browser -- --ignored` pass on macOS, Windows and Linux respectively, and the result table (OS version, browser version, leftover process count of 0) is attached to the change description; failing items are fixed and rerun, leaving no unregistered differences.
 
-## 相关
+## Related
 
-- [connectors 模块规格](../docs/migration/modules/connectors.md#验收与测试)
-- [connectors 施工单](../docs/migration/tasks/connectors.md#t2-实现-mcp-连接目录与调用)
-- [connectors 施工单](../docs/migration/tasks/connectors.md#t5-浏览器工具与实时画面)
+- [connectors module specification](../docs/migration/modules/connectors.md#验收与测试)
+- [connectors work order](../docs/migration/tasks/connectors.md#t2-实现-mcp-连接目录与调用)
+- [connectors work order](../docs/migration/tasks/connectors.md#t5-浏览器工具与实时画面)
 - [remediation CN-8](../docs/migration/tasks/remediation.md#cn-8)
 - `crates/connectors/src/mcp.rs`
 - `crates/connectors/src/browser.rs`

@@ -1,27 +1,27 @@
-# Windows 与 Linux 的 TLS、代理和取消验证
+# TLS, proxy and cancellation verification on Windows and Linux
 
-模块：providers
+Module: providers
 
-## 来龙去脉
+## Background
 
-当前只在 macOS 上运行本地 `wiremock` 和单元/集成测试。`reqwest` 使用 `rustls-tls`，这个特性只带内置的 webpki 根证书；使用系统信任库（企业根证书）需要 `rustls-tls-native-roots`。代理从环境变量读取，取消覆盖文本流、轮询和下载。
+Currently the local `wiremock` and unit/integration tests run only on macOS. `reqwest` uses `rustls-tls`, a feature that carries only the built-in webpki root certificates; using the system trust store (enterprise root certificates) requires `rustls-tls-native-roots`. The proxy is read from environment variables, and cancellation covers text streams, polling and downloads.
 
-## 当前缺口
+## Current gap
 
-没有任何测试在 Windows 或 Linux 上运行；也没有验证环境变量代理、证书链、长时间 SSE 与 100 MiB 下载取消后的连接关闭。是否改用系统信任库尚未决定（见模块规格的待定问题）。
+No test runs on Windows or Linux; environment-variable proxies, certificate chains, long-lived SSE and connection shutdown after cancelling a 100 MiB download are also unverified. Whether to switch to the system trust store has not been decided (see the module specification's open questions).
 
-## 影响
+## Impact
 
-Windows/Linux 上的企业代理、自签或企业根证书和连接关闭行为可能与 macOS 不同，尤其是长时间 SSE 和 100 MiB 下载取消；用户会看到连接失败而无法自助排查。
+Enterprise proxies, self-signed or enterprise root certificates and connection shutdown behavior on Windows/Linux may differ from macOS, especially for long-lived SSE and cancelling a 100 MiB download; users see connection failures and cannot troubleshoot them themselves.
 
-## 建议下一步
+## Suggested next steps
 
-1. 按 [修复施工单 PRV-7](../docs/migration/tasks/remediation.md#prv-7) 增加不依赖外网的本地代理与取消场景测试。
-2. 在 Windows、Linux、macOS 各运行一次，记录 TLS 根证书来源、代理环境变量、连接关闭和取消收尾结果，差异写入本文件。
-3. 收口条件：三个平台上 `cargo test -p providers --locked --test platform_network` 通过，且记录的差异已有处理结论；信任根是否切换由所有者在模块规格中决定。
+1. Per [remediation work order PRV-7](../docs/migration/tasks/remediation.md#prv-7), add local proxy and cancellation scenario tests that do not depend on the internet.
+2. Run once each on Windows, Linux and macOS, recording the TLS root source, proxy environment variables, connection shutdown and cancellation teardown results, and write the differences into this file.
+3. Closing condition: `cargo test -p providers --locked --test platform_network` passes on all three platforms, and the recorded differences have a resolution; whether to switch trust roots is decided by the owner in the module specification.
 
-## 相关
+## Related
 
-- [providers 模块规格](../docs/migration/modules/providers.md)
-- [providers 施工单](../docs/migration/tasks/providers.md)
-- [修复施工单 PRV-7](../docs/migration/tasks/remediation.md#prv-7)
+- [providers module specification](../docs/migration/modules/providers.md)
+- [providers work order](../docs/migration/tasks/providers.md)
+- [remediation work order PRV-7](../docs/migration/tasks/remediation.md#prv-7)

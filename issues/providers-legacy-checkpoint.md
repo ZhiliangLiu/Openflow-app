@@ -1,30 +1,30 @@
-# 完整旧检查点与旧任务恢复
+# Complete old checkpoints and old task recovery
 
-模块：providers
+Module: providers
 
-## 来龙去脉
+## Background
 
-旧版 `MediaGenerationCheckpoint` 使用 camelCase 的 `providerData`、`assets`、`assetCount`、`files`（`master:apps/server/src/utils/media/generation.ts`）；新结构增加了 `version`、阶段、适配器身份、连接修订和过期时间。模块规格规定：无 `adapterIdentity` 的旧记录按空值读取并跳过身份比较，`remote_id` 可缺失，适配器可经 `legacy_task_data` 解析旧 `providerData`，旧 `media<sha>.bin` 由 `app` 在恢复前还原。
+The old version's `MediaGenerationCheckpoint` uses camelCase `providerData`, `assets`, `assetCount` and `files` (`master:apps/server/src/utils/media/generation.ts`); the new structure adds `version`, phase, adapter identity, connection revision and expiry. The module specification states: old records without `adapterIdentity` are read with an empty value and skip the identity comparison, `remote_id` may be absent, adapters can parse old `providerData` through `legacy_task_data`, and old `media<sha>.bin` files are restored by `app` before recovery.
 
-## 当前缺口
+## Current gap
 
-当前代码能读取旧资产的 camelCase 字段、缺少 `bytes` 的旧文件记录，并按数组顺序补齐旧资产索引；但缺少无 `adapterIdentity` 记录的恢复路径（现状在身份比较处被拒绝），没有 `legacy_task_data`，也没有用完整旧文件验证"原生任务记录 + 旧检查点"的恢复链路。`app` 的工作区租约、任务记录合并和产物挂接也还没有一起验收。
+Current code can read the old assets' camelCase fields and old file records without `bytes`, and fills in old asset indexes in array order; but it lacks a recovery path for records without `adapterIdentity` (they are currently rejected at the identity comparison), has no `legacy_task_data`, and does not verify the recovery chain of "native task record + old checkpoint" with complete old files. The `app` side's workspace lease, task record merging and artifact attachment have not been accepted together either.
 
-## 影响
+## Impact
 
-旧项目里在途的媒体任务可能无法正确恢复，尤其是依赖旧供应商 `providerData`（如 Colab 的 `jobId + kind`）和部分已落盘文件的任务。
+In-flight media tasks in old projects may not recover correctly, especially tasks that depend on the old provider's `providerData` (such as Colab's `jobId + kind`) and on partially written files.
 
-## 建议下一步
+## Suggested next steps
 
-1. 先完成 [PRV-2](../docs/migration/tasks/remediation.md#prv-2) 的恢复语义（身份缺失与变化时仍可恢复、`legacy_task_data`）。
-2. 按 [PRV-6](../docs/migration/tasks/remediation.md#prv-6) 把脱敏的旧 `MediaGenerationCheckpoint` 与任务记录放入 `crates/providers/tests/fixtures/legacy/`，覆盖完整产物、部分产物、URL 过期、身份变化和无远端标识。
-3. `app` 的集成测试用同一批夹具验证租约、任务记录合并和产物挂接。
-4. 收口条件：`cargo test -p providers --locked --test legacy_checkpoint` 通过，`app` 集成测试在同一夹具上通过。
+1. First complete the recovery semantics of [PRV-2](../docs/migration/tasks/remediation.md#prv-2) (recover even when identity is missing or changed, and `legacy_task_data`).
+2. Per [PRV-6](../docs/migration/tasks/remediation.md#prv-6), put redacted old `MediaGenerationCheckpoint` and task records in `crates/providers/tests/fixtures/legacy/`, covering complete artifacts, partial artifacts, expired URLs, changed identity and missing remote identifiers.
+3. The `app` integration test uses the same fixtures to verify the lease, task record merging and artifact attachment.
+4. Closing condition: `cargo test -p providers --locked --test legacy_checkpoint` passes, and the `app` integration test passes on the same fixtures.
 
-## 相关
+## Related
 
-- [providers 模块规格](../docs/migration/modules/providers.md)
-- [providers 施工单](../docs/migration/tasks/providers.md)
-- [修复施工单 PRV-2](../docs/migration/tasks/remediation.md#prv-2)
-- [修复施工单 PRV-6](../docs/migration/tasks/remediation.md#prv-6)
+- [providers module specification](../docs/migration/modules/providers.md)
+- [providers work order](../docs/migration/tasks/providers.md)
+- [remediation work order PRV-2](../docs/migration/tasks/remediation.md#prv-2)
+- [remediation work order PRV-6](../docs/migration/tasks/remediation.md#prv-6)
 - [providers-recovery-semantics](../archive/issues/providers-recovery-semantics.md)

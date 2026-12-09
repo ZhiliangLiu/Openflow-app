@@ -1,29 +1,29 @@
-# rich-text 的表格导航与选区没有用真实屏幕阅读器验证
+# rich-text table navigation and selection are not verified with a real screen reader
 
-模块：rich-text
+Module: rich-text
 
-## 来龙去脉
+## Background
 
-规格要求键盘可访问表格单元格，屏幕阅读器能读出焦点、内容和选区。代码为编辑器根设置 `Role::MultilineTextInput`，表格设置 `Role::Table`、行列数与单元格角色，并用 `state.selected` 绘制选区；自动化测试只断言角色与可见行为，无法证明 VoiceOver、Narrator/NVDA 或 Orca 的实际朗读。旧版 Tiptap 的 ProseMirror 可访问性实现不能作为新版基线。
+The specification requires table cells to be keyboard-accessible and screen readers to announce focus, content and selection. The code sets `Role::MultilineTextInput` on the editor root, and `Role::Table`, row and column counts and cell roles on tables, drawing the selection with `state.selected`; automated tests assert only roles and visible behavior, and cannot prove what VoiceOver, Narrator/NVDA or Orca actually announce. The old Tiptap ProseMirror accessibility implementation cannot serve as a baseline for the new version.
 
-## 当前缺口
+## Current gap
 
-- macOS VoiceOver、Windows Narrator 与 NVDA、Linux Orca 没有读取编辑器焦点、当前段落和复杂表格单元格。
-- 表格单元格的行列位置、跨行跨列、选区朗读和任务复选框状态没有人工记录。
-- CSS 网格布局没有“行”元素，读屏软件可能读不出行列；这一点未验证。
+- macOS VoiceOver, Windows Narrator and NVDA, and Linux Orca have not read editor focus, the current paragraph or complex table cells.
+- There are no manual records of row/column position in table cells, row and column spans, selection announcement or task checkbox state.
+- CSS grid layout has no "row" elements, so screen readers may not read rows and columns; this is unverified.
 
-## 影响
+## Impact
 
-依赖屏幕阅读器的用户可能无法定位表格单元格、确认选区或切换任务状态。问题不影响数据，但违反无障碍验收。
+Users who rely on screen readers may be unable to locate table cells, confirm selection or toggle task state. The problem does not affect data, but violates accessibility acceptance.
 
-## 建议下一步
+## Suggested next steps
 
-1. 按 [rich-text 施工单任务 12](../docs/migration/tasks/rich-text.md#任务-12示例人工验收与最终验收) 的 M6 在 macOS/Windows/Linux 运行示例。
-2. 记录：进入编辑器后的焦点与段落朗读、表格 Tab/方向键导航、行列位置、选区朗读、任务复选框状态。
-3. 收尾条件：三平台记录齐全；读不出行列时按 [issues 规则](AGENTS.md) 在本次修复中调整表格语义或补充可访问元素，并重跑 `cargo test -p rich-text --test editor` 与 `--test table`。
+1. Per M6 in [rich-text work order task 12](../docs/migration/tasks/rich-text.md#任务-12示例人工验收与最终验收), run the example on macOS/Windows/Linux.
+2. Record: focus and paragraph announcement after entering the editor, table Tab/arrow navigation, row and column position, selection announcement and task checkbox state.
+3. Closing condition: records are complete on all three platforms; when rows and columns are not announced, adjust table semantics or add accessible elements in this fix per the [issues rules](AGENTS.md), and rerun `cargo test -p rich-text --test editor` and `--test table`.
 
-## 相关
+## Related
 
-- [rich-text 模块规格 › IME、布局与可访问性](../docs/migration/modules/rich-text.md#ime布局与可访问性)
-- [rich-text 施工单任务 11](../docs/migration/tasks/rich-text.md#任务-11复杂表格)
-- [rich-text 施工单任务 12](../docs/migration/tasks/rich-text.md#任务-12示例人工验收与最终验收)
+- [rich-text module specification › IME, layout and accessibility](../docs/migration/modules/rich-text.md#ime布局与可访问性)
+- [rich-text work order task 11](../docs/migration/tasks/rich-text.md#任务-11复杂表格)
+- [rich-text work order task 12](../docs/migration/tasks/rich-text.md#任务-12示例人工验收与最终验收)

@@ -1,30 +1,30 @@
-# Colab 供应商与 Wasm 宿主
+# Colab provider and Wasm host
 
-模块：providers
+Module: providers
 
-## 来龙去脉
+## Background
 
-旧 Toonflow 的 Colab 适配仓库用 `providers/colab.ts` 把本地 `colab-plugin` 客户端接到 Qwen Image 和 MiniMax H3。该供应商走 `127.0.0.1` 上的 `/native/image`、`/native/video` 任务桥，需要先等服务和显式就绪检查，再提交任务，保存 `jobId + kind`，轮询状态并下载二进制结果；保存任务 ID 失败时会主动取消远端任务，视频最长等待 45 分钟。新应用不运行 JS，因此确定把它做成 Rust 编写的 WIT 组件，经 `plugins` 的 provider 世界由 `app` 适配到 `providers::MediaProviderPlugin`。
+The old Toonflow Colab adapter repository used `providers/colab.ts` to connect the local `colab-plugin` client to Qwen Image and MiniMax H3. That provider goes through the `/native/image` and `/native/video` task bridge on `127.0.0.1`, and must wait for the service and an explicit readiness check before submitting a task, saving `jobId + kind`, polling status and downloading the binary result; when saving the task ID fails it actively cancels the remote task, and video waits up to 45 minutes. The new application runs no JS, so the decision is to make it a Rust WIT component, exposed through the `plugins` provider world and adapted by `app` to `providers::MediaProviderPlugin`.
 
-## 当前缺口
+## Current gap
 
-`providers` 只定义了 `MediaProviderPlugin`、检查点和 fake 端口测试，没有真实 Colab 组件。`plugins` 的 provider 世界尚未定义生成、恢复、取消、描述符和任务数据的导出；`HostServices` 还没有二进制 HTTP 句柄、按配置精确限定的动态 `127.0.0.1:<port>` 网络权限、配置与凭据注入、取消和期限传递。`docs/migration/tasks/plugins.md` 尚不存在，`app` 的 Wasm 供应商装配也未实现。
+`providers` defines only `MediaProviderPlugin`, checkpoints and fake-port tests, with no real Colab component. The `plugins` provider world has not defined exports for generation, recovery, cancellation, descriptors or task data; `HostServices` still lacks a binary HTTP handle, a dynamic `127.0.0.1:<port>` network permission scoped exactly by configuration, configuration and credential injection, and cancellation and deadline propagation. `docs/migration/tasks/plugins.md` does not exist yet, and the Wasm provider assembly in `app` is not implemented.
 
-## 影响
+## Impact
 
-使用旧 Colab 供应商的项目在新应用中暂时无法生成图片或视频。没有真实 Wasm 组件，Wasm 路径只经过 fake 验证，宿主权限、二进制传输和取消语义没有端到端证据。
+Projects using the old Colab provider cannot generate images or video in the new application for now. Without a real Wasm component, the Wasm path is verified only with fakes, and there is no end-to-end evidence for host permissions, binary transfer or cancellation semantics.
 
-## 建议下一步
+## Suggested next steps
 
-1. 先更新 `docs/migration/modules/plugins.md` 的 provider 世界和 `HostServices`，补 `tasks/plugins.md`；`providers` 一侧的契约（`remote_id: Option<String>`、`legacy_task_data`、按实例绑定配置）由 [PRV-1](../docs/migration/tasks/remediation.md#prv-1) 提供。
-2. 实现 Rust WIT 组件和 `app` 适配器。二进制结果由宿主句柄接收，避免 100 MiB 视频复制进插件线性内存；网络权限只允许配置的本地客户端源，不能放行整个 localhost。
-3. 按 [PRV-9](../docs/migration/tasks/remediation.md#prv-9) 在 `providers` 用脚本化 fake 复现旧 `providers.test.mjs` 的提交、轮询、恢复、保存失败后继续（不取消远端）、取消不取消远端和重试场景，作为组件的行为基线。
-4. 收口条件：`cargo test -p providers --locked --test plugin_port` 通过；真实 Colab 组件在 `app` 集成测试中通过同一组场景。
+1. First update the provider world and `HostServices` in `docs/migration/modules/plugins.md`, and add `tasks/plugins.md`; the `providers` side of the contract (`remote_id: Option<String>`, `legacy_task_data`, per-instance bound configuration) is provided by [PRV-1](../docs/migration/tasks/remediation.md#prv-1).
+2. Implement the Rust WIT component and the `app` adapter. Binary results are received by a host handle to avoid copying a 100 MiB video into the plugin's linear memory; the network permission allows only the configured local client origin, not all of localhost.
+3. Per [PRV-9](../docs/migration/tasks/remediation.md#prv-9), use a scripted fake in `providers` to reproduce the commit, poll, recovery, continue-after-save-failure (without cancelling the remote task), cancel-without-cancelling-remote and retry scenarios from the old `providers.test.mjs`, as the component's behavioral baseline.
+4. Closing condition: `cargo test -p providers --locked --test plugin_port` passes; the real Colab component passes the same scenarios in the `app` integration test.
 
-## 相关
+## Related
 
-- [providers 模块规格](../docs/migration/modules/providers.md)
-- [providers 施工单](../docs/migration/tasks/providers.md)
-- [修复施工单 PRV-1](../docs/migration/tasks/remediation.md#prv-1)
-- [修复施工单 PRV-9](../docs/migration/tasks/remediation.md#prv-9)
-- [plugins 模块规格](../docs/migration/modules/plugins.md)
+- [providers module specification](../docs/migration/modules/providers.md)
+- [providers work order](../docs/migration/tasks/providers.md)
+- [remediation work order PRV-1](../docs/migration/tasks/remediation.md#prv-1)
+- [remediation work order PRV-9](../docs/migration/tasks/remediation.md#prv-9)
+- [plugins module specification](../docs/migration/modules/plugins.md)

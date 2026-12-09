@@ -1,33 +1,33 @@
-# Anthropic 流丢弃 `redacted_thinking` 块，后续请求无法原样回传
+# The Anthropic stream drops `redacted_thinking` blocks, so later requests cannot replay them verbatim
 
-模块：providers
+Module: providers
 
-## 来龙去脉
+## Background
 
-旧版由 `@earendil-works/pi-ai` 0.85.1 处理 Anthropic Messages 流（`master:apps/server/package.json`，该包 `dist/api/anthropic-messages.js`）：`content_block_start` 遇到 `redacted_thinking` 时生成一个标记为已编辑的思考块，把块的 `data` 存为签名；组装后续请求时把它还原为 `{"type":"redacted_thinking","data":...}` 原样回传。Anthropic 要求扩展思考下的思考块（包括空思考块和 `redacted_thinking`）在后续请求中原样传回。[providers 模块规格](../docs/migration/modules/providers.md#文本协议验收门槛)规定，协议要求后续请求回传的签名或加密推理数据用 `ReasoningReplay` 原样交给调用方。
+The old version handles Anthropic Messages streams with `@earendil-works/pi-ai` 0.85.1 (`master:apps/server/package.json`, that package's `dist/api/anthropic-messages.js`): when `content_block_start` encounters `redacted_thinking`, it produces a thinking block marked as edited and stores the block's `data` as the signature; when assembling a later request it restores it verbatim as `{"type":"redacted_thinking","data":...}`. Anthropic requires thinking blocks under extended thinking (including empty thinking blocks and `redacted_thinking`) to be sent back verbatim in later requests. The [providers module specification](../docs/migration/modules/providers.md#文本协议验收门槛) requires that signatures or encrypted reasoning data the protocol requires in later requests be passed back verbatim to the caller as `ReasoningReplay`.
 
-`crates/providers/src/text.rs` 中 Anthropic 流的 `content_block_start` 只处理 `text`、`thinking`、`tool_use`，其余类型落入 `_ => {}`；`content_block_stop` 只对带签名的 `thinking` 块发出 `TextEvent::ReasoningReplay`。请求侧 `anthropic_content` 只从 `ReasoningReplay.data` 读取 `signature` 并写回 `thinking` 块。合成夹具是按文档构造的普通思考流，没有包含 `redacted_thinking`。
+In `crates/providers/src/text.rs`, the Anthropic stream's `content_block_start` handles only `text`, `thinking` and `tool_use`, and other types fall into `_ => {}`; `content_block_stop` emits `TextEvent::ReasoningReplay` only for `thinking` blocks with a signature. On the request side, `anthropic_content` reads only `signature` from `ReasoningReplay.data` and writes it back into a `thinking` block. The synthetic fixture is an ordinary thinking stream constructed from the documentation and does not include `redacted_thinking`.
 
-## 当前缺口
+## Current gap
 
-- 流解析不识别 `redacted_thinking`，不为它创建思考块，也不发出 `ReasoningReplay`，块的 `data` 被丢弃。
-- `anthropic_content` 没有把回传数据还原为 `redacted_thinking` 块的分支；`MessageBlock::Thinking` 的回传数据只按 `thinking` 加 `signature` 解释。
-- `agent` 侧无需改动：`crates/agent/src/turn.rs` 收到 `ReasoningReplay` 时用 `ensure_block` 建立思考块并保存回传数据，没有思考增量的块也能保存。
+- Stream parsing does not recognize `redacted_thinking`, does not create a thinking block for it and does not emit `ReasoningReplay`; the block's `data` is dropped.
+- `anthropic_content` has no branch that restores replay data as a `redacted_thinking` block; replay data in `MessageBlock::Thinking` is interpreted only as `thinking` plus `signature`.
+- No change is needed on the `agent` side: when `crates/agent/src/turn.rs` receives `ReasoningReplay`, it creates a thinking block with `ensure_block` and saves the replay data, so a block without thinking deltas can also be saved.
 
-## 影响
+## Impact
 
-使用会返回 `redacted_thinking` 的 Anthropic 模型并开启思考时，含工具调用的回合在下一次请求中缺少该块。API 可能以 400 拒绝工具循环，也可能在没有这段推理的情况下继续，导致 Agent 运行失败或推理链断裂。只回传普通 `thinking` 块的模型不受影响。这与 [推理回传的范围与排除尚未验证](agent-reasoning-replay-coverage.md) 是不同的问题：那里记录 `agent` 侧对已有回传数据的范围核对缺测试，这里是 `providers` 从未产生这类回传数据。
+When using an Anthropic model that returns `redacted_thinking` with thinking enabled, a turn containing a tool call lacks that block in the next request. The API may reject the tool loop with a 400, or continue without that reasoning, causing the agent run to fail or the reasoning chain to break. Models that replay only ordinary `thinking` blocks are unaffected. This is a different problem from [the scope and exclusions of reasoning replay are not yet verified](agent-reasoning-replay-coverage.md): that issue records missing tests on the `agent` side for scoping existing replay data, while here `providers` never produces this kind of replay data.
 
-## 建议下一步
+## Suggested next steps
 
-1. 归属 `providers`。在 `crates/providers/src/text.rs` 的 Anthropic 流中处理 `redacted_thinking`：建立思考块（不发文本增量），在 `content_block_stop` 发出 `ReasoningReplay`，`data` 原样保存 `{"type":"redacted_thinking","data":...}`。
-2. `anthropic_content` 按回传数据的 `type` 分支：`redacted_thinking` 原样写回，`thinking` 保持现有签名逻辑；两者都只在供应商与协议一致时回传。
-3. 收口条件：`cargo test -p providers --locked --test text_protocols` 通过，新增 `anthropic_redacted_thinking_round_trips`（合成流含 `redacted_thinking`、`thinking` 与 `tool_use`，断言事件中出现对应的 `ReasoningReplay`，并断言把该轮作为历史再次请求时请求体按原顺序包含未修改的 `redacted_thinking` 块）。
+1. Owned by `providers`. Handle `redacted_thinking` in the Anthropic stream in `crates/providers/src/text.rs`: create a thinking block (without emitting text deltas), emit `ReasoningReplay` at `content_block_stop`, and preserve `data` verbatim as `{"type":"redacted_thinking","data":...}`.
+2. `anthropic_content` branches on the replay data's `type`: write `redacted_thinking` back verbatim and keep the existing signature logic for `thinking`; both are replayed only when provider and protocol match.
+3. Closing condition: `cargo test -p providers --locked --test text_protocols` passes, with new `anthropic_redacted_thinking_round_trips` (a synthetic stream containing `redacted_thinking`, `thinking` and `tool_use`; assert that the corresponding `ReasoningReplay` appears in the events, and that sending the turn again as history produces a request body containing the unmodified `redacted_thinking` block in its original order).
 
-## 相关
+## Related
 
-- [providers 模块规格：文本协议验收门槛](../docs/migration/modules/providers.md#文本协议验收门槛)
-- [providers 施工单 T3](../docs/migration/tasks/providers.md#t3-文本流与模型目录)
-- [推理回传的范围与排除尚未验证](agent-reasoning-replay-coverage.md)
-- [真实供应商协议录像与手动联调](providers-real-protocol-fixtures.md)
+- [providers module specification: text protocol acceptance threshold](../docs/migration/modules/providers.md#文本协议验收门槛)
+- [providers work order T3](../docs/migration/tasks/providers.md#t3-文本流与模型目录)
+- [The scope and exclusions of reasoning replay are not yet verified](agent-reasoning-replay-coverage.md)
+- [Real provider protocol recordings and manual integration testing](providers-real-protocol-fixtures.md)
 - `crates/providers/src/text.rs`

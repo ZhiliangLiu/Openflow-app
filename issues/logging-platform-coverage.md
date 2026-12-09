@@ -1,31 +1,31 @@
-# logging 只在 macOS 验证，Windows/Linux 和断电未实测
+# logging is verified only on macOS; Windows/Linux and power loss are untested
 
-模块：logging
+Module: logging
 
-## 来龙去脉
+## Background
 
-`logging` 使用本地 SQLite/WAL、文件权限、文件占用检测、回退文件和退出期限。模块规格要求 macOS、Windows、Linux 分别验证日志目录权限、文件被占用、WAL、回退文件失效时的 stderr 提示和退出期限，并区分进程强杀与设备断电。
+`logging` uses local SQLite/WAL, file permissions, file-lock detection, a fallback file and an exit deadline. The module specification requires verifying log directory permissions, file locking, WAL, the stderr notice when the fallback file fails and the exit deadline separately on macOS, Windows and Linux, and distinguishing a forced process kill from a device power loss.
 
-## 当前缺口
+## Current gap
 
-真实 Windows、Linux 的文件权限、ACL、文件占用、WAL 行为和退出期限没有实测；设备断电、目录同步和 `synchronous=NORMAL` 下的最近提交丢失边界没有记录。`app` 传入的日志目录在 Windows 上继承 ACL 也尚未核验。
+File permissions, ACLs, file locking, WAL behavior and the exit deadline on real Windows and Linux are untested; the recent-commit loss boundary after device power loss, directory sync and `synchronous=NORMAL` is not recorded. Whether the log directory passed by `app` inherits ACLs on Windows is also unverified.
 
-## 影响
+## Impact
 
-其他平台可能无法创建日志库、泄露日志目录权限、在文件被占用时阻塞退出，或在断电后留下不一致的 WAL/回退文件。没有这些证据就无法声称日志在非 macOS 上可靠。
+Other platforms may fail to create the log database, leak log directory permissions, block shutdown while a file is locked, or leave inconsistent WAL/fallback files after power loss. Without this evidence, logging cannot be claimed reliable outside macOS.
 
-## 建议下一步
+## Suggested next steps
 
-1. 按 LOG-8 在 Windows 与 Linux 的 CI 上运行 `cargo test -p logging --locked`，覆盖文件占用、只读目录与不可写目录。
-2. 在 Windows 上用 `icacls` 核验日志目录与导出目录的 ACL 不含 `Everyone` 与 `BUILTIN\Users`；Windows 图形程序没有可见 stderr，同时核验启动失败文件与 `status()` 是可见的降级信号。
-3. 按 LOG-8 的两阶段命令分别在进程强杀和虚拟机断电后重启，检查 SQLite 完整性、WAL 恢复和最近提交丢失范围。
-4. 收口条件：三平台测试和断电记录写入验收，未通过平台在模块规格中明确不支持。
+1. Per LOG-8, run `cargo test -p logging --locked` on Windows and Linux CI, covering file locking, read-only directories and unwritable directories.
+2. On Windows, use `icacls` to verify that the log directory and export directory ACLs contain neither `Everyone` nor `BUILTIN\Users`; Windows GUI programs have no visible stderr, so also verify that the startup failure file and `status()` are visible degradation signals.
+3. Per the two-phase commands in LOG-8, restart after a forced process kill and after a virtual-machine power loss, and check SQLite integrity, WAL recovery and the recent-commit loss range.
+4. Closing condition: tests on all three platforms and the power-loss records are written into acceptance; a platform that does not pass is explicitly marked unsupported in the module specification.
 
-## 相关
+## Related
 
-- [logging 模块规格](../docs/migration/modules/logging.md#验收与测试)
-- [logging 施工单](../docs/migration/tasks/logging.md)
-- 修复任务：[LOG-8](../docs/migration/tasks/remediation.md#log-8)
-- [启动失败文件缺口](../archive/issues/logging-startup-failure-file.md)
-- [数据库实现](../crates/logging/src/database.rs)
-- [回退实现](../crates/logging/src/fallback.rs)
+- [logging module specification](../docs/migration/modules/logging.md#验收与测试)
+- [logging work order](../docs/migration/tasks/logging.md)
+- Fix task: [LOG-8](../docs/migration/tasks/remediation.md#log-8)
+- [Startup failure file gap](../archive/issues/logging-startup-failure-file.md)
+- [Database implementation](../crates/logging/src/database.rs)
+- [Fallback implementation](../crates/logging/src/fallback.rs)

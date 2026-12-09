@@ -1,31 +1,31 @@
-# `write_stdin` 无法向 `exec_command` 留下的会话写入
+# `write_stdin` cannot write to a session left behind by `exec_command`
 
-模块：agent
+Module: agent
 
-## 来龙去脉
+## Background
 
-`exec_command` 在达到 `yield_time_ms` 后把 `std::process::Child` 存入 `RuntimeInner::command_sessions`，`write_stdin` 从同一个 map 取出子进程并向 `child.stdin` 写入。实现参考 Codex unified exec 的交互式命令会话。当前单元测试 `write_stdin_continues_a_running_command` 在 macOS 上复现：子进程 `read line; printf ...` 仍存活、`child.stdin` 为 `Some`，但 `write_all` 返回 `Broken pipe`，随后子进程以 0 退出；用同一 Seatbelt profile 直接以 `std::process::Command` 加管道可以正常读取。测试已从提交中移除，避免保留失败用例。
+After `exec_command` reaches `yield_time_ms`, it stores the `std::process::Child` in `RuntimeInner::command_sessions`, and `write_stdin` takes the child process from the same map and writes to `child.stdin`. The implementation follows Codex unified exec's interactive command sessions. The current unit test `write_stdin_continues_a_running_command` reproduces on macOS: the child process `read line; printf ...` is still alive and `child.stdin` is `Some`, but `write_all` returns `Broken pipe`, and the child process then exits with 0; running the same Seatbelt profile directly with `std::process::Command` and a pipe reads normally. The test has been removed from the commit so as not to keep a failing case.
 
-## 当前缺口
+## Current gap
 
-- 没有可用的 `write_stdin` 集成测试。
-- `exec_command` 的 `Stdio::piped()` 在会话保存后写入端似乎被子进程提前关闭；根因未定位。
-- 交互式命令（等待输入、REPL、分页器）无法继续。
+- There is no usable `write_stdin` integration test.
+- `exec_command`'s `Stdio::piped()` write end appears to be closed early by the child process after the session is saved; the root cause is not identified.
+- Interactive commands (waiting for input, REPL, pager) cannot continue.
 
-## 影响
+## Impact
 
-模型调用 `write_stdin` 会得到工具失败而不是命令输出；需要交互的命令只能通过非交互方式重写。无数据丢失风险，但功能不可用。
+A model calling `write_stdin` gets a tool failure instead of command output; commands that need interaction can only be rewritten in non-interactive form. There is no data-loss risk, but the feature is unusable.
 
-## 建议下一步
+## Suggested next steps
 
-1. 用最小 Rust 复现保留 `Child`、读取线程与 `sandbox-exec` 的组合，打印子进程 fd 状态，确认 stdin 写端是否被 `sandbox-exec` 关闭。
-2. 若 `sandbox-exec` 不支持该管道方式，改用 PTY（参考 Codex `utils/pty`）或在会话中保留 `ChildStdin` 的独立所有权。
-3. 恢复 `crates/agent/src/codex_tools.rs` 的 `write_stdin_continues_a_running_command` 测试并加入 `crates/agent/tests/tools.rs`。
-4. 收口条件：`cargo test -p agent --locked --lib codex_tools` 与 `cargo test -p agent --locked --test tools` 覆盖写入、等待、结束和取消。
+1. Build a minimal Rust reproduction that keeps the `Child`, the reader thread and `sandbox-exec` together, print the child's fd state, and confirm whether the stdin write end is closed by `sandbox-exec`.
+2. If `sandbox-exec` does not support this pipe arrangement, switch to a PTY (see Codex `utils/pty`) or keep separate ownership of `ChildStdin` in the session.
+3. Restore the `write_stdin_continues_a_running_command` test in `crates/agent/src/codex_tools.rs` and add it to `crates/agent/tests/tools.rs`.
+4. Closing condition: `cargo test -p agent --locked --lib codex_tools` and `cargo test -p agent --locked --test tools` cover writing, waiting, ending and cancellation.
 
-## 相关
+## Related
 
-- [agent 模块规格](../docs/migration/modules/agent.md)
-- [agent 施工单](../docs/migration/tasks/agent.md)
+- [agent module specification](../docs/migration/modules/agent.md)
+- [agent work order](../docs/migration/tasks/agent.md)
 - `crates/agent/src/codex_tools.rs`
 - `crates/agent/src/sandbox.rs`

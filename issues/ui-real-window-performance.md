@@ -1,71 +1,71 @@
-# UI 尚缺真实窗口性能数据
+# UI still lacks real-window performance data
 
-模块：ui
+Module: ui
 
-## 来龙去脉
+## Background
 
-旧画布在 `master:apps/web/src/pages/workspace/panels/canvas/index.vue` 处理视口交互，桌面 UI 的帧预算由模块规格定义。确定性的工作量计数可以在 CI 验证，帧耗时与冷启动数据需要真实窗口和 GPU。
+The old canvas handles viewport interaction in `master:apps/web/src/pages/workspace/panels/canvas/index.vue`, and the frame budget for the desktop UI is defined by the module specification. Deterministic work counts can be verified in CI, but frame time and cold-start data require a real window and GPU.
 
-桌面端的两个基准原本用合成视图代替真实面板：`canvas_bench` 手摆方块充当节点、`chat_bench` 只把一段字符串塞进 `TextView`，既不走 `CanvasPanel` 的投影与节点渲染，也不经过 `TranscriptModel` 的 8 KB 分段与每帧合并刷新，量出来的数值无法代表用户看到的界面。现在两者改为构建真实视图，并改为测量整帧。
+The two desktop benchmarks originally used synthetic views instead of real panels: `canvas_bench` placed squares by hand as nodes, and `chat_bench` just put a string into a `TextView`, neither going through `CanvasPanel`'s projection and node rendering nor through `TranscriptModel`'s 8 KB segmentation and per-frame coalesced refresh, so the measured numbers could not represent the interface the user sees. Both now build real views and measure whole frames.
 
-## 已取得的数据
+## Data obtained
 
-参考机：MacBook Pro 15,2（Intel Core i5-8259U 2.3 GHz，4 核 8 线程，Intel Iris Plus Graphics 655，16 GB），macOS 15.8.3，显示器 DELL U2720Q 3840×2160、UI 缩放后 1920×1080 @ 60 Hz。GPUI 0.3.15 / gpui-kit 0.12.0，release 构建。2026-12-08 实测。这台机器同时在跑其它构建，系统负载均值在 3–25 之间波动，数值只用于判断量级，不能当作干净的基准。
+Reference machine: MacBook Pro 15,2 (Intel Core i5-8259U 2.3 GHz, 4 cores 8 threads, Intel Iris Plus Graphics 655, 16 GB), macOS 15.8.3, display DELL U2720Q 3840×2160, 1920×1080 @ 60 Hz after UI scaling. GPUI 0.3.15 / gpui-kit 0.12.0, release build. Measured on 2026-12-08. The machine was also running other builds, and the system load average fluctuated between 3 and 25; the numbers are only for judging magnitude and are not a clean baseline.
 
-计时口径：`Window::on_next_frame` 前回调里读取 `Instant`，与上一回调相减得到帧间隔；每次回调都让窗口变脏，所以数值是包括布局与绘制的整帧时间，而不是元素构建时间。丢弃首帧与 5 帧预热后统计 60 / 197 帧（`FrameTimer::percentiles`，p99 为升序第 n 个样本，样本少时等于最大值）。预算沿用模块规格：p95 ≤ 16.7 ms、p99 ≤ 33 ms。
+Timing method: read `Instant` in the callback before `Window::on_next_frame` and subtract it from the previous callback to get the frame interval; every callback dirties the window, so the number is the whole-frame time including layout and painting, not element construction time. After discarding the first frame and 5 warm-up frames, 60 / 197 frames are used (`FrameTimer::percentiles`, where p99 is the nth sample in ascending order and equals the maximum when there are few samples). The budget follows the module specification: p95 ≤ 16.7 ms, p99 ≤ 33 ms.
 
 - `cargo run --release -p ui --example canvas_bench -- --nodes 1000 --edges 3000 --bench --check-budget`
-  - 1000 节点、2966 条连线（夹具里的 3000 条按无自环过滤），10% 图像节点，按 40 列网格排布并以 0.2 缩放让整张图落在 1280×800 窗口内。
-  - 多次运行的首帧在 252–629 ms 之间，帧间隔 p50 41.3–59.4 ms、典型值约 55 ms；p95 50.1–347 ms（多数运行 60–107 ms），p99 45 ms 起、最高记录到 162 s。
-  - 预算失败：p95 至少超出 3 倍（16.7 → 50 ms 以上）。
+  - 1000 nodes and 2966 edges (the fixture's 3000 edges filtered for self-loops), 10% image nodes, laid out in a 40-column grid at 0.2 zoom so the whole graph fits in a 1280×800 window.
+  - Across runs, the first frame was between 252 and 629 ms, frame-interval p50 was 41.3–59.4 ms with a typical value around 55 ms; p95 was 50.1–347 ms (most runs 60–107 ms), and p99 started at 45 ms with a maximum recorded at 162 s.
+  - Budget failure: p95 exceeded the budget by at least 3× (16.7 → over 50 ms).
 - `cargo run --release -p ui --example chat_bench -- --chars 1000000 --rate 6000 --bench --check-budget`
-  - 100 万字按每帧 6000 字通过 `TranscriptModel::push_stream_event` 送入，共 197 帧、285 行（含 8 KB 分段产生的 `AssistantChunk`）。
-  - 多次运行的首帧在 176–593 ms 之间，帧间隔 p50 16.67 ms（等于 60 Hz 刷新周期）、p95 16.7–38.5 ms、p99 20–68 ms，最大值 32–104 ms。
-  - 预算失败：p95 理想情况下只差 0.5 ms（17.2 ms 对 16.7 ms），但多数运行会被系统调度顶到 20 ms 以上。
+  - 1,000,000 characters fed through `TranscriptModel::push_stream_event` at 6000 characters per frame, for 197 frames and 285 lines (including `AssistantChunk` produced by 8 KB segmentation).
+  - Across runs, the first frame was between 176 and 593 ms, frame-interval p50 was 16.67 ms (equal to the 60 Hz refresh period), p95 was 16.7–38.5 ms, p99 was 20–68 ms, and the maximum was 32–104 ms.
+  - Budget failure: in the ideal case p95 misses by only 0.5 ms (17.2 ms vs 16.7 ms), but most runs are pushed above 20 ms by system scheduling.
 
-两者在 `--check-budget` 下均以退出码 1 结束；去掉该标志时正常退出 0。
+Both exit with code 1 under `--check-budget`; without that flag they exit normally with 0.
 
-补充观察：
+Additional observations:
 
-- canvas 的 p99 会出现几十秒的离群值，同一组帧里 p50 仍然正常，说明这是进程被抢占导致的停顿，不是渲染代码的病态分支。要拿到可信的 p99，需要一台空闲机器。
-- chat 基准在多数运行里 p50 恰好是 16.67 ms，p95 与 p50 只差 0.5 ms 以内，说明流式路径本身没有额外卡顿，数值上限由 vsync 决定；少数运行整组退到 33.3 ms（30 Hz），同样来自系统调度。
-- 把节点数从 0 增到 1000 各跑两轮（其余参数不变）：0 节点时 p50 27.3–28.0 ms、p95 28.8–49.2 ms，1000 节点时 p50 41.3–42.0 ms、p95 43.3–45.0 ms。空画布已经打不满 60 Hz，节点渲染把 p50 又抬了约 14 ms。
+- The canvas p99 shows outliers of tens of seconds while p50 in the same frame set remains normal, indicating a stall caused by process preemption rather than a pathological branch in the rendering code. Getting a trustworthy p99 requires an idle machine.
+- In most chat benchmark runs p50 is exactly 16.67 ms and p95 is within 0.5 ms of p50, indicating that the streaming path itself has no extra stutter and the upper bound is set by vsync; a few runs drop the whole set to 33.3 ms (30 Hz), also from system scheduling.
+- Running with node counts from 0 to 1000, two rounds each (other parameters unchanged): with 0 nodes, p50 was 27.3–28.0 ms and p95 28.8–49.2 ms; with 1000 nodes, p50 was 41.3–42.0 ms and p95 43.3–45.0 ms. An empty canvas already cannot sustain 60 Hz, and node rendering raises p50 by about another 14 ms.
 
-### 网格点改为单条路径之后
+### After grid dots were changed to a single path
 
-用 `sample` 对 1000 节点运行采样：主线程整帧 `Window::draw` 约 72% 的时间落在 `paint_background`，几乎全部耗在 GPUI 的 `BoundsTree::insert`。GPUI 为每个图元在包围盒树里查找重叠图元以决定绘制顺序，这棵树满了只把新叶子与最近的叶子配对、从不重新平衡，同色、互不重叠、成千上万的小图元会让每次插入接近线性，整帧接近平方。1280×800、0.2 缩放时网格约 6000 个点，每个点一个圆角矩形。只调换插入顺序（位反转打散）仅把该函数的采样从 2772 降到 1890。
+Sampling a 1000-node run with `sample`: about 72% of the main thread's whole-frame `Window::draw` time falls in `paint_background`, almost all of it in GPUI's `BoundsTree::insert`. GPUI looks up overlapping primitives in a bounding-box tree for each primitive to decide draw order; when the tree fills up it only pairs new leaves with the nearest leaf and never rebalances, so thousands of same-color, non-overlapping small primitives make each insertion nearly linear and the whole frame nearly quadratic. At 1280×800 and 0.2 zoom there are about 6000 dots, each a rounded rectangle. Changing only the insertion order (bit-reversal scrambling) reduced samples in that function only from 2772 to 1890.
 
-`paint_background` 改为把所有网格点画成一条填充路径（每点一个八边形，2 px 下与圆点无差别），整层只插入一个图元；路径构建失败时退回逐点绘制并只告警一次。改后在负载 20 左右的同一台机器上：
+`paint_background` was changed to draw all grid dots as one fill path (an octagon per dot, indistinguishable from a round dot at 2 px), so the whole layer inserts one primitive; when path construction fails it falls back to drawing dot by dot and warns once. After the change, on the same machine at a load around 20:
 
-- 空画布帧间隔 p50 从 21–28 ms 降到 16.67 ms（等于 60 Hz 刷新周期）。
-- 1000 节点 p50 约 38–41 ms（改前同负载下 50–55 ms）；`paint_background` 采样从 2246 降到 239。
+- Empty-canvas frame-interval p50 dropped from 21–28 ms to 16.67 ms (equal to the 60 Hz refresh period).
+- 1000 nodes gave p50 around 38–41 ms (50–55 ms at the same load before the change); `paint_background` samples dropped from 2246 to 239.
 
-网格批绘制后的主要剩余耗时来自节点。每个节点当时仍有阴影、底色、边框、色块与端口共 4–5 个图元，1000 个节点同样落入上面的包围盒树瓶颈。
+After batching the grid, the main remaining cost comes from nodes. At the time each node still had 4–5 primitives — shadow, background, border, color block and ports — and 1000 nodes also hit the bounding-box tree bottleneck above.
 
-节点批绘制只在缩放低于色块阈值（25%）时生效。普通节点按状态色合并矩形，端口合为一条路径，选中和预览中的节点仍逐个绘制。旧版首次打开画布时，测量尺寸只写入投影缓存，连线要等编辑触发图重建后才开始绘制。现在未测量节点用临时边界生成首帧连线，首次布局仍按内容测量，测量完成后立即更新节点边界、端口与相连边。所有缩放档都把普通连线合成一条描边路径，活动连线仍逐条绘制。
+Node batching takes effect only below the color-block threshold (25% zoom). Ordinary nodes merge rectangles by state color and ports merge into one path, while selected and previewing nodes are still drawn individually. When the old version first opened a canvas, measured sizes were only written into the projection cache, and edges began drawing only after an edit triggered graph rebuild. Now unmeasured nodes use temporary bounds to generate first-frame edges, the first layout still measures by content, and node bounds, ports and connected edges are updated immediately when measurement completes. All zoom levels merge ordinary edges into one stroke path, while active edges are still drawn individually.
 
-12 月 9 日在同一台机器上以 0.2 缩放复测。1000 节点与 2966 条连线跑三轮，1 分钟负载为 18.08–21.01，帧间隔 p50 为 67.36–67.39 ms、p95 为 87.71–88.52 ms、p99 为 88.26–93.50 ms。已有首帧连线、仍逐条绘制的版本在同负载对照中 p50 为 95–108 ms。1000 节点去掉连线后 p50 / p95 / p99 为 16.74 / 19.84 / 65.23 ms（负载 18.39）。有连线的场景仍超出帧预算。
+Retested on the same machine at 0.2 zoom on December 9. Three rounds with 1000 nodes and 2966 edges at a 1-minute load of 18.08–21.01 gave frame-interval p50 of 67.36–67.39 ms, p95 of 87.71–88.52 ms and p99 of 88.26–93.50 ms. The version that has first-frame edges but still draws them individually measured p50 95–108 ms at the same load in comparison. With 1000 nodes and no edges, p50 / p95 / p99 were 16.74 / 19.84 / 65.23 ms (load 18.39). The scenario with edges still exceeds the frame budget.
 
-## 当前缺口
+## Current gap
 
-- 两个基准都只跑 60 / 197 帧的短窗口，音频、视频、3D 预览这些动态帧路径仍未覆盖；滚动、缩放、拖动、全图适配、全选这些交互也没有单独计时，目前只有静止整帧的数值。
-- canvas 基准在 0.2 缩放（`DetailLevel::Simplified`）下运行，未测量 1.0 缩放下的完整节点卡与图像缩略图；chat 基准只流过纯文本，未包含思考块与工具卡。
-- 只在 macOS + Intel 集显上测过，Windows、Linux 与 Apple Silicon 都没有数据。
+- Both benchmarks run only short windows of 60 / 197 frames, and dynamic frame paths for audio, video and 3D preview are still uncovered; scrolling, zooming, dragging, fit-to-view and select-all are not timed separately either, so only static whole-frame numbers exist.
+- The canvas benchmark runs at 0.2 zoom (`DetailLevel::Simplified`); full node cards and image thumbnails at 1.0 zoom are unmeasured; the chat benchmark streams plain text only and does not include thinking blocks or tool cards.
+- Measurements exist only on macOS with Intel integrated graphics; there is no data for Windows, Linux or Apple Silicon.
 
-## 影响
+## Impact
 
-用户可能在大画布交互、打开长会话、滚动和流式输入时观察到延迟。按上面的数据，1000 节点画布在 60 Hz 显示器上 p50 就有 41–59 ms（约 17–24 fps），已经低于模块规格要求的 p95 ≤ 16.7 ms；对话流式渲染受 vsync 限制，p95 只差 0.5 ms 就达标，真正的问题在画布。长时间播放和调整场景时还可能出现图集占用增长或拖动迟滞。无头计数可以验证旧帧逐出与工作量，真实后端的帧耗时和显存仍需测量。
+Users may observe latency when interacting with a large canvas, opening a long conversation, scrolling or streaming input. Per the data above, a 1000-node canvas has a p50 of 41–59 ms (about 17–24 fps) on a 60 Hz display, already below the module specification's requirement of p95 ≤ 16.7 ms; conversation streaming is limited by vsync and misses p95 by only 0.5 ms, so the real problem is the canvas. Long playback and scene adjustment may also show atlas usage growth or drag lag. Headless counts can verify old-frame eviction and work amount, but frame time and video memory on the real backend still need measurement.
 
-## 建议下一步
+## Suggested next steps
 
-1. 有连线的远缩放档已采样：包围盒树插入几乎消失，整帧约 45% 在合并连线路径上（tiny-skia 描边三次曲线与 GPUI 在 CPU 上的 `path_winding` 分箱），`prepaint_canvas` 每帧克隆全部连线几何（`memmove` 明显），Metal 绘制约占 30%。可选方向：远缩放档把连线降为折线、连线几何改为共享引用不再逐帧克隆、视口与图未变时复用上一帧构建好的路径。另测 25% 及以上的节点卡档位。
-2. 给 canvas 基准补交互维度：平移、缩放、拖动、全图适配、全选各跑一组，对应模块规格里那几行独立预算，而不是只报静止整帧。
-3. 给 chat 基准补思考块与工具卡，并把首帧 176 ms 与规格的「打开会话到末屏可见 ≤ 300 ms」对照，确认首帧包含了多少投影与布局时间。
-4. 对 UI-22 和 UI-25a 使用同一套固定素材。连续播放 1080p 30 fps 视频 10 分钟并反复定位；对三种 3D 预览各连续调整参数并反复开关。记录 GPU 后端、峰值内存、帧耗时及关闭后资源与空闲唤醒。分开记录可复用的图集空闲容量和仍被动态帧持有的容量。
-5. 收口条件：静态预算满足，动态帧的常驻数量和内存达到稳定上限，关闭后没有仍被动态帧占用的图集条目，无继续解码或重绘。三平台均留真实窗口记录。
+1. The far-zoom level with edges has been sampled: bounding-box tree insertion almost disappears, about 45% of the whole frame is in merged edge paths (tiny-skia stroking cubic curves and GPUI's CPU-side `path_winding` binning), `prepaint_canvas` clones all edge geometry every frame (visible `memmove`), and Metal drawing is about 30%. Options: degrade edges to polylines at far zoom, share edge geometry by reference instead of cloning every frame, reuse the path built in the previous frame when viewport and graph are unchanged. Also measure the node-card level at 25% and above.
+2. Add interaction dimensions to the canvas benchmark: one run each for pan, zoom, drag, fit-to-view and select-all, corresponding to those separate budget rows in the module specification, instead of reporting only static whole frames.
+3. Add thinking blocks and tool cards to the chat benchmark, and compare the 176 ms first frame with the specification's "opening a session to the last screen visible ≤ 300 ms", confirming how much projection and layout time the first frame includes.
+4. Use the same fixed assets for UI-22 and UI-25a. Play a 1080p 30 fps video continuously for 10 minutes and seek repeatedly; adjust parameters and toggle each of the three 3D previews repeatedly. Record GPU backend, peak memory, frame time, and resources and idle wakeups after closing. Record separately the reusable atlas idle capacity and the capacity still held by dynamic frames.
+5. Closing condition: static budgets are met, the resident count and memory of dynamic frames reach a stable upper bound, no atlas entries remain held by dynamic frames after closing, and there is no continued decoding or repainting. All three platforms keep real-window records.
 
-## 相关
+## Related
 
-- [UI 模块规格](../docs/migration/modules/ui.md#验收与测试)
-- [UI 施工单](../docs/migration/tasks/ui.md#7-最终验收)
-- [帧合成规格](../docs/migration/modules/ui.md#视频与离屏预览的帧合成)
+- [UI module specification](../docs/migration/modules/ui.md#验收与测试)
+- [UI work order](../docs/migration/tasks/ui.md#7-最终验收)
+- [Frame composition specification](../docs/migration/modules/ui.md#视频与离屏预览的帧合成)
