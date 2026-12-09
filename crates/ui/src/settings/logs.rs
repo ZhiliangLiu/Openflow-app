@@ -8,7 +8,7 @@ use gpui_kit::component::button::{ButtonVariant, ButtonVariants};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::select::{Select, SelectEvent, SelectState};
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableState};
-use gpui_kit::component::{Disableable, Icon, Sizable as _, Size, WindowExt};
+use gpui_kit::component::{Icon, Sizable as _, Size, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
@@ -201,6 +201,23 @@ impl LogsDelegate {
         }
     }
 
+    fn row_element_id(&self, row_ix: usize) -> ElementId {
+        let key = match self.rows.get(row_ix) {
+            Some(LogRow::Record(index)) => self
+                .records
+                .get(*index)
+                .and_then(logging::LogRecord::id)
+                .map(|id| format!("log-row-{id}")),
+            Some(LogRow::Field { record, field }) => self
+                .records
+                .get(*record)
+                .and_then(logging::LogRecord::id)
+                .map(|id| format!("log-field-row-{id}-{field}")),
+            None => None,
+        };
+        ElementId::Name(key.unwrap_or_else(|| format!("log-row-{row_ix}")).into())
+    }
+
     fn toggle_row(&mut self, row_ix: usize) {
         match self.rows.get(row_ix).copied() {
             Some(LogRow::Record(index)) => {
@@ -279,7 +296,7 @@ impl TableDelegate for LogsDelegate {
         let theme = cx.global::<AppTheme>().clone();
         let is_field = matches!(self.rows.get(row_ix), Some(LogRow::Field { .. }));
         div()
-            .id(("log-row", row_ix))
+            .id(self.row_element_id(row_ix))
             .when(is_field, |row| {
                 row.bg(theme.colors.surface.sunken)
                     .border_l(theme.style.border.width)
@@ -538,22 +555,18 @@ impl Render for ExportForm {
             .w_full()
             .min_w_0()
             .gap(cx.global::<AppTheme>().style.space.section_gap)
-            .child(
-                Field::new(t!("logs.export.scope")).child(select_style(
-                    Select::new(&self.scope_select).w_full(),
-                    control_size(cx),
-                    true,
-                    cx,
-                )),
-            )
-            .child(
-                Field::new(t!("logs.export.range")).child(select_style(
-                    Select::new(&self.range_select).w_full(),
-                    control_size(cx),
-                    true,
-                    cx,
-                )),
-            )
+            .child(Field::new(t!("logs.export.scope")).child(select_style(
+                Select::new(&self.scope_select).w_full(),
+                control_size(cx),
+                true,
+                cx,
+            )))
+            .child(Field::new(t!("logs.export.range")).child(select_style(
+                Select::new(&self.range_select).w_full(),
+                control_size(cx),
+                true,
+                cx,
+            )))
             .child(caption(t!("logs.export.hint"), cx))
     }
 }
@@ -879,34 +892,25 @@ impl LogsDiagnosticsPage {
 impl Render for LogsDiagnosticsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>().clone();
-        let export_action = h_flex()
-            .gap_2()
-            .child(
-                MultiStateButton::new("logs-export", self.export_state)
-                    .variant(ButtonVariant::Primary)
-                    .label(ActionState::Idle, t!("logs.export.button"))
-                    .label(
-                        ActionState::Running { progress: None },
-                        t!("logs.export.running"),
-                    )
-                    .label(ActionState::Done, t!("logs.export.done"))
-                    .label(ActionState::Failed, t!("logs.export.retry"))
-                    .disabled(self.exporting)
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.open_export_dialog(window, cx)),
-                    ),
-            )
-            .when(self.exporting, |row| {
-                row.child(
-                    action_button("logs-export-cancel-task", true, cx)
-                        .outline()
-                        .label(t!("shell.action.cancel"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.cancel.store(true, Ordering::Relaxed);
-                            cx.notify();
-                        })),
+        let export_action = h_flex().gap_2().child(
+            MultiStateButton::new("logs-export", self.export_state)
+                .variant(ButtonVariant::Primary)
+                .label(ActionState::Idle, t!("logs.export.button"))
+                .label(
+                    ActionState::Running { progress: None },
+                    t!("logs.export.running"),
                 )
-            });
+                .label(ActionState::Done, t!("logs.export.done"))
+                .label(ActionState::Failed, t!("logs.export.retry"))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    if this.exporting {
+                        this.cancel.store(true, Ordering::Relaxed);
+                        cx.notify();
+                    } else {
+                        this.open_export_dialog(window, cx);
+                    }
+                })),
+        );
         let row_count = self.table.read(cx).delegate().rows.len();
         let metrics = theme.style.size_metrics(theme.style.default_size);
         let body_height =
@@ -1026,7 +1030,7 @@ fn open_export_done_dialog(
                 )
                 .actions(
                     DialogActions::new()
-                        .cancel(t!("logs.export.done"))
+                        .cancel(t!("shell.action.close"))
                         .leading(reveal),
                 )
         });

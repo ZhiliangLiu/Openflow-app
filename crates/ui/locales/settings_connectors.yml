@@ -90,8 +90,8 @@ connectors.mcp.unauthorized:
   en: 'Not approved yet'
   zh-CN: '尚未授权'
 connectors.mcp.empty:
-  en: 'No MCP servers configured yet'
-  zh-CN: '尚未配置 MCP 服务器'
+  en: 'No connectors yet'
+  zh-CN: '还没有连接器'
 connectors.mcp.empty_hint:
   en: 'Connectors let the AI assistant use external tools.'
   zh-CN: '连接器让 AI 助手使用外部工具。'
@@ -108,8 +108,8 @@ connectors.mcp.delete_title:
   en: 'Delete the connector "%{name}"?'
   zh-CN: '删除连接器“%{name}”？'
 connectors.mcp.delete_body:
-  en: 'The connector and its saved configuration will be removed.'
-  zh-CN: '将移除该连接器及其保存的配置。'
+  en: 'The connector and its saved configuration will be removed. This can''t be undone.'
+  zh-CN: '将移除该连接器及其保存的配置，此操作无法撤销。'
 connectors.mcp.enabled:
   en: 'Enabled'
   zh-CN: '已启用'
@@ -131,6 +131,12 @@ connectors.a2a.title:
 connectors.a2a.empty:
   en: 'No A2A teams connected yet'
   zh-CN: '尚未连接 A2A 团队'
+connectors.a2a.empty_hint:
+  en: 'Remote teams you connect appear here, ready to enable or remove.'
+  zh-CN: '已连接的远程团队会显示在这里，可在此启用或移除。'
+connectors.current:
+  en: 'Current values'
+  zh-CN: '当前值'
 connectors.a2a.connect:
   en: 'Connect team…'
   zh-CN: '连接团队…'

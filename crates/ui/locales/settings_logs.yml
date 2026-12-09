@@ -99,8 +99,8 @@ logs.export.records_one:
   en: '%{count} log record included'
   zh-CN: '包含 %{count} 条日志'
 logs.export.done:
-  en: 'Done'
-  zh-CN: '完成'
+  en: 'Exported'
+  zh-CN: '已导出'
 logs.export.reveal:
   en: 'Show in Finder'
   zh-CN: '在访达中显示'

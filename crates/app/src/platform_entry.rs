@@ -109,6 +109,21 @@ impl AppHandle {
         Ok(task_handle)
     }
 
+    pub async fn select_file(&self) -> Result<Option<PathBuf>, AppError> {
+        let handle = self.clone();
+        self.on_runtime(async move {
+            handle.state().available()?;
+            let port = handle
+                .0
+                .ports
+                .dialogs()
+                .cloned()
+                .ok_or_else(port_unavailable)?;
+            Ok(port.select_file().await)
+        })
+        .await
+    }
+
     pub async fn select_save_file(
         &self,
         file_name: String,
