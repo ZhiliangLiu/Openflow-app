@@ -8,6 +8,9 @@ error.app.not_found:
 error.app.conflict:
   en: 'The data changed. Reload and try again.'
   zh-CN: '数据已变化，请重新读取后重试。'
+error.app.io:
+  en: 'The file operation failed. Try again.'
+  zh-CN: '文件操作失败，请重试。'
 error.app.stale_edit:
   en: 'The item changed while you were editing. Reload and try again.'
   zh-CN: '编辑期间内容已变化，请重新读取后重试。'
@@ -77,6 +80,15 @@ error.workspace.file_too_large:
 error.workspace.protected:
   en: 'This operation is blocked. Check the target and confirm again if needed.'
   zh-CN: '此操作已阻止。请核对目标，必要时重新确认。'
+error.workspace.permission_denied:
+  en: 'Openflow does not have permission to perform this operation. Choose the folder again to grant access.'
+  zh-CN: 'Openflow 没有执行此操作的权限，请重新选择文件夹以授权。'
+error.workspace.io:
+  en: 'The file operation failed. Try again.'
+  zh-CN: '文件操作失败，请重试。'
+error.workspace.revision_conflict:
+  en: 'The file changed on disk. Reload it or keep your version.'
+  zh-CN: '文件已在磁盘上更改，请重新载入或保留你的版本。'
 error.workspace.cancelled:
   en: 'The operation was cancelled.'
   zh-CN: '操作已取消。'
@@ -96,20 +108,77 @@ error.canvas.stale_arrangement:
   en: 'The canvas changed during layout. Run layout again.'
   zh-CN: '排版期间画布已变化，请重新排版。'
 error.providers.unauthorized:
-  en: 'The provider rejected the credentials.'
-  zh-CN: '供应商拒绝了凭据。'
+  en: 'The provider rejected the key. Update it in provider settings.'
+  zh-CN: '供应商拒绝了密钥，请在供应商设置中更新。'
+error.providers.network:
+  en: 'Could not reach the provider. Check your connection and try again.'
+  zh-CN: '无法连接到供应商，请检查网络后重试。'
+error.providers.rate_limited:
+  en: 'Too many requests. Wait a moment and try again.'
+  zh-CN: '请求过于频繁，请稍后重试。'
+error.providers.insufficient_balance:
+  en: 'The provider balance is insufficient. Add credit in the provider console.'
+  zh-CN: '供应商账户余额不足，请在供应商控制台充值。'
+error.providers.server_error:
+  en: 'The provider returned a server error. Try again in a moment.'
+  zh-CN: '供应商返回服务器错误，请稍后重试。'
+error.providers.bad_response:
+  en: 'The provider returned an unreadable response. Try again, or switch models if it repeats.'
+  zh-CN: '供应商返回了无法解析的响应，请重试；若持续出现，请更换模型。'
+error.providers.request_too_large:
+  en: 'The request is larger than the model allows. Reduce the prompt or the attached images.'
+  zh-CN: '请求超出模型允许的大小，请减少提示词或附图。'
+error.providers.task_failed:
+  en: 'The provider could not finish this generation. Try again or adjust the prompt.'
+  zh-CN: '供应商未能完成这次生成，请重试或调整提示词。'
+error.providers.not_submitted:
+  en: 'The request was not sent. Check your connection and try again.'
+  zh-CN: '请求未发送，请检查网络后重试。'
+error.providers.result_unknown:
+  en: 'The result status is unknown. Check the provider console before retrying.'
+  zh-CN: '结果状态未知，请先在供应商控制台确认再重试。'
+error.providers.cancelled:
+  en: 'The request was cancelled.'
+  zh-CN: '请求已取消。'
 error.providers.unsupported:
   en: 'This provider does not support the operation.'
   zh-CN: '此供应商不支持该操作。'
 error.connectors.connection_failed:
-  en: 'The connector could not connect.'
-  zh-CN: '连接器无法连接。'
+  en: 'Could not reach the connector. Check your connection and try again.'
+  zh-CN: '无法连接到连接器，请检查网络后重试。'
 error.connectors.timeout:
-  en: 'The connector timed out.'
-  zh-CN: '连接器超时。'
+  en: 'The connector took too long to respond. Try again.'
+  zh-CN: '连接器响应超时，请重试。'
 error.connectors.cancelled:
   en: 'The connector operation was cancelled.'
   zh-CN: '连接器操作已取消。'
+error.connectors.mcp_auth_required:
+  en: 'The connector needs you to sign in again. Open connector settings to reconnect.'
+  zh-CN: '连接器需要重新登录，请打开连接器设置重新连接。'
+error.connectors.permission_denied:
+  en: 'The connector is not allowed to do this. Check its permissions in connector settings.'
+  zh-CN: '连接器无权执行此操作，请在连接器设置中检查权限。'
+error.connectors.protocol_error:
+  en: 'The connector returned an unexpected message. Try again, or reconnect it.'
+  zh-CN: '连接器返回了意外的消息，请重试或重新连接。'
+error.connectors.remote_error:
+  en: 'The connector service returned an error. Try again in a moment.'
+  zh-CN: '连接器服务返回错误，请稍后重试。'
+error.connectors.a2a_remote_failed:
+  en: 'The remote agent could not finish. Try again, or check the remote service.'
+  zh-CN: '远程代理未能完成，请重试或检查远程服务。'
+error.connectors.search_unavailable:
+  en: 'Search is unavailable right now. Try again in a moment.'
+  zh-CN: '搜索暂不可用，请稍后重试。'
+error.connectors.search_authentication_failed:
+  en: 'The search service rejected the key. Update it in connector settings.'
+  zh-CN: '搜索服务拒绝了密钥，请在连接器设置中更新。'
+error.connectors.search_rate_limited:
+  en: 'The search service is limiting requests. Wait a moment and try again.'
+  zh-CN: '搜索服务请求过于频繁，请稍后重试。'
+error.connectors.search_quota_exceeded:
+  en: 'The search service quota is used up. Check its plan in the service console.'
+  zh-CN: '搜索服务配额已用完，请在其控制台查看套餐。'
 error.theme.palette_error.parse:
   en: 'The palette could not be parsed.'
   zh-CN: '无法解析配色。'
