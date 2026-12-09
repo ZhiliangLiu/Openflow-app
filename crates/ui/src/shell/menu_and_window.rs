@@ -4,11 +4,12 @@ use std::sync::{Mutex, OnceLock};
 
 use gpui_kit::base::h_flex;
 use gpui_kit::component::WindowExt;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
 use gpui_kit::*;
 use rust_i18n::t;
 
+use crate::design::{action_button, alert_dialog_style, dialog_width};
 use crate::state::{AppState, ErrorCenter, WindowGeometryState};
 use crate::workspace::workspace::{ToggleLeftPanel, ToggleRightPanel};
 
@@ -151,31 +152,35 @@ pub fn install_close_guard(window: &mut Window, app_state: WeakEntity<AppState>,
         logging::info!(reason = "unsaved_canvas", "window close needs confirmation");
         let handle = state.read(cx).handle().clone();
         let confirmed = confirmed.clone();
-        window.open_alert_dialog(cx, move |alert, _, _| {
+        window.open_alert_dialog(cx, move |alert, window, cx| {
             let choice_button = |id: &'static str, label: String, choice: CloseChoice| {
                 let handle = handle.clone();
                 let confirmed = confirmed.clone();
-                Button::new(id).label(label).on_click(move |_, window, cx| {
-                    window.close_dialog(cx);
-                    close_project_then_window(
-                        handle.clone(),
-                        choice,
-                        confirmed.clone(),
-                        window,
-                        cx,
-                    );
-                })
+                action_button(id, true, cx)
+                    .label(label)
+                    .on_click(move |_, window, cx| {
+                        window.close_dialog(cx);
+                        close_project_then_window(
+                            handle.clone(),
+                            choice,
+                            confirmed.clone(),
+                            window,
+                            cx,
+                        );
+                    })
             };
-            alert
+            alert_dialog_style(alert, dialog_width(px(440.0), window), cx)
                 .title(t!("window.close.unsaved_title"))
                 .description(t!("window.close.unsaved_body"))
                 .footer(
                     h_flex()
                         .w_full()
+                        .min_w_0()
+                        .flex_wrap()
                         .justify_end()
                         .gap_2()
                         .child(
-                            Button::new("close-cancel")
+                            action_button("close-cancel", true, cx)
                                 .outline()
                                 .label(t!("shell.action.cancel"))
                                 .on_click(|_, window, cx| window.close_dialog(cx)),

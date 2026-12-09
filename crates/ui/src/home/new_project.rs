@@ -1,15 +1,20 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::button::ButtonVariants;
+use gpui_kit::component::dialog::DialogFooter;
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{Disableable, Icon, Sizable, WindowExt};
+use gpui_kit::component::{Icon, WindowExt};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
+use theme::{AppTheme, TypographyRole};
 
-use crate::shell::root::{Navigate, Route, control_size};
+use crate::design::{
+    action_button, dialog_footer, dialog_style, dialog_width, input_style, textarea_style,
+    typography,
+};
+use crate::shell::root::{Navigate, Route};
 use crate::state::{AppState, ErrorCenter};
 
 pub fn show_new_project_dialog(
@@ -20,10 +25,16 @@ pub fn show_new_project_dialog(
 ) -> Entity<NewProjectDialog> {
     let dialog = cx.new(|cx| NewProjectDialog::new(initial_prompt, app_state, window, cx));
     let content = dialog.clone();
-    window.open_dialog(cx, move |dialog_view, _, _| {
-        dialog_view
-            .title(t!("projects.new.title"))
-            .child(content.clone())
+    window.open_dialog(cx, move |dialog_view, window, cx| {
+        dialog_style(
+            dialog_view.close_button(false),
+            dialog_width(px(440.0), window),
+            cx,
+        )
+        .p(px(20.0))
+        .gap(px(14.0))
+        .title(t!("projects.new.title"))
+        .child(content.clone())
     });
     dialog
 }
@@ -77,6 +88,21 @@ fn directory_problem(status: &app::ProjectDirectoryStatus) -> Option<SharedStrin
     } else {
         None
     }
+}
+
+fn field_label(label: impl Into<SharedString>, cx: &App) -> Label {
+    let size = cx.global::<AppTheme>().style.default_size;
+    typography(Label::new(label), TypographyRole::FieldLabel, size, cx)
+}
+
+fn field_hint(label: impl Into<SharedString>, cx: &App) -> Label {
+    let theme = cx.global::<AppTheme>();
+    typography(
+        Label::new(label).text_color(theme.colors.text.muted),
+        TypographyRole::Caption,
+        theme.style.default_size,
+        cx,
+    )
 }
 
 pub struct NewProjectDialog {
@@ -213,12 +239,19 @@ impl NewProjectDialog {
 }
 
 impl Render for NewProjectDialog {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.global::<AppTheme>();
         let status = self.status;
         let problem = status.as_ref().and_then(directory_problem);
         let prompt_empty = self.prompt.read(cx).value().trim().is_empty();
         let can_submit = status.is_some() && problem.is_none() && !self.submitting;
         let non_empty = status.as_ref().is_some_and(|status| !status.is_empty());
+        let folder_message = problem.or_else(|| {
+            non_empty.then(|| SharedString::from(t!("projects.new.non_empty_warn").into_owned()))
+        });
+        let invalid_folder = folder_message.is_some();
+        let path_focused = self.path.read(cx).focus_handle(cx).is_focused(window);
+        let prompt_focused = self.prompt.read(cx).focus_handle(cx).is_focused(window);
         let submit_label = if non_empty && !prompt_empty {
             t!("projects.new.remove_prompt_open")
         } else if non_empty {
@@ -227,84 +260,100 @@ impl Render for NewProjectDialog {
             t!("projects.new.create")
         };
         v_flex()
-            .gap_3()
-            .w(px(520.0))
-            .child(
-                Label::new(t!("projects.new.folder_hint"))
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground),
-            )
+            .w_full()
+            .min_w_0()
+            .gap(px(14.0))
             .child(
                 v_flex()
-                    .gap_1()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(6.0))
+                    .child(field_label(t!("projects.new.folder_placeholder"), cx))
                     .child(
                         h_flex()
-                            .gap_2()
+                            .w_full()
+                            .min_w_0()
                             .items_center()
+                            .gap_2()
+                            .child(input_style(
+                                Input::new(&self.path).readonly(true).flex_1().min_w_0(),
+                                cx.global::<AppTheme>().style.default_size,
+                                true,
+                                path_focused,
+                                invalid_folder,
+                                cx,
+                            ))
                             .child(
-                                Input::new(&self.path)
-                                    .with_size(control_size(cx))
-                                    .disabled(true)
-                                    .w_full(),
-                            )
-                            .child(
-                                Button::new("new-project-folder")
+                                action_button("new-project-folder", !self.submitting, cx)
                                     .outline()
-                                    .with_size(control_size(cx))
                                     .icon(Icon::new(IconName::FolderOpen))
                                     .label(t!("projects.new.choose_folder"))
-                                    .disabled(self.submitting)
+                                    .flex_shrink_0()
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.select_folder(window, cx);
                                     })),
                             ),
                     )
-                    .when_some(problem, |field, problem| {
-                        field.child(Label::new(problem).text_xs().text_color(cx.theme().danger))
+                    .when_some(folder_message, |field, message| {
+                        field.child(field_hint(message, cx).text_color(theme.colors.status.danger))
+                    })
+                    .when(!invalid_folder, |field| {
+                        field.child(field_hint(t!("projects.new.folder_hint"), cx))
                     }),
             )
             .child(
-                Textarea::new(&self.prompt)
-                    .h(px(96.0))
-                    .disabled(self.submitting),
+                v_flex()
+                    .w_full()
+                    .min_w_0()
+                    .gap(px(6.0))
+                    .child(field_label(t!("projects.new.prompt_placeholder"), cx))
+                    .child(typography(
+                        textarea_style(
+                            Textarea::new(&self.prompt)
+                                .w_full()
+                                .h(px(68.0))
+                                .disabled(self.submitting),
+                            !self.submitting,
+                            prompt_focused,
+                            false,
+                            cx,
+                        )
+                        .p(px(10.0))
+                        .rounded(theme.style.radius.sm),
+                        TypographyRole::Caption,
+                        theme.style.default_size,
+                        cx,
+                    )),
             )
-            .when(non_empty && !prompt_empty, |view| {
-                view.child(
-                    Label::new(t!("projects.new.non_empty_warn"))
-                        .text_xs()
-                        .text_color(cx.theme().warning),
-                )
-            })
             .when_some(self.error.as_ref(), |view, error| {
                 view.child(
-                    Label::new(crate::i18n::localize_error(error).message)
-                        .text_xs()
-                        .text_color(cx.theme().danger),
+                    field_hint(crate::i18n::localize_error(error).message, cx)
+                        .text_color(theme.colors.status.danger),
                 )
             })
             .child(
-                h_flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        Button::new("new-project-cancel")
-                            .outline()
-                            .with_size(control_size(cx))
-                            .label(t!("shell.action.cancel"))
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    )
-                    .child(
-                        Button::new("new-project-submit")
-                            .primary()
-                            .with_size(control_size(cx))
-                            .when(!non_empty, |button| button.icon(Icon::new(IconName::Plus)))
-                            .loading(self.submitting)
-                            .disabled(!can_submit)
-                            .label(submit_label)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.submit(window, cx);
-                            })),
-                    ),
+                dialog_footer(
+                    DialogFooter::new()
+                        .child(
+                            action_button("new-project-cancel", true, cx)
+                                .ghost()
+                                .label(t!("shell.action.cancel"))
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        )
+                        .child(
+                            action_button("new-project-submit", can_submit, cx)
+                                .primary()
+                                .loading(self.submitting)
+                                .label(submit_label)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.submit(window, cx);
+                                })),
+                        ),
+                    cx,
+                )
+                .bg(theme.colors.surface.raised)
+                .py_2()
+                .px_0(),
             )
     }
 }
