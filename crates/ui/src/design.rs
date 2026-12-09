@@ -1,3 +1,5 @@
+pub(crate) mod toast;
+
 use gpui_kit::base::{LogicalStyledExt as _, Switch};
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::{
@@ -7,7 +9,6 @@ use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::menu::PopupMenuItem;
-use gpui_kit::component::notification::Notification;
 use gpui_kit::component::select::{Select, SelectDelegate, SelectItem};
 use gpui_kit::component::tab::Tab;
 use gpui_kit::component::{
@@ -425,16 +426,6 @@ pub fn confirm_footer(
         .child(confirm_button.on_click(|_, window, cx| {
             window.dispatch_action(Box::new(Confirm { secondary: false }), cx)
         }))
-}
-
-pub fn notification_style(notification: Notification, cx: &App) -> Notification {
-    let size = cx.global::<AppTheme>().style.default_size;
-    typography(
-        raised_surface(notification, cx).px_3p5().py_3(),
-        TypographyRole::Control,
-        size,
-        cx,
-    )
 }
 
 pub fn settings_card(cx: &App) -> Div {
