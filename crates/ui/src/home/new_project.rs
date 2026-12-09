@@ -10,6 +10,7 @@ use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
+use crate::design::closable_title;
 use crate::design::{
     action_button, dialog_footer, dialog_style, dialog_title, dialog_width, input_style,
     textarea_style, typography,
@@ -39,9 +40,12 @@ pub fn show_new_project_dialog(
         dialog_style(dialog_view, dialog_width(px(440.0), window), cx)
             .p(px(20.0))
             .gap(px(14.0))
-            .title(dialog_title(
-                DialogTitle::new().child(t!("projects.new.title")),
-                TypographyRole::ModalTitle,
+            .title(closable_title(
+                dialog_title(
+                    DialogTitle::new().child(t!("projects.new.title")),
+                    TypographyRole::ModalTitle,
+                    cx,
+                ),
                 cx,
             ))
             .on_ok(move |_, window, cx| {
@@ -356,7 +360,7 @@ impl Render for NewProjectDialog {
                     .w_full()
                     .min_w_0()
                     .gap(px(6.0))
-                    .child(field_label(t!("projects.new.prompt_placeholder"), cx))
+                    .child(field_label(t!("projects.new.prompt_label"), cx))
                     .child(typography(
                         textarea_style(
                             Textarea::new(&self.prompt)

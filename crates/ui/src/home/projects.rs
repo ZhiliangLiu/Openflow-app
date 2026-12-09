@@ -16,11 +16,14 @@ use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
+use crate::design::check_menu_item;
+use crate::design::closable_title;
 use crate::design::{
     action_button, clickable, dialog_footer, dialog_style, dialog_title, dialog_width, icon_button,
     input_style, menu_item, typography,
 };
 use crate::home::new_project::{pick_and_open_project, show_new_project_dialog};
+use crate::i18n::localize_count;
 use crate::shell::root::{Navigate, Route};
 use crate::state::{AppState, AppStateEvent, ErrorCenter, UiPreferences};
 
@@ -370,9 +373,12 @@ impl ProjectsView {
             let focused = input.read(cx).focus_handle(cx).is_focused(window);
             let invalid = *name_missing.read(cx);
             dialog_style(dialog, width, cx)
-                .title(dialog_title(
-                    DialogTitle::new().child(t!("projects.rename.title")),
-                    TypographyRole::ModalTitle,
+                .title(closable_title(
+                    dialog_title(
+                        DialogTitle::new().child(t!("projects.rename.title")),
+                        TypographyRole::ModalTitle,
+                        cx,
+                    ),
                     cx,
                 ))
                 .child(
@@ -747,7 +753,7 @@ pub(crate) fn project_card(
         overview.map(project_summary_line).unwrap_or_default()
     };
     let canvases = overview
-        .map(|overview| t!("projects.card.canvases", count = overview.canvas_count()).into_owned())
+        .map(|overview| localize_count("projects.card.canvases", overview.canvas_count()))
         .unwrap_or_default();
     let last_opened = overview
         .and_then(|overview| overview.last_opened_ms())
@@ -944,7 +950,7 @@ fn matches_missing(details: Option<&ProjectDetails>) -> bool {
 }
 
 fn project_summary_line(overview: &app::ProjectOverview) -> String {
-    let canvases = t!("projects.card.canvases", count = overview.canvas_count()).into_owned();
+    let canvases = localize_count("projects.card.canvases", overview.canvas_count());
     match overview.last_opened_ms() {
         Some(last_opened) => format!(
             "{canvases} · {}",
@@ -1028,18 +1034,16 @@ impl Render for ProjectsView {
                 .into_iter()
                 .fold(menu, |menu, (option, key)| {
                     let view = view.clone();
-                    menu.item(
-                        menu_item(t!(key), true, cx)
-                            .checked(sort == option)
-                            .on_click(move |_, _, cx| {
-                                if let Some(view) = view.upgrade() {
-                                    view.update(cx, |view, cx| {
-                                        view.sort = option;
-                                        view.rearrange(cx);
-                                    });
-                                }
-                            }),
-                    )
+                    menu.item(check_menu_item(t!(key), sort == option, None, cx).on_click(
+                        move |_, _, cx| {
+                            if let Some(view) = view.upgrade() {
+                                view.update(cx, |view, cx| {
+                                    view.sort = option;
+                                    view.rearrange(cx);
+                                });
+                            }
+                        },
+                    ))
                 })
             }
         };
@@ -1109,7 +1113,7 @@ impl Render for ProjectsView {
             .justify_between()
             .child(
                 typography(
-                    Label::new(t!("projects.pagination.showing", count = total)),
+                    Label::new(localize_count("projects.pagination.showing", total)),
                     TypographyRole::Caption,
                     size,
                     cx,

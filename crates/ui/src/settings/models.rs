@@ -11,7 +11,11 @@ use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
-use crate::design::{action_button, clickable, dialog_footer, settings_card, typography};
+use crate::design::closable_title;
+use crate::design::{
+    action_button, clickable, confirm_footer, dialog_footer, settings_card, typography,
+};
+use crate::i18n::localize_count;
 use crate::settings::{
     caption, card_header, card_row, card_rows, detail_row, detail_rows, field_label, filter_chip,
     form_actions, input_field, modal_title, page_header, segmented, styled_alert, styled_dialog,
@@ -306,7 +310,7 @@ impl Render for DiscoveredModels {
                         cx.global::<AppTheme>().style.default_size,
                         cx,
                     )
-                    .child(t!("models.text.found_models", count = count)),
+                    .child(localize_count("models.text.found_models", count)),
                 )
                 .child(
                     uniform_list(
@@ -1127,7 +1131,7 @@ impl TextModelsPage {
             let discover_editor = editor.clone();
             styled_dialog(
                 dialog
-                    .title(modal_title(title.clone(), cx))
+                    .title(closable_title(modal_title(title.clone(), cx), cx))
                     .child(editor.clone())
                     .footer(dialog_footer(
                         DialogFooter::new()
@@ -1224,7 +1228,7 @@ impl TextModelsPage {
             let editor = editor.clone();
             styled_dialog(
                 dialog
-                    .title(modal_title(title.clone(), cx))
+                    .title(closable_title(modal_title(title.clone(), cx), cx))
                     .child(editor.clone())
                     .footer(dialog_footer(
                         DialogFooter::new()
@@ -1303,7 +1307,12 @@ impl TextModelsPage {
                     ))
                     .description(t!("models.delete_provider.body").into_owned())
                     .confirm()
-                    .ok_text(t!("local_models.delete.confirm"))
+                    .footer(confirm_footer(
+                        t!("settings.cancel"),
+                        t!("local_models.delete.confirm"),
+                        true,
+                        cx,
+                    ))
                     .on_ok(move |_, _, cx| {
                         let handle = handle.clone();
                         let provider = provider.clone();
@@ -1533,7 +1542,7 @@ impl TextModelsPage {
             .gap_5()
             .child(page_header(
                 t!("settings.section.text_models"),
-                Some(caption(t!("models.count", count = model_count), cx).into_any_element()),
+                Some(caption(localize_count("models.count", model_count), cx).into_any_element()),
                 cx,
             ))
             .child(
@@ -1876,7 +1885,7 @@ impl MediaModelsPage {
             let label = label.clone();
             styled_dialog(
                 dialog
-                    .title(modal_title(title.clone(), cx))
+                    .title(closable_title(modal_title(title.clone(), cx), cx))
                     .child(
                         v_flex()
                             .w_full()
@@ -1968,7 +1977,7 @@ impl MediaModelsPage {
             let enabled_now = *enabled.read(cx);
             styled_dialog(
                 dialog
-                    .title(modal_title(title.clone(), cx))
+                    .title(closable_title(modal_title(title.clone(), cx), cx))
                     .child(
                         v_flex()
                             .w_full()
@@ -2418,7 +2427,7 @@ impl MediaModelsPage {
             .gap_5()
             .child(page_header(
                 t!("settings.section.media_models"),
-                Some(caption(t!("models.count", count = model_count), cx).into_any_element()),
+                Some(caption(localize_count("models.count", model_count), cx).into_any_element()),
                 cx,
             ))
             .child(filters)

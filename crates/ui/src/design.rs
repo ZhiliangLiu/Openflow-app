@@ -1,6 +1,8 @@
 use gpui_kit::base::{LogicalStyledExt as _, Switch};
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
-use gpui_kit::component::dialog::{AlertDialog, Dialog, DialogFooter, DialogTitle};
+use gpui_kit::component::dialog::{
+    AlertDialog, Cancel, Confirm, Dialog, DialogFooter, DialogTitle,
+};
 use gpui_kit::component::input::{Input, Textarea};
 use gpui_kit::component::kbd::Kbd;
 use gpui_kit::component::list::ListItem;
@@ -9,15 +11,18 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::select::{Select, SelectDelegate, SelectItem};
 use gpui_kit::component::tab::Tab;
 use gpui_kit::component::{
-    ActiveTheme as _, Disableable as _, FocusableExt as _, Icon, Sizable as _, Size, h_flex, v_flex,
+    ActiveTheme as _, Disableable as _, FocusableExt as _, Icon, IconName, Sizable as _, Size,
+    h_flex, v_flex,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::{
-    Action, App, BoxShadow, Div, ElementId, FocusHandle, InteractiveElement as _,
-    ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled, Window, div,
-    point, px,
+    Action, App, BoxShadow, Div, ElementId, FocusHandle, Font, IndentAdjustment,
+    InteractiveElement as _, IntoElement, LineFragment, ParentElement as _, Pixels, Rems,
+    SharedString, StatefulInteractiveElement as _, Styled, Window, div, font, point, px, rems,
 };
 use theme::{AppTheme, Elevation, StyleTokens, TypographyRole};
+
+const MENU_ICON_COLUMN_INSET: Rems = rems(1.5);
 
 pub fn action_button(id: impl Into<ElementId>, enabled: bool, cx: &App) -> Button {
     let theme = cx.global::<AppTheme>();
@@ -72,11 +77,23 @@ pub fn link_button(id: impl Into<ElementId>, enabled: bool, cx: &App) -> Button 
 }
 
 pub fn menu_item(label: impl Into<SharedString>, enabled: bool, cx: &App) -> PopupMenuItem {
-    menu_row(label.into(), enabled, false, None, cx)
+    menu_row(label.into(), enabled, false, None, None, cx)
 }
 
 pub fn danger_menu_item(label: impl Into<SharedString>, enabled: bool, cx: &App) -> PopupMenuItem {
-    menu_row(label.into(), enabled, true, None, cx)
+    menu_row(label.into(), enabled, true, None, None, cx)
+}
+
+pub fn check_menu_item(
+    label: impl Into<SharedString>,
+    checked: bool,
+    icon: Option<Icon>,
+    cx: &App,
+) -> PopupMenuItem {
+    let leading = icon.or_else(|| checked.then(|| Icon::new(IconName::Check)));
+    menu_row(label.into(), true, false, None, Some(leading), cx)
+        .icon(Icon::empty())
+        .checked(checked)
 }
 
 pub fn menu_action_item(
@@ -91,6 +108,7 @@ pub fn menu_action_item(
         enabled,
         false,
         Some((action.boxed_clone(), context)),
+        None,
         cx,
     )
     .action(action)
@@ -101,6 +119,7 @@ fn menu_row(
     enabled: bool,
     danger: bool,
     shortcut: Option<(Box<dyn Action>, Option<FocusHandle>)>,
+    icon_column: Option<Option<Icon>>,
     cx: &App,
 ) -> PopupMenuItem {
     let size = cx.global::<AppTheme>().style.default_size;
@@ -121,6 +140,7 @@ fn menu_row(
             .min_w_0()
             .min_h(scaled(metrics.list_row_height, cx))
             .mx_neg_2()
+            .when(icon_column.is_some(), |row| row.ml(-MENU_ICON_COLUMN_INSET))
             .px_2()
             .justify_between()
             .gap(metrics.gap)
@@ -128,6 +148,9 @@ fn menu_row(
             .when(enabled, |row| {
                 row.hover(|style| style.bg(colors.surface.raised.blend(colors.state.hover)))
                     .active(|style| style.bg(colors.surface.raised.blend(colors.state.pressed)))
+            })
+            .when_some(icon_column.clone().flatten(), |row, icon| {
+                row.child(icon.xsmall().flex_shrink_0())
             })
             .child(
                 typography(div().flex_1().min_w_0(), TypographyRole::Control, size, cx)
@@ -324,7 +347,29 @@ pub fn selection_switch(
 
 pub fn dialog_style(dialog: Dialog, preferred_width: Pixels, cx: &App) -> Dialog {
     let theme = cx.global::<AppTheme>();
-    raised_surface(dialog.width(preferred_width), cx).p(theme.style.space.panel_padding)
+    raised_surface(dialog.width(preferred_width).close_button(false), cx)
+        .p(theme.style.space.panel_padding)
+}
+
+pub fn closable_title(title: impl IntoElement, cx: &App) -> Div {
+    h_flex()
+        .w_full()
+        .min_w_0()
+        .items_start()
+        .justify_between()
+        .gap_2()
+        .child(div().flex_1().min_w_0().child(title))
+        .child(
+            icon_button(
+                "dialog-close",
+                IconName::Close,
+                rust_i18n::t!("shell.action.close"),
+                true,
+                cx,
+            )
+            .flex_shrink_0()
+            .on_click(|_, window, cx| window.dispatch_action(Box::new(Cancel), cx)),
+        )
 }
 
 pub fn alert_dialog_style(dialog: AlertDialog, preferred_width: Pixels, cx: &App) -> AlertDialog {
@@ -356,6 +401,30 @@ pub fn dialog_footer(footer: DialogFooter, cx: &App) -> DialogFooter {
         .border_t(theme.style.border.width)
         .border_color(theme.colors.border.subtle)
         .bg(theme.colors.surface.sunken)
+}
+
+pub fn confirm_footer(
+    cancel: impl Into<SharedString>,
+    confirm: impl Into<SharedString>,
+    danger: bool,
+    cx: &App,
+) -> DialogFooter {
+    let confirm_button = action_button("dialog-confirm", true, cx).label(confirm.into());
+    let confirm_button = if danger {
+        confirm_button.danger()
+    } else {
+        confirm_button.primary()
+    };
+    DialogFooter::new()
+        .child(
+            action_button("dialog-cancel", true, cx)
+                .outline()
+                .label(cancel.into())
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(Cancel), cx)),
+        )
+        .child(confirm_button.on_click(|_, window, cx| {
+            window.dispatch_action(Box::new(Confirm { secondary: false }), cx)
+        }))
 }
 
 pub fn notification_style(notification: Notification, cx: &App) -> Notification {
@@ -412,6 +481,26 @@ pub fn typography<T: Styled>(element: T, role: TypographyRole, size: Size, cx: &
         .text_size(scaled(metrics.size, cx))
         .line_height(scaled(metrics.line_height, cx))
         .font_weight(metrics.weight)
+}
+
+pub fn wrap_text(text: &str, role: TypographyRole, size: Size, width: Pixels, cx: &App) -> String {
+    let metrics = cx.global::<AppTheme>().style.typography(role, size);
+    let font = Font {
+        weight: metrics.weight,
+        ..font(cx.theme().font_family.clone())
+    };
+    let mut wrapper = cx
+        .text_system()
+        .line_wrapper(font, scaled(metrics.size, cx));
+    let fragments = [LineFragment::text(text)];
+    let mut lines = Vec::new();
+    let mut start = 0;
+    for boundary in wrapper.wrap_line(&fragments, width, IndentAdjustment::NoIndent) {
+        lines.push(text.get(start..boundary.ix).unwrap_or_default().trim());
+        start = boundary.ix;
+    }
+    lines.push(text.get(start..).unwrap_or_default().trim());
+    lines.join("\n")
 }
 
 fn scaled(length: Pixels, cx: &App) -> Pixels {
@@ -479,7 +568,7 @@ fn focus_ring(theme: &AppTheme, inset: bool) -> BoxShadow {
 mod tests {
     extern crate gpui_kit as gpui;
 
-    use super::{action_button, button_state, menu_item};
+    use super::{action_button, button_state, check_menu_item, menu_item};
     use gpui_kit::component::{h_flex, menu::PopupMenu, v_flex};
     use gpui_kit::{
         App, Context, Entity, IntoElement, Modifiers, ParentElement as _, Render, Styled as _,
@@ -592,6 +681,47 @@ mod tests {
             });
         }
         window.simulate_click(point(px(5.), px(14.)), Modifiers::default());
+        assert_eq!(clicks.get(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn check_menu_rows_point_across_the_check_column(cx: &mut TestAppContext) {
+        cx.update(install_theme);
+        let app = cx.clone();
+        let clicks = Rc::new(Cell::new(0));
+        let (_, window) = cx.add_window_view(|window, cx| {
+            let clicks = clicks.clone();
+            Menu(PopupMenu::build(window, cx, |menu, _, cx| {
+                menu.item(check_menu_item("Newest", true, None, cx)).item(
+                    check_menu_item("Oldest", false, None, cx).on_click(move |_, _, _| {
+                        clicks.set(clicks.get() + 1);
+                    }),
+                )
+            }))
+        });
+
+        for (x, y, expected) in [
+            (1., 14., "Arrow"),
+            (5., 14., "PointingHand"),
+            (14., 14., "PointingHand"),
+            (14., 40., "PointingHand"),
+            (100., 40., "PointingHand"),
+        ] {
+            let position = point(px(x), px(y));
+            window.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.simulate_mouse_move(position, cx);
+                window.draw(cx).clear(cx);
+            });
+            app.update(|cx| {
+                let debug_state = cx.debug_state();
+                let cursor = debug_state["windows"][0]["cursor_style"]
+                    .as_str()
+                    .unwrap_or("Arrow");
+                assert_eq!(cursor, expected, "{x}, {y}");
+            });
+        }
+        window.simulate_click(point(px(14.), px(40.)), Modifiers::default());
         assert_eq!(clicks.get(), 1);
     }
 }

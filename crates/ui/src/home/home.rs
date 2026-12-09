@@ -5,6 +5,7 @@ use std::time::Duration;
 use app::{AppError, ErrorCode, TaskProgress, TaskSnapshot, TaskState};
 use chrono::{Datelike, Timelike};
 use gpui_kit::assets::IconName;
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::button::ButtonVariants;
 use gpui_kit::component::input::{Textarea, TextareaState};
@@ -18,9 +19,10 @@ use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
+use crate::design::check_menu_item;
 use crate::design::{
-    action_button, button_state, clickable, icon_button, link_button, menu_item, textarea_style,
-    typography,
+    action_button, button_state, clickable, icon_button, link_button, textarea_style, typography,
+    wrap_text,
 };
 use crate::home::new_project::show_new_project_dialog;
 use crate::home::projects::{
@@ -82,6 +84,8 @@ pub struct HomeView {
     starting: bool,
     activity_filter: ActivityFilter,
     recent_details: HashMap<PathBuf, ProjectDetails>,
+    placeholder_key: &'static str,
+    placeholder_width: Option<Pixels>,
     _placeholder_rotation: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
@@ -120,10 +124,8 @@ impl HomeView {
                     let key = placeholder_key(index, ambient);
                     if key != shown {
                         shown = key;
-                        let placeholder = t!(key).into_owned();
-                        view.composer.update(cx, |input, cx| {
-                            input.set_placeholder(placeholder, window, cx);
-                        });
+                        view.placeholder_key = key;
+                        view.apply_placeholder(window, cx);
                     }
                 });
                 if updated.is_err() {
@@ -164,12 +166,39 @@ impl HomeView {
             starting: false,
             activity_filter: ActivityFilter::All,
             recent_details: HashMap::new(),
+            placeholder_key: placeholder_key(0, false),
+            placeholder_width: None,
             _placeholder_rotation: placeholder_rotation,
             _subscriptions: vec![subscription],
         };
         view.load_text_models(cx);
         view.load_recent_details(cx);
         view
+    }
+
+    fn apply_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let width = self.placeholder_width;
+        let placeholder = t!(self.placeholder_key);
+        let size = cx.global::<AppTheme>().style.default_size;
+        let placeholder = match width {
+            Some(width) => wrap_text(&placeholder, TypographyRole::Multiline, size, width, cx),
+            None => placeholder.into_owned(),
+        };
+        self.composer.update(cx, |input, cx| {
+            input.set_placeholder(placeholder, window, cx);
+        });
+    }
+
+    fn fit_placeholder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let width = self
+            .composer
+            .read(cx)
+            .text_bounds()
+            .map(|bounds| bounds.size.width);
+        if width.is_some() && width != self.placeholder_width {
+            self.placeholder_width = width;
+            self.apply_placeholder(window, cx);
+        }
     }
 
     fn load_recent_details(&mut self, cx: &mut Context<Self>) {
@@ -553,31 +582,35 @@ impl HomeView {
                             let view = view.clone();
                             let target = directory.clone();
                             menu.item(
-                                menu_item(name.clone(), true, cx)
-                                    .icon(Icon::new(IconName::Folder))
-                                    .checked(
-                                        !create_new_project
-                                            && current_directory.as_ref() == Some(directory),
-                                    )
-                                    .on_click(move |_, _, cx| {
-                                        update_view(&view, cx, |view, cx| {
-                                            view.select_project(target.clone(), cx);
-                                        });
-                                    }),
+                                check_menu_item(
+                                    name.clone(),
+                                    !create_new_project
+                                        && current_directory.as_ref() == Some(directory),
+                                    Some(Icon::new(IconName::Folder)),
+                                    cx,
+                                )
+                                .on_click(move |_, _, cx| {
+                                    update_view(&view, cx, |view, cx| {
+                                        view.select_project(target.clone(), cx);
+                                    });
+                                }),
                             )
                         })
                         .separator()
                         .item({
                             let view = view.clone();
-                            menu_item(t!("home.composer.new_project"), true, cx)
-                                .icon(Icon::new(IconName::Plus))
-                                .checked(create_new_project)
-                                .on_click(move |_, _, cx| {
-                                    update_view(&view, cx, |view, cx| {
-                                        view.create_new_project = true;
-                                        cx.notify();
-                                    });
-                                })
+                            check_menu_item(
+                                t!("home.composer.new_project"),
+                                create_new_project,
+                                Some(Icon::new(IconName::Plus)),
+                                cx,
+                            )
+                            .on_click(move |_, _, cx| {
+                                update_view(&view, cx, |view, cx| {
+                                    view.create_new_project = true;
+                                    cx.notify();
+                                });
+                            })
                         })
                 }
             });
@@ -608,14 +641,18 @@ impl HomeView {
                         .fold(menu, |menu, (index, model)| {
                             let view = view.clone();
                             menu.item(
-                                menu_item(model.clone(), true, cx)
-                                    .checked(selected_model == Some(index))
-                                    .on_click(move |_, _, cx| {
-                                        update_view(&view, cx, |view, cx| {
-                                            view.selected_model = Some(index);
-                                            cx.notify();
-                                        });
-                                    }),
+                                check_menu_item(
+                                    model.clone(),
+                                    selected_model == Some(index),
+                                    None,
+                                    cx,
+                                )
+                                .on_click(move |_, _, cx| {
+                                    update_view(&view, cx, |view, cx| {
+                                        view.selected_model = Some(index);
+                                        cx.notify();
+                                    });
+                                }),
                             )
                         })
                 })
@@ -665,6 +702,19 @@ impl HomeView {
                 )
                 .min_h(px(63.)),
             )
+            .on_prepaint({
+                let view = cx.entity().downgrade();
+                move |_, window, cx| {
+                    let view = view.clone();
+                    window.defer(cx, move |window, cx| {
+                        if let Err(error) =
+                            view.update(cx, |home, cx| home.fit_placeholder(window, cx))
+                        {
+                            logging::warn!(reason = ?error, "home composer closed before fitting its placeholder");
+                        }
+                    });
+                }
+            })
             .when(!self.attachments.is_empty(), |composer| {
                 composer.child(
                     h_flex()

@@ -12,7 +12,8 @@ use rust_i18n::t;
 
 use theme::AppTheme;
 
-use crate::design::{action_button, menu_item, textarea_style};
+use crate::design::check_menu_item;
+use crate::design::{action_button, textarea_style};
 
 pub const COMPOSER_MIN_ROWS: usize = 1;
 pub const COMPOSER_MAX_ROWS: usize = 8;
@@ -244,8 +245,7 @@ impl Composer {
                     }
                 };
                 let menu = menu.item(
-                    menu_item(default_label, true, cx)
-                        .checked(selected.is_none())
+                    check_menu_item(default_label, selected.is_none(), None, cx)
                         .on_click(default_handler),
                 );
                 entries.iter().fold(menu, |menu, (index, entry_label)| {
@@ -264,8 +264,7 @@ impl Composer {
                         }
                     };
                     menu.item(
-                        menu_item(entry_label.clone(), true, cx)
-                            .checked(selected == Some(*index))
+                        check_menu_item(entry_label.clone(), selected == Some(*index), None, cx)
                             .on_click(on_select),
                     )
                 })
@@ -311,8 +310,7 @@ impl Composer {
                             }
                         };
                         menu.item(
-                            menu_item(entry_label.clone(), true, cx)
-                                .checked(current == *level)
+                            check_menu_item(entry_label.clone(), current == *level, None, cx)
                                 .on_click(on_select),
                         )
                     })

@@ -16,9 +16,11 @@ use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
+use crate::design::closable_title;
 use crate::design::{
     action_button, clickable, dialog_footer, select_style, settings_card, typography,
 };
+use crate::i18n::localize_count;
 use crate::settings::{
     SettingsChoice, caption, choice_select, input_field, is_select_confirm, modal_title,
     page_header, styled_dialog, two_column_field,
@@ -780,7 +782,7 @@ impl LogsDiagnosticsPage {
             let page = page.clone();
             styled_dialog(
                 dialog
-                    .title(modal_title(t!("logs.export.title"), cx))
+                    .title(closable_title(modal_title(t!("logs.export.title"), cx), cx))
                     .child(form.clone())
                     .footer(dialog_footer(
                         DialogFooter::new()
@@ -941,7 +943,10 @@ fn open_export_done_dialog(
             let directory = directory.clone();
             styled_dialog(
                 dialog
-                    .title(modal_title(t!("logs.export.done_title"), cx))
+                    .title(closable_title(
+                        modal_title(t!("logs.export.done_title"), cx),
+                        cx,
+                    ))
                     .child(
                         v_flex()
                             .w_full()
@@ -956,7 +961,10 @@ fn open_export_done_dialog(
                                 )
                                 .child(t!("logs.export.saved", name = file_name.clone())),
                             )
-                            .child(caption(t!("logs.export.records", count = record_count), cx)),
+                            .child(caption(
+                                localize_count("logs.export.records", record_count),
+                                cx,
+                            )),
                     )
                     .footer(dialog_footer(
                         DialogFooter::new()

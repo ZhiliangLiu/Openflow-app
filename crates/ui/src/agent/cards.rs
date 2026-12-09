@@ -13,6 +13,7 @@ use rust_i18n::t;
 use theme::AppTheme;
 
 use crate::design::{action_button, icon_button};
+use crate::i18n::localize_count;
 
 pub const TOOL_JSON_LIMIT_BYTES: usize = 4 * 1024;
 pub const COMMAND_OUTPUT_MAX_LINES: usize = 200;
@@ -386,7 +387,7 @@ pub fn render_approval(
                     .into_any_element()
             }));
             (
-                t!("agent.approval.patch_title", count = approval.files.len()).into_owned(),
+                localize_count("agent.approval.patch_title", approval.files.len()),
                 Some(detail.into_any_element()),
             )
         }
