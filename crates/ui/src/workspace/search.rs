@@ -3,17 +3,18 @@ use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::{h_flex, v_flex};
-use gpui_kit::component::button::ButtonVariants;
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::label::Label;
-use gpui_kit::component::{ActiveTheme, Icon, Sizable};
+use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
-use crate::design::{action_button, clickable, icon_button, input_style, list_row, typography};
+use crate::design::icons::{Concept, concept};
+use crate::design::{Row, SearchField, action_button, icon_button, input_style, typography};
 use crate::i18n::localize_count;
 
 use crate::shell::root::control_size;
@@ -96,14 +97,6 @@ fn search_rows(report: &app::TextSearchReport, selected: &BTreeSet<String>) -> V
         })
         .collect::<Vec<_>>();
     flatten_search_rows(&files, selected)
-}
-
-fn file_icon(path: &str) -> IconName {
-    if path.ends_with(".canvas.json") {
-        IconName::Workflow
-    } else {
-        IconName::FileText
-    }
 }
 
 pub struct ProjectSearchPanel {
@@ -343,12 +336,13 @@ impl ProjectSearchPanel {
 }
 
 fn result_row(
-    index: usize,
+    _index: usize,
     row: &SearchRow,
     panel: Entity<ProjectSearchPanel>,
     cx: &mut App,
 ) -> AnyElement {
-    let muted = cx.theme().muted_foreground;
+    let theme = cx.global::<AppTheme>().clone();
+    let muted = theme.colors.text.muted;
     match row {
         SearchRow::File {
             file_index,
@@ -357,7 +351,11 @@ fn result_row(
             selected,
         } => {
             let file_index = *file_index;
-            let colors = &cx.global::<AppTheme>().colors;
+            let icon = if path.ends_with(".canvas.json") {
+                concept(Concept::Canvas)
+            } else {
+                concept(Concept::Document)
+            };
             h_flex()
                 .id(SharedString::from(format!("search-file-row-{path}")))
                 .w_full()
@@ -365,32 +363,46 @@ fn result_row(
                 .px_2()
                 .py_1()
                 .items_center()
-                .bg(colors.surface.sunken)
+                .bg(theme.colors.surface.sunken)
                 .when(*selected, |row| {
-                    row.bg(colors.surface.sunken.blend(colors.state.selected))
+                    row.bg(theme
+                        .colors
+                        .surface
+                        .sunken
+                        .blend(theme.colors.state.selected))
                 })
                 .child(
-                    clickable(
-                        Checkbox::new(SharedString::from(format!("search-file-check-{path}"))),
-                        true,
-                    )
-                    .checked(*selected)
-                    .accessibility_label(path.clone())
-                    .on_click({
-                        let panel = panel.clone();
-                        move |checked, _, cx| {
-                            panel.update(cx, |panel, cx| {
-                                panel.toggle_file(file_index, *checked, cx);
-                            });
-                        }
-                    }),
+                    Checkbox::new(SharedString::from(format!("search-file-check-{path}")))
+                        .checked(*selected)
+                        .accessibility_label(path.clone())
+                        .on_click({
+                            let panel = panel.clone();
+                            move |checked, _, cx| {
+                                panel.update(cx, |panel, cx| {
+                                    panel.toggle_file(file_index, *checked, cx);
+                                });
+                            }
+                        }),
                 )
-                .child(Icon::new(file_icon(path)).small().text_color(muted))
-                .child(Label::new(path.clone()).text_sm().truncate().flex_1())
+                .child(Icon::new(icon).small().text_color(muted))
                 .child(
-                    Label::new(localize_count("doc.search.matches", *match_count))
-                        .text_xs()
-                        .text_color(muted),
+                    typography(
+                        Label::new(path.clone()),
+                        TypographyRole::Control,
+                        theme.style.default_size,
+                        cx,
+                    )
+                    .truncate()
+                    .flex_1(),
+                )
+                .child(
+                    typography(
+                        Label::new(localize_count("doc.search.matches", *match_count)),
+                        TypographyRole::Caption,
+                        theme.style.default_size,
+                        cx,
+                    )
+                    .text_color(muted),
                 )
                 .into_any_element()
         }
@@ -403,18 +415,15 @@ fn result_row(
             after,
         } => {
             let file_index = *file_index;
-            list_row(
-                ElementId::named_usize("search-match-row", index),
-                true,
-                false,
-                cx,
-            )
-            .accessibility_label(format!("{line}:{column} {before}{matched}{after}"))
-            .w_full()
-            .gap_2()
-            .px_2()
-            .py_1()
-            .items_center()
+            Row::new(SharedString::from(format!(
+                "search-match-row-{file_index}-{line}-{column}"
+            )))
+            .on_click({
+                let panel = panel.clone();
+                move |_, _, cx| {
+                    panel.update(cx, |panel, cx| panel.open_result(file_index, cx));
+                }
+            })
             .child(
                 h_flex()
                     .w_full()
@@ -422,24 +431,26 @@ fn result_row(
                     .items_center()
                     .gap_2()
                     .child(
-                        Label::new(format!("{line}:{column}"))
-                            .text_xs()
-                            .text_color(muted),
+                        typography(
+                            Label::new(format!("{line}:{column}")),
+                            TypographyRole::Metadata,
+                            theme.style.default_size,
+                            cx,
+                        )
+                        .text_color(muted),
                     )
                     .child(
-                        Label::new(format!("{before}{matched}{after}"))
-                            .text_sm()
-                            .truncate()
-                            .flex_1()
-                            .highlights(matched.clone()),
+                        typography(
+                            Label::new(format!("{before}{matched}{after}")),
+                            TypographyRole::Control,
+                            theme.style.default_size,
+                            cx,
+                        )
+                        .truncate()
+                        .flex_1()
+                        .highlights(matched.clone()),
                     ),
             )
-            .on_click({
-                let panel = panel.clone();
-                move |_, _, cx| {
-                    panel.update(cx, |panel, cx| panel.open_result(file_index, cx));
-                }
-            })
             .into_any_element()
         }
     }
@@ -454,7 +465,8 @@ impl Render for ProjectSearchPanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let rows = self.rows.clone();
         let panel = cx.entity();
-        let muted = cx.theme().muted_foreground;
+        let theme = cx.global::<AppTheme>().clone();
+        let muted = theme.colors.text.muted;
         let empty_message = if self.running {
             t!("doc.search.running")
         } else if self.report.is_some() {
@@ -463,7 +475,6 @@ impl Render for ProjectSearchPanel {
             t!("doc.search.empty")
         };
         let size = control_size(cx);
-        let theme = cx.global::<AppTheme>();
         v_flex()
             .size_full()
             .gap_2()
@@ -479,19 +490,13 @@ impl Render for ProjectSearchPanel {
                     .items_center()
                     .flex_wrap()
                     .child(
-                        input_style(
-                            Input::new(&self.query).prefix(Icon::new(IconName::Search).small()),
-                            size,
-                            true,
-                            self.query.read(cx).focus_handle(cx).is_focused(window),
-                            false,
-                            cx,
-                        )
-                        .flex_1()
-                        .min_w_32(),
+                        div()
+                            .flex_1()
+                            .min_w_32()
+                            .child(SearchField::new(&self.query).with_size(size)),
                     )
                     .child(
-                        clickable(Checkbox::new("search-case-sensitive"), true)
+                        Checkbox::new("search-case-sensitive")
                             .label(t!("doc.search.case_sensitive").into_owned())
                             .checked(self.case_sensitive)
                             .on_click(cx.listener(|this, checked, _, cx| {
@@ -510,7 +515,7 @@ impl Render for ProjectSearchPanel {
                         row.child(
                             icon_button(
                                 "search-stop",
-                                IconName::Square,
+                                concept(Concept::Stop),
                                 t!("doc.search.stop"),
                                 true,
                                 cx,
@@ -519,9 +524,13 @@ impl Render for ProjectSearchPanel {
                         )
                         .child(Icon::new(IconName::LoaderCircle).small().text_color(muted))
                         .child(
-                            Label::new(t!("doc.search.running"))
-                                .text_xs()
-                                .text_color(muted),
+                            typography(
+                                Label::new(t!("doc.search.running")),
+                                TypographyRole::Caption,
+                                size,
+                                cx,
+                            )
+                            .text_color(muted),
                         )
                     }),
             )
@@ -562,16 +571,26 @@ impl Render for ProjectSearchPanel {
                     ),
             )
             .when_some(self.notice.as_ref(), |view, notice| {
-                view.child(Label::new(notice.clone()).text_xs())
+                view.child(typography(
+                    Label::new(notice.clone()),
+                    TypographyRole::Caption,
+                    size,
+                    cx,
+                ))
             })
             .when_some(self.report.as_ref(), |view, report| {
                 view.child(
-                    Label::new(t!(
-                        "doc.search.summary",
-                        matches = localize_count("doc.search.result_count", report.total_matches()),
-                        files = localize_count("doc.search.file_count", report.files().len())
-                    ))
-                    .text_xs()
+                    typography(
+                        Label::new(t!(
+                            "doc.search.summary",
+                            matches =
+                                localize_count("doc.search.result_count", report.total_matches()),
+                            files = localize_count("doc.search.file_count", report.files().len())
+                        )),
+                        TypographyRole::Caption,
+                        size,
+                        cx,
+                    )
                     .text_color(muted),
                 )
             })
@@ -585,8 +604,20 @@ impl Render for ProjectSearchPanel {
                             .items_center()
                             .justify_center()
                             .gap_2()
-                            .child(Icon::new(IconName::Search).large().text_color(muted))
-                            .child(Label::new(empty_message).text_sm().text_color(muted))
+                            .child(
+                                Icon::new(concept(Concept::Search))
+                                    .large()
+                                    .text_color(muted),
+                            )
+                            .child(
+                                typography(
+                                    Label::new(empty_message),
+                                    TypographyRole::Control,
+                                    size,
+                                    cx,
+                                )
+                                .text_color(muted),
+                            )
                     })
                     .when(!rows.is_empty(), |state| {
                         state.child(
@@ -615,9 +646,7 @@ impl Render for ProjectSearchPanel {
 mod tests {
     use std::collections::BTreeSet;
 
-    use gpui_kit::assets::IconName;
-
-    use super::{SearchFileSummary, SearchMatchSummary, SearchRow, file_icon, flatten_search_rows};
+    use super::{SearchFileSummary, SearchMatchSummary, SearchRow, flatten_search_rows};
 
     fn summary(file_index: usize, path: &str, lines: &[(usize, usize)]) -> SearchFileSummary {
         SearchFileSummary {
@@ -702,11 +731,5 @@ mod tests {
                 selected: false,
             }]
         );
-    }
-
-    #[test]
-    fn file_icon_follows_the_file_kind() {
-        assert_eq!(file_icon("notes.md"), IconName::FileText);
-        assert_eq!(file_icon("scene.canvas.json"), IconName::Workflow);
     }
 }

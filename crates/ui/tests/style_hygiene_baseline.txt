@@ -93,14 +93,5 @@ src/state/app_state.rs duration 1
 src/state/errors.rs duration 1
 src/state/preferences.rs duration 1
 src/workspace/file_tree.rs duration 1
-src/workspace/file_tree.rs icon_concept 8
-src/workspace/file_tree.rs theme_read 6
-src/workspace/file_tree.rs type_size 4
-src/workspace/search.rs clickable 2
-src/workspace/search.rs icon_concept 5
-src/workspace/search.rs theme_read 2
-src/workspace/search.rs type_size 8
-src/workspace/workspace.rs icon_concept 5
-src/workspace/workspace.rs icon_superseded 2
-src/workspace/workspace.rs theme_read 5
-src/workspace/workspace.rs type_size 7
+src/workspace/file_tree.rs type_size 3
+src/workspace/workspace.rs type_size 6

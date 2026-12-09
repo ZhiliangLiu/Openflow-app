@@ -83,9 +83,15 @@ file_tree.err.paste_into_self:
 file_tree.delete.title:
   en: 'Delete "%{name}"?'
   zh-CN: '删除“%{name}”？'
+file_tree.delete.body:
+  en: 'The file is removed from disk and cannot be recovered.'
+  zh-CN: '文件将从磁盘删除，无法恢复。'
 file_tree.delete.confirm:
-  en: 'Delete'
-  zh-CN: '删除'
+  en: 'Delete file'
+  zh-CN: '删除文件'
+file_tree.outline.title:
+  en: 'Outline'
+  zh-CN: '大纲'
 file_tree.assets.empty:
   en: 'No assets in this project'
   zh-CN: '此项目暂无素材'
