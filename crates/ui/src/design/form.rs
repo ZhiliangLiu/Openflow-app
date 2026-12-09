@@ -1,10 +1,16 @@
+use std::f32::consts::FRAC_PI_2;
+
+use gpui_kit::base::MotionReveal;
 use gpui_kit::component::{Icon, IconName, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
-    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
+    AnyElement, App, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
+    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 use theme::{AppTheme, TypographyRole};
+
+use crate::layout::WindowClass;
+use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
 
 use super::{focusable_row, typography};
 
@@ -171,10 +177,10 @@ impl ParentElement for FormSection {
 
 impl RenderOnce for FormSection {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = cx.global::<AppTheme>().clone();
+        let theme = cx.global::<AppTheme>();
         let size = theme.style.default_size;
-        let expanded = self
-            .collapsible
+        let description_color = theme.colors.text.secondary;
+        let expanded = (self.collapsible && self.title.is_some())
             .then(|| window.use_keyed_state((self.id.clone(), "expanded"), cx, |_, _| false));
         let open = match &expanded {
             Some(state) => *state.read(cx),
@@ -187,6 +193,59 @@ impl RenderOnce for FormSection {
             .flex()
             .flex_col()
             .gap_1p5();
+        let collapsible = expanded.is_some();
+        let progress = if collapsible {
+            motion::transition(
+                (self.id.clone(), "reveal-progress"),
+                if open { 1.0_f32 } else { 0.0 },
+                if window.is_window_active() {
+                    MotionDuration::Emphasis
+                } else {
+                    MotionDuration::Instant
+                },
+                MotionEasing::Move,
+                MotionChannel::Spatial,
+                window,
+                cx,
+            )
+            .clamp(0., 1.)
+        } else {
+            1.
+        };
+        let opacity = if collapsible {
+            motion::transition(
+                (self.id.clone(), "reveal-opacity"),
+                if open { 1.0 } else { 0.0 },
+                if window.is_window_active() {
+                    MotionDuration::Normal
+                } else {
+                    MotionDuration::Instant
+                },
+                MotionEasing::Move,
+                MotionChannel::Opacity,
+                window,
+                cx,
+            )
+        } else {
+            1.
+        };
+        let rotation = if collapsible {
+            motion::transition(
+                (self.id.clone(), "chevron"),
+                if open { 1.0_f32 } else { 0.0 },
+                if window.is_window_active() {
+                    MotionDuration::Normal
+                } else {
+                    MotionDuration::Instant
+                },
+                MotionEasing::Move,
+                MotionChannel::Spatial,
+                window,
+                cx,
+            )
+        } else {
+            1.
+        };
         if let Some(title) = self.title {
             if let Some(state) = expanded {
                 let header = focusable_row(
@@ -200,21 +259,19 @@ impl RenderOnce for FormSection {
                     cx,
                 )
                 .aria_expanded(open)
-                .on_click(move |_, window, cx| {
+                .on_click(move |_, _, cx| {
                     state.update(cx, |open, cx| {
                         *open = !*open;
                         cx.notify();
                     });
-                    window.refresh();
                 });
-                let chevron = if open {
-                    IconName::ChevronDown
-                } else {
-                    IconName::ChevronRight
-                };
                 section = section.child(
                     header
-                        .child(Icon::new(chevron).with_size(Size::Small))
+                        .child(
+                            Icon::new(IconName::ChevronRight)
+                                .with_size(Size::Small)
+                                .rotate(gpui_kit::radians(FRAC_PI_2 * rotation)),
+                        )
                         .child(
                             typography(div(), TypographyRole::SectionTitle, size, cx).child(title),
                         ),
@@ -227,20 +284,29 @@ impl RenderOnce for FormSection {
         if let Some(description) = self.description {
             section = section.child(
                 typography(div(), TypographyRole::Caption, size, cx)
-                    .text_color(theme.colors.text.secondary)
+                    .text_color(description_color)
                     .child(description),
             );
         }
-        section.when(open, |section| {
-            section.child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .children(self.children),
-            )
-        })
+        if progress > 0. || open {
+            let body = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .opacity(opacity)
+                .children(self.children);
+            if collapsible {
+                section = section.child(MotionReveal::new(
+                    (self.id, "body"),
+                    progress,
+                    body.into_any_element(),
+                ));
+            } else {
+                section = section.child(body);
+            }
+        }
+        section
     }
 }
 
@@ -272,13 +338,15 @@ impl SettingRow {
 }
 
 impl RenderOnce for SettingRow {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<AppTheme>();
         let size = theme.style.default_size;
+        let compact = WindowClass::from_width(window.viewport_size().width) == WindowClass::Compact;
         let mut label = div()
             .flex()
             .flex_col()
-            .flex_1()
+            .when(compact, |label| label.w_full())
+            .when(!compact, |label| label.flex_1())
             .min_w_0()
             .gap_0p5()
             .child(typography(div(), TypographyRole::Control, size, cx).child(self.title));
@@ -292,16 +360,17 @@ impl RenderOnce for SettingRow {
         div()
             .w_full()
             .flex()
-            .flex_wrap()
-            .items_center()
-            .justify_between()
+            .when(compact, |row| row.flex_col().items_start())
+            .when(!compact, |row| {
+                row.flex_row().flex_wrap().items_center().justify_between()
+            })
             .gap_3()
             .py_2p5()
             .border_b(theme.style.border.divider_width)
             .border_color(theme.border_hairline())
             .child(label)
             .when_some(self.control, |row, control| {
-                row.child(div().flex_shrink_0().child(control))
+                row.child(div().max_w_full().min_w_0().flex_shrink_0().child(control))
             })
     }
 }

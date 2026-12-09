@@ -1,29 +1,13 @@
-use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _, Size};
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::component::input::{Escape, Input, InputEvent, InputState};
+use gpui_kit::component::{Disableable, Icon, Sizable, Size};
 use gpui_kit::{
-    div, App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, RenderOnce,
-    Styled as _, Window,
+    App, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _,
+    RenderOnce, Role, SharedString, Styled, Window, div,
 };
 use theme::AppTheme;
 
+use super::icons::{Concept, concept};
 use super::scaled;
-
-const SEARCH_ICON_PATH: &str = "icons/search.svg";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum EscapeAction {
-    Clear,
-    Blur,
-}
-
-fn escape_action(value_is_empty: bool) -> EscapeAction {
-    if value_is_empty {
-        EscapeAction::Blur
-    } else {
-        EscapeAction::Clear
-    }
-}
 
 #[derive(IntoElement)]
 pub struct SearchField {
@@ -47,6 +31,21 @@ impl SearchField {
         self.clearable = clearable;
         self
     }
+
+    pub fn placeholder(
+        self,
+        placeholder: impl Into<SharedString>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self {
+        let placeholder = placeholder.into();
+        if self.state.read(cx).presentation().placeholder() != &placeholder {
+            self.state.update(cx, |input, cx| {
+                input.set_placeholder(placeholder, window, cx);
+            });
+        }
+        self
+    }
 }
 
 impl Sizable for SearchField {
@@ -64,7 +63,7 @@ impl Disableable for SearchField {
 }
 
 impl RenderOnce for SearchField {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<AppTheme>();
         let size = self.size.unwrap_or(theme.style.default_size);
         let metrics = theme.style.size_metrics(size);
@@ -72,39 +71,41 @@ impl RenderOnce for SearchField {
         let state = self.state.clone();
         let key_state = state.clone();
         let height = match size {
-            Size::Size(_) => None,
+            Size::Size(height) => height,
             Size::XSmall | Size::Small | Size::Medium | Size::Large => {
-                Some(scaled(metrics.input_height, cx))
+                scaled(metrics.input_height, cx)
             }
         };
         let icon_size = scaled(metrics.icon, cx);
         div()
             .w_full()
             .min_w_0()
-            .on_key_down(move |event, window: &mut Window, cx: &mut App| {
-                if event.keystroke.key != "escape" {
+            .on_action(move |_: &Escape, window, cx| {
+                let input = key_state.read(cx);
+                if self.disabled
+                    || !input.is_editable()
+                    || !input.focus_handle(cx).is_focused(window)
+                {
+                    cx.propagate();
                     return;
                 }
-                match escape_action(key_state.read(cx).value().is_empty()) {
-                    EscapeAction::Clear => {
-                        key_state.update(cx, |input, cx| {
-                            input.set_value("", window, cx);
-                            cx.emit(InputEvent::Change);
-                        });
-                    }
-                    EscapeAction::Blur => window.blur(cx),
+                if input.value().is_empty() {
+                    window.blur(cx);
+                } else {
+                    key_state.update(cx, |input, cx| {
+                        input.clean(window, cx);
+                        cx.emit(InputEvent::Change);
+                    });
                 }
                 cx.stop_propagation();
             })
             .child(
-                Input::new(&state)
-                    .with_size(size)
-                    .when_some(height, |input, height| input.h(height))
+                Styled::h(Input::new(&state).with_size(size), height)
+                    .role(Role::SearchInput)
                     .disabled(self.disabled)
                     .cleanable(self.clearable)
                     .prefix(
-                        Icon::default()
-                            .path(SEARCH_ICON_PATH)
+                        Icon::new(concept(Concept::Search))
                             .with_size(Size::Size(icon_size))
                             .text_color(colors.text.muted),
                     ),
@@ -114,11 +115,53 @@ impl RenderOnce for SearchField {
 
 #[cfg(test)]
 mod tests {
-    use super::{escape_action, EscapeAction};
+    extern crate gpui_kit as gpui;
 
-    #[test]
-    fn escape_clears_before_it_blurs() {
-        assert_eq!(escape_action(false), EscapeAction::Clear);
-        assert_eq!(escape_action(true), EscapeAction::Blur);
+    use gpui_kit::{AppContext as _, Context, Render, TestAppContext};
+
+    use super::*;
+
+    struct Search(Entity<InputState>);
+
+    impl Render for Search {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            SearchField::new(&self.0)
+        }
+    }
+
+    #[gpui_kit::test]
+    fn escape_clears_the_query_then_blurs(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            theme::install(
+                theme::ThemeRegistry::with_builtins()
+                    .resolve(&theme::ThemePreference::default(), None),
+                cx,
+            );
+        });
+        let (view, window) = cx.add_window_view(|window, cx| {
+            Search(cx.new(|cx| InputState::new(window, cx).default_value("query")))
+        });
+        window.update(|window, cx| {
+            let state = view.read(cx).0.clone();
+            SearchField::new(&state).placeholder("Find projects", window, cx);
+            let input = state.read(cx);
+            assert_eq!(input.presentation().placeholder().as_ref(), "Find projects");
+            window.focus(&input.focus_handle(cx), cx);
+        });
+        window.update(|window, cx| {
+            window.draw(cx).clear(cx);
+        });
+        window.simulate_keystrokes("escape");
+        window.update(|window, cx| {
+            let input = view.read(cx).0.read(cx);
+            assert!(input.value().is_empty());
+            assert!(input.focus_handle(cx).is_focused(window));
+        });
+        window.simulate_keystrokes("escape");
+        window.update(|window, cx| {
+            let input = view.read(cx).0.read(cx);
+            assert!(!input.focus_handle(cx).is_focused(window));
+        });
     }
 }

@@ -1,13 +1,13 @@
 use std::rc::Rc;
 
-use gpui_kit::component::{Disableable as _, Icon, Selectable as _, Sizable as _};
+use gpui_kit::component::{Disableable, Icon, Selectable, Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, px, AnyElement, App, ClickEvent, ElementId, Hsla, InteractiveElement as _, IntoElement,
+    AnyElement, App, ClickEvent, ElementId, Hsla, InteractiveElement as _, IntoElement,
     ParentElement as _, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Window,
+    Styled as _, Toggled, Window, div, px,
 };
-use theme::{AppTheme, TypographyRole};
+use theme::{AppTheme, Interaction, TypographyRole};
 
 use super::{focus_ring, focusable_row, typography};
 
@@ -95,13 +95,21 @@ impl RenderOnce for ChoiceCard {
             .rounded(theme.style.radius.card)
             .border(border_width)
             .border_color(border_color)
+            .role(Role::RadioButton)
+            .aria_label(self.label.clone())
+            .aria_toggled(if self.selected {
+                Toggled::True
+            } else {
+                Toggled::False
+            })
             .cursor_default();
         if self.disabled {
             card = card.opacity(theme.style.disabled_opacity());
         } else {
             let handler = self.on_click;
-            card =
-                focusable_row(card, self.label.clone(), cx).on_click(move |event, window, cx| {
+            card = focusable_row(card, self.label.clone(), cx)
+                .role(Role::RadioButton)
+                .on_click(move |event, window, cx| {
                     if let Some(handler) = handler.as_ref() {
                         handler.as_ref()(event, window, cx);
                     }
@@ -109,7 +117,8 @@ impl RenderOnce for ChoiceCard {
             if !self.selected {
                 card = card.hover(|style| style.border_color(theme.border_strong()));
             }
-            card = card.active(|style| style.bg(background.blend(theme.colors.state.pressed)));
+            card =
+                card.active(|style| style.bg(theme.state_layer(background, Interaction::Pressed)));
         }
         if let Some(preview) = self.preview {
             card = card.child(preview);
@@ -123,9 +132,9 @@ impl RenderOnce for ChoiceCard {
             card = card.child(
                 div()
                     .absolute()
-                    .top(px(4.))
-                    .right(px(4.))
-                    .size(px(16.))
+                    .top_1()
+                    .right_1()
+                    .size_4()
                     .rounded_full()
                     .bg(theme.colors.accent.default)
                     .flex()
@@ -134,7 +143,7 @@ impl RenderOnce for ChoiceCard {
                     .child(
                         Icon::default()
                             .path(CHECK_ICON_PATH)
-                            .with_size(gpui_kit::component::Size::XSmall)
+                            .with_size(Size::XSmall)
                             .text_color(theme.colors.text.on_accent),
                     ),
             );
@@ -208,8 +217,13 @@ impl RenderOnce for ColorSwatch {
             .border_color(ring)
             .p_0p5()
             .tab_index(if self.disabled { -1 } else { 0 })
-            .role(Role::Button)
+            .role(Role::RadioButton)
             .aria_label(self.label.clone())
+            .aria_toggled(if self.selected {
+                Toggled::True
+            } else {
+                Toggled::False
+            })
             .cursor_default()
             .focus_visible(|style| style.shadow(vec![focus_ring(theme, false)]));
         if self.disabled {

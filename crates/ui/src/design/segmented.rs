@@ -1,10 +1,12 @@
 use std::rc::Rc;
 
-use gpui_kit::component::{Disableable as _, Icon, Sizable as _, Size};
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::{Disableable, Icon, Sizable, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    div, relative, App, Div, ElementId, InteractiveElement as _, IntoElement, ParentElement as _,
-    RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, Window,
+    App, Div, ElementId, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    Pixels, RenderOnce, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    TextRun, Toggled, Window, div, relative,
 };
 use theme::{AppTheme, Elevation, TypographyRole};
 
@@ -15,6 +17,7 @@ use super::{focus_ring, scaled, typography};
 type ChangeHandler<T> = dyn Fn(&T, &mut Window, &mut App);
 
 pub struct SegmentedItem<T> {
+    id: Option<ElementId>,
     value: T,
     label: SharedString,
     icon: Option<Icon>,
@@ -23,6 +26,7 @@ pub struct SegmentedItem<T> {
 impl<T> SegmentedItem<T> {
     pub fn text(value: T, label: impl Into<SharedString>) -> Self {
         Self {
+            id: None,
             value,
             label: label.into(),
             icon: None,
@@ -31,10 +35,16 @@ impl<T> SegmentedItem<T> {
 
     pub fn icon(value: T, icon: impl Into<Icon>, label: impl Into<SharedString>) -> Self {
         Self {
+            id: None,
             value,
             label: label.into(),
             icon: Some(icon.into()),
         }
+    }
+
+    pub fn id(mut self, id: impl Into<ElementId>) -> Self {
+        self.id = Some(id.into());
+        self
     }
 }
 
@@ -94,11 +104,14 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
         let index = self
             .items
             .iter()
-            .position(|item| item.value == self.selected)
-            .unwrap_or_default();
-        let equal = equal_widths(&self.items);
-        let indicator = if equal && count > 0 {
-            let position = if cx.reduce_motion() {
+            .position(|item| item.value == self.selected);
+        let equal = equal_widths(
+            self.items
+                .iter()
+                .map(|item| item_glyph_width(item, size, window, cx)),
+        );
+        let indicator = index.filter(|_| equal).map(|index| {
+            let position = if cx.reduce_motion() || !window.is_window_active() {
                 index as f32
             } else {
                 motion::spring(
@@ -109,14 +122,11 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                     cx,
                 )
             };
-            Some(position.clamp(0., (count - 1) as f32) / count as f32)
-        } else {
-            None
-        };
+            position.clamp(0., (count - 1) as f32) / count as f32
+        });
         let selection = self.selected.clone();
         let disabled = self.disabled;
         let handler = self.on_change.clone();
-        let control_id = self.id.clone();
         let mut track = div()
             .id(self.id.clone())
             .relative()
@@ -152,7 +162,7 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
             .into_iter()
             .map(|item| {
                 let selected = item.value == selection;
-                let id = ElementId::from((control_id.clone(), item.label.clone()));
+                let id = item.id.unwrap_or_else(|| item.label.clone().into());
                 let handler = handler.clone();
                 let value = item.value;
                 let label = item.label;
@@ -163,14 +173,20 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                     .justify_center()
                     .gap_1p5()
                     .h_full()
+                    .min_w_0()
                     .px(scaled(metrics.input_padding_x, cx))
                     .rounded(theme.style.radius.sm)
                     .tab_index(if disabled { -1 } else { 0 })
-                    .role(Role::Button)
+                    .role(Role::RadioButton)
                     .aria_label(label.clone())
+                    .aria_toggled(if selected {
+                        Toggled::True
+                    } else {
+                        Toggled::False
+                    })
                     .cursor_default()
                     .focus_visible(|style| style.shadow(vec![focus_ring(&theme, true)]))
-                    .when(equal, |segment| segment.flex_auto());
+                    .when(equal, |segment| segment.flex_1());
                 if selected {
                     segment = segment.text_color(theme.colors.text.primary);
                     if !equal {
@@ -191,21 +207,20 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
                     }
                 }
                 if let Some(icon) = item.icon {
-                    segment = segment.child(
-                        icon.with_size(Size::Size(scaled(metrics.icon, cx)))
-                            .text_color(if selected {
-                                theme.colors.text.primary
-                            } else {
-                                theme.colors.text.secondary
-                            }),
-                    );
+                    segment = segment
+                        .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+                        .child(icon.with_size(Size::Size(scaled(metrics.icon, cx))));
                 } else {
-                    let role = if selected {
-                        TypographyRole::Button
-                    } else {
-                        TypographyRole::Control
-                    };
-                    segment = segment.child(segment_text(size, role, label, cx));
+                    segment = segment.child(
+                        typography(div(), TypographyRole::Control, size, cx)
+                            .font_weight(if selected {
+                                FontWeight::MEDIUM
+                            } else {
+                                FontWeight::NORMAL
+                            })
+                            .truncate()
+                            .child(label),
+                    );
                 }
                 if let (Some(handler), false) = (handler, selected || disabled) {
                     segment =
@@ -220,49 +235,64 @@ impl<T: Clone + PartialEq + 'static> RenderOnce for SegmentedControl<T> {
     }
 }
 
-fn segment_text(
-    size: Size,
-    role: TypographyRole,
-    label: SharedString,
-    cx: &App,
-) -> impl IntoElement {
-    typography(div(), role, size, cx).child(label)
-}
-
-fn equal_widths<T>(items: &[SegmentedItem<T>]) -> bool {
-    let Some(first) = items.first() else {
+fn equal_widths(mut widths: impl Iterator<Item = Option<(Pixels, Pixels)>>) -> bool {
+    let Some(Some(first)) = widths.next() else {
         return false;
     };
-    if first.icon.is_some() {
-        return items.iter().all(|item| item.icon.is_some());
+    first.0 == first.1 && widths.all(|width| width == Some(first))
+}
+
+fn item_glyph_width<T>(
+    item: &SegmentedItem<T>,
+    size: Size,
+    window: &mut Window,
+    cx: &App,
+) -> Option<(Pixels, Pixels)> {
+    let theme = cx.global::<AppTheme>();
+    if item.icon.is_some() {
+        let width = scaled(theme.style.size_metrics(size).icon, cx);
+        return Some((width, width));
     }
-    items.iter().all(|item| {
-        item.icon.is_none() && item.label.chars().count() == first.label.chars().count()
-    })
+    let label = &item.label;
+    if label.contains('\n') {
+        return None;
+    }
+    let refinement = typography(div(), TypographyRole::Control, size, cx)
+        .style()
+        .text
+        .clone();
+    let [regular, selected] = window.with_text_style(Some(refinement), |window| {
+        let style = window.text_style();
+        let font_size = style.font_size.to_pixels(window.rem_size());
+        [FontWeight::NORMAL, FontWeight::MEDIUM].map(|weight| {
+            let mut font = style.font();
+            font.weight = weight;
+            let run = TextRun {
+                len: label.len(),
+                font,
+                color: style.color,
+                ..TextRun::default()
+            };
+            window
+                .text_system()
+                .shape_line(label.clone(), font_size, &[run], None)
+                .width()
+        })
+    });
+    Some((regular, selected))
 }
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::component::IconName;
-
-    use super::{equal_widths, SegmentedItem};
+    use super::equal_widths;
+    use gpui_kit::px;
 
     #[test]
     fn indicator_only_springs_when_items_share_a_width() {
-        let icons = [
-            SegmentedItem::icon(0, IconName::Copy, "Grid"),
-            SegmentedItem::icon(1, IconName::Check, "List view"),
-        ];
-        assert!(equal_widths(&icons));
-        let texts = [
-            SegmentedItem::text(0, "Grid"),
-            SegmentedItem::text(1, "List view"),
-        ];
-        assert!(!equal_widths(&texts));
-        let mixed = [
-            SegmentedItem::text(0, "Grid"),
-            SegmentedItem::icon(1, IconName::Check, "List"),
-        ];
-        assert!(!equal_widths(&mixed));
+        let first = Some((px(14.), px(14.)));
+        assert!(equal_widths([first, first].into_iter()));
+        assert!(!equal_widths([first, Some((px(14.), px(15.)))].into_iter()));
+        assert!(!equal_widths([first, None].into_iter()));
+        assert!(!equal_widths(std::iter::empty()));
     }
 }

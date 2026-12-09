@@ -1,11 +1,16 @@
 use std::rc::Rc;
 
-use gpui_kit::component::button::ButtonVariants as _;
-use gpui_kit::component::{Disableable as _, Icon, Selectable as _, Sizable as _, Size};
-use gpui_kit::{Action, App, ClickEvent, ElementId, IntoElement, RenderOnce, SharedString, Window};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{Disableable, FocusableExt as _, Icon, Selectable, Sizable, Size};
+use gpui_kit::{
+    Action, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement, RenderOnce,
+    SharedString, Styled as _, Transformation, Window, size,
+};
 use theme::AppTheme;
 
-use super::action_button;
+use crate::motion::{self, MotionChannel, MotionDuration, MotionEasing};
+
+use super::{focus_ring, scaled};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum IconButtonVariant {
@@ -102,78 +107,113 @@ impl Selectable for IconButton {
 impl RenderOnce for IconButton {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.global::<AppTheme>();
-        let size = self.size.unwrap_or(theme.style.default_size);
+        let button_size = self.size.unwrap_or(theme.style.default_size);
+        let metrics = theme.style.size_metrics(button_size);
+        let height = scaled(metrics.button_height, cx);
         let hold = theme.style.motion.confirm_hold;
-        let label = self.label.clone();
-        let confirming = self.confirming.clone();
-        let confirmation = confirming
+        let fast = theme.style.motion.fast;
+        let mut button = Button::new(self.id.clone())
+            .with_size(button_size)
+            .size(height)
+            .disabled(self.disabled)
+            .focus_ring(false)
+            .focus_visible(|style| style.shadow(vec![focus_ring(theme, false)]))
+            .accessibility_label(self.label.clone())
+            .selected(self.selected);
+        let confirmation = self
+            .confirming
             .as_ref()
             .map(|_| window.use_keyed_state((self.id.clone(), "confirming"), cx, |_, _| false));
         let confirmed = confirmation.as_ref().is_some_and(|state| *state.read(cx));
-        let icon = match (&confirming, confirmed) {
-            (Some(confirming), true) => confirming.clone(),
-            _ => self.icon.clone(),
+        let icon = match self.confirming {
+            Some(confirming) => {
+                let phase = motion::transition(
+                    (self.id, "confirmation-icon"),
+                    if confirmed { 1.0 } else { 0.0 },
+                    if confirmed && window.is_window_active() {
+                        MotionDuration::Fast
+                    } else {
+                        MotionDuration::Instant
+                    },
+                    MotionEasing::Move,
+                    MotionChannel::Spatial,
+                    window,
+                    cx,
+                );
+                let (show_confirmation, opacity) = confirmation_frame(phase);
+                let icon = if show_confirmation {
+                    confirming
+                } else {
+                    self.icon
+                };
+                if opacity == 1.0 {
+                    icon
+                } else {
+                    let scale = 0.6 + 0.4 * opacity;
+                    icon.transform(Transformation::scale(size(scale, scale)).with_alpha(opacity))
+                }
+            }
+            None => self.icon,
         };
-        let mut button = action_button(self.id.clone(), !self.disabled, cx)
-            .with_size(size)
-            .icon(icon)
-            .accessibility_label(label.clone())
-            .selected(self.selected);
+        button = button.icon(icon);
         button = match self.variant {
             IconButtonVariant::Ghost => button.ghost(),
             IconButtonVariant::Outline => button.outline(),
         };
         button = match &self.shortcut {
-            Some(action) => button.tooltip_with_action(label, &**action, None),
-            None => button.tooltip(label),
+            Some(action) => button.tooltip_with_action(self.label, &**action, None),
+            None => button.tooltip(self.label),
         };
-        let user = self.on_click;
-        match confirmation {
-            Some(state) => button.on_click(move |event, window, cx| {
-                if let Some(user) = user.as_ref() {
-                    user.as_ref()(event, window, cx);
-                }
+        match (self.on_click, confirmation) {
+            (Some(handler), Some(state)) => button.on_click(move |event, window, cx| {
+                handler(event, window, cx);
                 if *state.read(cx) {
                     return;
                 }
+                let hold = if window.is_window_active() && !cx.reduce_motion() {
+                    hold + fast
+                } else {
+                    hold
+                };
                 state.update(cx, |confirmed, cx| {
                     *confirmed = true;
                     cx.notify();
                 });
-                window.refresh();
-                let state = state.clone();
+                let state = state.downgrade();
                 cx.spawn(async move |cx| {
                     cx.background_executor().timer(hold).await;
-                    state.update(cx, |confirmed, cx| {
-                        *confirmed = false;
-                        cx.notify();
-                    });
-                    cx.refresh();
+                    if let Some(state) = state.upgrade() {
+                        state.update(cx, |confirmed, cx| {
+                            *confirmed = false;
+                            cx.notify();
+                        });
+                    }
                 })
                 .detach();
             }),
-            None => {
-                if let Some(user) = user {
-                    button.on_click(move |event, window, cx| user.as_ref()(event, window, cx))
-                } else {
-                    button
-                }
+            (Some(handler), None) => {
+                button.on_click(move |event, window, cx| handler(event, window, cx))
             }
+            (None, _) => button,
         }
     }
 }
 
+fn confirmation_frame(phase: f32) -> (bool, f32) {
+    let visibility = phase.clamp(0., 1.) * 2. - 1.;
+    (visibility >= 0., visibility.abs())
+}
+
 #[cfg(test)]
 mod tests {
-    use gpui_kit::component::IconName;
-
-    use super::IconButton;
+    use super::confirmation_frame;
 
     #[test]
-    fn confirmation_requires_an_explicit_alternative_icon() {
-        let plain = IconButton::new("copy", IconName::Copy, "Copy");
-        assert!(plain.confirming.is_none());
-        let confirming = plain.confirming(IconName::Check);
-        assert!(confirming.confirming.is_some());
+    fn confirmation_swaps_icons_at_zero_opacity() {
+        assert_eq!(confirmation_frame(0.), (false, 1.));
+        assert_eq!(confirmation_frame(0.25), (false, 0.5));
+        assert_eq!(confirmation_frame(0.5), (true, 0.));
+        assert_eq!(confirmation_frame(0.75), (true, 0.5));
+        assert_eq!(confirmation_frame(1.), (true, 1.));
     }
 }
