@@ -1,13 +1,14 @@
 use std::path::PathBuf;
 
 use gpui_kit::assets::IconName;
-use gpui_kit::base::v_flex;
+use gpui_kit::base::{h_flex, v_flex};
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
-use gpui_kit::component::label::Label;
-use gpui_kit::component::{ActiveTheme, Icon, IndexPath, Sizable};
+use gpui_kit::component::{Icon, IndexPath, Sizable};
 use gpui_kit::*;
 use rust_i18n::t;
+use theme::{AppTheme, Elevation, TypographyRole};
 
+use crate::design::{clickable, typography};
 use crate::shell::menu_and_window::{NewProject, OpenProject};
 use crate::shell::root::{Route, SettingsSection};
 use crate::state::{AppState, AppStateEvent, UiPreferences};
@@ -102,9 +103,46 @@ impl PaletteEntry {
     }
 
     fn command_item(&self) -> CommandItem {
+        let label = self.label.clone();
+        let icon = self.icon;
+        let kind = self.section.heading();
         let item = CommandItem::new()
             .label(self.label.clone())
-            .icon(Icon::new(self.icon));
+            .child(move |_, cx| {
+                let theme = cx.global::<AppTheme>();
+                let size = theme.style.default_size;
+                clickable(
+                    h_flex()
+                        .w_full()
+                        .min_w_0()
+                        .mx_neg_2()
+                        .px_2()
+                        .gap_2()
+                        .items_center(),
+                    true,
+                )
+                .child(Icon::new(icon).size_4().text_color(theme.colors.text.muted))
+                .child(
+                    typography(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis(),
+                        TypographyRole::Control,
+                        size,
+                        cx,
+                    )
+                    .child(label.clone()),
+                )
+                .child(
+                    typography(div(), TypographyRole::Caption, size, cx)
+                        .text_color(theme.colors.text.muted)
+                        .flex_shrink_0()
+                        .child(kind.clone()),
+                )
+            });
         match self.command.dispatched_action() {
             Some(action) => item.action(action),
             None => item,
@@ -330,6 +368,12 @@ impl Render for CommandPalette {
         if !self.visible {
             return div().into_any_element();
         }
+        let theme = cx.global::<AppTheme>();
+        let size = theme.style.default_size;
+        let muted = theme.colors.text.muted;
+        let footer_width = theme.style.border.width;
+        let footer_border = theme.colors.border.subtle;
+        let footer_background = theme.colors.surface.sunken;
         let query = self.command.read(cx).query(cx);
         let sections = visible_sections(&self.entries, &self.recent, &query);
         let groups = sections
@@ -348,6 +392,10 @@ impl Render for CommandPalette {
         let command = Command::new(&self.command)
             .large()
             .filterable(false)
+            .bordered(false)
+            .max_h(px(380.0))
+            .bg(theme.colors.surface.raised)
+            .text_color(theme.colors.text.primary)
             .placeholder(t!("command.placeholder").into_owned())
             .on_query({
                 let palette = palette.clone();
@@ -370,15 +418,24 @@ impl Render for CommandPalette {
                     palette.update(cx, |palette, cx| palette.close(cx));
                 }
             })
-            .empty(|_, _, cx| {
-                Label::new(t!("command.empty"))
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
+            .empty(move |_, _, cx| {
+                typography(div().px_3().py_4(), TypographyRole::Control, size, cx)
+                    .text_color(muted)
+                    .child(t!("command.empty"))
             })
-            .footer(|_, _, cx| {
-                Label::new(t!("command.footer.hints"))
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
+            .footer(move |_, _, cx| {
+                h_flex()
+                    .w_full()
+                    .px_3()
+                    .py_2()
+                    .border_t(footer_width)
+                    .border_color(footer_border)
+                    .bg(footer_background)
+                    .child(
+                        typography(div(), TypographyRole::Caption, size, cx)
+                            .text_color(muted)
+                            .child(t!("command.footer.hints")),
+                    )
             });
         let command = groups.into_iter().fold(command, Command::group);
         v_flex()
@@ -386,11 +443,14 @@ impl Render for CommandPalette {
             .top(px(48.0))
             .left(px(24.0))
             .right(px(24.0))
-            .max_w(px(640.0))
+            .max_w(px(520.0))
             .mx_auto()
-            .bg(cx.theme().popover)
-            .rounded(cx.theme().radius_lg)
-            .shadow_lg()
+            .bg(theme.colors.surface.raised)
+            .border_1()
+            .border_color(theme.colors.border.default)
+            .rounded(theme.style.radius.md)
+            .shadow(theme.shadow(Elevation::Popover))
+            .overflow_hidden()
             .on_mouse_down_out(cx.listener(|this, _, _, cx| this.close(cx)))
             .child(command)
             .into_any_element()
