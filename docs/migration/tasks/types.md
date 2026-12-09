@@ -1,53 +1,53 @@
-# types 施工单
+# Executable work order for types
 
-## 1. 概述
+## 1. Overview
 
-`types` 是工作区共享的极小契约：任务、会话、运行和错误的 ID，`ErrorCode` 与 `StageCode` 两种稳定码，长任务的进度与事件，取消令牌，以及跨模块的通用错误 `AppError`。它只放数据形状和保证形状合法的校验，没有内部依赖，也不打日志。接口语义、规整规则、线上形状与验收以 [types 模块规格](../modules/types.md) 为准，本文只说明怎么建。
+`types` is the minimal contract shared across the workspace: the IDs for tasks, sessions, runs and errors, the two stable codes `ErrorCode` and `StageCode`, progress and events of long tasks, the cancellation token, and the cross-module general error `AppError`. It contains only data shapes and validation that keeps the shapes legal, has no internal dependencies, and logs nothing. Interface semantics, normalization rules, wire shapes and acceptance follow the [types module specification](../modules/types.md); this document only explains how to build it.
 
-## 2. 实施规则
+## 2. Implementation rules
 
-1. 在独立 git worktree 实施，基于 `rust` 分支。只改本任务"文件"一栏列出的路径。
-2. 代码中不写任何注释（`//`、`///`、`//!`、`/* */`），`#[expect(..., reason = "...")]` 等属性不算注释。解释写在提交说明里。
-3. 生产源文件禁止 `unwrap()`、`expect()`、`panic!`、`unreachable!`、`todo!`、`unsafe`、索引越界风险（用 `get`、迭代器或 `split_once`）。测试代码可以用 `unwrap()` 与 `assert!`。
-4. 使用 [T1](#t1-脚手架) 指定的依赖与特性。
-5. `types` 不依赖 `logging`，**不打日志**，不使用 `println!`、`eprintln!`、`dbg!`。
-6. `types` 不产生任何界面文案。`Display` 只输出内部字符串或固定英文短语，不得回显被拒绝的输入。
-7. 不读写磁盘，不创建线程或异步运行时，测试也一样（`insta` 写快照除外）。
-8. 匹配本 crate 自有枚举时列出各变体，使新增变体由编译器检出。
-9. 公共结构体字段私有，经构造函数、构建器与访问器使用。名称用完整单词，不用 `Kind` 后缀。
-10. 每项任务完成后运行 `cargo build -p types --locked` 和本任务列出的测试。T1 首次生成锁文件时运行一次不带 `--locked` 的构建。只用 debug 构建。
-11. 写代码前用 `git show master:<路径>` 阅读 [模块规格 › master 参考](../modules/types.md#master-参考) 列出的文件，只读行为与 ID 形状，不复制 TypeScript。
+1. Implement in a separate git worktree based on the `rust` branch. Modify only the paths listed in the "Files" column of this task.
+2. Write no comments in code (`//`, `///`, `//!`, `/* */`); attributes such as `#[expect(..., reason = "...")]` are not comments. Explanations go in the commit message.
+3. Production source files forbid `unwrap()`, `expect()`, `panic!`, `unreachable!`, `todo!`, `unsafe`, and out-of-bounds indexing risk (use `get`, iterators or `split_once`). Test code may use `unwrap()` and `assert!`.
+4. Use the dependencies and features specified by [T1](#t1-scaffolding).
+5. `types` does not depend on `logging`, **logs nothing**, and uses no `println!`, `eprintln!` or `dbg!`.
+6. `types` produces no interface copy. `Display` emits only internal strings or fixed English phrases and must not echo rejected input.
+7. Do not read or write the disk, and do not create threads or an async runtime, not even in tests (except `insta` writing snapshots).
+8. When matching enums of this crate, list every variant so that the compiler catches newly added variants.
+9. Public struct fields are private, used through constructors, builders and accessors. Names use complete words without a `Kind` suffix.
+10. After each task run `cargo build -p types --locked` and the tests listed for the task. For the first build of T1 that generates the lock file, run a build once without `--locked`. Use only debug builds.
+11. Before writing code, use `git show master:<path>` to read the files listed in [module specification › master reference](../modules/types.md#master-参考), reading only behavior and ID shapes, and do not copy TypeScript.
 
-## 3. 依赖图与并行批次
+## 3. Dependency graph and parallel batches
 
-依赖关系为 T1 → {T2, T3} → T4 → T5 → T6。
+The dependencies are T1 → {T2, T3} → T4 → T5 → T6.
 
-| 批次 | 同批可并行 | 前置及交接 |
+| Batch | Parallel within the batch | Prerequisites and handover |
 |---|---|---|
-| 0 | T1 脚手架 | 无。提供清单、锁文件、crate 根、`contracts.rs` 与全部占位文件，使后续每批都能编译。 |
-| 1 | T2 标识符、T3 稳定码 | T1。T2 只替换 `id.rs`，T3 只替换 `code.rs`。 |
-| 2 | T4 通用错误 | T2 的 `ErrorId`、T3 的 `ErrorCode`。T4 只替换 `error.rs`。 |
-| 3 | T5 任务协议 | T2 的 `TaskId`、T3 的 `StageCode`、T4 的 `AppError`。T5 只替换 `task.rs`。 |
-| 4 | T6 集成测试与验收 | T1 到 T5。T6 独占 `tests/` 目录。 |
+| 0 | T1 scaffolding | None. Provides the manifest, the lock file, the crate root, `contracts.rs` and all placeholder files so that every later batch compiles. |
+| 1 | T2 identifiers, T3 stable codes | T1. T2 replaces only `id.rs`, T3 only `code.rs`. |
+| 2 | T4 general errors | T2's `ErrorId`, T3's `ErrorCode`. T4 replaces only `error.rs`. |
+| 3 | T5 task protocol | T2's `TaskId`, T3's `StageCode`, T4's `AppError`. T5 replaces only `task.rs`. |
+| 4 | T6 integration tests and acceptance | T1 through T5. T6 owns the `tests/` directory. |
 
-每项任务的执行者只提交自己的文件。模块负责人在每批结束时合并并运行本批构建与测试，T6 合并后执行 §7。`Cargo.toml`、`Cargo.lock`、`src/types.rs`、`src/contracts.rs` 只由 T1 修改；后续任务若发现需要改这些文件，停止并上报，不要自行修改。
+Each task's implementer commits only its own files. The module owner merges at the end of each batch and runs that batch's build and tests; after T6 is merged, run §7. `Cargo.toml`, `Cargo.lock`, `src/types.rs` and `src/contracts.rs` are modified only by T1; if a later task finds it needs to modify these files, stop and report rather than modifying them.
 
-## 4. 最终文件树
+## 4. Final file tree
 
-| 仓库根路径 | 职责 |
+| Repository-root path | Responsibility |
 |---|---|
-| `Cargo.lock` | 记录 T1 新增依赖的解析结果。 |
-| `crates/types/Cargo.toml` | 声明依赖与 crate 根 `src/types.rs`。 |
-| `crates/types/src/types.rs` | 声明私有模块，`pub use contracts::*`。 |
-| `crates/types/src/contracts.rs` | 汇总再导出全部公共项和 `CancellationToken`，是评审公共接口的唯一入口。 |
-| `crates/types/src/id.rs` | `IdentifierError`、`TaskId`、`SessionId`、`RunId`、`ErrorId` 与标识符校验。 |
-| `crates/types/src/code.rs` | `CodeError`、`ErrorCode`、`StageCode` 与 `<crate>.<name>` 语法校验。 |
-| `crates/types/src/error.rs` | `ParamValue`、`ExternalMessage`、`AppError`、`AppErrorBuilder`、规整规则与自定义序列化。 |
-| `crates/types/src/task.rs` | `TaskProgress` 与 `TaskEvent`。 |
-| `crates/types/tests/types.rs` | 公共接口的集成测试：线上形状往返、快照、线程约束、取消令牌。 |
-| `crates/types/tests/snapshots/` | `insta` 生成的快照文件，只由测试生成，不手改。 |
+| `Cargo.lock` | Records the resolution results of the dependencies added in T1. |
+| `crates/types/Cargo.toml` | Declares the dependencies and the crate root `src/types.rs`. |
+| `crates/types/src/types.rs` | Declares private modules and does `pub use contracts::*`. |
+| `crates/types/src/contracts.rs` | Aggregates and re-exports all public items and `CancellationToken`; the sole entry point for reviewing the public interface. |
+| `crates/types/src/id.rs` | `IdentifierError`, `TaskId`, `SessionId`, `RunId`, `ErrorId` and identifier validation. |
+| `crates/types/src/code.rs` | `CodeError`, `ErrorCode`, `StageCode` and `<crate>.<name>` syntax validation. |
+| `crates/types/src/error.rs` | `ParamValue`, `ExternalMessage`, `AppError`, `AppErrorBuilder`, normalization rules and custom serialization. |
+| `crates/types/src/task.rs` | `TaskProgress` and `TaskEvent`. |
+| `crates/types/tests/types.rs` | Integration tests of the public interface: wire shape round trips, snapshots, thread bounds, cancellation token. |
+| `crates/types/tests/snapshots/` | Snapshot files generated by `insta`; generated by tests only, never edited by hand. |
 
-## 5. 结构
+## 5. Structure
 
 ```mermaid
 flowchart LR
@@ -64,296 +64,296 @@ flowchart LR
     contracts --> root["types.rs: pub use contracts::*"]
 ```
 
-`id.rs` 与 `code.rs` 互不依赖，只提供带校验的字符串新类型。`error.rs` 用 `ErrorId` 与 `ErrorCode` 组成 `AppError`。`task.rs` 用 `TaskId`、`StageCode` 与 `AppError` 组成事件。所有模块是私有的，外部只经 `contracts.rs` 看到公共项，因此内部文件可以重排而不影响消费方。
+`id.rs` and `code.rs` do not depend on each other and only provide validated string newtypes. `error.rs` composes `AppError` from `ErrorId` and `ErrorCode`. `task.rs` composes events from `TaskId`, `StageCode` and `AppError`. All modules are private, and the outside sees public items only through `contracts.rs`, so internal files can be rearranged without affecting consumers.
 
-外部字符串经 `parse` 或 JSON 反序列化校验，二者共用校验函数。`AppError` 的构建器与反序列化共用参数和外部消息的规整逻辑。
+External strings are validated through `parse` or JSON deserialization, and both share the validation functions. The `AppError` builder and deserialization share the normalization logic for parameters and external messages.
 
-## 6. 任务
+## 6. Tasks
 
-### T1 脚手架
+### T1 Scaffolding
 
-- **目的**　固定清单、锁文件、crate 根和公共再导出，使后续任务只改各自的实现文件。
-- **前置**　无。从 `rust` 分支的 `crates/types` 占位 crate 开始（当前只有空的 `contracts.rs` 和一行 `pub mod contracts;`）。
-- **文件**
+- **Purpose** Fix the manifest, lock file, crate root and public re-exports so that later tasks only modify their own implementation files.
+- **Prerequisites** None. Start from the placeholder `crates/types` crate on the `rust` branch (currently only an empty `contracts.rs` and one line `pub mod contracts;`).
+- **Files**
 
-| 路径 | 动作 | 说明 |
+| Path | Action | Notes |
 |---|---|---|
-| `crates/types/Cargo.toml` | 修改 | 在 `[dependencies]` 下加入依赖，新增 `[dev-dependencies]`。`[package]` 与 `[lib]` 保持不变。 |
-| `Cargo.lock` | 修改 | 由 `cargo build -p types` 生成，不手改。 |
-| `crates/types/src/types.rs` | 修改 | 整体替换。 |
-| `crates/types/src/contracts.rs` | 修改 | 整体替换。 |
-| `crates/types/src/id.rs` | 创建 | ID 与校验错误占位。 |
-| `crates/types/src/code.rs` | 创建 | 稳定码与校验错误占位。 |
-| `crates/types/src/error.rs` | 创建 | 通用错误与构建器占位。 |
-| `crates/types/src/task.rs` | 创建 | 任务进度与事件占位。 |
+| `crates/types/Cargo.toml` | Modify | Add dependencies under `[dependencies]` and add `[dev-dependencies]`. Keep `[package]` and `[lib]` unchanged. |
+| `Cargo.lock` | Modify | Generated by `cargo build -p types`; never edited by hand. |
+| `crates/types/src/types.rs` | Modify | Replace the whole file. |
+| `crates/types/src/contracts.rs` | Modify | Replace the whole file. |
+| `crates/types/src/id.rs` | Create | Placeholders for IDs and the validation error. |
+| `crates/types/src/code.rs` | Create | Placeholders for stable codes and the validation error. |
+| `crates/types/src/error.rs` | Create | Placeholders for the general error and its builder. |
+| `crates/types/src/task.rs` | Create | Placeholders for task progress and events. |
 
-- **接口**　依赖：
+- **Interfaces** Dependencies:
 
-| 段 | 依赖 | 版本与特性 |
+| Section | Dependency | Version and features |
 |---|---|---|
-| `[dependencies]` | `serde` | `1`，特性 `derive` |
+| `[dependencies]` | `serde` | `1`, feature `derive` |
 | `[dependencies]` | `thiserror` | `2` |
-| `[dependencies]` | `tokio-util` | `0.7`，`default-features = false` |
-| `[dependencies]` | `uuid` | `1`，特性 `v4` |
-| `[dev-dependencies]` | `insta` | `1`，特性 `json`、`redactions` |
+| `[dependencies]` | `tokio-util` | `0.7`, `default-features = false` |
+| `[dependencies]` | `uuid` | `1`, feature `v4` |
+| `[dev-dependencies]` | `insta` | `1`, features `json`, `redactions` |
 | `[dev-dependencies]` | `serde_json` | `1` |
 
-  `src/types.rs` 的内容依次为：私有模块声明 `mod code;`、`mod error;`、`mod id;`、`mod task;`，公共模块声明 `pub mod contracts;`，以及 `pub use contracts::*;`。原有的 `pub mod contracts;` 保留为这一行，不重复。
+  The content of `src/types.rs` is, in order: the private module declarations `mod code;`, `mod error;`, `mod id;` and `mod task;`, the public module declaration `pub mod contracts;`, and `pub use contracts::*;`. The existing `pub mod contracts;` is kept as this line, not duplicated.
 
-  `src/contracts.rs` 的内容是以下再导出，不含其他代码：
-  - 从 `crate::code` 导出 `CodeError`、`ErrorCode`、`StageCode`；
-  - 从 `crate::error` 导出 `AppError`、`AppErrorBuilder`、`ExternalMessage`、`ParamValue`；
-  - 从 `crate::id` 导出 `ErrorId`、`IdentifierError`、`RunId`、`SessionId`、`TaskId`；
-  - 从 `crate::task` 导出 `TaskEvent`、`TaskProgress`；
-  - 从 `tokio_util::sync` 导出 `CancellationToken`。
+  The content of `src/contracts.rs` is the following re-exports and nothing else:
+  - from `crate::code`, export `CodeError`, `ErrorCode`, `StageCode`;
+  - from `crate::error`, export `AppError`, `AppErrorBuilder`, `ExternalMessage`, `ParamValue`;
+  - from `crate::id`, export `ErrorId`, `IdentifierError`, `RunId`, `SessionId`, `TaskId`;
+  - from `crate::task`, export `TaskEvent`, `TaskProgress`;
+  - from `tokio_util::sync`, export `CancellationToken`.
 
-  占位文件为每个将被 `contracts.rs` 导出的名字提供最小声明，使 crate 能编译：`id.rs` 中五个名字都声明为无字段的公共结构体；`code.rs` 中三个名字同样；`error.rs` 中四个名字同样；`task.rs` 中 `TaskProgress` 为无字段公共结构体，`TaskEvent` 为带一个类型参数 `Output` 的公共枚举，只有一个变体 `Succeeded(Output)`。占位不实现任何方法与 trait。
-- **步骤**
-  1. 修改 `crates/types/Cargo.toml`，按上表加入依赖。
-  2. 替换 `src/types.rs`、`src/contracts.rs`，创建四个占位文件。
-  3. 运行 `cargo build -p types`，生成锁文件变更。检查 `git diff Cargo.lock` 只新增上表依赖及其传递依赖，没有升级已有包（`serde`、`thiserror`、`serde_json` 已在锁文件中，必须复用现有版本）。再运行 `cargo test -p types --no-run`，确认 `insta`、`serde_json` 等开发依赖也已进入锁文件。
-  4. 运行 `cargo build -p types --locked` 确认锁文件稳定。
-- **注意事项**
-  - 不要在根 `Cargo.toml` 的 `[workspace.dependencies]` 中添加第三方依赖，其他 crate（如 `logging`）在自己的清单中直接写版本，保持同一做法。
-  - 不要运行 `cargo update`。若 `cargo build` 试图升级已有包，用 `cargo update -p <包> --precise <锁文件中的版本>` 恢复。
-  - `tokio-util` 必须关闭默认特性；`CancellationToken` 在 `tokio_util::sync` 中不需要额外特性。若编译提示找不到该类型，停止并上报，不要擅自加特性。
-  - 日志：无，`types` 不依赖 `logging`。i18n：无，本任务不产生文案。
-- **测试**　无新增测试。
-- **完成条件**　`cargo build -p types --locked` 退出 0，审查本任务的提交只涉及上表列出的文件。
+  Placeholder files provide a minimal declaration for every name that `contracts.rs` will export, so the crate compiles: in `id.rs` all five names are declared as fieldless public structs; in `code.rs` the three names likewise; in `error.rs` the four names likewise; in `task.rs`, `TaskProgress` is a fieldless public struct and `TaskEvent` is a public enum with a single type parameter `Output` and one variant `Succeeded(Output)`. Placeholders implement no methods or traits.
+- **Steps**
+  1. Modify `crates/types/Cargo.toml` and add the dependencies per the table above.
+  2. Replace `src/types.rs` and `src/contracts.rs`, and create the four placeholder files.
+  3. Run `cargo build -p types` to generate the lock file change. Check that `git diff Cargo.lock` only adds the dependencies from the table and their transitive dependencies, without upgrading existing packages (`serde`, `thiserror` and `serde_json` are already in the lock file and must reuse the existing versions). Then run `cargo test -p types --no-run` to confirm that dev dependencies such as `insta` and `serde_json` have also entered the lock file.
+  4. Run `cargo build -p types --locked` to confirm the lock file is stable.
+- **Caveats**
+  - Do not add third-party dependencies to `[workspace.dependencies]` in the root `Cargo.toml`; other crates (such as `logging`) write versions directly in their own manifests, and this is kept the same way.
+  - Do not run `cargo update`. If `cargo build` tries to upgrade an existing package, restore it with `cargo update -p <package> --precise <version in the lock file>`.
+  - `tokio-util` must disable default features; `CancellationToken` needs no extra feature in `tokio_util::sync`. If compilation reports that the type cannot be found, stop and report; do not add features on your own initiative.
+  - Logging: none, `types` does not depend on `logging`. i18n: none, this task produces no copy.
+- **Tests** No new tests.
+- **Completion criteria** `cargo build -p types --locked` exits 0, and review that this task's commit only touches the files listed in the table above.
 
-### T2 标识符
+### T2 Identifiers
 
-- **目的**　提供四种 ID 新类型和会话标识的安全校验。没有它，ID 的合法性会在各消费方各自判断，导致路径穿越或日志关联丢失。
-- **前置**　T1 的 `id.rs` 占位与 `contracts.rs` 中的五个再导出名字。
-- **文件**　整体替换 `crates/types/src/id.rs` 的占位。
-- **接口**　与 [模块规格 › 契约](../modules/types.md#对外提供) 一致：
+- **Purpose** Provide four ID newtypes and safe validation of the session identifier. Without it, each consumer would decide ID legality on its own, leading to path traversal or lost log correlation.
+- **Prerequisites** The `id.rs` placeholder from T1 and the five re-exported names in `contracts.rs`.
+- **Files** Replace the whole `crates/types/src/id.rs` placeholder.
+- **Interfaces** Consistent with [module specification › contracts](../modules/types.md#对外提供):
 
-| 项 | 签名与行为 |
+| Item | Signature and behavior |
 |---|---|
-| `IdentifierError` | `#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]`、`#[non_exhaustive]`。变体与 `#[error]` 文本：`Empty` → `identifier is empty`；`InvalidCharacter` → `identifier contains a forbidden character`；`InvalidUuid` → `identifier is not a UUID`。 |
-| 安全标识校验 | 模块私有函数，输入 `&str`，返回 `Result<(), IdentifierError>`。依次检查空串（`Empty`）、含字符集外字节（`InvalidCharacter`）。只由 `SessionId` 使用，不限制长度。 |
-| UUID 校验 | 模块私有函数，输入 `&str`，返回 `Result<(), IdentifierError>`。空串返回 `Empty`；否则长度恰为 36、第 9、14、19、24 个字节（下标 8、13、18、23）为 `-`、其余字节为 ASCII 十六进制数字（大小写均可）时成功，否则返回 `InvalidUuid`。不使用 `uuid::Uuid::parse_str`，因为它还接受无连字符、带花括号和 `urn:uuid:` 形式，与 `logging` 的白名单不一致。由 `TaskId`、`RunId`、`ErrorId` 使用。 |
-| `TaskId`、`SessionId`、`RunId` | 元组结构体包一个私有 `String`，`#[derive(Clone, Debug, PartialEq, Eq, Hash)]`。方法：`pub fn new() -> Self` 返回 `uuid::Uuid::new_v4()` 的带连字符小写字符串（`Uuid` 的 `to_string()` 即此形式）；`pub fn parse(text: &str) -> Result<Self, IdentifierError>` 经校验后保存 `text` 的副本；`pub fn as_str(&self) -> &str`。`TaskId`、`RunId` 使用 UUID 校验，`SessionId` 使用安全标识校验。trait：`Default`（调用 `new()`）、`Display`（写出内部字符串）、`AsRef<str>`、`FromStr`（`Err = IdentifierError`，调用 `parse`）、`Serialize`（`serialize_str` 内部字符串）、`Deserialize`（见注意事项）。 |
-| `ErrorId` | 与上相同，`parse` 使用 UUID 校验。 |
+| `IdentifierError` | `#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]`, `#[non_exhaustive]`. Variants and `#[error]` texts: `Empty` → `identifier is empty`; `InvalidCharacter` → `identifier contains a forbidden character`; `InvalidUuid` → `identifier is not a UUID`. |
+| Safe identifier validation | A module-private function taking `&str` and returning `Result<(), IdentifierError>`. It checks an empty string (`Empty`) and then bytes outside the character set (`InvalidCharacter`) in order. Used only by `SessionId`; no length limit. |
+| UUID validation | A module-private function taking `&str` and returning `Result<(), IdentifierError>`. An empty string returns `Empty`; otherwise it succeeds when the length is exactly 36, bytes 9, 14, 19 and 24 (indices 8, 13, 18, 23) are `-`, and the remaining bytes are ASCII hex digits (either case); otherwise it returns `InvalidUuid`. It does not use `uuid::Uuid::parse_str`, because that also accepts forms without hyphens, with braces and with `urn:uuid:`, which is inconsistent with the `logging` allowlist. Used by `TaskId`, `RunId` and `ErrorId`. |
+| `TaskId`, `SessionId`, `RunId` | A tuple struct wrapping a private `String`, `#[derive(Clone, Debug, PartialEq, Eq, Hash)]`. Methods: `pub fn new() -> Self` returns the hyphenated lowercase string of `uuid::Uuid::new_v4()` (which is exactly `Uuid`'s `to_string()`); `pub fn parse(text: &str) -> Result<Self, IdentifierError>` validates and then stores a copy of `text`; `pub fn as_str(&self) -> &str`. `TaskId` and `RunId` use UUID validation and `SessionId` uses safe identifier validation. Traits: `Default` (calls `new()`), `Display` (writes the internal string), `AsRef<str>`, `FromStr` (`Err = IdentifierError`, calls `parse`), `Serialize` (`serialize_str` of the internal string), `Deserialize` (see caveats). |
+| `ErrorId` | The same as above, with `parse` using UUID validation. |
 
-- **步骤**
-  1. 在 `id.rs` 写 `IdentifierError` 与两个校验函数。
-  2. 写一个模块私有的声明宏，接收类型名和用于校验的函数或闭包，生成上表的结构体、方法与 trait 实现。四个类型共用该宏，避免四份手写代码漂移。宏不导出。
-  3. 用宏生成 `TaskId`、`RunId`、`ErrorId`（UUID 校验）和 `SessionId`（安全标识校验）。
-  4. 在文件末尾 `#[cfg(test)] mod tests` 写下列单元测试。
-- **注意事项**
-  - `Deserialize` 必须调用 `parse`，不能 `#[derive(Deserialize)]` 或 `#[serde(transparent)]`，否则反序列化会绕过校验。做法：先反序列化为 `String`（或用接受 `&str` 与 `String` 的 `Visitor`），再 `parse`，失败时用 `serde::de::Error::custom` 包装 `IdentifierError`（其 `Display` 不含输入，所以安全）。
-  - `Deserialize` 用字符串 Visitor 直接调用 `parse`，不要先 `String::deserialize`；否则超长的外部 ID 会先整块分配。
-  - 用 `git show master:apps/server/src/utils/media/tasks.ts` 核对 `recordSchema` 与 `taskPath`，用 `git show master:apps/server/src/agent/runtime/agentTeam.ts` 和 `git show master:apps/server/src/agent/runtime/schedule.ts` 核对 `fileSchema`、`sessionFile` 和运行记录 schema。测试用合成 ID；现存数据文件的往返由持久化格式所属模块验收。
-  - 按字节检查安全标识字符集（`text.bytes()`），不要用 `char::is_alphanumeric`，它接受非 ASCII 字母。该字符集只用于 `SessionId`；`TaskId`、`RunId`、`ErrorId` 只走 UUID 校验。
-  - 不对输入做大小写转换或修剪空白，保存的必须与输入逐字节相同。
-  - `Default` 生成随机值，这是有意的：`clippy::new_without_default` 要求有 `new()` 就实现 `Default`。
-  - 日志：无。i18n：无，`IdentifierError` 不到达 `ui`，消费方转为自己的错误码。
-- **测试**（`id.rs` 单元测试）
+- **Steps**
+  1. Write `IdentifierError` and the two validation functions in `id.rs`.
+  2. Write a module-private declarative macro that receives a type name and the function or closure used for validation, and generates the struct, methods and trait implementations from the table above. All four types share this macro, avoiding drift across four hand-written copies. The macro is not exported.
+  3. Generate `TaskId`, `RunId` and `ErrorId` (UUID validation) and `SessionId` (safe identifier validation) with the macro.
+  4. Write the following unit tests in `#[cfg(test)] mod tests` at the end of the file.
+- **Caveats**
+  - `Deserialize` must call `parse` and must not `#[derive(Deserialize)]` or use `#[serde(transparent)]`, otherwise deserialization bypasses validation. Approach: deserialize into a `String` first (or use a `Visitor` that accepts `&str` and `String`), then `parse`, and on failure wrap `IdentifierError` with `serde::de::Error::custom` (its `Display` does not contain the input, so this is safe).
+  - `Deserialize` uses a string `Visitor` that calls `parse` directly; do not `String::deserialize` first, otherwise an overlong external ID would be allocated in full first.
+  - Use `git show master:apps/server/src/utils/media/tasks.ts` to check `recordSchema` and `taskPath`, and `git show master:apps/server/src/agent/runtime/agentTeam.ts` and `git show master:apps/server/src/agent/runtime/schedule.ts` to check `fileSchema`, `sessionFile` and the run record schema. Tests use synthetic IDs; round trips of existing data files are accepted by the module that owns the persisted format.
+  - Check the safe identifier character set by byte (`text.bytes()`), not with `char::is_alphanumeric`, which accepts non-ASCII letters. This character set is used only for `SessionId`; `TaskId`, `RunId` and `ErrorId` go only through UUID validation.
+  - Do not change case or trim whitespace from input; what is stored must be byte-for-byte identical to the input.
+  - `Default` generates a random value, which is intentional: `clippy::new_without_default` requires a `Default` when there is a `new()`.
+  - Logging: none. i18n: none, `IdentifierError` never reaches `ui` and consumers convert it to their own error codes.
+- **Tests** (`id.rs` unit tests)
 
-| 测试名 | 断言 |
+| Test name | Assertions |
 |---|---|
-| `new_identifiers_are_lowercase_uuid_v4_and_parse_back` | 四种类型各调用 `new()`：长度 36、不含大写字母、第 15 个字符为 `4`，`parse(as_str())` 成功且相等。 |
-| `identifiers_accept_uuid_and_session_shapes_verbatim` | `TaskId`、`RunId`、`ErrorId` 接受大小写混合的带连字符 UUID；`SessionId` 接受 `423A8E7C-fe86-4fa2-afe6-350d64aff801`、`chat_2025-01-01`、`a`、129 字节的 `a` 串；`as_str()` 与输入逐字节相同。 |
-| `identifiers_reject_unsafe_input` | 四种 ID 的空串 → `Empty`；`TaskId`、`RunId` 对 `chat_2025-01-01`、`a`、129 字节标识 → `InvalidUuid`；`SessionId` 接受 129 字节的安全标识，但 `.`、`..`、`a/b`、`a\b`、`a b`、`chat.jsonl`、`会话`、`a\n` → `InvalidCharacter`。 |
-| `error_id_accepts_only_hyphenated_uuid` | 接受大小写混合的带连字符 UUID；`chat_1`、32 位无连字符 UUID、带花括号 UUID、`urn:uuid:` 前缀各返回 `InvalidUuid`；空串返回 `Empty`。 |
-| `identifier_errors_do_not_echo_input` | 对 `PRIVATE_MARKER/x` 解析失败后，错误的 `to_string()` 不含 `PRIVATE_MARKER`。 |
+| `new_identifiers_are_lowercase_uuid_v4_and_parse_back` | Calling `new()` on each of the four types: length 36, no uppercase letters, the 15th character is `4`, and `parse(as_str())` succeeds and is equal. |
+| `identifiers_accept_uuid_and_session_shapes_verbatim` | `TaskId`, `RunId` and `ErrorId` accept hyphenated UUIDs in mixed case; `SessionId` accepts `423A8E7C-fe86-4fa2-afe6-350d64aff801`, `chat_2025-01-01`, `a` and a 129-byte string of `a`s; `as_str()` is byte-for-byte identical to the input. |
+| `identifiers_reject_unsafe_input` | An empty string for all four IDs → `Empty`; `TaskId` and `RunId` for `chat_2025-01-01`, `a` and a 129-byte identifier → `InvalidUuid`; `SessionId` accepts a 129-byte safe identifier, but `.`, `..`, `a/b`, `a\b`, `a b`, `chat.jsonl`, `会话` and `a\n` → `InvalidCharacter`. |
+| `error_id_accepts_only_hyphenated_uuid` | Accepts hyphenated UUIDs in mixed case; `chat_1`, a 32-character UUID without hyphens, a UUID with braces and a `urn:uuid:` prefix each return `InvalidUuid`; an empty string returns `Empty`. |
+| `identifier_errors_do_not_echo_input` | After failing to parse `PRIVATE_MARKER/x`, the error's `to_string()` contains no `PRIVATE_MARKER`. |
 
-- **完成条件**　`cargo test -p types --locked --lib id::tests` 报告 5 passed、0 failed。
+- **Completion criteria** `cargo test -p types --locked --lib id::tests` reports 5 passed, 0 failed.
 
-### T3 稳定码
+### T3 Stable codes
 
-- **目的**　提供 `ErrorCode` 与 `StageCode` 和共用的 `<crate>.<name>` 语法校验，保证与 `logging` 的码白名单结论一致，并成为 `ui` 本地化键的来源。
-- **前置**　T1 的 `code.rs` 占位与三个再导出名字。
-- **文件**　整体替换 `crates/types/src/code.rs` 的占位。
-- **接口**
+- **Purpose** Provide `ErrorCode` and `StageCode` plus the shared `<crate>.<name>` syntax validation, guaranteeing the same conclusion as the `logging` code allowlist and becoming the source of `ui` localization keys.
+- **Prerequisites** The `code.rs` placeholder from T1 and the three re-exported names.
+- **Files** Replace the whole `crates/types/src/code.rs` placeholder.
+- **Interfaces**
 
-| 项 | 签名与行为 |
+| Item | Signature and behavior |
 |---|---|
-| `CodeError` | `#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]`、`#[non_exhaustive]`。变体与文本：`Empty` → `code is empty`；`TooLong` → `code is too long`；`SegmentCount` → `code must have exactly two segments`；`InvalidSegment` → `code segment is invalid`。 |
-| 常量 | 模块私有 `const MAX_CODE_BYTES: usize = 96;` |
-| 码校验 | 模块私有函数，输入 `&str`，返回 `Result<(), CodeError>`。依次：空串 → `Empty`；字节长度大于 96 → `TooLong`；按 `.` 分割后段数不等于 2 → `SegmentCount`；任一段为空、首字节不是 ASCII 小写字母、或含 ASCII 小写字母、数字、`_` 以外的字节 → `InvalidSegment`。 |
-| `ErrorCode`、`StageCode` | 元组结构体包私有 `Cow<'static, str>`，`#[derive(Clone, Debug, PartialEq, Eq, Hash)]`。方法：`pub const fn from_static(value: &'static str) -> Self`（`Cow::Borrowed`，不校验）；`pub fn parse(text: &str) -> Result<Self, CodeError>`（校验后存 `Cow::Owned`）；`pub fn as_str(&self) -> &str`。trait：`Display`、`AsRef<str>`、`FromStr`（`Err = CodeError`）、`Serialize`（字符串）、`Deserialize`（经 `parse`）。不实现 `Default`、`Ord`、`PartialOrd`。 |
+| `CodeError` | `#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]`, `#[non_exhaustive]`. Variants and texts: `Empty` → `code is empty`; `TooLong` → `code is too long`; `SegmentCount` → `code must have exactly two segments`; `InvalidSegment` → `code segment is invalid`. |
+| Constant | Module-private `const MAX_CODE_BYTES: usize = 96;` |
+| Code validation | A module-private function taking `&str` and returning `Result<(), CodeError>`. In order: an empty string → `Empty`; byte length greater than 96 → `TooLong`; the number of segments after splitting by `.` is not 2 → `SegmentCount`; any segment is empty, its first byte is not an ASCII lowercase letter, or it contains a byte other than ASCII lowercase letters, digits and `_` → `InvalidSegment`. |
+| `ErrorCode`, `StageCode` | A tuple struct wrapping a private `Cow<'static, str>`, `#[derive(Clone, Debug, PartialEq, Eq, Hash)]`. Methods: `pub const fn from_static(value: &'static str) -> Self` (`Cow::Borrowed`, no validation); `pub fn parse(text: &str) -> Result<Self, CodeError>` (validates, then stores `Cow::Owned`); `pub fn as_str(&self) -> &str`. Traits: `Display`, `AsRef<str>`, `FromStr` (`Err = CodeError`), `Serialize` (string), `Deserialize` (through `parse`). Does not implement `Default`, `Ord` or `PartialOrd`. |
 
-- **步骤**
-  1. 写 `CodeError`、常量与校验函数。
-  2. 用一个模块私有声明宏生成两个类型，与 T2 的做法一致。
-  3. 写单元测试。
-- **注意事项**
-  - 段数判断用 `split('.')` 计数，`a.b.c` 是 3 段返回 `SegmentCount`；`agent.` 与 `.agent` 是 2 段但有空段，返回 `InvalidSegment`。
-  - `from_static` 必须是 `const fn`，各 crate 用它写 `pub const X: ErrorCode = ErrorCode::from_static("...");`。`Cow::Borrowed` 在 `const` 上下文可用。
-  - `Hash` 与 `PartialEq` 派生在 `Cow` 上按字符串内容比较，`Borrowed` 与 `Owned` 相同内容相等，测试要覆盖这一点，因为 `ui` 的映射表用常量查找反序列化得到的码。
-  - `Deserialize` 同 T2 的要求，不得派生绕过校验。
-  - 日志：无。i18n：无，`CodeError` 不到达 `ui`。
-- **测试**（`code.rs` 单元测试）
+- **Steps**
+  1. Write `CodeError`, the constant and the validation function.
+  2. Generate the two types with a module-private declarative macro, consistent with the approach in T2.
+  3. Write the unit tests.
+- **Caveats**
+  - Determine the segment count with `split('.')`, so `a.b.c` has 3 segments and returns `SegmentCount`; `agent.` and `.agent` have 2 segments but contain an empty one, so they return `InvalidSegment`.
+  - `from_static` must be a `const fn`, so that each crate can write `pub const X: ErrorCode = ErrorCode::from_static("...");`. `Cow::Borrowed` is usable in a `const` context.
+  - `Hash` and `PartialEq` derived on `Cow` compare by string content, so `Borrowed` and `Owned` with the same content are equal; tests must cover this, because `ui`'s mapping table uses constants to look up codes obtained by deserialization.
+  - `Deserialize` follows T2's requirement and must not derive and bypass validation.
+  - Logging: none. i18n: none, `CodeError` never reaches `ui`.
+- **Tests** (`code.rs` unit tests)
 
-| 测试名 | 断言 |
+| Test name | Assertions |
 |---|---|
-| `codes_accept_two_lowercase_segments` | 两种类型都接受 `workspace.path_outside_root`、`local_models.downloading`、`a.b`、`a1_.b2_`，以及恰好 96 字节的合法码。 |
-| `codes_reject_invalid_shapes` | 空串 → `Empty`；97 字节 → `TooLong`；`agent`、`a.b.c` → `SegmentCount`；`agent.`、`.agent`、`Agent.x`、`agent.x y`、`agent-x.y`、`1agent.x`、`agent._x` → `InvalidSegment`。 |
-| `static_and_parsed_codes_are_equal_and_hash_equal` | `ErrorCode::from_static("a.b")` 与 `ErrorCode::parse("a.b")` 相等，放入 `HashSet` 后只有一项。 |
-| `code_errors_do_not_echo_input` | 解析 `PRIVATE_MARKER` 失败后，错误文本不含该标记。 |
-| `logging_error_code_samples_match` | `crates/logging/src/redact.rs` 的 `text_and_identifier_allowlists_reject_sensitive_shapes` 中 `error.code` 的每个正反例，`ErrorCode` 与 `StageCode` 得到相同的接受或拒绝结论。 |
-| `stage_code_deserialization_rejects_invalid` | `serde_json` 读取合法 `a.b` 得到与 `StageCode::parse` 相等的值；读取 `"Bad"` 失败。 |
+| `codes_accept_two_lowercase_segments` | Both types accept `workspace.path_outside_root`, `local_models.downloading`, `a.b`, `a1_.b2_` and a valid code of exactly 96 bytes. |
+| `codes_reject_invalid_shapes` | An empty string → `Empty`; 97 bytes → `TooLong`; `agent`, `a.b.c` → `SegmentCount`; `agent.`, `.agent`, `Agent.x`, `agent.x y`, `agent-x.y`, `1agent.x`, `agent._x` → `InvalidSegment`. |
+| `static_and_parsed_codes_are_equal_and_hash_equal` | `ErrorCode::from_static("a.b")` equals `ErrorCode::parse("a.b")`, and a `HashSet` contains only one entry. |
+| `code_errors_do_not_echo_input` | After failing to parse `PRIVATE_MARKER`, the error text contains no such marker. |
+| `logging_error_code_samples_match` | Every positive and negative example of `error.code` in `text_and_identifier_allowlists_reject_sensitive_shapes` in `crates/logging/src/redact.rs` yields the same accept or reject conclusion for `ErrorCode` and `StageCode`. |
+| `stage_code_deserialization_rejects_invalid` | `serde_json` reads a valid `a.b` into a value equal to `StageCode::parse`; reading `"Bad"` fails. |
 
-  从 `crates/logging/src/redact.rs` 的 `text_and_identifier_allowlists_reject_sensitive_shapes` 取 `error.code` 的每个正反例，分别验证两种码均接受或拒绝。精确错误变体按上表检查。
-- **完成条件**　`cargo test -p types --locked --lib code::tests` 报告 6 passed、0 failed。
+  Take every positive and negative example of `error.code` from `text_and_identifier_allowlists_reject_sensitive_shapes` in `crates/logging/src/redact.rs` and verify separately that both codes accept or reject them. Check the exact error variants per the table above.
+- **Completion criteria** `cargo test -p types --locked --lib code::tests` reports 6 passed, 0 failed.
 
-### T4 通用错误
+### T4 General errors
 
-- **目的**　实现 `AppError` 及其构建器、规整规则和稳定 JSON 线上形状。它是所有跨模块失败的唯一形态，规整错误会导致泄密、日志关联丢失或旧检查点无法读取。
-- **前置**　T2 的 `ErrorId`（`new`、`parse`）；T3 的 `ErrorCode`（`parse`、序列化）。
-- **文件**　整体替换 `crates/types/src/error.rs` 的占位。
-- **接口**
+- **Purpose** Implement `AppError` with its builder, normalization rules and stable JSON wire shape. It is the only form of cross-module failure, and a mis-normalized error can leak secrets, lose log correlation or make old checkpoints unreadable.
+- **Prerequisites** T2's `ErrorId` (`new`, `parse`); T3's `ErrorCode` (`parse`, serialization).
+- **Files** Replace the whole `crates/types/src/error.rs` placeholder.
+- **Interfaces**
 
-| 项 | 签名与行为 |
+| Item | Signature and behavior |
 |---|---|
-| 常量 | 模块私有：`MAX_PARAMS = 16`、`MAX_PARAM_KEY_BYTES = 48`、`MAX_PARAM_TEXT_CHARS = 256`、`MAX_EXTERNAL_MESSAGE_CHARS = 1024`、`MAX_CAUSES = 8`，类型均为 `usize`。 |
-| `ParamValue` | `#[derive(Clone, Debug, PartialEq)]`、`#[non_exhaustive]`，变体 `Text(String)`、`Integer(i64)`、`Bool(bool)`。`From<String>`、`From<&str>`、`From<i64>`、`From<bool>`。`Serialize` 手写：三变体分别 `serialize_str`、`serialize_i64`、`serialize_bool`。不实现 `Deserialize`，参数的反序列化在 `AppError` 内处理（见下）。 |
-| `ExternalMessage` | 元组结构体包私有 `String`，`#[derive(Clone, PartialEq, Eq)]`。`pub fn new(text: &str) -> Option<Self>`：删除 [模块规格 › 文本清洗](../modules/types.md#文本清洗) 列出的字符（`\n` 除外），再取前 1024 个 `char`，结果为空返回 `None`。`pub fn as_str(&self) -> &str`。手写 `Debug` 输出固定文本 `ExternalMessage([redacted])`。`Serialize` 为字符串。不实现 `Display`、`Deserialize`。 |
-| 参数键校验 | 模块私有函数，输入 `&str` 返回 `bool`：非空、字节数不超过 48、首字节为 ASCII 小写字母、其余为小写字母、数字或 `_`。 |
-| 文本清洗 | 模块私有函数 `fn removable(character: char) -> bool`：`character.is_control()`、U+2028、U+2029、U+061C、U+200E、U+200F、U+202A 至 U+202E、U+2066 至 U+2069、U+00AD、U+180E、U+200B 至 U+200D、U+2060 至 U+2064、U+206A 至 U+206F、U+FEFF、U+FFF9 至 U+FFFB、U+E0001、U+E0020 至 U+E007F 返回 `true`。用 `matches!` 区间模式写，不引入依赖。`ExternalMessage::new` 用它并保留 `'\n'`，参数文本用它且不保留 `'\n'`。 |
-| 参数插入 | 模块私有函数，参数为 `&mut BTreeMap<String, ParamValue>`、`&str` 键、`ParamValue` 值：键不合法则返回；值为 `Text` 时先按文本清洗过滤，再截断到 256 个 `char`；键已存在则覆盖；否则仅当当前项数小于 16 时插入。构建器与反序列化都调用此函数。 |
-| 内部结构 | 模块私有 `struct AppErrorInner { id: ErrorId, code: ErrorCode, retryable: bool, params: BTreeMap<String, ParamValue>, external_message: Option<ExternalMessage>, causes: Vec<ErrorCode>, source: Option<Box<dyn std::error::Error + Send + Sync + 'static>> }`。 |
-| `AppError` | `#[derive(Clone)] pub struct AppError(Arc<AppErrorInner>)`。方法见模块规格。`new(code)` 调用 `builder(code).build()`；访问器借用内部字段，`params()` 返回 `&BTreeMap<String, ParamValue>`，`causes()` 返回切片。 |
-| `AppErrorBuilder` | 私有字段与 `AppErrorInner` 除 `id` 外相同。`builder(code)` 生成全默认值的构建器。`retryable` 直接赋值；`param(key, value: impl Into<ParamValue>)` 调用参数插入；`external_message(text)` 赋 `ExternalMessage::new(text)`；`cause(code)` 在不足 8 项时追加；`source(error)` 存 `Box::new(error)`；`build()` 用 `ErrorId::new()` 生成 `id` 并装入 `Arc`。 |
-| `Display` | 写出 `<code> (<id>)`。 |
-| `Debug` | 用 `Formatter::debug_struct("AppError")`，字段顺序 `id`、`code`、`retryable`、`causes`，然后 `finish_non_exhaustive()`。 |
-| `std::error::Error` | `source()` 返回内部 `source` 的 `&(dyn Error + 'static)` 引用。 |
-| `Serialize` | 手写，用 `serialize_map`：依次写 `id`、`code`；`retryable` 为 `true` 才写；`params` 非空才写；`external_message` 为 `Some` 才写；`causes` 非空才写。字段名与模块规格的线上形状表一致。 |
-| `Deserialize` | 定义私有派生反序列化结构，必填字段为 `id: ErrorId`、`code: ErrorCode`。为 `retryable: bool`、`params: BTreeMap<String, ParamValue>`、`external_message: Option<ExternalMessage>`、`causes: Vec<ErrorCode>` 启用字段默认值。后三项分别用下方指定的字段反序列化函数读取。派生结构忽略未知字段并拒绝重复的已知字段。用读出的 `id` 构造 `AppError`，`source` 为 `None`。 |
+| Constants | Module-private: `MAX_PARAMS = 16`, `MAX_PARAM_KEY_BYTES = 48`, `MAX_PARAM_TEXT_CHARS = 256`, `MAX_EXTERNAL_MESSAGE_CHARS = 1024`, `MAX_CAUSES = 8`, all of type `usize`. |
+| `ParamValue` | `#[derive(Clone, Debug, PartialEq)]`, `#[non_exhaustive]`, with variants `Text(String)`, `Integer(i64)` and `Bool(bool)`. `From<String>`, `From<&str>`, `From<i64>`, `From<bool>`. Hand-written `Serialize`: the three variants call `serialize_str`, `serialize_i64` and `serialize_bool` respectively. Does not implement `Deserialize`; parameter deserialization is handled inside `AppError` (see below). |
+| `ExternalMessage` | A tuple struct wrapping a private `String`, `#[derive(Clone, PartialEq, Eq)]`. `pub fn new(text: &str) -> Option<Self>`: remove the characters listed in [module specification › text sanitization](../modules/types.md#文本清洗) (except `\n`), then take the first 1024 `char`s, returning `None` if the result is empty. `pub fn as_str(&self) -> &str`. Hand-written `Debug` emits the fixed text `ExternalMessage([redacted])`. `Serialize` is a string. Does not implement `Display` or `Deserialize`. |
+| Parameter key validation | A module-private function taking `&str` and returning `bool`: non-empty, at most 48 bytes, the first byte an ASCII lowercase letter, and the rest lowercase letters, digits or `_`. |
+| Text sanitization | A module-private function `fn removable(character: char) -> bool`: returns `true` for `character.is_control()`, U+2028, U+2029, U+061C, U+200E, U+200F, U+202A through U+202E, U+2066 through U+2069, U+00AD, U+180E, U+200B through U+200D, U+2060 through U+2064, U+206A through U+206F, U+FEFF, U+FFF9 through U+FFFB, U+E0001 and U+E0020 through U+E007F. Write it with `matches!` range patterns and introduce no dependency. `ExternalMessage::new` uses it and keeps `'\n'`; parameter text uses it and does not keep `'\n'`. |
+| Parameter insertion | A module-private function taking `&mut BTreeMap<String, ParamValue>`, a `&str` key and a `ParamValue` value: return if the key is invalid; for a `Text` value, filter with the text sanitization first and then truncate to 256 `char`s; overwrite if the key already exists; otherwise insert only when the current item count is less than 16. Both the builder and deserialization call this function. |
+| Internal structure | Module-private `struct AppErrorInner { id: ErrorId, code: ErrorCode, retryable: bool, params: BTreeMap<String, ParamValue>, external_message: Option<ExternalMessage>, causes: Vec<ErrorCode>, source: Option<Box<dyn std::error::Error + Send + Sync + 'static>> }`. |
+| `AppError` | `#[derive(Clone)] pub struct AppError(Arc<AppErrorInner>)`. Methods per the module specification. `new(code)` calls `builder(code).build()`; accessors borrow internal fields, `params()` returns `&BTreeMap<String, ParamValue>` and `causes()` returns a slice. |
+| `AppErrorBuilder` | Private fields identical to `AppErrorInner` except `id`. `builder(code)` produces a builder with all defaults. `retryable` is assigned directly; `param(key, value: impl Into<ParamValue>)` calls parameter insertion; `external_message(text)` assigns `ExternalMessage::new(text)`; `cause(code)` appends while fewer than 8 items exist; `source(error)` stores `Box::new(error)`; `build()` generates `id` with `ErrorId::new()` and wraps it in `Arc`. |
+| `Display` | Emits `<code> (<id>)`. |
+| `Debug` | Uses `Formatter::debug_struct("AppError")` with fields `id`, `code`, `retryable` and `causes` in that order, then `finish_non_exhaustive()`. |
+| `std::error::Error` | `source()` returns a `&(dyn Error + 'static)` reference to the internal `source`. |
+| `Serialize` | Hand-written with `serialize_map`: write `id` and then `code`; write `retryable` only when it is `true`; write `params` only when non-empty; write `external_message` only when `Some`; write `causes` only when non-empty. Field names match the module specification's wire shape table. |
+| `Deserialize` | Define a private derived deserialization struct with the required fields `id: ErrorId` and `code: ErrorCode`. Enable field defaults for `retryable: bool`, `params: BTreeMap<String, ParamValue>`, `external_message: Option<ExternalMessage>` and `causes: Vec<ErrorCode>`. The latter three are read with the field deserialization functions specified below. The derived struct ignores unknown fields and rejects duplicate known fields. Construct the `AppError` with the read `id` and `source` as `None`. |
 
-- **步骤**
-  1. 写常量、`ParamValue` 与 `From` 实现、`ParamValue` 的 `Serialize`。
-  2. 写 `ExternalMessage`。
-  3. 写参数键校验与参数插入函数。
-  4. 写 `AppErrorInner`、`AppError`、`AppErrorBuilder` 与访问器。
-  5. 写 `Display`、`Debug`、`std::error::Error`。
-  6. 在 `error.rs` 写 `Serialize`、私有反序列化结构与三个字段反序列化函数，再实现 `AppError` 的 `Deserialize`。
-  7. 写单元测试。
-- **注意事项**
-  - `params` 用 `deserialize_map`。键用私有类型读取，长度或字符集不合法时丢弃；值用私有包装类型加 `deserialize_any` 读取。`visit_str`、`visit_string` 产生 `Text` 并按 256 个字符截断，`visit_bool` 产生 `Bool`，`visit_i64` 产生 `Integer`，`visit_u64` 用 `i64::try_from` 转换。超范围、浮点和 JSON `null` 视为无值。数组和对象用 `IgnoredAny` 消耗全部内容后视为无值。仅将保留的值交给参数插入函数。字段类型错误或解析器错误直接传播。
-  - 顶层使用 `deserialize_map`。在 `visit_map` 内用 `serde::de::value::MapAccessDeserializer` 把字段交给私有结构的 `Deserialize`，拒绝顶层数组。
-  - 针对参数顺序或重复键的测试直接用 `serde_json::from_str` 读取原始文本。`serde_json::Value` 会合并重复键，默认还会按键排序。 [对象存储](https://docs.rs/serde_json/latest/serde_json/map/index.html) · [对象反序列化](https://docs.rs/serde_json/latest/src/serde_json/value/de.rs.html#121-146)
-  - 非负整数会调用 `visit_u64`，测试必须覆盖 `{"count": 3}`。
-  - `visit_seq`、`visit_map` 不消耗内容就返回会让后续解析错位。
-  - 截断用 `chars().take(n).collect::<String>()`，不要按字节切片，否则会切断多字节字符或 panic。先清洗再截断，使被删除的字符不占用上限。
-  - 参数 `Text` 的清洗必须同时覆盖构建器与 `ParamValueVisitor` 的 `visit_str`、`visit_string`，两者都经参数插入函数，不要在两处各写一份。
-  - `external_message` 的字段反序列化函数用字符串 Visitor 接收 `&str` 或 `String`，再调用 `ExternalMessage::new`；显式 `null` 在读取时失败。
-  - `causes` 用逐项 Visitor 读取并校验每一项，只保留前 8 项。任一项读取或校验失败时传播错误。
-  - `Debug`、`Display` 绝不能输出 `params`、`external_message`、`source`。不要 `#[derive(Debug)]` 在 `AppErrorInner` 或 `AppErrorBuilder` 上再委托，`AppErrorBuilder` 也手写 `Debug`，只输出 `code` 并 `finish_non_exhaustive()`。
-  - 构建器把 `Box` 中的 `source` 移入内部结构；克隆时外层的 `Arc` 共享同一份源错误。
-  - 日志：无。本文件不调用任何日志宏。i18n：`AppError` 的 `code` 由 `ui` 映射到 `error.<code>`，本 crate 不定义任何码。
-- **测试**（`error.rs` 单元测试，JSON 用 `serde_json`）
+- **Steps**
+  1. Write the constants, `ParamValue` and its `From` implementations, and `ParamValue`'s `Serialize`.
+  2. Write `ExternalMessage`.
+  3. Write the parameter key validation and parameter insertion functions.
+  4. Write `AppErrorInner`, `AppError`, `AppErrorBuilder` and the accessors.
+  5. Write `Display`, `Debug` and `std::error::Error`.
+  6. Write `Serialize`, the private deserialization struct and the three field deserialization functions in `error.rs`, then implement `Deserialize` for `AppError`.
+  7. Write the unit tests.
+- **Caveats**
+  - Use `deserialize_map` for `params`. Read keys with a private type and discard them when the length or character set is invalid; read values with a private wrapper type and `deserialize_any`. `visit_str` and `visit_string` produce `Text` truncated to 256 characters, `visit_bool` produces `Bool`, `visit_i64` produces `Integer`, and `visit_u64` converts with `i64::try_from`. Out-of-range values, floats and JSON `null` are treated as absent. Arrays and objects are consumed with `IgnoredAny` and then treated as absent. Hand only the retained values to the parameter insertion function. Field type errors or parser errors propagate directly.
+  - Use `deserialize_map` at the top level. Inside `visit_map`, hand the fields to the private struct's `Deserialize` through `serde::de::value::MapAccessDeserializer`, rejecting top-level arrays.
+  - Tests about parameter order or duplicate keys read raw text directly with `serde_json::from_str`. `serde_json::Value` merges duplicate keys and by default also sorts keys. [Object storage](https://docs.rs/serde_json/latest/serde_json/map/index.html) · [Object deserialization](https://docs.rs/serde_json/latest/src/serde_json/value/de.rs.html#121-146)
+  - Non-negative integers call `visit_u64`; tests must cover `{"count": 3}`.
+  - Returning from `visit_seq` or `visit_map` without consuming the content would misalign subsequent parsing.
+  - Truncate with `chars().take(n).collect::<String>()` and never slice by bytes, which would cut a multibyte character or panic. Sanitize before truncating so that removed characters do not occupy the limit.
+  - Sanitizing parameter `Text` must cover both the builder and `visit_str`/`visit_string` of `ParamValueVisitor`; both go through the parameter insertion function, and the logic must not be written twice.
+  - The field deserialization function of `external_message` uses a string `Visitor` receiving `&str` or `String` and then calls `ExternalMessage::new`; an explicit `null` fails while reading.
+  - `causes` is read item by item with a `Visitor` that validates each item and keeps only the first 8. A read or validation failure of any item propagates the error.
+  - `Debug` and `Display` must never output `params`, `external_message` or `source`. Do not `#[derive(Debug)]` on `AppErrorInner` or `AppErrorBuilder` and then delegate; `AppErrorBuilder` also has a hand-written `Debug` that outputs only `code` and calls `finish_non_exhaustive()`.
+  - The builder moves `source` out of the `Box` into the internal structure; when cloning, the outer `Arc` shares the same source error.
+  - Logging: none. This file calls no logging macros. i18n: `AppError`'s `code` is mapped by `ui` to `error.<code>`; this crate defines no codes.
+- **Tests** (`error.rs` unit tests, with `serde_json` for JSON)
 
-| 测试名 | 断言 |
+| Test name | Assertions |
 |---|---|
-| `app_error_is_one_pointer_wide` | `size_of::<AppError>() == size_of::<usize>()`。 |
-| `builder_drops_invalid_keys_and_caps_param_count` | 键 `Bad`、空键、49 字节键、`a-b` 被丢弃；插入 20 个合法键后只剩前 16 个；对已有键再设置会覆盖且不增加项数。 |
-| `builder_truncates_text_without_splitting_characters` | 300 个 `中` 的参数文本截断为 256 个 `中`，`String` 有效。 |
-| `param_text_strips_controls_and_format_characters` | 参数文本 `"a\nb\u{202E}c\u{200B}d\u{2028}e"` 变为 `"abcde"`；300 个 `中` 前加 10 个 `\u{200B}` 后仍保留 256 个 `中`。 |
-| `external_message_strips_controls_then_truncates` | `"a\r\nb\t\u{0}c"` 变为 `"a\nbc"`；给 1100 个 `中` 加 1024 个前导 `\0`，结果保留前 1024 个 `中`；只有待删除的控制字符时 `new` 返回 `None`，构建器结果的 `external_message()` 为 `None`。 |
-| `external_message_strips_format_and_separator_characters` | `"x\u{202E}y\u{200B}z\u{FEFF}\u{2028}w\u{E0041}"` 变为 `"xyzw"`；`"\u{202E}\u{200B}"` 使 `new` 返回 `None`；换行 `\n` 保留。 |
-| `external_message_debug_is_redacted` | 含 `SECRET_MARKER` 的 `ExternalMessage` 的 `Debug` 输出固定为 `ExternalMessage([redacted])`。 |
-| `builder_caps_causes_at_eight` | 追加 10 个码后 `causes()` 长度为 8 且为前 8 个。 |
-| `display_and_debug_hide_private_fields` | 构造带 `PARAM_MARKER` 参数、`EXTERNAL_MARKER` 外部消息、`SOURCE_MARKER` 源错误的 `AppError`；构建器的 `Debug` 与 `AppError` 的 `Debug`、`Display` 都不含三个标记，`Display` 等于 `<code> (<id>)`。 |
-| `clone_shares_source` | 用带一个文本字段的错误作为 `source`。克隆后确认两者的 `source()` 都存在且指向同一地址（比较 `std::ptr::addr_eq`）。 |
-| `serialize_omits_defaults` | 只有 `code` 的错误序列化后只有 `id`、`code` 两个键。 |
-| `deserialize_keeps_valid_params_and_drops_others` | 输入 `params` 含 `{"count": 3, "delta": -2, "ok": true, "name": "x", "ratio": 1.5, "none": null, "list": [1], "object": {"a": 1}, "huge": 18446744073709551615}`，结果只含 `count`、`delta`、`ok`、`name` 四项且值正确，反序列化成功。 |
-| `deserialize_rejects_invalid_identity` | `id` 为 `chat_1`、`code` 为 `Bad`、`causes` 第 9 项为 `Bad`（前 8 项合法）、缺少 `id` 的四个输入都失败。 |
-| `deserialize_ignores_unknown_fields_and_has_no_source` | 含 `future_field` 的输入成功，结果 `source()` 为 `None`。 |
-| `deserialize_applies_limits_without_reordering_input` | 从 JSON 文本读取 17 个按逆字典序出现的合法参数和一个无效键。保留前 16 个合法键；已有键被后续合法值覆盖，再出现的无效值不覆盖；多字节参数及外部消息按构建器规则规整；9 个合法原因只留下前 8 个。 |
-| `deserialize_rejects_invalid_top_level_fields` | 从原始 JSON 文本读取，拒绝顶层数组、缺少 `code`、重复 `id`、重复且第一个值被清洗为空的 `external_message`、`params` 为数组、四个可选字段各自为显式 `null` 的输入。 |
+| `app_error_is_one_pointer_wide` | `size_of::<AppError>() == size_of::<usize>()`. |
+| `builder_drops_invalid_keys_and_caps_param_count` | The keys `Bad`, an empty key, a 49-byte key and `a-b` are dropped; after inserting 20 valid keys only the first 16 remain; setting an existing key again overwrites it without increasing the item count. |
+| `builder_truncates_text_without_splitting_characters` | A 300-`中` parameter text is truncated to 256 `中`s and the `String` is valid. |
+| `param_text_strips_controls_and_format_characters` | The parameter text `"a\nb\u{202E}c\u{200B}d\u{2028}e"` becomes `"abcde"`; 300 `中`s preceded by 10 `\u{200B}`s still keep 256 `中`s. |
+| `external_message_strips_controls_then_truncates` | `"a\r\nb\t\u{0}c"` becomes `"a\nbc"`; 1100 `中`s preceded by 1024 `\0`s keep the first 1024 `中`s; when only characters to be removed remain, `new` returns `None` and the builder result's `external_message()` is `None`. |
+| `external_message_strips_format_and_separator_characters` | `"x\u{202E}y\u{200B}z\u{FEFF}\u{2028}w\u{E0041}"` becomes `"xyzw"`; `"\u{202E}\u{200B}"` makes `new` return `None`; the newline `\n` is kept. |
+| `external_message_debug_is_redacted` | The `Debug` output of an `ExternalMessage` containing `SECRET_MARKER` is always `ExternalMessage([redacted])`. |
+| `builder_caps_causes_at_eight` | After appending 10 codes, `causes()` has length 8 and holds the first 8. |
+| `display_and_debug_hide_private_fields` | Construct an `AppError` with a `PARAM_MARKER` parameter, an `EXTERNAL_MARKER` external message and a `SOURCE_MARKER` source error; the builder's `Debug` and the `AppError`'s `Debug` and `Display` all contain none of the three markers, and `Display` equals `<code> (<id>)`. |
+| `clone_shares_source` | Use an error with one text field as `source`. After cloning, confirm that both `source()` values exist and point at the same address (compare with `std::ptr::addr_eq`). |
+| `serialize_omits_defaults` | An error with only `code` serializes to just the `id` and `code` keys. |
+| `deserialize_keeps_valid_params_and_drops_others` | Input `params` contains `{"count": 3, "delta": -2, "ok": true, "name": "x", "ratio": 1.5, "none": null, "list": [1], "object": {"a": 1}, "huge": 18446744073709551615}`; the result contains only `count`, `delta`, `ok` and `name` with correct values, and deserialization succeeds. |
+| `deserialize_rejects_invalid_identity` | Four inputs fail: `id` is `chat_1`, `code` is `Bad`, the 9th item of `causes` is `Bad` (the first 8 valid), and `id` is missing. |
+| `deserialize_ignores_unknown_fields_and_has_no_source` | Input containing `future_field` succeeds, and the result's `source()` is `None`. |
+| `deserialize_applies_limits_without_reordering_input` | Read from JSON text 17 valid parameters appearing in reverse lexicographic order plus one invalid key. The first 16 valid keys are kept; an existing key is overwritten by a later valid value and is not overwritten by a later invalid value; multibyte parameters and the external message are normalized per the builder rules; 9 valid causes keep only the first 8. |
+| `deserialize_rejects_invalid_top_level_fields` | Reading from raw JSON text, reject a top-level array, a missing `code`, a duplicate `id`, a duplicate `external_message` whose first value is sanitized to empty, `params` as an array, and inputs where each of the four optional fields is an explicit `null`. |
 
-- **完成条件**　`cargo test -p types --locked --lib error::tests` 报告 16 passed、0 failed。
+- **Completion criteria** `cargo test -p types --locked --lib error::tests` reports 16 passed, 0 failed.
 
-### T5 任务协议
+### T5 Task protocol
 
-- **目的**　实现所有模块长任务共用的 `TaskProgress` 与 `TaskEvent`，让 `ui` 用一套组件展示任意任务的进度、取消与结果。
-- **前置**　T2 的 `TaskId`、T3 的 `StageCode`、T4 的 `AppError::new` 及其 `Clone`、`Debug` 实现。
-- **文件**　整体替换 `crates/types/src/task.rs` 的占位。
-- **接口**
+- **Purpose** Implement `TaskProgress` and `TaskEvent` shared by long tasks of all modules, so that `ui` can show progress, cancellation and results of any task with one set of components.
+- **Prerequisites** T2's `TaskId`, T3's `StageCode`, and T4's `AppError::new` and its `Clone` and `Debug` implementations.
+- **Files** Replace the whole `crates/types/src/task.rs` placeholder.
+- **Interfaces**
 
-| 项 | 签名与行为 |
+| Item | Signature and behavior |
 |---|---|
-| `TaskProgress` | `#[derive(Clone, Debug, PartialEq)]`，私有字段 `task_id: TaskId`、`stage: Option<StageCode>`、`completed: Option<u64>`、`total: Option<u64>`、`fraction: Option<f64>`。 |
-| `new(task_id)` | 其余字段为 `None`。 |
-| `with_stage(stage)` | 设置 `stage`。 |
-| `with_completed(completed)` | 设置 `completed`。 |
-| `with_total(total)` | `total == 0` 时设为 `None`，否则 `Some(total)`。 |
-| `with_fraction(fraction)` | `fraction.is_finite()` 且 `0.0 <= fraction <= 1.0` 时设为 `Some(fraction + 0.0)`（把 `-0.0` 变为 `0.0`），否则设为 `None`。 |
-| 访问器 | `task_id()`、`stage()`、`completed()`、`total()` 原样返回。`fraction()`：`fraction` 为 `Some` 时返回它；否则 `completed` 与 `total` 都为 `Some` 时返回 `(completed as f64 / total as f64).min(1.0)`；否则 `None`。 |
-| `TaskEvent<Output>` | `#[derive(Clone, Debug)]`、`#[non_exhaustive]`，七个变体与模块规格一致。`Interrupted { task_id: TaskId, resumable: bool, error: Option<AppError> }`。 |
-| `task_id(&self) -> &TaskId` | 穷尽匹配七个变体，`Progress(progress)` 返回 `progress.task_id()`。 |
-| `is_terminal(&self) -> bool` | `Started`、`Progress` 为 `false`，其余五个为 `true`，穷尽匹配，不用通配。 |
-| `map_output(self, map) -> TaskEvent<Mapped>` | `Succeeded { task_id, output }` 变为 `Succeeded { task_id, output: map(output) }`，其余变体按字段搬移到新类型，`Interrupted` 的 `resumable` 与 `error` 原样带走。 |
+| `TaskProgress` | `#[derive(Clone, Debug, PartialEq)]`, with private fields `task_id: TaskId`, `stage: Option<StageCode>`, `completed: Option<u64>`, `total: Option<u64>`, `fraction: Option<f64>`. |
+| `new(task_id)` | All other fields are `None`. |
+| `with_stage(stage)` | Sets `stage`. |
+| `with_completed(completed)` | Sets `completed`. |
+| `with_total(total)` | Sets `None` when `total == 0`, otherwise `Some(total)`. |
+| `with_fraction(fraction)` | Sets `Some(fraction + 0.0)` (turning `-0.0` into `0.0`) when `fraction.is_finite()` and `0.0 <= fraction <= 1.0`; otherwise sets `None`. |
+| Accessors | `task_id()`, `stage()`, `completed()` and `total()` return their values as-is. `fraction()`: returns `fraction` when it is `Some`; otherwise returns `(completed as f64 / total as f64).min(1.0)` when both `completed` and `total` are `Some`; otherwise `None`. |
+| `TaskEvent<Output>` | `#[derive(Clone, Debug)]`, `#[non_exhaustive]`, with the seven variants consistent with the module specification. `Interrupted { task_id: TaskId, resumable: bool, error: Option<AppError> }`. |
+| `task_id(&self) -> &TaskId` | Matches the seven variants exhaustively, `Progress(progress)` returning `progress.task_id()`. |
+| `is_terminal(&self) -> bool` | `Started` and `Progress` are `false` and the other five are `true`; match exhaustively, without a wildcard. |
+| `map_output(self, map) -> TaskEvent<Mapped>` | `Succeeded { task_id, output }` becomes `Succeeded { task_id, output: map(output) }`; the other variants move their fields to the new type, and `Interrupted`'s `resumable` and `error` carry over as-is. |
 
-- **步骤**
-  1. 写 `TaskProgress` 与构建器、访问器。
-  2. 写 `TaskEvent` 与三个方法。
-  3. 写单元测试。
-- **注意事项**
-  - `-0.0` 满足 `0.0 <= x`，所以区间判断通过后要加 `0.0` 规整，测试用 `is_sign_positive()` 检查。
-  - `NaN` 与任何数比较都为假，但仍要先判断 `is_finite()`，让意图清楚并覆盖 `inf`。
-  - `as f64` 转换在 `u64` 很大时损失精度但不会 panic，这里可以接受。`clippy::cast_precision_loss` 不在默认 lint 中，不需要处理。
-  - `TaskEvent` 派生 `Clone`、`Debug` 时会要求 `Output: Clone`、`Output: Debug`，这是期望的条件实现，不要手写去掉约束。`Debug` 会输出 `Output`，只用于测试和进程内诊断，不得写入日志。
-  - `map_output` 的匹配必须穷尽列出七个变体。由于 `#[non_exhaustive]` 只影响 crate 外，crate 内的穷尽匹配不需要通配分支。
-  - 用 `git show master:apps/server/src/utils/localModel/video/processing.ts` 核对 `processVideo` 调用 `onProgress(completed + fraction, total)` 的路径。消费方在 `total > 0` 时将该分子除以 `total` 后传给 `with_fraction`，保留帧内变化。`total == 0` 时只报告已知的完整帧数，比例和总数保持未知。
-  - 日志：无。i18n：`StageCode` 由 `ui` 映射到 `task.stage.<code>`，本 crate 不定义阶段码。
-- **测试**（`task.rs` 单元测试）
+- **Steps**
+  1. Write `TaskProgress` with its builders and accessors.
+  2. Write `TaskEvent` and the three methods.
+  3. Write the unit tests.
+- **Caveats**
+  - `-0.0` satisfies `0.0 <= x`, so after the range check passes, add `0.0` to normalize it; tests check with `is_sign_positive()`.
+  - `NaN` compares false with everything, but still check `is_finite()` first so the intent is clear and `inf` is covered.
+  - The `as f64` conversion loses precision when `u64` is very large but does not panic, which is acceptable here. `clippy::cast_precision_loss` is not in the default lints and needs no handling.
+  - Deriving `Clone` and `Debug` on `TaskEvent` requires `Output: Clone` and `Output: Debug`, which is the intended conditional implementation; do not hand-write it to remove the bounds. `Debug` outputs `Output` and is only for tests and in-process diagnostics and must never be written to logs.
+  - The match in `map_output` must list all seven variants exhaustively. Because `#[non_exhaustive]` only affects outside the crate, exhaustive matching inside the crate needs no wildcard branch.
+  - Use `git show master:apps/server/src/utils/localModel/video/processing.ts` to check the path where `processVideo` calls `onProgress(completed + fraction, total)`. When `total > 0`, consumers divide that numerator by `total` before passing it to `with_fraction`, preserving intra-frame changes. When `total == 0`, report only the known complete frame count, keeping the fraction and total unknown.
+  - Logging: none. i18n: `StageCode` is mapped by `ui` to `task.stage.<code>`; this crate defines no stage codes.
+- **Tests** (`task.rs` unit tests)
 
-| 测试名 | 断言 |
+| Test name | Assertions |
 |---|---|
-| `progress_starts_unknown` | `new` 后 `stage`、`completed`、`total`、`fraction` 全为 `None`。 |
-| `progress_keeps_stage` | `with_stage` 后 `stage()` 返回原阶段码。 |
-| `progress_accepts_bounds_and_normalizes_negative_zero` | `0.0` 与 `1.0` 被保留；`-0.0` 结果为 `Some(0.0)` 且 `is_sign_positive()`。 |
-| `progress_drops_invalid_fractions` | `NaN`、`INFINITY`、`NEG_INFINITY`、`-0.1`、`1.1` 结果为 `None`；先设有效值再设无效值后为 `None`。 |
-| `progress_derives_fraction_from_counts` | `completed = 25`、`total = 100` 时为 `0.25`；`total = 0` 时 `total()` 为 `None` 且 `fraction()` 为 `None`；`completed = 150`、`total = 100` 时 `fraction()` 为 `1.0`，`completed()` 仍为 `150`；显式 `0.9` 优先于计数派生值。 |
-| `task_event_reports_identity_and_terminal_state` | 七个变体的 `task_id()` 都返回构造时的 ID；`is_terminal()` 只有 `Started`、`Progress` 为 `false`。`Failed` 与 `ResultUnknown` 用 `AppError::new(ErrorCode::from_static("types.test"))` 构造。 |
-| `map_output_changes_only_success` | `Succeeded` 经过一次映射，输出由整数 `2` 变为字符串 `"20"`。逐一匹配其余六个变体，断言变体、ID、进度或错误编号原样保留，映射函数未被调用；`Interrupted` 的 `resumable` 与错误编号同样保留。 |
-| `interrupted_carries_resumability_and_reason` | `Interrupted { resumable: true, error: None }` 与 `Interrupted { resumable: false, error: Some(..) }` 的 `task_id()`、`is_terminal()` 为真；`map_output` 后 `resumable` 和错误编号不变。 |
+| `progress_starts_unknown` | After `new`, `stage`, `completed`, `total` and `fraction` are all `None`. |
+| `progress_keeps_stage` | After `with_stage`, `stage()` returns the original stage code. |
+| `progress_accepts_bounds_and_normalizes_negative_zero` | `0.0` and `1.0` are kept; `-0.0` yields `Some(0.0)` and `is_sign_positive()`. |
+| `progress_drops_invalid_fractions` | `NaN`, `INFINITY`, `NEG_INFINITY`, `-0.1` and `1.1` yield `None`; after setting a valid value and then an invalid one the result is `None`. |
+| `progress_derives_fraction_from_counts` | `completed = 25`, `total = 100` gives `0.25`; when `total = 0`, `total()` is `None` and `fraction()` is `None`; `completed = 150`, `total = 100` gives `fraction()` of `1.0` while `completed()` stays `150`; an explicit `0.9` takes precedence over the value derived from counts. |
+| `task_event_reports_identity_and_terminal_state` | `task_id()` returns the ID used at construction for all seven variants; `is_terminal()` is `false` only for `Started` and `Progress`. Construct `Failed` and `ResultUnknown` with `AppError::new(ErrorCode::from_static("types.test"))`. |
+| `map_output_changes_only_success` | After one mapping, `Succeeded`'s output changes from the integer `2` to the string `"20"`. Match each of the other six variants and assert that the variant, ID, progress or error ID are preserved as-is and the mapping function was not called; `Interrupted`'s `resumable` and error ID are also preserved. |
+| `interrupted_carries_resumability_and_reason` | `Interrupted { resumable: true, error: None }` and `Interrupted { resumable: false, error: Some(..) }` have a `task_id()` and `is_terminal()` of true; after `map_output`, `resumable` and the error ID are unchanged. |
 
-- **完成条件**　`cargo test -p types --locked --lib task::tests` 报告 8 passed、0 failed。
+- **Completion criteria** `cargo test -p types --locked --lib task::tests` reports 8 passed, 0 failed.
 
-### T6 集成测试与验收
+### T6 Integration tests and acceptance
 
-- **目的**　从 crate 外部验证公共路径、线程约束和取消传播。使用快照检出 `AppError` 的 JSON 字段变动。
-- **前置**　T1 到 T5 全部合并。
-- **文件**
+- **Purpose** Verify the public paths, thread bounds and cancellation propagation from outside the crate. Use snapshots to detect changes to `AppError`'s JSON fields.
+- **Prerequisites** T1 through T5 all merged.
+- **Files**
 
-| 路径 | 动作 | 说明 |
+| Path | Action | Notes |
 |---|---|---|
-| `crates/types/tests/types.rs` | 创建 | 集成测试，只用 `types::` 下的公共路径。 |
-| `crates/types/tests/snapshots/*.snap` | 由测试生成 | 首次运行 `INSTA_UPDATE=always cargo test -p types --locked --test types` 生成，检查内容后提交，不手改。 |
+| `crates/types/tests/types.rs` | Create | Integration tests using only public paths under `types::`. |
+| `crates/types/tests/snapshots/*.snap` | Generated by tests | Generated by running `INSTA_UPDATE=always cargo test -p types --locked --test types` the first time; review the content and commit it, never editing it by hand. |
 
-- **接口**　无新增公共接口。
-- **步骤**
-  1. 创建 `tests/types.rs`，写下表测试。
-  2. 运行测试生成快照，逐个阅读快照内容，确认与模块规格的线上形状表一致后提交。
-  3. 运行 §7 全部命令。
-- **注意事项**
-  - 用 `insta::assert_json_snapshot!` 生成 `app_error_wire_shape_full` 与 `app_error_wire_shape_minimal`，对 `.id` 使用屏蔽规则 `{ ".id" => "[id]" }`。往返断言读取屏蔽前的 JSON。
-  - 线程约束用一个只在测试中定义的泛型函数 `fn assert_send_sync<T: Send + Sync + 'static>() {}` 对每个公共类型调用；`TaskEvent` 用 `TaskEvent<String>`。
-  - 取消令牌测试只调用 `cancel()`、`is_cancelled()`、`child_token()`，不需要异步运行时，不要引入 `tokio` 依赖。
-  - 测试中不要使用 `crate::` 或内部模块路径，那是单元测试的职责。
-  - 日志：无。i18n：无。
-- **测试**（`tests/types.rs`）
+- **Interfaces** No new public interface.
+- **Steps**
+  1. Create `tests/types.rs` with the tests in the table below.
+  2. Run the tests to generate snapshots, read each snapshot and confirm it matches the module specification's wire shape table before committing.
+  3. Run all §7 commands.
+- **Caveats**
+  - Use `insta::assert_json_snapshot!` to generate `app_error_wire_shape_full` and `app_error_wire_shape_minimal`, with the redaction rule `{ ".id" => "[id]" }` for `.id`. Round-trip assertions read the JSON before redaction.
+  - Use a generic function defined only in tests, `fn assert_send_sync<T: Send + Sync + 'static>() {}`, for the thread bounds, called on every public type; use `TaskEvent<String>` for `TaskEvent`.
+  - The cancellation token test calls only `cancel()`, `is_cancelled()` and `child_token()`, needs no async runtime, and must not introduce a `tokio` dependency.
+  - Do not use `crate::` or internal module paths in the tests; that is the job of unit tests.
+  - Logging: none. i18n: none.
+- **Tests** (`tests/types.rs`)
 
-| 测试名 | 断言 |
+| Test name | Assertions |
 |---|---|
-| `app_error_wire_shape_full` | 构造 `retryable(true)`、参数 `limit = 3`、`status = "busy"`、`partial = false`、外部消息 `"quota exceeded"`、原因 `providers.rate_limited` 的错误；JSON 快照屏蔽 `id`；反序列化回来后 `code`、`retryable`、`params`、`external_message`、`causes`、`id` 与原值相等，`source()` 为 `None`。 |
-| `app_error_wire_shape_minimal` | 只有 `code` 的错误，快照只有 `id` 与 `code`。 |
-| `identifiers_and_codes_round_trip_as_strings` | 四种 ID 与两种码序列化为 JSON 字符串，内容与 `as_str()` 相同，反序列化相等。`SessionId` 覆盖 200 字节的旧会话名样本，`TaskId` 覆盖混合大小写 UUID；`"chat.jsonl"` 反序列化为 `SessionId` 失败，`"Bad"` 反序列化为 `ErrorCode` 和 `StageCode` 失败。 |
-| `public_types_are_send_sync_static` | 对 `TaskId`、`SessionId`、`RunId`、`ErrorId`、`ErrorCode`、`StageCode`、`TaskProgress`、`TaskEvent<String>`、`ParamValue`、`ExternalMessage`、`AppError`、`AppErrorBuilder`、`CancellationToken`、`IdentifierError`、`CodeError` 调用 `assert_send_sync`。 |
-| `deserialization_strips_format_characters` | 从 JSON 文本读取 `external_message` 为 `"a\u202eb"`、`params.name` 为 `"c\u200bd"` 的 `AppError`，结果的 `external_message().map(ExternalMessage::as_str)` 为 `Some("ab")`，`params["name"]` 为 `Text("cd")`。 |
-| `child_token_follows_parent_only` | 父取消后子 `is_cancelled()` 为真；另一组中取消子令牌后父仍未取消。 |
-| `error_codes_from_downstream_constants_parse` | 定义 `const SAMPLE: ErrorCode = ErrorCode::from_static("types.sample");` 及另一个 `const SAMPLE_STAGE: StageCode = StageCode::from_static("types.sample");`，分别用对应类型的 `parse` 解析并比较等值；作为各 crate 码测试的示范写法。 |
+| `app_error_wire_shape_full` | Construct an error with `retryable(true)`, parameters `limit = 3`, `status = "busy"` and `partial = false`, the external message `"quota exceeded"` and the cause `providers.rate_limited`; the JSON snapshot redacts `id`; after deserializing back, `code`, `retryable`, `params`, `external_message`, `causes` and `id` equal the original values and `source()` is `None`. |
+| `app_error_wire_shape_minimal` | An error with only `code`; the snapshot has only `id` and `code`. |
+| `identifiers_and_codes_round_trip_as_strings` | The four IDs and the two codes serialize to JSON strings with content equal to `as_str()`, and deserialize to equal values. `SessionId` covers a 200-byte legacy session name sample and `TaskId` covers a mixed-case UUID; `"chat.jsonl"` fails to deserialize into `SessionId`, and `"Bad"` fails to deserialize into `ErrorCode` and `StageCode`. |
+| `public_types_are_send_sync_static` | Call `assert_send_sync` on `TaskId`, `SessionId`, `RunId`, `ErrorId`, `ErrorCode`, `StageCode`, `TaskProgress`, `TaskEvent<String>`, `ParamValue`, `ExternalMessage`, `AppError`, `AppErrorBuilder`, `CancellationToken`, `IdentifierError` and `CodeError`. |
+| `deserialization_strips_format_characters` | Read from JSON text an `AppError` whose `external_message` is `"a\u202eb"` and whose `params.name` is `"c\u200bd"`; the result's `external_message().map(ExternalMessage::as_str)` is `Some("ab")` and `params["name"]` is `Text("cd")`. |
+| `child_token_follows_parent_only` | After the parent is cancelled the child's `is_cancelled()` is true; in another pair, cancelling the child token leaves the parent not cancelled. |
+| `error_codes_from_downstream_constants_parse` | Define `const SAMPLE: ErrorCode = ErrorCode::from_static("types.sample");` and another `const SAMPLE_STAGE: StageCode = StageCode::from_static("types.sample");`, parse them with the respective type's `parse` and compare equality; this serves as the model for each crate's code tests. |
 
-- **完成条件**　`cargo test -p types --locked --test types` 报告 7 passed、0 failed，快照文件已提交；§7 全部命令通过。
+- **Completion criteria** `cargo test -p types --locked --test types` reports 7 passed, 0 failed, the snapshot files are committed, and all §7 commands pass.
 
-## 7. 最终验收
+## 7. Final acceptance
 
-实现合并后，在仓库根执行以下验收命令。
+After the implementation is merged, run the following acceptance commands at the repository root.
 
 ```sh
 cargo build -p types --locked
@@ -363,20 +363,20 @@ cargo test -p types --locked
 cargo metadata --locked --format-version 1 --no-deps
 ```
 
-预期 `cargo test -p types --locked` 报告单元测试 35 项（T2 5、T3 6、T4 16、T5 8）、集成测试 7 项全部通过，0 failed。检查 `cargo metadata` 输出中 `packages` 的 `name` 为 `types` 的项，其 `dependencies` 的所有 `path` 均为 `null`（含开发依赖）。
+Expect `cargo test -p types --locked` to report 35 unit tests (T2 5, T3 6, T4 16, T5 8) and 7 integration tests, all passing with 0 failed. In the `cargo metadata` output, find the `packages` entry whose `name` is `types` and check that every `path` in its `dependencies` is `null` (including dev dependencies).
 
-以 `tests/types.rs` 从 crate 外验证根级公共导出。
+`tests/types.rs` verifies the crate-level public exports from outside the crate.
 
-定义完成清单（来自 [`../AGENTS.md`](../AGENTS.md#完成条件独立交付)）：
+Definition-of-done checklist (from [`../AGENTS.md`](../AGENTS.md#完成条件独立交付)):
 
-| 条件 | 证据 |
+| Criterion | Evidence |
 |---|---|
-| 契约与代码一致 | 逐项对照 [模块规格 › 契约](../modules/types.md#对外提供) 与 `src/contracts.rs` 的再导出及各类型的公共方法，名字、参数与派生一致。 |
-| fmt、Clippy、测试通过 | 上方命令。 |
-| 模块验收项 | [模块规格 › 验收与测试](../modules/types.md#验收与测试) 的每一行对应：标识符 → T2；稳定码 → T3；进度、任务事件 → T5；取消令牌 → T6 `child_token_follows_parent_only`；`AppError` → T4 与 T6 快照；线程与依赖 → T6 `public_types_are_send_sync_static` 与 `cargo metadata`。 |
-| 依赖边 | `cargo metadata` 检查无内部依赖，且 `types` 不依赖 `logging`。 |
-| 失败、取消与进度路径 | 解析失败（T2、T3）、反序列化失败与规整（T4）、进度未知与无效值（T5）、取消传播（T6）。本 crate 没有 IO，没有其他失败路径。 |
+| Contract matches code | Compare the re-exports in `src/contracts.rs` and the public methods of each type item by item against [module specification › contracts](../modules/types.md#对外提供); names, arguments and derives match. |
+| fmt, Clippy and tests pass | The commands above. |
+| Module acceptance items | Each row of [module specification › acceptance and testing](../modules/types.md#验收与测试) maps to: identifiers → T2; stable codes → T3; progress and task events → T5; cancellation token → T6 `child_token_follows_parent_only`; `AppError` → T4 and the T6 snapshots; threads and dependencies → T6 `public_types_are_send_sync_static` and `cargo metadata`. |
+| Dependency edges | `cargo metadata` shows no internal dependency, and `types` does not depend on `logging`. |
+| Failure, cancellation and progress paths | Parse failures (T2, T3), deserialization failures and normalization (T4), unknown and invalid progress values (T5), cancellation propagation (T6). This crate has no IO and no other failure paths. |
 
-### UI 本地化交接
+### UI localization handover
 
-`types` 不定义错误码或阶段码，没有需要登记到 `ui` 施工单的键。`ui` 施工单需要实现两条映射规则：`ErrorCode` → `error.<code>`，`StageCode` → `task.stage.<code>`，未映射的码显示通用文案并附码。见 [ui 模块规格 › 多语言](../modules/ui.md#多语言)。
+`types` defines no error or stage codes, so there are no keys to register in the `ui` work order. The `ui` work order must implement two mapping rules: `ErrorCode` → `error.<code>` and `StageCode` → `task.stage.<code>`, with unmapped codes showing generic copy plus the code. See [ui module specification › i18n](../modules/ui.md#多语言).
