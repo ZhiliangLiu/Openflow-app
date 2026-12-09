@@ -9,7 +9,7 @@ All operations follow the tools and node schemas actually exposed in the current
 3. Use `findCanvasNodes` to find existing nodes; when IDs are known, call `getCanvasNodes({ nodeIds, fields: ["label", "data", "outputs", "ports"] })` directly. Node details are limited to 20 at a time; avoid pulling the whole graph.
 4. `hasMore/nextCursor` means continue the same query. A node value's `truncated` must be read in segments using the returned `path/nextOffset`; do not treat a truncated script or prompt as the full text. For long text, continue reading with `path: ["outputs", "text", "value"]` and the returned offset, and rely on the actual node output.
 
-After a tool successfully creates or switches a canvas, subsequent calls in this turn are redirected to the returned canvas. When the context becomes invalid because the user manually changes the project, moves files, or reloads, stop using the old ID and ask them to resend the message in the target canvas. A normal switch in the interface does not mean generation was cancelled; still query the real status.
+After a tool successfully creates or switches a canvas, subsequent calls in this turn are redirected to the returned canvas. When the context becomes invalid because the user manually changes the project, moves files, or reloads, stop using the old ID and ask them to resend the message in the target canvas. After a canvas switch, use the recorded node and task IDs at the next applicable [status check](../../workflow/references/methods/canvasAndDelivery.md#7-checking-generation-status). Verify the status before any retry.
 
 ## Canvas creation and archiving
 
@@ -65,7 +65,7 @@ Use the schema of an order-adjustment capability only when the actual tool provi
 
 ## Generation and acceptance
 
-Before generation, read back the actual configuration, prompt, reference paths, and order, and verify that the current batch has been confirmed. `node:generateImage` / `node:generateVideo` returning `{ status: "generating" }` only means it started; query through that node's `node:getGenerationStatus`, whose states are `idle/running/succeeded/failed`, returning `outputs` and possibly `error`. After completion, read the real output and view the media. When there is no status function, verify with the actual available output or the interface; do not guess an interface.
+Follow [generation authorization and status checks](../../workflow/references/methods/canvasAndDelivery.md) before calling generation or reading a pending job. Use the actual prompt, configuration, reference paths, and order. `node:generateImage` / `node:generateVideo` returning `{ status: "generating" }` only means it started. When a status read is due, use that node's `node:getGenerationStatus`, whose states are `idle/running/succeeded/failed`, returning `outputs` and possibly `error`. After completion, read the real output and view the media. When there is no status function, verify with the actual available output or the interface; do not guess an interface.
 
 Status may belong only to the session after the node was opened this time. After a reload, `idle` does not prove that generation never happened, and the existence of historical output does not prove that this task succeeded; judge from the combination of task status, start/end times, output paths, the current request, and the adoption record. After a timeout, check status first to avoid starting duplicates; on failure, keep the previously adopted version, report the specific failure, and do not pass off an old image or video as a new result.
 

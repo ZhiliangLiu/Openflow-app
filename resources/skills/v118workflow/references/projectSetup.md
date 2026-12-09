@@ -28,6 +28,31 @@ Read [Canvas execution](canvasOperations.md) first, and list existing canvases a
 - The same archiving steps apply the first time you enter each episode's production. If placement is incomplete, do not start filling that canvas or mark the archive status as complete. Do not use `write` to assemble canvas JSON, and do not put slashes in `addCanvas.name`.
 - Material files are saved by the host in the returned location. `画布/资产.json` is the asset management canvas, not the directory for generated images; do not move `assets/` files to imitate a canvas directory hierarchy.
 
+## Canvas ownership
+
+All canvases live in the **project workspace chosen by the user**, not in the skill installation directory. The default structure is below; an existing project may reuse folders and names the user has confirmed, but still keeps one main script canvas, one main asset canvas, and one production canvas per episode.
+
+```text
+项目工作区/
+└─ 画布/
+   ├─ 剧本.json
+   ├─ 资产.json
+   └─ 分集/
+      ├─ 第001集.json
+      ├─ 第002集.json
+      └─ …
+```
+
+| Canvas | Sole formal content |
+| --- | --- |
+| Script | Project configuration, source index, chapter events, story skeleton and per-episode outline, adaptation strategy, formal scripts for each episode, canvas path index |
+| Assets | Series-wide base and derived assets, parent-child relationships, visual settings, prompts, selected images, episodes used |
+| Episode N | Script source/working snapshot for this episode, director plan, storyboard table, reference media nodes, storyboard images, video, selection and delivery records |
+
+Images in an episode canvas are local references to the same asset files, not a second formal asset library. Cross-canvas edges are not allowed; switch to read the real asset output first, then create reference nodes in this episode. Media files keep their host-returned locations; do not move generation results under `assets/` just to tidy the canvas folder.
+
+The current `addCanvas` has no directory parameter. Complete file-tree placement and rediscover real paths and IDs through the [canvas archiving method](canvasOperations.md#canvas-creation-and-archiving) before filling in outputs.
+
 ## Canvas output
 
 Create or update the following text nodes in the script canvas:

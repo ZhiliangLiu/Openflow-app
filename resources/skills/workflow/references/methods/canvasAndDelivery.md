@@ -2,7 +2,7 @@
 
 A few things that easily go wrong when S5–S7 run on the Openflow canvas: how to read the canvas, how to handle truncation, how confirmation, authorization and adoption are kept apart, how a prompt is treated as a versioned file, and how the ledger and delivery are recorded.
 
-Two general rules: **do not poll** (read only at four moments — when starting work, before changing a node, on an error or a suspicion of modification, and before delivery; after submitting a generation, by default end the turn and do not repeatedly check status, and when you must wait use one long wait instead of repeated reads); **ask before generating**. Organisation, naming and layout of canvases and assets follow the project `AGENTS.md`.
+Follow the project's `AGENTS.md` for canvas and asset organization, naming, and layout. Read section 3 before generating, section 6 when saving finalized work, and section 7 when a submitted job is still running.
 
 ## 1. How to read the canvas
 
@@ -38,6 +38,8 @@ Three kinds of decision, and neither of any two may stand in for the third:
 **Content confirmation**: show a substantive stage result (script, asset plan, storyboard) and ask whether it needs adjustment. Content the user has explicitly approved, and a continuous production scope, carry straight over; do not turn every tool call into a question.
 
 **Generation authorization**: before generating, prepare a reviewable plan with all six items — **object and count, model, complete prompt, actual references, specifications, number of runs**. Say three things to the user in plain language: what will be generated, how many images or clips, and what it is meant to confirm, plus one sentence that it "will consume compute" (state the amount when you can find it, otherwise say "compute consumption unknown"); put the remaining items in the ledger and give them when asked, without reciting model names and parameters word for word. Do not ask again node by node for the same plan or the same batch; added quantity, a changed plan or an extra retry all require rechecking authorization. An ordinary "continue", silence or a form failure is not new authorization.
+
+Propose a single test image or clip before a batch, starting with the most important asset (usually the main character) or only the boards the sample clip actually uses. Once the test passes, ask about batching. This applies even to style confirmation images, samples, and failed reruns.
 
 **Result adoption**: record "adoption decision + problem feedback + end state". A successful tool return does not mean acceptance passed: reading an image must verify identity, count, required views, clothing and objects, and readable text. A file path, a player, the existence of a file or one still frame proves nothing about having watched the whole film or heard the audio track; state honestly what you cannot check and ask the user to preview and give feedback.
 
@@ -80,3 +82,32 @@ A path you claim exists must come from a real read, write or node return. A loca
 **At delivery, distinguish four states**: segments generated, segments the user adopted, the composited film, and collected copies. Without a compositing or export tool, deliver the existing results and gaps honestly and do not say "the film is finished". A generation status showing "in progress" means only that it has started; you cannot claim completion. If it cannot finish within this turn, close out the turn with a clear statement of the current state and the point of continuation.
 
 Deliver multiple versions (main cut, clips, vertical, silent) one by one, each accepted, completed and recorded separately.
+
+## 6. Saving finalized work
+
+- Save the finalized art style, script, asset table, and every prompt in the round when approved or delivered. Use the names and locations in [preferences](../preferences.md). Write the complete text to the working draft, then copy it verbatim into a canvas text node when the canvas is writable. Update both copies together when revising. When the canvas cannot be written, save to the working draft and say once where it is, for example "画布还没放，先存在工作稿/…" ("The canvas is not in place yet, so it is stored in the working draft/… for now"). A later production stage is no reason to skip a writable canvas.
+- Each saved prompt or asset description must stand on its own, even in a file with multiple items. Include the body in place of "见对话" ("see the conversation") or "同上" ("same as above").
+- Read back the full text from `AGENTS.md`, the canvas node, or the working draft after writing to each destination. Compare it word for word with the approved source and fix any difference. One typo calls for checking every node written in the round. Update any existing project state file at the same time and verify that every location you report can be opened.
+
+**Without a full-episode storyboard, do not write the first video prompt.** If the user says "先写第一条看看" ("write the first one and let's see"), still write and save the full-episode storyboard first (seconds per shot, verified total, grouped into clips), then write clip 1; do not skip this to save space. Deliver the full-episode storyboard in a separate round, say "The storyboard is ready; next round I'll write the first clip", and do not squeeze it into the same round as clip 1. In the same round that clips are grouped, return to the asset table, replace "to be decided after grouping" with the actual clip count, and update the image count accordingly.
+
+**Delivering a prompt = saving the full text + attaching a self-check in the reply.** Write the self-check one item per line according to the "Delivery self-check" list in the chosen model's structure rules, with the same number of items as the list (count the lines before delivery); do not merge it into a paragraph; write one line per shot for "opening | first beat". Give one basis per item (for example, "Dialogue: fastest line 30 characters / 7 seconds, about 4.3 characters per second"); write "not checked" for anything unchecked. If the self-check says "compared word for word", you must actually have read that file in this round; if not, write "not checked". A prompt without a self-check does not count as delivered.
+
+## 7. Checking generation status
+
+Do not poll proactively. Repeated reads of canvas, node, or task status consume model calls without advancing production.
+
+Check generation or render status through canvas nodes or task tools only at four moments. Read back writes separately to verify that the saved content matches the source.
+
+1. At the start of work, read the current state once
+2. Before changing something based on the current nodes, read once
+3. When an error occurs, or when you suspect another operation changed something, read once
+4. Before delivery acceptance, read once
+
+Do not check at other times.
+
+**How to wait after submitting generation:**
+
+- **By default, do not wait.** When submission succeeds, end the round and tell the user: "Submitted; it will appear on the canvas when it's ready. Tell me when you see it and I'll continue." When they speak next, read the result once.
+- **When this round must continue with the result** (they said "出完直接接着做" ("continue as soon as it's done")): use the host's sandbox tool to run `sleep` for the estimated duration (in Openflow it is `sandbox`, with a single timeout limit of 60 seconds, so sleep at most 55 seconds at a time, and you may sleep several times in a row), then read once after the estimated duration has passed. If it is still not ready, end the round as in the previous item and do not loop "read once, sleep once".
+- If you do not know how long it will take, or there is no sandbox tool, treat it as the default no-wait case. If the same action fails once, report it or change the approach first; do not repeatedly retry and refresh: when the same call errors, do not resend it unchanged; adjust parameters once according to the error message and try again, and if it still fails, stop and tell the user where it is stuck.

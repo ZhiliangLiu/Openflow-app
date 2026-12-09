@@ -2,7 +2,7 @@
 
 Format and usage of MiniMax H3 video prompts. H3 reads the prompt as one timeline in order and generates audio and picture in the same pass. Always write emotion as body part, order and degree; do not write abstract emotion words.
 
-**The H3 prompt format is the exception to the "always Chinese" rule**: key names, shot markers, tags, vocabulary and fixed sentences are the model's fixed syntax and must be used in English as-is — do not translate them, change case, or coin new words. The narration inside key values is written in Chinese.
+**For the H3 model prompt:** key names, shot markers, tags, vocabulary and fixed sentences are the model's fixed syntax and must be used in English as-is — do not translate them, change case, or coin new words. The narration inside key values is written in Chinese.
 
 ## 1. When to choose H3
 

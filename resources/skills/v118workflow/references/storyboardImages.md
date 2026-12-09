@@ -25,8 +25,8 @@ Write the source version, starting-state judgment, reference mapping, and unreso
 
 1. Use actual node tools to start the authorized scope and record the real node and task return information.
 2. When the task has only started, mark "generating"; do not report "storyboard image completed".
-3. Query the terminal state with the real-time status tool, keeping separate states for succeeded and failed items.
-4. After switching canvases, still query the original node according to the record; switching canvases is not cancellation, and do not re-launch the same task on that basis.
+3. Follow the [status check timing](../../workflow/references/methods/canvasAndDelivery.md#7-checking-generation-status) and record succeeded and failed items separately.
+4. After switching canvases, use the recorded original node and task when a status check is due. Verify the result before any retry.
 5. After success, read back the node and output image, and confirm the image is saved and can be opened; on failure, retry only the explicitly selected items.
 
 ## Image acceptance

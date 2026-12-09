@@ -767,12 +767,31 @@ impl Render for LeftSidebarPanel {
                 let mut list = v_flex().flex_1().min_h_0().gap_1();
                 for skill in &self.skills {
                     let name = skill.name.clone();
+                    let label: SharedString = match (
+                        name.as_str(),
+                        skill.location.as_str(),
+                        skill.display_name.as_str(),
+                    ) {
+                        ("workflow", "skills/workflow/SKILL.md", "Video production workflow") => {
+                            t!("file_tree.skill.workflow").into()
+                        }
+                        ("canvas", "skills/canvas/SKILL.md", "Canvas operations guide") => {
+                            t!("file_tree.skill.canvas").into()
+                        }
+                        (
+                            "v118workflow",
+                            "skills/v118workflow/SKILL.md",
+                            "v1.1.8 episode production workflow",
+                        ) => t!("file_tree.skill.v118workflow").into(),
+                        _ => skill.display_name.as_str().into(),
+                    };
                     list = list.child(
                         action_button(format!("skill-{name}"), true, cx)
                             .ghost()
                             .with_size(control_size(cx))
                             .w_full()
-                            .label(name.clone())
+                            .label(label.clone())
+                            .tooltip(label)
                             .on_click(cx.listener(move |_, _, _, cx| {
                                 cx.emit(FileTreeEvent::InsertSkill(name.clone()));
                             })),

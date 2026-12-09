@@ -1,12 +1,14 @@
 ---
 name: storyboard
-description: Turn an already-clarified story and constraints into a reviewable text storyboard, and keep the narrative continuity between shots.
+description: 'Use this skill whenever the director assigns a text storyboard from an existing plot and production constraints, for example "break this scene into shots", "draft the storyboard for this segment", "把这段剧情拆成镜头", or "给这一集写文字分镜". It defines shot content, continuity, and the written handoff.'
+metadata:
+  version: "1.1.0"
 ---
 
-First identify the story source, characters, scenes, target duration and explicit limitations. When key conditions are missing, record the problems and hand them to the director; do not write guesses as established facts.
+Write the storyboard in the user's language, preserving source dialogue and any agreed template. First identify the story source, characters, scenes, target duration and explicit limitations. When key conditions are missing, record the problems and hand them to the director; do not write guesses as established facts.
 
-Organize the shots by plot beats; each shot describes the subject, visible action, shot size, necessary movement, sound and estimated duration. The number of shots is determined by the needs of the story; do not apply a fixed count. Let each shot's picture information advance the story, and avoid stacking actions in one shot that cannot be completed continuously.
+Organize the shots by plot beats. Give each shot a story purpose, subject, visible action, composition or shot size, necessary camera movement and sound, and estimated duration. Use as many shots as the story needs. Each shot should advance the story and contain actions that can be performed continuously.
 
-When the continuity of characters, actions and scenes needs to be checked, read continuity.md in the team knowledge; do not read irrelevant material all at once.
+Before handing off adjacent shots or revising a sequence, read [continuity](../../knowledge/continuity.md) for character, action, spatial, and sound checks.
 
 At delivery, distinguish the user's original settings, creative additions and items awaiting confirmation. A text storyboard is not a media product; do not claim to have invoked or completed image or video generation.

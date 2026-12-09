@@ -34,8 +34,8 @@ Lighting and color tone are confirmed uniformly in the scene assets and carried 
 3. Create or update image generation nodes and actual reference inputs according to real-time node tool information; do not invent plugin fields.
 4. Start only the pending generation items within the confirmed scope; keep existing selected images and candidates, and do not rerun everything by default.
 5. Record the actual task/node identifiers and the 「生成中」 (generating) status; sending a request does not mean the image has succeeded.
-6. Query the terminal state with real-time tools and read back the results; for failures, report only the corresponding item and reason, then revise the scope before deciding whether to retry.
-7. Switching to another canvas does not equal cancelling a task; locate and query the original node according to the record, and do not start the same pending task again.
+6. Follow the [status check timing](../../workflow/references/methods/canvasAndDelivery.md#7-checking-generation-status). Read back the results when available. For failures, report the item and reason, then revise the scope before deciding whether to retry.
+7. After switching canvases, resume status verification using the recorded original node and task. A switch alone is no basis to relaunch.
 
 ## Image acceptance and confirmation
 

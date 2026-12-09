@@ -41,7 +41,7 @@ Organise by "scene → segment → shot", put asset references at segment level,
 ```
 
 The seven columns of that table are, in order: index, picture description, duration, shot size, camera movement, dialogue and sound effect.
-Facing, spatial relationships and action go into the picture description; the separate columns removed in the old version are not required.
+Write facing, spatial relationships and action in the picture description instead of separate columns.
 Each shot's duration is an explicit number, a segment's duration equals the sum of its shots' durations, and shot numbers stay continuous with clear scene boundaries.
 Within one segment, a character uses the base state or derived state that matches the plot; do not mistake a parent version and its child variant for two different people.
 

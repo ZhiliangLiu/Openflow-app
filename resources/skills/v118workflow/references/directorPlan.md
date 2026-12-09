@@ -1,6 +1,6 @@
 # Single-episode director's plan
 
-Handle only the one episode that is currently confirmed. For the complete order and stage authorization see [SKILL.md](../SKILL.md); for canvas operations see [canvasOperations.md](canvasOperations.md).
+Handle only the one episode that is currently confirmed. For the complete order see [SKILL.md](../SKILL.md); for stage authorization see [stage review](stageReview.md); for canvas operations see [canvasOperations.md](canvasOperations.md).
 
 Before starting, read "Scene breakdown and performance evidence" in [Shot craft](knowledge/shotCraft.md) and the confirmed type in [Narrative genres](knowledge/narrativeGenres.md), re-read the narrative-method decisions on the script canvas and this episode's creative decisions, and use those methods to complete the scene breakdown, emotion and performance planning below. For visual style, reuse only the [style entries](knowledge/visualStyles.md) confirmed in the asset stage; do not choose the type or art style again in the director stage, or split shots ahead of time. When a final draft exists but no method record does, analyse only the clues, relationships and emotions already present in the source text; do not invent creative intent or plot.
 
