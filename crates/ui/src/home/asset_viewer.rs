@@ -212,7 +212,7 @@ fn decode_display(path: &Path, bucket: u16) -> Option<Arc<Image>> {
 }
 
 impl Render for ImageViewer {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.global::<AppTheme>();
         let size = theme.style.default_size;
         let text_muted = theme.colors.text.muted;
@@ -220,6 +220,13 @@ impl Render for ImageViewer {
         let surface_sunken = theme.colors.surface.sunken;
         let border_width = theme.style.border.width;
         let radius_md = theme.style.radius.md;
+        let viewport = window.viewport_size();
+        let base_width = self
+            .base_width
+            .min((f32::from(viewport.width) - 96.0).max(240.0));
+        let base_height = self
+            .base_height
+            .min((f32::from(viewport.height) - 240.0).max(180.0));
         let total = self.paths.len();
         let filename = self
             .paths
@@ -235,10 +242,10 @@ impl Render for ImageViewer {
         let zoom_text = format!("{:.0}%", self.zoom * 100.0);
         let image = self.frames.get(&self.index).cloned();
         let has_image = image.is_some();
-        let width = self.base_width * self.zoom;
-        let height = self.base_height * self.zoom;
-        let offset_x = (self.base_width - width) / 2.0 + f32::from(self.pan.x);
-        let offset_y = (self.base_height - height) / 2.0 + f32::from(self.pan.y);
+        let width = base_width * self.zoom;
+        let height = base_height * self.zoom;
+        let offset_x = (base_width - width) / 2.0 + f32::from(self.pan.x);
+        let offset_y = (base_height - height) / 2.0 + f32::from(self.pan.y);
         let previous_label = SharedString::from(t!("assets.viewer.previous").into_owned());
         let next_label = SharedString::from(t!("assets.viewer.next").into_owned());
         let zoom_in_label = SharedString::from(t!("assets.viewer.zoom_in").into_owned());
@@ -249,7 +256,7 @@ impl Render for ImageViewer {
             .id("asset-image-viewer")
             .track_focus(&self.focus_handle)
             .tab_stop(true)
-            .w(px(self.base_width))
+            .w(px(base_width))
             .gap_2()
             .on_key_down(cx.listener(|viewer, event: &KeyDownEvent, window, cx| {
                 viewer.on_key_down(event, window, cx);
@@ -284,8 +291,8 @@ impl Render for ImageViewer {
             .child(
                 div()
                     .relative()
-                    .w(px(self.base_width))
-                    .h(px(self.base_height))
+                    .w(px(base_width))
+                    .h(px(base_height))
                     .overflow_hidden()
                     .rounded(radius_md)
                     .border(border_width)
