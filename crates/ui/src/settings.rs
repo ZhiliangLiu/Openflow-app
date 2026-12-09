@@ -25,7 +25,7 @@ pub fn page_header(title: impl Into<SharedString>, action: Option<AnyElement>, c
         .w_full()
         .min_w_0()
         .flex_wrap()
-        .items_start()
+        .items_center()
         .justify_between()
         .gap(theme.style.space.section_gap)
         .child(

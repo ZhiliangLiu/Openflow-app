@@ -16,9 +16,7 @@ use gpui_kit::*;
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
-use crate::design::{
-    action_button, alert_dialog_style, dialog_footer, dialog_width, textarea_style, typography,
-};
+use crate::design::{action_button, alert_dialog_style, dialog_width, textarea_style, typography};
 use crate::state::{AppState, ErrorCenter, UiPreferences};
 use crate::workspace::confirm_workspace_action;
 
@@ -452,7 +450,7 @@ fn open_conflict_dialog(
                 )
                 .description(t!("doc.conflict.body").into_owned())
                 .footer(
-                    dialog_footer(DialogFooter::new(), cx)
+                    DialogFooter::new()
                         .child(
                             action_button("doc-conflict-cancel", true, cx)
                                 .outline()

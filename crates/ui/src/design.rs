@@ -346,7 +346,8 @@ pub fn dialog_title(title: DialogTitle, role: TypographyRole, cx: &App) -> Dialo
 pub fn dialog_footer(footer: DialogFooter, cx: &App) -> DialogFooter {
     let theme = cx.global::<AppTheme>();
     footer
-        .w_full()
+        .mx(-theme.style.space.panel_padding)
+        .mb(-theme.style.space.panel_padding)
         .flex_wrap()
         .justify_end()
         .gap_2()

@@ -16,7 +16,7 @@ use gpui_kit::{App, ParentElement as _, SharedString, Window, div, px};
 use rust_i18n::t;
 use theme::{AppTheme, TypographyRole};
 
-use crate::design::{action_button, alert_dialog_style, dialog_footer, dialog_width, typography};
+use crate::design::{action_button, alert_dialog_style, dialog_width, typography};
 
 pub(crate) fn confirm_workspace_action(
     alert: AlertDialog,
@@ -38,7 +38,7 @@ pub(crate) fn confirm_workspace_action(
         .title(typography(div(), TypographyRole::ModalTitle, size, cx).child(title))
         .confirm()
         .footer(
-            dialog_footer(DialogFooter::new(), cx)
+            DialogFooter::new()
                 .child(
                     action_button("workspace-cancel", true, cx)
                         .outline()

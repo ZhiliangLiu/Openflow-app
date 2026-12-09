@@ -416,6 +416,7 @@ impl Render for NewProjectFooter {
             cx,
         )
         .bg(theme.colors.surface.raised)
+        .m_0()
         .pt_2()
         .pb_0()
         .px_0()

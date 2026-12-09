@@ -470,11 +470,13 @@ impl HomeView {
         let theme = cx.global::<AppTheme>();
         let size = theme.style.default_size;
         h_flex()
+            .flex_wrap()
             .items_start()
             .justify_between()
             .gap_4()
             .child(
                 v_flex()
+                    .flex_auto()
                     .min_w_0()
                     .gap_1()
                     .child(typography(
@@ -496,6 +498,7 @@ impl HomeView {
             .child(
                 action_button("home-command-palette", true, cx)
                     .outline()
+                    .flex_shrink_0()
                     .icon(Icon::new(IconName::Search))
                     .label(palette_label.clone())
                     .accessibility_label(palette_label)
@@ -726,11 +729,14 @@ impl HomeView {
             })
             .child(
                 h_flex()
+                    .flex_wrap()
                     .justify_between()
                     .items_center()
                     .gap_2()
                     .child(
                         h_flex()
+                            .flex_auto()
+                            .min_w_0()
                             .gap_1()
                             .items_center()
                             .flex_wrap()
@@ -761,6 +767,8 @@ impl HomeView {
                             self.starting,
                             cx,
                         )
+                        .flex_shrink_0()
+                        .ml_auto()
                         .on_click(cx.listener(|this, _, window, cx| {
                             this.start_creation(window, cx);
                         })),
@@ -1377,6 +1385,7 @@ impl Render for TrumanMapHomeView {
             .focus_handle(cx)
             .is_focused(window);
         let ratio_control = h_flex()
+            .self_start()
             .gap_0p5()
             .p_0p5()
             .flex_wrap()
@@ -1398,6 +1407,7 @@ impl Render for TrumanMapHomeView {
                     }))
             }));
         let duration_control = h_flex()
+            .self_start()
             .gap_0p5()
             .p_0p5()
             .flex_wrap()
@@ -1427,7 +1437,7 @@ impl Render for TrumanMapHomeView {
             .id("truman-page")
             .size_full()
             .overflow_y_scroll()
-            .pt(px(56.))
+            .pt(px(48.))
             .px(px(48.))
             .pb(px(40.))
             .gap(px(20.))

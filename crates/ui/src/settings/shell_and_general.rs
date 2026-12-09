@@ -1514,7 +1514,7 @@ impl SettingsShell {
             .gap_2()
             .child(
                 action_button("about-check-update", true, cx)
-                    .ghost()
+                    .outline()
                     .label(t!("update.check"))
                     .on_click(cx.listener(|this, _, _, cx| this.check_update(cx))),
             )
@@ -1540,7 +1540,7 @@ impl SettingsShell {
             });
         let data_path = paths.data().to_path_buf();
         let reveal = action_button("about-reveal", true, cx)
-            .ghost()
+            .outline()
             .label(t!("settings.about.reveal"))
             .on_click(cx.listener(move |this, _, _, cx| {
                 let handle = this.app_state.read(cx).handle().clone();
@@ -1687,7 +1687,7 @@ impl SettingsShell {
                 .child(caption(t!("plugins.unavailable"), cx))
                 .child(
                     action_button("settings-plugins-open", true, cx)
-                        .ghost()
+                        .outline()
                         .label(t!("plugins.title"))
                         .on_click(cx.listener(|_, _, _, cx| {
                             cx.emit(Navigate(Route::Plugins));
