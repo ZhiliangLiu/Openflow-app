@@ -326,6 +326,10 @@ pub(crate) fn focusable_row(
         .focus_visible(|style| style.shadow(vec![focus_ring(theme, true)]))
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "The shared clickable helper is the single owner of the interaction cursor, so screens never set one themselves."
+)]
 pub fn clickable<T: Styled>(control: T, enabled: bool) -> T {
     if enabled {
         control.cursor_pointer()
