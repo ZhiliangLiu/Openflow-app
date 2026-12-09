@@ -6,16 +6,16 @@ This document specifies interaction patterns that recur across screens: search, 
 
 | Item | Rule |
 | --- | --- |
-| Position | Page-level at the far left of the filter bar ([Page Layout · Toolbars](LAYOUT.md#工具栏)); panel-level at the top of the panel, full width; global search goes through the command palette `Cmd/Ctrl+K` and quick open `Cmd/Ctrl+P` (`shell/menu_and_window.rs:39-40`) |
+| Position | Page-level at the far left of the filter bar ([Page Layout · Toolbars](LAYOUT.md#toolbars)); panel-level at the top of the panel, full width; global search goes through the command palette `Cmd/Ctrl+K` and quick open `Cmd/Ctrl+P` (`shell/menu_and_window.rs:39-40`) |
 | Focus | `Cmd/Ctrl+F` focuses the search field of the current region; in the document area it is in-document find |
 | Timing | Local data filters as you type with a 180 ms debounce (`home/assets.rs:35`); remote queries debounce 300 ms and show a Spinner at the end of the field |
 | Match highlight | Matching fragments in results use weight 500 + `text.primary`, the rest `text.secondary`; no background highlight (the background is reserved for selection) |
 | Clear | A clear button appears at the end when there is content; `Esc` clears first, a second `Esc` blurs |
 | Filters | Mutually exclusive type filters use SegmentedControl (≤ 5 items) or Select; stackable conditions are listed on the second row of the filter bar as Tags, each removable, with "清除全部" (Clear all) at the end |
 | Sort | Select showing the current sort name; direction is included in the option ("最近修改" (Recently modified), "名称 A–Z" (Name A–Z), "大小" (Size)), with no separate direction button; asset sort options in `crates/app/src/contracts.rs:2035-2039` |
-| Count | The header count shows "12 / 24"; when there are no results see [Interaction Guidelines · Empty States](UX_GUIDELINES.md#空加载错误与成功) |
+| Count | The header count shows "12 / 24"; when there are no results see [Interaction Guidelines · Empty States](UX_GUIDELINES.md#empty-loading-error-and-success) |
 | Memory | Filters, sorting, view, and density persist per page; the search term does not persist |
-| URL-like state | Returning to a page restores filters, sorting, and scroll position ([Page Layout · Scrolling](LAYOUT.md#滚动与吸顶)) |
+| URL-like state | Returning to a page restores filters, sorting, and scroll position ([Page Layout · Scrolling](LAYOUT.md#scrolling-and-sticky-elements)) |
 
 ## Long Lists and Pagination
 
@@ -36,7 +36,7 @@ This document specifies interaction patterns that recur across screens: search, 
 | --- | --- |
 | Enter | `Cmd/Ctrl` + click toggles a single item; `Shift` + click selects a contiguous range; `Cmd/Ctrl+A` selects all current filter results; marquee on empty grid space |
 | Exit | `Esc`, clicking empty space, or after the action completes |
-| Display | The filter bar is replaced by a SelectionBar: "已选 12 项" (12 selected) + "取消选择" (Deselect), bulk actions on the right; selected item visuals in [Interaction Guidelines · Interaction States](UX_GUIDELINES.md#交互状态) and [Media Presentation · Selection](MEDIA.md#选择与多选) |
+| Display | The filter bar is replaced by a SelectionBar: "已选 12 项" (12 selected) + "取消选择" (Deselect), bulk actions on the right; selected item visuals in [Interaction Guidelines · Interaction States](UX_GUIDELINES.md#interaction-states) and [Media Presentation · Selection](MEDIA.md#selection-and-multi-selection) |
 | Bulk actions | Only actions available for all selected items appear; dangerous actions farthest right, separated from the others by a divider |
 | Confirmation | Undoable bulk deletes use HoldToConfirmButton with the count in the label: "按住删除 12 个素材" (Hold to delete 12 assets); non-undoable ones use AlertDialog with the count and scope in the title |
 | Result | On partial failure, Toast: "已删除 10 个，2 个失败" (Deleted 10, 2 failed) + "查看" (View); "View" opens the failure list with reasons |
@@ -56,7 +56,7 @@ This document specifies interaction patterns that recur across screens: search, 
 | Result | Dropping takes effect immediately and is undoable; after moving across containers, the Toast includes "撤销" (Undo) |
 | Keyboard alternative | Every drag and drop operation has a menu or shortcut alternative: "移动到…" (Move to…), `Alt+↑/↓` to reorder, the tab strip context menu "向左移动 / 向右移动" (Move left / Move right) |
 
-External file drag-in, drag-out, and media-related targets are in [Media Presentation · Drag and Drop](MEDIA.md#拖放). Tab strip drag reordering reuses `WorkspaceTabs::move_tab` (`workspace/tabs.rs:245`).
+External file drag-in, drag-out, and media-related targets are in [Media Presentation · Drag and Drop](MEDIA.md#drag-and-drop). Tab strip drag reordering reuses `WorkspaceTabs::move_tab` (`workspace/tabs.rs:245`).
 
 ## Undo and Redo
 
@@ -77,7 +77,7 @@ External file drag-in, drag-out, and media-related targets are in [Media Present
 - Use Kit `Kbd` (`gpui-component-0.12.0/src/kbd.rs:75`, `:107` reads bindings from registered actions); do not hand-write key text.
 - Menu items show it right-aligned at the end; in Tooltips write "name ⌘K" with one space between name and keys.
 - macOS uses symbols (⌘ ⇧ ⌥ ⌃), other platforms use "Ctrl+Shift+K"; do not mix them on the same screen.
-- Shortcut conflict rules are in [Page Layout · Multi-Panel Focus](LAYOUT.md#多面板焦点): while a text input has focus, text editing shortcuts take precedence.
+- Shortcut conflict rules are in [Page Layout · Multi-Panel Focus](LAYOUT.md#multi-panel-focus): while a text input has focus, text editing shortcuts take precedence.
 
 ### Command Palette Entries
 
@@ -104,10 +104,10 @@ Content order is fixed, with dividers between groups:
 Rules:
 
 - No more than 12 items; submenus are only one level, with ≤ 8 items.
-- The context menu is a shortcut entry; every item must be findable elsewhere ([Interaction Guidelines · Component Selection](UX_GUIDELINES.md#反馈与浮层选最轻够用的表面)).
+- The context menu is a shortcut entry; every item must be findable elsewhere ([Interaction Guidelines · Component Selection](UX_GUIDELINES.md#feedback-and-overlays-choose-the-lightest-surface-that-works)).
 - Items that do not apply to the object are hidden; applicable but temporarily unavailable items are disabled.
 - With multi-select, the context menu lists only actions that can run in bulk, with counts in labels: "删除 3 个节点" (Delete 3 nodes).
-- Icon rules match [Design Language · Icons](DESIGN_LANGUAGE.md#图标): a group either all has icons or none.
+- Icon rules match [Design Language · Icons](DESIGN_LANGUAGE.md#icons): a group either all has icons or none.
 
 ## Long Tasks and Queues
 
@@ -120,14 +120,14 @@ Rules:
 
 | Item | Rule |
 | --- | --- |
-| Task entry | The workspace status bar's left "2 个任务运行中" (2 tasks running) (existing count, `workspace/workspace.rs:1328`); clicking opens the task Popover; non-workspace pages show the same entry at the bottom of the global sidebar; no notification center ([Decided #18](DESIGN_LANGUAGE.md#已决定)) |
+| Task entry | The workspace status bar's left "2 个任务运行中" (2 tasks running) (existing count, `workspace/workspace.rs:1328`); clicking opens the task Popover; non-workspace pages show the same entry at the bottom of the global sidebar; no notification center ([Decided #18](DESIGN_LANGUAGE.md#decided)) |
 | Task Popover | Width 360; each row: type icon, name, source (project / node), progress or stage, elapsed, cancel; completed tasks stay for 10 minutes with "打开结果" (Open result) |
 | Progress | Use determinate progress when a ratio can be computed; otherwise show only the stage name and elapsed time, never a fake percentage; show remaining time only when reliable |
 | Queue | Shows "排队中 · 第 N 位" (Queued · position N); queue order can be reordered by dragging in the Popover (within the same provider) |
 | Cancel | Immediately change the state to "正在取消…" (Cancelling…) and disable the cancel button; becomes "已取消" (Cancelled) once the provider confirms; cancelling does not ask for confirmation |
 | Retry | Failed, interrupted, and result-unknown tasks offer "重试" (Retry) with the original parameters; automatic retry is only for idempotent reads (fetching model lists), at most 3 times, after 1 s, 4 s, 10 s |
-| Completion notice | Source visible: update only at the source (generation reveal); source invisible: Toast "视频已生成" (Video generated) + "查看" (View); app not in foreground: system notification ([Interaction Guidelines · Notifications](UX_GUIDELINES.md#通知横幅与状态)) |
-| Closing the project | When tasks are running, ask "继续在后台运行 / 取消任务" (Keep running in background / Cancel tasks); if generation tasks continue, state is restored when the project is reopened (handling of `Interrupted` and `ResultUnknown` in [Media Presentation · AI Generation States](MEDIA.md#ai-生成状态)) |
+| Completion notice | Source visible: update only at the source (generation reveal); source invisible: Toast "视频已生成" (Video generated) + "查看" (View); app not in foreground: system notification ([Interaction Guidelines · Notifications](UX_GUIDELINES.md#notifications-banners-and-status)) |
+| Closing the project | When tasks are running, ask "继续在后台运行 / 取消任务" (Keep running in background / Cancel tasks); if generation tasks continue, state is restored when the project is reopened (handling of `Interrupted` and `ResultUnknown` in [Media Presentation · AI Generation States](MEDIA.md#ai-generation-states)) |
 
 ## AI Conversations
 
@@ -155,22 +155,22 @@ Rules:
 | Long text | Descriptions in cards and lists max 2 lines; in details, collapsed beyond 8 lines with "展开" (Expand) |
 | Truncation | Names truncate at the end (`truncate()`); paths keep the file name and elide middle directories: "…/角色/主角.png", computed during formatting; every name that may be truncated offers a Tooltip with the full text |
 | Selectable | Conversation content, logs, error details, and metadata values can be selected and copied; button and label text cannot |
-| Numbers and times | See [Copy and Formatting · Data Formats](WRITING.md#数据格式) |
+| Numbers and times | See [Copy and Formatting · Data Formats](WRITING.md#data-formats) |
 
 ## First Run and Empty Projects
 
 | Stage | Rule |
 | --- | --- |
-| Welcome (`welcome`) | Wizard archetype ([Page Layout · H](LAYOUT.md#h-向导与引导)), E3 first step: Hero title, one sentence of value, generated graphic background; subsequent steps: connect a model provider (skippable) → create the first project or open a sample project |
+| Welcome (`welcome`) | Wizard archetype ([Page Layout · H](LAYOUT.md#h-wizard-and-onboarding)), E3 first step: Hero title, one sentence of value, generated graphic background; subsequent steps: connect a model provider (skippable) → create the first project or open a sample project |
 | Skip | Every step can be skipped; after skipping model setup, the first generation attempt is guided to provider settings with an InlineAlert |
 | Getting-started checklist | The top of the home activity column shows three items: "连接模型" (Connect model), "创建项目" (Create project), "完成第一次生成" (Complete the first generation), with completed items checked; disappears when all are done or the user closes it |
 | Empty project | E3 empty state in the center of the canvas: GenerativeArt, a "从一句话开始" (Start with a sentence) input, and three starter template cards; disappears after the first node is added |
 | Empty asset library | The whole grid area is a drop target, with a centered empty state: "把图片、视频、音频拖到这里" (Drag images, videos, and audio here) + "导入…" (Import…) |
-| Celebration | First project creation and first successful generation, once each ([Design Language · Celebration](DESIGN_LANGUAGE.md#庆祝)) |
+| Celebration | First project creation and first successful generation, once each ([Design Language · Celebration](DESIGN_LANGUAGE.md#celebration)) |
 
 ## Error Categories
 
-Errors are classified first, then the channel is decided ([Interaction Guidelines · Notifications](UX_GUIDELINES.md#通知横幅与状态)). Global blocking errors are managed by ErrorCenter (`crates/ui/src/state/errors.rs:53`, `:175` `blocking`).
+Errors are classified first, then the channel is decided ([Interaction Guidelines · Notifications](UX_GUIDELINES.md#notifications-banners-and-status)). Global blocking errors are managed by ErrorCenter (`crates/ui/src/state/errors.rs:53`, `:175` `blocking`).
 
 | Category | Example | Channel | Recovery |
 | --- | --- | --- | --- |
@@ -184,7 +184,7 @@ Errors are classified first, then the channel is decided ([Interaction Guideline
 | External modification | Document changed on disk | InlineAlert Warning at the top of the document | "重新载入" (Reload), "保留我的版本" (Keep my version) |
 | Program error | Unexpected internal error | Toast Error + "复制详情" (Copy details) | The logs page can export a diagnostics bundle |
 
-Rules: a failed save never loses data; error text never blames the user; technical details (error codes, `external_message`) are secondary text and copyable ([Copy and Formatting · Error Messages](WRITING.md#错误信息)).
+Rules: a failed save never loses data; error text never blames the user; technical details (error codes, `external_message`) are secondary text and copyable ([Copy and Formatting · Error Messages](WRITING.md#error-messages)).
 
 ## File and Folder Selection
 
@@ -193,7 +193,7 @@ Rules: a failed save never loses data; error text never blames the user; technic
 | System files | Always use system dialogs (`rfd::AsyncFileDialog` currently, `home/assets.rs:567`; GPUI also has `prompt_for_paths`, `gpui-pre-0.3.15/src/app.rs:2189`); never draw a custom system file browser |
 | Default location | Remember the last directory per purpose (import assets, open project, export are remembered separately) |
 | Type filters | Set extension filters by purpose; the dialog title states the purpose: "选择要导入的素材" (Choose assets to import) |
-| Project assets | Use the in-app asset picker: Dialog `dialog_lg` or an anchored Popover, content MediaGrid 96 × 96 ([Media Presentation · Sizes](MEDIA.md#尺寸)), search and type filter at the top, "添加 3 项" (Add 3 items) at the bottom when multi-select is supported |
+| Project assets | Use the in-app asset picker: Dialog `dialog_lg` or an anchored Popover, content MediaGrid 96 × 96 ([Media Presentation · Sizes](MEDIA.md#sizes)), search and type filter at the top, "添加 3 项" (Add 3 items) at the bottom when multi-select is supported |
 | Path field | Read-only path text (middle-elided) + "选择…" (Choose…) button + "在访达中显示" (Show in Finder) icon button; error text below the field when the path is invalid |
 
 ## Badges, Counts, and Status Dots
@@ -203,7 +203,7 @@ Rules: a failed save never loses data; error text never blames the user; technic
 | Status dot | Persistent state of an object (running, failed, connected) | 6 px (lists, tables) / 8 px (node header, `node_card.rs:26`); color from `status.*`; must have text or a Tooltip beside it |
 | Count badge | Quantity needing attention (3 to review, 2 failed) | Height 16, min width 16, horizontal padding 4, `Metadata` 10/14; neutral background `state.pressed`; use an `accent.default` background only when "the user must act"; over 99 shows "99+" |
 | Inline count | Collection size (24 projects) | No background, `Metadata` `text.muted`, right after the label |
-| StatusBadge | Status in tables and details | See [Component Interfaces · StatusBadge](COMPONENTS.md#statusbadge-与-statusdot) |
+| StatusBadge | Status in tables and details | See [Component Interfaces · StatusBadge](COMPONENTS.md#statusbadge-and-statusdot) |
 
 A status dot and a count badge never appear on the same object at once; the concept of "unread" does not exist in Openflow, so no unread red dots are designed.
 
@@ -232,7 +232,7 @@ Openflow is a local single-user app with no account avatars.
 
 ## Illustrations and Empty-State Art
 
-- No bitmap illustrations; empty states and placeholder graphics are always generated by GenerativeArt from theme tokens ([Design Language · Generative Art](DESIGN_LANGUAGE.md#生成图形)).
+- No bitmap illustrations; empty states and placeholder graphics are always generated by GenerativeArt from theme tokens ([Design Language · Generative Art](DESIGN_LANGUAGE.md#generative-art)).
 - Page-level empty state (E1 and above): GenerativeArt 160 × 120 + title + description + one action.
 - In-region empty states and E0 pages: only a 32 icon, no generated graphics.
 - Only one empty state per screen has art.
@@ -243,7 +243,7 @@ There are no chart screens currently. When usage, cost, or run statistics appear
 
 - Use Kit `chart` (`gpui-component-0.12.0/src/chart/`).
 - A single series uses `accent.default`; multiple series by provider or type use category colors, no more than 6 series; axes and ticks `Metadata` `text.muted`; grid lines `border.hairline`.
-- Value formats and units in [Copy and Formatting · Data Formats](WRITING.md#数据格式); a readable numeric summary must accompany the chart, not just the graphic.
+- Value formats and units in [Copy and Formatting · Data Formats](WRITING.md#data-formats); a readable numeric summary must accompany the chart, not just the graphic.
 - Expressiveness is E0: no gradient fills, no entrance animation.
 
 ## Canvas Interaction
@@ -258,18 +258,18 @@ There are no chart screens currently. When usage, cost, or run statistics appear
 | Zoom range | 20%–800% (`contracts.rs:309-310`); the zoom bar shows the percentage, and the menu offers 25 / 50 / 100 / 200%, "适应全部" (Fit all), "适应选区" (Fit selection) | — |
 | Detail by zoom level | ≥ 50% full card; 25%–50% simplified card; < 25% color block (`canvas/projection.rs:16`, `:422-429`) | — |
 | Pan | Space + drag, middle-mouse drag, two-finger scroll; the pan cursor is grab | — |
-| Minimap | Bottom right 168 × 104 ([Design Spec](DESIGN_SPEC.md#切换导航与工具栏)), using `node_graph::MiniMap` (`library/node-graph/src/minimap.rs:57`); hides automatically when the whole graph is in the viewport; click to jump | Component exists, canvas panel does not show it yet |
-| Connections | Cubic Bézier; `canvas.edge` by default, `canvas.edge_active` on hover and related selection; active connections glow during a run ([Design Language · Motion Patterns](DESIGN_LANGUAGE.md#动效模式)) | — |
+| Minimap | Bottom right 168 × 104 ([Design Spec](DESIGN_SPEC.md#choices-navigation-and-toolbars)), using `node_graph::MiniMap` (`library/node-graph/src/minimap.rs:57`); hides automatically when the whole graph is in the viewport; click to jump | Component exists, canvas panel does not show it yet |
+| Connections | Cubic Bézier; `canvas.edge` by default, `canvas.edge_active` on hover and related selection; active connections glow during a run ([Design Language · Motion Patterns](DESIGN_LANGUAGE.md#motion-patterns)) | — |
 | Ports | Category color by data type; connectable ports highlight while dragging a connection, non-connectable ports at 35% opacity; snap radius 20 (`connection_radius`, `contracts.rs:313`) | — |
 | Node states | Idle, queued, running (status dot pulse 1400 ms, `node_card.rs:27`), success, failed, expired (upstream changed; show `triangle-alert` 12 + Tooltip "输入已变化，需要重新运行" (Input changed; needs to run again) after the title), disabled (50% overall opacity), selected, hovered, connection target | — |
-| Add node | Double-click empty space or `Tab`… and other shortcuts, added after the conflict check in [Interaction Guidelines · Keyboard](UX_GUIDELINES.md#键盘与无障碍); the menu has search, grouped by category with category-colored dots | — |
+| Add node | Double-click empty space or `Tab`… and other shortcuts, added after the conflict check in [Interaction Guidelines · Keyboard](UX_GUIDELINES.md#keyboard-and-accessibility); the menu has search, grouped by category with category-colored dots | — |
 | Copy and paste | `Cmd/Ctrl+C/V`; paste at the pointer position, offset 24 units when the pointer is not over the canvas; `Cmd/Ctrl+D` duplicates | Clipboard payload `ClipboardPayload` (`crates/canvas`) |
 | Delete | `Delete` / `Backspace` (`canvas/panel.rs:1626`), executes directly + undo Toast | — |
 | Empty canvas | E3 empty state, see [First Run and Empty Projects](#first-run-and-empty-projects) | — |
 
 ## Multiple Windows
 
-Openflow has only one main window ([Decided #17](DESIGN_LANGUAGE.md#已决定)): a second launch is handed to the running instance by `shell/single_instance.rs`. Dialog, Sheet, and the viewer are all in-window overlays and do not open new system windows; only system file dialogs and system notifications are separate system UI. Window position, size, and fullscreen state persist (`shell/root.rs:667-690`), and on restore, if the original display no longer exists, the window centers on the primary display (`shell/menu_and_window.rs:102-117`).
+Openflow has only one main window ([Decided #17](DESIGN_LANGUAGE.md#decided)): a second launch is handed to the running instance by `shell/single_instance.rs`. Dialog, Sheet, and the viewer are all in-window overlays and do not open new system windows; only system file dialogs and system notifications are separate system UI. Window position, size, and fullscreen state persist (`shell/root.rs:667-690`), and on restore, if the original display no longer exists, the window centers on the primary display (`shell/menu_and_window.rs:102-117`).
 
 ## Performance Budgets
 
@@ -282,7 +282,7 @@ Openflow has only one main window ([Decided #17](DESIGN_LANGUAGE.md#已决定)):
 | Animated properties | Only opacity, color, and position/size of small elements; no per-frame relayout of large areas (sidebar collapse uses Kit's clip-width transition) |
 | Lists | Virtualize beyond 200 items; at most one screen of new rows per frame while scrolling |
 | Canvas | Pan and zoom keep 60 fps with 1000 nodes; thumbnails are not loaded below 25% zoom |
-| Images | See [Media Presentation · Performance](MEDIA.md#性能) |
+| Images | See [Media Presentation · Performance](MEDIA.md#performance) |
 | AI conversations | While streaming, only the last unclosed block is reflowed |
 
 The work counters in `crates/ui/src/perf.rs` (node view model rebuilds, projection runs, conversation row re-measurement, etc.) are used to confirm these budgets in benchmarks; the large-graph benchmark is `library/node-graph/examples/large_graph.rs`.

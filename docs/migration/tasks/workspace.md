@@ -11,7 +11,7 @@
 3. Use the dependencies and features fixed by T1. When a dependency addition, a lockfile change or a contract change is needed, hand it to the module owner.
 4. Before implementing, read the legacy symbols listed for each task with `git show master:<path>`. Migrate only desktop behavior and data formats. All disk tests use temporary directories, and every compatibility fixture is first stripped of real paths, credentials and user content.
 5. IO is dispatched by `app`'s Tokio runtime to the blocking thread pool. Acquire permits before submitting background IO, release and re-resolve when waiting conditions change, and perform operations on safely opened handles.
-6. Logging goes through the interface exported by `logging`, and blocking closures inherit the caller's span. Apart from the events listed per task, errors are logged once by the handler. Convert stable error codes through `types::AppError`; interface text is in [UI localization](../modules/ui.md#多语言).
+6. Logging goes through the interface exported by `logging`, and blocking closures inherit the caller's span. Apart from the events listed per task, errors are logged once by the handler. Convert stable error codes through `types::AppError`; interface text is in [UI localization](../modules/ui.md#localization).
 7. For each task run `cargo build -p workspace --locked` and that task's tests. T1 runs one build without `--locked` the first time it resolves the manifest.
 
 ## 3. Dependency graph and parallel batches
@@ -52,7 +52,7 @@
 ### T0 Platform prototype
 
 - **Purpose** Verify that the primitives satisfy the path, safe publishing and persistable permission contracts, so an opened directory capability is not simulated with absolute multi-segment paths.
-- **Prerequisites** None. Read the module spec and [migration plan §3](../MIGRATION_PLAN.md#3-模块迁移与依赖选型).
+- **Prerequisites** None. Read the module spec and [migration plan §3](../MIGRATION_PLAN.md#3-module-migration-and-dependency-selection).
 - **Files** Create `workspace-probe/Cargo.toml` and `workspace-probe/tests/platform.rs` in a separate temporary directory. Put the prototype and build artifacts in a temporary directory.
 - **Interfaces** Test only single-segment no-follow opening, exclusive creation in the same parent directory, overwrite, exclusive rename of files and directories, object identity and user-only permissions. The probe exposes no interface to business crates.
 - **Steps**
@@ -61,7 +61,7 @@
   2. Use `rustix` 1.1.6 `fs` from the lockfile to verify the handle-relative exclusive flag of `renameat_with` on macOS. Check both the overwrite-target and no-overwrite-target paths, and that the source and destination handles are bound during the change.
   3. Check directory entry name comparison on the APFS default case-insensitive volume and on a case-sensitive volume. Use parent directory enumeration and handle identity matching to obtain the real on-disk name, and distinguish hard links by name; cover case, Unicode equivalence and different hard links in the same parent directory. Return `UnsupportedFilesystem` when one inode has multiple hard links and the requested name is not the on-disk spelling. Verify that the directory entry key remains equivalent after atomic overwrite replaces the file identity.
   4. Use `std::fs::File::try_lock` to verify two-process mutual exclusion, release on process exit and aliases of the same root, and verify `0600` creation and reopening. Record directory sync support and power-loss durability boundaries.
-  5. Check the maintenance, license, chosen features and target toolchain of new dependencies per [migration plan §3](../MIGRATION_PLAN.md#3-模块迁移与依赖选型). For `sha2`, verify raw byte digests; for `notify`, verify the target platform backend; for `zip`, verify Stored and Deflate, which legacy packages actually use, plus limits and integrity checks during extraction. Hand the accepted versions and minimal feature list to T1.
+  5. Check the maintenance, license, chosen features and target toolchain of new dependencies per [migration plan §3](../MIGRATION_PLAN.md#3-module-migration-and-dependency-selection). For `sha2`, verify raw byte digests; for `notify`, verify the target platform backend; for `zip`, verify Stored and Deflate, which legacy packages actually use, plus limits and integrity checks during extraction. Hand the accepted versions and minimal feature list to T1.
 
 - **Cautions** An external process can modify the same file between the final revision check and the replacement, so a compare-and-swap with an external process cannot be claimed. The overwrite semantics of `Dir::rename` cannot serve as exclusive directory publishing. When any primitive does not meet the constraints, record the failing command and platform and hand it to the owner; the affected platform must not be replaced by string checks, copy-then-delete or silent degradation. No product logging and no i18n; the probe only outputs test results.
 - **Tests** `nofollow_is_bound_to_open_parent` uses a barrier to replace the root directory and an intermediate component. `atomic_publish_never_exposes_partial_or_overwrites_exclusive_target` concurrently overwrites and exclusively publishes files and directories. `entry_slot_survives_replacement` and `native_lease_excludes_other_process` verify steps 3 and 4.
@@ -72,7 +72,7 @@
 - **Purpose** Pin dependencies, module interfaces and file ownership.
 - **Prerequisites** T0's verified platform primitives and dependencies. `types` provides the three public items above.
 - **Files** Modify the root `Cargo.lock`, `crates/workspace/Cargo.toml`, `crates/workspace/src/workspace.rs` and `crates/workspace/src/contracts.rs`; create the remaining `src/` files in the final file tree.
-- **Interfaces** `workspace.rs` uses private module declarations, keeps `pub mod contracts;` and `pub use contracts::*;`. `contracts.rs` re-exports [all public types of the module spec](../modules/workspace.md#对外提供) from the files that own them.
+- **Interfaces** `workspace.rs` uses private module declarations, keeps `pub mod contracts;` and `pub use contracts::*;`. `contracts.rs` re-exports [all public types of the module spec](../modules/workspace.md#provided) from the files that own them.
 - **Steps**
 
   1. Keep the current `types` and `logging` path dependencies. Reuse the lockfile versions of the already pinned `tokio`, `uuid`, `serde_json`, `thiserror` and the test-only `tempfile`; enable `preserve_order` for `serde_json`, use `rt`, `sync`, `time` and `macros` for `tokio` and additionally `rt-multi-thread` for tests, and `v4` for `uuid`. The platform wrapper uses `cap-std` / `cap-fs-ext` 4.0.3 and `rustix` 1.1.6 (`fs`); `sha2` 0.11.3, `notify` 9.0.0 and `zip` 9.9.0 use `default-features = false` with `deflate-flate2-zlib-rs`.

@@ -154,12 +154,12 @@ A screen has only one solid primary button: when several cards on a settings pag
 | Narrow window | When the window width < 1100, collapse to the icon rail by default; when the user expands it, it overlays the content and collapses when clicking outside |
 | Drag to resize | During dragging only the preview width updates, with one commit on release; double-clicking the divider restores the default width |
 
-The workspace left file panel and the AI sidebar follow the same collapse rules: left panel `Cmd/Ctrl+B`, AI sidebar `Cmd/Ctrl+J` (`crates/ui/src/workspace/workspace.rs:36-37`); width ranges, yield order, and persistence are in [Page Layout · Splits](LAYOUT.md#分栏).
+The workspace left file panel and the AI sidebar follow the same collapse rules: left panel `Cmd/Ctrl+B`, AI sidebar `Cmd/Ctrl+J` (`crates/ui/src/workspace/workspace.rs:36-37`); width ranges, yield order, and persistence are in [Page Layout · Splits](LAYOUT.md#splits).
 
 ### Tabs and Breadcrumbs
 
 - Workspace top bar breadcrumbs: `project name / file name`, `Control` 13, project name 500, file name 400, clickable segments in link style.
-- Document tabs: solid rounded variant ([Design Spec · Choices, Navigation, and Toolbars](DESIGN_SPEC.md#切换导航与工具栏)), each tab has a close button; when unsaved, a dot appears where the close button would be, becoming a close button on hover.
+- Document tabs: solid rounded variant ([Design Spec · Choices, Navigation, and Toolbars](DESIGN_SPEC.md#choices-navigation-and-toolbars)), each tab has a close button; when unsaved, a dot appears where the close button would be, becoming a close button on hover.
 
 ## Lists, Tables, and Cards
 
@@ -167,7 +167,7 @@ The workspace left file panel and the AI sidebar follow the same collapse rules:
 | --- | --- | --- |
 | List | Single main attribute, scannable items (file tree, search results, recent projects, menus) | Row height from the `list_row_height` Size row; interactive rows at least 22; stable left icon column and right trailing action column |
 | Table | Comparing multiple attributes (models, logs, MCP servers) | Row height from `table_row_height`; fixed header, `surface.sunken`, `Caption` `text.secondary`; numbers, times, and IDs use `Metadata`; the status column uses StatusBadge; empty values `—`; first column weight 500 |
-| Card grid | Visual objects (projects, assets, quick start) | Minimum card width 240 (projects) / assets by density 120 / 180 / 260 ([Media Presentation · Views and Density](MEDIA.md#视图与密度)), columns = floor((available width + gap) / (minimum width + gap)), column widths equal; when there are fewer projects than columns keep the column width without stretching; gap 16 |
+| Card grid | Visual objects (projects, assets, quick start) | Minimum card width 240 (projects) / assets by density 120 / 180 / 260 ([Media Presentation · Views and Density](MEDIA.md#views-and-density)), columns = floor((available width + gap) / (minimum width + gap)), column widths equal; when there are fewer projects than columns keep the column width without stretching; gap 16 |
 
 Rules:
 
@@ -179,7 +179,7 @@ Rules:
 
 ## Interaction States
 
-State priority: disabled > pressed > hover > default; selected is a persistent state that stacks with the previous four; keyboard focus is drawn independently and visible together with hover and selection. Hover and pressed overlays are immediate discrete styles; changes to selection, switch, and enabled states transition per `motion.normal` (see [Design Language · Feasibility Boundaries](DESIGN_LANGUAGE.md#gpui-可行性边界)). Cursor rules are in [Design Language · Cursors](DESIGN_LANGUAGE.md#光标).
+State priority: disabled > pressed > hover > default; selected is a persistent state that stacks with the previous four; keyboard focus is drawn independently and visible together with hover and selection. Hover and pressed overlays are immediate discrete styles; changes to selection, switch, and enabled states transition per `motion.normal` (see [Design Language · Feasibility Boundaries](DESIGN_LANGUAGE.md#gpui-feasibility-boundaries)). Cursor rules are in [Design Language · Cursors](DESIGN_LANGUAGE.md#cursors).
 
 | Component family | Hover | Pressed | Keyboard focus | Selected / Open | Disabled | Loading |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -224,12 +224,12 @@ Focus rings are uniform: width `focus_ring_width()` 2 px, color `border.focus`; 
 - In a Dialog, Enter triggers the primary action (when focus is not in a Textarea), and Esc equals cancel; focus enters the first field on open and returns to the trigger after close.
 - Icon buttons must have an accessible name; state must not be conveyed by color alone, and a status dot must have text or a Tooltip beside it.
 - Text contrast: body text ≥ 4.5:1, `text.muted` only for supporting text (theme contrast tests live in `library/theme/src/contrast.rs`).
-- Respect the system reduce motion setting, see [Design Language · Reduced Motion](DESIGN_LANGUAGE.md#减弱动效).
+- Respect the system reduce motion setting, see [Design Language · Reduced Motion](DESIGN_LANGUAGE.md#reduced-motion).
 - All visible text is localized (`t!(...)`); accessible names may stay in English (`crates/AGENTS.md` component design rule 5).
 
 ## Motion Placement
 
-Pattern parameters are in [Design Language · Motion Patterns](DESIGN_LANGUAGE.md#动效模式). Locations not listed here get no motion.
+Pattern parameters are in [Design Language · Motion Patterns](DESIGN_LANGUAGE.md#motion-patterns). Locations not listed here get no motion.
 
 | Pattern | Where used |
 | --- | --- |

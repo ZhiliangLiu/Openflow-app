@@ -8,7 +8,7 @@ Terms used in this document:
 
 | Term | Meaning |
 |---|---|
-| Prototype frame ID | The node ID of each screen's dark / light versions in the Figma file `Openflow` (`DoruiFxLIlXrBfCn0tEFkG`), `Theme / 05 · Screens`; the full index is in [ui specification › Prototypes and design sources](../modules/ui.md#原型与设计源). |
+| Prototype frame ID | The node ID of each screen's dark / light versions in the Figma file `Openflow` (`DoruiFxLIlXrBfCn0tEFkG`), `Theme / 05 · Screens`; the full index is in [ui specification › Prototypes and design sources](../modules/ui.md#prototype-and-design-source). |
 | Kit theme | `gpui_kit::component::Theme`; projected by `theme::install` and adjusted through `Theme::update` for `font_size` (which drives `window.rem_size()`). `Theme::global_mut` must not be modified directly. |
 | Workload counter | Deterministic statistics recorded by `crates/ui/src/perf.rs` (rebuilt node count, `GraphData::replace` call count, projection count, transcript refresh rows, session notification count), asserted by CI under `TestAppContext`. |
 | Detail level | `node-graph`'s `DetailLevel::{Full, Simplified}`, plus the color-block layer that `ui` further distinguishes under `Simplified` when `zoom < 0.25`. |
@@ -44,24 +44,24 @@ Dependencies:
 - `UI-6`, `UI-7` and `UI-8` need `UI-5` (they proceed in parallel; `UI-6` and `UI-7` start against the `U1` stubs and the `U9` fakes before `app`'s `U2` and `U6` merge).
 - `UI-9`, `UI-10`, `UI-11a` and `UI-13` need `UI-5` and `UI-P`.
 - `UI-12` needs `UI-11a` (merging first, independently of `UI-11b`).
-- `UI-11b` needs `UI-9`, `UI-11a`, `UI-12` and [node-graph task specification T10](node-graph.md#t10-宿主交互与连线表现扩展).
+- `UI-11b` needs `UI-9`, `UI-11a`, `UI-12` and [node-graph task specification T10](node-graph.md#t10-host-interaction-and-edge-presentation-extensions).
 - `UI-14`, `UI-15a`, `UI-16`, `UI-17`, `UI-18`, `UI-19`, `UI-20` and `UI-21` need wave 3c (`UI-11b`, `UI-12`, `UI-13`, `UI-10`); the corresponding real `app` implementation tasks are in parentheses, and work can start against the `U1` contract stubs and the `U9` test fixtures before they merge.
 - `UI-15b` needs `UI-15a` and `app`'s `U2`, `U3`, `U4` and `U11`.
 - `UI-F` needs `UI-1` and is accepted with synthesized frame fixtures; it can be delivered before the media and scene business implementations.
-- `UI-22` needs wave 4b, `UI-F` and [app U14](app.md#u14-播放器与媒体工具装配). `UI-24` may come before or after; `UI-22`'s playback and local processing acceptance uses a configured system FFmpeg.
+- `UI-22` needs wave 4b, `UI-F` and [app U14](app.md#u14-player-and-media-tool-assembly). `UI-24` may come before or after; `UI-22`'s playback and local processing acceptance uses a configured system FFmpeg.
 - `UI-23` and `UI-24` need wave 4b and their respective business assembly.
-- `UI-25a` needs wave 4b, `UI-F` and [app U15](app.md#u15-离屏场景预览与取景). `UI-25b` needs wave 4b and [app U16](app.md#u16-白模预演会话与画布装配). The two are accepted separately.
+- `UI-25a` needs wave 4b, `UI-F` and [app U15](app.md#u15-offscreen-scene-preview-and-framing). `UI-25b` needs wave 4b and [app U16](app.md#u16-white-model-preview-sessions-and-canvas-assembly). The two are accepted separately.
 - `UI-26` needs wave 4b (native menus and packaging do not depend on undelivered modules; no rework is needed after wave 5 integrates).
 - `UI-27` runs the first acceptance round after waves 0–4b and `UI-26` are complete. After wave 5 merges, rerun the final acceptance and verify wave 5's real capabilities.
 
-| Wave | Tasks that can run in parallel | Must be merged before starting | Cross-module prerequisites ([app task specification §9](app.md#9-界面支撑接口) and others) |
+| Wave | Tasks that can run in parallel | Must be merged before starting | Cross-module prerequisites ([app task specification §9](app.md#9-ui-support-interfaces) and others) |
 |---|---|---|---|
 | 0 | `UI-1` scaffolding, cross-module stub signatures and dependency locking | None | `app` `U1` (provides all re-exports and method stubs) |
 | 1 | `UI-2` i18n and error/stage mapping, `UI-3` platform ports, `UI-4` app state bridge and preferences, `UI-P` performance fixtures and benchmark skeleton | `UI-1` | `UI-4` needs `U2` before merging; `UI-P` needs `U9` |
 | 2 | `UI-5` home shell, routing and motion policy, `UI-6` home page A1 and the blockout previs entry, `UI-7` projects page and new project A2–A6/A8, `UI-8` global command palette A7 | Wave 1 (`UI-6`–`UI-8` can proceed in parallel with `UI-5` against `UI-1` pre-declared signatures and merge after `UI-5`) | Real integration for `UI-6`/`UI-7` needs `U2` and `U6` |
 | 3a | `UI-9` workspace shell and tabs, `UI-10` file tree and outline, `UI-11a` canvas incremental projection and reference index, `UI-13` canvas save conflicts and external changes | `UI-5`, `UI-P` | `UI-9` export needs `U6` |
 | 3b | `UI-12` node card skeleton, thumbnail cache and basic built-in nodes | `UI-11a` | None |
-| 3c | `UI-11b` canvas panel interaction, edge presentation and the 1000-node benchmark | `UI-9`, `UI-11a`, `UI-12` | `U6`, `U7`, [node-graph T10](node-graph.md#t10-宿主交互与连线表现扩展) |
+| 3c | `UI-11b` canvas panel interaction, edge presentation and the 1000-node benchmark | `UI-9`, `UI-11a`, `UI-12` | `U6`, `U7`, [node-graph T10](node-graph.md#t10-host-interaction-and-edge-presentation-extensions) |
 | 4a | `UI-14` document panel and full-text search and replace, `UI-15a` session transcript model and the million-character benchmark, `UI-16` asset library and image viewer, `UI-17` run orchestration and generation nodes/cost confirmation/B3, `UI-18` settings shell/appearance/general/personalization/developer/about, `UI-19` text and media models/balance, `UI-20` connector settings, `UI-21` logs and diagnostics | Wave 3c | `UI-14` needs `U5`/`U10`; `UI-16` needs `U7`; `UI-17` needs `U8`; `UI-18` personalization needs `U11`; `UI-19` needs `U4`; complete `UI-20` operations follow [`issues/app-connectors-integration.md`](../../../issues/app-connectors-integration.md) |
 | 4b | `UI-15b` full AI assistant view (cards, composer, history, automations) | `UI-15a` | `U2`, `U3`, `U4`, `U11` (`agentNodeTools`) |
 | Independent prerequisite | `UI-F` frame compositing shared by video and offscreen preview | `UI-1` | None |
@@ -169,7 +169,7 @@ Data flow invariants:
 ### UI-1 Scaffolding, cross-module stub signatures and dependency locking
 
 - **Purpose**　Fix in one pass the new workspace dependencies, the `crates/ui` library and executable targets, the startup order, all sibling module file stubs without `mod.rs`, the cross-wave `pub(crate)` dispatch signatures and all 21 locale file stubs, so that every later wave can proceed in parallel in independent files without conflicts.
-- **Prerequisites**　[app task specification U1](app.md#u1-脚手架重导出与公共契约) has merged (or this task creates stubs against existing signatures first and links as soon as `U1` merges). Read the window bootstrap in `library/theme/examples/gallery.rs` and `library/node-graph/examples/large_graph.rs`, and the startup arguments and default data directory logic in `master:apps/desktop/src/index.ts`.
+- **Prerequisites**　[app task specification U1](app.md#u1-scaffolding-re-exports-and-public-contract) has merged (or this task creates stubs against existing signatures first and links as soon as `U1` merges). Read the window bootstrap in `library/theme/examples/gallery.rs` and `library/node-graph/examples/large_graph.rs`, and the startup arguments and default data directory logic in `master:apps/desktop/src/index.ts`.
 - **Files**
 
 | Path | Action | Notes |
@@ -231,7 +231,7 @@ Pre-declare the following cross-wave `pub(crate)` stubs in the corresponding par
 ### UI-2 i18n foundation and error/stage mapping
 
 - **Purpose**　Establish `rust-i18n` language switching, `AppError` stable error code mapping, `StageCode` stage code mapping and `theme` handoff entries, ensuring that every visible string, error and progress bar in the application is neither hardcoded nor missing.
-- **Prerequisites**　`UI-1`; read [ui specification › Localization](../modules/ui.md#多语言), [app specification › Events and errors](../modules/app.md#事件与错误), [theme task specification › UI localization handoff](theme.md) and the "Events and errors" sections of each delivered business module (`types`, `workspace`, `canvas`, `providers`, `agent`, `connectors`, `logging`); use `git show master:packages/i18n/src/locales/{en,zhCn}.json` to check the reused legacy keys.
+- **Prerequisites**　`UI-1`; read [ui specification › Localization](../modules/ui.md#localization), [app specification › Events and errors](../modules/app.md#events-and-errors), [theme task specification › UI localization handoff](theme.md) and the "Events and errors" sections of each delivered business module (`types`, `workspace`, `canvas`, `providers`, `agent`, `connectors`, `logging`); use `git show master:packages/i18n/src/locales/{en,zhCn}.json` to check the reused legacy keys.
 - **Files**
 
 | Path | Action | Notes |
@@ -276,7 +276,7 @@ pub fn localize_palette_error(error: &theme::PaletteError) -> String;
   - `external_message` is untrusted remote text: never write it to logs, and render it in a secondary quotation style in the UI.
   - Three consecutive periods `...` are strictly forbidden; always use a single ellipsis `…`.
 - **Logging**　When an error code or stage code is not mapped, log `logging::warn!(code = %code, "missing i18n key")` the first time each unique code is seen (deduplicate with `Mutex<HashSet<String>>` to prevent flooding).
-- **i18n**　Write all error codes, stage codes and handoff keys in `crates/ui/locales/errors.yml`; the new critical `app.*` error codes and all stage codes follow (the remaining `workspace.*`/`canvas.*` reuse the table in [ui specification › Localization](../modules/ui.md#多语言), and `providers.*`/`agent.*`/`connectors.*` are checked item by item against the "Events and errors" section of the corresponding module document):
+- **i18n**　Write all error codes, stage codes and handoff keys in `crates/ui/locales/errors.yml`; the new critical `app.*` error codes and all stage codes follow (the remaining `workspace.*`/`canvas.*` reuse the table in [ui specification › Localization](../modules/ui.md#localization), and `providers.*`/`agent.*`/`connectors.*` are checked item by item against the "Events and errors" section of the corresponding module document):
 
 | Key | en | zh-CN | Reused legacy key |
 |---|---|---|---|
@@ -349,7 +349,7 @@ pub fn build_platform_ports(bridge: Arc<UiPortBridge>) -> app::PlatformPorts;
 ### UI-4 App state bridge, preferences and error center
 
 - **Purpose**　Establish `AppState` (the sole subscriber of `AppHandle`, coalescing and dispatching events per frame), `UiPreferences` (500 ms coalesced settings commits, conflict replay, synchronized theme/scale/language) and `ErrorCenter` (5-second deduplication by code and object, with notification/dialog tiers), providing a narrow-grained state source for all views.
-- **Prerequisites**　`UI-1`, `UI-2`, `UI-3`; [app U2](app.md#u2-同步待处理读取与进度事件合并) is needed before merging (until then, develop against the `U1` stubs and the `U9` fakes). Read `master:apps/web/src/stores/settings.ts` to check all legacy settings key names and defaults.
+- **Prerequisites**　`UI-1`, `UI-2`, `UI-3`; [app U2](app.md#u2-synchronous-pending-reads-and-progress-event-coalescing) is needed before merging (until then, develop against the `U1` stubs and the `U9` fakes). Read `master:apps/web/src/stores/settings.ts` to check all legacy settings key names and defaults.
 - **Files**
 
 | Path | Action | Notes |
@@ -435,7 +435,7 @@ impl ErrorCenter {
 ### UI-P Performance fixtures, workload counters and dual benchmark skeleton
 
 - **Purpose**　Put in place in wave 1 the deterministic performance fixture generator, CI-assertable workload counters and the `canvas_bench` / `chat_bench` real-window benchmark frameworks, so later canvas and conversation tasks can continuously measure against budgets from the day they start.
-- **Prerequisites**　`UI-1`, [app U9](app.md#u9-界面测试支撑); read `library/node-graph/examples/large_graph.rs` and reuse its `--bench` timing and statistics output format.
+- **Prerequisites**　`UI-1`, [app U9](app.md#u9-ui-test-support); read `library/node-graph/examples/large_graph.rs` and reuse its `--bench` timing and statistics output format.
 - **Files**
 
 | Path | Action | Notes |
@@ -564,7 +564,7 @@ impl AppShell {
 ```
 
 - **Steps**
-  1. In `crates/ui/src/motion.rs` implement `MotionPolicy` and wrappers for all motion primitives: define the three duration tiers per [ui specification › Visual and interaction experience](../modules/ui.md#视觉与交互体验) (`Fast = 100 ms` / `Normal = 180 ms` / `Emphasis = 260 ms`), the standard easing (`Easing::EaseOut` for enter / `Easing::EaseIn` for exit / `Easing::EaseInOut` for layout transitions, or `Easing::CubicBezier`), and wrap `Presence`, `MotionReveal::new(id, progress, child)` (driven by `Transition`/`Presence` with a normalized `progress: f32`), `Keyframes`, `Stagger` and `Transition`; `MotionPolicy::from_app(cx)` reads `cx.reduce_motion()` directly (automatically synchronized to the system reduce motion setting by `gpui_kit::init(cx)` and deterministic under the test scheduler), and when `reduced_motion == true` durations are zero and `allows_ambient() == false`; tests switch `MotionPolicy` and all Kit motion primitives through `gpui_kit::base::set_reduce_motion_preference` or `cx.set_reduce_motion(true)`.
+  1. In `crates/ui/src/motion.rs` implement `MotionPolicy` and wrappers for all motion primitives: define the three duration tiers per [ui specification › Visual and interaction experience](../modules/ui.md#visual-and-interaction-experience) (`Fast = 100 ms` / `Normal = 180 ms` / `Emphasis = 260 ms`), the standard easing (`Easing::EaseOut` for enter / `Easing::EaseIn` for exit / `Easing::EaseInOut` for layout transitions, or `Easing::CubicBezier`), and wrap `Presence`, `MotionReveal::new(id, progress, child)` (driven by `Transition`/`Presence` with a normalized `progress: f32`), `Keyframes`, `Stagger` and `Transition`; `MotionPolicy::from_app(cx)` reads `cx.reduce_motion()` directly (automatically synchronized to the system reduce motion setting by `gpui_kit::init(cx)` and deterministic under the test scheduler), and when `reduced_motion == true` durations are zero and `allows_ambient() == false`; tests switch `MotionPolicy` and all Kit motion primitives through `gpui_kit::base::set_reduce_motion_preference` or `cx.set_reduce_motion(true)`.
   2. Define global GPUI `actions!` (`OpenCommandPalette`, `OpenSettings`, `NewProject`, `OpenProject`, `CloseTab`, `ReopenClosedTab`, `NextTab`, `PrevTab`, `ToggleLeftSidebar`, `ToggleAgentPanel`, `ToggleSplitMode`) and `bind_global_keys(cx)`, registering `key_context("AppShell")` and `on_action` handlers in `AppShell::new`.
   3. Implement startup route decisions: if `AppSnapshot::project()` has an opened project, enter `Route::Workspace`; otherwise if `list_projects` is empty, enter `Route::Projects` (showing A5 welcome); if there are recent projects, enter `Route::Home`. When entering `Settings`, remember the predecessor route and restore it on "Back"; entering settings again returns to the last visited `SettingsSection`.
   4. Build `HomeShell`: use `h_flex().items_stretch().size_full()` combining the `Sidebar` and the main content area `div().flex_1().min_w_0().min_h_0()`. The sidebar is 240 px wide; clicking the collapse button collapses it to 72 px through a `Transition` (180 ms `Easing::EaseOut`, instant when `reduced_motion`); the window auto-collapses when it is ≤ 900 px wide; switching navigation items scrolls the main content container back to the top.
@@ -609,7 +609,7 @@ impl AppShell {
 ### UI-6 Home page (A1) and blockout previs home entry
 
 - **Purpose**　Implement home page A1 (greeting, creation input, 10 rotating placeholder phrases, attachment rules, 4 quick-start cards, 3 continue-creating cards, task queue, Agent activity, tip cards) and the blockout previs home form entry, so that users can start creating from a single description as soon as they open the app and keep an overview of in-flight tasks.
-- **Prerequisites**　`UI-5`; real covers and snapshots depend on [app U2](app.md#u2-同步待处理读取与进度事件合并) and [app U6](app.md#u6-项目概览改名导出与画布排版) (develop against `U1`/`U9` fakes until merged). Read `master:apps/web/src/pages/home/pages/home/index.vue` and `master:apps/web/src/pages/home/pages/trumanMap/*`. Compare against prototype frames: A1 dark `34:14089` / light `39:20028`.
+- **Prerequisites**　`UI-5`; real covers and snapshots depend on [app U2](app.md#u2-synchronous-pending-reads-and-progress-event-coalescing) and [app U6](app.md#u6-project-overview-rename-export-and-canvas-arrangement) (develop against `U1`/`U9` fakes until merged). Read `master:apps/web/src/pages/home/pages/home/index.vue` and `master:apps/web/src/pages/home/pages/trumanMap/*`. Compare against prototype frames: A1 dark `34:14089` / light `39:20028`.
 - **Files**
 
 | Path | Action | Notes |
@@ -690,7 +690,7 @@ impl TrumanMapHomeView {
 ### UI-7 Projects page, new project and welcome/empty states (A2–A6, A8)
 
 - **Purpose**　Implement the project list/grid page (search, sort, paging, open/rename/export archive/relocate/remove), the new project and non-empty directory conflict dialog (A4/A8), plus the first-run welcome (A5) and the project empty state (A6).
-- **Prerequisites**　`UI-5`; real overview/rename/export of unopened projects depend on [app U6](app.md#u6-项目概览改名导出与画布排版). Read `master:apps/web/src/pages/home/pages/projects/*` and `master:apps/web/src/pages/hello/index.vue`. Compare against prototype frames: A2 `39:14983`/`39:20882`, A3 `39:15230`/`39:21028`, A4 `39:15515`/`39:21204`, A5 `39:15658`/`39:21372`, A6 `39:15837`/`39:21437`, A8 `40:28599`/`41:29140`.
+- **Prerequisites**　`UI-5`; real overview/rename/export of unopened projects depend on [app U6](app.md#u6-project-overview-rename-export-and-canvas-arrangement). Read `master:apps/web/src/pages/home/pages/projects/*` and `master:apps/web/src/pages/hello/index.vue`. Compare against prototype frames: A2 `39:14983`/`39:20882`, A3 `39:15230`/`39:21028`, A4 `39:15515`/`39:21204`, A5 `39:15658`/`39:21372`, A6 `39:15837`/`39:21437`, A8 `40:28599`/`41:29140`.
 - **Files**
 
 | Path | Action | Notes |
@@ -837,7 +837,7 @@ pub fn open_command_palette(
 ### UI-9 Workspace shell, tab model and splits
 
 - **Purpose**　Implement the three-column workspace layout (`TitleBar`, `TabBar`, resizable left and right columns, center canvas/document/split switching, `StatusBar`), preview tabs and close stack, leave save guard and project archive export, providing a unified host for the canvas, documents and the AI assistant.
-- **Prerequisites**　`UI-5`, `UI-P`; export archive file name sanitization depends on [app U6](app.md#u6-项目概览改名导出与画布排版). Read `master:apps/web/src/pages/workspace/index.vue`, `workspaceMenu.vue`, `panels/document/index.vue` and `editorTab.vue`. Compare against prototype frames: B1 `34:14284`/`39:20219`, C2 `39:16476`/`39:22193`.
+- **Prerequisites**　`UI-5`, `UI-P`; export archive file name sanitization depends on [app U6](app.md#u6-project-overview-rename-export-and-canvas-arrangement). Read `master:apps/web/src/pages/workspace/index.vue`, `workspaceMenu.vue`, `panels/document/index.vue` and `editorTab.vue`. Compare against prototype frames: B1 `34:14284`/`39:20219`, C2 `39:16476`/`39:22193`.
 - **Files**
 
 | Path | Action | Notes |
@@ -1235,7 +1235,7 @@ impl ThumbnailCache {
 ### UI-11b Canvas panel interaction, edge presentation, add node (B2) and the 1000-node benchmark
 
 - **Purpose**　Wire the controlled `node-graph` host (including the edge presentation extension), `CanvasProjection` and `UI-12` node cards into the real canvas panel `CanvasPanel`, implementing the three empty states, the floating toolbar and backdrop blur material, zoom, minimap, selection toolbar and selection connect handles, the add node menu (B2), context menus, full keyboard and clipboard/drag and drop, and verify the frame time budget for 1000 nodes + 3000 cross-referencing edges in `canvas_bench`.
-- **Prerequisites**　`UI-9`, `UI-11a`, `UI-12`, `UI-P` and [node-graph task specification T10](node-graph.md#t10-宿主交互与连线表现扩展); real integration of automatic layout and asset drag-in depends on [app U6](app.md#u6-项目概览改名导出与画布排版) and [app U7](app.md#u7-全局素材库与画布素材互转). Read `master:apps/web/src/pages/workspace/panels/canvas/{index.vue,canvasHost.vue,canvasDrop.ts}` and `components/{nodeMenu,canvasControls,selectionToolbar,nodeSearch}.vue`, plus `library/node-graph/src/{element.rs,controller.rs,minimap.rs}`. Compare against prototype frames: B1 `34:14284`/`39:20219`, B2 `37:14669`/`39:21744`, C7 `39:19456`/`39:23245`, C9 `41:30805`/`41:31402`.
+- **Prerequisites**　`UI-9`, `UI-11a`, `UI-12`, `UI-P` and [node-graph task specification T10](node-graph.md#t10-host-interaction-and-edge-presentation-extensions); real integration of automatic layout and asset drag-in depends on [app U6](app.md#u6-project-overview-rename-export-and-canvas-arrangement) and [app U7](app.md#u7-global-asset-library-and-canvas-asset-conversion). Read `master:apps/web/src/pages/workspace/panels/canvas/{index.vue,canvasHost.vue,canvasDrop.ts}` and `components/{nodeMenu,canvasControls,selectionToolbar,nodeSearch}.vue`, plus `library/node-graph/src/{element.rs,controller.rs,minimap.rs}`. Compare against prototype frames: B1 `34:14284`/`39:20219`, B2 `37:14669`/`39:21744`, C7 `39:19456`/`39:23245`, C9 `41:30805`/`41:31402`.
 - **Files**
 
 | Path | Action | Notes |
@@ -1331,7 +1331,7 @@ impl CanvasPanel {
 ### UI-14 Document panel (C1–C3, C8, C10, C11), open with and project full-text search and replace
 
 - **Purpose**　Implement tri-state editing (rich text / source / preview) for project documents (supporting all 4 text encodings of `app`, 400 ms autosave, re-read on focus, save conflicts and second confirmation overwrite, open with for file extensions) plus project full-text search and the stoppable diff replace panel (⌘⇧F).
-- **Prerequisites**　Wave 3c; real persistence depends on [app U5](app.md#u5-文档会话) and [app U10](app.md#u10-项目全文搜索与替换). Read `master:apps/web/src/pages/workspace/panels/document/{index.vue,documentSession.ts,components/{extView,openWithDialog,workspaceSearch}.vue}` and `library/rich-text/src/contracts.rs`. Compare against prototype frames: C1 `39:16243`/`39:22058`, C2 `39:16476`/`39:22193`, C3 `39:16801`/`39:22445`, C8 `41:28714`/`41:29913`, C10 `41:31146`/`41:31743`, C11 `41:31999`/`41:32315`.
+- **Prerequisites**　Wave 3c; real persistence depends on [app U5](app.md#u5-document-sessions) and [app U10](app.md#u10-project-full-text-search-and-replace). Read `master:apps/web/src/pages/workspace/panels/document/{index.vue,documentSession.ts,components/{extView,openWithDialog,workspaceSearch}.vue}` and `library/rich-text/src/contracts.rs`. Compare against prototype frames: C1 `39:16243`/`39:22058`, C2 `39:16476`/`39:22193`, C3 `39:16801`/`39:22445`, C8 `41:28714`/`41:29913`, C10 `41:31146`/`41:31743`, C11 `41:31999`/`41:32315`.
 - **Files**
 
 | Path | Action | Notes |
@@ -1496,7 +1496,7 @@ impl TranscriptModel {
 ### UI-16 Global asset library and image viewer (C4, C5, C7, C9)
 
 - **Purpose**　Implement the home page global asset library (C4: folder tree, type filter counts, virtual grid, multi-select numbering, detail column, import and management), the fullscreen image viewer (C5), the "Save to asset library" dialog and the complete asset loop of dragging into the canvas (C7) and the add notification (C9).
-- **Prerequisites**　Wave 3c; real persistence depends on [app U7](app.md#u7-全局素材库与画布素材互转). Read `master:apps/web/src/pages/home/pages/assets/index.vue` and `master:apps/web/src/pages/workspace/panels/canvas/components/{assetLibrary,assetBrowser}.vue`. Compare against prototype frames: C4 `39:17051`/`39:22712`, C5 `39:17346`/`39:22876`, C7 `39:19456`/`39:23245`, C9 `41:30805`/`41:31402`.
+- **Prerequisites**　Wave 3c; real persistence depends on [app U7](app.md#u7-global-asset-library-and-canvas-asset-conversion). Read `master:apps/web/src/pages/home/pages/assets/index.vue` and `master:apps/web/src/pages/workspace/panels/canvas/components/{assetLibrary,assetBrowser}.vue`. Compare against prototype frames: C4 `39:17051`/`39:22712`, C5 `39:17346`/`39:22876`, C7 `39:19456`/`39:23245`, C9 `41:30805`/`41:31402`.
 - **Files**
 
 | Path | Action | Notes |
@@ -1586,7 +1586,7 @@ pub fn open_save_to_assets_dialog(
 ### UI-17 Canvas run orchestration, generation nodes, cost confirmation and results needing check (B3)
 
 - **Purpose**　Implement the canvas run orchestration entries (entire canvas / run from here / this node only), the 4 generation node views (image generation, video generation, audio generation, text generation), reference order `data.referenceOrder` and `{{ref N}}`, pre-generation price labels and the cost reminder dialog (`ApprovalRequest::GenerationCost`), image/video history (20/page), results needing check (B3) and the resume flow.
-- **Prerequisites**　Wave 3c; real runs and quoting depend on [app U8](app.md#u8-画布运行编排报价与费用确认). Read `master:packages/nodeShared/src/{useNodeGeneration.ts,useNodeReferences.ts,components/mediaHistory.vue}`, `master:packages/nodes/{imageGenerationNode,videoGenerationNode,audioGenerationNode,textNode}/src/index.vue` and `master:apps/web/src/components/generationCostDialog.vue`. Compare against prototype frames: B1 `34:14284`/`39:20219`, B3 `41:29511`/`41:30359`.
+- **Prerequisites**　Wave 3c; real runs and quoting depend on [app U8](app.md#u8-canvas-run-orchestration-quoting-and-cost-confirmation). Read `master:packages/nodeShared/src/{useNodeGeneration.ts,useNodeReferences.ts,components/mediaHistory.vue}`, `master:packages/nodes/{imageGenerationNode,videoGenerationNode,audioGenerationNode,textNode}/src/index.vue` and `master:apps/web/src/components/generationCostDialog.vue`. Compare against prototype frames: B1 `34:14284`/`39:20219`, B3 `41:29511`/`41:30359`.
 - **Files**
 
 | Path | Action | Notes |
@@ -1674,7 +1674,7 @@ pub fn open_media_history_dialog(
 ### UI-18 Settings shell, appearance (D4), general, personalization, developer and about
 
 - **Purpose**　Implement the full-page settings shell (sidebar back + 10 section navigation) and the 6 settings sections: appearance (D4 with `ui.fontScale` live scaling and preview), general (language, notifications, edge coloring and animation, canvas shortcut recording/manual entry, 3-level node menu editor, default open with), personalization (Openflow instructions and local memory), developer and about.
-- **Prerequisites**　Wave 3c; personalization reads and writes depend on [app U11](app.md#u11-个性化文档本地记忆与节点工具权限). Read `master:apps/web/src/components/settings/panels/{general/*,personalization/*,developer/*,about/*}` and `master:apps/web/src/stores/settings.ts`. Compare against prototype frames: D4 `39:18279`/`39:20508`.
+- **Prerequisites**　Wave 3c; personalization reads and writes depend on [app U11](app.md#u11-personalization-documents-local-memory-and-node-tool-permissions). Read `master:apps/web/src/components/settings/panels/{general/*,personalization/*,developer/*,about/*}` and `master:apps/web/src/stores/settings.ts`. Compare against prototype frames: D4 `39:18279`/`39:20508`.
 - **Files**
 
 | Path | Action | Notes |
@@ -1763,7 +1763,7 @@ impl SettingsShell {
 ### UI-19 Text and media model settings (D1–D3, D10–D37)
 
 - **Purpose**　Implement the two complete settings pages and dialogs for "Text models" and "Media models" (provider switch chips, model tables, detail columns, editing/adding providers and models, model discovery success/failure/cancel, custom request headers and reasoning tiers, media balance refresh, cost reminder configuration and confirmation of deleting legacy `.ts` providers).
-- **Prerequisites**　Wave 3c; real persistence and balance/model discovery depend on [app U4](app.md#u4-供应商模型设置与余额查询). Read `master:apps/web/src/components/settings/panels/{languageModel/*,mediaModel/*}`. Compare against prototype frames: D1–D3, D10–D12, D14–D16, D24, D27, D33, D37 (13 text model screens) and D13, D17–D23, D25–D26, D28–D32, D35–D36 (17 media model screens; the prototype has no D34), 60 dark/light frames in total.
+- **Prerequisites**　Wave 3c; real persistence and balance/model discovery depend on [app U4](app.md#u4-providers-model-settings-and-balance-queries). Read `master:apps/web/src/components/settings/panels/{languageModel/*,mediaModel/*}`. Compare against prototype frames: D1–D3, D10–D12, D14–D16, D24, D27, D33, D37 (13 text model screens) and D13, D17–D23, D25–D26, D28–D32, D35–D36 (17 media model screens; the prototype has no D34), 60 dark/light frames in total.
 - **Files**
 
 | Path | Action | Notes |
@@ -1926,7 +1926,7 @@ pub struct LogsDiagnosticsPage { }
 ### UI-15b Full AI assistant view (cards, composer, history and automations)
 
 - **Purpose**　On top of `UI-15a`'s high-performance million-character `TranscriptModel`, build the complete "AI assistant" panel on the right of the workspace: header with sub-agent / node tool controls, goal bar / automation status bar / queue panel / plan review card, all message cards, the full-featured composer (`@` three-source mentions, `/` commands and skills, attachments and long-paste-to-file, Enter queue / ⌘Enter steer, model and reasoning popover, context usage ring), history conversations and the automation three-view sheet.
-- **Prerequisites**　`UI-15a` and [app U2](app.md#u2-同步待处理读取与进度事件合并), [U3](app.md#u3-会话管理技能自动化与引用候选), [U4](app.md#u4-供应商模型设置与余额查询), [U11](app.md#u11-个性化文档本地记忆与节点工具权限). Read `master:apps/web/src/components/agent/**`, `master:apps/web/src/components/modelPopover.vue` and `master:packages/nodes/trumanMap/src/agentConversation/agentQuestionCard.vue`. Compare against prototype frames: B1 `34:14284`/`39:20219`, B3 `41:29511`/`41:30359`.
+- **Prerequisites**　`UI-15a` and [app U2](app.md#u2-synchronous-pending-reads-and-progress-event-coalescing), [U3](app.md#u3-session-management-skills-automation-and-mention-candidates), [U4](app.md#u4-providers-model-settings-and-balance-queries), [U11](app.md#u11-personalization-documents-local-memory-and-node-tool-permissions). Read `master:apps/web/src/components/agent/**`, `master:apps/web/src/components/modelPopover.vue` and `master:packages/nodes/trumanMap/src/agentConversation/agentQuestionCard.vue`. Compare against prototype frames: B1 `34:14284`/`39:20219`, B3 `41:29511`/`41:30359`.
 - **Files**
 
 | Path | Action | Notes |
@@ -2028,7 +2028,7 @@ impl AgentPanel {
 ### UI-F Frame compositing shared by video and offscreen preview
 
 - **Purpose**　Let C6 and the three offscreen preview tools display the latest frame through the same cross-platform GPUI path, ensuring the atlas can be reclaimed after frame changes and on close.
-- **Prerequisites**　`UI-1` has declared the `live_frame` module and locked GPUI Kit. Read the [frame compositing specification](../modules/ui.md#视频与离屏预览的帧合成) and the locked version's `RenderImage::new`, `Window::{on_next_frame, drop_image, has_image_atlas_entry}`.
+- **Prerequisites**　`UI-1` has declared the `live_frame` module and locked GPUI Kit. Read the [frame compositing specification](../modules/ui.md#frame-composition-for-video-and-offscreen-previews) and the locked version's `RenderImage::new`, `Window::{on_next_frame, drop_image, has_image_atlas_entry}`.
 - **Files**
 
 | Path | Action | Notes |
@@ -2062,7 +2062,7 @@ impl LiveFrameSurface {
 ### UI-22 Video/audio playback (C6) and media built-in nodes (video / audio / frame analysis)
 
 - **Purpose**　After the `media` module and its `app` assembly are delivered, wire real audio/video frame playback, the C6 video viewer and the video, audio and frame analysis built-in node views and processing tools.
-- **Prerequisites**　Waves 4b, `UI-F` and [app U14](app.md#u14-播放器与媒体工具装配) have merged. Read `master:apps/web/src/components/videoPlayer.vue` and `master:packages/nodes/{videoNode,audioNode,frameAnalysisNode}/src/index.vue`. Compare against prototype frames: C6 `39:17532`/`39:23062`.
+- **Prerequisites**　Waves 4b, `UI-F` and [app U14](app.md#u14-player-and-media-tool-assembly) have merged. Read `master:apps/web/src/components/videoPlayer.vue` and `master:packages/nodes/{videoNode,audioNode,frameAnalysisNode}/src/index.vue`. Compare against prototype frames: C6 `39:17532`/`39:23062`.
 - **Files**
 
 | Path | Action | Notes |
@@ -2087,7 +2087,7 @@ pub struct AudioWaveformPlayer { }
 - **Cautions and pitfalls**
   - During playback refresh on the latest frame notification; when paused, accept only the single frame produced by a seek. Pause or close the session and release dynamic images when hidden, when switching away from the tab or when hover ends. Asset preview and node players reuse the same compositing implementation.
 - **Logging**　Log `logging::debug!(action = "media.play" | "media.extract_frame" | "media.frame_analysis")`, without media file paths.
-- **i18n**　Fill in `crates/ui/locales/media.yml`. Add `error.<code>` and `task.stage.<code>` keys for [media events and errors](../modules/media.md#事件与错误) and the corresponding U14 capabilities, and test that the key sets and parameters of both languages match.
+- **i18n**　Fill in `crates/ui/locales/media.yml`. Add `error.<code>` and `task.stage.<code>` keys for [media events and errors](../modules/media.md#events-and-errors) and the corresponding U14 capabilities, and test that the key sets and parameters of both languages match.
 
 | Key | en | zh-CN | Reused legacy key |
 |---|---|---|---|
@@ -2211,7 +2211,7 @@ pub struct LocalModelsSettingsTab { }
 ### UI-25a Panorama, lighting and multi-angle offscreen preview
 
 - **Purpose**　Wire interactive offscreen preview and panorama framing into the image node tool entries, ensuring the original image can still be viewed without a GPU.
-- **Prerequisites**　Waves 4b, `UI-F` and [app U15](app.md#u15-离屏场景预览与取景). Read `master:packages/nodes/imageNode/src/{imagePanorama.ts,imageLighting.ts,imageMultiAngle.ts,usePanoramaCapture.ts}` and [scene](../modules/scene.md#设备与预览读回).
+- **Prerequisites**　Waves 4b, `UI-F` and [app U15](app.md#u15-offscreen-scene-preview-and-framing). Read `master:packages/nodes/imageNode/src/{imagePanorama.ts,imageLighting.ts,imageMultiAngle.ts,usePanoramaCapture.ts}` and [scene](../modules/scene.md#device-and-preview-readback).
 - **Files**
 
 | Path | Action | Notes |
@@ -2228,7 +2228,7 @@ pub struct LocalModelsSettingsTab { }
   3. Capture calls `start_scene_capture`, showing progress and cancellation. Refresh nodes only after `app` completes file publication and the canvas batch; dimensions and counts are decided by the capture contract. When a GPU is unavailable, keep the original image, current parameters and scene data.
 - **Cautions and pitfalls**　Preview is read-only. Saving control changes and capture go through the existing canvas edit and new task interfaces respectively. The CPU frame path is used; TrumanMap window state is irrelevant to this task.
 - **Logging**　Log the stable code of preview degradation and the capture elapsed time. Frame counts are `trace`, without logging pixels, paths or prompts.
-- **i18n**　`scene.gpu_unavailable` (en: 3D preview is unavailable on this GPU., zh-CN: 当前 GPU 无法提供 3D 预览。); `scene.capture` (en: Capture views, zh-CN: 截取视角); reuse the existing panorama, lighting and camera entries. Cover the [scene stable codes](../modules/scene.md#事件与错误) in `scene.yml` and test that both languages match.
+- **i18n**　`scene.gpu_unavailable` (en: 3D preview is unavailable on this GPU., zh-CN: 当前 GPU 无法提供 3D 预览。); `scene.capture` (en: Capture views, zh-CN: 截取视角); reuse the existing panorama, lighting and camera entries. Cover the [scene stable codes](../modules/scene.md#events-and-errors) in `scene.yml` and test that both languages match.
 - **Tests**　Verify the request shapes of the three tools, that rapid adjustments keep only the latest pending parameters, that late frames do not overwrite a new source, that shrinking or hiding cancels immediately, that busy and missing-frame states keep the previous frame, that an unavailable GPU keeps the original image, and that a successful capture refreshes the target canvas while a cancel adds no nodes.
 - **Completion conditions**　`cargo test -p ui --test scene_preview --locked` is fully green. Verify the three preview types, continuous adjustments and capture in a real window, and record resource usage per [real window performance](../../../issues/ui-real-window-performance.md).
 
@@ -2237,7 +2237,7 @@ pub struct LocalModelsSettingsTab { }
 ### UI-25b TrumanMap blockout previs entry
 
 - **Purpose**　Complete the launch, scene management and export integration of the real TrumanMap editor from the home page and canvas, preserving legacy scenes and references.
-- **Prerequisites**　Wave 4b and [app U16](app.md#u16-白模预演会话与画布装配). The Bevy companion program is accepted per the [TrumanMap specification](../modules/trumanmap.md#进程与窗口). Read `createScene`, `renameScene` and `generate` in `master:apps/web/src/pages/home/pages/trumanMap/index.vue` and `sceneFilePath`, `openEditor` and `writeSceneText` in `master:packages/nodes/trumanMap/src/index.vue`.
+- **Prerequisites**　Wave 4b and [app U16](app.md#u16-white-model-preview-sessions-and-canvas-assembly). The Bevy companion program is accepted per the [TrumanMap specification](../modules/trumanmap.md#process-and-window). Read `createScene`, `renameScene` and `generate` in `master:apps/web/src/pages/home/pages/trumanMap/index.vue` and `sceneFilePath`, `openEditor` and `writeSceneText` in `master:packages/nodes/trumanMap/src/index.vue`.
 - **Files**
 
 | Path | Action | Notes |
@@ -2254,7 +2254,7 @@ pub struct LocalModelsSettingsTab { }
   3. Subscribe to export task state. Distinguish previs MP4, shot table and storyboard results per U16, and refresh the original canvas only when the real task succeeds. Do not write old export results into a new canvas when switching projects; cancellations and abnormalities keep the draft.
 - **Cautions and pitfalls**　`ui` does not start Bevy and does not directly operate scene files and assets. When no companion program is available, show only a capability hint and do not count the degraded state as delivered.
 - **Logging**　Log entries, stable error codes, task identifiers and elapsed times. No scene paths, dialogue or prompts.
-- **i18n**　`home.truman.open_editor` (en: Open scene editor, zh-CN: 打开场景编辑器); `home.truman.unavailable` (en: The scene editor is unavailable., zh-CN: 场景编辑器暂不可用。); scene validation, save and export failures are mapped per [trumanmap stable codes](../modules/trumanmap.md#事件与错误), kept in sync in both languages and parameters in `home.yml`.
+- **i18n**　`home.truman.open_editor` (en: Open scene editor, zh-CN: 打开场景编辑器); `home.truman.unavailable` (en: The scene editor is unavailable., zh-CN: 场景编辑器暂不可用。); scene validation, save and export failures are mapped per [trumanmap stable codes](../modules/trumanmap.md#events-and-errors), kept in sync in both languages and parameters in `home.yml`.
 - **Tests**　Verify creation parameters, non-empty directory errors, registration removal preserving files, focusing an existing session, process failure and retry, export cancellation and original canvas ownership.
 - **Completion conditions**　`cargo test -p ui --test truman_map --locked` is fully green; the real companion program completes opening a legacy scene, saving, exporting to the specified canvas and process reclamation on all three platforms. When evidence for a target platform is missing, record it per [platform and release acceptance](../../../issues/ui-platform-verification.md).
 
@@ -2263,7 +2263,7 @@ pub struct LocalModelsSettingsTab { }
 ### UI-26 Native menus, window state, single instance, protocol links and the packaging/update UI
 
 - **Purpose**　Complete the native desktop integration: a cross-platform native menu bar (strictly `cx.set_menus` after `cx.bind_keys`), window geometry restoration and off-screen clamping, the close-unsaved prompt, single instance and `openflow://` cold/warm start queueing, and the app update UI per installation channel. Release scripts and signed artifacts are tracked by [release acceptance](../../../issues/ui-platform-verification.md).
-- **Prerequisites**　Wave 4b; first resolve the single-instance IPC choice in [UI specification open questions](../modules/ui.md#待定问题). Read `master:apps/desktop/src/{index.ts,protocol.ts}` and [migration plan §3.2](../MIGRATION_PLAN.md#32-发行与旧数据目录).
+- **Prerequisites**　Wave 4b; first resolve the single-instance IPC choice in [UI specification open questions](../modules/ui.md#open-questions). Read `master:apps/desktop/src/{index.ts,protocol.ts}` and [migration plan §3.2](../MIGRATION_PLAN.md#32-distribution-and-legacy-data-directories).
 - **Files**
 
 | Path | Action | Notes |
@@ -2292,7 +2292,7 @@ pub fn clamp_window_bounds(
   2. Window geometry: restore position, size and fullscreen flag from `ui.window` at startup, with `clamp_window_bounds` guaranteeing a minimum of 960×600 and the title bar inside the visible area of the current online display; write window move/resize to `ui.window` with debouncing.
   3. Window close guard: capture window close events; if there are unsaved documents or a failed canvas save, show a three-way dialog ("Save", "Don't save", "Cancel"), where cancel stays in the window and the rest execute `App::shutdown` with bounded log flushing before exiting (no tray residency).
   4. Single instance and `openflow://` links: check the single-instance lock/IPC at startup, and a second instance forwards `CliArgs` and `openflow://` links to the already running instance, exiting with code 0 only after receiving an acknowledgment. Report an error when unacknowledged; the running instance cancels minimization and activates its window. Cold-start links queue until the home page and `AppState` are ready and are then dispatched in order. Show a hint when plugin assembly is not yet available; real installation goes through business validation and user confirmation after `UI-23` and `app` assembly are ready.
-  5. Update UI: distinguish macOS DMG/tar.gz, Windows NSIS, Linux AppImage and Linux `.deb` per [migration plan §3.2](../MIGRATION_PLAN.md#32-发行与旧数据目录) (`.deb` hides in-app downloads and shows only system package manager upgrade instructions); show the current data directory in "About" and support the coexistence hint for a legacy data root.
+  5. Update UI: distinguish macOS DMG/tar.gz, Windows NSIS, Linux AppImage and Linux `.deb` per [migration plan §3.2](../MIGRATION_PLAN.md#32-distribution-and-legacy-data-directories) (`.deb` hides in-app downloads and shows only system package manager upgrade instructions); show the current data directory in "About" and support the coexistence hint for a legacy data root.
 - **Cautions and pitfalls**
   - `cx.set_menus` snapshots the key map at the moment of the call: if `cx.bind_keys` is called after `cx.set_menus`, native menus will neither show nor respond to shortcuts.
   - After an external display is unplugged, `ui.window` may record off-screen coordinates; `clamp_window_bounds` must fall back to the centered area of the primary display.
@@ -2370,7 +2370,7 @@ cargo run -p ui --release --example chat_bench -- --chars 1000000 --rate 6000 --
 git diff --check
 ```
 
-Completion conditions checklist (corresponding to [migration rules › Completion conditions](../AGENTS.md#完成条件独立交付) and [ui specification › Acceptance and tests](../modules/ui.md#验收与测试)):
+Completion conditions checklist (corresponding to [migration rules › Completion conditions](../AGENTS.md#completion-conditions-delivered-in-isolation) and [ui specification › Acceptance and tests](../modules/ui.md#acceptance-and-tests)):
 
 | Acceptance dimension | Proving command or test |
 |---|---|
@@ -2386,4 +2386,4 @@ Completion conditions checklist (corresponding to [migration rules › Completio
 
 ## 8. Open questions
 
-This task specification does not repeat open design questions; pending items for the app store, API key storage, `cargo-packager` update artifacts and 3D texture sharing are maintained by [ui module specification › Open questions](../modules/ui.md#待定问题).
+This task specification does not repeat open design questions; pending items for the app store, API key storage, `cargo-packager` update artifacts and 3D texture sharing are maintained by [ui module specification › Open questions](../modules/ui.md#open-questions).

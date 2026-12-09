@@ -1,28 +1,28 @@
-# 缺少 manageAutomation 工具，模型不能管理自动化
+# The missing `manageAutomation` tool leaves the model unable to manage automations
 
-模块：agent
+Module: agent
 
-## 来龙去脉
+## Background
 
-旧版 `master:apps/server/src/agent/tools/automation.ts` 的 `manageAutomation` 让模型在主会话里列出、创建、编辑、暂停、恢复、立即运行、取消和删除本项目的定时器与自动化任务（动作 `list`、`create`、`edit`、`pause`、`resume`、`run`、`cancel`、`delete`；`destination` 取 `current` 或 `new`；`after` 秒数调度；变更必须带 `id` 与 `revision`；计划模式下拒绝变更）。该工具不在定时运行和子会话里注册。
+The old `master:apps/server/src/agent/tools/automation.ts` `manageAutomation` let the model list, create, edit, pause, resume, run immediately, cancel and delete the project's timers and automation tasks from the main session (actions `list`, `create`, `edit`, `pause`, `resume`, `run`, `cancel`, `delete`; `destination` is `current` or `new`; `after` schedules by seconds; changes must carry `id` and `revision`; changes are rejected in plan mode). The tool is not registered in scheduled runs or sub-sessions.
 
-## 当前缺口
+## Current gap
 
-`crates/agent` 没有 `manageAutomation`：`AgentRuntime::update_automation` 只供宿主界面调用，模型无法通过工具安排任务；也没有 `after` 相对秒数调度的解析、`destination` 与当前会话文件的绑定，以及计划模式拒绝。
+`crates/agent` has no `manageAutomation`: `AgentRuntime::update_automation` is only for host UI calls, and the model cannot schedule tasks through a tool; there is also no parsing for `after` relative-seconds scheduling, no binding of `destination` to the current session file, and no plan-mode rejection.
 
-## 影响
+## Impact
 
-用户在对话里说"十分钟后提醒我"之类的需求在新应用里不可用，只能手动去自动化面板创建。
+Requirements such as "remind me in ten minutes" spoken by the user in a conversation are unavailable in the new app, and the user can only create them manually in the automation panel.
 
-## 建议下一步
+## Suggested next steps
 
-1. 在 [AG-3](../../docs/migration/tasks/remediation.md#ag-3) 新增 `crates/agent/src/automation_tool.rs`，实现该工具的参数 schema、动作语义、`ToolContext::plan_active` 拒绝和输出（`timeZone`、本地时间、任务列表），经 `AgentRuntime::update_automation` 提交。
-2. 按规格作用域表只在 `Main` 作用域注册（由 [AG-7](../../docs/migration/tasks/remediation.md#ag-7) 接入）。
-3. 收口条件：`cargo test -p agent --locked --test automation manage_automation` 通过，覆盖各动作、修订冲突、`after` 调度、`destination` 与计划模式拒绝。
+1. In [AG-3](../../docs/migration/tasks/remediation.md#ag-3), add `crates/agent/src/automation_tool.rs`, and implement the tool's parameter schema, action semantics, `ToolContext::plan_active` rejection and output (`timeZone`, local time, task list), submitting through `AgentRuntime::update_automation`.
+2. Per the specification's scope table, register it only in the `Main` scope (wired in by [AG-7](../../docs/migration/tasks/remediation.md#ag-7)).
+3. Closing condition: `cargo test -p agent --locked --test automation manage_automation` passes, covering every action, revision conflicts, `after` scheduling, `destination` and plan-mode rejection.
 
-## 相关
+## Related
 
-- [agent 模块规格](../../docs/migration/modules/agent.md)
-- [agent 施工单](../../docs/migration/tasks/agent.md)
-- [修复施工单 AG-3](../../docs/migration/tasks/remediation.md#ag-3)
-- [修复施工单 AG-7](../../docs/migration/tasks/remediation.md#ag-7)
+- [agent module specification](../../docs/migration/modules/agent.md)
+- [agent work order](../../docs/migration/tasks/agent.md)
+- [remediation work order AG-3](../../docs/migration/tasks/remediation.md#ag-3)
+- [remediation work order AG-7](../../docs/migration/tasks/remediation.md#ag-7)

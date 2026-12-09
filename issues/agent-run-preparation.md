@@ -4,7 +4,7 @@ Module: agent
 
 ## Background
 
-The old version's run preparation did several things (`master:apps/server/src/agent/runtime/index.ts`, `model.ts`, `resources.ts`): persist a session name when the first message meets the conditions; validate the thinking level and handle `off`/unspecified; return "no context to compact" for a branch with no messages; expand `/skill:<name>` into skill blocks; read only `AGENTS.md` in the workspace root; use the `agentSystemPrompt` setting as the default system prompt. The specification's [session naming and thinking levels](../docs/migration/modules/agent.md#会话命名与思考档) and [mentions, attachments and skill commands](../docs/migration/modules/agent.md#提及附件与技能命令) state the native rules.
+The old version's run preparation did several things (`master:apps/server/src/agent/runtime/index.ts`, `model.ts`, `resources.ts`): persist a session name when the first message meets the conditions; validate the thinking level and handle `off`/unspecified; return "no context to compact" for a branch with no messages; expand `/skill:<name>` into skill blocks; read only `AGENTS.md` in the workspace root; use the `agentSystemPrompt` setting as the default system prompt. The specification's [session naming and thinking levels](../docs/migration/modules/agent.md#session-naming-and-thinking-tiers) and [mentions, attachments and skill commands](../docs/migration/modules/agent.md#mentions-attachments-and-skill-commands) state the native rules.
 
 ## Current gap
 

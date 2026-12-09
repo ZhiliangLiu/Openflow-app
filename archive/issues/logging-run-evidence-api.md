@@ -1,30 +1,30 @@
-# logging 的运行证据没有完整的公共接口：panic 标记不可读、图形后端无法写入
+# logging's run evidence has no complete public interface: the panic marker is unreadable, and the graphics backend cannot be written
 
-模块：logging
+Module: logging
 
-## 来龙去脉
+## Background
 
-`runs` 表保存 `panic_observed_at` 与 `gpu_backend`，诊断包导出它们。模块规格规定 `PreviousRun::panic_observed()` 与 `LogHandle::set_gpu_backend(GpuBackend)`，见 [契约](../../docs/migration/modules/logging.md#对外提供)。一次运行可能先捕获 panic、后来正常关闭，两条证据同时存在。
+The `runs` table stores `panic_observed_at` and `gpu_backend`, and the diagnostic bundle exports them. The module specification defines `PreviousRun::panic_observed()` and `LogHandle::set_gpu_backend(GpuBackend)`; see [contract](../../docs/migration/modules/logging.md#public-interface). A run may capture a panic first and later shut down normally, with both pieces of evidence present.
 
-## 当前缺口
+## Current gap
 
-- `PreviousRun::exit()`（`crates/logging/src/contracts.rs`）在 `ended_at` 存在时直接返回 `Clean`，`panic_observed_at` 不可读，panic 后正常关闭的运行丢失 panic 提示。
-- `gpu_backend` 在 `crates/logging/src/handle.rs` 的 `new_run` 中固定为 `None`，没有任何写入路径；`diagnostics.rs` 只放行 `metal`、`vulkan`、`dx12`，但没有对应枚举。
-- 没有 `GpuBackend` 类型与写线程更新命令。
+- `PreviousRun::exit()` (`crates/logging/src/contracts.rs`) returns `Clean` directly when `ended_at` is present, and `panic_observed_at` is unreadable, so a run that panicked and then shut down normally loses the panic indication.
+- `gpu_backend` is fixed to `None` in `new_run` in `crates/logging/src/handle.rs`, with no write path; `diagnostics.rs` only allows `metal`, `vulkan` and `dx12`, but there is no corresponding enum.
+- There is no `GpuBackend` type and no writer-thread update command.
 
-## 影响
+## Impact
 
-`ui` 无法提示“上次运行记录到应用异常”这一场景；诊断包的图形后端字段永远为空，图形问题无法按后端归类。
+`ui` cannot warn that "the last run recorded an application crash"; the graphics backend field in the diagnostic bundle is always empty, so graphics problems cannot be grouped by backend.
 
-## 建议下一步
+## Suggested next steps
 
-1. LOG-1 增加 `PreviousRun::panic_observed`、`GpuBackend`、`set_gpu_backend` 签名。
-2. LOG-4 在 `writer.rs`、`database.rs` 增加更新 `runs.gpu_backend` 的写线程命令；LOG-3 在 `handle.rs` 接线。
-3. 收口条件：`cargo test -p logging --locked` 覆盖 panic 后正常关闭时 `panic_observed()` 为真而 `exit()` 为 `Clean`，以及 `set_gpu_backend` 后诊断包 `runs.json` 含该值。
+1. LOG-1 adds `PreviousRun::panic_observed`, `GpuBackend` and the `set_gpu_backend` signature.
+2. LOG-4 adds a writer-thread command to update `runs.gpu_backend` in `writer.rs` and `database.rs`; LOG-3 wires it in `handle.rs`.
+3. Closing condition: `cargo test -p logging --locked` covers `panic_observed()` being true and `exit()` being `Clean` after a panic followed by a normal shutdown, and the diagnostic bundle's `runs.json` containing the value after `set_gpu_backend`.
 
-## 相关
+## Related
 
-- [logging 模块规格 › 契约](../../docs/migration/modules/logging.md#对外提供)
-- [logging 施工单](../../docs/migration/tasks/logging.md)
-- 修复任务：[LOG-1](../../docs/migration/tasks/remediation.md#log-1)、[LOG-3](../../docs/migration/tasks/remediation.md#log-3)、[LOG-4](../../docs/migration/tasks/remediation.md#log-4)
-- [运行证据实现](../../crates/logging/src/contracts.rs)
+- [logging module specification › contract](../../docs/migration/modules/logging.md#public-interface)
+- [logging work order](../../docs/migration/tasks/logging.md)
+- Fix tasks: [LOG-1](../../docs/migration/tasks/remediation.md#log-1), [LOG-3](../../docs/migration/tasks/remediation.md#log-3), [LOG-4](../../docs/migration/tasks/remediation.md#log-4)
+- [Run evidence implementation](../../crates/logging/src/contracts.rs)

@@ -18,12 +18,12 @@ Windows/Linux users may encounter reversed wheel direction, ineffective pinch, o
 
 ## Suggested next steps
 
-1. Per [node-graph work order T9](../docs/migration/tasks/node-graph.md#t9-大图示例与人工验收), run `cargo run -p node-graph --example large_graph --locked -- --nodes 2000` on Windows and Linux.
+1. Per [node-graph work order T9](../docs/migration/tasks/node-graph.md#t9-large-graph-example-and-manual-acceptance), run `cargo run -p node-graph --example large_graph --locked -- --nodes 2000` on Windows and Linux.
 2. Execute the input checklist in T9 step 1 item by item, recording platform, window system, display scaling and result.
 3. Closing condition: the checklist passes on all three platforms, or failing items are listed and fixed; after fixing, rerun `cargo test -p node-graph --locked` and `cargo clippy -p node-graph --all-targets --locked -- --deny warnings`.
 
 ## Related
 
 - [node-graph module specification](../docs/migration/modules/node-graph.md)
-- [node-graph work order](../docs/migration/tasks/node-graph.md#t9-大图示例与人工验收)
+- [node-graph work order](../docs/migration/tasks/node-graph.md#t9-large-graph-example-and-manual-acceptance)
 - [Large graph example](../library/node-graph/examples/large_graph.rs)

@@ -36,7 +36,7 @@ Reading and writing legacy settings keys belongs to `ui`, see [Requirements for 
 - Does not read the file system: external palettes are passed in as bytes or strings, and file discovery and reading are done by `ui` through `app`.
 - Does not draw any control and provides no components. Components come from GPUI Kit or the control packages, which only read `AppTheme`.
 - Does not manage font loading, localized text or icons.
-- Contains no Openflow names, data formats or product concepts, conforming to rule 6 of the [`library/` rules](../AGENTS.md#工作区布局与依赖规则).
+- Contains no Openflow names, data formats or product concepts, conforming to rule 6 of the [`library/` rules](../AGENTS.md#workspace-layout-and-dependency-rules).
 
 ## Allowed dependencies
 
@@ -603,9 +603,9 @@ Tokens only grow; when a new token is mandatory for external palettes, a default
 
 - **`ui`**:
   - At startup, before the first frame, use `ThemeRegistry::resolve` to produce `AppTheme`, call `theme::install` to mount it and project it onto the Kit; when the preference or the system appearance changes, resolve everything again and call `install` again.
-  - Read the legacy keys `ui.theme` → `appearance` (invalid values treated as `Dark`), `ui.primaryColor` → `accent_override` (a value equal to the legacy default `#409eff` counts as no override); new keys use `ui.theme_style` and `ui.theme_palette`, preserving unknown keys per the [ui data formats](ui.md#数据格式) rules. `ui.radius` is no longer read but its original value is preserved.
+  - Read the legacy keys `ui.theme` → `appearance` (invalid values treated as `Dark`), `ui.primaryColor` → `accent_override` (a value equal to the legacy default `#409eff` counts as no override); new keys use `ui.theme_style` and `ui.theme_palette`, preserving unknown keys per the [ui data formats](ui.md#data-formats) rules. `ui.radius` is no longer read but its original value is preserved.
   - When the edge coloring setting `canvasEdgeColorMode` is `"theme"`, use `canvas/edge` and `canvas/edge_active`.
-  - Do not hard-code colors, corner radii or shadows, see [ui acceptance](ui.md#验收与测试).
+  - Do not hard-code colors, corner radii or shadows, see [ui acceptance](ui.md#acceptance-and-tests).
 - **`node-graph`**: grid spacing, dot size and edge widths come from `style.canvas.grid_size`, `style.canvas.grid_dot`, `style.canvas.edge_width` and `style.canvas.edge_active_width`, and colors from `colors.canvas.*`; node appearance uses `surface.node`, `border.*`, `style.space.node_padding` and `AppTheme::shadow(Elevation::Node)`. Read the global theme per frame and cache no copies.
 - **`rich-text`**: body text, links, selection and code blocks use `text.*`, `accent.text`, `state.selected` and `surface.sunken` respectively.
 - **Design file**: the `Style` and `Color` collections and shadow styles in the Figma file are maintained per [Token naming](#token-naming); when adding a token, the design file and the code are updated in the same change.

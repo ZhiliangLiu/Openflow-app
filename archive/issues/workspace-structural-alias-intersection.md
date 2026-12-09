@@ -1,30 +1,30 @@
-# 尚不存在叶子的别名拼写不共享结构许可
+# Alias spellings of not-yet-existing leaves do not share structural permits
 
-模块：workspace
+Module: workspace
 
-## 来龙去脉
+## Background
 
-`workspace` 用结构许可让重命名、复制和删除对相交路径互斥。`lock_structure` 通过父目录枚举把已有路径段换成磁盘真实名称，但目标叶子尚不存在时保留调用方拼写。[并发](../../docs/migration/modules/workspace.md#并发)一节规定：不存在的路径段按“最深的已存在祖先目录身份”登记，同一祖先下任意两个含不存在路径段的结构操作互斥。
+`workspace` uses structural permits to make rename, copy and delete mutually exclusive for intersecting paths. `lock_structure` replaces existing path segments with the actual on-disk names through parent directory enumeration, but keeps the caller's spelling for a target leaf that does not exist yet. The [concurrency](../../docs/migration/modules/workspace.md#concurrency) section requires: a non-existent path segment is registered by "the identity of the deepest existing ancestor directory", and any two structural operations under the same ancestor that contain non-existent path segments are mutually exclusive.
 
-## 当前缺口
+## Current gap
 
-`crates/workspace/src/files.rs` 的 `resolve_lock_path` 与 `access.rs` 的结构许可仍以规范化字符串为键，`Assets/New.txt` 与 `assets/new.txt`（`New.txt` 尚不存在）得到两张不同许可。没有并发测试覆盖这个窗口。
+`resolve_lock_path` in `crates/workspace/src/files.rs` and the structural permits in `access.rs` are still keyed by normalized strings, so `Assets/New.txt` and `assets/new.txt` (with `New.txt` not yet existing) get two different permits. No concurrency test covers this window.
 
-## 影响
+## Impact
 
-同一目录项上的复制、改名或删除可能并发执行，绕过 `Busy` 语义；在大小写不敏感文件系统上可能出现覆盖、丢失目标或部分发布。发布阶段的独占仲裁只能挡住一部分冲突。
+Copy, rename or delete on the same directory entry may execute concurrently, bypassing the `Busy` semantics; on case-insensitive filesystems this may cause overwrites, lost targets or partial publication. The exclusive arbitration at the publication stage can only catch some conflicts.
 
-## 建议下一步
+## Suggested next steps
 
-1. 按规格在 `access.rs` 的结构许可中加入“祖先目录身份 + 未创建段”键，`files.rs` 的 `resolve_lock_path` 返回最深已存在祖先身份（[WS-3](../../docs/migration/tasks/remediation.md#ws-3)）。
-2. 增加并发测试：两个任务分别对 `Assets/New.txt` 与 `assets/new.txt` 执行冲突结构操作，第二个返回 `Busy`；在大小写敏感卷上，不同名称的两个新叶子在不同父目录下不互斥。
-3. 收口条件：`cargo test -p workspace --locked --test operations --lib` 在大小写不敏感卷通过，大小写敏感卷的验证由 [WS-9](../../docs/migration/tasks/remediation.md#ws-9) 执行。
+1. Per the specification, add an "ancestor directory identity + uncreated segment" key to the structural permits in `access.rs`, and make `resolve_lock_path` in `files.rs` return the identity of the deepest existing ancestor ([WS-3](../../docs/migration/tasks/remediation.md#ws-3)).
+2. Add concurrency tests: two tasks perform conflicting structural operations on `Assets/New.txt` and `assets/new.txt` respectively, and the second returns `Busy`; on case-sensitive volumes, two new distinct-named leaves under different parent directories do not conflict.
+3. Closing condition: `cargo test -p workspace --locked --test operations --lib` passes on a case-insensitive volume; validation on case-sensitive volumes is performed by [WS-9](../../docs/migration/tasks/remediation.md#ws-9).
 
-## 相关
+## Related
 
-- [workspace 模块规格](../../docs/migration/modules/workspace.md#并发)
-- [workspace 施工单](../../docs/migration/tasks/workspace.md)
-- [修复施工单 WS-3](../../docs/migration/tasks/remediation.md#ws-3)
-- [结构许可实现](../../crates/workspace/src/access.rs)
-- [路径解析与许可](../../crates/workspace/src/files.rs)
-- [结构操作测试](../../crates/workspace/tests/operations.rs)
+- [workspace module specification](../../docs/migration/modules/workspace.md#concurrency)
+- [workspace work order](../../docs/migration/tasks/workspace.md)
+- [remediation work order WS-3](../../docs/migration/tasks/remediation.md#ws-3)
+- [Structural permit implementation](../../crates/workspace/src/access.rs)
+- [Path resolution and permits](../../crates/workspace/src/files.rs)
+- [Structural operation tests](../../crates/workspace/tests/operations.rs)

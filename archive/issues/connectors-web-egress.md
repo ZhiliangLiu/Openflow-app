@@ -1,30 +1,30 @@
-# 网页能力没有代理模式、受限下载和插件 HTTP 出口
+# Web capabilities have no proxy mode, bounded download or plugin HTTP egress
 
-模块：connectors
+Module: connectors
 
-## 来龙去脉
+## Background
 
-规格规定 `web_fetch.network = direct | system_proxy`（默认 `direct`，代理模式只做字面 IP 与主机名检查），并由 `WebClient::download` 承担项目包与聊天图片下载、`WebClient::request` 承担限定在插件声明主机内的插件 HTTP。master 的抓取交给运行时处理代理与 DNS，项目包下载在 `198.18.0.0/15` 解析时改用固定 DoH。当前 `crates/connectors/src/web.rs` 只有 `search` 和 `fetch`，抓取客户端固定禁用系统代理。
+The specification requires `web_fetch.network = direct | system_proxy` (default `direct`; proxy mode checks only literal IPs and host names), with `WebClient::download` handling project bundle and chat image downloads and `WebClient::request` handling plugin HTTP restricted to hosts declared by the plugin. master's fetching left proxy and DNS handling to the runtime, and project bundle downloads switched to a fixed DoH when resolving `198.18.0.0/15`. Today `crates/connectors/src/web.rs` has only `search` and `fetch`, and the fetch client always disables the system proxy.
 
-## 当前缺口
+## Current gap
 
-- 没有 `WebNetwork`、`FetchOptions::with_network` 和 `web_fetch.network` 设置。
-- 没有 `WebClient::download`、`DownloadLimits`，`app` 没有可用的项目包与聊天图片下载。
-- 没有 `WebClient::request`、`HttpPolicy`，插件 HTTP 宿主能力没有实现路径。
+- There is no `WebNetwork`, `FetchOptions::with_network` or `web_fetch.network` setting.
+- There is no `WebClient::download` or `DownloadLimits`, and `app` has no usable project bundle and chat image download.
+- There is no `WebClient::request` or `HttpPolicy`, and the plugin HTTP host capability has no implementation path.
 
-## 影响
+## Impact
 
-使用 Fake-IP 或必须经代理的用户无法抓取网页；项目克隆、聊天图片导入和插件 HTTP 没有受限出口，调用方可能各自带 HTTP 客户端而绕过公网校验。
+Users behind Fake-IP or a required proxy cannot fetch web pages; project cloning, chat image import and plugin HTTP have no bounded egress, and callers may bring their own HTTP clients and bypass public-network validation.
 
-## 建议下一步
+## Suggested next steps
 
-1. 按[网页读取](../../docs/migration/modules/connectors.md#网页读取)与[搜索与读取契约](../../docs/migration/modules/connectors.md#搜索与读取契约)实现，由 [remediation `CN-5`](../../docs/migration/tasks/remediation.md#cn-5) 施工。
-2. 收口条件：`cargo test -p connectors --locked --test web` 覆盖 `direct` 与 `system_proxy`、`download` 限额与 `https_only`、`request` 的主机列表与重定向出列表。
+1. Implement per [page reading](../../docs/migration/modules/connectors.md#page-reading) and [search and read contract](../../docs/migration/modules/connectors.md#search-and-read-contract), implemented by [remediation `CN-5`](../../docs/migration/tasks/remediation.md#cn-5).
+2. Closing condition: `cargo test -p connectors --locked --test web` covers `direct` and `system_proxy`, `download` limits and `https_only`, and `request`'s host list and redirects leaving the list.
 
-## 相关
+## Related
 
-- [connectors 模块规格](../../docs/migration/modules/connectors.md#网页读取)
-- [connectors 施工单](../../docs/migration/tasks/connectors.md#t6-联网搜索与网页读取)
+- [connectors module specification](../../docs/migration/modules/connectors.md#page-reading)
+- [connectors work order](../../docs/migration/tasks/connectors.md#t6-web-search-and-page-reading)
 - [remediation CN-5](../../docs/migration/tasks/remediation.md#cn-5)
 - [app-connectors-boundary](../../issues/app-connectors-boundary.md)
 - `crates/connectors/src/web.rs`

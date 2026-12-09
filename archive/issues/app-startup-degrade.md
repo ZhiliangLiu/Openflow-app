@@ -1,30 +1,30 @@
-# 日志初始化失败阻止启动，且锁目录先于日志解析
+# A logging initialization failure blocks startup, and the lock directory is resolved before logging
 
-模块：app
+Module: app
 
-## 来龙去脉
+## Background
 
-规格规定日志初始化失败时应用降级继续，能力快照登记 `app.logging_unavailable`，并向启动记录目录写入启动失败文件；锁目录在日志启动后解析，失败只影响 `open_project`。当前 `crates/app/src/app.rs` 的 `App::start` 先调用 `project::project_lock_directory()?`，再 `logging::init(...)`，日志失败时返回 `Err(app.logging_unavailable)`。logging 规格也允许无日志启动。
+The specification requires the app to degrade and continue when logging initialization fails, register `app.logging_unavailable` in the capability snapshot, and write a startup failure file to the startup record directory; the lock directory is resolved after logging starts, and its failure affects only `open_project`. Today `App::start` in `crates/app/src/app.rs` first calls `project::project_lock_directory()?` and then `logging::init(...)`, returning `Err(app.logging_unavailable)` when logging fails. The logging specification also allows startup without logging.
 
-## 当前缺口
+## Current gap
 
-- 启动顺序与规格相反。
-- 日志失败终止启动，没有降级路径，没有启动失败文件和 `startup_directory`。
-- 没有“日志失败时应用仍启动”的测试。
+- The startup order is the reverse of the specification.
+- A logging failure terminates startup, with no degradation path, no startup failure file and no `startup_directory`.
+- There is no test that "the app still starts when logging fails".
 
-## 影响
+## Impact
 
-日志目录不可写这类环境问题会让整个应用无法启动，用户看不到原因；锁目录问题同样阻止启动。
+Environment problems such as an unwritable log directory make the whole app fail to start, and the user cannot see why; a lock directory problem also blocks startup.
 
-## 建议下一步
+## Suggested next steps
 
-1. 按[项目打开与锁](../../docs/migration/modules/app.md#项目打开与锁)和[降级与失败](../../docs/migration/modules/app.md#降级与失败)由 [remediation `APP-3`](../../docs/migration/tasks/remediation.md#app-3) 施工。
-2. 收口条件：`cargo test -p app --locked --test startup` 覆盖日志失败仍启动、能力快照含 `app.logging_unavailable`、启动失败文件内容，以及锁目录失败只让 `open_project` 失败。
+1. Per [project opening and locks](../../docs/migration/modules/app.md#project-opening-and-locks) and [degradation and failures](../../docs/migration/modules/app.md#degradation-and-failures), implemented by [remediation `APP-3`](../../docs/migration/tasks/remediation.md#app-3).
+2. Closing condition: `cargo test -p app --locked --test startup` covers startup continuing when logging fails, the capability snapshot containing `app.logging_unavailable`, the startup failure file content, and a lock directory failure only making `open_project` fail.
 
-## 相关
+## Related
 
-- [app 模块规格](../../docs/migration/modules/app.md#降级与失败)
-- [app 施工单](../../docs/migration/tasks/app.md)
+- [app module specification](../../docs/migration/modules/app.md#degradation-and-failures)
+- [app work order](../../docs/migration/tasks/app.md)
 - [remediation APP-3](../../docs/migration/tasks/remediation.md#app-3)
-- [logging 模块规格](../../docs/migration/modules/logging.md)
+- [logging module specification](../../docs/migration/modules/logging.md)
 - `crates/app/src/app.rs`

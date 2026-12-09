@@ -1,28 +1,28 @@
-# 项目根可以是数据目录、锁目录或启动记录目录的祖先
+# The project root may be an ancestor of the data directory, lock directory or startup record directory
 
-模块：app
+Module: app
 
-## 来龙去脉
+## Background
 
-规格要求拒绝项目根是安装目录、数据目录、锁目录或启动记录目录的祖先或同一目录（`app.project_contains_application_directory`）。当前 `crates/app/src/project.rs` 的 `switch_project` 只拒绝项目位于安装目录内或与安装目录相同。
+The specification requires rejecting a project root that is an ancestor of, or the same directory as, the install directory, data directory, lock directory or startup record directory (`app.project_contains_application_directory`). Today `crates/app/src/project.rs` `switch_project` only rejects a project that is inside or the same as the install directory.
 
-## 当前缺口
+## Current gap
 
-- 选择用户主目录等包含数据目录或锁目录的路径作为项目时被接受。
-- 没有 `app.project_contains_application_directory`。
+- A path such as the user's home directory that contains the data directory or lock directory is accepted as a project.
+- `app.project_contains_application_directory` is missing.
 
-## 影响
+## Impact
 
-项目文件监听、项目导出和 `.agent` 读写会涉及 `settings.json`、锁文件和日志，导出的 ZIP 可能包含凭据；清理或删除操作可能触及应用数据。
+Project file watching, project export and `.agent` reads and writes would involve `settings.json`, lock files and logs, and the exported ZIP may contain credentials; cleanup or deletion operations could touch application data.
 
-## 建议下一步
+## Suggested next steps
 
-1. 由 [remediation `APP-4`](../../docs/migration/tasks/remediation.md#app-4) 增加 `project_checks`，比较使用 `WorkspaceRoot` 的目录身份与路径。
-2. 收口条件：`cargo test -p app --locked --test project_scope` 覆盖安装、数据、锁、启动记录目录的祖先与同一目录被拒绝。
+1. [remediation `APP-4`](../../docs/migration/tasks/remediation.md#app-4) adds `project_checks`, comparing directory identity and paths using `WorkspaceRoot`.
+2. Closing condition: `cargo test -p app --locked --test project_scope` covers rejection when the project is an ancestor of, or the same directory as, the install, data, lock and startup record directories.
 
-## 相关
+## Related
 
-- [app 模块规格](../../docs/migration/modules/app.md#项目打开与锁)
-- [app 施工单](../../docs/migration/tasks/app.md)
+- [app module specification](../../docs/migration/modules/app.md#project-opening-and-locks)
+- [app work order](../../docs/migration/tasks/app.md)
 - [remediation APP-4](../../docs/migration/tasks/remediation.md#app-4)
 - `crates/app/src/project.rs`

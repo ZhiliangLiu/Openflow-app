@@ -9,8 +9,8 @@ The design spec lives in `docs/design/`. It is large, so do not read it whole. T
 
 ## Workflow
 
-1. **Find the scenario.** Open the scenario index in [`docs/design/README.md`](../../../docs/design/README.md#场景索引) and pick the rows that match your task. Read only the linked sections. For a route-level change, also read that route's row in [`SCREENS.md`](../../../docs/design/SCREENS.md) and its archetype and expressiveness level in [`SCREENS.md` page archetypes and expressiveness](../../../docs/design/SCREENS.md#页面原型与表现力).
-2. **Pick the shared component.** Look it up in [`COMPONENTS.md` shared components](../../../docs/design/COMPONENTS.md#共享组件) and use the one in `crates/ui/src/design/`. If none fits, add a new shared component there with an entry in `COMPONENTS.md`, rather than styling a one-off in the screen file.
+1. **Find the scenario.** Open the scenario index in [`docs/design/README.md`](../../../docs/design/README.md#scenario-index) and pick the rows that match your task. Read only the linked sections. For a route-level change, also read that route's row in [`SCREENS.md`](../../../docs/design/SCREENS.md) and its archetype and expressiveness level in [`SCREENS.md` page archetypes and expressiveness](../../../docs/design/SCREENS.md#page-archetypes-and-expressiveness).
+2. **Pick the shared component.** Look it up in [`COMPONENTS.md` shared components](../../../docs/design/COMPONENTS.md#shared-components) and use the one in `crates/ui/src/design/`. If none fits, add a new shared component there with an entry in `COMPONENTS.md`, rather than styling a one-off in the screen file.
 3. **Check the gallery.** Once the `design-gallery` route exists in `ui_snapshot`, render it to see every variant and state of the component you are using. Pick an existing variant instead of adding a near-duplicate.
 4. **Implement with tokens.** Take values from `AppTheme`, `StyleTokens` and `crate::motion`, icons from `design::icons`, copy from `t!()`, and numbers, sizes and dates from `crate::format`. Respect the E-level budget of the surface.
 5. **Regenerate snapshots.** Run `cargo run -p ui --example ui_snapshot -- --routes <slugs> --overlays <slugs> --modes light,dark --locale zh-CN` at the default size, then again with `--locale en --size 960x700`. Compare against the spec rows and say which slugs you checked. `crates/ui/README.md` documents the flags.
@@ -21,5 +21,5 @@ The design spec lives in `docs/design/`. It is large, so do not read it whole. T
 
 - Two places disagree: `docs/design/` wins over the generic `gpui-kit-design-guides`. Within `docs/design/`, a section of `DESIGN_LANGUAGE.md` marked 已决定 (decided) wins over everything else.
 - An open question (`DESIGN_LANGUAGE.md#待定问题`): follow its 建议 (recommendation) column and name the question number in your report.
-- A GPUI capability is in doubt: check [`DESIGN_LANGUAGE.md` GPUI feasibility boundaries](../../../docs/design/DESIGN_LANGUAGE.md#gpui-可行性边界) and the pinned crate source before inventing a workaround. There is no element scale or rotate, no radial gradient, and `svg()` is monochrome.
+- A GPUI capability is in doubt: check [`DESIGN_LANGUAGE.md` GPUI feasibility boundaries](../../../docs/design/DESIGN_LANGUAGE.md#gpui-feasibility-boundaries) and the pinned crate source before inventing a workaround. There is no element scale or rotate, no radial gradient, and `svg()` is monochrome.
 - A rule looks wrong for your case: do not silently deviate. Raise it, and propose the change to the spec in your PR description.

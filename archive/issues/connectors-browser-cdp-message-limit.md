@@ -1,29 +1,29 @@
-# 浏览器共用一个进程，单个所有者的异常 CDP 流量影响所有所有者
+# Browsers share one process, so one owner's abnormal CDP traffic affects all owners
 
-模块：connectors
+Module: connectors
 
-## 来龙去脉
+## Background
 
-`chromiumoxide 0.9.1` 的 `Connection::connect` 固定 `max_message_size(None)` 和 `max_frame_size(None)`，没有注入点，单条 CDP 消息没有解析前上限。模块规格把这一点作为明确接受的风险，并规定缓解措施：每个所有者独立的浏览器进程与 CDP 连接，以及固定 1280×800 视口。当前 `crates/connectors/src/browser.rs` 的 `RealBackend` 只有一个 `BrowserSlot`，所有所有者共用一个浏览器进程和一条 CDP 连接，只在进程内按会话分上下文。
+`chromiumoxide 0.9.1`'s `Connection::connect` hardcodes `max_message_size(None)` and `max_frame_size(None)`, with no injection point, so a single CDP message has no pre-parse limit. The module specification treats this as an explicitly accepted risk and specifies mitigations: an independent browser process and CDP connection per owner, and a fixed 1280×800 viewport. Today `RealBackend` in `crates/connectors/src/browser.rs` has only one `BrowserSlot`, and all owners share one browser process and one CDP connection, isolated only by context per session inside the process.
 
-## 当前缺口
+## Current gap
 
-- 没有按所有者启动独立浏览器进程；一个所有者页面造成的断连、卡死或进程回收会影响所有所有者的会话。
-- 没有同时进程数上限 4 和超限返回 `connectors.browser_busy` 的路径。
-- 没有验证“终止一个所有者的进程不影响另一个”的用例。
+- There is no independent browser process per owner; a disconnect, hang or process recycling caused by one owner's page affects every owner's session.
+- There is no cap of 4 concurrent processes or a path returning `connectors.browser_busy` when exceeded.
+- There is no test verifying that "terminating one owner's process does not affect another".
 
-## 影响
+## Impact
 
-异常页面造成的 CDP 故障面向所有会话；影响限于浏览器功能，不影响其他连接器和本地编辑。内存耗尽的残余风险已在规格中接受。
+CDP failures caused by an abnormal page affect all sessions; the impact is limited to the browser feature, not other connectors or local editing. The residual risk of memory exhaustion is accepted in the specification.
 
-## 建议下一步
+## Suggested next steps
 
-1. 按[浏览器与实时画面](../../docs/migration/modules/connectors.md#浏览器与实时画面)把 `RealBackend` 改为每个所有者一个进程，由 [remediation `CN-7`](../../docs/migration/tasks/remediation.md#cn-7) 施工。
-2. 收口条件：`cargo test -p connectors --locked --test browser owners_use_separate_processes` 通过；`cargo test -p connectors --locked --test browser -- --ignored` 在 macOS 通过。
+1. Per [browser and live view](../../docs/migration/modules/connectors.md#browser-and-live-view), change `RealBackend` to one process per owner, implemented by [remediation `CN-7`](../../docs/migration/tasks/remediation.md#cn-7).
+2. Closing condition: `cargo test -p connectors --locked --test browser owners_use_separate_processes` passes; `cargo test -p connectors --locked --test browser -- --ignored` passes on macOS.
 
-## 相关
+## Related
 
-- [connectors 模块规格](../../docs/migration/modules/connectors.md#浏览器与实时画面)
-- [connectors 施工单](../../docs/migration/tasks/connectors.md#t5-浏览器工具与实时画面)
+- [connectors module specification](../../docs/migration/modules/connectors.md#browser-and-live-view)
+- [connectors work order](../../docs/migration/tasks/connectors.md#t5-browser-tools-and-live-view)
 - [remediation CN-7](../../docs/migration/tasks/remediation.md#cn-7)
 - `crates/connectors/src/browser.rs`

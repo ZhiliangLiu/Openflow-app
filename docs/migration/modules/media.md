@@ -45,7 +45,7 @@ Internal: `types`, `logging`. Third-party:
 
 | Purpose | Choice | Notes |
 |---|---|---|
-| Decoding, transcoding, probing | `ffmpeg` / `ffprobe` child processes in the first phase | Probing, preview and export keep the legacy command constraints. Conditions for choosing in-process bindings are in [migration plan §3](../MIGRATION_PLAN.md#3-模块迁移与依赖选型) |
+| Decoding, transcoding, probing | `ffmpeg` / `ffprobe` child processes in the first phase | Probing, preview and export keep the legacy command constraints. Conditions for choosing in-process bindings are in [migration plan §3](../MIGRATION_PLAN.md#3-module-migration-and-dependency-selection) |
 | Audio I/O | `cpal 0.18.2` (recording, output), `symphonia` (decoding), `rubato` (resampling), `hound` (WAV), `mp3lame-encoder` or MP3 encoding through FFmpeg | Prefer the pure Rust path |
 | Images | `image`, `fast_image_resize`, `imageproc` | Thumbnails, tiled scaling |
 | Async and processes | `tokio` (`process`), `process-wrap 11.0.0`, `crossbeam-queue 0.3.14` | Reuse the locked process wrapper and the allocation-free bounded queue. Job Objects on Windows, process groups on Unix |

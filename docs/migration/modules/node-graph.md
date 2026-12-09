@@ -48,7 +48,7 @@ Internal: [theme](theme.md), which provides tokens for the canvas grid, edges, p
 
 ### Implementation reference
 
-This package is custom-built and does not depend on a third-party graph control. Reference open source implementations and license rules are in [migration plan §3.3](../MIGRATION_PLAN.md#33-自研控件的参考项目); behavior follows the master reference and contract in this file.
+This package is custom-built and does not depend on a third-party graph control. Reference open source implementations and license rules are in [migration plan §3.3](../MIGRATION_PLAN.md#33-reference-projects-for-in-house-controls); behavior follows the master reference and contract in this file.
 
 ### Coordinates and viewport
 
@@ -78,7 +78,7 @@ The edge presentation is controlled frame by frame by the caller through `EdgePr
 
 ### Performance budget
 
-For a canvas with 5k nodes and 20k edges: record pan and zoom frame time and port query time, and compare with the legacy baseline on the same machine (targets in [migration plan §1.2](../MIGRATION_PLAN.md#12-指标先测基线再定目标)). Verify that hit testing, layout and view building scale with the visible range and nearby candidates.
+For a canvas with 5k nodes and 20k edges: record pan and zoom frame time and port query time, and compare with the legacy baseline on the same machine (targets in [migration plan §1.2](../MIGRATION_PLAN.md#12-metrics-measure-the-baseline-first-then-set-targets)). Verify that hit testing, layout and view building scale with the visible range and nearby candidates.
 
 ## Contracts
 

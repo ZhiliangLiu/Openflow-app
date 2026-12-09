@@ -20,5 +20,5 @@ Capture each frame per UI work order §7, record differences and their dispositi
 
 ## Related
 
-- [UI module specification](../docs/migration/modules/ui.md#验收与测试)
-- [UI work order](../docs/migration/tasks/ui.md#7-最终验收)
+- [UI module specification](../docs/migration/modules/ui.md#acceptance-and-tests)
+- [UI work order](../docs/migration/tasks/ui.md#7-final-acceptance)

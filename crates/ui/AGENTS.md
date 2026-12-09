@@ -2,7 +2,7 @@
 
 Rules specific to `crates/ui`. Root `AGENTS.md` and `crates/AGENTS.md` apply as well; nothing here relaxes them.
 
-Before any UI work, load the `openflow-ui` skill (`.agents/skills/openflow-ui/SKILL.md`; read the file if your agent does not load skills) and find your task in the scenario index, [docs/design/README.md](../../docs/design/README.md#场景索引). The Openflow design docs override the generic `gpui-kit-design-guides` where they differ. Read only the sections the routing table below points to, not the whole spec.
+Before any UI work, load the `openflow-ui` skill (`.agents/skills/openflow-ui/SKILL.md`; read the file if your agent does not load skills) and find your task in the scenario index, [docs/design/README.md](../../docs/design/README.md#scenario-index). The Openflow design docs override the generic `gpui-kit-design-guides` where they differ. Read only the sections the routing table below points to, not the whole spec.
 
 ## Non-negotiable rules
 
@@ -45,14 +45,14 @@ Regenerate `ui_snapshot` for the affected routes and overlays (Light and Dark, `
 
 | When you are… | Read |
 | --- | --- |
-| Not sure which rule applies | [README.md scenario index](../../docs/design/README.md#场景索引) |
-| Building or restructuring a page | [LAYOUT.md page archetypes](../../docs/design/LAYOUT.md#页面原型), then the route's row in [SCREENS.md](../../docs/design/SCREENS.md) |
-| Choosing or adding a shared component | [COMPONENTS.md shared components](../../docs/design/COMPONENTS.md#共享组件) |
-| Choosing feedback or an overlay | [UX_GUIDELINES.md component selection](../../docs/design/UX_GUIDELINES.md#组件选择) |
-| Using color, type, radius or elevation | [DESIGN_LANGUAGE.md color](../../docs/design/DESIGN_LANGUAGE.md#颜色) and the sections after it; exact values in [DESIGN_SPEC.md](../../docs/design/DESIGN_SPEC.md) |
-| Adding motion | [DESIGN_LANGUAGE.md motion](../../docs/design/DESIGN_LANGUAGE.md#动效) |
-| Making a hero, empty state or celebration | [DESIGN_LANGUAGE.md expressiveness levels](../../docs/design/DESIGN_LANGUAGE.md#表现力分级) |
-| Using icons or illustration | [ICONOGRAPHY.md concepts and icons](../../docs/design/ICONOGRAPHY.md#概念与图标) |
+| Not sure which rule applies | [README.md scenario index](../../docs/design/README.md#scenario-index) |
+| Building or restructuring a page | [LAYOUT.md page archetypes](../../docs/design/LAYOUT.md#page-archetypes), then the route's row in [SCREENS.md](../../docs/design/SCREENS.md) |
+| Choosing or adding a shared component | [COMPONENTS.md shared components](../../docs/design/COMPONENTS.md#shared-components) |
+| Choosing feedback or an overlay | [UX_GUIDELINES.md component selection](../../docs/design/UX_GUIDELINES.md#component-selection) |
+| Using color, type, radius or elevation | [DESIGN_LANGUAGE.md color](../../docs/design/DESIGN_LANGUAGE.md#color) and the sections after it; exact values in [DESIGN_SPEC.md](../../docs/design/DESIGN_SPEC.md) |
+| Adding motion | [DESIGN_LANGUAGE.md motion](../../docs/design/DESIGN_LANGUAGE.md#motion) |
+| Making a hero, empty state or celebration | [DESIGN_LANGUAGE.md expressiveness levels](../../docs/design/DESIGN_LANGUAGE.md#expressiveness-tiers) |
+| Using icons or illustration | [ICONOGRAPHY.md concepts and icons](../../docs/design/ICONOGRAPHY.md#concepts-and-icons) |
 | Showing images, video or audio | [MEDIA.md](../../docs/design/MEDIA.md) |
 | Building search, lists, multi-select, drag and drop, undo, shortcuts, tasks or errors | [PATTERNS.md](../../docs/design/PATTERNS.md) |
 | Writing copy, numbers or dates | [WRITING.md](../../docs/design/WRITING.md) |

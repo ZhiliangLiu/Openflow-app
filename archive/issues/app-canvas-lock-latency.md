@@ -1,31 +1,31 @@
-# 画布命令在应用状态锁内同步执行，可能阻塞 GPUI 线程
+# Canvas commands run synchronously inside the app state lock and may block the GPUI thread
 
-模块：app
+Module: app
 
-## 来龙去脉
+## Background
 
-`app` 规格要求 `AppHandle` 方法不阻塞 GPUI 线程；画布按 `CanvasSlot` 各有独立的 `tokio::sync::Mutex<CanvasSession>`，锁顺序先 slot 后全局状态，视图与保存快照是 O(1) 的 `Arc` 克隆（依赖 canvas 的 `Arc<CanvasDocument>` 快照）。当前 `edit_canvas` 在持有应用状态锁时调用 `CanvasSession::apply`，`canvas_view` 在锁内克隆整份 `CanvasDocument`。
+The `app` specification requires `AppHandle` methods not to block the GPUI thread; canvases each have an independent `tokio::sync::Mutex<CanvasSession>` per `CanvasSlot`, the lock order is slot first and then global state, and views and saved snapshots are O(1) `Arc` clones (relying on canvas's `Arc<CanvasDocument>` snapshots). Today `edit_canvas` calls `CanvasSession::apply` while holding the app state lock, and `canvas_view` clones the whole `CanvasDocument` under the lock.
 
-## 当前缺口
+## Current gap
 
-- `crates/app/src/save.rs` 的 `apply_canvas`、`undo`、`redo` 走 `edit_canvas`，在 `self.state()` 互斥锁内执行画布命令。
-- `crates/app/src/app.rs` 的 `OpenCanvas::view` 克隆 `CanvasDocument`，`canvas_view` 在锁内调用它。
-- 没有 `CanvasSlot`，没有并发测试和 2k/5k 画布的耗时记录。
+- `apply_canvas`, `undo` and `redo` in `crates/app/src/save.rs` go through `edit_canvas` and execute canvas commands inside the `self.state()` mutex.
+- `OpenCanvas::view` in `crates/app/src/app.rs` clones `CanvasDocument`, and `canvas_view` calls it under the lock.
+- There is no `CanvasSlot`, no concurrency test and no timing record for 2k/5k canvases.
 
-## 影响
+## Impact
 
-大画布编辑、撤销、切换或订阅快照时可能阻塞 GPUI 线程，造成输入卡顿；其他 `AppHandle` 调用也会等待同一把状态锁。
+Editing, undoing, switching or subscribing to a snapshot of a large canvas may block the GPUI thread and cause input lag; other `AppHandle` calls also wait for the same state lock.
 
-## 建议下一步
+## Suggested next steps
 
-1. 依赖 canvas 的 `Arc<CanvasDocument>` 快照契约；按[运行时与画布槽位](../../docs/migration/modules/app.md#运行时与画布槽位)改造，由 [remediation `APP-2`](../../docs/migration/tasks/remediation.md#app-2) 施工。
-2. 收口条件：`cargo test -p app --locked --test runtime_bridge` 中“长命令期间 `subscribe`、`canvas_view` 与其他画布命令不被阻塞”与 `Arc::ptr_eq` 用例通过，并在变更说明里记录 2k/5k 画布的命令与视图耗时。
+1. Rely on canvas's `Arc<CanvasDocument>` snapshot contract; rework per [runtime and canvas slots](../../docs/migration/modules/app.md#runtime-and-canvas-slots), implemented by [remediation `APP-2`](../../docs/migration/tasks/remediation.md#app-2).
+2. Closing condition: in `cargo test -p app --locked --test runtime_bridge`, the cases "`subscribe`, `canvas_view` and other canvas commands are not blocked during a long command" and `Arc::ptr_eq` pass, and the change description records command and view timings for 2k/5k canvases.
 
-## 相关
+## Related
 
-- [app 模块规格](../../docs/migration/modules/app.md#运行时与画布槽位)
-- [app 施工单](../../docs/migration/tasks/app.md)
+- [app module specification](../../docs/migration/modules/app.md#runtime-and-canvas-slots)
+- [app work order](../../docs/migration/tasks/app.md)
 - [remediation APP-2](../../docs/migration/tasks/remediation.md#app-2)
-- [画布命令实现](../../crates/app/src/save.rs)
-- [视图实现](../../crates/app/src/app.rs)
-- [画布性能问题](../../issues/canvas-performance.md)
+- [canvas command implementation](../../crates/app/src/save.rs)
+- [view implementation](../../crates/app/src/app.rs)
+- [canvas performance issue](../../issues/canvas-performance.md)

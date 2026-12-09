@@ -1,6 +1,6 @@
 # Openflow Icons and Illustrations
 
-This document specifies icon sources, style, sizes, color and state, usage, the concept-to-icon mapping, type and status icons, icon motion, the process for adding icons, and brand mark usage, plus the scenarios, style, sizes, and prohibitions for illustrations (generated graphics). Expressiveness tiers are in [Design Language · Expressiveness Tiers](DESIGN_LANGUAGE.md#表现力分级), component interfaces in [Component Interfaces](COMPONENTS.md), and scenario lookup in [the design documentation index](README.md).
+This document specifies icon sources, style, sizes, color and state, usage, the concept-to-icon mapping, type and status icons, icon motion, the process for adding icons, and brand mark usage, plus the scenarios, style, sizes, and prohibitions for illustrations (generated graphics). Expressiveness tiers are in [Design Language · Expressiveness Tiers](DESIGN_LANGUAGE.md#expressiveness-tiers), component interfaces in [Component Interfaces](COMPONENTS.md), and scenario lookup in [the design documentation index](README.md).
 
 ## Icon Sources and Rendering
 
@@ -57,7 +57,7 @@ Consequence: icons can only be monochrome, and color is decided entirely by them
 | --- | --- |
 | Default (alongside text) | Same color as the adjacent text |
 | Default (standalone Ghost icon button) | `text.secondary` |
-| Hover | `text.primary` (background change in [Interaction Guidelines · Interaction States](UX_GUIDELINES.md#交互状态)) |
+| Hover | `text.primary` (background change in [Interaction Guidelines · Interaction States](UX_GUIDELINES.md#interaction-states)) |
 | Pressed | `text.primary` |
 | Selected / current | `accent.text` |
 | Disabled | Kit disabled style (`muted_foreground`) |
@@ -72,7 +72,7 @@ Category colors are used only for icons that indicate **content type**: canvas n
 | Form | When | Rule |
 | --- | --- | --- |
 | Icon only | Toolbars, floating toolbars, row-end actions, frequent commands where space is tight | Must have an accessible name and Tooltip (the Tooltip states name and shortcut); the icon must be the standard metaphor from the table below |
-| Icon + text | Nav items, primary buttons, menu items, Tabs | Text is the subject, the icon aids recognition; a group either all has icons or none ([Design Language · Icons](DESIGN_LANGUAGE.md#图标)) |
+| Icon + text | Nav items, primary buttons, menu items, Tabs | Text is the subject, the icon aids recognition; a group either all has icons or none ([Design Language · Icons](DESIGN_LANGUAGE.md#icons)) |
 | Text only | Dialog buttons, form actions, confirmations, links | Dialog footer buttons have no icons |
 
 ## Concepts and Icons
@@ -131,7 +131,7 @@ The concept-to-icon mapping is centralized in one module (**NEW** `crate::design
 | `Model3d` | `Box` | None |
 | `Other` | `File` | None |
 
-- Extension badge: files that cannot be previewed show their extension next to the type icon, `Metadata` uppercase, `surface.sunken` background, height 16, see [Media Presentation · Error States](MEDIA.md#异常状态).
+- Extension badge: files that cannot be previewed show their extension next to the type icon, `Metadata` uppercase, `surface.sunken` background, height 16, see [Media Presentation · Error States](MEDIA.md#error-states).
 
 | State | Icon | Color |
 | --- | --- | --- |
@@ -150,7 +150,7 @@ Status icons must have text or a Tooltip beside them; color is not the only info
 | --- | --- | --- |
 | chevron expand | `Icon::rotate` 0 → 90°, `motion.normal` | Immediate |
 | Loading | `LoaderCircle` rotating at constant speed, 800 ms period; removed as soon as the task ends | Static icon + text |
-| Icon confirmation (copy → check) | Old icon shrinks to 0.6 and fades out; new icon scales up from 0.6 and fades in (timed transform in `svg.rs:69`); [Design Language · Motion Patterns](DESIGN_LANGUAGE.md#动效模式) | Direct replacement |
+| Icon confirmation (copy → check) | Old icon shrinks to 0.6 and fades out; new icon scales up from 0.6 and fades in (timed transform in `svg.rs:69`); [Design Language · Motion Patterns](DESIGN_LANGUAGE.md#motion-patterns) | Direct replacement |
 | State switch (play ↔ pause, expand ↔ collapse) | The two icons cross-fade, `motion.fast` | Direct replacement |
 
 No path morphing (one icon's strokes becoming another icon): GPUI's SVG is a pre-rasterized mask, and paths cannot be interpolated.
@@ -177,7 +177,7 @@ No path morphing (one icon's strokes becoming another icon): GPUI's SVG is a pre
 
 ## Illustrations
 
-Openflow's illustrations are **generated graphics**: abstract compositions drawn in code from a seed and theme tokens ([Design Language · Generative Art](DESIGN_LANGUAGE.md#生成图形)). No bitmap illustrations, no figurative characters or mascots.
+Openflow's illustrations are **generated graphics**: abstract compositions drawn in code from a seed and theme tokens ([Design Language · Generative Art](DESIGN_LANGUAGE.md#generative-art)). No bitmap illustrations, no figurative characters or mascots.
 
 ### Why Procedurally Generated
 
@@ -210,10 +210,10 @@ Openflow's illustrations are **generated graphics**: abstract compositions drawn
 | Empty project canvas | Vivid | 240 × 180 | Empty canvas after creating a project |
 | Page-level empty state (E1 and above) | Soft | 160 × 120 | Empty asset library, empty project list, empty plugin list |
 | Project cover placeholder | Soft | Card cover area | Project card CoverArt |
-| Generation queue placeholder | Soft, then down to 50% opacity | Generation frame | [Media Presentation · AI Generation States](MEDIA.md#ai-生成状态) |
+| Generation queue placeholder | Soft, then down to 50% opacity | Generation frame | [Media Presentation · AI Generation States](MEDIA.md#ai-generation-states) |
 | Full-page error | Muted | 120 × 90 | Project cannot open, plugin unavailable in this build |
 | About brand card | — | — | BrandBackdrop + brand mark, no generated graphics on top |
-| Celebration | — | — | Particles, not an illustration ([Design Language · Celebration](DESIGN_LANGUAGE.md#庆祝)) |
+| Celebration | — | — | Particles, not an illustration ([Design Language · Celebration](DESIGN_LANGUAGE.md#celebration)) |
 
 ### Where Not To Use
 
@@ -221,7 +221,7 @@ E0 surfaces (settings pages, Dialog, menus, forms, tables, logs, command palette
 
 ### Quantity per Screen
 
-At most one illustration per screen; illustrations count toward the expressive element budget ([Design Language · Expressiveness Tiers](DESIGN_LANGUAGE.md#表现力分级)).
+At most one illustration per screen; illustrations count toward the expressive element budget ([Design Language · Expressiveness Tiers](DESIGN_LANGUAGE.md#expressiveness-tiers)).
 
 ### Good and Bad Examples
 

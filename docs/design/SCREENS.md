@@ -4,7 +4,7 @@ This document lists, per screen, the goals each route and overlay must reach and
 
 ## Page Archetypes and Expressiveness
 
-Each screen's composition archetype is in [Page Layout · Page Archetypes](LAYOUT.md#页面原型), and its expressiveness tier in [Design Language · Expressiveness Tiers](DESIGN_LANGUAGE.md#表现力分级). The "Personality source" column is what makes the screen different from other screens; acceptance checks it with the silhouette test in [Preventing Sameness](DESIGN_LANGUAGE.md#防止千篇一律).
+Each screen's composition archetype is in [Page Layout · Page Archetypes](LAYOUT.md#page-archetypes), and its expressiveness tier in [Design Language · Expressiveness Tiers](DESIGN_LANGUAGE.md#expressiveness-tiers). The "Personality source" column is what makes the screen different from other screens; acceptance checks it with the silhouette test in [Preventing Sameness](DESIGN_LANGUAGE.md#preventing-sameness).
 
 | Screen | Archetype | Tier | Personality source | Expressive elements (≤ cap) |
 | --- | --- | --- | --- | --- |
@@ -30,10 +30,10 @@ Each screen's composition archetype is in [Page Layout · Page Archetypes](LAYOU
 | Settings pages and the main interface use the same sidebar component, settings sections have icons, and the top is a "返回" (Back) row | AppSidebar |
 | Buttons and menu items no longer show the pointing-hand cursor | Remove `design.rs:296` `clickable` |
 | Modifier symbols are unified per platform (macOS `⌘`, others `Ctrl`), never mixed on one screen | Kit `Kbd` |
-| The narrow-window threshold changes from 900 to 1100 (the current value is below the minimum window width, so automatic collapse never triggers); under Compact the sidebar is an icon rail that overlays the content when expanded | `crate::layout` WindowClass, [Page Layout · Window Sizes](LAYOUT.md#窗口尺寸) |
+| The narrow-window threshold changes from 900 to 1100 (the current value is below the minimum window width, so automatic collapse never triggers); under Compact the sidebar is an icon rail that overlays the content when expanded | `crate::layout` WindowClass, [Page Layout · Window Sizes](LAYOUT.md#window-sizes) |
 | The bottom of the sidebar shows a task entry when background tasks exist, and a mini player when audio is playing | TaskCenterButton, MiniPlayer |
-| Concept icons unified: asset library `Images`, plugins `Puzzle`, Previs `Box`; settings sections "文本模型" (Text models) changes to `Cpu`, "媒体模型" (Media models) to `Clapperboard` | ConceptIcon, [Icons and Illustrations · Concepts and Icons](ICONOGRAPHY.md#概念与图标) |
-| `F6` / `Shift+F6` cycle focus between regions; selected items in non-focused regions show as inactive selection | [Page Layout · Multi-Panel Focus](LAYOUT.md#多面板焦点) |
+| Concept icons unified: asset library `Images`, plugins `Puzzle`, Previs `Box`; settings sections "文本模型" (Text models) changes to `Cpu`, "媒体模型" (Media models) to `Clapperboard` | ConceptIcon, [Icons and Illustrations · Concepts and Icons](ICONOGRAPHY.md#concepts-and-icons) |
+| `F6` / `Shift+F6` cycle focus between regions; selected items in non-focused regions show as inactive selection | [Page Layout · Multi-Panel Focus](LAYOUT.md#multi-panel-focus) |
 
 ## Routes
 
@@ -45,9 +45,9 @@ Each screen's composition archetype is in [Page Layout · Page Archetypes](LAYOU
 | Under the Composer add "试试：" (Try:) suggestion chips (3–4, click to fill); the bottom toolbar's attachment, project, and model controls share a height, and "开始创作" (Start creating) matches their height | Kit `Tag` as chips, `size_metrics` |
 | When the Composer is focused it is the only hero element on the screen: the stroke changes to `border.focus` plus an `accent.glow` outer glow | `accent_glow()` |
 | The four quick-start cards change to icon on top, title and one-line description below, description elided to one line, all four equal height | Surface Interactive, `category()` colored icons |
-| The first quick-start card spans two columns, the rest are small; the composition differs from "Continue creating" | `col_span(2)`, [Page Layout · Breaking the Default Grid](LAYOUT.md#打破默认网格) |
+| The first quick-start card spans two columns, the rest are small; the composition differs from "Continue creating" | `col_span(2)`, [Page Layout · Breaking the Default Grid](LAYOUT.md#breaking-the-default-grid) |
 | Continue creating is a feature row: recent project large cover spanning 2 × 2, three small cards on the right; with one project only the large card shows; under Compact it becomes a horizontally scrolling row | FeatureRow, CoverArt, HorizontalScroller |
-| The top of the activity column is a "开始使用" (Get started) checklist (connect model, create project, first generation), disappearing when all are done or dismissed; under Compact the activity column moves below the main column | [Common Patterns · First Run](PATTERNS.md#首次运行与空项目) |
+| The top of the activity column is a "开始使用" (Get started) checklist (connect model, create project, first generation), disappearing when all are done or dismissed; under Compact the activity column moves below the main column | [Common Patterns · First Run](PATTERNS.md#first-run-and-empty-projects) |
 | Attachments show as AttachmentChip, images with a 56 thumbnail | AttachmentChip |
 | Right activity column: when tasks and activity are empty, use an Inline empty state with actions ("新建项目" (New project), "打开示例" (Open sample)), not a large blank; hint cards become ordinary card faces + a 3 px color bar on the left | EmptyState Inline, Surface |
 | "全部 / 需处理" (All / Needs attention) uses SegmentedControl with a clearly distinguishable selection | SegmentedControl |
@@ -72,7 +72,7 @@ Each screen's composition archetype is in [Page Layout · Page Archetypes](LAYOU
 | Goal | Component / token |
 | --- | --- |
 | Wizard archetype first step: content column on the left (Logo 48, `Hero` title, one sentence of value, New project Primary, Open folder Outline), Vivid generated graphic on the right half; under Compact the generated graphic recedes behind the content as a background | HeroHeader, GenerativeArt, `TypographyRole::Hero` |
-| Subsequent steps: connect a model provider (skippable) → create the first project or open a sample; one primary action per step, "跳过" (Skip) at the top right | [Page Layout · Wizard and Onboarding](LAYOUT.md#h-向导与引导) |
+| Subsequent steps: connect a model provider (skippable) → create the first project or open a sample; one primary action per step, "跳过" (Skip) at the top right | [Page Layout · Wizard and Onboarding](LAYOUT.md#h-wizard-and-onboarding) |
 | When the sidebar already has recent projects, the welcome card's third action is "继续上次的项目" (Continue the last project) | NavItem data |
 | The language switch shares the baseline with the sidebar brand row, `Control` size | Kit `DropdownMenu` |
 
@@ -86,7 +86,7 @@ Each screen's composition archetype is in [Page Layout · Page Archetypes](LAYOU
 | The left file panel loses its outer frame, the filter box gains an icon, Files / Outline / Assets / Skills become Underline Tabs, and an "大纲" (Outline) group is added | Row, SearchField |
 | Status bar separators unify to ` · `, zoom percentage shows only in the zoom bar; "N 个任务运行中" (N tasks running) becomes the task entry, opening the task Popover on click | Status bar, TaskCenter |
 | The three columns switch to AppSplit: double-clicking the divider restores the default; when space is insufficient collapse the right panel first; under Compact both side panels are not shown at once, and a manually opened panel appears as an overlay | AppSplit, OverlayPanel |
-| When the document editor has focus, `Cmd/Ctrl+B` only bolds and does not toggle the left panel (`workspace/workspace.rs:36` conflicts with `library/rich-text/src/editor.rs:509`) | [Page Layout · Multi-Panel Focus](LAYOUT.md#多面板焦点) |
+| When the document editor has focus, `Cmd/Ctrl+B` only bolds and does not toggle the left panel (`workspace/workspace.rs:36` conflicts with `library/rich-text/src/editor.rs:509`) | [Page Layout · Multi-Panel Focus](LAYOUT.md#multi-panel-focus) |
 
 ### Canvas (the canvas area in `workspace`)
 
@@ -97,13 +97,13 @@ Each screen's composition archetype is in [Page Layout · Page Archetypes](LAYOU
 | Node card: Node shadow, `radius.md`, 2 px category color top strip, header keeps only the category icon + title; status dot merged into the icon's bottom right; "输入 / 输出" (Input / Output) labels and action icons appear only on hover; 12 px Spinner while estimating | `category()`, StatusDot, `canvas/node_card.rs` |
 | Selected node 2 px `accent.default` stroke + `accent.glow` outer glow | `accent_glow()` |
 | Active connections glow, with one bright dot when a run starts | Active connection pattern |
-| Dark inactive connections drop to `canvas.edge` 70% opacity | [Design Language · Open Questions](DESIGN_LANGUAGE.md#待定问题) #4 |
-| The zoom bar "适配" (Fit) becomes an icon button; the minimap shows at the bottom right (`node_graph::MiniMap`), hiding automatically when the whole graph is visible | FloatingToolbar, IconButton, [Common Patterns · Canvas Interaction](PATTERNS.md#画布交互) |
-| The toolbar adds a "吸附到网格" (Snap to grid) toggle; alignment guides show while dragging nodes | [Common Patterns · Canvas Interaction](PATTERNS.md#画布交互) |
+| Dark inactive connections drop to `canvas.edge` 70% opacity | [Design Language · Open Questions](DESIGN_LANGUAGE.md#open-questions) #4 |
+| The zoom bar "适配" (Fit) becomes an icon button; the minimap shows at the bottom right (`node_graph::MiniMap`), hiding automatically when the whole graph is visible | FloatingToolbar, IconButton, [Common Patterns · Canvas Interaction](PATTERNS.md#canvas-interaction) |
+| The toolbar adds a "吸附到网格" (Snap to grid) toggle; alignment guides show while dragging nodes | [Common Patterns · Canvas Interaction](PATTERNS.md#canvas-interaction) |
 | Image nodes display at their original ratio (height 124–293, Contain), video nodes show the cover frame, duration, and hover preview, audio nodes show the waveform; the node delete button icon changes to `Trash` | MediaFrame, Waveform, ConceptIcon |
 | The generation node result area is a GenerationFrame with all seven states; a glow-tier celebration when a result the user is viewing completes; particle tier for the first project and first generation | GenerationFrame, Celebration |
 | Empty canvas is an E3 empty state: generated graphic, "从一句话开始" (Start with a sentence) input, three starter templates | EmptyState `.art()`, GenerativeArt |
-| Thumbnail decoding takes the size step from display size × scale factor, replacing the fixed 160 step | MediaFrame, [Media Presentation · Sizes](MEDIA.md#尺寸) |
+| Thumbnail decoding takes the size step from display size × scale factor, replacing the fixed 160 step | MediaFrame, [Media Presentation · Sizes](MEDIA.md#sizes) |
 | The RunBar run button is a multi-state button | MultiStateButton |
 
 ### Documents (the document area in `workspace`)
@@ -111,7 +111,7 @@ Each screen's composition archetype is in [Page Layout · Page Archetypes](LAYOU
 | Goal | Component / token |
 | --- | --- |
 | Header and bottom bar use SectionHeader and status bar rules | SectionHeader |
-| The body is a centered 720 reading column, wide content may reach 960; the document toolbar is 40 high, fixed at the top | [Page Layout · Editor](LAYOUT.md#e-编辑页) |
+| The body is a centered 720 reading column, wide content may reach 960; the document toolbar is 40 high, fixed at the top | [Page Layout · Editor](LAYOUT.md#e-editor) |
 | The external modification notice becomes an InlineAlert (Warning) at the top of the document area with "重新载入" (Reload) | InlineAlert |
 | Save conflicts and overwriting the disk version use a Destructive AppDialog stating the consequence | AppDialog |
 | Canvas ↔ document split switching uses content swap | Content swap pattern |
@@ -126,12 +126,12 @@ Each screen's composition archetype is in [Page Layout · Page Archetypes](LAYOU
 | Three grid densities (120 / 180 / 260); text below the image, not over the asset; non-image types show type icons (video `Film`, audio `AudioLines`) | MediaGrid, MediaCard, ConceptIcon |
 | The details column is 300 wide, resizable 260–420, appearing as an overlay when the content area < 1100; metadata uses MediaInfo, and generated assets show provenance | AppSplit, OverlayPanel, MediaInfo |
 | The whole grid area is a drop target; in multi-select the filter bar becomes a SelectionBar, and bulk delete uses hold to confirm | DropZone, SelectionBar, HoldToConfirmButton |
-| The cache entry cap is computed from the byte budget, no longer fixed at 64 | `ThumbnailCache`, [Media Presentation · Performance](MEDIA.md#性能) |
+| The cache entry cap is computed from the byte budget, no longer fixed at 64 | `ThumbnailCache`, [Media Presentation · Performance](MEDIA.md#performance) |
 | Breadcrumbs and counts use two gray levels, 12 / 16 apart | `text.secondary` / `text.muted` |
 | The empty asset library uses a Page empty state, with the button "打开示例素材" (Open sample assets) or an Outline import (the header already has a Primary import); the drop hint goes into the empty-state description | EmptyState Page |
 | Asset card hover strengthens the stroke, the type badge uses category colors; the selection frame is drawn outside the image, with no selection tint overlay | MediaCard, `category()` |
-| Preview becomes MediaViewer: transition from the card position, neutral media background, no wrap at the ends, `Cmd/Ctrl` + wheel zoom, unmodified wheel pans, filmstrip and info column, compare mode | MediaViewer, CompareView, [Media Presentation · Preview and Viewer](MEDIA.md#预览与查看器) |
-| Video plays inside the viewer, replacing the current implementation that only shows an AlertDialog (`home/asset_viewer.rs:505-549`); grid cards show the cover frame, duration, and hover preview, audio cards show the waveform and play button; when the codec is unsupported, show an InlineAlert in the viewer with "用默认应用播放" (Play with default app) | MediaViewer, VideoPlayer, Waveform, [Media Presentation · Video](MEDIA.md#视频) |
+| Preview becomes MediaViewer: transition from the card position, neutral media background, no wrap at the ends, `Cmd/Ctrl` + wheel zoom, unmodified wheel pans, filmstrip and info column, compare mode | MediaViewer, CompareView, [Media Presentation · Preview and Viewer](MEDIA.md#preview-and-viewer) |
+| Video plays inside the viewer, replacing the current implementation that only shows an AlertDialog (`home/asset_viewer.rs:505-549`); grid cards show the cover frame, duration, and hover preview, audio cards show the waveform and play button; when the codec is unsupported, show an InlineAlert in the viewer with "用默认应用播放" (Play with default app) | MediaViewer, VideoPlayer, Waveform, [Media Presentation · Video](MEDIA.md#video) |
 | Thumbnail and viewer decoding apply EXIF orientation; the viewer no longer re-encodes through PNG | MediaFrame |
 
 ### `plugins` Plugins
@@ -145,7 +145,7 @@ Each screen's composition archetype is in [Page Layout · Page Archetypes](LAYOU
 
 | Goal | Component / token |
 | --- | --- |
-| Preview-first: the preview image of the selected aspect ratio is contained and centered, dominating the page, with the form in a 720 column below the preview; the generate button uses `accent_gradient()` | [Page Layout · Canvas](LAYOUT.md#f-画布页), MediaFrame |
+| Preview-first: the preview image of the selected aspect ratio is contained and centered, dominating the page, with the form in a 720 column below the preview; the generate button uses `accent_gradient()` | [Page Layout · Canvas](LAYOUT.md#f-canvas), MediaFrame |
 | Field labels and placeholders are separate: label "场景描述" (Scene description), placeholder gives an example | Field |
 | Ratio and duration use SegmentedControl with a clear selection | SegmentedControl |
 | The page has a clear primary action; when the editor is unavailable the primary action is disabled and explained in a Tooltip and InlineAlert | InlineAlert, Kit `Button` |
@@ -159,8 +159,8 @@ Each screen's composition archetype is in [Page Layout · Page Archetypes](LAYOU
 | The send button's color transitions when it changes from disabled to enabled | Status color transition |
 | Run stages use segmented progress; tool call cards expand; copying messages and code blocks uses icon confirmation | StageProgress, Disclosure, IconButton `.confirming()` |
 | Cards unify as Surface Inset, no longer each setting its own border | Surface |
-| Thinking is a three-dot pulse, stopping when the window loses focus; after completion the thinking card collapses to "思考了 12 s" (Thought for 12 s) | Loading and thinking pattern, [Common Patterns · AI Conversations](PATTERNS.md#ai-对话) |
-| Auto-follow stops after the user scrolls up and a "跳到最新" (Jump to latest) appears; rate-limit errors show a countdown that becomes "重试" (Retry) when it reaches zero | [Common Patterns · AI Conversations](PATTERNS.md#ai-对话) |
+| Thinking is a three-dot pulse, stopping when the window loses focus; after completion the thinking card collapses to "思考了 12 s" (Thought for 12 s) | Loading and thinking pattern, [Common Patterns · AI Conversations](PATTERNS.md#ai-conversations) |
+| Auto-follow stops after the user scrolls up and a "跳到最新" (Jump to latest) appears; rate-limit errors show a countdown that becomes "重试" (Retry) when it reaches zero | [Common Patterns · AI Conversations](PATTERNS.md#ai-conversations) |
 | Images in messages display at their original ratio within 320 × 240, clicking opens MediaViewer; references to project objects show as link Chips | MediaFrame, MediaViewer |
 
 ### Settings
@@ -173,7 +173,7 @@ All settings pages: PageScaffold `Reading`; cards are Surface Card + SectionHead
 | `settings-general` | Add one line of description per row; consistent row heights; language and appearance are SegmentedControl; the switch off-state track has a `border.strong` stroke | SettingRow, SegmentedControl |
 | `settings-text-models` | The card header has only one Primary (add provider); editing a provider goes through the row menu; the table shares one font size, first column 500; empty values `—`; after selecting a row, details appear below the table with content swap | SimpleTable, AppMenuItem, content swap |
 | `settings-media-models` | Provider filter and type filter merge into one row: type is SegmentedControl, provider is Select; status column StatusBadge; the table has row lines and hover | SegmentedControl, StatusBadge, SimpleTable |
-| `settings-appearance` | Style, palette, and appearance become ChoiceCards with ThemePreview; accent color is ColorSwatch; the UI scale slider track is visible; custom color input has a swatch before it; "恢复默认" (Reset to default) sits after a divider at the bottom of the card; add a three-state "减弱动态效果" (Reduce motion) setting | ChoiceCard, ThemePreview, ColorSwatch, [Open Questions](DESIGN_LANGUAGE.md#待定问题) #7 |
+| `settings-appearance` | Style, palette, and appearance become ChoiceCards with ThemePreview; accent color is ColorSwatch; the UI scale slider track is visible; custom color input has a swatch before it; "恢复默认" (Reset to default) sits after a divider at the bottom of the card; add a three-state "减弱动态效果" (Reduce motion) setting | ChoiceCard, ThemePreview, ColorSwatch, [Open Questions](DESIGN_LANGUAGE.md#open-questions) #7 |
 | `settings-personalization` | Use an Inline empty state instead of placeholder text when memory is empty; "删除本地记忆" (Delete local memory) is DangerOutline in the danger zone, disabled when there is no memory; the two cards' button positions and semantics match | EmptyState, FormActions |
 | `settings-connectors` | Only the header "添加连接器" (Add connector) is Primary; MCP and A2A empty cards use Inline empty states with add entries; the web search summary becomes a labeled Field read-only value (provider display name, unit); the browser path has a "选择…" (Choose…) button | EmptyState, Field, FormActions |
 | `settings-plugins` | Button copy states the action ("打开插件页" (Open plugins page)); when the plugins page is unavailable, do not link there, show an InlineAlert instead | InlineAlert |

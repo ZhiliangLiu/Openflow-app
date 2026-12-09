@@ -20,6 +20,6 @@ Build and start on all three platforms per UI work order §7, and run release ch
 
 ## Related
 
-- [UI module specification](../docs/migration/modules/ui.md#验收与测试)
-- [UI work order](../docs/migration/tasks/ui.md#7-最终验收)
-- [TrumanMap processes and windows](../docs/migration/modules/trumanmap.md#进程与窗口)
+- [UI module specification](../docs/migration/modules/ui.md#acceptance-and-tests)
+- [UI work order](../docs/migration/tasks/ui.md#7-final-acceptance)
+- [TrumanMap processes and windows](../docs/migration/modules/trumanmap.md#process-and-window)

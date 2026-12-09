@@ -1,29 +1,29 @@
-# MCPB 预览不报告包签名状态
+# MCPB preview does not report package signature status
 
-模块：connectors
+Module: connectors
 
-## 来龙去脉
+## Background
 
-模块规格要求包签名未验证时显示其状态。官方 MCPB 的签名块追加在 ZIP 尾部：`MCPB_SIG_V1`、4 字节小端长度、DER 编码的 PKCS#7、`MCPB_SIG_END`，官方工具同时把块长度加进 ZIP 结束记录的注释长度。规格规定先识别签名块再解析 ZIP，状态为 `Unsigned`、`PresentUnverified { block_sha256 }`、`Malformed`，不做密码学校验。当前 `crates/connectors/src/mcp_bundle.rs` 的 `inspect` 只解析清单和归档摘要，`McpBundlePreview`、`McpBundleInstallPlan` 和 `McpBundleRecord` 没有签名状态。
+The module specification requires showing the package signature status when it has not been verified. The official MCPB signature block is appended to the end of the ZIP: `MCPB_SIG_V1`, a 4-byte little-endian length, DER-encoded PKCS#7, `MCPB_SIG_END`, and the official tools also add the block length to the ZIP end record's comment length. The specification requires recognizing the signature block before parsing the ZIP, with states `Unsigned`, `PresentUnverified { block_sha256 }` and `Malformed`, and no cryptographic verification. Today `inspect` in `crates/connectors/src/mcp_bundle.rs` parses only the manifest and archive digest, and `McpBundlePreview`, `McpBundleInstallPlan` and `McpBundleRecord` have no signature status.
 
-## 当前缺口
+## Current gap
 
-- 没有 `McpBundleSignatureStatus` 与尾块识别。
-- 预览、安装计划和记录不能告诉宿主“未签名”“签名未验证”或“签名块损坏”。
-- 没有无签名、未验证、块损坏、EOCD 已调整与未调整的签名夹具。
+- There is no `McpBundleSignatureStatus` and no trailing-block recognition.
+- Preview, install plan and record cannot tell the host "unsigned", "signature unverified" or "signature block corrupted".
+- There are no signature fixtures for unsigned, unverified, corrupted block, and EOCD adjusted and not adjusted.
 
-## 影响
+## Impact
 
-界面无法展示签名状态；当前实现不会把签名当作信任依据，因此没有安全回退，但规格要求的可观察状态缺失。
+The interface cannot show signature status; the current implementation does not treat the signature as a trust basis, so there is no security regression, but the observable state required by the specification is missing.
 
-## 建议下一步
+## Suggested next steps
 
-1. 按[MCPB 本地服务器包](../../docs/migration/modules/connectors.md#mcpb-本地服务器包)实现，由 [remediation `CN-3`](../../docs/migration/tasks/remediation.md#cn-3) 施工；ZIP 必须在含签名块的原始字节上解析。
-2. 收口条件：`cargo test -p connectors --locked --test mcp_bundle mcpb_signature_block_is_reported_without_trust` 覆盖四种夹具并通过。
+1. Implement per [MCPB local server bundles](../../docs/migration/modules/connectors.md#mcpb-local-server-bundles), implemented by [remediation `CN-3`](../../docs/migration/tasks/remediation.md#cn-3); the ZIP must be parsed over the original bytes including the signature block.
+2. Closing condition: `cargo test -p connectors --locked --test mcp_bundle mcpb_signature_block_is_reported_without_trust` covers the four fixtures and passes.
 
-## 相关
+## Related
 
-- [connectors 模块规格](../../docs/migration/modules/connectors.md#mcpb-本地服务器包)
-- [connectors 施工单](../../docs/migration/tasks/connectors.md#t3-实现-mcpb-包预检配置与发布交接)
+- [connectors module specification](../../docs/migration/modules/connectors.md#mcpb-local-server-bundles)
+- [connectors work order](../../docs/migration/tasks/connectors.md#t3-implement-mcpb-package-preflight-configuration-and-publication-handoff)
 - [remediation CN-3](../../docs/migration/tasks/remediation.md#cn-3)
 - `crates/connectors/src/mcp_bundle.rs`

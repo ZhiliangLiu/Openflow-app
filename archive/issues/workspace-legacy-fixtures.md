@@ -1,29 +1,29 @@
-# workspace 的旧设置和旧项目包只有合成夹具
+# workspace's legacy settings and project bundles only have synthetic fixtures
 
-模块：workspace
+Module: workspace
 
-## 来龙去脉
+## Background
 
-`master` 不跟踪用户的 `settings.json` 或项目目录。`workspace` 的旧格式测试使用 `crates/workspace/tests/fixtures/legacy-settings.json` 和 `legacy-project.zip`，两份都是按 `master` 的 `conf` 格式与项目布局合成的脱敏样本，[验收](../../docs/migration/modules/workspace.md#验收与测试)据此编写。
+`master` does not track users' `settings.json` or project directories. `workspace`'s legacy-format tests use `crates/workspace/tests/fixtures/legacy-settings.json` and `legacy-project.zip`, both redacted samples synthesized from `master`'s `conf` format and project layout, and [acceptance](../../docs/migration/modules/workspace.md#acceptance-and-tests) is written against them.
 
-## 当前缺口
+## Current gap
 
-没有由旧版写入代码生成的设置文件或项目包。旧设置中的未知顶层键、`stores["openflow.projectList"]` 的额外字段、`sceneList`、旧项目 ZIP 的边界条目和权限/时间戳组合尚未在旧版真实写出的字节上验证；`conf` 的序列化细节（缩进、键序）只来自推断。
+There are no settings files or project bundles produced by the old version's write code. Unknown top-level keys in legacy settings, extra fields in `stores["openflow.projectList"]`, `sceneList`, and edge entries and permission/timestamp combinations in legacy project ZIPs have not been verified against the bytes actually written by the old version; `conf` serialization details (indentation, key order) are only inferred.
 
-## 影响
+## Impact
 
-真实用户设置或项目包可能出现合成夹具没有的形状：打开失败、未知字段丢失、项目列表被改写，或 ZIP 导入拒绝合法旧条目。
+Real user settings or project bundles may contain shapes the synthetic fixtures do not: failure to open, loss of unknown fields, a rewritten project list, or ZIP import rejecting valid legacy entries.
 
-## 建议下一步
+## Suggested next steps
 
-1. 按 [WS-10](../../docs/migration/tasks/remediation.md#ws-10) 的步骤，在 `master` 工作树用旧版 `conf` 包写出设置文件，用旧版 `fflate` 打包流程生成项目 ZIP，路径和内容全部为虚构值。
-2. 把生成物放入 `crates/workspace/tests/fixtures/` 的新文件，重跑设置往返、项目列表、ZIP 展开和同名冲突测试。
-3. 收口条件：`cargo test -p workspace --locked --test settings --test archive` 使用新夹具通过，PR 说明写明生成命令、脱敏方式和未覆盖的旧字段。
+1. Per the steps in [WS-10](../../docs/migration/tasks/remediation.md#ws-10), write settings files in a `master` worktree using the old `conf` package, and generate project ZIPs with the old `fflate` packaging flow, with all paths and content fictional.
+2. Put the generated files into new files under `crates/workspace/tests/fixtures/`, and re-run the settings round-trip, project list, ZIP extraction and name-collision tests.
+3. Closing condition: `cargo test -p workspace --locked --test settings --test archive` passes with the new fixtures, and the PR description states the generation commands, redaction method and uncovered legacy fields.
 
-## 相关
+## Related
 
-- [workspace 模块规格](../../docs/migration/modules/workspace.md#验收与测试)
-- [workspace 施工单](../../docs/migration/tasks/workspace.md)
-- [修复施工单 WS-10](../../docs/migration/tasks/remediation.md#ws-10)
-- [旧设置夹具](../../crates/workspace/tests/fixtures/legacy-settings.json)
-- [旧项目包夹具](../../crates/workspace/tests/fixtures/legacy-project.zip)
+- [workspace module specification](../../docs/migration/modules/workspace.md#acceptance-and-tests)
+- [workspace work order](../../docs/migration/tasks/workspace.md)
+- [remediation work order WS-10](../../docs/migration/tasks/remediation.md#ws-10)
+- [Legacy settings fixture](../../crates/workspace/tests/fixtures/legacy-settings.json)
+- [Legacy project bundle fixture](../../crates/workspace/tests/fixtures/legacy-project.zip)

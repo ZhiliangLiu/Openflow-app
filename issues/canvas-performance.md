@@ -4,7 +4,7 @@ Module: canvas
 
 ## Background
 
-The module specification requires recording parse, move and undo time and memory for 2k/5k nodes on the same device, and comparing them with the old baseline. Current tests use only small fixtures to verify behavior, with no performance measurement. `app`'s canvas commands still execute synchronously under the application state lock; the shared-snapshot design ([shared snapshot](../docs/migration/modules/canvas.md#共享快照)) lands in [CV-6](../docs/migration/tasks/remediation.md#cv-6), and measurement must be done once before and once after it.
+The module specification requires recording parse, move and undo time and memory for 2k/5k nodes on the same device, and comparing them with the old baseline. Current tests use only small fixtures to verify behavior, with no performance measurement. `app`'s canvas commands still execute synchronously under the application state lock; the shared-snapshot design ([shared snapshot](../docs/migration/modules/canvas.md#shared-snapshot)) lands in [CV-6](../docs/migration/tasks/remediation.md#cv-6), and measurement must be done once before and once after it.
 
 ## Current gap
 
@@ -23,7 +23,7 @@ Very large canvases may freeze the interface during editing, saving or switching
 
 ## Related
 
-- [canvas module specification › acceptance and testing](../docs/migration/modules/canvas.md#验收与测试)
+- [canvas module specification › acceptance and testing](../docs/migration/modules/canvas.md#acceptance-and-testing)
 - [canvas work order](../docs/migration/tasks/canvas.md)
 - [remediation work order CV-9](../docs/migration/tasks/remediation.md#cv-9)
 - [app state lock issue](../archive/issues/app-canvas-lock-latency.md)

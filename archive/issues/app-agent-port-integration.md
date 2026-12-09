@@ -1,33 +1,33 @@
-# app 尚未装配 Agent 的宿主端口与模型流
+# app has not yet assembled the agent's host ports and model stream
 
-模块：app
+Module: app
 
-## 来龙去脉
+## Background
 
-旧版 `master:apps/server/src/agent/bridge/canvas.ts` 和 `bridge/question.ts` 由 HTTP 宿主装配画布与提问；`agent` 的 `AgentDependencies` 需要 `SessionStore`、`AttachmentStore`、`ModelStream`、`QuestionSink`、`SkillCatalog`、`TeamCatalog`、`RunAdmission`、`AutomationStore` 和 `Clock`，修订后的 agent 契约还有 `ModelResolver`、按运行的 `ToolProvider`、远程团队端口与 `close_session`。模块规格要求这些由 `app` 实现，并通过 `AppHandle::{open_agent_session, subscribe_agent_session, send_agent_message, apply_agent_command}` 对外提供。当前 `crates/app` 只有无界面项目/画布保存链路，没有适配器文件。
+The old `master:apps/server/src/agent/bridge/canvas.ts` and `bridge/question.ts` were assembled by the HTTP host to provide canvas and question capabilities; `agent`'s `AgentDependencies` needs `SessionStore`, `AttachmentStore`, `ModelStream`, `QuestionSink`, `SkillCatalog`, `TeamCatalog`, `RunAdmission`, `AutomationStore` and `Clock`, and the revised agent contract also has `ModelResolver`, a per-run `ToolProvider`, remote team ports and `close_session`. The module specification requires `app` to implement these and expose them through `AppHandle::{open_agent_session, subscribe_agent_session, send_agent_message, apply_agent_command}`. Today `crates/app` only has the headless project/canvas save chain, with no adapter files.
 
-## 当前缺口
+## Current gap
 
-- 没有 `AppHandle` 的 Agent 方法，也没有任务登记、画布工具、提问/审批绑定。
-- 没有会话/附件/技能/团队/自动化端口的真实 `workspace` 适配，也没有纯文本附件读取。
-- 没有 `providers::TextClient` 到 `ModelStream` 的适配、`ModelResolver` 和连接修订传递。
-- 没有用旧项目副本和本地假供应商跑“打开会话 → 工具改画布 → 撤销/保存 → 重开”的无界面链路。
+- There are no `AppHandle` agent methods, and no task registration, canvas tools or question/approval binding.
+- There are no real `workspace` adapters for the session/attachment/skill/team/automation ports, and no plain-text attachment reading.
+- There is no adapter from `providers::TextClient` to `ModelStream`, no `ModelResolver`, and no propagation of connection revisions.
+- There is no headless chain "open session → modify the canvas through tools → undo/save → reopen" run against a copy of an old project and a local fake provider.
 
-## 影响
+## Impact
 
-`agent` 只能通过测试假端口运行，桌面应用还不能创建或继续真实会话；自动化也无法由宿主启动。
+`agent` can only run against test fake ports, and the desktop app cannot yet create or continue a real session; automation also cannot be started by the host.
 
-## 建议下一步
+## Suggested next steps
 
-1. 前置条件：(1) `agent` 的 `ToolProvider`、`ModelResolver`、远程团队端口、`close_session` 已交付（见 [agent 规格](../../docs/migration/modules/agent.md)）；(2) `app` 的运行时桥接与 `CanvasSlot` 完成（[remediation `APP-2`](../../docs/migration/tasks/remediation.md#app-2)）；(3) 脚手架 [`APP-1`](../../docs/migration/tasks/remediation.md#app-1) 已声明 `adapters/<port>.rs`；(4) 任务中心 I1 完成。
-2. 按 [app 施工单 I2](../../docs/migration/tasks/app.md#i2-装配-agent-会话与工具) 填充适配器文件并写 `tests/agent_integration.rs`。
-3. 收口条件：`cargo test -p app --locked --test agent_integration` 通过，覆盖启动前绑定、取消、待答提问、画布工具、保存重开、订阅恢复、磁盘修订冲突，并记录真实 `providers` 文本适配的协议覆盖。
+1. Prerequisites: (1) `agent`'s `ToolProvider`, `ModelResolver`, remote team ports and `close_session` are delivered (see the [agent specification](../../docs/migration/modules/agent.md)); (2) `app`'s runtime bridge and `CanvasSlot` are complete ([remediation `APP-2`](../../docs/migration/tasks/remediation.md#app-2)); (3) the scaffolding [`APP-1`](../../docs/migration/tasks/remediation.md#app-1) has declared `adapters/<port>.rs`; (4) task center I1 is complete.
+2. Per the [app work order I2](../../docs/migration/tasks/app.md#i2-assemble-agent-sessions-and-tools), fill in the adapter files and write `tests/agent_integration.rs`.
+3. Closing condition: `cargo test -p app --locked --test agent_integration` passes, covering pre-start binding, cancellation, pending questions, canvas tools, save and reopen, subscription recovery and disk revision conflicts, and records the protocol coverage of the real `providers` text adapter.
 
-## 相关
+## Related
 
-- [agent 模块规格](../../docs/migration/modules/agent.md)
-- [app 模块规格](../../docs/migration/modules/app.md)
-- [app 施工单](../../docs/migration/tasks/app.md)
+- [agent module specification](../../docs/migration/modules/agent.md)
+- [app module specification](../../docs/migration/modules/app.md)
+- [app work order](../../docs/migration/tasks/app.md)
 - [remediation APP-1](../../docs/migration/tasks/remediation.md#app-1)
 - [remediation APP-2](../../docs/migration/tasks/remediation.md#app-2)
 - `crates/app/src/app.rs`

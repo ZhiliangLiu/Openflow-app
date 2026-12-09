@@ -1,30 +1,30 @@
-# app 在 GPUI 执行器上调用会触发 Tokio panic
+# Calling app methods on the GPUI executor triggers a Tokio panic
 
-模块：app
+Module: app
 
-## 来龙去脉
+## Background
 
-GPUI 的执行器不在 Tokio 运行时内；`tokio::spawn` 在运行时之外调用会 panic（tokio 文档的 Panics 小节）。规格规定 `Shared` 持有 `tokio::runtime::Handle`，异步方法先 `runtime.spawn` 再等待 `JoinHandle`，同步方法必须 O(1) 且不启动任务。当前 `crates/app/src/project.rs` 的 `open_project` 与 `close`、`crates/app/src/save.rs` 的 `schedule_save`、`save_canvas` 直接调用 `tokio::spawn`，`App::start` 直接调用 `tokio::task::spawn_blocking`。现有测试都在 `#[tokio::test]` 内，没有覆盖这一点。
+GPUI's executor is not inside a Tokio runtime; calling `tokio::spawn` outside a runtime panics (the Panics section of the Tokio documentation). The specification requires `Shared` to hold a `tokio::runtime::Handle`, async methods to call `runtime.spawn` first and then wait on the `JoinHandle`, and sync methods to be O(1) and start no tasks. Today `open_project` and `close` in `crates/app/src/project.rs`, and `schedule_save` and `save_canvas` in `crates/app/src/save.rs`, call `tokio::spawn` directly, and `App::start` calls `tokio::task::spawn_blocking` directly. Existing tests are all inside `#[tokio::test]` and do not cover this.
 
-## 当前缺口
+## Current gap
 
-- `Shared` 没有 `Handle`，`AppConfig` 没有 `with_runtime`，没有 `app.runtime_unavailable`。
-- `apply_canvas` 等同步入口在 `schedule_save` 中创建任务，在调用线程不在运行时时会 panic。
-- 没有用非 Tokio 执行器调用 `AppHandle` 的测试。
+- `Shared` has no `Handle`, `AppConfig` has no `with_runtime`, and there is no `app.runtime_unavailable`.
+- Sync entry points such as `apply_canvas` create tasks in `schedule_save`, and panic when the calling thread is not inside a runtime.
+- There is no test that calls `AppHandle` from a non-Tokio executor.
 
-## 影响
+## Impact
 
-桌面应用由 GPUI 执行器调用时，打开项目、保存和编辑可能直接 panic，是接入 UI 的阻塞项。
+When the desktop app calls these from the GPUI executor, opening, saving and editing may panic directly, which is a blocker for UI integration.
 
-## 建议下一步
+## Suggested next steps
 
-1. 按[运行时与画布槽位](../../docs/migration/modules/app.md#运行时与画布槽位)改造，由 [remediation `APP-2`](../../docs/migration/tasks/remediation.md#app-2) 施工；脚手架 [`APP-1`](../../docs/migration/tasks/remediation.md#app-1) 先加入 `with_runtime`。
-2. 收口条件：`cargo test -p app --locked --test runtime_bridge` 用 `futures::executor::block_on` 调用全部异步 `AppHandle` 方法不 panic。
+1. Rework per [runtime and canvas slots](../../docs/migration/modules/app.md#runtime-and-canvas-slots), implemented by [remediation `APP-2`](../../docs/migration/tasks/remediation.md#app-2); the scaffolding [`APP-1`](../../docs/migration/tasks/remediation.md#app-1) adds `with_runtime` first.
+2. Closing condition: `cargo test -p app --locked --test runtime_bridge` calls every async `AppHandle` method with `futures::executor::block_on` without panicking.
 
-## 相关
+## Related
 
-- [app 模块规格](../../docs/migration/modules/app.md#运行时与画布槽位)
-- [app 施工单](../../docs/migration/tasks/app.md)
+- [app module specification](../../docs/migration/modules/app.md#runtime-and-canvas-slots)
+- [app work order](../../docs/migration/tasks/app.md)
 - [remediation APP-2](../../docs/migration/tasks/remediation.md#app-2)
 - [app-canvas-lock-latency](app-canvas-lock-latency.md)
 - `crates/app/src/project.rs`

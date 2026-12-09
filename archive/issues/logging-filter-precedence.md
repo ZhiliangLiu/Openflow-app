@@ -1,30 +1,30 @@
-# logging 的 OPENFLOW_LOG 只在初始化时生效，且非法值使初始化失败
+# logging's OPENFLOW_LOG takes effect only at initialization, and an invalid value makes initialization fail
 
-模块：logging
+Module: logging
 
-## 来龙去脉
+## Background
 
-模块规格规定过滤规则优先级为合法的 `OPENFLOW_LOG`、`LogConfig::with_filter`、默认值，环境变量生效期间 `set_filter` 返回 `FilterPinned`，非法环境变量被忽略并报告，见 [过滤规则优先级](../../docs/migration/modules/logging.md#过滤规则优先级)。旧版没有过滤设置。
+The module specification requires the filter rule priority to be a valid `OPENFLOW_LOG`, then `LogConfig::with_filter`, then defaults; while the environment variable is in effect, `set_filter` returns `FilterPinned`; an invalid environment variable is ignored and reported; see [filter rule precedence](../../docs/migration/modules/logging.md#filter-rule-precedence). The old version had no filter settings.
 
-## 当前缺口
+## Current gap
 
-- `crates/logging/src/handle.rs` 的 `init` 读取 `OPENFLOW_LOG` 后用 `filter(&directives)?` 解析，环境变量不合法时 `init` 返回 `InvalidFilter`，日志整体不可用。
-- `set_filter` 无条件重载过滤器，环境变量设置的规则会被界面设置覆盖。
-- 没有 `LogError::FilterPinned`、`FilterSource` 与 `LogStatus::filter_source()`。
+- `init` in `crates/logging/src/handle.rs` reads `OPENFLOW_LOG` and parses it with `filter(&directives)?`; when the environment variable is invalid, `init` returns `InvalidFilter` and logging is entirely unavailable.
+- `set_filter` unconditionally reloads the filter, so rules set by the environment variable are overwritten by interface settings.
+- There is no `LogError::FilterPinned`, `FilterSource` or `LogStatus::filter_source()`.
 
-## 影响
+## Impact
 
-环境变量拼写错误会让应用在没有日志的状态下运行；开发者用环境变量固定的规则会被界面静默改掉，排查结果不可复现。
+A typo in the environment variable makes the app run with no logging; rules pinned by a developer through the environment variable are silently changed by the interface, and investigation results are not reproducible.
 
-## 建议下一步
+## Suggested next steps
 
-1. LOG-1 增加 `FilterPinned`、`FilterSource`、`LogStatus::filter_source`。
-2. LOG-3 修改 `init` 与 `set_filter`，并在 `status()` 暴露来源。
-3. 收口条件：`cargo test -p logging --locked --test logging` 的子进程测试覆盖合法环境变量优先、非法环境变量被忽略且 `init` 成功、`set_filter` 返回 `FilterPinned` 且旧规则不变、未设置环境变量时 `set_filter` 生效。
+1. LOG-1 adds `FilterPinned`, `FilterSource` and `LogStatus::filter_source`.
+2. LOG-3 changes `init` and `set_filter`, and exposes the source in `status()`.
+3. Closing condition: the subprocess tests in `cargo test -p logging --locked --test logging` cover a valid environment variable taking priority, an invalid environment variable being ignored with `init` succeeding, `set_filter` returning `FilterPinned` with the old rules unchanged, and `set_filter` taking effect when the environment variable is unset.
 
-## 相关
+## Related
 
-- [logging 模块规格 › 过滤规则优先级](../../docs/migration/modules/logging.md#过滤规则优先级)
-- [logging 施工单](../../docs/migration/tasks/logging.md)
-- 修复任务：[LOG-1](../../docs/migration/tasks/remediation.md#log-1)、[LOG-3](../../docs/migration/tasks/remediation.md#log-3)
-- [初始化实现](../../crates/logging/src/handle.rs)
+- [logging module specification › filter rule precedence](../../docs/migration/modules/logging.md#filter-rule-precedence)
+- [logging work order](../../docs/migration/tasks/logging.md)
+- Fix tasks: [LOG-1](../../docs/migration/tasks/remediation.md#log-1), [LOG-3](../../docs/migration/tasks/remediation.md#log-3)
+- [Initialization implementation](../../crates/logging/src/handle.rs)

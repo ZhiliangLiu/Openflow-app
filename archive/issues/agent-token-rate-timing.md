@@ -1,34 +1,34 @@
-# 生成速度统计缺少真实解码时长
+# Generation-speed statistics lack the real decode duration
 
-模块：agent
+Module: agent
 
-## 来龙去脉
+## Background
 
-旧版 `master:apps/server/src/agent/runtime/sessions.ts` 的 `getAgentStats` 读取 `openflowTiming { outputTokens, decodeMs }`，用首个文本增量到生成结束的时间计算 `tokensPerSecond`；`runtime/index.ts` 只在有首个内容增量时记录。
+The old `master:apps/server/src/agent/runtime/sessions.ts` `getAgentStats` read `openflowTiming { outputTokens, decodeMs }` and computed `tokensPerSecond` from the time between the first text delta and the end of generation; `runtime/index.ts` recorded it only when there was a first content delta.
 
-当前 `crates/agent` 的 `persist_assistant` 每轮固定追加 `openflowTiming`，但 `decodeMs` 始终为 0；`compute_stats` 因此不会产生 `tokens_per_second`。
+Today `crates/agent`'s `persist_assistant` appends `openflowTiming` on every turn, but `decodeMs` is always 0; `compute_stats` therefore never produces `tokens_per_second`.
 
-## 当前缺口
+## Current gap
 
-- `model_turn` 没有记录首个文本/思考增量时间，也没有把流结束时间传入 `persist_assistant`。
-- `openflowTiming` 的 `decodeMs` 恒为 0，`AgentStats::tokens_per_second` 恒为 `None`。
-- 未覆盖取消、空输出和只有工具调用的轮次。
+- `model_turn` does not record the time of the first text/thinking delta, nor pass the stream end time to `persist_assistant`.
+- `openflowTiming`'s `decodeMs` is always 0, and `AgentStats::tokens_per_second` is always `None`.
+- Cancellation, empty output and tool-call-only turns are not covered.
 
-## 影响
+## Impact
 
-UI 的 tokens/s 统计不可用，性能验收无法比较旧版；历史会话中的 timing 记录也不能反映真实生成速度。
+The UI's tokens/s statistic is unavailable, and performance acceptance cannot be compared with the old version; timing records in historical sessions also cannot reflect the real generation speed.
 
-## 建议下一步
+## Suggested next steps
 
-1. 在 [AG-5](../../docs/migration/tasks/remediation.md#ag-5) 的 `consume_turn` 记录首个内容增量的单调时间，流结束时计算 `decode_ms` 与本轮输出 token。
-2. 将 timing 传入 `persist_assistant`，仅在 `output > 0` 且 `decode_ms > 0` 时追加 `openflowTiming`；取消或空输出不写零时长记录；保留旧记录的读取和累加。
-3. 用带可控时钟的脚本流覆盖首 token 延迟、长流、取消、空输出和只有工具调用的轮次。
-4. 收口条件：`cargo test -p agent --locked --test retry timing` 通过，并断言快照 `tokens_per_second` 非空。
+1. In [AG-5](../../docs/migration/tasks/remediation.md#ag-5), `consume_turn` records the monotonic time of the first content delta, and computes `decode_ms` and this turn's output tokens when the stream ends.
+2. Pass the timing to `persist_assistant`, appending `openflowTiming` only when `output > 0` and `decode_ms > 0`; do not write zero-duration records on cancellation or empty output; keep reading and accumulating old records.
+3. Use a scripted stream with a controllable clock to cover first-token latency, a long stream, cancellation, empty output and tool-call-only turns.
+4. Closing condition: `cargo test -p agent --locked --test retry timing` passes, and it asserts that the snapshot's `tokens_per_second` is non-empty.
 
-## 相关
+## Related
 
-- [agent 模块规格](../../docs/migration/modules/agent.md)
-- [agent 施工单](../../docs/migration/tasks/agent.md)
-- [修复施工单 AG-5](../../docs/migration/tasks/remediation.md#ag-5)
+- [agent module specification](../../docs/migration/modules/agent.md)
+- [agent work order](../../docs/migration/tasks/agent.md)
+- [remediation work order AG-5](../../docs/migration/tasks/remediation.md#ag-5)
 - `master:apps/server/src/agent/runtime/sessions.ts`
 - `crates/agent/src/runtime.rs`

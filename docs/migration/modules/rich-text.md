@@ -26,13 +26,13 @@ Paths are relative to the repository root; view them with `git show master:<path
 
 ## Allowed dependencies
 
-The internal dependency is [theme](theme.md), which provides tokens for body text, links, selections and code blocks. No third-party rich text editor is used; see [migration plan §3.3](../MIGRATION_PLAN.md#33-自研控件的参考项目) for the reference-project and license rules.
+The internal dependency is [theme](theme.md), which provides tokens for body text, links, selections and code blocks. No third-party rich text editor is used; see [migration plan §3.3](../MIGRATION_PLAN.md#33-reference-projects-for-in-house-controls) for the reference-project and license rules.
 
 | Purpose | Choice | Notes |
 |---|---|---|
 | GPUI and components | Share the GPUI Kit and GPUI source with [ui](ui.md) | The control and `ui` exchange `Entity`, `Window` and `App` types from the same source |
 | Logging | `tracing` | Logs only structural degradation and operation categories |
-| Markdown parsing | `markdown` 1.0.0 | mdast with byte offsets, supports GFM tables and task lists; already a `gpui-base` dependency, and block boundaries match `TextView` preview. See [migration plan §3](../MIGRATION_PLAN.md#3-模块迁移与依赖选型) for the choice |
+| Markdown parsing | `markdown` 1.0.0 | mdast with byte offsets, supports GFM tables and task lists; already a `gpui-base` dependency, and block boundaries match `TextView` preview. See [migration plan §3](../MIGRATION_PLAN.md#3-module-migration-and-dependency-selection) for the choice |
 | Legacy HTML parsing | `html5ever` 0.27 | Parses legacy hybrid HTML blocks and tables; already a `gpui-base` dependency |
 | HTML DOM | `markup5ever_rcdom` 0.3 | DOM tree for `html5ever`; already a `gpui-base` dependency |
 | Grapheme and word boundaries | `unicode-segmentation` | Cursor movement, deletion and word selection; already a `gpui-base` dependency |
@@ -41,7 +41,7 @@ The internal dependency is [theme](theme.md), which provides tokens for body tex
 
 ### Implementation reference
 
-The editor is custom-built. Block editing, cross-block selection and input methods can reference an implementation built on the GPUI Kit editor host interface, and the lossless block model of Tiptap JSON can reference a document core that does not depend on GPUI, see [migration plan §3.3](../MIGRATION_PLAN.md#33-自研控件的参考项目). Plain Markdown tables only prove the plain table path; complex HTML tables, source range preservation and long table performance are separate acceptance items.
+The editor is custom-built. Block editing, cross-block selection and input methods can reference an implementation built on the GPUI Kit editor host interface, and the lossless block model of Tiptap JSON can reference a document core that does not depend on GPUI, see [migration plan §3.3](../MIGRATION_PLAN.md#33-reference-projects-for-in-house-controls). Plain Markdown tables only prove the plain table path; complex HTML tables, source range preservation and long table performance are separate acceptance items.
 
 ### Source and edit state
 
