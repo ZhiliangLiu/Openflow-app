@@ -1,6 +1,6 @@
 # Openflow 共享组件接口
 
-本文规定 `crates/ui` 共享组件的统一接口约定、每个共享组件的用途与 API、它读取的主题令牌和它替代的现有辅助函数，以及需要新增的主题令牌与它们向 gpui-kit 的投影。何时使用哪个组件见 [交互规范](UX_GUIDELINES.md)，视觉与动效令牌的取值见 [设计语言](DESIGN_LANGUAGE.md)。
+本文规定 `crates/ui` 共享组件的统一接口约定、每个共享组件的用途与 API、它读取的主题令牌和它替代的现有辅助函数，以及需要新增的主题令牌与它们向 gpui-kit 的投影。何时使用哪个组件见 [交互规范](UX_GUIDELINES.md)，视觉与动效令牌的取值见 [设计语言](DESIGN_LANGUAGE.md)，布局、媒体、通用模式、图标与文案的规则分别见 [页面布局](LAYOUT.md)、[媒体呈现](MEDIA.md)、[通用模式](PATTERNS.md)、[图标与插画](ICONOGRAPHY.md)、[文案与格式](WRITING.md)。
 
 ## 接口约定
 
@@ -24,7 +24,7 @@
 | 可访问性 | 图标按钮、图标型分段项在构造时必须提供可访问名称 |
 | 测试 | 状态机、布局计算等逻辑在同一文件 `#[cfg(test)] mod tests` 中单测；视觉用 `ui_snapshot` 验收 |
 
-主题读取的边界：应用代码只从 `AppTheme` 读取语义令牌。`cx.theme()`（gpui-kit 的 `Theme`）是 `apply_to_kit` 从 `AppTheme` 投影出来的结果，只由 Kit 组件自己读取；应用代码不读 `cx.theme().info`、`cx.theme().muted_foreground` 等 Kit 颜色。
+主题读取的边界（[设计语言 · 已决定](DESIGN_LANGUAGE.md#已决定) #11）：应用代码只从 `AppTheme` 读取语义令牌。`crates/AGENTS.md` 组件设计第 4 条目前写作"经 `cx.theme()` 读取"，在实施阶段修订为本约定。`cx.theme()`（gpui-kit 的 `Theme`）是 `apply_to_kit` 从 `AppTheme` 投影出来的结果，只由 Kit 组件自己读取；应用代码不读 `cx.theme().info`、`cx.theme().muted_foreground` 等 Kit 颜色。
 
 Kit 浮层对象（`Dialog`、`AlertDialog`、`PopupMenu`）由 Root 在每帧通过闭包构建，不能是 `RenderOnce`。它们的共享入口是同样形状的构建器结构体（`AppDialog`、`AppMenuItem`），在 `build` 时转换为 Kit 类型。
 
@@ -151,7 +151,7 @@ SegmentedControl::new("projects-view", self.view)
 | 项 | 内容 |
 | --- | --- |
 | 用途 | 首页之外所有路由页的骨架：页头、可选工具行、内容列、可选页脚 |
-| API | `PageScaffold::new(id).title(…).description(…).actions(…).toolbar(…).width(PageWidth::{Reading, Wide, Full}).child(…)`；首页用 `.hero()` 切换到 `page_padding_top_hero` |
+| API | `PageScaffold::new(id).title(…).count(…).description(…).back(label, on_click).actions(…).toolbar(…).width(PageWidth::{Reading, Wide, Browse, Full}).child(…)`；E3 页面用 `.hero(HeroHeader)` 取代标准页头 |
 | 令牌 | `style.layout.page_padding_*`、`reading_width`、`wide_width`、`section_gap`；`TypographyRole::PageTitle`、`Body` |
 | 规则 | 页头按钮与标题垂直居中；页头动作的右缘与内容列右缘对齐；内容区纵向滚动，页头不随滚动；页脚提示贴内容区底部 |
 | 替代 | `settings.rs:24` `page_header`、`settings.rs:22` `SETTINGS_COLUMN_MAX_WIDTH`、`home/home.rs:1490`、`home/projects.rs:1191`、`home/plugins.rs:36`、`home/assets.rs:1612`、`settings/shell_and_general.rs:1699` 的页面内距与宽度 |
@@ -173,6 +173,62 @@ SegmentedControl::new("projects-view", self.view)
 | API | `FloatingToolbar::new(id).child(…)`；分组用 `ToolbarSeparator` |
 | 令牌 | `Surface` Floating 变体；`size_metrics(size).button_height`；`style.space.control_gap` |
 | 替代 | `canvas/panel.rs:829`、`:928`；`canvas/panel.rs:1695` `tool_button` 改用 `IconButton`；`home/asset_viewer.rs` 的 `toolbar_button` |
+
+#### HeroHeader
+
+| 项 | 内容 |
+| --- | --- |
+| 用途 | E3 页面的英雄区：首页问候、欢迎页首步、空项目 |
+| API | `HeroHeader::new(id, title).subtitle(…).art(Option<GenerativeArt>).wash(bool).child(…)`（`child` 放输入框或主操作） |
+| 令牌 | `TypographyRole::Display` 或 `Hero`；`hero_wash()`；Short 高度下标题降为 `PageTitle`（[页面布局 · 高度分级](LAYOUT.md#高度分级)） |
+| 规则 | 每屏一个；计入表现元素预算（[设计语言 · 表现力分级](DESIGN_LANGUAGE.md#表现力分级)）；首次揭示动效只在本次会话第一次出现时播放 |
+| 替代 | `home/home.rs` 问候区、`home/welcome.rs` 标题区 |
+
+#### FilterBar 与 SelectionBar
+
+| 项 | 内容 |
+| --- | --- |
+| 用途 | 浏览页页头下的搜索、筛选、排序、视图切换；多选时替换为批量操作条 |
+| API | `FilterBar::new(id).search(SearchField).filters(…).sort(…).view(SegmentedControl).active_tags(Vec<Tag>, on_clear)`；`SelectionBar::new(id, count).on_clear(…).actions(…).danger(…)` |
+| 令牌 | 高 40 / 48；`style.space.control_gap`；Tag 行间距 8 |
+| 规则 | [页面布局 · 工具栏](LAYOUT.md#工具栏)、[通用模式 · 多选与批量操作](PATTERNS.md#多选与批量操作) |
+| 替代 | `home/assets.rs:968` `render_toolbar`、`home/projects.rs` 工具行 |
+
+#### AppSplit
+
+| 项 | 内容 |
+| --- | --- |
+| 用途 | 可调宽分栏：工作区三栏、素材详情栏、画布 / 文档分屏 |
+| API | `AppSplit::horizontal(id, state: &Entity<ResizableState>).panel(SplitPanel::new(key).default(px).range(min..max).collapsed(bool).priority(u8))` |
+| 行为 | 包装 Kit `h_resizable` / `resizable_panel`（`gpui-base-0.12.0/src/resizable/panel.rs:277-303`）；双击分隔线恢复默认；松手后去抖 500 ms 持久化；空间不足时按 `priority` 让位，主区保底宽度 |
+| 逻辑与测试 | 让位计算沿用并泛化 `workspace/workspace.rs:1079` `fit_side_panels`，保留其单测 |
+| 替代 | `workspace/workspace.rs:1009-1060` 的列组装 |
+
+#### OverlayPanel
+
+| 项 | 内容 |
+| --- | --- |
+| 用途 | Compact 下手动打开被让位收起的侧面板、素材详情栏 |
+| API | `OverlayPanel::new(id, side: Side).width(px).on_dismiss(…).child(…)` |
+| 令牌 | `surface.panel`、`Elevation::Popover`、`floating_shadow()`；进出 `motion.normal` 沿侧边位移 `distance_medium` |
+| 规则 | 不推挤主区；Esc 或点击主区收回；焦点进入面板，收回后回到触发处 |
+
+#### ScrollRegion
+
+| 项 | 内容 |
+| --- | --- |
+| 用途 | 页面与面板的主滚动容器：滚动后在固定页头下显示发丝线，在固定页脚上显示分隔线，保存与恢复滚动位置 |
+| API | `ScrollRegion::new(id).restore_key(…).header_edge(bool).footer_edge(bool).child(…)` |
+| 令牌 | `border.hairline`、`border.subtle` |
+
+#### FeatureRow 与 HorizontalScroller
+
+| 项 | 内容 |
+| --- | --- |
+| 用途 | 打破默认网格的特色行（一大四小）与横向滚动行 |
+| API | `FeatureRow::new(id).feature(…).items(Vec<…>)`；`HorizontalScroller::new(id).item_width(px).children(…)` |
+| 实现 | `grid_cols(4)` + `col_span(2)` / `row_span(2)`（`gpui-pre-0.3.15/src/styled.rs:752`、`:836`、`:878`）；横向行左右 24 宽渐隐遮罩（线性渐变到 `surface.canvas`） |
+| 规则 | 出现条件见 [页面布局 · 打破默认网格](LAYOUT.md#打破默认网格)；Compact 下 FeatureRow 退化为规则网格 |
 
 ### 按钮与控件
 
@@ -303,8 +359,9 @@ SegmentedControl::new("projects-view", self.view)
 | 项 | 内容 |
 | --- | --- |
 | 用途 | 首次为空、区域为空、无结果 |
-| API | `EmptyState::new(id, icon, title).variant(EmptyStateVariant::{Page, Inline, Compact}).description(…).action(…)` |
-| 令牌 | Page：图标 32 在 64 px `accent.subtle` 圆中，`SectionTitle` + `Body`，`radius.card`；Inline：图标 16 + `Body`；Compact：单行 `Caption`。高度由父级决定 |
+| API | `EmptyState::new(id, icon, title).variant(EmptyStateVariant::{Page, Inline, Compact}).description(…).action(…).art(Option<GenerativeArt>).drop_target(Option<DropZone>)` |
+| 令牌 | Page：有 `art` 时以 160 × 120 生成图形代替图标圈，否则图标 32 在 64 px `accent.subtle` 圆中；`SectionTitle` + `Body`，`radius.card`；Inline：图标 16 + `Body`；Compact：单行 `Caption`。高度由父级决定 |
+| 规则 | `art` 只允许 E1 以上的页面级空状态（[图标与插画 · 出现位置](ICONOGRAPHY.md#出现位置与尺寸)）；区域内与 E0 页面只用图标 |
 | 替代 | `home/projects.rs:578` `render_empty`、`home/plugins.rs:40-75`（含 402 高容器）、`home/assets.rs:1465-1500`、`settings/logs.rs:863`、`workspace/workspace.rs:955,967`、`home/home.rs:1098/1137` 活动栏空文字、`settings/connectors.rs:846/936` 空卡、`settings/models.rs:2200` 详情空状态、`agent/panel.rs` 空会话 |
 
 #### InlineAlert
@@ -330,6 +387,35 @@ SegmentedControl::new("projects-view", self.view)
 | 令牌 | 点 6 px；`status.*`；Soft 变体底为语气色 12%；`Tag` 角色；Running 为 `accent.default` 并在 `allows_ambient` 时做 `motion.slow` × 4 周期的不透明度脉冲，空闲窗口停止 |
 | 替代 | `home/home.rs:1067`、`shell/root.rs:241`、`settings/connectors.rs:948`、`workspace/workspace.rs:806,1322` 的状态点；`canvas/node_card.rs:470/479` `status_dot`/`status_dot_with`；`home/projects.rs:900` `subtle_tag`；`workspace/workspace.rs:633` 保存徽标；`settings/logs.rs:439` `level_color` |
 
+#### CountBadge
+
+| 项 | 内容 |
+| --- | --- |
+| 用途 | 需要处理的数量：待核对、失败、运行中任务数 |
+| API | `CountBadge::new(count: usize).attention(bool)` |
+| 令牌 | 高 16、最小宽 16、左右 4；`Metadata` 10/14；中性底 `state.pressed`，`attention` 时 `accent.default` 底；> 99 显示"99+" |
+| 规则 | [通用模式 · 徽标](PATTERNS.md#徽标计数与状态点)；与 StatusDot 不同时出现在同一对象上 |
+
+#### TaskCenter
+
+| 项 | 内容 |
+| --- | --- |
+| 用途 | 后台任务入口与任务列表（[待定问题 #18](DESIGN_LANGUAGE.md#待定问题)） |
+| API | `TaskCenterButton::new(id)`（状态栏与侧栏底部）；`TaskCenterPopover`（宽 360）读取 `AppState` 中的任务列表 |
+| 行 | 类型图标、名称、来源链接、StageProgress 或已用时、取消 / 重试 / 打开结果 |
+| 规则 | [通用模式 · 长任务与队列](PATTERNS.md#长任务与队列) |
+| 替代 | `workspace/workspace.rs:1328` 的"N 个任务运行中"文字 |
+
+#### DropZone
+
+| 项 | 内容 |
+| --- | --- |
+| 用途 | 外部文件与应用内拖放的目标高亮 |
+| API | `DropZone::new(id).accepts(Vec<AssetType>).label(…).on_drop_paths(…).on_drop_assets(…).child(…)` |
+| 实现 | `drag_over::<ExternalPaths>` + `on_drop`（`home/home.rs:688-691` 现有写法）；外框 `border_dashed`（`gpui-pre-0.3.15/src/styled.rs:500`） |
+| 令牌 | 2 px `accent.default` 虚线、`accent.subtle` 底、居中 `Caption` |
+| 规则 | [媒体呈现 · 拖放](MEDIA.md#拖放)、[通用模式 · 拖放](PATTERNS.md#拖放) |
+
 #### StageProgress
 
 | 项 | 内容 |
@@ -351,6 +437,88 @@ SegmentedControl::new("projects-view", self.view)
 | 令牌 | `surface.raised`、`radius.overlay`、`shadow(Elevation::Overlay)` + `floating_shadow`、`surface.scrim`、`ModalTitle`、`Body`、`layout.dialog_*`；Destructive 的 32 px 图标容器 `danger_surface()` |
 | 替代 | `design.rs:359` `dialog_style`、`:365` `dialog_close_button`、`:376` `closable_dialog`、`:387` `alert_dialog_style`、`:393` `dialog_width`、`:399` `dialog_footer`、`:414` `confirm_footer`、`settings.rs:317` `styled_dialog`、`:321` `styled_alert`、`:330` `modal_title`；各处首选宽度字面量 360 / 392 / 420 / 440 / 456 |
 
+### 媒体
+
+全部组件位于 **NEW** `crates/ui/src/design/media/`。规则见 [媒体呈现](MEDIA.md)。
+
+#### MediaFrame
+
+| 项 | 内容 |
+| --- | --- |
+| 用途 | 一切媒体框：比例、填充方式、中性底、透明棋盘格、加载 / 异常状态、角标 |
+| API | `MediaFrame::new(id, source: MediaSource).fit(MediaFit::{Cover, Contain}).aspect(Option<f32>).focal(Option<Point<f32>>).badge(…).state(MediaState)`；`MediaState::{Loading, Ready, Broken, Missing, Unsupported(ext), TooLarge, NoPermission}` |
+| 令牌 | `media_backdrop()`、`media_checker()`、`radius.sm`；加载淡入 `motion.fast` |
+| 逻辑与测试 | 解码尺寸阶梯、Cover / Contain 目标像素计算、EXIF 方向为纯函数单测 |
+| 替代 | `canvas/node_card.rs:433` `thumbnail`、`home/assets.rs:1160-1176` 图区、`home/projects.rs:800-820` 封面图 |
+
+#### MediaCard 与 MediaGrid
+
+| 项 | 内容 |
+| --- | --- |
+| 用途 | 素材网格、选择器、生成画廊 |
+| API | `MediaCard::new(id, entry).density(Density).selected(bool).selection_mode(bool).on_open(…)`；`MediaGrid::new(id, state).view(MediaView::{Grid, Rows, List}).density(Density::{Compact, Standard, Comfortable}).items(…)` |
+| 实现 | Grid 与 List 用 `uniform_list`；Rows（等高行）用 `list` + `ListState`（`gpui-pre-0.3.15/src/elements/list.rs:24`、`:313`）；选中、焦点按 ID 保存 |
+| 逻辑与测试 | 列数、等高行的分行算法为纯函数单测 |
+| 替代 | `home/assets.rs:1052-1188` 网格行与单元格 |
+
+#### MediaViewer 与 CompareView
+
+| 项 | 内容 |
+| --- | --- |
+| 用途 | 全屏媒体查看与前后对比 |
+| API | `MediaViewer::open(items: Vec<MediaItem>, index, origin: Option<Bounds<Pixels>>, window, cx)`；`CompareView::new(id, before, after).mode(CompareMode::{SideBySide, Slider})` |
+| 行为 | 打开 / 关闭过渡由查看器自绘移动图像（`origin` → Contain 目标框，`motion.slow`）；缩放、平移、键盘见 [媒体呈现 · 预览与查看器](MEDIA.md#预览与查看器) |
+| 逻辑与测试 | 缩放与平移约束、到首尾停止、滑块裁切宽度为纯函数单测 |
+| 替代 | `home/asset_viewer.rs` 的 `ImageViewer`、`open_image_viewer`、`open_video_viewer` |
+
+#### GenerationFrame
+
+| 项 | 内容 |
+| --- | --- |
+| 用途 | AI 生成结果的占位与七种状态 |
+| API | `GenerationFrame::new(id, aspect).status(GenerationStatus).elapsed(Duration).progress(Option<f32>).on_cancel(…).on_retry(…)`；`GenerationStatus` 与 `crates/app/src/media_generation.rs:40-48` 一一对应 |
+| 令牌 | Kit `Shimmer`；`accent_gradient()` 进度填充；`status.danger_surface`；生成揭示与辉光级庆祝 |
+
+#### VideoPlayer、Waveform、AudioPlayer、MiniPlayer
+
+| 项 | 内容 |
+| --- | --- |
+| 用途 | 视频与音频的显示、控制和跨页播放（[待定问题 #13、#14](DESIGN_LANGUAGE.md#待定问题)） |
+| API | `VideoPlayer::new(id, source).autoplay_muted(bool).loop_(bool)`；`Waveform::new(id, peaks: Arc<[f32]>).progress(f32).on_seek(…)`；`AudioPlayer::new(id, source)`；`MiniPlayer`（读取全局 `PlaybackState`） |
+| 实现 | macOS 视频帧用 `surface()`（`gpui-pre-0.3.15/src/elements/surface.rs:36`），其他平台转 `RenderImage`；波形用 `canvas()` + `paint_quad` |
+| 阶段 | 解码依赖确定前只实现"封面帧 + 用默认应用打开"的子集（[媒体呈现 · 视频](MEDIA.md#视频)） |
+
+#### AttachmentChip 与 MediaInfo
+
+| 项 | 内容 |
+| --- | --- |
+| 用途 | 输入框与消息中的附件；详情栏与信息栏的元数据 |
+| API | `AttachmentChip::new(id, attachment).on_remove(…)`（图片 56 × 56 缩略图，其他类型图标 + 名称）；`MediaInfo::new(entry).provenance(Option<Provenance>)` |
+| 实现 | MediaInfo 基于 Kit `DescriptionList` |
+| 替代 | `home/home.rs:718-760` 附件标签；`home/assets.rs:1236` `render_detail_body` 与 `:1433` `detail_row` |
+
+### 表现
+
+#### GenerativeArt
+
+| 项 | 内容 |
+| --- | --- |
+| 用途 | 项目封面占位、页面级空状态、欢迎页、生成排队占位、全页错误 |
+| API | `GenerativeArt::new(seed: u64).tone(ArtTone::{Vivid, Soft, Muted})` + `Styled`（仅尺寸） |
+| 渲染 | `canvas()`（`gpui-pre-0.3.15/src/elements/canvas.rs:10`）中用 `PathBuilder`（`path_builder.rs:185`、`:196`）构造 3–5 个形状，`paint_path` 填充线性渐变（`window.rs:5252`）；颜色全部来自 `cover_gradient(seed)`、`category()` 与 `text.muted`；静态 |
+| 逻辑与测试 | 种子 → 构图参数为纯函数：同一种子结果稳定、不同种子形状与色相分散、所有坐标在 0–1 内 |
+| 规则 | [设计语言 · 生成图形](DESIGN_LANGUAGE.md#生成图形)、[图标与插画 · 插画](ICONOGRAPHY.md#插画) |
+
+#### Celebration
+
+| 项 | 内容 |
+| --- | --- |
+| 用途 | 创作里程碑的辉光级与粒子级庆祝 |
+| API | `Celebration::glow(id)` 包裹目标元素；`Celebration::burst(id, origin)` 在目标上方绘制一次粒子；全局 `CelebrationGate` 负责"每对象一次、10 s 内至多一次" |
+| 实现 | 辉光为 `accent_glow()` 外阴影的不透明度动画；粒子为 `canvas()` 内 8 个 `paint_quad`，用 `with_animation`（`gpui-pre-0.3.15/src/elements/animation.rs:98`）驱动一次；减弱动效时只保留辉光不透明度（`ReducedMotion::Continue`） |
+| 逻辑与测试 | `CelebrationGate` 的节流与去重单测 |
+| 规则 | [设计语言 · 庆祝](DESIGN_LANGUAGE.md#庆祝) |
+
 ### 品牌
 
 #### CoverArt
@@ -359,7 +527,7 @@ SegmentedControl::new("projects-view", self.view)
 | --- | --- |
 | 用途 | 项目卡封面：有封面图时显示图片；无封面时显示生成封面 |
 | API | `CoverArt::new(project_id: &str, name: SharedString).image(Option<ImageSource>).status(Option<StatusBadge>)` |
-| 渲染 | `cover_gradient(hash(project_id))` 线性渐变底；左下角项目名首字 28 / 32 600，`text.primary` 70%；右上状态徽标；`radius.card` 上两角 |
+| 渲染 | `GenerativeArt::new(hash(project_id)).tone(Soft)` 铺满封面区；左下角项目名首字 28 / 32 600，`text.primary` 70%；右上状态徽标；`radius.card` 上两角。同一项目在项目卡、首页"继续创作"、最近打开中种子相同 |
 | 逻辑与测试 | 种子到色相对的映射为纯函数，单测同一 ID 结果稳定、不同 ID 分布到不同色相 |
 | 替代 | `home/projects.rs:800-820` 封面区（`:817` 文件夹图标占位） |
 
@@ -370,6 +538,36 @@ SegmentedControl::new("projects-view", self.view)
 | 用途 | 每屏至多一处的品牌氛围：欢迎页、关于页品牌卡、AI 助手空状态 |
 | API | `BrandBackdrop::new().child(…)` |
 | 渲染 | `hero_wash()` 两层线性渐变 + `canvas.grid` 点阵，点阵不透明度自中心向外线性减弱（自定义 `Element` 绘制，静态，不跟随指针） |
+
+### 基础模块
+
+#### `crate::format`
+
+| 项 | 内容 |
+| --- | --- |
+| 用途 | 全部数据格式化：数字、百分比、文件大小、尺寸、媒体时长、任务耗时、相对时间、日期、费用、令牌数 |
+| API | `format::size(bytes)`、`format::dimensions(w, h)`、`format::media_duration(d)`、`format::elapsed(d)`、`format::relative_time(then, now)`、`format::date(ts, now)`、`format::cost(amount, currency, estimate)`、`format::tokens(n)` |
+| 逻辑与测试 | 纯函数；中英两种语言的边界值单测（0、1、999、1000、59 s、60 s、23 h、7 d、跨年） |
+| 规则 | [文案与格式 · 数据格式](WRITING.md#数据格式) |
+| 替代 | `home/assets.rs:182` `format_size`、`:199` `format_modified`、`home/projects.rs:939` `relative_time` |
+
+#### ConceptIcon
+
+| 项 | 内容 |
+| --- | --- |
+| 用途 | 概念到图标的唯一映射 |
+| API | `crate::design::icons::concept(Concept) -> IconName`；`asset_type(AssetType) -> (IconName, Option<Category>)`；`node_kind(NodeKind) -> (IconName, Category)`；`status(StatusTone) -> IconName` |
+| 规则 | [图标与插画 · 概念与图标](ICONOGRAPHY.md#概念与图标) |
+| 替代 | `home/assets.rs:165` `asset_type_icon`、`canvas/nodes.rs:25` `NodeKind::icon`、`shell/root.rs:82` `SettingsSection::icon` |
+
+#### `crate::layout`
+
+| 项 | 内容 |
+| --- | --- |
+| 用途 | 窗口宽度与高度分级 |
+| API | `WindowClass::from_width(Pixels) -> {Compact, Regular, Wide, Ultra}`；`HeightClass::from_height(Pixels) -> {Short, Regular}` |
+| 规则 | [页面布局 · 窗口尺寸](LAYOUT.md#窗口尺寸)；区域内布局用 `container_query`，不用窗口宽推算 |
+| 替代 | `shell/root.rs:130` `NARROW_WINDOW_WIDTH`、`home/assets.rs:39` 与 `home/projects.rs:30` `PAGE_SIDE_INSET` |
 
 ## 新增主题令牌
 
@@ -382,7 +580,11 @@ SegmentedControl::new("projects-view", self.view)
 | `style.rs` `StyleTokens` | `layout: LayoutTokens` | [设计语言 · 间距节奏](DESIGN_LANGUAGE.md#间距节奏) |
 | `style.rs` `RadiusTokens` | `overlay`、`card` | Precision 10 / 8，Tactile 16 / 14 |
 | `style.rs` `ElevationTokens` | `overlay_blur`、`overlay_y`、`overlay_spread` | Precision 32 / 12 / −8，Tactile 56 / 24 / −12 |
-| `style.rs` `TypographyRole` | `Display`、`Body` | 32/40 600；13/20 400 |
+| `style.rs` `TypographyRole` | `Display`、`Body`、`Hero` | 32/40 600；13/20 400；40/48 600 |
+| `style.rs` `LayoutTokens` 补充 | `page_padding_x_compact`、`page_padding_top_compact`、`browse_max_width`、`grid_columns`、`grid_gutter`、`grid_gutter_compact`、`canvas_edge_margin` | 32、24、1440、12、24、16、12 / 16（[页面布局](LAYOUT.md)） |
+| `app_theme.rs` | `accent_gradient() -> Background` | [设计语言 · 表现工具](DESIGN_LANGUAGE.md#表现工具) |
+| `app_theme.rs` | `media_backdrop(MediaBackdrop) -> Background`、`enum MediaBackdrop { Dark, Light, Gray, Checker }`；`media_checker(size: f32) -> Background` | 固定中性值，不随配色变化（[媒体呈现 · 背景](MEDIA.md#背景透明与色彩)）；棋盘格用 `checkerboard`（`gpui-pre-0.3.15/src/color.rs:841`） |
+
 | `app_theme.rs` `Elevation` | `Overlay` | 读 `overlay_*` |
 | `app_theme.rs` `AppTheme` | `border_strong()`、`border_hairline()`、`accent_glow()`、`scrim_soft()`、`danger_surface()` | [设计语言 · 派生颜色](DESIGN_LANGUAGE.md#派生颜色) |
 | `app_theme.rs` | `category(Category) -> Hsla`、`enum Category { Text, Language, Image, Video, Audio, Tool }` | 同上 |

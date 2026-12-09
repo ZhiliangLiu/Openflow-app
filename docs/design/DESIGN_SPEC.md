@@ -2,7 +2,7 @@
 
 设计源为 [Openflow · Theme](https://www.figma.com/design/DoruiFxLIlXrBfCn0tEFkG/Openflow?node-id=12-665) 和 [Openflow · Components](https://www.figma.com/design/DoruiFxLIlXrBfCn0tEFkG/Openflow?node-id=13-4116)。屏幕示例以 Graphite 和 Precision 为基准，组件页额外展示 Tactile。实现保持 `StyleTheme × ColorPalette × Appearance` 三个独立维度，跟随系统模式及自定义配色继续由 `ThemeRegistry` 解析。尺寸为 GPUI 逻辑 px，Figma 尺寸比较以 16 px/rem 为基准。
 
-本文拥有令牌取值与控件量测。原则、派生颜色、动效令牌见 [设计语言](DESIGN_LANGUAGE.md)；组件选择与交互状态见 [交互规范](UX_GUIDELINES.md)；共享组件接口见 [组件接口](COMPONENTS.md)；各界面目标见 [界面目标](SCREENS.md)。
+本文拥有令牌取值与控件量测。原则、派生颜色、动效令牌见 [设计语言](DESIGN_LANGUAGE.md)；组件选择与交互状态见 [交互规范](UX_GUIDELINES.md)；共享组件接口见 [组件接口](COMPONENTS.md)；各界面目标见 [界面目标](SCREENS.md)；全部设计文档与按场景的查找入口见 [设计文档索引](README.md)。
 
 [令牌与色板](figma/themeTokens.png) · [核心组件与状态](figma/themeCore.png) · [工作区组合预览](figma/themeWorkspace.png) · [工作包](WORK_PLAN.md)
 
