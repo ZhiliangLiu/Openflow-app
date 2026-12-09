@@ -108,15 +108,18 @@ async fn save_chain_child() {
         original.document().to_bytes().expect("unchanged bytes"),
         CANVAS
     );
+    let alias = WorkspacePath::parse("canvas.json").expect("aliased path");
     if case_insensitive_alias(&canvas_path) {
         assert_eq!(
             handle
-                .open_canvas(&WorkspacePath::parse("canvas.json").expect("aliased path"))
+                .open_canvas(&alias)
                 .await
                 .expect("same entry via a case-insensitive alias")
                 .id(),
             &canvas
         );
+    } else {
+        assert!(handle.open_canvas(&alias).await.is_err());
     }
 
     exercise_autosave(&handle, &canvas, &canvas_path).await;
