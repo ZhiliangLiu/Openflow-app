@@ -1,22 +1,22 @@
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::Duration;
 
 use app::test_support::TestAppHarness;
 use app::{
-    AppError, AppHandle, CanvasCommand, NewConnection, NewProject, NodeId, Point, Viewport,
-    WorkspacePath,
+    AppError, AppHandle, CanvasCommand, NewConnection, NewProject, NodeId, Point, Settings,
+    Viewport, WorkspacePath,
 };
 use gpui_kit::{
-    AnyWindowHandle, AppContext, AsyncApp, Bounds, Entity, Modifiers, MouseMoveEvent,
+    AnyWindowHandle, AppContext, Bounds, Entity, HeadlessAppContext, Modifiers, MouseMoveEvent,
     PlatformInput, SharedString, TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
 };
 use serde_json::json;
 use theme::{AppearanceMode, ResolvedMode};
 use ui::assets::{AppAssets, window_icon};
 use ui::i18n::LocalePreference;
-use ui::shell::menu_and_window::{QuitApplication, sync_keymap_and_menus};
+use ui::shell::menu_and_window::sync_keymap_and_menus;
 use ui::shell::root::{AppShell, Route, SettingsSection};
 use ui::state::{AppState, ErrorCenter, UiPreferences};
 
@@ -474,42 +474,48 @@ async fn prepare_sample_project(handle: &AppHandle, directory: &Path) -> Result<
     Ok(())
 }
 
-async fn pump_frames(
+fn settle(cx: &HeadlessAppContext, duration: Duration) {
+    std::thread::sleep(duration);
+    cx.advance_clock(duration);
+    cx.run_until_parked();
+}
+
+fn pump_frames(
     window_handle: AnyWindowHandle,
     frame_count: usize,
-    cx: &mut AsyncApp,
+    cx: &mut HeadlessAppContext,
 ) -> Result<(), String> {
     for _ in 0..frame_count {
-        window_handle
-            .update(cx, |_, window, cx| {
-                window.dispatch_event(
-                    PlatformInput::MouseMove(MouseMoveEvent {
-                        position: point(px(-1.0), px(-1.0)),
-                        pressed_button: None,
-                        modifiers: Modifiers::default(),
-                    }),
-                    cx,
-                );
-                window.simulate_next_frame(cx);
-                let arena = window.draw(cx);
-                arena.clear(cx);
-            })
-            .map_err(|error| format!("window unavailable while drawing frame: {error}"))?;
-        cx.background_executor().timer(FRAME_STEP_DELAY).await;
+        cx.run_until_parked();
+        cx.update_window(window_handle, |_, window, cx| {
+            window.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: point(px(-1.0), px(-1.0)),
+                    pressed_button: None,
+                    modifiers: Modifiers::default(),
+                }),
+                cx,
+            );
+            window.simulate_next_frame(cx);
+            let arena = window.draw(cx);
+            arena.clear(cx);
+        })
+        .map_err(|error| format!("window unavailable while drawing frame: {error}"))?;
+        settle(cx, FRAME_STEP_DELAY);
     }
     Ok(())
 }
 
-async fn capture_all_snapshots(
+fn capture_all_snapshots(
     window_handle: AnyWindowHandle,
     shell: Entity<AppShell>,
     preferences: Entity<UiPreferences>,
     options: SnapshotOptions,
-    cx: &mut AsyncApp,
+    cx: &mut HeadlessAppContext,
 ) -> Result<(), String> {
-    pump_frames(window_handle, INITIAL_FRAMES, cx).await?;
-    cx.background_executor().timer(INITIAL_SETTLE_DELAY).await;
-    pump_frames(window_handle, PRE_SETTLE_FRAMES, cx).await?;
+    pump_frames(window_handle, INITIAL_FRAMES, cx)?;
+    settle(cx, INITIAL_SETTLE_DELAY);
+    pump_frames(window_handle, PRE_SETTLE_FRAMES, cx)?;
 
     let mut current_mode: Option<ResolvedMode> = None;
     for mode in &options.modes {
@@ -544,15 +550,14 @@ async fn capture_all_snapshots(
                 });
                 cx.refresh_windows();
             });
-            pump_frames(window_handle, PRE_SETTLE_FRAMES, cx).await?;
-            cx.background_executor().timer(ROUTE_SETTLE_DELAY).await;
+            pump_frames(window_handle, PRE_SETTLE_FRAMES, cx)?;
+            settle(cx, ROUTE_SETTLE_DELAY);
             cx.update(|cx| cx.refresh_windows());
-            pump_frames(window_handle, POST_SETTLE_FRAMES, cx).await?;
+            pump_frames(window_handle, POST_SETTLE_FRAMES, cx)?;
 
-            let rendered = window_handle
-                .update(cx, |_, window, _| window.render_to_image())
-                .map_err(|error| format!("window unavailable for {slug}: {error}"))?
-                .map_err(|error| format!("render_to_image failed for {slug}: {error}"))?;
+            let rendered = cx
+                .capture_screenshot(window_handle)
+                .map_err(|error| format!("capture failed for {slug}: {error}"))?;
             rendered
                 .save(&output_path)
                 .map_err(|error| format!("failed to write {}: {error}", output_path.display()))?;
@@ -562,27 +567,53 @@ async fn capture_all_snapshots(
     Ok(())
 }
 
-fn record_failure(slot: &Arc<Mutex<Option<String>>>, message: String) {
-    match slot.lock() {
-        Ok(mut guard) => {
-            if guard.is_none() {
-                *guard = Some(message);
-            }
-        }
-        Err(poisoned) => {
-            let mut guard = poisoned.into_inner();
-            if guard.is_none() {
-                *guard = Some(message);
-            }
-        }
-    }
-}
+fn open_snapshot_window(
+    handle: AppHandle,
+    initial_settings: Option<Settings>,
+    locale: LocalePreference,
+    cx: &mut HeadlessAppContext,
+) -> Result<(AnyWindowHandle, Entity<AppShell>, Entity<UiPreferences>), String> {
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_reduce_motion(true);
+        let app_state = cx.new({
+            let handle = handle.clone();
+            move |cx| AppState::new(handle, cx)
+        });
+        let preferences = cx.new(move |cx| UiPreferences::new(handle, initial_settings, cx));
+        preferences.update(cx, |preferences, cx| {
+            preferences.set_locale(locale, cx);
+        });
+        let errors = cx.new(ErrorCenter::new);
+        ErrorCenter::install_global(errors.clone(), cx);
+        sync_keymap_and_menus(cx);
 
-fn take_failure(slot: &Arc<Mutex<Option<String>>>) -> Option<String> {
-    match slot.lock() {
-        Ok(mut guard) => guard.take(),
-        Err(poisoned) => poisoned.into_inner().take(),
-    }
+        let bounds = Bounds::new(
+            point(px(0.0), px(0.0)),
+            size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)),
+        );
+        let window_options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some(SharedString::new_static("Openflow")),
+                ..TitlebarOptions::default()
+            }),
+            focus: false,
+            show: false,
+            window_min_size: Some(size(px(960.0), px(600.0))),
+            app_id: Some("openflow".to_owned()),
+            icon: window_icon(),
+            ..WindowOptions::default()
+        };
+        let (window_handle, shell) = gpui_kit::open_window(window_options, cx, {
+            let preferences = preferences.clone();
+            move |window, cx| {
+                cx.new(|cx| AppShell::new(app_state, preferences, errors, None, None, window, cx))
+            }
+        })
+        .map_err(|error| format!("failed to open snapshot window: {error}"))?;
+        Ok((window_handle, shell, preferences))
+    })
 }
 
 fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
@@ -616,88 +647,22 @@ fn run_snapshot(options: SnapshotOptions) -> Result<(), String> {
         }
     };
 
-    let failure = Arc::new(Mutex::new(None::<String>));
-    let failure_for_app = Arc::clone(&failure);
-    let handle_for_app = handle.clone();
-    let locale = options.locale;
-
-    gpui_kit::application()
-        .with_assets(AppAssets)
-        .run(move |cx| {
-            gpui_kit::init(cx);
-            cx.set_reduce_motion(true);
-            cx.on_action(|_: &QuitApplication, cx| cx.quit());
-            let app_state = cx.new({
-                let handle = handle_for_app.clone();
-                move |cx| AppState::new(handle, cx)
-            });
-            let preferences = cx.new({
-                let handle = handle_for_app.clone();
-                move |cx| UiPreferences::new(handle, initial_settings, cx)
-            });
-            preferences.update(cx, |preferences, cx| {
-                preferences.set_locale(locale, cx);
-            });
-            let errors = cx.new(ErrorCenter::new);
-            ErrorCenter::install_global(errors.clone(), cx);
-            sync_keymap_and_menus(cx);
-
-            let bounds = Bounds::new(
-                point(px(0.0), px(0.0)),
-                size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)),
-            );
-            let window_options = WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some(SharedString::new_static("Openflow")),
-                    ..TitlebarOptions::default()
-                }),
-                focus: false,
-                show: false,
-                window_min_size: Some(size(px(960.0), px(600.0))),
-                app_id: Some("openflow".to_owned()),
-                icon: window_icon(),
-                ..WindowOptions::default()
-            };
-            let opened = gpui_kit::open_window(window_options, cx, {
-                let app_state = app_state.clone();
-                let preferences = preferences.clone();
-                let errors = errors.clone();
-                move |window, cx| {
-                    cx.new(|cx| {
-                        AppShell::new(app_state, preferences, errors, None, None, window, cx)
-                    })
-                }
-            });
-            let (window_handle, shell) = match opened {
-                Ok(pair) => pair,
-                Err(error) => {
-                    record_failure(
-                        &failure_for_app,
-                        format!("failed to open snapshot window: {error}"),
-                    );
-                    cx.quit();
-                    return;
-                }
-            };
-            cx.spawn(async move |cx| {
-                if let Err(error) =
-                    capture_all_snapshots(window_handle, shell, preferences, options, cx).await
-                {
-                    record_failure(&failure_for_app, error);
-                }
-                cx.update(|cx| cx.quit());
-            })
-            .detach();
-        });
+    let capture_result = {
+        let mut cx = HeadlessAppContext::with_platform(
+            gpui_kit::platform::current_platform(true).text_system(),
+            Arc::new(AppAssets),
+            gpui_kit::platform::current_headless_renderer,
+        );
+        open_snapshot_window(handle, initial_settings, options.locale, &mut cx).and_then(
+            |(window_handle, shell, preferences)| {
+                capture_all_snapshots(window_handle, shell, preferences, options, &mut cx)
+            },
+        )
+    };
 
     let shutdown_result = runtime.block_on(harness.shutdown());
-    if let Some(error) = take_failure(&failure) {
-        return Err(error);
-    }
-    if let Err(error) = shutdown_result {
-        return Err(format!("test harness shutdown failed: {error:?}"));
-    }
+    capture_result?;
+    shutdown_result.map_err(|error| format!("test harness shutdown failed: {error:?}"))?;
     Ok(())
 }
 
