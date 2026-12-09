@@ -20,6 +20,8 @@ use crate::state::ErrorCenter;
 
 const VIEWER_WIDTH_FILL: f32 = 0.5;
 const VIEWER_HEIGHT_FILL: f32 = 0.55;
+const VIEWER_PADDING: f32 = 20.0;
+const TITLE_OVERLAY_RESERVE: f32 = 144.0;
 const ZOOM_STEP: f32 = 1.25;
 const MIN_ZOOM: f32 = 0.25;
 const MAX_ZOOM: f32 = 8.0;
@@ -470,32 +472,41 @@ pub fn open_image_viewer(
             dialog_width(px(preferred_width), window),
             cx,
         )
-        .p(px(20.0))
+        .p(px(VIEWER_PADDING))
+        .pr(px(VIEWER_PADDING + TITLE_OVERLAY_RESERVE))
         .gap_2()
+        .whitespace_nowrap()
+        .text_ellipsis()
         .title(filename)
         .content(move |content, _, cx| {
-            content.absolute().top_0().left_0().w_full().child(
-                h_flex()
-                    .items_center()
-                    .justify_end()
-                    .gap_2()
-                    .child(
-                        typography(
-                            Label::new(position.clone()),
-                            TypographyRole::Caption,
-                            size,
-                            cx,
+            content
+                .absolute()
+                .top_0()
+                .left_0()
+                .w_full()
+                .pr(px(VIEWER_PADDING))
+                .child(
+                    h_flex()
+                        .items_center()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            typography(
+                                Label::new(position.clone()),
+                                TypographyRole::Caption,
+                                size,
+                                cx,
+                            )
+                            .text_color(text_muted)
+                            .flex_shrink_0(),
                         )
-                        .text_color(text_muted)
-                        .flex_shrink_0(),
-                    )
-                    .child(
-                        action_button("asset-viewer-close", true, cx)
-                            .ghost()
-                            .label(close_label.clone())
-                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                    ),
-            )
+                        .child(
+                            action_button("asset-viewer-close", true, cx)
+                                .ghost()
+                                .label(close_label.clone())
+                                .on_click(|_, window, cx| window.close_dialog(cx)),
+                        ),
+                )
         })
         .child(viewer)
     });
