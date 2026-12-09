@@ -33,6 +33,8 @@ pub mod table;
 pub mod task_center;
 pub(crate) mod toast;
 
+pub use status::StatusTone;
+
 use gpui_kit::base::{LogicalStyledExt as _, Switch};
 use gpui_kit::component::button::{Button, ButtonVariant, ButtonVariants as _};
 use gpui_kit::component::dialog::{AlertDialog, Cancel, Confirm, Dialog, DialogFooter};
